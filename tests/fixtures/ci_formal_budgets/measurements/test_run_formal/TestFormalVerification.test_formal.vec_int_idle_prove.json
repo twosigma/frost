@@ -1,7 +1,49 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_int_idle_prove]": {
-    "seconds": 6.69,
-    "source": "local-vec-fp-options",
-    "memory_peak_bytes": 339779584
+    "memory_peak_bytes": 9350340608,
+    "memory_source": "local-vector-carry-extension",
+    "observations": [
+      {
+        "memory_peak_bytes": 806359040,
+        "memory_source": "local-vec-int-reduction-drain",
+        "seconds": 87.73,
+        "source": "local-vec-int-reduction-drain"
+      },
+      {
+        "memory_peak_bytes": 642531328,
+        "memory_source": "local-vec-options-duration",
+        "seconds": 75.454,
+        "source": "local-vec-options-duration"
+      },
+      {
+        "seconds": 6.69,
+        "source": "local-vec-fp-options"
+      },
+      {
+        "memory_peak_bytes": 806359040,
+        "memory_source": "local-vec-int-reduction-drain",
+        "seconds": 91,
+        "source": "local-vec-options-duration"
+      },
+      {
+        "memory_peak_bytes": 301174784,
+        "memory_source": "local-vector-packed-fixed",
+        "seconds": 25.256,
+        "source": "local-vector-packed-fixed"
+      },
+      {
+        "memory_peak_bytes": 339779584,
+        "seconds": 6.69,
+        "source": "local-vec-fp-options"
+      },
+      {
+        "memory_peak_bytes": 806359040,
+        "memory_source": "local-vec-int-reduction-drain",
+        "seconds": 25.256,
+        "source": "local-vector-packed-fixed"
+      }
+    ],
+    "seconds": 29.158967,
+    "source": "local-vector-carry-extension"
   }
 }

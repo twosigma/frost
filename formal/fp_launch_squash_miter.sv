@@ -41,8 +41,10 @@ module fp_launch_squash_miter (
   localparam logic [5:0] StDec2 = 6'd2;
   localparam logic [5:0] StLoadB = 6'd3;
   localparam logic [5:0] StMul = 6'd5;
+  localparam logic [5:0] StDone = 6'd33;
   localparam logic [5:0] StI2fNorm = 6'd34;
   localparam logic [5:0] StI2fRound = 6'd35;
+  localparam logic [5:0] StBf16 = 6'd37;
 
 `ifdef FP_LS_ON
   localparam bit LaunchSquash = 1'b1;
@@ -104,6 +106,9 @@ module fp_launch_squash_miter (
   logic [133:0] b_i2f, c_i2f;  // integer magnitude, leading zeros, normalized bits
   logic [105:0] b_mul, c_mul;  // multiplier operands mul_a_q mul_b_q
   logic [163:0] b_div, c_div;  // divide remainder, D and 3D
+  logic b_bf_narrow, c_bf_narrow;  // u_*.u_engine.g_bf16.narrow_q
+  logic [2:0] b_bf_valid, c_bf_valid;  // u_*.u_engine.g_bf16.u_convert.valid_q
+  logic [100:0] b_bf_pipe, c_bf_pipe;  // u_*.u_engine.g_bf16.u_convert pipeline registers
 
   // The age compare both shims use, from the inputs.
   function automatic logic is_younger(input logic [TagW-1:0] entry_tag,
@@ -140,7 +145,9 @@ module fp_launch_squash_miter (
       assume (b_state == c_state && !c_squash && b_tag == c_tag &&
               b_payload == c_payload && b_dec1 == c_dec1 && b_dp == c_dp && b_i2f == c_i2f &&
               b_mul == c_mul && b_div == c_div && b_terms == c_terms &&
-              b_sums == c_sums && b_product == c_product);
+              b_sums == c_sums && b_product == c_product &&
+              b_bf_narrow == c_bf_narrow && b_bf_valid == c_bf_valid &&
+              b_bf_pipe == c_bf_pipe);
     end
   end
 
@@ -173,17 +180,28 @@ module fp_launch_squash_miter (
   // ---------------------------------------------------------------------------
   always_comb begin
     if (c_squash) begin
-      p_squash_state : assert (c_state == StDec1 && b_state == StIdle);
+      p_squash_state : assert ((c_state == StDec1 || c_state == StBf16) && b_state == StIdle);
     end else begin
       p_state_equal : assert (c_state == b_state);
     end
     // A squashed fast operation may write result and flags while the reference
     // stays idle. Each result is checked on completion. Decode initializes
-    // flags before arithmetic uses them.
+    // flags before arithmetic uses them, and ST_BF16 writes flags on bf_done.
     p_datapath_equal :
     assert (b_dp[410:69] == c_dp[410:69] && b_div == c_div &&
-            ((b_state == StIdle || b_state == StDec1 || b_state == StDec2) ||
-             b_dp[4:0] == c_dp[4:0]));
+            ((b_state == StIdle || b_state == StDec1 || b_state == StDec2 ||
+              b_state == StBf16) || b_dp[4:0] == c_dp[4:0]));
+    // BF16 converter stages clock unconditionally from identical engine inputs.
+    // A squashed BF16 launch resets u_cand's converter valid_q on the next
+    // cycle while u_base receives no new valid under A3.
+    p_bf16_pipe_equal : assert (b_bf_pipe == c_bf_pipe);
+    if (c_squash) begin
+      p_bf16_squash_valid : assert (!b_bf_valid[0]);
+    end else if (b_state == StBf16) begin
+      p_bf16_active_equal : assert (b_bf_valid == c_bf_valid && b_bf_narrow == c_bf_narrow);
+    end else begin
+      p_bf16_idle_valid : assert (b_bf_valid[1:0] == c_bf_valid[1:0]);
+    end
     // Four tile products feed two sums and the final product on successive edges.
     if (b_state == StLoadB || b_state == StMul) p_mul_terms : assert (b_terms == c_terms);
     if (f_reset_seen && b_state == StLoadB)
@@ -204,10 +222,11 @@ module fp_launch_squash_miter (
     if (b_state != StIdle) begin
       p_payload_equal : assert (b_payload == c_payload && b_tag == c_tag);
     end
-    if (b_state != StIdle && b_state != StDec1) begin
+    if (b_state != StIdle && b_state != StDec1 && b_state != StBf16 && b_state != StDone) begin
       p_dec1_equal : assert (b_dec1 == c_dec1);
       // The multiplier operands register in ST_DEC1 (a squashed candidate
-      // captures them there too, so they differ only while idle or in DEC1).
+      // captures them there too, and ST_BF16 bypasses ST_DEC1 straight to
+      // ST_DONE without reading dec1 or multiplier operands).
       p_mul_operands_equal : assert (b_mul == c_mul);
     end
 `ifdef FP_LS_ON
@@ -254,6 +273,8 @@ module fp_launch_squash_miter (
       cover (f_same_tag_restart && b_out.valid && b_out.tag == f_phantom_tag);
       c_phantom_during_reset : cover (c_squash && !i_rst_n);
       c_kill_real_op : cover (b_state != StIdle && b_state != StDec1 && i_flush_en && !i_flush);
+      c_bf16_complete : cover (f_reset_seen && i_rst_n && b_state == StBf16 && b_bf_valid[2]);
+      c_bf16_squash : cover (c_squash && c_state == StBf16);
     end
   end
 

@@ -1762,8 +1762,9 @@ async def _private_progress(dut: Any) -> None:
     for addr in (0x10000, 0x30000):
         held = False
         # Offset the independent setup read to put its reply on the same
-        # cycle as the older cold DDR response.
-        for align in range(11 + TAG_TABLE_LATENCY, 16 + TAG_TABLE_LATENCY):
+        # cycle as the older cold DDR response. An early load miss can
+        # beat the instruction fetch to DDR, moving the reply earlier.
+        for align in range(6 + TAG_TABLE_LATENCY, 16 + TAG_TABLE_LATENCY):
             overlap, _ = await _private_trial(
                 dut, addr, 2, "short", ORDERS[0], True, (0, 0, 0), align
             )
@@ -1813,6 +1814,7 @@ _PD_DELAYS = {
 async def pd_redirect_vs_older_recovery_progress(dut: Any, case: str) -> None:
     """Check PC selection and retirement when an older redirect meets a backing call."""
     from encoders.instruction_encode import enc_b, enc_i, enc_i_jalr, enc_j, enc_lui
+    from cocotb_tests.if_stage.test_if_stage import _fast_btb_rows
 
     commit = case.startswith("commit")
     stall = case.endswith("stall")
@@ -1825,12 +1827,14 @@ async def pd_redirect_vs_older_recovery_progress(dut: Any, case: str) -> None:
     entry = site - (24 if commit else 16)
     branch = entry + 8
     s = System(dut, boot=call)
+    cpu = dut.hart.cpu_inst
+    front = cpu.if_stage_inst
     # Train the backing BTB after initialization. A taken conditional branch in
     # the call's fast-BTB set then evicts the call from the fast BTB only:
     # conditional branches do not train the backing BTB.
     # On the second visit an unpredicted JALR can hold the call in PD while
     # the older branch still waits for the load.
-    evict = call + 0x400
+    evict = call + 8 * _fast_btb_rows(front)
     s.read_latency[site] = 520
     s.program(
         [
@@ -1854,11 +1858,11 @@ async def pd_redirect_vs_older_recovery_progress(dut: Any, case: str) -> None:
     s.program([enc_b(0, 0, 0, entry - evict)], evict)
     s.read_latency[0x80000040] = _PD_DELAYS[case] - TAG_TABLE_LATENCY
     # BEQ redirects early. For commit recovery, a slow load holds the ROB head
-    # while a younger cold JAL redirects to site during the older BEQ's
+    # while a younger cold JAL redirects to site - 8 during the older BEQ's
     # resolution window, suppressing early recovery for the BEQ so it recovers
     # at commit once the load retires.
     if commit:
-        # mul s0, x0, x0 (3-cycle latency) schedules BEQ resolution against a
+        # mul s0, x0, x0 (four clocks with MUL_LOW_EARLY) schedules BEQ resolution against a
         # younger cold JAL (fetched in the same 8-byte word) that activates
         # early recovery to site - 8 on D+2 (blocking issue) and flushes the
         # backend on D+3 (where the surviving BEQ updates the ROB while early
@@ -1890,8 +1894,6 @@ async def pd_redirect_vs_older_recovery_progress(dut: Any, case: str) -> None:
 
     await s.reset()
     await s.start_with_memory()
-    cpu = dut.hart.cpu_inst
-    front = cpu.if_stage_inst
     pc = front.pc_controller_inst
     pd = cpu.pd_stage_inst
     dut.i_disable_branch_prediction.value = 1

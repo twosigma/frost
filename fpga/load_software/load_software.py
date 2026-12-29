@@ -48,6 +48,11 @@ from frost_boot_image import (  # noqa: E402
 from debian_kernel import kernel_image  # noqa: E402
 from hw_defaults import CPU_ECC_READER_BOARDS  # noqa: E402
 from hw_target import add_target_args, select_target, validate_target_args  # noqa: E402
+from zvvm import (  # noqa: E402
+    SWITCHES as MATRIX_SWITCHES,
+    Profile as MatrixProfile,
+    recorded_switches,
+)
 from vcu118_metadata import (  # noqa: E402
     DEFAULT_RVY,
     VCU118_CPU_CLOCK_HZ_CHOICES,
@@ -158,6 +163,7 @@ VALID_APPS = [
     "vec_fp_test",
     "vec_index_test",
     "vec_integer_test",
+    "vec_matrix_test",
     "vec_mem_reserved_forms_test",
     "vec_mem_source_eew_test",
     "vec_mem_test",
@@ -166,6 +172,7 @@ VALID_APPS = [
     "vec_source_eew_test",
     "vec_state_test",
     "vec_stride_test",
+    "vec_tile_lsu_test",
     "vec_vsetvl_test",
     "vec_vstart_reload_test",
     "vec_vtype_handoff_test",
@@ -183,8 +190,8 @@ VECTOR_UNIT_APPS = frozenset(
 )
 
 # Vector-unit applications that load on X3 only, not on a VCU118 vector build.
-# vec_bf16_test keeps its register images in arrays sized for VLEN 256, and a
-# VCU118 build can select 128 or 512.
+# The board loader qualifies vec_bf16_test on X3. Its register images
+# cover VLEN 256 and 512 in simulation. VCU118 can also select 128.
 X3_ONLY_VECTOR_APPS = frozenset({"vec_bf16_test"})
 
 # Applications compiled with -DVEC_VLEN=<bits> to match the target vector
@@ -194,20 +201,49 @@ VEC_VLEN_APPS = frozenset(
     {
         "vec_arith_test",
         "vec_crypto_exec_test",
+        "vec_dot4_q4_bench",
         "vec_ff_test",
         "vec_fp_test",
         "vec_index_test",
         "vec_stride_test",
         "vec_integer_test",
+        "vec_matrix_test",
         "vec_mem_reserved_forms_test",
         "vec_source_eew_test",
         "vec_state_test",
+        "vec_tile_lsu_test",
         "vec_vsetvl_test",
         "vec_vstart_reload_test",
         "vec_vtype_handoff_test",
     }
 )
 VEC_ADVERTISE_APPS = frozenset({"vec_state_test"})
+# The CSR checks and reserved-word probes depend on the effective build.
+MATRIX_APPS = frozenset(
+    {
+        "vec_bf16_test",
+        "vec_matrix_test",
+        "vec_mem_reserved_forms_test",
+        "vec_state_test",
+        "vec_tile_lsu_test",
+        "vec_vsetvl_test",
+        "vec_vstart_reload_test",
+        "vec_vtype_handoff_test",
+    }
+)
+
+MATRIX_TEST_APPS = frozenset({"vec_matrix_test", "vec_tile_lsu_test"})
+
+
+def enabled_matrix_tests(profile: MatrixProfile) -> set[str]:
+    """Select the self-checks that can execute on this image."""
+    stages = set()
+    if profile.tile:
+        stages.add("vec_tile_lsu_test")
+    if profile.integer or profile.bf16:
+        stages.add("vec_matrix_test")
+    return stages
+
 
 # The vector-only test programs require the X3's vector unit; vec_state_test
 # runs on both scalar and vector boards with each board's vector configuration.
@@ -224,6 +260,7 @@ BOARD_SPECIFIC_APPS = {
     "vec_fp_test": frozenset({"x3"}),
     "vec_index_test": frozenset({"x3"}),
     "vec_integer_test": frozenset({"x3"}),
+    "vec_matrix_test": frozenset({"x3"}),
     "vec_mem_reserved_forms_test": frozenset({"x3"}),
     "vec_mem_source_eew_test": frozenset({"x3"}),
     "vec_mem_test": frozenset({"x3"}),
@@ -231,6 +268,7 @@ BOARD_SPECIFIC_APPS = {
     "vec_segment_test": frozenset({"x3"}),
     "vec_source_eew_test": frozenset({"x3"}),
     "vec_stride_test": frozenset({"x3"}),
+    "vec_tile_lsu_test": frozenset({"x3"}),
     "vec_vsetvl_test": frozenset({"x3"}),
     "vec_vstart_reload_test": frozenset({"x3"}),
     "vec_vtype_handoff_test": frozenset({"x3"}),
@@ -245,7 +283,7 @@ BOARD_CONFIG = {
         "clock_freq": X3_CLK_HZ,
         "coremark_iterations": 20000,
         "has_ddr": True,
-        "l1i_cache_bytes": 16 * 1024,
+        "l1i_cache_bytes": 64 * 1024,
         "l2_cache_bytes": 2 * 1024 * 1024,
     },
     "vcu118": {
@@ -409,6 +447,7 @@ DDR_APPS = frozenset(COREMARK_PRO_APP_NAMES) | {
     "vec_order_test",
     "vec_segment_test",
     "vec_stride_test",
+    "vec_tile_lsu_test",
     "vec_vstart_reload_test",
     "x3_ecc_capture_order",
 }
@@ -463,7 +502,9 @@ def linux_ddr_limit(
 
 
 _SV_COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
-_SV_LITERAL_RE = re.compile(r"^(?:\d+)?'([sS]?)([bBdDhHoO])([0-9a-fA-F_]+)$")
+_SV_LITERAL_RE = re.compile(
+    r"^(?P<width>\d+)?'[sS]?(?P<radix>[bBdDhHoO])(?P<digits>[0-9a-fA-F_]+)$"
+)
 # The spellings _parse_sv_int reads. A SystemVerilog width, value or plain number
 # never starts with "_" ("_256" is a name), but "_" may repeat or trail after the
 # first digit. 0x, 0b and 0o are Python notation: int() says where "_" may go.
@@ -472,8 +513,9 @@ _SV_NUMBER_RE = re.compile(
     r"|(?P<prefixed>[+-]?0[xXbBoO][0-9a-fA-F_]+)"  # 0x_100
     r"|[+-]?[0-9][0-9_]*"  # 1_024
 )
-_SV_PARAM_ASSIGN_RE = re.compile(r"\b([A-Za-z_]\w*)\s*=\s*(.+)$", re.S)
-_SV_NAMED_PARAM_RE = re.compile(r"\.\s*([A-Za-z_]\w*)\s*\(")
+_SV_IDENTIFIER = r"[A-Za-z_][A-Za-z0-9_$]*"
+_SV_PARAM_ASSIGN_RE = re.compile(rf"(?<![\w$])({_SV_IDENTIFIER})\s*=\s*(.+)$", re.S)
+_SV_NAMED_PARAM_RE = re.compile(rf"\.\s*({_SV_IDENTIFIER})\s*\(")
 
 
 def _strip_sv_comments(text: str) -> str:
@@ -515,7 +557,7 @@ def _split_sv_top_level_commas(text: str) -> list[str]:
 
 
 def _parse_sv_int(expression: str) -> int:
-    """Parse an unsigned SystemVerilog integer literal or decimal/hex integer."""
+    """Parse an integer literal, rejecting digits that overflow an explicit SV width."""
     token = expression.strip()
     number = _SV_NUMBER_RE.fullmatch(token)
     if number is None:
@@ -526,8 +568,15 @@ def _parse_sv_int(expression: str) -> int:
     match = _SV_LITERAL_RE.match(cleaned)
     if match is not None:
         base_map = {"b": 2, "d": 10, "h": 16, "o": 8}
-        return int(match.group(3), base_map[match.group(2).lower()])
-    return int(cleaned, 0)
+        value = int(match["digits"], base_map[match["radix"].lower()])
+        if match["width"] is not None:
+            width = int(match["width"])
+            if width == 0 or value.bit_length() > width:
+                raise ValueError(
+                    f"integer literal does not fit its width: {expression!r}"
+                )
+        return value
+    return int(cleaned, 10)
 
 
 def _parse_sv_module_param_defaults(text: str, module_name: str) -> dict[str, str]:
@@ -573,7 +622,8 @@ def board_vector_config(
     A scalar board (``VECTOR=0``) returns ``(0, False)``; a vector board
     (``VECTOR=1``) returns ``(VLEN, bool(VECTOR_ADVERTISE))``. When ``vector``
     is true on ``vcu118``, applies the opt-in ``VECTOR=1`` / ``VECTOR_ADVERTISE=1``
-    synthesis generics to the top module.
+    synthesis generics to the top module. Sized parameter literals must fit
+    their declared width.
     """
     if board not in BOARD_CONFIG:
         raise ValueError(f"Unknown board: {board}")
@@ -797,15 +847,18 @@ def vector_app_make_vars(
         vector=vector,
         project_root=project_root,
     )
-    if resolved is None:
+    if resolved is None and app_name not in MATRIX_APPS:
         return {}
 
-    effective_vlen, effective_advertise = resolved
+    # The BF16 test has a fixed VLEN 256 image.
+    effective_vlen, effective_advertise = resolved or (256, None)
     managed = (
         frozenset({"VEC_VLEN", "VEC_ADVERTISE"})
         if effective_advertise is not None
         else frozenset({"VEC_VLEN"})
     )
+    if app_name in MATRIX_APPS:
+        managed = managed.union(MATRIX_SWITCHES)
     inherited = environment.get("EXTRA_CFLAGS", "")
     other_tokens, inherited_values = _parse_cflag_macro_tokens(
         inherited, managed, source="EXTRA_CFLAGS"
@@ -819,7 +872,7 @@ def vector_app_make_vars(
             f"which conflicts with selected VEC_VLEN={effective_vlen}; "
             f"pass --vlen {inherited_values['VEC_VLEN']} or unset EXTRA_CFLAGS"
         )
-    defines = [f"-DVEC_VLEN={effective_vlen}"]
+    defines = [f"-DVEC_VLEN={effective_vlen}"] if resolved is not None else []
     if effective_advertise is not None:
         want_adv = int(effective_advertise)
         if (
@@ -837,6 +890,27 @@ def vector_app_make_vars(
                 f"pass {flag} or unset EXTRA_CFLAGS"
             )
         defines.append(f"-DVEC_ADVERTISE={want_adv}")
+    if app_name in MATRIX_APPS:
+        profile = MatrixProfile.from_env(
+            environment, bool(effective_vlen), effective_vlen or 256
+        )
+        if app_name in MATRIX_TEST_APPS and app_name not in enabled_matrix_tests(
+            profile
+        ):
+            raise ValueError(
+                f"{app_name} requires its Zvvm datapath on the selected image"
+            )
+        for key, value in zip(
+            MATRIX_SWITCHES,
+            (profile.has_state, profile.tile, profile.integer, profile.bf16),
+            strict=True,
+        ):
+            if key in inherited_values and inherited_values[key] != int(value):
+                raise ValueError(
+                    f"EXTRA_CFLAGS conflicts with selected {key}={int(value)}"
+                )
+            if value:
+                defines.append(f"-D{key}=1")
     return {"EXTRA_CFLAGS": shlex.join([*other_tokens, *defines])}
 
 
@@ -1027,19 +1101,32 @@ def compile_app_for_board(
         return False
 
 
+def _image_bytes(path: Path, capacity: int) -> int:
+    """Count the bytes loaded by a dense JTAG image, one word per line."""
+    size = 0
+    with path.open() as image:
+        for line in image:
+            if not re.fullmatch(r"[0-9a-fA-F]{8}\n?", line):
+                raise ValueError(f"{path.name} contains invalid 32-bit image words")
+            size += 4
+            if size > capacity:
+                raise ValueError(f"{path.name} exceeds its {capacity}-byte window")
+    return size
+
+
 def inspect_debug_elf(
     elf: bytes,
     require_dwarf: bool,
     *,
-    empty_ddr: bool = False,
+    ddr_image_bytes: int | None = None,
     ddr_bytes: int = 1 << 30,
 ) -> tuple[int, bool, bool]:
     """Return (entry, has_main, writable_ddr) for a bare-metal ELF.
 
     ``has_main`` is true when a ``main`` symbol lies inside an executable
     section, and ``writable_ddr`` when the ELF initializes writable data in the
-    board DDR region starting at 0x8000_0000. An empty image is only valid
-    without initialized DDR content. Every table, string, and payload
+    board DDR region starting at 0x8000_0000. When supplied, the dense image
+    must cover all initialized DDR bytes. Every table, string, and payload
     access is bounds-checked. Extended ELF section counts are not supported;
     these small bare-metal images do not use them. A malformed ELF must fail
     before target discovery.
@@ -1083,14 +1170,22 @@ def inspect_debug_elf(
     writable_ddr = False
 
     def initializes_ddr(address: int, size: int) -> bool:
-        in_ddr = (
-            size > 0
-            and address < 0x80000000 + ddr_bytes
-            and address + size > 0x80000000
-        )
-        if in_ddr and empty_ddr:
+        # Both bare-metal linkers load initialized DDR in place. Gaps
+        # before a section consume space in the dense image as well.
+        base = 0x80000000
+        end = address + size
+        if not size or end <= base:
+            return False
+        if address < base or end > base + ddr_bytes:
+            raise ValueError("initialized ELF data outside the board DDR window")
+        if ddr_image_bytes == 0:
             raise ValueError("sw_ddr.txt is empty but the ELF initializes DDR")
-        return in_ddr
+        if ddr_image_bytes is not None and end - base > ddr_image_bytes:
+            raise ValueError(
+                f"sw_ddr.txt covers {ddr_image_bytes} bytes but the ELF needs "
+                f"at least {end - base} bytes"
+            )
+        return True
 
     for section in sections:
         name = string(names, section[0])
@@ -1291,23 +1386,32 @@ def validate_prebuilt_app(
             raise ValueError(
                 "prebuilt vector length or advertisement differs; run --build-only first"
             )
+    if app_name in MATRIX_APPS:
+        managed = frozenset(MATRIX_SWITCHES)
+        _, expected = _parse_cflag_macro_tokens(
+            (make_vars or {}).get("EXTRA_CFLAGS", ""),
+            managed,
+            source="vector make_vars",
+        )
+        _, actual = _parse_cflag_macro_tokens(
+            config.get("CFLAGS", ""), managed, source="prebuilt CFLAGS"
+        )
+        if any(expected.get(key, 0) != actual.get(key, 0) for key in managed):
+            raise ValueError(
+                "prebuilt Zvvm configuration differs, run --build-only first"
+            )
+    if not _image_bytes(app_dir / "sw.txt", 256 << 10):
+        raise ValueError("sw.txt is empty")
+    aperture = ddr_bytes if ddr_bytes is not None else 1 << 30
+    image_bytes = _image_bytes(app_dir / "sw_ddr.txt", aperture)
     entry, has_main, writable_ddr = inspect_debug_elf(
         (app_dir / "sw.elf").read_bytes(),
         debug,
-        empty_ddr=(app_dir / "sw_ddr.txt").stat().st_size == 0,
-        ddr_bytes=ddr_bytes if ddr_bytes is not None else 1 << 30,
+        ddr_image_bytes=image_bytes,
+        ddr_bytes=aperture,
     )
-    for name in ("sw.txt", "sw_ddr.txt"):
-        words = (app_dir / name).read_text().splitlines()
-        if (
-            name == "sw.txt" or effective_memory == "ddr" or writable_ddr
-        ) and not words:
-            raise ValueError(f"{name} is empty")
-        if any(
-            len(word) != 8 or any(c not in "0123456789abcdefABCDEF" for c in word)
-            for word in words
-        ):
-            raise ValueError(f"{name} contains invalid 32-bit image words")
+    if effective_memory == "ddr" and not image_bytes:
+        raise ValueError("sw_ddr.txt is empty")
     # Only common.mk builds consume the board aperture through CFLAGS.
     # Recognize standalone_asm.mk by its own fields so a damaged common.mk
     # stamp missing CFLAGS cannot bypass the capacity check.
@@ -1405,7 +1509,7 @@ def main() -> None:
         action="store_const",
         const="performance",
         help=(
-            "CoreMark-PRO performance/score run: disable validation and use "
+            "CoreMark-PRO performance sample with validation disabled and "
             "hardware-sized iteration presets"
         ),
     )
@@ -1418,6 +1522,12 @@ def main() -> None:
             "CoreMark-PRO validation run: enable official result checking "
             "(iterations collapse to one validation pass)"
         ),
+    )
+    parser.add_argument(
+        "--coremark-pro-submission-iters",
+        type=int,
+        metavar="N",
+        help="build one full DDR sample with N iterations for sweep_coremark_pro.py --official",
     )
     coremark_pro_diagnostic = parser.add_mutually_exclusive_group()
     coremark_pro_diagnostic.add_argument(
@@ -1509,7 +1619,8 @@ def main() -> None:
         help=(
             "The image has the vector unit (default VLEN 256 unless --vlen selects "
             "128 or 512, misa.V advertised, vector apps other than vec_bf16_test "
-            "enabled, V in Linux DTB; "
+            f"enabled, V in Linux DTB; {VCU118_VECTOR_CLOCK_FREQ} Hz CPU clock with "
+            "--no-rvy-hybrid; "
             "default: on, but off for vcu118 with --no-rvy-hybrid)"
         ),
     )
@@ -1613,12 +1724,12 @@ def main() -> None:
     if is_coremark_pro and args.coremark_pro_mode is None:
         parser.error(
             "CoreMark-PRO workloads require either -v0 or -v1. Use -v0 for "
-            "performance/score runs with hardware-sized iterations; use -v1 "
+            "performance samples with hardware-sized iterations and -v1 "
             "for validation runs that check workload correctness."
         )
     if not is_coremark_pro and args.coremark_pro_mode is not None:
         parser.error("-v0 and -v1 are only valid for CoreMark-PRO workloads")
-    if not is_coremark_pro and (
+    diagnostics = (
         args.coremark_pro_disable_free
         or args.coremark_pro_guard_free
         or args.coremark_pro_evict_free
@@ -1626,7 +1737,18 @@ def main() -> None:
         or args.coremark_pro_trace
         or args.coremark_pro_parser_gen_ref
         or args.coremark_pro_parser_size is not None
+    )
+    if args.coremark_pro_submission_iters is not None and (
+        not is_coremark_pro
+        or not args.ddr
+        or diagnostics
+        or args.debug
+        or not 1 <= args.coremark_pro_submission_iters < 2**31
     ):
+        parser.error(
+            "submission samples require CoreMark-PRO, --ddr, a positive iteration count and no diagnostics"
+        )
+    if not is_coremark_pro and diagnostics:
         parser.error(
             "CoreMark-PRO diagnostic flags are only valid for CoreMark-PRO workloads"
         )
@@ -1686,12 +1808,18 @@ def main() -> None:
         ).read()
 
     recorded_clock: int | None = None
+    image_switches: dict[str, str] = {}
 
     def check_vcu118_image(target: str | None) -> int | None:
         """Check the selected image profile and return its vector width."""
         nonlocal recorded_clock
         try:
             vcu118_meta = read_profile(target)
+            if vcu118_meta is not None:
+                for name, value in recorded_switches(vcu118_meta).items():
+                    if os.environ.get(name, value) != value:
+                        parser.error(f"{name} disagrees with the recorded VCU118 image")
+                    image_switches[name] = value
         except (OSError, ValueError) as error:
             parser.error(str(error))
         if vcu118_meta is not None:
@@ -1828,6 +1956,7 @@ def main() -> None:
             vlen=app_vlen,
             vec_advertise=args.vec_advertise,
             vector=vcu118_vector,
+            environment={**os.environ, **image_switches},
         )
     except (OSError, ValueError) as error:
         parser.error(str(error))
@@ -1888,6 +2017,11 @@ def main() -> None:
                 "board": args.board,
                 "vector": expected_linux_vector,
                 "vlen": expected_linux_vlen,
+                "matrix": MatrixProfile.from_env(
+                    image_switches or os.environ,
+                    expected_linux_vector,
+                    expected_linux_vlen or 256,
+                ),
                 "clk_hz": clock_freq,
                 "mem_limit": mem_limit,
             }
@@ -1941,6 +2075,12 @@ def main() -> None:
     except ValueError as error:
         parser.error(str(error))
 
+    if args.coremark_pro_submission_iters is not None:
+        mode = "-v1" if args.coremark_pro_mode == "validation" else "-v0"
+        make_vars["COREMARK_PRO_SUBMISSION"] = "1"
+        make_vars["COREMARK_PRO_RUN_ARGS"] = (
+            f"-c1 -w1 {mode} -i{args.coremark_pro_submission_iters}"
+        )
     if args.coremark_pro_parser_gen_ref or args.coremark_pro_parser_size is not None:
         if args.coremark_pro_parser_size is None:
             parser_dataset_args = "-g1"
@@ -1957,6 +2097,8 @@ def main() -> None:
         make_vars["FROST_MEMORY_FENCE_WRITES"] = "1"
     if args.coremark_pro_trace:
         make_vars["COREMARK_PRO_TRACE"] = "1"
+    if args.software_app in {"linux_boot", "opensbi_smoke"}:
+        make_vars.update(image_switches)
     if vector_make_vars:
         make_vars.update(vector_make_vars)
     if is_coremark_pro:
@@ -1982,9 +2124,9 @@ def main() -> None:
                     f"reference for {args.coremark_pro_parser_size} byte XML"
                 )
         if make_vars.get("COREMARK_PRO_OFFICIAL") == "1":
-            print("  CoreMark-PRO mode: official hardware")
+            print("  CoreMark-PRO mode: full hardware workload")
         if args.coremark_pro_mode == "performance":
-            print("  CoreMark-PRO run type: performance/score (-v0)")
+            print("  CoreMark-PRO run type: performance sample (-v0)")
         elif args.coremark_pro_mode == "validation":
             print("  CoreMark-PRO run type: validation (-v1)")
     if vector_config is not None:

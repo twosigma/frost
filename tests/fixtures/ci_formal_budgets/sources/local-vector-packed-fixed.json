@@ -1,0 +1,5 @@
+{
+  "local-vector-packed-fixed": {
+    "description": "One complete registered task per fresh frost container with eight build jobs. Wall time includes test_run_formal.py. Memory is the cgroup v2 peak in bytes. Earlier proof measurements remain in observations and the memory bound keeps the higher peak."
+  }
+}

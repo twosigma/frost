@@ -1,9 +1,9 @@
 # FPGA Build and Deployment
 
-These tools run natively on the Linux host, not in Docker. They need Vivado
-(validated with 2025.2), Python 3.12+, a JTAG cable, and the
-[RISC-V toolchain](../docs/tooling.md#shared-risc-v-toolchain) on PATH or in
-`linux/build-mmu/host/bin`. The FPGA tools support X3 and VCU118.
+Run these tools on the Linux host. Builds use Vivado 2025.2, Python 3.12+
+and the [RISC-V toolchain](../docs/tooling.md#shared-risc-v-toolchain).
+Programming and software loading use a JTAG cable. The tools support X3
+and VCU118.
 
 The [coupled out-of-context fixtures](ooc/README.md) have a separate source
 manifest, frontend sweep, and native checkpoint workflow. Their templates
@@ -17,9 +17,9 @@ and generated files stay outside the board build.
 ./fpga/load_software/load_software.py x3 coremark   # build and load an application
 ```
 
-The FPGA image boots Hello World. By default, the loader rebuilds the
-application, writes its DDR image on a DDR-equipped board, then writes low
-BRAM. It writes only the image ranges. The loader skips an empty DDR image
+The X3 image starts Hello World. The VCU118 image starts the flash boot ROM.
+By default the loader rebuilds the application and writes its DDR payload
+before loading low BRAM. It writes only the image ranges. The loader skips an empty DDR image
 and transfers even a single word when present. The UART console runs at
 **115200 baud, 8N1**.
 
@@ -34,10 +34,16 @@ netlist checkpoint is rejected unless its capacity is recorded and matches
 the board; restart at synthesis after changing the DDR map.
 
 The cache hierarchy uses one coherent hart and an S/M home.
-`netlist_config.json` uses schema `x3_netlist_config_v6`. Checkpoint reuse
-requires this schema and matching CPU clock divider, DDR capacity, GTY RX
+`netlist_config.json` uses schema `x3_netlist_config_v8`. Checkpoint reuse
+requires this schema and matching FP lane count, CPU clock divider, DDR capacity, GTY RX
 equalization (`FROST_GTY_RX_EQ` / `--gty-rx-eq`), and
 [vector and floating-point switches](#vector-and-floating-point-switches).
+
+Start again at synthesis after changing a parameter fixed in the board
+RTL, such as the X3 DDR instruction cache size (`L1I_CACHE_BYTES`, 64 KiB).
+The saved configuration omits that parameter, so a matching configuration
+can still reuse a checkpoint with the old cache. The recorded
+`normal_fetch_lines` controls the separate Normal-memory instruction cache.
 
 ## Programming the FPGA
 
@@ -83,17 +89,26 @@ connection does not stop the server or release the cable.
 Run with `--help` for the list of applications. CoreMark-PRO needs `-v1`
 (validation) or `-v0` (performance, with registry-configured iterations).
 VCU118 iteration budgets are estimates derived from the X3 settings. The
-sweep checks each run's reported duration against the score-rule minimum.
-The loader first puts the CPU in reset, then writes DDR and low BRAM, and its
-last write releases the CPU. However long a load takes, the CPU cannot run a
-partial image. A load that fails or is interrupted between those two writes
-leaves the CPU and its debug module in reset until another load completes or the
-FPGA is reprogrammed. An older FPGA image releases the CPU on a timer instead
-(see the [board guide](../boards/README.md#jtag-based-software-loading)).
+single performance sweep warns if a sample lasts less than ten seconds.
+See [Collecting CoreMark-PRO results](#collecting-coremark-pro-results)
+for the full submission procedure.
+The loader holds the CPU in reset while writing DDR and low BRAM. It sends
+the release command after both images are written. The
+[loading protocol](../boards/README.md#jtag-based-software-loading) explains
+when the CPU leaves reset and what happens if a load is interrupted.
 The loader tells the two JTAG-AXI masters apart by cell name or protocol,
 without writing, and stops if they do not settle which is which.
-The Tcl loader skips blank lines. Before opening the target it rejects a BRAM
-file that has no data words or more than the low BRAM's 65,536.
+The Tcl loader skips blank lines. Any other line that is not exactly eight hex
+digits stops it with the file name and line number. It checks the whole BRAM
+file before opening the target, and also rejects one that has no data words or
+more than the low BRAM's 65,536. It checks the whole DDR file after putting the
+CPU in reset and before the first DDR write, so a bad DDR file leaves the CPU
+in reset like any other failed load. The JTAG memory window holds 1 GiB on
+X3 and 2 GiB on VCU118. Images larger than 1 GiB require a verified VCU118
+device, even for a direct Tcl call without a board name. The loader rejects
+images beyond the window and stops if the word count changes during the
+transfer. The DDR helper limits each burst to
+256 words or the smaller requested limit and splits it at 4 KiB boundaries.
 
 | Option | Behavior |
 |--------|----------|
@@ -105,7 +120,7 @@ file that has no data words or more than the low BRAM's 65,536.
 | `--vlen BITS` | Override `VEC_VLEN` for vector-width applications (`128`, `256`, or `512`; `vec_state_test` also accepts `0` for scalar). With `linux_boot` on a VCU118 `--vector` image built with `build.py --vlen`, names Zvl32b up to Zvl<BITS>b in the device tree |
 | `--vec-advertise` / `--no-vec-advertise` | Override `VEC_ADVERTISE` (`1` or `0`) for `vec_state_test` |
 | `--rvy-hybrid` / `--no-rvy-hybrid` | Whether the image has the [RVY hybrid design](#rvy-design), `build.py`'s default. The default is the recorded VCU118 image's setting, else on |
-| `--vector` / `--no-vector` | Select the VCU118 vector or scalar configuration (default: vector, but scalar with `--no-rvy-hybrid`). Vector mode selects the vector CPU clock, enables the vector-unit applications (except `vec_bf16_test`, which loads on X3 only), defaults `VEC_ADVERTISE` to `1`, and advertises V and the implemented Zv extensions in the generated Linux device tree. For X3 the loader always uses the vector configuration and has no option for an image built with `build.py x3 --no-vector`. |
+| `--vector` / `--no-vector` | Select the VCU118 vector or scalar configuration (default: vector, but scalar with `--no-rvy-hybrid`). Vector mode selects the vector CPU clock (125 MHz default for RVY hybrid; 100 MHz with `--no-rvy-hybrid`), enables the vector-unit applications (except `vec_bf16_test`, which the Python loader selects on X3 only), defaults `VEC_ADVERTISE` to `1`, and advertises V and the implemented Zv extensions in the generated Linux device tree. For X3 the loader always uses the vector configuration and has no option for an image built with `build.py x3 --no-vector`. |
 
 `--debug` and `--skip-build` apply to single-ELF applications. With
 `--build-only`, composite applications `linux_boot` and `opensbi_smoke`
@@ -114,9 +129,11 @@ skip the single-ELF checks and omit both the configuration hash and
 
 Prebuilt applications using `common.mk` need a DDR capacity in `CFLAGS`
 matching the board. Applications using `standalone_asm.mk` record assembler
-flags instead. The loader still checks their ELF addresses against the
-board's memory map. Even a single initialized DDR word needs a nonempty
-`sw_ddr.txt` and a working DDR master. `--skip-build` does not check whether
+flags instead. Prebuilt images must fit their BRAM and DDR windows.
+The dense `sw_ddr.txt` starts at `0x80000000` and must reach the last
+initialized DDR byte in the ELF, including gaps between sections. Even
+one word needs a working DDR master. The length check does not compare
+the file contents to the ELF. `--skip-build` does not check whether
 the sources have changed. Rebuild to load the current sources. Keep the
 build files in place until the load finishes and debug with the ELF you
 loaded. The CoreMark-PRO workloads share a build directory, so building
@@ -149,6 +166,42 @@ distinguish each width and advertisement configuration, and `--skip-build`
 rejects mismatched prebuilt images. Conflicting `VEC_VLEN` or `VEC_ADVERTISE`
 definitions in an inherited `EXTRA_CFLAGS` environment variable are rejected.
 
+## Collecting CoreMark-PRO results
+
+Use a clean checkout with the pinned CoreMark-PRO submodule initialized.
+Program the board first. Supply the file that matches the loaded image and
+its source revision (defaults to `HEAD`). The sweep hashes the file. It
+cannot verify which image is running. Check that the board configuration,
+including `FROST_CPU_CLK_HZ` if set, matches that image.
+
+```bash
+./fpga/sweep_coremark_pro.py --board x3 --official ~/private/run1 \
+    --image "$IMAGE" --image-commit "$REVISION" --iteration-multiplier 3
+```
+
+Choose a new directory outside Git. The sweep runs all nine workloads
+from DDR with the full reference data and the original MITH entry point.
+For a VCU118 vector configuration add `--loader-extra=--vector`. Each pass
+runs one verification (`-v1`) followed by three timings (`-v0`) per workload.
+Both SingleCore and MultiCore use one context and one worker on a single
+core. The second pass measures the best available concurrency separately.
+
+The sweep keeps one UART log per workload. Only a complete run writes
+`result.json`, with image and source identifiers, clock, memory, compiler,
+flags, sample rates, medians and both marks. As in the upstream Perl tools,
+rates round to two decimals before taking each median. Keep these files
+private until the owner has submitted the result. Each new figure needs
+its own submission.
+
+Every sample must span at least 1,000 timer ticks. Each timing must also
+last at least ten seconds. Verification always takes one iteration. The
+registry counts suit the regression sweep and are too short for a submission
+on X3, so the example triples them. If a timing is still short, start a fresh
+run with a larger `--iteration-multiplier`.
+`--timeout` covers building, loading and running each sample, including
+untimed input preparation. A loader failure, missing report or validation
+error stops the sweep.
+
 ## Divided-clock builds
 
 `--cpu-clock-div N` divides the CPU clock by N for functional testing. UART,
@@ -161,9 +214,11 @@ a final checkpoint. Divided-clock builds skip the root README utilization update
 Loading and hardware regression assume the design's default clock: half rate
 for the default RVY design and full rate with `--no-rvy-hybrid`. For another
 divider, set `FROST_CPU_CLK_HZ` to the actual clock; this also sets the clock in
-the Linux device tree and turns off the full-rate benchmark score gates. Set
-`actual_hz` in Hz from the selected build configuration before running the
-examples below (or replace the parameter expansion with that integer value).
+the Linux device tree and turns off the full-rate benchmark score gates.
+[CoreMark® comparisons](#coremark-results) for DDR workloads use the configured
+CPU clock and the DDR clock specified by the board design. Set `actual_hz` in
+Hz from the selected build configuration before running the examples below (or
+replace the parameter expansion with that integer value).
 
 ```bash
 ./fpga/build/build.py x3 --cpu-clock-div 4
@@ -191,56 +246,84 @@ does not refresh the utilization table in the top-level README. The loader and
 vector configuration, including the device tree they build for Linux, so use
 the default image for vector applications and Linux.
 
-VCU118 includes the vector unit by default, but with `--no-rvy` only when
-`--vector` is given. The build enables it (`VLEN=256`, `VECTOR=1`, `VECTOR_ADVERTISE=1`), places
+The [lane build guide](build/README.md) gives the `--vector-fp-lanes` choices
+and defaults for each target.
+When the Linux device tree gives no vector length, the ISA probe can take
+it from the VCU118 image selection or the board's vector parameter binding.
+
+VCU118 includes the vector unit by default, while with `--no-rvy` it leaves the
+unit off unless `--vector` is given. The build enables it (`VLEN=256`,
+`VECTOR=1`, `VECTOR_ADVERTISE=1`), places
 `gen_vector_unit.u_vec_unit` in its own SLR1 pblock (`pblock_vec_slr1`, via
-`boards/vcu118/constr/vcu118_vector.xdc`), selects the matching VCU118
-vector clock configuration in the MMCM, DDR block design, and boot ROM, and
+`boards/vcu118/constr/vcu118_vector.xdc`), selects the 100 MHz CPU clock in
+the MMCM, DDR block design, and boot ROM, and
 runs `AggressiveExplore` first-pass routing followed by up to three
 `AggressiveExplore` physical-optimization passes after routing. Load
-software and run regressions against such an image with `--vector` (and
-`--vlen 128` or `512` when built at a non-default width). Non-default VLEN
-builds (`128`, `512`) are supported over JTAG loading only; SPI flash boot
-supports only scalar and default `VLEN=256` images.
+software and run regressions against that FPGA image with `--vector` (and
+`--vlen 128` or `512` when built at a non-default width). For `--no-rvy-hybrid`,
+the VCU118 flash tools support all three vector widths and the scalar
+configuration; RVY hybrid flash builds provide default device trees for scalar
+and VLEN 256.
 See the [VCU118 guide](../boards/vcu118/README.md).
 
 For X3, `--normal-fetch-lines 256` retains the default 8 KiB instruction cache for Normal memory. `--normal-fetch-lines 512` selects 16 KiB without changing the DDR L1I capacity. The capacity is recorded with the synthesized checkpoint; resumed builds must request the same value. Simulation exposes the corresponding `NORMAL_FETCH_LINES` top-level parameter.
 
 ## Vector and floating-point switches
 
-`build.py` passes these environment variables to synthesis on both boards. Each
-must be `0` or `1`, and an unset variable has its default:
+`build.py` passes the selected environment variables to synthesis.
+`FROST_VEC_MUL_LANES` accepts `4` or `8` with `--vector --vlen 512`.
+Four lanes use two beats per destination register. The remaining switches
+accept `0` or `1`. An unset variable uses its default.
 
 | Variable | Default |
 | --- | --- |
-| `FROST_VEC_FP_ROLLING` | `1` |
+| `FROST_VEC_MUL_LANES` | `8` at VLEN 512 only |
+| `FROST_VEC_FP_ROLLING` | `1` with 256-bit or 512-bit vectors, otherwise `0` |
 | `FROST_VECTOR_DOT4` | `1` |
-| `FROST_DOT_FP_PAIR` | `1` |
+| `FROST_DOT_FP_PAIR` | `1` with 256-bit or 512-bit vectors and `FROST_VECTOR_DOT4=1`, otherwise `0` |
 | `FROST_ZFBFMIN` | `1` |
 | `FROST_VECTOR_ZVFBFMIN` | `1` |
 | `FROST_VECTOR_ZVFBFWMA` | `1` |
-| `FROST_VECTOR_BF16_ROLLING` | `1` (follows `FROST_VECTOR_ZVFBFMIN` at `VLEN=256`) |
+| `FROST_VECTOR_BF16_ROLLING` | `1` with 256-bit or 512-bit vectors and `FROST_VECTOR_ZVFBFMIN=1`, otherwise `0` |
 | `FROST_VECTOR_ZVFH` | `1` |
 | `FROST_VEC_EARLY_LOAD` | `1` |
 | `FROST_VEC_STRIDE_SPAN` | `1` |
 | `FROST_VEC_FAST_TURN` | `1` |
 | `FROST_VEC_SUM_UNIT` | `1` |
 | `FROST_VECTOR_ZVVM_STATE` | `0` |
-| `FROST_VECTOR_ZVVM_TILE` | `0` |
-| `FROST_VECTOR_ZVVM_INT` | `0` |
-| `FROST_VECTOR_ZVVM_BF16` | `0` |
+| `FROST_VECTOR_ZVVM_TILE` | `1` with vectors, otherwise `0` |
+| `FROST_VECTOR_ZVVM_INT` | `1` with vectors, otherwise `0` |
+| `FROST_VECTOR_ZVVM_BF16` | `1` with vectors, otherwise `0` |
+
+An override needs a matching directive in the checked-out CPU or vector
+package. Examples inside comments or strings do not make a switch available.
 
 ```bash
 FROST_VEC_FP_ROLLING=0 ./fpga/build/build.py x3 --stop-after synth
 FROST_VEC_FP_ROLLING=0 ./fpga/build/build.py x3 --start-at opt
 ```
 
-The generated device tree withholds BF16 tokens for rolling profiles,
-including the VLEN 256 vector default. With `FROST_VECTOR_BF16_ROLLING=0`
-in both build and packaging, the tree lists the enabled BF16 extensions.
+The generated tree lists each enabled BF16 extension in both ISA
+properties with either lane count. The default VLEN 256 and 512 vector builds use BF16 read-ahead.
+Two lanes use `FROST_VECTOR_BF16_ROLLING` for the dedicated reader.
+Four lanes use `FROST_VEC_FP_ROLLING` for all BF16 forms.
+X3 defaults to four lanes. VCU118 defaults to two. Both support four
+lanes at VLEN 256 and VCU118 supports four at VLEN 512.
+Use the same switches for the build and packaging.
 
-The `vec_bf16_test` program loads on X3 only: it needs `VLEN=256`, which a
-VCU118 vector build need not select. It expects each BF16 instruction to run or
+Vector builds at VLEN 128, 256 and 512 enable all three matrix datapaths
+by default and publish all six matrix extensions. `Zvvbf16fp32mm` is
+independent of BF16 read-ahead. Each enabled datapath requests the upper
+`vtype` fields. Set `FROST_VECTOR_ZVVM_STATE=1` to request those fields
+with the three datapaths off. Set all four `FROST_VECTOR_ZVVM_*` switches
+to `0` for the base vector configuration. An explicit `1` requires a vector
+unit. See [Linux discovery](../linux/README.md#integrated-matrix-extension)
+for the device tree names, packaging override and ISA probe.
+
+The Python loader and regression CLI offer `vec_bf16_test` on
+X3 only. Simulation also supports `VLEN=512`. Direct Tcl loading uses the
+supplied image and application name. The caller selects the matching width.
+The program expects each BF16 instruction to run or
 trap according to the switches compiled into it. Without `EXTRA_CFLAGS`, it
 expects the three default BF16 extensions (`Zfbfmin`, `Zvfbfmin`, `Zvfbfwma`)
 and binary16 (`Zvfh`) to be enabled, matching a default X3 image:
@@ -268,22 +351,26 @@ packages in the checkout do not read, since synthesis would ignore it.
 `FROST_DOT_FP_PAIR=1` needs RTL that can run an FP instruction beside packed
 dots.
 
-`build_step.tcl` defines every switch for synthesis with the environment's value
-or its default, and stops if the Vivado fileset already holds another
-definition. The checkpoint therefore records the values synthesis compiled.
+`build_step.tcl` uses the environment value or the default and stops if the
+Vivado fileset holds a conflicting definition. On targets without the required
+hardware, it can omit an unset rolling or pairing macro so the RTL selects
+the effective default.
 
-The synthesized checkpoint records every value, in `netlist_config.json` on
-X3 (`x3_netlist_config_v6`) and `vcu118_netlist_config.json` on VCU118
-(`vcu118_netlist_config_v2`). Both schemas also record the resolved NIC GTY
-receive equalizer (`gty_rx_eq`: `LPM` by default, including unset or empty
-`FROST_GTY_RX_EQ`, or `DFE`, case-sensitive; `--gty-rx-eq` is also accepted and
-must agree with `FROST_GTY_RX_EQ` if both are set). A resume, fork
+The synthesized checkpoint records the resolved values in `netlist_config.json`
+on X3 (`x3_netlist_config_v8`) and `vcu118_netlist_config.json` on VCU118
+(`vcu118_netlist_config_v3`). Both record `vector_fp_lanes` as 2 or 4 for a
+vector build and 0 for a scalar build. A switch record missing only
+`FROST_VECTOR_DOT4` uses the historical value `1`. Both schemas also record the
+resolved NIC GTY receive equalizer (`gty_rx_eq`). The mode is `LPM` by default,
+including when `FROST_GTY_RX_EQ` is unset or empty. The mode names `LPM` and
+`DFE` are case-sensitive. `--gty-rx-eq` must agree with `FROST_GTY_RX_EQ` if
+both are set. A resume, fork
 (`--snapshot-physopt-from`), sweep, report promotion, or FPGA image handoff must
-match the checkpoint's switches and `gty_rx_eq` before opening or copying the
+match the checkpoint's FP lane count, switches and `gty_rx_eq` before opening or copying the
 checkpoint or launching Vivado. Older checkpoints without a recorded `gty_rx_eq`
 are treated as unknown and require a new synthesis. An X3 build with a
-non-default switch or `FROST_GTY_RX_EQ=DFE` does not refresh the utilization
-table in the top-level README.
+non-default switch, `--vector-fp-lanes 2` or `FROST_GTY_RX_EQ=DFE` does
+not refresh the utilization table in the top-level README.
 
 ## Cluster memory links
 
@@ -313,7 +400,7 @@ default clock is slower:
 | Board | Default (RVY hybrid) | `--no-rvy` |
 |---|---|---|
 | X3 | 161.1 MHz, vector (`--cpu-clock-div 2`) | 322.3 MHz, vector |
-| VCU118 | 125 MHz, vector; 100 MHz with `--no-vector` | 200 MHz, scalar; 162.5 MHz with `--vector` |
+| VCU118 | 125 MHz, vector; 100 MHz with `--no-vector` | 200 MHz, scalar; 100 MHz with `--vector` |
 
 `--no-rvy` alone restores the design without RVY and all its defaults. The
 VCU118's `--cpu-clock-hz` takes 100, 125, 150 or 162.5 MHz for an RVY build with
@@ -441,8 +528,11 @@ image after a debugger crash, or when initialized DDR data must be restored.
 ## Hardware regression
 
 The runner selects the bare-metal checks for the target. It runs the
-debug-port check where configured, all nine CoreMark-PRO workloads, and
-Debian from an NFS root, then checks DDR ECC where supported.
+debug-port check where configured, nine bare-metal CoreMark variants, all
+nine CoreMark-PRO workloads and Debian from an NFS root. The CoreMark-PRO
+stage uses one performance sample per workload for regression checks. Four
+CoreMark variants run after the Debian checks in the same session. The DDR
+ECC check runs last where supported.
 Prepare the [Debian export](../docs/debian_nfsroot.md#hardware-regression) and
 describe it in the Git-ignored `fpga/site.env`:
 
@@ -470,8 +560,9 @@ write access to its `usr/local/bin`, and a Linux cross compiler
 (`FROST_LINUX_CROSS_COMPILE` overrides discovery). It boots the pinned Debian
 kernel with the matching initramfs from the export. `FROST_LINUX_KERNEL`,
 `FROST_LINUX_INITRD` and `FROST_LINUX_DTB` (or `--linux-dtb`) override the
-packed inputs. Environment variables override `site.env`. Before the first stage the runner
-checks the NFS setup and any supplied DTB's header and size. A preflight failure
+packed inputs. Environment variables override `site.env`. Before the first
+stage the runner builds or reuses the test userspace and firmware and checks
+`dtc`, the NFS setup and any supplied DTB's header and size. A preflight failure
 exits with status 1. With `--keep-going`, other stages run and `linux_boot`
 reports `ENV_FAIL`. A supplied DTB's vector settings are checked when the
 runner reaches `linux_boot`. A mismatch stops the run there. The runner also
@@ -485,15 +576,21 @@ liveness unknown. On VCU118 it expects zero CPU-visible ECC polls because
 the controller's ECC registers are accessed through JTAG. The stage runs the
 debugfs scrub self-test and requires its pass line and counters. With
 `patrol_seconds=10`, it requires patrol progress and a full pass within 150
-one-second waits, then reloads the module at the daily default.
+one-second waits, then reloads the module at the daily default and checks
+that the bound device exposes its patrol line count again.
 
-The `debug_port` stage, which follows `hello_world`, checks the debug
-transport through OpenOCD (`debug/hw_debug_check.tcl`): it reads `dtmcs` over
-JTAG and `dmstatus` and `hartinfo` over the debug module interface, halts the
-running hart, reads `dpc`, resumes it, and reads `dtmcs` (without clearing
-sticky status) and `hartinfo` again. OpenOCD's background polling is switched
-off for the whole script (a poll between a raw scan's instruction and data
-steps would read another register) and switched on again on every path.
+The `debug_port` stage, which follows `hello_world`, reads `dtmcs` and
+`dmstatus` through OpenOCD (`debug/hw_debug_check.tcl`). It starts a raw DMI
+read and issues `dmihardreset` before collecting the response. It checks the
+reset capture and uses the next DMI access to read `hartinfo`. It halts the
+running hart, reads `dpc`, resumes it, reads `dtmcs` with sticky status intact,
+and repeats the reset and `hartinfo` checks while DMI is idle. Earlier
+designs that retain DMI address or data across `dmihardreset` fail this
+check cleanly while leaving the hart running. Background polling stays off
+during the raw scans so their instructions stay selected. The script restores
+polling on every exit path.
+The [RTL debug guide](../hw/rtl/README.md#debug) describes DMI capture,
+abstract commands and resume acknowledgements.
 
 The script prints one fixed sequence of `FROST_DEBUG key=value` lines on
 stdout and then `FROST_DEBUG_DONE`; OpenOCD's own log is on stderr. The check
@@ -595,16 +692,27 @@ HALT messages, validation failures and trap diagnostics fail the stage.
 Its timeout is at least 600 seconds, including compilation, loading, DDR
 preparation and flash reads. A larger `--timeout` extends that budget.
 
+On X3 and vector VCU118 builds, the default list includes
+`vec_tile_lsu_test` when tile transfers are available and `vec_matrix_test`
+when the image has integer or BF16 matrix arithmetic. Each runs as a
+bare-metal program and checks its own answers. To run just these stages
+on an X3 with the default extensions, use
+`./fpga/hw_regression.py --board x3 vec_tile_lsu_test vec_matrix_test`.
+For VCU118, pass `--board vcu118 --vector`. Recorded width and matrix
+options select the tests for that image. An explicit request for an
+unavailable stage fails before loading the program. The tile test uses
+cached DDR, page tables and uncached BRAM even when the program boots
+from BRAM.
+
 On X3, `vec_crypto_exec_test` uses cached DDR for its vector operands.
 To place the program in cached DDR as well, select the stage with
 `./fpga/hw_regression.py --board x3 --loader-extra=--ddr vec_crypto_exec_test`.
 `vec_state_test` is registered for both X3 and VCU118. For a VCU118 vector
 image without RVY, pass `--no-rvy-hybrid --vector` with `--board vcu118`. The runner adds vector-unit
 stages, except `vec_bf16_test`, which only X3 takes, and uses the vector
-build's CPU clock. The default includes `vec_dot4_q4_bench`, which fails
-unless `VLEN` is 256, so on a 128-bit or 512-bit build name the stages to
-run, for example
-`./fpga/hw_regression.py --board vcu118 --vector hello_world vec_state_test`.
+build's CPU clock. The default list includes `vec_dot4_q4_bench`, which runs
+at VLEN 256 and 512. On a 128-bit build, name the stages to run, for example
+`./fpga/hw_regression.py --board vcu118 --vector --vlen 128 hello_world vec_state_test`.
 Run the CoreMark-PRO sweep directly with
 `./fpga/sweep_coremark_pro.py --board vcu118 -v0 --loader-extra=--vector`.
 When the runner starts the sweep on VCU118, it forwards an explicit
@@ -642,17 +750,94 @@ and timeouts show the captured loader output. The summary shows the
 the loader.
 
 Set `FROST_CPU_CLK_HZ` to the build's CPU frequency when overriding the
-board default. The runner checks functional results and reports CoreMark
-and CoreMark-PRO scores. It applies both score thresholds at the standard
-X3 frequency, whether `FROST_CPU_CLK_HZ` is unset or set to that value.
-For CoreMark, the runner requires the selected data set's
-validation line and CRCs and checks the ten-second minimum using CPU ticks.
-It reports throughput from the performance data set. To qualify a score,
-run both data sets as described in the
-[CoreMark measurement instructions](../sw/apps/coremark/README.md#measuring).
-CoreMark must report exactly one complete positive 64-bit tick count.
-The percentage supplied to `--score-tolerance` must be finite, at least
-zero and less than 100 so the minimum accepted score stays positive.
+board default. The CoreMark-PRO stage checks the total score against the
+baseline for the selected board and CPU clock. A drop beyond the score
+tolerance fails the regression. The summary reports the CPU clock with the
+score and warns when the score is informational because a recorded baseline
+is unavailable. All workloads must pass.
+
+### CoreMark® results
+
+X3 and both scalar and vector VCU118 configurations run all thirteen
+variants. The
+[CoreMark guide](../sw/apps/coremark/README.md#measuring) lists the
+environment and compiler options for each pair.
+
+```bash
+./fpga/hw_regression.py --board x3 coremark
+./fpga/hw_regression.py --board x3 --coremark-variant sv39-tuned
+./fpga/hw_regression.py --board vcu118 --coremark-variant linux-o3
+./fpga/hw_regression.py --board x3 --skip-coremark
+```
+
+`coremark` selects the full table including one Debian boot and its checks.
+Use `--coremark-variant bram-pgo` for the on-chip check alone or
+`--coremark-variant linux-o3-rvc` for plain GCC optimization with compressed
+instructions under Debian. Repeat the option for more pairs. With `--keep-going`
+each failed pair appears by name in the summary and other pairs still run.
+A console timeout ends the Linux measurements because the runner can no
+longer confirm that the shell is ready. Other stages can still run.
+A failed Debian check prevents all Linux scores. `--skip-coremark` omits
+the thirteen pairs and retains CoreMark-PRO and the usual Debian checks.
+
+The full set has 26 timed sections of at least ten seconds each. Allow
+additional time for compilation, loading and Debian startup. The eight
+Linux measurements share one boot.
+
+Use Buildroot's GCC 16.2 for the static Linux programs. With another GCC
+version, the default selection marks a program that fails to build or install
+`SKIPPED` and continues. With the reference's version or an explicit
+`coremark` or `--coremark-variant` selection, this is a failure.
+Unset compiler, data set and memory overrides for these measurements.
+Use `--skip-coremark` to keep custom settings for other stages.
+
+Both official data sets must pass the reference CRCs and run for at least
+ten seconds each. The application builds check the upstream source
+manifest. On bare metal the runner checks the reported memory
+placement, build settings and configured CPU clock. On Debian it checks
+the guest executable's digest and reported compiler flags against the build.
+
+The runner checks bare-metal CPU ticks against the configured clock and
+Linux elapsed seconds against POSIX milliseconds. It compares each duration
+with host time from the start banner to the report. A difference above 20%
+fails the measurement. Check `FROST_CPU_CLK_HZ` if the reported and elapsed
+times disagree.
+
+The runner prints the FROST revisions for the run and the measured reference.
+It divides iterations per second by CPU MHz and checks each data set
+against its own entry in the [X3 record](../sw/apps/coremark/scores.json).
+The default allowed drop is 0.5% for bare metal and 1% for Debian and
+CoreMark-PRO. `--score-tolerance PCT` overrides all three. It accepts a
+finite percentage from zero up to but excluding 100. Raise it for a run that
+replaces the reference after an intended change, because a missed threshold
+leaves only a partial record.
+
+On-chip RAM runs at the CPU clock, so the on-chip thresholds apply at
+any CPU clock for the same target. DDR latency in cycles depends on the
+ratio of the CPU and memory clocks. Cached DDR, Sv39 and Debian therefore
+require the same clocks as the reference within one part per million.
+The runner reports changes in the compiler or program hash even when it
+cannot compare the rates. Linux also includes time
+spent on interrupts and scheduling. Without a comparable entry the
+runner reports the score and explains why it skips that comparison.
+Use `--coremark-baseline PATH` with a complete record from the same target,
+vector configuration and applicable clock to enable these checks on
+VCU118 or at another X3 clock. A mismatched explicit reference is an error.
+
+A successful complete run writes `sw/apps/coremark/coremark-results-BOARD.json`,
+where `BOARD` is the loader target. It prints two Markdown tables, each
+listing all thirteen builds in descending order of performance score. The
+first shows CoreMark/MHz. The second also shows validation throughput.
+`--coremark-json PATH` selects the output location.
+
+A subset or failed run that reaches the summary writes the sibling
+`*.partial.json` file. An interruption during the stages writes it only
+after a measurement has been collected. Early setup failures can leave
+both files untouched. Only a successful complete run replaces the complete
+record. To update the X3 reference and both README files,
+see the [publication command](../sw/apps/coremark/README.md#measuring).
+
+### DDR ECC status
 
 `ddr_ecc/ddr_ecc_status.py [x3|vcu118]` reads the DDR controller's ECC
 registers. It takes the DDR JTAG window from the selected board's DDR block
@@ -744,11 +929,12 @@ and passing bus skew on both boards. X3 also requires the expected clocks,
 internal timing coverage and all expected skew constraints. The X3 CPU
 datapath has no false-path or multicycle exceptions.
 
-The VCU118 constraints do not yet define the JTAG debug clock or constrain
-every endpoint. On VCU118, failures of the clock, internal coverage and
-skew coverage checks produce warnings. The internal coverage warning lists
-missing results and every check with a nonzero count. These checks will become
-mandatory when the VCU118 constraints define that clock and cover all endpoints.
+The VCU118 constraints define `cpu_dtm_tck` on both debug BSCAN pins.
+Datapath-only limits cover the first synchronizer inputs of the request,
+acknowledgment, cancel and cancel-echo paths between TCK and the CPU clock.
+On VCU118, failures of the CPU clock, internal coverage and skew coverage
+checks produce warnings. The internal coverage warning lists missing results
+and every check with a nonzero count.
 
 A resume checks the required input checkpoint and its ancestry before moving
 the current image. On X3 it checks the clock, DDR map, fetch capacity, vector
@@ -764,6 +950,11 @@ previous image archived. These directories can include a full checkpoint and
 remain until you remove them. The programmer's default path is populated only
 after fresh reports, any required debug probes, board metadata and a
 `.complete.json` file with the product hashes are ready.
+Before selecting a target, the programmer checks the image hash and matches
+the recorded GTY equalization mode against the VCU118 image profile. If the
+completion record lists a netlist configuration and the file sits beside the
+image, the programmer verifies its hash and mode as well. A copied image can
+carry its completion record independently of its original build directory.
 
 ### Near-critical path report
 

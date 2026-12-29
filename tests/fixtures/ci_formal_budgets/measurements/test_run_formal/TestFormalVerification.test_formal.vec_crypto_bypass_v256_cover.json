@@ -1,8 +1,32 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_crypto_bypass_v256_cover]": {
-    "seconds": 1096.498,
-    "source": "local-fp-area-8240602482f9",
-    "memory_peak_bytes": 6539869389,
-    "memory_source": "ci-50897768355"
+    "seconds": 1839.645,
+    "source": "local-vector-bypass-256",
+    "memory_peak_bytes": 4347969536,
+    "previous_measurements": [
+      {
+        "seconds": 2988.594,
+        "source": "local-vector-forwarding-cpu",
+        "memory_peak_bytes": 9454641152,
+        "memory_source": "local-vector-forwarding-cpu",
+        "observations": [
+          {
+            "seconds": 1096.498,
+            "source": "local-fp-area-8240602482f9",
+            "memory_peak_bytes": 6539869389,
+            "memory_source": "ci-50897768355",
+            "superseded": "Measured before pairing was enabled in this cover."
+          },
+          {
+            "seconds": 5242.31,
+            "source": "local-vec-crypto-paired-cover",
+            "memory_peak_bytes": 7532777472,
+            "memory_source": "local-vec-crypto-paired-cover",
+            "superseded": "The paired cover used per-witness VCD replay before the forwarding change."
+          }
+        ],
+        "model": "combined cover"
+      }
+    ]
   }
 }

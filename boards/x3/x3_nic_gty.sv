@@ -191,6 +191,12 @@ module x3_nic_gty_supervisor #(
   // While an RX-only action completes, the PLL and TX stay up (and for the
   // PCS reset, the helper's RX reset done as well).
   assign unexpected = act_q != A_ALL && (!pll_lock || !tx_done || (act_q == A_PCS && !rx_done));
+  // Finish a narrow pulse before changing reset pins. Keep a transient
+  // request for a full reset through the first WAIT decision.
+  logic escalate_q = 1'b0;
+  always_ff @(posedge i_clk) begin
+    escalate_q <= state_q == S_ASSERT && act_q != A_ALL && (escalate_q || phy_reset || unexpected);
+  end
   assign loop_change = loop_req != loop_q;
   assign lock_due = lock_timer_q == LockBits'(LockRetryCycles - 1);
   always_comb begin
@@ -221,7 +227,7 @@ module x3_nic_gty_supervisor #(
       S_WAIT: begin
         // A narrower reset may finish on the very sample that loses PLL
         // lock. Escalate before considering any completion or loop change.
-        if (phy_reset || unexpected) begin
+        if (phy_reset || unexpected || escalate_q) begin
           state_d = S_DRAIN;
           act_d   = A_ALL;
           timer_d = '0;
@@ -259,8 +265,8 @@ module x3_nic_gty_supervisor #(
         end
       end
       S_DRAIN: begin
-        if (act_q != A_ALL && phy_reset) begin
-          // A PHY_RESET stops both directions: restart the drain for the TX side.
+        if (act_q != A_ALL && (phy_reset || unexpected)) begin
+          // Restart the drain to give TX the full interval.
           act_d   = A_ALL;
           timer_d = '0;
         end else if (act_q == A_PCS && loop_change) begin
@@ -291,7 +297,7 @@ module x3_nic_gty_supervisor #(
         end
       end
       S_SETTLE: begin
-        if (phy_reset) begin
+        if (phy_reset || unexpected) begin
           state_d = S_DRAIN;
           act_d   = A_ALL;
           timer_d = '0;
@@ -379,9 +385,10 @@ module x3_nic_gty_supervisor #(
   // The helper can drop RX reset done for less than one free-running clock,
   // with the receive clock stopped. The receive pipeline then resumes with
   // words from before the loss. Capture every loss and drop RX clock-OK
-  // without a clock edge. The NIC empties its receive FIFO before a word
-  // written after the loss can leave it, and accepts receive data again only
-  // after a new reset handshake.
+  // without a clock edge, holding it low for the stretched interval. With a
+  // running core clock during that low (or a subsystem reset on clock return),
+  // the NIC empties its receive FIFO before a word written after the loss can
+  // leave it, and accepts receive data again only after a new reset handshake.
   /* verilator lint_off SYNCASYNCNET */
   logic rx_lost;
   /* verilator lint_on SYNCASYNCNET */

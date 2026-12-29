@@ -1,0 +1,5 @@
+{
+  "local-vec-fp-caller-four-lanes": {
+    "description": "Full 512-bit caller proof in the project image with the four-lane executor changes. Elapsed seconds include setup and proof. The existing memory high-water mark is larger than the new measurement."
+  }
+}

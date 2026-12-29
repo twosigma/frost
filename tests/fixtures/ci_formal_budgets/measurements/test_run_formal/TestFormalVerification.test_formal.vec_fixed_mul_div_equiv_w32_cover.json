@@ -1,9 +1,9 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fixed_mul_div_equiv_w32_cover]": {
-    "seconds": 185.1,
-    "source": "local-fp-area-b5b259d6c5f2",
-    "memory_peak_bytes": 5104056320,
-    "memory_source": "ci-51040281951",
+    "seconds": 196.798109,
+    "source": "local-vector-divider-magnitude",
+    "memory_peak_bytes": 1343058740,
+    "memory_source": "local-vector-divider-magnitude",
     "observations": [
       {
         "seconds": 185.1,
@@ -13,6 +13,44 @@
         "seconds": 174.722,
         "source": "local-fp-area-induction",
         "memory_peak_bytes": 2365661184
+      },
+      {
+        "seconds": 245.326083,
+        "source": "local-vector-packed-cpu",
+        "memory_peak_bytes": 977276928,
+        "memory_source": "local-vector-packed-cpu"
+      },
+      {
+        "seconds": 185.1,
+        "source": "local-fp-area-b5b259d6c5f2",
+        "memory_peak_bytes": 5104056320,
+        "memory_source": "ci-51040281951"
+      },
+      {
+        "seconds": 327.186,
+        "source": "local-vec-fixed-split",
+        "memory_peak_bytes": 4911996928,
+        "memory_source": "local-vec-fixed-split",
+        "superseded": "Measured on the executor before packed fixed-point writeback."
+      },
+      {
+        "seconds": 245.326083,
+        "source": "local-vector-packed-cpu",
+        "memory_peak_bytes": 5104056320,
+        "memory_source": "ci-51040281951"
+      },
+      {
+        "memory_peak_bytes": 11077222400,
+        "memory_source": "local-vector-carry-extension",
+        "seconds": 252.209352,
+        "source": "local-vector-carry-extension"
+      },
+      {
+        "memory_peak_bytes": 11077222400,
+        "memory_source": "local-vector-carry-extension",
+        "seconds": 259.117642,
+        "source": "local-vector-mixed-products",
+        "superseded": "Measured before the divider reused sign restoration for early remainders."
       }
     ]
   }

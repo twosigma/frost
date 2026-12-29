@@ -570,7 +570,7 @@ class AttachedMemory(StreamPrivate):
         super().__init__(dut)
         self.memory: dict[int, int] = {}
         self.home: dict[int, int] = {}
-        self.expected: dict[int, int] = {}
+        self.expected: dict[int, int | None] = {}  # None expects a load error.
         self.attachments: list[tuple[int, int, int]] = []
         self.grant_answers = 0
         self.replay_answers = 0
@@ -600,9 +600,11 @@ class AttachedMemory(StreamPrivate):
                     slot = self.get("o_read_id")
                     assert slot in self.expected, f"Unexpected or duplicate load {slot}"
                     expected = self.expected.pop(slot)
-                    assert not self.get("o_read_error")
-                    assert self.get("o_read_data") == expected, (
-                        f"Load {slot}: {self.get('o_read_data'):#x} != {expected:#x}"
+                    assert self.get("o_read_error") == (expected is None), slot
+                    assert self.get("o_read_data") == (
+                        0 if expected is None else expected
+                    ), (
+                        f"Load {slot}: got {self.get('o_read_data'):#x}, expected {expected}"
                     )
                 if self.get("wait_attach") and self.get("wait_attach_live"):
                     self.attachments.append(
@@ -3185,12 +3187,16 @@ async def acquire_and_stage1_attach_avoid_second_lookup(dut: Any) -> None:
     assert b.grant_answers & 0x7 == 0x7 and len(b.requests) == 2
 
 
-@cocotb.test()
-async def demand_load_grant_precedes_store_grant_without_starvation(dut: Any) -> None:
-    """Serve one demand load grant ahead of a store grant, then yield to the store."""
+_GRANT_ENDPOINTS = len(getattr(getattr(cocotb, "top", None), "o_d_valid", ()))
+
+
+@cocotb.test(skip=_GRANT_ENDPOINTS < 3)
+@cocotb.parametrize(first_fails=[False, True])
+async def demand_load_grant_precedes_store_grant_without_starvation(
+    dut: Any, first_fails: bool
+) -> None:
+    """One demand grant, successful or failed, gives the next turn to the store."""
     b = AttachedMemory(dut)
-    if b.endpoints < 3:
-        return
     await b.reset()
     store_addr = 0x80012000
     load_a = 0x80012040
@@ -3206,18 +3212,15 @@ async def demand_load_grant_precedes_store_grant_without_starvation(dut: Any) ->
     load_b_idx, load_b_ep = req_by_addr[load_b]
     assert store_ep == 0 and load_a_ep != 0 and load_b_ep != 0
     # Hold the controller on an unrelated probe reply while all three grants arrive.
-    await b.set(
-        i_r_ready=0,
-        i_p_valid=1,
-        i_p=pack((2, 0), (6, 7), (1, 0), (b.p, probe_addr), (2, 0), (9, 0)),
-    )
-    await b.wait("o_p_ready")
-    await b.tick()
-    await b.set(i_p_valid=0)
-    await b.wait("o_r_valid")
+    await _hold_on_probe(b, probe_addr)
+    # The lower numbered load endpoint wins when both are ready. Fail only
+    # that request, leaving a successful load in contention with the store.
+    failed = min(load_a_ep, load_b_ep) if first_fails else None
+    if first_fails:
+        b.expected[0 if load_a_ep == failed else 1] = None
     await b.send_grant(store_idx)
-    await b.send_grant(load_a_idx)
-    await b.send_grant(load_b_idx)
+    await b.send_grant(load_a_idx, error=load_a_ep == failed)
+    await b.send_grant(load_b_idx, error=load_b_ep == failed)
     assert b.get("ep_grant_valid") & (
         (1 << store_ep) | (1 << load_a_ep) | (1 << load_b_ep)
     ) == ((1 << store_ep) | (1 << load_a_ep) | (1 << load_b_ep))
@@ -3234,6 +3237,8 @@ async def demand_load_grant_precedes_store_grant_without_starvation(dut: Any) ->
     assert grant_order[0] in (load_a_ep, load_b_ep), (
         f"Expected demand load first: {grant_order}"
     )
+    if first_fails:
+        assert grant_order[0] == failed, grant_order
     assert grant_order[1] == store_ep, f"Expected store grant second: {grant_order}"
     assert grant_order[2] in (load_a_ep, load_b_ep) and grant_order[2] != grant_order[0]
     for idx in (store_idx, load_a_idx, load_b_idx):
@@ -5274,9 +5279,6 @@ async def lr_attached_prefetch_keeps_read_debt_and_store_turn(dut: Any) -> None:
     assert not b.get("o_fatal")
 
 
-_GRANT_ENDPOINTS = len(getattr(getattr(cocotb, "top", None), "o_d_valid", ()))
-
-
 class Insertion(NamedTuple):
     """Replacement inputs at the accepted GrantOp or TwinOp array update."""
 
@@ -6575,9 +6577,8 @@ class AtomicDrain(ReadOrder):
                 if self.decision is None and self.get("read_miss"):
                     self.decision = self.cycles, self.drain_state()
                 if (
-                    self.decision is not None
-                    and self.acquire is None
-                    and self.get("phase_q") == 3  # Acquire
+                    self.acquire is None
+                    and (self.get("direct_get") or self.get("phase_q") == 3)
                     and self.get("operation_q") == 0  # ReadOp
                     and self.get("ep_accept")
                 ):
@@ -6734,7 +6735,10 @@ async def amo_waiting_before_load_acquire(dut: Any) -> None:
             # A miss committed before the registered block takes effect
             # may finish. No further demand may enter behind it.
             assert not decision_state[2]
-            assert acquire_state[0] == t_decision + 1
+            # The free endpoint accepts on the hit-port miss before
+            # the controller's reply, with neither drain nor block set.
+            assert acquire_state[0] == t_decision - 1
+            assert acquire_state[3:] == (0, 0)
             assert u_done_cycle[a_addr] < u_done_cycle[b_addr]
         else:
             assert acquire_state[0] > u_done_cycle[b_addr] and not acquire_state[3]
@@ -6802,13 +6806,9 @@ async def sc_waiting_before_load_acquire(dut: Any) -> None:
             assert state == (1, 1, 1)
             assert capture > first_release and (sc, drain, blocked) == (0, 0, 0)
         else:
-            # The decision commits this load. The registered block may rise
-            # on its capture edge, but the load must drain before the SC issues.
-            assert capture == decision + 1
-            if sc_delay == 4:
-                assert state == (1, 0, 0) and (sc, drain, blocked) == (1, 1, 1)
-            else:
-                assert state == (0, 0, 0) and (sc, drain, blocked) == (1, 0, 0)
+            # The load acquired before SC arrived and must drain first.
+            assert capture == decision - 1 and (sc, drain, blocked) == (0, 0, 0)
+            assert state == (int(sc_delay == 4), 0, 0)
         assert b.cycles - decision <= 512
         assert b.responses == [(0, b.word(a_addr), 0)]
         assert b.sc_results == [(1, 0)]
@@ -6858,9 +6858,12 @@ async def sc_at_load_miss_decision(dut: Any) -> None:
         await b.set(i_sc_valid=1, i_sc_address=base, i_sc_size=3, i_sc_tag=7)
         decision = b.cycles
         assert not b.get("load_block") and not b.get("o_sc_ready")
+        # The endpoint can already own the read when the tag reply arrives.
+        early = b.get("o_d_valid") if b.get("direct_sent_q") else 0
         await b.tick()
         assert b.get("drain_q") and b.get("load_block")
-        capture = b.get("ep_accept")
+        assert not (early and b.get("ep_accept"))
+        capture = early or b.get("ep_accept")
         await b.wait("o_sc_ready")
         await b.tick()
         await b.set(i_sc_valid=0)
@@ -7462,3 +7465,47 @@ async def read_and_store_write_handoffs(dut: Any) -> None:
         await b.issue(2, a + 8)
         await b.checked()
         assert len(b.requests) == 2
+
+
+@cocotb.test(skip=_GRANT_ENDPOINTS < 3)
+async def local_sc_retries_until_borrowed_store_release(dut: Any) -> None:
+    """Recheck the reservation after a same-line store relinquishes its endpoint."""
+    b = AttachedMemory(dut)
+    await b.reset()
+    address = 0x800340A0
+    await b.store(0x80034000, 0x0102030405060708)
+    await b.requests_at_least(1)
+    await b.store(address, 0x1112131415161718)
+    await b.requests_at_least(2)
+    assert b.requests[0][0] == 0 and b.requests[1][0] != 0
+    await b.grant(0)
+    await b.release(0)
+    await b.grant(1)
+    await b.accept_completion(1)
+
+    # The array has M, but the older owner still holds the sector until U.
+    await b.set(
+        i_sc_valid=1,
+        i_sc_address=address,
+        i_sc_size=3,
+        i_reservation_valid=1,
+        i_reservation_addr=address,
+        i_reservation_size=3,
+    )
+    await b.wait("o_sc_ready")
+    await b.tick()
+    await b.set(i_sc_valid=0)
+    for _ in range(16):
+        assert b.get("o_atomic_live") and not b.get("o_sc_result_valid")
+        assert len(b.requests) == 2
+        await b.tick()
+    await b.set(i_reservation_valid=0)
+    await b.release(1)
+    await b.wait("o_sc_result_valid")
+    await b.set(i_sc_result_ready=1)
+    await b.tick()
+    await b.wait("o_atomic_live", 0)
+    assert not b.get("o_sc_write_pending")
+    await b.issue(0, address)
+    await b.checked()
+    assert b.sc_results == [(0, 0)] and len(b.requests) == 2

@@ -16,8 +16,9 @@
 
 Machine trap entry writes mepc and mcause, copies mstatus.MIE into MPIE,
 clears MIE, and jumps to mtvec. MRET restores MIE from MPIE, sets MPIE,
-and returns to mepc. The IMSIC tests check external versus timer priority
-at both privilege levels, including delegated interrupts in S-mode.
+and returns to mepc. FP cases check paired flag accrual around an illegal
+instruction. The IMSIC tests check external versus timer priority at both
+privilege levels, including delegated interrupts in S-mode.
 The Sstc tests race a timer compare write against HPM counter overflow.
 
 Usage: ``./scripts/frost.py cocotb directed_traps``.
@@ -25,6 +26,7 @@ Usage: ``./scripts/frost.py cocotb directed_traps``.
 
 import os
 from dataclasses import dataclass
+from random import Random
 from types import SimpleNamespace
 from typing import Any
 
@@ -32,6 +34,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge
 
+from cocotb_tests.clock_start import start_clock_low
 from config import (
     MASK32,
     MASK_XLEN,
@@ -253,6 +256,91 @@ class _ProgramTrace:
         self.entry = (self.next_pc, cause, tval)
         assert record == self.entry, f"trap {record}, expected {self.entry}"
         self.redirect(handler)
+
+
+@cocotb.test()
+async def test_paired_fp_flags_before_illegal_instruction(dut: Any) -> None:
+    """Accrue both slots' flags, exclude a fault and restart after clearing."""
+    from encoders.instruction_encode import (
+        CSRAddress,
+        enc_fadd_s,
+        enc_fdiv_s,
+        enc_flt_s,
+        enc_fmul_s,
+        enc_fmv_w_x,
+    )
+    from encoders.op_tables import CSRS, R_ALU
+
+    config = TestConfig()
+    interface = DUTInterface(dut)
+    trace = _ProgramTrace(interface)
+    Clock(interface.clock, config.clock_period_ns, unit="ns").start()
+    await trace.reset(config.reset_cycles)
+
+    trace.marker(1, _MTVEC >> 8)
+    trace.emit(I_ALU["slli"][0](1, 1, 8), 1, _MTVEC)
+    trace.emit(CSRS["csrrw"](0, CSRAddress.MTVEC, 1))
+    # +0, 1, signaling NaN, 3, least subnormal and greatest finite.
+    inputs = (0, 0x3F800000, 0x7F800001, 0x40400000, 1, 0x7F7FFFFF)
+    box = 0xFFFFFFFF00000000
+    for reg, bits in enumerate(inputs):
+        interface.write_register(reg + 8, bits)
+        trace.emit(enc_fmv_w_x(reg, reg + 8), reg, box | bits, fp=True)
+
+    # Keep the results together in the ROB behind a long integer divide.
+    # Use different divisors to avoid memo hits. One NOP retires beside DIVU.
+    dividend = (1 << 63) - 1
+    interface.write_register(24, dividend)
+
+    def hold_head(rs2: int, divisor: int) -> None:
+        interface.write_register(rs2, divisor)
+        trace.emit(CSRS["csrrwi"](0, _FFLAGS, 0))
+        trace.pad(4)
+        trace.emit(R_ALU["divu"][0](15, 24, rs2), 15, dividend // divisor)
+        trace.pad(1)
+
+    read = CSRS["csrrs"]
+    hold_head(25, 3)
+    dz = trace.emit(enc_fdiv_s(6, 1, 0, rm=0), 6, box | 0x7F800000, fp=True)
+    # FLTQ.S on a signaling NaN raises NV even with rd=x0.
+    nv = trace.emit(enc_flt_s(0, 2, 1) | (4 << 12))
+    trace.emit(read(16, _FFLAGS, 0), 16, 0x18)
+
+    hold_head(26, 5)
+    tiny = trace.emit(enc_fdiv_s(6, 4, 3, rm=0), 6, box, fp=True)
+    large = trace.emit(enc_fmul_s(7, 5, 3, rm=0), 7, box | 0x7F800000, fp=True)
+    trace.emit(read(17, _FFLAGS, 0), 17, 0x07)  # UF, OF and shared NX
+
+    hold_head(27, 7)
+    survivor = trace.emit(enc_fdiv_s(6, 1, 0, rm=0), 6, box | 0x7F800000, fp=True)
+    # FROST traps on the reserved rounding mode. Neither this instruction
+    # nor its speculative legal neighbor may raise NV in the handler.
+    bad = enc_fadd_s(7, 2, 1, rm=5)
+    fault_pc = trace.emit(bad)
+    trace.emit(enc_fadd_s(7, 2, 1, rm=0))
+    trace.pc = _MTVEC
+    trace.emit(read(18, _FFLAGS, 0), 18, 0x08)
+    trace.emit(CSRS["csrrwi"](19, _FFLAGS, 0), 19, 0x08)
+    trace.emit(enc_fdiv_s(6, 1, 3, rm=0), 6, box | 0x3EAAAAAB, fp=True)
+    trace.emit(read(20, _FFLAGS, 0), 20, 0x01)
+    trace.pad(6)
+    end = trace.pc
+    groups = []
+    for _ in range(1100):
+        await trace.step()
+        retired = [int(p.pc.value) for p in trace.ports if p.valid.value]
+        if any(pc in (dz, nv, tiny, large, survivor) for pc in retired):
+            groups.append(retired)
+        if trace.taken:
+            assert trace.traps == 1 and trace.next_pc == fault_pc
+            assert fault_pc in trace.accepted
+            trace.check_trap(2, bad, _MTVEC)
+        if trace.traps and trace.next_pc >= end:
+            break
+    else:
+        raise AssertionError(f"FP retirement stopped at {trace.next_pc:#x}")
+    assert not trace.pending and trace.traps == 1
+    assert groups == [[dz, nv], [tiny, large], [survivor]], groups
 
 
 @dataclass(frozen=True)
@@ -2493,6 +2581,96 @@ async def test_single_cycle_csr_irq_refresh(dut: Any) -> None:
         )
 
 
+@cocotb.test(timeout_time=1, timeout_unit="ms")
+async def test_irq_aliases_before_mret(dut: Any) -> None:
+    """Compare CSR aliases and TOPI with the interrupt taken on return to U."""
+    from encoders.instruction_encode import CSRAddress
+    from encoders.op_tables import CSRS
+
+    bench = WfiBench(dut)
+    trap = bench.core.trap_unit_inst
+    csr = bench.core.csr_file_inst
+    rng = Random(0x12_29_1A)
+    software = 0x2222  # SEIP, SSIP, STIP (STCE=0), LCOFIP
+
+    async def change(op: str, rd: int, address: int, bits: int) -> None:
+        # Assemble sparse 14-bit masks without sign-extending the low byte.
+        await bench.feed(bench.addi(6, 0, bits >> 8))
+        await bench.feed(bench.slli(6, 6, 8))
+        await bench.feed(bench.addi(6, 6, bits & 255))
+        await bench.feed(CSRS[op](rd, address, 6))
+
+    def topi(active: int) -> int:
+        # AIA default major interrupt priorities, no programmable priorities.
+        for code in (11, 3, 7, 9, 1, 5, 13):
+            if active & 1 << code:
+                return (code << 16) | 1
+        return 0
+
+    for trial in range(96):
+        await bench.reset()
+        # Keep MIE clear through setup. Alternate mixed destinations with
+        # exclusively delegated sources so M cannot hide every S outcome.
+        delegated = software if trial & 1 else rng.getrandbits(14) & software
+        lines = 0 if trial & 1 else rng.randrange(8)
+        dut.i_interrupts_reg.value = lines
+        pending = rng.getrandbits(14) & software
+        enabled = rng.getrandbits(14) & 0x2AAA
+        status = rng.choice((0, 2, 128, 130))  # SIE and MPIE, MPP=U
+        vectored = rng.randrange(2)
+        await bench.write_csr(CSRAddress.MTVEC, 1, 0x400 | vectored)
+        await bench.write_csr(CSR_STVEC, 2, 0x600 | vectored)
+        await bench.write_csr(CSRAddress.MEPC, 3, WFI_AT)
+        await bench.write_csr(CSRAddress.MSTATUS, 4, status)
+        await change("csrrw", 0, CSR_MIDELEG, delegated)
+        await change("csrrw", 0, CSRAddress.MIE, enabled)
+        await change("csrrw", 0, CSRAddress.MIP, pending)
+        # SIE exposes only delegated enables. SIP can change only delegated
+        # SSIP and LCOFIP. Both RMW instructions return their previous views.
+        old_sie, old_sip = enabled & delegated, pending & delegated
+        add, clear = rng.getrandbits(14), rng.getrandbits(14)
+        await change("csrrs", 10, 0x104, add)
+        await change("csrrc", 11, 0x144, clear)
+        enabled |= add & delegated
+        pending &= ~(clear & delegated & 0x2002)
+        for bit, code in enumerate((3, 7, 11)):
+            if lines & 1 << bit:
+                pending |= 1 << code
+        if not pending & enabled:
+            await bench.feed(CSRS["csrrsi"](0, CSRAddress.MIP, 2))
+            await bench.feed(CSRS["csrrsi"](0, CSRAddress.MIE, 2))
+            pending |= 2
+            enabled |= 2
+        machine = topi(pending & enabled & ~delegated)
+        supervisor = topi(pending & enabled & delegated)
+        for rd, address in enumerate((0x304, 0x344, 0xFB0, 0xDB0), 12):
+            await bench.feed(bench.csrrs(rd, address, 0))
+        await bench.feed(bench.mret)
+        bench.dut_if.instruction = bench.nop
+        tag = f"{trial=} {pending=:#x} {enabled=:#x} {delegated=:#x} {status=:#x}"
+        code = (machine or supervisor) >> 16
+        base = 0x400 if machine else 0x600
+        targets: list[int] = []
+        for _ in range(128):
+            await FallingEdge(bench.clk)
+            if trap.o_trap_taken.value:
+                targets.append(int(trap.o_trap_target.value))
+            if bench.entries:
+                break
+        assert targets == [base + 4 * code * vectored], (tag, targets)
+        assert bench.entries and bench.takes[0][1] == (not machine), tag
+        mepc, mcause, sepc, scause = bench.entries[0]
+        taken = (mepc, mcause) if machine else (sepc, scause)
+        assert taken == (WFI_AT, (1 << 63) | code), (tag, taken)
+        # MRET restores MIE from MPIE. M entry saves it again, whereas
+        # S entry saves SIE and leaves the restored M status alone.
+        saved = status if machine else 128 | ((status & 128) >> 4) | ((status & 2) << 4)
+        assert int(csr.mstatus.value) & 0x19AA == saved, (tag, saved)
+        expected = [old_sie, old_sip, enabled, pending, machine, supervisor]
+        observed = [bench.dut_if.read_register(rd) for rd in range(10, 16)]
+        assert observed == expected, (tag, observed, expected)
+
+
 # ============================================================================
 # RVY: capability CSRs through the whole core
 # ============================================================================
@@ -2528,7 +2706,7 @@ if RVY:
         config = TestConfig(num_loops=100)
         dut_if = DUTInterface(dut)
         dut_if.instruction = 0x00000013
-        Clock(dut_if.clock, config.clock_period_ns, unit="ns").start()
+        start_clock_low(dut, config.clock_period_ns)
         await dut_if.reset_dut(config.reset_cycles)
 
         async def issue(instr: int) -> None:
@@ -2621,7 +2799,7 @@ if RVY:
         config = TestConfig(num_loops=100)
         dut_if = DUTInterface(dut)
         dut_if.instruction = 0x00000013
-        Clock(dut_if.clock, config.clock_period_ns, unit="ns").start()
+        start_clock_low(dut, config.clock_period_ns)
         await dut_if.reset_dut(config.reset_cycles)
 
         async def issue(instr: int) -> None:
@@ -2700,7 +2878,7 @@ if RVY:
         config = TestConfig(num_loops=100)
         dut_if = DUTInterface(dut)
         dut_if.instruction = 0x00000013
-        Clock(dut_if.clock, config.clock_period_ns, unit="ns").start()
+        start_clock_low(dut, config.clock_period_ns)
         # Deposit into the RAM without marking the register as written.
         tagged = rvy_value(0x8000_1000, RVY_ROOT_META, 1)
         dut_if._deposit_regfile_value(
@@ -2736,7 +2914,7 @@ if RVY:
         config = TestConfig(num_loops=100)
         dut_if = DUTInterface(dut)
         dut_if.instruction = 0x00000013
-        Clock(dut_if.clock, config.clock_period_ns, unit="ns").start()
+        start_clock_low(dut, config.clock_period_ns)
         table = pma_cached_limit(
             int(os.environ.get("FROST_DDR_CAPACITY_LOG2_BYTES", "30"))
         )

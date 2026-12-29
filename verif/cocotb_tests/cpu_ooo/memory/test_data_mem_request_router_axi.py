@@ -12,14 +12,17 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Test the router with variable-latency, error-capable uncached memory."""
+"""Check AXI responses and the owner of a read held across an uncached write."""
 
 from typing import Any
 
 import cocotb
 from cocotb.triggers import Timer
 
-from cocotb_tests.cpu_ooo.memory.test_data_mem_request_router import _clear_inputs
+from cocotb_tests.cpu_ooo.memory.test_data_mem_request_router import (
+    _clear_inputs,
+    _ddr_alias_base,
+)
 
 
 class Bench:
@@ -50,11 +53,16 @@ class Bench:
             "lq_mem_read_is_cached",
             "lq_mem_read_id",
             "lq_mem_request_valid",
+            "lq_mem_request_is_mmio",
+            "coherent_read_kind",
+            "coherent_read_tag",
             "device_request_pending",
             "mmio_read_pulse",
             "cached_read_ready",
             "cached_read_held",
             "data_mem_addr",
+            "data_mem_bram_byte_wr_en",
+            "data_mem_bram_write_any",
             "data_mem_cached_byte_wr_en",
             "data_mem_cached_read_enable",
         )
@@ -68,6 +76,8 @@ class Bench:
         _clear_inputs(self.dut)
         await self.step(
             rst=1,
+            lq_mem_read_is_mmio=0,
+            coherent_read_tag=0,
             lq_mem_read_size=0,
             uncached_read_request_ready=1,
             uncached_read_valid=0,
@@ -130,16 +140,18 @@ async def device_read_waits_for_drain_admission_and_response(dut: Any) -> None:
 async def nc_memory_reads_accept_live(dut: Any) -> None:
     """NC memory can issue with older committed stores and interrupt hold set."""
     b = Bench(dut)
-    for addr in (0x104, 0xC000_0104):
+    for addr in (0x104, _ddr_alias_base(dut) + 0x104):
         await b.reset()
         s = await b.step(
             lq_mem_read_en=1,
             lq_mem_addr_valid=1,
             lq_mem_read_addr=addr,
+            lq_mem_read_is_mmio=1,
             coherent_read_kind=0,
             sq_committed_empty=0,
             device_start_hold=1,
         )
+        assert s["lq_mem_request_is_mmio"]
         assert s["uncached_read_enable"] and s["data_mem_addr"] == addr
         assert not s["mmio_read_pulse"] and not s["device_request_pending"]
         s = await b.step(lq_mem_read_en=0, uncached_read_valid=1)
@@ -147,29 +159,103 @@ async def nc_memory_reads_accept_live(dut: Any) -> None:
 
 
 @cocotb.test()
-async def io_memory_reads_wait_without_peripheral_strobes(dut: Any) -> None:
-    """Keep the effective type with a parked address until stores drain."""
+async def held_nc_read_across_store(dut: Any) -> None:
+    """Keep the parked read's attributes when a store borrows its address bus."""
     b = Bench(dut)
-    for addr in (0x104, 0xC000_0104):
+    for store, bram_mask in ((0x1004, 0xF0), (_ddr_alias_base(dut) + 0x1004, 0)):
+        await b.reset()
+        s = await b.step(
+            lq_mem_read_en=1,
+            lq_mem_addr_valid=1,
+            lq_mem_read_addr=0x106,
+            lq_mem_read_size=1,
+            lq_mem_read_is_mmio=1,
+            coherent_read_tag=31,
+            uncached_read_request_ready=0,
+        )
+        assert not s["uncached_read_enable"]
+        # Perturb the live load while a PBMT store uses the same port.
+        s = await b.step(
+            lq_mem_read_en=0,
+            lq_mem_addr_valid=0,
+            lq_mem_read_addr=0x208,
+            lq_mem_read_size=3,
+            lq_mem_read_is_mmio=0,
+            coherent_read_tag=0,
+            sq_mem_write_en=1,
+            sq_mem_write_addr=store,
+            sq_mem_write_size=2,
+            sq_mem_write_is_mmio=1,
+            sq_mem_write_byte_en=0xF0,
+            sq_committed_empty=0,
+        )
+        assert s["lq_mem_request_valid"] and not s["uncached_read_enable"]
+        assert s["data_mem_addr"] == store and s["uncached_write_byte_en"] == 0xF0
+        assert s["data_mem_bram_byte_wr_en"] == bram_mask
+        s = await b.step(sq_mem_write_en=0, uncached_write_inflight=1)
+        assert s["lq_mem_request_valid"] and not s["uncached_read_enable"]
+        s = await b.step(uncached_write_inflight=0, uncached_write_done=1)
+        assert s["sq_mem_write_done"] and not s["uncached_read_enable"]
+        s = await b.step(
+            uncached_write_done=0, uncached_read_request_ready=1, device_start_hold=1
+        )
+        assert s["uncached_read_enable"] and s["data_mem_addr"] == 0x106
+        assert s["lq_mem_request_is_mmio"] and s["uncached_read_size"] == 1
+        assert s["coherent_read_kind"] == 0 and s["coherent_read_tag"] == 31
+        assert not s["device_request_pending"] and not s["mmio_read_pulse"]
+        s = await b.step(uncached_read_valid=1)
+        assert s["lq_mem_read_valid"] and not s["uncached_read_enable"]
+        assert not s["lq_mem_request_valid"] and not s["lq_mem_request_is_mmio"]
+
+
+@cocotb.test()
+async def io_memory_reads_wait_without_peripheral_strobes(dut: Any) -> None:
+    """Keep IO attributes with the parked read through a BRAM write and its reply."""
+    b = Bench(dut)
+    for addr, store_mmio in ((0x104, 0), (_ddr_alias_base(dut) + 0x104, 1)):
         await b.reset()
         s = await b.step(
             lq_mem_read_en=1,
             lq_mem_addr_valid=1,
             lq_mem_read_addr=addr,
+            lq_mem_read_is_mmio=1,
+            lq_mem_read_size=2,
+            coherent_read_tag=31,
             coherent_read_kind=3,  # LqReadDevice
             sq_committed_empty=0,
         )
         assert not s["uncached_read_enable"]
-        # Replace the live payload with an ordinary load while the router
-        # owns the request. Keep the drain closed past the arming delay.
+        # An older write-through store takes the shared address bus. The
+        # physical BRAM lanes are the same for Normal and NC stores. Change
+        # the live load inputs while the router owns the IO request.
+        s = await b.step(
+            lq_mem_read_en=0,
+            lq_mem_addr_valid=0,
+            lq_mem_read_addr=0x200,
+            lq_mem_read_size=0,
+            lq_mem_read_is_mmio=0,
+            coherent_read_kind=0,
+            coherent_read_tag=0,
+            sq_mem_write_en=1,
+            sq_mem_write_addr=0x3_FFFC,
+            sq_mem_write_size=2,
+            sq_mem_write_is_mmio=store_mmio,
+            sq_mem_write_byte_en=0xF0,
+        )
+        assert s["data_mem_addr"] == 0x3_FFFC
+        assert s["uncached_write_byte_en"] == s["data_mem_bram_byte_wr_en"] == 0xF0
+        assert s["device_request_pending"] and not s["uncached_read_enable"]
         for _ in range(4):
-            s = await b.step(
-                lq_mem_read_en=0, lq_mem_read_addr=0x200, coherent_read_kind=0
-            )
+            s = await b.step(sq_mem_write_en=0, uncached_write_inflight=1)
             assert s["device_request_pending"] and not s["uncached_read_enable"]
-        s = await b.step(sq_committed_empty=1)
+            assert not s["mmio_read_pulse"]
+        s = await b.step(uncached_write_inflight=0, uncached_write_done=1)
+        assert s["sq_mem_write_done"] and not s["uncached_read_enable"]
+        s = await b.step(sq_committed_empty=1, uncached_write_done=0)
         assert not s["uncached_read_enable"]
         s = await b.step()
+        assert s["lq_mem_request_is_mmio"] and s["uncached_read_size"] == 2
+        assert s["coherent_read_tag"] == 31 and s["coherent_read_kind"] == 3
         assert s["uncached_read_enable"] and s["data_mem_addr"] == addr
         assert not s["mmio_read_pulse"]
         s = await b.step(uncached_read_valid=1)
@@ -195,6 +281,26 @@ async def flush_cancels_unaccepted_device_read(dut: Any) -> None:
         s = await b.step(flush_all=0)
         assert not s["lq_mem_request_valid"] and not s["uncached_read_enable"]
         assert not s["lq_mem_read_valid"]
+
+
+@cocotb.test()
+async def pbmt_bram_store_waits_for_reply(dut: Any) -> None:
+    """Check AXI request and response timing when local lanes are selected."""
+    b = Bench(dut)
+    await b.reset()
+    s = await b.step(
+        sq_mem_write_en=1,
+        sq_mem_write_addr=0x1004,
+        sq_mem_write_is_mmio=1,
+        sq_mem_write_byte_en=0xF0,
+    )
+    assert s["data_mem_addr"] == 0x1004
+    assert s["data_mem_bram_byte_wr_en"] == 0xF0 and s["data_mem_bram_write_any"]
+    assert s["uncached_write_byte_en"] == 0xF0 and not s["sq_mem_write_done"]
+    s = await b.step(sq_mem_write_en=0, uncached_write_inflight=1)
+    assert not s["sq_mem_write_done"] and not s["data_mem_bram_write_any"]
+    s = await b.step(uncached_write_done=1, uncached_write_inflight=0)
+    assert s["sq_mem_write_done"] and not s["sq_mem_write_error"]
 
 
 @cocotb.test()

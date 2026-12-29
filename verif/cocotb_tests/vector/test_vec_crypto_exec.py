@@ -656,6 +656,7 @@ async def stream_bypass_hazards(dut: Any) -> None:
         ],
         *,
         expect_byp_pattern: tuple[int, int] | None = None,
+        expect_byp_hi_pattern: tuple[int, int] | None = None,
     ) -> bool:
         """Issue (delay, name, sew, vl, start, vm, vd, vs2, vs1, f3, sub) and check VRF."""
         for r in range(32):
@@ -710,7 +711,13 @@ async def stream_bypass_hazards(dut: Any) -> None:
                 port, pat = expect_byp_pattern
                 byp = (int(dut.bypass_q[1].value) >> (5 * port)) & 31
                 if byp == pat:
-                    saw_pattern = True
+                    if expect_byp_hi_pattern is None:
+                        saw_pattern = True
+                    else:
+                        hi_port, hi_pat = expect_byp_hi_pattern
+                        byp_hi = (int(dut.bypass_hi_q[1].value) >> (5 * hi_port)) & 31
+                        if byp_hi == hi_pat:
+                            saw_pattern = True
             cycle += 1
             if next_issue == len(ops) and int(dut.o_idle.value):
                 break
@@ -813,10 +820,10 @@ async def stream_bypass_hazards(dut: Any) -> None:
                 ]
             )
 
-    # 1b. AES stage-3/stage-4 early bypass across S=4,5 on vd/vs2/vs1,
+    # 1b. AES early bypass across S=2..5 on vd/vs2/vs1,
     # including 256b dual AES->AES (.vv, .vs on vd, vaeskf1, vaeskf2) and AES->GHASH/SHA-256.
-    for sep in (4, 5):
-        for p1_name in ("EM", "EF", "DM", "KF1", "KF2", "EM_VS", "Z_VS"):
+    for sep in (2, 3, 4, 5):
+        for p1_name in ("EM", "EF", "DM", "DF", "KF1", "KF2", "EM_VS", "Z_VS"):
             for p2_name, p2_vd, p2_vs2, p2_vs1 in (
                 ("EM", 16, 8, 0),  # port 2 (vd)
                 ("EM", 20, 16, 0),  # port 0 (vs2)
@@ -824,7 +831,7 @@ async def stream_bypass_hazards(dut: Any) -> None:
                 ("KF1", 20, 16, 0),  # vaeskf1 reading vs2=16
                 ("KF2", 16, 16, 0),  # vaeskf2 reading both vd and vs2
                 ("GHSH", 20, 16, 16),  # AES -> GHASH on vs2 and vs1
-                ("CL", 0, 16, 24),  # AES -> SHA-256 on vs2 (full 256b at S=4!)
+                ("CL", 0, 16, 24),  # AES -> SHA-256 on vs2 (full 256b at S=2)
             ):
                 await run_sequence(
                     [
@@ -845,12 +852,34 @@ async def stream_bypass_hazards(dut: Any) -> None:
                     ]
                 )
 
+    # Repeated RAWs exercise the youngest tap alongside live older writes.
+    for op in ("EM", "EF", "DM", "DF", "Z_VS", "KF1", "KF2"):
+        for seed in (0, 1):
+            await run_sequence(
+                [
+                    (
+                        0 if j == 0 else 2,
+                        op,
+                        32,
+                        e32_vl,
+                        0,
+                        1,
+                        16 + (j & 1) if op == "KF2" else 16,
+                        17 - (j & 1) if op == "KF2" else 16 if op == "KF1" else 8,
+                        0,
+                        None,
+                        (j + seed + 1) if op.startswith("KF") else None,
+                    )
+                    for j in range(6)
+                ]
+            )
+
     # 1c. Dual-128b AES & SHA-256 chains (vl=4/8/12/16, vstart=4) and cross-op
     # 256b AES <-> 256b SHA-256 / 128b GHASH half-forwarding.
     dual_vls = (4, 8, 12, 16) if vlen >= 256 else (4, 8)
     for sha_vl in dual_vls:
-        min_s = max(5, (sha_vl + 7) // 8 if vlen >= 256 else sha_vl // 4)
-        for sep in range(min_s, min_s + 5):
+        min_s = max(4, (sha_vl + 7) // 8 if vlen >= 256 else sha_vl // 4)
+        for sep in range(min_s, min_s + 6):
             for sha_op in ("MS", "CL", "CH"):
                 await run_sequence(
                     [
@@ -858,9 +887,23 @@ async def stream_bypass_hazards(dut: Any) -> None:
                         (sep, sha_op, 32, sha_vl, 0, 1, 0, 16, 16, None, None),
                     ]
                 )
+    # Consecutive round pairs alternate the two SHA state registers.
+    # On the third launch, vs2 needs age four and vd needs age eight.
+    for sew in (32, 64) if vlen >= 256 else (32,):
+        vl = vlen // sew
+        saw_sha = await run_sequence(
+            [
+                (0, "CL", sew, vl, 0, 1, 16, 8, 24, None, None),
+                (4, "CH", sew, vl, 0, 1, 8, 16, 24, None, None),
+                (4, "CL", sew, vl, 0, 1, 16, 8, 28, None, None),
+            ],
+            expect_byp_pattern=(2, 0b00001),
+            expect_byp_hi_pattern=(0, 0b10000) if vlen >= 256 else None,
+        )
+        assert saw_sha, "missing round-state bypass on CL, CH, CL"
     for aes_vl in dual_vls:
-        min_s = max(4, (aes_vl + 7) // 8 if vlen >= 256 else aes_vl // 4)
-        for sep in range(min_s, min_s + 5):
+        min_s = max(2, (aes_vl + 7) // 8 if vlen >= 256 else aes_vl // 4)
+        for sep in range(min_s, max(min_s, 4) + 5):
             for aes_op in ("EM", "EF", "DM", "DF", "EM_VS", "Z_VS", "KF1", "KF2"):
                 p2_vd, p2_vs2 = (20, 16) if aes_op == "KF1" else (16, 8)
                 await run_sequence(
@@ -900,9 +943,9 @@ async def stream_bypass_hazards(dut: Any) -> None:
                             (sep, gh_op, 32, gh_vl, 0, 1, 20, 16, 16, None, None),
                         ]
                     )
-        # Cross-op 256b SHA-256 -> 256b AES / 256b GHASH at S=5..9 for vl=4,8,12,16.
+        # Cross-op 256b SHA-256 -> 256b AES / 256b GHASH at S=4..9 for vl=4,8,12,16.
         for xvl in (4, 8, 12, 16):
-            for sep in (5, 6, 7, 8, 9):
+            for sep in range(4, 10):
                 for p2_name, p2_vd, p2_vs2, p2_vs1 in (
                     ("EM", 20, 16, 0),
                     ("EM", 16, 8, 0),
@@ -927,9 +970,9 @@ async def stream_bypass_hazards(dut: Any) -> None:
                             ),
                         ]
                     )
-        # Cross-op 256b AES -> 256b SHA-256 / 256b GHASH at S=4..8 for vl=4,8,12,16.
+        # Cross-op 256b AES -> 256b SHA-256 / 256b GHASH at S=2..8 for vl=4,8,12,16.
         for xvl in (4, 8, 12, 16):
-            for sep in (4, 5, 6, 7, 8):
+            for sep in range(2, 9):
                 for p2_name, p2_vd, p2_vs2, p2_vs1 in (
                     ("CL", 0, 16, 24),
                     ("CH", 0, 8, 16),
@@ -954,36 +997,42 @@ async def stream_bypass_hazards(dut: Any) -> None:
                             ),
                         ]
                     )
-        # Cross-op 256b GHASH -> 256b AES/SHA-256 at S=4..8 for vl=4,8,12,16.
-        for xvl in (4, 8, 12, 16):
-            for sep in (4, 5, 6, 7, 8):
-                for p2_name, p2_vd, p2_vs2, p2_vs1 in (
-                    ("EM", 20, 16, 0),
-                    ("EM", 16, 8, 0),
-                    ("CL", 0, 16, 16),
-                ):
-                    await run_sequence(
-                        [
-                            (0, "GHSH", 32, xvl, 0, 1, 16, 8, 24, None, None),
-                            (
-                                sep,
-                                p2_name,
-                                32,
-                                xvl,
-                                0,
-                                1,
-                                p2_vd,
-                                p2_vs2,
-                                p2_vs1,
-                                None,
-                                None,
-                            ),
-                        ]
-                    )
+        # Cross-op 256b GHASH/GMUL -> 256b AES/SHA-256/KF1 at S=4..9 for equal
+        # and mixed vl pairs (4,8), (8,4), (12,16), covering both 512b slices.
+        for p1_name in ("GHSH", "GMUL"):
+            for vl1, vl2 in ((4, 4), (8, 8), (4, 8), (8, 4), (12, 16), (16, 16)):
+                for sep in (4, 5, 6, 7, 8, 9):
+                    for p2_name, p2_vd, p2_vs2, p2_vs1, p2_sub in (
+                        ("EM", 20, 16, 0, None),
+                        ("EM", 16, 8, 0, None),
+                        ("EM_VS", 16, 8, 0, None),
+                        ("KF1", 20, 16, 0, 1),
+                        ("CL", 0, 16, 24, None),
+                        ("CH", 0, 24, 16, None),
+                        ("MS", 0, 16, 16, None),
+                    ):
+                        await run_sequence(
+                            [
+                                (0, p1_name, 32, vl1, 0, 1, 16, 8, 24, None, None),
+                                (
+                                    sep,
+                                    p2_name,
+                                    32,
+                                    vl2,
+                                    0,
+                                    1,
+                                    p2_vd,
+                                    p2_vs2,
+                                    p2_vs1,
+                                    None,
+                                    p2_sub,
+                                ),
+                            ]
+                        )
         # 3-op cross-op split-half forwarding:
-        # P1={vsha2cl, vaesem, vghsh}(vl=8) -> P2=vaeskf1(vl=4, WAW lo half only) ->
-        # P3={vsha2cl, vaesem, vghsh}(vl=8) at S=4 from P2 / S=6 from P1.
-        for p1_name in ("CL", "EM", "GHSH"):
+        # P1={vsha2cl, vaesem, vghsh, vgmul}(vl=8) -> P2=vaeskf1(vl=4, WAW lo half only) ->
+        # P3={vsha2cl, vaesem, vghsh}(vl=8) at D=[0,2,4] and D=[0,2,6].
+        for p1_name in ("CL", "EM", "GHSH", "GMUL"):
             for p3_name, p3_vd, p3_vs2, p3_vs1 in (
                 ("CL", 0, 16, 24),
                 ("EM", 20, 16, 0),
@@ -993,10 +1042,23 @@ async def stream_bypass_hazards(dut: Any) -> None:
                     [
                         (0, p1_name, 32, 8, 0, 1, 16, 8, 24, None, None),
                         (2, "KF1", 32, 4, 0, 1, 16, 12, 0, None, 1),
-                        (4, p3_name, 32, 8, 0, 1, p3_vd, p3_vs2, p3_vs1, None, None),
+                        (2, p3_name, 32, 8, 0, 1, p3_vd, p3_vs2, p3_vs1, None, None),
                     ]
                 )
-        # 3-op 256b GHASH -> 256b vaeskf1(vl=4, lo only) -> 256b AES/SHA(vl=8) at S=7 from GHASH.
+                want_lo = (0, 0b10100) if p3_name in ("EM", "CL") else None
+                want_hi = (0, 0b00100) if p3_name in ("EM", "CL") else None
+                saw = await run_sequence(
+                    [
+                        (0, p1_name, 32, 8, 0, 1, 16, 8, 24, None, None),
+                        (2, "KF1", 32, 4, 0, 1, 16, 12, 0, None, 1),
+                        (4, p3_name, 32, 8, 0, 1, p3_vd, p3_vs2, p3_vs1, None, None),
+                    ],
+                    expect_byp_pattern=want_lo,
+                    expect_byp_hi_pattern=want_hi,
+                )
+                if want_lo is not None:
+                    assert saw, (p1_name, p3_name)
+        # 3-op 256b GHASH -> 256b vaeskf1(vl=4, lo only) -> 256b AES/SHA(vl=8) at S=7 from GHASH (D=[0,2,7]).
         for p3_name, p3_vd, p3_vs2, p3_vs1 in (("EM", 20, 16, 0), ("CL", 0, 16, 24)):
             await run_sequence(
                 [
@@ -1005,12 +1067,21 @@ async def stream_bypass_hazards(dut: Any) -> None:
                     (5, p3_name, 32, 8, 0, 1, p3_vd, p3_vs2, p3_vs1, None, None),
                 ]
             )
+        # 3-op older overlapping write across VLEN=512 both 256b slices (vl=16 -> vl=4 -> vl=16).
+        for p3_name, p3_vd, p3_vs2, p3_vs1 in (("EM", 20, 16, 0), ("CL", 0, 16, 24)):
+            await run_sequence(
+                [
+                    (0, "GHSH", 32, 16, 0, 1, 16, 8, 24, None, None),
+                    (2, "KF1", 32, 4, 0, 1, 16, 12, 0, None, 1),
+                    (4, p3_name, 32, 16, 0, 1, p3_vd, p3_vs2, p3_vs1, None, None),
+                ]
+            )
 
-    # 2. Wide SHA-512: S=5..9 bypass at VLEN>=256 (incl. VLEN=512 lane 4);
+    # 2. Wide SHA-512: S=4..9 bypass at VLEN>=256 (incl. VLEN=512 lane 4);
     # split_group streaming & bypass at VLEN=128 (S=4 independent, S=8..11 dependent).
     if vlen >= 256:
         sha_vl = 8 if vlen == 512 else 4
-        for sep in (5, 6, 7, 8, 9):
+        for sep in range(4, 10):
             for sha_op in ("MS", "CL", "CH"):
                 await run_sequence(
                     [
@@ -1279,3 +1350,105 @@ async def stream_bypass_hazards(dut: Any) -> None:
     dut._log.info(
         "stream_bypass_hazards passed (VLEN=%d, VRF_REG_DATA=%d)", vlen, int(reg_data)
     )
+
+
+@cocotb.test()
+async def reset_group_writes(dut: Any) -> None:
+    """Interrupt an eight-register operation and immediately reuse its destination."""
+    vlen = len(dut.o_wdata)
+    latency = 8 + int(dut.VRF_REG_DATA.value)
+    memory, writes = await start_ports(dut)
+    model = Model(vlen)
+    rng = random.Random(0xACED + vlen)
+    checked = 0
+
+    async def issue(
+        f6: int, field: int, sew: int, start: int, vl: int, vm: int
+    ) -> None:
+        opcode = 0x57 if f6 == 13 else 0x77
+        dut.i_insn.value = (
+            f6 << 26 | vm << 25 | 8 << 20 | field << 15 | 2 << 12 | 16 << 7 | opcode
+        )
+        dut.i_sew.value = sew.bit_length() - 4
+        dut.i_vstart.value = start
+        dut.i_vl.value = vl
+        assert dut.o_idle.value and not dut.o_we.value
+        dut.i_valid.value = 1
+        await FallingEdge(dut.i_clk)
+        dut.i_valid.value = 0
+        assert not dut.o_idle.value
+
+    for name, f6, field, sew in (
+        ("MS", 0x2D, 24, 64),
+        ("GHSH", 0x2C, 24, 32),
+        ("EM", 0x29, 2, 32),
+        ("clmulh", 13, 24, 64),
+    ):
+        # Leave a group at each end undisturbed. A split SHA-512 group
+        # starts two clocks later and writes alternate clocks at VLEN 128.
+        split = name == "MS" and vlen == 128
+        vm = int(name != "clmulh")
+        start = 4 if vm else 1
+        vl = 8 * vlen // sew - start
+        per = min(256, vlen) // sew
+        size = sew // 8
+        initial = [rng.getrandbits(vlen) for _ in range(32)]
+        initial[0] = ((1 << vlen) - 1) // 3
+        model.regs = initial.copy()
+        execute(model, name, sew, vl, start, vm, 16, 8, 24, 0, f6, 2, field)
+        # Predict the visible prefix at each possible reset edge, including
+        # any write already offered on that edge.
+        schedule = {}
+        for beat, base in enumerate(range(start - start % per, vl, per)):
+            enables = sum(
+                ((1 << size) - 1) << (i * size % (vlen // 8))
+                for i in range(max(base, start), min(base + per, vl))
+                if vm or (initial[0] >> i) & 1
+            )
+            cycle = latency + (2 + 2 * beat if split else beat)
+            if enables:
+                schedule[cycle] = (16 + base * sew // vlen, enables)
+
+        prefix = initial.copy()
+        expected = []
+        for edge in range(1, cycle + 1):
+            memory[:] = initial
+            writes.clear()
+            await issue(f6, field, sew, start, vl, vm)
+            for _ in range(edge - 1):
+                await FallingEdge(dut.i_clk)
+            dut.i_rst.value = 1
+            await FallingEdge(dut.i_clk)
+            dut.i_rst.value = 0
+            if edge in schedule:
+                reg, enables = schedule[edge]
+                expected.append((reg, enables))
+                mask = sum(255 << (8 * j) for j in range(vlen // 8) if enables >> j & 1)
+                prefix[reg] = (prefix[reg] & ~mask) | (model.regs[reg] & mask)
+            assert writes == expected and memory == prefix, (
+                name,
+                edge,
+                writes,
+                expected,
+            )
+
+            # A new key and the partially written destination must be read
+            # from the register file on the very first request after reset.
+            fresh = Model(vlen)
+            fresh.regs = prefix.copy()
+            memory[8] = fresh.regs[8] = rng.getrandbits(vlen)
+            execute(fresh, "EF", 32, 8, 0, 1, 16, 8, 3, 0, 0x29, 2, 3)
+            writes.clear()
+            await issue(0x29, 3, 32, 0, 8, 1)
+            for tick in range(latency + int(vlen == 128)):
+                assert not dut.o_idle.value, (name, edge)
+                assert bool(dut.o_we.value) == (tick >= latency - 1), (name, edge, tick)
+                await FallingEdge(dut.i_clk)
+            assert dut.o_idle.value and not dut.o_we.value
+            assert writes == (
+                [(16, 0xFFFF), (17, 0xFFFF)] if vlen == 128 else [(16, 0xFFFF_FFFF)]
+            )
+            assert memory == fresh.regs, (name, edge)
+            checked += 1
+        assert prefix == model.regs
+    dut._log.info("%d group reset edges and immediate reissues checked", checked)

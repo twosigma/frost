@@ -24,7 +24,8 @@ cover: dffunmap w:gclk %co
 cover: formalff -clk2ff w:gclk %co
 ~cover: chformal -cover -remove
 opt_clean
-select -assert-count 70 t:$check r:FLAVOR=assert %i
+prove: select -assert-count 72 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 70 t:$check r:FLAVOR=assert %i
 cover: select -assert-count 8 t:$check r:FLAVOR=cover %i
 
 [files]

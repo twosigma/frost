@@ -1,0 +1,1317 @@
+#    Copyright 2026 Two Sigma Open Source, LLC
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+
+"""CoreMark build, report and regression checks without a serial device."""
+
+from dataclasses import replace
+import hashlib
+import importlib
+import json
+import os
+import re
+import shlex
+from types import SimpleNamespace
+from typing import Any
+from pathlib import Path
+import shutil
+
+import pytest
+
+from fpga import coremark_docs, coremark_results as cm
+from sw.apps.coremark_report import CRCS
+from fpga.coremark_console import (
+    parse_bare_coremark_report,
+    parse_linux_coremark_report,
+)
+from test_coremark_sweep import report
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+hw = importlib.import_module("fpga.hw_regression")
+HZ = hw.board_clock_freq("vcu118", {})[0]
+
+
+def _posix(seed: str = "performance", iterations: int = 13200) -> str:
+    uart = report(seed, ticks=10000, iterations=iterations)
+    body = uart.split("\n", 1)[1].split("Total 64-bit ticks", 1)[0]
+    return body.replace(
+        "Iterations :",
+        f"Total time (secs): 10.000000\nIterations/Sec : {iterations / 10:.6f}\nIterations :",
+    ).replace("STACK", "DDR (stack)")
+
+
+@pytest.mark.parametrize("seed", ["performance", "validation"])
+def test_linux_uses_milliseconds_and_checks_the_full_report(seed: str) -> None:
+    """Reject mismatched seeds, bogus scores and short or corrupt measurements."""
+    good = _posix(seed)
+    measurement = parse_linux_coremark_report(good, seed)
+    assert measurement.ticks == 10000 and measurement.clock_hz == 1000
+    assert measurement.iterations == 13200
+    for bad in (
+        _posix("performance" if seed == "validation" else "validation"),
+        good.replace("10000", "9999"),
+        good.replace("1320.000000", "1350.000000"),
+        good.replace("10.000000", "11.000000"),
+        good.replace("0x" + measurement.crcs[2], "0xdead"),
+        re.sub(r"(?m)^\[0\]crclist[^\n]*\n", "", good),
+        good.replace("Correct operation validated.", ""),
+        good + "ERROR!\n",
+        good + good,
+    ):
+        with pytest.raises(ValueError):
+            parse_linux_coremark_report(bad, seed)
+
+
+@pytest.mark.parametrize("mode", ["pgo", "tuned", "o3", "o3-rvc"])
+def test_static_linux_install(tmp_path: Path, mode: str) -> None:
+    """Check a real cross build and the copy in a temporary Debian root."""
+    if not (REPO_ROOT / "sw/apps/coremark/coremark/core_main.c").is_file():
+        pytest.skip("CoreMark submodule is not checked out")
+    if not shutil.which("riscv64-linux-gcc"):
+        pytest.skip("needs the pinned cross compiler")
+    target = tmp_path / "usr/local/bin"
+    target.mkdir(parents=True)
+    binary = hw.install_linux_coremark(REPO_ROOT, tmp_path, "riscv64-linux-", mode)
+    installed = target / binary.name
+    assert installed.stat().st_mode & 0o111
+    assert binary.sha256 == hashlib.sha256(installed.read_bytes()).hexdigest()
+    assert binary.flags.encode() in installed.read_bytes()
+    assert binary.compiler_target.startswith("riscv64")
+    assert {"-DMULTITHREAD=1", "-DMEM_METHOD=MEM_STACK", "-I./coremark/posix"} <= set(
+        shlex.split(binary.port_flags)
+    )
+    assert "-static" in binary.flags and "-mabi=lp64d" in binary.flags
+    assert ("-fbranch-probabilities" in binary.flags) == (mode == "pgo")
+    assert "-flto" not in binary.flags
+    assert ("-mtune=generic-ooo" in binary.flags) == (not mode.startswith("o3"))
+    assert ("-funroll-loops" in binary.flags) == (not mode.startswith("o3"))
+    assert "-mcmodel=medany" in binary.flags
+    assert ("-march=rv64imafdc_" in binary.flags) == (mode == "o3-rvc")
+    if mode.startswith("o3"):
+        assert binary.flags.split()[1:] == [
+            "-mabi=lp64d",
+            "-mcmodel=medany",
+            "-static",
+            "-O3",
+            "-fstrict-aliasing",
+        ]
+        expected = hw.coremark_build_options("o3")
+        expected["COREMARK_COMPRESSED"] = "1" if mode == "o3-rvc" else "0"
+        assert hw.coremark_build_options(mode) == expected
+
+
+def test_bad_linux_elf_does_not_replace_installed_program(
+    tmp_path: Path,
+) -> None:
+    """Reject a vector library in CoreMark before replacing the working copy."""
+    target = tmp_path / "usr/local/bin"
+    target.mkdir(parents=True)
+    program = target / "frost_coremark_pgo"
+    program.write_bytes(b"working")
+    built = tmp_path / program.name
+    built.write_bytes(b"wrong library")
+    readelf = tmp_path / "bad-readelf"
+    readelf.write_text("#!/bin/sh\necho 'Tag_RISCV_arch: \"rv64i2p1_v1p0\"'\n")
+    readelf.chmod(0o755)
+    with pytest.raises(hw.LinuxEnvironmentError, match="Tag_RISCV_arch"):
+        hw._install_root_binary(str(tmp_path / "bad-"), built, target)
+    assert program.read_bytes() == b"working"
+
+
+def _flags(mode: str) -> str:
+    rvc = "c" if mode == "o3-rvc" else ""
+    tuning = (
+        "-funroll-loops --param max-inline-insns-auto=200 -fira-algorithm=CB "
+        "-fselective-scheduling -mtune=generic-ooo"
+    )
+    return (
+        f"-march=rv64imafd{rvc}_zicsr_zbc_zbkc_zifencei "
+        "-mabi=lp64d -mcmodel=medany -static -O3 "
+        + {
+            "pgo": f"{tuning} -fbranch-probabilities",
+            "tuned": tuning,
+            "o3": "-fno-strict-aliasing -fstrict-aliasing",
+            "o3-rvc": "-fno-strict-aliasing -fstrict-aliasing",
+        }[mode]
+    )
+
+
+def _bare_report(mode: str, seed: str, *, ticks: int = 2000000000) -> str:
+    return report(seed, ticks=ticks, iterations=20000, clock_hz=HZ).replace(
+        "-O3", _flags(mode)
+    )
+
+
+def _reference(board: str = "x3") -> cm.Record:
+    result = cm.Record(
+        "d" * 40, board, board == "x3", HZ / 1e6, cm.ddr_clock_mhz(board)
+    )
+    for variant in cm.VARIANTS:
+        place, mode = variant.split("-", 1)
+        for seed in CRCS:
+            if place == "linux":
+                parsed = parse_linux_coremark_report(
+                    _posix(seed, 20000).replace("-O3", _flags(mode)), seed
+                )
+                parsed = replace(
+                    parsed, compiler=f"{parsed.compiler} (riscv64-linux-musl)"
+                )
+                images = {"elf": "e" * 64}
+            else:
+                parsed = parse_bare_coremark_report(_bare_report(mode, seed), seed)
+                images = {"sw.txt": "b" * 64}
+                if place != "bram":
+                    images["sw_ddr.txt"] = "c" * 64
+            result.add(variant, parsed, images, "-DMEM_METHOD=MEM_STACK")
+    result.complete = True
+    return result
+
+
+@pytest.mark.parametrize("variant", cm.VARIANTS)
+def test_individual_baselines(variant: str) -> None:
+    """Drops in either data set fail, including BRAM at another clock."""
+    baseline = _reference()
+    current = replace(baseline, measurements=[])
+    for sample in baseline.measurements:
+        if sample.variant != variant:
+            continue
+        slower = replace(sample, coremark_per_mhz=sample.coremark_per_mhz * 0.98)
+        # Only the selected variant and data set have a high enough floor
+        # to catch this drop. A lookup in any other row would pass.
+        isolated = replace(
+            baseline,
+            measurements=[
+                m if m == sample else replace(m, coremark_per_mhz=0.01)
+                for m in baseline.measurements
+            ],
+        )
+        assert not current.compare(slower, isolated, 1)[0]
+        assert current.compare(slower, baseline, 2)[0]
+        assert not current.compare(replace(sample, final_crc="dddd"), baseline, 1)[0]
+        for delta in (-1, 1):
+            rounded = replace(current, cpu_mhz=(HZ + delta) / 1e6)
+            assert not rounded.compare(slower, baseline, 1)[0]
+        _, note = current.compare(
+            replace(sample, compiler="other", sha256={"elf": "a" * 64}), baseline, 1
+        )
+        assert "program differs from the baseline" in note
+        assert "compiler differs from the baseline" in note
+        other_clock = replace(current, cpu_mhz=125.0)
+        ok, note = other_clock.compare(slower, baseline, 1)
+        assert ok == (not variant.startswith("bram-"))
+        if ok:
+            assert "no baseline" in note
+        assert replace(current, board="vcu118").compare(slower, baseline, 1)[0]
+
+
+def test_record_requires_valid_evidence(tmp_path: Path) -> None:
+    """Reject duplicated data, score edits and inconsistent compiler settings."""
+    full = _reference()
+    path = full.write(tmp_path / "scores.json", success=True)
+    assert cm.Record.read(path) == full
+    for bad in (
+        "duplicate",
+        "clock",
+        "score",
+        "compiler",
+        "mixed",
+        "rvc",
+        "crc",
+        "final_crc",
+        "duration",
+        "flags",
+        "aliasing",
+        "tuning",
+        "hash",
+    ):
+        data = json.loads(path.read_text())
+        row = data["measurements"][0]
+        if bad == "duplicate":
+            data["measurements"][-1] = row
+        elif bad == "clock":
+            data["cpu_mhz"] *= 2
+        elif bad == "score":
+            row["coremark_per_mhz"] *= 1.2
+        elif bad == "compiler":
+            row["compiler"] = "other compiler"
+        elif bad == "mixed":
+            for item in data["measurements"]:
+                if item["variant"].startswith("linux-"):
+                    item["compiler"] = "GCC16.2.0 (riscv64-linux-musl)"
+        elif bad == "rvc":
+            for item in data["measurements"]:
+                if item["variant"] == "linux-o3-rvc":
+                    item["flags"] = _flags("o3")
+        elif bad == "crc":
+            row["crcs"][0] = "0000"
+        elif bad == "final_crc":
+            row["final_crc"] = "beef"
+        elif bad == "duration":
+            row["seconds"] = 9.9
+        elif bad == "flags":
+            row["flags"] = _flags("o3")
+        elif bad == "aliasing":
+            row["flags"] += " -fno-strict-aliasing"
+        elif bad == "tuning":
+            for sample in data["measurements"]:
+                if sample["variant"] == "ddr-tuned":
+                    sample["flags"] += " -fno-crossjumping"
+        else:
+            row["sha256"] = {}
+        fake = tmp_path / "invalid.json"
+        fake.write_text(json.dumps(data))
+        with pytest.raises(ValueError):
+            cm.Record.read(fake)
+    for success in (False, True):
+        run = _reference()
+        if success:
+            run.measurements.pop()
+        partial = run.write(path, success=success)
+        assert partial == tmp_path / "scores.partial.json"
+        assert (
+            (path.stat().st_mode & 0o777) == (partial.stat().st_mode & 0o777) == 0o644
+        )
+        assert cm.Record.read(path) == full
+        with pytest.raises(ValueError):
+            cm.Record.read(partial)
+
+
+@pytest.fixture
+def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """Feed the CLI checked build stamps, UART reports and a single login."""
+    state = SimpleNamespace(events=[], bad="", path=tmp_path / "result.json")
+    root = SimpleNamespace(dtb=None, export=tmp_path)
+    state.now = 0.0
+    monkeypatch.setattr(hw, "time", SimpleNamespace(monotonic=lambda: state.now))
+    monkeypatch.setenv(hw.CPU_CLK_ENV, str(HZ))
+    monkeypatch.setenv("ITERATIONS", "20000")
+    monkeypatch.setattr(hw, "serial_holders", lambda *a: [])
+    monkeypatch.setattr(
+        hw.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout="f" * 40)
+    )
+    monkeypatch.setattr(
+        hw, "configure_serial", lambda *a: os.open(os.devnull, os.O_RDWR)
+    )
+    monkeypatch.setattr(hw, "source_driver_version", lambda *a: "1.0")
+    monkeypatch.setattr(hw, "linux_root_from_env", lambda: root)
+    monkeypatch.setattr(hw, "build_linux_firmware", lambda _repo: None)
+    monkeypatch.setattr(hw, "linux_root_preflight", lambda *a: [])
+    monkeypatch.setattr(hw, "linux_loader_env", lambda *a: {})
+    monkeypatch.setattr(hw, "resolve_cross_compile", lambda *a: "cross-")
+    monkeypatch.setattr(hw, "resolve_isa_vlenb", lambda *a, **kw: 0)
+    monkeypatch.setattr(
+        hw, "linux_stage", lambda *a, **kw: SimpleNamespace(app="linux_boot")
+    )
+    app = tmp_path / "sw/apps/coremark"
+    app.mkdir(parents=True)
+
+    def result(name: str, ok: bool = True, note: str = "") -> dict[str, Any]:
+        return dict(stage=name, status="PASS" if ok else "FAIL", elapsed=1.0, note=note)
+
+    def loader(
+        repo: Path,
+        fd: int,
+        board: str,
+        stage: Any,
+        timeout: float,
+        extra: list[str],
+        target: str,
+        env: dict[str, str],
+    ) -> dict[str, Any]:
+        if stage.app == "linux_boot":
+            state.events.append("boot")
+            return result(stage.app, state.bad != "boot")
+        if stage.app != "coremark":
+            return result(stage.app)
+        place = (
+            "sv39"
+            if env["COREMARK_SV39"] == "1"
+            else "ddr"
+            if "--ddr" in extra
+            else "bram"
+        )
+        mode = (
+            "o3"
+            if env["COREMARK_PLAIN"] == "1"
+            else "pgo"
+            if env["COREMARK_PGO"] == "1"
+            else "tuned"
+        )
+        seed = env["COREMARK_SEED_SET"]
+        event = f"{place}-{mode}-{seed}"
+        state.events.append(event)
+        assert env["MEM_CONFIG"] == ("bram" if place == "bram" else "ddr")
+        assert env["COREMARK_DDR_STACK"] == str(int(place != "bram"))
+        assert ("--ddr" in extra) == (place != "bram")
+        (app / "sw.txt").write_bytes(b"program")
+        (app / "sw_ddr.txt").write_bytes(b"ddr")
+        link = "-T link.ld -lgcc"
+        if place != "bram":
+            link += " -Wl,--defsym=__frost_ddr_stack_bytes=0x100000"
+        if place == "sv39" and state.bad != "stamp":
+            link += " -Wl,--wrap=main"
+        assert env["COREMARK_COMPRESSED"] == "0" and env["ITERATIONS"] == "20000"
+        location = {"bram": "STACK", "ddr": "DDR (stack)", "sv39": "Sv39 DDR (stack)"}[
+            place
+        ]
+        flags = shlex.join(
+            [
+                f'-DCOMPILER_FLAGS="{_flags(mode)}"',
+                '-DCOMPILER_VERSION="GCC 15.3.0"',
+                f"-DFPGA_CPU_CLK_FREQ={HZ}",
+                "-DITERATIONS=20000",
+                f"-D{seed.upper()}_RUN=1",
+                "-DMEM_METHOD=MEM_STACK",
+                f'-DMEM_LOCATION="{location}"',
+                *(["-DCOREMARK_SV39"] if place == "sv39" else []),
+            ]
+        )
+        (app / ".frost-build-config.bin").write_text(
+            f"MEM_CONFIG={env['MEM_CONFIG']}|CFLAGS={flags}|LDFLAGS={link}"
+        )
+        if state.bad == "swap-" + place:
+            location = "STACK" if place == "ddr" else "DDR (stack)"
+        uart = _bare_report(
+            mode, seed, ticks=2100000000 if event == state.bad else 2000000000
+        ).replace("STACK", location)
+        return {
+            **result(stage.app, *stage.judge(uart)),
+            "coremark_seconds": 5.0 if state.bad == "clock" else 10.0,
+        }
+
+    def install(repo: Path, export: Path, cross: str, mode: str) -> Any:
+        if state.bad == "build-" + mode:
+            raise hw.LinuxEnvironmentError("cannot build")
+        return hw.LinuxCoreMark(
+            f"frost_coremark_{mode.replace('-', '_')}",
+            "e" * 64,
+            _flags(mode),
+            "-DMEM_METHOD=MEM_STACK",
+            "riscv64-linux-musl",
+        )
+
+    def console(fd: int, command: str) -> None:
+        tag = re.findall(r"CM_[0-9a-f]+", command)[0]
+        path = command.split("sha256sum ")[1].split()[0]
+        mode = path.split("frost_coremark_")[1].replace("_", "-")
+        seed = "performance" if " 0 0 0x66 " in command else "validation"
+        assert (" 0x3415 0x3415 0x66 " in command) == (seed == "validation")
+        assert command.count(path) == 2 and " 0x66 20000 7 1 2000" in command
+        assert f"timeout -k 5 180 taskset -c 0 {path}" in command
+        assert "start" in command
+        if state.bad == "interrupt":
+            raise KeyboardInterrupt
+        state.events.append(f"linux-{mode}-{seed}")
+        if state.bad == "timeout":
+            raise TimeoutError("no console reply")
+        digest = ("0" if state.bad == "hash-" + mode else "e") * 64
+        body = _posix(seed, 20000).replace("-O3", _flags(mode))
+        if state.bad == "mixed":
+            body = body.replace("GCC 15.3.0", "GCC 16.2.0")
+        if state.bad == "flags-" + mode:
+            body = body.replace("-O3", "-Og")
+        code = int(state.bad == "exit-" + mode)
+        prefix = f"{command}\n{tag} begin\n{digest}  {path}\n{tag} start\n"
+        output = f"{body}\n{tag} exit={code}\n"
+        state.uart = iter(
+            [
+                prefix.replace("\n", "\r\n").encode(),
+                output[:-3].replace("\n", "\r\n").encode(),
+                output[-3:].encode(),
+            ]
+        )
+
+    def read(fd: int) -> bytes:
+        data = next(state.uart)
+        if b"Total ticks" in data:
+            state.now += 5.0 if state.bad == "linux-clock" else 10.0
+        return bytes(data)
+
+    def ecc(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        state.events.append("ecc")
+        return result("ddr_ecc", state.bad != "ecc")
+
+    monkeypatch.setattr(hw, "run_debug_stage", lambda *a: result("debug_port"))
+    monkeypatch.setattr(hw, "run_sweep_stage", lambda *a, **kw: result("coremark_pro"))
+    monkeypatch.setattr(hw, "run_uart_stage", loader)
+    monkeypatch.setattr(hw, "install_linux_coremark", install)
+    monkeypatch.setattr(hw, "send_uart_probe", console)
+    monkeypatch.setattr(hw, "read_available", read)
+    monkeypatch.setattr(hw, "run_ecc_stage", ecc)
+
+    def run(*args: str, board: str = "x3", default_path: bool = False) -> int:
+        state.events.clear()
+        ref = _reference(board)
+        if state.bad == "round":
+            ref.cpu_mhz -= 0.000001
+            ref.measurements = [
+                replace(m, seconds=m.ticks / (ref.cpu_mhz * 1e6))
+                if m.ticks
+                else replace(m, coremark_per_mhz=m.iterations / m.seconds / ref.cpu_mhz)
+                for m in ref.measurements
+            ]
+        baseline = ref.write(tmp_path / "baseline.json", success=True)
+        monkeypatch.setattr(
+            hw.sys,
+            "argv",
+            [
+                "runner",
+                "--board",
+                board,
+                "--repo",
+                str(tmp_path),
+                *([] if default_path else ["--coremark-json", str(state.path)]),
+                "--coremark-baseline",
+                str(baseline),
+                *args,
+            ],
+        )
+        return int(hw.main())
+
+    state.run = run
+    return state
+
+
+@pytest.mark.parametrize("board", ["x3", "vcu118"])
+def test_matrix_runs_once_in_order(
+    rig: SimpleNamespace, board: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """All 26 reports pass with the Linux checks before all eight POSIX runs."""
+    assert rig.run(board=board) == 0
+    events = [f"{v}-{s}" for v in cm.VARIANTS for s in CRCS]
+    assert rig.events == events[:18] + ["boot"] + events[18:] + ["ecc"]
+    result = cm.Record.read(rig.path)
+    assert result.board == board and len(result.measurements) == 26
+    assert result.commit == "f" * 40
+    output = capsys.readouterr().out
+    assert f"CoreMark checkout is at FROST revision {result.commit}." in output
+    assert f"The measured reference uses {_reference(board).commit}." in output
+    assert result.table() in output
+    assert result.table(summary=True) in output
+    assert "riscv64-linux-musl" in result.measurements[-1].compiler
+    assert "tolerance 0.5%" in output and "tolerance 1%" in output
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "ddr-pgo-validation",
+        "stamp",
+        "hash-pgo",
+        "flags-pgo",
+        "exit-pgo",
+        "build-pgo",
+        "timeout",
+        "mixed",
+        "boot",
+        "ecc",
+    ],
+)
+def test_keep_going_protects_complete_results(
+    rig: SimpleNamespace, bad: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An individual drop, wrong ELF or later failure cannot replace a good file."""
+    prior = _reference()
+    prior.write(rig.path, success=True)
+    rig.bad = bad
+    assert rig.run("--keep-going", "coremark", "ddr_ecc") == 1
+    assert cm.Record.read(rig.path) == prior
+    assert rig.events[-1] == "ecc"
+    assert ("linux-o3-validation" in rig.events) == (bad not in ("boot", "timeout"))
+    output = capsys.readouterr().out
+    if bad == "ddr-pgo-validation":
+        assert "coremark-ddr-pgo: FAIL" in output and "validation regression" in output
+    elif bad == "stamp":
+        assert "coremark-sv39-pgo: FAIL" in output and "build stamp" in output
+    elif bad == "timeout":
+        assert rig.events[-3:] == ["boot", "linux-pgo-performance", "ecc"]
+        assert "coremark-linux-pgo: TIMEOUT" in output and "console timed out" in output
+    elif bad == "mixed":
+        assert "invalid CoreMark record" in output.splitlines()[-1]
+    elif bad not in ("boot", "ecc"):
+        assert "coremark-linux-pgo:" in output and "FAIL" in output
+    assert len(list(rig.path.parent.glob("result.partial.json"))) == 1
+
+
+def test_one_variant_and_fail_fast(rig: SimpleNamespace) -> None:
+    """Bare selection avoids Debian, Linux selection boots once, failure stops."""
+    assert rig.run("--coremark-variant", "sv39-tuned") == 0
+    assert rig.events == ["sv39-tuned-performance", "sv39-tuned-validation"]
+    assert rig.run("--coremark-variant", "linux-o3") == 0
+    assert rig.events == ["boot", "linux-o3-performance", "linux-o3-validation"]
+    rig.bad = "bram-o3-performance"
+    assert rig.run("coremark") == 1
+    assert rig.events[-1] == "bram-o3-performance"
+
+
+def _reporting_lines(text: str) -> list[str]:
+    return [line for line in text.splitlines() if line.startswith("CoreMark/MHz 1.0")]
+
+
+def _check_overview(root: str, guide: str) -> None:
+    """Match the collapsed disclosure to the full list without using the renderer."""
+    start = "<details><summary>Full reporting lines</summary>\n\n"
+    end = "\n\n</details>\n\nCoreMark is a registered trademark"
+    assert root.count(start) == 1
+    block, stop, _ = root.split(start)[1].partition(end)
+    assert stop
+    reports = _reporting_lines(root)
+    assert len(reports) == 13
+    assert sum(", MMU off," in line for line in reports) == 3
+    assert sum(", MMU on," in line for line in reports) == 3
+    assert block.endswith("\n\n```text\n" + "\n".join(reports) + "\n```")
+    assert reports == _reporting_lines(guide)
+
+
+def test_published_coremark_measurements() -> None:
+    """Require identical comparisons, reporting lines, details and sorted tables."""
+    record = cm.Record.read(REPO_ROOT / cm.BASELINE)
+    assert (record.board, record.vector) == ("x3", True)
+    scores = {(m.variant, m.dataset): m.coremark_per_mhz for m in record.measurements}
+    assert len(scores) == 26
+    for path, expected in coremark_docs.documents(record, REPO_ROOT).items():
+        published = path.read_text()
+        assert published == expected
+        assert f"`{record.commit[:12]}`" in published
+    leader = min(cm.VARIANTS, key=lambda v: (-scores[v, "performance"], v))
+    headline = [scores[leader, "performance"]]
+    if not leader.startswith("linux-"):
+        headline.append(
+            max(scores[v, "performance"] for v in cm.VARIANTS if v.startswith("linux-"))
+        )
+    root = (REPO_ROOT / "README.md").read_text()
+    intro = root.split("\n## ", 1)[0]
+    assert re.findall(r"\b[0-9]+\.[0-9]{2}\b", intro) == [
+        f"{score:.2f}" for score in headline
+    ]
+    guide = (REPO_ROOT / cm.BASELINE.with_name("README.md")).read_text()
+    _check_overview(root, guide)
+    assert guide.count("<!-- /coremark-details -->") == 1
+    for summary, doc, heading in (
+        (True, root, "## CoreMark®"),
+        (False, guide, "## Benchmark results"),
+    ):
+        assert doc.count(heading + "\n") == 1
+        section = doc.split(heading + "\n")[1].split("\n## ", 1)[0]
+        # The app guide can include a separate breakdown of CPU ticks.
+        lines = section[section.index("| ") :].split("\n\n", 1)[0].splitlines()
+        assert len(lines) == len(cm.VARIANTS) + 2
+        assert "\n".join(lines) == record.table(summary=summary)
+        rows = [line.strip("|").split(" | ") for line in lines[2:]]
+        values = [float(row[0 if summary else 2]) for row in rows]
+        assert values == sorted(values, reverse=True)
+        reports = _reporting_lines(section)
+        assert len(reports) == len(cm.VARIANTS)
+        for row, line, score in zip(rows, reports, values, strict=True):
+            assert line.startswith(f"CoreMark/MHz 1.0 : {score:.2f} / GCC ")
+            where = row[1 if summary else 0]
+            for state in ("off", "on"):
+                assert (f"MMU {state}" in where) == (f", MMU {state}," in line)
+        for variant in cm.VARIANTS:
+            place, mode = variant.split("-", 1)
+            label = f"{cm.ENVIRONMENTS[place].table} | {cm.MODES[mode].table}"
+            perf = scores[variant, "performance"]
+            valid = scores[variant, "validation"]
+            expected = (
+                f"| {perf:.2f} | {label} |"
+                if summary
+                else f"| {label} | {perf:.2f} | {valid:.2f} |"
+            )
+            assert expected in lines
+
+
+def test_explicit_tolerance_and_selection(rig: SimpleNamespace) -> None:
+    """Select two pairs, allow an explicit drop and run only the requested work."""
+    rig.bad = "ddr-tuned-validation"
+    assert (
+        rig.run(
+            "--coremark-variant",
+            "linux-pgo",
+            "--coremark-variant",
+            "ddr-tuned",
+            "--score-tolerance",
+            "5",
+        )
+        == 0
+    )
+    assert rig.events == [
+        "ddr-tuned-performance",
+        "ddr-tuned-validation",
+        "boot",
+        "linux-pgo-performance",
+        "linux-pgo-validation",
+    ]
+    assert not rig.path.exists()
+    for args in (
+        ("coremark", "--skip-coremark"),
+        ("--coremark-variant", "bram-o3", "--skip-coremark"),
+        ("--coremark-variant", "ddr-tuned", "--loader-extra=--ddr"),
+    ):
+        with pytest.raises(SystemExit):
+            rig.run(*args)
+        assert rig.events == []
+
+
+def test_optional_compiler_support(
+    rig: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An older Linux toolchain can still run the standard checks."""
+    rig.bad = "build-pgo"
+    monkeypatch.setattr(
+        hw.subprocess,
+        "run",
+        lambda command, **kw: SimpleNamespace(
+            stdout="14.3.0\n" if "-dumpfullversion" in command else "f" * 40
+        ),
+    )
+    assert rig.run() == 0
+    assert "linux-pgo-performance" not in rig.events
+    assert rig.events[-2:] == ["linux-o3-rvc-validation", "ecc"]
+    assert not rig.path.exists()
+    text = capsys.readouterr().out
+    assert "coremark-linux-pgo: SKIPPED" in text
+    assert "--skip-coremark" in text and "GCC 16.2" in text
+    for args in (("coremark",), ("--coremark-variant", "linux-pgo")):
+        assert rig.run(*args) == 1
+        assert not rig.events
+        assert "coremark-linux-pgo" in capsys.readouterr().err
+
+    monkeypatch.setattr(
+        hw.subprocess,
+        "run",
+        lambda command, **kw: SimpleNamespace(
+            stdout="15.3.0\n" if "-dumpfullversion" in command else "f" * 40
+        ),
+    )
+    assert rig.run() == 1
+    assert not rig.events
+    assert "coremark-linux-pgo" in capsys.readouterr().err
+    assert rig.run("--keep-going") == 1
+    assert "coremark-linux-pgo: ENV_FAIL" in capsys.readouterr().out
+    assert rig.events[-2:] == ["linux-o3-rvc-validation", "ecc"]
+
+
+def test_debian_prerequisite(
+    rig: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Keep the original on-chip check discoverable without a Debian export."""
+
+    def missing() -> None:
+        raise hw.LinuxEnvironmentError("missing export.")
+
+    monkeypatch.setattr(hw, "linux_root_from_env", missing)
+    assert rig.run("coremark") == 1
+    error = capsys.readouterr().err
+    assert "--coremark-variant bram-pgo" in error and "missing export.." not in error
+    assert rig.run("--coremark-variant", "bram-pgo") == 0
+    assert "boot" not in rig.events
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        "COREMARK_PGO",
+        "COREMARK_PLAIN",
+        "COREMARK_SEED_SET",
+        "COREMARK_COMPRESSED",
+        "COREMARK_DDR_STACK",
+        "COREMARK_SV39",
+        "MEM_CONFIG",
+        "OPT_LEVEL",
+        "--loader-extra=--debug",
+        "git",
+    ],
+)
+def test_incompatible_setup_has_an_opt_out(
+    option: str,
+    rig: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Never silently replace settings supplied by the caller."""
+    args = []
+    if option.startswith("--"):
+        args.append(option)
+    elif option == "git":
+
+        def unavailable(*args: Any, **kwargs: Any) -> None:
+            raise hw.subprocess.CalledProcessError(128, "git")
+
+        monkeypatch.setattr(hw.subprocess, "run", unavailable)
+    else:
+        monkeypatch.setenv(option, "0")
+    with pytest.raises(SystemExit):
+        rig.run(*args)
+    assert not rig.events
+    error = capsys.readouterr().err
+    assert "or pass --skip-coremark" in error and "128.." not in error
+    assert rig.run(*args, "--skip-coremark") == 0
+
+
+@pytest.mark.parametrize(
+    "variant, fault, message",
+    [
+        ("ddr-o3", "swap-ddr", "wrong memory location"),
+        ("sv39-pgo", "swap-sv39", "wrong memory location"),
+        ("bram-pgo", "clock", "host measured"),
+        ("linux-o3-rvc", "linux-clock", "host measured"),
+    ],
+)
+def test_rejects_other_image_and_clock(
+    rig: SimpleNamespace,
+    capsys: pytest.CaptureFixture[str],
+    variant: str,
+    fault: str,
+    message: str,
+) -> None:
+    """Even a faster valid run is wrong on a different image or clock."""
+    rig.bad = fault
+    assert rig.run("--coremark-variant", variant) == 1
+    output = capsys.readouterr().out
+    assert f"coremark-{variant}: FAIL" in output and message in output
+
+
+def test_missing_or_inaccurate_host_times() -> None:
+    """Identify missing markers and distinguish a clock error from a host stall."""
+    report = parse_linux_coremark_report(_posix(), "performance")
+    with pytest.raises(
+        ValueError, match="no CoreMark start or end seen, host time unknown"
+    ):
+        hw._check_host_time(report, None)
+    with pytest.raises(ValueError, match="10.0 s, the host measured 13.2 s") as exc:
+        hw._check_host_time(report, 13.2210581)
+    assert "FROST_CPU_CLK_HZ" in str(exc.value) and "host stalled" in str(exc.value)
+
+
+def test_uart_times_the_benchmark(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A delayed loader exit and a split startup banner leave the timer intact."""
+    now = 0.0
+    body = _bare_report("pgo", "performance").encode()
+    frames = [
+        (1.0, b"previous image\n"),
+        (30.0, b"FROST_LOAD_COMPLETE\n"),
+        (31.0, body[:5]),
+        (31.1, body[5 : body.index(b"2K ")]),
+        (41.1, body[body.index(b"2K ") :]),
+    ]
+
+    def select(
+        readable: list[int], *args: Any
+    ) -> tuple[list[int], list[int], list[int]]:
+        nonlocal now
+        now = frames[0][0]
+        return [readable[-1] if now == 30 else readable[0]], [], []
+
+    def poll() -> int | None:
+        nonlocal now
+        if frames:
+            return None
+        now = 70.0
+        return 0
+
+    monkeypatch.setenv(hw.CPU_CLK_ENV, str(HZ))
+    monkeypatch.setattr(hw, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(hw, "select", SimpleNamespace(select=select))
+    monkeypatch.setattr(hw, "drain", lambda *_: None)
+    monkeypatch.setattr(
+        hw, "read_available", lambda _: frames.pop(0)[1] if frames else b""
+    )
+    with open(os.devnull) as stream:
+        proc = SimpleNamespace(stdout=stream, poll=poll, returncode=0)
+        monkeypatch.setattr(hw.subprocess, "Popen", lambda *a, **kw: proc)
+        result = hw.run_uart_stage(
+            REPO_ROOT, -1, "x3", hw.build_stage("coremark", "x3"), 120, [], ""
+        )
+    assert result["status"] == "PASS" and result["elapsed"] == 70
+    assert result["coremark_seconds"] == pytest.approx(10)
+
+
+@pytest.mark.parametrize("timeout,expected", [(6.0, 6.0), (4200.0, 240.0)])
+def test_dead_console_deadline(
+    monkeypatch: pytest.MonkeyPatch, timeout: float, expected: float
+) -> None:
+    """Bound dead-console waits even when Debian has a long boot budget."""
+    now = 0.0
+
+    def silent(*args: Any) -> tuple[list[int], list[int], list[int]]:
+        nonlocal now
+        now += 1
+        return [], [], []
+
+    monkeypatch.setattr(hw, "select", SimpleNamespace(select=silent))
+    monkeypatch.setattr(hw, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(hw, "send_uart_probe", lambda *a: None)
+    with pytest.raises(TimeoutError):
+        hw._linux_coremark_report(
+            -1,
+            hw.LinuxCoreMark("test", "a" * 64, "", "", ""),
+            "validation",
+            timeout,
+            20000,
+        )
+    assert now == expected
+
+
+def test_interrupt_preserves_finished_data(rig: SimpleNamespace) -> None:
+    """An interrupted Debian command leaves all earlier pairs on disk."""
+    assert rig.run("coremark") == 0
+    prior = rig.path.read_bytes()
+    rig.bad = "interrupt"
+    with pytest.raises(KeyboardInterrupt):
+        rig.run("coremark")
+    assert rig.path.read_bytes() == prior
+    partial = json.loads(rig.path.with_name("result.partial.json").read_text())
+    assert not partial["complete"]
+    assert len(partial["measurements"]) == 18
+
+
+def test_default_destinations_and_rounded_clock(
+    rig: SimpleNamespace, tmp_path: Path
+) -> None:
+    """Two boards can publish side by side with clocks rounded to whole hertz."""
+    rig.bad = "round"
+    for board in ("x3", "vcu118"):
+        assert rig.run(board=board, default_path=True) == 0
+    for board in ("x3", "vcu118"):
+        path = tmp_path / cm.BASELINE.with_name(f"coremark-results-{board}.json")
+        assert cm.Record.read(path).board == board
+
+
+def test_record_uses_loader_boards(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A new loader target does not need a second board list."""
+    record = replace(_reference(), board="new")
+    with pytest.raises(ValueError):
+        record.check_complete()
+    monkeypatch.setitem(hw.BOARD_CONFIG, "new", hw.BOARD_CONFIG["x3"])
+    record.check_complete()
+
+
+def test_iteration_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    """At the fastest expected rate all standard targets still run for ten seconds."""
+    monkeypatch.delenv("ITERATIONS", raising=False)
+    for board, vector in (("x3", True), ("vcu118", True), ("vcu118", False)):
+        hz, _ = hw.board_clock_freq(board, {}, vector=vector)
+        assert hw.coremark_iterations(board, hz) * 1_000_000 >= 10 * 8 * hz
+
+
+@pytest.mark.parametrize("fault", ["code model", "C library"])
+def test_record_matches_guide_description(fault: str) -> None:
+    """Reject two valid measurements that contradict the guide."""
+    run = _reference()
+    for i, row in enumerate(run.measurements):
+        if row.variant != "linux-o3-rvc":
+            continue
+        if fault == "code model":
+            row = replace(row, flags=row.flags.replace(" -mcmodel=medany", ""))
+        else:
+            row = replace(row, compiler=row.compiler.replace("musl", "gnu"))
+        run.measurements[i] = row
+    with pytest.raises(ValueError, match="linux-o3-rvc differs from the guide"):
+        coremark_docs.documents(run, REPO_ROOT)
+
+
+@pytest.mark.parametrize(
+    ("leader", "rival", "rival_iterations"),
+    [
+        *((v, None, 0) for v in cm.VARIANTS),
+        pytest.param("bram-tuned", "linux-pgo", 24008, id="exact-tie"),
+        pytest.param("linux-pgo", "bram-tuned", 24002, id="rounded-tie"),
+    ],
+)
+def test_publish_overview_leader(
+    leader: str, rival: str | None, rival_iterations: int
+) -> None:
+    """Check the first row and its description even when two scores print alike."""
+    run = _reference()
+    counts = {leader: 24008, rival: rival_iterations}
+    # Reverse input order so an exact tie needs the variant name to break it.
+    run.measurements = [
+        replace(
+            row,
+            iterations=counts[row.variant],
+            coremark_per_mhz=counts[row.variant] / row.seconds / run.cpu_mhz,
+        )
+        if row.dataset == "performance" and row.variant in counts
+        else row
+        for row in reversed(run.measurements)
+    ]
+    docs = coremark_docs.documents(run, REPO_ROOT)
+    root = docs[REPO_ROOT / "README.md"]
+    guide = docs[REPO_ROOT / cm.BASELINE.with_name("README.md")]
+    intro = " ".join(root.split("\n## ", 1)[0].split())
+    place, mode = leader.split("-", 1)
+    where = {
+        "bram": "on bare metal with on-chip memory",
+        "ddr": "on bare metal with DDR and the MMU off",
+        "sv39": "on bare metal with DDR and the MMU on",
+        "linux": "on Debian with cached DDR",
+    }[place]
+    how = {
+        "pgo": "tuned flags and a CoreMark branch profile",
+        "tuned": "tuned flags and no profile",
+        "o3": "plain `-O3` with the C extension disabled for CoreMark",
+        "o3-rvc": "plain `-O3` with the C extension enabled for CoreMark",
+    }[mode]
+    assert (
+        f"It reaches **12.00 [CoreMark®/MHz](#coremark)** {where}, using {how}."
+        in intro
+    )
+    linux = max(
+        row.coremark_per_mhz
+        for row in run.measurements
+        if row.variant.startswith("linux-") and row.dataset == "performance"
+    )
+    assert (f"Its best score on Debian Linux is {linux:.2f}." in intro) == (
+        place != "linux"
+    )
+    assert max(map(len, root.split("\n\n[![FROST", 1)[0].splitlines())) < 80
+    label = f"{cm.ENVIRONMENTS[place].table} | {cm.MODES[mode].table}"
+    assert (
+        root.split("| ---: | --- | --- |\n")[1].splitlines()[0]
+        == f"| 12.00 | {label} |"
+    )
+    assert (
+        guide.split("| --- | --- | ---: | ---: |\n")[1].splitlines()[0]
+        == f"| {label} | 12.00 | 10.00 |"
+    )
+    _check_overview(root, guide)
+
+
+def _copy_guides(tmp_path: Path) -> list[Path]:
+    paths = [Path("README.md"), cm.BASELINE.with_name("README.md")]
+    for path in paths:
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(REPO_ROOT / path, tmp_path / path)
+    return paths
+
+
+@pytest.mark.parametrize(
+    ("field", "old", "new"),
+    [
+        ("variant", "linux-o3", "linux-unknown"),
+        ("extra_flags", "MEM_STACK", "MEM_STACK -I"),
+        ("extra_flags", "MEM_STACK", "MEM_STACK -T"),
+        ("extra_flags", "MEM_STACK", "MEM_STACK\n-DOTHER"),
+        ("extra_flags", "MEM_STACK", "MEM_STACK\r"),
+        ("flags", "-march=rv64imafd_zicsr_zbc_zbkc_zifencei", ""),
+        ("flags", "-O3", "-O3 -march=rv64imafdc_zicsr"),
+        ("flags", "_zicsr", "_zicsr_v"),
+        ("flags", "_zicsr", "_v1p0_zicsr"),
+        ("flags", "_zicsr", "_bv_zicsr"),
+        ("flags", "_zicsr", "_zve64d"),
+        ("flags", "_zicsr", "_zicsr_zvl128b"),
+        ("flags", "-O3", ""),
+        ("flags", "-O3", "-O3 -O2"),
+        ("flags", "-O3", "-O3 -Os"),
+        ("flags", "-static", ""),
+        ("extra_flags", "MEM_STACK", "MEM_STACK -march=rv64imafd_zicsr"),
+        ("extra_flags", "MEM_STACK", "MEM_STACK -O0"),
+        ("compiler", "(riscv64-linux-musl)", "(riscv64-linux-musl)\nbad"),
+        ("flags", "-O3", "-O3\n-Wall"),
+        ("extra_flags", "MEM_STACK", "MEM_STACK -DITERATIONS=1"),
+        ("extra_flags", "MEM_STACK", "MEM_MALLOC"),
+        ("extra_flags", "MEM_STACK", "MEM_STACK -DVALIDATION_RUN=1"),
+        ("extra_flags", "MEM_STACK", "MEM_STACK -DPERFORMANCE_RUN=1"),
+        ("extra_flags", "MEM_STACK", "MEM_STACK -DCOREMARK_SV39"),
+        ("extra_flags", "MEM_STACK", "MEM_STACK -DMULTITHREAD=2"),
+        ("extra_flags", "MEM_STACK", "MEM_STACK -D MULTITHREAD=2"),
+        ("extra_flags", "MEM_STACK", "MEM_STACK -D"),
+        ("extra_flags", "MEM_STACK", "MEM_STACK -flto"),
+        ("extra_flags", "MEM_STACK", "MEM_STACK -flto=auto"),
+        ("extra_flags", "MEM_STACK", "MEM_STACK -funroll-loops"),
+        ("flags", "-O3", "-O3 -DMULTITHREAD=2"),
+        ("flags", "-O3", "-O3 -D MULTITHREAD=2"),
+        ("flags", "-O3", "-O3 -DITERATIONS=1"),
+    ],
+)
+def test_publish_rejects_bad_record(
+    tmp_path: Path, field: str, old: str, new: str
+) -> None:
+    """Corrupt both data sets alike so the pair check cannot mask the defect."""
+    paths = _copy_guides(tmp_path)
+    source = _reference().write(tmp_path / "bad.json", success=True)
+    data = json.loads(source.read_text())
+    for row in data["measurements"]:
+        if row["variant"] == "linux-o3":
+            assert old in row[field]
+            row[field] = row[field].replace(old, new)
+    source.write_text(json.dumps(data))
+    with pytest.raises(ValueError):
+        coremark_docs.publish(source, tmp_path)
+    assert not (tmp_path / cm.BASELINE).exists()
+    for path in paths:
+        assert (tmp_path / path).read_bytes() == (REPO_ROOT / path).read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("variant", "field", "options"),
+    [
+        ("bram-pgo", "extra_flags", "-fno-branch-probabilities"),
+        ("bram-tuned", "flags", "-fprofile-use"),
+        ("ddr-tuned", "extra_flags", "-fprofile-use=profile"),
+        ("linux-tuned", "extra_flags", "-fauto-profile=profile.afdo"),
+        ("linux-o3", "flags", "-O0 -I -O3"),
+        ("linux-o3-rvc", "flags", "-O0 -T -O3"),
+        ("linux-o3", "flags", "'-D MULTITHREAD=2'"),
+        ("linux-o3", "extra_flags", "'-D MULTITHREAD=2'"),
+        ("bram-pgo", "extra_flags", "'-D PERFORMANCE_RUN=0'"),
+    ],
+)
+def test_publish_rejects_effective_compiler_overrides(
+    tmp_path: Path, variant: str, field: str, options: str
+) -> None:
+    """Evidence for both data sets can agree and still describe the wrong build."""
+    paths = _copy_guides(tmp_path)
+    source = _reference().write(tmp_path / "bad.json", success=True)
+    data = json.loads(source.read_text())
+    variants = {variant}
+    if field == "flags" and variant.endswith("-tuned"):
+        # Keep the profiled and tuned rows comparable apart from the profile.
+        variants.add(variant.removesuffix("-tuned") + "-pgo")
+    for row in data["measurements"]:
+        if row["variant"] in variants:
+            row[field] += f" {options}"
+    source.write_text(json.dumps(data))
+
+    with pytest.raises(ValueError, match=variant):
+        coremark_docs.publish(source, tmp_path)
+
+    assert not (tmp_path / cm.BASELINE).exists()
+    for path in paths:
+        assert (tmp_path / path).read_bytes() == (REPO_ROOT / path).read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("variant", "dataset", "extra", "accepted"),
+    [
+        ("bram-o3", "performance", "-DMEM_METHOD=MEM_STACK -DITERATIONS=0", True),
+        ("linux-o3", "performance", "-DMEM_METHOD=MEM_STACK -DITERATIONS=0", False),
+        ("linux-o3", "performance", "-DMEM_METHOD=MEM_STACK '-D MULTITHREAD=1'", True),
+        ("bram-o3", "performance", "-DMEM_METHOD=MEM_STACK -DITERATIONS=1", False),
+        (
+            "bram-o3",
+            "performance",
+            "-DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -DVALIDATION_RUN=0",
+            True,
+        ),
+        (
+            "bram-o3",
+            "validation",
+            "-DMEM_METHOD=MEM_STACK -DVALIDATION_RUN=1 -DPERFORMANCE_RUN=0",
+            True,
+        ),
+        (
+            "bram-o3",
+            "performance",
+            "-DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -DVALIDATION_RUN=1",
+            False,
+        ),
+        (
+            "bram-o3",
+            "validation",
+            "-DMEM_METHOD=MEM_STACK -DVALIDATION_RUN=1 -DPERFORMANCE_RUN=1",
+            False,
+        ),
+        ("bram-o3", "performance", "-DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=0", False),
+        ("bram-o3", "validation", "-DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=0", False),
+    ],
+)
+def test_accepts_auto_iterations_and_inactive_seed_selectors(
+    variant: str, dataset: str, extra: str, accepted: bool
+) -> None:
+    """Allow bare-metal auto-calibration and zeroed opposite seed selectors."""
+    run = _reference()
+    run.measurements = [
+        replace(m, extra_flags=extra)
+        if m.variant == variant and m.dataset == dataset
+        else m
+        for m in run.measurements
+    ]
+    if accepted:
+        run.check_complete()
+    else:
+        with pytest.raises(ValueError):
+            run.check_complete()
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (" --param max-inline-insns-auto=200", ""),
+        (" -fira-algorithm=CB", ""),
+        (" -fselective-scheduling", ""),
+        ("_zbc_", "_"),
+        ("_zbkc_", "_"),
+    ],
+)
+def test_publish_requires_guide_tuning(tmp_path: Path, before: str, after: str) -> None:
+    """The two rows can agree with each other and contradict the guide."""
+    paths = _copy_guides(tmp_path)
+    record = _reference()
+    record.measurements = [
+        replace(row, flags=row.flags.replace(before, after))
+        if row.variant in ("bram-tuned", "bram-pgo")
+        else row
+        for row in record.measurements
+    ]
+    source = record.write(tmp_path / "custom.json", success=True)
+    with pytest.raises(ValueError, match=r"bram-.*guide"):
+        coremark_docs.publish(source, tmp_path)
+    assert not (tmp_path / cm.BASELINE).exists()
+    for path in paths:
+        assert (tmp_path / path).read_bytes() == (REPO_ROOT / path).read_bytes()
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        "-mcmodel=medlow",
+        "-mabi=lp64f",
+        "-mtune=generic",
+        "-fira-algorithm=priority",
+        "-fno-selective-scheduling",
+        "-fno-unroll-loops",
+        "--param=max-inline-insns-auto=150",
+        "--param max-inline-insns-auto=150",
+    ],
+)
+def test_publish_requires_effective_guide_options(override: str) -> None:
+    """Extra flags can cancel the common options that supplied a stock label."""
+    record = _reference()
+    record.measurements = [
+        replace(row, extra_flags=f"{row.extra_flags} {override}")
+        if row.variant == "linux-tuned"
+        else row
+        for row in record.measurements
+    ]
+    with pytest.raises(ValueError, match=r"linux-tuned.*guide"):
+        coremark_docs.documents(record, REPO_ROOT)
+
+
+def test_publish_updates_all_views(tmp_path: Path) -> None:
+    """Exercise the publication command with a different clock, flags and ordering."""
+    paths = _copy_guides(tmp_path)
+    run = _reference()
+    run.ddr_mhz = 1000.0
+    run.measurements = [
+        replace(
+            m,
+            flags=m.flags.replace("-O3", "-O2 -O3"),
+            extra_flags=m.extra_flags
+            + " -DCOREMARK_SV39 -I. -I include -T link.ld -DUART_PRINTF_ENABLE_FLOAT=1",
+        )
+        if m.variant.startswith("sv39-")
+        else replace(m, seconds=20, coremark_per_mhz=5)
+        if m.variant == "linux-o3-rvc"
+        else replace(m, iterations=m.iterations * 6 // 5, coremark_per_mhz=12)
+        if m.variant == "ddr-pgo"
+        else m
+        for m in run.measurements
+    ]
+    source = run.write(tmp_path / "new.json", success=True)
+    coremark_docs.publish(source, tmp_path)
+    assert cm.Record.read(tmp_path / cm.BASELINE) == run
+    root, guide = ((tmp_path / path).read_text() for path in paths)
+    assert "reaches **12.00 [CoreMark®/MHz]" in root
+    label = "Bare metal, DDR with the MMU off | Tuned flags and a CoreMark profile"
+    assert f"| 12.00 | {label} |" in root and f"| {label} | 12.00 |" in guide
+    assert "scored 5.00 with the C extension enabled" in root
+    assert "and 10.00 with it disabled" in root
+    assert "cached DDR4 (5.0:1)" in root
+    assert "Bare-metal DDR and Debian scores depend on that ratio." in root
+    assert "The X3 iteration counts vary." in guide
+    assert "Check the count for each data set in the record." in guide
+    assert "CPU clock divider" not in guide
+    assert "Export `FROST_CPU_CLK_HZ` with that CPU clock in Hz." in " ".join(
+        guide.split()
+    )
+    _check_overview(root, guide)
+    assert run.table(summary=True) in root and run.table() in guide
+    assert "5.0 times the core clock" in guide
+    reports = _reporting_lines(guide)
+    assert len(reports) == 13 and sum("-DCOREMARK_SV39" in s for s in reports) == 3
+    assert all(
+        "-I" not in s
+        and "include" not in s
+        and "link.ld" not in s
+        and "-DUART_" not in s
+        for s in reports
+    )
+    assert reports[-1].endswith("5.0:1 memory, 1:1 cache")
+    assert guide.count("100,000.00 | 2,000,000,000 | 10.000 |") == 2
+    assert coremark_docs.documents(run, tmp_path) == {
+        tmp_path / paths[0]: root,
+        tmp_path / paths[1]: guide,
+    }
+    partial = _reference().write(source, success=False)
+    with pytest.raises(ValueError):
+        coremark_docs.publish(partial, tmp_path)
+    assert cm.Record.read(tmp_path / cm.BASELINE) == run
+    assert [root, guide] == [(tmp_path / path).read_text() for path in paths]
+
+
+@pytest.mark.parametrize("divider", [1, 2, 3])
+def test_publish_reference_settings(divider: int) -> None:
+    """Follow the CPU divider and an explicit iteration count in a replacement record."""
+    run = _reference()
+    hz = hw.board_clock_freq("x3", {})[0] // divider
+    run.cpu_mhz = hz / 1e6
+    run.measurements = [
+        replace(
+            row,
+            iterations=31000,
+            ticks=20 * hz if row.ticks is not None else None,
+            seconds=20,
+            coremark_per_mhz=31000 / 20 / run.cpu_mhz,
+        )
+        for row in run.measurements
+    ]
+    docs = coremark_docs.documents(run, REPO_ROOT)
+    guide = docs[REPO_ROOT / cm.BASELINE.with_name("README.md")]
+    assert "The X3 record uses 31,000." in guide
+    assert "Use 31,000 iterations per data set." in guide
+    if divider == 1:
+        assert "Leave `FROST_CPU_CLK_HZ` unset." in guide
+        assert "only the on-chip" not in guide
+    else:
+        assert f"#divided-clock-builds) to {divider}\n" in guide
+        assert "Export `FROST_CPU_CLK_HZ`" in guide
+        assert "only the on-chip" in guide
+
+
+@pytest.mark.parametrize(
+    ("path", "marker"),
+    [
+        (Path("README.md"), "CoreMark is a registered trademark"),
+        (cm.BASELINE.with_name("README.md"), "<!-- /coremark-details -->"),
+    ],
+)
+def test_publish_requires_end_marker(tmp_path: Path, path: Path, marker: str) -> None:
+    """A lost delimiter must stop publication before either guide or record changes."""
+    files = {}
+    for rel in (Path("README.md"), cm.BASELINE.with_name("README.md")):
+        dest = tmp_path / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        text = (REPO_ROOT / rel).read_text()
+        files[dest] = text.replace(marker, "") if rel == path else text
+        dest.write_text(files[dest])
+    source = _reference().write(tmp_path / "new.json", success=True)
+    with pytest.raises(ValueError, match="missing end of CoreMark section"):
+        coremark_docs.publish(source, tmp_path)
+    assert not (tmp_path / cm.BASELINE).exists()
+    assert all(dest.read_text() == text for dest, text in files.items())

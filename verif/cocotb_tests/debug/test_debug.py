@@ -118,6 +118,11 @@ MTIME_LO_ADDR = 0x4000_0010
 # address near the image would corrupt it.
 DDR_SCRATCH_ADDR = 0x8010_0000
 TRIGGER_CSR_FIRST = 0x7A0
+CSR_MEDELEG = 0x302
+CSR_MIDELEG = 0x303
+CSR_MIE = 0x304
+CSR_MIP = 0x344
+CSR_STVEC = 0x105
 CSR_MCAUSE = 0x342
 CSR_MTVAL = 0x343
 CSR_SEPC = 0x141
@@ -794,11 +799,11 @@ async def test_absent_trigger_program_buffer(dut: Any) -> None:
     assert (await dm.read_dpc(), await dm.read_gpr(7)) == (pc + 4, 0x25)
 
 
-@cocotb.test()
-@takes_last_edge
-async def test_branch_fallthrough_recovery(dut: Any) -> None:
+async def _check_branch_fallthrough_recovery(
+    dut: Any, *, breakpoint_only: bool
+) -> None:
     """Observe actual two-wide allocations, retirement, trap precision and debugger stops."""
-    dm = await _halt_for_trigger_probe(dut)
+    dm = await (_park(dut) if breakpoint_only else _halt_for_trigger_probe(dut))
     cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
     data = 0x1F000
     handler = 0x1E800
@@ -849,7 +854,8 @@ async def test_branch_fallthrough_recovery(dut: Any) -> None:
         await dm.resume(wait_halted=True)
         paired, predicted_taken, retired = await observer
         trap = kind == "trap" and not taken
-        executed = not (trap or taken or kind == "step")
+        breakpoint = kind == "breakpoint" and not taken
+        executed = not (trap or breakpoint or taken or kind == "step")
         assert retired.count(pc) == 1 and retired.count(successor) == int(executed), (
             kind,
             taken,
@@ -865,10 +871,16 @@ async def test_branch_fallthrough_recovery(dut: Any) -> None:
             assert await dm.read_dpc() == (pc + 8 if taken else successor)
         else:
             assert _cause(await dm.read_dcsr()) == DCSR_CAUSE_EBREAK
-            assert await dm.read_dpc() == (handler if trap else pc + 12)
             if trap:
+                assert await dm.read_dpc() == handler
                 assert await dm.read_csr(CSR_MCAUSE) == 2
+            elif breakpoint:
+                assert await dm.read_dpc() == successor, (
+                    f"C.EBREAK at {successor:#x} failed to enter Debug Mode"
+                )
+                assert await dm.read_gpr(12) == 0
             else:
+                assert await dm.read_dpc() == pc + 12
                 assert await dm.read_gpr(12) == value + 1
         assert await dm.read_csr(CSR_MEPC) == (successor if trap else trap_before)
         assert paired or predicted_taken, f"missing predicted-NT pair at {pc:#x}"
@@ -876,16 +888,17 @@ async def test_branch_fallthrough_recovery(dut: Any) -> None:
 
     # BEQ x8, zero, +8 or C.BEQZ x8, +8. Fill to the common target with
     # C.NOPs. A dependent read there checks the restored mapping on a miss.
-    for index, (kind, length, partner, width) in enumerate(
-        (
-            ("alu", 2, 0x0485, 2),  # C.ADDI x9, 1
-            ("load", 4, 0x6104, 2),  # C.LD x9, 0(x10)
-            ("store", 2, store(11, 10, 8), 4),
-            ("alu", 4, addi(9, 9, 1), 4),
-            ("trap", 4, 0, 2),  # C.UNIMP
-            ("step", 4, store(11, 10, 8), 4),
-        )
-    ):
+    cases: tuple[tuple[str, int, int, int], ...] = (
+        ("alu", 2, 0x0485, 2),  # C.ADDI x9, 1
+        ("load", 4, 0x6104, 2),  # C.LD x9, 0(x10)
+        ("store", 2, store(11, 10, 8), 4),
+        ("alu", 4, addi(9, 9, 1), 4),
+        ("trap", 4, 0, 2),  # C.UNIMP
+        ("step", 4, store(11, 10, 8), 4),
+    )
+    if breakpoint_only:
+        cases = (("breakpoint", 4, INSN_C_EBREAK, 2),)
+    for index, (kind, length, partner, width) in enumerate(cases):
         pc = 0x1E100 + 16 * index
         successor = pc + length
         branch = 0xC401 if length == 2 else 0x0004_0463
@@ -918,6 +931,20 @@ async def test_branch_fallthrough_recovery(dut: Any) -> None:
                 break
         else:
             raise AssertionError(f"no paired taken run at {pc:#x}")
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_branch_fallthrough_recovery(dut: Any) -> None:
+    """Check branch pairs with arithmetic, load, store, trap and single step."""
+    await _check_branch_fallthrough_recovery(dut, breakpoint_only=False)
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_paired_compressed_breakpoint(dut: Any) -> None:
+    """Take the breakpoint on fall-through and discard it on a taken branch."""
+    await _check_branch_fallthrough_recovery(dut, breakpoint_only=True)
 
 
 @cocotb.test()
@@ -1292,6 +1319,225 @@ async def test_resume_rewritten_pc_and_privilege(dut: Any) -> None:
 
 @cocotb.test()
 @takes_last_edge
+async def test_step_ebreak_by_privilege(dut: Any) -> None:
+    """Select EBREAK entry by the issuing privilege, even when stepping.
+
+    Delegate breakpoint to S. With the matching dcsr bit clear, step
+    must stop before the first instruction of the trap handler. With it
+    set, EBREAK takes precedence over step and saves the breakpoint PC.
+    """
+    dm = await _park(dut)
+    machine, supervisor = CODE + 16, CODE + 32
+    await dm.write_mem(CODE, 8, INSN_EBREAK | (INSN_C_EBREAK << 32))
+    for handler in (machine, supervisor):
+        await dm.write_mem(handler, 8, addi(7, 7, 1) | (INSN_EBREAK << 32))
+    await dm.write_gpr(7, 0x23)
+    await dm.write_csr(CSR_MTVEC, machine | 1)
+    await dm.write_csr(CSR_STVEC, supervisor | 1)
+    await dm.write_csr(CSR_MEDELEG, 1 << 3)
+    m_trap = (CSR_MCAUSE, CSR_MEPC, CSR_MTVAL)
+    s_trap = (CSR_SCAUSE, CSR_SEPC, CSR_STVAL)
+    all_bits = DCSR_EBREAKM | DCSR_EBREAKS | DCSR_EBREAKU
+    for prv, bit in ((0, DCSR_EBREAKU), (1, DCSR_EBREAKS), (3, DCSR_EBREAKM)):
+        pc = CODE + (4 if prv == 1 else 0)
+        bank = m_trap if prv == 3 else s_trap
+        for enabled in (True, False):
+            await dm.write_csr(CSR_MSTATUS, MPRV | 0xA)  # MIE and SIE
+            await dm.write_csr(bank[0], 2)
+            await dm.write_dpc(pc)
+            await dm.write_dcsr(DCSR_STEP | prv | (bit if enabled else all_bits ^ bit))
+            dpc = await dm.step()
+            dcsr = await dm.read_dcsr()
+            status = await dm.read_csr(CSR_MSTATUS)
+            case = (prv, enabled, hex(dpc), hex(dcsr), hex(status))
+            assert dcsr & DCSR_STEP, case
+            # DRET clears MPRV only for a return below M. Neither the
+            # breakpoint nor the subsequent debug entry should clear it.
+            assert bool(status & MPRV) == (prv == 3), case
+            if enabled:
+                assert dpc == pc and _cause(dcsr) == DCSR_CAUSE_EBREAK, case
+                assert dcsr & DCSR_PRV_MASK == prv, case
+                assert await dm.read_csr(bank[0]) == 2, case
+                assert status & 0x1AA == 0xA, case
+            else:
+                assert dpc == (machine if prv == 3 else supervisor), case
+                assert _cause(dcsr) == DCSR_CAUSE_STEP, case
+                assert dcsr & DCSR_PRV_MASK == (3 if prv == 3 else 1), case
+                assert [await dm.read_csr(csr) for csr in bank] == [3, pc, pc], case
+                # The trap stacks the old xIE and privilege before debug entry.
+                expected = 0x1882 if prv == 3 else 0x28 | (prv << 8)
+                assert status & 0x19AA == expected, case
+            assert await dm.read_gpr(7) == 0x23, case
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_step_returns_with_pending_interrupt(dut: Any) -> None:
+    """Stop after each xRET and keep a delegated interrupt pending until resume."""
+    dm = await _park(dut)
+    handler = CODE + 32
+    mret, sret = 0x3020_0073, 0x1020_0073
+    await dm.write_mem(CODE, 8, mret | (sret << 32))
+    await dm.write_mem(CODE + 8, 8, addi(7, 7, 1) | (0x0000_006F << 32))  # jal x0, 0
+    await dm.write_mem(handler, 8, INSN_EBREAK)
+    await dm.write_gpr(7, 0)
+    await dm.write_csr(CSR_STVEC, handler)
+    await dm.write_csr(CSR_MEPC, CODE + 4)
+    await dm.write_csr(CSR_SEPC, CODE + 8)
+    await dm.write_csr(CSR_SCAUSE, 2)
+    ssip = 1 << 1
+    for csr in (CSR_MIDELEG, CSR_MIE, CSR_MIP):
+        await dm.write_csr(csr, ssip)
+    # MPP=S, SPP=U, MPIE=SPIE=1. DRET into M leaves MPRV for MRET to clear.
+    await dm.write_csr(CSR_MSTATUS, MPRV | 0x8A0)
+    await dm.write_dpc(CODE)
+    await dm.write_dcsr(DCSR_EBREAKS | DCSR_STEP | 3)
+
+    # With stepie=0 the interrupt must not displace the first U instruction.
+    for offset, prv, expected in ((4, 1, 0xA8), (8, 0, 0xAA), (12, 0, 0xAA)):
+        dpc = await dm.step()
+        dcsr = await dm.read_dcsr()
+        status = await dm.read_csr(CSR_MSTATUS)
+        case = (offset, hex(dpc), hex(dcsr), hex(status))
+        assert dpc == CODE + offset and _cause(dcsr) == DCSR_CAUSE_STEP, case
+        assert dcsr & DCSR_PRV_MASK == prv, case
+        assert status & (MPRV | 0x19AA) == expected, case
+        assert await dm.read_gpr(7) == int(offset == 12), case
+    assert await dm.read_csr(CSR_MIP) & ssip
+    assert await dm.read_csr(CSR_SCAUSE) == 2
+
+    # With step disabled the same pending source takes us to the S handler.
+    await dm.set_step(False)
+    await dm.resume(wait_halted=True)
+    dcsr = await dm.read_dcsr()
+    assert _cause(dcsr) == DCSR_CAUSE_EBREAK and dcsr & DCSR_PRV_MASK == 1
+    assert await dm.read_dpc() == handler
+    assert await dm.read_csr(CSR_SCAUSE) == (1 << 63) | 1
+    assert await dm.read_csr(CSR_SEPC) == CODE + 12
+    assert await dm.read_csr(CSR_STVAL) == 0
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_step_target_fetch_fault(dut: Any) -> None:
+    """Retire JALR before reporting the next instruction's fetch fault."""
+    dm = await _park(dut)
+    target, handler = 0x4000_0002, CODE + 16
+    await dm.write_mem(CODE, 8, JR_T1 | (INSN_EBREAK << 32))
+    await dm.write_mem(handler, 8, addi(7, 7, 1) | (JUMP_HERE << 32))
+    # The first gigapage is identity mapped for S. The next is invalid.
+    await dm.write_mem(DDR_SCRATCH_ADDR, 8, 0xCF, fence=False)
+    await dm.write_mem(DDR_SCRATCH_ADDR + 8, 8, 0, fence=False)
+    await dm.write_csr(0x180, (8 << 60) | (DDR_SCRATCH_ADDR >> 12))
+    await dm.exec_progbuf([0x1200_0073])  # SFENCE.VMA
+    await dm.write_csr(CSR_MTVEC, handler)
+    await dm.write_csr(CSR_MEDELEG, 0)
+    await dm.write_gpr(6, target | 1)
+    await dm.write_gpr(7, 0x23)
+    await dm.write_dpc(CODE)
+    await dm.write_dcsr(DCSR_STEP | 1)  # S
+    trap = (CSR_MCAUSE, CSR_MEPC, CSR_MTVAL)
+    saved = [await dm.read_csr(csr) for csr in trap]
+
+    assert await dm.step() == target
+    dcsr = await dm.read_dcsr()
+    assert _cause(dcsr) == DCSR_CAUSE_STEP and dcsr & DCSR_PRV_MASK == 1
+    assert [await dm.read_csr(csr) for csr in trap] == saved
+    assert await dm.step() == handler
+    dcsr = await dm.read_dcsr()
+    assert _cause(dcsr) == DCSR_CAUSE_STEP and dcsr & DCSR_PRV_MASK == 3
+    assert [await dm.read_csr(csr) for csr in trap] == [12, target, target]
+    assert await dm.read_gpr(7) == 0x23
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_step_tagged_fetch(dut: Any) -> None:
+    """Keep tags in CSR writes, instruction PCs and delegated fetch faults."""
+    dm = await _park(dut)
+    target = (0xA55A << 48) | (CODE + 2)
+    handler = (0x5AA5 << 48) | (CODE + 32)
+    # The untagged PC would execute C.ADDI. Its tagged counterpart is
+    # noncanonical even with PMLEN=16 in U, since fetch ignores PMM.
+    await dm.write_mem(CODE, 8, (C_ADDI << 16) | (JUMP_HERE << 32))
+    await dm.write_mem(DDR_SCRATCH_ADDR, 8, 0xDF, fence=False)  # U RWX
+    await dm.write_csr(0x180, (8 << 60) | (DDR_SCRATCH_ADDR >> 12))
+    await dm.exec_progbuf([0x1200_0073])  # SFENCE.VMA
+    await dm.write_csr(CSR_MEDELEG, 1 << 12)
+    await dm.write_csr(0x10A, 3 << 32)  # senvcfg.PMM
+    await dm.write_csr(CSR_MSTATUS, MPRV)  # MPP=U, MXR=0
+    await dm.write_csr(CSR_STVEC, handler | 1)
+    await dm.write_csr(CSR_STVAL, handler)
+    await dm.write_dpc(target)
+    assert await dm.read_dpc() == target
+    assert await dm.read_csr(CSR_STVAL) == handler
+    assert await dm.read_csr(CSR_STVEC) == handler | 1
+    await dm.write_gpr(5, 0x23)
+    await dm.write_dcsr(DCSR_STEP)  # U
+    assert await dm.step() == handler
+    dcsr = await dm.read_dcsr()
+    assert _cause(dcsr) == DCSR_CAUSE_STEP and dcsr & DCSR_PRV_MASK == 1
+    assert await dm.read_csr(CSR_SCAUSE) == 12
+    assert await dm.read_csr(CSR_SEPC) == target
+    assert await dm.read_csr(CSR_STVAL) == target
+    assert not (await dm.read_csr(CSR_MSTATUS)) & MPRV
+    assert await dm.read_gpr(5) == 0x23
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_debug_counters_and_waits(dut: Any) -> None:
+    """Check dcsr readback and count program-buffer waits as retired NOPs."""
+    dm = await _park(dut)
+    saved = await dm.read_dcsr()
+    assert _cause(saved) == DCSR_CAUSE_HALTREQ
+    # xdebugver=4, mprven=1. Cause is read-only. stepie, stopcount,
+    # stoptime and nmip are zero. Reserved prv=2 selects U.
+    fixed = 0x4000_0010 | (DCSR_CAUSE_HALTREQ << DCSR_CAUSE_SHIFT)
+    await dm.write_dcsr(2)
+    assert await dm.read_dcsr() == fixed
+    writable = DCSR_EBREAKM | DCSR_EBREAKS | DCSR_EBREAKU | DCSR_STEP | 3
+    await dm.write_dcsr((1 << 64) - 1)
+    assert await dm.read_dcsr() == fixed | writable
+    await dm.write_dcsr(saved)
+
+    for inhibit in (0, 5):
+        await dm.write_csr(0x320, inhibit)  # mcountinhibit.CY and IR
+        await dm.exec_progbuf(
+            [
+                csrr(5, 0xB00),  # mcycle
+                csrr(6, 0xB02),  # minstret
+                0x1050_0073,  # WFI
+                0x00D0_0073,  # WRS.NTO
+                0x01D0_0073,  # WRS.STO
+                csrr(7, 0xB02),
+                csrr(28, 0xB00),
+            ]
+        )
+        before, after = await dm.read_gpr(5), await dm.read_gpr(28)
+        retired = await dm.read_gpr(7) - await dm.read_gpr(6)
+        if inhibit:
+            assert before == after and retired == 0
+        else:
+            # The first minstret read counts itself and the three waits.
+            assert before < after and retired == 4
+    await dm.write_csr(0x320, 0)
+    assert await dm.read_dcsr() == saved
+
+    # In ordinary execution the step must retire just one WRS and halt
+    # at the following instruction, including for the no-timeout form.
+    await dm.write_mem(CODE, 8, 0x01D0_0073_00D0_0073)
+    await dm.write_csr(CSR_MSTATUS, 0)
+    await dm.write_dpc(CODE)
+    await dm.write_dcsr(DCSR_STEP | 3)
+    for pc in (CODE, CODE + 4):
+        assert await _resume_to_halt(dut, dm, 3) == [pc]
+        assert await dm.read_dpc() == pc + 4
+        assert _cause(await dm.read_dcsr()) == DCSR_CAUSE_STEP
+
+
+@cocotb.test()
+@takes_last_edge
 async def test_step_control_flow_and_fault(dut: Any) -> None:
     """Step a taken BEQ, compressed add, WFI and faulting LD up to trap entry."""
     dm = await _park(dut)
@@ -1342,7 +1588,7 @@ async def test_step_control_flow_and_fault(dut: Any) -> None:
 @cocotb.test()
 @takes_last_edge
 async def test_reset_immediately_after_resume(dut: Any) -> None:
-    """Send ndmreset in the next JTAG scan and locate the ack relative to DRET."""
+    """Check the resume acknowledgement across a reset in the next JTAG scan."""
     dm = await _park(dut)
     cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
     soc = dut.cpu_and_memory_subsystem.soc
@@ -1362,7 +1608,15 @@ async def test_reset_immediately_after_resume(dut: Any) -> None:
                 dret = cycle
             status = int(pins.dmstatus.value)
             if status & DMSTATUS_ALLRESUMEACK and ack == -1:
-                assert status & DMSTATUS_ALLRUNNING
+                # The DM reports unavailable as soon as it requests reset,
+                # before that reset can reach an independently clocked hart.
+                reset_requested = bool(int(pins.o_ndmreset.value))
+                expected = (
+                    DMSTATUS_ALLUNAVAIL if reset_requested else DMSTATUS_ALLRUNNING
+                )
+                assert (
+                    status & (DMSTATUS_ALLUNAVAIL | DMSTATUS_ALLRUNNING) == expected
+                ), f"acknowledged resume has wrong reset status {status:#x}"
                 ack = cycle
             if int(soc.o_cpu_rst.value):
                 assert int(pins.o_ndmreset.value)
@@ -1385,6 +1639,7 @@ async def test_reset_immediately_after_resume(dut: Any) -> None:
     await dm.ndmreset(False)
     status = await dm.wait_status(DMSTATUS_ALLRUNNING)
     assert status & DMSTATUS_ALLRESUMEACK and status & DMSTATUS_ALLHAVERESET
+    assert not status & DMSTATUS_ALLUNAVAIL
 
 
 @cocotb.test()

@@ -14,7 +14,6 @@
 
 """Check that predictor proofs report a counterexample when candidate RTL changes."""
 
-import re
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -22,7 +21,9 @@ from pathlib import Path
 
 import pytest
 
+import formal_process
 from sby_config import stage_proof
+from sby_result import failed_assertions
 
 ROOT = Path(__file__).resolve().parents[1]
 MUTATION_TIMEOUT_S = 180
@@ -148,6 +149,23 @@ MUTATIONS = {
         ("f_if_slot1_tage_lookup_exact", "f_if_slot2_tage_lookup_exact"),
         task="if_slot2_halfword_bmc",
     ),
+    "pd_slot2_rs1_swap": Mutation(
+        "pd_backing_redirect",
+        "pd_stage.sv",
+        # Exchange rs1[4] and rs1[3] after IF supplies the split fields.
+        "i_from_if_to_pd_2.rs1_rest_predecoded[2:1],",
+        "{i_from_if_to_pd_2.rs1_rest_predecoded[1], i_from_if_to_pd_2.rs1_rest_predecoded[2]},",
+        ("p_slot2_early_rs1_matches_instruction",),
+    ),
+    "pd_slot2_rs2_swap": Mutation(
+        "pd_backing_redirect",
+        "pd_stage.sv",
+        # Exchange rs2[4] and rs2[3], preserving the hot bits.
+        "assign source_reg_2_2 = i_from_if_to_pd_2.bits24_20_predecoded;",
+        "assign source_reg_2_2 = {i_from_if_to_pd_2.bits24_20_predecoded[3], "
+        "i_from_if_to_pd_2.bits24_20_predecoded[4], i_from_if_to_pd_2.bits24_20_predecoded[2:0]};",
+        ("p_slot2_early_rs2_matches_instruction",),
+    ),
     "pd_cold_return_refresh": Mutation(
         "pd_backing_redirect",
         "pd_stage.sv",
@@ -228,27 +246,6 @@ MUTATIONS = {
 }
 
 
-_ENGINE_ASSERT_RE = re.compile(
-    r"(?:^|\]\s+)engine_\d+(?:\.\w+)?:\s+##\s+[0-9:]+\s+"
-    r"Assert failed in ([^:]+): (\S+)(?: \((\S+)\))?"
-    r"(?:\s+\(step \d+\))?(?:\s+\[failed before\])?\s*$"
-)
-_SUMMARY_ASSERT_RE = re.compile(r"(?:^|\]\s+)summary:\s+failed assertion (\S+) at \S+")
-
-
-def _failed_assertions(output: str) -> set[str]:
-    """Return full hierarchical names of failed assertions from an SBY log."""
-    failed: set[str] = set()
-    for line in output.splitlines():
-        if match := _ENGINE_ASSERT_RE.search(line):
-            path = match.group(1).strip()
-            cell = (match.group(3) or match.group(2)).lstrip("\\")
-            failed.add(f"{path}.{cell}")
-        elif match := _SUMMARY_ASSERT_RE.search(line):
-            failed.add(match.group(1))
-    return failed
-
-
 def test_failed_assertions_reads_complete_engine_names() -> None:
     """Engine lines capture assertions past SBY's five-name summary without truncation."""
     truncated_log = "\n".join(
@@ -264,7 +261,7 @@ def test_failed_assertions_reads_complete_engine_names() -> None:
             "SBY 18:39:42 [/work] summary:   and 2 further assertions",
         ]
     )
-    leaves = {name.rsplit(".", 1)[-1] for name in _failed_assertions(truncated_log)}
+    leaves = {name.rsplit(".", 1)[-1] for name in failed_assertions(truncated_log)}
     assert {"p_pd_redirect_slot2", "p_pd_redirect_target"} <= leaves
 
     # Complete-token matching rejects dollar/indexed suffixes and non-engine text.
@@ -273,10 +270,11 @@ def test_failed_assertions_reads_complete_engine_names() -> None:
             "engine_0: ##   0:00:06  Assert failed in pd_history_twin: p_pd_redirect$other",
             "engine_0: ##   0:00:06  Assert failed in pd_history_twin: p_pd_redirect[1]",
             "INFO: Assert failed in pd_history_twin: p_pd_redirect",
+            "INFO: diagnostic mentions engine_0: ##   0:00:06  Assert failed in pd_history_twin: p_pd_redirect",
         ]
     )
     similar_leaves = {
-        name.rsplit(".", 1)[-1] for name in _failed_assertions(similar_log)
+        name.rsplit(".", 1)[-1] for name in failed_assertions(similar_log)
     }
     assert "p_pd_redirect" not in similar_leaves
     assert similar_leaves == {"p_pd_redirect$other", "p_pd_redirect[1]"}
@@ -289,12 +287,12 @@ def test_failed_assertions_reads_complete_engine_names() -> None:
             "SBY 00:00:02 [/w] summary:   failed assertion top.p_summary_only at top.sv:5 step 0",
         ]
     )
-    assert _failed_assertions(qualified_log) == {
+    assert failed_assertions(qualified_log) == {
         "top.sub.p_inner",
         "top.sub.p_flat",
         "top.p_summary_only",
     }
-    assert _failed_assertions("") == set()
+    assert failed_assertions("") == set()
 
 
 @pytest.mark.formal
@@ -316,7 +314,7 @@ def test_predictor_rejects_difference(tmp_path: Path, case: str) -> None:
     run = tmp_path / "counterexample"
     logfile = tmp_path / "sby.log"
     with logfile.open("w", encoding="utf-8") as log:
-        result = subprocess.run(
+        result = formal_process.run(
             ["sby", "-f", "-d", str(run), proof.name, mutation.task],
             cwd=proof.parent,
             stdout=log,
@@ -327,6 +325,6 @@ def test_predictor_rejects_difference(tmp_path: Path, case: str) -> None:
     output = logfile.read_text(encoding="utf-8")
     tail = "\n".join(output.splitlines()[-60:])
     assert result.returncode == 2 and "DONE (FAIL, rc=2)" in tail, tail
-    failed_leaves = {name.rsplit(".", 1)[-1] for name in _failed_assertions(output)}
+    failed_leaves = {name.rsplit(".", 1)[-1] for name in failed_assertions(output)}
     assert failed_leaves & set(mutation.assertions), tail
     assert (run / "engine_0/trace.yw").stat().st_size > 0

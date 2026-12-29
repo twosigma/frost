@@ -260,6 +260,7 @@ async def test_loss_with_queued_beats(dut: Any, gap: int) -> None:
         before = len(b.pushed)
         # Make room before the clock returns, so the waiting beat can go on
         # one of its first edges.
+        b.ready_low = False
         await b.lose(gap)
         await b.core(room)
         b.read = True
@@ -273,7 +274,15 @@ async def test_loss_with_queued_beats(dut: Any, gap: int) -> None:
             len(b.pushed) - before,
             len(b.received),
         )
+        assert b.ready_low, "RX READY stayed high across loss with a beat waiting"
         assert len(b.received) <= before, "a waiting beat reached the core"
+        prior = [
+            (word & ((1 << 64) - 1), (1 << (1 + ((word >> 64) & 7))) - 1, word >> 67)
+            for _, word in b.pushed[:before]
+        ]
+        assert b.received == prior[: len(b.received)], (
+            "pre-loss receive payload changed"
+        )
         await b.linked()
         b.received.clear()
         fresh = _beats(0x90 + room)

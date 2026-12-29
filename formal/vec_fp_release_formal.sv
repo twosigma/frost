@@ -60,6 +60,59 @@ module vec_fp_lane #(
   assign o_flags = flags;
 endmodule
 
+// verilog_lint: waive module-filename
+module vec_fp_fma_lite_lane #(
+    parameter bit EXECUTOR_ONLY = 1'b0
+) (
+    input logic i_clk,
+    i_rst,
+    i_valid,
+    input logic [2:0] i_kind,
+    input logic [3:0] i_op,
+    input logic [1:0] i_aw,
+    i_bw,
+    i_dw,
+    input logic [2:0] i_rm,
+    input logic i_neg_prod,
+    i_neg_add,
+    input logic [63:0] i_a,
+    i_b,
+    i_c,
+    output logic o_ready,
+    o_ready_next,
+    o_valid,
+    output logic [4:0] o_latency,
+    output logic [63:0] o_result,
+    output logic [4:0] o_flags
+);
+  vec_fp_lane #(
+      .EXECUTOR_ONLY(EXECUTOR_ONLY)
+  ) u_impl (
+      .i_clk,
+      .i_rst,
+      .i_valid,
+      .i_kind,
+      .i_op,
+      .i_aw,
+      .i_bw,
+      .i_dw,
+      .i_rm,
+      .i_signed(1'b0),
+      .i_neg_prod,
+      .i_neg_add,
+      .i_a,
+      .i_b,
+      .i_c,
+      .o_pmu_normalize(),
+      .o_ready,
+      .o_ready_next,
+      .o_valid,
+      .o_latency,
+      .o_result,
+      .o_flags
+  );
+endmodule
+
 module vec_ordered_sum (
     input logic i_clk,
     i_rst,
@@ -83,9 +136,10 @@ endmodule
 
 module vec_fp_release_formal #(
     parameter int unsigned VLEN = 128,
+    parameter int unsigned LANES = (VLEN >= 256) ? 4 : 2,
     parameter bit VRF_REG_DATA = 1'b1,
     // The two options that change when the executor reads registers. Each
-    // needs VLEN 256.
+    // needs a supported row width.
     parameter bit ROLLING = 1'b0,
     parameter bit PAIR = 1'b0
 ) (
@@ -109,6 +163,7 @@ module vec_fp_release_formal #(
 
   vec_fp_exec #(
       .VLEN(VLEN),
+      .LANES(LANES),
       .VRF_REG_DATA(VRF_REG_DATA),
       .PREDECODED_OVERLAP(1'b1),
       .REGISTERED_HAZARD(1'b1),
@@ -160,6 +215,9 @@ module vec_fp_release_formal #(
       .o_wbe()
   );
 
+  // Check the elaborated executor in both induction and cover mode.
+  initial assert (dut.LANES == LANES);
+
   logic [1:0] live, finished;
   logic running, reads, owner;
   assign live = dut.u_contexts.valid_q;
@@ -169,7 +227,26 @@ module vec_fp_release_formal #(
   // Registers enter the operand registers, or v0 the mask register.
   assign reads = (|dut.slice_load) || dut.snap_q;
 
-  // The issuer's contract: a request is valid only while the executor is ready.
+  // The adder response is arbitrary. Check the data, flags and valid
+  // that reach the sum unit from the mode captured by that unit. A
+  // younger producer can have different width and order by this point.
+  wire old_tree = dut.g_sum.u_sum.unordered_q && dut.g_sum.u_sum.o_double;
+  wire [69:0] raw_answer = {dut.add_valid, dut.add_result, dut.add_flags};
+  wire [69:0] sum_answer = {
+    dut.g_sum.u_sum.i_add_valid, dut.g_sum.u_sum.i_add_result, dut.g_sum.u_sum.i_add_flags
+  };
+  always_ff @(posedge clk) begin
+    if (past_valid && !rst) begin
+      p_order : assert (dut.g_tree_delay.align_q == old_tree);
+      p_direct : assert (old_tree || sum_answer == raw_answer);
+      p_tree : assert (!old_tree || sum_answer == $past(raw_answer));
+      c_tree :
+      cover (old_tree && dut.g_sum.u_sum.busy_q && dut.g_sum.u_sum.o_add &&
+             sum_answer[69] && !raw_answer[69] && sum_answer[68:0] != raw_answer[68:0]);
+    end
+  end
+
+  // The issuer may request work only when the executor is ready.
   always_comb if (!rst) a_ready : assume (!valid || ready);
 
   always_ff @(posedge clk) begin
@@ -201,7 +278,8 @@ module vec_fp_release_formal #(
       c_beside_sum :
       cover (dut.g_sum.u_sum.busy_q && live == 2'b11 && running && reads && finished[!owner] &&
              (dut.u_contexts.rw_q[!owner] & ~held_rw) != 0);
-      c_accept_beside_sum : cover (valid && dut.g_sum.u_sum.busy_q && !dut.g_sum.u_sum.o_done);
+      c_accept_beside_sum :
+      cover (dut.LANES == LANES && valid && dut.g_sum.u_sum.busy_q && !dut.g_sum.u_sum.o_done);
     end
   end
   if (ROLLING) begin : g_rolling

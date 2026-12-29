@@ -24,12 +24,13 @@ import tarfile
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 import pytest
 import yaml  # type: ignore[import-untyped]
 
 import ci_main_runs
+from ci_matrix import workflow_jobs
 import ci_reuse
 import sby_config
 import test_run_formal
@@ -95,7 +96,7 @@ def test_synthesis_key_covers_the_script_sources(
     monkeypatch.setattr(test_run_yosys.YosysRunner, "setup_sw_mem", lambda self: None)
     monkeypatch.setattr(
         test_run_yosys.YosysRunner,
-        "convert_nic_sources",
+        "convert_sv2v_sources",
         lambda self, files, directory, defines, timeout: files,
     )
     monkeypatch.delenv("FROST_DDR_CAPACITY_LOG2_BYTES", raising=False)
@@ -143,6 +144,7 @@ def formal_tree(root: Path) -> Path:
         "tests/sby_dump.sby",
         "tests/formal_model.cc",
         "tests/formal_predicates.py",
+        "tests/formal_process.py",
         "tests/conftest.py",
         "pyproject.toml",
     ):
@@ -202,6 +204,7 @@ def edit(path: Path, old: str, new: str) -> None:
         "helper:tests/sby_dump.sby",
         "helper:tests/formal_model.cc",
         "helper:tests/formal_predicates.py",
+        "helper:tests/formal_process.py",
         "new_helper",
     ],
 )
@@ -309,6 +312,17 @@ def test_formal_key_ignores_everything_else(tmp_path: Path, change: str) -> None
     assert formal_key(root) == before
 
 
+def _task_keys(root: Path) -> Callable[[str], str]:
+    """Read the registry once for tests that change only proof inputs."""
+    registry = ci_reuse.FormalRegistry(root)
+
+    def key(test_id: str) -> str:
+        # Each call needs a fresh file cache to see edits and deletions.
+        return ci_reuse.formal_task_key(root, test_id, TOOLS, registry)
+
+    return key
+
+
 def test_home_cmo_replay_staging_and_key(tmp_path: Path) -> None:
     """Stage the replay separately and invalidate only its cover when it changes."""
     root = formal_tree(tmp_path / "repo")
@@ -331,25 +345,26 @@ def test_home_cmo_replay_staging_and_key(tmp_path: Path) -> None:
     fast_cover = "coherence_home_coh_home_cmo_fast_cover"
     control = "coherence_home_coh_home_control_prove"
     ultra_fast = "coherence_home_coh_home_control_ultra_fast_prove"
+    key = _task_keys(root)
     cover_key, fast_cover_key, control_key, ultra_fast_key = (
-        formal_key(root, cover),
-        formal_key(root, fast_cover),
-        formal_key(root, control),
-        formal_key(root, ultra_fast),
+        key(cover),
+        key(fast_cover),
+        key(control),
+        key(ultra_fast),
     )
     with helper.open("a") as stream:
         stream.write("# changed replay\n")
-    assert formal_key(root, cover) != cover_key
-    assert formal_key(root, fast_cover) != fast_cover_key
-    assert formal_key(root, control) == control_key
-    assert formal_key(root, ultra_fast) == ultra_fast_key
+    assert key(cover) != cover_key
+    assert key(fast_cover) != fast_cover_key
+    assert key(control) == control_key
+    assert key(ultra_fast) == ultra_fast_key
     helper.unlink()
     with pytest.raises(ci_reuse.ReuseKeyError, match="missing formal replay helper"):
-        formal_key(root, cover)
+        key(cover)
     with pytest.raises(ci_reuse.ReuseKeyError, match="missing formal replay helper"):
-        formal_key(root, fast_cover)
-    assert formal_key(root, control) == control_key
-    assert formal_key(root, ultra_fast) == ultra_fast_key
+        key(fast_cover)
+    assert key(control) == control_key
+    assert key(ultra_fast) == ultra_fast_key
 
 
 @pytest.mark.parametrize(
@@ -369,10 +384,7 @@ def test_changed_model_checker_invalidates_its_markers(
     helper = root / "tests" / checker
     shutil.copy(ROOT / "tests" / checker, helper)
     store = ci_reuse.MarkerStore(tmp_path / "markers", "formal")
-    registry = ci_reuse.FormalRegistry(root)
-
-    def key(test_id: str) -> str:
-        return ci_reuse.formal_task_key(root, test_id, TOOLS, registry)
+    key = _task_keys(root)
 
     ids = [f"{target}_{task}" for task in tasks]
     for test_id in [*ids, "trap_unit_bmc"]:
@@ -402,13 +414,14 @@ def test_store_completion_projection_staging_and_keys(tmp_path: Path) -> None:
     assert sby_config.store_completion_cone_helper(staged) == helper
     assert helper.read_bytes() == (ROOT / "tests" / helper.name).read_bytes()
     tasks = ("store_completion_cofactor_prove", "store_completion_cofactor_cover")
-    before = {task: formal_key(root, task) for task in tasks}
-    trap_key = formal_key(root)
+    key = _task_keys(root)
+    before = {task: key(task) for task in tasks}
+    trap_key = key("trap_unit_bmc")
     with helper.open("a") as stream:
         stream.write("# changed projection\n")
     for task in tasks:
-        assert formal_key(root, task) != before[task]
-    assert formal_key(root) == trap_key
+        assert key(task) != before[task]
+    assert key("trap_unit_bmc") == trap_key
 
 
 @pytest.mark.parametrize(
@@ -434,23 +447,24 @@ def test_vtox_projection_staging_and_keys(tmp_path: Path, changed: str) -> None:
         for vlen in (128, 256, 512)
         for mode in ("prove", "cover")
     )
-    before = {task: formal_key(root, task) for task in tasks}
-    trap_key = formal_key(root)
+    key = _task_keys(root)
+    before = {task: key(task) for task in tasks}
+    trap_key = key("trap_unit_bmc")
     path = root / changed
     with path.open("a") as stream:
         stream.write(
             "\n# changed checker\n" if path.suffix == ".py" else "\n// changed source\n"
         )
     for task in tasks:
-        assert formal_key(root, task) != before[task]
-    assert formal_key(root) == trap_key
+        assert key(task) != before[task]
+    assert key("trap_unit_bmc") == trap_key
     path.unlink()
     for task in tasks:
         with pytest.raises(
             ci_reuse.ReuseKeyError, match="missing formal projection input"
         ):
-            formal_key(root, task)
-    assert formal_key(root) == trap_key
+            key(task)
+    assert key("trap_unit_bmc") == trap_key
 
 
 def test_formal_key_file_list_is_order_independent() -> None:
@@ -829,9 +843,7 @@ def count_main_run(
     The cache restores the saved count under the name of its entry, or under
     the matched name. Return whether the step passed, and its outputs.
     """
-    gate = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"][
-        "gate"
-    ]
+    gate = workflow_jobs()["gate"]
     (step,) = (s for s in gate["steps"] if s.get("id") == "count")
     # The count tells the gate from the run's other jobs by its name.
     assert gate["name"] == ci_main_runs.COUNTING_JOB
@@ -1295,9 +1307,7 @@ def test_reuse_needs_a_count_that_is_kept(
     reuse: bool,
 ) -> None:
     """Evaluate the gate's reuse output for each state of the count."""
-    gate = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"][
-        "gate"
-    ]
+    gate = workflow_jobs()["gate"]
     values = {
         "github.event_name": event,
         "steps.restore-count.outcome": "success" if restored else "failure",
@@ -1358,7 +1368,7 @@ def formal_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any
             command, outcome["returncode"], outcome["output"], ""
         )
 
-    monkeypatch.setattr(subprocess, "run", sby)
+    monkeypatch.setattr(test_run_formal.formal_process, "run", sby)
     monkeypatch.setattr(
         test_run_formal.FormalRunner,
         "verify_model_artifacts",
@@ -1527,7 +1537,7 @@ def test_synthesis_hook_marks_passes_and_skips_them(
     monkeypatch.setattr(test_run_yosys.YosysRunner, "setup_sw_mem", lambda self: None)
     monkeypatch.setattr(
         test_run_yosys.YosysRunner,
-        "convert_nic_sources",
+        "convert_sv2v_sources",
         lambda self, files, directory, defines, timeout: files,
     )
     calls = {"yosys": 0}
@@ -1595,8 +1605,7 @@ def test_synthesis_hook_marks_passes_and_skips_them(
 
 def test_linux_cache_excludes_firmware_outputs() -> None:
     """Cache downloads and package objects by build inputs, never firmware."""
-    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
-    steps = workflow["jobs"]["build-frost-linux-mmu"]["steps"]
+    steps = workflow_jobs()["build-frost-linux-mmu"]["steps"]
     caches = [
         step["with"]
         for step in steps
@@ -1797,20 +1806,28 @@ def test_plan_skips_the_image_only_when_every_task_is_reusable(
 def test_image_identity_from_archive(tmp_path: Path) -> None:
     """The archive identity reads the layers and environment of its one image."""
     config = {
-        "rootfs": {"type": "layers", "diff_ids": ["sha256:aa", "sha256:bb"]},
-        "config": {"Env": ["PATH=/usr/bin"]},
+        "rootfs": {
+            "type": "layers",
+            "diff_ids": ["sha256:" + "a" * 64, "sha256:" + "b" * 64],
+        },
+        "config": {"Env": ["PATH=/usr/bin", "CXXFLAGS=-O3"]},
         "created": "2026-01-01T00:00:00Z",
     }
     archive = tmp_path / "image.tar"
+    data_sha = ci_reuse.digest(json.dumps(config).encode())
+    blob_name = "blobs/sha256/" + data_sha
     with tarfile.open(archive, "w") as tar:
         for name, data in (
-            ("manifest.json", json.dumps([{"Config": "blobs/sha256/c", "Layers": []}])),
-            ("blobs/sha256/c", json.dumps(config)),
+            ("manifest.json", json.dumps([{"Config": blob_name, "Layers": []}])),
+            (blob_name, json.dumps(config)),
         ):
             info = tarfile.TarInfo(name)
             payload = data.encode()
             info.size = len(payload)
             tar.addfile(info, io.BytesIO(payload))
+    details = ci_reuse.archive_details(archive)
+    assert details.image_id == "sha256:" + data_sha
+    assert details.compiler_env == {"CXXFLAGS": "-O3"}
     identity = ci_reuse.archive_identity(archive)
     assert identity == ci_reuse.image_identity(config)
     later = dict(config, created="2026-02-01T00:00:00Z")
@@ -1823,8 +1840,11 @@ def test_image_identity_from_archive(tmp_path: Path) -> None:
 
 def test_workflow_job_outputs_name_steps_of_their_job() -> None:
     """Each job output, such as the gate's, reads a step that the job has."""
-    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
-    for name, job in workflow["jobs"].items():
+    jobs = workflow_jobs()
+    assert (
+        jobs == yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+    )
+    for name, job in jobs.items():
         ids = {step.get("id") for step in job.get("steps", [])}
         for output in (job.get("outputs") or {}).values():
             for step in re.findall(r"steps\.([\w-]+)\.outputs", output):
@@ -1839,8 +1859,7 @@ def test_reuse_off_when_the_count_could_not_be_kept(
     The gate turns reuse off when it cannot keep the main-run count, and the
     formal and synthesis jobs then get an empty FROST_REUSE_DIR.
     """
-    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
-    jobs = workflow["jobs"]
+    jobs = workflow_jobs()
     reuse = jobs["gate"]["outputs"]["reuse"]
     assert "steps.restore-count.outcome == 'success'" in reuse
     assert "cache-matched-key" not in reuse  # A successful cold lookup can save passes.
@@ -1882,12 +1901,12 @@ def test_reuse_off_when_the_count_could_not_be_kept(
     )
 
 
-@pytest.mark.parametrize("lookup", ["return 1", "return 0", "echo nonsense"])
+@pytest.mark.parametrize("lookup", ["exit 1", "exit 0", "echo nonsense"])
 def test_failed_image_identity_never_exports_a_scope(
     tmp_path: Path, lookup: str
 ) -> None:
     """Test the workflow shell itself with a failed, empty or malformed lookup."""
-    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+    jobs = workflow_jobs()
     steps = [step for job in jobs.values() for step in job.get("steps", [])]
     action = yaml.safe_load(
         (ROOT / ".github/actions/sim-models/action.yml").read_text()
@@ -1898,25 +1917,139 @@ def test_failed_image_identity_never_exports_a_scope(
         if any(
             needle in s.get("run", "")
             for needle in (
-                "ci_reuse.py image-id",
+                "ci_reuse.py image-id --image",
                 "docker image inspect frost-dev:latest",
             )
         )
     ]
-    assert len(scripts) == 7
+    assert len(scripts) == 6
+    docker = tmp_path / "docker"
+    docker.write_text(f"#!/bin/sh\n{lookup}\n")
+    docker.chmod(0o755)
     for script in scripts:
-        start = re.search(r"^(?:tools|image)_id=\$\(", script, re.MULTILINE)
-        assert start
-        # Evaluate the assignment and validation, without loading a real archive.
-        lines = script[start.start() :].splitlines()
+        # Exercise the real CLI with a failed or malformed daemon response.
+        check = script.partition("export FROST_SIM_SCOPE=")[0]
         result = subprocess.run(
-            [
-                "bash",
-                "-eu",
-                "-c",
-                f"python3() {{ {lookup}; }}\ndocker() {{ {lookup}; }}\n"
-                + "\n".join(lines[:2]),
-            ],
-            cwd=tmp_path,
+            ["bash", "-eu", "-o", "pipefail", "-c", check],
+            cwd=ROOT,
+            env={
+                **os.environ,
+                "PATH": f"{tmp_path}:{os.environ['PATH']}",
+                "EXPECTED_IMAGE_ID": "sha256:" + "1" * 64,
+                "EXPECTED_MANIFEST_ID": "sha256:" + "2" * 64,
+                "FROST_REUSE_TOOLS_ID": "image-" + "0" * 64,
+            },
+            timeout=10,
         )
         assert result.returncode != 0
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "ok",
+        "oci",
+        "bad_manifest_digest",
+        "two_images",
+        "no_image",
+        "duplicate_config",
+        "duplicate_manifest",
+        "bad_digest",
+        "symlink",
+        "missing",
+        "malformed",
+        "duplicate_env",
+        "oci_conflict",
+        "duplicate_field",
+    ],
+)
+def test_exact_image_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Only unambiguous, content-verified archives can supply a simulator scope."""
+    output = tmp_path / "outputs"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    env = ["CXX=clang++", "PATH=/opt/tools"]
+    if case == "duplicate_env":
+        env.append("CXX=g++")
+    config = {"config": {"Env": env}, "rootfs": {"diff_ids": ["sha256:" + "a" * 64]}}
+    blob = json.dumps(config, indent=2).encode() + b"\n"
+    if case == "malformed":
+        blob = b"bad"
+    digest = ci_reuse.digest(blob)
+    name = "blobs/sha256/" + ("0" * 64 if case == "bad_digest" else digest)
+    entry = {"Config": name, "Layers": []}
+    entries = {"two_images": [entry, entry], "no_image": []}.get(case, [entry])
+    manifest = json.dumps(entries).encode()
+    if case == "duplicate_field":
+        manifest = manifest.replace(b'{"Config":', b'{"Config":"other","Config":')
+    archive = tmp_path / "archive.tar"
+    with tarfile.open(archive, "w") as tar:
+
+        def add(path: str, data: bytes) -> None:
+            info = tarfile.TarInfo(path)
+            if case == "symlink" and path == name:
+                info.type = tarfile.SYMTYPE
+                info.linkname = "manifest.json"
+            else:
+                info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+
+        add("manifest.json", manifest)
+        if case != "missing":
+            add(name, blob)
+        if case == "duplicate_config":
+            add(name, blob)
+        if case == "duplicate_manifest":
+            add("manifest.json", manifest)
+        manifest_id = ""
+        if case in ("oci", "oci_conflict", "bad_manifest_digest"):
+            ref = "wrong" if case == "oci_conflict" else digest
+            data = json.dumps({"config": {"digest": "sha256:" + ref}}).encode()
+            sha = ci_reuse.digest(data)
+            manifest_id = "sha256:" + sha
+            index = {"manifests": [{"digest": manifest_id}]}
+            add("index.json", json.dumps(index).encode())
+            add(
+                "blobs/sha256/" + sha,
+                data + b" " if case == "bad_manifest_digest" else data,
+            )
+    args = ["image-id", "--archive", str(archive), "--export"]
+    if case not in ("ok", "oci"):
+        with pytest.raises(ci_reuse.ReuseKeyError):
+            ci_reuse.main(args)
+        assert not output.exists()
+        return
+    assert ci_reuse.main(args) == 0
+    assert output.read_text().splitlines() == [
+        "tools_id=" + ci_reuse.image_identity(config),
+        "image_id=sha256:" + digest,
+        "manifest_id=" + manifest_id,
+        'compiler_env={"CXX": "clang++"}',
+    ]
+    expected = ["sha256:" + digest, manifest_id]
+    for loaded in (expected[0], manifest_id, "sha256:" + "0" * 64):
+        inspected = json.dumps(dict(config, id=loaded))
+        monkeypatch.setattr(
+            subprocess,
+            "run",
+            lambda *a, output=inspected, **kw: subprocess.CompletedProcess(
+                a, 0, output
+            ),
+        )
+        if loaded and loaded in expected:
+            assert ci_reuse.docker_identity(
+                "test", expected
+            ) == ci_reuse.image_identity(config)
+        else:
+            with pytest.raises(ci_reuse.ReuseKeyError, match="differs from exported"):
+                ci_reuse.docker_identity("test", expected)
+    for invalid in (
+        [],
+        [""],
+        ["", expected[0]],
+        [expected[0], "invalid"],
+        [*expected, expected[0]],
+    ):
+        with pytest.raises(ci_reuse.ReuseKeyError):
+            ci_reuse.docker_identity("test", invalid)

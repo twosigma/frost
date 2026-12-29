@@ -52,8 +52,9 @@ endmodule
 // Proves that if_stage holds i_btb_invalidate active for exactly four cycles,
 // wires that held clear and the registered update pipe directly to
 // fetch_btb_2w, clears both even and odd valid-bit banks on each of those
-// cycles, and drops any in-flight BTB updates arriving before or during the
-// hold. The same held clear or a reset, and nothing else, asserts
+// cycles and drops each update reaching the banks during the hold. An
+// eligible update on release sets its own bank and index. The same held
+// clear or a reset, and nothing else, asserts
 // backing_btb_clear, the net if_stage connects to the backing BTB's reset.
 // backing_btb is a black box here, so this proof does not see that connection;
 // the if_stage bench does.
@@ -153,6 +154,10 @@ module btb_invalidate_hold_formal #(
       .i_pd_redirect_ras_link('0),
       .i_pd_backing_refresh(1'b0),
       .i_pd_backing_refresh_pc('0),
+      .i_pd_accept(1'b0),
+      .i_pd_redirect_slot2(1'b0),
+      .i_pd_q_cond_branch(2'b00),
+      .o_tage_base_taken(),
       .o_pc(),
       .o_fetch_replay_consume(),
       .o_fetch_live_claim(),
@@ -243,6 +248,16 @@ module btb_invalidate_hold_formal #(
       .i_ras_top('0),
       .i_ras_page_cross(1'b0),
       .i_ras_even_dir_idx('0),
+      .i_pc_even_dir_idx(i_pc[riscv_pkg::BpDirIdxBits:3] + (riscv_pkg::BpDirIdxBits - 2)'(i_pc[2])),
+      .i_ghr_hist_lo('0),
+      .o_ghr_idx_fold(),
+      .o_ghr_tag_fold(),
+      .i_ghr_train_valid(1'b0),
+      .i_ghr_train_pc('0),
+      .i_ghr_train_idx_fold('0),
+      .i_ghr_train_tag_fold('0),
+      .i_ghr_train_taken(1'b0),
+      .i_ghr_train_alloc(1'b0),
       .o_taken(btb_taken_small),
       .o_taken_steer(),
       .o_taken_pos(),
@@ -256,6 +271,9 @@ module btb_invalidate_hold_formal #(
       .o_is_return_raw(),
       .o_is_jump(),
       .o_strong(),
+      .o_base_taken(),
+      .o_base_pos(),
+      .o_base_compressed(),
       .o_target_halfword(),
       .o_is_span(),
       .o_need_word1(),
@@ -335,13 +353,30 @@ module btb_invalidate_hold_formal #(
   logic expected_hold_active;
   assign expected_hold_active = i_btb_invalidate || (expected_hold_q != 2'd0);
 
+  // if_stage registers training for one cycle. An eligible input on
+  // the final held edge should install in the first open cycle.
+  logic train_on_release_q = 0, check_install_q = 0;
+  logic [BtbIndexBits-1:0] install_pc_q;
+  wire installed = install_pc_q[0] ? valid_bank1[install_pc_q[BtbIndexBits-1:1]] :
+                                    valid_bank0[install_pc_q[BtbIndexBits-1:1]];
+  always_ff @(posedge i_clk) begin
+    train_on_release_q <= reset_seen_q && !i_reset && !i_btb_invalidate &&
+        inv_hist_q == 3'b100 && i_btb_update && i_btb_update_taken &&
+        i_btb_update_pc[XLEN-1:riscv_pkg::PhysAddrBits] ==
+        i_btb_update_target[XLEN-1:riscv_pkg::PhysAddrBits];
+    check_install_q <= train_on_release_q && !i_reset && !i_btb_invalidate;
+    install_pc_q <= $past(i_btb_update_pc[BtbIndexBits+1:2]);
+    if (check_install_q) p_update_after_hold : assert (installed);
+  end
+
   always_ff @(posedge i_clk) begin
     p_if_wires_btb_invalidate_and_update :
     assert ((u_if.u_fetch_btb_2w.i_invalidate_all == u_if.btb_invalidate_active) &&
             (u_if.u_fetch_btb_2w.i_update == u_if.btb_update_q));
     p_if_backing_clear_follows_invalidate :
     assert (u_if.backing_btb_clear == (i_reset || u_if.btb_invalidate_active));
-    c_backing_clear_without_reset : cover (!i_reset && u_if.backing_btb_clear);
+    c_backing_clear_without_reset :
+    cover (reset_seen_q && !i_reset && i_btb_invalidate && u_if.backing_btb_clear);
     if (!i_reset && (&hist_valid_q)) begin
       p_invalidate_hold_exact :
       assert ((u_if.btb_invalidate_hold_q == expected_hold_q) &&
@@ -363,8 +398,7 @@ module btb_invalidate_hold_formal #(
       cover (prev_active_q && prev_update_q && (inv_hist_q == 3'b000) && !i_btb_invalidate &&
              all_valid_banks_clear);
       c_update_after_hold_installs :
-      cover (!prev_active_q && prev_update_q && !expected_hold_active &&
-             ((valid_bank0 != '0) || (valid_bank1 != '0)));
+      cover (check_install_q && !expected_hold_active && $past(all_valid_banks_clear) && installed);
     end
   end
 endmodule

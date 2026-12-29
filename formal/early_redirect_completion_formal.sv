@@ -55,8 +55,8 @@ module early_redirect_completion_formal #(
   logic full_flush, commit_pending, partial_flush, fetch_flush, after_head, jalr, jal;
   logic [TagBits-1:0] early_tag, backend_tag, flush_tag;
   logic [riscv_pkg::CheckpointIdWidth-1:0] checkpoint;
-  logic ckpt_restore, ckpt_free;
-  logic [riscv_pkg::CheckpointIdWidth-1:0] ckpt_restore_id, ckpt_free_id;
+  logic ckpt_restore, ckpt_free, ckpt_free_2;
+  logic [riscv_pkg::CheckpointIdWidth-1:0] ckpt_restore_id, ckpt_free_id, ckpt_free_id_2;
   logic [riscv_pkg::NumCheckpoints-1:0] ckpt_flush_free_mask;
 
   always_ff @(posedge i_clk) begin
@@ -145,7 +145,9 @@ module early_redirect_completion_formal #(
       .o_checkpoint_restore_id(ckpt_restore_id),
       .o_checkpoint_flush_free_mask(ckpt_flush_free_mask),
       .o_checkpoint_free(ckpt_free),
-      .o_checkpoint_free_id(ckpt_free_id)
+      .o_checkpoint_free_id(ckpt_free_id),
+      .o_checkpoint_free_2(ckpt_free_2),
+      .o_checkpoint_free_id_2(ckpt_free_id_2)
   );
 
   // Passive observer for staged cold-JAL launches while older branch
@@ -153,6 +155,14 @@ module early_redirect_completion_formal #(
   // recovery and D+4 early recovery of an older branch without adding
   // assumptions.
   logic [riscv_pkg::NumCheckpoints-1:0] f_jal_older_mask_q;
+  logic [riscv_pkg::NumCheckpoints-1:0][TagBits-1:0] f_owner_q;
+  logic [riscv_pkg::NumCheckpoints-1:0] f_older, f_live, f_same_owner;
+  for (genvar k = 0; k < riscv_pkg::NumCheckpoints; k++) begin : gen_jal_owner
+    assign f_older[k] = (i_checkpoint_owner_tag[k] - i_head) < (recovery.jal_q_tag - i_head);
+    assign f_live[k] = i_checkpoint_in_use[k] && !ckpt_flush_free_mask[k] &&
+        !(ckpt_free && ckpt_free_id == k) && !(ckpt_free_2 && ckpt_free_id_2 == k);
+    assign f_same_owner[k] = f_live[k] && (i_checkpoint_owner_tag[k] == f_owner_q[k]);
+  end
   logic [TagBits-1:0] f_jal_tag_q;
   logic [riscv_pkg::CheckpointIdWidth-1:0] f_jal_ckpt_q;
   logic f_jal_active_q;
@@ -164,21 +174,24 @@ module early_redirect_completion_formal #(
   logic [riscv_pkg::CheckpointIdWidth-1:0] f_d4_older_id_q;
   logic [TagBits-1:0] f_d4_older_tag_q;
 
-  wire f_d2_older_mispredict = early_active && jal && !full_flush && i_issue.valid &&
-      i_issue.is_branch_class && !i_issue.is_jal && i_issue.has_checkpoint &&
-      i_update.valid && i_update.mispredicted && (i_update.tag != early_tag) &&
+  // A checkpoint number alone can refer to a younger branch. Keep the
+  // original owner through issue, the update and any commit fallback.
+  wire f_issue_older_owner = i_issue.has_checkpoint &&
       (i_issue.checkpoint_id < riscv_pkg::CheckpointIdWidth'(riscv_pkg::NumCheckpoints)) &&
-      f_jal_older_mask_q[i_issue.checkpoint_id] && i_checkpoint_in_use[i_issue.checkpoint_id] &&
+      f_jal_older_mask_q[i_issue.checkpoint_id] && f_same_owner[i_issue.checkpoint_id] &&
+      (i_issue.rob_tag == f_owner_q[i_issue.checkpoint_id]) &&
+      (i_update.tag == f_owner_q[i_issue.checkpoint_id]);
+  wire f_d2_older_mispredict = early_active && jal && !full_flush && i_issue.valid &&
+      i_issue.is_branch_class && !i_issue.is_jal && f_issue_older_owner &&
+      i_update.valid && i_update.mispredicted && (i_update.tag != early_tag) &&
       !i_checkpoint_younger_than_flush[i_issue.checkpoint_id];
   wire f_d3_jal_backend = backend && partial_flush && !full_flush && !after_head && f_jal_active_q;
   wire f_d4_commit_older = f_jal_done_d3_q && f_jal_d2_miss_d3_q && !full_flush &&
       i_commit_miss && i_commit.has_checkpoint && (i_commit.checkpoint_id == f_d2_older_id_q) &&
-      (i_commit.tag == f_d2_older_tag_q) && !ckpt_flush_free_mask[f_d2_older_id_q];
+      (i_commit.tag == f_d2_older_tag_q) && f_jal_older_mask_q[f_d2_older_id_q] &&
+      f_same_owner[f_d2_older_id_q];
   wire f_d4_early_older = f_jal_done_d3_q && !full_flush && early_fire && !recovery.jal_fire &&
-      i_issue.has_checkpoint &&
-      (i_issue.checkpoint_id < riscv_pkg::CheckpointIdWidth'(riscv_pkg::NumCheckpoints)) &&
-      f_jal_older_mask_q[i_issue.checkpoint_id] && !ckpt_flush_free_mask[i_issue.checkpoint_id] &&
-      (i_update.tag != f_jal_tag_q);
+      f_issue_older_owner && (i_update.tag != f_jal_tag_q);
 
   // A full flush in the redirect cycle already selects an older target.
   // An accepted redirect remembers its own tag until the next edge.
@@ -201,13 +214,15 @@ module early_redirect_completion_formal #(
       f_d4_older_tag_q    <= '0;
     end else begin
       if (recovery.jal_fire) begin
-        f_jal_older_mask_q <= i_checkpoint_unresolved &
+        f_owner_q <= i_checkpoint_owner_tag;
+        f_jal_older_mask_q <= f_older & f_live & i_checkpoint_unresolved &
             ~(riscv_pkg::NumCheckpoints'(1) << recovery.jal_q_checkpoint_id);
         f_jal_tag_q <= recovery.jal_q_tag;
         f_jal_ckpt_q <= recovery.jal_q_checkpoint_id;
-      end else if (f_d3_jal_backend) begin
-        f_jal_older_mask_q <= f_jal_older_mask_q & i_checkpoint_in_use &
-            ~i_checkpoint_younger_than_flush;
+      end else begin
+        // Once a checkpoint leaves or changes owners it cannot rejoin this witness.
+        f_jal_older_mask_q <= f_jal_older_mask_q & f_same_owner &
+            ~(f_d3_jal_backend ? i_checkpoint_younger_than_flush : '0);
       end
       f_jal_active_q  <= early_active && jal && !full_flush;
       f_jal_d2_miss_q <= f_d2_older_mispredict;
@@ -244,7 +259,7 @@ module early_redirect_completion_formal #(
       c_jal_partial : cover ($past(jal) && !full_flush && partial_flush && !after_head);
       c_jal_with_older_live :
       cover (f_d3_jal_backend &&
-             (|(f_jal_older_mask_q & i_checkpoint_in_use & ~i_checkpoint_younger_than_flush)) &&
+             (|(f_jal_older_mask_q & f_same_owner & ~i_checkpoint_younger_than_flush)) &&
              ckpt_free && ckpt_free_id == f_jal_ckpt_q);
       c_older_commit : cover (after_head && !full_flush && $past(i_head != early_tag));
       c_trap : cover (full_flush && trap_q);

@@ -30,8 +30,9 @@
   granularity, stalling only when a source register (or v0 / old vd when
   used) has a pending write in the pipeline.
 
-  vec_int_exec executes integer multiply/MAC/packed dot (up to four 64-bit
-  lanes per pipelined beat with Stage-5/Stage-6 late-z accumulator bypass),
+  vec_int_exec executes integer multiply/MAC/packed dot (up to eight 64-bit
+  lanes per pipelined beat with Stage-5 forwarding into the lane adders
+  and the registered widening addend),
   reductions (pipelined 128-bit lane at VLEN 128 or 256-bit lane at VLEN
   256/512 with SEW-aware early exit), packed mask
   logic (64 mask bits per cycle), and fixed-point, extension, divide, mask-scan
@@ -78,6 +79,7 @@ module vec_engine #(
     parameter  bit          FP_ROLLING            = vec_pkg::FpRolling,
     // Share the arithmetic ports between one FP instruction and packed dots.
     parameter  bit          DOT_FP_PAIR           = vec_pkg::DotFpPair,
+    parameter  int unsigned VECTOR_FP_LANES       = (VLEN >= 256) ? 4 : 2,
     localparam int unsigned Lanes                 = VLEN / 64,
     localparam int unsigned Bytes                 = VLEN / 8,
     localparam int unsigned ByteBits              = $clog2(Bytes)
@@ -90,6 +92,7 @@ module vec_engine #(
     input  logic             i_fp_prepare = 1'b0,
     input  logic             i_fp_overlap = 1'b0,
     input  logic             i_crypto_valid = 1'b0,
+    input  logic             i_mx_valid = 1'b0,
     // i_fp_join marks an i_fp_valid that shares the ports. i_pair_fp stays
     // high from the next clock until that instruction has drained.
     input  logic             i_fp_join = 1'b0,
@@ -151,6 +154,8 @@ module vec_engine #(
     input  logic [ VLEN-1:0] i_xw_data,
     input  logic [Bytes-1:0] i_xw_be
 );
+  localparam logic [2:0] ZvvmEnabled = riscv_pkg::zvvm_datapaths(1'b1, VLEN);
+  localparam bit ZvvmComputeEnabled = riscv_pkg::zvvm_compute_enabled(1'b1, VLEN);
 
   // --------------------------------------------------------------------------
   // Register file: reads 0 vs2, 1 vs1, 2 old vd, 3 v0, 4 memory side;
@@ -189,19 +194,21 @@ module vec_engine #(
   assign rf_wbe[1]   = i_xw_be;
 
   // Only the production split caller supplies registered hazard lookahead.
-  localparam bit Rolling = FP_ROLLING && VLEN == 256 && SPLIT_ISSUE &&
+  localparam bit Rolling = FP_ROLLING && (VLEN == 256 || VLEN == 512) && SPLIT_ISSUE &&
       FP_PREDECODED_OVERLAP && FP_REGISTERED_HAZARD;
-  localparam bit Pair = DOT_FP_PAIR && VLEN == 256 && riscv_pkg::VectorDot4 && SPLIT_ISSUE &&
-      FP_PREDECODED_OVERLAP && FP_REGISTERED_HAZARD;
+  localparam bit Pair = DOT_FP_PAIR && (VLEN == 256 || VLEN == 512) && riscv_pkg::VectorDot4 &&
+      SPLIT_ISSUE && FP_PREDECODED_OVERLAP && FP_REGISTERED_HAZARD;
   // Owners of read ports 0..3 and of write port 0.
   logic fp_rd_sel, fp_wr_sel, fp_rd_grant, fp_wr_grant, fp_rd_req_next;
   logic pmu_integer, pmu_iter, pmu_refill;
   logic aux_idle, aux_we;
-  logic [3:0][4:0] aux_raddr, int_raddr;
-  logic [4:0] aux_waddr, int_waddr;
-  logic [VLEN-1:0] aux_wdata, int_wdata;
-  logic [Bytes-1:0] aux_wbe, int_wbe;
-  logic int_we, d_extra, aux_rd_slot_next;
+  logic int_exec_idle, int_exec_we;
+  logic int_exec_stream_ready, int_exec_final_read, int_exec_finishing, int_exec_rd_slot_next;
+  logic [3:0][4:0] aux_raddr, int_exec_raddr, int_raddr;
+  logic [4:0] aux_waddr, int_exec_waddr, int_waddr;
+  logic [VLEN-1:0] aux_wdata, int_exec_wdata, int_wdata;
+  logic [Bytes-1:0] aux_wbe, int_exec_wbe, int_wbe;
+  logic int_we, d_extra;
   assign d_extra = riscv_pkg::vector_int_exec_ok(i_insn);
   vec_int_exec #(
       .VLEN(VLEN),
@@ -219,24 +226,25 @@ module vec_engine #(
       .i_vxrm(i_vxrm),
       .i_pair_yield(Pair && i_pair_fp && fp_rd_req_next),
       .i_pair_grant(Pair && i_pair_fp && fp_rd_grant),
-      .o_stream_ready(o_int_stream_ready),
-      .o_final_read(o_int_final_read),
-      .o_finishing(o_int_finishing),
-      .o_rd_slot_next(aux_rd_slot_next),
+      .o_stream_ready(int_exec_stream_ready),
+      .o_final_read(int_exec_final_read),
+      .o_finishing(int_exec_finishing),
+      .o_rd_slot_next(int_exec_rd_slot_next),
       .o_pmu_integer(pmu_integer),
       .o_pmu_mul(o_pmu_beats[2]),
       .o_pmu_dot(o_pmu_beats[3]),
       .o_pmu_iter(pmu_iter),
-      .o_idle(aux_idle),
+      .o_idle(int_exec_idle),
       .o_sat(o_sat),
-      .o_raddr(aux_raddr),
+      .o_raddr(int_exec_raddr),
       .i_rdata(rf_rdata_q),
-      .o_we(aux_we),
-      .o_waddr(aux_waddr),
-      .o_wdata(aux_wdata),
-      .o_wbe(aux_wbe)
+      .o_we(int_exec_we),
+      .o_waddr(int_exec_waddr),
+      .o_wdata(int_exec_wdata),
+      .o_wbe(int_exec_wbe)
   );
-  logic fp_idle, fp_we, d_fp, fp_ready;
+  logic fp_idle, fp_we, d_fp, fp_ready, fp_flags_valid;
+  logic [4:0] fp_flags;
   logic [31:0] fp_wr_mask, fp_rw_mask;
   logic [3:0][4:0] fp_raddr;
   logic [4:0] fp_waddr;
@@ -249,6 +257,7 @@ module vec_engine #(
       .DOT_PAIR(Pair),
       .EXTERNAL_READ_MUX(1'b1),
       .VLEN(VLEN),
+      .LANES(VECTOR_FP_LANES),
       .VRF_REG_DATA(1'b1),
       .PREDECODED_OVERLAP(FP_PREDECODED_OVERLAP),
       .REGISTERED_HAZARD(FP_REGISTERED_HAZARD)
@@ -279,8 +288,8 @@ module vec_engine #(
       .o_pmu_refill(pmu_refill),
       .o_pmu_conflict(o_pmu_fp_conflict),
       .o_idle(fp_idle),
-      .o_flags_valid(o_flags_valid),
-      .o_flags(o_flags),
+      .o_flags_valid(fp_flags_valid),
+      .o_flags(fp_flags),
       .o_raddr(fp_raddr),
       .i_selected_addr(rf_raddr[3:0]),
       .i_selected_fp(fp_read_selected),
@@ -295,7 +304,7 @@ module vec_engine #(
       .o_wdata(fp_wdata),
       .o_wbe(fp_wbe)
   );
-  logic crypto_idle, crypto_we, d_crypto;
+  logic crypto_idle, crypto_we, d_crypto, crypto_stream_ready, crypto_final_read;
   logic [3:0][4:0] crypto_raddr;
   logic [4:0] crypto_waddr;
   logic [VLEN-1:0] crypto_wdata;
@@ -315,8 +324,8 @@ module vec_engine #(
       .i_scalar(i_rs1),
       .o_pmu_crypto(o_pmu_beats[5]),
       .o_idle(crypto_idle),
-      .o_stream_ready(o_crypto_stream_ready),
-      .o_final_read(o_crypto_final_read),
+      .o_stream_ready(crypto_stream_ready),
+      .o_final_read(crypto_final_read),
       .o_raddr(crypto_raddr),
       .i_rdata(rf_rdata_q),
       .o_we(crypto_we),
@@ -324,10 +333,83 @@ module vec_engine #(
       .o_wdata(crypto_wdata),
       .o_wbe(crypto_wbe)
   );
+  logic mx_idle, mx_busy_q, mx_we, mx_flags_valid, d_mx;
+  logic [3:0][4:0] mx_raddr;
+  logic [4:0] mx_waddr;
+  logic [VLEN-1:0] mx_wdata;
+  logic [Bytes-1:0] mx_wbe;
+  logic [4:0] mx_flags;
+  if (ZvvmComputeEnabled) begin : gen_mx_exec
+    assign d_mx = riscv_pkg::vector_matrix_ok(i_insn, ZvvmEnabled[1], ZvvmEnabled[2]);
+    vec_matrix_exec #(
+        .VLEN   (VLEN),
+        .INT_EN (ZvvmEnabled[1]),
+        .BF16_EN(ZvvmEnabled[2])
+    ) u_matrix_exec (
+        .i_clk        (i_clk),
+        .i_rst        (i_rst),
+        .i_valid      (SPLIT_ISSUE ? i_mx_valid : (i_valid && o_idle && d_mx)),
+        .i_insn       (i_insn),
+        .i_lmul       (i_vlmul),
+        .i_vl         (i_vl),
+        .i_altfmt     (i_rs1[1:0]),
+        .i_frm        (i_frm),
+        .o_idle       (mx_idle),
+        .o_raddr      (mx_raddr),
+        .i_rdata      (rf_rdata_q),
+        .o_we         (mx_we),
+        .o_waddr      (mx_waddr),
+        .o_wdata      (mx_wdata),
+        .o_wbe        (mx_wbe),
+        .o_flags_valid(mx_flags_valid),
+        .o_flags      (mx_flags)
+    );
+    assign mx_busy_q = !mx_idle;
+    assign aux_idle = int_exec_idle && mx_idle;
+    assign aux_raddr = mx_busy_q ? mx_raddr : int_exec_raddr;
+    assign aux_we = mx_busy_q ? mx_we : int_exec_we;
+    assign aux_waddr = mx_busy_q ? mx_waddr : int_exec_waddr;
+    assign aux_wdata = mx_busy_q ? mx_wdata : int_exec_wdata;
+    assign aux_wbe = mx_busy_q ? mx_wbe : int_exec_wbe;
+    assign o_int_stream_ready = !mx_busy_q && int_exec_stream_ready;
+    assign o_int_final_read = !mx_busy_q && int_exec_final_read;
+    assign o_int_finishing = !mx_busy_q && int_exec_finishing;
+    assign o_crypto_stream_ready = !mx_busy_q && crypto_stream_ready;
+    assign o_crypto_final_read = !mx_busy_q && crypto_final_read;
+    assign o_flags_valid = fp_flags_valid || mx_flags_valid;
+    assign o_flags = mx_flags_valid ? mx_flags : fp_flags;
+  end else begin : gen_no_mx_exec
+    assign d_mx = 1'b0;
+    assign mx_idle = 1'b1;
+    assign mx_busy_q = 1'b0;
+    assign mx_raddr = '0;
+    assign mx_we = 1'b0;
+    assign mx_waddr = 5'd0;
+    assign mx_wdata = '0;
+    assign mx_wbe = '0;
+    assign mx_flags_valid = 1'b0;
+    assign mx_flags = 5'd0;
+    assign aux_idle = int_exec_idle;
+    assign aux_raddr = int_exec_raddr;
+    assign aux_we = int_exec_we;
+    assign aux_waddr = int_exec_waddr;
+    assign aux_wdata = int_exec_wdata;
+    assign aux_wbe = int_exec_wbe;
+    assign o_int_stream_ready = int_exec_stream_ready;
+    assign o_int_final_read = int_exec_final_read;
+    assign o_int_finishing = int_exec_finishing;
+    assign o_crypto_stream_ready = crypto_stream_ready;
+    assign o_crypto_final_read = crypto_final_read;
+    assign o_flags_valid = fp_flags_valid;
+    assign o_flags = fp_flags;
+    logic unused_mx;
+    assign unused_mx = &{1'b0, i_mx_valid, d_mx, mx_idle, mx_busy_q, mx_raddr, mx_we, mx_waddr,
+                         mx_wdata, mx_wbe, mx_flags_valid, mx_flags};
+  end
   if (Pair) begin : gen_pair_ports
     // One flop owns read ports 0..3 for a sharing FP instruction. Once
-    // i_pair_fp is active, i_pair_yield suppresses aux_rd_slot_next when FP
-    // asks for the next clock so FP wins fp_rd_grant_q on that edge and
+    // i_pair_fp is active, i_pair_yield suppresses int_exec_rd_slot_next
+    // when FP asks for the next clock so FP wins fp_rd_grant_q on that edge and
     // i_pair_grant pauses the integer multiplier read for that clock (on the
     // initial FP join, if a dot already reserved that clock before pair_fp_q
     // makes yield effective, the first PRE request can wait once). Every other
@@ -341,13 +423,18 @@ module vec_engine #(
         fp_rd_grant_q <= 1'b0;
         starve_q <= '0;
       end else begin
-        fp_rd_grant_q <= fp_rd_req_next && !aux_rd_slot_next;
+        fp_rd_grant_q <= fp_rd_req_next && !int_exec_rd_slot_next;
         if (!(i_pair_fp && fp_we && !fp_wr_grant)) starve_q <= '0;
         else if (!starve_q[5]) starve_q <= starve_q + 6'd1;
       end
     end
     assign fp_rd_grant = fp_rd_grant_q;
-    assign fp_wr_grant = !(aux_we || int_we);
+    // Only the integer executor and group pipe can compete with a paired
+    // FP write. Use their write controls directly. Waiting for aux_we
+    // would put matrix ownership on the path through queue pop and context
+    // release to the next read grant. Matrix still owns the physical ports
+    // while busy, when there is no pair and neither side requests a slot.
+    assign fp_wr_grant = !(int_exec_we || int_we);
     assign fp_rd_sel = i_pair_fp ? fp_rd_grant_q : !fp_idle;
     assign fp_wr_sel = i_pair_fp ? fp_wr_grant : !fp_idle;
     assign o_pair_starved = starve_q[5];
@@ -358,7 +445,7 @@ module vec_engine #(
     assign fp_wr_sel = !fp_idle;
     assign o_pair_starved = 1'b0;
     logic unused;
-    assign unused = &{1'b0, aux_rd_slot_next, fp_rd_req_next};
+    assign unused = &{1'b0, int_exec_rd_slot_next, fp_rd_req_next};
   end
   // Echo ownership and the actual post-arbitration rows to the FP reader.
   assign fp_read_selected = crypto_idle && fp_rd_sel;
@@ -573,7 +660,7 @@ module vec_engine #(
 
   // Active register-group range for [i_vstart, i_vl), precomputed for seq_accept.
   logic [1:0] d_lane_sew;
-  logic [3:0] d_groups, d_eff_last_g, d_first_vd, d_last_vd;
+  logic [3:0] d_groups, d_eff_last_g;
   logic [2:0] d_epr_shift;
   logic [15:0] d_first_g_raw, d_last_g_raw;
   logic [4:0] d_vs2_init, d_vs1_init;
@@ -593,20 +680,19 @@ module vec_engine #(
       (d_last_g_raw >= {12'd0, d_groups}) ? (d_groups - 4'd1) : d_last_g_raw[3:0];
   assign d_vs2_init = d_vs2 + 5'(d_first_g_raw[3:0] >> d_width.expand_a);
   assign d_vs1_init = d_vs1 + 5'(d_first_g_raw[3:0] >> d_width.expand_b);
-  assign d_first_vd = d_first_g_raw[3:0] >> d_width.narrow;
-  assign d_last_vd = d_eff_last_g >> d_width.narrow;
-
   // Registered write mask of pipeline tail stages (E0, E1, E2, W and compare
   // MWR), updated each cycle from the previous stages' flops so RAW hazard
   // checks only combine this registered mask with stage R1. Because vec_vrf
-  // reads return pre-edge data, a register stays hazardous through stage W.
+  // reads return pre-edge data, a register stays hazardous through W.
+  // The final compare tag also covers E2 and W before MWR. Earlier
+  // pieces do not block reads by later groups of the same comparison.
   logic [31:0] pipe_tail_wr_mask_d, pipe_tail_wr_mask_q, pipe_wr_mask;
   always_comb begin
     pipe_tail_wr_mask_d = 32'd0;
     if (r1_valid_q && !r1_mask_dest_q) pipe_tail_wr_mask_d[r1_vd_reg_q] = 1'b1;
     if (e0_valid_q && !e0_mask_dest_q) pipe_tail_wr_mask_d[e0_vd_reg_q] = 1'b1;
-    if (e1_valid_q && !e1_mask_dest_q) pipe_tail_wr_mask_d[e1_vd_reg_q] = 1'b1;
-    if (e2_valid_q && !e2_mask_dest_q) pipe_tail_wr_mask_d[e2_vd_reg_q] = 1'b1;
+    if (e1_valid_q && (!e1_mask_dest_q || e1_last_q)) pipe_tail_wr_mask_d[e1_vd_reg_q] = 1'b1;
+    if (e2_valid_q && (!e2_mask_dest_q || e2_last_q)) pipe_tail_wr_mask_d[e2_vd_reg_q] = 1'b1;
     if (w_valid_q && w_mask_dest_q && w_last_q) pipe_tail_wr_mask_d[w_vd_reg_q] = 1'b1;
   end
   always_comb begin
@@ -614,8 +700,8 @@ module vec_engine #(
     if (r1_valid_q && !r1_mask_dest_q) pipe_wr_mask[r1_vd_reg_q] = 1'b1;
   end
 
-  // Exported write mask includes in-flight compares (whose stages are excluded
-  // from internal pipe_wr_mask) and the sequencer's destination range.
+  // Reserve each compare destination from the first issue, even before
+  // the last group reaches the local hazard mask.
   logic [31:0] cmp_wr_mask, seq_wr_mask;
   logic [7:0] d_wr_mask;
   always_comb begin
@@ -626,14 +712,32 @@ module vec_engine #(
     if (e2_valid_q && e2_mask_dest_q) cmp_wr_mask[e2_vd_reg_q] = 1'b1;
     if (w_valid_q && w_mask_dest_q) cmp_wr_mask[w_vd_reg_q] = 1'b1;
   end
-  // Register up to eight offsets from vd. Decode the absolute registers
-  // after acceptance so the EEW and restart calculations do not feed a
-  // 32-way destination decoder on the queue-to-sequencer path.
-  always_comb begin
-    for (int i = 0; i < 8; i++) begin
-      d_wr_mask[i] = d_mask_dest ? (i == 0) : (4'(i) >= d_first_vd && 4'(i) <= d_last_vd);
+  // Compute the possible relative write masks from the vector
+  // configuration and the restart point. Only the final selection
+  // depends on instruction decode. A whole move uses vs1 as its
+  // last group and cannot be a mixed-width operation.
+  function automatic logic [7:0] offset_mask(input logic [3:0] first, input logic [3:0] last);
+    for (int i = 0; i < 8; i++) offset_mask[i] = (4'(i) >= first && 4'(i) <= last);
+  endfunction
+  (* keep = "true" *) logic [7:0] ordinary_mask, wide_mask, narrow_mask, whole_mask;
+  for (genvar m = 0; m < 2; m++) begin : gen_write_range
+    localparam logic [3:0] Base = m == 0 ? 4'd1 : 4'd2;
+    wire [ 1:0] sew = i_vsew[1:0] + 2'(m);
+    wire [ 2:0] shift = 3'(ByteBits) - {1'b0, sew};
+    wire [ 3:0] groups = i_vlmul[2] ? 4'd1 : (Base << i_vlmul[1:0]);
+    wire [ 3:0] first = 4'(i_vstart >> shift);
+    wire [15:0] last_raw = (i_vl - 16'd1) >> shift;
+    wire [ 3:0] last = last_raw >= 16'(groups) ? groups - 4'd1 : last_raw[3:0];
+    if (m == 0) begin : gen_ordinary
+      assign ordinary_mask = offset_mask(first, last);
+      assign whole_mask = offset_mask(first, d_vs1[3:0]);
+    end else begin : gen_mixed
+      assign wide_mask   = offset_mask(first, last);
+      assign narrow_mask = offset_mask(first >> 1, last >> 1);
     end
   end
+  assign d_wr_mask = d_mask_dest ? 8'h01 : d_whole ? whole_mask :
+      d_width.narrow ? narrow_mask : d_mixed ? wide_mask : ordinary_mask;
   always_comb begin
     seq_wr_mask = 32'd0;
     for (int i = 0; i < 8; i++) seq_wr_mask[5'(seq_vd_q+5'(i))] = seq_wr_mask_q[i];
@@ -670,13 +774,12 @@ module vec_engine #(
   logic grp_pipe_busy, cmp_in_flight, seq_has_body, seq_issue_fire, seq_accept;
   assign grp_pipe_busy = r1_valid_q || e0_valid_q || e1_valid_q || e2_valid_q ||
       w_valid_q || mwr_pending_q;
-  // Allow the next setup during the final mask accumulation and MWR.
-  // On the next R edge the registered tail mask includes the MWR tag,
-  // so a reader of v0 or old vd waits for the pre-edge VRF data to clear.
-  // No new result can reach W before the accumulator has been written.
+  // Once the last compare group reaches E1, accept the next setup.
+  // Its first R can meet E2, when the final tag is already in the RAW
+  // mask. Its E0 can seed mres_q at MWR, which reads the older value.
+  // A peer sharing the engine still waits for every compare stage.
   assign cmp_in_flight = (seq_valid_q && seq_mask_dest_q) || (r1_valid_q && r1_mask_dest_q) ||
-      (e0_valid_q && e0_mask_dest_q) || (e1_valid_q && e1_mask_dest_q) ||
-      (e2_valid_q && e2_mask_dest_q) || (w_valid_q && w_mask_dest_q && !w_last_q);
+      (e0_valid_q && e0_mask_dest_q);
   assign seq_has_body = seq_valid_q && seq_ok_q && !seq_no_body_q;
   assign seq_issue_fire = seq_has_body && !raw_hazard;
 
@@ -696,18 +799,19 @@ module vec_engine #(
   assign o_crypto_idle = crypto_idle;
   assign o_seq_empty = !seq_valid_q;
   assign o_group_empty = !seq_valid_q && !grp_pipe_busy;
-  assign o_no_compare = !cmp_in_flight && !(w_valid_q && w_mask_dest_q) && !mwr_pending_q;
+  assign o_no_compare = !cmp_in_flight && !(e1_valid_q && e1_mask_dest_q) &&
+      !(e2_valid_q && e2_mask_dest_q) && !(w_valid_q && w_mask_dest_q) && !mwr_pending_q;
   // An idle FP executor with registered hazards accepts any instruction.
   assign o_pair_fp_ready = Pair && fp_idle && crypto_idle && o_group_empty;
 
   assign o_fp_ready = !seq_valid_q && !grp_pipe_busy && aux_idle && crypto_idle && fp_ready;
   assign o_idle = !seq_valid_q && !grp_pipe_busy && aux_idle && fp_idle && crypto_idle;
-  // A valid compare already blocks replacement via cmp_in_flight. Check
+  // A compare in the sequencer blocks replacement via cmp_in_flight. Check
   // just the last group's sources here, independently of the R1 data enable.
   assign o_grp_ready = aux_idle && fp_idle && crypto_idle && !cmp_in_flight &&
       (!seq_has_body || (seq_on_last_q && !source_raw_hazard));
   assign seq_accept = SPLIT_ISSUE ? i_valid :
-      (i_valid && o_grp_ready && !d_extra && !d_fp && !d_crypto);
+      (i_valid && o_grp_ready && !d_extra && !d_fp && !d_crypto && !d_mx);
 
   // --------------------------------------------------------------------------
   // Stage E0 -> vec_int_lane instances -> Stage W
@@ -1004,18 +1108,30 @@ module vec_engine #(
   // busy, so at most one may be. The exception is an FP instruction that
   // shares them with either the integer executor or the group pipeline.
   logic [31:0] exp_tail_wr_mask;
+  logic [ 7:0] exp_seq_wr_mask;
   always_comb begin
     exp_tail_wr_mask = 32'd0;
     if (e0_valid_q && !e0_mask_dest_q) exp_tail_wr_mask[e0_vd_reg_q] = 1'b1;
     if (e1_valid_q && !e1_mask_dest_q) exp_tail_wr_mask[e1_vd_reg_q] = 1'b1;
-    if (e2_valid_q && !e2_mask_dest_q) exp_tail_wr_mask[e2_vd_reg_q] = 1'b1;
-    if (w_valid_q && !w_mask_dest_q) exp_tail_wr_mask[w_vd_reg_q] = 1'b1;
+    if (e2_valid_q && (!e2_mask_dest_q || e2_last_q)) exp_tail_wr_mask[e2_vd_reg_q] = 1'b1;
+    if (w_valid_q && (!w_mask_dest_q || w_last_q)) exp_tail_wr_mask[w_vd_reg_q] = 1'b1;
     if (mwr_pending_q) exp_tail_wr_mask[mwr_vd_q] = 1'b1;
+    for (int i = 0; i < 8; i++) begin
+      exp_seq_wr_mask[i] = d_mask_dest ? i == 0 :
+          (4'(i) >= (d_first_g_raw[3:0] >> d_width.narrow) &&
+           4'(i) <= (d_eff_last_g >> d_width.narrow));
+    end
   end
   logic eng_reset_seen_q = 1'b0;
   always @(posedge i_clk) begin
     if (i_rst) eng_reset_seen_q <= 1'b1;
     if (eng_reset_seen_q && !i_rst) begin
+      // Check all eight relative offsets against the decoded group range.
+      // One assertion outside the loop keeps its name unique for the readers
+      // that unroll procedural loops.
+      if (seq_accept) begin
+        p_seq_write_range : assert (d_wr_mask == exp_seq_wr_mask);
+      end
       assert ($onehot0(
           {seq_valid_q || grp_pipe_busy, !aux_idle, !fp_idle, !crypto_idle}
       ) || (Pair && i_pair_fp && crypto_idle && !fp_idle && (aux_idle || o_group_empty)))
@@ -1027,6 +1143,24 @@ module vec_engine #(
             !fp_idle,
             !crypto_idle
         );
+      assert (!(!int_exec_idle && !mx_idle))
+      else $error("vec_engine: integer and matrix executors busy at once");
+      if (ZvvmComputeEnabled) begin
+        if (mx_busy_q) begin
+          p_mx_ports :
+          assert (o_group_empty && fp_idle && crypto_idle && !i_pair_fp &&
+                               rf_raddr[3:0] == mx_raddr && rf_we[0] == mx_we);
+          p_mx_exclusive :
+          assert (!(o_int_stream_ready || o_int_final_read || o_int_finishing ||
+                                     o_crypto_stream_ready || o_crypto_final_read));
+        end
+        if (mx_we) begin
+          p_mx_result :
+          assert (mx_busy_q && rf_we[0] &&
+              {rf_waddr[0], rf_wbe[0], rf_wdata[0]} === {mx_waddr, mx_wbe, mx_wdata});
+        end
+        p_mx_flags_owner : assert (!(mx_flags_valid && fp_flags_valid));
+      end
       assert (w_valid_q == lane_ovalid[0])
       else $error("vec_engine: stage W valid %0b != lane o_valid %0b", w_valid_q, lane_ovalid[0]);
       assert (!(mwr_pending_q && w_valid_q))
@@ -1066,9 +1200,9 @@ module vec_engine #(
   end
   if (Pair) begin : gen_check_pair
     // The integer executor samples its rows on the edge that ends this clock.
-    logic aux_slot_q;
+    logic int_slot_q;
     always_ff @(posedge i_clk) begin
-      aux_slot_q <= !i_rst && aux_rd_slot_next;
+      int_slot_q <= !i_rst && int_exec_rd_slot_next;
       if (eng_reset_seen_q && !i_rst) begin
         p_pair_idle_ready : assert ((!fp_idle || fp_ready) && (!i_fp_valid || fp_ready));
         p_pair_admission :
@@ -1076,10 +1210,15 @@ module vec_engine #(
                 (crypto_idle && o_no_compare && !i_fp_valid && !i_fp_prepare && !i_crypto_valid));
         p_pair_join : assert (!i_fp_join || (i_fp_valid && o_pair_fp_ready));
         p_pair_level : assert (!(i_pair_fp && !fp_idle) || u_fp_exec.dot_pair_q);
+        // Check the reservation against the actual port whenever it can
+        // steer a write or a pop, including the last clock of a pair.
+        p_pair_write_grant : assert (!(i_pair_fp || fp_we) || fp_wr_grant == !(aux_we || int_we));
+        p_pair_matrix_quiet :
+        assert (!mx_busy_q || !(int_exec_rd_slot_next || fp_rd_req_next || fp_we));
         p_pair_one_writer : assert ($onehot0({crypto_we, aux_we, int_we}));
         // One owner reads in each clock, and each consumer gets its own rows.
-        p_pair_read_clash : assert (!(fp_rd_grant && aux_slot_q));
-        if (aux_slot_q && i_pair_fp) p_pair_aux_rows : assert (rf_raddr[3:0] == aux_raddr);
+        p_pair_read_clash : assert (!(fp_rd_grant && int_slot_q));
+        if (int_slot_q && i_pair_fp) p_pair_aux_rows : assert (rf_raddr[3:0] == aux_raddr);
         if (fp_rd_grant) p_pair_fp_rows : assert (i_pair_fp && rf_raddr[3:0] == fp_raddr);
         if (fp_read_selected) p_pair_echo_rows : assert (rf_raddr[3:0] == fp_raddr);
         if (seq_valid_q && i_pair_fp) p_pair_group_read : assert (o_pair_rd_done);

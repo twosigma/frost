@@ -31,11 +31,10 @@ redirect data at `0x90000038` and code at `0x90200040` by `0x10000000`.
 The code tags differ and the second iteration observes both earlier stores.
 
 These cases are opt-in FROST evidence. The pinned upstream suites lack the
-state-enable and AIA probes. ACT's RV64 `vm_mprv_bare_mode.S` and
-`vm_satp_access_tests.S` use unsupported PMP CSRs. Neither checks the
+state-enable and AIA probes. The FROST ACT header omits PMP setup for
+`vm_mprv_bare_mode.S` and `vm_satp_access_tests.S`. Neither checks the
 translated-to-physical instruction and data transition. The riscv-tests
-physical environment supplies setup only. The ordinary CI matrix and the
-qualified program's source remain unchanged.
+physical environment supplies setup only.
 
 Run the selection and signature controls with
 `./scripts/frost.py run pytest tests/test_arch_compliance.py -k privilege_state`.

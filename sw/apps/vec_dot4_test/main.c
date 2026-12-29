@@ -15,7 +15,7 @@
  */
 
 
-/* Zvqdotq packed byte dot products (current draft name Zvdot4a8i). Use the base
+/* Zvdot4a8i packed byte dot products (formerly `Zvqdotq`). Use the base
  * assembler and fixed register numbers so this test also builds with a
  * toolchain unaware of the proposal. */
 #include "../vec_common/vec_test.h"
@@ -23,6 +23,10 @@
 
 #ifndef DOT_DISABLED
 #define DOT_DISABLED 0
+#endif
+
+#ifndef DOT4_TEST_SEED
+#define DOT4_TEST_SEED 0xe4c195fb3a17d9a8ull
 #endif
 
 #define OP(f, m, a, b, t, d)                                                                       \
@@ -538,7 +542,10 @@ int main(void)
     ILLEGAL(OP(0x2a, 1, 9, 16, 2, 24), 0);
     ILLEGAL(OP(0x2c, 1, 8, 17, 2, 24), 0);
     ILLEGAL(OP(0x2c, 0, 8, 16, 2, 0), 0);
-    uint64_t seed = 0xe4c195fb3a17d9a8ull;
+    uint64_t seed = DOT4_TEST_SEED ? DOT4_TEST_SEED : 1;
+    vt_puts("packed dot seed ");
+    vt_dec(DOT4_TEST_SEED);
+    vt_puts("\r\n");
     for (unsigned i = 0; i < total; ++i) {
         x[i] = (uint32_t) vt_rand(&seed);
         y[i] = (uint32_t) vt_rand(&seed);
@@ -546,7 +553,9 @@ int main(void)
         old[i] = i % 3 ? 0xfffffff0u : 0x7ffffffeu;
     }
     for (unsigned i = 0; i < 16; i++)
-        mask[i] = 0xa59bc639u;
+        mask[i] = (uint32_t) vt_rand(&seed);
+    /* Include both mask outcomes within the smallest two-element group. */
+    mask[0] = (mask[0] & ~3u) | 1u;
     VT_CSR_WRITE(vxsat, 0);
     directed_values();
     VT_EQ(VT_CSR_READ(vxsat), 0, "directed dots without saturation");

@@ -1,6 +1,6 @@
-# CoreMark under Spike: instruction counts and PGO training
+# CoreMark® instruction counts and profile training
 
-This directory builds the unmodified CoreMark sources in `../coremark/`
+This directory builds the unmodified CoreMark® sources in `../coremark/`
 against a small port layer for [Spike](https://github.com/riscv-software-src/riscv-isa-sim),
 the RISC-V reference simulator, and runs these tools on the result:
 
@@ -11,16 +11,17 @@ the RISC-V reference simulator, and runs these tools on the result:
   that `../Makefile` builds with by default (`COREMARK_PGO=1`). Its output is
   committed and is a build input.
 
-The tools run only on demand and need the pinned toolchain and Spike, so run
-them inside the image. Spike counts retired instructions; it does not model
-FROST's cycles, caches, branch prediction, or issue width. Measure cycle
-counts in RTL simulation and CoreMark scores on hardware.
+The tools check the upstream source manifest and need the pinned toolchain
+and Spike, so run them inside the image. Spike counts retired instructions
+and does not model FROST's cycles, caches, branch prediction, or issue width.
+Measure cycle counts in RTL simulation and CoreMark scores on hardware.
 
 ## Counting instructions
 
 ```bash
 ./scripts/frost.py run sw/apps/coremark/iss/count_instructions.py --matrix    # the fixed flag-set matrix
 ./scripts/frost.py run sw/apps/coremark/iss/count_instructions.py             # base flags only
+./scripts/frost.py run sw/apps/coremark/iss/count_instructions.py --seed-set validation
 ./scripts/frost.py run sw/apps/coremark/iss/count_instructions.py \
     -- --param max-inline-insns-auto=200                                    # base flags plus your own
 ```
@@ -55,9 +56,10 @@ exactly that configuration:
 ./scripts/frost.py run sw/apps/coremark/iss/generate_profile.py
 ```
 
-The script compiles the benchmark with `-fprofile-arcs`, runs it under Spike,
-streams the counters out through Spike's host interface, converts the stream
-with `riscv64-linux-gcov-tool merge-stream`, and installs the
+The script compiles the benchmark with `-fprofile-arcs` and runs it under
+Spike. The port checks the training inputs and the benchmark's CRC verdict
+before streaming the counters through Spike's host interface. The script
+converts the stream with `riscv64-linux-gcov-tool merge-stream` and installs the
 `sw.elf-<source>.gcda` files next to `../Makefile`. Edge counts are
 architectural, so Spike's match the RTL's, except for `core_main.c`'s checks
 of elapsed time: the Spike port always reports one second, while FROST's
@@ -72,17 +74,15 @@ filesystem runtime, and the script rejects a training ELF that contains TLS,
 dynamic loading, or Linux syscalls.
 
 Regenerate the five committed profiles with `generate_profile.py` whenever
-the compiler or training flags change. Its `EXTENSIONS` value matches the
-Makefile's `FROST_MARCH_EXTENSIONS` with compressed instructions disabled.
+the upstream sources, compiler or training flags change. Its `EXTENSIONS`
+value matches the Makefile's `FROST_MARCH_EXTENSIONS` with compressed
+instructions disabled.
 After changing either ISA string, update the other and run the script.
-Arguments after `--` replace the script's default tuning flags, the
-Makefile's `COREMARK_BASE_TUNE` and `COREMARK_CPU_TUNE`
-(`-mtune=sifive-7-series`).
-The PGO build, which is the published configuration
-([CoreMark README](../README.md)),
-uses `COREMARK_PGO_CPU_TUNE` (`-mtune=generic-ooo`). Commit `a6b1bd595`
-records matching training counts and benchmark images for both tunes on the
-previous GCC release.
+Arguments after `--` replace the training flags. The committed profiles
+use `COREMARK_BASE_TUNE` and `-mtune=sifive-7-series` for training.
+The [two tuned benchmark builds](../README.md) use the same
+`COREMARK_BASE_TUNE` with `-mtune=generic-ooo`. Only the default
+build reads the profiles.
 
 These details of the training build are easy to get wrong:
 
@@ -109,6 +109,6 @@ riscv64-linux-gcov-dump -l sw.elf-core_state.gcda | sed '/stamp/d'
 ```
 
 To check that a new profile leaves the benchmark unchanged, rebuild the
-published configuration and compare its `sw.bin`. Do not compare `sw.elf`: its
+default PGO configuration and compare its `sw.bin`. Do not compare `sw.elf`: its
 hash differs even between identical builds, because its symbol table names a
 temporary `ccXXXXXX.o` object file.

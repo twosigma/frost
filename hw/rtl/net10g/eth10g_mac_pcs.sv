@@ -157,11 +157,24 @@ module eth10g_mac_pcs #(
       .o_xgmii_ctrl(mac_tx_ctrl),
       .o_drop(o_tx_drop)
   );
+  // On a fault after start or data, replace the first enabled control word with
+  // eight /E/ characters before scrambling, keeping o_tx_bad_block low.
+  // A disabled word consumes neither the interrupted frame nor the error, and
+  // reconciliation keeps the rest of the tail out.
+  logic tx_in_frame_q;
+  always_ff @(posedge i_tx_clk) begin
+    if (i_tx_rst) tx_in_frame_q <= 1'b0;
+    else if (tx_enable) begin
+      tx_in_frame_q <= rs_tx_ctrl == 8'h00 ||
+          (rs_tx_ctrl == 8'h01 && rs_tx_data[7:0] == eth10g_pcs_pkg::XgmiiStart);
+    end
+  end
+  wire tx_interrupted = tx_in_frame_q && !o_tx_link_ready;
   eth10g_pcs_tx pcs_tx (
       .i_clk(i_tx_clk),
       .i_rst(i_tx_rst),
-      .i_xgmii_data(rs_tx_data),
-      .i_xgmii_ctrl(rs_tx_ctrl),
+      .i_xgmii_data(tx_interrupted ? {8{eth10g_pcs_pkg::XgmiiError}} : rs_tx_data),
+      .i_xgmii_ctrl(tx_interrupted ? 8'hff : rs_tx_ctrl),
       .o_xgmii_ready(tx_enable),
       .o_block(tx_block),
       .o_block_valid(tx_block_valid),

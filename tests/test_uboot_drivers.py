@@ -312,8 +312,8 @@ def test_firmware_forwards_the_compiler(tmp_path: Path) -> None:
     assert "--cross selected-" in calls[2]
 
 
-def test_firmware_vector_selects_162_5mhz_and_vector_dtb(tmp_path: Path) -> None:
-    """VECTOR=1 builds bootrom/fsbl at 162.5 MHz and compiles frost_vector.dtb."""
+def test_firmware_vector_selects_vector_clock_and_dtb(tmp_path: Path) -> None:
+    """VECTOR=1 builds bootrom/fsbl at 100 MHz and compiles frost_vector.dtb."""
     import os
 
     work = tmp_path / "sw/uboot"
@@ -345,16 +345,19 @@ def test_firmware_vector_selects_162_5mhz_and_vector_dtb(tmp_path: Path) -> None
     calls = log.read_text().splitlines()
     assert (
         calls[0]
-        == "-C ../apps/bootrom RISCV_PREFIX=selected- FPGA_CPU_CLK_FREQ=162500000"
+        == "-C ../apps/bootrom RISCV_PREFIX=selected- FPGA_CPU_CLK_FREQ=100000000"
     )
     assert (
-        calls[1] == "-C ../apps/fsbl RISCV_PREFIX=selected- FPGA_CPU_CLK_FREQ=162500000"
+        calls[1] == "-C ../apps/fsbl RISCV_PREFIX=selected- FPGA_CPU_CLK_FREQ=100000000"
     )
     assert "--cross selected-" in calls[2]
 
-    for vector_val, expected_src, expected_out in (
-        ("0", "frost_vcu118.dts", "frost.dtb"),
-        ("1", "frost_vcu118_vector.dts", "frost_vector.dtb"),
+    for flags, expected_src, expected_out in (
+        (("VECTOR=0",), "frost_vcu118.dts", "frost.dtb"),
+        (("VECTOR=1",), "frost_vcu118_vector.dts", "frost_vector.dtb"),
+        (("VECTOR=1", "VLEN=128"), "frost_vcu118_vector.dts", "frost_vector_v128.dtb"),
+        (("VECTOR=1", "VLEN=256"), "frost_vcu118_vector.dts", "frost_vector.dtb"),
+        (("VECTOR=1", "VLEN=512"), "frost_vcu118_vector.dts", "frost_vector_v512.dtb"),
     ):
         dry = subprocess.run(
             [
@@ -365,15 +368,16 @@ def test_firmware_vector_selects_162_5mhz_and_vector_dtb(tmp_path: Path) -> None
                 str(ROOT / "sw/uboot/Makefile"),
                 "dtb",
                 "RVY_HYBRID=0",
-                f"VECTOR={vector_val}",
+                *flags,
             ],
             cwd=ROOT / "sw/uboot",
             capture_output=True,
             text=True,
             check=True,
+            timeout=15,
         )
-        assert expected_src in dry.stdout
-        assert expected_out in dry.stdout
+        assert f"dts/{expected_src}" in dry.stdout
+        assert f"boards/vcu118/{expected_out}" in dry.stdout
 
     bad = subprocess.run(
         ["make", "-n", "-f", str(ROOT / "sw/uboot/Makefile"), "dtb", "VECTOR=2"],

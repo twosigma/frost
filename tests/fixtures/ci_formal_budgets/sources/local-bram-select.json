@@ -1,0 +1,5 @@
+{
+  "local-bram-select": {
+    "description": "Wall time for one pytest task, including collection and the formal runner, in a fresh project container. Each memory peak is the container's memory.peak after the task."
+  }
+}

@@ -5,8 +5,8 @@ Software sees a 4 KiB register window at `0x4003_0000` and one interrupt
 (APLIC source 4). Frames move through RX and TX descriptor rings in cached
 DDR, which the NIC reads and writes through its AXI4 master and the
 cache hierarchy's coherent DMA port, so the driver needs no cache
-maintenance. Packet FIFOs cross between
-the CPU clock and the MAC's two transceiver user clocks (TX and RX). This file
+maintenance. Packet FIFOs cross between the SoC clock (`i_clk`) and the
+MAC's TX and RX user clocks. This file
 is the hardware reference the Linux
 driver ([`frost_net10g`](../../../../linux/frost-net10g/README.md)) follows.
 
@@ -45,10 +45,10 @@ The crossing primitives live in `hw/rtl/lib/cdc` (`cdc_sync`,
 ## Integration
 
 `soc_top.sv` instantiates `nic_engine` beside `nic_mac_10g` for the 10GBASE-R
-port (or omits `nic_mac_10g` and exports `nic_engine`'s core-clock AXI4-Stream
+port (or omits `nic_mac_10g` and exports `nic_engine`'s SoC-clock AXI4-Stream
 and sideband ports up to `frost.sv` when `EXTERNAL_MAC != 0`), and when
 `ENABLE_1G_ETH != 0` instantiates a second `nic_engine` beside
-`nic_mac_1g` for the 1 Gb/s GMII port. Each pair connects in the core clock
+`nic_mac_1g` for the 1 Gb/s GMII port. Each pair connects in the SoC clock
 domain (`i_clk`) over 64-bit AXI4-Stream TX/RX ports plus reset, flow-control,
 link-status, and counter-total sideband signals. A different MAC block that
 implements this boundary attaches to `nic_engine` without changing the engine.
@@ -119,13 +119,20 @@ transceiver, wrapped by `boards/x3/x3_nic_gty.sv`:
 
 The supervisor's clock-OK means its user clock is running and no reset that
 stops that clock is pending (an RX PCS reset leaves it up); every low
-interval lasts at least 1 ms, so the NIC's synchronizers see it. Any drop of
-the RX reset done takes RX clock-OK down without waiting for a clock edge,
-even one too short for the supervisor to sample. When a stopped receive clock
-returns, the MAC can still finish a frame it held before the loss. The core
-side of the receive FIFO is in reset by the time such a word could arrive, and
-READY returns only after a new reset handshake. The X3 and VCU118 constraints
-bound that path so that the core samples the loss within two core clocks.
+interval lasts at least 1 ms, so the NIC's synchronizers see it whenever the
+core clock runs during that stretched low (a subsystem reset on clock return
+resets the core side directly instead). Any drop of the RX reset done takes
+RX clock-OK down without waiting for a clock edge, even one too short for
+the supervisor to sample. When a stopped receive clock returns, the MAC can
+still finish a frame it held before the loss. With a running core clock
+during that stretched low (or a subsystem reset on return), the core side of
+the receive FIFO is in reset by the time such a word could arrive, and READY
+returns only after a new reset handshake. The X3 and VCU118 constraints
+bound that path so that the core samples the loss within two core clocks,
+and both wrappers assert subsystem reset on monitored CPU clock lock loss; a
+reusable integration that parks the core clock without reset across the
+entire 1 ms stretched low can miss a short RX loss once the supervisor
+finishes stretching it.
 RX_SIGNAL_OK means the transceiver's RX reset is done and no loopback change
 or reset is in progress; it drops before any reset that can stop the RX
 clock.
@@ -139,7 +146,9 @@ reset other than the PCS reset, restarts the count. A synchronized lock
 sample on the deadline cancels even the tenth retry. On a full restart
 the supervisor waits for TX done low, TX recovery and a subsequent RX
 done low. RUN requires synchronized PLL lock and both done levels. PHY
-reset or collateral loss preempts RX or PCS completion. A healthy
+reset or collateral loss preempts RX or PCS completion, even if sampled
+only during the drain, loopback settle or reset pulse. A pulse already on
+the pins finishes before the new full drain begins. A healthy
 completion wins on the last timeout sample. RX signal permission follows
 the decision through its own synchronizer.
 
@@ -221,8 +230,11 @@ The core probes both raw MAC clocks separately with held, alternating
 challenges. Each clock-OK bit in LINK requires both its synchronized pin
 and measured progress. A TX-clocked probe of RX also holds a trip until
 the core has seen it and revoked PAUSE. This drops RX clock-OK even if
-RX recovered while the core was stopped. The registered block-lock
-diagnostic still goes to the PHY supervisor independently.
+RX recovered while the core was stopped, once the RX gap is long enough to
+expire that TX-clocked watch; a shorter RX loss captured only by the
+supervisor's stretched clock-OK low still requires a running core sampling
+clock during that low or a subsystem reset on clock return. The registered
+block-lock diagnostic still goes to the PHY supervisor independently.
 
 After priming, two alternating replies qualify each clock. Expiry takes
 128 unmatched reference edges. Choose periods so that 128 reference
@@ -249,15 +261,23 @@ stopped. Neither a reset nor the return of clock-OK alone restores carrier.
 Both domains must be READY and report a healthy link before CARRIER rises again.
 
 From reset with both MAC clocks absent and their clock-OK levels low, as on
-a board with no link clock, both domains stay in reset with their requests
-up, and neither direction becomes READY. The register block works: STATUS
-shows both directions idle and not READY, LINK shows neither clock and no
-carrier, an enable is refused with CONFIG_ERR and DESC_ERR, and RESET
-completes. The engines and the DMA front end stay idle, the interrupt rises
-only for an event that software unmasks, such as that DESC_ERR, and nothing
-else in the SoC waits for the NIC. Full-system simulations of applications
-that never use the NIC run it this way
-([tests/README.md](../../../../tests/README.md#test_run_cocotbpy)).
+a board with no link clock, the core sides of both domains stay in reset with
+their requests pending and neither direction becomes READY. While a MAC clock
+is stopped, a subsystem reset still clears `o_applied_valid` in
+`nic_domain_reset` without a clock edge (a clock loss or a software RESET
+alone does not). `o_domain_rst` (a register) and `o_isolate` (the OR of its
+local synchronous reset and sample registers) retain their prior values (or
+uninitialized cold state) until that MAC clock returns; the first two returning
+MAC edges sample the reset or request, raising `o_isolate` on the second
+returning edge, and the third raises `o_domain_rst`. A word already staged
+at the TX output before the stop may still be presented before isolation
+takes effect. The register block works: STATUS shows both directions idle
+and not READY, LINK shows neither clock and no carrier, an enable is refused
+with CONFIG_ERR and DESC_ERR, and RESET completes. The engines and the DMA
+front end stay idle, the interrupt rises only for an event that software
+unmasks, such as that DESC_ERR, and nothing else in the SoC waits for the
+NIC. Full-system simulations of applications that never use the NIC run it
+this way ([tests/README.md](../../../../tests/README.md#test_run_cocotbpy)).
 
 RESET (the CTRL bit) stops the engines, waits until the DMA front end owes no
 response, pulses the core-domain reset, and starts a new generation in both
@@ -290,7 +310,7 @@ Descriptors are 16 bytes, two per 32-byte line:
 | Word | Contents |
 | --- | --- |
 | 0 | Buffer address, any byte alignment |
-| 1 | Length in `[15:0]`: the buffer length for RX, the frame length for TX. TX also sets FIRST (bit 16) and LAST (bit 17) |
+| 1 | Length in `[15:0]`: the buffer length for RX, the segment length for TX. TX also sets FIRST (bit 16) and LAST (bit 17) |
 | 2 | Status, written by hardware: `[15:0]` received length (RX), 16 DONE, 17 TRUNC, 18 ERR, 19 ABORT |
 | 3 | Reserved (ignored even if nonzero in legacy mode) |
 
@@ -303,9 +323,11 @@ both ring bases/sizes/tails and restarts both descriptor caches; software
 must fully reprogram the rings before enabling. A RESET returns to legacy
 mode. The old reserved word is **not** an implicit address high half.
 
-A ring has 2^SIZE entries at a 32-byte-aligned BASE in cached DDR. Software
-posts descriptors below TAIL, zeroing the status word: word 2 in the legacy
-layout or word 3 in the extended layout. Hardware consumes them in order from
+A ring has 2^SIZE entries at a 32-byte-aligned BASE in cached DDR. Every ring
+and data buffer must fit entirely inside both the cached DDR window and the
+port address space. Software posts descriptors below TAIL, zeroing the status
+word: word 2 in the legacy layout or word 3 in the extended layout. Hardware
+consumes them in order from
 HEAD (one frame per descriptor on RX; one or more chained descriptors per frame
 on TX, optionally preceded by a segmentation parameter descriptor) and writes
 that status word when it is done. Software polls DONE in the same word; extended word 2 retains the
@@ -668,7 +690,10 @@ limit crosses to the RX clock through a request/acknowledge mailbox (`cdc_mailbo
 same two resets as the FIFO: the new value reaches the RX domain as one word, never as a mix
 of old and new bits, and the register block refuses an RX enable until the acknowledge returns
 (a second write meanwhile is sent after it). Gating the write on RX being disabled and idle also keeps the
-cap from moving while the engine drains the FIFO. A software RESET returns the limit to 512 on both
+cap from moving while the engine drains the FIFO. RX idle does not require an empty
+FIFO. The MAC can still present frames. Lowering the cap preserves queued words and
+blocks new writes until the synchronized occupancy drops below the new cap less two.
+A software RESET returns the limit to 512 on both
 sides together. An RX-only restart retains the core registers and replays the FIFO and pause
 configuration after READY returns; RX enable waits for that replay.
 
@@ -921,7 +946,7 @@ controller. It also checks the four-clock reset window after DMA drain and
 each MAC domain's clock and generation requirements for READY.
 `nic_tx_beat_merge` proves byte order and end markers across segments,
 stalled tails and flushes. `nic_axis_boundary` proves the core-clock AXI4-Stream beat-code
-bijection and TX checksum side-FIFO framing. `nic_tx_hold` proves the hold
+bijection and a model of TX checksum framing. `nic_tx_hold` proves the hold
 rule at the engine's FIFO boundary and covers rejection and the reset drain.
 `cdc_mailbox` checks the two-phase CDC mailbox primitive under `cdc_reset_pair`.
 For the proof scope and the reset model's treatment of `nic_mac_cdc`'s
@@ -931,5 +956,6 @@ Linux driver testing uses `frost_nettest`. See the
 
 The `nic_rx_progress` and `eth10g_stop_fault` targets check local PAUSE
 inhibition and fresh PCS startup. The `nic_diag` proof checks the counter-to-register map and each live event
-counter's CDC boundary. It also checks the disabled diagnostic slots and
-the GMII PHY sample and acknowledgement sequence.
+counter's CDC boundary. It also checks the disabled diagnostic slots,
+the GMII PHY sample and acknowledgement sequence, and both MACs'
+TX data and checksum FIFO handshakes against the packet boundaries.

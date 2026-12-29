@@ -21,13 +21,19 @@
  * owner (provider_q). The owner normally follows the live selection one
  * cycle late, and instruction validity needs the live owner. F0 launch and
  * collapsed acceptance keep exactly that form (o_instruction_valid). An F1
- * window owed by a single provider keeps its registered owner until it
+ * window launched under a single owner keeps its registered owner until it
  * retires. Its reply retires on that provider's readiness (o_f1_bypass), even
- * when a later translation selects another tier or split state. A split
- * owner keeps the live check: its word-1 provider can hand off to a live
- * page, and a mixed pair must never be delivered. The split reload pulse is
- * deferred while the single owner's window is owed, so it cannot discard
+ * when a later translation selects another tier or split state. The split
+ * reload pulse is deferred while that window is owed, so it cannot discard
  * the owed reply.
+ *
+ * A split owner keeps the live check: its word-1 provider can hand off to a
+ * live page, and a mixed pair must never be delivered. A window launched under
+ * a split owner is never held, even after the owner becomes single
+ * (split_owed_q). Both providers can replace that window's request when the PC
+ * moves on, and a held single owner that does not lead the replacement would
+ * never reply. The owner follows the live selection instead, and the next
+ * reply retires or resteers F1.
  */
 module frost_fetch_owner (
     input  logic       i_clk,
@@ -49,6 +55,8 @@ module frost_fetch_owner (
   (* max_fanout = 16, keep = "true" *) logic [1:0] provider_ctl_q;
   (* max_fanout = 16, keep = "true" *) logic [1:0] provider_btb_q;
   logic split_retarget_q;
+  // The owed F1 window has waited under a split owner.
+  logic split_owed_q;
   logic response_live, owner_live_ok, owner_hold;
 
   assign response_live = i_fetch_valid[provider_q[0]] && i_fetch_valid[provider_q[1]] &&
@@ -56,16 +64,18 @@ module frost_fetch_owner (
   assign owner_live_ok = (provider_q[0] == i_provider_sel[0]) && ((^provider_q) == i_split_hint);
   assign o_instruction_valid = owner_live_ok && response_live;
   assign o_f1_bypass = response_live && !(^provider_q) && !owner_live_ok;
-  // The same single-owner window remains owed after this edge.
-  assign owner_hold = i_f1_owner_wait && !(^provider_q) && !response_live;
+  // The same window, launched under a single owner, remains owed after this edge.
+  assign owner_hold = i_f1_owner_wait && !(^provider_q) && !split_owed_q && !response_live;
 
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       split_retarget_q <= 1'b0;
+      split_owed_q <= 1'b0;
       provider_q <= '0;
       provider_ctl_q <= '0;
       provider_btb_q <= '0;
     end else begin
+      split_owed_q <= i_f1_owner_wait && ((^provider_q) || (split_owed_q && !response_live));
       split_retarget_q <= !owner_hold && (provider_q != i_provider_sel) &&
           ((^provider_q) || (^i_provider_sel));
       if (!owner_hold) begin

@@ -1,0 +1,5 @@
+{
+  "local-vec-fp-sum-positions": {
+    "description": "Measured in frost with YOSYS_MAX_THREADS=1. Wall seconds include tests/test_run_formal.py --target vec_fp_sum --task for one task in a fresh process. Peak bytes come from memory.peak in a fresh container for each task."
+  }
+}

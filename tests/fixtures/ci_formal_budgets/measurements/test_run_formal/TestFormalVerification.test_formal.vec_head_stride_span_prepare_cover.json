@@ -1,0 +1,14 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_stride_span_prepare_cover]": {
+    "seconds": 318.318,
+    "source": "local-formal-cpu",
+    "memory_peak_bytes": 6319419392,
+    "observations": [
+      {
+        "seconds": 367.123,
+        "source": "local-vector-shipped",
+        "memory_peak_bytes": 1318825984
+      }
+    ]
+  }
+}

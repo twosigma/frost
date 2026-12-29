@@ -79,3 +79,22 @@ int main(void) {
         text=True,
     )
     subprocess.run([str(executable)], check=True, timeout=10)
+
+
+def test_capacity_config_reaches_l2_without_l0_or_l1d_masking() -> None:
+    """Keep the 8 KiB ring larger than L0 and L1D and smaller than L2."""
+    from test_run_cocotb import TEST_REGISTRY
+
+    config = TEST_REGISTRY["l2_capacity_chase_capacity"]
+    params: dict[str, int] = {}
+    for arg in config.verilator_extra_args:
+        if arg.startswith("-G") and "=" in arg:
+            name, value = arg[2:].split("=", 1)
+            params[name] = int(value)
+
+    small_ring_lines = 8 * 1024 // 64
+    large_ring_bytes = 128 * 1024
+    assert params["L0_CACHE_DEPTH"] < small_ring_lines
+    assert params["L1_CACHE_BYTES"] < small_ring_lines * 64
+    assert small_ring_lines * 64 < params["L2_CACHE_BYTES"] < large_ring_bytes
+    assert params["L2_PREFETCH"] == 0

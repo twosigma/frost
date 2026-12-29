@@ -22,13 +22,17 @@ a quiet drain and replay for each cancellation attempt.
 
 import os
 import random
+import re
+import shlex
 import struct
 from collections import Counter
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import cocotb
-from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge, with_timeout
+
+from cocotb_tests.clock_start import start_clock_low
 
 from ..fp_boundaries import (
     Coverage,
@@ -228,10 +232,9 @@ def _init_inputs(dut: Any) -> None:
 
 async def setup(dut: Any, seed: int = 0x0123_4567_89AB_CDEF) -> None:
     """Start the clock and release reset with *seed* loaded into the generator."""
-    Clock(dut.i_clk, CLOCK_PERIOD_NS, unit="ns").start()
+    start_clock_low(dut, CLOCK_PERIOD_NS, i_rst_n=0)
     _init_inputs(dut)
     dut.i_seed.value = seed & MASK64
-    dut.i_rst_n.value = 0
     for _ in range(3):
         await RisingEdge(dut.i_clk)
     dut.i_rst_n.value = 1
@@ -404,6 +407,23 @@ async def test_half_boxes(dut: Any) -> None:
 
     _check_counters(dut, inj.count)
     dut._log.info("half-precision box vectors: %d", inj.count)
+
+
+@cocotb.test()
+async def test_single_boxes(dut: Any) -> None:
+    """One zero among a single operand's upper 32 bits makes it canonical NaN on FDIV/FSQRT."""
+    await setup(dut)
+    inj = Injector(dut)
+    operands = (box(0x7F80_0001), box(0x0000_0000), box(0xBF80_0000))
+    two = box(sp(2.0))
+    for bit in range(32, 64):
+        for good in operands:
+            bad = good ^ (1 << bit)
+            await inj.run("FDIV_S", 0, bad, two)
+            await inj.run("FDIV_S", 0, two, bad)
+            await inj.run("FSQRT_S", 0, bad)
+    _check_counters(dut, inj.count)
+    dut._log.info("single-precision div/sqrt box vectors: %d", inj.count)
 
 
 @cocotb.test()
@@ -639,6 +659,54 @@ def _sig_patterns(rng: random.Random, bits: int) -> list[int]:
 
 
 @cocotb.test()
+async def test_root_digit_boundaries(dut: Any) -> None:
+    """Check the first radix-8 transitions and the final double-precision trial."""
+    await setup(dut)
+    inj = Injector(dut)
+    for suffix, width, encode in (("H", 16, hp), ("S", 32, sp), ("D", 64, dp)):
+        high = MASK64 ^ ((1 << width) - 1)
+        for rm in ROUNDING_MODES:
+            if suffix == "D":
+                # Four input ulps below 4, the last digit starts with
+                # Q = 2**52 - 2 and R = 2*Q. The trial for 7 goes
+                # negative before adding 16*Q back.
+                await inj.run("FSQRT_D", rm, 0x400F_FFFF_FFFF_FFFC)
+                # For M = 2**53 - 1, the first digit of (M-1)/(2*M)
+                # is 7 and the next remainder is 2*M - 16.
+                # A subnormal dividend puts the quotient just below
+                # the smallest normal. Only RUP rounds up to it.
+                await inj.run(
+                    "FDIV_D", rm, 0x000F_FFFF_FFFF_FFFF, 0x3FEF_FFFF_FFFF_FFFF
+                )
+                # At the next digit, these leave D-2, 2 and 4 for
+                # D = 2*M, 2*M-8 and 2*M-2 respectively. The last two
+                # minimize 16*R - j*D for j=1..5 and j=6..15.
+                for a, b in (
+                    (0x3FFB_FFFF_FFFF_FFFF, 0x3FFF_FFFF_FFFF_FFFF),
+                    (0x3FF3_FFFF_FFFF_FFFD, 0x3FFF_FFFF_FFFF_FFFB),
+                    (0x3FF3_FFFF_FFFF_FFFF, 0x3FFF_FFFF_FFFF_FFFE),
+                ):
+                    await inj.run("FDIV_D", rm, a, b)
+            # A prefix of 1 followed by digit d represents (8 + d) / 8.
+            # Include the carry from digit 7 to the next binade. Each exact
+            # square clears sticky and its two neighbors require rounding.
+            for n in range(8, 17):
+                square = encode(n * n / 64)
+                for delta in (-1, 0, 1):
+                    await inj.run(f"FSQRT_{suffix}", rm, high | (square + delta))
+            for raw in (1, 2, 3, 7, 8, 9):
+                await inj.run(f"FSQRT_{suffix}", rm, high | raw)
+            # Division by two puts odd subnormal numerators exactly halfway
+            # between adjacent results, with both parities of the lower one.
+            for raw in (1, 3, 5, 7):
+                await inj.run(f"FDIV_{suffix}", rm, high | raw, high | encode(2.0))
+            if high:
+                await inj.run(f"FSQRT_{suffix}", rm, encode(2.0))
+    _check_counters(dut, inj.count)
+    dut._log.info("root digit and division midpoint vectors: %d", inj.count)
+
+
+@cocotb.test()
 async def test_mul_div_boundaries(dut: Any) -> None:
     """FMUL, FMA and FDIV near ties, with exact quotients, and across the range limits."""
     await setup(dut)
@@ -714,8 +782,9 @@ async def test_mul_div_boundaries(dut: Any) -> None:
 # ============================================================================
 # Engine latency per operation
 # ============================================================================
-# Upper bounds on engine cycles (ST_DEC1 to ST_DONE inclusive) for normal
-# operands, so a latency regression fails here.
+# Upper bounds on engine cycles (ST_DEC1 to ST_DONE inclusive) for the
+# specific normal operands in test_latency_table. Alignment and cancellation
+# can make other normal inputs take longer.
 LATENCY_LIMITS = {
     "FSGNJ_D": 2,
     "FCVT_S_H": 3,
@@ -753,9 +822,180 @@ LATENCY_LIMITS = {
 }
 
 
+EXPECTED_DIV_UNIT_LATENCY_CHECKS = 30
+EXACT_DIV_UNIT_LATENCY_CASES: tuple[tuple[str, int, int, int], ...] = (
+    # Normal non-exact FSQRT (8 / 12 / 22)
+    ("FSQRT_H", box16(hp(1.375)), 0, 8),
+    ("FSQRT_S", box(sp(1.375)), 0, 12),
+    ("FSQRT_D", dp(1.375), 0, 22),
+    # Exact power-of-4 FSQRT (4 normal, 6 subnormal)
+    ("FSQRT_H", box16(hp(4.0)), 0, 4),
+    ("FSQRT_S", box(sp(4.0)), 0, 4),
+    ("FSQRT_D", dp(0.25), 0, 4),
+    ("FSQRT_H", box16(0x0001), 0, 6),  # 2^-24 -> 2^-12
+    ("FSQRT_S", box(0x0000_0002), 0, 6),  # 2^-148 -> 2^-74
+    ("FSQRT_D", 0x0000_0000_0000_0001, 0, 6),  # 2^-1074 -> 2^-537
+    # Subnormal non-pow4 FSQRT (10 / 14 / 24)
+    ("FSQRT_H", box16(0x0002), 0, 10),
+    ("FSQRT_S", box(0x0000_0001), 0, 14),
+    ("FSQRT_D", 0x0000_0000_0000_0002, 0, 24),
+    # Exact square rem==0 early-out (6 cycles)
+    ("FSQRT_H", box16(hp(9.0)), 0, 6),
+    ("FSQRT_S", box(sp(9.0)), 0, 6),
+    ("FSQRT_D", dp(9.0), 0, 6),
+    # Normal FDIV (9 / 12 / 19)
+    ("FDIV_H", box16(hp(1.375)), box16(hp(3.0625)), 9),
+    ("FDIV_S", box(sp(1.375)), box(sp(3.0625)), 12),
+    ("FDIV_D", dp(1.375), dp(3.0625), 19),
+    # Power-of-2 divisor FDIV (5 normal, 6 subnormal)
+    ("FDIV_H", box16(hp(1.375)), box16(hp(2.0)), 5),
+    ("FDIV_S", box(sp(1.375)), box(sp(2.0)), 5),
+    ("FDIV_D", dp(1.375), dp(0.5), 5),
+    ("FDIV_H", box16(hp(1.375)), box16(0x0001), 6),
+    ("FDIV_S", box(sp(1.375)), box(0x0000_0001), 6),
+    ("FDIV_D", dp(1.375), 0x0000_0000_0000_0001, 6),
+    # Exact x/x rem==0 early-out (7 cycles)
+    ("FDIV_H", box16(hp(3.0)), box16(hp(3.0)), 7),
+    ("FDIV_S", box(sp(3.0)), box(sp(3.0)), 7),
+    ("FDIV_D", dp(3.0), dp(3.0), 7),
+    # Special cases (3 cycles)
+    ("FSQRT_H", box16(0x8000), 0, 3),  # sqrt(-0.0) = -0.0
+    ("FSQRT_S", box(0xBF80_0000), 0, 3),  # sqrt(-1.0) = qNaN + NV
+    ("FDIV_D", dp(1.0), 0, 3),  # 1.0 / 0.0 = +inf + DZ
+)
+assert len(EXACT_DIV_UNIT_LATENCY_CASES) == EXPECTED_DIV_UNIT_LATENCY_CHECKS
+
+
+_VERILOG_PARAM_LITERAL_RE = re.compile(
+    r"(?:-G)?[A-Za-z_]\w*=\d+'[sS]?[bBoOdDhH][0-9a-fA-F_]+(?=\s|$)"
+)
+
+
+def _tokenize_verilator_args(extra_args: str) -> list[str]:
+    """Split Verilator arguments, preserving unquoted Verilog based parameter literals."""
+    tokens: list[str] = []
+    idx = 0
+    length = len(extra_args)
+    while idx < length:
+        while idx < length and extra_args[idx].isspace():
+            idx += 1
+        if idx >= length:
+            break
+        match = _VERILOG_PARAM_LITERAL_RE.match(extra_args, idx)
+        if match is not None:
+            tokens.append(match.group(0))
+            idx = match.end()
+            continue
+        end = idx
+        quote: str | None = None
+        while end < length:
+            ch = extra_args[end]
+            if quote is None:
+                if ch.isspace():
+                    break
+                if ch in ("'", '"'):
+                    quote = ch
+                elif ch == "\\" and end + 1 < length:
+                    end += 1
+            elif ch == quote:
+                quote = None
+            elif quote == '"' and ch == "\\" and end + 1 < length:
+                end += 1
+            end += 1
+        tokens.extend(shlex.split(extra_args[idx:end]))
+        idx = end
+    return tokens
+
+
+def _parse_div_unit_build_arg(extra_args: str | None) -> bool:
+    """Resolve effective -GDIV_UNIT parameter from Verilator build arguments."""
+    tokens = _tokenize_verilator_args(extra_args or "")
+    enabled = False
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        assignment: str | None = None
+        if token == "-G" and i + 1 < len(tokens):
+            assignment = tokens[i + 1]
+            i += 2
+        elif token.startswith("-G"):
+            assignment = token[2:]
+            i += 1
+        else:
+            i += 1
+            continue
+        if assignment.startswith("DIV_UNIT="):
+            raw_val = assignment.split("=", 1)[1].strip().lower()
+            if raw_val in ("0", "1'b0", "1'd0", "1'h0"):
+                enabled = False
+            elif raw_val in ("1", "1'b1", "1'd1", "1'h1"):
+                enabled = True
+            else:
+                raise AssertionError(
+                    f"unsupported -GDIV_UNIT build value: {assignment!r}"
+                )
+    return enabled
+
+
+def _expected_div_unit(env: Mapping[str, str] | None = None) -> bool:
+    """Require explicit FROST_EXPECT_DIV_UNIT and verify agreement with build args."""
+    env_map = os.environ if env is None else env
+    raw = env_map.get("FROST_EXPECT_DIV_UNIT")
+    assert raw in ("0", "1"), (
+        f"FROST_EXPECT_DIV_UNIT must be explicitly set to '0' or '1' (got {raw!r})"
+    )
+    expected = raw == "1"
+    extra_args = env_map.get("FROST_VERILATOR_EXTRA_ARGS")
+    built = _parse_div_unit_build_arg(extra_args)
+    assert expected == built, (
+        f"FROST_EXPECT_DIV_UNIT={int(expected)} disagrees with build args "
+        f"DIV_UNIT={int(built)} (FROST_VERILATOR_EXTRA_ARGS={extra_args!r})"
+    )
+    return expected
+
+
+async def _verify_div_unit_latencies(
+    dut: Any,
+    inj: Any,
+    *,
+    expect_div_unit: bool,
+    cases: Sequence[tuple[str, int, int, int]] = EXACT_DIV_UNIT_LATENCY_CASES,
+) -> int:
+    """Enforce exact fp_div_unit latency matrix when enabled or explicit disabled mode."""
+    if not expect_div_unit:
+        assert not hasattr(dut, "g_div_unit"), (
+            "FROST_EXPECT_DIV_UNIT=0 but dut.g_div_unit generate scope is present"
+        )
+        dut._log.info(
+            "fp_div_unit disabled (FROST_EXPECT_DIV_UNIT=0); "
+            "skipping exact div-unit latency matrix"
+        )
+        return 0
+
+    assert hasattr(dut, "g_div_unit"), (
+        "FROST_EXPECT_DIV_UNIT=1 but dut.g_div_unit generate scope is missing or hidden"
+    )
+    comparisons = 0
+    for op, a, b, expected_lat in cases:
+        await inj.run(op, 0, a, b)
+        lat = int(dut.o_last_latency.value)
+        comparisons += 1
+        assert lat == expected_lat, (
+            f"{op}(a={a:#x}, b={b:#x}): latency {lat} != {expected_lat}"
+        )
+    assert comparisons == EXPECTED_DIV_UNIT_LATENCY_CHECKS, (
+        f"expected {EXPECTED_DIV_UNIT_LATENCY_CHECKS} fp_div_unit "
+        f"o_last_latency comparisons, observed {comparisons}"
+    )
+    _check_counters(dut, inj.count)
+    dut._log.info("verified %d exact fp_div_unit latency cases", comparisons)
+    return comparisons
+
+
 @cocotb.test()
 async def test_latency_table(dut: Any) -> None:
     """Report engine cycles per operation and hold them under LATENCY_LIMITS."""
+    expect_div_unit = _expected_div_unit()
     await setup(dut)
 
     inj = Injector(dut)
@@ -796,6 +1036,22 @@ async def test_latency_table(dut: Any) -> None:
         got = int(dut.o_last_latency.value)
         assert got == expected_cycles, f"{op}: {got} cycles != {expected_cycles}"
 
+    # 127 columns take fifteen shifts by eight and seven by one. A
+    # subtraction just below a power of two then needs a left shift.
+    # The final case also shifts back to emin before rounding.
+    min_d = dp(2.0**-1022)
+    for op, a, b, c, cycles in (
+        ("FSUB_S", box(sp(2.0)), box(sp(2.0**-126)), 0, 35),
+        ("FADD_S", box(sp(2.0)), box(sp(-(2.0**-126))), 0, 35),
+        ("FSUB_D", dp(2.0), dp(2.0**-126), 0, 35),
+        ("FADD_D", dp(2.0), dp(-(2.0**-126)), 0, 35),
+        ("FMSUB_D", dp(2.0), dp(1.0), dp(2.0**-126), 37),
+        ("FNMSUB_D", min_d, dp(2.0**-127), min_d, 38),
+    ):
+        await inj.run(op, 0, a, b, c)
+        got = int(dut.o_last_latency.value)
+        assert got == cycles, f"{op}: {got} cycles != {cycles}"
+
     rows = []
     for op in LATENCY_LIMITS:
         a, b, c = operands[op[-1]]
@@ -808,59 +1064,7 @@ async def test_latency_table(dut: Any) -> None:
     _check_counters(dut, inj.count)
     dut._log.info("engine cycles: %s", ", ".join(rows))
 
-    # When DIV_UNIT is enabled, verify exact latencies for radix-4 FSQRT,
-    # 4-step FDIV.H, power-of-2 / power-of-4 early-out, and rem==0 exact exit.
-    if hasattr(dut, "g_div_unit"):
-        exact_div_unit_cases = [
-            # Normal non-exact FSQRT (11 / 18 / 32)
-            ("FSQRT_H", box16(hp(1.375)), 0, 11),
-            ("FSQRT_S", box(sp(1.375)), 0, 18),
-            ("FSQRT_D", dp(1.375), 0, 32),
-            # Exact power-of-4 FSQRT (5 normal, 6 subnormal)
-            ("FSQRT_H", box16(hp(4.0)), 0, 5),
-            ("FSQRT_S", box(sp(4.0)), 0, 5),
-            ("FSQRT_D", dp(0.25), 0, 5),
-            ("FSQRT_H", box16(0x0001), 0, 6),  # 2^-24 -> 2^-12
-            ("FSQRT_S", box(0x0000_0002), 0, 6),  # 2^-148 -> 2^-74
-            ("FSQRT_D", 0x0000_0000_0000_0001, 0, 6),  # 2^-1074 -> 2^-537
-            # Subnormal non-pow4 FSQRT (12 / 19 / 33)
-            ("FSQRT_H", box16(0x0002), 0, 12),
-            ("FSQRT_S", box(0x0000_0001), 0, 19),
-            ("FSQRT_D", 0x0000_0000_0000_0002, 0, 33),
-            # Exact square rem==0 early-out (7 cycles)
-            ("FSQRT_H", box16(hp(9.0)), 0, 7),
-            ("FSQRT_S", box(sp(9.0)), 0, 7),
-            ("FSQRT_D", dp(9.0), 0, 7),
-            # Normal FDIV (9 / 12 / 19)
-            ("FDIV_H", box16(hp(1.375)), box16(hp(3.0625)), 9),
-            ("FDIV_S", box(sp(1.375)), box(sp(3.0625)), 12),
-            ("FDIV_D", dp(1.375), dp(3.0625), 19),
-            # Power-of-2 divisor FDIV (5 normal, 6 subnormal)
-            ("FDIV_H", box16(hp(1.375)), box16(hp(2.0)), 5),
-            ("FDIV_S", box(sp(1.375)), box(sp(2.0)), 5),
-            ("FDIV_D", dp(1.375), dp(0.5), 5),
-            ("FDIV_H", box16(hp(1.375)), box16(0x0001), 6),
-            ("FDIV_S", box(sp(1.375)), box(0x0000_0001), 6),
-            ("FDIV_D", dp(1.375), 0x0000_0000_0000_0001, 6),
-            # Exact x/x rem==0 early-out (7 cycles)
-            ("FDIV_H", box16(hp(3.0)), box16(hp(3.0)), 7),
-            ("FDIV_S", box(sp(3.0)), box(sp(3.0)), 7),
-            ("FDIV_D", dp(3.0), dp(3.0), 7),
-            # Special cases (3 cycles)
-            ("FSQRT_H", box16(0x8000), 0, 3),  # sqrt(-0.0) = -0.0
-            ("FSQRT_S", box(0xBF80_0000), 0, 3),  # sqrt(-1.0) = qNaN + NV
-            ("FDIV_D", dp(1.0), 0, 3),  # 1.0 / 0.0 = +inf + DZ
-        ]
-        for op, a, b, expected_lat in exact_div_unit_cases:
-            await inj.run(op, 0, a, b)
-            lat = int(dut.o_last_latency.value)
-            assert lat == expected_lat, (
-                f"{op}(a={a:#x}, b={b:#x}): latency {lat} != {expected_lat}"
-            )
-        _check_counters(dut, inj.count)
-        dut._log.info(
-            "verified %d exact fp_div_unit latency cases", len(exact_div_unit_cases)
-        )
+    await _verify_div_unit_latencies(dut, inj, expect_div_unit=expect_div_unit)
 
 
 # ============================================================================
@@ -1014,6 +1218,15 @@ async def test_kill_leaves_no_residue(dut: Any) -> None:
         ("FDIV_H", box16(hp(1.0)), box16(hp(3.0)), 0),
         ("FSQRT_H", box16(hp(2.0)), 0, 0),
     ]
+    # Non-square subnormals visit NORM and SETUP as well as every root step.
+    if hasattr(dut, "g_div_unit"):
+        vectors.extend(
+            [
+                ("FSQRT_H", box16(3), 0, 0),
+                ("FSQRT_S", box(3), 0, 0),
+                ("FSQRT_D", 3, 0, 0),
+            ]
+        )
     if os.getenv("FROST_TEST_BF16"):
         vectors.extend(
             [
@@ -1108,23 +1321,131 @@ if os.getenv("FROST_TEST_BF16"):
 
     @cocotb.test()
     async def bf16_boxes(dut: Any) -> None:
-        """Exercise both scalar formats, including every malformed upper bit."""
+        """Exercise both scalar formats, negative rounding/tininess, boxes and kill."""
         await setup(dut)
         injector = Injector(dut)
         for rm in range(5):
             for op, width, payloads in (
-                ("FCVT_S_BF16", 16, (0x7F81, 0xFFC1, 1, 0x8000, 0x7F7F)),
+                (
+                    "FCVT_S_BF16",
+                    16,
+                    (0x7F81, 0xFFC1, 0x0001, 0x8000, 0x7F7F, 0x8001, 0xFF7F),
+                ),
                 (
                     "FCVT_BF16_S",
                     32,
-                    (0x7F800001, 0x007F8000, 0x007FC000, 0x7F7FFFFF, 0x3F808000),
+                    (
+                        0x7F800001,
+                        0x007F8000,
+                        0x007FC000,
+                        0x7F7FFFFF,
+                        0x3F808000,
+                        # Negative odd ties, negative overflow, negative tininess.
+                        0x807F8000,
+                        0x807F8001,
+                        0x807FBFFF,
+                        0x807FC000,
+                        0xFF7FFFFF,
+                        0xFF7F8000,
+                        0x3F818000,
+                        0xBF818000,
+                        0xBF808000,
+                        0x80000000,
+                        0xFF800000,
+                    ),
                 ),
             ):
-                for x in payloads:
+                for idx, x in enumerate(payloads):
                     value = box16(x) if width == 16 else box(x)
                     await injector.run(op, rm, value)
                     assert int(dut.o_last_latency.value) == 4
-                    for bit in range(width, 64):
-                        await injector.run(op, rm, value ^ (1 << bit))
-                        assert int(dut.o_last_latency.value) == 4
+                    # Sweep every upper NaN-box bit on the primary payloads.
+                    if idx < 5:
+                        for bit in range(width, 64):
+                            await injector.run(op, rm, value ^ (1 << bit))
+                            assert int(dut.o_last_latency.value) == 4
         _check_counters(dut, injector.count)
+
+        # In-flight kill and reset must flush bf16_convert cleanly without residue.
+        dut.i_kill_enable.value = 1
+        for use_reset in (False, True):
+            dut.i_use_reset.value = int(use_reset)
+            counter = dut.o_resets if use_reset else dut.o_kills
+            for op, a in (
+                ("FCVT_S_BF16", box16(0x7F81)),
+                ("FCVT_BF16_S", box(0x807F8000)),
+            ):
+                dropped: list[int] = []
+                visible: list[int] = []
+                for delay in range(6):
+                    dut.i_kill_delay.value = delay
+                    before = int(counter.value)
+                    done = int(dut.o_visible_done.value)
+                    await injector.run(op, 0, a, 0, 0, cycles=KILL_VECTOR_CYCLES)
+                    if int(counter.value) != before:
+                        assert int(counter.value) == before + 1
+                        dropped.append(delay)
+                    if int(dut.o_visible_done.value) != done:
+                        visible.append(delay)
+                _check_counters(dut, injector.count)
+                assert (
+                    len(visible) == 1 and dropped and dropped == list(range(visible[0]))
+                ), (use_reset, op, dropped, visible)
+        dut.i_kill_enable.value = 0
+        dut.i_use_reset.value = 0
+
+
+@cocotb.test()
+async def test_late_exact_digits(dut: Any) -> None:
+    """Check exact exits at every attainable digit and the encodings on either side."""
+    await setup(dut)
+    inj = Injector(dut)
+    unified = _expected_div_unit()
+
+    async def check(op: str, a: int, b: int, cycles: int) -> None:
+        for rm in ROUNDING_MODES:
+            await inj.run(op, rm, a, b)
+            if unified:
+                actual = int(dut.o_last_latency.value)
+                assert actual == cycles, (op, rm, hex(a), hex(b), actual, cycles)
+
+    for fmt, width, frac, bias, div_steps, root_steps in (
+        ("H", 16, 10, 15, 4, 4),
+        ("S", 32, 23, 127, 7, 8),
+        ("D", 64, 52, 1023, 14, 18),
+    ):
+        high = MASK64 ^ ((1 << width) - 1)
+        unit = 1 << frac
+        for k in range(2, frac):
+            # Divide 1.5 * (1 + 2^-k) at the minimum normal exponent
+            # by 1.5 * 2^(frac-k+1). In units of the least subnormal
+            # the quotient is exactly 2^(k-1) + 1/2. Its neighbors
+            # cannot divide exactly because their numerators lack a
+            # factor of three. The unrounded significand ratio divided
+            # by two needs k+1 bits, four per digit, then a zero check.
+            a = 3 * unit // 2 + (3 * unit >> (k + 1))
+            b = ((bias + frac - k + 1) << frac) | (unit >> 1)
+            digits = (k + 4) // 4
+            for delta in (-1, 0, 1):
+                steps = div_steps if delta else min(div_steps, digits + 1)
+                for sign in (0, 1 << (width - 1)):
+                    await check(
+                        f"FDIV_{fmt}", high | sign | (a + delta), high | b, 5 + steps
+                    )
+
+        for shift in (0, 2):
+            # (1 + 2^-k)^2, optionally scaled by 2^(emin-2).
+            # The first k bits of the root fraction take ceil(k/3)
+            # digits. An adjacent input can have a zero partial
+            # remainder with unconsumed radicand bits still to come.
+            for k in range(2, (frac - shift) // 2 + 1):
+                square = unit + (unit >> (k - 1)) + (unit >> (2 * k))
+                a = square >> shift if shift else (bias - 1) * unit + square
+                digits = (k + 2) // 3
+                for delta in (-1, 0, 1):
+                    steps = root_steps if delta else digits + 1
+                    await check(
+                        f"FSQRT_{fmt}", high | (a + delta), 0, 4 + shift + steps
+                    )
+    _check_counters(dut, inj.count)
+    dut._log.info("exact digits and adjacent encodings: %d vectors", inj.count)

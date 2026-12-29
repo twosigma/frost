@@ -114,6 +114,34 @@ def test_reject_endpoint_configuration(module: str, parameter: str, value: int) 
 
 
 @pytest.mark.synthesis
+@pytest.mark.parametrize(
+    "records, valid",
+    [(1, False), (2, True), (3, False), (4, True), (6, False), (8, True), (9, False)],
+)
+def test_cluster_store_record_count(records: int, valid: bool) -> None:
+    """Exercise the harness's ring-size guard without building its children."""
+    cache = Path(__file__).resolve().parents[1] / "hw/rtl/lib/cache"
+    top = "coherence_cluster_test_harness"
+    script = (
+        f"read_verilog -sv -DSYNTHESIS -I. cache_perf_pkg.sv coherence_pkg.sv {top}.sv; "
+        f"chparam -set L1D_STORE_RECORDS {records} {top}"
+    )
+    result = subprocess.run(
+        ["yosys", "-q", "-p", script],
+        cwd=cache,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    output = result.stdout + result.stderr
+    if valid:
+        assert result.returncode == 0, output
+    else:
+        assert result.returncode != 0, output
+        assert f"{top}.sv:" in output and "$fatal" in output, output
+
+
+@pytest.mark.synthesis
 @pytest.mark.parametrize("cached,dma", [(1, 1), (1, 0), (0, 0)])
 def test_cpu_cache_configuration(cached: int, dma: int) -> None:
     """The coherent CPU elaborates with optional caches and DMA ingress."""
@@ -183,11 +211,16 @@ def test_coherent_cache_geometry(address: int, line: int) -> None:
 @pytest.mark.parametrize(
     "address,line,ways,ultra", [(32, 64, 4, 1), (56, 32, 4, 0), (32, 32, 1, 1)]
 )
-def test_home_array_geometry(address: int, line: int, ways: int, ultra: int) -> None:
+def test_home_array_geometry(
+    address: int, line: int, ways: int, ultra: int, tmp_path: Path
+) -> None:
     """Independent array ports elaborate both RAM forms and packed tag groups."""
     runner = YosysRunner(memory_images=False)
     cache = runner.root_dir / "hw/rtl/lib/cache"
     sources = runner.parse_filelist(cache / "coherence_home.f")
+    # coherence_home.f parses tdp_bram_dc_byte_en.sv, whose unused default
+    # initialization opens sw.mem relative to the working directory.
+    (tmp_path / "sw.mem").write_text("")
     top = "coherence_home_array"
     script = f"read_verilog -sv -DSYNTHESIS -I{cache} " + " ".join(sources)
     script += f"; chparam -set ADDR_WIDTH {address} -set LINE_BYTES {line} "
@@ -199,7 +232,7 @@ def test_home_array_geometry(address: int, line: int, ways: int, ultra: int) -> 
         capture_output=True,
         text=True,
         timeout=180,
-        cwd=runner.test_dir,
+        cwd=tmp_path,
     )
     assert result.returncode == 0, result.stdout + result.stderr
 

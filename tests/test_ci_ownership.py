@@ -64,10 +64,20 @@ LOCAL_GROUPS = {
         "vec_fp_roll_stall",
         "vec_fp_refill_identity",
         "vec_fp_roll_unit",
+        "vec_fp_random_v512",
+        "vec_fp_roll_unit_v512",
         "vec_fp_transcript_v256",
+        "vec_fp_transcript_v512",
     ],
     "Exclusive-executor control for the packed dots that CI runs beside FP work": [
         "vec_dot_fp_serial",
+        "vec_dot_fp_serial_v512",
+        "vec_dot_fp_pair_v512",
+        "vec_dot_fp_pair_sum_v512",
+        "vec_dot_fp_all_v512",
+    ],
+    "Standalone mixed-format vector divide and square root bench": [
+        "vec_fdivsqrt_multi",
     ],
     "Stride-8 vector loads as one span, an option that is off by default": [
         f"vec_{unit}_stride_span_v{width}"
@@ -87,11 +97,30 @@ LOCAL_GROUPS = {
         ),
         "vec_dot_fp_pair_sum",
     ],
-    "Integrated Matrix Extension state and config checks, an option that is off by default": [
+    "Board matrix arithmetic replay with timer interrupts": [
+        "vec_matrix_test_v128",
+        "vec_matrix_test_v256",
+        "vec_matrix_test_v512",
+    ],
+    "Isolated matrix state, redirect and disabled leaf configurations": [
         "vec_vsetvl_test_zvvm_v128",
         "vec_vsetvl_test_zvvm_v256",
         "vec_cfg_unit_zvvm_v128",
         "vec_cfg_unit_zvvm_v256",
+        "cpu_top_debug_zvvm_v128",
+        "cpu_top_debug_zvvm_v256",
+        "cpu_top_debug_zvvm_v512",
+        "vec_matrix_exec_off_v256",
+    ],
+    "Maximum-width tile program with long interrupt and translation sweeps": [
+        "vec_tile_lsu_test_v512",
+    ],
+    "Single-datapath alternatives to the combined executor and issue tests": [
+        *(
+            f"vec_matrix_{bench}_v{width}"
+            for bench in ("engine", "unit", "bf16_exec", "bf16_engine", "bf16_unit")
+            for width in (128, 256)
+        ),
     ],
     "Cross-tier fetch variants need separate cold builds and fault qualification": [
         "cpu_top_fetch_dirty_span",
@@ -101,9 +130,10 @@ LOCAL_GROUPS = {
         "fetch_prefetch_physical_limit_carry",
         "fetch_prefetch_physical_limit_carry_4g",
     ],
-    "Flash programming, bad-image recovery and SRAM clock variants need full cold boot timings": [
+    "Flash programming and bad-image recovery need full cold boot timings": [
         "flash_boot_fsbl",
-        "vcu118_boot_chain",
+    ],
+    "Isolated SRAM write order checks for shared and independent clocks": [
         "vcu118_boot_sram",
         "vcu118_boot_sram_async",
     ],
@@ -179,36 +209,51 @@ LOCAL_GROUPS = {
     "Optional BF16 qualification profiles": [
         "bf16_legacy_vec_fp_lane",
         "bf16_legacy_vec_fd_fma",
-        "bf16_legacy_vec_fp_exec_v256",
-        "bf16_legacy_vec_fp_exec_reg_v256",
-        "bf16_legacy_vec_fp_overlap_v256",
-        "bf16_legacy_vec_fp_overlap_reg_v256",
         "bf16_legacy_vec_fp_contexts",
-        "bf16_legacy_vec_fp_vmu_v256",
-        "bf16_legacy_vec_engine_split_v256",
-        "bf16_legacy_vec_unit_memorder_v256",
         "bf16_legacy_vec_vrf",
         "bf16_legacy_vec_vrf_read_arbiter",
-        "bf16_legacy_vec_fp_test_v256",
-        "bf16_legacy_vec_csr_order_test_v256",
-        "bf16_legacy_vec_alloc_fault_test_v256",
-        "bf16_legacy_vec_vstart_reload_test_v256",
-        "bf16_legacy_vec_vstart_irq_test_v256",
-        "bf16_legacy_vec_dot_fp_v256",
-        "bf16_legacy_vec_perf_bench_shapes_v256",
+        *(
+            f"bf16_legacy_{name}_v{width}"
+            for name in (
+                "vec_fp_exec",
+                "vec_fp_exec_reg",
+                "vec_fp_overlap",
+                "vec_fp_overlap_reg",
+                "vec_fp_vmu",
+                "vec_engine_split",
+                "vec_unit_memorder",
+                "vec_fp_test",
+                "vec_csr_order_test",
+                "vec_alloc_fault_test",
+                "vec_vstart_reload_test",
+                "vec_vstart_irq_test",
+                "vec_dot_fp",
+                "vec_perf_bench_shapes",
+            )
+            for width in (256, 512)
+        ),
         "bf16_convert_equiv",
         "bf16_scalar_equiv",
         "vec_bf16_vmu_v256",
+        "vec_bf16_vmu_default_v256",
+        "vec_bf16_dot_default_v256",
+        "vec_bf16_vmu_v512",
+        "vec_bf16_widths_v512",
+        "vec_bf16_stream_rolling_v512",
+        "vec_bf16_stream_unreg_v512",
+        "vec_bf16_stream_rolling_two_v512",
+        "vec_bf16_test_absent_v512",
         "vec_bf16_stream_rolling_v256",
+        "vec_bf16_stream_rolling_two_v256",
         "vec_bf16_stream_unreg_v256",
         *(f"vec_bf16_stream_v{width}" for width in (128, 256, 512)),
         *(
-            f"vec_bf16_test{suffix}_v256"
+            f"vec_bf16_test{suffix}_v{width}"
+            for width in (256, 512)
             for suffix in (
                 "",
                 "_rolling",
                 "_off",
-                "_absent",
                 "_scalar",
                 "_convert",
                 "_minima",
@@ -227,6 +272,15 @@ LOCAL_GROUPS = {
     ],
     "Packed 4-bit kernel timing compares builds with and without dot and FP pairing": [
         "vec_dot4_q4_bench_v256",
+        "vec_dot4_q4_bench_v512",
+    ],
+    "Quantized kernel measurements compare two vector widths and DDR latencies": [
+        "vec_dot_macs_v256",
+        "vec_dot_macs_v512",
+    ],
+    "Matrix throughput with warm operands and a VLEN 256 memory sweep": [
+        "vec_matrix_bench_v128",
+        "vec_matrix_bench_v256",
     ],
     "Vector bring-up, performance and unsplit crypto cases": [
         "vec_crypto_exec_test_v512",
@@ -710,7 +764,13 @@ def test_cache_sequence_owners(toggle: bool) -> None:
         "test_dma_line_hold",
     )
     suites = {
-        "l0_cached_store_vector": ("Unit Tests H", ("cached_store_vector_order",)),
+        "l0_cached_store_vector": (
+            "Unit Tests H",
+            (
+                "cached_store_vector_order",
+                "scalar_atomics_under_posted_vector_traffic",
+            ),
+        ),
         "l0_cached_store_aliases": (
             "Unit Tests I",
             (
@@ -776,14 +836,38 @@ def test_peripheral_unit_owners(toggle: bool) -> None:
 
 
 @pytest.mark.parametrize("toggle", [False, True])
-def test_dot_fp_owners(toggle: bool) -> None:
-    """Run port sharing alone, and with read-ahead and BF16, in one covered job.
+def test_vec_fp_v512_owners(toggle: bool) -> None:
+    """Keep a covered check of each 512-bit read schedule in both matrices."""
+    cases = {
+        "vec_fp_roll_stall_v512",
+        "vec_fp_refill_identity_v512",
+        "vec_dot_fp_panels_v512",
+        "vec_bf16_stream_short_v512",
+    }
+    owners = [
+        (name, row["mem_config"], row["shard"]["name"], row["shard"]["coverage"])
+        for row in job_matrix(coverage_only=toggle)["include"]
+        for name in registry_tests(row)
+        if name in cases
+    ]
+    assert sorted(owners) == [
+        (name, "bram", "Unit Tests H", ["bram"]) for name in sorted(cases)
+    ]
+    for name in cases:
+        assert "-GVLEN=512" in TEST_REGISTRY[name].verilator_extra_args
+        assert TEST_REGISTRY[name].required_cases
+    assert (
+        "-GLANES=2" in TEST_REGISTRY["vec_bf16_stream_short_v512"].verilator_extra_args
+    )
 
-    vec_dot_fp_all adds ordinary FP read-ahead and BF16 arithmetic, with BF16
-    read-ahead set to 0.
-    """
+
+@pytest.mark.parametrize("toggle", [False, True])
+def test_dot_fp_owners(toggle: bool) -> None:
+    """Cover port sharing alone and with ordinary FP read-ahead plus BF16."""
     cases = (
         "directed_conflicts",
+        "mixed_panels",
+        "partial_panels",
         "dependency_event",
         "trap_behind_blocked_write",
         "write_limit",
@@ -791,14 +875,7 @@ def test_dot_fp_owners(toggle: bool) -> None:
         "random_programs",
         "late_z_bypass_unit_chains",
     )
-    benches = {
-        "vec_dot_fp_pair": (cases, {"-GDOT_FP_PAIR=1"}),
-        "vec_dot_fp_all": (
-            (*cases, "three_options"),
-            {"-DFROST_DOT_FP_PAIR=1", "-DFROST_VEC_FP_ROLLING=1"},
-        ),
-    }
-    for name, (required, options) in benches.items():
+    for name, rolling_and_bf16 in (("vec_dot_fp_pair", 0), ("vec_dot_fp_all", 1)):
         owners = [
             (row["mem_config"], row["shard"]["name"], row["shard"]["coverage"])
             for row in job_matrix(coverage_only=toggle)["include"]
@@ -806,8 +883,25 @@ def test_dot_fp_owners(toggle: bool) -> None:
         ]
         assert owners == [("bram", "Unit Tests J", ["bram"])], name
         config = TEST_REGISTRY[name]
+        required = (*cases, "three_options") if rolling_and_bf16 else cases
         assert config.required_cases == required, name
-        assert options <= set(config.verilator_extra_args), name
+        sharing = "-DFROST_DOT_FP_PAIR" if rolling_and_bf16 else "-GDOT_FP_PAIR"
+        switches = {
+            sharing: 1,
+            "-DFROST_VEC_FP_ROLLING": rolling_and_bf16,
+            "-DFROST_ZFBFMIN": rolling_and_bf16,
+            "-DFROST_VECTOR_ZVFBFMIN": rolling_and_bf16,
+            "-DFROST_VECTOR_ZVFBFWMA": rolling_and_bf16,
+            "-DFROST_VECTOR_BF16_ROLLING": 0,
+        }
+        args = config.verilator_extra_args
+        for switch, value in switches.items():
+            assert [arg for arg in args if arg.startswith(f"{switch}=")] == [
+                f"{switch}={value}"
+            ], (name, switch)
+        assert not any(arg.startswith("-GFP_ROLLING=") for arg in args)
+        bf16_test = "1" if rolling_and_bf16 else None
+        assert dict(config.extra_env).get("FROST_TEST_BF16") == bf16_test, name
 
 
 def test_aperture_sweep_owners() -> None:
@@ -897,6 +991,7 @@ def test_required_jobs_and_slow_owners() -> None:
     assert fetches[0]["with"]["recursive"] == "sw/apps/riscv_tests/riscv-tests"
     assert fetches[1]["if"] == "matrix.group == 'dependencies'"
     assert set(fetches[1]["with"]["paths"].split()) == {
+        "sw/apps/coremark/coremark",
         "sw/apps/coremark_pro/coremark-pro",
         "sw/apps/arch_test/riscv-arch-test",
     }
@@ -913,7 +1008,7 @@ def test_required_jobs_and_slow_owners() -> None:
     assert len(GROUPS["negative"]) == len(set(GROUPS["negative"])) == 19
     # Discover independently of the workflow path lists, including class markers.
     status, collected, output = _collect_pytest_nodes(
-        ["tests", "-m", "slow or cocotb"], os.environ.copy()
+        ["tests", "fpga/ooc/tests", "-m", "slow or cocotb"], os.environ.copy()
     )
     assert status == 0, output
     nodes = set(collected)
@@ -939,6 +1034,10 @@ def test_required_jobs_and_slow_owners() -> None:
         # CI compares the checked portable binary. Save/restore requires a
         # second SAVABLE build and a fourth live CoreMark run.
         "tests/test_native_sim.py::test_native_exactness_and_checkpoints",
+        # Seeded DDR parity replays two live CoreMark profiles locally.
+        "tests/test_native_sim.py::test_seeded_ddr_coremark_parity",
+        # Manual runtime qualification requires the opt-in toolchain image.
+        "tests/test_verilator_runtime.py::test_live_runtime",
         # Developer smoke subset of the generated vector campaign.
         "tests/test_riscv_vector_tests.py::test_rtl_sample",
         # Home lookup calibration requires FROST_LOOKUP_CALIBRATION_REV.
@@ -1215,7 +1314,34 @@ def test_extended_cocotb_job() -> None:
     for period in (1300, 3000):
         cfg = TEST_REGISTRY[f"soc_axil_async_{period}"]
         assert dict(cfg.extra_env)["FROST_SOC_AXIL_CPU_PERIOD_PS"] == str(period)
-        assert len(cfg.required_cases) == 27
+        assert len(cfg.required_cases) == 29
+        assert {"aplic_access_shape_write", "aplic_access_shape_read"} <= set(
+            cfg.required_cases
+        )
+
+
+def test_vcu118_boot_selection() -> None:
+    """Keep the complete reboot alone and all five shorter cases together."""
+    jobs = {
+        r["shard"]: r["cases"] for r in ci_verilator.extended_job_matrix()["include"]
+    }
+    assert jobs["vcu118-boot"] == "vcu118_boot_chain"
+    assert jobs["vcu118-boot-checks"] == "vcu118_boot_checks"
+    reboot = ("opensbi_entry_and_sysreset",)
+    checks = (
+        "bootrom_spi_first_read/profile=scalar",
+        "bootrom_spi_first_read/profile=vector",
+        "bootrom_dual_port_margin",
+        "fsbl_bad_image/fault=crc",
+        "fsbl_bad_image/fault=bounds",
+    )
+    for name, cases in (("vcu118_boot_chain", reboot), ("vcu118_boot_checks", checks)):
+        cfg = TEST_REGISTRY[name]
+        assert cfg.required_cases == cases
+        pattern = dict(cfg.extra_env)["COCOTB_TEST_FILTER"]
+        for case in reboot + checks:
+            matched = re.search(pattern, f"{cfg.python_test_module}.{case}")
+            assert bool(matched) == (case in cases)
 
 
 @pytest.mark.parametrize(
@@ -1337,6 +1463,7 @@ def test_secondary_tier_and_sweep_workflow_routes() -> None:
     }
     assert t1_testrig["permissions"] == {"contents": "read", "actions": "read"}
     assert t1_testrig["env"]["FROST_CI_PROFILE"] == "${{ matrix.config_profile }}"
+    assert t1_testrig["env"]["FROST_SAIL_CONFIG"] == "${{ matrix.sail_config }}"
     assert t1_testrig["env"]["FROST_SAIL_RISCV_SIM"] == (
         "${{ matrix.sail_sim || 'sail_riscv_sim' }}"
     )
@@ -1414,6 +1541,18 @@ def test_secondary_tier_and_sweep_workflow_routes() -> None:
         "test-purecap-weekly",
         "coverage-report-tier3",
     }
+    for profiled in (
+        t1_testrig,
+        sweep_jobs["test-testrig-tier3"],
+        sweep_jobs["test-purecap-weekly"],
+    ):
+        commands = "\n".join(step.get("run", "") for step in profiled["steps"])
+        assert "python3 tests/ci_testrig.py " in commands
+        assert "python3 tests/test_testrig.py " not in commands
+    for name in ("test-testrig-tier3", "test-purecap-weekly"):
+        assert (
+            sweep_jobs[name]["env"]["FROST_SAIL_CONFIG"] == "${{ matrix.sail_config }}"
+        )
     sweep_plan = next(
         s for s in sweep_jobs["build-docker"]["steps"] if s.get("id") == "models"
     )
@@ -1472,6 +1611,22 @@ def test_secondary_tier_and_sweep_workflow_routes() -> None:
         and "pattern" in s.get("with", {})
     )
     assert dl["with"]["pattern"] == "coverage-tier3-${{ matrix.config_profile }}-*"
+
+
+@pytest.mark.parametrize("toggle", [False, True])
+def test_bf16_default_program_coverage(toggle: bool) -> None:
+    """Run the default RTL and firmware together, preserving both memory tiers."""
+    name = "vec_bf16_test_absent_v256"
+    owners = sorted(
+        (row["mem_config"], row["shard"]["name"])
+        for row in job_matrix(coverage_only=toggle)["include"]
+        if name in registry_tests(row)
+    )
+    job = "Real Programs (Vector programs, BF16)"
+    assert owners == ([("bram", job)] if toggle else [("bram", job), ("ddr", job)])
+    config = TEST_REGISTRY[name]
+    assert config.verilator_extra_args == ("-GVECTOR=1", "-GVLEN=256", "--assert")
+    assert dict(config.extra_env)["EXTRA_CFLAGS"] == "-DBF_VECTOR=1"
 
 
 @pytest.mark.parametrize("toggle", [False, True])

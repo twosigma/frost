@@ -258,9 +258,11 @@ def test_driver_ring_range_fits_the_nic_and_the_tx_queue_thresholds() -> None:
         size = int(_define(name))
         assert size & (size - 1) == 0, name
         assert (1 << lo) <= size <= (1 << hi), name
-    # A TX ring must be able to reach FROST_TX_WAKE_DESCS free entries:
+    # With Debian's fragment count the wake threshold needs no cap.
     # MAX_SKB_FRAGS (17) + 3 + ceil(65536 / 9216) = 28 to stop, twice that to wake
     assert 2 * (17 + 3 + -(-65536 // 9216)) < ring_min
+    # Even the largest Kconfig fragment count (45) stays below usable capacity.
+    assert 45 + 3 + -(-65536 // 9216) < ring_min
 
 
 def test_driver_set_ringparam_rounds_up_and_restores_on_failure() -> None:
@@ -516,6 +518,55 @@ def _run_driver_function(
     assert ran.returncode == 0, ran.stderr
 
 
+def test_link_register_dump(tmp_path: Path) -> None:
+    """Read only the documented control and status words in the v1 order."""
+    source = DRIVER_SOURCE.read_text()
+    ops = _ethtool_ops(source)
+    for hook in ("get_regs_len", "get_regs"):
+        assert re.search(rf"\.{hook}\s*=\s*frost_{hook},", ops)
+    offsets = _group(r"(?s)(static const u32 frost_link_regs\[\] = \{.*?\};)", source)
+    definitions = "\n".join(
+        f"#define {name} {_define(name)}" for name in re.findall(r"NET10G_\w+", offsets)
+    )
+    _run_driver_function(
+        tmp_path,
+        definitions
+        + r"""
+#include <assert.h>
+#include <stdint.h>
+typedef uint32_t u32;
+struct frost_priv { void *base; };
+struct net_device { struct frost_priv priv; };
+struct ethtool_regs { u32 version; };
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+#define netdev_priv(n) (&(n)->priv)
+static unsigned char window[128];
+static unsigned int reads;
+static const u32 expected[] = {0x60, 0x64, 0x08, 0x68, 0x04, 0x40, 0x44};
+static u32 readl(const unsigned char *p)
+{
+    assert(reads < ARRAY_SIZE(expected) && p == window + expected[reads]);
+    return 0x80000000U | expected[reads++];
+}
+"""
+        + offsets,
+        ("frost_get_regs_len", "frost_get_regs"),
+        r"""
+int main(void)
+{
+    struct net_device dev = {{window}};
+    struct ethtool_regs regs = {0};
+    u32 words[ARRAY_SIZE(expected)] = {0};
+    assert(frost_get_regs_len(&dev) == sizeof(words));
+    frost_get_regs(&dev, &regs, words);
+    assert(regs.version == 1 && reads == ARRAY_SIZE(expected));
+    for (unsigned int i = 0; i < reads; i++)
+        assert(words[i] == (0x80000000U | expected[i]));
+}
+""",
+    )
+
+
 def test_driver_programs_tick_from_clock_frequency(tmp_path: Path) -> None:
     """Program cycles per microsecond after reset, keeping the default for old DTs."""
     pkg = (REPO_ROOT / "hw/rtl/peripherals/nic/nic_pkg.sv").read_text()
@@ -578,11 +629,13 @@ def _tx_definitions() -> str:
     return flags + thresholds + f"#define FROST_RING_MIN {_define('FROST_RING_MIN')}\n"
 
 
-def test_tx_reap_wakes_at_descriptor_threshold(tmp_path: Path) -> None:
-    """Reap on the smallest ring, checking both sides of the wake threshold."""
+@pytest.mark.parametrize("fragments", [17, 32, 45])
+def test_tx_reap_wakes_at_descriptor_threshold(tmp_path: Path, fragments: int) -> None:
+    """Check the wake boundary and frame statistics on the smallest ring."""
     _run_driver_function(
         tmp_path,
         _tx_definitions()
+        + f"#define MAX_SKB_FRAGS {fragments}\n"
         + r"""
 #include <assert.h>
 #include <stdbool.h>
@@ -590,11 +643,14 @@ def test_tx_reap_wakes_at_descriptor_threshold(tmp_path: Path) -> None:
 #include <stdint.h>
 typedef uint32_t u32;
 #define BIT(n) (1u << (n))
-#define MAX_SKB_FRAGS 17
+typedef uint64_t u64;
+#define min_t(t, a, b) ((t)(a) < (t)(b) ? (t)(a) : (t)(b))
+#define max_t(t, a, b) ((t)(a) > (t)(b) ? (t)(a) : (t)(b))
+#define ETH_ZLEN 60
 #define GSO_LEGACY_MAX_SIZE 65536
 #define DIV_ROUND_UP(n, d) (((n) + (d) - 1) / (d))
-struct sk_buff { unsigned int len, gso_segs; };
-struct netdev_queue { bool stopped; };
+struct sk_buff { unsigned int len, gso_segs, gso_size, hdr; };
+struct netdev_queue { bool stopped; unsigned int completed; };
 struct net_device { struct netdev_queue txq; bool running; };
 struct frost_desc { u32 status; };
 struct frost_buf { struct sk_buff *skb; unsigned int len; };
@@ -613,6 +669,7 @@ struct frost_priv {
 #define frost_tx_unmap(p, b) ((void)0)
 #define skb_is_gso(s) ((s)->gso_segs > 1)
 #define skb_shinfo(s) (s)
+#define skb_tcp_all_headers(s) ((s)->hdr)
 #define napi_consume_skb(s, b) ((void)0)
 #define u64_stats_update_begin(p) ((void)0)
 #define u64_stats_update_end(p) ((void)0)
@@ -622,7 +679,8 @@ static void __netif_txq_completed_wake(struct netdev_queue *q, unsigned int pkts
                                        unsigned int bytes, unsigned int available,
                                        unsigned int threshold, bool down)
 {
-    assert(threshold == FROST_TX_WAKE_DESCS);
+    assert(threshold == (MAX_SKB_FRAGS == 17 ? 56 : 63));
+    q->completed += bytes;
     if (pkts && !down && available >= threshold)
         q->stopped = false;
 }
@@ -633,19 +691,29 @@ int main(void)
 {
     struct net_device ndev = { .txq.stopped = true, .running = true };
     struct frost_priv priv = { .ndev = &ndev, .tx_mask = FROST_RING_MIN - 1, .tx_head = 40 };
-    assert(FROST_TX_WAKE_DESCS == 56 && frost_tx_free(&priv) < FROST_TX_STOP_DESCS);
-    for (int i = 0; i < 32; i++)
+    struct sk_buff tso = { .len = 2974, .gso_segs = 2, .gso_size = 1460, .hdr = 54 };
+    struct sk_buff tiny = { .len = 42 };
+    priv.tx_bufs[0] = (struct frost_buf){ .skb = &tso, .len = tso.len };
+    priv.tx_bufs[1] = (struct frost_buf){ .skb = &tiny, .len = tiny.len };
+    assert(frost_tx_free(&priv) < FROST_TX_STOP_DESCS);
+    unsigned int threshold = MAX_SKB_FRAGS == 17 ? 56 : 63;
+    unsigned int first = threshold - 1 - frost_tx_free(&priv);
+    for (unsigned int i = 0; i < first; i++)
         priv.tx_ring[i].status = NET10G_DESC_DONE;
     frost_tx_reap(&priv, 64);
-    assert(frost_tx_free(&priv) == 55 && ndev.txq.stopped);
-    priv.tx_ring[32].status = NET10G_DESC_DONE;
+    assert(priv.tx_packets == 3 && priv.tx_bytes == 2 * 1514 + ETH_ZLEN);
+    assert(ndev.txq.completed == tso.len + tiny.len);
+    assert(frost_tx_free(&priv) == threshold - 1 && ndev.txq.stopped);
+    priv.tx_ring[first].status = NET10G_DESC_DONE;
     frost_tx_reap(&priv, 64);
-    assert(frost_tx_free(&priv) == 56 && !ndev.txq.stopped);
+    assert(frost_tx_free(&priv) == threshold && !ndev.txq.stopped);
     ndev.running = false;
     ndev.txq.stopped = true;
-    priv.tx_ring[33].status = NET10G_DESC_DONE;
+    if (priv.tx_clean == priv.tx_head)
+        priv.tx_head++;
+    priv.tx_ring[priv.tx_clean].status = NET10G_DESC_DONE;
     frost_tx_reap(&priv, 64);
-    assert(frost_tx_free(&priv) == 57 && ndev.txq.stopped);
+    assert(frost_tx_free(&priv) == (MAX_SKB_FRAGS == 17 ? 57 : 63) && ndev.txq.stopped);
     return 0;
 }
 """,
@@ -699,8 +767,8 @@ int main(void)
         assert body is not None and "frost_tx_unmap(priv, buf);" in body.group(0)
 
 
-def test_tso_uses_software_for_ipv6_extension_headers(tmp_path: Path) -> None:
-    """Reject routing headers and incomplete or malformed TCP headers before TSO."""
+def test_tso_uses_software_for_ip_options_and_extensions(tmp_path: Path) -> None:
+    """Reject possible source routes and incomplete or malformed TCP headers before TSO."""
     _run_driver_function(
         tmp_path,
         r"""
@@ -713,6 +781,8 @@ def test_tso_uses_software_for_ipv6_extension_headers(tmp_path: Path) -> None:
 #define ETH_HLEN 14
 #define VLAN_HLEN 4
 #define ETH_P_IPV6 0x86dd
+#define ETH_P_IP 0x0800
+#define IPPROTO_TCP 6
 #define NET10G_TSO_MAX_HDR 160
 #define NET10G_CTX_MSS 16383
 #define NET10G_CTX_PAYLOAD 65535
@@ -720,8 +790,12 @@ def test_tso_uses_software_for_ipv6_extension_headers(tmp_path: Path) -> None:
 #define htons(x) (x)
 typedef uint64_t netdev_features_t;
 struct net_device { int unused; };
-struct iphdr { char bytes[20]; };
-struct ipv6hdr { char bytes[40]; };
+struct iphdr { unsigned char version, ihl, protocol, bytes[17]; };
+struct ipv6hdr { unsigned char version, nexthdr, bytes[38]; };
+static struct iphdr v4 = { .version = 4, .ihl = 5, .protocol = IPPROTO_TCP };
+static struct ipv6hdr v6 = { .version = 6, .nexthdr = IPPROTO_TCP };
+#define ip_hdr(skb) (&v4)
+#define ipv6_hdr(skb) (&v6)
 struct tcphdr { char bytes[20]; };
 struct sk_buff { unsigned int len, headlen, l3, l4, hdr, protocol, encapsulation;
                  unsigned int gso_type, gso_size; };
@@ -746,15 +820,24 @@ int main(void)
                           .gso_size = 1460 };
     assert(frost_features_check(&skb, 0, 7) == 7);
     /* Same TCP packet with a 24-byte IPv6 routing header. */
+    v6.nexthdr = 43;
     skb.l4 += 24;
     skb.hdr += 24;
     assert(frost_features_check(&skb, 0, 7) == 4);
     /* Ordinary VLAN-tagged IPv6 remains eligible. */
+    v6.nexthdr = IPPROTO_TCP;
     skb.l3 = 18; skb.l4 = 58; skb.hdr = 78;
     assert(frost_features_check(&skb, 0, 7) == 7);
-    /* IPv4 options remain eligible. */
-    skb.protocol = 0x0800; skb.l3 = 14; skb.l4 = 38; skb.hdr = 58;
+    /* IPv4 options can include a source route whose first hop differs from the peer. */
+    skb.protocol = ETH_P_IP; skb.l3 = 14; skb.l4 = 42; skb.hdr = 62;
     skb.gso_type = SKB_GSO_TCPV4;
+    v4.ihl = 7;
+    assert(frost_features_check(&skb, 0, 7) == 4);
+    v4.ihl = 5;
+    assert(frost_features_check(&skb, 0, 7) == 4);
+    skb.l4 = 34; skb.hdr = 54; v4.ihl = 7;
+    assert(frost_features_check(&skb, 0, 7) == 4);
+    v4.ihl = 5;
     assert(frost_features_check(&skb, 0, 7) == 7);
     /* Split fixed header, then split TCP options. */
     skb.headlen = skb.l4 + 12;
@@ -770,17 +853,40 @@ int main(void)
     skb.l4 = skb.l3 + 16;
     skb.hdr = skb.l4 + 20;
     assert(frost_features_check(&skb, 0, 7) == 4);
+    /* Malformed IPv4/IPv6 headers or mismatched GSO metadata fall back. */
+    skb.l4 = skb.l3 + 20; skb.hdr = skb.l4 + 20; skb.headlen = skb.hdr;
+    assert(frost_features_check(&skb, 0, 7) == 7);
+    skb.gso_type = SKB_GSO_TCPV6;
+    assert(frost_features_check(&skb, 0, 7) == 4);
+    skb.gso_type = SKB_GSO_TCPV4;
+    v4.version = 6;
+    assert(frost_features_check(&skb, 0, 7) == 4);
+    v4.version = 4; v4.protocol = 17;
+    assert(frost_features_check(&skb, 0, 7) == 4);
+    v4.protocol = IPPROTO_TCP; skb.protocol = 0x88cc;
+    assert(frost_features_check(&skb, 0, 7) == 4);
+    skb.protocol = ETH_P_IPV6; skb.l4 = skb.l3 + 40; skb.hdr = skb.l4 + 20;
+    skb.headlen = skb.hdr; skb.gso_type = SKB_GSO_TCPV6;
+    assert(frost_features_check(&skb, 0, 7) == 7);
+    skb.gso_type = SKB_GSO_TCPV4;
+    assert(frost_features_check(&skb, 0, 7) == 4);
+    skb.gso_type = SKB_GSO_TCPV6; v6.version = 4;
+    assert(frost_features_check(&skb, 0, 7) == 4);
+    v6.version = 6; v6.nexthdr = 43;
+    assert(frost_features_check(&skb, 0, 7) == 4);
     return 0;
 }
 """,
     )
 
 
-def test_tso_xmit_ensures_writable_tcp_header(tmp_path: Path) -> None:
+@pytest.mark.parametrize("fragments", [17, 45])
+def test_tso_xmit_ensures_writable_tcp_header(tmp_path: Path, fragments: int) -> None:
     """A cloned TCP header can move on pull. Only the private copy may change."""
     _run_driver_function(
         tmp_path,
         _tx_definitions()
+        + f"#define MAX_SKB_FRAGS {fragments}\n"
         + r"""
 #include <assert.h>
 #include <errno.h>
@@ -795,7 +901,6 @@ typedef int netdev_tx_t;
 #define NETDEV_TX_OK 0
 #define NETDEV_TX_BUSY 1
 #define CHECKSUM_PARTIAL 3
-#define MAX_SKB_FRAGS 17
 #define GSO_LEGACY_MAX_SIZE 65536
 #define ETH_HLEN 14
 #define VLAN_HLEN 4
@@ -881,7 +986,8 @@ static uint16_t pseudo_sum(bool ipv6) { return ipv6 ? 0xaabb : 0x1234; }
 #define netdev_tx_sent_queue(q, n) ((q)->bytes += (n))
 #define dma_wmb() ((void)0)
 #define writel(v, addr) (doorbell = (v))
-#define netif_subqueue_maybe_stop(d, q, free, stop, wake) assert((free) >= (stop))
+#define netif_subqueue_maybe_stop(d, q, free, stop, wake) \
+    assert((free) >= (stop) && (wake) == (MAX_SKB_FRAGS == 17 ? 56u : 63u))
 """,
         ("frost_tx_free", "frost_start_xmit"),
         r"""
@@ -1006,12 +1112,14 @@ struct frost_priv {
     struct delayed_work enable_work;
     unsigned long reenables;
     bool ctrl_lock, running, hw_up, link_refresh, promisc, wide_abi;
+    u32 irq_gen;
     u32 rx_clean, rx_tail, tx_clean, tx_head;
 };
 static struct frost_priv dev;
 static u32 ctrl, status, link, irq, reported;
 static bool replay, stopped, race, drop_tx;
 static unsigned int writes, carrier_calls, logs;
+#define READ_ONCE(x) (x)
 static bool xchg(bool *p, bool v) { bool old = *p; *p = v; return old; }
 #define spin_lock(p) assert(!xchg(p, true))
 #define spin_unlock(p) assert(xchg(p, false))
@@ -1063,8 +1171,8 @@ static void writel(u32 value, uintptr_t reg)
 {
     assert(!stopped);
     switch (reg - PORT) {
-    case NET10G_IRQ_MASK_CLR:
-    case NET10G_IRQ_MASK_SET: return;
+    case NET10G_IRQ_MASK_CLR: return;
+    case NET10G_IRQ_MASK_SET: assert(dev.ctrl_lock && dev.running); return;
     case NET10G_IRQ_STATUS: irq &= ~value; return;
     case NET10G_CTRL:
         assert(dev.running && dev.ctrl_lock && !(value & NET10G_CTRL_RESET));
@@ -1285,6 +1393,155 @@ int main(void)
     )
 
 
+def test_poll_does_not_unmask_after_teardown_or_reconfigure(tmp_path: Path) -> None:
+    """A poll paused after napi_complete_done() must not unmask a stopped or reopened NIC."""
+    source = DRIVER_SOURCE.read_text()
+    registers = "\n".join(
+        re.findall(r"^#define (?:NET10G_\w+|FROST_\w+_MS)\s+.+$", source, re.M)
+    )
+    _run_driver_function(
+        tmp_path,
+        registers
+        + r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+typedef uint32_t u32;
+#define BIT(n) (1u << (n))
+#define GENMASK(h, l) ((~0u >> (31 - (h))) & (~0u << (l)))
+#define READ_ONCE(x) (x)
+#define unlikely(x) (x)
+#define GFP_ATOMIC 0
+#define container_of(p, type, member) ((type *)((char *)(p) - offsetof(type, member)))
+#define msecs_to_jiffies(ms) (ms)
+#define mod_timer(...) assert(0)
+#define frost_tx_reap(p, budget) ((void)(p), (void)(budget))
+#define frost_rx_reap(p, budget) ((void)(p), (void)(budget), 0)
+#define frost_rx_fill(p, gfp) ((void)(p), (void)(gfp))
+#define frost_reenable(p) ((void)(p))
+#define netif_carrier_on(d) ((void)(d))
+#define netif_carrier_off(d) ((void)(d))
+#define netif_tx_disable(d) ((void)(d))
+#define cancel_delayed_work_sync(w) ((void)(w))
+#define napi_disable(n) ((void)(n))
+#define timer_delete_sync(t) ((void)(t))
+#define synchronize_irq(i) ((void)(i))
+struct napi_struct { int unused; };
+struct net_device { int unused; };
+struct frost_priv {
+    struct net_device *ndev;
+    uintptr_t base;
+    int irq;
+    struct napi_struct napi;
+    int refill_timer, enable_work;
+    bool ctrl_lock, running, link_refresh;
+    u32 irq_gen, rx_clean, rx_tail;
+};
+static u32 irq_mask, irq_status, unmask_writes;
+static int race_mode;
+static bool in_lock_hook;
+static struct frost_priv *race_priv;
+static void frost_quiesce(struct frost_priv *priv);
+static bool xchg(bool *p, bool v) { bool old = *p; *p = v; return old; }
+static void lock_ctrl(bool *p)
+{
+    /* Interleave quiesce right before unmask acquires ctrl_lock. */
+    if (race_mode == 3 && !in_lock_hook && p == &race_priv->ctrl_lock && race_priv->running) {
+        in_lock_hook = true;
+        frost_quiesce(race_priv);
+        assert(irq_mask == 0);
+        in_lock_hook = false;
+    }
+    assert(!xchg(p, true));
+}
+#define spin_lock_bh(p) lock_ctrl(p)
+#define spin_unlock_bh(p) assert(xchg(p, false))
+static u32 readl(uintptr_t reg)
+{
+    switch (reg) {
+    case NET10G_IRQ_MASK: return irq_mask;
+    case NET10G_IRQ_STATUS: return irq_status;
+    case NET10G_LINK: return NET10G_LINK_CARRIER;
+    default: assert(0);
+    }
+}
+static void writel(u32 value, uintptr_t reg)
+{
+    switch (reg) {
+    case NET10G_IRQ_MASK_CLR: irq_mask &= ~value; return;
+    case NET10G_IRQ_MASK_SET:
+        assert(race_priv->ctrl_lock && race_priv->running);
+        irq_mask |= value;
+        unmask_writes++;
+        return;
+    case NET10G_IRQ_STATUS: irq_status &= ~value; return;
+    default: assert(0);
+    }
+}
+static bool napi_complete_done(struct napi_struct *napi, int work)
+{
+    (void)napi;
+    (void)work;
+    if (race_mode == 1 || race_mode == 2) {
+        frost_quiesce(race_priv);
+        assert(irq_mask == 0);
+    }
+    if (race_mode == 2) {
+        spin_lock_bh(&race_priv->ctrl_lock);
+        race_priv->irq_gen++;
+        race_priv->running = true;
+        spin_unlock_bh(&race_priv->ctrl_lock);
+    }
+    return true;
+}
+""",
+        ("frost_poll", "frost_quiesce"),
+        r"""
+int main(void)
+{
+    struct net_device ndev = {0};
+    struct frost_priv priv = {
+        .ndev = &ndev, .base = 0, .running = true, .irq_gen = 1, .rx_tail = 1
+    };
+    const u32 want = NET10G_IRQ_RX | NET10G_IRQ_TX | NET10G_IRQ_LINK;
+    race_priv = &priv;
+
+    /* Normal poll unmasks RX, TX and LINK under ctrl_lock. */
+    race_mode = 0;
+    assert(frost_poll(&priv.napi, 64) == 0);
+    assert(irq_mask == want && unmask_writes == 1 && !priv.ctrl_lock);
+
+    /* Teardown racing after napi_complete_done() leaves IRQs masked. */
+    race_mode = 1;
+    assert(frost_poll(&priv.napi, 64) == 0);
+    assert(irq_mask == 0 && unmask_writes == 1 && !priv.running && !priv.ctrl_lock);
+
+    /* Teardown racing immediately before unmask takes ctrl_lock leaves IRQs masked. */
+    priv.running = true;
+    race_mode = 3;
+    assert(frost_poll(&priv.napi, 64) == 0);
+    assert(irq_mask == 0 && unmask_writes == 1 && !priv.running && !priv.ctrl_lock);
+
+    /* Reconfigure reopening before the delayed poll resumes stays masked for the old poll. */
+    priv.running = true;
+    race_mode = 2;
+    assert(frost_poll(&priv.napi, 64) == 0);
+    assert(irq_mask == 0 && unmask_writes == 1 && priv.running && priv.irq_gen == 2);
+
+    /* A fresh poll in the new generation unmasks normally. */
+    race_mode = 0;
+    assert(frost_poll(&priv.napi, 64) == 0);
+    assert(irq_mask == want && unmask_writes == 2 && !priv.ctrl_lock);
+    return 0;
+}
+""",
+    )
+    up = re.search(r"(?s)(static int frost_up\(.*?\n\})", source)
+    assert up is not None
+    assert "WRITE_ONCE(priv->irq_gen, priv->irq_gen + 1);" in up.group(1)
+
+
 def test_reset_timeout_detaches_the_page_pool_from_napi() -> None:
     """Pinned DMA allocations may outlive the netdev after an unrecoverable RESET timeout."""
     source = DRIVER_SOURCE.read_text()
@@ -1378,7 +1635,7 @@ struct frost_priv {
     struct frost_desc *rx_ring;
     struct frost_buf *rx_bufs;
     unsigned int rx_tail, rx_clean, rx_mask, rx_truesize, rx_buf_len, rx_copybreak;
-    unsigned int rx_packets, rx_bytes, rx_errors;
+    unsigned int rx_packets, rx_bytes, rx_errors, rx_dropped;
     bool wide_abi;
 };
 static struct page page;
@@ -1498,8 +1755,8 @@ int main(void)
         assert(syncs == (needs_sync ? 2 : 0));
         assert(returned == ((copy || fail_skb) ? 2 : 0));
         assert(got == (fail_skb ? 0 : 2));
-        assert(p.rx_errors == (fail_skb ? 2 : 0));
-        assert(p.rx_packets == got && p.rx_bytes == got * wanted_len);
+        assert(p.rx_errors == 0 && p.rx_dropped == (fail_skb ? 2 : 0));
+        assert(p.rx_packets == 2 && p.rx_bytes == 2 * wanted_len);
         assert(built == ((!copy && !fail_skb) ? 2 : 0));
         assert(copied_count == ((copy && !fail_skb) ? 2 : 0));
         for (unsigned int i = 0; i < got; i++) {

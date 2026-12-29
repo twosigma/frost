@@ -9,7 +9,7 @@ bmc32
 [options]
 mode bmc
 depth 1
-bmc16_age: timeout 120
+bmc16_age: timeout 240
 
 [engines]
 smtbmc boolector

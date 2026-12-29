@@ -207,6 +207,8 @@ always_ff @(posedge i_clk) begin
           (phase_q != LocalCheck || operation_q == ReadOp || operation_q == SCOp) &&
           (phase_q != Freeze || operation_q == GrantOp || operation_q == TwinOp ||
               operation_q == MaintOp) &&
+          (!store_reuse_q || (phase_q == Lookup && operation_q == StoreOp && !arr_tag_init &&
+              !next_lookup && !store_zero[store_head_index] && !store_twin[store_head_index])) &&
           (!next_lookup || (phase_q == UpdateWait && update_done)) &&
           (array.write_pipe_q != 2'b10 || phase_q == UpdateWait));
       if (j_service && operation_q == LookaheadOp)
@@ -895,11 +897,26 @@ always_ff @(posedge i_clk)
           (grant_ep_q == '0 ? !done_q && !atomic_granted_q :
           !installed_q[grant_ep_q] && grant_prefetch_q == ld_prefetch_q[grant_ep_q]));
     end
+    // A direct GetS takes ownership while the shadow reply is outstanding.
+    p_joint_direct_phase :
+    assert ((!(direct_shadow_q || direct_sent_q) ||
+        (phase_q == LookupWait && operation_q == ReadOp &&
+         shadow_q && !path_hit_q && selected_kind_q == ReadLoad &&
+         acq_ep_q != '0 && int'(acq_ep_q) < MISSES)) &&
+        (!direct_shadow_q || (s3_valid_q && s3_slot_q == selected_read_q &&
+         s3_line_q == lookup_addr_q[ADDR_WIDTH-1:5] && !live[acq_ep_q] &&
+         !pending_q && !grant_retry_q)) &&
+        (!direct_sent_q || (live[acq_ep_q] && j_owner[acq_ep_q] && |j_ep_phase[acq_ep_q][3:1] &&
+         ld_line_q[acq_ep_q] == lookup_addr_q[ADDR_WIDTH-1:5] &&
+         ld_read_q[acq_ep_q] == selected_read_q && rd_owned_q[selected_read_q])));
     if (j_read_service)
       p_joint_reader_selected :
-      assert (!rd_owned_q[selected_read_q] && !rd_wait_q[selected_read_q]);
+      assert (rd_owned_q[selected_read_q] == direct_sent_q && !rd_wait_q[selected_read_q] &&
+          (!direct_sent_q || (phase_q == LookupWait && shadow_q && acq_ep_q != '0 &&
+           int'(acq_ep_q) < MISSES && j_owner[acq_ep_q] && |j_ep_phase[acq_ep_q][3:1] &&
+           ld_read_q[acq_ep_q] == selected_read_q)));
     if (active) begin
-      if (phase_q == Acquire && operation_q == ReadOp && acq_ep_q != 0)
+      if (direct_get || (phase_q == Acquire && operation_q == ReadOp && acq_ep_q != 0))
         p_joint_reader_load : assert (rd_kind_q[selected_read_q] == ReadLoad);
       if (phase_q == Acquire && operation_q == SCOp)
         p_joint_reader_sc : assert (atomic_q && atomic_sc_q && acq_ep_q == '0 && !request_live);

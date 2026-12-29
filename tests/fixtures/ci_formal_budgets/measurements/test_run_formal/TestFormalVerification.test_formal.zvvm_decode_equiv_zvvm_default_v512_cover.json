@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[zvvm_decode_equiv_zvvm_default_v512_cover]": {
+    "seconds": 7.08,
+    "source": "local-zvvm-wide",
+    "memory_peak_bytes": 2051670016
+  }
+}

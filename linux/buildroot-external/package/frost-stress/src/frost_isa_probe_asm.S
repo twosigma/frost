@@ -132,9 +132,88 @@ isa_probe_rearm_vstart:
     ret
     .size isa_probe_rearm_vstart, .-isa_probe_rearm_vstart
 
-/* Zvqdotq vqdot.vv, also named vdot4a.vv (Zvdot4a8i). Add four signed byte
- * products to the value in a2. Save vstart through a3 before the vector move
- * can clear it. */
+/* Probe the independent vtype state with a base RVV request. */
+    .option push
+    .option arch, +v
+    .globl isa_probe_matrix_state
+    .type isa_probe_matrix_state, @function
+isa_probe_matrix_state:
+    li t0, 16
+    vsetvl t1, zero, t0
+    csrr a0, vtype
+    ret
+    .size isa_probe_matrix_state, .-isa_probe_matrix_state
+
+/* Each entry's first instruction is the scalar negative control. a0 points
+ * to four guarded words, a1 is LD, a2 points to the register image, and
+ * a3 receives vstart, fflags and the number of output words. */
+    .macro probe_begin name
+    .balign 4
+    .globl isa_probe_\name
+    .type isa_probe_\name, @function
+isa_probe_\name:
+    vsetvli t2, zero, e32, m1, tu, mu
+    .endm
+
+    .macro probe_op name, word
+    csrwi fflags, 0
+    .globl isa_probe_\name\()_insn
+isa_probe_\name\()_insn:
+    .word \word
+    csrr t0, vstart
+    csrr t1, fflags
+    sd t0, 0(a3)
+    sd t1, 8(a3)
+    sd t2, 16(a3)
+    .endm
+
+    .macro probe_end name
+    ret
+    .size isa_probe_\name, .-isa_probe_\name
+    .endm
+
+    .macro probe_tile name, word, store
+    probe_begin \name
+    vsetivli t2, 2, e32, m1, tu, mu
+    vle32.v v2, (a2)
+    probe_op \name, \word
+    .if !\store
+    vse32.v v2, (a2)
+    .endif
+    probe_end \name
+    .endm
+
+    probe_tile vmtl,  0x12b57107, 0
+    probe_tile vmts,  0x12b57127, 1
+    probe_tile vmttl, 0x16b57107, 0
+    probe_tile vmtts, 0x16b57127, 1
+
+    /* v16 starts an aligned C group at every supported width. At
+     * VLEN 512 the group extends through v31. VL=1 writes v16 only. */
+    .macro probe_mm name, word, value, type
+    probe_begin \name
+    li t0, \value
+    vmv.v.x v2, t0
+    vmv.v.x v4, t0
+    vmv.v.i v16, 0
+    li t0, \type
+    li t1, 1
+    vsetvl zero, t1, t0
+    probe_op \name, \word
+    vsetvli t0, zero, e32, m1, tu, mu
+    vse32.v v16, (a2)
+    probe_end \name
+    .endm
+
+    probe_mm vwmmacc,   0xe6410857, 1, 16
+    probe_mm vqmmacc,   0xea410857, 1, 16
+    probe_mm v8wmmacc,  0xee410857, 1, 16
+    probe_mm vfwmmacc,  0x56411857, 0x3f803f80, 0x0600000000000010
+    .option pop
+
+/* Zvdot4a8i (formerly `Zvqdotq`). The signed vdot4a.vv (earlier vqdot.vv)
+ * adds four signed byte products to the value in a2. Save vstart through a3
+ * before the vector move can clear it. */
     .globl isa_probe_dot4_vdot4a_vv
     .type isa_probe_dot4_vdot4a_vv, @function
 isa_probe_dot4_vdot4a_vv:
@@ -147,7 +226,7 @@ isa_probe_dot4_vdot4a_vv:
     csrwi vstart, 0
     .globl isa_probe_dot4_insn
 isa_probe_dot4_insn:
-    .word 0xb2882c57     /* vqdot.vv v24, v8, v16 */
+    .word 0xb2882c57     /* vdot4a.vv v24, v8, v16 */
     csrr t0, vstart
     sd t0, 0(a3)
     vmv.x.s a0, v24

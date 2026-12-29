@@ -1,0 +1,6 @@
+{
+  "local-taken-pair": {
+    "description": "Complete passing tasks in the project image. Seconds count user and system CPU time of each runner and its children from wait4, including setup. The per-task RSS sample sums the process tree every 250 ms. The scheduler keeps the earlier container memory measurements.",
+    "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78"
+  }
+}

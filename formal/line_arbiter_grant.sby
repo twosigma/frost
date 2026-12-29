@@ -6,7 +6,10 @@ bmc_xilinx_2port two xilinx
 
 [options]
 mode bmc
-depth 1
+# From a reset, include the last allowed competing grant, the
+# winning edge and two stalled cycles in each configuration.
+three: depth 9
+two: depth 12
 
 [engines]
 smtbmc boolector
@@ -22,7 +25,8 @@ script free_undefined.ys
 prep -top line_port_arbiter -flatten
 select -assert-none t:$assume
 select -assert-none t:$check r:FLAVOR=assume %i
-select -assert-count 1 t:$check r:FLAVOR=assert %i
+three: select -assert-count 10 t:$check r:FLAVOR=assert %i
+two: select -assert-count 9 t:$check r:FLAVOR=assert %i
 
 [files]
 ../hw/rtl/lib/cache/line_port_arbiter.sv

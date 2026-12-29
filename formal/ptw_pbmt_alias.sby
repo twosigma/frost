@@ -1,19 +1,27 @@
 [tasks]
 bmc_small no_alias
 bmc_relocated no_alias relocated
-cover_relocated no_alias relocated
-bmc_1g
-bmc_2g
-bmc_4g
-bmc_8g
-bmc_16g
-bmc_32g
-bmc_64g
-bmc_128g
+cover_relocated no_alias relocated witness
+bmc_1g map_1g
+cover_1g map_1g witness
+bmc_2g map_2g
+cover_2g map_2g witness
+bmc_4g map_4g
+cover_4g map_4g witness
+bmc_8g map_8g
+cover_8g map_8g witness
+bmc_16g map_16g
+cover_16g map_16g witness
+bmc_32g map_32g
+cover_32g map_32g witness
+bmc_64g map_64g
+cover_64g map_64g witness
+bmc_128g map_128g
+cover_128g map_128g witness
 
 [options]
-~cover_relocated: mode bmc
-cover_relocated: mode cover
+~witness: mode bmc
+witness: mode cover
 depth 1
 timeout 60
 
@@ -24,14 +32,14 @@ smtbmc boolector
 bmc_small: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=28 riscv_pkg.sv
 # Start DDR just beyond the first 2 MiB of a 1 GiB leaf.
 relocated: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=28 -DFROST_PMA_CACHED_BASE=64'h8020_1000 riscv_pkg.sv
-bmc_1g: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=30 riscv_pkg.sv
-bmc_2g: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=31 riscv_pkg.sv
-bmc_4g: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=32 riscv_pkg.sv
-bmc_8g: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=33 riscv_pkg.sv
-bmc_16g: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=34 riscv_pkg.sv
-bmc_32g: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=35 riscv_pkg.sv
-bmc_64g: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=36 riscv_pkg.sv
-bmc_128g: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=37 riscv_pkg.sv
+map_1g: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=30 riscv_pkg.sv
+map_2g: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=31 riscv_pkg.sv
+map_4g: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=32 riscv_pkg.sv
+map_8g: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=33 riscv_pkg.sv
+map_16g: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=34 riscv_pkg.sv
+map_32g: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=35 riscv_pkg.sv
+map_64g: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=36 riscv_pkg.sv
+map_128g: read -formal -sv -DFROST_DDR_CAPACITY_LOG2_BYTES=37 riscv_pkg.sv
 read -formal -sv ptw_pbmt_alias_ref.sv
 no_alias: chparam -set ExpectAlias 0 ptw_pbmt_alias_ref
 hierarchy -top ptw_pbmt_alias_ref
@@ -41,7 +49,7 @@ select -assert-none t:$assume a:init
 select -assert-none t:$check r:FLAVOR=assume %i
 select -assert-count 4 t:$check r:FLAVOR=assert %i
 no_alias: select -assert-count 3 t:$check r:FLAVOR=cover %i
-~no_alias: select -assert-none t:$check r:FLAVOR=cover %i
+~no_alias: select -assert-count 6 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

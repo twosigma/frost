@@ -1,0 +1,16 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_int_idle_v128_prove]": {
+    "memory_peak_bytes": 9350340608,
+    "memory_source": "local-vector-carry-extension",
+    "observations": [
+      {
+        "seconds": 26.414,
+        "source": "local-vector-packed-fixed",
+        "memory_peak_bytes": 292433920,
+        "memory_source": "local-vector-packed-fixed"
+      }
+    ],
+    "seconds": 31.549834,
+    "source": "local-vector-carry-extension"
+  }
+}

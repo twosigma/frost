@@ -50,8 +50,9 @@ __asm__(
     "mv a5,a5\n"
     "vmv.x.s a6,v16\n"
     "vmv.x.s a7,v17\n" /* high half of SHA-512 at VLEN 128 */
-    "li t4,17\n"
-    "beq a4,t4,1f\n"
+    /* Retire the full CSR above. Route the store on SEW and LMUL. */
+    "andi t4,a4,255\n"
+    "beq t4,t5,1f\n"
     "vse64.v v16,(a1)\n"
     "mret\n"
     "1: vse32.v v16,(a1)\n"
@@ -67,6 +68,7 @@ __asm__(
     "vsetivli zero,4,e" SEW ",m2,tu,mu\n"
     "vmv.v.i v8,3\n"
     "vid.v v24\n"
+    "li t5,17\n"
     "li t0,19\n" /* Three timing probes, then two eight-event sweeps. */
     ".balign 64\n"
     "1: li t4,0\n"

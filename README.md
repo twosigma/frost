@@ -3,16 +3,18 @@
 **F**PGA **R**ISC-V **O**pen-sourced in **S**ystemVerilog by **T**woSigma
 
 FROST is a two-wide, out-of-order RISC-V processor for FPGAs, written in
-SystemVerilog. It implements RV64GCB with machine, supervisor, and user modes
-and Sv39 virtual memory. The board builds add V with VLEN 256 and the RVY
-(CHERI) capability instructions with Zyhybrid: the hart leaves reset in integer
-pointer mode, where existing software runs unchanged. `--no-rvy` builds
-without RVY, at a higher clock (see the
+SystemVerilog. It reaches **7.10 [CoreMark®/MHz](#coremark)** on bare metal
+with DDR and the MMU off, using tuned flags and a CoreMark branch profile. Its
+best score on Debian Linux is 6.41.
+
+It implements RV64GCB with machine, supervisor, and user modes and Sv39 virtual
+memory. The board builds add V with VLEN 256 and the RVY (CHERI) capability
+instructions with Zyhybrid: the hart leaves reset in integer pointer mode,
+where existing software runs unchanged. `--no-rvy` builds without RVY (see the
 [FPGA guide](fpga/README.md#rvy-design)). The VCU118 build accepts `--vlen`
-128, 256, or 512. The AMD Alveo X3522PV configuration boots
-Debian 13 with Debian's unmodified riscv64 kernel, mounting its root filesystem
-over NFS through its own 10 Gigabit Ethernet NIC. It runs
-[CoreMark](sw/apps/coremark/README.md) at 6.68 CoreMark/MHz.
+128, 256, or 512. The AMD Alveo X3522PV configuration boots Debian 13 with
+Debian's unmodified riscv64 kernel, mounting its root filesystem over NFS
+through its own 10 Gigabit Ethernet NIC.
 
 [![FROST architecture: two-wide out-of-order CPU, Sv39 translation, X3 cache hierarchy, and system peripherals](docs/diagrams/frost-architecture.svg)](docs/diagrams/frost-architecture.svg)
 
@@ -28,17 +30,8 @@ The diagram shows the X3 configuration; click it for the full-size version.
   that is coherent with the data caches, and a Linux driver. It supports
   scatter-gather transmit, checksum offload, TCP segmentation, configurable
   receive buffering, 802.3x flow control, and packet and error counters.
-- Continuous testing on pushes to `main` and when the `run-ci` label is added
-  to a pull request targeting `main`. CI runs the RISC-V architecture tests
-  and random riscv-torture programs against Spike, plus the riscv-tests suites.
-  TestRIG compares FROST with the Sail RISC-V model one instruction at a time.
-  Scalar CI generates fresh random sequences and replays saved traces. Vector
-  CI runs fixed-seed and directed TestRIG traces and generated
-  `riscv-vector-tests` programs at VLEN 128, 256, and 512, plus vector bring-up
-  programs on Spike and RTL.
-  Formal proofs, unit benches for the hardware blocks, and whole
-  programs from BRAM and DDR run alongside, and CI merges simulation coverage,
-  including cover points for microarchitectural corner cases, into one report.
+- Continuous testing of architecture, simulation, formal, and synthesis.
+  See the [test guide](tests/README.md#ci-integration) for the job selection.
 - A reusable CPU: `cpu_top` packages the core, its MMUs, and the caches as one
   single-clock module with an AXI4 memory master. In the SoC, the NIC and the
   DMA test engine attach over AXI4: their DMA bursts enter the coherent data
@@ -70,6 +63,71 @@ The diagram shows the X3 configuration; click it for the full-size version.
 - Native SystemVerilog rather than RTL generated from Chisel or SpinalHDL,
   with optional Xilinx primitives and board integration kept separate.
 - The Apache 2.0 license.
+
+## CoreMark®
+
+| CoreMark/MHz | Where it runs | How it is compiled |
+| ---: | --- | --- |
+| 7.10 | Bare metal, DDR with the MMU off | Tuned flags and a CoreMark profile |
+| 6.92 | Bare metal, on-chip memory | Tuned flags and a CoreMark profile |
+| 6.56 | Bare metal, DDR with the MMU on | Tuned flags and a CoreMark profile |
+| 6.53 | Bare metal, DDR with the MMU off | Tuned flags, no profile |
+| 6.41 | Debian Linux | Tuned flags and a CoreMark profile |
+| 6.22 | Bare metal, DDR with the MMU on | Tuned flags, no profile |
+| 6.11 | Bare metal, DDR with the MMU off | Plain `-O3` |
+| 6.10 | Bare metal, on-chip memory | Tuned flags, no profile |
+| 6.06 | Debian Linux | Tuned flags, no profile |
+| 5.84 | Bare metal, on-chip memory | Plain `-O3` |
+| 5.83 | Bare metal, DDR with the MMU on | Plain `-O3` |
+| 5.73 | Debian Linux | Plain `-O3`, compressed instructions |
+| 5.63 | Debian Linux | Plain `-O3` |
+
+These single-threaded CoreMark® 1.0 results use GCC 16.2.0 on one X3 build.
+Code, data and stack are together in on-chip memory (1:1 memory/core) or
+cached DDR4 (8.3:1). Bare-metal DDR and Debian scores depend on that ratio.
+The caches run at 1:1. With the MMU on, the bare-metal program sets up Sv39
+in machine mode, then runs CoreMark in user mode. Debian runs the static
+POSIX program.
+
+Tuned builds enable loop unrolling and change inlining, register allocation
+and scheduling. Profile-guided builds also use branch counts from CoreMark's
+separate training data. The [full guide](sw/apps/coremark/README.md#benchmark-results)
+adds the validation throughput for all 13 configurations. The
+[record](sw/apps/coremark/scores.json) identifies the measured FROST revision
+(`c2ea4375b0d8`) and gives its flags, image hashes and timings.
+
+With plain `-O3` on Debian, CoreMark scored 5.73 with the C extension enabled
+for its sources and 5.63 with it disabled. All other rows use the latter
+setting for the benchmark sources. CoreMark uses a 2,000-byte work buffer.
+These results cannot predict your program's throughput.
+
+<details><summary>Full reporting lines</summary>
+
+Each line gives the performance score, compiler options, memory placement
+and clock ratios. It omits include paths (`-I`), linker scripts (`-T`), UART
+and profiling counter settings, the CPU clock, capacity defines, the DDR
+capacity symbol and the strings that the port prints about itself.
+
+```text
+CoreMark/MHz 1.0 : 7.10 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -fbranch-probabilities -fprofile-correction -Wno-missing-profile -mtune=generic-ooo -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -Wl,--gc-sections -lgcc -Wl,--defsym=__frost_ddr_stack_bytes=0x100000 / DDR4 code, data and stack, MMU off, 8.3:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 6.92 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -fbranch-probabilities -fprofile-correction -Wno-missing-profile -mtune=generic-ooo -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -Wl,--gc-sections -lgcc / On-chip code, data and stack, 1:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 6.56 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -fbranch-probabilities -fprofile-correction -Wno-missing-profile -mtune=generic-ooo -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -DCOREMARK_SV39 -Wl,--gc-sections -lgcc -Wl,--wrap=main -Wl,--defsym=__frost_ddr_stack_bytes=0x100000 / DDR4 code, data and stack, MMU on, 8.3:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 6.53 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -mtune=generic-ooo -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -Wl,--gc-sections -lgcc -Wl,--defsym=__frost_ddr_stack_bytes=0x100000 / DDR4 code, data and stack, MMU off, 8.3:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 6.41 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -static -O3 -funroll-loops --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -fbranch-probabilities -fprofile-correction -Wno-missing-profile -mtune=generic-ooo -Wno-error=coverage-mismatch -DMEM_METHOD=MEM_STACK -DMULTITHREAD=1 / DDR4 code, data and stack, Debian Linux, 8.3:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 6.22 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -mtune=generic-ooo -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -DCOREMARK_SV39 -Wl,--gc-sections -lgcc -Wl,--wrap=main -Wl,--defsym=__frost_ddr_stack_bytes=0x100000 / DDR4 code, data and stack, MMU on, 8.3:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 6.11 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -fno-strict-aliasing -fstrict-aliasing -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -Wl,--gc-sections -lgcc -Wl,--defsym=__frost_ddr_stack_bytes=0x100000 / DDR4 code, data and stack, MMU off, 8.3:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 6.10 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -funroll-loops -fno-strict-aliasing --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -mtune=generic-ooo -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -Wl,--gc-sections -lgcc / On-chip code, data and stack, 1:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 6.06 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -static -O3 -funroll-loops --param max-inline-insns-auto=200 -fira-algorithm=CB -fstrict-aliasing -fselective-scheduling -mtune=generic-ooo -DMEM_METHOD=MEM_STACK -DMULTITHREAD=1 / DDR4 code, data and stack, Debian Linux, 8.3:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 5.84 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -fno-strict-aliasing -fstrict-aliasing -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -Wl,--gc-sections -lgcc / On-chip code, data and stack, 1:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 5.83 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -Wall -Wextra -nostdlib -nostartfiles -ffreestanding -static -fno-pie -no-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O3 -fno-strict-aliasing -fstrict-aliasing -DITERATIONS=20000 -DMEM_METHOD=MEM_STACK -DPERFORMANCE_RUN=1 -DCOREMARK_SV39 -Wl,--gc-sections -lgcc -Wl,--wrap=main -Wl,--defsym=__frost_ddr_stack_bytes=0x100000 / DDR4 code, data and stack, MMU on, 8.3:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 5.73 / GCC 16.2.0 -march=rv64imafdc_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -static -O3 -fstrict-aliasing -DMEM_METHOD=MEM_STACK -DMULTITHREAD=1 / DDR4 code, data and stack, Debian Linux, 8.3:1 memory, 1:1 cache
+CoreMark/MHz 1.0 : 5.63 / GCC 16.2.0 -march=rv64imafd_zicsr_zicntr_zifencei_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause -mabi=lp64d -mcmodel=medany -static -O3 -fstrict-aliasing -DMEM_METHOD=MEM_STACK -DMULTITHREAD=1 / DDR4 code, data and stack, Debian Linux, 8.3:1 memory, 1:1 cache
+```
+
+</details>
+
+CoreMark is a registered trademark of the Standard Performance
+Evaluation Corporation (SPEC).
 
 ## Quick Start
 
@@ -122,9 +180,9 @@ compares BRAM and DDR `hello_world` and BRAM CoreMark with live, unseeded
 cocotb runs. It checks the staged images, measured cycle totals, CoreMark ticks
 and every Run 1 CPU UART write before the TX FIFO. Each run must also meet
 its workload's completion and validation checks.
-Run `./scripts/frost.py run python3 -m tests.test_native_sim --all` for the
-full comparison, which adds DDR CoreMark and BRAM `hello_world` checkpoint
-replay.
+Run `./scripts/frost.py run python3 tests/test_native_sim.py --all` for the
+full comparison, which adds DDR CoreMark and `hello_world` checkpoint replay
+in both memory configurations.
 
 ```bash
 ./scripts/frost.py native hello_world
@@ -155,9 +213,9 @@ then a table of what the core did in each program, counted over the ray
 tracer's rendering and CoreMark's timed loop. Both
 programs check their own results. A computer too slow to draw the full picture
 in about six minutes gets the small one and says so (`--full` keeps the full
-one). `--quick` runs the small picture; `--raw` and `--app`
-print the unfiltered UART output of `hello_world` and CoreMark;
-`--help` lists the rest.
+one). `--quick` runs the small picture. `--raw` prints the UART output of
+both `hello_world` and CoreMark. Use `--app hello_world` or `--app coremark`
+to select one. `--help` lists the options.
 
 The demo recognizes the `TERM` families `xterm`, `screen`, `tmux`, `rxvt`,
 `vt100` and later, `linux`, `alacritty`, `kitty`, `foot`, `wezterm`, `ghostty`,
@@ -166,7 +224,7 @@ suffixes and accepts any name starting with `xterm`, `screen`, or `rxvt`.
 
 On a recognized terminal, automatic mode uses 24-bit color if `COLORTERM` is
 `truecolor` or `24bit` or `TERM` names direct color. Otherwise it uses the
-nearest 256-color palette entries without dithering. When it draws the
+nearest fixed xterm palette entries (16–255) without dithering. When it draws the
 picture in this fallback mode, it prints a hint below it to use
 `-e COLORTERM=truecolor` or `--truecolor`. In automatic mode, a nonempty
 `NO_COLOR`, an unset or unrecognized `TERM` (such as `tty33`, `dumb`, or
@@ -224,6 +282,10 @@ IMAFD, Zicsr, and Zifencei. The Linux device tree for a vector build advertises
 `Zve32x`, `Zve32f`, `Zve64x`, `Zve64f`, `Zve64d`, and the `Zvl*b` extensions
 through the configured VLEN.
 
+X3 uses four vector floating-point lanes by default. VCU118 uses two
+when vectors are enabled. The [FP lane setting](fpga/build/README.md)
+controls how many elements can run together at a given VLEN.
+
 | Extension        | Description                                    |
 |------------------|------------------------------------------------|
 | **RV64I**        | Base 64-bit integer instruction set |
@@ -250,7 +312,10 @@ through the configured VLEN.
 | **Zvkg**         | Vector GCM/GMAC carry-less multiply-accumulate (`vghsh.vv`, `vgmul.vv`) |
 | **Zvkt**         | Data-independent execution latency for the Zvkt vector instructions |
 | **Zvkn, Zvknc, Zvkng** | Vector NIST cryptography suites (`Zvkn` = `Zvkned` + `Zvknhb` + `Zvkb` + `Zvkt`, `Zvknc` = `Zvkn` + `Zvbc`, `Zvkng` = `Zvkn` + `Zvkg`) |
-| **Zvqdotq, Zvdot4a8i** | Vector packed 4x8-bit integer dot products with 32-bit accumulation, SEW 32 (`vdot4a*`, also named `vqdot*`); unratified, with Zvdot4a8i the current draft name |
+| **Zvdot4a8i** | Draft vector packed 4x8-bit integer dot products with 32-bit accumulation at SEW 32 (formerly `Zvqdotq`). The `vdot4a*` mnemonics share encodings with the earlier `vqdot*` mnemonics. |
+| **Zvvmtls, Zvvmttls** | Order-preserving and transposing vector tile loads and stores (`vmtl.v`, `vmts.v`, `vmttl.v`, `vmtts.v`) |
+| **Zvvi16i32mm, Zvvi8i32mm, Zvvi4i32mm** | Integer matrix multiply-accumulate with 32-bit results (`vwmmacc.vv`, `vqmmacc.vv`, `v8wmmacc.vv`) |
+| **Zvvbf16fp32mm** | BF16 matrix multiply-accumulate with FP32 results (`vfwmmacc.vv`) |
 | **Zicsr**        | CSR access instructions                        |
 | **Zicntr**       | Base counters (cycle, time, instret)           |
 | **Zihpm**        | Performance counters `hpmcounter3`-`10`, gated by `mcounteren`/`scounteren` |
@@ -265,43 +330,65 @@ through the configured VLEN.
 | **Zimop**        | May-be-operations `mop.r.n`/`mop.rr.n`, which write zero to rd |
 | **Zawrs**        | `wrs.nto`/`wrs.sto` retire at once; `wrs.nto` traps below M with `mstatus.TW` set |
 | **Zicboz**       | Cache-block zero (`cbo.zero`, 64-byte blocks of cached DDR and low BRAM) |
-| **Zicbom**       | Cache-block management for 64-byte blocks of coherent DDR through cacheable, NC, or IO mappings. `cbo.clean` and `cbo.flush` write dirty coherent data to DDR before completing. `cbo.flush` and `cbo.inval` evict coherent data copies, and `cbo.inval` discards dirty data when it executes as invalidate. Below M-mode, the applicable `menvcfg.CBIE` and `senvcfg.CBIE` fields can make `cbo.inval` trap or execute as flush. `CBO_INVAL_AS_FLUSH` makes permitted invalidates execute as flush at every privilege. The device tree declares `riscv,cbom-block-size = <64>`. Instruction-cache synchronization uses `fence.i`. |
+| **Zicbom**       | Cache-block management for 64-byte blocks of coherent DDR through cacheable, NC, or IO mappings. Every permitted `cbo.inval` executes as `cbo.flush` at every privilege, so `cbo.clean`, `cbo.flush` and `cbo.inval` all write dirty coherent data back to DDR before completing, and `cbo.flush` and `cbo.inval` evict coherent data copies. Below M-mode, the applicable `menvcfg.CBIE` and `senvcfg.CBIE` fields still gate legality (`00` traps, `10` stores `00`, `01` and `11` are permitted) and keep reading back `11` when written. On systems with a coherent DDR cache, CPU and device accesses to DDR share L2. Non-cacheable and I/O reads of DDR can still hit there: writing dirty data back on `cbo.inval` prevents an invalidation from discarding an NC/IO store or coherent device write held in L2. The device tree declares `riscv,cbom-block-size = <64>`. Instruction-cache synchronization uses `fence.i`. |
 | **Zicbop**       | Cache-block prefetch hints (`prefetch.i/r/w`), executed as no-ops |
 | **Machine Mode** | M-mode privilege (mret, wfi, ecall, ebreak)    |
 | **Supervisor Mode** | S-mode privilege, trap delegation, Sv39 virtual memory, Sstc timers |
 | **Smaia, Ssaia** | AIA CSRs and machine/supervisor IMSIC files with 63 identities |
 | **Smstateen, Ssstateen** | Machine state-enable controls for supervisor environment, AIA and state-enable CSRs; `sstateen0`-`3` are read-only zero |
 | **Sscofpmf**     | HPM counter overflow (OF, `scountovf`, local counter-overflow interrupt 13) and MINH/SINH/UINH privilege filtering on counters 3..10 |
-| **Ssnpm**        | Pointer masking for U-mode (`senvcfg.PMM`, PMLEN 7 and 16): explicit scalar U-mode accesses, including AMOs, LR/SC and CBOs, ignore the top PMLEN address bits (sign-extended under Sv39, zero-extended under Bare). Vector memory execution applies the same transform to each element address. In the hybrid RVY build it applies in integer pointer mode only, ahead of the `ddc` check; the purecap RVY build has no pointer masking and `senvcfg.PMM` reads zero. |
+| **Ssnpm**        | With MXR clear, `senvcfg.PMM` selects PMLEN 0, 7 or 16 for effective U-mode data accesses, including MPRV with MPP=U. Scalar loads, stores, AMOs, LR/SC, CBOs and vector element accesses replace the top PMLEN address bits by sign extension under Sv39 or zeros under Bare. MXR disables masking. Instruction fetch ignores PMM. In the hybrid RVY build it applies in integer pointer mode only, ahead of the `ddc` check; the purecap RVY build has no pointer masking and `senvcfg.PMM` reads zero. |
 | **Supm**         | U-mode pointer masking supplied by Ssnpm and exposed by the pinned Debian 7.3 Linux kernel (`CONFIG_RISCV_ISA_SUPM`) through `prctl(PR_SET_TAGGED_ADDR_CTRL)` |
 | **Sstvala**      | An illegal-instruction exception writes the faulting instruction's bits to `mtval` or `stval`, a compressed instruction's 16 bits zero-extended; an instruction or data access, misaligned or page fault, a failed bus response included, writes the faulting virtual address |
 | **Ssu64xl**      | UXLEN is 64: `mstatus.UXL` and `sstatus.UXL` read 2 and cannot change |
 | **Svade**        | Software-managed accessed and dirty bits: an access that needs one set raises a page fault |
 | **Svinval**      | Fine-grained address-translation cache invalidation (`sinval.vma`, `sfence.w.inval`, `sfence.inval.ir`) |
 | **Svnapot**      | 64 KiB NAPOT leaf PTEs (N = 1, PPN[3:0] = 1000 at level 0): each page translates with PPN[3:0] = VA[15:12] and fills the TLBs as a 4 KiB entry; every other N encoding is a page fault |
-| **Svpbmt**       | With `menvcfg.PBMTE` enabled, PTE bits 62:61 select the memory type. Scalar NC and IO loads issue uncached at the ROB head. Interrupts and debug halts wait for an accepted IO load to retire. They can interrupt and replay an NC memory load. DDR mappings require a configured alias into the coherent DMA port. The X3 and VCU118 maps configure one, the VCU118's above 4 GiB. Device mappings need none. AMO/LR/SC, `cbo.zero` and fetch on NC or IO pages are access faults |
+| **Svpbmt**       | With `menvcfg.PBMTE` enabled, PTE bits 62:61 select the memory type. Scalar NC and IO loads issue uncached at the ROB head. Interrupts and debug halts wait for an accepted IO load to retire. They can interrupt and replay an NC memory load. DDR mappings require a configured alias into the coherent DMA port: on systems with a coherent DDR cache, CPU and device accesses to DDR share L2. Non-cacheable and I/O reads of DDR can still hit there. The X3 and VCU118 maps configure one, the VCU118's above 4 GiB. Device mappings need none. AMO/LR/SC, `cbo.zero` and fetch on NC or IO pages are access faults |
 | **Svvptc**       | A PTE changed from invalid to valid becomes visible to the walker within a bounded time without `sfence.vma`; an access right after the store can still take a page fault and must be retried. Every other translation-affecting change whose new value must be observed needs `sfence.vma` ([details](hw/rtl/cpu_and_mem/cpu/README.md#ordering-page-table-stores)) |
 | **Zic64b, Ziccif, Ziccrse, Ziccamoa, Zicclsm, Za64rs, Zkt, Ssccptr, Sstvecd, Sscounterenw** | RVA22 profile properties: 64-byte cache blocks, instruction fetch, LR/SC, AMOs and misaligned loads and stores in cached memory (performed in hardware by default on the X3 and VCU118), reservation sets of at most 64 bytes, data-independent latency for the Zkt instructions, page-table walks of cached memory, direct-mode `stvec`, and a writable `scounteren` bit for each counter that is not read-only zero |
 | **User Mode**    | U-mode privilege and system calls |
 
 ### Profile Strings
 
-With default feature switches, these `-march` strings name the ISA of the X3
-and of the VCU118 `--vector` build with VLEN 256 or 512. They state what the
-core implements; a [verification target](verif/README.md#non-h-rva23-target)
-tracks their qualification on the X3. Using these profile names without
+These `-march` strings select the standard profile and the listed
+extensions for vector builds at VLEN 256 or 512. The
+[verification target](verif/README.md#non-h-rva23-target) tracks profile
+qualification. Using these profile names without
 experimental switches takes GCC 16 or Clang 20 or later. An older compiler needs
 the extensions spelled out, starting from `rv64imafdcv`, and has to recognize
 each of them.
 
+On VCU118, Linux and flash device trees for VLEN 512 advertise `Zvl512b`.
+The packed Q4 benchmark and vector utilization matrix accept this width.
+Execution width varies by instruction, and the vector memory path transfers
+32-byte sectors. FP read-ahead and port sharing between packed dots and FP
+are available at VLEN 256 and 512. Sharing requires packed dots. Two FP
+lanes use a separate BF16 read-ahead setting when `Zvfbfmin` is enabled.
+Four lanes use the general FP read-ahead setting.
+The registered BRAM tests for the architecture profile use VLEN 128 and 256.
+See the [vector performance events](docs/vector-pmu.md)
+for the work per beat and the [simulation guide](tests/README.md) for coverage
+by width.
+The [glibc comparison](docs/vector_libc.md) gives simulated cycles for
+scalar and vector string routines by length and alignment at VLEN 256.
+
 The defaults include
 [`FROST_ZFBFMIN=1`, `FROST_VECTOR_ZVFBFMIN=1`, `FROST_VECTOR_ZVFBFWMA=1` and `FROST_VECTOR_ZVFH=1`](fpga/README.md#vector-and-floating-point-switches),
 hardware [misaligned access](fpga/README.md#misaligned-accesses) on the VCU118
-and the RTL setting `FROST_VECTOR_DOT4=1` for the packed dot products, which
-no string includes. Disabling `FROST_VECTOR_ZVFH=0` or BF16 switches (disabling
-`FROST_ZFBFMIN=0` or `FROST_VECTOR_ZVFBFMIN=0` on a vector build also requires
-`FROST_VECTOR_ZVFBFWMA=0`) removes the corresponding extensions from the strings
-below.
+and the RTL setting `FROST_VECTOR_DOT4=1` for packed dot products.
+The draft dot products and the [Integrated Matrix Extension](hw/rtl/cpu_and_mem/cpu/vector/README.md#integrated-matrix-extension-switches-and-vtype-state)
+are outside these compiler strings. Vector builds at VLEN 128, 256 and 512
+enable all six Zvvm 0.9.0 extensions by default.
+
+For `FROST_VECTOR_ZVFH=0`, remove `_zvfh` from the user and GCC supervisor
+strings below. In the Clang supervisor string replace `_zvfh` with
+`_zvfhmin` to retain the two vector half-precision conversions. The user
+profile and GCC 16's `rvb23s64` already include `Zvfhmin`.
+
+Remove the corresponding suffix for each disabled BF16 switch. Vector
+builds with `FROST_ZFBFMIN=0` or `FROST_VECTOR_ZVFBFMIN=0` also require
+`FROST_VECTOR_ZVFBFWMA=0`.
 
 ```text
 # User mode
@@ -314,7 +401,7 @@ below.
 -march=rvb23s64_v_zvl256b_zfbfmin_zvfbfmin_zvfbfwma_zvfh_zvbc_zvkng_zvknc_zfh_zbc_zbkb_zbkc_zbkx_smaia_ssaia_smstateen_ssstateen_ssnpm_svvptc
 ```
 
-User mode is RVA23U64, which includes V, `Zvfhmin`, `Zvbb`, `Zvkt`, `Zfhmin`,
+The user compiler target is RVA23U64, which includes V, `Zvfhmin`, `Zvbb`, `Zvkt`, `Zfhmin`,
 `Zfa`, `Zicond`, `Zimop`, `Zcmop`, `Zcb`, `Zawrs`, `Zihintntl` and `Supm`. The
 suffixes add a VLEN of at least 256 bits (`Zvl256b`, which VLEN 256 and 512
 meet), BF16 conversions and widening multiply-accumulate (`Zfbfmin`,
@@ -324,12 +411,15 @@ scalar half-precision arithmetic (`Zfh`), and scalar `Zbc`, `Zbkb`, `Zbkc` and
 `Zbkx`.
 
 Supervisor mode builds on RVB23S64 because RVA23S64 requires the hypervisor
-extension, which FROST does not implement. RVB23S64 leaves V, `Zvbb`,
-`Zfhmin`, `Supm`, `Ssnpm` and `Svvptc` optional (`Zfh` implies `Zfhmin`), so
-the Clang string names the other five beside the user string's suffixes, with
-AIA (`Smaia`, `Ssaia`) and state enables (`Smstateen`, `Ssstateen`). GCC 16's
-`rvb23s64` includes `Zfhmin`, `Zvbb` and `Supm` beyond the profile and GCC
-rejects a repeated extension, so the GCC string leaves `Zvbb` and `Supm` out.
+extension. FROST provides `senvcfg.PMM` and `sstateen0` through `sstateen3`.
+It lacks the `henvcfg.PMM` settings required by RVA23S64 for `Ssnpm` and the
+hypervisor state required by `Sha`, including `hstateen0` through `hstateen3`.
+RVB23S64 leaves V, `Zvbb`, `Zfhmin`, `Supm`, `Ssnpm` and `Svvptc` optional.
+The Clang string names five of these explicitly, with `Zfh` implying
+`Zfhmin`. It also selects AIA (`Smaia`, `Ssaia`) and state enables
+(`Smstateen`, `Ssstateen`). GCC 16's `rvb23s64` includes `Zfhmin`,
+`Zvfhmin`, `Zvbb` and `Supm` beyond the profile. GCC rejects repeated
+extensions, so its string leaves `Zvbb` and `Supm` out.
 
 RVB23S64 also includes `Svpbmt`, which uses the uncached DDR alias on both the
 X3 and the VCU118 (above 4 GiB on the VCU118's 2 GiB map). The X3
@@ -341,25 +431,41 @@ none of the strings.
 - Tomasulo out-of-order execution with two-wide decode, rename, and commit, a
   32-entry reorder buffer, and precise exceptions.
 - Four reservation stations, two integer ALUs, and an integer multiply/divide
-  unit with carry-less multiplication. Full-width multiplies take eight
-  cycles to a dependent use. The radix-4 divider takes up to 35 cycles,
-  or 19 for W forms. A load result can wake dependent integer, memory, and
-  floating-point operations a cycle before the common data bus broadcasts it.
-- Single- and double-precision floating point on three units. A seven-stage
-  pipeline runs add, subtract, multiply, and fused multiply-add and accepts
-  one operation per cycle. It wakes dependents a cycle before the result
-  reaches the final register, so they can read the operand from that register.
-  For normal operands, a unified divider/square-root unit runs radix-16
-  division in 9, 12, and 19 cycles (half, single, and double precision) and
-  radix-4 square root in 11, 18, and 32 cycles, with 5-cycle shortcuts for
-  power-of-2 divisors and exact power-of-4 radicands and 7+-cycle registered
-  zero-remainder exits. An engine handles conversions and miscellaneous
-  operations, with dedicated two-cycle paths for compares, moves, min/max,
-  FCLASS, and sign injection. Integer-to-FP conversion takes four cycles, or
-  two for zero.
+  unit with carry-less multiplication. With the default multiply pipelines, a
+  dependent instruction can issue through the registered result bus after
+  six cycles for `MUL`, eight for `MULH*`, and three for both `MULW` and
+  carry-less products. An eligible integer ALU consumer can issue one cycle
+  sooner for each. Disabling `MUL_LOW_EARLY` adds two cycles for `MUL`. The radix-16
+  divider takes up to 19 cycles, or 11 for W forms. A load result can wake
+  dependent integer, multiply, memory, and floating-point operations a cycle
+  before the common data bus broadcasts it.
+- Half-, single-, and double-precision floating point on four paths. A
+  seven-stage pipeline runs add, subtract, multiply, and fused multiply-add
+  and accepts one operation per cycle. It wakes dependents a cycle before the
+  result reaches the final register, so they can read the operand from that
+  register. A two-stage scalar pipeline accepts one operation per cycle. It
+  handles comparisons, moves, min/max, classification, sign injection and
+  floating-point constants encoded in instructions. It also supplies the scalar
+  FP operand for vector instructions. When the FMA path leaves the wake
+  port free, a waiting FP instruction can use a direct fast result two
+  cycles after launch. For normal operands, a unified
+  divider/square-root unit runs
+  radix-16 division in 9, 12, and 19 cycles (half, single, and double
+  precision) and radix-8 square root in 8, 12, and 22 cycles. Power-of-two
+  divisors take five cycles and exact power-of-four roots take four.
+  A zero remainder can end division after seven cycles or a root after
+  six. The engine handles conversions and rounding. Integer-to-FP conversion
+  takes four cycles, or two for zero.
+  FP-to-integer conversion takes three cycles for zero, NaN, infinity and
+  inputs rejected by the exponent and sign check. Other inputs take five
+  cycles, including overflows detected after rounding. `FCVTMOD.W.D` uses a
+  separate path. Normal FP-to-FP widening takes three cycles, and normal-range
+  narrowing takes four.
 - Branch prediction with a 256-entry BTB, a 1024-entry two-way backing BTB
-  whose jump, call and return predictions redirect fetch from predecode, a
-  bimodal and a tagged global direction-history predictor, a tagged
+  whose jump, call and return predictions redirect fetch from predecode.
+  A strong early history match can steer a conditional BTB hit. Predecode
+  also uses a bimodal and a tagged global direction-history predictor with
+  an alternate selector, a 64-entry two-way loop predictor, a tagged
   path-history indirect target predictor, and a 16-entry return stack. A
   mispredicted conditional branch or JALR redirects fetch and
   restores the rename tables the cycle after it resolves. A mispredicted JAL
@@ -373,9 +479,9 @@ none of the strings.
   instruction translation uses the live page offset without a fetch bubble.
   Eligible loads and stores can bypass the lookup stage on a hit in any data
   TLB entry.
-- Separate instruction and data paths into a cache hierarchy. On X3: 16 KiB
-  L1I, 128 KiB L1D, and 2 MiB L2, all four-way, and a 512-entry L0 cache in the
-  load queue. The L1D holds 32-byte sectors in I, S or M states, with eight
+- Separate instruction and data paths into a cache hierarchy. X3 has a
+  64 KiB L1I, a 128 KiB L1D and a 2 MiB L2, all four-way. The load queue
+  has a 512-entry L0 cache. The L1D holds 32-byte sectors in I, S or M states, with eight
   read slots and up to eight requests in flight to the L2, seven of them for
   load misses. A read-hit pipeline serves eligible loads while the controller
   handles misses or stores. Eight ordered store records install Modified-sector
@@ -388,8 +494,9 @@ none of the strings.
   and can use another way if hits keep pinning it. Hits can use any way.
 - X3 has 256 KiB of on-chip BRAM and a 1 GiB cached DDR4 aperture. The default
   dense cocotb DDR model uses the X3 [memory map](sw/README.md#memory-map) with
-  64 MiB of backing storage. Addresses beyond the modeled backing wrap within
-  it. Increase `DDR_MODEL_BYTES` for a larger simulated working set.
+  64 MiB of backing storage. Reads beyond the backing return zero and may warn.
+  A strobed write beyond the backing fails simulation. Increase
+  `DDR_MODEL_BYTES` for a larger dense working set.
 - UART, CLINT-compatible timer, an APLIC interrupt controller that delivers
   interrupts directly or as MSIs to the CPU's IMSIC files, a memory error
   unit, and 10GBASE-R Ethernet.
@@ -402,7 +509,7 @@ part works.
 
 | Board | FPGA | Ethernet | Cache hierarchy → main memory |
 |---|---|---|---|
-| Alveo X3522PV | UltraScale+ (xcux35) | 10GBASE-R | 128 KiB L1D + 16 KiB L1I → 2 MiB URAM L2 → 1 GiB DDR4 |
+| Alveo X3522PV | UltraScale+ (xcux35) | 10GBASE-R | 128 KiB L1D + 64 KiB L1I → 2 MiB URAM L2 → 1 GiB DDR4 |
 | VCU118 Evaluation Board | Virtex UltraScale+ (xcvu9p) | 1 Gb/s RJ-45 and 10GBASE-R on QSFP1 lane 0 | 128 KiB L1D + 32 KiB L1I → 4 MiB URAM L2 → 2 GiB DDR4 |
 
 See the [board guide](boards/README.md) for pinouts, clocking, and adding a board.
@@ -415,11 +522,11 @@ See the [board guide](boards/README.md) for pinouts, clocking, and adding a boar
 
 | Resource | Used | Available | Util% |
 |----------|-----:|----------:|------:|
-| CLB LUTs | 459,471 | 1,029,600 | 44.6% |
-|   LUT as Logic | 428,956 | 1,029,600 | 41.7% |
+| CLB LUTs | 461,894 | 1,029,600 | 44.9% |
+|   LUT as Logic | 431,379 | 1,029,600 | 41.9% |
 |   LUT as Distributed RAM | 29,269 | - | - |
 |   LUT as Shift Register | 1,246 | - | - |
-| CLB Registers | 257,534 | 2,059,200 | 12.5% |
+| CLB Registers | 259,005 | 2,059,200 | 12.6% |
 | Block RAM Tile | 290 | 2,112 | 13.7% |
 | URAM | 66 | 352 | 18.8% |
 | DSPs | 120 | 1,320 | 9.1% |
@@ -437,7 +544,7 @@ See the [board guide](boards/README.md) for pinouts, clocking, and adding a boar
 ### Tests and Checks
 
 ```bash
-./scripts/frost.py check                     # CI's lint and fast Python test jobs
+./scripts/frost.py check                     # Local lint and fast Python checks
 ./scripts/frost.py pytest                    # the cocotb targets registered for pytest
 ./scripts/frost.py cocotb directed_traps     # a single target
 ./scripts/frost.py formal                    # formal proofs
@@ -449,58 +556,15 @@ The lint hooks in `check` can modify files, so review the diff afterwards.
 Use `./scripts/frost.py lint` for lint alone, or add `--fail-fast` to `check`
 to stop at the first failing phase.
 
-CI runs on pushes to `main`. A pull request starts no CI by itself: adding the
-`run-ci` label runs the CI workflow on it, and `run-asic` runs the OpenROAD
-flow's synthesis and floorplanning. The full run covers the RISC-V
-architecture tests and riscv-torture programs against Spike reference
-results, the riscv-tests suites, generated vector programs at three
-vector lengths, TestRIG's comparison of each instruction with the Sail
-RISC-V model, unit benches for the CPU and SoC
-blocks, full programs from on-chip BRAM and from cached DDR, formal proofs,
-strict SystemVerilog elaboration and synthesis checks, the Ethernet MAC/PCS
-benches, the VS Code extension and serial bridge tests, and QEMU boots of
-the Linux images. CI merges coverage from selected simulations, including
-cover points, into one report.
-On `main`, a completed, non-cancelled CI run triggers the separate OpenROAD
-ASIC workflow. An active ASIC run continues through later pushes to `main`
-and can share the runner pool with CI for a later commit.
-The [test guide](tests/README.md#ci-integration) has the details and the commands
-for each suite.
-A separate [frontend equivalence workflow](.github/workflows/yosys-equivalence.yml)
-compares the native Yosys and slang netlists for changed synthesis modules
-and their parameter variants. It runs on `main` after `CI` finishes, follows
-the `run-ci` label on pull requests, and checks the complete generic, PA-width,
-Xilinx, ASIC and vector inventories weekly and on manual dispatch. The
-automatic planner usually uses up to 128 shards with up to four workers each.
-It can expand to 256 shards when the estimated work needs more job headroom.
-Ordinary runs share one execution queue capped at six runners; the separate
-weekly queue has two, bounding total frontend usage at eight runners even when
-main, pull requests and weekly work overlap. Each run retains its image through
-the workflow lifetime and removes it after its consumers finish. Changes to
-the Dockerfile, synthesis manifests, reader commands, shared inputs or
-comparison workflows trigger all five views. A verified diff with no
-relevant changes creates no shards. See the
-[comparison guide](tests/README.md#automatic-frontend-equivalence) for its proof
-model and resource limits.
-
-In the CI workflow's **Run workflow** menu, enable `toggle_coverage` to build
-the shared image, build or restore the shared Verilator models, run the
-Cocotb coverage shards with toggles and produce the Coverage Report. The
-input defaults to off and takes precedence over the vector and proof inputs.
-The whole-SoC coverage shards
-allow 40 minutes for startup sweeps within their job limits. The two full
-OpenSBI smoke boots collect line and branch coverage in regular CI only.
-Collecting toggles makes simulations take several times as long and produces
-much larger coverage artifacts. The manual run's job limits allow for the
-extra simulation and artifact handling time. See the
-[coverage guide](tests/README.md#coverage).
-
-Every started main push checks a vector program for each instruction form.
-Pull requests labeled `run-ci` check a slice plus fixed crypto cases at
-each width. Regular manual runs check a slice. The complete campaign runs
-weekly. A manual vector run can replay a slice, run the complete campaign
-or compare directed averaging subtraction cases against Spike. See the
-[test guide](tests/README.md#generated-vector-programs-in-ci).
+CI runs on pushes to `main`. A pull request starts no CI run by itself.
+Adding `run-ci` to a pull request targeting `main` runs CI. The `run-asic`
+label runs OpenROAD synthesis and floorplanning. The
+[CI test matrix](tests/README.md#ci-integration)
+covers the workflows, selection, and commands. See
+[frontend equivalence](tests/README.md#automatic-frontend-equivalence),
+[coverage](tests/README.md#coverage), and
+[generated vector programs](tests/README.md#generated-vector-programs-in-ci)
+for the corresponding manual runs.
 
 ### Building Software
 

@@ -210,6 +210,9 @@ always_ff @(posedge i_clk) begin
     assert ((!hart.pf_reply_q || l1d_r_valid) &&
         (!hart.pf_skip_q || ((!hart.active || hart.pf_reply_q) && phase == L1dLookup &&
             op == L1dProbeOp)) && (!hart.next_lookup || phase == L1dUpdateWait));
+    // Only a retiring store can reuse a way for its successor. Otherwise
+    // induction can start a read in Lookup and skip straight to Update.
+    p_sc_store_reuse : assert (!hart.store_reuse_q || op == L1dStoreOp);
     if (hart.active && atomic_q && hart.atomic_local_q)
       p_sc_local :
       assert ((phase >= L1dLocalReadReady && phase <= L1dLocalFail) ||

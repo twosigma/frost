@@ -1,0 +1,5 @@
+{
+  "local-l1d-store-reuse-queue": {
+    "description": "The one-, two- and three-stage link queue proofs ran with the store update, saved way and Modified tag checks in the pinned container on 2026-12-27. Times cover each complete SBY invocation with seven concurrent proof workers. Keep the larger historical memory peaks."
+  }
+}

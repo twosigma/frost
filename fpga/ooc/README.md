@@ -50,9 +50,11 @@ registered stop signal for the return path. Open claims earn no credit.
 The two h1 next-valid outputs each capture their own provider expression
 on every rising edge, including clear edges. PC enable, PC data and stall
 come from independent input banks. With 80-bit metadata the registered
-shell has 31/40 data ports and 735/1033 bits in/out. The trap shape has
-32/39 and 736/1029. Both 86-bit variants add 12 output bits. h1 exercises
-steering. Branch pairing itself requires an enclosing consumer.
+shell at DDR 30 has 31/40 data ports and 735/1033 bits in/out. The trap shape
+has 32/39 and 736/1029. Both 86-bit variants add 12 output bits. DDR 31 adds
+one bit to each fetch-request address on receivers with the 2 GiB Svpbmt
+alias. h1 exercises steering. Branch pairing itself requires an enclosing
+consumer.
 
 ## Focused views
 
@@ -67,6 +69,9 @@ h8 and h9 cover cuts that the paired matrix does not isolate. `edges` and
   registers stays inside one design. The page-table walker, the back end and the
   line memories are registered banks. It renders only a receiver whose `if_stage`
   has the Debug Mode input (`i_debug_mode`). It accepts `--keys` and `--pairing`.
+  With the 2 GiB alias, four backing targets and two fetch requests each gain
+  one output bit. The indirect predictor keeps the same target width for
+  both memory maps.
 * `--id 9` (`h9_l1d`) joins the data request router to the L1D with the
   default geometry of `frost.sv`, so a store reaches the lookup through the
   router's strobe and address selects. The queue, atomic, load and coherence
@@ -142,10 +147,17 @@ experiments, selected recovery and subsequent landing deltas distinct.
   One miss serializes naturally. Both `--pairing 0|1` use 86-bit metadata.
   On h3, h4, h7 and h9 compare `--probe 0|1|2` (off, observe, answer) and the
   untouched supported default. A missing feature is a separate state.
-* h6 selects the vector floating-point options, which are off by default:
+* On h2 through h7, `--zvvm-state 0|1`, `--zvvm-tile 0|1`,
+  `--zvvm-int 0|1` and `--zvvm-bf16 0|1` select the upper fields and three
+  datapaths on sources that implement them. By default the three datapaths
+  are enabled at widths 128, 256 and 512. The plan
+  records both the request and the resolved values. Any enabled datapath
+  enables state. Set all four to zero to compare against base vector state.
+* h6 selects vector floating-point options. Omitted options use the source defaults.
   `--rolling 0|1`, `--dot-pair 0|1`, `--bf16 0|1|2` (off, vector conversions,
-  conversions with multiply-accumulate) and `--bf16-rolling 0|1`. Rolling and
-  pairing need `--width 256`, and BF16 rolling also needs `--bf16 1` or `2`.
+  conversions with multiply-accumulate) and `--bf16-rolling 0|1`. FP rolling
+  and pairing accept widths 256 and 512. BF16 rolling accepts those widths
+  with `--bf16 1` or `2`.
   A source that does not read an option's macros rejects it: `--dot-pair`
   needs RTL that reads `FROST_DOT_FP_PAIR`. The lint stage checks that a
   requested option takes effect in the executor. `--controls` does not cross
@@ -153,6 +165,9 @@ experiments, selected recovery and subsequent landing deltas distinct.
   only when the case requests it, so earlier stages stay valid.
 * `interfaces.lock` binds normalized declarations, packages, includes,
   list order and the templates. Use `headers` to inspect a new receiver.
+  Normalization treats comments as whitespace and preserves comment markers
+  inside quoted strings. The staged package supplies the return-stack depth
+  used to validate the plan's packed port widths.
   Review new declarations, ties, fields and changed consumers before
   accepting a separate `--lock`. Never update the lock from a failed run.
   h1 reads five files, h2–6, h8 and h9 expand `cpu_top.f`, and h7 expands
@@ -164,6 +179,13 @@ experiments, selected recovery and subsequent landing deltas distinct.
   register does, so synthesis keeps the observer.
 * The lint stage alone uses the repository Slang frontend, Xilinx stubs,
   the additional clock declaration and elaboration checks on active owners.
+  It checks the sampled bit totals against the selected DDR aperture and
+  the staged package. The projection recognizes literal enables and the
+  default PMA address comparisons, including the capacity condition that
+  selects bit 32. Slang checks the effective widths independently.
+  An enabled 2 GiB Svpbmt alias adds one bit per physical
+  address, including those in coherence packets and predictor targets. The DDR AXI
+  addresses in h7 grow by one bit for DDR 31 on every receiver.
   The native stage uses the actual primitives. The only source edits are
   explicit staged overrides in `Case.edit`. Each requires a unique anchor
   and records the diff and both hashes.
@@ -187,6 +209,11 @@ predecode stems. Set `RISCV_PREFIX` for the receiver's GNU objcopy
 pairs little-endian dwords and regenerates each parity image, checking
 depth, padding and 20/22-digit sideband words. Only the two width-dependent
 sideband files may differ on an approved width change.
+
+The receipt test compares all 24 copied files with the inputs and
+reconstructs the first 32,768 instruction words from the even and odd
+cold and frontend hot banks. Its sparse program includes the last
+instruction row and data-only rows that must stay out of these banks.
 
 Each 32-bit program word must contain eight hex digits, including the last
 word of a section. If the final compressed instruction leaves a half-word

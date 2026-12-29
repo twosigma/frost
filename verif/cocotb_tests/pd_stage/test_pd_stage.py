@@ -24,7 +24,7 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
-from config import MASK_XLEN, RVY
+from config import MASK_XLEN, RVY, RVY_HYBRID, XLEN
 from cocotb_tests.cpu_structs import (
     IF_TO_PD_FIELDS,
     PD_TARGET_SPLIT,
@@ -326,6 +326,12 @@ def _clear_inputs(dut: Any) -> None:
     dut.i_itt_hit.value = 0
     dut.i_itt_target.value = 0
     dut.i_jump_predict_ok.value = 1
+    if RVY:
+        # ypcc_chk_t packs top, base and the three fetch verdict bits.
+        dut.i_rvy_pcc_chk.value = (1 << (2 * XLEN + 3)) | 0b111
+        dut.i_rvy_fetch_translation_active.value = 0
+    if RVY_HYBRID:
+        dut.i_rvy_int_mode.value = 0
 
 
 async def _setup_test(dut: Any) -> None:
@@ -980,6 +986,71 @@ async def test_branch_fallthrough_direction(dut: Any) -> None:
                 assert _read_pd_packet(dut, slot2=True) == partner
                 _drive_pipeline_ctrl(dut, {})
                 await _advance_cycle(dut)
+
+
+@cocotb.test()
+async def test_taken_pair_target_and_direction_veto(dut: Any) -> None:
+    """A paired target keeps its full PC across a hold unless TAGE reverses IF."""
+    await _setup_test(dut)
+    target = 0xFFFF_FFC0_0000_4002 & MASK_XLEN
+    branch = _pack_b(imm=8, rs2=0, rs1=8, funct3=0, opcode=OPC_BRANCH)
+    auipc = 0x0000_1517  # auipc a0, 1
+    for pc, raw, instr, conditional in (
+        (MASK_XLEN - 3, branch & 0xFFFF, branch, True),
+        (MASK_XLEN - 1, _pack_compressed_branch(imm=8), branch, True),
+        (BASE_PC, 0x006F, 0x006F, False),
+        (BASE_PC + 2, 0x8082, 0x8067, False),  # c.jr ra
+    ):
+        compressed = raw & 3 != 3
+        sequential = (pc + (2 if compressed else 4)) & MASK_XLEN
+        for tagged, taken in ((False, False), (True, True), (True, False)):
+            # Without a tagged correction the BTB already owns the path,
+            # even if the bimodal fallback disagrees. Jumps ignore direction.
+            reverse = conditional and tagged and not taken
+            _drive_if_packet(
+                dut,
+                {
+                    "program_counter": pc,
+                    "raw_parcel": raw,
+                    "sel_nop": False,
+                    "sel_compressed": compressed,
+                    "effective_instr": instr,
+                    "btb_predicted_taken": True,
+                    "btb_predicted_target": target,
+                    "tage_valid": tagged,
+                    "tage_taken": taken,
+                    "bp_dir_taken": False,
+                },
+            )
+            _drive_if_packet(
+                dut,
+                {
+                    "program_counter": sequential,
+                    "sel_nop": False,
+                    "raw_parcel": auipc & 0xFFFF,
+                    "effective_instr": auipc,
+                },
+                slot2=True,
+            )
+            await _advance_cycle(dut)
+            partner = _read_pd_packet(dut, slot2=True)
+            assert bool(partner["inject_nop"]) == reverse
+            assert int(dut.o_q_cf.value) == 1
+            expected_history = int(not reverse) if conditional else (target >> 2) & 1
+            assert int(dut.o_q_pred_taken.value) & 1 == expected_history
+            assert bool(dut.o_pd_redirect.value) == reverse
+            if reverse:
+                assert int(dut.o_pd_redirect_target.value) == sequential
+            else:
+                assert partner["instruction"] == auipc
+                assert partner["program_counter"] == target
+            _clear_inputs(dut)
+            _drive_pipeline_ctrl(dut, {"stall": True})
+            await _advance_cycle(dut)
+            assert _read_pd_packet(dut, slot2=True) == partner
+            _drive_pipeline_ctrl(dut, {})
+            await _advance_cycle(dut)
+            _assert_nop_slot(_read_pd_packet(dut, slot2=True))
 
 
 @cocotb.test()
@@ -2570,12 +2641,54 @@ async def test_itt_hit_requires_a_live_nonreturn_jalr_in_its_slot(dut: Any) -> N
 
 
 @cocotb.test()
+async def test_itt_region_overrides_matching_fast_low_bits(dut: Any) -> None:
+    """Both slots compare the region and extend the predicted sign, even on a fast hit."""
+    await _setup_test(dut)
+    width = len(dut.i_itt_target) // 2
+    jalr = _pack_i(imm=0, rs1=7, funct3=0, rd=1, opcode=OPC_JALR)
+    # Toggle each region bit separately. Bit 38 carries its sign copies.
+    region_diffs = (0, *(1 << bit for bit in range(32, 38)), 0xFFFF_FFC0_0000_0000)
+    for slot in range(2):
+        for target in (0x2A_8000_0062, 0xFFFF_FFC0_8000_0062, 0x8000_0062):
+            for diff in region_diffs:
+                fast = target ^ diff
+                pc = (fast & ~0xFFFF_FFFF) | 0x8000_0200
+                if slot:
+                    _drive_if_packet(dut, _packet(pc, NOP_INSTR))
+                packet = _packet(
+                    pc + slot * 4,
+                    jalr,
+                    btb_predicted_taken=True,
+                    btb_predicted_target=fast,
+                )
+                _drive_if_packet(dut, packet, slot2=bool(slot))
+                dut.i_itt_hit.value = 1 << slot
+                dut.i_itt_target.value = ((target >> 1) & ((1 << width) - 1)) << (
+                    width * slot
+                )
+                redirect, taken, dest, second = await _backing_redirect(dut)
+                assert redirect == (target != fast)
+                if redirect:
+                    assert taken and dest == target and second == bool(slot)
+
+
+@cocotb.test()
+async def test_slot2_indirect_target_across_pc_region_boundary(dut: Any) -> None:
+    """A slot-2 JALR can start in another BTB region and jump back to the first."""
+    await _check_slot2_indirect_target(dut, stay_in_region=False)
+
+
+@cocotb.test(skip=not RVY)
 async def test_slot2_indirect_target_uses_its_own_pc_region(dut: Any) -> None:
-    """A slot-2 JALR can begin just beyond the range stored in an ITT entry."""
+    """A slot-2 JALR can target its own region after the two slots straddle it."""
+    await _check_slot2_indirect_target(dut, stay_in_region=True)
+
+
+async def _check_slot2_indirect_target(dut: Any, *, stay_in_region: bool) -> None:
     await _setup_test(dut)
     target_bits = len(dut.i_itt_target) // 2
-    region = 1 << (target_bits + 1)
-    low_target = 0x1000
+    region = 1 << (len(dut.i_backing_target) // 2 + 1)
+    expected_target = (region if stay_in_region else 0) + 0x1000
     addi = _pack_i(imm=1, rs1=1, funct3=0, rd=1, opcode=OPC_OP_IMM)
     jalr = _pack_i(imm=0, rs1=12, funct3=0, rd=1, opcode=OPC_JALR)
     for first in (
@@ -2591,10 +2704,10 @@ async def test_slot2_indirect_target_uses_its_own_pc_region(dut: Any) -> None:
         _drive_if_packet(dut, first)
         _drive_if_packet(dut, _packet(region, jalr), slot2=True)
         dut.i_itt_hit.value = 2
-        dut.i_itt_target.value = (low_target >> 1) << target_bits
+        dut.i_itt_target.value = (expected_target >> 1) << target_bits
         redirect, taken, target, second = await _backing_redirect(dut)
         assert redirect and taken and second
-        assert target == region + low_target
+        assert target == expected_target
 
 
 @cocotb.test()
@@ -2708,6 +2821,9 @@ async def _check_cold_redirect(
     assert bool(dut.o_pd_redirect_slot2.value) == bool(slot), label
     assert int(dut.o_pd_redirect_target.value) == stack_top, label
     assert dut.o_pd_redirect_ras_pop.value, label
+    assert int(dut.o_q_cf.value) == 1 << slot, label
+    assert int(dut.o_q_jalr.value) == 1 << slot, label
+    assert (int(dut.o_q_pred_taken.value) >> slot) & 1 == (stack_top >> 2) & 1, label
     assert bool(dut.o_pd_redirect_ras_push.value) == push, label
     if push:
         size = 2 if int(packet["raw_parcel"]) & 3 != 3 else 4
@@ -2916,6 +3032,15 @@ async def test_cold_return_holds_through_a_stall_and_drops_on_a_flush(
                 _drive_pipeline_ctrl(dut, {"stall": True, "flush": flush})
                 await _settle()
                 assert bool(dut.o_pd_redirect.value) is held, (case, first, cycle)
+                # During a stall the class belongs to the packet, even
+                # across a flush. Only a live prediction selects the RAS
+                # history bit. Both backing target inputs here are zero.
+                control = 0 if case == "flushed" else 1 << slot
+                assert int(dut.o_q_cf.value) == control, (case, first, cycle)
+                assert int(dut.o_q_jalr.value) == control, (case, first, cycle)
+                if control:
+                    bit = (int(dut.o_q_pred_taken.value) >> slot) & 1
+                    assert bit == int(held), (case, first, cycle)
                 if held:
                     assert bool(dut.o_pd_redirect_slot2.value) == bool(slot)
                     assert int(dut.o_pd_redirect_target.value) == stack_top

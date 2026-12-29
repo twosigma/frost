@@ -67,35 +67,85 @@ dot_f32_fma:
     .globl  dot_f64_ord
     .type   dot_f64_ord, @function
 dot_f64_ord:
-    vsetivli zero, 1, e64, m1, ta, ma
+    // Reuse the same VL for every complete strip. Only a partial
+    // final strip needs to change VL. Keep the ordered sum in v31.
+    vsetivli a3, 16, e64, m8, ta, ma
     vmv.s.x v31, zero
-1:  beqz    a2, 2f
-    vsetvli t0, a2, e64, m1, ta, ma
-    vle64.v v0, (a0)
-    vle64.v v1, (a1)
-    vfmul.vv v2, v0, v1
-    vfredosum.vs v31, v2, v31
-    slli    t1, t0, 3
-    add     a0, a0, t1
-    add     a1, a1, t1
-    sub     a2, a2, t0
+    j       2f
+1:  vle64.v v0, (a0)
+    vle64.v v8, (a1)
+    vfmul.vv v16, v0, v8
+    vfredosum.vs v31, v16, v31
+    sub     a2, a2, a3
+    sh3add  a0, a3, a0
+    sh3add  a1, a3, a1
+2:  bgeu    a2, a3, 1b
+    beqz    a2, 3f
+    vsetvli a3, a2, e64, m8, ta, ma
     j       1b
-2:  vsetivli zero, 1, e64, m1, ta, ma
-    vfmv.f.s fa0, v31
+3:  vfmv.f.s fa0, v31
     ret
     .size   dot_f64_ord, . - dot_f64_ord
 
 // float64 dot product: per-lane vfmacc, tail undisturbed, ordered reduction at the end
     .globl  dot_f64_fma
     .type   dot_f64_fma, @function
+#ifdef VPERF_STABLE_LAYOUT
 dot_f64_fma:
+    .option push
+    .option norelax
+    tail    dot_f64_fma_body
+    .org    dot_f64_fma + 58, 0
+    .option pop
+    .size   dot_f64_fma, . - dot_f64_fma
+    .pushsection .vperf_short,"ax",@progbits
+    .type   dot_f64_fma_body, @function
+#else
+#define dot_f64_fma_body dot_f64_fma
+#endif
+dot_f64_fma_body:
     vsetvli t0, zero, e64, m1, ta, ma
-    vmv.v.i v4, 0
+    vmv.v.i v16, 0
+    slli    t2, t0, 3       // elements in two full m4 strips
+    bltu    a2, t2, 1f
+    slli    t3, t2, 2       // bytes in one m4 strip
+    vsetvli t0, zero, e64, m4, ta, ma
+    vle64.v v0, (a0)
+    vle64.v v4, (a1)
+    add     a0, a0, t3
+    add     a1, a1, t3
+3:  vle64.v v8, (a0)
+    vle64.v v12, (a1)
+    add     a0, a0, t3
+    add     a1, a1, t3
+    vsetvli t0, zero, e64, m1, tu, ma
+    vfmacc.vv v16, v0, v4
+    vfmacc.vv v16, v1, v5
+    vfmacc.vv v16, v2, v6
+    vfmacc.vv v16, v3, v7
+    sub     a2, a2, t2
+    bltu    a2, t2, 4f
+    // Refill the first bank while consuming the second.
+    vsetvli t0, zero, e64, m4, ta, ma
+    vle64.v v0, (a0)
+    vle64.v v4, (a1)
+    add     a0, a0, t3
+    add     a1, a1, t3
+    vsetvli t0, zero, e64, m1, tu, ma
+4:  vfmacc.vv v16, v8, v12
+    vfmacc.vv v16, v9, v13
+    vfmacc.vv v16, v10, v14
+    vfmacc.vv v16, v11, v15
+    bltu    a2, t2, 1f
+    vsetvli t0, zero, e64, m4, ta, ma
+    j       3b
+
+    // Finish any short input or suffix with the original m1 arithmetic.
 1:  beqz    a2, 2f
     vsetvli t0, a2, e64, m1, tu, ma
     vle64.v v0, (a0)
     vle64.v v1, (a1)
-    vfmacc.vv v4, v0, v1
+    vfmacc.vv v16, v0, v1
     slli    t1, t0, 3
     add     a0, a0, t1
     add     a1, a1, t1
@@ -103,10 +153,15 @@ dot_f64_fma:
     j       1b
 2:  vsetvli t0, zero, e64, m1, ta, ma
     vmv.s.x v31, zero
-    vfredosum.vs v31, v4, v31
+    vfredosum.vs v31, v16, v31
     vfmv.f.s fa0, v31
     ret
-    .size   dot_f64_fma, . - dot_f64_fma
+    .size   dot_f64_fma_body, . - dot_f64_fma_body
+#ifdef VPERF_STABLE_LAYOUT
+    .popsection
+#else
+#undef dot_f64_fma_body
+#endif
 
 #ifndef VT_NO_ZVFH
 // float16 dot product: per-lane vfmacc, tail undisturbed, ordered reduction at the end

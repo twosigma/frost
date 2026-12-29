@@ -49,7 +49,9 @@ static uint64_t reg(const char *name)
 {
     for (unsigned i = 0; i < registers->len; i++) {
         qemu_plugin_reg_descriptor r = g_array_index(registers, qemu_plugin_reg_descriptor, i);
-        if (!strcmp(name, r.name)) {
+        if (!strcmp(name, r.name) ||
+            (!strcmp(name, "s0") && !strcmp(r.name, "fp")) ||
+            (!strcmp(name, "fp") && !strcmp(r.name, "s0"))) {
             uint64_t value;
             GByteArray *bytes = g_byte_array_new();
             if (!qemu_plugin_read_register(r.handle, bytes) || bytes->len != sizeof(value))
@@ -113,7 +115,7 @@ static void observe(unsigned cpu, void *data)
         }
         break;
     case STATUS:
-        fprintf(stderr, "wait status=%#lx\n", reg("a5"));
+        fprintf(stderr, "wait status=%#lx\n", reg("@STATUS_REG@"));
         break;
     }
 }

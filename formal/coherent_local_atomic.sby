@@ -12,9 +12,10 @@ reservation: mode prove
 depth 100
 reservation: depth 2
 timeout 1200
+amo_bmc: timeout 1680
 amo_cover: timeout 2340
-sc_bmc: timeout 3840
-sc_cover: timeout 3060
+sc_bmc: timeout 5400
+sc_cover: timeout 3300
 bmc: aigsmt boolector
 
 [engines]

@@ -18,4 +18,9 @@ SRC_C := main.c
 # mappings. They are placed statically, so the test needs no runtime code copies
 # and also runs in the fetch-fuzz build (itlb_test_fetch_fuzz).
 EXTRA_ASM_SRC := pages.S
+# L1I_TEST_BYTES is the target's L1I capacity. It sizes the run of nops that
+# evicts a line from the L1I. Use 16384 for the default, 32768 for VCU118 and
+# 65536 for X3.
+L1I_TEST_BYTES ?= 16384
+override EXTRA_CFLAGS += -DL1I_TEST_BYTES=$(L1I_TEST_BYTES)
 include ../../common/common.mk

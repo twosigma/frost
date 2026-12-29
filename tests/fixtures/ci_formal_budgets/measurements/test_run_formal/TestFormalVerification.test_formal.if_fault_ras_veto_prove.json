@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[if_fault_ras_veto_prove]": {
-    "seconds": 35.13,
-    "source": "recorded-merged-fetch-cache",
+    "seconds": 45.973,
+    "source": "local-taken-pair",
     "memory_peak_bytes": 1272579687,
     "memory_source": "ci-51040281951",
     "observations": [
@@ -19,7 +19,12 @@
       {
         "seconds": 25.815,
         "source": "local-complete-fetch-windows-composed"
+      },
+      {
+        "seconds": 35.13,
+        "source": "recorded-merged-fetch-cache"
       }
-    ]
+    ],
+    "process_group_peak_rss_bytes": 337063936
   }
 }

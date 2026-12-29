@@ -36,14 +36,27 @@
  *
  * Training updates one bank per cycle using parallel early and late counter
  * read-modify-write paths, using two-bit saturating-counter update
- * rules and 4-GiB target region restriction. Only taken updates allocate new
- * entries: a not-taken update steps an existing matching entry's counter down
- * (or invalidates it when the target leaves its 4-GiB region), and leaves
- * another branch's entry untouched on a tag miss. A late update with
+ * rules and a target region check. Only taken updates allocate new entries.
+ * When the target stays in the branch's 2^PhysAddrBits-byte region (4 GiB at
+ * default width), a not-taken update steps a matching entry's counter down
+ * and leaves another branch's entry untouched on a tag miss. Any update,
+ * taken or not taken, whose target lies in another region clears the indexed
+ * row's valid bit without comparing the tag, which can evict an aliasing
+ * branch. A late update with
  * i_late_update_keep_count installs an entry without strengthening it: a
  * matching entry that predicts taken keeps its counter, and any other entry is
  * written weakly taken. Reset or i_invalidate_all clears all valid bits
  * synchronously.
+ *
+ * A tagged global-history direction override table (2 banks x 2^(BIM_BITS-2)
+ * entries; 512 entries by default, 6-bit tag + halfword + 2-bit saturating
+ * counter) indexes beside the fast BTB using locally registered 24-bit folded
+ * global direction history. Entries allocate weakly on TAGE-qualified PD
+ * direction redirects, update matching entries on PD accept through a
+ * two-stage bypassed pipeline, and override conditional (non-jump) BTB
+ * direction only when strongly confident (2'b11 or 2'b00). Reset or
+ * i_invalidate_all sweeps both banks to invalid while suppressing overrides
+ * and training writes.
  */
 module fetch_btb_2w #(
     parameter int unsigned XLEN = riscv_pkg::XLEN,
@@ -65,6 +78,21 @@ module fetch_btb_2w #(
     input logic [XLEN-1:0] i_ras_top,
     input logic i_ras_page_cross,  // &i_ras_top[11:2]
     input logic [BIM_BITS-3:0] i_ras_even_dir_idx,
+    // Precomputed even-word 256-entry direction index: i_pc[BIM_BITS:3] + i_pc[2].
+    input logic [BIM_BITS-3:0] i_pc_even_dir_idx = '0,
+    // Speculative global direction history (24 newest bits from tage_history)
+    // registered locally into folded index/tag flops for zero-depth F0 lookup.
+    input logic [23:0] i_ghr_hist_lo = '0,
+    output logic [BIM_BITS-3:0] o_ghr_idx_fold,
+    output logic [5:0] o_ghr_tag_fold,
+
+    // PD-stage training port for the tagged F0 GHR direction override table.
+    input logic                i_ghr_train_valid = 1'b0,
+    input logic [BIM_BITS+6:1] i_ghr_train_pc = '0,
+    input logic [BIM_BITS-3:0] i_ghr_train_idx_fold = '0,
+    input logic [         5:0] i_ghr_train_tag_fold = '0,
+    input logic                i_ghr_train_taken = 1'b0,
+    input logic                i_ghr_train_alloc = 1'b0,
 
     // Winning predicted-taken result across words W and W+1 (W has priority)
     output logic                o_taken,
@@ -80,6 +108,10 @@ module fetch_btb_2w #(
     output logic                o_is_return_raw,        // bank-selected, unqualified by o_taken
     output logic                o_is_jump,
     output logic                o_strong,
+    // PC-only prediction for the TAGE alternate, independent of steering.
+    output logic                o_base_taken,
+    output logic [         1:0] o_base_pos,
+    output logic                o_base_compressed,
     output logic                o_target_halfword,      // stored target bit 1 (halfword-aligned)
     output logic                o_is_span,              // 32-bit branch at W+1 hi half (pos 3)
     output logic                o_need_word1,           // non-spanning hit requiring W+1
@@ -136,6 +168,176 @@ module fetch_btb_2w #(
   localparam logic [1:0] WeaklyNotTaken = 2'b01;
   localparam logic [1:0] WeaklyTaken = 2'b10;
   localparam logic [1:0] StronglyTaken = 2'b11;
+
+  // Tagged F0 GHR direction override table (2 banks x 256 entries, 6-bit tag
+  // + halfword bit + 2-bit saturating counter = 10 bits/entry). Overrides
+  // conditional BTB entries on a tag hit; allocates only on PD direction
+  // redirects and updates matching entries at PD accept.
+  localparam int unsigned GhrHistBits = 24;
+  localparam int unsigned GhrTagBits = 6;
+  localparam int unsigned GhrEntryBits = 1 + 1 + GhrTagBits + 2;
+
+  typedef struct packed {
+    logic                  valid;
+    logic                  hw;
+    logic [GhrTagBits-1:0] tag;
+    logic [1:0]            ctr;
+  } ghr_entry_t;
+
+  function automatic logic [EvenDirBits-1:0] fold_ghr_idx(input logic [GhrHistBits-1:0] hist);
+    fold_ghr_idx = '0;
+    for (int b = 0; b < GhrHistBits; b++) begin
+      fold_ghr_idx[b%EvenDirBits] = fold_ghr_idx[b%EvenDirBits] ^ hist[b];
+    end
+  endfunction
+
+  function automatic logic [GhrTagBits-1:0] fold_ghr_tag(input logic [GhrHistBits-1:0] hist);
+    logic [GhrTagBits-1:0] f6;
+    logic [GhrTagBits-2:0] f5;
+    f6 = '0;
+    f5 = '0;
+    for (int b = 0; b < GhrHistBits; b++) begin
+      f6[b%GhrTagBits]     = f6[b%GhrTagBits] ^ hist[b];
+      f5[b%(GhrTagBits-1)] = f5[b%(GhrTagBits-1)] ^ hist[b];
+    end
+    fold_ghr_tag = f6 ^ {f5, 1'b0};
+  endfunction
+
+  function automatic logic [1:0] sat_update_2b(input logic [1:0] c, input logic taken);
+    if (taken) sat_update_2b = (c == StronglyTaken) ? StronglyTaken : (c + 2'b01);
+    else sat_update_2b = (c == StronglyNotTaken) ? StronglyNotTaken : (c - 2'b01);
+  endfunction
+
+  (* max_fanout = 32 *) logic [EvenDirBits-1:0] ghr_idx_fold_q;
+  (* max_fanout = 32 *) logic [GhrTagBits-1:0] ghr_tag_fold_q;
+  logic ghr_scrub_active_q;
+  logic [EvenDirBits-1:0] ghr_scrub_idx_q;
+  logic ghr_s1_valid_q;
+  logic ghr_s1_bank_q;
+  logic [EvenDirBits-1:0] ghr_s1_idx_q;
+  logic ghr_s1_hw_q;
+  logic [GhrTagBits-1:0] ghr_s1_tag_q;
+  logic ghr_s1_taken_q;
+  logic ghr_s1_alloc_q;
+  logic [1:0] ghr_s2_we_q;
+  logic [EvenDirBits-1:0] ghr_s2_idx_q;
+  logic [GhrEntryBits-1:0] ghr_s2_entry_q;
+  logic [1:0] ghr_ram_we;
+  logic [EvenDirBits-1:0] ghr_ram_waddr;
+  logic [GhrEntryBits-1:0] ghr_ram_wdata;
+
+  assign o_ghr_idx_fold = ghr_idx_fold_q;
+  assign o_ghr_tag_fold = ghr_tag_fold_q;
+  assign ghr_ram_we     = ghr_scrub_active_q ? 2'b11 : ghr_s2_we_q;
+  assign ghr_ram_waddr  = ghr_scrub_active_q ? ghr_scrub_idx_q : ghr_s2_idx_q;
+  assign ghr_ram_wdata  = ghr_scrub_active_q ? '0 : ghr_s2_entry_q;
+
+  // F0 lookup addresses and expected tags for the two word banks.
+  // Keep lookup indices, expected tags, and RAM read outputs as explicit
+  // boundaries so synthesis packs each stage into one LUT level.
+  logic [EvenDirBits-1:0] ghr_bank_row[2];
+  (* keep = "true" *) logic [EvenDirBits-1:0] ghr_lookup_idx[2];
+  (* keep = "true" *) logic [GhrTagBits-1:0] ghr_exp_tag[2];
+  (* keep = "true" *) logic [GhrEntryBits-1:0] ghr_rd_lookup[2];
+  logic [GhrEntryBits-1:0] ghr_rd_upd[2];
+
+  assign ghr_bank_row[0] = i_pc_even_dir_idx;
+  assign ghr_bank_row[1] = i_pc[BIM_BITS:3];
+  for (genvar b = 0; b < 2; b++) begin : gen_ghr_bank
+    assign ghr_lookup_idx[b] = ghr_bank_row[b] ^ ghr_idx_fold_q;
+    assign ghr_exp_tag[b] =
+        i_pc[BIM_BITS+GhrTagBits:BIM_BITS+1] ^ GhrTagBits'(ghr_bank_row[b]) ^ ghr_tag_fold_q;
+
+    sdp_dist_ram #(
+        .ADDR_WIDTH(EvenDirBits),
+        .DATA_WIDTH(GhrEntryBits)
+    ) u_ghr_lookup (
+        .i_clk,
+        .i_write_enable(ghr_ram_we[b]),
+        .i_write_address(ghr_ram_waddr),
+        .i_write_data(ghr_ram_wdata),
+        .i_read_address(ghr_lookup_idx[b]),
+        .o_read_data(ghr_rd_lookup[b])
+    );
+
+    sdp_dist_ram #(
+        .ADDR_WIDTH(EvenDirBits),
+        .DATA_WIDTH(GhrEntryBits)
+    ) u_ghr_upd (
+        .i_clk,
+        .i_write_enable(ghr_ram_we[b]),
+        .i_write_address(ghr_ram_waddr),
+        .i_write_data(ghr_ram_wdata),
+        .i_read_address(ghr_s1_idx_q),
+        .o_read_data(ghr_rd_upd[b])
+    );
+  end
+
+  // Two-stage pipelined training for the tagged F0 GHR override table.
+  logic [EvenDirBits-1:0] ghr_train_row;
+  logic [EvenDirBits-1:0] ghr_train_idx_comb;
+  logic [ GhrTagBits-1:0] ghr_train_tag_comb;
+  assign ghr_train_row = i_ghr_train_pc[BIM_BITS:3];
+  assign ghr_train_idx_comb = ghr_train_row ^ i_ghr_train_idx_fold;
+  assign ghr_train_tag_comb =
+      i_ghr_train_pc[BIM_BITS+GhrTagBits:BIM_BITS+1] ^ GhrTagBits'(ghr_train_row) ^
+      i_ghr_train_tag_fold;
+
+  ghr_entry_t ghr_s1_cur;
+  logic ghr_s1_bypass;
+  logic ghr_s1_hit;
+  logic ghr_s1_do_write;
+  ghr_entry_t ghr_s1_next;
+  assign ghr_s1_bypass = ghr_s2_we_q[ghr_s1_bank_q] && (ghr_s2_idx_q == ghr_s1_idx_q);
+  assign ghr_s1_cur = ghr_s1_bypass ? ghr_s2_entry_q :
+      (ghr_s1_bank_q ? ghr_rd_upd[1] : ghr_rd_upd[0]);
+  assign ghr_s1_hit = ghr_s1_cur.valid && (ghr_s1_cur.hw == ghr_s1_hw_q) &&
+      (ghr_s1_cur.tag == ghr_s1_tag_q);
+  assign ghr_s1_do_write = ghr_s1_valid_q && (ghr_s1_hit || ghr_s1_alloc_q);
+  always_comb begin
+    ghr_s1_next.valid = 1'b1;
+    ghr_s1_next.hw = ghr_s1_hw_q;
+    ghr_s1_next.tag = ghr_s1_tag_q;
+    ghr_s1_next.ctr = ghr_s1_hit ? sat_update_2b(ghr_s1_cur.ctr, ghr_s1_taken_q) :
+        (ghr_s1_taken_q ? WeaklyTaken : WeaklyNotTaken);
+  end
+
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      ghr_idx_fold_q     <= '0;
+      ghr_tag_fold_q     <= '0;
+      ghr_scrub_active_q <= 1'b1;
+      ghr_scrub_idx_q    <= '0;
+      ghr_s1_valid_q     <= 1'b0;
+      ghr_s2_we_q        <= 2'b00;
+    end else begin
+      ghr_idx_fold_q <= fold_ghr_idx(i_ghr_hist_lo);
+      ghr_tag_fold_q <= fold_ghr_tag(i_ghr_hist_lo);
+      if (i_invalidate_all) begin
+        ghr_scrub_active_q <= 1'b1;
+        ghr_scrub_idx_q    <= '0;
+        ghr_s1_valid_q     <= 1'b0;
+        ghr_s2_we_q        <= 2'b00;
+      end else if (ghr_scrub_active_q) begin
+        if (&ghr_scrub_idx_q) ghr_scrub_active_q <= 1'b0;
+        ghr_scrub_idx_q <= ghr_scrub_idx_q + EvenDirBits'(1);
+        ghr_s1_valid_q  <= 1'b0;
+        ghr_s2_we_q     <= 2'b00;
+      end else begin
+        ghr_s1_valid_q <= i_ghr_train_valid;
+        ghr_s2_we_q[0] <= ghr_s1_do_write && !ghr_s1_bank_q;
+        ghr_s2_we_q[1] <= ghr_s1_do_write && ghr_s1_bank_q;
+      end
+    end
+    ghr_s1_bank_q  <= i_ghr_train_pc[2];
+    ghr_s1_idx_q   <= ghr_train_idx_comb;
+    ghr_s1_hw_q    <= i_ghr_train_pc[1];
+    ghr_s1_tag_q   <= ghr_train_tag_comb;
+    ghr_s1_taken_q <= i_ghr_train_taken;
+    ghr_s1_alloc_q <= i_ghr_train_alloc;
+    ghr_s2_idx_q   <= ghr_s1_idx_q;
+    ghr_s2_entry_q <= ghr_s1_next;
+  end
 
   // Per-bank valid bits in FFs for single-cycle reset and invalidation.
   logic btb_valid[2][BankEntries];
@@ -208,8 +410,9 @@ module fetch_btb_2w #(
     logic bank_tag_payload_we;
     assign bank_we = i_update && (update_bank == 1'(b));
     // Allocate or rewrite tag and payload only on taken updates. A not-taken
-    // hit already matches the stored tag and payload, and a not-taken miss
-    // must not evict an active taken entry.
+    // hit already matches the stored tag and payload, and a same-region
+    // not-taken miss leaves the resident entry intact (an out-of-region
+    // update still clears btb_valid at the indexed row without tag compare).
     assign bank_tag_payload_we = bank_we && i_update_taken;
 
     sdp_dist_ram #(
@@ -393,18 +596,35 @@ module fetch_btb_2w #(
   logic [1:0] bank_w1_taken;
   logic [1:0] bank_w1_steer;
   logic [1:0] bank_w1_span_taken;
+  (* keep = "true" *)logic [1:0] bank_dir_taken;
   for (genvar b = 0; b < 2; b++) begin : gen_bank_taken
-    assign bank_w0_match[b] =
-        (&bank_upper_eq_l2[b]) && bank_counter_lookup[b][1] && bank_w0_elig[b];
-    assign bank_meta_ok[b] = bank_valid_lookup[b] && bank_counter_lookup[b][1] && bank_same_tier[b];
+    ghr_entry_t ghr_e;
+    logic bank_is_jump_b;
+    (* keep = "true" *) logic ghr_eq_lo;
+    (* keep = "true" *) logic ghr_eq_hi;
+    (* keep = "true" *) logic ghr_meta_ok;
+    assign ghr_e = ghr_rd_lookup[b];
+    assign bank_is_jump_b = bank_payload_lookup[b][PayloadBits-1];
+    assign ghr_eq_lo = (ghr_e.tag[2:0] == ghr_exp_tag[b][2:0]);
+    assign ghr_eq_hi = (ghr_e.tag[5:3] == ghr_exp_tag[b][5:3]);
+    assign ghr_meta_ok =
+        !ghr_scrub_active_q && !bank_is_jump_b && ghr_e.valid && (ghr_e.hw == bank_hw_lookup[b]);
+    // Override only on strong (2-sample confirmed) entries so transient or
+    // cold single-event redirects stay neutral until confirmed by PD.
+    assign bank_dir_taken[b] =
+        (ghr_meta_ok && ghr_eq_lo && ghr_eq_hi && (ghr_e.ctr[1] == ghr_e.ctr[0])) ?
+        ghr_e.ctr[1] : bank_counter_lookup[b][1];
+
+    assign bank_w0_match[b] = (&bank_upper_eq_l2[b]) && bank_dir_taken[b] && bank_w0_elig[b];
+    assign bank_meta_ok[b] = bank_valid_lookup[b] && bank_dir_taken[b] && bank_same_tier[b];
     assign bank_meta_w0_ok[b] =
-        bank_valid_lookup[b] && bank_counter_lookup[b][1] && bank_same_tier[b] && bank_w0_elig[b];
+        bank_valid_lookup[b] && bank_dir_taken[b] && bank_same_tier[b] && bank_w0_elig[b];
     assign bank_meta_w0_span_ok[b] =
-        bank_valid_lookup[b] && bank_counter_lookup[b][1] && bank_same_tier[b] && bank_is_span[b];
+        bank_valid_lookup[b] && bank_dir_taken[b] && bank_same_tier[b] && bank_is_span[b];
     assign bank_meta_w1_steer_ok[b] =
-        bank_valid_lookup[b] && bank_counter_lookup[b][1] && bank_same_tier[b] && !bank_is_span[b];
+        bank_valid_lookup[b] && bank_dir_taken[b] && bank_same_tier[b] && !bank_is_span[b];
     assign bank_meta_w1_span_ok[b] =
-        bank_valid_lookup[b] && bank_counter_lookup[b][1] && bank_same_tier[b] && bank_is_span[b];
+        bank_valid_lookup[b] && bank_dir_taken[b] && bank_same_tier[b] && bank_is_span[b];
 
     assign bank_w0_raw_taken[b] = bank_valid_lookup[b] && bank_w0_match[b];
     assign bank_w0_taken[b] = (&bank_upper_eq_l2[b]) && bank_meta_w0_ok[b];
@@ -465,6 +685,17 @@ module fetch_btb_2w #(
   assign o_is_return_raw = sel_bank1 ? bank_is_ret[1] : bank_is_ret[0];
   assign o_is_jump = bank_payload_lookup[sel_bank1][PayloadBits-1];
   assign o_strong = &bank_counter_lookup[sel_bank1];
+  // The PC-only winner observes the same hit, wrap and tier rules. A
+  // taken W0 blocks W1 even if W0 subsequently fails tier or F1 validation.
+  logic base_w0;
+  logic base_w1;
+  assign base_w0 = w0_hit && bank_counter_lookup[w0_is_odd][1];
+  assign base_w1 = w1_hit && bank_counter_lookup[!w0_is_odd][1];
+  assign o_base_taken = base_w0 ? bank_same_tier[w0_is_odd] :
+      (base_w1 && bank_same_tier[!w0_is_odd]);
+  assign o_base_pos = {!base_w0, base_w0 ? w0_hw : w1_hw};
+  assign o_base_compressed = base_w0 ? w0_comp : w1_comp;
+
   assign o_target_halfword = sel_bank1 ? bank_tgt_halfword[1] : bank_tgt_halfword[0];
 
   assign o_w0_hit = w0_hit;
@@ -527,7 +758,8 @@ module fetch_btb_2w #(
 
   always_comb begin
     if (!early_tag_matches) begin
-      // Keep the resident counter on a not-taken miss so the entry is preserved.
+      // Keep the resident counter on a not-taken miss so a same-region entry is
+      // preserved (out-of-region updates clear btb_valid unconditionally).
       early_next_counter = i_early_update_taken ? WeaklyTaken : early_cnt_rd;
     end else if (i_early_update_taken) begin
       early_next_counter = (early_cnt_rd == StronglyTaken) ? StronglyTaken : (early_cnt_rd + 2'b01);
@@ -567,13 +799,18 @@ module fetch_btb_2w #(
   end
 
 `ifndef SYNTHESIS
+  localparam int unsigned GhrBankEntries = 1 << EvenDirBits;
   logic reset_seen_q = 1'b0;
+  logic prev_rst_q = 1'b1;
+  logic [EvenDirBits-1:0] prev_ghr_idx_fold_q = '0;
+  logic [GhrTagBits-1:0] prev_ghr_tag_fold_q = '0;
   logic ref_valid[2][BankEntries];
   logic [TagBits-1:0] ref_tag[2][BankEntries];
   logic [1:0] ref_cnt[2][BankEntries];
   logic [1:0] ref_next_cnt;
   logic ref_match;
   logic ref_keep;
+  ghr_entry_t ref_ghr[2][GhrBankEntries];
 
   assign ref_match = ref_valid[update_bank][update_idx] &&
       (ref_tag[update_bank][update_idx] == update_tag);
@@ -594,27 +831,43 @@ module fetch_btb_2w #(
   end
 
   initial begin
+    if (GhrEntryBits != $bits(ghr_entry_t))
+      $error("fetch_btb_2w: GhrEntryBits does not match ghr_entry_t");
     for (int b = 0; b < 2; b++) begin
       for (int i = 0; i < BankEntries; i++) begin
         ref_valid[b][i] = 1'b0;
         ref_tag[b][i]   = '0;
         ref_cnt[b][i]   = '0;
       end
+      for (int i = 0; i < GhrBankEntries; i++) begin
+        ref_ghr[b][i] = '0;
+      end
     end
   end
 
   always_ff @(posedge i_clk) begin
+    prev_rst_q <= i_rst;
+    prev_ghr_idx_fold_q <= fold_ghr_idx(i_ghr_hist_lo);
+    prev_ghr_tag_fold_q <= fold_ghr_tag(i_ghr_hist_lo);
     if (i_rst) begin
       reset_seen_q <= 1'b1;
       for (int b = 0; b < 2; b++) begin
         for (int i = 0; i < BankEntries; i++) ref_valid[b][i] <= 1'b0;
+        for (int i = 0; i < GhrBankEntries; i++) ref_ghr[b][i] <= '0;
       end
     end else if (i_invalidate_all) begin
       for (int b = 0; b < 2; b++) begin
         for (int i = 0; i < BankEntries; i++) ref_valid[b][i] <= 1'b0;
+        for (int i = 0; i < GhrBankEntries; i++) ref_ghr[b][i] <= '0;
       end
-    end else if (i_update && (i_update_taken || !update_region_ok)) begin
-      ref_valid[update_bank][update_idx] <= update_region_ok;
+    end else begin
+      if (i_update && (i_update_taken || !update_region_ok)) begin
+        ref_valid[update_bank][update_idx] <= update_region_ok;
+      end
+      if (!ghr_scrub_active_q) begin
+        if (ghr_s2_we_q[0]) ref_ghr[0][ghr_s2_idx_q] <= ghr_s2_entry_q;
+        if (ghr_s2_we_q[1]) ref_ghr[1][ghr_s2_idx_q] <= ghr_s2_entry_q;
+      end
     end
     if (i_update && i_update_taken) begin
       ref_tag[update_bank][update_idx] <= update_tag;
@@ -627,6 +880,27 @@ module fetch_btb_2w #(
       if (!$isunknown({i_pc, i_pc_even_idx})) begin
         p_even_idx_matches_pc :
         assert (i_pc_even_idx == (i_pc[BTB_INDEX_BITS+1:3] + BankIndexBits'(i_pc[2])));
+      end
+      if (!$isunknown({i_pc, i_pc_even_dir_idx})) begin
+        p_even_dir_idx_matches_pc :
+        assert (i_pc_even_dir_idx == (i_pc[BIM_BITS:3] + EvenDirBits'(i_pc[2])));
+      end
+      if (!prev_rst_q && !$isunknown(
+              {ghr_idx_fold_q, ghr_tag_fold_q, prev_ghr_idx_fold_q, prev_ghr_tag_fold_q}
+          )) begin
+        p_ghr_fold_matches_prev_hist :
+        assert ((ghr_idx_fold_q == prev_ghr_idx_fold_q) && (ghr_tag_fold_q == prev_ghr_tag_fold_q));
+      end
+      if (ghr_scrub_active_q && !$isunknown({ghr_s1_valid_q, ghr_s2_we_q})) begin
+        p_ghr_scrub_blocks_train_pipe : assert (!ghr_s1_valid_q && (ghr_s2_we_q == 2'b00));
+      end
+      if (!ghr_scrub_active_q && ghr_s1_valid_q && !$isunknown(
+              {ghr_s1_bank_q, ghr_s1_idx_q, ghr_s1_cur, ghr_s2_we_q, ghr_s2_idx_q, ghr_s2_entry_q}
+          )) begin
+        p_ghr_train_bypass_matches_ref :
+        assert (ghr_s1_cur == ((ghr_s2_we_q[ghr_s1_bank_q] && (ghr_s2_idx_q == ghr_s1_idx_q)) ?
+                               ghr_entry_t'(ghr_s2_entry_q) :
+                               ref_ghr[ghr_s1_bank_q][ghr_s1_idx_q]));
       end
       if (i_update && !$isunknown(i_update_target[0])) begin
         p_update_target_halfword_aligned : assert (!i_update_target[0]);

@@ -24,7 +24,7 @@ module coherence_cluster_test_harness #(
     parameter int unsigned L1D_MISSES = 1,
     parameter int unsigned L1D_CACHE_BYTES = 1024,
     parameter int unsigned L1D_WAYS = 4,
-    // Ordered store records in the L1D: eight in the core, at most eight here.
+    // Ordered L1D store records. The power-of-two ring supports 2, 4 or 8.
     parameter int unsigned L1D_STORE_RECORDS = 8,
     parameter int unsigned HOME_CACHE_BYTES = 512,
     parameter int unsigned HOME_WAYS = 4,
@@ -309,8 +309,9 @@ module coherence_cluster_test_harness #(
   logic [L1D_STORE_RECORDS-1:0][ADDR_WIDTH-1:0] hart_block_addr;
   assign o_block_valid = 8'(hart_block_valid);
   assign o_block_addr  = (8 * ADDR_WIDTH)'(hart_block_addr);
-  if (L1D_STORE_RECORDS < 1 || L1D_STORE_RECORDS > 8) begin : gen_invalid_records
-    initial $fatal(1, "coherence_cluster_test_harness: L1D_STORE_RECORDS must be 1 to 8");
+  if (L1D_STORE_RECORDS != 2 && L1D_STORE_RECORDS != 4 &&
+      L1D_STORE_RECORDS != 8) begin : gen_invalid_records
+    initial $fatal(1, "coherence_cluster_test_harness: L1D_STORE_RECORDS must be 2, 4 or 8");
   end
   coherence_l1d #(
       .ADDR_WIDTH(ADDR_WIDTH),

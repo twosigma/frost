@@ -1601,6 +1601,83 @@ module reservation_station #(
         end
       end
     end
+
+`ifndef SYNTHESIS
+    // The ROB's circular order is independent of the station's allocation policy.
+    function automatic logic age_matches_rob(input int i, input int j);
+      logic [ReorderBufferTagWidth-1:0] di, dj;
+      di = rs_rob_tag[i] - i_rob_head_tag;
+      dj = rs_rob_tag[j] - i_rob_head_tag;
+      age_matches_rob = di != dj && age_tri[(i*(i-1))/2+j] == (dj < di);
+    endfunction
+
+`ifndef FORMAL
+    always @(posedge i_clk) begin
+      if (reset_seen_q && i_rst_n) begin
+        for (int i = 1; i < int'(DEPTH); i++) begin
+          for (int j = 0; j < i; j++) begin
+            if (rs_valid[i] && rs_valid[j]) begin
+              p_age_rob_order : assert (age_matches_rob(i, j))
+              else $error("RS: age of rows %0d and %0d disagrees with ROB order", i, j);
+            end
+          end
+        end
+      end
+    end
+`elsif RS_AGE_ROB_PROOF
+    // Arbitrary fixed pair. No other pair needs to be in order for the
+    // chosen one to preserve order as rows enter or leave the station.
+    (* anyconst *) logic [AgeIdxWidth-1:0] hi, lo;
+    always_comb assume (hi > lo);
+    wire [ReorderBufferTagWidth-1:0] hi_distance = rs_rob_tag[hi] - i_rob_head_tag;
+    wire [ReorderBufferTagWidth-1:0] lo_distance = rs_rob_tag[lo] - i_rob_head_tag;
+    always @(posedge i_clk) begin
+      if (reset_seen_q && i_rst_n && rs_valid[hi] && rs_valid[lo]) begin
+        p_age_rob_order : assert (age_matches_rob(int'(hi), int'(lo)));
+      end
+    end
+
+    // Standalone ROB contract. Dispatch appends in slot order and the head
+    // cannot retire past a waiting instruction. Tags can wrap or have gaps.
+    wire push1 = dispatch_fire && !i_flush_all && !i_flush_en;
+    wire push2 = dispatch_fire_2 && !i_flush_all && !i_flush_en;
+    wire [ReorderBufferTagWidth-1:0] d1 = dispatch_rob_tag - i_rob_head_tag;
+    wire [ReorderBufferTagWidth-1:0] d2 = dispatch_rob_tag_2 - i_rob_head_tag;
+    always @(posedge i_clk) begin
+      // The head advances by at most the two commit slots.
+      if (reset_seen_q && $past(i_rst_n))
+        assume (i_rob_head_tag - $past(i_rob_head_tag) <= ReorderBufferTagWidth'(2));
+      if (i_rst_n && !i_flush_all && i_flush_en) assume (!dispatch_valid && !dispatch_valid_2);
+      if (push2) assume (i_intent_1 == dispatch_valid);
+      // Dispatch cannot send more instructions than there are free rows.
+      if (i_rst_n && (push1 || push2)) assume (!(&rs_valid));
+      if (i_rst_n && push1 && push2) assume (!$onehot(~rs_valid));
+      if (i_rst_n && push1 && push2) assume (d1 < d2);
+      if (i_rst_n && rs_valid[hi]) begin
+        if (push1) assume (hi_distance < d1);
+        if (push2) assume (hi_distance < d2);
+      end
+      if (i_rst_n && rs_valid[lo]) begin
+        if (push1) assume (lo_distance < d1);
+        if (push2) assume (lo_distance < d2);
+      end
+      if (reset_seen_q && $past(i_rst_n && !i_flush_all && rs_valid[hi]))
+        assume (i_rob_head_tag - $past(i_rob_head_tag) <= $past(hi_distance));
+      if (reset_seen_q && $past(i_rst_n && !i_flush_all && rs_valid[lo]))
+        assume (i_rob_head_tag - $past(i_rob_head_tag) <= $past(lo_distance));
+      if (reset_seen_q && $past(i_rst_n && push1))
+        assume (i_rob_head_tag - $past(i_rob_head_tag) <= $past(d1));
+      if (reset_seen_q && $past(i_rst_n && push2))
+        assume (i_rob_head_tag - $past(i_rob_head_tag) <= $past(d2));
+      c_age_rob_wrap :
+      cover (reset_seen_q && i_rst_n && hi == 1 && lo == 0 &&
+             rs_valid[0] && rs_valid[1] && age_tri[0] &&
+             $past(i_rst_n && push1 && push2 && dispatch_rob_tag > dispatch_rob_tag_2) &&
+             rs_rob_tag[0] == $past(dispatch_rob_tag) &&
+             rs_rob_tag[1] == $past(dispatch_rob_tag_2));
+    end
+`endif
+`endif
   end else begin : gen_no_age_tri
     assign age_tri = '0;
   end
@@ -2024,6 +2101,21 @@ module reservation_station #(
           c_b2b_admission_reopen : cover ($past(!allow_reference_q && |b2b_valid_bank_0) &&
               allow_reference_q && |b2b_admitted_bank_0);
           c_b2b_admission_lane1 : cover (|b2b_admitted_bank_1 && $past(issue_fire_2));
+`ifdef RS_B2B_WAKEUP_PROOF
+          // Reopen on the same stalled producer. A new issue cannot
+          // stand in for the producer that saw the closed guard.
+          c_b2b_admission_resident :
+          cover ($past(admission_initialized && i_rst_n && !allow_reference_q &&
+                       |b2b_valid_bank_0 && stage2_valid && !stage2_accept &&
+                       !stage2_should_flush && !issue_fire) &&
+                 allow_reference_q && |b2b_admitted_bank_0 &&
+                 b2b_tag_bank_0[0] == $past(b2b_tag_bank_0[0]));
+          // Port 1 consumes a producer while a different one arrives.
+          c_b2b_admission_refill :
+          cover ($past(admission_initialized && i_rst_n && |b2b_valid_bank_1 &&
+                       stage2b_accept_any && issue_fire_2) && |b2b_admitted_bank_1 &&
+                 b2b_tag_bank_1[0] != $past(b2b_tag_bank_1[0]));
+`endif
 `endif
         end
       end
@@ -2215,47 +2307,20 @@ module reservation_station #(
 
   if (AGE_BRANCH_SCHED) begin : gen_age_branch_sched
     if (PREPARE_ISSUE_CONTROLS) begin : gen_cofac
-      (* keep = "true" *) logic [DEPTH-1:0] r_br_choice[4];
-      (* keep = "true" *) logic [DEPTH-1:0] r_alu0_choice[4];
+      // The four readiness masks share one branch class and age order.
+      // Resolve the pairwise priorities in parallel with the wakeup matches.
       for (genvar valids = 0; valids < 4; valids++) begin : gen_valid_choice
-        localparam bit Valid0 = (valids & 1) != 0;
-        localparam bit Valid1 = (valids & 2) != 0;
-        for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_split
-          wire base = rs_valid[entry] && !(rs_is_divide[entry] && divide_blocked);
-          wire src1_cdb_v = (Valid0 && Valid1) ? src1_cdb_both[entry] :
-              Valid0 ? src1_cdb0_match[entry] :
-              Valid1 ? src1_cdb1_match[entry] : 1'b0;
-          wire src2_cdb_v = (Valid0 && Valid1) ? src2_cdb_both[entry] :
-              Valid0 ? src2_cdb0_match[entry] :
-              Valid1 ? src2_cdb1_match[entry] : 1'b0;
-          wire src1_rep = ISSUE_REPAIR_BYPASS && !ALLOC_INDEXED_REPAIR &&
-              (src1_repair_sel[entry] != 3'd0);
-          wire src2_rep = ISSUE_REPAIR_BYPASS && !ALLOC_INDEXED_REPAIR &&
-              (src2_repair_sel[entry] != 3'd0);
-          wire src3_ok = !HAS_SRC3 || rs_src3_ready[entry] || (src3_repair_sel[entry] != 3'd0) ||
-              (Valid0 && !rs_src3_ready[entry] && !src3_cdb_pend[entry] &&
-               rs_src3_tag[entry] == entry_cdb_tag[entry]) ||
-              (LANE1_ISSUE_BYPASS && Valid1 &&
-               !rs_src3_ready[entry] && !src3_cdb_pend[entry] &&
-               rs_src3_tag[entry] == entry_cdb_2_tag[entry]);
-          assign r_br_choice[valids][entry] = base && rs_is_branch_class[entry] &&
-              (src1_b2b_or_ready[entry] || src1_rep || src1_cdb_v) &&
-              (src2_b2b_or_ready[entry] || src2_rep || src2_cdb_v) && src3_ok;
-          assign r_alu0_choice[valids][entry] = base && !rs_is_branch_class[entry] &&
-              (src1_b2b_or_ready[entry] || src1_rep || src1_cdb_v) &&
-              (src2_b2b_or_ready[entry] || src2_rep || src2_cdb_v) && src3_ok;
-        end
         rs_age_branch_selector #(
             .DEPTH(DEPTH),
             .B2B_PORT1(B2B_PORT1),
             .USE_POP1(1'b1),
             .FAST_VALID(1'b1),
-            .PRE_SPLIT(1'b1)
+            .PRE_SPLIT(1'b0)
         ) u_age_br_sel (
             .i_ready_p0(issue_ready_choice_b2b[valids]),
             .i_ready_p1(issue_ready_choice[valids]),
-            .i_r_br_pre(r_br_choice[valids]),
-            .i_r_alu0_pre(r_alu0_choice[valids]),
+            .i_r_br_pre('0),
+            .i_r_alu0_pre('0),
             .i_branch_class(rs_is_branch_class),
             .i_age_tri(age_tri),
             .o_p0_oh(age_p0_oh_choice[valids]),
@@ -2342,11 +2407,11 @@ module reservation_station #(
       end
     end
     wire f_age_tri_transitive = &f_age_pair_trans_ok;
-    // formal/rs_age_branch_selector.sby (sel_equiv_d16_presplit_prove +
-    // sel_p1_d16_presplit_prove) proves unconditionally from f_age_tri_transitive
-    // alone (zero extra assumes) that o_p0_valid == |o_p0_oh and o_p1_valid ==
-    // |o_p1_oh for every subset of rs_valid. Conjoining those discharged
-    // consequences inside this single assume keeps the exact 560-triple contract
+    // The D16 sel_equiv and sel_p1 tasks in rs_age_branch_selector.sby
+    // prove both B2B_PORT1 settings from f_age_tri_transitive alone. For
+    // every subset of rs_valid, o_p0_valid == |o_p0_oh and o_p1_valid ==
+    // |o_p1_oh. Including these consequences in this single assumption
+    // keeps the exact 560-triple contract
     // without forcing unreset local proofs to re-prove GT_16.
     wire f_age_selector_valid_conseq =
         (!PREPARE_ISSUE_CONTROLS ||
@@ -2458,8 +2523,11 @@ module reservation_station #(
       (* keep = "true", dont_touch = "true" *) logic [GroupIdxWidth-1:0] group_idx_src1_hi;
       (* keep = "true", dont_touch = "true" *) logic [GroupIdxWidth-1:0] group_idx_src2_lo;
       (* keep = "true", dont_touch = "true" *) logic [GroupIdxWidth-1:0] group_idx_src2_hi;
-      (* keep = "true", dont_touch = "true" *) logic [3:0] issue_b2b_lo, issue_b2b_hi;
-      (* keep = "true", dont_touch = "true" *) logic [3:0] issue_bypass_lo, issue_bypass_hi;
+      // These two half-word selects implement the same function. Preserve
+      // the mux boundary during synthesis, but allow implementation to
+      // remove a buffer between copies or replicate the driver.
+      (* keep = "true", max_fanout = 32 *) logic [3:0] issue_b2b_lo, issue_b2b_hi;
+      (* keep = "true", max_fanout = 32 *) logic [3:0] issue_bypass_lo, issue_bypass_hi;
       (* keep = "true" *) logic [ValW-1:0] issue_src1_non_b2b;
       (* keep = "true" *) logic [ValW-1:0] issue_src2_non_b2b;
 
@@ -2506,18 +2574,37 @@ module reservation_station #(
             assign pick_choice[valids][2*g+:2] = g_pick;
           end
           assign group_any_choice[valids][g] = |ready_bits;
-          assign group_b2b_choice[valids][4*g+:4] = {
-            g_s2_b1[pick_choice[valids][2*g+:2]],
-            g_s2_b0[pick_choice[valids][2*g+:2]],
-            g_s1_b1[pick_choice[valids][2*g+:2]],
-            g_s1_b0[pick_choice[valids][2*g+:2]]
-          };
-          assign group_bypass_choice[valids][4*g+:4] = {
-            g_s2_c1[pick_choice[valids][2*g+:2]],
-            g_s2_c0[pick_choice[valids][2*g+:2]],
-            g_s1_c1[pick_choice[valids][2*g+:2]],
-            g_s1_c0[pick_choice[valids][2*g+:2]]
-          };
+          if (AGE_BRANCH_SCHED) begin : gen_grant
+            // The rank output is one-hot or empty even if the age
+            // relation contains a cycle. Preserve the encoded selector's
+            // row-zero fallback whenever no bit wins.
+            wire [3:0] grant = ready_bits | {3'b0, (g == 0) && !(|age_p0_oh_choice[valids])};
+            assign group_b2b_choice[valids][4*g+:4] = {
+              |(g_s2_b1 & grant),
+              |(g_s2_b0 & grant),
+              |(g_s1_b1 & grant),
+              |(g_s1_b0 & grant)
+            };
+            assign group_bypass_choice[valids][4*g+:4] = {
+              |(g_s2_c1 & grant),
+              |(g_s2_c0 & grant),
+              |(g_s1_c1 & grant),
+              |(g_s1_c0 & grant)
+            };
+          end else begin : gen_picked
+            assign group_b2b_choice[valids][4*g+:4] = {
+              g_s2_b1[pick_choice[valids][2*g+:2]],
+              g_s2_b0[pick_choice[valids][2*g+:2]],
+              g_s1_b1[pick_choice[valids][2*g+:2]],
+              g_s1_b0[pick_choice[valids][2*g+:2]]
+            };
+            assign group_bypass_choice[valids][4*g+:4] = {
+              g_s2_c1[pick_choice[valids][2*g+:2]],
+              g_s2_c0[pick_choice[valids][2*g+:2]],
+              g_s1_c1[pick_choice[valids][2*g+:2]],
+              g_s1_c0[pick_choice[valids][2*g+:2]]
+            };
+          end
         end
         if (AGE_BRANCH_SCHED) begin : gen_age_group_idx
           assign any_ready_choice[valids] = age_p0_valid_choice[valids];
@@ -2526,10 +2613,8 @@ module reservation_station #(
             win_b2b_choice[valids] = '0;
             win_bypass_choice[valids] = '0;
             for (int g = 0; g < int'(NumGroupSlots); g++) begin
-              if (group_idx_choice[valids] == GroupIdxWidth'(g)) begin
-                win_b2b_choice[valids] = group_b2b_choice[valids][4*g+:4];
-                win_bypass_choice[valids] = group_bypass_choice[valids][4*g+:4];
-              end
+              win_b2b_choice[valids] |= group_b2b_choice[valids][4*g+:4];
+              win_bypass_choice[valids] |= group_bypass_choice[valids][4*g+:4];
             end
           end
         end else begin : gen_lowest_group_idx
@@ -2582,6 +2667,37 @@ module reservation_station #(
       assign issue_bypass_hi = issue_valid_case[1] ?
           (issue_valid_case[0] ? win_bypass_choice[3] : win_bypass_choice[2]) :
           (issue_valid_case[0] ? win_bypass_choice[1] : win_bypass_choice[0]);
+
+`ifdef COHERENT_RS_CONTROL_LOCAL_PROOF
+      if (AGE_BRANCH_SCHED) begin : gen_primary_forwarding_proof
+        // Scan the live grant outside the prepared group reductions. A
+        // missing winner must still select row zero for both halves.
+        wire [3:0] f_b2b = {
+          src2_b2b_1[issue_idx_scan], src2_b2b_0[issue_idx_scan],
+          src1_b2b_1[issue_idx_scan], src1_b2b_0[issue_idx_scan]
+        };
+        wire [3:0] f_bypass = {
+          src2_cdb_bypass_l1[issue_idx_scan], src2_cdb_bypass[issue_idx_scan],
+          src1_cdb_bypass_l1[issue_idx_scan], src1_cdb_bypass[issue_idx_scan]
+        };
+        always_comb begin
+          p_primary_index_exact : assert (issue_idx == issue_idx_scan);
+          p_primary_b2b_exact : assert (issue_b2b_lo == f_b2b && issue_b2b_hi == f_b2b);
+          p_primary_bypass_exact :
+          assert (issue_bypass_lo == f_bypass && issue_bypass_hi == f_bypass);
+        end
+      end
+`endif
+`ifndef SYNTHESIS
+`ifndef FORMAL
+      always @(posedge i_clk) begin
+        if (reset_seen_q && i_rst_n && issue_fire) begin
+          p_forward_halves_match :
+          assert (issue_bypass_lo === issue_bypass_hi && issue_b2b_lo === issue_b2b_hi);
+        end
+      end
+`endif
+`endif
 
       for (genvar g = 0; g < NumGroupSlots; g++) begin : gen_group_pick
         wire [1:0] pick_0 = pick_choice[0][2*g+:2];
@@ -3399,7 +3515,7 @@ module reservation_station #(
       localparam int unsigned Issue2Window =
           (ISSUE2_WINDOW == 0 || ISSUE2_WINDOW > DEPTH) ? DEPTH : ISSUE2_WINDOW;
       logic [$clog2(Issue2Window)-1:0] issue_idx_2_window;
-      logic [Issue2Window-1:0] issue_sel_2_window;
+      (* max_fanout = 48 *) logic [Issue2Window-1:0] issue_sel_2_window;
       logic coherent_issue2_use_imm;
       logic [ReorderBufferTagWidth-1:0] coherent_issue2_rob_tag;
       logic coherent_issue2_writes_cdb_hint;
@@ -3451,8 +3567,10 @@ module reservation_station #(
         if (B2B_PORT1) begin : gen_coherent_issue2_b2b
           (* keep = "true" *) logic [3:0] issue2_b2b_choice[4];
           (* keep = "true" *) logic [3:0] shift_uses_imm_choice;
-          (* keep = "true", dont_touch = "true" *) logic [3:0] b2b_lo;
-          (* keep = "true", dont_touch = "true" *) logic [3:0] b2b_hi;
+          // As on port 0, allow the two halves to share a driver. The
+          // low half also selects the six shift-amount bits.
+          (* keep = "true", max_fanout = 32 *) logic [3:0] b2b_lo;
+          (* keep = "true", max_fanout = 32 *) logic [3:0] b2b_hi;
           for (genvar valids = 0; valids < 4; valids++) begin : gen_b2b_choice
             assign issue2_b2b_choice[valids] = {
               |(src2_b2b_1[Issue2Window-1:0] & onehot_choice[valids]),
@@ -3469,6 +3587,15 @@ module reservation_station #(
           assign b2b_hi = live_case[1] ?
               (live_case[0] ? issue2_b2b_choice[3] : issue2_b2b_choice[2]) :
               (live_case[0] ? issue2_b2b_choice[1] : issue2_b2b_choice[0]);
+`ifndef SYNTHESIS
+`ifndef FORMAL
+          always @(posedge i_clk) begin
+            if (reset_seen_q && i_rst_n && issue_fire_2) begin
+              p_issue2_forward_halves_match : assert (b2b_lo === b2b_hi);
+            end
+          end
+`endif
+`endif
           assign coherent_issue2_b2b_lo  = b2b_lo;
           assign coherent_issue2_b2b_hi  = b2b_hi;
           assign coherent_shift_uses_imm = shift_uses_imm_choice[live_case];
@@ -3490,12 +3617,12 @@ module reservation_station #(
         if (AGE_BRANCH_SCHED) begin : gen_formal_age_ref
           logic [AgeIdxWidth-1:0] f_age_idx;
           logic [DEPTH-1:0] f_age_oh;
-          logic [DEPTH-1:0] f_age_p0_oh_unused;
+          logic [DEPTH-1:0] f_age_p0_oh;
           logic f_age_p0_valid_unused;
           logic [AgeNumGroups*2-1:0] f_age_p0_pick_unused;
           logic [AgeGroupIdxWidth-1:0] f_age_p0_gidx_unused;
-          // Compare the 4-way CDB-cofactored PRE_SPLIT=1 selector against a
-          // live-readiness PRE_SPLIT=0 instance; formal/rs_age_branch_selector.sby
+          // Compare the four prepared masks with a live-readiness instance
+          // using separate branch and ALU ranks. formal/rs_age_branch_selector.sby
           // separately proves USE_POP1=1, FAST_VALID=1, PRE_SPLIT=0/1 against
           // the textbook golden reference under exhaustive transitivity.
           rs_age_branch_selector #(
@@ -3503,15 +3630,15 @@ module reservation_station #(
               .B2B_PORT1(B2B_PORT1),
               .USE_POP1(1'b1),
               .FAST_VALID(1'b1),
-              .PRE_SPLIT(1'b0)
+              .PRE_SPLIT(1'b1)
           ) formal_selector (
               .i_ready_p0(entry_ready_unranked),
               .i_ready_p1(entry_ready_port1),
-              .i_r_br_pre('0),
-              .i_r_alu0_pre('0),
+              .i_r_br_pre(entry_ready_unranked & rs_is_branch_class),
+              .i_r_alu0_pre(entry_ready_unranked & ~rs_is_branch_class),
               .i_branch_class(rs_is_branch_class),
               .i_age_tri(age_tri),
-              .o_p0_oh(f_age_p0_oh_unused),
+              .o_p0_oh(f_age_p0_oh),
               .o_p0_valid(f_age_p0_valid_unused),
               .o_p0_group_pick(f_age_p0_pick_unused),
               .o_p0_group_idx(f_age_p0_gidx_unused),
@@ -3519,6 +3646,9 @@ module reservation_station #(
               .o_p1_idx(f_age_idx),
               .o_p1_oh(f_age_oh)
           );
+          always_comb begin
+            p_primary_grant_exact : assert (age_p0_oh_live == f_age_p0_oh);
+          end
           assign f_index  = $clog2(Issue2Window)'(f_age_idx);
           assign f_onehot = f_age_oh[Issue2Window-1:0];
         end else begin : gen_formal_lowest_ref
@@ -3558,7 +3688,7 @@ module reservation_station #(
         if (AGE_BRANCH_SCHED) begin : gen_sim_age_ref
           logic [AgeIdxWidth-1:0] ref_age_idx;
           logic [DEPTH-1:0] ref_age_oh;
-          logic [DEPTH-1:0] ref_age_p0_oh_unused;
+          logic [DEPTH-1:0] ref_age_p0_oh;
           logic ref_age_p0_valid_unused;
           logic [AgeNumGroups*2-1:0] ref_age_p0_pick_unused;
           logic [AgeGroupIdxWidth-1:0] ref_age_p0_gidx_unused;
@@ -3567,15 +3697,15 @@ module reservation_station #(
               .B2B_PORT1(B2B_PORT1),
               .USE_POP1(1'b0),
               .FAST_VALID(1'b0),
-              .PRE_SPLIT(1'b0)
+              .PRE_SPLIT(1'b1)
           ) reference_selector (
               .i_ready_p0(entry_ready_unranked),
               .i_ready_p1(entry_ready_port1),
-              .i_r_br_pre('0),
-              .i_r_alu0_pre('0),
+              .i_r_br_pre(entry_ready_unranked & rs_is_branch_class),
+              .i_r_alu0_pre(entry_ready_unranked & ~rs_is_branch_class),
               .i_branch_class(rs_is_branch_class),
               .i_age_tri(age_tri),
-              .o_p0_oh(ref_age_p0_oh_unused),
+              .o_p0_oh(ref_age_p0_oh),
               .o_p0_valid(ref_age_p0_valid_unused),
               .o_p0_group_pick(ref_age_p0_pick_unused),
               .o_p0_group_idx(ref_age_p0_gidx_unused),
@@ -3585,6 +3715,15 @@ module reservation_station #(
           );
           assign reference_index  = $clog2(Issue2Window)'(ref_age_idx);
           assign reference_onehot = ref_age_oh[Issue2Window-1:0];
+
+          // Check branch priority and age against a selector that ranks
+          // the two ready classes separately, without the CDB case mux.
+          always @(posedge i_clk) begin
+            if (reset_seen_q && !$isunknown(
+                    {live_case, entry_ready_unranked, rs_is_branch_class, age_tri}
+                ))
+              p_primary_rank_exact : assert (age_p0_oh_live == ref_age_p0_oh);
+          end
         end else begin : gen_sim_lowest_ref
           rs_issue2_selector #(
               .DEPTH(Issue2Window),
@@ -3676,6 +3815,7 @@ module reservation_station #(
             .NUM_WRITE_PORTS(2)
         ) reference_store (
             .i_clk,
+            .i_read_check_enable(reset_seen_q),
             .i_write_enable({dispatch_fire_2, dispatch_fire}),
             .i_write_address({alloc_idx_2, free_idx}),
             .i_read_address(issue_idx_2),
@@ -3683,12 +3823,8 @@ module reservation_station #(
             .i_write_data({payload_wr_data_2, payload_wr_data}),
             .o_read_data(reference_payload)
         );
-        // The local guard requires a sampled reset. System simulations also
-        // wait for the testbench's driven reset interval.
-        logic second_payload_reset_seen_q = 1'b0;
-        always_ff @(posedge i_clk) if (!i_rst_n) second_payload_reset_seen_q <= 1'b1;
         always @(posedge i_clk) begin
-          if (second_payload_reset_seen_q && i_rst_n && issue_fire_2) begin
+          if (reset_seen_q && i_rst_n && issue_fire_2) begin
             p_second_payload_mask : assert (issue_sel_2_ohread == (PayloadRows'(1) << issue_idx_2));
             p_second_payload_exact : assert (payload_rd_data_b == reference_payload);
           end
@@ -3704,6 +3840,11 @@ module reservation_station #(
             .NUM_WRITE_PORTS(2)
         ) u_payload_ram_2 (
             .i_clk,
+`ifndef SYNTHESIS
+`ifndef FORMAL
+            .i_read_check_enable(reset_seen_q),
+`endif
+`endif
             .i_write_enable ({dispatch_fire_2, dispatch_fire}),
             .i_write_address({alloc_idx_2, free_idx}),
             .i_read_address (issue_idx_2),
@@ -5281,11 +5422,9 @@ module reservation_station #(
   // after it load on every i_fu_ready cycle instead (see the comment there).
   // These keep the issue_fire load, so they hold the last issued packet's
   // value while stage 2 is empty:
-  //   - stage2_is_jalr, and stage2_op in the station built with
-  //     DIVIDE_ISSUE_GATE: their outputs are read without stage2_valid;
-  //   - stage2_is_sc and the branch tag copies (stage2_branch_predicate_tag,
-  //     stage2_branch_payload_tag): read only under stage2_valid, and left
-  //     on issue_fire.
+  //   - The divider issue gate reads stage2_op even while the stage is empty.
+  //   - The wrapper qualifies stage2_is_jalr with stage2_valid, as it does
+  //     for stage2_is_sc and the branch predicate and payload tag copies.
 
   always_ff @(posedge i_clk) begin
     if (!i_rst_n) begin
@@ -5482,9 +5621,8 @@ module reservation_station #(
     end
   endgenerate
 
-  // o_issue_is_jalr reaches int_rs_fu_ready without a stage2_valid gate in
-  // tomasulo_wrapper (alu_result_via_alu2), so this bit keeps the issue_fire
-  // load: its value while stage2 is empty is the last issued packet's.
+  // Keep the JALR bit with the issued packet. The wrapper checks it only
+  // for a staged instruction when deciding whether ALU2 may take a writer.
   always_ff @(posedge i_clk) begin
     if (i_rst_n && issue_fire) stage2_is_jalr <= pl_is_jalr;
   end

@@ -29,7 +29,6 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import fnmatch
 import json
-import os
 import re
 import shlex
 import shutil
@@ -40,13 +39,18 @@ import time
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from pathlib import Path
+from functools import cache
+from pathlib import Path, PurePosixPath
 from typing import TypedDict
 
+from subprocess_workers import bounded_subprocess_workers
 import sby_config
 
 ROOT = Path(__file__).resolve().parents[1]
-TIMEOUT_SECONDS = 60
+# Wall-clock watchdogs for a stuck tool. Full RTL lowering can be CPU-heavy
+# even for one view, and several views or fast test files may run together.
+TIMEOUT_SECONDS = 600
+SOURCE_PROJECTION_TIMEOUT_SECONDS = 120
 UNROLL_LIMIT = 1 << 24
 WARNING_ERRORS = (
     "implicit-net",
@@ -85,6 +89,66 @@ class SlangCase:
     tasks: tuple[str, ...] = ()
     ast_only: bool = True
     source_projection: tuple[Path, Path] | None = None
+    staged_files: tuple[tuple[str, Path], ...] = ()
+
+
+def validate_staged_files(
+    staged_files: Sequence[tuple[str, Path]],
+) -> tuple[tuple[str, Path], ...]:
+    """Validate a staged destination map and reject ambiguous same-basename targets."""
+    seen_dest: dict[str, Path] = {}
+    seen_basename: dict[str, tuple[str, Path]] = {}
+    normalized: list[tuple[str, Path]] = []
+    for raw_dest, raw_src in staged_files:
+        dest_path = PurePosixPath(raw_dest)
+        if (
+            not raw_dest
+            or dest_path.is_absolute()
+            or not dest_path.parts
+            or any(part in ("", ".", "..") for part in dest_path.parts)
+        ):
+            raise ValueError(f"invalid staged destination: {raw_dest!r}")
+        dest = dest_path.as_posix()
+        resolved = raw_src.resolve()
+        if dest in seen_dest:
+            raise ValueError(
+                f"ambiguous staged destination {dest!r}: {seen_dest[dest]} vs {resolved}"
+            )
+        basename = dest_path.name
+        if basename in seen_basename:
+            prev_dest, prev_src = seen_basename[basename]
+            raise ValueError(
+                f"ambiguous staged basename {basename!r}: "
+                f"{prev_dest!r} ({prev_src}) vs {dest!r} ({resolved})"
+            )
+        seen_dest[dest] = resolved
+        seen_basename[basename] = (dest, resolved)
+        normalized.append((dest, resolved))
+    return tuple(sorted(normalized, key=lambda item: item[0]))
+
+
+def stage_files(
+    staged_files: Sequence[tuple[str, Path]], stage_dir: Path
+) -> tuple[tuple[str, ...], dict[Path, Path], dict[str, Path]]:
+    """Materialize staged files into stage_dir and return explicit include paths."""
+    validated = validate_staged_files(staged_files)
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    staged_by_source: dict[Path, Path] = {}
+    staged_by_dest: dict[str, Path] = {}
+    include_dirs: list[Path] = [stage_dir]
+    seen_dirs: set[Path] = {stage_dir}
+    for dest, src in validated:
+        if not src.is_file():
+            raise FileNotFoundError(f"staged source file does not exist: {src}")
+        target = stage_dir / dest
+        if target.parent not in seen_dirs:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            seen_dirs.add(target.parent)
+            include_dirs.append(target.parent)
+        shutil.copyfile(src, target)
+        staged_by_dest[dest] = target
+        staged_by_source[src] = target
+    return tuple("-I" + str(d) for d in include_dirs), staged_by_source, staged_by_dest
 
 
 def expand_filelist(filelist: Path, root: Path = ROOT) -> list[str]:
@@ -174,12 +238,15 @@ def vector_cases(root: Path = ROOT) -> list[SlangCase]:
     )
     hardware = bases["synthesis/xilinx/platform_top"]
     simulation = bases["simulation/generic/platform_top"]
+    vcu118_vector_clock = (
+        (root / "fpga/common/vcu118_vector_cpu_clock_hz.txt").read_text().strip()
+    )
     return [
         replace(
             hardware,
             name="synthesis/xilinx/vector-x3/frost",
             top="frost",
-            parameters=board_parameters,
+            parameters=board_parameters + (("L1I_CACHE_BYTES", "65536"),),
         ),
         replace(
             hardware,
@@ -193,7 +260,8 @@ def vector_cases(root: Path = ROOT) -> list[SlangCase]:
             ),
             parameters=board_parameters
             + (
-                ("CLK_FREQ_HZ", "162500000"),
+                ("VECTOR_FP_LANES", "2"),
+                ("CLK_FREQ_HZ", vcu118_vector_clock),
                 ("L1I_CACHE_BYTES", "32768"),
                 ("L2_CACHE_BYTES", "4194304"),
                 ("ENABLE_1G_ETH", "1"),
@@ -305,7 +373,9 @@ def simulation_module_cases() -> list[SlangCase]:
     return cases
 
 
-def formal_cases(root: Path = ROOT) -> list[SlangCase]:
+def formal_cases(
+    root: Path = ROOT, *, readers_of: frozenset[str] | None = None
+) -> list[SlangCase]:
     """Extract actual .sby read/define/top views; deduplicate identical inputs.
 
     Preserve per-read FORMAL/SYNTHESIS and persistent read/verilog_defines
@@ -313,25 +383,32 @@ def formal_cases(root: Path = ROOT) -> list[SlangCase]:
     rewrites, deletes, renames, cutpoints, and solver commands are not replayed.
     Replay explicit typed blackboxes. Deleted child types use their real
     interfaces as blackboxes, and so does an RTL module copied in from a
-    stashed design under its own name.
+    stashed design under its own name. For focused audits, readers_of restricts the
+    scan to SBY files staging at least one of the given source basenames.
     """
+    formal = root / "formal"
+
+    @cache
+    def input_paths(
+        files: tuple[tuple[str, str], ...],
+    ) -> tuple[tuple[str, Path], ...]:
+        return validate_staged_files([(dest, formal / path) for dest, path in files])
+
     cases: dict[tuple[object, ...], SlangCase] = {}
-    for sby in sorted((root / "formal").glob("*.sby")):
+    for sby in sorted(formal.glob("*.sby")):
+        if readers_of is not None and readers_of.isdisjoint(
+            re.findall(r"[\w.]+\.sv\b", sby.read_text())
+        ):
+            continue
         source = sby_config.source(sby)
+        projection = sby_config.store_completion_cone_helper(sby)
         for task in source.tasks:
             config = source.task(task)
             name = task or "default"
-            filemap = {
-                dest: (sby.parent / path).resolve()
-                for dest, path in config.files.items()
-            }
-            projection = sby_config.store_completion_cone_helper(sby)
+            staged_files = input_paths(tuple(config.files.items()))
+            filemap = dict(staged_files)
             source_projection = (
                 (projection, filemap["tomasulo_wrapper.sv"]) if projection else None
-            )
-            includes = tuple(
-                "-I" + str(p)
-                for p in sorted({sby.parent} | {p.parent for p in filemap.values()})
             )
             persistent: list[str] = []
             units: list[ReadUnit] = []
@@ -385,7 +462,6 @@ def formal_cases(root: Path = ROOT) -> list[SlangCase]:
                             else ["-DSYNTHESIS"]
                         ),
                         *persistent,
-                        *includes,
                     ]
                     sources = []
                     blackboxes = []
@@ -494,6 +570,7 @@ def formal_cases(root: Path = ROOT) -> list[SlangCase]:
                     tuple(sorted(abstracts)),
                     (f"{sby.name}:{name}",),
                     source_projection=source_projection,
+                    staged_files=staged_files,
                 )
                 key = (
                     case.top,
@@ -501,6 +578,7 @@ def formal_cases(root: Path = ROOT) -> list[SlangCase]:
                     case.parameters,
                     case.abstracts,
                     case.source_projection,
+                    case.staged_files,
                 )
                 if key in cases:
                     cases[key] = replace(
@@ -527,6 +605,12 @@ def run_case(case: SlangCase, yosys: str = "yosys") -> SlangResult:
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="frost-slang-") as directory:
         temp = Path(directory)
+        staged_includes: tuple[str, ...] = ()
+        staged_by_source: dict[Path, Path] = {}
+        if case.staged_files:
+            staged_includes, staged_by_source, _ = stage_files(
+                case.staged_files, temp / "stage"
+            )
         projected_include: tuple[str, ...] = ()
         if case.source_projection is not None:
             helper, wrapper_source = case.source_projection
@@ -534,7 +618,7 @@ def run_case(case: SlangCase, yosys: str = "yosys") -> SlangResult:
                 [sys.executable, str(helper), str(wrapper_source)],
                 cwd=temp,
                 check=True,
-                timeout=10,
+                timeout=SOURCE_PROJECTION_TIMEOUT_SECONDS,
             )
             projected_include = ("-I" + str(temp),)
         options = [
@@ -575,12 +659,31 @@ def run_case(case: SlangCase, yosys: str = "yosys") -> SlangResult:
             # Slang reads blackbox options at the design level.
             for module in unit.blackboxes:
                 options += ["--blackboxed-module", module]
+            resolved_sources = tuple(
+                str(staged_by_source.get(Path(src).resolve(), src))
+                if staged_by_source
+                else src
+                for src in unit.sources
+            )
             if not case.tasks:
-                options += [*unit.options, *unit.sources]
+                options += [
+                    *projected_include,
+                    *staged_includes,
+                    *unit.options,
+                    *resolved_sources,
+                ]
                 continue
             path = temp / f"unit{i}.f"
             path.write_text(
-                shlex.join((*projected_include, *unit.options, *unit.sources)) + "\n"
+                shlex.join(
+                    (
+                        *projected_include,
+                        *staged_includes,
+                        *unit.options,
+                        *resolved_sources,
+                    )
+                )
+                + "\n"
             )
             options += ["-C", str(path)]
         for module in case.abstracts:
@@ -697,18 +800,6 @@ def profile_top_cases(top: str, root: Path = ROOT) -> list[SlangCase]:
     ]
 
 
-def _parallel_workers(limit: int = 4) -> int:
-    """Return bounded worker count for independent read-only frontend checks."""
-    raw = os.environ.get("FROST_FAST_PYTHON_INNER_WORKERS", "").strip()
-    if raw.isdigit() and int(raw) >= 1:
-        return min(limit, int(raw))
-    cpus = os.cpu_count() or 1
-    env_cores = os.environ.get("NUMBER_OF_CPU_CORES", "").strip()
-    if env_cores.isdigit() and int(env_cores) >= 1:
-        cpus = min(cpus, int(env_cores))
-    return max(1, min(limit, cpus))
-
-
 def check(
     *,
     patterns: list[str] | None = None,
@@ -744,7 +835,7 @@ def check(
         raise ValueError("no slang cases selected")
     if extra_defines:
         cases = [apply_extra_defines(case, extra_defines) for case in cases]
-    max_workers = _parallel_workers(4) if workers is None else max(1, workers)
+    max_workers = bounded_subprocess_workers(4) if workers is None else max(1, workers)
     if max_workers > 1 and len(cases) > 1:
         with ThreadPoolExecutor(max_workers=min(max_workers, len(cases))) as pool:
             results = list(pool.map(lambda c: run_case(c, yosys), cases))

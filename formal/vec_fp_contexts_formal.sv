@@ -15,10 +15,11 @@
  */
 
 // The producer's read/write union includes its destinations, and it allocates
-// only an admissible owner. Returns name a live owner,
-// writes consume a reservation, and finish occurs once after the last reserve.
-// Event ports otherwise
-// vary independently, including simultaneous events and synchronous reset.
+// only an admissible owner. Each reserve requires fewer than 63 pending
+// writes before the edge, including when a write returns on that edge.
+// Returns name live owners. Writes consume a reservation. Finish may
+// coincide with the last reserve and prevents subsequent reservations.
+// Events otherwise vary independently and reset can recur.
 module vec_fp_contexts_formal (
     input logic i_clk,
     i_rst,
@@ -69,6 +70,13 @@ module vec_fp_contexts_formal (
   logic [31:0] reads_writes[2], writes[2];
   // One extra bit makes a wrap of the production reservation counter visible.
   logic [6:0] balance[2];
+  // Observe the complete run-up to the last available credit.
+  logic [62:0] reservations_q = '0;
+  always_ff @(posedge i_clk) begin
+    reservations_q <= {
+      reservations_q[61:0], !i_rst && i_reserve && i_reserve_id == first_id && !i_write
+    };
+  end
   logic [4:0] exceptions[2];
   logic expected_done, expected_id, expected_flags_valid;
   logic [4:0] expected_flags;
@@ -139,6 +147,8 @@ module vec_fp_contexts_formal (
           assume (i_query_rw_mask == i_rw_mask && i_query_wr_mask == i_wr_mask &&
               i_query_overlap == i_overlap);
       end
+      // The caller must leave room for a reservation even when a
+      // write returns on the same edge. Check the real counter too.
       if (i_reserve)
         assume (live[i_reserve_id] && !finished[i_reserve_id] && balance[i_reserve_id] < 63);
       if (i_write) assume (live[i_write_id] && balance[i_write_id] != 0);
@@ -205,6 +215,15 @@ module vec_fp_contexts_formal (
           i_flags_valid && i_flags_id == first_id && |i_flags);
       c_reset_live : cover (i_rst && &live && balance[0] != 0 && balance[1] != 0);
       c_forward : cover (!i_rst && i_allocate && |(i_rw_mask & forwarded));
+      // Return one credit to the same owner after reaching the limit.
+      c_full_balance :
+      cover (!i_rst && live[first_id] && first_id == $past(
+          first_id
+      ) && balance[first_id] == 62 && pending_q[first_id] == 62 && $past(
+          &reservations_q && !i_rst && live[first_id] &&
+                   balance[first_id] == 63 && pending_q[first_id] == 63 &&
+                   i_write && i_write_id == first_id
+      ));
       c_last_write : cover (!i_rst && retire && balance[first_id] == 1 && i_write);
       c_recycle : cover (!i_rst && &live && retire && i_allocate);
     end

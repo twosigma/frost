@@ -53,10 +53,12 @@ import hashlib
 import heapq
 import importlib.util
 import json
+import math
 import random
 import statistics
 import sys
 import time
+import zlib
 from collections import Counter, deque
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -73,17 +75,26 @@ MODEL_VERSION = "1.0"
 
 
 def configuration_record(
-    value: Any, *, include_null_write_latency: bool = False
+    value: Any,
+    *,
+    include_null_write_latency: bool = False,
+    include_defaults: bool = False,
 ) -> dict[str, Any]:
     """Keep default result records stable when optional extensions are absent.
 
     Suppress newly added disabled opt-in fields. By default also omit a null
     ``write_latency_cycles`` to match core pipeline/controller summaries; pass
     ``include_null_write_latency=True`` from tools whose existing schema
-    retains ``"write_latency_cycles": null``.
+    retains ``"write_latency_cycles": null``. The look-ahead comparison uses
+    ``include_defaults`` for its full configuration record.
     """
     record = dataclasses.asdict(value)
     ddr = record.get("ddr", record)
+    for option in ("read_credits", "row_hit_rate", "row_miss_cycles"):
+        if ddr.get(option) is None:
+            ddr.pop(option, None)
+    if include_defaults:
+        return record
     if not include_null_write_latency and ddr.get("write_latency_cycles") is None:
         ddr.pop("write_latency_cycles", None)
     if ddr.get("service") is None:
@@ -94,6 +105,9 @@ def configuration_record(
         record.pop("l1d_recall_controller")
     if record.get("l2_coherent_home") is False:
         record.pop("l2_coherent_home")
+    for option in ("int_rs_age_branch_sched", "int_rs_b2b_port1"):
+        if record.get(option) is False:
+            record.pop(option)
     return record
 
 
@@ -157,7 +171,7 @@ class DdrConfig:
     """
 
     line_bytes: int = 64
-    id_bits: int = 5  # riscv_pkg::DdrAxiIdBits (o_ddr_axi_arid / o_ddr_axi_awid)
+    id_bits: int = 5  # SoC DDR AXI ID width (o_ddr_axi_arid / o_ddr_axi_awid)
     num_slots: int = 8  # queue slots per direction; behavioral DDR applies a floor
     latency_cycles: int = 80  # DDR_MODEL_LATENCY default in soc_top.sv / frost.sv
     write_latency_cycles: int | None = None
@@ -169,6 +183,10 @@ class DdrConfig:
     channels: int = 1
     interleave_bytes: int = 64
     cycles_per_line: int = 1
+    # Interleaved endpoint hypotheses. The read window spans all channels.
+    read_credits: int | None = None
+    row_hit_rate: float | None = None
+    row_miss_cycles: int | None = None
 
     def validate(self) -> None:
         """Check the endpoint geometry, service rate, and queue limits."""
@@ -194,6 +212,25 @@ class DdrConfig:
             raise ValueError(
                 "channel and bandwidth sweeps require the interleaved controller"
             )
+        if self.read_credits is not None and (
+            type(self.read_credits) is not int
+            or not 1 <= self.read_credits <= 1 << self.id_bits
+        ):
+            raise ValueError("read credits must be an integer fitting the DDR ID width")
+        if (self.row_hit_rate is None) != (self.row_miss_cycles is None):
+            raise ValueError("row sensitivity requires a hit rate and a miss penalty")
+        if self.row_hit_rate is not None and (
+            not math.isfinite(self.row_hit_rate) or not 0 <= self.row_hit_rate <= 1
+        ):
+            raise ValueError("row hit rate must be in [0, 1]")
+        if self.row_miss_cycles is not None and (
+            type(self.row_miss_cycles) is not int or self.row_miss_cycles <= 0
+        ):
+            raise ValueError("row miss penalty must be a positive integer")
+        if self.controller != "interleaved" and (
+            self.read_credits is not None or self.row_hit_rate is not None
+        ):
+            raise ValueError("read credits and row sensitivity require interleaving")
 
 
 @dataclass(frozen=True)
@@ -227,7 +264,10 @@ class SocConfig:
 
     @property
     def phys_addr_bits(self) -> int:
-        """Return the RTL physical address width (``riscv_pkg::PhysAddrBits``)."""
+        """Return the width of the modeled direct PMA windows.
+
+        Use ``phys_addr_contract.py`` for the RTL width including DDR aliases.
+        """
         limit = max(
             self.ddr_base + self.ddr_bytes,
             self.bram_base + self.bram_bytes,
@@ -252,7 +292,9 @@ class ModelConfig:
     cdb_width: int = 2
     rob_entries: int = 32
     int_rs_entries: int = 16
-    int_rs_issue2_window: int = 8  # riscv_pkg::IntRsIssue2Window
+    int_rs_issue2_window: int = 8  # CI overrides this with u_int_rs.ISSUE2_WINDOW
+    int_rs_age_branch_sched: bool = False  # AGE_BRANCH_SCHED requires a full window
+    int_rs_b2b_port1: bool = False  # B2B_PORT1 admits an ALU bypass on port 1
     mul_rs_entries: int = 4  # riscv_pkg::MulRsDepth; one issue port
     checkpoints: int = 12  # riscv_pkg::NumCheckpoints, freed at retirement
     mem_rs_entries: int = 8
@@ -357,6 +399,11 @@ class ModelConfig:
     soc: SocConfig = field(default_factory=SocConfig)
     ddr: DdrConfig = field(default_factory=DdrConfig)
 
+    @property
+    def l0_hash_lsb(self) -> int:
+        """Return the byte-address bit above the L0 doubleword index."""
+        return 3 + (self.l0_cache_depth - 1).bit_length()
+
     def validate(self) -> None:
         """Check the configuration against the RTL's structural limits.
 
@@ -364,6 +411,13 @@ class ModelConfig:
         DDR setting.
         """
         self.ddr.validate()
+        if self.int_rs_age_branch_sched and (
+            self.alu_issue_width != 2
+            or 0 < self.int_rs_issue2_window < self.int_rs_entries
+        ):
+            raise ValueError(
+                "age scheduling requires two ports and a full INT_RS window"
+            )
         for label, size, line, ways in (
             ("L1I", self.l1i_bytes, self.l1_line_bytes, self.l1i_ways),
             ("L1D", self.l1d_bytes, self.l1_line_bytes, self.l1d_ways),
@@ -1837,6 +1891,10 @@ class InterleavedDdrController:
     every cycles_per_line cycles after its latency has elapsed. The AXI
     return port carries at most one read response and one write response
     per cycle across all channels.
+
+    An optional read window counts accepted reads until their response. The
+    row sensitivity input classifies each read by its address and adds a
+    penalty on a miss. It estimates latency sensitivity without bank state.
     """
 
     def __init__(self, loop: EventLoop, config: DdrConfig) -> None:
@@ -1862,6 +1920,24 @@ class InterleavedDdrController:
         ) * len(self.inflight)
         self._accounted_cycle = self.loop.cycle
 
+    def _ready_cycle(self, transaction: AxiTransaction) -> int:
+        latency = (
+            self._latency._sample_latency(is_write=True)
+            if transaction.is_write and self.config.write_latency_cycles is not None
+            else self._latency._sample_latency()
+        )
+        hit_rate = self.config.row_hit_rate
+        if hit_rate is not None and not transaction.is_write:
+            line = transaction.address // self.config.line_bytes
+            sample = zlib.crc32(line.to_bytes(8, "little")) / (1 << 32)
+            if sample < hit_rate:
+                self.stats["assumed_row_hits"] += 1
+            else:
+                self.stats["assumed_row_misses"] += 1
+                assert self.config.row_miss_cycles is not None
+                latency += self.config.row_miss_cycles
+        return self.loop.cycle + latency
+
     def submit(self, transaction: AxiTransaction) -> bool:
         """Accept a line when its channel has a free slot and its ID is idle."""
         if transaction.bytes_size != self.config.line_bytes:
@@ -1880,21 +1956,18 @@ class InterleavedDdrController:
             self.stats["queue_backpressure"] += 1
             self.channel_stats[channel]["queue_backpressure"] += 1
             return False
+        credits = self.config.read_credits
+        if credits is not None and not transaction.is_write:
+            pending_reads = sum(len(read_queue) for read_queue in self.queues[::2])
+            if pending_reads >= credits:
+                self.stats["read_credit_backpressure"] += 1
+                return False
+            self.stats["max_pending_reads"] = max(
+                self.stats["max_pending_reads"], pending_reads + 1
+            )
         self._account()
         self.sequence += 1
-        queue.append(
-            (
-                self.loop.cycle
-                + (
-                    self._latency._sample_latency()
-                    if not transaction.is_write
-                    or self.config.write_latency_cycles is None
-                    else self._latency._sample_latency(is_write=True)
-                ),
-                self.sequence,
-                transaction,
-            )
-        )
+        queue.append((self._ready_cycle(transaction), self.sequence, transaction))
         self.inflight.add(key)
         self.stats["accepted"] += 1
         self.stats["writes" if transaction.is_write else "reads"] += 1
@@ -4102,6 +4175,8 @@ class CpuTopMemoryHierarchy:
         loop: EventLoop,
         controller: DdrController | None = None,
         soc: SocTopPort | None = None,
+        *,
+        coherent_home_type: type[CoherentHome] = CoherentHome,
     ) -> None:
         """Build the L1I, coherent L1D, sector adapter, prefetcher, L2, and AXI bridge.
 
@@ -4124,7 +4199,7 @@ class CpuTopMemoryHierarchy:
             config.axi_id_bits,
             config.axi_id_pool_size,
         )
-        l2_cls = CoherentHome if config.l2_coherent_home else CacheLevel
+        l2_cls = coherent_home_type if config.l2_coherent_home else CacheLevel
         self.l2 = l2_cls(
             "l2",
             loop,
@@ -4199,6 +4274,25 @@ class CpuTopMemoryHierarchy:
 MemoryHierarchy = CpuTopMemoryHierarchy
 
 
+# Scalar replay counts from RS selection. The next edge launches stage 2,
+# then the product pipeline (int_muldiv_shim) feeds the registered CDB.
+SELECT_TO_LAUNCH = 1
+CDB_REGISTER = 1
+ALU2_DEPTH = 2
+MUL_DEPTH = 4
+MULH_DEPTH = 6
+MULW_DEPTH = 1
+CLMUL_DEPTH = 1
+L0_HIT_CYCLES = 3  # Resident dependent chase, including the early load token.
+LOCAL_LOOKUP_CYCLES = 2  # MEM_RS selection to AGU to the SQ/L0 stage.
+EXECUTE_REDIRECT_CYCLES = 2
+RECOVERY_BLOCK_CYCLES = 2
+# From an AXI B/R handshake to the next request on data ID 32:
+# registered reply, fabric pending register, AXI address register.
+LOCAL_DATA_TURNOVER = 3
+LOCAL_WRITE_DONE = 2  # Master reply register then adapter o_write_done.
+
+
 @dataclass(frozen=True)
 class MicroOp:
     """One micro-op of a workload.
@@ -4216,6 +4310,7 @@ class MicroOp:
     execution_cycles: int | None = None
     memory_bytes: int = 8
     instruction: int = 0  # expanded encoding when replaying a captured stream
+    store_base: int | None = None  # Producer ID of the address operand.
 
 
 @dataclass
@@ -4227,11 +4322,61 @@ class RobEntry:
     issued: bool = False
     done: bool = False
     rs_issued: bool = False  # left MEM_RS for the LQ or SQ
+    address_known: bool = False
+    load_ready_cycle: int = 0
+    needs_probe: bool = False
+    forwarded: bool = False
     fault: bool = False
     retired: bool = False
     operands_ready_cycle: int = 0
     retired_cycle: int = -1
     rs_slot: int = -1
+
+
+@dataclass
+class StoreAddressPort:
+    """One dispatch slot's sq_early_addr_pipeline, for untranslated stores."""
+
+    fresh: RobEntry | None = None
+    candidate: RobEntry | None = None
+    hold: RobEntry | None = None
+    repair: RobEntry | None = None
+    answer: RobEntry | None = None
+
+    def advance(self, completed: set[int]) -> RobEntry | None:
+        """Send fresh, held or repaired addresses, in SQ port priority order."""
+        update = self.fresh or self.hold or self.answer
+        if self.fresh is None:
+            self.hold = None
+        self.fresh = None
+        if self.answer is not update and self.hold is None:
+            self.hold = self.answer
+        self.answer, self.repair = self.repair, None
+        # Each slot watches one unready base on both registered CDB lanes.
+        # A replacement or a full hold leaves MEM_RS as the fallback.
+        store = self.candidate
+        if store is not None and (store.rs_issued or store.op.store_base in completed):
+            self.candidate = None
+            if not store.rs_issued and self.hold is None:
+                self.hold = store
+        return update
+
+
+def _steer_load_base(move: MicroOp, load: MicroOp) -> bool:
+    """cpu_ooo.copy_ld_go and MOV_LOAD_STEER read the move's source for LD."""
+    a, b = move.instruction, load.instruction
+    rd = (a >> 7) & 31
+    if b & 0x707F != 0x3003 or (b >> 7) & 31 == 0:  # LD to a nonzero register
+        return False
+    if a & 0xFFF0707F == 0x13:  # ADDI rd,rs,0
+        source = (a >> 15) & 31
+    elif a & 0xFE0FF07F == 0x33:  # ADD rd,x0,rs
+        source = (a >> 20) & 31
+        if source == rd:
+            return False
+    else:
+        return False
+    return rd != 0 and source != 0 and rd == (b >> 15) & 31
 
 
 class FrostPipeline:
@@ -4249,14 +4394,18 @@ class FrostPipeline:
         controller: DdrController | None = None,
         soc: SocTopPort | None = None,
         frontend: FetchFrontend | None = None,
-        l0_hit_cycles: int = 1,
+        l0_hit_cycles: int | None = None,
         scalar_replay: bool = False,
     ) -> None:
         """Set up the pipeline, caches, and SoC to run program."""
         self.config = config
         self.program = program
         self.frontend = frontend
-        self.l0_hit_cycles = l0_hit_cycles
+        self.l0_hit_cycles = (
+            l0_hit_cycles
+            if l0_hit_cycles is not None
+            else (L0_HIT_CYCLES if scalar_replay else 1)
+        )
         self.scalar_replay = scalar_replay
         self.loop = EventLoop()
         self.soc: SocTopPort = soc or SocTopModel(
@@ -4271,9 +4420,16 @@ class FrostPipeline:
         self._load_ready_cycles: dict[int, int] = {}
         self._early_ready_ids: set[int] = set()
         self._early_mem_ready_ids: set[int] = set()
-        self._local_store_response_cycle = -1
+        self.alu_stage: list[RobEntry | None] = [None, None]
+        self.alu_pending: list[deque[RobEntry]] = [deque(), deque()]
+        self.alu_ready = (True, True)
+        self._alu_wakeups: set[int] = set()
+        self._early_product: int | None = None
+        self._load_was_staged = False
         self._registered_cdb_count = 0
         self.l0_cache: dict[int, int] = {}
+        self.l0_store_dword: int | None = None
+        self.l0_store_cycle = -2
         self.fetch_state: dict[int, str] = {}
         self.next_dispatch = 0
         self.retired = 0
@@ -4282,14 +4438,19 @@ class FrostPipeline:
         self.checkpoints_in_use = 0
         self.int_slots: list[RobEntry | None] = [None] * config.int_rs_entries
         self.mul_slots: list[RobEntry | None] = [None] * config.mul_rs_entries
+        self.mem_slots: list[RobEntry | None] = [None] * config.mem_rs_entries
         self.dispatch_occupancy: dict[str, int] | None = None
         self.dispatch_free_slots: dict[str, list[int]] = {}
         self.mul_results: set[int] = set()
         self.backend_blocked_until = 0
+        self.recovery_hold_until = 0
         self.mem_rs_in_use = 0
         self.lq_in_use = 0
         self.sq_in_use = 0
+        self.sq_entries: dict[int, RobEntry] = {}
+        self.address_ports = [StoreAddressPort() for _ in range(config.dispatch_width)]
         self.committed_stores: deque[RobEntry] = deque()
+        self.local_data_busy = False
         self.next_store_launch = 0
         self.completions: list[RobEntry] = []
         self.frontend_blocked_until = 0
@@ -4332,7 +4493,10 @@ class FrostPipeline:
         if self.scalar_replay:
             if op.instruction & 127 == 0x6F:
                 return "none"
-            if instruction_execution_cycles(op.instruction) > 2:
+            if (
+                instruction_execution_cycles(op.instruction)
+                > SELECT_TO_LAUNCH + CDB_REGISTER
+            ):
                 return "mul_rs"
         return "int_rs"
 
@@ -4353,7 +4517,11 @@ class FrostPipeline:
         }
         self.dispatch_free_slots = {
             name: [i for i, entry in enumerate(slots) if entry is None]
-            for name, slots in (("int_rs", self.int_slots), ("mul_rs", self.mul_slots))
+            for name, slots in (
+                ("int_rs", self.int_slots),
+                ("mul_rs", self.mul_slots),
+                ("mem_rs", self.mem_slots),
+            )
         }
 
     def _bundle_stall(self, ops: list[MicroOp]) -> str | None:
@@ -4442,6 +4610,11 @@ class FrostPipeline:
             if reason:
                 self.stats[f"dispatch_stall_{reason}"] += 1
                 break
+            if self.scalar_replay and dispatched == 1 and op.kind == "load":
+                move = self.program[self.next_dispatch - 1]
+                if _steer_load_base(move, op):
+                    op = dataclasses.replace(op, depends_on=move.depends_on)
+                    self.stats["move_ld_steered"] += 1
             entry = RobEntry(op=op, dispatched_cycle=self.loop.cycle)
             if self.scalar_replay and any(
                 dep in self.entries
@@ -4469,7 +4642,10 @@ class FrostPipeline:
                 entry.issued = True
                 self._mark_done(entry)
                 if op.mispredict:
-                    self.loop.after(2, lambda entry=entry: self._recover_branch(entry))
+                    self.loop.after(
+                        EXECUTE_REDIRECT_CYCLES,
+                        lambda entry=entry: self._recover_branch(entry),
+                    )
             elif station in {"int_rs", "mul_rs"}:
                 if self.scalar_replay:
                     slots = self.int_slots if station == "int_rs" else self.mul_slots
@@ -4480,11 +4656,17 @@ class FrostPipeline:
                 else:
                     self.mul_rs_in_use += 1
             else:
+                if self.scalar_replay:
+                    entry.rs_slot = self.dispatch_free_slots[station].pop(0)
+                    self.mem_slots[entry.rs_slot] = entry
                 self.mem_rs_in_use += 1
                 if op.kind == "load":
                     self.lq_in_use += 1
                 else:
                     self.sq_in_use += 1
+                    if self.scalar_replay:
+                        self.sq_entries[op.op_id] = entry
+                        self._dispatch_store(entry, dispatched)
             self.next_dispatch += 1
             dispatched += 1
             self.stats["dispatched"] += 1
@@ -4492,28 +4674,42 @@ class FrostPipeline:
             self.frontend.consume(dispatched)
         self.dispatch_occupancy = None
 
+    def _dispatch_store(self, entry: RobEntry, slot: int) -> None:
+        """Register a ready base for the next SQ edge or request repair."""
+        port = self.address_ports[slot]
+        tag = entry.op.store_base
+        base = self.entries.get(tag) if tag is not None else None
+        if tag is None or (
+            base is not None and base.retired and base.retired_cycle < self.loop.cycle
+        ):
+            port.fresh = entry
+        elif base is not None and base.done:
+            # The slot's own indexed done answer takes an extra edge.
+            port.candidate = None
+            port.repair = entry
+        else:
+            port.candidate = entry
+
     def _deps_ready(self, entry: RobEntry) -> bool:
         if self.loop.cycle < entry.operands_ready_cycle:
             return False
-        deps = entry.op.depends_on
-        for dep in deps:
+        for dep in entry.op.depends_on:
             if self.scalar_replay:
+                if dep in self.completed_ids or dep in self._alu_wakeups:
+                    continue
                 station = self._station(entry.op)
-                early = (
-                    dep in self._early_mem_ready_ids
-                    if station == "mem_rs"
-                    else dep in self._early_ready_ids
-                    if station == "int_rs"
-                    else False
+                if station == "int_rs" and dep == self._early_product:
+                    continue
+                if station == "mem_rs" and dep in self._early_mem_ready_ids:
+                    continue
+                if dep not in self._early_ready_ids:
+                    return False
+            elif dep not in self._early_ready_ids and (
+                dep not in self.completed_ids
+                or (
+                    entry.op.kind in {"load", "store"}
+                    and self._load_ready_cycles.get(dep, 0) > self.loop.cycle
                 )
-            else:
-                early = dep in self._early_ready_ids
-            if dep not in self.completed_ids and not early:
-                return False
-            if (
-                (self.scalar_replay or entry.op.kind in {"load", "store"})
-                and self._load_ready_cycles.get(dep, 0) > self.loop.cycle
-                and not early
             ):
                 return False
         return True
@@ -4536,45 +4732,50 @@ class FrostPipeline:
         if self.frontend is not None:
             self.frontend.request_redirect("execute", entry.op.op_id + 1)
         else:
-            self.frontend_blocked_until = self.loop.cycle + 2
-        self.backend_blocked_until = self.loop.cycle + 2
+            self.frontend_blocked_until = self.loop.cycle + RECOVERY_BLOCK_CYCLES
+        self.backend_blocked_until = self.loop.cycle + RECOVERY_BLOCK_CYCLES
+        # backend_recovery_hold_q covers early_mispredict_active only.
+        # Older stage-2 packets can drain during the partial flush.
+        self.recovery_hold_until = self.loop.cycle + 1
         self.stats["branch_mispredicts"] += 1
 
     def _issue_scalar(self) -> None:
-        """Lowest-index INT/MUL selection, with INT port 1's eight-slot window."""
+        """Use the configured INT_RS selector and a separate MUL_RS issue port."""
         ready = [
             entry
             for entry in self.int_slots
             if entry is not None and self._deps_ready(entry)
         ]
-        chosen = ready[:1]
-        if chosen and self.config.alu_issue_width > 1:
-            second = next(
-                (
-                    entry
-                    for entry in ready[1:]
-                    if entry.rs_slot < self.config.int_rs_issue2_window
-                    and entry.op.kind != "branch"
-                ),
-                None,
-            )
-            if second is not None:
-                chosen.append(second)
-        for entry in chosen:
+        # With AGE_BRANCH_SCHED off, both ports scan in slot order.
+        if self.config.int_rs_age_branch_sched:
+            ready.sort(key=lambda e: (e.op.kind != "branch", e.op.op_id))
+        primary = ready[0] if ready else None
+        window = self.config.int_rs_issue2_window or self.config.int_rs_entries
+        secondary = next(
+            (
+                e
+                for e in ready[1:]
+                if e.op.kind != "branch"
+                and e.rs_slot < window
+                and (
+                    self.config.int_rs_b2b_port1
+                    or self._alu_wakeups.isdisjoint(e.op.depends_on)
+                )
+            ),
+            None,
+        )
+        for port, entry in enumerate((primary, secondary)):
+            if entry is None or port >= self.config.alu_issue_width:
+                continue
+            if not self.alu_ready[port]:
+                self.stats["alu_adapter_stall"] += 1
+                continue
+            self.alu_stage[port] = entry
             entry.issued = True
             self.int_slots[entry.rs_slot] = None
             self.int_rs_in_use -= 1
-            if entry.op.kind == "branch":
-                if entry.op.mispredict:
-                    self.loop.after(2, lambda entry=entry: self._recover_branch(entry))
-                if entry.op.instruction & 127 != 0x67:
-                    # int_alu_shim i_issue_writes_cdb_hint excludes conditional branches.
-                    self.loop.after(2, lambda entry=entry: self._mark_done(entry))
-                    self.stats["branches_without_cdb"] += 1
-                    continue
-            self._complete_later(
-                entry, entry.op.execution_cycles or self.config.alu_cycles
-            )
+            self.stats[f"int_port_{port}_issued"] += 1
+
         mul = next(
             (
                 entry
@@ -4584,10 +4785,14 @@ class FrostPipeline:
             None,
         )
         if mul is not None:
-            result_cycle = self.loop.cycle + (mul.op.execution_cycles or 2) - 1
-            # int_muldiv_shim: four live credits and short-op tracker collision.
-            if len(self.mul_results) >= 4 or result_cycle in self.mul_results:
-                self.stats["mul_credit_or_collision_stall"] += 1
+            cycles = mul.op.execution_cycles or instruction_execution_cycles(
+                mul.op.instruction
+            )
+            result_cycle = self.loop.cycle + cycles - CDB_REGISTER
+            # Direct products have priority and bypass the output FIFO.
+            # Only an earlier reservation of the same result cycle blocks.
+            if result_cycle in self.mul_results:
+                self.stats["mul_collision_stall"] += 1
                 return
             mul.issued = True
             self.mul_slots[mul.rs_slot] = None
@@ -4597,21 +4802,104 @@ class FrostPipeline:
                 result_cycle - self.loop.cycle,
                 lambda: self.mul_results.remove(result_cycle),
             )
-            self._complete_later(mul, mul.op.execution_cycles or 2)
+            self._complete_later(mul, cycles - CDB_REGISTER)
             self.stats["multiplies_issued"] += 1
+
+    def _needs_sq_probe(self, load: RobEntry) -> bool:
+        """lq_sq_exclusion: either group missing proves the beat disjoint."""
+        address = load.op.data_address or 0
+        hit_a = hit_b = False
+        for store in self.sq_entries.values():
+            if store.dispatched_cycle > load.dispatched_cycle:
+                break
+            if not store.address_known:
+                return True
+            diff = (store.op.data_address or 0) ^ address
+            # Different stores can match [6:3] and {8:7,5:4}.
+            hit_a |= (diff & 0x078) == 0
+            hit_b |= (diff & 0x1B0) == 0
+            if hit_a and hit_b:
+                return True
+        return False
+
+    def _check_stores(self, load: RobEntry) -> bool:
+        """Check all older addresses and the youngest overlapping store's bytes."""
+        load.forwarded = False
+        start = load.op.data_address or 0
+        end = start + load.op.memory_bytes
+        winner = None
+        for store in self.sq_entries.values():
+            if store.op.op_id > load.op.op_id:
+                break
+            if not store.address_known:
+                return False
+            address = store.op.data_address or 0
+            if address < end and address + store.op.memory_bytes > start:
+                winner = store
+        if winner is None:
+            return True
+        address = winner.op.data_address or 0
+        load.forwarded = (
+            winner.done and address <= start and end <= address + winner.op.memory_bytes
+        )
+        return load.forwarded
+
+    def _issue_scalar_memory(self) -> None:
+        """Move one ready memory operation to its queue, then service the LQ."""
+        # u_mem_rs.ONEHOT_INDEX_ISSUE picks the lowest ready slot.
+        for entry in self.mem_slots:
+            if entry is None or not self._deps_ready(entry):
+                continue
+            entry.rs_issued = True
+            self.mem_slots[entry.rs_slot] = None
+            self.mem_rs_in_use -= 1
+            if entry.op.kind == "store":
+                entry.issued = True
+                self.loop.after(1, lambda store=entry: self._store_ready(store))
+            elif self._is_local_bram(entry.op.data_address or 0):
+                # MEM_RS selection at T prepares exclusions for address
+                # delivery at T+1. The captured request checks L0 at T+2.
+                entry.load_ready_cycle = self.loop.cycle + LOCAL_LOOKUP_CYCLES
+                entry.needs_probe = self._needs_sq_probe(entry)
+            break
+
+        for entry in self.rob:
+            if entry.op.kind != "load" or entry.issued or not entry.rs_issued:
+                continue
+            if self.loop.cycle < entry.load_ready_cycle:
+                continue
+            local = self._is_local_bram(entry.op.data_address or 0)
+            if entry.needs_probe:
+                # The single SQ stage can take a replacement on a verdict,
+                # but a possible overlap first needs the registered CAM scan.
+                self.stats["sq_probes"] += 1
+                entry.needs_probe = not self._check_stores(entry)
+                if entry.needs_probe:
+                    self.stats["load_store_disambiguation_stall"] += 1
+                return
+            if not local and not self._check_stores(entry):
+                self.stats["load_store_disambiguation_stall"] += 1
+                continue
+            if self._launch_load(
+                entry, staged_cycles=LOCAL_LOOKUP_CYCLES if local else 0
+            ):
+                return
 
     def _issue(self) -> None:
         if self.scalar_replay:
+            self._advance_store_addresses()
             if self.loop.cycle < self.backend_blocked_until:
                 self.stats["issue_recovery_stall"] += 1
                 return
             self._issue_scalar()
+            self._issue_scalar_memory()
+            return
         alu_issued = 0
         mem_issued = 0
         mem_rs_issued = 0
 
-        # Disambiguate stores in O(N): the first unresolved store in ROB order
-        # bounds all younger loads that could conflict.
+        # Synthetic operations have no separate address operand. Keep their
+        # conservative unresolved-store barrier.
         first_unresolved_store_id = None
         for r in self.rob:
             if r.op.kind == "store" and not self._deps_ready(r):
@@ -4622,8 +4910,6 @@ class FrostPipeline:
             if entry.issued or entry.done:
                 continue
             op = entry.op
-            if self.scalar_replay and op.kind in {"alu", "branch"}:
-                continue
             if op.kind in {"load", "store"} and not entry.rs_issued:
                 # MEM_RS issues one operation per cycle and frees its entry
                 # at issue (reservation_station.sv); the LQ or SQ holds it on.
@@ -4642,11 +4928,6 @@ class FrostPipeline:
             if op.kind in {"alu", "branch"}:
                 if alu_issued >= self.config.alu_issue_width:
                     continue
-                # INT_RS port 1 chooses a non-branch. If port 0 already chose
-                # an ALU, a later ready branch must wait for the next cycle.
-                if self.scalar_replay and op.kind == "branch" and alu_issued:
-                    self.stats["branch_issue_port_stall"] += 1
-                    continue
                 entry.issued = True
                 alu_issued += 1
                 self._complete_later(
@@ -4662,95 +4943,124 @@ class FrostPipeline:
                     self.stats["load_store_disambiguation_stall"] += 1
                     continue
 
-                addr = op.data_address or 0
-                dword = addr >> 3
-                l0_idx = (
-                    dword % self.config.l0_cache_depth
-                    if self.config.l0_cache_depth > 0
-                    else -1
-                )
+                if self._launch_load(entry):
+                    mem_issued += 1
 
-                # L0 hit service: the pressure generators use their legacy
-                # one-cycle abstraction; binary replay includes the measured
-                # three-cycle dependent path through RS/LQ/result staging.
+    def _l0_index(self, dword: int) -> int:
+        depth = self.config.l0_cache_depth
+        if not depth:
+            return -1
+        # lq_l0_cache folds the low three tag bits into the dword index.
+        if (
+            self.scalar_replay
+            and self._is_local_bram(dword << 3)
+            and depth >= 8
+            and depth % 8 == 0
+        ):
+            if depth & (depth - 1):
+                # Synthetic configurations can use a non-power-of-two depth.
+                tag, index = divmod(dword, depth)
+            else:
+                tag = (dword << 3) >> self.config.l0_hash_lsb
+                index = dword & (depth - 1)
+            return index ^ (tag & 7)
+        return dword % depth
+
+    def _launch_load(self, entry: RobEntry, staged_cycles: int = 0) -> bool:
+        """Serve an eligible load, excluding stages already spent in the LQ."""
+        op = entry.op
+        addr = op.data_address or 0
+        dword = addr >> 3
+        l0_idx = self._l0_index(dword)
+        suppressed = (
+            self.l0_store_dword == dword and self.loop.cycle <= self.l0_store_cycle + 1
+        )
+
+        if entry.forwarded or (
+            self.config.l0_cache_depth > 0
+            and not suppressed
+            and self.l0_cache.get(l0_idx) == dword
+        ):
+            self.stats["sq_forwards" if entry.forwarded else "l0_hits"] += 1
+            entry.issued = True
+            self.stats["loads_issued"] += 1
+            self.loop.after(
+                max(1, self.l0_hit_cycles - staged_cycles),
+                lambda: self._load_result(entry),
+            )
+            return True
+
+        def on_load_complete(
+            ok: bool,
+            entry: RobEntry = entry,
+            dword: int = dword,
+            l0_idx: int = l0_idx,
+        ) -> None:
+            if ok:
                 if (
                     self.config.l0_cache_depth > 0
-                    and self.l0_cache.get(l0_idx) == dword
+                    and self.loop.cycle != self.l0_store_cycle + 1
                 ):
-                    self.stats["l0_hits"] += 1
-                    entry.issued = True
-                    mem_issued += 1
-                    self.stats["loads_issued"] += 1
-                    self.loop.after(
-                        self.l0_hit_cycles, lambda entry=entry: self._load_result(entry)
-                    )
-                    continue
+                    self.l0_cache[l0_idx] = dword
+                    self.stats["l0_fills"] += 1
+            else:
+                entry.fault = True
+                self.stats["memory_faults"] += 1
+            self._load_result(entry)
 
-                self.stats["l0_misses"] += 1
+        if self._is_local_bram(addr):
+            # Low BRAM is outside the cached tier: the load takes the
+            # SoC's local port and never reaches the L1D.
+            local_read = AxiTransaction(
+                address=addr,
+                is_write=False,
+                transaction_id=TransactionId("uncached", "fill", 0, 6),
+                complete=lambda ok, done=on_load_complete: self.loop.after(
+                    max(0, self.config.local_load_pipeline_cycles - staged_cycles),
+                    lambda: done(ok),
+                ),
+                source="uncached",
+                axi_id=32,
+                bytes_size=op.memory_bytes,
+            )
+            if not self._submit_local_data(local_read):
+                self.stats["load_local_backpressure"] += 1
+                return False
+            entry.issued = True
+            self.stats["l0_misses"] += 1
+            self.stats["loads_issued"] += 1
+            self.stats["local_loads"] += 1
+            return True
 
-                def on_load_complete(
-                    ok: bool,
-                    entry: RobEntry = entry,
-                    dword: int = dword,
-                    l0_idx: int = l0_idx,
-                ) -> None:
-                    if ok:
-                        if self.config.l0_cache_depth > 0:
-                            self.l0_cache[l0_idx] = dword
-                            self.stats["l0_fills"] += 1
-                    else:
-                        entry.fault = True
-                        self.stats["memory_faults"] += 1
-                    self._load_result(entry)
-
-                if self._is_local_bram(addr):
-                    # Low BRAM is outside the cached tier: the load takes the
-                    # SoC's local port and never reaches the L1D.
-                    local_read = AxiTransaction(
-                        address=addr,
-                        is_write=False,
-                        transaction_id=TransactionId("uncached", "fill", 0, 6),
-                        complete=lambda ok, done=on_load_complete: self.loop.after(
-                            self.config.local_load_pipeline_cycles, lambda: done(ok)
-                        ),
-                        source="uncached",
-                        axi_id=32,
-                        bytes_size=op.memory_bytes,
-                    )
-                    if not self.soc.submit_axi(local_read):
-                        self.stats["load_local_backpressure"] += 1
-                        continue
-                    entry.issued = True
-                    mem_issued += 1
-                    self.stats["loads_issued"] += 1
-                    self.stats["local_loads"] += 1
-                    continue
-
-                request = Request(
-                    address=addr,
-                    is_write=False,
-                    source="l1d",
-                    request_id=op.op_id,
-                    complete=lambda ok, done=on_load_complete: self.loop.after(
-                        self.config.l1d_return_cycles, lambda: done(ok)
-                    ),
-                    bytes_size=op.memory_bytes,
-                )
-                if self.config.l1d_request_cycles:
-                    self.loop.after(
-                        self.config.l1d_request_cycles,
-                        lambda request=request: self._submit_cached_load(request),
-                    )
-                elif not self.memory.l1d.submit(request):
-                    self.stats["load_cache_backpressure"] += 1
-                    continue
-                entry.issued = True
-                mem_issued += 1
-                self.stats["loads_issued"] += 1
+        request = Request(
+            address=addr,
+            is_write=False,
+            source="l1d",
+            request_id=op.op_id,
+            complete=lambda ok, done=on_load_complete: self.loop.after(
+                self.config.l1d_return_cycles, lambda: done(ok)
+            ),
+            bytes_size=op.memory_bytes,
+        )
+        if self.config.l1d_request_cycles:
+            self.loop.after(
+                self.config.l1d_request_cycles,
+                lambda request=request: self._submit_cached_load(request),
+            )
+        elif self.memory.l1d.submit(request):
+            self.stats["l0_misses"] += 1
+        else:
+            self.stats["load_cache_backpressure"] += 1
+            return False
+        entry.issued = True
+        self.stats["loads_issued"] += 1
+        return True
 
     def _submit_cached_load(self, request: Request) -> None:
         """Send a launched load after its LQ/router stage, retrying on no credit."""
-        if not self.memory.l1d.submit(request):
+        if self.memory.l1d.submit(request):
+            self.stats["l0_misses"] += 1
+        else:
             self.stats["load_cache_backpressure"] += 1
             self.loop.after(1, lambda: self._submit_cached_load(request))
 
@@ -4763,24 +5073,99 @@ class FrostPipeline:
         self.lq_in_use -= 1
         self.completions.append(entry)
 
+    def _advance_integer_ports(self) -> None:
+        """Move stage 2 to the two ALU adapters using their registered occupancy."""
+        first, second = self.alu_stage
+        held, held2 = self.alu_pending
+        second_full = len(held2) == ALU2_DEPTH
+        jalr = first is not None and first.op.instruction & 127 == 0x67
+        # tomasulo_wrapper.alu_result_via_alu2: port 0 may borrow space in the
+        # second adapter when port 1 has no packet. JALR cannot spill.
+        spill = bool(held) and not second_full and second is None and not jalr
+        # Stage admission is independent of the next packet's needs. An
+        # empty port can refill under pressure. A resident branch without
+        # a link does not need a result slot.
+        no_result = first is not None and first.op.kind == "branch" and not jalr
+        self.alu_ready = (
+            first is None or not held or no_result or spill,
+            second is None or not second_full,
+        )
+        self._alu_wakeups.clear()
+        if self.loop.cycle < self.recovery_hold_until:
+            return
+        for port, entry in enumerate(self.alu_stage):
+            if entry is None:
+                continue
+            conditional = entry.op.kind == "branch" and not jalr
+            if not conditional:
+                # rs_b2b_wakeup is combinational, even on a held stage.
+                # A consumer that loses issue must check again next cycle.
+                self._alu_wakeups.add(entry.op.op_id)
+            if not self.alu_ready[port]:
+                continue
+            self.alu_stage[port] = None
+            if entry.op.mispredict:
+                self.loop.after(
+                    EXECUTE_REDIRECT_CYCLES - SELECT_TO_LAUNCH,
+                    lambda entry=entry: self._recover_branch(entry),
+                )
+            if conditional:
+                self.loop.after(1, lambda entry=entry: self._mark_done(entry))
+                self.stats["branches_without_cdb"] += 1
+            else:
+                self.alu_pending[1 if spill else port].append(entry)
+
+    def _scalar_cdb(self) -> None:
+        """Grant MUL, MEM, ALU, ALU2 in order. Broadcast on the next edge."""
+        self._advance_integer_ports()
+        self._early_product = None
+        self._early_ready_ids.clear()
+        self._early_mem_ready_ids.clear()
+        # The LQ presents one staged load. Buffered BRAM store acknowledgements
+        # are not precise uncached completions and do not take its lane.
+        load = next((e for e in self.completions if e.op.kind == "load"), None)
+        product = next((e for e in self.completions if e.op.kind == "alu"), None)
+        early_lane = self._registered_cdb_count < self.config.cdb_width
+        granted = 0
+        for entry in (product, load):
+            if entry is None or granted == self.config.cdb_width:
+                continue
+            self.completions.remove(entry)
+            granted += 1
+            self.loop.after(CDB_REGISTER, lambda entry=entry: self._mark_done(entry))
+            if not self.config.early_load_wakeup or entry.fault:
+                continue
+            tag = entry.op.op_id
+            if entry is load:
+                # MEM_RS also has a dedicated third pre-issue token. INT_RS
+                # and MUL_RS need an idle registered lane for the load.
+                self._early_mem_ready_ids.add(tag)
+                if early_lane:
+                    self._early_ready_ids.add(tag)
+                    self.stats["early_load_tokens"] += 1
+            elif early_lane and load is None and not self._load_was_staged:
+                # int_cl_tag_prepared_q needs no load held or taken last cycle.
+                self._early_product = tag
+                self.stats["early_product_tokens"] += 1
+        self._load_was_staged = load is not None
+        for pending in self.alu_pending:
+            if not pending:
+                continue
+            if granted == self.config.cdb_width:
+                self.stats["cdb_contention"] += 1
+                continue
+            entry = pending.popleft()
+            granted += 1
+            self.loop.after(CDB_REGISTER, lambda entry=entry: self._mark_done(entry))
+        self._registered_cdb_count = granted
+
     def _drain_cdb(self) -> None:
+        if self.scalar_replay:
+            self._scalar_cdb()
+            return
         early_lane_available = self._registered_cdb_count < self.config.cdb_width
         self._registered_cdb_count = 0
         self._early_ready_ids.clear()
-        self._early_mem_ready_ids.clear()
-        if (
-            self.scalar_replay
-            and self.config.early_load_wakeup
-            and self._local_store_response_cycle != self.loop.cycle
-        ):
-            # MEM_RS has a separate third pre-issue token, unlike INT's
-            # two-lane merge. MUL_RS sees only registered CDB broadcasts.
-            # tomasulo_wrapper.sv mem_rs_pre_issue_raw_valid / u_mul_rs.
-            self._early_mem_ready_ids.update(
-                entry.op.op_id
-                for entry in self.completions
-                if entry.op.kind == "load" and not entry.fault
-            )
         if not self.completions:
             return
         self.completions.sort(
@@ -4804,7 +5189,7 @@ class FrostPipeline:
                     self._early_ready_ids.add(entry.op.op_id)
                     early_lane_available = False
                     self.stats["early_load_tokens"] += 1
-            if not self.scalar_replay and entry.op.kind in {"alu", "branch"}:
+            if entry.op.kind in {"alu", "branch"}:
                 self.int_rs_in_use -= 1
                 if entry.op.kind == "branch" and entry.op.mispredict:
                     if self.frontend is not None:
@@ -4822,18 +5207,30 @@ class FrostPipeline:
                     self.stats["branch_mispredicts"] += 1
             self.stats["completed"] += 1
 
+    def _advance_store_addresses(self) -> None:
+        # Partial flush clears pending repairs. Surviving stores always
+        # supply the address again when their MEM_RS packet launches.
+        if self.loop.cycle == self.backend_blocked_until - 1:
+            self.address_ports = [StoreAddressPort() for _ in self.address_ports]
+            return
+        for port in self.address_ports:
+            update = port.advance(self.completed_ids)
+            if update is not None and not update.rs_issued:
+                self.loop.after(1, lambda store=update: self._store_address(store))
+
+    def _store_address(self, entry: RobEntry) -> None:
+        entry.address_known = True
+
     def _store_ready(self, entry: RobEntry) -> None:
         """Record an issued store's address and data in its SQ entry."""
-        entry.done = True
-        self.completed_ids.add(entry.op.op_id)
-        self.stats["completed"] += 1
+        entry.address_known = True
+        self._mark_done(entry)
 
     def _drain_stores(self) -> None:
-        """Launch the oldest committed store into the L1D's store records.
+        """Launch the oldest committed store to local BRAM or the L1D.
 
-        A cached store launches when no other write is in flight
-        (``store_queue.sv``); the L1D acknowledges it a cycle after capture,
-        which frees its SQ entry. The launch updates a resident L0 dword.
+        Model L1D acknowledgement one cycle after capture. Local writes
+        remain in the SQ until the uncached adapter signals completion.
         """
         if not self.committed_stores or self.loop.cycle < self.next_store_launch:
             return
@@ -4852,7 +5249,7 @@ class FrostPipeline:
         )
         l1d.push_store(address, store.op.memory_bytes, write_more=write_more)
         self.next_store_launch = self.loop.cycle + self.config.store_drain_cycles
-        self.loop.after(1, self._store_acknowledged)
+        self.loop.after(1, lambda: self._store_acknowledged(store))
         self.stats["stores_drained"] += 1
         if self.config.l0_cache_depth > 0:
             dword = address >> 3
@@ -4865,42 +5262,78 @@ class FrostPipeline:
         soc = self.config.soc
         return soc.bram_base <= address < soc.bram_base + soc.bram_bytes
 
+    def _submit_local_data(self, request: AxiTransaction) -> bool:
+        """Serialize scalar data on ID 32 independently of fetch IDs 34/35."""
+        if not self.scalar_replay:
+            return self.soc.submit_axi(request)
+        if self.local_data_busy:
+            return False
+
+        def release() -> None:
+            self.local_data_busy = False
+
+        def response(ok: bool) -> None:
+            # cpu_uncached_adapter can turn over on the registered reply.
+            # cpu_memory_fabric and cpu_axi_master then stage the next AW/AR.
+            self.loop.after(LOCAL_DATA_TURNOVER, release)
+            if request.is_write:
+                self.loop.after(LOCAL_WRITE_DONE, lambda: request.complete(ok))
+            else:
+                # The measured load pipeline already includes the reply path.
+                request.complete(ok)
+
+        if not self.soc.submit_axi(dataclasses.replace(request, complete=response)):
+            return False
+        self.local_data_busy = True
+        return True
+
     def _drain_local_store(self, address: int) -> None:
         """Write the oldest committed store to low BRAM through the local port.
 
-        The write frees its SQ entry when the port answers, and a resident
-        L0 dword takes the new value.
+        The adapter's write-done pulse frees the SQ entry. A resident L0
+        dword takes the store's value.
         """
+        store = self.committed_stores[0]
         write = AxiTransaction(
             address=address,
             is_write=True,
             transaction_id=TransactionId("uncached", "writeback", 0, 6),
-            complete=lambda _ok: self._store_acknowledged(),
+            complete=lambda _ok: self._store_acknowledged(store),
             source="uncached",
             axi_id=32,
-            bytes_size=self.committed_stores[0].op.memory_bytes,
+            bytes_size=store.op.memory_bytes,
         )
-        if not self.soc.submit_axi(write):
+        if not self._submit_local_data(write):
             self.stats["store_drain_backpressure"] += 1
             return
-        store = self.committed_stores.popleft()
-        # Local writes use the SoC handshake, not the cached L1D launch interval.
-        self.next_store_launch = self.loop.cycle
+        self.committed_stores.popleft()
         self.stats["stores_drained"] += 1
         self.stats["local_stores"] += 1
         if self.config.l0_cache_depth > 0:
             dword = address >> 3
-            index = dword % self.config.l0_cache_depth
-            if self.scalar_replay and store.op.memory_bytes == 8 and address % 8 == 0:
-                # lq_l0_cache.sv store_update allocates on a full-dword strobe.
-                self.l0_cache[index] = dword
-                self.stats["l0_store_allocations"] += 1
-            if self.l0_cache.get(index) == dword:
+            index = self._l0_index(dword)
+            hit = self.l0_cache.get(index) == dword
+            if self.scalar_replay:
+                # STORE_DEFER suppresses the launching dword and the pending
+                # update. A full strobe can allocate even on a tag miss.
+                full = store.op.memory_bytes == 8 and address % 8 == 0
+                if hit or full:
+                    self.l0_store_dword = dword
+                    self.l0_store_cycle = self.loop.cycle
+
+                    def update() -> None:
+                        self.l0_cache[index] = dword
+                        self.stats["l0_store_allocations"] += int(full)
+                        self.stats["l0_store_updates"] += 1
+
+                    self.loop.after(1, update)
+            elif hit:
                 self.stats["l0_store_updates"] += 1
 
-    def _store_acknowledged(self) -> None:
-        self._local_store_response_cycle = self.loop.cycle
+    def _store_acknowledged(self, store: RobEntry) -> None:
         self.sq_in_use -= 1
+        if self.scalar_replay:
+            del self.sq_entries[store.op.op_id]
 
     def _retire(self) -> None:
         retired = 0
@@ -4908,6 +5341,13 @@ class FrostPipeline:
             entry = self.rob[0]
             if not entry.done:
                 self.stats["retire_head_not_ready"] += 1
+                break
+            # reorder_buffer.entry_next_ok_2wide excludes recovering branches
+            # from slot 2. Serial instructions and unresolved misses retire alone.
+            solo = self.scalar_replay and (
+                entry.op.mispredict or entry.op.instruction & 127 in {0x0F, 0x73}
+            )
+            if retired and solo:
                 break
             self.rob.popleft()
             entry.retired = True
@@ -4920,6 +5360,10 @@ class FrostPipeline:
             if entry.op.kind == "store":
                 # A committed store keeps its SQ entry until it drains.
                 self.committed_stores.append(entry)
+            if solo:
+                break
+        if self.scalar_replay:
+            self.stats[f"commit_{retired}"] += 1
 
     def _record_occupancy(self) -> None:
         if self.scalar_replay:
@@ -5315,6 +5759,7 @@ def run_instruction_stream(
             execution_cycles=instruction_execution_cycles(insn.instruction),
             memory_bytes=insn.memory_bytes or 8,
             instruction=insn.instruction,
+            store_base=insn.store_base,
         )
         for insn in stream.instructions
     ]
@@ -5323,38 +5768,65 @@ def run_instruction_stream(
     # itself is combinational; MEM_RS/LQ and registered result/wakeup are not.
     # The measured resident dependent chase takes three cycles per load.
     pipeline = FrostPipeline(
-        config, program, frontend=frontend, l0_hit_cycles=3, scalar_replay=True
+        config,
+        program,
+        frontend=frontend,
+        l0_hit_cycles=L0_HIT_CYCLES,
+        scalar_replay=True,
     )
     provider = BramFetchProvider(config, pipeline.loop, pipeline.soc)
     frontend.provider_request = provider.request
     result = pipeline.run()
     result["frontend"]["provider"] = dict(provider.stats)
     result["replay_execution"] = {
-        "l0_dependent_load_cycles": 3,
-        "integer_select_to_wakeup_cycles": 2,
+        "l0_dependent_load_cycles": pipeline.l0_hit_cycles,
+        "integer_select_to_wakeup_cycles": instruction_execution_cycles(0x13),
+        "integer_bypass_cycles": SELECT_TO_LAUNCH,
         "done_operand_dispatch_to_select_cycles": 2,
         "branch_issue_ports": 1,
-        "multiply_select_to_wakeup_cycles": 8,
-        "word_multiply_select_to_wakeup_cycles": 5,
-        "carryless_multiply_select_to_wakeup_cycles": 4,
+        "multiply_select_to_wakeup_cycles": instruction_execution_cycles(0x02000033),
+        "high_multiply_select_to_wakeup_cycles": instruction_execution_cycles(
+            0x02001033
+        ),
+        "word_multiply_select_to_wakeup_cycles": instruction_execution_cycles(
+            0x0200003B
+        ),
+        "carryless_multiply_select_to_wakeup_cycles": instruction_execution_cycles(
+            0x0A001033
+        ),
+        "alu2_depth": ALU2_DEPTH,
+        "direct_multiply": True,
         "instruction_provider_hit_cycles": 1,
         "instruction_provider_lines": config.normal_fetch_lines,
         "instruction_provider_line_bytes": config.l1_line_bytes,
         "instruction_provider_port_service_cycles": config.soc.local_wide_fetch_cycles,
-        "execute_select_to_redirect_cycles": 2,
-        "execute_recovery_block_cycles": 2,
+        "execute_select_to_redirect_cycles": EXECUTE_REDIRECT_CYCLES,
+        "execute_recovery_block_cycles": RECOVERY_BLOCK_CYCLES,
+        "execute_stage_hold_cycles": 1,
+        "local_data_response_to_request_cycles": LOCAL_DATA_TURNOVER,
+        "local_write_response_to_done_cycles": LOCAL_WRITE_DONE,
+        "local_select_to_lookup_cycles": LOCAL_LOOKUP_CYCLES,
+        "local_sq_probe_cycles": 1,
+        "local_store_defer_cycles": 1,
+        "mem_rs_selection": "lowest ready index",
         "int_rs_issue2_window": config.int_rs_issue2_window,
+        "int_rs_age_branch_sched": config.int_rs_age_branch_sched,
+        "int_rs_b2b_port1": config.int_rs_b2b_port1,
         "mul_rs_entries": config.mul_rs_entries,
         "checkpoint_entries": config.checkpoints,
         "dispatch": "atomic bundle using registered resource availability",
         "sources": {
-            "execution": "tomasulo_wrapper.sv cdb_bus_q; int_muldiv_shim.sv MulPipeDepth/WordMulDepth/ClMulDepth and DIRECT_MUL",
-            "stations": "riscv_pkg.sv IntRsIssue2Window/MulRsDepth/NumCheckpoints; reservation_station.sv rs_valid and alloc_idx",
-            "dispatch": "dispatch.sv slot2_can_fire, i_rob_full_for_2, station full/full_for_2",
+            "execution": "tomasulo_wrapper.sv cdb_bus_q; int_muldiv_shim.sv MulPipeDepth/LowMulDepth/WordMulDepth/ClMulDepth and DIRECT_MUL",
+            "wakeup": "tomasulo_wrapper.sv B2B_WAKEUP, mem_rs_pre_issue_raw_valid, u_mul_wakeup_merge, int_cl_injected and alu_result_via_alu2",
+            "stations": "tomasulo_wrapper.sv u_int_rs ISSUE2_WINDOW/AGE_BRANCH_SCHED/B2B_PORT1; riscv_pkg.sv MulRsDepth/NumCheckpoints/SqDepth",
+            "dispatch": "if_stage.sv prepare_delivery, pd_stage.sv pd_slot2_nop, cpu_ooo.sv copy_ld_go and MOV_LOAD_STEER, dispatch.sv slot2_can_fire and full_for_2",
+            "commit": "reorder_buffer.sv EnableWidenCommit, entry_ok_2wide and entry_next_ok_2wide",
             "branches": "int_alu_shim.sv i_issue_writes_cdb_hint; dispatch.sv RS_NONE; early_misprediction_recovery.sv early_launch/early_mispredict_active/early_backend_recovery_pending",
             "fetch": "frost_hart.sv uncached_fetch; fetch_provider.sv DIRECT_LOOKUP, LINE_BYTES, miss slots and registered window",
             "local_service": "soc_top.sv fast_bram_request and local_state_q 0/4/1/2/3; soc_axi_slave.sv local_resp_fire",
-            "loads": "lq_l0_cache.sv store_update; tomasulo_wrapper.sv EARLY_LOAD_WAKEUP; directed dependent chase measurements in calibration/ci_baseline.json",
+            "local_data": "cpu_uncached_adapter.sv response_turnover and o_write_done, cpu_memory_fabric.sv pending_q, cpu_axi_master.sv b_valid_q and aw_valid_q",
+            "stores": "sq_early_addr_pipeline.sv ready base, done repair and CDB hold, store_queue.sv drain_remove_valid",
+            "loads": "load_queue.sv sq_capture_clear and sq_check_phase2, lq_sq_exclusion, sq_forwarding_unit.sv, lq_l0_cache.sv STORE_DEFER, tomasulo_wrapper.sv EARLY_LOAD_WAKEUP and u_mem_rs ONEHOT_INDEX_ISSUE, dependent chase in calibration/ci_baseline.json",
         },
         "wrong_path_execution": "omitted; useful fetch waits for recovery",
     }
@@ -5375,15 +5847,12 @@ def run_instruction_stream(
 
 
 def instruction_execution_cycles(instruction: int) -> int:
-    """Use the scalar execution pipelines, not one ALU cycle for every opcode.
+    """Cycles from selection to registered broadcast without contention.
 
-    RS selection precedes the stage-2 launch by one cycle; the CDB is
-    registered. A combinational ALU therefore takes two selection-to-wakeup
-    cycles. multiplier.sv takes six launch-to-result cycles, WordMulDepth
-    three and cl_multiplier.sv two. Their CDB adapter accepts a live result.
-    Division is not present in the captured timed body; reject it until
-    operand-dependent divider service is represented.
+    Resident consumers can wake earlier than this on the stage-2 ALU,
+    granted multiply or staged load paths in tomasulo_wrapper.sv.
     """
+    depth = 0
     opcode, funct7, funct3 = (
         instruction & 127,
         instruction >> 25,
@@ -5394,10 +5863,10 @@ def instruction_execution_cycles(instruction: int) -> int:
             raise ValueError(
                 "instruction replay needs operand-dependent division service"
             )
-        return 5 if opcode == 0x3B else 8
-    if opcode == 0x33 and funct7 == 5 and funct3 in {1, 2, 3}:
-        return 4
-    return 2
+        depth = MULW_DEPTH if opcode == 0x3B else MULH_DEPTH if funct3 else MUL_DEPTH
+    elif opcode == 0x33 and funct7 == 5 and funct3 in {1, 2, 3}:
+        depth = CLMUL_DEPTH
+    return SELECT_TO_LAUNCH + depth + CDB_REGISTER
 
 
 def run_memory_kernel(

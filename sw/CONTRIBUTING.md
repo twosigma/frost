@@ -42,12 +42,11 @@ directly under `sw/apps`. To run the app elsewhere, register it:
 | Simulation | A `CocotbRunConfig` entry in `TEST_REGISTRY`, `tests/test_run_cocotb.py` |
 | The FPGA loader | `VALID_APPS` in `fpga/load_software/load_software.py` and `valid_apps` in `fpga/load_software/load_software.tcl` |
 
-Apps in `VALID_APPS` also run in the
-[hardware regression](../fpga/README.md#hardware-regression), which by default
-passes an app on `<<PASS>>`. Exclude an app that cannot pass unattended, such
-as one that waits for a debugger, in `fpga/hw_regression.py`. Programs that
-share one build directory, like the CoreMark-PRO workloads, are described in
-`sw/apps/software_registry.py`.
+The [FPGA regression selection](../fpga/README.md#hardware-regression)
+starts with the applications available on the selected target and applies
+the exclusions in `fpga/hw_regression.py`. Keep debugger-driven programs
+out of the unattended sequence. `sw/apps/software_registry.py` describes
+programs that share a build directory, such as the CoreMark-PRO workloads.
 
 Describe the app's purpose and expected output at the top of its main source,
 make automated tests print `<<PASS>>` or `<<FAIL>>`, and add a row to the

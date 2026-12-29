@@ -26,7 +26,15 @@ import tempfile
 from dataclasses import asdict
 from pathlib import Path
 
-from .variants import FOCUSED, OPTIONS, PERIOD, Case, Features, require
+from .variants import (
+    FOCUSED,
+    MATRIX_OPTIONS,
+    ALL_OPTIONS,
+    PERIOD,
+    Case,
+    Features,
+    require,
+)
 
 HERE = Path(__file__).resolve().parent
 NARROW = [
@@ -56,10 +64,25 @@ DATA_COUNTS = (
     (43, 46, 1867, 2361),
     (34, 51, 1046, 1223),
     (126, 158, 4661, 3377),
-    (56, 41, 750, 711),
+    (57, 41, 752, 711),
     (48, 36, 886, 830),
-    (64, 34, 1955, 1613),
+    (67, 35, 1966, 1629),
     (65, 66, 1071, 4574),
+)
+# With the 2 GiB alias, each physical address grows by one bit, including
+# fields in coherence packets and VMT page numbers. The DDR AXI addresses in
+# h7 grow with the aperture on every receiver.
+DDR31_ADDRESS_BITS = (
+    (),
+    (0, 2),  # h1 fetch requests
+    (3, 5),  # h2 coherence, fetch, walk and MA addresses
+    (6, 10),  # h3 coherence packets, requests and faults
+    (1, 3),  # h4 coherent request, AXI addresses and fault
+    (10, 11),  # h5 dispatch and cluster banks
+    (0, 5),  # h6 VMT segments, requests and fault
+    (0, 2),  # h7 DDR AXI addresses
+    (0, 6),  # h8 four backing targets and two fetch requests
+    (6, 30),  # h9 router and L1D banks, including eight-lane packets
 )
 BUILD = dict(
     part="xcux35-vsva1365-3-e",
@@ -335,9 +358,18 @@ def local(root, name):
     return path
 
 
-def bare(text):
-    """Strip comments without joining adjacent tokens."""
-    return re.sub(r"/\*.*?\*/|//[^\n]*", "", text, flags=re.S)
+def bare(text, *, mask_strings=False):
+    """Replace comments with whitespace and optionally mask quoted strings."""
+
+    def replace(found):
+        lexeme = found[0]
+        if found.lastgroup == "comment":
+            return "\n" if "\n" in lexeme else " "
+        if mask_strings and found.lastgroup == "string":
+            return " "
+        return lexeme
+
+    return LEXEME.sub(replace, text)
 
 
 def headers(files):
@@ -354,30 +386,98 @@ def headers(files):
 
 def return_stack_depth(package):
     """Read the depth that sizes the return-stack fields in pipeline packets."""
-    depth = re.findall(r"\bRasDepth\s*=\s*(\d+)\s*;", bare(package))
+    depth = re.findall(r"\bRasDepth\s*=\s*(\d+)\s*;", bare(package, mask_strings=True))
     require(depth in (["8"], ["16"]), "return stack depth")
     return int(depth[0])
 
 
-def normalized_case(case, staged):
-    """Copy an older case with has_deep_ras added, for the schema and projections.
+def default_pma_map(package):
+    """Check the literal map flag or the package's default address comparisons."""
+    flag = re.search(r"\bPmaUsesFrostMap\s*=\s*([^;]+);", package)
+    if not flag:
+        return False
+    terms = [term.strip() for term in flag[1].split("&&")]
+    if len(terms) == 1:
+        return terms[0] == "1'b1"
 
-    A format-2 case written before has_deep_ras existed has exactly the other
-    capabilities, with or without those of the h6 options, and means eight
-    return-stack entries, so the staged package must declare that many. Every
-    other case is returned as it is. Only the copy gains the field: the case ID,
-    approval and receipt are checked against the record as written.
-    """
-    capabilities = case.get("capabilities") if isinstance(case, dict) else None
-    older = asdict(Features()).keys() - {"has_deep_ras"}
-    options = {"has_rolling", "has_dot_pair", "has_bf16"}
-    if not isinstance(capabilities, dict) or capabilities.keys() | options != older:
-        return case
-    require(
-        return_stack_depth(local(staged, NARROW[0]).read_text()) == 8,
-        "case lacks has_deep_ras but stages a 16-entry return stack",
+    def number(text):
+        value = text.replace("_", "")
+        if re.fullmatch(r"64'h[0-9a-fA-F]+", value):
+            return int(value[4:], 16)
+        if re.fullmatch(r"(?:64'd)?[0-9]+", value):
+            return int(value.removeprefix("64'd"))
+        return None
+
+    defaults = dict(re.findall(r"`define\s+(FROST_PMA_\w+)\s+(\S+)", package))
+    if not re.fullmatch(
+        r"\(\s*`FROST_PMA_LEGACY_DEVICE_STORES\s*!=\s*0\s*\)", terms[0]
+    ):
+        return False
+    if not number(defaults.get("FROST_PMA_LEGACY_DEVICE_STORES", "")):
+        return False
+    params = dict(re.findall(r"\b(\w+)\s*=\s*`(FROST_PMA_\w+)\s*;", package))
+    for term in terms[1:]:
+        match = re.fullmatch(r"(\w+)\s*==\s*(\S+)", term)
+        if not match or match[1] not in params:
+            return False
+        value = number(defaults.get(params[match[1]], ""))
+        if value is None or value != number(match[2]):
+            return False
+    return True
+
+
+def has_ddr31_alias(package):
+    """Identify an enabled 2 GiB alias at bit 32 in the default PMA map."""
+    package = bare(package)
+    enabled = re.search(
+        r"\bPbmtAliasEnabled\s*=\s*(?:1'b1|PmaUsesFrostMap\s*&&\s*"
+        r"DdrCapacityLog2Bytes\s*>=\s*(\d+))\s*;",
+        package,
     )
-    return {**case, "capabilities": {**capabilities, "has_deep_ras": False}}
+    if not enabled:
+        return False
+    if enabled[1] is not None and (
+        int(enabled[1]) > 31 or not default_pma_map(package)
+    ):
+        return False
+    # A preceding capacity branch must leave DDR 31 reachable.
+    return bool(
+        re.search(
+            r"\bPbmtAliasBit\s*=\s*"
+            r"(?:\(\s*DdrCapacityLog2Bytes\s*<=\s*30\s*\)\s*\?\s*30\s*:\s*)?"
+            r"\(\s*DdrCapacityLog2Bytes\s*==\s*31\s*\)\s*\?\s*32\s*:",
+            package,
+        )
+    )
+
+
+def normalized_case(case, staged):
+    """Check recorded capabilities against the staged package for projections."""
+    capabilities = case.get("capabilities") if isinstance(case, dict) else None
+    if not isinstance(capabilities, dict):
+        return case
+    older = asdict(Features()).keys() - {"has_deep_ras", "has_ddr31_alias", "has_zvvm"}
+    options = {"has_rolling", "has_dot_pair", "has_bf16"}
+    if capabilities.keys() | options == older:
+        require(
+            return_stack_depth(local(staged, NARROW[0]).read_text()) == 8,
+            "case lacks has_deep_ras but stages a 16-entry return stack",
+        )
+        capabilities = {**capabilities, "has_deep_ras": False}
+    elif "has_deep_ras" in capabilities:
+        deep_ras = return_stack_depth(local(staged, NARROW[0]).read_text()) == 16
+        require(
+            capabilities["has_deep_ras"] is deep_ras, "return stack depth capability"
+        )
+    shape = case.get("shape")
+    if isinstance(shape, dict) and shape.get("ddr") == 31:
+        alias = has_ddr31_alias(local(staged, NARROW[0]).read_text())
+        require(
+            capabilities.get("has_ddr31_alias", alias) is alias,
+            "DDR 31 alias capability",
+        )
+        capabilities = {**capabilities, "has_ddr31_alias": alias}
+    return {**case, "capabilities": capabilities}
 
 
 def filelist(root, h):
@@ -478,7 +578,7 @@ def capabilities(root):
 
     def reads(package, *options):
         # A macro that no source reads would leave the option silently off.
-        names = [macro for option in options for macro in OPTIONS[option]]
+        names = [macro for option in options for macro in ALL_OPTIONS[option]]
         text = bare(files[package])
         return all(re.search(rf"`ifdef\s+{name}\b", text) for name in names)
 
@@ -503,6 +603,9 @@ def capabilities(root):
         reads(VEC_PKG, "rolling"),
         reads(VEC_PKG, "dot_pair"),
         reads(NARROW[0], "bf16", "bf16_rolling"),
+        has_ddr31_alias=has_ddr31_alias(files[NARROW[0]]),
+        has_zvvm=reads(NARROW[0], *MATRIX_OPTIONS)
+        and "zvvm_datapaths" in bare(files[NARROW[0]]),
     )
     for owner in ("platform_top", "cpu_top", "frost_cluster_memory"):
         require(param(owner, "L2_VECTOR_PREFETCH_INFLIGHT") == f.has_vector, owner)
@@ -629,7 +732,11 @@ def expected_counts(c, f):
         ni += c.por + 9 * c.dual
         no += 8 * c.dual
         bi += c.por + 50 * c.dual
-        bo += 73 * c.dual + 2 * (c.ddr == 31)
+        bo += 73 * c.dual
+    if c.ddr == 31 and (f.has_ddr31_alias or c.h == 7):
+        input_bits, output_bits = DDR31_ADDRESS_BITS[c.h]
+        bi += input_bits
+        bo += output_bits
     return ni, no, bi - 192 * c.strict - 256 * (c.beat == 32), bo - 288 * (c.beat == 32)
 
 
@@ -775,7 +882,7 @@ def associations(c, f, modules, text, defines):
         )
     require(
         sum(len(v["ports"]) for v in result.values())
-        == (0, 122, 192, 92, 88, 339, 99, 201, 215, 184)[c.h]
+        == (0, 122, 192, 92, 88, 339, 100, 201, 219, 184)[c.h]
         + (2 if f.has_keys and c.h in (2, 5) else 0)
         + (1 if f.has_filter and c.h == 9 else 0)
         + (1 if f.has_vector_events and c.h == 6 else 0)
@@ -1131,6 +1238,20 @@ def owner_checks(c, f, plan):
         )
     if c.h not in (1, *FOCUSED):
         checks["vec_unit"] = dict(VLEN=c.width, CACHED_TIER_EN=c.cached_tier)
+        if f.has_zvvm:
+            tile, integer, bf16 = (
+                eff[k] for k in ("zvvm_tile", "zvvm_int", "zvvm_bf16")
+            )
+            checks["vec_head_mmu"] = {"ZvvmEnabled[0]": tile}
+            for owner in ("vec_unit", "vec_engine"):
+                checks.setdefault(owner, {}).update(
+                    ZvvmEnabled=tile | (integer << 1) | (bf16 << 2),
+                    ZvvmComputeEnabled=integer | bf16,
+                )
+            if c.h != 6:
+                checks["csr_file"] = {
+                    "riscv_pkg::zvvm_state_enabled(VECTOR, VLEN)": eff["zvvm_state"]
+                }
         if f.has_vector:
             checks["vec_vmu"] = dict(ANY_FREE=eff["any_free"])
     # A requested option must take effect in the executor, not just set a macro.
@@ -1407,9 +1528,16 @@ def projections(case, action):
         and case["period"] == PERIOD[c.div],
         "case projection",
     )
-    # Stages sealed before the h6 options existed lack these fields.
-    later = dict.fromkeys(OPTIONS)
-    later.update(has_rolling=False, has_dot_pair=False, has_bf16=False)
+    # Earlier sealed stages can lack these fields. The alias is used for the
+    # count check and the native runner consumes the existing scalar fields.
+    later = dict.fromkeys(ALL_OPTIONS)
+    later.update(
+        has_rolling=False,
+        has_dot_pair=False,
+        has_bf16=False,
+        has_ddr31_alias=False,
+        has_zvvm=False,
+    )
     require(
         asdict(c) | asdict(f) == later | case["shape"] | case["capabilities"],
         "missing fields",
@@ -1445,9 +1573,9 @@ def projections(case, action):
     for name in ("has_vector_events", "has_uncached_pbmt"):
         if not values[name]:
             del values[name]
-    # For the same reason, name an h6 option only when the case requests it.
+    # For the same reason, name a vector option only when the case requests it.
     for name in later:
-        if name not in OPTIONS or values[name] is None:
+        if name not in ALL_OPTIONS or values[name] is None:
             del values[name]
     scalars = [
         f"{k} {int(v) if type(v) is bool else 'default' if v is None else v}"

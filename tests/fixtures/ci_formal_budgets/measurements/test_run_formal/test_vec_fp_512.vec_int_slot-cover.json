@@ -1,0 +1,28 @@
+{
+  "tests/test_run_formal.py::test_vec_fp_512[vec_int_slot-cover]": {
+    "seconds": 137.174,
+    "source": "local-vector-fp-512-combined",
+    "memory_peak_bytes": 3554639872,
+    "memory_source": "local-vector-fp-512-combined",
+    "observations": [
+      {
+        "seconds": 50.662,
+        "source": "local-vec-fp-512",
+        "memory_peak_bytes": 528531456,
+        "memory_source": "local-vec-fp-512"
+      },
+      {
+        "seconds": 129.356,
+        "source": "local-vector-fp-512-combined",
+        "memory_peak_bytes": 3554639872,
+        "memory_source": "local-vector-fp-512-combined"
+      },
+      {
+        "seconds": 137.174,
+        "source": "local-vector-fp-512-combined",
+        "memory_peak_bytes": 1857773568,
+        "memory_source": "local-vector-fp-512-combined"
+      }
+    ]
+  }
+}

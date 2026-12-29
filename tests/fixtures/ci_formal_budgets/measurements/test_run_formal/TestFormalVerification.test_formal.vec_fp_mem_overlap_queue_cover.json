@@ -1,27 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_mem_overlap_queue_cover]": {
-    "seconds": 145.09,
-    "source": "local-vector-perf-defaults",
-    "memory_peak_bytes": 1096081408,
-    "memory_source": "local-vector-perf-defaults",
-    "previous_measurements": [
-      {
-        "seconds": 89.0,
-        "source": "local-vector-admission"
-      },
-      {
-        "seconds": 92.0,
-        "source": "local-vector-forwarding"
-      },
-      {
-        "seconds": 112.78,
-        "source": "local-vector-sectors"
-      },
-      {
-        "seconds": 121.612,
-        "source": "local-vector-fp-owner-admission"
-      }
-    ],
+    "seconds": 241.355,
+    "source": "local-formal-cpu",
+    "memory_peak_bytes": 1775747072,
     "observations": [
       {
         "seconds": 92.0,
@@ -38,6 +19,35 @@
       {
         "seconds": 145.09,
         "source": "local-vector-perf-defaults"
+      },
+      {
+        "seconds": 358.605503,
+        "source": "local-vector-integrated-tasks",
+        "memory_peak_bytes": 1096081408,
+        "memory_source": "local-vector-perf-defaults"
+      },
+      {
+        "seconds": 452.997,
+        "source": "local-formal-cpu",
+        "memory_peak_bytes": 3896324096
+      }
+    ],
+    "previous_measurements": [
+      {
+        "seconds": 89.0,
+        "source": "local-vector-admission"
+      },
+      {
+        "seconds": 92.0,
+        "source": "local-vector-forwarding"
+      },
+      {
+        "seconds": 112.78,
+        "source": "local-vector-sectors"
+      },
+      {
+        "seconds": 121.612,
+        "source": "local-vector-fp-owner-admission"
       }
     ]
   }

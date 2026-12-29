@@ -1,0 +1,21 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[bf16_walk_v256_bf16_stress_cover]": {
+    "seconds": 1084.532,
+    "source": "local-vector-fp-512-combined",
+    "memory_peak_bytes": 3926183117,
+    "memory_source": "local-vector-fp-512-combined",
+    "observations": [
+      {
+        "seconds": 930.43,
+        "source": "local-bf16-read-ahead",
+        "memory_peak_bytes": 2926284800
+      },
+      {
+        "seconds": 1084.532,
+        "source": "local-vector-fp-512-combined",
+        "memory_peak_bytes": 3926183117,
+        "memory_source": "local-vector-fp-512-combined"
+      }
+    ]
+  }
+}

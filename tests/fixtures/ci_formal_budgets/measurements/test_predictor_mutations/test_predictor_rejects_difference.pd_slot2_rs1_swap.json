@@ -1,0 +1,8 @@
+{
+  "tests/test_predictor_mutations.py::test_predictor_rejects_difference[pd_slot2_rs1_swap]": {
+    "seconds": 10.961,
+    "source": "local-pd-slot2-sources",
+    "memory_peak_bytes": 242171904,
+    "memory_source": "local-pd-slot2-sources"
+  }
+}

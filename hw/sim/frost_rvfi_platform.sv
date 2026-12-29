@@ -127,6 +127,7 @@ module frost_rvfi_platform #(
     parameter int unsigned EXT_DMA_ID_BITS = 3,
     parameter int unsigned EXTERNAL_MAC = 0,
     parameter int unsigned EXT_AXIL_WINDOW = 0,
+    parameter int unsigned VECTOR_FP_LANES = (VLEN >= 256) ? 4 : 2,
     localparam int unsigned ExtDmaPortCount = (EXT_DMA_PORTS > 0) ? EXT_DMA_PORTS : 1
 ) (
     input logic i_clk,
@@ -809,6 +810,11 @@ module frost_rvfi_platform #(
   wire [riscv_pkg::PhysAddrBits-1:0] bram_port_b_addr = unc_req_addr;
   wire [63:0] bram_port_b_wdata = unc_req_wdata_lane;
   wire [7:0] bram_port_b_we = unc_bram_write_fire ? unc_req_wstrb_lane : 8'h00;
+  // No bench reads these two probes on this platform. The shared visibility
+  // list names them here and on soc_top, where the debug fence benches read
+  // them.
+  wire dbg_bram_store = |bram_port_b_we;
+  wire [31:0] dbg_bram_store_addr = bram_port_b_addr[31:0];
   // Cached tier (high-address region). The router drives these tier-routed
   // requests, qualified by is_cached, to coherent_hart_cache. Completion
   // arrives on its response and write acknowledgement signals.
@@ -1028,9 +1034,6 @@ module frost_rvfi_platform #(
   logic dbg_haltreq, dbg_go, dbg_data_we, dbg_debug_mode, dbg_parked, dbg_cmd_err, dbg_go_taken;
   logic [31:0] dbg_go_addr;
   logic [riscv_pkg::DbgDataW-1:0] dbg_data, dbg_data_wdata;
-  logic dbg_bram_store;
-  logic [31:0] dbg_bram_store_addr;
-  logic [7:0] dbg_bram_store_strb;
 
   logic instruction_word1_ready;
   logic fetch_need_word1;
@@ -1048,6 +1051,7 @@ module frost_rvfi_platform #(
       .PERF_COUNTERS(PERF_COUNTERS),
       .VECTOR(VECTOR),
       .VLEN(VLEN),
+      .VECTOR_FP_LANES(VECTOR_FP_LANES),
       .VECTOR_ADVERTISE(VECTOR_ADVERTISE),
       .MISALIGNED_HW(MISALIGNED_HW),
       .L0_CACHE_DEPTH(L0_CACHE_DEPTH),
@@ -1274,9 +1278,9 @@ module frost_rvfi_platform #(
       .o_dbg_parked(dbg_parked),
       .o_dbg_cmd_err(dbg_cmd_err),
       .o_dbg_go_taken(dbg_go_taken),
-      .o_dbg_bram_store(dbg_bram_store),
-      .o_dbg_bram_store_addr(dbg_bram_store_addr),
-      .o_dbg_bram_store_strb(dbg_bram_store_strb)
+      .o_dbg_bram_store(),
+      .o_dbg_bram_store_addr(),
+      .o_dbg_bram_store_strb()
   );
 
   // Both low-BRAM copies receive programming writes on port A (div4 clock).
@@ -1921,16 +1925,16 @@ module frost_rvfi_platform #(
   logic [MemByteAddrWidth-1:2] mirror_hold_addr_q;
   logic mirror_now_valid, mirror_lo, mirror_hi, mirror_overflow;
   logic [MemByteAddrWidth-1:2] mirror_now_addr;
-  // dbg_bram_store is the OR of dbg_bram_store_strb (cpu_ooo), so either
-  // half's strobes imply it.
-  assign mirror_lo = dbg_debug_mode && (|dbg_bram_store_strb[3:0]);
-  assign mirror_hi = dbg_debug_mode && (|dbg_bram_store_strb[7:4]);
+  // Use the accepted BRAM write for both scalar and vector stores. The
+  // page type controls the bus attributes, while the physical address
+  // and active lanes at port B determine which instruction words change.
+  assign mirror_lo = dbg_debug_mode && (|bram_port_b_we[3:0]);
+  assign mirror_hi = dbg_debug_mode && (|bram_port_b_we[7:4]);
   // Mirror the held word 1 first, else the new store's word 0 or lone word 1.
-  // mirror_lo || mirror_hi equals dbg_debug_mode && dbg_bram_store.
-  assign mirror_now_valid = mirror_hold_valid_q || (dbg_debug_mode && dbg_bram_store);
+  assign mirror_now_valid = mirror_hold_valid_q || mirror_lo || mirror_hi;
   assign mirror_now_addr = mirror_hold_valid_q ? mirror_hold_addr_q :
-      mirror_lo ? {dbg_bram_store_addr[MemByteAddrWidth-1:3], 1'b0} :
-                  {dbg_bram_store_addr[MemByteAddrWidth-1:3], 1'b1};
+      mirror_lo ? {bram_port_b_addr[MemByteAddrWidth-1:3], 1'b0} :
+                  {bram_port_b_addr[MemByteAddrWidth-1:3], 1'b1};
   // Overflow: the writer refused this cycle's push, or a new store arrived
   // while the hold was still occupied (a dword store needs both the slot and
   // the hold).
@@ -1952,7 +1956,7 @@ module frost_rvfi_platform #(
       if (slice_req_ready) mirror_hold_valid_q <= 1'b0;
     end else if (mirror_lo && mirror_hi && slice_req_ready) begin
       mirror_hold_valid_q <= 1'b1;
-      mirror_hold_addr_q  <= {dbg_bram_store_addr[MemByteAddrWidth-1:3], 1'b1};
+      mirror_hold_addr_q  <= {bram_port_b_addr[MemByteAddrWidth-1:3], 1'b1};
     end
   end
   assign slice_req_valid = mirror_now_valid || dm_slice_req_valid;
@@ -1986,10 +1990,10 @@ module frost_rvfi_platform #(
       .i_go_taken(dbg_go_taken),
       .i_core_in_reset(rst_core),
       .o_ndmreset(dbg_ndmreset),
-      .i_store_valid(dbg_debug_mode && dbg_bram_store),
-      .i_store_addr(dbg_bram_store_addr[31:3]),
-      .i_store_data(data_memory_write_data),
-      .i_store_strb(dbg_bram_store_strb),
+      .i_store_valid(mirror_lo || mirror_hi),
+      .i_store_addr(bram_port_b_addr[31:3]),
+      .i_store_data(bram_port_b_wdata),
+      .i_store_strb(bram_port_b_we),
       .o_slice_req_valid(dm_slice_req_valid),
       .o_slice_word_addr(dm_slice_word_addr),
       .o_slice_data(dm_slice_data),

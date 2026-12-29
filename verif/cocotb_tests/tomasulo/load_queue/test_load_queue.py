@@ -3403,6 +3403,60 @@ async def test_lr_sets_reservation(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_lr_replaces_previous_reservation(dut: Any) -> None:
+    """A second LR supersedes the first even if a snoop cuts the new LR."""
+    dut_if, model = await setup(dut)
+    dut_if.drive_sq_empty(True)
+    dut_if.drive_sq_all_older_known(True)
+    dut_if.drive_sq_committed_empty(True)
+    first = CACHED_BASE + 0x3804
+    second = CACHED_BASE + 0x3880
+    beat = 0x8F01_2345_DEAD_BEEF
+    # Use distinct sectors so the cut cannot clear the old reservation.
+    for tag, (size, address, cut) in enumerate(
+        (
+            (MEM_SIZE_WORD, first, False),
+            (MEM_SIZE_DOUBLE, second, False),
+            (MEM_SIZE_WORD, first, True),
+            (MEM_SIZE_WORD, first, False),
+            (MEM_SIZE_DOUBLE, second, True),
+        )
+    ):
+        dut_if.drive_rob_head_tag(tag)
+        dut_if.drive_alloc(tag, size=size, is_lr=True)
+        assert model.alloc(tag, False, size, size == MEM_SIZE_WORD, is_lr=True)
+        await dut_if.step()
+        dut_if.clear_alloc()
+        dut_if.drive_addr_update(tag, address)
+        model.addr_update(tag, address)
+        await dut_if.step()
+        dut_if.clear_addr_update()
+        key = check_read(dut_if, model, await wait_for_mem_request(dut_if), head=tag)
+        await dut_if.step()
+        assert not dut_if.read_reservation_valid(), ("stale LR at launch", tag)
+        assert not model.reservation_valid
+        if cut:
+            dut.i_coh_inval_valid.value = 1
+            dut.i_coh_inval_addr.value = address
+            model.coherence_cut(address)
+            await dut_if.step()
+            dut.i_coh_inval_valid.value = 0
+        drive_reply(dut_if, model, key, beat)
+        await dut_if.step()
+        dut_if.clear_mem_response()
+        result = await checked_completion(dut_if, model)
+        assert result.value == (
+            beat if size == MEM_SIZE_DOUBLE else 0xFFFF_FFFF_8F01_2345
+        )
+        assert (
+            dut_if.read_reservation_valid() == model.reservation_valid == (not cut)
+        ), tag
+        if not cut:
+            assert dut_if.read_reservation_addr() == model.reservation_addr == address
+            assert int(dut.o_reservation_size.value) == model.reservation_size == size
+
+
+@cocotb.test()
 async def test_lr_coherence_cut_around_response(dut: Any) -> None:
     """A matching sector cut can suppress LR.W or LR.D without losing its data."""
     dut_if, model = await setup(dut)

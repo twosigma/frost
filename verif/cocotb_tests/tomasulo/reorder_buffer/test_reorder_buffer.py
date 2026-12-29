@@ -28,6 +28,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import RisingEdge, FallingEdge, ClockCycles, Timer
 from collections import deque
+from collections.abc import Iterable
 from typing import Any
 import random
 
@@ -43,7 +44,11 @@ from .reorder_buffer_model import (
     REORDER_BUFFER_DEPTH,
     MASK64,
 )
-from .reorder_buffer_interface import ReorderBufferInterface, read_commit_output
+from .reorder_buffer_interface import (
+    ReorderBufferInterface,
+    read_commit_output,
+    unpack_commit,
+)
 from .reorder_buffer_monitors import (
     CommitMonitor,
     StatusMonitor,
@@ -57,9 +62,11 @@ from .reorder_buffer_monitors import (
 CLOCK_PERIOD_NS = 10
 RESET_CYCLES = 5
 RS_INT = 0
+RS_MUL = 1
 RS_MEM = 2
 RS_FP = 3
 PRIV_U = 0
+PRIV_S = 1
 PRIV_M = 3
 EXC_INSTR_ACCESS_FAULT = 1
 EXC_ILLEGAL_INSTR = 2
@@ -67,6 +74,8 @@ EXC_INSTR_PAGE_FAULT = 12
 CSR_MSTATUS = 0x300
 CSR_SSTATUS = 0x100
 CSR_SATP = 0x180
+CSR_SSCRATCH = 0x140
+CSR_STIMECMP = 0x14D
 CSR_MIE = 0x304
 CSR_MENVCFG = 0x30A
 CSR_SENVCFG = 0x10A
@@ -102,6 +111,8 @@ async def setup_test(dut: Any) -> tuple[ReorderBufferInterface, ReorderBufferMod
     dut_if = ReorderBufferInterface(dut)
     model = ReorderBufferModel()
 
+    if RVY:
+        dut.i_rvy_link_hi.value = 0
     Clock(dut_if.clock, CLOCK_PERIOD_NS, unit="ns").start()
 
     await dut_if.reset_dut(RESET_CYCLES)
@@ -792,6 +803,76 @@ async def test_widen_commit_ok_blocks_slot2_commit(dut: Any) -> None:
 
 
 @cocotb.test()
+@cocotb.parametrize(head=[0, 1])
+async def test_split_tag_misses_keep_the_next_checkpoint(dut: Any, head: int) -> None:
+    """A late load must own both tag halves before its branch can retire with it."""
+    port, _ = await setup_test(dut)
+    pc = 0x8000_1000
+    if head:
+        assert await drive_single_alloc(port, make_simple_alloc_request(pc - 4, 7)) == 0
+        await port.step()
+        await port.cdb_write(CDBWrite(0, 42))
+        assert port.empty
+
+    # Exchange even and odd allocation banks. The load can bypass at the
+    # head, while the following branch owns the checkpoint in either bank.
+    load = make_simple_alloc_request(pc, 8)
+    load.rs_type = RS_MEM
+    branch = make_branch_request(pc + 4, branch_target=pc + 0x100)
+    port.drive_checkpoint(6)
+    first, second = await drive_dual_alloc(port, load, branch)
+    port.clear_checkpoint()
+    assert first == (True, head, False)
+    assert second == (True, head + 1, False)
+    for offset in range(2, 9):
+        req = make_simple_alloc_request(pc + 4 * offset, 8 + offset)
+        req.rs_type = RS_MUL if offset in (7, 8) else RS_INT
+        assert await drive_single_alloc(port, req) == head + offset
+
+    port.drive_branch_update(BranchUpdate(head + 1, False, pc + 0x100, False))
+    await port.step()
+    port.clear_branch_update()
+
+    # A product and an integer result share a cycle. With five-bit tags
+    # split after bit 2, only the product matches the low part and only
+    # the integer result matches the high part. Both broadcasts are live.
+    port.drive_cdb_write(CDBWrite(head + 8, 0x8765))
+    port.drive_cdb_write_2(CDBWrite(head + 2, 0x2345))
+    await RisingEdge(port.clock)
+    assert not dut.o_commit_valid_raw.value
+    slot2_on_miss = port.commit_2_valid_raw
+    assert not slot2_on_miss
+    assert not dut.o_commit_correct_branch_2_raw.value
+    await FallingEdge(port.clock)
+    port.clear_cdb_writes()
+    assert not unpack_commit(int(dut.o_commit.value))["valid"]
+    assert not unpack_commit(int(dut.o_commit_2.value))["valid"]
+    assert port.head_tag == head and port.count == 9
+
+    # A second product wins lane 0 and the real head returns on lane 1.
+    port.drive_cdb_write(CDBWrite(head + 7, 0x7654))
+    port.drive_cdb_write_2(CDBWrite(head, 0xFEDC_BA98_7654_3210))
+    await RisingEdge(port.clock)
+    assert dut.o_commit_valid_raw.value and port.commit_2_valid_raw
+    assert dut.o_commit_correct_branch_2_raw.value
+    await FallingEdge(port.clock)
+    port.clear_cdb_writes()
+    retired = unpack_commit(int(dut.o_commit.value))
+    partner = unpack_commit(int(dut.o_commit_2.value))
+    assert retired["valid"] and retired["tag"] == head
+    assert retired["value"] == 0xFEDC_BA98_7654_3210
+    assert partner["valid"] and partner["tag"] == head + 1
+    assert partner["is_branch"] and not partner["misprediction"]
+    assert partner["has_checkpoint"] and partner["checkpoint_id"] == 6
+    assert port.head_tag == head + 2 and port.count == 7
+    await port.step()
+    younger = unpack_commit(int(dut.o_commit.value))
+    assert younger["valid"] and younger["tag"] == head + 2
+    assert younger["value"] == 0x2345
+    assert not dut.o_commit_correct_branch_2_raw.value
+
+
+@cocotb.test()
 async def test_slot2_branch_checkpoint_metadata_and_no_widen_commit(dut: Any) -> None:
     """Slot-2 correct branch widen-commits; mispredicted still blocks.
 
@@ -1077,39 +1158,62 @@ async def test_in_order_commit(dut: Any) -> None:
 
 @cocotb.test()
 async def test_branch_resolution(dut: Any) -> None:
-    """Resolve a branch as predicted and check that it commits."""
-    cocotb.log.info("=== Test: Branch Resolution ===")
+    """Check the next PC on both commit ports after a correct prediction."""
+    from itertools import product
 
     dut_if, model = await setup_test(dut)
+    monitor = CommitMonitor(dut, model.expected_commits)
+    cocotb.start_soon(monitor.run(both_slots=True))
 
-    # Branch predicted taken to 0x2000.
-    req = make_branch_request(
-        pc=0x1000,
-        predicted_taken=True,
-        predicted_target=0x2000,
-    )
-    dut_if.drive_alloc_request(req)
-    model.allocate(req)
-    await RisingEdge(dut_if.clock)
-    await FallingEdge(dut_if.clock)
-    dut_if.clear_alloc_request()
+    # Both fall-through distances carry into the upper word.
+    # The backward target keeps the original upper word.
+    pc = 0x1_FFFF_FFFE
+    target = pc - 34
+    for second, taken, compressed in product((False, True), repeat=3):
+        if second:
+            # Keep the older result until the branch can retire beside it.
+            dut.i_commit_hold.value = 1
+            first = make_simple_alloc_request(pc=pc - 4, rd=5)
+            tag = await drive_single_alloc(dut_if, first)
+            assert model.allocate(first) == tag
+            result = CDBWrite(tag=tag, value=0xABCD)
+            dut_if.drive_cdb_write(result)
+            model.cdb_write(result)
 
-    assert dut_if.count == 1, "Should have 1 entry"
+        req = AllocationRequest(
+            pc=pc,
+            is_branch=True,
+            predicted_taken=taken,
+            predicted_target=target,
+            is_compressed=compressed,
+        )
+        branch = await drive_single_alloc(dut_if, req)
+        assert model.allocate(req) == branch
+        assert dut_if.count == model.count == (2 if second else 1)
+        dut_if.clear_cdb_write()
+        update = BranchUpdate(tag=branch, taken=taken, target=target)
+        dut_if.drive_branch_update(update)
+        model.branch_update(update)
+        await RisingEdge(dut_if.clock)
+        await FallingEdge(dut_if.clock)
+        dut_if.clear_branch_update()
 
-    # Resolve as predicted: taken to 0x2000.
-    update = BranchUpdate(tag=0, taken=True, target=0x2000, mispredicted=False)
-    dut_if.drive_branch_update(update)
-    model.branch_update(update)
-    await RisingEdge(dut_if.clock)
-    await FallingEdge(dut_if.clock)
-    dut_if.clear_branch_update()
-
-    await ClockCycles(dut_if.clock, 3)
-    await FallingEdge(dut_if.clock)
-
-    assert dut_if.empty, "Branch should have committed"
-
-    cocotb.log.info("=== Test Passed ===")
+        dut.i_commit_hold.value = 0
+        if second:
+            model.commit()
+        expected = model.commit()
+        next_pc = target if taken else pc + (2 if compressed else 4)
+        assert expected.redirect_pc == next_pc
+        await RisingEdge(dut_if.clock)
+        assert dut_if.read_commit()["valid"]
+        assert dut_if.read_commit_2()["valid"] == second
+        resume = (
+            dut.o_head_next_retired_next_pc if second else dut.o_head_retired_next_pc
+        )
+        assert int(resume.value) == next_pc
+        await FallingEdge(dut_if.clock)
+        assert dut_if.empty and model.empty
+        monitor.check_complete()
 
 
 @cocotb.test()
@@ -1592,54 +1696,138 @@ async def test_sfence_window_matches_sync_edges(dut: Any) -> None:
 
 @cocotb.test()
 async def test_mret_handshake(dut: Any) -> None:
-    """Check the MRET handshake with the trap unit.
+    """Check return type at start and the selected PC on an unflushed ack."""
+    b, model = await setup_test(dut)
+    model.mepc = 0x8000_1234
+    model.sepc = 0x1_0000_1236
+    model.dpc = 0xFFFF_FFFF_8000_1236
+    b.set_mepc(model.mepc)
+    dut.i_sepc.value = model.sepc
+    dut.i_dpc.value = model.dpc
 
-    MRET asserts o_mret_start, waits for i_mret_done, then commits with
-    redirect_pc = mepc.
-    """
-    cocotb.log.info("=== Test: MRET Handshake ===")
+    for flush in (True, False):
+        for kind, target in (
+            ("MRET", model.mepc),
+            ("SRET", model.sepc),
+            ("DRET", model.dpc),
+        ):
+            req = AllocationRequest(
+                pc=0x1000,
+                is_mret=True,
+                is_sret=kind == "SRET",
+                is_dret=kind == "DRET",
+            )
+            dut.i_priv.value = 1 if req.is_sret else 3
+            dut.i_debug_mode.value = req.is_dret
+            model.sq_committed_empty = kind == "MRET"
+            b.set_sq_committed_empty(model.sq_committed_empty)
+            tag = await drive_single_alloc(b, req)
+            assert tag == model.allocate(req)
 
-    dut_if, model = await setup_test(dut)
+            # SRET and DRET enter MRET_EXEC before the last store drains.
+            # A request must still reach the trap unit after that edge.
+            if not model.sq_committed_empty:
+                await b.wait_rising()
+                assert not b.mret_start and not b.commit_valid
+                assert model.advance() is None
+                await b.wait_falling()
+                b.set_sq_committed_empty(True)
+                model.sq_committed_empty = True
+            await b.wait_rising()
+            assert b.mret_start and not b.commit_valid
+            assert bool(dut.o_mret_start_is_sret.value) == req.is_sret
+            assert bool(dut.o_mret_start_is_dret.value) == req.is_dret
+            assert model.advance() is None
+            await b.wait_falling()
 
-    req = AllocationRequest(pc=0x1000, is_mret=True)
-    dut_if.drive_alloc_request(req)
-    model.allocate(req)
-    await RisingEdge(dut_if.clock)
-    await FallingEdge(dut_if.clock)
-    dut_if.clear_alloc_request()
+            # The CPU flushes with the ack. The isolated ROB can also
+            # receive an ack alone, making the return packet observable.
+            if flush:
+                b.drive_full_flush()
+            model.flush_all_active = flush
+            b.set_mret_done(True)
+            model.mret_done = True
+            await b.wait_rising()
+            packet = b.read_commit()
+            expected = model.advance()
+            assert not b.read_commit_2()["valid"]
+            if flush:
+                assert not packet["valid"] and expected is None
+                assert model.flush_all() == 1
+            else:
+                assert packet["valid"] and packet["is_mret"] and packet["tag"] == tag
+                assert packet["redirect_pc"] == target
+                assert expected is not None and expected.is_mret
+                assert expected.redirect_pc == target, (
+                    kind,
+                    expected.redirect_pc,
+                    target,
+                )
+            await b.wait_falling()
+            b.set_mret_done(False)
+            b.clear_full_flush()
+            model.mret_done = model.flush_all_active = False
+            assert b.empty and model.empty
 
-    await RisingEdge(dut_if.clock)
-    assert dut_if.mret_start, "mret_start should be asserted"
 
-    await FallingEdge(dut_if.clock)
-    assert not dut_if.empty, "Should stall waiting for mret_done"
+@cocotb.test()
+async def test_flush_after_branch_retirement(dut: Any) -> None:
+    """Recover one edge after a mispredicted JAL retires at every head tag."""
+    b, model = await setup_test(dut)
+    for tag in range(REORDER_BUFFER_DEPTH):
+        pc = 0x1000 + 16 * tag
+        branch = make_branch_request(pc, is_jal=True, branch_target=pc + 16)
+        dut.i_commit_hold.value = 1
+        assert await drive_single_alloc(b, branch) == model.allocate(branch) == tag
+        # Include no wrong-path entries, one, and a wrap through tag zero.
+        younger = min(tag, 2)
+        for i in range(younger):
+            req = make_simple_alloc_request(pc + 4 * (i + 1), rd=8 + i)
+            assert await drive_single_alloc(b, req) == model.allocate(req)
+        dut.i_commit_hold.value = 0
+        await b.wait_rising()
+        packet = b.read_commit()
+        expected = model.commit()
+        assert packet["valid"] and packet["tag"] == expected.tag == tag
+        assert dut.o_commit_misprediction_raw.value and expected.misprediction
+        assert packet["redirect_pc"] == expected.redirect_pc == pc + 16
+        assert not b.read_commit_2()["valid"]
+        await b.wait_falling()
 
-    mepc_value = 0x80001234
-    dut_if.set_mepc(mepc_value)
-    dut_if.set_mret_done(True)
-    model.mepc = mepc_value
-    model.mret_done = True
+        # The retiring branch's tag now names head - 1. Treating it as a
+        # live branch at age 31 would leave a full window with no valid rows.
+        next_tag = (tag + 1) % REORDER_BUFFER_DEPTH
+        assert b.head_tag == model.head_idx == next_tag
+        assert b.count == model.count == younger
+        b.drive_partial_flush(tag)
+        dut.i_flush_after_head_commit.value = 1
+        model.flush_after_head_commit = True
+        await b.wait_rising()
+        assert not b.read_commit()["valid"] and not b.read_commit_2()["valid"]
+        assert model.flush_partial(tag) == younger
+        await b.wait_falling()
+        b.clear_partial_flush()
+        dut.i_flush_after_head_commit.value = 0
+        model.flush_after_head_commit = False
+        assert b.count == model.count == 0, (tag, b.count, model.count)
+        assert b.empty and model.empty and not b.full and not model.full
+        assert b.head_tag == model.tail_idx == next_tag
+        assert b.head_ptr == b.tail_ptr == model.head_ptr == model.tail_ptr
+        assert not any(e.valid for e in model.entries)
 
-    for _ in range(5):
-        await RisingEdge(dut_if.clock)
-        commit = dut_if.read_commit()
-        if commit["valid"]:
-            break
-    assert commit["valid"], "MRET commit should have occurred"
-    assert commit["is_mret"], "Commit should be MRET"
-    assert commit["redirect_pc"] == mepc_value, (
-        f"redirect_pc should be mepc={mepc_value:#x}, got {commit['redirect_pc']:#x}"
-    )
-
-    await FallingEdge(dut_if.clock)
-    dut_if.set_mret_done(False)
-    model.mret_done = False
-
-    await ClockCycles(dut_if.clock, 3)
-    await FallingEdge(dut_if.clock)
-    assert dut_if.empty, "Buffer should be empty after MRET commit"
-
-    cocotb.log.info("=== Test Passed ===")  # type: ignore[unreachable]
+    # Same head and flush tag as the last cut, but this time tag 31
+    # is a live branch at the tail of a full window. Keep every entry.
+    last = REORDER_BUFFER_DEPTH - 1
+    for i in range(last):
+        req = make_simple_alloc_request(0x2000 + 4 * i, rd=8)
+        assert await drive_single_alloc(b, req) == model.allocate(req) == i
+    branch = make_branch_request(0x2000 + 4 * last)
+    assert await drive_single_alloc(b, branch) == model.allocate(branch) == last
+    assert b.head_tag == model.head_idx == 0 and b.full and model.full
+    await b.partial_flush(last)
+    assert model.flush_partial(last) == 0
+    assert b.count == model.count == REORDER_BUFFER_DEPTH
+    assert b.full and model.full and all(e.valid for e in model.entries)
 
 
 @cocotb.test()
@@ -1858,6 +2046,7 @@ async def test_jal_call_commit_metadata(dut: Any) -> None:
             pc=jal_pc,
             predicted_taken=True,
             branch_taken=True,
+            redirect_pc=target,
             branch_target=target,
             is_branch=True,
             is_call=True,
@@ -1919,6 +2108,55 @@ async def test_wfi_stall(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_wfi_wake_belongs_to_waiting_head(dut: Any) -> None:
+    """A held wake survives until retirement, but cannot wake another WFI."""
+    b, m = await setup_test(dut)
+
+    async def edge(
+        *, hold: bool = False, irq: bool = False, retire: bool = False
+    ) -> None:
+        m.commit_hold = hold
+        m.interrupt_pending = irq
+        dut.i_commit_hold.value = int(hold)
+        b.set_interrupt_pending(irq)
+        await b.wait_rising()
+        packet = b.read_commit()
+        assert packet["valid"] == retire, packet
+        assert m.can_commit() == retire, (packet, m.serial_state)
+        expected = m.advance()
+        if retire:
+            assert expected is not None and expected.is_wfi
+            assert (packet["tag"], packet["pc"]) == (expected.tag, expected.pc)
+        else:
+            assert expected is None
+        await b.wait_falling()
+
+    for i, action in enumerate(("retire", "flush", "reuse")):
+        req = AllocationRequest(pc=0x1100 + 4 * i, is_wfi=True)
+        assert await drive_single_alloc(b, req) == m.allocate(req)
+        # A pulse before IDLE can enter WAIT grants no credit.
+        await edge(hold=True, irq=True)
+        await edge()
+        await edge()
+        if action == "reuse":
+            # The full flush recycled the tag. Only a fresh wake can retire it.
+            await edge(irq=True, retire=True)
+            break
+        await edge(hold=True, irq=True)
+        await edge(hold=True)
+        if action == "retire":
+            await edge(retire=True)
+        else:
+            b.drive_full_flush()
+            await b.step()
+            b.clear_full_flush()
+            assert m.flush_all() == 1
+            dut.i_commit_hold.value = 0
+            m.commit_hold = False
+    assert b.empty and m.empty
+
+
+@cocotb.test()
 async def test_fence_wait_sq(dut: Any) -> None:
     """FENCE stalls at the head until i_sq_committed_empty is high."""
     cocotb.log.info("=== Test: FENCE Wait SQ ===")
@@ -1955,51 +2193,56 @@ async def test_fence_wait_sq(dut: Any) -> None:
 
 @cocotb.test()
 async def test_csr_serialization(dut: Any) -> None:
-    """A CSR instruction executes at commit and waits for i_csr_done."""
-    cocotb.log.info("=== Test: CSR Serialization ===")
+    """A held CSR retries once and retires with its original access and operand."""
+    b, m = await setup_test(dut)
+    monitor = CommitMonitor(dut, m.expected_commits)
+    cocotb.start_soon(monitor.run(both_slots=True))
 
-    dut_if, model = await setup_test(dut)
-
-    await FallingEdge(dut_if.clock)
-    # Use implemented CSR mscratch (0x340). The default 0x000 would record
-    # an allocation fault and trap at the head without asserting csr_start.
-    req = AllocationRequest(
-        pc=0x1000, dest_reg=5, dest_valid=True, is_csr=True, csr_addr=0x340
+    # rd, address, dispatch op, operand from the INT shim. For CSRRS,
+    # rs1 selects write intent even if its register holds zero.
+    cases = (
+        (5, 0x340, 0b001, 0x12345678),  # CSRRW
+        (0, CSR_SSCRATCH, 0b011, 0x8000000000000042),  # CSRRC
+        (0, 0x340, 0b101, 31),  # CSRRWI
+        (0, CSR_SSCRATCH, 0b010, 0),  # CSRRS with rs1 != x0
+        (0, CSR_SSCRATCH, 0b000, 0),  # CSRRS with rs1 = x0
     )
-    dut_if.drive_alloc_request(req)
-    model.allocate(req)
-    await RisingEdge(dut_if.clock)
-    await FallingEdge(dut_if.clock)
-    dut_if.clear_alloc_request()
+    for index, (rd, addr, op, operand) in enumerate(cases):
+        req = AllocationRequest(
+            pc=0x1000 + 4 * index,
+            dest_reg=rd,
+            dest_valid=rd != 0,
+            is_csr=True,
+            csr_addr=addr,
+            csr_write_intent=bool(op & 3),
+            csr_op=op,
+            csr_write_data=operand if op & 4 else 0,
+        )
+        tag = await drive_single_alloc(b, req)
+        assert tag == m.allocate(req)
+        cdb = CDBWrite(tag=tag, value=operand)
+        b.drive_cdb_write(cdb)
+        await b.step()
+        b.clear_cdb_write()
+        m.cdb_write(cdb)
 
-    cdb = CDBWrite(tag=0, value=0x12345678)
-    dut_if.drive_cdb_write(cdb)
-    model.cdb_write(cdb)
-    await RisingEdge(dut_if.clock)
-    await FallingEdge(dut_if.clock)
-    dut_if.clear_cdb_write()
-
-    await RisingEdge(dut_if.clock)
-    assert dut_if.csr_start, "Should signal CSR start"
-
-    await FallingEdge(dut_if.clock)
-    dut_if.set_csr_done(False)
-    model.csr_done = False
-
-    await ClockCycles(dut_if.clock, 3)
-    await RisingEdge(dut_if.clock)
-    assert not dut_if.empty, "CSR should stall waiting for done"
-
-    await FallingEdge(dut_if.clock)
-    dut_if.set_csr_done(True)
-    model.csr_done = True
-
-    await RisingEdge(dut_if.clock)
-    await RisingEdge(dut_if.clock)
-
-    assert dut_if.empty, "CSR should have committed"
-
-    cocotb.log.info("=== Test Passed ===")  # type: ignore[unreachable]
+        # Block the first done pulse. Only the retry may retire.
+        for cycle in range(8):
+            m.commit_hold = cycle == 4
+            m.csr_done = cycle in (4, 6)
+            dut.i_commit_hold.value = int(m.commit_hold)
+            b.set_csr_done(m.csr_done)
+            expected = m.advance()
+            if expected is not None:
+                assert expected.is_csr and expected.tag == tag
+                assert expected.csr_addr == addr and expected.csr_op == op
+                assert expected.value == operand
+            await b.wait_rising()
+            assert b.csr_start == (cycle in (0, 5)), cycle
+            assert b.read_commit()["valid"] == (expected is not None) == (cycle == 6)
+            await b.wait_falling()
+        monitor.check_complete()
+        assert b.empty and m.empty and m.total_commits == index + 1
 
 
 @cocotb.test()
@@ -2213,6 +2456,149 @@ async def test_nontranslation_csrs_do_not_wait_for_sq(dut: Any) -> None:
 
 
 @cocotb.test()
+@cocotb.parametrize(scenario=["fault_lane0", "fault_lane1", "redirect", "reset"])
+async def test_two_lane_recovery_at_wrap(dut: Any, scenario: str) -> None:
+    """A memory fault beside a result is precise only on the surviving path."""
+    port, _ = await setup_test(dut)
+    pc = 0xFFFF_FFFF_8000_0000
+    fault_address = 0xFFFF_FFC0_0000_2000
+    product = (0xF123_4567_89AB_CDEF * 13) & MASK64
+    branch = scenario == "redirect"
+    reset = scenario == "reset"
+
+    async def edge(*expected: tuple[int, int, int]) -> None:
+        """Check both the retiring edge and the following registered packets."""
+        await RisingEdge(port.clock)
+        packets = (port.read_commit(), port.read_commit_2())
+        assert bool(dut.o_commit_valid_raw.value) == bool(expected)
+        assert port.commit_2_valid_raw == (len(expected) == 2)
+        for index, packet in enumerate(packets):
+            assert packet["valid"] == (index < len(expected)), (scenario, packet)
+            if packet["valid"]:
+                tag, address, value = expected[index]
+                assert (packet["tag"], packet["pc"]) == (tag, address)
+                if branch and address == pc + 4:
+                    assert packet["is_branch"] and packet["misprediction"]
+                    assert packet["early_recovered"] and packet["redirect_pc"] == target
+                    assert not dut.o_commit_misprediction_raw.value
+                else:
+                    assert packet["dest_valid"] and packet["dest_reg"] == 9
+                    assert packet["value"] == value
+        await FallingEdge(port.clock)
+        for packet, bus in zip(packets, (dut.o_commit, dut.o_commit_2), strict=True):
+            registered = unpack_commit(int(bus.value))
+            assert registered["valid"] == packet["valid"]
+            if packet["valid"]:
+                assert registered == packet
+        port.clear_cdb_writes()
+
+    # Advance the head to 31 with a stream of same-register writes. Complete
+    # pairs in reverse lane order, then leave one entry to retire alone.
+    for tag in range(0, 30, 2):
+        base = pc - 4 * (31 - tag)
+        await drive_dual_alloc(
+            port,
+            make_simple_alloc_request(base, 9),
+            make_simple_alloc_request(base + 4, 9),
+        )
+        await port.step()
+        port.drive_cdb_write(CDBWrite(tag + 1, tag + 101))
+        port.drive_cdb_write_2(CDBWrite(tag, tag + 100))
+        await edge((tag, base, tag + 100), (tag + 1, base + 4, tag + 101))
+    assert await drive_single_alloc(port, make_simple_alloc_request(pc - 4, 9)) == 30
+    await port.step()
+    port.drive_cdb_write(CDBWrite(30, 130))
+    await edge((30, pc - 4, 130))
+    assert port.empty and port.head_tag == 31
+
+    # MUL beats MEM and MEM beats ALU. Select the peer so a real arbiter
+    # can put the fault in each of the two lane positions.
+    fault_first = scenario == "fault_lane0"
+    first = make_simple_alloc_request(pc, 9)
+    first.rs_type = RS_INT if fault_first else RS_MUL
+    result = 0x8000_0000_0000_0001 if fault_first else product
+    target = pc + 0x100
+    fault_tag = 1 if branch else 0
+    fault = make_simple_alloc_request(pc + 4 * (fault_tag + 1), 9)
+    fault.rs_type = RS_MEM
+    if branch:
+        port.drive_checkpoint(0)
+    _, second = await drive_dual_alloc(
+        port,
+        first,
+        make_branch_request(pc + 4, branch_target=target) if branch else fault,
+    )
+    port.clear_checkpoint()
+    assert second == (True, 0, False)
+    await drive_dual_alloc(
+        port,
+        fault if branch else make_simple_alloc_request(pc + 8, 9),
+        make_simple_alloc_request(pc + 12, 9),
+    )
+    await edge()
+    if branch:
+        port.drive_branch_update(BranchUpdate(0, True, target, mispredicted=True))
+    else:
+        port.drive_cdb_write(CDBWrite(1, 0xBAD1))
+        port.drive_cdb_write_2(CDBWrite(2, 0xBAD2))
+    await edge()
+    port.clear_branch_update()
+    success = CDBWrite(31, result)
+    failure = CDBWrite(fault_tag, fault_address, exception=True, exc_cause=13)
+    port.drive_cdb_write(failure if fault_first else success)
+    port.drive_cdb_write_2(success if fault_first else failure)
+    if branch:
+        # Restore first, then cut the ROB while a wrong-path ALU completes.
+        dut.i_early_recovery_en.value = 1
+        dut.i_early_recovery_tag.value = 0
+        await edge()
+        dut.i_early_recovery_en.value = 0
+        port.drive_partial_flush(0)
+        port.drive_cdb_write(CDBWrite(2, 0xBAD2))
+        await edge()
+        port.clear_partial_flush()
+        assert port.count == 2 and not port.trap_pending
+        await edge((31, pc, result))
+        await edge((0, pc + 4, 0))
+        assert port.empty
+    else:
+        await edge((31, pc, result))
+        assert port.count == 3 and port.head_tag == 0
+        for _ in range(3):
+            assert port.trap_pending and (port.trap_pc, port.trap_cause) == (pc + 4, 13)
+            assert int(dut.o_trap_value.value) == fault_address
+            await edge()
+        if reset:
+            dut.i_rst_n.value = 0
+            await edge()
+            dut.i_rst_n.value = 1
+        else:
+            port.set_trap_taken(True)
+            port.drive_full_flush()
+            await edge()
+            port.clear_full_flush()
+            port.set_trap_taken(False)
+    assert port.empty and not port.trap_pending
+
+    # Reallocate both discarded destinations. No stale exception or ready
+    # bit may escape while waiting for their replacements.
+    start = 1 if branch else 0
+    await drive_dual_alloc(
+        port,
+        make_simple_alloc_request(target, 9),
+        make_simple_alloc_request(target + 4, 9),
+    )
+    await edge()
+    assert not port.entry_done(start) and not port.entry_done(start + 1)
+    assert not port.trap_pending
+    port.drive_cdb_write(CDBWrite(start, 3))
+    port.drive_cdb_write_2(CDBWrite(start + 1, 5))
+    await edge((start, target, 3), (start + 1, target + 4, 5))
+    await edge()
+    assert port.empty and not port.trap_pending
+
+
+@cocotb.test()
 async def test_exception_handling(dut: Any) -> None:
     """An exceptional completion at the head raises trap_pending with pc and cause."""
     cocotb.log.info("=== Test: Exception Handling ===")
@@ -2291,10 +2677,16 @@ async def test_alloc_priv_fault_survives_nonexception_cdb(dut: Any) -> None:
 
 
 @cocotb.test()
-async def test_hpm_user_alias_allocation_masks(dut: Any) -> None:
-    """Each HPM alias uses its own allocation-time permission bit."""
+async def test_counter_user_alias_allocation_masks(dut: Any) -> None:
+    """Check CY, TM, IR, HPM permissions and access to zero-only aliases."""
+    await _check_counter_user_alias_masks(dut, range(11), range(11, 32))
+
+
+async def _check_counter_user_alias_masks(
+    dut: Any, counters: Iterable[int], zero_only: Iterable[int]
+) -> None:
     dut_if, _ = await setup_test(dut)
-    for counter in range(3, 11):
+    for counter in counters:
         for priv in (0, 1, 3):
             for blocked, write_intent in ((False, False), (True, False), (False, True)):
                 await dut_if.reset_dut(RESET_CYCLES)
@@ -2333,7 +2725,7 @@ async def test_hpm_user_alias_allocation_masks(dut: Any) -> None:
                     assert dut_if.trap_cause == EXC_ILLEGAL_INSTR
                     assert dut_if.trap_pc == req.pc
 
-    for counter in (11, 31):
+    for counter in zero_only:
         for priv in (0, 1, 3):
             for write_intent in (False, True):
                 await dut_if.reset_dut(RESET_CYCLES)
@@ -2360,6 +2752,79 @@ async def test_hpm_user_alias_allocation_masks(dut: Any) -> None:
                 if fault:
                     assert dut_if.trap_cause == EXC_ILLEGAL_INSTR
                     assert dut_if.trap_pc == req.pc
+
+
+@cocotb.test()
+async def test_stimecmp_allocation_permission(dut: Any) -> None:
+    """Only blocked stimecmp accesses capture an allocation-time fault."""
+    dut_if, _ = await setup_test(dut)
+    for addr, blocked in (
+        (CSR_STIMECMP, True),
+        (CSR_STIMECMP, False),
+        (CSR_SSCRATCH, True),
+    ):
+        await dut_if.reset_dut(RESET_CYCLES)
+        dut.i_priv.value = PRIV_S
+        dut.i_stimecmp_blocked.value = int(blocked)
+        read_insn = (addr << 20) | 0x22F3  # csrrs x5, csr, x0
+        req = AllocationRequest(
+            pc=0x21C0,
+            dest_reg=5,
+            dest_valid=True,
+            is_csr=True,
+            csr_addr=addr,
+            csr_op=2,
+            insn_bits=read_insn,
+        )
+        tag = await drive_single_alloc(dut_if, req)
+        # The standalone ROB must use the permission from the allocation edge.
+        dut.i_stimecmp_blocked.value = 0
+        dut_if.drive_cdb_write(CDBWrite(tag=tag, value=0))
+        await dut_if.step()
+        dut_if.clear_cdb_write()
+
+        fault = addr == CSR_STIMECMP and blocked
+        assert dut_if.trap_pending == fault, (addr, blocked)
+        assert dut_if.csr_start == (not fault), (addr, blocked)
+        if fault:
+            assert dut_if.trap_cause == EXC_ILLEGAL_INSTR
+            assert dut_if.trap_pc == req.pc
+            assert int(dut.o_trap_insn.value) == read_insn
+
+
+@cocotb.test()
+async def test_rv64_counter_high_halves_are_absent(dut: Any) -> None:
+    """RV32 upper-half addresses trap even for reads at machine privilege."""
+    dut_if, _ = await setup_test(dut)
+    # User aliases include timeh. There is no mtimeh CSR in the machine bank.
+    for base, indices in (
+        (0xC80, range(32)),
+        (0xB80, (0, *range(2, 32))),
+        (0x720, range(3, 32)),  # mhpmevent3h through mhpmevent31h
+    ):
+        for index in indices:
+            await dut_if.reset_dut(RESET_CYCLES)
+            dut.i_priv.value = PRIV_M
+            dut.i_priv_is_u.value = 0
+            dut.i_counter_blocked.value = 0
+            addr = base + index
+            req = AllocationRequest(
+                pc=0x2180,
+                dest_reg=5,
+                dest_valid=True,
+                is_csr=True,
+                csr_addr=addr,
+                csr_write_intent=False,
+                csr_op=0,
+            )
+            tag = await drive_single_alloc(dut_if, req)
+            dut_if.drive_cdb_write(CDBWrite(tag=tag, value=0))
+            await RisingEdge(dut_if.clock)
+            await FallingEdge(dut_if.clock)
+            dut_if.clear_cdb_write()
+            assert dut_if.trap_pending and not dut_if.csr_start, hex(addr)
+            assert dut_if.trap_cause == EXC_ILLEGAL_INSTR, hex(addr)
+            assert dut_if.trap_pc == req.pc, hex(addr)
 
 
 @cocotb.test()
@@ -3445,6 +3910,7 @@ async def test_jalr_return_commit_metadata(dut: Any) -> None:
             pc=return_pc,
             predicted_taken=True,
             branch_taken=True,
+            redirect_pc=target,
             branch_target=target,
             is_branch=True,
             is_return=True,
@@ -4576,6 +5042,12 @@ ASR_CLASS_TABLE: list[tuple[str, int, str, bool]] = (
         ("mperfcount", 0xFC2, "any", True),
     ]
 )
+
+
+@cocotb.test(skip=not RVY)
+async def test_hpm_user_alias_allocation_masks(dut: Any) -> None:
+    """Each HPM alias uses its own allocation-time permission bit."""
+    await _check_counter_user_alias_masks(dut, range(3, 11), (11, 31))
 
 
 def asr_needed(asr_class: str, write_intent: bool) -> bool:

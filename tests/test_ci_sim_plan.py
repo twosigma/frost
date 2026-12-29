@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from collections import Counter
+import json
 import os
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,64 @@ import ci_sim_plan
 import ci_verilator
 from test_run_cocotb import TEST_REGISTRY, CocotbRunner
 from test_testrig import DEFAULT_DDR_CAPACITY_LOG2_BYTES, simulator_config, wfi
+
+
+@pytest.mark.parametrize(
+    "parameter_name", ["REAL_PROGRAM_TEST_PARAMS", "UNIT_TEST_PARAMS"]
+)
+def test_collection_cache_detects_in_place_parameter_changes(
+    parameter_name: str,
+) -> None:
+    """A second selection must see additions even when the list identity stays fixed."""
+    name = "synthetic_collection_case"
+    row = {
+        "mem_config": "bram",
+        "shard": {"pytest_mark": "cocotb", "pytest_filter": name},
+    }
+    assert ci_sim_plan.registry_tests(row) == []
+    params = {
+        "REAL_PROGRAM_TEST_PARAMS": ci_sim_plan.REAL_PROGRAM_TEST_PARAMS,
+        "UNIT_TEST_PARAMS": ci_sim_plan.UNIT_TEST_PARAMS,
+    }[parameter_name]
+    params.append(pytest.param(name, id=name))
+    try:
+        assert ci_sim_plan.registry_tests(row) == [name]
+    finally:
+        params.pop()
+    assert ci_sim_plan.registry_tests(row) == []
+
+
+def test_collection_cache_detects_in_place_ddr_exclusion() -> None:
+    """Changing DDR eligibility invalidates a cached selection."""
+    row = {
+        "mem_config": "ddr",
+        "shard": {"pytest_mark": "cocotb", "pytest_filter": "[hello_world]"},
+    }
+    assert ci_sim_plan.registry_tests(row) == ["hello_world"]
+    ci_sim_plan.DDR_TIER_EXCLUDE.add("hello_world")
+    try:
+        assert ci_sim_plan.registry_tests(row) == []
+    finally:
+        ci_sim_plan.DDR_TIER_EXCLUDE.remove("hello_world")
+    assert ci_sim_plan.registry_tests(row) == ["hello_world"]
+
+
+def test_collection_cache_does_not_share_mark_arguments(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A caller's mark edits belong to that one selection."""
+    row = {
+        "mem_config": "bram",
+        "shard": {
+            "pytest_mark": "cocotb_real_program",
+            "pytest_filter": "[hello_world]",
+        },
+    }
+    (first,) = ci_sim_plan.collected_cases(row)
+    (_, _, kwargs), *_ = first.marks
+    monkeypatch.setitem(kwargs, "changed_by_caller", True)
+    (second,) = ci_sim_plan.collected_cases(row)
+    assert all("changed_by_caller" not in kwargs for _, _, kwargs in second.marks)
 
 
 def _synthetic_stage1_profiles(
@@ -279,10 +338,13 @@ def _assert_tier1_model_accounting(
     tr_bundles = sec["tier1_testrig_sim_matrix"]["include"]
     all_bundles = sec["tier1_sim_matrix"]["include"]
     assert len(tr_bundles) == 1
-    assert {m["key"]: m["config"] for m in tr_bundles[0]["models"]} == {
-        expected_tr_base_key: expected_tr_base
-    }
+    assert tr_bundles[0]["models"] == [
+        {"key": expected_tr_base_key, "config": expected_tr_base}
+    ]
     tr_artifact = tr_bundles[0]["artifact"]
+    assert [b for b in all_bundles if b["artifact"] == tr_artifact] == tr_bundles, (
+        "combined Tier-1 TestRIG bundle differs from the TestRIG-only bundle"
+    )
     prog_bundles = [b for b in all_bundles if b["artifact"] != tr_artifact]
     assert len(prog_bundles) + len(tr_bundles) == len(all_bundles)
 
@@ -389,6 +451,22 @@ def test_tier1_matrix_selects_strict_scalar_and_full_ddr_rows() -> None:
     scalar_models = _assert_tier1_model_accounting(
         sec_scalar, scalar_profile, expected_ddr_scalar, image_root=image_root
     )
+    tr_artifact = sec_scalar["tier1_testrig_sim_matrix"]["include"][0]["artifact"]
+    missing_model = {
+        **sec_scalar,
+        "tier1_sim_matrix": {
+            "include": [
+                {**bundle, "models": []}
+                if bundle["artifact"] == tr_artifact
+                else bundle
+                for bundle in sec_scalar["tier1_sim_matrix"]["include"]
+            ]
+        },
+    }
+    with pytest.raises(AssertionError, match="combined Tier-1 TestRIG bundle"):
+        _assert_tier1_model_accounting(
+            missing_model, scalar_profile, expected_ddr_scalar, image_root=image_root
+        )
 
     # Tier-2 elaboration matrix carries profile_env and slang_defines; no dead sail_config.
     assert len(sec_scalar["tier2_matrix"]["include"]) == 1
@@ -400,7 +478,7 @@ def test_tier1_matrix_selects_strict_scalar_and_full_ddr_rows() -> None:
         assert row["profile_env"] == {"FROST_SAIL_RISCV_SIM": "cheri_sail_riscv_sim"}
     for row in sec_scalar["tier1_testrig_matrix"]["include"]:
         assert row["profile_env"] == {"FROST_SAIL_RISCV_SIM": "cheri_sail_riscv_sim"}
-        assert "sail_config" not in row
+        assert row["sail_config"] == scalar_profile.sail_config
 
     # Step 2 (supports_vector=True): promotes RVA23 privilege properties row & tests.
     stage2 = _synthetic_stage1_profiles(supports_vector=True)
@@ -543,11 +621,14 @@ def test_tier3_unit_filter_rewriting_retains_all_scalar_unit_tests() -> None:
     assert len(t3["tier3_testrig_matrix"]["include"]) == len(
         list(expand_matrix(jobs["test-testrig"]["strategy"]["matrix"]))
     )
-    assert all("sail_config" not in r for r in t3["tier3_testrig_matrix"]["include"])
+    assert all(
+        r["sail_config"] == ci_config.DEFAULT_SAIL_CONFIG
+        for r in t3["tier3_testrig_matrix"]["include"]
+    )
     assert len(t3["tier2_weekly_matrix"]["include"]) == 1
     t2_weekly_row = t3["tier2_weekly_matrix"]["include"][0]
     assert t2_weekly_row["slang_defines"] == "FROST_RVY FROST_RVY_PURECAP"
-    assert "sail_config" not in t2_weekly_row
+    assert t2_weekly_row["sail_config"] == ci_config.DEFAULT_SAIL_CONFIG
     for key in (
         "tier3_verilator_matrix",
         "tier3_pa_width_matrix",
@@ -591,6 +672,33 @@ def test_tier3_unit_filter_rewriting_retains_all_scalar_unit_tests() -> None:
         row.get("extensions") == "Zfa_H"
         for row in t3_vec["tier3_arch_matrix"]["include"]
     )
+
+
+def test_registry_keyword_selects_a_marker_on_a_real_program(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A keyword can select a program by an additional marker."""
+    monkeypatch.setattr(
+        ci_sim_plan,
+        "REAL_PROGRAM_TEST_PARAMS",
+        [
+            pytest.param(
+                "hello_world",
+                id="hello_world",
+                marks=(
+                    pytest.mark.skip,
+                    pytest.mark.xfail,
+                ),
+            ),
+            pytest.param("coremark", id="coremark", marks=pytest.mark.skip),
+        ],
+    )
+    monkeypatch.setattr(ci_sim_plan, "UNIT_TEST_PARAMS", [])
+    row = {
+        "mem_config": "bram",
+        "shard": {"pytest_mark": "skip", "pytest_filter": "xfail"},
+    }
+    assert ci_sim_plan.registry_tests(row) == ["hello_world"]
 
 
 def test_tier3_matrix_drops_empty_unit_shards_in_both_vector_modes(
@@ -920,18 +1028,19 @@ def test_tier0_batching_consolidates_builders_and_supports_rollback(
         ci_sim_plan.resolve_max_builders(-2)
 
 
-def test_positive_max_builders_enforces_hard_bounds_and_rejects_infeasible_caps() -> (
-    None
-):
+def test_positive_max_builders_enforces_hard_bounds_and_rejects_infeasible_caps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Positive --max-builders never breaks model, size, or duration limits."""
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 8, raising=False)
     image_root = Path("/workspace")
     vectors = ci_sim_plan.push_vectors()
 
     # On full Tier 0, cocotb models need >= 10 builders under <= 5 models/batch,
-    # plus 1 native RVV batch, 1 native scalar benchmark batch, 2 native vector
-    # benchmark batches, and 3 pinned vector TestRIG builders -> 17 minimum.
-    for infeasible in (1, 10, 16):
-        with pytest.raises(ValueError, match="greedy packing produced 17 batches"):
+    # plus 1 native RVV batch, 1 native scalar benchmark batch, 3 native vector
+    # benchmark batches, and 3 pinned vector TestRIG builders -> 18 minimum.
+    for infeasible in (1, 10, 16, 17):
+        with pytest.raises(ValueError, match="greedy packing produced 18 batches"):
             ci_sim_plan.plan(
                 True,
                 vectors,
@@ -947,9 +1056,9 @@ def test_positive_max_builders_enforces_hard_bounds_and_rejects_infeasible_caps(
         toggle=False,
         event="push",
         image_root=image_root,
-        max_builders=17,
+        max_builders=18,
     )
-    assert len(feasible_t0) == 17
+    assert len(feasible_t0) == 18
 
     # Tier 1 reserves the scalar TestRIG builder when enforcing positive max_builders.
     profiles = _synthetic_stage1_profiles(supports_vector=False)
@@ -1048,4 +1157,115 @@ def test_positive_max_builders_enforces_hard_bounds_and_rejects_infeasible_caps(
     for batch in rvv_batches:
         assert sum(ci_sim_plan._model_batch_cost(m)[1] for m in batch) <= (
             ci_sim_plan.MAX_BATCH_SECONDS
+        )
+
+
+def test_real_program_lookups_leave_all_tier_selections_intact(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only Real Programs rows request sorted local frost models, up to five."""
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 8, raising=False)
+    profiles = _synthetic_stage1_profiles()
+    root = Path("/workspace")
+    monkeypatch.setenv("FROST_NATIVE_BENCHMARKS", "1")
+    monkeypatch.setenv("FROST_SIM_CXX", "clang++")
+    monkeypatch.setenv("FROST_NATIVE_CXX", "clang++")
+
+    def plans() -> list[tuple[list[dict], dict]]:
+        secondary = ci_sim_plan.plan_secondary(profiles, image_root=root)
+        sweep = ci_sim_plan.plan_tier3(profiles, image_root=root)
+        return [
+            ci_sim_plan.plan(True, ci_sim_plan.push_vectors(), image_root=root),
+            (
+                secondary["tier1_sim_matrix"]["include"],
+                secondary["tier1_sim_consumers"],
+            ),
+            (sweep["tier3_sim_matrix"]["include"], sweep["tier3_sim_consumers"]),
+        ]
+
+    monkeypatch.setenv("FROST_LOCAL_SIM_MODEL_CACHE", "0")
+    off = plans()
+    monkeypatch.delenv("FROST_LOCAL_SIM_MODEL_CACHE")
+    enabled = plans()
+    lookups = []
+    for (builders, rows), counts in zip(
+        enabled,
+        [(18, 27, 52, 52, 27), (3, 13, 21, 21, 0), (8, 21, 41, 41, 22)],
+        strict=True,
+    ):
+        selected = {}
+        jobs = total = covered = 0
+        for job, consumers in rows.items():
+            for label, row in consumers.items():
+                if (
+                    not job.startswith("test-verilator")
+                    or "/Real Programs" not in label
+                ):
+                    assert "lookup" not in row
+                    continue
+                lookup = models.local_lookup(row)
+                assert [m["key"] for m in lookup] == sorted(row["local"])[:5]
+                jobs += bool(lookup)
+                total += len(row["local"])
+                covered += sum(m["config"].get("FROST_COVERAGE") == "1" for m in lookup)
+                selected.update({m["key"]: m for m in lookup})
+                row.pop("lookup", None)
+        assert (len(builders), jobs, total, len(selected), covered) == counts
+        lookups.append(selected)
+    assert enabled == off
+    _, push, sweep = lookups
+    shared = {m["key"]: m for b in enabled[2][0] for m in b["models"]}
+    assert len(push.keys() & sweep.keys()) == 13
+    assert len(push.keys() & shared.keys()) == 8
+    # The DDR-only profile looks up the X3 hardware sweep locally.
+    # The weekly run shares that build between BRAM and DDR.
+    x3_size = "-GL1I_CACHE_BYTES=65536"
+    x3_keys = [
+        key
+        for key, model in push.items()
+        if x3_size in model["config"]["FROST_VERILATOR_EXTRA_ARGS"].split()
+    ]
+    assert len(x3_keys) == 1
+    assert x3_keys[0] in shared
+    assert shared[x3_keys[0]]["config"]["SIM_FAST_MAINT"] == "0"
+    for key, model in push.items():
+        assert (sweep | shared)[key] == model
+
+
+def test_profile_costs_follow_selected_shards(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Charge each selected row once and reject stale budget entries."""
+    for attribute, data in (
+        ("REAL_PROGRAM_BUDGET_FILE", {"shard_planned_seconds": {"ddr": {"A": 42}}}),
+        ("UNIT_BUDGET_FILE", {"shard_planned_seconds": {"Unit Tests A": 60}}),
+        (
+            "HOSTED_SECONDS_FILE",
+            {"cocotb": {"bram": {"Unit Tests A": 26}, "ddr": {"A": 17}}},
+        ),
+    ):
+        path = tmp_path / attribute
+        path.write_text(json.dumps(data))
+        monkeypatch.setattr(ci_verilator, attribute, path)
+    unit = {
+        "config_profile": "a",
+        "mem_config": "bram",
+        "shard": {"name": "Unit Tests A"},
+    }
+    program = {
+        "config_profile": "a",
+        "mem_config": "ddr",
+        "shard": {"name": "Real Programs (A)"},
+    }
+    assert ci_verilator.profile_job_costs(
+        [unit, program, {**program, "config_profile": "b"}]
+    ) == {
+        "a": {"jobs": 2, "planned_seconds": 102, "hosted_seconds": 43},
+        "b": {"jobs": 1, "planned_seconds": 42, "hosted_seconds": 17},
+    }
+    with pytest.raises(ValueError, match="duplicate profile job"):
+        ci_verilator.profile_job_costs([program, program])
+    with pytest.raises(ValueError, match="missing profile job cost"):
+        ci_verilator.profile_job_costs(
+            [{**program, "shard": {"name": "Real Programs (B)"}}]
         )

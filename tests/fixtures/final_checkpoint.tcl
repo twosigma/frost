@@ -50,8 +50,21 @@ proc unknown {cmd args} {
     switch -- $cmd {
         open_checkpoint {return {}}
         current_design - current_fileset {return design}
-        get_cells {return {scan0 scan1}}
+        get_cells {
+            # The VCU118 skew check looks up a Gray bus by pin or by cell name.
+            set named [lindex $args end]
+            if {![string match */u_cdc/* $named]} {return {scan0 scan1}}
+            if {[lindex $args 0] ne "-of_objects"} {return $named}
+            return [lmap pin $named {file dirname $pin}]
+        }
         get_pins {
+            if {[regexp {^NAME =~ "\*(\S+)/stage_q_reg\[0\]\[\*\]\*/D"$} \
+                    [string trim [lindex $args end]] -> crossing]} {
+                return [list "$crossing/stage_q_reg\[0\]\[0\]/D"]
+            }
+            if {[lindex $args 0] eq "-leaf" && [string match */u_cdc/* $args]} {
+                return [string map {{stage_q_reg[0][0]/D} {gray_reg[0]/Q}} [lindex $args end]]
+            }
             if {[lindex $args end] eq "u_clock_gen/u_mmcm/CLKOUT0"} {
                 if {$args ne {-quiet u_clock_gen/u_mmcm/CLKOUT0}} {error "Expected a quiet pin query"}
                 if {$::env(CASE) eq "missing_clock_pin"} {return {}}
@@ -89,7 +102,11 @@ proc unknown {cmd args} {
             if {[dict get $args -nworst] != 1} {error "Expected one path per endpoint"}
             return {path}
         }
-        get_nets - list_property - get_ports {return {}}
+        get_nets {
+            # Each modeled crossing pin stands for its own net.
+            return [expr {[string match */u_cdc/* $args] ? [lindex $args end] : {}}]
+        }
+        list_property - get_ports {return {}}
         get_debug_cores {
             switch -- $::env(CASE) {
                 debug_probes {set cores {dbg_hub u_ila_fetch}}

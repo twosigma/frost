@@ -53,6 +53,105 @@ module vec_fp_estimate #(
   logic sign_q, sqrt_q, nan_q, snan_q, inf_q, zero_q;
   logic [2:0] rm_q;
   logic [6:0] estimate_q;
+
+  logic [6:0] estimate;
+  vec_fp_estimate_rom u_estimate (
+      .i_rsqrt(sqrt_q),
+      .i_rec_index(sig_q[FRAC-1-:7]),
+      .i_rsqrt_index({exp_q[0], sig_q[FRAC-1-:6]}),
+      .o_estimate(estimate)
+  );
+
+  logic [FRAC:0] significand;
+  logic [W-1:0] result_d;
+  logic [4:0] flags_d;
+  logic finite_overflow;
+  always_comb begin
+    significand = {1'b1, estimate_q, {(FRAC - 7) {1'b0}}};
+    result_d = {sign_q, EXP'(out_exp_q), significand[FRAC-1:0]};
+    flags_d = '0;
+    finite_overflow = rm_q == 1 || (rm_q == 2 && !sign_q) || (rm_q == 3 && sign_q);
+    if (out_exp_q <= 0) begin
+      significand = significand >> (1 - out_exp_q);
+      result_d = {sign_q, {EXP{1'b0}}, significand[FRAC-1:0]};
+    end
+    if (out_exp_q > EW'(2 * Bias)) begin
+      flags_d = 5'b00101;
+      result_d = finite_overflow ?
+          {sign_q, EXP'(2 * Bias), {FRAC{1'b1}}} : {sign_q, {EXP{1'b1}}, {FRAC{1'b0}}};
+    end
+    if (inf_q) begin
+      result_d = {sign_q, {(W - 1) {1'b0}}};
+      flags_d  = '0;
+    end
+    if (zero_q) begin
+      result_d = {sign_q, {EXP{1'b1}}, {FRAC{1'b0}}};
+      flags_d  = 5'b01000;
+    end
+    if (nan_q || (sqrt_q && sign_q && !zero_q)) begin
+      result_d = Nan;
+      flags_d  = {snan_q || (sqrt_q && sign_q && !zero_q && !nan_q), 4'b0};
+    end
+  end
+  assign o_ready = state == IDLE;
+  assign o_ready_next = state == IDLE ? !i_valid :
+      !(state == NORMALIZE || state == LOOKUP || state == PACK);
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      state   <= IDLE;
+      o_valid <= 1'b0;
+    end else begin
+      o_valid <= 1'b0;
+      case (state)
+        IDLE:
+        if (i_valid) begin
+          sign_q <= i_a[W-1];
+          sqrt_q <= i_rsqrt;
+          rm_q <= i_rm;
+          nan_q <= i_a[W-2-:EXP] == '1 && i_a[FRAC-1:0] != '0;
+          snan_q <= i_a[W-2-:EXP] == '1 && i_a[FRAC-1:0] != '0 && !i_a[FRAC-1];
+          inf_q <= i_a[W-2-:EXP] == '1 && i_a[FRAC-1:0] == '0;
+          zero_q <= i_a[W-2:0] == '0;
+          exp_q <= i_a[W-2-:EXP] == '0 ? EW'(1) : EW'(i_a[W-2-:EXP]);
+          sig_q <= {i_a[W-2-:EXP] != '0, i_a[FRAC-1:0]};
+          count_q <= '0;
+          state <= NORMALIZE;
+        end
+        NORMALIZE: begin
+          if (!sig_q[FRAC]) begin
+            sig_q <= sig_q << 1;
+            exp_q <= exp_q - 1;
+          end
+          count_q <= count_q + 1'b1;
+          if (count_q == CW'(FRAC - 1)) state <= LOOKUP;
+        end
+        LOOKUP: begin
+          estimate_q <= estimate;
+          out_exp_q <= sqrt_q ? ((EW'(3 * Bias - 1) - exp_q) >>> 1) : (EW'(2 * Bias - 1) - exp_q);
+          state <= PACK;
+        end
+        PACK: begin
+          o_result <= result_d;
+          o_flags <= flags_d;
+          state <= OUTPUT;
+        end
+        OUTPUT: begin
+          o_valid <= 1'b1;
+          state   <= IDLE;
+        end
+        default: state <= IDLE;
+      endcase
+    end
+  end
+endmodule : vec_fp_estimate
+
+// RVV reciprocal and reciprocal-square-root estimate lookups.
+module vec_fp_estimate_rom (
+    input logic i_rsqrt,
+    input logic [6:0] i_rec_index,
+    input logic [6:0] i_rsqrt_index,
+    output logic [6:0] o_estimate
+);
   function automatic logic [6:0] vfrec7_table(input logic [6:0] index);
     case (index)
       7'd0: vfrec7_table = 7'd127;
@@ -321,89 +420,5 @@ module vec_fp_estimate #(
     endcase
   endfunction
 
-  logic [FRAC:0] significand;
-  logic [W-1:0] result_d;
-  logic [4:0] flags_d;
-  logic finite_overflow;
-  always_comb begin
-    significand = {1'b1, estimate_q, {(FRAC - 7) {1'b0}}};
-    result_d = {sign_q, EXP'(out_exp_q), significand[FRAC-1:0]};
-    flags_d = '0;
-    finite_overflow = rm_q == 1 || (rm_q == 2 && !sign_q) || (rm_q == 3 && sign_q);
-    if (out_exp_q <= 0) begin
-      significand = significand >> (1 - out_exp_q);
-      result_d = {sign_q, {EXP{1'b0}}, significand[FRAC-1:0]};
-    end
-    if (out_exp_q > EW'(2 * Bias)) begin
-      flags_d = 5'b00101;
-      result_d = finite_overflow ?
-          {sign_q, EXP'(2 * Bias), {FRAC{1'b1}}} : {sign_q, {EXP{1'b1}}, {FRAC{1'b0}}};
-    end
-    if (inf_q) begin
-      result_d = {sign_q, {(W - 1) {1'b0}}};
-      flags_d  = '0;
-    end
-    if (zero_q) begin
-      result_d = {sign_q, {EXP{1'b1}}, {FRAC{1'b0}}};
-      flags_d  = 5'b01000;
-    end
-    if (nan_q || (sqrt_q && sign_q && !zero_q)) begin
-      result_d = Nan;
-      flags_d  = {snan_q || (sqrt_q && sign_q && !zero_q && !nan_q), 4'b0};
-    end
-  end
-  assign o_ready = state == IDLE;
-  assign o_ready_next = state == IDLE ? !i_valid :
-      !(state == NORMALIZE || state == LOOKUP || state == PACK);
-  always_ff @(posedge i_clk) begin
-    if (i_rst) begin
-      state   <= IDLE;
-      o_valid <= 1'b0;
-    end else begin
-      o_valid <= 1'b0;
-      case (state)
-        IDLE:
-        if (i_valid) begin
-          sign_q <= i_a[W-1];
-          sqrt_q <= i_rsqrt;
-          rm_q <= i_rm;
-          nan_q <= i_a[W-2-:EXP] == '1 && i_a[FRAC-1:0] != '0;
-          snan_q <= i_a[W-2-:EXP] == '1 && i_a[FRAC-1:0] != '0 && !i_a[FRAC-1];
-          inf_q <= i_a[W-2-:EXP] == '1 && i_a[FRAC-1:0] == '0;
-          zero_q <= i_a[W-2:0] == '0;
-          exp_q <= i_a[W-2-:EXP] == '0 ? EW'(1) : EW'(i_a[W-2-:EXP]);
-          sig_q <= {i_a[W-2-:EXP] != '0, i_a[FRAC-1:0]};
-          count_q <= '0;
-          state <= NORMALIZE;
-        end
-        NORMALIZE: begin
-          if (!sig_q[FRAC]) begin
-            sig_q <= sig_q << 1;
-            exp_q <= exp_q - 1;
-          end
-          count_q <= count_q + 1'b1;
-          if (count_q == CW'(FRAC - 1)) state <= LOOKUP;
-        end
-        LOOKUP: begin
-          estimate_q <= sqrt_q ? vfrsqrt7_table(
-              {exp_q[0], sig_q[FRAC-1-:6]}
-          ) : vfrec7_table(
-              sig_q[FRAC-1-:7]
-          );
-          out_exp_q <= sqrt_q ? ((EW'(3 * Bias - 1) - exp_q) >>> 1) : (EW'(2 * Bias - 1) - exp_q);
-          state <= PACK;
-        end
-        PACK: begin
-          o_result <= result_d;
-          o_flags <= flags_d;
-          state <= OUTPUT;
-        end
-        OUTPUT: begin
-          o_valid <= 1'b1;
-          state   <= IDLE;
-        end
-        default: state <= IDLE;
-      endcase
-    end
-  end
-endmodule
+  assign o_estimate = i_rsqrt ? vfrsqrt7_table(i_rsqrt_index) : vfrec7_table(i_rec_index);
+endmodule : vec_fp_estimate_rom

@@ -386,6 +386,7 @@ def test_x3_final_clocks(
     [
         "passing",
         "vector",
+        "old_vector_clock",
         "vector_slow_clock",
         "slow_clock",
         "wrong_slow_clock",
@@ -405,6 +406,7 @@ def test_vcu118_final_coverage_warnings(tmp_path: Path, case: str) -> None:
     passed = case in {
         "passing",
         "vector",
+        "old_vector_clock",
         "vector_slow_clock",
         "slow_clock",
         "wrong_slow_clock",
@@ -426,6 +428,9 @@ def test_vcu118_final_coverage_warnings(tmp_path: Path, case: str) -> None:
             "WARNING: VCU118 require_skew_coverage failed: Missing bus-skew coverage"
             in output
         )
+    elif case == "old_vector_clock":
+        assert "WARNING: VCU118 require_final_clocks failed:" in output
+        assert output.count("WARNING: VCU118") == 1
     elif case == "missing_clock_pin":
         assert (
             "WARNING: VCU118 require_final_clocks failed: Expected a single VCU118 CPU clock pin"
@@ -474,8 +479,15 @@ def _run_final_step(
             f"nic_1g_mac/u_cdc/g_events[{i}].u_count/sync_gray"
             for i in (0, 1, 2, 4, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20)
         ]
+        crossings += [
+            f"{mac}/u_cdc/{fifo}/{pointer}"
+            for mac in ("nic_mac", "nic_1g_mac")
+            for fifo in ("u_tx_fifo", "u_rx_fifo", "u_tx_csum_fifo")
+            for pointer in ("sync_rptr", "sync_wptr")
+        ]
         period = {
-            "vector": "6.153",
+            "vector": "9.999",
+            "old_vector_clock": "6.153",
             "slow_clock": "9.999",
             "vector_slow_clock": "7.999",
         }.get(case, "5.000")
@@ -485,7 +497,10 @@ def _run_final_step(
         report = report.replace(
             "2. Bus Skew", f"{i} 10 source destination\n2. Bus Skew"
         )
-        report += f"Id: {i}\nset_bus_skew -from src -to {dest}/stage_q_reg[0] 3.000\n"
+        report += (
+            f"Id: {i}\nset_bus_skew -from [get_cells {{{dest}/gray_reg[0]}}] "
+            f"-to [get_cells {{{dest}/stage_q_reg[0][0]}}] 3.000\nEndpoints: 1\n"
+        )
         report += BUS_SKEW_REPORT.splitlines()[-1] + "\n"
     fixture = tmp_path / "skew_fixture.rpt"
     fixture.write_text(report)
@@ -500,7 +515,9 @@ def _run_final_step(
         MODEL_PERIOD="4.000" if case in ("wrong_clock", "coverage_gaps") else period,
         MODEL_TCK_PERIOD=str(tck_period),
         FROST_CPU_CLK_DIV=str(divider),
-        FROST_VECTOR=str(int(case.startswith("vector"))),
+        FROST_VECTOR=str(
+            int(case in ("vector", "old_vector_clock", "vector_slow_clock"))
+        ),
         FROST_VCU118_CPU_CLK_HZ="125000000"
         if case == "vector_slow_clock"
         else "100000000"

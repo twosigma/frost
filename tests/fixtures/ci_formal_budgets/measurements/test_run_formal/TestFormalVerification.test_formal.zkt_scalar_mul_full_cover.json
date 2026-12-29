@@ -1,8 +1,16 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[zkt_scalar_mul_full_cover]": {
-    "seconds": 23,
-    "source": "recorded-local",
-    "memory_peak_bytes": 439201383,
-    "memory_source": "ci-50661477473"
+    "seconds": 99.818,
+    "source": "local-mul-grant-elapsed",
+    "memory_peak_bytes": 930439168,
+    "memory_source": "local-mul-grant-cgroup",
+    "observations": [
+      {
+        "seconds": 32.58,
+        "source": "local-scalar-regression-cpu",
+        "memory_peak_bytes": 439201383,
+        "memory_source": "ci-50661477473"
+      }
+    ]
   }
 }

@@ -16,7 +16,7 @@
 
 // Composes the production vec_unit issue/reservation logic, the production
 // two-context vec_vmu, and the production two-owner vec_fp_contexts at
-// VLEN=128. Both overlapping FP instructions and overlapping cached vector
+// VLEN=128 or 256. Both overlapping FP instructions and overlapping cached vector
 // loads/stores compete over registers v8..v11 under arbitrary FP execution
 // schedules, line-client backpressure and out-of-order memory replies.
 //
@@ -31,8 +31,8 @@
 //     context (actual-access RAW check).
 //   - The registered memory hazard verdict (vmu_hazard_q) matches the
 //     age-qualified live verdict (older loads via !ctx_older[c][0] plus live
-//     stores, reducing to raw VMU occupancy in ordered mode and under this
-//     harness's empty-VIQ launch restriction) whenever the VIQ is non-empty,
+//     stores, reducing to raw VMU occupancy in ordered mode and for launches
+//     with an empty VIQ) whenever the VIQ is non-empty,
 //     and pop_fp_exec never admits an instruction that conflicts with those
 //     older loads or active stores.
 //
@@ -52,6 +52,9 @@
 // a finished context is then its write mask in every property above, and a
 // cover reaches a load that replaces a released source beside a pending result.
 module vec_fp_mem_overlap_formal #(
+    parameter int unsigned ClassW = 3,
+    parameter int unsigned Width = 128,
+    parameter bit Shared = 0,
     localparam int unsigned SegW = 1 + riscv_pkg::VmtPpnBits + 14
 ) (
     input logic i_clk,
@@ -76,7 +79,7 @@ module vec_fp_mem_overlap_formal #(
     input logic [1:0] cpush_wlog2_q,
     input logic [4:0] push_vs2,
     input logic [4:0] push_vs1,
-    input logic [2:0] push_class,
+    input logic [ClassW-1:0] push_class,
     input logic push_rd_v0,
     input logic [1:0] push_vs2_log2,
     input logic [1:0] push_vs1_log2,
@@ -95,6 +98,9 @@ module vec_fp_mem_overlap_formal #(
     input logic [31:0] viq_wr_mask_q[8],
     input logic [31:0] push_rd_mask,
     input logic [31:0] push_wr_mask,
+    input logic aux_res_valid_q,
+    input logic [31:0] int_wr,
+    input logic [31:0] int_rw,
     input logic non_grp_busy_q,
     input logic [31:0] non_grp_wr_mask_q,
     input logic [31:0] non_grp_rw_mask_q,
@@ -138,7 +144,8 @@ module vec_fp_mem_overlap_formal #(
     input logic [15:0] desc_launch_first_elem,
     input logic [15:0] desc_launch_last_elem,
     input logic [1:0] desc_launch_eew_log2,
-    input logic [127:0] desc_launch_active_mask,
+    input logic desc_launch_stride2,
+    input logic [Width-1:0] desc_launch_active_mask,
     input logic desc_launch_is_store,
     input logic [4:0] desc_launch_vd_vs3,
     input logic desc_launch_free_vmt,
@@ -263,6 +270,8 @@ module vec_fp_mem_overlap_formal #(
       desc_arith_hazard && (|(vmem_desc_mask_q & (younger_rw & ~younger_wr))) &&
       ((vmem_desc_mask_q & (fp_wr_union | older_rw)) == 32'd0));
 
+  wire [15:0] last_elem = Width == 256 && !desc_launch_stride2 ? 16'd7 : 16'd3;
+
   always_comb begin
     assume (i_rst == !past_valid);
     assume (!i_fatal_stop && !i_flush_all && !i_flush_spec && !i_flush_en);
@@ -271,7 +280,7 @@ module vec_fp_mem_overlap_formal #(
 
     // FP instructions arrive through the staged VIQ push boundary over v8..v11.
     if (cpush_valid_q) begin
-      assume (push_class == 3'b010);
+      assume (push_class == ClassW'(2));
       assume (staged_insn[6:0] == 7'h57);
       assume (staged_insn[14:12] == 3'd1 || staged_insn[14:12] == 3'd5);
       assume (cpush_vd_q >= 5'd8 && cpush_vd_q <= 5'd11 && cpush_wlog2_q == 2'd0);
@@ -300,27 +309,27 @@ module vec_fp_mem_overlap_formal #(
     // Blackboxed vec_head_mmu launches a cached descriptor only into a free
     // retired descriptor entry (one entry, or with VEC_FP_MEM_OVERLAP_QUEUE,
     // either entry; the admission proofs in vec_unit_prepare check that
-    // capacity). This harness retains the ordered empty-VIQ launch restriction
-    // (count_q == 0 && !cpush_valid_q), so launched loads always start with
-    // zero older queued arithmetic (unlike the full early production
-    // span_admit_q contract, whose nonzero-age admission and hold lifetimes
-    // are proved separately in vec_issue_admission and vec_unit_prepare).
+    // capacity). An early span can start with older arithmetic queued.
+    // The launch credit excludes a staged push in both modes. Exercise
+    // nonempty launches in the source-release composition.
     assume (!vhead_vrf_read_req && !vhead_vrf_read_en && !vhead_vrf_write_en);
     assume (!zero_vmt_done_valid && !o_vmem_head_shield && !o_vmem_head_fault);
     assume (!vhead_cdb_done && !vhead_retire_vload && !vhead_retire_vstore);
     assume (!vhead_complete.valid);
     if (desc_launch_valid) begin
 `ifdef VEC_FP_MEM_OVERLAP_QUEUE
-      assume (!(vmem_tail_valid_q && !vmu_accept) && (count_q == 4'd0) && !cpush_valid_q &&
+      assume ((Release && vec_pkg::EarlyLoad) || (count_q == 4'd0));
+      assume (!(vmem_tail_valid_q && !vmu_accept) && !cpush_valid_q &&
               !i_fatal_stop && !o_vmu_fatal);
 `else
       assume (!vmem_desc_valid_q && (count_q == 4'd0) && !cpush_valid_q &&
               !i_fatal_stop && !o_vmu_fatal);
 `endif
       assume (desc_launch_vd_vs3 >= 5'd8 && desc_launch_vd_vs3 <= 5'd11);
-      assume (desc_launch_first_elem == 16'd0 && desc_launch_last_elem == 16'd3);
+      // Stay inside one aligned 32-byte sector, including stride eight.
+      assume (desc_launch_first_elem == 16'd0 && desc_launch_last_elem == last_elem);
       assume (desc_launch_eew_log2 == 2'd2);
-      assume (desc_launch_active_mask == 128'hffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff);
+      assume (desc_launch_active_mask == '1);
       assume (desc_launch_ppn0 == riscv_pkg::VmtPpnBits'(44'h80001) &&
               desc_launch_ppn1 == riscv_pkg::VmtPpnBits'(44'h80001));
       assume (desc_launch_page_offset == 12'h100 || desc_launch_page_offset == 12'h120);
@@ -512,8 +521,11 @@ module vec_fp_mem_overlap_formal #(
               (((e_rw_mask & older_load_mask) == 32'd0) &&
                ((e_wr_mask & vmu_store_mask) == 32'd0)));
       p_fp_admitted_only_when_ready : assert (!pop_fp_exec || fp_ready);
+      // With port sharing, issuing FP leaves the unowned integer payload
+      // untouched. Its effective contribution must remain empty.
       p_fp_non_grp_masks_zero :
-      assert (!non_grp_busy_q || (non_grp_wr_mask_q == 32'd0 && non_grp_rw_mask_q == 32'd0));
+      assert (Shared ? (!aux_res_valid_q && int_wr == 0 && int_rw == 0) :
+          (!non_grp_busy_q || (non_grp_wr_mask_q == 32'd0 && non_grp_rw_mask_q == 32'd0)));
 
       // Reachability witnesses for WAR holds, release beside the younger FP
       // context, disjoint overlap, and registered hazard blocking.
@@ -540,6 +552,25 @@ module vec_fp_mem_overlap_formal #(
       end
     end
   end
+  if (Release && vec_pkg::EarlyLoad) begin : g_queued
+    // A conflicting instruction can stay queued even on the launch edge.
+    // Check the hold through its issue in either physical context.
+    always_ff @(posedge i_clk) begin
+      if (past_valid && !i_rst) begin
+        c_load_beside_queued_fp :
+        cover (desc_launch_valid && !desc_launch_is_store && count_q != 0 &&
+               !pop && e_rw_mask[desc_launch_vd_vs3]);
+        p_queued_load_held :
+        assert (!(vmu_ctx_load_report[0] && ctx_older[0][0] && !vmu_wb_hold[0]) &&
+                !(vmu_ctx_load_report[1] && ctx_older[1][0] && !vmu_wb_hold[1]));
+        c_older_fp_issues_beside_load :
+        cover (pop_fp_exec && ((vmu_ctx_load_report[0] && ctx_older[0][0] &&
+               vmu_wb_hold[0] && |(vmu_ctx_mask[31:0] & e_rw_mask)) ||
+               (vmu_ctx_load_report[1] && ctx_older[1][0] &&
+               vmu_wb_hold[1] && |(vmu_ctx_mask[63:32] & e_rw_mask))));
+      end
+    end
+  end
   if (Release) begin : g_release
     always_ff @(posedge i_clk) begin
       if (past_valid && !i_rst) begin
@@ -551,7 +582,11 @@ module vec_fp_mem_overlap_formal #(
   end
 endmodule
 
-bind vec_unit vec_fp_mem_overlap_formal fp_mem_overlap_properties (
+bind vec_unit vec_fp_mem_overlap_formal #(
+    .ClassW(ClassW),
+    .Width (VLEN),
+    .Shared(Pair)
+) fp_mem_overlap_properties (
     .staged_insn(cpush_entry_q[EntryW-1-:32]),
     .tail_is_store(vmem_tail_q.is_store),
     .tail_mask(vmem_tail_q.mask),

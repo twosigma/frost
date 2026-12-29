@@ -16,8 +16,8 @@
 
 # FROST Linux
 
-FROST boots Debian 13 on the Alveo X3 with Debian's own riscv64 kernel,
-unmodified. OpenSBI starts the kernel in S-mode, where it runs with Sv39
+FROST boots Debian 13 on the Alveo X3 and VCU118 with Debian's unmodified
+riscv64 kernel. OpenSBI starts the kernel in S-mode, where it runs with Sv39
 paging. The kernel's initramfs loads the FROST NIC driver as a module and
 mounts the root filesystem over NFS through that NIC. Without an NFS root,
 the image boots a small Buildroot test initramfs instead, which CI also boots
@@ -83,7 +83,9 @@ The firmware emulates misaligned `FLH` and `FSH` alongside the wider scalar
 floating-point loads and stores. For masked vector accesses it copies at
 most 128 bytes of `v0` at a time (32 bytes at VLEN=256). Whole-register
 transfers use their own element count and preserve the caller's `vl`
-and `vtype`, including on a redirected fault.
+and `vtype`, including on a redirected fault. OpenSBI does not emulate
+misaligned tile elements in low BRAM or device space and can report an
+illegal instruction for these accesses.
 
 ## Memory map
 
@@ -228,23 +230,32 @@ Sha are not advertised. See the [state-enable CSR masks](../hw/rtl/cpu_and_mem/c
 
 Default scalar configurations advertise `Zfbfmin` in both `riscv,isa` and
 `riscv,isa-extensions`. The X3 device tree and the opt-in VCU118 vector device
-tree (`--vector` on `frost_boot_image.py` and `load_software.py`, and
+tree (100 MHz CPU and timebase, selected by `--vector` on
+`frost_boot_image.py` and `load_software.py`, and
 `boards/vcu118/dts/frost_vcu118_vector.dts`) advertise V with Zvbb, Zvbc,
-Zvdot4a8i, Zve32f, Zve32x, Zve64d, Zve64f, Zve64x, Zvfh,
-Zvfhmin, Zvkb, Zvkg, Zvkn, Zvknc, Zvkned, Zvkng, Zvknha, Zvknhb, Zvkt, Zvqdotq,
-and the `Zvl*b` length guarantees up to the build's `VLEN` (`Zvl32b`, `Zvl64b`,
-`Zvl128b` and `Zvl256b` on X3, the static `frost_vcu118_vector.dts`, and the
-default VCU118 `--vector` build, or up to `Zvl128b` / `Zvl512b` when `--vlen`
-selects 128 or 512 on VCU118). The generated tree omits Zvfh when
-`FROST_VECTOR_ZVFH=0`, omits Zvdot4a8i and Zvqdotq when `FROST_VECTOR_DOT4=0`,
+Zvdot4a8i, Zve32f, Zve32x, Zve64d, Zve64f, Zve64x, Zvfbfmin, Zvfbfwma, Zvfh,
+Zvfhmin, Zvkb, Zvkg, Zvkn, Zvknc, Zvkned, Zvkng, Zvknha, Zvknhb, Zvkt, `zvqdotq`,
+and the `Zvl*b` length guarantees up to the build's `VLEN`. The vector trees
+list `Zvl32b`, `Zvl64b` and `Zvl128b`, plus `Zvl256b` and `Zvl512b` at the
+corresponding widths. X3 and the default VCU118 vector tree advertise
+through `Zvl256b`. For VCU118,
+`frost_boot_image.py --vlen` and the U-Boot `VLEN` build variable select the
+length for Linux and flash device trees. The generated tree omits Zvfh when
+`FROST_VECTOR_ZVFH=0`, omits both dot-product names when `FROST_VECTOR_DOT4=0`,
 omits each BF16 token when its RTL switch is set to `0` (`FROST_ZFBFMIN=0`,
-`FROST_VECTOR_ZVFBFMIN=0`, `FROST_VECTOR_ZVFBFWMA=0`; on vector builds,
-disabling either minimum also requires `FROST_VECTOR_ZVFBFWMA=0`), and withholds
-all BF16 tokens when `FROST_VECTOR_BF16_ROLLING=1`. This is the default
-with Zvfbfmin at VLEN 256, including the static VCU118 vector tree.
-Non-rolling vector builds (the default at VLEN 128 and 512) advertise
-enabled Zfbfmin, Zvfbfmin and Zvfbfwma extensions. Use matching RTL
-switches when packaging.
+`FROST_VECTOR_ZVFBFMIN=0`, `FROST_VECTOR_ZVFBFWMA=0`). Disabling either
+minimum also requires `FROST_VECTOR_ZVFBFWMA=0` on vector builds.
+The default vector trees list Zfbfmin, Zvfbfmin and Zvfbfwma in both
+properties with two or four FP lanes. At VLEN 256 or 512 with Zvfbfmin the
+two-lane unit uses dedicated BF16 read-ahead by default. Four lanes use
+general FP read-ahead for eligible operations. Setting
+`FROST_VECTOR_BF16_ROLLING=0` keeps the same ISA.
+Use matching RTL switches when packaging.
+
+All three vector widths also support Zvvmtls, Zvvmttls, Zvvi4i32mm,
+Zvvi8i32mm, Zvvi16i32mm and Zvvbf16fp32mm. The
+[matrix switches](#integrated-matrix-extension) select those names
+independently of the vector BF16 pipeline.
 
 Those builds set `misa.V` and have `ELEN=64` (with `VLEN=256` on X3 and
 default VCU118 `--vector`, or `VLEN` 128/256/512 with VCU118 `--vlen`). These entries describe the vector capabilities for Linux ISA
@@ -262,33 +273,84 @@ self-test set for the running kernel release (supporting both Linux 6.12's
 RVY hybrid design, `--rvy-hybrid` adds its extensions, and the memory must end
 below the capability tag table; `load_software.py` does both by default.
 
-The packed byte dot products have two draft names for the same encodings.
-The current draft calls the extension Zvdot4a8i, with `vdot4a*` mnemonics. Its
-earlier name is Zvqdotq, with `vqdot*` mnemonics. Neither is ratified, and
-FROST's vector trees list both `zvqdotq` and `zvdot4a8i` in `riscv,isa` and
-`riscv,isa-extensions`. `frost_boot_image.py --no-zvqdotq` omits both names, as
-does `FROST_VECTOR_DOT4=0`, so use one of them with a vector build that
-disables the instructions. `--zvqdotq` requires a vector device tree and is
-rejected with `FROST_VECTOR_DOT4=0`. `--zvdot4a8i` and `--no-zvdot4a8i` are
-other spellings of these two flags. The packer selects V by default for X3.
-For VCU118 it requires `--vector`. With a supplied `--dtb`, `--zvqdotq` requires one of the
-two names and `--no-zvqdotq` requires neither, in each ISA property present.
-Without either flag the supplied tree may list the names or omit them, except
-that `FROST_VECTOR_DOT4=0` requires neither. In `riscv,isa` these checks ignore
-version numbers, so `zvqdotq0p1` counts, and they take a first multi-letter name
-that follows the single letters without an underscore. A
-`riscv,isa-extensions` entry counts only as the bare name, with no version.
+The draft `Zvdot4a8i` extension (formerly `Zvqdotq`) defines the packed byte dot
+products. Its `vdot4a*` mnemonics share the earlier `vqdot*` encodings.
+By default, FROST vector device trees list both `zvdot4a8i` and `zvqdotq` in
+`riscv,isa` and `riscv,isa-extensions` so software can look up either
+spelling.
 
-The pinned kernel knows neither name, so `/proc/cpuinfo` does not list the
-dot products and `riscv_hwprobe` has no bit for them.
-`frost_isa_probe dot4` runs `vdot4a.vv` (`vqdot.vv`) in a child and checks for
+In `frost_boot_image.py`, use `--zvdot4a8i` (alias `--zvqdotq`) to advertise
+both names in a generated vector tree. This requires V and conflicts with
+`FROST_VECTOR_DOT4=0`. X3 selects V by default. On VCU118, use `--vector`. To
+omit both names from a generated tree, use `--no-zvdot4a8i` (alias
+`--no-zvqdotq`) or set `FROST_VECTOR_DOT4=0`.
+
+With `--dtb`, the packer checks each ISA property present on hart 0. For a
+vector tree, `--zvdot4a8i` requires at least one of the two names in each
+property and `--no-zvdot4a8i` requires neither. With neither option, a
+supplied vector tree may list either name, both or neither unless
+`FROST_VECTOR_DOT4=0`, which forbids both. A scalar tree must omit both names.
+In `riscv,isa`, the packer ignores versions and accepts a first multi-letter
+name immediately after the single letters. In `riscv,isa-extensions`, only a
+bare name counts.
+
+The [pinned Debian kernel](#kernel) recognizes neither name, so
+`/proc/cpuinfo` does not list the dot products and `riscv_hwprobe` has no bit
+for them. llama.cpp at commit `08c00f2becc85024ef5cb4d705e402bf9a65b0a0` also
+recognizes neither name; its RISC-V feature probe checks only the standard V
+bit.
+
+`frost_isa_probe dot4` runs `vdot4a.vv` in a child and checks for
 a signed result of 40 and a zero `vstart`. Use `--expect present` to require
 that result or `--expect absent` to require `SIGILL` at the dot product
 instruction (at the initial `vsetivli` on a scalar hart). The default
 `--expect auto` accepts either outcome. Execution can succeed without a
-device tree advertisement. A trap when hart 0 lists `zvqdotq` or `zvdot4a8i`
-in `riscv,isa-extensions` fails in every mode with
-`dt_claims_zvqdotq_but_sigill`.
+device tree advertisement. The probe reports `dt_zvdot4a8i` for the claim in
+hart 0's `riscv,isa-extensions` and `hw_zvdot4a8i` for successful
+execution. A trap with either advertised name fails in every mode with
+`dt_claims_zvdot4a8i_but_sigill`.
+
+### Integrated Matrix Extension
+
+Vector trees at VLEN 128, 256 and 512 advertise the enabled groups of Zvvm
+0.9.0 in both `riscv,isa` and `riscv,isa-extensions`. All three groups
+are enabled by default. Scalar trees omit them.
+
+| Group | Device tree names | Probe mask |
+| --- | --- | --- |
+| Tile transfers | `zvvmtls`, `zvvmttls` | 1 |
+| Integer products | `zvvi4i32mm`, `zvvi8i32mm`, `zvvi16i32mm` | 2 |
+| BF16 products | `zvvbf16fp32mm` | 4 |
+
+`frost_boot_image.py --no-zvvm` omits the names. Use
+`FROST_LINUX_ZVVM=0` for the same effect with Make. The
+[hardware switches](../fpga/README.md#vector-and-floating-point-switches)
+select the instructions firmware can use.
+`--zvvm` requires all three groups. A supplied DTB may omit supported
+extensions. Each ISA property present must agree on the matrix names,
+must omit unsupported groups and must match an explicit request to list
+all or none. The vector BF16 read-ahead setting does not affect the
+BF16 matrix product.
+
+Run `frost_isa_probe zvvm` to check all four transfers and all four
+compute forms in separate children. It checks results, `fflags`, `vstart`
+and exact fault PCs, and rejects advertisements for absent instructions.
+In automatic mode a supported group may execute even when hidden. Use
+`--expect present` for all eight instructions, `--expect absent` for none,
+or `--zvvm-mask N` with the sum of the group values for a partial build.
+The suite includes the check. For ptrace the probe records the kernel
+response to a full-width write, writes the standard eight bits, then
+checks the canonical value after restore. All other vector context cases
+compare the complete `vtype`, including the upper fields. After first use,
+fork and exec with vectors enabled, the probe checks that the initial
+`vsetvli` for e16, m1 reports the expected lambda code with `bs` and both
+alternate formats clear.
+
+On the pinned Debian kernel a debugger can read a process's vector
+registers but can write them only with the upper `vtype` bits cleared.
+The kernel rejects values above 255 on both base-vector and Zvvm builds.
+
+### Other device tree properties
 
 The generated DTB declares the
 [implemented extensions and profile properties](../README.md#supported-risc-v-extensions),
@@ -315,9 +377,15 @@ non-coherent-DMA remaps with PBMT = NC (`_PAGE_IO_SVPBMT`,
 `_PAGE_NOCACHE_SVPBMT`, patched in by the kernel's alternatives). Device pages
 are uncached by their PMA already, so every MMIO driver behaves as before; an
 NC or IO page over DDR uses the configured uncached alias through the coherent
-DMA port. Loads issue at the ROB head, and alias stores retire after their bus
-response. Interrupts and debug halts wait for an accepted IO load to
-retire. An interrupted NC memory load can replay on return.
+DMA port into the coherent home and L2. On systems with a coherent DDR cache,
+CPU and device accesses to DDR share L2. Non-cacheable and I/O reads of DDR
+can still hit there, and an NC/IO store or coherent device write can remain
+dirty in L2 until written back. Every permitted `cbo.inval` therefore executes
+as `cbo.flush` at every privilege (`CBIE` reads back `11` when written with `11`), so
+invalidation never discards an NC/IO store or finished coherent device write. Loads issue at the
+ROB head, and alias stores retire after their bus response. Interrupts and
+debug halts wait for an accepted IO load to retire. An interrupted NC memory
+load can replay on return.
 The [CPU memory-type description](../hw/rtl/cpu_and_mem/cpu/README.md)
 details the ordering for each physical address range.
 The VCU118's alias lies above 4 GiB
@@ -333,13 +401,15 @@ Ssnpm: the DTB lists `ssnpm`, and the pinned Debian `trixie-backports` 7.3
 kernel enables `CONFIG_RISCV_ISA_SUPM`, offering user pointer masking (Supm):
 `prctl(PR_SET_TAGGED_ADDR_CTRL, PR_TAGGED_ADDR_ENABLE | PMLEN << 24)` sets
 `senvcfg.PMM` for the process, and the kernel grants the smallest of FROST's
-PMLEN 7 and 16 that covers the request (HWASAN's 8 tag bits get 16). U-mode
-loads, stores, AMOs, LR/SC and CBOs then ignore the top PMLEN address bits;
-instruction fetch and the kernel's own accesses are never masked.
+PMLEN 7 and 16 that covers the request (HWASAN's 8 tag bits get 16). With
+MXR clear, U-mode scalar and vector data accesses, AMOs, LR/SC and CBOs
+ignore the top PMLEN address bits. Masking does not affect instruction
+fetch or effective S-mode data accesses.
 `riscv_hwprobe` reports `RISCV_HWPROBE_EXT_SUPM` and `/proc/cpuinfo` lists
-`ssnpm`. `frost_supm_probe` verifies discovery, tagged loads and stores at
-PMLEN 7 and 16, syscall untagging, and `SIGSEGV` faults on tagged loads and
-stores after disabling tagging.
+`ssnpm`. `frost_supm_probe` verifies discovery, tagged loads and stores,
+syscall untagging, and `SIGSEGV` faults on tagged accesses after disabling
+tagging. It logs the granted length and accepts at least 7 for a request
+of 7. Requests of 8 and 16 must both return 16.
 
 Svnapot: the DTB lists `svnapot`. With `CONFIG_RISCV_ISA_SVNAPOT` and
 hugetlb enabled, Linux offers 64 KiB hugetlb pages (`hugepages-64kB`). A
@@ -506,9 +576,12 @@ payload reports cycle, instruction, time, and IPC deltas for its own workload.
 
 [`debian_kernel.py`](debian_kernel.py) downloads Debian's riscv64 kernel and
 headers from snapshot.debian.org and checks their sizes and SHA-256 sums.
-On both fresh extraction and cache reuse, it checks that all 19 options in
+Transient transfer errors, including a response that ends before all bytes
+arrive, allow two retries after 20 and 110 seconds.
+On both fresh extraction and cache reuse, it checks that all 20 options in
 `REQUIRED_KERNEL_CONFIG` are built in (`=y`). They cover APLIC and IMSIC
-interrupts, RISC-V ISA and SBI PMU support, the serial console, syscon reset,
+interrupts, RISC-V ISA and SBI PMU support, the 8250 driver and its console,
+device-tree serial port discovery, syscon reset,
 networking, debugfs and the [`/dev/mem` restrictions](#memory-map). A failure
 lists every missing, disabled or modular option.
 The pinned release is `7.3.4+deb13-riscv64`
@@ -620,13 +693,19 @@ A supplied DTB must describe a single enabled memory bank starting at
 size bounds the packed images. The packer checks the board compatible
 (`frost,x3` or `frost,vcu118`), enabled hart 0's vector ISA, and the timer and
 peripheral clocks. A tree without a board compatible identifies VCU118 through
-its RJ45 or boot SPI node, and X3 through Svpbmt without those nodes. The
+its RJ45 or boot SPI node, and X3 through Svpbmt without those nodes. When
+Svpbmt identifies X3, both ISA properties must agree if both are present. The
 chosen initrd range must match the packed initrd exactly and be absent for a
 boot without one. The loader uses the DTB address passed by the staged BRAM
-shim to validate prebuilt images. Regenerate prebuilt images after changing the
+shim to validate prebuilt images. A sparse DDR image must supply the entry
+words for both firmware and payload, at offsets 0 and 2 MiB. The initramfs
+must begin immediately after the 64 KiB DTB slot and include every word
+through the final padded word. Regenerate prebuilt images after changing the
 board, memory size or payload. The packer rejects OpenSBI heap-size overrides.
 
-For custom raw inputs to `frost_boot_image.py`, supply
+Each binary supplied to `frost_boot_image.py` must be nonempty, even when
+a footprint is specified. Omit `--initrd` and leave `FROST_INITRD` unset for
+a boot without an initramfs. For custom raw inputs, supply
 `--payload-footprint` and `--firmware-footprint` in bytes if the live spans
 exceed their binary files. Include BSS, stacks, scratch space and heap.
 Linux Image headers provide the kernel span. A raw binary carries no such
@@ -712,11 +791,11 @@ QEMU. It does not exercise FROST's RTL, DDR controller, or NIC traffic above
 ### Opt-in RVA23 user state
 
 The separate state bundle uses a scalar launcher with a version 2 manifest.
-Use `tests/rva23_linux.py build --suite rva23_u_state --libc musl --out DIR`
+Use `python3 tests/rva23_linux.py build --suite rva23_u_state --libc musl --out DIR`
 inside the pinned environment. For glibc supply `--libc glibc --prefix PREFIX
 --sysroot ROOT` and a matching private root archive. Run
-`tests/rva23_qemu.py --manifest DIR/build.json --root BASE.cpio --image SHA256_ID
---out PAIR` with Python 3. The musl archive is
+`python3 tests/rva23_qemu.py --manifest DIR/build.json --root BASE.cpio
+--image SHA256_ID --out PAIR`. The musl archive is
 `linux/build-mmu/images/rootfs-frost.cpio`. The firmware comes from the same
 image directory. The host retains both child statuses, signals and independent
 deadline flags before checking either leg. Replay with
@@ -724,7 +803,11 @@ deadline flags before checking either leg. Replay with
 --records PAIR/on/run.jsonl`. The other leg must remain alongside it.
 
 Each V-enabled cell runs policy, first use, runnable process handoffs and
-native signal checks. The observer arms PID-filtered tracing before waking
+native signal checks. Each vector image contains all 32 registers at the
+length read after the first vector instruction. For a deployed root, the
+checker uses the largest `Zvl*b` guarantee in the device tree to set the
+expected image size. The paired QEMU profile uses VLEN 256.
+The observer arms PID-filtered tracing before waking
 the worker on a private shared futex. The disposable V-enabled QEMU boot
 also temporarily disables the tagged syscall ABI to check rejection, then
 restores it before the matrix. The V-disabled boot uses the same binaries and requires
@@ -738,8 +821,9 @@ time. The bundle directory needs a file named `pair` holding exactly 32
 lower-case hexadecimal digits with no trailing newline; the launcher exits with
 status 2 on anything else. Run
 `./frost_rva23_launch --suite rva23_u_state --manifest ./build.json` there and
-check the saved output with `verify --suite rva23_u_state --single-boot
---nonce DIGITS`. The checker requires all five stages of each of the eight
+check the saved output with `python3 tests/rva23_linux.py verify
+--suite rva23_u_state --single-boot --nonce DIGITS --manifest DIR/build.json
+--records RECORDS.jsonl`. The checker requires all five stages of each of the eight
 compiler cells, the loader trials and the timebase from the guest's device
 tree. Its V-off control is the policy stage, whose child has V clear in its
 `AT_HWCAP` and traps on its first vector word while `hwprobe` and the

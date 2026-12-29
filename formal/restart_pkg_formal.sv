@@ -32,14 +32,14 @@ module restart_pkg_formal (
     d.is_fp_instruction = fp;
     d.is_fetch_fault = fetch;
     d.is_illegal_instruction = illegal;
-    checks = vector_exception_checks(d, 1);
+    checks = vector_exception_checks(d, 1, 256);
     ok = vector_restart_ok(d.insn_bits);
   end
   always @(posedge clk) begin
     assert (!ok[0]);
     assert (checks == ((fetch || illegal) ? 0 : 7));
-    assert (vector_restart_forbidden(d, 1) == checks[2]);
-    if (!fp) assert (vector_restart_forbidden(d, 0) == !(fetch || illegal));
+    assert (vector_restart_forbidden(d, 1, 256) == checks[2]);
+    if (!fp) assert (vector_restart_forbidden(d, 0, 256) == !(fetch || illegal));
     cover (fp && checks[2]);
     cover (!fp && checks[2]);
     cover (fetch && !illegal);

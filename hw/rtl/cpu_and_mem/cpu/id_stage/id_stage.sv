@@ -25,7 +25,8 @@ module id_stage #(
     // count as FP instructions. Without it they stay decoder-illegal and
     // outside the FP class; VS is then always Off, so every OP-V word is
     // illegal anyway.
-    parameter bit VECTOR = 1'b0
+    parameter bit VECTOR = 1'b0,
+    parameter int unsigned VLEN = 256
 ) (
     input logic i_clk,
     input riscv_pkg::pipeline_ctrl_t i_pipeline_ctrl,
@@ -177,7 +178,8 @@ module id_stage #(
   riscv_pkg::instr_op_e decoded_operation;
   logic decoded_illegal;
   instr_decoder #(
-      .VECTOR(VECTOR)
+      .VECTOR(VECTOR),
+      .VLEN(VLEN)
   ) instr_decoder_inst (
       .i_instr(i_from_pd_to_id.instruction),
       .i_cbo_inval_flush(i_cbo_inval_flush),
@@ -415,7 +417,8 @@ module id_stage #(
   logic needs_lq_nokill;
   logic needs_sq_nokill;
   instr_operand_classifier #(
-      .VECTOR(VECTOR)
+      .VECTOR(VECTOR),
+      .VLEN(VLEN)
   ) operand_classifier (
       .i_instr(i_from_pd_to_id.instruction),
       .i_inject_nop(i_from_pd_to_id.inject_nop),
@@ -814,7 +817,8 @@ module id_stage #(
   riscv_pkg::instr_op_e decoded_operation_2;
   logic decoded_illegal_2;
   instr_decoder #(
-      .VECTOR(VECTOR)
+      .VECTOR(VECTOR),
+      .VLEN(VLEN)
   ) instr_decoder_inst_2 (
       .i_instr(i_from_pd_to_id_2.instruction),
       .i_cbo_inval_flush(i_cbo_inval_flush),
@@ -1003,7 +1007,8 @@ module id_stage #(
   logic needs_lq_nokill_2;
   logic needs_sq_nokill_2;
   instr_operand_classifier #(
-      .VECTOR(VECTOR)
+      .VECTOR(VECTOR),
+      .VLEN(VLEN)
   ) operand_classifier_2 (
       .i_instr(i_from_pd_to_id_2.instruction),
       .i_inject_nop(i_from_pd_to_id_2.inject_nop),

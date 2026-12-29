@@ -26,6 +26,8 @@ import subprocess
 
 import pytest
 
+import formal_process
+
 ROOT = Path(__file__).resolve().parents[1]
 WRAPPER = ROOT / "boards/xilinx_frost_subsystem.sv"
 LOADER = ROOT / "boards/xilinx_bram_loader.sv"
@@ -295,3 +297,699 @@ def test_script_and_controller_match_the_loader() -> None:
     assert tcl_constant("load_hold_command") != tcl_constant("load_complete_key")
     depth = re.search(r"CONFIG\.MEM_DEPTH \{(\d+)\}", build)
     assert depth is not None and command == 4 * int(depth[1]) - 4
+
+
+FORMAL_HARNESS = r"""
+module jtag_axi_0 (
+    input  logic        aclk,
+    input  logic        aresetn,
+    output logic [31:0] m_axi_awaddr,
+    output logic [ 2:0] m_axi_awprot,
+    output logic        m_axi_awvalid,
+    input  logic        m_axi_awready,
+    output logic [31:0] m_axi_wdata,
+    output logic [ 3:0] m_axi_wstrb,
+    output logic        m_axi_wvalid,
+    input  logic        m_axi_wready,
+    input  logic [ 1:0] m_axi_bresp,
+    input  logic        m_axi_bvalid,
+    output logic        m_axi_bready,
+    output logic [31:0] m_axi_araddr,
+    output logic [ 2:0] m_axi_arprot,
+    output logic        m_axi_arvalid,
+    input  logic        m_axi_arready,
+    input  logic [31:0] m_axi_rdata,
+    input  logic [ 1:0] m_axi_rresp,
+    input  logic        m_axi_rvalid,
+    output logic        m_axi_rready
+);
+  logic        awvalid_q = 1'b0, wvalid_q = 1'b0;
+  logic [31:0] awaddr_q = '0, wdata_q = '0;
+  logic [ 3:0] wstrb_q = '0;
+
+  always_ff @(posedge aclk) begin
+    if (!aresetn) begin
+      awvalid_q <= 1'b0;
+      wvalid_q  <= 1'b0;
+    end else begin
+      if (!awvalid_q || m_axi_awready) begin
+        awvalid_q <= xilinx_bram_loader_hold_formal.i_offer_aw;
+        awaddr_q  <= xilinx_bram_loader_hold_formal.i_awaddr;
+      end
+      if (!wvalid_q || m_axi_wready) begin
+        wvalid_q <= xilinx_bram_loader_hold_formal.i_offer_w;
+        wdata_q  <= xilinx_bram_loader_hold_formal.i_wdata;
+        wstrb_q  <= xilinx_bram_loader_hold_formal.i_wstrb;
+      end
+    end
+  end
+
+  assign m_axi_awaddr  = awaddr_q;
+  assign m_axi_awprot  = 3'd0;
+  assign m_axi_awvalid = awvalid_q;
+  assign m_axi_wdata   = wdata_q;
+  assign m_axi_wstrb   = wstrb_q;
+  assign m_axi_wvalid  = wvalid_q;
+  assign m_axi_bready  = xilinx_bram_loader_hold_formal.i_bready;
+  assign m_axi_araddr  = 32'd0;
+  assign m_axi_arprot  = 3'd0;
+  assign m_axi_arvalid = 1'b0;
+  assign m_axi_rready  = 1'b1;
+endmodule
+
+module axi_bram_ctrl_0 (
+    input  logic        s_axi_aclk,
+    input  logic        s_axi_aresetn,
+    input  logic [18:0] s_axi_awaddr,
+    input  logic [ 2:0] s_axi_awprot,
+    input  logic        s_axi_awvalid,
+    output logic        s_axi_awready,
+    input  logic [31:0] s_axi_wdata,
+    input  logic [ 3:0] s_axi_wstrb,
+    input  logic        s_axi_wvalid,
+    output logic        s_axi_wready,
+    output logic [ 1:0] s_axi_bresp,
+    output logic        s_axi_bvalid,
+    input  logic        s_axi_bready,
+    input  logic [18:0] s_axi_araddr,
+    input  logic [ 2:0] s_axi_arprot,
+    input  logic        s_axi_arvalid,
+    output logic        s_axi_arready,
+    output logic [31:0] s_axi_rdata,
+    output logic [ 1:0] s_axi_rresp,
+    output logic        s_axi_rvalid,
+    input  logic        s_axi_rready,
+    output logic        bram_clk_a,
+    output logic        bram_en_a,
+    output logic [ 3:0] bram_we_a,
+    output logic [18:0] bram_addr_a,
+    output logic [31:0] bram_wrdata_a,
+    input  logic [31:0] bram_rddata_a
+);
+  logic aw_held_q = 1'b0, w_held_q = 1'b0, bvalid_q = 1'b0;
+  logic [ 1:0] bresp_q = '0;
+  logic early_accept_q = 1'b0, late_strobe_q = 1'b0;
+  logic [18:0] addr_q = '0;
+  logic [31:0] data_q = '0;
+  logic [ 3:0] strb_q = '0;
+
+  logic early_fire;
+  assign early_fire = xilinx_bram_loader_hold_formal.i_early_strobe &&
+      s_axi_awvalid && s_axi_wvalid && !aw_held_q && !w_held_q &&
+      !early_accept_q && !bvalid_q &&
+      xilinx_bram_loader_hold_formal.i_ctrl_awready &&
+      xilinx_bram_loader_hold_formal.i_ctrl_wready;
+
+  assign s_axi_awready = early_accept_q ||
+      (!xilinx_bram_loader_hold_formal.i_early_strobe &&
+       !aw_held_q && !bvalid_q && xilinx_bram_loader_hold_formal.i_ctrl_awready);
+  assign s_axi_wready = early_accept_q ||
+      (!xilinx_bram_loader_hold_formal.i_early_strobe &&
+       !w_held_q && !bvalid_q && xilinx_bram_loader_hold_formal.i_ctrl_wready);
+
+  always_ff @(posedge s_axi_aclk) begin
+    late_strobe_q  <= 1'b0;
+    early_accept_q <= early_fire && s_axi_aresetn;
+    if (!s_axi_aresetn) begin
+      aw_held_q <= 1'b0;
+      w_held_q  <= 1'b0;
+      bvalid_q  <= 1'b0;
+      bresp_q   <= '0;
+    end else begin
+      if (s_axi_awvalid && s_axi_awready) begin
+        aw_held_q <= 1'b1;
+        addr_q    <= s_axi_awaddr;
+      end
+      if (s_axi_wvalid && s_axi_wready) begin
+        w_held_q <= 1'b1;
+        data_q   <= s_axi_wdata;
+        strb_q   <= s_axi_wstrb;
+      end
+      if (bvalid_q) begin
+        if (s_axi_bready) begin
+          bvalid_q  <= 1'b0;
+          aw_held_q <= 1'b0;
+          w_held_q  <= 1'b0;
+        end
+      end else if (early_accept_q) begin
+        bvalid_q <= 1'b1;
+        bresp_q <= xilinx_bram_loader_hold_formal.i_ctrl_bresp;
+      end else if (aw_held_q && w_held_q && xilinx_bram_loader_hold_formal.i_ctrl_bvalid) begin
+        late_strobe_q <= 1'b1;
+        bvalid_q      <= 1'b1;
+        bresp_q       <= xilinx_bram_loader_hold_formal.i_ctrl_bresp;
+      end
+    end
+  end
+
+  assign s_axi_bresp   = bresp_q;
+  assign s_axi_bvalid  = bvalid_q;
+  assign s_axi_arready = 1'b0;
+  assign s_axi_rdata   = 32'd0;
+  assign s_axi_rresp   = 2'd0;
+  assign s_axi_rvalid  = 1'b0;
+  assign bram_clk_a    = s_axi_aclk;
+  assign bram_en_a     = early_fire || late_strobe_q;
+  assign bram_we_a     = early_fire ? s_axi_wstrb : (late_strobe_q ? strb_q : 4'd0);
+  assign bram_addr_a   = early_fire ? s_axi_awaddr : addr_q;
+  assign bram_wrdata_a = early_fire ? s_axi_wdata : data_q;
+endmodule
+
+module xilinx_bram_loader_hold_formal (
+    input logic        i_clk,
+    input logic        i_rst_n,
+    input logic        i_startup_done,
+    input logic        i_core_rst,
+    input logic        i_ddr_write_waiting,
+    input logic        i_offer_aw,
+    input logic        i_offer_w,
+    input logic [31:0] i_awaddr,
+    input logic [31:0] i_wdata,
+    input logic [ 3:0] i_wstrb,
+    input logic        i_bready,
+    input logic        i_early_strobe,
+    input logic        i_ctrl_awready,
+    input logic        i_ctrl_wready,
+    input logic        i_ctrl_bvalid,
+    input logic [ 1:0] i_ctrl_bresp,
+    input logic [15:0] i_skew_late,
+    input logic [15:0] i_skew_mask
+);
+  logic prog_rst_n, img_rst_n, mem_en;
+  logic [ 3:0] mem_we;
+  logic [17:0] mem_addr;
+  logic [31:0] mem_wrdata;
+
+  (* keep *) logic startup_done_wire;
+  assign startup_done_wire = i_startup_done;
+
+  logic prev_prog_rst_n_q = 1'b0;
+  always_ff @(posedge i_clk) prev_prog_rst_n_q <= prog_rst_n;
+
+  // The reset rewrite connects one bit per sink. Ignore spare mask bits
+  // when deciding whether any or all of those sinks see a late reset.
+  wire any_late = |(i_skew_late & i_skew_mask);
+  wire all_late = &(i_skew_late | ~i_skew_mask);
+
+  (* keep *) logic [15:0] skew_rst_n;
+  genvar k;
+  generate
+    for (k = 0; k < 16; k = k + 1) begin : gen_skew
+      assign skew_rst_n[k] = (prev_prog_rst_n_q && i_skew_late[k]) ? 1'b1 : prog_rst_n;
+    end
+  endgenerate
+
+  xilinx_bram_loader #(
+      .DRAIN_CYCLES(1)
+  ) dut (
+      .i_clk              (i_clk),
+      .i_clk_div4         (i_clk),
+      .i_rst_n            (i_rst_n),
+      .i_core_rst         (i_core_rst),
+      .i_ddr_write_waiting(i_ddr_write_waiting),
+      .o_programming_rst_n(prog_rst_n),
+      .o_image_load_rst_n (img_rst_n),
+      .o_mem_en           (mem_en),
+      .o_mem_we           (mem_we),
+      .o_mem_addr         (mem_addr),
+      .o_mem_wrdata       (mem_wrdata)
+  );
+
+  localparam logic [31:0] CmdAddr = 32'h0007_FFFC;
+  localparam logic [31:0] KeyData = 32'h444F_4E45;
+
+  logic aw_acc, w_acc, b_hs, any_offer, mem_write;
+  assign aw_acc    = dut.controller_awvalid && dut.controller_awready;
+  assign w_acc     = dut.controller_wvalid && dut.controller_wready;
+  assign b_hs      = dut.axi_write_response_valid && dut.axi_write_response_ready;
+  assign any_offer = dut.bridge_awvalid || dut.bridge_wvalid;
+  assign mem_write = mem_en && (|mem_we);
+
+  logic sb_aw_seen_q = 1'b0, sb_w_seen_q = 1'b0;
+  logic sb_aw_key_q = 1'b0, sb_w_key_q = 1'b0;
+  logic sb_image_written_q = 1'b0;
+  logic sb_key_completed_q = 1'b0;
+  logic sb_release_armed_q = 1'b0;
+  logic sb_expect_e1_q = 1'b0;
+  logic sb_expect_e2_q = 1'b0;
+  logic sb_expect_released_q = 1'b0;
+  logic prev_img_rst_n_q = 1'b1;
+  logic prev_offer_q = 1'b0;
+  logic prev_release_allowed_on_edge_q = 1'b0;
+  logic prev_reset_forbids_release_q = 1'b0;
+  logic started_q = 1'b0;
+  logic saw_image_write_q = 1'b0;
+  logic saw_skew_reset_after_write_q = 1'b0;
+  logic saw_early_strobe_q = 1'b0;
+  logic saw_early_strobe_skew_reset_q = 1'b0;
+
+  wire sb_active = prog_rst_n && (any_offer || sb_aw_seen_q || sb_w_seen_q);
+  wire sb_key_b = prog_rst_n && b_hs && sb_aw_seen_q && sb_w_seen_q &&
+      sb_aw_key_q && sb_w_key_q && !any_offer;
+  wire sb_successful_key = sb_key_b && !(|dut.axi_write_response);
+  wire sb_nonkey_accept =
+      mem_write ||
+      (aw_acc && (dut.axi_write_address != CmdAddr)) ||
+      (w_acc  && !((&dut.axi_write_strobe) && (dut.axi_write_data == KeyData)));
+  wire early_strobe_write =
+      i_early_strobe && mem_write && !dut.controller_awready && !dut.controller_wready;
+
+  always_ff @(posedge i_clk) begin
+    started_q        <= 1'b1;
+    prev_img_rst_n_q <= img_rst_n;
+    prev_offer_q     <= any_offer;
+    prev_release_allowed_on_edge_q <= sb_release_armed_q && !sb_image_written_q &&
+        (prog_rst_n || (prev_prog_rst_n_q && any_late));
+    prev_reset_forbids_release_q <= !prog_rst_n &&
+        (!prev_prog_rst_n_q || !any_late);
+
+    if (early_strobe_write) begin
+      saw_early_strobe_q <= 1'b1;
+    end
+
+    if (!prog_rst_n) begin
+      sb_aw_seen_q         <= 1'b0;
+      sb_w_seen_q          <= 1'b0;
+      sb_aw_key_q          <= 1'b0;
+      sb_w_key_q           <= 1'b0;
+      sb_key_completed_q   <= 1'b0;
+      sb_release_armed_q   <= 1'b0;
+      sb_expect_e1_q       <= 1'b0;
+      sb_expect_e2_q       <= 1'b0;
+      sb_expect_released_q <= 1'b0;
+      if (prev_prog_rst_n_q && sb_image_written_q && any_late && !all_late) begin
+        saw_skew_reset_after_write_q <= 1'b1;
+        if (saw_early_strobe_q) begin
+          saw_early_strobe_skew_reset_q <= 1'b1;
+        end
+      end
+    end else begin
+      sb_expect_e1_q       <= !img_rst_n && sb_successful_key;
+      sb_expect_e2_q       <= sb_expect_e1_q && !any_offer;
+      sb_expect_released_q <= sb_expect_e2_q && !any_offer;
+
+      if (sb_key_completed_q && !sb_active && !img_rst_n) begin
+        sb_release_armed_q <= 1'b1;
+      end else if (sb_active || img_rst_n) begin
+        sb_release_armed_q <= 1'b0;
+      end
+
+      if (img_rst_n || any_offer) begin
+        sb_key_completed_q <= 1'b0;
+      end
+
+      if (b_hs) begin
+        sb_aw_seen_q <= 1'b0;
+        sb_w_seen_q  <= 1'b0;
+        sb_aw_key_q  <= 1'b0;
+        sb_w_key_q   <= 1'b0;
+        sb_key_completed_q <= sb_successful_key && !img_rst_n;
+      end else begin
+        if (aw_acc) begin
+          sb_aw_seen_q <= 1'b1;
+          sb_aw_key_q  <= (dut.axi_write_address == CmdAddr);
+        end
+        if (w_acc) begin
+          sb_w_seen_q <= 1'b1;
+          sb_w_key_q  <= (&dut.axi_write_strobe) && (dut.axi_write_data == KeyData);
+        end
+      end
+    end
+
+    if (sb_nonkey_accept) begin
+      sb_image_written_q <= 1'b1;
+      saw_image_write_q  <= 1'b1;
+    end else if (prog_rst_n && sb_key_completed_q && !sb_active && !img_rst_n) begin
+      sb_image_written_q <= 1'b0;
+    end
+
+    if (started_q) begin
+      p_hold_after_image_write: assert (!sb_image_written_q || !img_rst_n);
+      p_release_requires_armed_key: assert (
+          !(!prev_img_rst_n_q && img_rst_n) || prev_release_allowed_on_edge_q
+      );
+      p_reset_cancels_release: assert (
+          !(!prev_img_rst_n_q && img_rst_n && prev_reset_forbids_release_q)
+      );
+      p_strobe_under_hold: assert (
+          !mem_write || (!img_rst_n && (prog_rst_n || (prev_prog_rst_n_q && any_late)))
+      );
+      p_hold_through_e1: assert (!sb_expect_e1_q || !img_rst_n);
+      p_hold_through_e2: assert (!sb_expect_e2_q || !img_rst_n);
+      p_release_exact_e2: assert (!sb_expect_released_q || img_rst_n);
+      p_stays_released: assert (!(prev_img_rst_n_q && !img_rst_n) || prev_offer_q);
+    end
+
+    c_normal_load_release: cover (saw_image_write_q && !prev_img_rst_n_q && img_rst_n);
+    c_skew_reset_then_fresh_key: cover (
+        saw_skew_reset_after_write_q && !prev_img_rst_n_q && img_rst_n
+    );
+    c_early_strobe_and_skew_reset: cover (
+        saw_early_strobe_skew_reset_q && !img_rst_n && !prog_rst_n
+    );
+    c_release_exact_e2: cover (sb_expect_released_q && img_rst_n);
+    c_failed_key_response: cover (!img_rst_n && sb_key_b && (|dut.axi_write_response));
+  end
+endmodule
+"""
+
+SKEW_TCL = r"""
+yosys -import
+
+proc yosys_capture {args} {
+    set tmp "yosys_capture_tmp.txt"
+    yosys tee -q -o $tmp {*}$args
+    set f [open $tmp r]
+    set data [read $f]
+    close $f
+    file delete -force $tmp
+    return $data
+}
+
+set top xilinx_bram_loader_hold_formal
+yosys cd $top
+
+# Soundly over-approximate the 16-bit startup timer so startup can finish in >= 1 clock.
+set red_out [yosys_capture select -list w:dut.programming_reset_counter %co1 t:\$reduce_and %i]
+set red_list {}
+foreach line [split $red_out "\n"] {
+    set line [string trim $line]
+    if {$line ne ""} { lappend red_list $line }
+}
+if {[llength $red_list] != 1} {
+    error "Expected exactly 1 \$reduce_and on dut.programming_reset_counter, found: $red_list"
+}
+set dump_red [yosys_capture dump w:dut.programming_reset_counter %co1 t:\$reduce_and %i]
+set red_y ""
+foreach line [split $dump_red "\n"] {
+    if {[regexp {connect \\Y (\S+)} $line -> wire]} { set red_y $wire }
+}
+if {$red_y eq ""} { error "Could not find Y wire of startup reduce_and" }
+yosys delete w:dut.programming_reset_counter %co1 t:\$reduce_and %i
+yosys connect -set $red_y {\startup_done_wire}
+
+# Fan out dut.programming_reset_n independently to each async-reset loader flop
+# and to write_active so async2sync checks every arrival order of reset at the
+# hold flop when every clear and its effect arrive within one CPU/4 clock.
+# The two vendor IP stand-ins (jtag_to_axi_bridge, axi_to_bram_controller) are
+# not split.
+set fanout [yosys_capture select -list w:dut.programming_reset_n %co1 t:* %i]
+set sinks {}
+foreach line [split $fanout "\n"] {
+    set line [string trim $line]
+    if {$line eq ""} { continue }
+    set cname [string range $line [expr {[string length $top] + 1}] end]
+    if {[string match "*jtag_to_axi_bridge*" $cname]} { continue }
+    if {[string match "*axi_to_bram_controller*" $cname]} { continue }
+    if {$cname eq "\$driver\$dut.programming_reset_n"} { continue }
+    if {[string match "\$driver\$dut.*" $cname] || [string match "dut.*" $cname]} {
+        lappend sinks $cname
+    }
+}
+set wa_fanin [yosys_capture select -list w:dut.write_active %ci1 t:* %i]
+foreach line [split $wa_fanin "\n"] {
+    set line [string trim $line]
+    if {$line eq ""} { continue }
+    set cname [string range $line [expr {[string length $top] + 1}] end]
+    if {$cname ni $sinks} { lappend sinks $cname }
+}
+set sinks [lsort -unique $sinks]
+if {[llength $sinks] < 5 || [llength $sinks] > 16} {
+    error "Unexpected sink count [llength $sinks]: $sinks"
+}
+
+set idx 0
+foreach cname $sinks {
+    if {[string match "\$driver\$*" $cname]} {
+        set cdump [yosys_capture dump "c:$cname"]
+    } else {
+        set cdump [yosys_capture dump w:dut.write_active %ci1 t:* %i]
+    }
+    set reconnected 0
+    foreach line [split $cdump "\n"] {
+        if {[regexp {connect \\(\S+) \\dut\.programming_reset_n$} $line -> port]} {
+            yosys connect -port $cname "\\$port" "\\skew_rst_n\[$idx\]"
+            incr reconnected
+        }
+    }
+    if {$reconnected == 0} { error "Sink $cname had no programming_reset_n port" }
+    incr idx
+}
+# Keep the mask live through elaboration, then tie it to the rewritten ports.
+yosys delete -input w:i_skew_mask
+yosys connect -set {\i_skew_mask} "16'h[format %04x [expr {(1 << $idx) - 1}]]"
+
+# Stop with an error if any design cell outside the startup timer still reads
+# the unskewed reset, at this or an earlier stage and from any source file. Only
+# cells written in the harness (with its two vendor IP stand-ins) are exempt.
+set allowed_timer_ffs [list "\$driver\$dut.programming_reset_n" "\$driver\$dut.programming_reset_counter" "\$driver\$dut.rst_n_div4_sync"]
+set all_ffs {}
+foreach line [split [yosys_capture select -list t:\$*dff*] "\n"] {
+    set line [string trim $line]
+    if {$line ne ""} { lappend all_ffs [string range $line [expr {[string length $top] + 1}] end] }
+}
+foreach net {dut.programming_reset_n dut.rst_n_div4 dut.rst_n_div4_sync dut.i_rst_n i_rst_n} {
+    set rem_out [yosys_capture select -list w:$net %co1 t:* %i a:src=*xilinx_bram_loader_hold_formal.sv* %d w:$net %co1 t:* %i a:src=*xilinx_bram_loader.sv* %i %u]
+    foreach line [split $rem_out "\n"] {
+        set line [string trim $line]
+        if {$line eq ""} { continue }
+        set start [string range $line [expr {[string length $top] + 1}] end]
+        set queue [list $start]
+        set visited [list $start]
+        set reached {}
+        while {[llength $queue] > 0} {
+            set cur [lindex $queue 0]
+            set queue [lrange $queue 1 end]
+            if {$cur in $all_ffs} {
+                lappend reached $cur
+                continue
+            }
+            foreach nline [split [yosys_capture select -list "c:$cur" %co2 t:* %i] "\n"] {
+                set nline [string trim $nline]
+                if {$nline eq ""} { continue }
+                set nxt [string range $nline [expr {[string length $top] + 1}] end]
+                if {$nxt ni $visited} {
+                    lappend visited $nxt
+                    lappend queue $nxt
+                }
+            }
+        }
+        if {[llength $reached] == 0} {
+            error "Unskewed loader cell still reads $net (reaches no timer flop): $start"
+        }
+        foreach r $reached {
+            if {$r ni $allowed_timer_ffs} {
+                error "Unskewed loader cell still reads $net: $start (reaches $r)"
+            }
+        }
+    }
+}
+yosys cd ..
+"""
+
+
+def _run_hold_sby(
+    tmp_path: Path, loader_source: str, task: str
+) -> subprocess.CompletedProcess[str]:
+    """Run the unbounded reset-skew hold proof or cover check in ``tmp_path``."""
+    if shutil.which("sby") is None or shutil.which("yosys") is None:
+        pytest.skip("sby or yosys is not installed in this environment")
+    (tmp_path / "xilinx_bram_loader.sv").write_text(loader_source)
+    (tmp_path / "xilinx_bram_loader_hold_formal.sv").write_text(FORMAL_HARNESS)
+    (tmp_path / "skew.tcl").write_text(SKEW_TCL)
+    (tmp_path / "loader_hold.sby").write_text(
+        f"""[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 12
+prove: aigsmt boolector
+cover: mode cover
+cover: depth 32
+cover: vcd_sim on
+timeout 120
+
+[engines]
+prove: abc pdr
+cover: btor btormc
+
+[script]
+read_slang --top xilinx_bram_loader_hold_formal --single-unit -DSYNTHESIS -DFORMAL cdc_sync.sv xilinx_bram_loader.sv xilinx_bram_loader_hold_formal.sv
+hierarchy -check -top xilinx_bram_loader_hold_formal
+flatten
+proc
+opt_clean
+tcl skew.tcl
+check -assert
+prep -top xilinx_bram_loader_hold_formal
+select -assert-count 8 t:$check r:FLAVOR=assert %i
+select -assert-count 5 t:$check r:FLAVOR=cover %i
+select -assert-none t:$check r:FLAVOR=assume %i
+
+[files]
+{ROOT / "hw/rtl/lib/cdc/cdc_sync.sv"}
+xilinx_bram_loader.sv
+xilinx_bram_loader_hold_formal.sv
+skew.tcl
+"""
+    )
+    return formal_process.run(
+        ["sby", "-f", "-d", f"work_{task}", "loader_hold.sby", task],
+        cwd=tmp_path,
+        capture_output=True,
+        timeout=180,
+    )
+
+
+@pytest.mark.parametrize("task", ["prove", "cover"])
+def test_hold_survives_reset_skew_proof(tmp_path: Path, task: str) -> None:
+    """Prove hold retention across reset skew within one CPU/4 clock and exact B+2 release.
+
+    Every asynchronous reset clear and its effect are bounded to arrive within
+    one CPU/4 clock (at most one mixed edge). The proof also verifies that an
+    uninterrupted release key with no new offer lifts the hold exactly two
+    CPU/4 edges after its OKAY write response. Errors cannot authorize release.
+    """
+    result = _run_hold_sby(tmp_path, LOADER.read_text(), task)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "half_write_no_cancel",
+        "no_reset_cancel",
+        "gate_closure_alone",
+        "gate_closure_decode",
+        "release_never",
+        "release_one_cycle_late",
+        "hold_returns_after_release",
+        "release_on_failed_response",
+    ],
+)
+def test_hold_proof_catches_planted_faults(tmp_path: Path, fault: str) -> None:
+    """Verify the reset-skew hold proof rejects each planted safety or liveness defect."""
+    src = LOADER.read_text()
+    if fault == "half_write_no_cancel":
+        mutated = (
+            src.replace(
+                "release_auth_q <= !image_load_reset_n && release_q && !write_active && !release_auth_q;",
+                "release_auth_q <= !image_load_reset_n && release_q && !(aw_taken_q || w_taken_q) && !release_auth_q;",
+                1,
+            )
+            .replace(
+                "if (image_load_reset_n || write_offer) release_q <= 1'b0;",
+                "if (image_load_reset_n) release_q <= 1'b0;",
+                1,
+            )
+            .replace(
+                "aw_command_q && w_key_q && !write_offer;",
+                "aw_command_q && w_key_q;",
+                1,
+            )
+        )
+    elif fault == "no_reset_cancel":
+        mutated = (
+            src.replace("      release_auth_q <= 1'b0;\n", "", 1)
+            .replace(
+                "      release_auth_q <= !image_load_reset_n && release_q && !write_active && !release_auth_q;\n",
+                "",
+                1,
+            )
+            .replace(
+                "  always_ff @(posedge i_clk_div4) begin\n"
+                "    if (write_active) image_load_reset_n <= 1'b0;\n"
+                "    else if (release_auth_q) image_load_reset_n <= 1'b1;\n"
+                "  end",
+                "  always_ff @(posedge i_clk_div4) begin\n"
+                "    release_auth_q <= !image_load_reset_n && release_q && !write_active && !release_auth_q;\n"
+                "    if (write_active) image_load_reset_n <= 1'b0;\n"
+                "    else if (release_auth_q) image_load_reset_n <= 1'b1;\n"
+                "  end",
+                1,
+            )
+        )
+    elif fault == "gate_closure_alone":
+        mutated = src.replace(
+            "release_auth_q <= !image_load_reset_n && release_q && !write_active && !release_auth_q;",
+            "release_auth_q <= !image_load_reset_n && !gate_open && !write_active && !release_auth_q;",
+            1,
+        )
+    elif fault == "gate_closure_decode":
+        mutated = (
+            src.replace(
+                "else if (release_auth_q) image_load_reset_n <= 1'b1;",
+                "else if (release_q && !gate_open) image_load_reset_n <= 1'b1;",
+                1,
+            )
+            .replace(
+                "if (image_load_reset_n || write_offer) release_q <= 1'b0;",
+                "if (image_load_reset_n) release_q <= 1'b0;",
+                1,
+            )
+            .replace(
+                "aw_command_q && w_key_q && !write_offer;",
+                "aw_command_q && w_key_q;",
+                1,
+            )
+        )
+    elif fault == "release_never":
+        mutated = src.replace(
+            "else if (release_auth_q) image_load_reset_n <= 1'b1;",
+            "else if (1'b0) image_load_reset_n <= 1'b1;",
+            1,
+        )
+    elif fault == "hold_returns_after_release":
+        mutated = src.replace(
+            "if (write_active) image_load_reset_n <= 1'b0;",
+            "if (write_active || (image_load_reset_n && release_q)) image_load_reset_n <= 1'b0;",
+            1,
+        )
+    elif fault == "release_on_failed_response":
+        mutated = src.replace("(axi_write_response == 2'b00)", "1'b1", 1)
+    else:
+        assert fault == "release_one_cycle_late"
+        mutated = src.replace(
+            "release_auth_q <= !image_load_reset_n && release_q && !write_active && !release_auth_q;",
+            "release_auth_q <= !image_load_reset_n && release_q && !gate_open && !write_active && !release_auth_q;",
+            1,
+        )
+    assert mutated != src, f"mutation {fault} did not change RTL"
+    result = _run_hold_sby(tmp_path, mutated, "prove")
+    assert result.returncode == 2, (
+        f"expected formal FAIL (rc=2) for {fault}, got rc={result.returncode}\n"
+        + result.stdout
+        + result.stderr
+    )
+
+
+@pytest.mark.parametrize("reset", ["programming_reset_n", "rst_n_div4", "i_rst_n"])
+def test_skew_rewrite_rejects_unskewed_comb_reset(tmp_path: Path, reset: str) -> None:
+    """Verify skew.tcl aborts if a loader cell outside the startup timer reads raw reset."""
+    src = LOADER.read_text()
+    mutated = (
+        src.replace(
+            "else if (release_auth_q) image_load_reset_n <= 1'b1;",
+            f"else if (release_q && !gate_open && {reset}) image_load_reset_n <= 1'b1;",
+            1,
+        )
+        .replace(
+            "if (image_load_reset_n || write_offer) release_q <= 1'b0;",
+            "if (image_load_reset_n) release_q <= 1'b0;",
+            1,
+        )
+        .replace(
+            "aw_command_q && w_key_q && !write_offer;",
+            "aw_command_q && w_key_q;",
+            1,
+        )
+    )
+    assert mutated != src
+    result = _run_hold_sby(tmp_path, mutated, "prove")
+    assert result.returncode != 0
+    assert re.search(
+        rf"Unskewed loader cell still reads (dut\.)?{reset}",
+        result.stdout + result.stderr,
+    )

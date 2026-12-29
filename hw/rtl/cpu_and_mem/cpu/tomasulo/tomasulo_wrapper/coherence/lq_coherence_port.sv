@@ -327,8 +327,9 @@ module lq_coherence_port #(
 
 `ifdef COHERENCE_OBSERVATION_PROOF
   // Track one arbitrary ROB tag from input history. No LQ slot state is
-  // needed: an observation stays live until this port sees retirement or a
-  // flush. This is a port contract, not a proof of the producing LQ/ROB.
+  // needed. A flush kills the old record and the incoming observation.
+  // Retirement removes the old row, but a pending observation can
+  // replace it on that same edge. Producer timing is outside this port check.
   (* anyconst *) logic [TagWidth-1:0] f_observation_tag;
   logic f_observation_past_valid = 1'b0;
   logic f_observed_q, f_accepted_q, f_had_observation_q, f_observe_previous_q;
@@ -382,13 +383,12 @@ module lq_coherence_port #(
     end else begin
       f_observe_previous_q <= f_observe;
       f_accepted_q <= f_accept;
-      if (f_kill || f_commit) begin
-        f_observed_q <= 1'b0;
-        f_had_observation_q <= 1'b0;
-      end else if (f_observe) begin
-        f_observed_q <= 1'b1;
-        f_had_observation_q <= f_observed_q;
-      end
+      // The next live history consists of a new observation, the
+      // preceding observation moving into the table, or retained data.
+      // On retirement only the first two can survive. When accepting a
+      // new observation, remember whether the older line remains in RAM.
+      f_observed_q <= !f_kill && (f_observe || f_accepted_q || (f_observed_q && !f_commit));
+      f_had_observation_q <= f_accepted_q || (f_observed_q && !f_commit);
       if (f_accept) begin
         f_previous_line_q <= f_latest_line_q;
         f_latest_line_q   <= line_of(i_observe_addr);
@@ -400,11 +400,10 @@ module lq_coherence_port #(
       assert (f_pending == f_accepted_q);
       assert (!f_accepted_q || f_observe_previous_q);
       if (f_pending) assert (obs_pend_line_q == f_latest_line_q);
-`ifndef COHERENCE_OBSERVATION_UNRESTRICTED
       assert (obs_valid_q[f_observation_tag] == f_table_expected);
       assert ((obs_valid_q[f_observation_tag] || f_pending) == f_observed_q);
       if (obs_valid_q[f_observation_tag]) assert (obs_line_q[f_observation_tag] == f_table_line);
-      assert (o_replay_set_mask[f_observation_tag] == f_expected_replay_q);
+      p_replay_from_history : assert (o_replay_set_mask[f_observation_tag] == f_expected_replay_q);
       if (o_replay_set_mask[f_observation_tag])
         assert ($past(i_rst_n && f_observed_q && inval_phase_q == 2'd2));
       // A clean admission sees no live or pending observation of its line.
@@ -418,7 +417,6 @@ module lq_coherence_port #(
       if (adm_req_valid_q)
         for (int group_index = 0; group_index < ReplayCompareGroups; group_index++)
         assert (adm_compare_line_q[group_index] == adm_req_line_q);
-`endif
       // Relate local line copies to the captured line during replay and done.
       if (inval_phase_q == 2'd2 || inval_phase_q == 2'd3) begin
         for (int group_index = 0; group_index < ReplayCompareGroups; group_index++)

@@ -1,0 +1,5 @@
+{
+  "local-vec-fixed-split": {
+    "description": "Each vec_fixed_mul_div_equiv case ran through test_run_formal.py in a separate project container with YOSYS_MAX_THREADS=1. Seconds include user and system CPU time for the runner and its children, rounded up to milliseconds. Peak bytes come from cgroup v2 memory.peak."
+  }
+}

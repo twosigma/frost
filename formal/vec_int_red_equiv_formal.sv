@@ -22,18 +22,20 @@
 // Discharges the u_red.o_acc payload cut in vec_fp_lane_dead_ff_equiv
 // (int_exec{128,256,512}_prove) over the exact same legal integer reduction
 // input domain:
-// - Both SIDE=0 (gold) and SIDE=1 (dut) read from the identical immutable
-//   architectural VRF snapshot contract (vrf_src_q[0..7], vrf_seed_q,
-//   vrf_mask_q) indexed by their own 2-cycle registered o_raddr streams, with
-//   independent noise driven before age 2, on unused ports, on non-first beats
-//   for seed/mask, and on odd high-half beats at VLEN=512 (proving mask0_q and
-//   VLEN=512 regs_q[0] snapshot integrity).
+// - Both schedules check the addresses for the same immutable architectural
+//   VRF snapshot. The VLEN=512 DUT induction proves the stronger property
+//   for arbitrary two-cycle source returns, including that snapshot. The
+//   other tasks read the snapshot indexed by registered o_raddr. Both sides
+//   see independent noise before age 2 and on unused ports. Only the DUT
+//   sees noise in place of matching seed and mask returns after the first
+//   beat and in place of matching odd high-half returns at VLEN=512. These
+//   cases check the saved mask0_q and regs_q[0] snapshot.
 // - Keeps gold.beat_a, gold.red_act_in, gold.u_red, dut.red_word_in,
 //   dut.red_act_in, dut.u_red, gold.o_wdata, and dut.o_wdata completely
 //   concrete and uncut.
 // - Independently tracks the seed, active elements, per-stage tree reductions,
 //   selected early-exit stage, running accumulator, and truncated result
-//   directly from the architectural VRF snapshot without reading intermediate
+//   directly from the architectural returns without reading intermediate
 //   DUT or gold pipeline registers.
 // - Proves:
 //   (1) SIDE=1: Uncut registered dut.u_red.o_acc and dut.o_wdata (plus enabled
@@ -48,8 +50,9 @@
 //       (with modular 64-bit addition associative in Z/2^64Z), so both
 //       schedules evaluate the identical RVV 1.0 reduction.
 //   (3) SIDE=2: Joint cover traces instantiate both gold and dut over the same
-//       VRF snapshot and witness matching concrete writebacks across all SEWs,
-//       masking, widening, multi-beat, all-masked beat, and VLEN=512 high half.
+//       VRF snapshot and witness matching concrete writebacks for each SEW,
+//       masking and widening. Separate DUT goals reach a multi-beat write,
+//       an all-masked beat and the VLEN=512 high half.
 module vec_int_red_equiv_formal #(
     parameter int VLEN = 128,
     parameter int SIDE = 1,  // 0=gold prove, 1=dut prove, 2=joint cover
@@ -80,7 +83,6 @@ module vec_int_red_equiv_formal #(
     input logic [63:0] dead_mask_g,
     input logic [63:0] dead_mask_d,
     input logic [64:0] dead_fix_g,
-    input logic [64:0] dead_fix_d,
     input logic [63:0] dead_div_g,
     input logic [63:0] dead_div_d,
     input logic [191:0] dead_div_extra_d,
@@ -97,7 +99,6 @@ module vec_int_red_equiv_formal #(
     input logic [VLEN/8-1:0] dead_gmwbe_g,
     input logic [VLEN/8-1:0] dead_gmwbe_d,
     input logic [63:0] dead_misc_g,
-    input logic [63:0] dead_misc_d,
     input logic [((VLEN/64>=4)?4 : (VLEN/64))*8-1:0] dead_mul_act_d,
     input logic [((VLEN/64>=4)?4 : (VLEN/64))*8-1:0] dead_beat_be_d
 );
@@ -809,6 +810,7 @@ module vec_int_red_equiv_formal #(
   // -------------------------------------------------------------------------
   if (HasDut) begin : g_dut
     logic [3:0][4:0] dut_raddr_d1_q, dut_raddr_d2_q;
+    localparam bit FreeSource = SIDE == 1 && VLEN == 512;
     wire [4:0] d_off = dut_raddr_d2_q[0] - red_vs2_exp_q;
     logic [3:0][VLEN-1:0] dut_rdata;
     always_comb begin
@@ -818,7 +820,8 @@ module vec_int_red_equiv_formal #(
         // proof verifies dut uses its saved regs_q[0] high half rather than i_rdata[0].
         // On non-first beats, force noise on ports 1 and 3 so the proof verifies
         // dut only samples seed/mask on beat 0 and reuses saved mask0_q thereafter.
-        if (d_off < 5'd8 && !(RedRegShift != 0 && dut.red_read_q[1] && dut.ex_q.lane[0]))
+        if (!FreeSource && d_off < 5'd8 &&
+            !(RedRegShift != 0 && dut.red_read_q[1] && dut.ex_q.lane[0]))
           dut_rdata[0] = vrf_src_q[d_off[2:0]];
         if (dut_raddr_d2_q[1] == red_vs1_exp_q && dut.red_read_q[1] && dut.ex_q.first)
           dut_rdata[1] = {dut_noise[1][VLEN-1:64], vrf_seed_q};
@@ -862,6 +865,14 @@ module vec_int_red_equiv_formal #(
     end
 
     logic [6:0] dut_r1_beat_q, dut_ex_beat_q;
+    // The address, ordering, two-cycle delay and half below are assertions.
+    // Let the response vary on every edge. Save the entire even response
+    // in the reference and use its top half on the odd beat. In particular
+    // the data on the live port during that odd beat is independent.
+    logic [VLEN-1:0] ref_source_q;
+    always @(posedge i_clk)
+      if (dut.red_read_q[1] && !dut_ex_beat_q[0])
+        ref_source_q <= dut_noise[0];
     logic ref_d_ingested_q;
     logic [6:0] ref_d_last_beat_q;
     logic [4:0] ref_d_v_q, ref_d_first_q, ref_d_last_q;
@@ -1055,7 +1066,10 @@ module vec_int_red_equiv_formal #(
       for (int l = 0; l < RedLanes; l++) begin
         logic [6:0] b64;
         b64 = (dut_ex_beat_q << RedLaneBits) | 7'(l);
-        w64[l] = ref_lane_word64(b64, vrf_src_q);
+        if (FreeSource)
+          w64[l] =
+              dut_ex_beat_q[0] ? ref_source_q[VLEN-64*RedLanes+64*l+:64] : dut_noise[0][64*l+:64];
+        else w64[l] = ref_lane_word64(b64, vrf_src_q);
         d_in_lane_act8[l] =
             ref_lane_act8(b64, red_sew_q, red_vl_q, red_vstart_q, red_insn_q[25], vrf_mask_q);
       end
@@ -1430,9 +1444,6 @@ module vec_int_red_equiv_formal #(
         dut.u_red.gen_l4.se_valid
       };
     end
-    wire [4:0] d_fix_v = {
-      dut.u_fixed.o_valid, dut.u_fixed.v3, dut.u_fixed.v2, dut.u_fixed.v1, dut.u_fixed.v0
-    };
     wire [2:0] d_msk_v = {dut.u_mask.o_valid, dut.u_mask.s1_valid, dut.u_mask.s0_valid};
 
     always_comb begin
@@ -1440,10 +1451,12 @@ module vec_int_red_equiv_formal #(
       d_stages = 3'd0;
       if (seen) begin
         assert (dut.gm_read_q == 2'd0 && dut.gm_valid_q == 7'd0 && dut.mul_rem_q == 4'd0);
-        assert (d_mul_v == 7'd0 && d_msk_v == 3'd0 && d_fix_v == 5'd0);
+        assert (d_mul_v == 7'd0 && d_msk_v == 3'd0);
         assert (!dut.u_div.busy_q && !dut.u_div.o_valid);
-        assert (!dut.mul_lane_valid && !dut.u_mask.i_valid &&
-                !dut.u_fixed.i_valid && !dut.u_div.i_valid && !dut.o_sat);
+        assert (!dut.mul_lane_valid && !dut.u_mask.i_valid && !dut.u_div.i_valid && !dut.o_sat);
+        assert (!dut.fx_read && !dut.fx_valid_q && !(|dut.fx_pipe_q));
+        // The idle output has its own register, which must follow the state.
+        assert (dut.idle_q == (dut.state == 6'd0 && !dut.we_q));
         if (SIDE == 1) begin
           assert (int_age_q <= 2'd2);
           if (dut.state == 6'd1) assert (int_age_q == 2'd0);
@@ -1613,7 +1626,9 @@ module vec_int_red_equiv_formal #(
             assert (!dut.red_read_q[0] || dut.red_read_q[1]);
             assert (ref_d_last_beat_q <= dut.rd_last_q);
             assert (dut.mask0_q == vrf_mask_q);
-            if (RedRegShift != 0)
+            if (FreeSource) begin
+              assert (dut.regs_q[0] == ref_source_q);
+            end else if (RedRegShift != 0)
               assert (dut.regs_q[0] == vrf_src_q[ref_d_last_beat_q[RedRegShift+:3]]);
             if (dut.red_read_q[1])
               assert (dut_ex_beat_q == ref_d_last_beat_q + 7'd1);
@@ -1975,8 +1990,7 @@ module vec_int_red_equiv_formal #(
     wire [VLEN-1:0] eff_d_wdata = g_dut.red_dut_wrote_q ? g_dut.red_dut_wdata_q : g_dut.dut.o_wdata;
     always @(posedge i_clk) begin
       if (seen && !i_rst) begin
-        // Joint concrete equivalence witness across all 4 SEWs, masking,
-        // widening, multi-beat, all-masked beat, and VLEN=512 high half.
+        // Match the writes for each SEW, masking and widening.
         cover (red_txn_q && g_gold.gold.we_q && red_sew_q == 2'd0 &&
                g_gold.gold.o_wdata == eff_d_wdata && g_gold.gold.o_wdata != '0);
         cover (red_txn_q && g_gold.gold.we_q && red_sew_q == 2'd1 &&
@@ -1989,6 +2003,7 @@ module vec_int_red_equiv_formal #(
                g_gold.gold.o_wdata == eff_d_wdata);
         cover (red_txn_q && g_gold.gold.we_q && red_wide_exp_q &&
                g_gold.gold.o_wdata == eff_d_wdata);
+        // Reach the remaining scenarios on the DUT.
         cover (red_txn_q && g_dut.dut.we_q && g_dut.dut.rd_last_q >= 7'd1);
         cover (red_txn_q && g_dut.dut.red_read_q[1] && g_dut.d_in_se_act == 16'd0);
         if (RedRegShift != 0)

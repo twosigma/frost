@@ -37,3 +37,4 @@ endif
 export VERILATOR_MAKE_FLAGS := -j2
 export PYTHONPATH := $(ROOT)/tests:$(CURDIR):$(PYTHONPATH)
 include $(shell cocotb-config --makefiles)/Makefile.sim
+include $(ROOT)/tests/cocotb_test_filter.mk

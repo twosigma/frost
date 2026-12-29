@@ -187,10 +187,11 @@ class Board:
         qualified = bool(self.dut.mem_ok_synced.value and self.init.o_done.value)
         released = self.good_edges >= HOLD_CYCLES
         self.good_edges = self.good_edges + 1 if qualified and not self.in_reset else 0
-        if self.good_edges < HOLD_CYCLES:
-            self.loader_edges = 0
-        elif released and self.cycle % 4 == 0:
-            self.loader_edges += 1
+        if self.loader_edges < 2:
+            if self.good_edges < HOLD_CYCLES:
+                self.loader_edges = 0
+            elif released and self.cycle % 4 == 0:
+                self.loader_edges += 1
         self._sample_axi()
         self.clk.o_clk_cpu.value = 1
         self.clk.o_clk_div4.value = int(self.cycle % 4 < 2)
@@ -489,7 +490,7 @@ async def test_calibration_only(dut: Any) -> None:
         assert d.cpu_aresetn.value and not d.sys_reset.value
         assert d.S00_AXI_wvalid.value and int(d.S00_AXI_wdata.value) == 0x7654
         assert not d.S00_AXI_wready.value and board.data == data_before
-    assert not c.i_rst_n.value and not d.jtag_aresetn.value
+    assert not c.i_rst_n.value and d.jtag_aresetn.value
     count = len(board.cpu_b)
     await board.pins(0, 1, 1)
     await board.tick()
@@ -504,8 +505,46 @@ async def test_calibration_only(dut: Any) -> None:
     assert board.epoch == 1 and len(board.scrub_writes) == len(board.scrub_b) == WORDS
     assert all(board.ecc_valid) and not board.ecc_faults
     dut._log.info(
-        "24 calibration-low edges: both requesters held, one sweep, split AW/W completed OKAY, all words retained"
+        "24 calibration-low edges: CPU held, JTAG live, split AW/W completed OKAY, all words retained"
     )
+
+
+@cocotb.test(timeout_time=10, timeout_unit="us")
+@cocotb.parametrize(accepted=("aw", "w"))
+async def test_loader_calibration_drain(dut: Any, accepted: str) -> None:
+    """S01 must finish the same split write after calibration returns."""
+    board = Board(dut)
+    await board.boot()
+    j = board.ddr.s01
+
+    async def jtag_tick() -> None:
+        while board.cycle % 4:
+            await board.tick()
+        await board.tick()
+
+    j.start.value = 1
+    await jtag_tick()
+    j.start.value = 0
+    assert j.awvalid.value and j.wvalid.value
+    j.awready.value = int(accepted == "aw")
+    j.wready.value = int(accepted == "w")
+    await jtag_tick()
+    await board.pins(0, 1, 0)
+    for _ in range(24):
+        await board.tick()
+        assert board.ddr.cpu_aresetn.value and board.ddr.jtag_aresetn.value
+        assert bool(j.wvalid.value) == (accepted == "aw")
+        assert bool(j.awvalid.value) == (accepted == "w")
+        assert not j.bready.value
+    assert not board.cpu.i_rst_n.value
+    await board.pins(0, 1, 1)
+    j.awready.value = j.wready.value = 1
+    await jtag_tick()
+    assert j.bready.value and not j.awvalid.value and not j.wvalid.value
+    j.bvalid.value = 1
+    await jtag_tick()
+    j.bvalid.value = 0
+    assert not j.bready.value and not j.busy.value
 
 
 @cocotb.test(timeout_time=10, timeout_unit="us")
@@ -620,7 +659,9 @@ async def _calibration_trace(
         end = samples.index(1, begin)
         return end - begin, sum(div[begin:end])
 
-    widths = width(main), width(loader)
+    # A pending loader release still restarts. A live one is irrevocable.
+    assert all(a <= b for a, b in zip(loader, loader[1:], strict=False))
+    widths = (width(main),)
 
     def bits(samples: list[int]) -> str:
         return "".join(map(str, samples[: high + low + 12]))
@@ -673,7 +714,7 @@ async def test_calibration_bounce(dut: Any, phase: int) -> None:
 @cocotb.test(timeout_time=10, timeout_unit="us")
 @cocotb.parametrize(phase=(0, 1, 2, 3), width=(1, 3))
 async def test_short_calibration_dip(dut: Any, phase: int, width: int) -> None:
-    """Require both requesters to see 20 main and five divided reset edges."""
+    """Hold the CPU for 20 main clocks and keep a released loader live."""
     board = Board(dut)
     await board.boot()
     early, short, trace = await _calibration_trace(board, phase, 0, width)
@@ -683,8 +724,41 @@ async def test_short_calibration_dip(dut: Any, phase: int, width: int) -> None:
 @cocotb.test(timeout_time=10, timeout_unit="us")
 @cocotb.parametrize(phase=(0, 1, 2, 3))
 async def test_long_calibration_dip(dut: Any, phase: int) -> None:
-    """A 20-clock dip supplies the minimum hold in both domains."""
+    """Check the CPU hold and live DDR loader through a 20-clock dip."""
     board = Board(dut)
     await board.boot()
     early, short, trace = await _calibration_trace(board, phase, 0, 20)
     assert not early and not short, trace
+
+
+@cocotb.test(timeout_time=10, timeout_unit="us")
+async def diagnostic_leds(dut: Any) -> None:
+    """Distinguish the four GPIO indications while reset and lock diverge."""
+    board = Board(dut)
+    await board.prepare()
+    assert int(dut.gpio_led.value) == 0b0001  # lock only
+    # Seed two reachable counter states to cross both heartbeat boundaries
+    # without waiting for a complete period. Check the pin after each edge.
+    for boundary in (1 << 26, 1 << 27):
+        dut.heartbeat_cnt_q.value = boundary - 2
+        for offset in (-1, 0, 1):
+            await board.tick()
+            heartbeat = ((boundary + offset) >> 26) & 1
+            assert int(dut.gpio_led.value) == 1 | (heartbeat << 2)
+    await board.sweep(pause_at_done=True)
+    # DONE precedes the release hold and survives calibration loss.
+    assert int(dut.gpio_led.value) == 0b0011
+    dut.heartbeat_cnt_q.value = (1 << 26) - 1
+    await board.tick()
+    assert int(dut.gpio_led.value) == 0b0111
+    # Button assertion clears DONE immediately. Only loss of lock clears
+    # the heartbeat while the clocks are stopped.
+    await board.pins(1, 1, 0)
+    assert int(dut.gpio_led.value) == 0b1101
+    await board.pins(1, 0, 0)
+    assert int(dut.gpio_led.value) == 0b1000
+    await board.pins(0, 0, 0)
+    assert int(dut.gpio_led.value) == 0
+    await board.release_controller()
+    await board.sweep()
+    assert int(dut.gpio_led.value) == 0b0011

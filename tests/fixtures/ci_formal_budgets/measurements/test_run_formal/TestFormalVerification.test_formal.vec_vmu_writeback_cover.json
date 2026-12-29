@@ -1,0 +1,28 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vmu_writeback_cover]": {
+    "seconds": 24.147,
+    "source": "local-vector-load-reuse",
+    "memory_peak_bytes": 392925184,
+    "memory_source": "local-vector-load-reuse",
+    "observations": [
+      {
+        "seconds": 10.839,
+        "source": "local-vector-load-reply",
+        "memory_peak_bytes": 258727936,
+        "memory_source": "local-vector-load-reply"
+      },
+      {
+        "seconds": 14.61,
+        "source": "local-vector-load-done",
+        "memory_peak_bytes": 257060864,
+        "memory_source": "local-vector-load-done"
+      },
+      {
+        "seconds": 16.438,
+        "source": "local-vector-load-reply",
+        "memory_peak_bytes": 269258752,
+        "memory_source": "local-vector-load-reply"
+      }
+    ]
+  }
+}

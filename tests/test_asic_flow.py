@@ -23,9 +23,11 @@ import select
 import signal
 import subprocess
 import sys
+import threading
 import time
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml  # type: ignore[import-untyped]
@@ -560,6 +562,37 @@ def test_memory_report_describes_the_host_and_the_flow_container(
     assert orfs.MemoryReport(None, tmp_path / "missing")() is None
 
 
+def test_memory_report_keeps_the_peak_and_kill_count_between_samples(
+    tmp_path: Path,
+) -> None:
+    """Low current usage can follow a short peak or the death of a worker."""
+    proc, cgroups = tmp_path / "proc", tmp_path / "cgroup"
+    _write_memory_files(proc, None, "unused")
+    cidfile = tmp_path / "container"
+    cidfile.write_text("c0ffee")
+    group = cgroups / "docker" / "c0ffee"
+    group.mkdir(parents=True)
+    (group / "memory.current").write_text(f"{2 * orfs.GIB}\n")
+    (group / "memory.max").write_text(f"{12 * orfs.GIB}\n")
+    peak = group / "memory.peak"
+    peak.write_text(f"{int(11.5 * orfs.GIB)}\n")
+    events = group / "memory.events"
+    events.write_text("low 0\nhigh 0\nmax 7\noom 0\noom_kill 1\noom_group_kill 0\n")
+    report = orfs.MemoryReport(cidfile, proc, cgroups)
+    line = report()
+    assert line is not None
+    assert line.endswith(
+        "flow container 2.0 of 12.0 GiB, peak 11.5 GiB, "
+        "memory.events max=7 oom=0 oom_kill=1"
+    )
+
+    peak.write_text("unavailable\n")
+    events.write_text("max invalid\noom_kill 2\n")
+    assert (report() or "").endswith("2.0 of 12.0 GiB, memory.events oom_kill=2")
+    events.unlink()
+    assert (report() or "").endswith("flow container 2.0 of 12.0 GiB")
+
+
 def test_run_logged_kills_a_command_that_ignores_the_stop(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -618,8 +651,8 @@ def test_run_logged_leaves_no_command_behind_when_interrupted(tmp_path: Path) ->
         state = Path(f"/proc/{grandchild}/stat")
         try:
             process_state = state.read_text()
-        except FileNotFoundError:
-            break  # Reaping can remove the record at any point in the check.
+        except (FileNotFoundError, ProcessLookupError):
+            break  # Reaping can remove the record before or after it is opened.
         if process_state.split(") ")[1].startswith("Z"):
             break
         time.sleep(0.05)
@@ -699,18 +732,27 @@ def test_run_removes_the_container_when_interrupted(
 
 
 def test_run_logged_reports_while_the_command_is_silent(tmp_path: Path) -> None:
-    """Report lines reach the log between the command's own lines."""
+    """Report lines reach the log during silence (emission, not exact cadence)."""
+    release = tmp_path / "release"
     child = (
-        "import time\n"
+        "from pathlib import Path\n"
+        "import signal, time\n"
+        "signal.alarm(60)\n"
         "print('first', flush=True)\n"
-        "time.sleep(1.0)\n"
+        f"while not Path({str(release)!r}).exists():\n"
+        "    time.sleep(0.01)\n"
         "print('last', flush=True)\n"
     )
     log = tmp_path / "orfs.log"
-    reports = iter(range(1000))
+    reports = 0
 
     def report() -> str:
-        return f"Memory report {next(reports)}"
+        nonlocal reports
+        lines = log.read_text().splitlines()
+        if "first" in lines and len(lines[lines.index("first") + 1 :]) >= 3:
+            release.touch()
+        reports += 1
+        return f"Memory report {reports}"
 
     status = orfs.run_logged(
         [sys.executable, "-c", child], log, report=report, report_seconds=0.1
@@ -725,6 +767,38 @@ def test_run_logged_reports_while_the_command_is_silent(tmp_path: Path) -> None:
     assert all(
         line.startswith("Memory report ") for line in lines[lines.index("last") + 1 :]
     )
+
+
+def test_run_logged_waits_one_interval_before_each_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reports are ``report_seconds`` apart on a simulated clock."""
+    now = 0.0
+    reported: list[float] = []
+
+    class Done(threading.Event):
+        """The reporter's event: a wait moves the clock, the fourth one ends."""
+
+        waits = 0
+
+        def wait(self, timeout: float | None = None) -> bool:
+            nonlocal now
+            assert timeout is not None
+            now += timeout
+            self.waits += 1
+            return self.waits >= 4
+
+    def report() -> None:
+        reported.append(now)
+
+    simulated = SimpleNamespace(
+        Event=Done, Lock=threading.Lock, Thread=threading.Thread, Timer=threading.Timer
+    )
+    monkeypatch.setattr(orfs, "threading", simulated)
+    command = [sys.executable, "-c", ""]
+    log = tmp_path / "orfs.log"
+    assert orfs.run_logged(command, log, report=report, report_seconds=90.0) == 0
+    assert reported == [90.0, 180.0, 270.0]
 
 
 def test_run_names_a_container_stopped_for_memory(
@@ -959,6 +1033,8 @@ def test_run_removes_a_container_whose_id_docker_has_not_written(
     assert _containers(fake_docker) == []
     run, *rest = _docker_calls(fake_docker)
     assert rest == [["rm", "--force", run[run.index("--name") + 1]]]
+    summary = (orfs.BUILD_DIRECTORY / "summary.md").read_text()
+    assert "--from grt --target finish" in summary
 
 
 def test_run_keeps_makes_status_when_the_memory_question_fails(
@@ -1052,6 +1128,219 @@ def test_run_honors_a_sigterm_during_the_removal_once_it_is_done(
     assert stop.value.code == 143
     assert _containers(fake_docker) == []
     assert not any("elapsed" in call for call in _docker_calls(fake_docker))
+
+
+@pytest.mark.parametrize(
+    ("first", "interrupted", "saved"),
+    [("route", "5_route", "5_1_grt"), ("finish", "6_final", "5_route")],
+)
+def test_resume_discards_only_the_constraints_it_will_replace(
+    fake_docker: Path,
+    capsys: pytest.CaptureFixture[str],
+    first: str,
+    interrupted: str,
+    saved: str,
+) -> None:
+    """A partially written SDC beyond the checkpoint must not block a retry."""
+    build = orfs.BUILD_DIRECTORY
+    _write_synthesized_build(build, "3.103", target="finish")
+    record = orfs.Build.read(build)
+    assert record
+    record.status = None
+    record.save(build)
+    (build / f".frost-complete-{first}").unlink()
+    results = build / orfs.FLOW_SUBDIRECTORY.format(kind="results")
+    resume = ["run", "--from", first]
+
+    previous = results / f"{saved}.sdc"
+    original = previous.read_text()
+    previous.write_text(original.replace("3.103", "9.0"))
+    assert orfs.main(resume) == 2
+    assert str(previous) in capsys.readouterr().err
+    assert not (fake_docker / "calls").exists()
+    previous.write_text(original)
+
+    (results / f"{interrupted}.sdc").write_text("create_clock -name core_clk")
+    assert orfs.main(resume) == 0
+    assert previous.read_text() == original
+    assert (results / f"{interrupted}.sdc").read_text() == original
+    assert "Verified through **finish**" in (build / "summary.md").read_text()
+
+
+def test_interrupted_route_reports_the_saved_global_route(
+    fake_docker: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A time limit leaves a useful summary without starting another container."""
+    build = orfs.BUILD_DIRECTORY
+    _write_synthesized_build(build, "3.1030", target="grt")
+    logs = build / orfs.FLOW_SUBDIRECTORY.format(kind="logs")
+    logs.mkdir(parents=True)
+    (logs / "5_1_grt.log").write_text(
+        "Took 100 seconds: pin_access\n"
+        "Took 90 seconds: global_route -congestion_iterations 30\n"
+        "Took 400 seconds: repair_design -verbose\n"
+        "Took 2 seconds: global_route -start_incremental\n"
+        "Took 12 seconds: global_route -end_incremental -verbose\n"
+        "Took 300 seconds: repair_timing -verbose\n"
+        "Took 3 seconds: global_route -end_incremental\n"
+        "Took 50 seconds: repair_timing_extra\n"
+        "Took invalid seconds: repair_design\n"
+    )
+    (build / "orfs.log").write_text("Took 999 seconds: repair_design\n")
+    monkeypatch.setenv("FAKE_DOCKER_FLOW", "signal exit 2")
+    with pytest.raises(SystemExit) as stop:
+        orfs.main(["run", "--from", "route"])
+    assert stop.value.code == 143
+    assert _containers(fake_docker) == []
+    assert not any("elapsed" in call for call in _docker_calls(fake_docker))
+    summary = (build / "summary.md").read_text()
+    assert "incomplete. Verified through **grt**" in summary
+    assert "--from route --target finish" in summary
+    assert "## Elapsed time" not in summary
+    assert "| pin_access | 100 |" in summary
+    assert "| global_route | 90 |" in summary
+    assert "| global_route -start_incremental | 2 |" in summary
+    assert "| global_route -end_incremental | 15 |" in summary
+    assert "| repair_design | 400 |" in summary
+    assert "| repair_timing | 300 |" in summary
+
+    monkeypatch.delenv("FAKE_DOCKER_FLOW")
+    assert orfs.main(["run", "--from", "route", "--target", "finish"]) == 0
+    runs = [call for call in _docker_calls(fake_docker) if "do-5_2_route" in call]
+    assert len(runs) == 2
+    assert all("do-grt" not in call for call in runs)
+    assert "Verified through **finish**" in (build / "summary.md").read_text()
+
+
+def test_summary_distinguishes_routing_without_recorded_repairs(tmp_path: Path) -> None:
+    """A successful route can have no repair times, even with an incremental pass."""
+    _write_synthesized_build(tmp_path, "3.103", target="finish")
+    logs = tmp_path / orfs.FLOW_SUBDIRECTORY.format(kind="logs")
+    logs.mkdir(parents=True)
+    log = logs / "5_1_grt.log"
+    times = (
+        "Took 582 seconds: global_route -verbose\n"
+        "Took 5 seconds: global_route -end_incremental -congestion_report_file "
+        "congestion_post_recover_power.rpt\n"
+    )
+    log.write_text(times)
+    summary = orfs.summary_markdown(tmp_path, "")
+    assert "Verified through **finish**" in summary
+    assert "No time recorded for electrical or timing repair" in summary
+    assert "| global_route -end_incremental | 5 |" in summary
+
+    times += "Took 0 seconds: repair_design -verbose\n"
+    log.write_text(times)
+    assert "No time recorded for timing repair" in orfs.summary_markdown(tmp_path, "")
+    log.write_text(times + "Took 3 seconds: repair_timing -verbose\n")
+    assert "No time recorded" not in orfs.summary_markdown(tmp_path, "")
+
+    log.write_text(times)
+    (tmp_path / ".frost-complete-grt").unlink()
+    assert "No time recorded" not in orfs.summary_markdown(tmp_path, "")
+
+
+def test_repair_diagnostic_keeps_its_own_checkpoints(tmp_path: Path) -> None:
+    """Use the pinned Makefile's settings order and keep the two runs separate."""
+    settings = tmp_path / "settings.mk"
+    settings.write_text("override export SKIP_INCREMENTAL_REPAIR := 1\n")
+    _write_synthesized_build(tmp_path, "3.103", target="finish")
+    config = ASIC_DIRECTORY / "config.mk"
+    skip = subprocess.check_output(
+        [
+            "make",
+            "--no-print-directory",
+            "-f",
+            "-",
+            f"DESIGN_CONFIG={config}",
+            f"WORK_HOME={tmp_path}",
+            "show",
+        ],
+        input=(
+            "-include settings.mk\n"
+            "include $(DESIGN_CONFIG)\n"
+            'show:\n\t@echo "$$SKIP_INCREMENTAL_REPAIR"\n'
+        ),
+        cwd=tmp_path,
+        text=True,
+        timeout=30,
+    )
+    assert skip.strip() == "1"
+    record = orfs.Build.read(tmp_path)
+    assert record is not None
+    saved = orfs.input_fingerprints(tmp_path)
+    assert record.completed(tmp_path, saved) == len(orfs.STAGES)
+    settings.unlink()
+    assert record.completed(tmp_path, orfs.input_fingerprints(tmp_path)) == 0
+
+
+def test_summary_limits_route_times_and_resume_to_verified_stages(
+    tmp_path: Path,
+) -> None:
+    """A failed target may have written a complete-looking log and database."""
+    _write_synthesized_build(tmp_path, "3.1030", target="grt")
+    logs = tmp_path / orfs.FLOW_SUBDIRECTORY.format(kind="logs")
+    logs.mkdir(parents=True)
+    log = logs / "5_1_grt.log"
+    assert "## Global routing and repairs" not in orfs.summary_markdown(tmp_path, "")
+    log.write_text("Took 42 seconds: global_route\n")
+    summary = orfs.summary_markdown(tmp_path, "")
+    assert "| global_route | 42 |" in summary
+    assert "repair_design" not in summary
+    assert "--from" not in summary
+
+    record = orfs.Build.read(tmp_path)
+    assert record is not None
+    record.status = 2
+    record.save(tmp_path)
+    summary = orfs.summary_markdown(tmp_path, "")
+    assert "global_route" not in summary
+    assert "--from grt --target grt" in summary
+    (tmp_path / ".frost-complete-synth").unlink()
+    assert "--from" not in orfs.summary_markdown(tmp_path, "")
+
+
+def test_interrupted_flow_keeps_signal_if_summary_fails(
+    fake_docker: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A diagnostic failure cannot change the signal's exit code."""
+
+    def broken(directory: Path, elapsed: str) -> str:
+        raise OSError("summary unavailable")
+
+    monkeypatch.setattr(orfs, "summary_markdown", broken)
+    monkeypatch.setenv("FAKE_DOCKER_RM", "signal")
+    with pytest.raises(SystemExit) as stop:
+        orfs.main(["run", "--from", "grt"])
+    assert stop.value.code == 143
+    assert _containers(fake_docker) == []
+    assert "summary unavailable" in capsys.readouterr().err
+
+
+def test_interrupted_flow_never_publishes_a_torn_summary(
+    fake_docker: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A short write during shutdown must not publish a truncated summary."""
+    write = Path.write_text
+
+    def short_write(path: Path, data: str) -> int:
+        if path.parent == orfs.BUILD_DIRECTORY and path.name.startswith("summary.md"):
+            write(path, data[:20])
+            raise OSError("short write")
+        return write(path, data)
+
+    monkeypatch.setattr(Path, "write_text", short_write)
+    monkeypatch.setenv("FAKE_DOCKER_RM", "signal")
+    with pytest.raises(SystemExit) as stop:
+        orfs.main(["run", "--from", "grt"])
+    assert stop.value.code == 143
+    assert _containers(fake_docker) == []
+    assert "short write" in capsys.readouterr().err
+    assert not (orfs.BUILD_DIRECTORY / "summary.md").exists()
 
 
 def _sweep_step(state: Path) -> Path:
@@ -1366,7 +1655,7 @@ def test_clock_period_option_rejects_periods_the_sdc_refuses(
 
 
 def test_sources_makefile_is_independent_of_the_mount_point(tmp_path: Path) -> None:
-    """Sources are relative to the checkout; the converted NIC is in the build."""
+    """Sources are checkout-relative and the build holds the sv2v output."""
     rtl = orfs.REPOSITORY_ROOT / "hw" / "rtl"
     converted = str(tmp_path / "nic.v")
     makefile = orfs.sources_makefile(
@@ -3473,3 +3762,18 @@ def test_place_synchronizers_fails_without_a_chain(tmp_path: Path) -> None:
     result, _ = _run_place_synchronizers(netlist, tmp_path)
     assert result.returncode != 0
     assert "found no synchroniser chain" in result.stderr
+
+
+def test_debug_writer_restart_chain_is_placed(tmp_path: Path) -> None:
+    """The placement hook recognizes both stages under the writer's RTL name."""
+    writer = (
+        orfs.REPOSITORY_ROOT / "hw/rtl/cpu_and_mem/debug/debug_slice_writer.sv"
+    ).read_text(encoding="utf-8")
+    (name,) = re.findall(r'\(\* ASYNC_REG = "TRUE" \*\) logic \[1:0\] (\w+);', writer)
+    first = rf"writer.{name}\[0\]$_SDFF_PP1_"
+    second = rf"writer.{name}\[1\]$_SDFF_PP1_"
+    result, locations = _run_place_synchronizers(
+        [(first, True, 10, [second]), (second, True, 30, ["port"])], tmp_path
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert locations == {first: 30, second: 30}

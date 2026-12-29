@@ -1,0 +1,14 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_roll_csr_prove]": {
+    "seconds": 324.031,
+    "source": "local-formal-cpu",
+    "memory_peak_bytes": 3649323008,
+    "observations": [
+      {
+        "seconds": 216.39,
+        "source": "local-zvvm-default",
+        "memory_peak_bytes": 12281647104
+      }
+    ]
+  }
+}

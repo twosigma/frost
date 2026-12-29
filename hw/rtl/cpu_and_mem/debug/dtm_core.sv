@@ -35,9 +35,9 @@
  * scans. A failed response sets the sticky failed status (op = 2), replacing
  * a sticky busy, so dmireset's busy recovery can never hide a failure. The
  * sticky status lasts until dmireset, dmihardreset, or Test-Logic-Reset.
- * Capture-DR returns the last request's address and the data of the last
- * response kept, with op = the current status: the sticky status if set,
- * else 3 while a request is in flight, else 0.
+ * Capture-DR returns zero address and data after a hard reset until
+ * a new reply is kept. Otherwise it reports the last request address
+ * and last retained response. Status is sticky or 3 while busy, else 0.
  *
  * CDC: two-phase toggle handshakes through ASYNC_REG two-flop synchronizers.
  * The TCK domain writes the request payload together with its toggle and
@@ -59,8 +59,8 @@
  * answers it. Thus release creates no phantom request and cannot strand a
  * busy transport. A stopped TCK holds reset until its clock resumes.
  * Payloads are stable before the receiving domain sees their toggle.
- * DMI captures before the first completed request have unspecified address
- * and data; these payload registers need no power-on reset.
+ * DMI section 6.1.5 specifies zero address and data on the first
+ * capture. Reset just the payload fields that this capture can see.
  */
 module dtm_core (
     // JTAG side (TCK domain, BSCAN-style bundle)
@@ -109,12 +109,16 @@ module dtm_core (
   logic [1:0] sticky_q = RandomStart ? 'x : 2'd0;  // 0 none, 2 failed, 3 busy
   logic req_toggle_q = RandomStart ? 'x : 1'b0;
   logic [1:0] req_op_q = RandomStart ? 'x : 2'd0;
-  logic [Abits-1:0] req_addr_q = RandomStart ? 'x : '0;
+  // The clock constraints expect one register per address bit.
+  (* dont_touch = "true" *) logic [Abits-1:0] req_addr_q = RandomStart ? 'x : '0;
   logic [31:0] req_data_q = RandomStart ? 'x : '0;
   (* ASYNC_REG = "TRUE" *) logic ack_sync1 = RandomStart ? 'x : 1'b0;
   (* ASYNC_REG = "TRUE" *) logic ack_sync2 = RandomStart ? 'x : 1'b0;
   logic ack_seen_q = RandomStart ? 'x : 1'b0;  // last ack consumed
   logic resp_arrived;
+  // Mask the capture instead of clearing a request that the core
+  // may still be sampling during cancellation.
+  logic reset_payload_q = RandomStart ? 'x : 1'b0;
   logic [31:0] resp_data_tck = RandomStart ? 'x : '0;
   logic cancel_q = RandomStart ? 'x : 1'b0;
   (* ASYNC_REG = "TRUE" *) logic cancel_ack_sync1 = RandomStart ? 'x : 1'b0;
@@ -174,13 +178,17 @@ module dtm_core (
   always_ff @(posedge i_tck or posedge i_tck_power_on_rst) begin
     if (i_tck_power_on_rst) begin
       ack_seen_q <= 1'b0;
+      reset_payload_q <= 1'b0;
+      req_addr_q <= '0;
       req_toggle_q <= 1'b0;
       cancel_q <= 1'b0;
       queued_q <= 1'b0;
     end else begin
       if (resp_arrived) ack_seen_q <= ack_sync2;
       if (cancel_ack_sync2 && !outstanding) cancel_q <= 1'b0;
+      if (resp_keep) reset_payload_q <= 1'b0;
       if (hardreset) begin
+        reset_payload_q <= 1'b1;
         // Repeated hard resets can also discard a locally queued operation.
         queued_q <= 1'b0;
         if (outstanding && !resp_arrived) cancel_q <= 1'b1;
@@ -194,7 +202,10 @@ module dtm_core (
       end
     end
   end
-  always_ff @(posedge i_tck) if (!i_tck_power_on_rst && resp_keep) resp_data_tck <= resp_data_q;
+  always_ff @(posedge i_tck or posedge i_tck_power_on_rst) begin
+    if (i_tck_power_on_rst) resp_data_tck <= '0;
+    else if (resp_keep) resp_data_tck <= resp_data_q;
+  end
 
   always_ff @(posedge i_tck or posedge i_tck_power_on_rst) begin
     if (i_tck_power_on_rst) begin
@@ -221,6 +232,7 @@ module dtm_core (
           sticky_q <= 2'd3;
         end
       end
+      if (i_sel_dmi && i_capture && reset_payload_q) dmi_shift[DmiWidth-1:2] <= '0;
       // A failed response is sticky like busy, and outranks it. Placed last, it
       // also survives a dmireset on the same edge.
       if (resp_keep && (resp_op_q == 2'd2)) sticky_q <= 2'd2;

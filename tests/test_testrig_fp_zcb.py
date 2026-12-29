@@ -24,7 +24,6 @@ import shutil
 import socket
 import subprocess
 import sys
-import time
 from pathlib import Path
 from typing import Any
 
@@ -237,6 +236,62 @@ def test_zcb_batch_covers_all_zcb_zcmop_zimop_and_ntl_forms(tmp_path: Path) -> N
         assert token in joined, token
 
 
+def test_bitmanip_conditional_trace(tmp_path: Path) -> None:
+    """Check the saved encodings, instruction list and register assertions."""
+    source = test_testrig.SAVED_TRACES_DIR / "bitmanip_conditional.S"
+    lines = [
+        line
+        for line in source.read_text().splitlines()
+        if line and not line.startswith("#")
+    ]
+    assert lines.pop(0) == ".noshrink"
+    encoded = bytearray()
+    instructions = []
+    for word, check in zip(lines[::2], lines[1::2], strict=True):
+        match = re.fullmatch(r"\.4byte (0x[\da-f]{8}) # (.+)", word)
+        assert match, word
+        encoded.extend(int(match[1], 16).to_bytes(4, "little"))
+        instructions.append(match[2])
+        assert re.fullmatch(
+            rf'\.assert rd_wdata == 0x[\da-f]{{1,16}} "{re.escape(match[2])}"', check
+        ), check
+    expected = set(
+        "add.uw sh1add sh2add sh3add sh1add.uw sh2add.uw sh3add.uw slli.uw "
+        "andn orn xnor clz clzw ctz ctzw cpop cpopw max maxu min minu "
+        "sext.b sext.h zext.h rol rolw ror rori roriw rorw orc.b rev8 "
+        "bclr bclri bext bexti binv binvi bset bseti "
+        "pack packh packw brev8 xperm4 xperm8 czero.eqz czero.nez".split()
+    )
+    assert len(expected) == 48
+    assert expected <= {op.split()[0] for op in instructions}
+    assert len(instructions) == 63
+    # The comments are assembly that can be checked independently of
+    # either endpoint and the trace's hex literals.
+    assembler = shutil.which("riscv64-linux-gcc")
+    objcopy = shutil.which("riscv64-linux-objcopy")
+    if not assembler or not objcopy:
+        pytest.skip("RISC-V binutils are available in the frost image")
+    obj = tmp_path / "trace.o"
+    binary = tmp_path / "trace.bin"
+    subprocess.run(
+        [
+            assembler,
+            "-c",
+            "-x",
+            "assembler",
+            "-march=rv64g_zba_zbb_zbs_zbkb_zbkx_zicond",
+            "-o",
+            obj,
+            "-",
+        ],
+        input="\n".join(instructions) + "\n",
+        text=True,
+        check=True,
+    )
+    subprocess.run([objcopy, "-O", "binary", "-j", ".text", obj, binary], check=True)
+    assert binary.read_bytes() == encoded
+
+
 def test_sail_executes_fp_ext_and_zcb_batches(tmp_path: Path) -> None:
     """Sail 0.16 executes scalar FP and Zcb batches with expected trap outcomes."""
     sail_bin = shutil.which("sail_riscv_sim")
@@ -261,15 +316,10 @@ def test_sail_executes_fp_ext_and_zcb_batches(tmp_path: Path) -> None:
         stderr=subprocess.DEVNULL,
     )
     try:
-        sock = None
-        for _ in range(40):
-            try:
-                sock = socket.create_connection(("127.0.0.1", port), timeout=2.0)
-                break
-            except OSError:
-                time.sleep(0.05)
-        assert sock is not None, "Sail did not open RVFI-DII socket"
-        with sock:
+        test_testrig.wait_for_sail_listener(proc, port)
+        with socket.create_connection(
+            ("127.0.0.1", port), timeout=test_testrig.DII_TEST_TIMEOUT_S
+        ) as sock:
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             reader = rvfi_dii.PacketReader(sock)
             sock.sendall(rvfi_dii.DiiPacket(rvfi_dii.VERSION_QUERY_WORD, 1, 0).encode())
@@ -335,7 +385,7 @@ def test_sail_executes_fp_ext_and_zcb_batches(tmp_path: Path) -> None:
                 assert retired > 0 and traps > 0, (kind, retired, traps)
     finally:
         proc.terminate()
-        proc.wait(timeout=5)
+        proc.wait(timeout=test_testrig.DII_TEST_TIMEOUT_S)
 
 
 def test_ci_scalar_testrig_runs_fp_ext_and_zcb_before_wfi_clean() -> None:

@@ -1,8 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_forward_wake_credit_cover]": {
-    "seconds": 80.0,
+    "seconds": 132.283,
     "peak_bytes": 919277568,
-    "source": "local-eight-record-peak-refresh",
+    "source": "local-scalar-regression-cpu",
     "memory_peak_bytes": 7598149223,
     "memory_source": "ci-50307577876",
     "observations": [
@@ -17,6 +17,12 @@
       {
         "seconds": 54.26,
         "source": "local-vector-fp-forwarding-retained"
+      },
+      {
+        "seconds": 80.0,
+        "source": "local-eight-record-peak-refresh",
+        "memory_peak_bytes": 7598149223,
+        "memory_source": "ci-50307577876"
       }
     ]
   }

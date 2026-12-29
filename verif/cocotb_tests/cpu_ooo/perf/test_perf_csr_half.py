@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Cycle-exact tests of the performance-counter CSR half select.
+"""Cycle-exact tests of the performance-counter half select and RV64 CSR state.
 
 The harness feeds the real commit-bus register and aggregator into two scalar csr_file
 instances. One returns the aggregator's preselected 32-bit half
@@ -233,6 +233,12 @@ async def setup(dut: Any) -> CsrPathChecker:
         "mret",
         "sret",
         "trap",
+        "trap_to_s",
+        "trap_pc",
+        "trap_cause",
+        "trap_value",
+        "interrupts",
+        "seip_line",
     ):
         getattr(dut, "i_" + name).value = 0
     s = CsrPathChecker(dut)
@@ -1309,3 +1315,591 @@ async def test_counter_edge_carries(dut: Any) -> None:
         previous = await _read_halves(s, not high_first)
         bins.check(key, (current, previous), (updated, snapshot))
     bins.finish()
+
+
+@cocotb.test()
+async def test_rv64_csr_reset_image(dut: Any) -> None:
+    """Read reset state through the commit mux with idle interrupt and IMSIC inputs.
+
+    Drive the CSR file directly. Privilege, Debug Mode and FS/VS checks
+    happen before this interface. Some values are FROST reset choices.
+    The vector copy here enables the unit without advertising V in misa.
+    """
+    s = await setup(dut)
+    assert int(dut.o_priv.value) == 3
+    # One deasserted edge in setup and one request edge before each read.
+    assert await s.access(0xB00) == 2
+    assert await s.access(0xC00) == 4
+    zeros = (
+        FFLAGS,
+        FRM,
+        FCSR,
+        0x104,
+        0x105,
+        0x10A,
+        *range(0x10C, 0x110),
+        *range(0x140, 0x145),
+        0x150,
+        0x151,
+        0x15C,
+        0x180,
+        *range(0x302, 0x306),
+        0x308,
+        0x309,
+        0x30A,
+        *range(0x30C, 0x310),
+        0x320,
+        *range(0x323, 0x345),
+        0x350,
+        0x351,
+        0x35C,
+        *range(0x7B1, 0x7B5),
+        MPERF_SEL,
+        MPERF_CTL,
+        *range(0xB02, 0xB20),
+        *range(0xC01, 0xC20),
+        0xDA0,
+        0xDB0,
+        *range(0xF11, 0xF16),
+        0xFB0,
+        MPERF_DATA,
+        MPERF_DATAH,
+    )
+    expected = {
+        **dict.fromkeys(zeros, 0),
+        0x100: (2 << 32) | (1 << 13),  # UXL, FS Initial
+        0x106: 0x7FF,
+        0x10A: (1 << 9) if RVY and not RVY_HYBRID else 0,
+        0x14D: (1 << 64) - 1,
+        0x300: (10 << 32) | (1 << 13),  # SXL, UXL, FS Initial
+        0x301: 0x8000_0000_0094_112F | (int(RVY) << 24),
+        0x306: 0x7FF,
+        0x30A: (1 << 9) if RVY and not RVY_HYBRID else 0,
+        0x7B0: 0x4000_0013,  # xdebugver, mprven, prv
+        MPERF_COUNT: 141,
+    }
+    for address, value in expected.items():
+        observed = await s.access(address)
+        assert observed == value, (hex(address), hex(observed), hex(value))
+        assert int(dut.o_vector.value) == value, hex(address)
+    # VLEN=256. Reset vill=1, vl=vstart=vxrm=vxsat=0.
+    for address, value in (
+        (0x008, 0),
+        (0x009, 0),
+        (0x00A, 0),
+        (0x00F, 0),
+        (0xC20, 0),
+        (0xC21, 1 << 63),
+        (0xC22, 32),
+    ):
+        await s.access(address)
+        assert int(dut.o_vector.value) == value, hex(address)
+
+
+@cocotb.test()
+async def test_rv64_csr_write_masks(dut: Any) -> None:
+    """Check the complete old and new values for replace, set and clear.
+
+    Use dissimilar patterns to catch both lost bits and aliasing between
+    addresses. Only reach CSRs implemented as read/write at the ROB.
+    """
+    s = await setup(dut)
+    ones = (1 << 64) - 1
+    # At reset, no interrupts are delegated and STCE is clear.
+    masks = {
+        0x104: 0,
+        0x105: ones ^ 2,
+        0x106: 0x7FF,
+        **dict.fromkeys(range(0x10C, 0x110), 0),
+        0x140: ones,
+        0x141: ones ^ 1,
+        0x142: ones,
+        0x143: ones,
+        0x144: 0,
+        0x14D: ones,
+        0x302: 0xB3FF | (0x1F << 32 if RVY else 0),
+        0x303: 0x2222,
+        0x304: 0x2AAA,
+        0x305: ones ^ 2,
+        0x306: 0x7FF,
+        0x308: 0,
+        0x309: 0x222,
+        0x30C: 0xDC << 56,
+        **dict.fromkeys(range(0x30D, 0x310), 1 << 63),
+        0x320: 0x7FD,
+        0x340: ones,
+        0x341: ones ^ 1,
+        0x342: ones,
+        0x343: ones,
+        0x344: 0x2222,
+        0x7B1: ones ^ 1,
+        0x7B2: ones,
+        0x7B3: ones,
+    }
+    saved = {}
+    for address, mask in masks.items():
+        current = await s.access(address)
+        pattern = address * 0x0010_0200_4008_0100 & ones
+        for op, operand in ((1, ones), (1, 0), (2, ones), (3, pattern), (1, pattern)):
+            old = await s.access(address, operand, op)
+            assert old == current, (hex(address), op, hex(old), hex(current))
+            current = (operand, current | operand, current & ~operand)[op - 1] & mask
+            actual = await s.access(address)
+            assert actual == current, (hex(address), op, hex(actual), hex(current))
+        saved[address] = current
+    # mip/mvip share interrupt state. Delegation also changes sie/sip.
+    for address, expected in saved.items():
+        if address not in (SIE, SIP, MVIP):
+            assert await s.access(address) == expected, hex(address)
+
+
+@cocotb.test()
+async def test_rv64_csr_warl_fields(dut: Any) -> None:
+    """Exercise reserved encodings with nonzero prior state and fixed fields."""
+    s = await setup(dut)
+    ones = (1 << 64) - 1
+    svyrg = (7 << 59) if RVY else 0
+    envcfg_y = (1 << 9) if RVY else 0
+    pmm_present = not RVY or RVY_HYBRID
+    for value in (0, ones):
+        await s.access(0x301, value, 1)
+        assert await s.access(0x301) == 0x8000_0000_0094_112F | (int(RVY) << 24)
+    for field in (3, 2, 1, 0):
+        # Interrupt vectors keep BASE and bit 0 of MODE.
+        for address in (0x305, 0x105):
+            base = 0xFFFF_FFFC_8000_0004
+            await s.access(address, base | field, 1)
+            assert await s.access(address) == base | (field & 1)
+        # Both MPP and dcsr.prv map the reserved 10 to U.
+        prv = 0 if field == 2 else field
+        await s.access(0x7B0, (ones ^ 3) | field, 1)
+        assert await s.access(0x7B0) == 0x4000_B014 | prv
+        await s.access(0x300, (ones ^ (3 << 11)) | (field << 11), 1)
+        m = (1 << 63) | svyrg | (10 << 32) | 0x7E61AA | (prv << 11)
+        assert await s.access(0x300) == m
+        assert int(dut.o_vector.value) == m | (3 << 9)
+        assert await s.access(0x100) == (1 << 63) | svyrg | (2 << 32) | 0xC6122
+        # Clearing sstatus must preserve the M-only bits, including MPRV.
+        await s.access(0x100, 0, 1)
+        assert await s.access(0x300) == (10 << 32) | 0x720088 | (prv << 11)
+        assert int(dut.o_vector.value) == int(dut.o_reference.value)
+        # CBIE=10 stores 00. PMM=01 retains the previous supported mode.
+        for address, fixed in ((0x30A, 3 << 62), (0x10A, 0)):
+            expected = fixed | envcfg_y | 0xC1 | ((0 if field == 2 else field) << 4)
+            await s.access(address, (ones ^ 0x30) | (field << 4), 1)
+            if address == 0x10A and pmm_present:
+                expected |= 3 << 32
+            assert await s.access(address) == expected, hex(address)
+    read_only_y = envcfg_y if not RVY_HYBRID else 0
+    for pmm in (0, 2, 3):
+        expected = ((pmm if pmm_present else 0) << 32) | read_only_y
+        await s.access(0x10A, (pmm << 32) | 0xC1, 1)
+        assert await s.access(0x10A) == expected | 0xC1
+        await s.access(0x10A, 1 << 32, 1)
+        assert await s.access(0x10A) == expected
+    for address in (0x350, 0x150):
+        for selector in (0, 0x70, 0xFF, 0x100, 0x1FE, 0x1FF, 0x200, 1 << 63):
+            await s.access(address, selector, 1)
+            assert await s.access(address) == min(selector, 0x1FF)
+    # Unsupported satp.MODE leaves both ASID and PPN intact.
+    sv39 = (8 << 60) | ((1 << 53) - 1)
+    await s.access(0x180, (8 << 60) | ((1 << 60) - 1), 1)
+    for mode in range(1, 16):
+        if mode != 8:
+            assert await s.access(0x180, mode << 60, 1) == sv39
+            assert await s.access(0x180) == sv39
+    await s.access(0x180, 0, 1)
+    assert await s.access(0x180) == 0
+
+
+@cocotb.test()
+async def test_rv64_hpm_zero_pairs(dut: Any) -> None:
+    """Probe every hardwired pair, including addresses between the endpoints."""
+    s = await setup(dut)
+    await s.access(0x320, MASK64, 1)
+    for n in range(3, 11):
+        await s.access(0x320 + n, n, 1)
+        await s.access(0xB00 + n, (n << 48) | n, 1)
+    for n in range(11, 32):
+        # Selector and counter writes must neither stick nor alias the low bank.
+        for address in (0x320 + n, 0xB00 + n):
+            assert await s.access(address, MASK64, 1) == 0, hex(address)
+            assert await s.access(address) == 0, hex(address)
+        assert await s.access(0xC00 + n) == 0, n
+    for n in range(3, 11):
+        assert await s.access(0x320 + n) == n
+        assert await s.access(0xB00 + n) == (n << 48) | n
+        assert await s.access(0xC00 + n) == (n << 48) | n
+    assert await s.access(SCOUNTOVF) == 0
+    assert not await s.access(MIP) & LCOF
+
+
+@cocotb.test()
+async def test_rv64_extension_status_fields(dut: Any) -> None:
+    """Cross FS and VS states through both status views, including a clean SD."""
+    s = await setup(dut)
+    for source, fs, vs in product((0x300, 0x100), range(4), range(4)):
+        await s.access(source, (fs << 13) | (vs << 9), 1)
+        for address, xlen in ((0x300, 10), (0x100, 2)):
+            base = (xlen << 32) | (fs << 13)
+            scalar = base | (int(fs == 3) << 63)
+            vector = base | (vs << 9) | (int(fs == 3 or vs == 3) << 63)
+            assert await s.access(address) == scalar, (source, address, fs, vs)
+            assert int(dut.o_vector.value) == vector, (source, address, fs, vs)
+
+
+@cocotb.test()
+async def test_sscofpmf_wrap_during_write(dut: Any) -> None:
+    """Check the pending bit and both OF shadows after a write on the wrapping edge."""
+    s = await setup(dut)
+    # Counts 5 and 6 can sample a single event each on the same edge.
+    # Flip OF on 5 in both directions while 6 independently requests or
+    # suppresses an interrupt. Also replace count 5 instead of its event.
+    for old5 in (0, OF):
+        for old6 in (0, OF):
+            for replace_count in (False, True):
+                context = (old5, old6, replace_count)
+                await s.access(0x325, old5 | 5, 1)
+                await s.access(0x326, old6 | 6, 1)
+                await s.access(0xB05, MASK64, 1)
+                await s.access(0xB06, MASK64, 1)
+                await s.access(MIP, LCOF, 3)
+                new5 = old5 if replace_count else old5 ^ OF
+                # Raw writes take one cycle to reach the CSR file. The two
+                # event inputs also take one cycle to reach the adders.
+                await s.step(
+                    raw_valid=1,
+                    raw_is_csr=1,
+                    raw_address=0xB05 if replace_count else 0x325,
+                    raw_op=1,
+                    raw_value=17 if replace_count else new5 | 5,
+                    hpm_events=3,
+                )
+                await s.idle(1, hpm_events=0)
+                assert not int(dut.o_lcof_pending.value), context
+                await s.idle()
+                request5 = not replace_count and not old5
+                pending = request5 or not old6
+                assert int(dut.o_lcof_pending.value) == pending, context
+                assert await s.access(0xB05) == (17 if replace_count else 0), context
+                assert await s.access(0xB06) == 0, context
+                assert await s.access(0x325) == new5 | 5, context
+                assert await s.access(0x326) == OF | 6, context
+                assert await s.access(SCOUNTOVF) == (1 << 6) | (bool(new5) << 5), (
+                    context
+                )
+                assert bool(await s.access(MIP) & LCOF) == pending, context
+
+
+def _topi(sources: int) -> int:
+    """AIA 4.1.1, 4.1.2.2 and 4.1.4.2 with fixed interrupt priorities."""
+    for cause in (11, 3, 7, 9, 1, 5, 13):
+        if sources & (1 << cause):
+            return (cause << 16) | 1
+    return 0
+
+
+@cocotb.test()
+async def test_top_interrupt_partitions(dut: Any) -> None:
+    """Cross all pending sets with every delegation at both global enables."""
+    s = await setup(dut)
+    await s.access(MIE, 0x2AAA, 1)
+    for delegated, pending in product(range(16), range(128)):
+        # Software sets the four delegatable sources. The machine lines
+        # are {MEIP, MTIP, MSIP} at the CSR port.
+        delegation = sum(
+            ((delegated >> i) & 1) << code for i, code in enumerate((1, 5, 9, 13))
+        )
+        bits = sum(
+            ((pending >> i) & 1) << code
+            for i, code in enumerate((1, 5, 9, 13, 3, 7, 11))
+        )
+        if pending == 0:
+            await s.access(MIDELEG, delegation, 1)
+        await s.idle(interrupts=pending >> 4)
+        await s.access(MIP, bits, 1)
+        for global_ie in (0, 0xA):
+            await s.access(0x300, global_ie, 1)
+            case = f"{bits=:#x} {delegation=:#x} {global_ie=:#x}"
+            assert await s.access(MTOPI) == _topi(bits & ~delegation), case
+            assert await s.access(STOPI) == _topi(bits & delegation), case
+
+
+@cocotb.test()
+async def test_interrupt_alias_history(dut: Any) -> None:
+    """Mix Zicsr operations with changing SEIP and unsigned Sstc comparisons."""
+    s = await setup(dut)
+    rng = random.Random(0x51A5)
+    enables = pending = delegated = 0
+    sti, sei, ssi = 1 << 5, 1 << 9, 1 << 1
+    # Freeze time at and across both sides of the signed boundary. Poll
+    # STIP because Sstc allows propagation delay in either direction.
+    times = (0, (1 << 63) - 1, 1 << 63, MASK64)
+    for index, (stce, now, compare, external) in enumerate(
+        product((0, 1), times, times, (0, sei))
+    ):
+        await s.idle(mtime=now, seip_line=int(bool(external)))
+        await s.access(0x14D, compare, 1)
+        await s.access(0x30A, stce << 63, 1)
+        timer = int(now >= compare) << 5
+        case = f"{index=} {stce=} {now=:#x} {compare=:#x} {external=:#x}"
+        for _ in range(16):
+            if await s.access(MIP) & sti == (timer if stce else pending & sti):
+                break
+        else:
+            raise AssertionError(f"STIP failed to settle with {case}")
+        for addr in rng.sample((MIE, SIE, MIP, MVIP, SIP, MIDELEG), 6):
+            op = rng.choice((0, 1, 2, 3, 5, 6, 7))
+            operand = rng.getrandbits(5 if op & 4 else 64)
+            if op in (6, 7) and not operand:
+                op = 0
+            # External SEIP is visible on reads but absent from the RMW base.
+            writable = ssi | sei | (0 if stce else sti)
+            base, mask = {
+                MIE: (enables, 0x2AAA),
+                SIE: (enables, delegated),
+                MIP: (pending, writable | LCOF),
+                MVIP: (pending, writable),
+                SIP: (pending, delegated & (ssi | LCOF)),
+                MIDELEG: (delegated, 0x2222),
+            }[addr]
+            visible = (pending & ~sti | timer) if stce else pending
+            old = {
+                MIP: visible | external,
+                SIP: (visible | external) & delegated,
+            }.get(addr, base & mask)
+            context = f"{case} {addr=:#x} {op=} {operand=:#x} {base=:#x}"
+            assert await s.access(addr, operand, op) == old, context
+            result = (base, operand, base | operand, base & ~operand)[op & 3]
+            new = (base & ~mask) | (result & mask)
+            if addr == MIDELEG:
+                delegated = new
+            elif addr in (MIE, SIE):
+                enables = new
+            else:
+                pending = new
+            visible = (pending & ~sti | timer) if stce else pending
+            live = (visible | external) & enables
+            assert await s.access(MIP) == visible | external, context
+            assert await s.access(MVIP) == pending & writable, context
+            assert await s.access(SIP) == (visible | external) & delegated, context
+            assert await s.access(SIE) == enables & delegated, context
+            assert await s.access(MIE) == enables, context
+            assert await s.access(MTOPI) == _topi(live & ~delegated), context
+            assert await s.access(STOPI) == _topi(live & delegated), context
+
+
+@cocotb.test()
+async def test_nested_privilege_history(dut: Any) -> None:
+    """Check both trap banks across MRET, delegated faults, IRQs and SRET.
+
+    The harness supplies resolved entries as the trap unit would. The
+    reference updates the two privilege stacks per Privileged ISA 2.1.1.6.1.
+    Compare the full scalar status on the pins even when the current mode
+    cannot read mstatus.
+    """
+    s = await setup(dut)
+    rng = random.Random(0xB007)
+    mprv = 1 << 17
+    mpp = 3 << 11
+    spp = 1 << 8
+    mie, mpie, sie, spie = 8, 128, 2, 32
+    irq_flag = 1 << 63
+    saved = {0x100: (0, 0, 0), 0x300: (0, 0, 0)}
+
+    def check(priv: int, status: int) -> None:
+        context = f"cycle {s.cycles} expected priv={priv} mstatus={status:#x}"
+        assert int(dut.o_priv.value) == priv, context
+        assert int(dut.o_mstatus.value) == status, context
+
+    async def check_bank(bank: int) -> None:
+        for offset, expected in enumerate(saved[bank], start=0x41):
+            assert await s.access(bank + offset) == expected, (
+                s.cycles,
+                hex(bank + offset),
+                hex(expected),
+            )
+
+    async def enter(bank: int, cause: int, value: int) -> None:
+        pc = rng.randrange(0x1000, 0x10000, 2)
+        if cause == 3:
+            value = pc
+        saved[bank] = (pc, cause, value)
+        await s.idle(
+            trap=1,
+            trap_to_s=int(bank == 0x100),
+            trap_pc=pc,
+            trap_cause=cause,
+            trap_value=value,
+        )
+        await s.idle(trap=0, trap_to_s=0, interrupts=0)
+
+    for origin, flags, machine_irq in product((0, 1), range(16), (3, 7, 11)):
+        # Return below M with arbitrary old stack bits. Vary SUM/MXR and
+        # FS as sentinels for damage to fields outside the active stack.
+        status = (10 << 32) | (rng.getrandbits(2) << 18) | (rng.randrange(3) << 13)
+        status |= (origin << 11) | (rng.getrandbits(1) << 8) | mprv
+        status |= sum(
+            bit for i, bit in enumerate((mie, mpie, sie, spie)) if flags & (1 << i)
+        )
+        cause, value = rng.choice(
+            ((2, 0x3000_2073), (8 + origin, 0), (13, rng.getrandbits(64)))
+        )
+        await s.access(0x302, 1 << cause, 1)
+        await s.access(MIE, 1 << machine_irq, 1)
+        await s.access(0x300, status, 1)
+        check(3, status)
+        await s.idle(mret=1)
+        await s.idle(mret=0)
+        status = (status & ~(mprv | mpp | mie)) | mpie | (mie if status & mpie else 0)
+        check(origin, status)
+
+        await enter(0x100, cause, value)
+        status = (
+            (status & ~(spie | sie | spp))
+            | (spie if status & sie else 0)
+            | (origin << 8)
+        )
+        check(1, status)
+        await check_bank(0x100)
+        # A machine interrupt preempts the supervisor before SRET.
+        await s.idle(interrupts={3: 1, 7: 2, 11: 4}[machine_irq])
+        await enter(0x300, irq_flag | machine_irq, 0)
+        status = (
+            (status & ~(mpie | mie | mpp)) | (mpie if status & mie else 0) | (1 << 11)
+        )
+        check(3, status)
+        await check_bank(0x300)
+        await check_bank(0x100)
+
+        # M may execute SRET directly. In that case it also has to
+        # clear MPRV and leave MPP, MIE and MPIE alone.
+        await s.access(0x300, mprv, 2)
+        status |= mprv
+        if rng.getrandbits(1):
+            await s.idle(mret=1)
+            await s.idle(mret=0)
+            status = (
+                (status & ~(mprv | mpp | mie)) | mpie | (mie if status & mpie else 0)
+            )
+            check(1, status)
+        await s.idle(sret=1)
+        await s.idle(sret=0)
+        status = (status & ~(mprv | spp | sie)) | spie | (sie if status & spie else 0)
+        check(origin, status)
+
+        # Use a nondelegated breakpoint to return to M for the next trial.
+        await enter(0x300, 3, 0)
+        status = (
+            (status & ~(mpie | mie | mpp))
+            | (mpie if status & mie else 0)
+            | (origin << 11)
+        )
+        check(3, status)
+        await check_bank(0x300)
+        await check_bank(0x100)
+
+
+@cocotb.test()
+async def test_inhibit_fixed_counters_and_hpm_shadows(dut: Any) -> None:
+    """Inhibit the two fixed counters independently of HPM cycles and retirements."""
+    s = await setup(dut)
+    frozen = 0x7FD
+    seeds = {0: MASK64 - 1, 2: MASK64 - 2, 9: MASK64 - 3, 10: MASK64 - 4}
+    await s.access(0x320, frozen, 1)
+    # Neither enable register is a counting control. M can still read all
+    # the shadows. CY and IR have no corresponding overflow interrupts.
+    await s.access(MCOUNTEREN, 0, 1)
+    await s.access(0x106, 0, 1)
+    for enable in range(16):
+        active = sum(((enable >> i) & 1) << n for i, n in enumerate(seeds))
+        for n, initial in seeds.items():
+            await s.access(0xB00 + n, initial, 1)
+        await s.access(0x329, 9, 1)
+        await s.access(0x32A, 10, 1)
+        await s.access(MIP, LCOF, 3)
+        await s.access(0x320, frozen ^ active, 1)
+        start = s.cycles
+        counts = (2, 0, 1, 2)
+        for count in counts:
+            await s.idle(hpm_instret=count)
+        # The instruction setting inhibit counts under the preceding
+        # controls. Supply its retirement on the commit edge.
+        await s.step(
+            raw_address=0x320,
+            raw_op=1,
+            raw_value=frozen,
+            raw_valid=1,
+            raw_is_csr=1,
+            hpm_instret=0,
+        )
+        await s.idle(hpm_instret=1)
+        elapsed = s.cycles - start
+        await s.idle(3, hpm_instret=0, mtime=MASK64 - enable)
+        assert await s.access(0xC01) == MASK64 - enable
+        for n, initial in seeds.items():
+            delta = elapsed if n in (0, 9) else sum(counts) + 1
+            value = (initial + (delta if active & (1 << n) else 0)) & MASK64
+            assert await s.access(0xB00 + n) == value, (active, n)
+            assert await s.access(0xC00 + n) == value, (active, n)
+        # Every enabled counter wrapped. Only HPM9 and HPM10 contribute.
+        wraps = active & 0x600
+        assert await s.access(SCOUNTOVF) == wraps, active
+        assert bool(await s.access(MIP) & LCOF) == bool(wraps), active
+
+
+@cocotb.test()
+async def test_mixed_hpm_overflow_history(dut: Any) -> None:
+    """Compare mixed event bursts in M, S and U against unsigned reference sums."""
+    s = await setup(dut)
+    rng = random.Random(0xC0F13)
+    counters = (3, 4, 5, 6, 7, 8, 10)
+    for trial, (priv, mode) in enumerate(((3, MINH), (1, SINH), (0, UINH)) * 32):
+        # Program all controls in M. HPM9 stays deselected so elapsed
+        # setup and observation cycles cannot raise an unrelated overflow.
+        machine, supervisor = rng.getrandbits(11), rng.getrandbits(11)
+        inhibit = rng.getrandbits(11) & 0x7FD
+        await s.access(MCOUNTEREN, machine, 1)
+        await s.access(0x106, supervisor, 1)
+        await s.access(0x320, inhibit, 1)
+        await s.access(MIP, LCOF, 3)
+        controls = {n: n | (rng.getrandbits(4) << 60) for n in counters}
+        totals = {n: MASK64 - rng.randrange(6) for n in counters}
+        for n in counters:
+            await s.access(0x320 + n, controls[n], 1)
+            await s.access(0xB00 + n, totals[n], 1)
+        assert not await s.access(MIP) & LCOF, trial
+        await enter_priv(s, priv)
+        for _ in range(8):
+            retired = rng.randrange(3)
+            branches = rng.randrange(retired + 1)
+            misses = rng.randrange(min(branches, 1) + 1)
+            pulses = rng.getrandbits(4)
+            await s.idle(
+                hpm_branches=branches,
+                hpm_mispredicts=misses,
+                hpm_events=pulses,
+                hpm_instret=retired,
+            )
+            events = tuple(pulses >> i & 1 for i in range(4))
+            increments = (branches, misses, *events, retired)
+            for n, inc in zip(counters, increments, strict=True):
+                if not (inhibit & (1 << n) or controls[n] & mode):
+                    totals[n] += inc
+        await s.idle(3, **EVENTS_OFF)
+        wrapped = sum(1 << n for n in counters if totals[n] > MASK64)
+        old_of = sum(1 << n for n in counters if controls[n] & OF)
+        visible = {3: 0x7FF, 1: machine, 0: machine & supervisor}[priv]
+        assert int(dut.o_counter_blocked.value) == 0x7FF ^ visible, trial
+        for n in counters:
+            if visible & (1 << n):
+                assert await s.access(0xC00 + n) == totals[n] & MASK64, (trial, n)
+        if priv == 1:
+            assert await s.access(SCOUNTOVF) == (old_of | wrapped) & machine, trial
+        await enter_priv(s, 3)
+        assert await s.access(SCOUNTOVF) == old_of | wrapped, trial
+        assert bool(await s.access(MIP) & LCOF) == bool(wrapped & ~old_of), trial
+        for n in counters:
+            assert await s.access(0xB00 + n) == totals[n] & MASK64, (trial, n)
+            flags = OF if totals[n] > MASK64 else 0
+            assert await s.access(0x320 + n) == controls[n] | flags, (trial, n)

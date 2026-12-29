@@ -23,7 +23,8 @@ module vec_scalar_insert_vstart_formal #(
     input logic clk,
     input logic [1:0] sew,
     input logic [15:0] start,
-    vl
+    vl,
+    input logic [63:0] scalar
 );
   logic [5:0] cycle = 0;
   // Hold the symbolic transaction across all phases, including retirement.
@@ -33,10 +34,12 @@ module vec_scalar_insert_vstart_formal #(
   wire rst = cycle == 0;
   wire issue = cycle == 1;
   wire insert = start == 0 && vl != 0;
-  wire [63:0] scalar = FP ? 64'hffffffff42280000 : 64'h1234;
-  // The stimulus is boxed as a single. As a half it is unboxed and
-  // therefore contributes the canonical half NaN on an active insert.
-  wire [63:0] element = FP && sew == 1 ? 64'h7e00 : scalar;
+  // Only the issue payload is architectural. Later scalar inputs can
+  // change freely. A malformed narrow FP box contributes a canonical NaN.
+  logic [63:0] issued;
+  always @(posedge clk) if (issue) issued <= scalar;
+  wire [63:0] element = (FP && sew == 1 && !(&issued[63:16])) ? 64'h7e00 :
+      (FP && sew == 2 && !(&issued[63:32])) ? 64'h7fc00000 : issued;
   wire [4:0] vd = FP ? 8 : 16;
   wire [15:0] be = (16'd1 << (1 << sew)) - 1;
   wire [127:0] old = FP ? {4{32'd7}} : {2{64'haaaaaaaaaaaaaaaa}};
@@ -44,9 +47,9 @@ module vec_scalar_insert_vstart_formal #(
   logic [3:0][4:0] addr;
   logic [3:0][127:0] rd, pipe;
   logic idle, ready, we, effect, finish, done;
-  logic [4:0] state, wa;
+  logic [ 4:0] wa;
   logic [15:0] enable;
-  logic left, snap, address, wrote, finished, completed;
+  logic left, wrote, finished, completed;
   if (FP) begin : g_fp
     vec_fp_exec #(
         .VLEN(128),
@@ -74,13 +77,18 @@ module vec_scalar_insert_vstart_formal #(
         .o_wdata(data),
         .o_wbe(enable)
     );
-    assign state  = dut.state;
     assign finish = dut.producer_finish;
     assign done   = dut.context_done;
     always @(posedge clk)
       if (!rst) begin
         if (dut.context_flags_valid) assert (dut.context_flags == 0);
-        if (state == 4) assert (dut.idx_done_q == (dut.idx_q >= dut.limit_q));
+        assert (dut.o_pmu_fp == (insert && cycle == 4));
+        if (cycle == 3) begin
+          assert (dut.scalar_move && dut.idx_q == 0);
+          assert (dut.state == (dut.idx_done_q ? 4 : 12));
+          assert (dut.idx_done_q == (dut.idx_q >= dut.limit_q));
+        end
+        assert (finish == ((cycle == 3 && dut.idx_done_q) || (cycle == 4 && !dut.idx_done_q)));
       end
   end else begin : g_int
     vec_int_exec #(
@@ -105,10 +113,17 @@ module vec_scalar_insert_vstart_formal #(
         .o_wdata(data),
         .o_wbe(enable)
     );
-    assign state  = dut.state;
     assign ready  = idle;
-    assign finish = state == 4 && dut.idx_q >= dut.limit_q;
-    assign done   = left && idle;
+    assign finish = dut.state == 1;
+    assign done   = left && idle && !completed;
+    always @(posedge clk)
+      if (!rst) begin
+        assert (finish == (cycle == 2));
+        assert (dut.o_finishing == we);
+        assert (!dut.o_pmu_iter);
+        if (cycle == 3) assert (we == $past(dut.o_pmu_integer));
+        if (cycle != 2) assert (!dut.o_pmu_integer);
+      end
   end
   always_comb begin
     expected = old;
@@ -124,15 +139,14 @@ module vec_scalar_insert_vstart_formal #(
     end
     if (rst) begin
       image <= old;
-      {left, snap, address, wrote, finished, completed} <= '0;
+      {left, wrote, finished, completed} <= '0;
     end else begin
       if (issue) assert (idle && ready);
       assert (!effect);
       if (!idle) left <= 1;
-      if (state == 3) snap <= 1;
-      if (state == 4) address <= 1;
       if (finish) finished <= 1;
       if (we) begin
+        assert (cycle == (FP ? 4 : 3));
         assert (!wrote && wa == vd && enable == be);
         if (!Witness) assert (insert);
         for (int b = 0; b < 8; b++)
@@ -143,11 +157,11 @@ module vec_scalar_insert_vstart_formal #(
         wrote <= 1;
       end
       if (done) begin
-        assert (left && snap && address && finished);
+        assert (left && finished && !completed);
         if (!Witness) assert (wrote == insert && image == expected);
         completed <= 1;
       end
-      if (cycle == 32) assert (completed && idle);
+      if (cycle >= (FP ? 8 : 5)) assert (completed && idle);
       cover (issue && ready);
       cover (done && wrote && start == 0 && vl == 2);
       cover (done && !wrote && start == 0 && vl == 0);

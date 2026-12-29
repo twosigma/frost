@@ -7,23 +7,28 @@
     "observations": [
       {
         "seconds": 904.02,
-        "source": "local-load-queue-busy-review"
+        "source": "local-load-queue-busy-review",
+        "superseded": "Measured before the busy-port queue task switched to CaDiCaL."
       },
       {
         "seconds": 833.6,
-        "source": "local-load-queue-busy-review"
+        "source": "local-load-queue-busy-review",
+        "superseded": "Measured before the busy-port queue task switched to CaDiCaL."
       },
       {
         "seconds": 783.96,
-        "source": "local-load-queue-busy-committed"
+        "source": "local-load-queue-busy-committed",
+        "superseded": "Measured before the busy-port queue task switched to CaDiCaL."
       },
       {
         "seconds": 776.039,
-        "source": "local-load-queue-busy-partitions"
+        "source": "local-load-queue-busy-partitions",
+        "superseded": "Measured before the busy-port queue task switched to CaDiCaL."
       },
       {
         "seconds": 658.45,
-        "source": "local-load-queue-busy-recheck"
+        "source": "local-load-queue-busy-recheck",
+        "superseded": "Measured before the busy-port queue task switched to CaDiCaL."
       },
       {
         "seconds": 609.0,

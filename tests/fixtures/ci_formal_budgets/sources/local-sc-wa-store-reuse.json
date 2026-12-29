@@ -1,0 +1,5 @@
+{
+  "local-sc-wa-store-reuse": {
+    "description": "Three-stage store-conditional induction with store reuse passed in 544.74 seconds in the pinned container on 2026-12-27 with seven proof workers. Keep the recorded CI memory peak."
+  }
+}

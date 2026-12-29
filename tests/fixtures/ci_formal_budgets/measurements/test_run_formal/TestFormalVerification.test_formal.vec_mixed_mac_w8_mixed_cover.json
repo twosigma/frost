@@ -1,0 +1,16 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_mixed_mac_w8_mixed_cover]": {
+    "memory_peak_bytes": 11058081792,
+    "memory_source": "local-vector-divide-cutpoints",
+    "observations": [
+      {
+        "seconds": 29.279,
+        "source": "local-vec-mixed-mac",
+        "memory_peak_bytes": 512282624,
+        "memory_source": "local-vec-mixed-mac"
+      }
+    ],
+    "seconds": 66.3755,
+    "source": "local-vector-divide-cutpoints"
+  }
+}

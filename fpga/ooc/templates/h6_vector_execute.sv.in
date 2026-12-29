@@ -25,6 +25,7 @@ module h6_vector_execute #(
     input logic i_vcfg_commit_valid,
     input logic [15:0] i_vl,
     input logic [8:0] i_vtype,
+    input logic [1:0] i_altfmt,
     input logic [15:0] i_vstart,
     input logic [1:0] i_vxrm,
     output logic o_vxsat_set,
@@ -130,6 +131,7 @@ module h6_vector_execute #(
   (* dont_touch = "true", shreg_extract = "no" *) logic i_vcfg_commit_valid_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic [15:0] i_vl_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic [8:0] i_vtype_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [1:0] i_altfmt_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic [15:0] i_vstart_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic [1:0] i_vxrm_q;
   logic o_vxsat_set_d;
@@ -278,6 +280,7 @@ module h6_vector_execute #(
     i_vcfg_commit_valid_q <= i_vcfg_commit_valid;
     i_vl_q <= i_vl;
     i_vtype_q <= i_vtype;
+    i_altfmt_q <= i_altfmt;
     i_vstart_q <= i_vstart;
     i_vxrm_q <= i_vxrm;
     o_vxsat_set_q <= o_vxsat_set_d;
@@ -437,6 +440,7 @@ module h6_vector_execute #(
       .i_vcfg_commit_valid(i_vcfg_commit_valid_q),
       .i_vl(i_vl_q),
       .i_vtype(i_vtype_q),
+      .i_altfmt(i_altfmt_q),
       .i_vstart(i_vstart_q),
       .i_vxrm(i_vxrm_q),
       .o_vxsat_set(o_vxsat_set_d),

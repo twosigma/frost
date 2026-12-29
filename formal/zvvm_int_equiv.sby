@@ -1,0 +1,83 @@
+[tasks]
+zvvm_int_lane_i8_prove lane_prove lane_i8
+zvvm_int_lane_i8_cover lane_cover lane_i8
+zvvm_int_lane_i4_prove lane_prove lane_i4
+zvvm_int_lane_i4_cover lane_cover lane_i4
+zvvm_int_lane_i16_prove lane_prove lane_i16
+zvvm_int_lane_i16_cover lane_cover lane_i16
+zvvm_int_reduce_prove reduce_prove reduce_cfg
+zvvm_int_reduce_cover reduce_cover reduce_cfg
+zvvm_int_exec_v128_bmc exec_bmc exec_v128
+zvvm_int_exec_v128_cover exec_cover exec_v128
+zvvm_int_exec_v256_p0_bmc exec_bmc exec_v256 exec_v256_p0
+zvvm_int_exec_v256_p1_bmc exec_bmc exec_v256 exec_v256_p1
+zvvm_int_exec_v256_p2_bmc exec_bmc exec_v256 exec_v256_p2
+zvvm_int_exec_v256_p3_bmc exec_bmc exec_v256 exec_v256_p3
+zvvm_int_exec_v256_cover exec_cover exec_v256 exec_v256_all
+
+[options]
+lane_prove: mode prove
+lane_prove: depth 7
+lane_cover: mode cover
+lane_cover: depth 17
+reduce_prove: mode prove
+reduce_prove: depth 1
+reduce_cover: mode cover
+reduce_cover: depth 1
+exec_bmc: mode bmc
+exec_cover: mode cover
+exec_v128: depth 30
+exec_v256: depth 30
+vcd_sim on
+reduce_prove: timeout 660
+~reduce_prove: timeout 600
+
+[engines]
+zvvm_int_lane_i8_prove: smtbmc --nopresat boolector -- --noincr
+zvvm_int_lane_i4_prove: smtbmc --nopresat boolector -- --noincr
+zvvm_int_lane_i16_prove: smtbmc boolector
+lane_cover: smtbmc boolector
+reduce_prove: smtbmc boolector
+reduce_cover: smtbmc boolector
+exec_bmc: abc bmc3
+exec_cover: btor btormc
+
+[script]
+lane_i8: read_slang --single-unit --top zvvm_int_lane_formal -DSYNTHESIS -GOP_MODE=0 vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_int_equiv.sv
+lane_i16: read_slang --single-unit --top zvvm_int_lane_formal -DSYNTHESIS -GOP_MODE=1 vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_int_equiv.sv
+lane_i4: read_slang --single-unit --top zvvm_int_lane_formal -DSYNTHESIS -GOP_MODE=2 vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_int_equiv.sv
+reduce_cfg: read_slang --single-unit --top zvvm_int_equiv -DSYNTHESIS vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_int_equiv.sv
+exec_v128: read_slang --single-unit --top zvvm_int_exec_formal -DSYNTHESIS -GVLEN=128 vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_int_equiv.sv
+exec_v256_p0: read_slang --single-unit --top zvvm_int_exec_formal -DSYNTHESIS -GVLEN=256 -GCHECK_PAIR=0 vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_int_equiv.sv
+exec_v256_p1: read_slang --single-unit --top zvvm_int_exec_formal -DSYNTHESIS -GVLEN=256 -GCHECK_PAIR=1 vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_int_equiv.sv
+exec_v256_p2: read_slang --single-unit --top zvvm_int_exec_formal -DSYNTHESIS -GVLEN=256 -GCHECK_PAIR=2 vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_int_equiv.sv
+exec_v256_p3: read_slang --single-unit --top zvvm_int_exec_formal -DSYNTHESIS -GVLEN=256 -GCHECK_PAIR=3 vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_int_equiv.sv
+exec_v256_all: read_slang --single-unit --top zvvm_int_exec_formal -DSYNTHESIS -GVLEN=256 vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv zvvm_int_equiv.sv
+lane_i8: hierarchy -top zvvm_int_lane_formal
+lane_i16: hierarchy -top zvvm_int_lane_formal
+lane_i4: hierarchy -top zvvm_int_lane_formal
+reduce_cfg: hierarchy -top zvvm_int_equiv
+exec_v128: hierarchy -top zvvm_int_exec_formal
+exec_v256: hierarchy -top zvvm_int_exec_formal
+script free_undefined.ys
+lane_i8: prep -top zvvm_int_lane_formal -flatten
+lane_i16: prep -top zvvm_int_lane_formal -flatten
+lane_i4: prep -top zvvm_int_lane_formal -flatten
+reduce_cfg: prep -top zvvm_int_equiv -flatten
+exec_v128: prep -top zvvm_int_exec_formal -flatten
+exec_v256: prep -top zvvm_int_exec_formal -flatten
+exec_bmc: memory_map -keepdc
+exec_bmc: opt -keepdc
+exec_cover: memory_map -keepdc
+exec_cover: opt -keepdc
+lane_prove: select -assert-none t:$check r:FLAVOR=assume %i
+exec_bmc: select -assert-none t:$check r:FLAVOR=assume %i
+select -assert-min 2 t:$check r:FLAVOR=assert %i
+select -assert-min 5 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_bf16_pair.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_int_reduce.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_exec.sv
+zvvm_int_equiv.sv
+free_undefined.ys

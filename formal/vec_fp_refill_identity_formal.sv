@@ -19,6 +19,7 @@
 // The fixed return calendar comes from launches, never the tag FIFO.
 // Numerical results have a separate arithmetic and differential check.
 module vec_fp_refill_identity_formal #(
+    parameter int unsigned VLEN = 256,
     // The schedule must not use the decoder being checked. A build that
     // accidentally enables numeric zero must fail the original calendar.
     parameter bit EXPECT_ROLLING = 0,
@@ -26,9 +27,16 @@ module vec_fp_refill_identity_formal #(
 ) (
     input logic clk,
     reset,
-    input logic [3:0][255:0] arbitrary_data,
+    input logic [3:0][VLEN-1:0] arbitrary_data,
     input logic [3:0] fault
 );
+  localparam logic [31:0] Instruction = {6'h2c, 1'b1, 5'd12, 5'd4, 3'd1, 5'd8, 7'h57};
+  localparam int unsigned Slices = 3 * (VLEN / 32);
+  localparam int unsigned Beats = VLEN / 64;
+  // Launch from t=29 after 25 blocked clocks. Corrupt only the
+  // penultimate launch of the third register. A miss costs four clocks.
+  localparam int unsigned Swap = 29 + 3 * Beats - 2;
+  localparam int unsigned Done = 29 + 4 * Beats + 9;
   logic past = 0;
   logic [6:0] cycle;
   wire rst = !past || (LOCAL_CHECK && reset);
@@ -37,25 +45,25 @@ module vec_fp_refill_identity_formal #(
   wire valid = !rst && cycle == 6;
   logic ready, we, idle;
   logic [4:0] waddr;
-  logic [31:0] wbe;
-  logic [255:0] wdata;
+  logic [VLEN/8-1:0] wbe;
+  logic [VLEN-1:0] wdata;
   logic [3:0][4:0] addr;
-  logic [3:0][255:0] fabric;
-  logic [4:0][255:0] data;
+  logic [3:0][VLEN-1:0] fabric;
+  logic [4:0][VLEN-1:0] data;
   logic [1:0][4:0] rows;
-  logic [1:0][255:0] writes;
-  logic [1:0][31:0] strobes;
+  logic [1:0][VLEN-1:0] writes;
+  logic [1:0][VLEN/8-1:0] strobes;
   logic [1:0] enable;
   logic [8:0][1:0] due;
-  wire [3:0] injection = (t == 39 && !init && fault <= 8) ? fault : 0;
+  wire [3:0] injection = (t == Swap && !init && fault <= 8) ? fault : 0;
   wire [1:0] block_next = {2{!init && t >= 3 && t < 28}};
   logic retry;
-  logic [4:0] launched, transferred;
+  logic [$clog2(Beats)+2:0] launched, transferred;
 
   always_comb begin
     rows[0] = cycle < 4 ? 5'd12 + cycle[4:0] : 5'd8 + 5'(cycle[0]);
     rows[1] = cycle < 4 ? 5'd4 + cycle[4:0] : 5'd10 + 5'(cycle[0]);
-    for (int k = 0; k < 2; k++) writes[k] = {8{27'd0, rows[k]}};
+    for (int k = 0; k < 2; k++) writes[k] = {VLEN / 32{27'd0, rows[k]}};
     strobes = '1;
     enable  = '1;
     if (!init) begin
@@ -67,7 +75,7 @@ module vec_fp_refill_identity_formal #(
   end
   vec_vrf #(
       .DEPTH(32),
-      .WIDTH(256),
+      .WIDTH(VLEN),
       .NR(5),
       .NW(2)
   ) vrf (
@@ -82,7 +90,8 @@ module vec_fp_refill_identity_formal #(
   always_ff @(posedge clk) fabric <= data[3:0];
 
   vec_fp_exec #(
-      .VLEN(256),
+      .VLEN(VLEN),
+      .LANES(2),
       .VRF_REG_DATA(1),
       .PREDECODED_OVERLAP(1),
       .REGISTERED_HAZARD(1),
@@ -91,10 +100,10 @@ module vec_fp_refill_identity_formal #(
       .i_clk(clk),
       .i_rst(rst),
       .i_valid(valid),
-      .i_insn({6'h2c, 1'b1, 5'd12, 5'd4, 3'd1, 5'd8, 7'h57}),
+      .i_insn(Instruction),
       .i_overlap(1),
       .i_sew(2),
-      .i_vl(32),
+      .i_vl(16'(8 * Beats)),
       .i_vstart(0),
       .i_scalar('0),
       .i_frm(0),
@@ -143,13 +152,21 @@ module vec_fp_refill_identity_formal #(
     end
     if (past && !rst) begin
       p_phase : assert (dut.issue_q == (dut.state == 15));
+      if (EXPECT_ROLLING) begin
+        // Only this FMA can enter PRE. A saved BF16 snapshot from a
+        // different instruction would let STREAM skip the retry address.
+        p_decode : assert (dut.state != 1 || dut.insn_q == Instruction);
+        p_no_bf : assert (!dut.bf_roll_q && !dut.bf_roll_installed_q);
+        // A two-lane reader never uses single-beat read-ahead.
+        p_two_lane_pairs : assert (!(dut.roll_q || dut.roll_retry_q) || dut.last_pair_q != '0);
+      end
       // In an arbitrary induction state a local word or position copy
       // could disagree with the shared decision. Prove the relation on
       // every edge so that a missed take also holds every data slice.
       p_due :
-      assert (dut.due_q == {3{dut.roll_due}} && dut.slice_due_q == {24{dut.roll_due}} &&
-              (!dut.roll_q || dut.slice_word_q == {24{dut.expected_word_q}}) &&
-              dut.slice_load == {24{dut.capture || dut.roll_swap}});
+      assert (dut.due_q == {3{dut.roll_due}} && dut.slice_due_q == {Slices {dut.roll_due}} &&
+              (!dut.roll_q || dut.slice_word_q == {Slices {dut.expected_word_q}}) &&
+              dut.slice_load == {Slices {dut.capture || dut.roll_swap}});
       // Induction can start with a stale pre-injection token. Check the
       // response the consumer actually sees, even if a flipped bit fixes it.
       // The reset-to-drain checks below require a natural match and a miss
@@ -175,16 +192,43 @@ module vec_fp_refill_identity_formal #(
     end
   end
 
+  if (LOCAL_CHECK) begin : g_local
+    // Prove these from the driver and reset. In particular a counter from
+    // before the offer cannot coexist with an active command in induction.
+    always @(posedge clk) begin
+      if (past && !rst) begin
+        p_before : assert (cycle > 6 || (dut.state == 0 && !dut.roll_q));
+        p_reader :
+        assert (dut.idle_port_q == (dut.state == 0) && dut.bc_port_q == (dut.state == 17) &&
+                dut.pre_q == (dut.state == 1) && dut.pre2_q == (dut.state == 2) &&
+                dut.snap_q == (dut.state == 3) && dut.extract_q == (dut.state == 8));
+        p_command :
+        assert (dut.state == 0 || (dut.insn_q == dut.i_insn && dut.stream_q &&
+                dut.vl_q == dut.i_vl && dut.sew_q == 2));
+        // Two lanes consume four or eight beats per FP32 row. Only
+        // one- and two-beat rows can arm the stalled-read retry. Prove
+        // that it stays clear so induction cannot restart a stale row.
+        p_shape :
+        assert (!dut.roll_retry_q &&
+                (!dut.roll_q || (dut.last_pair_q == Beats - 1 && dut.last_group_q == 3)));
+        p_no_other_reader :
+        assert (!dut.bf_roll_q && !dut.bf_roll_installed_q && !dut.mask_skip_q &&
+                !dut.sum_q && !dut.redminmax_q);
+      end
+    end
+  end
+
   // The local induction checks all possible input data without imposing
   // any RAM initial values. BMC and cover consume the actual VRF response.
   // Full reset-to-drain trace in BMC and cover. Induction above checks
   // the local transition rules independently of this test calendar.
   if (!LOCAL_CHECK) begin : g_calendar
     wire expected = EXPECT_ROLLING ?
-        ((t >= 29 && t <= 40) || (retry ? (t >= 45 && t <= 48) : (t >= 41 && t <= 44))) :
-        (t >= 29 && t <= 53 && (t-29)%7 < 4);
-    wire [6:0] last = !EXPECT_ROLLING ? 63 : retry ? 58 : 54;
-    wire [4:0] word_offset = launched >> 2;
+        ((t >= 29 && t < Swap + 2) ||
+         (t >= Swap + (retry ? 6 : 2) && t < Swap + (retry ? 6 : 2) + Beats)) :
+        (t >= 29 && t < 29 + 4 * Beats + 9 && (t - 29) % (Beats + 3) < Beats);
+    wire [6:0] last = 7'(Done + (!EXPECT_ROLLING ? 9 : retry ? 4 : 0));
+    wire [4:0] word_offset = 5'(launched >> $clog2(Beats));
     for (genvar l = 0; l < 2; l++) begin : g_lane
       always @(posedge clk) begin
         if (!rst && !init && expected) begin
@@ -201,29 +245,31 @@ module vec_fp_refill_identity_formal #(
         p_launch : assert (dut.lane_launch == {2{expected}});
         p_ordinal : assert (!expected || dut.idx_q == 2 * launched);
         if (EXPECT_ROLLING) begin
-          if (t == 38) assert (dut.current_match);
-          if (t == 39) begin
-            assert (dut.roll_due && dut.stream_step && dut.idx_q == 20);
+          if (t == Swap - 1) assert (dut.current_match);
+          if (t == Swap) begin
+            assert (dut.roll_due && dut.stream_step && dut.idx_q == 6 * Beats - 4);
             assert (dut.data_rows_q == {5'd0, 5'd11, 5'd7, 5'd15});
             assert (dut.roll_miss == (injection != 0));
           end
-          assert (dut.roll_swap == (t == 31 || t == 35 || (t == 39 && injection == 0)));
-          if (retry && t >= 41 && t <= 44) assert (dut.state == t - 37);
-          if (t == 40) assert (dut.idx_q == 22);
+          assert (dut.roll_swap == (t == Swap - 2 * Beats || t == Swap - Beats ||
+                                    (t == Swap && injection == 0)));
+          if (retry && t >= Swap + 2 && t <= Swap + 5) assert (dut.state == t - Swap + 2);
+          if (t == Swap + 1) assert (dut.idx_q == 6 * Beats - 2);
         end else begin
           p_off : assert (!(dut.roll_q || dut.roll_miss || dut.roll_swap || dut.roll_cross));
         end
         if (we) begin
-          assert (waddr == 8 + (transferred >> 2));
-          assert (wbe == (32'hff << (8 * transferred[1:0])));
+          assert (waddr == 8 + (transferred >> $clog2(Beats)));
+          assert (wbe == ((VLEN / 8)'(255) << (8 * transferred[$clog2(Beats)-1:0])));
         end
-        assert ((we && transferred == 15) == (t == last));
-        if (t > last) assert (transferred == 16 && launched == 16 && !we && !dut.roll_q);
+        assert ((we && transferred == 4 * Beats - 1) == (t == last));
+        if (t > last)
+          assert (transferred == 4 * Beats && launched == 4 * Beats && !we && !dut.roll_q);
         c_last : cover (t == last && we && !retry);
         if (EXPECT_ROLLING) begin
-          c_miss : cover (t == 39 && dut.roll_miss && injection == 4);
+          c_miss : cover (t == Swap && dut.roll_miss && injection == 4);
           c_retry : cover (retry && t == last && we);
-          c_drop : cover (t == 39 && dut.roll_miss && injection == 1);
+          c_drop : cover (t == Swap && dut.roll_miss && injection == 1);
         end
       end
     end

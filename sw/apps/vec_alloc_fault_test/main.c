@@ -43,7 +43,7 @@ static void prepare(unsigned long type, unsigned long start, unsigned long round
 {
     VT_CSR_WRITE(vstart, start);
     VT_CSR_WRITE(frm, rounding);
-    VT_EQ(VT_CSR_READ(vtype), type, "fault setup vtype");
+    VT_EQ(VT_CSR_READ(vtype), vt_expected_vtype(type), "fault setup vtype");
     VT_EQ(VT_CSR_READ(vstart), start, "fault setup vstart");
     VT_EQ(VT_CSR_READ(frm), rounding, "fault setup frm");
     vt_trap_clear();

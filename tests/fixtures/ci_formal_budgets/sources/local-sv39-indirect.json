@@ -1,0 +1,6 @@
+{
+  "local-sv39-indirect": {
+    "description": "Passing JUnit case durations in the project image on a shared host. Single-task runs record the container memory high-water mark. The two four-worker runs record the peak summed RSS of each process group sampled every 450 ms. The larger prior container peaks remain in the scheduler.",
+    "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78"
+  }
+}

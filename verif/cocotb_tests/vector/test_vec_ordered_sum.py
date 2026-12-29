@@ -91,7 +91,7 @@ async def ordered_reductions(dut: Any) -> None:
             await FallingEdge(dut.i_clk)
             assert not int(dut.o_valid.value), key
             native = aw == dw
-            latency = (2 if dw == 16 else 3 if dw == 32 else 4) + (0 if native else 2)
+            latency = (2 if dw == 16 else 3) + (0 if native else 2)
             actual_acc = expected_acc = seed
             actual_flags = expected_flags = 0
             for index, a in enumerate(values):
@@ -170,7 +170,7 @@ async def pipelined_same_width_adds(dut: Any) -> None:
         await FallingEdge(dut.i_clk)
     dut.i_rst.value = 0
     checked = 0
-    for width, enc, latency in ((16, 1, 3), (32, 2, 4), (64, 3, 5)):
+    for width, enc, latency in ((16, 1, 3), (32, 2, 4), (64, 3, 4)):
         dut.i_aw.value = enc
         dut.i_dw.value = enc
         await FallingEdge(dut.i_clk)

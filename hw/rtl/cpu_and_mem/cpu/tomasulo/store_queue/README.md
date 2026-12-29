@@ -191,9 +191,9 @@ and a second Zicbom entry waits until the first has freed. A flush or inval
 pulses the block-wide L0 invalidation at `rs1` on the cycle it frees.
 The ROB marks a Zicbom op done at issue wherever its block lies: cached DDR,
 low BRAM or a device window. The write outputs are registered,
-including `is_mmio` and `is_cached` flags that let the memory router steer the
-write without decoding the address again. `is_mmio` also gives an NC or IO
-store to low BRAM its Device bus attributes. `o_mem_write_buffered` identifies
+including `is_cached` for cached routing and `is_mmio` for Device bus
+attributes. An NC or IO store to low BRAM also sets `is_mmio`. The router
+uses the physical address to select the local BRAM byte lanes. `o_mem_write_buffered` identifies
 an ordinary Normal store that permits concurrent L0 hits. The wrapper uses
 the registered write-through permission and SC flag to identify retired
 uncached stores for AXI error handling. This includes NC and IO mappings
@@ -263,13 +263,17 @@ When `CACHE_NORMAL_MEMORY` and `CMO_HOME` are enabled and
 through the coalescing [write buffer](store_wbuf.sv). The buffer holds
 bytes pending handoff to L1D, which acquires coherence permissions.
 
-At reset the buffer owns the cached write port. At a retired FENCE with the
-SQ and buffer empty and no committed write pending, the wrapper selects the
-route for the next interval. It uses the direct SQ path if the last interval
-had vector activity or fewer than 16 eligible stores (one buffer's worth of
-dwords). Otherwise the buffer gathers the scalar stream. An interval with
-no eligible stores preserves the selection. The direct path avoids waiting
-for the last sector to close before a fence or a vector memory operation.
+At reset the buffer owns the cached write port. Each retired FENCE ends
+an interval and resets its counters. The route changes only if the interval
+had eligible stores, the SQ and buffer are empty and no write is pending.
+When choosing a route, the wrapper selects the direct SQ path for fewer than
+16 eligible stores, a vector configuration commit, or a cycle with a
+retired vector memory operation in flight during that interval. A stream of
+16 or more eligible stores with only register arithmetic on the vector unit
+selects the buffered route.
+
+The direct path avoids waiting for the last sector to close before a fence
+or a vector memory operation.
 It uses L1D credit, SQ lookahead, L1D completion and SQ invalidation. The
 buffer sees neither a request nor a response and passes the SQ payload
 through its idle drain mux. The wrapper enables the write port for a
@@ -442,10 +446,11 @@ forwarding, pipelined drain, flushes, and SC discard. Inline formal properties
 check live-count consistency, write prerequisites, in-flight bounds,
 forwarding (including an independent capture-time payload reference around
 `u_sq_data_fwd`), and that committed stores survive a partial flush; `sq_forwarding_unit`
-proves the standalone forwarding unit unbounded at eight entries (at sixteen
-the base case does not finish within the task budget), covers it at sixteen,
-and checks `tree_equiv` between the synthesized fixed-priority newest pick and
-the linear formal selector at the core's `SqDepth`.
+proves the standalone forwarding unit by four-step induction at eight and
+sixteen entries (`prove` and `prove_cpu`), runs a bounded six-step `cover` at
+sixteen, and proves `tree_equiv` by three-step induction between the
+synthesized fixed-priority newest pick and the linear formal selector at the
+core's `SqDepth`.
 
 See the [test runner](../../../../../../tests/README.md) for commands and the
 [formal guide](../../../../../../formal/README.md) for proof scope and assumptions.

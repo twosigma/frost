@@ -729,9 +729,10 @@ module soc_top #(
   // APLIC @ 0x4400_0000, a 4 MiB device-quadrant window
   // (addr[31:22] == 10'h110) of 32-bit registers. Sources: 1 = ns16550 irq,
   // 2 = i_external_interrupt, 3 = the DMA test engine's completion, 4 = the
-  // NIC, 5 = the memory error unit. The machine domain is at +0x0000,
-  // the supervisor domain at +0x8000, with one IDC per domain for hart 0.
-  // A 32-bit claimi read consumes its interrupt on mmio_read_capture.
+  // NIC, 5 = the memory error unit. The machine and supervisor domains
+  // start at +0x0000 and +0x8000. Only hart 0's direct interrupt lines
+  // are connected here.
+  // A naturally aligned 32-bit claimi read takes effect on mmio_read_capture.
   localparam logic [9:0] AplicWindowSel = 10'h110;
   localparam logic [10:0] ImsicWindowSel = 11'h240;
   localparam logic [31:0] ImsicMBase = 32'h4800_0000;
@@ -861,8 +862,9 @@ module soc_top #(
   logic [riscv_pkg::MemStrbBits-1:0] data_memory_byte_write_enable_registered;
 
   // ---------------------------------------------------------------------------
-  // APLIC. Only 32-bit accesses reach its registers. The byte enables
-  // select the write lane; claimi consumes only the addressed read word.
+  // APLIC. The APLIC accepts naturally aligned 32-bit accesses. Address
+  // bit 2 selects the write word, and the local byte strobes must match that
+  // word.
   // ---------------------------------------------------------------------------
   // Capture window selects on the same edge as the MMIO write address.
   logic aplic_sel_q, imsic_sel_q, memerr_sel_q;
@@ -880,12 +882,6 @@ module soc_top #(
         riscv_pkg::XLEN'(data_memory_address)
     ) && (data_memory_address[31:8] == MemErrBase[31:8]);
   end
-  logic aplic_wr_en, aplic_wr_hi;
-  assign aplic_wr_hi = |data_memory_byte_write_enable_registered[7:4];
-  assign aplic_wr_en = aplic_sel_q &&
-      ((data_memory_byte_write_enable_registered == 8'h0F) ||
-       (data_memory_byte_write_enable_registered == 8'hF0));
-  logic [63:0] aplic_rd_pair;
   localparam int unsigned BaseAxilPorts = (ENABLE_1G_ETH != 0) ? 3 : 2;
   localparam int unsigned ExtAxilPort = BaseAxilPorts;
   localparam int unsigned AxilPorts = BaseAxilPorts + ((EXT_AXIL_WINDOW != 0) ? 1 : 0);
@@ -1051,8 +1047,13 @@ module soc_top #(
       .o_msi_id(o_cpu_msi_id)
   );
 
-  // The local request's size (registered below) qualifies the APLIC read.
   logic [2:0] local_size;
+  // The local request retains its size and address through the write edge.
+  wire aplic_word_access = (local_size == 3'd2) && (local_addr[1:0] == 2'b00);
+  wire aplic_wr_hi = data_memory_address_registered[2];
+  wire aplic_wr_en = aplic_sel_q && aplic_word_access &&
+      (data_memory_byte_write_enable_registered == (aplic_wr_hi ? 8'hF0 : 8'h0F));
+  logic [63:0] aplic_rd_pair;
   aplic #(
       .NUM_SOURCES(5),
       .NUM_HARTS(NUM_HARTS),
@@ -1077,13 +1078,13 @@ module soc_top #(
         ns_irq_pending
       }),
       .i_wr_en(aplic_wr_en),
-      .i_wr_offset({data_memory_address_registered[21:3], aplic_wr_hi ? 3'b100 : 3'b000}),
+      .i_wr_offset(data_memory_address_registered[21:0]),
       .i_wr_data(aplic_wr_hi ? data_memory_write_data_registered[63:32] :
                               data_memory_write_data_registered[31:0]),
       .i_rd_offset(mmio_load_addr[21:0]),
       .o_rd_pair(aplic_rd_pair),
       .i_rd_capture(mmio_read_capture && (mmio_load_addr[31:22] == AplicWindowSel) &&
-                    (local_size == 3'd2)),
+                    aplic_word_access),
       .o_meip(aplic_meip),
       .o_seip(aplic_seip),
       .o_msi_valid(aplic_msi_valid),
@@ -1488,7 +1489,7 @@ module soc_top #(
       .i_cmd_err(dbg_cmd_err),
       .i_go_taken(dbg_go_taken),
       // The debug module reports the core's reset as status.
-      .i_core_in_reset(ASYNC_CPU_CLOCK ? o_cpu_rst : rst_core),
+      .i_core_in_reset(o_cpu_rst),
       .i_hart_fatal_stop(i_dbg_fatal_stop),
       .o_ndmreset(dbg_ndmreset),
       .i_store_valid(dm_store_valid),
@@ -4036,10 +4037,10 @@ AxilPorts
       mmio_read_data_comb = {boot_sram_data_word, boot_sram_addr_word};
       default: ;
     endcase
-    // APLIC window: range-decoded outside the exact-address case; the
-    // APLIC returns a register pair only for a 32-bit load.
+    // APLIC window: range-decoded outside the exact-address case. The SoC
+    // returns the APLIC register pair for a naturally aligned 32-bit load.
     if (mmio_load_addr[31:22] == AplicWindowSel)
-      mmio_read_data_comb = (local_size == 3'd2) ? aplic_rd_pair : 64'b0;
+      mmio_read_data_comb = aplic_word_access ? aplic_rd_pair : 64'b0;
     // Memory error unit window: likewise.
     if (mmio_load_addr[31:8] == MemErrBase[31:8]) mmio_read_data_comb = memerr_rd_pair;
   end

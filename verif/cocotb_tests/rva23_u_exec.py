@@ -362,12 +362,15 @@ def audit(image: Image) -> None:
         "vadd": 0x00A405D7,
     }.items():
         assert image.instruction("site_" + name) == value, f"{name} parcel"
+    # The permitted time read immediately precedes the potentially denied cycle read.
+    rdtime = (0xC0102373).to_bytes(4, "little")
+    assert image.read(image.pc["site_8"] - 4, 4) == rdtime, "Zicntr time prefix"
     # Confirm the other mandatory operations inside the fixed-length sequences.
     for op, words in {
         1: (0x02534E33, 0x02036EB3),
         6: (0x60039E93, 0x29D01F33),
         7: (0x001263F3, 0x00117E73, 0x00102EF3, 0x001F9073),
-        8: (0xC0102373, 0xC02023F3),
+        8: (0xC02023F3,),
         12: (0xE0533E2F,),
         18: (0x0215E013, 0x0435E013, 0x00066013, 0x00166013, 0x00366013),
         20: (0x402000D3, 0x44008153, 0x00259127),

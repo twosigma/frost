@@ -12,13 +12,14 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Check VLEN 256 vector FP streams against program order and two-stage VRF reads."""
+"""Check vector FP streams against program order and two-stage VRF reads."""
 
 from collections import Counter, deque
 from dataclasses import dataclass, replace
 from functools import cache
 from hashlib import sha256
 import json
+import os
 import random
 from typing import Any
 
@@ -28,11 +29,17 @@ from cocotb.triggers import Timer
 
 from cocotb_tests.vector.test_vec_engine import Model
 from cocotb_tests.vector.test_vec_fcvt import fp_value
-from cocotb_tests.vector.test_vec_fp_exec import element, geometry, unbox
-from cocotb_tests.vector.test_vec_fp_overlap import Instruction, Producer
+from cocotb_tests.vector.test_vec_fp_exec import element, geometry, has_sum_unit, unbox
+from cocotb_tests.vector.test_vec_fp_overlap import (
+    Instruction,
+    Producer,
+    op_beat_width,
+)
 
+VLEN = int(os.environ.get("FROST_TEST_VLEN", "256"))
+FP32_PER_REG = VLEN // 32
 MASK64 = (1 << 64) - 1
-ALL = (1 << 256) - 1
+ALL = (1 << VLEN) - 1
 STREAM = ("add", "mul", "macc", "wmul", "wmacc", "cvt12")
 ROWS = ("macc", "wmacc", "add", "mul", "redosum")
 ROLL_SAME = frozenset(
@@ -93,7 +100,7 @@ class Op(Instruction):
 
     def pins(self) -> dict[str, int]:
         """Cover each entire physical group, including inactive registers."""
-        pins, _ = self.encoded(256)
+        pins, _ = self.encoded(VLEN)
         aw, dw, _, red = geometry(self.name, self.sew)
 
         def group(base: int, length: float) -> int:
@@ -101,7 +108,7 @@ class Op(Instruction):
             assert size <= 8 and base % size == 0 and base + size <= 32
             return ((1 << size) - 1) << base
 
-        assert self.vl <= self.lm * 256 // self.sew
+        assert self.vl <= self.lm * VLEN // self.sew
         wr = group(self.vd, 1 if red else self.lm * dw / self.sew)
         rw = wr | group(self.vs2, self.lm * aw / self.sew)
         if (
@@ -123,26 +130,33 @@ class Op(Instruction):
         return (
             eligible
             and self.start == 0
-            and self.vl > 256 // geometry(self.name, self.sew)[1]
+            and self.vl > VLEN // geometry(self.name, self.sew)[1]
         )
 
 
 @cache
 def enabled_bytes(be: int) -> int:
     """Expand each byte strobe to eight bits."""
-    return sum(255 << (8 * i) for i in range(32) if be >> i & 1)
+    return sum(255 << (8 * i) for i in range(VLEN // 8) if be >> i & 1)
 
 
 class Record:
     """One generation, including old operands and the complete reference result."""
 
     def __init__(
-        self, model: Model, op: Op, number: int, edge: int, rolling: bool = False
+        self,
+        model: Model,
+        op: Op,
+        number: int,
+        edge: int,
+        rolling: bool = False,
+        lanes: int = 2,
+        owner_base: int = 0,
     ):
         """Run the scalar oracle on the pre-instruction image."""
         self.op = op
         self.number = number
-        self.owner = number & 1
+        self.owner = (number - owner_base) & 1
         self.edge = edge
         self.flags = 0
         self.debt = 0
@@ -154,23 +168,29 @@ class Record:
         self.value = {}
         self.exceptions = {}
         self.red = op.name == "redosum"
-        self.start = op.start & ~1
+        self.beat_width = op_beat_width(op.name, lanes)
+        self.start = op.start & ~(self.beat_width - 1)
         self.last = op.vl
-        old = Model(256)
+        old = Model(VLEN)
         old.regs = model.regs.copy()
         self.mask = old.regs[0]
         aw, dw, wide, _ = geometry(op.name, op.sew)
         if op.name.startswith("cvt"):
             sub = int(op.name[3:]) & 7
-            self.latency = 11 if sub in (4, 5) else 10 if sub in (2, 3) else 8
+            # vec_fp_lane adds input and output registers to unit_depth.
+            if sub in (4, 5):
+                self.latency = (2 if aw < dw else 9) + 2
+            else:
+                self.latency = (8 if sub in (2, 3) else 6) + 2
+        elif op.name == "div":
+            # Only the divide-by-zero boundary below uses this schedule.
+            # The special result bypasses the radix-4 iterations.
+            self.latency = 2 + 2 + 1
         elif op.name in ("min", "max", "sgnj", "sgnjn", "sgnjx", "class"):
             self.latency = 4
-        elif wide:
-            self.latency = 18
-        elif op.sew == 16:
-            self.latency = 17
         else:
-            self.latency = 9
+            # Native H/S/D share FpPipeDepth. Widening adds two stages.
+            self.latency = 7 + 2 * int(wide) + 2
         acc = old.elem(op.vs1, 0, dw)
         assert not (self.red and op.start)
         for i in range(op.start, op.vl):
@@ -188,7 +208,10 @@ class Record:
             )
             c = old.elem(op.vd, 0 if self.red else i, dw)
             self.operands[i] = (a, b, c)
-            self.active[i & ~1] = self.active.get(i & ~1, 0) | 1 << (i % 2)
+            beat_base = i & ~(self.beat_width - 1)
+            self.active[beat_base] = self.active.get(beat_base, 0) | 1 << (
+                i % self.beat_width
+            )
             v, f = element(op.name, op.sew, a, b, c, op.rm)
             self.value[i], self.exceptions[i] = v, f
             self.flags |= f
@@ -198,16 +221,19 @@ class Record:
                 model.set_elem(op.vd, i, dw, v)
         if self.red and op.vl:
             model.set_elem(op.vd, 0, dw, acc)
-        self.writes = Producer.from_result(self.owner, op, model, self.mask).writes
+        self.writes = Producer.from_result(
+            self.owner, op, model, self.mask, lanes=lanes
+        ).writes
         self.mask_skip = not self.red and not op.vm and not (rolling and op.rolls())
-        if self.red or self.op.start >= self.last:
+        if (self.red and not op.sum_unit) or self.op.start >= self.last:
             self.expected_beats: list[int] = []
         elif self.mask_skip:
             self.expected_beats = sorted(self.active)
         else:
-            self.expected_beats = list(range(self.start, self.last, 2))
+            self.expected_beats = list(range(self.start, self.last, self.beat_width))
         self.finished = False
         self.canceled = False
+        self.restart = False
 
     def expect_steps(self) -> int:
         """Count pairs visited by STREAM (skipping empty masked beats when enabled)."""
@@ -222,7 +248,7 @@ def read(pin: Any) -> int:
 def image(seed: int, mask: int | None = None) -> list[int]:
     """Create an initialized input image independently of reset."""
     rng = random.Random(seed)
-    words = [rng.getrandbits(256) for _ in range(32)]
+    words = [rng.getrandbits(VLEN) for _ in range(32)]
     if mask is not None:
         words[0] = mask
     return words
@@ -239,11 +265,15 @@ class Bench:
         self.d = dut
         for name in ("VRF_REG_DATA", "REGISTERED_HAZARD", "PREDECODED_OVERLAP"):
             assert read(getattr(dut, name)) == 1
-        assert len(dut.o_wdata) == 256 and read(dut.LANES) == 2
+        assert len(dut.o_wdata) == VLEN
+        self.lanes = read(dut.LANES)
+        assert self.lanes in (2, 4)
         self.stats: Counter[str] = Counter()
         self.digest = sha256()
         self.delay = Timer(1, unit="ns")
         self.rolling = bool(read(dut.Rolling))
+        self.sum_unit = has_sum_unit(dut)
+        Op.sum_unit = self.sum_unit
         self.adapter = hasattr(dut, "i_block_next")
         self.current: Op | None = None
 
@@ -265,7 +295,7 @@ class Bench:
         d = self.d
         pins = [op.pins() for op in ops]
         self.digest.update(json.dumps([pins, words, stalls, reset_at]).encode())
-        self.model = Model(256)
+        self.model = Model(VLEN)
         self.model.regs = words.copy()
         memory = words.copy()
         stage = 0
@@ -273,8 +303,10 @@ class Bench:
         pending: deque[Record] = deque()
         returns: dict[int, tuple[Record, int, int]] = {}
         writes: dict[int, Record] = {}
+        sum_write: Record | None = None
         current = None
         p = 0
+        owner_base = 0
         post = 0
         self.events: list[tuple[int, int, int]] = []
         self.steps: list[int] = []
@@ -350,7 +382,7 @@ class Bench:
             changed = bool(take)
             addresses = read(d.o_raddr)
             sample = sum(
-                memory[(addresses >> (5 * r)) & 31] << (256 * r) for r in range(4)
+                memory[(addresses >> (5 * r)) & 31] << (VLEN * r) for r in range(4)
             )
             state = read(d.state)
             we = read(d.o_we)
@@ -392,10 +424,17 @@ class Bench:
                 self.captures.append((t, self.samples[t - 2]))
             self.samples[t] = addresses
             if not reset:
+                if ordered and self.sum_unit:
+                    owner = next(r for r in pending if r.owner == read(d.sum_owner))
+                    assert owner.red
+                    owner.launches.append(t)
                 if current:
                     self.current = current.op
                     assert read(d.context_q) == current.owner, (t, self.current)
                     assert read(d.rm_q) == current.op.rm
+                    if self.rolling and current.restart and state == 4:
+                        current.canceled = False
+                        current.restart = False
                     if self.rolling and state in (2, 3, 8, 15):
                         expected = current.op.rolls() and not current.canceled
                         assert read(d.roll_q) == expected, (
@@ -414,10 +453,24 @@ class Bench:
                             self.misses.append(t)
                         if read(d.roll_cancel):
                             current.canceled = True
+                            current.restart = True
                             self.cancels.append(t)
-                    if state == 15:
+                    if state == 15 and current.red:
+                        assert self.sum_unit and not lane
                         beat = current.expected_beats[current.steps]
-                        assert idx & ~1 == beat, (
+                        assert idx & ~(current.beat_width - 1) == beat
+                        assert active == current.active.get(beat, 0)
+                        for lane_index in range(self.lanes):
+                            if active >> lane_index & 1:
+                                assert (
+                                    read(d.stream_a_q) >> (64 * lane_index) & MASK64
+                                    == current.operands[beat + lane_index][0]
+                                )
+                        if step:
+                            current.steps += 1
+                    elif state == 15:
+                        beat = current.expected_beats[current.steps]
+                        assert idx & ~(current.beat_width - 1) == beat, (
                             t,
                             idx,
                             beat,
@@ -445,16 +498,12 @@ class Bench:
                             assert slots
                             self.total_stalls += 1
                         if lane:
-                            # An exclusive divide has an iterative return contract.
-                            last = (
-                                -1 if current.op.name == "div" else t + current.latency
-                            )
+                            last = t + current.latency
                             assert last not in returns
                             returns[last] = (current, beat, lane)
-                            if last != -1:
-                                writes[last + 1] = current
+                            writes[last + 1] = current
                             current.debt += 1
-                            for lane_index in range(2):
+                            for lane_index in range(self.lanes):
                                 if lane >> lane_index & 1:
                                     a, b, c = current.operands[beat + lane_index]
                                     if current.op.name in (
@@ -500,7 +549,7 @@ class Bench:
                                         assert (
                                             read(d.stream_c_q) >> shift & MASK64 == ec
                                         ), (t, idx, current.op, lane_index, ec)
-                    if lane or ordered:
+                    if lane or (ordered and not self.sum_unit):
                         current.launches.append(t)
                     if read(d.producer_finish):
                         assert current.steps == current.expect_steps(), (
@@ -508,15 +557,23 @@ class Bench:
                             current.op,
                             current.steps,
                         )
-                        if current.red:
+                        if current.red and not self.sum_unit:
                             assert len(current.launches) == current.last
                         current.finished = True
                         current = None
                 else:
-                    assert not lane and not ordered and not step
+                    assert not lane and not step and (self.sum_unit or not ordered)
                 if take:
                     assert current is None
-                    current = Record(self.model, ops[p], p, t, rolling=self.rolling)
+                    current = Record(
+                        self.model,
+                        ops[p],
+                        p,
+                        t,
+                        rolling=self.rolling,
+                        lanes=self.lanes,
+                        owner_base=owner_base,
+                    )
                     records.append(current)
                     pending.append(current)
                     assert len(pending) <= 3
@@ -524,15 +581,13 @@ class Bench:
                 assert read(d.tag_count_q) == len(returns) - int(
                     bool(lane and state == 15)
                 )
-                if -1 in returns and read(d.lane_returns):
-                    assert len(returns) == 1
-                    returns[t] = returns.pop(-1)
-                    writes[t + 1] = returns[t][0]
                 if t in returns:
                     item, beat, slots = returns.pop(t)
+                    if item.op.name == "div":
+                        assert not returns
                     assert read(d.lane_returns) == slots
                     flags = 0
-                    for lane_index in range(2):
+                    for lane_index in range(self.lanes):
                         if slots >> lane_index & 1:
                             width = geometry(item.op.name, item.op.sew)[1]
                             result = read(d.lane_results) >> (64 * lane_index) & (
@@ -556,6 +611,9 @@ class Bench:
                 else:
                     assert not read(d.stream_result)
                 assert read(d.stream_we_q) == (t in writes)
+                if self.sum_unit:
+                    assert read(d.serial_we_q) == (sum_write is not None)
+                    assert we == (int(t in writes) + int(sum_write is not None))
             if we:
                 addr, be, data = read(d.o_waddr), read(d.o_wbe), read(d.o_wdata)
                 byte_mask = enabled_bytes(be)
@@ -564,12 +622,21 @@ class Bench:
                 if reset:
                     self.reset_writes += 1
                 else:
-                    item = pending[0]
-                    if not item.red:
-                        assert writes.pop(t) is item
+                    # Lane writes can pass an older detached sum. Match
+                    # each port to its scheduled owner, then retire in order.
+                    if t in writes:
+                        item = writes.pop(t)
+                        assert item in pending and not item.red
+                        assert item is pending[0] or (self.sum_unit and pending[0].red)
                         assert read(d.stream_context_q) == item.owner
                         item.debt -= 1
                         assert item.debt >= 0
+                    else:
+                        item = pending[0] if sum_write is None else sum_write
+                        assert item.red and item in pending
+                        assert read(d.serial_context) == item.owner
+                        if self.sum_unit:
+                            assert len(item.launches) == len(item.operands)
                     addr_ref, be_ref, data_ref = item.writes.popleft()
                     assert (addr, be) == (addr_ref, be_ref), (
                         t,
@@ -587,7 +654,15 @@ class Bench:
                         (diff & -diff).bit_length() // 8,
                     )
                     item.write_edges.append(t)
+            sum_write = None
+            if self.sum_unit and not reset and read(d.sum_take):
+                sum_write = next(r for r in pending if r.owner == read(d.sum_owner))
+                assert sum_write.red and sum_write.finished
+                assert read(d.sum_flags) == sum_write.flags
             if reset:
+                # At 512 a reset can precede the second acceptance. The
+                # instruction number continues but the next owner is zero.
+                owner_base = p
                 current = None
                 self.model.regs = memory.copy()
                 returns.clear()
@@ -617,8 +692,15 @@ class Bench:
             if pending:
                 wr = rw = 0
                 for r in pending:
-                    rw |= pins[r.number]["i_rw_mask"]
-                    wr |= pins[r.number]["i_wr_mask"]
+                    # A finished producer releases its sources. Its
+                    # destination stays reserved through the final write.
+                    mask = pins[r.number]["i_wr_mask"]
+                    wr |= mask
+                    rw |= (
+                        mask
+                        if self.sum_unit and r.finished
+                        else pins[r.number]["i_rw_mask"]
+                    )
                 assert (read(d.o_rw_mask), read(d.o_wr_mask)) == (rw, wr)
             if p == len(ops) and not pending and (reset_at is None or t >= reset_at):
                 assert not returns and not writes
@@ -660,7 +742,7 @@ def stream(name: str, sew: int, lm: int, i: int, **kwargs: Any) -> Op:
         name,
         sew=sew,
         lm=lm,
-        vl=256 * lm // sew,
+        vl=VLEN * lm // sew,
         vs2=8,
         vs1=0,
         vd=16 + 8 * (i % 2),
@@ -683,19 +765,26 @@ async def measure(
     first = records[0]
     op = first.op
     if op.vm and op.vl and not op.start and first.launches:
-        if first.red:
+        if first.red and b.sum_unit:
+            # Beat zero transfers at +4. The adder accepts the first
+            # element one clock later. vec_ordered_sum feeds back after
+            # three clocks for H and four clocks for S or D.
+            gap = {16: 3, 32: 4, 64: 4}[op.sew]
+            expected = [5 + gap * i for i in range(op.vl)]
+        elif first.red:
             gap, extra = (20, 4) if op.sew == 16 else (4, 7)
             expected = [
-                10 + gap * i + extra * (i // (256 // op.sew)) for i in range(op.vl)
+                10 + gap * i + extra * (i // (VLEN // op.sew)) for i in range(op.vl)
             ]
         else:
             aw, dw, _, _ = geometry(op.name, op.sew)
-            short_roll = b.rolling and op.rolls() and max(aw, dw) == 64
+            beats = VLEN // (first.beat_width * max(aw, dw))
+            short_roll = b.rolling and op.rolls() and beats == 2
             first_launch = 5 if short_roll else 4
             refill = 0 if b.rolling and op.rolls() else 3 if aw == dw else 4
             expected = [
-                first_launch + k + refill * (k // (128 // max(aw, dw)))
-                for k in range((op.vl + 1) // 2)
+                first_launch + k + refill * (k // beats)
+                for k in range(len(first.expected_beats))
             ]
             assert first.write_edges == [x + first.latency + 1 for x in expected], (
                 name,
@@ -741,7 +830,7 @@ async def measurements(dut: Any) -> None:
                     b,
                     key + ".mask",
                     [replace(o, vm=0, vs1=8 if lm == 8 else 4) for o in subset],
-                    mask=int("9621a507" * 8, 16),
+                    mask=int("9621a507" * FP32_PER_REG, 16),
                 )
                 await measure(b, key + ".tu", [replace(o, vl=o.vl - 1) for o in subset])
                 if name != "redosum":
@@ -796,8 +885,8 @@ async def mixed_trains(dut: Any) -> None:
                 name = rng.choice(STREAM + ("nmacc", "cvt20", "add", "macc", "wmacc"))
                 aw, dw, _, _ = geometry(name, sew)
                 lm = rng.choice((1, 2, 4, 8) if aw == dw else (1, 2, 4))
-                vmax = 256 * lm // sew
-                width = 256 // max(aw, dw)
+                vmax = VLEN * lm // sew
+                width = VLEN // max(aw, dw)
                 vl = rng.choice(
                     [
                         v
@@ -865,7 +954,7 @@ async def mixed_trains(dut: Any) -> None:
         assert b.stats["done"] == 1024 and len(modes) == 5 and len(types) == 16
         total += b.stats["active"]
         emit("seed", seed=seed, inputs=b.digest.hexdigest(), **b.stats)
-    assert total == 45937
+    assert total == {256: 45937, 512: 82966}[VLEN]
 
 
 @cocotb.test()
@@ -873,7 +962,7 @@ async def boundaries(dut: Any) -> None:
     """Hit mask, restart, alias, exception, reset and late-register hazards."""
     b = Bench(dut)
     for sew, name in ((32, "add"), (16, "macc"), (16, "wmacc"), (32, "wmacc")):
-        width = 256 // geometry(name, sew)[1]
+        width = VLEN // geometry(name, sew)[1]
         for pattern in range(64):
             words = image(pattern, (pattern << (width - 4)) | (1 if width > 4 else 0))
             op = Op(name, sew=sew, lm=2, vl=width + 2, vm=0)
@@ -884,9 +973,9 @@ async def boundaries(dut: Any) -> None:
                 await b.run([op], image(vl, mask))
                 if not mask:
                     assert not b.writes and b.reports[0][1] == 0
-                if name == "add" and vl == 9:
+                if name == "add" and vl == width + 1:
                     later = [(r, be) for t, r, be in b.writes if r == 17]
-                    assert later == ([(17, 15)] if mask & (1 << 8) else [])
+                    assert later == ([(17, 15)] if mask & (1 << width) else [])
         for start in (
             1,
             width - 1,
@@ -904,32 +993,38 @@ async def boundaries(dut: Any) -> None:
             else:
                 assert not b.writes and not b.steps
     # A dependency only in the second source word, even on short heads.
-    for vl in (8, 9, 16):
+    n = FP32_PER_REG
+    for vl in (n, n + 1, 2 * n):
         words = image(71)
-        words[2] = words[3] = int("3f800000" * 8, 16)
+        words[2] = words[3] = int("3f800000" * FP32_PER_REG, 16)
         words[4] = words[5] = words[9] = 0
         records = await b.run(
             [
-                Op("add", vl=8, vd=9, vs2=2, vs1=3),
+                Op("add", vl=n, vd=9, vs2=2, vs1=3),
                 Op("add", lm=2, vl=vl, vd=16, vs2=8, vs1=4),
             ],
             words,
         )
-        assert records[1].edge == records[0].write_edges[-1] == 17
+        assert (
+            records[1].edge
+            == records[0].write_edges[-1]
+            == 4 + n // 2 + records[0].latency
+        )
         assert records[1].op.pins()["i_rw_mask"] == 0x30330
+        refill = 3 if vl > n and not b.rolling else 0
         assert (
             b.writes[-1][0]
-            == ({8: 34, 9: 35, 16: 38} if b.rolling else {8: 34, 9: 38, 16: 41})[vl]
+            == records[1].edge + 4 + (vl + 1) // 2 + records[1].latency + refill
         )
-        if vl == 16:
-            assert b.model.regs[17] == int("40000000" * 8, 16)
+        if vl == 2 * n:
+            assert b.model.regs[17] == int("40000000" * FP32_PER_REG, 16)
         emit("v9", vl=vl, pops=[r.edge for r in records], writes=b.writes)
     # Signaling NaN in an empty penultimate pair, then only lane zero at v17.
-    words = image(81, 0x10F)
-    words[8] = (0x7F800001 << 128) | 0x40000000
+    words = image(81, (1 << n) | 15)
+    words[8] = (0x7F800001 << (VLEN - 128)) | 0x40000000
     words[9] = 0x3F800000
     words[4] = words[5] = 0
-    await b.run([Op("add", lm=2, vm=0, vl=9, vs1=4)], words)
+    await b.run([Op("add", lm=2, vm=0, vl=n + 1, vs1=4)], words)
     assert b.model.elem(17, 0, 32) == 0x3F800000 and b.reports[0][1] == 0
     assert b.writes[-1][1:] == (17, 15)
     for lm in (1, 2, 4):
@@ -939,7 +1034,7 @@ async def boundaries(dut: Any) -> None:
                     Op(
                         name,
                         sew=16,
-                        vl=16 * lm,
+                        vl=2 * n * lm,
                         lm=lm,
                         vd=16,
                         vs1=8,
@@ -951,15 +1046,15 @@ async def boundaries(dut: Any) -> None:
     for sew, fractional in ((16, 0.25), (16, 0.5), (32, 0.5)):
         for name in STREAM:
             await b.run(
-                [Op(name, sew=sew, lm=fractional, vl=int(fractional * 256 // sew))],
+                [Op(name, sew=sew, lm=fractional, vl=int(fractional * VLEN // sew))],
                 image(912),
             )
     for sew in (16, 32):
         for name in STREAM:
             for vf in (False,) if name == "cvt12" else (False, True):
                 for lm in (1, 2, 4, 8) if name in ("macc", "mul", "add") else (1, 2, 4):
-                    width = 256 // geometry(name, sew)[1]
-                    vmax = 256 * lm // sew
+                    width = VLEN // geometry(name, sew)[1]
+                    vmax = VLEN * lm // sew
                     lengths = (
                         0,
                         1,
@@ -1007,58 +1102,94 @@ async def boundaries(dut: Any) -> None:
         for mask in (0, ALL):
             words = image(19, mask)
             words[24] = 0x7C01 if sew == 16 else 0x7F800001
-            await b.run([Op("redosum", sew=sew, vl=256 * 2 // sew, lm=2, vm=0)], words)
+            await b.run([Op("redosum", sew=sew, vl=VLEN * 2 // sew, lm=2, vm=0)], words)
             if not mask:
                 assert b.model.elem(16, 0, sew) == words[24] and b.reports[0][1] == 0
     words = [0] * 32
-    words[8] = (0x4B800000 << 192) | (0x3F800000 << 224)
+    words[8] = (0x4B800000 << (VLEN - 64)) | (0x3F800000 << (VLEN - 32))
     words[9] = 0xCB800000 | (0xBF800000 << 32)
-    await b.run([Op("redosum", vl=10, lm=2)], words)
+    await b.run([Op("redosum", vl=n + 2, lm=2)], words)
     assert b.model.elem(16, 0, 32) == 0xBF800000 and b.reports[0][1] == 1
     # Adjacent owners round the same halfway value differently.
     words = [0] * 32
-    words[8] = words[9] = int("3f800000" * 8, 16)
-    words[4] = words[5] = int("33800000" * 8, 16)
+    words[8] = words[9] = int("3f800000" * FP32_PER_REG, 16)
+    words[4] = words[5] = int("33800000" * FP32_PER_REG, 16)
     await b.run(
-        [Op("add", lm=2, vl=16, vs1=4, vd=v, rm=r) for v, r in ((16, 0), (24, 3))],
+        [Op("add", lm=2, vl=2 * n, vs1=4, vd=v, rm=r) for v, r in ((16, 0), (24, 3))],
         words,
     )
-    assert b.model.regs[17] == int("3f800000" * 8, 16)
-    assert b.model.regs[25] == int("3f800001" * 8, 16)
+    assert b.model.regs[17] == int("3f800000" * FP32_PER_REG, 16)
+    assert b.model.regs[25] == int("3f800001" * FP32_PER_REG, 16)
     assert [f for _, f in b.reports] == [1, 1]
     words = [0] * 32
-    words[11] = 0x7F800001 << 224
-    words[4] = words[5] = words[6] = words[7] = int("3f800000" * 8, 16)
+    words[11] = 0x7F800001 << (VLEN - 32)
+    words[4] = words[5] = words[6] = words[7] = int("3f800000" * FP32_PER_REG, 16)
     await b.run(
-        [Op("add", vl=32, lm=4, vs1=4), Op("mul", vl=32, lm=4, vd=24, vs2=4, vs1=4)],
+        [
+            Op("add", vl=4 * n, lm=4, vs1=4),
+            Op("mul", vl=4 * n, lm=4, vd=24, vs2=4, vs1=4),
+        ],
         words,
     )
     assert [f for _, f in b.reports] == [16, 0]
     words = [0] * 32
-    words[5], words[9] = 0x4000 << 240, 0x7BFF << 240
+    words[5], words[9] = 0x4000 << (VLEN - 16), 0x7BFF << (VLEN - 16)
     words[12], words[14] = 1, 0x3800
     words[2] = 0x3F800000
-    await b.run(
+    mul_a, mul_b, add, div = await b.run(
         [
-            Op("mul", sew=16, vl=32, lm=2, vs1=4, vs2=8),
-            Op("mul", sew=16, vl=32, lm=2, vs1=14, vs2=12, vd=24),
+            Op("mul", sew=16, vl=4 * n, lm=2, vs1=4, vs2=8),
+            Op("mul", sew=16, vl=4 * n, lm=2, vs1=14, vs2=12, vd=24),
             Op("add", vl=8, vs1=3, vs2=2),
             Op("div", vl=1, vs1=3, vs2=2),
         ],
         words,
     )
     assert [f for _, f in b.reports] == [5, 3, 0, 8]
-    assert [t for t, _ in b.reports] == (
-        [37, 57, 61, 103] if b.rolling else [40, 63, 67, 109]
-    )
+    # Four clocks to the first pair, two rows of pairs and one optional
+    # same-width refill. The exclusive divide waits for the add write.
+    span = 4 + 2 * n + (0 if b.rolling else 3)
+    add_done = 2 * span + 4 + 4 + add.latency
+    assert [r.edge for r in (mul_a, mul_b, add, div)] == [0, span, 2 * span, add_done]
+    assert [t for t, _ in b.reports] == [
+        span + mul_a.latency,
+        2 * span + mul_b.latency,
+        add_done,
+        add_done + 4 + div.latency + 1,
+    ]
     emit("flags", reports=b.reports)
     words = [0] * 32
     words[0] = 1
     words[8], words[4] = 0x3F800000 << 32, 0x33800000 << 32
-    await b.run([Op("add", vl=16, lm=2, vm=0, vs1=4)], words)
+    await b.run([Op("add", vl=2 * n, lm=2, vm=0, vs1=4)], words)
     assert b.reports[0][1] == 0
     # Reset in setup, at swaps, with both slots live and while writes land.
-    for t in (1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 19, 20, 22, 25, 26, 27, 28):
+    resets: tuple[int, ...] = (
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        15,
+        16,
+        17,
+        19,
+        20,
+        22,
+        25,
+        26,
+        27,
+        28,
+    )
+    # With two lanes and sixteen FP32 elements, the first swap is at
+    # +4+6 and the second producer can be accepted at +4+16.
+    if VLEN == 512:
+        resets += (10, 21, 30)
+    for t in resets:
         ops = [stream("macc", 32, 2, 0)]
         if t >= 19:
             ops.append(stream("macc", 32, 2, 1))
@@ -1147,19 +1278,19 @@ async def masked_tails(dut: Any) -> None:
         ALL,
         1,
         *(
-            int(pattern * (64 // len(pattern)), 16)
+            int(pattern * (VLEN // 4 // len(pattern)), 16)
             for pattern in ("55", "aa", "9621a507", "33", "cc")
         ),
     ]
     for sew in (16, 32):
         for name in STREAM:
             aw, dw, _, _ = geometry(name, sew)
-            width = 256 // max(aw, dw)
+            width = VLEN // max(aw, dw)
             for vf in (False,) if name == "cvt12" else (False, True):
                 for lm in (0.25, 0.5, 1, 2, 4, 8):
                     if lm * 64 < sew or lm * dw > 8 * sew:
                         continue
-                    vmax = int(256 * lm // sew)
+                    vmax = int(VLEN * lm // sew)
                     sizes = {0, 1, 2, 24, 40, 47, 48, 49, vmax - 1, vmax}
                     for boundary in (width // 2, *range(width, vmax + 1, width)):
                         sizes.update(range(boundary - 1, boundary + 2))
@@ -1211,9 +1342,9 @@ async def masked_tails(dut: Any) -> None:
 
 @cocotb.test()
 async def expanded_roll_ops(dut: Any) -> None:
-    """Verify SEW=64, all same-width/widening streaming ops, and narrowing exclusion."""
+    """Verify SEW=64, all same-width/widening streaming ops, and non-BF16 narrowing exclusion."""
     b = Bench(dut)
-    # SEW=64 same-width streaming ops (roll_short=1, 2 pairs/group)
+    # SEW=64 spans two or four pairs per register.
     for idx, name in enumerate(
         (
             "add",
@@ -1242,9 +1373,9 @@ async def expanded_roll_ops(dut: Any) -> None:
         )
     ):
         ops = [
-            Op(name, sew=64, lm=8, vl=32, vd=16, vs2=8, vs1=0),
-            Op(name, sew=64, lm=8, vl=5, vd=24, vs2=8, vs1=0),
-            Op(name, sew=64, lm=4, vl=15, vd=16, vs2=8, vs1=4, vm=0),
+            Op(name, sew=64, lm=8, vl=VLEN // 8, vd=16, vs2=8, vs1=0),
+            Op(name, sew=64, lm=8, vl=VLEN // 64 + 1, vd=24, vs2=8, vs1=0),
+            Op(name, sew=64, lm=4, vl=VLEN // 16 - 1, vd=16, vs2=8, vs1=4, vm=0),
         ]
         if not name.startswith("cvt") and name != "class":
             ops.append(
@@ -1252,14 +1383,14 @@ async def expanded_roll_ops(dut: Any) -> None:
                     name,
                     sew=64,
                     lm=4,
-                    vl=16,
+                    vl=VLEN // 16,
                     vd=24,
                     vs2=8,
                     scalar_form=True,
                     scalar=0x3FF0000000000000,
                 )
             )
-        await b.run(ops, image(2000 + idx, int("a596c33c" * 8, 16)))
+        await b.run(ops, image(2000 + idx, int("a596c33c" * FP32_PER_REG, 16)))
     # rsub.vf at SEW=16, 32, 64
     for sew in (16, 32, 64):
         await b.run(
@@ -1268,7 +1399,7 @@ async def expanded_roll_ops(dut: Any) -> None:
                     "rsub",
                     sew=sew,
                     lm=4,
-                    vl=4 * 256 // sew,
+                    vl=4 * VLEN // sew,
                     vd=16,
                     vs2=8,
                     scalar_form=True,
@@ -1299,7 +1430,7 @@ async def expanded_roll_ops(dut: Any) -> None:
                 "cvt15",
             )
         ):
-            vl_full = 4 * 256 // sew
+            vl_full = 4 * VLEN // sew
             vs2_base = 8
             vs1_base = 4
             ops = [
@@ -1328,8 +1459,10 @@ async def expanded_roll_ops(dut: Any) -> None:
                         scalar=0xFFFFFFFFFFFF3C00 if sew == 16 else 0xFFFFFFFF3F800000,
                     )
                 )
-            await b.run(ops, image(2200 + sew * 100 + idx, int("9621a507" * 8, 16)))
-    # Narrowing conversions (aw > dw) MUST stay strictly excluded from rolling
+            await b.run(
+                ops, image(2200 + sew * 100 + idx, int("9621a507" * FP32_PER_REG, 16))
+            )
+    # Keep non-BF16 narrowing conversions off the read-ahead path.
     for sew in (16, 32):
         for name in (
             "cvt16",
@@ -1341,7 +1474,7 @@ async def expanded_roll_ops(dut: Any) -> None:
             "cvt22",
             "cvt23",
         ):
-            op = Op(name, sew=sew, lm=4, vl=4 * 256 // sew, vd=16, vs2=8)
+            op = Op(name, sew=sew, lm=4, vl=4 * VLEN // sew, vd=16, vs2=8)
             assert not op.rolls()
             await b.run([op], image(2400 + sew + int(name[3:])))
     # Measure warm issue throughput on newly rolling shapes (16 back-to-back ops)
@@ -1360,7 +1493,7 @@ async def expanded_roll_ops(dut: Any) -> None:
                 name,
                 sew=sew,
                 lm=lm,
-                vl=lm * 256 // sew,
+                vl=lm * VLEN // sew,
                 vd=16 + 8 * (i % 2),
                 vs2=8,
                 vs1=4 if name == "wadd_w" else 0,

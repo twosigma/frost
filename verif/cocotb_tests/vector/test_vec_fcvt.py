@@ -14,7 +14,8 @@
 
 """Check the vector conversion blocks bit for bit against Berkeley SoftFloat.
 
-The reference is Spike's build of SoftFloat in the frost image
+Narrowing also checks explicit result bits and flags at the tininess boundary.
+The random reference is Spike's build of SoftFloat in the frost image
 (/usr/local/lib/libsoftfloat.so), called through ctypes: fN_to_iM and
 fN_to_uiM (with exact set, so inexact results raise NX) for vec_f2i, i32,
 ui32, i64 and ui64_to_fN for vec_i2f (narrower integers extended first,
@@ -160,7 +161,7 @@ def setup(dut: Any) -> tuple[Callable[[], tuple[dict[str, int], int, int]], int]
 
 @cocotb.test()
 async def test_vec_fcvt_softfloat(dut: Any) -> None:
-    """Random conversions against SoftFloat, in bursts with bubbles."""
+    """Check narrowing at the tininess boundary and random conversions against SoftFloat."""
     gen, latency = setup(dut)
     ports = [p for p in ("i_signed", "i_rm", "i_a") if hasattr(dut, p)]
     Clock(dut.i_clk, 2, unit="ns").start()
@@ -173,13 +174,27 @@ async def test_vec_fcvt_softfloat(dut: Any) -> None:
     await FallingEdge(dut.i_clk)
     dut.i_rst.value = 0
 
-    count = 40000
+    directed: list[tuple[dict[str, int], int, int]] = []
+    if dut._name == "vec_f2f" and len(dut.i_a) > len(dut.o_result):
+        # At this tie, rounding with an unbounded exponent first carries
+        # into the normal range. RNE produces the same bits on either
+        # side, but only the lower neighbor raises UF as well as NX.
+        dw = len(dut.o_result)
+        tie = {16: 0x387F_F000, 32: 0x380F_FFFF_F000_0000}[dw]
+        normal = 1 << FRAC[dw]
+        for a in (tie - 1, tie, tie + 1):
+            flags = 3 if a < tie else 1
+            directed.append(({"i_rm": 0, "i_a": a}, normal, flags))
+            # Round to odd jams all three to the largest subnormal.
+            directed.append(({"i_rm": 5, "i_a": a}, normal - 1, 3))
+
+    count = 40000 + len(directed)
     pending: dict[int, tuple[dict[str, int], int, int]] = {}
     mismatches = []
     checked = 0
     for cycle, index in enumerate(issue_slots(count, latency)):
         if index is not None:
-            inputs, r, f = gen()
+            inputs, r, f = directed[index] if index < len(directed) else gen()
             dut.i_valid.value = 1
             for p, value in inputs.items():
                 getattr(dut, p).value = value
@@ -206,6 +221,9 @@ async def test_vec_fcvt_softfloat(dut: Any) -> None:
     for m in mismatches[:20]:
         dut._log.error(m)
     assert not mismatches, (
-        f"{len(mismatches)} of {checked} conversions disagreed with SoftFloat"
+        f"{len(mismatches)} of {checked} conversions had wrong bits or flags"
     )
-    dut._log.info(f"{checked} conversions matched SoftFloat")
+    dut._log.info(
+        f"{len(directed)} directed conversions passed, "
+        f"{checked - len(directed)} random conversions matched SoftFloat"
+    )

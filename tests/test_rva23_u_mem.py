@@ -32,7 +32,8 @@ def test_memory(tmp_path: Path) -> None:
     assert [r[4] for r in rows[7:10]] == [[4, 4, 9], [6, 6, 9], [6, 15, 9]]
     assert mem.memory(200, 1)[0][0] == 0xFFFFFFFF9BFEE1C4
     assert mem.memory(200, 4)[0][0] >> 32 == 0xFFFFFFFF
-    assert mem.memory(203, 6)[1] != mem.memory(203, 7)[1]
+    assert mem.memory(203, 6)[0][1] != mem.memory(203, 7)[0][1]
+    assert mem.memory(203, 6)[1] == mem.memory(203, 7)[1]
     assert mem.memory(204, 3)[1][:8] != mem.memory(204, 3)[1][64:72]
     linked(mem, tmp_path)
 

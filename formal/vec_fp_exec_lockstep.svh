@@ -16,17 +16,17 @@
 
 // verilog_syntax: parse-as-module-body
 
-// Lockstep induction relation for candidate vec_fp_exec caller-contract and
-// VRF read-timing verification across all FP instructions (excluding pipelined
-// estimates and kind-2 radix-4 divide/root operations vfdiv/vfrdiv/vfsqrt).
-// specialized_prove discharges payload equivalence of gold_vec_fp_lane vs
-// vec_fp_lane(.EXECUTOR_ONLY(1)) under the launch domain checked here, and
-// vec_ordered_sum_equiv discharges the ordered sums under the held-input and
-// non-overlap widening contract checked here. Keep all FSMs, context/forward/
-// tag queues, hazard checks, ready prediction and every lane and ordered-sum
-// valid/ready/latency state machine concrete. Share only completed payloads
-// when return strobes match, after asserting identical launch pins and domain
-// legality.
+// Caller induction for two instances of vec_fp_exec with estimates,
+// divide and square root excluded. In the ordinary mode both run
+// current control, including the same masked-beat scan. The launch
+// checks compare pins and both copies see a common payload on matching
+// lane and ordered-sum returns. This tests independence from early
+// read data and uninitialized state under the selected configuration.
+// In the compare/min/max and FP16 sum modes only dut runs. Return tags
+// require tracking the observed launches. Check the control protocol and
+// the initial min/max snapshot separately. This does not establish that
+// every required element launches or that all operands and writes are
+// correct. The standalone lane and sum checks have their own domains.
 wire lane0_ret_eq = gold.lane_returns[0] && dut.lane_returns[0];
 wire lane1_ret_eq = gold.lane_returns[1] && dut.lane_returns[1];
 wire ord_ret_eq = gold.ordered_valid && dut.ordered_valid;
@@ -56,6 +56,8 @@ endfunction
 
 // Active lane-control lockstep for both candidate lanes (u_lane and g_lane[1].u_lane).
 // Reuses the exact control/timing invariants verified in specialized_prove.
+// In compare/min-max mode only the DUT runs. The entry, two miscellaneous
+// stages and registered return account for every occupied calendar slot.
 wire lock_en = seen && !changed_mode;
 
 `define LANE_CTRL_LOCKSTEP(G_L, D_L, K_IDX) \
@@ -116,6 +118,19 @@ wire lock_en = seen && !changed_mode;
         assert (!G_L.result_valid && !D_L.result_valid); \
       if (G_L.wide_valid_q[1] && G_L.accept) \
         assert (G_L.entry_kind_q != 0 || G_L.widening); \
+    end else if (seen && changed_cmp_mm) begin \
+      assert (!exclusive[K_IDX] && !iter_out[K_IDX] && !iter_ret[K_IDX]); \
+      assert (D_L.u_div.state == 0 && !D_L.div_v); \
+      assert (due[K_IDX] == 66'({D_L.entry_valid_q, D_L.u_misc.s0_valid, \
+                                 D_L.misc_v, D_L.o_valid})); \
+      assert (remaining[K_IDX] == (due[K_IDX][3] ? 7'd3 : due[K_IDX][2] ? 7'd2 : \
+                                   due[K_IDX][1] ? 7'd1 : 7'd0)); \
+      if (D_L.entry_valid_q) assert (D_L.entry_kind_q == 1 && D_L.entry_dw_q != 0); \
+      assert (D_L.select_valid_q == 9'(due[K_IDX][2:1])); \
+      if (D_L.u_misc.s0_valid) \
+        assert (D_L.select_q[1][6:4] == 1 && D_L.select_q[1][1:0] == D_L.u_misc.fmt); \
+      if (D_L.misc_v) \
+        assert (D_L.select_q[0][6:4] == 1 && D_L.select_q[0][1:0] == D_L.misc_fmt); \
     end
 
 // Per-slot candidate lane control lockstep for both lanes (MetaDepth = 9).
@@ -244,6 +259,58 @@ wire [5:0] d_f6 = dut.insn_q[31:26];
 wire d_fp_ok = dut.insn_q[6:0] == 7'h57 && riscv_pkg::vector_fp_ok(dut.insn_q);
 wire d_is_cmp = d_fp_ok && d_f6 >= 6'h18 && d_f6 <= 6'h1f;
 wire d_is_mm = d_fp_ok && dut.insn_q[14:12] == 3'd1 && (d_f6 == 6'h05 || d_f6 == 6'h07);
+// Both copies use the same masked-beat scan. Compute each pair
+// directly from the mask at SNAP and the saved element range.
+logic [4*Bytes-1:0] snap_live;
+logic [2*Bytes-1:0] snap_pairs;
+always_comb begin
+  for (int unsigned e = 0; e < 4 * Bytes; e++)
+  snap_live[e] = data[3][e] && e >= dut.idx_q && e < dut.limit_q;
+  for (int j = 0; j < 2 * Bytes; j++) snap_pairs[j] = snap_live[2*j] || snap_live[2*j+1];
+end
+always_comb begin
+  // PRE captures the larger of the two element widths. It bounds
+  // the number of pairs included in the group scan during SNAP.
+  if (seen && !changed_mode && dst inside {5'd2, 5'd3} && dut.mask_skip_q)
+    p_snap_width : assert (dut.group_width == dut.widest_d);
+  if (seen && !changed_mode && dst == 5'd3 && dut.mask_skip_q) begin
+    p_snap_pairs : assert (dut.snap_beats == snap_pairs);
+    p_snap_any : assert (dut.snap_any_active == (|snap_live));
+  end
+end
+
+// Check the first capture directly against the valid port data. The
+// other executor is held in reset in this mode. Min/max starts at zero.
+wire mm_sample = seen && changed_cmp_mm && dst == 5'd3 && d_is_mm && dut.vl_q != 0;
+wire [63:0] seed = dut.sew_q == 1 ? 64'(data[1][15:0]) :
+    dut.sew_q == 2 ? 64'(data[1][31:0]) : data[1][63:0];
+wire [1:0] first_active = {dut.vl_q > 1, 1'b1} & ({2{dut.insn_q[25]}} | data[3][1:0]);
+// Record the values on the valid read edge and compare the resulting
+// state directly, including at the first frame of an induction step.
+logic sample_q;
+logic [63:0] seed_q;
+logic [VLEN-1:0] v0_q;
+logic [1:0] first_q;
+always @(posedge i_clk) begin
+  if (i_rst) sample_q <= 0;
+  else sample_q <= mm_sample;
+  seed_q <= seed;
+  v0_q <= data[3];
+  first_q <= first_active;
+end
+always_comb begin
+  if (seen && changed_cmp_mm && d_is_mm && dst inside {5'd1, 5'd2, 5'd3}) begin
+    p_mm_rows :
+    assert (dut.o_raddr[0] == dut.insn_q[24:20] &&
+        dut.o_raddr[1] == dut.insn_q[19:15] && dut.o_raddr[3] == 5'd0);
+  end
+  if (seen && sample_q) begin
+    p_mm_seed : assert (dut.mm_active_q && dut.mm_cnt_q == 1 && dut.mm_acc_q[0] == seed_q);
+    p_mm_mask : assert (dut.mask_q == v0_q);
+    p_mm_first : assert (dut.stream_active_q == first_q);
+    if (dut.u_lane.i_valid && $onehot(first_q)) p_mm_operand : assert (dut.u_lane.i_b == seed_q);
+  end
+end
 wire [3:0] mm_due_pop = 4'(due[0][0]) + 4'(due[0][1]) + 4'(due[0][2]) + 4'(due[0][3]) +
     4'(due[1][0]) + 4'(due[1][1]) + 4'(due[1][2]) + 4'(due[1][3]);
 wire [65:0] beat_union = due[0] | due[1];
@@ -288,6 +355,12 @@ always_comb begin
   has0 = 1'b0;
   has1 = 1'b0;
   h = 1'b0;
+  // Divide and square root are excluded in every caller mode. Neither
+  // executor can start an iterative beat or retain a partial return.
+  if (seen) begin
+    assert (!gold.iter_flight_q && gold.iter_done_q == '0);
+    assert (!dut.iter_flight_q && dut.iter_done_q == '0);
+  end
   if (lock_en) begin
     // State bounds and always-live control registers.
     assert (gst <= 17 && gst != 16);
@@ -314,6 +387,12 @@ always_comb begin
       assert (gold.o_ready && !gold.o_we && !gold.o_flags_valid &&
               gold.o_wr_mask == 32'd0 && gold.o_rw_mask == 32'd0);
     assert (gold.tag_count_q <= 32 && gold.tag_tail_q == 5'(gold.tag_head_q + gold.tag_count_q));
+    assert (gold.tag_present_q == (gold.tag_count_q != 0) &&
+            dut.tag_present_q == (dut.tag_count_q != 0));
+    assert (gold.tag_room_q == (gold.tag_count_q < 6'd32) &&
+            dut.tag_room_q == (dut.tag_count_q < 6'd32));
+    assert (gold.tag_forward_q == ({2{gold.tag_present_q}} & gold.forwardable_q) &&
+            dut.tag_forward_q == ({2{dut.tag_present_q}} & dut.forwardable_q));
     assert ({gold.stream_we_q, gold.broadcast_pending_q, gold.ordered_more_q,
              gold.feedback_q, gold.feedback_active_q, gold.prefetch_age_q,
              gold.prepare_forward_q, gold.query_valid_q, gold.prefetch_insn_q,
@@ -444,7 +523,7 @@ always_comb begin
     if (gold.ordered_launch)
       assert (gold.u_ordered_sum.widen_valid_q == 0 &&
               gold.u_ordered_sum.g_format[2].u_add.valid_q[2:0] == 0 &&
-              gold.u_ordered_sum.g_format[3].u_add.valid_q[3:0] == 0);
+              gold.u_ordered_sum.g_format[3].u_add.valid_q[2:0] == 0);
     // A widening request holds its operands and rounding mode from the request
     // through the cycle that returns its result, and no request starts in that
     // time. It is in the two-cycle conversion until its addition starts and in
@@ -625,7 +704,16 @@ always_comb begin
         if (gold.lane_kind_q inside {1, 2}) assert (gold.dw != 0);
         if (gold.lane_kind_q == 2) assert (!gold.u_contexts.overlap_q[gold.context_q]);
       end
-      if (gst >= 4) begin
+      // Scalar inserts bypass the register snapshots and operand muxes.
+      if (gst != 1 && gold.scalar_move) begin
+        assert (gold.idx_q == 0 && gold.limit_q <= 1);
+        assert (gold.idx_done_q == (gold.limit_q == 0));
+        assert (gold.idx_done_q ? gst == 4 : (gst inside {12, 13}) && gold.write_q);
+        assert (!gold.flags_q && !dut.flags_q);
+        assert (gold.result_q == gold.scalar_element_q && dut.result_q == dut.scalar_element_q);
+        assert (gold.result_q == dut.result_q);
+      end
+      if (gst >= 4 && !gold.scalar_move) begin
         assert (gold.mask_q == dut.mask_q);
       end
       if (gst == 17) begin
@@ -635,10 +723,11 @@ always_comb begin
                 {dut.broadcast_byte_q, dut.broadcast_limit_q, dut.broadcast_live_q,
                  dut.broadcast_last_q, dut.broadcast_pattern_q});
       end
-      if (gst inside {5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15})
+      if (!gold.scalar_move && (gst inside {5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}))
         assert (gold.source_idx_q == dut.source_idx_q);
-      if (gst inside {8, 9, 10, 11, 12, 13, 15}) assert (gold.regs_q == dut.regs_q);
-      if (gst inside {9, 10, 11, 12}) begin
+      if (!gold.scalar_move && (gst inside {8, 9, 10, 11, 12, 13, 15}))
+        assert (gold.regs_q == dut.regs_q);
+      if (!gold.scalar_move && (gst inside {9, 10, 11, 12})) begin
         assert ({gold.a_q, gold.b_q, gold.c_q, gold.active_q, gold.flags_q} ==
                 {dut.a_q, dut.b_q, dut.c_q, dut.active_q, dut.flags_q});
       end
@@ -900,7 +989,10 @@ always_comb begin
     assert (dst <= 5'd15 && !(dst inside {5'd9, 5'd10, 5'd11, 5'd12, 5'd13, 5'd14}));
     if (!REG_DATA) assert (dst != 5'd2 && dst != 5'd6);
     assert (dut.tag_count_q <= 6'd32 && dut.tag_tail_q == 5'(dut.tag_head_q + dut.tag_count_q));
-    assert (!dut.roll_q && !dut.force_addr_q && !dut.swapped_q &&
+    assert (dut.tag_present_q == (dut.tag_count_q != 0));
+    assert (dut.tag_room_q == (dut.tag_count_q < 6'd32));
+    assert (dut.tag_forward_q == ({2{dut.tag_present_q}} & dut.forwardable_q));
+    assert (!dut.roll_q && !dut.force_addr_q && !dut.swapped_q && !dut.mask_skip_q &&
             !dut.broadcast_pending_q && !dut.serial_we_q &&
             !dut.ordered_more_q && !dut.feedback_q && !dut.feedback_active_q &&
             dut.prefetch_age_q == 2'd0 &&
@@ -945,13 +1037,13 @@ always_comb begin
                 dut.scalar_form == dut.scalar_form_d &&
                 dut.aw == dut.sew_q && dut.bw == dut.sew_q && dut.dw == dut.sew_q &&
                 dut.group_width == dut.sew_q);
-      end
-      if (dst >= 5'd4) begin
+        // PRE latches the lane decode. SNAP can enter STREAM directly.
         assert (dut.lane_kind_q == 3'd1 && dut.lane_op_q == dut.lane_op &&
                 dut.swap_ab_q == dut.swap_ab && !dut.dest_a_q &&
                 dut.lane_latency == 5'd4 && dut.lane_readies == 2'b11 &&
-                dut.lane_readies_next == 2'b11 && dut.lane_ready_q == 2'b11);
+                dut.lane_readies_next == 2'b11);
       end
+      if (dst >= 5'd4) assert (dut.lane_ready_q == 2'b11);
       if (dst == 5'd15) assert (dut.order_ok_q);
     end
 
@@ -967,6 +1059,7 @@ always_comb begin
       if (!dut.cmp_reserved_q)
         assert (dut.tag_count_q == 6'd0 && dut.return_remaining_q == 5'd0 && beat_union == 66'd0);
       assert (dut.return_remaining_q == max_plus[4:0]);
+      if (dut.tag_count_q != 0) assert (dut.head_context_q == d_ctx);
       rank = 6'd0;
       for (int b = 0; b < 4; b++) begin
         if (beat_union[b]) begin
@@ -977,6 +1070,8 @@ always_comb begin
       end
       assert (dut.tag_count_q == rank);
     end else if (dut.redminmax_q) begin
+      // The in-flight count alone would also allow a lane swap.
+      p_mm_launch : assert (dut.lane_launch == (dut.mm_active_q ? dut.mm_l_launch : 2'b00));
       assert (!dut.cmp_q && !dut.cmp_reserved_q && !dut.cmp_prod_done_q &&
               !dut.stream_we_q && d_is_mm &&
               dut.tag_count_q == 6'd0 &&
@@ -989,7 +1084,7 @@ always_comb begin
         assert (dut.dw >= 2'd1 && dut.lane_kind_q == 3'd1 && dut.lane_op_q == dut.lane_op &&
                 dut.lane_latency == 5'd4 && dut.lane_readies == 2'b11 &&
                 dut.lane_readies_next == 2'b11 && dut.lane_ready_q == 2'b11);
-        assert (dut.mm_cnt_q <= 2'd3 && dut.mm_rem <= 2'd1 &&
+        assert (dut.mm_cnt_q <= 2'd3 && dut.g_redminmax.mm_rem <= 2'd1 &&
                 dut.mm_flt_q == mm_due_pop &&
                 (dut.mm_cnt_q != 2'd0 || dut.mm_flt_q != 4'd0));
       end else begin
@@ -1014,7 +1109,7 @@ always_comb begin
       end
     end
   end else if (seen && changed_fp16sum) begin
-    // Full caller, ordered-sum, and REG_DATA=1 invariants for FP16 sum
+    // Caller state, ordered-sum and address invariants for FP16 sum
     // reductions (vfredosum.vs, vfredusum.vs) executing in vec_ordered_sum.
     assert (dut.state <= 5'd13);
     if (!REG_DATA) assert (dut.state != 5'd2 && dut.state != 5'd6);
@@ -1023,6 +1118,7 @@ always_comb begin
             !dut.redminmax_q && !dut.mm_active_q && !dut.mm_prod_done_q &&
             dut.mm_flt_q == 4'd0 && !dut.mask_skip_q && !dut.stream_we_q &&
             !dut.broadcast_pending_q && dut.tag_count_q == 6'd0 &&
+            !dut.tag_present_q && dut.tag_room_q && dut.tag_forward_q == 2'b00 &&
             dut.return_remaining_q == 5'd0 && dut.lane_launch == 2'b00);
     assert (dut.idle_port_q == (dut.state == 5'd0) &&
             dut.bc_port_q == (dut.state == 5'd16) &&
@@ -1036,7 +1132,7 @@ always_comb begin
             dut.feedback_active_q == (dut.ordered_feedback && dut.active_q));
     assert (dut.u_ordered_sum.widen_valid_q == 2'd0 &&
             dut.u_ordered_sum.g_format[2].u_add.valid_q == 4'd0 &&
-            dut.u_ordered_sum.g_format[3].u_add.valid_q == 5'd0 &&
+            dut.u_ordered_sum.g_format[3].u_add.valid_q == 4'd0 &&
             $onehot0(
         dut.u_ordered_sum.g_format[1].u_add.valid_q
     ));

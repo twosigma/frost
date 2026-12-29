@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_dot_lane_cover]": {
-    "seconds": 7.211,
-    "source": "local-coverage-witnesses",
+    "seconds": 12.542,
+    "source": "local-vector-mul512",
     "memory_peak_bytes": 1395258164,
     "memory_source": "ci-50897768355",
     "observations": [
@@ -9,6 +9,24 @@
         "seconds": 6.127,
         "source": "local-coverage-witnesses",
         "peak_bytes": 330113024
+      },
+      {
+        "seconds": 12.542,
+        "source": "local-vector-mul512",
+        "memory_peak_bytes": 291450880,
+        "memory_source": "local-vector-mul512"
+      },
+      {
+        "seconds": 12.542,
+        "source": "local-vector-mul512",
+        "memory_peak_bytes": 1395258164,
+        "memory_source": "ci-50897768355"
+      },
+      {
+        "seconds": 6.659,
+        "source": "local-vector-packed-512",
+        "memory_peak_bytes": 213182055,
+        "memory_source": "local-vector-packed-512"
       }
     ]
   }

@@ -1,14 +1,20 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[pd_history_twin_prove]": {
-    "seconds": 23.607,
-    "source": "ci-51040281951",
+    "seconds": 72.607,
+    "source": "local-sv39-indirect",
     "memory_peak_bytes": 3278553908,
     "memory_source": "ci-50661477473",
     "observations": [
       {
         "seconds": 15.83,
         "source": "ci-46749865194"
+      },
+      {
+        "seconds": 23.607,
+        "source": "ci-51040281951"
       }
-    ]
+    ],
+    "parallel_workers": 4,
+    "process_group_peak_rss_bytes": 443432960
   }
 }

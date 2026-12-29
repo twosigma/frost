@@ -30,9 +30,9 @@
  *
  * With DYNAMIC_LIMIT = 1, i_limit (write clock domain, clamped to DEPTH)
  * lowers that cap to i_limit - READY_MARGIN words; i_limit = DEPTH gives the
- * fixed-limit behavior. The limit is quasi-static: its source changes it only
- * while the writer is idle or under a handshake, and the cap takes effect one
- * write-clock cycle later. With DYNAMIC_LIMIT = 0 the port is ignored.
+ * fixed-limit behavior. A change takes effect one write clock later.
+ * Queued words can exceed a reduced cap. The writer waits for synchronized
+ * occupancy to fall below it. With DYNAMIC_LIMIT = 0 the port is ignored.
  *
  * Resets are per side and synchronous in their domain. The write reset clears
  * the write pointer, the read-pointer synchronizer, and its decode; the read
@@ -304,23 +304,28 @@ module async_fifo #(
 
   logic [PtrBits-1:0] f_occupancy;
   assign f_occupancy = wptr_bin_q - rptr_bin_q;
-  // With DYNAMIC_LIMIT, i_limit is a constant in READY_MARGIN + 1 .. DEPTH (the real limit is
-  // quasi-static: it changes only while the writer is idle).
+  // Any ceiling includes the constant setting at that ceiling. Changes
+  // below it can leave earlier words above a newly lowered threshold.
   (* anyconst *) logic [PtrBits-1:0] f_limit;
+  logic [PtrBits-1:0] f_sampled_limit;
+  always @(posedge i_clk) f_sampled_limit <= i_limit;
   always_comb begin
     if (DYNAMIC_LIMIT) begin
       assume (f_limit > PtrBits'(READY_MARGIN) && f_limit <= PtrBits'(DEPTH));
-      assume (i_limit == f_limit);
+      assume (i_limit > PtrBits'(READY_MARGIN) && i_limit <= f_limit);
     end
   end
-  always_comb begin
-    if (DYNAMIC_LIMIT && f_rst_ready) begin
-      // The writer never takes occupancy past the limit less the margin.
-      f_limit_respected : assert (occupancy_w <= f_limit - PtrBits'(READY_MARGIN));
+  if (DYNAMIC_LIMIT) begin : gen_limit_check
+    always_comb begin
+      if (f_rst_ready)
+        f_limit_respected : assert (occupancy_w <= f_limit - PtrBits'(READY_MARGIN));
     end
   end
+  // Use the previous write-edge sample, including during a change.
+  wire [PtrBits-1:0] f_cap = DYNAMIC_LIMIT ? f_sampled_limit : PtrBits'(DEPTH);
   always_comb begin
     if (f_rst_ready) begin
+      p_limit_ready : assert (o_ready == (!i_rst && occupancy_w < f_cap - PtrBits'(READY_MARGIN)));
       // Never more words in the RAM than it holds, never a read of an
       // empty RAM (the synchronized write pointer only lags the true one).
       f_occupancy_bound : assert (f_occupancy <= PtrBits'(DEPTH));
@@ -384,13 +389,15 @@ module async_fifo #(
   always @(posedge i_clk) begin
     if (f_rst_ready) begin
       cover_staggered_reset_push : cover (!i_rst && o_rst && push);
+      cover_full_and_stalled :
+      cover (!i_rst && !o_rst && i_valid && !o_ready &&
+             (!DYNAMIC_LIMIT || f_sampled_limit == PtrBits'(DEPTH)) &&
+             f_occupancy == PtrBits'(DEPTH - READY_MARGIN));
     end
   end
   always @(posedge o_clk) begin
     if (f_rst_ready && !o_rst) begin
       cover_watched_delivered : cover (f_delivered);
-      // The writer stops READY_MARGIN below the RAM's capacity.
-      cover_full_and_stalled : cover ((f_occupancy == PtrBits'(DEPTH - READY_MARGIN)) && !i_ready);
       cover_staggered_reset_read_first : cover (i_rst && !o_rst);
       cover_wrap_watched_delivered : cover (f_delivered && (f_watch >= PtrBits'(DEPTH)));
       cover_skid_full : cover (&skid_valid_q);
@@ -399,13 +406,18 @@ module async_fifo #(
       cover_staggered_assert_rd_first : cover (f_saw_rd_first_skew && f_delivered);
     end
   end
-  // With a lowered limit the writer stalls at the limit, below the RAM's capacity.
   if (DYNAMIC_LIMIT) begin : g_limit_cover
-    always @(posedge o_clk) begin
-      if (f_rst_ready && !o_rst) begin
+    always @(posedge i_clk) begin
+      if (f_rst_ready && !i_rst && !o_rst && i_valid && !o_ready) begin
         cover_limit_and_stalled :
-        cover ((f_limit < PtrBits'(DEPTH)) &&
-            (f_occupancy == f_limit - PtrBits'(READY_MARGIN)) && !i_ready);
+        cover (f_limit < PtrBits'(DEPTH) && f_sampled_limit == f_limit &&
+               f_occupancy == f_limit - PtrBits'(READY_MARGIN));
+        // A write at the old cap can leave more than the new allowance
+        // in RAM. Refuse the next word on the first edge with that cap.
+        cover_limit_lowered :
+        cover ($past(f_rst_ready && !i_rst && !o_rst && push && i_limit < f_sampled_limit) &&
+               i_limit == f_sampled_limit &&
+               f_occupancy > f_sampled_limit - PtrBits'(READY_MARGIN));
       end
     end
   end

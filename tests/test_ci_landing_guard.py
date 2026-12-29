@@ -21,12 +21,14 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from typing import Any
 
 import pytest
 
+from subprocess_workers import bounded_subprocess_workers
 import ci_landing_guard as guard
 from ci_matrix import workflow
 
@@ -72,15 +74,18 @@ def git(root: Path, *arguments: str) -> str:
 class Main:
     """A checkout of main, with the pushes and the runs that GitHub lists."""
 
-    def __init__(self, root: Path) -> None:
-        """Start with one push that has no marker."""
-        root.mkdir()
-        git(root, "init", "-q", "-b", "main")
+    def __init__(self, root: Path, initial: Path | None = None) -> None:
+        """Start with one push that has no marker and a private Git directory."""
         self.root = root
         self.pushes: dict[str, str] = {}
         self.ran: set[str] = set()
         self.tip = "0" * 40
-        self.commit("Add the core", FILES)
+        if initial is None:
+            root.mkdir()
+            git(root, "init", "-q", "-b", "main")
+            self.commit("Add the core", FILES)
+        else:
+            shutil.copytree(initial, root, symlinks=True)
         self.push()
 
     def commit(self, message: str, files: Files | None = None) -> str:
@@ -123,12 +128,20 @@ class Main:
         return self.head()
 
 
+@pytest.fixture(scope="module")
+def initial_checkout(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Build the common first commit once. Tests edit only full copies."""
+    return Main(tmp_path_factory.mktemp("initial") / "checkout").root
+
+
 @pytest.fixture
-def main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Main:
+def main(
+    initial_checkout: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Main:
     """Return a repository with its own list of host tests."""
     names = frozenset(f"tests/test_{name}.py" for name in LISTED)
     monkeypatch.setattr(guard, "HOST_TESTS", names)
-    repository = Main(tmp_path / "checkout")
+    repository = Main(tmp_path / "checkout", initial_checkout)
     monkeypatch.setattr(guard, "pushes", lambda root: repository.pushes)
     monkeypatch.setattr(guard, "started", lambda root: repository.ran)
     return repository
@@ -2517,18 +2530,6 @@ REAL_COLLECTION: list[tuple[str, Files, str, str]] = [
 ]
 
 
-def _guard_collection_workers(limit: int = 4) -> int:
-    """Return bounded worker count for independent pytest --collect-only checks."""
-    raw = os.environ.get("FROST_FAST_PYTHON_INNER_WORKERS", "").strip()
-    if raw.isdigit() and int(raw) >= 1:
-        return min(limit, int(raw))
-    cpus = os.cpu_count() or 1
-    env_cores = os.environ.get("NUMBER_OF_CPU_CORES", "").strip()
-    if env_cores.isdigit() and int(env_cores) >= 1:
-        cpus = min(cpus, int(env_cores))
-    return max(1, min(limit, cpus))
-
-
 @pytest.fixture(scope="module")
 def _real_collection_markers(
     tmp_path_factory: pytest.TempPathFactory, request: pytest.FixtureRequest
@@ -2560,7 +2561,7 @@ def _real_collection_markers(
                 target.write_text(text)
         return case_id, _collect_markers(case_dir, HOST, "synthesis")
 
-    workers = _guard_collection_workers(4)
+    workers = bounded_subprocess_workers(4)
     if workers > 1 and len(wanted) > 1:
         with ThreadPoolExecutor(max_workers=min(workers, len(wanted))) as pool:
             return dict(pool.map(_collect_one, enumerate(wanted)))
@@ -4532,6 +4533,28 @@ def test_links_are_not_followed(
     assert guard.host_test_problem(main.root, HOST, "HEAD") == f"{path} {reason}"
 
 
+@pytest.mark.parametrize(
+    "path,peer,batched",
+    [
+        ("tests/test_star*.py", "tests/test_star_peer.py", False),
+        (HOST, ":(literal)peer.py", True),
+        (":a.py", "tests/peer.py", False),
+        (":(exclude)foo.py", "tests/peer.py", True),
+    ],
+)
+def test_host_test_references_use_literal_paths(
+    main: Main, monkeypatch: pytest.MonkeyPatch, path: str, peer: str, batched: bool
+) -> None:
+    """Keep a real reference even when a filename looks like a pathspec."""
+    names = {path}
+    if batched:
+        names.update(f"tests/test_other_{i}.py" for i in range(11))
+    monkeypatch.setattr(guard, "HOST_TESTS", frozenset(names))
+    stem = Path(path).stem
+    main.commit("Name a host test", {path: TEST, peer: f"# {stem}\n"})
+    assert guard.host_test_problem(main.root, path, "HEAD") == f"{peer} names {stem}"
+
+
 def test_cost_grows_with_the_code_and_not_with_its_paths(main: Main) -> None:
     """A name that is bound again and again does not multiply the work."""
     lines = "".join(f"    text = text.replace('{n}', text)\n" for n in range(400))
@@ -4675,6 +4698,37 @@ def test_host_test_is_named_nowhere_else(main: Main) -> None:
     main.push()
     main.commit(MARKED, {"tests/test_host.py": TEST})
     assert main.check() == 0
+
+
+def test_host_test_literal_exclusion(
+    main: Main, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A wildcard in the test name must not hide another file that calls it."""
+    path = "tests/test_a*.py"
+    monkeypatch.setattr(guard, "HOST_TESTS", {path})
+    commit = main.commit(
+        "Reference a test", {path: TEST, "tests/test_abc.py": f"# pytest {path}\n"}
+    )
+    assert (
+        guard.host_test_problem(main.root, path, commit)
+        == "tests/test_abc.py names test_a*"
+    )
+
+
+def test_host_test_from_literal_git_path(
+    main: Main, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The batched search treats a colon-prefixed repository filename literally."""
+    monkeypatch.setattr(
+        guard,
+        "HOST_TESTS",
+        guard.HOST_TESTS | {f"tests/test_other_{i}.py" for i in range(11)},
+    )
+    user = ":(literal)caller.sh"
+    commit = main.commit("Name a host test", {user: "pytest tests/test_host.py\n"})
+    assert guard.host_test_problem(main.root, "tests/test_host.py", commit) == (
+        f"{user} names test_host"
+    )
 
 
 def test_host_tests_of_this_repository() -> None:
@@ -4883,9 +4937,13 @@ def test_unknown_starting_point_fails(
     assert guard.main([*arguments, main.tip]) == 0
 
 
-def test_history_that_starts_with_a_marked_push_fails(main: Main) -> None:
+def test_history_that_starts_with_a_marked_push_fails(
+    main: Main, initial_checkout: Path
+) -> None:
     """A shallow checkout could end before the last push that ran."""
     git(main.root, "commit", "-q", "--amend", "-m", MARKED)
+    assert main.head() != main.tip
+    assert git(initial_checkout, "rev-parse", "HEAD") == main.tip
     main.tip = "0" * 40
     main.push()
     main.commit(MARKED, TEXT)

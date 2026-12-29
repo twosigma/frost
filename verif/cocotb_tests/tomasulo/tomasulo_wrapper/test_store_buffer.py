@@ -39,7 +39,13 @@ from config import VAL_W
 from cocotb_tests.test_dmmu import Leaf
 from cocotb_tests.tomasulo.load_queue.lq_interface import unpack_lq_addr_update
 from cocotb_tests.tomasulo.reorder_buffer.reorder_buffer_model import AllocationRequest
-from .test_tomasulo_wrapper import _read_cdb_lanes, wait_for_commit, wbeat, ybase
+from .test_tomasulo_wrapper import (
+    _read_cdb_lanes,
+    initialize_rvy_inputs,
+    wait_for_commit,
+    wbeat,
+    ybase,
+)
 from .tomasulo_interface import (
     Atomic,
     RS_MEM,
@@ -162,7 +168,9 @@ async def absorb_store(
     assert not tb.sq_committed_empty
 
 
-async def accept_drain(tb: TomasuloInterface, address: int, data: int = WORD) -> None:
+async def accept_drain(
+    tb: TomasuloInterface, address: int, data: int = WORD, *, push: bool = False
+) -> None:
     """Grant the buffer its credit and accept one word drain without a done."""
     dut = tb.dut
     dut.i_coherent_store_ready.value = 1
@@ -177,7 +185,10 @@ async def accept_drain(tb: TomasuloInterface, address: int, data: int = WORD) ->
     assert write["data"] >> (8 * lane) & 0xFFFF_FFFF == data
     assert dut.wbuf_drain_write.value and dut.o_sq_mem_write_is_cached.value
     assert not dut.o_coherent_write_zero.value
+    dut.i_coherent_store_push.value = int(push)
+    dut.i_coherent_store_push_addr.value = write["addr"]
     await tb.step()
+    dut.i_coherent_store_push.value = 0
     assert tb.write_outstanding == 0 and not tb.stores
 
 
@@ -186,6 +197,7 @@ async def start_bench(dut: Any) -> TomasuloInterface:
     Clock(dut.i_clk, 10, unit="ns").start()
     tb = TomasuloInterface(dut)
     tb.model_coherent_cache = True
+    initialize_rvy_inputs(dut)
     await tb.reset_dut()
     tb.set_fu_ready(RS_MEM, True)
     dut.i_cmo_ready.value = 0
@@ -433,6 +445,7 @@ class OrderedMemory:
         self.finished: list[int] = []
         self.credit = 0.0
         self.cycle = 0
+        initialize_rvy_inputs(self.dut)
         await self.tb.reset_dut()
         self.dut.i_walk_req_ready.value = 1
         self.dut.i_translation_active.value = int(self.pages is not None)
@@ -694,6 +707,7 @@ async def run_load(
         if request["en"]:
             # A read launched beside its probe is dropped if the buffer
             # forwards, and its answer goes nowhere.
+            assert not dut.i_coherent_block_valid.value
             assert beat is not None or forwards, "the load must hit the L0"
             assert request["addr"] == address
             assert bool(dut.wbuf_fill_veto.value) == (vetoed or forwards)
@@ -810,3 +824,111 @@ async def test_older_entry_forwards(dut: Any) -> None:
     assert waits and committed
     assert (committed["tag"], committed["value"]) == (tag, full)
     assert tb.rob_empty and tb.write_outstanding is None and not tb.stores
+
+
+@cocotb.test()
+@cocotb.parametrize(
+    source=["buffer", "l0", "partial", "queue", "cut", "unknown", "zero"]
+)
+async def test_store_install(dut: Any, source: str) -> None:
+    """Hold a pushed word until after the load or an explicit release."""
+    tb = await start_bench(dut)
+    old = 0xA5A5_4321_DEAD_BEEF
+    fresh = (old & ~0xFFFF_FFFF) | WORD
+    if source not in ("partial", "buffer"):
+        await run_load(tb, CACHED, old, size=3, beat=old)
+    await absorb_store(tb, CACHED)
+    await accept_drain(tb, CACHED, push=source != "unknown")
+    dut.i_coherent_block_valid.value = 1 << 5
+    dut.i_coherent_block_addr.value = CACHED << (5 * 64)
+    dut.i_coherent_block_word_mask.value = 1 << (5 * 8)
+    dut.i_coherent_store_pending.value = 1
+    dut.i_coherent_store_ready.value = 0
+    if source == "buffer":
+        # No old line, and no full-dword allocation on a word store.
+        await run_load(tb, CACHED, WORD, forwards=True)
+    tb.drive_sq_mem_write_done()
+    await tb.step()
+    tb.clear_sq_mem_write_done()
+    assert not int(dut.wbuf_count.value)
+    if source == "buffer":
+        return
+    if source == "l0":
+        # The untouched upper half must survive the deferred store.
+        await run_load(tb, CACHED, fresh, size=3)
+        return
+
+    if source == "zero":
+        # The ordinary holder alone permits a local hit. A zero accepted
+        # into another sector invalidates that permission for the live set.
+        await run_load(tb, CACHED, fresh, size=3)
+        tag = await dispatch(tb, "CBO_ZERO", OTHER)
+        assert (await wait_for_commit(tb))["tag"] == tag
+        dut.i_coherent_store_ready.value = 1
+        for _ in range(16):
+            write = tb.read_sq_mem_write()
+            if write["en"]:
+                break
+            await tb.step()
+        assert write["en"] and write["addr"] == OTHER
+        assert dut.o_coherent_write_zero.value
+        dut.i_coherent_store_push.value = 1
+        dut.i_coherent_store_push_addr.value = OTHER
+        await tb.step()
+        dut.i_coherent_store_push.value = 0
+        dut.i_coherent_store_ready.value = 0
+        dut.i_coherent_block_valid.value = (1 << 5) | (1 << 6)
+        dut.i_coherent_block_addr.value = (CACHED << (5 * 64)) | (OTHER << (6 * 64))
+        dut.i_coherent_block_word_mask.value = (1 << (5 * 8)) | (0xFF << (6 * 8))
+        tb.drive_sq_mem_write_done()
+        await tb.step()
+        tb.clear_sq_mem_write_done()
+        assert not int(dut.wbuf_count.value)
+
+    if source == "queue":
+        # Both the L0 and the holder are older than this store.
+        fresh = 0x8765_4321_FEDC_BA98
+        await dispatch(tb, "STORE", CACHED, size=3, data=fresh)
+    if source == "cut":
+        dut.i_coh_admit_addr.value = CACHED
+        dut.i_coh_cut_capture_addr.value = CACHED
+        tb.coherence_admit_requested = True
+    load = await dispatch(tb, "LOAD", CACHED, size=3)
+    replies: dict[int, int] = {}
+    commits: list[int] = []
+    for cycle in range(32):
+        if cycle == 12:
+            if source in ("partial", "unknown"):
+                dut.i_coherent_block_valid.value = 0
+                dut.i_coherent_store_pending.value = 0
+            if source == "zero":
+                dut.i_coherent_block_valid.value = 1 << 6
+            if source == "cut":
+                assert tb.coherence_cut_owned
+                tb.coherence_admit_requested = False
+                dut.i_coh_release_valid.value = 1
+        if source == "zero" and cycle == 24:
+            assert commits == [fresh]
+            dut.i_coherent_block_valid.value = 0
+            dut.i_coherent_store_pending.value = 0
+        if cycle in replies:
+            tb.drive_lq_mem_response(
+                fresh, cached=True, slot=replies[cycle], dword=True
+            )
+        await Timer(1, unit="ps")
+        request = tb.read_lq_mem_request()
+        if request["en"]:
+            assert source == "partial" and cycle >= 12
+            assert request["addr"] == CACHED
+            replies[cycle + 2] = request["id"]
+        for cdb in _read_cdb_lanes(dut):
+            if cdb.valid and cdb.tag == load:
+                assert source == "queue" or cycle >= 12, (source, cycle, cdb.value)
+                assert cdb.value == fresh
+        if tb.commit_valid and tb.read_commit()["tag"] == load:
+            commits.append(tb.read_commit()["value"])
+        await tb.step()
+        dut.i_coh_release_valid.value = 0
+        tb.clear_lq_mem_response()
+    assert len(replies) == int(source == "partial")
+    assert commits == [fresh]

@@ -55,6 +55,7 @@ UNIT_PARALLEL_3_TO_4_FACTOR = Decimal("1.15")
 UNIT_WORKERS = 4
 UNIT_MEMORY_BUDGET_BYTES = 11_500_000_000
 TOGGLE_JOB_CEILING_MINUTES = 360
+IMAGE_LOAD_RESERVE_MINUTES = 18
 
 # Each CLI shard runs its cases serially. Keep the original eight rows first
 # and schedule new rows by decreasing estimated wall time.
@@ -67,6 +68,8 @@ EXTENDED_COCOTB_SHARDS = {
     "fence": (60, ("fence_speed_slow", "fence_speed_fast")),
     "l2-slots": (60, ("l2_slots_8x2", "l2_slots_16x4")),
     "alias-core-reset": (60, ("memory_late_alias_core_reset",)),
+    "vcu118-boot": (360, ("vcu118_boot_chain",)),
+    "vcu118-boot-checks": (360, ("vcu118_boot_checks",)),
     "vec-bringup-short-v128": (165, ("vec_smoke_v128", "vec_zvbb_v128")),
     "x3-vm-ddr": (120, ("rv64ssvnapot_ddr", "vm_retry_test")),
     "vec-store-retry-cluster": (
@@ -194,7 +197,12 @@ def aperture_matrix(*, sweep: bool = False) -> dict[str, list[dict[str, Any]]]:
                     "timeout_minutes": minutes,
                     "workers": 1,
                 },
-                "tests": [f"{key}_{capacity}g" for key in keys],
+                "tests": [f"{key}_{capacity}g" for key in keys]
+                + (
+                    ["dma_test_engine_wide_min_2g"]
+                    if capacity == 2 and name == "Unit boundaries"
+                    else []
+                ),
             }
             for group in PA_SWEEP_GROUPS
             for capacity in (2, 4, 8, 16, 32)
@@ -211,16 +219,6 @@ def aperture_matrix(*, sweep: bool = False) -> dict[str, list[dict[str, Any]]]:
 VERILATOR_MATRIX: dict[str, Any] = {
     "mem_config": ["bram", "ddr"],
     "shard": [
-        {
-            "name": "Real Programs (CoreMark)",
-            "submodules": "sw/apps/coremark/coremark",
-            "workers": 2,
-            "coverage": [],
-            "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
-            "pytest_filter": "[coremark] or [coremark_profile]",
-            # The BRAM run records a performance model calibration trace.
-            "calibration_test": "coremark",
-        },
         {
             "name": "Real Programs (AMO and timer torture)",
             "workers": 2,
@@ -243,6 +241,8 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "name": "Real Programs (RVA23 privilege properties)",
             "workers": 4,
             "coverage": [],
+            # Preserve the samples per build across base-vtype and native vector profiles.
+            "startup_seeds": {"bram": 62, "ddr": 62},
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
             "pytest_filter": "[rva23_priv_test] or [rva23_vm_test] or [rva23_u_exec] or [rva23_u_state] or [rva23_u_mem] or [rva23_u_edge] or [walk_epoch_cross] or [parcel_publish_16_32] or [rva23_dma_progress] or [operand_retirement]",
         },
@@ -301,13 +301,16 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "pytest_filter": "[fpu_assembly_test]",
         },
         {
-            "name": "Real Programs (32 KiB L1I)",
+            "name": "Real Programs (32 and 64 KiB L1I)",
+            # Retain 33 samples per build with the extra hardware sweep.
+            "startup_seeds": {"bram": 33, "ddr": 33},
             "workers": 4,
             "coverage": [],
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
             "pytest_filter": (
                 "[smc_fencei_test_l1i32] or [ifread_test_l1i32] or "
-                "[l1i_set_test_l1i32] or [l1i_set_test_l1i32_hw_sweep]"
+                "[l1i_set_test_l1i32] or [l1i_set_test_l1i32_hw_sweep] or "
+                "[smc_fencei_test_l1i64] or [ifread_test_l1i64] or [l1i_set_test_l1i64_hw_sweep]"
             ),
         },
         {
@@ -441,12 +444,15 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "name": "Real Programs (Vector programs, memory and strides)",
             "workers": 4,
             "coverage": ["bram"],
+            # Preserve the samples per build across ordinary and tile-only memory configurations.
+            "startup_seeds": {"bram": 18, "ddr": 31},
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
             "pytest_filter": (
                 "[vec_state_test] or [vec_order_test_v256] or [vec_mem_test_v256] or "
                 "[vec_index_test_v256] or [vec_ff_test_v256] or [vec_ptw_bus_error_test_v256] or "
                 "[vec_segment_test_v256] or [vec_stride_test_v256] or "
-                "[vec_vstart_irq_test_v256] or [vec_debug_partial]"
+                "[vec_vstart_irq_test_v256] or [vec_debug_partial] or "
+                "[vec_tile_lsu_test_ or [vec_mem_reserved_forms_test_zvvm_tile_v256]"
             ),
         },
         {
@@ -456,6 +462,14 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "coverage": ["bram"],
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
             "pytest_filter": "[vec_csr_order_test_v256]",
+        },
+        {
+            "name": "Real Programs (Vector programs, BF16)",
+            "workers": 1,
+            "coverage": ["bram"],
+            "startup_seeds": {"bram": 7, "ddr": 13},
+            "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
+            "pytest_filter": "[vec_bf16_test_absent_v256]",
         },
         {
             "name": "Real Programs (Vector programs)",
@@ -470,7 +484,8 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "or [vec_ptw_bus_error_test_v256] "
                 "or [vec_segment_test_v256] or [vec_stride_test_v256] or "
                 "[vec_vstart_irq_test_v256] or [vec_debug_partial] or "
-                "[vec_csr_order_test_v256] or "
+                "[vec_csr_order_test_v256] or [vec_bf16_test_absent_v256] or [vec_tile_lsu_test_ or "
+                "[vec_mem_reserved_forms_test_zvvm_tile_v256] or "
                 "[vec_crypto_irq_test_v128_sha512] or [vec_crypto_irq_test_v128_aes_sha256] or "
                 "[vec_crypto_irq_test_v256_sha512] or [vec_crypto_irq_test_v256_aes_sha256] or "
                 "[vec_arch_test_ or [vec_perf_bench_ or [vec_util_matrix] or [vec_string_)"
@@ -550,7 +565,8 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
             "pytest_filter": (
                 "not ([rva23_priv_test] or [rva23_vm_test] or [rva23_u_exec] or [rva23_u_state] or [rva23_u_mem] or [rva23_u_edge] or [walk_epoch_cross] or [parcel_publish_16_32] or [rva23_dma_progress] or [operand_retirement] or "
-                "[coremark] or [coremark_profile] or [amo_irq_torture_sim] or "
+                "[coremark] or [coremark_profile] or [coremark_ddr_stack] or "
+                "[coremark_sv39] or [amo_irq_torture_sim] or "
                 "[tick_torture_sim] or [drain_trapframe_test] or "
                 "[restore_window_stress] or [mret_drain_deadlock] or "
                 "[linux_clksrc_faithful] or [trap_s2l_fwd] or [pde_return_hazard] or "
@@ -612,7 +628,8 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "[cached_store_burst_test_link1] or [cbo_zero_test_link1] or "
                 "[cbo_zero_pages_link1] or [full_line_test_link1] or [l1i_set_test] or "
                 "[smc_fencei_test_l1i32] or [ifread_test_l1i32] or "
-                "[l1i_set_test_l1i32] or [l1i_set_test_l1i32_hw_sweep] or [nic_bench] "
+                "[l1i_set_test_l1i32] or [l1i_set_test_l1i32_hw_sweep] or "
+                "[smc_fencei_test_l1i64] or [ifread_test_l1i64] or [l1i_set_test_l1i64_hw_sweep] or [nic_bench] "
                 "or [nic_sg_loopback] or [nic_rate] or [l2_capacity_chase_capacity] or "
                 "[l2_capacity_chase_smoke] or [cbo_mgmt_test] or "
                 "[probe_zero_twin] or "
@@ -658,6 +675,25 @@ VERILATOR_MATRIX: dict[str, Any] = {
         },
     ],
     "include": [
+        *(
+            {
+                "mem_config": tier,
+                "shard": {
+                    "name": "Real Programs (CoreMark)",
+                    "submodules": "sw/apps/coremark/coremark",
+                    "workers": 4 if tier == "bram" else 2,
+                    "coverage": [],
+                    "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
+                    "pytest_filter": "[coremark] or [coremark_profile]" + extra,
+                    # Only the BRAM run of coremark records a calibration trace.
+                    "calibration_test": "coremark",
+                },
+            }
+            for tier, extra in (
+                ("bram", " or [coremark_ddr_stack] or [coremark_sv39]"),
+                ("ddr", ""),
+            )
+        ),
         *(
             {
                 "mem_config": tier,
@@ -1006,8 +1042,9 @@ VERILATOR_MATRIX: dict[str, Any] = {
 
 
 def toggle_job_minutes(wall_seconds: int) -> int:
-    """Allow 2.2 times the planned wall time, keeping room above the 40m startup cap."""
-    return min(TOGGLE_JOB_CEILING_MINUTES, max(45, (11 * wall_seconds + 299) // 300))
+    """Reserve image setup in addition to the estimated toggle job budget."""
+    planned = max(45, (11 * wall_seconds + 299) // 300)
+    return min(TOGGLE_JOB_CEILING_MINUTES, planned + IMAGE_LOAD_RESERVE_MINUTES)
 
 
 def _toggle_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1148,7 +1185,9 @@ def extended_job_matrix() -> dict[str, list[dict[str, Any]]]:
                 "shard": shard,
                 "mem_config": "ddr" if shard == "x3-vm-ddr" else "bram",
                 "cases": " ".join(cases),
-                "timeout_minutes": minutes,
+                "timeout_minutes": (
+                    minutes + IMAGE_LOAD_RESERVE_MINUTES if minutes <= 90 else minutes
+                ),
                 "submodules": "sw/apps/riscv_tests/riscv-tests"
                 if "rv64ssvnapot_ddr" in cases
                 else "",
@@ -1187,12 +1226,43 @@ def row_uses_vector(row: dict[str, Any]) -> bool:
     return any(test_uses_vector(TEST_REGISTRY[name]) for name in registry_tests(row))
 
 
+def profile_job_costs(rows: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
+    """Estimate ordinary simulation costs by profile, in whole-shard seconds.
+
+    These are two alternative estimates. Filtered unit rows are charged the
+    whole shard. Neither estimate includes producers, TestRIG or other jobs.
+    """
+    hosted = json.loads(HOSTED_SECONDS_FILE.read_text())["cocotb"]
+    programs = json.loads(REAL_PROGRAM_BUDGET_FILE.read_text())["shard_planned_seconds"]
+    units = json.loads(UNIT_BUDGET_FILE.read_text())["shard_planned_seconds"]
+    totals: dict[str, dict[str, int]] = {}
+    seen = set()
+    for row in rows:
+        profile, tier = row["config_profile"], row["mem_config"]
+        name = row["shard"]["name"]
+        label = (profile, tier, name)
+        if label in seen:
+            raise ValueError(f"duplicate profile job {label}")
+        seen.add(label)
+        short = name.removeprefix("Real Programs (").removesuffix(")")
+        planned = units if name.startswith("Unit Tests ") else programs[tier]
+        if short not in planned or short not in hosted[tier]:
+            raise ValueError(f"missing profile job cost for {label}")
+        total = totals.setdefault(
+            profile, {"jobs": 0, "planned_seconds": 0, "hosted_seconds": 0}
+        )
+        total["jobs"] += 1
+        total["planned_seconds"] += planned[short]
+        total["hosted_seconds"] += hosted[tier][short]
+    return totals
+
+
 def tier1_matrix(profile: ConfigProfile) -> dict[str, list[dict[str, Any]]]:
     """Select the Tier-1 scalar DDR program rows for a secondary profile.
 
     Drops dedicated vector-named DDR rows unconditionally, strips coverage and
     calibration metadata, excludes rows with any vector test when
-    ``not profile.supports_vector`` (29 rows when False, 30 when True), and
+    ``not profile.supports_vector`` and
     preserves longest-first ordering from ``job_matrix``.
     """
     excluded_shards = set(profile.tier1_exclude_shards)

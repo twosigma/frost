@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_b2b_admission_cover]": {
-    "seconds": 21.593,
-    "source": "ci-50453837634",
+    "seconds": 26,
+    "source": "local-formal-station-residency",
     "memory_peak_bytes": 1945166644,
     "memory_source": "ci-50661477473",
     "observations": [

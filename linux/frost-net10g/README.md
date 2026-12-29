@@ -73,8 +73,9 @@ FCS-error counter, to diagnose frame-check failures.
 Scatter-gather is offered only when `ABI_CTRL` bit 6 identifies hardware that accepts descriptor
 chains; older hardware receives linear packets. TX completion and reset release each mapping
 at its final descriptor piece, using the matching single-buffer or page DMA unmap operation.
-TCP segmentation also requires bits 3 and 4. IPv6 packets with extension headers use software
-segmentation so routing headers retain their final-destination checksum seed. The driver
+TCP segmentation also requires bits 3 and 4. Packets with IPv4 options or IPv6 extension
+headers use software segmentation so source routes retain their final-destination
+checksum seed. The driver
 requires the full IP and TCP headers in the linear part of the skb and sends short,
 malformed or split headers to software segmentation. It makes the fixed TCP header
 writable before changing the checksum seed.
@@ -103,7 +104,14 @@ posted buffers occupy 8 MiB, plus descriptor and page-pool bookkeeping.
 The TX descriptor ring occupies 8 KiB at its default 512 entries.
 With the Debian kernel's 17-fragment limit, the driver stops TX below 28 free
 descriptors and wakes it when completions bring the free count to 56. Even
-the minimum 64-entry ring has 63 usable slots.
+the minimum 64-entry ring has 63 usable slots. On kernels with a larger
+fragment limit the wake threshold is capped at the usable ring capacity.
+
+The standard Linux interface statistics count all good RX descriptors,
+including packets subsequently dropped because the host could not allocate
+an skb. Those allocation failures increase `rx_dropped`. Successful TX
+counts include each segmented frame's header and any MAC padding, excluding
+the FCS. These software statistics differ from the NIC counters above.
 
 RX buffers come from a DMA-mapped page pool. At MTU 1500, two buffers share
 one page; smaller MTUs can fit more. Buffers too large to share use a whole
@@ -119,10 +127,11 @@ maintenance; descriptor ordering uses DMA barriers on every platform.
 
 ## Recovery after a MAC restart
 
-Losing RX or TX READY clears that direction's enable, even if carrier stays
-up. The first NAPI poll starts a periodic check of `CTRL` on each open
-interface. Delayed work runs every 100 ms and a LINK event prompts an
-immediate check. Only LINK determines carrier.
+Losing RX or TX READY clears that direction's enable and drops hardware
+carrier. Linux may already report carrier down. The first NAPI poll
+starts a periodic check of `CTRL` on each open interface. Delayed work
+runs every 100 ms and a LINK event prompts an immediate check. Only
+LINK determines carrier.
 
 Each check makes at most one write to restore missing enables whose READY
 bits are set. RX can still refuse its enable until the MAC acknowledges
@@ -135,6 +144,23 @@ check, even on an idle link.
 The NIC resumes at the retained HEAD in each ring. Posted buffers and
 their DMA mappings keep their owners. Closing, reconfiguring or removing
 the interface stops the checks synchronously before resetting the rings.
+A completing NAPI poll can unmask interrupts only while the interface
+is running in the generation that started the poll.
+
+### Diagnosing carrier loss
+
+`ethtool -d <interface> raw on` reads seven native-endian 32-bit words in
+register dump version 1. The order is `LINK`, `PHY_CTRL`, `STATUS`,
+`PHY_STATUS`, `CTRL`, `IRQ_STATUS`, `IRQ_MASK`. These are successive reads.
+They leave interrupt status and counters intact and omit DMA addresses.
+
+Compare `LINK` bit 8 with Linux carrier. If the hardware reports carrier
+while Linux does not, check the LINK interrupt (bit 3) and its mask.
+With hardware carrier low, check the READY bits in `STATUS[5:4]` and the
+clocks, block lock, BER, faults and TX readiness in `LINK`. A block lock
+can persist through a fault. The transceiver retries on missing lock.
+`PHY_CTRL` records the requested loopback mode. Read the counters before
+closing the interface because RESET clears them.
 
 ## Driver files
 
@@ -159,11 +185,12 @@ kernel updates rebuild the module whenever their headers are installed.
 As root on the board, from a checkout of this repository:
 
 ```bash
-apt install dkms linux-headers-<kernel version>
+kernel_release=$(uname -r)
+apt install dkms "linux-headers-$kernel_release"
 dkms add linux/frost-net10g
 ver=$(sed -n 's/^PACKAGE_VERSION="\(.*\)"$/\1/p' linux/frost-net10g/dkms.conf)
-dkms build frost-net10g/$ver -k <kernel version>
-dkms install frost-net10g/$ver -k <kernel version>
+dkms build "frost-net10g/$ver" -k "$kernel_release"
+dkms install "frost-net10g/$ver" -k "$kernel_release"
 ```
 
 For a riscv64 root tree on another machine, steps 1 and 3 of the
@@ -194,7 +221,7 @@ initramfs-tools' default `MODULES=most` picks network drivers by directory
 
 ```bash
 echo frost_net10g >> /etc/initramfs-tools/modules
-update-initramfs -u -k <kernel version>
+update-initramfs -u -k "$(uname -r)"
 ```
 
 Kernel updates then carry the module into each new initramfs. apt unpacks a

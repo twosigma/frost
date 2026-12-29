@@ -1,14 +1,19 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[dispatch_exception_classes_bmc]": {
-    "seconds": 1.738,
-    "source": "ci-50453837634",
+    "seconds": 4.068,
+    "source": "local-taken-pair",
     "memory_peak_bytes": 1272579687,
     "memory_source": "ci-51040281951",
     "observations": [
       {
         "seconds": 1,
         "source": "local-decoded-exceptions"
+      },
+      {
+        "seconds": 1.738,
+        "source": "ci-50453837634"
       }
-    ]
+    ],
+    "process_group_peak_rss_bytes": 179208192
   }
 }

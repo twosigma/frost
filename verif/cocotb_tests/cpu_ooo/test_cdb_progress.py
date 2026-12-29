@@ -57,6 +57,10 @@ def _program(
         enc_i(2, 0, 0, 2),
         enc_fcvt_d_w(1, 2, 0),
     ] + [0x13] * 12
+    if not refill:
+        # Occupy the root unit while younger requests fill the ROB. Track
+        # the second root from the retirement of the first.
+        words.append(enc_fsqrt_d(3, 1, 0))
     sqrt_index = len(words)
     words.append(enc_fsqrt_d(2, 1, 0))
     if refill:
@@ -81,19 +85,21 @@ def _program(
         # ready younger adds so they actively compete against older row 15.
         words += [enc_i(42, 3, 0, 6), enc_i(43, 3, 0, 7)] * 40
     else:
-        # Four dependent multiplies produce x3 = 16 (8-byte aligned) and wake a
-        # burst across INT_RS, MUL_RS, and MEM_RS just as radix-4 fsqrt.d(2.0)
-        # reaches CDB slot 4. Taken branches discard younger adds.
-        for i in range(4):
-            if recover and i in (1, 2):
-                words.extend([enc_b(2, 2, 0, 8), enc_i(0x777, 2, 0, 31)])
+        # Seven dependent multiplies produce x3 = 256 and wake a burst
+        # across INT_RS, MUL_RS and MEM_RS as the second root reaches slot 4.
+        for i in range(7):
             words.append(enc_r(1, 2, 3 if i else 2, 0, 3))
-        words += [
+        stream = [
             enc_i(42, 3, 0, 6),
             enc_i(43, 3, 0, 7),
             enc_r(1, 2, 3, 0, 8),
             enc_i_load(0, 3, 3, 9),
         ] * 12
+        # Both taken branches must resolve while the tracked root is head.
+        for i, inst in enumerate(stream):
+            if recover and i in (8, 10):
+                words.extend([enc_b(2, 2, 0, 8), enc_i(0x777, 2, 0, 31)])
+            words.append(inst)
     return words, sqrt_index
 
 
@@ -191,7 +197,7 @@ async def test_cdb_oldest_fp_add_progress(dut: Any, recover: bool) -> None:
                             winners.add(key)
                     else:
                         granted = cycle
-            # Only the square root uses slot 4 after the conversion retires.
+            # Only the tracked root uses slot 4 after the first one retires.
             # Continue checking through the final retirement, including tag reuse.
             matches = []
             for bus in (b.cdb_bus, b.cdb_bus_2):
@@ -262,6 +268,9 @@ async def test_ready_last_int_row_at_head(dut: Any, recover: bool) -> None:
     ready_cycle = -1
     passed: set[int] = set()
     rows: set[int] = set()
+    held_payload: int | None = None
+    held_cycles = 0
+    issue_ready_forced = False
     dual = recoveries = deliveries = beaten_younger_lower = 0
     front = dut.device_under_test.if_stage_inst
     if recover:
@@ -269,6 +278,13 @@ async def test_ready_last_int_row_at_head(dut: Any, recover: bool) -> None:
         front.f1_tage_cov.value = Force(0)
     try:
         for cycle in range(2048):
+            # Let the selected row enter stage 2 before blocking its delivery.
+            if age_sched and selected == cycle - 1:
+                b.int_rs_issue_ready_base.value = Force(0)
+                issue_ready_forced = True
+            elif issue_ready_forced:
+                b.int_rs_issue_ready_base.value = Release()
+                issue_ready_forced = False
             index = (int(dut.o_pc.value) - start) // 4
             cpu.instruction = words[index] if 0 <= index < len(words) else 0x13
             await ReadOnly()
@@ -305,10 +321,22 @@ async def test_ready_last_int_row_at_head(dut: Any, recover: bool) -> None:
                     return
                 port_sig = rs.o_issue if sel_port == 0 else rs.o_issue_2
                 staged_sig = rs.o_issue_staged if sel_port == 0 else rs.o_issue_2_staged
-                packet = unpack_rs_issue(int(port_sig.value))
+                raw = int(port_sig.value)
+                packet = unpack_rs_issue(raw)
                 matches = packet["valid"] and packet["rob_tag"] == tag
                 if delivered_cycle is None:
                     assert int(staged_sig.value) == 1 and packet["rob_tag"] == tag
+                    # rs_issue_t packs valid above all other fields.
+                    payload = raw & ((1 << (len(port_sig) - 1)) - 1)
+                    if held_payload is None:
+                        held_payload = payload
+                    assert payload == held_payload, (
+                        "staged issue payload changed before delivery"
+                    )
+                    if issue_ready_forced:
+                        assert not packet["valid"], "staged issue ignored backpressure"
+                    if not packet["valid"]:
+                        held_cycles += 1
                     if matches:
                         delivered_cycle = cycle
                         deliveries += 1
@@ -320,6 +348,7 @@ async def test_ready_last_int_row_at_head(dut: Any, recover: bool) -> None:
                 if dist > prev_dist or dist >= int(b.o_rob_count.value):
                     assert deliveries == 1 and delivered_cycle is not None
                     assert dual > 0 and len(passed) <= last
+                    assert held_cycles > 0
                     assert beaten_younger_lower > 0
                     assert selected - ready_cycle == len(passed) - dual
                     dut._log.info(
@@ -384,11 +413,6 @@ async def test_ready_last_int_row_at_head(dut: Any, recover: bool) -> None:
                     # older entries and beats ready younger refills in lower rows.
                     assert rs.issue_fire.value
                     tag_age = (tag - head) % 32
-                    for row in range(last):
-                        if ready & (1 << row):
-                            other = int(rs.rs_rob_tag[row].value)
-                            if (other - head) % 32 > tag_age:
-                                beaten_younger_lower += 1
                     first = int(rs.issue_idx.value)
                     second = int(rs.issue_idx_2.value) if rs.issue_fire_2.value else -1
                     assert not (first == last and second == last)
@@ -413,10 +437,25 @@ async def test_ready_last_int_row_at_head(dut: Any, recover: bool) -> None:
                             other = int(rs.rs_rob_tag[row].value)
                             assert (other - head) % 32 < tag_age and other not in passed
                             passed.add(other)
+                    if selected == cycle:
+                        for row in range(last):
+                            if ready & (1 << row) and row not in (first, second):
+                                other = int(rs.rs_rob_tag[row].value)
+                                assert (other - head) % 32 > tag_age, (
+                                    "older ready row remained queued",
+                                    row,
+                                    other,
+                                    tag,
+                                    head,
+                                )
+                                beaten_younger_lower += 1
             await FallingEdge(dut.i_clk)
         raise AssertionError("Last INT row did not reach the head and issue")
     finally:
-        if recover:
+        if recover or issue_ready_forced:
             await FallingEdge(dut.i_clk)
+        if issue_ready_forced:
+            b.int_rs_issue_ready_base.value = Release()
+        if recover:
             front.dir_taken_f0.value = Release()
             front.f1_tage_cov.value = Release()

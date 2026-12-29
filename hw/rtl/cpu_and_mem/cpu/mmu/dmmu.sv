@@ -591,13 +591,12 @@ module dmmu (
   riscv_pkg::data_fault_kind_e tlb_fault, s1c_fault, walk_fault;
   // RVY: the CHERI cause of a DFAULT_PAGE leaf result.
   riscv_pkg::ypte_fault_e tlb_y_fault, s1c_y_fault, walk_y_fault;
+`ifdef FROST_RVY
   // The S1 cache's verdict without the capability rules.
   riscv_pkg::data_fault_kind_e s1c_base_fault;
   assign s1c_base_fault = riscv_pkg::data_fault_kind_e'(
       s1c_way_hit[0] ? s1c_way_fault[0] : s1c_way_fault[1]
   );
-  // The preprocessor keeps the select without RVY as it was.
-`ifdef FROST_RVY
   always_comb begin
     tlb_fault   = riscv_pkg::DFAULT_NONE;
     tlb_y_fault = riscv_pkg::YPTE_FAULT_NONE;
@@ -647,6 +646,9 @@ module dmmu (
     end
   end
 `else
+  assign s1c_fault = riscv_pkg::data_fault_kind_e'(
+      s1c_way_hit[0] ? s1c_way_fault[0] : s1c_way_fault[1]
+  );
   always_comb begin
     tlb_fault = riscv_pkg::DFAULT_NONE;
     if (!tlb_perm_ok[0]) begin
@@ -673,7 +675,6 @@ module dmmu (
       end
     end
   end
-  assign s1c_fault = s1c_base_fault;
   assign tlb_y_fault = riscv_pkg::YPTE_FAULT_NONE;
   assign s1c_y_fault = riscv_pkg::YPTE_FAULT_NONE;
   assign walk_y_fault = riscv_pkg::YPTE_FAULT_NONE;
@@ -1187,12 +1188,14 @@ module dmmu (
   assign s2_mmio_miss = (s1_valid_q && s1_noncanonical) ? 1'b0 :
       (s2_mmio_live && walk_resp_for_s1) ? (s2_mmio_ok && walk_is_mmio) : s2_is_mmio_q;
   for (genvar w = 0; w < S1cWays; w++) begin : gen_s2_mmio_way
-    // s2_mmio_ok && s1c_way_mmio[w], from the way's verdicts in one step.
-    assign s2_mmio_way[w] = s2_mmio_live ? (s2_mmio_ok_nonatomic && s1c_way_perm_ok[w] &&
-        !s1c_way_hi[w] && s1c_way_device[w]) : s2_mmio_miss;
+    // Keep the walk and hold decision out of both way verdicts.
+    assign s2_mmio_way[w] = s2_mmio_ok_nonatomic && s1c_way_perm_ok[w] &&
+        !s1c_way_hi[w] && s1c_way_device[w];
   end
-  assign s2_mmio_s1c = s1c_way_hit_ctl[0] ? s2_mmio_way[0] :
-      (s1c_way_hit_ctl[1] ? s2_mmio_way[1] : s2_mmio_miss);
+  // A stale hit with no live lookup still takes the miss result.
+  assign s2_mmio_s1c = !s2_mmio_live ? s2_mmio_miss :
+      (s1c_way_hit_ctl[0] ? s2_mmio_way[0] :
+      (s1c_way_hit_ctl[1] ? s2_mmio_way[1] : s2_mmio_miss));
   assign s2_mmio_next = (s2_mmio_live && tlb_hit[0]) ? (s2_mmio_ok && tlb_is_mmio) : s2_mmio_s1c;
 
   // The TLB verdicts (hit, permission, high PPN, atomic and device page)

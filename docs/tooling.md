@@ -1,16 +1,20 @@
 # Development tooling
 
-The `frost` Docker image pins CI's build, lint, simulation, synthesis-check, and
-formal tools. Build it and check your setup from the repository root.
+The `frost` Docker image pins CI's Python, build, lint, simulation,
+synthesis-check, and formal tools. From the repository root, build the image
+with `docker build -t frost .` if needed. Check your setup and run one
+Python test.
 
 ```bash
-docker build -t frost .
-./scripts/frost.py doctor      # read-only check of Docker, the image, submodules, file ownership, and the cache
-./scripts/frost.py check       # CI's lint and fast Python test jobs (including strict RTL elaboration)
+./scripts/frost.py doctor
+./scripts/frost.py run python3 -m pytest -q tests/test_frost_script.py::test_run_requires_a_command
 ```
 
-Rebuild the image whenever its inputs change. FPGA builds and board tools
-run natively on the host, where the loader also builds software payloads.
+`doctor` checks Docker, the image, submodules, file ownership, and the cache
+without modifying the checkout.
+
+Rebuild the image whenever its inputs change. FPGA tools run on the host.
+The loader builds software payloads there.
 The ASIC flow prepares sources in `frost` and runs the physical flow
 in the OpenROAD-flow-scripts image pinned by digest. See the
 [ASIC guide](../asic/README.md).
@@ -22,15 +26,9 @@ checksums, [`.pre-commit-config.yaml`](../.pre-commit-config.yaml) pins the
 lint hooks, and [`pyproject.toml`](../pyproject.toml) and the
 [extension lockfile](../tools/vscode-frost/package-lock.json) pin language
 dependencies. The [README](../README.md#toolchain) summarizes the versions.
+Cocotb 2.1.0 runs with the image's Python 3.14.
 
-The image uses Python 3.14.9, pip 26.2.2 and setuptools 84.2.1. Its build
-helpers are CMake 4.4.4, Meson 1.12.1 and Ninja 1.13.2. Python checks use
-pre-commit 4.7.0, Ruff 0.17.2 and mypy 2.4.0. Cocotb 2.1.0 supports Python
-through 3.14.
-
-The image supplies clang, clang-format and clang-tidy 23.1.4, plus
-Verible 0.0-4296-g0f262651. The C/C++ format hook uses the image's
-clang-format binary.
+The C/C++ format hook uses the image's clang-format binary.
 
 Cocotb models built through `tests/Makefile` and the
 [native runner](../hw/sim/native/README.md) (`hw/sim/native/Makefile`) default
@@ -44,20 +42,11 @@ command-line `CXX=g++` overrides an inherited `FROST_NATIVE_CXX`, while
 environment `CXX=g++` has lower precedence and is not forwarded by
 `scripts/frost.py`; see [environment](../tests/README.md#environment-and-output)).
 
-Formal checks use Z3 5.3.2 and Boolector 3.2.4. Boolector links Lingeling
-rel-1.0.0 and btor2tools 1.0.4 at the commits pinned in the Dockerfile.
-
-The Linux boot emulator is QEMU 11.1.2.
-
-The extension build uses Node.js 26.12.1 and npm 12.2.1. TestRIG uses the
-Sail RISC-V 0.16 reference model. QuickCheckVEngine builds with GHC 9.10.3
-and cabal-install 3.18.2.0 on Ubuntu 26.04. The riscv-vector-tests generator
-(`tests/test_riscv_vector_tests.py`) builds with Go 1.24.4 in its own stage;
-the image keeps the generator, its merger and `pspike`, not the Go toolchain.
-
-Vivado runs on the host and is validated with 2025.2. Native Python scripts
-need Python 3.12 or later. The VS Code extension needs VS Code 1.106 or
-later; the image supplies its build tools.
+Boolector links Lingeling rel-1.0.0 and btor2tools 1.0.4 at the commits
+pinned in the Dockerfile. QuickCheckVEngine builds with GHC 9.10.3 and
+cabal-install 3.18.2.0. The riscv-vector-tests generator builds in a separate
+stage. The runtime image includes the generator, its merger and `pspike`.
+The VS Code extension requires VS Code 1.106 or later.
 
 ## Workflows
 
@@ -77,8 +66,14 @@ Initialize the submodules used by lint before running `check`, which skips
 automatic initialization. `doctor` reports submodule status. The wrapper
 caches tool downloads under
 `$XDG_CACHE_HOME/frost/container` (by default `~/.cache/frost/container`).
-`cocotb` and `pytest` run `make clean` in `tests/` first; `pytest` runs the
-targets registered in `tests/test_run_cocotb.py`.
+`cocotb` and `pytest` run `make clean` in `tests/` first. The `pytest` shortcut
+is for the cocotb targets registered in `tests/test_run_cocotb.py`. Use
+`run python3 -m pytest` with a `path::test_name` node ID for a plain Python test.
+
+The wrapper mounts the checkout at `/workspace`. For a clone inside the
+container, run the same `python3 -m pytest` command from the clone's root.
+Node IDs work with checkout names such as `frost-dev`. `--collect-only`
+lists items without running item setup.
 
 Variables starting with `COCOTB_` or `FROST_`, plus `WAVES`,
 `DDR_MODEL_LATENCY`, and a few other build and proxy variables, pass through
@@ -88,9 +83,12 @@ profile; see
 [multi-configuration tiered CI](../tests/README.md#multi-configuration-tiered-ci)).
 Weekly full sweeps for enabled secondary and purecap profiles run in the
 standalone `.github/workflows/multi-config-sweep.yml` workflow triggered by
-`.github/workflows/multi-config-weekly.yml`. `check` keeps going after a
-failed phase unless you add `--fail-fast`, and its lint hooks may modify
-files. Run `./scripts/frost.py --help` for every option.
+`.github/workflows/multi-config-weekly.yml`.
+
+`./scripts/frost.py check` runs lint and the fast Python suite, including
+`fpga/ooc/tests`. It keeps going after a failed phase unless you add
+`--fail-fast`. Its lint hooks may modify files. Run
+`./scripts/frost.py --help` for every option.
 
 The fast Python suite, dedicated frontend CI job, and manual
 `slang-frontend` hook share the [strict elaboration matrix](../tests/README.md#strict-systemverilog-elaboration).
@@ -98,35 +96,13 @@ It checks default tops, the X3 and opt-in VCU118 vector configurations,
 simulation vector lengths 128, 256, and 512, and formal source views.
 Declarations must precede every use, including references in vector-only
 branches.
-The [frontend equivalence workflow](../tests/README.md#automatic-frontend-equivalence)
-also checks the functions and state transitions produced by the native and
-slang readers on the synthesis module variants. Its scheduled pass checks
-the complete inventory; ordinary changes select touched modules, their
-descendants and integration ancestors. Measured times and memory peaks pack
-the selection into up to 128 shards (more when many variants are unmeasured, up to the 256-job matrix limit), with one to four isolated workers each.
-All main, manual and pull-request runs share one execution queue with six
-runner slots; weekly complete passes have their own queue with two slots.
-Both gates cover image setup, preparation, proofs, cleanup and baseline
-recording, so frontend work holds at most eight runners across overlapping runs.
-The image's retention covers the 35-day workflow limit, including runner waits;
-cleanup deletes only that run's image after its consumers finish, before the
-passing-commit marker is saved.
-Memory port pairing folds only invariant
-bits of bank-stride products and address sums; it does not infer array bounds
-or general address relations. For example, stride 5 with a three-bit inner
-index leaves no constant bits for banks 2 and 3 in a five-bit address.
-If shared names and invariant bits cannot uniquely match ports, their order
-is retained. Non-power-of-two strides therefore need not pair.
-A retry that needs whole-memory mapping
-first checks a 262,144 state/mux-bit budget per reader, summed across the remaining arrays;
-oversized retries name every reader over budget, the memory that crosses its
-limit and that memory's mapping reason, and retain their original
-counterexample. The [comparison guide](../tests/README.md#automatic-frontend-equivalence)
-defines the estimate and its scope.
+The [frontend equivalence guide](../tests/README.md#automatic-frontend-equivalence)
+describes source selection, memory-port pairing, and proof resource limits.
 
-A register of a two-state type (`bit`, `int`, or an enum based on them) states
-its initial value: IEEE 1800 starts it at zero, which slang and Verilator
-apply and native Yosys, sv2v and Vivado do not.
+Give every register with a two-state type an explicit initializer, including
+`bit`, `int`, and enums with a two-state base. Slang applies the language's
+zero default, while native Yosys can leave the register uninitialized. The
+frontend equivalence check compares those initial values.
 Connect a parameterized primitive's output to a packed vector,
 not to an element of an unpacked array: native Yosys drops that connection
 and reads the array as undefined. Native Yosys also drops the array dimension

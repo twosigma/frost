@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_multi_acquire_prove]": {
+    "seconds": 339.053,
+    "source": "local-l1d-acquisition",
+    "memory_peak_bytes": 1370877952
+  }
+}

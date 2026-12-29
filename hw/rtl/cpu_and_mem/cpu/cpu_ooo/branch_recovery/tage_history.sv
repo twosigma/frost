@@ -162,7 +162,7 @@ module tage_history #(
     input logic [1:0]                                       i_commit_jalr,
     input logic [1:0]                                       i_commit_jal,
     input logic [1:0]                                       i_commit_cf,
-    input logic [1:0][         riscv_pkg::PhysAddrBits-2:0] i_commit_target,
+    input logic [1:0][          riscv_pkg::IttAddrBits-2:0] i_commit_target,
 
     // Training port (tage_predictor).
     output logic                    o_train_valid,
@@ -173,17 +173,22 @@ module tage_history #(
     output logic                    o_train_mispredicted,
 
     // Indirect target training port (ittage_predictor).
-    output logic                                                 o_itt_train_valid,
-    output riscv_pkg::itt_lookup_t                               o_itt_train_lookup,
-    output logic                                                 o_itt_train_bank,
-    output logic                   [riscv_pkg::PhysAddrBits-2:0] o_itt_train_target,
-    output logic                                                 o_itt_train_mispredicted
+    output logic                                                o_itt_train_valid,
+    output riscv_pkg::itt_lookup_t                              o_itt_train_lookup,
+    output logic                                                o_itt_train_bank,
+    output logic                   [riscv_pkg::IttAddrBits-2:0] o_itt_train_target,
+    output logic                                                o_itt_train_mispredicted
 );
 
 `ifndef SYNTHESIS
   logic reset_seen_q = 1'b0;
   always_ff @(posedge i_clk) if (i_rst) reset_seen_q <= 1'b1;
 `endif
+
+  if (HIST1 == 0 || HIST1 > HIST2 || HIST2 > HIST3 || HIST3 > HIST4 ||
+      HIST4 > DIR_BITS) begin : gen_bad_history
+    $error("tage_history: requires 1 <= HIST1 <= HIST2 <= HIST3 <= HIST4 <= DIR_BITS");
+  end
 
   localparam int unsigned RobDepth = riscv_pkg::ReorderBufferDepth;
 
@@ -638,12 +643,12 @@ module tage_history #(
   logic [FTQ_IDX_BITS-1:0] held_idx;
   logic held_taken;
   logic held_mispredicted;
-  logic [riscv_pkg::PhysAddrBits-2:0] held_target;
+  logic [riscv_pkg::IttAddrBits-2:0] held_target;
   logic held2_valid;
   logic [FTQ_IDX_BITS-1:0] held2_idx;
   logic held2_taken;
   logic held2_mispredicted;
-  logic [riscv_pkg::PhysAddrBits-2:0] held2_target;
+  logic [riscv_pkg::IttAddrBits-2:0] held2_target;
   logic held_reused;
   logic held2_reused;
   logic held_keep;
@@ -658,7 +663,7 @@ module tage_history #(
   logic [FTQ_IDX_BITS-1:0] train_sel_idx;
   logic train_sel_taken;
   logic train_sel_mispredicted;
-  logic [riscv_pkg::PhysAddrBits-2:0] train_sel_target;
+  logic [riscv_pkg::IttAddrBits-2:0] train_sel_target;
   always_comb begin
     train_sel_valid = 1'b0;
     train_sel_idx = commit_ftq_idx[0];
@@ -802,7 +807,7 @@ module tage_history #(
   // The hold survives redirects because its instruction already retired.
   typedef struct packed {
     logic [FTQ_IDX_BITS-1:0] index;
-    logic [riscv_pkg::PhysAddrBits-2:0] target;
+    logic [riscv_pkg::IttAddrBits-2:0] target;
     logic taken;
     logic missed;
   } f_training_t;

@@ -29,7 +29,6 @@ import re
 import shutil
 import subprocess
 import sys
-import time
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -200,7 +199,8 @@ def _compare_two_sail(
                     stderr=subprocess.DEVNULL,
                 )
             )
-        time.sleep(2)
+        for process, port in zip(processes, (port_a, port_b), strict=True):
+            test_testrig.wait_for_sail_listener(process, port)
         return subprocess.run(
             [
                 engine,
@@ -4695,7 +4695,7 @@ def test_vector_ext_replay_and_coverage(tmp_path: Path) -> None:
     assert plan.command == ["-d", str(ext_dir)]
     assert (plan.traces, plan.instructions) == (
         8,
-        738 + 1260 + 1370 + 1129 + 2138 + 693 + 1318 + 1212,
+        738 + 1260 + 1370 + 1129 + 2138 + 698 + 1318 + 1212,
     )
 
     zvfhmin_trace = ext_dir / "vector_zvfhmin.S"
@@ -5132,7 +5132,7 @@ def test_vector_ext_replay_and_coverage(tmp_path: Path) -> None:
     misc_trace = ext_dir / "vector_zvfh_cmp_misc_red.S"
     assert (
         sum(line.startswith(".4byte ") for line in misc_trace.read_text().splitlines())
-        == 693
+        == 698
     )
     assert (
         sum(line.startswith(".assert ") for line in misc_trace.read_text().splitlines())
@@ -5256,7 +5256,8 @@ def test_zvfhmin_runs_without_zvfh(tmp_path: Path) -> None:
         for port in (port_a, port_b)
     ]
     try:
-        time.sleep(2)
+        for proc, port in zip(procs, (port_a, port_b), strict=True):
+            test_testrig.wait_for_sail_listener(proc, port)
         result = subprocess.run(
             [
                 engine,

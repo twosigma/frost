@@ -1,7 +1,21 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_release_pair_prove]": {
-    "seconds": 3.0,
-    "source": "local-vec-fp-sum-release",
-    "memory_peak_bytes": 92291072
+    "memory_peak_bytes": 303136768,
+    "memory_source": "local-vec-fp-ownership",
+    "observations": [
+      {
+        "seconds": 3.0,
+        "source": "local-vec-fp-sum-release",
+        "memory_peak_bytes": 92291072
+      },
+      {
+        "seconds": 16.686,
+        "source": "local-vector-ordered-double",
+        "memory_peak_bytes": 268951552,
+        "memory_source": "local-vector-ordered-double"
+      }
+    ],
+    "seconds": 17.543,
+    "source": "local-vec-fp-ownership"
   }
 }

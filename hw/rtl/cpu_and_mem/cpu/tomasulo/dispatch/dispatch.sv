@@ -36,6 +36,9 @@ module dispatch #(
     // Use packet2.is_real for slot-2 presence. The decoded queue must provide
     // i_valid_2 == i_valid && packet2.is_real; the default uses i_valid_2.
     parameter bit SLOT2_VALID_FROM_BUNDLE = 1'b0,
+    // The decoded queue supplies the registered branch pairing decision.
+    // Direct ID connections and standalone users compute it from the packets.
+    parameter bit REGISTERED_PAIR_BLOCK = 1'b0,
     // Use bypassed integer register-file reads directly for packet values.
     // i_int_rf_* must also feed the RAT value inputs. Packet masks handle x0
     // and source use. With the default 0, i_int_rf_* is unused.
@@ -46,7 +49,8 @@ module dispatch #(
     // The decoded queue supplies same-edge station selects and registered vector restart permissions.
     parameter bit REGISTERED_QUEUE_CLASSES = 1'b0,
     // The decoded bundle carries its instruction-only restart check.
-    parameter bit QUEUED_RESTART_CHECK = 1'b0
+    parameter bit QUEUED_RESTART_CHECK = 1'b0,
+    parameter int unsigned VLEN = 256
 ) (
     input logic i_clk,
     input logic i_rst_n,
@@ -82,6 +86,7 @@ module dispatch #(
     input logic                            i_slot2_is_vector = 1'b0,
     // Registered identity ADDI / dependent LD match, including exception and x0 vetoes.
     input logic                            i_copy_ld = 1'b0,
+    input logic                            i_branch_pair_block = 1'b0,
     // Bundle-valid candidate, not yet qualified by flush. Dispatch applies
     // i_flush (below) as the only recovery qualification.
     input logic                            i_valid,
@@ -275,6 +280,7 @@ module dispatch #(
     output riscv_pkg::dispatch_status_t o_status,
     output logic o_stall
 );
+  localparam bit ZvvmComputeEnabled = riscv_pkg::zvvm_compute_enabled(VECTOR, VLEN);
 
   // ===========================================================================
   // Instruction Classification
@@ -891,19 +897,24 @@ module dispatch #(
       (i_from_id_to_ex.instruction_operation == riscv_pkg::VARITH) ||
       (i_from_id_to_ex.instruction_operation == riscv_pkg::VARITH_X) ||
       (VECTOR && ((i_from_id_to_ex.instruction_operation == riscv_pkg::VARITH_F) ||
-                  (i_from_id_to_ex.instruction_operation == riscv_pkg::VARITH_C)));
+                  (i_from_id_to_ex.instruction_operation == riscv_pkg::VARITH_C) ||
+                  (ZvvmComputeEnabled &&
+                   (i_from_id_to_ex.instruction_operation == riscv_pkg::VARITH_M))));
   assign vec_op_extract_fp = VECTOR &&
       (i_from_id_to_ex.instruction_operation == riscv_pkg::VTOF);
   logic op_is_vtof;
   assign slot1_is_varith = (op == riscv_pkg::VARITH) || (op == riscv_pkg::VARITH_X) ||
-      (VECTOR && ((op == riscv_pkg::VARITH_F) || (op == riscv_pkg::VARITH_C)));
+      (VECTOR && ((op == riscv_pkg::VARITH_F) || (op == riscv_pkg::VARITH_C) ||
+                  (ZvvmComputeEnabled && (op == riscv_pkg::VARITH_M))));
   assign op_is_vtof = VECTOR && (op == riscv_pkg::VTOF);
   assign slot2_fp_compute_serialized = (rs_type_2 == riscv_pkg::RS_FP);
   assign slot2_op_is_vector = (op_2 == riscv_pkg::VSETVLI) || (op_2 == riscv_pkg::VSETIVLI) ||
       (op_2 == riscv_pkg::VSETVL) || (op_2 == riscv_pkg::VARITH) ||
       (op_2 == riscv_pkg::VARITH_X) || (op_2 == riscv_pkg::VTOX) ||
       (op_2 == riscv_pkg::VLOAD) || (op_2 == riscv_pkg::VSTORE) ||
-      (op_2 == riscv_pkg::VARITH_F) || (op_2 == riscv_pkg::VTOF) || (op_2 == riscv_pkg::VARITH_C);
+      (op_2 == riscv_pkg::VARITH_F) || (op_2 == riscv_pkg::VTOF) ||
+      (op_2 == riscv_pkg::VARITH_C) ||
+      (ZvvmComputeEnabled && (op_2 == riscv_pkg::VARITH_M));
   assign slot2_vector_serialized = VECTOR &&
       (SLOT2_VALID_FROM_BUNDLE ? i_slot2_is_vector : (i_slot2_is_vector || slot2_op_is_vector));
   assign dispatch_valid_2 = i_valid_2 && !i_flush &&
@@ -934,14 +945,18 @@ module dispatch #(
   assign sq_full_for_slot2 = need_sq ? i_sq_full_for_2 : i_sq_full;
 
   (* max_fanout = 64 *)logic bundle_fire_ok;  // Whole bundle fires (slot-1 + optional slot-2)
-  // ID's prediction includes the PD direction override. Only a sequential
-  // conditional can share the single checkpoint and link port with a non-branch.
-  logic branch_pair_block;
-  assign branch_pair_block = is_branch_flag &&
-      (!riscv_pkg::PairBranchFallthrough || predicted_taken || is_jal_flag || is_jalr_flag ||
+  // IF and PD select the sequential instruction or the first target.
+  // Slot 1 owns the only checkpoint. A jump may lead a pair only when
+  // steered and linkless, so no link write needs checkpoint repair.
+  logic branch_pair_block, packet_pair_block;
+  assign packet_pair_block = is_branch_flag &&
+      (!riscv_pkg::PairBranchFallthrough ||
+       ((is_jal_flag || is_jalr_flag) && (!predicted_taken || has_dest)) ||
        is_branch_flag_2 || i_from_id_to_ex_2.is_csr_instruction || i_from_id_to_ex_2.is_fence ||
        i_from_id_to_ex_2.is_fence_i || i_from_id_to_ex_2.is_amo_instruction ||
        i_from_id_to_ex_2.is_mret || i_from_id_to_ex_2.is_wfi);
+
+  assign branch_pair_block = REGISTERED_PAIR_BLOCK ? i_branch_pair_block : packet_pair_block;
 
   logic slot2_only_block;
 
@@ -1004,12 +1019,13 @@ module dispatch #(
 
   // Resource admission is independent of slot-1 validity. Validity qualifies
   // each destination's completed resource decision.
-  assign dispatch_resources_ready =
-      !i_hold &&
-      !i_rob_full &&
-      !(need_lq && i_lq_full) &&
-      !(need_sq && i_sq_full) &&
+  // Group hold, ROB and checkpoint checks so both queue requests can
+  // enter the last LUT of the slot-1 resource check directly.
+  (* keep = "true" *) logic slot1_control_ready;
+  assign slot1_control_ready = !i_hold && !i_rob_full &&
       !(need_checkpoint && !i_checkpoint_available);
+  assign dispatch_resources_ready = slot1_control_ready && !(need_lq && i_lq_full) &&
+      !(need_sq && i_sq_full);
   assign dispatch_common_ready = dispatch_valid && dispatch_resources_ready;
   assign slot1_can_fire = dispatch_common_ready && !rs_full;
   // Slot 2 requires an eligible pair, slot 1 to fire,
@@ -1018,12 +1034,14 @@ module dispatch #(
   // A producer already done does not block slot 2: repair channels 4 and 5
   // wake its sources the cycle after dispatch, as channels 1-3 do for slot 1.
 
-  assign slot2_resources_ok = !branch_pair_block &&
-      !i_rob_full_for_2 &&
-      !rs_full_for_slot2 &&
-      !(need_lq_2 && lq_full_for_slot2) &&
-      !(need_sq_2 && sq_full_for_slot2) &&
-      !(need_checkpoint_2 && !i_checkpoint_available);
+  // Each queue checks the space left after slot 1. Keep these checks
+  // independent of slot-2 presence and the registered pairing veto.
+  (* keep = "true" *) logic slot2_lq_block, slot2_sq_block, slot2_checkpoint_block;
+  assign slot2_lq_block = need_lq_2 && lq_full_for_slot2;
+  assign slot2_sq_block = need_sq_2 && sq_full_for_slot2;
+  assign slot2_checkpoint_block = need_checkpoint_2 && !i_checkpoint_available;
+  assign slot2_resources_ok = !branch_pair_block && !i_rob_full_for_2 && !rs_full_for_slot2 &&
+      !slot2_lq_block && !slot2_sq_block && !slot2_checkpoint_block;
   logic slot2_present_for_admission;
   assign slot2_present_for_admission = SLOT2_VALID_FROM_BUNDLE ?
       (i_from_id_to_ex_2.is_real && !slot2_fp_compute_serialized && !slot2_vector_serialized) :
@@ -1033,7 +1051,7 @@ module dispatch #(
   // admission through two LUTs rather than two RS muxes and serial gates.
   (* keep = "true" *) logic [5:0] slot2_rs_needs;
   (* keep = "true" *) logic [1:0] slot2_rs_blocks;
-  logic slot2_other_block;
+  (* keep = "true" *) logic slot2_other_block;
   assign slot2_rs_needs[0] = slot2_present_for_admission &&
       rs_type_2 == riscv_pkg::RS_INT && slot1_rs_select[0];
   assign slot2_rs_needs[1] = slot2_present_for_admission &&
@@ -1050,9 +1068,11 @@ module dispatch #(
       (slot2_rs_needs[1] && i_int_rs_full) || (slot2_rs_needs[2] && i_mul_rs_full_for_2);
   assign slot2_rs_blocks[1] = (slot2_rs_needs[3] && i_mul_rs_full) ||
       (slot2_rs_needs[4] && i_mem_rs_full_for_2) || (slot2_rs_needs[5] && i_mem_rs_full);
+  // The three capacity checks, slot presence, pairing veto and ROB
+  // status fit one LUT6. Check the stations in parallel.
   assign slot2_other_block = slot2_present_for_admission &&
-      (branch_pair_block || i_rob_full_for_2 || (need_lq_2 && lq_full_for_slot2) ||
-       (need_sq_2 && sq_full_for_slot2) || (need_checkpoint_2 && !i_checkpoint_available));
+      (branch_pair_block || i_rob_full_for_2 || slot2_lq_block || slot2_sq_block ||
+       slot2_checkpoint_block);
   assign slot2_bundle_ok = !(|slot2_rs_blocks) && !slot2_other_block;
   assign bundle_resources_ready = dispatch_resources_ready && !rs_full && slot2_bundle_ok;
   assign slot2_can_fire = dispatch_valid && bundle_resources_ready && slot2_present_for_admission;
@@ -1082,7 +1102,7 @@ module dispatch #(
 `ifdef DISPATCH_EXCEPTION_LOCAL_PROOF
   always_comb begin
     assume (i_vec_restart_forbidden ==
-        riscv_pkg::vector_restart_forbidden(i_from_id_to_ex, VECTOR));
+        riscv_pkg::vector_restart_forbidden(i_from_id_to_ex, VECTOR, VLEN));
     if (VECTOR && REGISTERED_QUEUE_CLASSES)
       assume (i_vec_restart_ok == riscv_pkg::vector_restart_ok(i_from_id_to_ex.insn_bits));
     p_vector_exception_equivalent :
@@ -1106,7 +1126,7 @@ module dispatch #(
   // vtype.
   logic f_arith_illegal, f_arith_illegal_ref;
   logic f_vec_illegal_ref, f_vstart_forbidden;
-  vec_arith_legality u_f_arith_legality (
+  vec_arith_legality #(.VLEN(VLEN)) u_f_arith_legality (
       .i_vtype  (i_vtype_spec),
       .i_insn   (32'(i_from_id_to_ex.instruction)),
       .i_vl(16'd0),
@@ -1114,7 +1134,7 @@ module dispatch #(
       .o_illegal(f_arith_illegal)
   );
   assign f_arith_illegal_ref = riscv_pkg::vector_arith_illegal(
-      i_vtype_spec, 32'(i_from_id_to_ex.instruction), 256, 0, 0
+      i_vtype_spec, 32'(i_from_id_to_ex.instruction), VLEN, 0, 0
   );
   // Check the registered geometry combined with the architectural bounds
   // tested at the ROB head, including the two-register SHA-512 group.
@@ -1738,7 +1758,9 @@ module dispatch #(
     o_rob_alloc_req.is_sret = i_from_id_to_ex.is_sret;
     o_rob_alloc_req.is_dret = i_from_id_to_ex.is_dret;
     o_rob_alloc_req.is_sfence_vma = i_from_id_to_ex.is_sfence_vma;
-    o_rob_alloc_req.is_amo = i_from_id_to_ex.is_amo_instruction;
+    o_rob_alloc_req.is_amo =
+        i_from_id_to_ex.is_amo_instruction && !i_from_id_to_ex.is_illegal_instruction &&
+        !i_from_id_to_ex.is_fetch_fault;
     o_rob_alloc_req.is_lr = i_from_id_to_ex.is_lr;
     o_rob_alloc_req.is_sc = i_from_id_to_ex.is_sc;
     o_rob_alloc_req.is_compressed = i_from_id_to_ex.is_compressed;
@@ -1839,7 +1861,9 @@ module dispatch #(
     o_rob_alloc_req_2.is_sret = i_from_id_to_ex_2.is_sret;
     o_rob_alloc_req_2.is_dret = i_from_id_to_ex_2.is_dret;
     o_rob_alloc_req_2.is_sfence_vma = i_from_id_to_ex_2.is_sfence_vma;
-    o_rob_alloc_req_2.is_amo = i_from_id_to_ex_2.is_amo_instruction;
+    o_rob_alloc_req_2.is_amo =
+        i_from_id_to_ex_2.is_amo_instruction && !i_from_id_to_ex_2.is_illegal_instruction &&
+        !i_from_id_to_ex_2.is_fetch_fault;
     o_rob_alloc_req_2.is_lr = i_from_id_to_ex_2.is_lr;
     o_rob_alloc_req_2.is_sc = i_from_id_to_ex_2.is_sc;
     o_rob_alloc_req_2.is_compressed = i_from_id_to_ex_2.is_compressed;
@@ -1907,7 +1931,7 @@ module dispatch #(
 
     rs_dispatch_base.imm                 = imm;
     rs_dispatch_base.use_imm             = use_imm;
-    // Only JALR consumes this; every op forwards its I-immediate bits.
+    // JALR and fp_shim (FpHalfFmtBit) consume this; every op forwards its I-immediate bits.
     rs_dispatch_base.jalr_imm            = i_from_id_to_ex.immediate_i_type[11:0];
 
     rs_dispatch_base.rm                  = resolved_rm;
@@ -2324,6 +2348,14 @@ module dispatch #(
     end
   end
 
+  // Compare the actual shadow with the original admission predicate. Include
+  // backpressure and the first valid bundle after a flush or an empty bypass.
+  always_ff @(posedge i_clk) begin
+    if (REGISTERED_PAIR_BLOCK && reset_seen_q && i_rst_n && i_valid) begin
+      p_registered_pair_block_exact : assert (i_branch_pair_block == packet_pair_block);
+    end
+  end
+
   // Each allocation carries at most one serializing class, and a branch or
   // jump none: the ROB's serializer relies on it, and reorder_buffer's proof
   // assumes it.
@@ -2439,20 +2471,22 @@ module dispatch #(
   // supplies its single-branch allocation contract in every state.
   always_comb begin
     if (riscv_pkg::PairBranchFallthrough && slot1_can_fire && is_branch_flag &&
-        !predicted_taken && !is_jal_flag && !is_jalr_flag && slot2_present_for_admission &&
+        (!(is_jal_flag || is_jalr_flag) || (predicted_taken && !has_dest)) &&
+        slot2_present_for_admission &&
         has_dest_2 && !is_branch_flag_2 && !i_from_id_to_ex_2.is_csr_instruction &&
         !i_from_id_to_ex_2.is_fence && !i_from_id_to_ex_2.is_fence_i &&
         !i_from_id_to_ex_2.is_amo_instruction && !i_from_id_to_ex_2.is_mret &&
         !i_from_id_to_ex_2.is_wfi && !i_rob_full_for_2 && !rs_full_for_slot2 &&
         !(need_lq_2 && lq_full_for_slot2) && !(need_sq_2 && sq_full_for_slot2)) begin
-      p_nt_writer_pair_admitted :
+      p_branch_writer_pair_admitted :
       assert (o_rob_alloc_req.alloc_valid && o_rob_alloc_req_2.alloc_valid &&
               o_rat_alloc_valid_2 && o_checkpoint_save && !o_checkpoint_save_for_slot2);
     end
     p_slot1_branch_owns_pair :
     assert (!(o_rob_alloc_req_2.alloc_valid && o_rob_alloc_req.is_branch) ||
-            (o_rob_alloc_req.alloc_valid && !o_rob_alloc_req.predicted_taken &&
-             !is_jal_flag && !is_jalr_flag && !o_rob_alloc_req_2.is_branch &&
+            (o_rob_alloc_req.alloc_valid &&
+             (!(is_jal_flag || is_jalr_flag) || (predicted_taken && !has_dest)) &&
+             !o_rob_alloc_req_2.is_branch &&
              o_checkpoint_save && !o_checkpoint_save_for_slot2 && !o_checkpoint_slot2_candidate &&
              (o_checkpoint_branch_tag == i_rob_alloc_resp.alloc_tag) &&
              (o_rat_alloc_valid_2 == o_rob_alloc_req_2.dest_valid)));

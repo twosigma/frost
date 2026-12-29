@@ -14,7 +14,7 @@
 
 
 SRC_C := ../../lib/src/uart.c main.c
-FROST_MARCH_EXTENSIONS := imafdc_zicsr_zifencei
+FROST_MARCH_EXTENSIONS := imafdc_zicsr_zihpm_zifencei
 EXTRA_ASM_SRC := probes.S chains.S ../rva23_u_exec/trap.S
 FROST_RVA23_SLICE ?= 0
 ifneq ($(words $(FROST_RVA23_SLICE)),1)

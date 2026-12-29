@@ -1,14 +1,19 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[dispatch_admission_bmc]": {
-    "seconds": 1.668,
-    "source": "ci-50453837634",
+    "seconds": 3.573,
+    "source": "local-taken-pair",
     "memory_peak_bytes": 1655582720,
     "memory_source": "ci-50661477473",
     "observations": [
       {
         "seconds": 1.24,
         "source": "ci-46098319719"
+      },
+      {
+        "seconds": 1.668,
+        "source": "ci-50453837634"
       }
-    ]
+    ],
+    "process_group_peak_rss_bytes": 169332736
   }
 }

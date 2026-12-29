@@ -252,6 +252,32 @@ module nic_diag_formal #(
         .i_mac_totals(i_use_live_totals ? totals : i_mac_totals)
     );
 
+    // In the free-input profile check the common TX writer on real FIFO pins.
+    // An accepted first beat must move both FIFOs, a continuation only data.
+    if (!COVER_MODE) begin : g_tx_writer
+      wire  clear_tx_write = i_rst || u_mac.core_rst_dom[0];
+      logic first_q;
+      wire  ready = u_mac.u_tx_fifo.o_ready && (!first_q || u_mac.u_tx_csum_fifo.o_ready);
+      wire  accepted = s_axis_tx_tvalid && ready;
+      always_ff @(posedge i_clk) begin
+        if (clear_tx_write) first_q <= 1'b1;
+        else if (accepted) first_q <= s_axis_tx_tlast || s_axis_tx_tuser;
+      end
+      // A core clock edge need not occur in an induction window.
+      // Keep the state relation active between edges as well.
+      always_comb begin
+        if (reset_history_q[0]) begin
+          p_tx_writer :
+          assert (u_mac.u_tx_fifo.i_rst == clear_tx_write &&
+                  u_mac.u_tx_csum_fifo.i_rst == clear_tx_write &&
+                  u_mac.tx_wr_first_q == first_q && u_mac.s_axis_tx_tready == ready &&
+                  (u_mac.u_tx_fifo.i_valid && u_mac.u_tx_fifo.o_ready) == accepted &&
+                  (u_mac.u_tx_csum_fifo.i_valid && u_mac.u_tx_csum_fifo.o_ready) ==
+                  (accepted && first_q));
+        end
+      end
+    end
+
     // Compare the counters at their CDC boundary using the ABI slot order.
     logic [20:0] events;
     assign events = {

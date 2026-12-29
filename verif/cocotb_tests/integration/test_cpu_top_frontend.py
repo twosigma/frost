@@ -17,6 +17,7 @@
 from typing import Any
 
 import cocotb
+from cocotb.handle import Force, Release
 from cocotb_tests.cpu_structs import IF_TO_PD_FIELDS, PD_TO_ID_FIELDS, RS_ISSUE_FIELDS
 from cocotb_tests.if_stage.branch_prediction.test_ittage_predictor import (
     _clear_rows,
@@ -806,19 +807,24 @@ async def empty_rob_interrupt_restores_retired_ras(dut: Any) -> None:
 async def interrupt_coinciding_with_commit_jump_miss_suppresses_freed_checkpoint(
     dut: Any,
 ) -> None:
-    """Suppress stale checkpoint restore and JAL replay when MTIP meets a commit jump miss.
+    """Delay the cold JAL's recovery so its commit miss meets MTIP."""
+    await _interrupt_at_cold_call(dut, defer_jal=True)
 
-    Run a warm-up trip into d2 followed by a second trip with slow DIVU
-    instructions in d2, then execute a device read (lbu), a branch (beqz), a
-    cold JAL call, and a wrong-path branch in outer. MTIP is armed while
-    device_read_shield_q holds it so that when lbu commits, MTIP trap_taken and
-    the cold JAL's rob_commit_misprediction_raw coincide while head_valid is
-    high. On the resulting full flush, misprediction_flush_controller forces
-    checkpoint_restore=0 and checkpoint_restore_id=0, causing raw
-    from_ex_branch_recovery to present a zero snapshot (TOS=0, valid_count=0,
-    top=0) alongside a squashed JAL push replay (ras_push_after_restore=1).
-    ras_flush_checkpoint must suppress both and restore retired depth 1
-    (outer_link).
+
+@cocotb.test()
+async def interrupt_after_early_jump_recovery_restores_retired_ras(dut: Any) -> None:
+    """Let the JAL recover past the unresolved branch before MTIP."""
+    await _interrupt_at_cold_call(dut, defer_jal=False)
+
+
+async def _interrupt_at_cold_call(dut: Any, *, defer_jal: bool) -> None:
+    """Take MTIP at a cold call and restore only the retired outer link.
+
+    The device read shields MTIP while a branch waits for the loaded
+    byte. The younger JAL can recover past that branch. To exercise the
+    commit fallback, keep the two conditional predictions on the
+    fall-through path and hold the early JAL slot empty from the cold
+    call until the flush. The ROB, interrupt and RAS paths run normally.
     """
     s = System(dut, boot=0x8000_1C00)
     s.fast_axi = True
@@ -826,17 +832,15 @@ async def interrupt_coinciding_with_commit_jump_miss_suppresses_freed_checkpoint
     outer, d2 = s.boot + 0x100, s.boot + 0x200
     callee, handler = s.boot + 0x280, s.boot + 0x300
     ret = enc_i_jalr(0, 1, 0)
-    divu = (
-        (1 << 25) | (22 << 20) | (21 << 15) | (5 << 12) | (23 << 7) | 0x33
-    )  # divu s7, s5, s6
+    blocker = 0x600  # Independent BRAM doubleword.
 
     main_code = [
         0x0000_0297,  # auipc t0, 0
         addi(6, 5, handler - s.boot),
         csr(0, 6, 0x305),  # csrw mtvec, t1
         enc_lui(12, s.device_base >> 12),
-        addi(21, 0, 100),  # s5 = 100
-        addi(22, 0, 3),  # s6 = 3
+        NOP,
+        NOP,  # Keep the outer link at the next cache line.
         addi(10, 0, 0),
         enc_j(1, outer - (s.boot + 28)),  # jal ra, outer (depth 1)
         store(10, 12, 0x18, 3),
@@ -845,9 +849,11 @@ async def interrupt_coinciding_with_commit_jump_miss_suppresses_freed_checkpoint
     outer_link = s.boot + 32
     s.program(main_code)
 
-    # outer: warm d2's return on trip 1 (s3=1), enable MTIP, then run trip 2
-    # (s3=0) where DIVU holds ROB pressure while lbu + beqz + cold JAL +
-    # wrong-path beqz align the commit-time jump miss with MTIP release.
+    device = s.device_base + 8
+    # Warm d2's return on trip 1 (s3=1), enable MTIP, then run trip 2
+    # (s3=0) with the older load held until the cold JAL launches.
+    # Both branches target the next instruction, so either direction
+    # of the older branch reaches the same JAL.
     outer_prefix = [
         addi(18, 1, 0),  # mv s2, ra
         addi(19, 0, 1),  # s3 = 1 (warm-up d2 ret)
@@ -856,35 +862,33 @@ async def interrupt_coinciding_with_commit_jump_miss_suppresses_freed_checkpoint
         csr(0, 6, 0x304),  # csrw mie, MTIE
         addi(6, 0, 0x8),
         csr(0, 6, 0x300),  # csrw mstatus, MIE
-        addi(19, 0, 0),  # s3 = 0 (run slow DIVU in d2)
+        addi(19, 0, 0),  # s3 = 0 (load in d2)
         enc_j(1, d2 - (outer + 32)),  # call d2
-        NOP,  # align {lbu, beqz} to an 8-byte window (+40,+44) and {jal, beqz} to (+48,+52)
-        load(13, 12, 4, 4),  # lbu a3, 4(a2): device read (returns 0xA5)
-        enc_b(0, 13, 0, 24),  # beqz a3, +24 (holds jal_older_unresolved)
+        NOP,  # align {lbu, beqz} and {jal, lbu} to 8-byte windows
+        load(13, 12, 8, 4),  # lbu a3, 8(a2): device read
+        enc_b(0, 13, 0, 4),  # beqz a3
     ]
     jal_pc = outer + 4 * len(outer_prefix)
     outer_suffix = [
-        enc_j(1, callee - jal_pc),  # cold JAL call (commit-time miss)
-        enc_b(0, 13, 0, 12),  # wrong-path branch (holds jal_fire=0)
+        enc_j(1, callee - jal_pc),  # cold JAL call
+        # Give the younger branch its own Device read. It cannot take
+        # the recovery port from the call when the older byte arrives.
+        load(14, 12, 0, 4),  # lbu a4, 0(a2)
+        enc_b(0, 14, 1, 4),  # bnez a4
         addi(10, 10, 2),
         addi(1, 18, 0),  # mv ra, s2
         ret,
     ]
     s.program(outer_prefix + outer_suffix, outer)
 
-    # d2: on warm-up (s3=1) skip DIVU and train fast BTB on ret; on trip 2
-    # (s3=0) execute slow DIVU instructions before returning to outer.
+    # Warm the return prediction on trip 1. On trip 2 the return holds
+    # checkpoint zero while the branch and call allocate other slots.
     s.program(
         [
             enc_b(0, 19, 1, 28),  # bnez s3, d2 + 28 (ret)
             *([NOP] * 4),
-            divu,
-            (1 << 25)
-            | (22 << 20)
-            | (23 << 15)
-            | (5 << 12)
-            | (23 << 7)
-            | 0x33,  # divu s7, s7, s6
+            load(23, 0, blocker, 3),
+            NOP,
             ret,
         ],
         d2,
@@ -894,67 +898,178 @@ async def interrupt_coinciding_with_commit_jump_miss_suppresses_freed_checkpoint
 
     cpu = dut.hart.cpu_inst
     front = cpu.if_stage_inst
-    irq_raised = False
-    saw_coincidence = False
-    coincidence_cycle: int | None = None
-    ras_after_coincidence: tuple[int, int] | None = None
+    recovery = cpu.early_misprediction_recovery_inst
+    trap = cpu.trap_unit_inst
+    launched = irq_raised = held = saw_early = False
+    trap_cycle: int | None = None
+    ras_after_trap: tuple[int, int] | None = None
 
     def observe() -> None:
-        nonlocal irq_raised, saw_coincidence
-        nonlocal coincidence_cycle, ras_after_coincidence
-        if s.pops == 1 and not irq_raised:
+        nonlocal launched, irq_raised, held, saw_early, trap_cycle, ras_after_trap
+        if trap_cycle is None:
+            if (
+                int(recovery.i_jal_launch.value)
+                and int(recovery.i_jal_pc.value) == jal_pc
+            ):
+                assert int(recovery.i_checkpoint_unresolved.value)
+                launched = True
+                if defer_jal:
+                    recovery.jal_q_valid.value = Force(0)
+                    held = True
+            if (
+                int(cpu.early_mispredict_active.value)
+                and int(cpu.early_mispredict_pc.value) == jal_pc
+            ):
+                assert not defer_jal and not saw_early
+                assert int(cpu.early_mispredict_is_jal.value)
+                assert int(cpu.early_mispredict_is_call.value)
+                assert int(cpu.early_mispredict_redirect_pc.value) == callee
+                saw_early = True
+        if (
+            int(dut.o_axi_arvalid.value)
+            and int(dut.i_axi_arready.value)
+            and int(dut.o_axi_araddr.value) == device
+        ):
+            rob = cpu.u_tomasulo.u_rob
+            assert not irq_raised and int(cpu.head_valid.value)
+            assert int(rob.head_pc.value) == jal_pc - 8
+            assert int(rob.head_next_valid.value)
+            assert int(rob.head_next_pc.value) == jal_pc - 4
+            # System samples the device byte just after this callback.
+            # Make the older BEQZ correct even with random predictor RAM.
+            # An older redirect would squash the call under test.
+            predicted = bool(int(rob.head_next_predicted_taken.value))
+            if defer_jal:
+                assert not predicted
+            dut._log.info("Older branch predicted taken=%d", predicted)
+            s.memory[device] = 0 if predicted else 0xA5
+
             irq_raised = True
-            dut.i_interrupts.value = (
-                2  # Arm MTIP once while device_read_shield_q holds it
-            )
-        if int(cpu.trap_taken_reg.value):
+            dut.i_interrupts.value = 2
+        if int(cpu.trap_taken.value):
+            assert irq_raised and trap_cycle is None
+            assert int(trap.o_trap_save_m.value)
+            assert int(trap.o_trap_cause.value) == (1 << 63) | 7
+            assert int(trap.o_trap_pc.value) == jal_pc
+            assert int(cpu.head_valid.value)
+            assert int(cpu.u_tomasulo.u_rob.head_pc.value) == jal_pc
+            assert int(cpu.rob_commit_misprediction_raw.value) == defer_jal
+            assert held == defer_jal and saw_early != defer_jal
+            trap_cycle = s.cycle
+        if trap_cycle is not None and s.cycle == trap_cycle + 1:
             dut.i_interrupts.value = 0
+            if held:
+                recovery.jal_q_valid.value = Release()
+                held = False
+            assert int(cpu.trap_taken_reg.value)
+            assert int(cpu.flush_all.value)
+            assert int(cpu.mispredict_recovery_pending.value) == defer_jal
+            assert int(cpu.checkpoint_restore.value) == 0
+            assert int(cpu.checkpoint_restore_id.value) == 0
             raw_in = _unpack_from_ex_ras(int(cpu.from_ex_branch_recovery.value))
             synth = _unpack_from_ex_ras(int(cpu.from_ex_comb_synth.value))
             dut._log.info(
-                "cycle %d trap: flush=%d mispred=%d ckpt=%d head=%d in=%s synth=%s",
-                s.cycle,
-                int(cpu.flush_all.value),
+                "MTIP at cycle %d, early JAL=%d, commit miss=%d, raw=%s, restore=%s",
+                trap_cycle,
+                saw_early,
                 int(cpu.mispredict_recovery_pending.value),
-                int(cpu.checkpoint_restore_id.value),
-                int(cpu.head_valid.value),
                 raw_in,
                 synth,
             )
-            if (
-                int(cpu.flush_all.value)
-                and int(cpu.mispredict_recovery_pending.value)
-                and int(cpu.checkpoint_restore_id.value) == 0
-            ):
-                assert int(cpu.head_valid.value) == 1
-                assert raw_in["ras_misprediction"] == 1
+            assert raw_in["ras_misprediction"] == defer_jal
+            assert raw_in["ras_push_after_restore"] == defer_jal
+            assert raw_in["ras_pop_after_restore"] == 0
+            if defer_jal:
+                # A freed checkpoint and squashed push must both be ignored.
+                assert int(cpu.head_valid.value)
+                # The raw commit advanced the head. Its successor can
+                # have the same snapshot as the retired stack, so check
+                # the restore selection as well as the resulting link.
+                flush = cpu.gen_full_flush_ras
+                assert int(flush.ras_flush_commit_raw_q.value)
+                assert not int(flush.u_ras_flush_checkpoint.i_restore_head.value)
                 assert raw_in["ras_restore_tos"] == 0
                 assert raw_in["ras_restore_valid_count"] == 0
-                assert raw_in["ras_restore_top"] == 0
-                assert raw_in["ras_push_after_restore"] == 1
-                assert raw_in["ras_pop_after_restore"] == 0
-                assert synth["ras_misprediction"] == 1
-                assert synth["ras_push_after_restore"] == 0
-                assert synth["ras_pop_after_restore"] == 0
-                assert synth["ras_restore_valid_count"] == 1
-                assert synth["ras_restore_top"] == outer_link
-                saw_coincidence = True
-                coincidence_cycle = s.cycle
-        if (
-            coincidence_cycle is not None
-            and ras_after_coincidence is None
-            and s.cycle == coincidence_cycle + 2
-        ):
-            ras_after_coincidence = (
+                # An empty checkpoint exposes an unwritten RAM word.
+                # Only the restored, nonempty stack has a defined top.
+                assert raw_in["ras_push_address_after_restore"] == jal_pc + 4
+            assert synth["ras_misprediction"] == 1
+            assert synth["ras_push_after_restore"] == 0
+            assert synth["ras_pop_after_restore"] == 0
+            assert synth["ras_restore_valid_count"] == 1
+            assert synth["ras_restore_top"] == outer_link
+        if trap_cycle is not None and s.cycle == trap_cycle + 3:
+            # Sample two clocks after the registered flush.
+            ras_after_trap = (
                 int(front.ras_valid_count.value),
                 int(front.ras_top.value),
             )
 
     await s.reset()
     s.before_edge = observe
-    assert await s.until_write(s.device_base + 0x18) == 19
-    dut.i_interrupts.value = 0
-    assert saw_coincidence, "did not observe trap + commit-time jump miss coincidence"
-    assert ras_after_coincidence == (1, outer_link), (
-        f"RAS after coincidence={ras_after_coincidence}, expected (1, {outer_link:#x})"
+    try:
+        if defer_jal:
+            # Keep the fall-through path and its checkpoints in the ROB.
+            front.dir_taken_f0.value = Force(0)
+            front.f1_tage_cov.value = Force(0)
+        # Release the older load on launch in both paths. Waiting for
+        # recovery here would block the commit miss we want to exercise.
+        deadline = s.cycle + 20000
+        reply = None
+        while s.cycle < deadline and not (launched and reply):
+            await s.step()
+            if s.accepted_read and s.accepted_read[0] == blocker:
+                assert reply is None
+                reply = s.reads.pop()
+                assert reply[1] == s.accepted_read[1]
+        assert launched and reply, (launched, reply, s.transactions[-10:])
+        s.reads.append(reply)
+        assert await s.until_write(s.device_base + 0x18, deadline - s.cycle) == 19
+    finally:
+        if defer_jal:
+            front.dir_taken_f0.value = Release()
+            front.f1_tage_cov.value = Release()
+        if held:
+            recovery.jal_q_valid.value = Release()
+        dut.i_interrupts.value = 0
+    assert trap_cycle is not None, "did not observe MTIP at the cold JAL"
+    younger_reads = [
+        n
+        for n, op, addr, *_ in s.transactions
+        if op == "read" and addr == s.device_base
+    ]
+    assert len(younger_reads) == 1 and younger_reads[0] > trap_cycle, younger_reads
+    assert ras_after_trap == (1, outer_link), (
+        f"RAS after MTIP={ras_after_trap}, expected (1, {outer_link:#x})"
     )
+
+
+@cocotb.test()
+async def mixed_width_retirement_and_training(dut: Any) -> None:
+    """Check the complete retirement stream and commit-time branch updates."""
+    from .frontend_stream import check_frontend_stream
+
+    await check_frontend_stream(dut)
+
+
+@cocotb.test()
+async def aliasing_branches_and_alternate_links(dut: Any) -> None:
+    """Follow bounded loops through register dependencies and coroutine calls."""
+    from .frontend_random import program
+    from .frontend_stream import check_stream
+
+    for seed in (0x5EED, 0xB1A5):
+        dut._log.info("Branch stream seed %d", seed)
+        counts = await check_stream(dut, program(seed))
+        assert all(
+            counts[k]
+            for k in ("aliases", "redirect", "dual", "swap", "pop", "overflow")
+        ), seed
+
+
+@cocotb.test()
+async def branches_to_fallthrough(dut: Any) -> None:
+    """Check direction from operands when both branch paths rejoin immediately."""
+    from .frontend_stream import check_overlapping_branches
+
+    await check_overlapping_branches(dut)

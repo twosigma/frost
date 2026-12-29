@@ -38,17 +38,22 @@ module pd_history_twin #(
       .i_backing_target(i.backing_target),
       .i_by_size_target(i.backing_slot2_target_by_size)
   );
-  // Model the sequential candidate as a bubble at the frozen interface
-  // when slot 1 predicts taken. Both predictors see the same branch.
+  // Both history stages receive the sequential bank index from IF.
+  // Bubble the partner when the conditional changes direction. A kept
+  // target is a non-control, so the reference can derive its PC from
+  // the older registered instruction without changing either bank.
   pd_history_twin_pkg::inputs_t ref_inputs;
+  logic is_conditional, selected_taken;
+  assign is_conditional = (i.from_if_to_pd.raw_parcel[1:0] == 2'b01 &&
+                           i.from_if_to_pd.raw_parcel[15:14] == 2'b11) ||
+      (i.from_if_to_pd.raw_parcel[1:0] == 2'b11 &&
+       i.from_if_to_pd.effective_instr[6:0] == riscv_pkg::OPC_BRANCH &&
+       i.from_if_to_pd.effective_instr[14:13] != 2'b01);
+  assign selected_taken = i.from_if_to_pd.tage_valid ? i.from_if_to_pd.tage_taken :
+      (i.from_if_to_pd.btb_predicted_taken || i.from_if_to_pd.bp_dir_taken);
   always_comb begin
     ref_inputs = i;
-    if (((i.from_if_to_pd.raw_parcel[1:0] == 2'b01 &&
-          i.from_if_to_pd.raw_parcel[15:14] == 2'b11) ||
-         (i.from_if_to_pd.raw_parcel[1:0] == 2'b11 &&
-          i.from_if_to_pd.effective_instr[6:0] == riscv_pkg::OPC_BRANCH &&
-          i.from_if_to_pd.effective_instr[14:13] != 2'b01)) &&
-        (i.from_if_to_pd.tage_valid ? i.from_if_to_pd.tage_taken : i.from_if_to_pd.bp_dir_taken))
+    if (is_conditional && selected_taken != i.from_if_to_pd.btb_predicted_taken)
       ref_inputs.from_if_to_pd_2.sel_nop = 1'b1;
   end
   pd_history_reference reference (
@@ -63,6 +68,13 @@ module pd_history_twin #(
       .o(new_out),
       .state(new_state)
   );
+
+  riscv_pkg::from_pd_to_id_t expected_partner;
+  always_comb begin
+    expected_partner = ref_out.from_pd_to_id_2;
+    if (ref_out.from_pd_to_id.btb_predicted_taken && !ref_out.from_pd_to_id_2.inject_nop)
+      expected_partner.program_counter = ref_out.from_pd_to_id.btb_predicted_target;
+  end
 
   // Only ITTAGE can redirect a fast-taken JALR. The frozen PD omits the
   // call's push in that case and its wrapper masks the unused link. Derive
@@ -90,7 +102,7 @@ module pd_history_twin #(
       assume (ref_out.from_pd_to_id_2 == new_out.from_pd_to_id_2);
     end else begin
       p_from_pd_to_id : assert (ref_out.from_pd_to_id == new_out.from_pd_to_id);
-      p_from_pd_to_id_2 : assert (ref_out.from_pd_to_id_2 == new_out.from_pd_to_id_2);
+      p_from_pd_to_id_2 : assert (expected_partner == new_out.from_pd_to_id_2);
       p_pd_redirect : assert (ref_out.pd_redirect == new_out.pd_redirect);
       p_pd_redirect_taken : assert (ref_out.pd_redirect_taken == new_out.pd_redirect_taken);
       p_pd_redirect_target : assert (ref_out.pd_redirect_target == new_out.pd_redirect_target);

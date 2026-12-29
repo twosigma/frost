@@ -23,6 +23,8 @@ smtbmc boolector
 # with the RVY rules: menvcfg.Y and senvcfg.Y read one and ignore writes,
 # senvcfg.PMM reads zero and ignores writes without Zyhybrid, and a CSR that is not a
 # capability reads with zero metadata and no capability tag.
+# Both CBIE=01 and CBIE=11 allow cbo.inval. The CSR retains the encoding,
+# and every permitted cbo.inval executes as a flush in both builds.
 # csr_file is read as csr_file.sby reads it. Its capability CSR module is
 # read with read_slang, without its own formal properties (rvy_csr_caps.sby
 # proves those), as a design of its own, and copied in beside csr_file.
@@ -42,8 +44,6 @@ design -reset
 hybrid: read -formal -sv -D FROST_RVY=1 -D FROST_RVY_HYBRID=1 riscv_pkg.sv
 hybrid: read -formal -sv -D FROST_RVY=1 -D FROST_RVY_HYBRID=1 rvy_csr_caps.sv csr_file.sv
 design -copy-from caps -as rvy_csr_caps rvy_csr_caps
-# An RVY build executes cbo.inval as cbo.flush (cpu_ooo): CBIE 11 stores 01.
-chparam -set CBO_INVAL_AS_FLUSH 1 csr_file
 hierarchy -top csr_file
 script free_undefined.ys
 prep -top csr_file

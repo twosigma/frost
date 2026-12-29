@@ -34,14 +34,19 @@ import argparse
 import contextlib
 import fcntl
 import hashlib
+import http.client
 import io
 import os
 import re
 import shutil
+import socket
+import stat
 import struct
 import subprocess
 import sys
 import tarfile
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -50,6 +55,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+DOWNLOAD_DELAYS = (20, 110)
+TRANSIENT_HTTP = frozenset({408, 429, 500, 502, 503, 504})
 
 
 def log(message: str) -> None:
@@ -287,8 +294,9 @@ def cache_dir(cache: Path | str | None = None) -> Path:
 def cache_lock(cache: Path | str | None = None) -> Iterator[None]:
     """Hold the exclusive cache lock during mutation.
 
-    Readers use atomically published directories named by their inputs without
-    locking. Builders serialize to avoid duplicate work or conflicting staging.
+    Readers can use immutable published directories without locking. Copy
+    verified module bytes under the cache lock. Builders serialize to avoid
+    duplicate work or conflicting staging.
     """
     directory = cache_dir(cache)
     directory.mkdir(parents=True, exist_ok=True)
@@ -379,11 +387,16 @@ def write_manifest(root: Path) -> None:
 def manifest_holds(root: Path) -> bool:
     """Return True when every required file is present at its recorded size."""
     manifest = root / MANIFEST_NAME
-    if not manifest.exists():
+    recorded: dict[str, str] = {}
+    try:
+        for line in manifest.read_text().splitlines():
+            name, size = line.split(" ", 1)
+            if name in recorded:
+                return False
+            recorded[name] = size
+    except (FileNotFoundError, IsADirectoryError, ValueError):
+        # A missing file, directory, partial record or decoding error requires repair.
         return False
-    recorded = dict(
-        line.split(" ", 1) for line in manifest.read_text().splitlines() if line
-    )
     paths = required_files(root)
     if set(recorded) != set(paths):
         return False
@@ -396,8 +409,8 @@ def manifest_holds(root: Path) -> bool:
 def download(package: DebianPackage, dl_dir: Path) -> Path:
     """Return a cached or downloaded .deb with the pinned size and SHA-256.
 
-    Download to a per-process temporary file and rename only after validation,
-    so readers cannot see partial files.
+    Retry transient transfers into a temporary file. Publish the file only
+    after validating the pinned size and checksum.
     """
     dl_dir.mkdir(parents=True, exist_ok=True)
     path = dl_dir / package.filename
@@ -406,15 +419,43 @@ def download(package: DebianPackage, dl_dir: Path) -> Path:
             return path
     log(f"fetching {package.filename}")
     temporary = dl_dir / f".{package.filename}.{os.getpid()}.{uuid.uuid4().hex[:8]}"
-    digest = hashlib.sha256()
-    size = 0
     try:
-        with urllib.request.urlopen(package.url, timeout=120) as response:
-            with temporary.open("wb") as out:
-                while chunk := response.read(1 << 20):
-                    digest.update(chunk)
-                    size += len(chunk)
-                    out.write(chunk)
+        for delay in (*DOWNLOAD_DELAYS, None):
+            digest = hashlib.sha256()
+            size = 0
+            try:
+                with urllib.request.urlopen(package.url, timeout=120) as response:
+                    length = getattr(response, "length", None)
+                    expected = package.size if length is None else length
+                    with temporary.open("wb") as out:
+                        while chunk := response.read(1 << 20):
+                            digest.update(chunk)
+                            size += len(chunk)
+                            out.write(chunk)
+                    # A sized HTTP read can return EOF without raising on a
+                    # truncated response. A complete response still needs the pin.
+                    if size < expected:
+                        raise ConnectionError(
+                            f"short transfer: expected {expected} bytes, got {size}"
+                        )
+            except urllib.error.HTTPError as error:
+                error.close()
+                if delay is None or error.code not in TRANSIENT_HTTP:
+                    raise
+            except urllib.error.URLError as error:
+                if delay is None or not isinstance(
+                    error.reason, (ConnectionError, TimeoutError, socket.gaierror)
+                ):
+                    raise
+            except (ConnectionError, TimeoutError, http.client.IncompleteRead):
+                if delay is None:
+                    raise
+            else:
+                break
+            log(
+                f"transient transfer error for {package.filename}, retrying in {delay}s"
+            )
+            time.sleep(delay)
         if size != package.size or digest.hexdigest() != package.sha256:
             raise RuntimeError(
                 f"{package.url}: expected {package.size} bytes sha256 "
@@ -546,6 +587,7 @@ REQUIRED_ISA_CONFIG = (
 )
 REQUIRED_DRIVER_CONFIG = (
     "CONFIG_SERIAL_8250",
+    "CONFIG_SERIAL_8250_CONSOLE",
     "CONFIG_SERIAL_OF_PLATFORM",
     "CONFIG_POWER_RESET_SYSCON",
     "CONFIG_PAGE_POOL",
@@ -827,12 +869,13 @@ def verify_module(
         )
 
 
-def build_module(
+@contextlib.contextmanager
+def _locked_module(
     cache: Path | str | None = None,
     cross: str | None = None,
     driver: Driver = NET10G,
-) -> Path:
-    """Build a driver for the pinned kernel and return the .ko path.
+) -> Iterator[Path]:
+    """Keep the verified build locked until its caller finishes reading.
 
     Hold the cache lock and update only changed driver sources for kbuild.
     Pass CC explicitly to avoid requiring Debian's versioned compiler name.
@@ -876,7 +919,27 @@ def build_module(
             # module must not look like a built one to the next run.
             module.unlink(missing_ok=True)
             raise
-    return module
+        yield module
+
+
+def build_module(
+    cache: Path | str | None = None,
+    cross: str | None = None,
+    driver: Driver = NET10G,
+) -> Path:
+    """Build a driver and return its cache path, reusable by later builds."""
+    with _locked_module(cache, cross, driver) as module:
+        return module
+
+
+def build_module_bytes(
+    cache: Path | str | None = None,
+    cross: str | None = None,
+    driver: Driver = NET10G,
+) -> bytes:
+    """Build a driver and return its verified bytes before releasing the lock."""
+    with _locked_module(cache, cross, driver) as module:
+        return module.read_bytes()
 
 
 # --- The initramfs ----------------------------------------------------------
@@ -1036,6 +1099,9 @@ def check_base_initramfs(base: Path, payload: bytes) -> None:
     """Require CPIO_ALIGN byte alignment and a counter-capable frost_stress.
 
     Check for INITRAMFS_COUNTER_TOKEN in the program before appending an archive.
+    The kernel unpacks concatenated archives in order, so a later copy replaces
+    an earlier one: every copy must be a regular file that holds the token,
+    whichever way its path is spelled. Links are not followed.
     """
     if len(payload) % CPIO_ALIGN:
         raise RuntimeError(
@@ -1043,17 +1109,18 @@ def check_base_initramfs(base: Path, payload: bytes) -> None:
             "the kernel's unpacker rejects the padding between two archives "
             "unless the remainder is aligned (init/initramfs.c, do_reset)"
         )
-    program = next(
-        (
-            data
-            for name, _, data in cpio_members(payload)
-            if name == INITRAMFS_COUNTER_PROGRAM
-        ),
-        None,
-    )
-    if program is None:
+    programs = [
+        (mode, data)
+        for name, mode, data in cpio_members(payload)
+        if os.path.normpath(f"/{name}").lstrip("/") == INITRAMFS_COUNTER_PROGRAM
+    ]
+    if not programs:
         raise RuntimeError(f"{base}: holds no /{INITRAMFS_COUNTER_PROGRAM}")
-    if INITRAMFS_COUNTER_TOKEN.encode() not in program:
+    if not all(stat.S_ISREG(mode) for mode, _ in programs):
+        raise RuntimeError(
+            f"{base}: its /{INITRAMFS_COUNTER_PROGRAM} is not a regular file"
+        )
+    if any(INITRAMFS_COUNTER_TOKEN.encode() not in data for _, data in programs):
         raise RuntimeError(
             f"{base}: its /{INITRAMFS_COUNTER_PROGRAM} predates "
             f"{INITRAMFS_COUNTER_TOKEN}, so the archive is out of date. "
@@ -1080,13 +1147,13 @@ def compose_initramfs(
         raise ValueError(f"no driver named {', '.join(unknown)}")
     payload = base.read_bytes()
     check_base_initramfs(base, payload)
-    built = {
-        driver: (
-            prebuilt_module(driver, given.get(driver.name))
-            or build_module(cache, cross, driver)
-        ).read_bytes()
-        for driver in DRIVERS
-    }
+    built: dict[Driver, bytes] = {}
+    for driver in DRIVERS:
+        supplied = prebuilt_module(driver, given.get(driver.name))
+        if supplied is not None:
+            built[driver] = supplied.read_bytes()
+        else:
+            built[driver] = build_module_bytes(cache, cross, driver)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(payload + module_cpio(built))
     return out

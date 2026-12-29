@@ -32,7 +32,6 @@ import itertools
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -49,7 +48,11 @@ import ci_sim_plan
 import ci_sim_reuse as reuse
 import scripts.frost as frost
 from ci_matrix import expand_matrix, workflow
-from ci_sim_models import CACHE_BUILD_FILES, CACHE_COMPILER_ENV_VARS
+from ci_sim_models import (
+    CACHE_BUILD_FILES,
+    CACHE_COMPILER_ENV_VARS,
+    CACHE_RVV_BUILD_FILES,
+)
 from ci_verilator import aperture_matrix, job_matrix
 from test_run_cocotb import TEST_REGISTRY, CocotbRunConfig
 
@@ -166,12 +169,19 @@ FILES = {
     "verif/models/bus.py": "",
 }
 # The runner host imports these from the checkout.
-MODULES = ("ci_main_runs.py", "ci_reuse.py", "ci_sim_models.py", "ci_sim_reuse.py")
+MODULES = (
+    "ci_main_runs.py",
+    "ci_reuse.py",
+    "ci_sim_models.py",
+    "ci_sim_reuse.py",
+    "ci_transfers.py",
+)
 _MODULE_BYTES: dict[str, bytes] = {
     name: (ROOT / "tests" / name).read_bytes() for name in MODULES
 }
 _VERIFIED_BASH_STEPS: set[str] = set()
-_SHELL_VAR_RE = re.compile(r"^\$([A-Za-z_][A-Za-z0-9_]*)$")
+_SHELL_VAR_RE = re.compile(r'"\$([A-Za-z_][A-Za-z0-9_]*)"')
+_SHELL_LITERAL_RE = re.compile(r"[A-Za-z0-9_./:=+-]+")
 SUBMODULE = "linux/opensbi"
 NAME = "test-verilator/bram/CPU"
 JOB = "Cocotb CPU (Verilator / bram)"
@@ -229,6 +239,35 @@ def repository(template: Path, tmp_path: Path) -> Path:
     root = tmp_path / "checkout"
     shutil.copytree(template, root)
     return root
+
+
+def test_import_only_closure_follows_relative_imports(repository: Path) -> None:
+    """Follow explicit imports and package initializers without inferring named files."""
+    entry = "sw/apps/demo_import_entry.py"
+    unused = "sw/apps/demo_import_unused.py"
+    conftest = "sw/apps/demo_import_pkg/conftest.py"
+    search_root = "sw/apps/__init__.py"
+    files = {
+        entry: 'from demo_import_pkg.inner import config\nextra = "demo_import_unused.py"\n',
+        "sw/apps/demo_import_pkg/__init__.py": "from .defaults import VALUE\n",
+        "sw/apps/demo_import_pkg/defaults.py": "VALUE = 1\n",
+        "sw/apps/demo_import_pkg/other.py": "VALUE = 2\n",
+        "sw/apps/demo_import_pkg/inner/__init__.py": "",
+        "sw/apps/demo_import_pkg/inner/config.py": "from ..other import VALUE\nfrom . import sibling\n",
+        "sw/apps/demo_import_pkg/inner/sibling.py": "VALUE = 3\n",
+        unused: "",
+        conftest: "",
+        search_root: "",
+    }
+    for name, contents in files.items():
+        path = repository / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(contents)
+    commit(repository)
+    checkout = reuse.Checkout(repository)
+    assert {unused, conftest, search_root} <= checkout.closure([entry])
+    expected = set(files) - {unused, conftest, search_root}
+    assert checkout.closure([entry], imports_only=True) == expected
 
 
 def simulation(root: Path, **changes: Any) -> reuse.SimulationJob:
@@ -415,6 +454,45 @@ def test_file_of_another_tree_brings_that_tree(repository: Path) -> None:
     edit(repository, "fpga/load_software/load_software.py", "VALUE = 1\n")
     edit(repository, "fpga/ooc/run.tcl", "puts ooc\n")
     assert key(repository) == before
+
+
+@pytest.mark.parametrize(
+    "expression",
+    (
+        'Path("fpga/debug") / "openocd_sim.cfg"',
+        'pathlib.Path("fpga", "debug") / "openocd_sim.cfg"',
+    ),
+)
+def test_joined_path_constructor_in_pruned_job(
+    repository: Path, expression: str
+) -> None:
+    """Path constructor components participate in the same key as slash operands."""
+    edit(repository, "fpga/debug/openocd_sim.cfg", "adapter speed 1000\n")
+    edit(repository, "fpga/debug/other.py", "VALUE = 1\n")
+    edit(
+        repository,
+        "verif/cocotb_tests/test_cpu.py",
+        f"import pathlib\nfrom pathlib import Path\nCFG = {expression}\n",
+    )
+    files = seen(repository)
+    assert "fpga/debug/openocd_sim.cfg" in files
+    assert "fpga/debug/other.py" not in files
+    before = key(repository)
+    edit(repository, "fpga/debug/openocd_sim.cfg", "adapter speed 2000\n")
+    assert key(repository) != before
+
+
+def test_absolute_joined_operand_does_not_invent_relative_dependency(
+    repository: Path,
+) -> None:
+    """A slash operand rooted at / replaces all earlier path components."""
+    edit(repository, "fpga/debug/openocd_sim.cfg", "adapter speed 1000\n")
+    edit(
+        repository,
+        "verif/cocotb_tests/test_cpu.py",
+        'from pathlib import Path\nCFG = Path("fpga") / "debug" / "/openocd_sim.cfg"\n',
+    )
+    assert "fpga/debug/openocd_sim.cfg" not in seen(repository)
 
 
 def test_joined_path_literals_and_top_level_fpga_scripts(repository: Path) -> None:
@@ -1028,12 +1106,11 @@ class Job:
         self, command: str, env: Mapping[str, str]
     ) -> list[str] | None:
         """Parse simple ``python3 tests/ci_sim_reuse.py ...`` steps into argv."""
-        if any(tok in command for tok in ("\n", ";", "|", "&", ">", "<", "`", "$(")):
+        if "PYTHONPATH" in env or any(
+            ch.isspace() and ch not in " \t" for ch in command
+        ):
             return None
-        try:
-            tokens = shlex.split(command)
-        except ValueError:
-            return None
+        tokens = command.split()
         if (
             len(tokens) < 3
             or tokens[0] != "python3"
@@ -1042,13 +1119,13 @@ class Job:
             return None
         argv: list[str] = []
         for tok in tokens[2:]:
-            match = _SHELL_VAR_RE.match(tok)
+            match = _SHELL_VAR_RE.fullmatch(tok)
             if match is not None:
                 argv.append(env.get(match.group(1), ""))
-            elif "$" in tok:
-                return None
-            else:
+            elif _SHELL_LITERAL_RE.fullmatch(tok):
                 argv.append(tok)
+            else:
+                return None
         return argv
 
     def _modules_match_source(self) -> bool:
@@ -1068,7 +1145,8 @@ class Job:
         if command in _VERIFIED_BASH_STEPS and self._modules_match_source():
             argv = self._parse_inprocess_sim_reuse(command, step_env)
             if argv is not None:
-                buf = io.StringIO()
+                stdout = io.StringIO()
+                stderr = io.StringIO()
                 orig_env = os.environ.copy()
                 orig_cwd = os.getcwd()
                 orig_root = reuse.ROOT
@@ -1079,8 +1157,8 @@ class Job:
                     os.chdir(self.root)
                     reuse.ROOT = self.root
                     with (
-                        contextlib.redirect_stdout(buf),
-                        contextlib.redirect_stderr(buf),
+                        contextlib.redirect_stdout(stdout),
+                        contextlib.redirect_stderr(stderr),
                     ):
                         rc = reuse.main(argv)
                 except SystemExit as exc:
@@ -1089,17 +1167,17 @@ class Job:
                     elif isinstance(exc.code, int):
                         rc = exc.code
                     else:
-                        buf.write(f"{exc.code}\n")
+                        stderr.write(f"{exc.code}\n")
                         rc = 1
                 except Exception:  # noqa: BLE001
-                    buf.write(traceback.format_exc())
+                    stderr.write(traceback.format_exc())
                     rc = 1
                 finally:
                     reuse.ROOT = orig_root
                     os.chdir(orig_cwd)
                     os.environ.clear()
                     os.environ.update(orig_env)
-                self.output += buf.getvalue()
+                self.output += stdout.getvalue() + stderr.getvalue()
                 return rc
         result = subprocess.run(
             ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", command],
@@ -1109,7 +1187,10 @@ class Job:
             text=True,
         )
         self.output += result.stdout + result.stderr
-        if self._parse_inprocess_sim_reuse(command, step_env) is not None:
+        if (
+            result.returncode == 0
+            and self._parse_inprocess_sim_reuse(command, step_env) is not None
+        ):
             _VERIFIED_BASH_STEPS.add(command)
         return result.returncode
 
@@ -1999,6 +2080,18 @@ def test_submodules_of_a_checkout(tmp_path: Path) -> None:
         assert checkout.altered(checkout.entries) == altered
 
 
+def test_model_cache_slot_preserves_the_pass(main: Path, cache: Cache) -> None:
+    """A restored or published slot can appear after the pre-run check."""
+    edit(main, ".gitignore", (ROOT / ".gitignore").read_text())
+    job = Job(pick(main), cache, run=1)
+    assert job.start(), job.output
+    slot = job.root / "sim-model-cache/verilator-sim-model-cache-v2-sim-key"
+    slot.mkdir(parents=True)
+    (slot / "Vtop").write_bytes(b"model")
+    job.finish()
+    assert job.entry() in cache.names, job.output
+
+
 def test_listed_outputs_are_the_ones_of_the_workflow() -> None:
     """Each upload of a job is named by a .gitignore or by OUTPUTS, not by both."""
     uploads = {"rvv-v128-0.zip", "rvv-results/results.jsonl", ".ci-cocotb-w0-1/x"}
@@ -2050,6 +2143,47 @@ def test_job_with_another_matrix_row_reuses_nothing(main: Path, cache: Cache) ->
     # GitHub writes numbers its own way.
     same = {**job.row, "workers": 4.0}
     assert not Job(main, cache, run=3).start(matrix=same)
+
+
+def test_inprocess_action_requires_a_successful_bash_run(
+    main: Path, cache: Cache, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed Bash step cannot authorize its in-process shortcut."""
+    job = Job(main, cache, 2)
+    monkeypatch.setattr(sys.modules[__name__], "_VERIFIED_BASH_STEPS", set())
+    command = 'python3 tests/ci_sim_reuse.py record --status "$STATUS"'
+    step = {"shell": "bash", "run": command, "env": {"STATUS": "two words"}}
+    for arg in ("$STATUS", "'$STATUS'", '"$STATUS"x', r"\$STATUS", "a*"):
+        assert (
+            job._parse_inprocess_sim_reuse(
+                f"python3 tests/ci_sim_reuse.py record --status {arg}",
+                {"STATUS": "two words"},
+            )
+            is None
+        )
+    assert job._parse_inprocess_sim_reuse(command, {"PYTHONPATH": "/other"}) is None
+    assert job._parse_inprocess_sim_reuse(command, {}) == ["record", "--status", ""]
+
+    exits = iter((2, 0))
+
+    def bash(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        assert argv[-1] == command
+        return subprocess.CompletedProcess(argv, next(exits), "out\n", "err\n")
+
+    def inprocess(argv: list[str]) -> int:
+        assert argv == ["record", "--status", "two words"]
+        print("err", file=sys.stderr)
+        print("out")
+        return 0
+
+    monkeypatch.setattr(subprocess, "run", bash)
+    monkeypatch.setattr(reuse, "main", inprocess)
+    assert job.shell(step) == 2
+    assert command not in _VERIFIED_BASH_STEPS
+    assert job.shell(step) == 0
+    assert command in _VERIFIED_BASH_STEPS
+    assert job.shell(step) == 0
+    assert job.output == "out\nerr\n" * 3
 
 
 def test_actions_without_a_key(main: Path, cache: Cache) -> None:
@@ -2254,11 +2388,14 @@ class Rows:
              KeywordMatcher.from_item(item))
             for item in items
         ]
-        found = [
-            [item.nodeid for item, marks, words in matchers
-             if Expression.compile(mark).evaluate(marks) and keyword.evaluate(words)]
-            for mark, text in rows for keyword in [Expression.compile(text)]
-        ]
+        found = []
+        for mark, text in rows:
+            marker = Expression.compile(mark)
+            keyword = Expression.compile(text)
+            found.append([
+                item.nodeid for item, marks, words in matchers
+                if marker.evaluate(marks) and keyword.evaluate(words)
+            ])
         marks = {i.nodeid: sorted(m.name for m in i.iter_markers()) for i in items}
         print("ROWS=" + json.dumps([found, marks]))
 
@@ -2275,6 +2412,16 @@ def test_keyed_tests_are_the_ones_that_pytest_collects() -> None:
         for row in matrix_rows("test-verilator")
         if row["mem_config"] == "ddr" or "cocotb_unit" in row["shard"]["pytest_mark"]
     ]
+    rows.append(
+        {
+            "mem_config": "bram",
+            "shard": {
+                "name": "Unit A keyword marker",
+                "pytest_mark": "cocotb_unit_a",
+                "pytest_filter": "cocotb_unit_a and test_unit and parametrize",
+            },
+        }
+    )
     selectors = [
         (
             row["shard"]["pytest_mark"],
@@ -2407,11 +2554,14 @@ def test_keys_hold_all_shared_inputs(
     }
     shared |= {"Dockerfile", "pyproject.toml", "scripts/frost.py", "tests/Makefile"}
     shared |= {reuse.RUNNER, *CACHE_BUILD_FILES}
+    shared |= {"tests/rvv_simulator.py", "tests/test_riscv_vector_tests.py"}
     assert len(shared) > 100 and shared <= entries.keys()
     for job in jobs:
         tests, view = keys.selected(job)
         files = view["files"]
         assert shared <= files.keys(), job.name
+        if job.job == "test-rvv":
+            assert set(CACHE_RVV_BUILD_FILES) <= files.keys(), job.name
         names = {*job.applications, *reuse.JOBS[job.job]}
         programs = tuple(f"sw/apps/{name}/" for name in names)
         assert files.keys() >= {
@@ -2554,7 +2704,7 @@ def test_simulations_do_not_read_the_run_variables(
         "tests/ci_sim_models.py": {"FROST_SIM_SCOPE"},
         "tests/ci_sim_reuse.py": reuse.RUN_VARIABLES,
         # The scope names the simulators that belong to this run.
-        "tests/ci_parallel.py": {"FROST_SIM_SCOPE"},
+        "tests/ci_parallel.py": {"FROST_SIM_MODELS", "FROST_SIM_SCOPE"},
         reuse.RUNNER: {"FROST_SIM_MODELS", "FROST_SIM_SCOPE"},
     }
     paths = {path for job in jobs for path in keys.selected(job)[1]["files"]}
@@ -2747,8 +2897,9 @@ def test_runner_code_leaves_out_only_test_lists() -> None:
     """Every function, class and setting of the runner enters the keys."""
     source = (ROOT / reuse.RUNNER).read_text()
     kept = ast.parse(reuse.runner_code(source)).body
-    dropped = [n for n in ast.parse(source).body if reuse.registry_statement(n)]
-    assert len(kept) + len(dropped) == len(ast.parse(source).body)
+    statements = ast.parse(source).body
+    dropped = [n for n in statements if reuse.registry_statement(n)]
+    assert len(kept) + len(dropped) == len(statements)
     assert {type(node) for node in dropped} <= {ast.Assign, ast.AnnAssign, ast.For}
     names = set().union(*map(ci_reuse.ModuleSource.names, dropped))
     assert names == reuse.TEST_LISTS
@@ -2839,8 +2990,15 @@ def test_reused_job_publishes_only_its_evidence(name: str) -> None:
         rows = [{**row, "index": index} for index, row in enumerate(rows)]
     simulated = 0
     for step in (checkout, lookup, *steps, record):
-        # A failure that leaves the job's status alone would be recorded as a pass.
-        assert "continue-on-error" not in step
+        # Only optional model transfers may fail without affecting pass evidence.
+        if step.get("uses") in {
+            "./.github/actions/sim-model-cache-restore",
+            "./.github/actions/sim-model-cache-save",
+        }:
+            assert name == "test-verilator" and "local_tools_id" in step["with"]
+            assert step["continue-on-error"] is True
+        else:
+            assert "continue-on-error" not in step
         # The job's checkout lacks files, so these would report them as deleted.
         assert not re.search(r"\bgit (?:status|diff)\b", step.get("run", ""))
     for step in steps:
@@ -2990,14 +3148,14 @@ def test_jobs_ask_for_their_own_attempts_leaves_ci_jobs_unchanged(
     """Repeated attempt checks preserve CI_JOBS across interleaved orderings."""
     before = copy.deepcopy(CI_JOBS)
 
-    # Order 1: push-plan and matrix-row checks -> attempts -> checks -> attempts -> checks.
+    # Order 1 checks the plan and rows before checking attempts.
     test_plan_lists_every_row_of_a_push(plan)
     for job in reuse.JOBS:
         test_job_checks_its_whole_matrix_row(plan, job)
     test_jobs_ask_for_their_own_attempts()
     assert CI_JOBS == before
 
-    # Order 2: attempts first -> push-plan and matrix-row checks -> attempts again.
+    # Order 2 checks attempts before checking the plan and rows.
     test_jobs_ask_for_their_own_attempts()
     test_plan_lists_every_row_of_a_push(plan)
     for job in reuse.JOBS:
@@ -3109,6 +3267,15 @@ def test_every_allowed_run_value_is_used(
     assert omitted == reuse.UNKEYED_MATRIX
 
 
+@pytest.fixture
+def cache_runner_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the workflow and actions vary within each mutation loop."""
+    monkeypatch.setattr(
+        reuse, "runner_code", functools.lru_cache(maxsize=1)(reuse.runner_code)
+    )
+
+
+@pytest.mark.usefixtures("cache_runner_source")
 def test_scoped_expression_and_action_mutations_are_refused(
     push: tuple[reuse.KeyMaker, list[reuse.SimulationJob]],
     monkeypatch: pytest.MonkeyPatch,
@@ -3675,6 +3842,7 @@ def test_ambiguous_or_errored_github_responses_force_simulation(
     assert "ended before it started" in reuse.superseded(record, selection, pr_inverted)
 
 
+@pytest.mark.usefixtures("cache_runner_source")
 @pytest.mark.parametrize("name", reuse.JOBS)
 def test_run_value_in_a_job_of_this_workflow_is_refused(
     push: tuple[reuse.KeyMaker, list[reuse.SimulationJob]], name: str
@@ -3809,3 +3977,71 @@ def test_malformed_nested_or_mixed_if_expressions_are_refused(
     keys = reuse.KeyMaker(push[0].checkout, changed, CONTEXT, {})
     with pytest.raises(ci_reuse.ReuseKeyError):
         keys.view("test-verilator")
+
+
+def test_local_model_cache_is_downstream_of_pass_decisions() -> None:
+    """The switch and service outputs cannot select, seed or skip a test."""
+    job = CI_JOBS["test-verilator"]
+    steps = job["steps"]
+    restore, save = [s for s in steps if "sim-model-cache-" in s.get("uses", "")]
+    simulate = next(s for s in steps if "ci_parallel.py cocotb" in s.get("run", ""))
+    assert steps.index(restore) > next(
+        i for i, s in enumerate(steps) if s.get("id") == "reuse"
+    )
+    assert steps.index(restore) < steps.index(simulate) < steps.index(save)
+    for step in (restore, save):
+        assert NOT_REUSED in conjuncts(step["if"])
+        assert "(vars.FROST_LOCAL_SIM_MODEL_CACHE || '1') != '0'" in conjuncts(
+            step["if"]
+        )
+    for field in ("vars.FROST_LOCAL_SIM_MODEL_CACHE", "steps.slots.outputs.key_0"):
+        with pytest.raises(ci_reuse.ReuseKeyError):
+            reuse.check_fields(
+                "test-verilator", {"env": {"SEED": "${{ " + field + " }}"}}
+            )
+
+
+@pytest.mark.parametrize("test_status", [0, 1])
+def test_local_cache_helper_failures_preserve_job_result(
+    main: Path, cache: Cache, monkeypatch: pytest.MonkeyPatch, test_status: int
+) -> None:
+    """Both composite actions tolerate failed planning and bookkeeping."""
+    job = Job(main, cache, run=1)
+    assert job.start()
+    shell = job.shell
+    executed = []
+
+    def fail_helpers(step: Mapping[str, Any]) -> int:
+        if "tests/ci_sim_models.py action-" in step["run"]:
+            executed.append(step["id"])
+            return 1
+        return shell(step)
+
+    monkeypatch.setattr(job, "shell", fail_helpers)
+
+    def transfer(mode: str) -> None:
+        action = f"sim-model-cache-{mode}"
+        inputs = workflow(ROOT / ".github/actions" / action / "action.yml")["inputs"]
+        defaults = {key: field["default"] for key, field in inputs.items()}
+        job.action(action, **{**defaults, "local_tools_id": "image-1"})
+        assert not job.failed
+        assert executed == ["slots", "summary"]
+        executed.clear()
+
+    transfer("restore")
+    status = job.shell(
+        {
+            "shell": "bash",
+            "run": f"mkdir coverage-job && echo simulated > {EVIDENCE} && exit {test_status}",
+        }
+    )
+    assert status == test_status
+    assert (job.root / EVIDENCE).read_text() == "simulated\n"
+    if status == 0:
+        transfer("save")
+    job.finish("success" if status == 0 else "failure")
+    next_job = Job(main, cache, run=2)
+    assert next_job.start() == (test_status != 0), next_job.output
+    assert not next_job.failed
+    if test_status == 0:
+        assert (next_job.root / EVIDENCE).read_text() == "simulated\n"

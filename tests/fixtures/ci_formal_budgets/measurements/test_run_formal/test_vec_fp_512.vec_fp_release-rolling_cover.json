@@ -1,0 +1,34 @@
+{
+  "tests/test_run_formal.py::test_vec_fp_512[vec_fp_release-rolling_cover]": {
+    "seconds": 107.061,
+    "source": "local-vec-fp-512",
+    "memory_peak_bytes": 1076861338,
+    "memory_source": "local-vector-fp-512-combined",
+    "observations": [
+      {
+        "seconds": 107.061,
+        "source": "local-vec-fp-512",
+        "memory_peak_bytes": 875806720,
+        "memory_source": "local-vec-fp-512"
+      },
+      {
+        "seconds": 92.27,
+        "source": "local-vector-fp-512-combined",
+        "memory_peak_bytes": 1076861338,
+        "memory_source": "local-vector-fp-512-combined"
+      },
+      {
+        "seconds": 107.061,
+        "source": "local-vec-fp-512",
+        "memory_peak_bytes": 1076861338,
+        "memory_source": "local-vector-fp-512-combined"
+      },
+      {
+        "seconds": 92.207,
+        "source": "local-vector-fp-512-combined",
+        "memory_peak_bytes": 1022012621,
+        "memory_source": "local-vector-fp-512-combined"
+      }
+    ]
+  }
+}

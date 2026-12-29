@@ -32,6 +32,7 @@ from ..fp_boundaries import (
 )
 from .test_vec_engine import start_clock_in_reset
 from .test_vec_fcvt import fp_value
+from .test_vec_fdivsqrt import expected_multi_latency
 from .test_vec_fp_exec import allowed, element, geometry
 
 
@@ -216,7 +217,9 @@ async def mixed_returns(dut: Any) -> None:
         if iterative:
             assert not pending, f"{name}: iterative launch requires an empty lane"
             latency = 0
-            unit_latency = {16: 12, 32: 19, 64: 33}[sew]
+            unit_latency = expected_multi_latency(
+                sew.bit_length() - 4, name == "sqrt", a, b
+            )
             # The lane registers the request and the return around the unit.
             return_delay = unit_latency + 2
         else:
@@ -318,6 +321,78 @@ async def mixed_returns(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_stalled_direct_fma_held_until_accepted(dut: Any) -> None:
+    """Hold a direct FMA through widening reentry and score only the accepted return."""
+    await reset_lane(dut)
+    # Cycle 0: accept widening FP16->FP32 macc (1.0 * 2.0 + 1.0 = 3.0f).
+    # It returns on cycle 10 and reserves reentry on cycle 2.
+    dut.i_kind.value = 0
+    dut.i_op.value = 0
+    dut.i_aw.value = 1
+    dut.i_bw.value = 1
+    dut.i_dw.value = 2
+    dut.i_rm.value = 0
+    dut.i_signed.value = 0
+    dut.i_neg_prod.value = 0
+    dut.i_neg_add.value = 0
+    dut.i_a.value = 0x3C00
+    dut.i_b.value = 0x4000
+    dut.i_c.value = 0x3F800000
+    dut.i_valid.value = 1
+    await Timer(1, unit="ns")
+    assert int(dut.o_ready.value) == 1 and int(dut.o_latency.value) == 11
+    await RisingEdge(dut.i_clk)
+    await ReadOnly()
+    assert int(dut.o_valid.value) == 0
+    await FallingEdge(dut.i_clk)
+
+    # Cycle 1: idle while staging direct FP32 macc (2.0 * 3.0 + 1.0 = 7.0f).
+    dut.i_aw.value = 2
+    dut.i_bw.value = 2
+    dut.i_dw.value = 2
+    dut.i_a.value = 0x40000000
+    dut.i_b.value = 0x40400000
+    dut.i_c.value = 0x3F800000
+    dut.i_valid.value = 0
+    await Timer(1, unit="ns")
+    assert int(dut.o_ready.value) == 1 and int(dut.o_ready_next.value) == 0
+    await RisingEdge(dut.i_clk)
+    await ReadOnly()
+    assert int(dut.o_valid.value) == 0
+    await FallingEdge(dut.i_clk)
+
+    # Cycle 2: offer direct FMA during the widening reentry stall.
+    dut.i_valid.value = 1
+    await Timer(1, unit="ns")
+    assert int(dut.o_ready.value) == 0 and int(dut.o_ready_next.value) == 1
+    assert int(dut.o_latency.value) == 9
+    await RisingEdge(dut.i_clk)
+    await ReadOnly()
+    assert int(dut.o_valid.value) == 0
+    await FallingEdge(dut.i_clk)
+
+    # Cycle 3: hold the same direct FMA request until accepted.
+    await Timer(1, unit="ns")
+    assert int(dut.o_ready.value) == 1
+    await RisingEdge(dut.i_clk)
+    await ReadOnly()
+    assert int(dut.o_valid.value) == 0
+    await FallingEdge(dut.i_clk)
+
+    dut.i_valid.value = 0
+    expected = {10: (0x40400000, 0), 11: (0x40E00000, 0)}
+    for cycle in range(4, 16):
+        await RisingEdge(dut.i_clk)
+        await ReadOnly()
+        want = expected.get(cycle)
+        assert int(dut.o_valid.value) == int(want is not None), (cycle, want)
+        if want is not None:
+            got = (int(dut.o_result.value), int(dut.o_flags.value))
+            assert got == want, (cycle, got, want)
+        await FallingEdge(dut.i_clk)
+
+
+@cocotb.test()
 async def test_mixed_formats(dut: Any) -> None:
     """Check independent wide bypasses, invalid ownership and conversion boundaries."""
     await reset_lane(dut)
@@ -412,7 +487,9 @@ def lane_request(case: Case) -> tuple[dict[str, int], int, tuple[int, int]]:
         delay = {3: 7, 4: 9, 5: 3 if sw < dw else 10}[kind]
     elif name in ("div", "sqrt"):
         kind, op = 2, int(name == "sqrt")
-        delay = {16: 14, 32: 21, 64: 35}[sw]
+        delay = (
+            expected_multi_latency(sw.bit_length() - 4, name == "sqrt", case.a, b) + 2
+        )
     elif name in ("class", "min", "max"):
         kind, op = 1, {"class": 8, "min": 3, "max": 4}[name]
         delay = 3
@@ -455,16 +532,25 @@ async def test_fp_boundaries(dut: Any) -> None:
         cases.extend(residual_cases(width))
         fmt = Format(width)
         # Exercise FP64 Q_max / c3_max = 0x17ffffffffffff1, FP32 26->25 sticky fold,
-        # subnormal/tie-to-even boundaries, and spec_hit fixed-latency lockstep.
+        # subnormal/tie-to-even boundaries, and special-case early returns.
         four_minus_ulp = ((fmt.bias + 2) << fmt.frac) - 1
         max_fin = fmt.maximum
         two = (fmt.bias + 1) << fmt.frac
+        four = (fmt.bias + 2) << fmt.frac
+        one_half = fmt.one | (1 << (fmt.frac - 1))
+        three = two | (1 << (fmt.frac - 1))
+        two_quarter = two | (1 << (fmt.frac - 3))
         min_norm = fmt.n
         for rm in range(5):
             cases.append(Case("radix4_qmax", "sqrt", width, rm, four_minus_ulp))
             cases.append(Case("radix4_maxfin", "sqrt", width, rm, max_fin))
             cases.append(Case("radix4_tie", "div", width, rm, 2 * min_norm - 1, two))
             cases.append(Case("radix4_sub", "div", width, rm, 1, two))
+            cases.append(Case("radix4_pow2_sub", "div", width, rm, one_half, 1))
+            cases.append(Case("radix4_pow4", "sqrt", width, rm, four))
+            cases.append(Case("radix4_exact_div", "div", width, rm, one_half, one_half))
+            cases.append(Case("radix4_exact_div2", "div", width, rm, three, one_half))
+            cases.append(Case("radix4_exact_sq", "sqrt", width, rm, two_quarter))
             cases.append(Case("radix4_spec", "div", width, rm, 0, 0))
             cases.append(
                 Case("radix4_spec", "sqrt", width, rm, (1 << (width - 1)) | fmt.one)

@@ -57,8 +57,8 @@ Main includes the following prerequisite changes for the remaining designs.
 
 | Prerequisite | Behavior on main |
 |---|---|
-| Concurrent VMU contexts and request queue | Two independent command contexts and a two-entry payload queue share six sector identities. The descriptor carries its register-group mask. A store releases its source-register reservation after final capture and retains VMT ownership through acknowledgement. `FROST_VEC_FAST_TURN`, on by default, frees a load's registers with its last register write and reuses a context in the cycle in which it completes. |
-| Head preparation and translation reuse | The head prepares an authorized span while older vector work drains, with arithmetic read/write reservations, cancellation and stale-walk-response checks. Walks respect the older committed-store guard, and translation reuse observes invalidation. |
+| Concurrent VMU contexts and request queue | Two independent command contexts and a two-entry payload queue share six sector identities. The descriptor carries its register-group mask. A store releases its source-register reservation after final capture and retains VMT ownership through acknowledgement. `FROST_VEC_FAST_TURN`, on by default, releases the registers on the final load write. A retired load can request completion on that edge. A context can take its next command in the cycle it reports completion. |
+| Head preparation and translation reuse | The head prepares an authorized span while older vector work drains, with arithmetic read/write reservations, cancellation and stale-walk-response checks. Walks respect the older committed-store guard. The [translation table](../hw/rtl/cpu_and_mem/cpu/README.md#translation-reuse-across-vector-instructions) can serve later instructions and clears on invalidation or a change in translation context. |
 | Admission overlap | The queue has two retired descriptor entries. Admission reserves credit before arming the head, keeps retired descriptors across younger flushes, and keeps preparation state private. Ordinary unmasked, zero-`vstart` spans derive bounds directly from `vl` and EEW. A descriptor selection change invalidates the cached conflict verdict. The `FROST_VEC_EARLY_LOAD` option (on by default) admits a span while older arithmetic is queued and lets a retired load read memory before that arithmetic finishes. |
 | Checked-sector coalescing | The head groups eligible aligned stride-8 word loads and fault-only-first loads within one checked 32-byte cached sector per command. It waits for the group's writes before starting the next sector. `FROST_VEC_STRIDE_SPAN`, on by default, runs an unmasked stride-8 word load inside one page as a span instead. |
 
@@ -69,11 +69,10 @@ data accesses to the authorized path.
 ## Measurements needed before implementation
 
 Use the tracked [paired benchmark contract](../sw/apps/vec_perf_bench/README.md)
-and [workload source](../sw/apps/vec_perf_bench/workloads.c). The pinned suite
-contains 53 workloads at each width, or 159 comparisons. Its
-`known_slower.json` contains 114 exceptions, with 42, 37 and 35 at VLEN 128,
-256 and 512. Use the integrated baseline's exception list for new comparisons.
-The archived `baseline.json` records the initial ratchet measurements.
+and [workload source](../sw/apps/vec_perf_bench/workloads.c). The
+[exception list](../sw/apps/vec_perf_bench/known_slower.json) gives the
+current scalar comparisons that the vector path is allowed to lose, by
+VLEN. The archived `baseline.json` records the initial ratchet measurements.
 
 Each paired measurement warms both implementations, uses the same compiled
 measurement function, and charges a final `fence rw,rw`. Setup and drain are
@@ -118,9 +117,10 @@ context, byte mask and register destination for its ID. `ANY_FREE=0`
 selects the original circular policy.
 An ID's return to the VMU allocator does not imply that ingress has seen U;
 a new offer must still honor line-client ready. Neither a pipeline credit nor
-a response may overwrite a held request. Command completion waits for every
-request, response and registered VRF write, including the final store
-acknowledgement.
+a response may overwrite a held request. A store waits for its final
+acknowledgement before requesting completion. With `FROST_VEC_FAST_TURN=1`,
+a retired load can request completion on the edge of its final registered
+VRF write. The unit reports completion in the cycle after the request wins.
 
 For full aligned m1 commands with EEW equal to SEW, only VLEN 512 spans two
 sectors; VLEN 128 and 256 have no later sector interval to shorten. Larger
@@ -336,7 +336,7 @@ check that device and uncached accesses bypass the cached descriptors.
 | Design | Paired workloads and limits |
 |---|---|
 | Faster sector issue (implemented) | `memcpy_256`, `memmove_256`, `memcpy_m8_word_256`, `memset_256` and multi-sector dot/elementwise commands; with forwarding, the home's service hides the saving except at VLEN 128 (section 1). Aligned m1/128 and m1/256 commands have one sector. `stride2_i32_n64` uses element descriptors on the pinned baseline. Main coalesces aligned stride-8 word loads within a sector, leaving cross-sector overlap open. |
-| Line transfers | Full m1/512 portions of `memcpy_m1_word_256`, dots, axpy, GEMV, softmax and layer normalization; m8 memory routines follow the larger-LMUL extension. `gemm_f32_8x8x8` uses eight FP32 columns, only 32 bytes even at VLEN 512. Half-precision and widening dots need their actual VL/EEW counts. |
+| Line transfers | The four m1/512 groups of `memcpy_m1_word_256`, full strips in dots, axpy, GEMV, softmax and layer normalization. The m8 memory routines follow the larger-LMUL extension. `gemm_f32_8x8x8` uses eight FP32 columns, only 32 bytes even at VLEN 512. Half-precision and widening dots need their actual VL/EEW counts. |
 | No-read allocation | Cold variants of eligible copies, `add_i32_n64`, `saxpy_f32_n64`, `axpy_f64_n64` and output passes of `softmax_poly6_f32_n64` and `layernorm_f32_n64`. A read-before-write destination may already be resident. Read-only dots have no destination-fill saving. |
 | Probe filter / prefetch (prefetch implemented) | Eligible vector reads in those kernels, plus `memcmp_equal_256`, `memcmp_last_256`, `strlen_255`, `strchr_miss_255`, `strchr_last_255` and `strcpy_255`. Fault-only-first loads are element-serial on the pinned baseline. Main groups eligible aligned loads and waits at sector boundaries. |
 

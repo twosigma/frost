@@ -6,7 +6,8 @@ l1d_equiv_4_bmc l1d l1d4
 
 [options]
 buf: mode prove
-buf: timeout 600
+buf3: timeout 600
+buf4: timeout 1800
 buf: aigsmt boolector
 l1d: mode bmc
 l1d: depth 14
@@ -35,7 +36,8 @@ l1d4: chparam -set MAX_PUSHES 4 -set CACHE_BYTES 128 -set MISSES 3 coherence_l1d
 l1d: hierarchy -top coherence_l1d_record_equiv_formal
 script free_undefined.ys
 buf: prep -flatten -top coherence_store_buffer_equiv_formal
-buf: select -assert-count 54 t:$check r:FLAVOR=assert %i
+buf3: select -assert-count 54 t:$check r:FLAVOR=assert %i
+buf4: select -assert-count 55 t:$check r:FLAVOR=assert %i
 l1d: prep -flatten -top coherence_l1d_record_equiv_formal
 l1d3: select -assert-count 50 t:$check r:FLAVOR=assert %i
 l1d4: select -assert-count 118 t:$check r:FLAVOR=assert %i

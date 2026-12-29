@@ -67,7 +67,7 @@ cycle its last operand is broadcast, taking the value straight from the CDB.
 Both lanes feed this bypass in every instance (`LANE1_ISSUE_BYPASS`). The two
 lanes never carry the same tag, so at most one lane matches a given source.
 The wrapper can place a staged load result into an idle input lane for INT_RS,
-MEM_RS, and FP_RS. The same capture and issue rules apply to that early token;
+MUL_RS, MEM_RS, and FP_RS. The same capture and issue rules apply to that early token;
 see [early load wakeup](../tomasulo_wrapper/README.md#early-load-wakeup).
 
 ### During the dispatch cycle
@@ -140,7 +140,8 @@ group that has one, which gives the same index as a serial priority encoder.
 With `AGE_BRANCH_SCHED=1`, `rs_age_branch_selector` supplies the folded four-entry
 group pick and group index for the oldest ready branch (or oldest ready non-branch
 when no branch is ready).
-The same group winner selects the resident value and its forwarding flags.
+The same winner selects the resident value by index and its forwarding flags
+by one-hot grant when issue controls are prepared.
 The selected operand prefers lane 0, then lane 1, then CDB or resident/repair
 data. Coincident CDB matches retain the existing bitwise OR of their values.
 This preserves the integer station's grouped operand-selection structure
@@ -238,11 +239,11 @@ shim must set the parameter.
 
 ## Forward wake (FP_RS)
 
-FP_RS uses `FWD_WAKE=1`. The FP pipeline names an operation (`i_fwd_wake_*`)
-one cycle before its result is in the pipeline's tail register
-(`i_fwd_value`). A source whose tag matches counts as ready that cycle, like a
-CDB bypass, and an entry issued on it records a per-source forward mask in
-stage 2. In the next cycle, when `o_issue` presents the packet, the operand
+FP_RS uses `FWD_WAKE=1`. The FP shim names a pipelined operation
+(`i_fwd_wake_*`) one cycle before its result reaches the FMA or direct-path
+fast-pipe tail register (`i_fwd_value`). A source whose tag matches counts as
+ready that cycle, like a CDB bypass, and an entry issued on it records a
+per-source forward mask in stage 2. In the next cycle, when `o_issue` presents the packet, the operand
 comes from `i_fwd_value`; a packet still held after that cycle uses a copy
 captured at its end. A matching entry that stays resident schedules a capture
 when neither flush input is asserted on the wake edge. It captures
@@ -277,22 +278,44 @@ Port 1 feeds ALU2.
   takes port 0). With `B2B_PORT1=1`, both port 0 and port 1 wake from both
   back-to-back ALU lanes and capture forwarded operands through a post-select
   bypass mux and shift-amount override.
-- Without `AGE_BRANCH_SCHED` (legacy lowest-index mode), port 1 issues the
-  lowest-index ready entry below `ISSUE2_WINDOW` (eight entries by default)
-  that is not a branch and is not port 0's pick; with `B2B_PORT1=0`, port 1
-  excludes back-to-back-only entries while still excluding port 0's
-  lane-inclusive pick (`LOWER_READY`).
+- With `AGE_BRANCH_SCHED=0` (legacy lowest-index mode), port 1 selects the
+  lowest-index ready non-branch other than port 0's pick. `ISSUE2_WINDOW`
+  limits the search to entries below that index. The default `0` and values
+  at least `DEPTH` search the whole station. With `B2B_PORT1=0`, port 1
+  excludes back-to-back-only entries and port 0's lane-inclusive pick
+  (`LOWER_READY`).
 - Conditional branches and JALR issue only on port 0, which has the only path
   into branch resolution and the ROB's branch update.
 - Both modes exclude port 0's pick from port 1 even when port 0 is stalled, so
   the two ports never take the same entry.
 
 `rs_age_branch_selector` (in [`coherent_rs_issue2_selector.sv`](coherent_rs_issue2_selector.sv))
-computes port 0's oldest branch, port 0's oldest non-branch, folded four-entry
-group pick and index, and port 1's second-oldest non-branch (`popcount(older & ready) == 1`)
-in parallel via shared 3-input triple reductions for each of the four CDB-valid
-combinations (`PREPARE_ISSUE_CONTROLS=1`, `PRE_SPLIT=1`). Live CDB validity
-selects the prepared outputs in one final mux level.
+ranks the four CDB-valid combinations in parallel
+(`PREPARE_ISSUE_CONTROLS=1`, `PRE_SPLIT=0`). For each row, every branch
+outranks a non-branch and age breaks ties within a class. These comparisons
+can run before wakeup completes. A ready row wins port 0 if no higher-ranked
+row is ready. Its one-hot bit gates the back-to-back and CDB forwarding
+flags directly. An empty mask preserves the encoded pick's row-zero
+fallback. Operand data still uses the four-entry group pick and index.
+
+Port 1 compares non-branches by age. It can select the oldest non-branch
+beside a branch, or use the candidate with exactly one older ready
+non-branch when port 0 takes the oldest. Triple reductions share the
+presence and population checks. Live CDB validity selects the prepared
+outputs. The live one-hot grant drives both operand reads, the shift
+amount and the entry clear. Its separate `MAX_FANOUT` target of 48
+allows synthesis to replicate the grant near those consumers.
+
+The simulation checks the one-hot winner against a selector
+that ranks the two classes separately using live readiness. The local proof
+uses split inputs for its independent port 1 reference.
+
+Port 0 prepares separate low and high half-word selects for CDB and
+back-to-back forwarding. Port 1 does the same for back-to-back forwarding,
+with the low select also feeding the shift amount. Each pair has identical
+logic. During synthesis, `KEEP` preserves the mux boundary and `MAX_FANOUT`
+requests 32 loads per driver. Leaving off `DONT_TOUCH` allows implementation
+to remove a buffer between copies. Simulation checks each pair on issue.
 
 In legacy lowest-index mode (`AGE_BRANCH_SCHED=0`),
 [`rs_issue2_selector.sv`](rs_issue2_selector.sv) computes port 1's pick with a
@@ -534,7 +557,7 @@ station does:
 | `SPECULATIVE_DATA_WRITES` | 0 | 1 on INT, MUL, MEM | Write tags and values into the target free entry before dispatch is confirmed; only `rs_valid` commits the entry |
 | `BROADCAST_FREE_SOURCE_VALUES` | 0 | 1 on INT, MEM | Write slot 1's source values into every free entry and slot 2's into its target; requires speculative writes |
 | `ISSUE_CDB_TAG_SHADOW` | 0 | 1 on INT | A second src1/src2 tag bank used only by the same-cycle bypass; equal to the main tags for every valid entry |
-| `ISSUE_CDB_META_ANCHORS` | 0 | 1 on INT | The issue compares use separate valid/tag inputs (`i_issue_cdb_*`); the wrapper merges early loads into copies of the registered lanes |
+| `ISSUE_CDB_META_ANCHORS` | 0 | 1 on INT and MUL | The issue compares use separate valid and tag inputs (`i_issue_cdb_*`). Both stations can merge early load tags into the registered lanes. INT can also wake on an early multiply product |
 | `ISSUE_CDB_TAG_BANKS` | 1 | 4 on INT | With `ISSUE_CDB_META_ANCHORS`, entry e's issue compares read copy `e * ISSUE_CDB_TAG_BANKS / DEPTH` of the issue tags (`i_issue_cdb_tag_bank`, `i_issue_cdb_2_tag_bank`), so each copy serves one contiguous group of entries, an equal share when `ISSUE_CDB_TAG_BANKS` divides `DEPTH`; each `i_issue_cdb_tag_bank` copy must equal `i_issue_cdb_tag` and each `i_issue_cdb_2_tag_bank` copy `i_issue_cdb_2_tag` (simulation asserts both). 1 uses the single tags |
 | `CAPTURE_PRIMARY_EFFECTIVE_OPERANDS` | 0 | 1 on INT | Port 0 registers final src1/src2 values at issue instead of muxing CDB values after stage 2; requires `HAS_SRC3=0` |
 | `BRANCH_PREDICATE_TAG_ANCHOR` | 0 | 1 on INT | A copy of the stage-2 ROB tag drives `o_branch_predicate_tag` for branch resolution's checkpoint and age compares; off, the output is the stage-2 tag |
@@ -576,7 +599,9 @@ station does:
   under its own tag. `rs_mem_cooldown` proves the same bounds for a ready FP
   store in the wrapper, with the real guard and lanes at either reopening delay.
 - `rs_int_equiv` compares every output and all stored state with the frozen
-  original INT station at its full 16-row, four-bank, two-export configuration.
+  original INT station at 16 rows, four banks and two exports, with an
+  eight-entry second-port window, age scheduling disabled and `B2B_PORT1=0`.
+  The core enables both and uses the full 16-entry window.
   The opcode/hint and lane-valid relations are assertions proved from reset,
   with no issue delay or validity masking of idle output payloads. Its covers
   include lane consumers, stalls, deferred delivery, both flush kinds, full
@@ -585,11 +610,20 @@ station does:
   of `age_tri` from reset across 0/1/2-wide allocations, issues, and flushes,
   and proves unbounded equivalence of `rs_age_branch_selector` (`USE_POP1=1`,
   `FAST_VALID=1`, `B2B_PORT1=0/1`, `PRE_SPLIT=0/1`) against a golden reference
-  at up to 16 entries, with covers for branch preemption, oldest-first ordering,
-  2-wide allocation order, and partial-flush preservation. The `rs_age_branch_b2b`
+  at up to 16 entries. Selector equivalence assumes transitivity on port 0's
+  ready rows and, with `B2B_PORT1=0`, that port 1's ready rows are a subset of
+  port 0's. Covers reach branch preemption, oldest-first ordering, 2-wide
+  allocation order and partial-flush preservation. The `rs_age_branch_b2b`
   cocotb bench exercises the same four behaviors and port-1 back-to-back wakeup
   (both lanes, both sources, and variable/immediate shifts) on the 16-entry
-  INT_RS configuration.
+  INT_RS configuration. With all 16 rows full it forwards to a branch and a
+  shift, holds the shift, and then cuts, resets or drains while CDB results
+  arrive for the older rows.
+  Both issue ports also capture ALU forwards from both lanes and both CDB
+  lanes on one edge, each source in each operand position.
+  The last two rows also combine a saved lane-1 value with indexed
+  repair across ROB tag wrap. The bench checks both issued operands
+  on each port and the held shift amount on port 1.
 - `rs_b2b_wakeup` (formal) builds INT_RS with back-to-back wakeup and the two
   ALU shims that compute its forwarded results, with four entries for the
   bounded checks (`bmc`, `bmc_age_p1`) and eight for the covers (`cover`,
@@ -628,8 +662,10 @@ station does:
 - `rs_issue_tag_banks` (formal) proves that INT_RS with four issue-tag
   copies, each driven by its lane's tag, has the same outputs and next state
   as INT_RS with the single tags, for any state and input, in the portable
-  and the Xilinx-primitive builds. The `tomasulo_wrapper` target asserts that
-  the wrapper's copies equal the tags, and `rs_issue_tag_copies` proves by
+  and the Xilinx-primitive builds. Both use an eight-entry second-port
+  window with age scheduling and back-to-back wakeup disabled. The core enables
+  both and uses the full 16-entry window. The `tomasulo_wrapper` target asserts
+  that the wrapper's copies equal the tags, and `rs_issue_tag_copies` proves by
   induction that each copy equals its tag after one clock edge, from any
   initial state.
 

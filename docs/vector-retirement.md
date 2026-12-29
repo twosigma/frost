@@ -15,7 +15,8 @@ An allocation fault clears the queue-consumer flag (`head_uses_viq_q`) and
 keeps the completion path active. FP scalar-operand arithmetic
 (`VARITH_F`) captures its scalar through FP_RS and completes on CDB slot 4.
 Of the `RS_NONE` arithmetic and scalar-result classes, crypto element
-groups (`VARITH_C`) retain head service, and integer or FP scalar results
+groups (`VARITH_C`) and matrix products (`VARITH_M`) retain head service.
+Integer or FP scalar results
 (`VTOX`, `VTOF`) retain off-head operand read and CDB completion.
 The ROB takes that exception only after completion; clearing those paths
 would leave the entry unfinished. The recorded exception prevents
@@ -27,7 +28,10 @@ keeps the shield up for one more cycle, the next ROB head's own consumer
 flag still determines whether queue space is required. The core passes the
 vector unit's qualified hold directly to the ordinary ROB commit gate.
 
-Only `VARITH`, `VARITH_X`, `VARITH_F` and `VARITH_C` enter this queue.
+`VARITH`, `VARITH_X`, `VARITH_F`, `VARITH_C` and enabled `VARITH_M`
+instructions enter this queue. A matrix product captures both alternate
+formats at the head. It waits for exclusive access to the arithmetic
+ports and reserves both input groups and the entire accumulator tile.
 Vector configuration updates architectural state on registered retirement.
 Each queued instruction captures `vl`, `vtype`, `vstart`, `vxrm` and `frm`
 before a younger CSR or configuration instruction can change them.
@@ -106,14 +110,14 @@ including retirement-time writers that do not need to drain the engine.
 <!-- writer-table -->
 | State | Writer and ordering | RTL owners (file and symbols) |
 | --- | --- | --- |
-| `vxsat`, alias `vcsr[0]` | Saturating add/subtract, fractional multiply and narrowing clip produce a delayed active-element pulse (`o_sat` / `o_vxsat_set`) that accumulates into the sticky CSR flop (`vxsat_q`); pending VIQ/executor ownership clears only after the final pulse while architectural retirement may precede execution. Software writes `vxsat` through either CSR. | [`vec_fixed_lane.sv`](../hw/rtl/cpu_and_mem/cpu/vector/vec_fixed_lane.sv) (`o_sat`), [`vec_int_exec.sv`](../hw/rtl/cpu_and_mem/cpu/vector/vec_int_exec.sv) (`sat_q`, `o_sat`), [`vec_engine.sv`](../hw/rtl/cpu_and_mem/cpu/vector/vec_engine.sv) (`o_sat`), [`vec_unit.sv`](../hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv) (`o_vxsat_set`), [`csr_file.sv`](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv) (`i_vec_vxsat_set`, `vxsat_q`) |
-| `fflags`, alias `fcsr[4:0]` | Active FP element flags accumulate per context (`flags_q`) and pulse at instruction completion (`o_flags_valid` / `o_fp_flags_valid`, `o_fp_flags`). The CSR file ORs them into sticky `fflags` alongside scalar flags. Software writes `fflags` through either CSR. | [`vec_fp_contexts.sv`](../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv) (`flags_q`, `o_flags_valid`), [`vec_fp_exec.sv`](../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv) (`o_flags_valid`), [`vec_unit.sv`](../hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv) (`o_fp_flags_valid`, `o_fp_flags`), [`csr_file.sv`](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv) (`fflags`, `accumulated_flags`) |
+| `vxsat`, alias `vcsr[0]` | Saturating add/subtract, fractional multiply and narrowing clip produce a delayed active-element pulse (`o_sat` / `o_vxsat_set`) that accumulates into the sticky CSR flop (`vxsat_q`); pending VIQ/executor ownership clears only after the final pulse while architectural retirement may precede execution. Software writes `vxsat` through either CSR. | [`vec_int_exec.sv`](../hw/rtl/cpu_and_mem/cpu/vector/vec_int_exec.sv) (`fx_sat`, `fx_be_q`, `o_sat`), [`vec_engine.sv`](../hw/rtl/cpu_and_mem/cpu/vector/vec_engine.sv) (`o_sat`), [`vec_unit.sv`](../hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv) (`o_vxsat_set`), [`csr_file.sv`](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv) (`i_vec_vxsat_set`, `vxsat_q`) |
+| `fflags`, alias `fcsr[4:0]` | Active FP element flags accumulate per context (`flags_q`) and pulse at instruction completion (`o_flags_valid` / `o_fp_flags_valid`, `o_fp_flags`). The BF16 matrix executor reports nonzero flags after its last write. It keeps the FP status reservation through this report. The CSR file ORs either report into sticky `fflags` alongside scalar flags. Software writes `fflags` through either CSR. | [`vec_matrix_exec.sv`](../hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_exec.sv) (`o_flags_valid`), [`vec_fp_contexts.sv`](../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv) (`flags_q`, `o_flags_valid`), [`vec_fp_exec.sv`](../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv) (`o_flags_valid`), [`vec_unit.sv`](../hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv) (`o_fp_flags_valid`, `o_fp_flags`), [`csr_file.sv`](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv) (`fflags`, `accumulated_flags`) |
 | FS in `mstatus`/`sstatus` | FP flag commits, FP destination writes, and FP CSR writes dirty `mstatus_fs`. Scalar FP destination retirement, including VTOF, is ordered before a following CSR. | [`csr_file.sv`](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv) (`mstatus_fs`, `next_mstatus_fs`) |
 | VS in `mstatus`/`sstatus` | Saturation, configuration, arithmetic/load retirement, clearing a nonzero `vstart` on scalar-result/store retirement, head-executed load writes (`o_vmem_vs_dirty`) and trap-entry `vstart` writes dirty `mstatus_vs`. Vector CSR writes also dirty VS. Software can write the VS field in either status CSR. | [`csr_file.sv`](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv) (`mstatus_vs`, `vs_dirty`), [`vec_head_mmu.sv`](../hw/rtl/cpu_and_mem/cpu/vector/vec_head_mmu.sv) (`vs_dirty_q`, `o_vmem_vs_dirty`) |
 | SD in `mstatus`/`sstatus` | Derived from FS Dirty or VS Dirty. | [`csr_file.sv`](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv) (`fs_dirty`, `vs_dirty`) |
 | `vstart` | Configuration, arithmetic/load, scalar-result and store retirement clear `vstart_q`. A vector memory fault, partial interrupt or debug halt writes the restart element on the edge after entry. Software can write `vstart` directly. | [`csr_file.sv`](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv) (`vstart_q`, `o_vec_vstart`), [`vec_head_mmu.sv`](../hw/rtl/cpu_and_mem/cpu/vector/vec_head_mmu.sv) (`o_vmem_fault_vstart_valid`, `o_vmem_fault_vstart`) |
 | `vl` | Configuration retirement writes `vl_q`. Fault-only-first load retirement can trim it (`o_vl_trim_valid`, `o_vl_trim`). Both precede the next CSR window. | [`csr_file.sv`](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv) (`vl_q`, `o_vec_vl`), [`vec_head_mmu.sv`](../hw/rtl/cpu_and_mem/cpu/vector/vec_head_mmu.sv) (`o_vl_trim_valid`, `o_vl_trim`) |
-| `vtype` | Configuration retirement writes `vill_q` and `vtype_low_q`. | [`csr_file.sv`](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv) (`vill_q`, `vtype_low_q`, `o_vec_vtype`) |
+| `vtype` | Configuration retirement writes `vill_q` and `vtype_low_q`. With Zvvm state, `vsetvl` also writes the three format bits. A legal immediate configuration preserves them and `vill` clears them. The CSR derives the lambda code from SEW. | [`csr_file.sv`](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv) (`vill_q`, `vtype_low_q`, `o_vec_vtype`) |
 | `vxrm`, `frm` | Software writes `vxrm_q` and `frm`, and older VIQ entries keep snapshots. Independent `frm` accesses retain simultaneous flag accumulation. | [`csr_file.sv`](../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv) (`vxrm_q`, `o_vec_vxrm`, `frm`) |
 <!-- /writer-table -->
 
@@ -171,14 +175,15 @@ the delayed completion alone to cause the transition; the software WAW
 checks verify that completion cannot cross a later architectural clear.
 
 `vec_device_shield_test_v*` checks exactly-once FIFO accesses and vector
-results. In each phase its monitor counts seven dependent divides entering
-the queue, issuing and completing. FIFO retirement and the first handler
-and handler CSR retirements must see six queued divides and a busy engine.
+results. Each phase drains the operand loads, warms the trap entry and sets
+the timer in the instruction sequence that queues the divides. Its monitor
+counts seven dependent divides entering the queue, issuing and completing.
+FIFO retirement, first handler retirement and first handler CSR retirement
+must see six queued divides and a busy engine.
 Six waiting entries reach the pressure threshold because the commit pipeline
 reserves two slots. The monitor reports cycles from interrupt arming to
 trap, first handler retirement and first handler CSR retirement, and
 requires both retirements within 256 cycles.
 `EXTRA_CFLAGS=-DVDS_LONG_DIVIDES=7` selects seven long divides; the default
-uses one long divide and six short ones. The branch at each resume label
-keeps the before/after measurement at the same instruction even when
-scalar retirement proceeds during vector execution.
+uses one VLMAX divide and six short ones. The branch immediately after
+each FIFO access holds the resume PC until the handler advances it.

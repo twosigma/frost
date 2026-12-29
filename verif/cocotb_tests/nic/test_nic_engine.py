@@ -67,6 +67,7 @@ from cocotb_tests.nic.test_nic_top import (
     IRQ_LINK,
     IRQ_MASK,
     IRQ_RX,
+    IRQ_RX_DROP,
     IRQ_STATUS,
     IRQ_TX,
     LINE,
@@ -85,6 +86,7 @@ from cocotb_tests.nic.test_nic_top import (
     RX_BASE,
     RX_BUF,
     RX_COALESCE,
+    RX_FIFO_DEPTH_REG,
     RX_FIFO_LIMIT,
     RX_HEAD,
     RX_RING,
@@ -112,6 +114,7 @@ from cocotb_tests.nic.test_nic_top import (
 from cocotb_tests.nic.test_nic_tx_segment import Packet
 
 CORE_PS = 3334
+CNT_RX_ABORTED = 5
 
 
 def _counter_offset(index: int) -> int:
@@ -133,6 +136,7 @@ class _AxisMacModel:
         self.rx_queue: deque[bytes] = deque()
         self.restarts = 0
         self.limit_writes: list[int] = []
+        self.limit_cycles = 3
         self._limit_busy = 0
         self.ready_bits = 3
         # RX_CLK_OK | TX_CLK_OK | RX_SIGNAL_OK | TX_LINK_READY | RX_LOCKED -> CARRIER=1.
@@ -194,7 +198,7 @@ class _AxisMacModel:
                 self.restarts += 1
             if int(dut.o_mac_rx_fifo_limit_wr.value):
                 self.limit_writes.append(int(dut.o_mac_rx_fifo_limit.value))
-                self._limit_busy = 3
+                self._limit_busy = self.limit_cycles
             elif self._limit_busy > 0:
                 self._limit_busy -= 1
 
@@ -226,7 +230,10 @@ class _AxisMacModel:
                     tx_buf.clear()
                     tx_csum_first = None
 
-            if rx_beats and int(dut.o_mac_rx_tready.value):
+            if not (int(dut.i_mac_ready.value) & 2):
+                # RX reset discards the rest of the current frame.
+                rx_beats.clear()
+            elif rx_beats and int(dut.o_mac_rx_tready.value):
                 rx_beats.popleft()
 
 
@@ -687,6 +694,68 @@ async def axis_loopback_all_keep_lanes(dut: Any) -> None:
 
 
 @cocotb.test()
+@cocotb.parametrize(limit_cycles=[3, 35])
+async def test_rx_ready_loss_counts_only_the_aborted_frame(
+    dut: Any, limit_cycles: int
+) -> None:
+    """Losing RX readiness reports one abort and preserves the next descriptor."""
+    bench = _EngineBench(dut, seed=204)
+    await bench.start()
+    await bench.program_rings()
+    await bench.wr(IRQ_STATUS, 0x1F)
+    await bench.wr(IRQ_MASK, IRQ_DESC_ERR)
+    bench.mac.rx_queue.append(_PLAIN)
+    for _ in range(256):
+        await RisingEdge(dut.i_clk)
+        if int(dut.i_mac_rx_tvalid.value) and int(dut.o_mac_rx_tready.value):
+            break
+    else:
+        raise AssertionError("no RX beat accepted")
+    writes = len(bench.mac.limit_writes)
+    bench.mac.limit_cycles = limit_cycles
+    bench.mac.ready_bits = 1  # TX ready, RX reset after eight bytes
+    assert await bench.wait_desc(RX_RING, 0) == DONE | ERR | ABORT | 8
+    await bench.wait_status(ST_RX_IDLE, ST_RX_IDLE)
+    assert await bench.rd64(_counter_offset(CNT_RX_ABORTED)) == 1
+    assert await bench.rd64(_counter_offset(CNT_RX_DESC_ERR)) == 0
+    assert await bench.rd64(_counter_offset(CNT_RX_FRAMES)) == 0
+    assert await bench.rd64(_counter_offset(CNT_RX_BYTES)) == 0
+    assert await bench.rd(IRQ_STATUS) == IRQ_RX | IRQ_RX_DROP | IRQ_LINK | IRQ_DESC_ERR
+    assert int(dut.o_irq.value)
+    await bench.wr(IRQ_STATUS, 0x1F)
+    assert await bench.rd(CTRL) & (CTRL_TX_EN | CTRL_RX_EN) == CTRL_TX_EN
+    bench.mac.ready_bits = 3
+    await bench.wait_status(ST_RX_READY, ST_RX_READY)
+    # A pending replay can launch on the first quiet edge after busy
+    # falls. Require a write and two consecutive quiet edges before RX_EN.
+    quiet = 0
+    for _ in range(256):
+        await RisingEdge(dut.i_clk)
+        if dut.i_mac_rx_fifo_limit_busy.value or dut.o_mac_rx_fifo_limit_wr.value:
+            quiet = 0
+        else:
+            quiet += 1
+            if quiet >= 2 and len(bench.mac.limit_writes) > writes:
+                break
+    else:
+        raise AssertionError("RX configuration replay did not finish")
+    await bench.wr(CTRL, CTRL_RX_EN | CTRL_TX_EN)
+    assert await bench.rd(CTRL) & CTRL_RX_EN
+    frame = STATION + bytes(range(80))
+    bench.mac.rx_queue.append(frame)
+    assert await bench.wait_desc(RX_RING, 1) == DONE | len(frame)
+    await bench.wait_status(ST_RX_IDLE, ST_RX_IDLE)
+    assert bench.mem.read_bytes(RX_BUF + 2048, len(frame)) == frame
+    assert await bench.rd(RX_HEAD) == 2
+    assert await bench.rd64(_counter_offset(CNT_RX_ABORTED)) == 1
+    assert await bench.rd64(_counter_offset(CNT_RX_FRAMES)) == 1
+    assert await bench.rd64(_counter_offset(CNT_RX_BYTES)) == len(frame)
+    assert await bench.rd(IRQ_STATUS) == IRQ_RX | IRQ_LINK
+    assert not int(dut.o_irq.value)
+    bench.stop()
+
+
+@cocotb.test()
 async def test_carrier_requires_both_clocks_and_ready(dut: Any) -> None:
     """A MAC can retain lock and TX link status through a clock loss or restart."""
     bench = _EngineBench(dut, seed=203)
@@ -735,6 +804,10 @@ async def sideband_controls_counters_and_reset(dut: Any) -> None:
     await bench.wr(MAC_HI, int.from_bytes(STATION[4:], "little"))
     await bench.wr(PHY_CTRL, 0x0F)
     await bench.wr(PAUSE_HIGH_WATER, 100)
+    depth = await bench.rd(RX_FIFO_DEPTH_REG)
+    await bench.wr(PAUSE_LOW_WATER, depth + 1)
+    assert await bench.rd(PAUSE_LOW_WATER) == depth
+    assert int(dut.o_mac_pause_low_water.value) == depth
     await bench.wr(PAUSE_LOW_WATER, 20)
     await bench.wr(PAUSE_INTERVAL, 0x1234)
     await bench.wr(PAUSE_CTRL, 3)

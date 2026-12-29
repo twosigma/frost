@@ -18,8 +18,10 @@ mul_dep:
     .endr
     .globl mul_dep_end
 mul_dep_end:
+    # Keep control transfers out of the dependent chains. A predicted
+    # jump to the failure loop can otherwise stall the last few issues.
     li t0, 7
-    bne a0, t0, probe_fail
+    mv t4, a0
     .globl mulw_dep
 mulw_dep:
     .rept 64
@@ -27,7 +29,7 @@ mulw_dep:
     .endr
     .globl mulw_dep_end
 mulw_dep_end:
-    bne a0, t0, probe_fail
+    mv t5, a0
     .globl mul_ind
 mul_ind:
     .rept 64
@@ -35,6 +37,8 @@ mul_ind:
     .endr
     .globl mul_ind_end
 mul_ind_end:
+    bne t4, t0, probe_fail
+    bne t5, t0, probe_fail
     bne a2, t0, probe_fail
 
     li t0, 0x3ff0000000000000

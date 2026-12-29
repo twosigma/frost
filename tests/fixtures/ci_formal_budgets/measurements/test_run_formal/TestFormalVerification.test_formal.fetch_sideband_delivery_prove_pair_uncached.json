@@ -1,7 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_sideband_delivery_prove_pair_uncached]": {
-    "seconds": 15.21,
-    "source": "local-fetch-sideband-delivery",
-    "memory_peak_bytes": 403599360
+    "seconds": 53.138,
+    "source": "local-scalar-regression-elapsed",
+    "memory_peak_bytes": 403599360,
+    "memory_source": "local-fetch-sideband-delivery"
   }
 }

@@ -1,0 +1,5 @@
+{
+  "local-l1i64": {
+    "description": "Complete registered four-way L1I tasks in individual project containers. Each record includes runner startup, total CPU seconds and the container memory peak."
+  }
+}

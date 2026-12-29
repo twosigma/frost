@@ -21,7 +21,7 @@ two_stage: chparam -set TWO_STAGE 1 cl_multiplier_formal
 hierarchy -top cl_multiplier_formal
 script free_undefined.ys
 prep -top cl_multiplier_formal -flatten
-~two_stage: select -assert-count 1 w:dut.gen_three_stage.valid_q
+~two_stage: select -assert-count 1 w:dut.gen_one_stage.valid_q
 two_stage: select -assert-count 1 w:dut.gen_two_stage.valid_q
 select -assert-count 2 t:$check r:FLAVOR=assert %i
 select -assert-count 2 t:$check r:FLAVOR=cover %i

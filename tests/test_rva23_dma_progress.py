@@ -24,13 +24,19 @@ import pytest
 from test_rva23_u_state import linked
 from cocotb_tests import rva23_common as wire, rva23_dma_progress as dma
 from cocotb_tests.rva23_common import POISON
-from cocotb_tests.rva23_order import ALIAS, MASK, Event, Trial, reject
+from cocotb_tests.rva23_order import ALIAS, MASK, Event, Trial, pack, reject
 from cocotb_tests.rva23_plan import PLANS, inputs, selection
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = "rva23_dma_progress"
 TICK = 10_000
 MIP_ALL = dma.MIP_ALL
+
+
+def expected_projection(t: Trial) -> bytes:
+    """Build the portable bytes for the fixture's case, regardless of active slice."""
+    case, phase = t.row.case, t.row.phase
+    return pack(*dma.masked(case, dma.expected_words(case, phase)))
 
 
 class Labels(dict[str, int]):
@@ -150,7 +156,11 @@ class Fixture:
         first, last = self.frames[0], self.frames[-1]
         words = [*first, *[POISON] * 6, *last, 9, self.va("return_m"), 0, 0x800]
         words += [len(self.frames), 0]
-        words += dma.expected_words(self.row.case, self.row.phase)
+        case_words = dma.expected_words(self.row.case, self.row.phase)
+        if self.row.case in (502, 503, 530, 531):
+            for k in range(3):
+                case_words[16 + 12 * k + 1] = self.frames[k][1]
+        words += case_words
         return Trial(
             self.row,
             struct.pack(f"<{len(words)}Q", *words),
@@ -261,7 +271,7 @@ def test_selection() -> None:
     assert [(r.case, r.phase, r.size) for r in dma.layout(0)] == [
         (r[0], r[1], r[6]) for r in rows
     ]
-    assert set(dma.EXPECTED) == {f"{r.case}/{r.phase}" for r in dma.layout(0)}
+    assert set(dma.EXPECTED) == {f"{r.case}/{r.phase}" for r in dma.layout(dma.SLICE)}
     assert all(len(v) == 8 * dma.CASE for v in dma.EXPECTED.values())
     for slice_id in "0123":
         assert wire.select_suite(APP, APP, slice_id)
@@ -329,8 +339,9 @@ def test_good_fixture(case: int, phase: int) -> None:
     dma.check(t)
     dma.challenge(t)
     dma.check(t)
-    assert dma.project(t) == dma.EXPECTED.get(t.key, dma.project(t))
-    assert len(dma.project(t)) == 8 * dma.CASE
+    projection = dma.project(t)
+    assert projection == expected_projection(t)
+    assert len(projection) == 8 * dma.CASE
 
 
 # Retirements of an unbounded loop: dropping or repeating one leaves a legal log.
@@ -364,14 +375,9 @@ def test_each_event_matters(case: int, phase: int) -> None:
         ):
             bent = replace(e, value=(e.value ^ 1) & MASK)
             reject(dma, t, clone(t, events=t.events[:i] + [bent] + t.events[i + 1 :]))
-    # Every case word that is not a masked position, and the frame words the ledger reads.
+    # Every case word, including each saved interrupt PC, and the frame words the ledger reads.
     flips = {w: 0 for w in (0, 1, 2, 10, 11, 12, 14, 15, 16, 18)} | {3: 1, 13: 1, 17: 1}
-    masked = (
-        {20 + 16 + 12 * k + 1 for k in range(3)}
-        if case in (502, 503, 530, 531)
-        else set()
-    )
-    flips |= {w: 0 for w in range(20, len(t.words)) if w not in masked}
+    flips |= {w: 0 for w in range(20, len(t.words))}
     masks = {3: 0x100, 13: 0x100, 17: 0x800}
     for word in flips:
         data = bytearray(t.data)
@@ -493,51 +499,144 @@ def test_restart_controls(case: int, phase: int) -> None:
     reject(dma, t, clone(t, data=struct.pack(f"<{len(words)}Q", *words)))
 
 
-@pytest.mark.parametrize("case,phase", [(502, 0), (503, 1), (531, 0)])
+@pytest.mark.parametrize("case,phase", [(502, 0), (503, 1), (530, 2), (531, 0)])
 def test_rendezvous_controls(case: int, phase: int) -> None:
     """Delivery before the SRET, a wrong order, a stale claim and an unowned acknowledge fail."""
     t = good(case, phase)
+    user = case == 503 or (case == 530 and phase == 2)
     probe = t.addr("S:site_stopei")
     index = next(i for i, e in enumerate(t.events) if e.pc == probe)
     first = next(i for i, e in enumerate(t.events) if e.cause is not None)
     early = list(t.events)
     early[first] = replace(early[first], cycle=t.events[index].cycle - 1)
-    reject(dma, t, clone(t, events=early), "")
+    reject(dma, t, clone(t, events=early), "delivery before the SRET")
     # The second and third marker position must not move backwards.
     back = good(case, phase)
     traps = [i for i, e in enumerate(back.events) if e.cause is not None]
     swapped = list(back.events)
     swapped[traps[0]] = replace(swapped[traps[0]], cause=dma.STI)
     swapped[traps[1]] = replace(swapped[traps[1]], cause=dma.SEI)
-    reject(dma, back, clone(back, events=swapped))
+    reject(dma, back, clone(back, events=swapped), "raw")
     # An interrupt taken while the engine is still busy.
     done = next(i for i, x in enumerate(t.soc) if x[2] == "ctrl" and x[3] == 10)
     late = list(t.soc)
     late[done] = (t.soc[done][0], 10**12) + t.soc[done][2:]
-    reject(dma, t, clone(t, soc=late))
+    reject(dma, t, clone(t, soc=late), "interrupt before the engine finished")
     # The engine acknowledged outside the SEI handler.
     ack = next(i for i, x in enumerate(t.soc) if x[2] == "reg" and x[3] == 4)
     outside = list(t.soc)
     outside[ack] = (t.soc[ack][0], 10**12) + t.soc[ack][2:]
-    reject(dma, t, clone(t, soc=outside))
+    reject(dma, t, clone(t, soc=outside), "acknowledge outside the SEI handler")
     # A continuation marker that retires twice, or never.
-    marker = t.addr(
-        ("" if case == 503 else "S:") + "site_c%s3" % ("u" if case == 503 else "s")
-    )
+    marker = t.addr(("" if user else "S:") + "site_c%s3" % ("u" if user else "s"))
     hits = [i for i, e in enumerate(t.events) if e.pc == marker and e.cause is None]
     reject(dma, t, clone(t, events=t.events[: hits[0] + 1] + t.events[hits[0] :]))
     reject(dma, t, clone(t, events=t.events[: hits[0]] + t.events[hits[0] + 1 :]))
 
 
-def test_markers_must_be_monotone() -> None:
+@pytest.mark.parametrize(
+    "case,phase",
+    [(502, 0), (502, 1), (503, 0), (503, 1), (530, 0), (530, 1), (530, 2), (531, 0)],
+)
+def test_rendezvous_saved_pc_oracle(case: int, phase: int) -> None:
+    """Every saved interrupt PC must match its raw trap PC while preserving masked output."""
+    user = case == 503 or (case == 530 and phase == 2)
+    pre = "" if user else "S:"
+    kind = "u" if user else "s"
+
+    # Distinct and repeated legal positions pass and keep identical portable projections.
+    t = rendezvous(case, phase, (1, 3, 5))
+    dma.check(t)
+    dma.challenge(t)
+    assert dma.project(t) == expected_projection(t)
+
+    repeated = rendezvous(case, phase, (2, 2, 5))
+    dma.check(repeated)
+    dma.challenge(repeated)
+    assert dma.project(repeated) == dma.project(t)
+
+    # Independently replace each saved PC (k=0, 1, 2) with a different legal continuation PC
+    # while leaving the raw trace and header frames untouched.
+    for k in range(3):
+        other_pos = (1 + 2 * k + 1) % dma.MARKERS
+        other_pc = t.addr(f"{pre}site_c{kind}{other_pos}")
+        assert other_pc != t.traps[k].pc
+        words = list(t.words)
+        words[20 + 16 + 12 * k + 1] = other_pc
+        reject(
+            dma,
+            t,
+            clone(t, data=struct.pack(f"<{len(words)}Q", *words)),
+            f"saved PC {k}",
+        )
+
+    # Poison in any saved PC slot fails as a missing take record.
+    for k in range(3):
+        words = list(t.words)
+        words[20 + 16 + 12 * k + 1] = POISON
+        reject(
+            dma,
+            t,
+            clone(t, data=struct.pack(f"<{len(words)}Q", *words)),
+            "take record missing",
+        )
+
+    # Mutating a raw trap PC to another legal monotone marker PC without matching the saved PC
+    # is rejected (header frame or saved PC for k=0; saved PC for k=1, 2).
+    trap_indices = [i for i, e in enumerate(t.events) if e.cause is not None]
+    for k, alt_pos in ((0, 2), (1, 4), (2, 6)):
+        alt_pc = t.addr(f"{pre}site_c{kind}{alt_pos}")
+        events = list(t.events)
+        events[trap_indices[k]] = replace(events[trap_indices[k]], pc=alt_pc)
+        reject(dma, t, clone(t, events=events), "frame" if k == 0 else f"saved PC {k}")
+        if k == 0:
+            # Even if the primary header frame agrees with the altered raw trap PC,
+            # the per-interrupt saved PC check still rejects the stale middle save.
+            words = list(t.words)
+            words[1] = alt_pc
+            reject(
+                dma,
+                t,
+                clone(t, data=struct.pack(f"<{len(words)}Q", *words), events=events),
+                "saved PC 0",
+            )
+
+    # Out-of-range or unaligned marker PCs in the raw trace fail even if the save matches.
+    base = t.addr(f"{pre}site_c{kind}0")
+    for k in range(3):
+        for bad_pc in (base - 4, base + 4 * dma.MARKERS, base + 2):
+            events = list(t.events)
+            events[trap_indices[k]] = replace(events[trap_indices[k]], pc=bad_pc)
+            words = list(t.words)
+            words[20 + 16 + 12 * k + 1] = bad_pc
+            if k == 0:
+                words[1] = bad_pc
+            reject(
+                dma,
+                t,
+                clone(t, data=struct.pack(f"<{len(words)}Q", *words), events=events),
+                "take outside the continuation",
+            )
+
+    # Too few traps in the trace fail with an explicit take-count error.
+    for keep in (0, 1, 2):
+        drop = set(trap_indices[keep:])
+        trimmed = [e for i, e in enumerate(t.events) if i not in drop]
+        reject(dma, t, clone(t, events=trimmed), "take count")
+
+
+@pytest.mark.parametrize("case,phase", [(502, 0), (503, 0), (530, 2), (531, 0)])
+def test_markers_must_be_monotone(case: int, phase: int) -> None:
     """Takes at marker positions that do not advance are legal; a retreat is not."""
-    ok = rendezvous(502, 0, (0, 0, 2))
-    dma.check(ok)
-    for positions in ((0, 1, 2), (3, 3, 3), (1, 2, 7)):
-        dma.check(rendezvous(502, 0, positions))
+    for positions in ((0, 0, 0), (0, 0, 2), (0, 1, 2), (3, 3, 3), (2, 5, 5), (1, 2, 7)):
+        ok = rendezvous(case, phase, positions)
+        dma.check(ok)
+        assert dma.project(ok) == expected_projection(ok)
     for positions in ((2, 1, 2), (0, 3, 2), (7, 0, 0)):
-        with pytest.raises(AssertionError, match="502/0 markers not monotone"):
-            dma.check(rendezvous(502, 0, positions))
+        with pytest.raises(
+            AssertionError, match=f"{case}/{phase} markers not monotone"
+        ):
+            dma.check(rendezvous(case, phase, positions))
 
 
 def test_slice_selector(tmp_path: Path) -> None:
@@ -554,5 +653,5 @@ def test_slice_selector(tmp_path: Path) -> None:
 
 
 def test_linked(tmp_path: Path) -> None:
-    """Audit both complete linked layouts against the independent encoders."""
-    linked(dma, tmp_path)
+    """Audit both linked layouts of the selected slice against the encoders."""
+    linked(dma, tmp_path, slice_id=dma.SLICE)

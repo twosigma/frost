@@ -3,9 +3,11 @@
 **
 !demo/
 !demo/**
+!fpga/common/zvvm.py
 !hw/rtl/
 !hw/rtl/**
 !hw/sim/axi_behavioral_memory.sv
+!hw/sim/ddr_line_monitor.sv
 !hw/sim/sim_assertions.cpp
 !hw/sim/fix_verilator_mtask_ids.py
 !hw/sim/native/

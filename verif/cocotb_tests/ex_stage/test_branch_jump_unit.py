@@ -199,3 +199,74 @@ async def test_conflicting_jump_flags_fall_back_to_branch_target(dut: Any) -> No
     )
     await _settle()
     _assert_outputs(dut, taken=True, target=BRANCH_TARGET + 0x100)
+
+
+@cocotb.test()
+async def test_rv64_branch_boundaries(dut: Any) -> None:
+    """Distinguish signed, unsigned and word comparisons at both XLEN limits."""
+    values = (-(1 << 63), -1, 0, 1, (1 << 32) - 1, 1 << 32, (1 << 63) - 1)
+    target = 0xFFFF_FFC0_8000_1002
+    for a in values:
+        for b in values:
+            for op, taken in (
+                (BREQ, a == b),
+                (BRNE, a != b),
+                (BRLT, a < b),
+                (BRGE, a >= b),
+                (BRLTU, _xval(a) < _xval(b)),
+                (BRGEU, _xval(a) >= _xval(b)),
+            ):
+                _drive(
+                    dut,
+                    branch_operation=op,
+                    operand_a=a,
+                    operand_b=b,
+                    branch_target=target,
+                )
+                await _settle()
+                assert bool(dut.o_branch_taken.value) is taken, (op, a, b)
+                assert int(dut.o_branch_target_address.value) == target
+
+
+@cocotb.test()
+async def test_rv64_jump_targets(dut: Any) -> None:
+    """Pass high JAL targets and add the entire JALR offset before alignment."""
+    target = 0xFFFF_FFC0_8000_1002
+    _drive(dut, branch_operation=JUMP, is_jal=True, jal_target=target)
+    await _settle()
+    _assert_outputs(dut, taken=True, target=target)
+
+    # Include a carry from bit zero, both signed immediate limits, wrap
+    # through zero and an out-of-range target that must reach fetch intact.
+    for base, offset in (
+        (0xFFFF_FFFF, 3),
+        (target, -2048),
+        (target, 2047),
+        (MASK_XLEN, 1),
+        (0, -1),
+        (1 << 63, 3),
+    ):
+        _drive(
+            dut,
+            branch_operation=JUMP,
+            is_jalr=True,
+            operand_a=base,
+            immediate_i=offset,
+        )
+        await _settle()
+        _assert_outputs(dut, taken=True, target=(base + offset) & ~1)
+
+
+@cocotb.test()
+async def test_precomputed_targets_preserve_noncanonical_address(dut: Any) -> None:
+    """Pass a noncanonical Sv39 branch or JAL target intact to fetch."""
+    # A branch or JAL at (1 << 38) - 4 with a +6 displacement crosses
+    # from a canonical instruction address to this noncanonical target.
+    target = (1 << 38) + 2
+    _drive(dut, branch_operation=BREQ, branch_target=target)
+    await _settle()
+    _assert_outputs(dut, taken=True, target=target)
+
+    _drive(dut, branch_operation=JUMP, is_jal=True, jal_target=target)
+    await _settle()
+    _assert_outputs(dut, taken=True, target=target)

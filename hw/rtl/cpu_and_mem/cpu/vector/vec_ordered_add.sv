@@ -17,9 +17,8 @@
 // Add two values of one format, rounding once. This unit serves the sequential
 // accumulator of ordered vector reductions. It accepts an independent pair on
 // every edge; a dependent pair may use the registered result on the next edge.
-// FP16 has three registers (sort, align/add, normalize/round/pack); FP32 has
-// four (adding a normalize register); FP64 has five (separating alignment from
-// addition). Reset discards all pending pairs.
+// FP16 has three registers (sort, align/add, normalize/round/pack); FP32 and
+// FP64 have four, adding a normalize register. Reset discards all pending pairs.
 // The interface carries raw FP bits, canonical NaNs and RISC-V fflags.
 module vec_ordered_add #(
     parameter int unsigned EXP = 8,
@@ -39,7 +38,7 @@ module vec_ordered_add #(
   localparam int P = FRAC + 1;
   localparam int S = P + 3;  // significand, guard, round and sticky
   localparam int ShiftW = $clog2(S + 1);
-  localparam int Stages = FRAC > 23 ? 5 : (FRAC < 23 ? 3 : 4);
+  localparam int Stages = FRAC < 23 ? 3 : 4;
   localparam logic [W-1:0] CanonicalNan = {1'b0, {EXP{1'b1}}, 1'b1, {(FRAC - 1) {1'b0}}};
 
   typedef struct packed {
@@ -59,7 +58,6 @@ module vec_ordered_add #(
   logic [EXP-1:0] ae, be, ax, bx;
   logic [P-1:0] asig, bsig;
   logic a_big, a_nan, b_nan, a_inf, b_inf;
-  logic [EXP-1:0] delta_ab, delta_ba;
   meta_t input_meta;
   assign ae = i_a[W-2-:EXP];
   assign be = i_b[W-2-:EXP];
@@ -72,8 +70,6 @@ module vec_ordered_add #(
   assign b_nan = (&be) && (|i_b[FRAC-1:0]);
   assign a_inf = (&ae) && !(|i_a[FRAC-1:0]);
   assign b_inf = (&be) && !(|i_b[FRAC-1:0]);
-  assign delta_ab = ax - bx;
-  assign delta_ba = bx - ax;
   always_comb begin
     input_meta.rm = i_rm;
     input_meta.sign = a_big ? i_a[W-1] : i_b[W-1];
@@ -90,19 +86,22 @@ module vec_ordered_add #(
   logic [EXP:0] exp_q;
   logic subtract_q;
   meta_t meta_q;
-  if (Stages == 5) begin : g_parallel_distance
-    logic [ShiftW-1:0] ab_q, ba_q;
-    logic a_big_q;
-    // Each subtraction and saturation completes before magnitude selection.
-    // The direction with a nonnegative distance is chosen for alignment.
-    always_ff @(posedge i_clk) begin
-      ab_q <= delta_ab >= EXP'(S) ? ShiftW'(S) : ShiftW'(delta_ab);
-      ba_q <= delta_ba >= EXP'(S) ? ShiftW'(S) : ShiftW'(delta_ba);
-      a_big_q <= a_big;
-    end
-    assign shift_q = a_big_q ? ab_q : ba_q;
+  if (FRAC > 23) begin : g_parallel_distance
+    logic [EXP:0] ab, ba;
+    logic [ShiftW-1:0] from_a, from_b;
+    // The extra bit makes a negative difference saturate to all ones.
+    // AND selects the nonnegative distance, or zero when both are zero.
+    // Shifts of S or more leave only the sticky bit.
+    assign ab = {1'b0, ax} - {1'b0, bx};
+    assign ba = {1'b0, bx} - {1'b0, ax};
+    assign from_a = |ab[EXP:ShiftW] ? '1 : ShiftW'(ab);
+    assign from_b = |ba[EXP:ShiftW] ? '1 : ShiftW'(ba);
+    always_ff @(posedge i_clk) shift_q <= from_a & from_b;
   end else begin : g_selected_distance
+    logic [EXP-1:0] delta_ab, delta_ba;
     logic [ShiftW-1:0] ab, ba;
+    assign delta_ab = ax - bx;
+    assign delta_ba = bx - ax;
     assign ab = delta_ab >= EXP'(S) ? ShiftW'(S) : ShiftW'(delta_ab);
     assign ba = delta_ba >= EXP'(S) ? ShiftW'(S) : ShiftW'(delta_ba);
     // Equal effective exponents give zero distance for either ordering.
@@ -131,21 +130,11 @@ module vec_ordered_add #(
   logic add_subtract;
   logic [EXP:0] add_exp;
   meta_t add_meta;
-  if (Stages == 5) begin : g_align_register
-    always_ff @(posedge i_clk) begin
-      add_big <= {big_q, 3'b0};
-      add_small <= aligned;
-      add_subtract <= subtract_q;
-      add_exp <= exp_q;
-      add_meta <= meta_q;
-    end
-  end else begin : g_align_direct
-    assign add_big = {big_q, 3'b0};
-    assign add_small = aligned;
-    assign add_subtract = subtract_q;
-    assign add_exp = exp_q;
-    assign add_meta = meta_q;
-  end
+  assign add_big = {big_q, 3'b0};
+  assign add_small = aligned;
+  assign add_subtract = subtract_q;
+  assign add_exp = exp_q;
+  assign add_meta = meta_q;
 
   // For opposite signs and a distance of zero or one, alignment is exact;
   // this includes every case of deep cancellation. At larger distances at
@@ -157,9 +146,35 @@ module vec_ordered_add #(
   logic [S-1:0] barrier_q;
   logic [EXP:0] sum_exp_q;
   meta_t sum_meta_q;
+  // FP64 aligns and adds on the same edge. Compute both carry cases
+  // within each 14-bit section. Inverting the low S bits and starting
+  // with carry one implements subtraction. The high bit is inverted
+  // as well, so the extended difference keeps its borrow bit.
+  if (FRAC == 52) begin : g_add64
+    localparam int Chunk  = 14;
+    localparam int Chunks = S / Chunk;
+    logic [S-1:0] rhs, total;
+    logic [Chunks:0] carry;
+    assign rhs = add_small ^ {S{add_subtract}};
+    assign carry[0] = add_subtract;
+    for (genvar i = 0; i < Chunks; i++) begin : g_chunk
+      logic [Chunk:0] a, b, lo, hi, selected;
+      assign a = {1'b0, add_big[i*Chunk+:Chunk]};
+      assign b = {1'b0, rhs[i*Chunk+:Chunk]};
+      assign lo = a + b;
+      assign hi = a + b + 1'b1;
+      assign selected = carry[i] ? hi : lo;
+      assign carry[i+1] = selected[Chunk];
+      assign total[i*Chunk+:Chunk] = selected[Chunk-1:0];
+    end
+    always_ff @(posedge i_clk) sum_q <= {carry[Chunks] ^ add_subtract, total};
+  end else begin : g_add_narrow
+    always_ff @(posedge i_clk) begin
+      sum_q <= add_subtract ? {1'b0, add_big} - {1'b0, add_small} :
+          {1'b0, add_big} + {1'b0, add_small};
+    end
+  end
   always_ff @(posedge i_clk) begin
-    sum_q <= add_subtract ? {1'b0, add_big} - {1'b0, add_small} :
-        {1'b0, add_big} + {1'b0, add_small};
     for (int k = 0; k < S; k++) barrier_q[S-1-k] <= add_exp == (EXP + 1)'(k + 1);
     sum_exp_q  <= add_exp;
     sum_meta_q <= add_meta;

@@ -92,12 +92,13 @@ static void scalar_cases(void)
 
 #if BF_VECTOR
 typedef union {
-    uint64_t q[128];
-    uint32_t w[256];
-    uint16_t h[512];
+    uint64_t q[256];
+    uint32_t w[512];
+    uint16_t h[1024];
 } image_t;
 static _Alignas(64) image_t before, after, expected;
 static uint64_t scalar;
+static unsigned n; // 32-bit elements per register
 
 static unsigned long configure(unsigned long vl, unsigned long type)
 {
@@ -112,16 +113,16 @@ static unsigned long configure(unsigned long vl, unsigned long type)
 static void prepare(unsigned type, unsigned vl, unsigned start, unsigned frm)
 {
     expected = before;
-    for (unsigned i = 0; i < 128; i += 32) {
-        uint64_t *p = before.q + i;
+    for (unsigned i = 0; i < 4; ++i) {
+        uint64_t *p = before.q + i * 4 * n;
         switch (i) {
             case 0:
                 __asm__ volatile(".insn r 7,0,0x71,x0,%0,x8" : : "r"(p) : "memory");
                 break;
-            case 32:
+            case 1:
                 __asm__ volatile(".insn r 7,0,0x71,x8,%0,x8" : : "r"(p) : "memory");
                 break;
-            case 64:
+            case 2:
                 __asm__ volatile(".insn r 7,0,0x71,x16,%0,x8" : : "r"(p) : "memory");
                 break;
             default:
@@ -142,63 +143,64 @@ static void verify(unsigned type, unsigned vl, unsigned frm, unsigned flags)
     // Take every state sample before dumping a single register.
     VT_EQ(VT_CSR_READ(vstart), 0, "cleared by success or trap handler");
     VT_EQ(VT_CSR_READ(vl), vl, "no vl change");
-    VT_EQ(VT_CSR_READ(vtype), type, "no vtype change");
+    VT_EQ(VT_CSR_READ(vtype), vt_expected_vtype(type), "no vtype change");
     VT_EQ(VT_CSR_READ(vcsr), 5, "no saturation or fixed rounding change");
     VT_EQ(VT_CSR_READ(fcsr), (frm << 5) | 8 | flags, "ordered sticky flags");
     uint64_t fs;
     __asm__ volatile("fmv.x.d %0, ft0" : "=r"(fs));
     VT_EQ(fs, scalar, "unchanged fs1");
-    __asm__ volatile(".insn r 0x27,0,0x71,x0,%0,x8\n"
-                     ".insn r 0x27,0,0x71,x8,%1,x8\n"
-                     ".insn r 0x27,0,0x71,x16,%2,x8\n"
-                     ".insn r 0x27,0,0x71,x24,%3,x8"
-                     :
-                     : "r"(after.q), "r"(after.q + 32), "r"(after.q + 64), "r"(after.q + 96)
-                     : "memory");
-    VT_EQ(memcmp(&expected, &after, sizeof(after)), 0, "whole VRF image");
+    __asm__ volatile(
+        ".insn r 0x27,0,0x71,x0,%0,x8\n"
+        ".insn r 0x27,0,0x71,x8,%1,x8\n"
+        ".insn r 0x27,0,0x71,x16,%2,x8\n"
+        ".insn r 0x27,0,0x71,x24,%3,x8"
+        :
+        : "r"(after.q), "r"(after.q + 4 * n), "r"(after.q + 8 * n), "r"(after.q + 12 * n)
+        : "memory");
+    VT_EQ(memcmp(&expected, &after, 32 * 4 * n), 0, "whole VRF image");
     VT_EQ(vt_trap_count, 0, "dump and CSR access");
 }
 
 static void vector_cases(void)
 {
-    // The register images hold VLEN 256 groups. At any other width, report it
-    // and stop before a whole-register transfer can run past them.
+    // Only transfer register images that fit our buffers.
     unsigned long vlenb = vt_vlenb();
-    VT_EQ(vlenb, 32, "vlenb");
-    if (vlenb != 32)
+    VT_EQ(vlenb == 32 || vlenb == 64, 1, "vlenb");
+    if (vlenb != 32 && vlenb != 64)
         return;
-    VT_EQ(configure(~0ul, 8), 16, "e16,m1");
-    VT_EQ(configure(~0ul, 10), 64, "e16,m4");
-    for (unsigned i = 0; i < 128; i++)
+    n = vlenb / 4;
+    VT_EQ(configure(~0ul, 8), 2 * n, "e16,m1");
+    VT_EQ(configure(~0ul, 10), 8 * n, "e16,m4");
+    for (unsigned i = 0; i < 16 * n; i++)
         before.q[i] = 0x5555000000000000ul + i;
     before.q[0] = 0;
-    before.w[16] = 0x3f808000;
-    before.h[64] = 0x3f80;
-    before.h[96] = 0x3f80;
-    before.w[64] = 0x3f800000;
+    before.w[2 * n] = 0x3f808000;
+    before.h[8 * n] = 0x3f80;
+    before.h[12 * n] = 0x3f80;
+    before.w[8 * n] = 0x3f800000;
     scalar = 0xffffffffffff3f80ul;
     prepare(8, 1, 0, 0);
     ISSUE(0x4a2e90d7, !C, 0);
     if (C)
-        expected.h[16] = 0x3f80;
+        expected.h[2 * n] = 0x3f80;
     verify(8, 1, 0, C);
-    before.w[64] = 0;
+    before.w[8 * n] = 0;
     prepare(8, 1, 0, 0);
     ISSUE(0x4a469457, !C, 0);
     if (C)
-        expected.w[64] = 0x3f800000;
+        expected.w[8 * n] = 0x3f800000;
     verify(8, 1, 0, 0);
-    before.w[64] = 0x3f800000;
-    before.h[64] = 0x4000;
+    before.w[8 * n] = 0x3f800000;
+    before.h[8 * n] = 0x4000;
     prepare(8, 1, 0, 0);
     ISSUE(0xee621457, !A, 0);
     if (A)
-        expected.w[64] = 0x40400000;
+        expected.w[8 * n] = 0x40400000;
     verify(8, 1, 0, 0);
     prepare(8, 1, 0, 0);
     ISSUE(0xee405457, !A, 0);
     if (A)
-        expected.w[64] = 0x40400000;
+        expected.w[8 * n] = 0x40400000;
     verify(8, 1, 0, 0);
 
     scalar = 0xffffffffffff7f81ul;
@@ -211,38 +213,38 @@ static void vector_cases(void)
         prepare(8, vl, start, 0);
         ISSUE(0xec405457, !A, start);
         if (A && i >= 3)
-            expected.w[64] = 0x7fc00000;
+            expected.w[8 * n] = 0x7fc00000;
         verify(8, vl, 0, (A && i == 3) ? 16 : 0);
     }
     before.q[0] = 2;
-    before.h[161] = 0x3f80;
-    before.w[65] = 0x3f808000;
+    before.h[20 * n + 1] = 0x3f80;
+    before.w[8 * n + 1] = 0x3f808000;
     for (unsigned i = 0; i < 3; ++i) {
         unsigned vl = i == 2 ? 0 : 3;
         unsigned start = i == 1 ? 3 : 1;
         prepare(9, vl, start, 0);
         ISSUE(0x48a69457, !C, start);
         if (C && !i)
-            expected.w[65] = 0x3f800000;
+            expected.w[8 * n + 1] = 0x3f800000;
         verify(9, vl, 0, 0);
         prepare(9, vl, start, 0);
         ISSUE(0x488e9457, !C, start);
         if (C && !i)
-            expected.h[129] = 0x3f80;
+            expected.h[16 * n + 1] = 0x3f80;
         verify(9, vl, 0, C && !i);
     }
     // Disjoint tu,mu controls use v16 with the same inactive elements.
-    before.h[257] = 0x3f80;
-    before.w[129] = 0x3f808000;
+    before.h[32 * n + 1] = 0x3f80;
+    before.w[16 * n + 1] = 0x3f808000;
     prepare(9, 3, 1, 0);
     ISSUE(0x49069457, !C, 1);
     if (C)
-        expected.w[65] = 0x3f800000;
+        expected.w[8 * n + 1] = 0x3f800000;
     verify(9, 3, 0, 0);
     prepare(9, 3, 1, 0);
     ISSUE(0x490e9457, !C, 1);
     if (C)
-        expected.h[129] = 0x3f80;
+        expected.h[16 * n + 1] = 0x3f80;
     verify(9, 3, 0, C);
     prepare(9, 1, 0, 0);
     ISSUE(0xeea21457, 1, 0);
@@ -251,39 +253,42 @@ static void vector_cases(void)
     ISSUE(0xec021457, 1, 0);
     verify(9, 1, 0, 0);
 
-    for (unsigned i = 0; i < 64; ++i) {
-        before.h[64 + i] = 0x4000;
-        before.h[128 + i] = 0x3f80;
-        before.w[128 + i] = 0x3f800000;
+    for (unsigned i = 0; i < 8 * n; ++i) {
+        before.h[8 * n + i] = 0x4000;
+        before.h[16 * n + i] = 0x3f80;
+        before.w[16 * n + i] = 0x3f800000;
     }
-    before.q[0] = 0x8000000000000180ul;
+    before.q[1] = 0;
+    before.q[0] = 3ul << (n - 1);
+    before.q[n / 8 - 1] |= 1ul << 63;
     for (unsigned policy = 0; policy < 4; ++policy) {
         unsigned type = 10 | (policy << 6);
-        prepare(type, 64, 0, 0);
+        prepare(type, 8 * n, 0, 0);
         ISSUE(0xee821857, !A, 0);
         if (A)
-            for (unsigned j = 0; j < 64; ++j)
-                expected.w[128 + j] = 0x40400000;
-        verify(type, 64, 0, 0);
-        prepare(type, 9, 7, 0);
-        ISSUE(0xec821857, !A, 7);
+            for (unsigned j = 0; j < 8 * n; ++j)
+                expected.w[16 * n + j] = 0x40400000;
+        verify(type, 8 * n, 0, 0);
+        prepare(type, n + 1, n - 1, 0);
+        ISSUE(0xec821857, !A, n - 1);
+        // The two active words straddle v16 and v17.
         if (A)
-            expected.w[135] = expected.w[136] = 0x40400000;
-        verify(type, 9, 0, 0);
+            expected.w[17 * n - 1] = expected.w[17 * n] = 0x40400000;
+        verify(type, n + 1, 0, 0);
     }
 
 #if A
     // No CSR serialization between producers. The older widening FMA
     // and the direct BF16 MAC share the same single-precision pipeline.
     scalar = 0xffffffffffff3f80ul;
-    for (unsigned j = 0; j < 8; ++j) {
-        before.h[32 + j] = 0x3c00;
-        before.h[48 + j] = 0x4000;
-        before.h[64 + j] = 0x4000;
-        before.h[96 + j] = j == 7 ? 0x7f81 : 0x3f80;
-        before.w[64 + j] = before.w[96 + j] = before.w[128 + j] = 0x3f800000;
+    for (unsigned j = 0; j < n; ++j) {
+        before.h[4 * n + j] = 0x3c00;
+        before.h[6 * n + j] = 0x4000;
+        before.h[8 * n + j] = 0x4000;
+        before.h[12 * n + j] = j == n - 1 ? 0x7f81 : 0x3f80;
+        before.w[8 * n + j] = before.w[12 * n + j] = before.w[16 * n + j] = 0x3f800000;
     }
-    prepare(8, 8, 0, 0);
+    prepare(8, n, 0, 0);
     __asm__ volatile("fmv.d.x ft2,%0\n"
 #if FROST_VECTOR_ZVFH
                      ".word 0xf2311657\n" /* vfwmacc.vv v12,v2,v3 */
@@ -294,13 +299,13 @@ static void vector_cases(void)
                      :
                      : "r"(0xffffffff3f808000ul)
                      : "memory", "ft1", "ft2");
-    for (unsigned j = 0; j < 8; ++j) {
-        expected.w[64 + j] = j == 7 ? 0x7fc00000 : 0x40400000;
-        expected.w[128 + j] = 0x40400000;
+    for (unsigned j = 0; j < n; ++j) {
+        expected.w[8 * n + j] = j == n - 1 ? 0x7fc00000 : 0x40400000;
+        expected.w[16 * n + j] = 0x40400000;
         if (FROST_VECTOR_ZVFH)
-            expected.w[96 + j] = 0x40400000;
+            expected.w[12 * n + j] = 0x40400000;
     }
-    verify(8, 8, 0, 17);
+    verify(8, n, 0, 17);
     VT_CSR_WRITE(fflags, 0);
     VT_EQ(VT_CSR_READ(fflags), 0, "no late flags after clear");
 #endif
@@ -332,8 +337,15 @@ static void vector_cases(void)
         ISSUE(0xec405457, 1, 0);
         verify(8, 0, rm, 0);
     }
+    // At e16,m1 the first illegal restart is VLMAX, even with vl=0.
+    // The 256-bit limit of 16 is a legal restart at VLEN 512.
+    if (n == 16) {
+        prepare(8, 0, 16, 0);
+        ISSUE(0xee621457, !A, 16);
+        verify(8, 0, 0, 0);
+    }
     for (unsigned i = 0; i < 2; ++i) {
-        unsigned start = i ? 255 : 16;
+        unsigned start = i ? 255 : 2 * n;
         prepare(8, 0, start, 0);
         ISSUE(0xee621457, 1, start);
         verify(8, 0, 0, 0);
@@ -373,5 +385,15 @@ int main(void)
     ISSUE(0xee621457, 1, ~0ul);
     ISSUE(0xee405457, 1, ~0ul);
 #endif
+    // Report a capability only after checking both execution and illegal traps.
+    if (!vt_failures) {
+        vt_puts("BF16 ISA zfbfmin=");
+        vt_dec(S);
+        vt_puts(" zvfbfmin=");
+        vt_dec(BF_VECTOR && C);
+        vt_puts(" zvfbfwma=");
+        vt_dec(BF_VECTOR && A);
+        vt_puts("\r\n");
+    }
     return vt_finish("vec_bf16_test");
 }

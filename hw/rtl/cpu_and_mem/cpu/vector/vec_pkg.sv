@@ -33,7 +33,8 @@ package vec_pkg;
   localparam bit FpRollingExplicit = 1'b0;
 `endif
 
-  // FP32 and FP64 sums run in their own unit beside other FP instructions.
+  // The sum unit handles FP16, FP32 and FP64. Same-width FP16 sums
+  // require exclusive issue even when the separate unit is enabled.
 `ifdef FROST_VEC_SUM_UNIT
   localparam bit SumUnitValue0Bit = 1'b0;
   localparam bit SumUnitValue1Bit = 1'b1;
@@ -42,6 +43,19 @@ package vec_pkg;
   `undef FROST_SUM_UNIT_LITERAL
 `else
   localparam bit FpSumUnit = 1'b1;
+`endif
+
+  // Number of 64-bit integer multiply lanes at VLEN 512.
+`ifdef FROST_VEC_MUL_LANES
+  localparam int unsigned MulLanes4Value = 4;
+  localparam int unsigned MulLanes8Value = 8;
+  `define FROST_MUL_LANES_LITERAL(x) MulLanes``x``Value
+  localparam int unsigned MulLanes512 = `FROST_MUL_LANES_LITERAL(`FROST_VEC_MUL_LANES);
+  localparam bit MulLanesExplicit = 1'b1;
+  `undef FROST_MUL_LANES_LITERAL
+`else
+  localparam int unsigned MulLanes512 = 8;
+  localparam bit MulLanesExplicit = 1'b0;
 `endif
 
   // The same literal check selects FP and packed dot port sharing.

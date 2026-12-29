@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from itertools import product
 from typing import Any
 
-from config import RVY, RVY_TAG_TABLE_BYTES
+from config import RVY_TAG_TABLE_BYTES
 
 BASE = 0x8000_0000
 # Cached memory: RVY's tag table takes the top of DDR.
@@ -203,7 +203,8 @@ class Site:
     def __post_init__(self) -> None:
         """Keep the whole parcel inside its page and inside the aperture."""
         assert self.width in (2, 4)
-        assert self.offset % self.width == 0 and self.offset + self.width <= PAGE
+        assert 0 <= self.offset <= PAGE - self.width, "parcel offset outside page"
+        assert self.offset % self.width == 0
         assert 0 <= self.page < APERTURE // PAGE
 
     @property
@@ -582,15 +583,15 @@ def block_address(b: int) -> int:
 
 
 def effect(kind: str) -> str:
-    """Return the operation performed: an RVY build runs CBO.INVAL as CBO.FLUSH."""
-    return "flush" if RVY and kind == "inval" else kind
+    """Return the operation performed by the core, which flushes for CBO.INVAL."""
+    return "flush" if kind == "inval" else kind
 
 
 def expected_block(kind: str, b: int) -> tuple[bytes, bytes]:
     """Coherent bytes and AXI backing bytes of the operated block."""
     cold, dirty = cold_block(b), dirty_block(b)
     kind = effect(kind)
-    visible = {"inval": cold, "zero": bytes(BLOCK)}.get(kind, dirty)
+    visible = bytes(BLOCK) if kind == "zero" else dirty
     backing = dirty if kind in ("clean", "flush") else cold
     return visible, backing
 

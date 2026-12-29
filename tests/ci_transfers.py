@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 import hashlib
 import http.client
 import json
@@ -27,6 +29,7 @@ import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Event, Timer
 import time
 from typing import Any, IO
 import urllib.error
@@ -41,7 +44,12 @@ IMAGE_READ_TIMEOUT = 180
 IMAGE_DOWNLOAD_TIMEOUT = 210
 DOCKER_LOAD_FINISH_TIMEOUT = 180.0
 SUBMODULE_TIMEOUT = 240
-DELAYS = (5, 10)
+IMAGE_DOWNLOAD_BUDGET = 650
+SUBMODULE_BUDGET = 285
+HOOK_TIMEOUT = 240
+DELAYS = (20, 110)
+SIMULATOR_DOWNLOAD_TIMEOUT = 40
+SIMULATOR_RETRY_DELAYS = (10, 30, 80)
 STREAM_CHUNK_BYTES = 1024 * 1024
 ZIP_LFH_STRUCT = struct.Struct("<4sHHHHHIIIHH")
 ZIP_LFH_SIGNATURE = b"PK\x03\x04"
@@ -53,43 +61,153 @@ DEFAULT_API_URL = "https://api.github.com"
 TRANSIENT = re.compile(
     r"early EOF|unexpected EOF|connection (?:reset|timed out)|i/o timeout|operation too slow\b|"
     r"curl (?:18|28|52|55|56|92)\b|HTTP(?:/\S+)?[ :]+(?:408|429|500|502|503|504)\b|"
-    r"returned error: (?:408|429|500|502|503|504)\b|temporary failure in name resolution",
+    r"returned error: (?:408|429|500|502|503|504)\b|"
+    r"(?:408|429|500|502|503|504) (?:Server Error|error responses)|"
+    r"temporary failure in name resolution|TLS handshake timeout|\bGet [^\r\n]+: EOF\b|"
+    r"stream error: stream ID \d+; INTERNAL_ERROR|Client\.Timeout exceeded while awaiting headers|"
+    r"lookup [^\r\n]+ server misbehaving|could not resolve host|failed to connect to \S+ port \d+|"
+    r"GnuTLS recv error \(-54\)|the remote end hung up unexpectedly|Max retries exceeded|"
+    r"read timed out|connection broken[^\r\n]*IncompleteRead|UNEXPECTED_EOF_WHILE_READING|"
+    r"socket hang up|SSL_ERROR_SYSCALL|"
+    r"HTTP error (?:408|429|500|502|503|504)\b|\b(?:ECONNRESET|ETIMEDOUT|EAI_AGAIN|ECONNREFUSED)\b",
+    re.IGNORECASE,
+)
+PERMANENT_ARTIFACT_DOWNLOAD_ERROR = re.compile(
+    r"no (?:valid )?artifacts? (?:found|match(?:es|ed)?|to download)|no valid artifacts|"
+    r"artifact (?:not found|has expired)|"
+    r"(?:HTTP(?:/\S+)?(?: error)?|status(?: code)?)[ :]+(?:401|403|404|410)\b|"
+    r"\b(?:401 Unauthorized|403 Forbidden|404 Not Found|410 Gone)\b|"
+    r"authentication required|bad credentials|permission denied|resource not accessible|"
+    r"no space left on device|disk (?:is )?full|read-only file system|"
+    r"(?:checksum|digest|hash) mismatch|invalid (?:argument|configuration|run ID|token)|bad config|"
+    r"set (?:the )?GH_TOKEN environment variable|missing GH_TOKEN|GH_TOKEN (?:is )?(?:not set|required)",
+    re.IGNORECASE,
+)
+HTTP_FORBIDDEN = re.compile(
+    r"(?:HTTP(?:/\S+)?(?: error)?|status(?: code)?)[ :]+403\b|\b403 Forbidden\b",
     re.IGNORECASE,
 )
 
 
-def transfer(command: list[str], attempt: int, *, timeout: int | None = None) -> bool:
+def artifact_download_can_retry(message: str) -> bool:
+    """Retry bounded gh transfers unless their diagnostic names a permanent failure."""
+    if HTTP_FORBIDDEN.search(message) and re.search(
+        r"\brate[- ]limit\b", message, re.I
+    ):
+        return True
+    return not PERMANENT_ARTIFACT_DOWNLOAD_ERROR.search(message)
+
+
+@contextmanager
+def downloaded_simulator(artifact: str, parent: Path) -> Iterator[Path]:
+    """Yield a complete simulator download in an isolated temporary directory."""
+    attempts = len(SIMULATOR_RETRY_DELAYS) + 1
+    for attempt in range(attempts):
+        print(
+            f"{artifact}: download attempt {attempt + 1}/{attempts} "
+            f"(timeout {SIMULATOR_DOWNLOAD_TIMEOUT}s)",
+            flush=True,
+        )
+        with TemporaryDirectory(dir=parent) as directory:
+            try:
+                subprocess.run(
+                    [
+                        "gh",
+                        "run",
+                        "download",
+                        os.environ["GITHUB_RUN_ID"],
+                        "--name",
+                        artifact,
+                        "--dir",
+                        directory,
+                    ],
+                    check=True,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    timeout=SIMULATOR_DOWNLOAD_TIMEOUT,
+                )
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+                if isinstance(error, subprocess.CalledProcessError):
+                    if error.stderr:
+                        print(error.stderr.rstrip(), file=sys.stderr)
+                    if not artifact_download_can_retry(error.stderr or ""):
+                        raise
+                if attempt == attempts - 1:
+                    raise
+                delay = SIMULATOR_RETRY_DELAYS[attempt]
+                retry_message = f"{artifact}: {error}; retrying in {delay}s"
+            else:
+                yield Path(directory)
+                return
+        print(retry_message, flush=True)
+        time.sleep(delay)
+
+
+def transfer(
+    command: list[str],
+    attempt: int,
+    *,
+    deadline: float | None = None,
+    timeout: int | None = None,
+    capture_stdout: bool = False,
+) -> bool:
     """Return False only when another transfer attempt is warranted."""
+    delay = DELAYS[attempt] if attempt < len(DELAYS) else 0
     try:
         result = subprocess.run(
-            command, stderr=subprocess.PIPE, text=True, timeout=timeout
+            command,
+            stdout=subprocess.PIPE if capture_stdout else None,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=timeout,
         )
     except subprocess.TimeoutExpired:
-        if attempt == len(DELAYS):
+        if not delay or (
+            deadline is not None and time.monotonic() + delay + 1 >= deadline
+        ):
             raise
         print(f"Transfer timed out after {timeout}s", file=sys.stderr)
     else:
+        if capture_stdout and result.stdout:
+            print(result.stdout, end="")
         print(result.stderr, end="", file=sys.stderr)
         if result.returncode == 0:
             return True
         timed_out = command[0] == "timeout" and result.returncode == 124
         if timed_out:
             print(
-                f"Submodule transfer timed out after {SUBMODULE_TIMEOUT}s",
+                f"Transfer timed out ({command[2]})",
                 file=sys.stderr,
             )
-        if attempt == len(DELAYS) or not (timed_out or TRANSIENT.search(result.stderr)):
+        retryable = (
+            artifact_download_can_retry
+            if command[:3] == ["gh", "run", "download"]
+            else TRANSIENT.search
+        )
+        if (
+            not delay
+            or (deadline is not None and time.monotonic() + delay + 1 >= deadline)
+            or not (timed_out or retryable(f"{result.stdout or ''}\n{result.stderr}"))
+        ):
             result.check_returncode()
-    delay = DELAYS[attempt]
     print(f"Transient transfer failure, retrying in {delay}s", flush=True)
     time.sleep(delay)
     return False
+
+
+def budgeted_timeout(deadline: float, maximum: int) -> int:
+    """Limit an attempt to the whole seconds remaining in its retry window."""
+    remaining = int(deadline - time.monotonic())
+    if remaining < 1:
+        raise TimeoutError("transfer retry budget exhausted")
+    return min(maximum, remaining)
 
 
 def download_image(digest: str) -> None:
     """Publish only a complete archive matching the image built by this run."""
     if not re.fullmatch("[0-9a-f]{64}", digest):
         raise ValueError("missing or invalid image SHA-256")
+    deadline = time.monotonic() + IMAGE_DOWNLOAD_BUDGET
     for attempt in range(len(DELAYS) + 1):
         print(
             f"Downloading frost-docker-image, attempt {attempt + 1}/{len(DELAYS) + 1}",
@@ -106,7 +224,8 @@ def download_image(digest: str) -> None:
                 "--dir",
                 fresh,
             ]
-            if not transfer(command, attempt, timeout=IMAGE_DOWNLOAD_TIMEOUT):
+            timeout = budgeted_timeout(deadline, IMAGE_DOWNLOAD_TIMEOUT)
+            if not transfer(command, attempt, deadline=deadline, timeout=timeout):
                 continue
             archive = Path(fresh) / IMAGE.name
             with archive.open("rb") as stream:
@@ -307,7 +426,7 @@ def _stream_and_load(
     timeout: int = IMAGE_TIMEOUT,
     _isolate_local: bool = False,
 ) -> None:
-    """Stream expected_bytes into SHA-256 and `zstd -dc | docker load` synchronously."""
+    """Load and verify the archive, giving a complete checksum priority over a timeout."""
     try:
         hasher = hashlib.sha256()
         deadline = time.monotonic() + timeout
@@ -326,9 +445,9 @@ def _stream_and_load(
             stdin=proc_zstd.stdout,
         )
     except BaseException as exc:
+        _terminate_process(proc_zstd)
         _close_pipe(proc_zstd.stdin)
         _close_pipe(proc_zstd.stdout)
-        _terminate_process(proc_zstd)
         if _isolate_local and isinstance(exc, Exception):
             raise _LocalSubprocessError(exc) from exc
         raise
@@ -338,52 +457,73 @@ def _stream_and_load(
     close_error: OSError | None = None
     wait_error: Exception | None = None
     is_transport = False
+    expired = Event()
+
+    def end_stalled_load() -> None:
+        # Killing the pipe readers also releases a blocked write or flush.
+        expired.set()
+        for child in (proc_zstd, proc_docker):
+            try:
+                child.kill()
+            except OSError:
+                pass
+
+    watchdog = Timer(max(0.0, deadline - time.monotonic()), end_stalled_load)
     try:
         assert proc_zstd.stdin is not None
         assert proc_zstd.stdout is not None
         proc_zstd.stdout.close()
-        while bytes_read < expected_bytes:
-            is_transport = True
-            if time.monotonic() > deadline:
-                raise TimeoutError(f"Docker image stream timed out after {timeout}s")
-            to_read = min(STREAM_CHUNK_BYTES, expected_bytes - bytes_read)
-            chunk = stream.read(to_read)
-            if not chunk:
-                raise EOFError(
-                    f"Docker image stream truncated at {bytes_read} of "
-                    f"{expected_bytes} bytes"
-                )
-            is_transport = False
-            hasher.update(chunk)
-            bytes_read += len(chunk)
-            if pipe_error is None:
-                try:
-                    proc_zstd.stdin.write(chunk)
-                except BrokenPipeError as exc:
-                    pipe_error = exc
+        watchdog.start()
         try:
-            proc_zstd.stdin.close()
-        except BrokenPipeError as exc:
-            if pipe_error is None:
-                pipe_error = exc
-        except OSError as exc:
-            close_error = exc
-        finish_budget = min(DOCKER_LOAD_FINISH_TIMEOUT, float(timeout))
+            while bytes_read < expected_bytes:
+                is_transport = True
+                if expired.is_set() or time.monotonic() >= deadline:
+                    raise TimeoutError(
+                        f"Docker image stream timed out after {timeout}s"
+                    )
+                to_read = min(STREAM_CHUNK_BYTES, expected_bytes - bytes_read)
+                chunk = stream.read(to_read)
+                if not chunk:
+                    raise EOFError(
+                        f"Docker image stream truncated at {bytes_read} of "
+                        f"{expected_bytes} bytes"
+                    )
+                is_transport = False
+                hasher.update(chunk)
+                bytes_read += len(chunk)
+                if pipe_error is None:
+                    try:
+                        proc_zstd.stdin.write(chunk)
+                    except BrokenPipeError as exc:
+                        pipe_error = exc
+            try:
+                proc_zstd.stdin.close()
+            except BrokenPipeError as exc:
+                if pipe_error is None:
+                    pipe_error = exc
+            except OSError as exc:
+                close_error = exc
+        finally:
+            watchdog.cancel()
+            watchdog.join()
+        deadline_expired = expired.is_set()
         zstd_rc: int | None = None
         docker_rc: int | None = None
-        try:
-            zstd_rc = proc_zstd.wait(
-                timeout=max(finish_budget, deadline - time.monotonic())
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            wait_error = exc
-        if wait_error is None:
+        if not deadline_expired:
+            finish_budget = min(DOCKER_LOAD_FINISH_TIMEOUT, float(timeout))
             try:
-                docker_rc = proc_docker.wait(
+                zstd_rc = proc_zstd.wait(
                     timeout=max(finish_budget, deadline - time.monotonic())
                 )
             except (OSError, subprocess.TimeoutExpired) as exc:
                 wait_error = exc
+            if wait_error is None:
+                try:
+                    docker_rc = proc_docker.wait(
+                        timeout=max(finish_budget, deadline - time.monotonic())
+                    )
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    wait_error = exc
         if bytes_read != expected_bytes:
             raise EOFError(
                 f"Docker image byte count mismatch: read {bytes_read}, "
@@ -392,6 +532,9 @@ def _stream_and_load(
         actual_digest = hasher.hexdigest()
         if actual_digest != digest:
             raise ValueError("Docker image checksum differs from build-docker")
+        if deadline_expired:
+            is_transport = True
+            raise TimeoutError(f"Docker image stream timed out after {timeout}s")
         if pipe_error is not None:
             raise RuntimeError(
                 f"Docker image stream pipe failed "
@@ -418,10 +561,10 @@ def _stream_and_load(
                 f"Docker image {IMAGE_TAG} missing after load: {inspect.stderr.strip()}"
             )
     except BaseException as exc:
-        _close_pipe(proc_zstd.stdin)
-        _close_pipe(proc_zstd.stdout)
         _terminate_process(proc_zstd)
         _terminate_process(proc_docker)
+        _close_pipe(proc_zstd.stdin)
+        _close_pipe(proc_zstd.stdout)
         _remove_image()
         if _isolate_local and not is_transport and isinstance(exc, Exception):
             raise _LocalSubprocessError(exc) from exc
@@ -714,13 +857,15 @@ def fetch_submodules(paths: list[str], *, recursive: bool = False) -> None:
         ["git", "diff", "--cached", "--exit-code", "HEAD", "--", *paths], check=True
     )
     flags = ["--recursive"] if recursive else []
+    deadline = time.monotonic() + SUBMODULE_BUDGET
     for attempt in range(len(DELAYS) + 1):
         # Bound the whole Git process group, including parallel clone helpers.
         # Killing just the parent could leave a clone writing during cleanup.
+        timeout = budgeted_timeout(deadline, SUBMODULE_TIMEOUT)
         command = [
             "timeout",
             "--kill-after=5s",
-            f"{SUBMODULE_TIMEOUT}s",
+            f"{timeout}s",
             "git",
             "-c",
             "protocol.version=2",
@@ -740,13 +885,27 @@ def fetch_submodules(paths: list[str], *, recursive: bool = False) -> None:
             "--",
             *paths,
         ]
-        if transfer(command, attempt):
+        if transfer(command, attempt, deadline=deadline):
             check_submodules(paths, recursive)
             return
         for path in paths:
             for partial in (Path(path), stores[path]):
                 if partial.exists():
                     shutil.rmtree(partial)
+
+
+def install_hooks() -> None:
+    """Install pinned lint dependencies with retries limited to their setup."""
+    for attempt in range(len(DELAYS) + 1):
+        command = [
+            "timeout",
+            "--kill-after=5s",
+            f"{HOOK_TIMEOUT}s",
+            "pre-commit",
+            "install-hooks",
+        ]
+        if transfer(command, attempt, capture_stdout=True):
+            return
 
 
 if __name__ == "__main__":
@@ -768,5 +927,7 @@ if __name__ == "__main__":
     elif sys.argv[1:] == ["submodules"]:
         fetch_submodules(os.environ["PATHS"].split())
         fetch_submodules(os.environ["RECURSIVE"].split(), recursive=True)
+    elif sys.argv[1:] == ["hooks"]:
+        install_hooks()
     else:
-        sys.exit("expected image, load-image, load-local or submodules")
+        sys.exit("expected image, load-image, load-local, submodules or hooks")

@@ -14,6 +14,7 @@
 
 """Tomasulo wrapper tests with SPLIT_RS_DISPATCH=1, as used by cpu_ooo."""
 
+from collections import Counter
 from typing import Any
 
 import cocotb
@@ -37,11 +38,15 @@ from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_model import (
     FU_MUL,
     FuComplete,
 )
+from cocotb_tests.tomasulo.fu_cdb_adapter.fu_cdb_adapter_interface import (
+    unpack_fu_complete,
+)
 from cocotb_tests.tomasulo.reorder_buffer.reorder_buffer_model import (
     AllocationRequest,
     BranchUpdate,
     CDBWrite,
 )
+from .test_tomasulo_wrapper import initialize_rvy_inputs, ybase
 from .tomasulo_interface import (
     RS_FP,
     RS_INT,
@@ -91,6 +96,7 @@ async def setup_test(dut: Any) -> TomasuloInterface:
     clock = Clock(dut.i_clk, 10, unit="ns")
     clock.start()
     dut_if = TomasuloInterface(dut)
+    initialize_rvy_inputs(dut)
     await dut_if.reset_dut()
     return dut_if
 
@@ -751,12 +757,13 @@ async def test_split_sq_local_cdb_lanes_preserve_repair_timing(dut: Any) -> None
         )
 
         low_base = 0x1000 + target_lane * 0x1000
-        base_value = (0x1234_5678 << 32) | low_base
+        base_addr = (0x1234_5678 << 32) | low_base
+        base_value = ybase(base_addr)
         immediate = 0x34 + target_lane * 0x10
         store_data = 0xCAFE_1000 + target_lane
         # The early store-address adders keep the full XLEN width: the
         # address is not masked, and an out-of-map address faults.
-        expected_addr = (base_value + immediate) & MASK_XLEN
+        expected_addr = (base_addr + immediate) & MASK_XLEN
 
         # Production split dispatch allocates both MEM_RS and SQ, but an
         # unready base leaves the SQ address empty while the persistent repair
@@ -784,16 +791,17 @@ async def test_split_sq_local_cdb_lanes_preserve_repair_timing(dut: Any) -> None
         # Hold MEM_RS issue for one cycle so the registered early repair
         # delivers the SQ address independently of MEM_RS issue.
         dut_if.set_fu_ready(RS_MEM, False)
-        dut_if.drive_fu_complete(FU_FP_ADD, tag=producer_tag, value=base_value)
+        producer_fu = FU_DIV if RVY else FU_FP_ADD
+        dut_if.drive_fu_complete(producer_fu, tag=producer_tag, value=base_value)
         if target_lane == 1:
-            # MUL outranks FP_ADD, placing the producer exclusively on lane 1.
+            # MUL outranks the producer, placing it exclusively on lane 1.
             dut_if.drive_fu_complete(FU_MUL, tag=blocker_tag, value=0xB10C_0001)
         await Timer(1, unit="ps")
 
         lanes = read_cdb_lanes(dut)
         assert_cdb_packet(
             lanes[target_lane],
-            fu_type=FU_FP_ADD,
+            fu_type=producer_fu,
             tag=producer_tag,
             value=base_value,
         )
@@ -813,7 +821,7 @@ async def test_split_sq_local_cdb_lanes_preserve_repair_timing(dut: Any) -> None
         # First edge: both CDB copies register and the repair pipeline matches
         # the lane and latches the repaired address into its hold register.
         await dut_if.step()
-        dut_if.clear_fu_complete(FU_FP_ADD)
+        dut_if.clear_fu_complete(producer_fu)
         if target_lane == 1:
             dut_if.clear_fu_complete(FU_MUL)
 
@@ -871,13 +879,15 @@ async def test_split_sq_own_answer_repair_timing(dut: Any) -> None:
     # addresses.
     dut_if.set_fu_ready(RS_MEM, False)
 
-    base_value = (0x0000_0001 << 32) | 0x8000_1000
+    base_addr = (0x0000_0001 << 32) | 0x8000_1000
+    base_value = ybase(base_addr)
     producer_tag = await dut_if.dispatch(
         AllocationRequest(pc=0x6A00, dest_reg=9, dest_valid=True)
     )
-    dut_if.drive_cdb_write(CDBWrite(tag=producer_tag, value=base_value))
+    producer_fu = FU_DIV if RVY else FU_FP_ADD
+    dut_if.drive_fu_complete(producer_fu, tag=producer_tag, value=base_value)
     await dut_if.step()
-    dut_if.clear_cdb_write()
+    dut_if.clear_fu_complete(producer_fu)
     for _ in range(6):
         await Timer(1, unit="ps")
         if dut_if.rob_entry_done(producer_tag):
@@ -893,7 +903,7 @@ async def test_split_sq_own_answer_repair_timing(dut: Any) -> None:
         for index in range(2)
     ]
     immediates = (0x18, 0x7F8)
-    expected = [(base_value + imm) & MASK_XLEN for imm in immediates]
+    expected = [(base_addr + imm) & MASK_XLEN for imm in immediates]
 
     def drive_store(index: int) -> None:
         dut_if.drive_split_rs_dispatch(
@@ -951,6 +961,106 @@ async def test_split_sq_own_answer_repair_timing(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_held_fp_compare_flags_at_wide_commit(dut: Any) -> None:
+    """Hold FLTQ.H behind a slot-6 completion and retire NV beside DZ."""
+    iface = await setup_test(dut)
+    iface.set_commit_hold(True)
+    iface.set_all_fu_ready()
+    blocker = await iface.dispatch(AllocationRequest(pc=0x1000))
+    div, cmp_tag = [
+        await iface.dispatch(
+            AllocationRequest(
+                pc=pc,
+                rs_type=RS_FP,
+                is_fp_instruction=True,
+                has_fp_flags=True,
+                dest_valid=True,
+                dest_rf=rf,
+                dest_reg=rd,
+            )
+        )
+        for pc, rf, rd in ((0x1004, 1, 2), (0x1008, 0, 3))
+    ]
+    # A quiet comparison raises NV on a signaling NaN. The integer result
+    # is zero, so a value-only check cannot distinguish a lost exception.
+    iface.drive_split_rs_dispatch(
+        RS_FP,
+        rob_tag=cmp_tag,
+        op=instr_op_value("FLTQ_S"),
+        jalr_imm=1 << 6,  # FpHalfFmtBit
+        src1_ready=True,
+        src1_value=0xFFFF_FFFF_FFFF_7C01,
+        src2_ready=True,
+        src2_value=0xFFFF_FFFF_FFFF_3C00,
+        src3_ready=True,
+    )
+    await step_and_clear_dispatch(iface)
+    for _ in range(16):
+        if unpack_fu_complete(int(dut.fp_pipe_out.value)).valid:
+            break
+        await iface.step()
+    else:
+        raise AssertionError("FLTQ.H never reached the FIFO head")
+
+    offer = pack_fu_complete(
+        FuComplete(valid=True, tag=cmp_tag, value=0, fp_flags=0x10)
+    )
+    iface.drive_fu_complete(FU_FP_DIV, blocker, value=42)
+    await Timer(1, unit="ps")
+    assert int(dut.fp_pipe_adapter_to_arbiter.value) == offer
+    assert not dut.u_fp_pipe_adapter.i_grant.value
+    assert_cdb_packet(read_cdb_lanes(dut)[0], fu_type=FU_FP_DIV, tag=blocker, value=42)
+    await iface.step()
+    iface.clear_all_fu_completes()
+
+    # Release the vector slot and inject the older divide's completion on
+    # the engine lane. Keep the two ROB entries together for retirement.
+    inf = 0x7FF0_0000_0000_0000
+    iface.drive_fu_complete(FU_FP_ADD, div, value=inf, fp_flags=0x08)
+    await Timer(1, unit="ps")
+    assert (
+        dut.fp_pipe_adapter_result_pending.value and dut.u_fp_pipe_adapter.i_grant.value
+    )
+    assert int(dut.fp_pipe_adapter_to_arbiter.value) == offer
+    lanes = {p.tag: p for p in read_cdb_lanes(dut) if p.valid}
+    assert_cdb_packet(lanes[div], fu_type=FU_FP_ADD, tag=div, value=inf, fp_flags=0x08)
+    assert_cdb_packet(
+        lanes[cmp_tag], fu_type=FU_FP_DIV, tag=cmp_tag, value=0, fp_flags=0x10
+    )
+    await iface.step()
+    iface.clear_all_fu_completes()
+    registered = [
+        unpack_cdb_broadcast(int(signal.value))
+        for signal in (dut.cdb_bus_qualified, dut.cdb_bus_2_qualified)
+    ]
+    assert registered == list(lanes.values())
+    await iface.step()
+    iface.set_widen_commit_ok(False)
+    iface.set_commit_hold(False)
+    await Timer(1, unit="ps")
+    first = iface.read_commit()
+    assert (
+        first["valid"]
+        and first["tag"] == blocker
+        and not iface.read_commit_2()["valid"]
+    )
+    await iface.step()
+    iface.set_widen_commit_ok(True)
+    await Timer(1, unit="ps")
+    for commit, tag, value, flags in (
+        (iface.read_commit(), div, inf, 0x08),
+        (iface.read_commit_2(), cmp_tag, 0, 0x10),
+    ):
+        assert commit["valid"] and commit["tag"] == tag and not commit["exception"]
+        assert commit["has_fp_flags"] and commit["fp_flags"] == flags
+        assert commit["value"] == value
+    pair = (int(dut.o_commit_comb.value), int(dut.o_commit_comb_2.value))
+    await iface.step()
+    assert (int(dut.o_commit.value), int(dut.o_commit_2.value)) == pair
+    assert iface.rob_empty and not any(p.valid for p in read_cdb_lanes(dut))
+
+
+@cocotb.test()
 async def test_split_fp_held_offer_survives_mem_repair_and_reuse(dut: Any) -> None:
     """Keep a slot-two FSD waiting on a held FP result across younger row reuse."""
     iface = await setup_test(dut)
@@ -965,6 +1075,14 @@ async def test_split_fp_held_offer_survives_mem_repair_and_reuse(dut: Any) -> No
         await iface.dispatch(AllocationRequest(dest_reg=i + 1, dest_valid=True))
         for i in range(10)
     ]
+    base_tag = blockers[0]
+    if RVY:
+        # The base's capability returns on an integer lane. The FP blockers
+        # still take the shared arbiter slot while the FP result waits.
+        base_tag = await iface.dispatch(AllocationRequest(dest_reg=11, dest_valid=True))
+        iface.drive_fu_complete(FU_DIV, tag=base_tag, value=ybase(0x2000))
+        await iface.step()
+        iface.clear_fu_complete(FU_DIV)
     fp = [
         await iface.dispatch(
             AllocationRequest(
@@ -1067,8 +1185,8 @@ async def test_split_fp_held_offer_survives_mem_repair_and_reuse(dut: Any) -> No
                 op=instr_op_value("STORE_FP"),
                 mem_size=3,
                 src1_ready=not repair,
-                src1_value=0 if repair else address,
-                src1_tag=blockers[0],
+                src1_value=0 if repair else ybase(address),
+                src1_tag=base_tag,
                 src2_tag=data,
                 src3_ready=True,
                 use_imm=True,
@@ -1078,7 +1196,7 @@ async def test_split_fp_held_offer_survives_mem_repair_and_reuse(dut: Any) -> No
         iface.drive_dispatch_bypass(2, data1)
         iface.drive_dispatch_bypass(5, data2)
         if repair_base:
-            iface.drive_dispatch_bypass(4, blockers[0])
+            iface.drive_dispatch_bypass(4, base_tag)
         return a, b
 
     # Slot one waits on the third FIFO entry. Slot two repairs its base from
@@ -1116,10 +1234,10 @@ async def test_split_fp_held_offer_survives_mem_repair_and_reuse(dut: Any) -> No
         await tick()
     assert issued == wakes == delivered == fp
     assert sorted(stores) == [
-        (a, 0x1000, sums[fp[5]]),
-        (b, 0x2000, sums[held]),
-        (c, 0x4000, sums[fp[4]]),
-        (d, 0x4008, sums[fp[1]]),
+        (a, ybase(0x1000), sums[fp[5]]),
+        (b, ybase(0x2000), sums[held]),
+        (c, ybase(0x4000), sums[fp[4]]),
+        (d, ybase(0x4008), sums[fp[1]]),
     ], stores
     assert iface.rs_empty_for(RS_MEM) and int(pipe.fifo_count.value) == 0
     dut._log.info(
@@ -1457,10 +1575,13 @@ async def test_alu2_effective_packet_held_adapter_beats_injection(dut: Any) -> N
 
 
 def cdb_lane_packets(dut: Any) -> set[tuple[int, int, int]]:
-    """Return the valid packets on both combinational CDB lanes as (FU, tag, value)."""
-    return {
+    """Check each CDB lane before making an order-independent comparison."""
+    packets = [
         (cdb.fu_type, cdb.tag, cdb.value) for cdb in read_cdb_lanes(dut) if cdb.valid
-    }
+    ]
+    unique = set(packets)
+    assert len(unique) == len(packets), f"duplicate packet on both CDB lanes: {packets}"
+    return unique
 
 
 async def run_port0_behind_held_alu_result(
@@ -1797,3 +1918,1029 @@ async def test_held_jalr_link_at_head_next(dut: Any) -> None:
 async def test_split_payload_and_live_counters(dut: Any) -> None:
     """Check both payload muxes and the positive control for disabled profiling."""
     await check_wrapper_ports(await setup_test(dut), split=True, enabled=True)
+
+
+@cocotb.test()
+async def test_alu2_two_entry_buffer_fill_b2b_and_drain(dut: Any) -> None:
+    """ALU2 absorbs a second port-1 writer while holding one result and wakes a B2B consumer."""
+    dut_if = await setup_test(dut)
+    dut_if.set_commit_hold(True)
+    dut_if.set_fu_ready(RS_INT, False)
+
+    # Allocate tags for: 2 MUL/MEM blockers per cycle, 2 ALU/ALU2 pair 1, 2 ALU/ALU2 pair 2,
+    # and a dependent consumer of the second ALU2 result.
+    mul_tags = [
+        await dut_if.dispatch(AllocationRequest(pc=0x1000 + 4 * i)) for i in range(4)
+    ]
+    mem_tags = [
+        await dut_if.dispatch(AllocationRequest(pc=0x1100 + 4 * i)) for i in range(4)
+    ]
+    a0_tag = await dut_if.dispatch(AllocationRequest(pc=0x2000))
+    b0_tag = await dut_if.dispatch(AllocationRequest(pc=0x2004))
+    b1_tag = await dut_if.dispatch(AllocationRequest(pc=0x2008))
+    dep_tag = await dut_if.dispatch(AllocationRequest(pc=0x200C))
+
+    # Dispatch a0 (ALU0) and b0 (ALU2) so both issue together while MUL+MEM take both CDB lanes.
+    dut_if.drive_split_rs_dispatch(
+        RS_INT,
+        rob_tag=a0_tag,
+        op=0,
+        src1_ready=True,
+        src1_value=0x1000,
+        src2_ready=True,
+        src2_value=0x11,
+        src3_ready=True,
+    )
+    await step_and_clear_dispatch(dut_if)
+    dut_if.drive_split_rs_dispatch(
+        RS_INT,
+        rob_tag=b0_tag,
+        op=0,
+        src1_ready=True,
+        src1_value=0x2000,
+        src2_ready=True,
+        src2_value=0x22,
+        src3_ready=True,
+    )
+    await step_and_clear_dispatch(dut_if)
+    # b1 waits in INT_RS to refill port 1 as soon as b0 issues; dep depends on b1.
+    dut_if.drive_split_rs_dispatch(
+        RS_INT,
+        rob_tag=b1_tag,
+        op=0,
+        src1_ready=True,
+        src1_value=0x3000,
+        src2_ready=True,
+        src2_value=0x33,
+        src3_ready=True,
+    )
+    await step_and_clear_dispatch(dut_if)
+    dut_if.drive_split_rs_dispatch(
+        RS_INT,
+        rob_tag=dep_tag,
+        op=0,
+        src1_ready=False,
+        src1_tag=b1_tag,
+        src2_ready=True,
+        src2_value=0x0100,
+        src3_ready=True,
+    )
+    await step_and_clear_dispatch(dut_if)
+
+    # Enable INT issue while MUL and MEM occupy both CDB lanes for two cycles:
+    # cycle 0: a0 + b0 issue, both lose -> alu_adapter holds a0, alu2_adapter occ=1 (holds b0),
+    #          b1 loads into stage2b because alu2_adapter_full is still 0.
+    # cycle 1: MUL + MEM block again; port 1 issues b1 into alu2_adapter slot1 (occ=2 -> full=1!)
+    #          while dep wakes up via port-1 B2B!
+    dut_if.set_fu_ready(RS_INT, True)
+    saw_occ1_ready = False
+    saw_occ2_full = False
+    b1_cdb_delivered = False
+    dep_issued_before_b1_cdb = False
+    cdb_counts: Counter[int] = Counter()
+    tracked_tags = {a0_tag, b0_tag, b1_tag, dep_tag}
+
+    def sample_cycle() -> None:
+        nonlocal b1_cdb_delivered, dep_issued_before_b1_cdb
+        for cdb in read_cdb_lanes(dut):
+            if cdb.valid and cdb.tag in tracked_tags:
+                cdb_counts[cdb.tag] += 1
+        if (
+            int(dut.int_rs_issue_cdb_valid.value)
+            and int(dut.int_rs_issue_cdb_tag.value) == b1_tag
+        ) or (
+            int(dut.int_rs_issue_cdb_2_valid.value)
+            and int(dut.int_rs_issue_cdb_2_tag.value) == b1_tag
+        ):
+            b1_cdb_delivered = True
+        p0_out = unpack_fu_complete(int(dut.alu_shim_out.value))
+        p1_out = unpack_fu_complete(int(dut.alu2_shim_out.value))
+        if not b1_cdb_delivered and (
+            (p0_out.valid and p0_out.tag == dep_tag)
+            or (p1_out.valid and p1_out.tag == dep_tag)
+        ):
+            dep_issued_before_b1_cdb = True
+
+    for cyc in range(4):
+        if cyc < 3:
+            dut_if.drive_fu_complete(FU_MUL, tag=mul_tags[cyc], value=0x5000 + cyc)
+            dut_if.drive_fu_complete(FU_MEM, tag=mem_tags[cyc], value=0x6000 + cyc)
+        else:
+            dut_if.clear_fu_complete(FU_MUL)
+            dut_if.clear_fu_complete(FU_MEM)
+        await Timer(1, unit="ps")
+        sample_cycle()
+        if int(dut.alu2_adapter_result_pending.value) and not int(
+            dut.alu2_adapter_full.value
+        ):
+            assert int(dut.int_rs_fu_ready_2.value), (
+                "port 1 must remain ready at ALU2 occupancy 1"
+            )
+            saw_occ1_ready = True
+        if int(dut.alu2_adapter_full.value):
+            staged = int(dut.int_rs_issue_2_staged.value)
+            assert int(dut.int_rs_fu_ready_2.value) == 1 - staged
+            assert not unpack_fu_complete(int(dut.alu2_adapter_in.value)).valid
+            saw_occ2_full = True
+        await dut_if.step()
+
+    dut_if.clear_fu_complete(FU_MUL)
+    dut_if.clear_fu_complete(FU_MEM)
+    for _ in range(10):
+        await Timer(1, unit="ps")
+        sample_cycle()
+        await dut_if.step()
+
+    assert saw_occ1_ready, "never observed ALU2 occupancy 1 with port 1 ready"
+    assert saw_occ2_full, "never observed ALU2 occupancy 2 (buffer full)"
+    assert b1_cdb_delivered, "b1 never reached INT RS on the registered CDB by drain"
+    assert dep_issued_before_b1_cdb, (
+        "dependent op did not issue via back-to-back wakeup before registered b1 delivery"
+    )
+    for tag, exp in (
+        (a0_tag, 0x1011),
+        (b0_tag, 0x2022),
+        (b1_tag, 0x3033),
+        (dep_tag, 0x3133),
+    ):
+        assert cdb_counts[tag] == 1, (
+            f"ROB tag {tag} broadcast {cdb_counts[tag]} times (expected 1)"
+        )
+        assert dut_if.rob_entry_done(tag), f"ROB tag {tag} did not complete"
+        got = await dut_if.read_rob_entry_value(tag)
+        assert got == exp, f"ROB tag {tag}: got {got:#x}, expected {exp:#x}"
+    cocotb.log.info("=== ALU2 two-entry fill, B2B wakeup, and drain passed ===")
+
+
+@cocotb.test()
+async def test_alu2_two_entry_partial_flush_slot_matrix(dut: Any) -> None:
+    """Check all four kill masks and both arrival orders of wrapped faults."""
+    for mode in (
+        "kill_slot1_only",
+        "kill_slot0_only",
+        "kill_both",
+        "keep_both",
+        "keep_fault",
+        "promote_fault",
+    ):
+        dut_if = await setup_test(dut)
+        faults = mode in ("keep_fault", "promote_fault")
+        if faults:
+            # Put the branch at 31 after twelve blockers and two older ALU operations.
+            for index in range(17):
+                tag = await dut_if.dispatch(AllocationRequest(pc=0x4000 + 4 * index))
+                dut_if.drive_fu_complete(FU_MUL, tag=tag, value=index)
+                await dut_if.step()
+                dut_if.clear_fu_complete(FU_MUL)
+            for _ in range(4):
+                await dut_if.step()
+            assert dut_if.rob_empty and dut_if.head_tag == 17
+        dut_if.set_commit_hold(True)
+        dut_if.set_fu_ready(RS_INT, False)
+
+        mul_tags = [
+            await dut_if.dispatch(AllocationRequest(pc=0x1000 + 4 * i))
+            for i in range(6)
+        ]
+        mem_tags = [
+            await dut_if.dispatch(AllocationRequest(pc=0x1100 + 4 * i))
+            for i in range(6)
+        ]
+
+        # Build ROB order around a checkpointed branch to test every kill mask:
+        # For kill_slot0_only, give the younger op ready operands first so it
+        # enters slot0 before the older op (which waits 1 cycle) enters slot1.
+        cp_id = int(dut.o_checkpoint_alloc_id.value)
+        if mode in ("kill_slot1_only", "keep_fault"):
+            a0_tag = await dut_if.dispatch(AllocationRequest(pc=0x2000))
+            s0_tag = await dut_if.dispatch(AllocationRequest(pc=0x2004))
+            br_tag = await dut_if.dispatch(
+                AllocationRequest(pc=0x2008, is_branch=True), checkpoint_save=True
+            )
+            s1_tag = await dut_if.dispatch(AllocationRequest(pc=0x200C))
+            exp_survive = {a0_tag: 0x1001, s0_tag: 0x2002}
+            exp_killed = {s1_tag}
+        elif mode in ("kill_slot0_only", "promote_fault"):
+            a0_tag = await dut_if.dispatch(AllocationRequest(pc=0x2000))
+            s1_tag = await dut_if.dispatch(AllocationRequest(pc=0x2004))
+            br_tag = await dut_if.dispatch(
+                AllocationRequest(pc=0x2008, is_branch=True), checkpoint_save=True
+            )
+            s0_tag = await dut_if.dispatch(AllocationRequest(pc=0x200C))
+            exp_survive = {a0_tag: 0x1001, s1_tag: 0x3003}
+            exp_killed = {s0_tag}
+        elif mode == "kill_both":
+            a0_tag = await dut_if.dispatch(AllocationRequest(pc=0x2000))
+            br_tag = await dut_if.dispatch(
+                AllocationRequest(pc=0x2004, is_branch=True), checkpoint_save=True
+            )
+            s0_tag = await dut_if.dispatch(AllocationRequest(pc=0x2008))
+            s1_tag = await dut_if.dispatch(AllocationRequest(pc=0x200C))
+            exp_survive = {a0_tag: 0x1001}
+            exp_killed = {s0_tag, s1_tag}
+        else:
+            a0_tag = await dut_if.dispatch(AllocationRequest(pc=0x2000))
+            s0_tag = await dut_if.dispatch(AllocationRequest(pc=0x2004))
+            s1_tag = await dut_if.dispatch(AllocationRequest(pc=0x2008))
+            br_tag = await dut_if.dispatch(
+                AllocationRequest(pc=0x200C, is_branch=True), checkpoint_save=True
+            )
+            exp_survive = {a0_tag: 0x1001, s0_tag: 0x2002, s1_tag: 0x3003}
+            exp_killed = set()
+
+        if faults:
+            assert br_tag == 31 and {s0_tag, s1_tag} == {30, 0}
+            # The two faults have different causes and fault addresses.
+            # Tag 30 survives in either arrival order.
+            cause, address = (1, 0x2006) if s0_tag == 30 else (12, 0x2004)
+            exp_survive[30] = address
+
+        # Dispatch a0 (ALU0) and s0 (ALU2 slot0) ready immediately; dispatch s1
+        # one cycle later (after s0 enters stage2b) so s0 is guaranteed to enter
+        # slot0 and s1 enters slot1 even when s0 is younger than s1.
+        for tag, base in ((a0_tag, 0x1000), (s0_tag, 0x2000)):
+            dut_if.drive_split_rs_dispatch(
+                RS_INT,
+                rob_tag=tag,
+                op=instr_op_value("FETCH_FAULT") if faults and tag == s0_tag else 0,
+                imm=0x2006 if tag == 30 else 0x200E,
+                src1_ready=True,
+                src1_value=base,
+                src2_ready=True,
+                src2_value=1 if tag == a0_tag else 2,
+                src3_ready=True,
+            )
+            await step_and_clear_dispatch(dut_if)
+
+        # Let a0 and s0 move into stage2 / stage2b, while MUL+MEM block CDB.
+        dut_if.set_fu_ready(RS_INT, True)
+        dut_if.drive_fu_complete(FU_MUL, tag=mul_tags[0], value=0x7000)
+        dut_if.drive_fu_complete(FU_MEM, tag=mem_tags[0], value=0x8000)
+        await dut_if.step()
+
+        # Now dispatch s1 ready; it loads into stage2b as s0 issues into slot0.
+        dut_if.drive_split_rs_dispatch(
+            RS_INT,
+            rob_tag=s1_tag,
+            op=instr_op_value("FETCH_PAGE_FAULT") if faults else 0,
+            imm=0x2004 if s1_tag == 30 else 0x200C,
+            src1_ready=True,
+            src1_value=0x3000,
+            src2_ready=True,
+            src2_value=3,
+            src3_ready=True,
+        )
+        dut_if.drive_fu_complete(FU_MUL, tag=mul_tags[1], value=0x7001)
+        dut_if.drive_fu_complete(FU_MEM, tag=mem_tags[1], value=0x8001)
+        await dut_if.step()
+        dut_if.clear_split_rs_dispatch()
+
+        # Wait until alu2_adapter_full == 1 (slot0=s0, slot1=s1) while MUL+MEM block.
+        for cyc in range(2, 6):
+            dut_if.drive_fu_complete(FU_MUL, tag=mul_tags[cyc], value=0x7000 + cyc)
+            dut_if.drive_fu_complete(FU_MEM, tag=mem_tags[cyc], value=0x8000 + cyc)
+            await Timer(1, unit="ps")
+            if int(dut.alu2_adapter_full.value):
+                break
+            await dut_if.step()
+        assert int(dut.alu2_adapter_full.value), f"[{mode}] ALU2 did not reach full=1"
+        front_pkt = unpack_fu_complete(int(dut.u_alu2_adapter.held_result.value))
+        back_pkt = unpack_fu_complete(int(dut.u_alu2_adapter.slot1_result.value))
+        assert front_pkt.tag == s0_tag and back_pkt.tag == s1_tag, (
+            f"[{mode}] unexpected slot order before flush: "
+            f"front={front_pkt.tag} (exp {s0_tag}), back={back_pkt.tag} (exp {s1_tag})"
+        )
+
+        if faults:
+            assert front_pkt.exception and front_pkt.exc_cause == 1
+            assert back_pkt.exception and back_pkt.exc_cause == 12
+
+        # Keep both lanes occupied through the cut for the fault cases.
+        if not faults:
+            dut_if.clear_all_fu_completes()
+        dut_if.drive_branch_update(
+            BranchUpdate(tag=br_tag, taken=True, target=0x9000, mispredicted=True)
+        )
+        dut.i_flush_en.value = 1
+        dut.i_flush_tag.value = br_tag
+        dut.i_early_recovery_flush.value = 1
+        dut_if.drive_checkpoint_restore(cp_id)
+        if faults:
+            await Timer(1, unit="ps")
+            grants = {p.tag for p in read_cdb_lanes(dut) if p.valid}
+            assert grants == {mul_tags[cyc], mem_tags[cyc]}, grants
+        await dut_if.step()
+        dut_if.clear_all_fu_completes()
+        dut_if.clear_branch_update()
+        dut_if.clear_flush_en()
+        dut.i_early_recovery_flush.value = 0
+        dut_if.clear_checkpoint_restore()
+
+        if faults:
+            await Timer(1, unit="ps")
+            grants = {p.tag for p in read_cdb_lanes(dut) if p.valid}
+            assert grants.isdisjoint(exp_killed), grants
+            survivors = [p for p in read_cdb_lanes(dut) if p.valid and p.tag == 30]
+            assert len(survivors) == 1, survivors
+            assert_cdb_packet(
+                survivors[0],
+                fu_type=FU_ALU2,
+                tag=30,
+                value=address,
+                exception=True,
+                exc_cause=cause,
+            )
+            # Allocate tag 0 again before the old fault can affect it.
+            assert await dut_if.dispatch(AllocationRequest(pc=0x9000)) == 0
+
+        # Drain remaining valid entries and verify zero stale broadcasts of killed tags.
+        for _ in range(8):
+            await Timer(1, unit="ps")
+            for _fu, tag, _val in cdb_lane_packets(dut):
+                assert not faults or tag != 30, f"[{mode}] duplicate fault"
+                assert tag not in exp_killed, (
+                    f"[{mode}] killed tag {tag} broadcast on CDB!"
+                )
+            await dut_if.step()
+
+        for tag, exp_val in exp_survive.items():
+            assert dut_if.rob_entry_done(tag), f"[{mode}] surviving tag {tag} not done"
+            got = await dut_if.read_rob_entry_value(tag)
+            assert got == exp_val, f"[{mode}] tag {tag}: got {got:#x}, exp {exp_val:#x}"
+        if faults:
+            assert not dut_if.rob_entry_done(0)
+            # Finish any unused blockers, then let the oldest fault reach
+            # the trap port. The wrong-path fault must never take its place.
+            for m, n in zip(mul_tags, mem_tags, strict=True):
+                for tag, port in ((m, FU_MUL), (n, FU_MEM)):
+                    if not dut_if.rob_entry_done(tag):
+                        dut_if.drive_fu_complete(port, tag=tag, value=tag)
+                await dut_if.step()
+                dut_if.clear_all_fu_completes()
+            dut_if.set_commit_hold(False)
+            for _ in range(20):
+                await Timer(1, unit="ps")
+                if dut.o_trap_pending.value:
+                    break
+                await dut_if.step()
+            assert dut.o_trap_pending.value and dut_if.head_tag == 30
+            assert int(dut.o_trap_pc.value) == 0x2004
+            assert int(dut.o_trap_cause.value) == cause
+            assert int(dut.o_trap_value.value) == address
+            dut.i_trap_taken.value = 1
+            await dut_if.step()
+            dut.i_trap_taken.value = 0
+            dut_if.drive_flush_all()
+            await dut_if.step()
+            dut_if.clear_flush_all()
+            await Timer(1, unit="ps")
+            assert await dut_if.dispatch(AllocationRequest(pc=0xA000)) == 30
+            assert not dut_if.rob_entry_done(30) and not dut.o_trap_pending.value
+            dut_if.drive_fu_complete(FU_MUL, tag=30, value=123)
+            await dut_if.step()
+            dut_if.clear_all_fu_completes()
+            for _ in range(4):
+                await dut_if.step()
+                assert not dut.o_trap_pending.value
+            assert dut_if.rob_empty
+        cocotb.log.info(f"[{mode}] passed")
+
+
+@cocotb.test()
+async def test_split_fast_fp_forward_wake(dut: Any) -> None:
+    """Verify fast-pipe tail forwarding in tomasulo_wrapper.
+
+    Covers +2 launch on src1/2/3, repeated source tags, two waiting rows,
+    held winner, integer-dest FMV round trip, and +5 FMA/fast collision.
+    """
+    iface = await setup_test(dut)
+    iface.set_commit_hold(True)
+
+    dp_pos1 = 0x3FF0_0000_0000_0000
+    dp_neg1 = 0xBFF0_0000_0000_0000
+    dp_half = 0x3FE0_0000_0000_0000
+    dp_pos2 = 0x4000_0000_0000_0000
+    dp_pos3 = 0x4008_0000_0000_0000
+    dp_neg3 = 0xC008_0000_0000_0000
+    dp_neg2 = 0xC000_0000_0000_0000
+    dp_zero = 0x0000_0000_0000_0000
+
+    async def alloc_fp(dest_rf: int = 1, dest_reg: int = 1) -> int:
+        return await iface.dispatch(
+            AllocationRequest(
+                rs_type=RS_FP,
+                is_fp_instruction=True,
+                has_fp_flags=True,
+                dest_valid=True,
+                dest_rf=dest_rf,
+                dest_reg=dest_reg,
+            )
+        )
+
+    # -------------------------------------------------------------------------
+    # 1. Dependent chain exercising src1, src2, src3 fast forwarding (+2 each)
+    #    followed by unchanged +7 arithmetic forwarding.
+    # -------------------------------------------------------------------------
+    dut.i_fp_rs_fu_ready.value = 0
+    t_p = await alloc_fp(1, 1)
+    t_c1 = await alloc_fp(1, 2)
+    t_c2 = await alloc_fp(1, 3)
+    t_c3 = await alloc_fp(1, 4)
+    t_c4 = await alloc_fp(1, 5)
+
+    dispatches = [
+        # P: FSGNJN.D(+1.0, +1.0) -> -1.0
+        dict(
+            rob_tag=t_p,
+            op=instr_op_value("FSGNJN_D"),
+            src1_ready=True,
+            src1_value=dp_pos1,
+            src2_ready=True,
+            src2_value=dp_pos1,
+            src3_ready=True,
+        ),
+        # C1: FMIN.D(src1=P, src2=+0.5) -> -1.0 (src1 forward)
+        dict(
+            rob_tag=t_c1,
+            op=instr_op_value("FMIN_D"),
+            src1_ready=False,
+            src1_tag=t_p,
+            src2_ready=True,
+            src2_value=dp_half,
+            src3_ready=True,
+        ),
+        # C2: FSGNJX.D(src1=+3.0, src2=C1) -> -3.0 (src2 forward)
+        dict(
+            rob_tag=t_c2,
+            op=instr_op_value("FSGNJX_D"),
+            src1_ready=True,
+            src1_value=dp_pos3,
+            src2_ready=False,
+            src2_tag=t_c1,
+            src3_ready=True,
+        ),
+        # C3: FMADD.D(src1=+1.0, src2=+2.0, src3=C2) -> -1.0 (src3 forward)
+        dict(
+            rob_tag=t_c3,
+            op=instr_op_value("FMADD_D"),
+            src1_ready=True,
+            src1_value=dp_pos1,
+            src2_ready=True,
+            src2_value=dp_pos2,
+            src3_ready=False,
+            src3_tag=t_c2,
+        ),
+        # C4: FADD.D(src1=C3, src2=+1.0) -> +0.0 (arithmetic +7 forward)
+        dict(
+            rob_tag=t_c4,
+            op=instr_op_value("FADD_D"),
+            src1_ready=False,
+            src1_tag=t_c3,
+            src2_ready=True,
+            src2_value=dp_pos1,
+            src3_ready=True,
+        ),
+    ]
+    for pkt in dispatches:
+        iface.drive_split_rs_dispatch(RS_FP, **pkt)
+        await step_and_clear_dispatch(iface)
+        # Allow the 1-entry FP pending buffer (and repair cycle) to drain into FP_RS.
+        await iface.step()
+    await iface.step()
+
+    dut.i_fp_rs_fu_ready.value = 1
+    issue_cycle: dict[int, int] = {}
+    issue_srcs: dict[int, tuple[int, int, int]] = {}
+    cdb_vals: dict[int, int] = {}
+    for cyc in range(30):
+        await Timer(1, unit="ps")
+        iss = iface.read_rs_issue_for(RS_FP)
+        if iss["valid"]:
+            issue_cycle[iss["rob_tag"]] = cyc
+            issue_srcs[iss["rob_tag"]] = (
+                iss["src1_value"],
+                iss["src2_value"],
+                iss["src3_value"],
+            )
+        for sig in (dut.cdb_bus_qualified, dut.cdb_bus_2_qualified):
+            pkt_c = unpack_cdb_broadcast(int(sig.value))
+            if pkt_c.valid:
+                cdb_vals[pkt_c.tag] = pkt_c.value
+        await iface.step()
+        if all(t in cdb_vals for t in (t_p, t_c1, t_c2, t_c3, t_c4)):
+            break
+
+    assert issue_cycle[t_c1] - issue_cycle[t_p] == 2, issue_cycle
+    assert issue_cycle[t_c2] - issue_cycle[t_c1] == 2, issue_cycle
+    assert issue_cycle[t_c3] - issue_cycle[t_c2] == 2, issue_cycle
+    assert issue_cycle[t_c4] - issue_cycle[t_c3] == 7, issue_cycle
+    assert issue_srcs[t_c1][0] == dp_neg1
+    assert issue_srcs[t_c2][1] == dp_neg1
+    assert issue_srcs[t_c3][2] == dp_neg3
+    assert issue_srcs[t_c4][0] == dp_neg1
+    assert cdb_vals[t_p] == dp_neg1
+    assert cdb_vals[t_c1] == dp_neg1
+    assert cdb_vals[t_c2] == dp_neg3
+    assert cdb_vals[t_c3] == dp_neg1
+    assert cdb_vals[t_c4] == dp_zero
+
+    # -------------------------------------------------------------------------
+    # 2. Two resident consumers waiting on one fast op (winner uses repeated
+    #    source tags src1=src2; second row captures via src1_fwd_pend) +
+    #    held winner (fu_ready=0 on data cycle) + integer-dest FMV_X_D -> FMV_D_X.
+    # -------------------------------------------------------------------------
+    for held in (False, True):
+        dut.i_fp_rs_fu_ready.value = 0
+        t_prod = await alloc_fp(1, 6)
+        t_win = await alloc_fp(1, 7)
+        t_pend = await alloc_fp(1, 8)
+        for pkt in (
+            dict(
+                rob_tag=t_prod,
+                op=instr_op_value("FSGNJN_D"),
+                src1_ready=True,
+                src1_value=dp_pos1,
+                src2_ready=True,
+                src2_value=dp_pos1,
+                src3_ready=True,
+            ),
+            dict(
+                rob_tag=t_win,
+                op=instr_op_value("FSGNJX_D"),
+                src1_ready=False,
+                src1_tag=t_prod,
+                src2_ready=False,
+                src2_tag=t_prod,
+                src3_ready=True,
+            ),
+            dict(
+                rob_tag=t_pend,
+                op=instr_op_value("FMAX_D"),
+                src1_ready=False,
+                src1_tag=t_prod,
+                src2_ready=True,
+                src2_value=dp_neg2,
+                src3_ready=True,
+            ),
+        ):
+            iface.drive_split_rs_dispatch(RS_FP, **pkt)
+            await step_and_clear_dispatch(iface)
+            await iface.step()
+        await iface.step()
+
+        dut.i_fp_rs_fu_ready.value = 1
+        iss2: dict[int, int] = {}
+        srcs2: dict[int, tuple[int, int]] = {}
+        cdb2: dict[int, int] = {}
+        prod_launch = None
+        for cyc in range(25):
+            # Hold the woken winner in stage2 for 2 cycles on its data cycle (prod_launch + 2)
+            # to verify stage2_fwd_value_q retention across a stall.
+            if (
+                held
+                and prod_launch is not None
+                and cyc in (prod_launch + 2, prod_launch + 3)
+            ):
+                dut.i_fp_rs_fu_ready.value = 0
+            else:
+                dut.i_fp_rs_fu_ready.value = 1
+            await Timer(1, unit="ps")
+            iss = iface.read_rs_issue_for(RS_FP)
+            if iss["valid"]:
+                iss2[iss["rob_tag"]] = cyc
+                srcs2[iss["rob_tag"]] = (iss["src1_value"], iss["src2_value"])
+                if iss["rob_tag"] == t_prod:
+                    prod_launch = cyc
+            for sig in (dut.cdb_bus_qualified, dut.cdb_bus_2_qualified):
+                pkt_c = unpack_cdb_broadcast(int(sig.value))
+                if pkt_c.valid:
+                    cdb2[pkt_c.tag] = pkt_c.value
+            await iface.step()
+            if all(t in cdb2 for t in (t_prod, t_win, t_pend)):
+                break
+        dut.i_fp_rs_fu_ready.value = 1
+        assert prod_launch is not None
+        # Check both an unstalled launch and retention across a two-cycle hold.
+        assert iss2[t_win] == prod_launch + (4 if held else 2), (prod_launch, iss2)
+        assert srcs2[t_win] == (dp_neg1, dp_neg1)
+        assert srcs2[t_pend] == (dp_neg1, dp_neg2)
+        assert cdb2[t_win] == dp_pos1
+        assert cdb2[t_pend] == dp_neg1
+
+    # -------------------------------------------------------------------------
+    # 3. Integer-destination fast op (FMV_X_D) feeding FMV_D_X in FP_RS at +2.
+    # -------------------------------------------------------------------------
+    dut.i_fp_rs_fu_ready.value = 0
+    t_mvx = await alloc_fp(0, 9)
+    t_mvf = await alloc_fp(1, 9)
+    raw_pat = 0x3FD5_5555_5555_5555
+    for pkt in (
+        dict(
+            rob_tag=t_mvx,
+            op=instr_op_value("FMV_X_D"),
+            src1_ready=True,
+            src1_value=raw_pat,
+            src2_ready=True,
+            src3_ready=True,
+        ),
+        dict(
+            rob_tag=t_mvf,
+            op=instr_op_value("FMV_D_X"),
+            src1_ready=False,
+            src1_tag=t_mvx,
+            src2_ready=True,
+            src3_ready=True,
+        ),
+    ):
+        iface.drive_split_rs_dispatch(RS_FP, **pkt)
+        await step_and_clear_dispatch(iface)
+        await iface.step()
+    await iface.step()
+
+    dut.i_fp_rs_fu_ready.value = 1
+    iss3: dict[int, int] = {}
+    cdb3: dict[int, int] = {}
+    for cyc in range(15):
+        await Timer(1, unit="ps")
+        iss = iface.read_rs_issue_for(RS_FP)
+        if iss["valid"]:
+            iss3[iss["rob_tag"]] = cyc
+        for sig in (dut.cdb_bus_qualified, dut.cdb_bus_2_qualified):
+            pkt_c = unpack_cdb_broadcast(int(sig.value))
+            if pkt_c.valid:
+                cdb3[pkt_c.tag] = pkt_c.value
+        await iface.step()
+        if t_mvx in cdb3 and t_mvf in cdb3:
+            break
+    assert iss3[t_mvf] - iss3[t_mvx] == 2, iss3
+    assert cdb3[t_mvx] == raw_pat and cdb3[t_mvf] == raw_pat
+
+    # -------------------------------------------------------------------------
+    # 4. +5 FMA+fast collision: FMA forwards, fast falls back to skid -> CDB,
+    #    both deliver exact results and fp_flags once.
+    # -------------------------------------------------------------------------
+    t_fma = await alloc_fp(1, 10)
+    t_fast = await alloc_fp(0, 11)
+    t_cons_fast = await alloc_fp(1, 12)
+    # 1.0 + 2^-60 -> 1.0 with NX=1 (0x01); FLT_D(sNaN, 1.0) -> 0 with NV=1 (0x10).
+    dp_tiny = 0x3C30_0000_0000_0000
+    snan_d = 0x7FF0_0000_0000_0001
+    iface.drive_split_rs_dispatch(
+        RS_FP,
+        rob_tag=t_fma,
+        op=instr_op_value("FADD_D"),
+        src1_ready=True,
+        src1_value=dp_pos1,
+        src2_ready=True,
+        src2_value=dp_tiny,
+        src3_ready=True,
+    )
+    await step_and_clear_dispatch(iface)
+    fma_launch = None
+    col_cdb: dict[int, tuple[int, int]] = {}
+    fast_dispatched = False
+    fast_launch = None
+    fma_won = False
+    for cyc in range(30):
+        await Timer(1, unit="ps")
+        iss = iface.read_rs_issue_for(RS_FP)
+        if iss["valid"] and iss["rob_tag"] == t_fma:
+            fma_launch = cyc
+        if iss["valid"] and iss["rob_tag"] == t_fast:
+            fast_launch = cyc
+        if fma_launch is not None and cyc == fma_launch + 6:
+            assert int(dut.fp_fwd_wake_valid.value)
+            assert int(dut.fp_fwd_wake_tag.value) == t_fma
+            fma_won = True
+        # Dispatch fast so it launches at fma_launch + 5 (3 cycles after dispatch).
+        if fma_launch is not None and not fast_dispatched and cyc == fma_launch + 2:
+            iface.drive_split_rs_dispatch(
+                RS_FP,
+                rob_tag=t_fast,
+                op=instr_op_value("FLT_D"),
+                src1_ready=True,
+                src1_value=snan_d,
+                src2_ready=True,
+                src2_value=dp_pos1,
+                src3_ready=True,
+            )
+            fast_dispatched = True
+        elif fma_launch is not None and cyc == fma_launch + 3:
+            iface.drive_split_rs_dispatch(
+                RS_FP,
+                rob_tag=t_cons_fast,
+                op=instr_op_value("FMV_D_X"),
+                src1_ready=False,
+                src1_tag=t_fast,
+                src2_ready=True,
+                src3_ready=True,
+            )
+        for sig in (dut.cdb_bus_qualified, dut.cdb_bus_2_qualified):
+            pkt_c = unpack_cdb_broadcast(int(sig.value))
+            if pkt_c.valid and pkt_c.tag in (t_fma, t_fast, t_cons_fast):
+                assert pkt_c.tag not in col_cdb, f"duplicate CDB for tag {pkt_c.tag}"
+                col_cdb[pkt_c.tag] = (pkt_c.value, pkt_c.fp_flags)
+        await step_and_clear_dispatch(iface)
+        if all(t in col_cdb for t in (t_fma, t_fast, t_cons_fast)):
+            break
+    assert fma_launch is not None and fast_launch == fma_launch + 5
+    assert fma_won
+    assert col_cdb[t_fma] == (dp_pos1, 0x01), col_cdb
+    assert col_cdb[t_fast] == (0, 0x10), col_cdb
+    assert col_cdb[t_cons_fast] == (0, 0x00), col_cdb
+
+    # -------------------------------------------------------------------------
+    # Late-arriving consumer dispatched after fast producer already launched (misses wake,
+    # receives result from CDB slot 6 or ROB done repair cleanly).
+    t_late_p = await alloc_fp(1, 17)
+    t_late_c = await alloc_fp(1, 18)
+    iface.drive_split_rs_dispatch(
+        RS_FP,
+        rob_tag=t_late_p,
+        op=instr_op_value("FSGNJN_D"),
+        src1_ready=True,
+        src1_value=dp_pos3,
+        src2_ready=True,
+        src2_value=dp_pos3,
+        src3_ready=True,
+    )
+    await step_and_clear_dispatch(iface)
+    # Wait until fast producer actually launches so consumer enters FP_RS late.
+    for _ in range(6):
+        await Timer(1, unit="ps")
+        iss = iface.read_rs_issue_for(RS_FP)
+        if iss["valid"] and iss["rob_tag"] == t_late_p:
+            break
+        await iface.step()
+    else:
+        raise AssertionError("late producer did not launch")
+    await iface.step()
+    await Timer(1, unit="ps")
+    assert int(dut.fp_fwd_wake_valid.value)
+    assert int(dut.fp_fwd_wake_tag.value) == t_late_p
+    # Dispatch on the offer edge, too late to use the wake signal.
+    iface.drive_split_rs_dispatch(
+        RS_FP,
+        rob_tag=t_late_c,
+        op=instr_op_value("FMIN_D"),
+        src1_ready=False,
+        src1_tag=t_late_p,
+        src2_ready=True,
+        src2_value=dp_pos1,
+        src3_ready=True,
+    )
+    await step_and_clear_dispatch(iface)
+    late_cdb: dict[int, int] = {}
+    for _ in range(15):
+        await Timer(1, unit="ps")
+        for sig in (dut.cdb_bus_qualified, dut.cdb_bus_2_qualified):
+            pkt_c = unpack_cdb_broadcast(int(sig.value))
+            if pkt_c.valid and pkt_c.tag in (t_late_p, t_late_c):
+                late_cdb[pkt_c.tag] = pkt_c.value
+        await iface.step()
+        if t_late_c in late_cdb:
+            break
+    assert late_cdb == {t_late_p: dp_neg3, t_late_c: dp_neg3}, late_cdb
+
+
+@cocotb.test()
+@cocotb.parametrize(cut_edge=[1, 2], kill_both=[False, True])
+async def test_split_fast_fp_wrapped_flush(
+    dut: Any, cut_edge: int, kill_both: bool
+) -> None:
+    """Check an offer or data cut across tag zero, including a killed producer."""
+    iface = await setup_test(dut)
+    iface.set_commit_hold(True)
+    iface.set_fu_ready(RS_FP, True)
+
+    dp_pos1 = 0x3FF0_0000_0000_0000
+    dp_pos2 = 0x4000_0000_0000_0000
+    dp_neg2 = 0xC000_0000_0000_0000
+
+    async def alloc_fp(dest_rf: int = 1, dest_reg: int = 1) -> int:
+        return await iface.dispatch(
+            AllocationRequest(
+                rs_type=RS_FP,
+                is_fp_instruction=True,
+                has_fp_flags=True,
+                dest_valid=True,
+                dest_rf=dest_rf,
+                dest_reg=dest_reg,
+            )
+        )
+
+    # Advance allocation pointer near wrap boundary.
+    for _ in range(32):
+        if int(dut.u_rob.tail_idx.value) == (29 if kill_both else 30):
+            break
+        t_pad = await alloc_fp(1, 13)
+        iface.drive_split_rs_dispatch(
+            RS_FP,
+            rob_tag=t_pad,
+            op=instr_op_value("FMV_D_X"),
+            src1_ready=True,
+            src1_value=dp_pos1,
+            src2_ready=True,
+            src3_ready=True,
+        )
+        await step_and_clear_dispatch(iface)
+        iface.set_commit_hold(False)
+        for _ in range(8):
+            await iface.step()
+        iface.set_commit_hold(True)
+
+    # Allocate wrapped tags: producer at 30, branch at 31, younger consumer at 0.
+    earlier = (
+        await iface.dispatch(AllocationRequest(is_branch=True)) if kill_both else None
+    )
+    t_wrap_p = await alloc_fp(1, 14)
+    t_wrap_br = await iface.dispatch(AllocationRequest(is_branch=True))
+    t_wrap_young = await alloc_fp(1, 15)
+    t_late_cons = await alloc_fp(1, 16)
+    assert (
+        t_wrap_p == 30 and t_wrap_br == 31 and t_wrap_young == 0 and t_late_cons == 1
+    ), (
+        t_wrap_p,
+        t_wrap_br,
+        t_wrap_young,
+        t_late_cons,
+    )
+
+    # Dispatch surviving fast producer (tag 30) and younger consumer (tag 0),
+    # then flush on the offer or data edge.
+    dut.i_fp_rs_fu_ready.value = 0
+    for pkt in (
+        dict(
+            rob_tag=t_wrap_p,
+            op=instr_op_value("FSGNJN_D"),
+            src1_ready=True,
+            src1_value=dp_pos2,
+            src2_ready=True,
+            src2_value=dp_pos2,
+            src3_ready=True,
+        ),
+        dict(
+            rob_tag=t_wrap_young,
+            op=instr_op_value("FSGNJX_D"),
+            src1_ready=False,
+            src1_tag=t_wrap_p,
+            src2_ready=True,
+            src2_value=dp_pos1,
+            src3_ready=True,
+        ),
+    ):
+        iface.drive_split_rs_dispatch(RS_FP, **pkt)
+        await step_and_clear_dispatch(iface)
+        await iface.step()
+    await iface.step()
+
+    dut.i_fp_rs_fu_ready.value = 1
+    wrap_cdb: dict[int, int] = {}
+    launch = None
+    flushed = False
+    for cycle in range(18):
+        await Timer(1, unit="ps")
+        issue = iface.read_rs_issue_for(RS_FP)
+        if issue["valid"] and issue["rob_tag"] == t_wrap_p:
+            assert launch is None
+            launch = cycle
+        if launch is not None and cycle == launch + 1:
+            assert int(dut.fp_fwd_wake_valid.value)
+            assert int(dut.fp_fwd_wake_tag.value) == t_wrap_p
+        if launch is not None and cycle == launch + cut_edge:
+            if cut_edge == 2:
+                # Verify stage 2 before asserting the flush inputs.
+                assert issue["valid"] and issue["rob_tag"] == t_wrap_young
+                assert issue["src1_value"] == dp_neg2
+            iface.drive_flush_en(t_wrap_br if earlier is None else earlier)
+            await Timer(1, unit="ps")
+            flushed = True
+        issue = iface.read_rs_issue_for(RS_FP)
+        # The raw stage-2 packet can launch on the cut itself. The shim
+        # must mark that launch squashed and never wake or reissue it.
+        child_issue = issue["valid"] and issue["rob_tag"] == t_wrap_young
+        if child_issue:
+            assert cut_edge == 2 and launch is not None and cycle == launch + 2
+        if int(dut.fp_fwd_wake_valid.value):
+            assert int(dut.fp_fwd_wake_tag.value) != t_wrap_young
+        for sig in (dut.cdb_bus_qualified, dut.cdb_bus_2_qualified):
+            packet = unpack_cdb_broadcast(int(sig.value))
+            if packet.valid:
+                assert packet.tag not in wrap_cdb
+                wrap_cdb[packet.tag] = packet.value
+        await iface.step()
+        if child_issue:
+            pipe = dut.u_fp_shim.g_pipe
+            assert int(pipe.fast_trk_valid.value) & 1
+            assert int(pipe.fast_trk_flushed.value) & 1
+        iface.clear_flush_en()
+    # A leaked child could arrive two cycles after its surviving parent.
+    assert flushed and launch is not None and cycle >= launch + 6
+    assert wrap_cdb == ({} if kill_both else {t_wrap_p: dp_neg2}), wrap_cdb
+    assert await alloc_fp(1, 17) == (t_wrap_p if kill_both else t_wrap_young)
+
+
+@cocotb.test()
+async def test_split_fast_wake_while_root_and_both_lanes_busy(dut: Any) -> None:
+    """Interleave root, fast wake, ALU2 and a one-cycle carry-less product."""
+    iface = await setup_test(dut)
+    iface.set_commit_hold(True)
+    iface.set_all_fu_ready(False)
+    one = 0x3FF0_0000_0000_0000
+    neg = 0xBFF0_0000_0000_0000
+    two = 0x4000_0000_0000_0000
+    four = 0x4010_0000_0000_0000
+    kinds = [RS_FP] * 4 + [RS_INT, RS_INT, RS_MUL, RS_MEM]
+    tags = [
+        await iface.dispatch(
+            AllocationRequest(
+                rs_type=station,
+                is_fp_instruction=station == RS_FP,
+                has_fp_flags=station == RS_FP,
+                dest_valid=True,
+                dest_rf=int(station == RS_FP),
+                dest_reg=i + 1,
+            )
+        )
+        for i, station in enumerate(kinds)
+    ]
+    root, producer, child, other, alu, alu2, product, mem = tags
+    expected = {
+        root: (0x3FF6_A09E_667F_3BCD, 1),
+        producer: (neg, 0),
+        child: (one, 0),
+        other: (two, 0),
+        alu: (14, 0),
+        alu2: (15, 0),
+        product: (9, 0),
+        mem: (41, 0),
+    }
+    for station, tag, op, a, b in (
+        (RS_FP, root, "FSQRT_D", two, 0),
+        (RS_FP, producer, "FSGNJN_D", one, one),
+        (RS_FP, child, "FSGNJX_D", 0, neg),
+        (RS_FP, other, "FSQRT_D", four, 0),
+        (RS_INT, alu, "ADD", 4, 10),
+        (RS_INT, alu2, "ADD", 5, 10),
+        (RS_MUL, product, "CLMUL", 7, 3),
+    ):
+        iface.drive_split_rs_dispatch(
+            station,
+            rob_tag=tag,
+            op=instr_op_value(op),
+            src1_ready=tag != child,
+            src1_value=a,
+            src1_tag=producer if tag == child else 0,
+            src2_ready=True,
+            src2_value=b,
+            src3_ready=True,
+        )
+        await step_and_clear_dispatch(iface)
+        await iface.step()
+
+    iface.set_fu_ready(RS_FP, True)
+    seen: dict[int, int] = {}
+    launched: dict[int, int] = {}
+    denied = False
+    for cycle in range(55):
+        if producer in launched:
+            age = cycle - launched[producer]
+            if age == 1:
+                iface.set_fu_ready(RS_MUL, True)
+            if age == 2:
+                iface.set_fu_ready(RS_INT, True)
+            if age == 3:
+                iface.drive_fu_complete(FU_MEM, mem, 41)
+        await Timer(1, unit="ps")
+        issue = iface.read_rs_issue_for(RS_FP)
+        if issue["valid"]:
+            tag = issue["rob_tag"]
+            assert tag not in launched
+            launched[tag] = cycle
+            if tag in (producer, child):
+                assert int(dut.fp_busy.value)
+            if tag == child:
+                assert issue["src1_value"] == neg
+        lanes = [
+            unpack_cdb_broadcast(int(signal.value))
+            for signal in (dut.o_cdb, dut.o_cdb_2)
+        ]
+        if producer in launched and cycle == launched[producer] + 3:
+            for signal, tag in (
+                (dut.fp_pipe_adapter_to_arbiter, producer),
+                (dut.alu2_adapter_to_arbiter, alu2),
+            ):
+                request = unpack_fu_complete(int(signal.value))
+                assert request.valid and request.tag == tag, (cycle, tag, request)
+            assert [lane.tag for lane in lanes if lane.valid] == [product, mem]
+            denied = True
+        for lane in lanes:
+            if lane.valid:
+                assert lane.tag not in seen and not lane.exception
+                assert (lane.value, lane.fp_flags) == expected[lane.tag], (cycle, lane)
+                seen[lane.tag] = cycle
+        await iface.step()
+        iface.clear_all_fu_completes()
+    assert denied and set(seen) == set(tags)
+    assert launched[child] == launched[producer] + 2
+    assert launched[child] < seen[producer] < seen[root] < launched[other]

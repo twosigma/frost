@@ -25,8 +25,9 @@ import os
 from typing import Any
 
 import cocotb
-from cocotb.clock import Clock
 from cocotb.triggers import RisingEdge, Timer
+
+from cocotb_tests.clock_start import start_clock_low
 
 CLOCK_PERIOD_NS = 10
 READ_LATENCY = 3
@@ -40,16 +41,6 @@ async def _tick(dut: Any) -> None:
 
 def _read_words(dut: Any) -> int:
     return len(dut.i_write_word_mask)
-
-
-def _drive_idle(dut: Any) -> None:
-    dut.i_write_enable.value = 0
-    dut.i_bulk_clear.value = 0
-    dut.i_write_address.value = 0
-    dut.i_write_word_mask.value = 0
-    dut.i_write_data.value = 0
-    dut.i_read_enable.value = 0
-    dut.i_read_address.value = 0
 
 
 def _drive_write(dut: Any, address: int, data: int, mask: int | None) -> None:
@@ -106,8 +97,12 @@ def _slots_per_row(data_width: int) -> int:
 @cocotb.test()
 async def test_packed_tag_uram(dut: Any) -> None:
     """Check packed tags against a model across writes and delayed reads."""
-    _drive_idle(dut)
-    dut.i_clk.value = 0
+    start_clock_low(dut, CLOCK_PERIOD_NS, i_write_enable=0, i_bulk_clear=0)
+    dut.i_write_address.value = 0
+    dut.i_write_word_mask.value = 0
+    dut.i_write_data.value = 0
+    dut.i_read_enable.value = 0
+    dut.i_read_address.value = 0
     await Timer(1, unit="ps")
     if os.environ.get("FROST_RANDOM_START_SEED"):
         branch = (
@@ -117,8 +112,6 @@ async def test_packed_tag_uram(dut: Any) -> None:
         )
         memory = getattr(dut.gen_bank[0], branch).memory
         rows = [int(word.value) for word in memory]
-        # The bulk-clear model can clear on the first evaluation edge before
-        # bench inputs settle. Check startup entropy on the hardware model.
         if os.environ["PACKED_TAG_TEST_BULK_CLEAR"] != "1":
             assert len(set(rows)) > 1, "power-up rows share one random word"
             assert len({word >> 32 for word in rows}) > 1, (
@@ -126,7 +119,6 @@ async def test_packed_tag_uram(dut: Any) -> None:
             )
         digest = hashlib.sha256(repr(rows).encode()).hexdigest()
         dut._log.info("Power-up memory digest: %s", digest)
-    Clock(dut.i_clk, CLOCK_PERIOD_NS, unit="ns").start()
     await _tick(dut)
 
     data_width = len(dut.i_write_data)

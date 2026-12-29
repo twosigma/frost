@@ -58,13 +58,13 @@ def _format_boundary_values(width: int) -> list[int]:
             1 << frac,  # smallest normal (blz=0 -> out_exp=2*bias-2)
             1 << (frac - 1),  # subnormal blz=1 -> out_exp=2*bias-1 (finite)
             (1 << frac) - 1,  # max subnormal (blz=1)
-            1 << (frac - 2),  # subnormal blz=2 -> out_exp=2*bias (max normal, no OF)
+            1 << (frac - 2),  # rec7 at blz=2: maximum normal exponent, no OF or NX
             (1 << (frac - 1)) - 1,  # max blz=2 subnormal (no OF)
             1 << (frac - 3),  # subnormal blz=3 -> out_exp=2*bias+1 (OF | NX)
             (1 << (frac - 2)) - 1,  # max blz=3 subnormal (OF | NX)
             (maximum << frac) | 1,  # sNaN
             (maximum << frac) | (1 << (frac - 1)),  # canonical qNaN
-            ((maximum - 1) << frac),  # max normal (out_exp=-1 -> >>2 subnormal)
+            ((maximum - 1) << frac),  # max normal exponent, subnormal estimate
             ((maximum - 2) << frac),  # 2*bias-1 normal (out_exp=0 -> >>1 subnormal)
         }
     )
@@ -218,8 +218,8 @@ async def test_vec_fp_estimate_mixed_format_pipeline(dut: Any) -> None:
             1,  # min subnormal (blz=frac -> OF|NX for rec7, normal for rsqrt7)
             1 << (frac - 3),  # blz=3 (OF|NX for rec7)
             (1 << (frac - 2)) - 1,  # max blz=3 (OF|NX for rec7)
-            1 << (frac - 2),  # blz=2 (max normal, NO overflow!)
-            (1 << (frac - 1)) - 1,  # max blz=2 (max normal, NO overflow!)
+            1 << (frac - 2),  # rec7 at blz=2: maximum normal exponent, no OF or NX
+            (1 << (frac - 1)) - 1,  # largest input with blz=2
             1 << (frac - 1),  # blz=1 (out_exp=2*bias-1)
             (1 << frac) - 1,  # max subnormal (blz=1)
             1 << frac,  # smallest normal (blz=0 -> out_exp=2*bias-2)
@@ -283,13 +283,14 @@ async def test_vec_fp_estimate_pipeline_reset(dut: Any) -> None:
     """Mid-flight reset flushes all 4 stages with zero leaked valid pulses."""
     await _reset_dut(dut)
 
-    # Fill 3 stages with mixed formats, then assert synchronous reset on edge 3.
+    # Fill all 4 stages so o_valid is high before asserting synchronous reset.
     inflight = [
         (1, 0, 1, 0x0001),  # FP16 min subnormal (RTZ overflow)
         (2, 1, 3, 0x80000000),  # FP32 -0.0 rsqrt7 (-Inf, DZ)
         (3, 0, 0, 0xFFF0000000000000),  # FP64 -Inf rec7 (-0.0)
+        (1, 0, 0, 0x0100),  # FP16 rec7 completes the four-input burst.
     ]
-    for fmt, rsqrt, rm, val in inflight:
+    for idx, (fmt, rsqrt, rm, val) in enumerate(inflight):
         dut.i_valid.value = 1
         dut.i_fmt.value = fmt
         dut.i_rsqrt.value = rsqrt
@@ -297,12 +298,12 @@ async def test_vec_fp_estimate_pipeline_reset(dut: Any) -> None:
         dut.i_a.value = val
         await RisingEdge(dut.i_clk)
         await ReadOnly()
-        assert int(dut.o_valid.value) == 0
+        assert int(dut.o_valid.value) == int(idx == 3)
         assert int(dut.o_ready.value) == READY_MASK
         assert int(dut.o_ready_next.value) == READY_MASK
         await FallingEdge(dut.i_clk)
 
-    # Pulse reset while all 3 stages hold live operations.
+    # Pulse reset while all 3 stages hold live operations and o_valid is high.
     dut.i_rst.value = 1
     dut.i_valid.value = 0
     await RisingEdge(dut.i_clk)
@@ -322,9 +323,9 @@ async def test_vec_fp_estimate_pipeline_reset(dut: Any) -> None:
 
     # Follow with a fresh back-to-back mixed-format burst and verify exact results.
     fresh_specs = [
-        (16, 0, 0, 0x0100),  # FP16 blz=2 -> max normal, NO overflow
+        (16, 0, 0, 0x0100),  # FP16 rec7: maximum normal exponent, no OF or NX
         (16, 0, 1, 0x0080),  # FP16 blz=3 RTZ -> max finite, OF|NX
-        (32, 0, 0, 0x00200000),  # FP32 blz=2 -> max normal, NO overflow
+        (32, 0, 0, 0x00200000),  # FP32 rec7: maximum normal exponent, no OF or NX
         (64, 1, 0, 0x8000000000000000),  # FP64 -0.0 rsqrt7 -> -Inf, DZ
     ]
     fresh_cases = [

@@ -247,8 +247,8 @@ async def test_capture_low_holds_the_registered_lookup(dut: Any) -> None:
 
 
 @cocotb.test()
-async def test_mispredict_without_provider_allocates_weak_t1_entry(dut: Any) -> None:
-    """A miss that mispredicts allocates up to ALLOC_MAX weak entries."""
+async def test_miss_allocates_weak_t1_and_t2_entries(dut: Any) -> None:
+    """A cold misprediction allocates weak entries in T1 and T2."""
     await _setup_test(dut)
     hist = _fresh_hist(dut, PC_A)
 
@@ -285,10 +285,8 @@ async def test_correct_prediction_without_provider_does_not_allocate(dut: Any) -
 
 
 @cocotb.test()
-async def test_t1_provider_mispredict_allocates_t2_which_then_provides(
-    dut: Any,
-) -> None:
-    """A provider's misprediction allocates up to two longer tables; the longest provides."""
+async def test_t2_mispredict_allocates_t3_and_t4(dut: Any) -> None:
+    """A T2 misprediction allocates in T3 and T4, with T4 then providing."""
     await _setup_test(dut)
     hist = _fresh_hist(dut, PC_A)
 
@@ -1065,7 +1063,7 @@ async def test_loop_predictor_dir_flip_exceeded_trip_self_heal_and_age_evict(
     w0, _ = _peek_loop_ways(dut, 0, lset)
     assert w0.direction == 1 and w0.cur == 1
 
-    # 2. Exceeding a learned trip count clears conf and trip.
+    # 2. A correctly predicted body iteration beyond the learned trip clears both fields.
     ready_entry = LoopEntry(
         valid=1,
         ready=1,
@@ -1085,7 +1083,19 @@ async def test_loop_predictor_dir_flip_exceeded_trip_self_heal_and_age_evict(
     w0, _ = _peek_loop_ways(dut, 0, lset)
     assert w0.conf == 0 and w0.trip == 0 and w0.cur == 7 and w0.ov_en == 0
 
-    # 3. False exit override (ready && taken==dir && mispredicted) resets conf to 0.
+    # 3. A false exit takes priority on the same overrun. The retained
+    # trip cannot override a prediction. One more body clears it.
+    _poke_loop_ways(dut, 0, lset, ready_entry, empty)
+    await _train(dut, saved, 0, taken=True, mispredicted=True)
+    w0, _ = _peek_loop_ways(dut, 0, lset)
+    assert (w0.cur, w0.trip, w0.conf, w0.age) == (7, 6, 0, 2)
+    assert not w0.ready and not w0.ov_en
+    await _train(dut, saved, 0, taken=True, mispredicted=False)
+    w0, _ = _peek_loop_ways(dut, 0, lset)
+    assert (w0.cur, w0.trip, w0.conf, w0.age) == (8, 0, 0, 1)
+    assert not w0.ready and not w0.ov_en
+
+    # A false exit before the expected trip also resets confidence.
     _poke_loop_ways(dut, 0, lset, ready_entry._replace(cur=2), empty)
     await _train(dut, saved, 0, taken=True, mispredicted=True, alt_taken=False)
     w0, _ = _peek_loop_ways(dut, 0, lset)

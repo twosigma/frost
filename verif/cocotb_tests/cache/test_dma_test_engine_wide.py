@@ -5,14 +5,12 @@
 
 """Extended DMA MMIO bank: last lines and fail-closed range at each capacity."""
 
+import os
 from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
-
-
-BASE = 0x8000_0000
 
 
 class MemoryPort:
@@ -21,6 +19,7 @@ class MemoryPort:
     def __init__(self, dut: Any, end: int) -> None:
         """Start servicing line traffic within the selected DDR aperture."""
         self.dut = dut
+        self.base = int(dut.APERTURE_BASE.value)
         self.end = end
         self.lines: dict[int, bytearray] = {}
         self.issued: list[int] = []
@@ -46,7 +45,9 @@ class MemoryPort:
                 response = None
             if int(dut.o_dma_req_valid.value):
                 addr = int(dut.o_dma_req_addr.value)
-                assert BASE <= addr < self.end
+                assert self.base <= addr < self.end, (
+                    f"DMA request outside DDR at {addr:#x}"
+                )
                 self.issued.append(addr)
                 line = self.line(addr)
                 rid = int(dut.o_dma_req_id.value)
@@ -125,13 +126,17 @@ async def test_wide_copy_status_and_range(dut: Any) -> None:
     dut.i_rst.value = 0
     capacity = int(dut.APERTURE_BYTES.value)
     assert capacity in (1 << bits for bits in range(30, 38)), hex(capacity)
-    end = BASE + capacity
-    src, dst, status = end - 96, end - 64, end - 32
-    low_addr = BASE + 0x40
+    base = int(dut.APERTURE_BASE.value)
+    end = base + capacity
+    src, dst = end - 96, end - 64
+    status_line, status = end - 32, end - 4
+    low_addr = base + 0x40
     mem = MemoryPort(dut, end)
     mem.line(src)[:] = bytes(range(32))
     low_sentinel = bytes([0xA5] * 32)
     mem.line(low_addr)[:] = low_sentinel
+    status_sentinel = bytes(range(0xC0, 0xE0))
+    mem.line(status_line)[:] = status_sentinel
     assert await rd64(dut, 0x28) == 2
     await wr32(dut, 0x28, 1)
     assert await rd64(dut, 0x28) == 3
@@ -148,23 +153,49 @@ async def test_wide_copy_status_and_range(dut: Any) -> None:
     await wr32(dut, 0x00, 1)
     assert (await wait_done(dut)) & 0x2
     assert mem.line(dst) == bytes(range(32))
-    assert mem.line(status)[:4] == bytes.fromhex("78563412")
+    assert mem.line(status_line) == status_sentinel[:28] + bytes.fromhex("78563412")
     assert mem.line(low_addr) == low_sentinel
-    assert src in mem.issued and dst in mem.issued and status in mem.issued
+    assert src in mem.issued and dst in mem.issued and status_line in mem.issued
 
     async def reject(
         test_src: int, test_dst: int, test_status: int, length: int
     ) -> None:
         await wr32(dut, 0x04, 1)
+        assert (await rd64(dut, 0)) & 0x7 == 0
         mem.issued.clear()
         await wr64(dut, 0x40, test_src)
         await wr64(dut, 0x48, test_dst)
         await wr64(dut, 0x50, test_status)
+        assert await rd64(dut, 0x40) == test_src
+        assert await rd64(dut, 0x48) == test_dst
+        assert await rd64(dut, 0x50) == test_status
         await wr32(dut, 0x10, length)
         await wr32(dut, 0x00, 1)
-        assert (await wait_done(dut)) & 0x4
+        assert (await wait_done(dut)) & 0x7 == 0x4
         assert mem.issued == []
         assert mem.line(low_addr) == low_sentinel
+
+    # Set the Svpbmt alias bit on a valid low line. At 2 GiB bit 31 is
+    # already part of the DDR base, so the alias uses the next bit.
+    addr_width = len(dut.o_dma_req_addr)
+    alias_bit = capacity << 1 if base & capacity else capacity
+    alias = low_addr | alias_bit
+    minimum_only = os.environ.get("FROST_DMA_MIN_WIDTH") == "1"
+    if minimum_only:
+        assert addr_width == (end - 1).bit_length() < alias.bit_length()
+    else:
+        assert end <= alias < 1 << addr_width, (alias, end, addr_width)
+        assert (alias - base) % capacity == low_addr - base
+        for role, bad_src, bad_dst, bad_status in (
+            ("source", alias, dst, status),
+            ("destination", src, alias, status),
+            ("status", src, dst, alias),
+        ):
+            cocotb.log.info(
+                "Testing in-width %s alias %#x on %d-bit port", role, alias, addr_width
+            )
+            await reject(bad_src, bad_dst, bad_status, 32)
+            cocotb.log.info("Rejected %s alias %#x without a request", role, alias)
 
     # First raw out-of-range line, and transfers that cross the end by half
     # a line, must complete with ERROR before any coherence request.
@@ -175,22 +206,10 @@ async def test_wide_copy_status_and_range(dut: Any) -> None:
     await reject(src, dst, end, 32)
     await reject(src, dst, end - 2, 32)
     # The high address shares the low sentinel's bits below the port width.
-    addr_width = len(dut.o_dma_req_addr)
     port_alias = (1 << addr_width) | low_addr
     await reject(src, port_alias, status, 32)
     await reject(port_alias, dst, status, 32)
     await reject(src, dst, port_alias, 32)
-    # When ADDR_WIDTH exceeds the minimum aperture width (e.g. 33 bits at 2 GiB
-    # for the CPU's Svpbmt alias window), an in-width high bit that truncates to
-    # a valid low DDR address must still fail closed before any coherence request.
-    min_aperture_width = (end - 1).bit_length()
-    in_width_alias_checked = addr_width > min_aperture_width
-    if in_width_alias_checked:
-        in_width_alias = (1 << min_aperture_width) | low_addr
-        assert (in_width_alias >> addr_width) == 0
-        await reject(src, in_width_alias, status, 32)
-        await reject(in_width_alias, dst, status, 32)
-        await reject(src, dst, in_width_alias, 32)
     # Independent 64-bit address + length addition overflow must never wrap into
     # the DMA aperture.
     wrap_addr = (1 << 64) - 32
@@ -200,7 +219,7 @@ async def test_wide_copy_status_and_range(dut: Any) -> None:
         "dma_test_engine wide check: ADDR_WIDTH=%d APERTURE_BYTES=%#x in_width_alias_checked=%s",
         addr_width,
         capacity,
-        in_width_alias_checked,
+        not minimum_only,
     )
     # Switching back clears addresses and restores the reset-default ABI.
     await wr32(dut, 0x28, 0)

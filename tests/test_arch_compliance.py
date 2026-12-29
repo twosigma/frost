@@ -19,17 +19,17 @@
 The ISA runners share build directories, so clean tests/ before each run. From
 the repository root:
 
-    ./scripts/frost.py run make -C tests clean
+    ./scripts/frost.py cocotb arch_compliance --extensions Zcmop --mem-config bram
     ./scripts/frost.py cocotb arch_compliance --extensions b15 vm_sv39 --mem-config ddr
     ./scripts/frost.py cocotb arch_compliance --extensions Zfa_H --mem-config ddr
-    ./scripts/frost.py run python3 tests/test_arch_compliance.py --extensions I M
-    ./scripts/frost.py run python3 tests/test_arch_compliance.py --all
-    ./scripts/frost.py run python3 tests/test_arch_compliance.py --test rv64i_m/I/src/addw-01.S
-    ./scripts/frost.py run python3 tests/test_arch_compliance.py --test rv32i_m/F/src/fadd_b1-01.S
-    ./scripts/frost.py run python3 tests/test_arch_compliance.py --mem-config ddr --fd-ddr-shard 1/3
-    ./scripts/frost.py run python3 tests/test_arch_compliance.py --zvk-shard bits --mem-config ddr --vlen 256
-    ./scripts/frost.py run python3 tests/test_arch_compliance.py --zvk-shard aes --mem-config ddr --vlen 512
-    ./scripts/frost.py run python3 tests/test_arch_compliance.py --zvk-shard keys sha vx --mem-config ddr --vlen 256
+    ./scripts/frost.py cocotb arch_compliance --extensions I M
+    ./scripts/frost.py cocotb arch_compliance --all
+    ./scripts/frost.py cocotb arch_compliance --test rv64i_m/I/src/addw-01.S
+    ./scripts/frost.py cocotb arch_compliance --test rv32i_m/F/src/fadd_b1-01.S
+    ./scripts/frost.py cocotb arch_compliance --mem-config ddr --fd-ddr-shard 1/3
+    ./scripts/frost.py cocotb arch_compliance --zvk-shard bits --mem-config ddr --vlen 256
+    ./scripts/frost.py cocotb arch_compliance --zvk-shard aes --mem-config ddr --vlen 512
+    ./scripts/frost.py cocotb arch_compliance --zvk-shard keys sha vx --mem-config ddr --vlen 256
 
 For the counted Zvk checks, enable arch_zvk on a regular manual CI run.
 Three DDR jobs run --zvk-shard bits aes keys sha vx, one width per job.
@@ -189,7 +189,7 @@ ZVK_UNPINNED = {
 
 # The suite's extension directories that FROST runs.
 DDR_ONLY = {"b15", "vm_sv39", "Zfa_H"}
-TARGET_REFERENCES = {"vm_sv39", "Zfa_H"}
+TARGET_REFERENCES = {"vm_sv39", "Zfa_H", "Zcmop"}
 SUPPORTED_EXTENSIONS = [
     "b15",
     "vm_sv39",
@@ -216,11 +216,7 @@ SUPPORTED_EXTENSIONS = [
     "D_Zfa",
     "Zfh",
     "Zimop",
-    # No Zcmop: each c.mop.n case copies the signature pointer into x[n]
-    # (TEST_CMOP_OP: mv destreg, swreg) and stores it, so its signature holds
-    # link-map addresses that differ between the Spike and FROST builds.
-    # c.mop.1-15 are compared with Sail in verif/testrig/traces and checked
-    # by the full-core mops and exhaustive rvc_decompressor tests.
+    "Zcmop",
 ]
 
 # Extensions FROST implements only in part: extension -> test-name prefixes to
@@ -235,25 +231,20 @@ EXTENSION_TEST_FILTERS: dict[str, set[str]] = {
     "K": {"pack", "packh", "packw", "brev8", "xperm4", "xperm8"},
     "privilege": {"ebreak", "ecall", "misalign"},
     "CMO": {"cbo.zero"},
-    # Zfh supplies the half-precision tests. Moves, loads, stores, FCLASS, sign
-    # injection and the conversions to half run in full. The other operations
-    # run their special-value (b1) and rounding (b3) sets; fused forms have b1
-    # only in nested directories. Conversions to integers add rounding near
-    # integers (b24, b29), and FSQRT significand patterns (b9, b20).
+    # Run all flat Zfh moves, memory, classification, sign, conversion
+    # and square root programs. Other operations use the special-value
+    # (b1) and rounding (b3) sets. Fused b1 programs are nested.
     "Zfh": {
         "flh",
         "fsh",
         "fmv.",
         "fclass",
         "fsgnj",
-        "fcvt.s.h",
-        "fcvt.d.h",
-        "fcvt.h.",
-        *(f"fcvt.{i}.h_b{n}-" for i in ("w", "wu", "l", "lu") for n in (1, 24, 29)),
+        "fcvt.",
+        "fsqrt",
         *(f"f{op}_b1-" for op in ("min", "max", "eq", "lt", "le")),
         *(f"f{op}_b{n}-" for op in ("add", "sub", "mul", "div") for n in (1, 3)),
         *(f"f{op}_b3-" for op in ("madd", "msub", "nmadd", "nmsub")),
-        *(f"fsqrt_b{n}-" for n in (1, 9, 20)),
     },
 }
 
@@ -547,7 +538,10 @@ def compile_test(
     rel_src = test_src.relative_to(ARCH_TEST_APP_DIR)
     arch = [f"ARCH={VECTOR_ARCH}"] if extension in VECTOR_EXTENSIONS else []
     if extension == "vm_sv39":
-        arch.append("INCLUDES=-I. -Isv39")
+        includes = "INCLUDES=-I. -Isv39"
+        if test_src.name.startswith("vm_misaligned_"):
+            includes += " -DFROST_MISALIGNED_SUPERPAGE"
+        arch.append(includes)
     if zvk_vlen is not None:
         arch.append(f"ZVK_VLEN={zvk_vlen}")
     result = subprocess.run(
@@ -611,7 +605,6 @@ def run_simulation(
     )
     runner.coverage_label = coverage_label
 
-    os.environ["SIM"] = "verilator"
     env = runner.setup_environment()
     env.setdefault("FROST_NIC_MAC_CLOCKS", "0")
     # One run: the real-program jobs reset and rerun the BRAM programs, and
@@ -868,6 +861,8 @@ def run_single_test(
         return TestResult(test_name, extension, "SKIP", "DDR-only architecture sample")
     if extension == "vm_sv39" and test_src.name not in target_reference.VM_SOURCES:
         return TestResult(test_name, extension, "FAIL", "No reviewed Sv39 oracle")
+    if extension == "Zcmop" and test_src.name not in target_reference.ZCMOP_SOURCES:
+        return TestResult(test_name, extension, "FAIL", "No reviewed Zcmop oracle")
 
     ref_path = reference or get_reference_path(test_src, mem_config)
     if not ref_path.exists():
@@ -934,13 +929,16 @@ def run_single_test(
 
     if extension in TARGET_REFERENCES:
         symbols = elf_symbols(ARCH_TEST_APP_DIR / "sw.elf")
-        expected_sig = (
-            target_reference.vm_signature(
+        if extension == "vm_sv39":
+            expected_sig = target_reference.vm_signature(
                 test_src.name, symbols, ARCH_TEST_APP_DIR / "sw.S"
             )
-            if extension == "vm_sv39"
-            else target_reference.fli_h_signature(symbols)
-        )
+        elif extension == "Zcmop":
+            expected_sig = target_reference.zcmop_signature(
+                test_src.name, symbols, ARCH_TEST_APP_DIR / "sw.S"
+            )
+        else:
+            expected_sig = target_reference.fli_h_signature(symbols)
     else:
         expected_sig = load_reference(ref_path)
     if not expected_sig:
@@ -1161,7 +1159,9 @@ def run_zvk_shard(shard: str, vlen: int) -> int:
     sources = {p.name: p for p in discover_tests("Zvk", counted_zvk=True)}
     if not names or len(set(names)) != len(names) or not set(names) <= sources.keys():
         raise ValueError(f"Empty, duplicate or unavailable Zvk selection: {names}")
-    os.environ["FROST_VERILATOR_EXTRA_ARGS"] = f"-GVECTOR=1 -GVLEN={vlen}"
+    os.environ["FROST_VERILATOR_EXTRA_ARGS"] = " ".join(
+        ("-GVECTOR=1", f"-GVLEN={vlen}", *suite_guard.BASE_RVV_ARGS)
+    )
     os.environ["FROST_RETIRE_TRACE"] = "1"
     print(f"Zvk {shard}, DDR, VECTOR=1, VLEN={vlen}, {len(names)} cases", flush=True)
     passed = []
@@ -1398,10 +1398,11 @@ def test_vm_signature_selection(monkeypatch: pytest.MonkeyPatch) -> None:
         env = dict(config.extra_env)
         assert config.hdl_toplevel_module == "frost"
         assert config.python_test_module == "cocotb_tests.test_real_program"
-        assert config.verilator_extra_args == (
-            *target.simulator_args(manifest),
-            "--assert",
-        )
+        # The VM tests also select the X3 cache size, outside the ISA profile.
+        args = list(config.verilator_extra_args)
+        assert args.count("-GL1I_CACHE_BYTES=65536") == 1
+        args.remove("-GL1I_CACHE_BYTES=65536")
+        assert args == [*target.simulator_args(manifest), "--assert"]
         assert env["FROST_COCOTB_MEM_CONFIG"] == selection["tier"]
         assert env["FROST_VM_SIGNATURE"] == item["signature"]
         assert (REPO_ROOT / item["source"]).parent == REPO_ROOT / "sw/apps" / str(
@@ -1721,7 +1722,9 @@ def test_zvk_combined_dispatch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
 
     def run(source: Path, vlen: int) -> TestResult:
         assert vlen == 256 and os.environ["FROST_RETIRE_TRACE"] == "1"
-        assert os.environ["FROST_VERILATOR_EXTRA_ARGS"] == "-GVECTOR=1 -GVLEN=256"
+        assert os.environ["FROST_VERILATOR_EXTRA_ARGS"] == " ".join(
+            ("-GVECTOR=1", "-GVLEN=256", *suite_guard.BASE_RVV_ARGS)
+        )
         seen.append(source.name)
         return TestResult(source.stem, "Zvk", "SKIP" if source.name == skip else "PASS")
 
@@ -1896,6 +1899,24 @@ def test_zvk_verdict(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     assert result.status == "FAIL" and "Simulation error" in result.message
 
 
+@pytest.mark.parametrize(
+    "arguments",
+    [("--extensions", "Zcmop"), ("--test", "rv64i_m/Zcmop/src/c.mop.1-01.S")],
+)
+def test_link_dependent_signature_has_no_spike_pin(
+    arguments: tuple[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Reject both routes before the generator creates an unusable reference."""
+    generator = _reference_generator()
+    monkeypatch.setattr(sys, "argv", ["generate_references.py", *arguments])
+    with pytest.raises(SystemExit) as error:
+        generator.main()
+    assert error.value.code == 2
+    assert "target_reference.py" in capsys.readouterr().err
+
+
 def test_optional_vector_suite_matches_references() -> None:
     """The vector crypto tests have references and a matching reference build.
 
@@ -1993,9 +2014,58 @@ def check_source_inventory() -> None:
     assert Counter(
         c.outcome for c in cases if c.family == "vm_sv39" and c.tier == "ddr"
     ) == {
-        "PASS": 16,
-        "EXCLUDED": 20,
+        "PASS": 34,
+        "EXCLUDED": 2,
     }
+
+
+def test_half_precision_operand_size(tmp_path: Path) -> None:
+    """Use exactly one FLEN slot per half, even between wider operands."""
+    src = tmp_path / "operands.S"
+    src.write_text(
+        "NAN_BOXED(0,16,FLEN)\n"
+        "NAN_BOXED(32769,16,FLEN)\n"
+        "NAN_BOXED(0x7f7fffff139095039,32,FLEN)\n"
+        "NAN_BOXED(0x7fff,16,FLEN)\n"
+        "NAN_BOXED(0,32,FLEN)\n"
+        "NAN_BOXED(0,64,FLEN)\n"
+    )
+    prepare = _reference_generator().source_text
+    prepared = prepare(src, counted_zvk=False)
+    assert prepared == (
+        "NAN_BOXED(0xffff0000,32,FLEN)\n"
+        "NAN_BOXED(0xffff8001,32,FLEN)\n"
+        "NAN_BOXED(0x7f7fffff,32,FLEN)\n"
+        "NAN_BOXED(0xffff7fff,32,FLEN)\n"
+        "NAN_BOXED(0,32,FLEN)\n"
+        "NAN_BOXED(0,64,FLEN)\n"
+    )
+    src.write_text(prepared)
+    assert prepare(src, counted_zvk=False) == prepared
+    src.write_text("NAN_BOXED(65536,16,FLEN)\n")
+    with pytest.raises(ValueError, match="16-bit"):
+        prepare(src, counted_zvk=False)
+
+
+@pytest.mark.parametrize(
+    ("source", "results"),
+    [
+        # b1 starts with +0, -0, +2**-24 and -2**-24.
+        ("fcvt.d.h_b1", (0, 1 << 63, 0x3E70000000000000, 0xBE70000000000000)),
+        ("fclass_b1", (16, 8, 32, 4)),
+        ("fcvt.w.h_b1", (0, 0)),
+        # b22 begins with 0x3249 and 0x35b7, widened exactly to boxed singles.
+        ("fcvt.s.h_b22", (0xFFFFFFFF3E492000, 0xFFFFFFFF3EB6E000)),
+    ],
+)
+def test_boxed_half_results(source: str, results: tuple[int, ...]) -> None:
+    """Catch bad input shared by Spike and RTL without needing the submodule."""
+    path = REFERENCES_DIR / "rv32i_m/Zfh" / f"{source}-01.reference_output"
+    words = [int(w, 16) for w in load_reference(path)]
+    # Skip the 64-bit canary. Each result and its FCSR occupy two words each.
+    for i, result in enumerate(results):
+        start = 2 + 4 * i
+        assert words[start : start + 4] == [result & 0xFFFFFFFF, result >> 32, 0, 0]
 
 
 def test_reviewed_b15_references() -> None:
@@ -2147,13 +2217,13 @@ def test_arch_compliance_ci_coverage(mem_config: str, excluded: set[str]) -> Non
         assert all(files.values())
         assert (
             sum(len(src) for ext, src in files.items() if ext not in DDR_ONLY)
-            == {"bram": 717, "ddr": 396}[mem_config]
+            == {"bram": 747, "ddr": 426}[mem_config]
         )
         if mem_config == "ddr":
             check_source_inventory()
             assert {ext: len(files[ext]) for ext in DDR_ONLY} == {
                 "b15": 9,
-                "vm_sv39": 16,
+                "vm_sv39": 34,
                 "Zfa_H": 1,
             }
         suite_guard.check_pin(suite_guard.ACT, ARCH_TEST_DIR)
@@ -2177,7 +2247,7 @@ def test_arch_compliance_ci_coverage(mem_config: str, excluded: set[str]) -> Non
                 for src in paths
             }
             routed = {SUITE_ROOT / name for name in extra}
-            assert len(ordinary | routed) == 422
+            assert len(ordinary | routed) == 452
             assert routed <= {
                 src
                 for ext in ("F", "D")
@@ -2305,8 +2375,6 @@ def test_cached_block_controls(cached_memory: Any, kind: str) -> None:
     cpu, memory = bytearray(ref.DIRTY), bytearray(ref.COLD)
     if kind == "zero":
         cpu[64:128] = bytes(64)
-    elif kind == "inval":
-        cpu[64:128] = memory[64:128]
     else:
         memory[64:128] = cpu[64:128]
     ref.check_block(kind, cpu, memory)
@@ -2415,7 +2483,7 @@ def test_vector_crypto_firmware_seeding(vector_oracle: Any) -> None:
         rf"uint64_tseed={hex_literal}[uU][lL]{{2}};"
         r"for\(unsignedw=0;w<3\*16;w\+\+\)"
         r"IMG\(IMAGES_BASE\)\[w\]=vt_rand\(&seed\);"
-        r"#ifdefARCH_VLENarch_cases\(\);#endif",
+        r"#ifdefARCH_VLENif\(g_words!=ARCH_VLEN/32\)\{[^{}]*\}arch_cases\(\);#endif",
         main,
     )
     assert seed_loop is not None, (
@@ -2487,7 +2555,7 @@ def test_vector_crypto_firmware_answers(vector_oracle: Any) -> None:
         ], name
 
 
-@pytest.mark.parametrize("bits", (32, 64, 128, 256))
+@pytest.mark.parametrize("bits", (32, 64, 128, 256, 512))
 def test_vector_minimum(vector_oracle: Any, bits: int) -> None:
     """Boundary fixtures include widths below the minimum RTL configuration."""
     exact = [bits // sew for sew in (8, 16, 32, 64)]
@@ -2571,23 +2639,47 @@ def test_vector_profile_signature(vector_oracle: Any, profile: str, width: int) 
     }
     assert {"restart-CH", "restart-CL", "restart-MS"} <= expected.keys()
     assert len(set(expected.values())) == len(expected) == case["results"] == 16
+    assert case["vlenb"] == width // 8
+    assert case["vlmax_m1"] == [width // sew for sew in vector_oracle.SEWS]
+    assert case["illegal_groups"] == (15 if width == 128 else 12)
+
+
+@pytest.mark.parametrize("width", (128, 256, 512))
+def test_vector_profile_result_images(vector_oracle: Any, width: int) -> None:
+    """The signature reader rejects any corrupt or omitted result word."""
+    expected = vector_oracle.expected_results(width)
     fields = [
-        1 << 21,
-        case["vlenb"],
-        *case["vlmax_m1"],
-        case["illegal_groups"],
-        case["results"],
+        0x800000000034112F,
+        width // 8,
+        *(width // sew for sew in vector_oracle.SEWS),
+        15 if width == 128 else 12,
+        16,
     ]
-    words = [word for value in fields for word in (value, 0)]
+    record_words = 16 if width == 512 else 8
+    words = [word for value in fields for word in (value & 0xFFFFFFFF, value >> 32)]
     for result in expected.values():
-        words.extend((result >> shift) & 0xFFFFFFFF for shift in range(0, 256, 32))
+        words.extend(
+            (result >> shift) & 0xFFFFFFFF for shift in range(0, 32 * record_words, 32)
+        )
     assert "checked 16 results" in vector_oracle.verify(words, width)
+    for bit in range(64):
+        broken = words.copy()
+        broken[bit // 32] ^= 1 << (bit % 32)
+        with pytest.raises(AssertionError, match="misa"):
+            vector_oracle.verify(broken, width)
+    with pytest.raises(AssertionError, match="misa"):
+        vector_oracle.verify(words, width, perf_counters=True)
+    profiled = words.copy()
+    profiled[0] |= 1 << 23
+    vector_oracle.verify(profiled, width, perf_counters=True)
     for index, name in enumerate(expected):
-        for word in range(8):
+        for word in range(record_words):
             broken = words.copy()
-            broken[16 + 8 * index + word] ^= 1
+            broken[16 + record_words * index + word] ^= 1
             with pytest.raises(AssertionError, match=f"{name}: got"):
                 vector_oracle.verify(broken, width)
+    with pytest.raises(AssertionError, match="signature size"):
+        vector_oracle.verify(words[:-1], width)
     for offset in (0, 2, 4, 6, 8, 10, 12, 14):
         broken = words.copy()
         broken[offset] = 0
@@ -2609,7 +2701,6 @@ class TestArchCompliance:
         Parametrized by extension (not individual test) for manageable pytest output.
         The memory config defaults to ddr; override with FROST_ARCH_MEM_CONFIG.
         """
-        os.environ["SIM"] = "verilator"
         mem_config = os.environ.get("FROST_ARCH_MEM_CONFIG", DEFAULT_MEM_CONFIG)
         with capsys.disabled():
             print(
@@ -2622,6 +2713,48 @@ class TestArchCompliance:
         if failed:
             msg = "\n".join(f"  {r.test_name}: {r.message}" for r in failed)
             pytest.fail(f"{len(failed)} arch test(s) failed:\n{msg}")
+
+
+@pytest.mark.parametrize("ambient_sim", [None, "icarus"])
+def test_arch_simulator_setting_is_child_only(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: Any,
+    ambient_sim: str | None,
+) -> None:
+    """The arch entry point selects Verilator without changing the caller's SIM."""
+    module = sys.modules[__name__]
+    monkeypatch.setattr(os, "environ", {})
+    if ambient_sim is not None:
+        monkeypatch.setenv("SIM", ambient_sim)
+    monkeypatch.setattr(module, "TESTS_DIR", tmp_path)
+    monkeypatch.setattr(module, "ARCH_TEST_APP_DIR", tmp_path / "app")
+    monkeypatch.setattr(module, "SIGNATURE_FILE", tmp_path / "signature")
+    monkeypatch.setattr(module, "signature_location", lambda _: (0x1000, 4))
+    monkeypatch.setattr(module, "record_run", lambda _: None)
+    monkeypatch.setattr(CocotbRunner, "_get_sim_build_dir", lambda *_: tmp_path)
+    monkeypatch.setattr(CocotbRunner, "_verilator_needs_rebuild", lambda *_: False)
+    monkeypatch.setattr(
+        CocotbRunner, "_update_verilator_toplevel_marker", lambda *_: None
+    )
+
+    def sim(
+        command: list[str], *, env: dict[str, str], timeout: int
+    ) -> subprocess.CompletedProcess[str]:
+        assert env["SIM"] == "verilator"
+        assert os.environ.get("SIM") == ambient_sim
+        return subprocess.CompletedProcess(command, 0)
+
+    def extension(extension: str, *, mem_config: str) -> list[Any]:
+        assert os.environ.get("SIM") == ambient_sim
+        result = run_simulation()
+        assert result is not None and result.returncode == 0
+        return []
+
+    monkeypatch.setattr(module, "run_in_process_group", sim)
+    monkeypatch.setattr(module, "run_extension_tests", extension)
+    TestArchCompliance().test_arch_compliance("I", capsys)
+    assert os.environ.get("SIM") == ambient_sim
 
 
 # =============================================================================

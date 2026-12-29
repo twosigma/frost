@@ -8,12 +8,15 @@
     (INT 16, MUL 4, FP 6, MEM 8), the eight-entry load queue, the sixteen-entry
     store queue and the four-entry vector memory table (VMT) in parallel. Each
     station issues independently. INT issues up to two operations per cycle to
-    two ALUs (with branches and JALR on pipe 0 and pipe 1 scanning the low eight
-    entries). MUL feeds integer and carry-less multiply, a radix-8 divider and
-    vector configuration (vset* on CDB slot 5). FP feeds a seven-stage FMA pipeline
-    (add, subtract, multiply and FMA with a 16-entry result FIFO and one-cycle
-    early forward wakeup to FP RS), a radix-16 divider and an FP engine for
-    square root, conversions and misc operations; MEM feeds address generation
+    two ALUs. Pipe 0 takes the oldest ready branch or JALR when available and
+    otherwise takes the oldest ready entry. Pipe 1 picks the oldest ready
+    non-branch across all 16 entries, excluding the pipe 0 pick. The second
+    ALU can buffer two denied completions. MUL feeds
+    integer and carry-less multiply, a radix-16 divider and vector configuration
+    (vset* on CDB slot 5). The seven-stage FMA and two-stage miscellaneous
+    pipelines share a 16-entry result FIFO, early FP wakeup and CDB slot 6.
+    The divide and square-root unit and the conversion and rounding engine
+    return on slot 4. MEM feeds address generation
     and the Sv39 DMMU (16-entry DTLB, resident-hit and Bare bypass, backed by the
     shared 2,048-entry four-way L2 TLB with a 32-entry superpage side array and
     pointer-walk-cache PTW). The load queue holds a 512-entry, eight-byte L0
@@ -33,8 +36,8 @@
     and commit marks the entry retired. Serializing instructions and precise
     uncached stores hold the ROB head. A hardware misaligned-access engine
     assists misaligned cached DDR ops at commit. Conditional branches, JALs and
-    JALRs can recover early. A staged JAL can launch while behind the ROB head,
-    after older branches and JALRs resolve and the recovery payload is free.
+    JALRs can recover early. A staged JAL can launch behind the ROB head while
+    older checkpoints are unresolved, when the recovery payload is free.
     Mispredictions still pending at retirement recover at commit. Matching A
     and S badges mark allocation and store-release paths. Arrows do not imply
     pipeline latency.
@@ -54,8 +57,8 @@
         forward wakeups, direct buffered-store ROB completion, DMMU and LQ/SQ
         with VMT range holds.
       hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/{int_muldiv_shim,fp_shim}.sv:
-        MUL/CLMUL/DIV/vec_cfg_unit (slot 5) and 7-stage fp_fma_pipe (slot 6) /
-        radix-16 fp_div_unit / fp_engine (slot 4) with forward wake.
+        MUL/CLMUL/DIV/vec_cfg_unit (slot 5). The 7-stage fp_fma_pipe and fast
+        FP pipeline share slot 6. fp_div_unit and fp_engine share slot 4.
       hw/rtl/cpu_and_mem/cpu/tomasulo/cdb_arbiter/cdb_arbiter.sv:
         8-slot two-lane fixed-priority arbiter.
       hw/rtl/cpu_and_mem/cpu/mmu/{dmmu,l2tlb,ptw}.sv:
@@ -210,21 +213,21 @@
     <text x="141" y="520" class="label">ALU ×2</text>
     <text x="141" y="547" class="xs">Branch / JALR</text>
     <text x="141" y="569" class="xs">on pipe 0</text>
-    <text x="141" y="595" class="xs">Pipe 1: low 8</text>
+    <text x="141" y="595" class="xs">Pipe 1 scans 16</text>
     <text x="141" y="622" class="xs accent-violet">Slots 0, 7</text>
 
     <rect x="222" y="490" width="134" height="154" rx="10" class="execution"/>
     <text x="289" y="520" class="label">MUL / DIV</text>
     <text x="289" y="547" class="xs">MUL / CLMUL</text>
-    <text x="289" y="569" class="xs">Radix-8 div</text>
+    <text x="289" y="569" class="xs">Radix-16 div</text>
     <text x="289" y="595" class="xs">vset* (vec cfg)</text>
     <text x="289" y="622" class="xs accent-violet">Slots 1, 2, 5</text>
 
     <rect x="404" y="490" width="276" height="154" rx="10" class="execution"/>
-    <text x="542" y="518" class="label">FP units (3) · fp_shim</text>
-    <text x="542" y="544" class="xs">7-stage FMA · add / sub / mul</text>
+    <text x="542" y="518" class="label">Scalar FP · fp_shim</text>
+    <text x="542" y="544" class="xs">7-stage FMA · 2-stage fast FP</text>
     <text x="542" y="566" class="xs">16-entry pipe FIFO · fwd wake</text>
-    <text x="542" y="592" class="xs">Radix-16 div · FP engine (sqrt/cvt)</text>
+    <text x="542" y="592" class="xs">Div / sqrt · convert / round</text>
     <text x="542" y="622" class="xs accent-violet">Slot 4 (eng/div) · Slot 6 (pipe)</text>
 
     <rect x="764" y="490" width="360" height="134" rx="10" class="memory"/>

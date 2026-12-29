@@ -466,3 +466,38 @@ async def test_no_fetch_refill_waits_for_own_writeback(dut: Any) -> None:
             await b.response(write[2])
         await b.step(20)
         assert not b.live and not expected and len(b.down) == 6
+
+
+@cocotb.test()
+async def test_invalidate_all_drains_mixed_fills(dut: Any) -> None:
+    """Drain an error and a good fill, then invalidate even the late install."""
+    b = Bench(dut)
+    await b.reset()
+    await b.request(0x1000, 1)
+    good = await b.wait_down(1)
+    await b.request(0x1060, 2)
+    bad = await b.wait_down(2)
+    dut.i_invalidate_all.value = 1
+    await b.response(bad[2], error=True)
+    for _ in range(12):
+        assert not dut.o_maint_busy.value
+        assert not dut.o_up_req_ready.value
+        await b.step()
+    assert [(tag, error) for tag, _, error in b.up] == [(2, 1)]
+    await b.response(good[2], data=0xA5A5)
+    for _ in range(80):
+        if dut.o_maint_busy.value:
+            break
+        await b.step()
+    else:
+        raise AssertionError("invalidate did not start after the fill drained")
+    assert b.up[1:] == [(1, 0xA5A5, 0)]
+    dut.i_invalidate_all.value = 0
+    await b.step()
+    await b.request(0x1000, 3)
+    retry = await b.wait_down(3)
+    assert retry[:2] == (0, 0x1000)
+    await b.response(retry[2], data=0x5A5A)
+    await b.step(24)
+    assert b.up[2:] == [(3, 0x5A5A, 0)]
+    assert not dut.o_fatal_error.value

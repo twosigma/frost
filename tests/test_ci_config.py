@@ -17,7 +17,9 @@
 from __future__ import annotations
 
 import ast
+from dataclasses import replace
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -225,8 +227,21 @@ def test_default_profiles_pass_validation() -> None:
                     sail_config="verif/testrig/sail_custom.json",
                 ),
             ),
-            "custom sail_config",
+            "missing sail_config",
             id="custom-sail-config-enabled",
+        ),
+        pytest.param(
+            (
+                ci_config.ConfigProfile(
+                    name="a",
+                    display_name="A",
+                    tier=0,
+                    enabled=True,
+                    sail_config="verif/testrig/sail_frost_vlen256.json",
+                ),
+            ),
+            "must use default sail_config",
+            id="tier0-non-default-sail-config",
         ),
         pytest.param(
             (
@@ -508,6 +523,7 @@ def test_stage1_and_stage3_synthetic_profiles_validate() -> None:
             tier=1,
             enabled=True,
             verilator_extra_args=("-GRVY=0",),
+            sail_config="verif/testrig/sail_frost_vlen256.json",
             supports_vector=True,
             identity_check=True,
         ),
@@ -525,6 +541,21 @@ def test_stage1_and_stage3_synthetic_profiles_validate() -> None:
     assert ci_config.default_profile(stage3).name == "rvy-hybrid"
     sec3 = ci_config.secondary_profile(stage3)
     assert sec3 is not None and sec3.name == "non-rvy"
+
+    bad_stage3 = (
+        ci_config.ConfigProfile(
+            name="rvy-hybrid",
+            display_name="RVY hybrid",
+            tier=0,
+            enabled=True,
+            sail_config="verif/testrig/sail_frost_vlen256.json",
+            supports_vector=True,
+        ),
+        stage3[1],
+        stage3[2],
+    )
+    with pytest.raises(ValueError, match="must use default sail_config"):
+        ci_config.validate_profiles(bad_stage3)
 
 
 def test_identity_normalization_ignores_verilator_locations_preserves_user_strings() -> (
@@ -655,6 +686,7 @@ def test_tier1_non_rtl_closure_covers_ddr_runtime_inputs() -> None:
     # and hw/sim/native/Makefile.
     makefile_text = (identity.ROOT / "tests/Makefile").read_text("utf-8")
     for rel in (
+        "hw/sim/ddr_line_monitor.sv",
         "hw/sim/sim_assertions.cpp",
         "hw/sim/fp_softfloat_ref.c",
         "hw/sim/frost_cocotb_visibility.vlt",
@@ -667,6 +699,7 @@ def test_tier1_non_rtl_closure_covers_ddr_runtime_inputs() -> None:
     native_makefile_text = (identity.ROOT / "hw/sim/native/Makefile").read_text("utf-8")
     for rel in (
         *identity.NATIVE_NON_RTL_FILES,
+        "hw/sim/ddr_line_monitor.sv",
         "hw/sim/sim_assertions.cpp",
         "hw/sim/fix_verilator_mtask_ids.py",
     ):
@@ -675,11 +708,13 @@ def test_tier1_non_rtl_closure_covers_ddr_runtime_inputs() -> None:
             assert rel in native_makefile_text, rel
 
     # Every local repo Python module directly imported by the DDR runtime stack.
-    local_py = {
-        p.stem: p.relative_to(identity.ROOT).as_posix()
-        for base in ("tests", "verif", "sw/apps", "fpga/common")
-        for p in (identity.ROOT / base).glob("*.py")
-    }
+    local_py: dict[str, str] = {}
+    for base in ("tests", "verif", "sw/apps", "fpga/common"):
+        for path in (identity.ROOT / base).glob("*.py"):
+            relative = path.relative_to(identity.ROOT)
+            qualified = ".".join(relative.with_suffix("").parts)
+            local_py[path.stem] = relative.as_posix()
+            local_py[qualified] = relative.as_posix()
     runtime_roots = (
         identity.ROOT / "tests/test_run_cocotb.py",
         identity.ROOT / "tests/conftest.py",
@@ -695,9 +730,10 @@ def test_tier1_non_rtl_closure_covers_ddr_runtime_inputs() -> None:
         for node in ast.walk(tree):
             names: list[str] = []
             if isinstance(node, ast.Import):
-                names = [a.name.split(".")[0] for a in node.names]
+                names = [alias.name for alias in node.names]
             elif isinstance(node, ast.ImportFrom) and node.module:
-                names = [node.module.split(".")[0]]
+                names = [node.module]
+                names.extend(f"{node.module}.{alias.name}" for alias in node.names)
             for mod in names:
                 if mod in local_py:
                     assert local_py[mod] in covered, (src.name, local_py[mod])
@@ -758,6 +794,24 @@ def _make_git_repo_for_non_rtl(tmp_path: Path) -> Path:
         _git(repo, "update-index", "--add", "--cacheinfo", f"160000,{sub_sha},{sub}")
     _git(repo, "commit", "-q", "-m", "base")
     return repo
+
+
+@pytest.mark.parametrize("subdirectory", ["hw", "hw/sim", "hw/sim/native"])
+def test_native_harness_rejects_symlinked_root_chain(
+    tmp_path: Path, subdirectory: str
+) -> None:
+    """Reject relocation of the harness tree through a directory symlink."""
+    repo = _make_git_repo_for_non_rtl(tmp_path)
+    assert identity.digest_native_harness_sources(repo)
+    original = repo / subdirectory
+    moved = tmp_path / "moved"
+    original.rename(moved)
+    original.symlink_to(moved, target_is_directory=True)
+
+    with pytest.raises(
+        ValueError, match=re.escape(f"symlinked native directory: {original}")
+    ):
+        identity.digest_native_harness_sources(repo)
 
 
 def _attempt(
@@ -896,6 +950,17 @@ def test_identity_digest_multi_model_and_fail_closed(tmp_path: Path) -> None:
         != base_key
     )
 
+    # Changing only the filter Make include must invalidate a passing result.
+    (repo / "tests/cocotb_test_filter.mk").write_text(
+        "# updated filter recipe\n", encoding="utf-8"
+    )
+    _git(repo, "add", "tests/cocotb_test_filter.mk")
+    _git(repo, "commit", "-q", "-m", "edit filter include")
+    filter_non_rtl = identity.tier1_non_rtl_inputs_digest(
+        repo, matrix, app_dirs=["hello_world"], test_names=["hello_world"]
+    )
+    assert filter_non_rtl != base_non_rtl
+
     # App source, compiler helper, runtime tree, budget, and submodule edits all bust digest.
     (repo / "sw/apps/hello_world/main.c").write_text(
         "int main(void) { return 1; }\n", encoding="utf-8"
@@ -905,17 +970,18 @@ def test_identity_digest_multi_model_and_fail_closed(tmp_path: Path) -> None:
     app_non_rtl = identity.tier1_non_rtl_inputs_digest(
         repo, matrix, app_dirs=["hello_world"], test_names=["hello_world"]
     )
-    assert app_non_rtl != base_non_rtl
+    assert app_non_rtl != filter_non_rtl
 
-    (repo / "sw/apps/compile_app.py").write_text(
-        "# compiler change\n", encoding="utf-8"
-    )
-    _git(repo, "add", "sw/apps/compile_app.py")
-    _git(repo, "commit", "-q", "-m", "edit compile_app")
-    compile_non_rtl = identity.tier1_non_rtl_inputs_digest(
-        repo, matrix, app_dirs=["hello_world"], test_names=["hello_world"]
-    )
-    assert compile_non_rtl != app_non_rtl
+    helper_non_rtl = app_non_rtl
+    for helper in ("sw/apps/compile_app.py", "fpga/common/zvvm.py"):
+        (repo / helper).write_text("# build settings change\n", encoding="utf-8")
+        _git(repo, "add", helper)
+        _git(repo, "commit", "-q", "-m", f"edit {helper}")
+        previous = helper_non_rtl
+        helper_non_rtl = identity.tier1_non_rtl_inputs_digest(
+            repo, matrix, app_dirs=["hello_world"], test_names=["hello_world"]
+        )
+        assert helper_non_rtl != previous, helper
 
     (repo / "tests/native_result.py").write_text(
         "COREMARK_CHECK_CYCLES = 513\n", encoding="utf-8"
@@ -925,7 +991,7 @@ def test_identity_digest_multi_model_and_fail_closed(tmp_path: Path) -> None:
     native_res_non_rtl = identity.tier1_non_rtl_inputs_digest(
         repo, matrix, app_dirs=["hello_world"], test_names=["hello_world"]
     )
-    assert native_res_non_rtl != compile_non_rtl
+    assert native_res_non_rtl != helper_non_rtl
 
     (repo / "hw/sim/sim_assertions.cpp").write_text(
         "// updated assertion hook\n", encoding="utf-8"
@@ -1361,6 +1427,7 @@ def test_tier1_identity_resolves_native_and_cocotb_in_both_native_modes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Tier-1 identity covers every shared and local cocotb/native model for native=0 and 1."""
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 8, raising=False)
     for supports_vector in (False, True):
         profiles = _synthetic_hybrid_profiles(supports_vector=supports_vector)
         profile = ci_config.secondary_profile(profiles)
@@ -1392,6 +1459,10 @@ def test_tier1_identity_resolves_native_and_cocotb_in_both_native_modes(
             )
             covered_keys = set(resolved.cocotb_models) | set(resolved.native_models)
             assert covered_keys == consumed_keys
+            for row in prog_consumers.values():
+                for model in ci_sim_models.local_lookup(row):
+                    assert model["key"] in resolved.cocotb_models
+                    assert model["key"] not in resolved.native_models
             assert set(resolved.cocotb_models).isdisjoint(set(resolved.native_models))
 
             sim_native = {
@@ -1400,14 +1471,17 @@ def test_tier1_identity_resolves_native_and_cocotb_in_both_native_modes(
                 for m in bundle["models"]
                 if "native" in m
             }
+            # The three 64 KiB L1I programs share one additional hardware
+            # sweep configuration in both native modes.
+            # Vector jobs also separate standard and matrix vtype profiles.
             if native_flag == "1":
                 assert len(resolved.native_models) == 2
                 assert resolved.native_models == sim_native
-                assert len(resolved.cocotb_models) == (25 if supports_vector else 24)
+                assert len(resolved.cocotb_models) == (26 if supports_vector else 24)
             else:
                 assert resolved.native_models == {}
                 assert sim_native == {}
-                assert len(resolved.cocotb_models) == (26 if supports_vector else 25)
+                assert len(resolved.cocotb_models) == (27 if supports_vector else 25)
 
             # Typed payloads carrying explicit native entries in either "models"
             # or "native_models" reconcile identically.
@@ -1660,6 +1734,7 @@ def test_tier1_identity_native_mutations_bust_digest_and_prevent_false_skip(
         "hw/sim/native/frost_native.vlt",
         "hw/sim/native/frost_native_random_start.vlt",
         "hw/sim/native/tag_adapter.h",
+        "hw/sim/ddr_line_monitor.sv",
     ):
         target = repo / rel
         target.write_text(f"// mutated {rel}\n", encoding="utf-8")
@@ -1787,35 +1862,75 @@ def test_tier1_identity_fails_closed_on_unrecognized_or_mismatched_descriptors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Unknown descriptors, spec tampering, flag drift, and missing specs fail closed."""
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 8, raising=False)
     native_key, native_spec = _sample_native_spec()
 
     # Unrecognized or malformed descriptors fail closed in both parser and elaborator.
-    bad_entries: list[object] = [
-        {"key": "rvv-256", "vlen": 256},
-        {"key": "unknown-1", "custom": {"a": "b"}},
-        {"key": "missing-payload"},
-        {"key": native_key, "config": {"TOPLEVEL": "frost"}, "native": native_spec},
-        {"key": "a" * 24, "config": {"TOPLEVEL": "frost"}, "extra": 1},
-        {"key": native_key, "native": native_spec, "extra": 1},
-        {"key": "wrong-native-key", "native": native_spec},
-        {"key": native_key, "native": {**native_spec, "unknown_field": 1}},
-        {
-            "key": native_key,
-            "native": {k: v for k, v in native_spec.items() if k != "cxx"},
-        },
-        {"key": native_key, "native": {**native_spec, "threads": 0}},
-        {"key": native_key, "native": {**native_spec, "assertions": True}},
-        {"key": native_key, "native": {**native_spec, "cxx": " clang++ "}},
+    bad_descriptor = "unsupported or malformed model descriptor"
+    bad_entries: list[tuple[dict[str, object], str]] = [
+        ({"key": "rvv-256", "vlen": 256}, bad_descriptor),
+        ({"key": "unknown-1", "custom": {"a": "b"}}, bad_descriptor),
+        ({"key": "missing-payload"}, bad_descriptor),
+        (
+            {"key": native_key, "config": {"TOPLEVEL": "frost"}, "native": native_spec},
+            bad_descriptor,
+        ),
+        (
+            {"key": "a" * 24, "config": {"TOPLEVEL": "frost"}, "extra": 1},
+            bad_descriptor,
+        ),
+        ({"key": native_key, "native": native_spec, "extra": 1}, bad_descriptor),
+        (
+            {"key": "wrong-native-key", "native": native_spec},
+            "native model key mismatch",
+        ),
+        (
+            {"key": native_key, "native": {**native_spec, "unknown_field": 1}},
+            "unexpected=['unknown_field']",
+        ),
+        (
+            {
+                "key": native_key,
+                "native": {k: v for k, v in native_spec.items() if k != "cxx"},
+            },
+            "missing=['cxx']",
+        ),
+        (
+            {"key": native_key, "native": {**native_spec, "threads": 0}},
+            "field 'threads' must be >= 1",
+        ),
+        (
+            {"key": native_key, "native": {**native_spec, "assertions": True}},
+            "field 'assertions' must be a non-negative int",
+        ),
+        (
+            {"key": native_key, "native": {**native_spec, "cxx": " clang++ "}},
+            "non-normalized cxx",
+        ),
     ]
-    for bad in bad_entries:
-        with pytest.raises(ValueError):
+    work = tmp_path / "work"
+    for bad, diagnostic in bad_entries:
+        with pytest.raises(ValueError, match=re.escape(diagnostic)):
             identity.parse_model_configs_payload([bad])
-        with pytest.raises(ValueError):
-            identity.elaborate_all_models([bad], tmp_path / "work")  # type: ignore[list-item]
+        with pytest.raises(ValueError, match=re.escape(diagnostic)):
+            identity.elaborate_all_models(
+                [bad],
+                work,
+                elaborator=lambda *_: pytest.fail(
+                    "invalid cocotb model reached elaboration"
+                ),
+                native_elaborator=lambda *_: pytest.fail(
+                    "invalid native model reached elaboration"
+                ),
+            )
+        assert not work.exists()
 
     # Unknown top-level keys and duplicate model keys fail closed.
     with pytest.raises(ValueError, match="top-level keys"):
         identity.parse_model_configs_payload({"models": [], "rvv_models": []})
+    for field in ("apps", "tests"):
+        with pytest.raises(ValueError, match=f"'{field}' must be a list of strings"):
+            identity.parse_model_configs_payload({"models": [], field: ["valid", 42]})
     with pytest.raises(ValueError, match="duplicate"):
         identity.parse_model_configs_payload(
             {
@@ -1906,8 +2021,17 @@ def test_tier1_identity_fails_closed_on_unrecognized_or_mismatched_descriptors(
             env={"FROST_NATIVE_BENCHMARKS": "0"},
         )
 
-    # Symlink under hw/sim/native/ and missing required native file fail closed.
+    # Symlinks in or at the native source directory and missing files fail closed.
     sym_repo = _make_git_repo_for_non_rtl(tmp_path / "sym")
+    native = sym_repo / "hw/sim/native"
+    moved = tmp_path / "native-sources"
+    for directory in (native, native.parent, native.parent.parent):
+        directory.rename(moved)
+        directory.symlink_to(moved, target_is_directory=True)
+        with pytest.raises(ValueError, match="symlinked native directory"):
+            identity.digest_native_harness_sources(sym_repo)
+        directory.unlink()
+        moved.rename(directory)
     (sym_repo / "hw/sim/native/evil.h").symlink_to(sym_repo / "hw/sim/native/main.cpp")
     with pytest.raises(ValueError, match="symlinked"):
         identity.digest_native_harness_sources(sym_repo)
@@ -2068,6 +2192,7 @@ def test_tier1_identity_cli_compute_end_to_end_both_native_modes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """CLI compute covers all cocotb + native models under native=1 and cocotb-only under 0."""
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 8, raising=False)
     profiles = _synthetic_hybrid_profiles(supports_vector=False)
     orig_resolve = ci_config.resolve_profile
     monkeypatch.setattr(
@@ -2123,31 +2248,30 @@ def test_tier1_identity_cli_compute_end_to_end_both_native_modes(
         matrix_file.write_text(
             json.dumps(sec["tier1_verilator_matrix"]), encoding="utf-8"
         )
-        rc = identity.main(
-            [
-                "compute",
-                "--profile",
-                "rvy-hybrid",
-                "--tools-id",
-                "image-" + "a" * 64,
-                "--model-configs-file",
-                str(models_file),
-                "--verilator-matrix-file",
-                str(matrix_file),
-                "--main-lifetime",
-                "1000",
-                "--main-block",
-                "100",
-                "--verilator-version",
-                "5.054",
-                "--workers",
-                "2",
-                "--image-root",
-                "/workspace",
-                "--output-file",
-                str(out_file),
-            ]
-        )
+        command = [
+            "compute",
+            "--profile",
+            "rvy-hybrid",
+            "--tools-id",
+            "image-" + "a" * 64,
+            "--model-configs-file",
+            str(models_file),
+            "--verilator-matrix-file",
+            str(matrix_file),
+            "--main-lifetime",
+            "1000",
+            "--main-block",
+            "100",
+            "--verilator-version",
+            "5.054",
+            "--workers",
+            "2",
+            "--image-root",
+            "/workspace",
+            "--output-file",
+            str(out_file),
+        ]
+        rc = identity.main(command)
         assert rc == 0
         parsed_out = dict(
             line.split("=", 1)
@@ -2163,4 +2287,127 @@ def test_tier1_identity_cli_compute_end_to_end_both_native_modes(
             assert len(seen_cocotb) == 25
             assert len(seen_native) == 0
 
+            # Keep every other input fixed. Only --root's Sail base changes.
+            monkeypatch.setattr(
+                identity, "tier1_non_rtl_inputs_digest", lambda *args, **kwargs: "same"
+            )
+            sail = tmp_path / profiles[1].sail_config
+            sail.parent.mkdir(parents=True)
+            keys = []
+            for value in (1, 2, 1):
+                sail.write_text(json.dumps({"probe": value}))
+                out_file.unlink()
+                assert identity.main([*command, "--root", str(tmp_path)]) == 0
+                values = dict(
+                    line.split("=", 1) for line in out_file.read_text().splitlines()
+                )
+                keys.append(values["identity_key"])
+            assert keys[0] == keys[2] != keys[1]
+            sail.unlink()
+            with pytest.raises(ValueError, match="sail_config"):
+                identity.main([*command, "--root", str(tmp_path)])
+
     assert outputs["1"]["identity_key"] != outputs["0"]["identity_key"]
+
+
+def test_profile_sail_file_reaches_runner_and_identity(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Follow the selected file through matrix selection, TestRIG and reuse."""
+    import ci_testrig
+    import test_testrig
+
+    directory = tmp_path / "verif" / "testrig"
+    directory.mkdir(parents=True)
+    config = test_testrig.load_sail_json(test_testrig.SAIL_CONFIG)
+    (directory / "sail_frost.json").write_text(json.dumps(config))
+    original = test_testrig.SAIL_CONFIG
+    overlay = original.with_name("sail_frost_wfi.json")
+    (directory / overlay.name).write_bytes(overlay.read_bytes())
+    path = directory / "custom.json"
+    config["probe"] = 37
+    path.write_text(json.dumps(config))
+    monkeypatch.setattr(ci_config, "__file__", str(tmp_path / "tests" / "ci_config.py"))
+    base, hybrid, purecap = ci_config.PROFILES
+    hybrid = replace(
+        hybrid,
+        enabled=True,
+        verilator_extra_args=("-GRVY=1",),
+        sail_config="verif/testrig/custom.json",
+    )
+    purecap = replace(
+        purecap,
+        enabled=True,
+        verilator_extra_args=("-GRVY=2",),
+        sail_config=hybrid.sail_config,
+    )
+    profiles = (base, hybrid, purecap)
+    push = ci_sim_plan.plan_secondary(profiles)
+    weekly = ci_sim_plan.plan_tier3(profiles)
+    resolve = ci_config.resolve_profile
+    monkeypatch.setattr(
+        ci_config, "resolve_profile", lambda: resolve(profiles=profiles)
+    )
+
+    def probe() -> int:
+        output = test_testrig.write_sail_config(31, tmp_path, wfi_mode=True)
+        actual = test_testrig.load_sail_json(output)
+        assert actual["probe"] == 37
+        assert any(
+            region["size"]["value"] == "0x80000000"
+            for region in actual["memory"]["regions"]
+        )
+        return 17
+
+    monkeypatch.setattr(test_testrig, "main", probe)
+    monkeypatch.delenv("FROST_CI_PROFILE", raising=False)
+    with pytest.raises(ValueError, match="requires FROST_CI_PROFILE"):
+        ci_testrig.main()
+    for matrix in (
+        push["tier1_testrig_matrix"],
+        weekly["tier3_testrig_matrix"],
+        weekly["tier2_weekly_matrix"],
+    ):
+        for row in matrix["include"]:
+            monkeypatch.setenv("FROST_CI_PROFILE", row["config_profile"])
+            monkeypatch.setenv("FROST_SAIL_CONFIG", row["sail_config"])
+            assert ci_testrig.main() == 17
+            assert test_testrig.SAIL_CONFIG == original
+    monkeypatch.setenv("FROST_SAIL_CONFIG", ci_config.DEFAULT_SAIL_CONFIG)
+    with pytest.raises(ValueError, match="disagrees"):
+        ci_testrig.main()
+
+    def key() -> str:
+        return identity.compute_identity_key(
+            hybrid,
+            tools_id="tools",
+            models_cpp_digests={"model": "cpp"},
+            non_rtl_digest="inputs",
+            main_lifetime="20",
+            main_block="2",
+        )
+
+    before = key()
+    config["probe"] = 42
+    path.write_text(json.dumps(config))
+    assert key() != before
+    assert ci_config.effective_build_signature(
+        hybrid
+    ) == ci_config.effective_build_signature(
+        replace(hybrid, sail_config=ci_config.DEFAULT_SAIL_CONFIG)
+    )
+    for invalid in (
+        "../custom.json",
+        "verif/testrig/../testrig/custom.json",
+        str(path),
+    ):
+        with pytest.raises(ValueError, match="sail_config"):
+            ci_config.validate_profiles((base, replace(hybrid, sail_config=invalid)))
+    with pytest.raises(ValueError, match="ordinary programs"):
+        ci_config.validate_profiles(
+            (base, replace(hybrid, software_abi="rv64y_purecap"))
+        )
+    with pytest.raises(ValueError, match="reserved"):
+        ci_config.validate_profile_env_mapping(
+            {"FROST_SAIL_CONFIG": hybrid.sail_config}
+        )

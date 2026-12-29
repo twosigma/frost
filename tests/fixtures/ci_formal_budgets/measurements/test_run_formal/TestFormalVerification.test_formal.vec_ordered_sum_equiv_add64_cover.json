@@ -1,8 +1,16 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_ordered_sum_equiv_add64_cover]": {
-    "seconds": 2,
-    "source": "local-fp16-shared-fma",
-    "memory_peak_bytes": 173767066,
-    "memory_source": "local-fp16-shared-fma-peaks"
+    "memory_peak_bytes": 289472512,
+    "memory_source": "local-vec-fp-transactions",
+    "observations": [
+      {
+        "seconds": 5.835,
+        "source": "local-vector-ordered-double",
+        "memory_peak_bytes": 190365696,
+        "memory_source": "local-vector-ordered-double"
+      }
+    ],
+    "seconds": 9.872,
+    "source": "local-vec-fp-transactions"
   }
 }

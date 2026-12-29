@@ -23,12 +23,14 @@
  * status reports completion. Fenced message passing checks explicit ordering.
  * The atomics case races LR/SC loops, AMOs and evictions of dirty lines
  * against engine writes to the same lines.
+ * Directed store cases check local loads during an independent store miss
+ * and alternating stores on both sides of replacement and a coherent fill.
  *
  * Buffers use fixed cached-DDR addresses in both memory tiers. Each case
  * checks data or completion behavior and contributes to <<PASS>> or <<FAIL>>.
- * A second pass repeats the copy, message-passing, AMO, abort and stress
- * cases with DMA_ENGINE_MODE_BURST, so each line moves as a four-beat AXI
- * burst; their names carry a _burst suffix.
+ * A second pass repeats copy, byte-masked fill, message-passing, AMO, abort
+ * and stress cases with DMA_ENGINE_MODE_BURST, so each line moves as a
+ * four-beat AXI burst. Their names carry a _burst suffix.
  */
 #include <stdint.h>
 
@@ -167,6 +169,200 @@ static void start_engine(uint32_t src,
 {
     dma_engine_setup(src, dst, len, mode | g_mode_extra, pattern, status_addr, status_value);
     dma_engine_start();
+}
+
+static void test_fill_byte_masks(void)
+{
+    static const struct {
+        uint32_t offset;
+        uint32_t length;
+    } cases[] = {
+        {12u, 3u * LINE_BYTES},      /* unaligned line, whole words */
+        {13u, 3u * LINE_BYTES},      /* byte start, word-multiple length */
+        {12u, 2u * LINE_BYTES + 7u}, /* word start, byte length */
+        {29u, 2u * LINE_BYTES + 6u}, /* byte start and length */
+        {31u, 2u * LINE_BYTES + 1u}, /* exclusive end on a line boundary */
+    };
+    const uint32_t pattern = 0x96ef34f8u;
+    const volatile uint8_t *const bytes = (const volatile uint8_t *) g_dst;
+    const uint32_t window = 6u * LINE_BYTES;
+    int ok = 1;
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        for (uint32_t w = 0; w < window / 4u; w++)
+            g_dst[w] = 0xa7a7a7a7u;
+        uint32_t first = LINE_BYTES + cases[i].offset;
+        uint32_t end = first + cases[i].length;
+        uint32_t status =
+            run_engine(0, pa(g_dst) + first, cases[i].length, DMA_ENGINE_MODE_FILL, pattern, 0, 0);
+        uint32_t lines = dma_engine_read(DMA_ENGINE_LINES);
+        __asm__ volatile("fence i, rw" ::: "memory");
+        dma_engine_ack();
+        if ((status & (DMA_ENGINE_STATUS_DONE | DMA_ENGINE_STATUS_ERROR)) !=
+                DMA_ENGINE_STATUS_DONE ||
+            lines != (end - 1u) / LINE_BYTES - first / LINE_BYTES + 1u) {
+            uart_printf("fill byte masks case=%u status=%x lines=%u\n", i, status, lines);
+            ok = 0;
+        }
+        for (uint32_t b = 0; b < window; b++) {
+            uint8_t want = 0xa7u;
+            if (b >= first && b < end) {
+                uint32_t word = pattern + (b / 4u - first / 4u);
+                want = (uint8_t) (word >> (8u * (b % 4u)));
+            }
+            uint8_t got = bytes[b];
+            if (got != want) {
+                uart_printf("fill byte masks case=%u byte=%u got=%x want=%x\n",
+                            i,
+                            b,
+                            (unsigned) got,
+                            (unsigned) want);
+                ok = 0;
+                break;
+            }
+        }
+    }
+    check("fill_byte_masks", ok);
+}
+
+static void test_local_store_install(void)
+{
+    volatile uint32_t *const cold = (volatile uint32_t *) (DDR_SCRATCH + 0x5000u);
+    volatile uint64_t *const hot = (volatile uint64_t *) (DDR_SCRATCH + 0x5040u);
+    const uint64_t guard = 0x751d9fc400000000ull;
+    int ok = 1;
+    *hot = guard;
+    hot[1] = ~guard;
+    *cold = 0;
+    for (unsigned round = 1; round <= 12; round++) {
+        /* Drop the cold line and bring the separate hot dword into L0. A
+         * word store to the hot line changes only its low half. Dependent
+         * loads sample that word while the cold store needs ownership. */
+        __asm__ volatile(".insn i 0x0f, 2, x0, %0, 2\n"
+                         "fence rw, rw"
+                         :
+                         : "r"(cold)
+                         : "memory");
+        (void) *hot;
+        uint32_t word = 0xc12e0000u | (round << 4);
+        uint32_t cold_word = 0x8d4e0000u | round;
+        uint64_t first, hit, forward, addr;
+        __asm__ volatile(
+            "sw %[cv], 0(%[cold])\n"
+            "sw %[v], 0(%[hot])\n"
+            "ld %[first], 0(%[hot])\n"
+            "andi %[addr], %[first], 8\n"
+            "add %[addr], %[addr], %[hot]\n"
+            "ld %[hit], 0(%[addr])\n"
+            "andi %[addr], %[hit], 8\n"
+            "add %[addr], %[addr], %[hot]\n"
+            "ld %[hit], 0(%[addr])\n"
+            "addi %[addr], %[hit], 1\n"
+            "sw %[addr], 0(%[hot])\n"
+            "lwu %[fwd], 0(%[hot])"
+            : [first] "=&r"(first), [hit] "=&r"(hit), [fwd] "=&r"(forward), [addr] "=&r"(addr)
+            : [cold] "r"(cold), [hot] "r"(hot), [cv] "r"(cold_word), [v] "r"(word)
+            : "memory");
+        __asm__ volatile("fence rw, rw" ::: "memory");
+        uint64_t expected = guard | word;
+        uint32_t installed = *cold;
+        uint64_t local = *hot;
+        if (first != expected || hit != expected || forward != word + 1u ||
+            installed != cold_word || local != expected + 1u) {
+            uart_printf("local store install round=%u cold=%x/%x hot=%lx/%lx\n",
+                        round,
+                        installed,
+                        cold_word,
+                        local,
+                        expected + 1u);
+            uart_printf(
+                "  first=%lx hit=%lx forward=%lx want=%lx\n", first, hit, forward, expected);
+            ok = 0;
+            break;
+        }
+    }
+    check("local_store_install", ok);
+}
+
+static int check_store_way_lines(const volatile uint32_t *a,
+                                 const volatile uint32_t *b,
+                                 uint32_t va,
+                                 uint32_t vb,
+                                 uint32_t dma_word,
+                                 unsigned round)
+{
+    for (uint32_t w = 0; w < LINE_WORDS; w++) {
+        uint32_t want_a = w <= 4 ? va : 0x46a37cebu + w;
+        if (w == 6)
+            want_a = dma_word;
+        uint32_t want_b = w <= 4 ? vb : 0xb079d830u + w;
+        uint32_t got_a = a[w];
+        uint32_t got_b = b[w];
+        if (got_a != want_a || got_b != want_b) {
+            uart_printf("store way round=%u word=%u a=%x/%x b=%x/%x\n",
+                        round,
+                        w,
+                        got_a,
+                        want_a,
+                        got_b,
+                        want_b);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void test_store_way_reuse(void)
+{
+    volatile uint32_t *const a = (volatile uint32_t *) (DDR_SCRATCH + 0x6000u);
+    volatile uint32_t *const b = evict_line(a, 1);
+    uint32_t dma_word = 0x46a37cf1u;
+    int ok = 1;
+    for (uint32_t w = 0; w < LINE_WORDS; w++) {
+        a[w] = 0x46a37cebu + w;
+        b[w] = 0xb079d830u + w;
+    }
+    for (unsigned round = 1; round <= 4; round++) {
+        uint32_t va = 0x1a200000u | round;
+        uint32_t vb = 0x2b300000u | round;
+        /* Establish Modified ownership of both lines, including after eviction. */
+        a[4] = va;
+        b[4] = vb;
+        __asm__ volatile("fence rw, rw\n"
+                         "sw %[va], 0(%[a])\n"
+                         "sw %[vb], 0(%[b])\n"
+                         "sw %[va], 4(%[a])\n"
+                         "sw %[vb], 4(%[b])\n"
+                         "sw %[va], 8(%[a])\n"
+                         "sw %[vb], 8(%[b])\n"
+                         "sw %[va], 12(%[a])\n"
+                         "sw %[vb], 12(%[b])\n"
+                         "fence rw, rw"
+                         :
+                         : [a] "r"(a), [b] "r"(b), [va] "r"(va), [vb] "r"(vb)
+                         : "memory");
+        ok = check_store_way_lines(a, b, va, vb, dma_word, round);
+        if (!ok || round == 4)
+            break;
+
+        /* Dirty more congruent lines than the set can hold before DMA changes
+         * one word. Check both lines' data again as they are brought back. */
+        for (uint32_t k = 2; k < EVICT_LINES + 2u; k++)
+            evict_line(a, k)[0] = 0xf01d0000u | (round << 8) | k;
+        dma_word = 0xd4450000u | round;
+        uint32_t status = run_engine(0, pa(&a[6]), 4, DMA_ENGINE_MODE_FILL, dma_word, 0, 0);
+        __asm__ volatile("fence i, rw" ::: "memory");
+        dma_engine_ack();
+        if ((status & (DMA_ENGINE_STATUS_DONE | DMA_ENGINE_STATUS_ERROR)) !=
+            DMA_ENGINE_STATUS_DONE) {
+            uart_printf("store way DMA round=%u status=%x\n", round, status);
+            ok = 0;
+            break;
+        }
+        ok = check_store_way_lines(a, b, va, vb, dma_word, round);
+        if (!ok)
+            break;
+    }
+    check("store_way_reuse", ok);
 }
 
 /* No claim or ACK between these two zero-length fills. */
@@ -851,6 +1047,7 @@ int main(void)
     test_copy_order("disjoint", 0, 4);
     test_copy_order("reverse", 1, 0);
     test_copy();
+    test_fill_byte_masks();
     test_corr();
     test_mp(0);
     test_mp(1);
@@ -863,8 +1060,11 @@ int main(void)
     test_aperture();
     test_stress();
     test_atomics();
+    test_local_store_install();
+    test_store_way_reuse();
     g_mode_extra = DMA_ENGINE_MODE_BURST;
     test_copy();
+    test_fill_byte_masks();
     test_mp(0);
     test_mp(1);
     test_amo();

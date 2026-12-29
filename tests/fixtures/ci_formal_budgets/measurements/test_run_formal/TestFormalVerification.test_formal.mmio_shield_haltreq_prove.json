@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[mmio_shield_haltreq_prove]": {
+    "seconds": 13.782,
+    "source": "local-mmio-shield-haltreq",
+    "memory_peak_bytes": 390492160,
+    "memory_source": "local-mmio-shield-haltreq"
+  }
+}

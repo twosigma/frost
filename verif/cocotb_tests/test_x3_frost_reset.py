@@ -553,8 +553,11 @@ class _Loader:
             self.bridge.send_aw,
             self.bridge.send_w,
             self.bridge.stall_b,
+            self.bridge.send_ar,
+            self.bridge.stall_r,
             self.controller.stall_aw,
             self.controller.stall_w,
+            self.controller.write_response,
         ):
             pin.value = 0
         self.controller.early_strobe.value = int(early)
@@ -724,6 +727,66 @@ async def test_release_waits_for_its_response(dut: Any, early: bool) -> None:
 
 
 @cocotb.test(timeout_time=60, timeout_unit="us")
+@cocotb.parametrize(held=(False, True))
+async def test_jtag_read_preserves_image_hold(dut: Any, held: bool) -> None:
+    """Complete an AXI read of the command address with either reset state."""
+    load = _Loader(dut)
+    await load.boot()
+    if held:
+        await load.offer("AD", 0x40, 1)
+        await load.advance(2 * DRAIN)
+        load.assert_held()
+    writes = load.writes.copy()
+    bridge = load.bridge
+    completed = int(bridge.read_responses.value)
+    bridge.address.value = COMMAND
+    bridge.stall_r.value = 1
+    bridge.send_ar.value = 1
+    await load.advance(1)
+    bridge.send_ar.value = 0
+    for _ in range(4):
+        await load.advance(1)
+        assert bool(load.p.o_image_load_rst_n.value) == (not held), (
+            "JTAG read changed image load reset"
+        )
+    assert bridge.m_axi_rvalid.value and not bridge.m_axi_arvalid.value
+    assert int(bridge.m_axi_rdata.value) == int(bridge.m_axi_rresp.value) == 0
+    assert int(bridge.read_responses.value) == completed
+    bridge.stall_r.value = 0
+    await load.advance(2 * DRAIN)
+    assert int(bridge.read_responses.value) == completed + 1
+    assert bool(load.p.o_image_load_rst_n.value) == (not held)
+    assert load.writes == writes
+    if held:
+        await load.finish()
+
+
+@cocotb.test(timeout_time=60, timeout_unit="us")
+@cocotb.parametrize(early=(False, True), response=(1, 2, 3))
+async def test_failed_release_keeps_hold(dut: Any, early: bool, response: int) -> None:
+    """An EXOKAY, SLVERR, or DECERR response to a valid key must leave the CPU held."""
+    load = _Loader(dut)
+    await load.boot(early)
+    await load.offer("AD", 0x40, 1)
+    await load.advance(2 * DRAIN)
+    responses = int(load.bridge.responses.value)
+    load.bridge.stall_b.value = 1
+    load.controller.write_response.value = response
+    await load.offer("AD", COMMAND, RELEASE)
+    await load.advance(8)
+    assert load.bridge.m_axi_bvalid.value
+    assert int(load.bridge.m_axi_bresp.value) == response
+    load.bridge.stall_b.value = 0
+    await load.advance(2 * DRAIN)
+    assert int(load.bridge.responses.value) == responses + 1
+    assert not load.p.o_image_load_rst_n.value, "failed key released the CPU"
+    load.assert_held()
+    load.controller.write_response.value = 0
+    await load.finish()
+    assert load.writes == [(0x40, 1)]
+
+
+@cocotb.test(timeout_time=60, timeout_unit="us")
 @cocotb.parametrize(early=(False, True), gap=(0, 1))
 async def test_write_without_strobes_cancels_release(
     dut: Any, early: bool, gap: int
@@ -744,11 +807,14 @@ async def test_write_without_strobes_cancels_release(
         await load.advance(gap)
         await load.offer("AD", address, data, strobes=0)
         released = False
+        authorized = False
         for _ in range(3 * DRAIN):
             load.assert_held()
             released |= bool(load.p.release_q.value)
+            authorized |= bool(load.p.release_auth_q.value)
             await load.advance(1)
-        assert released, "the release command had not completed"
+        assert released == (early and gap == 1)
+        assert not authorized, "release authorization rose despite cancelling write"
         assert not load.p.release_q.value
         assert int(load.bridge.responses.value) == responses + 2
     await load.finish()
@@ -803,7 +869,7 @@ async def test_release_cut_off(dut: Any, clocks: int) -> None:
 @cocotb.test(timeout_time=60, timeout_unit="us")
 @cocotb.parametrize(stage=("A", "D", "strobe"), phase=(0, 1, 2, 3))
 async def test_loader_clock_stop(dut: Any, stage: str, phase: int) -> None:
-    """A write cut off by a clock stop must not reach the BRAM when the clocks return."""
+    """Board reset during a clock stop blocks unsampled strobes from reaching BRAM."""
     load = _Loader(dut)
     b, p, controller = load.b, load.p, load.controller
     await load.boot()
@@ -843,3 +909,160 @@ async def test_loader_clock_stop(dut: Any, stage: str, phase: int) -> None:
     await load.offer("AD", 0xC0, 3)
     await load.advance(3 * DRAIN)
     assert load.writes == [(0x40, 1), (0xC0, 3)]
+
+
+def _clear_reset_subset(load: _Loader, early_cleared: frozenset[str]) -> None:
+    """Model skewed async reset arrival by clearing only the early-arriving subset."""
+    p, bridge = load.p, load.bridge
+    if "active" in early_cleared:
+        p.aw_taken_q.value = 0
+        p.w_taken_q.value = 0
+        bridge.awvalid.value = 0
+        bridge.wvalid.value = 0
+    if "gate" in early_cleared:
+        p.gate_open.value = 0
+    if "release" in early_cleared:
+        p.release_q.value = 0
+    if "auth" in early_cleared:
+        p.release_auth_q.value = 0
+
+
+@cocotb.test(timeout_time=500, timeout_unit="us")
+async def test_reset_during_write_after_key_keeps_hold(dut: Any) -> None:
+    """A skewed reset during a write right after a key must keep the hold in every order.
+
+    At E the release key's B completes and a full image write to 0x40 is offered
+    for E+1. At E+1 the early controller strobes memory and at E+2 it accepts
+    AW/W. Before E+3 an asynchronous reset arrives at the hold flop's inputs in
+    every subset/order. The CPU must stay in reset through startup until a fresh
+    release key is sent.
+    """
+    sources = ("active", "gate", "release", "auth")
+    load = _Loader(dut)
+    b, p = load.b, load.p
+    await load.boot(early=True)
+
+    # Sweep all 16 early-arrival subsets of (active, gate, release, auth) before
+    # edge E+3. On the repaired RTL release_q and release_auth_q are already 0
+    # by E+3, so 4 distinct active/gate combinations are exercised here (and on
+    # unfixed RTL the active+gate-early subsets lose the hold); the formal proof
+    # in tests/test_image_load_hold.py covers skewed reset arrival at E+1 and E+2.
+    for mask in range(1 << len(sources)):
+        early_cleared = frozenset(
+            name for bit, name in enumerate(sources) if mask & (1 << bit)
+        )
+        load.writes.clear()
+        await load.offer("AD", COMMAND, 0x484F4C44)
+        await load.advance(2 * DRAIN)
+        load.assert_held()
+        responses = int(load.bridge.responses.value)
+
+        # Send the release key and wait until its AW/W are accepted (one clock
+        # before its B handshake at edge E).
+        await load.offer("AD", COMMAND, RELEASE)
+        await load.accepted()
+        await load.advance(1)
+        assert load.bridge.m_axi_bvalid.value and load.bridge.m_axi_bready.value
+
+        # Edge E: accept key B and offer the next full image write for E+1.
+        await load.offer("AD", 0x40, 0x11223344)
+        # Edge E+1: early controller strobes memory; Edge E+2: accepts AW/W.
+        await load.advance(2)
+        assert load.writes == [(0x40, 0x11223344)]
+        assert int(load.bridge.responses.value) == responses + 1
+        assert p.gate_open.value and p.aw_taken_q.value and p.w_taken_q.value
+        assert not p.o_image_load_rst_n.value
+
+        # Skewed reset arrives before E+3: clear only the early-arriving inputs,
+        # sample edge E+3, then apply full board reset and restart.
+        _clear_reset_subset(load, early_cleared)
+        await Timer(1, unit="ps")
+        await load.advance(1)
+        await b.supervisor(False)
+        await Timer(4 * PERIOD_PS, unit="ps")
+        await b.supervisor(True)
+        await load.release()
+        await load.advance(4 * DRAIN)
+        assert not p.o_image_load_rst_n.value, (
+            f"hold lost with early reset arrivals {sorted(early_cleared)}"
+        )
+        assert p.i_core_rst.value
+        assert load.writes == [(0x40, 0x11223344)]
+        await load.finish()
+
+
+@cocotb.test(timeout_time=60, timeout_unit="us")
+@cocotb.parametrize(channels=("A", "D"), beside_b=(True, False))
+async def test_reset_during_half_write_after_key_keeps_hold(
+    dut: Any, channels: str, beside_b: bool
+) -> None:
+    """A single write half offered beside or right after key B cancels release across reset."""
+    load = _Loader(dut)
+    b, p = load.b, load.p
+    await load.boot(early=False)
+    await load.offer("AD", COMMAND, 0x484F4C44)
+    await load.advance(2 * DRAIN)
+    load.assert_held()
+
+    await load.offer("AD", COMMAND, RELEASE)
+    await load.accepted()
+    if beside_b:
+        # Offer on the accept clock so VALID stays high through the key's B edge.
+        await load.offer(channels, 0x40, 0x11223344)
+        await load.advance(1)
+        assert load.bridge.m_axi_bvalid.value and load.bridge.m_axi_bready.value
+        assert bool(load.bridge.m_axi_awvalid.value) == ("A" in channels)
+        assert bool(load.bridge.m_axi_wvalid.value) == ("D" in channels)
+        await load.advance(2)
+    else:
+        # Advance to the key's B edge and offer on that edge so VALID arrives at B+1.
+        await load.advance(2)
+        assert load.bridge.m_axi_bvalid.value and load.bridge.m_axi_bready.value
+        await load.offer(channels, 0x40, 0x11223344)
+        await load.advance(1)
+    assert bool(p.aw_taken_q.value) == ("A" in channels)
+    assert bool(p.w_taken_q.value) == ("D" in channels)
+    assert not p.o_image_load_rst_n.value
+
+    # Clear active and gate early while leaving release and auth late.
+    _clear_reset_subset(load, frozenset(("active", "gate")))
+    await Timer(1, unit="ps")
+    await load.advance(1)
+    await b.supervisor(False)
+    await Timer(4 * PERIOD_PS, unit="ps")
+    await b.supervisor(True)
+    await load.release()
+    await load.advance(4 * DRAIN)
+    assert not p.o_image_load_rst_n.value
+    assert p.i_core_rst.value
+    await load.finish()
+
+
+@cocotb.test(timeout_time=30, timeout_unit="us")
+async def restart_on_last_fabric_hold_edge(dut: Any) -> None:
+    """Reassert UI reset between the last divided edge and fabric release."""
+    b = X3Board(dut)
+    await b.boot()
+    quiet = Sample(False, False, False, True, False, ())
+    # The controller retains calibration. Stop both CPU clocks for each
+    # pulse, even when only one further main edge would release the bus.
+    await b.pulse_ui_reset()
+    for returning in (0, 1, 2, 3):
+        before = b.edges()[1]
+        for _ in range(64):
+            assert await b.tick() == quiet
+            if b.edges()[1] == before + 16:
+                break
+        assert b.edges()[1] == before + 16
+        assert b.sample() == quiet
+        for edge in range(returning):
+            assert await b.tick() == quiet
+            assert bool(b.d.cpu_aresetn.value) == (edge == 2)
+        assert not b.accepted and not b.d.sys_reset.value
+        if returning < 3:
+            await b.pulse_ui_reset()
+    assert b.sample() == Sample(True, False, False, True, False, ())
+    await b.advance(128)
+    assert b.addresses == b.responses == WORDS and b.beats == 4
+    assert b.cpu.i_rst_n.value and b.d.jtag_aresetn.value
+    assert b.reads[:3] == [ON_OFF, STATUS, COUNT]

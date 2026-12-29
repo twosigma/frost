@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[int_muldiv_shim_prove_cl2]": {
-    "seconds": 3,
-    "source": "local-two-stage-carryless",
+    "seconds": 11.393,
+    "source": "local-scalar-regression-elapsed",
     "memory_peak_bytes": 255501927,
     "memory_source": "local-two-stage-carryless-peaks"
   }

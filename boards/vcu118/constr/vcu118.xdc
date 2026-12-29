@@ -287,9 +287,10 @@ set nic_rx_clk [get_clocks -quiet -of_objects [get_pins -quiet -of_objects $gty_
 set pcs_clk [get_clocks -quiet -of_objects [get_pins -quiet {u_eth1g/u_loop_125_sync/stage_q_reg[0][0]/C}]]
 
 # USER3 and USER4 share a TAP with the USER1 hub. Time both falling-edge
-# TDO paths at the VU9P limit of 20 MHz (DS923). As on X3, req/ack toggle
-# synchronizers get 0.8 of the faster period. Held data cannot be sampled
-# until at least two destination periods after launch, so allow 1.5.
+# TDO paths at the VU9P limit of 20 MHz (DS923). Bound the request,
+# acknowledgment, cancel and cancel-echo paths to the first synchronizer
+# stages at 0.8 times the shorter clock period. Held data cannot be
+# sampled until at least two destination periods after launch, so allow 1.5.
 set dtmcs_tck [get_pins u_frost_subsystem/bscan_dtmcs/INTERNAL_TCK]
 set dmi_tck [get_pins u_frost_subsystem/bscan_dmi/INTERNAL_TCK]
 set tck_pins [list $dtmcs_tck $dmi_tck]
@@ -305,15 +306,15 @@ set_max_delay -datapath_only [expr {0.8 * $fast_period}] \
 set_max_delay -datapath_only [expr {0.8 * $fast_period}] \
     -from [get_cells -hierarchical -filter {NAME =~ "*/u_dtm/ack_toggle_q_reg"}] \
     -to [get_pins -hierarchical -filter {NAME =~ "*/u_dtm/ack_sync1_reg/D"}]
-# The cancel level and its echo cross like the toggles above.
+# The launch registers can be replicated during implementation.
 set_max_delay -datapath_only [expr {0.8 * $fast_period}] \
-    -from [get_cells -hierarchical -filter {NAME =~ "*/u_dtm/cancel_q_reg*"}] \
+    -from [get_cells -hierarchical -filter {
+        NAME =~ "*/u_dtm/cancel_q_reg" || NAME =~ "*/u_dtm/cancel_q_reg_rep*"}] \
     -to [get_pins -hierarchical -filter {NAME =~ "*/u_dtm/cancel_sync1_reg/D"}]
 set_max_delay -datapath_only [expr {0.8 * $fast_period}] \
-    -from [get_cells -hierarchical -filter {NAME =~ "*/u_dtm/cancel_sync2_reg*"}] \
+    -from [get_cells -hierarchical -filter {
+        NAME =~ "*/u_dtm/cancel_sync2_reg" || NAME =~ "*/u_dtm/cancel_sync2_reg_rep*"}] \
     -to [get_pins -hierarchical -filter {NAME =~ "*/u_dtm/cancel_ack_sync1_reg/D"}]
-# The PCS samples its static loopback control from the CPU/4 domain.
-set_max_delay -datapath_only 3.0 -from [get_cells {u_eth1g/u_ctrl_div4_sync/stage_q_reg[1][*]}] -to $pcs_clk
 set_max_delay -datapath_only [expr {1.5 * $fast_period}] -from [get_cells -hierarchical -filter {
     IS_SEQUENTIAL && (NAME =~ "*/u_dtm/req_op_q_reg*" || NAME =~ "*/u_dtm/req_addr_q_reg*" ||
                       NAME =~ "*/u_dtm/req_data_q_reg*")}] -to $core_clk
@@ -504,6 +505,8 @@ set_max_delay -datapath_only 3.0 -from $pcs_clk -to [filter $gmii_levels {
 set_false_path -to [filter $gmii_levels {NAME =~ "*/u_phy_status_sync/stage_q_reg[0][2]/D"}]
 set_max_delay -datapath_only 3.0 -from $div4_clk -to [get_pins -hierarchical -filter {
     NAME =~ "u_eth1g/u_loop_125_sync/stage_q_reg[0][*]/D"}]
+# The PCS samples its static loopback control from the CPU/4 domain.
+set_max_delay -datapath_only 3.0 -from [get_cells {u_eth1g/u_ctrl_div4_sync/stage_q_reg[1][*]}] -to $pcs_clk
 
 # cdc_mailbox holds the payload until acknowledgment. Bound the complete
 # bundle within one fast period, before sync_request permits capture.
@@ -714,10 +717,10 @@ set_max_delay -datapath_only 80.0 -from [get_ports io_phy_mdio] -to [get_pins u_
 # the fixed configuration site in SLR1. The shifter consumes the old
 # second stage, so MISO must reach stage 0 within D-2 CPU cycles of the
 # falling SCK launch. The ROM, FSBL and U-Boot enforce D >= 8 at 200 MHz
-# and D >= 7 at 162.5 MHz. At 0.85 V (DS923 -2, MT25QU01G STR, <=30 pF)
+# and D >= 6 at 100 MHz. At 0.85 V (DS923 -2, MT25QU01G STR, <=30 pF)
 # with <=1 ns per board trace, the round trip in ns is
 #   5.5 fabric + 6.5 USRCCLKO + 2 board + 6 tCLQV + 3.1 DI + 5.5 fabric
-#   = 28.6 < 6 x 4.999 (scalar) and 5 x 6.153 (vector).
+#   = 28.6 < 6 x 4.999 (scalar) and 4 x 9.999 (vector).
 # CS and MOSI have a half cycle (>=39.99 ns) on each side of SCK rising.
 # 8 fabric + 7.7 max DO/FCSBO + 1 board + 3.375 setup fits. Even with
 # zero data delay, 5.5 + 6.5 + 1 ns clock delay leaves >26 ns hold.

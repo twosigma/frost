@@ -27,12 +27,27 @@ UART_RX_DATA_MMIO_ADDR = MMIO_ADDR + 0x4
 FIFO0_MMIO_ADDR = MMIO_ADDR + 0x8
 FIFO1_MMIO_ADDR = MMIO_ADDR + 0xC
 CACHED_BASE = 0x80000000
-DDR_CAPACITY_LOG2_BYTES = int(os.environ.get("FROST_DDR_CAPACITY_LOG2_BYTES", "30"))
-if not 30 <= DDR_CAPACITY_LOG2_BYTES <= 37:
-    raise ValueError("FROST_DDR_CAPACITY_LOG2_BYTES must select 1–128 GiB")
-DDR_LIMIT = CACHED_BASE + (1 << DDR_CAPACITY_LOG2_BYTES)
 FAST_ADDR = 0x100
 CACHED_ADDR = CACHED_BASE + 0x1234
+
+
+def _ddr_capacity(dut: Any) -> int:
+    """Use the elaborated aperture and check any independent test setting."""
+    capacity = int(dut.CACHED_SIZE_BYTES.value)
+    assert capacity.bit_count() == 1 and 1 << 30 <= capacity <= 1 << 37
+    if "FROST_DDR_CAPACITY_LOG2_BYTES" in os.environ:
+        assert (
+            int(os.environ["FROST_DDR_CAPACITY_LOG2_BYTES"])
+            == capacity.bit_length() - 1
+        )
+    return capacity
+
+
+def _ddr_alias_base(dut: Any) -> int:
+    """Use the capacity bit for the alias, moving up one at 2 GiB to avoid bit 31."""
+    capacity = _ddr_capacity(dut)
+    offset = 2 * capacity if capacity == 1 << 31 else capacity
+    return CACHED_BASE | offset
 
 
 def _clear_inputs(dut: Any) -> None:
@@ -57,6 +72,8 @@ def _clear_inputs(dut: Any) -> None:
     dut.i_amo_mem_write_is_cached.value = 0
     dut.i_lq_mem_read_en.value = 0
     dut.i_lq_mem_read_addr.value = 0
+    dut.i_lq_mem_read_is_mmio.value = 0
+    dut.i_coherent_read_tag.value = 0
     dut.i_lq_mem_read_id.value = 0
     dut.i_lq_mem_read_no_merge.value = 0
     dut.i_coherent_read_kind.value = 0
@@ -139,6 +156,38 @@ async def test_fast_sq_write_done_next_cycle(dut: Any) -> None:
     assert int(dut.o_sq_mem_write_done.value) == 1
     await _advance_cycle(dut)
     assert int(dut.o_sq_mem_write_done.value) == 0
+
+
+@cocotb.test()
+async def test_uncached_sq_store_lanes(dut: Any) -> None:
+    """The same SQ class can select BRAM, a physical device or the DDR alias."""
+    await _setup_test(dut)
+    alias = _ddr_alias_base(dut)
+    for addr, lanes, expected in (
+        (0x1000, 0x0F, 0x0F),
+        (0x3_FFFC, 0xF0, 0xF0),
+        (0x4_0000, 0x0F, 0),
+        (MMIO_ADDR, 0x0F, 0),
+        (alias + 0x1000, 0x0F, 0),
+    ):
+        dut.i_sq_mem_write_en.value = 1
+        dut.i_sq_mem_write_is_mmio.value = 1
+        dut.i_sq_mem_write_addr.value = addr
+        dut.i_sq_mem_write_byte_en.value = lanes
+        await _settle()
+        assert int(dut.o_data_mem_addr.value) == addr
+        assert int(dut.o_data_mem_bram_byte_wr_en.value) == expected
+        assert int(dut.o_data_mem_bram_write_any.value) == bool(expected)
+        assert int(dut.o_data_mem_per_byte_wr_en.value) == lanes
+        assert not int(dut.o_data_mem_cached_byte_wr_en.value)
+        assert not int(dut.o_uncached_write_byte_en.value)
+        assert not int(dut.o_sq_mem_write_done.value)
+        await _advance_cycle(dut)
+        dut.i_sq_mem_write_en.value = 0
+        await _settle()
+        assert int(dut.o_sq_mem_write_done.value)
+        assert not int(dut.o_data_mem_bram_write_any.value)
+        await _advance_cycle(dut)
 
 
 @cocotb.test()
@@ -537,12 +586,13 @@ async def test_device_drain_high_to_low_after_capture_blocks_accept(dut: Any) ->
 async def test_device_quadrant_boundary_table_and_drain_scope(dut: Any) -> None:
     """Check physical device boundaries for loads without an NC or IO override.
 
-    Each case is (address, parks as a device read, cached). Every quadrant-01
+    Each case is (address, parks as a device read, cached). Every low 4 GiB quadrant-01
     address is a device read with an MMIO effect: the router trusts the PMA,
     which faults loads outside the served device windows before they arrive.
     """
     await _setup_test(dut)
-    cases = (
+    ddr_limit = CACHED_BASE + _ddr_capacity(dut)
+    cases = [
         (0x3FFF_FFFF, False, False),
         (0x4000_0000, True, False),
         (0x4003_0FFF, True, False),
@@ -550,11 +600,14 @@ async def test_device_quadrant_boundary_table_and_drain_scope(dut: Any) -> None:
         (0x7FFF_FFFF, True, False),
         (0x8000_0000, False, True),
         (0xBFFF_FFFF, False, True),
-        (0xC000_0000, False, 0xC000_0000 < DDR_LIMIT),
-        (0xFFFF_FFFF, False, 0xFFFF_FFFF < DDR_LIMIT),
-        (DDR_LIMIT - 1, False, True),
-        (DDR_LIMIT, False, False),
-    )
+        (0xC000_0000, False, 0xC000_0000 < ddr_limit),
+        (0xFFFF_FFFF, False, 0xFFFF_FFFF < ddr_limit),
+        (ddr_limit - 1, False, True),
+        (ddr_limit, False, False),
+    ]
+    if ddr_limit > 0x1_4000_0004:
+        # Low 32 bits match the UART, but this is an ordinary DDR word.
+        cases.append((0x1_4000_0004, False, True))
 
     async def reset_between_cases() -> None:
         _clear_inputs(dut)

@@ -14,8 +14,9 @@
  *    limitations under the License.
  */
 
-// Extended integer arithmetic for one element. Rounding uses vxrm, with
-// saturation reported separately so the sequencer qualifies it by activity.
+// Single-element arithmetic for the reference executor in formal comparisons.
+// The standalone tests also exercise this lane. Rounding uses vxrm and
+// the lane reports saturation separately from the result.
 // Arithmetic, shifting, rounding and saturation have separate registers.
 module vec_fixed_lane (
     input logic i_clk,

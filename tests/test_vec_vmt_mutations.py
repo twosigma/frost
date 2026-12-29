@@ -21,6 +21,7 @@ import subprocess
 
 import pytest
 
+import formal_process
 from sby_config import stage_proof
 
 MUTATION_TIMEOUT_S = 180
@@ -49,7 +50,7 @@ def test_vec_vmt_rejects_dropped_completion(tmp_path: Path) -> None:
     path.write_text(source.replace(original, "1'b0"), encoding="utf-8")
     logfile = tmp_path / "mutation.log"
     with logfile.open("w", encoding="utf-8") as log:
-        result = subprocess.run(
+        result = formal_process.run(
             ["sby", "-f", proof.name, "vmt_bmc"],
             cwd=proof.parent,
             stdout=log,

@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[int_muldiv_shim_prove_alignment_direct_fallback]": {
-    "seconds": 6.244,
-    "source": "ci-51040281951",
+    "seconds": 18.898,
+    "source": "local-scalar-regression-elapsed",
     "memory_peak_bytes": 1655582720,
     "memory_source": "ci-50661477473",
     "observations": [

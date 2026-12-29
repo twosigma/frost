@@ -1,0 +1,5 @@
+{
+  "local-bf16-read-ahead": {
+    "description": "Clean local BF16 formal tasks in the pinned image a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78 with YOSYS_MAX_THREADS=1. Wall seconds include the runner and SBY. Peak bytes are the container cgroup high-water mark for each task."
+  }
+}

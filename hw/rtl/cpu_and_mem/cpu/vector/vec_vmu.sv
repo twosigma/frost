@@ -49,11 +49,15 @@
   VRF writes; retired commands continue through i_cancel_run. The head owns
   run-sector VMT release, including faults and cancellation.
 
-  Each accepted command owns one of two instruction contexts until it
-  completes. One four-stage pipelined issue datapath (address A, mask M,
+  Each accepted command starts in one of two instruction contexts. A retired
+  store can free its context before completion by moving to the record below.
+  One four-stage pipelined issue datapath (address A, mask M,
   allocation L and streaming store gather G) forms, gathers and queues the
   sectors of one command at a time, in instruction order, into a two-entry
-  request queue: loads allocate up to one sector per cycle, and stores stream
+  request queue. A retired 16- or 32-byte contiguous load at element zero
+  can start in L if it is 16-byte aligned and fits a sector. This saves
+  two cycles before allocation, including for a partly masked load.
+  Loads allocate up to one sector per cycle, and stores stream
   VRF reads across beats of a sector and overlap the next sector's word-0 read
   with the previous sector's final capture once that sector has spent a cycle
   in stage L (back-to-back across multi-word sectors at VLEN 128; two cycles
@@ -61,12 +65,14 @@
   payload is copied into its entry when its last VRF beat is captured, and the
   entry is free again once the line client takes the request. Every identity
   records its context with the request kind, physical sector, byte mask and
-  VRF routing of its request, and a response is routed by that record alone. A context
-  completes (o_done, with its VMT index when the command frees one) on the edge
-  after its last response and, for a load, after its last VRF write; at most
-  one context completes per cycle. It then spends one cycle in the done state,
-  which reports the completion, and takes its next command from the cycle after
-  that or, with FAST_TURN = 1, in the done cycle itself.
+  VRF routing of its request, and a response is routed by that record alone.
+  A context asks for completion once issue has stopped, every sector has
+  returned and every register write has landed. With FAST_TURN = 1 a
+  retired load may ask on its last registered write edge. Context 0 wins
+  a tie and the posted-store record waits for both contexts. The winner
+  reports o_done and any VMT release in the following cycle. It can take
+  its next command in that cycle with FAST_TURN = 1 or one cycle later
+  with FAST_TURN = 0.
 
   With no context live, any command is accepted. A retired span
   (i_free_vmt_on_done) may also start in the free context while the other
@@ -88,8 +94,8 @@
   o_store_mask name the registers of live loads until completion and of
   live stores until capture; o_store_busy covers a store until its last
   acknowledgement. With FAST_TURN = 1 a load gives up its registers on the edge
-  its last VRF write lands on, before its context completes: a reader in the
-  next cycle sees the written data. CONCURRENT = 0 keeps one command in the
+  its last VRF write lands on, even if another context wins completion. A
+  reader in the next cycle sees the written data. CONCURRENT = 0 keeps one command in the
   unit at a time, for comparison.
 
   With FORWARD = 1, a retired store may also start while a retired load whose
@@ -128,8 +134,8 @@ module vec_vmu #(
     parameter bit EARLY_LOAD = 1'b0,
     // 1 accepts a stride-8 command that covers several sectors
     parameter bit STRIDE_SPAN = 1'b0,
-    // Take the next command in the done cycle, and give up a load's registers
-    // with its last register write. Zero does each one cycle later.
+    // Take the next command in the done cycle. Release a load's registers
+    // with the last write and let a retired load request completion then.
     parameter bit FAST_TURN = 1'b0,
     localparam int unsigned NumSlots = 6,
     localparam int unsigned SlotBits = 3,
@@ -311,8 +317,8 @@ module vec_vmu #(
   logic [SlotBits-1:0] alloc_ptr_q, alloc_ptr_next_q;
 
   // Issue pipeline stages:
-  //   A (cur_sec_q, a_valid_q): base coordinates and PA
-  //   M (m_*_q): byte mask and forwarding cover/window precomputation
+  //   A (cur_sec_q, a_valid_q): coordinates, PA and adjacent mask blocks
+  //   M (m_*_q): byte alignment, bounds and forwarding windows
   //   L (l_*_q): empty skip, load allocation, or store hand-off to G
   //   G (g_*_q, st_*_q): streaming store gather (up to 1 VRF read/cycle)
   logic a_valid_q, m_valid_q, l_valid_q, g_valid_q;
@@ -320,6 +326,7 @@ module vec_vmu #(
 
   // Stage M registers (A -> M)
   logic signed [14:0] m_vrf_base_q;
+  logic [2*SectorBytes-1:0] m_mask_pair_q;
   (* dont_touch = "true" *) logic [3:0][14:0] m_vrf_base_rep_q;
   logic signed [15:0] m_abs_base_q;
   logic [2:0] m_reg_lo_q, m_reg_hi_q;
@@ -430,6 +437,47 @@ module vec_vmu #(
   // Standalone users can retain the local byte-span decoder.
   assign cmd_reg_mask = PREDECODED_MASK ? i_reg_mask : cmd_decoded_mask;
 
+  // Only a retired contiguous load of 16 or 32 bytes that fits one
+  // sector can start in L. Its register window starts at byte zero.
+  // The sector starts there too, or 16 bytes below for the upper half.
+  // Decide from geometry alone. Even a fully masked sector reaches L.
+  logic short_load, short_half, short_full, short_two_regs;
+  logic [31:0] short_active, short_mask;
+  logic short_empty;
+  logic signed [14:0] short_base;
+  logic signed [15:0] short_abs;
+  assign short_half = i_last_elem == (16'd15 >> i_eew_log2);
+  assign short_full = i_last_elem == (16'd31 >> i_eew_log2);
+  assign short_load = !i_is_store && i_free_vmt_on_done && !i_run_sector && !i_stride2 &&
+      i_first_elem == 0 && i_page_offset[3:0] == 0 &&
+      (short_half || (short_full && !i_page_offset[4]));
+  for (genvar b = 0; b < 32; b++) begin : gen_short_load
+    always_comb begin
+      unique case (i_eew_log2)
+        2'd0: short_active[b] = i_active_mask[b];
+        2'd1: short_active[b] = i_active_mask[b>>1];
+        2'd2: short_active[b] = i_active_mask[b>>2];
+        2'd3: short_active[b] = i_active_mask[b>>3];
+      endcase
+    end
+  end
+  assign short_mask = i_page_offset[4] ? {short_active[15:0], 16'b0} :
+      short_half ? {16'b0, short_active[15:0]} : short_active;
+  // The final element number is 1, 3, 7, 15 or 31. Reduce the
+  // selected prefix directly, in parallel with byte replication.
+  assign short_empty = !(|i_active_mask[1:0] ||
+      (i_last_elem[1] && |i_active_mask[3:2]) ||
+      (i_last_elem[2] && |i_active_mask[7:4]) ||
+      (i_last_elem[3] && |i_active_mask[15:8]) ||
+      (i_last_elem[4] && |i_active_mask[31:16]));
+  assign short_two_regs = (VLEN == 128) && short_full;
+  assign short_base = i_page_offset[4] ? -15'sd16 : 15'sd0;
+  assign short_abs = $signed(
+      {11'd0, i_vd_vs3} << Log2VlenBytes
+  ) + $signed(
+      {short_base[14], short_base}
+  );
+
   logic signed [14:0] prep_vrf_base_d, prep_vrf_end_d;
   logic [12:0] prep_vrf_lo_d, prep_vrf_hi_d;
   logic [2:0] prep_reg_lo_d, prep_reg_hi_d;
@@ -486,17 +534,54 @@ module vec_vmu #(
   assign prep_reg_hi_d = prep_vrf_hi_d[Log2VlenBytes+:3];
   assign prep_pa_d = {(cur_sec_q[7] ? ppn1_q : ppn0_q), cur_sec_q[6:0], 5'b00000};
 
+  // Each sector starts in one aligned block of 32 register bytes and
+  // can extend into the next. Select both in A with the same block
+  // decode. The byte address wraps at ten bits before division by EEW,
+  // then the element index wraps at VLEN. Both limits are powers of two.
+  logic [3:0][2*SectorBytes-1:0] prep_masks;
+  for (genvar lg = 0; lg < 4; lg++) begin : gen_mask_size
+    localparam int unsigned Elements = SectorBytes >> lg;
+    localparam int unsigned Blocks = VLEN / Elements < 32 ? VLEN / Elements : 32;
+    localparam int unsigned IndexBits = $clog2(Blocks);
+    logic [2*Elements-1:0] pair;
+    always_comb begin
+      pair = '0;
+      for (int h = 0; h < int'(Blocks); h++) begin
+        logic select_block;
+        select_block = (eew_log2_q == 2'(lg)) && (prep_vrf_base_d[5+:IndexBits] == IndexBits'(h));
+        pair |= {2*Elements{select_block}} & {
+          active_mask_q[((h+1)%int'(Blocks))*Elements+:Elements],
+          active_mask_q[h*Elements+:Elements]
+        };
+      end
+    end
+    for (genvar b = 0; b < 2 * SectorBytes; b++) begin : gen_expand
+      assign prep_masks[lg][b] = pair[b>>lg];
+    end
+  end
+  logic [2*SectorBytes-1:0] prep_mask_pair_d;
+  assign prep_mask_pair_d = prep_masks[0] | prep_masks[1] | prep_masks[2] | prep_masks[3];
+
+  // M aligns the selected bytes before applying the span bounds.
+  logic [SectorBytes-1:0] mask_bytes;
+  assign mask_bytes = m_mask_pair_q[{1'b0, m_vrf_base_q[4:0]}+:SectorBytes];
+
   always_comb begin
     for (int j = 0; j < SectorBytes; j++) begin
       logic signed [14:0] b_vrf;
+      logic [4:0] lo;
+      logic signed [9:0] high;
       logic in_bounds;
-      logic [9:0] elem_idx;
       b_vrf = $signed(m_vrf_base_rep_q[j/8]) + $signed({10'd0, 5'(j)});
-      in_bounds = (b_vrf >= $signed({2'b00, first_vrf_byte_q})) &&
-          (b_vrf <= $signed({2'b00, last_vrf_byte_q}));
-      elem_idx = b_vrf[9:0] >> eew_log2_q;
-      prep_byte_mask_d[j] = in_bounds && (!stride2_q || (j < 16)) &&
-          active_mask_q[elem_idx[$clog2(VLEN)-1:0]];
+      // Keep the signed sector comparison parallel to the byte comparison.
+      // Only bytes in the first or last sector depend on the low five bits.
+      lo = b_vrf[4:0];
+      high = b_vrf[14:5];
+      in_bounds = (high > $signed({2'b00, first_vrf_byte_q[12:5]}) ||
+                   (high == $signed({2'b00, first_vrf_byte_q[12:5]}) && lo >= first_vrf_byte_q[4:0])
+          ) && (high < $signed({2'b00, last_vrf_byte_q[12:5]}) ||
+                (high == $signed({2'b00, last_vrf_byte_q[12:5]}) && lo <= last_vrf_byte_q[4:0]));
+      prep_byte_mask_d[j] = in_bounds && (!stride2_q || (j < 16)) && mask_bytes[j];
     end
   end
 
@@ -543,21 +628,35 @@ module vec_vmu #(
     end
   end
 
-  logic [VLEN-1:0] wb_beat_data;
-  logic [VlenBytes-1:0] wb_beat_be;
+  // Rotate the returned sector once into register order. At VLEN 128
+  // the register can start halfway through a sector. Wider registers
+  // repeat the same rotation for each 32-byte block.
+  localparam int unsigned WbCopies = 1 + (VlenBytes + SectorBytes - 1) / SectorBytes;
+  logic [VLEN-1:0] wb_beat_data, wb_aligned_data;
+  logic [VlenBytes-1:0] wb_beat_be, wb_aligned_be;
+  logic [14:0] wb_reg_base;
+  logic [ 4:0] wb_shift;
+  assign wb_reg_base = 15'(wb_reg_cur_q) << Log2VlenBytes;
+  assign wb_shift = wb_reg_base[4:0] - wb_vrf_base_q[4:0];
+  assign wb_aligned_data = VLEN'({WbCopies{wb_data_q}} >> {wb_shift, 3'b000});
+  assign wb_aligned_be = VlenBytes'({WbCopies{wb_mask_q}} >> wb_shift);
+
   always_comb begin
     for (int m = 0; m < VlenBytes; m++) begin
-      logic [9:0] g_byte;
-      logic signed [14:0] s_off;
-      g_byte = ({7'd0, wb_reg_cur_q} << Log2VlenBytes) | 10'(m);
-      s_off  = $signed({5'd0, g_byte}) - wb_vrf_base_q;
-      if ((s_off >= 15'sd0) && (s_off < 15'sd32)) begin
-        wb_beat_be[m]        = wb_mask_q[s_off[4:0]];
-        wb_beat_data[8*m+:8] = wb_data_q[8*s_off[4:0]+:8];
-      end else begin
-        wb_beat_be[m]        = 1'b0;
-        wb_beat_data[8*m+:8] = 8'h00;
-      end
+      logic [14:0] pos;
+      logic hit;
+      pos = wb_reg_base | 15'(m);
+      // Bytes below the starting offset belong to the next block.
+      // For one block share the increment on the incoming base. For
+      // wider registers decode each block's predecessor in parallel.
+      // The ten-bit comparison treats block -1 as the predecessor of zero.
+      hit = (pos[4:0] < wb_vrf_base_q[4:0]) ?
+          (VlenBytes > SectorBytes ?
+              (pos[14:5] - 10'd1 == wb_vrf_base_q[14:5]) :
+              (pos[14:5] == wb_vrf_base_q[14:5] + 10'd1)) :
+          (pos[14:5] == wb_vrf_base_q[14:5]);
+      wb_beat_be[m] = hit && wb_aligned_be[m];
+      wb_beat_data[8*m+:8] = hit ? wb_aligned_data[8*m+:8] : 8'd0;
     end
   end
 
@@ -570,6 +669,17 @@ module vec_vmu #(
   assign resp_id_rel    = i_lc_resp_id - LineIdBits'(LineIdBase);
   assign resp_slot      = resp_id_rel[SlotBits-1:0];
   assign resp_error_now = i_lc_resp_valid && i_lc_resp_error && !response_sector_q;
+
+  // An ordinary load reply may enter an idle writeback stage on
+  // arrival. First serve any previously buffered, unblocked load. A
+  // checked sector must still wait for every reply, including errors.
+  // The original slot retains the data and its forwarding obligation
+  // through the final beat even when writeback starts immediately.
+  logic wb_reply;
+  logic [SlotBits-1:0] wb_start_slot;
+  assign wb_reply = i_lc_resp_valid && !i_lc_resp_error && !response_sector_q &&
+      !buf_store_any[resp_slot] && !wb_block[buf_ctx_any[resp_slot]];
+  assign wb_start_slot = wb_pick_valid ? wb_pick_slot : resp_slot;
 
   // Four fixed word selectors compact the response's stride-8 sector.
   // Both forms use the same single write port and contiguous byte mapping.
@@ -639,7 +749,7 @@ module vec_vmu #(
   // A context has drained once the issue datapath has left it and no
   // identity, writeback beat or registered VRF write belongs to it.
   logic [NumCtx-1:0] ctx_slot_busy, ctx_wb_busy, ctx_drained, ctx_enter_done, ctx_free;
-  logic [NumCtx-1:0] ctx_last_write;
+  logic [NumCtx-1:0] ctx_last_write, ctx_can_retire;
   always_comb begin
     for (int c = 0; c < NumCtx; c++) begin
       ctx_cancel_now[c] = ctx_sector_q[c] && (ctx_cancel_q[c] || i_cancel_run);
@@ -658,11 +768,18 @@ module vec_vmu #(
       // through its writeback beats, so the beat term is only a safeguard.
       ctx_last_write[c] = FAST_TURN && ctx_live_q[c] && !ctx_store_q[c] && !ctx_issuing_q[c] &&
           !ctx_slot_busy[c] && !((wb_state_q == WB_BEAT) && (wb_ctx_q == 1'(c)));
+      // The last registered write lands on this edge. Retired loads
+      // can report completion in the following cycle. Keep the VMT
+      // index until the end of that cycle even if the slot is reused.
+      ctx_can_retire[c] = ctx_live_q[c] && !ctx_issuing_q[c] && !ctx_slot_busy[c] &&
+          !((wb_state_q == WB_BEAT) && (wb_ctx_q == 1'(c))) &&
+          (!(xw_en_q && (xw_ctx_q == 1'(c))) ||
+           (FAST_TURN && !ctx_store_q[c] && ctx_free_vmt_q[c] && !ctx_sector_q[c]));
     end
   end
-  // One completion per cycle; context 0 goes first when both drain together.
-  assign ctx_enter_done[0] = ctx_drained[0];
-  assign ctx_enter_done[1] = ctx_drained[1] && !ctx_drained[0];
+  // One completion per cycle. Context 0 goes first.
+  assign ctx_enter_done[0] = ctx_can_retire[0];
+  assign ctx_enter_done[1] = ctx_can_retire[1] && !ctx_can_retire[0];
 
   // The edge on which a live load gives up its registers.
   logic [NumCtx-1:0] ctx_load_release;
@@ -681,7 +798,7 @@ module vec_vmu #(
   // completes on the same edge (one completion per cycle).
   logic rec_slot_busy, rec_enter_done, rec_free;
   assign rec_slot_busy = |(buf_valid_q & buf_rec_q);
-  assign rec_enter_done = rec_valid_q && !rec_slot_busy && !(|ctx_drained);
+  assign rec_enter_done = rec_valid_q && !rec_slot_busy && !(|ctx_can_retire);
   assign rec_free = Fwd && !rec_busy_q;
 
   // A captured retired store that still owns an identity moves into a free
@@ -802,22 +919,21 @@ module vec_vmu #(
   assign cmd_accept = i_cmd_valid && o_ready && !(i_run_sector && i_cancel_run);
   assign o_accept_ctx = alloc_ctx;
 
-  // A live load is always older than the presented command, and a command
-  // accepted beside another was already presented the cycle before. So the
-  // registered comparison names the one load that can precede it, in the
-  // other context. The wait ends as that load gives up its registers.
+  // A command accepted beside a load was already presented one cycle
+  // earlier. Only the other context can still own a destination. With
+  // FAST_TURN the context being replaced may have written that same
+  // register on the previous edge. Its old mask must not make the new
+  // load wait for a disjoint load in the other context.
   if (EARLY_LOAD) begin : gen_load_order
-    logic cmd_meets_load_q;
     logic [NumCtx-1:0] after_load_q;
-    always_ff @(posedge i_clk) begin
-      cmd_meets_load_q <= |(cmd_reg_mask & o_load_mask);
-    end
     for (genvar c = 0; c < NumCtx; c++) begin : gen_after_load
+      logic meets_peer_q;
       always_ff @(posedge i_clk) begin
+        meets_peer_q <= |(cmd_reg_mask & ctx_load_mask_q[1-c]);
         if (i_rst) after_load_q[c] <= 1'b0;
         else
           after_load_q[c] <= o_ctx_load_kept[1-c] && ((cmd_accept && (alloc_ctx == 1'(c))) ?
-                                                      cmd_meets_load_q : after_load_q[c]);
+                                                      meets_peer_q : after_load_q[c]);
       end
     end
     assign wb_after_load = after_load_q;
@@ -991,17 +1107,8 @@ module vec_vmu #(
         // 2. Load VRF writeback FSM, routed by the slot's context
         unique case (wb_state_q)
           WB_IDLE: begin
-            if (wb_pick_valid) begin
-              wb_slot_q     <= wb_pick_slot;
-              wb_ctx_q      <= buf_ctx_q[wb_pick_slot];
-              wb_vd_q       <= buf_vd_q[wb_pick_slot];
-              wb_reg_cur_q  <= buf_reg_lo_q[wb_pick_slot];
-              wb_reg_hi_q   <= buf_reg_hi_q[wb_pick_slot];
-              wb_vrf_base_q <= buf_vrf_base_q[wb_pick_slot];
-              wb_mask_q     <= buf_mask_q[wb_pick_slot];
-              wb_data_q     <= buf_data_q[wb_pick_slot];
-              wb_state_q    <= WB_BEAT;
-            end
+            wb_reg_cur_q <= buf_reg_lo_q[wb_start_slot];
+            if (wb_pick_valid || wb_reply) wb_state_q <= WB_BEAT;
           end
           WB_BEAT: begin
             xw_en_q   <= (|wb_beat_be) && !ctx_cancel_now[wb_ctx_q];
@@ -1031,8 +1138,8 @@ module vec_vmu #(
         end
 
         // 4. Context completion: one cycle in the done state, then free.
-        // With FAST_TURN the done cycle may already take the next command
-        // (step 5), and a load stops reporting its registers earlier.
+        // With FAST_TURN the done cycle may take the next command. A
+        // load releases its registers even when it loses arbitration.
         for (int c = 0; c < NumCtx; c++) begin
           if (ctx_done_q[c]) begin
             ctx_done_q[c] <= 1'b0;
@@ -1082,8 +1189,22 @@ module vec_vmu #(
             ctx_store_report_q[alloc_ctx] <= i_is_store;
             cur_sec_q                     <= cmd_p0_start[13:5];
             end_sec_q                     <= cmd_p0_end[13:5];
-            a_valid_q                     <= 1'b1;
+            a_valid_q                     <= !short_load;
             issue_state_q                 <= VMU_ACTIVE;
+            if (short_load) begin
+              l_valid_q <= 1'b1;
+              l_last_q <= 1'b1;
+              l_vrf_base_q <= short_base;
+              l_abs_base_q <= short_abs;
+              l_reg_lo_q <= '0;
+              l_reg_hi_q <= 3'(short_two_regs);
+              l_abs_lo_q <= i_vd_vs3;
+              l_abs_hi_q <= i_vd_vs3 + 5'(short_two_regs);
+              l_pa_q <= {i_ppn0, i_page_offset[11:5], 5'b00000};
+              l_byte_mask_q <= short_mask;
+              l_empty_q <= short_empty;
+              // The remaining L fields feed only store gather.
+            end
           end
         end else if (issue_state_q == VMU_ACTIVE) begin
           // A full pool can leave the pointer on an occupied ID. Retry the
@@ -1236,10 +1357,11 @@ module vec_vmu #(
 
           // Stage A -> Stage M
           if (a_adv) begin
-            m_valid_q    <= 1'b1;
-            m_last_q     <= (cur_sec_q == end_sec_q);
-            m_vrf_base_q <= prep_vrf_base_d;
-            m_abs_base_q <= prep_abs_base_d;
+            m_valid_q     <= 1'b1;
+            m_last_q      <= (cur_sec_q == end_sec_q);
+            m_vrf_base_q  <= prep_vrf_base_d;
+            m_mask_pair_q <= prep_mask_pair_d;
+            m_abs_base_q  <= prep_abs_base_d;
             for (int r = 0; r < 4; r++) begin
               m_vrf_base_rep_q[r] <= prep_vrf_base_d;
             end
@@ -1275,7 +1397,7 @@ module vec_vmu #(
   end
 
   // Registered forwarding verdicts and writeback beat register. A newly
-  // loaded stage L sector starts with l_fwd_ready_q clear (when Fwd is set)
+  // loaded stage L store starts with l_fwd_ready_q clear (when Fwd is set)
   // and picks up its verdict on the following cycle, so a streaming hand-off
   // read never sees a prior sector's verdict.
   always_ff @(posedge i_clk) begin
@@ -1290,8 +1412,20 @@ module vec_vmu #(
       if (m_adv) l_fwd_ready_q <= !Fwd;
       else l_fwd_ready_q <= !l_pending0;
     end
-    if ((wb_state_q == WB_IDLE) && wb_pick_valid) wb_abs_reg_q <= buf_abs_lo_q[wb_pick_slot];
-    else if ((wb_state_q == WB_BEAT) && !wb_last_beat) wb_abs_reg_q <= wb_abs_reg_q + 5'd1;
+    // Only WB_BEAT consumes this payload. Sample it whenever idle so
+    // only the state transition depends on reply and hold timing.
+    if (wb_state_q == WB_IDLE) begin
+      wb_slot_q     <= wb_start_slot;
+      wb_ctx_q      <= buf_ctx_q[wb_start_slot];
+      wb_vd_q       <= buf_vd_q[wb_start_slot];
+      wb_reg_hi_q   <= buf_reg_hi_q[wb_start_slot];
+      wb_vrf_base_q <= buf_vrf_base_q[wb_start_slot];
+      wb_mask_q     <= buf_mask_q[wb_start_slot];
+      wb_data_q     <= wb_pick_valid ? buf_data_q[wb_pick_slot] : response_load_data;
+      wb_abs_reg_q  <= buf_abs_lo_q[wb_start_slot];
+    end else if ((wb_state_q == WB_BEAT) && !wb_last_beat) begin
+      wb_abs_reg_q <= wb_abs_reg_q + 5'd1;
+    end
   end
 
   // --------------------------------------------------------------------------
@@ -1334,9 +1468,10 @@ module vec_vmu #(
   assign o_xr_en = g_rd_fire || l_stream_rd_fire;
   assign o_xr_addr = g_rd_valid_q ? g_rd_abs_q : l_abs_lo_q;
 
-  // No load ready for writeback while a load sector is outstanding.
-  // Exclude the store acknowledgements that share the slot array.
-  assign o_pmu_wait = (|ctx_live_q) && !wb_pick_valid &&
+  // An arriving reply can supply a writeback candidate just like
+  // a buffered result. Keep counting stalls on held loads, and
+  // exclude store acknowledgements that share the slot array.
+  assign o_pmu_wait = (|ctx_live_q) && !wb_pick_valid && !wb_reply &&
       (|(buf_valid_q & ~buf_ready_q & ~buf_store_q));
   assign o_xw_en = xw_en_q && !i_fatal_stop && !resp_error_now && !fatal_q &&
                    !ctx_cancel_now[xw_ctx_q];
@@ -1461,8 +1596,10 @@ module vec_vmu #(
       end
       // A held load writes nothing.
       assert (!xw_en_q || !(i_wb_hold[xw_ctx_q] || wb_after_load[xw_ctx_q]));
-      assert ($onehot0(ctx_done_q));
-      assert (!(rec_done_q && ((|ctx_done_q) || rec_valid_q)));
+      // A different context can write while the winning command completes.
+      assert (!(xw_en_q && ctx_done_q[xw_ctx_q]));
+      assert ($onehot0({ctx_done_q, rec_done_q}));
+      assert (!(rec_done_q && rec_valid_q));
       assert (rec_busy_q == (rec_valid_q || rec_done_q));
       assert (Fwd || (!rec_valid_q && !rec_done_q));
       assert ((ctx_live_q & ctx_done_q) == '0);
@@ -1474,6 +1611,33 @@ module vec_vmu #(
       assert (g_valid_q == (g_rd_valid_q || g_cap_valid_q));
       assert (!(g_last_cap && g_rd_valid_q));
       assert (g_last_cap_q == (g_valid_q && g_cap_valid_q && (g_cap_reg_q == g_reg_hi_q)));
+      // Check each live mask against the element address, including
+      // sectors held in M and those that start below register byte zero.
+      if (m_valid_q) begin
+        for (int b = 0; b < SectorBytes; b++) begin
+          logic signed [14:0] pos;
+          logic [9:0] elem;
+          logic keep;
+          pos = m_vrf_base_q + 15'(b);
+          elem = pos[9:0] >> eew_log2_q;
+          keep = pos >= $signed({2'b00, first_vrf_byte_q}) &&
+              pos <= $signed({2'b00, last_vrf_byte_q}) && (!stride2_q || b < 16);
+          assert (prep_byte_mask_d[b] === (keep && active_mask_q[elem[$clog2(VLEN)-1:0]]));
+        end
+      end
+      // Compare the rotation with independent offsets into the sector.
+      if (wb_state_q == WB_BEAT) begin
+        for (int b = 0; b < VlenBytes; b++) begin
+          logic signed [14:0] offset;
+          offset = (15'(wb_reg_cur_q) << Log2VlenBytes) + 15'(b) - wb_vrf_base_q;
+          if (offset >= 15'sd0 && offset < 15'sd32) begin
+            assert (wb_beat_be[b] === wb_mask_q[offset[4:0]]);
+            assert (wb_beat_data[8*b+:8] === wb_data_q[8*offset[4:0]+:8]);
+          end else begin
+            assert (!wb_beat_be[b] && wb_beat_data[8*b+:8] == 0);
+          end
+        end
+      end
       assert (!l_valid_q || (l_empty_q == (l_byte_mask_q == '0)));
       assert (!(l_load_alloc || g_last_cap) || !buf_valid_any[alloc_ptr_q]);
       assert (!next_available || (alloc_pick != alloc_ptr_q && !buf_valid_any[alloc_pick]));
@@ -1486,11 +1650,21 @@ module vec_vmu #(
 `endif
 
 
+`ifdef VEC_VMU_CTX_COMPLETION
+  // The last write lands before its own context reports completion.
+  always_ff @(posedge i_clk) begin
+    if (!i_rst) begin
+      p_write_before_done : assert (!(xw_en_q && ctx_done_q[xw_ctx_q]));
+      p_one_completion : assert ($onehot0({ctx_done_q, rec_done_q}));
+    end
+  end
+`endif
+
 `ifdef VEC_VMU_CTX_COVER
   always_ff @(posedge i_clk) begin
     if (!i_rst) begin
-      // Reachable once a posted store drains beside a load.
-      c_done_collision : cover (ctx_drained == 2'b11);
+      // A store in one context may finish alongside a load in the other.
+      c_done_collision : cover (ctx_can_retire == 2'b11);
       c_queue_full : cover (pay_valid_q == 2'b11);
     end
   end
@@ -1560,7 +1734,8 @@ module vec_vmu #(
       if (i_cmd_valid) f_started <= 1'b1;
       if (f_started && (f_since_accept != 4'd15)) f_since_accept <= f_since_accept + 4'd1;
       if (a_adv) f_m_sec_q <= cur_sec_q;
-      if (m_adv) f_l_sec_q <= f_m_sec_q;
+      if (cmd_accept && short_load) f_l_sec_q <= cmd_p0_start[13:5];
+      else if (m_adv) f_l_sec_q <= f_m_sec_q;
       if (i_lc_resp_valid) f_pending[i_lc_resp_id-2] <= 1'b0;
       if (o_lc_req_valid && i_lc_req_ready) begin
         p_identity_range : assert (o_lc_req_id >= 2 && o_lc_req_id < 8);
@@ -1584,8 +1759,8 @@ module vec_vmu #(
           )) begin
         p_free_after_stall : assert (!buf_valid_any[alloc_ptr_q]);
       end
-      // First load request queues on the third edge after acceptance (visible
-      // four cycles after the accepting edge).
+      // This 193-byte load starts in A. Its first request is visible
+      // four cycles after the accepting edge.
       if (f_started && (f_since_accept == 4'd3)) begin
         p_first_req_latency : assert (o_lc_req_valid);
       end
@@ -1611,7 +1786,15 @@ module vec_vmu #(
         if ($past(f_m_stall)) begin
           p_m_stable :
           assert ($stable(
-              {m_last_q, m_vrf_base_q, m_vrf_base_rep_q, m_reg_lo_q, m_reg_hi_q, m_pa_q}
+              {
+                m_last_q,
+                m_vrf_base_q,
+                m_vrf_base_rep_q,
+                m_mask_pair_q,
+                m_reg_lo_q,
+                m_reg_hi_q,
+                m_pa_q
+              }
           ));
         end
         if ($past(f_a_stall)) begin

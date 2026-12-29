@@ -1598,6 +1598,53 @@ async def missing_put_destination_preserves_dirty_ownership(dut: Any) -> None:
 
 
 @cocotb.test()
+async def same_sector_put_waits_for_held_ack(dut: Any) -> None:
+    """Require the second lookup to retry while the first slot owns the sector."""
+    b = Home(dut)
+    await b.reset()
+    address = 0x80001000
+    images = (
+        int.from_bytes(b"\x3c" * 32, "little"),
+        int.from_bytes(b"\xa5" * 32, "little"),
+    )
+    await b.read(address)
+    await b.set(i_wa_ready=0)
+    # Stress the home interface in isolation. A private cache normally
+    # freezes a given dirty sector only once. Offer different bytes in
+    # the second slot while the first waits for WA.
+    for slot, data in enumerate(images):
+        b.frozen[slot] = (address, data)
+        await b.set(
+            i_w_valid=1,
+            i_w=pack(
+                (1, 0), (1, slot), (1, 0), (b.p, address), (256, data), (1, 0),
+                (CTAG_BITS, 0),
+            ),
+        )
+        await b.wait("o_w_ready")
+        await b.tick()
+        await b.wait("o_wa_valid")
+    assert b.accepted_puts == {0, 1}
+    held = b.get("o_wa")
+    lookups = 0
+    for _ in range(40):
+        assert b.get("o_wa_valid") and b.get("o_wa") == held
+        assert not b.get("array_updated"), "second slot updated before WA"
+        lookups += b.get("array_response")
+        await b.tick()
+    assert lookups >= 2, "second slot did not retry"
+    await b.set(i_wa_ready=1)
+    await b.tick()
+    assert [ack[1] for ack in b.acks] == [0]
+    await b.wait("array_updated")
+    await b.wait("o_wa_valid")
+    await b.tick()
+    assert [ack[1] for ack in b.acks] == [0, 1]
+    assert not b.frozen and not b.failed_puts
+    assert await b.read(address) == images[1]
+
+
+@cocotb.test()
 async def full_result_pool_keeps_both_put_slots_moving(dut: Any) -> None:
     """Drain two dirty PutM identities while all eight result images wait for G."""
     b = Home(dut)

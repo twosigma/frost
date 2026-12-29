@@ -18,8 +18,8 @@
  * Probe the cached-slot hazard described in main.c. No stores occur between
  * the previous iteration's settle point and the probed loads:
  *
- *   B1 waits for rnd bit 0 through STALE_B1_DIV_CHAIN dependent divides
- *      (65 cycles each).
+ *   B1 waits for rnd bit 0 through STALE_B1_DIV_CHAIN dependent divides.
+ *      The latency varies with the dividend and its quotients.
  *     arm X: STALE_A_MUL_CHAIN dependent multiplies (and STALE_A_DIV_CHAIN
  *            divides, none by default: the divider takes one divide at a
  *            time, so a divide here would wait for B1's chain) delay
@@ -130,7 +130,7 @@ lq_stale_run:
     mv   s5, a3                 /* out */
     mv   s6, a4                 /* rng state */
     li   s7, 0                  /* iteration index */
-    li   s11, 1                 /* the divide/multiply chains' identity */
+    li   s11, 1                 /* the multiply chain's identity */
     fence
     beqz s2, .Lexit
 
@@ -167,6 +167,7 @@ lq_stale_run:
     li   t5, 1
     slli t5, t5, 63
     or   t4, s6, t5
+    xori t4, t4, 1              /* use a different memo key from B1 */
     li   t5, 3
     REPEAT_DIV STALE_A_DIV_CHAIN /* t2 stays blk+64, ready one chain later */
     sltu t4, t4, zero

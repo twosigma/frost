@@ -30,8 +30,10 @@ from pathlib import Path
 import random
 import re
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -80,29 +82,132 @@ def capture(*command: str) -> str:
     return subprocess.check_output(command, cwd=ROOT, text=True).strip()
 
 
+def benchmark_inputs(directory: Path) -> list[Path]:
+    """Find the benchmark sources, header and release checksum list."""
+    return sorted(
+        [*directory.glob("*.c"), *directory.glob("*.h"), directory / "coremark.md5"]
+    )
+
+
+def untracked_files() -> list[str]:
+    """Return sorted repo-relative paths of non-ignored untracked files."""
+    raw = subprocess.check_output(
+        ["git", "ls-files", "-z", "--others", "--exclude-standard"], cwd=ROOT
+    )
+    return sorted(os.fsdecode(entry) for entry in raw.split(b"\0") if entry)
+
+
 def fingerprint() -> str:
     """Return a digest of the sources, to detect edits during the sweep."""
-    digest = hashlib.sha256(capture("git", "rev-parse", "HEAD").encode())
-    digest.update(
-        subprocess.check_output(["git", "diff", "HEAD", "--binary"], cwd=ROOT)
-    )
-    for name in sorted(
-        capture("git", "ls-files", "--others", "--exclude-standard").splitlines()
-    ):
+    _, current = _source_digests(capture("git", "rev-parse", "HEAD"))
+    return current
+
+
+def _sha256(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _source_digests(
+    revision: str, output: Path | None = None, *, pgo: bool = True
+) -> tuple[str, str]:
+    """Return the archive fingerprint and the digest for the live source check."""
+    digest = hashlib.sha256(revision.encode())
+    with (
+        (output / "source.patch").open("w+b") if output else tempfile.TemporaryFile()
+    ) as patch:
+        subprocess.run(
+            ["git", "diff", revision, "--binary"], cwd=ROOT, stdout=patch, check=True
+        )
+        patch.seek(0)
+        hashlib.file_digest(patch, lambda: digest)
+
+    def add_file(path: Path, name: str, folder: str | None) -> None:
+        if output is not None:
+            # A profile or benchmark input can also be untracked. Reuse its
+            # first copy even if the checkout has changed in the meantime.
+            saved = output / "untracked" / path.relative_to(ROOT)
+            if folder != "untracked" and saved.is_file():
+                path = saved
+            if folder is not None:
+                target = output / folder / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, target)
+                path = target
+        digest.update(os.fsencode(name))
+        with path.open("rb") as stream:
+            if folder == "untracked":
+                digest.update(b"\0")
+                digest.update(str(os.fstat(stream.fileno()).st_size).encode())
+                digest.update(b"\0")
+            hashlib.file_digest(stream, lambda: digest)
+
+    for name in untracked_files():
         path = ROOT / name
-        if path.is_file():
-            digest.update(name.encode())
-            digest.update(path.read_bytes())
+        if stat.S_ISREG(path.stat().st_mode):
+            add_file(path, name, "untracked")
     # git diff shows an edited submodule only as dirty, so a second edit would
     # not change it: hash the benchmark sources directly.
     benchmark = ROOT / "sw/apps/coremark/coremark"
-    for path in sorted([*benchmark.glob("*.c"), *benchmark.glob("*.h")]):
-        digest.update(path.name.encode())
-        digest.update(path.read_bytes())
+    for path in benchmark_inputs(benchmark):
+        add_file(path, path.name, "benchmark")
+    # With PGO off, check profiles for edits without including unsaved
+    # bytes (such as ignored profiles) in the archive fingerprint.
+    before_profiles = digest.hexdigest()
     for path in sorted(benchmark.parent.glob("sw.elf-*.gcda")):
-        digest.update(path.name.encode())
-        digest.update(path.read_bytes())
-    return digest.hexdigest()
+        add_file(path, path.name, "profiles" if pgo else None)
+    full = digest.hexdigest()
+    return (full if pgo else before_profiles), full
+
+
+def _archive_sources(output: Path, pgo: bool) -> tuple[dict[str, Any], str]:
+    revision = capture("git", "rev-parse", "HEAD")
+    benchmark = output / "benchmark"
+    profiles = output / "profiles"
+    if pgo:
+        profiles.mkdir()
+    archived, full = _source_digests(revision, output, pgo=pgo)
+    metadata = {
+        "revision": revision,
+        "source_fingerprint": archived,
+        "benchmark_sources": {
+            name: _sha256(benchmark / f"{name}.c") for name in SOURCES
+        },
+        "benchmark_checksum_manifest": _sha256(benchmark / "coremark.md5"),
+        "benchmark_gitlink": capture(
+            "git", "ls-tree", revision, "sw/apps/coremark/coremark"
+        ),
+        "profile_inputs": {
+            path.name: _sha256(path) for path in sorted(profiles.iterdir())
+        }
+        if pgo
+        else {},
+    }
+    return metadata, full
+
+
+def _archive_artifacts(directory: Path, record: dict[str, Any]) -> None:
+    app = ROOT / "sw/apps/coremark"
+    for artifact in (
+        "sw.elf",
+        "sw.bin",
+        "sw.S",
+        "sw_ddr.bin",
+        ".frost-build-config.bin",
+    ):
+        path = app / artifact
+        try:
+            mode = path.stat().st_mode
+        except FileNotFoundError:
+            continue
+        if stat.S_ISREG(mode):
+            target = directory / artifact
+            try:
+                shutil.copy2(path, target)
+                record[artifact + "_sha256"] = _sha256(target)
+            except OSError as error:
+                target.unlink(missing_ok=True)
+                raise OSError(f"Cannot archive {artifact}: {error}") from error
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -138,11 +243,14 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(
             "--output must be outside the checkout to keep source fingerprints stable"
         )
-    output.mkdir(parents=True, exist_ok=False)
-    source_hash = fingerprint()
+    try:
+        output.mkdir(parents=True, exist_ok=False)
+        sources, source_hash = _archive_sources(output, args.pgo == "1")
+    except (OSError, subprocess.CalledProcessError) as error:
+        print(f"Cannot archive sweep inputs: {error}", file=sys.stderr)
+        return 1
     metadata = {
-        "revision": capture("git", "rev-parse", "HEAD"),
-        "source_fingerprint": source_hash,
+        **sources,
         "docker_image": capture(
             "docker",
             "image",
@@ -159,42 +267,8 @@ def main(argv: list[str] | None = None) -> int:
         "requested_bram_runs": args.runs,
         "note": "One iteration with synthetic timer frequency; compare matching run indices. "
         "DDR runs once, matching the repository's reset/image-loading contract.",
-        "benchmark_sources": {
-            name: hashlib.sha256(
-                (ROOT / "sw/apps/coremark/coremark" / (name + ".c")).read_bytes()
-            ).hexdigest()
-            for name in SOURCES
-        },
-        "benchmark_gitlink": capture(
-            "git", "ls-tree", "HEAD", "sw/apps/coremark/coremark"
-        ),
-        "profile_inputs": {
-            path.name: hashlib.sha256(path.read_bytes()).hexdigest()
-            for path in sorted((ROOT / "sw/apps/coremark").glob("sw.elf-*.gcda"))
-        }
-        if args.pgo == "1"
-        else {},
     }
-    (output / "source.patch").write_bytes(
-        subprocess.check_output(["git", "diff", "HEAD", "--binary"], cwd=ROOT)
-    )
-    for name in capture(
-        "git", "ls-files", "--others", "--exclude-standard"
-    ).splitlines():
-        path = ROOT / name
-        if path.is_file():
-            target = output / "untracked" / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(path, target)
     (output / "manifest.json").write_text(json.dumps(metadata, indent=2) + "\n")
-    benchmark = ROOT / "sw/apps/coremark/coremark"
-    (output / "benchmark").mkdir()
-    for path in [*benchmark.glob("*.c"), *benchmark.glob("*.h")]:
-        shutil.copy2(path, output / "benchmark" / path.name)
-    if args.pgo == "1":
-        (output / "profiles").mkdir()
-        for path in benchmark.parent.glob("sw.elf-*.gcda"):
-            shutil.copy2(path, output / "profiles" / path.name)
     for index, order in enumerate(orders):
         for compressed, memory, seeds in itertools.product(
             args.compressed, args.memory, args.seeds
@@ -216,6 +290,8 @@ def main(argv: list[str] | None = None) -> int:
                 settings["APP_TUNE_FLAGS"] = args.tune_flags
             command = [
                 str(ROOT / "scripts/frost.py"),
+                "--image",
+                metadata["docker_image"],
                 "run",
                 "env",
                 "MAKEFLAGS=-j16",
@@ -234,22 +310,9 @@ def main(argv: list[str] | None = None) -> int:
                 "settings": settings,
                 "returncode": result.returncode,
             }
-            app = ROOT / "sw/apps/coremark"
-            for artifact in (
-                "sw.elf",
-                "sw.bin",
-                "sw.S",
-                "sw_ddr.bin",
-                ".frost-build-config.bin",
-            ):
-                path = app / artifact
-                if path.is_file():
-                    shutil.copy2(path, directory / path.name)
-                    record[artifact + "_sha256"] = hashlib.sha256(
-                        path.read_bytes()
-                    ).hexdigest()
             failure = None
             try:
+                _archive_artifacts(directory, record)
                 if result.returncode:
                     raise ValueError(f"simulation exited {result.returncode}")
                 record["reports"] = parse_reports(
@@ -259,11 +322,11 @@ def main(argv: list[str] | None = None) -> int:
                     raise ValueError(
                         "source changed during sweep; discard comparisons across revisions"
                     )
-            except ValueError as error:
+            except (ValueError, OSError, subprocess.CalledProcessError) as error:
                 failure = str(error)
                 record["error"] = failure
             (directory / "result.json").write_text(json.dumps(record, indent=2) + "\n")
-            if failure:
+            if failure is not None:
                 print(f"{name}: {failure}", file=sys.stderr)
                 return 1
             print(

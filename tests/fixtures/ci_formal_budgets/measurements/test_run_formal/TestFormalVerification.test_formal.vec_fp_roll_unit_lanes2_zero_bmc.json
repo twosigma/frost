@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_roll_unit_lanes2_zero_bmc]": {
+    "seconds": 160.422,
+    "source": "local-formal-cpu",
+    "memory_peak_bytes": 1360703488
+  }
+}

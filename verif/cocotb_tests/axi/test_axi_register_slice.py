@@ -128,13 +128,32 @@ async def zero_comb_feedthrough_and_reset(dut: Any) -> None:
         await RisingEdge(dut.i_clk)
         await FallingEdge(dut.i_clk)
 
-    # Reset mid-flight must drop buffered VALID and READY on the next edge.
+    # Stop all sinks long enough to fill both slots, then clear every
+    # source VALID so the first edge after reset has no new traffic.
+    for ch, _, dst, _ in channels:
+        getattr(dut, f"i_{dst}_{ch}ready").value = 0
+    for _ in range(2):
+        await RisingEdge(dut.i_clk)
+        await FallingEdge(dut.i_clk)
+    for ch, src, dst, _ in channels:
+        assert int(getattr(dut, f"o_{dst}_{ch}valid").value) == 1, ch
+        assert int(getattr(dut, f"o_{src}_{ch}ready").value) == 0, ch
+        getattr(dut, f"i_{src}_{ch}valid").value = 0
+
     dut.i_rst.value = 1
     await RisingEdge(dut.i_clk)
     await ReadOnly()
     for ch, src, dst, _ in channels:
-        assert int(getattr(dut, f"o_{dst}_{ch}valid").value) == 0
-        assert int(getattr(dut, f"o_{src}_{ch}ready").value) == 0
+        assert int(getattr(dut, f"o_{dst}_{ch}valid").value) == 0, ch
+        assert int(getattr(dut, f"o_{src}_{ch}ready").value) == 0, ch
+
+    await FallingEdge(dut.i_clk)
+    dut.i_rst.value = 0
+    await RisingEdge(dut.i_clk)
+    await ReadOnly()
+    for ch, src, dst, _ in channels:
+        assert int(getattr(dut, f"o_{dst}_{ch}valid").value) == 0, ch
+        assert int(getattr(dut, f"o_{src}_{ch}ready").value) == 1, ch
 
 
 @cocotb.test()

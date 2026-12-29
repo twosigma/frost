@@ -31,10 +31,11 @@ import subprocess
 
 import pytest
 
+import formal_process
 from sby_config import stage_proof
 
 ROOT = Path(__file__).resolve().parents[1]
-MUTATION_TIMEOUT_S = 540
+MUTATION_TIMEOUT_S = 660
 VECTOR = "hw/rtl/cpu_and_mem/cpu/vector"
 
 
@@ -69,7 +70,7 @@ class Mutation:
 
 SLOT_LOAD_ALIVE = "      slot_load_alive[s] = buf_valid_q[s] && !buf_store_q[s] &&"
 REC_ENTER_DONE = (
-    "  assign rec_enter_done = rec_valid_q && !rec_slot_busy && !(|ctx_drained);"
+    "  assign rec_enter_done = rec_valid_q && !rec_slot_busy && !(|ctx_can_retire);"
 )
 # The verdict ignores the writeback beat, so a read meets the write's edge
 # and the read-first VRF returns the older byte.
@@ -422,7 +423,7 @@ MUTATIONS = {
             ),
             (
                 "          rec_done_q  <= 1'b1;",
-                "          rec_done_q  <= !(|ctx_drained);",
+                "          rec_done_q  <= !(|ctx_can_retire);",
             ),
         ),
         ("p_done_once",),
@@ -439,7 +440,7 @@ MUTATIONS = {
                 REC_ENTER_DONE,
                 "  assign rec_enter_done = rec_valid_q &&\n"
                 "      (!rec_slot_busy || (i_lc_resp_valid && buf_rec_q[resp_slot])) && "
-                "!(|ctx_drained);",
+                "!(|ctx_can_retire);",
             ),
         ),
         ("p_posted_vmt",),
@@ -632,7 +633,10 @@ MUTATIONS = {
         ),
         ("p_vmu_hazard_q_exact", "p_q_load_summary"),
         # The SMT engine names the failing assertion and writes the witness.
-        config=(("queue_bmc: abc bmc3", "queue_bmc: smtbmc boolector"),),
+        config=(
+            ("queue_bmc: abc bmc3", "queue_bmc: smtbmc boolector"),
+            ("queue_bmc: timeout 9600", f"queue_bmc: timeout {MUTATION_TIMEOUT_S}"),
+        ),
     ),
     # Drop only the posted record's VMT ownership and distinctness terms.
     # Retain busy and completion exclusion so an impossible valid-but-idle
@@ -666,6 +670,12 @@ MUTATIONS = {
         properties=f"{VECTOR}/vec_unit.sv",
     ),
 }
+
+
+def mutation_timeout_s(bug: str) -> int:
+    """Only the exemption_drops_load_report case runs with three workers."""
+    assert bug in MUTATIONS
+    return MUTATION_TIMEOUT_S if bug == "exemption_drops_load_report" else 540
 
 
 def removal_script(config: str, task: str, removed: tuple[str, ...]) -> str:
@@ -752,12 +762,12 @@ def test_vec_vmu_fwd_rejects_planted_bug(tmp_path: Path, bug: str) -> None:
     )
     logfile = tmp_path / "mutation.log"
     with logfile.open("w", encoding="utf-8") as log:
-        result = subprocess.run(
+        result = formal_process.run(
             ["sby", "-f", proof.name, mutation.task],
             cwd=proof.parent,
             stdout=log,
             stderr=subprocess.STDOUT,
-            timeout=MUTATION_TIMEOUT_S,
+            timeout=mutation_timeout_s(bug),
             check=False,
         )
     with logfile.open(encoding="utf-8") as log:

@@ -93,7 +93,12 @@ from ci_reuse import (
     environment_origin,
     write_output,
 )
-from ci_sim_models import CACHE_COMPILER_ENV_VARS, CACHE_FULL_TREES, CACHE_SLOTS
+from ci_sim_models import (
+    CACHE_COMPILER_ENV_VARS,
+    CACHE_FULL_TREES,
+    CACHE_SLOTS,
+    RUNTIME_SWITCH,
+)
 
 # Bump SCHEMA when the meaning of a key or a record changes. Bump SALT to make
 # every key new, for example after a change to an input the key leaves out.
@@ -223,6 +228,7 @@ NOT_LOADED = tuple(
         "tests/ci_sim_plan.py",
         "tests/dmmu_ppn_equiv_check.py",
         "tests/formal_predicates.py",
+        "tests/formal_process.py",
         "tests/l0_store_boundary.py",
         "tests/rs_int_equiv_check.py",
         "tests/sby_config.py",
@@ -370,6 +376,7 @@ def _scoped_run_values() -> dict[tuple[str, str, str], set[str]]:
             "inputs.arch_zvk",
         },
         ("test-rvv", "", "strategy.matrix"): {"needs.build-docker.outputs.rvv_matrix"},
+        ("test-rvv", "", "strategy.max-parallel"): {"inputs.campaign"},
         ("build-sim-models", "", "strategy.matrix"): {
             "needs.build-docker.outputs.sim_matrix"
         },
@@ -402,20 +409,46 @@ def _scoped_run_values() -> dict[tuple[str, str, str], set[str]]:
             }
             for slot in range(CACHE_SLOTS)
         },
-        ("build-sim-models", "build-or-restore", "env.CACHE_MODE"): {
-            "steps.model-cache-key.outputs.mode"
+        **{
+            (BUILDER, step, "if"): {
+                "steps.allhit.outcome",
+                "steps.allhit.outputs.ready",
+            }
+            for step in (
+                "Load Docker image",
+                "build-or-restore",
+                "Save Verilator model cache",
+            )
         },
-        ("build-sim-models", "build-or-restore", "env.CACHE_KEYS"): {
-            "steps.model-cache-key.outputs.keys"
+        (BUILDER, "allhit", "if"): {"steps.model-cache.outcome"},
+        (BUILDER, "allhit", "env.FROST_SKIP_IMAGE_ON_ALLHIT"): {
+            "vars.FROST_SKIP_IMAGE_ON_ALLHIT"
+        },
+        (BUILDER, "allhit", "env.IMAGE_ID"): {"needs.build-docker.outputs.image_id"},
+        (BUILDER, "allhit", "env.IMAGE_COMPILER_ENV"): {
+            "needs.build-docker.outputs.compiler_env"
+        },
+        (BUILDER, "allhit", "env.CACHE_HITS"): {"steps.model-cache.outputs"},
+        (BUILDER, "build-or-restore", "env.EXPECTED_IMAGE_ID"): {
+            "needs.build-docker.outputs.image_id"
+        },
+        (BUILDER, "build-or-restore", "env.EXPECTED_MANIFEST_ID"): {
+            "needs.build-docker.outputs.manifest_id"
+        },
+        **{
+            (BUILDER, step, f"env.{field}"): {value}
+            for step in ("allhit", "build-or-restore")
+            for field, value in (
+                ("CACHE_MODE", "steps.model-cache-key.outputs.mode"),
+                ("CACHE_KEYS", "steps.model-cache-key.outputs.keys"),
+                ("TOOLS_ID", "needs.build-docker.outputs.tools_id"),
+            )
         },
         **{
             ("build-sim-models", "build-or-restore", f"env.CACHE_HIT_{slot}"): {
                 f"steps.model-cache.outputs.hit_{slot}"
             }
             for slot in range(CACHE_SLOTS)
-        },
-        ("build-sim-models", "build-or-restore", "env.TOOLS_ID"): {
-            "needs.build-docker.outputs.tools_id"
         },
         **{
             ("build-sim-models", "Save Verilator model cache", f"with.key_{slot}"): {
@@ -515,6 +548,12 @@ def _scoped_run_values() -> dict[tuple[str, str, str], set[str]]:
         (".github/actions/submodules", "fetch", "env.PATHS"): {"inputs.paths"},
         (".github/actions/submodules", "fetch", "env.RECURSIVE"): {"inputs.recursive"},
         (".github/actions/sim-models", "receive", "env.GH_TOKEN"): {"github.token"},
+        (".github/actions/sim-models", "receive", "env.EXPECTED_IMAGE_ID"): {
+            "inputs.image_id"
+        },
+        (".github/actions/sim-models", "receive", "env.EXPECTED_MANIFEST_ID"): {
+            "inputs.manifest_id"
+        },
         (".github/actions/sim-models", "receive", "env.SELECTION"): {
             "inputs.selection"
         },
@@ -527,27 +566,8 @@ def _scoped_run_values() -> dict[tuple[str, str, str], set[str]]:
             for slot in range(CACHE_SLOTS)
         },
         **{
-            (".github/actions/sim-model-cache-restore", f"slot-{slot}", "if"): {
-                f"inputs.key_{slot}"
-            }
-            for slot in range(CACHE_SLOTS)
-        },
-        **{
-            (".github/actions/sim-model-cache-restore", f"slot-{slot}", "with.key"): {
-                f"inputs.key_{slot}"
-            }
-            for slot in range(CACHE_SLOTS)
-        },
-        **{
-            (".github/actions/sim-model-cache-save", f"slot-{slot}", "if"): {
-                f"inputs.key_{slot}",
-                f"inputs.save_{slot}",
-            }
-            for slot in range(CACHE_SLOTS)
-        },
-        **{
-            (".github/actions/sim-model-cache-save", f"slot-{slot}", "with.key"): {
-                f"inputs.key_{slot}"
+            (".github/actions/sim-model-cache-restore", "summary", f"env.HIT_{slot}"): {
+                f"steps.slot-{slot}.outputs.cache-hit"
             }
             for slot in range(CACHE_SLOTS)
         },
@@ -656,6 +676,26 @@ def _scoped_run_values() -> dict[tuple[str, str, str], set[str]]:
             "Summarize the shard",
         ),
     }
+    for mode in ("restore", "save"):
+        action = f".github/actions/sim-model-cache-{mode}"
+        step = f"{mode.title()} local Real Programs models"
+        values["test-verilator", step, "if"] = {
+            "steps.reuse.outputs.run",
+            "vars.FROST_LOCAL_SIM_MODEL_CACHE",
+        }
+        values["test-verilator", step, "with.local_tools_id"] = {
+            "needs.build-docker.outputs.tools_id"
+        }
+        values[action, "slots", "env.LOCAL_TOOLS_ID"] = {"inputs.local_tools_id"}
+        values[action, "summary", "env.START"] = {"steps.slots.outputs.start"}
+        for i in range(CACHE_SLOTS):
+            values[action, "slots", f"env.KEY_{i}"] = {f"inputs.key_{i}"}
+            key = f"steps.slots.outputs.key_{i}"
+            for field in ("with.path", "with.key", "if"):
+                values[action, f"slot-{i}", field] = {key}
+            if mode == "save":
+                values[action, "slots", f"env.SAVE_{i}"] = {f"inputs.save_{i}"}
+                values[action, f"slot-{i}", "if"].add(f"steps.slots.outputs.save_{i}")
     for job in JOBS:
         values[(job, "", "if")] = (
             {"needs.build-docker.result", "inputs.toggle_coverage"}
@@ -676,6 +716,12 @@ def _scoped_run_values() -> dict[tuple[str, str, str], set[str]]:
         ] = {"needs.build-docker.outputs.sim_consumers"} | (
             {"strategy.job-index"} if job in INDEXED_JOBS else set()
         )
+        values[(job, "Fetch the simulators selected for this job", "with.image_id")] = {
+            "needs.build-docker.outputs.image_id"
+        }
+        values[
+            (job, "Fetch the simulators selected for this job", "with.manifest_id")
+        ] = {"needs.build-docker.outputs.manifest_id"}
         values[(job, "Load Docker image", "if")] = {"steps.reuse.outputs.run"}
         values[(job, "Load Docker image", "with.image_sha256")] = {
             "needs.build-docker.outputs.image_sha256"
@@ -740,10 +786,10 @@ CONSTANT_ENVIRONMENT = {
 }
 RUN_STATEMENTS: dict[tuple[str, str], tuple[str, ...]] = {
     ("build-sim-models", "build-or-restore"): (
-        'export FROST_SIM_SCOPE="$GITHUB_RUN_ID:$image_id"',
+        'export FROST_SIM_SCOPE="$GITHUB_RUN_ID:$EXPECTED_IMAGE_ID"',
     ),
     (".github/actions/sim-models", "receive"): (
-        'export FROST_SIM_SCOPE="$GITHUB_RUN_ID:$image_id"',
+        'export FROST_SIM_SCOPE="$GITHUB_RUN_ID:$EXPECTED_IMAGE_ID"',
     ),
     (".github/actions/sim-reuse", "decide"): ('--force "$FROST_SIM_REUSE_FORCE"',),
     ("test-verilator", SEEDED_STEPS["test-verilator"][0]): (
@@ -827,12 +873,11 @@ def git(root: Path, *arguments: str) -> str:
 
 
 def _joined_path_literal(node: ast.BinOp) -> str | None:
-    """Heuristically join chained ``expr / 'a' / 'b'`` string literals.
+    """Collect static parts of chained pathlib paths for dependency matching.
 
-    Returns None unless at least two string-literal segments are joined. This
-    heuristic does not resolve variables, f-strings, split assignments,
-    interior ``..`` segments, or ``Path('a/b') / 'c'``, and stripping a leading
-    slash on a right operand can over-include.
+    At least two string operands must be known. The leftmost path can be a
+    literal Path constructor or a computed base. Variables, f-strings, split
+    assignments and interior ``..`` still need a tracked literal reference.
     """
     parts: list[str] = []
     current: ast.AST = node
@@ -840,16 +885,27 @@ def _joined_path_literal(node: ast.BinOp) -> str | None:
         if isinstance(current.right, ast.Constant) and isinstance(
             current.right.value, str
         ):
-            parts.append(current.right.value.strip("/"))
+            parts.append(current.right.value)
             current = current.left
         else:
             return None
     if isinstance(current, ast.Constant) and isinstance(current.value, str):
-        parts.append(current.value.strip("/"))
+        parts.append(current.value)
+    elif (
+        isinstance(current, ast.Call)
+        and not current.keywords
+        and ast.unparse(current.func) in ("Path", "pathlib.Path")
+    ):
+        base = [
+            arg.value
+            for arg in current.args
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str)
+        ]
+        if len(base) == len(current.args):
+            parts.extend(reversed(base))
     if len(parts) < 2:
         return None
-    parts.reverse()
-    return "/".join(part for part in parts if part)
+    return PurePosixPath(*reversed(parts)).as_posix()
 
 
 class Checkout:
@@ -937,26 +993,46 @@ class Checkout:
             self._references[path] = self.paths(text)
         return self._references[path]
 
-    def modules(self, name: str, directory: str) -> set[str]:
+    def _module_files(self, bases: Collection[str], package_depth: int) -> set[str]:
+        """Find Python modules and initializers for the named package levels."""
+        endings = (".py", "/__init__.py")
+        files = {f"{base}{end}" for base in bases for end in endings}
+        files &= self.entries.keys()
+        if package_depth:
+            for base in bases:
+                if any(f"{base}{end}" in files for end in endings):
+                    parents = PurePosixPath(base).parents[:package_depth]
+                    files.update(
+                        str(parent / "__init__.py")
+                        for parent in parents
+                        if str(parent / "__init__.py") in self.entries
+                    )
+        return files
+
+    def modules(
+        self, name: str, directory: str, *, imports_only: bool = False
+    ) -> set[str]:
         """Return the tracked files that an import of a module can load."""
         if not MODULE_NAME.fullmatch(name):
             return set()
         path = name.replace(".", "/")
         bases = [f"{root}/{path}" if root else path for root in IMPORT_ROOTS]
         bases.append(f"{directory}/{path}")
-        files = {f"{base}{end}" for base in bases for end in (".py", "/__init__.py")}
-        return files & self.entries.keys()
+        return self._module_files(bases, name.count(".") if imports_only else 0)
 
-    def references(self, path: str) -> set[str]:
+    def references(self, path: str, *, imports_only: bool = False) -> set[str]:
         """Return the tracked files that a Python file imports or names.
 
         A string that is a module's name or contains a file's name counts, so
-        that importlib and command lines are covered. Documentation does not.
+        that importlib and command lines are covered. Set imports_only to follow
+        static imports alone.
         """
-        if path in self._references:
+        if not imports_only and path in self._references:
             return self._references[path]
         text = self.text(path)
-        tree = ast.parse(runner_code(text) if path == RUNNER else text)
+        tree = ast.parse(
+            runner_code(text) if path == RUNNER and not imports_only else text
+        )
         directory = PurePosixPath(path).parent.as_posix()
         nodes = list(ast.walk(tree))
         documentation = {id(n.value) for n in nodes if isinstance(n, ast.Expr)}
@@ -973,8 +1049,11 @@ class Checkout:
                     parent = PurePosixPath(path).parents[node.level - 1].as_posix()
                     for name in names:
                         base = PurePosixPath(parent, name.replace(".", "/")).as_posix()
-                        found |= {f"{base}.py", f"{base}/__init__.py"}
+                        depth = len(name.split(".")) if imports_only and name else 0
+                        found |= self._module_files((base,), depth)
                     continue
+            elif imports_only:
+                continue
             elif isinstance(node, ast.Constant) and isinstance(node.value, str):
                 if id(node) not in documentation:
                     names = [node.value]
@@ -987,16 +1066,19 @@ class Checkout:
             ):
                 found |= self.paths(joined)
             for name in names:
-                found |= self.modules(name, directory)
-        self._references[path] = found & self.entries.keys()
-        return self._references[path]
+                found |= self.modules(name, directory, imports_only=imports_only)
+        result = found & self.entries.keys()
+        if not imports_only:
+            self._references[path] = result
+        return result
 
-    def closure(self, roots: Iterable[str]) -> set[str]:
+    def closure(self, roots: Iterable[str], *, imports_only: bool = False) -> set[str]:
         """Return the files that a job's code loads or names, from its first files.
 
         ``files()`` afterwards expands each ``OTHER_TREES`` directory
         (excluding Markdown) when a selected Python file is inside it; for
-        ``fpga/``, each immediate subdirectory is listed separately.
+        ``fpga/``, each immediate subdirectory is listed separately. In import-only
+        mode, follow static imports and the package initializers they can load.
         """
         pending = [path for path in roots if path in self.entries]
         seen: set[str] = set()
@@ -1004,14 +1086,15 @@ class Checkout:
             path = pending.pop()
             if path in seen or path.endswith(".md"):
                 continue
-            if path.startswith((*NOT_LOADED, *OTHER_FILES)):
+            if not imports_only and path.startswith((*NOT_LOADED, *OTHER_FILES)):
                 continue
             seen.add(path)
-            for directory in PurePosixPath(path).parents:
-                names = (str(directory / name) for name in UNNAMED_MODULES)
-                pending.extend(name for name in names if name in self.entries)
+            if not imports_only:
+                for directory in PurePosixPath(path).parents:
+                    names = (str(directory / name) for name in UNNAMED_MODULES)
+                    pending.extend(name for name in names if name in self.entries)
             if path.endswith(".py"):
-                pending.extend(self.references(path))
+                pending.extend(self.references(path, imports_only=imports_only))
         return seen
 
     def files(self, view: Mapping[str, Iterable[str]]) -> dict[str, str]:
@@ -1866,6 +1949,7 @@ def behaviour(environment: Mapping[str, str]) -> dict[str, str]:
         for name, value in sorted(environment.items())
         if (name in names or name.startswith(BEHAVIOUR_PREFIXES))
         and name not in RUN_VARIABLES
+        and (name != RUNTIME_SWITCH or value == "1")
     }
 
 

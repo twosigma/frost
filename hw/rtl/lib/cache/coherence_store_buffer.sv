@@ -23,9 +23,9 @@
 // masked upper sector of the same 64-byte block. When the lower record
 // acquires with i_acquire_pair, the upper record seals and becomes its twin:
 // a data twin, which installs its own bytes as a zero twin installs zeros.
-// Sector data, byte masks, and tags sit in distributed RAM (read at head and
-// at i_read_index) while the youngest record's mask, sector address, and
-// contributor count stay in single-entry registers for fast combining.
+// The head reads data, mask and tag. The selected acquisition reads only a
+// mask. A staged data write supplies its bytes to the head until they reach
+// RAM. The youngest mask, sector and contributor count serve the next merge.
 module coherence_store_buffer #(
     // 0 removes the cbo.zero records: a build that issues no zero writes.
     parameter bit ZERO_LINE = 1'b1,
@@ -249,8 +249,8 @@ module coherence_store_buffer #(
   assign o_ready = merge_ready || (i_push ? space_after_push : space_idle);
 
   // Payload write path shared across distributed RAMs and youngest trackers.
-  wire [IndexBits-1:0] write_idx = (i_push && merge) ? youngest : next_q;
-  wire scalar_write_any = i_push && !zero_in;
+  (* keep = "true" *) logic [IndexBits-1:0] write_idx;
+  assign write_idx = (i_push && merge) ? youngest : next_q;
   wire zero_write_any = i_push && zero_in;
   wire payload_we = i_push || o_twin_alloc;
   wire [31:0] shifted_mask = RVY ? in_mask : 32'(i_mask) << {i_addr[4:3], 3'b000};
@@ -262,51 +262,50 @@ module coherence_store_buffer #(
   // next_q is invalid so overwriting it on a combine changes no valid record.
   wire addr_alloc_en = (i_push && o_count < CountBits'(RECORDS)) || o_twin_alloc;
 
-  // Replicate the distributed-RAM write index across 8 four-byte groups so
-  // each copy folds sector_eq_lo/hi, i_push, and !zero_in into one LUT6 with
-  // low fanout instead of one 592-load net.
-  localparam int unsigned DataIdxCopies = 8;
-  (* keep = "true" *) logic [DataIdxCopies-1:0][IndexBits-1:0] data_write_idx;
-  for (genvar cp = 0; cp < DataIdxCopies; cp++) begin : gen_data_widx
-    assign data_write_idx[cp] = (sector_eq_lo && sector_eq_hi && i_push && !zero_in) ?
-        youngest : next_q;
+  // The mask, word interlocks and granule tags update on acceptance.
+  // Stage the bytes with their destination and enables. A capability
+  // supplies both dwords. A scalar repeats its dword in both positions.
+  localparam int unsigned DataWriteBytes = RVY ? 16 : 8;
+  (* max_fanout = 64 *) logic [IndexBits-1:0] data_write_idx_q;
+  logic [8*DataWriteBytes-1:0] data_write_q;
+  logic [31:0] data_we_q;
+  always_ff @(posedge i_clk) begin
+    data_write_idx_q <= write_idx;
+    if (RVY)
+      data_write_q <= (zero_write_any || o_twin_alloc) ? '0 :
+          (8 * DataWriteBytes)'({cap_in ? i_data_hi : i_data, i_data});
+    else data_write_q <= (zero_write_any || o_twin_alloc) ? '0 : (8 * DataWriteBytes)'(i_data);
+    if (i_rst) data_we_q <= '0;
+    else if (zero_write_any || o_twin_alloc) data_we_q <= '1;
+    else data_we_q <= i_push ? shifted_mask : '0;
   end
-  (* keep = "true" *) logic [IndexBits-1:0] mask_write_idx;
-  assign mask_write_idx = (sector_eq_lo && sector_eq_hi && i_push && !zero_in) ? youngest : next_q;
 
+  // A pop can promote a record on the edge that merges its last bytes.
+  // A repeated Modified hit uses them immediately. Compare the registered
+  // destination with the live head, including after promotion and wrap.
+  wire write_at_head = data_write_idx_q == o_head;
   // Distributed RAM for sector data (32 byte-enabled lanes, read at head).
 `ifdef FORMAL
   (* anyconst *) logic [IndexBits-1:0] f_slot;
-  logic [255:0] f_slot_data;
+  logic [255:0] f_slot_data, f_slot_ram;
 `endif
   for (genvar b = 0; b < 32; b++) begin : gen_data_byte
     (* ram_style = "distributed" *) logic [7:0] data_ram[RECORDS];
 `ifdef FROST_RANDOM_START
     initial for (int row = 0; row < RECORDS; row++) data_ram[row] = 8'($urandom);
 `endif
-    // Without RVY the byte write is the scalar expression itself, as before
-    // RVY, so that build is unchanged.
-    wire byte_we;
-    wire [7:0] byte_wdata;
-    if (RVY) begin : gen_cap_byte
-      assign byte_we = zero_write_any || o_twin_alloc ||
-          (scalar_write_any && (cap_in ? i_addr[4] == 1'(b / 16) :
-                                i_addr[4:3] == 2'(b / 8) && i_mask[b % 8]));
-      assign byte_wdata = (zero_write_any || o_twin_alloc) ? 8'd0 :
-          (cap_in && (b / 8) % 2 == 1) ? i_data_hi[8*(b%8)+:8] : i_data[8*(b%8)+:8];
-    end else begin : gen_scalar_byte
-      assign byte_we = zero_write_any || o_twin_alloc ||
-          (scalar_write_any && i_addr[4:3] == 2'(b / 8) && i_mask[b % 8]);
-      assign byte_wdata = (zero_write_any || o_twin_alloc) ? 8'd0 : i_data[8*(b%8)+:8];
-    end
-    always_ff @(posedge i_clk) if (byte_we) data_ram[data_write_idx[b/4]] <= byte_wdata;
-    assign o_head_data[8*b+:8] = data_ram[o_head];
+    wire [7:0] byte_wdata = data_write_q[8*(b%DataWriteBytes)+:8];
+    always_ff @(posedge i_clk) if (data_we_q[b]) data_ram[data_write_idx_q] <= byte_wdata;
+    assign o_head_data[8*b+:8] = (write_at_head && data_we_q[b]) ? byte_wdata : data_ram[o_head];
 `ifdef FORMAL
-    assign f_slot_data[8*b+:8] = data_ram[f_slot];
+    assign f_slot_ram[8*b+:8] = data_ram[f_slot];
+    assign f_slot_data[8*b+:8] = (data_write_idx_q == f_slot && data_we_q[b]) ?
+        byte_wdata : data_ram[f_slot];
 `endif
 `ifdef COH_MAINT_OWNED
     for (genvar row = 0; row < RECORDS; row++) begin : gen_maint_data
-      assign o_f_data[row][8*b+:8] = data_ram[row];
+      assign o_f_data[row][8*b+:8] = (data_write_idx_q == IndexBits'(row) && data_we_q[b]) ?
+          byte_wdata : data_ram[row];
     end
 `endif
   end
@@ -316,14 +315,14 @@ module coherence_store_buffer #(
 `ifdef FROST_RANDOM_START
   initial for (int row = 0; row < RECORDS; row++) mask_ram[row] = 32'($urandom);
 `endif
-  always_ff @(posedge i_clk) if (payload_we) mask_ram[mask_write_idx] <= next_mask;
+  always_ff @(posedge i_clk) if (payload_we) mask_ram[write_idx] <= next_mask;
   // Mirror the byte enables at word granularity without adding read ports
   // to the mask RAM. A combine writes the union, a new record replaces it,
   // and either half of a zero block writes all ones.
   for (genvar slot = 0; slot < RECORDS; slot++) begin : gen_block_mask
     for (genvar lane = 0; lane < 8; lane++) begin : gen_lane
       always_ff @(posedge i_clk)
-        if (payload_we && mask_write_idx == IndexBits'(slot))
+        if (payload_we && write_idx == IndexBits'(slot))
           o_block_word_mask[slot][lane] <= |next_mask[4*lane+:4];
     end
   end
@@ -461,8 +460,6 @@ module coherence_store_buffer #(
     // each granule it touches, the record's tag for the others. A scalar
     // write presents no tag, so it clears the granules it reaches.
     wire [1:0] in_ctag = cap_in && i_ctag ? 2'b01 << i_addr[4] : 2'b00;
-    // The record a push writes: the combining record or the next one.
-    wire [IndexBits-1:0] ctag_index = merge ? youngest : next_q;
     for (genvar slot = 0; slot < RECORDS; slot++) begin : gen_record
       logic [1:0] ctag_q, merged, unused_touched;
       cache_tag_merge #(
@@ -477,7 +474,7 @@ module coherence_store_buffer #(
       always_ff @(posedge i_clk) begin
         if (i_rst) ctag_q <= '0;
         else begin
-          if (i_push && ctag_index == IndexBits'(slot)) ctag_q <= zero_in ? 2'b00 : merged;
+          if (i_push && write_idx == IndexBits'(slot)) ctag_q <= zero_in ? 2'b00 : merged;
           if (o_twin_alloc && next_q == IndexBits'(slot)) ctag_q <= 2'b00;
         end
       end
@@ -745,6 +742,12 @@ module coherence_store_buffer #(
       assert (&f_twin_ok);
       assert (&f_upper_ok);
       if (f_past_valid && !$past(i_rst)) begin
+        // RAM catches up with the previous logical byte even during
+        // consecutive writes. The head always shows the current byte.
+        p_data_write_through :
+        assert (f_slot_ram[8*f_byte+:8] == $past(
+            f_slot_data[8*f_byte+:8]
+        ) && (o_head != f_slot || o_head_data[8*f_byte+:8] == f_slot_data[8*f_byte+:8]));
         assert (o_done == $past((i_push && !zero_in) || o_twin_alloc));
         assert (o_combined == (i_push && merge));
         if ($past(i_push && !zero_in && merge)) assert (o_count <= $past(o_count));

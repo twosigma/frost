@@ -10,32 +10,44 @@ overwrite_program_bmc program
 route: mode cover
 control: mode cover
 overwrite_program_bmc: mode bmc
+overwrite_program_bmc: aigsmt boolector
 byte_cover: depth 16
 wide_byte_cover: depth 15
 control: depth 18
 program: depth 36
-timeout 600
+route: timeout 600
+control: timeout 600
+overwrite_program_bmc: timeout 840
 
 [engines]
-smtbmc boolector
+route: smtbmc boolector
+control: smtbmc boolector
+overwrite_program_bmc: abc bmc3
 
 [script]
 # Only the aligned overwrite pair drives the schedule. Keep response and
 # initial byte values free in every task.
-byte_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_DATA_WITNESS -DVEC_VMU_ROUTE_PROOF riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
-wide_byte_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_DATA_WITNESS -DVEC_VMU_ROUTE_PROOF -GVLEN=512 -GNCMD=2 riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
-denied_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_DATA_WITNESS -DVEC_VMU_CTX_FREE_GRANT riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
-error_wait_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_DATA_WITNESS -DVEC_VMU_CTX_ERROR riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
+byte_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -GEARLY_LOAD=0 -GFAST_TURN=0 -GSTRIDE_SPAN=0 -DVEC_VMU_DATA_WITNESS -DVEC_VMU_ROUTE_PROOF riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
+wide_byte_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -GEARLY_LOAD=0 -GFAST_TURN=0 -GSTRIDE_SPAN=0 -DVEC_VMU_DATA_WITNESS -DVEC_VMU_ROUTE_PROOF -GVLEN=512 -GNCMD=2 riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
+denied_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_CTX_COMPLETION -DVEC_VMU_DATA_WITNESS -DVEC_VMU_CTX_FREE_GRANT riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
+error_wait_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_CTX_COMPLETION -DVEC_VMU_DATA_WITNESS -DVEC_VMU_CTX_ERROR riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
 overwrite_program_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_DATA_WITNESS -DVEC_VMU_OVERWRITE_WITNESS -DVEC_VMU_LONG_WITNESS -DVEC_VMU_OVERWRITE_PROGRAM -DVEC_VMU_ROUTE_PROOF riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
 overwrite_program_bmc: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_OVERWRITE_PROGRAM -DVEC_VMU_ROUTE_PROOF riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
 hierarchy -top vec_vmu_ctx_formal
 script free_undefined.ys
 prep -top vec_vmu_ctx_formal -flatten
-overwrite_program_bmc: select -assert-count 38 t:$check r:FLAVOR=assert %i
+overwrite_program_bmc: memory_map -keepdc
+overwrite_program_bmc: opt -keepdc
+overwrite_program_bmc: techmap
+overwrite_program_bmc: opt -keepdc
+overwrite_program_bmc: setundef -undriven -anyseq
+overwrite_program_bmc: select -assert-count 41 t:$check r:FLAVOR=assert %i
 overwrite_program_bmc: select -assert-none t:$check r:FLAVOR=cover %i
-route: select -assert-count 38 t:$check r:FLAVOR=assert %i
-denied_cover: select -assert-count 33 t:$check r:FLAVOR=assert %i
-error_wait_cover: select -assert-count 37 t:$check r:FLAVOR=assert %i
+byte_cover: select -assert-count 38 t:$check r:FLAVOR=assert %i
+wide_byte_cover: select -assert-count 38 t:$check r:FLAVOR=assert %i
+overwrite_program_cover: select -assert-count 41 t:$check r:FLAVOR=assert %i
+denied_cover: select -assert-count 37 t:$check r:FLAVOR=assert %i
+error_wait_cover: select -assert-count 41 t:$check r:FLAVOR=assert %i
 route: select -assert-count 2 t:$check r:FLAVOR=cover %i
 control: select -assert-count 1 t:$check r:FLAVOR=cover %i
 

@@ -1,9 +1,10 @@
 # FROST RTL
 
 This directory holds FROST's synthesizable SystemVerilog: a single-hart
-RV64GCBV out-of-order CPU, its memory system, and its peripherals. The CPU
-schedules with Tomasulo's algorithm, decodes, renames, and commits up to two
-instructions per cycle, and runs M, S, and U modes with Sv39 virtual memory.
+RV64GCB out-of-order CPU, its memory system, and its peripherals. The
+vector configuration adds V. The CPU schedules with Tomasulo's algorithm,
+decodes, renames, and commits up to two instructions per cycle, and runs
+M, S, and U modes with Sv39 virtual memory.
 Around it sit 256 KiB of on-chip BRAM, a three-cache hierarchy over a
 configurable DDR aperture, an APLIC, a RISC-V debug module, and a 10GBASE-R
 NIC.
@@ -126,29 +127,34 @@ over misalignment. A denied Sv39 permission raises a page fault even when
 the physical address would be unmapped.
 
 The ROM, DEBUG, and RAM regions divide the 256 KiB low BRAM as the unified
-linker script (`sw/common/link.ld`) does. Low BRAM holds separate instruction
-and data copies. The data copy covers all 256 KiB; the instruction copy
-covers only the first 128 KiB, the code region, which holds ROM, DEBUG, and
-the first 32 KiB of RAM. The JTAG loader writes both copies (the instruction
-copy only below 128 KiB). Outside Debug Mode, ordinary CPU stores reach
-only the data copy. The VCU118 [boot controller](soc_top/README.md) has
-a separate programming path to both copies. It reports completion through
-its status register. Use `FENCE I,R` after observing completion before
-reading the programmed data. Put self-modifying code in DDR.
-Low-BRAM data and instruction accesses cross
-the same variable-latency AXI boundary as other CPU requests. FROST enables
-Normal read caching: 32-byte fetches fill an 8 KiB direct instruction cache,
-and aligned dword data reads fill L0. Stores remain narrow write-through
-accesses, and the debug data page bypasses the read cache. The standalone
-CPU defaults to strict uncached access with 8-byte instruction fetches.
-The CPU computes predecode metadata from the returned bytes. The SoC executes
-each local access once and buffers its completion independently of AXI
-backpressure; see the [CPU interface](cpu_top/README.md).
+linker script (`sw/common/link.ld`) does. Low BRAM holds separate
+instruction and data copies. The data copy covers all 256 KiB; the
+instruction copy covers only the first 128 KiB, the code region, which holds
+ROM, DEBUG, and the first 32 KiB of RAM. The JTAG loader writes both copies
+(the instruction copy only below 128 KiB). Outside Debug Mode, ordinary CPU
+stores reach only the data copy. The VCU118 [boot
+controller](soc_top/README.md) has a separate programming path to both
+copies. Present limitation: VCU118 boot SRAM writes through port A do not
+invalidate CPU reservations. Keep the writer off every byte of the target
+from `LR.W` or `LR.D` through its `SC`. After programming, wait for bit 1 of
+`0x40023004` to clear and execute `FENCE I,R` before reading the data. Begin
+any LR/SC update with a fresh `LR`. Put self-modifying code in DDR. Low-BRAM
+data and instruction accesses cross the same variable-latency AXI boundary
+as other CPU requests. FROST enables Normal read caching: 32-byte fetches
+fill an 8 KiB direct instruction cache, and aligned dword data reads fill
+L0. Stores remain narrow write-through accesses, and the debug data page
+bypasses the read cache. The standalone CPU defaults to strict uncached
+access with 8-byte instruction fetches. The CPU computes predecode metadata
+from the returned bytes. The SoC executes each local access once and buffers
+its completion independently of AXI backpressure; see the [CPU
+interface](cpu_top/README.md).
 
 Instruction fetch and data accesses both reach the cached region. The
-hierarchy has a 128 KiB L1D, a 16 KiB L1I, and a shared 2 MiB L2. All three
-are 4-way set-associative; the L1I and L2 use tree pseudo-LRU replacement,
-and the L1D uses 1-bit per-way NRU with 1/128 bimodal insertion. The L1I is
+default hierarchy has a 128 KiB L1D, a 16 KiB L1I and a shared 2 MiB L2.
+X3 selects a 64 KiB L1I. VCU118 selects a 32 KiB L1I and a 4 MiB L2.
+All three caches are 4-way set-associative. The L1I and L2 use tree
+pseudo-LRU replacement, and the L1D uses 1-bit per-way NRU with 1/128
+bimodal insertion. The L1I is
 read-only. The L1D and L2 write back dirty
 data; L1D stores acquire M before changing their sector. The L1s use 32-byte
 lines; the L2 uses 64-byte lines, each holding two of them, and moves whole
@@ -276,7 +282,7 @@ The generated firmware tree links both APLIC domains to their IMSIC nodes.
 A `claimi` read returns the identity in bits 25:16 and priority in bits 7:0.
 It clears detached and edge-sensitive pending bits; a level-sensitive source
 stays pending until the device drops its level. There is no completion write.
-The SoC performs claims only on 32-bit reads (see the
+The SoC performs claims only on naturally aligned 32-bit reads (see the
 [data-tier bus contract](#data-tier-bus-contract)).
 
 The memory error unit counts the DDR controller's corrected and uncorrectable
@@ -317,6 +323,12 @@ idle `START` clears `DONE`, sets `ERROR` and retains the IRQ level. To service
 each completion by interrupt, read its status and write `ACK` while idle
 before issuing the next `START`. The acknowledgement clears `DONE`, `ERROR`
 and the IRQ level.
+
+At `START`, each active range must start inside both the configured DDR
+aperture and the DMA port's address space. The exclusive end may equal
+either limit. The checks cover the destination, the source in copy mode
+and all four bytes of the optional status word. The status address must
+be word-aligned.
 
 Copy mode requires `SRC` and `DST` to have the same offset within a 32-byte
 line. The engine walks both ranges in increasing address order, completing
@@ -381,9 +393,10 @@ all four bytes of the addressed word. A wider UART or FIFO store affects only
 the addressed register. Each empty FIFO contributes zero to its 32-bit read
 lane and an empty read pops nothing. A non-empty FIFO returns its head word;
 only the addressed FIFO is popped. The response is captured before the pop
-and stays stable through backpressure. The APLIC accepts only 32-bit accesses. Byte,
-halfword and doubleword writes are ignored; reads of those sizes return zero without side effects. The DMA
-test engine, memory error unit, and NIC windows provide 32-bit registers.
+and stays stable through backpressure. The APLIC accepts
+naturally aligned 32-bit accesses. A write's byte strobes must select exactly
+the addressed word within the 64-bit register pair. Other writes are ignored
+and other reads return zero without side effects. The DMA test engine, memory error unit, and NIC windows provide 32-bit registers.
 A narrow write selects bytes within a word. Memory-error STATUS and IRQ_EN
 use only the low byte of their respective words. DMA ACK is an address-only
 command that accepts any strobed write. A 64-bit load returns an aligned
@@ -407,10 +420,14 @@ ignored. All loads in the 2 MiB window return zero without side effects.
 The SoC registers the decoded MSI in the CPU clock domain. With the optional
 asynchronous boundary, a FIFO carries the MSI stores to that decoder.
 
-MMIO is strongly ordered: accesses from one hart complete in program order
-without fences. Uncached stores retire only after B; reads wait for R. Errors
-raise precise access faults. Failed cached reads do not fill caches, and late
-errors on buffered cached stores stop the CPU with a sticky fatal indication.
+Physical device accesses from one hart complete in program order without
+fences. Stores to those devices wait for B before retirement, reads wait
+for R, and errors raise precise access faults. With Normal read caching
+enabled, plain scalar stores to write-through BRAM can retire before B,
+including through Svpbmt NC and IO mappings. A late error on such a store
+or a buffered cached store stops the CPU with a sticky fatal indication.
+Failed cached reads do not fill caches. See the [CPU interface](cpu_top/README.md).
+
 Scalar reads of physical devices and Svpbmt IO pages wait for committed
 stores to drain. The interrupt and debug shield stays up from before
 acceptance through retirement, so a UART RX pop or an APLIC claim happens
@@ -431,31 +448,55 @@ to the implementing manufacturer's part ID for other targets. On Xilinx
 FPGAs the transport uses two BSCANE2 USER chains on the FPGA's own TAP.
 See the OpenOCD configurations in `fpga/debug/`.
 
+An active module returns zero for absent DMI registers and ignores
+writes to them. Only Access Register commands (type zero) are
+implemented.
+
 Halt and single-step requests use the trap machinery, which drains stores and
 protects atomic operations and device reads. Debug Mode saves `dpc` and
 `dcsr`, masks interrupts, and runs the module's commands from the reserved
-low-BRAM debug slice. If a write sets both `haltreq` and `resumereq`, the
-module ignores the resume request and leaves the resume acknowledgement
-alone. A halt requested across reset release saves the boot address in `dpc`.
+low-BRAM debug slice. A `dmcontrol` write that sets both `haltreq` and
+`resumereq` requests a halt. A halt requested across reset release saves
+the boot address in `dpc`.
+
+Only hart 0 is selectable. Both `hartsel` and `hasel` read zero.
+`hartinfo` reads `0x002017b4` for two scratch registers and one
+64-bit CSR at `0x7b4` that maps the data pair.
+While `abstractcs.busy` is set, the debugger must leave `haltreq`,
+`resumereq` and `ackhavereset` clear on writes to `dmcontrol`.
+These writes can still change the halt request, clear the resume
+acknowledgement or clear the reset indication, respectively.
 
 The module supports 64-bit GPR transfers, 32-bit GPR reads into `data0`
-that preserve `data1`, and an eight-word program buffer. The write-only
+that preserve `data1`, and an eight-word program buffer. A 32-bit GPR
+write returns the unsupported-command error. The write-only
 `command` register reads as zero. The module retains the last command for
-autoexec. Unsupported commands and options report `cmderr` 2 even on a
-running hart. A supported command needs a halted, parked hart.
+autoexec. In `abstractauto`, bits 1:0 select the two data words and bits
+23:16 select the eight program words. Reading or writing a selected
+word through DMI repeats the command after that access. A program write
+becomes visible to the hart before the command executes. Hart stores
+do not trigger autoexec. The buffer supports AUIPC and control
+transfers to code both inside and outside the buffer.
+
+Access Register requires bit 23 to be zero. With no command in progress
+and a clear `cmderr`, an unsupported command or option reports `cmderr` 2
+before the hart state is checked. A supported command needs a halted,
+parked hart and an idle resume state.
 
 While a command runs, writes to `abstractcs`, `abstractauto` or `command`,
 and reads or writes of data or program-buffer words set `cmderr` to 1 if
-it was clear. These writes have no other effect. Poll `abstractcs.busy`
-until clear before clearing error bits by writing ones.
+it was clear. These writes have no other effect. The command finishes,
+but the busy error takes precedence over its result even on the last
+busy cycle. Poll `abstractcs.busy` until clear before clearing error bits
+by writing ones.
 Debugger memory accesses run through the program buffer. There is no
 system bus access.
 
 With RVY the integer registers hold capabilities. Abstract register access
 then also takes the 128 bits of a register (`aarsize` 4, data0-data3) and the
 whole capability with its tag (`aarsize` 7, the tag in bit 0 of data10);
-`datacount` is 11. A write of any other size, and a 128-bit write, clears the
-tag, and a tag written by the debugger is kept only on a well-formed
+`datacount` is 11. A 64-bit or 128-bit write clears the tag. A 32-bit
+transfer is read-only. A tag written by the debugger is kept only on a well-formed
 capability within the debug root `drootc`. A capability CSR such as `dpc` is
 reached through a temporary register and `csrrw` in the program buffer. A
 debugger's memory accesses are ordinary loads and stores in the program
@@ -464,6 +505,11 @@ debugger derives from `drootc`.
 
 After activation the Debug Module holds the first `haltreq` until the slice
 writer has made the park loop (`jal x0, 0` at `0x17c00`) visible to fetch.
+In an active module the reset bit reads back as written. If a first halt is
+pending when the module samples core reset or a write clearing reset, a
+separate register can extend reset until one clock after the loop is ready.
+Clearing halt cancels the extension. Deactivation clears both requests. A
+first halt on a running hart leaves reset alone.
 Later command and program-buffer writes leave the halt level alone. Each
 command or resume waits for a clean slice before presenting registered GO
 with a stable target. Acknowledgement, module reset, `ndmreset`, core reset or
@@ -472,11 +518,14 @@ a fatal stop clears GO on that clock edge.
 A resume completes when the module sees the hart outside Debug Mode, normally
 after the `dret` at the resume word. Deactivating the module does not stop a
 program running in Debug Mode, and after reactivation the module accepts a
-`resumereq` while that program is running. The program's own `dret` then
-completes the pending resume, before or after GO is presented, and sets
-`resumeack`. No GO stays pending for a later halt. A GO presented before that
-`dret` can read 1 for the first clock outside Debug Mode, where the hart takes
-none, and the next edge withdraws it.
+`resumereq` while that program is running. If the program executes its own
+`dret` before the hart takes GO, the module still completes the pending
+resume when it observes the hart outside Debug Mode. This sets `resumeack`
+unless a new `resumereq` without `haltreq` arrives on the same edge. The
+running hart ignores the new request and the module clears both
+acknowledgement bits. If the module has already presented GO, it can read 1
+for the first clock outside Debug Mode. The module withdraws it on the next
+edge, before a later halt can take it.
 
 The system reset (the board-level reset, which on X3 follows the clock lock
 and DDR readiness, and the image-load reset) also resets the debug module, so
@@ -488,17 +537,25 @@ Debug Spec 0.13.2 (section 3.2) resets the module only at power-up and while
 still reports version 2, authenticated and implicit `ebreak`. `ndmreset`
 and SYSRESET reset only the core.
 
+The transport reports `dtmcs` version 1, seven address bits and an
+idle hint of three. On the first DMI capture after power-on reset,
+the address, data and status read zero. A later capture following a
+NOP has no specified payload.
+
 A DMI request arriving during system reset waits for release. Writing
 `dtmcs.dmireset` clears sticky status and keeps the request. Writing
 `dtmcs.dmihardreset` also abandons the request immediately, so a new scan
-can start without the old reply. The transport holds the old payload until
+can start without the old reply. The first capture after this hard
+reset returns zero address, data and status, as specified for
+`dtmhardreset` in Debug 1.0. The transport holds the old payload until
 the core acknowledges cancellation and can buffer one replacement during
 that handshake. Cancellation discards a reply racing with hard reset.
 A write that already took effect stays in effect.
 
 `ndmreset` and SYSRESET reset only the core. Core reset cancels an abstract
-command still waiting for GO acceptance with `cmderr` 4. It also cancels a
-pending resume, including the wait for `dret`, without setting `resumeack`.
+command waiting for GO acceptance with `cmderr` 4 unless a busy error
+takes precedence. It also cancels a pending resume, including the wait
+for `dret`, without setting `resumeack`.
 An acknowledgement from an earlier completed resume survives core reset
 until the next `resumereq`.
 
@@ -508,17 +565,14 @@ independent CPU and SoC clocks the core enters reset a few clocks later. A GO
 that is due when `ndmreset` is written can still read 1 for that one clock.
 The next edge withdraws it, and a take on that edge is cancelled.
 
-When the module is already active (`dmactive` 1 before the write), a
-`dmcontrol` write that sets `resumereq` and `ndmreset` without `haltreq`
-clears `resumeack`, also when an earlier resume completes on the same clock.
-The resume it asks for never raises GO and does not stay pending. This holds
-with one clock and with independent clocks. Without `resumereq`, or with
-`haltreq`, the write keeps the acknowledgement of a resume that completes on
-that clock. After the reset the hart runs, or halts if `haltreq` is set. Debug
-Spec 0.13.2 defines what each of these fields does but no order between them.
-It permits this result: the state after reset depends only on the halt
-requests (sections 3.2 and 3.4), and an unavailable hart owes no response to a
-resume (section 3.5).
+For a `dmcontrol` write that keeps the module active, `resumereq`
+without `haltreq` clears `resumeack` even when a previous resume completes
+on that clock. This holds with or without `ndmreset`. Otherwise the
+completion sets `resumeack`. A request combined with `ndmreset` never
+raises GO or stays pending, with either shared or independent clocks.
+After reset the hart runs, or halts if `haltreq` is set. Debug Spec 0.13.2
+sections 3.2 and 3.4 make the halt requests determine the state after reset.
+An unavailable hart owes no response to a resume (section 3.5).
 
 A fatal memory-error stop of the hart makes the debug module report it as
 unavailable: `dmstatus` `allunavail` and `anyunavail` read 1, and `allrunning`,
@@ -527,9 +581,10 @@ already in Debug Mode when the stop arrived. `haltsum0` reads 0. The hart
 refuses halt and step requests after the stop, in every configuration. An
 otherwise supported abstract command written while the hart is unavailable
 sets `cmderr` 4 without starting. A command in flight when the stop arrives
-ends the same way, so `abstractcs.busy` clears. A `resumereq` write without
-`haltreq` clears the resume acknowledge and starts no resume. A resume
-in flight when the stop arrives ends with the acknowledgement still 0.
+clears `abstractcs.busy` and reports 4 unless a busy error takes precedence.
+A `resumereq` write without `haltreq` clears the resume acknowledge and
+starts no resume. A resume in flight when the stop arrives ends with
+the acknowledgement still 0.
 `haltreq` remains at the level the debugger wrote, so a set `haltreq`
 halts the hart once the reset has cleared the stop. System reset, `ndmreset`,
 SYSRESET and the DDR or fabric reset clear the stop. Clearing `dmactive`
@@ -638,13 +693,14 @@ Use the [test guide](../../tests/README.md) for simulation, formal, and Yosys
 runs in the pinned container, the [FPGA guide](../../fpga/README.md) for
 native Vivado builds, and the [ASIC guide](../../asic/README.md) for the
 OpenROAD flow. `frost.f` is the system source list and
-`cpu_top/cpu_top.f` the standalone CPU's. TestRIG alone compiles
-`hw/sim/frost_rvfi_platform.sv`, which provides positional instruction injection
-and the fixed-latency pipeline test interface.
+`cpu_top/cpu_top.f` the standalone CPU's. TestRIG compiles
+`hw/sim/frost_rvfi_platform.sv` for positional instruction injection and the
+fixed-latency pipeline test interface. The `rvfi_memory` and
+`rvfi_no_cached_tier` benches also compile it.
 
 Simulation sets parameters with Verilator `-G` overrides. For the `frost`
 top, `tests/Makefile` sets the low BRAM to its 256 KiB hardware size
-(`SIM_MEM_SIZE_BYTES`), enables the cached tier with the X3 hierarchy, sets
+(`SIM_MEM_SIZE_BYTES`), enables the cached tier with its default sizes, sets
 the DDR model's size and latency, and turns on fast coherent-array reset
 and L1I maintenance (`SIM_FAST_MAINT=1`). Individual entries in
 `tests/test_run_cocotb.py` add

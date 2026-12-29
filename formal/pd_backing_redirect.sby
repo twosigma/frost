@@ -9,10 +9,12 @@ prove_cold_return prove cold
 [options]
 bmc: mode bmc
 bmc: depth 10
+bmc: aigsmt boolector
 cover: mode cover
 cover: depth 10
 prove: mode prove
 prove: depth 6
+bmc: aigsmt boolector
 
 [engines]
 bmc: abc bmc3
@@ -33,10 +35,10 @@ setattr -mod -unset keep_hierarchy *
 hierarchy -top pd_stage
 script free_undefined.ys
 prep -flatten -top pd_stage
-~cold: select -assert-count 85 t:$check r:FLAVOR=assert %i
-~cold: select -assert-count 28 t:$check r:FLAVOR=cover %i
-cold: select -assert-count 90 t:$check r:FLAVOR=assert %i
-cold: select -assert-count 36 t:$check r:FLAVOR=cover %i
+~cold: select -assert-count 87 t:$check r:FLAVOR=assert %i
+~cold: select -assert-count 32 t:$check r:FLAVOR=cover %i
+cold: select -assert-count 92 t:$check r:FLAVOR=assert %i
+cold: select -assert-count 40 t:$check r:FLAVOR=cover %i
 
 # Prove eligibility, trap isolation, both full-width indirect targets and stack
 # operations through arbitrary stalls and redirects under the BMC assumptions.

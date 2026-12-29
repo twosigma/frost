@@ -341,7 +341,7 @@ Beyond a root that boots by hand, the stage needs:
 | The export directory on the loading host | The stage reads the tree's console configuration and installs programs into it. If the server is another machine, mount the export on the loading host at the same path, or run the regression on the server. |
 | The console autologin from step 2 | The stage logs in on the UART, and root has no usable password. |
 | `usr/local/bin` writable by the user running the regression | Before each run, the stage cross-compiles `frost_stress`, `frost_nettest`, `frost_isa_probe`, and `frost_supm_probe` from `linux/buildroot-external/package/frost-stress` and installs them there, so the programs it runs come from this checkout. The tree belongs to root, so give that one directory away: `install -d -m 755 -o <user> /srv/nfs/debian/usr/local/bin`. |
-| A riscv64 Linux cross compiler on the loading host | Use Debian's `gcc-riscv64-linux-gnu`, a `FROST_LINUX_CROSS_COMPILE` prefix, or the toolchain a Buildroot build leaves in `linux/build-mmu/host/bin` to build those programs as static binaries. Preflight checks ELF attributes for `v` and `zve*` with `readelf` and checks for vector instruction encodings and vector CSR accesses with `objdump`. The instruction scan allows these encodings only in `frost_isa_probe` routines whose names start with `isa_probe_`. |
+| A riscv64 Linux cross compiler on the loading host | Use Debian's `gcc-riscv64-linux-gnu`, a `FROST_LINUX_CROSS_COMPILE` prefix, or the toolchain a Buildroot build leaves in `linux/build-mmu/host/bin` to build those programs as static binaries. The `frost_stress` build uses `-march=rv64g_zicntr` for its reads of the `time` CSR. Preflight checks ELF attributes for `v` and `zve*` with `readelf` and checks for vector instruction encodings and vector CSR accesses with `objdump`. The instruction scan allows these encodings only in `frost_isa_probe` routines whose names start with `isa_probe_`. |
 | The pinned kernel release on the root | The stage requires that release's boot banner, and the preflight reads the release out of the packed `Image` first. Install that version on the root, with `frost_net10g` in its initramfs (step 3). |
 | The pinned kernel in the checkout's cache | Unless `FROST_LINUX_KERNEL` names a kernel, the stage packs the one in `linux/debian-kernel` (or `FROST_DEBIAN_KERNEL_CACHE`), and the preflight fails if it is not there yet. Run `python3 linux/debian_kernel.py fetch` once to fill the cache. |
 | NFSv3 over TCP | Step 4. The preflight sends the server an NFSv3 NULL call. |
@@ -350,9 +350,10 @@ Beyond a root that boots by hand, the stage needs:
 | A fresh initramfs after driver changes | The initramfs carries the DKMS build from step 3. After editing `linux/frost-net10g`, repeat step 3. Preflight unpacks the early section and first compressed archive with `unmkinitramfs`. It requires at least one `frost_net10g.ko` (including `.xz`, `.zst`, and `.gz` copies) and uses `modinfo -F version` to check each copy against `MODULE_VERSION` in `linux/frost-net10g/frost_net10g.c`. For a mismatch it names the file and both versions. If the module is missing or a tool fails, it reports the problem and the required version. The Linux stage checks the loaded driver's version after boot through `/sys/module/frost_net10g/version`. Raise `MODULE_VERSION` and `PACKAGE_VERSION` in `dkms.conf` with every driver change. |
 | `unmkinitramfs` and `modinfo` on the loading host | Required on `PATH` (`initramfs-tools-core` and `kmod`) so the preflight can unpack the initramfs (early section and first compressed archive) and check every unpacked copy of `frost_net10g`. |
 
-Before any stage touches the board, a preflight checks the export, the NFS
-server, the kernel and initramfs files, the driver version in the initramfs,
-the autologin, and the cross build. It reports a problem as `ENV_FAIL`, not as
+Before any stage touches the board, a preflight builds or reuses the test
+userspace and firmware and checks `dtc`, the export, the NFS server, the
+kernel and initramfs files, the driver version in the initramfs, the
+autologin, and the cross build. It reports a problem as `ENV_FAIL`, not as
 a failure of the design under test. Without `--keep-going`, the run prints the
 problem as `ERROR: linux_boot: ...` and stops before the first stage, with no
 summary. With `--keep-going`, the other stages run, and the summary lists
@@ -363,9 +364,17 @@ before `frost_nettest`, the Linux stage reads `/sys/module/frost_net10g/version`
 and fails with the same step 3 rebuild instructions if the loaded driver
 version differs, is missing, or is unreadable.
 
-`--linux-timeout` (default 1200 seconds) covers the build, the JTAG load, the
-boot, and the tests. Raise it for a divided-clock bitstream, or for a first
-build that must download the Buildroot toolchain or the kernel.
+`--linux-timeout` (default 1200 seconds) sets the stage timeout. The initial
+firmware preparation and NFS root preflight run before the Linux stage timer
+starts. The stage timeout covers the loader's firmware check, image packing
+and JTAG load, Linux boot through the NFS mount, systemd startup, and the
+stage tests. Extra repetitions and slower images can take longer.
+
+On a loopback carrier timeout, `frost_nettest` prints the
+[link registers](../linux/frost-net10g/README.md#diagnosing-carrier-loss)
+and receive counters. Allow another 30 seconds for it to report a late
+carrier before it restores the interface and reports failure. This
+observation interval does not extend the five-second pass deadline.
 
 To diagnose an intermittent `frost_nettest` failure, set
 `FROST_HW_NETTEST_REPEAT=<n>` (1 to 20) to run the test n times in one boot.
@@ -387,15 +396,17 @@ tests. Systemd must report `running`, or `degraded` with only failed
 races are logged as tolerated. Every other failed unit or result fails the
 stage. It loads the memory error driver, requires its scrub self-test and an
 accelerated RAM patrol pass with zero memory error counts, and reloads it at
-the daily default. The X3 checks require an advancing, unsaturated
+the daily default. It checks that the reloaded driver exposes a readable
+patrol counter. The X3 checks require an advancing, unsaturated
 CPU-visible ECC poll count.
 VCU118 reports the controller's ECC state separately through JTAG in the
 `ddr_ecc` stage. The patrol check allows 150 one-second waits. It then runs
 `frost_isa_probe` to check ISA discovery and register-state handling against
 `--linux-isa-expect`. The default is `present` on X3 and on VCU118 with
-`--vector`, and `absent` on scalar VCU118 or when X3 uses `--vlen 0`.
-An explicit `--linux-isa-expect present` or `--linux-isa-expect absent`
-overrides the probe default. The DTB must still match the target.
+`--vector`. Scalar VCU118 and `--vlen 0` select an `absent` probe expectation.
+The X3 loader uses its vector device-tree profile. Supply a DTB that matches
+the configured core. An explicit `--linux-isa-expect` sets the expectation
+for the probe.
 It also runs `frost_supm_probe` to check the Supm tagged-address ABI through
 `prctl(PR_SET_TAGGED_ADDR_CTRL)`. The stage runs the NIC loopback test from
 `/dev/shm` on the interface named in the
@@ -417,6 +428,35 @@ file on the root to check that the root is reachable again. It leaves
 Reload the X3 images for a fresh boot: SYSRESET does not restore the mutable
 firmware and kernel images in DDR.
 
+### CoreMark® executables
+
+The [CoreMark® app](../sw/apps/coremark/README.md#linux) uses the upstream
+POSIX port and the Linux cross compiler. The static programs
+`frost_coremark_pgo`, `frost_coremark_tuned`, `frost_coremark_o3` and
+`frost_coremark_o3_rvc` use the same scalar ELF checks and atomic
+installation in `/usr/local/bin` as the stress program. The profiled build needs a GCC version compatible
+with the app's branch profiles. Use the pinned musl compiler for static
+builds. The build checks the upstream source manifest. The ELF checks reject
+even unused vector routines in the C library.
+The record includes the GCC target triple so builds with different C
+libraries can be identified.
+
+The default run and the `coremark` group build and install these programs
+during preflight. With another GCC version than the reference's, a build
+failure skips that program in the default selection. Otherwise it is a
+failure. Use Buildroot's GCC 16.2 for these builds. After all Debian checks
+pass, the same shell runs each selected program on CPU 0 with the performance
+and validation seeds.
+Each invocation prints its SHA-256 and flags. The runner checks the
+guest digest against the installed executable, checks the reported flags,
+and requires a zero exit status, matching CRCs and at least ten seconds.
+
+Use `./fpga/hw_regression.py --board x3 --coremark-variant linux-o3` for
+just the Debian checks and the plain `-O3` pair. The other Linux selectors
+are `linux-pgo`, `linux-tuned` and `linux-o3-rvc`. The last adds the C extension
+to `linux-o3`. Both use `-mcmodel=medany`. Running `linux_boot` alone or passing
+`--skip-coremark` omits these builds and measurements.
+
 ## Operation
 
 - One tree per board. Never export a tree read-write to two boards: the
@@ -428,12 +468,10 @@ firmware and kernel images in DDR.
 - Manage the tree's packages from one place at a time: apt on the board while
   it runs from the tree, or the chroot only while the board is stopped. Two
   package managers writing one dpkg database corrupt it.
-- `reboot` requests SYSRESET through OpenSBI. On X3 it re-enters the images
-  already in DDR, which can be stale and can hang; reload them for a fresh
-  boot. On a VCU118 using flash boot, the ROM and FSBL reload the firmware,
-  device tree and U-Boot, which follows its configured boot command.
-  `poweroff` still halts with power applied. Run `poweroff` (or `sync`)
-  before reloading so writes reach the server.
+- `reboot` requests SYSRESET through OpenSBI. On X3, reload both images
+  when the boot shim prints `Reload BRAM and DDR`. VCU118 flash boot reloads
+  its payload from flash. See the [reset behavior](../linux/README.md#memory-map).
+  Run `poweroff` or `sync` before reloading so writes reach the server.
 
 ### Kernel updates
 

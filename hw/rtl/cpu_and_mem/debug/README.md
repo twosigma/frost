@@ -1,10 +1,23 @@
 # Debug slice writer
 
+See the [RTL overview](../../README.md#debug) for DMI capture, abstract
+commands and resume acknowledgements.
+
 `debug_slice_writer` drains the debug module's words and copies debugger
 stores from the low BRAM data memory into instruction memory. The loader
 owns every divided-clock edge with `i_instr_mem_en` asserted. There is no
 ready signal back to the loader. It can leave the port continuously busy,
 so progress is measured in free edges at the FIFO head.
+
+If a required slice write still needs the programming port, a loader that
+keeps `i_instr_mem_en` high can keep reset asserted indefinitely for a
+pending first halt. The Debug Module has no timeout. Once the last write has
+used the port, its completion can reach the module even while the loader
+owns the port. During the hold, DMI remains responsive and reports the hart
+unavailable.
+Release it by freeing the programming port (`i_instr_mem_en` low for enough
+divided-clock edges to finish publication), clearing `haltreq` with
+`ndmreset` clear, or deactivating the module (`dmactive` clear).
 
 | Request | Action on the first free edge | Completion of the programming write |
 | --- | --- | --- |

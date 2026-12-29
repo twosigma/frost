@@ -20,8 +20,9 @@ and unpacks their fields.
 
 from typing import Any
 
+import cocotb
 from cocotb.triggers import RisingEdge, FallingEdge
-from config import FLEN, INSTR_OP_WIDTH, VAL_W, XLEN
+from config import FLEN, INSTR_OP_WIDTH, MASK_VAL, RVY, VAL_W, XLEN
 
 from ..fu_shims.fp_shim_interface import _parse_instr_op_enum
 from cocotb_tests.cpu_structs import (
@@ -1115,7 +1116,7 @@ def pack_rat_lookup(
 ) -> int:
     """Pack rat_lookup_t (MSB-first)."""
     val = 0
-    val |= value & MASK64
+    val |= value & MASK_VAL
     val |= (tag & MASK_TAG) << VAL_W
     val |= (renamed & 1) << (VAL_W + ROB_TAG_WIDTH)
     return val
@@ -1197,6 +1198,11 @@ class DispatchInterface:
         """Return clock signal."""
         return self.dut.i_clk
 
+    @property
+    def raw_int_rf_values(self) -> bool:
+        """Return the elaborated integer operand value mode."""
+        return bool(int(self.dut.RAW_INT_RF_VALUES.value))
+
     async def reset_dut(self, cycles: int = 5) -> None:
         """Reset the DUT and initialize all inputs.
 
@@ -1221,6 +1227,9 @@ class DispatchInterface:
     def _init_inputs(self) -> None:
         """Initialize all input signals to safe defaults."""
         self.dut.i_from_id_to_ex.value = 0
+        if RVY:
+            self.dut.i_rvy_pcc.value = int(cocotb.packages.riscv_pkg.YPccRoot.value)
+            self.dut.i_rvy_int_mode.value = 0
         self.dut.i_vtype_spec.value = 0
         self.dut.i_vec_lmul_illegal.value = 0
         self.dut.i_vec_arith_illegal.value = 0
@@ -1239,14 +1248,13 @@ class DispatchInterface:
         self.dut.i_frm_csr.value = 0
         self.dut.i_rob_alloc_resp.value = 0
         self.dut.i_rob_alloc_resp_2.value = 0
-        self.dut.i_int_src1.value = 0
-        self.dut.i_int_src2.value = 0
+        for slot in (1, 2):
+            for operand in (1, 2):
+                self.drive_int_source(slot, operand)
         self.dut.i_fp_src1.value = 0
         self.dut.i_fp_src2.value = 0
         self.dut.i_fp_src3.value = 0
         # Slot-2 RAT lookup results (raw, before intra-bundle RAW bypass).
-        self.dut.i_int_src1_2.value = 0
-        self.dut.i_int_src2_2.value = 0
         self.dut.i_fp_src1_2.value = 0
         self.dut.i_fp_src2_2.value = 0
         self.dut.i_fp_src3_2.value = 0
@@ -1342,17 +1350,34 @@ class DispatchInterface:
     # RAT Source Lookups
     # =========================================================================
 
+    def drive_int_source(
+        self,
+        slot: int,
+        operand: int,
+        renamed: int = 0,
+        tag: int = 0,
+        value: int = 0,
+        *,
+        rf_value: int | None = None,
+    ) -> None:
+        """Drive a RAT lookup and its register file input for one INT read port."""
+        suffix = "" if slot == 1 else "_2"
+        lookup = getattr(self.dut, f"i_int_src{operand}{suffix}")
+        rf = getattr(self.dut, f"i_int_rf_rs{operand}_data{suffix}")
+        lookup.value = pack_rat_lookup(renamed, tag, value)
+        rf.value = value if rf_value is None else rf_value
+
     def drive_int_src1(self, renamed: int = 0, tag: int = 0, value: int = 0) -> None:
         """Drive integer source 1 RAT lookup result."""
-        self.dut.i_int_src1.value = pack_rat_lookup(renamed, tag, value)
+        self.drive_int_source(1, 1, renamed, tag, value)
 
     def drive_int_src2(self, renamed: int = 0, tag: int = 0, value: int = 0) -> None:
         """Drive integer source 2 RAT lookup result."""
-        self.dut.i_int_src2.value = pack_rat_lookup(renamed, tag, value)
+        self.drive_int_source(1, 2, renamed, tag, value)
 
     def drive_int_src1_2(self, renamed: int = 0, tag: int = 0, value: int = 0) -> None:
         """Drive slot-2 integer source 1 RAT lookup result."""
-        self.dut.i_int_src1_2.value = pack_rat_lookup(renamed, tag, value)
+        self.drive_int_source(2, 1, renamed, tag, value)
 
     def drive_fp_src(
         self, index: int, renamed: int = 0, tag: int = 0, value: int = 0

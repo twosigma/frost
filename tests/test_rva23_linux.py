@@ -723,6 +723,7 @@ def check_boot(
     edit: Callable[[list[dict[str, Any]]], object],
     mode: str = "deployed",
     nonce: str = NONCE,
+    vlenb: int = 32,
 ) -> dict[str, Any]:
     """Verify an edited boot, running the real cell check on the V-off cells."""
     import rva23_qemu as qemu
@@ -736,11 +737,25 @@ def check_boot(
     real_cell = qemu.cell
 
     def cell(
-        row: dict[str, Any], entry: Any, libraries: set[str], timebase: int
+        row: dict[str, Any],
+        entry: Any,
+        libraries: set[str],
+        timebase: int,
+        expected_vlenb: int,
+        *,
+        matrix_state: bool,
     ) -> None:
         assert timebase == TIMEBASE
+        assert expected_vlenb == vlenb
         if row["stage"] == "policy":
-            real_cell(row, entry, libraries, timebase)
+            real_cell(
+                row,
+                entry,
+                libraries,
+                timebase,
+                expected_vlenb,
+                matrix_state=matrix_state,
+            )
 
     monkeypatch.setattr(qemu, "cell", cell)
     manifest = tmp_path / "build.json"
@@ -767,9 +782,22 @@ def check_boot(
     return qemu.verify_single_boot(manifest, records, nonce)
 
 
-def test_single_boot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("vlenb", (16, 32, 64))
+def test_single_boot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, vlenb: int
+) -> None:
     """One V-on boot passes with its 46 records and no emulator-only row."""
-    report = check_boot(tmp_path, monkeypatch, lambda rows: None)
+    extensions = b"i\0v\0" + b"".join(
+        f"zvl{bits}b\0".encode()
+        for bits in (32, 64, 128, 256, 512)
+        if bits <= 8 * vlenb
+    )
+    report = check_boot(
+        tmp_path,
+        monkeypatch,
+        lambda rows: platform(rows, extensions=extensions.hex()),
+        vlenb=vlenb,
+    )
     assert report == dict(suite="rva23_u_state", run=NONCE + "-deployed", records=46)
 
 
@@ -852,7 +880,8 @@ def test_single_boot_binds_the_boot(
         check_boot(tmp_path, monkeypatch, lambda rows: None, mode="qemu-on")
 
 
-def test_first_use_window_scales_with_timebase() -> None:
+@pytest.mark.parametrize("vlenb", (16, 32, 64))
+def test_first_use_window_scales_with_timebase(vlenb: int) -> None:
     """The trace window and the first-use limit follow the guest's timebase."""
     import rva23_qemu as qemu
 
@@ -860,7 +889,9 @@ def test_first_use_window_scales_with_timebase() -> None:
     pc = site(name)
     payload = (
         f"pre 8 {1 << 21} 2 {pc}\n"
-        f"first 16 32 7 0 0 {pc} {pc} {0x00807557} " + "00" * 1024 + "\n"
+        f"first {vlenb // 2} {vlenb} {min(7, vlenb // 4)} 0 0 {pc} {pc} {0x00807557} "
+        + "00" * (32 * vlenb)
+        + "\n"
     )
     # The trap is 10 ms after the clock pair at TIMEBASE, 100 ms at 10 MHz.
     trace = (
@@ -874,12 +905,46 @@ def test_first_use_window_scales_with_timebase() -> None:
         previous=0,
         trace=trace.encode().hex(),
     )
-    qemu.cell(row, ENTRY, set(), TIMEBASE)
+    qemu.cell(row, ENTRY, set(), TIMEBASE, vlenb)
+    corrupt = payload.removesuffix("00\n") + "a5\n"
+    with pytest.raises(AssertionError):
+        qemu.cell(
+            dict(row, payload=corrupt.encode().hex()), ENTRY, set(), TIMEBASE, vlenb
+        )
     with pytest.raises(AssertionError, match="first use"):
-        qemu.cell(row, ENTRY, set())
+        qemu.cell(row, ENTRY, set(), vlenb=vlenb)
     late = dict(row, ticks=[*row["ticks"][:-1], 200 + 25 * TIMEBASE + 1])
     with pytest.raises(AssertionError, match="first-use timeout"):
-        qemu.cell(late, ENTRY, set(), TIMEBASE)
+        qemu.cell(late, ENTRY, set(), TIMEBASE, vlenb)
+
+
+@pytest.mark.parametrize("vlenb", (16, 32, 64))
+def test_state_signal_register_bytes(vlenb: int) -> None:
+    """Validate the descriptor and catch a corrupt byte at the end of the V file."""
+    import struct
+
+    import rva23_qemu as qemu
+
+    sp, pc, orig = 0x1000, 0x2204, 0x8000
+    mc, h = 304, 1080
+    expected = qemu.owner_bytes(0, vlenb)
+    vector_bytes = 32 * vlenb
+    buf = bytearray(1152 + vector_bytes)
+    struct.pack_into("<3i", buf, 0, 10, 0, 0)
+    struct.pack_into("<i", buf, 16, 42)
+    struct.pack_into("<3Q", buf, mc, pc, 0, orig - 112)
+    struct.pack_into("<3I", buf, h - 4, 0, 0x53465457, 56 + vector_bytes)
+    buf[h + 8 : h + 48] = expected[8:48]
+    struct.pack_into("<Q", buf, h + 48, sp + h + 56)
+    buf[h + 56 : h + 56 + vector_bytes] = expected[304:]
+    buf[mc + 256 : mc + 512] = expected[48:304]
+    buf[mc + 512 : mc + 516] = expected[:4]
+    trash = bytes(304) + b"\xff" * vector_bytes
+    prefix = list(map(str, ("signal", 0, 42, sp, 0x9000, pc, 0x2200, 0x2210, orig)))
+    qemu.frame([*prefix, buf.hex(), trash.hex(), expected.hex()], vlenb)
+    buf[h + 55 + vector_bytes] ^= 1
+    with pytest.raises(AssertionError):
+        qemu.frame([*prefix, buf.hex(), trash.hex(), expected.hex()], vlenb)
 
 
 @pytest.mark.parametrize(
@@ -1091,6 +1156,39 @@ def test_loader_dso_rejection_fixtures(
 
 
 @pytest.mark.parametrize(
+    ("old", "new", "field"),
+    (
+        ("21000-23000", "unmapped-23000", "addresses"),
+        ("21000-23000", "23000-21000", "addresses"),
+        ("r-xp", "rx--", "permissions"),
+        ("00000000", "0x00000000", "offset"),
+        ("00:01", "0t:01", "device"),
+        (" 1 ", " -1 ", "inode"),
+    ),
+)
+def test_loader_maps_rejects_malformed_fields(old: str, new: str, field: str) -> None:
+    """Malformed map evidence cannot qualify an otherwise executable path."""
+    import rva23_qemu as qemu
+
+    line = "21000-23000 r-xp 00000000 00:01 1 /rva23/bin"
+    assert old in line
+    with pytest.raises(AssertionError, match=f"malformed maps {field}"):
+        qemu._parse_proc_maps(line.replace(old, new, 1))
+
+
+def test_loader_maps_preserves_space_in_file_names() -> None:
+    """Parse file, anonymous and named kernel maps with ordinary Linux fields."""
+    import rva23_qemu as qemu
+
+    maps = (
+        "1000-2000 r--s 00001000 02:03 123 /rva23/mapped file.so\n"
+        "2000-3000 rw-p 00000000 00:00 0\n"
+        "3000-4000 r-xp 00000000 00:00 0 [vdso]\n"
+    )
+    assert qemu._parse_proc_maps(maps) == [("r--s", "/rva23/mapped file.so")]
+
+
+@pytest.mark.parametrize(
     "mutation,match",
     [
         ("swapped-root-loader", "private root file identity"),
@@ -1099,6 +1197,7 @@ def test_loader_dso_rejection_fixtures(
         ("swapped-live-exe-digest", "working control exe digest"),
         ("negative-reached-main", "negative loader control reached main"),
         ("mismatched-check-pid", "loader check identity"),
+        ("invalid-maps-address", "malformed maps addresses"),
     ],
 )
 def test_loader_record_binds_private_root_and_live_maps(
@@ -1128,6 +1227,10 @@ def test_loader_record_binds_private_root_and_live_maps(
         record["checks"][4]["obs"] = record["checks"][0]["obs"]
     elif mutation == "mismatched-check-pid":
         record["checks"][0]["pid"] = 999
+    elif mutation == "invalid-maps-address":
+        obs = record["checks"][0]["obs"]
+        maps = bytes.fromhex(obs["maps"]).decode()
+        obs["maps"] = maps.replace("21000-23000", "23000-21000", 1).encode().hex()
     with pytest.raises(AssertionError, match=match):
         qemu.verify_loader_record(record, data, audit)
 
@@ -1608,10 +1711,16 @@ def _patch_campaign_state(monkeypatch: pytest.MonkeyPatch, qemu: Any) -> None:
     real_cell = qemu.cell
 
     def fake_cell(
-        row: dict[str, Any], entry: Any, libraries: set[str], timebase: int
+        row: dict[str, Any],
+        entry: Any,
+        libraries: set[str],
+        timebase: int,
+        vlenb: int,
+        *,
+        matrix_state: bool,
     ) -> None:
         if row["stage"] == "policy":
-            real_cell(row, entry, libraries, timebase)
+            real_cell(row, entry, libraries, timebase, vlenb, matrix_state=matrix_state)
 
     monkeypatch.setattr(qemu, "bundle", fake_bundle)
     monkeypatch.setattr(qemu, "cell", fake_cell)
@@ -2185,3 +2294,20 @@ def test_campaign_rejects_faults(
     assert summary["status"] == "fail" and any(
         expected_error in err for err in summary["errors"]
     ), summary["errors"]
+
+
+def test_deployed_state_vtype(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hardware and stock QEMU fixtures differ only in the e32 lambda code."""
+    import rva23_qemu as qemu
+    from fpga.common.zvvm import SWITCHES
+
+    for key in SWITCHES:
+        monkeypatch.delenv(key, raising=False)
+    assert linux.deployed_matrix_state()
+    for index in range(3):
+        raw = bytearray(qemu.owner_bytes(index))
+        raw[31] |= 0x10
+        assert qemu.owner_bytes(index, matrix_state=True) == raw
+    for key in SWITCHES:
+        monkeypatch.setenv(key, "0")
+    assert not linux.deployed_matrix_state()

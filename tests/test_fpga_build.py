@@ -21,6 +21,7 @@ from collections.abc import Iterator
 from decimal import Decimal
 from pathlib import Path
 import re
+import select
 import shutil
 import socket
 import subprocess
@@ -56,6 +57,7 @@ def default_fp_switches(monkeypatch: pytest.MonkeyPatch) -> None:
     """Start each test without the caller's floating-point or GTY build switches."""
     for name in fpga_build.FP_SWITCHES:
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv(fpga_build.MUL_LANES_ENV, raising=False)
     monkeypatch.delenv(fpga_build.GTY_RX_EQ_ENV, raising=False)
 
 
@@ -71,7 +73,7 @@ def _design_without_rvy(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def restore_board_environment() -> Iterator[None]:
     """Keep build.py's board selection from leaking into later application tests."""
-    names = ("FROST_DDR_CAPACITY_LOG2_BYTES", "FROST_VECTOR")
+    names = ("FROST_DDR_CAPACITY_LOG2_BYTES", "FROST_VECTOR", "FROST_VECTOR_FP_LANES")
     originals = {name: os.environ.get(name) for name in names}
     yield
     for name, original in originals.items():
@@ -216,6 +218,7 @@ def _record_stage(work: Path, stage: str) -> None:
         json.dumps(
             {
                 "schema": fpga_build.X3_NETLIST_SCHEMA,
+                "vector_fp_lanes": 4,
                 "cpu_base_clock_hz": 322265625,
                 "cpu_clock_div": 1,
                 "ddr_capacity_log2_bytes": 30,
@@ -272,7 +275,6 @@ def test_readme_stage_override_ignores_stale_later_reports(
         ("post_place", 42),
     ):
         _write_stage_utilization(work_dir, stage, luts)
-    _record_stage(work_dir, override_stage or "final")
     refinement_marker = (
         "Applied two X3 PD target physical pin maps; logical function, "
         "location and fixed flags unchanged"
@@ -284,6 +286,7 @@ def test_readme_stage_override_ignores_stale_later_reports(
         f'# puts "{refinement_marker}"\n'
         + (f"{refinement_marker}\n" if pin_refinement else "")
     )
+    _record_stage(work_dir, override_stage or "final")
 
     all_util = timing_util_summary.collect_all_board_utilization(
         tmp_path,
@@ -424,8 +427,8 @@ Set x3 CPU setup clock uncertainty to 0.5 ns (place overconstraint)
     work_dir = tmp_path / "x3/work"
     work_dir.mkdir(parents=True)
     _write_stage_utilization(work_dir, "post_place", 42)
-    _record_stage(work_dir, "post_place")
     (work_dir / "post_place_vivado.log").write_text(vivado_log)
+    _record_stage(work_dir, "post_place")
     monkeypatch.setattr(
         timing_util_summary,
         "extract_utilization",
@@ -444,10 +447,14 @@ Set x3 CPU setup clock uncertainty to 0.5 ns (place overconstraint)
     assert "Virtex" not in section
     assert "MHz" not in section
 
+    # Editing post_place_vivado.log without re-recording invalidates the receipt.
     (work_dir / "post_place_vivado.log").write_text(
         vivado_log
         + "Set CELL_BLOAT_FACTOR LOW on 1 cell(s) matching '*u_tomasulo/u_int_rs'\n"
     )
+    assert timing_util_summary.collect_all_board_utilization(tmp_path) == {}
+
+    _record_stage(work_dir, "post_place")
     utilization = timing_util_summary.collect_all_board_utilization(tmp_path)
     provenance = utilization["x3"]["report_provenance"]
     assert provenance == (
@@ -456,6 +463,61 @@ Set x3 CPU setup clock uncertainty to 0.5 ns (place overconstraint)
     assert provenance in timing_util_summary.format_readme_utilization_section(
         utilization
     )
+
+
+def test_collect_utilization_uses_verified_report_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Collector parses verified snapshot bytes, including post_place log and CRLF."""
+    work_dir = tmp_path / "x3/work"
+    work_dir.mkdir(parents=True)
+    _write_stage_utilization(work_dir, "post_place", 42)
+    # Use CRLF timing/util reports to verify universal newline normalization.
+    passing_timing = _timing_text("0.050 0.000 0").replace("\n", "\r\n")
+    (work_dir / "post_place_timing.rpt").write_bytes(passing_timing.encode("utf-8"))
+    (work_dir / "post_place_util.rpt").write_bytes(
+        (work_dir / "post_place_util.rpt").read_text().replace("\n", "\r\n").encode()
+    )
+    quick_log = (
+        "# Command line : vivado -tclargs x3 place Quick input.dcp 0\r\n"
+        "Set x3 CPU setup clock uncertainty to 0.35 ns (place overconstraint)\r\n"
+    )
+    (work_dir / "post_place_vivado.log").write_bytes(quick_log.encode("utf-8"))
+    _record_stage(work_dir, "post_place")
+
+    real_verify = timing_util_summary.completed_report_stage
+    swapped = False
+
+    def verify_then_swap(
+        work: Path,
+        board: str,
+        requested: str | None,
+        **options: dict[str, str] | None,
+    ) -> str | None:
+        nonlocal swapped
+        stage = real_verify(work, board, requested, **options)
+        if stage is not None:
+            swapped = True
+            _write_stage_utilization(work, "post_place", 999)
+            (work / "post_place_vivado.log").write_text(
+                "# Command line : vivado -tclargs x3 place Explore input.dcp 0\n"
+            )
+            cfg = json.loads((work / fpga_build.X3_NETLIST_CONFIG_NAME).read_text())
+            cfg["vector"] = False
+            cfg["vector_fp_lanes"] = 0
+            (work / fpga_build.X3_NETLIST_CONFIG_NAME).write_text(json.dumps(cfg))
+        return stage
+
+    monkeypatch.setattr(timing_util_summary, "completed_report_stage", verify_then_swap)
+    all_util = timing_util_summary.collect_all_board_utilization(tmp_path)
+    assert swapped is True
+    assert all_util["x3"]["luts_used"] == 42
+    assert all_util["x3"]["timing_met"] is True
+    assert all_util["x3"]["report_provenance"] == "`Quick`/0.350"
+
+    # A subsequent collection sees the mutated scalar netlist/report and rejects it.
+    monkeypatch.setattr(timing_util_summary, "completed_report_stage", real_verify)
+    assert timing_util_summary.collect_all_board_utilization(tmp_path) == {}
 
 
 def test_readme_utilization_uses_xcux35_and_plain_formatting() -> None:
@@ -1163,11 +1225,22 @@ def test_optional_predecode_metadata_uses_scalar_overlay() -> None:
     ).read_text()
     assert "input logic i_response_claim" in presenter
     assert "presented_owner_low_q && presented_pa_valid_q" in presenter
+    repeat_condition = (
+        r"\(\(!i_response_ready\s*&&\s*!slow_response_published_q\)\s*\|\|\s*"
+        r"\(i_publish_hold\s*&&\s*!i_response_overlay_hit\)\)"
+    )
     assert re.search(
         r"assign repeat_presented\s*=\s*presented_owner_low_q\s*&&\s*"
-        r"presented_pa_valid_q\s*&&\s*!i_retarget\s*&&\s*"
-        r"\(!i_response_ready\s*\|\|\s*"
-        r"\(i_publish_hold\s*&&\s*!i_response_overlay_hit\)\);",
+        r"presented_pa_valid_q\s*&&\s*!i_retarget\s*&&\s*" + repeat_condition + r";",
+        presenter,
+        re.S,
+    )
+    assert re.search(
+        r"assign repeat_address\s*=\s*SEPARATE_ADDRESS_RETARGET\s*\?\s*"
+        r"\(presented_owner_low_q\s*&&\s*presented_pa_valid_q\s*&&\s*"
+        r"!i_address_retarget\s*&&\s*"
+        + repeat_condition
+        + r"\)\s*:\s*repeat_presented;",
         presenter,
         re.S,
     )
@@ -2900,6 +2973,7 @@ def test_vcu118_vector_wiring() -> None:
     assert re.search(r"\.CLK_FREQ_HZ\s*\(\s*CPU_CLK_HZ\s*\)", subsystem[1])
     assert re.search(r"\.VECTOR\s*\(\s*VECTOR\s*\)", subsystem[1])
     assert re.search(r"\.VLEN\s*\(\s*VLEN\s*\)", subsystem[1])
+    assert re.search(r"\.VECTOR_FP_LANES\s*\(VECTOR_FP_LANES\)", subsystem[1])
     assert re.search(r"\bparameter\s+int\s+unsigned\s+VLEN\s*=\s*256\b", top)
     assert re.search(r"\.VECTOR_ADVERTISE\s*\(\s*VECTOR_ADVERTISE\s*\)", subsystem[1])
 
@@ -2930,13 +3004,15 @@ def test_vcu118_vector_wiring() -> None:
     vco_mhz = pfd_mhz * 13.0
     assert 10.0 <= pfd_mhz <= 450.0
     assert 800.0 <= vco_mhz <= 1600.0
-    assert int(round(vco_mhz / 8.0 * 1_000_000)) == fpga_build.VCU118_VECTOR_CLOCK_FREQ
-    assert (
-        int(round(vco_mhz / 32 * 1_000_000)) == fpga_build.VCU118_VECTOR_CLOCK_FREQ // 4
-    )
+    assert fpga_build.VCU118_VECTOR_CLOCK_FREQ == 100_000_000
+    assert int(round(vco_mhz / 8.0 * 1_000_000)) == 162_500_000
+    assert int(round(vco_mhz / 32 * 1_000_000)) == 40_625_000
 
     vector_xdc = (REPO_ROOT / "boards/vcu118/constr/vcu118_vector.xdc").read_text()
-    assert "create_pblock pblock_vec_slr1" in vector_xdc
+    assert (
+        'expr {[get_pblocks -quiet pblock_vec_slr1] eq "" '
+        '? [create_pblock pblock_vec_slr1] : ""}' in vector_xdc
+    )
     assert "resize_pblock pblock_vec_slr1 -add {SLR1}" in vector_xdc
     assert (
         'NAME =~ "u_frost_subsystem/*gen_vector_unit.u_vec_unit" && !IS_PRIMITIVE'
@@ -2952,6 +3028,8 @@ def test_vcu118_vector_wiring() -> None:
         (["--vector"], "256"),
         (["--vector", "--vlen", "128"], "128"),
         (["--vector", "--vlen=512"], "512"),
+        (["--vector", "--vector-fp-lanes", "4"], "256"),
+        (["--vector", "--vlen=512", "--vector-fp-lanes", "4"], "512"),
     ],
 )
 def test_vcu118_vector_length_selection(
@@ -2982,6 +3060,7 @@ def test_vcu118_vector_length_selection(
         sys.modules, "extract_timing_and_util_summary", timing_util_summary
     )
 
+    lanes = 4 if "--vector-fp-lanes" in options else 2
     expected_synth_vlen = [expected_vlen]
 
     def check_synthesis(command: list[str], work: Path) -> int:
@@ -2998,6 +3077,7 @@ def test_vcu118_vector_length_selection(
     netlist_cfg = json.loads((tmp_path / "work/vcu118_netlist_config.json").read_text())
     assert netlist_cfg["vector"] is True
     assert netlist_cfg["vlen"] == int(expected_vlen)
+    assert netlist_cfg["vector_fp_lanes"] == lanes
     assert netlist_cfg["perf_counters"] == 1
     assert netlist_cfg["ddr_capacity_log2_bytes"] == 31
     monkeypatch.setenv("FROST_PERF_COUNTERS", "0")
@@ -3006,6 +3086,7 @@ def test_vcu118_vector_length_selection(
         assert os.environ["FROST_PERF_COUNTERS"] == "1"
         assert os.environ["FROST_VECTOR"] == "1"
         assert os.environ["FROST_VLEN"] == expected_vlen
+        assert os.environ["FROST_VECTOR_FP_LANES"] == str(lanes)
         assert os.environ["FROST_JOBS"] == "1"
         prefix = fpga_build.STEP_REPORT_PREFIX["opt"]
         (work / f"{prefix}.dcp").write_text("optimized")
@@ -3030,7 +3111,7 @@ def test_vcu118_vector_length_selection(
         ],
     )
     fpga_build.main()
-    assert "162,500,000 Hz" in capsys.readouterr().out
+    assert "100,000,000 Hz" in capsys.readouterr().out
     assert not (tmp_path / "work" / fpga_build.X3_NETLIST_CONFIG_NAME).exists()
 
     # Generating a bitstream records vcu118_frost.bit.json from the synthesized VLEN,
@@ -3061,6 +3142,15 @@ def test_vcu118_vector_length_selection(
     bit_meta = json.loads((tmp_path / "work/vcu118_frost.bit.json").read_text())
     assert bit_meta["vector"] is True
     assert bit_meta["vlen"] == int(expected_vlen)
+    assert bit_meta["vector_fp_lanes"] == lanes
+    completion = json.loads((tmp_path / "work/vcu118_frost.complete.json").read_text())
+    assert completion["vector_fp_lanes"] == lanes
+    with monkeypatch.context() as cli:
+        cli.setattr(sys, "argv", [*resume_args, "--vector-fp-lanes", str(6 - lanes)])
+        with pytest.raises(SystemExit) as stopped:
+            fpga_build.main()
+        assert stopped.value.code == 2
+        assert "--vector-fp-lanes conflicts" in capsys.readouterr().err
 
     metadata = tmp_path / "work" / fpga_build.VCU118_NETLIST_CONFIG_NAME
     original = metadata.read_bytes()
@@ -3136,8 +3226,29 @@ def test_vcu118_vector_length_selection(
 @pytest.mark.parametrize(
     "argv,message",
     [
+        (["build.py", "vcu118", "--vector-fp-lanes", "2"], "requires the vector unit"),
+        (
+            ["build.py", "x3", "--no-vector", "--vector-fp-lanes", "4"],
+            "requires the vector unit",
+        ),
+        (
+            [
+                "build.py",
+                "vcu118",
+                "--vector",
+                "--vlen",
+                "128",
+                "--vector-fp-lanes",
+                "4",
+            ],
+            "VLEN 128 requires",
+        ),
+        (["build.py", "x3", "--vector-fp-lanes", "3"], "invalid choice"),
         (["build.py", "vcu118", "--vlen", "128"], "--vlen needs --vector"),
-        (["build.py", "x3", "--vlen", "128"], "--vlen is only supported for vcu118"),
+        (
+            ["build.py", "x3", "--vlen", "128"],
+            "X3 vector builds use a fixed length of 256 bits",
+        ),
     ],
 )
 def test_vector_length_option_rejections(
@@ -3146,7 +3257,7 @@ def test_vector_length_option_rejections(
     argv: list[str],
     message: str,
 ) -> None:
-    """--vlen belongs to the VCU118 opt-in vector build."""
+    """Reject unsupported vector lengths and lane counts before synthesis."""
     monkeypatch.setattr(sys, "argv", argv)
     with pytest.raises(SystemExit) as stopped:
         fpga_build.main()
@@ -3255,8 +3366,8 @@ def test_vcu118_memory_link_selection(
         ([], "1", ("0", "1"), 200_000_000),
         (["--no-vector"], "1", ("0", "1"), 200_000_000),
         (["--no-vector", "--no-misaligned-hw"], "1", ("0", "0"), 200_000_000),
-        (["--vector"], "0", ("1", "1"), 162_500_000),
-        (["--vector", "--no-misaligned-hw"], "0", ("1", "0"), 162_500_000),
+        (["--vector"], "0", ("1", "1"), 100_000_000),
+        (["--vector", "--no-misaligned-hw"], "0", ("1", "0"), 100_000_000),
     ],
 )
 def test_vcu118_vector_selection(
@@ -3316,18 +3427,18 @@ def test_vcu118_vector_selection(
     [
         ([], 200_000_000, None),
         (["--cpu-clock-hz", "100000000"], 100_000_000, "100000000"),
-        (["--vector"], 162_500_000, None),
+        (["--vector"], 100_000_000, None),
         (["--rvy", "--no-vector"], 100_000_000, "100000000"),
         (["--rvy", "--vector"], 125_000_000, "125000000"),
         (
             ["--rvy", "--no-rvy-hybrid", "--cpu-clock-hz", "162500000"],
             162_500_000,
-            None,
+            "162500000",
         ),
         (
             ["--rvy", "--rvy-hybrid", "--vector", "--cpu-clock-hz", "100000000"],
             100_000_000,
-            "100000000",
+            None,
         ),
     ],
 )
@@ -3410,6 +3521,7 @@ def test_vcu118_records_the_clock_it_built(
 @pytest.mark.parametrize(
     "changes, options, reason",
     [
+        ({"vector_fp_lanes": 2}, [], "vector_fp_lanes"),
         ({"perf_counters": 0}, ["--perf-counters"], "setting conflicts"),
         ({"perf_counters": 1}, ["--no-perf-counters"], "setting conflicts"),
         ({"perf_counters": True}, [], "perf_counters must be 0 or 1"),
@@ -3418,7 +3530,7 @@ def test_vcu118_records_the_clock_it_built(
         ({"ddr_capacity_log2_bytes": 30}, [], "DDR map"),
         ({"ddr_capacity_log2_bytes": 31.0}, [], "ddr_capacity_log2_bytes"),
         ({"ddr_capacity_log2_bytes": None}, [], "ddr_capacity_log2_bytes"),
-        ({"cpu_clock_hz": fpga_build.VCU118_VECTOR_CLOCK_FREQ}, [], "cpu_clock_hz"),
+        ({"cpu_clock_hz": 125_000_000}, [], "cpu_clock_hz"),
         ({"cpu_clock_hz": 150_000_000}, [], "cpu_clock_hz"),
         ({"misaligned_hw": 1}, [], "misaligned_hw"),
         ({"misaligned_hw": False}, ["--misaligned-hw"], "setting conflicts"),
@@ -3578,7 +3690,7 @@ def test_vcu118_vector_route_directive_selection(
         work,
         vector=vector,
         vlen=256,
-        cpu_clock_hz=162500000 if vector else 200000000,
+        cpu_clock_hz=100000000 if vector else 200000000,
         misaligned_hw=True,
         fp_switches=fpga_build.selected_fp_switches({}, vector=vector, vlen=256),
     )
@@ -3794,6 +3906,7 @@ def _run_synthesis_arguments(
     harness.write_text(
         f"""
 set board_name {board}
+set script_directory {{{REPO_ROOT / "fpga/build"}}}
 set top_level_module_name {board}_frost
 set fpga_part_number part0
 set directive AlternateRoutability
@@ -3822,6 +3935,21 @@ puts "ARGS=$synth_args"
     )
 
 
+@pytest.mark.parametrize("board", ("x3", "vcu118"))
+@pytest.mark.parametrize("lanes", (2, 4))
+def test_fp_lane_generics(tmp_path: Path, board: str, lanes: int) -> None:
+    """Pass the selected width to the board top and reject unusable overrides."""
+    options = {"FROST_VECTOR_FP_LANES": str(lanes), "FROST_VECTOR": "1"}
+    result = _run_synthesis_arguments(tmp_path, board, options)
+    assert result.returncode == 0, result.stderr
+    assert f"-generic VECTOR_FP_LANES={lanes}" in result.stdout
+    scalar = _run_synthesis_arguments(tmp_path, board, options | {"FROST_VECTOR": "0"})
+    assert scalar.returncode and "requires the vector unit" in scalar.stderr
+    if board == "vcu118" and lanes == 4:
+        bad = _run_synthesis_arguments(tmp_path, board, options | {"FROST_VLEN": "128"})
+        assert bad.returncode and "VLEN 128" in bad.stderr
+
+
 @pytest.mark.parametrize(
     "board,misaligned,vector,vlen,generics,expect_vector_xdc",
     [
@@ -3833,7 +3961,7 @@ puts "ARGS=$synth_args"
             "1",
             "1",
             None,
-            ("CPU_CLK_HZ=162500000", "VECTOR=1", "VECTOR_ADVERTISE=1"),
+            ("CPU_CLK_HZ=100000000", "VECTOR=1", "VECTOR_ADVERTISE=1"),
             True,
         ),
         (
@@ -3841,7 +3969,7 @@ puts "ARGS=$synth_args"
             "1",
             "1",
             "256",
-            ("CPU_CLK_HZ=162500000", "VECTOR=1", "VECTOR_ADVERTISE=1"),
+            ("CPU_CLK_HZ=100000000", "VECTOR=1", "VECTOR_ADVERTISE=1"),
             True,
         ),
         (
@@ -3849,7 +3977,7 @@ puts "ARGS=$synth_args"
             "1",
             "1",
             "128",
-            ("CPU_CLK_HZ=162500000", "VECTOR=1", "VECTOR_ADVERTISE=1", "VLEN=128"),
+            ("CPU_CLK_HZ=100000000", "VECTOR=1", "VECTOR_ADVERTISE=1", "VLEN=128"),
             True,
         ),
         (
@@ -3857,7 +3985,7 @@ puts "ARGS=$synth_args"
             "1",
             "1",
             "512",
-            ("CPU_CLK_HZ=162500000", "VECTOR=1", "VECTOR_ADVERTISE=1", "VLEN=512"),
+            ("CPU_CLK_HZ=100000000", "VECTOR=1", "VECTOR_ADVERTISE=1", "VLEN=512"),
             True,
         ),
         ("vcu118", "1", "1", "64", None, True),
@@ -3868,7 +3996,7 @@ puts "ARGS=$synth_args"
             None,
             (
                 "MISALIGNED_HW=0",
-                "CPU_CLK_HZ=162500000",
+                "CPU_CLK_HZ=100000000",
                 "VECTOR=1",
                 "VECTOR_ADVERTISE=1",
             ),
@@ -4845,7 +4973,12 @@ def test_vcu118_button_exception_selects_the_cleared_registers() -> None:
 
 @pytest.mark.parametrize(
     "options, expected",
-    [([], "1"), (["--vector"], "1"), (["--no-vector"], "0")],
+    [
+        ([], "1"),
+        (["--vector"], "1"),
+        (["--vector-fp-lanes", "2"], "1"),
+        (["--no-vector"], "0"),
+    ],
 )
 def test_x3_vector_selection(
     tmp_path: Path,
@@ -4884,6 +5017,10 @@ def test_x3_vector_selection(
     monkeypatch.setattr(fpga_build, "run_step", check_synthesis)
     fpga_build.main()
     assert seen == [expected]
+    expected_lanes = "2" if "--vector-fp-lanes" in options else "4"
+    assert os.environ.get("FROST_VECTOR_FP_LANES") == (
+        expected_lanes if expected == "1" else None
+    )
     banner = "Vector unit omitted (--no-vector)" in capsys.readouterr().out
     assert banner is (expected == "0")
 
@@ -4895,6 +5032,7 @@ def test_x3_vector_selection(
         (False, [], "the checkpoint omits the vector unit; pass --no-vector"),
         (False, ["--vector"], "the checkpoint omits the vector unit"),
         (True, ["--no-vector"], "the checkpoint includes the vector unit"),
+        (True, ["--vector-fp-lanes", "2"], "--vector-fp-lanes conflicts"),
     ],
 )
 def test_x3_resume_rejects_a_different_vector_setting(
@@ -4912,6 +5050,7 @@ def test_x3_resume_rejects_a_different_vector_setting(
     stamp = work / fpga_build.X3_NETLIST_CONFIG_NAME
     record = json.loads(stamp.read_text())
     record["vector"] = recorded
+    record["vector_fp_lanes"] = 4 if recorded else 0
     stamp.write_text(json.dumps(record))
     # The stage records match this checkpoint, so only the setting rejects it.
     _qualify_chain(work, "x3", "place")
@@ -4926,7 +5065,12 @@ def test_x3_resume_rejects_a_different_vector_setting(
 
 @pytest.mark.parametrize(
     "recorded, options",
-    [(True, []), (True, ["--vector"]), (False, ["--no-vector"])],
+    [
+        (True, []),
+        (True, ["--vector"]),
+        (True, ["--vector-fp-lanes", "2"]),
+        (False, ["--no-vector"]),
+    ],
 )
 def test_x3_resume_continues_with_the_recorded_vector_setting(
     x3_final_resume: Path,
@@ -4939,6 +5083,8 @@ def test_x3_resume_continues_with_the_recorded_vector_setting(
     stamp = work / fpga_build.X3_NETLIST_CONFIG_NAME
     record = json.loads(stamp.read_text())
     record["vector"] = recorded
+    lanes = 2 if "--vector-fp-lanes" in options else (4 if recorded else 0)
+    record["vector_fp_lanes"] = lanes
     record["fp_switches"] = fpga_build.selected_fp_switches(
         {}, vector=recorded, vlen=256
     )
@@ -4958,6 +5104,8 @@ def test_x3_resume_continues_with_the_recorded_vector_setting(
     monkeypatch.setattr(sys, "argv", [*sys.argv, *options])
     fpga_build.main()
     assert len(calls) == 1
+    completion = json.loads((work / "x3_frost.complete.json").read_text())
+    assert completion["vector_fp_lanes"] == lanes
     assert json.loads(stamp.read_text()) == record
 
 
@@ -4980,7 +5128,9 @@ def _synthesis_fp_defines(
     )
     block = tcl[start : tcl.index(end_marker, start) + len(end_marker)]
     pre_ddr = block[: block.index("    if {$board_has_ddr} {")]
-    names = set(re.findall(r"\bFROST_\w+", pre_ddr))
+    names = set(re.findall(r"\bFROST_\w*?[A-Z0-9]\b", pre_ddr))
+    assert {"FROST_VECTOR", "FROST_VLEN"} <= names
+    names -= {"FROST_VECTOR", "FROST_VLEN"}
     # A switch that synthesis reads but no record names could not be checked.
     assert names - {"FROST_XILINX_PRIMS", "FROST_VIVADO_SYNTH"} == set(
         fpga_build.FP_SWITCHES
@@ -5037,6 +5187,61 @@ def test_recorded_fp_switches_are_the_ones_synthesis_uses(
     assert name is None or recorded != fpga_build.FP_SWITCHES
 
 
+@pytest.mark.parametrize("vector,vlen", [(0, 256), (1, 128), (1, 256), (1, 512)])
+def test_matrix_switch_stamp(tmp_path: Path, vector: int, vlen: int) -> None:
+    """The fileset and the checkpoint select the same matrix groups."""
+    env = {"FROST_VECTOR": str(vector), "FROST_VLEN": str(vlen)}
+    supported = bool(vector)
+    for key in fpga_build.FP_SWITCHES:
+        if not key.startswith("FROST_VECTOR_ZVVM_"):
+            continue
+        for setting in (None, "0", "1"):
+            selected = env if setting is None else env | {key: setting}
+            result = _synthesis_fp_defines(tmp_path, selected, board="vcu118")
+            if setting == "1" and not supported:
+                assert result.returncode and key in result.stderr
+                with pytest.raises(ValueError, match="requires"):
+                    fpga_build.selected_fp_switches(selected)
+            else:
+                assert result.returncode == 0, result.stderr
+                expected = (
+                    int(setting)
+                    if setting
+                    else int(supported and not key.endswith("STATE"))
+                )
+                assert _defined_switches(result)[key] == expected
+                assert fpga_build.selected_fp_switches(selected)[key] == expected
+
+
+def test_integer_mul_lanes(tmp_path: Path) -> None:
+    """Synthesis and the checkpoint agree on the VLEN 512 product width."""
+    name = fpga_build.MUL_LANES_ENV
+    env = {"FROST_VECTOR": "1", "FROST_VLEN": "512"}
+    for value in (None, "4", "8"):
+        selected = env if value is None else env | {name: value}
+        result = _synthesis_fp_defines(tmp_path, selected, board="vcu118")
+        assert result.returncode == 0, result.stderr
+        recorded = fpga_build.selected_fp_switches(selected)
+        assert _defined_switches(result)[name] == recorded[name] == int(value or "8")
+        fpga_build.require_rtl_reads_fp_switches(recorded)
+        with pytest.raises(ValueError, match=name):
+            fpga_build.require_fp_switches(
+                {"fp_switches": recorded | {name: 12 - recorded[name]}}, recorded
+            )
+    for bad in ("", "1", "2", "6", "04", "4+4"):
+        with pytest.raises(ValueError, match=name):
+            fpga_build.selected_fp_switches(env | {name: bad})
+        result = _synthesis_fp_defines(tmp_path, env | {name: bad}, board="vcu118")
+        assert result.returncode != 0 and name in result.stderr
+    for board, selected, fileset in (
+        ("vcu118", env, f"{name}=4"),
+        ("vcu118", env | {"FROST_VLEN": "256", name: "4"}, ""),
+        ("x3", {name: "8"}, ""),
+    ):
+        result = _synthesis_fp_defines(tmp_path, selected, fileset, board=board)
+        assert result.returncode != 0 and name in result.stderr
+
+
 def test_fp_switch_auto_gating_and_explicit_preservation(tmp_path: Path) -> None:
     """Complete Tcl define block and selected_fp_switches agree across targets and filesets."""
     # 1. X3 vector + ZVFBFMIN=1 automatically activates BF16 rolling when unset,
@@ -5067,8 +5272,7 @@ def test_fp_switch_auto_gating_and_explicit_preservation(tmp_path: Path) -> None
     assert used["FROST_VECTOR_BF16_ROLLING"] == 0
     assert used == fpga_build.selected_fp_switches(env_opt_out)
 
-    # Non-256 vector targets with ZVFBFMIN=1 omit unset VLEN-256 auto-defaults,
-    # keep FROST_VEC_SUM_UNIT=1, and preserve explicit BF16_ROLLING=1 (env or fileset).
+    # Check width-dependent defaults and preserve explicit BF16 read-ahead.
     for vlen in ("128", "512"):
         env_v = {
             "FROST_VECTOR": "1",
@@ -5078,15 +5282,15 @@ def test_fp_switch_auto_gating_and_explicit_preservation(tmp_path: Path) -> None
         res = _synthesis_fp_defines(tmp_path, env_v, board="vcu118")
         assert res.returncode == 0, res.stderr
         used = _defined_switches(res)
-        assert "FROST_VEC_FP_ROLLING" not in used
-        assert "FROST_DOT_FP_PAIR" not in used
-        assert "FROST_VECTOR_BF16_ROLLING" not in used
+        assert used.get("FROST_VEC_FP_ROLLING") == (1 if vlen == "512" else None)
+        assert used.get("FROST_DOT_FP_PAIR") == (1 if vlen == "512" else None)
+        assert used.get("FROST_VECTOR_BF16_ROLLING") == (1 if vlen == "512" else None)
         assert used["FROST_VEC_SUM_UNIT"] == 1
         assert used["FROST_VECTOR_ZVFBFMIN"] == 1
         recorded = fpga_build.selected_fp_switches(env_v)
-        assert recorded["FROST_VEC_FP_ROLLING"] == 0
-        assert recorded["FROST_DOT_FP_PAIR"] == 0
-        assert recorded["FROST_VECTOR_BF16_ROLLING"] == 0
+        assert recorded["FROST_VEC_FP_ROLLING"] == int(vlen == "512")
+        assert recorded["FROST_DOT_FP_PAIR"] == int(vlen == "512")
+        assert recorded["FROST_VECTOR_BF16_ROLLING"] == int(vlen == "512")
         assert recorded["FROST_VEC_SUM_UNIT"] == 1
 
         res = _synthesis_fp_defines(
@@ -5107,7 +5311,7 @@ def test_fp_switch_auto_gating_and_explicit_preservation(tmp_path: Path) -> None
         assert res.returncode == 0, res.stderr
         assert _defined_switches(res)["FROST_VECTOR_BF16_ROLLING"] == 1
 
-    # 2. X3 scalar omits unset VLEN-256 auto-defaults, but preserves pre-existing
+    # 2. X3 scalar omits unset vector defaults but preserves pre-existing
     #    fileset and explicit env settings so cpu_ooo legality guards still fire.
     res = _synthesis_fp_defines(tmp_path, {"FROST_VECTOR": "0"}, board="x3")
     assert res.returncode == 0, res.stderr
@@ -5157,7 +5361,7 @@ def test_fp_switch_auto_gating_and_explicit_preservation(tmp_path: Path) -> None
     assert used["FROST_DOT_FP_PAIR"] == 1
     assert "FROST_VEC_FP_ROLLING" not in used
 
-    # Default scalar VCU118 also omits VLEN-256 auto-defaults, while VCU118 --vector
+    # Default scalar VCU118 also omits vector defaults, while VCU118 --vector
     # at VLEN=256 defines them.
     res = _synthesis_fp_defines(tmp_path, {}, board="vcu118")
     assert res.returncode == 0, res.stderr
@@ -5352,7 +5556,7 @@ def test_dot4_checkpoint_identity_and_resume_guards(
     assert recorded["FROST_DOT_FP_PAIR"] == 0
     expected_banner = (
         "# Vector and floating-point switches: FROST_VECTOR_DOT4=0 FROST_DOT_FP_PAIR=0\n"
-        if vlen == 256
+        if vlen in (256, 512)
         else "# Vector and floating-point switches: FROST_VECTOR_DOT4=0\n"
     )
     assert expected_banner in synth_out
@@ -5472,8 +5676,9 @@ def test_fp_switch_defaults_match_the_rtl(
     rtl = tmp_path / "hw/rtl/cpu_and_mem/cpu"
     (rtl / "vector").mkdir(parents=True)
     (rtl / "riscv_pkg.sv").write_text("`ifdef FROST_ZFBFMIN\n`endif\n")
-    (rtl / "vector/vec_pkg.sv").write_text(
-        "// FROST_DOT_FP_PAIR is not an option here\n"
+    vector_package = rtl / "vector/vec_pkg.sv"
+    vector_package.write_text(
+        "/* Example from a newer package:\n`ifdef FROST_DOT_FP_PAIR\n`endif\n*/\n"
     )
     monkeypatch.setattr(fpga_build, "BOARD_DESIGN_DIR", tmp_path / "fpga/build")
     fpga_build.require_rtl_reads_fp_switches(fpga_build.FP_SWITCHES)
@@ -5484,6 +5689,11 @@ def test_fp_switch_defaults_match_the_rtl(
         fpga_build.require_rtl_reads_fp_switches(
             fpga_build.FP_SWITCHES | {"FROST_DOT_FP_PAIR": 0}
         )
+    with vector_package.open("a") as source:
+        source.write("/* preceding comment\n*/ `ifdef FROST_DOT_FP_PAIR\n`endif\n")
+    fpga_build.require_rtl_reads_fp_switches(
+        fpga_build.FP_SWITCHES | {"FROST_DOT_FP_PAIR": 0}
+    )
 
 
 @pytest.mark.parametrize("board", ["x3", "vcu118"])
@@ -5600,7 +5810,8 @@ def test_resume_needs_the_synthesized_fp_switches(
     name: str,
 ) -> None:
     """A checkpoint continues only with the value each switch had at synthesis."""
-    target_vector = board == "x3"
+    # Exercise both settings of each matrix switch on supported hardware.
+    target_vector = board == "x3" or name.startswith("FROST_VECTOR_ZVVM_")
     target_defaults = fpga_build.selected_fp_switches(
         {}, vector=target_vector, vlen=256
     )
@@ -5624,6 +5835,8 @@ def test_resume_needs_the_synthesized_fp_switches(
 
     monkeypatch.setattr(fpga_build, "run_vivado_step", run_vivado)
     command = ["build.py", board, "--build-dir", str(tmp_path)]
+    if board == "vcu118" and target_vector:
+        command.append("--vector")
     resume = [*command, "--start-at", "opt", "--stop-after", "opt"]
     stamp = (
         tmp_path
@@ -5742,7 +5955,7 @@ def test_vcu118_default_build_inputs(
         hashlib.sha256(
             (REPO_ROOT / "boards/vcu118/constr/vcu118.xdc").read_bytes()
         ).hexdigest()
-        == "e03296ec11c7854583f6becf418f2fb8ea3c8a2082d554b22e71752a71cd761f"
+        == "fcddf79e117ced74f5bc1c5b118540272dfd4d26fbe7e3f96ba5049f0613c165"
     )
     assert (
         hashlib.sha256(
@@ -6045,6 +6258,7 @@ def _sweep_input(script_dir: Path, step: str) -> Path:
         json.dumps(
             {
                 "schema": fpga_build.X3_NETLIST_SCHEMA,
+                "vector_fp_lanes": 4,
                 "cpu_base_clock_hz": 322265625,
                 "cpu_clock_div": 1,
                 "ddr_capacity_log2_bytes": 30,
@@ -7151,6 +7365,7 @@ def test_new_placement_gate_cannot_requalify_the_previous_physopt(
         json.dumps(
             {
                 "schema": fpga_build.X3_NETLIST_SCHEMA,
+                "vector_fp_lanes": 4,
                 "cpu_base_clock_hz": 322265625,
                 "cpu_clock_div": 1,
                 "ddr_capacity_log2_bytes": 30,
@@ -8247,6 +8462,7 @@ def test_post_synth_promotion_stamps_the_netlist_perf_counters(
     stamp = dest / fpga_build.X3_NETLIST_CONFIG_NAME
     assert json.loads(stamp.read_text()) == {
         "schema": fpga_build.X3_NETLIST_SCHEMA,
+        "vector_fp_lanes": 4,
         "perf_counters": int(perf_counters),
         "vector": True,
         "fp_switches": fpga_build.FP_SWITCHES,
@@ -8299,6 +8515,7 @@ def test_x3_netlist_records_the_vector_setting(
     stamp = dest / fpga_build.X3_NETLIST_CONFIG_NAME
     record = json.loads(stamp.read_text())
     assert record["vector"] is (vector == "1")
+    assert record["vector_fp_lanes"] == (4 if vector == "1" else 0)
     matching = vector == "1"
     assert record["fp_switches"] == fpga_build.selected_fp_switches(
         {}, vector=matching, vlen=256
@@ -8312,6 +8529,7 @@ def test_x3_netlist_records_the_vector_setting(
     # A record without the key is from a build that included the unit.
     legacy = {**record, "fp_switches": fpga_build.FP_SWITCHES}
     del legacy["vector"]
+    legacy["vector_fp_lanes"] = 4
     stamp.write_text(json.dumps(legacy))
     assert fpga_build.require_x3_netlist_configuration(dest, 1, 30)
     assert fpga_build.is_reference_x3_netlist(dest)
@@ -8365,7 +8583,7 @@ def test_new_synthesis_removes_old_resume_points(
     else:
         assert fpga_build.read_vcu118_netlist_config(work) is None
         fpga_build.write_vcu118_netlist_config(
-            work, vector=True, vlen=512, cpu_clock_hz=162_500_000, misaligned_hw=True
+            work, vector=True, vlen=512, cpu_clock_hz=100_000_000, misaligned_hw=True
         )
         assert not (work / "final.dcp").exists()
 
@@ -8856,6 +9074,8 @@ def test_single_core_performance_flag_is_not_an_option(
     "overrides, publish",
     [
         ({}, True),
+        ({"schema": "x3_netlist_config_v7"}, False),
+        ({"schema": "x3_netlist_config_v6"}, False),
         ({"schema": "x3_netlist_config_v5"}, False),
         ({"schema": "x3_netlist_config_v4"}, False),
         ({"schema": "x3_netlist_config_v2", "single_core_performance": 0}, False),
@@ -8866,6 +9086,9 @@ def test_single_core_performance_flag_is_not_an_option(
         ({"debug_ila": True}, False),
         ({"perf_counters": 1}, False),
         ({"vector": False}, False),
+        ({"vector_fp_lanes": 2}, False),
+        ({"vector_fp_lanes": "4"}, False),
+        ({"vector_fp_lanes": None}, False),
         ({"fp_switches": {**fpga_build.FP_SWITCHES, "FROST_ZFBFMIN": 0}}, False),
         ({"fp_switches": None}, False),
         ({"gty_rx_eq": "DFE"}, False),
@@ -8889,6 +9112,7 @@ def test_resumed_build_uses_recorded_configuration_for_readme(
     if overrides is not None:
         config = {
             "schema": fpga_build.X3_NETLIST_SCHEMA,
+            "vector_fp_lanes": 4,
             "cpu_base_clock_hz": 322265625,
             "cpu_clock_div": 1,
             "ddr_capacity_log2_bytes": 30,
@@ -8937,6 +9161,7 @@ def test_resumed_build_uses_recorded_configuration_for_readme(
             "cpu_clock_div",
             "ddr_capacity_log2_bytes",
             "vector",
+            "vector_fp_lanes",
             "fp_switches",
             "gty_rx_eq",
         )
@@ -9462,6 +9687,35 @@ def _launch_stuck_vivado(
     return fpga_build.run_vivado_step(["vivado"], tmp_path)
 
 
+def test_stuck_launcher_is_given_two_minutes_before_it_is_ended(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The grace period after the session's exit line, on a simulated clock."""
+    # Each wait on the launcher moves the clock a second. The exit after 4,000
+    # waits only ends the loop if the launcher is never signalled.
+    launcher = _StuckLauncher(waits_before_exit=4000)
+    original_wait = launcher.wait
+    now = 0.0
+
+    def wait(timeout: float | None = None) -> int:
+        nonlocal now
+        now += 1.0
+        return original_wait(timeout)
+
+    def popen(*_args: Any, **_kwargs: Any) -> _StuckLauncher:
+        (tmp_path / "vivado.log").write_text(_DONE_LOG)
+        return launcher
+
+    launcher.wait = wait  # type: ignore[method-assign]
+    monkeypatch.setattr(fpga_build.subprocess, "Popen", popen)
+    monkeypatch.setattr(fpga_build, "time", SimpleNamespace(monotonic=lambda: now))
+    assert fpga_build.run_vivado_step(["vivado"], tmp_path) == 0
+    # The first wait sees the exit line; the launcher is ended just over two
+    # minutes of the clock later.
+    assert launcher.terminated or launcher.killed
+    assert 121 < now <= 125
+
+
 @pytest.mark.parametrize(("marker", "expected"), (("** DONE", 0), ("", 1)))
 def test_launcher_outliving_vivado_is_terminated_and_judged_by_done_marker(
     platform: str,
@@ -9540,15 +9794,16 @@ def test_real_launcher_group_is_ended_with_its_descendants(
     monkeypatch.setattr(fpga_build, "VIVADO_POLL_S", 0.3)
     assert fpga_build.run_vivado_step([str(script)], tmp_path) == 0
     child = int(pid_file.read_text())
-    for _ in range(50):
-        try:
-            os.kill(child, 0)
-        except ProcessLookupError:
-            break
-        time.sleep(0.1)
-    else:
-        os.kill(child, 9)
-        pytest.fail("the launcher's descendant survived")
+    try:
+        child_fd = os.pidfd_open(child)
+    except ProcessLookupError:
+        return
+    try:
+        if not select.select([child_fd], [], [], 30)[0]:
+            fpga_build.signal.pidfd_send_signal(child_fd, fpga_build.signal.SIGKILL)
+            pytest.fail("the launcher's descendant survived")
+    finally:
+        os.close(child_fd)
 
 
 def test_launcher_still_running_before_vivado_exits_is_left_alone(
@@ -9786,41 +10041,48 @@ def test_failed_step_with_unreadable_log_says_so(
     assert "cannot be read" in capsys.readouterr().out
 
 
-def test_child_run_exit_line_does_not_end_the_vivado_step(tmp_path: Path) -> None:
+def test_child_run_exit_line_does_not_end_the_vivado_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A child run's ``Exiting Vivado`` copied into the parent log is not the parent's exit."""
-    fpga_build = _load_fpga_build()
     child_echo = (
         "INFO: [Common 17-206] Exiting Vivado at Fri Nov 13 15:07:46 2026...\n"
         "[Fri Nov 13 15:07:47 2026] axi_bram_ctrl_0_synth_1 finished\n"
         "[Fri Nov 13 15:07:47 2026] Waiting for ddr4_c2_synth_1 to finish...\n"
     )
     assert not fpga_build.vivado_log_ends_with_exit(child_echo)
-    assert fpga_build.vivado_log_ends_with_exit(
+    parent_log = (
         child_echo
         + "** DONE\nINFO: [Common 17-206] Exiting Vivado at Fri Nov 13 16:00:00 2026...\n\n"
     )
+    assert fpga_build.vivado_log_ends_with_exit(parent_log)
     assert not fpga_build.vivado_log_ends_with_exit("")
 
-    # A session that echoes a child exit line, keeps running past the grace period and
-    # then exits by itself is waited for, not terminated.
-    script = tmp_path / "fake_vivado.py"
-    script.write_text(
-        "import sys, time\n"
-        "log = open('vivado.log', 'w')\n"
-        f"log.write({child_echo!r}); log.flush()\n"
-        "time.sleep(0.3)\n"
-        "log.write('** DONE\\nINFO: [Common 17-206] Exiting Vivado at end...\\n'); log.flush()\n"
-        "sys.exit(7)\n"
+    # The launcher runs through several watchdog polls, each a grace period
+    # apart, before returning the parent session's own exit status.
+    log = tmp_path / "vivado.log"
+    launcher = _StuckLauncher(waits_before_exit=3, exit_code=7)
+    original_wait = launcher.wait
+
+    def wait(timeout: float | None = None) -> int:
+        if launcher.waits == launcher.waits_before_exit:
+            log.write_text(parent_log)
+        return original_wait(timeout)
+
+    def popen(*_args: Any, **_kwargs: Any) -> _StuckLauncher:
+        log.write_text(child_echo)
+        return launcher
+
+    launcher.wait = wait  # type: ignore[method-assign]
+    grace = fpga_build.VIVADO_EXIT_GRACE_S
+    monkeypatch.setattr(fpga_build.subprocess, "Popen", popen)
+    monkeypatch.setattr(
+        fpga_build,
+        "time",
+        SimpleNamespace(monotonic=lambda: launcher.waits * (grace + 1)),
     )
-    original_grace = fpga_build.VIVADO_EXIT_GRACE_S
-    original_poll = fpga_build.VIVADO_POLL_S
-    fpga_build.VIVADO_EXIT_GRACE_S = 0.1
-    fpga_build.VIVADO_POLL_S = 0.05
-    try:
-        assert fpga_build.run_vivado_step([sys.executable, str(script)], tmp_path) == 7
-    finally:
-        fpga_build.VIVADO_EXIT_GRACE_S = original_grace
-        fpga_build.VIVADO_POLL_S = original_poll
+    assert fpga_build.run_vivado_step(["vivado"], tmp_path) == 7
+    assert not launcher.terminated and not launcher.killed
 
 
 def test_caught_error_before_done_succeeds_under_stuck_launcher(
@@ -9904,21 +10166,20 @@ def test_crashed_parent_session_under_stuck_launcher_terminates_and_fails(
     if not Path("/proc").is_dir():
         pytest.skip("requires /proc process inspection")
     ready = tmp_path / "ready"
-    release = tmp_path / "release"
     child = tmp_path / "session.py"
     child.write_text(
-        "import signal, time\n"
+        "import signal, sys\n"
         "from pathlib import Path\n"
-        "signal.alarm(30)\n"
+        "signal.alarm(60)\n"
         "with open('vivado.log', 'w') as log:\n"
         "    log.write('Running synth\\n')\n"
         "    log.flush()\n"
         f"    Path({ready.name!r}).touch()\n"
-        f"    while not Path({release.name!r}).exists():\n"
-        "        time.sleep(0.01)\n"
+        "    sys.stdin.buffer.read(1)\n"
+        "sys.exit(7)\n"
     )
     wrapper = tmp_path / "wrapper.sh"
-    wrapper.write_text('#!/bin/bash\n"$1" "$2"\nsleep 30 &\nwait\n')
+    wrapper.write_text('#!/bin/bash\n"$1" "$2"\nread -r -t 60\nexit 7\n')
     wrapper.chmod(0o755)
 
     session_is_alive = fpga_build._vivado_session_is_alive
@@ -9931,20 +10192,28 @@ def test_crashed_parent_session_under_stuck_launcher_terminates_and_fails(
         alive: bool | None = session_is_alive(process, log_path)
         if alive is True and ready.exists() and not saw_ready_alive:
             saw_ready_alive = True
-            release.touch()
+            assert process.stdin is not None
+            process.stdin.write(b"\n")
+            process.stdin.flush()
         return alive
 
     real_popen = fpga_build.subprocess.Popen
     launched: list[subprocess.Popen[bytes]] = []
 
     def record_popen(*args: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
-        proc: subprocess.Popen[bytes] = real_popen(*args, **kwargs)
+        proc: subprocess.Popen[bytes] = real_popen(
+            *args, stdin=subprocess.PIPE, **kwargs
+        )
         launched.append(proc)
         return proc
 
     monkeypatch.setattr(fpga_build, "_vivado_session_is_alive", observe_session)
     monkeypatch.setattr(fpga_build.subprocess, "Popen", record_popen)
-    monkeypatch.setattr(fpga_build, "VIVADO_EXIT_GRACE_S", 0.05)
+    grace = fpga_build.VIVADO_EXIT_GRACE_S
+    clock = iter(range(10))
+    monkeypatch.setattr(
+        fpga_build, "time", SimpleNamespace(monotonic=lambda: next(clock) * (grace + 1))
+    )
     monkeypatch.setattr(fpga_build, "VIVADO_POLL_S", 0.02)
     try:
         assert (
@@ -9954,19 +10223,15 @@ def test_crashed_parent_session_under_stuck_launcher_terminates_and_fails(
             == 1
         )
     finally:
-        release.touch()
         for proc in launched:
             if proc.poll() is None:
                 fpga_build._signal_launcher(proc, kill=True)
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    pass
+                proc.wait(timeout=60)
+            assert proc.stdin is not None
+            proc.stdin.close()
     assert saw_ready_alive
-    assert release.exists()
     assert len(launched) == 1
-    assert launched[0].poll() is not None
-    assert launched[0].returncode != 0
+    assert launched[0].returncode == -fpga_build.signal.SIGKILL
 
 
 @pytest.mark.parametrize("exit_code", (1, 2))
@@ -10087,47 +10352,11 @@ def test_step_timeout_signal_kills_launcher_group_and_exits_nonzero(
     assert fpga_build.signal.getsignal(sig) == original_handler
 
 
-@pytest.mark.parametrize(
-    "case, ok, expected_substr",
-    (
-        ("common_clock", True, "MAX_DELAY 4.6545"),
-        ("common_clock_with_resp_op", True, "RESP_PAYLOAD_COUNT=34"),
-        (
-            "async_cpu_boundary",
-            True,
-            "MAX_DELAY 2.4824 FROM_N=1 TO_N=1 FROM=cpu_clk TO=soc_clk",
-        ),
-        ("bad_async_pair_pres", False, "expected 80 async reset pair PRE pins"),
-        ("zero_req_toggle_pin", False, "req_toggle_q_reg/C"),
-        ("many_req_toggle_pin", False, "req_toggle_q_reg/C"),
-        ("zero_req_seen_pin", False, "req_seen_q_reg/C"),
-        ("many_req_seen_pin", False, "req_seen_q_reg/C"),
-        ("partial_tck", False, "shared 100 ns"),
-        ("wrong_period", False, "shared 100 ns"),
-        ("zero_bscan", False, "two BSCANE2 cells"),
-        ("one_bscan", False, "two BSCANE2 cells"),
-        ("many_bscan", False, "two BSCANE2 cells"),
-        ("zero_internal_tck", False, "two BSCANE2 INTERNAL_TCK pins"),
-        ("many_internal_tck", False, "two BSCANE2 INTERNAL_TCK pins"),
-        ("zero_req_sync1", False, "one toggle flop and one sync1/D pin"),
-        ("many_ack_sync1", False, "one toggle flop and one sync1/D pin"),
-        ("zero_cancel_sync1", False, "one cancel source and one sync1/D pin"),
-        ("many_cancel_ack_sync1", False, "one cancel source and one sync1/D pin"),
-        ("missing_req_payload", False, "2 req_op_q, 7 req_addr_q, and 32 req_data_q"),
-        ("extra_req_payload", False, "2 req_op_q, 7 req_addr_q, and 32 req_data_q"),
-        ("missing_resp_payload", False, "32 resp_data_q cells"),
-        ("many_resp_op", False, "at most 2 resp_op_q"),
-        ("zero_async_ar_valid", False, "ar_valid_q_reg/C"),
-        ("many_async_ar_valid", False, "ar_valid_q_reg/C"),
-    ),
-)
-def test_x3_cpu_clock_boundary_tcl_constraints_and_loud_lookup_failures(
-    tmp_path: Path, case: str, ok: bool, expected_substr: str
-) -> None:
-    """X3 cpu_clock_boundary.tcl bounds toggles vs payloads and fails on bad lookups."""
+@pytest.fixture
+def dtm_constraint_model(tmp_path: Path) -> Path:
+    """Model the register, clock and constraint queries of the debug transport."""
     if shutil.which("tclsh") is None:
         pytest.skip("requires tclsh")
-    boundary_tcl = REPO_ROOT / "boards/x3/constr/cpu_clock_boundary.tcl"
     harness = tmp_path / "run_boundary.tcl"
     harness.write_text(
         r"""
@@ -10211,14 +10440,16 @@ if {$case_name eq "many_ack_sync1"} {
     add_flop "dup/u_dtm/ack_sync1_reg" ""
 }
 
-add_flop "$dtm/cancel_q_reg" ""
-if {$case_name ne "zero_cancel_sync1"} {
-    add_flop "$dtm/cancel_sync1_reg" cpu_clk
-}
-add_flop "$dtm/cancel_sync2_reg" cpu_clk
-add_flop "$dtm/cancel_ack_sync1_reg" ""
-if {$case_name eq "many_cancel_ack_sync1"} {
-    add_flop "dup/u_dtm/cancel_ack_sync1_reg" ""
+foreach {name clock} {cancel_q {} cancel_sync1 cpu_clk cancel_sync2 cpu_clk cancel_ack_sync1 {}} {
+    if {$case_name ne "zero_$name"} {
+        add_flop "$dtm/${name}_reg" $clock
+    }
+    if {$case_name eq "many_$name"} {
+        add_flop "dup/u_dtm/${name}_reg" $clock
+    }
+    if {$case_name eq "replicated_cancel" && $name in {cancel_q cancel_sync2}} {
+        add_flop "$dtm/${name}_reg_replica" $clock
+    }
 }
 
 for {set i 0} {$i < 2} {incr i} { add_flop "$dtm/req_op_q_reg\[$i\]" "" }
@@ -10339,7 +10570,9 @@ proc set_max_delay {args} {
     set from_v [lindex $args [expr {$idx_f + 1}]]
     set idx_t [lsearch -exact $args -to]
     set to_v [lindex $args [expr {$idx_t + 1}]]
-    set val [lindex $args [expr {[lsearch -exact $args -datapath_only] + 1}]]
+    set datapath [lsearch -exact $args -datapath_only]
+    if {$datapath < 0} {error "Missing -datapath_only on a boundary delay"}
+    set val [lindex $args [expr {$datapath + 1}]]
     puts [format "MAX_DELAY %.4f FROM_N=%d TO_N=%d FROM=%s TO=%s" $val [llength $from_v] [llength $to_v] $from_v $to_v]
     if {$to_v eq "cpu_dtm_tck" && [llength $from_v] > 1} {
         puts "RESP_PAYLOAD_COUNT=[llength $from_v]"
@@ -10353,8 +10586,53 @@ proc set_false_path {args} {
 source $target_tcl
 """
     )
+    return harness
+
+
+@pytest.mark.parametrize(
+    "case, ok, expected_substr",
+    (
+        ("common_clock", True, "MAX_DELAY 4.6545"),
+        ("common_clock_with_resp_op", True, "RESP_PAYLOAD_COUNT=34"),
+        (
+            "async_cpu_boundary",
+            True,
+            "MAX_DELAY 2.4824 FROM_N=1 TO_N=1 FROM=cpu_clk TO=soc_clk",
+        ),
+        ("bad_async_pair_pres", False, "expected 80 async reset pair PRE pins"),
+        ("zero_req_toggle_pin", False, "req_toggle_q_reg/C"),
+        ("many_req_toggle_pin", False, "req_toggle_q_reg/C"),
+        ("zero_req_seen_pin", False, "req_seen_q_reg/C"),
+        ("many_req_seen_pin", False, "req_seen_q_reg/C"),
+        ("partial_tck", False, "shared 100 ns"),
+        ("wrong_period", False, "shared 100 ns"),
+        ("zero_bscan", False, "two BSCANE2 cells"),
+        ("one_bscan", False, "two BSCANE2 cells"),
+        ("many_bscan", False, "two BSCANE2 cells"),
+        ("zero_internal_tck", False, "two BSCANE2 INTERNAL_TCK pins"),
+        ("many_internal_tck", False, "two BSCANE2 INTERNAL_TCK pins"),
+        ("zero_req_sync1", False, "one toggle flop and one sync1/D pin"),
+        ("many_ack_sync1", False, "one toggle flop and one sync1/D pin"),
+        *(
+            (f"{count}_{name}", False, "one cancel source and one sync1/D pin")
+            for name in ("cancel_q", "cancel_sync1", "cancel_sync2", "cancel_ack_sync1")
+            for count in ("zero", "many")
+        ),
+        ("missing_req_payload", False, "2 req_op_q, 7 req_addr_q, and 32 req_data_q"),
+        ("extra_req_payload", False, "2 req_op_q, 7 req_addr_q, and 32 req_data_q"),
+        ("missing_resp_payload", False, "32 resp_data_q cells"),
+        ("many_resp_op", False, "at most 2 resp_op_q"),
+        ("zero_async_ar_valid", False, "ar_valid_q_reg/C"),
+        ("many_async_ar_valid", False, "ar_valid_q_reg/C"),
+    ),
+)
+def test_x3_cpu_clock_boundary_tcl_constraints_and_loud_lookup_failures(
+    dtm_constraint_model: Path, case: str, ok: bool, expected_substr: str
+) -> None:
+    """X3 cpu_clock_boundary.tcl bounds toggles vs payloads and fails on bad lookups."""
+    boundary_tcl = REPO_ROOT / "boards/x3/constr/cpu_clock_boundary.tcl"
     result = subprocess.run(
-        ["tclsh", str(harness), case, str(boundary_tcl)],
+        ["tclsh", str(dtm_constraint_model), case, str(boundary_tcl)],
         capture_output=True,
         text=True,
         timeout=10,
@@ -10391,6 +10669,109 @@ source $target_tcl
     else:
         assert result.returncode != 0, (case, result.stdout, result.stderr)
         assert expected_substr in (result.stdout + result.stderr)
+
+
+def test_dtm_handshake_bounds_match_on_both_boards(
+    tmp_path: Path, dtm_constraint_model: Path
+) -> None:
+    """Both boards bound every first-stage DTM handshake input from its RTL driver."""
+    rtl = (REPO_ROOT / "hw/rtl/cpu_and_mem/debug/dtm_core.sv").read_text()
+    first_stages = set(
+        re.findall(r'\(\* ASYNC_REG = "TRUE" \*\) logic (\w+_sync1)\b', rtl)
+    )
+    crossings = {
+        (launch, capture)
+        for capture, launch in re.findall(r"(?m)^\s*(\w+) <= (\w+);", rtl)
+        if capture in first_stages
+    }
+    assert first_stages and {capture for _, capture in crossings} == first_stages
+    expected = sorted(("2.4824", launch, capture) for launch, capture in crossings)
+
+    vcu118_xdc = (REPO_ROOT / "boards/vcu118/constr/vcu118.xdc").read_text()
+    start = vcu118_xdc.index("set fast_period ")
+    end = vcu118_xdc.index(
+        "set_max_delay -datapath_only [expr {1.5 * $fast_period}]", start
+    )
+    vcu118_bounds = tmp_path / "vcu118_dtm.tcl"
+    vcu118_bounds.write_text(
+        "set core_clk cpu_clk\nset tck cpu_dtm_tck\nset clk_period(cpu_dtm_tck) 50.0\n"
+        + vcu118_xdc[start:end]
+    )
+    for bounds in (
+        REPO_ROOT / "boards/x3/constr/cpu_clock_boundary.tcl",
+        vcu118_bounds,
+    ):
+        result = subprocess.run(
+            [
+                "tclsh",
+                str(dtm_constraint_model),
+                "common_clock",
+                str(bounds),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert result.returncode == 0, result.stderr
+        observed = re.findall(
+            r"(?m)^MAX_DELAY (\S+) FROM_N=1 TO_N=1 "
+            r"FROM=\S*/u_dtm/(\w+)_reg TO=\S*/u_dtm/(\w+)_reg/D$",
+            result.stdout,
+        )
+        assert sorted(observed) == expected, bounds.name
+
+    # Implementation can replicate the cancel launch registers.
+    result = subprocess.run(
+        ["tclsh", str(dtm_constraint_model), "replicated_cancel", str(vcu118_bounds)],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+
+    def parse_replicated_cancel(output: str) -> dict[str, set[str]]:
+        delay_lines = [
+            line
+            for line in output.splitlines()
+            if line.startswith("MAX_DELAY 2.4824 FROM_N=2 TO_N=1 ")
+        ]
+        assert len(delay_lines) == 2, output
+        sources_by_dest: dict[str, set[str]] = {}
+        for line in delay_lines:
+            match = re.fullmatch(
+                r"MAX_DELAY 2\.4824 FROM_N=2 TO_N=1 "
+                r"FROM=\{?([^}]+)\}?\s+TO=(\S+)",
+                line,
+            )
+            assert match is not None, line
+            sources_by_dest[match.group(2)] = set(match.group(1).split())
+        return sources_by_dest
+
+    dtm = "sub/frost/soc/u_dtm"
+    expected_replicated = {
+        f"{dtm}/cancel_sync1_reg/D": {
+            f"{dtm}/cancel_q_reg",
+            f"{dtm}/cancel_q_reg_replica",
+        },
+        f"{dtm}/cancel_ack_sync1_reg/D": {
+            f"{dtm}/cancel_sync2_reg",
+            f"{dtm}/cancel_sync2_reg_replica",
+        },
+    }
+    assert parse_replicated_cancel(result.stdout) == expected_replicated
+    reversed_output = (
+        "MAX_DELAY 2.4824 FROM_N=2 TO_N=1 "
+        f"FROM={{{dtm}/cancel_q_reg_replica {dtm}/cancel_q_reg}} "
+        f"TO={dtm}/cancel_sync1_reg/D\n"
+        "MAX_DELAY 2.4824 FROM_N=2 TO_N=1 "
+        f"FROM={{{dtm}/cancel_sync2_reg_replica {dtm}/cancel_sync2_reg}} "
+        f"TO={dtm}/cancel_ack_sync1_reg/D\n"
+    )
+    assert parse_replicated_cancel(reversed_output) == expected_replicated
+    wrong_hierarchy = reversed_output.replace(
+        f"{dtm}/cancel_q_reg_replica", "sub/other/u_dtm/cancel_q_reg_replica"
+    )
+    assert parse_replicated_cancel(wrong_hierarchy) != expected_replicated
 
 
 def test_utilization_cli_distinguishes_empty_from_rejected_reports(

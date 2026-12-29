@@ -115,6 +115,8 @@
       j_before_ov = (TagW'(j) < ov_tag_q);
       j_older = ov_no_wrap ? (j_from_head && j_before_ov) : (j_from_head || j_before_ov);
       ov_match_parts[j] = aligned_group_parts(ov_vs2, rob_vd_q[j], rob_wlog2_q[j]);
+      if (VLEN == 512 && ZvvmComputeEnabled && rob_half_q[j])
+        ov_match_parts[j][3] = ov_vs2[4] == rob_vd_q[j][4];
       hit_vs2 = rob_vload_q[j] || (rob_vwrite_q[j] && (&ov_match_parts[j]));
       hit_v0 = ov_masked && (rob_vload_q[j] || rob_wr_v0_q[j]);
       hit_vl = ov_is_mask_red && rob_vl_chg_q[j];

@@ -1,8 +1,16 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_shim_fast_pipe_equiv_cover]": {
-    "seconds": 39,
-    "source": "local-scalar-fp-fast-pipe",
+    "seconds": 84.111,
+    "source": "local-scalar-regression-cpu",
     "memory_peak_bytes": 568757453,
-    "memory_source": "local-scalar-fp-fast-pipe-peaks"
+    "memory_source": "local-scalar-fp-fast-pipe-peaks",
+    "observations": [
+      {
+        "seconds": 39,
+        "source": "local-scalar-fp-fast-pipe",
+        "memory_peak_bytes": 568757453,
+        "memory_source": "local-scalar-fp-fast-pipe-peaks"
+      }
+    ]
   }
 }

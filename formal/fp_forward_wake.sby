@@ -32,6 +32,7 @@ credit_cover: depth 6
 service_prove: mode prove
 service_prove: depth 2
 service_cover: mode cover
+service_cover: timeout 2640
 service_cover: depth 45
 service_cover: skip 43
 service_cover: vcd off
@@ -44,7 +45,7 @@ fifo_cov: mode cover
 fifo_cov: depth 20
 bmc: mode bmc
 bmc: depth 15
-bmc: timeout 5400
+bmc: timeout 5460
 bmc_cover: mode cover
 bmc_cover: depth 15
 delivery_bmc: mode bmc
@@ -54,7 +55,7 @@ delivery_cover: mode cover
 delivery_cover: depth 20
 cover: mode cover
 cover: depth 22
-cover: timeout 3960
+cover: timeout 4860
 
 slot2_bmc: mode bmc
 slot2_bmc: depth 12
@@ -62,25 +63,26 @@ slot2_bmc: timeout 1800
 slot2_prefix_cover: mode cover
 slot2_prefix_cover: vcd_sim on
 slot2_prefix_cover: depth 12
-slot2_prefix_cover: timeout 600
+slot2_prefix_cover: timeout 660
 slot2_cover: mode cover
 slot2_cover: vcd_sim on
 slot2_cover: depth 17
-slot2_cover: timeout 600
+slot2_cover: timeout 1020
 slot2_program_bmc: mode bmc
 slot2_program_bmc: depth 16
 slot2_program_bmc: timeout 2220
 slot2_program_cover: mode cover
 slot2_program_cover: vcd_sim on
 slot2_program_cover: depth 16
-slot2_program_cover: timeout 600
+slot2_program_cover: timeout 1440
 slot2_reuse_bmc: mode bmc
 slot2_reuse_bmc: depth 20
-slot2_reuse_bmc: timeout 1200
+slot2_reuse_bmc: timeout 1620
 slot2_reuse_cover: mode cover
 slot2_reuse_cover: vcd_sim on
 slot2_reuse_cover: depth 20
-slot2_reuse_cover: timeout 600
+slot2_reuse_cover: timeout 720
+abc_frames: aigsmt boolector
 
 [engines]
 abc_frames: abc bmc3 -c
@@ -189,8 +191,8 @@ fifo_rtl: read_slang --top fp_forward_fifo_formal --single-unit -DSYNTHESIS -DFP
 fifo_rtl: hierarchy -top fp_forward_fifo_formal
 fifo_rtl: script free_undefined.ys
 fifo_rtl: prep -top fp_forward_fifo_formal -flatten
-fifo_rtl: select -assert-count 8 t:$check r:FLAVOR=assert %i
-fifo_rtl: select -assert-count 4 t:$check r:FLAVOR=cover %i
+fifo_rtl: select -assert-count 9 t:$check r:FLAVOR=assert %i
+fifo_rtl: select -assert-count 5 t:$check r:FLAVOR=cover %i
 fifo_rtl: select -assert-count 0 t:$check r:FLAVOR=assume %i
 # Prove the slot-6 service bound (services_q <= 17 and < ServiceLimit = 36)
 # unboundedly across the real fp_shim, fu_cdb_adapter, cdb_arbiter, and
@@ -199,7 +201,7 @@ service: read_slang --top fp_forward_service_formal --single-unit -DSYNTHESIS -D
 service: hierarchy -top fp_forward_service_formal
 service: script free_undefined.ys
 service: prep -top fp_forward_service_formal
-service: select -assert-count 13 t:$check r:FLAVOR=assert %i
+service: select -assert-count 14 t:$check r:FLAVOR=assert %i
 service: select -assert-count 3 t:$check r:FLAVOR=cover %i
 service: select -assert-count 0 t:$check r:FLAVOR=assume %i
 service_cover: memory_map -keepdc

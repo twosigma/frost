@@ -79,11 +79,31 @@ from encoders.instruction_encode import Opcode, UType, enc_b, enc_j
 BOOT_ADDR = 0x1000
 BOOT_STORE_ADDR = 0x400
 BOOT_STORE_SENTINEL = 0x5A
+SYSRESET_FLAG_ADDR = 0x408
 # Clear the marker once per boot, then spin.
 BOOT_STORE_IMAGE = [
     (BOOT_ADDR, store(0, 0, 4, BOOT_STORE_ADDR)),
     (BOOT_ADDR + 4, enc_j(0, 0)),
     (BOOT_STORE_ADDR, BOOT_STORE_SENTINEL),
+]
+# First boot clears the one-shot flag, waits for i_uart_rx_valid so the
+# debugger can activate and assert haltreq while the loader owns BRAM,
+# then triggers SYSRESET. The reboot clears the marker and spins at +8.
+SYSRESET_BOOT_IMAGE = [
+    (BOOT_ADDR, store(0, 0, 4, BOOT_STORE_ADDR)),
+    (BOOT_ADDR + 4, load(5, 0, 4, SYSRESET_FLAG_ADDR)),
+    (BOOT_ADDR + 8, enc_b(0, 5, 0, 0)),
+    (BOOT_ADDR + 12, store(0, 0, 4, SYSRESET_FLAG_ADDR)),
+    (BOOT_ADDR + 16, UType.encode(0x40000, 6, Opcode.LUI)),
+    (BOOT_ADDR + 20, load(5, 6, 4, 0x24)),
+    (BOOT_ADDR + 24, enc_b(0, 5, 0, -4)),
+    (BOOT_ADDR + 28, UType.encode(0x4002F, 6, Opcode.LUI)),
+    (BOOT_ADDR + 32, UType.encode(0x7, 7, Opcode.LUI)),
+    (BOOT_ADDR + 36, addi(7, 7, 0x777)),
+    (BOOT_ADDR + 40, store(7, 6, 2, 0)),
+    (BOOT_ADDR + 44, enc_j(0, 0)),
+    (BOOT_STORE_ADDR, BOOT_STORE_SENTINEL),
+    (SYSRESET_FLAG_ADDR, 1),
 ]
 READ_X5 = 0x0032_1005
 POSTEXEC_ONLY = 0x0004_0000
@@ -99,6 +119,8 @@ async def _start_dtm(
     dut.i_instr_mem_we.value = 0
     dut.i_external_interrupt.value = 0
     dut.i_uart_rx_valid.value = 0
+    # With external DDR, system reset alone leaves the AXI fabric live.
+    dut.i_ddr_axi_rst.value = 1
     dut.i_rst.value = 1
     dut.i_power_on_rst.value = 1
     await Timer(1, unit="ps")
@@ -114,8 +136,9 @@ async def _start_dtm(
     if image is None:
         image = [(BOOT_ADDR, addi(5, 0, 0x5A)), (BOOT_ADDR + 4, enc_j(0, 0))]
     await program_bram_image(dut, image)
+    await FallingEdge(dut.i_clk)
+    dut.i_ddr_axi_rst.value = 0
     if not hold_reset:
-        await FallingEdge(dut.i_clk)
         dut.i_rst.value = 0
     await jtag.reset()
     dtm = Dtm(jtag, idle_cycles=3)
@@ -242,10 +265,14 @@ async def test_progbuf_read_while_busy(dut: Any) -> None:
 async def test_command_reads_zero(dut: Any) -> None:
     """Both write-only command fields read as zero (§3.12.7 and Table 1.2)."""
     dm = await _start(dut)
-    err = await dm.command(READ_X5)
-    value = await dm.dtm.read(DM_COMMAND)
-    cocotb.log.info(f"command<={READ_X5:#010x} cmderr={err} command={value:#010x}")
-    assert value == 0
+    for command, expected in (
+        (READ_X5, CMDERR_NONE),
+        (READ_X5 | (0xFF << 24), CMDERR_NOT_SUPPORTED),
+    ):
+        err = await dm.command(command, expect=expected)
+        value = await dm.dtm.read(DM_COMMAND)
+        cocotb.log.info(f"command<={command:#010x} cmderr={err} command={value:#010x}")
+        assert value == 0
 
 
 @cocotb.test()
@@ -411,6 +438,190 @@ async def _watch_boot_stores(dut: Any, writes: list[tuple[int, int]]) -> None:
         mask = int(bram.i_port_b_byte_write_enable.value)
         if mask and int(bram.port_b_word_address.value) == BOOT_STORE_ADDR // 8:
             writes.append((mask, int(bram.i_port_b_write_data.value) & 0xFFFF_FFFF))
+
+
+@cocotb.test()
+@cocotb.parametrize(source=("ndmreset", "sysreset", "ddr_axi_rst"))
+async def test_first_halt_out_of_reset_before_park_write(dut: Any, source: str) -> None:
+    """A held halt request prevents the boot store while the loader owns BRAM."""
+    image = SYSRESET_BOOT_IMAGE if source == "sysreset" else BOOT_STORE_IMAGE
+    dm = DebugModule(await _start_dtm(dut, image=image))
+    halt = DMCONTROL_DMACTIVE | DMCONTROL_HALTREQ
+    clk = cpu_clock(dut)
+    module = dut.soc.u_debug_module
+    await FallingEdge(dut.i_clk_div4)
+    dut.i_instr_mem_addr.value = 0
+    dut.i_instr_mem_we.value = 0
+    dut.i_instr_mem_en.value = 1
+    await dm.activate()
+    writes: list[tuple[int, int]] = []
+    watcher: Any = None
+    try:
+        if source == "ndmreset":
+            await dm.dtm.write(DM_DMCONTROL, halt | DMCONTROL_NDMRESET)
+            for _ in range(32):
+                if int(dut.soc.o_cpu_rst.value):
+                    break
+                await FallingEdge(clk)
+            assert int(dut.soc.o_cpu_rst.value)
+            assert not int(module.slice_clean.value)
+            # Observe only stores after this reset. Keep the programming port
+            # busy long enough for the boot image to run if the halt is missed.
+            watcher = cocotb.start_soon(_watch_boot_stores(dut, writes))
+            await dm.dtm.write(DM_DMCONTROL, halt)
+        elif source == "sysreset":
+            await dm.dtm.write(DM_DMCONTROL, halt)
+            assert not int(module.slice_clean.value)
+            assert not int(module.o_ndmreset.value)
+            assert not int(dut.soc.sysreset_q.value)
+            await FallingEdge(dut.i_clk)
+            dut.i_uart_rx_valid.value = 1
+            for _ in range(1000):
+                if int(dut.soc.sysreset_q.value) and int(dut.soc.o_cpu_rst.value):
+                    break
+                await FallingEdge(dut.i_clk)
+            assert int(dut.soc.sysreset_q.value) and int(dut.soc.o_cpu_rst.value)
+            dut.i_uart_rx_valid.value = 0
+            watcher = cocotb.start_soon(_watch_boot_stores(dut, writes))
+        else:
+            assert not int(dut.USE_BEHAVIORAL_DDR.value)
+            await dm.dtm.write(DM_DMCONTROL, halt)
+            assert not int(module.slice_clean.value)
+            assert not int(module.o_ndmreset.value)
+            await FallingEdge(dut.i_clk)
+            dut.i_ddr_axi_rst.value = 1
+            for _ in range(32):
+                if int(dut.soc.o_cpu_rst.value):
+                    break
+                await FallingEdge(clk)
+            assert int(dut.soc.o_cpu_rst.value)
+            watcher = cocotb.start_soon(_watch_boot_stores(dut, writes))
+            await ClockCycles(dut.i_clk, 8)
+            await FallingEdge(dut.i_clk)
+            dut.i_ddr_axi_rst.value = 0
+
+        await ClockCycles(clk, 1024)
+        assert await dm.dtm.read(DM_DMCONTROL) == DMCONTROL_DMACTIVE
+        assert (await dm.dmstatus()) & DMSTATUS_ALLUNAVAIL
+        if source == "sysreset":
+            assert not int(dut.soc.sysreset_q.value)
+        await FallingEdge(dut.i_clk_div4)
+        dut.i_instr_mem_en.value = 0
+        status = await dm.wait_status(DMSTATUS_ALLHALTED)
+        assert status & DMSTATUS_ALLHAVERESET
+        await dm.dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE)
+        dpc = await dm.read_dpc()
+        assert dpc == BOOT_ADDR and not writes, (hex(dpc), writes)
+
+        # Control for the boot image and bus monitor.
+        await dm.resume()
+        await dm.halt()
+        spin_pc = BOOT_ADDR + (8 if source == "sysreset" else 4)
+        assert await dm.read_dpc() == spin_pc
+        assert writes == [(0xF, 0)], writes
+    finally:
+        dut.i_instr_mem_en.value = 0
+        dut.i_uart_rx_valid.value = 0
+        dut.i_ddr_axi_rst.value = 0
+        if watcher is not None:
+            watcher.cancel()
+
+
+@cocotb.test()
+@cocotb.parametrize(source=("sysreset", "ddr_axi_rst"), offset=(-1, 0, 1))
+async def test_first_halt_at_reset_release_edge(
+    dut: Any, source: str, offset: int
+) -> None:
+    """Align a JTAG halt write with the last common-clock CPU reset edge."""
+    if int(dut.ASYNC_CPU_CLOCK.value):
+        return
+    assert not int(dut.USE_BEHAVIORAL_DDR.value)
+    image = SYSRESET_BOOT_IMAGE if source == "sysreset" else BOOT_STORE_IMAGE
+    dm = DebugModule(await _start_dtm(dut, image=image))
+    jtag = dm.dtm.jtag
+    module = dut.soc.u_debug_module
+    await FallingEdge(dut.i_clk_div4)
+    dut.i_instr_mem_addr.value = 0
+    dut.i_instr_mem_we.value = 0
+    dut.i_instr_mem_en.value = 1
+    await dm.activate()
+
+    # DMI is selected. Shift the halt request and pause TCK before Update-DR.
+    control = DMCONTROL_DMACTIVE | DMCONTROL_HALTREQ
+    packet = (DM_DMCONTROL << 34) | (control << 2) | DMI_OP_WRITE
+    for tms in (1, 0, 0):
+        await jtag.clock(tms, 0)
+    for bit in range(41):
+        await jtag.clock(int(bit == 40), (packet >> bit) & 1)
+    await jtag.clock(1, 0)
+
+    writes: list[tuple[int, int]] = []
+    watcher: Any = None
+    releaser: Any = None
+    try:
+        await FallingEdge(dut.i_clk)
+        if source == "sysreset":
+            dut.i_uart_rx_valid.value = 1
+            for _ in range(1000):
+                await FallingEdge(dut.i_clk)
+                if int(dut.soc.sysreset_q.value):
+                    break
+            assert int(dut.soc.sysreset_q.value)
+            dut.i_uart_rx_valid.value = 0
+            # S0 raises SYSRESET, S64 clears it, S65 drops rst_core and S66
+            # drops o_cpu_rst. Update at S63 lands the DMI write at S66.
+            await ClockCycles(dut.i_clk, 62 + offset)
+            await FallingEdge(dut.i_clk)
+        else:
+            dut.i_ddr_axi_rst.value = 1
+            await ClockCycles(dut.i_clk, 8)
+            await FallingEdge(dut.i_clk)
+            assert int(dut.soc.rst_core.value) and int(dut.soc.o_cpu_rst.value)
+
+            async def release_fabric() -> None:
+                await ClockCycles(dut.i_clk, 2 - offset)
+                await FallingEdge(dut.i_clk)
+                dut.i_ddr_axi_rst.value = 0
+
+            releaser = cocotb.start_soon(release_fabric())
+
+        watcher = cocotb.start_soon(_watch_boot_stores(dut, writes))
+        await jtag.clock(0, 0)
+        await ClockCycles(dut.i_clk, 1)
+        await FallingEdge(dut.i_clk)
+        assert int(module.dmi_write.value)
+        assert int(module.i_dmi_req_addr.value) == DM_DMCONTROL
+        assert int(dut.soc.rst_core.value) == int(offset < 0)
+        assert int(dut.soc.o_cpu_rst.value) == int(offset <= 0)
+        assert not int(module.slice_clean.value)
+        await jtag.idle(3)
+        response = await dm.dtm.dmi_scan(DMI_OP_NOP, DM_DMCONTROL, 0)
+        assert response[0] == DMI_STATUS_OK
+        await ClockCycles(dut.i_clk, 1024)
+        status = await dm.dmstatus()
+        if offset > 0:
+            assert not int(module.o_ndmreset.value)
+        await FallingEdge(dut.i_clk_div4)
+        dut.i_instr_mem_en.value = 0
+        await dm.wait_status(DMSTATUS_ALLHALTED)
+        await dm.dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE)
+        dpc = await dm.read_dpc()
+        if offset <= 0:
+            assert status & DMSTATUS_ALLUNAVAIL, hex(status)
+            assert dpc == BOOT_ADDR and not writes, (hex(dpc), writes)
+        else:
+            assert status & DMSTATUS_ALLRUNNING, hex(status)
+            assert not (status & DMSTATUS_ALLUNAVAIL), hex(status)
+            spin_pc = BOOT_ADDR + (8 if source == "sysreset" else 4)
+            assert dpc == spin_pc and writes == [(0xF, 0)], (hex(dpc), writes)
+    finally:
+        dut.i_instr_mem_en.value = 0
+        dut.i_uart_rx_valid.value = 0
+        dut.i_ddr_axi_rst.value = 0
+        if releaser is not None:
+            releaser.cancel()
+        if watcher is not None:
+            watcher.cancel()
 
 
 @cocotb.test()

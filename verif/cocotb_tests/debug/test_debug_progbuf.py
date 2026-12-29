@@ -23,6 +23,7 @@ from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
 from cocotb_tests.debug.jtag_dtm import (
     CMDERR_EXCEPTION,
     CSR_DCSR,
+    CSR_DDATA,
     CSR_DPC,
     CSR_DSCRATCH0,
     CSR_DSCRATCH1,
@@ -34,6 +35,7 @@ from cocotb_tests.debug.jtag_dtm import (
     DM_DATA0,
     DM_DATA1,
     DM_HARTINFO,
+    DM_PROGBUF0,
     DMSTATUS_IMPEBREAK,
     GPR_REGNO_BASE,
     INSN_C_EBREAK,
@@ -56,7 +58,16 @@ from cocotb_tests.test_real_program import (
     start_cpu_clock,
     takes_last_edge,
 )
-from encoders.instruction_encode import enc_b, enc_r
+from encoders.instruction_encode import (
+    enc_b,
+    enc_csrrc,
+    enc_csrrci,
+    enc_csrrs,
+    enc_csrrsi,
+    enc_csrrw,
+    enc_csrrwi,
+    enc_r,
+)
 
 PROGBUF_PC = 0x17C14
 PROGBUF_END = PROGBUF_PC + 8 * 4
@@ -138,6 +149,33 @@ async def _trace_commands(dut: Any, runs: list[list[tuple[int, int]]]) -> None:
                 run.append(
                     (int(cpu.dbg_commit_2_pc.value), int(cpu.dbg_commit_2_value.value))
                 )
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_autoexec_program_word(dut: Any) -> None:
+    """Run the new instruction on a write, repeat on a read, stop on error."""
+    dm = await _halted_debugger(dut)
+    dtm = dm.dtm
+    await dm.write_gpr(5, 0)
+    await dm.exec_progbuf([addi(5, 5, 1), addi(5, 5, 0)])
+    await dtm.write(DM_ABSTRACTAUTO, 1 << 16)
+    # Word 1 changes without executing. Accesses to word 0 must now
+    # execute both new instructions exactly once each.
+    await dtm.write(DM_PROGBUF0 + 1, addi(5, 5, 2))
+    replacement = addi(5, 5, 5)
+    await dtm.write(DM_PROGBUF0, replacement)
+    assert await dm.wait_command() == 0
+    assert await dtm.read(DM_PROGBUF0) == replacement
+    assert await dm.wait_command() == 0
+
+    await dtm.write(DM_PROGBUF0, 0)  # Illegal compressed instruction.
+    assert await dm.wait_command() == CMDERR_EXCEPTION
+    await dtm.write(DM_PROGBUF0, addi(5, 5, 32))
+    assert await dm.wait_command() == CMDERR_EXCEPTION
+    await dtm.write(DM_ABSTRACTAUTO, 0)
+    await dm.clear_cmderr()
+    assert await dm.read_gpr(5) == 1 + 2 * (5 + 2)
 
 
 @cocotb.test()
@@ -676,3 +714,57 @@ async def test_progbuf_fence_output_order(dut: Any) -> None:
             "write" if write else "read",
             events,
         )
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_progbuf_data_masks(dut: Any) -> None:
+    """Modify both halves of ddata directly after a 32-bit GPR transfer."""
+    dm = await _halted_debugger(dut)
+    dtm = dm.dtm
+    source = 0xDEAD_BEEF_AA55_C366
+    high = 0x55AA_33CC
+    set_mask = 0x8909_00A1_0101_0100
+    clear_mask = 0x4410_2004_1001_0200
+    replacement = 0x7654_3210_89AB_CDEF
+    for reg, value in ((5, source), (6, set_mask), (7, clear_mask), (11, replacement)):
+        await dm.write_gpr(reg, value)
+
+    # Only the synthetic transfer is narrow. The first instruction must
+    # see data1 intact and use all of x6 even though rd aliases rs1.
+    await dtm.write(DM_DATA1, high)
+    await dm.write_progbuf(
+        [
+            enc_csrrs(6, CSR_DDATA, 6),
+            enc_csrrc(7, CSR_DDATA, 7),
+            enc_csrrsi(8, CSR_DDATA, 0x11),
+            enc_csrrci(9, CSR_DDATA, 4),
+            csrr(10, CSR_DDATA),
+            INSN_EBREAK,
+        ]
+    )
+    await dm.command(
+        dm.access_register(GPR_REGNO_BASE + 5, write=False, size=32, postexec=True)
+    )
+    first = (high << 32) | (source & 0xFFFF_FFFF)
+    second = first | set_mask
+    third = second & ~clear_mask
+    fourth = third | 0x11
+    result = fourth & ~4
+    # Abstract GPR reads also use data0 and data1. Observe the words
+    # through DMI and perform both swaps before issuing any such reads.
+    assert await dtm.read(DM_DATA0) == result & 0xFFFF_FFFF
+    assert await dtm.read(DM_DATA1) == result >> 32
+    await dm.exec_progbuf(
+        [
+            enc_csrrw(11, CSR_DDATA, 11),
+            enc_csrrwi(12, CSR_DDATA, 0x12),
+            csrr(13, CSR_DDATA),
+        ]
+    )
+    assert await dtm.read(DM_DATA0) == 0x12
+    assert await dtm.read(DM_DATA1) == 0
+    expected = (source, first, second, third, fourth, result, result, replacement, 0x12)
+    for reg, want in enumerate(expected, 5):
+        got = await dm.read_gpr(reg)
+        assert got == want, (reg, hex(got), hex(want))

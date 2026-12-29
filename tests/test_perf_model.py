@@ -22,6 +22,7 @@ import dataclasses
 import importlib.util
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -138,23 +139,56 @@ def test_the_model_reproduces_its_stored_results(tmp_path: Path) -> None:
 
 
 def test_the_model_reproduces_its_stored_exploration_and_sweep(tmp_path: Path) -> None:
-    """The exploration and both reports match in bytes and the sweep matches in data."""
+    """Check the raw fixtures and the reports' relative CoreMark figures."""
     exploration = model.explore_design_variants("coremark", seed=11)
     exploration_json = tmp_path / "coremark_exploration.json"
     model.dump_json(exploration_json, exploration)
     assert (
         exploration_json.read_bytes() == (RESULTS / exploration_json.name).read_bytes()
     )
+    # The published exploration shows relative cycle savings. The JSON above
+    # checks the underlying synthetic cycles, IPC and counters in full.
+    exploration_report = model.generate_optimization_report(exploration)
+    exploration_report = re.sub(
+        r"The model ran `coremark` \(\d+ micro-ops\) with a baseline of \d+ cycles "
+        r"at [\d.]+ IPC\. It uses",
+        "This study uses the built-in `coremark` workload. The model uses",
+        exploration_report,
+    )
+    exploration_report = exploration_report.replace(
+        "the modeled savings carry over.\n",
+        "the modeled savings carry over.\n"
+        "The [exploration data](coremark_exploration.json) records the "
+        "underlying model counters.\n",
+    )
+    exploration_report = re.sub(
+        r"(?m)^\| ([^|\n]+) \|[^|\n]+\|[^|\n]+\| ([^|\n]+) \|(?:[^|\n]+\|){4}$",
+        r"| \1 | \2 |",
+        exploration_report,
+    ).replace("|---|---:|---:|---:|---:|---:|---:|---:|", "|---|---:|")
+    exploration_report = re.sub(
+        r"(?m) \(\d+ modeled (?:events|cycles)\)(?=\.?$)",
+        "",
+        exploration_report,
+    )
     assert (
-        model.generate_optimization_report(exploration).encode("utf-8")
+        exploration_report.encode("utf-8")
         == (RESULTS / "coremark_optimization_report.md").read_bytes()
     )
     sweep = _serialized(model.sweep_configurations())
     stored_sweep = _stored("frost_perf_sweep.json")
     assert _without_wall_clock(sweep) == _without_wall_clock(stored_sweep)
-    report = (RESULTS / "FROST_perf_model_report.md").read_bytes()
-    assert model.report_markdown(sweep).encode("utf-8") == report
-    assert model.report_markdown(stored_sweep).encode("utf-8") == report
+    stored_report = (RESULTS / "FROST_perf_model_report.md").read_bytes()
+    for result in (sweep, stored_sweep):
+        report = re.sub(
+            r"(?m)^\| coremark \| \d+ \| \d+ \| ([^|\n]+) \|$",
+            r"| coremark (synthetic) | | | \1 |\n\n"
+            "The synthetic CoreMark delta compares the recommended model configuration\n"
+            "with the model baseline. The [sweep data](frost_perf_sweep.json) records the\n"
+            "underlying model counters.",
+            model.report_markdown(result),
+        )
+        assert report.encode("utf-8") == stored_report
 
 
 def _coremark_manifest(
@@ -514,8 +548,8 @@ def test_coremark_calibration_cannot_substitute_a_precomputed_result(
     assert baseline.read_bytes() == before
 
 
-def test_the_stored_baseline_records_a_passing_measured_comparison() -> None:
-    """CI recaptures instructions; the stored figures retain their binary identity."""
+def _calibration_config() -> tuple[dict[str, Any], Any]:
+    """Apply the CI overrides to the model's default configuration."""
     baseline = json.loads(
         (PERF_MODELING / "calibration" / "ci_baseline.json").read_text(encoding="utf-8")
     )
@@ -528,6 +562,259 @@ def test_the_stored_baseline_records_a_passing_measured_comparison() -> None:
         else:
             config = dataclasses.replace(config, **{name: value})
     config.validate()
+    return baseline, config
+
+
+def test_scalar_replay_matches_elaborated_cpu(tmp_path: Path) -> None:
+    """Follow the BRAM platform's settings through its resolved CPU instances."""
+    _, config = _calibration_config()
+    # The hart overrides the CPU's decoded depth. Check the standalone
+    # default separately so that divergence at either interface is visible.
+    top = tmp_path / "replay_top.sv"
+    top.write_text(
+        "module replay_top;\n"
+        "  platform_top #(.ENABLE_CACHED_TIER(0), .USE_BEHAVIORAL_DDR(0)) platform();\n"
+        "  cpu_ooo standalone();\n"
+        "endmodule\n"
+    )
+    with (tmp_path / "verilator.log").open("w") as log:
+        subprocess.run(
+            [
+                "verilator",
+                "--json-only",
+                "-Wno-fatal",
+                "-Wno-MODDUP",
+                "-Wno-PINMISSING",
+                "--top-module",
+                "replay_top",
+                "--Mdir",
+                str(tmp_path),
+                "-f",
+                str(REPO_ROOT / "hw/rtl/frost.f"),
+                str(top),
+            ],
+            cwd=tmp_path,
+            env={**os.environ, "ROOT": str(REPO_ROOT)},
+            timeout=120,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            check=True,
+        )
+    tree = json.loads((tmp_path / "Vreplay_top.tree.json").read_text())
+    modules = {m["addr"]: m for m in tree["modulesp"]}
+    (root,) = (m for m in modules.values() if m["origName"] == "replay_top")
+    (package,) = (m for m in modules.values() if m["origName"] == "riscv_pkg")
+
+    def cell(parent: dict[str, Any], name: str) -> dict[str, Any]:
+        # Follow modp, including through named generate blocks. The two
+        # CPU specializations share module names but have different children.
+        items = parent["stmtsp"]
+        *blocks, instance = name.split(".")
+        for block in blocks:
+            (group,) = (
+                n for n in items if n["type"] == "GENBLOCK" and n["name"] == block
+            )
+            items = group["itemsp"]
+        (child,) = (n for n in items if n["type"] == "CELL" and n["name"] == instance)
+        return modules[child["modp"]]
+
+    def param(module: dict[str, Any], name: str) -> int:
+        (value,) = (
+            node["valuep"][0]
+            for node in module["stmtsp"]
+            if node["type"] == "VAR" and node.get("isParam") and node["name"] == name
+        )
+        assert value["type"] == "CONST", name
+        return int(value["name"].split("h")[1], 16)
+
+    def check(module: dict[str, Any], **expected: int) -> None:
+        for name, target in expected.items():
+            actual = param(module, name)
+            assert actual == target, f"{module['origName']}.{name}"
+
+    def outputs(module: dict[str, Any], port: str) -> int:
+        return sum(
+            1
+            for node in module["stmtsp"]
+            if node["type"] == "VAR"
+            and node.get("direction") == "OUTPUT"
+            and re.fullmatch(rf"{port}(_[0-9]+)?", node["name"])
+        )
+
+    platform = cell(root, "platform")
+    check(platform, CACHE_NORMAL_MEMORY=config.cache_normal_memory)
+    tile = cell(platform, "cpu")
+    hart = cell(tile, "hart")
+    cpu = cell(hart, "cpu_inst")
+    wrapper = cell(cpu, "u_tomasulo")
+    check(
+        package,
+        XLEN=64,
+        PairBranchFallthrough=1,
+        EarlyJalRecovery=1,
+        EarlyJalrRecovery=1,
+        EarlyLoadWakeup=config.early_load_wakeup,
+        PrepareLoadWhileBusy=1,
+        NormalLqL0StoreDefer=1,
+        NormalL0CachedStoreUpdate=1,
+        PmaUncachedBase=config.soc.bram_base,
+        PmaUncachedBytes=config.soc.bram_bytes,
+    )
+    check(
+        cpu,
+        CACHE_NORMAL_MEMORY=config.cache_normal_memory,
+        VARIABLE_UNCACHED=1,
+        MOV_LOAD_STEER=1,
+        DECODED_QUEUE_DEPTH=config.decoded_queue_bundles,
+    )
+    check(cell(root, "standalone"), DECODED_QUEUE_DEPTH=config.decoded_queue_bundles)
+    check(cell(cpu, "gen_decoded_queue.u_queue"), DEPTH=config.decoded_queue_bundles)
+    check(
+        cell(hart, "uncached_fetch"),
+        VICTIM_LINES=config.normal_fetch_lines,
+        LINE_BYTES=config.l1_line_bytes,
+        CACHED_PROVIDER=0,
+        DIRECT_LOOKUP=1,
+        PAIRED_PROVIDER=1,
+        LINE_ID_BITS=1,
+    )
+    fetch = cell(cpu, "if_stage_inst")
+    check(fetch, FETCH_LINE_BYTES=config.l1_line_bytes, F1_OWNER_BYPASS=1)
+    queue = model.FetchFrontend([], config.decoded_queue_bundles).queue
+    check(
+        cell(fetch, "u_parcel_queue"),
+        DEPTH=queue.DEPTH,
+        META_DEPTH=queue.META_DEPTH,
+        STOP_PARCEL_THRESH=queue.STOP_PARCEL_THRESH,
+        STOP_META_THRESH=queue.STOP_META_THRESH,
+    )
+
+    dispatch = cell(cpu, "u_dispatch")
+    check(dispatch, SLOT2_VALID_FROM_BUNDLE=1)
+    assert outputs(dispatch, "o_rob_alloc_req") == config.dispatch_width
+    assert outputs(cell(wrapper, "u_cdb_arbiter"), "o_cdb") == config.cdb_width
+    check(
+        cell(wrapper, "u_rob"),
+        ReorderBufferDepth=config.rob_entries,
+        EnableWidenCommit=config.retire_width - 1,
+    )
+    check(cell(wrapper, "u_rat"), NumCheckpoints=config.checkpoints)
+    check(
+        wrapper,
+        ENABLE_DISPATCH_DONE_REPAIR=1,
+        EARLY_LOAD_WAKEUP=config.early_load_wakeup,
+        ClWakeup=1,
+        ENABLE_L0_CACHED_STORE_UPDATE=1,
+    )
+    check(
+        cell(wrapper, "u_int_rs"),
+        ISSUE2_WINDOW=config.int_rs_issue2_window,
+        DUAL_ISSUE=config.alu_issue_width - 1,
+        AGE_BRANCH_SCHED=config.int_rs_age_branch_sched,
+        B2B_PORT1=config.int_rs_b2b_port1,
+        TRACK_INT_WRITEBACK_HINT=1,
+    )
+    for station, entries in (
+        ("u_int_rs", config.int_rs_entries),
+        ("u_mul_rs", config.mul_rs_entries),
+        ("u_mem_rs", config.mem_rs_entries),
+    ):
+        rs = cell(wrapper, station)
+        check(
+            rs,
+            DEPTH=entries,
+            B2B_WAKEUP=1,
+            LANE1_ISSUE_BYPASS=1,
+            DISPATCH_REPAIR_BYPASS=0,
+            ISSUE_REPAIR_BYPASS=0,
+            ALLOC_INDEXED_REPAIR=1,
+            DISPATCH_STATUS_RESERVE=0,
+        )
+        if station != "u_int_rs":
+            check(rs, B2B_EXTERNAL_LANES=1)
+    check(cell(wrapper, "u_mul_rs"), DUAL_ISSUE=0)
+    check(
+        cell(wrapper, "u_mem_rs"),
+        DUAL_ISSUE=config.load_issue_width - 1,
+        ONEHOT_INDEX_ISSUE=1,
+        PREISSUE_RAW_WAKEUP=1,
+        PREISSUE_READY_EXPORT=1,
+    )
+
+    check(
+        cell(hart, "uncached_adapter"), CACHE_NORMAL_MEMORY=config.cache_normal_memory
+    )
+    sq = cell(wrapper, "u_sq")
+    check(
+        sq,
+        DEPTH=config.store_queue_entries,
+        CACHE_NORMAL_MEMORY=config.cache_normal_memory,
+        PRECISE_UNCACHED=1,
+        L0_HASH_LSB=config.l0_hash_lsb,
+    )
+    check(cell(sq, "sq_forwarding_unit_inst"), DEPTH=config.store_queue_entries)
+    lq = cell(wrapper, "u_lq")
+    check(
+        lq,
+        DEPTH=config.load_queue_entries,
+        CACHE_NORMAL_MEMORY=config.cache_normal_memory,
+        L0_CACHE_DEPTH=config.l0_cache_depth,
+        L0_STORE_DEFER=1,
+        ENABLE_L0_FAST_PATH=1,
+        ENABLE_SQ_FORWARD_FAST_PATH=1,
+        PREPARE_LOAD_WHILE_BUSY=1,
+        PREISSUE_CANDIDATES=1,
+        PREISSUE_READY_PICK=1,
+        PREISSUE_RS_DEPTH=config.mem_rs_entries,
+    )
+    check(cell(lq, "u_l0_cache"), DEPTH=config.l0_cache_depth, STORE_DEFER=1)
+    check(
+        cell(lq, "gen_sq_exclusion.u_exclusion"),
+        DEPTH=config.load_queue_entries,
+        STORES=config.store_queue_entries,
+    )
+
+    for adapter in (
+        "u_alu_adapter",
+        "u_alu2_adapter",
+        "u_mul_adapter",
+        "u_mem_adapter",
+    ):
+        check(cell(wrapper, adapter), REGISTER_OUTPUT=0)
+    for adapter in ("u_mul_adapter", "u_mem_adapter"):
+        check(cell(wrapper, adapter), ALWAYS_GRANTED=1)
+    check(cell(wrapper, "u_alu2_adapter"), DEPTH=model.ALU2_DEPTH)
+    shim = cell(wrapper, "u_muldiv_shim")
+    check(
+        shim,
+        DIRECT_MUL=1,
+        SHORT_WORD_OPS=1,
+        MUL_LOW_EARLY=1,
+        MULW_TWO_STAGE=1,
+        # Only the buffered configuration needs the four FIFO credits.
+        MulFifoDepth=4,
+        CL_TWO_STAGE=param(package, "ClMulTwoStage"),
+    )
+    # Selection precedes launch by one edge. The granted product crosses
+    # cdb_bus_q on the way to a registered consumer.
+    for opcode, depth in (
+        (0x02000033, "LowMulDepth"),
+        (0x02001033, "MulPipeDepth"),
+        (0x02002033, "MulPipeDepth"),
+        (0x02003033, "MulPipeDepth"),
+        (0x0200003B, "WordMulDepth"),
+        (0x0A001033, "ClMulDepth"),
+        (0x0A002033, "ClMulDepth"),
+        (0x0A003033, "ClMulDepth"),
+    ):
+        assert (
+            model.instruction_execution_cycles(opcode) == 1 + param(shim, depth) + 1
+        ), depth
+
+
+def test_the_stored_baseline_records_a_passing_measured_comparison() -> None:
+    """CI recaptures instructions; the stored figures retain their binary identity."""
+    baseline, config = _calibration_config()
     assert baseline["model_workload"] == "coremark_bram"
     with pytest.raises(ValueError, match="instruction-trace"):
         model.run_workload(config, "coremark_bram", baseline["model_seed"])

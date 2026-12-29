@@ -1,10 +1,16 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_payload_twin_bmc_commit_2]": {
-    "seconds": 4938.63,
-    "source": "local-issue-repair",
-    "memory_peak_bytes": 3477282407,
-    "memory_source": "ci-50661477473",
+    "seconds": 1081.09,
+    "source": "local-rs-issue-arithmetic",
+    "memory_peak_bytes": 2627559424,
+    "memory_source": "local-rs-issue-arithmetic",
     "observations": [
+      {
+        "seconds": 4938.63,
+        "source": "local-issue-repair",
+        "memory_peak_bytes": 3477282407,
+        "memory_source": "ci-50661477473"
+      },
       {
         "seconds": 2490.0,
         "source": "local-r3-merge-refresh",

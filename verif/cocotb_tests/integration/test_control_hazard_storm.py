@@ -161,6 +161,12 @@ async def _timer_trial(
             flags.append((cycle, int(unit.o_fp_flags.value)))
         if unit.o_vxsat_set.value:
             sat.append(cycle)
+            assert (
+                int(unit.u_engine.aux_we.value),
+                int(unit.u_engine.aux_waddr.value),
+                int(unit.u_engine.aux_wbe.value),
+                int(unit.u_engine.aux_wdata.value),
+            ) == (1, 7, 0xFFFF_FFFF, sum(0x7FFF_FFFF << (32 * i) for i in range(8)))
         if file.mip_lcofip.value and not pending:
             pending = cycle
             assert int(file.hpm_of.value) == 1
@@ -206,8 +212,9 @@ async def _timer_trial(
     await _check_report(s, IRQ | cause, resume, 1, 1)
     s.before_edge = None
     assert 3 <= take - write <= 800, (write, take)
-    assert [value for _, value in flags] == [1] and len(sat) == 8, (flags, sat)
-    assert write < flags[0][0] < take and write < sat[0] <= sat[-1] < take
+    # All eight saturating words share one packed 256-bit beat.
+    assert [value for _, value in flags] == [1] and len(sat) == 1, (flags, sat)
+    assert write < flags[0][0] < take and write < sat[0] < take
     if offset is not None:
         assert pending - write == offset and pending < take, (offset, write, pending)
     for i, addr in enumerate(burst):
@@ -342,10 +349,9 @@ async def _branch_trial(
 async def partial_branch_flush_every_ov_state_q(dut: Any) -> None:
     """Count actual younger cancellations on the trained branch's exit."""
     hits: Counter[str] = Counter()
-    # The divider consumes two quotient-range bits per step. Sweep shift on a
-    # non-power-of-two exit divisor (3) to vary latency (6, 7, 9 cycles) and
-    # place a vadd.vv after the divide to hold either the younger v8 reader or
-    # the older v4 reader in CHK.
+    # Sweep the dividend shift with divisor 3 to vary the exit latency.
+    # Place vadd.vv after the divide to hold either the younger v8 reader
+    # or the older v4 reader in CHK.
     for shift, producer, move_first in [
         (6, 0, False),
         (8, 0, False),

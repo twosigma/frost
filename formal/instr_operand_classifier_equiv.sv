@@ -272,7 +272,7 @@ module instr_operand_classifier_equiv #(
       rs_type_pre = riscv_pkg::RS_FP;
 
       riscv_pkg::JAL, riscv_pkg::WFI, riscv_pkg::MRET, riscv_pkg::SRET, riscv_pkg::DRET,
-      riscv_pkg::VTOX, riscv_pkg::VTOF, riscv_pkg::VARITH_C,
+      riscv_pkg::VTOX, riscv_pkg::VTOF, riscv_pkg::VARITH_C, riscv_pkg::VARITH_M,
       riscv_pkg::VLOAD, riscv_pkg::VSTORE:
       rs_type_pre = riscv_pkg::RS_NONE;
 
@@ -532,6 +532,7 @@ module instr_operand_classifier_equiv #(
       op_for_pre_decode != riscv_pkg::VTOX &&
       op_for_pre_decode != riscv_pkg::VTOF && op_for_pre_decode != riscv_pkg::VARITH_F &&
       op_for_pre_decode != riscv_pkg::VARITH_C &&
+      op_for_pre_decode != riscv_pkg::VARITH_M &&
       op_for_pre_decode != riscv_pkg::VLOAD &&
       op_for_pre_decode != riscv_pkg::VSTORE);
 
@@ -672,7 +673,8 @@ module instr_operand_classifier_equiv #(
     assert (has_fp_flags_direct ==
         (has_fp_flags_pre || op_for_pre_decode == riscv_pkg::VARITH_F ||
          op_for_pre_decode == riscv_pkg::VTOF ||
-         (op_for_pre_decode == riscv_pkg::VARITH && instruction.funct3 == 1)));
+         ((op_for_pre_decode == riscv_pkg::VARITH || op_for_pre_decode == riscv_pkg::VARITH_M) &&
+          instruction.funct3 == 1)));
     p_needs_lq : assert (needs_lq_direct == needs_lq_pre);
     p_needs_sq : assert (needs_sq_direct == needs_sq_pre);
     // Only FMA operations read FP source 3. Dispatch sends them to FP_RS

@@ -1,0 +1,42 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fixed_mul_div_equiv_div_bmc]": {
+    "seconds": 76.020677,
+    "source": "local-vector-divider-magnitude",
+    "memory_peak_bytes": 1626788660,
+    "memory_source": "local-vector-divider-magnitude",
+    "observations": [
+      {
+        "seconds": 152.359,
+        "source": "local-vec-fixed-split",
+        "memory_peak_bytes": 2041475072,
+        "memory_source": "local-vec-fixed-split",
+        "superseded": "Measured on the executor before packed fixed-point writeback."
+      },
+      {
+        "seconds": 73.796,
+        "source": "local-vector-packed-fixed",
+        "memory_peak_bytes": 2041475072,
+        "memory_source": "local-vec-fixed-split"
+      },
+      {
+        "seconds": 84.557702,
+        "source": "local-vector-integrated-tasks",
+        "memory_peak_bytes": 2041475072,
+        "memory_source": "local-vec-fixed-split"
+      },
+      {
+        "memory_peak_bytes": 11077222400,
+        "memory_source": "local-vector-carry-extension",
+        "seconds": 92.810406,
+        "source": "local-vector-carry-extension"
+      },
+      {
+        "memory_peak_bytes": 11077222400,
+        "memory_source": "local-vector-carry-extension",
+        "seconds": 96.845474,
+        "source": "local-vector-divide-cutpoints",
+        "superseded": "Measured before the divider reused sign restoration for early remainders."
+      }
+    ]
+  }
+}

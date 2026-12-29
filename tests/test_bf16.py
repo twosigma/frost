@@ -72,7 +72,7 @@ def test_profiles() -> None:
                 Profile(row, vector, rolling, half)
             continue
         profile = Profile(row, vector, rolling, half)
-        expected_published = () if rolling else profile.enabled
+        expected_published = profile.enabled
         assert profile.published == expected_published
         base: tuple[str, ...] = ("i", "m", "a", "f", "d", "c", "zfhmin")
         if vector:
@@ -99,8 +99,13 @@ def test_profiles() -> None:
     default = Profile.from_env({}, True)
     assert default == Profile("111", True, True, True)
     assert default == Profile.from_env({"FROST_VECTOR_BF16_ROLLING": "1"}, True)
-    assert default.published == ()
+    assert default.published == ("zfbfmin", "zvfbfmin", "zvfbfwma")
     for vlen in (128, 256, 512):
+        if vlen == 128:
+            with pytest.raises(ValueError, match="requires VLEN 256 or 512"):
+                Profile("111", rolling=True, vlen=vlen)
+            with pytest.raises(ValueError, match="requires VLEN 256 or 512"):
+                Profile.from_env({"FROST_VECTOR_BF16_ROLLING": "1"}, True, vlen=vlen)
         for row in ("000", "100", "010", "110", "111"):
             env = dict(
                 zip(
@@ -110,10 +115,15 @@ def test_profiles() -> None:
                 )
             )
             implicit = Profile.from_env(env, True, vlen=vlen)
-            assert implicit.rolling == (vlen == 256 and row[1] == "1")
+            assert implicit.published == Profile(row).enabled
+            expect_rolling = vlen in (256, 512) and row[1] == "1"
+            assert implicit == Profile(row, rolling=expect_rolling, vlen=vlen)
+            assert [
+                ext for ext in implicit.spike.split("_") if ext.startswith("zvl")
+            ] == [f"zvl{vlen}b"]
             assert Profile.from_env(
                 {**env, "FROST_VECTOR_BF16_ROLLING": "0"}, True, vlen=vlen
-            ) == Profile(row)
+            ) == Profile(row, vlen=vlen)
     with pytest.raises(ValueError, match="rolling needs Zvfbfmin"):
         Profile.from_env(
             {

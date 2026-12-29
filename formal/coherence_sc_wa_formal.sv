@@ -2683,6 +2683,7 @@ module coherence_sc_wa_formal #(
       assert (!hart.maint_q && !hart.twin_fill_q &&
           hart.rd_valid_q == 8'b0 &&
           hart.way_q == 1'b0 && hart.atomic_way_q == 1'b0 &&
+          hart.f_reuse_control && hart.f_reuse_tags &&
           (!hart.atomic_q || hart.atomic_sc_q) &&
           hart.phase_q <= 4'd14 && hart.phase_q != 4'd10 &&
           hart.operation_q <= L1dOpSC &&

@@ -19,7 +19,8 @@ system reset ends. The transport holds its payload through the answer or
 cancellation. GO tests drive the hart and slice-writer handshakes to check
 registered requests, target alignment, acknowledgement and cancellation.
 Slice requests exercise writer backpressure and overlapping program-buffer
-writes.
+writes. Check instruction words and addresses on activation and for
+supported GPR transfers before releasing GO.
 """
 
 from typing import Any
@@ -28,10 +29,18 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
 
+from cocotb_tests.debug.jtag_dtm import (
+    CSR_DDATA,
+    INSN_EBREAK,
+    INSN_NOP,
+    csrr,
+    csrw,
+)
 from config import RVY
 from models.rvy_cap_model import ROOT_META as _ROOT_META
 
 DM_DATA0 = 0x04
+DM_DATA_COUNT = 11 if RVY else 2
 DM_DMCONTROL = 0x10
 DM_DMSTATUS = 0x11
 OP_READ, OP_WRITE = 1, 2
@@ -329,7 +338,8 @@ async def test_dirty_words_wait_and_preserve_overlapping_write(dut: Any) -> None
     await FallingEdge(dut.i_clk)
     assert await _request(dut, OP_WRITE, DM_DMCONTROL, 1) == (STATUS_OK, 0)
     assert int(dut.o_slice_req_valid.value)
-    base_word = int(dut.o_slice_word_addr.value)
+    base_word = 0x17C00 >> 2
+    assert int(dut.o_slice_word_addr.value) == base_word
     assert int(dut.o_slice_data.value) == 0x0000_006F
     for _ in range(3):
         await FallingEdge(dut.i_clk)
@@ -521,6 +531,35 @@ async def test_halt_preserves_resume_ack(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_running_hart_discards_resume(dut: Any) -> None:
+    """An ignored request still clears the last acknowledgement."""
+    await _setup(dut)
+    await _activate_hart(dut)
+    target = await _prepare_go(dut, resume=True)
+    assert await _go_edge(dut) == (1, target)
+    await _go_edge(dut, i_go_taken=1)
+    await _go_edge(dut, i_go_taken=0, i_debug_mode=0, i_parked=0)
+    ack = 0b11 << 16
+    mask = DMSTATUS_RUNNING | DMSTATUS_HALTED | DMSTATUS_UNAVAIL | ack
+    assert (await _dmstatus(dut)) & mask == DMSTATUS_RUNNING | ack
+
+    assert await _request(dut, OP_WRITE, DM_DMCONTROL, (1 << 30) | 1) == (STATUS_OK, 1)
+    for _ in range(4):
+        assert (await _go_edge(dut))[0] == 0
+    assert (await _dmstatus(dut)) & mask == DMSTATUS_RUNNING
+
+    # Halting later must not release a stale request. A new one can resume.
+    await _go_edge(dut, i_debug_mode=1, i_parked=1)
+    for _ in range(5):
+        assert (await _go_edge(dut))[0] == 0
+    assert (await _dmstatus(dut)) & mask == DMSTATUS_HALTED
+    await _prepare_go(dut, resume=True)
+    assert await _go_edge(dut) == (1, target)
+    await _complete_go(dut, resume=True)
+    assert (await _dmstatus(dut)) & mask == DMSTATUS_HALTED | ack
+
+
+@cocotb.test()
 async def test_narrow_transfer_then_program_buffer_write(dut: Any) -> None:
     """Only the transfer's first ddata write preserves the high word."""
     await _setup(dut)
@@ -558,6 +597,290 @@ async def test_busy_error_survives_clear_until_idle(dut: Any) -> None:
     assert await _abstractcs(dut) == (0, 1)
     await _clear_cmderr(dut)
     assert await _abstractcs(dut) == (0, 0)
+
+
+@cocotb.test()
+@cocotb.parametrize(halted=(False, True), transfer=(False, True))
+async def test_access_register_reserved_bit(
+    dut: Any, halted: bool, transfer: bool
+) -> None:
+    """A nonzero Access Register bit 23 must fail before transfer or postexec."""
+    await _setup(dut)
+    await _activate_hart(dut)
+    await _go_edge(dut, i_debug_mode=int(halted), i_parked=int(halted))
+    # Execute the program buffer with or without a preceding write to x5.
+    command = 0x0037_1005 if transfer else COMMAND_POSTEXEC
+    dut.i_slice_req_ready.value = 0
+    await _request(dut, OP_WRITE, DM_COMMAND, command | (1 << 23))
+    assert await _abstractcs(dut) == (0, 2)
+    assert not dut.o_slice_req_valid.value and not dut.o_go.value
+    # A supported request cannot get past the sticky error.
+    await _request(dut, OP_WRITE, DM_COMMAND, command)
+    assert await _abstractcs(dut) == (0, 2)
+    await _clear_cmderr(dut)
+    dut.i_slice_req_ready.value = 1
+    if halted:
+        await _prepare_go(dut, resume=False, command=command)
+        assert await _go_edge(dut) == (1, DEBUG_ABSTRACT_ADDR)
+        await _complete_go(dut, resume=False)
+        assert await _abstractcs(dut) == (0, 0)
+    else:
+        await _request(dut, OP_WRITE, DM_COMMAND, command)
+        assert await _abstractcs(dut) == (0, CMDERR_HALT_RESUME)
+
+
+@cocotb.test()
+@cocotb.parametrize(
+    result=("exception", "overflow", "stop"),
+    collision=("none", "executing", "completion"),
+)
+async def test_busy_error_at_completion(dut: Any, result: str, collision: str) -> None:
+    """A second command during busy takes precedence over the first command's error."""
+    await _setup(dut)
+    await _activate_hart(dut)
+    await _prepare_go(dut, resume=False, command=COMMAND_POSTEXEC)
+    assert await _go_edge(dut) == (1, DEBUG_ABSTRACT_ADDR)
+    await _go_edge(dut, i_go_taken=1)
+    await _go_edge(dut, i_go_taken=0, i_parked=0)
+    second = 0x0032_1005  # Read x5 at XLEN.
+    if collision == "executing":
+        await _request(dut, OP_WRITE, DM_COMMAND, second)
+    assert (await _abstractcs(dut))[0] == 1
+    if result == "stop":
+        # _abstractcs returns on a falling edge. Advance past the next
+        # rising edge so _request drives valid before the stop is sampled.
+        await _go_edge(dut)
+        dut.i_hart_fatal_stop.value = 1
+    else:
+        # The final busy cycle checks the re-park result and mirror overflow.
+        await _go_edge(
+            dut,
+            i_parked=1,
+            i_cmd_err=int(result == "exception"),
+            i_slice_overflow=int(result == "overflow"),
+        )
+    if collision == "completion":
+        await _request(dut, OP_WRITE, DM_COMMAND, second)
+    else:
+        await _go_edge(dut)
+    status = {"exception": 3, "overflow": 7, "stop": CMDERR_HALT_RESUME}
+    assert await _abstractcs(dut) == (0, status[result] if collision == "none" else 1)
+    assert not dut.o_go.value and not dut.o_slice_req_valid.value
+    await _clear_cmderr(dut)
+    assert await _abstractcs(dut) == (0, 0)
+
+
+DM_ABSTRACTAUTO = 0x18
+DM_PROGBUF0 = 0x20
+
+
+@cocotb.test()
+async def test_acknowledge_hart_reset(dut: Any) -> None:
+    """Both havereset bits persist until acknowledged and track a new reset."""
+    await _setup(dut)
+    await _activate_hart(dut)
+    mask = 3 << 18  # anyhavereset and allhavereset of the single hart
+
+    async def check(expected: int) -> None:
+        status, value = await _request(dut, OP_READ, DM_DMSTATUS)
+        assert status == STATUS_OK and value & mask == expected, hex(value)
+
+    await check(0)
+    for held in (False, True):
+        await _go_edge(dut, i_core_in_reset=1, i_debug_mode=0, i_parked=0)
+        await _go_edge(dut, i_core_in_reset=int(held))
+        await check(mask)
+        await _request(dut, OP_WRITE, DM_DMCONTROL, 1)
+        await check(mask)
+        await _request(dut, OP_WRITE, DM_DMCONTROL, (1 << 28) | 1)
+        if held:
+            # A continuing reset sets the sticky status again.
+            await _go_edge(dut, i_core_in_reset=0)
+            await check(mask)
+            await _request(dut, OP_WRITE, DM_DMCONTROL, (1 << 28) | 1)
+        await check(0)
+
+
+@cocotb.test()
+async def test_single_hart_dmi_map(dut: Any) -> None:
+    """Check the active module's whole DMI map, including unimplemented addresses."""
+    await _setup(dut)
+    await _activate_hart(dut)
+
+    # One parked hart and two scratch registers. The implicit EBREAK is
+    # outside the buffer, and abstractcs reports the data window size.
+    preset = {
+        DM_DMCONTROL: 1,
+        DM_DMSTATUS: 0x0040_0382,
+        0x12: 0x0020_17B4,  # hartinfo
+        DM_ABSTRACTCS: 0x0800_0000 | DM_DATA_COUNT,
+        DM_HALTSUM0: 1,
+    }
+    words = (
+        *range(DM_DATA0, DM_DATA0 + DM_DATA_COUNT),
+        *range(DM_PROGBUF0, DM_PROGBUF0 + 8),
+    )
+    implemented = set(preset) | set(words) | {DM_COMMAND, DM_ABSTRACTAUTO}
+
+    async def check_map(contents: dict[int, int]) -> None:
+        for addr in range(128):
+            expected = contents.get(addr, 0)
+            reply = await _request(dut, OP_READ, addr)
+            assert reply == (STATUS_OK, expected), (
+                f"DMI {addr:#x}: {reply}, want {expected:#x}"
+            )
+
+    await check_map(preset)
+    values = {addr: 0xA5C0_FF00 | addr for addr in words}
+    for addr, value in values.items():
+        await _request(dut, OP_WRITE, addr, value)
+
+    # Probe HARTSELLEN and hasel, then the optional hartreset bit.
+    for control in (0x07FF_FFC1, 0x2000_0001):
+        await _request(dut, OP_WRITE, DM_DMCONTROL, control)
+        assert await _request(dut, OP_READ, DM_DMCONTROL) == (STATUS_OK, 1)
+        assert not dut.o_ndmreset.value and not dut.o_haltreq.value
+    for addr in range(128):
+        if addr not in implemented:
+            await _request(dut, OP_WRITE, addr, 0xFFFF_FFFF)
+    await check_map(preset | values)
+
+    # Verify that reactivation exposes reset data and program words.
+    await _request(dut, OP_WRITE, DM_DMCONTROL, 0)
+    await _request(dut, OP_WRITE, DM_DMCONTROL, 1)
+    await check_map(preset)
+
+
+@cocotb.test()
+@cocotb.parametrize(halted=(False, True))
+async def test_unsupported_command_types(dut: Any, halted: bool) -> None:
+    """Only type 0 is supported. State cannot turn another type into a valid command."""
+    await _setup(dut)
+    await _activate_hart(dut)
+    await _go_edge(dut, i_debug_mode=int(halted), i_parked=int(halted))
+    dut.i_slice_req_ready.value = 0
+    for kind in range(1, 256):
+        # Type 1 is Quick Access, 2 is Access Memory. No custom command
+        # exists. Zero control bits would be a supported type 0 command.
+        await _request(dut, OP_WRITE, DM_COMMAND, kind << 24)
+        assert await _abstractcs(dut) == (0, 2), hex(kind)
+        assert not dut.o_slice_req_valid.value and not dut.o_go.value
+        if kind in (1, 2):
+            # Clearing bits 10 and 8 cannot clear bit 9 (W1C).
+            await _request(dut, OP_WRITE, DM_ABSTRACTCS, 0x500)
+            assert await _abstractcs(dut) == (0, 2)
+        await _request(dut, OP_WRITE, DM_ABSTRACTCS, 0x200)
+        assert await _abstractcs(dut) == (0, 0), hex(kind)
+
+
+@cocotb.test()
+async def test_abstractauto_enables(dut: Any) -> None:
+    """Only the two data and eight program words have autoexec enables."""
+    await _setup(dut)
+    await _activate_hart(dut)
+    mask = 0x00FF_0003
+    assert await _request(dut, OP_READ, DM_ABSTRACTAUTO) == (STATUS_OK, 0)
+    await _request(dut, OP_WRITE, DM_ABSTRACTAUTO, 0xFFFF_FFFF)
+    assert await _request(dut, OP_READ, DM_ABSTRACTAUTO) == (STATUS_OK, mask)
+    await _prepare_go(dut, resume=False, command=COMMAND_POSTEXEC)
+    assert await _go_edge(dut) == (1, DEBUG_ABSTRACT_ADDR)
+    await _request(dut, OP_WRITE, DM_ABSTRACTAUTO, 0)
+    await _complete_go(dut, resume=False)
+    assert await _abstractcs(dut) == (0, 1)
+    assert await _request(dut, OP_READ, DM_ABSTRACTAUTO) == (STATUS_OK, mask)
+    await _request(dut, OP_WRITE, DM_DMCONTROL, 0)
+    await _request(dut, OP_WRITE, DM_DMCONTROL, 1)
+    assert await _request(dut, OP_READ, DM_ABSTRACTAUTO) == (STATUS_OK, 0)
+
+
+@cocotb.test()
+@cocotb.parametrize(op=(OP_READ, OP_WRITE))
+async def test_autoexec_after_busy_error(dut: Any, op: int) -> None:
+    """Busy word accesses fail and an ignored command cannot replace a retry."""
+    await _setup(dut)
+    await _activate_hart(dut)
+    # Debug 0.13.2 §§3.12.6–8, 3.12.11–12. Hold GO so the hart cannot
+    # change data or program words during a colliding DMI operation.
+    words = [(DM_DATA0, 0), (DM_DATA0 + 1, 1)]
+    words.extend((DM_PROGBUF0 + i, 16 + i) for i in range(8))
+    contents = {addr: 0x1234_0500 + addr for addr, _ in words}
+    for addr, value in contents.items():
+        status, _ = await _request(dut, OP_WRITE, addr, value)
+        assert status == STATUS_OK
+    data_pair = (contents[DM_DATA0 + 1] << 32) | contents[DM_DATA0]
+    for addr, bit in words:
+        tag = f"DMI op={op} addr={addr:#x}"
+        await _request(dut, OP_WRITE, DM_ABSTRACTAUTO, 1 << bit)
+        await _prepare_go(dut, resume=False, command=COMMAND_POSTEXEC)
+        assert await _go_edge(dut) == (1, DEBUG_ABSTRACT_ADDR)
+        await _request(dut, op, addr, 0xA5A5_5A5A)
+        assert int(dut.o_data.value) == data_pair, tag
+        assert not dut.o_slice_req_valid.value, tag
+        await _complete_go(dut, resume=False)
+        assert await _abstractcs(dut) == (0, 1), tag
+
+        # Neither an explicit read of x5 nor autoexec can start with the
+        # error latched. After W1C only the original postexec may run.
+        await _go_edge(dut, i_slice_req_ready=0, i_slice_all_done=0)
+        await _request(dut, OP_WRITE, DM_COMMAND, 0x0032_1005)
+        assert await _request(dut, OP_READ, addr) == (STATUS_OK, contents[addr]), tag
+        assert await _abstractcs(dut) == (0, 1), tag
+        assert not dut.o_slice_req_valid.value and not dut.o_go.value, tag
+        await _clear_cmderr(dut)
+        await _request(dut, OP_READ, addr)
+        assert (await _abstractcs(dut))[0] == 1, tag
+        dut.i_slice_req_ready.value = 1
+        for offset in range(3):
+            assert dut.o_slice_req_valid.value and not dut.o_go.value, tag
+            word = (DEBUG_ABSTRACT_ADDR >> 2) + offset
+            assert int(dut.o_slice_word_addr.value) == word, tag
+            assert int(dut.o_slice_data.value) == INSN_NOP, (tag, offset)
+            await FallingEdge(dut.i_clk)
+        assert not dut.o_slice_req_valid.value, tag
+        await _go_edge(dut, i_slice_all_done=1)
+        assert await _go_edge(dut) == (1, DEBUG_ABSTRACT_ADDR)
+        await _complete_go(dut, resume=False)
+        assert await _abstractcs(dut) == (0, 0), tag
+
+
+@cocotb.test()
+@cocotb.parametrize(index=range(8))
+async def test_program_buffer_autoexec(dut: Any, index: int) -> None:
+    """A DMI access reruns the command after the selected word is visible."""
+    await _setup(dut)
+    await _activate_hart(dut)
+    await _prepare_go(dut, resume=False, command=COMMAND_POSTEXEC)
+    assert await _go_edge(dut) == (1, DEBUG_ABSTRACT_ADDR)
+    await _complete_go(dut, resume=False)
+    addr = DM_PROGBUF0 + index
+    word = 0x0010_0293 | (index << 21)  # addi x5, zero, 2*index+1
+    await _request(dut, OP_WRITE, DM_ABSTRACTAUTO, 1 << (16 + index))
+    await _request(dut, OP_READ, addr ^ 1)
+    assert await _abstractcs(dut) == (0, 0)
+    for op in (OP_WRITE, OP_READ):
+        await _go_edge(dut, i_slice_all_done=0, i_slice_req_ready=0)
+        status, data = await _request(dut, op, addr, word)
+        assert status == STATUS_OK
+        if op == OP_READ:
+            assert data == word
+        assert await _abstractcs(dut) == (1, 0)
+        # Three synthesized words precede the program buffer. A write
+        # must publish its new instruction in the same pass as the command.
+        dut.i_slice_req_ready.value = 1
+        for offset in range(3 + int(op == OP_WRITE)):
+            assert not dut.o_go.value and dut.o_slice_req_valid.value
+            if offset == 3:
+                assert (
+                    int(dut.o_slice_word_addr.value)
+                    == (DEBUG_ABSTRACT_ADDR >> 2) + 3 + index
+                )
+                assert int(dut.o_slice_data.value) == word
+            await FallingEdge(dut.i_clk)
+        assert not dut.o_slice_req_valid.value
+        assert (await _go_edge(dut, i_slice_all_done=1))[0] == 0
+        assert await _go_edge(dut) == (1, DEBUG_ABSTRACT_ADDR)
+        await _complete_go(dut, resume=False)
+        assert await _abstractcs(dut) == (0, 0)
 
 
 @cocotb.test()
@@ -1035,6 +1358,88 @@ async def test_ndmreset_and_command_take(dut: Any, take: str) -> None:
 
 
 @cocotb.test()
+@cocotb.parametrize(release=("publish", "cancel", "deactivate", "run"))
+async def test_first_halt_on_reset_release(dut: Any, release: str) -> None:
+    """Keep reset or halt asserted until the hart can fetch its first park word."""
+    await _setup(dut)
+    await _go_edge(dut, i_rst=0, i_slice_req_ready=0)
+    halt = 1 << 31
+    await _request(dut, OP_WRITE, DM_DMCONTROL, 1)
+    await _request(dut, OP_WRITE, DM_DMCONTROL, halt | 3)
+    assert dut.o_ndmreset.value and not dut.o_haltreq.value
+    control = 1 if release == "run" else halt | 1
+    await _request(dut, OP_WRITE, DM_DMCONTROL, control)
+    assert await _request(dut, OP_READ, DM_DMCONTROL) == (STATUS_OK, 1)
+    if release == "run":
+        assert not dut.o_ndmreset.value and not dut.o_haltreq.value
+        return
+
+    # The DMI request bit has cleared. The physical reset must bridge
+    # the delay to first publication even without core reset feedback.
+    assert dut.o_ndmreset.value and not dut.o_haltreq.value
+    assert await _dmstatus(dut) & DMSTATUS_UNAVAIL == DMSTATUS_UNAVAIL
+    if release != "publish":
+        await _request(dut, OP_WRITE, DM_DMCONTROL, int(release == "cancel"))
+        assert not dut.o_ndmreset.value and not dut.o_haltreq.value
+        return
+
+    await _go_edge(dut, i_slice_req_ready=1, i_slice_all_done=0)
+    await _drain_slice(dut)
+    assert dut.o_ndmreset.value and not dut.o_haltreq.value
+    dut.i_slice_all_done.value = 1
+    for _ in range(8):
+        await FallingEdge(dut.i_clk)
+        if not dut.o_ndmreset.value:
+            assert dut.o_haltreq.value, "released reset without the requested halt"
+            return
+    raise AssertionError("reset held after the park word was published")
+
+
+@cocotb.test()
+@cocotb.parametrize(order=("halt_first", "reset_first"))
+@cocotb.parametrize(release=("publish", "cancel", "deactivate"))
+async def test_first_halt_on_independent_core_reset(
+    dut: Any, order: str, release: str
+) -> None:
+    """Hold off an independent core reset (SYSRESET or fabric reset) until publication."""
+    await _setup(dut)
+    await _go_edge(dut, i_rst=0, i_slice_req_ready=0, i_core_in_reset=0)
+    halt = 1 << 31
+    await _request(dut, OP_WRITE, DM_DMCONTROL, 1)
+    if order == "halt_first":
+        await _request(dut, OP_WRITE, DM_DMCONTROL, halt | 1)
+        # Ordinary first halt on a running hart must not assert reset.
+        assert not dut.o_ndmreset.value and not dut.o_haltreq.value
+        await _go_edge(dut, i_core_in_reset=1)
+    else:
+        await _go_edge(dut, i_core_in_reset=1)
+        await _request(dut, OP_WRITE, DM_DMCONTROL, halt | 1)
+
+    assert dut.o_ndmreset.value and not dut.o_haltreq.value
+    # Drop the independent reset input; physical reset stays held while
+    # dmcontrol.ndmreset readback stays clear.
+    await _go_edge(dut, i_core_in_reset=0)
+    assert dut.o_ndmreset.value and not dut.o_haltreq.value
+    assert await _request(dut, OP_READ, DM_DMCONTROL) == (STATUS_OK, 1)
+    assert await _dmstatus(dut) & DMSTATUS_UNAVAIL == DMSTATUS_UNAVAIL
+    if release != "publish":
+        await _request(dut, OP_WRITE, DM_DMCONTROL, int(release == "cancel"))
+        assert not dut.o_ndmreset.value and not dut.o_haltreq.value
+        return
+
+    await _go_edge(dut, i_slice_req_ready=1, i_slice_all_done=0)
+    await _drain_slice(dut)
+    assert dut.o_ndmreset.value and not dut.o_haltreq.value
+    dut.i_slice_all_done.value = 1
+    for _ in range(8):
+        await FallingEdge(dut.i_clk)
+        if not dut.o_ndmreset.value:
+            assert dut.o_haltreq.value, "released reset without the requested halt"
+            return
+    raise AssertionError("reset held after the park word was published")
+
+
+@cocotb.test()
 async def test_first_halt_before_park_write(dut: Any) -> None:
     """Hold i_slice_req_ready low from activation and assert haltreq before word 0 drains."""
     await _setup(dut)
@@ -1088,6 +1493,116 @@ async def test_first_halt_before_park_write(dut: Any) -> None:
     cocotb.log.info(
         "Published park word %#x at %#x before halt", park_data, park_word << 2
     )
+
+
+@cocotb.test()
+@cocotb.parametrize(stage=RESUME_STAGES, halt=(False, True))
+async def test_resume_request_on_completion(dut: Any, stage: str, halt: bool) -> None:
+    """Only the last effective request owns the acknowledgement."""
+    await _setup(dut)
+    await _activate_hart(dut)
+    await _start_resume(dut, stage)
+    # The hart is already running when the DM observes the earlier DRET.
+    # A second resume clears both status bits unless haltreq suppresses it.
+    go, _ = await _go_edge(
+        dut,
+        i_go_taken=0,
+        i_parked=0,
+        i_debug_mode=0,
+        i_dmi_req_valid=1,
+        i_dmi_req_op=OP_WRITE,
+        i_dmi_req_addr=DM_DMCONTROL,
+        i_dmi_req_data=0x4000_0001 | (int(halt) << 31),
+    )
+    assert not go and _answer(dut) == (STATUS_OK, 1)
+    dut.i_dmi_req_valid.value = 0
+    status = await _dmstatus(dut)
+    ack = 0b11 << 16
+    assert status & DMSTATUS_RUNNING == DMSTATUS_RUNNING, hex(status)
+    assert status & ack == (ack if halt else 0), hex(status)
+    # Let any stalled publication finish, then present a later halt.
+    for _ in range(8):
+        go, _ = await _go_edge(dut, i_debug_mode=1, i_parked=1, i_slice_all_done=1)
+        assert not go, "resume replayed after halt"
+    status = await _dmstatus(dut)
+    assert status & DMSTATUS_HALTED == DMSTATUS_HALTED, hex(status)
+    assert status & ack == (ack if halt else 0), hex(status)
+
+
+@cocotb.test()
+async def test_published_instructions(dut: Any) -> None:
+    """Check each slice write before the hart can run an abstract command."""
+    await _setup(dut)
+
+    async def drain(start: int, words: list[int]) -> None:
+        # Stall every word for one edge, then accept it.
+        for index, word in enumerate(words, start):
+            for ready in (0, 1):
+                dut.i_slice_req_ready.value = ready
+                assert not dut.o_go.value and dut.o_slice_req_valid.value
+                assert int(dut.o_slice_word_addr.value) == (0x17C00 >> 2) + index
+                assert int(dut.o_slice_data.value) == word, (index, hex(word))
+                await FallingEdge(dut.i_clk)
+        assert not dut.o_go.value and not dut.o_slice_req_valid.value
+        dut.i_slice_req_ready.value = 0
+
+    # The hart already in Debug Mode keeps its park loop on reactivation.
+    image = (
+        [0x0000_006F, INSN_NOP]
+        + [INSN_EBREAK] * 3
+        + [0] * 8
+        + [INSN_EBREAK, 0x7B20_0073, INSN_EBREAK]
+    )
+    for parked in (0, 1):
+        await _go_edge(dut, i_rst=1, i_slice_req_ready=0, i_slice_all_done=0)
+        await _go_edge(dut, i_rst=0, i_debug_mode=parked, i_parked=parked)
+        assert await _request(dut, OP_WRITE, DM_DMCONTROL, 1) == (STATUS_OK, 0)
+        start = 2 if parked else 0
+        await drain(start, image[start:])
+
+    for index in range(8):
+        assert await _request(dut, OP_WRITE, 0x20 + index, INSN_NOP) == (STATUS_OK, 0)
+    await drain(5, [INSN_NOP] * 8)
+
+    # Read xN by writing it to ddata. Write xN by reading ddata.
+    # With transfer clear, write, aarsize and regno do not describe a
+    # register operation (§3.6.1.1). Even a 128-bit non-GPR is ignored.
+    transfers = [(0, INSN_NOP), (0x0041_FFFF, INSN_NOP)]
+    # Capability sizes require an integer register and an RVY build.
+    refused = (0x0042_07B1, 0x0073_1020) if RVY else (0x0042_101F, 0x0043_101F)
+    for command in refused:
+        await _request(dut, OP_WRITE, DM_COMMAND, command | COMMAND_POSTEXEC)
+        assert await _abstractcs(dut) == (0, 2), hex(command)
+        assert not dut.o_slice_req_valid.value and not dut.o_go.value
+        await _clear_cmderr(dut)
+    for reg in range(32):
+        transfers.extend(
+            [
+                (0x0022_1000 + reg, csrw(CSR_DDATA, reg)),  # read 32
+                (0x0032_1000 + reg, csrw(CSR_DDATA, reg)),  # read 64
+                (0x0033_1000 + reg, csrr(reg, CSR_DDATA)),  # write 64
+            ]
+        )
+        if RVY:
+            for size in (4, 7):
+                transfers.extend(
+                    [
+                        ((size << 20) | (0x0002_1000 + reg), csrw(CSR_DDATA, reg)),
+                        ((size << 20) | (0x0003_1000 + reg), csrr(reg, CSR_DDATA)),
+                    ]
+                )
+    for command, instruction in transfers:
+        for postexec in (0, COMMAND_POSTEXEC):
+            await _go_edge(dut, i_slice_all_done=0)
+            assert await _request(dut, OP_WRITE, DM_COMMAND, command | postexec) == (
+                STATUS_OK,
+                0,
+            )
+            tail = INSN_NOP if postexec else INSN_EBREAK
+            await drain(2, [instruction, tail, tail])
+            assert (await _go_edge(dut, i_slice_all_done=1))[0] == 0
+            assert await _go_edge(dut) == (1, DEBUG_ABSTRACT_ADDR)
+            await _complete_go(dut, resume=False)
 
 
 # ============================================================================

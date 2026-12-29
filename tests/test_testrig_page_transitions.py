@@ -451,9 +451,9 @@ def test_real_engine(tmp_path: Path, mode: str) -> None:
 
     def serve(side: str, listener: socket.socket) -> None:
         try:
-            listener.settimeout(10)
+            listener.settimeout(testrig.DII_TEST_TIMEOUT_S)
             with listener.accept()[0] as peer:
-                peer.settimeout(30)
+                peer.settimeout(testrig.DII_TEST_TIMEOUT_S)
                 reader = wire.PacketReader(peer)
                 words: list[int] = []
                 while True:
@@ -480,7 +480,9 @@ def test_real_engine(tmp_path: Path, mode: str) -> None:
         for pair in zip(oracle.SIDES, listeners, strict=True)
     ]
     monitors = [
-        testrig.TraceMonitor(side, listener.getsockname()[1], 10)
+        testrig.TraceMonitor(
+            side, listener.getsockname()[1], testrig.DII_TEST_TIMEOUT_S
+        )
         for side, listener in zip(oracle.SIDES, listeners, strict=True)
     ]
     for monitor in monitors:
@@ -506,7 +508,7 @@ def test_real_engine(tmp_path: Path, mode: str) -> None:
             monitor.close()
         for listener, worker in zip(listeners, workers, strict=True):
             listener.close()
-            worker.join(timeout=10)
+            worker.join(timeout=testrig.DII_TEST_TIMEOUT_S)
             assert not worker.is_alive()
     assert not errors
     assert all(not monitor.errors for monitor in monitors)

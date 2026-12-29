@@ -16,3 +16,5 @@
 // Hold conditional direction predictions low so the recovery branches mispredict.
 forceable -module "if_stage" -var "f1_tage_cov"
 forceable -module "if_stage" -var "dir_taken_f0"
+// Stall selected INT issue packets after they enter stage 2.
+forceable -module "tomasulo_wrapper" -var "int_rs_issue_ready_base"

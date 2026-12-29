@@ -20,57 +20,37 @@
 // (KIND == 4, SPLIT_ISSUE == 0, FP_PREDECODED_OVERLAP == 1,
 // FP_REGISTERED_HAZARD == 1). All vec_engine control, mutual exclusion, VRF
 // read/write/address routing, fabric read register (rf_rdata_q), and group-ALU
-// pipeline state machines remain concrete. Unmodified identical storage (u_vrf)
-// and every independently proved child executor/lane boundary are shared only
-// after asserting exact input-port equality and launch preconditions:
+// pipeline state machines remain concrete. Check address, input and
+// launch conditions around the shared executor outputs. This is a
+// routing proof conditional on the common completion and write stream.
 // - u_vrf: identical unmodified vec_vrf on both sides (checked concretely in
 //   engine{128,256,512}_cover and vec_vrf_read_arbiter); write enable/addr/be/
 //   data and port-4 external read addr are asserted equal every cycle, and
 //   ports 0..3 share symbolic read data only when prior-cycle i_raddr matched.
-// - u_fp_exec: discharged at its 11-output executor boundary for all
-//   unchanged-schedule FP operations (!fp_sched_changed, which excludes
-//   streamed vmfeq..vmfge compares, pipelined two-lane vfredmin/vfredmax, and
-//   FP16 vfredosum/vfredusum routed through the 3-stage FP16 adder in
-//   vec_ordered_sum whose schedules intentionally outpace frozen
-//   gold_vec_fp_exec) by caller{128,256,512}_r1_prove and
-//   caller128_fp16sum_r{0,1}_prove (exact matching VRF_REG_DATA=1,
-//   PREDECODED_OVERLAP=1, REGISTERED_HAZARD=1 configuration; SPLIT_ISSUE=0
-//   drives i_prepare=0, constant all-ones masks, predecoded i_overlap, and
-//   idle-gated single-context issue; caller*_r1_prove asserts o_raddr equality
-//   whenever !o_idle and drives independent i_rdata during PRE/PRE2/non-prepared
-//   IDLE, and separately verifies the full caller, ordered-sum, and REG_DATA=1
-//   VRF-timing contracts on fp_sched_changed).
-// - u_int_exec: discharged at its 10-output executor boundary (STREAM_ISSUE=0)
-//   for non-multiply operations by int_exec{128,256,512}_prove (which keeps
-//   dut.u_mask and all slide/gather/compress datapaths concrete and uncut,
-//   discharges standalone packed vec_mask_unit arithmetic in
-//   vec_mask_bit_equiv_v{128,256,512}_prove and concrete vstart/reseed in
-//   vec_int_mask_vstart, discharges the u_red.o_acc reduction result cut via
-//   vec_int_red_equiv_{gold,dut}{128,256,512}_prove, proves i_rdata is never
-//   sampled before age 2, proves cycle-by-cycle equality of all 10 outputs on
-//   all non-reduction, non-mask-unit, non-permute/compress, non-group-multiply
-//   integer operations, verifies wide reduction transaction control,
-//   addressing, ownership, writeback qualifiers, and local vec_red_unit
-//   arithmetic, verifies 64-bit vec_mask_unit streaming end-to-end against an
-//   independent RVV 1.0 reference with independent SNAP capture and exact
-//   two-way boundary o_we, o_waddr, shifted o_wbe, and enabled o_wdata checks,
-//   and verifies beat-parallel slides, pipelined gathers, and pipelined
-//   vcompress.vm end-to-end against an independent RVV 1.0 reference with
-//   independent age-2 operand capture, stage-by-stage barrel-shifter/staging
-//   checks, exact two-way boundary o_we/o_waddr/o_wbe/o_wdata checks, and
-//   strict earlier completion; note that direct-input vid.v with vstart > 0
-//   intentionally writes architectural index i on dut rather than gold's
-//   0-based i - vstart). For group multiplies/MACs/dots/widening multiplies,
-//   int_exec*_prove verifies decode, beat bounds, VRF addressing, lane
-//   occupancy, zero-hole contiguity, progress, and absence of false late-z
-//   forwarding with STREAM_ISSUE=0, without comparing final enabled multiply
-//   data. Because eng_int_done and the other abstracted u_int_exec boundary
-//   outputs are unconstrained shared symbolic signals in engine*_prove, the
-//   engine routing proof around u_int_exec is conditional on shared symbolic
-//   completion and enabled writes rather than discharging final enabled
-//   multiply data equality. Note: vec_int_exec's SPLIT_ISSUE / STREAM_ISSUE=1
-//   streaming handoff mode is outside this SPLIT_ISSUE=0 engine equivalence
-//   proof (vec_crypto_bypass covers streamed crypto pairs).
+// - u_fp_exec: share completion, status and enabled writes for the
+//   admitted operations. Exclude compares, min/max reductions, FP16
+//   sums, earlier FP returns, estimates, divide and square root. The
+//   engine reference contains gold_vec_fp_exec with the masked-beat
+//   scan. The caller tests use two current copies and check the
+//   initial mask scan separately. They cannot establish equivalence
+//   to older control. Both engine executors and both callers select
+//   two lanes at every VLEN. The shared boundary assumes matching
+//   execution timing within the admitted set.
+// - u_int_exec: the engine shares completion, write enables, byte masks
+//   and payloads. int_exec{128,256,512}_prove uses STREAM_ISSUE=0.
+//   It checks matching cycles for the unchanged schedules. For scalar
+//   inserts, reductions, mask scans, slides, gathers and compress it checks
+//   transactions at their respective latencies. The reference decodes gather width.
+//   vec_int_red_equiv separately checks the reduction accumulator.
+//   Group multiplies, MACs and dots check beat bounds, addressing,
+//   occupancy and progress. Fixed-point beats predict the read stream,
+//   target registers, enabled bytes, saturation qualification and drain.
+//   The vec_fixed_packed tasks check per-element arithmetic separately.
+//   Serial and pooled division can finish in
+//   either order. That comparison checks control with symbolic divider
+//   results, replicated data, masks and nonzero element enables. These
+//   changed schedules do not establish the common write stream used
+//   here. Streaming handoff is outside this engine configuration.
 // - u_crypto_exec: discharged at its 8-output executor boundary by
 //   crypto_exec{128,256,512}_prove (which discharges u_aes via
 //   vec_aes_group_equiv and u_ghash/u_clmul+delay via
@@ -297,6 +277,8 @@ always_comb begin
   if (seen) begin
     // Harness init/observe/loading invariants and top-level mutual exclusion.
     assert (init <= 6'd32);
+    // Only the concrete engine cover can enter the mask exception.
+    assert (!eng_mask_txn_q);
     if (loading) begin
       assert (!observe && !issued && !wrote);
       assert (gold.o_idle && dut.o_idle);
@@ -424,7 +406,7 @@ for (genvar l = 0; l < EngLanes; l++) begin : g_gl
 end
 
 // ---------------------------------------------------------------------------
-// 5. u_int_exec executor-boundary contract (discharged by int_exec*_prove)
+// 5. Inputs and launch conditions for the shared integer executor outputs
 // ---------------------------------------------------------------------------
 always_comb begin
   if (seen) begin
@@ -478,7 +460,8 @@ always_comb begin
 end
 
 // ---------------------------------------------------------------------------
-// 7. u_fp_exec executor-boundary contract (discharged by caller*_r1_prove)
+// 7. Inputs and launch conditions for the shared FP executor outputs
+// The caller configuration matches the engine only at VLEN 128.
 // ---------------------------------------------------------------------------
 always_comb begin
   if (seen) begin

@@ -24,12 +24,12 @@ from __future__ import annotations
 import csv
 import hashlib
 import re
-import subprocess
 import sys
 from collections.abc import Iterator
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import formal_process
 from test_run_formal import formal_task_config, formal_task_timeout_s
 
 FORMAL = Path(__file__).resolve().parents[1] / "formal"
@@ -39,28 +39,34 @@ TARGET = "rs_payload_twin"
 def compile_groups(work: Path) -> list[str]:
     """Compile the shared model, then apply each task's resolved group commands."""
     sby = TARGET + ".sby"
-    registered = subprocess.check_output(
-        ["sby", "--dumptasks", sby], cwd=FORMAL, text=True
-    ).split()
+    registered = formal_process.run(
+        ["sby", "--dumptasks", sby],
+        cwd=FORMAL,
+        capture_output=True,
+        check=True,
+        timeout=None,
+    ).stdout.split()
     tasks = [
         task
         for task in registered
         if "mode bmc" in formal_task_config(TARGET, task)["[options]"]
     ]
-    subprocess.run(
+    formal_process.run(
         ["sby", "--setup", "-d", str(work / "setup"), sby, tasks[0]],
         cwd=FORMAL,
         stdout=sys.stderr,
         check=True,
+        timeout=None,
     )
     configs = [formal_task_config(TARGET, task) for task in tasks]
     common = configs[0]["[script]"]
     split = next(i for i, line in enumerate(common) if line.startswith("select -set "))
     prefix = common[:split]
     commands = [
+        # The common script checks defined inputs before deleting drivers.
         *prefix,
         "design -save complete",
-        "dump -o ../../drivers.il t:$eq t:$mux",
+        "dump -o ../../drivers.il t:$eq t:$mux t:$anyseq",
     ]
     tails: dict[str, list[str]] = {"all": []}
     for task, config in zip(tasks, configs, strict=True):
@@ -80,8 +86,11 @@ def compile_groups(work: Path) -> list[str]:
         )
     script = work / "partition.ys"
     script.write_text("\n".join(commands) + "\n")
-    subprocess.run(
-        ["yosys", "-Q", "-q", "-s", str(script)], cwd=work / "setup/src", check=True
+    formal_process.run(
+        ["yosys", "-Q", "-q", "-s", str(script)],
+        cwd=work / "setup/src",
+        check=True,
+        timeout=None,
     )
     return tasks
 
@@ -125,7 +134,7 @@ def source_statements(
     """Use compiled source positions to recover each complete guarded statement."""
     # Preserve line and column offsets while ignoring punctuation in comments.
     text = re.sub(
-        r"//[^\n]*|/\*.*?\*/",
+        r"//[^\n]*|/\*.*?\*/|`ifndef RS_FIRST_USE|`endif",
         lambda m: re.sub(r"[^\n]", " ", m[0]),
         text,
         flags=re.DOTALL,
@@ -151,12 +160,63 @@ def source_statements(
     return statements
 
 
+def check_arithmetic(path: Path, reference: dict[str, tuple[str, str, str]]) -> None:
+    """Check the two independent choices and selector of each compiled cut."""
+    choices = {}
+    for kind, name, _, ports in cells(path):
+        result = ports[r"\Y"]
+        if result.startswith(r"\free_"):
+            assert result not in choices, (result, name)
+            choices[result] = (kind, ports)
+
+    # Bits of arithmetic data and bits compared to decide whether to share.
+    widths = {
+        "cl": (128, 130),
+        "word": (62, 64),
+        "tiles": (256, 128),
+        "alu": (64, 430),
+        "alu2": (64, 430),
+    }
+    selects = {}
+    for unit, (width, _) in widths.items():
+        prefix = rf"\free_{unit}_"
+        for side in ("a", "other"):
+            kind, source = choices.pop(prefix + side)
+            assert (kind, source[r"\WIDTH"]) == ("$anyseq", str(width)), unit
+        kind, mux = choices.pop(prefix + "b")
+        assert (kind, mux[r"\WIDTH"]) == ("$mux", str(width)), unit
+        assert mux[r"\A"] == prefix + "other" and mux[r"\B"] == prefix + "a", unit
+        selects[unit] = mux[r"\S"]
+        if unit != "tiles":
+            assert selects[unit] == reference[rf"\p_twin_{unit}"][2], unit
+    assert not choices
+    predicates = {
+        ports[r"\Y"]: ports
+        for kind, _, _, ports in cells(path)
+        if kind == "$eq" and ports[r"\Y"] in selects.values()
+    }
+    for unit, (_, bits) in widths.items():
+        predicate = predicates[selects[unit]]
+        assert predicate[r"\A_WIDTH"] == predicate[r"\B_WIDTH"] == str(bits), unit
+        assert predicate[r"\A"] != predicate[r"\B"], unit
+    # The tiles operate one register after the full multiplier launch.
+    tiles = predicates[selects["tiles"]]
+    for pin, side in (("A", "a"), ("B", "b")):
+        full = rf"\u_{side}.u_muldiv_shim.u_multiplier"
+        assert tiles["\\" + pin] == f"{{ {full}.a_lo_s0_reg {full}.b_lo_s0_reg }}"
+    print(
+        "Five separate pairs of free vectors with input equality selectors.",
+        file=sys.stderr,
+    )
+
+
 def report(work: Path, tasks: list[str]) -> None:
     """Check the disjoint union and print each source comparison and its drivers."""
     reference = assertions(work / "all.checks")
     statements = source_statements(
         (work / "setup/src/rs_payload_twin_formal.sv").read_text(), reference
     )
+    check_arithmetic(work / "drivers.il", reference)
     circuit = work / "all.il"
     with circuit.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").digest()
@@ -229,9 +289,9 @@ def report(work: Path, tasks: list[str]) -> None:
 
 
 def check_cmo_request(work: Path) -> None:
-    """Run the registered cover on the second commit group's bounded model."""
+    """Run the registered request cover with the real arithmetic."""
     task = "cover_cmo_request"
-    subprocess.run(
+    formal_process.run(
         ["sby", "-f", "-d", str(work / "cmo_request"), TARGET + ".sby", task],
         cwd=FORMAL,
         stdout=sys.stderr,

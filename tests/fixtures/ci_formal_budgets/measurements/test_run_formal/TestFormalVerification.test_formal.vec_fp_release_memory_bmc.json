@@ -1,0 +1,19 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_release_memory_bmc]": {
+    "seconds": 3423.352,
+    "source": "local-formal-cpu",
+    "memory_peak_bytes": 1264709632,
+    "observations": [
+      {
+        "seconds": 2679.388,
+        "source": "local-formal-cpu",
+        "memory_peak_bytes": 3604803584
+      },
+      {
+        "seconds": 2830.478,
+        "source": "local-formal-cpu",
+        "memory_peak_bytes": 3689664512
+      }
+    ]
+  }
+}

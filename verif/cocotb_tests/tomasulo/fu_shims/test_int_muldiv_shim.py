@@ -14,18 +14,18 @@
 
 """Integer multiply/divide shim tests.
 
-Full-width MULH/MULHSU/MULHU take 6 cycles. 64-bit MUL takes 5 cycles when the
-shim's MUL_LOW_EARLY defaults to 1 (6 when 0), the word multiplier takes 2 when
-MULW_TWO_STAGE defaults to 1 (3 when 0), and the carry-less multiplier takes 2
-when riscv_pkg::ClMulTwoStage is set (3 when 0). The radix-8 divider has three
+Full-width MULH/MULHSU/MULHU take 6 cycles. MUL takes 4 cycles with
+MUL_LOW_EARLY and 6 without it. The short word path takes 1 cycle with
+MULW_TWO_STAGE and 3 without it. Carry-less multiplication takes 2 cycles
+with CL_TWO_STAGE and 1 without it. The radix-16 divider has three
 setup cycles, sizes its recurrence to the quotient bit length, short-circuits
 trivial operands, power-of-two divisors and single-entry memo hits, and holds
 its result until accepted. Issue a divide only while o_div_busy is low, as
 MUL_RS does.
 
-Set FROST_TEST_SHORT_WORD_OPS=0 for a DUT built with SHORT_WORD_OPS=0, which
-runs MULW through the full-width multiplier, and FROST_TEST_MUL_LOW_EARLY=0 for
-a DUT built with MUL_LOW_EARLY=0.
+The standalone shim benches read the elaborated pipeline parameters.
+FROST_TEST_SHORT_WORD_OPS and FROST_TEST_MUL_LOW_EARLY can pin
+the expected settings independently.
 """
 
 import os
@@ -49,6 +49,7 @@ from config import RVY, RVY_HYBRID, XLEN
 
 from .fp_shim_interface import _parse_instr_op_enum
 from .int_muldiv_shim_interface import (
+    MUL_HIGH_LATENCY,
     IntMulDivShimInterface,
     carryless_latency,
     mul_low_latency,
@@ -61,23 +62,33 @@ CLOCK_PERIOD_NS = 10
 MAX_LATENCY = 80
 # Latencies count clock edges from the issue edge to the first cycle the
 # result is valid at the shim output.
-# Two setup edges follow operand capture, followed by radix-8 recurrence
-# (at most floor((size - 2) / 3) + 1 steps since |divisor| <= 2 uses fast paths).
+# Two setup edges follow operand capture, followed by radix-16 recurrence
+# (at most floor((size - 2) / 4) + 1 steps since |divisor| <= 2 uses fast paths).
 # These maxima exclude the issue edge and include the completion edge.
-DIV_LATENCY = ((XLEN - 2) // 3 + 1) + 2
-WORD_DIV_LATENCY = ((XLEN // 2 - 2) // 3 + 1) + 2
-SHORT_WORD_OPS = os.environ.get("FROST_TEST_SHORT_WORD_OPS", "1") == "1"
-_MUL_LOW_EARLY_ENV = os.environ.get("FROST_TEST_MUL_LOW_EARLY")
-MUL_LOW_LATENCY = (
-    (5 if _MUL_LOW_EARLY_ENV == "1" else 6)
-    if _MUL_LOW_EARLY_ENV is not None
-    else mul_low_latency()
-)
+DIV_LATENCY = ((XLEN - 2) // 4 + 1) + 2
+WORD_DIV_LATENCY = ((XLEN // 2 - 2) // 4 + 1) + 2
+# The wrapper bench imports this table too. Only the standalone shim
+# exposes all four pipeline switches at the top level.
+_top = getattr(cocotb, "top", None)
+if _top is not None and hasattr(_top, "MULW_TWO_STAGE"):
+    SHORT_WORD_OPS = bool(int(_top.SHORT_WORD_OPS.value))
+    MUL_LOW_LATENCY = 4 if int(_top.MUL_LOW_EARLY.value) else 6
+    MULW_LATENCY = 1 if int(_top.MULW_TWO_STAGE.value) else 3
+    CL_LATENCY = 2 if int(_top.CL_TWO_STAGE.value) else 1
+else:
+    SHORT_WORD_OPS = True
+    MUL_LOW_LATENCY = mul_low_latency()
+    MULW_LATENCY = word_multiply_latency()
+    CL_LATENCY = carryless_latency()
+if "FROST_TEST_SHORT_WORD_OPS" in os.environ:
+    SHORT_WORD_OPS = os.environ["FROST_TEST_SHORT_WORD_OPS"] == "1"
+if "FROST_TEST_MUL_LOW_EARLY" in os.environ:
+    MUL_LOW_LATENCY = 4 if os.environ["FROST_TEST_MUL_LOW_EARLY"] == "1" else 6
 MUL_LATENCIES = {
     "MUL": MUL_LOW_LATENCY,
-    **dict.fromkeys(("MULH", "MULHSU", "MULHU"), 6),
-    "MULW": word_multiply_latency() if SHORT_WORD_OPS else 6,
-    **dict.fromkeys(("CLMUL", "CLMULH", "CLMULR"), carryless_latency()),
+    **dict.fromkeys(("MULH", "MULHSU", "MULHU"), MUL_HIGH_LATENCY),
+    "MULW": MULW_LATENCY if SHORT_WORD_OPS else 6,
+    **dict.fromkeys(("CLMUL", "CLMULH", "CLMULR"), CL_LATENCY),
 }
 WORD_LATENCIES = (
     *((name, MUL_LATENCIES[name]) for name in ("MULW", "CLMUL", "CLMULH", "CLMULR")),
@@ -168,7 +179,7 @@ async def test_reset_state(dut: Any) -> None:
 
 @cocotb.test()
 async def test_tiled_mulhu_pipeline(dut: Any) -> None:
-    """Follow six unsigned partial products through every reduction and the FIFO."""
+    """Follow four unsigned partial products through every reduction and the FIFO."""
     iface = await setup(dut)
     iface.drive_mul_accepted()
     tiled = dut.u_multiplier.u_tiled
@@ -178,7 +189,7 @@ async def test_tiled_mulhu_pipeline(dut: Any) -> None:
         (0xFFFF_FFFF_FFFF_FFFF, 0xFFFF_FFFF_FFFF_FFFF),
         (0x1234_5678_9ABC_DEF0, 0x7654_3210_FEDC_BA98),
     )
-    # Operand register, four tiled stages, correction register, result FIFO.
+    # Operand register, three tiled stages, alignment, correction, result FIFO.
     for cycle, slots in enumerate(pulse_train(7)):
         launch = slots[0]
         if launch is None:
@@ -189,7 +200,7 @@ async def test_tiled_mulhu_pipeline(dut: Any) -> None:
             assert not iface.read_busy(), cycle
         await iface.step()
 
-        stages = slots[1:5]
+        stages = slots[1:4]
         check_valid("valid_pipe", cycle, int(tiled.valid_pipe.value), stages)
         for stage, item in enumerate(stages):
             if item is None:
@@ -197,9 +208,9 @@ async def test_tiled_mulhu_pipeline(dut: Any) -> None:
             a, b = operands[item]
             # Group aligned tiles directly by their span at this level.
             tiles = [
-                (a & (((1 << 27) - 1) << i)) * (b & (((1 << 35) - 1) << j))
-                for i in (0, 27, 54)
-                for j in (0, 35)
+                (a & (0xFFFF_FFFF << i)) * (b & (0xFFFF_FFFF << j))
+                for i in (0, 32)
+                for j in (0, 32)
             ]
             span = 1 << stage
             for term, start in enumerate(range(0, len(tiles), span)):
@@ -990,7 +1001,7 @@ async def test_mul_during_inflight_div(dut: Any) -> None:
     """Issue DIV then MUL on the next cycle; both complete correctly."""
     iface = await setup(dut)
 
-    # Use a 64-bit MSB-set dividend / 3 (23 post-issue cycles) so the 6-cycle
+    # Use a 64-bit MSB-set dividend / 3 (18 post-issue cycles) so the 6-cycle
     # MUL finishes well before the divide exits ST_RUN.
     div_a = (1 << 63) | 42
     iface.drive_issue(
@@ -1037,7 +1048,7 @@ async def test_flush_frees_divider(dut: Any) -> None:
     """
     iface = await setup(dut)
 
-    # Full-length MSB-set divide / 3 (23 post-issue cycles) ensures the flush at
+    # Full-length MSB-set divide / 3 (18 post-issue cycles) ensures the flush at
     # edge 10 kills an active ST_RUN operation rather than a held completion.
     iface.drive_issue(
         valid=True,
@@ -1169,7 +1180,7 @@ async def test_partial_flush_at_completion(dut: Any) -> None:
     iface = await setup(dut)
 
     # Tag 10 is younger than the flush boundary at 5 (head=0).
-    # Unsigned MSB-set dividend divided by 3 runs all 21 radix-8 steps (DIV_LATENCY).
+    # Unsigned MSB-set dividend divided by 3 runs all 16 radix-16 steps (DIV_LATENCY).
     iface.drive_issue(
         valid=True,
         rob_tag=10,
@@ -1302,7 +1313,7 @@ async def test_rv64_mulh_64(dut: Any) -> None:
 
 @cocotb.test()
 async def test_full_width_mul_corner_cross_product(dut: Any) -> None:
-    """Compare full-width products across signs and the 27- and 35-bit tile boundaries.
+    """Compare full-width products across tile boundaries and MULW carry limits.
 
     Issue whenever credits allow and accept each result immediately so
     adjacent products pass through the pipeline together.
@@ -1329,12 +1340,20 @@ async def test_full_width_mul_corner_cross_product(dut: Any) -> None:
         rng.getrandbits(64) | (1 << 63),
         rng.getrandbits(63),
     )
+    # The first two low sums are 127 and 128. Selecting the incremented
+    # upper sum changes the word sign. The last pair makes all three
+    # 15-bit terms 0x7fff and the low sum 254.
     pending = [
+        ("MULW", 0x8001, 0x8001_FFF9),
+        ("MULW", 0x8001, 0x8003_FFF9),
+        ("MULW", 0xDB6E_8001, 0xFFFF_FFF9),
+    ]
+    pending.extend(
         (name, a, b)
         for name in ("MUL", "MULH", "MULHSU", "MULHU")
         for a in corners
         for b in corners
-    ]
+    )
     expected: dict[int, tuple[str, int, int, int]] = {}
     tag = 0
     for _cycle in range(8 * len(pending)):
@@ -1456,8 +1475,8 @@ async def test_word_completion_slot_collision(dut: Any) -> None:
     stalls = 0
     for (first, second, gaps), squash in product(
         (
-            ("MULH", "MUL", (1, 2)),
-            ("MULHU", "MUL", (1, 2)),
+            ("MULH", "MUL", (1, 2, 3)),
+            ("MULHU", "MUL", (1, 2, 3)),
             ("MULW", "MUL", (1, 2)),
             ("MUL", "MULW", (2, 3, 4)),
             ("MUL", "CLMUL", (2, 3, 4)),
@@ -1476,8 +1495,11 @@ async def test_word_completion_slot_collision(dut: Any) -> None:
             # The result FIFO adds a cycle after the product. The squashed
             # multiply is the younger of the two.
             expected = [(gap + wait + MUL_LATENCIES[second] + 1, 2, second)]
-            if squash is None:
-                expected.append((MUL_LATENCIES[first] + 1, 10, first))
+            # A short product may have reached the FIFO by the flush edge.
+            # We sample its head before applying this cycle's flush.
+            first_due = MUL_LATENCIES[first] + 1
+            if squash is None or first_due <= gap + squash:
+                expected.append((first_due, 10, first))
             received = []
             for cycle in range(16):
                 iface.clear_issue()
@@ -1884,7 +1906,8 @@ async def test_exceptional_completion_races(dut: Any) -> None:
     """Align short or long divide and multiply outputs, then stall or kill.
 
     All issue offsets come from operand magnitudes, memo state, and configured
-    pipeline lengths. No DUT done signal is used to decide when to flush.
+    pipeline lengths. Include kills on either side of the memo write.
+    No DUT done signal is used to decide when to flush.
     """
     iface = await setup(dut)
     rng = random.Random(cocotb.RANDOM_SEED)
@@ -1909,23 +1932,31 @@ async def test_exceptional_completion_races(dut: Any) -> None:
                         operands[i] = value & mask64
                 dividend, divisor, mx, my = operands
                 op = Operation(dividend, divisor, signed, width == 32, remainder)
-                cold_latency, _ = expected_latency(op, XLEN, memo=None)
-                mul_latency = MUL_LATENCIES[mul]
-                assert cold_latency != mul_latency  # one issue port
                 races = [("mul-first", 0), ("div-first", 0)]
-                # For a fast divide, due-1 is the issue itself. Only
-                # schedule flushes after both requests have been accepted.
-                delays = (-1, 0, 1) if cold_latency > 1 else (0, 1)
-                races.extend(product(("kill-mul", "kill-div", "full"), delays))
+                # A flush at due-1 can coincide with a fast divide, a
+                # memo hit or the issue of a one-cycle multiply.
+                races.extend(product(("kill-mul", "kill-div", "full"), (-1, 0, 1)))
                 for race, delay in races:
                     key = (div, shape, mul, invert, race, delay)
                     pairs.append((key, op, mx, my))
 
-    bins = CheckedBins(
-        "mixed completion", ((p[0], port) for p in pairs for port in ("mul", "div"))
-    )
     rng.shuffle(pairs)
-    killed = simultaneous = memo_hits = 0
+
+    # A six-cycle DIVUW ties MULHU in either multiplier configuration.
+    # Use a fresh key. Kill on the first held edge, repeat and kill one
+    # edge later, then read the cached remainder with the same magnitudes.
+    for div, race, delay in (
+        ("DIVUW", "full", 0),
+        ("DIVUW", "kill-div", 1),
+        ("REMUW", "div-first", 0),
+    ):
+        op = Operation(0xFFFF_FFFF, 0x1_FFFD, False, True, div == "REMUW")
+        pairs.append(((div, "memo", "MULHU", 0, race, delay), op, mask64, mask64))
+
+    bins = CheckedBins(
+        "mixed issue", ((p[0], port) for p in pairs for port in ("mul", "div"))
+    )
+    in_flight_kills = suppressed = same_edge_mul = simultaneous = memo_hits = 0
     memo: tuple[int, int] | None = None
     for key, op, mx, my in pairs:
         div, _, mul, _, race, delay = key
@@ -1935,10 +1966,12 @@ async def test_exceptional_completion_races(dut: Any) -> None:
         if cold_latency > 1 and div_latency == 1:
             memo_hits += 1
         mul_latency = MUL_LATENCIES[mul]
-        assert div_latency != mul_latency  # one issue port
-        due = max(div_latency, mul_latency)
-        div_issue = due - div_latency
+        # Equal latencies share one issue port. Start the divide first
+        # and hold its result until the multiply reaches the FIFO.
+        due = max(div_latency, mul_latency) + int(div_latency == mul_latency)
+        div_issue = 0 if div_latency == mul_latency else due - div_latency
         mul_issue = due - mul_latency
+        ready = {"div": div_issue + div_latency, "mul": due}
         # The younger operation wraps across a branch at tag 31. Its age
         # need not match its issue order.
         mul_tag, div_tag = (0, 30) if race == "kill-mul" else (30, 0)
@@ -1951,12 +1984,15 @@ async def test_exceptional_completion_races(dut: Any) -> None:
         if race == "div-first":
             take["mul"], take["div"] = take["div"], take["mul"]
         drop = {port for port in take if race in ("kill-" + port, "full")}
+        suppress_div = "div" in drop and div_issue == flush
         seen: dict[str, list[int]] = {"mul": [], "div": []}
         for cycle in range(due + 9):
             iface.clear_mul_accepted()
             iface.clear_div_accepted()
             iface.clear_issue()
             if cycle == flush:
+                if "div" in drop:
+                    assert iface.read_div_busy() == (not suppress_div), (key, cycle)
                 if race == "full":
                     iface.drive_flush()
                 else:
@@ -1994,7 +2030,11 @@ async def test_exceptional_completion_races(dut: Any) -> None:
                         key,
                         cycle,
                     )
-                assert result["valid"] == (due <= cycle < end), (key, cycle, result)
+                assert result["valid"] == (ready[port] <= cycle < end), (
+                    key,
+                    cycle,
+                    result,
+                )
                 if result["valid"]:
                     assert (result["tag"], result["value"]) == expected[port], (
                         key,
@@ -2005,19 +2045,37 @@ async def test_exceptional_completion_races(dut: Any) -> None:
                     seen[port].append(cycle)
             if cycle == due and all(seen.values()):
                 simultaneous += 1
-        if writes_memo and "div" not in drop:
+        # The first edge in DONE stores the magnitudes unless killed.
+        # With equal latencies DIV finishes one cycle before MUL. A flush
+        # at due + 1 then drops the held result after the memo was written.
+        capture = ready["div"] + 1
+        if writes_memo and (
+            "div" not in drop or (flush is not None and capture < flush)
+        ):
             memo = (a_mag, b_mag)
         for port in take:
             end = flush if port in drop else take[port]
             assert end is not None
-            bins.check((key, port), seen[port], list(range(due, end)))
-            killed += int(port in drop)
-    assert simultaneous and killed
+            bins.check((key, port), seen[port], list(range(ready[port], end)))
+            if port in drop:
+                if port == "div" and suppress_div:
+                    suppressed += 1
+                elif port == "mul" and mul_issue == flush:
+                    same_edge_mul += 1
+                else:
+                    in_flight_kills += 1
+    assert simultaneous and in_flight_kills
+    assert suppressed > 0, "no divide start suppressed on a flush edge"
+    if min(MUL_LATENCIES.values()) == 1:
+        assert same_edge_mul > 0, "no multiply killed on its issue edge"
     cocotb.log.info(
-        "Simultaneous results=%d killed=%d taken=%d memo_hits=%d",
+        "Simultaneous results=%d in-flight kills=%d suppressed starts=%d "
+        "multiply issue kills=%d taken=%d memo_hits=%d",
         simultaneous,
-        killed,
-        len(pairs) * 2 - killed,
+        in_flight_kills,
+        suppressed,
+        same_edge_mul,
+        len(pairs) * 2 - in_flight_kills - suppressed - same_edge_mul,
         memo_hits,
     )
     bins.finish()

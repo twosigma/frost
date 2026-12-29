@@ -16,7 +16,7 @@
 
 from typing import Any
 import cocotb
-from .test_vec_fp_rolling import Bench, stream, emit, image
+from .test_vec_fp_rolling import Bench, stream, emit, image, VLEN
 
 
 @cocotb.test()
@@ -24,16 +24,19 @@ async def backpressure(dut: Any) -> None:
     """Throttle the real lanes, including a missed first swap and a held crossing."""
     b = Bench(dut)
     for sew, name, q in ((32, "wmacc", 2), (32, "add", 4), (16, "macc", 8)):
+        q *= VLEN // (128 * b.lanes)
+        # SNAP enters STREAM directly except for two-pair read-ahead.
+        first = 5 if q == 2 and b.rolling else 4
         tests = [
             (5, 6),
             (6,),
             (5, 6, 8, 9),
             (7, 8),
-            (5 + q - 2,),
-            (5 + q - 1, 6 + q - 1),
-            (5 + 2 * q - 2, 6 + 2 * q - 2),
-            (5 + 2 * q - 1,),
-            (5 + 3 * q - 2, 6 + 3 * q - 2),
+            (first + q - 2,),
+            (first + q - 1, first + q),
+            (first + 2 * q - 2, first + 2 * q - 1),
+            (first + 2 * q - 1,),
+            (first + 3 * q - 2, first + 3 * q - 1),
         ]
         for stalls in tests:
             op = stream(name, sew, 4, 0)
@@ -45,7 +48,8 @@ async def backpressure(dut: Any) -> None:
                         (
                             t
                             for t in stalls
-                            if b.trace[t][1] == 15 and (b.trace[t][2] % 4 == 0)
+                            if b.trace[t][1] == 15
+                            and (b.trace[t][2] % (2 * b.lanes) == 0)
                         ),
                         None,
                     )
@@ -58,7 +62,7 @@ async def backpressure(dut: Any) -> None:
                         assert len(b.cancels) == 1
                 if not b.cancels:
                     assert b.steps == [
-                        i for i in range(5, b.steps[-1] + 1) if i not in stalls
+                        i for i in range(first, b.steps[-1] + 1) if i not in stalls
                     ]
             emit(
                 "stall",
@@ -90,8 +94,9 @@ async def short_group(dut: Any) -> None:
             assert [b.samples[i] for i in (1, 3, 5)] == words[:3]
             if stalls == (5, 6):
                 assert b.cancels == [5]
-                assert [t for t, *_ in b.trace if b.trace[t][1] == 4] == [9, 16, 23]
-                assert rec.launches == [7, 8, 14, 15, 21, 22, 28, 29]
+                # Refill once through ADDRESS, READ, READ2 and CAPTURE.
+                assert [t for t, state, *_ in b.trace if state == 4] == [9]
+                assert rec.launches == [7, 8, *range(13, 19)]
             else:
                 assert not b.cancels
                 delta = int(bool(stalls))
@@ -123,10 +128,12 @@ async def individual_lanes(dut: Any) -> None:
     b = Bench(dut)
     for name, sew, q in (("wmacc", 32, 2), ("mul", 32, 4), ("macc", 16, 8)):
         op = stream(name, sew, 4, 0)
-        pairs = op.vl // 2
-        edges = {5, *range(5 + pairs - 6, 5 + pairs)}
-        edges.update(5 + k * q + j for k in range(1, pairs // q) for j in (-2, -1))
-        for lane_mask in (1, 2, 3):
+        q *= VLEN // (128 * b.lanes)
+        pairs = op.vl // b.lanes
+        first = 5 if q == 2 and b.rolling else 4
+        edges = {first, *range(first + pairs - 6, first + pairs)}
+        edges.update(first + k * q + j for k in range(1, pairs // q) for j in (-2, -1))
+        for lane_mask in (*[1 << i for i in range(b.lanes)], (1 << b.lanes) - 1):
             for length in (1, 2, 3, 7, 24):
                 for edge in sorted(edges):
                     (rec,) = await b.run(
@@ -139,5 +146,7 @@ async def individual_lanes(dut: Any) -> None:
                     if b.rolling:
                         assert b.total_stalls == length
                         assert bool(b.cancels) == (
-                            q == 2 and (edge - 5) % q == 0 and edge < 5 + pairs - q
+                            q == 2
+                            and (edge - first) % q == 0
+                            and edge < first + pairs - q
                         )

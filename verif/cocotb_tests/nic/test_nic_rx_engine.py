@@ -467,6 +467,106 @@ async def test_doorbell_rereads_posted_descriptor(dut: Any) -> None:
 
 
 @cocotb.test()
+@cocotb.parametrize(bad_buffer=[False, True], stop=[False, True])
+async def test_discard_interrupted(dut: Any, bad_buffer: bool, stop: bool) -> None:
+    """Only a MAC abort of an accepted bad buffer owes a completion."""
+    env = await _setup(dut, 15, promisc=0)
+    env.post(0, BUF, 0 if bad_buffer else 128)
+    await env.doorbell(1)
+    frame = env.frame(64, STATION if bad_buffer else OTHER)
+    push = cocotb.start_soon(env.push_frame(frame, gap=0.0))
+    for _ in range(200):
+        await FallingEdge(dut.i_clk)
+        if env.beats_taken:
+            break
+    assert env.beats_taken == 1
+    assert int(dut.o_head.value) == int(bad_buffer)
+    env.abort_source = True
+    dut.i_stop.value = int(stop)
+    dut.i_abort.value = int(not stop)
+    assert not await push
+    assert env.beats_taken == 1
+    if bad_buffer and not stop:
+        await env.wait_completions(1, limit=200)
+    # A stopped discard has no writes to drain. Check the first idle
+    # edge because a held stop also suppresses any status write.
+    await env.wait_idle(limit=1 if stop else 200)
+    assert env.filtered == 0
+    if bad_buffer and not stop:
+        assert env.completions == [(0b110, 8)]
+        assert desc_status(env.mem, RING, 0) == DONE | ERR | ABORT | 8
+        env.check_written([(BUF, 0)])
+    else:
+        assert not env.completions
+        assert desc_status(env.mem, RING, 0) == 0
+        env.check_written([])
+    assert not env.model.violations, env.model.violations
+    env.stop()
+
+
+@cocotb.test()
+async def test_stop_while_flushing(dut: Any) -> None:
+    """RESET after the last beat drains the accepted line and drops the held one."""
+    env = await _setup(dut, 16)
+    env.post(0, BUF, 2 * LINE)
+    await env.doorbell(1)
+    await env.wait_descriptor_fetched()
+    env.model.cap = 1
+    env.model.gap = 0.0
+    env.model.hold = True
+    frame = env.frame(2 * LINE)
+    assert await env.push_frame(frame, gap=0.0)
+    for _ in range(10):
+        await FallingEdge(dut.i_clk)
+        if int(dut.o_req_valid.value):
+            break
+    assert env.model.data_inflight == 1
+    assert int(dut.o_req_valid.value) and int(dut.o_req_addr.value) == BUF + LINE
+    dut.i_stop.value = 1
+    for _ in range(4):
+        await FallingEdge(dut.i_clk)
+        assert not int(dut.o_req_valid.value)
+        assert not int(dut.o_idle.value)
+    env.model.hold = False
+    for _ in range(200):
+        await RisingEdge(dut.i_clk)
+        assert not int(dut.o_idle.value)
+        if int(dut.i_resp_valid.value):
+            assert int(dut.i_resp_kind.value) == KIND_DATA
+            break
+    else:
+        raise AssertionError("missing data write response")
+    # The drain sees the cleared count on the edge after the response.
+    # There is no descriptor status step on the way back to idle.
+    await env.wait_idle(limit=2)
+    assert not env.model.pending and not env.completions
+    assert desc_status(env.mem, RING, 0) == 0
+    assert [r["addr"] for r in env.model.log if r["write"]] == [BUF]
+    assert env.mem.read_bytes(BUF, LINE) == frame[:LINE]
+    assert not env.model.violations, env.model.violations
+    env.stop()
+
+
+@cocotb.test()
+async def test_receive_length_saturates(dut: Any) -> None:
+    """An oversized stream at the engine input must not wrap into a short frame."""
+    env = await _setup(dut, 17)
+    env.post(0, BUF, 8)
+    await env.doorbell(1)
+    # Drive the engine directly, beyond the integrated MAC's frame limit.
+    frame = env.frame(0x10001)
+    assert await env.push_frame(frame, gap=0.0)
+    await env.wait_completions(1)
+    await env.wait_idle()
+    assert desc_status(env.mem, RING, 0) == DONE | TRUNC | 0xFFFF
+    assert env.completions == [(1, 0xFFFF)]
+    assert env.mem.read_bytes(BUF, 8) == frame[:8]
+    env.check_written([(BUF, 8)])
+    assert not env.model.violations, env.model.violations
+    env.stop()
+
+
+@cocotb.test()
 async def test_abort_mid_frame(dut: Any) -> None:
     """A frame cut by a MAC-domain reset completes with DONE|ERR|ABORT; the next is clean."""
     env = await _setup(dut, 7)

@@ -117,6 +117,7 @@ module bf16_retire (
         assert (cpu_ooo.csr_vec_vstart == 0);
       end
       if (sampled)
+        p_port_push :
         assert (cpu_ooo.gen_vector_unit.u_vec_unit.push == $past(
             cpu_ooo.gen_vector_unit.u_vec_unit.varith_commit_only
         ));
@@ -138,15 +139,23 @@ module bf16_ports (
 );
   logic [31:0] writing_load_mask;
   always_comb begin
+`ifdef BF16_RETIRE_IDLE_VMU
+    // The program covers replace the memory unit with an idle interface.
+    // Its load mask is zero and there are no internal contexts to inspect.
+    writing_load_mask = vec_unit.vmu_load_mask;
+`else
     writing_load_mask = 32'd0;
     for (int c = 0; c < 2; c++) begin
       if (vec_unit.u_vmu.ctx_load_report_q[c] && !vec_unit.vmu_wb_hold[c])
         writing_load_mask = writing_load_mask | vec_unit.vmu_ctx_mask[32*c+:32];
     end
+`endif
   end
   always_ff @(posedge clk)
     if (!rst) begin
+      p_port_onehot :
       assert ($onehot0({vec_unit.ov_xr_en, vec_unit.vhead_vrf_read_en, vec_unit.vmu_xr_en}));
+      p_port_grant :
       assert (({vec_unit.vmu_xr_en, vec_unit.vhead_vrf_read_en, vec_unit.ov_xr_en} &
              ~vec_unit.port4_grant) == 0);
       assert (!(vec_unit.vmu_xw_en && vec_unit.vhead_vrf_write_en));

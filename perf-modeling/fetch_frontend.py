@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from collections import Counter, deque
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from instruction_stream import Instruction
 
@@ -40,10 +40,16 @@ class Parcel:
     half: int
     window: int
     last: bool = False
+    target_pair: bool = False
 
 
 class ParcelQueue:
     """16 parcels / eight metadata records, with registered 8/7 stop thresholds."""
+
+    DEPTH = 16
+    META_DEPTH = 8
+    STOP_PARCEL_THRESH = 8
+    STOP_META_THRESH = 7
 
     def __init__(self) -> None:
         """Start with empty parcel and metadata rings."""
@@ -63,7 +69,10 @@ class ParcelQueue:
         if incoming:
             if len(incoming) > 4 or not incoming[-1].last:
                 raise ValueError("a fetch push must end one window of 1..4 parcels")
-            if len(self.parcels) + len(incoming) > 16 or self.metadata_count == 8:
+            if (
+                len(self.parcels) + len(incoming) > self.DEPTH
+                or self.metadata_count == self.META_DEPTH
+            ):
                 raise OverflowError("fetch parcel or metadata capacity exceeded")
             self.parcels.extend(incoming)
         self._metadata_before_pop = self.metadata_count
@@ -74,7 +83,10 @@ class ParcelQueue:
         fetch_parcel_queue.sv stop_fetch_p/stop_fetch_np deliberately do not
         subtract meta_freed when registering the metadata stop threshold.
         """
-        self.stop = len(self.parcels) >= 8 or self._metadata_before_pop >= 7
+        self.stop = (
+            len(self.parcels) >= self.STOP_PARCEL_THRESH
+            or self._metadata_before_pop >= self.STOP_META_THRESH
+        )
         self.max_parcels = max(self.max_parcels, len(self.parcels))
         self.max_metadata = max(self.max_metadata, self.metadata_count)
         self._metadata_before_pop = self.metadata_count
@@ -225,6 +237,23 @@ class FetchFrontend:
             self.provider_request(pc, returned)
         return request
 
+    def _accept(self, req: FetchRequest) -> None:
+        """Save the taken pair permission with the transfer's first parcel."""
+        last = self.program[req.parcels[-1].instruction]
+        start = len(req.parcels) - last.length // 2
+        # A spanning transfer lacks another metadata window. A fresh
+        # predicted head stays single, including through a decode stall.
+        if (
+            last.prediction is not None
+            and last.prediction.f0_taken
+            and req.parcels[-1].half + 1 == last.length // 2
+            and start >= 0
+            and (start or self.queue.parcels)
+            and (not req.collapsed or last.instruction & 127 == 0x63)
+        ):
+            req.parcels[start] = replace(req.parcels[start], target_pair=True)
+        self.queue.push(req.parcels)
+
     def _drain(self) -> tuple[Instruction, ...]:
         bundle: list[Instruction] = []
         used = 0
@@ -243,8 +272,15 @@ class FetchFrontend:
                 other = view[used + half]
                 if (other.instruction, other.half) != (insn.index, half):
                     raise AssertionError("noncontiguous instruction parcels")
-            if bundle and insn.serializing:
+            # if_stage.prepare_delivery permits one control per pair.
+            if bundle and (
+                insn.serializing
+                or (bundle[0].kind == "branch" and insn.kind == "branch")
+            ):
                 break
+            if bundle and bundle[0].prediction and bundle[0].prediction.f0_taken:
+                if not view[0].target_pair or insn.reserve_target_move:
+                    break
             bundle.append(insn)
             used += count
             if not insn.allows_pair:
@@ -252,6 +288,13 @@ class FetchFrontend:
         for _ in range(used):
             self.queue.parcels.popleft()
         self.stats["drained_parcels"] += used
+        if len(bundle) == 2 and bundle[0].kind == "branch":
+            counter = (
+                "branch_target_pairs"
+                if view[0].target_pair
+                else "branch_fallthrough_pairs"
+            )
+            self.stats[counter] += 1
         return tuple(bundle)
 
     def step(self, cycle: int, decode_ready: bool = True) -> None:
@@ -303,7 +346,7 @@ class FetchFrontend:
                     return
                 # A collapsed lead waits for registered queue headroom.
                 if not req.collapsed or not stop:
-                    self.queue.push(req.parcels)
+                    self._accept(req)
                     self.stats["windows"] += 1
                     collapsed_accept = req.collapsed
                     if collapsed_accept:

@@ -374,7 +374,7 @@ static void test_order(void)
                 old[0] = a;
                 old[7] = b;
                 break;
-            case 5: { /* cbo.inval may keep or discard the stores, dword by dword */
+            case 5: { /* This test accepts either value per dword. FROST preserves both stores. */
                 uint64_t mem[8];
                 flush_range(base, 64);
                 for (int k = 0; k < 8; k++)

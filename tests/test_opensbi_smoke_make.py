@@ -22,6 +22,23 @@ import subprocess
 import pytest
 
 
+def test_payload_stamp_tracks_counter_extensions(tmp_path: Path) -> None:
+    """The payload reads cycle, time, instret and HPM counters 9 and 10."""
+    root = Path(__file__).resolve().parents[1]
+    makefile = root / "sw/apps/opensbi_smoke/Makefile"
+    subprocess.run(
+        ["make", "-f", str(makefile), ".config.stamp"],
+        cwd=tmp_path,
+        env={"PATH": os.environ["PATH"]},
+        check=True,
+        timeout=30,
+    )
+    stamp = (tmp_path / ".config.stamp").read_text()
+    flags = stamp.split("cflags=", 1)[1].split()
+    [arch] = [flag for flag in flags if flag.startswith("-march=")]
+    assert {"zicntr", "zihpm"} <= set(arch.split("_"))
+
+
 @pytest.mark.parametrize("board,vlen", [("x3", None), ("vcu118", 128)])
 def test_parallel_image_targets_share_one_packer(
     tmp_path: Path, board: str, vlen: int | None

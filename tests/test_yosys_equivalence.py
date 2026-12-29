@@ -72,6 +72,9 @@ FRONTEND_SAT_SECONDS = 1260
 SAT_QUERY_SECONDS = 20
 SECOND_STAGE_SECONDS = 1200
 SECOND_STAGE_WORD_SECONDS = 120
+# Map at most this many observation groups together. Mapping expands each
+# reader's variable shifts and selects, including their undefined-bit logic.
+BIT_LEVEL_GROUPS = 32
 # The partitioned proof's allowances after extraction: collection and memory
 # mapping for each reader, ordinary equivalence and both SAT stages. A retry
 # runs within what the first attempt left of it.
@@ -132,6 +135,10 @@ def run_yosys(
             log.write_text(f"\nProof deadline exceeded before {name}\n")
             pytest.fail(f"{name}: proof deadline exceeded ({directory})")
         effective_timeout = min(float(timeout), remaining)
+    if effective_timeout <= 0:
+        result = "No time budget for this stage\nExit 124, elapsed 0.00s\n"
+        log.write_text(result)
+        return 124, result
 
     def limit_memory() -> None:
         resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT_BYTES, MEMORY_LIMIT_BYTES))
@@ -247,8 +254,10 @@ def elaborate(directory: Path, cases: list[str]) -> None:
     defines = " ".join(
         (RTL_OPTIONS, *(f"-I{path}" for path in sorted(runner.include_dirs)))
     )
-    sources = runner.convert_nic_sources(sources, native, defines, ELABORATION_SECONDS)
-    native_read = [f"read_verilog -sv {defines} {path}" for path in sources]
+    sources = runner.convert_sv2v_sources(sources, native, defines, ELABORATION_SECONDS)
+    # Match the full frontend workflow and elaborate the parameterizations
+    # reachable from platform_top once, during hierarchy.
+    native_read = [f"read_verilog -sv -defer {defines} {path}" for path in sources]
 
     for path, commands in (
         (native, native_read),
@@ -1466,7 +1475,9 @@ def check_interface(gold: Module, gate: Module) -> int:
 
 
 # Check and merge a flattened comparison netlist and add explicit
-# undefined-bit tracking, before a SAT stage selects its comparisons.
+# undefined-bit tracking before a SAT stage selects its comparisons. Prove
+# xprop's defined-input assertions once with the same Boolean SAT semantics
+# used for the comparisons. Their logic is independent of the transition.
 MITER_PASSES = (
     "check -assert",
     "select -assert-none t:$assert t:$assume t:$check t:$any*",
@@ -1478,6 +1489,15 @@ MITER_PASSES = (
     "setattr -unset keep",
     "opt_expr -keepdc",
     "opt_merge -keepdc",
+    "chformal -assume -assume2assert",
+    # Fold complementary input rails at bit granularity before checking them.
+    "simplemap t:$assert %ci* t:$assert %d",
+    "opt_expr -keepdc t:$assert %ci*",
+    # Include output wires so the selection names the miter even with no inputs.
+    "select -set input_checks t:$assert %ci* o:* %u",
+    "sat -verify -prove-asserts @input_checks",
+    "chformal -assert -remove",
+    "select -assert-none t:$assert t:$assume t:$check",
     "opt_clean -purge",
 )
 # Build the transition miter of two observation models.
@@ -1503,8 +1523,8 @@ def comparison_queries(
         comparison = prefix + target
         queries += [
             f"select -assert-count 1 {module}/w:{comparison}",
-            f"select -set cone {module}/w:{comparison} %ci* {module}/t:$assume %u %ci*",
-            f"sat {verify} -prove {comparison} 1 -set-assumes "
+            f"select -set cone {module}/w:{comparison} %ci*",
+            f"sat {verify} -prove {comparison} 1 "
             f"-show-inputs -show {comparison} -dump_json {witness} @cone",
         ]
     return queries
@@ -1529,26 +1549,15 @@ def sat_outcomes(log: Path, prefix: str = "cmp_") -> dict[str, str]:
     return outcomes
 
 
-def bit_level_cones(outputs: list[str], module: str) -> list[str]:
-    """Keep only the outputs' combined input cones, mapped to simplified gates.
-
-    Constant shift and select amounts fold at the bit level, and ABC merges
-    functionally equivalent nodes, before the per-output SAT queries.
-    """
-    selection = [f"select -set cone {module}/w:{outputs[0]}"]
-    selection += [
-        f"select -set cone @cone {module}/w:{output} %u" for output in outputs[1:]
-    ]
+def keep_comparisons(outputs: list[str], module: str) -> list[str]:
+    """Keep complete logic cones for a subset of comparison outputs."""
+    selected = " ".join(f"{module}/o:{output}" for output in outputs)
     return [
-        *selection,
-        f"select -set cone @cone %ci* {module}/t:$assume %u %ci*",
-        "delete @cone %n",
+        f"select -set comparisons {selected}",
+        f"select -assert-count {len(outputs)} @comparisons",
+        f"delete -output {module}/o:* @comparisons %d",
+        "setattr -unset keep",
         "opt_clean -purge",
-        "techmap",
-        "opt -fast -keepdc -noff",
-        "abc -g simple",
-        "opt_clean",
-        "check -assert",
     ]
 
 
@@ -1731,10 +1740,10 @@ def prove_observations(work: Path, case: str, gold: Module, gate: Module) -> Non
     undefined values that native read_verilog gives function results outside
     the branch that calls them, which kept eth10g_mac_rx's CRC chains from
     matching slang's; word-level queries prove those parts. Parts still open
-    use the same netlist reduced to the parts' combined cones at the bit
-    level: constant shift and select amounts fold, and ABC merges
-    functionally equivalent nodes before the same queries. Every part must
-    report a completed proof.
+    are mapped and proved in bounded-size groups. Each mapping starts
+    with only those comparisons' cones. Constant shift and select amounts
+    fold, and ABC merges functionally equivalent nodes before the same
+    queries. Every open part must reach a partition and report a completed proof.
     """
     observations: dict[str, str | list[str]] = {}
     widths = {
@@ -1803,63 +1812,98 @@ def prove_observations(work: Path, case: str, gold: Module, gate: Module) -> Non
         # The passes of the comparison miter, which flattens the same way.
         "opt_expr -keepdc -undriven",
         "opt_clean",
-        *MITER_PASSES,
     ]
-    parts = {prefix: remaining for prefix in ("ok_", "cmp_")}
-    started = time.monotonic()
-    for name, timeout, limit in (
-        ("sat_second", SAT_QUERY_SECONDS, SECOND_STAGE_WORD_SECONDS),
-        ("sat_bitlevel", None, SECOND_STAGE_SECONDS),
-    ):
-        limit = min(limit, SECOND_STAGE_SECONDS - round(time.monotonic() - started))
-        if timeout and limit <= 0:
-            continue
+
+    def compare_parts(
+        name: str, parts: dict[str, list[str]], limit: int, *, bit_level: bool
+    ) -> dict[str, list[str]]:
+        prune, mapping = [], []
+        if bit_level:
+            outputs = [prefix + target for prefix in parts for target in parts[prefix]]
+            prune = keep_comparisons(outputs, top)
+            mapping = [
+                "wreduce -keepdc",
+                "opt_expr -keepdc",
+                "techmap",
+                "opt -fast -keepdc -noff",
+                "abc -g simple",
+                "opt_clean",
+                "check -assert",
+            ]
         queries = [
             query
             for prefix, targets in parts.items()
             for query in comparison_queries(
-                targets, witness, timeout, prefix=prefix, module=top
+                targets,
+                witness,
+                None if bit_level else SAT_QUERY_SECONDS,
+                prefix=prefix,
+                module=top,
             )
         ]
-        if timeout is None:
-            outputs = [prefix + target for prefix in parts for target in parts[prefix]]
-            queries = [*bit_level_cones(outputs, top), *queries]
         status, tail = run_yosys(
             work,
             name,
-            [*netlist, *queries],
+            [*netlist, *prune, *MITER_PASSES, *mapping, *queries],
             work,
-            max(limit, 1),
+            limit,
         )
         proven = {
             prefix: sat_outcomes(work / f"{name}.log", prefix) for prefix in parts
         }
-        if (
-            status not in ((0, 124) if timeout else (0,))
-            or any("fail" in outcomes.values() for outcomes in proven.values())
-            or (
-                timeout is None
-                and any(
-                    proven[prefix].get(target) != "pass"
-                    for prefix, targets in parts.items()
-                    for target in targets
-                )
-            )
-        ):
-            level = "word-level" if timeout else "bit-level"
-            pytest.fail(
-                f"{case}: unproven transition equivalence; {level} second-stage SAT "
-                f"exit {status} ({work}):\n{tail}"
-            )
-        parts = {
+        open_parts = {
             prefix: [
                 target for target in targets if proven[prefix].get(target) != "pass"
             ]
             for prefix, targets in parts.items()
         }
-        parts = {prefix: targets for prefix, targets in parts.items() if targets}
-        if not parts:
-            return
+        if (
+            status not in ((0,) if bit_level else (0, 124))
+            or any("fail" in outcomes.values() for outcomes in proven.values())
+            or (bit_level and any(open_parts.values()))
+        ):
+            level = "bit-level" if bit_level else "word-level"
+            pytest.fail(
+                f"{case}: unproven transition equivalence; {level} second-stage SAT "
+                f"exit {status} ({work / name}):\n{tail}"
+            )
+        return open_parts
+
+    parts = {prefix: remaining for prefix in ("ok_", "cmp_")}
+    started = time.monotonic()
+    word_limit = min(SECOND_STAGE_WORD_SECONDS, SECOND_STAGE_SECONDS)
+    if word_limit > 0:
+        parts = compare_parts("sat_second", parts, word_limit, bit_level=False)
+
+    def observation_order(target: str) -> tuple[str, int]:
+        names = observations[target]
+        first = names if isinstance(names, str) else names[0]
+        prefix, _, offset = first.rpartition("_")
+        if prefix == "frost_state_d" and offset.isdecimal():
+            return prefix, int(offset)
+        return first, 0
+
+    # Consecutive words of one register can share the same wide cone.
+    pending = sorted(set().union(*parts.values()), key=observation_order)
+    compared: set[tuple[str, str]] = set()
+    for offset in range(0, len(pending), BIT_LEVEL_GROUPS):
+        limit = SECOND_STAGE_SECONDS - round(time.monotonic() - started)
+        if limit <= 0:
+            pytest.fail(
+                f"{case}: bit-level second-stage SAT deadline exceeded ({work})"
+            )
+        group_targets = set(pending[offset : offset + BIT_LEVEL_GROUPS])
+        chunk = {
+            prefix: [target for target in targets if target in group_targets]
+            for prefix, targets in parts.items()
+        }
+        name = (
+            f"sat_bitlevel_{offset // BIT_LEVEL_GROUPS}" if offset else "sat_bitlevel"
+        )
+        compare_parts(name, chunk, limit, bit_level=True)
+        compared.update((p, t) for p, ts in chunk.items() for t in ts)
+    if compared != {(p, t) for p, ts in parts.items() for t in ts}:
+        pytest.fail(f"{case}: bit-level stage skipped comparisons ({work})")
 
 
 def _logged_frontends(log: Path) -> set[str]:

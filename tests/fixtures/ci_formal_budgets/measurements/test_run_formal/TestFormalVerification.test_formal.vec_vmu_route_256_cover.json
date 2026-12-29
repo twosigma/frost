@@ -1,0 +1,14 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vmu_route_256_cover]": {
+    "seconds": 88.674,
+    "source": "local-formal-cpu",
+    "memory_peak_bytes": 2808115200,
+    "observations": [
+      {
+        "seconds": 91.493,
+        "source": "local-formal-cpu",
+        "memory_peak_bytes": 3496652800
+      }
+    ]
+  }
+}

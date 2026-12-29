@@ -1,0 +1,158 @@
+[tasks]
+line32_prove line32 safety
+line64_prove line64 safety
+line64_train_cover line64 train witness
+line64_put_cover line64 put witness
+line64_twin_cover line64 twin witness
+line64_sc_cover line64 sc witness
+line32_train_cover line32 train witness
+line32_put_cover line32 put witness
+line32_sc_cover line32 sc witness
+
+[options]
+safety: mode prove
+safety: depth 3
+witness: mode cover
+witness: depth 160
+witness: vcd_sim on
+timeout 600
+
+[engines]
+safety: smtbmc boolector
+witness: btor btormc
+
+[script]
+train: verilog_defines -D GRANT_LINE_TRAIN
+put: verilog_defines -D GRANT_LINE_PUT
+sc: verilog_defines -D GRANT_LINE_SC
+read -sv coherence_read_stream.sv cache_perf_pkg.sv coherence_pkg.sv
+read -formal -sv coherence_request_endpoint.sv
+read -sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv
+safety: read -formal -sv -D STREAM_UNBOUNDED_PROOF -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF -D GRANT_OWNER_PROOF -D GRANT_LINE_PROOF -D GRANT_LINE_HISTORY -D GRANT_LINE_INDUCTION coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+witness: read -formal -sv -D STREAM_UNBOUNDED_PROOF -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF -D GRANT_OWNER_PROOF -D GRANT_LINE_PROOF -D GRANT_LINE_HISTORY -D GRANT_LINE_SEQUENCE coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d.sv
+read -sv -D GRANT_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF -D GRANT_LINE_PROOF coherence_store_buffer.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv
+# Stream prefetching, cbo.zero writes and full-line stores together, with
+# eight request endpoints. Only the cover tasks drive a schedule.
+line64: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set STORE_RECORDS 8 -set STREAM_PREFETCH 1 -set ZERO_LINE 1 -set FULL_LINE 1 coherence_l1d
+line32: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set STORE_RECORDS 8 -set HOME_LINE_BYTES 32 -set STREAM_PREFETCH 1 -set ZERO_LINE 1 -set FULL_LINE 1 coherence_l1d
+hierarchy -top coherence_l1d
+script free_undefined.ys
+prep -flatten -top coherence_l1d
+select -assert-min 162 t:$check r:FLAVOR=assert %i
+select -assert-count 1 c:p39_pf_image t:$check %i r:FLAVOR=assert %i
+delete -output w:*
+safety:
+select -assert-count 7 c:*coherence_l1d_line_properties.svh* t:$check %i r:FLAVOR=assert %i
+# coherence_l1d_grant_line has the same parameters and interface contract.
+# For 32-byte lines, owned_prove_32 supplies the owner facts, and
+# snapshot_prove_32 the other two. For 64-byte lines owned_prove supplies
+# the owner facts and active_sticky, and records_prove supplies ep_meta_6.
+select -assert-count 5 c:p_owned_phase c:p_owned_install c:p_owned_pending c:p_snap_active_sticky c:p_snap_ep_meta_6 %u %u %u %u t:$check %i r:FLAVOR=assert %i
+chformal -assert2assume c:p_owned_phase c:p_owned_install c:p_owned_pending c:p_snap_active_sticky c:p_snap_ep_meta_6
+chformal -assert -remove t:$check r:FLAVOR=assert %i c:p39_* c:*coherence_l1d_line_properties.svh* %u %d
+select -assert-count 11 t:$check r:FLAVOR=assert %i
+chformal -cover -remove
+--
+witness:
+chformal -assert -remove
+line64_train_cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c39_train_* %d
+line64_train_cover: select -assert-count 2 t:$check r:FLAVOR=cover %i
+line64_put_cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c39_put_* %d
+line64_put_cover: select -assert-count 3 t:$check r:FLAVOR=cover %i
+line64_twin_cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c39_twin_* %d
+line64_twin_cover: select -assert-count 4 t:$check r:FLAVOR=cover %i
+line64_sc_cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c39_sc_* %d
+line64_sc_cover: select -assert-count 1 t:$check r:FLAVOR=cover %i
+line32_train_cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c39_train_* %d
+line32_train_cover: select -assert-count 1 t:$check r:FLAVOR=cover %i
+line32_put_cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c39_put_* %d
+line32_put_cover: select -assert-count 3 t:$check r:FLAVOR=cover %i
+line32_sc_cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c39_sc_* %d
+line32_sc_cover: select -assert-count 1 t:$check r:FLAVOR=cover %i
+delete -input w:i_rst w:i_fatal_stop w:i_read_valid w:i_read_id w:i_read_kind w:i_read_size w:i_read_tag
+delete -input w:i_address w:i_read_ready w:i_write_mask w:i_write_data w:i_write_atomic w:i_write_sc w:i_write_zero
+delete -input w:i_write_more w:i_next_same w:i_write_tag w:i_atomic_protected w:i_sc_valid w:i_sc_address w:i_sc_size
+delete -input w:i_sc_tag w:i_sc_commit w:i_sc_result_ready w:i_reservation_valid w:i_reservation_addr w:i_reservation_size w:i_maint_valid
+delete -input w:i_maint_line w:i_maint_address w:i_cut_admit_ready w:i_cut_admit_clean w:i_cut_inval_done w:i_d_ready w:i_p_valid
+delete -input w:i_p w:i_r_ready w:i_w_ready w:i_wa_valid w:i_wa w:i_g_valid w:i_g
+delete -input w:i_c_ready w:i_u_valid w:i_u
+connect -set i_rst reset39
+connect -set i_fatal_stop 1'b0
+connect -set i_read_valid read_offer39
+connect -set i_read_id id39
+connect -set i_read_kind 2'd0
+connect -set i_read_size 3'd3
+connect -set i_read_tag 2'd0
+connect -set i_address address39
+connect -set i_read_ready 1'b1
+connect -set i_write_mask mask39
+connect -set i_write_data 64'hce55de1e
+connect -set i_write_atomic 1'b0
+connect -set i_write_sc 1'b0
+connect -set i_write_zero is_zero39
+connect -set i_write_more more39
+connect -set i_next_same 1'b0
+connect -set i_write_tag 2'd0
+connect -set i_atomic_protected 1'b1
+connect -set i_sc_valid sc_offer39
+connect -set i_sc_address 32'h80000000
+connect -set i_sc_size 3'd3
+connect -set i_sc_tag 2'd0
+connect -set i_sc_commit 1'b0
+connect -set i_sc_result_ready 1'b1
+connect -set i_reservation_valid 1'b1
+connect -set i_reservation_addr 32'h80000000
+connect -set i_reservation_size 3'd3
+connect -set i_maint_valid 1'b0
+connect -set i_maint_line 1'b0
+connect -set i_maint_address 32'd0
+connect -set i_cut_admit_ready 1'b1
+connect -set i_cut_admit_clean 1'b1
+connect -set i_cut_inval_done 1'b1
+connect -set i_d_ready 8'hff
+connect -set i_p_valid probe39
+connect -set i_p probe_data39
+connect -set i_r_ready 1'b1
+connect -set i_w_ready 1'b1
+connect -set i_wa_valid ack39
+connect -set i_wa ack_data39
+connect -set i_g_valid g_valid39
+connect -set i_g payload39
+connect -set i_c_ready 8'hff
+connect -set i_u_valid u_valid39
+connect -set i_u release39
+--
+setattr -unset keep
+opt_clean -purge
+memory_map -keepdc
+opt -keepdc
+setundef -anyseq
+opt_clean -purge
+check -assert
+
+[files]
+coherence_history_inputs.svh
+../hw/rtl/lib/cache/coherence_l2_index.svh
+coherence_l1d_grant_schedule.svh
+coherence_l1d_grant_properties.svh
+coherence_l1d_line_properties.svh
+../hw/rtl/lib/cache/coherence_read_stream.sv
+../hw/rtl/lib/ram/sdp_block_ram.sv
+../hw/rtl/lib/ram/sdp_packed_tag_uram.sv
+../hw/rtl/lib/ram/sdp_ram_byte_en.sv
+../hw/rtl/lib/cache/coherence_pkg.sv
+../hw/rtl/lib/cache/coherence_types.svh
+../hw/rtl/lib/cache/coherence_array.sv
+../hw/rtl/lib/cache/coherence_request_endpoint.sv
+../hw/rtl/lib/cache/coherence_put_endpoint.sv
+../hw/rtl/lib/cache/coherence_l1d_page_filter.sv
+../hw/rtl/lib/cache/coherence_l1d.sv
+../hw/rtl/lib/cache/coherence_read_owners.sv
+../hw/rtl/lib/cache/coherence_miss_credit.sv
+../hw/rtl/lib/cache/coherence_read_flags.sv
+../hw/rtl/lib/cache/coherence_grant_select.sv
+../hw/rtl/lib/cache/coherence_read_select.sv
+../hw/rtl/lib/cache/coherence_read_payload.sv
+../hw/rtl/lib/cache/cache_perf_pkg.sv
+../hw/rtl/lib/cache/coherence_store_buffer.sv
+free_undefined.ys

@@ -14,8 +14,8 @@
 
 """Register Alias Table unit tests.
 
-Tests drive the RAT through RATInterface and use RATModel for expected
-lookups. Random tests compare the final state with the model.
+Tests drive RATInterface and compare lookups with RATModel or a list of
+surviving writers. Random tests compare the final state with RATModel.
 
 Usage (from repository root, through the pinned tools):
     ./scripts/frost.py cocotb register_alias_table
@@ -23,7 +23,7 @@ Usage (from repository root, through the pinned tools):
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import RisingEdge, FallingEdge
+from cocotb.triggers import RisingEdge, FallingEdge, Timer
 from typing import Any
 import random
 
@@ -1477,7 +1477,7 @@ async def test_checkpoint_save_for_slot2_overlays_slot1_rename(dut: Any) -> None
         ras_valid_count=2,
         for_slot2=True,
     )
-    model.checkpoint_save(0, 4, 1, 2, overlay_rename=(0, 5, 3))
+    model.checkpoint_save(0, 4, 1, 2, overlay_rename=(0, 5, 3), link_reg=6)
     model.rename(0, 5, 3)
     model.rename(0, 6, 4)
     await RisingEdge(dut_if.clock)
@@ -1497,7 +1497,9 @@ async def test_checkpoint_save_for_slot2_overlays_slot1_rename(dut: Any) -> None
     await RisingEdge(dut_if.clock)
     await FallingEdge(dut_if.clock)
     dut_if.clear_checkpoint_restore()
-    model.checkpoint_restore(0)
+    model.checkpoint_restore(
+        0, dut_if.rob_entry_valid_mask, dut_if.rob_entry_epoch_mask
+    )
 
     dut_if.set_int_src1(5, 0)
     await RisingEdge(dut_if.clock)
@@ -1509,6 +1511,7 @@ async def test_checkpoint_save_for_slot2_overlays_slot1_rename(dut: Any) -> None
     dut_if.set_int_src1(6, 0)
     await RisingEdge(dut_if.clock)
     result = dut_if.read_int_src1()
+    check_lookup(result, model.lookup_int(6, 0), "slot-2 link")
     assert result.renamed and result.tag == 4, "x6 should map back to the live branch"
 
     dut_if.set_int_src1(7, 0)
@@ -1518,7 +1521,146 @@ async def test_checkpoint_save_for_slot2_overlays_slot1_rename(dut: Any) -> None
     check_lookup(result, expected, "INT x7 after slot-2 checkpoint restore")
     assert not result.renamed, "x7 should not survive slot-2 restore"
 
+    # Keep the tag valid but change the generation. Neither the old link
+    # nor the snapshot of older producers belongs to the new owner.
+    await FallingEdge(dut_if.clock)
+    dut_if.set_rob_entry_epoch_mask(dut_if.rob_entry_epoch_mask ^ (1 << 4))
+    dut_if.drive_checkpoint_restore(0)
+    await RisingEdge(dut_if.clock)
+    await FallingEdge(dut_if.clock)
+    dut_if.clear_checkpoint_restore()
+    model.checkpoint_restore(
+        0, dut_if.rob_entry_valid_mask, dut_if.rob_entry_epoch_mask
+    )
+    for reg in (5, 6):
+        dut_if.set_int_src1(reg, 0)
+        await RisingEdge(dut_if.clock)
+        result = dut_if.read_int_src1()
+        check_lookup(result, model.lookup_int(reg, 0), f"stale checkpoint x{reg}")
+        assert not result.renamed
+
     cocotb.log.info("=== Test Passed ===")
+
+
+@cocotb.test()
+@cocotb.parametrize(link=[1, 9])
+async def test_nested_restore_across_full_rob(dut: Any, link: int) -> None:
+    """Rebuild both maps from surviving instructions, including a slot-2 link."""
+    port, _ = await setup_test(dut)
+    # Begin after tags 0..26 have retired. The instruction list alone
+    # determines the expected mappings. Epochs only drive the ROB inputs.
+    live: list[tuple[int, str]] = []
+    tail = 27
+    epochs = (1 << tail) - 1
+
+    def drive_rob() -> None:
+        """Replace the interface's synthetic ROB with the circular history."""
+        dut.i_rob_entry_valid.value = sum(1 << tag for tag, _ in live)
+        dut.i_rob_entry_epoch.value = epochs
+        dut.i_rob_head_tag.value = live[0][0] if live else tail
+
+    async def pair(a: str, b: str, branch: int | None = None) -> None:
+        nonlocal epochs, tail
+        tags = (tail, (tail + 1) % 32)
+        if branch is not None:
+            assert port.checkpoint_available
+            port.drive_checkpoint_save(
+                port.checkpoint_alloc_id, tags[branch], for_slot2=branch == 1
+            )
+        for dest, tag, rename in zip(
+            (a, b), tags, (port.drive_rename, port.drive_rename_2), strict=True
+        ):
+            if dest:
+                rename(int(dest.startswith("f")), int(dest[1:]), tag)
+        await port.step()
+        port.clear_checkpoint_save()
+        port.clear_rename()
+        port.clear_rename_2()
+        live.extend(((tags[0], a), (tags[1], b)))
+        epochs ^= (1 << tags[0]) | (1 << tags[1])
+        tail = (tail + 2) % 32
+        drive_rob()
+
+    async def check_map() -> None:
+        writers = {dest: tag for tag, dest in live if dest}
+        for file, reg, drive, read in (
+            ("x", 1, port.set_int_src1, port.read_int_src1),
+            ("x", 4, port.set_int_src1, port.read_int_src1),
+            ("x", 5, port.set_int_src2, port.read_int_src2),
+            ("x", 7, port.set_int_src2, port.read_int_src2),
+            ("x", 9, port.set_int_src1_2, port.read_int_src1_2),
+            ("x", 12, port.set_int_src2_2, port.read_int_src2_2),
+            ("f", 0, port.set_fp_src3_2, port.read_fp_src3_2),
+        ):
+            drive(reg, MASK64 - reg)
+            await Timer(100, unit="ps")
+            result = read()
+            name = f"{file}{reg}"
+            assert result.renamed == (name in writers), (name, result, writers)
+            if result.renamed:
+                assert result.tag == writers[name], (name, result, writers)
+            assert result.value == MASK64 - reg
+
+    async def recover(checkpoint: int, owner: int) -> None:
+        nonlocal tail
+        port.drive_checkpoint_restore(checkpoint)
+        await port.step()
+        port.clear_checkpoint_restore()
+        # The map changes one edge before the ROB drops the wrong path.
+        drive_rob()
+        while live[-1][0] != owner:
+            live.pop()
+        await check_map()
+        port.drive_checkpoint_free(checkpoint)
+        await port.step()
+        port.clear_checkpoint_free()
+        tail = (owner + 1) % 32
+        drive_rob()
+        await check_map()
+
+    drive_rob()
+    await pair("x7", "f0")
+    await pair("x1", "x9")
+    await pair("x9", f"x{link}", branch=1)  # tags 31 and 0
+    await pair("x9", "f0")
+    await pair("", "x1", branch=0)  # branch 3 and its fall-through
+    await pair("x9", "f0")
+    await check_map()
+
+    # Retire x7, then fill through tag 27 with an unrelated writer.
+    # Both snapshots still contain the original x7 producer.
+    live.pop(0)
+    drive_rob()
+    port.drive_commit(27, 0, 7)
+    await port.step()
+    port.clear_commit()
+    drive_rob()
+    for _ in range(10):
+        await pair("x4", "x5")
+    port.drive_rename(0, 12, 27)
+    await port.step()
+    port.clear_rename()
+    live.append((27, "x12"))
+    epochs ^= 1 << 27
+    tail = 28
+    drive_rob()
+    assert len(live) == 32
+    await check_map()
+
+    await recover(1, 3)
+    await pair("x1", "x9")  # reuse the first discarded tags
+    await pair("f0", "x7")
+
+    # Refill all the way to 27 a second time. Its epoch now matches
+    # the outer snapshot again, so only program order can reject this
+    # younger x12 as a stale producer of x7.
+    for _ in range(9):
+        await pair("x4", "x5")
+    await pair("x4", "x12")
+    assert len(live) == 32 and live[-1][0] == 27 and epochs & (1 << 27)
+    await check_map()
+    await recover(0, 0)
+    assert port.checkpoint_alloc_id == 0
 
 
 @cocotb.test()

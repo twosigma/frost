@@ -39,8 +39,8 @@ valid bit, a generation bit, and the 5-bit tag. The active RATs stay in
 flip-flops because they need parallel lookup, per-entry commit clear, and a
 bulk overwrite on restore.
 
-A conditional branch in slot 1 saves the live map before its fall-through
-partner renames a destination. A misprediction restores the older mapping
+A conditional branch or linkless jump in slot 1 saves the live map before
+its partner renames a destination on the predicted path. A misprediction restores the older mapping
 if its producer is still live, or the architectural register otherwise.
 
 If slot 2 is the branch or jump that takes the checkpoint, the snapshot
@@ -91,9 +91,12 @@ checkpoint in use after a commit-time recovery that empties the ROB.
 ## Verification
 
 The `register_alias_table` cocotb target covers two-slot renaming and commit,
-checkpoint management, flushes, and x0. The `register_alias_table` formal
-target checks rename and commit-clear transitions, reset and flush behavior,
-and the x0 invariant, and `rat_checkpoint_restore` proves active and
+checkpoint management, flushes, and x0. A nested recovery test rebuilds
+the maps from surviving writers across two fills of the ROB. A retired tag
+is reused twice, so its epoch matches the original producer again and only
+its age rejects it. One jump writes the same register as its partner.
+The `register_alias_table` formal target checks rename and commit-clear
+transitions, reset and flush behavior, and the x0 invariant, and `rat_checkpoint_restore` proves active and
 checkpointed INT and FP lookups, saves for both branch positions, epoch-filtered
 restores, and checkpoint-pool allocation unbounded against a 32-entry ROB
 instruction-sequence oracle.

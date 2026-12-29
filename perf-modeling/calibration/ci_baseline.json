@@ -5,11 +5,19 @@
   "model_workload": "coremark_bram",
   "model_seed": 11,
   "model_config": {
+    "int_rs_age_branch_sched": true,
+    "int_rs_b2b_port1": true,
+    "int_rs_issue2_window": 16,
+    "store_queue_entries": 16,
     "l0_cache_depth": 512,
     "local_load_pipeline_cycles": 8,
     "soc.local_turnaround_cycles": 1
   },
   "model_config_sources": {
+    "int_rs_age_branch_sched": "RTL: tomasulo_wrapper.sv u_int_rs sets AGE_BRANCH_SCHED.",
+    "int_rs_b2b_port1": "RTL: tomasulo_wrapper.sv u_int_rs sets B2B_PORT1 from INT_B2B_WAKEUP.",
+    "int_rs_issue2_window": "RTL: tomasulo_wrapper.sv u_int_rs overrides ISSUE2_WINDOW with INT_RS_DEPTH (riscv_pkg::IntRsDepth).",
+    "store_queue_entries": "RTL: riscv_pkg::SqDepth.",
     "l0_cache_depth": "RTL: riscv_pkg::NormalLqL0Depth, which platform_top.sv passes when normal-memory caching is on",
     "local_load_pipeline_cycles": "RTL dependent BRAM alias chase: 8026 cycles / 800 loads (10 per load), minus 2 cycles of soc_top.sv fast_bram port service; residual stages do not hold the local port.",
     "soc.local_turnaround_cycles": "RTL soc_top.sv local_resp_valid handshake changes local_state_q from 3 to 0 before the next local_ready acceptance."
@@ -22,43 +30,43 @@
   ],
   "ipc_tolerance": 0.1,
   "rtl": {
-    "commit": "200f339eaf5996a5510cf4e0d96adbd4c22e576c",
-    "cycles": 200797,
+    "commit": "58dd3eaa27b263fee36f75f4b228ece9d266235b",
+    "cycles": 154872,
     "retired_uops": 226801,
-    "dispatched_uops": 239424,
-    "ipc": 1.1295039268514968,
+    "dispatched_uops": 234966,
+    "ipc": 1.4644416033886047,
     "event_counts": {
-      "axi_request": 11674,
-      "axi_response": 11673,
-      "dispatch": 139422,
+      "axi_request": 11661,
+      "axi_response": 11658,
+      "dispatch": 128614,
       "meta": 1,
-      "retire": 128459
+      "retire": 128024
     }
   },
   "model": {
-    "cycles": 190556,
+    "cycles": 153490,
     "retired_uops": 226801,
-    "ipc": 1.1902065534541026
+    "ipc": 1.4776272069841683
   },
-  "ipc_delta": 0.053742731795377585,
+  "ipc_delta": 0.009003843898625297,
   "instruction_stream": {
-    "sha256": "bb0ee652c46d5fe32bc903f53c977bb65ea1c1a49f2b27953b42f4ad102a61f6",
+    "sha256": "cc260641a2814e5fb73ded22837aa67f3bc30ce6a1c78af2d65191a02f199955",
     "schema": "frost-instructions-v1",
     "benchmark": "coremark",
-    "rtl_commit": "200f339eaf5996a5510cf4e0d96adbd4c22e576c",
+    "rtl_commit": "58dd3eaa27b263fee36f75f4b228ece9d266235b",
     "memory_tier": "bram",
-    "start_pc": 23684,
-    "stop_pc": 23688,
+    "start_pc": 23692,
+    "stop_pc": 23696,
     "run_number": 1,
     "artifacts": {
-      "sw.elf_sha256": "0057d9d36f71d0a4127d778d160641e844aa7a910ff777fb89ccfcf63a475375",
-      "sw.bin_sha256": "d302c201b8c51254daa87617b5274564785d57b7d13c2171d249183feaa26abd"
+      "sw.elf_sha256": "6191d70ec00925926cd3d9c161bfd13624784284d83a6ad8ca8fc1c86632261c",
+      "sw.bin_sha256": "0e2d49300f89f5b234d9a1660bd3ee7d0d725ea1539443085a9ba56b42c22a95"
     },
     "instructions": 226801
   },
   "replay_sources": {
-    "frost_perf_model.py": "dd514422848045fc3368082132a70b365d18c1f42a751506bd8d21d248b304de",
-    "fetch_frontend.py": "163cc791719d4b3afb441d506f7894a1fd261ecb26c4948e18bd5446cc401528",
-    "instruction_stream.py": "49c935a2358258e1128567dada39c7a0660302f1574062b457fe8f81d48a987e"
+    "frost_perf_model.py": "d20d44f9ad06c38b3d428e4b8a4fce6290a56a1ed9eefc8c793b67c5e42a5b76",
+    "fetch_frontend.py": "a04759081d218400d0c50368379cf7ba8a9b58b516be32392c78b395d0b584db",
+    "instruction_stream.py": "d09f86a46b73970f98607f0f6715d524c598162f6a5aaa6dec1384687a9456de"
   }
 }

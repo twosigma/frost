@@ -7,34 +7,19 @@ The later sections give the detail.
 
 ## Current state
 
-The hardware described here is built with default feature switches. These
-include `FROST_ZFBFMIN=1`, `FROST_VECTOR_ZVFBFMIN=1`, `FROST_VECTOR_ZVFBFWMA=1`,
-`FROST_VECTOR_ZVFH=1`, hardware misaligned access on the VCU118 and the RTL
-setting `FROST_VECTOR_DOT4=1` for the packed dot products.
-
 FROST is a single-hart, two-wide out-of-order RV64GCB core with Sv39 virtual
-memory, machine, supervisor and user modes, and the RVV 1.0 vector extension.
-The [README](README.md#supported-risc-v-extensions) lists the supported
-extensions and the [profile strings](README.md#profile-strings).
-
-The X3 has VLEN 256 and can be built without the vector unit (`--no-vector`).
-The VCU118 is scalar by default, and its `--vector` build takes VLEN 128, 256
-or 512. Vector builds include `Zvfh`, `Zvbc`, the `Zvkng` and `Zvknc`
-cryptography suites and the draft `Zvdot4a8i` integer dot products, which
-device trees do not advertise by default.
-
-Misaligned loads and stores in cached memory run in hardware. The core
-implements the `Zicbom`, `Zicbop` and `Zicboz` cache-block extensions, scalar
-`Zfh`, `Zbc`, `Zbkb` and `Zbkc`, AIA (`Smaia`, `Ssaia`), state enables,
-`Sscofpmf`, pointer masking (`Ssnpm`, `Supm`), `Svpbmt` (with the VCU118's
-uncached DDR alias above 4 GiB) and `Svvptc`. BF16 (`Zfbfmin`, and on vector
-builds `Zvfbfmin` and `Zvfbfwma`) is on by default, with `=0` build opt-outs.
+memory. See the [ISA extensions](README.md#supported-risc-v-extensions)
+and [profile strings](README.md#profile-strings). The
+[FPGA build guide](fpga/README.md#vector-and-floating-point-switches) lists
+the scalar and vector configurations and their default switches.
+The [matrix guide](hw/rtl/cpu_and_mem/cpu/vector/README.md#integrated-matrix-extension-switches-and-vtype-state)
+describes the default Zvvm support at VLEN 128, 256 and 512.
 
 The SoC has a coherent 10GbE NIC, and Debian 13 boots from an NFS root. A
 [standalone C++ Verilator runner](hw/sim/native/README.md) simulates the RTL
 and has a demo container. A
 [two-hart coherence protocol model](verif/smp/model/README.md) checks the
-rules that a shared home has to keep. CI splits the formal proofs into 76 jobs
+rules that a shared home has to keep. CI splits formal proofs across jobs
 and reuses passing simulation and proof results whose inputs are unchanged.
 
 ## Near-term work
@@ -53,18 +38,40 @@ and reuses passing simulation and proof results whose inputs are unchanged.
   described under
   [RVA23 profile and the vector extension](#rva23-profile-and-the-vector-extension).
 
+### Vector unit for language-model inference
+
+Inference with quantized weights sets the order of the next vector work. Until
+RVY is integrated, these steps leave the caches, MMU and load-store path as they
+are. Keep matrix tiles in the vector registers and use the existing vector
+load/store path for all tile loads and stores.
+
+1. Measure first. For `Q4_0` and `Q8_0` at VLEN 256 and 512, report useful 8-bit
+   integer multiply-accumulates per cycle next to
+   [tokens per second](#cpu-integrated-ai-isa).
+2. Give VLEN 512 the same support as VLEN 256. Floating-point read-ahead,
+   BF16 read-ahead and paired dot/FP execution now work at VLEN 512 as well
+   as VLEN 256, with hosted VLEN 512 proofs and simulations in CI. Close
+   the remaining boot-image gaps. All three vector widths support `Zvvm`.
+3. Let the integer multiply lanes grow with VLEN. VLEN 512 now defaults to
+   eight 64-bit integer multiply lanes (with `FROST_VEC_MUL_LANES=4` kept
+   as a reduced-area option).
+4. [Model two memory channels](#memory-system) with 16 to 48 outstanding reads.
+   Any hardware changes for a second memory channel must wait until RVY is
+   integrated.
+5. Measure `Zvvi4i32mm` on four-bit weights and compare with packed dots.
+
+The [FP lane choice](docs/vector_fp_lanes.md) lets VCU118 use two lanes
+by default to save space while X3 keeps four.
+
+If the measurements support it, a second dot-product pipeline and a larger
+multiply array for `Zvvm` come next. Both would read from and write to the
+vector registers.
+
 ### ISA alignment
 
-- Advertise `Zvdot4a8i` (draft 0.7, formerly `Zvqdotq`) in device trees by
-  default and add conformance tests.
-- Add the scalar crossbar permutations (`Zbkx`).
-- Add the Integrated Matrix Extension (IME),
-  [`Zvvm` 0.9.0](https://github.com/riscv/integrated-matrix-extension/tree/v0.9.0):
-  the `Zvvi4i32mm`, `Zvvi8i32mm`, `Zvvi16i32mm` and `Zvvbf16fp32mm` matrix
-  multiply-accumulates, the `Zvvmtls` tile loads and stores and the
-  `Zvvmttls` transposing tile loads and stores. Tiles stay in the vector
-  register file and move through the vector load/store path, so that RVY
-  capability checks apply to them.
+- Extend the conformance tests for `Zvdot4a8i` (draft 0.7).
+- Check tile loads and stores against RVY capability bounds and permissions
+  when integrating RVY with vector memory.
 
 ### RVY (CHERI) integration
 
@@ -100,9 +107,11 @@ will be limited to them.
 The following wait for RVY integration, so that the units they add or rewrite
 support capabilities from the start.
 
-- A second hart ([SMP](#smp)), the proposed next major architecture step after
-  RVY. It is subject to a single-hart checkpoint at which performance work,
-  cleanup, CI and closure at the target clock are complete.
+- A second hart, the proposed next major architecture step after RVY. Work on
+  it does not start until RVY has landed and the single-hart checkpoint—with
+  performance work, cleanup, CI and closure at the target clock—is complete.
+  Whether to proceed, and in what form, is
+  [decided at that checkpoint](#second-hart).
 - Three-wide superscalar issue.
 - Major restructuring of the caches, MMU or load-store path.
 
@@ -110,10 +119,11 @@ support capabilities from the start.
 
 Qualify the [profile strings](README.md#profile-strings) on the X3 with default
 feature switches: RVA23U64 for user mode, and RVB23S64 with the vector and
-other options for supervisor mode. The supervisor strings cover every RVA23S64
-requirement except `Sha`, the augmented hypervisor extension, which includes H
-and its companion requirements. FROST implements `Ssstateen`, one of those
-requirements, separately.
+other options for supervisor mode. The supervisor target covers the non-H
+requirements of RVA23S64. Full RVA23S64 also requires `henvcfg.PMM` for
+`Ssnpm` and the augmented hypervisor extension `Sha`. FROST implements the
+supervisor controls for pointer masking and state enables. It lacks H and
+the corresponding hypervisor CSRs.
 Extend floating-point, vector, privilege and profile-property coverage and
 check Zkt and Zvkt through whole-core scheduling, retirement and dependent use.
 Use the [profile inventory](verif/targets/rva23_non_h.json) and the
@@ -146,24 +156,25 @@ Check the shared-memory contracts on the real X3 hierarchy.
 - Check publication of dirty page tables to instruction and data walkers
   after the required fences, including ASID and global matches, NAPOT
   subpages, stale responses, PMA and A/D failures, and invalid-to-valid
-  visibility. Extend the checks to remote instruction synchronization,
-  shootdowns and inter-hart interference during two-hart bring-up.
+  visibility. If a second hart proceeds, extend the applicable checks to remote
+  instruction synchronization, shootdowns and inter-hart interference during
+  bring-up.
 
-The optional work includes SM3 and SM4 for `Zvksg` and reserved-encoding and
-contained-trap qualification for `Ssstrict`;
-[ISA alignment](#isa-alignment) covers BF16. Other optional choices
-are `Zabha`, `Zacas`, `Ziccamoc`, `Zama16b`, `Zicfilp`, `Zicfiss`, `Sv48`,
-`Sv57`, `Zkr`, `Svadu`, `Sdtrig`, and `Sspm`.
+Optional profile work includes SM3 and SM4 for `Zvksg` and reserved-encoding
+and contained-trap qualification for `Ssstrict`. Other optional choices are
+`Zabha`, `Zacas`, `Ziccamoc`, `Zama16b`, `Zicfilp`, `Zicfiss`, `Sv48`, `Sv57`,
+`Zkr`, `Svadu`, `Sdtrig` and `Sspm`.
 
 Svpbmt: NC and IO mappings over DDR reach it through an alias region, which
 takes physical addresses outside the PMA map (on the VCU118, a 33rd address
 bit). An internal uncached attribute that keeps the real address would remove
 the alias and that cost; it is deferred.
 
-Cached vector reads train the L2 stream prefetcher. Improve the vector memory
-path with paired 64-byte transfers within one authorized command, full-line
-store allocation without fetching old data, and a filter at the home that skips
-L1D read probes on a proved absence (by default the L1D's own
+Cached vector reads train the L2 stream prefetcher. Once RVY is integrated,
+improve the vector memory path with paired 64-byte transfers within one
+authorized command, full-line store allocation without fetching old data, and a
+filter at the home that skips L1D read probes on a proved absence (by default
+the L1D's own
 [probe page filter](hw/rtl/lib/cache/README.md#probe-page-filter) already
 answers eligible probes for absent pages without an array lookup).
 Keep the 32-byte fallback and preserve ordering and partial faults in paired
@@ -183,10 +194,10 @@ or beat cycles by total lane or beat capacity over the full loop window
 (per-cycle capacity times loop cycles). Include inter-group serialization
 and final drain stalls in the window.
 
-Widen the integer datapath, pipeline admission for auxiliary integer and
-cryptographic operations that wait for an idle engine, and serve vector
-hits from the local L1D with continuous sector delivery and the same
-ownership and invalidation checks as other coherent requests.
+Widen the integer datapath and pipeline admission for auxiliary integer and
+cryptographic operations that wait for an idle engine. Once RVY is integrated,
+serve vector hits from the local L1D with continuous sector delivery and the
+same ownership and invalidation checks as other coherent requests.
 Narrow LMUL-wide dependency reservations to the referenced register for
 single-register mask and selector operands. Include the `vcompress.vm`
 selector, `vs1` and `vs2` of mask-logical instructions, `vs2` of `viota.m`
@@ -195,9 +206,9 @@ and `vmsbf.m`, and `vs1` of `OP-VE`.
 ### CPU-integrated AI ISA
 
 1. **Saturate the existing RVV execution and memory path.** Finish the RVV
-   pipeline improvements and vector memory work on prefetch, sector
-   coalescing, full-line vector stores and coherent L1D hits to sustain high
-   lane and memory-beat utilization. Alongside `vec_perf_bench`, profile
+   pipeline improvements to sustain high lane utilization. Vector memory work
+   on prefetch, sector coalescing, full-line vector stores and coherent L1D
+   hits follows once RVY is integrated. Alongside `vec_perf_bench`, profile
    `llama.cpp`/`ggml` with `stories15m` and one worker on physical hardware
    running Linux. Measure compute utilization, DDR traffic and sustained
    DDR bandwidth to distinguish compute limits from bandwidth limits.
@@ -214,21 +225,29 @@ and `vmsbf.m`, and `vs1` of `OP-VE`.
    kernels. Route all operands and results through the CPU's coherent vector
    load/store path.
    [RISC-V integer dot-product proposal](https://github.com/riscv/riscv-isa-manual/pull/2576)
-3. **Balance single-core vector width against scalar SMP scaling.** Use
+3. **Balance single-core vector width against multi-hart scaling.** Use
    measured sustained DDR bandwidth to compare a wider single-core vector
-   engine with the scalar throughput gained from additional harts before
-   prioritizing SMP for AI workloads. Evaluate wider execution datapaths
-   and memory beats, `VLEN=512`, and the [IME](#isa-alignment) tile loads,
-   stores and multiply-accumulates. Keep tiles in the architectural vector
-   register file and reuse the vector multipliers and memory path. Compare
-   inference throughput per unit area to balance scalar, vector/matrix and
-   memory resources.
+   engine with the throughput gained from a second hart before prioritizing
+   a second hart for AI workloads. VCU118 can use 512-bit registers.
+   Compare vector and matrix throughput at VLEN 128, 256 and 512.
+   Keep tiles in the architectural vector register file and use the vector
+   memory path. Evaluate wider memory transfers in hardware after RVY is
+   integrated.
+   Compare inference throughput per unit area to balance scalar,
+   vector/matrix and memory resources.
 
 ## Memory system
 
-Use the [performance model](perf-modeling/README.md) to size outstanding
-reads for a second memory channel, starting with a sweep up to 16 reads in
-flight. Verify the sizing on the hierarchy that will use it.
+The [performance model](perf-modeling/README.md#read-credits-and-memory-channels)
+finds large inference loads limited by the vector unit's six sector IDs and two
+command slots and by the L2 home's eight fill slots and lookup rate; which limit
+matters most depends on read latency. While the home has eight fill slots, more
+than eight DDR reads in flight change nothing. For later memory-path work it
+sizes the read window of a unit that can offer a read every clock at 21 reads
+for one channel and 43–44 for two, at 16 bytes per core clock per channel and an
+assumed 80-clock read latency; the counts grow with latency. Wait until RVY is
+integrated before making any hardware changes for a second channel. If the
+channel is added, verify the sizing on the memory system that will use it.
 
 Alongside [Linux hit-path and streaming-load work](#linux-performance), fill
 or install both 32-byte sectors of a 64-byte line at once on the private path.
@@ -267,8 +286,8 @@ extending CI use.
 - Add a long-run lane for `amo_irq_torture`, `amo_irq_torture_jitter` and
   `tick_torture` at their full iteration counts. Measure each workload
   and size its watchdog accordingly.
-- Exercise live packet transfer with `frost_nettest` using a second port
-  or compatible hardware loopback.
+- Add an external transfer mode to `frost_nettest`. Exercise live packet
+  transfer through a second port or compatible external loopback.
 - Run the vector-absent and vector-present modes of `frost_isa_probe` on
   scalar and vector targets with matching kernel support. Check the
   reported ISA and vector length against the target.
@@ -322,10 +341,10 @@ store queue's precise uncached store issue contract.
 
 Open: restore the four-record store-boundary partitions
 (`coherence_store_boundary:bmc_four_control`, `bmc_four_value_0_w0` through
-`bmc_four_value_0_w3`, `bmc_four_value_1`, `bmc_four_value_2_w0` through
-`bmc_four_value_2_w3`, and `bmc_four_value_3`,
-currently at depth 114 with the L1D hit path) to depth 120, and further
-shorten `bmc_intervening_other_value`. Restoring depth 120 needs additional
+`bmc_four_value_0_w3`, `bmc_four_value_1_w0` and `bmc_four_value_1_w1`,
+`bmc_four_value_2_w0` through `bmc_four_value_2_w3`, and `bmc_four_value_3`)
+from depth 114 to depth 120. Reduce solver time for the
+`bmc_intervening_other_value_*` partitions. Restoring depth 120 needs additional
 lemmas, smaller check cones, or model refinement to keep every partition
 under 15,840 s.
 
@@ -377,9 +396,8 @@ Every RTL block that instantiates Xilinx primitives under
    the [SRAM-instance list](asic/README.md#instances-built-from-sram-macros).
 3. Remaining memories in the [ASIC flow](asic/README.md). Replace the
    remaining single-row mocks with full memories, including TAGE and ITTAGE
-   tables and history copies, the backing BTB payload and update RAMs, ROB
-   and integer reservation station banks, and
-   the MAC's registered packet-length memory. Supply the macro layouts for
+   tables and history copies, the backing BTB payload and update RAMs,
+   and the ROB and integer reservation station banks. Supply macro layouts for
    GDS and move to a manufacturable foundry flow.
 4. Clock domains. The JTAG debug transport crosses between `jtag_tck` and
    the CPU clock (`cpu_clk` in split mode, `core_clk` in common mode).
@@ -398,12 +416,10 @@ passing CRCs for both official seed sets. Record the compiler flags, the
 `sw.bin` hash, and memory and cache settings as described in the
 [CoreMark README](sw/apps/coremark/README.md).
 
-1. Branch prediction. Reduce the remaining mispredictions. On a full flush
-   with no live ROB head, restore the return-address stack to its retired
-   state by undoing speculative front-end pushes and pops and suppressing
-   restores from freed checkpoints. Check predictions after interrupt and
-   fence flushes, including an interrupt coinciding with a commit-time jump
-   miss.
+1. Branch prediction. Reduce the remaining mispredictions. A full flush
+   without a live ROB head restores the retired return stack and clears
+   speculative push/pop replay. Check predictions after interrupt and fence
+   flushes, including an interrupt coinciding with a commit-time jump miss.
 2. Lower pointer-chasing latency. Take a cycle out of load-to-use latency,
    then evaluate associativity where conflict counters show collisions in
    the hashed, direct-mapped L0 (512 entries with Normal caching and a 128-entry
@@ -414,15 +430,16 @@ passing CRCs for both official seed sets. Record the compiler flags, the
    fill can leave that doubleword missing while other sector entries remain
    valid. Evaluate an earlier lookup from the store queue's next drain
    address if the current lookup limits the clock.
-3. Back-to-back integer issue. Let INT_RS port 1 issue ALU operations woken
-   from the stage-2 ALU results, fitting its selection and operand capture to
-   the target clock. Evaluate earlier wakeup for integer ALU results consumed
-   by FP_RS, which already uses the registered CDB, eligible staged loads
-   and early pipelined FP tags. The guard closes early integer ALU wakeup
-   when FP work or pending results overlap two or more resident MEM_RS
-   entries. It reopens after 16 consecutive cycles without overlap and uses
-   a separate enable from early load wakeup. Preserve memory issue order
-   around FP stores while removing that guard.
+3. Back-to-back integer issue. `INT_RS` port 1 issues ALU operations woken
+   from both stage-2 ALU results by default (`B2B_PORT1=INT_B2B_WAKEUP`).
+   Evaluate earlier wakeup for integer ALU results consumed by FP_RS, which
+   already uses the registered CDB, eligible staged loads and early pipelined
+   FP tags. The guard closes early integer ALU wakeup when FP work or pending
+   results overlap two or more resident MEM_RS entries while MEM_RS holds an
+   FP store (`MemRsFpStoreScope=1'b1`). It reopens after 16 consecutive cycles
+   without overlap (`MemRsFpCooldownShort=1'b0`) and uses a separate enable
+   from early load wakeup. Preserve memory issue order around FP stores while
+   removing that guard.
    Recover the scalar strided, one-word copy and half-precision dot-product
    loops affected by the guard.
 4. Fewer front-end bubbles. The 16-halfword parcel queue can pair instructions
@@ -478,10 +495,10 @@ arithmetic in Linux workloads.
    performance.
 4. Branch prediction. Evaluate steering fetch from a backing-BTB hit before
    PD. Measure the redirect cycles saved and keep the fetch loop within the
-   target clock. On dynamically linked Linux, first measure `JALR` targets
-   outside the predictor's 4 GiB region, including calls into shared
-   libraries. Have ITTAGE score those targets as misses and skip their
-   allocation, matching the BTBs.
+   target clock. Traces of dynamically linked Linux programs show repeated
+   indirect jumps outside the fast BTB's 4 GiB region, including calls into
+   shared libraries. Predecode's indirect predictor supplies full Sv39
+   targets. Evaluate steering first-cycle fetch to these targets.
 5. Floating point. Use workload traces to guide the next scalar
    floating-point changes.
 6. Integer multiply and divide. Use instruction traces to evaluate lower
@@ -499,8 +516,8 @@ arithmetic in Linux workloads.
    if the core-to-array path fits the target clock. Extend safe retries to
    more bank refusals while preserving controller read merges. Today a new
    load replaces a retained offer, and an LR or AMO clears it. Narrow probe
-   blocking to the matching sector and start misses from the hit path's tag
-   result where the controller would otherwise repeat that lookup.
+   blocking to the matching sector, and evaluate extending hit-path miss
+   admission beyond isolated idle loads where safe.
 10. Compressed code. Try staged target-buffer lookahead for an unpaired
     16-bit instruction at the start of a fetch word and measure loop and
     jump alignment (`-falign-loops`, `-falign-jumps`) for self-built software.
@@ -526,15 +543,10 @@ arithmetic in Linux workloads.
 
 ## Core area
 
-A second hart duplicates the core and its L0 and L1 caches and shares the L2,
-DDR controller, NIC and DMA engine. Measure and reduce the remaining area
-in fetch and its predictors, the integer reservation station, the ROB and
-both ALUs.
-
-Reduce DMA byte-mask logic by comparing line address prefixes once and
-decoding the first and last byte offsets within the line. Preserve the
-exclusive end including its carry, the address and overflow checks, byte
-strobes, burst behavior and backpressure. Keep the NIC and DMA functionality.
+If a second hart is added, it adds a second core (matching the first or
+smaller) and its own L0 and L1 caches while sharing the L2, DDR controller,
+NIC and DMA engine. Measure and reduce the remaining area in fetch and its
+predictors, the integer reservation station, the ROB and both ALUs.
 
 ## X3 closure at the target clock
 
@@ -553,9 +565,9 @@ Start with the independent grant, credit and control paths.
    credits for push and no push from registered occupancy. Select the credit
    with the push enable and update pending dwords locally at acceptance.
    Preserve merge claims, twin allocation, zero stores and atomic exclusion.
-3. Predecode vector source masks and prepare the pop and stay conflict
-   choices for FP contexts before vector sequence completion selects the
-   next queue head.
+3. The vector issue queue predecodes source masks at insertion. FP contexts
+   compute separate conflicts for the current, arriving and next queued head
+   before head selection. Check the remaining paths into vector issue.
 4. Form home victim protection per engine and way, then use the late veto
    only to select the matching Put entry's state and lookup action.
 5. After the store-credit change, remeasure the drain paths. Where they
@@ -607,16 +619,29 @@ Recheck the remaining control paths as the design changes.
   switch only if needed to meet the target clock. Check the L2 hit and miss
   cost and repeat the linked protocol and performance checks.
 
-## SMP
+## Second hart
 
-A second X3 hart is the proposed next major step after RVY integration,
-subject to a single-hart checkpoint at which performance work, cleanup, CI and
-closure at the target clock are complete. It also follows single-hart profile
-qualification, vector memory work and hardware misaligned-access
-qualification. Before changing SMP RTL, rerun the vector comparisons and
+Work on a second hart starts only after RVY integration has landed and the
+single-hart checkpoint—with performance work, cleanup, CI and closure at the
+target clock—is complete. It also waits for single-hart profile qualification,
+vector memory work and hardware misaligned-access qualification. Before
+changing RTL for any second-hart design, rerun the vector comparisons,
 reconcile the exception list, and freeze the requester's line-client IDs,
 masks, errors and backpressure contract. Keep the single-hart build
 cycle-identical through bring-up.
+
+Both whether to add a second hart and which form it takes remain open at that
+checkpoint: two matching harts under one shared kernel (SMP), a separate kernel
+on each hart, two unequal harts (for example, only one with the
+vector and matrix units, with one running Linux and the other a single
+dedicated program), or staying with one hart. That choice depends on the
+workloads and the isolation they need, which memory the harts must share,
+single-hart latency and throughput measurements, and whether the design fits
+and meets the target clock.
+
+### SMP
+
+The plan below describes the SMP option on the X3.
 
 Use one shared L2 and DDR interface at the
 [CPU boundary](hw/rtl/cpu_top/README.md). Put shared data, atomics, stacks,
@@ -739,5 +764,4 @@ exercises.
 - A redesign three or four instructions wide, after RVY integration, sized
   first with a performance model
 - The hypervisor (H) extension
-- Complete scalar Zkn and Zks with Zknh, Zkne, Zknd, Zksh and Zksed, after
-  [`Zbkx`](#isa-alignment).
+- Complete scalar Zkn and Zks with Zknh, Zkne, Zknd, Zksh and Zksed.

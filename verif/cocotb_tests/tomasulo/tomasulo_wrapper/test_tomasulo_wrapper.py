@@ -75,7 +75,7 @@ if not 30 <= DDR_CAPACITY_LOG2_BYTES <= 37:
 # DDR, or the base of the tag table when an RVY build has one.
 DDR_LIMIT = pma_cached_limit(DDR_CAPACITY_LOG2_BYTES)
 
-# The radix-4 divider uses three setup cycles and up to XLEN/2 recurrence
+# The radix-16 divider uses three setup cycles and up to XLEN/4 recurrence
 # cycles. The timeout includes a margin for issue, the DIV adapter and CDB.
 DIV_CDB_TIMEOUT_CYCLES = XLEN + 16
 
@@ -166,6 +166,7 @@ _INSTR_OPS = _parse_instr_op_enum()
 OP_ADD = _INSTR_OPS["ADD"]
 OP_SUB = _INSTR_OPS["SUB"]
 OP_MUL = _INSTR_OPS["MUL"]
+OP_MULH = _INSTR_OPS["MULH"]
 OP_CLMUL = _INSTR_OPS["CLMUL"]
 OP_DIVU = _INSTR_OPS["DIVU"]
 OP_LW = _INSTR_OPS["LOAD"]  # W with mem_signed=True, LWU with False
@@ -307,12 +308,37 @@ def sext_word_to_xlen(word: int) -> int:
     return word
 
 
+def initialize_rvy_inputs(dut: Any) -> None:
+    """Default the extra wrapper inputs before an integer or capability test."""
+    if RVY:
+        for pin in (
+            "i_rvy_asr_denied",
+            "i_rvy_tidc_blocked",
+            "i_rvy_link_hi",
+            "i_walk_resp_rvy",
+            "i_mmu_yrge",
+            "i_mmu_uyrg",
+            "i_lq_mem_read_hi",
+            "i_lq_mem_read_ctag",
+        ):
+            getattr(dut, pin).value = 0
+    if RVY_HYBRID:
+        for pin in (
+            "i_rvy_int_mode",
+            "i_rvy_ddc_acc",
+            "i_rvy_ddc_yauth",
+            "i_rvy_ddc_settling",
+        ):
+            getattr(dut, pin).value = 0
+
+
 async def setup_test(dut: Any) -> tuple[TomasuloInterface, TomasuloModel]:
     """Initialize clock, interface, model and reset DUT."""
     clock = Clock(dut.i_clk, 10, unit="ns")
     clock.start()
     dut_if = TomasuloInterface(dut)
     model = TomasuloModel()
+    initialize_rvy_inputs(dut)
     await dut_if.reset_dut()
     return dut_if, model
 
@@ -1164,6 +1190,78 @@ async def test_branch_checkpoint_save_and_correct_commit(dut: Any) -> None:
     assert dut_if.checkpoint_available
 
     cocotb.log.info("=== Test Passed ===")
+
+
+@cocotb.test()
+@cocotb.parametrize(start=[0, 30])
+async def test_restore_live_producers_and_jump_link(dut: Any, start: int) -> None:
+    """Restore an older f0 and the jump link, dropping a retired x5."""
+    b, model = await setup_test(dut)
+    b.set_commit_hold()
+
+    async def allocate(req: AllocationRequest, checkpoint: bool = False) -> int:
+        tag = await b.dispatch(req, checkpoint_save=checkpoint)
+        assert model.dispatch(req, checkpoint_save=checkpoint) == tag
+        return tag
+
+    async def retire(tag: int) -> None:
+        value = 0x8000 + tag
+        await mark_done_via_cdb(b, tag, value)
+        model.cdb_write(CDBWrite(tag, value))
+        await wait_for_rob_done_value(b, tag, value)
+        b.set_commit_hold(False)
+        commit = await wait_for_commit(b)
+        expected = model.try_commit()
+        assert expected and commit["tag"] == expected["tag"] == tag
+        b.set_commit_hold()
+
+    for i in range(start):
+        await retire(await allocate(make_int_req(pc=0x1000 + 4 * i, rd=8)))
+
+    stale = await allocate(make_int_req(pc=0x2000, rd=5))
+    older = await allocate(make_fp_req(pc=0x2004, fd=0))
+    cp_id = b.checkpoint_alloc_id
+    jalr = make_branch_req(pc=0x2008, rd=1, predicted_target=0x3000)
+    jalr.is_jalr = True
+    jump = await allocate(jalr, checkpoint=True)
+    assert (stale, older, jump) == (start, start + 1, (start + 2) % 32)
+    await allocate(make_int_req(pc=0x3000, rd=5))
+    await allocate(make_fp_req(pc=0x3004, fd=0))
+    wrong_link = await allocate(make_int_req(pc=0x3008, rd=1))
+    b.set_int_src2(1, 0)
+    await Timer(1, unit="ps")
+    assert b.read_int_src2().renamed and b.read_int_src2().tag == wrong_link
+    await retire(stale)
+    assert b.head_tag == model.rob.head_idx == older
+
+    # The checkpoint restore precedes the backend cut by one cycle.
+    update = BranchUpdate(jump, True, 0x4000, mispredicted=True)
+    b.drive_branch_update(update)
+    model.branch_update(update)
+    await b.step()
+    b.clear_branch_update()
+    dut.i_early_recovery_en.value = 1
+    dut.i_early_recovery_tag.value = jump
+    b.drive_checkpoint_restore(cp_id)
+    await b.step()
+    dut.i_early_recovery_en.value = 0
+    b.clear_checkpoint_restore()
+    b.drive_flush_en(jump)
+    await b.step()
+    b.clear_flush_en()
+    model.misprediction_recovery(cp_id, jump)
+    assert b.rob_count == model.rob.count == 2
+
+    b.set_int_src1(5, 0x8000 + stale)
+    b.set_int_src2(1, 0)
+    b.set_fp_src1(0, 0)
+    await Timer(1, unit="ps")
+    reg, link, fp = b.read_int_src1(), b.read_int_src2(), b.read_fp_src1()
+    assert not reg.renamed and reg.value == 0x8000 + stale
+    assert link.renamed and link.tag == jump and fp.renamed and fp.tag == older
+    check_rat_lookup(reg, model.lookup_int(5, 0x8000 + stale), "retired x5")
+    check_rat_lookup(link, model.lookup_int(1, 0), "live jump link")
+    check_rat_lookup(fp, model.lookup_fp(0, 0), "older f0")
 
 
 @cocotb.test()
@@ -3680,7 +3778,7 @@ async def test_mul_shim_end_to_end(dut: Any) -> None:
     await dut_if.step()
     dut_if.clear_rs_dispatch()
 
-    # The multiplier takes 6 cycles at XLEN=64; wait for the CDB broadcast
+    # The low product takes four cycles. Wait for the CDB broadcast.
     cdb = await wait_for_cdb(dut_if, max_cycles=10)
     assert cdb.tag == tag, f"CDB tag mismatch: got {cdb.tag}, expected {tag}"
     assert cdb.value == expected_result, (
@@ -3736,7 +3834,7 @@ async def test_div_shim_end_to_end(dut: Any) -> None:
     await dut_if.step()
     dut_if.clear_rs_dispatch()
 
-    # Wait for the radix-4 divider completion within DIV_CDB_TIMEOUT_CYCLES.
+    # Wait for the radix-16 divider completion within DIV_CDB_TIMEOUT_CYCLES.
     cdb = await wait_for_cdb(dut_if, max_cycles=DIV_CDB_TIMEOUT_CYCLES)
     assert cdb.tag == tag, f"CDB tag mismatch: got {cdb.tag}, expected {tag}"
     assert cdb.value == expected_quotient, (
@@ -3755,7 +3853,7 @@ async def test_div_shim_end_to_end(dut: Any) -> None:
 
 @cocotb.test()
 async def test_integrated_fu_back_to_back(dut: Any) -> None:
-    """An ADD dispatched after a MUL (5-cycle default, 6 if MUL_LOW_EARLY=0) broadcasts first.
+    """An ADD dispatched after a MUL (4-cycle default, 6 if MUL_LOW_EARLY=0) broadcasts first.
 
     Both instructions still commit in ROB order.
     """
@@ -3765,7 +3863,7 @@ async def test_integrated_fu_back_to_back(dut: Any) -> None:
     dut_if.set_fu_ready(RS_INT, True)
     dut_if.set_fu_ready(RS_MUL, True)
 
-    # Dispatch instruction A: MUL (5-cycle default, 6 when MUL_LOW_EARLY=0; issues first)
+    # Dispatch instruction A: MUL (4-cycle default, 6 when MUL_LOW_EARLY=0; issues first)
     req_a = make_int_req(pc=0x4000, rd=1)
     tag_a = await dut_if.dispatch(req_a)
     model.dispatch(req_a)
@@ -3832,7 +3930,7 @@ async def test_integrated_fu_back_to_back(dut: Any) -> None:
     )
     model.fu_complete(FU_ALU, tag=tag_b, value=expected_add)
 
-    # Wait for MUL result on CDB (5-cycle default, 6 when MUL_LOW_EARLY=0). The ADD was
+    # Wait for MUL result on CDB (4-cycle default, 6 when MUL_LOW_EARLY=0). The ADD was
     # dispatched once, so the next broadcast is the MUL, not a second copy of the ADD.
     cdb = await wait_for_cdb(dut_if, max_cycles=10)
     assert cdb.tag == tag_a, f"Expected MUL tag={tag_a}, got {cdb.tag}"
@@ -3861,7 +3959,7 @@ async def test_integrated_fu_flush_inflight(dut: Any) -> None:
 
     dut_if.set_fu_ready(RS_MUL, True)
 
-    # Dispatch a MUL operation (5-cycle default, 6 when MUL_LOW_EARLY=0)
+    # Dispatch a MUL operation (4-cycle default, 6 when MUL_LOW_EARLY=0)
     req = make_int_req(pc=0x5000, rd=3)
     tag = await dut_if.dispatch(req)
     model.dispatch(req)
@@ -5196,8 +5294,8 @@ async def test_mul_issues_past_waiting_div(dut: Any) -> None:
     dut_if.set_fu_ready(RS_MUL, False)
     dut_if.set_commit_hold(True)
 
-    # Use operands with MSB set so the Radix-4 divider runs 31 RUN steps
-    # (floor((64 - 4) / 2) + 1), ensuring the MUL finishes long before either divide.
+    # The radix-16 divider needs 16 RUN steps for the high bit set here
+    # (floor((64 - 4) / 4) + 1), so MUL finishes before either divide.
     div1_src = (1 << 63) | 1000
     div2_src = (1 << 63) | 2000
     ops = [
@@ -9359,6 +9457,348 @@ async def test_slot_six_vector_and_queued_fp(dut: Any) -> None:
         assert not port.read_cdb_grant()
         await port.step()
     assert port.rob_empty
+
+
+@cocotb.test()
+async def test_direct_mul_full_pipe_and_cdb_contention(dut: Any) -> None:
+    """Direct MUL reaches occupancy 4/6 with zero credit stalls and wins CDB lane 0 under full contention."""
+    dut_if, _model = await setup_test(dut)
+    dut_if.set_fu_ready(RS_MUL, True)
+    dut_if.set_fu_ready(RS_INT, True)
+    dut_if.set_commit_hold(True)
+
+    # Part 1: Sustained homogeneous 6-stage MULH burst (10 ops, 1/cycle) and
+    # 4-stage MUL burst (10 ops, 1/cycle) through real MUL_RS + u_muldiv_shim.
+    for burst_idx, (op, op_name, want_occ) in enumerate(
+        ((OP_MULH, "MULH", 6), (OP_MUL, "MUL", 4))
+    ):
+        tags = [
+            await dut_if.dispatch(
+                make_int_req(pc=0xD000 + burst_idx * 0x100 + 4 * i, rd=(i % 15) + 1)
+            )
+            for i in range(10)
+        ]
+        expected_vals: dict[int, int] = {}
+        peak_occ = 0
+        busy_seen = 0
+        for i, tag in enumerate(tags):
+            src1 = (0x8000_0000_0000_0001 + (burst_idx << 8) + i * 17) & MASK_XLEN
+            src2 = (0x7FFF_FFFF_FFFF_0003 + i * 29) & MASK_XLEN
+            if op == OP_MULH:
+                s1 = src1 - (1 << 64) if src1 & (1 << 63) else src1
+                s2 = src2 - (1 << 64) if src2 & (1 << 63) else src2
+                expected_vals[tag] = ((s1 * s2) >> 64) & MASK_XLEN
+            else:
+                expected_vals[tag] = (src1 * src2) & MASK_XLEN
+            dut_if.drive_rs_dispatch(
+                rs_type=RS_MUL,
+                rob_tag=tag,
+                op=op,
+                src1_ready=True,
+                src1_value=src1,
+                src2_ready=True,
+                src2_value=src2,
+                src3_ready=True,
+            )
+            await Timer(1, unit="ns")
+            occ = int(dut.u_muldiv_shim.mul_total_occupancy.value)
+            peak_occ = max(peak_occ, occ)
+            if int(dut.u_muldiv_shim.o_fu_busy.value):
+                busy_seen += 1
+            assert int(dut.mul_adapter_result_pending.value) == 0
+            await dut_if.step()
+        dut_if.clear_rs_dispatch()
+        # Drain remaining in-flight ops while checking peak occupancy and zero stalls.
+        for _ in range(16):
+            await Timer(1, unit="ns")
+            occ = int(dut.u_muldiv_shim.mul_total_occupancy.value)
+            peak_occ = max(peak_occ, occ)
+            if int(dut.u_muldiv_shim.o_fu_busy.value):
+                busy_seen += 1
+            assert int(dut.mul_adapter_result_pending.value) == 0
+            await dut_if.step()
+        assert peak_occ == want_occ, (op_name, peak_occ, want_occ)
+        assert busy_seen == 0, f"{op_name} saw {busy_seen} unexpected o_fu_busy cycles"
+        dut_if.set_commit_hold(False)
+        for tag in tags:
+            commit = await wait_for_commit(dut_if)
+            assert commit["tag"] == tag
+            assert commit["value"] == expected_vals[tag], (
+                op_name,
+                tag,
+                hex(commit["value"]),
+                hex(expected_vals[tag]),
+            )
+        assert dut_if.rob_empty
+        dut_if.set_commit_hold(True)
+
+    # Part 2: Simultaneous CDB contention with direct MUL completing alongside
+    # MEM, both ALUs (FU_ALU + FU_ALU2), pending DIV, and FP_ADD.
+    # Allocate instructions in ROB order; keep head on FP_ADD so nothing commits
+    # during arbitration contention.
+    t_fp = await dut_if.dispatch(make_fp_req(pc=0xE000, fd=1))
+    t_div = await dut_if.dispatch(make_int_req(pc=0xE004, rd=2))
+    t_mem = await dut_if.dispatch(make_int_req(pc=0xE008, rd=3))
+    t_alu1 = await dut_if.dispatch(make_int_req(pc=0xE00C, rd=4))
+    t_alu2 = await dut_if.dispatch(make_int_req(pc=0xE010, rd=5))
+    mul_tags = [
+        await dut_if.dispatch(make_int_req(pc=0xE014 + 4 * i, rd=6 + i))
+        for i in range(6)
+    ]
+
+    # Start 6 consecutive MULHs so the pipeline fills to occupancy 6 and starts
+    # completing one MULH per cycle.
+    mul_expect: dict[int, int] = {}
+    for i, tag in enumerate(mul_tags):
+        a = 0x7000_0000_0000_0001 + i
+        b = 0x0000_0000_0000_0004 + i
+        mul_expect[tag] = ((a * b) >> 64) & MASK_XLEN
+        dut_if.drive_rs_dispatch(
+            rs_type=RS_MUL,
+            rob_tag=tag,
+            op=OP_MULH,
+            src1_ready=True,
+            src1_value=a,
+            src2_ready=True,
+            src2_value=b,
+            src3_ready=True,
+        )
+        await dut_if.step()
+    dut_if.clear_rs_dispatch()
+
+    # Wait until the first MULH is about to complete on o_mul_fu_complete, then
+    # inject simultaneous FU_MEM, FU_ALU, FU_ALU2, FU_DIV, and FU_FP_ADD requests.
+    contention_started = False
+    contention_checked = False
+    other_expect = {
+        t_fp: 0x1111_0000_0000_0001,
+        t_div: 0x2222_0000_0000_0002,
+        t_mem: 0x3333_0000_0000_0003,
+        t_alu1: 0x4444_0000_0000_0004,
+        t_alu2: 0x5555_0000_0000_0005,
+    }
+    remaining_external = {
+        FU_FP_ADD: (t_fp, other_expect[t_fp]),
+        FU_DIV: (t_div, other_expect[t_div]),
+        FU_MEM: (t_mem, other_expect[t_mem]),
+        FU_ALU: (t_alu1, other_expect[t_alu1]),
+        FU_ALU2: (t_alu2, other_expect[t_alu2]),
+    }
+    mul_granted: dict[int, int] = {}
+    mul_seen_counts: dict[int, int] = {tag: 0 for tag in mul_tags}
+    mul_valid_cycles = 0
+    for _ in range(24):
+        await Timer(1, unit="ns")
+        mul_valid = bool(
+            int(dut.u_muldiv_shim.o_mul_fu_complete.value)
+            >> (len(dut.u_muldiv_shim.o_mul_fu_complete) - 1)
+        )
+        if mul_valid:
+            contention_started = True
+        if contention_started and remaining_external:
+            for fu, (tag, val) in remaining_external.items():
+                dut_if.drive_fu_complete(fu, tag, val)
+            await Timer(1, unit="ns")
+        grant = dut_if.read_cdb_grant()
+        lane0, lane1 = _read_cdb_lanes(dut)
+        if mul_valid:
+            mul_valid_cycles += 1
+            assert (grant >> FU_MUL) & 1, "Direct MUL must always win CDB grant bit"
+            assert int(dut.mul_adapter_result_pending.value) == 0
+            assert lane0.valid and lane0.fu_type == FU_MUL, (lane0, lane1)
+            assert lane0.tag in mul_expect, (lane0, mul_expect)
+            assert lane0.value == mul_expect[lane0.tag], (
+                lane0,
+                hex(mul_expect[lane0.tag]),
+            )
+            assert not (lane1.valid and lane1.tag in mul_expect), (lane0, lane1)
+            if not contention_checked and FU_MEM in remaining_external:
+                # On the peak 6-way contention cycle, MUL (slot 1) takes output
+                # lane 0 and MEM (slot 3) takes output lane 1; ALU, ALU2, DIV,
+                # and FP_ADD wait for later cycles.
+                assert int(dut.u_muldiv_shim.mul_total_occupancy.value) == 6
+                assert (grant >> FU_MEM) & 1
+                assert not ((grant >> FU_ALU) & 1)
+                assert not ((grant >> FU_ALU2) & 1)
+                assert not ((grant >> FU_DIV) & 1)
+                assert not ((grant >> FU_FP_ADD) & 1)
+                assert lane1.valid and lane1.fu_type == FU_MEM, (lane0, lane1)
+                assert lane1.tag == t_mem and lane1.value == other_expect[t_mem], (
+                    lane1,
+                    t_mem,
+                    hex(other_expect[t_mem]),
+                )
+                contention_checked = True
+        if contention_started and remaining_external:
+            for fu in list(remaining_external):
+                if (grant >> fu) & 1:
+                    del remaining_external[fu]
+        for lane in (lane0, lane1):
+            if lane.valid and lane.tag in mul_expect:
+                mul_seen_counts[lane.tag] += 1
+                assert lane.tag not in mul_granted, (
+                    f"Duplicate MUL CDB broadcast for tag {lane.tag}"
+                )
+                mul_granted[lane.tag] = lane.value
+        await dut_if.step()
+        dut_if.clear_all_fu_completes()
+        if len(mul_granted) == len(mul_tags) and not remaining_external:
+            break
+
+    assert contention_checked, "Never observed peak MUL+MEM+ALU+ALU2+DIV+FP contention"
+    assert not remaining_external, remaining_external
+    assert mul_valid_cycles == len(mul_tags), (mul_valid_cycles, len(mul_tags))
+    assert all(count == 1 for count in mul_seen_counts.values()), mul_seen_counts
+    assert mul_granted == mul_expect, (mul_granted, mul_expect)
+
+    # Release commit hold and verify exact in-order architectural retirement.
+    dut_if.set_commit_hold(False)
+    all_order = [t_fp, t_div, t_mem, t_alu1, t_alu2, *mul_tags]
+    all_vals = {**other_expect, **mul_expect}
+    for tag in all_order:
+        commit = await wait_for_commit(dut_if)
+        assert commit["tag"] == tag
+        assert commit["value"] == all_vals[tag], (
+            tag,
+            hex(commit["value"]),
+            hex(all_vals[tag]),
+        )
+    assert dut_if.rob_empty
+
+
+@cocotb.test()
+@cocotb.parametrize(head_lane=[None, 0, 1])
+async def test_mixed_products_with_both_integer_adapters_blocked(
+    dut: Any, head_lane: int | None
+) -> None:
+    """Reserve mixed completion slots, fill ALU2, then drain in program order."""
+    iface, _ = await setup_test(dut)
+    iface.set_commit_hold(True)
+    iface.set_fu_ready(RS_INT, False)
+    iface.set_fu_ready(RS_MUL, True)
+    products = [
+        ("MULH", 6, 1 << 62, 12, 3),
+        ("MUL", 4, 9, 7, 63),
+        ("MULW", 1, 5, 7, 35),
+        ("CLMUL", 1, 7, 3, 9),
+        ("MULW", 1, 0x8000_0000, 1, 0xFFFF_FFFF_8000_0000),
+        ("CLMUL", 1, 13, 3, 23),
+    ]
+    tags = [await iface.dispatch(make_int_req(rd=i + 1)) for i in range(15)]
+    mul, alu, mem = tags[:6], tags[6:9], tags[9:]
+    if head_lane == 1:
+        # Put the first memory response at the head instead of the high product.
+        mem, mul, alu = [tags[0], *tags[10:]], tags[1:7], tags[7:10]
+    expected = {t: p[4] for t, p in zip(mul, products, strict=True)}
+    expected.update(zip(alu, (12, 23, 14), strict=True))
+    expected.update({t: 0x100 + t for t in mem})
+    for i, op in enumerate(("ADD", "SH1ADD", "ADD")):
+        iface.drive_rs_dispatch(
+            RS_INT,
+            rob_tag=alu[i],
+            op=_INSTR_OPS[op],
+            src1_ready=True,
+            src1_value=10 + i,
+            src2_ready=True,
+            src2_value=1 if i == 1 else 2,
+            src3_ready=True,
+        )
+        await iface.step()
+    iface.clear_rs_dispatch()
+
+    due: dict[int, int] = {}
+    issued: set[int] = set()
+    seen: set[int] = set()
+    observed_full = False
+    blocked = False
+    mem_sent = 0
+    retired = 0
+    if head_lane is not None:
+        iface.set_commit_hold(False)
+    for cycle in range(30):
+        if cycle < len(mul):
+            name, _, a, b, _ = products[cycle]
+            iface.drive_rs_dispatch(
+                RS_MUL,
+                rob_tag=mul[cycle],
+                op=_INSTR_OPS[name],
+                src1_ready=True,
+                src1_value=a,
+                src2_ready=True,
+                src2_value=b,
+                src3_ready=True,
+            )
+        if cycle in due:
+            # Only a real product can take lane zero. Occupy the other lane
+            # with a different live memory tag on each such cycle.
+            tag = mem[mem_sent]
+            iface.drive_fu_complete(FU_MEM, tag, expected[tag])
+            mem_sent += 1
+        await Timer(1, unit="ps")
+        issue = iface.read_rs_issue_for(RS_MUL)
+        if issue["valid"]:
+            tag = issue["rob_tag"]
+            assert tag not in issued
+            issued.add(tag)
+            target = cycle + products[mul.index(tag)][1]
+            assert target not in due, (cycle, target, due)
+            due[target] = tag
+            if tag == mul[2]:
+                # The two oldest integer rows present with the first word product.
+                iface.set_fu_ready(RS_INT, True)
+                await Timer(1, unit="ps")
+        blocked |= bool(dut.muldiv_busy.value)
+        observed_full |= bool(dut.alu2_adapter_full.value)
+        lane0, lane1 = _read_cdb_lanes(dut)
+        if cycle in due:
+            assert lane0.valid and lane0.tag == due[cycle] and lane0.fu_type == FU_MUL
+            assert lane1.valid and lane1.tag == mem[mem_sent - 1]
+            if due[cycle] == mul[2]:
+                # The older ADD takes port 0 before the younger SH1ADD.
+                first = iface.read_rs_issue()
+                second = iface.read_int_rs_issue_2()
+                assert first["valid"] and first["rob_tag"] == alu[0]
+                assert second["valid"] and second["rob_tag"] == alu[1]
+        for lane in (lane0, lane1):
+            if lane.valid:
+                assert lane.tag not in seen and not lane.exception
+                assert lane.value == expected[lane.tag], (cycle, lane, expected)
+                seen.add(lane.tag)
+        if head_lane is not None:
+            packets = [
+                unpack_cdb_broadcast(int(signal.value))
+                for signal in (dut.cdb_bus_qualified, dut.cdb_bus_2_qualified)
+            ]
+            matches = [
+                lane
+                for lane, packet in enumerate(packets)
+                if packet.valid
+                and not packet.exception
+                and retired < len(tags)
+                and packet.tag == tags[retired]
+            ]
+            assert bool(dut.u_rob.head_successful_cdb.value) == bool(matches)
+            commit = iface.read_commit()
+            if not retired:
+                assert commit["valid"] == bool(matches)
+                if matches:
+                    assert matches == [head_lane]
+            if commit["valid"]:
+                tag = tags[retired]
+                assert (commit["tag"], commit["value"]) == (tag, expected[tag])
+                retired += 1
+        await iface.step()
+        iface.clear_rs_dispatch()
+        iface.clear_all_fu_completes()
+    assert issued == set(mul) and seen == set(tags)
+    assert blocked and observed_full, (blocked, observed_full)
+    if head_lane is not None:
+        assert retired == len(tags)
+    iface.set_commit_hold(False)
+    for tag in tags[retired:]:
+        commit = await wait_for_commit(iface)
+        assert (commit["tag"], commit["value"]) == (tag, expected[tag])
+    assert iface.rob_empty
 
 
 # ============================================================================

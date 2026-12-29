@@ -114,6 +114,9 @@ struct frost_memerr {
 	u32 ce_logged;
 	u32 rd_logged;
 	u32 wr_logged;
+	/* Changed CE readback awaiting the next CE address sample. */
+	u64 deferred_ce;
+	bool deferred_ce_valid;
 };
 
 static u32 memerr_read(struct frost_memerr *me, unsigned int offset)
@@ -415,14 +418,17 @@ static void memerr_read_addresses(struct frost_memerr *me, u32 status,
 		addr->ue = readq(me->base + MEMERR_UE_ADDR);
 }
 
+static void memerr_report_ce(struct frost_memerr *me, u64 addr)
+{
+	dev_warn_ratelimited(me->dev, "corrected memory error captured at %#llx\n", addr);
+	frost_memerr_queue_scrub(me, addr);
+}
+
 static void memerr_report_addresses(struct frost_memerr *me, u32 status,
 				    const struct memerr_addresses *addr)
 {
-	if (status & MEMERR_CE_ADDR_NEW) {
-		dev_warn_ratelimited(me->dev, "corrected memory error captured at %#llx\n",
-				     addr->ce);
-		frost_memerr_queue_scrub(me, addr->ce);
-	}
+	if (status & MEMERR_CE_ADDR_NEW)
+		memerr_report_ce(me, addr->ce);
 	if (status & MEMERR_UE_ADDR_NEW)
 		dev_crit_ratelimited(me->dev, "uncorrectable memory error captured at %#llx\n",
 				     addr->ue);
@@ -457,11 +463,23 @@ static void frost_memerr_log(struct frost_memerr *me, const struct memerr_snapsh
 	else if ((s->status & MEMERR_CE) && s->ce == U32_MAX)
 		dev_warn_ratelimited(me->dev, "corrected memory error (counter saturated)\n");
 
-	memerr_report_addresses(me, s->status, &s->before);
 	if (s->after.ce != s->before.ce)
 		replaced |= MEMERR_CE_ADDR_NEW;
 	if (s->after.ue != s->before.ue)
 		replaced |= MEMERR_UE_ADDR_NEW;
+
+	/*
+	 * A pending bit can belong to a later capture than the readback.
+	 * Keep a changed CE until the next sample. If it matches, that
+	 * sample reports it once. Otherwise report the displaced line first.
+	 */
+	if (s->status & MEMERR_CE_ADDR_NEW) {
+		if (me->deferred_ce_valid && me->deferred_ce != s->before.ce)
+			memerr_report_ce(me, me->deferred_ce);
+		me->deferred_ce_valid = replaced & s->pending & MEMERR_CE_ADDR_NEW;
+		me->deferred_ce = s->after.ce;
+	}
+	memerr_report_addresses(me, s->status, &s->before);
 	memerr_report_addresses(me, replaced & ~s->pending, &s->after);
 
 	memerr_log_axi(me, "read", s->rd, me->rd_logged, s->status & MEMERR_AXI_RD);
@@ -490,8 +508,8 @@ static bool frost_memerr_drain(struct frost_memerr *me, bool probe)
 	 * Each address register holds only the latest capture. Read it on
 	 * both sides of W1C, then check STATUS *after* the second read.
 	 * A changed address with a clear bit was overwritten before W1C.
-	 * A set bit still owns a report, even for the same address. Leave
-	 * it to the next level interrupt, bounding this entry to one clear.
+	 * Leave set bits for the next interrupt, even for the same address.
+	 * A changed CE readback may need a separate scrub at that point.
 	 */
 	if (s.status) {
 		memerr_read_addresses(me, s.status, &s.before);
@@ -595,7 +613,10 @@ static void frost_memerr_stop(void *data)
 	struct frost_memerr *me = data;
 
 	writel(0, me->base + MEMERR_IRQ_EN);
-	synchronize_irq(me->irq);
+	/* Block a pending MSI before cancelling the work its handler queues. */
+	disable_irq(me->irq);
+	if (me->deferred_ce_valid)
+		atomic64_inc(&me->scrub_skipped);
 	debugfs_remove_recursive(me->debugfs);
 	cancel_delayed_work_sync(&me->patrol_work);
 	cancel_work_sync(&me->scrub_work);
@@ -632,15 +653,21 @@ static int frost_memerr_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, -ENODEV, "unknown version, CAPS %#x\n", caps);
 
 	writel(0, me->base + MEMERR_IRQ_EN);
-	err = devm_request_irq(dev, irq, frost_memerr_irq, 0, dev_name(dev), me);
+	/* An MSI already in flight must not race the probe's address samples. */
+	err = devm_request_irq(dev, irq, frost_memerr_irq, IRQF_NO_AUTOEN,
+			       dev_name(dev), me);
 	if (err)
 		return dev_err_probe(dev, err, "requesting IRQ %d\n", irq);
-	/* Stop all users of the mapping before devres releases the IRQ and MMIO. */
-	err = devm_add_action_or_reset(dev, frost_memerr_stop, me);
+	/*
+	 * Stop before devres releases the IRQ and MMIO. On failure the IRQ
+	 * is still disabled and no work has been queued, so skip stop.
+	 */
+	err = devm_add_action(dev, frost_memerr_stop, me);
 	if (err)
 		return err;
 	/* Report what arrived between the unit's reset and now. */
 	frost_memerr_drain(me, true);
+	enable_irq(irq);
 	writel(MEMERR_ALL, me->base + MEMERR_IRQ_EN);
 	me->debugfs = debugfs_create_dir(KBUILD_MODNAME, NULL);
 	debugfs_create_file_unsafe("scrub", 0200, me->debugfs, me, &memerr_scrub_fops);
@@ -681,5 +708,5 @@ module_platform_driver(frost_memerr_driver);
 
 MODULE_DESCRIPTION("FROST memory error unit driver");
 /* The DKMS package version: PACKAGE_VERSION in dkms.conf matches it */
-MODULE_VERSION("1.4");
+MODULE_VERSION("1.6");
 MODULE_LICENSE("Dual BSD/GPL");

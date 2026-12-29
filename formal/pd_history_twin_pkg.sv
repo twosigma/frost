@@ -15,6 +15,13 @@
  */
 
 package pd_history_twin_pkg;
+`ifdef PREDICTOR_TWIN_REFERENCE
+  localparam int unsigned BackingBits = 32;
+  localparam int unsigned IttBits = riscv_pkg::PhysAddrBits;
+`else
+  localparam int unsigned BackingBits = riscv_pkg::PhysAddrBits;
+  localparam int unsigned IttBits = riscv_pkg::IttAddrBits;
+`endif
   localparam int unsigned FtqEntryBits = 5 + riscv_pkg::TageLookupBits + riscv_pkg::TageHistBits +
                                         riscv_pkg::IttLookupBits + riscv_pkg::TageDirHistBits;
 
@@ -25,15 +32,16 @@ package pd_history_twin_pkg;
     logic [1:0] backing_hit;
     logic [1:0] backing_compressed;
     logic [1:0] backing_return;
-    logic [1:0][riscv_pkg::PhysAddrBits-2:0] backing_target;
+    logic [1:0][BackingBits-2:0] backing_target;
     logic [1:0] backing_slot2_return_by_size;
-    logic [1:0][riscv_pkg::PhysAddrBits-2:0] backing_slot2_target_by_size;
+    logic [1:0][BackingBits-2:0] backing_slot2_target_by_size;
     logic [1:0] itt_hit;
-    logic [1:0][riscv_pkg::PhysAddrBits-2:0] itt_target;
+    logic [1:0][IttBits-2:0] itt_target;
     logic hist_push;
     logic [4:1] hist_restore_arm;
     logic [riscv_pkg::TagePathBits-1:0] fetch_pc_path_bits;
     logic [1:0] tage_slot_valid;
+    logic [1:0] if_tage_base_taken;
     riscv_pkg::tage_lookup_t tage_slot_lookup;
     riscv_pkg::tage_lookup_t tage_slot_lookup_2;
     logic [riscv_pkg::TageHistBits-1:0] tage_lookup_hist;
@@ -56,7 +64,7 @@ package pd_history_twin_pkg;
     logic [1:0][riscv_pkg::TagePathBits-1:0] commit_target_bits;
     logic [1:0] commit_jalr;
     logic [1:0] commit_cf;
-    logic [1:0][riscv_pkg::PhysAddrBits-2:0] commit_target;
+    logic [1:0][IttBits-2:0] commit_target;
     logic [1:0][FtqEntryBits-1:0] ftq_read;
   } inputs_t;
 
@@ -83,7 +91,7 @@ package pd_history_twin_pkg;
     logic itt_train_valid;
     riscv_pkg::itt_lookup_t itt_train_lookup;
     logic itt_train_bank;
-    logic [riscv_pkg::PhysAddrBits-2:0] itt_train_target;
+    logic [IttBits-2:0] itt_train_target;
     logic itt_train_mispredicted;
     logic [riscv_pkg::TageTables-1:0][riscv_pkg::TageIndexBits-1:0] lookup_dir_fold;
     logic [1:0] write_enable;
@@ -121,7 +129,7 @@ package pd_history_twin_pkg;
     logic [riscv_pkg::TageFtqIdxBits-1:0] held_idx;
     logic held_taken;
     logic held_mispredicted;
-    logic [riscv_pkg::PhysAddrBits-2:0] held_target;
+    logic [IttBits-2:0] held_target;
     logic [riscv_pkg::ReorderBufferDepth-1:0][riscv_pkg::TageFtqIdxBits-1:0] tag_indices;
     logic [1:0] accepted_cond;
     logic [1:0] accepted_jalr;

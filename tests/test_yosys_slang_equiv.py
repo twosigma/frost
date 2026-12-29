@@ -277,7 +277,7 @@ def test_ambiguous_generate_scope_matches_are_rejected(
 
 
 def test_sv2v_receives_production_defines(tmp_path: Path) -> None:
-    """Do not add YOSYS before the production NIC/MAC conversion."""
+    """Do not add YOSYS before the production sv2v conversion."""
 
     class Runner:
         root_dir = ROOT
@@ -286,7 +286,7 @@ def test_sv2v_receives_production_defines(tmp_path: Path) -> None:
         def parse_filelist(self, path: Path) -> list[str]:
             return [str(ROOT / "hw/rtl/platform_top.sv")]
 
-        def convert_nic_sources(
+        def convert_sv2v_sources(
             self, sources: list[str], directory: Path, defines: str, timeout: int
         ) -> list[str]:
             assert "-DYOSYS" not in defines.split()
@@ -1845,12 +1845,23 @@ def test_grouped_observations_still_reject_one_pin(
         assert (work / "counterexample.json").exists()
 
 
+def force_bit_level_stage(monkeypatch: pytest.MonkeyPatch, groups: int) -> None:
+    """Send every comparison to the bit-level stage."""
+    for name in (
+        "FRONTEND_EQUIV_SECONDS",
+        "FRONTEND_SAT_SECONDS",
+        "SECOND_STAGE_WORD_SECONDS",
+    ):
+        monkeypatch.setattr(equivalence, name, 0)
+    monkeypatch.setattr(equivalence, "BIT_LEVEL_GROUPS", groups)
+
+
 @pytest.mark.synthesis
 @pytest.mark.parametrize("fault", ["none", "offset"])
-def test_bit_level_stage_proves_open_comparisons(
+def test_bit_level_stage_proves_offset_writes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
 ) -> None:
-    """Prove comparisons that the word-level stage left open, and reject a change.
+    """Prove the bit-level write cone and reject an incorrect offset.
 
     coherence_home_engine writes bytes at a run-time half-line offset. Its
     word-level SAT queries keep every 512-bit shift whole; after bit-level
@@ -1858,7 +1869,8 @@ def test_bit_level_stage_proves_open_comparisons(
     """
     module = "byte_write"
     source = """module byte_write(input upper, input [3:0] mask, input [31:0] wdata,
-input [63:0] image, output reg [63:0] next);
+input [63:0] image, output reg [63:0] next, output wire echo);
+assign echo = upper;
 always @* begin
   next = image;
   for (integer b = 0; b < 4; b = b + 1)
@@ -1876,23 +1888,96 @@ endmodule
             else source,
         },
     )
-    # Leave the earlier stages and the second stage's word-level part without
-    # time, so every comparison reaches the bit-level part.
-    for name in (
-        "FRONTEND_EQUIV_SECONDS",
-        "FRONTEND_SAT_SECONDS",
-        "SECOND_STAGE_WORD_SECONDS",
-    ):
-        monkeypatch.setattr(equivalence, name, 0)
+    force_bit_level_stage(monkeypatch, groups=1)
     if fault == "none":
         prove(tmp_path, module, partitioned=True)
-        outcomes = sat_outcomes(tmp_path / module / "sat_bitlevel.log")
-        observations = json.loads((tmp_path / module / "observations.json").read_text())
-        assert outcomes == dict.fromkeys(observations, "pass")
     else:
         with pytest.raises(pytest.fail.Exception, match="unproven.*bit-level"):
             prove(tmp_path, module, partitioned=True)
         assert (tmp_path / module / "counterexample.json").exists()
+    work = tmp_path / module
+    assert json.loads((work / "observations.json").read_text()) == {
+        "frost_observe_0": "echo",
+        "frost_observe_1": "next",
+    }
+    for prefix in ("ok_", "cmp_"):
+        assert sat_outcomes(work / "sat_bitlevel.log", prefix) == {
+            "frost_observe_0": "pass"
+        }
+    assert sat_outcomes(work / "sat_bitlevel_1.log", "ok_") == {
+        "frost_observe_1": "pass"
+    }
+    assert sat_outcomes(work / "sat_bitlevel_1.log") == {
+        "frost_observe_1": "fail" if fault == "offset" else "pass"
+    }
+
+
+@pytest.mark.synthesis
+@pytest.mark.parametrize("fault", ["none", "value", "skipped_partition"])
+def test_bit_level_stage_proves_open_comparisons(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    """Require both checks of the output in a trailing partial partition."""
+    module = "m"
+    source = """module m(input [7:0] a, b, output [7:0] oa, ob, oc);
+  assign oa = a ^ b;
+  assign ob = a & b;
+  assign oc = a + b;
+endmodule
+"""
+    elaborate_pair(
+        tmp_path,
+        module,
+        {
+            "slang": source,
+            "native": source.replace("a + b;", "a + b + (a == 8'h3c);")
+            if fault != "none"
+            else source,
+        },
+    )
+    force_bit_level_stage(monkeypatch, groups=2)
+    work = tmp_path / module
+    if fault == "skipped_partition":
+
+        def drop_trailing_partition(*args: int) -> range:
+            # Shorten the three-group partition loop to its full batch.
+            if args == (0, 3, 2):
+                start, stop, step = args
+                return range(start, stop - stop % step, step)
+            return range(*args)
+
+        monkeypatch.setattr(
+            equivalence, "range", drop_trailing_partition, raising=False
+        )
+        with pytest.raises(
+            pytest.fail.Exception, match="bit-level stage skipped comparisons"
+        ):
+            prove(tmp_path, module, partitioned=True)
+    elif fault == "value":
+        with pytest.raises(pytest.fail.Exception, match="unproven.*bit-level"):
+            prove(tmp_path, module, partitioned=True)
+        assert (work / "counterexample.json").exists()
+    else:
+        prove(tmp_path, module, partitioned=True)
+
+    assert json.loads((work / "observations.json").read_text()) == {
+        "frost_observe_0": "oa",
+        "frost_observe_1": "ob",
+        "frost_observe_2": "oc",
+    }
+    for prefix in ("ok_", "cmp_"):
+        assert sat_outcomes(work / "sat_bitlevel.log", prefix) == {
+            "frost_observe_0": "pass",
+            "frost_observe_1": "pass",
+        }
+    trailing = work / "sat_bitlevel_1.log"
+    if fault == "skipped_partition":
+        assert not trailing.exists()
+        return
+    assert sat_outcomes(trailing, "ok_") == {"frost_observe_2": "pass"}
+    assert sat_outcomes(trailing) == {
+        "frost_observe_2": "fail" if fault == "value" else "pass"
+    }
 
 
 @pytest.mark.synthesis

@@ -1,8 +1,16 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[imsic_prove_ids511]": {
-    "seconds": 398.22,
-    "source": "ci-46807564232",
-    "memory_peak_bytes": 3281861018,
-    "memory_source": "ci-51040281951"
+    "seconds": 547.836,
+    "source": "local-response-contracts",
+    "memory_peak_bytes": 3528974336,
+    "memory_source": "local-response-contracts",
+    "observations": [
+      {
+        "seconds": 398.22,
+        "source": "ci-46807564232",
+        "memory_peak_bytes": 3281861018,
+        "memory_source": "ci-51040281951"
+      }
+    ]
   }
 }

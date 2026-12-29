@@ -1,8 +1,16 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fdivsqrt_multi_equiv_mixed_prove]": {
-    "seconds": 89.698,
-    "source": "local-fp-area-b5b259d6c5f2",
-    "memory_peak_bytes": 372284212,
-    "memory_source": "ci-50897768355"
+    "seconds": 176.708,
+    "source": "local-vec-fp-reuse",
+    "memory_peak_bytes": 297132032,
+    "memory_source": "local-vec-fp-reuse",
+    "observations": [
+      {
+        "seconds": 89.698,
+        "source": "local-fp-area-b5b259d6c5f2",
+        "memory_peak_bytes": 372284212,
+        "memory_source": "ci-50897768355"
+      }
+    ]
   }
 }

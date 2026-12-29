@@ -1,0 +1,30 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fixed_mul_div_equiv_div_cover]": {
+    "seconds": 15.695704,
+    "source": "local-vector-divider-magnitude",
+    "memory_peak_bytes": 369303552,
+    "memory_source": "local-vector-divider-magnitude",
+    "observations": [
+      {
+        "seconds": 21.192,
+        "source": "local-vec-fixed-split",
+        "memory_peak_bytes": 312520704,
+        "memory_source": "local-vec-fixed-split",
+        "superseded": "Measured on the executor before packed fixed-point writeback."
+      },
+      {
+        "memory_peak_bytes": 11077222400,
+        "memory_source": "local-vector-carry-extension",
+        "seconds": 22.141997,
+        "source": "local-vector-carry-extension"
+      },
+      {
+        "memory_peak_bytes": 11077222400,
+        "memory_source": "local-vector-carry-extension",
+        "seconds": 22.165,
+        "source": "local-vector-packed-fixed",
+        "superseded": "Measured before the divider reused sign restoration for early remainders."
+      }
+    ]
+  }
+}

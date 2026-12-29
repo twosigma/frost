@@ -1,0 +1,5 @@
+{
+  "local-rs-int-admission-two": {
+    "description": "One passing run per task in a separate project container (a02697a10cea). Seconds are JUnit case durations. Peak bytes are the container cgroup high-water marks."
+  }
+}

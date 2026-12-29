@@ -18,13 +18,15 @@
 import argparse
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import astuple, dataclass
+from copy import deepcopy
+from dataclasses import astuple, dataclass, replace
 import functools
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import sys
 from typing import Any
 
 from _pytest.mark.expression import Expression
@@ -48,7 +50,13 @@ from ci_sim_models import (
     settings,
 )
 from ci_sim_reuse import Checkout, KeyMaker, SimulationJob, main_plan, push_context
-from ci_verilator import aperture_matrix, job_matrix, tier1_matrix, tier3_matrix
+from ci_verilator import (
+    aperture_matrix,
+    job_matrix,
+    profile_job_costs,
+    tier1_matrix,
+    tier3_matrix,
+)
 from native_benchmark_runner import (
     native_model_key,
     native_model_spec,
@@ -63,6 +71,7 @@ from test_run_cocotb import (
     UNIT_TEST_PARAMS,
     CocotbRunConfig,
     app_build_directory_name,
+    misa_expectations,
 )
 from test_testrig import (
     DEFAULT_DDR_CAPACITY_LOG2_BYTES,
@@ -92,10 +101,9 @@ class Case:
     skipped: bool
 
 
-_EXPR_TOKEN_RE = re.compile(r"\s*(?:(\()|(\))|((?:\w|:|\+|-|\.|\[|\]|\\|/)+))")
-_ORIG_REAL_PROGRAM_TEST_PARAMS = REAL_PROGRAM_TEST_PARAMS
-_ORIG_UNIT_TEST_PARAMS = UNIT_TEST_PARAMS
-_ORIG_DDR_TIER_EXCLUDE = DDR_TIER_EXCLUDE
+_EXPR_TOKEN_RE = re.compile(r"(?:(\()|(\))|((?:\w|:|\+|-|\.|\[|\]|\\|/)+))")
+
+_COLLECTION_MARKS = frozenset({"cocotb", "parametrize", "slow"})
 
 _CompiledCaseEntry = tuple[
     str,
@@ -106,6 +114,16 @@ _CompiledCaseEntry = tuple[
     tuple[Any, ...],
     bool,
 ]
+
+
+@functools.lru_cache(maxsize=1)
+def _first_params() -> tuple[tuple[Any, ...], tuple[Any, ...], frozenset[str]]:
+    """Keep the registry as the first selection reads it, to detect later edits."""
+    return (
+        tuple(REAL_PROGRAM_TEST_PARAMS),
+        tuple(UNIT_TEST_PARAMS),
+        frozenset(DDR_TIER_EXCLUDE),
+    )
 
 
 @functools.lru_cache(maxsize=512)
@@ -270,27 +288,33 @@ def compile_keyword_matcher(expr: str) -> Callable[[str], bool]:
     return _fallback_match
 
 
+def _case_keywords(nodeid: str, marks: frozenset[str]) -> str:
+    """Make the registry node and its pytest marker names searchable by -k."""
+    return "\0".join((nodeid, *sorted(marks))).casefold()
+
+
 @functools.cache
 def _default_param_entries() -> tuple[_CompiledCaseEntry, ...]:
     """Precompute immutable collection metadata for the default registry params."""
     entries: list[_CompiledCaseEntry] = []
+    real_programs, unit_tests, ddr_exclude = _first_params()
     for params, node in (
-        (_ORIG_REAL_PROGRAM_TEST_PARAMS, "TestRealPrograms::test_real_program"),
-        (_ORIG_UNIT_TEST_PARAMS, "TestUnitTests::test_unit"),
+        (real_programs, "TestRealPrograms::test_real_program"),
+        (unit_tests, "TestUnitTests::test_unit"),
     ):
         for param in params:
             name = str(param.values[0])
-            marks = frozenset({"cocotb", "slow", *(m.name for m in param.marks)})
+            marks = _COLLECTION_MARKS.union(m.name for m in param.marks)
             nodeid = f"tests/test_run_cocotb.py::{node}[{param.id}]"
             entries.append(
                 (
                     name,
                     marks,
                     nodeid,
-                    nodeid.casefold(),
+                    _case_keywords(nodeid, marks),
                     tuple(param.values),
-                    tuple((m.name, m.args, dict(m.kwargs)) for m in param.marks),
-                    name in _ORIG_DDR_TIER_EXCLUDE,
+                    tuple((m.name, m.args, deepcopy(m.kwargs)) for m in param.marks),
+                    name in ddr_exclude,
                 )
             )
     return tuple(entries)
@@ -341,17 +365,21 @@ def _collected_default_cases(
 
 
 def collected_cases(row: dict) -> list[Case]:
-    """Apply the row's pytest expressions to the registry, in collection order."""
+    """Apply the row's pytest expressions to registry IDs and markers in order."""
     tier, shard = row["mem_config"], row["shard"]
     mark_expr = shard["pytest_mark"]
     filter_expr = shard_filter(shard, tier)
     if (
-        REAL_PROGRAM_TEST_PARAMS is _ORIG_REAL_PROGRAM_TEST_PARAMS
-        and UNIT_TEST_PARAMS is _ORIG_UNIT_TEST_PARAMS
-        and DDR_TIER_EXCLUDE is _ORIG_DDR_TIER_EXCLUDE
-    ):
-        return list(_collected_default_cases(tier, mark_expr, filter_expr))
-    mark = _compile_expression(mark_expr)
+        tuple(REAL_PROGRAM_TEST_PARAMS),
+        tuple(UNIT_TEST_PARAMS),
+        DDR_TIER_EXCLUDE,
+    ) == _first_params():
+        # The cached entries own their mark arguments. Consumers can edit the
+        # metadata from one selection without changing a later selection.
+        return [
+            replace(case, marks=deepcopy(case.marks))
+            for case in _collected_default_cases(tier, mark_expr, filter_expr)
+        ]
     keyword_match = compile_keyword_matcher(filter_expr)
     mark_cache: dict[frozenset[str], bool] = {}
     cases = []
@@ -361,25 +389,23 @@ def collected_cases(row: dict) -> list[Case]:
     ):
         for param in params:
             name = str(param.values[0])
-            marks = frozenset({"cocotb", "slow", *(m.name for m in param.marks)})
+            marks = _COLLECTION_MARKS.union(m.name for m in param.marks)
             mark_ok = mark_cache.get(marks)
             if mark_ok is None:
-
-                def matches_mark(k: str, /, **kwargs: str | int | bool | None) -> bool:
-                    return not kwargs and k in marks
-
-                mark_ok = mark.evaluate(matches_mark)
+                mark_ok = _mark_set_matches(mark_expr, marks)
                 mark_cache[marks] = mark_ok
             if not mark_ok:
                 continue
             nodeid = f"tests/test_run_cocotb.py::{node}[{param.id}]"
-            if keyword_match(nodeid.casefold()):
+            if keyword_match(_case_keywords(nodeid, marks)):
                 cases.append(
                     Case(
                         name,
                         nodeid,
                         tuple(param.values),
-                        tuple((m.name, m.args, dict(m.kwargs)) for m in param.marks),
+                        tuple(
+                            (m.name, m.args, deepcopy(m.kwargs)) for m in param.marks
+                        ),
                         tier == "ddr" and name in DDR_TIER_EXCLUDE,
                     )
                 )
@@ -466,6 +492,8 @@ def plan_case_for(
                 merged.get("FROST_VERILATOR_EXTRA_ARGS", ""),
             )
         ).strip()
+    if test.hdl_toplevel_module == "frost":
+        merged.update(misa_expectations(merged["FROST_VERILATOR_EXTRA_ARGS"]))
     if use_native_benchmark(
         name,
         hdl_toplevel_module=test.hdl_toplevel_module,
@@ -1147,12 +1175,26 @@ def _bundle_model_jobs(
         if counts[key] >= 1:
             producers.append({"key": key, "native": spec})
     shared_keys = {str(model["key"]) for model in producers}
-    for job_rows in consumers.values():
+    for job, job_rows in consumers.items():
         for label, keys in job_rows.items():
             job_rows[label] = {
                 "shared": [key for key in keys if key in shared_keys],
                 "local": [key for key in keys if key not in shared_keys],
             }
+
+            if (
+                job
+                in {"test-verilator", "test-verilator-tier1", "test-verilator-tier3"}
+                and "/Real Programs" in label
+                and os.environ.get("FROST_LOCAL_SIM_MODEL_CACHE") != "0"
+            ):
+                local = job_rows[label]["local"]
+                eligible = [key for key in local if configs[key]["TOPLEVEL"] == "frost"]
+                if eligible:
+                    job_rows[label]["lookup"] = [
+                        {"key": key, "config": configs[key]}
+                        for key in eligible[:CACHE_SLOTS]
+                    ]
 
     # The Spike corner shards each build an assertion-enabled simulator locally.
     if vectors:
@@ -1268,6 +1310,7 @@ def plan_secondary(
             "verilator_extra_args": t1_extra,
             "profile_env": t1_env,
             "sail_sim": t1_sail,
+            "sail_config": t1.sail_config,
         }
         for shard in (1, 2, 3, 4)
     ]
@@ -1582,6 +1625,7 @@ def plan_tier3(
                     "verilator_extra_args": extra,
                     "profile_env": p_env,
                     "sail_sim": sail,
+                    "sail_config": profile.sail_config,
                 }
             )
             env = {
@@ -1632,6 +1676,7 @@ def plan_tier3(
             "profile_env": dict(profile.env),
             "software_abi": profile.software_abi,
             "sail_sim": dict(profile.env).get("FROST_SAIL_RISCV_SIM", ""),
+            "sail_config": profile.sail_config,
         }
         for profile in purecap_profiles
     ]
@@ -1654,6 +1699,16 @@ def plan_tier3(
         ),
         "tier3_profiles": {"include": profile_rows} if profile_rows else {},
     }
+
+
+def _report_job_costs(matrix: dict[str, Any]) -> None:
+    """Keep diagnostics separate from the workflow's key=value output."""
+    if rows := matrix.get("include"):
+        print(
+            "Ordinary simulation estimates (whole shards, alternative totals):",
+            json.dumps(profile_job_costs(rows), sort_keys=True),
+            file=sys.stderr,
+        )
 
 
 def _emit_github_outputs(values: Iterable[tuple[str, Any]]) -> None:
@@ -1721,6 +1776,7 @@ if __name__ == "__main__":
         planned_secondary = plan_secondary(
             image_root=args.image_root, max_builders=max_builders
         )
+        _report_job_costs(planned_secondary["tier1_verilator_matrix"])
         _emit_github_outputs(planned_secondary.items())
     elif args.tier3:
         planned_tier3 = plan_tier3(
@@ -1729,6 +1785,7 @@ if __name__ == "__main__":
             image_root=args.image_root,
             max_builders=max_builders,
         )
+        _report_job_costs(planned_tier3["tier3_verilator_matrix"])
         _emit_github_outputs(planned_tier3.items())
     else:
         if args.full is None:

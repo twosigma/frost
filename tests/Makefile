@@ -183,6 +183,19 @@ COMPILE_ARGS := \
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),vec_div_lane)
 VERILOG_SOURCES := $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_div_lane.sv
+else ifeq ($(TOPLEVEL),vec_matrix_bf16_pair)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_pipe_lzc.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_bf16_pair.sv
+VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),vec_matrix_exec)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_pipe_lzc.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_ordered_add.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_bf16_pair.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_int_reduce.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_exec.sv
+VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),vec_fixed_lane)
 COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv \
@@ -639,9 +652,11 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/lib/axi/axil_reg_bridge.sv
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),axi_register_slice)
-VERILOG_SOURCES := $(ROOT)/hw/rtl/lib/axi/axi_register_slice.sv
+VERILOG_SOURCES := $(ROOT)/hw/rtl/lib/axi/axi_channel_register.sv \
+        $(ROOT)/hw/rtl/lib/axi/axi_register_slice.sv
 else ifeq ($(TOPLEVEL),axil_register_slice)
-VERILOG_SOURCES := $(ROOT)/hw/rtl/lib/axi/axil_register_slice.sv
+VERILOG_SOURCES := $(ROOT)/hw/rtl/lib/axi/axi_channel_register.sv \
+        $(ROOT)/hw/rtl/lib/axi/axil_register_slice.sv
 else ifeq ($(TOPLEVEL),axi_checker)
 COCOTB_PLUSARGS += +axi_check_drain=1
 VERILOG_SOURCES := $(ROOT)/hw/rtl/lib/axi/axi_checker.sv
@@ -1148,7 +1163,7 @@ export FROST_SELECTIVE_VISIBILITY
 # Parameters of the frost toplevel only (the -G overrides below).
 # Low BRAM keeps its 256 KiB hardware size (the frost.sv MEM_SIZE_BYTES default).
 SIM_MEM_SIZE_BYTES ?= 262144
-# Cached memory tier: the high-address region behind the X3 cache hierarchy
+# The high-address region uses the generic cache sizes unless overridden
 # (L1 -> URAM L2 -> DDR model). DDR_MODEL_LATENCY sets the model's access
 # latency in cycles; to sweep it:
 #   DDR_MODEL_LATENCY=80 ./scripts/frost.py cocotb ddr_test
@@ -1213,12 +1228,35 @@ ifeq ($(TOPLEVEL),reorder_buffer)
 	EXTRA_ARGS += -GDrainWindowCheck=0
 endif
 
+# Opt in only for clean image builds. Include the choice in the producer
+# and consumer command even when the image cannot supply the objects.
+FROST_VERILATOR_PREBUILT_RT ?= 0
+ifeq ($(FROST_VERILATOR_PREBUILT_RT),1)
+BUILD_ARGS += FROST_VERILATOR_PREBUILT_RT=1
+endif
+
 CUSTOM_COMPILE_DEPS += $(ROOT)/tests/Makefile
 ifneq ($(strip $(FROST_SIM_IMPORT)),)
 CUSTOM_COMPILE_DEPS += $(addprefix $(FROST_SIM_IMPORT)/,manifest.json Vtop Vtop__verFiles.dat)
 endif
 
 include $(shell cocotb-config --makefiles)/Makefile.sim
+include $(ROOT)/tests/cocotb_test_filter.mk
+
+# Only the generated submake can use the image objects. On rollback, let
+# the helper discard any prior copies before invoking the original rules.
+ifeq ($(strip $(FROST_SIM_IMPORT)),)
+ifneq ($(filter 1,$(FROST_VERILATOR_PREBUILT_RT))$(wildcard $(SIM_BUILD)/.frost-rt.mk),)
+$(SIM_BUILD)/Vtop: private MAKE := /usr/local/bin/python3 -I $(ROOT)/tests/verilator_runtime.py $(MAKE)
+$(SIM_BUILD)/Vtop: $(ROOT)/tests/verilator_runtime.py
+ifeq ($(FROST_VERILATOR_PREBUILT_RT),1)
+$(SIM_BUILD)/Vtop: $(wildcard /opt/frost-verilator-rt/v2/*)
+else
+.PHONY: runtime-rollback
+$(SIM_BUILD)/Vtop: runtime-rollback
+endif
+endif
+endif
 
 # Intercept only verilation. The cocotb makefiles run the program and check
 # its results through the same recipes for a local or downloaded executable.
@@ -1281,7 +1319,7 @@ clean:: clean-local
 
 .PHONY: clean-local
 clean-local:
-	@rm -rf dump.vcd dump.fst sw.mem sw64.mem sw_ddr.mem results.xml sim_build
+	@rm -rf dump.vcd dump.fst sw.mem sw64.mem sw_ddr.mem results.xml sim_build sim_build_native
 
 # Keep the physical tops and port connections. The DDR reset tests drive
 # clock outputs directly. FROST_BOARD_CLOCKS replaces just those stubs with

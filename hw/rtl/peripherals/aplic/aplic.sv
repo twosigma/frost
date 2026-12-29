@@ -82,9 +82,8 @@ module aplic #(
     input logic [NUM_SOURCES-1:0] i_src,
 
     // Register write beat (registered MMIO write, 32-bit lane already
-    // selected): byte offset inside the window. Assert it only for a
-    // naturally aligned 32-bit store; the spec requires other access sizes
-    // to be ignored.
+    // selected): byte offset inside the window. Assert write enable only for
+    // a naturally aligned 32-bit store. The SoC ignores other local writes.
     input logic        i_wr_en,
     input logic [21:0] i_wr_offset,  // bits [1:0] ignored
     input logic [31:0] i_wr_data,

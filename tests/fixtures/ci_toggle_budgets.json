@@ -72,8 +72,11 @@
             "vec_mem_test_v256": 1485,
             "vec_ff_test_v256": 476,
             "vec_ptw_bus_error_test_v256": 180,
-            "vec_debug_partial": 1169
-          }
+            "vec_debug_partial": 1169,
+            "vec_tile_lsu_test_v128": 3600,
+            "vec_mem_reserved_forms_test_zvvm_tile_v256": 7200
+          },
+          "startup_seeds": 18
         },
         {
           "name": "strides, indexed and interrupts",
@@ -82,7 +85,8 @@
             "vec_index_test_v256": 1675,
             "vec_segment_test_v256": 1810,
             "vec_stride_test_v256": 2300,
-            "vec_vstart_irq_test_v256": 1200
+            "vec_vstart_irq_test_v256": 1200,
+            "vec_tile_lsu_test_v256": 5400
           }
         }
       ]
@@ -323,10 +327,10 @@
             "fplat_probe": 348,
             "raytrace": 900,
             "walk_past_test": 243,
-            "svpbmt_cmo_test_inval_flush": 3327,
             "ldlat_probe": 750,
             "fetch_align_probe": 180,
-            "alulat_probe": 300
+            "alulat_probe": 300,
+            "split_fetch_stall_test": 2700
           }
         },
         {
@@ -406,7 +410,7 @@
       ]
     },
     "Unit Tests A": {
-      "observed_seconds": 2340,
+      "observed_seconds": 2434,
       "old_timeout_minutes": 360,
       "source_runs": [
         51719284497
@@ -420,7 +424,7 @@
       ]
     },
     "Unit Tests C": {
-      "observed_seconds": 2408,
+      "observed_seconds": 2562,
       "old_timeout_minutes": 360,
       "source_runs": [
         51719284497
@@ -443,14 +447,14 @@
       ]
     },
     "Unit Tests D": {
-      "observed_seconds": 2366,
+      "observed_seconds": 2889,
       "old_timeout_minutes": 360,
       "source_runs": [
         51719284497
       ]
     },
     "Unit Tests E": {
-      "observed_seconds": 2319,
+      "observed_seconds": 3692,
       "old_timeout_minutes": 360,
       "source_runs": [
         51719284497
@@ -464,25 +468,26 @@
       ]
     },
     "Unit Tests G": {
-      "observed_seconds": 2361,
+      "observed_seconds": 2422,
       "old_timeout_minutes": 360,
       "source_runs": [
         51719284497
       ]
     },
     "Unit Tests H": {
-      "observed_seconds": 2446,
+      "observed_seconds": 3595,
       "old_timeout_minutes": 360,
       "source_runs": [
         51719284497
       ]
     },
     "Unit Tests I": {
-      "observed_seconds": 2768,
+      "observed_seconds": 2925,
       "old_timeout_minutes": 360,
       "source_runs": [
         51719284497
-      ]
+      ],
+      "coverage_measurements": "ci_unit_budgets.json#/local_measurements/55"
     },
     "Unit Tests J": {
       "observed_seconds": 4491,
@@ -508,6 +513,19 @@
           "overhead_seconds": 2150,
           "case_seconds": {
             "debug_openocd_test": 9500
+          }
+        }
+      ]
+    },
+    "Real Programs (Vector programs, BF16)": {
+      "observed_seconds": 0,
+      "projection_note": "Use the ordinary BF16 allowance and reserve another 1346 seconds for building with toggle coverage, as in CSR ordering.",
+      "parts": [
+        {
+          "startup_seeds": 18,
+          "overhead_seconds": 1346,
+          "case_seconds": {
+            "vec_bf16_test_absent_v256": 6497
           }
         }
       ]

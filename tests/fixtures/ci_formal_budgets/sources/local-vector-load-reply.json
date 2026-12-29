@@ -1,0 +1,5 @@
+{
+  "local-vector-load-reply": {
+    "description": "CPU seconds for each complete registered proof in frost including setup and all descendants. Memory is the larger of the peak process-tree RSS sampled every 100 ms and the largest child RSS for each task."
+  }
+}

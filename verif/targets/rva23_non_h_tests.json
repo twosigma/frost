@@ -55,7 +55,8 @@
       "F_Zfa",
       "D_Zfa",
       "Zfh",
-      "Zimop"
+      "Zimop",
+      "Zcmop"
     ],
     "include_large": true,
     "nested_fp": "732 b15 sources inventoried, eight full programs plus a directed rounding and flags companion selected by b15",
@@ -83,21 +84,7 @@
         "fadd_b1-",
         "fadd_b3-",
         "fclass",
-        "fcvt.d.h",
-        "fcvt.h.",
-        "fcvt.l.h_b1-",
-        "fcvt.l.h_b24-",
-        "fcvt.l.h_b29-",
-        "fcvt.lu.h_b1-",
-        "fcvt.lu.h_b24-",
-        "fcvt.lu.h_b29-",
-        "fcvt.s.h",
-        "fcvt.w.h_b1-",
-        "fcvt.w.h_b24-",
-        "fcvt.w.h_b29-",
-        "fcvt.wu.h_b1-",
-        "fcvt.wu.h_b24-",
-        "fcvt.wu.h_b29-",
+        "fcvt.",
         "fdiv_b1-",
         "fdiv_b3-",
         "feq_b1-",
@@ -115,9 +102,7 @@
         "fnmsub_b3-",
         "fsgnj",
         "fsh",
-        "fsqrt_b1-",
-        "fsqrt_b20-",
-        "fsqrt_b9-",
+        "fsqrt",
         "fsub_b1-",
         "fsub_b3-"
       ]
@@ -1623,6 +1608,7 @@
           "required": "128 dependent reads, x0, alias, no write, reserved 6201/6801 cause 2 with original PC and tval",
           "additional": [
             "Zimop",
+            "Zcmop",
             "zcb_zimop_zcmop_ntl.S"
           ]
         },
@@ -1641,7 +1627,7 @@
             "svpbmt_cmo_test",
             "rva23_cached_memory"
           ],
-          "required": "Both levels of CBCFE/CBIE, forced flush, external writeback vs true discard and both sectors"
+          "required": "Both levels of CBCFE/CBIE, CBIE=11 readback, flush writeback on cbo.inval and both sectors"
         },
         "Zicboz Zic64b": {
           "sites": "16,19,203/0-3,203/8",
@@ -2314,7 +2300,7 @@
             "rva23_walk_edges"
           ],
           "minimum_witnesses": "Every discard image is binned by when its old-path reply came back (late_reply_across_discard, reply_after_root_write, drained_before_change or no_wrong_path_walk) and the bins are reported; an image whose wrong-path walk never started is reported rather than counted as a witness.",
-          "covers": "A page-table entry at 0x80000000 and at 0xbffffff8, the first and last doubleword of coherent DDR, as the root, middle and leaf entry, each walked for an instruction fetch, a scalar load and a four-element vector load (36 images, 18 publish and 18 discard, plus six more instruction discard trials: the first-end image again at a second position in the branch page, and the last-end image with an invalid old leaf). Publish: one aligned dirty store of the new entry, a fence and SFENCE.VMA with no cache-block operation, so the walker request for the entry line must return the new word while the raw backing still holds the old one and no block is written back. Discard: an instruction walk of the page behind an unresolved taken branch goes down an old cold path with its fill held, the root changes under the same ASID, SFENCE.VMA discards the walk, and the next use must come from a fresh walk of the extreme entry with its own response. Negative controls: the new entry stored at the other end of the aperture, an invalidation with no root change, a discarded response tagged as the fresh one and the first and final entries exchanged, each rejected, plus 162 mutated observations. Run it by key, outside ordinary CI."
+          "covers": "A page-table entry at 0x80000000 and at 0xbffffff8, the first and last doubleword of coherent DDR, as the root, middle and leaf entry, each walked for an instruction fetch, a scalar load and a four-element vector load (36 images, 18 publish and 18 discard, plus six more instruction discard trials: the first-end image again at a second position in the branch page, and the last-end image with an invalid old leaf). Publish: one aligned dirty store of the new entry, a fence and SFENCE.VMA with no cache-block operation, so the walker request for the entry line must return the new word while the raw backing still holds the old one and no block is written back. Discard: an instruction walk of the page behind an unresolved taken branch goes down an old cold path with its fill held, the root changes under the same ASID, SFENCE.VMA discards the walk, and the next use must come from a fresh walk of the extreme entry with its own response. Negative controls: the new entry stored at the other end of the aperture, an invalidation with no root change, a discarded response tagged as the fresh one and the first and final entries exchanged, each rejected, plus 180 mutated observations. Run it by key, outside ordinary CI."
         }
       },
       "remaining_gaps": [

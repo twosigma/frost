@@ -60,10 +60,11 @@ def put(dut: Any, **values: int) -> None:
 
 @cocotb.test()
 async def test_sectors_and_writeback(dut: Any) -> None:
-    """Check active bytes, unique ordered sectors, and stalled preparation."""
+    """Check active bytes, stalled preparation, and isolated runs at every offset."""
     rng = random.Random(0x4C)
     vlen = len(dut.i_active_mask)
     regbytes = vlen // 8
+    ppnbits = len(dut.i_seg0) - 15
     stalled_slots = 0
     reordered = 0
     for case in range(36):
@@ -103,8 +104,6 @@ async def test_sectors_and_writeback(dut: Any) -> None:
                     wanted[8 + vb // regbytes][vb % regbytes] = (
                         (pa + b) * 13 + 7
                     ) & 255
-        segbits = len(dut.i_seg0)
-        ppnbits = segbits - 15
         seg0 = (1 << (ppnbits + 14)) | (0x83000 << 14) | 127
         seg1 = (1 << (ppnbits + 14)) | (0x83100 << 14) | 127
         put(
@@ -231,6 +230,28 @@ async def test_sectors_and_writeback(dut: Any) -> None:
             put(dut, xr_data=xr)
         else:
             raise AssertionError("VMU did not release all identities")
+
+    # In an indexed m8 transfer the head can dispatch just the final
+    # element in v31 while all earlier mask bits remain set. Both ends
+    # of that one-element descriptor must constrain the enabled bytes.
+    # Cross every sector offset with each EEW. Split elements continue
+    # on a noncontiguous frame, including the one-byte fragments.
+    for eew in range(4):
+        size = 1 << eew
+        vl = vlen // size
+        for offset in range(32):
+            cmds = []
+            for store in (0, 1):
+                cmd = command(size, ppnbits, store, 24, 1, 4064 + offset, store)
+                cmd.update(eew=eew, first=vl - 1, active=(1 << vl) - 1, run=1)
+                cmds.append(cmd)
+            try:
+                await run_program(dut, rng, cmds, [0, 0])
+            except AssertionError as error:
+                raise AssertionError(
+                    f"checked e{size * 8} element {vl - 1} at offset {offset}"
+                ) from error
+
     if vlen >= 256:
         assert stalled_slots > 0
     assert reordered > 0
@@ -377,6 +398,7 @@ async def run_program(
     spans: list[int],
     *,
     split: tuple[Bins, tuple] | None = None,
+    first_latency: int | None = None,
 ) -> dict[str, int]:
     """Run commands through the unit against an in-order byte model."""
     vlen = len(dut.i_active_mask)
@@ -461,6 +483,8 @@ async def run_program(
     cur_vmt: int | None = None
     xr = 0
     drained = False
+    first_accept: int | None = None
+    write_due: int | None = None
     overlapping: set[int] = set()
     blocked: set[int] = set()
     # With EARLY_LOAD the caller may hold back a retired load's register
@@ -488,6 +512,7 @@ async def run_program(
                 last_elem=c.get("first", 0) + (c["nbytes"] >> c.get("eew", 0)) - 1,
                 eew_log2=c.get("eew", 0),
                 stride2=c.get("stride8", 0),
+                run_sector=c.get("run", 0),
                 active_mask=c.get("active", (1 << vlen) - 1),
                 is_store=c["store"],
                 vd_vs3=c["vd"],
@@ -528,6 +553,8 @@ async def run_program(
                 blocked.add(nxt)
         if inputs["cmd_valid"] and int(dut.o_ready.value):
             c = cmds[nxt]
+            if nxt == 0 and first_latency is not None:
+                first_accept = cycle
             if live:
                 stats["overlapped"] += 1
                 if any(cmds[i]["store"] for i in live.values()):
@@ -565,9 +592,22 @@ async def run_program(
         # A live store whose source registers are already free for writers.
         if int(dut.o_store_busy.value) and int(dut.o_store_mask.value) == 0:
             stats["store_released"] += 1
+        if first_accept is not None and int(dut.o_lc_req_valid.value):
+            assert cycle - first_accept == first_latency, cmds[0]
+            first_accept = None
         req = service.offer(dut, bool(inputs["lc_req_ready"]), cycle)
         if inputs["lc_resp_valid"]:
             service.response(inputs["lc_resp_id"], inputs["lc_resp_data"], cycle)
+            if first_latency == 2:
+                # This isolated load has exactly one reply. A held result
+                # starts alignment when the older reader lets go.
+                release = max((end for _, end in held.values()), default=0)
+                write_due = max(cycle, release) + 2
+                assert bool(dut.o_pmu_wait.value) == (cycle < release)
+        if write_due is not None:
+            assert bool(dut.o_xw_en.value) == (cycle == write_due), (cycle, write_due)
+            if cycle == write_due:
+                write_due = None
         if req is not None:
             rid, addr, write, data, mask = req
             assert all(p["id"] != rid for p in pending), "identity reused"
@@ -696,6 +736,26 @@ async def run_program(
                 (*split[1], cmd.generation), len(cmd.returned), len(cmd.sectors)
             )
     return stats
+
+
+@cocotb.test()
+async def test_short_load_first_request(dut: Any) -> None:
+    """Time the first offer and writeback, and check every enabled byte."""
+    rng = random.Random(0x16_20)
+    ppnbits = len(dut.i_seg0) - 15
+    for eew in range(4):
+        for offset, size in ((0, 16), (4080, 16), (4064, 32)):
+            # The high half of a sector can map below the start of v0.
+            # Disable element zero and leave elements beyond the end live.
+            load = command(1, ppnbits, 0, 0, size, offset, 0)
+            load.update(eew=eew, active=(1 << len(dut.i_active_mask)) - 2)
+            await run_program(dut, rng, [load], [1], first_latency=2)
+    # A short tail, a sector crossing, a restart and a page crossing
+    # still use the general address and byte selection stages.
+    for offset, size, first in ((0, 15, 0), (16, 32, 0), (0, 15, 1), (4088, 16, 0)):
+        load = command(1, ppnbits, 0, 8, size, offset, 0)
+        load.update(eew=0, first=first)
+        await run_program(dut, rng, [load], [1], first_latency=4)
 
 
 @cocotb.test()
@@ -847,6 +907,7 @@ class DirectedLoads:
                 page_offset=desc["offset"],
                 last_elem=(desc["nbytes"] >> desc["eew"]) - 1,
                 eew_log2=desc["eew"],
+                stride2=desc.get("stride8", 0),
                 is_store=desc["store"],
                 vd_vs3=desc["vd"],
                 vmt_idx=self.offered_vmt[present],
@@ -1027,6 +1088,71 @@ async def test_overlapping_loads_of_different_widths(dut: Any) -> None:
     unit.service.drain(unit.commands)
     assert unit.regs == unit.want_regs
     assert unit.mem == unit.want_mem
+
+
+@cocotb.test()
+async def test_load_replacement_beside_partial_write(dut: Any) -> None:
+    """Reuse a context while the other load still owes its second sector."""
+    ppnbits = len(dut.i_seg0) - 15
+    fast = vector_option(dut, "FAST_TURN")
+    stride = vector_option(dut, "STRIDE_SPAN")
+    for slot in (0, 1):
+        for vd in (29, 31, 30):
+            unit = DirectedLoads(dut, random.Random(0xB50 + 32 * slot + vd))
+            await unit.reset()
+            # v31 takes the upper half of a sector. v30 starts with one
+            # word in the last lane, then three words from the next sector.
+            short = dict(command(4, ppnbits, 0, 31, 4, 16, 0), eew=2)
+            split = (
+                stride8_load(ppnbits, 30, 4, 28, 1)
+                if stride
+                else dict(command(4, ppnbits, 0, 30, 4, 28, 1), eew=2)
+            )
+            old = unit.add(split if slot else short)
+            other = unit.add(short if slot else split)
+            await unit.accept(old)
+            await unit.accept(other)
+            released, peer = (other, old) if slot else (old, other)
+            assert unit.context[released] == slot
+            for _ in range(40):
+                partial = unit.commands[peer]
+                if partial.written:
+                    break
+                await unit.step(answer=None if partial.returned else peer)
+            assert len(partial.written) == 4 and len(partial.returned) == 1
+
+            # Offer a short load before answering v31. Capture whether the
+            # old VMT completion and the replacement use the very same edge.
+            new = unit.add(dict(command(2, ppnbits, 0, vd, 8, 16, 2), eew=1))
+            blocked = vd == 30 and not unit.early
+            for cycle in range(64):
+                was_done = unit.commands[released].finished
+                release_peer = blocked and cycle >= 24
+                answer = peer if release_peer else released
+                if await unit.step(present=new, answer=answer):
+                    assert unit.commands[released].finished
+                    if blocked:
+                        assert release_peer and len(partial.written) == 16
+                    else:
+                        assert unit.context[new] == slot
+                        assert (not was_done) == (fast and (vd != 31 or unit.early))
+                    break
+            else:
+                raise AssertionError((slot, vd, unit.log))
+
+            await unit.serve(new)
+            if vd == 30 and unit.early:
+                for _ in range(12):
+                    await unit.step()
+                assert not unit.commands[new].written
+            elif vd != 30:
+                await unit.finish(new)
+                assert len(partial.written) == 4
+            await unit.serve(peer)
+            await unit.finish(peer)
+            await unit.finish(new)
+            unit.service.drain(unit.commands)
+            assert unit.regs == unit.want_regs
 
 
 @cocotb.test()
@@ -1911,6 +2037,7 @@ async def test_last_slot_writeback_under_lower_id_reuse(
     done: set[int] = set()
     issued = accepted = reused = 0
     ready = picked = -1
+    replies = 0
     for cycle in range(2048):
         put(dut, cmd_valid=int(accepted < 2), lc_resp_valid=0)
         if accepted < 2:
@@ -1930,9 +2057,13 @@ async def test_last_slot_writeback_under_lower_id_reuse(
         eligible = pending.keys() - ({2} if hold_first and issued < 10 else set())
         if eligible and issued >= 6:
             rid = min(eligible)
-            if 7 in eligible and dut.wb_state_q.value:
+            # With an idle bypass a one-beat load can finish as ID 7
+            # arrives. Return two lower IDs first so a ready lower
+            # slot still competes when the last slot becomes ready.
+            if replies >= 2 and 7 in eligible and dut.wb_state_q.value:
                 rid = 7
                 ready = cycle + 1
+            replies += 1
             pa = pending.pop(rid)
             vd = 8 if pa < sectors[5] else 16
             data = bytes(((pa + i) * 13 + vd) & 255 for i in range(32))

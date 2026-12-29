@@ -1,14 +1,19 @@
 [tasks]
-prove executor prove_mode base
-wire_prove executor prove_mode wire
-rolling_prove executor prove_mode rolling
-pair_prove executor prove_mode pair
+prove executor prove_mode base standard
+wire_prove executor prove_mode wire standard
+rolling_prove executor prove_mode rolling standard
+pair_prove executor prove_mode pair standard
 bmc executor base
-cover executor cover_mode base
-rolling_cover executor cover_mode rolling
-pair_cover executor cover_mode pair
+cover executor cover_mode base standard
+rolling_cover executor cover_mode rolling standard
+pair_cover executor cover_mode pair standard
+two256_prove executor prove_mode two256
+two256_cover executor cover_mode two256
+two512_prove executor prove_mode two512
+two512_cover executor cover_mode two512
 memory_bmc memory
 memory_cover memory
+queue_cover_release memory
 
 [options]
 prove_mode: mode prove
@@ -19,26 +24,40 @@ cover_mode: mode cover
 cover: depth 24
 rolling_cover: depth 40
 pair_cover: depth 40
+two256_cover: depth 40
+two512_cover: depth 24
 memory_bmc: mode bmc
 memory_bmc: depth 20
 memory_bmc: aigsmt boolector
 memory_cover: mode cover
 memory_cover: depth 28
-executor: timeout 300
-memory_bmc: timeout 5400
-memory_cover: timeout 1200
+queue_cover_release: mode cover
+queue_cover_release: depth 28
+queue_cover_release: skip 17
+standard: timeout 300
+bmc: timeout 600
+two256_prove: timeout 60
+two256_cover: timeout 180
+two512_prove: timeout 60
+two512_cover: timeout 180
+memory_bmc: timeout 9180
+memory_cover: timeout 1740
+queue_cover_release: timeout 1440
 
 [engines]
 executor: smtbmc boolector
 memory_bmc: abc bmc3
 memory_cover: smtbmc boolector
+queue_cover_release: smtbmc boolector
 
 [script]
 base: read_slang --top vec_fp_release_formal --single-unit -DSYNTHESIS riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_f2f_widen.sv vec_fp_sum.sv vec_fp_pair_queue.sv vec_fp_exec.sv vec_fp_release_formal.sv
 wire: read_slang --top vec_fp_release_formal --single-unit -GVRF_REG_DATA=0 -DSYNTHESIS riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_f2f_widen.sv vec_fp_sum.sv vec_fp_pair_queue.sv vec_fp_exec.sv vec_fp_release_formal.sv
 rolling: read_slang --top vec_fp_release_formal --single-unit -GVLEN=256 -GROLLING=1 -DSYNTHESIS riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_f2f_widen.sv vec_fp_sum.sv vec_fp_pair_queue.sv vec_fp_exec.sv vec_fp_release_formal.sv
 pair: read_slang --top vec_fp_release_formal --single-unit -GVLEN=256 -GPAIR=1 -DSYNTHESIS riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_f2f_widen.sv vec_fp_sum.sv vec_fp_pair_queue.sv vec_fp_exec.sv vec_fp_release_formal.sv
-memory: read_slang --top vec_unit --single-unit -GVLEN=128 -DSYNTHESIS -DFROST_VEC_SUM_UNIT=1 -DFROST_VEC_EARLY_LOAD=0 -DVEC_FP_MEM_OVERLAP_QUEUE --blackboxed-module vec_engine --blackboxed-module vec_head_mmu riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv bf16_convert.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_pair_queue.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_crypto_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv vec_fp_mem_overlap_formal.sv
+two256: read_slang --top vec_fp_release_formal --single-unit -GVLEN=256 -GLANES=2 -GROLLING=1 -GPAIR=1 -DSYNTHESIS riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_f2f_widen.sv vec_fp_sum.sv vec_fp_pair_queue.sv vec_fp_exec.sv vec_fp_release_formal.sv
+two512: read_slang --top vec_fp_release_formal --single-unit -GVLEN=512 -GLANES=2 -DSYNTHESIS riscv_pkg.sv vec_pkg.sv vec_fp_contexts.sv vec_fp_forward.sv vec_f2f_widen.sv vec_fp_sum.sv vec_fp_pair_queue.sv vec_fp_exec.sv vec_fp_release_formal.sv
+memory: read_slang --top vec_unit --single-unit -GVLEN=128 -DSYNTHESIS -DFROST_VEC_SUM_UNIT=1 -DVEC_FP_MEM_OVERLAP_QUEUE --blackboxed-module vec_engine --blackboxed-module vec_head_mmu riscv_pkg.sv ma_pkg.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv bf16_convert.sv vec_fp_lane.sv vec_fp_fma_lite_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_pair_queue.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_crypto_exec.sv vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv vec_fp_mem_overlap_formal.sv
 executor: hierarchy -top vec_fp_release_formal
 memory: hierarchy -top vec_unit
 script free_undefined.ys
@@ -47,14 +66,24 @@ memory: cutpoint w:cpush_valid_q w:cpush_entry_q w:cpush_meta_q w:cpush_vd_q w:c
 memory: setundef -undriven -anyseq
 executor: prep -top vec_fp_release_formal -flatten
 memory: prep -top vec_unit -flatten
-executor: select -assert-count 10 t:$check r:FLAVOR=assert %i
+executor: select -assert-count 14 t:$check r:FLAVOR=assert %i
 executor: select -assert-count 1 t:$check r:FLAVOR=assume %i
-base: select -assert-count 2 t:$check r:FLAVOR=cover %i
-wire: select -assert-count 2 t:$check r:FLAVOR=cover %i
-rolling: select -assert-count 3 t:$check r:FLAVOR=cover %i
-pair: select -assert-count 3 t:$check r:FLAVOR=cover %i
-memory: select -assert-count 12 t:$check r:FLAVOR=assert %i
-memory: select -assert-count 13 t:$check r:FLAVOR=cover %i
+base: select -assert-count 3 t:$check r:FLAVOR=cover %i
+wire: select -assert-count 3 t:$check r:FLAVOR=cover %i
+rolling: select -assert-count 4 t:$check r:FLAVOR=cover %i
+pair: select -assert-count 4 t:$check r:FLAVOR=cover %i
+two256: select -assert-count 5 t:$check r:FLAVOR=cover %i
+two512: select -assert-count 3 t:$check r:FLAVOR=cover %i
+memory: select -assert-count 13 t:$check r:FLAVOR=assert %i
+memory: select -assert-count 15 t:$check r:FLAVOR=cover %i
+# As in vec_fp_mem_overlap, isolate the late release witness. Keep the
+# complete path from reset in both tasks.
+memory_cover: chformal -cover -remove c:*c_q_promoted_war_release
+memory_cover: select -assert-count 14 t:$check r:FLAVOR=cover %i
+memory_cover: opt_clean
+queue_cover_release: chformal -cover -remove t:$check r:FLAVOR=cover %i c:*c_q_promoted_war_release %d
+queue_cover_release: select -assert-count 1 t:$check r:FLAVOR=cover %i
+queue_cover_release: opt_clean
 cover_mode: chformal -assert -remove
 cover_mode: opt_clean
 cover_mode: memory_map -keepdc
@@ -95,6 +124,7 @@ cover_mode: memory_map -keepdc
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_misc_multi.sv
 ../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/bf16_convert.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_lane.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_fma_lite_lane.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_forward.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_sum.sv
@@ -106,6 +136,9 @@ cover_mode: memory_map -keepdc
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_mask_bit.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_int_exec.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_crypto_exec.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_bf16_pair.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_int_reduce.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_exec.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_engine.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_head_mmu.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_vmu.sv

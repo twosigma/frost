@@ -47,6 +47,7 @@ from ci_formal import (  # noqa: E402
     FORMAL_MEMORY_BUDGET_BYTES as DEFAULT_FORMAL_MEMORY_BUDGET_BYTES,
 )
 from ci_formal_memory import RECORDS_ENV  # noqa: E402
+from ci_reuse import RECORD_NAME, write_formal_selection  # noqa: E402
 
 
 def available_cpus() -> int:
@@ -488,15 +489,25 @@ def run_pytest_parallel(
     report_json: str | None = None,
     memory_budget_bytes: int | None = None,
     memory_records: str | None = None,
+    record_selection: str | None = None,
 ) -> int:
     """Collect pytest nodes and run them dynamically across persistent workers.
 
     ``memory_records`` names a JSON-lines file that every worker appends one
     peak-memory record per passed task to (see ``ci_formal_memory``); it keeps
     even a single-worker run on the queue path that measures tasks.
+    ``record_selection`` is the job's formal filter for the reuse cache.
     """
     pytest_args = _extract_pytest_args(command)
     workers = max(1, workers)
+    reuse_dir = os.environ.get("FROST_REUSE_DIR")
+    selection_dir = (
+        Path(reuse_dir)
+        if mode == "formal" and record_selection is not None and reuse_dir
+        else None
+    )
+    if selection_dir is not None:
+        (selection_dir / RECORD_NAME).unlink(missing_ok=True)
     if mode == "formal" and memory_records and shutil.which("sby") is None:
         print("ERROR: CI formal jobs require sby", file=sys.stderr)
         return 1
@@ -504,7 +515,13 @@ def run_pytest_parallel(
         memory_budget_bytes = DEFAULT_FORMAL_MEMORY_BUDGET_BYTES
     if memory_budget_bytes is not None and memory_budget_bytes <= 0:
         memory_budget_bytes = None
-    if mode == "formal" and workers == 1 and not report_json and not memory_records:
+    if (
+        mode == "formal"
+        and workers == 1
+        and not report_json
+        and not memory_records
+        and selection_dir is None
+    ):
         result = subprocess.run(
             [sys.executable, "-m", "pytest", *pytest_args], cwd=ROOT
         )
@@ -534,6 +551,14 @@ def run_pytest_parallel(
         sys.stdout.write(collect_out)
         sys.stdout.flush()
         return 5
+    if selection_dir is not None and record_selection is not None:
+        write_formal_selection(
+            ROOT,
+            selection_dir,
+            env.get("FROST_REUSE_TOOLS_ID", ""),
+            record_selection,
+            nodes,
+        )
 
     memory_by_node: dict[str, int | None] = {}
     if mode == "formal":
@@ -617,6 +642,21 @@ def run_pytest_parallel(
                 cleanup_paths.extend([lock_dir, local_cache_dir])
                 test_names = [_node_test_name(n) for n in ordered]
                 shared_set, _distinct_models = _local_model_stats(test_names, env)
+                if env.get("FROST_SIM_MODELS") == "1":
+                    from ci_sim_models import reject_local_cache, seed_local_models
+
+                    try:
+                        eligible = seed_local_models(local_cache_dir)
+                        if eligible:
+                            shared_set = shared_set.union(eligible)
+                        else:
+                            # A rejected directory may contain damaged requests.
+                            local_cache_dir = lock_dir / "cold"
+                    except Exception as error:
+                        # An unexpected seeding failure must not expose partial
+                        # imports, change the queue or suppress worker failures.
+                        local_cache_dir = lock_dir / "cold"
+                        reject_local_cache(error)
                 shared_local_keys = ",".join(sorted(shared_set))
                 per_worker_cores = max(1, available_cpus() // active_workers)
 
@@ -1117,6 +1157,11 @@ def main(argv: list[str] | None = None) -> int:
         sub = subparsers.add_parser(mode_name)
         sub.add_argument("--workers", type=int, default=1)
         sub.add_argument("--report-json", default=None)
+        if mode_name == "formal":
+            sub.add_argument(
+                "--record-selection",
+                help="Record the collection for this formal filter",
+            )
         sub.add_argument(
             "--memory-records",
             default=None,
@@ -1159,6 +1204,7 @@ def main(argv: list[str] | None = None) -> int:
             args.report_json,
             memory_budget_bytes=args.memory_budget_bytes,
             memory_records=args.memory_records,
+            record_selection=getattr(args, "record_selection", None),
         )
     if args.mode == "cocotb-names":
         names = list(args.names)

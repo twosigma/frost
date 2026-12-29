@@ -1,9 +1,8 @@
 {
   "tests/test_vec_mem_admit_mutations.py::test_admission_rejects_planted_bug[stolen_credit]": {
-    "seconds": 299.3,
-    "source": "local-vector-sectors",
-    "memory_peak_bytes": 2848980992,
-    "memory_source": "ci-48579603996",
+    "seconds": 180.949,
+    "source": "local-formal-cpu",
+    "memory_peak_bytes": 5252378624,
     "previous_measurements": [
       {
         "seconds": 208.84,
@@ -20,6 +19,19 @@
       {
         "seconds": 299.3,
         "source": "local-vector-sectors"
+      }
+    ],
+    "observations": [
+      {
+        "seconds": 299.3,
+        "source": "local-vector-sectors",
+        "memory_peak_bytes": 2848980992,
+        "memory_source": "ci-48579603996"
+      },
+      {
+        "seconds": 193.635,
+        "source": "local-vector-shipped",
+        "memory_peak_bytes": 1304752128
       }
     ]
   }

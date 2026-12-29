@@ -1,0 +1,5 @@
+{
+  "local-vector-translation-retention": {
+    "description": "Sequential project container runs of the formal runner for the four-entry vector translation table. Proof times include setup. Mutation times are pytest call durations with a common upper bound on memory. Memory uses the larger of the sampled container usage and the largest child process peak. Retain larger earlier estimates."
+  }
+}

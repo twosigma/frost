@@ -46,6 +46,7 @@ htmlcov/
 
 # Simulation artifacts
 sim_build/
+sim_build_native/
 results.xml
 *.vcd
 *.fst
@@ -126,6 +127,8 @@ fpga/site.env
 /sw/apps/rvy_hybrid_stress/build/
 /boards/vcu118/frost.dtb
 /boards/vcu118/frost_vector.dtb
+/boards/vcu118/frost_vector_v128.dtb
+/boards/vcu118/frost_vector_v512.dtb
 /boards/vcu118/frost_hybrid.dtb
 /boards/vcu118/frost_hybrid_vector.dtb
 
@@ -142,3 +145,5 @@ ci-reuse-*
 # Per-run simulation executables and their build manifests.
 /.ci-sim-models/
 /sim-model-export/
+/sim-model-cache/
+/sim-model-step/

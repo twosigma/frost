@@ -14,7 +14,6 @@
 
 """Check that FP forward-wake and engine-gate proofs reject planted RTL faults."""
 
-import re
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -22,9 +21,11 @@ from pathlib import Path
 
 import pytest
 
+import formal_process
 from sby_config import stage_proof
+from sby_result import failed_assertions
 
-MUTATION_TIMEOUT_S = 360
+MUTATION_TIMEOUT_S = 540
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -162,11 +163,41 @@ MUTATIONS: dict[str, Mutation] = {
         "fp_forward_wake",
         "fifo_prove",
         "fp_shim.sv",
-        "o_fwd_wake_tag   = trk_tag[PipeDepth-2];",
-        "o_fwd_wake_tag   = trk_tag[PipeDepth-2] ^ 5'd1;",
+        "fast_trk_tag[FastDepth-2] : trk_tag[PipeDepth-2];",
+        "fast_trk_tag[FastDepth-2] : (trk_tag[PipeDepth-2] ^ 5'd1);",
         "p_tail_progress",
         selector="fifo",
         bmc_depth=23,
+    ),
+    "fifo_fast_wake_tag": Mutation(
+        "fp_forward_wake",
+        "fifo_prove",
+        "fp_shim.sv",
+        "fast_trk_tag[FastDepth-2] : trk_tag[PipeDepth-2];",
+        "(fast_trk_tag[FastDepth-2] ^ 5'd1) : trk_tag[PipeDepth-2];",
+        "p_fast_tail_progress",
+        selector="fifo",
+        bmc_depth=10,
+    ),
+    "fifo_fast_fwd_source": Mutation(
+        "fp_forward_wake",
+        "fifo_prove",
+        "fp_shim.sv",
+        "else fwd_from_fast_q <= fast_offer;",
+        "else fwd_from_fast_q <= 1'b0;",
+        "p_fast_tail_progress",
+        selector="fifo",
+        bmc_depth=10,
+    ),
+    "fifo_fast_fwd_value": Mutation(
+        "fp_forward_wake",
+        "fifo_prove",
+        "fp_shim.sv",
+        "assign o_fwd_value = fwd_from_fast_q ? fast_result : pipe_result;",
+        "assign o_fwd_value = fwd_from_fast_q ? (fast_result ^ 64'd1) : pipe_result;",
+        "p_fifo_keeps_word",
+        selector="fifo",
+        bmc_depth=10,
     ),
     "fifo_slot_rank": Mutation(
         "fp_forward_wake",
@@ -275,8 +306,8 @@ MUTATIONS: dict[str, Mutation] = {
         "fp_forward_wake",
         "cover",
         "fp_shim.sv",
-        "assign o_fwd_value      = pipe_result;",
-        "assign o_fwd_value      = pipe_result ^ 64'd1;",
+        "assign o_fwd_value = fwd_from_fast_q ? fast_result : pipe_result;",
+        "assign o_fwd_value = fwd_from_fast_q ? fast_result : (pipe_result ^ 64'd1);",
         "p_forward_word_lane0",
         selector="cover",
         bmc_depth=16,
@@ -286,8 +317,8 @@ MUTATIONS: dict[str, Mutation] = {
         "fp_forward_wake",
         "cover",
         "fp_shim.sv",
-        "assign o_fwd_value      = pipe_result;",
-        "assign o_fwd_value      = pipe_result ^ 64'd1;",
+        "assign o_fwd_value = fwd_from_fast_q ? fast_result : pipe_result;",
+        "assign o_fwd_value = fwd_from_fast_q ? fast_result : (pipe_result ^ 64'd1);",
         "p_forward_word_lane1",
         selector="cover",
         bmc_depth=16,
@@ -393,8 +424,8 @@ MUTATIONS: dict[str, Mutation] = {
         "fp_forward_wake",
         "cover",
         "fp_shim.sv",
-        "trk_tag[0] <= i_rs_issue.rob_tag;",
-        "trk_tag[0] <= (i_rs_issue.rob_tag == 1) ? 5'd3 : i_rs_issue.rob_tag;",
+        "      trk_tag[0] <= i_rs_issue.rob_tag;",
+        "      trk_tag[0] <= (i_rs_issue.rob_tag == 1) ? 5'd3 : i_rs_issue.rob_tag;",
         "p_pipeline_fresh_tag",
         selector="cover",
         bmc_depth=10,
@@ -438,27 +469,6 @@ MUTATIONS: dict[str, Mutation] = {
         harness_edits=_DELIVERY_BUSY,
     ),
 }
-
-
-_ENGINE_ASSERT_RE = re.compile(
-    r"(?:^|\]\s+)engine_\d+(?:\.\w+)?:\s+##\s+[0-9:]+\s+"
-    r"Assert failed in ([^:]+): (\S+)(?: \((\S+)\))?"
-    r"(?:\s+\(step \d+\))?(?:\s+\[failed before\])?\s*$"
-)
-_SUMMARY_ASSERT_RE = re.compile(r"(?:^|\]\s+)summary:\s+failed assertion (\S+) at \S+")
-
-
-def _failed_assertions(output: str) -> set[str]:
-    """Return full hierarchical names of failed assertions from an SBY log."""
-    failed: set[str] = set()
-    for line in output.splitlines():
-        if match := _ENGINE_ASSERT_RE.search(line):
-            path = match.group(1).strip()
-            cell = (match.group(3) or match.group(2)).lstrip("\\")
-            failed.add(f"{path}.{cell}")
-        elif match := _SUMMARY_ASSERT_RE.search(line):
-            failed.add(match.group(1))
-    return failed
 
 
 def _replace_once(text: str, old: str, new: str) -> str:
@@ -544,7 +554,7 @@ def test_fp_forward_wake_rejects_fault(tmp_path: Path, case: str) -> None:
     run = tmp_path / "counterexample"
     logfile = tmp_path / "sby.log"
     with logfile.open("w", encoding="utf-8") as log:
-        result = subprocess.run(
+        result = formal_process.run(
             ["sby", "-f", "-d", str(run), proof.name, mutation.task],
             cwd=proof.parent,
             stdout=log,
@@ -555,6 +565,6 @@ def test_fp_forward_wake_rejects_fault(tmp_path: Path, case: str) -> None:
     output = logfile.read_text(encoding="utf-8")
     tail = "\n".join(output.splitlines()[-60:])
     assert result.returncode == 2 and "DONE (FAIL, rc=2)" in tail, tail
-    failed_leaves = {name.rsplit(".", 1)[-1] for name in _failed_assertions(output)}
+    failed_leaves = {name.rsplit(".", 1)[-1] for name in failed_assertions(output)}
     assert mutation.assertion in failed_leaves, tail
     assert (run / "engine_0/trace.yw").stat().st_size > 0

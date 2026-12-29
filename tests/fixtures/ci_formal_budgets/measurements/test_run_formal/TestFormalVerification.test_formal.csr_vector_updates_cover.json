@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[csr_vector_updates_cover]": {
+    "seconds": 2.107,
+    "source": "local-response-contracts",
+    "memory_peak_bytes": 3528974336,
+    "memory_source": "local-response-contracts"
+  }
+}

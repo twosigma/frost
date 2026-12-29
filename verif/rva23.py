@@ -108,11 +108,10 @@ def at_path(value: dict[str, Any], path: str) -> Any:
 
 def sv_integer(text: str) -> int:
     """Decode an unsigned literal used in an RTL parameter or define."""
-    text = text.replace("_", "")
-    if "'" not in text:
-        return int(text)
-    _, literal = text.split("'", 1)
-    return int(literal[1:], {"b": 2, "d": 10, "h": 16}[literal[0]])
+    value = int(sv_parsers(ROOT)._parse_sv_int(text))
+    if value < 0:
+        raise ValueError(f"not an unsigned SystemVerilog literal: {text!r}")
+    return value
 
 
 @cache
@@ -261,6 +260,7 @@ def check(root: Path = ROOT) -> list[str]:
         sorted(g["id"] for g in manifest["limitations"]),
         sorted(
             [
+                "hypervisor-state",
                 "harness-pma",
                 "bram-copies",
                 "pbmt-overrides",
@@ -454,7 +454,16 @@ def check(root: Path = ROOT) -> list[str]:
         sorted(f"T{i}" for i in range(1, 11)),
     )
     try:
-        stateen_csrs = csr_existence_addresses(root) & set(range(0x10C, 0x110))
+        csr_addresses = csr_existence_addresses(root)
+        # RVA23S64 requires both privilege levels for Ssnpm and the
+        # state-enable part of Sha. Only the S controls exist on this target.
+        equal("Ssnpm senvcfg", 0x10A in csr_addresses, True)
+        equal(
+            "non-H henvcfg and hstateen CSRs",
+            sorted(csr_addresses & {0x60A, *range(0x60C, 0x610)}),
+            [],
+        )
+        stateen_csrs = csr_addresses & set(range(0x10C, 0x110))
         stateen_status = {0: "pending", 4: "implemented"}.get(
             len(stateen_csrs), "partial"
         )

@@ -1,7 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_sha2_dual32_equiv_cover]": {
-    "seconds": 11.38,
-    "source": "local-vec-sha2-dual32",
-    "memory_peak_bytes": 162111488
+    "seconds": 24.842,
+    "source": "local-vector-forwarding-cpu",
+    "memory_peak_bytes": 297451520,
+    "memory_source": "local-vector-forwarding-cpu",
+    "observations": [
+      {
+        "seconds": 11.38,
+        "source": "local-vec-sha2-dual32",
+        "memory_peak_bytes": 162111488
+      }
+    ]
   }
 }

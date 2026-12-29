@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[dmmu_transfer_prove]": {
+    "seconds": 7.138,
+    "source": "local-formal-cpu",
+    "memory_peak_bytes": 2449059840
+  }
+}

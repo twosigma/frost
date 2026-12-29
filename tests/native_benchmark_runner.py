@@ -35,12 +35,13 @@ from ci_sim_models import (
     IMAGE_DEFAULT_SIM_CXX,
     ddr_timing_args,
     effective_verilator_threads,
+    model_cache_key,
     normalize_simulation_compiler,
     ordered_parameters,
 )
 from native_result import (
+    COREMARK_CHECK_CYCLES,
     RESET_CYCLES,
-    VERDICT_CHECK_CYCLES,
     check_completion,
     read_summary,
 )
@@ -48,6 +49,8 @@ from real_program_limits import real_program_cycle_limit
 
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE_DIR = ROOT / "hw" / "sim" / "native"
+# Match the post-PASS UART and assertion window in test_real_program.py.
+UART_DRAIN_CYCLES = 10_000
 
 sys.path.insert(0, str(ROOT / "verif"))
 try:
@@ -55,42 +58,153 @@ try:
 finally:
     sys.path.pop(0)
 
-# Audited scalar coverage-off benchmarks with zero cocotb watchers or
-# custom testbench drivers. Verification is guest UART <<PASS>> plus RTL SVAs.
+# Scalar coverage-off programs use the UART verdict and RTL checks.
+# CoreMark uses cocotb in both tiers, including coverage-off runs.
 NATIVE_SCALAR_TESTS: frozenset[str] = frozenset(
     {
+        "ad_fault_test",
+        "alulat_probe",
+        "aplic_test",
+        "asid_test",
+        "bpred_probe",
+        "bpred_trap_pair_test",
+        "btb_mode_alias_test",
+        "c_ext_test",
         "cbo_zero_bench",
-        "store_fill_bench",
+        "cbo_zero_test",
+        "cbo_zero_test_assert",
+        "cf_ext_test",
+        "clint_test",
+        "coremark_pro_cjpeg",
         "coremark_pro_core",
+        "coremark_pro_linear_alg",
         "coremark_pro_loops",
         "coremark_pro_nnet",
-        "coremark_pro_cjpeg",
-        "coremark_pro_linear_alg",
         "coremark_pro_parser",
         "coremark_pro_radix2",
         "coremark_pro_sha",
         "coremark_pro_zip",
-        "fencei_jit_bench",
-        "freertos_demo",
-        "memory_test",
-        "packet_parser",
-        "sprintf_test",
-        "strings_test",
-        "smc_stale_test",
+        "csr_test",
+        "ddr_atomic_test",
+        "ddr_exec_test",
+        "ddr_heap_test",
+        "ddr_smc_test",
+        "ddr_test",
         "fencei_bench",
-        "smc_torture",
-        "smc_predict_test",
+        "fencei_jit_bench",
+        "fetch_align_probe",
+        "fetch_lead_repro",
+        "fetch_stall_repro",
+        "fp_dyn_rm_test",
+        "fplat_probe",
+        "fpu_test",
+        "freertos_demo",
+        "hpm_perf_event_off_test",
+        "imsic_aplic_coexist_test",
+        "imsic_collision_test",
+        "imsic_csr_test",
+        "imsic_msi_test",
+        "irq_mie_window",
+        "irq_take_latency",
+        "isa_test",
+        "itlb_test",
+        "jal_target_seam",
+        "l1i_set_test",
+        "ldlat_probe",
+        "linux_irq_active_ddr_test",
+        "linux_irq_ddr_test",
+        "linux_irq_find_next_slot_test",
         "lq_stale_slot_probe",
+        "memory_test",
+        "misaligned_test",
+        "mret_timer_resume_test",
         "node_reuse_test",
+        "packet_parser",
+        "pd_itt_slot2",
+        "perf_off_test",
+        "ras_test",
+        "rv64_amo_test",
+        "rv64_smoke",
+        "slot2_fault_test",
+        "slot2_tage_bench",
+        "smc_fencei_test",
+        "smc_predict_test",
+        "smc_stale_test",
+        "smc_torture",
+        "smode_test",
+        "spanning_test",
+        "sprintf_test",
+        "sscofpmf_test",
+        "ssstateen_test",
+        "sstc_test",
+        "sstvala_test",
+        "store_fill_bench",
+        "strings_test",
+        "sum_toggle_test",
+        "svinval_test",
+        "svnapot_test",
+        "svnapot_test_assert",
+        "svpbmt_test",
+        "svpbmt_test_assert",
+        "tick_torture_sim",
+        "timer_replay_test",
+        "tomasulo_test",
+        "umode_test",
+        "vec_state_test",
+        "vm_test",
+        "wfi_drain_mepc_test",
+        "wfi_lost_tick",
+        "wfi_mepc_test",
+        "window_skip_repro",
+        "writecount_probe",
+        "zawrs_test",
+        "zicbop_test",
+        "zihpm_test",
     }
 )
 
-# Audited vector coverage-off benchmarks with zero cocotb watchers or
+# Audited random-start vector coverage-off tests with no cocotb-only watchers or
 # custom testbench drivers. vec_string_sweep shards also validate UART
 # output through check_string_shard().
-NATIVE_VECTOR_TESTS: frozenset[str] = frozenset({"vec_csr_order_test_v256"})
+NATIVE_VECTOR_TESTS: frozenset[str] = frozenset(
+    {
+        "vec_alloc_fault_test_v256",
+        "vec_arith_test_v256",
+        "vec_crypto_exec_test_v128",
+        "vec_crypto_exec_test_v256",
+        "vec_csr_order_test_v256",
+        "vec_ff_test_v256",
+        "vec_fp_test_v256",
+        "vec_index_test_v256",
+        "vec_integer_test_v256",
+        "vec_mem_test_v256",
+        "vec_segment_test_v256",
+        "vec_source_eew_test_v256",
+        "vec_stride_test_v256",
+        "vec_uncached_test_v256",
+        "vec_vstart_irq_test_v256",
+        "vec_vstart_reload_test_v256",
+        "vec_vtype_handoff_test_v256",
+    }
+)
+
+# Audited calibrated (RANDOM_START=0) vector coverage-off benchmarks with zero
+# cocotb watchers; UART output is validated through vector_perf, vector_pmu,
+# and vector_perf_shapes.
+NATIVE_CALIBRATED_VECTOR_TESTS: frozenset[str] = frozenset(
+    {
+        "vec_perf_bench_shapes_v128",
+        "vec_perf_bench_shapes_v256",
+        "vec_perf_bench_shapes_v512",
+        "vec_perf_bench_v128",
+        "vec_perf_bench_v256",
+        "vec_perf_bench_v512",
+        "vec_util_matrix",
+    }
+)
 NATIVE_VECTOR_STRING_PREFIX = "vec_string_"
 NATIVE_VECTOR_STRING_APP = "vec_string_sweep"
+NATIVE_COREMARK_APP = "coremark"
 
 DEFAULT_SIM_MEM_SIZE_BYTES = 262144
 DEFAULT_ENABLE_CACHED_TIER = 1
@@ -161,6 +275,64 @@ def native_benchmark_enabled(env: Mapping[str, str] | None = None) -> bool:
     return env_map.get("FROST_NATIVE_BENCHMARKS", "1").strip() != "0"
 
 
+_BLOCKING_ONE_ENV_VARS: tuple[str, ...] = (
+    "FROST_MIDRESET",
+    "FROST_WEDGE_MONITOR",
+    "FROST_CMO_DDR_CHECK",
+    "FROST_CAPTURE_SERVICE_CHECK",
+    "FROST_IRQ_PRECISION_CHECK",
+    "FROST_IRQ_PRECISION_STRICT",
+    "FROST_IRQ_LOW_RA_ASSERT",
+    "FROST_CHECKPOINT_TRACE",
+    "FROST_CONTROL_FLOW_RETIRE_ONLY",
+    "FROST_VEC_IRQ_LATENCY",
+    "FROST_UART_LINE_CHECK",
+    "FROST_EXPECT_PERF_COUNTERS",
+    "FROST_EXPECT_MISA_V",
+    "FROST_TEST_FATAL_STOP_IRQ",
+    "FROST_PRIV_STATE",
+    "FROST_RVA23_COUNTER_TRAPS",
+    "FROST_COREMARK_CF_DEBUG",
+    "FROST_COREMARK_IF_CHECK",
+)
+
+_BLOCKING_NONEMPTY_ENV_VARS: tuple[str, ...] = (
+    "FROST_NATIVE_CAPTURE",
+    "FROST_CALIBRATION_TRACE_PATH",
+    "FROST_FULL_LINE_WATCH",
+    "FROST_HANG_PROBE",
+    "FROST_CPU_PERIOD_PS",
+    "FROST_CPU_PHASE_PS",
+    "COCOTB_PLUSARGS",
+    "COCOTB_TEST_FILTER",
+    "COCOTB_TESTCASE",
+    "FROST_VEC_PERF_TRACE",
+    "FROST_VEC_FP_PROFILE",
+    "FROST_PTW_COHERENCE_TRACE",
+    "FROST_MMU_REACH_TRACE",
+    "FROST_CONTROL_FLOW_TRACE_RANGES",
+    "FROST_TARGET_PC_TRACE",
+    "FROST_DDR_WATCH_LO",
+    "FROST_DDR_WATCH_HI",
+    "FROST_L0_WATCH_LO",
+    "FROST_L0_WATCH_HI",
+    "FROST_BP_COUNT",
+    "FROST_BP_TRACE_LO",
+    "FROST_BP_TRACE_HI",
+    "FROST_BP_TRACE_SKIP",
+    "FROST_BP_TRACE_CYCLES",
+    "FROST_COREMARK_RETIRE_TRACE_PATH",
+    "FROST_CRYPTO_IRQ_GRANT",
+    "FROST_RVA23_SUITE",
+    "FROST_ACCESS_VLEN",
+    "FROST_ARCH_SIGNATURE",
+    "FROST_ARCH_SIGNATURE_FILE",
+    "FROST_VM_SIGNATURE",
+    "FROST_GUEST_RESULT_FILE",
+    "FROST_EXTERNAL_IRQ_SYMBOL",
+)
+
+
 def is_native_benchmark_test(
     test_name: str | None,
     *,
@@ -170,7 +342,11 @@ def is_native_benchmark_test(
     """Return True when test_name is in the audited frost-native allowlist."""
     if not test_name:
         return False
-    if test_name in NATIVE_SCALAR_TESTS or test_name in NATIVE_VECTOR_TESTS:
+    if (
+        test_name in NATIVE_SCALAR_TESTS
+        or test_name in NATIVE_VECTOR_TESTS
+        or test_name in NATIVE_CALIBRATED_VECTOR_TESTS
+    ):
         return True
     if (
         test_name.startswith(NATIVE_VECTOR_STRING_PREFIX)
@@ -203,34 +379,55 @@ def use_native_benchmark(
         or not app_name
     ):
         return False
-    if nic_mac_clocks or env_map.get("FROST_NIC_MAC_CLOCKS") == "1":
+    if nic_mac_clocks or env_map.get("FROST_NIC_MAC_CLOCKS", "0") != "0":
         return False
-    if (
-        env_map.get("FROST_COVERAGE", "0") == "1"
-        or env_map.get("FROST_COVERAGE_TOGGLE", "0") == "1"
-        or env_map.get("WAVES", "0") == "1"
-        or env_map.get("FROST_FULL_VISIBILITY", "0") == "1"
-        or env_map.get("FROST_RETIRE_TRACE", "0") == "1"
-        or env_map.get("FROST_MIDRESET", "0") == "1"
-        or env_map.get("FROST_RANDOM_START", "").strip() == "0"
+    if "FROST_ARCH_VECTOR_VLEN" in env_map:
+        return False
+    if env_map.get("FROST_DISABLE_BRANCH_PREDICTION", "0") != "0":
+        return False
+    if any(
+        env_map.get(key, "").strip() == "1"
+        for key in (
+            "FROST_COVERAGE",
+            "FROST_COVERAGE_TOGGLE",
+            "WAVES",
+            "FROST_FULL_VISIBILITY",
+            "FROST_RETIRE_TRACE",
+        )
     ):
+        return False
+    if any(env_map.get(var) == "1" for var in _BLOCKING_ONE_ENV_VARS):
+        return False
+    if test_name in NATIVE_CALIBRATED_VECTOR_TESTS:
+        if env_map.get("FROST_RANDOM_START", "").strip() != "0":
+            return False
+        if env_map.get("FROST_STARTUP_SWEEP", "0").strip() == "1":
+            return False
+        if (
+            env_map.get("FROST_RANDOM_START_SEED", "").strip()
+            or env_map.get("FROST_RANDOM_START_VERILATOR_SEED", "").strip()
+        ):
+            return False
+        if app_name in ("vec_perf_bench", "vec_perf_bench_shapes"):
+            vlen_raw = env_map.get("VLEN", "").strip()
+            if not vlen_raw.isdigit() or int(vlen_raw) <= 0:
+                return False
+    elif env_map.get("FROST_RANDOM_START", "").strip() == "0":
+        return False
+    if app_name == NATIVE_COREMARK_APP:
         return False
     if env_map.get("FROST_CALIBRATION_TEST", "").strip() == test_name:
         return False
-    for blocking_var in (
-        "FROST_HANG_PROBE",
-        "FROST_CPU_PERIOD_PS",
-        "COCOTB_PLUSARGS",
-        "COCOTB_TEST_FILTER",
-        "COCOTB_TESTCASE",
-    ):
-        if env_map.get(blocking_var, "").strip():
-            return False
+    # These switches include literal paths. Even "0" and whitespace are values.
+    if any(env_map.get(var) for var in _BLOCKING_NONEMPTY_ENV_VARS):
+        return False
     combined_args = (
         *verilator_extra_args,
         *env_map.get("FROST_VERILATOR_EXTRA_ARGS", "").split(),
     )
-    if any(token in _NO_ASSERT_TOKENS for token in combined_args):
+    if any(
+        token in _NO_ASSERT_TOKENS or token.endswith(".vlt") for token in combined_args
+    ):
         return False
     return True
 
@@ -345,10 +542,11 @@ def native_model_spec(
                     continue
         remaining.append(token)
 
+    random_start = 0 if env.get("FROST_RANDOM_START", "").strip() == "0" else 1
     return {
         "threads": threads,
         "assertions": 1,
-        "random_start": 1,
+        "random_start": random_start,
         "runtime_ddr": 1,
         "portable": 1,
         "static_runtime": 1,
@@ -364,8 +562,43 @@ def native_model_spec(
 
 
 def native_model_key(spec: Mapping[str, Any]) -> str:
-    """Return the content-addressed artifact key for a frost-native spec."""
+    """Return the settings key for a planned frost-native model in one run."""
     return f"native-{ci_reuse.canonical_digest(dict(spec))[:24]}"
+
+
+def local_native_model_key(
+    spec: dict[str, Any], env: Mapping[str, str], root: Path
+) -> str:
+    """Use the CI model key with local tool versions in place of an image ID."""
+    build_env = isolated_native_build_env(env)
+    cxx = normalize_simulation_compiler(str(spec["cxx"]))
+    versions = {
+        tool: subprocess.check_output(
+            [tool, "--version"], text=True, env=build_env, timeout=10
+        ).strip()
+        for tool in ("verilator", cxx, "make", "ld")
+    }
+    tools = ci_reuse.canonical_digest(
+        {
+            "versions": versions,
+            "build": {
+                name: build_env[name]
+                for name in (
+                    "NUMBER_OF_CPU_CORES",
+                    "MAKEFLAGS",
+                    "VERILATOR_ROOT",
+                    "VERILATOR_BIN",
+                )
+                if name in build_env
+            },
+        }
+    )
+    return model_cache_key(
+        {"key": native_model_key(spec), "native": spec},
+        tools,
+        env=build_env,
+        root=root,
+    )
 
 
 def native_model_tag(spec: Mapping[str, Any]) -> str:
@@ -483,9 +716,11 @@ def build_native_run_command(
     summary_path: Path,
     ddr_profile: ddr_timing.Profile,
     env: Mapping[str, str],
+    random_start: int = 1,
+    expect_app: str | None = None,
 ) -> list[str]:
     """Construct the exact frost-native invocation for one benchmark run."""
-    return [
+    cmd = [
         str(binary),
         "--mem-dir",
         str(mem_dir),
@@ -497,13 +732,23 @@ def build_native_run_command(
         str(runs),
         "--stop",
         "<<PASS>>",
-        "--uart-out",
-        str(uart_path),
-        "--summary-json",
-        str(summary_path),
-        *verilator_seed_plusargs(env),
-        *ddr_runtime_plusargs(ddr_profile),
     ]
+    if expect_app:
+        cmd.extend(["--expect", expect_app])
+    else:
+        cmd.extend(["--drain", str(UART_DRAIN_CYCLES)])
+    cmd.extend(
+        [
+            "--uart-out",
+            str(uart_path),
+            "--summary-json",
+            str(summary_path),
+        ]
+    )
+    if int(random_start) == 1:
+        cmd.extend(verilator_seed_plusargs(env))
+    cmd.extend(ddr_runtime_plusargs(ddr_profile))
+    return cmd
 
 
 def _check_string_shard(uart_text: str, shard_name: str) -> None:
@@ -517,6 +762,71 @@ def _check_string_shard(uart_text: str, shard_name: str) -> None:
     finally:
         sys.path.pop(0)
     check_string_shard(uart_text, shard_name)
+
+
+def _check_coremark_uart(
+    test_name: str, uart_text: str, env: Mapping[str, str]
+) -> None:
+    """Validate CoreMark terminal marker and CRC reports without importing cocotb."""
+    if uart_text.count("<<PASS>>") != 1 or not uart_text.endswith("<<PASS>>\r\n"):
+        raise ValueError(
+            f"{test_name}: CoreMark output did not end with a single <<PASS>> line"
+        )
+    repo_root = str(ROOT)
+    sys.path.insert(0, repo_root)
+    try:
+        from sw.apps.coremark_report import parse_coremark_simulation_reports
+    finally:
+        sys.path.pop(0)
+    parse_coremark_simulation_reports(
+        uart_text,
+        seed_set=env.get("COREMARK_SEED_SET", "performance"),
+    )
+
+
+def _validate_native_uart(
+    *,
+    test_name: str,
+    app_name: str,
+    uart_text: str,
+    env: Mapping[str, str],
+) -> None:
+    """Dispatch app-specific pure-UART validators matching test_real_program.py."""
+    if app_name == NATIVE_VECTOR_STRING_APP:
+        shard_name = env.get("FROST_STRING_SHARD", "").strip()
+        if not shard_name:
+            raise ValueError(
+                f"{test_name}: {NATIVE_VECTOR_STRING_APP} requires FROST_STRING_SHARD"
+            )
+        _check_string_shard(uart_text, shard_name)
+    elif app_name == "vec_util_matrix":
+        from vector_pmu import check_output as check_utilization
+
+        check_utilization(
+            uart_text,
+            env.get("FROST_VEC_UTIL_PAGE", ""),
+            vlen=int(env.get("VLEN", "256")),
+            fp_lanes=int(env.get("FROST_VECTOR_FP_LANES", "4")),
+            mul_lanes=int(env.get("FROST_VEC_MUL_LANES", "8")),
+        )
+    elif app_name == "vec_perf_bench":
+        vlen_raw = env.get("VLEN", "").strip()
+        if not vlen_raw.isdigit() or int(vlen_raw) <= 0:
+            raise ValueError(f"{test_name}: vec_perf_bench requires positive VLEN")
+        from vector_perf import check_output as check_vector_perf
+
+        check_vector_perf(uart_text, int(vlen_raw))
+    elif app_name == "vec_perf_bench_shapes":
+        vlen_raw = env.get("VLEN", "").strip()
+        if not vlen_raw.isdigit() or int(vlen_raw) <= 0:
+            raise ValueError(
+                f"{test_name}: vec_perf_bench_shapes requires positive VLEN"
+            )
+        from vector_perf_shapes import check_shapes_output
+
+        check_shapes_output(uart_text, int(vlen_raw))
+    elif app_name == NATIVE_COREMARK_APP:
+        _check_coremark_uart(test_name, uart_text, env)
 
 
 def run_native_benchmark(
@@ -534,9 +844,15 @@ def run_native_benchmark(
     capture_output: bool = True,
 ) -> subprocess.CompletedProcess[str]:
     """Execute a benchmark on frost-native and verify completion invariants."""
+    coremark = app_name == NATIVE_COREMARK_APP
+    # --drain counts toward the native verdict window and the cycle limit.
+    drain = 0 if coremark else UART_DRAIN_CYCLES
+    verdict_check = COREMARK_CHECK_CYCLES if coremark else 0
     max_cycles = (
-        real_program_cycle_limit(app_name, env) + RESET_CYCLES + VERDICT_CHECK_CYCLES
+        real_program_cycle_limit(app_name, env) + RESET_CYCLES + drain + verdict_check
     )
+    random_start = int(spec.get("random_start", 1))
+    expect_app = NATIVE_COREMARK_APP if coremark else None
     work_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(
         prefix=f"native_{test_name}_", dir=work_dir
@@ -554,6 +870,8 @@ def run_native_benchmark(
             summary_path=summary_path,
             ddr_profile=ddr_profile,
             env=env,
+            random_start=random_start,
+            expect_app=expect_app,
         )
         if capture_output:
             result = subprocess.run(
@@ -588,17 +906,20 @@ def run_native_benchmark(
             test_name,
             summary,
             uart_bytes,
-            drain=0,
-            check=VERDICT_CHECK_CYCLES,
+            drain=drain,
+            check=verdict_check,
             expected_runs=runs,
         )
-        if app_name == NATIVE_VECTOR_STRING_APP:
-            shard_name = env.get("FROST_STRING_SHARD", "").strip()
-            if not shard_name:
-                raise ValueError(
-                    f"{test_name}: {NATIVE_VECTOR_STRING_APP} requires FROST_STRING_SHARD"
-                )
-            _check_string_shard(uart_bytes.decode("latin-1"), shard_name)
+        offset = 0
+        for boot in summary.get("boots", [summary]):
+            end = offset + boot["uart_bytes"]
+            _validate_native_uart(
+                test_name=test_name,
+                app_name=app_name,
+                uart_text=uart_bytes[offset:end].decode("latin-1"),
+                env=env,
+            )
+            offset = end
         return result
 
 
@@ -613,8 +934,11 @@ def run_native_startup_smoke(
     budget_seconds: float,
     max_workers: int = 1,
     per_seed_timeout_seconds: float = 120.0,
+    controls: bool = True,
 ) -> tuple[bool, dict[str, Any]]:
-    """Run --startup-smoke across every planned random-start seed on frost-native."""
+    """Check seeded starts and the cached tier's three assertion controls."""
+    from random_start_sweep import ASSERTION_CONTROLS
+
     if not seeds:
         raise ValueError("startup smoke requires at least one seed")
     if budget_seconds <= 0:
@@ -631,7 +955,7 @@ def run_native_startup_smoke(
     deadline = started + budget_seconds
     run_env = dict(env)
 
-    def run_seed(index: int, seed: int) -> dict[str, Any]:
+    def run_seed(index: int, seed: int, control: str = "") -> dict[str, Any]:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return {
@@ -640,7 +964,9 @@ def run_native_startup_smoke(
                 "passed": False,
                 "error": "startup budget exhausted",
             }
-        summary_path = output / f"seed_{index:03d}_{seed}.json"
+        label = f"control_{control}" if control else f"seed_{index:03d}_{seed}"
+        summary_path = output / f"{label}.json"
+        summary_path.unlink(missing_ok=True)
         cmd = [
             str(binary),
             "--mem-dir",
@@ -648,6 +974,7 @@ def run_native_startup_smoke(
             "--threads",
             str(threads),
             "--startup-smoke",
+            *(["--startup-control", control] if control else []),
             "--quiet-summary",
             "--summary-json",
             str(summary_path),
@@ -660,7 +987,8 @@ def run_native_startup_smoke(
             proc = subprocess.run(
                 cmd,
                 env=run_env,
-                capture_output=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
                 text=True,
                 timeout=min(per_seed_timeout_seconds, remaining),
                 check=False,
@@ -681,20 +1009,42 @@ def run_native_startup_smoke(
             "elapsed_seconds": elapsed,
             "passed": False,
         }
-        if proc.returncode != 0 or not summary_path.is_file():
-            record["stderr"] = proc.stderr.strip()
-            return record
+        withheld = control == "bridge-withheld"
+        if control:
+            record.update(control="bridge" if withheld else control, withheld=withheld)
+        if control or proc.returncode != 0 or not summary_path.is_file():
+            record["transcript"] = proc.stdout.strip()
         try:
             summary = read_summary(summary_path)
         except (OSError, ValueError) as error:
             record["error"] = str(error)
             return record
+        record["assertions_armed"] = summary.get("assertions_armed")
+        record["stop_reason"] = summary.get("stop_reason")
+        if control and not withheld:
+            injected = proc.stdout.find(f"STARTUP_ASSERTION_CONTROL {control} armed")
+            error_at = proc.stdout.find("%Error")
+            record["passed"] = (
+                proc.returncode == 1
+                and summary.get("stop_reason") == "hdl_error"
+                and summary.get("failed") is True
+                and summary.get("passed") is False
+                and summary.get("assertions_compiled") is True
+                and summary.get("assertions_armed") is True
+                and 0 <= injected < error_at
+                and ASSERTION_CONTROLS[control] in proc.stdout[error_at:]
+                and "STARTUP_SMOKE_PASS" not in proc.stdout
+            )
+            return record
         retired_pcs = summary.get("retired_pcs")
         ok = (
-            summary.get("stop_reason") == "startup_smoke"
+            proc.returncode == 0
+            and summary.get("stop_reason") == "startup_smoke"
             and summary.get("passed") is True
             and summary.get("failed") is False
-            and summary.get("assertions_armed") is True
+            and summary.get("assertions_compiled") is True
+            and summary.get("assertions_armed") is (not withheld)
+            and summary.get("cycles") == RESET_CYCLES + 300
             and summary.get("reset_synchronized") == 0
             and type(summary.get("total_retired")) is int
             and summary["total_retired"] >= 2
@@ -702,11 +1052,20 @@ def run_native_startup_smoke(
             and len(retired_pcs) >= 2
             and retired_pcs[:2] == [0, 0]
         )
+        if withheld:
+            injected = proc.stdout.find(
+                "STARTUP_ASSERTION_CONTROL bridge-withheld withheld"
+            )
+            completed = proc.stdout.find("STARTUP_WITHHELD_ASSERTIONS_PASS")
+            ok = ok and (
+                0 <= injected < completed < proc.stdout.find("STARTUP_SMOKE_PASS")
+                and "%Error" not in proc.stdout
+            )
         record["passed"] = ok
         record["total_retired"] = summary.get("total_retired")
         record["retired_pcs"] = retired_pcs
         if not ok:
-            record["stderr"] = proc.stderr.strip()
+            record["transcript"] = proc.stdout.strip()
         return record
 
     workers = max(1, min(max_workers, len(seeds)))
@@ -726,12 +1085,17 @@ def run_native_startup_smoke(
                 results.append(future.result())
         results.sort(key=lambda item: int(item["index"]))
 
+    passed = len(results) == len(seeds) and all(item["passed"] for item in results)
+    expected_failures = []
+    reverse = []
+    if passed and controls:
+        expected_failures = [
+            run_seed(len(results), seeds[0], name) for name in ASSERTION_CONTROLS
+        ]
+        reverse = [run_seed(len(results), seeds[0], "bridge-withheld")]
+        passed = all(item["passed"] for item in expected_failures + reverse)
     elapsed_total = time.monotonic() - started
-    passed = (
-        len(results) == len(seeds)
-        and all(item["passed"] for item in results)
-        and elapsed_total <= budget_seconds
-    )
+    passed = passed and elapsed_total <= budget_seconds
     report: dict[str, Any] = {
         "mode": "native",
         "threads": threads,
@@ -739,8 +1103,8 @@ def run_native_startup_smoke(
         "completed": len(results),
         "passed": passed,
         "elapsed_seconds": elapsed_total,
-        "controls": [],
-        "withheld_controls": [],
+        "controls": expected_failures,
+        "withheld_controls": reverse,
         "seeds": results,
     }
     (output / "results.json").write_text(

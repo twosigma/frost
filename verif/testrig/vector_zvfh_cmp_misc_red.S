@@ -852,8 +852,17 @@
 .assert rd_addr == 11 "vfredosum.vs RUP fflags writes x11"
 .assert rd_wdata == 0x1 "vfredosum.vs RUP fflags"
 .4byte 0xc0827657  # vsetivli x12, 4, e16, m1, tu, mu
+# vfwredusum may add in any order, and Sail adds in element order. With
+# v8 the orders round differently under RUP and RMM. v22 = {2^-24, 0.25,
+# 0.25, 0.25} has the same exact sum with the seed, 1.75 + 2^-24, and no
+# partial sum reaches 2, so every order rounds once, the same way.
+.4byte 0x000032b7  # lui x5, 0x3
+.4byte 0x40028293  # addi x5, x5, 1024
+.4byte 0x5e02ce57  # vmv.v.x v28, x5
+.4byte 0x00100293  # addi x5, x0, 1
+.4byte 0x3bc2eb57  # vslide1up.vx v22, v28, x5
 .4byte 0x00105073  # csrwi fflags, 0
-.4byte 0xc6871857  # vfwredusum.vs v16, v8, v14
+.4byte 0xc7671857  # vfwredusum.vs v16, v22, v14
 .assert trap == 0 "vfwredusum.vs RUP retires"
 .4byte 0xc1117657  # vsetivli x12, 2, e32, m2, tu, mu
 .4byte 0x43002557  # vmv.x.s x10, v16
@@ -914,7 +923,7 @@
 .assert rd_wdata == 0x1 "vfredosum.vs RMM fflags"
 .4byte 0xc0827657  # vsetivli x12, 4, e16, m1, tu, mu
 .4byte 0x00105073  # csrwi fflags, 0
-.4byte 0xc6871857  # vfwredusum.vs v16, v8, v14
+.4byte 0xc7671857  # vfwredusum.vs v16, v22, v14
 .assert trap == 0 "vfwredusum.vs RMM retires"
 .4byte 0xc1117657  # vsetivli x12, 2, e32, m2, tu, mu
 .4byte 0x43002557  # vmv.x.s x10, v16

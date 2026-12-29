@@ -49,7 +49,8 @@ void uart_puts(const char *s);
  *   %x, %lx, %llx / uppercase variants - hexadecimal
  *   %f - floating point (default precision 6, precision capped at 9) when uart.c
  *        is built with UART_PRINTF_ENABLE_FLOAT=1, otherwise printed as "%f";
- *        finite magnitudes >= 2^64 are reported as "ovf" / "-ovf"
+ *        fractional digits are truncated, and finite magnitudes >= 2^64
+ *        are reported as "ovf" / "-ovf"
  *   %% - literal percent sign
  * Integer, string, and character conversions support right-aligned field
  * widths up to 255 (e.g., %8d); integers also support zero-padding (e.g.,
@@ -75,7 +76,8 @@ int uart_getchar_nonblocking(void);
  * The newline character is not included in the buffer.
  * Buffer is null-terminated unless maxlen is 0.
  * Echoes characters back to UART as they are typed.
- * Supports backspace for editing; other control characters are ignored.
+ * Backspace and DEL erase the last byte. Other control bytes below 0x20
+ * are ignored. Bytes 0x80 through 0xff are stored and echoed unchanged.
  * Parameters:
  *   buf - destination buffer
  *   maxlen - maximum number of characters to read (including null terminator)

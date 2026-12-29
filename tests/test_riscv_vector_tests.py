@@ -20,8 +20,10 @@ The suite's Go generator splits each instruction form into assembly programs.
 Spike then runs each test once to record the expected results,
 the merger folds them into the test, and the finished test checks itself. The
 image carries the generator, merger and patcher in /opt/riscv-vector-tests
-(override with RISCV_VECTOR_TESTS_DIR). Run in the frost image from the
-repository root:
+(override with RISCV_VECTOR_TESTS_DIR). Before Spike records the unordered FP
+sums, rvv_sum_operands.py gives cases with vl > 0 operands with one result and
+one flag set across reduction trees. Every sum checks fflags. Run the commands
+below from the repository root in the frost image.
 
     ./scripts/frost.py run python3 tests/test_riscv_vector_tests.py --pattern '^vadd\.vv$'
     ./scripts/frost.py run python3 tests/test_riscv_vector_tests.py --vlen 256 --shard 1/20
@@ -48,6 +50,7 @@ import hashlib
 import heapq
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -58,11 +61,13 @@ import zlib
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import nullcontext
+from functools import cache
 from pathlib import Path
 
 import pytest
 
 import rvv_simulator
+import rvv_sum_operands
 from rvv_simulator import IMAGE_FILES, VectorSimulator, VectorTestResult, image_hash
 
 TESTS_DIR = Path(__file__).parent.resolve()
@@ -77,9 +82,10 @@ RISCV_PREFIX = os.environ.get("RISCV_PREFIX", "riscv64-linux-")
 SUPPORTED_VLENS = (128, 256, 512)
 DEFAULT_VLEN = 128
 
-# Spike also exercises the upstream configurations outside the core's ISA.
-RTL_MARCH = "rv64gcv_zvbb_zvbc_zfh_zvfh_zvkg_zvkned_zvknha"
-MARCH = RTL_MARCH + "_zvksed_zvksh_zfbfmin_zvfbfmin_zvfbfwma"
+# The default vector build includes both BF16 conversions and widening MAC.
+# Only the Spike-only selection includes the ShangMi configurations.
+RTL_MARCH = "rv64gcv_zvbb_zvbc_zfh_zvfh_zvkg_zvkned_zvknha_zfbfmin_zvfbfmin_zvfbfwma"
+MARCH = RTL_MARCH + "_zvksed_zvksh"
 DEFAULT_DDR_BYTES = 8 * 1024 * 1024
 # Compiler options the suite's Makefile uses; the defines and code-generation
 # options are also passed to the FROST build.
@@ -393,6 +399,22 @@ def add_conversion_cases(source: Path, configs: list[Path]) -> None:
     source.write_text(text.replace(marker, "\n".join([*code, marker])))
 
 
+def add_unmasked_bf16_case(source: Path) -> None:
+    """Keep every masked case and give the last split an active result too."""
+    # These splits use v0.t throughout. At VLEN 128 the narrowing
+    # conversion requests two elements with both mask bits clear.
+    # Replay the first setup without masking, before the original setup
+    # reloads all operands. Spike supplies a separate result for each.
+    text = source.read_text()
+    start = text.index("# Generating tests for VL:")
+    end = text.index("\n", text.index("\n.word ", start) + 1) + 1
+    first = text[start:end]
+    if first.count(", v0.t\n") != 1 or "Mask: true" not in first:
+        raise ValueError(f"{source}: expected masked BF16 setup")
+    active = first.replace(", v0.t\n", "\n").replace("Mask: true", "Mask: false")
+    source.write_text(text[:start] + active + "\n" + text[start:])
+
+
 def generate_form(
     stage1: Path, configs: list[Path], vlen: int, march: str, pattern: str = ".*"
 ) -> list[str]:
@@ -437,6 +459,9 @@ def generate_form(
         names = parse_makefrag((temp / "Makefrag").read_text())
     if names and len(configs) > 1:
         add_conversion_cases(stage1 / f"{config.stem.replace('.', '_')}-0.S", configs)
+    for name in names:
+        if name in {"vfncvtbf16_f_f_w-2", "vfwcvtbf16_f_f_v-2", "vfwmaccbf16_vf-9"}:
+            add_unmasked_bf16_case(stage1 / f"{name}.S")
     return names
 
 
@@ -599,6 +624,54 @@ def run_on_spike(workdir: Path, name: str, vlen: int) -> VectorTestResult:
     return VectorTestResult(name, True)
 
 
+# Number of target instructions in each split of the four pinned forms.
+# The last conversion and scalar MAC splits include an unmasked replay.
+BF16_CASES = {
+    "vfncvtbf16_f_f_w": (223, 223, 7),
+    "vfwcvtbf16_f_f_v": (223, 223, 7),
+    "vfwmaccbf16_vf": (600,) * 9 + (109,),
+    "vfwmaccbf16_vv": (186, 186, 80),
+}
+
+
+def check_bf16_cases(path: Path, vlen: int) -> None:
+    """Require an e16 operation and a complete merged result for every case."""
+    form, split = path.stem.rsplit("-", 1)
+    expected = BF16_CASES[form]
+    code = path.read_text().split("RVTEST_CODE_END", 1)[0]
+    cases = code.split("# -------------- TEST BEGIN")[1:]
+    if int(split) >= len(expected) or len(cases) != expected[int(split)]:
+        raise ValueError(f"{path.stem}: unexpected BF16 case count")
+    mnemonic = re.escape(form.replace("_", "."))
+    target = re.compile(
+        rf"^li t0, (\d+)\nvsetvli t1, t0, e16,m(f?[124]),tu,mu\n{mnemonic} (v\d+), [^\n]+$",
+        re.M,
+    )
+    load = re.compile(
+        r"^\s*TEST_CASE\(\d+, t0, 0x[0-9a-f]+, ld t0, 0\(a0\); addi a0, a0, 8\)$",
+        re.M,
+    )
+    active = False
+    for index, case in enumerate(cases):
+        match = target.search(case)
+        if not match:
+            raise ValueError(f"{path.stem} case {index}: missing BF16 operation")
+        avl, lmul, dest = match.groups()
+        active |= int(avl) > 0 and "v0.t" not in match[0]
+        # Widening doubles EMUL. The generator saves at least one full
+        # register, including the untouched part of fractional groups.
+        narrow = form == "vfncvtbf16_f_f_w"
+        sew = 16 if narrow else 32
+        regs = 1 if lmul.startswith("f") else int(lmul) * (1 if narrow else 2)
+        store = f"vsetvli t1, x0, e{sew},m{regs},tu,mu\nvse{sew}.v {dest}, (a0)"
+        tail = case[match.end() :].split("# Generating tests for VL:", 1)[0]
+        _, found, checks = tail.partition(store)
+        if not found or len(load.findall(checks)) != regs * vlen // 64:
+            raise ValueError(f"{path.stem} case {index}: incomplete BF16 result")
+    if not active:
+        raise ValueError(f"{path.stem}: no unmasked case with nonzero AVL")
+
+
 def prepare(
     workdir: Path,
     vlen: int,
@@ -626,6 +699,10 @@ def prepare(
         cycle_profile=cycle_profile,
         test_name=test_name,
     )
+    # After the selection, so that shard weights stay those of the generator.
+    for name in names:
+        if name.rsplit("-", 1)[0] in rvv_sum_operands.FORMS:
+            rvv_sum_operands.rewrite(workdir / "stage1" / f"{name}.S", vlen, name)
     failures: list[VectorTestResult] = []
     march = RTL_MARCH if rtl else MARCH
     with ThreadPoolExecutor(max_workers=jobs) as pool:
@@ -642,7 +719,10 @@ def prepare(
     if good:
         try:
             merge_stage2(workdir)
-        except RuntimeError as exc:
+            for name in good:
+                if name.rsplit("-", 1)[0] in BF16_CASES:
+                    check_bf16_cases(workdir / "stage2" / f"{name}.S", vlen)
+        except (RuntimeError, ValueError) as exc:
             return [], failures + [VectorTestResult(n, False, str(exc)) for n in good]
     return good, failures
 
@@ -1326,14 +1406,44 @@ def test_integer_corner_signed_clip(tmp_path: Path, vlen: int, name: str) -> Non
 
 
 @needs_suite
+@pytest.mark.parametrize("vlen", SUPPORTED_VLENS)
+def test_bf16_rtl_selection(tmp_path: Path, vlen: int) -> None:
+    """Check all generated BF16 splits and reject missing instructions or results."""
+    names, errors = prepare(tmp_path, vlen, "bf16", None, 4, rtl=True)
+    assert not errors, errors
+    assert len(names) == 19
+    assert set(names) == {
+        f"{form}-{i}" for form, counts in BF16_CASES.items() for i in range(len(counts))
+    }
+    assert len(one_per_form(names, vlen)) == 4
+    # The first operation reuses the first masked case's data. Forcing
+    # the original mask on it must remove the only unmasked result.
+    path = tmp_path / "stage2" / "vfncvtbf16_f_f_w-2.S"
+    text = path.read_text()
+    path.write_text(
+        re.sub(r"^(vfncvtbf16\.f\.f\.w .+)$", r"\1, v0.t", text, count=1, flags=re.M)
+    )
+    with pytest.raises(ValueError, match="no unmasked case"):
+        check_bf16_cases(path, vlen)
+    for token, reason in (
+        ("\nvfncvtbf16.f.f.w ", "missing BF16 operation"),
+        ("\nvse16.v ", "incomplete BF16 result"),
+        ("ld t0, 0(a0)", "incomplete BF16 result"),
+    ):
+        path.write_text(text.replace(token, "nop", 1))
+        with pytest.raises(ValueError, match=reason):
+            check_bf16_cases(path, vlen)
+
+
+@needs_suite
 @pytest.mark.slow
 @pytest.mark.parametrize("vlen", SUPPORTED_VLENS)
 def test_complete_rtl_inventory(tmp_path: Path, vlen: int) -> None:
     """Check split counts, unique names and rotation weights against the suite."""
     names = generate_tests(tmp_path, vlen, ".*", rtl=True)
-    assert len(names) == len(set(names)) == 3017
+    assert len(names) == len(set(names)) == 3036
     assert Counter(map(instruction_class, names)) == {
-        "float": 1243,
+        "float": 1262,
         "integer": 1043,
         "load-store": 487,
         "mask-permute-reduce": 163,
@@ -1344,7 +1454,7 @@ def test_complete_rtl_inventory(tmp_path: Path, vlen: int) -> None:
     import rvv_ci
 
     forms = one_per_form(names, vlen)
-    assert len(forms) == 665
+    assert len(forms) == 669
     weights = shard_weights(tmp_path / "stage1", forms, vlen, b"", one=True)
     assert weights == rvv_ci.rotation_source_weights(vlen)
     for index in range(rvv_ci.SLICES):
@@ -1434,6 +1544,254 @@ def test_conversion_operands(tmp_path: Path, vlen: int) -> None:
             faulty = source.replace(store, "vmv.s.x v9, zero\n" + store, 1)
         source_path.write_text(faulty)
         broken = run_on_spike(tmp_path, name, vlen)
+        assert not broken.passed and broken.message.startswith("spike exit"), broken
+
+
+def _exact_add(a: int, b: int, width: int, rm: int) -> tuple[int, int]:
+    """IEEE addition of two bit patterns with RISC-V flags, from integers."""
+    exponent_bits, fraction_bits = rvv_sum_operands.FORMATS[width]
+    sign_bit = 1 << (width - 1)
+    all_ones = (1 << exponent_bits) - 1
+    infinite = all_ones << fraction_bits
+    canonical = infinite | 1 << (fraction_bits - 1)
+    fields = [
+        ((x >> fraction_bits) & all_ones, x & ((1 << fraction_bits) - 1))
+        for x in (a, b)
+    ]
+    nans = [f for e, f in fields if e == all_ones and f]
+    if nans:
+        signaling = any(not f >> (fraction_bits - 1) for f in nans)
+        return canonical, 0x10 if signaling else 0
+    if all_ones in (fields[0][0], fields[1][0]):
+        if fields[0][0] == fields[1][0] and (a ^ b) & sign_bit:
+            return canonical, 0x10
+        return (a if fields[0][0] == all_ones else b), 0
+    total = 0  # in units of the smallest subnormal
+    for x, (e, f) in zip((a, b), fields, strict=True):
+        magnitude = (f | (e > 0) << fraction_bits) << max(e - 1, 0)
+        total += -magnitude if x & sign_bit else magnitude
+    if not total:  # an exact zero sum
+        if (a ^ b) & sign_bit:
+            return (sign_bit if rm == 2 else 0), 0
+        return a & sign_bit, 0
+    negative = total < 0
+    shift = max(abs(total).bit_length() - fraction_bits - 1, 0)
+    kept, rest = abs(total) >> shift, abs(total) & ((1 << shift) - 1)
+    if rest:
+        half = 1 << (shift - 1)
+        kept += [
+            rest > half or (rest == half and kept & 1),  # RNE
+            False,  # RTZ
+            negative,  # RDN
+            not negative,  # RUP
+            rest >= half,  # RMM
+        ][rm]
+    if kept >> (fraction_bits + 1):
+        kept, shift = kept >> 1, shift + 1
+    exponent = shift + 1 if kept >> fraction_bits else 0
+    sign = sign_bit if negative else 0
+    if exponent >= all_ones:
+        away = rm in (0, 4) or rm == (2 if negative else 3)
+        return sign | (infinite if away else infinite - 1), 0x05
+    fraction = kept & ((1 << fraction_bits) - 1)
+    return sign | exponent << fraction_bits | fraction, 0x01 if rest else 0
+
+
+def _sum_leaves(
+    seed: int, elements: list[int], sew: int, dw: int
+) -> tuple[list[int], int]:
+    """Return the seed and the widened elements, and the widening's flags."""
+    values, flags = [seed], 0
+    exponent_bits, fraction_bits = rvv_sum_operands.FORMATS[sew]
+    all_ones = (1 << exponent_bits) - 1
+    for x in elements:
+        if sew != dw:
+            sign, e, f = x >> (sew - 1), (x >> fraction_bits) & all_ones, x
+            f &= (1 << fraction_bits) - 1
+            if e == all_ones and f:
+                flags |= 0 if f >> (fraction_bits - 1) else 0x10
+                wide_exponent, wide_fraction = rvv_sum_operands.FORMATS[dw]
+                x = ((1 << wide_exponent) - 1) << wide_fraction
+                x |= 1 << (wide_fraction - 1)
+            elif e == all_ones:
+                x = rvv_sum_operands.infinity(sign, dw)
+            else:
+                magnitude = (f | (e > 0) << fraction_bits) << max(e - 1, 0)
+                smallest = 2 - (1 << (exponent_bits - 1)) - fraction_bits
+                x = rvv_sum_operands.encode(magnitude, smallest, dw)
+                x |= sign << (dw - 1)
+        values.append(x)
+    return values, flags
+
+
+def _every_tree(values: list[int], width: int, rm: int) -> set[tuple[int, int]]:
+    """Every (value, flags) that some binary tree over the values can give."""
+
+    @cache
+    def solve(mask: int) -> frozenset[tuple[int, int]]:
+        if not mask & (mask - 1):
+            return frozenset({(values[mask.bit_length() - 1], 0)})
+        low, part, results = mask & -mask, (mask - 1) & mask, set()
+        while part:
+            if part & low:  # each split once
+                for x, fx in solve(part):
+                    for y, fy in solve(mask ^ part):
+                        value, flags = _exact_add(x, y, width, rm)
+                        results.add((value, fx | fy | flags))
+            part = (part - 1) & mask
+        return frozenset(results)
+
+    return set(solve((1 << len(values)) - 1))
+
+
+def _random_tree(
+    values: list[int], width: int, rm: int, rng: random.Random
+) -> tuple[int, int]:
+    pool, flags = list(values), 0
+    while len(pool) > 1:
+        a = pool.pop(rng.randrange(len(pool)))
+        b = pool.pop(rng.randrange(len(pool)))
+        value, new = _exact_add(a, b, width, rm)
+        flags |= new
+        pool.append(value)
+    return pool[0], flags
+
+
+@pytest.mark.parametrize("sew,dw", [(16, 16), (32, 32), (64, 64), (16, 32), (32, 64)])
+def test_sum_operands_have_one_answer(sew: int, dw: int) -> None:
+    """Every binary tree over a case's operands gives one value and flag set."""
+    rng = random.Random(f"sum operands {sew} {dw}")
+    exponent_bits, fraction_bits = rvv_sum_operands.FORMATS[dw]
+    canonical = ((1 << (exponent_bits + 1)) - 1) << (fraction_bits - 1)
+    # The flags that each kind of operands must raise with an element active.
+    raised = {"sticky": 0x01, "tie": 0x01, "invalid": 0x10, "signaling_nan": 0x10}
+    for kind in rvv_sum_operands.KINDS:
+        for rm in range(5):
+            for count in (0, 1, 2, 3, 5, 6, 17, 64):
+                seed, elements = rvv_sum_operands.operands(
+                    kind, rng, sew, dw, count, rm
+                )
+                assert len(elements) == count
+                values, base = _sum_leaves(seed, elements, sew, dw)
+                if count <= 6:
+                    results = _every_tree(values, dw, rm)
+                else:
+                    results = {_random_tree(values, dw, rm, rng) for _ in range(12)}
+                    for order in (values, values[::-1]):  # and both folds
+                        total, flags = order[0], 0
+                        for value in order[1:]:
+                            total, new = _exact_add(total, value, dw, rm)
+                            flags |= new
+                        results.add((total, flags))
+                what = (kind, rm, count, seed, elements)
+                assert len(results) == 1, what
+                ((value, flags),) = results
+                flags |= base
+                if not count:
+                    assert (value, flags) == (seed, 0), what
+                    continue
+                if kind in ("invalid", "quiet_nan", "signaling_nan"):
+                    assert value == canonical, what
+                if kind == "overflow":
+                    negative = bool(seed >> (dw - 1))
+                    away = rvv_sum_operands.RDN if negative else rvv_sum_operands.RUP
+                    expected = 0x05 if sew == dw or rm == away else 0x01
+                    assert flags == expected, what
+                else:
+                    assert flags == raised.get(kind, 0), what
+
+
+@pytest.mark.parametrize("sew,dw", [(16, 16), (32, 32), (64, 64), (16, 32), (32, 64)])
+def test_sum_sticky_avoids_repeated_rmm_rounding(sew: int, dw: int) -> None:
+    """Keep a sticky RMM perturbation from growing at halfway rounds."""
+    rng = random.Random(f"sum RMM perturbation {sew} {dw}")
+    sign_bit = 1 << (dw - 1)
+    for count in (1, 6, 64, 128, 256):
+        for _ in range(4):
+            seed, elements = rvv_sum_operands.operands(
+                "sticky", rng, sew, dw, count, rvv_sum_operands.RMM
+            )
+            leaves, _ = _sum_leaves(seed, elements, sew, dw)
+            tiny, *large = sorted(leaves, key=lambda value: value & (sign_bit - 1))
+            assert all((value ^ tiny) & sign_bit for value in large)
+
+
+@pytest.mark.parametrize("sew,dw", [(16, 32), (32, 64)])
+def test_sum_widening_avoids_repeated_nearest_rounding(sew: int, dw: int) -> None:
+    """At the end of the wider range, use one perturbation with one set bit."""
+    rng = random.Random(f"sum range end {sew} {dw}")
+    rmm = rvv_sum_operands.RMM
+    fraction_mask = (1 << rvv_sum_operands.FORMATS[sew][1]) - 1
+    sign_bit = 1 << (sew - 1)
+    for count in (1, 6, 64, 128, 256):
+        for rm in (rvv_sum_operands.RNE, rmm):
+            seed, elements = rvv_sum_operands.operands(
+                "overflow", rng, sew, dw, count, rm
+            )
+            nonzero = [value for value in elements if value & (sign_bit - 1)]
+            assert len(nonzero) == 1
+            (tiny,) = nonzero
+            magnitude = tiny & (sign_bit - 1)
+            assert magnitude < rvv_sum_operands.infinity(0, sew)
+            assert not magnitude & fraction_mask
+            assert ((seed >> (dw - 1)) != bool(tiny & sign_bit)) == (rm == rmm)
+
+
+@pytest.mark.parametrize("wide", [False, True])
+def test_sum_rewrite_poisons_both_inputs_at_zero_length(
+    tmp_path: Path, wide: bool
+) -> None:
+    """All elements in both source groups are inactive when vl is zero."""
+    path = tmp_path / "sum.S"
+    op = "vfwredusum.vs" if wide else "vfredusum.vs"
+    loads = "".join(
+        f"li a5, {16 * register}\n"
+        "add a0, a0, a5\n\n"
+        f"# Load data into v{register} register group.\n"
+        "vsetvli t1, x0, e64,m1,tu,mu\n"
+        for register in range(3)
+    )
+    path.write_text(
+        f"csrwi frm, 0\n{loads}"
+        "# -------------- TEST BEGIN --------------\n"
+        "li t0, 0\nvsetvli t1, t0, e16,m1,tu,mu\n"
+        f"{op} v3, v1, v2, v0.t\n.word 0x0\n\n"
+        "testdata:\n" + "  .quad 0x0\n" * 6 + "RVTEST_DATA_END\n"
+    )
+    rvv_sum_operands.rewrite(path, 128, "sum-0")
+    source = path.read_text()
+    data = b"".join(
+        int(word, 16).to_bytes(8, "little")
+        for word in re.findall(r"^\s*\.quad 0x([0-9a-f]+)$", source, re.M)
+    )
+    assert len(data) == 48
+    assert data[:16] == bytes(16)
+    for block, width in [(1, 16), (2, 32 if wide else 16)]:
+        exponent_bits, fraction_bits = rvv_sum_operands.FORMATS[width]
+        exponent_mask = (1 << exponent_bits) - 1
+        fraction_mask = (1 << fraction_bits) - 1
+        for offset in range(16 * block, 16 * (block + 1), width // 8):
+            value = int.from_bytes(data[offset : offset + width // 8], "little")
+            assert (value >> fraction_bits) & exponent_mask == exponent_mask
+            assert 0 < value & fraction_mask < 1 << (fraction_bits - 1)
+
+
+@needs_suite
+def test_sum_tests_check_fflags(tmp_path: Path) -> None:
+    """The rewritten sum tests pass on Spike, and their flag checks are live."""
+    names, failures = prepare(
+        tmp_path, 128, r"^vfw?redusum\.vs$", None, 2, one=True, rtl=True
+    )
+    assert not failures and len(names) == 2
+    for name in names:
+        result = run_on_spike(tmp_path, name, 128)
+        assert result.passed, result.message
+        source_path = tmp_path / "stage2" / f"{name}.S"
+        source = source_path.read_text()
+        assert "csrwi fflags, 0\n" in source
+        # Raise DZ, which no sum raises, before the sums of the merged test.
+        source_path.write_text(source.replace("csrwi fflags, 0\n", "csrwi fflags, 8\n"))
+        broken = run_on_spike(tmp_path, name, 128)
         assert not broken.passed and broken.message.startswith("spike exit"), broken
 
 
@@ -1694,6 +2052,13 @@ def test_prebuilt_simulator_identity(
     monkeypatch.delenv("DDR_MODEL_LATENCY", raising=False)
     monkeypatch.delenv("FROST_DDR_MODEL_SEED", raising=False)
     monkeypatch.delenv("FROST_VERILATOR_EXTRA_ARGS", raising=False)
+
+    def version(command: list[str], **kwargs: object) -> str:
+        assert command == ["verilator", "--version"]
+        assert kwargs["text"] is True
+        return "Verilator test fixture\n"
+
+    monkeypatch.setattr(subprocess, "check_output", version)
     model = VectorSimulator("native", 128, DEFAULT_DDR_BYTES, 100)
     build_args = model.model_settings["FROST_VERILATOR_EXTRA_ARGS"].split()
     assert "+define+FROST_RUNTIME_DDR" in build_args

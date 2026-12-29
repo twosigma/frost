@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[bf16_owners_v256_bf16_stress_cover]": {
+    "seconds": 350.63,
+    "source": "local-bf16-read-ahead",
+    "memory_peak_bytes": 3297308672
+  }
+}

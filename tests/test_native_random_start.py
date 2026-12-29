@@ -163,6 +163,7 @@ def test_default_build_config_and_model_tag_unchanged_with_ambient_cocotb_env(
 
     assert clean_tag == "t1_a1_s0_host"
     assert ambient_tag == clean_tag
+    assert "-DFROST_NATIVE_CACHED_START" in clean_cfg
     assert ambient_cfg.replace(str(ambient_sb), str(clean_sb)) == clean_cfg
     assert ambient_run.replace(str(ambient_sb), str(clean_sb)) == clean_run
     for absent in (
@@ -200,6 +201,11 @@ def test_random_start_and_runtime_ddr_makefile_flags_and_tags(tmp_path: Path) ->
     assert tag_r1_s2 == tag_r1_s1
     # Changing only the startup seed must reuse the compiled model without churn.
     assert cfg_r1_s2 == cfg_r1_s1
+    assert "-DFROST_NATIVE_CACHED_START" in cfg_r1_s1
+    _, _, direct = _inspect_make(
+        sb, cli_args=("RANDOM_START=1", "ENABLE_CACHED_TIER=0")
+    )
+    assert "-DFROST_NATIVE_CACHED_START" not in direct
     for required in (
         "frost_native_random_start.vlt",
         "--x-assign unique --x-initial unique --x-initial-edge +define+FROST_RANDOM_START",
@@ -441,7 +447,7 @@ def test_makefile_rejects_invalid_random_start_and_ddr_parameters(
         ),
     ],
 )
-def test_makefile_rejects_newline_contaminated_env_parameters(
+def test_makefile_rejects_whitespace_contaminated_env_parameters(
     tmp_path: Path,
     env_overrides: dict[str, str],
     cli_args: tuple[str, ...],
@@ -497,8 +503,8 @@ def test_makefile_undefines_internal_probe_var_after_validation(
     assert probe.stdout.strip() == "ORIGIN=undefined", probe.stdout
 
 
-def test_frost_native_random_start_vlt_exposes_only_sim_load_image() -> None:
-    """Opt-in random-start .vlt exposes only data_memory and ddr_model sim_load_image."""
+def test_frost_native_random_start_vlt_exposes_only_image_and_probe_signals() -> None:
+    """Random starts expose image reload and assertion probes."""
     text = NATIVE_RANDOM_START_VLT.read_text(encoding="utf-8")
     assert "`verilator_config" in text
     exposed: set[tuple[str, str, str]] = set()
@@ -517,6 +523,10 @@ def test_frost_native_random_start_vlt_exposes_only_sim_load_image() -> None:
     assert exposed == {
         ("public_flat_rw", "tdp_bram_dc_byte_en", "sim_load_image"),
         ("public_flat_rw", "axi_behavioral_memory", "sim_load_image"),
+        ("public_flat_rd", "imem_predecode", "init_mem"),
+        ("public_flat_rw", "sdp_block_ram_dc_init", "ram"),
+        ("public_flat_rw", "line_port_axi_bridge", "sim_assertion_probe"),
+        ("public_flat_rw", "nic_engine", "sim_assertion_probe"),
     }
 
 
@@ -529,13 +539,20 @@ def test_main_cpp_command_args_precedes_model_construction_and_hashes_plusargs()
     cmd_args_idx = text.index(
         "ctx->commandArgs(static_cast<int>(verilator_args.size()), verilator_args.data());"
     )
-    vtop_idx = text.index("auto top = std::make_unique<Vtop>(ctx.get());")
+    vtop_idx = text.index('auto top = std::make_unique<Vtop>(ctx.get(), "");')
     assert rand_reset_idx < cmd_args_idx < vtop_idx
     assert "runtime_digest(threads_u64, numa_assign, verilator_args)" in text
     assert "kRandomStartMinCheckpointCycle = kArmCycle + 1" in text
     assert "if (*p < '0' || *p > '9')" in text
     assert "saved.cycles < kRandomStartMinCheckpointCycle" in text
 
+
+_IMEM_SOURCES = (
+    "cpu_and_mem/cpu/riscv_pkg.sv",
+    "lib/ram/sdp_block_ram_dc_init.sv",
+    "lib/ram/sdp_dist_ram_init.sv",
+    "cpu_and_mem/imem_predecode.sv",
+)
 
 _SYNTHETIC_RANDOM_START_SV = """\
 module reorder_buffer (
@@ -553,7 +570,12 @@ module sub_tomasulo (input logic i_clk);
 endmodule
 
 module cpu_ooo (input logic i_clk);
-  logic [1:0] instruction_retired_count = 2'd0;
+  logic dbg_trap_taken_q /* verilator public_flat_rd */ = 1'b0;
+  logic dbg_rob_commit_reg_valid /* verilator public_flat_rd */ = 1'b1;
+  logic dbg_rob_commit_2_reg_valid /* verilator public_flat_rd */ = 1'b0;
+  logic [63:0] dbg_rob_commit_reg_pc /* verilator public_flat_rd */ = 64'h4;
+  logic [63:0] dbg_rob_commit_2_reg_pc /* verilator public_flat_rd */ = 64'h0;
+  logic [1:0] instruction_retired_count = 2'd1;
   logic [1:0] commit_branch_retired_count = 2'd0;
   logic [1:0] commit_branch_mispredict_count = 2'd0;
   sub_tomasulo u_tomasulo (.i_clk(i_clk));
@@ -586,11 +608,57 @@ module tdp_bram_dc_byte_en (
   assign o_word0 = memory[0];
 endmodule
 
-module sub_soc (
+module soc_top (
     input logic i_clk,
     output logic [63:0] o_word0
 );
+  wire reset_request_soc = !frost.i_rst_n;
+  logic nic_access_q = 1'b0;
   tdp_bram_dc_byte_en data_memory (.i_clk(i_clk), .o_word0(o_word0));
+
+  // Invert every word of the real instruction memory before the cycle-18
+  // reload, then fetch all of them. The image also covers higher words.
+  logic [31:0] image [0:31];
+  int unsigned cycle_q = 0;
+  logic [3:0] fetch_q;
+  logic [63:0] fetched;
+  logic [31:0] readback;
+  initial begin
+    for (int i = 0; i < 32; i++) image[i] = '0;
+    $readmemh("sw.mem", image);
+  end
+  /* verilator lint_off PINMISSING */
+  imem_predecode #(
+      .ADDR_WIDTH(4),
+      .INIT_ADDR_WIDTH(5)
+  ) instruction_memory (
+      .i_port_a_clk(i_clk),
+      .i_port_a_rst(1'b0),
+      .i_port_a_enable(1'b1),
+      .i_port_a_byte_address(4 * cycle_q),
+      .i_port_a_write_data(~image[cycle_q[4:0]]),
+      .i_port_a_write_enable(cycle_q < 16),
+      .o_port_a_read_data(readback),
+      .i_port_b_clk(i_clk),
+      .i_port_b_rst(1'b0),
+      .i_port_b_enable(1'b1),
+      .i_port_b_byte_address(4 * cycle_q),
+      .i_port_b_next_byte_address(4 * cycle_q + 4),
+      .o_port_b_read_data(fetched)
+  );
+  /* verilator lint_on PINMISSING */
+  always_ff @(posedge i_clk) begin
+    cycle_q <= cycle_q + 1;
+    fetch_q <= cycle_q[3:0];
+    if (cycle_q > 19) begin
+      assert (fetched == {image[{1'b0, fetch_q + 4'd1}], image[{1'b0, fetch_q}]})
+      else $error("cycle-18 instruction_memory reload did not restore sw.mem");
+      // Port B takes three instruction bits from the compressed shadow.
+      // Port A reads the complete backing word without that substitution.
+      assert (readback == image[{1'b0, fetch_q}])
+      else $error("cycle-18 instruction_memory reload left cold bank data corrupt");
+    end
+  end
 endmodule
 
 module sub_subsystem (
@@ -598,7 +666,7 @@ module sub_subsystem (
     output logic [63:0] o_word0
 );
   sub_cpu cpu (.i_clk(i_clk));
-  sub_soc soc (.i_clk(i_clk), .o_word0(o_word0));
+  soc_top soc (.i_clk(i_clk), .o_word0(o_word0));
 endmodule
 
 module frost (
@@ -639,6 +707,7 @@ module frost (
   logic [2:0] reset_div4_synchronizer_shift_register;
   logic       uart_write_enable_from_cpu;
   logic [7:0] uart_write_data_from_cpu;
+  assign reset_synchronized = !i_rst_n;
 
   logic [63:0] data_word0;
   sub_subsystem cpu_and_memory_subsystem (.i_clk(i_clk), .o_word0(data_word0));
@@ -683,10 +752,10 @@ endmodule
 """
 
 
-def test_synthetic_random_start_seeding_determinism_reload_and_checkpoint_isolation(
-    tmp_path: Path,
-) -> None:
-    """Verify live Verilator random-start seeding, cycle-18 reload, and checkpoint checks."""
+def _build_synthetic_random_start(
+    tmp_path: Path, *, savable: bool
+) -> tuple[Path, Path]:
+    """Build the real instruction-memory model and write independent input images."""
     if shutil.which("verilator") is None:
         pytest.skip("verilator is not installed in this environment")
 
@@ -705,6 +774,10 @@ def test_synthetic_random_start_seeding_determinism_reload_and_checkpoint_isolat
         if cxx == "clang++"
         else ""
     )
+    save_options = (
+        ["--savable", "-FI", str(NATIVE_CHECKPOINT_SERIALIZERS)] if savable else []
+    )
+    save_cflag = "-DFROST_NATIVE_SAVABLE" if savable else ""
     subprocess.run(
         [
             "verilator",
@@ -720,6 +793,7 @@ def test_synthetic_random_start_seeding_determinism_reload_and_checkpoint_isolat
             str(mdir),
             str(NATIVE_VLT),
             str(NATIVE_RANDOM_START_VLT),
+            *(str(REPO_ROOT / "hw" / "rtl" / source) for source in _IMEM_SOURCES),
             str(harness_sv),
             "--timescale",
             "1ns/1ps",
@@ -731,15 +805,13 @@ def test_synthetic_random_start_seeding_determinism_reload_and_checkpoint_isolat
             "unique",
             "--x-initial-edge",
             "+define+FROST_RANDOM_START",
-            "--savable",
-            "-FI",
-            str(NATIVE_CHECKPOINT_SERIALIZERS),
+            *save_options,
             "-Wno-UNUSED",
             "-LDFLAGS",
             "-lcrypto",
             "-CFLAGS",
             f"-std=c++17 -DFROST_COMPILED_THREADS=1 -DFROST_NATIVE_ASSERTIONS "
-            f"-DFROST_NATIVE_RANDOM_START -DFROST_NATIVE_SAVABLE {extra_cflags}",
+            f"-DFROST_NATIVE_RANDOM_START {save_cflag} {extra_cflags}",
             str(NATIVE_MAIN_CPP),
             str(SIM_ASSERTIONS_CPP),
         ],
@@ -765,11 +837,54 @@ def test_synthetic_random_start_seeding_determinism_reload_and_checkpoint_isolat
 
     mem_dir = tmp_path / "mem"
     mem_dir.mkdir()
-    (mem_dir / "sw.mem").write_text("00000000\n", encoding="utf-8")
+    # Leave the last word of the instruction memory to its zero padding, and
+    # place one word above it.
+    words = random.Random(18)
+    (mem_dir / "sw.mem").write_text(
+        "".join(f"{words.getrandbits(32):08x}\n" for _ in range(15))
+        + "@00000010\ndeadbeef\n",
+        encoding="utf-8",
+    )
     (mem_dir / "sw64.mem").write_text(
         "cafebabe12345678\n0000000000000000\n", encoding="utf-8"
     )
     (mem_dir / "sw_ddr.mem").write_text("00000000\n", encoding="utf-8")
+    return binary, mem_dir
+
+
+def test_synthetic_startup_smoke_reloads_instruction_memory_without_savable(
+    tmp_path: Path,
+) -> None:
+    """The smoke branch restores the banks in a build with no checkpoint support."""
+    binary, mem_dir = _build_synthetic_random_start(tmp_path, savable=False)
+    summary_path = tmp_path / "smoke.json"
+    proc = subprocess.run(
+        [
+            str(binary),
+            "--startup-smoke",
+            "--mem-dir",
+            str(mem_dir),
+            "--summary-json",
+            str(summary_path),
+            "+verilator+seed+101",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "STARTUP_SMOKE_PASS" in proc.stdout
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    assert summary["passed"] is True and summary["assertions_armed"] is True
+
+
+def test_synthetic_random_start_seeding_determinism_reload_and_checkpoint_isolation(
+    tmp_path: Path,
+) -> None:
+    """Verify live Verilator random-start seeding, cycle-18 reload, and checkpoint checks."""
+    binary, mem_dir = _build_synthetic_random_start(tmp_path, savable=True)
 
     def run_once(tag: str, *extra: str) -> tuple[str, dict[str, object]]:
         uart_path = tmp_path / f"{tag}.uart"
@@ -954,16 +1069,17 @@ def test_synthetic_random_start_seeding_determinism_reload_and_checkpoint_isolat
     assert json.loads(restored19_summary.read_text(encoding="utf-8"))["passed"] is True
 
     raw19 = ckpt19.read_bytes()
-    header_start = len(raw19) - 32 - 368
-    assert struct.unpack_from("<Q", raw19, header_start + 304)[0] == 19
-    assert struct.unpack_from("<Q", raw19, header_start + 312)[0] == 1501 + 18 * 3000
+    header_start = len(raw19) - 32 - 376
+    assert struct.unpack_from("<Q", raw19, header_start + 304)[0] == 0  # In reset
+    assert struct.unpack_from("<Q", raw19, header_start + 312)[0] == 19
+    assert struct.unpack_from("<Q", raw19, header_start + 320)[0] == 1501 + 18 * 3000
     assert raw19[header_start + 13] == 1  # armed
     for forged_cycle, forged_armed in ((10, 0), (18, 1)):
         forged_buf = bytearray(raw19[:-32])
         forged_buf[header_start + 13] = forged_armed
-        struct.pack_into("<Q", forged_buf, header_start + 304, forged_cycle)
+        struct.pack_into("<Q", forged_buf, header_start + 312, forged_cycle)
         struct.pack_into(
-            "<Q", forged_buf, header_start + 312, 1501 + (forged_cycle - 1) * 3000
+            "<Q", forged_buf, header_start + 320, 1501 + (forged_cycle - 1) * 3000
         )
         forged_path = tmp_path / f"forged_{forged_cycle}.ckpt"
         forged_path.write_bytes(bytes(forged_buf) + hashlib.sha256(forged_buf).digest())
@@ -1113,10 +1229,19 @@ module cpu_ooo (
     input logic i_hang_retire,
     input logic i_trap_pc
 );
+  logic dbg_trap_taken_q /* verilator public_flat_rd */ = 1'b0;
+  logic dbg_rob_commit_reg_valid /* verilator public_flat_rd */ = 1'b1;
+  logic dbg_rob_commit_2_reg_valid /* verilator public_flat_rd */ = 1'b0;
+  logic [63:0] dbg_rob_commit_reg_pc /* verilator public_flat_rd */ = 64'h4;
+  logic [63:0] dbg_rob_commit_2_reg_pc /* verilator public_flat_rd */ = 64'h0;
   logic [1:0] instruction_retired_count = 2'd0;
   logic [1:0] commit_branch_retired_count = 2'd0;
   logic [1:0] commit_branch_mispredict_count = 2'd0;
+  // Separate one reset PC per program boot from the smoke test's JAL loop.
+  always_ff @(posedge i_clk)
+    dbg_rob_commit_reg_pc <= (frost.step == 5) ? 0 : 64'h4;
   logic [1:0] retired_next;
+  bit trap_pending;
   sub_tomasulo u_tomasulo (
       .i_clk(i_clk),
       .i_rst_n(i_rst_n),
@@ -1128,7 +1253,15 @@ module cpu_ooo (
   always_ff @(posedge i_clk) begin
     if (!i_rst_n || i_stuck_reset) begin
       instruction_retired_count <= 2'd0;
+      // NOP at 0 followed by an illegal instruction at 4 traps back to 0.
+      trap_pending <= frost.data_word0 == 64'h13;
+      dbg_trap_taken_q <= 1'b0;
+    end else if (trap_pending && instruction_retired_count != 0) begin
+      trap_pending <= 1'b0;
+      dbg_trap_taken_q <= 1'b1;
+      instruction_retired_count <= 2'd0;
     end else begin
+      dbg_trap_taken_q <= 1'b0;
       instruction_retired_count <= retired_next;
     end
   end
@@ -1183,11 +1316,67 @@ module tdp_bram_dc_byte_en (
   assign o_word0 = memory[0];
 endmodule
 
-module sub_soc (
+package riscv_pkg;
+  localparam int DdrAxiAddrBits = 32;
+endpackage
+
+// The runner reloads these banks after cold reset. Nothing fetches here.
+module sdp_block_ram_dc_init #(parameter int DATA_WIDTH = 4) ();
+  logic [DATA_WIDTH-1:0] ram [0:0];
+endmodule
+
+module imem_predecode ();
+  logic [31:0] init_mem [0:1];
+  sdp_block_ram_dc_init #(28) u_even_cold (), u_odd_cold ();
+  sdp_block_ram_dc_init u_even_frontend_hot (), u_odd_frontend_hot ();
+  sdp_block_ram_dc_init u_even_compressed (), u_odd_compressed ();
+endmodule
+
+module nic_dma_front(input logic i_clk, i_rst);
+  // Deliberately stale until the harness clears history after settling.
+  bit reset_seen_q = 1'b1;
+  always_ff @(posedge i_clk)
+    if (i_rst && !$test$plusargs("MISS_NIC_RESET")) reset_seen_q <= 1'b1;
+endmodule
+
+module nic_engine(input logic i_clk, i_rst);
+  nic_dma_front u_front (.*);
+endmodule
+
+module soc_top (
     input logic i_clk,
+    input logic i_rst_n,
     input logic i_mutate,
     output logic [63:0] o_word0
 );
+  wire reset_request_soc = !i_rst_n;
+  if (1) begin : gen_cached_tier
+    nic_engine nic (.i_clk, .i_rst(reset_request_soc));
+  end
+  imem_predecode instruction_memory ();
+  logic nic_access_q;
+  logic [43:0] delayed_access;
+  always_ff @(posedge i_clk) begin
+    delayed_access <= i_rst_n ? {delayed_access[42:0], i_mutate} : '0;
+    nic_access_q <= (i_mutate && $test$plusargs("NIC_ACCESS")) ||
+                    (delayed_access[15] && $test$plusargs("LATE_ACCESS")) ||
+                    // Cold mutation at rise 21, then warm reset scheduled at rise 65.
+                    (delayed_access[43] && $test$plusargs("WARM_ACCESS"));
+  end
+
+  // An accepted transfer with one invalid sideband must stop the model.
+  localparam int L2_LINE_BYTES = 64, DdrAxiIdBits = 5;
+  wire soc_axi_rst = !i_rst_n;
+  wire axi_awvalid = i_mutate, axi_arvalid = i_mutate, axi_wvalid = i_mutate;
+  wire axi_awready = 1, axi_arready = 1, axi_wready = 1;
+  wire [4:0] axi_awid = 0, axi_arid = 0;
+  wire [31:0] axi_awaddr = 0, axi_araddr = 0;
+  wire [7:0] axi_awlen = 0, axi_arlen = 0;
+  wire [2:0] axi_awsize = $test$plusargs("BAD_SIZE") ? 5 : 6, axi_arsize = 6;
+  wire [1:0] axi_awburst = 1, axi_arburst = $test$plusargs("BAD_BURST") ? 0 : 1;
+  wire [511:0] axi_wdata = 0;
+  wire [63:0] axi_wstrb = '1;
+  wire axi_wlast = !$test$plusargs("BAD_WLAST");
   tdp_bram_dc_byte_en data_memory (
       .i_clk(i_clk),
       .i_mutate(i_mutate),
@@ -1211,14 +1400,18 @@ module sub_subsystem (
       .i_hang_retire(i_hang_retire),
       .i_trap_pc(i_trap_pc)
   );
-  sub_soc soc (
+  soc_top soc (
       .i_clk(i_clk),
+      .i_rst_n(i_rst_n),
       .i_mutate(i_mutate),
       .o_word0(o_word0)
   );
 endmodule
 
-module frost (
+module frost #(
+    parameter int MEM_SIZE_BYTES, ENABLE_CACHED_TIER, DDR_MODEL_BYTES,
+    DDR_MODEL_LATENCY, SIM_FAST_MAINT, MEMORY_LINK_STAGES, MISALIGNED_HW
+) (
     input logic        i_clk,
     input logic        i_cpu_clk,
     input logic        i_clk_div4,
@@ -1248,11 +1441,26 @@ module frost (
     input logic        i_nic_1g_tx_clk_ok,
     input logic        i_nic_1g_rx_clk_ok
 );
+  timeunit 1ps;
+  timeprecision 1ps;
   logic [2:0] reset_synchronizer_shift_register;
   logic       reset_synchronized;
   logic [2:0] reset_div4_synchronizer_shift_register;
   logic       uart_write_enable_from_cpu;
   logic [7:0] uart_write_data_from_cpu;
+
+  int unsigned mac_rises = 0;
+  always @(posedge i_nic_tx_clk) begin
+    if ($time > 0) begin
+      if (!i_nic_rx_clk || !i_nic_tx_clk_ok || !i_nic_rx_clk_ok ||
+          $time != 1 + 5250 * mac_rises) $error("misaligned NIC clocks");
+      mac_rises <= mac_rises + 1;
+    end
+  end
+  always @(posedge i_clk) begin
+    if ($test$plusargs("CHECK_MAC") && i_rst_n && mac_rises < 12)
+      $error("missing NIC clocks during reset");
+  end
 
   bit fail_boot2;
   bit error_boot2;
@@ -1271,6 +1479,7 @@ module frost (
   int unsigned boot_count = 0;
   int unsigned step = 0;
   logic        prev_rst_n = 1'b0;
+  logic        prev_div4;
   logic        mutate_word0;
   assign mutate_word0 = (i_rst_n && step == 1);
 
@@ -1286,23 +1495,28 @@ module frost (
 
   always_ff @(posedge i_clk) begin
     prev_rst_n <= i_rst_n;
+    prev_div4 <= i_clk_div4;
     if (!i_rst_n) begin
       reset_synchronized <= 1'b1;
       step <= step + 1;
-      // Emit spurious reset-window bytes before release to verify boot_edge < 20 suppresses them.
+      // Emit spurious bytes during reset to check UART suppression on each boot.
       uart_write_enable_from_cpu <= (step < 10);
       uart_write_data_from_cpu <= 8'h58; // 'X'
       if (prev_rst_n) begin
         step <= 1;
         boot_count <= boot_count + 1;
+        // Check the clock sampled on the preceding rise that scheduled reset.
+        if ($test$plusargs("CHECK_PHASES")) begin
+          assert (prev_div4 == boot_count[0]) else $error("wrong divided clock phase");
+        end
         // Warm reset must never reassert cold i_power_on_rst.
         assert (!i_power_on_rst) else $error("warm reset asserted i_power_on_rst");
       end
     end else begin
       reset_synchronized <= stuck_reset;
-      // Boot 2 must see BRAM mutated by boot 1 (no cold-reset reload on boot 2).
+      // Each earlier boot increments the first BRAM word once.
       if (boot_count >= 1 && !prev_rst_n) begin
-        assert (data_word0 == 64'h0000_0000_0000_0070)
+        assert (data_word0 == 64'h6f + 64'(boot_count))
         else $error("warm reset unexpectedly reloaded BRAM image");
       end
       if (!prev_rst_n) begin
@@ -1338,80 +1552,68 @@ endmodule
 """
 
 
-def test_synthetic_native_multiboot_runs_and_startup_smoke(tmp_path: Path) -> None:
-    """Verify --runs 2 warm-reset and --startup-smoke contracts on synthetic RTL."""
+@pytest.mark.parametrize("random_start", [0, 1])
+def test_synthetic_native_multiboot_runs_and_startup_smoke(
+    tmp_path: Path, random_start: int
+) -> None:
+    """Check program reset history in both modes and seeded startup controls."""
     if shutil.which("verilator") is None:
         pytest.skip("verilator is not installed in this environment")
     import native_result
 
     harness_sv = tmp_path / "multiboot_smoke.sv"
     harness_sv.write_text(_SYNTHETIC_MULTIBOOT_AND_SMOKE_SV, encoding="utf-8")
-    mdir = tmp_path / "obj_dir"
-    mdir.mkdir()
-    cxx = "clang++" if shutil.which("clang++") else "g++"
-    extra_cflags = (
-        "-Wno-unknown-warning-option -Wno-parentheses-equality"
-        if cxx == "clang++"
-        else ""
-    )
+    # Use the production Makefile, visibility and bind with a tiny RTL file list.
+    rtl = tmp_path / "hw/rtl"
+    rtl.mkdir(parents=True)
+    (rtl / "frost.f").write_text(f"{harness_sv}\n")
+    (tmp_path / "hw/sim").symlink_to(NATIVE_DIR.parent, target_is_directory=True)
     subprocess.run(
         [
-            "verilator",
-            "--cc",
-            "--exe",
-            "--top-module",
-            "frost",
-            "--prefix",
-            "Vtop",
-            "-o",
-            "frost-native-b1-test",
-            "--Mdir",
-            str(mdir),
-            str(NATIVE_VLT),
-            str(NATIVE_RANDOM_START_VLT),
-            str(harness_sv),
-            "--timescale",
-            "1ns/1ps",
-            "--assert",
-            "+define+FROST_SIM_ASSERTIONS",
-            "--x-assign",
-            "unique",
-            "--x-initial",
-            "unique",
-            "--x-initial-edge",
-            "+define+FROST_RANDOM_START",
-            "-Wno-UNUSED",
-            "-CFLAGS",
-            f"-std=c++17 -DFROST_COMPILED_THREADS=1 -DFROST_NATIVE_ASSERTIONS "
-            f"-DFROST_NATIVE_RANDOM_START {extra_cflags}",
-            str(NATIVE_MAIN_CPP),
-            str(SIM_ASSERTIONS_CPP),
+            "make",
+            "-C",
+            str(NATIVE_DIR),
+            "build",
+            f"ROOT={tmp_path}",
+            f"SIM_BUILD={tmp_path}",
+            "NUMBER_OF_CPU_CORES=2",
+            f"RANDOM_START={random_start}",
+            "CXX_OPT_FAST=-O0",
         ],
-        cwd=tmp_path,
+        env=_clean_env(),
         check=True,
-        capture_output=True,
-        text=True,
+        timeout=120,
     )
-    make_cmd = [
-        "make",
-        "-C",
-        str(mdir),
-        "-f",
-        "Vtop.mk",
-        "-j2",
-        f"CXX={cxx}",
-        f"LINK={cxx}",
-    ]
-    if cxx == "clang++":
-        make_cmd.extend(["CFG_CXXFLAGS_PCH_I=-include-pch", "CFG_GCH_IF_CLANG=.gch"])
-    subprocess.run(make_cmd, cwd=tmp_path, check=True, capture_output=True, text=True)
-    binary = mdir / "frost-native-b1-test"
+    mdir = tmp_path / (
+        "model_t1_a1_s0_r1_host" if random_start else "model_t1_a1_s0_host"
+    )
+    binary = mdir / "frost-native"
+    assert "ddr_line_monitor.sv" in (mdir / "Vtop__ver.d").read_text()
 
     mem_dir = tmp_path / "mem"
     mem_dir.mkdir()
     (mem_dir / "sw.mem").write_text("@00000000\n0000006F\n", encoding="utf-8")
     (mem_dir / "sw64.mem").write_text("@00000000\n000000000000006F\n", encoding="utf-8")
     (mem_dir / "sw_ddr.mem").write_text("00000000\n", encoding="utf-8")
+
+    missed = tmp_path / "reset.json"
+    result = subprocess.run(
+        [
+            str(binary),
+            "--mem-dir",
+            str(mem_dir),
+            "--max-cycles",
+            "200",
+            "--summary-json",
+            str(missed),
+            "+MISS_NIC_RESET",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 1 and "reset_seen_q is low" in result.stderr
+    assert json.loads(missed.read_text())["stop_reason"] == "nic_reset"
 
     # --runs 2 passes both boots, suppresses reset UART, preserves BRAM across warm reset.
     uart2 = tmp_path / "runs2.uart"
@@ -1438,11 +1640,101 @@ def test_synthetic_native_multiboot_runs_and_startup_smoke(tmp_path: Path) -> No
     assert res2.returncode == 0, res2.stderr
     uart_bytes = uart2.read_bytes()
     assert b"X" not in uart_bytes
-    assert uart_bytes == b"1\n<<PASS>>\n"
+    assert uart_bytes == b"0\n<<PASS>>\n1\n<<PASS>>\n"
     summary2 = json.loads(sum2.read_text(encoding="utf-8"))
     native_result.check_completion(
         "synthetic_runs2", summary2, uart_bytes, drain=0, check=32, expected_runs=2
     )
+    # The warm boot starts with the edge that schedules reset assertion.
+    # Both boots then sample reset low 20 times and emit equal-length lines.
+    cold, warm = summary2["boots"]
+    assert warm["marker_cycle"] == cold["marker_cycle"] + 1
+
+    # A 34-cycle drain puts the two warm scheduling rises at global edges
+    # 65 and 131. The RTL checks that the divided clock is low, then high.
+    uart3 = tmp_path / "runs3.uart"
+    sum3 = tmp_path / "runs3.json"
+    three = [
+        str(binary),
+        "--mem-dir",
+        str(mem_dir),
+        "--max-cycles",
+        "200",
+        "--runs",
+        "3",
+        "--drain",
+        "34",
+        "--uart-out",
+        str(uart3),
+        "--summary-json",
+        str(sum3),
+        "+CHECK_PHASES",
+    ]
+    subprocess.run(three, check=True, timeout=10)
+    capture = uart3.read_bytes()
+    assert capture == uart_bytes + b"2\n<<PASS>>\n"
+    summary3 = json.loads(sum3.read_text())
+    native_result.check_completion(
+        "synthetic_runs3", summary3, capture, drain=34, check=0, expected_runs=3
+    )
+    assert [boot["cycles"] for boot in summary3["boots"]] == [65, 66, 66]
+    result = subprocess.run(
+        [*three, "+WARM_ACCESS"], capture_output=True, text=True, timeout=10
+    )
+    assert result.returncode == 1 and "boot 2 cycle 1" in result.stderr, result.stderr
+    failure = json.loads(sum3.read_text())
+    assert failure["stop_reason"] == "nic_access" and failure["runs_completed"] == 1
+
+    if not random_start:
+        return
+
+    for flag, reason, diagnostic in (
+        ("+BAD_WLAST", "hdl_error", "DDR W without WLAST"),
+        ("+BAD_SIZE", "hdl_error", "DDR AW expected aligned 64-byte INCR"),
+        ("+BAD_BURST", "hdl_error", "DDR AR expected aligned 64-byte INCR"),
+        (
+            "+NIC_ACCESS",
+            "nic_access",
+            "soc.nic_access_q asserted without NIC MAC clocks",
+        ),
+        ("+LATE_ACCESS", "nic_access", "boot 1 cycle 38"),
+        ("+MISS_NIC_RESET", "startup_smoke_failed", "nic.u_front.reset_seen_q is low"),
+    ):
+        summary = tmp_path / f"{flag[1:]}.json"
+        options = (
+            ["--startup-smoke"]
+            if flag == "+MISS_NIC_RESET"
+            else ["--max-cycles", "200"]
+        )
+        if flag == "+LATE_ACCESS":
+            options.extend(["--drain", "10000"])
+        result = subprocess.run(
+            [
+                str(binary),
+                "--mem-dir",
+                str(mem_dir),
+                "--summary-json",
+                str(summary),
+                *options,
+                flag,
+            ],
+            env={**os.environ, "FROST_NIC_MAC_CLOCKS": "0"},
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        output = result.stdout + result.stderr
+        print(flag, result.returncode, output)
+        assert result.returncode == 1 and diagnostic in output, output
+        failure = json.loads(summary.read_text())
+        assert failure["failed"] and not failure["passed"]
+        assert failure["stop_reason"] == reason
+        if flag == "+NIC_ACCESS":
+            assert "boot 1 cycle 22" in output and "<<PASS>>" not in output
+        if flag == "+LATE_ACCESS":
+            assert "<<PASS>>" in result.stdout
+        if flag == "+MISS_NIC_RESET":
+            assert failure["cycles"] < 20 and failure["reset_synchronized"] == 1
 
     # Boot 2 failures (<<FAIL>> and ERROR!) fail closed with runs_completed == 1.
     for plusarg in ("+FAIL_BOOT2", "+ERROR_BOOT2"):
@@ -1481,6 +1773,7 @@ def test_synthetic_native_multiboot_runs_and_startup_smoke(tmp_path: Path) -> No
             "--startup-smoke",
             "--summary-json",
             str(smoke_ok),
+            "+CHECK_MAC",
             "--quiet-summary",
             "+verilator+rand+reset+2",
             "+verilator+seed+42",
@@ -1520,7 +1813,17 @@ def test_synthetic_native_multiboot_runs_and_startup_smoke(tmp_path: Path) -> No
         bad_s = json.loads(smoke_bad.read_text(encoding="utf-8"))
         assert bad_s["passed"] is False and bad_s["failed"] is True
 
-    # Invalid flag combinations exit 2 before simulation.
+    # A trap has no retirement of its own. Both sampled PCs can be zero.
+    (mem_dir / "sw.mem").write_text("@00000000\n00000013\n00000000\n")
+    (mem_dir / "sw64.mem").write_text("@00000000\n0000000000000013\n")
+    trapped = subprocess.run(res_smoke.args, capture_output=True, text=True, timeout=10)
+    assert trapped.returncode == 1 and "trap" in trapped.stderr, trapped
+    failure = json.loads(smoke_ok.read_text())
+    assert failure["retired_pcs"] == [0, 0]
+    assert failure["failed"] and not failure["passed"]
+    assert failure["stop_reason"] == "startup_smoke_failed"
+
+    # Invalid options and missing control probes must fail closed.
     for bad_cli in (
         ("--runs", "0"),
         ("--runs", "101"),
@@ -1528,6 +1831,17 @@ def test_synthetic_native_multiboot_runs_and_startup_smoke(tmp_path: Path) -> No
         ("--runs", "2", "--stats", str(tmp_path / "s.log")),
         ("--runs", "2", "--startup-smoke"),
         ("--startup-smoke", "--no-assert"),
+        ("--startup-control", "bridge"),
+        ("--startup-smoke", "--startup-control", "unknown"),
+        ("--startup-smoke", "--startup-control", "bridge-withheld", "--no-assert"),
+        (
+            "--startup-smoke",
+            "--startup-control",
+            "bridge-withheld",
+            "+frost_startup_assertion_control=nic_reset",
+        ),
+        # No NIC probes in this synthetic model, so even a reverse control fails.
+        ("--startup-smoke", "--startup-control", "bridge-withheld"),
         ("--startup-smoke", "+verilator+noassert"),
         ("--startup-smoke", "--expect", "coremark"),
     ):

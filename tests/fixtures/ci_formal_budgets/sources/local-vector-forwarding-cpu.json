@@ -1,0 +1,5 @@
+{
+  "local-vector-forwarding-cpu": {
+    "description": "User and system CPU seconds for the complete test_run_formal.py command in a fresh frost container, rounded up to milliseconds. Single-threaded solvers. Includes model construction, solving and witness processing. Peak bytes come from cgroup v2 memory.peak for the container."
+  }
+}

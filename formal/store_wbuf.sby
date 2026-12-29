@@ -32,6 +32,8 @@ rvy_scan_bmc: mode bmc
 rvy_scan_bmc: depth 2
 rvy_scan_cover: mode cover
 rvy_scan_cover: depth 10
+bmc: aigsmt boolector
+bmc_deep: aigsmt boolector
 
 [engines]
 bmc: abc bmc3

@@ -297,12 +297,16 @@ class _State:
         default_factory=dict
     )
 
+    # The last invalidation of each granule before an LR took its value.
+    reservations: dict[Op, tuple[tuple[int, Op], ...]] = field(default_factory=dict)
+
     @property
     def key(self) -> tuple[object, ...]:
         return (
             self.placed,
             tuple(sorted(self.history.items())),
             tuple(sorted(self.reads.items(), key=lambda item: item[0])),
+            tuple(sorted(self.reservations.items())),
         )
 
 
@@ -577,12 +581,23 @@ class _Run:
                         return
                     options.append((granule, source, value))
                 choices.append(options)
+        reservations = state.reservations
+        if step.ins.name.startswith("lr."):
+            invalidations = []
+            for granule in granules:
+                for entry in reversed(state.history.get(granule, ())):
+                    if self._step(entry).ins.name == "cbo.inval":
+                        invalidations.append((granule, entry))
+                        break
+            if invalidations:
+                reservations = {**reservations, op: tuple(invalidations)}
         for read in itertools.product(*choices):
             result = _State(
                 (*state.order, op),
                 state.placed | {op},
                 dict(state.history),
                 dict(state.reads),
+                reservations,
             )
             if kind not in "WC":
                 result.reads[op] = tuple(read)
@@ -606,12 +621,23 @@ class _Run:
             return False
         if not self.machine.atomicity:
             return True
+        invalidations = dict(state.reservations.get(reserve, ()))
         for granule, source, _ in state.reads.get(reserve, ()):
-            stores = [a for a in state.history.get(granule, ()) if self._is_store(a)]
-            if source is not None and source not in stores:
+            history = state.history.get(granule, ())
+            if source is not None and source not in history:
                 return False
-            since = stores[stores.index(source) + 1 :] if source else stores
-            if any(a[0] != op[0] for a in since):
+            # A pre-LR invalidation can restore an older backing-memory
+            # value. It cannot move the reservation past a later store.
+            invalidation = invalidations.get(granule)
+            floor = max(
+                (
+                    history.index(entry)
+                    for entry in (source, invalidation)
+                    if entry is not None
+                ),
+                default=-1,
+            )
+            if any(self._is_store(a) and a[0] != op[0] for a in history[floor + 1 :]):
                 return False
         return True
 

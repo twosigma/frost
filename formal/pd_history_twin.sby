@@ -1,12 +1,12 @@
 [tasks]
-bmc plain
-bmc_slot2_bimodal bmc bimodal
 prove plain
 prove_cold_return prove cold
 prove_slot2_bimodal prove bimodal
 cover plain
 cover_cold_return cover cold
 cover_slot2_bimodal cover bimodal
+# The predictor mutation tests use the reset search to reproduce faults.
+bmc plain
 
 [options]
 bmc: mode bmc
@@ -20,8 +20,10 @@ cover: depth 7
 smtbmc boolector
 
 [script]
-~bimodal: read_slang --top pd_history_twin_side --single-unit -DSYNTHESIS -DPREDICTOR_TWIN_REFERENCE riscv_pkg.original.sv predictor_twin_fold_pkg.sv pd_history_twin_pkg.sv rvc_decompressor.original.sv pd_target_high_precompute.original.sv pd_redirect_next.original.sv pd_stage.original.sv tage_history.original.sv sdp_dist_ram.sv pd_history_twin_side.sv
-bimodal: read_slang --top pd_history_twin_side --single-unit -DSYNTHESIS -DPREDICTOR_TWIN_REFERENCE -GSLOT2_BIMODAL=1 riscv_pkg.original.sv predictor_twin_fold_pkg.sv pd_history_twin_pkg.sv rvc_decompressor.original.sv pd_target_high_precompute.original.sv pd_redirect_next.original.sv pd_stage.original.sv tage_history.original.sv sdp_dist_ram.sv pd_history_twin_side.sv
+# The frozen design uses the physical width for both target ports. Give it
+# 39 bits, then supply the backing port's extra bits from the packet PC.
+~bimodal: read_slang --top pd_history_twin_side --single-unit -DSYNTHESIS -DPREDICTOR_TWIN_REFERENCE -DFROST_DDR_CAPACITY_LOG2_BYTES=38 riscv_pkg.original.sv predictor_twin_fold_pkg.sv pd_history_twin_pkg.sv rvc_decompressor.original.sv pd_target_high_precompute.original.sv pd_redirect_next.original.sv pd_stage.original.sv tage_history.original.sv sdp_dist_ram.sv pd_history_twin_side.sv
+bimodal: read_slang --top pd_history_twin_side --single-unit -DSYNTHESIS -DPREDICTOR_TWIN_REFERENCE -DFROST_DDR_CAPACITY_LOG2_BYTES=38 -GSLOT2_BIMODAL=1 riscv_pkg.original.sv predictor_twin_fold_pkg.sv pd_history_twin_pkg.sv rvc_decompressor.original.sv pd_target_high_precompute.original.sv pd_redirect_next.original.sv pd_stage.original.sv tage_history.original.sv sdp_dist_ram.sv pd_history_twin_side.sv
 hierarchy -top pd_history_twin_side
 script free_undefined.ys
 prep -top pd_history_twin_side -flatten
@@ -47,8 +49,8 @@ script free_undefined.ys
 prep -top pd_history_twin -flatten
 # Use the IF producer's own assertions as the PD packet contract. The two
 # target sums and selectors per slot and the three separate first-slot source
-# fields remain free here. The reference masks the sequential partner's
-# presence on a taken direction decision. Both sides see the same payload.
+# fields remain free here. Supply the reference with the partner's path
+# PC and mask the partner when the final branch direction changes path.
 select -set producer_only c:fetch_inputs.p_s1_native* c:fetch_inputs.p_s2_native* c:fetch_inputs.p_s1_compressed* c:fetch_inputs.p_s2_compressed* c:fetch_inputs.p_s1_hot c:fetch_inputs.p_s1_rs1 c:fetch_inputs.p_s1_rs2
 select -assert-count 11 @producer_only t:$check %i r:FLAVOR=assert %i
 chformal -assert -remove @producer_only

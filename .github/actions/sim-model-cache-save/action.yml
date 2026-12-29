@@ -1,6 +1,10 @@
 name: Save cached Verilator models
-description: Save newly compiled per-model Actions cache slots for a simulator builder batch
+description: Save newly compiled per-model Actions cache slots for builders or Real Programs jobs
 inputs:
+  local_tools_id:
+    description: Image identity for the current Real Programs selection
+    required: false
+    default: ""
   key_0:
     description: Cache key for slot 0
     required: false
@@ -44,37 +48,68 @@ inputs:
 runs:
   using: composite
   steps:
+    - id: slots
+      continue-on-error: true
+      shell: bash
+      env:
+        LOCAL_TOOLS_ID: ${{ inputs.local_tools_id }}
+        KEY_0: ${{ inputs.key_0 }}
+        SAVE_0: ${{ inputs.save_0 }}
+        KEY_1: ${{ inputs.key_1 }}
+        SAVE_1: ${{ inputs.save_1 }}
+        KEY_2: ${{ inputs.key_2 }}
+        SAVE_2: ${{ inputs.save_2 }}
+        KEY_3: ${{ inputs.key_3 }}
+        SAVE_3: ${{ inputs.save_3 }}
+        KEY_4: ${{ inputs.key_4 }}
+        SAVE_4: ${{ inputs.save_4 }}
+      run: |
+        slots=$(python3 tests/ci_sim_models.py action-slots save) || exit 1
+        printf '%s\n' "$slots" >> "$GITHUB_OUTPUT"
+
     - id: slot-0
-      if: inputs.key_0 != '' && inputs.save_0 == 'true'
+      if: steps.slots.outputs.key_0 != '' && steps.slots.outputs.save_0 == 'true'
+      continue-on-error: true
       uses: actions/cache/save@v6.1.0
       with:
-        path: sim-model-cache/slot-0
-        key: ${{ inputs.key_0 }}
+        path: sim-model-cache/${{ steps.slots.outputs.key_0 }}
+        key: ${{ steps.slots.outputs.key_0 }}
 
     - id: slot-1
-      if: inputs.key_1 != '' && inputs.save_1 == 'true'
+      if: steps.slots.outputs.key_1 != '' && steps.slots.outputs.save_1 == 'true'
+      continue-on-error: true
       uses: actions/cache/save@v6.1.0
       with:
-        path: sim-model-cache/slot-1
-        key: ${{ inputs.key_1 }}
+        path: sim-model-cache/${{ steps.slots.outputs.key_1 }}
+        key: ${{ steps.slots.outputs.key_1 }}
 
     - id: slot-2
-      if: inputs.key_2 != '' && inputs.save_2 == 'true'
+      if: steps.slots.outputs.key_2 != '' && steps.slots.outputs.save_2 == 'true'
+      continue-on-error: true
       uses: actions/cache/save@v6.1.0
       with:
-        path: sim-model-cache/slot-2
-        key: ${{ inputs.key_2 }}
+        path: sim-model-cache/${{ steps.slots.outputs.key_2 }}
+        key: ${{ steps.slots.outputs.key_2 }}
 
     - id: slot-3
-      if: inputs.key_3 != '' && inputs.save_3 == 'true'
+      if: steps.slots.outputs.key_3 != '' && steps.slots.outputs.save_3 == 'true'
+      continue-on-error: true
       uses: actions/cache/save@v6.1.0
       with:
-        path: sim-model-cache/slot-3
-        key: ${{ inputs.key_3 }}
+        path: sim-model-cache/${{ steps.slots.outputs.key_3 }}
+        key: ${{ steps.slots.outputs.key_3 }}
 
     - id: slot-4
-      if: inputs.key_4 != '' && inputs.save_4 == 'true'
+      if: steps.slots.outputs.key_4 != '' && steps.slots.outputs.save_4 == 'true'
+      continue-on-error: true
       uses: actions/cache/save@v6.1.0
       with:
-        path: sim-model-cache/slot-4
-        key: ${{ inputs.key_4 }}
+        path: sim-model-cache/${{ steps.slots.outputs.key_4 }}
+        key: ${{ steps.slots.outputs.key_4 }}
+
+    - id: summary
+      continue-on-error: true
+      shell: bash
+      env:
+        START: ${{ steps.slots.outputs.start }}
+      run: python3 tests/ci_sim_models.py action-summary save

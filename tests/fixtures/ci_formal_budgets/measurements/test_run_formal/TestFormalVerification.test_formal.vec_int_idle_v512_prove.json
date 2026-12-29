@@ -1,0 +1,34 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_int_idle_v512_prove]": {
+    "memory_peak_bytes": 9350340608,
+    "memory_source": "local-vector-carry-extension",
+    "observations": [
+      {
+        "seconds": 24.545,
+        "source": "local-vector-packed-fixed",
+        "memory_peak_bytes": 435466240,
+        "memory_source": "local-vector-packed-fixed"
+      },
+      {
+        "seconds": 36.523,
+        "source": "local-vector-packed-512",
+        "memory_peak_bytes": 3894775808,
+        "memory_source": "local-vector-packed-512"
+      },
+      {
+        "memory_peak_bytes": 9350340608,
+        "memory_source": "local-vector-carry-extension",
+        "seconds": 36.523,
+        "source": "local-vector-packed-512"
+      },
+      {
+        "seconds": 44.778,
+        "source": "local-vector-packed-512",
+        "memory_peak_bytes": 835362816,
+        "memory_source": "local-vector-packed-512"
+      }
+    ],
+    "seconds": 44.778,
+    "source": "local-vector-packed-512"
+  }
+}

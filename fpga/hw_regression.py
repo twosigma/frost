@@ -17,11 +17,13 @@
 """Run board applications and Linux boots, then check DDR ECC state.
 
 Apps rebuild and load through JTAG; UART checks and score gates determine pass.
+CoreMark runs both data sets for each compiler setting and environment.
+The Debian variants follow the checks in the same console session.
 Interactive diagnostics and apps needing a 10G link partner are excluded.
-The ``debug_port`` stage exercises the debug transport through OpenOCD (halt,
-read dpc, resume), confirms the hart is running in a separate OpenOCD process,
-and runs only when ``FROST_JTAG_SERIAL`` names the JTAG cable; otherwise it is
-reported as skipped.
+The ``debug_port`` stage checks DMI hard reset, halt, dpc and resume through
+OpenOCD (requiring a DTM that clears DMI capture on ``dmihardreset``),
+and confirms the hart is running in a separate OpenOCD process. The stage runs
+when ``FROST_JTAG_SERIAL`` names the JTAG cable and reports skipped otherwise.
 ``perf_off_test`` requires a bitstream built without ``--perf-counters``.
 ``irq_take_hold_test`` checks timer interrupt progress and LR/SC in low BRAM.
 It uses the normal UART verdict and stage timeout.
@@ -40,6 +42,7 @@ See ``fpga/README.md`` and ``docs/debian_nfsroot.md`` for setup and limits.
 import argparse
 import collections
 import fcntl
+import hashlib
 import ipaddress
 import os
 import re
@@ -56,7 +59,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -69,13 +72,14 @@ sys.path.insert(0, str(SCRIPT_DIR / "load_software"))
 sys.path.insert(0, str(REPO_DEFAULT / "sw" / "apps"))
 sys.path.insert(0, str(REPO_DEFAULT / "linux"))
 sys.path.insert(0, str(REPO_DEFAULT))
+from fpga import coremark_results as cm  # noqa: E402
 from ddr_ecc.ddr_ecc_status import ECC_WINDOW_DESIGNS  # noqa: E402
 from debian_kernel import (  # noqa: E402
     INITRAMFS_COUNTER_TOKEN,
     KERNEL_BANNER,
     KERNEL_RELEASE,
     MEMERR,
-    build_module,
+    build_module_bytes,
     kernel_image,
 )
 from hw_defaults import (  # noqa: E402
@@ -84,19 +88,27 @@ from hw_defaults import (  # noqa: E402
     DEFAULT_TARGETS,
     DEFAULT_TIMEOUTS,
 )
-from load_software import (  # noqa: E402
+from fpga.load_software.load_software import (  # noqa: E402
     BOARD_CONFIG,
     CPU_CLK_ENV,
+    MATRIX_TEST_APPS,
     SUPPORTED_VEC_STATE_VLENS,
+    SUPPORTED_VECTOR_VLENS,
     VEC_ADVERTISE_APPS,
     VEC_VLEN_APPS,
     VECTOR_UNIT_APPS,
     board_clock_freq,
     board_vector_config,
+    enabled_matrix_tests,
     valid_apps_for_board,
 )
 from software_registry import COREMARK_PRO_APP_NAMES  # noqa: E402
-from sw.apps.coremark_report import parse_coremark_reports  # noqa: E402
+from sw.apps.coremark_report import CRCS  # noqa: E402
+from fpga.coremark_console import (  # noqa: E402
+    CoreMarkReport,
+    parse_bare_coremark_report,
+    parse_linux_coremark_report,
+)
 from sweep_coremark_pro import (  # noqa: E402
     LOAD_COMPLETE_SENTINEL,
     configure_serial,
@@ -105,22 +117,26 @@ from sweep_coremark_pro import (  # noqa: E402
     read_available,
     serial_holders,
 )
+import zvvm  # noqa: E402
 from vcu118_metadata import (  # noqa: E402
     DEFAULT_RVY,
+    VCU118_VECTOR_CLOCK_FREQ,
     fdt_cpu_isa_info,
     read_vcu118_bitstream_metadata,
     verify_dtb_vector_config,
 )
 
-# Minimum accepted scores for the standard software builds; ``None`` reports a
-# score without checking it. Keep these floors when raising the CPU clock:
-# memory-sensitive CoreMark-PRO throughput does not scale linearly with CPU
-# frequency.
-BASELINE_SCORES: dict[str, dict[str, float | None]] = {
-    "x3": {"coremark": 1374.88, "coremark_pro": 91.15},
+# CoreMark-PRO totals keyed by (board, CPU clock in Hz).
+BASELINE_SCORES: dict[tuple[str, int], float] = {
+    ("x3", 161_132_812): 139.92,
+    # The 2026-10-13 measurement on f88a828521 is a lower bound for the
+    # current design.
+    ("x3", 322_265_625): 91.15,
 }
 
-# FROST is cycle-deterministic; only DDR refresh adds sub-percent score jitter.
+# Allow for predictor state across resets. Linux also measures scheduling
+# and interrupt time.
+BARE_COREMARK_TOLERANCE_PCT = 0.5
 DEFAULT_SCORE_TOLERANCE_PCT = 1.0
 
 # Stages that need special handling in the runner.
@@ -324,8 +340,8 @@ LINUX_DRIVER_VERSION_RE = re.compile(
 )
 
 # The stress payload. Debian's root does not start it, so the stage types it at
-# the shell and requires the token after the login prompt. Absolute path: the
-# payload's phase 2 re-execs itself with ``execv``, which does not search PATH.
+# the shell and requires the token after the login prompt. Use the absolute
+# path to select the program installed by preflight.
 LINUX_TOKEN = "FROST_USERSPACE_STRESS_PASS"
 LINUX_TOKEN_FAIL = "FROST_USERSPACE_STRESS_FAIL"
 LINUX_ROOT_BIN = "/usr/local/bin"
@@ -419,7 +435,7 @@ LINUX_MEMERR_COMMAND = (
     "rd=$(cat $d/axi_read_errors) wr=$(cat $d/axi_write_errors) "
     "scrubbed=$(cat $d/scrubbed_lines) skipped=$(cat $d/scrub_skipped) "
     'patrol=$l,$(cat $d/patrol_lines) passes=$b,$(cat $d/patrol_passes)"; '
-    f"rmmod {MEMERR.name} && insmod {LINUX_MEMERR_MODULE}; r=$?; "
+    f'rmmod {MEMERR.name} && insmod {LINUX_MEMERR_MODULE} && test -r "$d/patrol_lines"; r=$?; '
     f"echo {LINUX_MEMERR_TOKEN} $m restore=$r; "
     "else echo FROST_MEMERR_LOAD_FAIL; fi"
 )
@@ -501,42 +517,29 @@ DEFAULT_LINUX_TIMEOUT = 1200.0
 COREMARK_TICKS_RE = re.compile(r"Total 64-bit ticks : ([0-9]{1,20})")
 
 
-def check_score(
+def check_coremark_pro_score(
     board: str,
-    key: str,
     measured: float,
     tolerance_pct: float,
     *,
     vector: bool | None = None,
 ) -> tuple[bool, str]:
-    """Judge a measured score against BASELINE_SCORES[board][key].
-
-    Returns (ok, note). At the rated frequency, fail a score more than
-    tolerance_pct percent below a recorded baseline. Report the measured
-    value without comparison at other frequencies or with no baseline.
-    """
-    effective, _ = board_clock_freq(board, vector=vector)
-    rated, _ = board_clock_freq(board, {}, vector=vector)
-    if effective != rated:
-        return True, (
-            f"{key} score {measured:.2f} at the {CPU_CLK_ENV} clock override "
-            f"of {effective} Hz, baseline check skipped outside the rated frequency"
-        )
-    baseline = BASELINE_SCORES.get(board, {}).get(key)
+    """Judge the sweep total against the baseline for this board and CPU clock."""
+    clock_hz, _ = board_clock_freq(board, vector=bool(vector))
+    baseline = BASELINE_SCORES.get((board, clock_hz))
     if baseline is None:
         return True, (
-            f"{key} score {measured:.2f} -- no {board} baseline recorded; "
-            "paste it into BASELINE_SCORES to arm the regression check"
+            f"WARNING: no CoreMark-PRO baseline for {board} at {clock_hz} Hz. "
+            f"Score {measured:.2f} is informational."
         )
+    score_note = f"CoreMark-PRO score {measured:.2f} at {clock_hz} Hz"
     delta_pct = (measured - baseline) / baseline * 100.0
     if measured < baseline * (1.0 - tolerance_pct / 100.0):
         return False, (
-            f"{key} score {measured:.2f} regressed vs baseline {baseline:.2f} "
+            f"{score_note} regressed vs baseline {baseline:.2f} "
             f"({delta_pct:+.2f}%, tolerance -{tolerance_pct:g}%)"
         )
-    return True, (
-        f"{key} score {measured:.2f} vs baseline {baseline:.2f} ({delta_pct:+.2f}%)"
-    )
+    return True, f"{score_note} vs baseline {baseline:.2f} ({delta_pct:+.2f}%)"
 
 
 def marker_verdict(serial_buf: str) -> tuple[bool, str]:
@@ -610,9 +613,10 @@ def next_stimulus(
 def build_stage(
     app: str,
     board: str,
-    tolerance_pct: float,
     *,
     vector: bool | None = None,
+    coremark_seed: str | None = None,
+    reports: list[CoreMarkReport] | None = None,
 ) -> UartStage:
     """Build the UART rules for one app stage."""
     if app == WALK_STAGE:
@@ -718,7 +722,7 @@ def build_stage(
         )
 
     if app == "coremark":
-        seed_set = os.environ.get("COREMARK_SEED_SET", "performance")
+        seed_set = coremark_seed or os.environ.get("COREMARK_SEED_SET", "performance")
 
         def coremark_judge(serial_buf: str) -> tuple[bool, str]:
             """Validate the selected data set and time before scoring performance."""
@@ -726,7 +730,7 @@ def build_stage(
             if not ok:
                 return False, note
             try:
-                (report,) = parse_coremark_reports(serial_buf, seed_set=seed_set)
+                report = parse_bare_coremark_report(serial_buf, seed_set)
                 clock_hz, _ = board_clock_freq(board, vector=vector)
             except ValueError as error:
                 return False, str(error)
@@ -745,10 +749,15 @@ def build_stage(
                 )
             if report.ticks < 10 * clock_hz:
                 return False, "CoreMark must execute for at least 10 seconds"
+            if reports is not None:
+                reports.append(report)
             if report.seed_set == "validation":
                 return True, "CoreMark validation data set passed"
             score = report.iterations * clock_hz / report.ticks
-            return check_score(board, "coremark", score, tolerance_pct, vector=vector)
+            return (
+                True,
+                f"{score:.2f} iterations/s, {score * 1e6 / clock_hz:.4f} CoreMark/MHz",
+            )
 
         return UartStage(
             app,
@@ -1015,6 +1024,8 @@ ROOT_PROGRAM_EXTRA_SOURCES: dict[str, tuple[str, ...]] = {
     "frost_isa_probe": ("frost_isa_probe_asm.S",),
 }
 ROOT_PROGRAM_EXTRA_CFLAGS: dict[str, tuple[str, ...]] = {
+    # Keep the RV64G target of the pinned toolchain and name the time CSR extension.
+    "frost_stress": ("-march=rv64g_zicntr", "-mabi=lp64d"),
     "frost_isa_probe": (
         "-no-pie",
         "-march=rv64gc",
@@ -1031,8 +1042,8 @@ ROOT_PROGRAM_EXTRA_CFLAGS: dict[str, tuple[str, ...]] = {
 }
 # Explicit named exception for the pre-session scalar binary scan: only
 # frost_isa_probe's assembly leaf routines (prefix isa_probe_) may hold
-# non-RV64GC encodings; every other function and every other root program
-# must remain scalar RV64GC.
+# vector encodings. Every other function and root program must remain
+# scalar, including the time counter reads in frost_stress.
 ROOT_PROGRAM_EXT_LEAF_PREFIXES: dict[str, tuple[str, ...]] = {
     "frost_isa_probe": ("isa_probe_",),
 }
@@ -1088,11 +1099,11 @@ def _is_non_scalar_riscv_insn(word_hex: str, mnemonic: str) -> bool:
 
 
 def _check_scalar_static_binary(cross: str, built: Path, name: str) -> None:
-    """Verify a static root program carries plain RV64GC attributes and opcodes.
+    """Check a static root program for vector attributes and instructions.
 
     Fail closed when ``readelf`` or ``objdump`` is missing, exits nonzero, or
     produces no verifiable output. Only programs listed in
-    ``ROOT_PROGRAM_EXT_LEAF_PREFIXES`` may carry non-RV64GC encodings, and only
+    ``ROOT_PROGRAM_EXT_LEAF_PREFIXES`` may carry vector encodings, and only
     inside functions matching their declared leaf-routine prefixes.
     """
     readelf = shutil.which(cross + "readelf")
@@ -1215,21 +1226,125 @@ def install_root_programs(repo: Path, export: Path, cross: str) -> str:
                     f"{ENV_NOT_READY}: {' '.join(command)} exited "
                     f"{done.returncode}:\n{done.stderr.strip()[-1000:]}"
                 )
-            _check_scalar_static_binary(cross, built, name)
-            # A unique name beside the target: the rename is atomic, and two
-            # regressions installing at once cannot write each other's file.
-            handle, staged_name = tempfile.mkstemp(dir=target, prefix=f".{name}.")
-            os.close(handle)
-            staged = Path(staged_name)
-            try:
-                shutil.copyfile(built, staged)
-                staged.chmod(0o755)
-                staged.replace(target / name)
-            except OSError:
-                staged.unlink(missing_ok=True)
-                raise
+            _install_root_binary(cross, built, target)
             names.append(name)
     return f"installed {', '.join(names)} in {target} ({cross}gcc, static)"
+
+
+def coremark_build_options(mode: str) -> dict[str, str]:
+    """Map a compiler setting to the app options shared by both ports."""
+    if mode not in ("pgo", "tuned", "o3", "o3-rvc"):
+        raise ValueError(f"unknown CoreMark compiler setting: {mode}")
+    return {
+        "COREMARK_PGO": "1" if mode == "pgo" else "0",
+        "COREMARK_PLAIN": "1" if mode in ("o3", "o3-rvc") else "0",
+        "COREMARK_COMPRESSED": "1" if mode == "o3-rvc" else "0",
+        "FROST_DEBUG": "0",
+    }
+
+
+def _install_root_binary(cross: str, built: Path, target: Path) -> None:
+    """Check one scalar program and atomically replace the copy in the export."""
+    _check_scalar_static_binary(cross, built, built.name)
+    handle, staged_name = tempfile.mkstemp(dir=target, prefix=f".{built.name}.")
+    os.close(handle)
+    staged = Path(staged_name)
+    try:
+        shutil.copyfile(built, staged)
+        staged.chmod(0o755)
+        staged.replace(target / built.name)
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+@dataclass(frozen=True)
+class LinuxCoreMark:
+    """Identity of a static CoreMark executable installed in the Debian root."""
+
+    name: str
+    sha256: str
+    flags: str
+    port_flags: str
+    compiler_target: str
+
+
+def _is_reference_gcc(repo: Path, baseline: cm.Record) -> bool:
+    """Return whether the Linux compiler has the reference record's GCC version."""
+    version = subprocess.run(
+        [f"{resolve_cross_compile(repo)}gcc", "-dumpfullversion"],
+        text=True,
+        capture_output=True,
+    )
+    return version.stdout.strip() == cm.gcc_version(baseline.measurements[0].compiler)
+
+
+def install_linux_coremark(
+    repo: Path, export: Path, cross: str, mode: str
+) -> LinuxCoreMark:
+    """Build the POSIX port and install it with the other static programs."""
+    with tempfile.TemporaryDirectory() as scratch:
+        built = Path(scratch) / f"frost_coremark_{mode.replace('-', '_')}"
+        command = [
+            "make",
+            "-s",
+            "--no-print-directory",
+            "linux",
+            f"RISCV_PREFIX={cross}",
+            f"COREMARK_LINUX_OUTPUT={built}",
+            "COREMARK_DDR_STACK=0",
+            "COREMARK_SV39=0",
+            *(f"{key}={value}" for key, value in coremark_build_options(mode).items()),
+        ]
+        result = subprocess.run(
+            command,
+            cwd=repo / "sw/apps/coremark",
+            text=True,
+            capture_output=True,
+            timeout=180,
+        )
+        lines = result.stdout.splitlines()
+        if result.returncode or len(lines) != 3 or not all(lines):
+            raise LinuxEnvironmentError(
+                f"{ENV_NOT_READY}: {built.name} build failed: {result.stderr[-1000:]}"
+            )
+        _install_root_binary(cross, built, export / LINUX_ROOT_BIN.lstrip("/"))
+        return LinuxCoreMark(
+            built.name,
+            hashlib.sha256(built.read_bytes()).hexdigest(),
+            lines[0],
+            lines[1],
+            lines[2],
+        )
+
+
+def build_linux_firmware(repo: Path) -> None:
+    """Build or reuse the test userspace and firmware that the loader packs later.
+
+    The image's own rules report a missing submodule, a Buildroot output of
+    another checkout or a failed download before any stage uses the board.
+    """
+    if shutil.which("dtc") is None:
+        raise LinuxEnvironmentError(f"{ENV_NOT_READY}: dtc is not on PATH")
+    if os.environ.get("FROST_LINUX_PREBUILT") == "1":
+        return
+    if not (repo / "linux/buildroot/Makefile").is_file():
+        raise LinuxEnvironmentError(
+            f"{ENV_NOT_READY}: buildroot submodule not initialized. "
+            "Run: git submodule update --init linux/buildroot"
+        )
+    print("Building or reusing the Linux test userspace and firmware", flush=True)
+    firmware = (repo / "linux/build-mmu/images/fw_jump.bin").resolve()
+    result = subprocess.run(
+        ["make", "--no-print-directory", str(firmware)],
+        cwd=repo / "sw/apps" / LINUX_STAGE,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+    if result.returncode:
+        raise LinuxEnvironmentError(
+            f"{ENV_NOT_READY}: the Linux firmware build failed:\n{result.stdout[-1500:]}"
+        )
 
 
 def install_root_module(
@@ -1243,24 +1358,28 @@ def install_root_module(
     """
     destination = export / LINUX_MEMERR_MODULE.lstrip("/")
     named = environment.get(MEMERR.env)
-    try:
-        module = Path(named) if named else build_module(None, cross, MEMERR)
-    except (OSError, RuntimeError, subprocess.CalledProcessError) as failure:
-        raise LinuxEnvironmentError(
-            f"{ENV_NOT_READY}: building {destination.name} for {KERNEL_RELEASE} "
-            f"failed: {failure}"
-        ) from failure
-    if not module.is_file():
-        raise LinuxEnvironmentError(
-            f"{ENV_NOT_READY}: {MEMERR.env}={module} is not a file"
-        )
+    if named:
+        module = Path(named)
+        if not module.is_file():
+            raise LinuxEnvironmentError(
+                f"{ENV_NOT_READY}: {MEMERR.env}={module} is not a file"
+            )
+        module_bytes = module.read_bytes()
+    else:
+        try:
+            module_bytes = build_module_bytes(None, cross, MEMERR)
+        except (OSError, RuntimeError, subprocess.CalledProcessError) as failure:
+            raise LinuxEnvironmentError(
+                f"{ENV_NOT_READY}: building {destination.name} for {KERNEL_RELEASE} "
+                f"failed: {failure}"
+            ) from failure
     handle, staged_name = tempfile.mkstemp(
         dir=destination.parent, prefix=f".{MEMERR.name}."
     )
     os.close(handle)
     staged = Path(staged_name)
     try:
-        shutil.copyfile(module, staged)
+        staged.write_bytes(module_bytes)
         staged.chmod(0o644)
         staged.replace(destination)
     except OSError:
@@ -2110,9 +2229,10 @@ LINUX_ISA_PROBE_MIN_VLENB = 16
 LINUX_ISA_PROBE_MAX_VLENB = 256
 LINUX_ISA_PROBE_TIMEOUT_S = {"absent": 45, "present": 420}
 LINUX_ISA_PROBE_CASES: dict[str, tuple[str, ...]] = {
-    "absent": ("discover", "illegal", "signal", "ptrace"),
+    "absent": ("discover", "zvvm", "illegal", "signal", "ptrace"),
     "present": (
         "discover",
+        "zvvm",
         "switch",
         "signal",
         "ptrace",
@@ -2207,6 +2327,14 @@ def resolve_isa_vlenb(
             bits = int(meta["vlen"]) if (meta is not None and meta["vector"]) else 0
         if bits > 0 and bits % 8 == 0 and _is_supported_vlenb(bits // 8):
             return bits // 8
+    # The full board wrapper may forward a named parameter rather than a literal.
+    # Keep the source-only fallback for archived tops without a subsystem file.
+    try:
+        bits, _ = board_vector_config(board, repo, vector=bool(vector))
+    except (OSError, ValueError):
+        bits = 0
+    if bits:
+        return bits // 8
     for path, pattern in (
         (repo / f"boards/{board}/{board}_frost.sv", r"\.VLEN\(\s*(\d+)\s*\)"),
         (repo / "hw/rtl/frost.sv", r"\bVLEN\s*=\s*(\d+)"),
@@ -2227,10 +2355,15 @@ def isa_probe_command(
     run_id: str,
     expect: str = LINUX_ISA_EXPECT_DEFAULT,
     vlenb: int | None = None,
+    zvvm_mask: int | None = None,
 ) -> str:
     """Return one shell command that runs frost_isa_probe and prints its exit line."""
     limit = LINUX_ISA_PROBE_TIMEOUT_S[expect]
     vlenb_arg = f"--vlenb {vlenb} " if vlenb is not None else ""
+    if zvvm_mask is not None:
+        if type(zvvm_mask) is not int or not 0 <= zvvm_mask <= 7:
+            raise ValueError("Expected a three-bit Zvvm mask")
+        vlenb_arg += f"--zvvm-mask {zvvm_mask} "
     return (
         f"timeout -k 5 {limit} {LINUX_ROOT_BIN}/{LINUX_ISA_PROBE_PROGRAM} "
         f"suite {vlenb_arg}--run-id {run_id}; "
@@ -2239,7 +2372,12 @@ def isa_probe_command(
 
 
 def _isa_case_problems(
-    case: str, fields: Mapping[str, str], expect: str, vlenb: int | None
+    case: str,
+    fields: Mapping[str, str],
+    expect: str,
+    vlenb: int | None,
+    zvvm_mask: int | None = None,
+    zvvm_state: bool | None = None,
 ) -> list[str]:
     """Validate required positive coverage fields for one passing case record."""
 
@@ -2248,6 +2386,37 @@ def _isa_case_problems(
         return int(raw) if raw is not None and raw.isdigit() else None
 
     problems: list[str] = []
+    if case == "zvvm":
+        hw = want_int("hw_mask")
+        dt = want_int("dt_mask")
+        state = want_int("state")
+        if hw is None or hw > 7 or (zvvm_mask is not None and hw != zvvm_mask):
+            return [f"zvvm hw_mask={hw}"]
+        # The general Linux probe also accepts wider VLENs. Matrix state
+        # requires a width supported by the vector hardware.
+        matrix_width = vlenb is not None and 8 * vlenb in SUPPORTED_VECTOR_VLENS
+        if (
+            state not in (0, 1)
+            or (hw and not state)
+            or ((expect == "absent" or not matrix_width) and (hw or state))
+            or (zvvm_state is not None and state != int(zvvm_state))
+        ):
+            problems.append(f"zvvm state={state}")
+        # Four tile operations, three integer dot widths and one BF16 form.
+        checked = (
+            (15 if hw & 1 else 0) | (112 if hw & 2 else 0) | (128 if hw & 4 else 0)
+        )
+        allowed = (48 if hw & 1 else 0) | (14 if hw & 2 else 0) | (1 if hw & 4 else 0)
+        if dt is None or dt & ~allowed:
+            problems.append(f"zvvm dt_mask={dt}")
+        for key, expected in (
+            ("checked", checked),
+            ("absent", 255 ^ checked),
+            ("pc_match", 255 ^ checked),
+        ):
+            if want_int(key) != expected:
+                problems.append(f"zvvm {key}={fields.get(key)!r}")
+        return problems
     if expect == "absent":
         if case == "discover" and fields.get("mode") != "absent":
             problems.append(f"discover mode={fields.get('mode')!r}")
@@ -2347,6 +2516,8 @@ def isa_probe_verdict(
     run_id: str,
     expect: str = LINUX_ISA_EXPECT_DEFAULT,
     vlenb: int | None = None,
+    zvvm_mask: int | None = None,
+    zvvm_state: bool | None = None,
 ) -> tuple[bool, bool, str]:
     """Return ``(terminal_failure, passed, note)`` for ``frost_isa_probe`` output.
 
@@ -2458,7 +2629,11 @@ def isa_probe_verdict(
     bad: list[str] = []
     for case in expected_cases:
         _, fields = cases[case]
-        bad.extend(_isa_case_problems(case, fields, expect, effective_vlenb))
+        bad.extend(
+            _isa_case_problems(
+                case, fields, expect, effective_vlenb, zvvm_mask, zvvm_state
+            )
+        )
     if bad:
         return True, False, f"{LINUX_ISA_PROBE_PROGRAM}: " + "; ".join(bad)
 
@@ -2680,6 +2855,8 @@ def linux_stage(
     isa_expect: str = LINUX_ISA_EXPECT_DEFAULT,
     isa_run_id: str | None = None,
     isa_vlenb: int | None = None,
+    isa_zvvm_mask: int | None = None,
+    isa_zvvm_state: bool | None = None,
 ) -> UartStage:
     """Build UART checks for Debian booting from the NFS root.
 
@@ -2744,7 +2921,7 @@ def linux_stage(
                 f"sync exited {alive}"
             )
         isa_fail, _, isa_note = isa_probe_verdict(
-            serial_buf, run_id, isa_expect, isa_vlenb
+            serial_buf, run_id, isa_expect, isa_vlenb, isa_zvvm_mask, isa_zvvm_state
         )
         if isa_fail:
             hit.append(isa_note)
@@ -2764,7 +2941,9 @@ def linux_stage(
             return False
         if not set(counter_values(serial_buf)) >= set(LINUX_COUNTER_EVENTS):
             return False
-        if not isa_probe_verdict(serial_buf, run_id, isa_expect, isa_vlenb)[1]:
+        if not isa_probe_verdict(
+            serial_buf, run_id, isa_expect, isa_vlenb, isa_zvvm_mask, isa_zvvm_state
+        )[1]:
             return False
         if not supm_probe_verdict(serial_buf, run_id)[1]:
             return False
@@ -2849,7 +3028,7 @@ def linux_stage(
         if memerr_bad:
             return False, f"{LINUX_MEMERR_TOKEN}: " + "; ".join(memerr_bad)
         _, isa_ok, isa_note = isa_probe_verdict(
-            serial_buf, run_id, isa_expect, isa_vlenb
+            serial_buf, run_id, isa_expect, isa_vlenb, isa_zvvm_mask, isa_zvvm_state
         )
         if not isa_ok:
             return False, isa_note
@@ -2913,7 +3092,7 @@ def linux_stage(
             (LINUX_SHELL_PROMPT, LINUX_MEMERR_COMMAND + "\r"),
             (
                 LINUX_SHELL_PROMPT,
-                isa_probe_command(run_id, isa_expect, isa_vlenb) + "\r",
+                isa_probe_command(run_id, isa_expect, isa_vlenb, isa_zvvm_mask) + "\r",
             ),
             (
                 LINUX_SHELL_PROMPT,
@@ -3582,6 +3761,37 @@ def read_for_duration(serial_fd: int, duration_s: float) -> str:
     return text
 
 
+@dataclass
+class CoreMarkTimer:
+    """Time only the interval between the console banner and the report."""
+
+    banner: str
+    started: float | None = None
+    elapsed: float | None = None
+
+    def observe(self, output: str) -> None:
+        """Use accumulated text so a banner can span multiple reads."""
+        _, banner, report = output.partition(self.banner)
+        if not banner or self.elapsed is not None:
+            return
+        if self.started is None:
+            self.started = time.monotonic()
+        if "Total ticks" in report:
+            self.elapsed = time.monotonic() - self.started
+
+
+def _check_host_time(report: CoreMarkReport, elapsed: float | None) -> None:
+    """Catch an incorrect CPU clock even when the UART is still readable."""
+    seconds = report.ticks / report.clock_hz
+    if elapsed is None:
+        raise ValueError("no CoreMark start or end seen, host time unknown")
+    if abs(elapsed - seconds) > 0.2 * seconds:
+        raise ValueError(
+            f"CoreMark reports {seconds:.1f} s, the host measured {elapsed:.1f} s. "
+            f"Check {CPU_CLK_ENV} and whether the host stalled"
+        )
+
+
 def run_uart_stage(
     repo: Path,
     serial_fd: int,
@@ -3634,6 +3844,7 @@ def run_uart_stage(
     start = time.monotonic()
     deadline = start + timeout_s
     last_uart_at = start
+    timer = CoreMarkTimer("Baremetal Coremark ") if stage.app == "coremark" else None
 
     def success_ready() -> bool:
         """Require the stage's success predicate and optional quiet interval."""
@@ -3669,6 +3880,8 @@ def run_uart_stage(
                 if data:
                     text = data.decode("utf-8", errors="replace")
                     serial_buf += text
+                    if program_started and timer is not None:
+                        timer.observe(serial_buf)
                     if stage.success_quiet_s:
                         last_uart_at = time.monotonic()
                     sys.stdout.write(text)
@@ -3753,9 +3966,205 @@ def run_uart_stage(
         "loader_exit": proc.returncode,
         "loader_tail": list(loader_tail),
     }
+    if timer is not None:
+        result["coremark_seconds"] = timer.elapsed
     if post_failure_output is not None:
         result["post_failure_output"] = post_failure_output
     return result
+
+
+def coremark_iterations(board: str, hz: int) -> int:
+    """Allow ten seconds at eight iterations/s/MHz on either port."""
+    minimum = max(BOARD_CONFIG[board]["coremark_iterations"], (hz + 12499) // 12500)
+    iterations = int(os.environ.get("ITERATIONS", minimum))
+    if not 0 < iterations < 2**31:
+        raise ValueError("ITERATIONS must be a positive 32-bit count")
+    return iterations
+
+
+def _linux_coremark_report(
+    fd: int, binary: LinuxCoreMark, dataset: str, timeout: float, iterations: int
+) -> CoreMarkReport:
+    """Run one checked executable on the logged-in console, without reloading Linux."""
+    # The guest timeout and its kill grace period take at most 185 seconds.
+    timeout = min(timeout, 240.0)
+    tag = "CM_" + secrets.token_hex(8)
+    timer = CoreMarkTimer(f"\n{tag} start\n")
+    path = f"{LINUX_ROOT_BIN}/{binary.name}"
+    seeds = "0 0" if dataset == "performance" else "0x3415 0x3415"
+    # Keep the markers out of the terminal echo and limit a stalled process
+    # so the shell can accept the next data set after a failure.
+    command = (
+        f"printf '\\n%s begin\\n' {tag}; sha256sum {path} && "
+        f"printf '%s start\\n' {tag} && "
+        f"LC_ALL=C timeout -k 5 180 taskset -c 0 {path} {seeds} 0x66 {iterations} 7 1 2000; "
+        f"printf '\\n%s exit=%d\\n' {tag} \"$?\"\r"
+    )
+    print(
+        f"{path} SHA256={binary.sha256} flags={binary.flags} {binary.port_flags}",
+        flush=True,
+    )
+    deadline = time.monotonic() + timeout
+    send_uart_probe(fd, command)
+    output = ""
+    while time.monotonic() < deadline:
+        if not select.select([fd], [], [], 0.2)[0]:
+            continue
+        chunk = read_available(fd).decode(errors="replace")
+        print(chunk, end="", flush=True)
+        output += chunk
+        if any(marker in output for marker in LINUX_FAILURE_MARKERS):
+            raise ValueError("Linux failure while running CoreMark")
+        text = console_text(output).replace("\r", "")
+        timer.observe(text)
+        end = re.search(rf"^{tag} exit=(\d+)\n", text, re.M)
+        if end is None:
+            continue
+        if int(end[1]) != 0:
+            raise ValueError(f"{binary.name} guest exit {end[1]}")
+        parts = text[: end.start()].split(f"\n{tag} begin\n")
+        if len(parts) != 2 or not parts[1].startswith(f"{binary.sha256}  {path}\n"):
+            raise ValueError(f"{binary.name} missing or incorrect guest SHA-256")
+        report = parse_linux_coremark_report(parts[1], dataset)
+        _check_host_time(report, timer.elapsed)
+        if report.iterations != iterations:
+            raise ValueError(f"unexpected iteration count {report.iterations}")
+        if report.flags != binary.flags:
+            raise ValueError(
+                f"{binary.name} compiler flags disagree with installed binary"
+            )
+        # GCC's __VERSION__ omits the target and therefore the C library.
+        return replace(report, compiler=f"{report.compiler} ({binary.compiler_target})")
+    raise TimeoutError(f"no exit status from {binary.name} after {timeout:g}s")
+
+
+def _bare_coremark_report(
+    repo: Path,
+    fd: int,
+    board: str,
+    variant: str,
+    dataset: str,
+    timeout: float,
+    target: str,
+    extra: list[str],
+    vector: bool | None,
+) -> CoreMarkReport:
+    """Load a fresh image and collect exactly one validated UART report."""
+    place, mode = variant.split("-", 1)
+    ddr = place != "bram"
+    hz, _ = board_clock_freq(board, vector=vector)
+    iterations = coremark_iterations(board, hz)
+    env = {
+        **coremark_build_options(mode),
+        "MEM_CONFIG": "ddr" if ddr else "bram",
+        "COREMARK_DDR_STACK": "1" if ddr else "0",
+        "COREMARK_SV39": "1" if place == "sv39" else "0",
+        "COREMARK_SEED_SET": dataset,
+        "ITERATIONS": str(iterations),
+    }
+    reports: list[CoreMarkReport] = []
+    stage = build_stage(
+        "coremark", board, vector=vector, coremark_seed=dataset, reports=reports
+    )
+    args = stage_loader_extra("coremark", extra, board=board, vector=vector)
+    if ddr:
+        args.append("--ddr")
+    result = run_uart_stage(repo, fd, board, stage, timeout, args, target, env)
+    if result["status"] != "PASS":
+        if result.get("loader_tail"):
+            print("\n".join(result["loader_tail"]), flush=True)
+        raise ValueError(f"{result['status']}: {result['note']}")
+    (report,) = reports
+    _check_host_time(report, result.get("coremark_seconds"))
+    if report.memory_location != cm.LOCATIONS[place]:
+        raise ValueError(
+            f"{variant} reports wrong memory location {report.memory_location!r}"
+        )
+    if report.iterations != iterations:
+        raise ValueError(f"unexpected iteration count {report.iterations}")
+    return report
+
+
+def run_coremark_variant(
+    repo: Path,
+    fd: int,
+    variant: str,
+    timeout: float,
+    target: str,
+    extra: list[str],
+    vector: bool | None,
+    linux: LinuxCoreMark | str | None,
+    record: cm.Record,
+    baseline: cm.Record,
+    tolerance: float | None,
+    keep_going: bool,
+) -> dict[str, Any]:
+    """Judge each data set separately, retaining failed comparisons in the log."""
+    start = time.monotonic()
+    status = "PASS"
+    notes = []
+    if tolerance is None:
+        tolerance = (
+            DEFAULT_SCORE_TOLERANCE_PCT
+            if variant.startswith("linux-")
+            else BARE_COREMARK_TOLERANCE_PCT
+        )
+    for dataset in CRCS:
+        print(f"\nCoreMark {variant} {dataset}", flush=True)
+        try:
+            if variant.startswith("linux-"):
+                if not isinstance(linux, LinuxCoreMark):
+                    raise LinuxEnvironmentError(linux or "Linux checks did not pass")
+                iterations = coremark_iterations(
+                    record.board, round(record.cpu_mhz * 1e6)
+                )
+                report = _linux_coremark_report(fd, linux, dataset, timeout, iterations)
+                hashes = {"elf": linux.sha256}
+                options = linux.port_flags
+            else:
+                report = _bare_coremark_report(
+                    repo,
+                    fd,
+                    record.board,
+                    variant,
+                    dataset,
+                    timeout,
+                    target,
+                    extra,
+                    vector,
+                )
+                hashes, options = cm.bare_build(
+                    repo / "sw/apps/coremark", variant, report
+                )
+            measured = record.add(variant, report, hashes, options)
+            ok, note = record.compare(measured, baseline, tolerance)
+            if not ok:
+                status = "FAIL"
+                note = "regression: " + note
+        except TimeoutError as error:
+            status = "TIMEOUT"
+            notes.append(f"{dataset} {error}")
+            break
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            LinuxEnvironmentError,
+            subprocess.SubprocessError,
+        ) as error:
+            status = (
+                ENV_FAIL_STATUS if isinstance(error, LinuxEnvironmentError) else "FAIL"
+            )
+            note = str(error)
+        notes.append(f"{dataset} {note}")
+        if status != "PASS" and (not keep_going or status == ENV_FAIL_STATUS):
+            break
+    return {
+        "stage": f"coremark-{variant}",
+        "status": status,
+        "elapsed": time.monotonic() - start,
+        "note": "; ".join(notes),
+    }
 
 
 def run_sweep_stage(
@@ -3769,10 +4178,11 @@ def run_sweep_stage(
     *,
     vector: bool | None = None,
 ) -> dict[str, Any]:
-    """Run the -v0 CoreMark-PRO sweep and check its status and official mark.
+    """Check the status and estimate from one -v0 CoreMark-PRO sweep.
 
     The sweep holds the UART exclusively. Each workload's registry minimum can
-    raise the base timeout; check the printed mark against the board baseline.
+    raise the base timeout. The mark is checked against the baseline for the
+    configured board and CPU clock.
     """
     cmd = [
         "./fpga/sweep_coremark_pro.py",
@@ -3822,11 +4232,10 @@ def run_sweep_stage(
             "stage": SWEEP_STAGE,
             "status": "FAIL",
             "elapsed": elapsed,
-            "note": "sweep passed but printed no official CoreMark-PRO score",
+            "note": "sweep passed but printed no CoreMark-PRO estimate",
         }
-    ok, note = check_score(
+    ok, note = check_coremark_pro_score(
         board,
-        "coremark_pro",
         float(score_match.group(1)),
         tolerance_pct,
         vector=vector,
@@ -3890,13 +4299,27 @@ def stage_loader_extra(
     return extra
 
 
+def unavailable_matrix_tests(
+    vlen: int | None, metadata: dict[str, Any] | None
+) -> frozenset[str]:
+    """Use the loader's effective width and installed datapaths."""
+    if vlen is None:
+        vlen = int(metadata["vlen"]) if metadata else 256
+    if vlen == 0:
+        return MATRIX_TEST_APPS
+    switches = zvvm.recorded_switches(metadata) if metadata else {}
+    profile = zvvm.Profile.from_env(switches or os.environ, True, vlen)
+    return MATRIX_TEST_APPS - enabled_matrix_tests(profile)
+
+
 def regression_stages(board: str, *, vector: bool = False) -> list[str]:
     """Return the selected board's stages in order.
 
     Start with hello_world and the debug port where configured. The DDR
     initialization check needs a fresh image and runs only on request.
     Exclude apps for other boards, interactive diagnostics and those needing an
-    external link partner. Long measurement stages require explicit selection.
+    external link partner. The runner expands CoreMark into compiler and
+    memory variants after stage selection. Optional probes need explicit selection.
     VCU118 omits additional measurement-only applications.
     The ECC demand-read diagnostic uses an interactive fixture.
     Keep ECC last so it covers all earlier traffic.
@@ -4004,11 +4427,13 @@ def _main() -> int:
         type=float,
         default=DEFAULT_LINUX_TIMEOUT,
         help=(
-            "linux_boot timeout in seconds covering rebuild, the JTAG DDR image "
-            "load, boot through the NFS mount, systemd's startup and every "
-            f"program the stage types (default: {DEFAULT_LINUX_TIMEOUT:.0f}; "
-            "raise it for a divided-clock bitstream, or for a first build that "
-            "must download the Buildroot toolchain or the kernel)"
+            "linux_boot timeout in seconds (default: "
+            f"{DEFAULT_LINUX_TIMEOUT:.0f}). The initial firmware preparation "
+            "and NFS root preflight run before the Linux stage timer starts. "
+            "The stage timeout covers the loader's firmware check, image "
+            "packing and JTAG load, Linux boot through the NFS mount, "
+            "systemd startup, and the stage tests. Extra repetitions and "
+            "slower images can take longer."
         ),
     )
     parser.add_argument(
@@ -4033,12 +4458,34 @@ def _main() -> int:
     parser.add_argument(
         "--score-tolerance",
         type=float,
-        default=DEFAULT_SCORE_TOLERANCE_PCT,
         metavar="PCT",
         help=(
             "Allowed percent drop below a recorded baseline score before the "
-            f"stage fails (0 <= PCT < 100, default: {DEFAULT_SCORE_TOLERANCE_PCT:g}%%)"
+            f"stage fails (0 <= PCT < 100, defaults: {BARE_COREMARK_TOLERANCE_PCT:g}%% "
+            f"bare CoreMark, {DEFAULT_SCORE_TOLERANCE_PCT:g}%% Linux and CoreMark-PRO)"
         ),
+    )
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument(
+        "--skip-coremark",
+        action="store_true",
+        help="Omit the CoreMark matrix, leaving CoreMark-PRO and Debian checks enabled",
+    )
+    selection.add_argument(
+        "--coremark-variant",
+        choices=cm.VARIANTS,
+        action="append",
+        help="Run this CoreMark pair only (repeat to select several)",
+    )
+    parser.add_argument(
+        "--coremark-json",
+        type=Path,
+        help="Destination for a complete record (default: sw/apps/coremark/coremark-results-BOARD.json)",
+    )
+    parser.add_argument(
+        "--coremark-baseline",
+        type=Path,
+        help="Complete measured CoreMark reference for this board and CPU clock",
     )
     parser.add_argument(
         "--keep-going",
@@ -4080,9 +4527,9 @@ def _main() -> int:
         action=argparse.BooleanOptionalAction,
         default=None,
         help=(
-            "The image has the vector unit (vector stages enabled, --vector "
-            "forwarded to load_software.py; default: on, but off for vcu118 with "
-            "--no-rvy-hybrid)"
+            f"The image has the vector unit ({VCU118_VECTOR_CLOCK_FREQ} Hz CPU clock "
+            "with --no-rvy-hybrid, vector stages enabled, --vector forwarded to "
+            "load_software.py; default: on, but off for vcu118 with --no-rvy-hybrid)"
         ),
     )
     parser.add_argument(
@@ -4108,7 +4555,7 @@ def _main() -> int:
         ),
     )
     args = parser.parse_args()
-    if not 0 <= args.score_tolerance < 100:
+    if args.score_tolerance is not None and not 0 <= args.score_tolerance < 100:
         parser.error("--score-tolerance must be finite and in the range 0 <= PCT < 100")
 
     board = args.board
@@ -4152,6 +4599,19 @@ def _main() -> int:
 
     all_stages = regression_stages(board, vector=vcu118_vector)
 
+    if args.coremark_variant:
+        args.stages.append("coremark")
+    if args.coremark_json is None:
+        args.coremark_json = args.repo / cm.BASELINE.with_name(
+            f"coremark-results-{board}.json"
+        )
+    if args.skip_coremark and "coremark" in args.stages:
+        parser.error("cannot select coremark with --skip-coremark")
+    variants = [
+        v
+        for v in cm.VARIANTS
+        if not args.coremark_variant or v in args.coremark_variant
+    ]
     if args.stages:
         all_stages += sorted(
             MEASUREMENT_STAGES & set(valid_apps_for_board(board, vector=vcu118_vector))
@@ -4159,6 +4619,8 @@ def _main() -> int:
         if board in ECC_WINDOW_DESIGNS:
             all_stages.insert(0, WALK_STAGE)
         requested = set(args.stages)
+        if "coremark" in requested and any(v.startswith("linux-") for v in variants):
+            requested.add(LINUX_STAGE)
         excluded = sorted(requested & (DEBUGGER_DRIVEN_APPS | EXTERNAL_LINK_APPS))
         if excluded:
             parser.error(
@@ -4180,6 +4642,19 @@ def _main() -> int:
             selected.insert(1, ECC_STAGE)
     else:
         selected = all_stages
+
+    if args.skip_coremark or "coremark" not in selected:
+        variants = []
+    if "coremark" in selected:
+        i = selected.index("coremark")
+        selected[i : i + 1] = [
+            f"coremark-{v}" for v in variants if not v.startswith("linux-")
+        ]
+        if LINUX_STAGE in selected:
+            i = selected.index(LINUX_STAGE) + 1
+            selected[i:i] = [
+                f"coremark-{v}" for v in variants if v.startswith("linux-")
+            ]
 
     if args.vlen == 0:
         if vcu118_vector and LINUX_STAGE in selected:
@@ -4233,7 +4708,10 @@ def _main() -> int:
                 board_clock_freq(board, vector=vcu118_vector, recorded=recorded)
             except ValueError as error:
                 parser.error(str(error))
-            if recorded != board_clock_freq(board, {}, vector=vcu118_vector)[0]:
+            if (
+                args.rvy_hybrid
+                or recorded != board_clock_freq(board, {}, vector=vcu118_vector)[0]
+            ):
                 os.environ[CPU_CLK_ENV] = str(recorded)
     # The loader takes the design from this variable. Scores are compared only at
     # the rated clock of the design without RVY, so the RVY design's own clock is
@@ -4245,6 +4723,17 @@ def _main() -> int:
         os.environ[CPU_CLK_ENV] = str(
             board_clock_freq(board, {}, vector=vcu118_vector, rvy_hybrid=True)[0]
         )
+    if MATRIX_TEST_APPS.intersection(selected):
+        try:
+            unavailable = unavailable_matrix_tests(args.vlen, vcu118_meta)
+        except ValueError as error:
+            parser.error(str(error))
+        rejected = sorted(unavailable.intersection(selected))
+        if rejected and args.stages:
+            parser.error(
+                "matrix stage(s) unavailable on this image: " + ", ".join(rejected)
+            )
+        selected = [stage for stage in selected if stage not in unavailable]
     if args.vec_advertise and args.vlen is None and "vec_state_test" in selected:
         try:
             board_vlen, _ = board_vector_config(
@@ -4254,6 +4743,74 @@ def _main() -> int:
             parser.error(str(error))
         if board_vlen == 0:
             parser.error("--vec-advertise requires a nonzero --vlen")
+
+    record = baseline = None
+    if variants:
+        if _loader_extra_has_option(
+            args.loader_extra, ("--ddr", "--debug", "--skip-build", "--build-only")
+        ):
+            parser.error(
+                "Remove the loader override for the CoreMark build and memory layout or pass --skip-coremark"
+            )
+        for key in (
+            "APP_TUNE_FLAGS",
+            "COREMARK_EXTRA_CFLAGS",
+            "COREMARK_EXTRA_LDFLAGS",
+            "COREMARK_MEM_METHOD",
+            "COREMARK_MEM_LOCATION",
+            "COREMARK_SOURCE_ORDER",
+            "COREMARK_PGO",
+            "COREMARK_PLAIN",
+            "COREMARK_COMPRESSED",
+            "COREMARK_SEED_SET",
+            "COREMARK_DDR_STACK",
+            "COREMARK_SV39",
+            "MEM_CONFIG",
+            "OPT_LEVEL",
+            "UNROLL_LOOPS",
+        ):
+            if key in os.environ:
+                parser.error(
+                    f"unset {key} to run the standard CoreMark variants or pass --skip-coremark"
+                )
+        try:
+            baseline = cm.Record.read(args.coremark_baseline or args.repo / cm.BASELINE)
+            hz, _ = board_clock_freq(board, vector=args.vector)
+            vector = board == "x3" or vcu118_vector
+            ddr_mhz = cm.ddr_clock_mhz(board)
+            coremark_iterations(board, hz)
+            if args.coremark_baseline and (
+                (baseline.board, baseline.vector) != (board, vector)
+                or (
+                    any(not v.startswith("bram-") for v in variants)
+                    and not baseline.same_clocks(hz / 1e6, ddr_mhz)
+                )
+            ):
+                parser.error("CoreMark baseline does not match this board or clock")
+            commit = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                cwd=args.repo,
+                text=True,
+                capture_output=True,
+                check=True,
+                timeout=10,
+            ).stdout.strip()
+            record = cm.Record(commit, board, vector, hz / 1e6, ddr_mhz)
+        except (
+            OSError,
+            KeyError,
+            ValueError,
+            TypeError,
+            subprocess.SubprocessError,
+        ) as error:
+            parser.error(
+                f"CoreMark setup: {error}\nFix the configuration or pass --skip-coremark"
+            )
+        print(
+            f"CoreMark checkout is at FROST revision {record.commit}. "
+            f"The measured reference uses {baseline.commit}.",
+            flush=True,
+        )
 
     # The debug and ECC stages use JTAG only; the UART check matters to the rest.
     uses_uart = any(stage not in (DEBUG_STAGE, ECC_STAGE) for stage in selected)
@@ -4269,8 +4826,8 @@ def _main() -> int:
         print("Close it (or pass another --serial) and re-run.", file=sys.stderr)
         return 1
 
-    # Check NFS setup before any stage. On failure, --keep-going runs the other
-    # stages and reports Linux as ENV_FAIL; otherwise stop here.
+    # Check the firmware and NFS setup before any stage. On failure,
+    # --keep-going runs the other stages and reports Linux as ENV_FAIL.
     linux_root: LinuxRoot | None = None
     linux_env_error: str | None = None
     if LINUX_STAGE in selected:
@@ -4280,6 +4837,7 @@ def _main() -> int:
                 if args.linux_dtb is not None
                 else linux_root_from_env()
             )
+            build_linux_firmware(args.repo)
             for note in linux_root_preflight(linux_root, args.repo):
                 print(f"[hw_regression] Linux root: {mask_serial(note)}", flush=True)
         except Exception as error:  # noqa: BLE001
@@ -4289,12 +4847,61 @@ def _main() -> int:
                 if isinstance(error, LinuxEnvironmentError)
                 else f"{ENV_NOT_READY}: {error}"
             )
+            if "coremark" in args.stages:
+                linux_env_error += (
+                    "\nFor the on-chip check alone use --coremark-variant bram-pgo"
+                )
             print(f"\nERROR: {LINUX_STAGE}: {linux_env_error}", file=sys.stderr)
             if not args.keep_going:
                 return 1
 
+    linux_programs: dict[str, LinuxCoreMark | str] = {}
+    skipped_linux: dict[str, str] = {}
+    if linux_root is not None and linux_env_error is None:
+        for variant in variants:
+            if not variant.startswith("linux-"):
+                continue
+            try:
+                binary = install_linux_coremark(
+                    args.repo,
+                    linux_root.export,
+                    resolve_cross_compile(args.repo),
+                    variant.split("-", 1)[1],
+                )
+                linux_programs[variant] = binary
+                print(
+                    f"installed {binary.name} SHA256={binary.sha256} flags={binary.flags} {binary.port_flags}",
+                    flush=True,
+                )
+            except (
+                OSError,
+                ValueError,
+                LinuxEnvironmentError,
+                subprocess.SubprocessError,
+            ) as error:
+                assert baseline is not None
+                # Only another GCC version excuses a failed build.
+                if not args.stages and not _is_reference_gcc(args.repo, baseline):
+                    skipped_linux[variant] = (
+                        f"{error}. Add --skip-coremark or use Buildroot's GCC 16.2"
+                    )
+                    print(
+                        f"{SKIP_STATUS}: coremark-{variant}: {skipped_linux[variant]}",
+                        file=sys.stderr,
+                    )
+                    continue
+                linux_programs[variant] = str(error)
+                print(
+                    f"ERROR: coremark-{variant}: {error}. Check the Linux compiler or pass --skip-coremark for the other checks.",
+                    file=sys.stderr,
+                )
+                if not args.keep_going:
+                    return 1
+
+    linux_ready = False
     results: list[dict[str, Any]] = []
     serial_fd: int | None = None
+    stages_finished = False
     try:
         for index, stage_name in enumerate(selected, start=1):
             print(
@@ -4308,6 +4915,37 @@ def _main() -> int:
                     "elapsed": 0.0,
                     "note": linux_env_error,
                 }
+            elif stage_name.startswith("coremark-"):
+                assert record is not None and baseline is not None
+                if serial_fd is None:
+                    serial_fd = configure_serial(serial)
+                variant = stage_name.removeprefix("coremark-")
+                program = linux_programs.get(variant)
+                if variant in skipped_linux:
+                    result = dict(
+                        stage=stage_name,
+                        status=SKIP_STATUS,
+                        elapsed=0.0,
+                        note=skipped_linux[variant],
+                    )
+                else:
+                    result = run_coremark_variant(
+                        args.repo,
+                        serial_fd,
+                        variant,
+                        timeout,
+                        target,
+                        args.loader_extra,
+                        args.vector,
+                        program if linux_ready else linux_env_error,
+                        record,
+                        baseline,
+                        args.score_tolerance,
+                        args.keep_going,
+                    )
+                    if result["status"] == "TIMEOUT" and variant.startswith("linux-"):
+                        linux_ready = False
+                        linux_env_error = "Linux console timed out"
             elif stage_name == ECC_STAGE:
                 check_walk = index > 1 and selected[index - 2] == WALK_STAGE
                 result = run_ecc_stage(
@@ -4334,7 +4972,9 @@ def _main() -> int:
                     target,
                     timeout,
                     sweep_loader_extra,
-                    args.score_tolerance,
+                    args.score_tolerance
+                    if args.score_tolerance is not None
+                    else DEFAULT_SCORE_TOLERANCE_PCT,
                     **sweep_kwargs,
                 )
             else:
@@ -4348,25 +4988,35 @@ def _main() -> int:
                         isa_expect = default_linux_isa_expect(
                             board, vector=vcu118_vector, vlen=args.vlen
                         )
-                    if linux_root.dtb is not None:
-                        expected_linux_vector = True if board == "x3" else vcu118_vector
-                        if not expected_linux_vector:
-                            expected_linux_vlen = 0
-                        elif board == "vcu118" and args.vlen is not None:
-                            expected_linux_vlen = args.vlen
-                        elif vcu118_meta is not None and vcu118_meta["vector"]:
-                            expected_linux_vlen = int(vcu118_meta["vlen"])
-                        else:
-                            expected_linux_vlen = 256
-                        try:
+                    expected_linux_vector = True if board == "x3" else vcu118_vector
+                    if not expected_linux_vector:
+                        expected_linux_vlen = 0
+                    elif board == "vcu118" and args.vlen is not None:
+                        expected_linux_vlen = args.vlen
+                    elif vcu118_meta is not None and vcu118_meta["vector"]:
+                        expected_linux_vlen = int(vcu118_meta["vlen"])
+                    else:
+                        expected_linux_vlen = 256
+                    try:
+                        switches = (
+                            zvvm.recorded_switches(vcu118_meta) if vcu118_meta else {}
+                        )
+                        profile = zvvm.Profile.from_env(
+                            switches or os.environ,
+                            expected_linux_vector,
+                            expected_linux_vlen or 256,
+                        )
+                        if linux_root.dtb is not None:
                             verify_dtb_vector_config(
                                 linux_root.dtb.read_bytes(),
                                 expected_vector=expected_linux_vector,
                                 expected_vlen=expected_linux_vlen,
                                 source=f"linux_dtb ({linux_root.dtb})",
+                                matrix=profile,
+                                zvvm_policy=zvvm.publication_policy(os.environ),
                             )
-                        except (OSError, ValueError) as error:
-                            parser.error(str(error))
+                    except (OSError, ValueError) as error:
+                        parser.error(str(error))
                     stage = linux_stage(
                         linux_root,
                         net_repeat,
@@ -4374,6 +5024,8 @@ def _main() -> int:
                         driver_version=source_driver_version(args.repo),
                         board=board,
                         isa_expect=isa_expect,
+                        isa_zvvm_mask=profile.mask,
+                        isa_zvvm_state=profile.has_state,
                         isa_vlenb=resolve_isa_vlenb(
                             args.repo,
                             board,
@@ -4393,7 +5045,6 @@ def _main() -> int:
                     stage = build_stage(
                         stage_name,
                         board,
-                        args.score_tolerance,
                         **stage_kwargs,
                     )
                     stage_timeout = timeout
@@ -4416,6 +5067,8 @@ def _main() -> int:
                     target,
                     loader_env,
                 )
+            if stage_name == LINUX_STAGE:
+                linux_ready = result["status"] == "PASS"
             results.append(result)
 
             note = f" -- {result['note']}" if result["note"] else ""
@@ -4432,9 +5085,13 @@ def _main() -> int:
 
             if result["status"] not in ("PASS", SKIP_STATUS) and not args.keep_going:
                 break
+        stages_finished = True
     finally:
         if serial_fd is not None:
             os.close(serial_fd)
+        if not stages_finished and record is not None and record.measurements:
+            destination = record.write(args.coremark_json, success=False)
+            print(f"CoreMark record: {destination}", flush=True)
 
     skipped = selected[len(results) :]
     bad = [r for r in results if r["status"] not in ("PASS", SKIP_STATUS)]
@@ -4455,6 +5112,20 @@ def _main() -> int:
     # A skipped stage is neither a pass nor a failure; all-skipped checked nothing.
     verdict = "PASS" if passed and not bad and not skipped else "FAIL"
     tail = f", {len(not_run)} skipped" if not_run else ""
+    if record is not None:
+        try:
+            destination = record.write(args.coremark_json, success=verdict == "PASS")
+        except ValueError as error:
+            print(f"ERROR: invalid CoreMark record: {error}", file=sys.stderr)
+            verdict = "FAIL"
+            tail += ", invalid CoreMark record"
+            destination = record.write(args.coremark_json, success=False)
+        print(f"CoreMark record: {destination}")
+        if record.complete:
+            print("\nCoreMark/MHz (performance)\n")
+            print(record.table(summary=True))
+            print("\nIterations/s/MHz (both data sets)\n")
+            print(record.table())
     print(f"\nREGRESSION {verdict}: {passed}/{len(selected)} stages passed{tail}")
     return 0 if verdict == "PASS" else 1
 

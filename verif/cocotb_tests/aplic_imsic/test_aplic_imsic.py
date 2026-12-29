@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""APLIC MSI forwarding into the IMSIC, programmed as the drivers do.
+"""APLIC direct delivery, IMSIC claims and MSI forwarding.
 
 The register sequences follow OpenSBI's lib/utils/irqchip/aplic.c and
 imsic.c and Linux's irq-riscv-aplic-{main,msi}.c and irq-riscv-imsic-*.c,
@@ -40,7 +40,7 @@ MMSIADDRCFG, MMSIADDRCFGH, SMSIADDRCFG, SMSIADDRCFGH = 0x1BC0, 0x1BC4, 0x1BC8, 0
 SETIP, CLRIPNUM, SETIENUM, CLRIE = 0x1C00, 0x1DDC, 0x1EDC, 0x1F00
 SETIPNUM_LE, GENMSI, TARGET, IDC = 0x2000, 0x3000, 0x3000, 0x4000
 IE, DM, D = 1 << 8, 1 << 2, 1 << 10
-SM_EDGE1, SM_LEVEL1 = 4, 6
+SM_DETACHED, SM_EDGE1, SM_LEVEL1 = 1, 4, 6
 EIDELIVERY, EITHRESHOLD, EIP0, EIE0 = 0x70, 0x72, 0x80, 0xC0
 LEVELS = ("m", "s")
 
@@ -148,8 +148,9 @@ class Joint:
         await self.cycle()
 
     async def read(self, offset: int) -> int:
-        """Read one APLIC register from its aligned pair."""
-        self.dut.i_rd_offset.value = offset & ~7
+        """Capture one APLIC register, including the side effect of CLAIMI."""
+        self.dut.i_rd_offset.value = offset
+        self.dut.i_rd_capture.value = 1
         await Timer(1, unit="ns")
         pair = int(self.dut.o_rd_pair.value)
         await self.cycle()
@@ -363,6 +364,83 @@ async def joint_eidelivery_passthrough_and_switch(dut: Any) -> None:
     await j.csr(1, last, EIDELIVERY, 0, 1)
     await j.idle(2)
     assert j.line(1, last) == 1
+
+
+@cocotb.test()
+async def joint_independent_claims(dut: Any) -> None:
+    """Claim direct and file interrupts independently at each privilege level."""
+    j = Joint(dut)
+    await j.start()
+    hart = NUM_HARTS - 1
+    eiid = 63
+    file_top = (eiid << 16) | eiid
+    direct_top = (1 << 16) | 3  # Source 1, priority 3.
+
+    async def expect(level: int, line: int, top: int) -> None:
+        # AIA 3.8.1 and 3.9. EIDELIVERY selects the line only. The file
+        # always reports its own top interrupt, even during passthrough.
+        for _ in range(16):
+            got = j.line(level, hart), j.topei(level, hart)
+            if got == (line, top):
+                return
+            await j.cycle()
+        raise AssertionError(
+            f"{LEVELS[level]} hart {hart} (line, topei) {got} expected {(line, top)}"
+        )
+
+    for level, base in enumerate((M_BASE, S_BASE)):
+        region = level * S_REGION
+        idc = region + IDC + 32 * hart
+        if level:
+            await j.write(4, D)
+        await j.write(region + DOMAINCFG, IE)
+        await j.write(region + 4, SM_DETACHED)
+        await j.write(region + TARGET + 4, (hart << 18) | 3)
+        await j.write(region + SETIENUM, 1)
+        await j.write(idc, 1)
+        await j.write(idc + 8, 3)
+        await j.write(region + SETIPNUM_LE, 1)
+        await j.enable_id(level, hart, eiid)
+        await j.csr(level, hart, EITHRESHOLD, 0, eiid)
+        dut.i_cpu_wr_en.value = 1
+        dut.i_cpu_wr_addr.value = base + 0x1000 * hart
+        dut.i_cpu_wr_data.value = eiid
+        await j.cycle()
+
+        # Both thresholds exclude equality. Only the empty CLAIMI read
+        # consumes IFORCE (AIA 4.8.1.5). Neither masked interrupt is lost.
+        await j.write(idc + 4, 1)
+        await expect(level, 1, 0)
+        assert await j.read(idc + 0x18) == 0
+        j._vec(level, "topei_claim", hart, 1, 1)
+        await j.cycle()
+        assert await j.read(idc + 4) == 1
+        assert await j.read(idc + 0x1C) == 0
+        await expect(level, 0, 0)
+        assert await j.read(region + SETIP) == 1 << 1
+        assert await j.eip_bit(level, hart, eiid)
+
+        # An IMSIC claim while the APLIC drives the line clears only EIP.
+        await j.write(idc + 8, 0)
+        await j.csr(level, hart, EITHRESHOLD, 0, 0)
+        await expect(level, 1, file_top)
+        assert await j.read(idc + 0x18) == direct_top
+        j._vec(level, "topei_claim", hart, 1, 1)
+        await j.cycle()
+        await expect(level, 1, 0)
+        assert not await j.eip_bit(level, hart, eiid)
+
+        # Reverse the order. CLAIMI clears only the APLIC source while
+        # the file drives the same line.
+        await j.csr(level, hart, EIP0, 0, 1 << eiid)
+        await j.csr(level, hart, EIDELIVERY, 0, 1)
+        await expect(level, 1, file_top)
+        assert await j.read(idc + 0x1C) == direct_top
+        assert await j.read(idc + 0x18) == 0
+        await expect(level, 1, file_top)
+        j._vec(level, "topei_claim", hart, 1, 1)
+        await j.cycle()
+        await expect(level, 0, 0)
 
 
 @cocotb.test()

@@ -424,12 +424,13 @@ async def timer_narrow_store(dut: Any, timer: str, size: int) -> None:
 
 @cocotb.test()
 async def timer_write_timing(dut: Any) -> None:
-    """Check the tick, compare writes, triage pulse and registered MTIP."""
+    """Check timer updates, triage, CPU snapshots and the registered MTIP."""
     b = Bench(dut)
     await b.reset()
     time_native, time_clint = 0x4000_0010, 0x4001_BFF8
     cmp_native, cmp_clint = 0x4000_0018, 0x4001_4000
     seen: set[tuple[int, int]] = set()
+    samples: dict[int, int] = {}
 
     async def check_edges() -> None:
         while True:
@@ -458,6 +459,22 @@ async def timer_write_timing(dut: Any) -> None:
             assert int(dut.mtime.value) == expected_time
             assert int(dut.mtimecmp.value) == expected_compare
             assert int(dut.mtip_registered.value) == (time >= compare)
+            if b.cpu_period:
+                samples[expected_time] = len(samples)
+            else:
+                assert int(dut.o_cpu_mtime.value) == expected_time
+
+    async def check_snapshots() -> None:
+        # Source time may jump in either direction. The asynchronous
+        # mailbox may omit ticks but must deliver whole samples in order.
+        last = -1
+        while True:
+            await RisingEdge(b.clock)
+            await ReadOnly()
+            snapshot = int(dut.o_cpu_mtime.value)
+            assert snapshot in samples, hex(snapshot)
+            assert samples[snapshot] >= last, (last, hex(snapshot))
+            last = samples[snapshot]
 
     monitor = cocotb.start_soon(check_edges())
     try:
@@ -477,6 +494,29 @@ async def timer_write_timing(dut: Any) -> None:
             (cmp_native, 0x02),
             (cmp_clint, 0xC0),
         }
+
+        # Alternate rewrites across the sign bit with distinct high and
+        # low words. A torn time fails even if it lasts just one CPU tick.
+        await b.write(cmp_native, 1 << 63, size=3)
+        snapshots = cocotb.start_soon(check_snapshots()) if b.cpu_period else None
+        try:
+            for addr, value in (
+                (time_clint, 0x1234_5678_7654_3210),
+                (time_native, 0xFEDC_BA98_0123_4567),
+                (time_clint, 0x4321_9876_7654_BA98),
+                (time_native, 0x8000_0000_FFFF_FFC0),
+            ):
+                await b.write(addr, value, size=3)
+                # Allow both the snapshot and the independent interrupt
+                # synchronizer to converge. They need not arrive together.
+                for _ in range(b.soc_steps(32)):
+                    await b.step()
+                observed = int(dut.o_cpu_mtime.value)
+                assert value <= observed <= int(dut.mtime.value), hex(observed)
+                assert bool(int(dut.o_cpu_interrupts.value) & 2) == (value >= 1 << 63)
+        finally:
+            if snapshots is not None:
+                snapshots.cancel()
     finally:
         monitor.cancel()
 
@@ -532,6 +572,56 @@ async def dma_narrow_store(dut: Any) -> None:
     await b.write(base + 0x2A, 1, size=1, replicate=True)
     assert await b.read(base + 0x28) == 2
     assert await b.read(base + 8) == 0xBCB2_9AD4
+
+
+@cocotb.test()
+async def aplic_access_shape_write(dut: Any) -> None:
+    """APLIC writes require an aligned word even with four byte strobes."""
+    b = Bench(dut)
+    await b.reset()
+    domaincfg = 0x4400_0000
+    sourcecfg1 = domaincfg + 4
+
+    # A sparse doubleword can strobe either word of the register pair.
+    await b.write(domaincfg, 0x100, size=3, strb=0x0F)
+    await b.write(domaincfg, 1 << 32, size=3, strb=0xF0)
+    # Wrong-lane, partial-strobe, and unaligned word writes are ignored.
+    await b.write(domaincfg, 0x100, size=2, strb=0xF0)
+    await b.write(domaincfg, 0x100, size=2, strb=0x07)
+    await b.address("aw", domaincfg + 1, size=2)
+    for _ in range(50):
+        s = await b.step(axi_wvalid=1, axi_wdata=0x100, axi_wstrb=0x0F)
+        if s["wready"]:
+            b.dut.i_axi_wvalid.value = 0
+            break
+    else:
+        raise AssertionError("CPU AXI W timed out")
+    await b.response("b", 0, None, False)
+    assert (await b.read(domaincfg), await b.read(sourcecfg1)) == (0x8000_0000, 0)
+
+    await b.write(domaincfg, 0x100)
+    await b.write(sourcecfg1, 1)
+    assert (await b.read(domaincfg), await b.read(sourcecfg1)) == (0x8000_0100, 1)
+
+
+@cocotb.test()
+async def aplic_access_shape_read(dut: Any) -> None:
+    """Leave the source pending on partial or unaligned reads of claimi."""
+    b = Bench(dut)
+    await b.reset()
+    base = 0x4400_0000
+    claimi = base + 0x401C
+    await b.write(base, 0x100)  # Enable the domain in direct mode.
+    await b.write(base + 4, 1)  # Detach source 1 from its wire.
+    await b.write(base + 0x1EDC, 1)  # Enable source 1.
+    await b.write(base + 0x1CDC, 1)  # Set source 1 pending.
+    assert await b.read(claimi - 4) == 0x0001_0001  # topi does not claim.
+    assert await b.read(claimi - 4, size=3) == 0
+    assert await b.read(claimi, size=1) == 0
+    unaligned = await b.read(claimi + 1)
+    aligned = await b.read(claimi)
+    assert (unaligned, aligned) == (0, 0x0001_0001)
+    assert await b.read(claimi) == 0
 
 
 @cocotb.test()
@@ -613,7 +703,7 @@ async def nic_narrow_store(dut: Any) -> None:
 
 @cocotb.test()
 async def local_narrow_commands(dut: Any) -> None:
-    """UART and MSIP require their data byte, and a FIFO push requires a word."""
+    """Check UART, FIFO and MSIP strobes and the single pending bit at both aliases."""
     b = Bench(dut)
     await b.reset()
     uart_bytes: list[int] = []
@@ -643,12 +733,27 @@ async def local_narrow_commands(dut: Any) -> None:
         await b.write(scratch, 0x5A, size=0)
         assert await b.read(scratch) == 0x5A
 
-        for addr in (0x4000_0020, 0x4001_0000):
+        native, clint = 0x4000_0020, 0x4001_0000
+        for addr, other in ((native, clint), (clint, native)):
             await b.write(addr, 0x0101, strb=2)
             assert await b.read(addr) == 0
             await b.write(addr, 1, size=0)
             assert await b.read(addr) == 1
-            await b.write(addr, 0)
+
+            # Use all four strobes. Bits 31:1 must read zero, including
+            # through the other window, and only bit 0 drives the hart.
+            for word in (0xFFFF_FFFE, 0xFFFF_FFFF, 0):
+                await b.write(addr, word)
+                pending = word & 1
+                assert await b.read(other) == pending, (hex(addr), hex(word))
+                # MSIP is bit 0 in the packed CPU interrupt port. Allow
+                # for synchronization when the CPU has a different clock.
+                for _ in range(16):
+                    await b.step()
+                    if int(dut.o_cpu_interrupts.value) & 1 == pending:
+                        break
+                else:
+                    raise AssertionError(f"MSIP from {addr:#x} did not reach {pending}")
 
         for addr in (0x4000_0008, 0x4000_000C):
             await b.write(addr, 0x75, size=0, replicate=True)

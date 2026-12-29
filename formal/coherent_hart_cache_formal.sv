@@ -230,11 +230,15 @@ module coherent_hart_cache_formal #(
       start_store = cover_cycle_q >= 3;
       request_fence = !fence_seen_q;
       fetch_sector = 0;
-      fetch = fence_seen_q && !after_fetch_q;
-      walk = fence_seen_q && !walked_q;
 `ifdef COH_PUBLICATION_WITNESS
+      // The one-shot issue flags capture handshakes even on the first
+      // edge. Wait for reset to clear the fence history before offering.
+      fetch = !rst && fence_seen_q && !after_fetch_q;
+      walk = !rst && fence_seen_q && !walked_q;
       read_error = inject_walk_error;
 `else
+      fetch = fence_seen_q && !after_fetch_q;
+      walk = fence_seen_q && !walked_q;
       read_error = 0;
 `endif
       discard = 0;
@@ -558,6 +562,8 @@ module coherent_hart_cache_formal #(
 `ifdef COH_MAINT_CROSS_PROD
       assign request = COMPETING_DMA && !rst && cross_phase == Dma &&
           !sent_q && (source == 1 || dma_first);
+`elsif COH_PUBLICATION_WITNESS
+      assign request = COMPETING_DMA && !rst && !sent_q;
 `else
       assign request = COMPETING_DMA && !sent_q;
 `endif
@@ -1075,12 +1081,12 @@ module coherent_hart_cache_formal #(
         saw_exit_q <= 1;
     end
   end
-  // Check the final frame itself. A clocked check of frame 199 could be
-  // observed one step beyond a 200-frame BMC. Only the finite driver
-  // promises bounded service.
+  // Allow service of both DMA requests before the post-fence checks.
+  // Use a combinational check to include the last frame in the BMC.
+  // Only the finite driver promises bounded service.
   always_comb begin
     if (COVER_MODE && publication_cycle_q == 199)
-      p_publication_deadline : assert (saw_if_q && saw_line_q && saw_exit_q);
+      p_publication_deadline : assert (&competitors_q && saw_if_q && saw_line_q && saw_exit_q);
     // Preserve a reference trace showing how far the contended schedule
     // gets even if the complete publication goals remain unreachable.
     c_publish_four : cover (four_records_seen_q && stored_bits == 1 && !inject_walk_error);
@@ -1160,7 +1166,13 @@ module coherent_hart_cache_formal #(
         assert (store_sent_q && !pending && !(|store_mask));
 `ifdef COH_MAINT_FOUR
 `ifdef COH_MAINT_PRODUCTION
+`ifdef COH_PUBLICATION_WITNESS
+        // Only the finite driver holds grants until all four records fill.
+        // Immediate service can drain an earlier record before the next miss.
+        assert (stores_launched_q == 97 && (!COVER_MODE || four_records_seen_q));
+`else
         assert (four_records_seen_q && stores_launched_q == 97);
+`endif
 `else
         assert (four_records_seen_q && stores_launched_q == 67);
 `endif

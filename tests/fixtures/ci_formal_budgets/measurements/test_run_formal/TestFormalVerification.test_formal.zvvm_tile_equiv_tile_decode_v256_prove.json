@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[zvvm_tile_equiv_tile_decode_v256_prove]": {
+    "seconds": 16.19,
+    "source": "local-zvvm-tile",
+    "memory_peak_bytes": 12281647104
+  }
+}

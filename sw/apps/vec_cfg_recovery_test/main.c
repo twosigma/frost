@@ -22,8 +22,9 @@ int main(void)
     /* The jump aligns the branch in fetch slot 2. The startup instruction
      * count and skipped padding place A and B on either side of ROB wrap in
      * the registered build. The bench masks TAGE for the branch's fetch window
-     * and checks placement and fall-through. Two multiply widths and independent
-     * ALU results occupy both CDB lanes while the branch waits for a5.
+     * and checks placement and fall-through. Four full-width multiplies
+     * and independent ALU results occupy both CDB lanes. Writing a5 third
+     * lets the wrong-path configuration reach the shim before recovery.
      */
     __asm__ volatile(".option push\n.option norvc\n"
                      "li t1, 0x55\n"
@@ -36,8 +37,8 @@ int main(void)
                      "csrs mstatus, a6\n"
                      ".balign 64\n"
                      "j 1f\n.rept 3\nnop\n.endr\n1:\n"
-                     "mul a5,t2,t2\n"
-                     "mul a4,t2,t2\nmulw a4,t2,t2\nmulw a4,t2,t2\n"
+                     "mul a4,t2,t2\nmul a4,t2,t2\n"
+                     "mul a5,t2,t2\nmul a4,t2,t2\n"
                      /* vsetvli t0,x0,e16,m1,tu,mu */
                      "cfg_a: .insn i 0x57,7,t0,x0,8\n"
                      "cfg_branch: bnez a5, cfg_target\n"

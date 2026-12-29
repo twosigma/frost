@@ -258,8 +258,8 @@ async def test_vec_sha2_group_random(dut: Any) -> None:
             dut.i_op.value = OPS[op]
             dut.i_sew64.value = int(w == 64)
             if w == 32:
-                # Pack two independent 128-bit SHA-256 groups; stress carry-cut
-                # across bit 31 on the first 60 SEW=32 samples.
+                # Pack two independent 128-bit SHA-256 groups. Stress the split
+                # at bit 31 on SEW=32 samples among the first 60 issues.
                 if index < 60:
                     vd_lo = [0xFFFF_FFFF] * 4
                     vs2_lo = [0xFFFF_FFFF] * 4

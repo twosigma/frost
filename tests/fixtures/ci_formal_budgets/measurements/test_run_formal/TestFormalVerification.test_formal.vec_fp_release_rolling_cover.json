@@ -1,7 +1,27 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_release_rolling_cover]": {
-    "seconds": 8.66,
-    "source": "local-vec-fp-sum-release",
-    "memory_peak_bytes": 94658560
+    "memory_peak_bytes": 542924800,
+    "memory_source": "local-vector-ordered-double",
+    "observations": [
+      {
+        "seconds": 8.66,
+        "source": "local-vec-fp-sum-release",
+        "memory_peak_bytes": 94658560
+      },
+      {
+        "seconds": 43.705,
+        "source": "local-vec-fp-ownership",
+        "memory_peak_bytes": 478433280,
+        "memory_source": "local-vec-fp-ownership"
+      },
+      {
+        "seconds": 50.542,
+        "source": "local-vec-fp-refill",
+        "memory_peak_bytes": 475508736,
+        "memory_source": "local-vec-fp-refill"
+      }
+    ],
+    "seconds": 59.629,
+    "source": "local-vector-ordered-double"
   }
 }

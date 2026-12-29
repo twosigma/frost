@@ -16,7 +16,7 @@ bmc: timeout 3600
 bmc_cdb: timeout 5520
 bmc_cdb_2: timeout 6300
 bmc_commit_2: timeout 12000
-bmc_operands: timeout 7620
+bmc_operands: timeout 7080
 packet: vcd_sim on
 
 [engines]
@@ -27,9 +27,30 @@ packet: btor btormc
 # Payload twin: two tomasulo_wrapper copies on the same inputs from the same
 # zero state, each reservation station with RS_STAGE2_PAYLOAD_HAVOC (an
 # arbitrary, independent stage2/stage2b payload on every edge after which the
-# stage holds no packet). The harness asserts every wrapper output equal, and
-# the RS issue packets equal while valid: no reader takes the payload outside
-# its valid.
+# stage holds no packet). The twin compares valid issue packets and selected
+# wrapper outputs, including the counter snapshot. It omits o_perf_event_pulse_q,
+# o_coherent_write_more and o_coherent_next_same.
+#
+# Each safety task replaces only combinational values. For each function
+# and frame A has a fresh arbitrary vector. B shares it on equality of the
+# actual arguments, and has an independent vector on inequality. Replay a
+# concrete trace from the same initial state with the actual values. Equal
+# arguments give equal results, and the unequal case admits both results.
+# Every assumption, branch, address and exception can therefore take the
+# same values and every real register the same next state, even in frame 5.
+# This also covers invalid samples. Gating only at completion could hide a
+# hold or an invalid read. Tags, operation selects, flushes and completion
+# paths stay real, including late results. Separate choices for the two
+# ALUs, CLMUL, MULW and the full tiles permit a swap to be observed.
+# A fixed identical swap in both copies need not break a relational check.
+#
+# bmc checks launch equality at the pins and the operation and ROB tag at
+# issue. It compares both low words for MULW and both 65-bit inputs for
+# the full multiplier, including sign or zero extensions. The tile cut
+# compares the registered arguments.
+# The divider has data-dependent control, so it stays concrete. No launch
+# assertion is used as an assumption. The cover uses the real integer
+# arithmetic. The existing floating-point FMA abstraction is unchanged.
 read -formal -sv riscv_pkg.sv vec_hold_rows.sv
 read -formal -sv sdp_dist_ram.sv
 read -formal -sv mwp_dist_ram.sv
@@ -87,23 +108,119 @@ script free_undefined.ys
 # assumptions, and their own assertions belong to their tasks.
 chformal -assert -remove * rs_payload_twin_formal %d
 prep -top rs_payload_twin_formal
+# Check the ports and pipeline boundaries before flattening. The two ALU
+# parameterizations are combinational. The one-cycle polynomial and word
+# paths each have only the data and valid registers.
+select -assert-count 20 *alu/x:*
+select -assert-none *alu/t:$*ff* *alu/t:$*latch*
+select -assert-count 1 t:*cl_multiplier*TWO_STAGE=1*0
+select -assert-count 9 *cl_multiplier*/x:*
+select -assert-count 2 *cl_multiplier*/t:$dff
+select -assert-count 7 mul_low_half/x:*
+select -assert-count 2 mul_low_half/t:$dff
+select -assert-count 10 multiplier/x:*
+select -assert-count 13 multiplier/t:$dff
+select -assert-count 8 *dsp_tiled_multiplier_unsigned/x:*
+select -assert-count 8 *dsp_tiled_multiplier_unsigned/t:$dff
+# A wider input can otherwise truncate the first operand of a watch tuple.
+# Each shared value must depend only on defined inputs in this frame.
+select -assert-count 12 *alu/i:* s:64 %i
+select -assert-count 2 *alu/i:* s:32 %i
+select -assert-count 2 *alu/i:* s:8 %i
+select -assert-count 2 *alu/i:* s:6 %i
+select -assert-count 2 *cl_multiplier*/i:* s:64 %i
+select -assert-count 5 *cl_multiplier*/i:* s:1 %i
+select -assert-count 2 mul_low_half/i:* s:32 %i
+select -assert-count 3 mul_low_half/i:* s:1 %i
+select -assert-count 2 multiplier/i:* s:65 %i
+select -assert-count 3 multiplier/i:* s:1 %i
+select -assert-count 2 *dsp_tiled_multiplier_unsigned/i:* s:64 %i
+select -assert-count 3 *dsp_tiled_multiplier_unsigned/i:* s:1 %i
+select -assert-count 2 *divider*/i:* s:64 %i
+select -assert-count 8 *divider*/i:* s:1 %i
+select -assert-none *alu/o:o_result %ci* *alu/t:$any* *alu/t:$*ff* *alu/t:$*latch* *alu/t:$mem* %u %u %u %i
+select -assert-none *cl_multiplier*/w:reduced %ci* *cl_multiplier*/t:$any* *cl_multiplier*/t:$*ff* *cl_multiplier*/t:$*latch* *cl_multiplier*/t:$mem* %u %u %u %i
+select -assert-none mul_low_half/t:$mul %ci* mul_low_half/t:$any* mul_low_half/t:$*ff* mul_low_half/t:$*latch* mul_low_half/t:$mem* %u %u %u %i
+select -assert-none *dsp_tiled_multiplier_unsigned/t:$mul %ci* *dsp_tiled_multiplier_unsigned/t:$any* *dsp_tiled_multiplier_unsigned/t:$*ff* *dsp_tiled_multiplier_unsigned/t:$*latch* *dsp_tiled_multiplier_unsigned/t:$mem* %u %u %u %i
+# Remove the drivers inside their own modules before flattening. After
+# flatten, each output can have aliases on several packed buses. Keep all
+# those connections and attach the replacements to the undriven nets.
+~cover_cmo_request: select -assert-count 4 *alu/o:o_result %ci1 *alu/t:$or %i
+~cover_cmo_request: select -assert-count 1 *cl_multiplier*/w:reduced %ci1 *cl_multiplier*/t:$xor %i
+~cover_cmo_request: select -assert-count 3 mul_low_half/t:$mul
+~cover_cmo_request: select -assert-count 4 *dsp_tiled_multiplier_unsigned/t:$mul
+~cover_cmo_request: delete *alu/o:o_result %ci1 *alu/t:$or %i
+~cover_cmo_request: delete *cl_multiplier*/w:reduced %ci1 *cl_multiplier*/t:$xor %i
+~cover_cmo_request: delete mul_low_half/t:$mul *dsp_tiled_multiplier_unsigned/t:$mul
 setattr -mod -unset keep_hierarchy *
 flatten
+# The undelayed polynomial product is before the result register.
+select -assert-count 2 w:*.u_muldiv_shim.u_cl_multiplier.reduced s:128 %i
+select -assert-count 8 w:*.u_muldiv_shim.u_multiplier.u_tiled.*.tiled_partial_product s:64 %i
+select -assert-count 2 w:*.u_muldiv_shim.gen_word_multiplier_low.u_word_multiplier.ll s:32 %i
+select -assert-count 4 w:*.u_alu*_shim.u_alu.o_result s:64 %i
+# The observation ports are aliases, never free inputs.
+select -assert-count 28 i:watch_*
+delete -input w:watch_*
+connect -nomap -nounset -set watch_issue_a u_a.u_muldiv_shim.i_rs_issue
+connect -nomap -nounset -set watch_issue_b u_b.u_muldiv_shim.i_rs_issue
+connect -nomap -nounset -set watch_cl_fire_a u_a.u_muldiv_shim.u_cl_multiplier.i_valid_input
+connect -nomap -nounset -set watch_cl_fire_b u_b.u_muldiv_shim.u_cl_multiplier.i_valid_input
+connect -nomap -nounset -set watch_cl_a u_a.u_muldiv_shim.u_cl_multiplier.i_operand_a,u_a.u_muldiv_shim.u_cl_multiplier.i_operand_b,u_a.u_muldiv_shim.u_cl_multiplier.i_reverse,u_a.u_muldiv_shim.u_cl_multiplier.i_high
+connect -nomap -nounset -set watch_cl_b u_b.u_muldiv_shim.u_cl_multiplier.i_operand_a,u_b.u_muldiv_shim.u_cl_multiplier.i_operand_b,u_b.u_muldiv_shim.u_cl_multiplier.i_reverse,u_b.u_muldiv_shim.u_cl_multiplier.i_high
+connect -nomap -nounset -set watch_word_fire_a u_a.u_muldiv_shim.gen_word_multiplier_low.u_word_multiplier.i_valid_input
+connect -nomap -nounset -set watch_word_fire_b u_b.u_muldiv_shim.gen_word_multiplier_low.u_word_multiplier.i_valid_input
+connect -nomap -nounset -set watch_word_a u_a.u_muldiv_shim.gen_word_multiplier_low.u_word_multiplier.i_operand_a,u_a.u_muldiv_shim.gen_word_multiplier_low.u_word_multiplier.i_operand_b
+connect -nomap -nounset -set watch_word_b u_b.u_muldiv_shim.gen_word_multiplier_low.u_word_multiplier.i_operand_a,u_b.u_muldiv_shim.gen_word_multiplier_low.u_word_multiplier.i_operand_b
+connect -nomap -nounset -set watch_mul_fire_a u_a.u_muldiv_shim.u_multiplier.i_valid_input
+connect -nomap -nounset -set watch_mul_fire_b u_b.u_muldiv_shim.u_multiplier.i_valid_input
+connect -nomap -nounset -set watch_mul_a u_a.u_muldiv_shim.u_multiplier.i_operand_a,u_a.u_muldiv_shim.u_multiplier.i_operand_b
+connect -nomap -nounset -set watch_mul_b u_b.u_muldiv_shim.u_multiplier.i_operand_a,u_b.u_muldiv_shim.u_multiplier.i_operand_b
+connect -nomap -nounset -set watch_tiles_a u_a.u_muldiv_shim.u_multiplier.u_tiled.operand_a,u_a.u_muldiv_shim.u_multiplier.u_tiled.operand_b
+connect -nomap -nounset -set watch_tiles_b u_b.u_muldiv_shim.u_multiplier.u_tiled.operand_a,u_b.u_muldiv_shim.u_multiplier.u_tiled.operand_b
+connect -nomap -nounset -set watch_div_fire_a u_a.u_muldiv_shim.u_divider.i_start
+connect -nomap -nounset -set watch_div_fire_b u_b.u_muldiv_shim.u_divider.i_start
+connect -nomap -nounset -set watch_div_a u_a.u_muldiv_shim.u_divider.i_dividend,u_a.u_muldiv_shim.u_divider.i_divisor,u_a.u_muldiv_shim.u_divider.i_is_signed,u_a.u_muldiv_shim.u_divider.i_is_word,u_a.u_muldiv_shim.u_divider.i_is_rem
+connect -nomap -nounset -set watch_div_b u_b.u_muldiv_shim.u_divider.i_dividend,u_b.u_muldiv_shim.u_divider.i_divisor,u_b.u_muldiv_shim.u_divider.i_is_signed,u_b.u_muldiv_shim.u_divider.i_is_word,u_b.u_muldiv_shim.u_divider.i_is_rem
+connect -nomap -nounset -set watch_int_a u_a.u_alu_shim.i_rs_issue
+connect -nomap -nounset -set watch_int_b u_b.u_alu_shim.i_rs_issue
+connect -nomap -nounset -set watch_alu_a u_a.u_alu_shim.u_alu.i_instruction,u_a.u_alu_shim.u_alu.i_instruction_operation,u_a.u_alu_shim.u_alu.i_operand_a,u_a.u_alu_shim.u_alu.i_operand_b,u_a.u_alu_shim.u_alu.i_shift_amount_hint,u_a.u_alu_shim.u_alu.i_immediate_u_type,u_a.u_alu_shim.u_alu.i_immediate_i_type,u_a.u_alu_shim.u_alu.i_link_address,u_a.u_alu_shim.u_alu.i_side_result
+connect -nomap -nounset -set watch_alu_b u_b.u_alu_shim.u_alu.i_instruction,u_b.u_alu_shim.u_alu.i_instruction_operation,u_b.u_alu_shim.u_alu.i_operand_a,u_b.u_alu_shim.u_alu.i_operand_b,u_b.u_alu_shim.u_alu.i_shift_amount_hint,u_b.u_alu_shim.u_alu.i_immediate_u_type,u_b.u_alu_shim.u_alu.i_immediate_i_type,u_b.u_alu_shim.u_alu.i_link_address,u_b.u_alu_shim.u_alu.i_side_result
+connect -nomap -nounset -set watch_int2_a u_a.u_alu2_shim.i_rs_issue
+connect -nomap -nounset -set watch_int2_b u_b.u_alu2_shim.i_rs_issue
+connect -nomap -nounset -set watch_alu2_a u_a.u_alu2_shim.u_alu.i_instruction,u_a.u_alu2_shim.u_alu.i_instruction_operation,u_a.u_alu2_shim.u_alu.i_operand_a,u_a.u_alu2_shim.u_alu.i_operand_b,u_a.u_alu2_shim.u_alu.i_shift_amount_hint,u_a.u_alu2_shim.u_alu.i_immediate_u_type,u_a.u_alu2_shim.u_alu.i_immediate_i_type,u_a.u_alu2_shim.u_alu.i_link_address,u_a.u_alu2_shim.u_alu.i_side_result
+connect -nomap -nounset -set watch_alu2_b u_b.u_alu2_shim.u_alu.i_instruction,u_b.u_alu2_shim.u_alu.i_instruction_operation,u_b.u_alu2_shim.u_alu.i_operand_a,u_b.u_alu2_shim.u_alu.i_operand_b,u_b.u_alu2_shim.u_alu.i_shift_amount_hint,u_b.u_alu2_shim.u_alu.i_immediate_u_type,u_b.u_alu2_shim.u_alu.i_immediate_i_type,u_b.u_alu2_shim.u_alu.i_link_address,u_b.u_alu2_shim.u_alu.i_side_result
+# Keep the request witness concrete. Only the safety tasks replace data.
+~cover_cmo_request: setattr -unset keep w:*.u_muldiv_shim.u_cl_multiplier.triples w:*.u_muldiv_shim.u_cl_multiplier.partial
+~cover_cmo_request: connect -nomap -nounset -set u_a.u_muldiv_shim.u_cl_multiplier.reduced free_cl_a
+~cover_cmo_request: connect -nomap -nounset -set u_b.u_muldiv_shim.u_cl_multiplier.reduced free_cl_b
+~cover_cmo_request: connect -nomap -nounset -set u_a.u_muldiv_shim.gen_word_multiplier_low.u_word_multiplier.ll,u_a.u_muldiv_shim.gen_word_multiplier_low.u_word_multiplier.lh,u_a.u_muldiv_shim.gen_word_multiplier_low.u_word_multiplier.hl free_word_a
+~cover_cmo_request: connect -nomap -nounset -set u_b.u_muldiv_shim.gen_word_multiplier_low.u_word_multiplier.ll,u_b.u_muldiv_shim.gen_word_multiplier_low.u_word_multiplier.lh,u_b.u_muldiv_shim.gen_word_multiplier_low.u_word_multiplier.hl free_word_b
+~cover_cmo_request: connect -nomap -nounset -set u_a.u_muldiv_shim.u_multiplier.u_tiled.gen_a_tiles[0].gen_b_tiles[0].tiled_partial_product,u_a.u_muldiv_shim.u_multiplier.u_tiled.gen_a_tiles[0].gen_b_tiles[1].tiled_partial_product,u_a.u_muldiv_shim.u_multiplier.u_tiled.gen_a_tiles[1].gen_b_tiles[0].tiled_partial_product,u_a.u_muldiv_shim.u_multiplier.u_tiled.gen_a_tiles[1].gen_b_tiles[1].tiled_partial_product free_tiles_a
+~cover_cmo_request: connect -nomap -nounset -set u_b.u_muldiv_shim.u_multiplier.u_tiled.gen_a_tiles[0].gen_b_tiles[0].tiled_partial_product,u_b.u_muldiv_shim.u_multiplier.u_tiled.gen_a_tiles[0].gen_b_tiles[1].tiled_partial_product,u_b.u_muldiv_shim.u_multiplier.u_tiled.gen_a_tiles[1].gen_b_tiles[0].tiled_partial_product,u_b.u_muldiv_shim.u_multiplier.u_tiled.gen_a_tiles[1].gen_b_tiles[1].tiled_partial_product free_tiles_b
+~cover_cmo_request: connect -nomap -nounset -set u_a.u_alu_shim.u_alu.o_result free_alu_a
+~cover_cmo_request: connect -nomap -nounset -set u_b.u_alu_shim.u_alu.o_result free_alu_b
+~cover_cmo_request: connect -nomap -nounset -set u_a.u_alu2_shim.u_alu.o_result free_alu2_a
+~cover_cmo_request: connect -nomap -nounset -set u_b.u_alu2_shim.u_alu.o_result free_alu2_b
+# Fail on missing or competing drivers before memory mapping introduces
+# unconnected bits for unreachable memory addresses.
+~cover_cmo_request: check -assert
 memory_map -keepdc
 opt_clean
-# Both copies start from the same state: every register at zero.
+# Both copies keep explicit initial values and zero all other initial bits.
 setundef -zero -init
-# Check the same complete model in each task. The four wide packets and
+# Check the same model in each safety task. The four wide packets and
 # operand values have separate cones. The remaining assertions form the
 # complement of those named groups. The second commit packet shares its task
 # with the CMO request. The kind and address faults pass at depth five because
 # the first valid request appears in frame five. Check that sixth frame.
-# Every task keeps all wrapper assumptions.
+# Every task keeps all wrapper assumptions. The 176 wrapper comparisons
+# and 16 launch checks partition into 169, 1, 1, 1, 4 and 16 assertions.
 # Includes 4 checkpoint-ID bounds per wrapper (save, free, free_2, restore),
 # and 7 station-copy equalities per wrapper: valid and tag for each of the
 # RepairCopies (3) bypass copies, and the recovery-hold copy.
 select -assert-count 126 t:$check r:FLAVOR=assume %i
-select -assert-count 176 t:$check r:FLAVOR=assert %i
+select -assert-count 192 t:$check r:FLAVOR=assert %i
 select -set packets c:p_twin_cdb c:p_twin_cdb_2 c:p_twin_commit_comb c:p_twin_commit_comb_2
 select -set operands c:p_twin_operand_*
 select -set cmo c:p_twin_cmo_*
@@ -119,7 +236,7 @@ bmc_cdb_2: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_twin_cdb_2 %
 bmc_commit: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_twin_commit_comb %d
 cmo: chformal -assert -remove t:$check r:FLAVOR=assert %i @commit_and_cmo %d
 bmc_operands: chformal -assert -remove t:$check r:FLAVOR=assert %i @operands %d
-bmc: select -assert-count 153 t:$check r:FLAVOR=assert %i
+bmc: select -assert-count 169 t:$check r:FLAVOR=assert %i
 packet_only: select -assert-count 1 t:$check r:FLAVOR=assert %i
 cmo: select -assert-count 4 t:$check r:FLAVOR=assert %i
 bmc_operands: select -assert-count 16 t:$check r:FLAVOR=assert %i

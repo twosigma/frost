@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import subprocess
 import sys
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -27,6 +29,50 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "formal"))
 import check_fetch_pc_controls as pc_controls  # type: ignore[import-not-found]  # noqa: E402
 import check_fetch_queue_refinement as refinement  # type: ignore[import-not-found]  # noqa: E402
+import check_fetch_queue_transition as transition  # type: ignore[import-not-found]  # noqa: E402
+
+
+@pytest.mark.parametrize("stale", ["gold", "gate"])
+@pytest.mark.parametrize("parcel,meta", [(93, 712), (94, 698)])
+def test_transition_uses_instantiated_queue_widths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stale: str, parcel: int, meta: int
+) -> None:
+    """Reject either standalone queue if its layout differs from the IF instance."""
+
+    def queue(width: int, metadata: int) -> dict[str, Any]:
+        return {
+            "ports": {
+                "i_push_parcels": {"bits": list(range(4 * width))},
+                "i_push_meta": {"bits": list(range(metadata))},
+            }
+        }
+
+    instance = queue(94, 712)
+
+    def run(work: Path, name: str, cmds: list[str], *_: Any) -> tuple[int, str]:
+        assert "-GPARCEL_WIDTH=94 -GMETA_WIDTH=712 " in cmds[0]
+        kind = name.removeprefix("elaborate_")
+        assert kind in {"gold", "gate"}
+        result = queue(parcel, meta) if kind == stale else instance
+        model = {"modules": {"fetch_parcel_queue": result}}
+        (work / f"{kind}.json").write_text(json.dumps(model))
+        return 0, ""
+
+    reference = tmp_path / "reference.sv"
+    reference.write_text("// synthetic queue")
+    monkeypatch.setattr(transition, "ROOT", tmp_path)
+    monkeypatch.setattr(transition, "QUEUE", reference.name)
+    monkeypatch.setattr(transition, "elaborate", lambda *a, **k: instance)
+    monkeypatch.setattr(transition, "run_yosys", run)
+    monkeypatch.setattr(
+        transition,
+        "flop_bits",
+        lambda _: pytest.fail("stale layout reached state matching"),
+    )
+    with pytest.raises(
+        ValueError, match=rf"{stale} queue widths .* differ from requested"
+    ):
+        transition.prove(reference, "width", 4, 4, True, False)
 
 
 def _synthetic_if_module(
@@ -103,6 +149,23 @@ def test_prove_rejects_reuse_combined_with_mutation(
             btb_bits=9,
         )
     assert not (tmp_path / "cached" / "result.json").exists()
+
+
+@pytest.mark.parametrize("mutation", ["btb_geometry", "thermometer"])
+def test_cli_rejects_reuse_combined_with_mutation(
+    tmp_path: Path, mutation: str
+) -> None:
+    """The command rejects incompatible options before invoking the proof."""
+    result = subprocess.run(
+        [sys.executable, refinement.__file__, "--reuse", "--mutation", mutation],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert f"--reuse cannot be combined with --mutation {mutation}" in result.stderr
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize(
@@ -230,7 +293,99 @@ def test_intended_btb_geometry_mutation_is_credited(
     }
 
 
-def test_fetch_pc_controls_detects_pinned_reference_port_drift() -> None:
-    """check_fetch_pc_controls fails fast when fetch_pc_decoupled lacks i_span_btb_fire."""
-    with pytest.raises(RuntimeError, match="i_span_btb_fire"):
-        pc_controls.check_reference_interface(ROOT)
+@pytest.mark.parametrize(
+    ("reference_exists", "ports", "body", "error"),
+    [
+        (False, "input i_span_btb_fire", "", "not present in git history"),
+        (
+            True,
+            "input i_f0_span_btb_fire, input i_collapsed_span_btb_fire",
+            "",
+            "i_span_btb_fire",
+        ),
+        (
+            True,
+            "input i_f0_span_btb_fire",
+            "// input i_span_btb_fire\n",
+            "i_span_btb_fire",
+        ),
+        (True, "input i_f0_span_btb_fire", "logic i_span_btb_fire;", "i_span_btb_fire"),
+        (True, "output logic i_span_btb_fire", "", "i_span_btb_fire"),
+        (True, "input logic i_span_btb_fire", "", None),
+        (True, "input logic i_span_btb_fire = 1'b0", "", None),
+    ],
+    ids=[
+        "missing-reference",
+        "split-port",
+        "comment",
+        "local",
+        "output",
+        "compatible",
+        "default-value",
+    ],
+)
+def test_fetch_pc_controls_checks_pinned_reference_port(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reference_exists: bool,
+    ports: str,
+    body: str,
+    error: str | None,
+) -> None:
+    """Exercise reference availability and compatibility with a local fixture."""
+    fetch_pc = tmp_path / pc_controls.FETCH_PC
+    fetch_pc.parent.mkdir(parents=True)
+    fetch_pc.write_text(f"module fetch_pc_decoupled({ports});\n{body}\nendmodule\n")
+
+    def rev_parse(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        assert argv == [
+            "git",
+            "rev-parse",
+            "--verify",
+            f"{pc_controls.REFERENCE}^{{commit}}",
+        ]
+        assert kwargs["cwd"] == tmp_path
+        return subprocess.CompletedProcess(argv, 0 if reference_exists else 1)
+
+    def show(argv: list[str], *, cwd: Path) -> bytes:
+        assert reference_exists
+        assert argv == ["git", "show", f"{pc_controls.REFERENCE}:{pc_controls.IF}"]
+        assert cwd == tmp_path
+        return b"fetch_pc_decoupled u_pc(.i_span_btb_fire(span));\n"
+
+    monkeypatch.setattr(
+        pc_controls, "subprocess", SimpleNamespace(run=rev_parse, check_output=show)
+    )
+    if error is None:
+        pc_controls.check_reference_interface(tmp_path)
+    else:
+        with pytest.raises(RuntimeError, match=error):
+            pc_controls.check_reference_interface(tmp_path)
+
+
+@pytest.mark.parametrize("prefix", ["", "u_parcel_queue."])
+def test_reference_queue_widths(prefix: str) -> None:
+    """A stale parcel or predictor layout invalidates the representation check."""
+
+    def module(parcel: int, meta: int) -> dict[str, Any]:
+        return {
+            "netnames": {
+                prefix + "i_push_parcels": {"bits": list(range(4 * parcel))},
+                prefix + "i_push_meta": {"bits": list(range(meta))},
+            }
+        }
+
+    for meta in (698, 712):
+        current = module(94, meta)
+        refinement.check_queue_widths([current, current], prefix)
+    current = module(94, 712)
+    for stale in (module(93, 712), module(94, 698)):
+        for pair in ([stale, current], [current, stale]):
+            with pytest.raises(ValueError, match="queue input widths"):
+                refinement.check_queue_widths(pair, prefix)
+
+    # Equality alone cannot establish that both copies use the four-parcel
+    # layout the relation decodes or that there is any predictor metadata.
+    for invalid in (module(93, 712), module(94, 0)):
+        with pytest.raises(ValueError, match="queue input widths"):
+            refinement.check_queue_widths([invalid, invalid], prefix)

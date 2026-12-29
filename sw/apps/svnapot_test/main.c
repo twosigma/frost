@@ -31,9 +31,12 @@
  *   D  Remapping the range (invalidate the 16 PTEs, sfence.vma for each of
  *      its pages, write a new NAPOT range) is seen on every page.
  *   E  A store to a NAPOT page with D = 0 is a store page fault, a load with
- *      A = 0 a load page fault (Svade: A/D are never set by hardware).
+ *      A = 0 a load page fault. Separate 64 KiB ranges check that Svade
+ *      leaves the PTEs unchanged, including the software bits.
  *   F  Split data accesses and instruction fetch cross a 4 KiB boundary;
- *      an upper-page fault reports that page and a store changes no bytes.
+ *      across 64 KiB boundaries a load faults on A = 0, a store on D = 0
+ *      and a fetch on X = 0. Each reports the upper page. A faulting
+ *      store leaves both frames intact. Repeat with the upper range invalid.
  *   G  NC and IO NAPOT leaves use the substituted physical page under PBMTE.
  */
 
@@ -82,7 +85,8 @@
 #define RANGE_X 0x81130000ul
 #define FILL_FRAME 0x81140000ul
 /* VA 0x400000: l1[2] -> l0. l0 slots 0..15 range A, 16..31 range U (U pages),
- * 32..47 range X (executable), 80.. reserved N, 128..143 and 256..271 plain
+ * 32..47 executable, 48..63 D clear, 64..79 A clear, 80..95 reserved N,
+ * 112..127 PBMT, 128..143 and 256..271 plain
  * fill pages aliasing sets 0..15 of the 2-way 128-set DMMU S1 cache. */
 #define VA_L0 0x00400000ul
 #define VA_PAGE(slot) (VA_L0 + ((unsigned long) (slot) << 12))
@@ -93,8 +97,10 @@
 #define SLOT_FILL1 256
 #define FILLS 16
 #define SLOT_BAD 80
-#define SLOT_D0 96
-#define SLOT_A0 97
+#define SLOT_D0 (SLOT_X + 16)
+#define SLOT_A0 (SLOT_D0 + 16)
+#define D0_FLAGS (PTE_V | PTE_R | PTE_W | PTE_A | (3ul << 8))
+#define A0_FLAGS (PTE_V | PTE_R | PTE_W | PTE_X | (2ul << 8))
 #define SLOT_PBMT 112
 #define VA_MEGA_N 0x00600000ul /* l1[3]: a 2 MiB leaf with N */
 #define VA_GIGA_N 0x40003000ul
@@ -346,8 +352,10 @@ static void build_tables(void)
     for (int i = 0; i < 16; i++)
         if (i != 8)
             l0[SLOT_BAD + i] = PTE_PPN(RANGE_B) | ((unsigned long) i << 10) | PTE_N | RWAD | PTE_X;
-    l0[SLOT_D0] = NAPOT_PTE(RANGE_B, PTE_V | PTE_R | PTE_W | PTE_A);
-    l0[SLOT_A0] = NAPOT_PTE(RANGE_B, PTE_V | PTE_R | PTE_W | PTE_X);
+    /* A single NAPOT entry may supply all sixteen translations. Keep
+     * permissions uniform within each range and set nonzero RSW bits. */
+    map_range(SLOT_D0, RANGE_B, D0_FLAGS);
+    map_range(SLOT_A0, RANGE_B, A0_FLAGS);
     __asm__ volatile("fence rw, rw" ::: "memory");
 }
 
@@ -458,13 +466,19 @@ int main(void)
         expect_trap("E d0-store", va, CAUSE_STORE_PAGE);
         access(1, K_AMO, va, 1);
         expect_trap("E d0-amo", va, CAUSE_STORE_PAGE);
-        report(!(l0[SLOT_D0] & PTE_D), "E d-unchanged", va);
-        va = VA_PAGE(SLOT_A0) + 0x30;
+        va = VA_PAGE(SLOT_A0 + 1) + 0x30;
         access(1, K_LD, va, 0);
         expect_trap("E a0-load", va, CAUSE_LOAD_PAGE);
         run_s(va);
         expect_trap("E a0-fetch", va, CAUSE_FETCH_PAGE);
-        report(!(l0[SLOT_A0] & (PTE_A | PTE_D)), "E ad-unchanged", va);
+        for (int i = 0; i < 16; i++) {
+            report(l0[SLOT_D0 + i] == NAPOT_PTE(RANGE_B, D0_FLAGS),
+                   "E d-unchanged",
+                   VA_PAGE(SLOT_D0 + i));
+            report(l0[SLOT_A0 + i] == NAPOT_PTE(RANGE_B, A0_FLAGS),
+                   "E ad-unchanged",
+                   VA_PAGE(SLOT_A0 + i));
+        }
     }
 
     /* F: every interior page boundary of the remapped range. */
@@ -480,18 +494,22 @@ int main(void)
         expect_value("F split-store-high", va, words[1], 0xffeedd0123456789ul);
     }
     {
-        unsigned long va = VA_PAGE(15) - 3;
-        volatile uint64_t *low = (volatile uint64_t *) (RANGE_B + (15ul << 12) - 8);
-        unsigned long before = *low;
-        l0[15] = 0;
-        __asm__ volatile("sfence.vma %0, zero" ::"r"(VA_PAGE(15)) : "memory");
-        access(1, K_LD, va, 0);
-        expect_trap("F split-load-upper-fault", VA_PAGE(15), CAUSE_LOAD_PAGE);
+        /* A set on both sides permits the load. Only the upper range
+         * lacks D. Its first page is far from the lower frame in memory. */
+        unsigned long va = VA_PAGE(SLOT_D0) - 3;
+        volatile uint64_t *low = (volatile uint64_t *) (RANGE_X + 0x10000 - 8);
+        volatile uint64_t *high = (volatile uint64_t *) RANGE_B;
+        *low = 0x7766554433221100ul;
+        *high = 0xffeeddccbbaa9988ul;
+        expect_value("F split-d0-load", va, access(1, K_LD, va, 0), 0xccbbaa9988776655ul);
         access(1, K_SD, va, 0);
-        expect_trap("F split-store-upper-fault", VA_PAGE(15), CAUSE_STORE_PAGE);
-        report(*low == before, "F split-fault-no-store", va);
-        l0[15] = NAPOT_PTE(RANGE_B, RWAD);
-        __asm__ volatile("sfence.vma %0, zero" ::"r"(VA_PAGE(15)) : "memory");
+        expect_trap("F split-store-upper-fault", VA_PAGE(SLOT_D0), CAUSE_STORE_PAGE);
+        report(*low == 0x7766554433221100ul && *high == 0xffeeddccbbaa9988ul,
+               "F split-fault-no-store",
+               va);
+        va = VA_PAGE(SLOT_A0) - 3;
+        access(1, K_LD, va, 0);
+        expect_trap("F split-load-upper-fault", VA_PAGE(SLOT_A0), CAUSE_LOAD_PAGE);
     }
     {
         unsigned long pc = VA_PAGE(SLOT_X + 7) + 0xffe;
@@ -505,12 +523,32 @@ int main(void)
         __asm__ volatile("fence.i" ::: "memory");
         unsigned long value = run_s(pc);
         report(g_cause == CAUSE_ECALL_S && value == 0x1234, "F split-fetch", pc);
-        l0[SLOT_X + 8] = 0;
-        __asm__ volatile("sfence.vma %0, zero" ::"r"(VA_PAGE(SLOT_X + 8)) : "memory");
+        /* Start a 32-bit instruction at the end of the executable
+         * range. Its upper halfword belongs to the non-executable range. */
+        pc = VA_PAGE(SLOT_D0) - 2;
+        *(volatile uint16_t *) (RANGE_X + 0xfffe) = 0x1537;
+        __asm__ volatile("fence.i" ::: "memory");
         run_s(pc);
-        expect_trap("F split-fetch-upper-fault", VA_PAGE(SLOT_X + 8), CAUSE_FETCH_PAGE);
-        l0[SLOT_X + 8] = NAPOT_PTE(RANGE_X, RWAD | PTE_X);
-        __asm__ volatile("sfence.vma %0, zero" ::"r"(VA_PAGE(SLOT_X + 8)) : "memory");
+        expect_trap("F split-fetch-upper-fault", VA_PAGE(SLOT_D0), CAUSE_FETCH_PAGE);
+    }
+
+    {
+        /* Invalidate the entire upper range before repeating the splits.
+         * A cached translation from any one of its PTEs could cover it. */
+        unsigned long upper = VA_PAGE(SLOT_D0);
+        volatile uint64_t *low = (volatile uint64_t *) (RANGE_X + 0x10000 - 8);
+        volatile uint64_t *high = (volatile uint64_t *) RANGE_B;
+        unsigned long lo_before = *low, hi_before = *high;
+        for (int i = 0; i < 16; i++)
+            l0[SLOT_D0 + i] = 0;
+        __asm__ volatile("sfence.vma" ::: "memory");
+        access(1, K_LD, upper - 3, 0);
+        expect_trap("F invalid-load", upper, CAUSE_LOAD_PAGE);
+        access(1, K_SD, upper - 3, 0);
+        expect_trap("F invalid-store", upper, CAUSE_STORE_PAGE);
+        report(*low == lo_before && *high == hi_before, "F invalid-no-store", upper - 3);
+        run_s(upper - 2);
+        expect_trap("F invalid-fetch", upper, CAUSE_FETCH_PAGE);
     }
 
     /* G: PBMT is applied after the NAPOT PPN substitution. */

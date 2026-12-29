@@ -394,13 +394,29 @@ module dc_fifo_formal #(
 
   generate
     if (COVER_MODE) begin : g_covers
+      // The first write also leaves RAM nonempty with no output yet.
+      // A reload starts with an actual take while the reader already
+      // sees a second word. Count the bubble on the read clock.
+      logic took_with_backlog, reloading;
+      always_ff @(posedge o_clk) begin
+        if (o_rst) begin
+          took_with_backlog <= 0;
+          reloading <= 0;
+        end else begin
+          took_with_backlog <= o_valid && i_ready && true_ram_occ != 0 &&
+              dut.read_pointer_in_output_domain != dut.write_pointer_synchronized_stage2;
+          reloading <= took_with_backlog && !o_valid;
+          if (f_init_done && !i_rst) begin
+            c_cold_start : cover (f_sat_pops == '0 && !o_valid && true_ram_occ != 0);
+            c_reload_bubble : cover (reloading && o_valid);
+          end
+        end
+      end
+
       always_comb begin
         if (f_init_done) begin
           // Reach full FIFO capacity (DEPTH - 1 in RAM plus 1 in output register).
           c_full_capacity : cover (!i_rst && !o_rst && (f_inflight == PtrBits'(DEPTH)) && !o_ready);
-
-          // Reach the 1-cycle BRAM reload bubble when consumer takes while RAM is non-empty.
-          c_reload_bubble : cover (!i_rst && !o_rst && !o_valid && (true_ram_occ != '0));
 
           // Reach RAM-entry reuse (>= DEPTH + 1 pushes and pops) across 1:1, 2:1, 1:2,
           // 4:1, and 1:4 divided-clock ratios (excluding phase 7 on the asymmetric ratios).

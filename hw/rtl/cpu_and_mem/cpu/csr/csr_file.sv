@@ -25,13 +25,13 @@
   delegated SSIP and LCOFIP. medeleg/mideleg use the package WARL masks:
   M-mode ECALL and the machine software, timer and external interrupt classes
   cannot delegate. menvcfg implements FIOM, CBIE, CBCFE, CBZE, PBMTE and STCE;
-  senvcfg, required for S/U support, implements FIOM, CBIE, CBCFE, CBZE and PMM.
-  PMM selects U-mode pointer masking, WARL {00, 10, 11} (o_mmu_pm_mode).
+  senvcfg implements FIOM, CBIE, CBCFE, CBZE and PMM. Both CSRs also expose
+  Y with RVY. PMM selects U-mode pointer masking, WARL {00, 10, 11} (o_mmu_pm_mode).
   FIOM is stored only (see riscv_pkg::EnvcfgFiomBit); CBZE gates cbo.zero
   below M, and CBCFE and CBIE gate cbo.clean/cbo.flush and cbo.inval. CBIE is
-  WARL {00, 01, 11}: a write of the reserved 10 stores 00. With
-  CBO_INVAL_AS_FLUSH, 11 also stores 01 and cbo.inval executes as cbo.flush at
-  every privilege. PBMTE goes to the page-table walker (o_menvcfg_pbmte),
+  WARL {00, 01, 11}: a write of the reserved 10 stores 00, and 01 and 11 read
+  back as written. Every permitted cbo.inval executes as cbo.flush at every
+  privilege. PBMTE goes to the page-table walker (o_menvcfg_pbmte),
   which accepts Svpbmt PTE encodings only while it is set.
 
   mstateen0 implements SE0 (63), ENVCFG (62), CSRIND (60), AIA (59) and
@@ -46,7 +46,7 @@
 
   mstatus.MPRV makes data accesses use MPP. MPP and dcsr.prv fold reserved
   2'b10 to U. FS resets to Initial and becomes Dirty on FP state writes;
-  SD is set while FS or VS is Dirty. Read-only misa reports RV64 IMAFDC+B+S+U,
+  SD is set while FS or VS is Dirty. Fixed misa reports RV64 IMAFDC+B+S+U,
   plus X for the custom profiling counters and V when advertised.
 
   VECTOR=1 adds the vector state: mstatus.VS and its sstatus view, vstart,
@@ -147,10 +147,6 @@ module csr_file #(
     // This removes redundant trap priority from write paths. The default
     // retains trap-over-write priority.
     parameter bit COMMIT_EXCLUDES_CONTROL_TAKE = 1'b0,
-    // Zicbom: execute cbo.inval as cbo.flush at every privilege, so it never
-    // discards dirty data (the CHERI recommendation). CBIE then stores 01
-    // for a write of 11.
-    parameter bit CBO_INVAL_AS_FLUSH = 1'b0,
     // 1: i_perf_counter_csr_half already holds the counter half that the
     // current i_csr_address reads (cpu_ooo's aggregator selects it on the
     // edge that registers the address), and mperfdata/mperfdatah return it.
@@ -485,8 +481,8 @@ module csr_file #(
     // Zicbom, with the same change rule: cbo.clean and cbo.flush are illegal
     // in S without menvcfg.CBCFE and in U without both CBCFE bits; cbo.inval
     // is illegal in S with menvcfg.CBIE = 00 and in U with either CBIE = 00;
-    // o_cbo_inval_flush selects a flush for cbo.inval below M when a CBIE
-    // that applies is 01 (always, with CBO_INVAL_AS_FLUSH).
+    // CBIE=01 requires a flush. CBIE=11 permits an invalidate or a flush.
+    // This CPU flushes in both cases and suppresses issue on a trap.
     output logic o_cbo_cf_illegal,
     output logic o_cbo_inval_illegal,
     output logic o_cbo_inval_flush,
@@ -858,13 +854,9 @@ module csr_file #(
       (XLEN'(senvcfg_cbie) << riscv_pkg::EnvcfgCbieLsb) |
       (XLEN'(senvcfg_fiom) << riscv_pkg::EnvcfgFiomBit) |
       (XLEN'(senvcfg_y) << riscv_pkg::EnvcfgYBit);
-  // CBIE WARL: the reserved 10 stores 00; with CBO_INVAL_AS_FLUSH, 11 stores
-  // 01, so the field never selects an invalidate.
+  // CBIE WARL: the reserved 10 stores 00; 01 and 11 read back as written.
   function automatic logic [1:0] cbie_warl(input logic [1:0] written);
-    if (written == 2'b10) cbie_warl = riscv_pkg::EnvcfgCbieIllegal;
-    else if (CBO_INVAL_AS_FLUSH && written == riscv_pkg::EnvcfgCbieInval)
-      cbie_warl = riscv_pkg::EnvcfgCbieFlush;
-    else cbie_warl = written;
+    cbie_warl = (written == 2'b10) ? riscv_pkg::EnvcfgCbieIllegal : written;
   endfunction
 
   // Supervisor trap CSRs.
@@ -882,13 +874,9 @@ module csr_file #(
       (gate_priv_is_s && (menvcfg_cbie == riscv_pkg::EnvcfgCbieIllegal)) ||
       (gate_priv_is_u && ((menvcfg_cbie == riscv_pkg::EnvcfgCbieIllegal) ||
                           (senvcfg_cbie == riscv_pkg::EnvcfgCbieIllegal)));
-  // An illegal cbo.inval never reaches the decode that reads this, so 00 and
-  // 01 need not be told apart: below M, an inval executes as a flush unless
-  // every CBIE that applies is 11.
-  assign o_cbo_inval_flush = CBO_INVAL_AS_FLUSH ||
-      (gate_priv_is_s && (menvcfg_cbie != riscv_pkg::EnvcfgCbieInval)) ||
-      (gate_priv_is_u && ((menvcfg_cbie != riscv_pkg::EnvcfgCbieInval) ||
-                          (senvcfg_cbie != riscv_pkg::EnvcfgCbieInval)));
+  // CBIE=01 requires a flush. CBIE=11 permits an invalidate or a flush.
+  // This CPU flushes in both cases and suppresses issue on a trap.
+  assign o_cbo_inval_flush = 1'b1;
   assign o_wrs_nto_illegal = (gate_priv_is_s || gate_priv_is_u) && mstatus_tw;
   logic [XLEN-1:0] sscratch;
   logic [XLEN-1:0] sepc;  // bit 0 forced 0, like mepc
@@ -2011,7 +1999,7 @@ module csr_file #(
   // ==========================================================================
   // vstart holds an element index below VLMAX, at most VLEN (SEW 8, LMUL 8),
   // so it keeps log2(VLEN) bits; writes keep those low bits (WARL). vl holds
-  // up to VLEN, vtype is {vill, 55'b0, vma, vta, vsew[2:0], vlmul[2:0]}.
+  // up to VLEN. vtype uses bit 63 and bits 7:0. Zvvm also uses bits 62:57.
   localparam int unsigned VstartBits = $clog2(VLEN);
   localparam int unsigned VlBits = $clog2(VLEN) + 1;
   logic [XLEN-1:0] vec_read_value;
@@ -2037,7 +2025,7 @@ module csr_file #(
     logic [7:0] vtype_low_q;
     logic [XLEN-1:0] vec_current_value, vec_new_value, vtype_value;
     logic vec_addr_writable;
-    if (riscv_pkg::ZvvmState) begin : gen_zvvm_vtype
+    if (riscv_pkg::zvvm_state_enabled(VECTOR, VLEN)) begin : gen_zvvm_vtype
       logic vtype_bs_q;
       logic vtype_altfmt_a_q;
       logic vtype_altfmt_b_q;
@@ -2311,9 +2299,9 @@ module csr_file #(
           if (!menvcfg_stce) mip_stip <= mip_new_value[riscv_pkg::MieStiBit];
           mip_seip <= mip_new_value[riscv_pkg::MieSeiBit];
         end
-        // sip: SSIP is the only S-writable pending bit, and only where
-        // delegated (the RMW base was the masked view, so set/clear forms
-        // cannot leak through a non-delegated bit either).
+        // Writes to sip can change SSIP and LCOFIP independently when
+        // delegated. The counter overflow logic below handles LCOFIP
+        // together with any coincident overflow request.
         riscv_pkg::CsrSip: begin
           if (mideleg_ssi) mip_ssip <= sip_new_value[riscv_pkg::MieSsiBit];
         end
@@ -2339,8 +2327,8 @@ module csr_file #(
           end
         end
         // menvcfg implements FIOM, CBIE, CBCFE, CBZE, PBMTE and STCE, senvcfg
-        // FIOM, CBIE, CBCFE, CBZE and PMM (the rest stays WARL-0); stimecmp is the
-        // full 64-bit compare value.
+        // FIOM, CBIE, CBCFE, CBZE and PMM. RVY handles Y separately.
+        // stimecmp holds the full 64-bit compare value.
         riscv_pkg::CsrMenvcfg: begin
           menvcfg_stce  <= menvcfg_new_value[riscv_pkg::MenvcfgStceBit];
           menvcfg_cbze  <= menvcfg_new_value[riscv_pkg::EnvcfgCbzeBit];
@@ -3132,6 +3120,9 @@ module csr_file #(
 
   initial assume (i_rst);
 
+  // Sample the plain SEW wire so that AIG witness replay and the
+  // SystemVerilog property use the same three bits of the commit.
+  wire [2:0] f_vcfg_sew = i_vcfg_commit.vtype[5:3];
   reg f_past_valid;
   initial f_past_valid = 1'b0;
   always @(posedge i_clk) f_past_valid <= 1'b1;
@@ -3788,10 +3779,10 @@ module csr_file #(
         // vl and vtype were just reset (p_reset_vl_vtype).
       end else if ($past(VECTOR && i_vcfg_commit.valid)) begin
         p_vtype_vcfg :
-        assert (vec_vtype == (!riscv_pkg::ZvvmState ?
+        assert (vec_vtype == (!riscv_pkg::zvvm_state_enabled(VECTOR, VLEN) ?
             {$past(i_vcfg_commit.vill), 55'b0, $past(i_vcfg_commit.vtype)} :
             $past(i_vcfg_commit.vill) ? {1'b1, {(XLEN - 1) {1'b0}}} :
-            {1'b0, riscv_pkg::zvvm_lambda_code($past(i_vcfg_commit.vtype[5:3])),
+            {1'b0, riscv_pkg::zvvm_lambda_code($past(f_vcfg_sew)),
              ($past(i_vcfg_commit.written) ?
                  {$past(i_vcfg_commit.bs), $past(i_vcfg_commit.altfmt_a),
                   $past(i_vcfg_commit.altfmt_b)} :
@@ -3869,17 +3860,10 @@ module csr_file #(
                (priv_q == riscv_pkg::PrivU) ? (menvcfg[5:4] == 2'b00 || senvcfg[5:4] == 2'b00) :
                1'b0));
       if (!o_cbo_inval_illegal) begin
-        p_cbo_inval_flush_export :
-        assert (o_cbo_inval_flush ==
-                (CBO_INVAL_AS_FLUSH ||
-                 ((priv_q == riscv_pkg::PrivS) ? (menvcfg[5:4] == 2'b01) :
-                  (priv_q == riscv_pkg::PrivU) ? (menvcfg[5:4] == 2'b01 || senvcfg[5:4] == 2'b01) :
-                  1'b0)));
+        p_cbo_inval_flush_export : assert (o_cbo_inval_flush == 1'b1);
       end
-      // CBIE never holds the reserved 10, nor 11 when inval executes as flush.
-      p_cbie_warl :
-      assert (menvcfg[5:4] != 2'b10 && senvcfg[5:4] != 2'b10 &&
-              !(CBO_INVAL_AS_FLUSH && (menvcfg[5:4] == 2'b11 || senvcfg[5:4] == 2'b11)));
+      // CBIE never holds the reserved 10.
+      p_cbie_warl : assert (menvcfg[5:4] != 2'b10 && senvcfg[5:4] != 2'b10);
       // wrs.nto legality: M always; S and U only with mstatus.TW clear.
       p_wrs_nto_gate_export :
       assert (o_wrs_nto_illegal == ((priv_q != riscv_pkg::PrivM) &&
@@ -4372,11 +4356,9 @@ module csr_file #(
       f_old_pm_enable <= !mstatus_mxr &&
         (mstatus_mprv ? (mstatus_mpp == 2'b00) : (priv_q == 2'b00));
   end
-  // Reference CBIE WARL: reserved 10 stores 00; 11 stores 01 when inval
-  // always executes as flush.
+  // Reference CBIE WARL: reserved 10 stores 00; 01 and 11 read back as written.
   function automatic logic [1:0] f_cbie_ref(input logic [1:0] written);
-    f_cbie_ref = (written == 2'b10) ? 2'b00 :
-        (CBO_INVAL_AS_FLUSH && written == 2'b11) ? 2'b01 : written;
+    f_cbie_ref = (written == 2'b10) ? 2'b00 : written;
   endfunction
   logic [$bits(sepc)-1:0] f_old_sepc;
   logic [$bits(sscratch)-1:0] f_old_sscratch;
@@ -4544,9 +4526,9 @@ module csr_file #(
           if (!menvcfg_stce) f_old_mip_stip <= csr_new_value[riscv_pkg::MieStiBit];
           f_old_mip_seip <= csr_new_value[riscv_pkg::MieSeiBit];
         end
-        // sip: SSIP is the only S-writable pending bit, and only where
-        // delegated (the RMW base was the masked view, so set/clear forms
-        // cannot leak through a non-delegated bit either).
+        // mvip aliases the software bits. sip can change delegated SSIP
+        // here and delegated LCOFIP in the counter reference below.
+        // With STCE set, writes leave the software STIP bit intact.
         riscv_pkg::CsrMvip: begin
           f_old_mip_ssip <= csr_new_value[1];
           if (!menvcfg_stce) f_old_mip_stip <= csr_new_value[5];
@@ -4577,8 +4559,8 @@ module csr_file #(
           end
         end
         // menvcfg implements FIOM, CBIE, CBCFE, CBZE, PBMTE and STCE, senvcfg
-        // FIOM, CBIE, CBCFE, CBZE and PMM (the rest stays WARL-0); stimecmp is the
-        // full 64-bit compare value.
+        // FIOM, CBIE, CBCFE, CBZE and PMM. RVY handles Y separately.
+        // stimecmp holds the full 64-bit compare value.
         riscv_pkg::CsrMenvcfg: begin
           f_old_menvcfg_stce  <= csr_new_value[riscv_pkg::MenvcfgStceBit];
           f_old_menvcfg_cbze  <= csr_new_value[riscv_pkg::EnvcfgCbzeBit];

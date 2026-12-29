@@ -14,17 +14,56 @@
 
 # Write the 32-bit words of sw_ddr.txt, one per line, to consecutive DDR
 # addresses from region offset zero through the DDR JTAG-AXI master, in AXI4
-# INCR bursts of up to burst_words words rather than one transaction per word.
+# INCR bursts. Each burst is limited by burst_words, the AXI4 maximum of
+# 256 beats and the next 4 KiB boundary.
 #
-# Addresses are region-relative: zero maps to CPU address 0x8000_0000, the
-# 1 GiB cached-region base. Call hold_image_load (file_to_bram.tcl) first. The
-# reset it starts clears the caches, so no stale line hides the new DDR data.
+# Addresses are region-relative: zero maps to CPU address 0x8000_0000.
+# Call hold_image_load (file_to_bram.tcl) first. Its reset clears the caches
+# so no stale line hides the new DDR data.
 # An FPGA image with the command word keeps the CPU in reset however long the
 # DDR load takes. An older image with only a release timer can release it onto
 # the parked jump during the transfer, which writes no BRAM to restart the
 # timer.
-proc file2ddr {firmware_filename {axi_interface_name hw_axi_2} {burst_words 256}} {
 
+# Share read_image_word from file_to_bram.tcl (already sourced by
+# load_software.tcl, and sourced here if file_to_ddr.tcl is used standalone).
+if {[info procs read_image_word] eq ""} {
+    source [file join [file dirname [file normalize [info script]]] file_to_bram.tcl]
+}
+
+# Count every nonblank word in the DDR image file.
+proc count_ddr_words {firmware_filename} {
+    set file_descriptor [open $firmware_filename r]
+    set line_num 0
+    set words 0
+    try {
+        while {[read_image_word $file_descriptor $firmware_filename line_num] ne ""} { incr words }
+    } finally {
+        close $file_descriptor
+    }
+    return $words
+}
+
+proc file2ddr {firmware_filename {axi_interface_name hw_axi_2} {burst_words 256}} {
+    if {![string is integer -strict $burst_words] || $burst_words <= 0} {
+        error "DDR burst_words must be a positive integer: $burst_words"
+    }
+
+    set expected_words [count_ddr_words $firmware_filename]
+    # The JTAG memory segment ends where the controller registers begin
+    # (fpga/build/*_ddr_bd.tcl). Only the VCU118 maps a second GiB. Check
+    # the device for a larger image even if the caller omitted the board.
+    set capacity [expr {0x40000000 / 4}]
+    if {$expected_words > $capacity} {
+        set devices [get_hw_devices]
+        if {[llength $devices] == 1 &&
+            [string match xcvu9p* [get_property PART [lindex $devices 0]]]} {
+            set capacity [expr {0x80000000 / 4}]
+        }
+        if {$expected_words > $capacity} {
+            error "DDR image exceeds $capacity words: $expected_words in $firmware_filename"
+        }
+    }
     set file_descriptor [open $firmware_filename r]
 
     # Read one burst of words at a time: indexing word by word into a list of
@@ -37,41 +76,63 @@ proc file2ddr {firmware_filename {axi_interface_name hw_axi_2} {burst_words 256}
     set batch 0
     set batch_limit 128
 
-    while {1} {
-        # Skip blanks so nonblank word N remains at offset N.
-        set chunk [list]
-        for {set i 0} {$i < $burst_words} {incr i} {
-            if {[gets $file_descriptor word_hex_value] < 0} { break }
-            set trimmed [string trim $word_hex_value]
-            if {$trimmed ne ""} { lappend chunk $trimmed }
-        }
-        set beats [llength $chunk]
-        if {$beats == 0} { break }
+    try {
+        set line_num 0
+        set eof_reached 0
+        while {!$eof_reached} {
+            # A caller's burst limit need not divide a 4 KiB page. Count only
+            # data words so blank lines consume no space in the burst.
+            set page_words [expr {(4096 - ($current_address & 4095)) / 4}]
+            set limit [expr {min($burst_words, 256, $page_words)}]
+            set chunk [list]
+            while {[llength $chunk] < $limit} {
+                set word [read_image_word $file_descriptor $firmware_filename line_num]
+                if {$word eq ""} {
+                    set eof_reached 1
+                    break
+                }
+                lappend chunk $word
+            }
+            set beats [llength $chunk]
+            if {$beats == 0} { break }
+            # Refuse growth between passes before scheduling an out-of-range write.
+            if {$total_words + $beats > $expected_words} {
+                error "DDR image word count mismatch: more than $expected_words words in $firmware_filename"
+            }
 
-        # hw_axi puts beat zero in the least-significant word.
-        set data ""
-        for {set b [expr {$beats - 1}]} {$b >= 0} {incr b -1} {
-            append data [lindex $chunk $b]
+            # hw_axi puts beat zero in the least-significant word.
+            set data ""
+            for {set b [expr {$beats - 1}]} {$b >= 0} {incr b -1} {
+                append data [lindex $chunk $b]
+            }
+            create_hw_axi_txn ddrwr$batch $axi \
+                -type write -address [format 0x%08x $current_address] -len $beats -data $data
+            incr batch
+            incr transaction_number
+            incr total_words $beats
+            incr current_address [expr {4 * $beats}]
+            if {$batch >= $batch_limit} {
+                run_hw_axi [get_hw_axi_txns ddrwr*]
+                delete_hw_axi_txn [get_hw_axi_txns ddrwr*]
+                set batch 0
+                puts "  DDR load progress: $total_words words"
+                flush stdout
+            }
         }
-        create_hw_axi_txn ddrwr$batch $axi \
-            -type write -address [format 0x%08x $current_address] -len $beats -data $data
-        incr batch
-        incr transaction_number
-        incr total_words $beats
-        incr current_address [expr {4 * $beats}]
-        if {$batch >= $batch_limit} {
-            run_hw_axi [get_hw_axi_txns ddrwr*]
-            delete_hw_axi_txn [get_hw_axi_txns ddrwr*]
-            set batch 0
-            puts "  DDR load progress: $total_words words"
-            flush stdout
+        if {![eof $file_descriptor]} {
+            error "Stopped before end of DDR image: $firmware_filename"
         }
+    } finally {
+        close $file_descriptor
     }
-    close $file_descriptor
 
     if {$batch > 0} {
         run_hw_axi [get_hw_axi_txns ddrwr*]
         delete_hw_axi_txn [get_hw_axi_txns ddrwr*]
+    }
+
+    if {$total_words != $expected_words} {
+        error "DDR image word count mismatch: wrote $total_words of $expected_words words from $firmware_filename"
     }
 
     puts "Loaded $total_words DDR words in $transaction_number burst transaction(s)"

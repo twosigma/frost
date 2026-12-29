@@ -58,7 +58,7 @@
 
 // vec_fdivsqrt_multi
 `define DIV_CLEARED(p) \
-  {p.state, p.o_valid}
+  {p.state, p.o_valid, p.early_exact_q}
 `define DIV_HELD(p) \
   {p.a_q, p.b_q, p.cnt, p.divisor, p.ef0, p.ef1, p.exp_a, p.exp_b, p.exp_n, p.exp_r, p.fmt_q, \
    p.inexact, p.lz_a, p.lz_b, p.o_flags, p.o_result, p.op_sqrt, p.ovf_eq, p.ovf_gt, p.q, p.q3p1, \
@@ -236,6 +236,10 @@ always_ff @(posedge i_clk) first_state <= initial_state;
     end \
   end
 
+// Check the current FIFO even when the old executor uses a different
+// issue clock. The separate control induction uses the same assertions.
+`include "bf16_tag_checks.svh"
+
 // The executor.
 if (1) begin : g_executor
   `CLEARED(`EXEC_CLEARED(gold), `EXEC_CLEARED(dut))
@@ -286,7 +290,7 @@ if (1) begin : g_executor
           dut.u_contexts.flags_q[k]
           }))
     `CLEARED(gold.u_forward.valid_q[k], dut.u_forward.valid_q[k])
-    for (genvar b = 0; b < 4; b++) begin : g_beat
+    for (genvar b = 0; b < VLEN / 64; b++) begin : g_beat
       `HELD(gold.u_forward.data_q[k][b], dut.u_forward.data_q[k][b])
     end
   end
@@ -305,17 +309,6 @@ if (1) begin : g_executor
              `ADD_CLEARED(dut.u_ordered_sum.g_format[w].u_add))
     `HELD(`ADD_HELD(gold.u_ordered_sum.g_format[w].u_add),
           `ADD_HELD(dut.u_ordered_sum.g_format[w].u_add))
-    if (w == 3) begin : g_distance
-      `HELD(({
-            gold.u_ordered_sum.g_format[w].u_add.g_parallel_distance.a_big_q,
-            gold.u_ordered_sum.g_format[w].u_add.g_parallel_distance.ab_q,
-            gold.u_ordered_sum.g_format[w].u_add.g_parallel_distance.ba_q
-            }), ({
-            dut.u_ordered_sum.g_format[w].u_add.g_parallel_distance.a_big_q,
-            dut.u_ordered_sum.g_format[w].u_add.g_parallel_distance.ab_q,
-            dut.u_ordered_sum.g_format[w].u_add.g_parallel_distance.ba_q
-            }))
-    end
   end
 end
 if (1) begin : g_lane_0
@@ -378,8 +371,11 @@ wire selected = decoded && dut.state != 2 && dut.state != 3;  // after SNAP
 wire settled = selected && dut.state != 4 && dut.state != 8 && dut.state != 17;  // a cycle later
 always_comb
   if (!initial_state) begin
-    if (dut.state != 0) assert (!vector_bf16(dut.insn_q));
-    if (decoded) assert (!dut.bf_q && !dut.bf_mac_q);
+    if (dut.state != 0)
+      assert (!vector_bf16(
+          dut.insn_q
+      ) && !((dut.insn_q[14:12] == 3'd5) && (dut.insn_q[31:26] == 6'h10)));
+    if (decoded) assert (!dut.bf_q && !dut.bf_mac_q && !dut.scalar_move);
     if (selected) assert (!dut.expand_q && dut.lane_kind_q != 7);
     // Both issue predictions are computed from those selects one cycle early.
     // Only the issuing state reads them.

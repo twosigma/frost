@@ -79,6 +79,7 @@ def _clean_build_env() -> Iterator[None]:
         fpga_build.GTY_RX_EQ_ENV,
         "FROST_DDR_CAPACITY_LOG2_BYTES",
         "FROST_VECTOR",
+        "FROST_VECTOR_FP_LANES",
         "FROST_VLEN",
         "FROST_MISALIGNED_HW",
         "FROST_MEMORY_LINK_STAGES",
@@ -147,6 +148,7 @@ def _write_x3_netlist(
         "schema": schema,
         "perf_counters": 0,
         "vector": True,
+        "vector_fp_lanes": 4,
         "fp_switches": fpga_build.FP_SWITCHES,
         "debug_ila": False,
         "normal_fetch_lines": 256,
@@ -659,6 +661,7 @@ def test_vcu118_rejects_missing_stale_and_malformed_gty_records(
         "board": "vcu118",
         "vector": False,
         "vlen": 0,
+        "vector_fp_lanes": 0,
         "cpu_clock_hz": fpga_build.VCU118_SCALAR_CLOCK_FREQ,
         "misaligned_hw": True,
         "perf_counters": 0,
@@ -715,7 +718,7 @@ def test_copied_manifest_with_other_checkpoint_hash_rejected(
             cpu_clock_hz=fpga_build.VCU118_SCALAR_CLOCK_FREQ,
             misaligned_hw=True,
             ddr_capacity_log2_bytes=31,
-            fp_switches=fpga_build.FP_SWITCHES,
+            fp_switches=fpga_build.selected_fp_switches({}, vector=False, vlen=0),
             gty_rx_eq="LPM",
         )
         fpga_build.write_vcu118_netlist_config(
@@ -725,7 +728,7 @@ def test_copied_manifest_with_other_checkpoint_hash_rejected(
             cpu_clock_hz=fpga_build.VCU118_SCALAR_CLOCK_FREQ,
             misaligned_hw=True,
             ddr_capacity_log2_bytes=31,
-            fp_switches=fpga_build.FP_SWITCHES,
+            fp_switches=fpga_build.selected_fp_switches({}, vector=False, vlen=0),
             gty_rx_eq="DFE",
         )
         cfg_name = fpga_build.VCU118_NETLIST_CONFIG_NAME
@@ -814,6 +817,30 @@ def test_fork_validates_gty_before_copying_and_binds_metadata(
     assert snap["netlist_config_sha256"] == fpga_build.file_sha256(
         source_dfe / fpga_build.X3_NETLIST_CONFIG_NAME
     )
+
+
+@pytest.mark.parametrize("sweep", [False, True], ids=["step", "sweep"])
+def test_missing_resume_config_leaves_no_work_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sweep: bool
+) -> None:
+    """An invalid direct resume leaves the build directory untouched."""
+    monkeypatch.setattr(
+        fpga_build,
+        "run_vivado_step",
+        lambda *a, **k: pytest.fail("unexpected tool launch"),
+    )
+    build = tmp_path / "absent"
+    if sweep:
+        result = fpga_build.run_x3_step_directive_sweep(
+            FPGA_BUILD_DIR, "opt", ["Default"], "opt", "unused", build_dir=build
+        )
+    else:
+        result = fpga_build.run_step(
+            FPGA_BUILD_DIR, "x3", "opt", "Default", "unused", build_dir=build
+        )
+
+    assert result == (False, None, "")
+    assert not build.exists()
 
 
 def test_sweep_promoted_report_and_final_handoff_bind_gty(
@@ -938,6 +965,138 @@ def test_sweep_promoted_report_and_final_handoff_bind_gty(
         programmer.check_image_completion(image, "x3")
 
 
+def test_vcu118_metadata_finds_clock_table_through_a_symlink(tmp_path: Path) -> None:
+    """Read the clock table beside the module's source file."""
+    link = tmp_path / "vcu118_metadata.py"
+    link.symlink_to(FPGA_COMMON_DIR / link.name)
+    metadata = _load_module("vcu118_metadata_symlink_test", link)
+    assert metadata.VCU118_VECTOR_CLOCK_FREQ == vcu118_meta.VCU118_VECTOR_CLOCK_FREQ
+
+
+@pytest.mark.parametrize("kind", ("netlist", "image"))
+@pytest.mark.parametrize(
+    "vlen,lanes",
+    ((128, 4), (0, 2), (0, False), (256, 0), (256, 3), (512, 8), (512, "2")),
+)
+def test_vcu118_metadata_rejects_invalid_fp_lanes(
+    tmp_path: Path, kind: str, vlen: int, lanes: object
+) -> None:
+    """Mutate a published record independently of command-line validation."""
+    if kind == "netlist":
+        path = vcu118_meta.write_vcu118_netlist_config(
+            tmp_path,
+            vector=bool(vlen),
+            vlen=vlen,
+            cpu_clock_hz=(
+                vcu118_meta.VCU118_VECTOR_CLOCK_FREQ
+                if vlen
+                else vcu118_meta.VCU118_SCALAR_CLOCK_FREQ
+            ),
+            misaligned_hw=True,
+        )
+    else:
+        image = _managed_helpers._write_vcu118_image(tmp_path, vlen)
+        path = image.with_suffix(".bit.json")
+    record = json.loads(path.read_text())
+    record["vector_fp_lanes"] = lanes
+    with pytest.raises(ValueError, match="vector_fp_lanes"):
+        vcu118_meta.validate_vcu118_metadata(
+            record, expected_schemas=(record["schema"],)
+        )
+
+
+def test_vcu118_legacy_image_without_fp_lanes(tmp_path: Path) -> None:
+    """An older image without a lane count still has a valid profile."""
+    image = _managed_helpers._write_vcu118_image(tmp_path, 256)
+    path = image.with_suffix(".bit.json")
+    record = json.loads(path.read_text())
+    del record["vector_fp_lanes"]
+    path.write_text(json.dumps(record))
+    assert programmer.read_image_sidecar(path) == record
+
+
+@pytest.mark.parametrize(
+    ("board", "config_name"),
+    (
+        ("x3", fpga_build.X3_NETLIST_CONFIG_NAME),
+        ("vcu118", fpga_build.VCU118_NETLIST_CONFIG_NAME),
+    ),
+)
+def test_completion_checks_available_netlist_identity(
+    tmp_path: Path, board: str, config_name: str
+) -> None:
+    """Reject stale bytes or a different mode while accepting a copied image."""
+    image = tmp_path / f"{board}_frost.bit"
+    image.write_bytes(b"image")
+    config = tmp_path / config_name
+    config.write_text('{"gty_rx_eq": "DFE"}\n')
+    completion = image.with_suffix(".complete.json")
+    record = {
+        "board": board,
+        image.name: programmer.file_sha256(image),
+        "gty_rx_eq": "DFE",
+        config_name: programmer.file_sha256(config),
+    }
+    completion.write_text(json.dumps(record))
+    assert programmer.check_image_completion(image, board) is None
+
+    config.write_text('{"gty_rx_eq": "DFE"}\n ')
+    with pytest.raises(ValueError, match=f"SHA-256 mismatch for {config_name}"):
+        programmer.check_image_completion(image, board)
+
+    config.write_text('{"gty_rx_eq": "LPM"}\n')
+    record[config_name] = programmer.file_sha256(config)
+    completion.write_text(json.dumps(record))
+    with pytest.raises(ValueError, match=f"gty_rx_eq disagrees with {config_name}"):
+        programmer.check_image_completion(image, board)
+
+    config.rename(tmp_path / "archived.json")
+    assert programmer.check_image_completion(image, board) is None
+
+
+@pytest.mark.parametrize("altered_mode", (None, "LPM"))
+def test_completion_binds_gty_to_vcu118_image_profile(
+    tmp_path: Path, altered_mode: str | None
+) -> None:
+    """The profile and completion record must report the same receiver mode."""
+    image = _managed_helpers._write_vcu118_image(tmp_path, 256)
+    sidecar = image.with_suffix(".bit.json")
+    profile = json.loads(sidecar.read_text())
+    profile["gty_rx_eq"] = "DFE"
+    sidecar.write_text(json.dumps(profile))
+    completion = image.with_suffix(".complete.json")
+    record = {
+        "board": "vcu118",
+        image.name: programmer.file_sha256(image),
+        sidecar.name: programmer.file_sha256(sidecar),
+        "gty_rx_eq": "DFE",
+    }
+    completion.write_text(json.dumps(record))
+    assert programmer.check_image_completion(image, "vcu118") == profile
+    if altered_mode is None:
+        del record["gty_rx_eq"]
+    else:
+        record["gty_rx_eq"] = altered_mode
+    completion.write_text(json.dumps(record))
+    with pytest.raises(ValueError, match="gty_rx_eq disagrees with"):
+        programmer.check_image_completion(image, "vcu118")
+
+
+@pytest.mark.parametrize("lanes", (False, 2.0, "2", None, 1, 99))
+def test_completion_rejects_invalid_fp_lanes(tmp_path: Path, lanes: object) -> None:
+    """A malformed optional lane count invalidates the completion record."""
+    image = tmp_path / "x3_frost.bit"
+    image.write_bytes(b"image")
+    record = {
+        "board": "x3",
+        image.name: fpga_build.file_sha256(image),
+        "vector_fp_lanes": lanes,
+    }
+    image.with_suffix(".complete.json").write_text(json.dumps(record))
+    with pytest.raises(ValueError, match="invalid vector_fp_lanes"):
+        programmer.check_image_completion(image, "x3")
+
+
 def test_vcu118_image_handoff_binds_dfe(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -987,7 +1146,12 @@ def test_vcu118_image_handoff_binds_dfe(
     assert handoff[fpga_build.VCU118_NETLIST_CONFIG_NAME] == fpga_build.file_sha256(
         work / fpga_build.VCU118_NETLIST_CONFIG_NAME
     )
-    programmer.check_image_completion(image, "vcu118")
+    assert programmer.check_image_completion(image, "vcu118") == sidecar
+    assert handoff["vector_fp_lanes"] == sidecar["vector_fp_lanes"] == 0
+    handoff["vector_fp_lanes"] = 2
+    image.with_suffix(".complete.json").write_text(json.dumps(handoff))
+    with pytest.raises(ValueError, match="vector_fp_lanes disagrees"):
+        programmer.check_image_completion(image, "vcu118")
 
 
 def test_non_gty_board_acquires_no_gty_identity_dependency(

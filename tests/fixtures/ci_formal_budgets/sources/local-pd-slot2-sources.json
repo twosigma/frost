@@ -1,0 +1,5 @@
+{
+  "local-pd-slot2-sources": {
+    "description": "The two PD slot-2 register swaps each ran once with one worker in the project image. ci_parallel.py formal recorded the passing time and cgroup memory peak for each task. The plan applies the two-worker contention factor."
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "local-primary-issue-forwarding-assertions": {
+    "description": "The 16-entry integer age proof with primary forwarding assertions ran in the project image. Seconds are the formal runner and child processes' user and system CPU time from wait4. Memory retains the previous measurement and source."
+  }
+}

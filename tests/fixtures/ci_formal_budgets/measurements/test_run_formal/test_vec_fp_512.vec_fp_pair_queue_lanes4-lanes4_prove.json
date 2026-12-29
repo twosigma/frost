@@ -1,0 +1,34 @@
+{
+  "tests/test_run_formal.py::test_vec_fp_512[vec_fp_pair_queue_lanes4-lanes4_prove]": {
+    "seconds": 181.427,
+    "source": "local-vector-fp-512-combined",
+    "memory_peak_bytes": 225838695,
+    "memory_source": "local-vector-fp-512-combined",
+    "observations": [
+      {
+        "seconds": 159.475,
+        "source": "local-vec-fp-512",
+        "memory_peak_bytes": 147550208,
+        "memory_source": "local-vec-fp-512"
+      },
+      {
+        "seconds": 157.315,
+        "source": "local-vector-fp-512-combined",
+        "memory_peak_bytes": 225573274,
+        "memory_source": "local-vector-fp-512-combined"
+      },
+      {
+        "seconds": 159.475,
+        "source": "local-vec-fp-512",
+        "memory_peak_bytes": 225573274,
+        "memory_source": "local-vector-fp-512-combined"
+      },
+      {
+        "seconds": 181.427,
+        "source": "local-vector-fp-512-combined",
+        "memory_peak_bytes": 225838695,
+        "memory_source": "local-vector-fp-512-combined"
+      }
+    ]
+  }
+}

@@ -34,7 +34,12 @@ async def test_ownership_order_and_flush(dut: Any) -> None:
     depth = len(dut.u_queue.live_q)
     queued: deque[tuple[int, bool]] = deque()
     consumed = False
-    packet = 1
+    # Change all payload groups and all shadow controls. An incrementing
+    # counter in a short run leaves the upper mirror groups at zero.
+    data = random.Random(0xB00D1E)
+    width = len(dut.i_packet)
+    packet = data.getrandbits(width)
+    following = data.getrandbits(width)
     valid = True
     indirect = False
     counts = {"full": 0, "bypass": 0, "flush_live": 0, "held": 0, "replace": 0}
@@ -60,9 +65,9 @@ async def test_ownership_order_and_flush(dut: Any) -> None:
         shadow_mask = (1 << len(dut.i_shadow)) - 1
         dut.i_shadow.value = packet & shadow_mask
         dut.i_shadow_next.value = (
-            packet + 1 if advance or reset or flush else packet
+            following if advance or reset or flush else packet
         ) & shadow_mask
-        dut.i_shadow_next_go.value = (packet + 1) & shadow_mask
+        dut.i_shadow_next_go.value = following & shadow_mask
         dut.i_shadow_next_hold.value = packet & shadow_mask
         stall_early = not advance and bool(rng.getrandbits(1))
         stall_late = not advance and (not stall_early or bool(rng.getrandbits(1)))
@@ -102,7 +107,7 @@ async def test_ownership_order_and_flush(dut: Any) -> None:
         await Timer(5, unit="ns")
         dut.i_clk.value = 0
         if advance or reset or flush:
-            packet += 1
+            packet, following = following, data.getrandbits(width)
             valid = rng.random() < 0.9
             indirect = rng.random() < 0.2
     assert all(counts.values()), counts

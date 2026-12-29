@@ -39,7 +39,7 @@ HIST_BITS = 64
 INDEX_BITS = 7
 TAG_BITS = 11
 TABLE_HIST = (8, 24, 64)
-TARGET_BITS = 31  # target bits [PhysAddrBits-1:1] for PhysAddrBits = 32
+TARGET_BITS = 38  # Sv39 target bits [38:1] in the default configuration
 WORD_BITS = 19  # word-address bits [20:2]
 WORD_MASK = (1 << WORD_BITS) - 1
 INDEX_MASK = (1 << INDEX_BITS) - 1
@@ -112,6 +112,8 @@ def _clear_rows(dut: Any, word: int, hist: int) -> None:
 
 
 async def _start(dut: Any) -> None:
+    assert len(dut.i_train_target) == TARGET_BITS
+    assert len(dut.o_target) == 2 * TARGET_BITS
     Clock(dut.i_clk, CLOCK_PERIOD_NS, unit="ns").start()
     dut.i_lookup_word.value = 0
     dut.i_lookup_hist.value = 0
@@ -168,9 +170,10 @@ async def test_allocate_then_predict(dut: Any) -> None:
         assert lookup == _pack_lookup(_keys(_word(pc), hist), (0, 0, 0)), (
             "saved lookup keys"
         )
-        await _train(dut, pc, lookup, 0x1234_5678, 1)
+        destination = (0x3F_1234_5678 if pc == PC_A else 0x7F_1234_5678) >> 1
+        await _train(dut, pc, lookup, destination, 1)
         hit, target, lookup = await _lookup(dut, pc, hist)
-        assert hit == 1 and target == 0x1234_5678, (
+        assert hit == 1 and target == destination, (
             f"{pc:#x}: hit={hit} target={target:#x}"
         )
         assert _unpack_hits(lookup) == (1, 0, 0), (
@@ -238,7 +241,11 @@ async def test_replaced_target_usefulness(dut: Any) -> None:
             value & 1,
         )
 
-    old_target, new_target, other_target = 0x0100, 0x0200, 0x0300
+    # Only the region changes. Treating this as a correct prediction would
+    # raise confidence instead of replacing the old target.
+    old_target = 0x2A_8000_0100 >> 1
+    new_target = 0x40_8000_0100 >> 1
+    other_target = 0x0300
     _hit, _t, lookup = await _lookup(dut, PC_A, hist)
     await _train(dut, PC_A, lookup, old_target, 1)  # allocate in table 1
     _hit, _t, lookup = await _lookup(dut, PC_A, hist)

@@ -14,12 +14,14 @@
 
 """Tests for Linux configurations, the device tree, and boot-image packaging."""
 
+import contextlib
 import hashlib
 import importlib.util
 import io
 import json
 import os
 import re
+import select
 import shutil
 import stat
 import struct
@@ -27,6 +29,7 @@ import subprocess
 import sys
 import tarfile
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -132,29 +135,118 @@ def _fdt_cells(dtb: Path, node: str, prop: str) -> list[int]:
     return [int(cell) for cell in output.split()]
 
 
-@pytest.mark.parametrize("flavor", ["generated", "scalar", "vector"])
-@pytest.mark.parametrize("device", ["dma", "uart"])
+@pytest.mark.parametrize(
+    ("board", "vlen"),
+    [
+        ("x3", 0),
+        ("x3", 256),
+        ("vcu118", 0),
+        ("vcu118", 128),
+        ("vcu118", 256),
+        ("vcu118", 512),
+        ("flash", 0),
+        ("flash", 256),
+    ],
+)
 def test_boot_dtb_describes_mmio_contract(
-    tmp_path: Path, flavor: str, device: str
+    tmp_path: Path, board: str, vlen: int
 ) -> None:
-    """Check the compiled DMA resource and the console rate in each boot tree."""
+    """Follow the compiled interrupt routes and check each device's resource."""
     packer = _load_module(SBI_PACKER)
-    if flavor == "generated":
-        source = packer.gen_dts(
-            clk_hz=200_000_000, bootargs="", initrd_range=None, model="test"
-        )
-    else:
-        suffix = "_vector" if flavor == "vector" else ""
+    ddr_size = 1 << (30 if board == "x3" else 31)
+    if board == "flash":
+        suffix = "_vector" if vlen else ""
         source = (REPO_ROOT / f"boards/vcu118/dts/frost_vcu118{suffix}.dts").read_text()
-    packer.compile_dtb(source, tmp_path, "dtc")
-    dtb = tmp_path / "frost.dtb"
-    if device == "dma":
-        assert _fdt_cells(dtb, "/soc@0/dma-test-engine@40020000", "reg") == [
-            0x40020000,
-            0x100,
-        ]
     else:
-        assert _fdt_cells(dtb, "/soc@0/serial@40001000", "current-speed") == [115200]
+        source = packer.gen_dts(
+            clk_hz=200_000_000,
+            bootargs="",
+            initrd_range=None,
+            model="test",
+            board=board,
+            mem_size=ddr_size,
+            vector=bool(vlen),
+            vlen=vlen or 256,
+        )
+    nodes = packer.fdt_nodes(packer.compile_dtb(source, tmp_path, "dtc"))
+    dtb = tmp_path / "frost.dtb"
+    assert _fdt_cells(dtb, "/soc@0/serial@40001000", "current-speed") == [115200]
+
+    def cells(*values: int) -> bytes:
+        return struct.pack(f">{len(values)}I", *values)
+
+    soc = ("", "soc@0")
+    assert nodes[soc]["#address-cells"] == nodes[soc]["#size-cells"] == cells(1)
+    assert nodes[soc]["ranges"] == cells(0, 0, 0, 0x80000000)
+
+    def device(name: str, base: int, size: int) -> dict[str, bytes]:
+        path = (*soc, f"{name}@{base:x}")
+        node = nodes[path]
+        assert _fdt_cells(dtb, "/".join(path), "reg") == [base, size], name
+        assert node.get("status", b"okay\0") == b"okay\0", name
+        return node
+
+    assert nodes[("", "memory@80000000")]["reg"] == cells(0, 0x80000000, 0, ddr_size)
+    extensions = nodes[("", "cpus", "cpu@0")]["riscv,isa-extensions"].split(b"\0")
+    assert (b"v" in extensions) == bool(vlen)
+    for bits in (32, 64, 128, 256, 512):
+        assert (f"zvl{bits}b".encode() in extensions) == (bits <= vlen)
+    timebase = nodes[("", "cpus")]["timebase-frequency"]
+    cpu = nodes[("", "cpus", "cpu@0", "interrupt-controller")]
+    assert cpu["interrupt-controller"] == b""
+    assert cpu["#interrupt-cells"] == cells(1)
+    hart = cpu["phandle"]
+    clint = device("clint", 0x40010000, 0xC000)
+    assert clint["interrupts-extended"] == hart + cells(3) + hart + cells(7)
+
+    machine = device("interrupt-controller", 0x44000000, 0x8000)
+    supervisor = device("interrupt-controller", 0x44008000, 0x8000)
+    parent = supervisor["phandle"]
+    assert machine["riscv,children"] == parent
+    assert machine["riscv,delegation"] == parent + cells(1, 5)
+    for domain, page, cause in (
+        (machine, 0x48000000, 11),
+        (supervisor, 0x48100000, 9),
+    ):
+        imsic = device("interrupt-controller", page, 0x1000)
+        assert domain["interrupt-controller"] == imsic["interrupt-controller"] == b""
+        assert imsic["msi-controller"] == b""
+        assert imsic["#interrupt-cells"] == cells(0)
+        assert domain["#interrupt-cells"] == cells(2)
+        assert domain["riscv,num-sources"] == cells(5)
+        assert domain["msi-parent"] == imsic["phandle"]
+        assert imsic["#msi-cells"] == cells(0)
+        assert imsic["riscv,num-ids"] == cells(63)
+        assert imsic["interrupts-extended"] == hart + cells(cause)
+
+    # Source 2 shares the board input with the optional RJ-45 port.
+    sources = {
+        1: device("serial", 0x40001000, 0x100),
+        3: device("dma-test-engine", 0x40020000, 0x100),
+        4: device("ethernet", 0x40030000, 0x1000),
+        5: device("memory-controller", 0x40021000, 0x100),
+    }
+    if board != "x3":
+        sources[2] = device("ethernet", 0x40022000, 0x1000)
+    else:
+        assert (*soc, "ethernet@40022000") not in nodes
+    for irq, node in sources.items():
+        assert node["interrupt-parent"] == parent, irq
+        assert node["interrupts"] == cells(irq, 4), irq
+        if irq in (1, 2, 4):
+            assert node["clock-frequency"] == timebase, irq
+        if irq in (2, 4):
+            assert node["dma-coherent"] == b""
+    assert sources[1]["reg-shift"] == cells(2)
+    assert sources[1]["reg-io-width"] == cells(4)
+    reset = device("syscon", 0x4002F000, 0x1000)
+    assert reset["reg-io-width"] == cells(4)
+    reboot = nodes[(*soc, "syscon@4002f000", "reboot")]
+    assert reboot["regmap"] == reset["phandle"]
+    assert reboot["offset"] == cells(0)
+    assert reboot["value"] == cells(0x7777)
+    if board == "flash":
+        assert device("spi", 0x40023000, 0x1000)["clock-frequency"] == timebase
 
 
 def _linux_image(packer: ModuleType, image_size: int, length: int = 0x40) -> bytes:
@@ -293,6 +385,14 @@ def test_sbi_device_tree_matches_rtl_windows() -> None:
     packer = _load_module(SBI_PACKER)
     rtl_text = SOC_TOP.read_text()
     assert packer.CLINT_BASE == _rtl_localparam(rtl_text, "ClintMsip")
+    for offset, name in (
+        (0x4000, "ClintMtimecmpLo"),
+        (0x4004, "ClintMtimecmpHi"),
+        (0xBFF8, "ClintMtimeLo"),
+        (0xBFFC, "ClintMtimeHi"),
+    ):
+        assert packer.CLINT_BASE + offset == _rtl_localparam(rtl_text, name)
+    assert packer.CLINT_SIZE == 0xC000
     mmio_size = re.search(r"MmioSizeBytes = 32'h([0-9A-Fa-f_]+);", rtl_text)
     assert mmio_size is not None
     rtl_mmio_end = 0x40000000 + int(mmio_size.group(1).replace("_", ""), 16)
@@ -303,9 +403,14 @@ def test_sbi_device_tree_matches_rtl_windows() -> None:
     assert packer.MEMORY_ERROR_BASE == _rtl_localparam(rtl_text, "MemErrBase")
     assert packer.DMA_ENGINE_BASE + packer.DMA_ENGINE_SIZE <= packer.MEMORY_ERROR_BASE
     assert packer.NIC_BASE == _rtl_localparam(rtl_text, "NicBase")
+    assert packer.NIC_1G_BASE == _rtl_localparam(rtl_text, "Nic1gBase")
+    assert _rtl_localparam(rtl_text, "BootSpiCtrlAddr") == 0x40023000
     assert packer.MEMORY_ERROR_BASE + packer.MEMORY_ERROR_SIZE <= packer.NIC_BASE
     assert packer.NIC_BASE + packer.NIC_SIZE == rtl_mmio_end
-    assert packer.UART_BASE == _rtl_localparam(rtl_text, "Ns16550ThrRbr")
+    registers = ("ThrRbr", "IerDlm", "IirFcr", "Lcr", "Mcr", "Lsr", "Msr", "Scr")
+    for index, register in enumerate(registers):
+        uart_addr = _rtl_localparam(rtl_text, f"Ns16550{register}")
+        assert packer.UART_BASE + 4 * index == uart_addr
     # APLIC window: bits [31:22] select it (AplicWindowSel), 4 MiB wide.
     window_sel = re.search(r"AplicWindowSel = 10'h([0-9A-Fa-f]+);", rtl_text)
     assert window_sel is not None
@@ -607,6 +712,162 @@ def test_vcu118_device_tree_isa_matches_the_boot_packer() -> None:
         assert int(block[1]) == packer.CBOZ_BLOCK_BYTES == int(rtl_block[1])
 
 
+@pytest.mark.parametrize(
+    "board,vector,vlen",
+    [
+        ("x3", True, 256),
+        ("vcu118", False, 256),
+        ("vcu118", True, 128),
+        ("vcu118", True, 256),
+        ("vcu118", True, 512),
+    ],
+)
+def test_default_optional_isa(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, board: str, vector: bool, vlen: int
+) -> None:
+    """Compare both CPU properties to hardware, independently of publication policy."""
+    build = _load_script(
+        "linux_packaging_fpga_build", REPO_ROOT / "fpga/build/build.py"
+    )
+    ddr_log2 = build.board_ddr_capacity_log2_bytes(
+        build.BOARD_DESIGN_DIR / f"{board}_ddr_bd.tcl"
+    )
+    # Keep the mapping independent of the packer's token lists and qualification
+    # tables. A new switch must be classified even when it defaults to zero.
+    extensions = {
+        "FROST_ZFBFMIN": ("Zfbfmin", "zfbfmin"),
+        "FROST_VECTOR_ZVFBFMIN": ("VectorZvfbfmin", "zvfbfmin"),
+        "FROST_VECTOR_ZVFBFWMA": ("Bf16Mac", "zvfbfwma"),
+        "FROST_VECTOR_ZVFH": ("VectorZvfh", "zvfh"),
+        "FROST_VECTOR_DOT4": ("VectorDot4", "zvdot4a8i zvqdotq"),
+        "FROST_VECTOR_ZVVM_TILE": ("Paths[0]", "zvvmtls zvvmttls"),
+        "FROST_VECTOR_ZVVM_INT": (
+            "Paths[1]",
+            "zvvi16i32mm zvvi8i32mm zvvi4i32mm",
+        ),
+        "FROST_VECTOR_ZVVM_BF16": ("Paths[2]", "zvvbf16fp32mm"),
+    }
+    internal = {
+        "FROST_VEC_FP_ROLLING",
+        "FROST_DOT_FP_PAIR",
+        "FROST_VECTOR_BF16_ROLLING",
+        "FROST_VEC_EARLY_LOAD",
+        "FROST_VEC_STRIDE_SPAN",
+        "FROST_VEC_FAST_TURN",
+        "FROST_VEC_SUM_UNIT",
+        "FROST_VECTOR_ZVVM_STATE",
+    }
+    # Lane count affects only the implementation and is configurable
+    # only at VLEN 512. The RTL switch exists in the package at all widths.
+    lanes = "FROST_VEC_MUL_LANES"
+    defaults = build.selected_fp_switches({}, vector=vector, vlen=vlen)
+    if vector and vlen == 512:
+        internal.add(lanes)
+        assert defaults[lanes] == 8
+    assert defaults.keys() == extensions.keys() | internal
+    package = REPO_ROOT / "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv"
+    board_config = {
+        "FROST_CPU_CONFIG",
+        "FROST_CPU_DEBUG_BASE",
+        "FROST_DDR_CAPACITY_LOG2_BYTES",
+        "FROST_PMA_CACHED_BASE",
+        "FROST_PMA_UNCACHED_BASE",
+        "FROST_PMA_UNCACHED_BYTES",
+        "FROST_PMA_UNCACHED_EXEC_BYTES",
+        "FROST_PMA_DEVICE0_BASE",
+        "FROST_PMA_DEVICE0_BYTES",
+        "FROST_PMA_DEVICE1_BASE",
+        "FROST_PMA_DEVICE1_BYTES",
+        "FROST_PMA_DEVICE2_BASE",
+        "FROST_PMA_DEVICE2_BYTES",
+        "FROST_PMA_LEGACY_DEVICE_STORES",
+        "FROST_RVY",
+        "FROST_RVY_HYBRID",
+        "FROST_RVY_EXTERNAL_TAGS",
+        "FROST_RVY_C_ADDI_ZERO_NOP",
+    }
+    vector_package = package.parent / "vector/vec_pkg.sv"
+    switches = set(
+        re.findall(
+            r"^\s*`(?:ifn?def|elsif)\s+(FROST_\w+)",
+            package.read_text() + "\n" + vector_package.read_text(),
+            re.M,
+        )
+    )
+    assert switches == board_config | defaults.keys() | {lanes}
+    for name in defaults:
+        monkeypatch.delenv(name, raising=False)
+    # VECTOR also controls these subsets as a group, including the
+    # minimum length promises appropriate to this particular core.
+    vector_group = set(
+        "v zvbb zvbc zve32f zve32x zve64d zve64f zve64x zvfhmin "
+        "zvkb zvkg zvkn zvknc zvkned zvkng zvknha zvknhb zvkt".split()
+    )
+    lengths = (32, 64, 128, 256, 512)
+    # The FROST memory map provides the Svpbmt alias from 1 GiB of DDR.
+    pbmt = ddr_log2 >= 30
+    expected = {"svpbmt"} if pbmt else set()
+    if vector:
+        expected.update(vector_group)
+        expected.update(f"zvl{bits}b" for bits in lengths if bits <= vlen)
+    optional = {"svpbmt"} | vector_group | {f"zvl{bits}b" for bits in lengths}
+    geometry = f"{int(vector)}, {vlen if vector else 256}"
+    checks = [
+        f"localparam logic [2:0] Paths = riscv_pkg::zvvm_datapaths({geometry});",
+        f'if (riscv_pkg::zvvm_state_enabled({geometry}) != (|Paths)) $error("matrix state");',
+        f'if (riscv_pkg::DdrCapacityLog2Bytes != {ddr_log2}) $error("DDR capacity");',
+        f'if (riscv_pkg::PbmtAliasEnabled != {int(pbmt)}) $error("svpbmt");',
+    ]
+    for switch, (param, names) in extensions.items():
+        optional.update(names.split())
+        matrix = switch.startswith("FROST_VECTOR_ZVVM_")
+        if switch.startswith("FROST_VECTOR_") and not vector and not matrix:
+            continue
+        if defaults[switch]:
+            expected.update(names.split())
+        expression = param if matrix else f"riscv_pkg::{param}"
+        checks.append(f'if ({expression} != {defaults[switch]}) $error("{switch}");')
+    # Use the board's DDR aperture and leave all ISA switches at their RTL defaults.
+    check = tmp_path / "isa_defaults.sv"
+    check.write_text("module isa_defaults;\n" + "\n".join(checks) + "\nendmodule\n")
+    subprocess.run(
+        [
+            "verilator",
+            "--lint-only",
+            "--top-module",
+            "isa_defaults",
+            f"-DFROST_DDR_CAPACITY_LOG2_BYTES={ddr_log2}",
+            package,
+            check,
+        ],
+        check=True,
+        cwd=tmp_path,
+        timeout=30,
+    )
+    packer = _load_module(SBI_PACKER)
+    sources = {
+        "generated": packer.gen_dts(
+            clk_hz=1,
+            initrd_range=None,
+            bootargs="",
+            model="test",
+            board=board,
+            vector=True if board == "vcu118" and vector else None,
+            vlen=vlen,
+        )
+    }
+    if board == "vcu118" and vlen == 256:
+        suffix = "_vector" if vector else ""
+        path = REPO_ROOT / f"boards/vcu118/dts/frost_vcu118{suffix}.dts"
+        sources[path.name] = path.read_text()
+    for source, dts in sources.items():
+        dtb = packer.compile_dtb(dts, tmp_path, "dtc")
+        properties = packer.fdt_cpu_isa_info(dtb)["properties"]
+        assert set(properties) == {"riscv,isa", "riscv,isa-extensions"}
+        for name, tokens in properties.items():
+            assert optional.intersection(tokens) == expected, (source, name)
+
+
 @pytest.mark.parametrize("board", ["x3", "vcu118"])
 def test_vector_device_tree_matches_board(board: str, tmp_path: Path) -> None:
     """Compiled DT properties describe X3's vector subsets and VCU118's scalar core."""
@@ -639,6 +900,8 @@ def test_vector_device_tree_matches_board(board: str, tmp_path: Path) -> None:
         "zve64d",
         "zve64f",
         "zve64x",
+        "zvfbfmin",
+        "zvfbfwma",
         "zvfh",
         "zvfhmin",
         "zvkb",
@@ -651,6 +914,12 @@ def test_vector_device_tree_matches_board(board: str, tmp_path: Path) -> None:
         "zvknhb",
         "zvkt",
         "zvqdotq",
+        "zvvbf16fp32mm",
+        "zvvi16i32mm",
+        "zvvi4i32mm",
+        "zvvi8i32mm",
+        "zvvmtls",
+        "zvvmttls",
         "zvl32b",
         "zvl64b",
         "zvl128b",
@@ -693,7 +962,7 @@ def test_dot4_device_tree_is_default_on(
     """Vector trees list both dot product names; opting out removes only those two."""
     packer = _load_module(SBI_PACKER)
 
-    def extensions(zvqdotq: bool | None) -> list[str]:
+    def extensions(dot4: bool | None) -> list[str]:
         dts = packer.gen_dts(
             clk_hz=1,
             initrd_range=None,
@@ -702,7 +971,7 @@ def test_dot4_device_tree_is_default_on(
             board=board,
             vector=True,
             vlen=vlen,
-            zvqdotq=zvqdotq,
+            dot4=dot4,
         )
         dtb = packer.compile_dtb(dts, tmp_path, "dtc")
         cpu = packer.fdt_nodes(dtb)[("", "cpus", "cpu@0")]
@@ -738,7 +1007,7 @@ def test_dot4_requires_vector(board: str, capsys: pytest.CaptureFixture[str]) ->
         vector=False,
     )
     assert "zvdot4a8i" not in scalar and "zvqdotq" not in scalar
-    error = "--zvqdotq requires a vector device tree"
+    error = "--zvdot4a8i requires a vector device tree"
     with pytest.raises(ValueError, match=error):
         packer.gen_dts(
             clk_hz=1,
@@ -747,9 +1016,9 @@ def test_dot4_requires_vector(board: str, capsys: pytest.CaptureFixture[str]) ->
             model="t",
             board=board,
             vector=False,
-            zvqdotq=True,
+            dot4=True,
         )
-    for flag in ("--zvqdotq", "--zvdot4a8i"):
+    for flag in ("--zvdot4a8i", "--zvqdotq"):
         args = ["--board", board, flag]
         if board == "x3":
             args.append("--no-vector")
@@ -759,6 +1028,20 @@ def test_dot4_requires_vector(board: str, capsys: pytest.CaptureFixture[str]) ->
         assert error in capsys.readouterr().err
 
 
+def test_dot4_help_lists_current_flags_first(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Put the current option names before their compatibility aliases."""
+    packer = _load_module(SBI_PACKER)
+    with pytest.raises(SystemExit) as stopped:
+        packer.parse_args(["--help"])
+    assert stopped.value.code == 0
+    assert (
+        "--zvdot4a8i, --no-zvdot4a8i, --zvqdotq, --no-zvqdotq"
+        in capsys.readouterr().out
+    )
+
+
 def test_dot4_build_switch(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -766,18 +1049,100 @@ def test_dot4_build_switch(
     packer = _load_module(SBI_PACKER)
     args = ["--firmware", "fw", "--payload", "img"]
     monkeypatch.setenv("FROST_VECTOR_DOT4", "0")
-    with pytest.raises(ValueError, match="contradicts FROST_VECTOR_DOT4=0"):
-        packer.gen_dts(
-            clk_hz=1, initrd_range=None, bootargs="", model="t", zvqdotq=True
-        )
-    with pytest.raises(SystemExit):
-        packer.parse_args([*args, "--zvqdotq"])
-    assert "contradicts FROST_VECTOR_DOT4=0" in capsys.readouterr().err
-    assert packer.parse_args([*args, "--no-zvqdotq"]).zvqdotq is False
+    error = "--zvdot4a8i contradicts FROST_VECTOR_DOT4=0"
+    with pytest.raises(ValueError, match=error):
+        packer.gen_dts(clk_hz=1, initrd_range=None, bootargs="", model="t", dot4=True)
+    for flag in ("--zvdot4a8i", "--zvqdotq"):
+        with pytest.raises(SystemExit) as stopped:
+            packer.parse_args([*args, flag])
+        assert stopped.value.code == 2
+        assert error in capsys.readouterr().err
+    for flag in ("--no-zvdot4a8i", "--no-zvqdotq"):
+        assert packer.parse_args([*args, flag]).dot4 is False
     monkeypatch.setenv("FROST_VECTOR_DOT4", "yes")
     with pytest.raises(SystemExit):
         packer.parse_args(args)
     assert "FROST_VECTOR_DOT4 must be 0 or 1" in capsys.readouterr().err
+
+
+def test_matrix_isa_per_hart_property(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Match both ISA properties against the hardware and the publication policy."""
+    packer = _load_module(SBI_PACKER)
+    matrix = {
+        "zvvi16i32mm",
+        "zvvi8i32mm",
+        "zvvi4i32mm",
+        "zvvbf16fp32mm",
+        "zvvmtls",
+        "zvvmttls",
+    }
+    assert set(packer.ZVVM_EXTENSIONS) == matrix
+    fw = tmp_path / "fw"
+    image = tmp_path / "Image"
+    fw.write_bytes(b"fw")
+    image.write_bytes(_linux_image(packer, 0x400000))
+    monkeypatch.setattr(packer, "write_images", lambda *args: 0)
+
+    def pack(name: str, *args: str) -> Path:
+        out = tmp_path / name
+        assert (
+            packer.main(
+                [
+                    "--firmware",
+                    str(fw),
+                    "--payload",
+                    str(image),
+                    "--out",
+                    str(out),
+                    *args,
+                ]
+            )
+            == 0
+        )
+        return out / "frost.dtb"
+
+    full = pack("default")
+    enabled = full.read_bytes()
+    for token in matrix:
+        assert token.encode() + b"\0" in enabled and b"_" + token.encode() in enabled
+    assert pack("explicit", "--zvvm").read_bytes() == enabled
+    hidden = pack("hidden", "--no-zvvm")
+    disabled = hidden.read_bytes()
+    assert not any(name.encode() in disabled for name in matrix)
+    assert pack("hidden-auto", "--dtb", str(hidden)).read_bytes() == disabled
+    with pytest.raises(ValueError, match="does not match --no-zvvm"):
+        pack("wrong-off", "--dtb", str(full), "--no-zvvm")
+    with pytest.raises(ValueError, match="does not match --zvvm"):
+        pack("wrong-on", "--dtb", str(hidden), "--zvvm")
+
+    def edit(name: str, old: str, new: str) -> str:
+        text = full.with_suffix(".dts").read_text()
+        assert text.count(old) == 1
+        dest = tmp_path / name
+        dest.mkdir()
+        packer.compile_dtb(text.replace(old, new), dest, "dtc")
+        return str(dest / "frost.dtb")
+
+    for name, old in (("legacy", "_zvvmtls"), ("list", '"zvvmtls"')):
+        supplied = edit(name, old, old.replace("zvvmtls", "xother"))
+        with pytest.raises(ValueError, match="properties disagree"):
+            pack("partial-" + name, "--dtb", supplied)
+    versioned = edit("version", "_zvvmtls", "_zvvmtls0p9")
+    pack("version-on", "--zvvm", "--dtb", versioned)
+    monkeypatch.setenv("FROST_VECTOR_ZVVM_TILE", "0")
+    some = pack("partial").read_bytes()
+    for token in matrix:
+        assert (token.encode() in some) == (token not in {"zvvmtls", "zvvmttls"})
+    with pytest.raises(ValueError, match="disabled Zvvm"):
+        pack("version-off", "--dtb", versioned)
+    with pytest.raises(SystemExit):
+        pack("force", "--zvvm")
+    monkeypatch.setenv("FROST_LINUX_ZVVM", "0")
+    assert pack("policy").read_bytes() == disabled
+    with pytest.raises(SystemExit):
+        pack("conflict", "--zvvm")
 
 
 def test_packer_dot4_flags_with_supplied_dtb(
@@ -800,22 +1165,22 @@ def test_packer_dot4_flags_with_supplied_dtb(
 
     default = pack("default")
     enabled = default.read_bytes()
-    assert b"zvqdotq\0" in enabled and b"zvdot4a8i\0" in enabled
-    assert pack("on", "--zvqdotq").read_bytes() == enabled
-    assert pack("on-alias", "--zvdot4a8i").read_bytes() == enabled
-    plain = pack("off", "--no-zvqdotq")
+    assert b"zvdot4a8i\0" in enabled and b"zvqdotq\0" in enabled
+    assert pack("on", "--zvdot4a8i").read_bytes() == enabled
+    assert pack("on-alias", "--zvqdotq").read_bytes() == enabled
+    plain = pack("off", "--no-zvdot4a8i")
     disabled = plain.read_bytes()
-    assert b"zvqdotq" not in disabled and b"zvdot4a8i" not in disabled
-    assert pack("off-alias", "--no-zvdot4a8i").read_bytes() == disabled
+    assert b"zvdot4a8i" not in disabled and b"zvqdotq" not in disabled
+    assert pack("off-alias", "--no-zvqdotq").read_bytes() == disabled
     assert pack("auto", "--dtb", str(default)).read_bytes() == enabled
     assert pack("auto-off", "--dtb", str(plain)).read_bytes() == disabled
-    assert pack("match", "--dtb", str(default), "--zvqdotq").read_bytes() == enabled
-    match_off = pack("match-off", "--dtb", str(plain), "--no-zvqdotq")
+    assert pack("match", "--dtb", str(default), "--zvdot4a8i").read_bytes() == enabled
+    match_off = pack("match-off", "--dtb", str(plain), "--no-zvdot4a8i")
     assert match_off.read_bytes() == disabled
-    with pytest.raises(ValueError, match="does not match --no-zvqdotq"):
-        pack("wrong-off", "--dtb", str(default), "--no-zvqdotq")
-    with pytest.raises(ValueError, match="does not match --zvqdotq"):
-        pack("wrong-on", "--dtb", str(plain), "--zvqdotq")
+    with pytest.raises(ValueError, match="does not match --no-zvdot4a8i"):
+        pack("wrong-off", "--dtb", str(default), "--no-zvdot4a8i")
+    with pytest.raises(ValueError, match="does not match --zvdot4a8i"):
+        pack("wrong-on", "--dtb", str(plain), "--zvdot4a8i")
 
     def supplied(name: str, *edits: tuple[str, str], base: Path = default) -> str:
         dts = base.with_suffix(".dts").read_text()
@@ -827,31 +1192,31 @@ def test_packer_dot4_flags_with_supplied_dtb(
         return str(tmp_path / name / "frost.dtb")
 
     # Either name is a claim.
-    for kept, dropped in (("zvqdotq", "zvdot4a8i"), ("zvdot4a8i", "zvqdotq")):
+    for kept, dropped in (("zvdot4a8i", "zvqdotq"), ("zvqdotq", "zvdot4a8i")):
         one = supplied(f"only-{kept}", (f"_{dropped}", ""), (f'"{dropped}"', '"x"'))
-        pack(f"only-{kept}-on", "--dtb", one, "--zvqdotq")
-        with pytest.raises(ValueError, match="does not match --no-zvqdotq"):
-            pack(f"only-{kept}-off", "--dtb", one, "--no-zvqdotq")
+        pack(f"only-{kept}-on", "--dtb", one, "--zvdot4a8i")
+        with pytest.raises(ValueError, match="does not match --no-zvdot4a8i"):
+            pack(f"only-{kept}-off", "--dtb", one, "--no-zvdot4a8i")
 
     # A claim in riscv,isa must not hide an omission in riscv,isa-extensions.
     mixed = supplied("mixed", ('"zvqdotq"', '"x"'), ('"zvdot4a8i"', '"y"'))
     with pytest.raises(ValueError, match="riscv,isa-extensions does not match"):
-        pack("mixed-on", "--dtb", mixed, "--zvqdotq")
+        pack("mixed-on", "--dtb", mixed, "--zvdot4a8i")
     with pytest.raises(ValueError, match="riscv,isa does not match"):
-        pack("mixed-off", "--dtb", mixed, "--no-zvqdotq")
+        pack("mixed-off", "--dtb", mixed, "--no-zvdot4a8i")
 
     # A versioned name in riscv,isa alone is a claim.
     versioned = supplied("versioned", ("_zvbc_", "_zvbc_zvdot4a8i0p7_"), base=plain)
-    with pytest.raises(ValueError, match="riscv,isa does not match --no-zvqdotq"):
-        pack("versioned-off", "--dtb", versioned, "--no-zvqdotq")
+    with pytest.raises(ValueError, match="riscv,isa does not match --no-zvdot4a8i"):
+        pack("versioned-off", "--dtb", versioned, "--no-zvdot4a8i")
 
     # FROST_VECTOR_DOT4=0 omits both names and rejects a tree that lists them.
     monkeypatch.setenv("FROST_VECTOR_DOT4", "0")
     assert pack("switch").read_bytes() == disabled
     assert pack("switch-plain", "--dtb", str(plain)).read_bytes() == disabled
-    with pytest.raises(ValueError, match="advertises disabled Zvqdotq"):
+    with pytest.raises(ValueError, match="advertises disabled Zvdot4a8i"):
         pack("switch-claim", "--dtb", str(default))
-    with pytest.raises(ValueError, match="riscv,isa advertises disabled Zvqdotq"):
+    with pytest.raises(ValueError, match="riscv,isa advertises disabled Zvdot4a8i"):
         pack("switch-versioned", "--dtb", versioned)
     with pytest.raises(ValueError, match="contradicts FROST_VECTOR_DOT4=0"):
         packer.validate_platform_dtb(
@@ -862,7 +1227,7 @@ def test_packer_dot4_flags_with_supplied_dtb(
             clk_hz=packer.X3_CLK_HZ,
             mem_limit=packer.MEM_SIZE,
             source="t",
-            zvqdotq=True,
+            dot4=True,
         )
 
 
@@ -961,7 +1326,7 @@ def test_dot4_claim_in_one_isa_property(
         initrd_range=None,
         bootargs="",
         model="t",
-        zvqdotq=False,
+        dot4=False,
     )
     assert plain.count(old) == 1
     edited = plain.replace(old, new)
@@ -974,7 +1339,7 @@ def test_dot4_claim_in_one_isa_property(
     paired = edited.replace(*other)
     assert paired != edited
 
-    def check(dts: str, zvqdotq: bool | None = None) -> None:
+    def check(dts: str, dot4: bool | None = None) -> None:
         packer.validate_platform_dtb(
             packer.compile_dtb(dts, tmp_path, "dtc"),
             board="x3",
@@ -983,21 +1348,21 @@ def test_dot4_claim_in_one_isa_property(
             clk_hz=packer.X3_CLK_HZ,
             mem_limit=packer.MEM_SIZE,
             source="t",
-            zvqdotq=zvqdotq,
+            dot4=dot4,
         )
 
     check(edited)
     if claims:
         check(paired, True)
-        with pytest.raises(ValueError, match=f"{prop} does not match --no-zvqdotq"):
+        with pytest.raises(ValueError, match=f"{prop} does not match --no-zvdot4a8i"):
             check(edited, False)
     else:
         check(edited, False)
-        with pytest.raises(ValueError, match=f"{prop} does not match --zvqdotq"):
+        with pytest.raises(ValueError, match=f"{prop} does not match --zvdot4a8i"):
             check(paired, True)
     monkeypatch.setenv("FROST_VECTOR_DOT4", "0")
     if claims:
-        with pytest.raises(ValueError, match=f"{prop} advertises disabled Zvqdotq"):
+        with pytest.raises(ValueError, match=f"{prop} advertises disabled Zvdot4a8i"):
             check(edited)
     else:
         check(edited)
@@ -1071,21 +1436,21 @@ def test_implicit_bf16_rolling_matches_explicit(
     props = packer.fdt_cpu_isa_info(dtb)["properties"]
     assert set(props) == {"riscv,isa", "riscv,isa-extensions"}
     for tokens in props.values():
-        assert set(packer.BF16_EXTENSIONS).isdisjoint(tokens)
+        assert set(packer.BF16_EXTENSIONS).issubset(tokens)
     monkeypatch.setenv("FROST_VECTOR_BF16_ROLLING", "0")
-    assert implicit != tree()
+    assert implicit == tree()
 
 
 @pytest.mark.parametrize("rolling", ["0", "1"])
 def test_bf16_device_tree(monkeypatch: pytest.MonkeyPatch, rolling: str) -> None:
-    """Both ISA properties publish qualified BF16 tokens and withhold rolling."""
+    """Both ISA properties list BF16 with either read schedule and Zvfh off."""
     for name in ("FROST_ZFBFMIN", "FROST_VECTOR_ZVFBFMIN", "FROST_VECTOR_ZVFBFWMA"):
         monkeypatch.setenv(name, "1")
     monkeypatch.setenv("FROST_VECTOR_BF16_ROLLING", rolling)
     monkeypatch.setenv("FROST_VECTOR_ZVFH", "0")
     packer = _load_module(SBI_PACKER)
     dts = packer.gen_dts(
-        clk_hz=162_500_000,
+        clk_hz=100_000_000,
         initrd_range=None,
         bootargs="",
         model="test",
@@ -1099,17 +1464,14 @@ def test_bf16_device_tree(monkeypatch: pytest.MonkeyPatch, rolling: str) -> None
     for tokens in (isa[1].split("_"), re.findall(r'"([^"]+)"', extensions[1])):
         assert {"zfh", "zfhmin", "zvfhmin"}.issubset(tokens)
         assert "zvfh" not in tokens
-        if rolling == "0":
-            assert bf16.issubset(tokens)
-        else:
-            assert bf16.isdisjoint(tokens)
+        assert bf16.issubset(tokens)
 
     # Explicit opt-out strips all BF16 tokens from both ISA properties.
     for name in ("FROST_ZFBFMIN", "FROST_VECTOR_ZVFBFMIN", "FROST_VECTOR_ZVFBFWMA"):
         monkeypatch.setenv(name, "0")
     monkeypatch.setenv("FROST_VECTOR_BF16_ROLLING", "0")
     dts_off = packer.gen_dts(
-        clk_hz=162_500_000,
+        clk_hz=100_000_000,
         initrd_range=None,
         bootargs="",
         model="test",
@@ -1208,8 +1570,6 @@ def test_vcu118_metadata_per_property_isa_view(
         "FROST_VECTOR_ZVFH",
     ):
         monkeypatch.delenv(name, raising=False)
-    # Check omissions on the publishable profile.
-    monkeypatch.setenv("FROST_VECTOR_BF16_ROLLING", "0")
     packer = _load_module(SBI_PACKER)
     meta = _load_module(REPO_ROOT / "fpga/common/vcu118_metadata.py")
     base_dts = packer.gen_dts(
@@ -1274,8 +1634,6 @@ def test_supplied_dtb_bf16_checked_per_property(
         "FROST_VECTOR_ZVFH",
     ):
         monkeypatch.delenv(name, raising=False)
-    # Check omissions on the publishable profile.
-    monkeypatch.setenv("FROST_VECTOR_BF16_ROLLING", "0")
     packer = _load_module(SBI_PACKER)
     monkeypatch.setattr(packer, "build_shim", lambda *args: b"\x13\x00\x00\x00")
     monkeypatch.setattr(packer, "write_images", lambda *args: 0)
@@ -1332,38 +1690,34 @@ def test_supplied_dtb_bf16_checked_per_property(
         == 0
     )
 
-    # Deleting any published BF16 token from either property alone must fail.
+    # Deleting any published BF16 token from either property must fail at the CLI.
     published = ("zfbfmin", "zvfbfmin", "zvfbfwma") if vector else ("zfbfmin",)
     for ext in published:
         for prop in ("riscv,isa-extensions", "riscv,isa"):
-            mutated = _strip_dts_isa_token(base_dts, prop, ext)
+            bad_path = tmp_path / f"drop_{ext}_{prop}.dtb"
+            changed_dts = _strip_dts_isa_token(base_dts, prop, ext)
+            bad_path.write_bytes(packer.compile_dtb(changed_dts, tmp_path, "dtc"))
             with pytest.raises(
                 ValueError,
                 match=f"DTB {prop} BF16 extensions disagree with the qualified build",
             ):
-                validate(mutated)
-        # Also verify end-to-end CLI rejection when riscv,isa-extensions drops ext.
-        bad_path = tmp_path / f"drop_{ext}.dtb"
-        bad_path.write_bytes(
-            packer.compile_dtb(
-                _strip_dts_isa_token(base_dts, "riscv,isa-extensions", ext),
-                tmp_path,
-                "dtc",
-            )
+                packer.main(
+                    [
+                        *cli_base,
+                        "--dtb",
+                        str(bad_path),
+                        "--out",
+                        str(tmp_path / f"out_bad_{ext}_{prop}"),
+                    ]
+                )
+
+    # The legacy ISA string accepts version suffixes on extension tokens.
+    for ext in (*published, *(("zvfh",) if vector else ())):
+        versioned_isa, count = re.subn(
+            rf'(?<=_){ext}(?=_|")', f"{ext}1p0", base_dts, count=1
         )
-        with pytest.raises(
-            ValueError,
-            match="DTB riscv,isa-extensions BF16 extensions disagree with the qualified build",
-        ):
-            packer.main(
-                [
-                    *cli_base,
-                    "--dtb",
-                    str(bad_path),
-                    "--out",
-                    str(tmp_path / f"out_bad_{ext}"),
-                ]
-            )
+        assert count == 1, ext
+        validate(versioned_isa)
 
     # Single-property DTBs still pass when complete and fail when missing a BF16 token.
     check_ext = "zvfbfwma" if vector else "zfbfmin"
@@ -1394,10 +1748,7 @@ def test_supplied_dtb_bf16_checked_per_property(
         )
         validate(no_dot4)
 
-        # Versioned BF16 token in riscv,isa parses normally; riscv,isa-extensions stays exact.
-        versioned_isa = base_dts.replace("_zvfbfwma_", "_zvfbfwma1p0_", 1)
-        assert versioned_isa != base_dts
-        validate(versioned_isa)
+        # The extension list requires the exact BF16 token.
         versioned_ext = base_dts.replace('"zvfbfwma"', '"zvfbfwma1p0"', 1)
         assert versioned_ext != base_dts
         with pytest.raises(
@@ -1479,20 +1830,21 @@ def test_supplied_dtb_non_bf16_partial_rolling_and_disabled_zvfh_per_property(
         ):
             check_scalar_off(_add_dts_isa_token(scalar_off_dts, prop, "zfbfmin"))
 
-    # 3. Rolling BF16 (unpublished): any BF16 token in one property alone fails.
+    # 3. Read-ahead requires the same tokens in both properties.
     set_env(FROST_VECTOR_BF16_ROLLING="1")
     rolling_dts, check_rolling = make_and_check(
         board="x3", vector=True, clk_hz=packer.X3_CLK_HZ
     )
-    for prop in ("riscv,isa", "riscv,isa-extensions"):
-        with pytest.raises(
-            ValueError,
-            match=f"DTB {prop} BF16 extensions disagree with the qualified build",
-        ):
-            check_rolling(_add_dts_isa_token(rolling_dts, prop, "zvfbfwma"))
+    for ext in ("zfbfmin", "zvfbfmin", "zvfbfwma"):
+        for prop in ("riscv,isa", "riscv,isa-extensions"):
+            with pytest.raises(
+                ValueError,
+                match=f"DTB {prop} BF16 extensions disagree with the qualified build",
+            ):
+                check_rolling(_strip_dts_isa_token(rolling_dts, prop, ext))
 
     # 4. Partial qualified BF16 (minima only, no MAC): single-property overclaim or drop fails.
-    set_env(FROST_VECTOR_ZVFBFWMA="0", FROST_VECTOR_BF16_ROLLING="0")
+    set_env(FROST_VECTOR_ZVFBFWMA="0")
     minima_dts, check_minima = make_and_check(
         board="x3", vector=True, clk_hz=packer.X3_CLK_HZ
     )
@@ -1523,7 +1875,7 @@ def test_vcu118_vector_device_tree_names_zvl_up_to_vlen(vlen: int) -> None:
     """VLEN selects both the Zvl*b names and the BF16 read schedule."""
     packer = _load_module(SBI_PACKER)
     dts = packer.gen_dts(
-        clk_hz=162_500_000,
+        clk_hz=100_000_000,
         initrd_range=None,
         bootargs="",
         model="frost",
@@ -1542,10 +1894,7 @@ def test_vcu118_vector_device_tree_names_zvl_up_to_vlen(vlen: int) -> None:
         for ext in packer.X3_ISA_STRING.split("_")
         if not re.fullmatch(r"zvl\d+b", ext)
     ]
-    if vlen != 256:
-        # These widths use the non-rolling profile.
-        assert set(packer.BF16_EXTENSIONS) <= set(plain)
-        plain = [ext for ext in plain if ext not in packer.BF16_EXTENSIONS]
+    assert set(packer.BF16_EXTENSIONS) <= set(plain)
     assert plain == base
     if vlen == 256:
         assert isa == packer.X3_ISA_STRING
@@ -1558,7 +1907,8 @@ def test_vcu118_vector_device_tree_names_zvl_up_to_vlen(vlen: int) -> None:
         (["--clk", "100000000"], 100_000_000),
         (["--clk", "2000000", "--simulation"], 2_000_000),
         (["--clk", "2000000"], "100000000 or 200000000 Hz (got 2000000)"),
-        (["--vector", "--clk", "100000000"], "162500000 Hz (got 100000000)"),
+        (["--vector", "--clk", "100000000"], 100_000_000),
+        (["--vector", "--clk", "162500000"], "100000000 Hz (got 162500000)"),
     ],
 )
 def test_packer_vcu118_clock(
@@ -1578,8 +1928,8 @@ def test_packer_vcu118_clock(
 @pytest.mark.parametrize(
     "argv,expected_err",
     [
-        (["--board", "x3", "--vlen", "512"], "x3 vector length is fixed at 256 bits"),
-        (["--board", "x3", "--vlen", "128"], "x3 vector length is fixed at 256 bits"),
+        (["--board", "x3", "--vlen", "512"], "X3 vector device trees require VLEN 256"),
+        (["--board", "x3", "--vlen", "128"], "X3 vector device trees require VLEN 256"),
         (
             ["--board", "vcu118", "--vlen", "128"],
             "--vlen requires a vector device tree",
@@ -1614,7 +1964,7 @@ def test_packer_rejects_invalid_vlen_combinations(
         ),
         (
             ["--board", "vcu118", "--vector", "--clk", "125000000"],
-            "requires a CPU clock of 162500000 Hz",
+            "requires a CPU clock of 100000000 Hz",
         ),
         (
             ["--board", "vcu118", "--rvy-hybrid", "--mem-size", "0x80000000"],
@@ -1761,7 +2111,7 @@ def test_packer_validates_vlen_with_custom_dtb(tmp_path: Path) -> None:
         sub = tmp_path / f"dtb_{tag}"
         sub.mkdir()
         dts = packer.gen_dts(
-            clk_hz=162_500_000,
+            clk_hz=100_000_000,
             initrd_range=None,
             bootargs=packer.DEFAULT_BOOTARGS,
             model=f"test-{tag}",
@@ -1830,6 +2180,38 @@ def test_dtb_without_board_compatible_names_one_platform(
         check(other)
 
 
+@pytest.mark.parametrize("isa_property", ["riscv,isa", "riscv,isa-extensions"])
+def test_legacy_x3_dtb_requires_svpbmt_agreement(
+    tmp_path: Path, isa_property: str
+) -> None:
+    """Svpbmt identifies an unnamed X3 with one ISA property or two that agree."""
+    packer = _load_module(SBI_PACKER)
+    clock = 162_500_000
+    tree = packer.gen_dts(
+        clk_hz=clock, initrd_range=None, bootargs="", model="t", board="x3"
+    ).replace('"frost,x3", ', "")
+    match = re.search(rf"(?m)^[ \t]*{isa_property} = [^;]+;\n", tree)
+    assert match is not None
+    prop = match[0]
+    without_svpbmt = re.sub(r',\s+"svpbmt"', "", prop.replace("_svpbmt", ""))
+    assert prop != without_svpbmt
+
+    def validate(text: str) -> int:
+        return packer.validate_platform_dtb(
+            packer.compile_dtb(text, tmp_path, "dtc"),
+            board="x3",
+            vector=True,
+            vlen=256,
+            clk_hz=clock,
+            mem_limit=packer.MEM_SIZE,
+            source="t.dtb",
+        )
+
+    assert validate(tree.replace(prop, "")) == packer.MEM_SIZE
+    with pytest.raises(ValueError, match="ISA properties disagree on Svpbmt"):
+        validate(tree.replace(prop, without_svpbmt))
+
+
 @pytest.mark.parametrize("problem", ["board", "timebase", "nic-clock"])
 def test_supplied_dtb_must_match_the_selected_platform(
     tmp_path: Path,
@@ -1840,7 +2222,7 @@ def test_supplied_dtb_must_match_the_selected_platform(
     """Reject foreign platform, timer or NIC data at both packaging entry points."""
     packer = _load_module(SBI_PACKER)
     tree = packer.gen_dts(
-        clk_hz=162_500_000,
+        clk_hz=100_000_000,
         initrd_range=None,
         bootargs="",
         model="foreign",
@@ -1849,7 +2231,7 @@ def test_supplied_dtb_must_match_the_selected_platform(
     )
     if problem == "timebase":
         tree = tree.replace(
-            "timebase-frequency = <162500000>", "timebase-frequency = <200000000>"
+            "timebase-frequency = <100000000>", "timebase-frequency = <200000000>"
         )
     elif problem == "nic-clock":
         node, separator, tail = tree.partition("ethernet@40030000")
@@ -1858,7 +2240,7 @@ def test_supplied_dtb_must_match_the_selected_platform(
             node
             + separator
             + tail.replace(
-                "clock-frequency = <162500000>", "clock-frequency = <200000000>", 1
+                "clock-frequency = <100000000>", "clock-frequency = <200000000>", 1
             )
         )
     dtb = tmp_path / "frost.dtb"
@@ -1931,7 +2313,7 @@ def test_dtb_verifies_only_enabled_hart_zero(
     ).verify_dtb_vector_config
     vector = problem == "disabled-hart"
     tree = packer.gen_dts(
-        clk_hz=162_500_000 if vector else 200_000_000,
+        clk_hz=100_000_000 if vector else 200_000_000,
         initrd_range=None,
         bootargs="",
         model="hart-test",
@@ -2000,7 +2382,7 @@ def test_prebuilt_uses_dtb_at_shim_address(
     trees = {
         vlen: packer.compile_dtb(
             packer.gen_dts(
-                clk_hz=162_500_000,
+                clk_hz=100_000_000,
                 bootargs="",
                 initrd_range=None,
                 model="test",
@@ -2059,7 +2441,7 @@ def test_prebuilt_uses_dtb_at_shim_address(
 def test_loader_rejects_vector_clock_when_vector_flag_is_omitted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Treat the omitted vector flag as a scalar selection for clock checks."""
+    """Reject a vector-only clock when an omitted vector flag selects scalar."""
     loader = _load_script("clock_check_loader", LOADER)
     monkeypatch.setattr(loader, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(loader, "_linux_boot_preflight", lambda: None)
@@ -2068,7 +2450,7 @@ def test_loader_rejects_vector_clock_when_vector_flag_is_omitted(
         "compile_app_for_board",
         lambda *a, **kw: pytest.fail("unexpected build"),
     )
-    monkeypatch.setenv("FROST_CPU_CLK_HZ", "162500000")
+    monkeypatch.setenv("FROST_CPU_CLK_HZ", "125000000")
     monkeypatch.setattr(
         sys,
         "argv",
@@ -2082,7 +2464,7 @@ def test_loader_rejects_vector_clock_when_vector_flag_is_omitted(
 def test_gen_dts_rejects_invalid_vlen_combinations() -> None:
     """gen_dts enforces board/vector applicability for VLEN."""
     packer = _load_module(SBI_PACKER)
-    with pytest.raises(ValueError, match="fixed at 256 bits"):
+    with pytest.raises(ValueError, match="X3 vector device trees require VLEN 256"):
         packer.gen_dts(
             clk_hz=300_000_000,
             initrd_range=None,
@@ -2123,7 +2505,7 @@ def test_vcu118_vector_device_tree_and_packer_settings(tmp_path: Path) -> None:
         assert "_svpbmt" in isa_str
         zv_slice = tuple(ext for ext in ext_tokens if ext.startswith("zv"))
         assert zv_slice == packer.X3_VECTOR_EXTENSIONS
-        assert len(zv_slice) == 24
+        assert len(zv_slice) == 32
         zv_binding = [ext for ext in zv_slice if not ext.startswith("zvl")]
         assert zv_binding == sorted(zv_binding)
         assert ext_tokens[ext_tokens.index("zkt") + 1] == "zvbb"
@@ -2131,8 +2513,12 @@ def test_vcu118_vector_device_tree_and_packer_settings(tmp_path: Path) -> None:
         assert not (unimplemented_zv & set(ext_tokens))
 
     # 1. Generated DTB for VCU118 --vector vs default scalar.
+    vector_args = packer.parse_args(
+        ["--firmware", "fw", "--payload", "img", "--board", "vcu118", "--vector"]
+    )
+    assert vector_args.vector is True
     vec_dts = packer.gen_dts(
-        clk_hz=162_500_000,
+        clk_hz=vector_args.clk,
         initrd_range=None,
         bootargs="",
         model="t",
@@ -2172,7 +2558,7 @@ def test_vcu118_vector_device_tree_and_packer_settings(tmp_path: Path) -> None:
             capture_output=True,
             text=True,
         ).stdout.strip()
-        assert int(val) == 162_500_000
+        assert int(val) == vector_args.clk
 
     # Packer CLI --vector / --no-vector parsing.
     assert (
@@ -2195,9 +2581,6 @@ def test_vcu118_vector_device_tree_and_packer_settings(tmp_path: Path) -> None:
     )
 
     # 2. Flash/TFTP DTS for opt-in VCU118 vector build.
-    vec_flash_dts = (
-        REPO_ROOT / "boards/vcu118/dts/frost_vcu118_vector.dts"
-    ).read_text()
     vec_flash_dtb = tmp_path / "frost_vector.dtb"
     subprocess.run(
         [
@@ -2249,8 +2632,7 @@ def test_vcu118_vector_device_tree_and_packer_settings(tmp_path: Path) -> None:
             capture_output=True,
             text=True,
         ).stdout.strip()
-        assert int(val) == 162_500_000
-    assert "200000000" not in vec_flash_dts
+        assert int(val) == vector_args.clk
 
     # 3. sw/apps/linux_boot/Makefile forwards FROST_LINUX_VECTOR to frost_boot_image.py.
     fake_image = tmp_path / "fake_image"
@@ -2258,106 +2640,173 @@ def test_vcu118_vector_device_tree_and_packer_settings(tmp_path: Path) -> None:
     fake_fw = tmp_path / "fake_fw"
     for stub in (fake_image, fake_initrd, fake_fw):
         stub.touch()
+
+    def dry_run(
+        vector_setting: str | None, vlen_setting: str | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        overrides = {
+            "FROST_LINUX_BOARD": "vcu118",
+            "FROST_LINUX_VECTOR": vector_setting,
+            "FROST_LINUX_VLEN": vlen_setting,
+        }
+        env = {key: value for key, value in os.environ.items() if key not in overrides}
+        env.update(
+            {key: value for key, value in overrides.items() if value is not None}
+        )
+        return subprocess.run(
+            [
+                "make",
+                "-s",
+                "-n",
+                "-B",
+                "-o",
+                str(fake_image),
+                "-o",
+                str(fake_initrd),
+                "-o",
+                str(fake_fw),
+                "-f",
+                str(APPS / "linux_boot" / "Makefile"),
+                f"FROST_ROOT={REPO_ROOT}",
+                f"FROST_LINUX_KERNEL={fake_image}",
+                f"FROST_LINUX_INITRD={fake_initrd}",
+                f"FW_JUMP={fake_fw}",
+                "sw_ddr.mem",
+            ],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+    def pack_command(preview: str) -> str:
+        commands = [
+            line
+            for line in preview.replace("\\\n", "").splitlines()
+            if re.search(r'\bpython3\s+"[^"]*/frost_boot_image\.py"', line)
+        ]
+        assert len(commands) == 1, commands
+        return commands[0]
+
     for setting, expected_flag in (
         (None, None),
         ("0", "--no-vector"),
         ("1", "--vector"),
         ("2", "ERROR"),
     ):
-        env = {
-            k: v
-            for k, v in os.environ.items()
-            if k not in ("FROST_LINUX_VECTOR", "FROST_LINUX_BOARD")
-        }
-        env["FROST_LINUX_BOARD"] = "vcu118"
-        if setting is not None:
-            env["FROST_LINUX_VECTOR"] = setting
-        result = subprocess.run(
-            [
-                "make",
-                "-s",
-                "-n",
-                "-B",
-                "-o",
-                str(fake_image),
-                "-o",
-                str(fake_initrd),
-                "-o",
-                str(fake_fw),
-                "-f",
-                str(APPS / "linux_boot" / "Makefile"),
-                f"FROST_LINUX_KERNEL={fake_image}",
-                f"FROST_LINUX_INITRD={fake_initrd}",
-                f"FW_JUMP={fake_fw}",
-                "sw_ddr.mem",
-            ],
-            cwd=APPS / "linux_boot",
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
+        result = dry_run(setting)
         if expected_flag == "ERROR":
             assert result.returncode != 0
             assert "FROST_LINUX_VECTOR must be 0 or 1" in result.stderr
         else:
             assert result.returncode == 0, result.stderr
+            command = pack_command(result.stdout)
             if expected_flag is None:
-                assert "--vector" not in result.stdout
-                assert "--no-vector" not in result.stdout
+                assert "--vector" not in command
+                assert "--no-vector" not in command
             else:
-                assert expected_flag in result.stdout
+                assert expected_flag in command
 
-    # 4. The Makefile forwards FROST_LINUX_VLEN (build.py --vlen) as the packer's --vlen.
+    # 4. FROST_LINUX_VLEN reaches the packer as --vlen.
     for vlen_setting, expected_vlen in (
         (None, None),
         ("128", "--vlen 128"),
         ("512", "--vlen 512"),
         ("64", "ERROR"),
     ):
-        env = {
-            k: v
-            for k, v in os.environ.items()
-            if k not in ("FROST_LINUX_VECTOR", "FROST_LINUX_BOARD", "FROST_LINUX_VLEN")
-        }
-        env["FROST_LINUX_BOARD"] = "vcu118"
-        env["FROST_LINUX_VECTOR"] = "1"
-        if vlen_setting is not None:
-            env["FROST_LINUX_VLEN"] = vlen_setting
-        result = subprocess.run(
-            [
-                "make",
-                "-s",
-                "-n",
-                "-B",
-                "-o",
-                str(fake_image),
-                "-o",
-                str(fake_initrd),
-                "-o",
-                str(fake_fw),
-                "-f",
-                str(APPS / "linux_boot" / "Makefile"),
-                f"FROST_LINUX_KERNEL={fake_image}",
-                f"FROST_LINUX_INITRD={fake_initrd}",
-                f"FW_JUMP={fake_fw}",
-                "sw_ddr.mem",
-            ],
-            cwd=APPS / "linux_boot",
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
+        result = dry_run("1", vlen_setting)
         if expected_vlen == "ERROR":
             assert result.returncode != 0
             assert "FROST_LINUX_VLEN must be 128, 256 or 512" in result.stderr
         else:
             assert result.returncode == 0, result.stderr
+            command = pack_command(result.stdout)
             if expected_vlen is None:
-                assert "--vlen" not in result.stdout
+                assert "--vlen" not in command
             else:
-                assert expected_vlen in result.stdout
+                assert expected_vlen in command
+
+
+def _app_arches(app: Path) -> set[str]:
+    """Read the effective assembler or compiler flags without rebuilding the app."""
+    commands = subprocess.check_output(
+        ["make", "--no-print-directory", "-Bn", "sw.elf", "VLEN=256"],
+        cwd=app,
+        env={"PATH": os.environ["PATH"]},
+        text=True,
+        timeout=15,
+    )
+    arches = set(re.findall(r"(?:^|\s)-march=(rv64\w+)", commands))
+    assert arches, app
+    return arches
+
+
+def test_vector_app_arches_fit_the_board() -> None:
+    """A target build must stay within the ISA advertised at the same VLEN.
+
+    Spike's reference-only builds can cover additional instructions.
+    """
+    packer = _load_module(SBI_PACKER)
+    extensions = set(packer.vector_length_extensions(packer.X3_ISA_EXTENSIONS, 256))
+    makefiles = sorted(APPS.glob("vec_*/Makefile"))
+    assert makefiles
+    unsupported = {}
+    for makefile in makefiles:
+        for arch in _app_arches(makefile.parent):
+            head, *multi = arch.removeprefix("rv64").split("_")
+            extra = set(head.replace("g", "imafd")).union(multi) - extensions
+            if extra:
+                unsupported[makefile.parent.name, arch] = sorted(extra)
+    assert not unsupported
+
+
+@pytest.mark.parametrize(
+    ("app", "required"),
+    [
+        ("operand_retirement", {"zihpm"}),
+        ("rva23_dma_progress", {"zicntr"}),
+        ("rva23_u_edge", {"zicntr"}),
+        ("rva23_u_exec", {"zicntr", "zihpm"}),
+        ("rva23_u_state", {"zicntr"}),
+        ("vm_retry_test", {"zihpm"}),
+    ],
+)
+def test_counter_app_arches(app: str, required: set[str]) -> None:
+    """Zicsr alone permits CSR instructions without naming the counters read."""
+    for arch in _app_arches(APPS / app):
+        assert required <= set(arch.split("_")), arch
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "rv64imafd_zicsr_zifencei",
+        "rv64imafdc_zicsr_zifencei",
+        "rv64imafd_zicsr_zifencei_zicntr",
+    ],
+)
+def test_linux_stress_arch_includes_time(target: str) -> None:
+    """Add time support to the configured ISA without changing other extensions."""
+    commands = subprocess.check_output(
+        ["make", "--no-print-directory", "-Bnf", "-", "all"],
+        cwd=REPO_ROOT / "linux/buildroot-external/package/frost-stress",
+        input=(
+            f"GCC_TARGET_ARCH = {target}\n"
+            "TARGET_CC = cc\n"
+            "TARGET_CFLAGS = -Os -mabi=lp64d\n"
+            "include frost-stress.mk\n"
+            "all:\n\t$(FROST_STRESS_BUILD_CMDS)\n"
+        ),
+        env={"PATH": os.environ["PATH"]},
+        text=True,
+        timeout=15,
+    )
+    [command] = [line for line in commands.splitlines() if "/frost_stress.c" in line]
+    arches = re.findall(r"-march=(\w+)", command)
+    arch = arches[-1] if arches else target
+    assert arch.split("_").count("zicntr") == 1
+    assert set(arch.split("_")) == set(target.split("_")) | {"zicntr"}
 
 
 def test_advertised_isa_lists_agree() -> None:
@@ -2366,8 +2815,9 @@ def test_advertised_isa_lists_agree() -> None:
     X3 and the opt-in VCU118 vector build also advertise V, its Zve and Zvl
     subsets, and the implemented Zv extensions. The README's V row matches
     the highest Zvl*b entries, the loader and build width lists for VCU118,
-    and the VCU118 build default. Also checks that the predecode Python twin
-    serializes the three Svinval words.
+    and the VCU118 build default. The CPU guide pairs each width with its
+    register size and highest Zvl*b. Also check that the predecode Python
+    twin serializes the three Svinval words.
     """
     packer = _load_module(SBI_PACKER)
     assert packer.ISA_BASE == "rv64i"
@@ -2408,7 +2858,7 @@ def test_advertised_isa_lists_agree() -> None:
         (
             "vcu118-vector-gen",
             packer.gen_dts(
-                clk_hz=162_500_000,
+                clk_hz=100_000_000,
                 initrd_range=None,
                 bootargs="",
                 model="t",
@@ -2470,6 +2920,16 @@ def test_advertised_isa_lists_agree() -> None:
         max_zvl(packer.vector_length_extensions(packer.X3_ISA_EXTENSIONS, vlen))
         for vlen in loader.SUPPORTED_VECTOR_VLENS
     )
+    cpu_guide = (REPO_ROOT / "hw/rtl/cpu_and_mem/cpu/README.md").read_text()
+    register_sizes = re.findall(
+        r"^\|\s*(\d+)\s*\|\s*(\d+)\s*\|\s*`Zvl(\d+)b`\s*\|$", cpu_guide, re.M
+    )
+    assert [(int(bits), int(size), int(zvl)) for bits, size, zvl in register_sizes] == [
+        (vlen, vlen // 8, maximum)
+        for vlen, maximum in zip(
+            fpga_build.VECTOR_VLENS, advertised_vcu118_vlens, strict=True
+        )
+    ]
 
     readme = (REPO_ROOT / "README.md").read_text()
     ext_section = readme.split("### Supported RISC-V Extensions\n", 1)[1].split(
@@ -2480,6 +2940,11 @@ def test_advertised_isa_lists_agree() -> None:
         r"^\|\s*\*\*([^*]+)\*\*\s*\|\s*(.*?)\s*\|$", ext_section, re.M
     ):
         names, desc = match[1], match[2]
+        # The extension table names a compatible former spelling in the description.
+        readme_exts.update(
+            alias.lower()
+            for alias in re.findall(r"\(formerly `([A-Za-z][A-Za-z0-9]*)`\)", desc)
+        )
         for raw_token in names.split(","):
             token = raw_token.strip().lower()
             if token == "rv64i":
@@ -2514,8 +2979,7 @@ def test_advertised_isa_lists_agree() -> None:
                 readme_exts.add(token)
     # Supm is an execution-environment / user-ABI extension supplied by ssnpm
     # rather than a separate device-tree riscv,isa-extensions token.
-    # The RTL supports BF16 but the rolling profile withholds its tokens.
-    readme_non_dt_exts = {"supm", *packer.BF16_EXTENSIONS}
+    readme_non_dt_exts = {"supm"}
     assert readme_non_dt_exts <= readme_exts
     assert not (readme_non_dt_exts & x3_advertised)
     assert readme_exts - readme_non_dt_exts == x3_advertised
@@ -2546,6 +3010,8 @@ def test_advertised_isa_lists_agree() -> None:
     for zv_ext in (
         "Zvbb",
         "Zvbc",
+        "Zvfbfmin",
+        "Zvfbfwma",
         "Zvfh",
         "Zvfhmin",
         "Zvkb",
@@ -2612,15 +3078,15 @@ def test_advertised_isa_lists_agree() -> None:
     }
     # Sail enables Zvkb implicitly via Zvbb, and models V's Zve*/Zvl* subsets
     # and the NIST Zvk* aggregate names without separate toggle entries. It does
-    # not model the packed byte dot products.
-    unmodeled = set(packer.DOT4_EXTENSIONS)
+    # not model packed byte dot products or the matrix extension.
+    unmodeled = set(packer.DOT4_EXTENSIONS) | set(packer.ZVVM_EXTENSIONS)
     assert not sail_v256_enabled & unmodeled
     assert (
         sail_v256_enabled
         | x3_v_implied
         | {"zvkb", "zvkn", "zvknc", "zvkng"}
         | unmodeled
-        == (x3_advertised | set(packer.BF16_EXTENSIONS)) - advertised
+        == x3_advertised - advertised
     )
 
     predecode = _load_module(
@@ -3532,6 +3998,164 @@ def test_uboot_ramdisk_wraps_the_composed_modules(tmp_path: Path) -> None:
     assert not (app / "rootfs.uimg").exists()
 
 
+def test_linux_boot_make_rebuilds_initrd_for_module_overrides(tmp_path: Path) -> None:
+    """Prebuilt module overrides track literal names, digests, errors, and default return."""
+    helper = _load_module(DEBIAN_KERNEL)
+    app = _linux_boot_tree(tmp_path)
+    mkimage = tmp_path / "mkimage"
+    mkimage.write_text(
+        "#!/usr/bin/env python3\n"
+        "from pathlib import Path\nimport sys\n"
+        "Path(sys.argv[-1]).write_bytes(Path(sys.argv[-2]).read_bytes())\n"
+    )
+    mkimage.chmod(0o755)
+
+    net_a = tmp_path / "net_a.ko"
+    net_b = tmp_path / "net_b.ko"
+    mem_a = tmp_path / "mem_a.ko"
+    net_a.write_bytes(b"net10g-build-A")
+    net_b.write_bytes(b"net10g-build-B")
+    mem_a.write_bytes(b"memerr-build-A")
+    os.utime(net_b, (1_000_000, 1_000_000))
+
+    def build(
+        *,
+        net: str | None,
+        mem: str | None,
+        target: str = "rootfs.uimg",
+        extra: tuple[str, ...] = (),
+        env_extra: dict[str, str] | None = None,
+        expect_ok: bool = True,
+    ) -> subprocess.CompletedProcess[str]:
+        env = _linux_boot_env(app)
+        if net is None:
+            env.pop("FROST_NET10G_MODULE", None)
+        else:
+            env["FROST_NET10G_MODULE"] = net
+        if mem is None:
+            env.pop("FROST_MEMERR_MODULE", None)
+        else:
+            env["FROST_MEMERR_MODULE"] = mem
+        if env_extra:
+            env.update(env_extra)
+        result = subprocess.run(
+            ["make", "-C", str(app), target, f"MKIMAGE={mkimage}", *extra],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if expect_ok:
+            assert result.returncode == 0, result.stdout + result.stderr
+        else:
+            assert result.returncode != 0
+        return result
+
+    def member_bytes(path: Path, driver_name: str) -> bytes:
+        members = {
+            name: data for name, _, data in helper.cpio_members(path.read_bytes())
+        }
+        return members[f"lib/modules/{helper.KERNEL_RELEASE}/{driver_name}.ko"]
+
+    # Dry run must not create the override stamp.
+    build(net=str(net_a), mem=str(mem_a), extra=("-n",))
+    assert not (app / ".initrd-modules.stamp").exists()
+
+    build(net=str(net_a), mem=str(mem_a))
+    assert member_bytes(app / "rootfs.cpio", "frost_net10g") == b"net10g-build-A"
+    assert member_bytes(app / "rootfs.uimg", "frost_net10g") == b"net10g-build-A"
+    assert member_bytes(app / "rootfs.cpio", "frost_memerr") == b"memerr-build-A"
+
+    # Unchanged inputs must not rebuild rootfs.cpio.
+    cpio_mtime = (app / "rootfs.cpio").stat().st_mtime_ns
+    build(net=str(net_a), mem=str(mem_a))
+    assert (app / "rootfs.cpio").stat().st_mtime_ns == cpio_mtime
+
+    # Switching FROST_NET10G_MODULE to an older file must rebuild both archives.
+    build(net=str(net_b), mem=str(mem_a))
+    assert member_bytes(app / "rootfs.cpio", "frost_net10g") == b"net10g-build-B"
+    assert member_bytes(app / "rootfs.uimg", "frost_net10g") == b"net10g-build-B"
+
+    # Overwriting FROST_MEMERR_MODULE in place with an old mtime must also rebuild.
+    mem_a.write_bytes(b"memerr-build-B")
+    os.utime(mem_a, (1_000_000, 1_000_000))
+    build(net=str(net_b), mem=str(mem_a))
+    assert member_bytes(app / "rootfs.cpio", "frost_memerr") == b"memerr-build-B"
+
+    # A literal '-' file must be hashed by redirection, not as stdin.
+    dash = app / "-"
+    dash.write_bytes(b"first")
+    build(net="-", mem=str(mem_a), target=str(app / "rootfs.cpio"))
+    assert member_bytes(app / "rootfs.cpio", "frost_net10g") == b"first"
+    dash.write_bytes(b"second")
+    os.utime(dash, (1_000_000, 1_000_000))
+    build(net="-", mem=str(mem_a), target=str(app / "rootfs.cpio"))
+    assert member_bytes(app / "rootfs.cpio", "frost_net10g") == b"second"
+
+    # An inherited path containing '$' must not undergo Make variable expansion.
+    dollar = tmp_path / "a$b.ko"
+    dollar.write_bytes(b"dollar-v1")
+    build(net=str(dollar), mem=str(mem_a))
+    assert member_bytes(app / "rootfs.cpio", "frost_net10g") == b"dollar-v1"
+    dollar.write_bytes(b"dollar-v2")
+    os.utime(dollar, (1_000_000, 1_000_000))
+    build(net=str(dollar), mem=str(mem_a))
+    assert member_bytes(app / "rootfs.cpio", "frost_net10g") == b"dollar-v2"
+
+    # A failing sha256sum must abort the stamp and preserve the previous stamp.
+    stamp_before = (app / ".initrd-modules.stamp").read_bytes()
+    bad_bin = tmp_path / "bad_bin"
+    bad_bin.mkdir()
+    bad_sha = bad_bin / "sha256sum"
+    bad_sha.write_text("#!/bin/sh\nexit 1\n")
+    bad_sha.chmod(0o755)
+    build(
+        net=str(net_a),
+        mem=str(mem_a),
+        target=".initrd-modules.stamp",
+        env_extra={"PATH": f"{bad_bin}:{os.environ.get('PATH', '')}"},
+        expect_ok=False,
+    )
+    assert (app / ".initrd-modules.stamp").read_bytes() == stamp_before
+
+    # Unsetting overrides returns the stamp to default state.
+    build(net=None, mem=None, target=".initrd-modules.stamp")
+    assert (app / ".initrd-modules.stamp").read_text() == (
+        "FROST_NET10G_MODULE=default\nFROST_MEMERR_MODULE=default\n"
+    )
+
+    # A missing override must fail repeatedly without corrupting the stamp.
+    missing = tmp_path / "does_not_exist.ko"
+    build(net=str(missing), mem=str(mem_a), expect_ok=False)
+    build(net=str(missing), mem=str(mem_a), expect_ok=False)
+
+    subprocess.run(
+        ["make", "-C", str(app), "clean"], env=_linux_boot_env(app), check=True
+    )
+    assert not (app / ".initrd-modules.stamp").exists()
+
+    # The stamp and its temporary files are ignored by git.
+    gitignore = (REPO_ROOT / "sw/apps/linux_boot/.gitignore").read_text().splitlines()
+    assert ".initrd-modules.stamp" in gitignore
+    assert ".initrd-modules.stamp.*" in gitignore
+    if (REPO_ROOT / ".git").exists():
+        ignored = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(REPO_ROOT),
+                "check-ignore",
+                "sw/apps/linux_boot/.initrd-modules.stamp",
+                "sw/apps/linux_boot/.initrd-modules.stamp.tmp",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert ignored.returncode == 0, ignored.stderr
+
+
 def test_linux_boot_make_substitutes_the_kernel_and_initramfs(tmp_path: Path) -> None:
     """Pass FROST_LINUX_KERNEL and FROST_LINUX_INITRD through to the packer.
 
@@ -3795,7 +4419,8 @@ def test_linux_boot_make_repacks_for_the_dot4_switch(tmp_path: Path) -> None:
     app = _linux_boot_tree(tmp_path)
     result = _make_linux_boot(app)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert b"zvqdotq\0" in (app / "frost.dtb").read_bytes()
+    original = (app / "frost.dtb").read_bytes()
+    assert b"zvdot4a8i\0" in original and b"zvqdotq\0" in original
     result = subprocess.run(
         ["make", "-C", str(app)],
         env=_linux_boot_env(app, FROST_VECTOR_DOT4="0"),
@@ -3804,7 +4429,37 @@ def test_linux_boot_make_repacks_for_the_dot4_switch(tmp_path: Path) -> None:
         timeout=60,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert b"zvqdotq" not in (app / "frost.dtb").read_bytes()
+    repacked = (app / "frost.dtb").read_bytes()
+    assert b"zvdot4a8i" not in repacked and b"zvqdotq" not in repacked
+
+
+def test_linux_pack_stamp_dry_run_preserves_files(tmp_path: Path) -> None:
+    """An existing or missing stamp stays unchanged during a Make preview."""
+    app = _linux_boot_tree(tmp_path)
+    stamp = app / ".pack-config.stamp"
+    env = _linux_boot_env(app, FROST_LINUX_NFSROOT="host:/guest's root")
+    command = ["make", "-C", str(app), stamp.name]
+
+    def run(*options: str) -> None:
+        result = subprocess.run(
+            [*command, *options], env=env, capture_output=True, text=True, timeout=30
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+
+    run("-n")
+    assert list(app.glob(f"{stamp.name}*")) == [], "dry run created a stamp file"
+
+    run()
+    content = stamp.read_bytes()
+    mtime = stamp.stat().st_mtime_ns
+    assert b"""--nfsroot "host:/guest's root" """ in content
+    run()
+    assert stamp.stat().st_mtime_ns == mtime
+
+    env["FROST_LINUX_NFSROOT"] = "host:/different"
+    run("-n")
+    assert list(app.glob(f"{stamp.name}*")) == [stamp]
+    assert (stamp.read_bytes(), stamp.stat().st_mtime_ns) == (content, mtime)
 
 
 def test_linux_boot_make_repacks_for_shim_flags_and_rejects_empty_dot4(
@@ -4032,7 +4687,11 @@ def _setup_incremental_pack_app(
             "FROST_VECTOR_BF16_ROLLING",
             "bf16_rolling",
             (
-                ({"FROST_VECTOR_BF16_ROLLING": "1"}, set(), True),
+                (
+                    {"FROST_VECTOR_BF16_ROLLING": "1"},
+                    {"zfbfmin", "zvfbfmin", "zvfbfwma"},
+                    True,
+                ),
                 (
                     {"FROST_VECTOR_BF16_ROLLING": "0"},
                     {"zfbfmin", "zvfbfmin", "zvfbfwma"},
@@ -4068,15 +4727,6 @@ def test_make_bf16_stamp_incremental_round_trips(
     bf16_all = {"zfbfmin", "zvfbfmin", "zvfbfwma"}
     app_dir, stamp_path, shim_log, run_make = _setup_incremental_pack_app(tmp_path, app)
 
-    # Hold the read schedule fixed when testing each ISA switch in isolation.
-    schedule = "FROST_VECTOR_BF16_ROLLING"
-    unset_tokens = set() if switch == schedule else bf16_all
-
-    def run_profile(**kwargs: str) -> subprocess.CompletedProcess[str]:
-        if switch != schedule:
-            kwargs[schedule] = "0"
-        return run_make(**kwargs)
-
     def assert_dtb(expected_bf16: set[str], expect_zvfh: bool) -> None:
         props = packer.fdt_cpu_isa_info((app_dir / "frost.dtb").read_bytes())[
             "properties"
@@ -4088,15 +4738,22 @@ def test_make_bf16_stamp_incremental_round_trips(
             assert ("zvfh" in token_set) is expect_zvfh, prop_name
             assert "zvfhmin" in token_set, prop_name
 
+    def assert_stamp_value(value: str) -> None:
+        prefix = f"{stamp_key}="
+        tokens = stamp_path.read_text().split()
+        assert [token for token in tokens if token.startswith(prefix)] == [
+            prefix + value
+        ]
+
     # 1. Unset twice: builds once, second run reuses with unchanged mtime.
-    res = run_profile()
+    res = run_make()
     assert res.returncode == 0, res.stdout + res.stderr
     assert len(shim_log.read_text().splitlines()) == 1
-    assert f"{stamp_key}=unset" in stamp_path.read_text()
-    assert_dtb(unset_tokens, True)
+    assert_stamp_value("unset")
+    assert_dtb(bf16_all, True)
     mtime = (app_dir / "sw_ddr.mem").stat().st_mtime_ns
 
-    res_repeat = run_profile()
+    res_repeat = run_make()
     assert res_repeat.returncode == 0, res_repeat.stdout + res_repeat.stderr
     assert len(shim_log.read_text().splitlines()) == 1
     assert (app_dir / "sw_ddr.mem").stat().st_mtime_ns == mtime
@@ -4104,22 +4761,21 @@ def test_make_bf16_stamp_incremental_round_trips(
     # 2. Empty twice: stamp does not alias unset; both invocations fail validation.
     _wait_fs_tick(tmp_path, mtime)
     for _ in range(2):
-        bad = run_profile(**{switch: ""})
+        bad = run_make(**{switch: ""})
         assert bad.returncode != 0
         assert "BF16 and Zvfh switches must be 0 or 1" in bad.stderr
-        assert f"{stamp_key}=set:" in stamp_path.read_text()
-        assert f"{stamp_key}=unset" not in stamp_path.read_text()
+        assert_stamp_value("set:")
     assert len(shim_log.read_text().splitlines()) == 1
 
     # 3. Restored unset: rebuilds cleanly, then reuses on an identical repeat.
-    res_restored = run_profile()
+    res_restored = run_make()
     assert res_restored.returncode == 0, res_restored.stdout + res_restored.stderr
     assert len(shim_log.read_text().splitlines()) == 2
-    assert f"{stamp_key}=unset" in stamp_path.read_text()
-    assert_dtb(unset_tokens, True)
+    assert_stamp_value("unset")
+    assert_dtb(bf16_all, True)
     mtime = (app_dir / "sw_ddr.mem").stat().st_mtime_ns
 
-    res_restored_repeat = run_profile()
+    res_restored_repeat = run_make()
     assert res_restored_repeat.returncode == 0, (
         res_restored_repeat.stdout + res_restored_repeat.stderr
     )
@@ -4130,17 +4786,17 @@ def test_make_bf16_stamp_incremental_round_trips(
     expected_calls = 2
     for env_vars, expected_bf16, expect_zvfh in transitions:
         _wait_fs_tick(tmp_path, mtime)
-        res_step = run_profile(**env_vars)
+        res_step = run_make(**env_vars)
         assert res_step.returncode == 0, res_step.stdout + res_step.stderr
         expected_calls += 1
         assert len(shim_log.read_text().splitlines()) == expected_calls
-        assert f"{stamp_key}=set:{env_vars[switch]}" in stamp_path.read_text()
+        assert_stamp_value(f"set:{env_vars[switch]}")
         assert_dtb(expected_bf16, expect_zvfh)
         new_mtime = (app_dir / "sw_ddr.mem").stat().st_mtime_ns
         assert new_mtime != mtime
         mtime = new_mtime
 
-        res_step_repeat = run_profile(**env_vars)
+        res_step_repeat = run_make(**env_vars)
         assert res_step_repeat.returncode == 0, (
             res_step_repeat.stdout + res_step_repeat.stderr
         )
@@ -4186,13 +4842,13 @@ def test_make_bf16_stamp_rejects_mac_without_minima(tmp_path: Path, app: str) ->
     assert len(shim_log.read_text().splitlines()) == 2
     props = packer.fdt_cpu_isa_info((app_dir / "frost.dtb").read_bytes())["properties"]
     for tokens in props.values():
-        assert set(tokens).isdisjoint(bf16_all)
+        assert set(tokens) & bf16_all == bf16_all
 
 
 def test_validate_platform_dtb_rejects_nul_separated_riscv_isa(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Multi-string riscv,isa cannot smuggle zvqdotq past FROST_VECTOR_DOT4=0."""
+    """Reject a multi-string riscv,isa that advertises the draft dot products."""
     packer = _load_module(SBI_PACKER)
     plain = packer.gen_dts(
         clk_hz=packer.X3_CLK_HZ,
@@ -4201,7 +4857,7 @@ def test_validate_platform_dtb_rejects_nul_separated_riscv_isa(
         model="x3",
         board="x3",
         vector=True,
-        zvqdotq=False,
+        dot4=False,
     )
     assert 'riscv,isa = "' in plain
     edited = re.sub(
@@ -4233,7 +4889,7 @@ def test_validate_platform_dtb_rejects_nul_separated_riscv_isa(
     [
         ("x3", "1", 322_265_625),
         ("vcu118", "0", 200_000_000),
-        ("vcu118", "1", 162_500_000),
+        ("vcu118", "1", 100_000_000),
     ],
 )
 def test_linux_boot_clock_defaults(
@@ -4646,6 +5302,39 @@ def test_debian_kernel_revalidates_a_damaged_entry(
     assert helper.kernel_image(cache).is_file()
 
 
+@pytest.mark.parametrize(
+    "damage",
+    ["partial", "utf8", "duplicate", "directory"],
+)
+def test_debian_kernel_recovers_from_malformed_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    """Malformed records, invalid UTF-8, duplicate keys, or a directory re-extract cleanly."""
+    helper = _load_module(DEBIAN_KERNEL)
+    fetched = _offline_download(helper, monkeypatch)
+    cache = tmp_path / "cache"
+    root = helper.fetch(cache)
+    assert helper.manifest_holds(root)
+    downloads = len(fetched)
+
+    manifest = root / helper.MANIFEST_NAME
+    original = manifest.read_bytes()
+    if damage == "partial":
+        manifest.write_bytes(original + b"image\n")
+    elif damage == "utf8":
+        manifest.write_bytes(original + b"\xff")
+    elif damage == "duplicate":
+        manifest.write_bytes(original + original)
+    else:
+        manifest.unlink()
+        manifest.mkdir()
+
+    assert not helper.manifest_holds(root)
+    assert helper.fetch(cache) == root
+    assert helper.manifest_holds(root)
+    assert len(fetched) == downloads
+
+
 def test_debian_kernel_rebuilds_an_incomplete_toolchain_entry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -4705,12 +5394,14 @@ def test_debian_kernel_publishes_whole_entries(
 def test_debian_kernel_download_rejects_a_wrong_payload(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A truncated or substituted download is refused and leaves nothing behind."""
+    """A complete but substituted download fails validation without retrying."""
     helper = _load_module(DEBIAN_KERNEL)
     package = helper.KERNEL_PACKAGE
     dl_dir = tmp_path / "dl"
 
     class Response(io.BytesIO):
+        length = len(b"not it")
+
         def __enter__(self) -> "Response":
             return self
 
@@ -4720,9 +5411,12 @@ def test_debian_kernel_download_rejects_a_wrong_payload(
     monkeypatch.setattr(
         helper.urllib.request, "urlopen", lambda url, timeout=0: Response(b"not it")
     )
+    delays: list[int] = []
+    monkeypatch.setattr(helper.time, "sleep", delays.append)
     with pytest.raises(RuntimeError, match=f"expected {package.size} bytes"):
         helper.download(package, dl_dir)
     assert list(dl_dir.iterdir()) == []
+    assert not delays
 
 
 def test_debian_kernel_verifies_the_module_it_builds(
@@ -4914,6 +5608,43 @@ def test_debian_kernel_initramfs_appends_a_second_real_archive(
         assert members[directory][0] == 0o040755, directory
 
 
+def test_debian_kernel_snapshots_modules_before_unlock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second build can update the same output as soon as the lock drops."""
+    helper = _load_module(DEBIAN_KERNEL)
+    base = tmp_path / "base.cpio"
+    base.write_bytes(_newc_archive(BASE_ENTRIES))
+    cache = tmp_path / "cache"
+    for driver in helper.DRIVERS:
+        monkeypatch.delenv(driver.env, raising=False)
+
+    @contextlib.contextmanager
+    def unlock_then_replace(root: Path) -> Iterator[None]:
+        yield
+        for module in root.glob("*/*.ko"):
+            module.write_bytes(b"next build")
+
+    def finish_build(module: Path, root: Path, objcopy: str, name: str) -> None:
+        module.write_bytes(name.encode())
+
+    monkeypatch.setattr(helper, "cache_lock", unlock_then_replace)
+    monkeypatch.setattr(helper, "fetch", lambda root: root)
+    monkeypatch.setattr(helper, "toolchain_bin", lambda root, cross: root)
+    monkeypatch.setattr(
+        helper, "module_dir", lambda root, cross, driver: root / driver.name
+    )
+    monkeypatch.setattr(helper, "run_logged", lambda command, env: None)
+    monkeypatch.setattr(helper, "verify_module", finish_build)
+    out = helper.compose_initramfs(base, tmp_path / "out.cpio", cache)
+    members = {n: data for n, _, data in helper.cpio_members(out.read_bytes())}
+    for driver in helper.DRIVERS:
+        name = f"{driver.name}.ko"
+        assert (cache / driver.name / name).read_bytes() == b"next build"
+        packed = members[f"lib/modules/{helper.KERNEL_RELEASE}/{name}"]
+        assert packed == driver.name.encode()
+
+
 def test_debian_kernel_loader_script_checks_the_running_release(
     tmp_path: Path,
 ) -> None:
@@ -5081,6 +5812,31 @@ def test_debian_kernel_refuses_a_base_that_cannot_drive_the_gates(
     with pytest.raises(RuntimeError, match="holds no /usr/bin/frost_stress"):
         helper.compose_initramfs(base, tmp_path / "out.cpio", modules=modules)
 
+    # A later archive replaces files of an earlier one, so a stale copy after
+    # (or before) a current one is refused as well.
+    current, outdated = _newc_archive(BASE_ENTRIES), _newc_archive(stale)
+    for layers in (current + outdated, outdated + current):
+        base.write_bytes(layers)
+        with pytest.raises(RuntimeError, match="predates FROST_COUNTERS"):
+            helper.compose_initramfs(base, tmp_path / "out.cpio", modules=modules)
+
+    # The kernel resolves other spellings of the path to the same file.
+    for spelled in (
+        "./usr/bin/frost_stress",
+        "/usr/bin/frost_stress",
+        "usr//bin/frost_stress",
+        "usr/bin/../bin/frost_stress",
+    ):
+        base.write_bytes(current + _newc_archive([(spelled, 0o100755, b"ELF...old")]))
+        with pytest.raises(RuntimeError, match="predates FROST_COUNTERS"):
+            helper.compose_initramfs(base, tmp_path / "out.cpio", modules=modules)
+
+    # A symbolic link's data is its target path, which can contain the token.
+    link = ("usr/bin/frost_stress", 0o120777, b"/tmp/FROST_COUNTERS")
+    base.write_bytes(current + _newc_archive([link]))
+    with pytest.raises(RuntimeError, match="is not a regular file"):
+        helper.compose_initramfs(base, tmp_path / "out.cpio", modules=modules)
+
     # The current archive passes, and nothing was written for the refusals.
     base.write_bytes(_newc_archive(BASE_ENTRIES))
     assert helper.compose_initramfs(
@@ -5109,14 +5865,14 @@ def test_counter_token_matches_the_program_that_prints_it() -> None:
 
 
 def test_linux_boot_make_rebuilds_a_stale_test_userspace() -> None:
-    """The Makefile names the userspace sources, so an edit rebuilds the archive.
+    """Changes to the package recipe or sources must rebuild the archive.
 
-    Buildroot has no idea a package source changed; without this the cached
-    rootfs.cpio keeps the old programs.
+    Without explicit prerequisites the cached rootfs.cpio keeps the old programs.
     """
     text = LINUX_BOOT_MAKEFILE.read_text()
     assert "FROST_STRESS_SRC := $(wildcard" in text
     assert "package/frost-stress/src/*.c" in text
+    assert "package/frost-stress/frost-stress.mk" in text
     assert "$(BR2_INITRD): $(FROST_STRESS_SRC)" in text
     assert "frost-stress-rebuild" in text
     # The cold path runs the defconfig; a warm one must not, or it would discard
@@ -5156,6 +5912,23 @@ def test_debian_kernel_rejects_missing_builtin_irqchips_and_platform_options(
     ):
         helper.fetch(tmp_path)
     assert len(fetched) == len(helper.PACKAGES)
+
+
+@pytest.mark.parametrize(
+    "option",
+    ["CONFIG_SERIAL_8250", "CONFIG_SERIAL_8250_CONSOLE", "CONFIG_SERIAL_OF_PLATFORM"],
+)
+def test_debian_kernel_requires_ttys0_console(tmp_path: Path, option: str) -> None:
+    """The driver, kernel console and device-tree probe must all work at boot."""
+    helper = _load_module(DEBIAN_KERNEL)
+    config = helper.required_files(tmp_path)["config"]
+    config.parent.mkdir(parents=True)
+    settings = _synthetic_kernel_config(helper)
+    config.write_text(settings.replace(f"{option}=y", f"# {option} is not set"))
+    with pytest.raises(
+        RuntimeError, match=f"missing required built-in kernel options: {option}$"
+    ):
+        helper.check_interrupt_config(tmp_path)
 
 
 def test_debian_kernel_reports_all_missing_options(tmp_path: Path) -> None:
@@ -5237,6 +6010,98 @@ def test_rj45_dhcp_uses_device_identity(
     calls = commands.read_text() if commands.exists() else ""
     assert ("udhcpc -i renamed" in calls) == (present and not configured)
     assert "eth0" not in calls
+
+
+@pytest.mark.parametrize("empty", ["firmware", "payload", "initrd"])
+def test_sbi_packer_rejects_empty_inputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, empty: str
+) -> None:
+    """A declared memory footprint cannot stand in for file data."""
+    packer = _load_module(SBI_PACKER)
+    args = ["--out", str(tmp_path), "--payload-footprint", "1"]
+    for name in ("firmware", "payload", "initrd"):
+        path = tmp_path / name
+        path.write_bytes(b"" if name == empty else b"X")
+        args.extend([f"--{name}", str(path)])
+    # Reject before replacing a staged DTB or invoking a cross compiler.
+    monkeypatch.setattr(packer, "compile_dtb", lambda *_: pytest.fail("compiled DTB"))
+    with pytest.raises(ValueError, match=rf"{empty}.*nonempty"):
+        packer.main(args)
+
+
+@pytest.mark.parametrize("missing", ["firmware", "payload"])
+def test_prebuilt_entry_words(tmp_path: Path, missing: str) -> None:
+    """The sparse loader must find both entry words before the handoff DTB."""
+    packer = _load_module(SBI_PACKER)
+    layout = packer.plan_layout(4)
+    shim = packer.build_shim(tmp_path, layout, "riscv64-linux-", "rv64i_zicsr", "lp64")
+    (tmp_path / "sw.mem").write_text("@0\n" + "\n".join(packer.to_words(shim)) + "\n")
+    path = tmp_path / "sw_ddr.mem"
+    limit = 64 << 20
+    dtb = packer.compile_dtb(
+        packer.gen_dts(
+            clk_hz=packer.X3_CLK_HZ,
+            initrd_range=None,
+            bootargs="",
+            model="FROST",
+            mem_size=limit,
+        ),
+        tmp_path,
+        "dtc",
+    )
+    # An entry word may be in the middle of a line. A later word in the
+    # same region cannot replace the one the processor jumps to.
+    tree = f"@{layout.dtb_offset // 4:x}\n" + "\n".join(packer.to_words(dtb)) + "\n"
+    firmware = "@0\n00000013 00000013\n"
+    payload = "@7ffff\n00000000 00000013 00000013\n"
+    path.write_text(firmware + payload + tree)
+    assert packer.read_prebuilt_dtb(path, limit) == dtb
+    if missing == "firmware":
+        firmware = "@1\n00000013\n"
+    else:
+        payload = "@7ffff\n00000000\n@80001\n00000013\n"
+    path.write_text(firmware + payload + tree)
+    with pytest.raises(ValueError, match=f"missing {missing} entry word"):
+        packer.read_prebuilt_dtb(path, limit)
+
+
+@pytest.mark.parametrize("damage", ["first", "middle", "early", "late"])
+def test_prebuilt_initrd_coverage(tmp_path: Path, damage: str) -> None:
+    """A matching last word alone cannot establish a valid initramfs range."""
+    packer = _load_module(SBI_PACKER)
+    layout = packer.plan_layout(4)
+    shim = packer.build_shim(tmp_path, layout, "riscv64-linux-", "rv64i_zicsr", "lp64")
+    (tmp_path / "sw.mem").write_text("@0\n" + "\n".join(packer.to_words(shim)) + "\n")
+    path = tmp_path / "sw_ddr.mem"
+    base = packer.DDR_BASE + layout.initrd_offset
+    limit = 64 << 20
+
+    def stage(shift: int, missing: int | None) -> bytes:
+        dts = packer.gen_dts(
+            clk_hz=packer.X3_CLK_HZ,
+            initrd_range=(base + shift, base + 9),
+            bootargs="",
+            model="FROST",
+            mem_size=limit,
+        )
+        dtb = packer.compile_dtb(dts, tmp_path, "dtc")
+        # Nine bytes occupy three words. Adjacent address records are legal.
+        records = ["@0", "00000013", "@80000", "00000013"]
+        records.append(f"@{layout.dtb_offset // 4:x}")
+        records.extend(packer.to_words(dtb))
+        for i, word in enumerate(packer.to_words(b"123456789")):
+            if i != missing:
+                records.extend([f"@{layout.initrd_offset // 4 + i:x}", word])
+        path.write_text("\n".join(records) + "\n")
+        return dtb
+
+    expected = stage(0, None)
+    assert packer.read_prebuilt_dtb(path, limit) == expected
+    stage(
+        {"early": -4, "late": 4}.get(damage, 0), {"first": 0, "middle": 1}.get(damage)
+    )
+    with pytest.raises(ValueError, match="initrd"):
+        packer.read_prebuilt_dtb(path, limit)
 
 
 def test_sbi_packer_accepts_supplied_dtb_and_checks_initrd_range(
@@ -5778,3 +6643,1428 @@ def test_default_image_guard_rejects_other_install_routes(
     defconfig.write_text(defconfig.read_text() + setting + "\n")
     with pytest.raises(AssertionError, match="unlisted files|listed here"):
         _check_no_rva23_in_default_images(external, [])
+
+
+FROST_STRESS_SRC = (
+    REPO_ROOT
+    / "linux"
+    / "buildroot-external"
+    / "package"
+    / "frost-stress"
+    / "src"
+    / "frost_stress.c"
+)
+RV64_BUILDROOT_CFLAGS = (
+    "-O2",
+    "-march=rv64imafd_zicsr_zifencei",
+    "-mabi=lp64d",
+    "-fstack-protector-strong",
+    "-fPIE",
+    "-pie",
+    "-D_FORTIFY_SOURCE=1",
+    "-D_LARGEFILE_SOURCE",
+    "-D_LARGEFILE64_SOURCE",
+    "-D_FILE_OFFSET_BITS=64",
+    "-Wl,-z,relro,-z,now",
+)
+
+
+def test_frost_stress_counter_observer_builds_for_rv64_pie(tmp_path: Path) -> None:
+    """Stripped RV64 PIE frost_stress exposes one unambiguous STATUS site."""
+    gcc = shutil.which("riscv64-linux-gcc")
+    strip = shutil.which("riscv64-linux-strip")
+    objdump = shutil.which("riscv64-linux-objdump")
+    if not (gcc and strip and objdump):
+        pytest.skip("riscv64-linux toolchain not available")
+    exe = tmp_path / "frost_stress"
+    subprocess.run(
+        [gcc, *RV64_BUILDROOT_CFLAGS, "-o", str(exe), str(FROST_STRESS_SRC)],
+        check=True,
+        timeout=30,
+    )
+    subprocess.run([strip, str(exe)], check=True, timeout=30)
+    stress_test = _load_script(
+        "test_linux_stress_helper",
+        REPO_ROOT / "tests" / "test_linux_stress.py",
+        REPO_ROOT,
+    )
+    user_insns = stress_test._observer(tmp_path, binary=exe)
+    assert user_insns > 800_000
+    assert (tmp_path / "observe.so").is_file()
+
+
+def _compile_host_frost_stress(
+    tmp_path: Path,
+    *,
+    shm_path: Path,
+    mutate: Any = None,
+    name: str = "frost_stress_host",
+    extra_cflags: tuple[str, ...] = (),
+) -> Path:
+    """Compile frost_stress.c natively on the host with a portable rdtime stub."""
+    src = FROST_STRESS_SRC.read_text()
+    src = src.replace(
+        '#define SHM_PATH "/frost_stress.shm"', f'#define SHM_PATH "{shm_path}"'
+    )
+    src = re.sub(
+        r"static uint64_t read_time64\(void\)\s*\{[^}]*\}",
+        (
+            "static uint64_t read_time64(void)\n"
+            "{\n"
+            "    struct timespec ts = {0, 0};\n"
+            "    clock_gettime(CLOCK_MONOTONIC, &ts);\n"
+            "    return (uint64_t) ts.tv_sec * 1000000000ULL + (uint64_t) ts.tv_nsec;\n"
+            "}"
+        ),
+        src,
+        count=1,
+    )
+    if mutate is not None:
+        src = mutate(src)
+    c_path = tmp_path / f"{name}.c"
+    bin_path = tmp_path / name
+    c_path.write_text(src)
+    result = subprocess.run(
+        [
+            "cc",
+            "-O2",
+            "-Wall",
+            "-Werror",
+            *extra_cflags,
+            "-o",
+            str(bin_path),
+            str(c_path),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    return bin_path
+
+
+@pytest.mark.parametrize("stage", ["futex", "atomics"])
+def test_frost_stress_fails_promptly_when_peer_exits_early(
+    tmp_path: Path, stage: str
+) -> None:
+    """If the stress peer exits before updating shared state, parent must not hang."""
+    shm_path = tmp_path / f"stress_{stage}.shm"
+
+    def inject_peer_exit(src: str) -> str:
+        if stage == "futex":
+            target = "    struct shared *sh = map_shared(0);"
+            assert target in src
+            return src.replace(target, "    return 97;\n" + target, 1)
+        target = "    __atomic_store_n(&sh->child_done, 1, __ATOMIC_RELEASE);"
+        assert target in src
+        return src.replace(target, "    return 98;\n" + target, 1)
+
+    binary = _compile_host_frost_stress(
+        tmp_path, shm_path=shm_path, mutate=inject_peer_exit, name=f"stress_{stage}"
+    )
+    result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=5)
+    assert result.returncode == 1
+    assert "verdict=FAIL(peer-exit)" in result.stdout
+    assert "FROST_USERSPACE_STRESS_FAIL" in result.stdout
+    assert not shm_path.exists()
+
+
+@pytest.mark.parametrize("when", ["before_publish", "after_publish"])
+def test_frost_stress_times_out_when_peer_stops_before_or_after_publication(
+    tmp_path: Path, when: str
+) -> None:
+    """A live stopped peer must time out both before and after setting child_done."""
+    shm_path = tmp_path / f"stress_stop_{when}.shm"
+
+    def inject_stop(src: str) -> str:
+        if when == "before_publish":
+            target = "    __atomic_store_n(&sh->child_done, 1, __ATOMIC_RELEASE);"
+            assert target in src
+            return src.replace(target, "    raise(SIGSTOP);\n" + target, 1)
+        target = (
+            "    if (futex(&sh->child_done, FUTEX_WAKE_OP, 1) < 0)\n        return 100;"
+        )
+        assert target in src
+        return src.replace(target, target + "\n    raise(SIGSTOP);", 1)
+
+    binary = _compile_host_frost_stress(
+        tmp_path,
+        shm_path=shm_path,
+        mutate=inject_stop,
+        name=f"stress_stop_{when}",
+        extra_cflags=("-DPEER_WAIT_TIMEOUT_S=1",),
+    )
+    result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=5)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "verdict=FAIL(peer-timeout)" in result.stdout
+    assert "FROST_USERSPACE_STRESS_FAIL" in result.stdout
+    assert not shm_path.exists()
+
+
+def test_frost_stress_peer_wait_expiry_recheck_and_clock_error(tmp_path: Path) -> None:
+    """Recheck shared word at deadline expiry and report clock_gettime failures."""
+    shm_ok = tmp_path / "stress_recheck.shm"
+
+    def inject_pause_past_deadline(src: str) -> str:
+        # Advance the clock past limit once on the first wait_peer_word poll
+        # after giving the peer a brief slice to clear the word.
+        target = "        uint64_t now_ns = 0;"
+        assert target in src
+        hook = (
+            "        static int jumped = 0;\n"
+            "        if (!jumped) {\n"
+            "            jumped = 1;\n"
+            "            for (int k = 0;\n"
+            "                 k < 200 && __atomic_load_n(addr, __ATOMIC_ACQUIRE) == blocked_val;\n"
+            "                 k++) {\n"
+            "                struct timespec nap = {0, 5000000};\n"
+            "                nanosleep(&nap, NULL);\n"
+            "            }\n"
+            "            start_ns = 1;\n"
+            "        }\n" + target
+        )
+        return src.replace(target, hook, 1)
+
+    recheck_bin = _compile_host_frost_stress(
+        tmp_path,
+        shm_path=shm_ok,
+        mutate=inject_pause_past_deadline,
+        name="stress_recheck",
+        extra_cflags=("-DPEER_WAIT_TIMEOUT_S=1",),
+    )
+    recheck_res = subprocess.run(
+        [str(recheck_bin)], capture_output=True, text=True, timeout=10
+    )
+    assert recheck_res.returncode == 0, recheck_res.stdout + recheck_res.stderr
+    assert "FROST_USERSPACE_STRESS_PASS" in recheck_res.stdout
+    assert not shm_ok.exists()
+
+    shm_clk = tmp_path / "stress_clock.shm"
+
+    def inject_clock_failure(src: str) -> str:
+        target = "    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)"
+        assert target in src
+        return src.replace(
+            target, "    if (1 || clock_gettime(CLOCK_MONOTONIC, &ts) != 0)", 1
+        )
+
+    clock_bin = _compile_host_frost_stress(
+        tmp_path,
+        shm_path=shm_clk,
+        mutate=inject_clock_failure,
+        name="stress_clock_fail",
+    )
+    clock_res = subprocess.run(
+        [str(clock_bin)], capture_output=True, text=True, timeout=5
+    )
+    assert clock_res.returncode == 1, clock_res.stdout + clock_res.stderr
+    assert "verdict=FAIL(peer-clock)" in clock_res.stdout
+    assert not shm_clk.exists()
+
+
+def test_frost_stress_rejects_corrupt_peer_word(tmp_path: Path) -> None:
+    """A corrupt shared-word value (e.g. 2 on the final turn) fails with peer-word."""
+    shm_path = tmp_path / "stress_corrupt_word.shm"
+
+    def corrupt_final_turn(src: str) -> str:
+        target = "__atomic_store_n(&sh->futex_word, 0, __ATOMIC_RELEASE);"
+        assert target in src
+        return src.replace(
+            target,
+            "__atomic_store_n(&sh->futex_word, r == FUTEX_ROUNDS - 1 ? 2u : 0u, __ATOMIC_RELEASE);",
+            1,
+        )
+
+    binary = _compile_host_frost_stress(
+        tmp_path,
+        shm_path=shm_path,
+        mutate=corrupt_final_turn,
+        name="stress_corrupt_word",
+    )
+    res = subprocess.run([str(binary)], capture_output=True, text=True, timeout=10)
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert "verdict=FAIL(peer-word)" in res.stdout
+    assert "FROST_USERSPACE_STRESS_FAIL" in res.stdout
+    assert not shm_path.exists()
+
+
+def test_frost_stress_child_times_out_when_parent_withholds_turn_or_go(
+    tmp_path: Path,
+) -> None:
+    """--stress-child returns 98 on lost turn, 99 on withheld go, 0 when released."""
+    import mmap
+    import struct
+
+    shm_path = tmp_path / "stress_child_timeout.shm"
+
+    def two_rounds(src: str) -> str:
+        target = "#define FUTEX_ROUNDS 64"
+        assert target in src
+        return src.replace(target, "#define FUTEX_ROUNDS 2", 1)
+
+    binary = _compile_host_frost_stress(
+        tmp_path,
+        shm_path=shm_path,
+        mutate=two_rounds,
+        name="stress_child_timeout",
+        extra_cflags=("-DPEER_WAIT_TIMEOUT_S=1",),
+    )
+
+    # 1. Withheld futex turn -> child exits 98.
+    shm_path.write_bytes(b"\x00" * 4096)
+    res_turn = subprocess.run(
+        [str(binary), "--stress-child", "0"],
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    assert res_turn.returncode == 98
+
+    # 2. Completed futex turns, withheld go -> child exits 99; released go -> exit 0.
+    for release_go, want_rc in ((False, 99), (True, 0)):
+        shm_path.write_bytes(b"\x00" * 4096)
+        with shm_path.open("r+b") as handle:
+            mm = mmap.mmap(handle.fileno(), 4096)
+            proc = subprocess.Popen(
+                [str(binary), "--stress-child", "0"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            try:
+                for _ in range(2):
+                    struct.pack_into("<I", mm, 0, 1)
+                    deadline = time.monotonic() + 3.0
+                    while struct.unpack_from("<I", mm, 0)[0] != 0:
+                        assert proc.poll() is None, (
+                            f"child exited early: {proc.returncode}"
+                        )
+                        assert time.monotonic() < deadline
+                        time.sleep(0.01)
+                if release_go:
+                    struct.pack_into("<I", mm, 16, 1)
+                proc.wait(timeout=5)
+                assert proc.returncode == want_rc
+                if release_go:
+                    assert struct.unpack_from("<I", mm, 8)[0] == 20000
+                    assert struct.unpack_from("<I", mm, 12)[0] == 1
+                else:
+                    assert struct.unpack_from("<I", mm, 8)[0] == 0
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                mm.close()
+
+
+def test_frost_stress_unlinks_shm_on_ftruncate_failure(
+    tmp_path: Path,
+) -> None:
+    """A failed ftruncate leaves no zero-byte shm file."""
+    import resource
+    import signal as sigmod
+
+    shm_fsize = tmp_path / "stress_fsize.shm"
+    binary_fsize = _compile_host_frost_stress(
+        tmp_path, shm_path=shm_fsize, name="stress_fsize"
+    )
+
+    def set_zero_fsize() -> None:
+        sigmod.signal(sigmod.SIGXFSZ, sigmod.SIG_IGN)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+
+    res_fsize = subprocess.run(
+        [str(binary_fsize)],
+        preexec_fn=set_zero_fsize,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert res_fsize.returncode == 1, res_fsize.stdout + res_fsize.stderr
+    assert "verdict=FAIL(mmap-shared)" in res_fsize.stdout
+    assert not shm_fsize.exists()
+
+
+@pytest.mark.parametrize("op", ["wait", "wake"])
+def test_frost_stress_reports_permanent_futex_error(tmp_path: Path, op: str) -> None:
+    """A failed wake must not pass via timed waits."""
+    shm_enosys = tmp_path / "stress_enosys.shm"
+
+    def inject_futex_enosys(src: str) -> str:
+        if op == "wait":
+            # Force the parent to wait even if the child runs first.
+            start = "    struct shared *sh = map_shared(0);"
+            assert start in src
+            src = src.replace(start, "    raise(SIGSTOP);\n" + start, 1)
+            target = "return syscall(SYS_futex, addr, FUTEX_WAIT_OP, val, ts, NULL, 0);"
+        else:
+            target = "return syscall(SYS_futex, addr, op, val, NULL, NULL, 0);"
+        assert target in src
+        return src.replace(target, "errno = ENOSYS; return -1;", 1)
+
+    binary_enosys = _compile_host_frost_stress(
+        tmp_path,
+        shm_path=shm_enosys,
+        mutate=inject_futex_enosys,
+        name="stress_enosys",
+        extra_cflags=("-DPEER_WAIT_TIMEOUT_S=1",),
+    )
+    res_enosys = subprocess.run(
+        [str(binary_enosys)], capture_output=True, text=True, timeout=10
+    )
+    assert res_enosys.returncode == 1, res_enosys.stdout + res_enosys.stderr
+    assert "verdict=FAIL(peer-futex)" in res_enosys.stdout
+    assert not shm_enosys.exists()
+
+
+def test_frost_stress_runs_via_bare_path_name(tmp_path: Path) -> None:
+    """Running frost_stress by bare name on PATH from / must re-exec itself."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    shm_path = tmp_path / "stress_bare.shm"
+    _compile_host_frost_stress(bin_dir, shm_path=shm_path, name="frost_stress")
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+    }
+    result = subprocess.run(
+        ["frost_stress"],
+        cwd="/",
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "FROST_USERSPACE_STRESS_PASS" in result.stdout
+    assert not shm_path.exists()
+
+
+def test_frost_stress_survives_rename_after_starting(tmp_path: Path) -> None:
+    """Using /proc/self/exe directly keeps re-exec working if binary is renamed."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    shm_path = tmp_path / "stress_rename.shm"
+    exe = _compile_host_frost_stress(bin_dir, shm_path=shm_path, name="frost_stress")
+    moved = bin_dir / "frost_stress.moved"
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+    }
+    proc = subprocess.Popen(
+        ["frost_stress"],
+        cwd="/",
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        bufsize=1,
+    )
+    try:
+        assert proc.stdout is not None
+        assert select.select([proc.stdout], [], [], 15)[0]
+        first_line = os.read(
+            proc.stdout.fileno(), len(b"FROST_USERSPACE_STRESS: starting\n")
+        ).decode()
+        assert "FROST_USERSPACE_STRESS: starting" in first_line
+        exe.rename(moved)
+        rest_out, err = proc.communicate(timeout=15)
+        assert proc.returncode == 0, first_line + rest_out + err
+        assert "FROST_USERSPACE_STRESS_PASS" in rest_out
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+    assert not shm_path.exists()
+
+
+@pytest.mark.parametrize(
+    ("child_exit", "expect_pass"),
+    [(7, True), (0, False), (127, False)],
+)
+def test_frost_stress_counters_require_expected_child_exit_status(
+    tmp_path: Path, child_exit: int, expect_pass: bool
+) -> None:
+    """--counters must fail unless the exec child exits normally with status 7."""
+    shm_path = tmp_path / f"stress_counters_{child_exit}.shm"
+
+    def stub_perf_and_child_exit(src: str) -> str:
+        src = re.sub(
+            r"static int perf_open_child\(uint32_t config, pid_t pid\)\s*\{[^}]*\}",
+            (
+                "static int perf_open_child(uint32_t config, pid_t pid)\n"
+                "{\n"
+                "    (void) config;\n"
+                "    (void) pid;\n"
+                '    return open("/dev/null", O_RDONLY);\n'
+                "}"
+            ),
+            src,
+            count=1,
+        )
+        src = re.sub(
+            r"static int perf_read\(int fd, uint64_t \*value\)\s*\{[^}]*\}",
+            (
+                "static int perf_read(int fd, uint64_t *value)\n"
+                "{\n"
+                "    (void) fd;\n"
+                "    *value = 50000;\n"
+                "    return 0;\n"
+                "}"
+            ),
+            src,
+            count=1,
+        )
+        if child_exit != 7:
+            target = "        execvp(g_self, argv);"
+            assert target in src
+            src = src.replace(target, f"        _exit({child_exit});\n" + target, 1)
+        return src
+
+    binary = _compile_host_frost_stress(
+        tmp_path,
+        shm_path=shm_path,
+        mutate=stub_perf_and_child_exit,
+        name=f"stress_counters_{child_exit}",
+    )
+    result = subprocess.run(
+        [str(binary), "--counters"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    if expect_pass:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "verdict=PASS" in result.stdout
+    else:
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "verdict=FAIL" in result.stdout
+
+
+def test_frost_stress_cow_phase_performs_real_child_stores_under_o2(
+    tmp_path: Path,
+) -> None:
+    """Omitting child stores or exiting 0 in cow_phase() fails; RV64 emits sb/lbu."""
+
+    def omit_child_stores(src: str) -> str:
+        m = re.search(r"(static int cow_phase\(void\)\n\{.*?\n\}\n)", src, re.S)
+        assert m is not None
+        body = m.group(1)
+        child_idx = body.index("if (pid == 0)")
+        head, tail = body[:child_idx], body[child_idx:]
+        tail_new, count = re.subn(r"v?buf\[i\] = [^;]+;", "(void) i;", tail, count=1)
+        assert count == 1
+        return src.replace(body, head + tail_new, 1)
+
+    def child_exits_zero(src: str) -> str:
+        m = re.search(r"(static int cow_phase\(void\)\n\{.*?\n\}\n)", src, re.S)
+        assert m is not None
+        body = m.group(1)
+        target = "        if (pid == 0) {"
+        assert target in body
+        return src.replace(
+            body, body.replace(target, target + "\n            _exit(0);", 1), 1
+        )
+
+    for label, mutator in (
+        ("omit_stores", omit_child_stores),
+        ("exit_zero", child_exits_zero),
+    ):
+        bad_binary = _compile_host_frost_stress(
+            tmp_path,
+            shm_path=tmp_path / f"cow_{label}.shm",
+            mutate=mutator,
+            name=f"stress_cow_{label}",
+        )
+        bad_result = subprocess.run(
+            [str(bad_binary)], capture_output=True, text=True, timeout=15
+        )
+        assert bad_result.returncode == 1, bad_result.stdout + bad_result.stderr
+        assert "verdict=FAIL(cow)" in bad_result.stdout
+
+    ok_binary = _compile_host_frost_stress(
+        tmp_path, shm_path=tmp_path / "cow_ok.shm", name="stress_cow_ok"
+    )
+    ok_result = subprocess.run(
+        [str(ok_binary)], capture_output=True, text=True, timeout=15
+    )
+    assert ok_result.returncode == 0, ok_result.stdout + ok_result.stderr
+    assert "FROST_USERSPACE_STRESS_PASS" in ok_result.stdout
+
+    gcc = shutil.which("riscv64-linux-gcc")
+    objdump = shutil.which("riscv64-linux-objdump")
+    if gcc and objdump:
+        rv64_exe = tmp_path / "frost_stress_rv64_cow"
+        subprocess.run(
+            [gcc, *RV64_BUILDROOT_CFLAGS, "-o", str(rv64_exe), str(FROST_STRESS_SRC)],
+            check=True,
+            timeout=30,
+        )
+        disasm = subprocess.check_output(
+            [objdump, "-d", str(rv64_exe)], text=True, timeout=30
+        )
+        m = re.search(r"\bjal\s+\w+ <fork@plt>.*?\bbeqz\s+a0,(\w+) ", disasm, re.S)
+        assert m
+        sec = re.search(rf"^ +{m[1]}:.*?<_exit@plt>", disasm, re.S | re.M)
+        assert sec and re.search(r"\bsb\s+.*?\blbu\s+", sec[0], re.S)
+
+
+FROST_SIGPROBE_C = (
+    REPO_ROOT
+    / "linux"
+    / "buildroot-external"
+    / "package"
+    / "frost-stress"
+    / "src"
+    / "frost_sigprobe.c"
+)
+
+
+def _compile_host_frost_sigprobe(
+    tmp_path: Path, *, mutate: Any = None, name: str = "frost_sigprobe_host"
+) -> Path:
+    """Compile frost_sigprobe.c natively on the host."""
+    src = FROST_SIGPROBE_C.read_text()
+    if mutate is not None:
+        src = mutate(src)
+    c_path = tmp_path / f"{name}.c"
+    bin_path = tmp_path / name
+    c_path.write_text(src)
+    result = subprocess.run(
+        ["cc", "-O2", "-Wall", "-Werror", "-o", str(bin_path), str(c_path)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    return bin_path
+
+
+def test_frost_sigprobe_requires_sigchld_delivery(tmp_path: Path) -> None:
+    """Variants v1..v8 unblock SIGCHLD and fail with exit 13 when flag stays clear."""
+    normal = _compile_host_frost_sigprobe(tmp_path, name="sigprobe_ok")
+    blocked_launcher = (
+        "import os, signal, sys\n"
+        "signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGCHLD})\n"
+        "os.execv(sys.argv[1], sys.argv[1:])\n"
+    )
+    for variant in range(1, 9):
+        res = subprocess.run(
+            [sys.executable, "-c", blocked_launcher, str(normal), str(variant)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert res.returncode == 0, res.stdout + res.stderr
+        assert f"FROST_SIGPROBE v{variant} " in res.stdout
+        assert ": ok\n" in res.stdout
+
+    def drop_handler_flag(src: str) -> str:
+        target = "    g_got = 1;"
+        assert target in src
+        return src.replace(target, "    (void) g_got;", 1)
+
+    no_flag = _compile_host_frost_sigprobe(
+        tmp_path, mutate=drop_handler_flag, name="sigprobe_no_flag"
+    )
+    for variant in range(1, 9):
+        res = subprocess.run(
+            [str(no_flag), str(variant)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert res.returncode == 1, res.stdout + res.stderr
+        assert f"FROST_SIGPROBE v{variant} " in res.stdout
+        assert ": exit 13\n" in res.stdout
+
+
+def test_frost_sigprobe_clears_flag_and_unblocks_sigalrm_before_setitimer(
+    tmp_path: Path,
+) -> None:
+    """Separately verify 15 ms early-alarm delay and inherited blocked SIGALRM."""
+
+    def inject_post_setitimer_delay(src: str) -> str:
+        pattern = (
+            r"([ \t]*if \(setitimer\(ITIMER_REAL, &itv, NULL\) != 0\)\n"
+            r"[ \t]*return 21;)"
+        )
+        delay = (
+            "\n    {\n"
+            "        struct timespec d = {0, 15 * 1000 * 1000};\n"
+            "        while (nanosleep(&d, &d) < 0 && errno == EINTR) {\n"
+            "        }\n"
+            "    }"
+        )
+        updated, count = re.subn(pattern, r"\1" + delay, src)
+        assert count >= 1
+        return updated
+
+    # (a) 15 ms delay with SIGALRM unblocked: preserves early alarm delivery.
+    delayed = _compile_host_frost_sigprobe(
+        tmp_path, mutate=inject_post_setitimer_delay, name="sigprobe_delay"
+    )
+    unblocked_launcher = (
+        "import os, signal, sys\n"
+        "signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})\n"
+        "os.execv(sys.argv[1], sys.argv[1:])\n"
+    )
+    for variant in (0, 9, 10):
+        res = subprocess.run(
+            [sys.executable, "-c", unblocked_launcher, str(delayed), str(variant)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert res.returncode == 0, res.stdout + res.stderr
+        assert f"FROST_SIGPROBE v{variant} " in res.stdout
+        assert ": ok\n" in res.stdout
+
+    # (b) Inherited blocked SIGALRM without delay: unblocked before setitimer.
+    normal = _compile_host_frost_sigprobe(tmp_path, name="sigprobe_alrm_ok")
+    blocked_launcher = (
+        "import os, signal, sys\n"
+        "signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})\n"
+        "os.execv(sys.argv[1], sys.argv[1:])\n"
+    )
+    for variant in (0, 9, 10):
+        res = subprocess.run(
+            [sys.executable, "-c", blocked_launcher, str(normal), str(variant)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert res.returncode == 0, res.stdout + res.stderr
+        assert f"FROST_SIGPROBE v{variant} " in res.stdout
+        assert ": ok\n" in res.stdout
+
+
+def test_frost_sigprobe_v8_checks_malloc_failure_and_heap_readback(
+    tmp_path: Path,
+) -> None:
+    """Variant v8 exits 26 on OOM (not SIGSEGV) and checks *heap == 1 after wait."""
+    binary = _compile_host_frost_sigprobe(tmp_path, name="sigprobe_v8")
+    preload_c = tmp_path / "fail_malloc.c"
+    preload_so = tmp_path / "fail_malloc.so"
+    preload_c.write_text(
+        "#include <stddef.h>\nvoid *malloc(size_t n) { (void) n; return NULL; }\n"
+    )
+    build = subprocess.run(
+        ["cc", "-O2", "-shared", "-fPIC", "-o", str(preload_so), str(preload_c)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert build.returncode == 0, build.stderr
+
+    env = {**os.environ, "LD_PRELOAD": str(preload_so)}
+    res = subprocess.run(
+        [str(binary), "8"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert res.returncode == 1
+    assert (
+        "FROST_SIGPROBE v8 sigchld-blocked-fork-heap-touched: exit 26\n" in res.stdout
+    )
+    assert "signal 11" not in res.stdout
+
+    def drop_heap_store(src: str) -> str:
+        target = "        *heap = 1;"
+        assert target in src
+        return src.replace(target, "        (void) heap;", 1)
+
+    no_store = _compile_host_frost_sigprobe(
+        tmp_path, mutate=drop_heap_store, name="sigprobe_v8_no_store"
+    )
+    res_store = subprocess.run(
+        [str(no_store), "8"], capture_output=True, text=True, timeout=10
+    )
+    assert res_store.returncode == 1
+    assert (
+        "FROST_SIGPROBE v8 sigchld-blocked-fork-heap-touched: exit 12\n"
+        in res_store.stdout
+    )
+
+
+FROST_ISA_PROBE_C = (
+    REPO_ROOT
+    / "linux"
+    / "buildroot-external"
+    / "package"
+    / "frost-stress"
+    / "src"
+    / "frost_isa_probe.c"
+)
+
+
+def test_frost_isa_probe_wait_helpers_track_stops_and_reaping(tmp_path: Path) -> None:
+    """Exercise tracked wait helpers on traced stops, early exits, and timeouts."""
+    src = FROST_ISA_PROBE_C.read_text()
+    start = src.index("static void kill_and_reap_tracked(")
+    end = src.index("/* --- Case 1: discover")
+    helpers = src[start:end]
+    stat_start = src.index("static bool pid_stat_for_parent(")
+    stat_end = src.index("static int arm_traced_child_for_parent(")
+    stat_helper = src[stat_start:stat_end]
+
+    harness = tmp_path / "isa_wait_test.c"
+    binary = tmp_path / "isa_wait_test"
+    harness.write_text(
+        "#define _GNU_SOURCE\n"
+        "#include <assert.h>\n"
+        "#include <errno.h>\n"
+        "#include <fcntl.h>\n"
+        "#include <signal.h>\n"
+        "#include <stdbool.h>\n"
+        "#include <stdint.h>\n"
+        "#include <stdio.h>\n"
+        "#include <stdlib.h>\n"
+        "#include <string.h>\n"
+        "#include <sys/ptrace.h>\n"
+        "#include <sys/syscall.h>\n"
+        "#include <sys/wait.h>\n"
+        "#include <time.h>\n"
+        "#include <unistd.h>\n"
+        "#ifndef SYS_pidfd_open\n"
+        "#define SYS_pidfd_open 434\n"
+        "#endif\n"
+        "#ifndef SYS_pidfd_send_signal\n"
+        "#define SYS_pidfd_send_signal 424\n"
+        "#endif\n"
+        "static int g_kill_calls = 0;\n"
+        "static pid_t g_last_kill_pid = -1;\n"
+        "static int tracked_kill(pid_t pid, int sig)\n"
+        "{\n"
+        "    g_kill_calls++;\n"
+        "    g_last_kill_pid = pid;\n"
+        "    return kill(pid, sig);\n"
+        "}\n"
+        "#define kill tracked_kill\n"
+        "static uint64_t mono_ms(void)\n"
+        "{\n"
+        "    struct timespec ts;\n"
+        "    clock_gettime(CLOCK_MONOTONIC, &ts);\n"
+        "    return (uint64_t) ts.tv_sec * 1000ULL + (uint64_t) (ts.tv_nsec / 1000000L);\n"
+        "}\n"
+        "static void sleep_ms(unsigned ms)\n"
+        "{\n"
+        "    struct timespec ts = {ms / 1000U, (long) (ms % 1000U) * 1000000L};\n"
+        "    nanosleep(&ts, NULL);\n"
+        "}\n"
+        "static ssize_t read_file_bounded(const char *path, char *buf, size_t max_len)\n"
+        "{\n"
+        "    int fd = open(path, O_RDONLY);\n"
+        "    if (fd < 0) return -1;\n"
+        "    ssize_t n = read(fd, buf, max_len);\n"
+        "    close(fd);\n"
+        "    return n;\n"
+        "}\n" + helpers + "\n" + stat_helper + "\n"
+        "static pid_t spawn_traced_sigwinch_child(void)\n"
+        "{\n"
+        "    pid_t p = fork();\n"
+        "    assert(p >= 0);\n"
+        "    if (p == 0) {\n"
+        "        if (ptrace(PTRACE_TRACEME, 0, NULL, NULL) != 0)\n"
+        "            _exit(75);\n"
+        "        raise(SIGWINCH);\n"
+        "        for (;;) pause();\n"
+        "    }\n"
+        "    return p;\n"
+        "}\n"
+        "int main(void)\n"
+        "{\n"
+        "    int st = 0;\n"
+        "    /* 1. A traced child stopped by SIGWINCH before readiness remains ours to reap. */\n"
+        "    pid_t c1 = spawn_traced_sigwinch_child();\n"
+        "    pid_t orig1 = c1;\n"
+        "    int pr = 0;\n"
+        "    uint64_t dl = mono_ms() + 2000ULL;\n"
+        "    while ((pr = poll_child_tracked(&c1, &st)) == 0 && mono_ms() < dl)\n"
+        "        sleep_ms(2);\n"
+        "    assert(pr == 1);\n"
+        "    assert(WIFSTOPPED(st) && WSTOPSIG(st) == SIGWINCH);\n"
+        "    assert(c1 == orig1);\n"
+        "    g_kill_calls = 0;\n"
+        "    kill_and_reap_tracked(&c1, &st);\n"
+        "    assert(c1 == -1 && g_kill_calls == 1 && g_last_kill_pid == orig1);\n"
+        "    assert(WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL);\n"
+        "    assert(waitpid(orig1, &st, WNOHANG) == -1 && errno == ECHILD);\n"
+        "    kill_and_reap_tracked(&c1, &st);\n"
+        "    assert(g_kill_calls == 1);\n"
+        "\n"
+        "    /* 2. An unexpected stop leaves the PID valid in both wait modes. */\n"
+        "    for (int mode = 0; mode < 2; mode++) {\n"
+        "        pid_t c2 = spawn_traced_sigwinch_child();\n"
+        "        pid_t orig2 = c2;\n"
+        "        g_kill_calls = 0;\n"
+        "        int rc = wait_tracked_deadline(&c2, &st, mono_ms() + 2000ULL, mode ? SIGSTOP : 0);\n"
+        "        assert(rc == -1);\n"
+        "        assert(WIFSTOPPED(st) && WSTOPSIG(st) == SIGWINCH);\n"
+        "        assert(c2 == orig2);\n"
+        "        assert(g_kill_calls == 0);\n"
+        "        kill_and_reap_tracked(&c2, &st);\n"
+        "        assert(c2 == -1 && g_kill_calls == 1);\n"
+        "        assert(waitpid(orig2, &st, WNOHANG) == -1 && errno == ECHILD);\n"
+        "    }\n"
+        "\n"
+        "    /* 3. Exit 75 or 88 before the expected stop clears the PID without a kill. */\n"
+        "    int codes[2] = {75, 88};\n"
+        "    int sigs[2] = {SIGSTOP, SIGTRAP};\n"
+        "    for (int i = 0; i < 2; i++) {\n"
+        "        pid_t c3 = fork();\n"
+        "        assert(c3 >= 0);\n"
+        "        if (c3 == 0) _exit(codes[i]);\n"
+        "        g_kill_calls = 0;\n"
+        "        int rc = wait_tracked_deadline(&c3, &st, mono_ms() + 2000ULL, sigs[i]);\n"
+        "        assert(rc == -1 && c3 == -1);\n"
+        "        assert(WIFEXITED(st) && WEXITSTATUS(st) == codes[i]);\n"
+        "        kill_and_reap_tracked(&c3, &st);\n"
+        "        assert(g_kill_calls == 0);\n"
+        "    }\n"
+        "\n"
+        "    /* 4. Timeout reaps once and invalidates PID; no second kill. */\n"
+        "    pid_t c4 = fork();\n"
+        "    assert(c4 >= 0);\n"
+        "    if (c4 == 0) { sleep(30); _exit(0); }\n"
+        "    g_kill_calls = 0;\n"
+        "    int rc4 = wait_tracked_deadline(&c4, &st, mono_ms() + 30ULL, 0);\n"
+        "    assert(rc4 == -1 && errno == ETIMEDOUT && c4 == -1 && g_kill_calls == 1);\n"
+        "    kill_and_reap_tracked(&c4, &st);\n"
+        "    assert(g_kill_calls == 1);\n"
+        "\n"
+        "    /* 5. ECHILD clears PID; pidfd stays bound after child reap. */\n"
+        "    pid_t bogus = orig1;\n"
+        "    assert(poll_child_tracked(&bogus, &st) == -1 && errno == ECHILD && bogus == -1);\n"
+        "    pid_t c5 = fork();\n"
+        "    assert(c5 >= 0);\n"
+        "    if (c5 == 0) _exit(0);\n"
+        "    int pfd = (int) syscall(SYS_pidfd_open, c5, 0U);\n"
+        "    if (pfd >= 0) {\n"
+        "        bool is_z = false;\n"
+        "        dl = mono_ms() + 2000ULL;\n"
+        "        while (!(pid_stat_for_parent(c5, getpid(), &is_z) && is_z) && mono_ms() < dl)\n"
+        "            sleep_ms(2);\n"
+        "        assert(is_z);\n"
+        "        assert(wait_tracked_deadline(&c5, &st, mono_ms() + 2000ULL, 0) == 0 && c5 == -1);\n"
+        "        errno = 0;\n"
+        "        assert(syscall(SYS_pidfd_send_signal, pfd, SIGKILL, NULL, 0U) == -1 && errno == ESRCH);\n"
+        "        close(pfd);\n"
+        "    } else {\n"
+        "        assert(wait_tracked_deadline(&c5, &st, mono_ms() + 2000ULL, 0) == 0 && c5 == -1);\n"
+        "    }\n"
+        "    /* 6. Value-taking wait_child_deadline wrapper reaps normal exit. */\n"
+        "    pid_t c6 = fork();\n"
+        "    assert(c6 >= 0);\n"
+        "    if (c6 == 0) _exit(0);\n"
+        "    assert(wait_child_deadline(c6, &st, mono_ms() + 2000ULL) == 0);\n"
+        "    assert(WIFEXITED(st) && WEXITSTATUS(st) == 0);\n"
+        "    return 0;\n"
+        "}\n"
+    )
+    build = subprocess.run(
+        ["cc", "-O2", "-Wall", "-Werror", "-o", str(binary), str(harness)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert build.returncode == 0, build.stderr
+    run = subprocess.run([str(binary)], capture_output=True, text=True, timeout=15)
+    assert run.returncode == 0, run.stdout + run.stderr
+
+    # Verify all wait/cleanup paths use the unified tracked helpers and pidfd.
+    assert "wait_ptrace_stop_deadline(" not in src
+    assert "kill(cpid, SIGKILL)" not in src
+    assert "SYS_pidfd_open" in src and "SYS_pidfd_send_signal" in src
+    assert "kill_and_reap_tracked(&child, &st);" in src
+    assert "kill_and_reap_tracked(&launcher, &status);" in src
+
+
+def test_frost_isa_probe_fork_grandchild_exits_when_launcher_dies(
+    tmp_path: Path,
+) -> None:
+    """Grandchild arms PR_SET_PDEATHSIG and verifies PPID before PTRACE_TRACEME."""
+    src = FROST_ISA_PROBE_C.read_text()
+    arm_start = src.index("static int arm_traced_child_for_parent(")
+    arm_end = src.index("static int run_fork_case(")
+    arm_helper = src[arm_start:arm_end]
+
+    fork_body = src[arm_end : src.index("/* --- Case 8 (Positive)", arm_end)]
+    assert "if (arm_traced_child_for_parent(shm->parent_pid) != 0)" in fork_body
+    assert fork_body.index("arm_traced_child_for_parent(shm->parent_pid)") < (
+        fork_body.index("raise(SIGSTOP);")
+    )
+
+    harness = tmp_path / "isa_fork_pdeathsig_test.c"
+    binary = tmp_path / "isa_fork_pdeathsig_test"
+    harness.write_text(
+        "#define _GNU_SOURCE\n"
+        "#include <assert.h>\n"
+        "#include <errno.h>\n"
+        "#include <signal.h>\n"
+        "#include <stdint.h>\n"
+        "#include <stdio.h>\n"
+        "#include <stdlib.h>\n"
+        "#include <sys/mman.h>\n"
+        "#include <sys/prctl.h>\n"
+        "#include <sys/ptrace.h>\n"
+        "#include <sys/wait.h>\n"
+        "#include <time.h>\n"
+        "#include <unistd.h>\n"
+        "static int g_fail_pdeathsig = 0;\n"
+        "static int g_ptrace_calls = 0;\n"
+        "static int wrap_prctl(int op, unsigned long a2)\n"
+        "{\n"
+        "    if (op == PR_SET_PDEATHSIG && g_fail_pdeathsig) {\n"
+        "        errno = EINVAL;\n"
+        "        return -1;\n"
+        "    }\n"
+        "    return prctl(op, a2, 0UL, 0UL, 0UL);\n"
+        "}\n"
+        "static long wrap_ptrace(enum __ptrace_request req, pid_t pid, void *a, void *d)\n"
+        "{\n"
+        "    g_ptrace_calls++;\n"
+        "    return ptrace(req, pid, a, d);\n"
+        "}\n"
+        "#define prctl(op, arg) wrap_prctl((op), (unsigned long) (arg))\n"
+        "#define ptrace wrap_ptrace\n" + arm_helper + "\n"
+        "#undef prctl\n"
+        "#undef ptrace\n"
+        "struct race_shm {\n"
+        "    volatile pid_t launcher_pid;\n"
+        "    volatile pid_t gc_pid;\n"
+        "    volatile int after_traceme;\n"
+        "    volatile int launcher_reaped;\n"
+        "};\n"
+        "static uint64_t mono_ms(void)\n"
+        "{\n"
+        "    struct timespec ts;\n"
+        "    clock_gettime(CLOCK_MONOTONIC, &ts);\n"
+        "    return (uint64_t) ts.tv_sec * 1000ULL + (uint64_t) (ts.tv_nsec / 1000000L);\n"
+        "}\n"
+        "static void sleep_ms(unsigned ms)\n"
+        "{\n"
+        "    struct timespec ts = {ms / 1000U, (long) (ms % 1000U) * 1000000L};\n"
+        "    nanosleep(&ts, NULL);\n"
+        "}\n"
+        "static struct race_shm *alloc_shm(void)\n"
+        "{\n"
+        "    void *p = mmap(NULL, 4096, PROT_READ | PROT_WRITE,\n"
+        "                   MAP_SHARED | MAP_ANONYMOUS, -1, 0);\n"
+        "    assert(p != MAP_FAILED);\n"
+        "    return (struct race_shm *) p;\n"
+        "}\n"
+        "/* Both expected exits and failures pass through the cleanup decision. */\n"
+        "static pid_t wait_for_grandchild(pid_t gc, int *gst)\n"
+        "{\n"
+        "    uint64_t dl = mono_ms() + 2000ULL;\n"
+        "    pid_t r;\n"
+        "    for (;;) {\n"
+        "        r = waitpid(gc, gst, WNOHANG | WUNTRACED);\n"
+        "        if (r < 0 && errno == EINTR)\n"
+        "            continue;\n"
+        "        if (r != 0 || mono_ms() >= dl)\n"
+        "            break;\n"
+        "        sleep_ms(2);\n"
+        "    }\n"
+        "    if (r == 0 || (r == gc && WIFSTOPPED(*gst))) {\n"
+        "        /* Check ownership independently before signaling a numeric PID. */\n"
+        "        siginfo_t info;\n"
+        "        int rc;\n"
+        "        do {\n"
+        "            rc = waitid(P_PID, (id_t) gc, &info, WEXITED | WNOHANG | WNOWAIT);\n"
+        "        } while (rc < 0 && errno == EINTR);\n"
+        "        assert(rc == 0);\n"
+        "        kill(gc, SIGKILL);\n"
+        "        while (waitpid(gc, NULL, 0) < 0 && errno == EINTR) {\n"
+        "        }\n"
+        "    }\n"
+        "    return r;\n"
+        "}\n"
+        "static int run_race_after_traceme(void)\n"
+        "{\n"
+        "    struct race_shm *shm = alloc_shm();\n"
+        "    pid_t sub = fork();\n"
+        "    assert(sub >= 0);\n"
+        "    if (sub == 0) {\n"
+        "        if (prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0)\n"
+        "            _exit(2);\n"
+        "        pid_t launcher = fork();\n"
+        "        if (launcher < 0) _exit(3);\n"
+        "        if (launcher == 0) {\n"
+        "            shm->launcher_pid = getpid();\n"
+        "            pid_t gc = fork();\n"
+        "            if (gc < 0) _exit(4);\n"
+        "            if (gc == 0) {\n"
+        "                __atomic_store_n(&shm->gc_pid, getpid(), __ATOMIC_RELEASE);\n"
+        "                if (arm_traced_child_for_parent(shm->launcher_pid) != 0)\n"
+        "                    _exit(75);\n"
+        "                __atomic_store_n(&shm->after_traceme, 1, __ATOMIC_RELEASE);\n"
+        "                uint64_t dl = mono_ms() + 2000ULL;\n"
+        "                while (!__atomic_load_n(&shm->launcher_reaped, __ATOMIC_ACQUIRE)\n"
+        "                       && mono_ms() < dl)\n"
+        "                    sleep_ms(2);\n"
+        "                raise(SIGSTOP);\n"
+        "                _exit(99);\n"
+        "            }\n"
+        "            for (;;) pause();\n"
+        "        }\n"
+        "        uint64_t dl = mono_ms() + 2000ULL;\n"
+        "        while (!__atomic_load_n(&shm->after_traceme, __ATOMIC_ACQUIRE)\n"
+        "               && mono_ms() < dl)\n"
+        "            sleep_ms(2);\n"
+        "        pid_t gc = __atomic_load_n(&shm->gc_pid, __ATOMIC_ACQUIRE);\n"
+        "        if (!__atomic_load_n(&shm->after_traceme, __ATOMIC_ACQUIRE) || gc <= 0) {\n"
+        "            kill(launcher, SIGKILL);\n"
+        "            while (waitpid(launcher, NULL, 0) < 0 && errno == EINTR) {\n"
+        "            }\n"
+        "            _exit(5);\n"
+        "        }\n"
+        "        kill(launcher, SIGKILL);\n"
+        "        while (waitpid(launcher, NULL, 0) < 0 && errno == EINTR) {\n"
+        "        }\n"
+        "        __atomic_store_n(&shm->launcher_reaped, 1, __ATOMIC_RELEASE);\n"
+        "        int gst = 0;\n"
+        "        pid_t r = wait_for_grandchild(gc, &gst);\n"
+        "        if (r == gc && WIFSIGNALED(gst) && WTERMSIG(gst) == SIGKILL)\n"
+        "            _exit(0);\n"
+        "        _exit(r == gc && WIFSTOPPED(gst) ? 10 : 11);\n"
+        "    }\n"
+        "    int st = 0;\n"
+        "    pid_t wr;\n"
+        "    do {\n"
+        "        wr = waitpid(sub, &st, 0);\n"
+        "    } while (wr < 0 && errno == EINTR);\n"
+        "    assert(wr == sub);\n"
+        "    munmap(shm, 4096);\n"
+        "    assert(WIFEXITED(st) && WEXITSTATUS(st) == 0);\n"
+        "    return 0;\n"
+        "}\n"
+        "static int run_race_before_arm(void)\n"
+        "{\n"
+        "    struct race_shm *shm = alloc_shm();\n"
+        "    pid_t sub = fork();\n"
+        "    assert(sub >= 0);\n"
+        "    if (sub == 0) {\n"
+        "        if (prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0)\n"
+        "            _exit(2);\n"
+        "        pid_t launcher = fork();\n"
+        "        if (launcher < 0) _exit(3);\n"
+        "        if (launcher == 0) {\n"
+        "            shm->launcher_pid = getpid();\n"
+        "            pid_t gc = fork();\n"
+        "            if (gc < 0) _exit(4);\n"
+        "            if (gc == 0) {\n"
+        "                __atomic_store_n(&shm->gc_pid, getpid(), __ATOMIC_RELEASE);\n"
+        "                uint64_t dl = mono_ms() + 2000ULL;\n"
+        "                while (!__atomic_load_n(&shm->launcher_reaped, __ATOMIC_ACQUIRE)\n"
+        "                       && mono_ms() < dl)\n"
+        "                    sleep_ms(2);\n"
+        "                if (arm_traced_child_for_parent(shm->launcher_pid) != 0)\n"
+        "                    _exit(75);\n"
+        "                raise(SIGSTOP);\n"
+        "                _exit(99);\n"
+        "            }\n"
+        "            _exit(0);\n"
+        "        }\n"
+        "        while (waitpid(launcher, NULL, 0) < 0 && errno == EINTR) {\n"
+        "        }\n"
+        "        uint64_t dl = mono_ms() + 2000ULL;\n"
+        "        while (__atomic_load_n(&shm->gc_pid, __ATOMIC_ACQUIRE) <= 0\n"
+        "               && mono_ms() < dl)\n"
+        "            sleep_ms(2);\n"
+        "        pid_t gc = __atomic_load_n(&shm->gc_pid, __ATOMIC_ACQUIRE);\n"
+        "        if (gc <= 0) _exit(5);\n"
+        "        __atomic_store_n(&shm->launcher_reaped, 1, __ATOMIC_RELEASE);\n"
+        "        int gst = 0;\n"
+        "        pid_t r = wait_for_grandchild(gc, &gst);\n"
+        "        if (r == gc && WIFEXITED(gst) && WEXITSTATUS(gst) == 75)\n"
+        "            _exit(0);\n"
+        "        _exit(r == gc && WIFSTOPPED(gst) ? 20 : 21);\n"
+        "    }\n"
+        "    int st = 0;\n"
+        "    pid_t wr;\n"
+        "    do {\n"
+        "        wr = waitpid(sub, &st, 0);\n"
+        "    } while (wr < 0 && errno == EINTR);\n"
+        "    assert(wr == sub);\n"
+        "    munmap(shm, 4096);\n"
+        "    assert(WIFEXITED(st) && WEXITSTATUS(st) == 0);\n"
+        "    return 0;\n"
+        "}\n"
+        "int main(void)\n"
+        "{\n"
+        "    /* 1. PR_SET_PDEATHSIG failure aborts before calling PTRACE_TRACEME. */\n"
+        "    g_fail_pdeathsig = 1;\n"
+        "    g_ptrace_calls = 0;\n"
+        "    assert(arm_traced_child_for_parent(getppid()) == -1);\n"
+        "    assert(g_ptrace_calls == 0);\n"
+        "    g_fail_pdeathsig = 0;\n"
+        "\n"
+        "    /* 2. Launcher killed between PTRACE_TRACEME and raise(SIGSTOP). */\n"
+        "    run_race_after_traceme();\n"
+        "\n"
+        "    /* 3. Launcher already reaped before arm_traced_child_for_parent(). */\n"
+        "    run_race_before_arm();\n"
+        "\n"
+        "    /* 4. Normal path: launcher stays alive and observes SIGSTOP. */\n"
+        "    pid_t p = getpid();\n"
+        "    pid_t c = fork();\n"
+        "    assert(c >= 0);\n"
+        "    if (c == 0) {\n"
+        "        if (arm_traced_child_for_parent(p) != 0) _exit(75);\n"
+        "        raise(SIGSTOP);\n"
+        "        _exit(0);\n"
+        "    }\n"
+        "    int st = 0;\n"
+        "    assert(waitpid(c, &st, 0) == c && WIFSTOPPED(st) && WSTOPSIG(st) == SIGSTOP);\n"
+        "    assert(ptrace(PTRACE_DETACH, c, NULL, NULL) == 0);\n"
+        "    assert(waitpid(c, &st, 0) == c && WIFEXITED(st) && WEXITSTATUS(st) == 0);\n"
+        "    return 0;\n"
+        "}\n"
+    )
+    build = subprocess.run(
+        ["cc", "-O2", "-Wall", "-Wextra", "-Werror", "-o", str(binary), str(harness)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert build.returncode == 0, build.stderr
+    run = subprocess.run([str(binary)], capture_output=True, text=True, timeout=15)
+    assert run.returncode == 0, run.stdout + run.stderr
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["11"],
+        ["foo"],
+        [""],
+        ["-1"],
+        ["+0"],
+        [" 0"],
+        ["1x"],
+        ["99999999999999999999999"],
+        ["0", "1"],
+    ],
+)
+def test_frost_sigprobe_rejects_invalid_and_non_numeric_selectors(
+    tmp_path: Path, args: list[str]
+) -> None:
+    """Invalid or extra selectors exit 2 before starting any variant."""
+    binary = _compile_host_frost_sigprobe(tmp_path, name="sigprobe_cli")
+    res = subprocess.run(
+        [str(binary), *args],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert res.returncode == 2, res.stdout + res.stderr
+    assert res.stdout == ""
+    assert "frost_sigprobe:" in res.stderr
+
+
+def test_frost_isa_probe_rejects_unknown_stack_mode(tmp_path: Path) -> None:
+    """Unknown --stack values fail before starting instead of reporting PASS."""
+    selftest_bin = tmp_path / "frost_isa_probe_selftest"
+    build_self = subprocess.run(
+        [
+            "cc",
+            "-DFROST_ISA_PROBE_HOST_SELFTEST",
+            "-O2",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-o",
+            str(selftest_bin),
+            str(FROST_ISA_PROBE_C),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert build_self.returncode == 0, build_self.stderr
+    done = subprocess.run(
+        [str(selftest_bin), "--selftest"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "FROST_ISA_SELFTEST cli-args: pass\n" in done.stdout
+
+    src = FROST_ISA_PROBE_C.read_text()
+    assert "int cli_rc = parse_cli_args(argc, argv, &opts, stderr);" in src
+    assert "reason=invalid_stack_mode" in src
+    cli_start = src.index("struct probe_cli_args {")
+    cli_end = src.index("static int run_selftest(void)")
+    cli_code = src[cli_start:cli_end]
+
+    harness = tmp_path / "isa_cli_test.c"
+    cli_bin = tmp_path / "isa_cli_test"
+    harness.write_text(
+        "#include <stdbool.h>\n"
+        "#include <stdint.h>\n"
+        "#include <stdio.h>\n"
+        "#include <stdlib.h>\n"
+        "#include <string.h>\n"
+        "#define MIN_PROBE_VLENB 16U\n"
+        "#define MAX_PROBE_VLENB 256U\n"
+        "#define DEFAULT_VLENB 0U\n"
+        "enum expect_mode { EXPECT_AUTO = 0, EXPECT_PRESENT = 1, EXPECT_ABSENT = 2 };\n"
+        "static bool is_supported_vlenb(uint64_t v)\n"
+        "{\n"
+        "    return v >= MIN_PROBE_VLENB && v <= MAX_PROBE_VLENB && (v & (v - 1U)) == 0U;\n"
+        "}\n" + cli_code + "\n"
+        "int main(int argc, char **argv)\n"
+        "{\n"
+        "    struct probe_cli_args opts;\n"
+        "    int rc = parse_cli_args(argc, argv, &opts, stderr);\n"
+        "    if (rc != 0)\n"
+        "        return rc;\n"
+        '    printf("%s\\n", opts.stack_mode);\n'
+        "    return 0;\n"
+        "}\n"
+    )
+    build_cli = subprocess.run(
+        ["cc", "-O2", "-Wall", "-Wextra", "-Werror", "-o", str(cli_bin), str(harness)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert build_cli.returncode == 0, build_cli.stderr
+
+    for bad in (
+        ["signal", "--stack", "typo"],
+        ["signal", "--stack", ""],
+        ["signal", "--stack"],
+    ):
+        res = subprocess.run(
+            [str(cli_bin), *bad], capture_output=True, text=True, timeout=10
+        )
+        assert res.returncode == 2, res.stdout + res.stderr
+        assert res.stdout == ""
+        assert "frost_isa_probe:" in res.stderr
+
+    for good in ("both", "normal", "alt"):
+        res = subprocess.run(
+            [str(cli_bin), "signal", "--stack", good],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert res.returncode == 0, res.stdout + res.stderr
+        assert res.stdout.strip() == good
+        assert res.stderr == ""
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_frost_stress_unblocks_inherited_sigalrm(tmp_path: Path, pending: bool) -> None:
+    """Inherited blocked SIGALRM must not cause Phase 1 timer-ticks failure."""
+    shm_path = tmp_path / "stress_sigalrm.shm"
+    binary = _compile_host_frost_stress(
+        tmp_path, shm_path=shm_path, name="stress_sigalrm"
+    )
+    launcher = (
+        "import os, signal, sys\n"
+        "signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})\n"
+        f"if {pending}: os.kill(os.getpid(), signal.SIGALRM)\n"
+        "os.execv(sys.argv[1], sys.argv[1:])\n"
+    )
+    res = subprocess.run(
+        [sys.executable, "-c", launcher, str(binary)],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "FROST_USERSPACE_STRESS_PASS" in res.stdout
+    assert not shm_path.exists()
+
+
+def test_frost_stress_bounds_cow_exec_and_counter_child_waits(tmp_path: Path) -> None:
+    """Stopped CoW/exec/counter children and early counter-child death fail cleanly."""
+
+    def stop_cow_child(src: str) -> str:
+        target = (
+            "        if (pid == 0) {\n            for (int i = 0; i < COW_BYTES; i++)"
+        )
+        assert target in src
+        return src.replace(
+            target,
+            "        if (pid == 0) {\n            raise(SIGSTOP);\n"
+            "            for (int i = 0; i < COW_BYTES; i++)",
+            1,
+        )
+
+    cow_bin = _compile_host_frost_stress(
+        tmp_path,
+        shm_path=tmp_path / "cow_stop.shm",
+        mutate=stop_cow_child,
+        name="stress_cow_stop",
+        extra_cflags=("-DPEER_WAIT_TIMEOUT_S=1",),
+    )
+    res_cow = subprocess.run([str(cow_bin)], capture_output=True, text=True, timeout=6)
+    assert res_cow.returncode == 1, res_cow.stdout + res_cow.stderr
+    assert "verdict=FAIL(cow)" in res_cow.stdout
+
+    def stop_exec_child(src: str) -> str:
+        target = "    unsigned n = (unsigned) atoi(arg);"
+        assert target in src
+        return src.replace(target, "    raise(SIGSTOP);\n" + target, 1)
+
+    exec_bin = _compile_host_frost_stress(
+        tmp_path,
+        shm_path=tmp_path / "exec_stop.shm",
+        mutate=stop_exec_child,
+        name="stress_exec_stop",
+        extra_cflags=("-DPEER_WAIT_TIMEOUT_S=1",),
+    )
+    res_exec = subprocess.run(
+        [str(exec_bin)], capture_output=True, text=True, timeout=6
+    )
+    assert res_exec.returncode == 1, res_exec.stdout + res_exec.stderr
+    assert "verdict=FAIL(waitpid)" in res_exec.stdout
+
+    def counter_child_dies_before_release(src: str) -> str:
+        child_target = "        if (write(ready[1], &byte, 1) != 1 || !readable(go[0])"
+        assert child_target in src
+        # Close the only other reader before the parent sees ready.
+        return src.replace(
+            child_target,
+            "        close(go[0]);\n"
+            "        if (write(ready[1], &byte, 1) == 1) _exit(125);\n" + child_target,
+            1,
+        )
+
+    pipe_bin = _compile_host_frost_stress(
+        tmp_path,
+        shm_path=tmp_path / "counter_pipe.shm",
+        mutate=counter_child_dies_before_release,
+        name="stress_counter_pipe",
+        extra_cflags=("-DPEER_WAIT_TIMEOUT_S=1",),
+    )
+    res_pipe = subprocess.run(
+        [str(pipe_bin), "--counters"], capture_output=True, text=True, timeout=6
+    )
+    assert res_pipe.returncode == 1, res_pipe.stdout + res_pipe.stderr
+    assert "verdict=FAIL" in res_pipe.stdout
+
+    def counter_child_stops_before_ready(src: str) -> str:
+        target = "        if (write(ready[1], &byte, 1) != 1 || !readable(go[0])"
+        assert target in src
+        return src.replace(target, "        raise(SIGSTOP);\n" + target, 1)
+
+    cstop_bin = _compile_host_frost_stress(
+        tmp_path,
+        shm_path=tmp_path / "counter_stop.shm",
+        mutate=counter_child_stops_before_ready,
+        name="stress_counter_stop",
+        extra_cflags=("-DPEER_WAIT_TIMEOUT_S=1",),
+    )
+    res_cstop = subprocess.run(
+        [str(cstop_bin), "--counters"], capture_output=True, text=True, timeout=6
+    )
+    assert res_cstop.returncode == 1, res_cstop.stdout + res_cstop.stderr
+    assert "verdict=FAIL" in res_cstop.stdout

@@ -26,6 +26,10 @@ from cocotb_tests.test_x3_ecc_reader import (
     CTRL_BASE,
     ECC_ON_OFF,
     ECC_STATUS,
+    RESP_DECERR,
+    RESP_EXOKAY,
+    RESP_OKAY,
+    RESP_SLVERR,
     UE_FFA_HI,
     UE_FFA_LO,
     Reports,
@@ -44,7 +48,7 @@ async def cycle(dut: Any, reset: bool = False) -> None:
 
 
 async def read(
-    dut: Any, addr: int, data: int, *, hold: bool = False, error: bool = False
+    dut: Any, addr: int, data: int, *, hold: bool = False, response: int = RESP_OKAY
 ) -> None:
     """Stall both presentation and response, including a reset on a stalled offer."""
     for _ in range(12):
@@ -60,7 +64,7 @@ async def read(
     assert not dut.o_arvalid.value and dut.o_rready.value
     await cycle(dut, hold)
     dut.i_rdata.value = data
-    dut.i_rresp.value = 2 if error else 0
+    dut.i_rresp.value = response
     dut.i_rvalid.value = 1
     await cycle(dut, hold)
     dut.i_rvalid.value = 0
@@ -74,7 +78,7 @@ async def capture(dut: Any, ce: bool) -> None:
         await read(dut, CE_FFA_LO if ce else UE_FFA_LO, value & 0xFFFF_FFFF)
 
 
-async def write(dut: Any, addr: int, order: str, *, error: bool = False) -> None:
+async def write(dut: Any, addr: int, order: str, *, response: int = RESP_OKAY) -> None:
     """Take both halves before several cycles of reset and a delayed B."""
     assert dut.o_awvalid.value and dut.o_wvalid.value
     assert int(dut.o_awaddr.value) == CTRL_BASE + addr
@@ -91,7 +95,7 @@ async def write(dut: Any, addr: int, order: str, *, error: bool = False) -> None
         assert not (dut.o_awvalid.value or dut.o_wvalid.value)
         await cycle(dut, True)
     dut.i_bvalid.value = 1
-    dut.i_bresp.value = 2 if error else 0
+    dut.i_bresp.value = response
     await cycle(dut, True)
     dut.i_bvalid.value = 0
 
@@ -118,18 +122,36 @@ async def boot(dut: Any) -> Reports:
 
 
 @cocotb.test()
-@cocotb.parametrize(order=("aw", "w", "both"), fail=(None, ECC_STATUS, CE_CNT))
-async def test_maintenance(dut: Any, order: str, fail: int | None) -> None:
+@cocotb.parametrize(
+    order=("aw", "w", "both"),
+    failure=(
+        (None, RESP_OKAY),
+        (ECC_STATUS, RESP_EXOKAY),
+        (ECC_STATUS, RESP_SLVERR),
+        (ECC_STATUS, RESP_DECERR),
+        (CE_CNT, RESP_EXOKAY),
+        (CE_CNT, RESP_SLVERR),
+        (CE_CNT, RESP_DECERR),
+    ),
+)
+async def test_maintenance(
+    dut: Any, order: str, failure: tuple[int | None, int]
+) -> None:
     """A write can take effect even if B is delayed or reports failure."""
+    fail, response = failure
     reports = await boot(dut)
     await cycle(dut)
     await read(dut, ECC_STATUS, 3, hold=True)
     await read(dut, CE_CNT, 128)
     await capture(dut, True)
-    await write(dut, ECC_STATUS, order, error=fail == ECC_STATUS)
+    await write(
+        dut, ECC_STATUS, order, response=response if fail == ECC_STATUS else RESP_OKAY
+    )
     if fail != ECC_STATUS:
         await capture(dut, False)
-        await write(dut, CE_CNT, order, error=fail == CE_CNT)
+        await write(
+            dut, CE_CNT, order, response=response if fail == CE_CNT else RESP_OKAY
+        )
     for _ in range(12):
         await cycle(dut, True)
         assert await mmio(dut, 16) == 0 and reports.polls == 0
@@ -163,7 +185,8 @@ async def test_maintenance(dut: Any, order: str, fail: int | None) -> None:
 
 
 @cocotb.test()
-async def test_sticky_and_rearm(dut: Any) -> None:
+@cocotb.parametrize(response=(RESP_EXOKAY, RESP_SLVERR, RESP_DECERR))
+async def test_sticky_and_rearm(dut: Any, response: int) -> None:
     """Each boot accepts sticky UE once, even across a suppressed high sample."""
     reports = await boot(dut)
     for count, expected in ((127, 127), (127, 0)):
@@ -197,8 +220,9 @@ async def test_sticky_and_rearm(dut: Any) -> None:
     await cycle(dut)
     assert reports.ue_count == 3
     await read(dut, ECC_STATUS, 1)
-    await read(dut, CE_CNT, 0, hold=True, error=True)
+    await read(dut, CE_CNT, 0, hold=True, response=response)
     await cycle(dut)
     assert await mmio(dut, 16) == 1 << 32 and await mmio(dut, 40) == 0
+    assert await mmio(dut, 56) == 0
     assert reports.ue_count == 4 and not dut.o_active.value
     await RisingEdge(dut.i_clk)

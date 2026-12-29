@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[if_slot2_precompute_if_slot2_precompute_bmc]": {
-    "seconds": 1005.235,
-    "source": "ci-51040281951",
+    "seconds": 3042.846,
+    "source": "local-scalar-regression-cpu",
     "memory_peak_bytes": 2433618740,
     "memory_source": "ci-50307577876",
     "observations": [

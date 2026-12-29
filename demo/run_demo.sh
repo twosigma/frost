@@ -23,6 +23,7 @@ QUICK=0
 FULL=0
 COLOR_MODE="auto"
 REQUESTED_THREADS="${FROST_THREADS:-}"
+THREADS_SET=0
 CHILD_PID=""
 
 usage() {
@@ -40,14 +41,17 @@ Options:
   --full                  Keep the full picture even on a slow computer (by default
                           a computer that would need over six minutes for it gets
                           the small picture)
-  --threads <1|4|8>       Simulator thread count (default: 4 when >=4 CPUs, else 1)
+  --threads <N>           Pass a positive decimal integer. The launcher
+                          selects the largest available build with at most
+                          that many threads. Default: 4 with at least 4
+                          available CPUs, else 1.
   --truecolor             Draw in 24-bit color
   --256                   Draw in the 256-color palette
-  --color <mode>          auto (default), truecolor, 256 or none. auto uses the
-                          COLORTERM variable (docker run -e COLORTERM ...), then
-                          a TERM that names direct color, else 256 colors (with a
-                          line under the picture on how to get full color); the
-                          terminal is never queried
+  --color <mode>          auto (default), truecolor, 256 or none.
+                          Auto uses plain text with NO_COLOR set to a nonempty
+                          value, redirected stdout, or an unrecognized TERM.
+                          On other terminals it chooses color from COLORTERM
+                          and TERM. Explicit color overrides this choice.
   --raw                   Unfiltered UART output of hello_world and CoreMark
   --app <name>            Unfiltered UART output of one program: all, hello_world
                           or coremark
@@ -61,6 +65,15 @@ is_pos_int() {
     case "$1" in
         ''|*[!0-9]*) return 1 ;;
         *) [ "$1" -gt 0 ] ;;
+    esac
+}
+
+# A thread request may have any number of digits, so no arithmetic here.
+is_pos_decimal() {
+    case "$1" in
+        ''|*[!0-9]*) return 1 ;;
+        *[1-9]*) return 0 ;;
+        *) return 1 ;;
     esac
 }
 
@@ -124,6 +137,7 @@ while [ $# -gt 0 ]; do
                 exit 2
             fi
             REQUESTED_THREADS="$2"
+            THREADS_SET=1
             shift 2
             ;;
         --mem-config)
@@ -225,7 +239,7 @@ case "$TARGET_APP" in
         ;;
 esac
 
-if [ -z "$REQUESTED_THREADS" ]; then
+if [ "$THREADS_SET" -eq 0 ] && [ -z "$REQUESTED_THREADS" ]; then
     effective_cpus="$(detect_effective_cpus)"
     if [ "$effective_cpus" -ge 4 ]; then
         ACTIVE_THREADS=4
@@ -233,15 +247,14 @@ if [ -z "$REQUESTED_THREADS" ]; then
         ACTIVE_THREADS=1
     fi
 else
-    case "$REQUESTED_THREADS" in
-        ''|*[!0-9]*|0)
-            echo "Error: --threads must be a positive integer (got '$REQUESTED_THREADS')" >&2
-            exit 2
-            ;;
-    esac
-    if [ "$REQUESTED_THREADS" -ge 8 ]; then
+    if ! is_pos_decimal "$REQUESTED_THREADS"; then
+        echo "Error: --threads must be a positive integer (got '$REQUESTED_THREADS')" >&2
+        exit 2
+    fi
+    trimmed="${REQUESTED_THREADS#"${REQUESTED_THREADS%%[!0]*}"}"
+    if [ "${#trimmed}" -gt 1 ] || [ "$trimmed" -ge 8 ]; then
         ACTIVE_THREADS=8
-    elif [ "$REQUESTED_THREADS" -ge 4 ]; then
+    elif [ "$trimmed" -ge 4 ]; then
         ACTIVE_THREADS=4
     else
         ACTIVE_THREADS=1

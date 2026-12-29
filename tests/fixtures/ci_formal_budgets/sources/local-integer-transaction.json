@@ -1,0 +1,5 @@
+{
+  "local-integer-transaction": {
+    "description": "CPU seconds of the complete registered integer comparison in frost. Use the higher of the corrected divide baseline and the packed executor. Memory retains the largest observed cgroup peak, including shared upper bounds when multiple widths ran together."
+  }
+}

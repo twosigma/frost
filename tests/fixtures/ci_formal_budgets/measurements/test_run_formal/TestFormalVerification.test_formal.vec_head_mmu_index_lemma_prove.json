@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_mmu_index_lemma_prove]": {
-    "seconds": 21.0,
-    "source": "local-vector-sectors",
+    "seconds": 30.19,
+    "source": "local-indexed-register-capture",
     "memory_peak_bytes": 2661912986,
     "memory_source": "ci-51040281951",
     "previous_measurements": [
@@ -24,6 +24,20 @@
       {
         "seconds": 21.0,
         "source": "local-vector-sectors"
+      },
+      {
+        "seconds": 28.34,
+        "source": "local-vector-translation-retention",
+        "memory_peak_bytes": 425857024
+      },
+      {
+        "seconds": 28.34,
+        "source": "local-vector-translation-retention"
+      },
+      {
+        "seconds": 30.19,
+        "source": "local-indexed-register-capture",
+        "memory_peak_bytes": 335126528
       }
     ]
   }

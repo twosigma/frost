@@ -18,13 +18,14 @@
 
 /* The group checks and interrupt sweep use the operands seeded in main.c.
  * Preserve complete results in low BRAM for the independent cocotb models.
- * Every record is 256 bits, including undisturbed words. */
+ * Each record covers at least a SHA-512 element group and a whole register. */
 #define ARCH_E64 VT_VTYPE(VT_E64, SHA_LMUL, 0)
 #define ARCH_E32 VT_VTYPE(VT_E32, VT_M1, 0)
 #define ARCH_RECORDS 16
+#define ARCH_WORDS (ARCH_VLEN == 512 ? 8 : 4)
 volatile struct {
     uint64_t misa, vlenb, vlmax[4], traps, bodies;
-    uint64_t results[ARCH_RECORDS][4];
+    uint64_t results[ARCH_RECORDS][ARCH_WORDS];
 } vec_arch_signature;
 
 static void arch_record(unsigned long address)
@@ -32,7 +33,7 @@ static void arch_record(unsigned long address)
     unsigned long i = vec_arch_signature.bodies;
     VT_TRUE(i < ARCH_RECORDS, "signature space");
     if (i < ARCH_RECORDS) {
-        for (unsigned w = 0; w < 4; w++)
+        for (unsigned w = 0; w < ARCH_WORDS; w++)
             vec_arch_signature.results[i][w] = IMG(address)[w];
         vec_arch_signature.bodies = i + 1;
     }
@@ -41,7 +42,7 @@ static void arch_record(unsigned long address)
 static void arch_config(unsigned vl, unsigned vt)
 {
     VT_EQ(setvl(vl, vt), vl, "configured vl");
-    VT_EQ(VT_CSR_READ(vtype), vt, "configured vtype");
+    VT_EQ(VT_CSR_READ(vtype), vt_expected_vtype(vt), "configured vtype");
     VT_EQ(VT_CSR_READ(vl), vl, "vl readback");
 }
 
@@ -80,13 +81,19 @@ static void arch_trap(unsigned long pc, uint32_t word, unsigned start)
         arch_flags();                                                                              \
     } while (0)
 
-/* A minimum-sized group can only restart at its end. Double LMUL for a
- * second, active group with different operands and a preserved prefix.
- * Both transfer sizes read eight words from each operand image. */
+/* Eight words hold two element groups. Select the smallest LMUL that fits
+ * that image, then restart on the second element group. */
 #if ARCH_VLEN == 128
 #define ARCH_TRANSFER "0x31" /* four whole registers */
-#else
+#define ARCH_RESTART_LMUL VT_M4
+#elif ARCH_VLEN == 256
 #define ARCH_TRANSFER "0x11" /* two whole registers */
+#define ARCH_RESTART_LMUL VT_M2
+#elif ARCH_VLEN == 512
+#define ARCH_TRANSFER "0x01" /* one whole register */
+#define ARCH_RESTART_LMUL VT_M1
+#else
+#error ARCH_VLEN must be 128, 256 or 512
 #endif
 
 static inline __attribute__((always_inline)) void arch_restart(uint32_t word)
@@ -94,7 +101,7 @@ static inline __attribute__((always_inline)) void arch_restart(uint32_t word)
     __asm__ volatile(".insn r 0x07, 0, " ARCH_TRANSFER ", x8, %0, x8" ::"r"(IMG_KEY) : "memory");
     __asm__ volatile(".insn r 0x07, 0, " ARCH_TRANSFER ", x16, %0, x8" ::"r"(IMG_STATE) : "memory");
     __asm__ volatile(".insn r 0x07, 0, " ARCH_TRANSFER ", x24, %0, x8" ::"r"(IMG_V24) : "memory");
-    arch_config(8, ARCH_E64 + 1);
+    arch_config(8, VT_VTYPE(VT_E64, ARCH_RESTART_LMUL, 0));
     VT_CSR_WRITE(vstart, 4);
     __asm__ volatile(".word %0" ::"i"(word) : "memory");
     arch_flags();
@@ -102,7 +109,7 @@ static inline __attribute__((always_inline)) void arch_restart(uint32_t word)
                      : "memory");
     for (unsigned w = 0; w < 4; w++)
         VT_EQ(IMG(IMG_RESULT)[w], IMG(IMG_STATE)[w], "restart preserves first group");
-    arch_record(IMG_RESULT + 32);
+    arch_record(ARCH_VLEN == 512 ? IMG_RESULT : IMG_RESULT + 32);
 }
 
 #define ARCH_GROUP(word, vt)                                                                       \
@@ -144,7 +151,7 @@ static void arch_cases(void)
         unsigned long vl = setvl(~0ul, vt);
         vec_arch_signature.vlmax[sew] = vl;
         VT_EQ(VT_CSR_READ(vl), vl, "VLMAX readback");
-        VT_EQ(VT_CSR_READ(vtype), vt, "VLMAX vtype");
+        VT_EQ(VT_CSR_READ(vtype), vt_expected_vtype(vt), "VLMAX vtype");
     }
     VT_CSR_WRITE(vcsr, 5);
     VT_CSR_WRITE(fcsr, 0x15);

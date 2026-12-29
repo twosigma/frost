@@ -29,11 +29,11 @@ no safety result. Run the matching safety task separately.
 | `store_walk_clients` | `vec_unit_prepare:store_walk_bmc` | Which clients request and use port 4? Can they contend, delay a walk or see invalidation under the certified bindings? |
 | `head_grant` | `vec_head_mmu:run_hold_prove` | Can the second index lose its grant across a head mismatch and regain it after rematch? The two-element cover driver leaves the grant free. |
 | `head_cancellation` | `vec_head_prepare:prepare_bmc` | Can a cancelled walk reply late, a reply meet invalidation, or an uncached fallback obtain the port? |
-| `vmu_data` | `vec_vmu_ctx:route_bmc`, `route_v512_bmc`, `ctx_grant_bmc`, `err_bmc` | Can a changed nonzero byte reach a store, including after an overwrite? Can a grant stall and recover, or a load fail while its store waits? |
+| `vmu_data` | `vec_vmu_ctx:route_bmc`, `route_v512_bmc`, `ctx_fast_bmc`, `err_fast_bmc` | Can a changed nonzero byte reach a store, including after an overwrite? Can a grant stall and recover, or a load fail while its store waits? |
 | `fp_owners` | `vec_fp_mem_overlap:queue_bmc` | Can the queue see a conflict beyond the first register, a mask dependency, another reader, a gather during an FP write, or a flush or error on promotion? |
 | `array_lane` | `coherence_array_equiv:coh_array_equiv_bmc` and its BRAM, UltraRAM and hit-port data jobs | Can a held hit after a partial write actually enable data comparison? The enabled jobs choose a trace-constant byte and require a distinct written neighbor. |
 | `pd_operands:backing_bmc` | `pd_backing_redirect:bmc` | Can slot 1's predecoded bits 24 through 20 disagree with the instruction without `a_slot1_rs2`? |
-| `pd_operands:pd_source_bmc` | `pd_id_slot2_redirect:pd_id_slot2_bmc` | Can slot 2's early rs2 disagree with the instruction without `a_slot2_rs2`? |
+| `pd_operands:pd_source_bmc` | `pd_id_slot2_redirect:pd_id_slot2_bmc` | Can slot 2's early rs2 disagree with the instruction when `a_slot2_rs2` no longer constrains IF's bits 24 through 20? |
 | `csr_enables` | `csr_file:bmc` | Can a trap entry enable disagree with the trap decision when the three enable equalities are removed? |
 | `bridge_address` | `coherence_control:coh_reader_prove`, `coh_ingress_prove` | Does the early reader depend on the home returning the right address? Can the constrained bridge reuse an identity and can DMA issue a write? |
 
@@ -45,7 +45,9 @@ produce a counterexample. Run `test_local_diagnostic_property_counts` in
 `tests/test_run_formal.py` to compare the scripts without running a solver.
 
 The VMU route witnesses ask separately for the forwarding trigger and the
-correct byte on the store bus. The overwrite case watches load 1 and store 2
+correct byte on the store bus. The byte and wide-byte witnesses use ordered
+loads. The denied-read and error witnesses match the explicitly selected
+`ctx_fast_bmc` and `err_fast_bmc` models. The overwrite case watches load 1 and store 2
 and tracks an earlier write of the same byte by load 0. This keeps the
 no-intervening-writer contract intact. Use `overwrite_cover` at depth 16 and
 pair `overwrite_long_cover` with `route_long_bmc` at depth 24. The longer
@@ -53,8 +55,19 @@ cover asks for three full, aligned v8 spans and byte zero to reduce the
 search. Its safety companion keeps the full range of routing inputs.
 The separate `overwrite_program_cover` and `overwrite_program_bmc` replay
 the same v8 goal for 36 cycles with eager service, a different store page
-and no competing readers. They leave the initial byte and response data
-free and keep all 38 route checks. They test this one schedule only.
+and no competing readers. They leave the initial byte, response data and
+write hold release times free. The 41 route checks include the identity
+of the older writer when both loads own the same register.
+
+The registered [`vmu_forwarding`](../vmu_forwarding.sby) program now
+reaches both overwrite goals by step 18. It uses the same commands and
+watched byte as `overwrite_long_cover`, with additional scheduling
+restrictions only. Each trace is also an example for the 24-frame goal.
+The historical times below describe the original direct searches.
+The scheduled pair leaves the unrestricted `route_long_bmc` open.
+That search runs for 24 frames with early loads, fast turnaround and
+stride spans enabled. The 16-frame `vec_vmu_ctx:route_bmc` uses ordered
+loads with all three options off.
 
 `LOCAL_FORMAL_TARGETS` in [the runner](../../tests/test_run_formal.py) lists
 the local files and tasks. They share the runner's define checks and artifact
@@ -154,8 +167,8 @@ possible without training the table first. Lookup data, both ID lanes,
 dispatch, the integer reservation station, its side RAM and branch
 resolution stay connected. This checks the consumer for arbitrary valid
 rows. A hit makes no claim about predictor training from a cold reset.
-The seven covers passed locally with a container peak of 13,287,067,648
-bytes. This exceeds the 12,000,000,000-byte CI scheduling budget.
+An earlier individual run passed all seven covers with a container
+peak of 13,287,067,648 bytes. This exceeds the 12,000,000,000-byte CI scheduling budget.
 
 The CPU jobs inherit the initial reset, response ownership and stalled
 response stability rules of `fvtri_cpu`. The recovery parent uses 12 frames
@@ -196,6 +209,10 @@ also starts at step zero. It requires first-slot allocation and a matching
 FENCE retirement with an empty buffer. Its first legal hit is at step 12
 under the buffer cover's input restrictions.
 
+The [local CPU diagnostics](../README.md#local-cpu-diagnostics)
+list the input models, bounds, time limits and goals for both modes
+of the fence, branch and recovery checks.
+
 ## Standalone safety and reachability
 
 Run the safety files from `formal/` in the image, for example
@@ -223,7 +240,7 @@ schedules. A hit on either schedule cannot establish bounded safety.
 ### DMA peer backpressure
 
 `./scripts/frost.py formal --target nic_dma_hold --task hold_cover` checks
-two stronger goals in the 96-frame free-input DMA model. A passive observer
+the two long holds independently in the 96-frame free-input DMA model. A passive observer
 waits for the equal-descriptor reply sequence to finish. It requires 64
 consecutive cycles of an exact conflict with no intervening offers or
 replies, then a blocked request from the other engine. That engine has

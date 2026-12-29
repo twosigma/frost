@@ -73,7 +73,7 @@ from cocotb_tests.integration.test_l0_cached_store_vector import (
     VSE8_SECTOR,
     VSETVLI,
 )
-from cocotb_tests.integration.test_rva23_memory import BOOT
+from cocotb_tests.integration.test_rva23_memory import BOOT, DONE, SPIN
 from cocotb_tests.mmu.test_ptw_walk_cache import A, D, PBMT_IO, PBMT_NC, R, V, W, pte
 
 VALUE2 = 0xF1E2D3C4B5A69788
@@ -463,8 +463,7 @@ async def l0_store_vs_svpbmt_nc_io_pa_alias(dut: Any) -> None:
     the same mapping as the store, and reads after a fence, return the newest
     bytes exactly. An unfenced read behind a different mapping may return
     either the old or the new dword, as the ISA does not order them. cbo.inval
-    only follows cbo.clean, which writes the home's dirty data back: inval may
-    discard whatever is still dirty.
+    executes as cbo.flush, so dirty bytes are written back rather than discarded.
     """
     total: Counter[str] = Counter()
 
@@ -575,11 +574,46 @@ class Spec(Race):
         self.extra = self.overlap
         self.seen: dict[str, list[int]] = {"flush": [], "inval": [], "look": []}
         self.last = (False, False)
+        self.branch_redirect = False
+        # The cycle that answers the held device read: the origin of the
+        # trial's delay and of the times that measure() returns.
+        self.origin = 0
+        self.branch = 0
+
+    async def finish(self, limit: int = 4000) -> None:
+        """Machine.finish for a program that boots at its own address."""
+        assert await self.until_write(DONE, limit) == 0
+        assert any(
+            kind == "read" and pa == self.boot and size == 6 and cache == 15
+            for _, kind, pa, size, cache, _ in self.transactions
+        )
+
+    def measure(self) -> tuple[int | None, list[int], int | None]:
+        """Return the branch flush, the L0 hits up to it and the line invalidate.
+
+        The observer records only the partial flush for the aimed branch. If
+        the predictor guessed it right, the trial has no qualifying flush.
+        """
+        flush = first_after(self.seen["flush"], self.origin)
+        if flush is None:
+            return None, [], None
+        hits = [c - self.origin for c in self.seen["look"] if c <= flush]
+        inval = first_after(self.seen["inval"], self.origin)
+        return (
+            flush - self.origin,
+            [c for c in hits if c >= 0],
+            None if inval is None else inval - self.origin,
+        )
 
     def overlap(self) -> None:
         """One cycle: flush, SECTOR line invalidate, and a staged load's L0 hit."""
         lq, l0, ev = self.lq, self.l0, self.events
-        flush = bool(int(lq.i_flush_en.value))
+        # The back-end partial flush follows its redirect by one cycle.
+        flush = bool(int(lq.i_flush_en.value)) and self.branch_redirect
+        self.branch_redirect = (
+            bool(int(self.cpu.early_mispredict_active.value))
+            and int(self.cpu.early_mispredict_pc.value) == self.branch
+        )
         inval = bool(int(l0.i_invalidate_line_valid.value)) and self.in_sector(
             int(l0.i_invalidate_line_addr.value)
         )
@@ -597,8 +631,7 @@ class Spec(Race):
         # cycle before the invalidate.
         ev["look_flush"] += look and flush
         ev["flush_inval"] += flush and inval
-        ev["look_inval"] += look and inval
-        ev["same_cycle_triple"] += look and flush and inval
+        assert not (look and inval), ("L0 hit during line invalidate", self.cycle)
         ev["triple_race"] += was_look and flush and inval
         ev["look_flush_then_inval"] += was_look and was_flush and inval
         self.last = (look, flush)
@@ -606,8 +639,10 @@ class Spec(Race):
 
 # The branch predictor keeps what it learns across the reset between trials,
 # so every run gets its own branch address: a run executes the branch for the
-# first time, and the predictor guesses it wrong. The program moves down by
-# whole 64-byte lines, which keeps its alignment to the instruction cache.
+# first time. The predictor may still guess it right, as it starts with random
+# state under a random start; the test then runs it again. The program boots
+# whole 64-byte lines further on each time, which keeps its alignment to the
+# instruction cache.
 FRESH = itertools.count()
 
 
@@ -617,37 +652,36 @@ def spec_program(j: int, k: int, m: int) -> tuple[list[int], dict[str, int]]:
     The divide depends on a device load that runs after the fence retires, so
     it starts a fixed time later. The branch tests the divide result after j
     multiplies and k adds; the load behind the branch tests it after m adds.
-    The correct path spins on the device flag, then reads the sector without
-    any read fence (which would clear the whole L0) through an address that
-    depends on the flag.
+    The wrong path ends in a jump to itself, so that the front end fetches
+    nothing past it: the correct path's loads cannot stage ahead of the
+    wrong-path loads, and no instruction fetch competes with the DMA write when
+    the branch flushes. The correct path spins on the device flag, then reads
+    the sector without any read fence (which would clear the whole L0) through
+    an address that depends on the flag.
     """
-    body = [addi(0, 0, 0)] * (16 * next(FRESH))
-    body += literal(10, SECTOR) + literal(11, FLAG) + literal(5, VALUE)
+    base = BOOT + 64 * next(FRESH)
+    body = literal(10, SECTOR) + literal(11, FLAG) + literal(5, VALUE)
     body += literal(7, VALUE2) + literal(16, BIG) + literal(17, QUIET)
     body += [addi(9, 0, 3), addi(18, 0, 1)]
-    pcs = {"warm": BOOT + 4 * len(body)}
+    pcs = {"boot": base, "warm": base + 4 * len(body)}
     body += [load(21 + d, 10, 8 * (d + 1), 3) for d in range(3)]
     body.append(store(5, 10, 0, 3))
     body.append(FENCE_WW)
-    pcs["fence"] = BOOT + 4 * (len(body) - 1)
     body += [load(8, 17, 0, 3), rtype(0, 16, 8, 0, 8), rtype(1, 9, 8, 4, 6)]
     body.append(addi(19, 6, 0))
     body += [rtype(1, 18, 19, 0, 19)] * j
     body += [addi(19, 19, 0)] * k
-    pcs["branch"] = BOOT + 4 * len(body)
+    pcs["branch"] = base + 4 * len(body)
     wrong = [store(7, 10, 8, 3), rtype(0, 0, 6, 7, 13)] + [addi(13, 13, 0)] * m
     wrong += [rtype(0, 10, 13, 0, 13), load(30, 13, 0, 3), load(31, 13, 0, 3)]
-    # Fill the 32-entry reorder buffer with nothing but nops, so the correct
-    # path's device load cannot stage in the load queue ahead of these loads
-    # and keep them out of the L0 lookup.
-    wrong += [addi(0, 0, 0)] * 32
+    wrong.append(SPIN)
     body.append(atomics.branch("bne", 19, 0, 4 + 4 * len(wrong)).word)
-    pcs["wrong"] = BOOT + 4 * len(body)
+    pcs["wrong"] = base + 4 * len(body)
     body += wrong
     body += [load(14, 11, 0, 2), atomics.branch("beq", 14, 0, -4).word]
     body += [rtype(0, 0, 14, 7, 15), rtype(0, 15, 10, 0, 13)]
     for key in ("near", "far"):
-        pcs[key] = BOOT + 4 * len(body)
+        pcs[key] = base + 4 * len(body)
         body += [load(24 + d, 13, 8 * d, 3) for d in range(4)]
         if key == "near":
             body.append(FENCE_RW)
@@ -655,22 +689,43 @@ def spec_program(j: int, k: int, m: int) -> tuple[list[int], dict[str, int]]:
     return body, pcs
 
 
-async def spec_trial(dut: Any, j: int, k: int, m: int, delay: int | None) -> Spec:
-    """One run; a DMA write to dword 0 starts delay cycles after the fence retires.
+async def settle(s: Spec) -> None:
+    """Step until the memory port has been idle for SETTLE cycles."""
+    idle = 0
+    for _ in range(4000):
+        seen = len(s.transactions)
+        await s.step()
+        busy = s.reads or s.r or s.aw or s.w or s.replies or s.b
+        idle = 0 if busy or len(s.transactions) != seen else idle + 1
+        if idle == SETTLE:
+            return
+    raise AssertionError(f"memory never idle, last AXI {s.transactions[-4:]}")
 
-    A delay of None leaves the DMA out, which measures when the branch flushes
-    and the loads look up the L0 without anything else in the way.
+
+async def spec_trial(dut: Any, j: int, k: int, m: int, delay: int | None) -> Spec:
+    """One run; a DMA write to dword 0 starts delay cycles after the device read.
+
+    The device read that starts the divide is held until the memory port is
+    idle, so the instruction fetches of the wrong path are done and nothing
+    else delays the DMA write's probe when the branch flushes. A delay of None
+    leaves the DMA out, which measures when the branch flushes and the loads
+    look up the L0 without anything else in the way.
     """
     body, pcs = spec_program(j, k, m)
     s = Spec(dut)
+    s.boot = pcs["boot"]
+    s.branch = pcs["branch"]
     s.seed(SECTOR - 32, OLD + OLD + OLD)
     s.memory.update({a + n: 0 for a in (FLAG, QUIET) for n in range(4)})
     if delay is None:
         s.memory[FLAG] = 1
+    s.hold_read = QUIET
     await s.start(body)
     await s.start_with_memory()
-    await s.wait_for(lambda: bool(s.retired[pcs["fence"]]))
-    s.seen["fence"] = [s.retired[pcs["fence"]][0][0]]
+    await s.wait_for(lambda: s.held_read is not None)
+    await settle(s)
+    s.release()
+    s.origin = s.cycle
     final = bytearray(OLD)
     final[:8] = VALUE.to_bytes(8, "little")
     if delay is not None:
@@ -699,8 +754,12 @@ def first_after(cycles: list[int], after: int) -> int | None:
     return next((c for c in cycles if c >= after), None)
 
 
-# Cycles from the start of a DMA write to its line invalidate at the L0.
-LAG = 15
+# Idle cycles of the memory port after which spec_trial answers the device read.
+SETTLE = 32
+# Cycles from the flush to the line invalidate that each variant aims at.
+OFFSETS = (-3, -2, -1, 0, 1, 2, 3)
+# The most trials run to find a branch that the predictor guesses wrong.
+ATTEMPTS = 32
 
 
 @cocotb.test()
@@ -711,11 +770,21 @@ async def speculative_l0_hit_probe_inval_branch_flush(dut: Any) -> None:
     only once the fence behind that store has retired, feeds a slow divide and
     a mispredicted branch. Behind the branch, on the wrong path, are a cached
     store to the same sector and two loads of dword 0 whose address depends on
-    the divide. The loads look up dword 0 in the L0 and hit, but wait behind
-    the store for the cycles up to the flush that kills them. A coherent DMA
-    write to dword 0 is timed so that its line invalidate lands in the flush
-    cycle, or the cycle after it: a measuring run first finds the flush, and
-    the DMA is started a fixed lag before that at offsets around it.
+    the divide. The loads look up dword 0 in the L0 and hit before the flush
+    kills them. A coherent DMA write to dword 0 is aimed so that its line
+    invalidate lands at offsets around the flush.
+
+    The aim holds no latency of the hardware: each trial measures its flush,
+    L0 hits and line invalidate. The device read is answered only once the
+    memory port is idle, so the home is free when the branch flushes. Runs
+    without DMA line the loads up with the branch: more adds on the loads'
+    address chain move their hits later, and more adds ahead of the branch move
+    the flush later, until a hit comes in the flush cycle. One of the four
+    variants then moves the flush on, past the hits. Each DMA start is
+    corrected by the invalidate that the previous trial measured. A branch that
+    the predictor guesses right is run again at a new address. The sweep
+    reports the reached offsets and requires both adjacent-cycle races in
+    aggregate across trials with DMA.
 
     The wrong-path store and loads must never retire, the store must not
     reach the sector, and every load on the correct path must return the DMA
@@ -728,25 +797,67 @@ async def speculative_l0_hit_probe_inval_branch_flush(dut: Any) -> None:
     hit, invalidate and flush in one cycle cannot happen, and this test counts
     the closest ones instead: a hit one cycle before a flush that is also the
     invalidate cycle (triple_race), and a hit that shares its cycle with the
-    flush, followed by the invalidate. It asserts that the same-cycle triple
-    stays at zero.
+    flush, followed one cycle later by the invalidate. Every trial checks
+    that the hit and invalidate never share a cycle.
     """
     total: Counter[str] = Counter()
-    for k in (2, 3, 4, 5):
-        dry = await spec_trial(dut, 0, k, 0, None)
-        fence = dry.seen["fence"][0]
-        flush = first_after(dry.seen["flush"], fence)
-        assert flush is not None, "the branch did not flush"
-        base = flush - fence - LAG
-        for delay in range(base - 3, base + 4):
-            s = await spec_trial(dut, 0, k, 0, delay)
-            total.update(s.events)
-            dut._log.info("k=%d delay=%d: %s", k, delay, dict(s.events))
-    dut._log.info("all: %s", dict(total))
+    reached: set[int] = set()
+    # Cycles from the start of a DMA write to its line invalidate at the L0,
+    # measured by each aimed trial for the next.
+    lag = 0
+
+    async def mispredicted(
+        k: int, m: int, delay: int | None
+    ) -> tuple[int, list[int], int | None]:
+        """Run trials at new branch addresses until one is predicted wrong."""
+        for _ in range(ATTEMPTS):
+            s = await spec_trial(dut, 0, k, m, delay)
+            flush, hits, inval = s.measure()
+            dut._log.info(
+                "k=%d m=%d delay=%s flush=%s hits=%s inval=%s: %s",
+                *(k, m, delay, flush, hits, inval, dict(s.events)),
+            )
+            if flush is not None:
+                if delay is not None:
+                    total.update(s.events)
+                return flush, hits, inval
+        raise AssertionError(f"the branch never mispredicted (k={k} m={m})")
+
+    # Each variant aligns the loads with the branch, so that one of their L0
+    # hits comes in the flush cycle. The last one then moves the flush `late`
+    # cycles on, past their hits.
+    for k, late in ((2, 0), (3, 0), (4, 0), (5, 2)):
+        # More adds on the loads' address chain move their L0 hits later, and
+        # more adds ahead of the branch move its flush later.
+        m = 0
+        for _ in range(6):
+            flush, hits, _ = await mispredicted(k, m, None)
+            if not hits:
+                k += 2
+            elif flush > hits[-1]:
+                m += flush - hits[-1]
+            else:
+                break
+        else:
+            raise AssertionError(f"no L0 hit in the flush cycle (k={k} m={m})")
+        if late:
+            k += late
+            flush, _, _ = await mispredicted(k, m, None)
+        # Aim the invalidate at each offset from the flush, correcting the DMA
+        # start by the time this program's previous trial measured.
+        for offset in OFFSETS:
+            for _ in range(3):
+                delay = max(flush + offset - lag, 0)
+                flush, _, inval = await mispredicted(k, m, delay)
+                assert inval is not None, (k, m, delay)
+                lag = inval - delay
+                reached.add(inval - flush)
+                if inval - flush == offset:
+                    break
+    dut._log.info("DMA trials: %s; reached offsets: %s", dict(total), sorted(reached))
     assert total["look_flush"] and total["flush_inval"], dict(total)
     assert total["triple_race"] >= 1, dict(total)
     assert total["look_flush_then_inval"] >= 1, dict(total)
-    assert not total["same_cycle_triple"] and not total["look_inval"], dict(total)
 
     # Race DMA against a store queued behind two older cold-line stores.
     # The L1D store record can overlap a cut after the router beat has passed.

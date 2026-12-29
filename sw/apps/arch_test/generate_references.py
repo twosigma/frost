@@ -21,8 +21,8 @@ comparison against FROST's RTL simulation. Every test is built for RV64
 (XLEN=64, FLEN=64), including the F and D tests that RV32 and RV64 share,
 which the suite keeps under rv32i_m. References mirror the source path:
 references/<suite>/<extension>/[<subdir>/]<test>.reference_output. Each test is built
-from a copy with its malformed data constants repaired (repair_constants.py),
-as the FROST build does.
+from a local copy with repaired F/D constants and one FLEN slot per half
+operand (repair_constants.py), as in the FROST build.
 
 The Zvk DDR shards call generate_one_reference with a temporary directory
 and a specific VLEN. They use the same local VX and SHA register corrections
@@ -238,11 +238,8 @@ SUPPORTED_EXTENSIONS = [
     "D_Zfa",
     "Zfh",
     "Zimop",
-    # No Zcmop: each c.mop.n case copies the signature pointer into x[n]
-    # (TEST_CMOP_OP: mv destreg, swreg) and stores it, so its signature holds
-    # link-map addresses that differ between the Spike and FROST builds.
-    # c.mop.1-15 are compared with Sail in verif/testrig/traces and checked
-    # by the full-core mops and exhaustive rvc_decompressor tests.
+    # Zcmop stores the signature address. The runner checks the linked
+    # FROST address with target_reference.py instead of a fixed Spike pin.
 ]
 
 # Allowed filename prefixes for extensions where only a subset of tests
@@ -255,25 +252,20 @@ EXTENSION_TEST_FILTERS: dict[str, set[str]] = {
     "privilege": {"ebreak", "ecall", "misalign"},
     "K": {"pack", "packh", "packw", "brev8", "xperm4", "xperm8"},
     "CMO": {"cbo.zero"},
-    # Zfh supplies the half-precision tests. Moves, loads, stores, FCLASS, sign
-    # injection and the conversions to half run in full. The other operations
-    # run their special-value (b1) and rounding (b3) sets; fused forms have b1
-    # only in nested directories. Conversions to integers add rounding near
-    # integers (b24, b29), and FSQRT significand patterns (b9, b20).
+    # Run all flat Zfh moves, memory, classification, sign, conversion
+    # and square root programs. Other operations use the special-value
+    # (b1) and rounding (b3) sets. Fused b1 programs are nested.
     "Zfh": {
         "flh",
         "fsh",
         "fmv.",
         "fclass",
         "fsgnj",
-        "fcvt.s.h",
-        "fcvt.d.h",
-        "fcvt.h.",
-        *(f"fcvt.{i}.h_b{n}-" for i in ("w", "wu", "l", "lu") for n in (1, 24, 29)),
+        "fcvt.",
+        "fsqrt",
         *(f"f{op}_b1-" for op in ("min", "max", "eq", "lt", "le")),
         *(f"f{op}_b{n}-" for op in ("add", "sub", "mul", "div") for n in (1, 3)),
         *(f"f{op}_b3-" for op in ("madd", "msub", "nmadd", "nmsub")),
-        *(f"fsqrt_b{n}-" for n in (1, 9, 20)),
     },
 }
 
@@ -549,12 +541,12 @@ def main() -> int:
     parser.add_argument("--verbose", "-v", action="store_true")
     args = parser.parse_args()
 
-    targets = {"vm_sv39", "Zfa_H"}
+    targets = {"vm_sv39", "Zfa_H", "Zcmop"}
     if targets.intersection(args.extensions or ()) or (
         args.test and targets.intersection(Path(args.test).parts)
     ):
         parser.error(
-            "Sv39 and FLI.H use target_reference.py, outside the Spike selector"
+            "Sv39, FLI.H and Zcmop use target_reference.py outside the Spike selector"
         )
 
     if not shutil.which(os.environ.get("FROST_SPIKE", "spike")):

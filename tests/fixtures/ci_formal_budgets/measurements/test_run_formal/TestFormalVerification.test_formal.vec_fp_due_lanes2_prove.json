@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_due_lanes2_prove]": {
+    "seconds": 20.355,
+    "source": "local-fp-read-ahead-lanes",
+    "memory_peak_bytes": 841830400
+  }
+}

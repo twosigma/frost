@@ -39,8 +39,11 @@ always_ff @(posedge i_clk) begin
   if (!i_rst) begin
     p_config_metadata :
     assert (head_tag_q == 5'd3 && head_insn_q == i_head_insn && head_vmt_idx_q == VmtIdxW'(2));
+    // Ordinary operations never enter the tile span or restart path.
+    // Decode can still describe the previous head while idle.
     p_config_preparation :
     assert (!preparing_q && state_q != HM_PREPARED &&
+          !tile_mode && !tile_span_ok && (state_q == HM_IDLE || !dec_tile) &&
           (FSecStride || (state_q != HM_STRIDE_RD && state_q != HM_STRIDE_CAP)));
     // The scalar address is registered with the candidate. A stalled wait
     // must keep the base selected until decode switches to the stride.
@@ -97,7 +100,8 @@ always_ff @(posedge i_clk) begin
           state_q != HM_P1_SPAN0 && state_q != HM_P1_SPAN1 &&
           state_q != HM_P1_SPAN1_ADD && state_q != HM_P1_SPAN1_TVAL &&
           state_q != HM_RUN_IDX && state_q != HM_RUN_IDX_CAP &&
-          state_q != HM_RUN_IDX_ADD);
+          state_q != HM_RUN_IDX_ADD && state_q != HM_TILE_STEP &&
+          state_q != HM_TILE_RESTART);
     p_run_index_bound : assert (!config_span || run_elem_q <= f_sec_last);
     p_run_address : assert (!config_span || run_addr_q == run_address_ref);
     p_run_last_bound :
@@ -173,7 +177,13 @@ always_ff @(posedge i_clk) begin
            (reuse_vpn[0] == 27'h401 && reuse_frame[0] == riscv_pkg::VmtPpnBits'(20'h83100))) &&
           (!reuse_valid[1] ||
            (reuse_vpn[1] == 27'h400 && reuse_frame[1] == riscv_pkg::VmtPpnBits'(20'h83000)) ||
-           (reuse_vpn[1] == 27'h401 && reuse_frame[1] == riscv_pkg::VmtPpnBits'(20'h83100))));
+           (reuse_vpn[1] == 27'h401 && reuse_frame[1] == riscv_pkg::VmtPpnBits'(20'h83100))) &&
+          (!reuse_valid[2] ||
+           (reuse_vpn[2] == 27'h400 && reuse_frame[2] == riscv_pkg::VmtPpnBits'(20'h83000)) ||
+           (reuse_vpn[2] == 27'h401 && reuse_frame[2] == riscv_pkg::VmtPpnBits'(20'h83100))) &&
+          (!reuse_valid[3] ||
+           (reuse_vpn[3] == 27'h400 && reuse_frame[3] == riscv_pkg::VmtPpnBits'(20'h83000)) ||
+           (reuse_vpn[3] == 27'h401 && reuse_frame[3] == riscv_pkg::VmtPpnBits'(20'h83100))));
     p_control_reuse_reply :
     assert (!reuse_hit[0] ||
           reuse_ppn0 == (control_reuse_vpn == 27'h400 ?

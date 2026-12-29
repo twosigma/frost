@@ -24,6 +24,7 @@ report. Both ns16550 tests compare fixed serial transcripts.
 The MRET drain and machine timer programs must match a per-boot retirement trace.
 The PTW, CSR drain and resident-set programs also require per-boot hardware
 events. The MMU reach benchmark must report all 37 calibrated timing rows.
+The store-stream benchmark fails on a second banner within one boot.
 Each application runs twice by default, with reset between runs.
 The cpu_top group drives short programs and checks individual fetch responses
 and trap saves through the standalone hart and memory fabric.
@@ -112,6 +113,7 @@ COMMIT_MISPREDICTION_PATH = (
 COUNTER_TRAPS_MARKER = "<<SIGNATURE>>"
 PASS_MARKER = "<<PASS>>"
 FAIL_MARKER = "<<FAIL>>"
+STORE_STREAM_BANNER = "=== store-stream benchmark ==="
 # Count program cycles through the marker and continue sampling UART during the drain.
 UART_DRAIN_CYCLES = 10_000
 MRET_PROGRAMS = {"mret_drain_deadlock", "mtimer_stress"}
@@ -668,6 +670,10 @@ async def generate_divided_clock(
         divided.value = level
     await ReadWrite()
     image_loader(dut)
+    # Start once per test, even when a program reloads its images later.
+    # The startup smoke uses its own loader for a jump to itself at zero.
+    if image_loader is load_program_images:
+        cocotb.start_soon(check_program_entry(dut, core_clock))
     cocotb.start_soon(_arm_simulation_assertions(cpu_reset, arm_assertions))
     while True:
         await clock_edge
@@ -772,6 +778,37 @@ NUM_RUNS = int(os.environ.get("COCOTB_NUM_RUNS", 2))
 # frost.sv needs at least 20 (five i_clk_div4 cycles) so that each dual-clock
 # FIFO applies reset on its i_clk_div4 side while its i_clk side is still held.
 RESET_CYCLES = 20
+
+
+async def check_program_entry(dut: Any, clock: Any | None = None) -> None:
+    """Check the reset instruction once per boot, including the post-verdict drain."""
+    # A standalone SoC has no CPU. TestRIG injects its own instruction
+    # stream. The RVFI memory configuration runs the ordinary boot image.
+    platform = getattr(dut, "cpu_and_memory_subsystem", None)
+    if platform is None or (
+        hasattr(platform, "u_rvfi_dii") and not hasattr(platform, "soc")
+    ):
+        return
+    cpu = platform.cpu.hart.cpu_inst if hasattr(platform, "soc") else platform.cpu_inst
+    reset = cpu.rst_self
+    retired = cpu.instruction_retired_count
+    valid, pc = cpu.dbg_rob_commit_reg_valid, cpu.dbg_rob_commit_reg_pc
+    valid2, pc2 = cpu.dbg_rob_commit_2_reg_valid, cpu.dbg_rob_commit_2_reg_pc
+    edge = RisingEdge(cpu_clock(dut) if clock is None else clock)
+    seen = False
+    while True:
+        await edge
+        if reset.value:
+            seen = False
+        elif retired.value:
+            # These mirrors and the count refer to the same registered
+            # commit. Invalid slots can hold the reset PC indefinitely.
+            if valid.value and int(pc.value) == 0:
+                assert not seen, "program restarted without reset (PC 0, slot 1)"
+                seen = True
+            if valid2.value and int(pc2.value) == 0:
+                assert not seen, "program restarted without reset (PC 0, slot 2)"
+                seen = True
 
 
 class UartMonitor:
@@ -3979,28 +4016,23 @@ async def run_until_complete(
     )
     coremark_matrix_expected: dict[int, tuple[int, int]] = {}
     coremark_symbol_ranges: dict[str, tuple[int, int]] = {}
-    # The IF check and the retire trace each cover one function, found by
-    # name in sw.S; a name missing from sw.S fails the run. The default,
-    # calc_func, holds the matrix and state kernels in the default build,
-    # whose LTO inlines core_bench_matrix and core_bench_state into it. An
-    # untuned build (APP_TUNE_FLAGS=) keeps core_bench_matrix as a function of
-    # its own. The range list below also asks for kernel names that inlining
-    # removes; missing names there are skipped.
+    # Both diagnostics follow one function in sw.S. The default build
+    # keeps the matrix kernel and inlines calc_func. For other builds
+    # select a symbol that survived inlining. A missing name fails the
+    # requested check. Only the optional range list skips absent names.
     coremark_if_check_symbol = os.environ.get(
-        "FROST_COREMARK_IF_CHECK_SYMBOL", "calc_func"
+        "FROST_COREMARK_IF_CHECK_SYMBOL", "core_bench_matrix"
     )
     coremark_if_check_count = 0
     coremark_if_check_alloc_sig = None
     coremark_if_check_slot2: _PackedStruct | None = None
     coremark_if_check_rvc_expand: Callable[[int], tuple[int, bool]] | None = None
     coremark_if_check_compressed = 0
-    coremark_if_check_lo = 0
-    coremark_if_check_hi = 0
     coremark_retire_trace_path = (
         os.environ.get("FROST_COREMARK_RETIRE_TRACE_PATH") if is_coremark_like else None
     )
     coremark_retire_trace_symbol = os.environ.get(
-        "FROST_COREMARK_RETIRE_TRACE_SYMBOL", "calc_func"
+        "FROST_COREMARK_RETIRE_TRACE_SYMBOL", "core_bench_matrix"
     )
     coremark_matrix_base_pc: int | None = None
     coremark_matrix_last_pc: int | None = None
@@ -4309,8 +4341,6 @@ async def run_until_complete(
                     f"FROST_COREMARK_IF_CHECK_SYMBOL={coremark_if_check_symbol!r} "
                     "has no code in sw.S; name a function this build contains"
                 )
-            coremark_if_check_lo = min(coremark_matrix_expected)
-            coremark_if_check_hi = max(coremark_matrix_expected) + 4
             coremark_if_check_alloc_sig = _get_signal(
                 dut, "cpu_and_memory_subsystem.cpu.hart.cpu_inst.dbg_rob_alloc_valid"
             )
@@ -5866,32 +5896,28 @@ async def run_until_complete(
             and coremark_if_check_rvc_expand is not None
             and _read_bool(coremark_if_check_alloc_sig)
         ):
-            # ROB allocation pops a bundle; slot 2 dispatches if is_real is
-            # set. Slot 2 is always the sequential successor, even after
-            # a branch. Read it only near the traced function.
+            # A queued taken transfer can enter the traced function in
+            # slot 2 from any PC. Check each dispatched instruction at its
+            # own address, including a target paired with a jump.
             # Compare compressed parcels after rvc_expand. This assumes
             # CoreMark takes no fetch faults and dispatches the word at its PC.
             slot1_pc = _read_int(id_pc_sig)
             dispatched = [(1, slot1_pc, _read_int(id_instr_sig))]
-            if (
-                slot1_pc is not None
-                and coremark_if_check_lo - 4 <= slot1_pc < coremark_if_check_hi
-            ):
-                slot2 = coremark_if_check_slot2
-                packet_2 = slot2.read()
-                if packet_2 is None:
-                    raise AssertionError(
-                        f"CoreMark IF check: from_id_to_ex_2 is unresolvable at "
-                        f"cycle={cycle + 1}"
+            slot2 = coremark_if_check_slot2
+            packet_2 = slot2.read()
+            if packet_2 is None:
+                raise AssertionError(
+                    f"CoreMark IF check: from_id_to_ex_2 is unresolvable at "
+                    f"cycle={cycle + 1}"
+                )
+            if slot2.field(packet_2, "is_real"):
+                dispatched.append(
+                    (
+                        2,
+                        slot2.field(packet_2, "program_counter"),
+                        slot2.field(packet_2, "instruction"),
                     )
-                if slot2.field(packet_2, "is_real"):
-                    dispatched.append(
-                        (
-                            2,
-                            slot2.field(packet_2, "program_counter"),
-                            slot2.field(packet_2, "instruction"),
-                        )
-                    )
+                )
             for slot, dispatch_pc, dispatch_instr in dispatched:
                 if dispatch_pc is None:
                     continue
@@ -6347,6 +6373,14 @@ async def run_until_complete(
         output_changed = output_length != checked_output_length
         checked_output_length = output_length
 
+        if (
+            output_changed
+            and success_marker == PASS_MARKER
+            and uart_monitor.get_output().count(STORE_STREAM_BANNER) > 1
+        ):
+            failure_reason = "store-stream benchmark restarted during this boot"
+            break
+
         # An expected console decides the verdict: either marker ends the
         # run, which passes only when its console equals the expected one.
         if (
@@ -6772,6 +6806,10 @@ async def test_real_program(dut: Any) -> None:
     if app_name == "hello_world" and "FROST_HELLO_WORLD_PERIOD_TICKS" in os.environ:
         initial_text = HELLO_WORLD_SECOND_GREETING
 
+    # Program boots keep the external AXI reset inactive. The behavioral
+    # DDR model takes system reset independently of this pin.
+    if hasattr(dut, "i_ddr_axi_rst_n"):
+        dut.i_ddr_axi_rst_n.value = Immediate(1)
     await prepare_program_start(dut)
     start_clocks((dut.i_clk,), CLK_PERIOD_NS * 1000)
     start_cpu_clock(dut)
@@ -7204,15 +7242,16 @@ async def test_real_program(dut: Any) -> None:
 
             vector_address = _load_symbol_address("vec_arch_signature", app_name)
             assert vector_address is not None, "missing vector profile signature"
+            vlen = int(os.environ["FROST_ARCH_VECTOR_VLEN"])
             words = read_low_bram_words(
-                dut, vector_address, vector_signature.SIGNATURE_WORDS
+                dut, vector_address, vector_signature.signature_words(vlen)
             )
             cocotb.log.info(
                 "Vector signature: %s", " ".join(f"{word:08x}" for word in words)
             )
             cocotb.log.info(
                 vector_signature.verify(
-                    words, int(os.environ["FROST_ARCH_VECTOR_VLEN"])
+                    words, vlen, perf_counters=os.environ["FROST_EXPECT_MISA_X"] == "1"
                 )
             )
         if app_name == "mmu_reach":
@@ -7236,7 +7275,11 @@ async def test_real_program(dut: Any) -> None:
             from vector_pmu import check_output as check_utilization
 
             rows_checked = check_utilization(
-                uart_monitor.get_output(), os.environ.get("FROST_VEC_UTIL_PAGE", "")
+                uart_monitor.get_output(),
+                os.environ.get("FROST_VEC_UTIL_PAGE", ""),
+                vlen=int(os.environ["VLEN"]),
+                fp_lanes=int(os.environ.get("FROST_VECTOR_FP_LANES", "4")),
+                mul_lanes=int(os.environ.get("FROST_VEC_MUL_LANES", "8")),
             )
             cocotb.log.info("Checked %d vector utilization rows", rows_checked)
         elif app_name == "vec_perf_bench":

@@ -24,6 +24,7 @@
  *     vill = 1) and mask (vlm.v, vsm.v) transfers.
  *   - Masking (vm = 0), vstart > 0, tail undisturbed, zero-active accesses on
  *     unmapped/non-canonical pointers, and mstatus.VS transitions.
+ *   - Masked 16 B and 32 B aligned loads with inactive and tail bytes checked.
  *   - Head-executed legality (vill, EMUL out of [1/8, 8], misaligned groups,
  *     masked loads into v0 and masked stores of v0 illegal).
  *   - Scalar-vector ordering (V-O1, V-O2, V-O3, V-O4), Zicbom, Zicboz, LR/SC.
@@ -374,6 +375,8 @@ static const unsigned long g_offsets[] = {
     0x03ful, /* crosses 64 B line */
     0xffeul, /* crosses 4 KiB page 0 -> page 1 */
     0xfe5ul, /* multi-sector unaligned across 4 KiB page */
+    0x010ul, /* upper half of the first sector */
+    0x030ul, /* upper half of the second sector */
 };
 
 static void test_unit_stride_geometry(void)
@@ -495,6 +498,57 @@ static void test_unit_stride_geometry(void)
                          : PTR_ASM_REG(buf + 7)
                          : "memory");
         check((c3 - c2) == (c1 - c0), "vle8 m8 minstret", 0, c3 - c2, c1 - c0);
+    }
+}
+
+static void test_short_aligned_loads(void)
+{
+    static const struct {
+        unsigned long offset;
+        unsigned long bytes;
+    } spans[] = {{0x00ul, 16ul}, {0x10ul, 16ul}, {0x30ul, 16ul}, {0x40ul, 32ul}};
+    static const int widths[] = {0, 5, 6, 7};
+    volatile uint64_t *const mask_word = (volatile uint64_t *) (vrf_io + 2048);
+    volatile uint8_t *const dump = vrf_io + 1024;
+
+    for (unsigned long w = 1; w < g_vlenb / sizeof(*mask_word); w++)
+        mask_word[w] = 0;
+    seed_v8_group(0x56u);
+    for (unsigned int s = 0; s < sizeof(spans) / sizeof(spans[0]); s++) {
+        unsigned long off = spans[s].offset;
+        unsigned long bytes = spans[s].bytes;
+        /* Choose the smallest LMUL that leaves at least one tail element. */
+        unsigned long lmul = 0;
+        if (bytes >= g_vlenb)
+            lmul = bytes == g_vlenb ? 1u : 2u;
+        for (unsigned int e = 0; e < sizeof(widths) / sizeof(widths[0]); e++) {
+            unsigned long vl = bytes >> e;
+            unsigned long vtype = ((unsigned long) e << 3) | lmul; /* tu, mu */
+            uint64_t last = 1ull << (vl - 1);
+            /* With three or more elements, keep both ends of the sparse span active. */
+            uint64_t partial = vl > 2 ? 0x55555555ull | last : 1;
+            const uint64_t masks[] = {0, ~0ull, partial, last};
+            for (unsigned int m = 0; m < sizeof(masks) / sizeof(masks[0]); m++) {
+                *mask_word = masks[m];
+                load_v0((volatile uint8_t *) mask_word);
+                load_v8_group(vrf_io);
+                setvl(vl, vtype);
+                vle_v8(buf + off, widths[e], 0);
+                store_v8_group(dump);
+
+                unsigned long span = g_vlenb << lmul;
+                for (unsigned long b = 0; b < span; b++) {
+                    int active = b < bytes && ((masks[m] >> (b >> e)) & 1u);
+                    uint8_t want = active ? ref[off + b] : vrf_io[b];
+                    if (dump[b] != want) {
+                        unsigned long ctx = (off << 16) | (e << 12) | (m << 8) | b;
+                        check(0, "short aligned mask byte", ctx, dump[b], want);
+                        break;
+                    }
+                }
+                g_checks++;
+            }
+        }
     }
 }
 
@@ -1570,14 +1624,14 @@ static void test_speculation_misaligned_and_irqs(void)
     *(uint64_t *) (ref + 0x100) = 1ull;
     check(g_cause == ~0ul, "speculative wrong-path VMEMs squashed cleanly", 0, g_cause, ~0ul);
 
-    /* 7b. Interleaved misaligned scalar ld/sd + vmv.x.s feeding misaligned address + VLOAD/VSTORE
-     */
-    {
-        unsigned long mbase = 0x1100ul;
+    /* 7b. Pass the base through vmv.x.s. Keep the aligned store first,
+     * then place 1..7 of its bytes below a line boundary. The vector
+     * reload sees both pieces and the scalar load overlaps four bytes. */
+    for (unsigned long below = 0; below < 8; below++) {
+        unsigned long mbase = below ? 0x1138ul - below : 0x1100ul;
         for (unsigned long i = 0; i < 2u * g_vlenb; i++)
-            vrf_io[i] = (uint8_t) (0x17u + i * 9u);
-        /* Place exact unaligned target pointer (buf + mbase + 3) in element 0 of v12, read via
-         * vmv.x.s! */
+            vrf_io[i] = (uint8_t) (0x17u + i * 9u + below);
+        /* v12[0] supplies the base. The sd at +5 lands at mbase + 8. */
         uint64_t mis_addr_val = (uint64_t) (uintptr_t) (buf + mbase + 3u);
         *(volatile uint64_t *) (vrf_io + 512) = mis_addr_val;
         load_v8_group(vrf_io);
@@ -1597,8 +1651,8 @@ static void test_speculation_misaligned_and_irqs(void)
                          :
                          : "a0", "memory");
         setvl(~0ul, 0x01ul); /* e8, m2 */
-                             /* vmv.x.s feeds misaligned address! A vector register carries no
-                              * capability, so the purecap build gives buf that address. */
+        /* vmv.x.s feeds misaligned address! A vector register carries no
+         * capability, so the purecap build gives buf that address. */
 #ifdef __CHERI_PURE_CAPABILITY__
         volatile uint8_t *mp = __builtin_cheri_address_set(buf, vmv_ptr);
 #else
@@ -1612,20 +1666,24 @@ static void test_speculation_misaligned_and_irqs(void)
                          : "=&r"(mis_ld)
                          : PTR_ASM_REG(mp), "r"(mis_st)
                          : "memory");
+        check(vmv_ptr == mis_addr_val, "vmv.x.s base", below, vmv_ptr, mis_addr_val);
+        uint64_t want_st = 0x0102030405060708ull;
+        for (int b = 0; b < 8; b++)
+            want_st ^= (uint64_t) vrf_io[b] << (8 * b);
         for (unsigned long i = 0; i < 2u * g_vlenb; i++)
             ref[mbase + 3u + i] = vrf_io[i];
         for (int b = 0; b < 8; b++)
-            ref[mbase + 8u + b] = (uint8_t) (mis_st >> (8 * b));
+            ref[mbase + 8u + b] = (uint8_t) (want_st >> (8 * b));
 
         uint64_t want_mis = 0;
         for (int b = 0; b < 8; b++)
             want_mis |= (uint64_t) ref[mbase + 4u + b] << (8 * b);
-        check(mis_ld == want_mis, "vse8->misaligned sd->misaligned ld", mbase, mis_ld, want_mis);
+        check(mis_ld == want_mis, "vse8->sd->ld", mbase, mis_ld, want_mis);
         store_v8_group(dump);
         for (unsigned long i = 0; i < 2u * g_vlenb; i++)
             check(dump[2u * g_vlenb + i] == ref[mbase + 3u + i],
-                  "misaligned sd->vle8 byte",
-                  i,
+                  "sd->vle8 byte",
+                  mbase + 3u + i,
                   dump[2u * g_vlenb + i],
                   ref[mbase + 3u + i]);
     }
@@ -1841,7 +1899,8 @@ int main(void)
         g_vlen == 128ul || g_vlen == 256ul || g_vlen == 512ul, "supported VLEN", 0, g_vlen, 256ul);
 
     test_unit_stride_geometry();
-    uart_printf("  [1] geometry ok\n");
+    test_short_aligned_loads();
+    uart_printf("  [1] geometry and short masks checked\n");
     test_whole_reg_and_mask();
     uart_printf("  [2] whole/mask ok\n");
     test_mask_vstart_and_vs();

@@ -31,6 +31,7 @@ $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fdivsqrt_multi.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fp_estimate_multi.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fp_misc_multi.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fp_lane.sv
+$(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fp_fma_lite_lane.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fp_forward.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_fp_pair_queue.sv
@@ -41,6 +42,9 @@ $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_div_lane.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_mask_bit.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_int_exec.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_crypto_exec.sv
+$(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_bf16_pair.sv
+$(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_int_reduce.sv
+$(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_exec.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_engine.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_vtype_tracker.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/vector/vec_lmul_legality.sv

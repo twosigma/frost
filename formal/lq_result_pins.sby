@@ -5,6 +5,7 @@ result_pins_xilinx_prove xilinx
 [options]
 mode prove
 depth 2
+aigsmt boolector
 
 [engines]
 abc pdr

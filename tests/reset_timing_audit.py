@@ -692,8 +692,18 @@ def _extract_xdc_reset_statements(xdc_text: str) -> str:
                 bracket_depth = max(0, bracket_depth - 1)
         if brace_depth == 0 and bracket_depth == 0 and not line.rstrip().endswith("\\"):
             cmd = "\n".join(current)
-            if ("u_tx_reset" in cmd or "u_rx_reset" in cmd) and (
-                "set_max_delay" in cmd or "set_false_path" in cmd
+            named_reset = "u_tx_reset" in cmd or "u_rx_reset" in cmd
+            reset_pin = re.search(r"/PRE\b", cmd) is not None or any(
+                name in cmd
+                for name in (
+                    "chain_q_reg",
+                    "core_hold_q_reg",
+                    "req_sample_q_reg",
+                    "core_sample_q_reg",
+                )
+            )
+            if ("set_max_delay" in cmd and named_reset) or (
+                "set_false_path" in cmd and (named_reset or reset_pin)
             ):
                 commands.append(cmd)
             current = []

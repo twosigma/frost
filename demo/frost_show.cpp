@@ -30,14 +30,11 @@
  * samples the core's retirement, branch and reorder-buffer signals. Only a
  * final sample with work in the requested region can populate the table.
  *
- * Output adapts to the terminal. Plain text, with no color and no cursor or
- * erase commands, when NO_COLOR is set, TERM is not a known cursor-addressable
- * type (see term_supports_controls), or the output is not a terminal (no status
- * line then). Otherwise color, chosen only from this, in order: --truecolor or
- * --256; the COLORTERM variable (truecolor, 24bit); a TERM that names direct
- * color; else the nearest color of the 256-color palette (no dithering), with
- * a line under the picture saying how to get full color. The terminal is never
- * queried and its modes are never changed.
+ * In auto mode, use plain text with nonempty NO_COLOR, redirected stdout,
+ * or an unrecognized TERM. Otherwise select 24-bit color from COLORTERM
+ * or TERM, or use the fixed 256-color palette entries (16–255).
+ * Explicit color options override auto mode. Cursor and erase controls
+ * require a recognized terminal and an empty or unset NO_COLOR.
  */
 
 #include <algorithm>
@@ -1269,10 +1266,9 @@ std::string unexpected_stop(const char *what, const RunResult &r)
 }
 
 /*
- * Expected cycles, for the time-left estimate and the slow-host check only:
- * measured on the RTL as about 800 cycles a pixel for the ray tracer and
- * 216,000 cycles for the CoreMark iteration plus 108,000 around it. Nothing
- * printed as a result depends on them.
+ * The time-left display and slow-host check use estimates from RTL simulation.
+ * The ray tracer estimate is about 800 cycles a pixel. The CoreMark estimate
+ * covers the iteration and surrounding work. Results use measured counters.
  */
 const uint64_t kCyclesPerPixel = 800;
 const uint64_t kCoreMarkCyclesPerIteration = 216000;
@@ -1471,8 +1467,8 @@ bool Show::act_coremark(std::string *failure)
     }
     /* What this run establishes: the iterations ran and CoreMark's own result
        checks all passed, in this many cycles by CoreMark's own count. The
-       score is the project's published one, measured on hardware over many
-       more iterations, so the run does not compute one. */
+       demo shows no score. The top-level README lists the published scores,
+       measured on hardware over many more iterations. */
     para(with_commas(iterations) + (iterations == 1 ? " iteration" : " iterations") +
              ", every CRC correct (validated by CoreMark)",
          2,
@@ -1486,7 +1482,7 @@ bool Show::act_coremark(std::string *failure)
              2,
              0);
     }
-    para("FROST's published CoreMark score is in its README.", 2, 0);
+    para("FROST's published CoreMark scores are in its README.", 2, 0);
     flush();
     return true;
 }
@@ -1752,8 +1748,8 @@ int main(int argc, char **argv)
         term.color = ColorMode::Ansi256;
         term.fallback_256 = true;
     }
-    /* Cursor movement, erase and in-place redraw only on a real terminal that
-       can do them, and never with NO_COLOR set. */
+    /* Cursor movement, erasing and in-place redraw require a recognized
+       terminal and an empty or unset NO_COLOR. */
     term.live = term.tty && !dumb && !(no_color != nullptr && no_color[0] != '\0');
     if (term.tty) {
         struct winsize ws;

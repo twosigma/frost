@@ -1,0 +1,55 @@
+[tasks]
+bmc
+cover
+
+[options]
+bmc: mode bmc
+bmc: aigsmt boolector
+cover: mode cover
+cover: vcd_sim on
+depth 16
+bmc: timeout 360
+cover: timeout 240
+
+[engines]
+bmc: abc bmc3 -c
+cover: btor btormc
+
+[script]
+read -sv -D SYNTHESIS riscv_pkg.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv load_unit.sv coherent_l0_flags.sv lq_l0_cache.sv lq_issue_selector.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv coherent_lq_address_store.sv
+read -sv -D SYNTHESIS store_wbuf.sv coherence_store_buffer.sv
+read -sv -D SYNTHESIS -D FV041 load_queue.sv
+read -formal -sv -noautowire lq_probe_store.sv
+hierarchy -top lq_probe_store
+script free_undefined.ys
+prep -flatten -top lq_probe_store
+check -assert
+select -assert-count 9 t:$check r:FLAVOR=assert %i
+select -assert-count 12 t:$check r:FLAVOR=cover %i
+select -assert-none t:$assume
+select -assert-none t:$check r:FLAVOR=assume %i
+memory_map -keepdc
+opt -keepdc
+bmc: techmap
+bmc: opt -fast -keepdc
+setundef -anyseq
+opt_clean
+check -assert
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_wbuf.sv
+../hw/rtl/lib/cache/coherence_store_buffer.sv
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_hold_rows.sv
+../hw/rtl/lib/ram/sdp_dist_ram.sv
+../hw/rtl/lib/ram/mwp_dist_ram.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_unit.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_l0_cache.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_issue_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_issue_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_candidate_select.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_address_store.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_l0_flags.sv
+lq_probe_store.sv
+free_undefined.ys

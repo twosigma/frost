@@ -21,8 +21,10 @@ stale entry, a discarded response taken as fresh, an exchanged end of the apertu
 block fails in the fast tests before it can weaken a CLI run.
 """
 
+import ast
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
@@ -74,9 +76,323 @@ def test_branch_pages_give_every_image_its_own_branch_address() -> None:
         assert (ev.PAGE - tail - 16) // 4 <= 16
 
 
-def test_valid_observations_pass_and_every_mutation_is_rejected() -> None:
-    """Each named negative is raised, in the category of its own check."""
-    assert ev.challenge() == 18 * 9
+EXPECTED_TUPLES = {
+    (lv, end, client) for lv in ev.LEVELS for end in ev.ENDS for client in ev.CLIENTS
+}
+PUBLISH_REASONS = (
+    "entry line",
+    "was not read back",
+    "stale entry",
+    "not the new frame",
+    "written back",
+    "opposite end",
+)
+DISCARD_REASONS = (
+    "tagged as the fresh one",
+    "entry line",
+    "expected the new frame",
+    "stale or wrong entry",
+)
+
+
+def _assert_challenge_accounting(
+    monkeypatch: pytest.MonkeyPatch, run_challenge: Callable[[], int]
+) -> None:
+    """Require ten rejections on each tuple's own publish and discard cases."""
+    real_reject = ev.reject
+    real_publish = ev.check_publish
+    real_discard = ev.check_discard
+    in_reject = False
+    active_case: ev.Case | None = None
+    rejected_calls: list[tuple[str, ev.Case]] = []
+    observed: dict[tuple[str, tuple[int, str, str]], list[str]] = defaultdict(list)
+
+    def observe_check(kind: str, case: ev.Case) -> None:
+        nonlocal active_case
+        if in_reject:
+            rejected_calls.append((kind, case))
+        else:
+            active_case = case
+
+    def spy_publish(case: ev.Case, obs: ev.Observation) -> None:
+        observe_check("publish", case)
+        real_publish(case, obs)
+
+    def spy_discard(case: ev.Case, obs: ev.Observation) -> str:
+        observe_check("discard", case)
+        return real_discard(case, obs)
+
+    def spy_reject(check: Callable[[], object], reason: str) -> str:
+        nonlocal in_reject
+        assert not in_reject
+        in_reject = True
+        rejected_calls.clear()
+        try:
+            message = real_reject(check, reason)
+        finally:
+            in_reject = False
+        assert active_case is not None
+        expected = active_case
+        if reason == "entry line":
+            # The deliberate exchange changes only the end of the aperture.
+            other_end = "last" if active_case.end == "first" else "first"
+            expected = replace(active_case, end=other_end)
+        assert rejected_calls == [(active_case.kind, expected)], (
+            f"{reason}: rejection ran on {rejected_calls}, expected {expected.key}"
+        )
+        source_tuple = (active_case.level, active_case.end, active_case.client)
+        observed[(active_case.kind, source_tuple)].append(reason)
+        return message
+
+    monkeypatch.setattr(ev, "check_publish", spy_publish)
+    monkeypatch.setattr(ev, "check_discard", spy_discard)
+    monkeypatch.setattr(ev, "reject", spy_reject)
+    reported = run_challenge()
+    publish_total = sum(len(observed[("publish", tup)]) for tup in EXPECTED_TUPLES)
+    discard_total = sum(len(observed[("discard", tup)]) for tup in EXPECTED_TUPLES)
+    observed_total = sum(len(reasons) for reasons in observed.values())
+    assert reported == 180, reported
+    assert observed_total == 180 == reported, (observed_total, reported)
+    assert publish_total == 18 * 6 == 108, publish_total
+    assert discard_total == 18 * 4 == 72, discard_total
+    for tup in sorted(EXPECTED_TUPLES):
+        pub_reasons = observed[("publish", tup)]
+        dis_reasons = observed[("discard", tup)]
+        assert len(pub_reasons) == 6 and Counter(pub_reasons) == Counter(
+            PUBLISH_REASONS
+        ), (tup, pub_reasons)
+        assert len(dis_reasons) == 4 and Counter(dis_reasons) == Counter(
+            DISCARD_REASONS
+        ), (tup, dis_reasons)
+
+
+def test_valid_observations_pass_and_every_mutation_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each named negative is raised, in the category of its own check (108 publish + 72 discard)."""
+    _assert_challenge_accounting(monkeypatch, ev.challenge)
+
+
+def test_challenge_counts_via_wrapper_without_manual_subtotals() -> None:
+    """challenge() must increment its counter only inside the local reject wrapper."""
+    tree = ast.parse(Path(ev.__file__).read_text(encoding="utf-8"))
+    challenge_fn = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "challenge"
+    )
+    nested_fns = [
+        node for node in challenge_fn.body if isinstance(node, ast.FunctionDef)
+    ]
+    assert len(nested_fns) == 1
+    wrapper = nested_fns[0]
+    wrapper_increments = [
+        node
+        for node in ast.walk(wrapper)
+        if isinstance(node, ast.AugAssign)
+        and isinstance(node.target, ast.Name)
+        and node.target.id == "count"
+    ]
+    assert len(wrapper_increments) == 1
+    assert isinstance(wrapper_increments[0].value, ast.Constant)
+    assert wrapper_increments[0].value.value == 1
+    # No second manual subtotal anywhere outside the local wrapper (only count = 0 init).
+    outer_statements = [node for node in challenge_fn.body if node is not wrapper]
+    outer_count_aug = [
+        node
+        for stmt in outer_statements
+        for node in ast.walk(stmt)
+        if isinstance(node, ast.AugAssign)
+        and isinstance(node.target, ast.Name)
+        and node.target.id == "count"
+    ]
+    assert outer_count_aug == []
+    outer_count_assigns = [
+        node
+        for stmt in outer_statements
+        for node in ast.walk(stmt)
+        if isinstance(node, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "count" for t in node.targets)
+    ]
+    assert len(outer_count_assigns) == 1
+    assert isinstance(outer_count_assigns[0].value, ast.Constant)
+    assert outer_count_assigns[0].value.value == 0
+
+
+@pytest.mark.parametrize(
+    ("drop_kind", "drop_reason", "forge_total"),
+    [
+        ("publish", "entry line", False),
+        ("publish", "entry line", True),
+        ("discard", "stale or wrong entry", False),
+        ("discard", "stale or wrong entry", True),
+        ("discard", "tagged as the fresh one", False),
+    ],
+)
+def test_challenge_accounting_fails_on_missing_publish_or_discard_call(
+    monkeypatch: pytest.MonkeyPatch,
+    drop_kind: str,
+    drop_reason: str,
+    forge_total: bool,
+) -> None:
+    """Omitting the publish exchange-entry call or any discard call fails the guard."""
+
+    def mutated_challenge() -> int:
+        count = 0
+
+        def check_reject(kind: str, check: Callable[[], object], reason: str) -> None:
+            nonlocal count
+            if kind == drop_kind and reason == drop_reason:
+                return
+            ev.reject(check, reason)
+            count += 1
+
+        for level in ev.LEVELS:
+            for end in ev.ENDS:
+                for client in ev.CLIENTS:
+                    case = ev.Case(level, end, client)
+                    good = ev.synthetic_publish(case)
+                    ev.check_publish(case, good)
+                    check_reject(
+                        "publish",
+                        lambda: ev.check_publish(ev.exchange_entries(case), good),
+                        "entry line",
+                    )
+                    check_reject(
+                        "publish",
+                        lambda: ev.check_publish(case, replace(good, lines={})),
+                        "was not read back",
+                    )
+                    stale = replace(
+                        good,
+                        walks=[
+                            good.walks[0],
+                            replace(good.walks[1], data=good.walks[0].data),
+                        ],
+                    )
+                    check_reject(
+                        "publish",
+                        lambda: ev.check_publish(case, stale),
+                        "stale entry",
+                    )
+                    check_reject(
+                        "publish",
+                        lambda: ev.check_publish(
+                            case,
+                            replace(
+                                good,
+                                values={
+                                    **good.values,
+                                    "use": ev.expected_value(case, "old"),
+                                },
+                            ),
+                        ),
+                        "not the new frame",
+                    )
+                    check_reject(
+                        "publish",
+                        lambda: ev.check_publish(
+                            case,
+                            replace(
+                                good, axi_writes=[(50, case.pte & ~(ev.BLOCK - 1))]
+                            ),
+                        ),
+                        "written back",
+                    )
+                    lines = dict(good.lines)
+                    other = case.other_pte & ~(ev.LINE - 1)
+                    lines[other] = bytes(ev.LINE)
+                    check_reject(
+                        "publish",
+                        lambda: ev.check_publish(case, replace(good, lines=lines)),
+                        "opposite end",
+                    )
+                    dcase = ev.Case(level, end, client, "discard")
+                    dgood = ev.synthetic_discard(dcase)
+                    ev.check_discard(dcase, dgood)
+                    tagged = ev.tag_discarded_as_fresh(dgood, dcase)
+                    check_reject(
+                        "discard",
+                        lambda: ev.check_discard(dcase, tagged),
+                        "tagged as the fresh one",
+                    )
+                    check_reject(
+                        "discard",
+                        lambda: ev.check_discard(ev.exchange_entries(dcase), dgood),
+                        "entry line",
+                    )
+                    check_reject(
+                        "discard",
+                        lambda: ev.check_discard(
+                            dcase,
+                            replace(
+                                dgood,
+                                values={"use": ev.expected_value(dcase, "old")},
+                            ),
+                        ),
+                        "expected the new frame",
+                    )
+                    bad = replace(
+                        dgood,
+                        walks=[
+                            dgood.walks[0],
+                            replace(dgood.walks[1], data=dgood.walks[0].data),
+                        ],
+                    )
+                    check_reject(
+                        "discard",
+                        lambda: ev.check_discard(dcase, bad),
+                        "stale or wrong entry",
+                    )
+        return 180 if forge_total else count
+
+    with pytest.raises(AssertionError):
+        _assert_challenge_accounting(monkeypatch, mutated_challenge)
+
+
+def test_reject_wrong_reason_no_exception_and_non_assertion_controls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Wrong reasons, missing exceptions and unexpected runtime errors never earn credit."""
+    with pytest.raises(AssertionError, match="accepted a broken observation"):
+        ev.reject(lambda: None, "entry line")
+
+    def raise_wrong() -> None:
+        raise AssertionError("unrelated failure")
+
+    with pytest.raises(AssertionError, match="rejected for the wrong reason"):
+        ev.reject(raise_wrong, "entry line")
+
+    def raise_runtime() -> None:
+        raise RuntimeError("missing symbol")
+
+    with pytest.raises(RuntimeError, match="missing symbol"):
+        ev.reject(raise_runtime, "entry line")
+
+    # End-to-end through challenge(): suppressing a publish rejection fails no-exception control.
+    real_publish = ev.check_publish
+
+    def accept_stale(case: ev.Case, obs: ev.Observation) -> None:
+        if len(obs.walks) >= 2 and obs.walks[0].data == obs.walks[1].data:
+            return
+        real_publish(case, obs)
+
+    monkeypatch.setattr(ev, "check_publish", accept_stale)
+    with pytest.raises(AssertionError, match="accepted a broken observation"):
+        ev.challenge()
+    monkeypatch.undo()
+
+    # End-to-end through challenge(): wrong reason on a discard rejection fails wrong-reason control.
+    real_discard = ev.check_discard
+
+    def wrong_discard_reason(case: ev.Case, obs: ev.Observation) -> str:
+        if len(obs.walks) >= 2 and obs.walks[0].data == obs.walks[1].data:
+            raise AssertionError("different category")
+        return real_discard(case, obs)
+
+    monkeypatch.setattr(ev, "check_discard", wrong_discard_reason)
+    with pytest.raises(AssertionError, match="rejected for the wrong reason"):
+        ev.challenge()
 
 
 def test_discard_bins_follow_the_reply_cycle() -> None:

@@ -529,7 +529,7 @@ static NOINLINE void copy_word_s(void)
     for (size_t i = 0; i < B / 8; i++)
         output.u64[i] = src[i];
 }
-/* LMUL-8 64-bit-element vector copy with an aligned 64-bit scalar tail. */
+/* LMUL-8 byte-vector prefix and an aligned 64-bit scalar tail. */
 static __attribute__((noinline, section(".vstr_early.mem"))) void copy_m8_v(void)
 {
     memcpy_m8_rvv(output.bytes, text, B);
@@ -981,7 +981,7 @@ __asm__(".globl vperf_a8\n.set vperf_a8, a8\n"
         ".globl vperf_sum_s\n.set vperf_sum_s, sum_s\n");
 
 #ifdef VSTR_STABLE_LAYOUT
-/* Keep the original integer and memory callbacks in their existing slots. */
+/* Keep the original callbacks in their existing slots. */
 __asm__(".weak sum_v, max_v, set_v, stride_v, mac_i16_v\n"
         ".globl sum_v_layout, max_v_layout, set_v_layout, stride_v_layout, mac_i16_v_layout\n"
         ".set sum_v_layout, sum_v\n"
@@ -989,4 +989,10 @@ __asm__(".weak sum_v, max_v, set_v, stride_v, mac_i16_v\n"
         ".set set_v_layout, set_v\n"
         ".set stride_v_layout, stride_v\n"
         ".set mac_i16_v_layout, mac_i16_v\n");
+__asm__(".weak daxpy_v, layernorm_v, copy_m1_v, popcount_v\n"
+        ".globl daxpy_v_layout, layernorm_v_layout, copy_m1_v_layout, popcount_v_layout\n"
+        ".set daxpy_v_layout, daxpy_v\n"
+        ".set layernorm_v_layout, layernorm_v\n"
+        ".set copy_m1_v_layout, copy_m1_v\n"
+        ".set popcount_v_layout, popcount_v\n");
 #endif

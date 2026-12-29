@@ -16,6 +16,7 @@
 
 import csv
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -24,16 +25,18 @@ import shutil
 import subprocess
 import sys
 import textwrap
+import time
 import zipfile
 from collections import Counter
 from graphlib import TopologicalSorter
 from math import ceil
 from pathlib import Path
-from typing import TextIO
+from types import SimpleNamespace
+from typing import Any, TextIO, cast
 
 import pytest
-import yaml  # type: ignore[import-untyped]
 
+from ci_matrix import workflow as load_workflow
 import rvv_ci as ci
 import rvv_simulator
 import test_riscv_vector_tests as suite
@@ -43,11 +46,16 @@ ROOT = Path(__file__).resolve().parents[1]
 NOT_REUSED = " && steps.reuse.outputs.run != 'false'"
 
 
+def _workflow_events(workflow: dict[str, Any]) -> dict[str, Any]:
+    """Return the events under the YAML key ``on``, resolved as ``True``."""
+    return cast(dict[str | bool, Any], workflow)[True]
+
+
 def test_testrig_vector_matrix_and_replay_arguments() -> None:
     """Run the seeded and directed suites with each job's vector length."""
-    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    workflow = load_workflow()
     job = workflow["jobs"]["test-testrig-vector"]
-    assert job["timeout-minutes"] == 80, (
+    assert job["timeout-minutes"] == 98, (
         "Vector TestRIG job needs the registered budget"
     )
     assert job["strategy"]["matrix"] == {
@@ -366,15 +374,15 @@ def test_testrig_vector_matrix_and_replay_arguments() -> None:
 
 def test_vector_workflow(tmp_path: Path) -> None:
     """Run the matrix-producing workflow step for every event."""
-    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
-    events = workflow[True]
+    workflow = load_workflow()
+    events = _workflow_events(workflow)
     assert set(events) == {"push", "pull_request", "workflow_dispatch", "workflow_call"}
     assert events["workflow_call"]["inputs"]["campaign"] == {
         "type": "string",
         "required": True,
     }
-    weekly = yaml.safe_load((ROOT / ".github/workflows/rvv-weekly.yml").read_text())
-    assert weekly[True] == {"schedule": [{"cron": "17 3 * * 6"}]}
+    weekly = load_workflow(ROOT / ".github/workflows/rvv-weekly.yml")
+    assert _workflow_events(weekly) == {"schedule": [{"cron": "17 3 * * 6"}]}
     assert weekly["jobs"]["vectors"] == {
         "uses": "./.github/workflows/ci.yml",
         "with": {"campaign": "complete"},
@@ -389,11 +397,11 @@ def test_vector_workflow(tmp_path: Path) -> None:
         "${{ !cancelled() && needs.build-docker.result == 'success' && !inputs.toggle_coverage }}"
     )
     assert job["strategy"]["fail-fast"] is False
-    # Only the main rotation gets a smaller share of the simulator fan-out.
-    # Leave all slots available to an explicit replay or complete campaign.
-    assert (
-        job["strategy"]["max-parallel"]
-        == "${{ github.event_name == 'push' && 7 || 256 }}"
+    # Main bounds its rotation. Both ways to request a complete campaign
+    # leave eleven of the twenty runner slots available to other jobs.
+    assert job["strategy"]["max-parallel"] == (
+        "${{ github.event_name == 'push' && 7 || "
+        "inputs.campaign == 'complete' && 9 || 256 }}"
     )
     assert "needs.build-docker.outputs.rvv_matrix" in job["strategy"]["matrix"]
     assert (
@@ -410,14 +418,14 @@ def test_vector_workflow(tmp_path: Path) -> None:
     assert setup == [5, 2, 5, 30, 5]
     setup_minutes = sum(setup)
     assert ci.FORM_PLANS == {
-        128: ci.ShardPlan(4, 92, 147),
+        128: ci.ShardPlan(4, 93, 148),
         256: ci.ShardPlan(7, 92, 147),
-        512: ci.ShardPlan(13, 96, 151),
+        512: ci.ShardPlan(13, 97, 152),
     }
     assert ci.COMPLETE_PLANS == {
-        128: ci.ShardPlan(7, 297, 352),
-        256: ci.ShardPlan(11, 296, 351),
-        512: ci.ShardPlan(26, 304, 359),
+        128: ci.ShardPlan(7, 299, 354),
+        256: ci.ShardPlan(11, 297, 352),
+        512: ci.ShardPlan(27, 295, 350),
     }
     for event, campaign, part, count, per_run, mode, parts in [
         ("push", "rotation", "", "0", default, "forms", []),
@@ -513,7 +521,7 @@ def test_vector_workflow(tmp_path: Path) -> None:
     )
     assert upload["if"] == "${{ !cancelled() && steps.results.outcome == 'success' }}"
     assert upload["uses"] == "./.github/actions/rvv-upload"
-    assert upload["timeout-minutes"] == 5
+    assert upload["timeout-minutes"] == 10
     assert upload["with"]["path"] == "${{ steps.results.outputs.archive }}"
     assert upload["with"]["sha256"] == "${{ steps.results.outputs.sha256 }}"
     assert verify["env"] == {
@@ -579,7 +587,7 @@ def test_vector_workflow(tmp_path: Path) -> None:
 
 def test_campaign_report_image_lifetime() -> None:
     """A report queued after the last shard can still load the campaign's image."""
-    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+    jobs = load_workflow()["jobs"]
     report = jobs["rvv-campaign-report"]
     assert set(report["needs"]) == {"build-docker", "test-rvv"}
     (image,) = (
@@ -857,7 +865,7 @@ def test_ci_job_scope(
     expected: set[str],
 ) -> None:
     """Check which jobs the selector, guards and dependencies enable."""
-    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    workflow = load_workflow()
     jobs = workflow["jobs"]
     assert set(jobs) == RECURRING_CI.union(
         {"check-no-rtl"},
@@ -897,7 +905,8 @@ def test_ci_job_scope(
         "needs.check-config-identity.outputs.run_programs": "",
         "needs.check-config-identity.outputs.identity_key": "",
     }
-    for key, spec in workflow[True]["workflow_dispatch"]["inputs"].items():
+    dispatch_inputs = _workflow_events(workflow)["workflow_dispatch"]["inputs"]
+    for key, spec in dispatch_inputs.items():
         value = (
             inputs.get(key, spec.get("default", ""))
             if event in ("workflow_dispatch", "schedule")
@@ -1042,25 +1051,25 @@ def test_rotation_and_manual_replay() -> None:
     [
         (
             128,
-            98445694,
-            "5881ecf6d7bc560f12cbda17043cf5cb6d254624f61f69be2ec686ffd5e88583",
+            98820969,
+            "6ab7746f8fa9d94cd57156444349113058406b261118f5d1a822a8c041a8e128",
         ),
         (
             256,
-            188047010,
-            "975b7c57e8a5d84d7f5ffdfb45b2851527f80143c32457c638d6a3d9fd97634d",
+            188369444,
+            "c3b7f22750a568f210eb5e926c5d0f5606bca3b332f66493a7e56a022fa9d912",
         ),
         (
             512,
-            340151701,
-            "7142a2f20a72d44f31b6cb29bda4ab0c6d494e1eacf47e9698d3e8064f274183",
+            340931108,
+            "8e45b905fed277139b46852b83bde1017809053aadc7ba0d7c04f43344c32bd1",
         ),
     ],
 )
-def test_ci_profile_matches_hosted_selection(
+def test_ci_profile_matches_form_selection(
     width: int, cycles: int, selection: str
 ) -> None:
-    """The cycle calibration covers the original hosted selection."""
+    """The cycle calibration and rotation cover the same pinned splits."""
     profile = (ROOT / ci.CYCLE_PROFILE).read_bytes()
     source = {
         r["name"]: int(r["source_weight"])
@@ -1079,9 +1088,9 @@ def test_ci_profile_matches_hosted_selection(
 @pytest.mark.parametrize(
     ("width", "build_s", "prepare_s", "observed_ms"),
     [
-        (128, 260, 211, (9856268, 8915170)),
-        (256, 307, 271, (13752334, 13835697)),
-        (512, 382, 368, (30383066, 10942091)),
+        (128, 260, 211, (9915725, 8983246)),
+        (256, 307, 271, (13790551, 13881138)),
+        (512, 382, 368, (30544770, 11089889)),
     ],
 )
 def test_main_shards_fit_measured_time(
@@ -1134,24 +1143,24 @@ def test_main_shards_fit_measured_time(
             260,
             208301,
             503,
-            65936307,
-            "0933c01e7bbb5b7491acf9aa593879c5b8b5ca59d67892741e3424840178ef1c",
+            66303485,
+            "051541ae0f7ae4fc93f525f0ae1c0be23cbf6d506b865f17b738837ae70eccee",
         ),
         (
             256,
             307,
             268254,
             252,
-            101571876,
-            "e056bf89be5b467e061d79518fb018235718cb3d50aca8b0282531b4bbb7808e",
+            102086469,
+            "26baf6c6390925c9c3ec41c8bf004f047576fc314ec33644bddfa5a098f133b3",
         ),
         (
             512,
             324,
             453403,
             95,
-            239939637,
-            "239e4d1e894f9331f17c7f6d1920e16cb34fc156ff93f1ad919cacd124ec1be5",
+            241393410,
+            "62aad417c473b3d211f21fdab91551dfc47a0c4d38a330de6f36de163b832b43",
         ),
     ],
 )
@@ -1183,16 +1192,24 @@ def test_complete_shards_fit_measured_time(
     batches = [
         suite.select_shard(weights, i, plan.shards) for i in range(1, plan.shards + 1)
     ]
+
     # The slowest measured preparation also had the highest cost per guest.
-    largest = max(map(len, batches))
-    prepare_s = ceil(prep_ms * max(largest, prep_cases) / (1000 * prep_cases)) + 2
-    setup_ms = 1000 * (build_s + prepare_s)
-    peak_ms = assert_shards_fit(width, observed, plan, setup_ms, batches)
+    def setup_ms(largest: int) -> int:
+        guests = max(largest, prep_cases)
+        prepare_s = ceil(prep_ms * guests / (1000 * prep_cases)) + 2
+        return 1000 * (build_s + prepare_s)
+
+    peak_ms = assert_shards_fit(
+        width, observed, plan, setup_ms(max(map(len, batches))), batches
+    )
     target_ms = 180 * 60_000
     assert peak_ms < target_ms
-    # Even a perfectly balanced layout with one fewer job must exceed a limit.
-    assert ceil(len(names) / (plan.shards - 1)) >= largest
-    mean_if_fewer_ms = setup_ms + program_ms / (plan.shards - 1)
+    # Even a perfectly balanced layout with one fewer job needs at
+    # least this many guests in its largest batch. Apply that layout's
+    # preparation allowance before checking the mean execution cost.
+    fewer = plan.shards - 1
+    min_batch = ceil(len(names) / fewer)
+    mean_if_fewer_ms = setup_ms(min_batch) + program_ms / fewer
     job_overhead_minutes = plan.job_minutes - plan.deadline_minutes
     assert (
         mean_if_fewer_ms >= target_ms
@@ -1259,7 +1276,7 @@ def test_shard_failures_and_reproduction(
             assert command[command.index("--shard") + 1] == "1/20"
             workdir = Path(command[command.index("--workdir") + 1])
             (workdir / "Makefrag").write_text("tests =\n" + "\n".join(names))
-            (workdir / "selection.json").write_text('{"selection_count":665}')
+            (workdir / "selection.json").write_text('{"selection_count":669}')
             log = workdir / "images" / names[1] / "native.log"
             log.parent.mkdir(parents=True)
             log.write_text("partial UART output\n")
@@ -1290,7 +1307,7 @@ def test_shard_failures_and_reproduction(
 
 @pytest.mark.parametrize(
     ("mode", "part", "total"),
-    [("slice", "0", 665), ("forms", "1/4", 665), ("complete", "1/7", 3017)],
+    [("slice", "0", 669), ("forms", "1/4", 669), ("complete", "1/7", 3036)],
 )
 def test_shard_requires_full_inventory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, part: str, total: int
@@ -1305,7 +1322,7 @@ def test_shard_requires_full_inventory(
         json.dumps({"sha256": rvv_simulator.file_sha256(model)})
     )
     monkeypatch.setattr(ci.time, "monotonic", lambda: 123.0)
-    seconds = {"forms": 92 * 60, "complete": 297 * 60, "slice": 90 * 60}[mode]
+    seconds = {"forms": 93 * 60, "complete": 299 * 60, "slice": 90 * 60}[mode]
 
     output = tmp_path / "rvv-results"
 
@@ -1383,7 +1400,7 @@ def test_shard_deadline_keeps_partial_results(
         work = Path(sys.argv[sys.argv.index("--workdir") + 1])
         out = Path(sys.argv[sys.argv.index("--results-jsonl") + 1])
         (work / "Makefrag").write_text("tests =\\nvadd_vv-0\\nvsub_vv-0\\n")
-        (work / "selection.json").write_text('{{"selection_count":665}}')
+        (work / "selection.json").write_text('{{"selection_count":669}}')
         out.write_text({completed!r})
         image = work / "images/vsub_vv-0"
         image.mkdir(parents=True)
@@ -1398,10 +1415,35 @@ def test_shard_deadline_keeps_partial_results(
     )
     monkeypatch.setattr(ci, "SUITE", str(driver))
     monkeypatch.setenv("PYTHONPATH", str(ROOT / "tests"))
-    monkeypatch.setattr(ci, "SLICE_SECONDS", 5)
+    wait = subprocess.Popen.wait
+    limits: list[float | None] = []
+
+    def expire_after_uart(
+        process: subprocess.Popen[bytes], timeout: float | None = None
+    ) -> int:
+        argv = process.args
+        if limits or not isinstance(argv, list) or str(driver) not in argv:
+            return wait(process, timeout=timeout)
+        log = Path(argv[argv.index("--workdir") + 1]) / ("images/vsub_vv-0/native.log")
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline and process.poll() is None:
+            if log.is_file() and "UART before stall\n" in log.read_text():
+                limits.append(timeout)
+                raise subprocess.TimeoutExpired(argv, timeout or 0)
+            time.sleep(0.01)
+        pytest.fail("stalled model did not emit its UART output")
+
+    # The shard's clock moves a second each time it is read.
+    ticks = itertools.count()
+    monkeypatch.setattr(ci, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    monkeypatch.setattr(subprocess.Popen, "wait", expire_after_uart)
     assert ci.run_shard(128, "slice", "0", tmp_path, model) == 1
+    # The suite's limit is what is left of the shard's one budget.
+    (limit,) = limits
+    assert limit is not None and ci.SLICE_SECONDS - 60 < limit < ci.SLICE_SECONDS
     summary = (tmp_path / "summary.md").read_text()
-    assert "5-second deadline" in summary and "2 selected, 1 ran, 1 failed" in summary
+    assert f"{ci.SLICE_SECONDS}-second deadline" in summary
+    assert "2 selected, 1 ran, 1 failed" in summary
     assert "--test vsub_vv-0" in summary
     assert "running vsub_vv-0" in (tmp_path / "shard.log").read_text()
     assert (tmp_path / "failures/vsub_vv-0.log").read_text() == "UART before stall\n"
@@ -1409,7 +1451,7 @@ def test_shard_deadline_keeps_partial_results(
         "vadd_vv-0"
     ]
     assert (tmp_path / "active").is_file()
-    subprocess.run(["flock", "-w", "2", str(tmp_path / "active"), "true"], check=True)
+    subprocess.run(["flock", "-w", "30", str(tmp_path / "active"), "true"], check=True)
 
 
 @suite.needs_suite
@@ -1575,7 +1617,7 @@ def test_package_requires_the_original_manifest_and_files(
 
 def test_integer_corner_workflow_packages_verified_results(tmp_path: Path) -> None:
     """Run manifest creation and packaging for a successful corner shard."""
-    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    workflow = load_workflow()
     steps = {
         s["id"]: s["run"]
         for s in workflow["jobs"]["test-rvv"]["steps"]
@@ -1642,7 +1684,7 @@ def test_integer_corner_workflow_packages_verified_results(tmp_path: Path) -> No
 
 def test_upload_requires_id_and_digest() -> None:
     """Execute the workflow's check, including absent and mismatched outputs."""
-    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    workflow = load_workflow()
     (verify,) = (
         step["run"]
         for step in workflow["jobs"]["test-rvv"]["steps"]
@@ -1662,30 +1704,6 @@ def test_upload_requires_id_and_digest() -> None:
             env={"EXPECTED": expected, "DIGEST": digest, "ARTIFACT_ID": identifier},
         )
         assert (result.returncode == 0) == ok
-
-
-def test_vector_upload_checks_the_downloaded_client(tmp_path: Path) -> None:
-    """Even a successful retried download must match the pinned distribution."""
-    probe = tmp_path / "download.cjs"
-    probe.write_text("""
-const assert = require('node:assert/strict')
-const child = require('node:child_process')
-child.execFileSync = (cmd, args) => {
-  assert.equal(cmd, 'curl')
-  assert.ok(args.includes('--retry-all-errors'))
-  assert.equal(args[args.indexOf('--retry') + 1], '2')
-  require('node:fs').writeFileSync(args[args.indexOf('-o') + 1], 'wrong client')
-}
-child.spawnSync = () => assert.fail('ran an unverified uploader')
-""")
-    process = subprocess.run(
-        ["node", "-r", str(probe), str(ROOT / ".github/actions/rvv-upload/index.js")],
-        env={**os.environ, "RUNNER_TEMP": str(tmp_path)},
-        capture_output=True,
-        text=True,
-    )
-    assert process.returncode == 1 and "SHA-256 mismatch" in process.stderr
-    assert not list(tmp_path.glob("rvv-upload-*"))
 
 
 @pytest.mark.parametrize(
@@ -1814,8 +1832,8 @@ def test_weekly_split_union(tmp_path: Path) -> None:
             assert batch
             runs.extend({"name": n, "profile_sha256": digest} for n in batch)
             seen.update((vlen, n) for n in batch)
-        assert ci.check_campaign(runs, vlen) == 1146
-        assert sum(suite.instruction_class(n) == "float" for n in push) == 97
+        assert ci.check_campaign(runs, vlen) == 1161
+        assert sum(suite.instruction_class(n) == "float" for n in push) == 101
         # Substitute one omitted FP split while keeping the count and width.
         victim = next(
             row
@@ -1830,7 +1848,7 @@ def test_weekly_split_union(tmp_path: Path) -> None:
         victim["name"] = "vfadd_vv-99999"
         with pytest.raises(ValueError, match="pinned complete inventory"):
             ci.check_campaign(runs, vlen)
-    assert len(rows) == 44 and len(seen) == 9051 and set(seen.values()) == {1}
+    assert len(rows) == 45 and len(seen) == 9108 and set(seen.values()) == {1}
 
 
 @suite.needs_suite

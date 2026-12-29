@@ -58,6 +58,8 @@ from build_reports import (  # noqa: E402
     GTY_RX_EQ_DEFAULT,
     GTY_RX_EQ_ENV,
     GTY_RX_EQ_MODES,
+    MUL_LANES_DEFAULT,
+    MUL_LANES_ENV,
     STEP_REPORT_PREFIX,
     X3_BASE_CLOCK,
     X3_NETLIST_CONFIG_NAME,
@@ -1720,13 +1722,30 @@ def require_rtl_reads_fp_switches(selected: Mapping[str, int]) -> None:
     Synthesis would ignore the define, and the netlist record would then name
     hardware that the checkpoint does not have.
     """
+    overrides = {
+        name: value
+        for name, value in selected.items()
+        if value != (MUL_LANES_DEFAULT if name == MUL_LANES_ENV else FP_SWITCHES[name])
+    }
+    if not overrides:
+        return
+
     cpu = BOARD_DESIGN_DIR.parents[1] / "hw/rtl/cpu_and_mem/cpu"
-    for name, value in selected.items():
-        if value != FP_SWITCHES[name] and not any(
-            re.search(rf"^\s*`ifdef {name}\b", (cpu / package).read_text(), re.M)
-            for package in ("riscv_pkg.sv", "vector/vec_pkg.sv")
-        ):
-            raise ValueError(f"{name}={value} has no effect: this RTL does not read it")
+    for package in ("riscv_pkg.sv", "vector/vec_pkg.sv"):
+        # Preserve line boundaries so a directive after a comment stays visible.
+        source = re.sub(
+            r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"',
+            lambda match: " " + "\n" * match[0].count("\n"),
+            (cpu / package).read_text(),
+            flags=re.S,
+        )
+        for name in re.findall(r"(?m)^[ \t]*`ifdef[ \t]+(\w+)\b", source):
+            overrides.pop(name, None)
+        if not overrides:
+            return
+
+    name, value = next(iter(overrides.items()))
+    raise ValueError(f"{name}={value} has no effect: this RTL does not read it")
 
 
 def require_x3_netlist_configuration(
@@ -1736,6 +1755,7 @@ def require_x3_netlist_configuration(
     normal_fetch_lines: int = 256,
     perf_counters: int | None = None,
     vector: bool = True,
+    vector_fp_lanes: int = 4,
     fp_switches: Mapping[str, int] | None = None,
     gty_rx_eq: str | None = None,
     rvy: bool = False,
@@ -1763,6 +1783,8 @@ def require_x3_netlist_configuration(
                 if config["vector"]
                 else "the checkpoint omits the vector unit; pass --no-vector"
             )
+        if vector and config["vector_fp_lanes"] != vector_fp_lanes:
+            raise ValueError("--vector-fp-lanes conflicts with the X3 checkpoint")
         require_fp_switches(config, fp_switches)
         if board_has_gty("x3"):
             expected_gty = (
@@ -1930,6 +1952,9 @@ def copy_results_to_main_work(
             "schema": X3_NETLIST_SCHEMA,
             "perf_counters": perf_counters,
             "vector": vector,
+            "vector_fp_lanes": int(os.environ.get("FROST_VECTOR_FP_LANES", "4"))
+            if vector
+            else 0,
             "fp_switches": fp_switches,
             "debug_ila": os.environ.get("FROST_DEBUG_ILA") == "1",
             "normal_fetch_lines": int(
@@ -2548,8 +2573,6 @@ def run_x3_step_directive_sweep(
     tcl_report_prefix = _TCL_REPORT_PREFIX[step]
     board_build = build_dir if build_dir is not None else script_dir / board_name
     main_work = board_build / "work"
-    main_work.mkdir(parents=True, exist_ok=True)
-
     # Validate the input checkpoint and GTY mode before mutating files or launching Vivado.
     try:
         require_board_gty_rx_eq(main_work, board_name)
@@ -2559,6 +2582,7 @@ def run_x3_step_directive_sweep(
             "Use the checkpoint's configuration or restart synthesis."
         )
         return False, None, ""
+    main_work.mkdir(parents=True, exist_ok=True)
     if step in STEPS[STEPS.index("place") + 1 :] and not require_x3_post_place_gate(
         main_work
     ):
@@ -3333,8 +3357,6 @@ def run_step(
     """
     board_build = build_dir if build_dir is not None else script_dir / board_name
     main_work = board_build / "work"
-    main_work.mkdir(parents=True, exist_ok=True)
-
     if step != "synth":
         try:
             require_board_gty_rx_eq(main_work, board_name)
@@ -3345,6 +3367,7 @@ def run_step(
             )
             return False, None, ""
 
+    main_work.mkdir(parents=True, exist_ok=True)
     if (
         board_name == "x3"
         and step in STEPS[STEPS.index("place") + 1 :]
@@ -3497,6 +3520,7 @@ def run_step(
             main_work,
             vector=vector,
             vlen=int(os.environ["FROST_VLEN"]),
+            vector_fp_lanes=int(os.environ.get("FROST_VECTOR_FP_LANES", "2")),
             cpu_clock_hz=int(
                 os.environ.get(VCU118_CPU_CLOCK_ENV)
                 or (
@@ -3904,14 +3928,18 @@ def generate_bitstream(
                     image,
                     vector=config["vector"],
                     vlen=config["vlen"],
+                    vector_fp_lanes=config["vector_fp_lanes"],
                     cpu_clock_hz=config["cpu_clock_hz"],
                     gty_rx_eq=gty_mode,
+                    fp_switches=config.get("fp_switches"),
                     rvy=config.get("rvy", False),
                     rvy_hybrid=config.get("rvy_hybrid", False),
                 )
             )
-        elif board_name == "x3" and board_has_gty(board_name):
-            gty_mode = read_x3_netlist_config(main_work)["gty_rx_eq"]
+        else:
+            config = read_x3_netlist_config(main_work)
+            if board_has_gty(board_name):
+                gty_mode = config["gty_rx_eq"]
         products = [*reports, image]
         for path in products:
             if not path.is_file() or not path.stat().st_size:
@@ -3919,8 +3947,9 @@ def generate_bitstream(
         config_name = (
             X3_NETLIST_CONFIG_NAME if board_name == "x3" else VCU118_NETLIST_CONFIG_NAME
         )
-        completion: dict[str, str] = {
+        completion: dict[str, str | int] = {
             "board": board_name,
+            "vector_fp_lanes": config["vector_fp_lanes"],
             "final.dcp": digest,
             config_name: file_sha256(main_work / config_name),
             **{path.name: file_sha256(path) for path in products},
@@ -3992,20 +4021,22 @@ Behavior:
   * X3 includes the vector unit unless --no-vector omits it. A resume must give the
     same choice as the checkpoint, and such a build does not update the README
     utilization table.
-  * These environment variables select vector and floating-point hardware at
-    synthesis on both boards. Each is 0 or 1. FROST_VEC_FP_ROLLING,
-    FROST_VECTOR_DOT4, FROST_DOT_FP_PAIR, FROST_ZFBFMIN,
-    FROST_VECTOR_ZVFBFMIN, FROST_VECTOR_ZVFBFWMA, FROST_VECTOR_BF16_ROLLING,
-    FROST_VECTOR_ZVFH, FROST_VEC_EARLY_LOAD, FROST_VEC_STRIDE_SPAN,
-    FROST_VEC_FAST_TURN and FROST_VEC_SUM_UNIT default to 1 on 256-bit vector
-    targets (with FROST_VECTOR_BF16_ROLLING following FROST_VECTOR_ZVFBFMIN,
-    and the 256-bit options auto-gating off on scalar, non-256-bit, or
-    packed-dot-disabled targets) and the others to 0:
-      FROST_VEC_FP_ROLLING  FROST_VECTOR_DOT4  FROST_DOT_FP_PAIR  FROST_ZFBFMIN
-      FROST_VECTOR_ZVFBFMIN  FROST_VECTOR_ZVFBFWMA  FROST_VECTOR_BF16_ROLLING
-      FROST_VECTOR_ZVFH  FROST_VEC_EARLY_LOAD  FROST_VEC_STRIDE_SPAN
-      FROST_VEC_FAST_TURN  FROST_VEC_SUM_UNIT  FROST_VECTOR_ZVVM_STATE
-      FROST_VECTOR_ZVVM_TILE  FROST_VECTOR_ZVVM_INT  FROST_VECTOR_ZVVM_BF16
+  * With --vector --vlen 512, FROST_VEC_MUL_LANES selects 4 or 8 integer
+    multiply lanes. The default of 8 writes one register per beat.
+  * Use 0 or 1 for the vector and floating-point synthesis switches.
+    FROST_VECTOR_DOT4, FROST_ZFBFMIN, FROST_VECTOR_ZVFBFMIN,
+    FROST_VECTOR_ZVFBFWMA, FROST_VECTOR_ZVFH, FROST_VEC_EARLY_LOAD,
+    FROST_VEC_STRIDE_SPAN, FROST_VEC_FAST_TURN and FROST_VEC_SUM_UNIT default
+    to 1 at every width. FROST_VECTOR_ZVVM_TILE, FROST_VECTOR_ZVVM_INT and
+    FROST_VECTOR_ZVVM_BF16 default to 1 for vector builds at VLEN
+    128, 256 and 512, and 0 elsewhere. Each enables the matrix vtype fields.
+    FROST_VECTOR_ZVVM_STATE defaults to 0 and can request those fields alone.
+    FROST_VEC_FP_ROLLING defaults to 1 on 256-bit and 512-bit vector
+    targets and 0 elsewhere. FROST_DOT_FP_PAIR defaults to 1 on 256-bit
+    and 512-bit vector targets with FROST_VECTOR_DOT4=1 and 0 elsewhere.
+    FROST_VECTOR_BF16_ROLLING defaults to 1 on 256-bit and 512-bit vector
+    targets with FROST_VECTOR_ZVFBFMIN=1 and 0 elsewhere. This setting
+    controls the two-lane reader. Four lanes use FROST_VEC_FP_ROLLING.
     Synthesis stops if the Vivado fileset defines a switch differently.
     A resume must set the same values as the checkpoint. A value that this RTL
     does not read is refused. A build with a non-default value does not update
@@ -4226,8 +4257,9 @@ Examples:
         help="Include the vector unit (default VLEN 256 unless --vlen selects "
         "another, misa.V advertised) at synthesis "
         "(default: on, but off for vcu118 with --no-rvy). On vcu118 this places "
-        "the unit in SLR1 and, with --no-rvy, selects the 162500000 Hz CPU clock. "
-        "--no-vector builds without the unit; resume x3 with the checkpoint's choice",
+        f"the unit in SLR1 and, with --no-rvy, selects the {VCU118_VECTOR_CLOCK_FREQ} Hz "
+        "CPU clock. --no-vector builds without the unit; resume x3 with the "
+        "checkpoint's choice",
     )
     parser.add_argument(
         "--vlen",
@@ -4236,6 +4268,14 @@ Examples:
         default=None,
         help="vcu118 --vector only: vector register length in bits "
         f"(default: {VCU118_VECTOR_VLEN})",
+    )
+    parser.add_argument(
+        "--vector-fp-lanes",
+        type=int,
+        choices=(2, 4),
+        help="Floating-point lanes in the vector unit (default 4 on x3, 2 on "
+        "vcu118 --vector). VLEN 128 requires 2. Repeat a non-default choice "
+        "when resuming x3.",
     )
     parser.add_argument(
         "--memory-link-stages",
@@ -4319,11 +4359,6 @@ Examples:
     if board_name != "x3" and args.normal_fetch_lines != 256:
         parser.error("--normal-fetch-lines is only supported for x3")
     os.environ["FROST_NORMAL_FETCH_LINES"] = str(args.normal_fetch_lines)
-    try:
-        fp_switches = selected_fp_switches(os.environ)
-        require_rtl_reads_fp_switches(fp_switches)
-    except (OSError, ValueError) as error:
-        parser.error(str(error))
     gty_rx_eq: str | None = None
     if board_has_gty(board_name):
         try:
@@ -4345,6 +4380,11 @@ Examples:
             parser.error(
                 "--vector setting conflicts with the synthesized VCU118 checkpoint"
             )
+        if args.vector_fp_lanes not in (None, netlist_cfg["vector_fp_lanes"]):
+            parser.error(
+                "--vector-fp-lanes conflicts with the synthesized VCU118 checkpoint"
+            )
+        args.vector_fp_lanes = netlist_cfg["vector_fp_lanes"] or None
         if args.vlen is not None and args.vlen != netlist_cfg["vlen"]:
             parser.error(
                 f"--vlen {args.vlen} conflicts with synthesized VCU118 VLEN {netlist_cfg['vlen']}"
@@ -4377,11 +4417,6 @@ Examples:
                 "--split-cluster-slr1 setting conflicts with the synthesized VCU118 "
                 "checkpoint"
             )
-        resumed_fp_switches = selected_fp_switches(
-            os.environ,
-            vector=netlist_cfg["vector"],
-            vlen=netlist_cfg["vlen"] or VCU118_VECTOR_VLEN,
-        )
         rvy = netlist_cfg.get("rvy", False)
         rvy_hybrid = netlist_cfg.get("rvy_hybrid", False)
         if args.rvy not in (None, rvy) or args.rvy_hybrid not in (None, rvy_hybrid):
@@ -4391,6 +4426,11 @@ Examples:
             )
         args.rvy, args.rvy_hybrid = rvy, rvy_hybrid
         try:
+            resumed_fp_switches = selected_fp_switches(
+                os.environ,
+                vector=netlist_cfg["vector"],
+                vlen=netlist_cfg["vlen"] or VCU118_VECTOR_VLEN,
+            )
             require_fp_switches(netlist_cfg, resumed_fp_switches)
             if gty_rx_eq is not None:
                 require_gty_rx_eq(netlist_cfg, gty_rx_eq)
@@ -4435,6 +4475,8 @@ Examples:
             parser.error("--vlen needs --vector")
         vcu118_vlen = args.vlen or VCU118_VECTOR_VLEN
         os.environ["FROST_VLEN"] = str(vcu118_vlen)
+    elif args.vlen is not None and board_name == "x3":
+        parser.error("X3 vector builds use a fixed length of 256 bits.")
     elif args.vlen is not None:
         parser.error("--vlen is only supported for vcu118")
     else:
@@ -4443,6 +4485,15 @@ Examples:
         vcu118_vector if board_name == "vcu118" else (args.vector is not False)
     )
     target_vlen = vcu118_vlen if board_name == "vcu118" else 256
+    if args.vector_fp_lanes is not None and not target_vector:
+        parser.error("--vector-fp-lanes requires the vector unit")
+    if args.vector_fp_lanes == 4 and target_vlen == 128:
+        parser.error("VLEN 128 requires --vector-fp-lanes 2")
+    vector_fp_lanes = args.vector_fp_lanes or (4 if board_name == "x3" else 2)
+    if target_vector:
+        os.environ["FROST_VECTOR_FP_LANES"] = str(vector_fp_lanes)
+    else:
+        os.environ.pop("FROST_VECTOR_FP_LANES", None)
     default_fp_switches = selected_fp_switches(
         {}, vector=target_vector, vlen=target_vlen
     )
@@ -4453,6 +4504,8 @@ Examples:
         require_rtl_reads_fp_switches(fp_switches)
     except (OSError, ValueError) as error:
         parser.error(str(error))
+    if MUL_LANES_ENV in os.environ and MUL_LANES_ENV not in fp_switches:
+        parser.error(f"{MUL_LANES_ENV} requires --vector --vlen 512")
     memory_link_stages = args.memory_link_stages or 0
     if board_name != "vcu118" and memory_link_stages:
         parser.error("--memory-link-stages is only supported for vcu118")
@@ -4525,8 +4578,11 @@ Examples:
             args.normal_fetch_lines,
             perf_counters=args.perf_counters,
             vector=args.vector is not False,
+            vector_fp_lanes=vector_fp_lanes,
             fp_switches=fp_switches,
             gty_rx_eq=gty_rx_eq,
+            rvy=bool(args.rvy),
+            rvy_hybrid=bool(args.rvy_hybrid),
         )
         if source_config is None:
             sys.exit(1)
@@ -4544,6 +4600,7 @@ Examples:
             args.normal_fetch_lines,
             perf_counters=args.perf_counters,
             vector=args.vector is not False,
+            vector_fp_lanes=vector_fp_lanes,
             fp_switches=fp_switches,
             gty_rx_eq=gty_rx_eq,
             rvy=bool(args.rvy),
@@ -4721,14 +4778,17 @@ Examples:
             f"board with FROST_CPU_CLK_HZ={clock_freq}"
         )
     if clock_freq != rated_clock_freq and board_name == "vcu118":
+        relation = "below" if clock_freq < rated_clock_freq else "above"
         print(
-            f"# VCU118 CPU clock below the rated {rated_clock_freq:,} Hz (CPU_CLK_HZ "
+            f"# VCU118 CPU clock {relation} the rated {rated_clock_freq:,} Hz (CPU_CLK_HZ "
             f"generic); run the board with FROST_CPU_CLK_HZ={clock_freq}"
         )
     if functional_policy.perf_counters:
         print("# Profiling counters included (PERF_COUNTERS generic)")
     if board_name == "x3" and args.vector is False:
         print("# Vector unit omitted (--no-vector)")
+    if target_vector:
+        print(f"# Vector floating-point lanes: {vector_fp_lanes}")
     if fp_switches != default_fp_switches:
         print(
             "# Vector and floating-point switches: "

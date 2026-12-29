@@ -1,0 +1,18 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[zvvm_off_equiv_zvvm_vhead_off_v128_prove]": {
+    "seconds": 44.67,
+    "source": "local-zvvm-default",
+    "memory_peak_bytes": 12281647104,
+    "previous_measurements": [
+      {
+        "seconds": 44.67,
+        "source": "local-zvvm-default"
+      },
+      {
+        "seconds": 24.66,
+        "source": "local-indexed-register-capture",
+        "memory_peak_bytes": 599691264
+      }
+    ]
+  }
+}

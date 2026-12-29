@@ -35,8 +35,10 @@ Original Author: Shay Gal-on
 #include "coremark.h"
 
 #include "timer.h"
+#ifndef COREMARK_SV39
 #define TOMASULO_PROFILE_USE_DEFAULT_REPORT_SNAPSHOTS 1
 #include "tomasulo_profile.h"
+#endif
 
 #if VALIDATION_RUN
 volatile ee_s32 seed1_volatile = 0x3415;
@@ -69,22 +71,28 @@ volatile ee_s32 seed5_volatile = 0;
 /* Cycle counts at the start and end of the timed region, and the profiling
  * snapshots taken around them. */
 static CORETIMETYPE start_time_val, stop_time_val;
+#ifndef COREMARK_SV39
 tomasulo_profile_snapshot_t tomasulo_profile_default_report_start;
 tomasulo_profile_snapshot_t tomasulo_profile_default_report_end;
+#endif
 
 /* Called right before the timed region. The profiling snapshot is taken before
  * the cycle read here and after it in stop_time(), so neither snapshot counts
  * toward the timed cycles. */
 void start_time(void)
 {
+#ifndef COREMARK_SV39
     tomasulo_profile_take_snapshot(&tomasulo_profile_default_report_start);
+#endif
     GETMYTIME(&start_time_val);
 }
 /* Called right after the timed region. */
 void stop_time(void)
 {
     GETMYTIME(&stop_time_val);
+#ifndef COREMARK_SV39
     tomasulo_profile_take_snapshot(&tomasulo_profile_default_report_end);
+#endif
 }
 /* Return the timed region's length in CPU cycles. */
 CORE_TICKS
@@ -139,7 +147,7 @@ void portable_init(core_portable *p, int *argc, char *argv[])
     (void) argc; // prevent unused warning
     (void) argv; // prevent unused warning
 
-    if (sizeof(ee_ptr_int) != sizeof(ee_u8 *)) {
+    if (sizeof(ee_ptr_int) < sizeof(ee_u8 *)) {
         ee_printf("ERROR! Please define ee_ptr_int to a type that holds a "
                   "pointer!\n");
     }
@@ -148,7 +156,7 @@ void portable_init(core_portable *p, int *argc, char *argv[])
     }
     p->portable_id = 1;
 }
-/* Print the tick count and the profiling report, then <<PASS>> if no CRC check
+/* Print the tick count and any profiling report, then <<PASS>> if no CRC check
  * failed or <<FAIL>> otherwise. */
 void portable_fini(core_portable *p)
 {
@@ -159,9 +167,11 @@ void portable_fini(core_portable *p)
     /* fpga/hw_regression.py computes the score from this line; keep its format. */
     ee_printf("Total 64-bit ticks : %llu\n", (unsigned long long) (stop_time_val - start_time_val));
     ee_printf("To calculate Coremark score: ITERATIONS*FPGA_CPU_CLK_FREQ/(Total 64-bit ticks)\n");
+#ifndef COREMARK_SV39
     tomasulo_profile_print_report("CoreMark timed region",
                                   &tomasulo_profile_default_report_start,
                                   &tomasulo_profile_default_report_end);
+#endif
     if (res->err == 0) {
         ee_printf("<<PASS>>\n");
     } else {

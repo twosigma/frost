@@ -24,10 +24,12 @@ module zvkt_vtox_formal #(
 );
   localparam int unsigned TagW = riscv_pkg::ReorderBufferTagWidth;
   localparam int unsigned RobDepth = riscv_pkg::ReorderBufferDepth;
+  localparam bit ZvvmComputeEnabled = riscv_pkg::zvvm_compute_enabled(1'b1, VLEN);
   typedef enum logic [2:0] {X_IDLE} head_state_e;
   (* anyseq *) logic i_rst, i_rob_empty, flush_spec_d1_q, i_flush_en, i_grant;
   (* anyseq *) logic [TagW-1:0] head_tag_q, i_flush_tag;
-  (* anyseq *) logic [RobDepth-1:0] ov_pend_q;
+  (* anyseq *)logic [RobDepth-1:0] ov_pend_q;
+  (* anyseq *)logic [RobDepth-1:0] rob_half_q;
   (* anyseq *) logic [RobDepth-1:0] rob_vload_q, rob_vwrite_q, rob_wr_v0_q, rob_vl_chg_q;
   (* anyseq *) logic [RobDepth-1:0][4:0] rob_vd_q;
   (* anyseq *) logic [RobDepth-1:0][1:0] rob_wlog2_q, meta_sew;

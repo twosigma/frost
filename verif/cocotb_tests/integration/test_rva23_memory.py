@@ -27,12 +27,12 @@ from typing import Any
 
 import cocotb
 
-from config import RVY
 from testrig import atomics, cmo, mmu
 
 from cocotb_tests.byte_coverage import Cases
 from cocotb_tests.cache.test_coherence_home import unpack
 from cocotb_tests.integration import rva23_memory as ref
+from cocotb_tests.integration.rva23_events import effect as cmo_effect
 from cocotb_tests.integration.test_coherent_cpu_faults import System, literal
 from cocotb_tests.integration.test_cpu_top import addi, load, store
 
@@ -158,8 +158,8 @@ async def zic64b(dut: Any) -> None:
         body = literal(4, block) + literal(5, src)
         for i in range(0, 192, 8):
             body += [load(6, 5, i, 3), store(6, 4, i - 64, 3)]
-        # Establish the dirty bytes before INVAL can discard them, even if
-        # an erroneous store path happened to leave the cold image intact.
+        # Read back the dirty bytes before cache management so a missing store
+        # cannot pass unnoticed.
         body.append(FENCE)
         pre = BOOT + 4 * len(body)
         body += [load(8, 4, i, 3) for i in range(0, 64, 8)]
@@ -188,8 +188,7 @@ async def zic64b(dut: Any) -> None:
         # ProbeRead for clean, ProbeInvalidate for flush and invalidate.
         # Capture before the checking DMA reads cause their own probes.
         s.watch = None
-        # An RVY build executes CBO.INVAL as CBO.FLUSH.
-        effect = "flush" if RVY and kind == "inval" else kind
+        effect = cmo_effect(kind)
         assert twins == ([block + 32] if kind == "zero" else [])
         assert [pa for _, pa in s.completed_writes] == (
             [block] if effect in ("clean", "flush") else []
@@ -206,7 +205,7 @@ async def zic64b(dut: Any) -> None:
             s.result(first_load + 4 * i, 8).to_bytes(8, "little") for i in range(24)
         )
         ref.check_block(effect, loads, backing)
-        if kind in ("inval", "flush"):
+        if kind in ("zero", "inval", "flush"):
             ref.challenge_external(17, int(effect == "flush"), bool(s.completed_writes))
         assert await s.readback(block - 64, 192) == loads
         dut._log.info("cbo.%s +%d CPU, DMA and AXI guards checked", kind, offset)

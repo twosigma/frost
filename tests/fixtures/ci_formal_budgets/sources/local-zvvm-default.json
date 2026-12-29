@@ -1,0 +1,5 @@
+{
+  "local-zvvm-default": {
+    "description": "Complete registered tasks in the project image with YOSYS_MAX_THREADS=1. Seconds include the task launcher. Memory is the high-water mark of the container, including concurrent tests."
+  }
+}

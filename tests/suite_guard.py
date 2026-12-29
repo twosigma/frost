@@ -63,7 +63,12 @@ def required_passes(
     return None
 
 
-X3_VECTOR_ARGS = ("-GVECTOR=1", "-GVLEN=256", "-GVECTOR_ADVERTISE=1")
+# Stock Sail, Spike and architectural signatures observe the full vtype CSR.
+# Keep their RVV domain separate from the matrix instruction and state tests.
+BASE_RVV_ARGS = tuple(
+    f"-DFROST_VECTOR_ZVVM_{name}=0" for name in ("STATE", "TILE", "INT", "BF16")
+)
+X3_VECTOR_ARGS = ("-GVECTOR=1", "-GVLEN=256", "-GVECTOR_ADVERTISE=1", *BASE_RVV_ARGS)
 
 ACT = "riscv-arch-test"
 ISA = "riscv-tests"

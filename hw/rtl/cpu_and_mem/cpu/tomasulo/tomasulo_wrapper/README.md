@@ -63,7 +63,7 @@ adapter wiring.
 | `PREPARE_LOAD_WHILE_BUSY` | 1 (`riscv_pkg::PrepareLoadWhileBusy`) | LQ: stage a load while the memory port is busy; the wrapper may separately permit unrelated L0 hits during buffered Normal stores and older Normal reads |
 | `LQ_PROBE_LAUNCH` | 0; 1 in `cpu_ooo` when `CACHED_TIER_EN` is set | LQ `PROBE_LAUNCH`: an ordinary cached load reads memory during its store-queue probe ([load queue](../load_queue/README.md#launch-during-the-probe)) |
 | `CACHE_NORMAL_MEMORY` | 0 | FROST enables the optional Normal read-cache/write-through policy outside the pages occupied by the debug slice |
-| `NORMAL_MEMORY_WRITER` | 0 | A second port can update Normal data during execution. Enable the read fence hold and clear L0 on these fences when Normal caching is enabled. |
+| `NORMAL_MEMORY_WRITER` | 0 | A second port can update Normal data during execution. Enable the read-fence and acquire (`LR.aq`/`LR.aqrl`, `SC.aqrl`) load hold and clear L0 when one reaches the ROB head under Normal caching. |
 | `CMO_HOME` | 0 | Route cached-DDR Zicbom CMOs to the coherent hierarchy (`store_queue` `CMO_HOME`) |
 | `MEM_RESPONSE_ERRORS` | 0 | Enable memory response errors in the LQ, precise uncached stores in the SQ (`PRECISE_UNCACHED`), and uncached L0 bypass (`CACHE_UNCACHED_DATA=0`); `cpu_ooo` passes `VARIABLE_UNCACHED` |
 | `L0_CACHE_DEPTH` | 128 (`riscv_pkg::LqL0Depth`) | LQ L0 entries; FROST passes 512 with Normal read caching |
@@ -105,12 +105,14 @@ the first free entry for a paired slot-2 operation. `FENCE.I` still takes a
 row and its retirement flushes any remaining work. `SFENCE.VMA` delivers
 its address and ASID operands through MEM_RS to the ROB.
 
-With strict Normal reads or an independent Normal writer, both dispatch
-lanes record the read fence class by ROB tag. The ROB valid vector removes
-retired and flushed entries. The wrapper selects the lowest live fence tag
-at or above the head, wrapping to the lowest live fence tag when needed.
+With strict Normal reads or `NORMAL_MEMORY_WRITER=1`, the wrapper selects the
+oldest live instruction among qualifying read fences, `LR.aq`, `LR.aqrl` and
+`SC.aqrl`, counting from the ROB head across wrap. Both dispatch lanes record
+this class by ROB tag (AMOs already block younger loads via `older_amo_dep`,
+and Zalrsc permits `SC.aq` without `rl` to behave like plain `SC`), and the
+ROB valid vector removes retired and flushed entries.
 The [load queue](../load_queue/README.md#read-fences)
-holds younger loads while an older read fence is live.The shared and split dispatch tests check store draining, instruction sync,
+holds younger loads while that instruction is live. The shared and split dispatch tests check store draining, instruction sync,
 SFENCE operand capture, and mixed fence/store pairs at MEM_RS capacity.
 
 ## Flush coordination
@@ -234,7 +236,8 @@ every valid ALU result, which follows from the rule in the next section. The
 
 | Slot | Adapter | `ALLOW_GRANT_REFILL` | `REGISTER_OUTPUT` | Other |
 |------|---------|----------------------|-------------------|-------|
-| 0, 7 | ALU, ALU2 | 1 (default) | 0 | `ALLOW_GRANT_REFILL_PAYLOAD_WRITE=0` |
+| 0 | ALU | 1 (default) | 0 | `ALLOW_GRANT_REFILL_PAYLOAD_WRITE=0` |
+| 7 | ALU2 | 1 (default) | 0 | `DEPTH=2` two-entry FIFO with `INPUT_YOUNGER_PRECOMPUTED=1`; `o_result_pending` marks occupancy >= 1 and `o_result_full` marks occupancy 2 |
 | 1 | MUL | 0 | 0 | `ALWAYS_GRANTED=1`: highest priority; pending is constant zero; `DIRECT_MUL=1` presents the tracker tail without a FIFO (see the [adapter proof](../fu_cdb_adapter/README.md)) |
 | 2 | DIV | 0 | 1 | |
 | 3 | MEM | 0 | 0 | `ALWAYS_GRANTED=1`: second priority on a two-lane bus; pending is constant zero |
@@ -259,27 +262,28 @@ every DIV, FP engine/divider, and vector-config result (the FP pipeline adapter
 keeps `REGISTER_OUTPUT=0`). The [adapter README](../fu_cdb_adapter/README.md)
 describes each parameter.
 
-A pending ALU adapter receives no input; simulation asserts this for both
-ALUs. A pending ALU2 adapter deasserts port 1's `fu_ready`. While the ALU
-adapter holds a result, port 0 keeps issuing only if the ALU2 adapter is idle,
-port 1 presents nothing that cycle, and port 0's stage 2 holds no JALR
-(`alu_result_via_alu2`); its result then passes through the ALU2 adapter, live
-or held there, while the older held result keeps the ALU slot and its
-priority. Otherwise port 0's `fu_ready` is low. A JALR waits because its
-branch update marks it done before its link broadcast, which must not queue
-behind later port-0 results in the lower-priority ALU2 slot. Waiting also
-keeps every held JALR link in the ALU adapter, the one the held-result mask
-below covers. As a result the ALU adapters never actually refill, their
-holding register can use the result's valid bit alone as its write enable
-(`ALLOW_GRANT_REFILL_PAYLOAD_WRITE=0`), and that register holds every valid
-ALU result for the CDB value restore above. The wrapper takes the JALR bit
-from the INT RS's `o_issue_is_jalr`, not from the issue packet, whose valid
-depends on this ready. For the same reason it forms `alu_result_via_alu2`
-and both ALU adapters' input valids from the INT RS's `o_issue_staged` and
-`o_issue_2_staged`, with the adapters' pending bits applied last. Each
-equals its earlier form (for the ALU adapter, the shim's valid with the
-pending bit clear), since the pending bits that the ready terms read are low
-whenever the input can be valid.
+A pending ALU adapter and a full ALU2 adapter receive no input. The
+common enable `int_rs_issue_ready_base` requires `i_rs_fu_ready` and
+no `i_backend_recovery_hold`. It gates both issue and refill on both ports.
+When enabled, either empty stage-2 register can refill regardless of
+adapter occupancy.
+
+- Port 1 can issue a staged packet at ALU2 occupancy zero or one.
+- Port 0 can issue if the ALU adapter is idle or the packet is a
+  non-writing conditional branch. When the ALU adapter is pending,
+  a non-`JALR` writer can issue through ALU2 if port 1 is empty and ALU2
+  has space (`alu_result_via_alu2`). The older result keeps the ALU slot.
+- A `JALR` waits for the ALU adapter because its branch update marks it
+  done before its link broadcast. Keeping its link in the ALU slot lets
+  the held-result mask below guard retirement.
+
+The wrapper uses the registered stage valid, writeback and JALR signals
+to select the port and form admission and adapter input valids. The issue
+packets depend on ready. The ALU adapter uses
+`ALLOW_GRANT_REFILL_PAYLOAD_WRITE=0` and captures each valid result.
+ALU2 captures idle arrivals for live restore. At occupancy one or two
+the arbiter takes the held front value through its fallback tree so a
+replacement on grant cannot disturb the registered broadcast.
 
 While the ALU adapter holds a result, the wrapper marks that entry in the
 ROB's `i_result_held`, a register with one bit per entry beside the adapter's
@@ -572,12 +576,14 @@ This is safe because:
 
 ## Early carry-less products
 
-With `CL_PRODUCT_WAKEUP=1`, any completing multiply result (`MUL`, `MULH*`,
+With `CL_PRODUCT_WAKEUP=1` and `EARLY_LOAD_WAKEUP=1`, any completing multiply result (`MUL`, `MULH*`,
 `MULW`, `CLMUL`, `CLMULH`, or `CLMULR`) wakes its INT_RS dependents in the
 cycle the CDB arbiter grants it, one cycle before the registered broadcast. A
 dependent ALU operation resident in INT_RS is then eligible to issue one cycle
-sooner (three cycles after a two-stage carry-less multiply, four cycles after a
-three-stage `MULW`, seven cycles after a six-stage `MUL`). Whether it issues
+sooner. With the defaults this is two cycles after a `MULW` or a
+carry-less multiply, five after a `MUL` and seven after a high product.
+With `MULW_TWO_STAGE=0` the interval is four cycles for `MULW`.
+With `MUL_LOW_EARLY=0` it is seven for `MUL`. Whether it issues
 then depends on selection priority and port availability. Every other station
 and the ROB keep the registered broadcast.
 
@@ -596,7 +602,9 @@ Otherwise its dependents wait for the registered broadcast. The lane's issue tag
 must already be in a register. In the cycle before, the shim's
 `o_mul_next_tag` takes the place of the LQ's staged tag when the LQ holds no
 result, and a registered flag records that the LQ neither held nor took one.
-The CDB grant still passes through one gate per tag bit.
+The penultimate tracker entry supplies the tag if live. Otherwise only a
+one-cycle word or carry-less multiply can complete next, and its issue tag
+is in the station. The CDB grant passes through one gate per tag bit.
 
 This is safe because:
 
@@ -624,8 +632,11 @@ so a program's issue order can differ from the registered schedule.
 
 `cl_product_wakeup` proves the packet, tag, lane and drop rules, and that
 dispatch's view of lane 1 omits the product, in the portable and Xilinx forms
-with every other unit's outputs free, and in the Xilinx form also with two-stage
-carry-less multiplies. It also checks that flush, recovery and hold inputs reach
+with every other unit's outputs free subject to the load-queue contract, and in the Xilinx form
+also with two-stage carry-less multiplies. After reset, when neither a load
+completion is staged nor the queue captures a completion tag on an edge,
+no load completion is staged in the next cycle. The proof also checks that
+flush, recovery and hold inputs reach
 the offer only through registers. `rs_dispatch_defer` proves the station's match
 and deferral equations on dispatch's view. The `tomasulo_cl_product_wakeup`
 simulation checks issue cycles and operands end to end, and simulation asserts
@@ -774,9 +785,10 @@ top-level and cache counter blocks. See the
   must be selected within the `rs_mem_progress` bounds, hold through a blocked
   port, issue with its own data and write memory once. Every memory operation
   in the case must issue exactly once.
-  The last guard case keeps a ready FP store in row 7 behind ready loads, some
-  of them woken on an admitted lane, while FP additions close the guard and it
-  reopens several times. The store must be selected within the
+  The last guard case keeps a ready FP store in row 7 behind ready loads.
+  The memory port opens on the edge when tracked dependent loads can
+  select the address base from an admitted lane. FP additions close the
+  guard several times. The store must be selected within the
   `rs_mem_progress` bounds and write memory once. A second run holds the quiet
   counter full, so that the guard reopens at once, and checks the same bounds.
   `tomasulo_b2b_wakeup` clears `MEM_RS_FP_STORE_SCOPE`.

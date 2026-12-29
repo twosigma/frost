@@ -1,0 +1,5 @@
+{
+  "local-vector-short-load": {
+    "description": "CPU seconds for each complete registered proof in frost including setup and all descendants. Memory uses the maximum child RSS from wait4 for that proof in bytes."
+  }
+}

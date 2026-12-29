@@ -22,6 +22,7 @@ import subprocess
 
 import pytest
 
+import formal_process
 from sby_config import stage_proof
 
 MUTATION_TIMEOUT_S = 300
@@ -58,12 +59,16 @@ def test_preparation_rejects_planted_bug(tmp_path: Path, bug: str) -> None:
         ),
         # Parking a fault arm must leave its fault flag low.
         "prepared_fault": (
-            "HM_FAULT_ARM: begin\n            if (prepare_hold) begin\n"
+            "HM_FAULT_ARM: begin\n            if (tile_span_ok) begin\n"
+            "              state_q <= HM_TILE_RESTART;\n"
+            "            end else if (prepare_hold) begin\n"
             "              if (state_q != HM_PREPARED) prepared_resume_q <= state_q;\n"
             "              state_q         <= HM_PREPARED;\n"
             "              shield_q        <= 1'b0;\n"
             "              fault_pending_q <= 1'b0;",
-            "HM_FAULT_ARM: begin\n            if (prepare_hold) begin\n"
+            "HM_FAULT_ARM: begin\n            if (tile_span_ok) begin\n"
+            "              state_q <= HM_TILE_RESTART;\n"
+            "            end else if (prepare_hold) begin\n"
             "              if (state_q != HM_PREPARED) prepared_resume_q <= state_q;\n"
             "              state_q         <= HM_PREPARED;\n"
             "              shield_q        <= 1'b0;\n"
@@ -74,8 +79,10 @@ def test_preparation_rejects_planted_bug(tmp_path: Path, bug: str) -> None:
         # to reject a fresh owned reply; the progress assertion is a bounded
         # next-state safety check, without a fairness assumption.
         "epoch": (
-            "(walk_epoch_q == prepare_epoch_q) &&",
-            "(walk_epoch_q != prepare_epoch_q) &&",
+            "walk_owner_usable_q &&\n"
+            "                           (walk_epoch_q == prepare_epoch_q) &&",
+            "walk_owner_usable_q &&\n"
+            "                           (walk_epoch_q != prepare_epoch_q) &&",
             "p_fresh_reply_consumed",
         ),
         # Admission must release only a fault-free cached span.
@@ -90,7 +97,7 @@ def test_preparation_rejects_planted_bug(tmp_path: Path, bug: str) -> None:
     source.write_text(text.replace(old, new), encoding="utf-8")
     logfile = tmp_path / "mutation.log"
     with logfile.open("w", encoding="utf-8") as log:
-        result = subprocess.run(
+        result = formal_process.run(
             ["sby", "-f", proof.name, "prepare_bmc"],
             cwd=proof.parent,
             stdout=log,

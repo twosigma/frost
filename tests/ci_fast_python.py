@@ -45,13 +45,14 @@ import threading
 import time
 from typing import Any
 
+from subprocess_workers import INNER_WORKERS_ENV, environment_worker_count
+
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / "tests"
 
 COLLECTION_ENV = "FROST_FAST_PYTHON_COLLECTION"
 SHARD_NODES_ENV = "FROST_FAST_PYTHON_SHARD_NODES"
 RESULTS_ENV = "FROST_FAST_PYTHON_RESULTS"
-INNER_WORKERS_ENV = "FROST_FAST_PYTHON_INNER_WORKERS"
 
 # Known heavy non-host files that parallelize independent read-only subprocesses
 # internally. Host test files declare FAST_PYTHON_CPU_SLOTS / FAST_PYTHON_WEIGHT /
@@ -75,11 +76,11 @@ FILE_WEIGHT_HINTS: dict[str, float] = {
     "tests/test_ci_reuse.py": 107.0,
     "tests/test_ci_sim_reuse.py": 145.0,
     "tests/test_run_cocotb.py": 86.0,
+    "tests/test_perf_model.py": 85.0,
     "tests/test_linux_packaging.py": 76.0,
     "tests/test_testrig_vector.py": 61.0,
     "tests/test_libc_memcpy.py": 56.0,
     "tests/test_axi_checker_negative.py": 48.0,
-    "tests/test_perf_model.py": 45.0,
     "tests/test_fpga_build.py": 40.0,
     "tests/test_riscv_vector_tests.py": 39.0,
     "tests/test_smp_model.py": 38.0,
@@ -122,9 +123,9 @@ class WorkUnit:
 
 def available_cpus() -> int:
     """Return the usable CPU count inside the current container or host."""
-    env_cores = os.environ.get("NUMBER_OF_CPU_CORES", "").strip()
-    if env_cores.isdigit() and int(env_cores) >= 1:
-        return int(env_cores)
+    env_cores = environment_worker_count("NUMBER_OF_CPU_CORES")
+    if env_cores:
+        return env_cores
     process_cpus = getattr(os, "process_cpu_count", None)
     if process_cpus is not None:
         count = process_cpus()
@@ -155,28 +156,62 @@ def extract_pytest_args(command: Sequence[str]) -> list[str]:
     return args
 
 
+_VALUE_OPTIONS = {
+    "-c",
+    "-k",
+    "-m",
+    "-o",
+    "-p",
+    "-r",
+    "-W",
+    "--assert",
+    "--basetemp",
+    "--capture",
+    "--code-highlight",
+    "--color",
+    "--confcutdir",
+    "--config-file",
+    "--deselect",
+    "--doctest-glob",
+    "--doctest-report",
+    "--durations",
+    "--durations-min",
+    "--ignore",
+    "--ignore-glob",
+    "--import-mode",
+    "--junit-prefix",
+    "--junit-xml",
+    "--junitprefix",
+    "--junitxml",
+    "--last-failed-no-failures",
+    "--lfnf",
+    "--log-auto-indent",
+    "--log-cli-date-format",
+    "--log-cli-format",
+    "--log-cli-level",
+    "--log-date-format",
+    "--log-disable",
+    "--log-file",
+    "--log-file-date-format",
+    "--log-file-format",
+    "--log-file-level",
+    "--log-file-mode",
+    "--log-format",
+    "--log-level",
+    "--maxfail",
+    "--override-ini",
+    "--pastebin",
+    "--pdbcls",
+    "--pythonwarnings",
+    "--rootdir",
+    "--show-capture",
+    "--tb",
+    "--verbosity",
+}
+
+
 def split_pytest_args(pytest_args: Sequence[str]) -> tuple[list[str], list[str]]:
     """Separate pytest option flags from positional file/directory targets."""
-    value_options = {
-        "-c",
-        "-k",
-        "-m",
-        "-o",
-        "-p",
-        "-W",
-        "--basetemp",
-        "--color",
-        "--confcutdir",
-        "--durations",
-        "--durations-min",
-        "--ignore",
-        "--ignore-glob",
-        "--junitxml",
-        "--maxfail",
-        "--override-ini",
-        "--rootdir",
-        "--tb",
-    }
     options: list[str] = []
     targets: list[str] = []
     idx = 0
@@ -193,7 +228,7 @@ def split_pytest_args(pytest_args: Sequence[str]) -> tuple[list[str], list[str]]
             continue
         if arg.startswith("-"):
             options.append(arg)
-            if arg in value_options and idx + 1 < len(pytest_args):
+            if arg in _VALUE_OPTIONS and idx + 1 < len(pytest_args):
                 options.append(pytest_args[idx + 1])
                 idx += 2
             else:
@@ -207,30 +242,24 @@ def split_pytest_args(pytest_args: Sequence[str]) -> tuple[list[str], list[str]]
 def _strip_reporting_flags(args: Sequence[str]) -> list[str]:
     """Remove output-only flags that distort --collect-only or worker runs."""
     cleaned: list[str] = []
-    skip_next = False
-    for arg in args:
-        if skip_next:
-            skip_next = False
-            continue
+    remaining = iter(args)
+    for arg in remaining:
+        if arg == "--":
+            cleaned.extend((arg, *remaining))
+            break
         if arg in ("-v", "--verbose", "-vv", "-s"):
             continue
         if arg == "--durations":
-            skip_next = True
+            next(remaining, None)
             continue
         if arg.startswith("--durations="):
             continue
         cleaned.append(arg)
+        if arg in _VALUE_OPTIONS:
+            value = next(remaining, None)
+            if value is not None:
+                cleaned.append(value)
     return cleaned
-
-
-def _rootdir_from_options(option_args: Sequence[str], default: Path) -> Path:
-    """Return the effective pytest rootdir from CLI options, or default."""
-    for idx, arg in enumerate(option_args):
-        if arg == "--rootdir" and idx + 1 < len(option_args):
-            return Path(option_args[idx + 1]).resolve()
-        if arg.startswith("--rootdir="):
-            return Path(arg.split("=", 1)[1]).resolve()
-    return default
 
 
 @dataclass(frozen=True)
@@ -324,16 +353,7 @@ def _inspect_test_file(file_path: Path) -> _FileHints:
 def _shard_file_nodes(
     file_path: str, nodes: list[str], num_shards: int
 ) -> list[list[str]]:
-    """Distribute nodes across shards while keeping per-function fixtures grouped."""
-    groups: dict[str, list[str]] = defaultdict(list)
-    order: list[str] = []
-    for nodeid in nodes:
-        tail = nodeid.split("::", 1)[-1]
-        base = tail.split("[", 1)[0]
-        if base not in groups:
-            order.append(base)
-        groups[base].append(nodeid)
-
+    """Distribute nodes round-robin after grouping any shared trace fixtures."""
     shards: list[list[str]] = [[] for _ in range(num_shards)]
     if file_path == "tests/test_smp_order.py":
         # Keep the two trace-module fixture tests in shard 0 so their module
@@ -359,6 +379,7 @@ def plan_work_units(
     workers: int,
     *,
     root: Path = ROOT,
+    outside_files: dict[str, str] | None = None,
     shard_threshold: int = 120,
     batch_small_files: bool = True,
 ) -> list[WorkUnit]:
@@ -367,6 +388,8 @@ def plan_work_units(
     file_order: list[str] = []
     for nodeid in nodes:
         file_key = nodeid.split("::", 1)[0]
+        if outside_files and nodeid in outside_files:
+            file_key = outside_files[nodeid]
         if file_key not in by_file:
             file_order.append(file_key)
         by_file[file_key].append(nodeid)
@@ -504,8 +527,8 @@ def _collect_nodes(
     env: dict[str, str],
     cwd: Path,
     tmp_dir: Path,
-) -> tuple[int, list[str], str]:
-    """Collect the exact pytest node list once using this module's hook."""
+) -> tuple[int, list[str], Path, dict[str, str], str]:
+    """Collect the exact pytest node list and its resolved root directory."""
     collect_args = _strip_reporting_flags(pytest_args)
     col_file = tmp_dir / "collected_nodes.json"
     col_env = env.copy()
@@ -516,13 +539,13 @@ def _collect_nodes(
         sys.executable,
         "-m",
         "pytest",
-        *collect_args,
         "--collect-only",
         "-q",
         "-p",
         "no:cacheprovider",
         "-p",
         "ci_fast_python",
+        *collect_args,
     ]
     result = subprocess.run(
         cmd,
@@ -535,13 +558,20 @@ def _collect_nodes(
     )
     combined = (result.stdout or "") + (result.stderr or "")
     if result.returncode != 0:
-        return result.returncode, [], combined
+        return result.returncode, [], cwd, {}, combined
     if not col_file.is_file():
-        return 1, [], combined + "\nERROR: collection plugin wrote no node list\n"
-    nodes: list[str] = json.loads(col_file.read_text(encoding="utf-8"))
+        return (
+            1,
+            [],
+            cwd,
+            {},
+            combined + "\nERROR: collection plugin wrote no node list\n",
+        )
+    collected = json.loads(col_file.read_text(encoding="utf-8"))
+    nodes: list[str] = collected["nodes"]
     if len(nodes) != len(set(nodes)):
-        return 1, [], combined + "\nERROR: duplicate node IDs collected\n"
-    return 0, nodes, combined
+        return 1, [], cwd, {}, combined + "\nERROR: duplicate node IDs collected\n"
+    return 0, nodes, Path(collected["rootdir"]), collected["outside"], combined
 
 
 def _select_next_unit(pending: list[WorkUnit], free_slots: int) -> int | None:
@@ -558,6 +588,7 @@ def _run_unit(
     option_args: Sequence[str],
     base_env: dict[str, str],
     cwd: Path,
+    file_base: Path,
     run_tmp: Path,
 ) -> dict[str, Any]:
     """Execute one WorkUnit in an isolated subprocess and parse its JSONL results."""
@@ -589,16 +620,16 @@ def _run_unit(
         w_env.pop(SHARD_NODES_ENV, None)
 
     worker_opts = _strip_reporting_flags(option_args)
-    file_base = _rootdir_from_options(worker_opts, cwd)
+    # Use the file that produced the node ID even if cwd contains a namesake.
     target_files = [
-        str(file_base / f) if not (cwd / f).exists() and (file_base / f).exists() else f
-        for f in unit.files
+        str(file_base / f) if (file_base / f).is_file() else f for f in unit.files
     ]
     cmd = [
         sys.executable,
         "-m",
         "pytest",
         *worker_opts,
+        f"--rootdir={file_base}",
         "-p",
         "no:cacheprovider",
         "-p",
@@ -675,7 +706,7 @@ def run_fast_python_parallel(
     with tempfile.TemporaryDirectory(prefix="frost_fastpy_") as tmp_root:
         tmp_dir = Path(tmp_root)
         collect_t0 = time.monotonic()
-        collect_rc, nodes, collect_out = _collect_nodes(
+        collect_rc, nodes, file_base, outside, collect_out = _collect_nodes(
             pytest_args, env, run_cwd, tmp_dir
         )
         collect_s = time.monotonic() - collect_t0
@@ -688,11 +719,11 @@ def run_fast_python_parallel(
             sys.stdout.flush()
             return 5
 
-        file_base = _rootdir_from_options(option_args, run_cwd)
         units = plan_work_units(
             nodes,
             workers,
             root=file_base,
+            outside_files=outside,
             shard_threshold=shard_threshold,
             batch_small_files=batch_small_files,
         )
@@ -714,7 +745,9 @@ def run_fast_python_parallel(
         def launch_unit(u_idx: int, unit: WorkUnit) -> None:
             nonlocal used_slots
             try:
-                res = _run_unit(u_idx, unit, option_args, env, run_cwd, tmp_dir)
+                res = _run_unit(
+                    u_idx, unit, option_args, env, run_cwd, file_base, tmp_dir
+                )
                 counts = Counter(r["outcome"] for r in res["records"])
                 status = (
                     "PASS"
@@ -956,9 +989,10 @@ class _FastPythonResultRecorder:
             self._emit(nodeid)
 
     def pytest_sessionfinish(self, session: Any) -> None:
-        """Flush any node whose teardown hook did not fire before session end."""
+        """Record an error for any node that did not complete teardown."""
         del session
-        for nodeid in list(self._pending):
+        for nodeid, entry in list(self._pending.items()):
+            entry["outcome"] = "error"
             self._emit(nodeid)
 
 
@@ -990,12 +1024,21 @@ def pytest_collection_modifyitems(items: list[Any]) -> None:
 
 
 def pytest_collection_finish(session: Any) -> None:
-    """Export collected node IDs when running the initial collection pass."""
+    """Export collected node IDs and their root during initial collection."""
     raw = os.environ.get(COLLECTION_ENV, "").strip()
     if raw:
-        Path(raw).write_text(
-            json.dumps([item.nodeid for item in session.items]), encoding="utf-8"
-        )
+        collected = {
+            "rootdir": str(session.config.rootpath),
+            "nodes": [item.nodeid for item in session.items],
+            # A file outside --rootdir can produce an ID such as ::test_x.
+            # Preserve its real path separately so reporting keeps the exact ID.
+            "outside": {
+                item.nodeid: str(item.path)
+                for item in session.items
+                if item.nodeid.startswith("::")
+            },
+        }
+        Path(raw).write_text(json.dumps(collected), encoding="utf-8")
 
 
 def main(argv: Sequence[str] | None = None) -> int:

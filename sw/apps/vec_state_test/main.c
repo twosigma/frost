@@ -42,6 +42,7 @@
  * a trigger that does not trap records cause 11.
  */
 
+#include "../vec_common/vec_vtype.h"
 #include <stdint.h>
 
 #include "csr.h"
@@ -495,8 +496,8 @@ static void check_vs_off_forms(void)
                               vxrm = csr_read(vxrm);
                 unsigned long vcsr = csr_read(vcsr), vl = csr_read(vl), vtype = csr_read(vtype);
                 unsigned long vlenb = csr_read(vlenb);
-                if (vstart != 1 || vxsat != 1 || vxrm != 2 || vcsr != 5 || vl != 3 || vtype != 16 ||
-                    vlenb != VEC_VLEN / 8) {
+                if (vstart != 1 || vxsat != 1 || vxrm != 2 || vcsr != 5 || vl != 3 ||
+                    vtype != vt_expected_vtype(16) || vlenb != VEC_VLEN / 8) {
                     g_ok = 0;
                     uart_printf("[FAIL] VS restore word=%lx mode=%lu vstart=%lx vxsat=%lx "
                                 "vxrm=%lx vcsr=%lx vl=%lx vtype=%lx vlenb=%lx\n",

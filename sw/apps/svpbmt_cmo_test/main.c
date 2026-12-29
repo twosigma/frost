@@ -25,15 +25,17 @@
  * mode, so the line is Modified in the L1D), executes one CBO through one
  * view, and checks that
  *   - the CBO retires without a trap,
- *   - clean and flush write the dirty line to DDR (the CBO's sscratch window,
- *     checked by cocotb_tests/cache/cmo_ddr_watch with FROST_CMO_DDR_CHECK=1)
- *     and keep the data in every view (an NC or IO load takes the alias path
- *     into the coherent home, the cacheable load the L1D),
- *   - inval writes nothing and every view then reads the baseline (M mode
- *     performs an invalidate), or, in a CBO_INVAL_AS_FLUSH build (CBIE 11
- *     reads back 01), behaves as flush, and
+ *   - clean, flush and inval all write the dirty line to DDR (the CBO's
+ *     sscratch window, checked by cocotb_tests/cache/cmo_ddr_watch with
+ *     FROST_CMO_DDR_CHECK=1) and keep the data in every view (an NC or IO load
+ *     takes the alias path into the coherent home, the cacheable load the L1D);
+ *     cbo.inval executes as flush at every privilege while CBIE still reads
+ *     back 11,
  *   - a store through the IO view, then a CBO, reaches the next cacheable
- *     load (inval: the baseline).
+ *     load for all three operations, and
+ *   - NC and IO stores (store and reload through the same mapping) and a
+ *     finished coherent DMA write each survive fence, cbo.inval, fence and
+ *     reload while writing back to DDR.
  * A second set of blocks pairs each CBO with an immediately following load
  * across all nine combinations of the CBO and load mappings. Older integer
  * divisions delay retirement while the cache holds data newer than DDR.
@@ -44,6 +46,7 @@
 #include <stdint.h>
 
 #include "cache_evict.h"
+#include "dma_engine.h"
 #include "trap.h"
 #include "uart.h"
 
@@ -198,7 +201,7 @@ check(int cond, const char *what, int op, int view, unsigned long got, unsigned 
                        [divisor] "r"(index + 3)                                                    \
                      : "t0", "t1", "t2", "t3", "t4", "memory")
 
-static int check_adjacent_load(int op, int cmo_view, int load_view, int inval_flushes)
+static int check_adjacent_load(int op, int cmo_view, int load_view)
 {
     unsigned long index = (unsigned long) ((op * 3 + cmo_view) * 3 + load_view);
     unsigned long offset = (16 + index) * 64;
@@ -208,7 +211,7 @@ static int check_adjacent_load(int op, int cmo_view, int load_view, int inval_fl
     unsigned long cached_va = VA_VIEW(VIEW_PMA) + offset;
     unsigned long old = ~0x01230000ul - index;
     unsigned long dirty = old ^ 1;
-    unsigned long want = op == 0 && !inval_flushes ? old : dirty;
+    unsigned long want = dirty;
     unsigned long seen = 0;
     unsigned long bits = MSTATUS_MPRV;
 
@@ -250,8 +253,8 @@ static volatile unsigned long *const root = (volatile unsigned long *) PT_ROOT;
 static volatile unsigned long *const l1 = (volatile unsigned long *) PT_L1;
 static volatile unsigned long *const l0 = (volatile unsigned long *) PT_L0;
 
-/* Standalone builds default to ordinary invalidation, or to flushing on an RVY
- * design. */
+/* CBIE keeps reading back 11 (3), or 01 (1) on an RVY design configured for
+ * it, while every permitted cbo.inval flushes. */
 #ifndef EXPECT_CBIE
 #ifdef FROST_RVY_DESIGN
 #define EXPECT_CBIE 1
@@ -280,13 +283,11 @@ int main(void)
     for (int i = 0; i < 512; i++)
         ((volatile uint64_t *) FRAME)[i] = 0;
     fence_all();
-    /* A CBO_INVAL_AS_FLUSH build stores CBIE 11 as 01: cbo.inval flushes. */
     csr_write(0x30A, ENVCFG_CBIE(3));
     unsigned long cbie = (csr_read(0x30A) >> 4) & 3;
     ok &= check(cbie == EXPECT_CBIE, "configured CBIE", 0, VIEW_PMA, cbie, EXPECT_CBIE);
-    const int inval_flushes = EXPECT_CBIE == 1;
-    uart_printf("cbo.inval %s\r\n", inval_flushes ? "executes as flush" : "invalidates");
-    csr_write(0x30A, ENVCFG_CBZE | MENVCFG_PBMTE);
+    uart_puts("cbo.inval executes as flush\r\n");
+    csr_write(0x30A, ENVCFG_CBIE(3) | ENVCFG_CBZE | MENVCFG_PBMTE);
     __asm__ volatile("csrw satp, %0\n sfence.vma" : : "r"(SATP_SV39 | (PT_ROOT >> 12)));
 
     for (int view = VIEW_PMA; view <= VIEW_IO; view++) {
@@ -297,9 +298,6 @@ int main(void)
             unsigned long nc_va = VA_VIEW(VIEW_NC) + off;
             unsigned long dirty = 0xD1D7000000000000ul | ((unsigned long) line << 8) | 0x11;
             unsigned long base = 0xBA5E000000000000ul | ((unsigned long) line << 8);
-            /* A true invalidate drops the dirty bytes; every other CBO keeps them. */
-            int drops = op == 0 && !inval_flushes;
-            int expect = drops ? EXPECT_NONE : EXPECT_WRITE;
 
             /* DDR holds the baseline: write it and flush through the PA. */
             for (int i = 0; i < 8; i++)
@@ -312,9 +310,7 @@ int main(void)
             pa[0] = dirty;
             pa[7] = ~dirty;
             fence_all();
-            unsigned long want0 = drops ? base : dirty;
-            unsigned long want7 = drops ? base + 7 : ~dirty;
-            open_window(expect, FRAME + off);
+            open_window(EXPECT_WRITE, FRAME + off);
             access_s(op, va);
             int no_trap = g_cause == NO_TRAP;
             unsigned long trap_cause = g_cause;
@@ -322,34 +318,117 @@ int main(void)
             g_cause = trap_cause;
             ok &= check(no_trap, "retires", op, view, trap_cause, NO_TRAP);
             unsigned long got = access_s(-1, nc_va);
-            ok &= check(g_cause == NO_TRAP && got == want0, "nc-load-after", op, view, got, want0);
+            ok &= check(g_cause == NO_TRAP && got == dirty, "nc-load-after", op, view, got, dirty);
             got = access_s(-1, nc_va + 56);
             ok &= check(
-                g_cause == NO_TRAP && got == want7, "nc-load-after-tail", op, view, got, want7);
+                g_cause == NO_TRAP && got == ~dirty, "nc-load-after-tail", op, view, got, ~dirty);
             ok &= check(
-                pa[0] == want0 && pa[7] == want7, "cached-load-after", op, view, pa[0], want0);
+                pa[0] == dirty && pa[7] == ~dirty, "cached-load-after", op, view, pa[0], dirty);
 
             /* An uncached store, a CBO, then the cacheable load. */
             unsigned long fresh = ~dirty ^ 0x5a5a;
-            unsigned long want1 = drops ? base + 1 : fresh;
             store_s(VA_VIEW(VIEW_IO) + off + 8, fresh);
             fence_all();
-            open_window(expect, FRAME + off);
+            open_window(EXPECT_WRITE, FRAME + off);
             access_s(op, va);
             close_window();
-            ok &= check(g_cause == NO_TRAP && pa[1] == want1,
+            ok &= check(g_cause == NO_TRAP && pa[1] == fresh,
                         "cached-load-after-uncached-store",
                         op,
                         view,
                         pa[1],
-                        want1);
+                        fresh);
             line++;
         }
     }
+
+    /* NC store, IO store (store and reload through the same mapping), and
+     * finished coherent DMA write: each must survive fence, cbo.inval, fence
+     * and reload while writing back to DDR. */
+    {
+        unsigned long nc_off = 9ul * 64;
+        volatile uint64_t *nc_pa = (volatile uint64_t *) (FRAME + nc_off);
+        unsigned long nc_base = 0xBA5E000000000900ul;
+        unsigned long nc_val = 0x99AABBCCDDEEFF09ul;
+        for (int i = 0; i < 8; i++)
+            nc_pa[i] = nc_base + (unsigned long) i;
+        fence_all();
+        CBO_FLUSH_PA(FRAME + nc_off);
+        fence_all();
+        store_s(VA_VIEW(VIEW_NC) + nc_off, nc_val);
+        fence_all();
+        open_window(EXPECT_WRITE, FRAME + nc_off);
+        access_s(0, VA_VIEW(VIEW_NC) + nc_off);
+        close_window();
+        unsigned long got = access_s(-1, VA_VIEW(VIEW_NC) + nc_off);
+        ok &= check(g_cause == NO_TRAP && got == nc_val,
+                    "nc-store-inval-nc-reload",
+                    0,
+                    VIEW_NC,
+                    got,
+                    nc_val);
+        ok &=
+            check(nc_pa[0] == nc_val, "nc-store-inval-cached-reload", 0, VIEW_NC, nc_pa[0], nc_val);
+
+        unsigned long io_off = 10ul * 64;
+        volatile uint64_t *io_pa = (volatile uint64_t *) (FRAME + io_off);
+        unsigned long io_base = 0xBA5E000000000A00ul;
+        unsigned long io_val = 0xCAFEBABEDEADBEEFul;
+        for (int i = 0; i < 8; i++)
+            io_pa[i] = io_base + (unsigned long) i;
+        fence_all();
+        CBO_FLUSH_PA(FRAME + io_off);
+        fence_all();
+        store_s(VA_VIEW(VIEW_IO) + io_off, io_val);
+        fence_all();
+        open_window(EXPECT_WRITE, FRAME + io_off);
+        access_s(0, VA_VIEW(VIEW_IO) + io_off);
+        close_window();
+        got = access_s(-1, VA_VIEW(VIEW_IO) + io_off);
+        ok &= check(g_cause == NO_TRAP && got == io_val,
+                    "io-store-inval-io-reload",
+                    0,
+                    VIEW_IO,
+                    got,
+                    io_val);
+        ok &=
+            check(io_pa[0] == io_val, "io-store-inval-cached-reload", 0, VIEW_IO, io_pa[0], io_val);
+
+        unsigned long dma_off = 11ul * 64;
+        volatile uint64_t *dma_pa = (volatile uint64_t *) (FRAME + dma_off);
+        volatile uint32_t *dma_w = (volatile uint32_t *) (FRAME + dma_off);
+        unsigned long dma_base = 0xBA5E000000000B00ul;
+        uint32_t dma_pat = 0x6B000B00u;
+        for (int i = 0; i < 8; i++)
+            dma_pa[i] = dma_base + (unsigned long) i;
+        fence_all();
+        CBO_FLUSH_PA(FRAME + dma_off);
+        fence_all();
+        dma_engine_setup(0, (uint32_t) (FRAME + dma_off), 64, DMA_ENGINE_MODE_FILL, dma_pat, 0, 0);
+        dma_engine_start();
+        dma_engine_wait();
+        fence_all();
+        open_window(EXPECT_WRITE, FRAME + dma_off);
+        access_s(0, VA_VIEW(VIEW_PMA) + dma_off);
+        close_window();
+        unsigned long want_lo = ((unsigned long) (dma_pat + 1) << 32) | dma_pat;
+        got = access_s(-1, VA_VIEW(VIEW_NC) + dma_off);
+        ok &= check(g_cause == NO_TRAP && got == want_lo,
+                    "dma-fill-inval-nc-reload",
+                    0,
+                    VIEW_PMA,
+                    got,
+                    want_lo);
+        int dma_ok = 1;
+        for (uint32_t i = 0; i < 16; i++)
+            dma_ok &= dma_w[i] == dma_pat + i;
+        ok &= check(dma_ok, "dma-fill-inval-cached-reload", 0, VIEW_PMA, dma_pa[0], want_lo);
+    }
+
     for (int op = 0; op < 3; op++)
         for (int cmo_view = VIEW_PMA; cmo_view <= VIEW_IO; cmo_view++)
             for (int load_view = VIEW_PMA; load_view <= VIEW_IO; load_view++)
-                ok &= check_adjacent_load(op, cmo_view, load_view, inval_flushes);
+                ok &= check_adjacent_load(op, cmo_view, load_view);
 
     /* Eviction pass: sixteen distinct physical tags in each line's hashed
      * L2 set overflow both caches. Require a write-back in every window. */

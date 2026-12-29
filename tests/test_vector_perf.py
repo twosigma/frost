@@ -16,10 +16,12 @@
 
 import json
 from pathlib import Path
+import struct
 import subprocess
 
 import pytest
 
+from sw.apps.vec_perf_bench.check_layout import _relocate_callbacks
 from vector_perf import (
     ADDED_BASELINE,
     ADDED_SLOWER,
@@ -41,6 +43,50 @@ from vector_perf import (
     read_baseline,
     read_exceptions,
 )
+
+
+def test_vector_callback_relocation() -> None:
+    """Only rewrite the vector argument at a real instruction boundary."""
+    # A compressed NOP puts the AUIPC at 0x1000. Moving the target from
+    # 0x800 to 0x1800 keeps the sign-extended low immediate at -2048.
+    nop = b"\x01\x00"
+    before = struct.pack("<II", 0x617, 0x80060613)
+    after = struct.pack("<II", 0x1617, 0x80060613)
+    targets = {0x800: 0x1800}
+    assert _relocate_callbacks(nop + before + nop, 0xFFE, targets) == nop + after + nop
+
+    # The same address in a1 is the scalar argument. An apparent AUIPC
+    # in the upper half of a 32-bit instruction is also ineligible.
+    scalar = struct.pack("<II", 0x597, 0x80058593)
+    for body in (nop + scalar, b"\x13\x00" + before):
+        with pytest.raises(ValueError, match="missing vector callback"):
+            _relocate_callbacks(body, 0xFFE, targets)
+    repeated = struct.pack("<II", 0xFFFFF617, 0x7F860613)
+    with pytest.raises(ValueError, match="duplicate vector callback"):
+        _relocate_callbacks(before + repeated, 0x1000, targets)
+
+
+def test_shared_serial_q4_accumulators() -> None:
+    """The common MAC image needs all four 256-bit output registers."""
+    kernels = ROOT / "sw/apps/vec_dot4_q4_bench/q4_kernels.S"
+
+    def accumulators(*flags: str) -> list[str]:
+        source = subprocess.check_output(
+            ["cpp", "-P", "-x", "assembler-with-cpp", *flags, str(kernels)],
+            text=True,
+            timeout=30,
+        )
+        body = source.split("dot4_32:", 1)[1].split(".size", 1)[0]
+        return [
+            line.split()[1].split(",")[0]
+            for line in body.splitlines()
+            if line.lstrip().startswith("vfmacc.vv")
+        ]
+
+    # vec_dot_macs links this control without a width override. Its
+    # 512-bit fixtures call another kernel. The Q4 benchmark sets both.
+    assert accumulators() == accumulators("-DVEC_VLEN=256") == ["v4", "v5", "v6", "v7"]
+    assert accumulators("-DVEC_VLEN=512") == ["v4", "v5"]
 
 
 @pytest.fixture
@@ -88,6 +134,28 @@ def test_new_loss_or_tie_fails(baseline: dict, vector: int, ratio: str) -> None:
         )
 
 
+# vt_finish writes CRLF and uart_putchar adds another carriage return, so a
+# raw capture ends each line with two of them.
+@pytest.mark.parametrize("newline", ["\r\r\n", "\r\n", "\n", "\r"])
+@pytest.mark.parametrize("width", WIDTHS)
+def test_uart_verdict_with_summary(baseline: dict, width: int, newline: str) -> None:
+    """Read the firmware's summary and verdict through every line ending."""
+
+    def check(failures: int) -> None:
+        summary = f"vec_perf_bench: 13 checks, {failures} failures\n<<PASS>>"
+        check_output(
+            output(width).replace("<<PASS>>", summary).replace("\n", newline),
+            width,
+            baseline=baseline,
+            exceptions=initial_exceptions(baseline),
+        )
+
+    check(0)
+    for failures in (1, 10):
+        with pytest.raises(ValueError, match="failed checks"):
+            check(failures)
+
+
 def test_a_recovery_requires_removing_its_exception(baseline: dict) -> None:
     """Make recovery fail until the corresponding exception is removed."""
     text = output().replace("vector=120 ratio=1.200", "vector=99 ratio=0.990")
@@ -132,6 +200,21 @@ def test_exception_is_specific_to_vector_length(baseline: dict) -> None:
         (" OK", " FAIL", "incorrect vector result"),
         ("vector=120", "vector=garbage", "malformed"),
         ("<<PASS>>", "", "missing successful"),
+        ("<<PASS>>", "<<FAIL>>\r\n<<PASS>>", "single terminal"),
+        ("<<PASS>>", "<<PASS>>\n<<PASS>>", "single terminal"),
+        ("<<PASS>>", "bad<<PASS>>", "single terminal"),
+        ("<<PASS>>", "<<PASS>>truncated", "single terminal"),
+        ("<<PASS>>", "<<PASS>>\nmore output", "single terminal"),
+        (
+            "<<PASS>>",
+            "vec_perf_bench: 13 checks, 1 failures\r\n<<PASS>>",
+            "failed checks",
+        ),
+        (
+            "<<PASS>>",
+            "vec_perf_bench_shapes: 42 checks, 10 failures\n<<PASS>>",
+            "failed checks",
+        ),
     ],
 )
 def test_invalid_output_cannot_hide_a_pair(

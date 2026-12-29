@@ -1,7 +1,33 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_due_unpaired_cover]": {
-    "seconds": 10.34,
-    "source": "local-vec-fp-options",
-    "memory_peak_bytes": 336486400
+    "seconds": 88.444,
+    "source": "local-vec-fp-refill",
+    "memory_peak_bytes": 838193972,
+    "memory_source": "local-vector-fp-512-combined",
+    "observations": [
+      {
+        "seconds": 10.34,
+        "source": "local-vec-fp-options",
+        "memory_peak_bytes": 336486400
+      },
+      {
+        "seconds": 60.706,
+        "source": "local-vec-bf16-narrow",
+        "memory_peak_bytes": 544251904,
+        "memory_source": "local-vec-bf16-narrow"
+      },
+      {
+        "seconds": 88.444,
+        "source": "local-vec-fp-refill",
+        "memory_peak_bytes": 683798528,
+        "memory_source": "local-vec-fp-refill"
+      },
+      {
+        "seconds": 81.958,
+        "source": "local-vector-fp-512-combined",
+        "memory_peak_bytes": 838193972,
+        "memory_source": "local-vector-fp-512-combined"
+      }
+    ]
   }
 }

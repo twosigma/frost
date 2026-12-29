@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[int_muldiv_shim_prove_alignment_mulw2]": {
-    "seconds": 5.0,
-    "source": "local-two-stage-mulw",
+    "seconds": 18.65,
+    "source": "local-scalar-regression-elapsed",
     "memory_peak_bytes": 435939328,
     "memory_source": "local-two-stage-mulw"
   }

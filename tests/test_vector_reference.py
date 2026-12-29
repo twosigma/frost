@@ -31,7 +31,6 @@ execution suites and the reserved-memory suite run at their build widths.
 
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-import os
 from pathlib import Path
 import re
 import shutil
@@ -39,6 +38,7 @@ import subprocess
 
 import pytest
 
+from subprocess_workers import bounded_subprocess_workers
 from vector_string_shards import STRING_SHARDS
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -50,8 +50,10 @@ PROGRAMS = (
     "vec_ldst",
     "vec_string",
     "vec_string_sweep",
+    "vec_libc",
     "vec_dot_int",
     "vec_dot_fp",
+    "vec_f32",
     "vec_crypto",
     "vec_zvbb",
 )
@@ -71,18 +73,6 @@ pytestmark = pytest.mark.skipif(
     shutil.which("spike") is None or shutil.which("riscv64-linux-gcc") is None,
     reason="needs spike and riscv64-linux-gcc (the frost image)",
 )
-
-
-def _parallel_workers(limit: int = 4) -> int:
-    """Return bounded worker count for independent read-only build/Spike runs."""
-    raw = os.environ.get("FROST_FAST_PYTHON_INNER_WORKERS", "").strip()
-    if raw.isdigit() and int(raw) >= 1:
-        return min(limit, int(raw))
-    cpus = os.cpu_count() or 1
-    env_cores = os.environ.get("NUMBER_OF_CPU_CORES", "").strip()
-    if env_cores.isdigit() and int(env_cores) >= 1:
-        cpus = min(cpus, int(env_cores))
-    return max(1, min(limit, cpus))
 
 
 def build_program(
@@ -187,7 +177,7 @@ def _spike_program_results(
         return {}
     root = tmp_path_factory.mktemp("spike_programs")
     unique_builds = list(dict.fromkeys((prog, bv) for prog, bv, _ in selected))
-    workers = _parallel_workers(4)
+    workers = bounded_subprocess_workers(4)
     built: dict[tuple[str, int], tuple[Path, str] | BaseException] = {}
 
     def _do_build(
@@ -281,7 +271,7 @@ def test_string_shards_preserve_every_case(tmp_path: Path) -> None:
         ("complete", "-DVT_QUICK"),
         *((part.name, part.cflags) for part in STRING_SHARDS),
     ]
-    workers = _parallel_workers(4)
+    workers = bounded_subprocess_workers(4)
     if workers > 1:
         with ThreadPoolExecutor(max_workers=workers) as pool:
             outcomes = list(pool.map(lambda item: cases(item[0], item[1]), jobs))
@@ -449,15 +439,41 @@ def test_fp_execution_program(vlen: int, tmp_path: Path) -> None:
     )
 
 
-def test_fp_transcript(tmp_path: Path) -> None:
+@pytest.mark.parametrize("vlen", (128, 256, 512))
+def test_fp_transcript(vlen: int, tmp_path: Path) -> None:
     """Independent register and CSR observations for the two FP schedules."""
-    output = build_and_run("vec_fp_transcript", 256, 256, tmp_path)
+    output = build_and_run("vec_fp_transcript", 128, vlen, tmp_path)
     rows = [line.split() for line in output.splitlines() if line.startswith("FP ")]
     assert [int(row[1]) for row in rows] == list(range(5))
     assert [int(row[2], 16) for row in rows] == [16, 0, 0, 24, 24]
-    assert all(len(row) == 12 and int(row[3], 16) == 0 for row in rows)
+    elements = 32 if vlen == 512 else 16
+    middle = elements // 2
+    for ordinal, row in enumerate(rows):
+        assert len(row) == 4 + elements // 2 and int(row[3], 16) == 0
+        group = [
+            (int(word, 16) >> shift) & 0xFFFFFFFF
+            for word in row[4:]
+            for shift in (0, 32)
+        ]
+        enabled = (0, 2, 5, 7, middle)
+        for i, value in enumerate(group):
+            if i not in enabled:
+                assert value == 0xA5000000 | i
+        active = [group[i] for i in enabled]
+        if ordinal in (1, 4):
+            assert active == [0x40800000] * 5
+        else:
+            assert active == [0x40400000 if ordinal == 0 else 0x41300000] * 4 + [
+                0x7FC00000
+            ]
     assert rows[2][4:] == rows[3][4:]
     assert rows[1][4:] == rows[4][4:]
+    trains = [line.split() for line in output.splitlines() if line.startswith("RAND ")]
+    assert [int(row[1]) for row in trains] == list(range(10))
+    for trial, row in enumerate(trains):
+        assert middle < int(row[2]) <= elements
+        assert int(row[3], 16) >> 5 == trial % 5 and int(row[4], 16) == 0
+        assert len(row) == 5 + elements
 
 
 def test_fp_program_negative_control(tmp_path: Path) -> None:
@@ -582,7 +598,7 @@ def _sail_reserved_forms_results(
     if not selected:
         return {}
     root = tmp_path_factory.mktemp("sail_reserved")
-    workers = _parallel_workers(len(selected))
+    workers = bounded_subprocess_workers(len(selected))
 
     def _run_one(vlen: int) -> tuple[int, tuple[int, str, str] | BaseException]:
         try:
@@ -692,3 +708,35 @@ def test_perf_timer_has_symmetric_compiled_intervals(
     ]
     assert instructions == ["jalr", "fence"], interval
     assert "rw,rw" in interval.replace(" ", "")
+
+
+def test_perf_vector_copy_and_popcount(tmp_path: Path) -> None:
+    """The fixed-size m1 copy and popcount process every word in vectors."""
+    obj = tmp_path / "kernels.o"
+    subprocess.run(
+        [
+            "riscv64-linux-gcc",
+            f"-march=rv64imafdcv_{SPIKE_EXTENSIONS}_zvl128b",
+            "-mabi=lp64d",
+            "-fno-pie",
+            "-DVPERF_STABLE_LAYOUT",
+            "-DVSTR_STABLE_LAYOUT",
+            "-c",
+            str(APPS_DIR / "vec_perf_bench" / "kernels.S"),
+            "-o",
+            str(obj),
+        ],
+        check=True,
+    )
+    for symbol, expected in (
+        ("copy_m1_v", ("e8,m1,", "vle8.v", "vse8.v")),
+        ("popcount_v", ("e64,", "vle64.v", "vcpop.v", "vse64.v")),
+    ):
+        body = subprocess.check_output(
+            ["riscv64-linux-objdump", "-d", f"--disassemble={symbol}", str(obj)],
+            text=True,
+        )
+        for token in expected:
+            assert token in body, body
+        # No scalar data loads or stores, including compressed forms.
+        assert not re.search(r"\s(?:c\.)?(?:l[bhwd]u?|s[bhwd]|cpop)\s", body), body

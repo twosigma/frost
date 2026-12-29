@@ -94,18 +94,18 @@ def test_rs_int_equiv_configuration_and_commands() -> None:
 
 @pytest.mark.parametrize(
     ("task", "measured_s", "allowance_s"),
-    [("prove", 559, 1800), ("cover", 249, 900)],
+    [("prove", 559, 1800), ("cover", 403.127, 1020)],
 )
 def test_rs_int_equiv_measured_limits(
-    task: str, measured_s: int, allowance_s: int
+    task: str, measured_s: float, allowance_s: int
 ) -> None:
-    """Keep each task's allowance above 2.2 times its successful measurement."""
+    """Keep each task's allowance above 2.42 times its successful measurement."""
     from test_run_formal import formal_task_timeout_s
 
     cfg = sby_config.source(ROOT / "formal/rs_int_equiv.sby").task(task)
     assert int(cfg.options["timeout"]) == allowance_s
     assert formal_task_timeout_s("rs_int_equiv", task) == allowance_s
-    assert 10 * allowance_s >= 22 * measured_s
+    assert 100 * allowance_s >= 242 * measured_s
 
 
 def test_rs_int_equiv_rejects_missing_model(tmp_path: Path) -> None:
@@ -164,3 +164,91 @@ def test_rs_int_equiv_assertion_contract(task: str) -> None:
     config.options["mode"] = "bmc"
     with pytest.raises(sby_config.ConfigError, match="options changed"):
         check_config(task, directory, config, commands)
+
+
+def test_stage_admission_matches_wrapper() -> None:
+    """Both proof modes must use the wrapper's readiness and write equations."""
+    wrapper = (
+        ROOT / "hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv"
+    ).read_text()
+    proof = (ROOT / "formal/rs_int_stage_admission_formal.sv").read_text()
+    comb, seq = proof.split("begin : gen_seq_conservation")
+    # Map identifiers to the names used by the integrated station proof.
+    rtl_names = {
+        "int_rs_issue_ready_base": "base",
+        "int_rs_issue_staged": "v0",
+        "int_rs_issue_2_staged": "v1",
+        "int_rs_issue_writes_cdb_hint": "wr0",
+        "int_rs_issue_writes_cdb_hint_2": "wr1",
+        "int_rs_issue_is_jalr": "is_jalr0",
+        "alu_adapter_result_pending": "pending0",
+        "alu2_adapter_full": "full1",
+        "int_rs_port0_admit_ready": "port0_admit_ready",
+        "int_rs_issue_w": "issue_w",
+    }
+    comb_names = {
+        "ready0": "int_rs_fu_ready",
+        "ready1": "int_rs_fu_ready_2",
+        "staged_ready0": "int_rs_issue_staged_ready",
+        "issue0_w_valid": "issue_w.valid",
+        "alu_writes": "alu_issue_staged_writes_cdb",
+        "alu2_writes": "alu2_issue_staged_writes_cdb",
+        "alu2_from_p0": "alu2_input_from_port0",
+        "alu_in": "alu_adapter_in",
+        "alu2_in": "alu2_adapter_in",
+        "alu_shim": "alu_shim_out",
+        "alu2_shim": "alu2_shim_out",
+    }
+    for signal in ("pending0", "full1", "v0", "v1", "wr0", "wr1", "is_jalr0"):
+        comb_names[f"i_{signal}"] = signal
+
+    def equations(source: str, names: dict[str, str]) -> dict[str, str]:
+        source = re.sub(r"//[^\n]*|/\*.*?\*/", "", source, flags=re.DOTALL)
+        source = re.sub(r"\b\w+\b", lambda m: names.get(m[0], m[0]), source)
+        result = {}
+        for name in (
+            "base",
+            "alu_result_via_alu2",
+            "port0_admit_ready",
+            "int_rs_fu_ready",
+            "int_rs_fu_ready_2",
+            "int_rs_issue_staged_ready",
+            "issue_w.valid",
+            "alu_issue_staged_writes_cdb",
+            "alu2_issue_staged_writes_cdb",
+            "alu2_input_from_port0",
+            "alu_adapter_in.valid",
+            "alu2_adapter_in",
+            "alu2_adapter_in.valid",
+        ):
+            (rhs,) = re.findall(
+                rf"(?<![.\w]){re.escape(name)}\s*=(?!=)([^;]+);", source
+            )
+            result[name] = "".join(rhs.split())
+        return result
+
+    actual = equations(wrapper, rtl_names)
+    assert equations(comb, comb_names) == actual
+    assert equations(seq, {}) == actual
+
+
+def test_age_insertions_match_station() -> None:
+    """Check both the transitivity proof and the selector cover against the RTL."""
+    station = ROOT / "hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station"
+    proof = ROOT / "formal/rs_age_branch_selector_formal.sv"
+
+    def insertions(path: Path) -> list[str]:
+        source = re.sub(r"//[^\n]*|/\*.*?\*/", "", path.read_text(), flags=re.S)
+        # Include slot priority, both loop bounds and the triangular index.
+        loops = re.findall(
+            r"for\(inti=1;i<int'\(DEPTH\);i\+\+\)begin"
+            r"for\(intj=0;j<i;j\+\+\)begin"
+            r"(if\(age_d2_oh\[i\]\).*?)endend",
+            "".join(source.split()),
+        )
+        for body in loops:
+            assert body.count("age_tri[") == 4
+        return loops
+
+    (update,) = insertions(station / "reservation_station.sv")
+    assert insertions(proof) == [update, update]

@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Stage one negative control per proof in a private tree.
+"""Stage each negative control in a private tree.
 
 The default performs only static checks of the edits and assertion anchors.
 After qualification, use scripts/frost.py run python3 tests/fp_area_mutations.py
@@ -27,6 +27,7 @@ from pathlib import Path
 import re
 import subprocess
 
+import formal_process
 import sby_config
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -60,12 +61,31 @@ class Mutation:
         if text.count(self.old) != 1:
             raise ValueError(f"{self.name} expected exactly one RTL match")
         text = text.replace(self.old, self.new)
+        if self.name.startswith("adjacent-"):
+            # Use both live selector entries. An extra history flop would
+            # need its own invariant in the unmodified induction.
+            pair = (
+                "  wire neighbours = select_valid_q[0] && select_q[0] == {3'd0, 2'd1, 2'd1} &&\n"
+                "      select_valid_q[1] && select_q[1] == {3'd5, 2'd1, 2'd2};\n"
+            )
+            anchor = "  always_ff @(posedge i_clk) begin\n    if (i_rst) o_valid"
+            if self.name == "adjacent-merge":
+                # The conversion reads the flags before their declaration.
+                decl = "  logic [ 4:0] fd_flags;\n"
+                if text.count(decl) != 1:
+                    raise ValueError(decl)
+                text = text.replace(decl, "")
+                pair = decl + pair
+                anchor = "  logic [3:0] div_ready,"
+            if text.count(anchor) != 1:
+                raise ValueError(anchor)
+            text = text.replace(anchor, pair + anchor)
         if self.name == "aes-dm":
-            anchor = "default: s2_data <= added;"
+            anchor = "added = ((s1_op == vec_pkg::VA_Z) ? s1_state : shifted) ^ s1_key;"
             if text.count(anchor) != 1:
                 raise ValueError(anchor)
             text = text.replace(
-                anchor, "vec_pkg::VA_DM: s2_data <= shifted;\n      " + anchor
+                anchor, anchor + "\n    if (s1_op == vec_pkg::VA_DM) added = shifted;"
             )
         return text
 
@@ -91,7 +111,13 @@ class Mutation:
             text = text.replace(prefix + "abc bmc3 -g", prefix + "btor btormc")
         # Keep looking after helper-invariant or faster-path failures so the
         # original assertion is still mandatory and captured in the diagnostic log.
-        if self.name in {"carry-high", "cross-term", "crypto-interlock"}:
+        if self.name in {
+            "carry-high",
+            "cross-term",
+            "crypto-interlock",
+            "aes-interlock",
+            "aes-early-data",
+        }:
             text = text.replace(
                 "smtbmc --nopresat boolector -- --noincr",
                 "smtbmc --keep-going boolector",
@@ -124,12 +150,15 @@ class Mutation:
                 "sqrt-sticky": 64,
             }[self.name]
         elif self.target == "vec_fp_lane_dead_ff_equiv":
-            # Replay the same widening stream as the lane cover task.
-            # The concrete arithmetic and the original result assertions
-            # run on both copies without lane payload substitutions.
+            # Run the cover program with concrete arithmetic and Yosys
+            # witness replay. The adjacent cases use 25 BMC frames here.
+            # CI checks the symbolic leaf contracts separately by induction.
             lane = self.task.removesuffix("_prove")
-            text = text.replace(f"{self.task} {lane} lane\n", f"{self.task} {lane}\n")
-            depth = 44
+            text = text.replace(
+                f"{self.task} {lane} lane\n", f"{self.task} {lane} lane_example\n"
+            )
+            text = text.replace(prefix + "smtbmc boolector\n", "")
+            depth = 25 if self.name.startswith("adjacent-") else 44
             command = next(
                 line
                 for line in text.splitlines()
@@ -139,23 +168,21 @@ class Mutation:
                 command, command.replace("-DSYNTHESIS", "-GCOVER_MODE=1 -DSYNTHESIS")
             )
         elif self.target == "vec_fixed_mul_div_equiv":
-            # Replay a single opcode on the same transaction checker as the
-            # exhaustive partition. Use actual products and identify the
-            # failing assertion individually for the diagnostic trace.
+            # Restore the concrete datapath for the diagnostic transaction.
             width = self.task.split("_")[0]
             text = text.replace(
-                f"{self.task} {width} split narrow", f"{self.task} {width}"
+                f"{self.task} {width} products", f"{self.task} {width} replay"
             )
-            text = re.sub(rf"(?m)^{prefix}connect -nomap .*\n", "", text)
-            text = text.replace(
-                prefix + "read_slang --single-unit --top vec_fixed_mul_div_cases",
-                prefix
-                + "read_slang --single-unit --top vec_fixed_mul_div_equiv_formal",
+            text = text.replace("-GPRODUCTS=1 ", "")
+            # A bad byte sign now also trips the input-extension check.
+            # Continue until the architectural dot result fails as well.
+            engine = (
+                "smtbmc --keep-going boolector"
+                if self.name == "byte-sign"
+                else "btor btormc"
             )
-            text = text.replace(
-                prefix + "btor btormc --checkall", prefix + "btor btormc"
-            )
-            # Division takes 64 iterations after issue, including a zero divisor.
+            text = text.replace(prefix + "btor btormc --checkall", prefix + engine)
+            # Keep the full divider response window in the diagnostic replay.
             depth = 96 if self.name == "div-zero" else 24
         elif self.target == "vec_crypto_bypass":
             depth = 20
@@ -165,6 +192,12 @@ class Mutation:
         elif self.target == "fp_div_unit_opt_equiv":
             # Both probes observe the first radix digit or its successor.
             depth = 8
+        elif self.name == "half-integer-limit":
+            # The private replay adds one assumption for its directed input.
+            check = "select -assert-count 4 t:$check r:FLAVOR=assume %i"
+            if text.count(check) != 1:
+                raise ValueError(f"{self.name} expected one assumption-count guard")
+            text = text.replace(check, check.replace("count 4", "count 5"))
         elif self.target == "vec_mask_bit_equiv":
             depth = 12
         else:
@@ -173,12 +206,17 @@ class Mutation:
 
     def replay_inputs(self) -> str:
         """Drive the same diagnostic transaction in both private copies."""
+        if self.target == "vec_fp_lane_dead_ff_equiv":
+            pairs = int(self.name.startswith("adjacent-"))
+            pick = {"wide-b": 23, "wide-nv": 22, "adjacent-merge": 12}.get(self.name, 6)
+            return f"""always @(posedge i_clk)
+    if (cycle == 0) assume (raw_i_signed == {pairs} && raw_i_a[7:0] == {pick});"""
         if self.target == "vec_fdivsqrt_multi_equiv":
             # Concrete half-precision transactions keep BMC fast on the
             # radix-4 recurrence while triggering each intended fault.
             sqrt, rm, lhs, rhs = {
                 "sqrt-pair": (1, 0, "16'h4000", "16'h0000"),
-                "div-count": (0, 0, "16'h3c00", "16'h3c00"),
+                "div-count": (0, 0, "16'h3c00", "16'h4200"),
                 "div-sticky": (0, 0, "16'h3c00", "16'h4200"),
                 "div-carry": (1, 3, "16'h43ff", "16'h0000"),
                 "last-busy": (0, 0, "16'h3c00", "16'h3c00"),
@@ -204,8 +242,9 @@ class Mutation:
     assume (a == {a} && b == {b} && c == 0 && rm == 1);
   end"""
         if self.target == "vec_crypto_bypass":
-            return """always @(posedge clk) begin
-    assume (kind == 0 && gap == 0 && lmul == 0 && vl == 4);
+            kind = 0 if self.name in {"aes-interlock", "aes-early-data"} else 1
+            return f"""always @(posedge clk) begin
+    assume (kind == {kind} && gap == 0 && lmul == 0 && vl == 4);
     assume (dependency == 1 && seed == 0 && key == 0);
   end"""
         if self.target == "fp_div_unit_opt_equiv":
@@ -219,6 +258,13 @@ class Mutation:
             return """always @(posedge i_clk) begin
     assume (i_a == 64'h8000000000000000 && i_b == 64'h8000000000000000);
     assume (i_vd == 128'h10000000000000000 && i_vs2 == i_vd && i_vs1 == 0);
+  end"""
+        if self.name == "half-integer-limit":
+            # RNE rounds 65584 to a nonzero fraction at the mutant's overflow
+            # exponent, so the boxed value differs even when both flags match.
+            return """always @(posedge i_clk) begin
+    if (age == 0)
+      assume (i_op == FCVT_S_W && i_half && i_rm == 0 && i_src1 == 64'd65584);
   end"""
         if self.target == "fp_engine_area_equiv":
             # Inexact root, nonzero integer, negative modular result and a
@@ -307,8 +353,8 @@ MUTATIONS = (
         "vec_scalar_insert_vstart",
         "insert_int_bmc",
         "vec_int_exec",
-        "idx_q == 0 && vl_q != 0",
-        "idx_q < vl_q",
+        "vstart_q == 0 && vl_q != 0",
+        "vstart_q < vl_q",
         "assert (insert)",
     ),
     Mutation(
@@ -360,18 +406,18 @@ MUTATIONS = (
         "tie-even",
         "vec_fixed_mul_div_equiv",
         "w16_bmc",
-        "vec_fixed_lane",
-        "halfway_d && (low_d || shifted_d[0])",
-        "halfway_d",
-        "assert (dut.fixed_result",
+        "vec_int_exec",
+        "guard_bit && (sticky || odd)",
+        "guard_bit",
+        "assert (dut.fx_result",
     ),
     Mutation(
         "masked-sat",
         "vec_fixed_mul_div_equiv",
         "w8_bmc",
         "vec_int_exec",
-        "          sat_q <= fixed_sat && active_q;",
-        "          sat_q <= fixed_sat;",
+        "      o_sat <= gm_sat || (fx_valid_q && (|(fx_sat & fx_be_q)));",
+        "      o_sat <= gm_sat || (fx_valid_q && (|fx_sat));",
         "assert (active && first",
     ),
     Mutation(
@@ -379,8 +425,8 @@ MUTATIONS = (
         "vec_fixed_mul_div_equiv",
         "w32_bmc",
         "vec_div_lane",
-        "if (is_div_by_zero) o_result <= rem_q ? dividend_q : '1;",
-        "if (is_div_by_zero) o_result <= rem_q ? dividend_q : '0;",
+        "if (is_div_by_zero) o_result <= rem_q ? signed_mag : '1;",
+        "if (is_div_by_zero) o_result <= rem_q ? signed_mag : '0;",
         "assert (dut.div_result",
     ),
     Mutation(
@@ -393,12 +439,30 @@ MUTATIONS = (
         "assert (dut.group_fast",
     ),
     Mutation(
+        "aes-early-data",
+        "vec_crypto_bypass",
+        "v128_bmc",
+        "vec_crypto_exec",
+        "aes_now[p] = {active[2], active[0]};",
+        "aes_now[p] = {active[2], 1'b0};",
+        "assert (match_aes)",
+    ),
+    Mutation(
+        "aes-interlock",
+        "vec_crypto_bypass",
+        "v128_bmc",
+        "vec_unit",
+        "crypto_left_q[i] <= crypto_next.valid ? (crypto_aes ? 3'd5 : 3'd7) : 3'd0;",
+        "crypto_left_q[i] <= crypto_next.valid ? (crypto_aes ? 3'd6 : 3'd7) : 3'd0;",
+        "assert (viq.crypto_left_q[0] < 6)",
+    ),
+    Mutation(
         "crypto-interlock",
         "vec_crypto_bypass",
         "v128_bmc",
         "vec_unit",
-        "crypto_left_q[i] <= crypto_next.valid ? 3'd7 : 3'd0;",
-        "crypto_left_q[i] <= crypto_next.valid ? 3'd6 : 3'd0;",
+        "crypto_left_q[i] <= crypto_next.valid ? (crypto_aes ? 3'd5 : 3'd7) : 3'd0;",
+        "crypto_left_q[i] <= crypto_next.valid ? (crypto_aes ? 3'd5 : 3'd6) : 3'd0;",
         "assert (cycle - first_cycle",
     ),
     Mutation(
@@ -436,6 +500,42 @@ MUTATIONS = (
         "flags_d.uf = tiny_q && inexact_q;",
         "flags_d.uf = !tiny_q && inexact_q;",
         "assert ({gr, gf}",
+    ),
+    Mutation(
+        "adjacent-flags",
+        "vec_fp_lane_dead_ff_equiv",
+        "specialized_prove",
+        "vec_fp_lane",
+        "o_flags  <= flags;",
+        "o_flags  <= neighbours ? flags | {widen_a_nv, 4'b0} : flags;",
+        "assert ({gy, gf}",
+    ),
+    Mutation(
+        "adjacent-width",
+        "vec_fp_lane_dead_ff_equiv",
+        "specialized_prove",
+        "vec_fp_lane",
+        "o_result <= result;",
+        "o_result <= neighbours && select_q[1][1:0] == 2 ? {32'hffffffff, result[31:0]} : result;",
+        "assert ({gy, gf}",
+    ),
+    Mutation(
+        "adjacent-hold",
+        "vec_fp_lane_dead_ff_equiv",
+        "specialized_prove",
+        "vec_fp_lane",
+        "o_result <= result;",
+        "if (!neighbours) o_result <= result;",
+        "assert ({gy, gf}",
+    ),
+    Mutation(
+        "adjacent-merge",
+        "vec_fp_lane_dead_ff_equiv",
+        "specialized_prove",
+        "vec_fp_lane",
+        "wide_a_nv_q <= wide_a_narrow_q && widen_a_nv;",
+        "wide_a_nv_q <= (wide_a_narrow_q && widen_a_nv) || (neighbours && fd_flags[4]);",
+        "assert ({gy, gf}",
     ),
     Mutation(
         "wide-b",
@@ -534,14 +634,14 @@ MUTATIONS = (
         "vec_fdivsqrt_multi",
         "if (cnt == 5'd0) state <= POST;",
         "if (cnt == 5'd1) state <= POST;",
-        "assert (remaining == 6'd3);",
+        "assert (dut.state == g_state);",
     ),
     Mutation(
         "div-sticky",
         "vec_fdivsqrt_multi_equiv",
         "half_prove",
         "vec_fdivsqrt_multi",
-        "rem_nz = (rem != '0) || (fmt_q == 2'd2 && q[0]);",
+        "rem_nz = (rem != '0) || (fmt_q == 2'd2 && q_shifted[0]);",
         "rem_nz = 1'b0;",
         "assert ((dut.win[0] || dut.xsticky)",
     ),
@@ -649,8 +749,8 @@ MUTATIONS = (
         "vec_aes_group_equiv",
         "prove",
         "vec_aes_group",
-        "sub_input[127:96] = s0_key[127:96]",
-        "sub_input[127:96] = s0_state[127:96]",
+        "sub_input[127:96] = i_key[127:96]",
+        "sub_input[127:96] = i_state[127:96]",
         "assert (dut.s1_sub[127:96]",
     ),
     Mutation(
@@ -660,7 +760,7 @@ MUTATIONS = (
         "vec_aes_group",
         "s1_rnd[0] ? s1_key_sub",
         "!s1_rnd[0] ? s1_key_sub",
-        "assert (dut.s2_data == gold.s2_sched)",
+        "assert (result == gold.s2_sched)",
     ),
     Mutation(
         "aes-dm",
@@ -668,8 +768,8 @@ MUTATIONS = (
         "prove",
         "vec_aes_group",
         "VA_DM: o_result <= inv_mixed;",
-        "VA_DM: o_result <= inv_mixed ^ s2_key;",
-        "assert (dut.s2_data == gold.s2_added)",
+        "VA_DM: o_result <= inv_mixed ^ s1_key;",
+        "assert (result == gold.inv_mixed)",
     ),
     Mutation(
         "id-inactive",
@@ -762,6 +862,24 @@ MUTATIONS = (
         "assert (dut_result == gold_result);",
     ),
     Mutation(
+        "half-tail-format",
+        "fp16_fma_fold_equiv",
+        "scalar_fp16_bmc",
+        "fp_fma_pipe",
+        "joined ? {48'hFFFF_FFFF_FFFF, result} : x6_result;",
+        "joined ? {48'hFFFF_FFFF_FFFF, result ^ 16'(!x0_half)} : x6_result;",
+        "assert (dut_result == gold_result);",
+    ),
+    Mutation(
+        "wide-tail-format",
+        "fp16_fma_fold_equiv",
+        "scalar_bmc",
+        "fp_fma_pipe",
+        "joined ? {48'hFFFF_FFFF_FFFF, result} : x6_result;",
+        "joined ? {48'hFFFF_FFFF_FFFF, result} : (x6_result ^ 64'(x0_half));",
+        "assert (dut_result == gold_result);",
+    ),
+    Mutation(
         "half-integer-limit",
         "fp_engine_half",
         "bmc",
@@ -811,7 +929,7 @@ def run(mutation: Mutation, folder: Path) -> None:
         dest = folder / label
         log = folder / (label + ".log")
         with log.open("w") as output:
-            result = subprocess.run(
+            result = formal_process.run(
                 ["sby", "-f", "-d", str(dest), proof.name, mutation.task],
                 cwd=proof.parent,
                 stdout=output,

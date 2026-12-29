@@ -4,7 +4,8 @@
  * Copyright 2026 Two Sigma Open Source, LLC
  *
  * Device Tree Source for FROST on AMD VCU118 Evaluation Board (vector build)
- * Target: rv64imafdcv (VLEN 256), OpenSBI, U-Boot, Linux
+ * Default: rv64imafdcv (VLEN 256), OpenSBI, U-Boot, Linux.
+ * The U-Boot firmware build sets the CPU ISA properties for its selected VLEN.
  */
 
 /dts-v1/;
@@ -23,7 +24,7 @@
 	cpus {
 		#address-cells = <0x01>;
 		#size-cells = <0x00>;
-		timebase-frequency = <162500000>;
+		timebase-frequency = <100000000>;
 
 		cpu@0 {
 			device_type = "cpu";
@@ -32,15 +33,17 @@
 			compatible = "riscv";
 			mmu-type = "riscv,sv39";
 			riscv,isa-base = "rv64i";
-			riscv,isa = "rv64imafdcv_zfa_zfh_zfhmin_zic64b_zicbom_zicbop_zicboz_ziccamoa_ziccif_zicclsm_ziccrse_zicntr_zicond_zicsr_zifencei_zihintntl_zihintpause_zihpm_zimop_za64rs_zawrs_zba_zbb_zbc_zbkb_zbkc_zbkx_zbs_zcb_zcmop_zkt_zvbb_zvbc_zvdot4a8i_zve32f_zve32x_zve64d_zve64f_zve64x_zvfh_zvfhmin_zvkb_zvkg_zvkn_zvknc_zvkned_zvkng_zvknha_zvknhb_zvkt_zvqdotq_zvl32b_zvl64b_zvl128b_zvl256b_smaia_smstateen_ssaia_ssccptr_sscofpmf_sscounterenw_ssnpm_ssstateen_sstc_sstvala_sstvecd_ssu64xl_svade_svinval_svnapot_svpbmt_svvptc";
+			riscv,isa = "rv64imafdcv_zfa_zfbfmin_zfh_zfhmin_zic64b_zicbom_zicbop_zicboz_ziccamoa_ziccif_zicclsm_ziccrse_zicntr_zicond_zicsr_zifencei_zihintntl_zihintpause_zihpm_zimop_za64rs_zawrs_zba_zbb_zbc_zbkb_zbkc_zbkx_zbs_zcb_zcmop_zkt_zvbb_zvbc_zvdot4a8i_zve32f_zve32x_zve64d_zve64f_zve64x_zvfbfmin_zvfbfwma_zvfh_zvfhmin_zvkb_zvkg_zvkn_zvknc_zvkned_zvkng_zvknha_zvknhb_zvkt_zvqdotq_zvvbf16fp32mm_zvvi16i32mm_zvvi4i32mm_zvvi8i32mm_zvvmtls_zvvmttls_zvl32b_zvl64b_zvl128b_zvl256b_smaia_smstateen_ssaia_ssccptr_sscofpmf_sscounterenw_ssnpm_ssstateen_sstc_sstvala_sstvecd_ssu64xl_svade_svinval_svnapot_svpbmt_svvptc";
 			riscv,isa-extensions = "i", "m", "a", "f", "d", "c", "v",
-				"zfa", "zfh", "zfhmin", "zic64b", "zicbom", "zicbop", "zicboz", "ziccamoa",
+				"zfa", "zfbfmin", "zfh", "zfhmin", "zic64b", "zicbom", "zicbop", "zicboz", "ziccamoa",
 				"ziccif", "zicclsm", "ziccrse", "zicntr", "zicond", "zicsr", "zifencei",
 				"zihintntl", "zihintpause", "zihpm", "zimop", "za64rs", "zawrs", "zba", "zbb",
 				"zbc", "zbkb", "zbkc", "zbkx", "zbs", "zcb", "zcmop", "zkt",
 				"zvbb", "zvbc", "zvdot4a8i", "zve32f", "zve32x", "zve64d", "zve64f", "zve64x",
-				"zvfh", "zvfhmin", "zvkb", "zvkg", "zvkn", "zvknc", "zvkned", "zvkng",
-				"zvknha", "zvknhb", "zvkt", "zvqdotq", "zvl32b", "zvl64b", "zvl128b", "zvl256b",
+				"zvfbfmin", "zvfbfwma", "zvfh", "zvfhmin", "zvkb", "zvkg", "zvkn", "zvknc", "zvkned", "zvkng",
+				"zvknha", "zvknhb", "zvkt", "zvqdotq",
+				"zvvbf16fp32mm", "zvvi16i32mm", "zvvi4i32mm", "zvvi8i32mm", "zvvmtls", "zvvmttls",
+				"zvl32b", "zvl64b", "zvl128b", "zvl256b",
 				"smaia", "smstateen", "ssaia", "ssccptr", "sscofpmf", "sscounterenw", "ssnpm", "ssstateen", "sstc",
 				"sstvala", "sstvecd", "ssu64xl", "svade", "svinval", "svnapot", "svpbmt", "svvptc";
 			/* cbo.clean/flush/inval act on one 64-byte L2 line; every bus master is coherent. */
@@ -149,7 +152,7 @@
 			reg-shift = <0x02>;
 			reg-io-width = <0x04>;
 			current-speed = <115200>;
-			clock-frequency = <162500000>;
+			clock-frequency = <100000000>;
 			interrupt-parent = <&aplic_s>;
 			interrupts = <1 4>;
 		};
@@ -241,7 +244,7 @@
 			interrupts = <4 4>;
 			dma-coherent;
 			local-mac-address = [02 11 22 33 44 55];
-			clock-frequency = <162500000>;
+			clock-frequency = <100000000>;
 		};
 
 		/* 1Gb SGMII Ethernet MAC (RJ-45) */
@@ -252,14 +255,14 @@
 			interrupts = <2 4>;
 			dma-coherent;
 			local-mac-address = [02 11 22 33 44 56];
-			clock-frequency = <162500000>;
+			clock-frequency = <100000000>;
 		};
 
 		/* SPI NOR Flash Controller (Micron MT25QU01G via STARTUPE3) */
 		spi@40023000 {
 			compatible = "frost,boot-spi";
 			reg = <0x40023000 0x1000>;
-			clock-frequency = <162500000>;
+			clock-frequency = <100000000>;
 			#address-cells = <1>;
 			#size-cells = <0>;
 

@@ -19,6 +19,8 @@
 // both the real vector memory path and the real arithmetic lanes connected.
 // No memory traffic is requested by this program.
 module vec_fp_roll_unit_formal #(
+    parameter int unsigned VLEN = 256,
+    parameter int unsigned LANES = 4,
     parameter bit LOCAL_CHECK = 0
 ) (
     input logic clk,
@@ -26,6 +28,9 @@ module vec_fp_roll_unit_formal #(
     redirect,
     partial
 );
+  localparam int unsigned RowBeats = VLEN / (32 * LANES);
+  localparam int unsigned FirstBeats = 6 * RowBeats;
+  localparam int unsigned TotalBeats = 11 * RowBeats;
   localparam int TagW = riscv_pkg::ReorderBufferTagWidth;
   logic past = 0;
   logic [7:0] t;
@@ -40,7 +45,8 @@ module vec_fp_roll_unit_formal #(
   logic [1:0] pending;
   logic idle, flags;
   vec_unit #(
-      .VLEN(256),
+      .VLEN(VLEN),
+      .VECTOR_FP_LANES(LANES),
       .CACHED_TIER_EN(1),
       .VMU_CONCURRENT(1),
       .FP_ROLLING(vec_pkg::FpRolling)
@@ -66,7 +72,7 @@ module vec_fp_roll_unit_formal #(
       .i_commit_exception(0),
       .i_commit_value('0),
       .i_vcfg_commit_valid(0),
-      .i_vl(t == 3 ? 48 : 40),
+      .i_vl(t == 3 ? 16'(6 * VLEN / 32) : 16'(5 * VLEN / 32)),
       .i_vtype(vt),
       .i_vstart(0),
       .i_vxrm(0),
@@ -135,9 +141,21 @@ module vec_fp_roll_unit_formal #(
   end
   if (!LOCAL_CHECK) begin : g_trace
     logic [1:0] pops, completions;
-    logic [ 5:0] beats;
-    wire  [ 7:0] second = vec_pkg::FpRolling ? 34 : 52;
-    wire  [31:0] destinations = pops == 0 ? 32'h00ff0000 : 32'hff000000;
+    logic [6:0] beats;
+    // Two widening instructions write six and five FP32 rows. Each
+    // beat selects a contiguous group of lanes in one destination row.
+    localparam int unsigned BeatBytes = 4 * LANES;
+    localparam logic [VLEN/8-1:0] ByteMask = (VLEN / 8)'({BeatBytes{1'b1}});
+    // Issue at 5, then PRE, PRE2, SNAP. With two beats per row the
+    // rolling reader needs one extra EXTRACT before the first launch.
+    // Without read-ahead each of five crossings uses ADDRESS, READ,
+    // READ2 and CAPTURE. The next instruction starts after the last beat.
+    localparam int unsigned Refill = vec_pkg::FpRolling ? (RowBeats == 2 ? 1 : 0) :
+        4 * (FirstBeats / RowBeats - 1);
+    localparam int unsigned Second = 5 + 4 + FirstBeats + Refill;
+    wire first = beats < FirstBeats;
+    wire [6:0] offset = first ? beats : beats - 7'(FirstBeats);
+    wire [31:0] destinations = pops == 0 ? 32'h00ff0000 : 32'hff000000;
     always @(posedge clk) begin
       if (rst) begin
         pops <= 0;
@@ -147,7 +165,7 @@ module vec_fp_roll_unit_formal #(
         if (pop) pops <= pops + 1;
         if (done) completions <= completions + 1;
         if (write) beats <= beats + 1;
-        p_committed : assert (pop == (t == 5 || t == second));
+        p_committed : assert (pop == (t == 5 || t == Second));
         // Allocation class stays until tag reuse. The speculative write
         // reservation must clear, and no third command may be staged.
         p_redirect : assert (!flushed || (!u.rob_vwrite_q[3] && !u.push));
@@ -162,16 +180,19 @@ module vec_fp_roll_unit_formal #(
         p_turn : assert (!u.u_engine.u_fp_exec.roll_due || u.u_engine.u_fp_exec.current_match);
         p_we : assert (u.u_engine.rf_we == {1'b0, write});
         if (write) begin
-          assert (beats < 44 && u.u_engine.rf_waddr[0] ==
-              (beats < 24 ? 16 + (beats >> 2) : 24 + ((beats-24) >> 2)));
-          assert (u.u_engine.rf_wbe[0] == (32'hff << (8 * beats[1:0])));
+          p_write_row :
+          assert (beats < TotalBeats && u.u_engine.rf_waddr[0] ==
+                  (first ? 16 : 24) + (offset / RowBeats));
+          p_write_bytes :
+          assert (u.u_engine.rf_wbe[0] == (ByteMask << (BeatBytes * (offset % RowBeats))));
         end
         if (done)
           assert (completions < 2 && u.u_engine.u_fp_exec.context_done_id == completions[0]);
-        if (t >= 140) assert (pops == 2 && completions == 2 && beats == 44 && idle && pending == 0);
+        if (t >= 140)
+          assert (pops == 2 && completions == 2 && beats == TotalBeats && idle && pending == 0);
         c_full : cover (flush && !partial && owners == 3);
         c_partial : cover (flush && partial && owners == 3);
-        c_drain : cover (flushed && idle && completions == 2 && beats == 44);
+        c_drain : cover (flushed && idle && completions == 2 && beats == TotalBeats);
         c_replace : cover (pop && u.push);
         if (vec_pkg::FpRolling) begin
           c_due : cover (flush && u.u_engine.u_fp_exec.roll_swap);

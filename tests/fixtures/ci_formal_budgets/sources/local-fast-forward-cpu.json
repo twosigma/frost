@@ -1,0 +1,5 @@
+{
+  "local-fast-forward-cpu": {
+    "description": "Full verification in the project image. Times are user plus system seconds for the individual pytest process and its children. Memory retains its original measurement."
+  }
+}

@@ -38,6 +38,10 @@ module h8_fetch_pc (
     input logic [riscv_pkg::XLEN-1:0] i_pd_redirect_ras_link,
     input logic i_pd_backing_refresh,
     input logic [riscv_pkg::XLEN-1:0] i_pd_backing_refresh_pc,
+    input logic i_pd_accept,
+    input logic i_pd_redirect_slot2,
+    input logic [1:0] i_pd_q_cond_branch,
+    output logic [1:0] o_tage_base_taken,
     input logic i_fetch_translation_active,
     input logic i_fetch_priv_u,
     input logic [riscv_pkg::AsidBits-1:0] i_fetch_asid,
@@ -78,12 +82,12 @@ module h8_fetch_pc (
     input logic i_itt_train_valid,
     input logic [$bits(riscv_pkg::itt_lookup_t)-1:0] i_itt_train_lookup,
     input logic i_itt_train_bank,
-    input logic [riscv_pkg::PhysAddrBits-2:0] i_itt_train_target,
+    input logic [riscv_pkg::IttAddrBits-2:0] i_itt_train_target,
     input logic i_itt_train_mispredicted,
     output logic [$bits(riscv_pkg::itt_lookup_t)-1:0] o_itt_slot_lookup,
     output logic [$bits(riscv_pkg::itt_lookup_t)-1:0] o_itt_slot_lookup_2,
     output logic [1:0] o_itt_hit,
-    output logic [1:0][riscv_pkg::PhysAddrBits-2:0] o_itt_target,
+    output logic [1:0][riscv_pkg::IttAddrBits-2:0] o_itt_target,
     input logic i_fetch_req_ready,
     output logic o_fetch_req_valid,
     output logic [riscv_pkg::PhysAddrBits-1:0] o_fetch_req_addr,
@@ -139,6 +143,11 @@ module h8_fetch_pc (
   (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::XLEN-1:0] i_pd_redirect_ras_link_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_pd_backing_refresh_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::XLEN-1:0] i_pd_backing_refresh_pc_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_pd_accept_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_pd_redirect_slot2_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [1:0] i_pd_q_cond_branch_q;
+  logic [1:0] o_tage_base_taken_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [1:0] o_tage_base_taken_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_fetch_translation_active_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_fetch_priv_u_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::AsidBits-1:0] i_fetch_asid_q;
@@ -199,7 +208,7 @@ module h8_fetch_pc (
   (* dont_touch = "true", shreg_extract = "no" *) logic i_itt_train_valid_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(riscv_pkg::itt_lookup_t)-1:0] i_itt_train_lookup_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_itt_train_bank_q;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits-2:0] i_itt_train_target_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::IttAddrBits-2:0] i_itt_train_target_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_itt_train_mispredicted_q;
   logic [$bits(riscv_pkg::itt_lookup_t)-1:0] o_itt_slot_lookup_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(riscv_pkg::itt_lookup_t)-1:0] o_itt_slot_lookup_q;
@@ -207,8 +216,8 @@ module h8_fetch_pc (
   (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(riscv_pkg::itt_lookup_t)-1:0] o_itt_slot_lookup_2_q;
   logic [1:0] o_itt_hit_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic [1:0] o_itt_hit_q;
-  logic [1:0][riscv_pkg::PhysAddrBits-2:0] o_itt_target_d;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [1:0][riscv_pkg::PhysAddrBits-2:0] o_itt_target_q;
+  logic [1:0][riscv_pkg::IttAddrBits-2:0] o_itt_target_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [1:0][riscv_pkg::IttAddrBits-2:0] o_itt_target_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_fetch_req_ready_q;
   logic o_fetch_req_valid_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_fetch_req_valid_q;
@@ -272,6 +281,10 @@ module h8_fetch_pc (
     i_pd_redirect_ras_link_q <= i_pd_redirect_ras_link;
     i_pd_backing_refresh_q <= i_pd_backing_refresh;
     i_pd_backing_refresh_pc_q <= i_pd_backing_refresh_pc;
+    i_pd_accept_q <= i_pd_accept;
+    i_pd_redirect_slot2_q <= i_pd_redirect_slot2;
+    i_pd_q_cond_branch_q <= i_pd_q_cond_branch;
+    o_tage_base_taken_q <= o_tage_base_taken_d;
     i_fetch_translation_active_q <= i_fetch_translation_active;
     i_fetch_priv_u_q <= i_fetch_priv_u;
     i_fetch_asid_q <= i_fetch_asid;
@@ -340,6 +353,7 @@ module h8_fetch_pc (
   end
 
   assign o_l1i_fetch_miss_stall = o_l1i_fetch_miss_stall_q;
+  assign o_tage_base_taken = o_tage_base_taken_q;
   assign o_walk_req_valid = o_walk_req_valid_q;
   assign o_walk_vpn = o_walk_vpn_q;
   assign o_from_if_to_pd = o_from_if_to_pd_q;
@@ -450,8 +464,9 @@ module h8_fetch_pc (
   // (instruction_valid needs the live owner); otherwise the registered
   // reload would sample the following PC and discard the request F0 just
   // launched. During the reload, suppress any held response from the
-  // previous ask. An F1 window owed by a single provider keeps that owner
-  // and retires on its reply (instruction_f1_bypass); see frost_fetch_owner.
+  // previous ask. An F1 window launched under a single owner keeps that
+  // owner and retires on its reply (instruction_f1_bypass); see
+  // frost_fetch_owner.
   logic [1:0] provider_ctl_q, provider_btb_q;
   logic split_retarget_q;
   frost_fetch_owner u_fetch_owner (
@@ -600,6 +615,10 @@ module h8_fetch_pc (
       .i_pd_redirect_ras_link(i_pd_redirect_ras_link_q),
       .i_pd_backing_refresh(i_pd_backing_refresh_q),
       .i_pd_backing_refresh_pc(i_pd_backing_refresh_pc_q),
+      .i_pd_accept(i_pd_accept_q),
+      .i_pd_redirect_slot2(i_pd_redirect_slot2_q),
+      .i_pd_q_cond_branch(i_pd_q_cond_branch_q),
+      .o_tage_base_taken(o_tage_base_taken_d),
       .o_pc(program_counter),
       .o_fetch_replay_consume(fetch_replay_consume),
       .o_fetch_live_claim(),

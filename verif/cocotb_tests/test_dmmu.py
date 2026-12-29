@@ -888,6 +888,74 @@ async def test_killed_walk_refusal_does_not_fault_same_page(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_recovered_bram_leaf_reaches_both_store_ports(dut: Any) -> None:
+    """Track a replacement translation from a stalled walk to an S1 refill."""
+    await _setup(dut)
+    old = Op(tag=6)
+    load = replace(old, va=old.va + 8)
+    store = Op(va=load.va + 8, tag=7, needs_sq=1, store=1)
+    plain = Leaf(vpn=0x408, ppn=0x12)
+    other_va = (plain.vpn << 12) | 0x88
+    for full in (False, True):
+        for pbmt in (1, 2):
+            leaf = Leaf(vpn=load.va >> 12, ppn=0x11, pbmt=pbmt)
+            await _replace_walking_op(dut, old, load, full)
+            # The killed walk refuses the same VPN as a younger store
+            # enters the skid. Neither operation owns that refusal.
+            _issue(dut, store)
+            _response(dut, Leaf(vpn=leaf.vpn, fault=PAGE))
+            await _cycle(dut)
+            dut.i_iss_valid.value = 0
+            dut.i_walk_resp_valid.value = 0
+            assert int(dut.o_stall.value) and not int(dut.o_iss_out_valid.value)
+            assert int(dut.o_walk_req_valid.value) and int(dut.o_walk_hold.value)
+            assert int(dut.o_walk_vpn.value) == leaf.vpn
+            dut.i_walk_req_ready.value = 1
+            await _cycle(dut)
+            assert not int(dut.o_walk_req_valid.value)
+            await _install(dut, leaf)
+            _check(dut, load, leaf)
+            assert not int(dut.o_walk_req_valid.value)
+            await _cycle(dut)
+            _check(dut, store, leaf)
+            await _cycle(dut)
+            assert not int(dut.o_iss_out_valid.value)
+
+            # Evict the DTLB entry while preserving the S1 cache set.
+            for i in range(16):
+                await _install(dut, Leaf(vpn=0x740 + i, ppn=0x87000 + i))
+            await _install(dut, plain)
+            _issue(dut, store)
+            await _cycle(dut)
+            dut.i_iss_valid.value = 0
+            assert not int(dut.o_iss_out_valid.value), "expected an S1 lookup"
+            assert not int(dut.o_walk_req_valid.value)
+            await _cycle(dut)
+            _check(dut, store, leaf)
+
+            # The lookup follows the refill edge. Both PAs are in BRAM,
+            # but only the recovered mapping needs Device attributes.
+            pair = (
+                (store.va, (leaf.ppn << 12) | (store.va & 0xFFF), 1),
+                (other_va, (plain.ppn << 12) | 0x88, 0),
+            )
+            for first, second in (pair, pair[::-1]):
+                dut.i_early_va.value = first[0]
+                dut.i_early2_va.value = second[0]
+                dut.i_early_valid.value = 1
+                dut.i_early2_valid.value = 1
+                await _cycle(dut)
+                dut.i_early_valid.value = 0
+                dut.i_early2_valid.value = 0
+                await _cycle(dut)
+                assert int(dut.o_early_ok.value) and int(dut.o_early2_ok.value)
+                assert int(dut.o_early_pa.value) == first[1]
+                assert int(dut.o_early2_pa.value) == second[1]
+                assert int(dut.o_early_is_mmio.value) == first[2]
+                assert int(dut.o_early2_is_mmio.value) == second[2]
+
+
+@cocotb.test()
 async def test_killed_walk_leaf_resolves_same_page(dut: Any) -> None:
     """A clean leaf read for a flushed op resolves a later op on the same page."""
     await _setup(dut)

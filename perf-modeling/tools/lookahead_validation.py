@@ -374,7 +374,9 @@ def main() -> int:
         if args.rtl.exists()
         else None,
         "configurations": {
-            str(latency): dataclasses.asdict(config(latency))
+            str(latency): model.configuration_record(
+                config(latency), include_defaults=True
+            )
             for latency in args.latencies
         },
         "sources": hashes,

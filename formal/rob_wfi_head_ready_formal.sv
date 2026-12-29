@@ -37,6 +37,9 @@ module rob_wfi_head_ready_formal (
     input logic i_head_stored_ready,
     input logic i_commit_ready,
     input logic i_commit,
+`ifndef F071_SOURCE
+    input logic i_wfi_wait,
+`endif
     input logic i_interrupt_pending,
     input logic i_completion,
     input logic i_jal_mispredict_retired,
@@ -74,6 +77,8 @@ module rob_wfi_head_ready_formal (
   wire slot1_jal = matches_cover_instruction(i_alloc_req, 1'b1);
   wire slot2_wfi = matches_cover_instruction(i_alloc_req_2, 1'b0);
   wire waiting_alloc = active_no_completion && i_alloc_en && !i_alloc_en_2 && slot1_wfi;
+  // The ROB accepts a synthetic pair. Dispatch vetoes a JAL/WFI
+  // pair, and fetch excludes native WFI from the second slot.
   wire jal_wfi_alloc = active_no_completion && i_alloc_en && i_alloc_en_2 &&
       slot1_jal && slot2_wfi && i_alloc_req_2.pc == i_alloc_req.link_addr;
   wire jal_mispredict = active_no_completion && i_jal_mispredict_retired;
@@ -114,13 +119,50 @@ module rob_wfi_head_ready_formal (
       p_live_wfi_has_no_held_result : assert ((i_live_wfis & i_result_held) == '0);
       if (legal_wfi_head) p_wfi_head_stored_ready : assert (i_head_stored_ready);
 
+`ifndef F071_SOURCE
+      // The core wakes a waiting WFI through the ROB serializer.
+      c_interrupt_wakes_slot1_wfi :
+      cover (legal_wfi_head && i_wfi_wait && i_interrupt_pending && i_commit && i_head_tag == $past(
+          i_head_tag
+      ) && i_head_tag == $past(
+          i_alloc_tag, 2
+      ) && $past(
+          active_no_completion && legal_wfi_head && i_head_cause_zero &&
+                   i_commit_ready && !i_interrupt_pending && !i_commit
+      ) && $past(
+          waiting_alloc && !i_flush_en && !i_flush_all, 2
+      ));
+`endif
       if (legal_wfi_head && i_head_cause_zero && i_head_stored_ready &&
           !i_commit && !i_completion) begin
         if (i_commit_ready && !i_interrupt_pending)
           c_waiting_slot1_wfi : cover ($past(waiting_alloc) && i_head_tag == $past(i_alloc_tag));
-        if (commit_flush && !i_commit_ready && $past(jal_mispredict))
+        if (commit_flush && !i_commit_ready && $past(jal_mispredict)) begin
           c_slot2_wfi_in_commit_recovery :
           cover ($past(jal_wfi_alloc, 2) && i_head_tag == $past(i_alloc_tag_2, 2));
+`ifndef F071_SOURCE
+          // Issue the fall-through WFI in its own bundle as the single
+          // JAL retires. The delayed recovery reaches that WFI at head.
+          c_separate_wfi_in_commit_recovery :
+          cover ($past(
+              active_no_completion && i_alloc_en && !i_alloc_en_2 &&
+                       slot1_jal && !i_flush_en && !i_flush_all,
+              2
+          ) && $past(
+              waiting_alloc && !i_flush_en && !i_flush_all
+          ) && $past(
+              i_head_tag
+          ) == $past(
+              i_alloc_tag, 2
+          ) && $past(
+              i_alloc_req.pc
+          ) == $past(
+              i_alloc_req.link_addr, 2
+          ) && i_head_tag == $past(
+              i_alloc_tag
+          ));
+`endif
+        end
       end
     end
   end
@@ -149,6 +191,9 @@ bind reorder_buffer rob_wfi_head_ready_formal wfi_head_ready (
     .i_head_stored_ready(head_stored_ready),
     .i_commit_ready(commit_ready_early),
     .i_commit(o_commit_valid_raw),
+`ifndef F071_SOURCE
+    .i_wfi_wait(serial_state == riscv_pkg::SERIAL_WFI_WAIT),
+`endif
     .i_interrupt_pending,
     .i_completion(i_cdb_write.valid || i_cdb_write_2.valid || i_branch_update.valid ||
                   i_store_complete_valid),

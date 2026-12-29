@@ -37,7 +37,8 @@ sim_build/home_model --config c5 --reverse no-borrow --dump
 ```
 
 `--stages` can be repeated. `--dump` prints the state after each step,
-`--coverage` counts the transitions of each kind, `--only N` checks one invariant
+`--coverage` counts the transitions of each kind. The counts sum to the
+transition total for each configuration. `--only N` checks one invariant
 alone, `--no-progress` leaves out the search for starvation, and `--limit N` stops
 after N states. The program exits with 0 if the invariants hold, 1 if one fails,
 2 for a wrong command and 3 at the limit. Without arguments it lists the
@@ -263,8 +264,8 @@ is accepted only if each cycle has an order that works. Each 64-byte line is rep
 on its own, with at most twelve of its packets in a cycle, counting END but not the C
 and U of DMA and cbo, or a G of a cbo that is taken last (below). The replay keeps
 every model state that the log allows, because the home does not see what happens
-inside an L1D. When no state allows a cycle, the refusal names the first of the line's
-packets in that cycle and lists them:
+inside an L1D. When no state allows a cycle, the refusal points to the line's first
+packet in the original cycle and lists the group that the model rejected:
 
 ```text
 refused: line 11: 64-byte line 0x80000040, cycle 11: the model does not allow R 0 0 none

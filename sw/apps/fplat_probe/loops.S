@@ -2,7 +2,7 @@
  * Copyright (c) 2026 John Goodacre.
  *
  * Timing loops for fplat_probe. Each loop takes a0 = timed groups and
- * a1 = the constant table (doubles at 0(a1), singles at 128(a1)), and
+ * a1 = input data (constant table, boxed root operand or ring), and
  * returns the cycles of the timed groups (16 bodies per group). A dependent
  * loop chains both operations of its body through f0; a throughput loop's
  * body writes 16 caller-saved registers from constant sources. sscratch
@@ -164,10 +164,39 @@ fmadd_thr_\prec:
     LDK \prec, ft9, K_C07
     LDK \prec, ft10, K_HALF
     TIMED16 fmadd.\prec, "ft8, ft9, ft10"
+
+    /* Dependent fast-pipe sign injection: +1.0 -> -1.0 -> +1.0. */
+    .global fsgnj_dep_\prec
+fsgnj_dep_\prec:
+    PROLOGUE
+    LDK \prec, f0, K_ONE
+    LDK \prec, f1, K_M07
+    TIMED2 "fsgnjn.\prec f0, f0, f0", "fsgnjx.\prec f0, f0, f1"
+
+    /* Dependent fast-pipe min/max (src1 then src2): 1.0 -> 0.7 -> 1.0. */
+    .global fmin_dep_\prec
+fmin_dep_\prec:
+    PROLOGUE
+    LDK \prec, f0, K_ONE
+    LDK \prec, f1, K_C07
+    LDK \prec, f2, K_ONE
+    TIMED2 "fmin.\prec f0, f0, f1", "fmax.\prec f0, f2, f0"
 .endm
 
     DEFS d
     DEFS s
+
+    /* Repeated square roots of the representable value just below one. */
+    .option push
+    .option arch, +zfh
+    .irp prec, h,s,d
+    .global fsqrt_dep_\prec
+fsqrt_dep_\prec:
+    PROLOGUE
+    fld f0, 0(a1)
+    TIMED2 "fsqrt.\prec f0, f0, rne", "fsqrt.\prec f0, f0, rne"
+    .endr
+    .option pop
 
     /* FP load-to-use: each ring node costs fld + fmv.x.d. */
     .global fld_chase

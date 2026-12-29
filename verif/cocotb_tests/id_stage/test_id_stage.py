@@ -252,12 +252,16 @@ def _clear_inputs(dut: Any) -> None:
     dut.i_pd_redirect_target.value = 0
     dut.i_pd_redirect_slot2.value = 0
     dut.i_mstatus_fs_off.value = 0
+    dut.i_mstatus_vs_off.value = 1
     dut.i_cbo_zero_illegal.value = 0
     dut.i_cbo_cf_illegal.value = 0
     dut.i_cbo_inval_illegal.value = 0
     dut.i_cbo_inval_flush.value = 0
     dut.i_wrs_nto_illegal.value = 0
     dut.i_priv_is_u.value = 0
+    if RVY:
+        dut.i_rvy_fetch_cheri.value = 0
+        dut.i_rvy_fetch_cheri_2.value = 0
     if RVY_HYBRID:
         # Capability Pointer Mode with the Y enable set: the purecap decode.
         dut.i_rvy_int_mode.value = 0
@@ -1951,6 +1955,134 @@ async def _decode_in_slot(dut: Any, word: int, *, slot2: bool) -> dict:
 
 
 @cocotb.test()
+async def test_rv64_shift_and_unary_encodings(dut: Any) -> None:
+    """Check bit 25 as a shift bit, a reserved bit, or part of a fixed key."""
+    await _setup_test(dut)
+
+    async def check(opcode: int, funct3: int, imm: int, name: str | None) -> None:
+        word = _pack_i(imm=imm, rs1=7, funct3=funct3, rd=13, opcode=opcode)
+        for slot2 in (False, True):
+            packet = await _decode_in_slot(dut, word, slot2=slot2)
+            where = (hex(word), name, slot2)
+            assert packet["is_real"], where
+            assert packet["is_illegal_instruction"] == (name is None), where
+            assert packet["rs_type"] == RS_INT, where
+            assert packet["has_int_dest"] == (name is not None), where
+            assert packet["uses_int_rs1"] == (name is not None), where
+            assert not packet["uses_int_rs2"], where
+            if name is not None:
+                assert packet["instruction_operation"] == _INSTR_OPS[name], where
+                assert packet["instruction"] == word, where
+
+    # SLLI.UW uses the word opcode but shifts a zero-extended word by 0..63.
+    for amount in range(64):
+        for funct3, base, name in (
+            (1, 0x000, "SLLI"),
+            (5, 0x000, "SRLI"),
+            (5, 0x400, "SRAI"),
+            (5, 0x600, "RORI"),
+            (1, 0x280, "BSETI"),
+            (1, 0x480, "BCLRI"),
+            (1, 0x680, "BINVI"),
+            (5, 0x480, "BEXTI"),
+        ):
+            await check(0x13, funct3, base | amount, name)
+        await check(0x1B, 1, 0x080 | amount, "SLLI_UW")
+        for funct3, base, name in (
+            (1, 0x000, "SLLIW"),
+            (5, 0x000, "SRLIW"),
+            (5, 0x400, "SRAIW"),
+            (5, 0x600, "RORIW"),
+        ):
+            await check(0x1B, funct3, base | amount, name if amount < 32 else None)
+
+    # The rs2 field selects a unary operation. In particular the RV32 REV8
+    # key (0x698) is reserved here, while 0x687 selects BREV8.
+    for opcode, funct3, base, ops in (
+        (0x13, 1, 0x600, {0: "CLZ", 1: "CTZ", 2: "CPOP", 4: "SEXT_B", 5: "SEXT_H"}),
+        (0x1B, 1, 0x600, {0: "CLZW", 1: "CTZW", 2: "CPOPW"}),
+        (0x13, 5, 0x280, {7: "ORC_B"}),
+        (0x13, 5, 0x680, {7: "BREV8"}),
+        (0x13, 5, 0x6A0, {24: "REV8"}),
+    ):
+        for key in range(32):
+            await check(opcode, funct3, base | key, ops.get(key))
+    for funct3 in (1, 5):  # ZIP and UNZIP are RV32-only.
+        await check(0x13, funct3, 0x08F, None)
+
+
+@cocotb.test()
+async def test_fence_ignored_fields(dut: Any) -> None:
+    """Both slots ignore reserved fields without turning them into operands."""
+    await _setup_test(dut)
+    # FENCE.TSO and the reserved modes use the ordinary FENCE path. Include
+    # empty ordering sets, and isolate each ignored field of FENCE.I.
+    fences = [(fm << 8 | 0x33, 31, 29) for fm in range(16)]
+    fences += [(0x8FF, 0, 0), (0x001, 0, 7), (0x010, 8, 0), (0xF00, 0, 0)]
+    syncs = [(0, 0, 0), (0xFFF, 0, 0), (0, 31, 0), (0, 0, 31), (0xFFF, 31, 31)]
+    for funct3, cases, op in ((0, fences, FENCE), (1, syncs, _INSTR_OPS["FENCE_I"])):
+        for imm, rs1, rd in cases:
+            word = _pack_i(imm=imm, rs1=rs1, funct3=funct3, rd=rd, opcode=0x0F)
+            for slot2 in (False, True):
+                packet = await _decode_in_slot(dut, word, slot2=slot2)
+                where = (hex(word), slot2)
+                assert packet["is_real"] and not packet["is_illegal_instruction"], where
+                assert packet["instruction_operation"] == op, where
+                assert packet["rs_type"] == RS_MEM, where
+                assert packet["is_fence"] == (funct3 == 0), where
+                assert packet["is_fence_i"] == (funct3 == 1), where
+                assert not packet["is_sfence_vma"], where
+                for field in (
+                    "uses_int_rs1",
+                    "uses_int_rs2",
+                    "has_int_dest",
+                    "has_fp_dest",
+                    "needs_lq",
+                    "needs_sq",
+                ):
+                    assert not packet[field], (where, field)
+
+
+@cocotb.test()
+async def test_rv64i_computational_hints(dut: Any) -> None:
+    """Standard and custom HINTs keep their x0 ALU operation in both slots."""
+    await _setup_test(dut)
+    hints = [
+        ("LUI", 0xFFFFF037),
+        ("AUIPC", 0xFFFFF017),
+        ("SLLI", 0x01F01013),  # Semihosting entry
+        ("SRAI", 0x40705013),  # Semihosting exit
+        ("ADD", 0x01F00033),  # rs1 = x0, outside the NTL range
+    ]
+    for opcode, names in (
+        (0x13, "ADDI SLLI SLTI SLTIU XORI SRLI ORI ANDI"),
+        (0x1B, "ADDIW SLLIW - - - SRLIW"),
+        (OPC_OP, "ADD SLL SLT SLTU XOR SRL OR AND"),
+        (OPC_OP_32, "ADDW SLLW - - - SRLW"),
+    ):
+        for funct3, name in enumerate(names.split()):
+            if name == "-":
+                continue
+            word = _pack_i(imm=31, rs1=7, funct3=funct3, rd=0, opcode=opcode)
+            hints.append((name, word))
+            if name in ("SRLI", "SRLIW", "SRL", "SRLW", "ADD", "ADDW"):
+                alt = name.replace("SRL", "SRA").replace("ADD", "SUB")
+                hints.append((alt, word | (1 << 30)))
+    for name, word in hints:
+        for slot2 in (False, True):
+            packet = await _decode_in_slot(dut, word, slot2=slot2)
+            where = (name, hex(word), slot2)
+            assert packet["instruction"] == word, where
+            assert packet["is_real"] and not packet["is_illegal_instruction"], where
+            assert packet["instruction_operation"] == _INSTR_OPS[name], where
+            assert packet["rs_type"] == RS_INT and packet["has_int_dest"], where
+            assert (
+                not packet["is_branch_or_jump"] and not packet["is_csr_instruction"]
+            ), where
+            assert not packet["needs_lq"] and not packet["needs_sq"], where
+
+
+@cocotb.test()
 async def test_zbkx_decodes_in_both_slots(dut: Any) -> None:
     """XPERM4/XPERM8 are INT_RS ops reading rs1 and rs2, for any registers."""
     await _setup_test(dut)
@@ -2022,6 +2154,79 @@ async def test_zbkx_encodings_do_not_alias(dut: Any) -> None:
                     assert packet["has_int_dest"] is False, name
                     assert packet["uses_int_rs1"] is False, name
                     assert packet["uses_int_rs2"] is False, name
+
+
+@cocotb.test()
+async def test_scalar_encodings_and_neighbors(dut: Any) -> None:
+    """Compare both registered ID slots with Spike's fixed instruction masks."""
+    from .decode_spec import scalar_cases
+
+    await _setup_test(dut)
+    dut.i_mstatus_vs_off.value = 1
+    if RVY_HYBRID:
+        # Spike's scalar table describes the integer instruction set.
+        dut.i_rvy_int_mode.value = 1
+        dut.i_rvy_y_enabled.value = 0
+    cases = scalar_cases()
+    assert len(set(cases.values()) - {None}) == 215
+    if RVY:
+        cases = {word: _rvy_scalar_neighbor(word, op) for word, op in cases.items()}
+    await _check_encodings(dut, cases)
+    # Revisit the accepted words. FS affects both directions of an
+    # integer/FP transfer as well as loads, stores and arithmetic.
+    accepted = {word: op for word, op in cases.items() if op is not None}
+    dut.i_mstatus_fs_off.value = 1
+    await _check_encodings(
+        dut,
+        {
+            word: None if word & 127 in (7, 0x27, 0x43, 0x47, 0x4B, 0x4F, 0x53) else op
+            for word, op in accepted.items()
+        },
+    )
+
+
+async def _check_encodings(dut: Any, cases: dict[int, str | None]) -> None:
+    words = list(cases)
+    reserved = sum(op is None for op in cases.values())
+    assert words and reserved
+    dut._log.info(
+        "Words per slot: %d legal, %d rejected, %d operations",
+        len(words) - reserved,
+        reserved,
+        len(set(cases.values()) - {None}),
+    )
+    # Offset the two streams to catch a slot borrowing controls from its peer.
+    offset = len(words) // 2
+    for pair in zip(words, words[offset:] + words[:offset], strict=True):
+        for slot, word in enumerate(pair):
+            _drive_pd_packet(
+                dut,
+                {"instruction": word, "program_counter": BASE_PC + 4 * slot},
+                slot2=bool(slot),
+            )
+        await _advance_cycle(dut)
+        for slot, word in enumerate(pair):
+            expected = cases[word]
+            packet = _read_id_packet(dut, slot2=bool(slot))
+            where = f"slot {slot + 1}, word {word:#010x}, expected {expected}"
+            assert packet["instruction"] == word and packet["is_real"], where
+            assert packet["is_illegal_instruction"] == (expected is None), where
+            if expected is not None:
+                assert packet["instruction_operation"] == _INSTR_OPS[expected], where
+            else:
+                assert packet["rs_type"] == RS_INT, where
+                for flag in (
+                    "has_int_dest",
+                    "has_fp_dest",
+                    "uses_int_rs1",
+                    "uses_int_rs2",
+                    "uses_fp_rs1",
+                    "uses_fp_rs2",
+                    "uses_fp_rs3",
+                    "needs_lq",
+                    "needs_sq",
+                ):
+                    assert not packet[flag], (where, flag)
 
 
 # ============================================================================
@@ -2104,6 +2309,47 @@ if RVY:
             (0b0111101, 4, ".uw", "_UW"),
         )
     )
+
+    def _rvy_scalar_neighbor(word: int, operation: str | None) -> str | None:
+        """Classify scalar sweep words whose base decoding changes with RVY."""
+        opcode, funct3 = word & 127, (word >> 12) & 7
+        rs1, rs2, atomic = (word >> 15) & 31, (word >> 20) & 31, word >> 27
+        memory_base = opcode in (0x03, 0x07, 0x23, 0x27, OPC_AMO) or (
+            opcode == 0x0F and funct3 == 2
+        )
+        cap_memory_base = opcode == OPC_RVY_A and funct3 in (1, 2, 3)
+        if not RVY_HYBRID and rs1 == 0 and (memory_base or cap_memory_base):
+            return None
+        if opcode == OPC_AMO and funct3 in (0, 1):
+            return _rvy_neighbor_atomic(atomic, rs2)
+        # The hybrid sweep runs with Y disabled, so custom-3 stays reserved.
+        if RVY_HYBRID or opcode != OPC_RVY_A:
+            return operation
+        if funct3 == 3:
+            return "AMOSWAP" if atomic == 1 else _rvy_neighbor_atomic(atomic, rs2)
+        if funct3 in (1, 2, 4):
+            return {1: "LOAD", 2: "STORE", 4: "YADD"}[funct3]
+        if funct3 == 5:
+            return "YBNDSW" if word >> 29 == 7 else None
+        if funct3 == 0:
+            # Use the assembler examples and fixed operand fields as masks.
+            for _, example, op, _, reads_rs1, reads_rs2 in _RVY_ASSEMBLED:
+                mask = 0xFE00_707F
+                if not reads_rs1:
+                    mask |= 31 << 15
+                if not reads_rs2:
+                    mask |= 31 << 20
+                if example & mask == word & mask:
+                    return op
+            for _, example, op in _RVY_SHIFT_ADD:
+                if example & 0xFE00_707F == word & 0xFE00_707F:
+                    return op
+        return None
+
+    def _rvy_neighbor_atomic(funct5: int, rs2: int) -> str | None:
+        if funct5 == 2 and rs2 == 0:
+            return "LR"
+        return "SC" if funct5 == 3 else None
 
     # Zyhybrid's mode switches (the assembler's encodings with +zyhybrid):
     # the hybrid build decodes them as FENCE.I (cpu_ooo installs the mode at

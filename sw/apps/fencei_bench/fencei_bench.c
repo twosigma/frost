@@ -42,7 +42,7 @@
 #include "../../lib/include/uart.h"
 
 #define REPS 8
-#define MAX_BODY_INSNS 3072 /* 12 KiB of code, below the 16 KiB L1I */
+#define MAX_BODY_INSNS 3072 /* 12 KiB of code, below the 16 KiB default L1I */
 #define DIRTY_WORDS (64 * 1024 / 4)
 
 #define INSN_ADDI_A0_1 0x00150513u /* addi a0, a0, 1 */

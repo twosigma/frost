@@ -295,6 +295,12 @@ module vec_head_stride_span_formal #(
   // ---------------------------------------------------------------------
   // Properties
   // ---------------------------------------------------------------------
+  logic range_seen_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) range_seen_q <= 1'b0;
+    else if (range_valid) range_seen_q <= 1'b1;
+  end
+
   always_ff @(posedge i_clk) begin
     if (!i_rst) begin
       // Descriptors name the elements once each, from element 0. A run's
@@ -319,12 +325,17 @@ module vec_head_stride_span_formal #(
       if (desc_valid && !span) p_run_form : assert (!span_form);
       if (commit_valid && span_form) p_span_retires : assert (span);
       if (commit_valid && !span_form) p_run_complete : assert (next_elem_q == vl_q);
-      // Only a span publishes a range; a load of no elements publishes none.
+      // A successful span publishes its range once before completion. An
+      // empty load publishes invalid segments for the same handshake.
       if (range_valid) begin
         p_published_range :
-        assert (span_form ? (range0 == span_range && !range1.valid) :
-                            (vl_q == 16'd0 && !range0.valid && !range1.valid));
+        assert (!range_seen_q && !faulted_q && !complete.valid &&
+                (span_form ? (range0 == span_range && !range1.valid) :
+                             (vl_q == 16'd0 && !range0.valid && !range1.valid)));
       end
+      if (complete.valid)
+        p_completion_range :
+        assert (range_seen_q == (!complete.exception && (span_form || (vl_q == 16'd0))));
       // A span completes with an exception exactly when its page faults.
       if (complete.valid && span_form) begin
         p_span_fault : assert (complete.exception == (translate_q && page_faults_q));
@@ -332,7 +343,7 @@ module vec_head_stride_span_formal #(
           p_span_cause :
           assert (complete.exc_cause == riscv_pkg::ExcLoadPageFault &&
                   complete.value[63:0] == base_q && !descriptor_q);
-          p_span_vstart : assert (!fault_vstart_valid || fault_vstart == 16'd0);
+          p_span_vstart : assert (fault_vstart_valid && fault_vstart == 16'd0);
         end
       end
       p_one_completion : assert (!(cdb_done && done_q));

@@ -1,0 +1,34 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fixed_packed_w16_bmc]": {
+    "memory_peak_bytes": 9350340608,
+    "memory_source": "local-vector-carry-extension",
+    "observations": [
+      {
+        "seconds": 129.77,
+        "source": "local-vector-packed-fixed",
+        "memory_peak_bytes": 884338688,
+        "memory_source": "local-vector-packed-fixed"
+      },
+      {
+        "seconds": 303.246,
+        "source": "local-vector-packed-512",
+        "memory_peak_bytes": 1791054644,
+        "memory_source": "local-vector-packed-512"
+      },
+      {
+        "memory_peak_bytes": 9350340608,
+        "memory_source": "local-vector-carry-extension",
+        "seconds": 303.246,
+        "source": "local-vector-packed-512"
+      },
+      {
+        "seconds": 320.297,
+        "source": "local-vector-packed-512",
+        "memory_peak_bytes": 1776997172,
+        "memory_source": "local-vector-packed-512"
+      }
+    ],
+    "seconds": 320.297,
+    "source": "local-vector-packed-512"
+  }
+}

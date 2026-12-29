@@ -31,8 +31,10 @@ from cocotb_tests.integration.pbmt import (
     put64,
     retired_pcs,
 )
-from cocotb_tests.integration.test_cpu_top import load, store
+from cocotb_tests.integration.test_coherent_cpu_faults import literal
+from cocotb_tests.integration.test_cpu_top import addi, load, store
 from cocotb_tests.integration.test_platform_dma_reset import _start_dma
+from testrig import atomics, cmo
 
 
 @cocotb.test()
@@ -141,3 +143,84 @@ async def pbmt_alias_loads_share_l2_line(dut: Any, attribute: str) -> None:
     assert ar[0][2:] == (0, 6, 1)  # One 64-byte INCR beat.
     assert requests[0] < fills[0] < reads[0] < replies[0]
     assert any(requests[1] < hit < replies[1] for hit in hits)
+
+
+@cocotb.test()
+@cocotb.parametrize(source=["NC", "IO", "DMA"])
+async def pbmt_and_dma_writes_survive_cbo_inval(dut: Any, source: str) -> None:
+    """Require NC/IO stores and finished coherent DMA writes to survive cbo.inval."""
+    assert int(dut.CACHED_SIZE_BYTES.value) == 1 << 30
+    pa = 0x81000000
+    old_word = 0x0102030405060708
+    dma_base = 0x40020000
+    dma_pattern = 0x55AA1200
+    new_word = (
+        ((dma_pattern + 1) << 32) | dma_pattern
+        if source == "DMA"
+        else 0xA1A2A3A4A5A6A7A8
+    )
+
+    body: list[int] = []
+    if source == "DMA":
+        body += literal(3, dma_base)
+        body += [store(0, 3, 0x08, 2)]  # SRC = 0
+        body += literal(4, pa) + [store(4, 3, 0x0C, 2)]  # DST = pa
+        body += literal(4, 64) + [store(4, 3, 0x10, 2)]  # LEN = 64
+        body += literal(4, 1) + [store(4, 3, 0x14, 2)]  # MODE = FILL
+        body += literal(4, dma_pattern) + [store(4, 3, 0x18, 2)]  # PATTERN
+        body += literal(4, 1) + [store(4, 3, 0x00, 2)]  # CTRL = START
+        body += [
+            load(7, 3, 0x00, 2),
+            atomics.alu_imm("andi", 7, 7, 7).word,
+            addi(8, 0, 2),
+            atomics.branch("bne", 7, 8, -12).word,
+        ]
+    else:
+        body += literal(5, new_word) + [store(5, 10, 0, 3)]
+
+    body += [
+        FENCE_IORW,
+        cmo.cbo("cbo.inval", 10).word,
+        FENCE_IORW,
+        load(6, 10, 0, 3),
+    ]
+    for _ in range(8):
+        body += [store(6, 1, 0, 0), atomics.alu_imm("srli", 6, 6, 8).word]
+    body.append(SPIN)
+
+    # Enable PBMTE and set CBIE=11 so S-mode cbo.inval executes with CBIE=11.
+    menvcfg = (1 << 62) | (3 << 4)
+    image = [(4 * i, word) for i, word in enumerate(enter_supervisor(menvcfg))]
+    image += [(S_PC + 4 * i, word) for i, word in enumerate(body)]
+    ram = await _start_dma(dut, dut.i_clk, image=image, reset_ddr=True)
+    map_page(ram.mem, pa, "PMA" if source == "DMA" else source, base=DDR_BASE)
+    for off in range(0, 64, 8):
+        put64(ram.mem, pa - DDR_BASE + off, old_word)
+
+    reported: list[int] = []
+    for _ in range(12000):
+        await RisingEdge(dut.i_clk)
+        if int(dut.o_uart_wr_en.value):
+            reported.append(int(dut.o_uart_wr_data.value))
+            if len(reported) == 8:
+                break
+    else:
+        raise AssertionError(f"{source}: missing UART reload bytes ({reported=})")
+
+    assert not ram.violations, ram.violations
+    reloaded = int.from_bytes(bytes(reported), "little")
+    assert reloaded == new_word, (
+        f"{source}: cbo.inval lost write: reloaded {reloaded:#x}, expected {new_word:#x}"
+    )
+    backing = bytes(ram.mem[pa - DDR_BASE + i] for i in range(64))
+    if source == "DMA":
+        expected_backing = b"".join(
+            (dma_pattern + i).to_bytes(4, "little") for i in range(16)
+        )
+    else:
+        expected_backing = (
+            new_word.to_bytes(8, "little") + old_word.to_bytes(8, "little") * 7
+        )
+    assert backing == expected_backing, (
+        f"{source}: DDR backing mismatch after cbo.inval: {backing.hex()}"
+    )

@@ -80,8 +80,11 @@ module fp_engine_area_equiv_formal #(
           kill = !PIPE && example == 18 && state == 15;
         end
         19: begin
-          i_rs_issue.op = PIPE ? FCVT_W_D : FSQRT_D;
-          if (PIPE) i_rs_issue.src1_value = 64'h3ff8000000000000;
+          i_rs_issue.op = PIPE ? FCVTMOD_W_D : FSQRT_D;
+          if (PIPE) begin
+            i_rs_issue.rm = 1;
+            i_rs_issue.src1_value = 64'h3ff8000000000000;
+          end
           kill = state == 8;
         end
         5: begin

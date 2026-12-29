@@ -101,6 +101,8 @@ EXPECTED_VERILATOR_G_ARGS = {
 
 EXPECTED_SHARED_VERILATOR_FLAGS = {
     "-f $(ROOT)/hw/rtl/frost.f",
+    "$(ROOT)/hw/sim/ddr_line_monitor.sv",
+    "+define+FROST_DDR_SOC",
     "--assert",
     "+define+FROST_SIM_ASSERTIONS",
     "-Wno-UNOPTFLAT",
@@ -179,6 +181,9 @@ EXPECTED_EXPOSED_SIGNALS = {
     ("public_flat_rw", "frost", "reset_synchronized"),
     ("public_flat_rw", "frost", "reset_div4_synchronizer_shift_register"),
     ("public_flat_rw", "reorder_buffer", "retire_trace_fd"),
+    ("public_flat_rd", "soc_top", "nic_access_q"),
+    ("public_flat_rw", "nic_dma_front", "reset_seen_q"),
+    ("public_flat_rd", "soc_top", "reset_request_soc"),
     # --stats activity counters.
     ("public_flat_rd", "cpu_ooo", "instruction_retired_count"),
     ("public_flat_rd", "cpu_ooo", "commit_branch_retired_count"),
@@ -388,6 +393,11 @@ def parse_cocotb_frost_verilator_flags(makefile_text: str) -> set[str]:
                 if match:
                     flags.update(_group_verilator_tokens(match.group(1)))
                     break
+        elif stripped in (
+            "VERILOG_SOURCES += $(ROOT)/hw/sim/ddr_line_monitor.sv",
+            "COMPILE_ARGS += +define+FROST_DDR_SOC",
+        ):
+            flags.add(stripped.split()[-1])
         elif stripped == "ifeq ($(WAVES),1)":
             in_else = False
             for sub in lines[idx + 1 : idx + 8]:
@@ -730,10 +740,15 @@ def assert_all_live_cocotb_cases_compared(
 
 
 def run_live_cocotb_case(case: NativeCase) -> ParsedRunResult:
-    """Build cleanly and read a fresh Run 1 capture only after a successful exit."""
+    """Use an unseeded reference for the CLI comparison modes."""
     env = dict(os.environ)
     for var in UNSEEDED_COCOTB_STRIP_ENV:
         env.pop(var, None)
+    return _capture_live_cocotb(case, env)
+
+
+def _capture_live_cocotb(case: NativeCase, env: dict[str, str]) -> ParsedRunResult:
+    """Build cleanly and read a fresh Run 1 capture only after a successful exit."""
     env["FROST_COCOTB_MEM_CONFIG"] = case.mem_config
     env.setdefault("NUMBER_OF_CPU_CORES", str(_effective_cpu_count()))
 
@@ -1335,6 +1350,18 @@ endmodule
 // --stats activity signals: two instructions and one branch retire every
 // cycle.
 module cpu_ooo (input logic i_clk);
+  logic dbg_trap_taken_q /* verilator public_flat_rd */ = 1'b0;
+  logic dbg_rob_commit_reg_valid /* verilator public_flat_rd */ = 1'b1;
+  logic dbg_rob_commit_2_reg_valid /* verilator public_flat_rd */ = 1'b1;
+  logic [63:0] dbg_rob_commit_reg_pc /* verilator public_flat_rd */ = 64'h100;
+  logic [63:0] dbg_rob_commit_2_reg_pc /* verilator public_flat_rd */ = 64'h104;
+  // Retire the boot instruction on the second edge after reset.
+  always_ff @(posedge i_clk) begin
+    dbg_rob_commit_reg_pc <= (frost.post_rst_step == 1 ||
+        ($test$plusargs("RESTART_FIRST") && frost.post_rst_step == 6)) ? 0 : 64'h100;
+    dbg_rob_commit_2_reg_pc <= ($test$plusargs("RESTART_SECOND") &&
+        frost.post_rst_step == 12) ? 0 : 64'h104;
+  end
   logic [1:0] instruction_retired_count = 2'd2;
   logic [1:0] commit_branch_retired_count = 2'd1;
   logic [1:0] commit_branch_mispredict_count = 2'd0;
@@ -1349,7 +1376,14 @@ module sub_cpu (input logic i_clk);
   sub_hart hart (.i_clk(i_clk));
 endmodule
 
+module soc_top;
+  wire reset_request_soc = !frost.i_rst_n ||
+      ($test$plusargs("SYSTEM_RESET") && frost.post_rst_step == 4);
+  logic nic_access_q = 1'b0;
+endmodule
+
 module sub_subsystem (input logic i_clk);
+  soc_top soc ();
   sub_cpu cpu (.i_clk(i_clk));
 endmodule
 
@@ -1497,6 +1531,11 @@ module frost (
       end else if (post_rst_step < uart_text.len()) begin
         uart_write_enable_from_cpu <= 1'b1;
         uart_write_data_from_cpu <= uart_text[post_rst_step];
+      end else if ($test$plusargs("LATE_UART") && post_rst_step == 10007) begin
+        uart_write_enable_from_cpu <= 1'b1;
+        uart_write_data_from_cpu <= "X";
+      end else if ($test$plusargs("LATE_ASSERT") && post_rst_step == 10008) begin
+        assert (post_rst_step != 10008) else $error("assertion_at_drain_boundary");
       end else if ($test$plusargs("FINISH_AFTER_UART")) begin
         $finish;
       end else if (post_rst_step < report.len()) begin
@@ -2153,6 +2192,30 @@ def _verify_stop_reasons(binary: Path, mem_dir: Path, work_dir: Path) -> None:
         require(not list(saves.iterdir()), f"{reason} left checkpoint files in {saves}")
         return summary
 
+    # Only one UART verdict. The first replay precedes PASS and the
+    # second-slot replay falls in the verdict observation window.
+    stream = "<<PASS>>"
+    for probe in ("+RESTART_FIRST", "+RESTART_SECOND"):
+        reject_save("program_restart", stream, probe)
+    run("marker", 0, stream, "+RESTART_FIRST", "+SYSTEM_RESET")
+    entry_ckpt = str(work_dir / "entry.ckpt")
+    for cut in ("25", "28"):
+        run(
+            "checkpoint",
+            0,
+            stream,
+            "+RESTART_FIRST",
+            "--stop",
+            "",
+            "--save",
+            entry_ckpt,
+            "--save-at",
+            cut,
+            "--max-cycles",
+            cut,
+        )
+        run("program_restart", 1, stream, "+RESTART_FIRST", "--restore", entry_ckpt)
+
     # The harness writes one byte per cycle, so a drain of one includes the
     # first CR at the measured endpoint and leaves subsequent bytes to observation.
     for tail, drain in (
@@ -2163,6 +2226,8 @@ def _verify_stop_reasons(binary: Path, mem_dir: Path, work_dir: Path) -> None:
         ("\r\r", 1),
         ("\r\r\n", 1),
         ("\r\r\n", 2),
+        ("\r\n\n", 0),
+        ("\r\r\r\n", 0),
     ):
         stream = "<<PASS>>" + tail
         summary = run("marker", 0, stream, "--drain", str(drain))
@@ -2171,6 +2236,40 @@ def _verify_stop_reasons(binary: Path, mem_dir: Path, work_dir: Path) -> None:
         check_completion(
             repr(stream), summary, uart, drain=drain, check=VERDICT_CHECK_CYCLES - drain
         )
+
+    for label in (
+        "ALULAT ",
+        "FA ",
+        "FPLAT ",
+        "LDLAT ",
+        "ok9 ",
+        "vec_uncached_test checks=339 ",
+        "label\t",
+        "label\v",
+        "label\f",
+        "label\x1c",
+    ):
+        run("marker", 0, label + "<<PASS>>\r\n")
+
+    # With an eight-byte PASS, step 8 samples the marker. Step 10008
+    # samples the final drain byte and evaluates assertions on that edge.
+    from native_benchmark_runner import UART_DRAIN_CYCLES
+
+    assert UART_DRAIN_CYCLES == 10_000
+    limit = ("--max-cycles", "11000")
+    window = (*limit, "--drain", str(UART_DRAIN_CYCLES))
+    for flag, reason in (
+        ("+LATE_UART", "invalid_verdict"),
+        ("+LATE_ASSERT", "hdl_error"),
+    ):
+        run("marker", 0, "<<PASS>>", flag, *limit)
+        late = run(reason, 1, "<<PASS>>", flag, *window)
+        assert late["assertions_armed"] is True
+        assert late["cycles"] - late["marker_cycle"] == (
+            10000 if flag == "+LATE_UART" else 9999
+        )
+        if flag == "+LATE_UART":
+            assert capture.read_bytes() == b"<<PASS>>X"
 
     run("capture", 0, "", "--stop", "", "--max-cycles", "10")
     reject_save("timeout", "", "--max-cycles", "10")
@@ -2188,6 +2287,7 @@ def _verify_stop_reasons(binary: Path, mem_dir: Path, work_dir: Path) -> None:
         report[:-1] + "\r\n",
         report.replace("0x1fd7", "0x1fd70"),
         report.replace("<<PASS>>", "embedded<<PASS>>"),
+        report.replace("<<PASS>>", "label <<PASS>>"),
         report.replace("Baremetal", "extra\r\nBaremetal"),
         *invalid_native_reports(report).values(),
     ):
@@ -2195,8 +2295,20 @@ def _verify_stop_reasons(binary: Path, mem_dir: Path, work_dir: Path) -> None:
     run("invalid_verdict", 1, "bogus<<PASS>>")
     run("invalid_verdict", 1, "ERROR!\n<<PASS>>")
     run("invalid_verdict", 1, "<<PASS>>\n<<PASS>>")
+    banner = "\r\r\n=== store-stream benchmark ===\r\r\n"
+    run("marker", 0, banner + "<<PASS>>", "--runs", "2")
+    restart = banner + "FROST_STORE_BENCH cbo_zero l2\r\r\n" + banner
+    reject_save("uart_failure", restart + "<<PASS>>")
+    require(
+        b"<<PASS>>" not in capture.read_bytes(), "runner waited for PASS after restart"
+    )
+    # A diagnostic checkpoint can include the restart before PASS checking begins.
+    replay = str(work_dir / "restart.ckpt")
+    stream = restart + "checks\n<<PASS>>"
+    run("custom_marker", 0, stream, "--stop", "checks", "--save", replay)
+    run("uart_failure", 1, stream, "--restore", replay)
     run("invalid_verdict", 1, "", "+SPLIT_PASS_MARKER")
-    for tail in ("\r\r\nX", "\r \n", "\r\n\n", "\r\r\r\n"):
+    for tail in ("\r\r\nX", "\r \n", " ", "\t", "\nlabel <<PASS>>"):
         reject_save("invalid_verdict", "<<PASS>>" + tail)
     hello = run(
         "marker",
@@ -2716,6 +2828,8 @@ def test_native_makefile_matches_cocotb_toplevel_parameters(tmp_path: Path) -> N
             env=isolated_env,
         )
         stamp_first = stamp.read_text(encoding="utf-8")
+        assert "+define+FROST_DDR_SOC" in stamp_first
+        assert "hw/sim/ddr_line_monitor.sv" in stamp_first
         assert "--assert" in stamp_first
         assert "+define+FROST_SIM_ASSERTIONS" in stamp_first
         assert "-DFROST_NATIVE_ASSERTIONS" in stamp_first
@@ -3828,6 +3942,62 @@ def test_native_makefile_rejects_invalid_compiler(tmp_path: Path) -> None:
         assert "did not preprocess C++" in res.stderr, (probe_fail, res.stderr)
 
 
+def test_live_coremark_capture_uses_planned_cocotb_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise the live parity child's actual environment and consumer selection."""
+    from unittest.mock import patch
+
+    import ci_sim_models
+    import ci_sim_plan
+    from test_run_cocotb import CocotbRunner
+
+    monkeypatch.setenv("FROST_NATIVE_BENCHMARKS", "1")
+    monkeypatch.setenv("FROST_SIM_MODELS", "1")
+    monkeypatch.setenv("FROST_RANDOM_START_SEED", "parent")
+    monkeypatch.delenv("FROST_CALIBRATION_TEST", raising=False)
+    monkeypatch.delenv("FROST_CALIBRATION_TRACE_PATH", raising=False)
+    _, consumers = ci_sim_plan.plan(True, ci_sim_plan.push_vectors(), event="push")
+    plan = consumers["test-native"]["live"]
+    monkeypatch.setattr(ci_sim_models, "STORE", tmp_path)
+    (tmp_path / "selection.json").write_text(json.dumps(plan))
+    case = NATIVE_CASES["coremark_bram"]
+    uart = _sample_coremark_uart(223556)
+
+    def child(
+        command: list[str], *, env: dict[str, str], **kwargs: Any
+    ) -> subprocess.CompletedProcess[bytes]:
+        assert "make clean && ./test_run_cocotb.py coremark" in command[-1]
+        assert env["FROST_NATIVE_BENCHMARKS"] == "1"
+        assert env["FROST_COCOTB_MEM_CONFIG"] == "bram"
+        assert "FROST_RANDOM_START_SEED" not in env
+        capture = Path(env["FROST_NATIVE_CAPTURE"])
+        assert capture.is_dir()
+        with patch.dict(os.environ, env, clear=True):
+            runner = CocotbRunner.for_test(case.app)
+            try:
+                merged = runner.setup_environment()
+                assert not runner.uses_native_benchmark(merged)
+                key = ci_sim_models.group(ci_sim_models.settings("frost", merged))
+                assert key in plan["shared"] or key in plan["local"]
+                assert merged["FROST_NATIVE_CAPTURE"] == str(capture)
+            finally:
+                runner.restore_environment()
+        summary = _sample_summary(case, uart, 333130, 223556)
+        summary.update(
+            app=case.app,
+            mem_config=case.mem_config,
+            image_sha256="c" * 64,
+            program_cycles=333130 - RESET_PREFIX,
+        )
+        (capture / CAPTURE_UART).write_bytes(uart)
+        (capture / CAPTURE_SUMMARY).write_text(json.dumps(summary))
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(subprocess, "run", child)
+    assert run_live_cocotb_case(case).uart == uart
+
+
 @pytest.mark.parametrize("name", ["hello_world_bram", "coremark_ddr"])
 def test_parse_cocotb_capture(tmp_path: Path, name: str) -> None:
     """Use only dedicated CPU bytes and a unique, internally consistent Run 1."""
@@ -3951,6 +4121,10 @@ def test_demo_dockerfile_uses_checked_portable_baseline_build() -> None:
     assert "USER ubuntu" in dockerfile
     assert "COPY hw/sim/sim_assertions.cpp /src/hw/sim/sim_assertions.cpp" in dockerfile
     assert "!hw/sim/sim_assertions.cpp" in dockerignore
+    assert (
+        "COPY hw/sim/ddr_line_monitor.sv /src/hw/sim/ddr_line_monitor.sv" in dockerfile
+    )
+    assert "!hw/sim/ddr_line_monitor.sv" in dockerignore
     assert "hw/sim/native/**" in dockerignore
     assert "frost-native-t" in script_text
     assert "trap 'forward_signal INT 130' INT" in script_text
@@ -4057,6 +4231,63 @@ def test_native_runner_rtl_assertion_finish_and_split_fail(tmp_path: Path) -> No
 
 
 @pytest.mark.slow
+def test_seeded_ddr_coremark_parity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Compare cold starts with the same power-up seed with and without DDR stalls."""
+    import native_benchmark_runner as native
+    from test_run_cocotb import CocotbRunner
+
+    if shutil.which("verilator") is None or not COREMARK_MAIN_C.is_file():
+        pytest.skip("requires Verilator and the CoreMark submodule")
+
+    case = NATIVE_CASES["coremark_ddr"]
+    for key in tuple(os.environ):
+        if key in UNSEEDED_COCOTB_STRIP_ENV or key.startswith(
+            ("DDR_MODEL_", "FROST_DDR_")
+        ):
+            monkeypatch.delenv(key)
+    monkeypatch.delenv("FROST_VERILATOR_EXTRA_ARGS", raising=False)
+    monkeypatch.delenv("FROST_SIM_MODELS", raising=False)
+    monkeypatch.setenv("FROST_COCOTB_MEM_CONFIG", case.mem_config)
+    monkeypatch.setenv("FROST_VERILATOR_THREADS", "1")
+    monkeypatch.setenv("FROST_RANDOM_START_SEED", "startup-check")
+    spec = native.native_model_spec(os.environ)
+    binary, _ = native.build_native_binary(spec, tmp_path)
+
+    for seed in ("startup-check", ""):
+        monkeypatch.setenv("FROST_DDR_MODEL_SEED", seed)
+        reference = _capture_live_cocotb(case, dict(os.environ))
+        # Replay the images that the live child just compiled.
+        images = COREMARK_MAIN_C.parents[1]
+        assert image_hash(images) == reference.image_sha256
+        runner = CocotbRunner.for_test(case.app)
+        try:
+            env = runner.setup_environment()
+            profile = runner._ddr_profile
+        finally:
+            runner.restore_environment()
+        uart = tmp_path / f"{seed or 'default'}.uart"
+        summary = uart.with_suffix(".json")
+        command = native.build_native_run_command(
+            binary,
+            mem_dir=images,
+            threads=1,
+            max_cycles=reference.cycles + COREMARK_CHECK_CYCLES,
+            runs=1,
+            uart_path=uart,
+            summary_path=summary,
+            ddr_profile=profile,
+            env=env,
+            expect_app=case.app,
+        )
+        subprocess.run(command, cwd=tmp_path, env=env, check=True, timeout=1800)
+        result, data = read_summary(summary), uart.read_bytes()
+        assert_program_and_summary_invariants(case, result, data, expected_threads=1)
+        assert_native_matches_cocotb(case.name, result, data, reference)
+
+
+@pytest.mark.slow
 def test_native_exactness_and_checkpoints(tmp_path: Path) -> None:
     """Checked native simulation matches live cocotb runs across BRAM, DDR, and restore."""
     if shutil.which("verilator") is None:
@@ -4152,6 +4383,11 @@ endmodule
 module cpu_ooo (input logic i_clk);
   logic [1:0] now_count;
   logic [1:0] now_branch;
+  logic dbg_trap_taken_q /* verilator public_flat_rd */ = 1'b0;
+  logic dbg_rob_commit_reg_valid /* verilator public_flat_rd */ = 1'b1;
+  logic dbg_rob_commit_2_reg_valid /* verilator public_flat_rd */ = 1'b1;
+  logic [63:0] dbg_rob_commit_reg_pc /* verilator public_flat_rd */ = 64'h100;
+  logic [63:0] dbg_rob_commit_2_reg_pc /* verilator public_flat_rd */ = 64'h104;
   logic [1:0] instruction_retired_count = 2'd0;
   logic [1:0] commit_branch_retired_count = 2'd0;
   logic [1:0] commit_branch_mispredict_count = 2'd0;

@@ -1,8 +1,16 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_shim_pipe_real_cover]": {
-    "seconds": 41.24,
-    "source": "local-current",
+    "seconds": 49.806,
+    "source": "local-scalar-regression-cpu",
     "memory_peak_bytes": 7608331879,
-    "memory_source": "ci-50661477473"
+    "memory_source": "ci-50661477473",
+    "observations": [
+      {
+        "seconds": 41.24,
+        "source": "local-current",
+        "memory_peak_bytes": 7608331879,
+        "memory_source": "ci-50661477473"
+      }
+    ]
   }
 }

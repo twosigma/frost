@@ -1,8 +1,28 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_lane_dead_ff_equiv_general_cover]": {
-    "seconds": 1045.819,
-    "source": "local-fp-area-b5b259d6c5f2",
-    "memory_peak_bytes": 2771687424,
-    "memory_source": "ci-50897768355"
+    "seconds": 328.451,
+    "source": "local-vec-fp-reuse",
+    "memory_peak_bytes": 2185150464,
+    "memory_source": "local-vec-fp-reuse",
+    "observations": [
+      {
+        "seconds": 198.827,
+        "source": "local-vec-fp-transactions",
+        "memory_peak_bytes": 2202439680,
+        "memory_source": "local-vec-fp-transactions"
+      },
+      {
+        "seconds": 1045.819,
+        "source": "local-fp-area-b5b259d6c5f2",
+        "memory_peak_bytes": 2771687424,
+        "memory_source": "ci-50897768355"
+      },
+      {
+        "memory_peak_bytes": 3572695040,
+        "memory_source": "local-vec-lane-returns",
+        "seconds": 1073.99,
+        "source": "local-vec-lane-returns"
+      }
+    ]
   }
 }

@@ -23,6 +23,14 @@ from config import RVY
 from cocotb.handle import Immediate
 
 
+def require_no_response(sample: dict[str, int]) -> None:
+    """No client response may survive a clocked fabric reset."""
+    for client in ("cache", "data", "fetch"):
+        assert not sample[f"{client}_resp_valid"], (
+            f"{client} response while reset is held"
+        )
+
+
 class Bench:
     """Observe each external handshake immediately before its accepting edge."""
 
@@ -126,7 +134,7 @@ class Bench:
         )
         inputs["axi_rlast"] = 1
         await self.step(**inputs)
-        await self.step()
+        require_no_response(await self.step())
         assert (await self.step(rst=0, axi_rst=0))["idle"]
 
 
@@ -669,7 +677,9 @@ async def reset_cancels_buffered_fetch_lane_before_reuse(dut: Any) -> None:
     assert (await b.step(axi_rvalid=1, axi_rid=34, axi_rdata=0x1234 << (offset * 8)))[
         "axi_rready"
     ]
-    await b.step(rst=1, axi_rvalid=0)
+    buffered = await b.step(rst=1, axi_rvalid=0)
+    assert buffered["fetch_resp_valid"]
+    require_no_response(await b.step())
     s = await b.step(rst=0, fetch_valid=1, fetch_id=0, fetch_addr=0x3000)
     assert s["fetch_ready"] and not s["fetch_resp_valid"]
     s = await b.step(fetch_valid=0, axi_rvalid=1, axi_rid=35, axi_rdata=0xBAD)

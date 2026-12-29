@@ -1,36 +1,59 @@
 # Rounded vector FP operand forwarding
 
-Rounded operand forwarding extends the two-lane instruction-overlap executor
-with tagged contexts, ordered reduction adders and registered context conflict
-tracking. It retains the arithmetic units, rounding sequence, two instruction
-owners, VRF ports and tagged return calendar.
+The vector FP executor uses
+[tagged instruction contexts](vector_fp_next.md), ordered reduction adders
+and registered context-conflict tracking. An eligible consumer can read a
+rounded result from the older context's return or writeback path.
+
+## Read-ahead within an instruction
 
 Ordinary streaming instructions starting at element zero capture their first
 operand register group alongside the mask snapshot. The admission read already
 provides those addresses, including the optional VRF output register.
-With the read-ahead option enabled, two lanes, VLEN 256 and registered VRF data, independent elements of eligible
-multi-register operations use rolling snapshots. The penultimate step saves
-the last pair in the lane operand registers and captures the next group.
-The final step of the group extracts the first pair of the next group.
-A fully masked pair advances without a launch. The mask covers the whole
-instruction. Restarted streams and other operations use a separate read and
-capture sequence at register boundaries.
+With the read-ahead option enabled, two or four lanes, VLEN 256 or 512
+and registered VRF data, independent elements of
+eligible multi-register operations use rolling snapshots. For multi-beat
+groups, the penultimate step saves the last beat in the lane operand registers
+and captures the next group, and the final step extracts the first beat of the
+next group. For single-beat groups at VLEN 256 under effective four-wide dispatch
+(`beat_width=4`: 4-lane FP64 FMA/misc and FP32-to-FP64 widening FMA/add/sub/mul),
+`roll_single` reads ahead by three words and extracts each arriving word
+directly; a conversion producing FP64 steps at `beat_width=2` on the two full
+lanes and therefore takes two beats per 256-bit register (`roll_short`). A
+fully masked beat advances without a launch. The mask covers the
+whole instruction. Restarted streams and other operations use a separate read
+and capture sequence at register boundaries.
 
-`FROST_VEC_FP_ROLLING` defaults to `1` on 256-bit vector cores (set it to `0`
-to disable read-ahead). The cocotb runner and synthesis build accept only an
-explicit `0` or `1` when set. Leave the option unset to use the default. The
+`FROST_VEC_FP_ROLLING` defaults to `1` on 256-bit and 512-bit vector cores.
+Set it to `0` to disable the general read-ahead path. On two-lane builds,
+`FROST_VECTOR_BF16_ROLLING` controls the dedicated BF16 reader. The cocotb
+runner and synthesis build accept only an explicit `0` or `1` for
+`FROST_VEC_FP_ROLLING`. Leave the option unset to use the default. The
 production path passes the option through the CPU, unit, split engine and
-executor. On cores without a vector unit or at a VLEN other than 256, the
+executor. On cores without a vector unit or at VLEN 128, the
 default cleanly gates read-ahead off while an explicit `FROST_VEC_FP_ROLLING=1`
 fails elaboration of `cpu_ooo`. The engine requires predecoded overlap and
 registered conflict tracking.
 The option has no effect on dot capability or the five-read, two-write VRF.
 
-A destination word has eight, four or two pairs for FP16, FP32 or FP64.
-With four or eight pairs the first next-word request starts at the mask
-snapshot. Each successful swap requests the following word if present.
-With two pairs the reader requests words one and two at PRE2 and EXTRACT,
-then requests three words ahead at a crossing, always within the group.
+A 256-bit destination word spans 8, 4, or 2 beats at `beat_width=2` (FP16,
+FP32, or FP64, including conversions producing FP64), and 4, 2, or 1 beats at
+effective `beat_width=4` (4-lane FMA/misc).
+At VLEN 512, count elements using the wider of input and output.
+FP16, FP32 and FP64 occupy 16, 8 and 4 beats per word with two active
+lanes or 8, 4 and 2 with four. A four-bit position counts the longest
+word. An eight-bit remaining count covers 128 beats across eight words.
+With four or more beats per word the first next-word request starts at the
+mask snapshot, and each successful swap requests the following word if present.
+Two beats per word (`roll_short`) occur for FP64 at four lanes at VLEN 512.
+At VLEN 256 they occur for FP64 at two lanes or FP32 at four, including
+widening into these formats. The reader requests words one and two
+at PRE2 and EXTRACT, then requests three words ahead at a crossing, always
+within the group.
+For eligible single-beat streams at VLEN 256 (`roll_single`: effective four-wide FP64 or
+FP32-to-FP64 widening, `last_pair == 0`) the reader requests words one, two and
+three at PRE, PRE2 and SNAP, then requests four words ahead at each crossing,
+always within the group.
 A widening source advances on every second destination word. The mask
 stays at v0 and each active bit uses the absolute element index.
 
@@ -43,17 +66,31 @@ enable combines those checks with the current step and the common
 route, row, owner and validity checks. The phase proof checks agreement
 of every copy and every slice enable. Acceptance and reset invalidate
 older tokens. A match one clock earlier gives no
-permission to swap. On mismatch, the old last pair still enters the
-operand registers. The snapshot holds, lookahead tokens clear and the
-next boundary goes through ADDRESS, READ, READ2, CAPTURE and EXTRACT.
-This fresh address also applies to equal widths. A stall on the first
-pair of a two-pair word cancels read-ahead the same way. A stalled
-last pair keeps a completed swap. Both cancellations last until the
-next instruction. Reduction feedback and boundary reads are unchanged.
+permission to swap. On mismatch on a multi-beat word, the old last beat still
+enters the operand registers; on a due `roll_single` step with
+`current_match=0`, the sole old beat is already in the operand registers and
+steps while the next operand sample is discarded on the fresh-address path.
+The snapshot holds, lookahead tokens clear and the next boundary goes through
+ADDRESS, READ, READ2 and CAPTURE (entering STREAM directly when operands are
+ready, or through EXTRACT when needed).
+This fresh address also applies to equal widths. A mismatch disables
+read-ahead until the next instruction.
 
-The producer releases its snapshots on its final step. Its context keeps
-all register reservations and flags until ordered completion, which can
-coincide with the final actual VRF write.
+A stall when a one-beat or two-beat group needs the next word discards
+the outstanding responses. After the stalled group finishes, ADDRESS
+rebuilds the first missing row and starts its tag at that absolute word.
+READ and CAPTURE request further words. A one-beat group also uses READ2.
+All schedules stop advancing when the registered address tag reaches the
+last group. A stalled final beat of a multi-beat group keeps a completed
+swap. Reduction feedback and boundary reads are unchanged.
+
+## Forwarding between instructions
+
+The producer releases its snapshots on its final step. With the sum unit
+enabled, it also releases its source-only reservations when operand
+production finishes. Its context keeps its destination reservations and
+flags until ordered completion, which can coincide with the final actual
+VRF write.
 The completion indication and nonzero flag publication remain registered.
 
 A dependent instruction may enter while a finished producer's results drain
@@ -79,8 +116,8 @@ The older producer has captured all source registers before dependent admission,
 so a younger write cannot destroy an unread older source. Every older beat has
 also reserved its return position. The existing calendar keeps younger returns
 and writes after those older reservations, including writes to the same register.
-Both contexts retain their complete register masks until ordered completion,
-so vector memory, integer work and scalar vector-register reads remain protected.
+Vector memory, integer work and scalar vector-register reads use the
+remaining context reservations.
 An owner may be reused on its final-write/completion edge; its flags are published
 from the old owner before the new owner starts accumulating flags.
 Allocation also requires the current operand producer to have released its
@@ -98,15 +135,15 @@ The executor's `i_valid` is an issue pulse already qualified by `o_ready`, as
 checked by its interface assertion. The FSM selects the prepared or normal
 entry state once for that pulse, including admission beside a final broadcast.
 
-`FROST_VEC_SUM_UNIT` defaults to `1`, running FP32 and FP64 sums in their own
-unit (set it to `0` to fall back to exclusive serial sums). With this option a
-finished producer's context reserves only its destination registers, because
-all its sources have been read. A younger FP instruction or a vector load may
-then write those sources while the sum still adds. Integer, group and crypto
-instructions wait until the FP executor is idle, and one that shares the
-register ports with FP work checks the full register masks saved for that work.
-A same-width sum of one register may also take its elements and its seed from a
-prepared producer's rounded beats. The
+With two or four lanes, the default `FROST_VEC_SUM_UNIT=1` runs FP16, FP32 and FP64
+sums in their own unit. Setting it to `0` selects exclusive serial
+accumulation. A sum releases its source registers once its last operand beat is
+read, so an eligible younger load can write them while it accumulates. Sums with
+an FP32 or FP64 result can overlap younger FP instructions. Same-width FP16
+sums keep exclusive FP context ownership. An eligible same-width FP32 or FP64
+sum of one register can take elements and its seed from a prepared producer's
+rounded beats. Integer, group and crypto operations wait for FP idle, or follow
+the saved register masks when sharing ports. The
 [vector unit notes](../hw/rtl/cpu_and_mem/cpu/vector/README.md) describe this
 option.
 

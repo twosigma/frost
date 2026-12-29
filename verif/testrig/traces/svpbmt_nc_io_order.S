@@ -225,7 +225,7 @@
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
 .4byte 0x022fdfb3 # divu x31, x31, x2
-.4byte 0x01fa4a33 # xor x20, x20, x31 (restore original value with 152-step /3 dependency)
+.4byte 0x01fa4a33 # xor x20, x20, x31 (restore original value after five dependent divides by 3)
 .4byte 0x0142b423 # sd x20, 8(x5) (delayed PMA sd +8)
 .4byte 0x0330000f # fence rw, rw
 .4byte 0x0012a00f # cbo.clean (x5) (clean 64B line via PMA VA)

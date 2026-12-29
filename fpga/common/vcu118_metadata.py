@@ -24,7 +24,13 @@ import json
 from pathlib import Path
 import re
 import struct
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+try:
+    from . import zvvm
+except ImportError:
+    if not TYPE_CHECKING:
+        import zvvm
 
 VCU118_VECTOR_VLENS = (128, 256, 512)
 VCU118_DEFAULT_VECTOR_VLEN = 256
@@ -32,14 +38,22 @@ VCU118_SCALAR_CLOCK_FREQ = 200_000_000
 # The clocks of a scalar build (build.py --cpu-clock-hz): the rated one and the
 # slower MMCM setting.
 VCU118_CPU_CLOCK_HZ_CHOICES = (100_000_000, VCU118_SCALAR_CLOCK_FREQ)
-VCU118_VECTOR_CLOCK_FREQ = 162_500_000
+VCU118_VECTOR_CLOCK_FREQ = int(
+    Path(__file__).resolve().with_name("vcu118_vector_cpu_clock_hz.txt").read_text()
+)
 # The clocks of an RVY build with the vector unit: the vector build's own and
-# the slower MMCM settings. Without RVY the vector build has only its own.
-VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES = (
-    100_000_000,
-    125_000_000,
-    150_000_000,
-    VCU118_VECTOR_CLOCK_FREQ,
+# the supported MMCM settings up to 162.5 MHz. Without RVY the vector build
+# uses VCU118_VECTOR_CLOCK_FREQ only.
+VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES = tuple(
+    sorted(
+        {
+            100_000_000,
+            125_000_000,
+            150_000_000,
+            162_500_000,
+            VCU118_VECTOR_CLOCK_FREQ,
+        }
+    )
 )
 # Whether build.py builds the RVY hybrid design, and the software tools expect
 # it, unless the command line or an image's metadata says otherwise.
@@ -58,7 +72,7 @@ VCU118_NETLIST_CONFIG_NAME = "vcu118_netlist_config.json"
 VCU118_PROGRAMMED_METADATA_NAME = "programmed_bitstream.json"
 VCU118_BITSTREAM_SCHEMA = "vcu118_bitstream_v1"
 VCU118_BITSTREAM_UNKNOWN_SCHEMA = "vcu118_bitstream_unknown_v1"
-VCU118_NETLIST_SCHEMA = "vcu118_netlist_config_v2"
+VCU118_NETLIST_SCHEMA = "vcu118_netlist_config_v3"
 VCU118_GTY_RX_EQ_MODES = ("LPM", "DFE")
 
 _ZVL_EXT_RE = re.compile(r"^zvl(\d+)b$")
@@ -135,6 +149,13 @@ def validate_vcu118_metadata(
             )
     elif vlen != 0:
         raise ValueError(f"VCU118 scalar metadata must have vlen=0, got {vlen}")
+    if schema == VCU118_NETLIST_SCHEMA or "vector_fp_lanes" in data:
+        lanes = data.get("vector_fp_lanes")
+        allowed = {0: (0,), 128: (2,), 256: (2, 4), 512: (2, 4)}[vlen]
+        if type(lanes) is not int or lanes not in allowed:
+            raise ValueError(
+                f"VCU118 vector_fp_lanes must be in {allowed} for VLEN {vlen}"
+            )
     clock = data.get("cpu_clock_hz")
     clocks = (
         VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES if vector else VCU118_CPU_CLOCK_HZ_CHOICES
@@ -187,6 +208,7 @@ def validate_vcu118_metadata(
         gty_rx_eq = data["gty_rx_eq"]
         if not isinstance(gty_rx_eq, str) or gty_rx_eq not in VCU118_GTY_RX_EQ_MODES:
             raise ValueError(f"VCU118 gty_rx_eq must be LPM or DFE, not {gty_rx_eq!r}")
+    zvvm.recorded_switches(data)
     return dict(data)
 
 
@@ -208,6 +230,7 @@ def write_vcu118_netlist_config(
     vector: bool,
     vlen: int,
     cpu_clock_hz: int,
+    vector_fp_lanes: int = 2,
     misaligned_hw: bool,
     perf_counters: int = 0,
     ddr_capacity_log2_bytes: int | None = None,
@@ -225,6 +248,7 @@ def write_vcu118_netlist_config(
         "board": "vcu118",
         "vector": vector,
         "vlen": vlen if vector else 0,
+        "vector_fp_lanes": vector_fp_lanes if vector else 0,
         "cpu_clock_hz": cpu_clock_hz,
         "misaligned_hw": misaligned_hw,
         "perf_counters": perf_counters,
@@ -258,7 +282,9 @@ def write_vcu118_bitstream_metadata(
     vector: bool,
     vlen: int,
     cpu_clock_hz: int,
+    vector_fp_lanes: int = 2,
     gty_rx_eq: str | None = None,
+    fp_switches: Mapping[str, int] | None = None,
     rvy: bool = False,
     rvy_hybrid: bool = False,
 ) -> Path:
@@ -270,8 +296,10 @@ def write_vcu118_bitstream_metadata(
             "board": "vcu118",
             "bitstream": bitstream.name,
             "bitstream_sha256": digest,
+            **({"fp_switches": dict(fp_switches)} if fp_switches is not None else {}),
             "vector": vector,
             "vlen": vlen if vector else 0,
+            "vector_fp_lanes": vector_fp_lanes if vector else 0,
             "cpu_clock_hz": cpu_clock_hz,
             **({"gty_rx_eq": gty_rx_eq} if gty_rx_eq is not None else {}),
             **_rvy_fields(rvy, rvy_hybrid),
@@ -397,6 +425,11 @@ def _record_board_bitstream_state(state_path: Path, bitstream: Path) -> Path:
                 "bitstream_sha256": actual_sha,
                 "vector": metadata["vector"],
                 "vlen": metadata["vlen"],
+                **(
+                    {"vector_fp_lanes": metadata["vector_fp_lanes"]}
+                    if "vector_fp_lanes" in metadata
+                    else {}
+                ),
                 "cpu_clock_hz": metadata.get("cpu_clock_hz"),
                 **_rvy_fields(
                     metadata.get("rvy", False), metadata.get("rvy_hybrid", False)
@@ -674,6 +707,8 @@ def verify_dtb_vector_properties(
     expected_vector: bool | None,
     expected_vlen: int,
     source: str,
+    matrix: zvvm.Profile | None = None,
+    zvvm_policy: bool | None = None,
 ) -> dict[str, set[str]]:
     """Validate hart 0's vector configuration and return per-property ISA tokens."""
     try:
@@ -706,7 +741,13 @@ def verify_dtb_vector_properties(
                     f"{source}: DTB {label} advertises VLEN {max_zvl}, "
                     f"expected VLEN {expected_vlen}"
                 )
-    return {label: set(tokens) for label, tokens in properties.items()}
+    result = {label: set(tokens) for label, tokens in properties.items()}
+    if matrix is None:
+        matrix = zvvm.Profile.from_env(
+            {}, expected_vector, expected_vlen if expected_vector else 256
+        )
+    matrix.check_isa(result, source, zvvm_policy)
+    return result
 
 
 def verify_dtb_vector_config(
@@ -715,6 +756,8 @@ def verify_dtb_vector_config(
     expected_vector: bool | None,
     expected_vlen: int,
     source: str,
+    matrix: zvvm.Profile | None = None,
+    zvvm_policy: bool | None = None,
 ) -> set[str]:
     """Validate hart 0's vector configuration and return its advertised extensions."""
     properties = verify_dtb_vector_properties(
@@ -722,6 +765,8 @@ def verify_dtb_vector_config(
         expected_vector=expected_vector,
         expected_vlen=expected_vlen,
         source=source,
+        matrix=matrix,
+        zvvm_policy=zvvm_policy,
     )
     return {token for tokens in properties.values() for token in tokens}
 

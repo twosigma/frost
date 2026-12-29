@@ -29,7 +29,10 @@ async def _reset(dut: Any) -> None:
     dut.i_dst_rst.value = 1
     dut.i_src_valid.value = 0
     dut.i_dst_ready.value = 0
-    await Timer(250, unit="ns")
+    await Timer(1, unit="ns")
+    assert not dut.o_dst_valid.value, "destination offered data during reset"
+    await Timer(249, unit="ns")
+    assert not dut.o_src_ready.value, "source offered ready during reset"
     await FallingEdge(dut.i_src_clk)
     dut.i_src_rst.value = 0
     await FallingEdge(dut.i_dst_clk)
@@ -102,6 +105,12 @@ async def snapshots(dut: Any) -> None:
         assert int(dut.o_src_ready.value)
         await FallingEdge(dut.i_src_clk)
         assert not int(dut.o_src_ready.value)
+        if not dut.o_dst_valid.value:
+            await with_timeout(RisingEdge(dut.o_dst_valid), 250, "ns")
+        await FallingEdge(dut.i_dst_clk)
+        assert dut.o_dst_valid.value and not dut.i_dst_ready.value
+        assert int(dut.o_dst_data.value) == 0xDEADBEEF
+        # Check that reset masks the stalled word before the next rising edge.
         await _reset(dut)
         await _transfer(dut, 50, index + 10)
         a.cancel()

@@ -49,6 +49,7 @@ import json
 import os
 import random
 import re
+import select
 import shlex
 import shutil
 import signal
@@ -63,6 +64,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
+
+import suite_guard
 
 from coverage_report import record_run
 
@@ -219,6 +222,99 @@ def free_ports() -> tuple[int, int]:
         return sail.getsockname()[1], frost.getsockname()[1]
 
 
+DII_TEST_TIMEOUT_S = 60
+
+
+def _process_tree_holds_socket(proc: Path, sockets: set[str]) -> bool:
+    """Look for a socket in the launched process or a wrapper's child."""
+    pending = [proc]
+    while pending:
+        current = pending.pop()
+        try:
+            for descriptor in (current / "fd").iterdir():
+                try:
+                    if os.readlink(descriptor) in sockets:
+                        return True
+                except FileNotFoundError:
+                    continue
+            for task in (current / "task").iterdir():
+                try:
+                    children = (task / "children").read_text().split()
+                except FileNotFoundError:
+                    continue
+                pending.extend(proc.parent / child for child in children)
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+    return False
+
+
+def wait_for_sail_listener(process: subprocess.Popen[Any], port: int) -> None:
+    """Wait for the selected Sail process to listen without connecting to it."""
+    proc = Path("/proc") / str(process.pid)
+    deadline = time.monotonic() + DII_TEST_TIMEOUT_S
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise RuntimeError(
+                f"Sail exited with status {process.returncode} before listening"
+            )
+        sockets: set[str] = set()
+        try:
+            for table in ("tcp", "tcp6"):
+                path = proc / "net" / table
+                if path.exists():
+                    for row in path.read_text().splitlines()[1:]:
+                        fields = row.split()
+                        if (
+                            fields[3] == "0A"
+                            and int(fields[1].rsplit(":", 1)[1], 16) == port
+                        ):
+                            sockets.add(f"socket:[{fields[9]}]")
+            if sockets and _process_tree_holds_socket(proc, sockets):
+                return
+        except (FileNotFoundError, ProcessLookupError):
+            pass
+        time.sleep(0.01)
+    raise TimeoutError(f"Sail did not listen on RVFI-DII port {port}")
+
+
+def test_sail_listener_wait_follows_a_wrapper_without_using_its_connection() -> None:
+    """A Python stand-in accepts one connection from the eventual client."""
+    listener = (
+        "import socket\n"
+        "with socket.socket() as server:\n"
+        "    server.bind(('127.0.0.1', 0))\n"
+        "    print(server.getsockname()[1], flush=True)\n"
+        "    server.listen(1)\n"
+        "    server.settimeout(10)\n"
+        "    peer, _ = server.accept()\n"
+        "    with peer:\n"
+        "        peer.sendall(b'ready')\n"
+    )
+    wrapper = "import subprocess, sys; raise SystemExit(subprocess.call(sys.argv[1:]))"
+    process = subprocess.Popen(
+        [sys.executable, "-c", wrapper, sys.executable, "-c", listener],
+        start_new_session=True,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert process.stdout is not None
+        assert select.select([process.stdout], [], [], 10)[0], (
+            "listener never bound a port"
+        )
+        port = int(process.stdout.readline())
+        wait_for_sail_listener(process, port)
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as peer:
+            assert peer.recv(5, socket.MSG_WAITALL) == b"ready"
+        assert process.wait(timeout=10) == 0
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait(timeout=10)
+        if process.stdout is not None:
+            process.stdout.close()
+
+
 def tool_path(name: str, environment_variable: str) -> str:
     """Return a tool's path from the environment or PATH."""
     return os.environ.get(environment_variable, name)
@@ -356,7 +452,14 @@ def simulator_config(
     """Return the RVFI-DII elaboration selected for the Sail comparison."""
     base_config = TEST_REGISTRY["rvfi_dii"]
     vector_args = (
-        ("-GVECTOR=1", f"-GVLEN={vlen}", "-GVECTOR_ADVERTISE=1") if vlen else ()
+        (
+            "-GVECTOR=1",
+            f"-GVLEN={vlen}",
+            "-GVECTOR_ADVERTISE=1",
+            *suite_guard.BASE_RVV_ARGS,
+        )
+        if vlen
+        else ()
     )
     wfi_args = (
         (f"-DFROST_RVFI_DII_WFI_TIMEOUT={wfi_timeout_cycles}",)
@@ -1312,8 +1415,8 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         type=int,
         choices=vector.VECTOR_LENGTHS,
         help="build FROST with the vector unit at this vector length and give "
-        "Sail the same (needed to replay vector traces with --trace or "
-        "--trace-dir)",
+        "Sail the same. Set this for vector replays with --trace or --trace-dir "
+        "unless --production-pma supplies VLEN 256",
     )
     parser.add_argument(
         "--seed",
@@ -1409,7 +1512,7 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
 @pytest.mark.cocotb
 @pytest.mark.slow
 def test_testrig_saved_traces() -> None:
-    """Replay the saved counterexamples on FROST and Sail."""
+    """Replay saved counterexamples and directed traces on FROST and Sail."""
     for name, variable in (
         ("sail_riscv_sim", "FROST_SAIL_RISCV_SIM"),
         ("QCVEngine", "FROST_QCVENGINE"),

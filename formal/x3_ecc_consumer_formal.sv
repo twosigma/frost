@@ -24,7 +24,7 @@ module x3_ecc_consumer_formal (
     awready,
     wready,
     respond,
-    error,
+    input logic [1:0] resp,
     input logic inject_ce,
     inject_ue,
     clear,
@@ -47,7 +47,7 @@ module x3_ecc_consumer_formal (
   wire bv = applied && respond;
   wire [31:0] rdata = offset == 8 ? 1 : offset == 0 ? 32'(status) :
       offset == 12 ? 32'(cnt) : capture;
-  wire [1:0] resp = {error, 1'b0};
+  wire error = resp != 2'b00;
 
   x3_ecc_consumer dut (
       .i_clk(clk),
@@ -220,5 +220,11 @@ module x3_ecc_consumer_formal (
     cover (have_w && !have_aw && consumer);
     cover (started && $past(terminal && consumer && !rst) && ue && mmio == 0);
     cover (poll && !ce && baseline == 1 && saved == 1);
+    // A successful terminal response can be held and then cancelled
+    // before it reaches the consumer. No poll pulse may escape.
+    c_cancel_held :
+    cover (started && $past(
+        terminal && !failed && consumer && !rst
+    ) && terminal && cancel && !consumer && !poll);
   end
 endmodule

@@ -1349,9 +1349,8 @@
           "bram/m",
           "ddr/m"
         ],
-        "reference": "none",
-        "outcome": "EXCLUDED",
-        "reason": "Signature contains a link-dependent pointer that differs between the two link maps",
+        "reference": "x3",
+        "outcome": "PASS",
         "sources": [
           "rv64i_m/Zcmop/src/c.mop.1-01.S",
           "rv64i_m/Zcmop/src/c.mop.11-01.S",
@@ -1422,7 +1421,7 @@
         ],
         "reference": "none",
         "outcome": "EXCLUDED",
-        "reason": "Outside the special-value, rounding and conversion selection",
+        "reason": "Additional binary and fused operands outside the Zfh selection",
         "sources": [
           "rv32i_m/Zfh/src/fadd_b10-01.S",
           "rv32i_m/Zfh/src/fadd_b11-01.S",
@@ -1433,14 +1432,6 @@
           "rv32i_m/Zfh/src/fadd_b5-01.S",
           "rv32i_m/Zfh/src/fadd_b7-01.S",
           "rv32i_m/Zfh/src/fadd_b8-01.S",
-          "rv32i_m/Zfh/src/fcvt.w.h_b22-01.S",
-          "rv32i_m/Zfh/src/fcvt.w.h_b23-01.S",
-          "rv32i_m/Zfh/src/fcvt.w.h_b27-01.S",
-          "rv32i_m/Zfh/src/fcvt.w.h_b28-01.S",
-          "rv32i_m/Zfh/src/fcvt.wu.h_b22-01.S",
-          "rv32i_m/Zfh/src/fcvt.wu.h_b23-01.S",
-          "rv32i_m/Zfh/src/fcvt.wu.h_b27-01.S",
-          "rv32i_m/Zfh/src/fcvt.wu.h_b28-01.S",
           "rv32i_m/Zfh/src/fdiv_b2-01.S",
           "rv32i_m/Zfh/src/fdiv_b20-01.S",
           "rv32i_m/Zfh/src/fdiv_b21-01.S",
@@ -1626,12 +1617,6 @@
           "rv32i_m/Zfh/src/fnmsub_b6-01.S",
           "rv32i_m/Zfh/src/fnmsub_b7-01.S",
           "rv32i_m/Zfh/src/fnmsub_b8-01.S",
-          "rv32i_m/Zfh/src/fsqrt_b2-01.S",
-          "rv32i_m/Zfh/src/fsqrt_b3-01.S",
-          "rv32i_m/Zfh/src/fsqrt_b4-01.S",
-          "rv32i_m/Zfh/src/fsqrt_b5-01.S",
-          "rv32i_m/Zfh/src/fsqrt_b7-01.S",
-          "rv32i_m/Zfh/src/fsqrt_b8-01.S",
           "rv32i_m/Zfh/src/fsub_b10-01.S",
           "rv32i_m/Zfh/src/fsub_b11-01.S",
           "rv32i_m/Zfh/src/fsub_b12-01.S",
@@ -1640,15 +1625,7 @@
           "rv32i_m/Zfh/src/fsub_b4-01.S",
           "rv32i_m/Zfh/src/fsub_b5-01.S",
           "rv32i_m/Zfh/src/fsub_b7-01.S",
-          "rv32i_m/Zfh/src/fsub_b8-01.S",
-          "rv64i_m/Zfh/src/fcvt.l.h_b22-01.S",
-          "rv64i_m/Zfh/src/fcvt.l.h_b23-01.S",
-          "rv64i_m/Zfh/src/fcvt.l.h_b27-01.S",
-          "rv64i_m/Zfh/src/fcvt.l.h_b28-01.S",
-          "rv64i_m/Zfh/src/fcvt.lu.h_b22-01.S",
-          "rv64i_m/Zfh/src/fcvt.lu.h_b23-01.S",
-          "rv64i_m/Zfh/src/fcvt.lu.h_b27-01.S",
-          "rv64i_m/Zfh/src/fcvt.lu.h_b28-01.S"
+          "rv32i_m/Zfh/src/fsub_b8-01.S"
         ]
       },
       {
@@ -1695,10 +1672,18 @@
           "rv32i_m/Zfh/src/fcvt.s.h_b28-01.S",
           "rv32i_m/Zfh/src/fcvt.s.h_b29-01.S",
           "rv32i_m/Zfh/src/fcvt.w.h_b1-01.S",
+          "rv32i_m/Zfh/src/fcvt.w.h_b22-01.S",
+          "rv32i_m/Zfh/src/fcvt.w.h_b23-01.S",
           "rv32i_m/Zfh/src/fcvt.w.h_b24-01.S",
+          "rv32i_m/Zfh/src/fcvt.w.h_b27-01.S",
+          "rv32i_m/Zfh/src/fcvt.w.h_b28-01.S",
           "rv32i_m/Zfh/src/fcvt.w.h_b29-01.S",
           "rv32i_m/Zfh/src/fcvt.wu.h_b1-01.S",
+          "rv32i_m/Zfh/src/fcvt.wu.h_b22-01.S",
+          "rv32i_m/Zfh/src/fcvt.wu.h_b23-01.S",
           "rv32i_m/Zfh/src/fcvt.wu.h_b24-01.S",
+          "rv32i_m/Zfh/src/fcvt.wu.h_b27-01.S",
+          "rv32i_m/Zfh/src/fcvt.wu.h_b28-01.S",
           "rv32i_m/Zfh/src/fcvt.wu.h_b29-01.S",
           "rv32i_m/Zfh/src/fdiv_b1-01.S",
           "rv32i_m/Zfh/src/fdiv_b3-01.S",
@@ -1728,7 +1713,13 @@
           "rv32i_m/Zfh/src/fsgnjx_b1-01.S",
           "rv32i_m/Zfh/src/fsh-align-01.S",
           "rv32i_m/Zfh/src/fsqrt_b1-01.S",
+          "rv32i_m/Zfh/src/fsqrt_b2-01.S",
           "rv32i_m/Zfh/src/fsqrt_b20-01.S",
+          "rv32i_m/Zfh/src/fsqrt_b3-01.S",
+          "rv32i_m/Zfh/src/fsqrt_b4-01.S",
+          "rv32i_m/Zfh/src/fsqrt_b5-01.S",
+          "rv32i_m/Zfh/src/fsqrt_b7-01.S",
+          "rv32i_m/Zfh/src/fsqrt_b8-01.S",
           "rv32i_m/Zfh/src/fsqrt_b9-01.S",
           "rv32i_m/Zfh/src/fsub_b1-01.S",
           "rv32i_m/Zfh/src/fsub_b3-01.S",
@@ -1737,10 +1728,18 @@
           "rv64i_m/Zfh/src/fcvt.h.lu_b25-01.S",
           "rv64i_m/Zfh/src/fcvt.h.lu_b26-01.S",
           "rv64i_m/Zfh/src/fcvt.l.h_b1-01.S",
+          "rv64i_m/Zfh/src/fcvt.l.h_b22-01.S",
+          "rv64i_m/Zfh/src/fcvt.l.h_b23-01.S",
           "rv64i_m/Zfh/src/fcvt.l.h_b24-01.S",
+          "rv64i_m/Zfh/src/fcvt.l.h_b27-01.S",
+          "rv64i_m/Zfh/src/fcvt.l.h_b28-01.S",
           "rv64i_m/Zfh/src/fcvt.l.h_b29-01.S",
           "rv64i_m/Zfh/src/fcvt.lu.h_b1-01.S",
+          "rv64i_m/Zfh/src/fcvt.lu.h_b22-01.S",
+          "rv64i_m/Zfh/src/fcvt.lu.h_b23-01.S",
           "rv64i_m/Zfh/src/fcvt.lu.h_b24-01.S",
+          "rv64i_m/Zfh/src/fcvt.lu.h_b27-01.S",
+          "rv64i_m/Zfh/src/fcvt.lu.h_b28-01.S",
           "rv64i_m/Zfh/src/fcvt.lu.h_b29-01.S"
         ]
       },
@@ -3392,178 +3391,6 @@
         ],
         "reference": "none",
         "outcome": "EXCLUDED",
-        "reason": "Bare MPRV requires physical PMA and access-fault expectations",
-        "sources": [
-          "rv64i_m/vm_sv39/src/vm_mprv_bare_mode.S"
-        ]
-      },
-      {
-        "family": "vm_sv39",
-        "profiles": [
-          "ddr/m"
-        ],
-        "reference": "none",
-        "outcome": "EXCLUDED",
-        "reason": "Global mappings need an ASID-aware translation oracle",
-        "sources": [
-          "rv64i_m/vm_sv39/src/vm_res_global_pte_S_mode.S",
-          "rv64i_m/vm_sv39/src/vm_res_global_pte_U_mode.S"
-        ]
-      },
-      {
-        "family": "vm_sv39",
-        "profiles": [
-          "ddr/m"
-        ],
-        "reference": "none",
-        "outcome": "EXCLUDED",
-        "reason": "MPRV plus SUM with a U page needs a mixed-mode return and data oracle",
-        "sources": [
-          "rv64i_m/vm_sv39/src/vm_mprv_U_set_sum_set_S_mode.S"
-        ]
-      },
-      {
-        "family": "vm_sv39",
-        "profiles": [
-          "ddr/m"
-        ],
-        "reference": "none",
-        "outcome": "EXCLUDED",
-        "reason": "MPRV with SUM clear requires restoring MPP after each fault before retry",
-        "sources": [
-          "rv64i_m/vm_sv39/src/vm_mprv_U_set_sum_unset_S_mode.S"
-        ]
-      },
-      {
-        "family": "vm_sv39",
-        "profiles": [
-          "ddr/m"
-        ],
-        "reference": "none",
-        "outcome": "EXCLUDED",
-        "reason": "Misaligned superpage placement is outside the naturally aligned leaf adapter",
-        "sources": [
-          "rv64i_m/vm_sv39/src/vm_misaligned_S_mode.S",
-          "rv64i_m/vm_sv39/src/vm_misaligned_U_mode.S"
-        ]
-      },
-      {
-        "family": "vm_sv39",
-        "profiles": [
-          "ddr/m"
-        ],
-        "reference": "none",
-        "outcome": "EXCLUDED",
-        "reason": "N is implemented by Svnapot on X3 and cannot be treated as universally reserved",
-        "sources": [
-          "rv64i_m/vm_sv39/src/vm_reserved_svnapot_S_mode.S"
-        ]
-      },
-      {
-        "family": "vm_sv39",
-        "profiles": [
-          "ddr/m"
-        ],
-        "reference": "none",
-        "outcome": "EXCLUDED",
-        "reason": "PBMT is implemented on X3 and requires an explicit PBMTE setting",
-        "sources": [
-          "rv64i_m/vm_sv39/src/vm_reserved_svpbmt_S_mode.S"
-        ]
-      },
-      {
-        "family": "vm_sv39",
-        "profiles": [
-          "ddr/m"
-        ],
-        "reference": "none",
-        "outcome": "EXCLUDED",
-        "reason": "Requires a reviewed Svade fault and retry sequence for each permission combination",
-        "sources": [
-          "rv64i_m/vm_sv39/src/vm_A_and_D_S_mode.S",
-          "rv64i_m/vm_sv39/src/vm_A_and_D_U_mode.S"
-        ]
-      },
-      {
-        "family": "vm_sv39",
-        "profiles": [
-          "ddr/m"
-        ],
-        "reference": "none",
-        "outcome": "EXCLUDED",
-        "reason": "SUM over supervisor pages needs the supervisor fetch permission matrix",
-        "sources": [
-          "rv64i_m/vm_sv39/src/vm_sum_set_U_bit_unset_S_mode.S"
-        ]
-      },
-      {
-        "family": "vm_sv39",
-        "profiles": [
-          "ddr/m"
-        ],
-        "reference": "none",
-        "outcome": "EXCLUDED",
-        "reason": "Supervisor pages from U mode require distinct code and data privilege mappings",
-        "sources": [
-          "rv64i_m/vm_sv39/src/vm_spage_access_U_mode.S"
-        ]
-      },
-      {
-        "family": "vm_sv39",
-        "profiles": [
-          "ddr/m"
-        ],
-        "reference": "none",
-        "outcome": "EXCLUDED",
-        "reason": "The final byte and final executable word use different data and fetch offsets",
-        "sources": [
-          "rv64i_m/vm_sv39/src/vm_VA_all_ones_S_mode.S"
-        ]
-      },
-      {
-        "family": "vm_sv39",
-        "profiles": [
-          "ddr/m"
-        ],
-        "reference": "none",
-        "outcome": "EXCLUDED",
-        "reason": "The RSW software-bit permutations need a separate access matrix",
-        "sources": [
-          "rv64i_m/vm_sv39/src/vm_reserved_rsw_pte_S_mode.S",
-          "rv64i_m/vm_sv39/src/vm_reserved_rsw_pte_U_mode.S"
-        ]
-      },
-      {
-        "family": "vm_sv39",
-        "profiles": [
-          "ddr/m"
-        ],
-        "reference": "none",
-        "outcome": "EXCLUDED",
-        "reason": "The reserved-field matrix requires target-specific PTE bit masks",
-        "sources": [
-          "rv64i_m/vm_sv39/src/vm_pte_reserved_field_S_mode.S"
-        ]
-      },
-      {
-        "family": "vm_sv39",
-        "profiles": [
-          "ddr/m"
-        ],
-        "reference": "none",
-        "outcome": "EXCLUDED",
-        "reason": "VA zero requires a separate mapping and target data layout",
-        "sources": [
-          "rv64i_m/vm_sv39/src/vm_VA_all_zeros_S_mode.S"
-        ]
-      },
-      {
-        "family": "vm_sv39",
-        "profiles": [
-          "ddr/m"
-        ],
-        "reference": "none",
-        "outcome": "EXCLUDED",
         "reason": "X3 fixes supervisor endianness to little endian",
         "sources": [
           "rv64i_m/vm_sv39/src/vm_mstatus_sbe_set_S_mode.S"
@@ -3589,21 +3416,39 @@
         "reference": "x3",
         "outcome": "PASS",
         "sources": [
+          "rv64i_m/vm_sv39/src/vm_A_and_D_S_mode.S",
+          "rv64i_m/vm_sv39/src/vm_A_and_D_U_mode.S",
+          "rv64i_m/vm_sv39/src/vm_VA_all_ones_S_mode.S",
+          "rv64i_m/vm_sv39/src/vm_VA_all_zeros_S_mode.S",
           "rv64i_m/vm_sv39/src/vm_canonical_S_mode.S",
           "rv64i_m/vm_sv39/src/vm_canonical_U_mode.S",
           "rv64i_m/vm_sv39/src/vm_invalid_pte_S_mode.S",
           "rv64i_m/vm_sv39/src/vm_invalid_pte_U_mode.S",
+          "rv64i_m/vm_sv39/src/vm_misaligned_S_mode.S",
+          "rv64i_m/vm_sv39/src/vm_misaligned_U_mode.S",
           "rv64i_m/vm_sv39/src/vm_mprv_S_mode.S",
           "rv64i_m/vm_sv39/src/vm_mprv_U_mode.S",
+          "rv64i_m/vm_sv39/src/vm_mprv_U_set_sum_set_S_mode.S",
+          "rv64i_m/vm_sv39/src/vm_mprv_U_set_sum_unset_S_mode.S",
+          "rv64i_m/vm_sv39/src/vm_mprv_bare_mode.S",
           "rv64i_m/vm_sv39/src/vm_mstatus_tvm_test.S",
           "rv64i_m/vm_sv39/src/vm_mxr_S_mode.S",
           "rv64i_m/vm_sv39/src/vm_mxr_U_mode.S",
           "rv64i_m/vm_sv39/src/vm_nleaf_pte_level0_S_mode.S",
           "rv64i_m/vm_sv39/src/vm_nleaf_pte_level0_U_mode.S",
+          "rv64i_m/vm_sv39/src/vm_pte_reserved_field_S_mode.S",
+          "rv64i_m/vm_sv39/src/vm_res_global_pte_S_mode.S",
+          "rv64i_m/vm_sv39/src/vm_res_global_pte_U_mode.S",
+          "rv64i_m/vm_sv39/src/vm_reserved_rsw_pte_S_mode.S",
+          "rv64i_m/vm_sv39/src/vm_reserved_rsw_pte_U_mode.S",
           "rv64i_m/vm_sv39/src/vm_reserved_rwx_pte_S_mode.S",
           "rv64i_m/vm_sv39/src/vm_reserved_rwx_pte_U_mode.S",
+          "rv64i_m/vm_sv39/src/vm_reserved_svnapot_S_mode.S",
+          "rv64i_m/vm_sv39/src/vm_reserved_svpbmt_S_mode.S",
           "rv64i_m/vm_sv39/src/vm_satp_access_tests.S",
+          "rv64i_m/vm_sv39/src/vm_spage_access_U_mode.S",
           "rv64i_m/vm_sv39/src/vm_sum_set_S_mode.S",
+          "rv64i_m/vm_sv39/src/vm_sum_set_U_bit_unset_S_mode.S",
           "rv64i_m/vm_sv39/src/vm_sum_unset_S_mode.S"
         ]
       },

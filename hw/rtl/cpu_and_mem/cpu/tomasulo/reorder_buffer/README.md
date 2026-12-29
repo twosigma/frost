@@ -89,6 +89,14 @@ order, which retirement and checkpoint age comparisons rely on. Slot 2
 allocates only with slot 1, and only when two entries are free
 (`full_for_2`). Allocation is gated off in flush cycles.
 
+The flip-flops that hold the instruction class for retirement use one
+write enable per entry. Consecutive tags have opposite parity, even when
+the second tag wraps to zero. The low bit of the tail therefore selects
+which slot supplies the even entries and which supplies the odd ones.
+Each entry accepts slot 1 at the tail or slot 2 at the next tag, subject
+to the same allocation and flush checks as the metadata RAM. A valid bit
+qualifies each entry, so the class bits need no reset.
+
 Dispatch stalls on registered full flags (`o_full`, `o_full_for_2`, and the
 `full` field of each allocation response). They count this cycle's
 allocations but not its retirements, so they err toward stalling; on a flush
@@ -102,7 +110,14 @@ slot 2 only with slot 1 and never while `full_for_2` is set.
 Scalar legality and the dispatch vector fault are reduced separately and joined
 at the allocation edge. The exception bit and cause still update together, with
 the existing CDB and replay priorities. `rob_alloc_legality` compares both slots
-against the original combined predicate with arbitrary allocation and CSR inputs.
+with a combined reference that enumerates the RV64 CSR map independently
+of the RTL decoder and package addresses. It checks all 4,096 addresses
+with and without the vector unit and accepts arbitrary allocation inputs
+and resolved CSR gates. The CSR file determines the gate values.
+
+Privileged ISA 1.13 reserves accesses to nonexistent CSRs. FROST takes
+an illegal-instruction exception in every mode, including for RV32
+counter high halves and the unused machine counter address `0xB01`.
 
 The ROB decides at allocation whether an instruction is illegal and records
 it as an exception with cause `ExcIllegalInstr`. The check covers privilege
@@ -131,13 +146,10 @@ Debug Mode transitions flush younger work, and hardware never sets
 A normal CDB completion leaves an allocation-time fault in place, while an
 exceptional one sets the exception and replaces the cause. ID marks F/D
 instructions illegal while `mstatus.FS` is Off, so no FP load or store
-reaches the memory pipeline and takes a memory fault. The only exceptional
-completion that can reach an entry with an allocation-time fault and name a
-different cause is an instruction fetch fault, which the privileged spec
-ranks above illegal-instruction: the fetch-fault pseudo-op carries the
-faulting fetch's bytes, and they can decode as, say, an access to a CSR that
-does not exist. Exceptional completions set the exception bit and cause only
-while the entry is valid, so a stale write for a recycled tag cannot
+reaches the memory pipeline and takes a memory fault. ID decodes a fetch
+fault as a NOP while preserving the fault and PC, so the raw instruction
+bytes cannot create a CSR access. Exceptional completions set the exception
+bit and cause only while the entry is valid, so a stale write for a recycled tag cannot
 overwrite the cause of the entry allocated there in the same cycle.
 
 ## Completion
@@ -298,11 +310,17 @@ them, so blocked cycles in those states still count.
 
 ### CSRs
 
-Entering CSR_EXEC raises `o_csr_start`; cpu_ooo returns `i_csr_done` a cycle
-later, and an ordinary CSR retires then. The CSR file reads and writes the
-register in the next cycle, from the registered commit bus, while cpu_ooo
-holds retirement; the read value reaches the destination register a cycle
-after that.
+Entering CSR_EXEC raises `o_csr_start`. Once any relevant vector effects
+have cleared, cpu_ooo returns `i_csr_done` on the next cycle. An ordinary
+CSR retires on that pulse if retirement is permitted. Otherwise the
+serializer returns to IDLE and retries if the same head survives. Only a
+successful retirement puts the access on the registered commit bus.
+The CSR file performs the access the next cycle while cpu_ooo holds
+retirement. A nonzero destination register receives the read value a
+cycle later. Even with `rd=x0`, a write takes its operand from the commit
+packet's `value` field. An immediate operand is zero-extended. For CSRRS and
+CSRRC, dispatch clears `csr_op[1:0]` when `rs1=x0`. A nonzero register
+number preserves the operation even if the register holds zero.
 
 A CSR that may change address translation needs everything after it
 refetched. The ROB classifies these conservatively at allocation: any `satp`
@@ -316,14 +334,15 @@ recovery ends in a full flush, which empties the store queue.
 
 FENCE, FENCE.I, and SFENCE.VMA wait at the head for committed stores to
 drain. FENCE.I and SFENCE.VMA then hold FENCE_I_SYNC, asserting
-`o_fence_i_sync_req` until the caches return `i_fence_i_sync_done`. By then
-the committed stores have been installed, instruction-copy writes have
-completed, and the L1I has invalidated. Refills probe L1D through the home,
-so code fetched after the fence sees the stores before it. For SFENCE.VMA,
-`o_sfence_window` is high for exactly the same cycles, and the wrapper turns
-it into the TLB and page-table-walker invalidate. The drain and the
-invalidate together order PTE stores before later page-table walks; see
-[Ordering page-table stores](../../README.md#ordering-page-table-stores).
+`o_fence_i_sync_req` until `i_fence_i_sync_done` and retirement permission
+coincide. By then the committed stores have been installed, instruction-copy
+writes have completed, and the L1I has invalidated. Refills probe L1D through
+the home, so code fetched after the fence sees the stores before it.
+
+For SFENCE.VMA, `o_sfence_window` is high for exactly the same cycles.
+The wrapper uses it to invalidate the TLB and page-table walker. The drain
+and the invalidate together order PTE stores before later page-table walks.
+See [Ordering page-table stores](../../README.md#ordering-page-table-stores).
 
 An SFENCE.VMA also carries its rs1 and rs2 values. With `SfenceOperands` set
 (`tomasulo_wrapper` does), the MEM_RS holds the instruction until both
@@ -367,13 +386,18 @@ could rise only on entry would never rise then, leaving the FSM stuck. The
 trap unit redirects to `mepc`, `sepc`, or `dpc`, and its full flush, which
 arrives with `i_mret_done`, clears the ROB, xRET included.
 
-WFI waits for any pending interrupt, even with global interrupts masked.
-If retirement is blocked, the serializer remembers the wake across holds
-and younger branch recovery. Retirement consumes the wake and a full
-flush discards it. For an interrupt or halt that takes over a waiting
-WFI, cpu_ooo saves PC+4 and counts one retirement. By design, a WFI
-behind a retiring store still seeds the resume PC with PC+4 while the
-store drains and counts as retired on entry. A second WFI exposed by
+WFI always traps in U. In S with `mstatus.TW` set it traps immediately,
+even with an interrupt pending. TW leaves M execution unchanged.
+Any pending interrupt can wake a legal WFI, even if disabled or delegated.
+In WFI_WAIT the serializer remembers a wake across retirement holds
+and younger branch recovery. It ignores a pulse that ends while the
+instruction is still held in IDLE. Retirement consumes the wake and a
+full flush discards it.
+
+For an interrupt or halt that takes over a waiting WFI, cpu_ooo saves
+PC+4 and counts one retirement. A WFI behind a retiring store still
+seeds the resume PC with PC+4 while the store drains and counts as
+retired on entry. A second WFI exposed by
 the retirement of a waking WFI cannot advance that PC or count during
 the same interrupt hold.
 
@@ -434,7 +458,12 @@ tags, destinations, results, FP flags and branch outcomes across both slots.
 
 The `reorder_buffer` cocotb bench covers allocation, completion, branch
 resolution, two-wide commit, serialization (including translation CSRs),
-allocation-time faults, flushes, and tag reuse. Random traffic checks both
+allocation-time faults, flushes, and tag reuse. It checks the CSR address,
+operation and write operand after a blocked acknowledgement and retry,
+including writes with `rd=x0`. At the tag wrap it checks
+a load page fault on either lane beside a successful head, the trap
+payload until it is taken or reset, wrong-path cancellation after a
+redirect and both registered commit packets. Random traffic checks both
 retirement slots against the model in order, including PCs and results,
 and compares the live entries and pointers after a partial flush.
 The `reorder_buffer` formal

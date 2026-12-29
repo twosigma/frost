@@ -63,6 +63,7 @@ module frost_hart #(
     parameter int unsigned LINE_CLIENT_IDS = VECTOR ? coherence_pkg::HartLineIds : 2,
     // A second port can update Normal RAM while the hart is running.
     parameter bit NORMAL_MEMORY_WRITER = 1'b0,
+    parameter int unsigned VECTOR_FP_LANES = (VLEN >= 256) ? 4 : 2,
     // Instruction, walker and line-client requests use 32-byte lines.
     localparam int unsigned L1LineBytes = 32,
     localparam int unsigned LineIdBits = 4,
@@ -428,6 +429,7 @@ module frost_hart #(
       .PERF_COUNTERS(PERF_COUNTERS),
       .VECTOR(VECTOR),
       .VLEN(VLEN),
+      .VECTOR_FP_LANES(VECTOR_FP_LANES),
       .VECTOR_ADVERTISE(VECTOR_ADVERTISE),
       .MISALIGNED_HW(MISALIGNED_HW),
       .L0_CACHE_DEPTH(L0_CACHE_DEPTH),
@@ -677,8 +679,9 @@ module frost_hart #(
   // (instruction_valid needs the live owner); otherwise the registered
   // reload would sample the following PC and discard the request F0 just
   // launched. During the reload, suppress any held response from the
-  // previous ask. An F1 window owed by a single provider keeps that owner
-  // and retires on its reply (instruction_f1_bypass); see frost_fetch_owner.
+  // previous ask. An F1 window launched under a single owner keeps that
+  // owner and retires on its reply (instruction_f1_bypass); see
+  // frost_fetch_owner.
   logic [1:0] provider_ctl_q, provider_btb_q;
   logic split_retarget_q;
   frost_fetch_owner u_fetch_owner (
@@ -1263,10 +1266,69 @@ module frost_hart #(
     end
   end
 `ifndef FORMAL
-  // An F1 window owed by a single provider keeps that provider as the owner
-  // until it replies or a redirect cancels the window. The provider keeps
-  // its owed request meanwhile, so the wait is bounded by the memory
-  // latency; count it so a lost request fails at once instead of stalling.
+  // The five remaining core-level facts assumed alongside p_split_hint_exact
+  // by formal/fetch_owner_lead.sv, checked on the exact signals the proof uses.
+  wire sim_lead_any_rst = cpu_inst.if_stage_inst.i_pipeline_ctrl.reset || (|rst_leaf) ||
+      cpu_inst.if_stage_inst.u_immu.i_rst;
+  wire sim_lead_ctx = cpu_inst.if_stage_inst.u_immu.invalidate_ctx ||
+      cpu_inst.if_stage_inst.u_immu.i_full_flush;
+  wire sim_lead_active = cpu_inst.if_stage_inst.u_immu.i_active;
+  wire sim_lead_priv_u = cpu_inst.if_stage_inst.u_immu.i_priv_u;
+  wire sim_lead_redirect = cpu_inst.if_stage_inst.any_redirect;
+  wire sim_lead_pc_redirect = cpu_inst.if_stage_inst.pc_update_en &&
+      (|cpu_inst.if_stage_inst.npc_sel[4:1]);
+  wire sim_lead_fatal = |fetch_fatal_q;
+  logic sim_lead_ctx_prev_q, sim_lead_redirect_prev_q, sim_lead_pc_redirect_prev_q;
+  logic sim_lead_active_prev_q, sim_lead_priv_prev_q, sim_lead_live_prev_q;
+  always_ff @(posedge i_clk) begin
+    if (sim_lead_any_rst) begin
+      sim_lead_ctx_prev_q <= 1'b0;
+      sim_lead_redirect_prev_q <= 1'b0;
+      sim_lead_pc_redirect_prev_q <= 1'b0;
+      sim_lead_active_prev_q <= 1'b0;
+      sim_lead_priv_prev_q <= 1'b0;
+      sim_lead_live_prev_q <= 1'b0;
+    end else begin
+      sim_lead_ctx_prev_q <= sim_lead_ctx;
+      sim_lead_redirect_prev_q <= sim_lead_redirect;
+      sim_lead_pc_redirect_prev_q <= sim_lead_pc_redirect;
+      sim_lead_active_prev_q <= sim_lead_active;
+      sim_lead_priv_prev_q <= sim_lead_priv_u;
+      sim_lead_live_prev_q <= check_reset_seen_q;
+    end
+  end
+  always @(posedge i_clk) begin
+    if (check_reset_seen_q && !sim_lead_any_rst) begin
+      if (sim_lead_live_prev_q) begin
+        p_lead_context_ends_with_redirect :
+        assert (!(sim_lead_ctx_prev_q && !sim_lead_ctx) || sim_lead_pc_redirect ||
+                sim_lead_pc_redirect_prev_q)
+        else $error("frost_hart: TLB context invalidation ended without a PC redirect");
+        p_lead_mode_moves_with_redirect :
+        assert ((sim_lead_priv_prev_q == sim_lead_priv_u &&
+                 sim_lead_active_prev_q == sim_lead_active) || sim_lead_pc_redirect)
+        else $error("frost_hart: privilege or translation mode changed without a PC redirect");
+        p_lead_redirect_reaches_pc :
+        assert (!(sim_lead_redirect_prev_q && !sim_lead_pc_redirect_prev_q) || sim_lead_redirect)
+        else $error("frost_hart: fetch redirect dropped before reaching PC");
+      end
+      p_lead_debug_fetch_is_bare :
+      assert (!debug_fetch_invalidate || !sim_lead_active || sim_lead_pc_redirect ||
+              sim_lead_pc_redirect_prev_q)
+      else $error("frost_hart: debug fetch invalidation with active translation outside redirect");
+    end
+    if (check_reset_seen_q) begin
+      p_lead_fatal_sticky :
+      assert (!sim_lead_fatal || sim_lead_any_rst || i_fatal_error)
+      else $error("frost_hart: tile fatal stop cleared without reset");
+    end
+  end
+  // An F1 window launched under a single owner keeps that provider as the
+  // owner until it replies or a redirect cancels the window; the provider
+  // keeps its owed request meanwhile. A window launched under a split owner
+  // follows the live selection until a reply arrives or a redirect cancels
+  // it. Either way the wait is bounded by the memory latency; count it so a
+  // lost request fails at once instead of stalling.
   localparam int unsigned FetchOwnerWaitLimit = 1 << 16;
   int unsigned sim_owner_wait_q;
   always_ff @(posedge i_clk) begin

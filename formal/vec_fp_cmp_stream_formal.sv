@@ -14,7 +14,7 @@
  *    limitations under the License.
  */
 
-// Exact 4-cycle misc-lane model for streamed 2-lane FP compares.
+// Four-cycle misc-lane model for streamed two-lane FP compares.
 // Models quiet vs signaling NaN semantics, swap_ab ordering, and 4-cycle fixed
 // latency using a compact 4-bit element payload:
 // bit[3]=is_nan, bit[2]=is_snan, bits[1:0]=ordered magnitude.
@@ -87,6 +87,59 @@ module vec_fp_lane #(
 endmodule
 
 // verilog_lint: waive module-filename
+module vec_fp_fma_lite_lane #(
+    parameter bit EXECUTOR_ONLY = 1'b0
+) (
+    input logic i_clk,
+    i_rst,
+    i_valid,
+    input logic [2:0] i_kind,
+    input logic [3:0] i_op,
+    input logic [1:0] i_aw,
+    i_bw,
+    i_dw,
+    input logic [2:0] i_rm,
+    input logic i_neg_prod,
+    i_neg_add,
+    input logic [63:0] i_a,
+    i_b,
+    i_c,
+    output logic o_ready,
+    o_ready_next,
+    o_valid,
+    output logic [4:0] o_latency,
+    output logic [63:0] o_result,
+    output logic [4:0] o_flags
+);
+  vec_fp_lane #(
+      .EXECUTOR_ONLY(EXECUTOR_ONLY)
+  ) u_impl (
+      .i_clk,
+      .i_rst,
+      .i_valid,
+      .i_kind,
+      .i_op,
+      .i_aw,
+      .i_bw,
+      .i_dw,
+      .i_rm,
+      .i_signed(1'b0),
+      .i_neg_prod,
+      .i_neg_add,
+      .i_a,
+      .i_b,
+      .i_c,
+      .o_pmu_normalize(),
+      .o_ready,
+      .o_ready_next,
+      .o_valid,
+      .o_latency,
+      .o_result,
+      .o_flags
+  );
+endmodule
+
+// verilog_lint: waive module-filename
 module vec_ordered_sum (
     input logic i_clk,
     i_rst,
@@ -105,10 +158,9 @@ module vec_ordered_sum (
   assign o_flags  = 5'd0;
 endmodule
 
-// Prove exact mask-bit accumulation, vmfne inversion on active elements only,
-// operand swap for vmfgt.vf/vmfge.vf, undisturbed prestart/masked/tail bits,
-// active-only NV fflags, single VRF write, and bounded completion across all
-// six FP compare opcodes (.vv and .vf) and SEW=16/32/64 at VLEN=128.
+// At VLEN 128 check mask bits, operand swap, flags and completion for
+// one compare using the four-bit model above. BMC covers 26 frames.
+// The 28-frame witnesses use the same bounds on vl and vstart.
 // verilog_lint: waive module-filename
 module vec_fp_cmp_stream_formal (
     input logic clk,

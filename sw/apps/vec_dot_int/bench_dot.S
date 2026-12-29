@@ -19,9 +19,9 @@
     .globl  dot_i32_vwmacc_seeded
     .type   dot_i32_vwmacc_seeded, @function
 dot_i32_vwmacc_seeded:
-    vsetvli t0, zero, e64, m2, ta, ma
-    vle64.v v4, (a4)
+    vsetvli t0, zero, e64, m8, ta, ma
+    vle64.v v16, (a4)
     vmv.s.x v31, t0
-    vsetvli zero, a3, e64, m2, tu, ma
+    vsetvli zero, a3, e64, m8, tu, ma
     tail    dot_i32_rvv_vwmacc
     .size   dot_i32_vwmacc_seeded, . - dot_i32_vwmacc_seeded

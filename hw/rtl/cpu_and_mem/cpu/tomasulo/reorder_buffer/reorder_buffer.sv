@@ -490,8 +490,8 @@ module reorder_buffer #(
 `endif
   endfunction
 
-  // CSR existence map. An access to an address outside this set raises
-  // illegal-instruction at every privilege, as the privileged spec requires.
+  // Privileged ISA 1.13 reserves accesses outside the CSR map. FROST
+  // raises illegal-instruction at every privilege for those accesses.
   // OpenSBI probes optional CSRs by catching that trap, so reading
   // unimplemented CSRs as zero would advertise missing features.
   // senvcfg implements FIOM, CBIE, CBCFE, CBZE and PMM, and the
@@ -557,11 +557,11 @@ module reorder_buffer #(
     endcase
   endfunction
 
-  // The privileged spec requires unimplemented CSRs to trap in every mode,
-  // including RV32-only counter high halves (0xC80-0xC82, 0xB80, 0xB82).
-  // Zicsr also forbids write-intending accesses to read-only CSRs
-  // (addr[11:10] == 2'b11).
-  // Vector CSRs, present only with the vector unit.
+  // The vector unit supplies all seven vector CSRs when enabled.
+  // Without it, they trap like the RV32-only counter high halves.
+  // Each of vl, vtype and vlenb also has a read-only address.
+  // csr_static_illegal checks the read-only encoding for every CSR
+  // on any access with write intent, even for a zero operand.
   function automatic logic csr_is_vector(input logic [11:0] addr);
     csr_is_vector = VECTOR && ((addr == riscv_pkg::CsrVstart) || (addr == riscv_pkg::CsrVxsat) ||
         (addr == riscv_pkg::CsrVxrm) || (addr == riscv_pkg::CsrVcsr) ||
@@ -1034,23 +1034,38 @@ module reorder_buffer #(
   // RAM and rob_done update. Branches, serial ops and exceptions keep their
   // branch-update, serializer or trap paths. Plain stores have no bypass.
   // The downstream commit gate already applies i_flush_all.
-  logic head_cdb_match;
-  logic head_cdb_match_l2;  // lane-1 hits the head
   logic head_cdb_bypass;
   logic head_next_cdb_match;
   logic head_next_cdb_match_l2;  // lane-1 hits head+1
   logic head_next_cdb_bypass;
 
-  // Distinct CDB tags allow at most one match per head. The private match
-  // tags must equal the shared tags.
-  assign head_cdb_match = i_cdb_write.valid && (i_cdb_match_tag == head_idx);
-  assign head_cdb_match_l2 = i_cdb_write_2.valid && (i_cdb_match_tag_2 == head_idx);
-  // Per-lane selects forward payloads; completion combines successful matches
-  // separately. The control equations also hold if both lanes match.
+  // Split each head comparison into two parallel six-input terms for a
+  // five-bit tag. The upper two bits share a term with valid and exception.
+  // Both slices must be nonempty, so ReorderBufferTagWidth must be at least two.
+  localparam int unsigned HeadTagSplit = (ReorderBufferTagWidth + 1) / 2;
+  (* keep = "true" *) logic head_match_low, head_match_low_2;
+  (* keep = "true" *) logic head_success_high, head_success_high_2;
+  assign head_match_low = i_cdb_match_tag[HeadTagSplit-1:0] == head_idx[HeadTagSplit-1:0];
+  assign head_match_low_2 = i_cdb_match_tag_2[HeadTagSplit-1:0] == head_idx[HeadTagSplit-1:0];
+  assign head_success_high = i_cdb_write.valid && !i_cdb_write.exception &&
+      i_cdb_match_tag[ReorderBufferTagWidth-1:HeadTagSplit] ==
+          head_idx[ReorderBufferTagWidth-1:HeadTagSplit];
+  assign head_success_high_2 = i_cdb_write_2.valid && !i_cdb_write_2.exception &&
+      i_cdb_match_tag_2[ReorderBufferTagWidth-1:HeadTagSplit] ==
+          head_idx[ReorderBufferTagWidth-1:HeadTagSplit];
+
+  // A successful match on either lane completes a bypass-eligible head.
+  logic head_success_l1, head_success_l2;
+  logic head_successful_cdb;
+  assign head_success_l1 = head_match_low && head_success_high;
+  assign head_success_l2 = head_match_low_2 && head_success_high_2;
+  assign head_successful_cdb = head_success_l1 || head_success_l2;
+
+  // Payload forwarding preserves lane 0 priority.
   logic head_cdb_bypass_l1;
   logic head_cdb_bypass_l2;
-  assign head_cdb_bypass_l1 = head_cdb_match && !i_cdb_write.exception && head_f_cdb_bypass_ok;
-  assign head_cdb_bypass_l2 = head_cdb_match_l2 && !i_cdb_write_2.exception && head_f_cdb_bypass_ok;
+  assign head_cdb_bypass_l1 = head_success_l1 && head_f_cdb_bypass_ok;
+  assign head_cdb_bypass_l2 = head_success_l2 && head_f_cdb_bypass_ok;
   assign head_cdb_bypass = head_cdb_bypass_l1 || head_cdb_bypass_l2;
 
   assign head_next_cdb_match = i_cdb_write.valid && (i_cdb_match_tag == head_next_idx);
@@ -1065,10 +1080,6 @@ module reorder_buffer #(
 
   logic head_done_eff;
   logic head_next_done_eff;
-  // Combine successful CDB matches before qualifying the head class.
-  (* keep = "true" *)logic head_successful_cdb;
-  assign head_successful_cdb = (head_cdb_match && !i_cdb_write.exception) ||
-      (head_cdb_match_l2 && !i_cdb_write_2.exception);
   assign head_done_eff = head_done || (head_f_cdb_bypass_ok && head_successful_cdb);
   assign head_next_done_eff = head_next_done || head_next_cdb_bypass;
 
@@ -1283,82 +1294,103 @@ module reorder_buffer #(
 
   // Write class FFs alongside metadata at allocation. rob_valid qualifies
   // all uses, so the class bits need no reset or flush clear.
-  always_ff @(posedge i_clk) begin
-    if (alloc_en_control) begin
-      rob_f_store_like[tail_idx] <= i_alloc_req.is_store || i_alloc_req.is_fp_store ||
-                                    i_alloc_req.is_sc;
-      rob_f_is_branch[tail_idx] <= i_alloc_req.is_branch;
-      rob_f_has_checkpoint[tail_idx] <= alloc_has_checkpoint_data;
-      rob_f_is_csr[tail_idx] <= i_alloc_req.is_csr;
-      rob_f_is_fence[tail_idx] <= i_alloc_req.is_fence;
-      rob_f_is_fence_i[tail_idx] <= i_alloc_req.is_fence_i;
-      rob_f_is_wfi[tail_idx] <= i_alloc_req.is_wfi;
-      rob_f_is_mret[tail_idx] <= i_alloc_req.is_mret;
-      rob_f_is_amo[tail_idx] <= i_alloc_req.is_amo;
-      rob_f_is_lr[tail_idx] <= i_alloc_req.is_lr;
-      rob_f_perf_wait_int[tail_idx] <=
-          !(i_alloc_req.is_branch || i_alloc_req.is_amo || i_alloc_req.is_lr ||
-            i_alloc_req.is_store || i_alloc_req.is_fp_store || i_alloc_req.is_sc) &&
-          (i_alloc_req.rs_type == riscv_pkg::RS_INT);
-      rob_f_perf_wait_mem_load[tail_idx] <=
-          !(i_alloc_req.is_branch || i_alloc_req.is_amo || i_alloc_req.is_lr ||
-            i_alloc_req.is_store || i_alloc_req.is_fp_store || i_alloc_req.is_sc) &&
-          (i_alloc_req.rs_type == riscv_pkg::RS_MEM);
-      rob_f_cdb_bypass_ok[tail_idx] <=
-          !(i_alloc_req.is_branch || i_alloc_req.is_csr || i_alloc_req.is_fence ||
-            i_alloc_req.is_fence_i || i_alloc_req.is_wfi || i_alloc_req.is_mret);
-      rob_f_ok_2wide_static[tail_idx] <=
-          !(i_alloc_req.is_csr || i_alloc_req.is_fence || i_alloc_req.is_fence_i ||
-            i_alloc_req.is_wfi || i_alloc_req.is_mret || i_alloc_req.is_amo ||
-            i_alloc_req.is_lr || i_alloc_req.is_sc || i_alloc_req.is_vcfg ||
-            i_alloc_req.is_varith);
-      rob_f_is_sret[tail_idx] <= i_alloc_req.is_sret;
-      rob_f_is_vcfg[tail_idx] <= i_alloc_req.is_vcfg;
-      rob_f_is_dret[tail_idx] <= i_alloc_req.is_dret;
-      rob_f_is_sfence[tail_idx] <= i_alloc_req.is_sfence_vma;
-      rob_f_csr_may_change_translation[tail_idx] <= i_alloc_req.is_csr &&
-          ((i_alloc_req.csr_addr == riscv_pkg::CsrSatp) ||
-           (i_alloc_req.csr_write_intent &&
-            ((i_alloc_req.csr_addr == riscv_pkg::CsrMstatus) ||
-             (i_alloc_req.csr_addr == riscv_pkg::CsrSstatus))));
-    end
-    if (alloc_en_2_control) begin
-      rob_f_store_like[tail_idx_2] <= i_alloc_req_2.is_store || i_alloc_req_2.is_fp_store ||
-                                      i_alloc_req_2.is_sc;
-      rob_f_is_branch[tail_idx_2] <= i_alloc_req_2.is_branch;
-      rob_f_has_checkpoint[tail_idx_2] <= alloc_has_checkpoint_data_2;
-      rob_f_is_csr[tail_idx_2] <= i_alloc_req_2.is_csr;
-      rob_f_is_fence[tail_idx_2] <= i_alloc_req_2.is_fence;
-      rob_f_is_fence_i[tail_idx_2] <= i_alloc_req_2.is_fence_i;
-      rob_f_is_wfi[tail_idx_2] <= i_alloc_req_2.is_wfi;
-      rob_f_is_mret[tail_idx_2] <= i_alloc_req_2.is_mret;
-      rob_f_is_amo[tail_idx_2] <= i_alloc_req_2.is_amo;
-      rob_f_is_lr[tail_idx_2] <= i_alloc_req_2.is_lr;
-      rob_f_perf_wait_int[tail_idx_2] <=
-          !(i_alloc_req_2.is_branch || i_alloc_req_2.is_amo || i_alloc_req_2.is_lr ||
-            i_alloc_req_2.is_store || i_alloc_req_2.is_fp_store || i_alloc_req_2.is_sc) &&
-          (i_alloc_req_2.rs_type == riscv_pkg::RS_INT);
-      rob_f_perf_wait_mem_load[tail_idx_2] <=
-          !(i_alloc_req_2.is_branch || i_alloc_req_2.is_amo || i_alloc_req_2.is_lr ||
-            i_alloc_req_2.is_store || i_alloc_req_2.is_fp_store || i_alloc_req_2.is_sc) &&
-          (i_alloc_req_2.rs_type == riscv_pkg::RS_MEM);
-      rob_f_cdb_bypass_ok[tail_idx_2] <=
-          !(i_alloc_req_2.is_branch || i_alloc_req_2.is_csr || i_alloc_req_2.is_fence ||
-            i_alloc_req_2.is_fence_i || i_alloc_req_2.is_wfi || i_alloc_req_2.is_mret);
-      rob_f_ok_2wide_static[tail_idx_2] <=
-          !(i_alloc_req_2.is_csr || i_alloc_req_2.is_fence || i_alloc_req_2.is_fence_i ||
-            i_alloc_req_2.is_wfi || i_alloc_req_2.is_mret || i_alloc_req_2.is_amo ||
-            i_alloc_req_2.is_lr || i_alloc_req_2.is_sc || i_alloc_req_2.is_vcfg ||
-            i_alloc_req_2.is_varith);
-      rob_f_is_sret[tail_idx_2] <= i_alloc_req_2.is_sret;
-      rob_f_is_vcfg[tail_idx_2] <= i_alloc_req_2.is_vcfg;
-      rob_f_is_dret[tail_idx_2] <= i_alloc_req_2.is_dret;
-      rob_f_is_sfence[tail_idx_2] <= i_alloc_req_2.is_sfence_vma;
-      rob_f_csr_may_change_translation[tail_idx_2] <= i_alloc_req_2.is_csr &&
-          ((i_alloc_req_2.csr_addr == riscv_pkg::CsrSatp) ||
-           (i_alloc_req_2.csr_write_intent &&
-            ((i_alloc_req_2.csr_addr == riscv_pkg::CsrMstatus) ||
-             (i_alloc_req_2.csr_addr == riscv_pkg::CsrSstatus))));
+  typedef struct packed {
+    logic store_like;
+    logic is_branch;
+    logic has_checkpoint;
+    logic is_csr;
+    logic is_fence;
+    logic is_fence_i;
+    logic is_wfi;
+    logic is_mret;
+    logic is_amo;
+    logic is_lr;
+    logic perf_wait_int;
+    logic perf_wait_mem_load;
+    logic cdb_bypass_ok;
+    logic ok_2wide_static;
+    logic is_sret;
+    logic is_vcfg;
+    logic is_dret;
+    logic is_sfence;
+    logic csr_may_change_translation;
+  } alloc_flags_t;
+
+  function automatic alloc_flags_t allocation_flags(input riscv_pkg::reorder_buffer_alloc_req_t req,
+                                                      input logic checkpoint);
+    alloc_flags_t result;
+    result.store_like = req.is_store || req.is_fp_store || req.is_sc;
+    result.is_branch = req.is_branch;
+    result.has_checkpoint = checkpoint;
+    result.is_csr = req.is_csr;
+    result.is_fence = req.is_fence;
+    result.is_fence_i = req.is_fence_i;
+    result.is_wfi = req.is_wfi;
+    result.is_mret = req.is_mret;
+    result.is_amo = req.is_amo;
+    result.is_lr = req.is_lr;
+    result.perf_wait_int = !(req.is_branch || req.is_amo || req.is_lr || req.is_store ||
+        req.is_fp_store || req.is_sc) && (req.rs_type == riscv_pkg::RS_INT);
+    result.perf_wait_mem_load = !(req.is_branch || req.is_amo || req.is_lr || req.is_store ||
+        req.is_fp_store || req.is_sc) && (req.rs_type == riscv_pkg::RS_MEM);
+    result.cdb_bypass_ok = !(req.is_branch || req.is_csr || req.is_fence || req.is_fence_i ||
+        req.is_wfi || req.is_mret);
+    result.ok_2wide_static = !(req.is_csr || req.is_fence || req.is_fence_i || req.is_wfi ||
+        req.is_mret || req.is_amo || req.is_lr || req.is_sc || req.is_vcfg || req.is_varith);
+    result.is_sret = req.is_sret;
+    result.is_vcfg = req.is_vcfg;
+    result.is_dret = req.is_dret;
+    result.is_sfence = req.is_sfence_vma;
+    result.csr_may_change_translation = req.is_csr &&
+        ((req.csr_addr == riscv_pkg::CsrSatp) ||
+         (req.csr_write_intent &&
+          ((req.csr_addr == riscv_pkg::CsrMstatus) ||
+           (req.csr_addr == riscv_pkg::CsrSstatus))));
+    allocation_flags = result;
+  endfunction
+
+  // Consecutive tags have opposite parity, including across wraparound.
+  // Select the data with the tail low bit while dispatch checks resources.
+  // Only the per-row enable needs to wait for the allocation valids.
+  alloc_flags_t slot1_flags, slot2_flags, even_flags, odd_flags;
+  assign slot1_flags = allocation_flags(i_alloc_req, alloc_has_checkpoint_data);
+  assign slot2_flags = allocation_flags(i_alloc_req_2, alloc_has_checkpoint_data_2);
+  assign even_flags = tail_idx[0] ? slot2_flags : slot1_flags;
+  assign odd_flags = tail_idx[0] ? slot1_flags : slot2_flags;
+
+  (* keep = "true" *) logic [ReorderBufferDepth-1:0] flag_tail_match;
+  for (genvar entry = 0; entry < ReorderBufferDepth; entry++) begin : gen_flag_write
+    localparam int unsigned Prev = (entry + ReorderBufferDepth - 1) % ReorderBufferDepth;
+    assign flag_tail_match[entry] = tail_idx == ReorderBufferTagWidth'(entry);
+    alloc_flags_t data;
+    assign data = (entry % 2 == 0) ? even_flags : odd_flags;
+    // The two capacity checks already include flush. Both valids,
+    // two capacity checks and two tail matches fit one LUT6.
+    (* keep = "true" *) logic write_flags;
+    assign write_flags = i_alloc_req.alloc_valid && ((alloc_gate && flag_tail_match[entry]) ||
+        (i_alloc_req_2.alloc_valid && alloc_gate_2 && flag_tail_match[Prev]));
+    always_ff @(posedge i_clk) begin
+      if (write_flags) begin
+        rob_f_store_like[entry] <= data.store_like;
+        rob_f_is_branch[entry] <= data.is_branch;
+        rob_f_has_checkpoint[entry] <= data.has_checkpoint;
+        rob_f_is_csr[entry] <= data.is_csr;
+        rob_f_is_fence[entry] <= data.is_fence;
+        rob_f_is_fence_i[entry] <= data.is_fence_i;
+        rob_f_is_wfi[entry] <= data.is_wfi;
+        rob_f_is_mret[entry] <= data.is_mret;
+        rob_f_is_amo[entry] <= data.is_amo;
+        rob_f_is_lr[entry] <= data.is_lr;
+        rob_f_perf_wait_int[entry] <= data.perf_wait_int;
+        rob_f_perf_wait_mem_load[entry] <= data.perf_wait_mem_load;
+        rob_f_cdb_bypass_ok[entry] <= data.cdb_bypass_ok;
+        rob_f_ok_2wide_static[entry] <= data.ok_2wide_static;
+        rob_f_is_sret[entry] <= data.is_sret;
+        rob_f_is_vcfg[entry] <= data.is_vcfg;
+        rob_f_is_dret[entry] <= data.is_dret;
+        rob_f_is_sfence[entry] <= data.is_sfence;
+        rob_f_csr_may_change_translation[entry] <= data.csr_may_change_translation;
+      end
     end
   end
 
@@ -4364,6 +4396,37 @@ always @(posedge i_clk)
                            i_cdb_write_2.tag == $past(tail_idx, 2));
   end
 
+`ifdef ROB_REPLAY_LINK_COVER
+// A completed JALR x1,0(x2) waits at the head. On release, a live
+// second writer competes for the two lanes. Match the actual link
+// broadcast to the same head and to the value accepted at retirement.
+wire f71_held_link = f71_run && head_valid && head_is_branch && head_is_jalr &&
+    !head_is_compressed && head_insn_bits == 32'h0001_00e7 && head_dest_valid &&
+    !head_dest_rf && head_dest_reg == 1 && rob_done[head_idx] && !head_exception &&
+    i_result_held[head_idx] && !head_ready && !o_commit_comb.valid &&
+    !(i_cdb_write.valid && i_cdb_write.tag == head_idx) &&
+    !(i_cdb_write_2.valid && i_cdb_write_2.tag == head_idx);
+always @(posedge i_clk) begin
+  if (f71_valid[0] && $past(
+          f71_held_link
+      ) && f71_run && head_idx == $past(
+          head_idx
+      ) && !i_result_held[head_idx] && o_commit_comb.valid && o_commit_comb.tag == head_idx &&
+          o_commit_comb.dest_valid && !o_commit_comb.dest_rf && o_commit_comb.dest_reg == 1 &&
+          o_commit_comb.value == $past(
+          head_pc
+      ) + XLEN'(4) && cdb_state_wr_en && cdb_state_wr_en_2 && !i_cdb_write.exception &&
+          !i_cdb_write_2.exception && i_cdb_write.tag != i_cdb_write_2.tag) begin
+    c_f71_link_first :
+    cover (i_cdb_write.tag == head_idx && i_cdb_write.value == o_commit_comb.value &&
+           !rob_done[i_cdb_write_2.tag]);
+    c_f71_link_second :
+    cover (i_cdb_write_2.tag == head_idx && i_cdb_write_2.value == o_commit_comb.value &&
+           !rob_done[i_cdb_write.tag]);
+  end
+end
+`endif
+
 logic [2:0] f71_prefix;
 logic [3:0] f71_hist;
 wire f71_no_bus = !i_cdb_write.valid && !i_cdb_write_2.valid;
@@ -4468,7 +4531,17 @@ end
 `endif
 
 `ifdef ROB_BYPASS_CONTROL_LOCAL_PROOF
-  always_comb assert (head_done_eff == (head_done || head_cdb_bypass));
+  // Rebuild the per-lane comparisons from the full tags. Sharing either
+  // split match here would hide a crossed tag or exception input.
+  always_comb begin
+    logic lane0, lane1;
+    lane0 = i_cdb_write.valid && !i_cdb_write.exception && (i_cdb_match_tag == head_idx);
+    lane1 = i_cdb_write_2.valid && !i_cdb_write_2.exception && (i_cdb_match_tag_2 == head_idx);
+    p_head_completion:
+    assert (head_done_eff == (head_done || (head_f_cdb_bypass_ok && (lane0 || lane1))) &&
+            head_cdb_bypass_l1 == (head_f_cdb_bypass_ok && lane0) &&
+            head_cdb_bypass_l2 == (head_f_cdb_bypass_ok && lane1));
+  end
 `endif
 
 `ifdef ROB_RETIRE_SUCCESSOR_PROOF
@@ -4795,7 +4868,8 @@ end
       f_rs_pair_barrier_q <= 1'b0;
       f_rs_pair_flushed_q <= 1'b0;
     end else begin
-      if (f_rs_broken_q && head_valid && head_exception && i_flush_all)
+      if (f_rs_broken_q && !f_rs_pair_barrier_q && head_valid && head_exception &&
+          (head_idx == f_rs_barrier_tag_q) && i_flush_all)
         f_rs_barrier_flushed_q <= 1'b1;
       if (i_flush_en) f_rs_recovered_q <= 1'b1;
       if (head_valid && head_exception && i_flush_all) f_rs_trapped_q <= 1'b1;
@@ -4815,7 +4889,8 @@ end
       cover (o_commit_comb.valid && f_rs_expect_q && f_rs_recovered_q);
       p_retire_successor_cover_trap :
       cover (o_commit_comb.valid && f_rs_expect_q && f_rs_trapped_q);
-      p_retire_successor_cover_barrier : cover (o_commit_comb.valid && f_rs_barrier_flushed_q);
+      p_retire_successor_cover_barrier :
+      cover (o_commit_comb.valid && f_rs_expect_q && f_rs_barrier_flushed_q);
       p_retire_successor_cover_slot2_barrier :
       cover (o_commit_comb.valid && f_rs_expect_q && f_rs_pair_flushed_q);
     end

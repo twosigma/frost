@@ -82,6 +82,7 @@ module cpu_top #(
     parameter int unsigned MEMORY_LINK_STAGES = 0,
     // A second port can update Normal RAM while the hart is running.
     parameter bit NORMAL_MEMORY_WRITER = 1'b0,
+    parameter int unsigned VECTOR_FP_LANES = (VLEN >= 256) ? 4 : 2,
     // RVY: where the capability tags of main memory are kept. 0 (internal,
     // the default): a tag controller at the home's memory port keeps
     // them in a table at the top of main memory, and the AXI port carries
@@ -894,6 +895,7 @@ module cpu_top #(
       .PERF_COUNTERS(PERF_COUNTERS),
       .VECTOR(VECTOR),
       .VLEN(VLEN),
+      .VECTOR_FP_LANES(VECTOR_FP_LANES),
       .VECTOR_ADVERTISE(VECTOR_ADVERTISE),
       .MISALIGNED_HW(MISALIGNED_HW),
       .DATA_BYTES(L2_LINE_BYTES),

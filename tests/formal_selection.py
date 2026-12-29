@@ -23,6 +23,7 @@ from pathlib import Path
 import yaml  # type: ignore[import-untyped]
 
 import ci_reuse
+import run_vec_fp_v512
 import sby_config
 from test_coherence_l1d_path_mutations import MUTATIONS as L1D_PATH_MUTATIONS
 from test_coherence_l1d_progress_mutations import MUTATIONS as L1D_PROGRESS_MUTATIONS
@@ -44,6 +45,12 @@ from test_vec_vmu_pipe_mutations import MUTATIONS as VMU_PIPE_MUTATIONS
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_PROOFS = {
+    **{
+        f"{run_vec_fp_v512.NODE_PREFIX}{case}]": (
+            ROOT / "formal" / f"{case.partition('-')[0]}.sby"
+        )
+        for case in run_vec_fp_v512.HOSTED
+    },
     **{
         f"tests/test_coherence_l1d_progress_mutations.py::test_l1d_progress_rejects_planted_bug[{case}]": (
             ROOT / "formal/coherence_l1d_progress.sby"
@@ -244,7 +251,10 @@ def affected_nodes(nodes: list[str], sources: set[Path]) -> list[str]:
             if fixture not in FIXTURE_PROOFS:
                 raise ValueError(f"No proof mapping for collected fixture {fixture}")
             proof = FIXTURE_PROOFS[fixture]
-            if ROOT / node.partition("::")[0] in sources:
+            if ROOT / node.partition("::")[0] in sources or (
+                node.startswith(run_vec_fp_v512.NODE_PREFIX)
+                and ROOT / "tests/run_vec_fp_v512.py" in sources
+            ):
                 selected.append(node)
                 continue
         if proof not in affected:

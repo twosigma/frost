@@ -310,8 +310,8 @@ def own_expected(
     blk: int, op: str, menv: int = MENV | PBMTE, senv: int = MENV
 ) -> list[int]:
     """Probe, memory, hart and coherent-peer views of a block after one operation."""
-    base, d = pattern(blk), dirty(pattern(blk))
-    after = {"clean": d, "flush": d, "inval": base, "zero": bytes(64)}[op]
+    d = dirty(pattern(blk))
+    after = {"clean": d, "flush": d, "inval": d, "zero": bytes(64)}[op]
     # A non-cacheable read of the DDR alias reaches the home through the coherent DMA ingress (see
     # the cache README), so it sees the same bytes as the coherent views: the dirty zeros of a
     # cbo.zero as well as the written-back bytes of a clean or flush.

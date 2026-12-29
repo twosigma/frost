@@ -1,7 +1,33 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_exclusive_prove]": {
-    "seconds": 10.98,
-    "source": "local-vec-fp-options",
-    "memory_peak_bytes": 339238912
+    "memory_peak_bytes": 9350340608,
+    "memory_source": "local-vector-carry-extension",
+    "observations": [
+      {
+        "seconds": 10.98,
+        "source": "local-vec-fp-options",
+        "memory_peak_bytes": 339238912
+      },
+      {
+        "seconds": 43.563,
+        "source": "local-vec-fp-reuse",
+        "memory_peak_bytes": 400211968,
+        "memory_source": "local-vec-fp-reuse"
+      },
+      {
+        "seconds": 40.318,
+        "source": "local-vec-fp-ownership",
+        "memory_peak_bytes": 429162496,
+        "memory_source": "local-vec-fp-ownership"
+      },
+      {
+        "memory_peak_bytes": 9350340608,
+        "memory_source": "local-vector-carry-extension",
+        "seconds": 41.91789,
+        "source": "local-vector-carry-extension"
+      }
+    ],
+    "seconds": 42.722,
+    "source": "local-vec-fp-refill"
   }
 }

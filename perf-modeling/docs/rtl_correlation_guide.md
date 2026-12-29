@@ -75,6 +75,99 @@ FROST_GIT_COMMIT=$(git rev-parse HEAD) \
 ./scripts/frost.py cocotb ddr_mlp_test
 ```
 
+### Vector memory calibration
+
+Run the native RTL probe in the repository image. Use a scratch directory
+inside the mounted workspace for its executable and event logs.
+
+```bash
+./scripts/frost.py run python3 perf-modeling/tools/capture_vector_memory.py \
+    --out hw/sim/native/sim_build/vector_memory
+```
+
+The probe runs aligned LMUL 8 loads across a 256 KiB span at VLEN 256
+(1,024 commands) and VLEN 512 (512 commands). The first scan fetches the
+span from simulated DDR. The second scans the same data after it is in L2.
+A 256-load scalar pointer tour runs from each tier and measures the extra
+latency of a dependent load. Three store-bearing modes exercise resident
+and cold `copy_dep` (load followed by dependent store, 256 KiB total),
+`copy_indep` (independent load and store, 256 KiB total), and `mixed`
+(two load groups per independent store, 384 KiB total) at VLEN 256 and
+512 and fixed DDR delays of 40 and 80 core clocks. The image supplies the
+pointers before execution. The timed windows follow the tag array's reset
+walk and end after the last memory operation completes.
+
+The native bind records the VMU command, sector and VRF handshakes, the
+home's tag launches and decisions, array row returns, P/R/G/U, and
+downstream memory handshakes. The collector checks read-scan request
+addresses, counts events and validates the guest verdict. It computes
+the peak number of live reads from their accepted requests and responses.
+The stored reference includes the first resident command's timing, read
+and chase counts across five VLEN 256 and two VLEN 512 fill/delay points,
+twelve LMUL 8 store points (24 cold/resident measurements), and nine
+VLEN 256 LMUL 1, 2 and 4 holdout store points (18 cold/resident
+measurements). No stored RTL point varies the prefetch budget or launch
+interval, which remain at their design defaults (budget six, 15-clock
+spacing).
+[Vector probe reference](../results/read_credits/vector_memory.json)
+
+At an 80-clock DDR delay and eight fills (VLEN 256, default vector
+prefetch budget six and 15-clock launch interval), the simulated resident
+read scan returns 8,192 sector beats in 36,920 core clocks (7.100 B/clock).
+All 8,192 vector lookups hit and keep the parallel row read. The cold read
+scan returns the same number of beats in 73,161 clocks (3.583 B/clock),
+including 12,345 vector lookups and 4,102 DDR reads. The client peaks at
+two VMU commands and six sector reads in both scans, and cold DDR peaks at
+seven reads. On the store probes at VLEN 256 and 80-clock delay, resident
+`copy_dep` and `copy_indep` take 41,020 and 41,022 clocks (6.391 and 6.390
+B/clock), showing per-sector load-to-store forwarding in `vec_vmu.sv`;
+cold `copy_dep`, `copy_indep`, and `mixed` take 111,131, 111,917, and
+155,982 clocks with 26,691, 26,871, and 35,820 tag lookups as sibling
+`DMAWrite` sectors retry until fill installation. Across all 38 stored LMUL 8
+read and store stream measurements, the model stays within 5% of native
+RTL (worst read deviation +4.95% at 4-fill cold reads; the worst store
+error rounds to 4.29%, range −4.29% to +2.38%). At VLEN 256, 14 of 18
+additional rates agree within 5%. At a simulated DDR delay of 60 clocks,
+the model overpredicts resident independent copy by 5.19% at LMUL 1 and
+8.38% at LMUL 2, resident LMUL 1 mixed by 6.91% and cold LMUL 2 mixed by
+5.53%. The feeder assumes ready commands.
+
+The tag and data arrays launch together for DMARead. A tag Reply can
+start a lookup for another set on its own edge. A claim delays a
+successor in the same set by one clock. The parallel read uses one array
+turn and supplies the selected row seven clocks after launch. The engine
+waits for the row and the private-L1D Snapshot reply before granting one
+32-byte sector. A read can reach the VMU two clocks after G. A pending U
+response takes priority and can delay it. The completion and way pin stay
+live through U, while the VMU holds its sector slot through its VRF write
+and its command context through the last sector. Each DDR response
+supplies a 64-byte line.
+A resident `DMAWrite` reads no data array (`needs_data = 0`), leaves the
+L1D clear-page snapshot mode armed, serializes its clean-cut
+`ProbeInvalidate`, and writes through the home's shared update arbiter.
+On an uncontended clean write, R can arrive at P+4, the next P at P+5,
+G at R+7 and U at G+5. The VMU receives the store acknowledgment at U+1.
+[Home array](../../hw/rtl/lib/cache/coherence_home_array.sv)
+[Line client](../../hw/rtl/lib/cache/coherence_dma_ingress.sv)
+
+On a cold DMARead the fill can seat requests for the same line. Each
+seated sector runs a resident lookup after the install. `DMAWrite` is
+excluded from `read_waiter` (`coherence_home.sv`), so a write that hits
+an in-flight fill retries at the tag port until install. The scalar GetS
+control can instead take its first sector directly from the returning
+fill. The scalar comparison uses the median D-to-G interval and checks
+the cold-minus-resident difference against the timed pointer tour. The
+behavioral DDR endpoint (`axi_behavioral_memory.sv`) returns after
+`delay + 1` cycles, while the three hardware link registers at
+`MEMORY_LINK_STAGES = 0` account for the bridge delay.
+
+The full design exposes VLEN, fill count, vector prefetch budget
+(`L2_VECTOR_PREFETCH_INFLIGHT`), and fixed DDR delay as simulation
+parameters; `VECTOR_INTERVAL` is a parameter of `coherence_prefetch_agent`.
+The model also sweeps lookup issue spacing while holding the tag/data
+pipeline depths fixed. Shorter hypothetical spacings require overlapping
+tag lookups in the array.
+
 ---
 
 ## 4. Validating Trace Integrity & Calibration
@@ -112,10 +205,9 @@ instruction and source identities.
 
 ## 5. Directory Structure & Deliverables
 
-The original CoreMark manifest records binary hashes, tool versions and
-window boundaries. The Tomasulo and DDR MLP manifests record a memory-image
-hash and duration, with both boundary cycles set to zero. Their
-`calibration.json` files summarize the aggregate traces with `model: null`.
+The Tomasulo and DDR MLP manifests record a memory-image hash and duration,
+with both boundary cycles set to zero. Their `calibration.json` files
+summarize the aggregate traces with `model: null`.
 
 New captures write to the requested paths. The aggregate trace records
 cycle-accurate events in the timed region and identifies the workload in the
@@ -145,10 +237,11 @@ The default behavioral DDR endpoint represents the RTL simulation endpoint. The 
 The AXI bridge preserves internal cache IDs until completion. Its pool size bounds live transactions independently of cache miss slots and wire width. It does not renumber or truncate IDs. A width comparison must specify which additional internal IDs can be issued. Production widths are four bits for L1D and five bits for L2 and the DDR port.
 
 In synthetic execution, an eligible load can use an idle registered CDB
-lane for early memory wakeup. During scalar replay, integer issue uses
-that lane-limited path. Memory issue has a separate early-load path that
-can work with both lanes occupied, subject to local store completion
-ownership. Multiply uses registered broadcasts.
+lane for early memory wakeup. Scalar replay uses that lane-limited path
+for integer and multiply issue. Memory pre-issue has a third load token
+even with both registered lanes occupied. A granted product can also wake
+integer consumers before broadcast. See [scalar replay timing](frontend_calibration.md)
+for lane priority and the hardware parameters used by CI.
 
 Cache replacement in the model uses the `frost_cache.sv` tree-PLRU victim
 walk and skips reserved ways. Hits update replacement state. In caches

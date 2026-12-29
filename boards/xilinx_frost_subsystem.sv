@@ -29,7 +29,7 @@ module xilinx_frost_subsystem #(
     // 0 = it ends at the o_ddr_axi_*/i_ddr_axi_* ports below, wired to the
     // board's DDR controller subsystem (hardware board tops drive 0).
     parameter int unsigned USE_BEHAVIORAL_DDR = 1,
-    // L1 instruction-cache bytes; defaults to the X3 configuration.
+    // L1 instruction-cache bytes. Each board top selects its capacity.
     parameter int unsigned L1I_CACHE_BYTES = 16 * 1024,
     // Number of 32-byte Normal-memory instruction-cache lines.
     parameter int unsigned NORMAL_FETCH_LINES = 256,
@@ -64,7 +64,8 @@ module xilinx_frost_subsystem #(
     parameter int unsigned RAW_LOOPBACK = 1,
     // Enable the VCU118 secondary 1G SGMII NIC at 0x4002_2000 and
     // the boot SPI controller at 0x4002_3000. Zero omits both.
-    parameter int unsigned ENABLE_1G_ETH = 0
+    parameter int unsigned ENABLE_1G_ETH = 0,
+    parameter int unsigned VECTOR_FP_LANES = (VLEN >= 256) ? 4 : 2
 ) (
     input logic i_clk,       // Main CPU clock
     input logic i_clk_div4,  // Divided clock for JTAG/UART (1/4 of main clock)
@@ -245,6 +246,7 @@ module xilinx_frost_subsystem #(
       .MEMORY_LINK_STAGES(MEMORY_LINK_STAGES),
       .VECTOR(VECTOR),
       .VLEN(VLEN),
+      .VECTOR_FP_LANES(VECTOR_FP_LANES),
       .VECTOR_ADVERTISE(VECTOR_ADVERTISE),
       .ENABLE_HANG_TRIAGE(ENABLE_HANG_TRIAGE),
       .PERF_COUNTERS(PERF_COUNTERS),

@@ -14,6 +14,7 @@
 
 """Validate every formal job's declared resource convention."""
 
+import importlib
 import json
 import math
 from collections.abc import Sequence
@@ -281,6 +282,21 @@ class TaskBudget:
     def effective_s(self) -> int:
         """Return the first enforced limit that can stop the task."""
         return min(self.runner_s, self.sby_s or self.runner_s)
+
+
+def collected_case_budget(node: str) -> TaskBudget:
+    """Apply a parameter's tighter limit within its mutation test's backstop."""
+    from test_run_formal import formal_case_budget
+
+    budget = formal_case_budget(node)
+    if budget.sby_s is None and "[" in node:
+        path, case = node.split("::", 1)
+        module = importlib.import_module(Path(path).stem)
+        if timeout := getattr(module, "mutation_timeout_s", None):
+            seconds = timeout(case.split("[", 1)[1].removesuffix("]"))
+            assert 0 < seconds <= budget.runner_s, node
+            return TaskBudget(seconds)
+    return budget
 
 
 def check_formal_shard_budgets(

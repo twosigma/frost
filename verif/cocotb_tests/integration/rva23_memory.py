@@ -41,8 +41,8 @@ DIRTY = bytes(255 - b for b in COLD)
 
 def check_block(kind: str, coherent: bytes, memory: bytes) -> None:
     """Check the two complete guard blocks as well as the operated block."""
-    visible = {"inval": COLD[64:128], "zero": bytes(64)}.get(kind, DIRTY[64:128])
-    backing = DIRTY if kind in ("clean", "flush") else COLD
+    visible = bytes(64) if kind == "zero" else DIRTY[64:128]
+    backing = DIRTY if kind in ("clean", "flush", "inval") else COLD
     assert coherent == DIRTY[:64] + visible + DIRTY[128:], (kind, coherent.hex())
     assert memory == COLD[:64] + backing[64:128] + COLD[128:], (kind, memory.hex())
 

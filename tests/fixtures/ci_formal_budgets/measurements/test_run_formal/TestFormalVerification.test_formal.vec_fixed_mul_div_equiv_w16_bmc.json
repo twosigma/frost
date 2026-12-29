@@ -1,8 +1,54 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fixed_mul_div_equiv_w16_bmc]": {
-    "seconds": 1026.688,
-    "source": "local-fp-area-induction",
-    "memory_peak_bytes": 6634599629,
-    "memory_source": "ci-50897768355"
+    "seconds": 88.243515,
+    "source": "local-vector-divider-magnitude",
+    "memory_peak_bytes": 3152044032,
+    "memory_source": "local-vector-divider-magnitude",
+    "observations": [
+      {
+        "seconds": 98.721,
+        "source": "local-vector-packed-fixed",
+        "memory_peak_bytes": 2385551360,
+        "memory_source": "local-vector-packed-fixed"
+      },
+      {
+        "seconds": 1026.688,
+        "source": "local-fp-area-induction",
+        "memory_peak_bytes": 6634599629,
+        "memory_source": "ci-50897768355"
+      },
+      {
+        "seconds": 260.549,
+        "source": "local-vec-fixed-split",
+        "memory_peak_bytes": 3801653248,
+        "memory_source": "local-vec-fixed-split",
+        "superseded": "Measured on the executor before packed fixed-point writeback."
+      },
+      {
+        "memory_peak_bytes": 9350340608,
+        "memory_source": "local-vector-carry-extension",
+        "seconds": 86.437158,
+        "source": "local-vector-carry-extension"
+      },
+      {
+        "memory_peak_bytes": 9644830720,
+        "memory_source": "local-vector-divide-cutpoints",
+        "seconds": 89.175858,
+        "source": "local-vector-divide-cutpoints"
+      },
+      {
+        "memory_peak_bytes": 11058081792,
+        "memory_source": "local-vector-mixed-products",
+        "seconds": 80.361587,
+        "source": "local-vector-mixed-products"
+      },
+      {
+        "memory_peak_bytes": 11058081792,
+        "memory_source": "local-vector-mixed-products",
+        "seconds": 98.721,
+        "source": "local-vector-packed-fixed",
+        "superseded": "Measured before the divider reused sign restoration for early remainders."
+      }
+    ]
   }
 }

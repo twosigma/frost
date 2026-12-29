@@ -12,6 +12,9 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-# Zvqdotq packed byte dot products through retirement.
+# Zvdot4a8i packed byte dot products through retirement.
 SRC_C := ../../lib/src/uart.c main.c
+ifneq ($(strip $(FROST_DOT4_TEST_SEED)),)
+APP_TUNE_FLAGS += -DDOT4_TEST_SEED=$(FROST_DOT4_TEST_SEED)ULL
+endif
 include ../../common/common.mk

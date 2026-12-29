@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Check the complete VLEN 256 DDR UART matrix independently of its C driver."""
+"""Check the DDR utilization matrix independently of its C driver."""
 
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,25 +33,61 @@ class Case:
     beats: int
     divisor: int
 
+    def sim_trips(self, vlen: int) -> int:
+        """Include the control trip in the long window of each simulated row."""
+        if self.tier != "A1":
+            return 9
+        if vlen == 512 and self.groups == 4 and self.event in ("MUL", "DOT"):
+            return 65
+        return 33
 
-def cases() -> dict[str, Case]:
+
+def cases(vlen: int = 256, *, fp_lanes: int = 4, mul_lanes: int = 8) -> dict[str, Case]:
     """Read only constant fields, leaving assembly and reference expressions alone."""
+    assert vlen in (256, 512), f"unsupported matrix VLEN {vlen}"
+    assert fp_lanes in (2, 4)
+    assert mul_lanes in (4, 8)
+    wide = int(vlen == 512)
     result = {}
     for line in (APP / "matrix.def").read_text().splitlines():
         if line.startswith("CASE("):
-            name, tier, event, *shape, _ = (
-                field.strip() for field in line[5:].split(",", 8)
+            name, tier, event, sew, groups, unroll, b256, b512, d256, d512, _ = (
+                field.strip() for field in line[5:].split(",", 10)
             )
             if name == "vle32_m8_stream_2m":
                 continue  # full-size bare-metal and Linux builds only
             assert name not in result, name
-            result[name] = Case(tier, event, *map(int, shape))
+            beats = (b256, b512)[wide]
+            if beats.startswith("FP_BEATS("):
+                elements = int(beats.removeprefix("FP_BEATS(").removesuffix(")"))
+                beats = str(elements // fp_lanes)
+            if beats.startswith("MUL_BEATS("):
+                registers = int(beats.removeprefix("MUL_BEATS(").removesuffix(")"))
+                beats = str(registers * 8 // mul_lanes)
+            if name == "frac_e16" and wide and mul_lanes == 8:
+                event = "MUL"
+            result[name] = Case(
+                tier,
+                event,
+                int(sew),
+                int(groups),
+                int(unroll),
+                int(beats),
+                int((d256, d512)[wide]),
+            )
     return result
 
 
-def check_output(output: str, page: str = "") -> int:
+def check_output(
+    output: str,
+    page: str = "",
+    *,
+    vlen: int = 256,
+    fp_lanes: int = 4,
+    mul_lanes: int = 8,
+) -> int:
     """Require exact integer grades, full coverage and representative stall pulses."""
-    expected = cases()
+    expected = cases(vlen, fp_lanes=fp_lanes, mul_lanes=mul_lanes)
     if page:
         assert page in {"bare", "4k", "2m"}
         expected = {"vle32_m8_warm": expected["vle32_m8_warm"]}
@@ -85,7 +121,7 @@ def check_output(output: str, page: str = "") -> int:
         assert (tier, env, trips) == (
             case.tier,
             f"B1-{page}" if page else "B0",
-            "33" if case.tier == "A1" else "9",
+            str(case.sim_trips(vlen)),
         ), name
         assert 0 < beats <= active <= cycles, name
         per_trip = case.repeat * case.beats

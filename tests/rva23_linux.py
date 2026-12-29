@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
 import struct
@@ -259,7 +260,7 @@ def build(
     }
     base = ["-mabi=lp64d", "-fno-lto", "-I" + str(APP)]
     profile = ["-march=rva23u64", *base]
-    scalar = ["-march=rv64gc", *base, "-fno-tree-vectorize", "-fno-builtin"]
+    scalar_flags = [*base, "-fno-tree-vectorize", "-fno-builtin"]
     runtime = {
         name: run(gcc, sysflag, "-print-file-name=" + name)
         for name in ("crt1.o", "Scrt1.o", "libgcc.a")
@@ -297,7 +298,10 @@ def build(
     state = suite == "rva23_u_state"
     assert state or suite == "rva23_u_exec"
     if state:
-        scalar.append("-fno-tree-slp-vectorize")
+        scalar_flags.append("-fno-tree-slp-vectorize")
+    scalar = ["-march=rv64gc", *scalar_flags]
+    # The launcher includes the state observer. Both sides time the handoff.
+    timed = ["-march=rv64gc_zicntr", *scalar_flags]
     for compiler, driver in drivers.items():
         defs = run(*driver, *profile, "-dM", "-E", "-x", "c", "/dev/null")
         assert (
@@ -319,6 +323,8 @@ def build(
         (out / (name + ".dis")).write_text(dump + "\n")
         check_header(info, form, loader)
         tokens = architecture(info)
+        if name == LAUNCHER or (state and name.endswith(".c.o")):
+            assert "zicntr" in tokens, f"{name} reads time without Zicntr"
         counts = scan(dump, kind == "scalar")
         if state and kind == "scalar":
             assert not re.search(
@@ -366,7 +372,7 @@ def build(
     run(
         gcc,
         sysflag,
-        *scalar,
+        *timed,
         "-O2",
         "-static",
         "-no-pie",
@@ -395,7 +401,7 @@ def build(
             name = "-".join((compiler, opt, form))
             objects = []
             for suffix, flags, kind in (
-                ("c", scalar, "scalar"),
+                ("c", timed, "scalar"),
                 ("S", profile, "profile"),
             ):
                 obj = f"{name}.{suffix}.o"
@@ -521,7 +527,7 @@ def build(
             run(prefix + "readelf", "-nV", str(resolved)) + "\n"
         )
     (out / "build.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    print("Audited", len(manifest["artifacts"]), libc, "payloads and rv64gc launcher")
+    print("Audited", len(manifest["artifacts"]), libc, "payloads and launcher")
 
 
 def isa_tokens(isa: str) -> set[str]:
@@ -893,6 +899,13 @@ _CAMPAIGN_ERRORS = (
 )
 
 
+def deployed_matrix_state() -> bool:
+    """Check full vtype against the X3 build selected by the caller."""
+    from fpga.common.zvvm import Profile
+
+    return Profile.from_env(os.environ, vector=True, vlen=256).has_state
+
+
 def verify_campaign(
     campaign_path: Path, *, require_full: bool = False
 ) -> dict[str, Any]:
@@ -1136,7 +1149,10 @@ def verify_campaign(
                 )
                 seen_state_canonical.add(state_canonical)
                 state_report = verify_single_boot(
-                    state_manifest_path, state_records_path, nonce
+                    state_manifest_path,
+                    state_records_path,
+                    nonce,
+                    matrix_state=deployed_matrix_state(),
                 )
                 assert state_report["records"] > 0, f"{slot}: state zero records"
                 state_count = state_report["records"]
@@ -1300,7 +1316,10 @@ if __name__ == "__main__":
         from rva23_qemu import verify_single_boot
 
         report = verify_single_boot(
-            args.manifest.resolve(), args.records.resolve(), args.nonce
+            args.manifest.resolve(),
+            args.records.resolve(),
+            args.nonce,
+            matrix_state=deployed_matrix_state(),
         )
         print(json.dumps(report, indent=2))
     else:

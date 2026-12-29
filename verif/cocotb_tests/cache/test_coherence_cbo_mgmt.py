@@ -355,3 +355,39 @@ async def cmo_frozen_putm(dut: Any) -> None:
         assert c.memory_dword(base + k * l1d_set_stride) == 0x500 + k
     for k in range(6):
         assert await c.read(base + k * l1d_set_stride) == 0x500 + k
+
+
+@cocotb.test()
+async def cmo_absent_in_dirty_set(dut: Any) -> None:
+    """Clean, flush and inval of an absent block in a full dirty L2 set write nothing."""
+    for n, kind in enumerate((CLEAN, FLUSH, INVAL)):
+        c = await start(dut)
+        home_ways = len(c.dut.home.array_exclude)
+        set_bits = len(c.dut.home.array.set_q)
+        stride = c.line << set_bits
+        absent = 0x8000E000 + 0x2000 * n
+        c.preload(absent, 0xD0 + n)
+        absent_old = [word(0xD0 + n, d) for d in range(8)]
+        # Fill every way of every home set matching `absent` with dirty lines
+        # via coherent DMA writes so the CMO miss's selected victim is Modified.
+        victims: list[tuple[int, int]] = []
+        for off in range(0, BLOCK, c.line):
+            seen: set[int] = set()
+            for k in range(1, home_ways + 1):
+                alias = c.home_alias(absent + off, absent + off + k * stride)
+                assert alias != absent + off and alias not in seen
+                seen.add(alias)
+                val = 0xA000 + 0x100 * n + 0x10 * (off // 32) + k
+                sector = sum(((val + d) & MASK64) << (64 * d) for d in range(4))
+                await c.dma(alias, sector)
+                victims.append((alias, val))
+        assert len(c.memory_writes) == 0, c.memory_writes
+        reads_before = c.reads_of(absent)
+        await c.cmo(kind, absent)
+        assert len(c.memory_writes) == 0, (
+            f"absent {KIND_NAME[kind]} emitted a memory write from a dirty victim"
+        )
+        assert c.reads_of(absent) == reads_before
+        c.expect_memory(absent, absent_old)
+        for addr, expected in victims:
+            assert await c.read(addr) == expected

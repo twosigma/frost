@@ -121,7 +121,7 @@ def _assert_tar_consumer(
             "image_sha256": "${{ needs.build-docker.outputs.image_sha256 }}",
             "image_bytes": "${{ needs.build-docker.outputs.image_bytes }}",
         }, label
-        assert int(step.get("timeout-minutes", 0)) >= 12, label
+        assert step.get("timeout-minutes") == 30, label
         assert not step.get("continue-on-error"), label
         if reuse:
             assert step.get("if") == "steps.reuse.outputs.run != 'false'", label
@@ -679,3 +679,117 @@ def test_ci_streaming_load_image_action_and_permissions() -> None:
         }, name
         streamed.add(name)
     assert _STREAMED_CI_IMAGE_JOBS <= streamed
+
+
+def test_runtime_build_and_consumer_opt_in() -> None:
+    """Both workflows use one default-off switch without extending the build context."""
+    key = "FROST_VERILATOR_PREBUILT_RT"
+    for name in ("ci", "multi-config-sweep"):
+        workflow = yaml.safe_load((ROOT / f".github/workflows/{name}.yml").read_text())
+        assert workflow["env"][key] == "0"
+        steps = [
+            step for job in workflow["jobs"].values() for step in job.get("steps", [])
+        ]
+        assert any(
+            f"{key}=${{{{ env.{key} }}}}" in step.get("with", {}).get("build-args", "")
+            for step in steps
+        )
+        direct = [
+            line
+            for step in steps
+            for line in step.get("run", "").splitlines()
+            if "docker run " in line and "-e FROST_SIM_CXX " in line
+        ]
+        assert len(direct) == {"ci": 5, "multi-config-sweep": 4}[name]
+        for line in direct:
+            assert f"-e {key} " in line
+            assert '--user "$(id -u):$(id -g)" -e HOME=/tmp ' in line
+    dockerfile = (ROOT / "Dockerfile").read_text()
+    assert f"ARG {key}=0" in dockerfile
+    assert "COPY tests" not in dockerfile
+    recipe = dockerfile.split("RUN <<'FROST_RT'\n")[1].split("\nFROST_RT\n")[0]
+    assert "--no-default-config" in recipe
+    assert all(
+        name not in recipe for name in ("-I.", "VM_PREFIX_INCLUDE", "/workspace")
+    )
+
+
+@pytest.mark.parametrize("workflow", ["ci", "multi-config-sweep"])
+def test_simulator_scope_requires_the_exported_config(
+    workflow: str, tmp_path: Path
+) -> None:
+    """Both image stores must yield the same scope, including on secondary jobs."""
+    jobs = yaml.safe_load((ROOT / f".github/workflows/{workflow}.yml").read_text())[
+        "jobs"
+    ]
+    builder = jobs["build-docker"]
+    assert (
+        "--archive /tmp/frost-dev.tar --export"
+        in _step(builder, "Compute the image identity")["run"]
+    )
+    for field in ("image_id", "manifest_id", "compiler_env"):
+        assert (
+            builder["outputs"][field] == "${{ steps.identity.outputs." + field + " }}"
+        )
+    action = yaml.safe_load(
+        (ROOT / ".github/actions/sim-models/action.yml").read_text()
+    )
+    receiver = action["runs"]["steps"][0]
+    scripts = [receiver["run"]]
+    for field in ("image_id", "manifest_id"):
+        assert action["inputs"][field]["required"]
+        variable = f"EXPECTED_{field.upper()}"
+        assert receiver["env"][variable] == "${{ inputs." + field + " }}"
+        expected = "${{ needs.build-docker.outputs." + field + " }}"
+        consumers = 0
+        for job in jobs.values():
+            for step in job.get("steps", []):
+                if step.get("uses") == "./.github/actions/sim-models":
+                    assert step["with"][field] == expected
+                    consumers += 1
+                if step.get("id") == "build-or-restore":
+                    assert step["env"][variable] == expected
+                    if field == "image_id":
+                        scripts.append(step["run"])
+                if step.get("name") == "Verify Docker image identity":
+                    assert step["env"][variable] == expected
+                    assert f'--expect-id "${variable}"' in step["run"]
+                    assert job["env"]["FROST_REUSE_TOOLS_ID"] == (
+                        "${{ needs.build-docker.outputs.tools_id }}"
+                    )
+        assert consumers == (12 if workflow == "ci" else 5)
+
+    config, manifest, other = ("sha256:" + digit * 64 for digit in "abc")
+    docker = tmp_path / "docker"
+    docker.write_text('#!/bin/sh\necho "$INSPECT"\n')
+    docker.chmod(0o755)
+    for script in scripts:
+        prefix, export, rest = script.partition("export FROST_SIM_SCOPE=")
+        assert export
+        check = prefix + export + rest.splitlines()[0] + '\necho "$FROST_SIM_SCOPE"'
+        for loaded in (config, manifest, other):
+            result = subprocess.run(
+                ["bash", "-eu", "-o", "pipefail", "-c", check],
+                env={
+                    **os.environ,
+                    "PATH": f"{tmp_path}:{os.environ['PATH']}",
+                    "GITHUB_RUN_ID": "123",
+                    "EXPECTED_IMAGE_ID": config,
+                    "EXPECTED_MANIFEST_ID": manifest,
+                    "INSPECT": json.dumps(
+                        {"id": loaded, "rootfs": {"diff_ids": ["layer"]}}
+                    ),
+                },
+                cwd=ROOT,
+                timeout=10,
+                text=True,
+                capture_output=True,
+            )
+            if loaded == other:
+                assert result.returncode != 0 and "123:" not in result.stdout
+                assert all(
+                    value in result.stderr for value in (config, manifest, other)
+                )
+            else:
+                assert result.returncode == 0, result.stderr
+                assert result.stdout.splitlines()[-1] == f"123:{config}"

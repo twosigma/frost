@@ -396,7 +396,8 @@ module coherence_home #(
   logic [RESULTS-1:0][1:0] engine_image_ctag;
   logic [1:0] image_ctag, forward_ctag, forward_ctag_q;
   logic [FILLS-1:0][LineTags-1:0] fill_ctag_q;
-  logic [NUM_WB-1:0][LineTags-1:0] wb_ctag_q;
+  logic [NUM_WB-1:0][LineTags-1:0] wb_ctag_q, wb_held_ctag_q;
+  logic [1:0] wb_reply_ctag_q;
   logic [LineTags-1:0] memory_ctag_out;
   logic decision_engine, decision_put;
   (* keep = "true" *) logic decision_blocked, victim_blocked;
@@ -509,7 +510,12 @@ module coherence_home #(
   logic [ADDR_WIDTH+coherence_pkg::ChWaBits-1:0] fill_ack_q[FILLS];
   logic [NUM_WB-1:0] wb_valid_q, wb_frozen_q, wb_sent_q;
   logic [ADDR_WIDTH-1:0] wb_addr_q[NUM_WB];
-  // Keep reply capture on the final data mux rather than a merged clock enable.
+  // The latest reply and its destination complete the current image.
+  // A frozen slot has no pending reply, so memory reads the held copy.
+  logic [255:0] wb_reply_q;
+  logic wb_reply_run_q;
+  logic [NUM_WB-1:0][LINE_BYTES/32-1:0] wb_take_reply_q;
+  logic [8*LINE_BYTES-1:0] wb_held_q[NUM_WB];
   logic [8*LINE_BYTES-1:0] wb_data_q[NUM_WB];
   logic [ADDR_WIDTH+coherence_pkg::ChWBits-1:0] put_q[Puts];
   logic [Puts-1:0] put_maintenance;
@@ -2461,7 +2467,7 @@ module coherence_home #(
   end
   for (genvar wb = 0; wb < NUM_WB; wb++) begin : gen_wb_memory
     assign memory_valid[FILLS+wb]   = run && wb_valid_q[wb] && wb_frozen_q[wb] && !wb_sent_q[wb];
-    assign memory_payload[FILLS+wb] = {1'b1, wb_addr_q[wb], wb_data_q[wb], 5'(16 + wb)};
+    assign memory_payload[FILLS+wb] = {1'b1, wb_addr_q[wb], wb_held_q[wb], 5'(16 + wb)};
   end
   always_comb begin
     memory_pick  = '0;
@@ -2530,20 +2536,26 @@ module coherence_home #(
     always_ff @(posedge i_clk)
       if (!memory_out_valid)
         memory_ctag_out <= int'(memory_pick) >= FILLS ?
-            wb_ctag_q[int'(memory_pick) - FILLS] : '0;
+            wb_held_ctag_q[int'(memory_pick) - FILLS] : '0;
   end else begin : gen_no_memory_ctag
     assign memory_ctag_out = '0;
   end
 `ifdef HOME_CAPTURE_LOCAL_PROOF
   // The memory packet agrees with a register loaded only on admission.
   // Reset may recur at any point; comparison starts after its first edge.
+  // The local proof opens the packet producer at the assignment, without
+  // cutting through its aliases into the writeback registers.
+  (* anyseq *) logic [FILLS+NUM_WB-1:0][MemoryBits-1:0] f_capture_payload;
   logic [MemoryBits-1:0] f_capture_memory_q;
+  logic [NUM_WB-1:0][8*LINE_BYTES-1:0] f_capture_wb, f_capture_wb_next;
   always_ff @(posedge i_clk) begin
     if (rst_self) begin
       f_capture_reset_seen_q <= 1'b1;
       f_capture_memory_q <= '0;
     end else if (!memory_out_valid && run && memory_found)
       f_capture_memory_q <= memory_payload[memory_pick];
+    if (f_capture_reset_seen_q)
+      p_capture_wb : assert (f_capture_wb == $past(f_capture_wb_next));
     if (f_capture_reset_seen_q && !rst_self && o_mem_req_valid)
       p_capture_memory : assert (memory_out == f_capture_memory_q);
     if (f_capture_reset_seen_q && !rst_self) begin
@@ -2552,15 +2564,32 @@ module coherence_home #(
     end
   end
 `endif
+  // Capture the single reply once. The destination decode now ends at
+  // one bit per sector. Hold both parts of the image across reset.
+  always_ff @(posedge i_clk) begin
+    if (!rst_self) begin
+      wb_reply_q <= reply.data;
+      wb_reply_run_q <= run;
+      wb_take_reply_q <= wb_take_reply;
+    end
+  end
+  if (RVY) begin : gen_wb_reply_ctag
+    always_ff @(posedge i_clk) if (!rst_self) wb_reply_ctag_q <= `FROST_COH_CTAG_OF(reply);
+  end else begin : gen_no_wb_reply_ctag
+    assign wb_reply_ctag_q = '0;
+  end
   for (genvar wb = 0; wb < NUM_WB; wb++) begin : gen_wb_capture
     for (genvar sector = 0; sector < LINE_BYTES / 32; sector++) begin : gen_sector
       wire take_array = run && wb_take_array[wb][sector];
-      wire take_reply = run && wb_take_reply[wb][sector];
-      wire [255:0] array_or_held = take_array ? array_data[sector*256+:256] :
-          wb_data_q[wb][sector*256+:256];
-      wire [255:0] captured;
-      // The reply wins simultaneous captures, including when array data is
-      // present. The reset hold remains only at the flop.
+      // An array return replaces the previous image. A reply on the
+      // same edge takes priority immediately, even on a fatal recall.
+      // Its bytes move into the held copy on the next edge unless a
+      // newer array return replaces them.
+      always_ff @(posedge i_clk) begin
+        if (!rst_self)
+          wb_held_q[wb][sector*256+:256] <= take_array ? array_data[sector*256+:256] :
+              wb_data_q[wb][sector*256+:256];
+      end
 `ifdef FROST_XILINX_PRIMS
       // One copy of the reply select per 64-bit slice, so each select net
       // drives 64 of the sector's 256 reply_last LUTs.
@@ -2569,8 +2598,8 @@ module coherence_home #(
         (* DONT_TOUCH = "yes" *) LUT2 #(
             .INIT(4'h8)
         ) reply_select (
-            .I0(run),
-            .I1(wb_take_reply[wb][sector]),
+            .I0(wb_reply_run_q),
+            .I1(wb_take_reply_q[wb][sector]),
             .O (take_reply_slice[slice])
         );
       end
@@ -2578,23 +2607,36 @@ module coherence_home #(
         (* DONT_TOUCH = "yes" *) LUT3 #(
             .INIT(8'hca)
         ) reply_last (
-            .I0(array_or_held[bit_idx]),
-            .I1(reply.data[bit_idx]),
+            .I0(wb_held_q[wb][sector*256+bit_idx]),
+            .I1(wb_reply_q[bit_idx]),
             .I2(take_reply_slice[bit_idx/64]),
-            .O (captured[bit_idx])
+            .O (wb_data_q[wb][sector*256+bit_idx])
         );
       end
 `else
-      assign captured = take_reply ? reply.data : array_or_held;
+      assign wb_data_q[wb][sector*256+:256] = wb_reply_run_q && wb_take_reply_q[wb][sector] ?
+          wb_reply_q : wb_held_q[wb][sector*256+:256];
 `endif
-      always_ff @(posedge i_clk) if (!rst_self) wb_data_q[wb][sector*256+:256] <= captured;
-      // RVY: the sector's tags take the same select as its bytes.
+`ifdef HOME_CAPTURE_LOCAL_PROOF
+      // The original one-edge priority with independent, arbitrary inputs.
+      wire [255:0] f_image = wb_data_q[wb][sector*256+:256];
+      assign f_capture_wb[wb][sector*256+:256] = f_image;
+      assign f_capture_wb_next[wb][sector*256+:256] = rst_self ? f_image :
+          run && wb_take_reply[wb][sector] ? reply.data :
+          run && wb_take_array[wb][sector] ? array_data[sector*256+:256] : f_image;
+`endif
+      // A pending dirty reply overrides the held tags of exactly the
+      // sector it supplies. The frozen memory packet uses the held copy.
       if (RVY) begin : gen_wb_ctag
-        always_ff @(posedge i_clk)
+        always_ff @(posedge i_clk) begin
           if (!rst_self)
-            wb_ctag_q[wb][2*sector+:2] <= take_reply ? `FROST_COH_CTAG_OF(reply) :
-                take_array ? array_ctag[2*sector+:2] : wb_ctag_q[wb][2*sector+:2];
+            wb_held_ctag_q[wb][2*sector+:2] <= take_array ? array_ctag[2*sector+:2] :
+                wb_ctag_q[wb][2*sector+:2];
+        end
+        assign wb_ctag_q[wb][2*sector+:2] = wb_reply_run_q && wb_take_reply_q[wb][sector] ?
+            wb_reply_ctag_q : wb_held_ctag_q[wb][2*sector+:2];
       end else begin : gen_no_wb_ctag
+        assign wb_held_ctag_q[wb][2*sector+:2] = '0;
         assign wb_ctag_q[wb][2*sector+:2] = '0;
       end
     end
@@ -3266,6 +3308,16 @@ module coherence_home #(
 `endif
   (* anyconst *) logic [OffsetBits-1:0] f_byte;
 `ifdef COHERENCE_HOME_WB_PROOF
+  // The last data reply leaves RecallWait. The owner still has to
+  // reach RecallDone, enter FillDetach and freeze before memory can
+  // select this slot. No other live fill may freeze it in the meantime.
+  logic [NUM_WB-1:0] f_pending_reply;
+  for (genvar wb = 0; wb < NUM_WB; wb++) begin : gen_wb_frozen_image
+    assign f_pending_reply[wb] = wb_reply_run_q && (|wb_take_reply_q[wb]);
+  end
+  always_ff @(posedge i_clk) begin
+    if (!rst_self) p_wb_no_pending : assert ((f_pending_reply & wb_frozen_q) == '0);
+  end
   // The free-input write-back proof also checks the registered advice and
   // the independent allocation rule. Count occupied slots in the reference.
   if (NUM_WB == 4) begin : gen_wb4_checks

@@ -31,14 +31,6 @@
 `ifndef FROST_FAST_BTB_INDEX_BITS
 `define FROST_FAST_BTB_INDEX_BITS 8
 `endif
-// A simulation build selects CBO_INVAL_AS_FLUSH with
-// -DFROST_CBO_INVAL_AS_FLUSH=1 (cbo.inval then always executes as cbo.flush).
-// Every RVY build selects it, whatever the define: an invalidate can
-// re-expose capabilities stored before the last write-back, and the CHERI
-// specification's cbo.inval note calls always flushing a sensible choice.
-`ifndef FROST_CBO_INVAL_AS_FLUSH
-`define FROST_CBO_INVAL_AS_FLUSH 0
-`endif
 // -DFROST_MOV_LOAD_STEER=0 clears MOV_LOAD_STEER in the same way. It is off by
 // default in an RVY build, which does not support it.
 `ifndef FROST_MOV_LOAD_STEER
@@ -101,9 +93,6 @@ module cpu_ooo #(
     // misaligned-access engine instead of trapping (misaligned/ma_engine.sv).
     // Its sector requests leave through the o_ma_line_* port.
     parameter bit MISALIGNED_HW = 1'b0,
-    // Zicbom: execute cbo.inval as cbo.flush at every privilege (csr_file).
-    // Always set with RVY (an elaboration error otherwise).
-    parameter bit CBO_INVAL_AS_FLUSH = 1'(`FROST_CBO_INVAL_AS_FLUSH) || riscv_pkg::RVY,
     // Index width of the fast BTB (if_stage): 8 gives 256 entries. 9 gives 512
     // and is experimental: it has not been qualified for timing or hardware.
     parameter int unsigned FAST_BTB_INDEX_BITS = `FROST_FAST_BTB_INDEX_BITS,
@@ -121,6 +110,7 @@ module cpu_ooo #(
     // rs2 through its own register-file port, so on a target whose register
     // RAMs start with unequal contents software must write rs2 first.
     parameter bit MOV_LOAD_STEER = 1'(`FROST_MOV_LOAD_STEER),
+    parameter int unsigned VECTOR_FP_LANES = (VLEN >= 256) ? 4 : 2,
     // The walker's line port carries the L1s' 32-byte lines.
     localparam int unsigned WalkLineBytes = 32
 ) (
@@ -288,8 +278,8 @@ module cpu_ooo #(
     output logic [XLEN-1:0] o_data_mem_addr,
     output logic [riscv_pkg::MemDataBits-1:0] o_data_mem_wr_data,
     output logic [riscv_pkg::MemStrbBits-1:0] o_data_mem_per_byte_wr_en,
-    // BRAM write strobes exclude MMIO and cached writes using registered tier
-    // flags. Peripherals use the unmasked o_data_mem_per_byte_wr_en.
+    // Local strobes select physical BRAM, including pages marked NC or IO.
+    // Peripherals use the unmasked o_data_mem_per_byte_wr_en.
     output logic [riscv_pkg::MemStrbBits-1:0] o_data_mem_bram_byte_wr_en,
     output logic o_data_mem_read_enable,
     // Cached tier (high-address region). Tier-routed write/read requests
@@ -411,10 +401,11 @@ module cpu_ooo #(
     output logic        o_dbg_parked,           // ...and sits in the park loop (no command running)
     output logic        o_dbg_cmd_err,          // the last command ended in an exception
     output logic        o_dbg_go_taken,         // the go redirect fired (drop i_dbg_go)
-    output logic        o_dbg_bram_store,       // a low-BRAM store landed this cycle (mirror)
+    output logic        o_dbg_bram_store,       // local BRAM port has active byte lanes
     output logic [31:0] o_dbg_bram_store_addr,
     output logic [ 7:0] o_dbg_bram_store_strb
 );
+  localparam bit ZvvmComputeEnabled = riscv_pkg::zvvm_compute_enabled(VECTOR, VLEN);
   // RESET_LEAVES gives the core and the child reset groups local registers from i_rst. IF, PD and ID share the
   // pipeline control leaf via pipeline_ctrl.reset. With cpu_top's RESET_NEXT, i_rst here runs one edge ahead of
   // cpu_top's i_rst so the leaves track cpu_top's i_rst. In the standalone tile the leaves load cpu_top's reset
@@ -1113,7 +1104,7 @@ module cpu_ooo #(
   // Indirect target predictor: IF's per-slot results and saved lookups, PD's
   // registered-packet history outputs, and the training port from tage_history.
   logic [1:0] if_itt_hit;
-  logic [1:0][riscv_pkg::PhysAddrBits-2:0] if_itt_target;
+  logic [1:0][riscv_pkg::IttAddrBits-2:0] if_itt_target;
   riscv_pkg::itt_lookup_t itt_slot_lookup;
   riscv_pkg::itt_lookup_t itt_slot_lookup_2;
   logic [1:0] pd_q_cond_branch;
@@ -1121,12 +1112,14 @@ module cpu_ooo #(
   logic [1:0] pd_q_itt_eligible;
   logic [1:0] pd_q_cf;
   logic [1:0] pd_q_pred_taken;
+  logic tage_pd_accept;
+  logic [1:0] if_tage_base_taken;
   logic [riscv_pkg::TageDirHistBits-1:0] tage_dir_hist;
   logic [riscv_pkg::TageTables-1:0][riscv_pkg::TageIndexBits-1:0] tage_dir_fold;
   logic itt_train_valid;
   riscv_pkg::itt_lookup_t itt_train_lookup;
   logic itt_train_bank;
-  logic [riscv_pkg::PhysAddrBits-2:0] itt_train_target;
+  logic [riscv_pkg::IttAddrBits-2:0] itt_train_target;
   logic itt_train_mispredicted;
   logic fetch_trap_hold_q;
 
@@ -1230,6 +1223,10 @@ module cpu_ooo #(
       .i_pd_redirect_ras_link(pd_redirect_ras_link),
       .i_pd_backing_refresh(pd_backing_refresh),
       .i_pd_backing_refresh_pc(pd_backing_refresh_pc),
+      .i_pd_accept(tage_pd_accept),
+      .i_pd_redirect_slot2(pd_redirect_slot2),
+      .i_pd_q_cond_branch(pd_q_cond_branch),
+      .o_tage_base_taken(if_tage_base_taken),
       .o_pc,
       .o_from_if_to_pd(from_if_to_pd),
       .o_from_if_to_pd_2(from_if_to_pd_2),
@@ -1454,7 +1451,7 @@ module cpu_ooo #(
   logic dispatch_vec_restart_forbidden;
   logic [3:0] dispatch_slot1_rs_select;
   logic dispatch_slot2_is_vector;
-  logic dispatch_copy_ld;
+  logic dispatch_copy_ld, dispatch_branch_pair_block;
   // Vector arithmetic may dispatch: the vtype is known and, with the unit,
   // the queue head's registered arithmetic legality (vec_arith_illegal) is
   // ready
@@ -1464,9 +1461,7 @@ module cpu_ooo #(
   logic vec_vcfg_in_flight;
   logic [15:0] csr_vec_vl, csr_vec_vstart;
   logic [8:0] csr_vec_vtype;
-  /* verilator lint_off UNUSEDSIGNAL */
   logic [1:0] csr_vec_altfmt;
-  /* verilator lint_on UNUSEDSIGNAL */
   logic vec_varith_commit;
   logic vec_vstore_commit;
   logic vec_vmem_fault_vstart_valid;
@@ -1547,7 +1542,7 @@ module cpu_ooo #(
     if (rst_self) begin
       id_cbo_cf_illegal_q    <= 1'b0;
       id_cbo_inval_illegal_q <= 1'b0;
-      id_cbo_inval_flush_q   <= 1'b0;
+      id_cbo_inval_flush_q   <= 1'b1;
     end else begin
       id_cbo_cf_illegal_q    <= csr_cbo_cf_illegal;
       id_cbo_inval_illegal_q <= csr_cbo_inval_illegal;
@@ -1562,9 +1557,6 @@ module cpu_ooo #(
   // commit of a JALR that installs it, whose recovery flushes the front end;
   // Debug Mode changes only at entry or exit (a full flush).
   logic id_cbo_inval_asr_q;
-  if (riscv_pkg::RVY && !CBO_INVAL_AS_FLUSH) begin : gen_rvy_cbo_inval_as_flush_check
-    initial $fatal(1, "cpu_ooo: an RVY build needs CBO_INVAL_AS_FLUSH = 1");
-  end
   if (riscv_pkg::RVY) begin : gen_rvy_cbo_inval_asr
     logic cbo_inval_asr_denied;
     assign cbo_inval_asr_denied = !rvy_arch_pcc.meta[riscv_pkg::YMetaAsr] && !csr_debug_mode;
@@ -1602,6 +1594,7 @@ module cpu_ooo #(
 `endif
 
   id_stage #(
+      .VLEN(VLEN),
       .XLEN  (XLEN),
       .VECTOR(VECTOR)
   ) id_stage_inst (
@@ -1778,15 +1771,15 @@ module cpu_ooo #(
       logic producer_vec_exc_next_go, producer_vec_exc_next_hold;
       logic queue_vec_exc;
       /* verilator lint_off UNUSEDSIGNAL */
-      logic queue_vec_exc_next, queue_copy_ld_next;
+      logic queue_vec_exc_next, queue_copy_ld_next, queue_branch_pair_block_next;
       /* verilator lint_on UNUSEDSIGNAL */
-      assign producer_vec_exc = riscv_pkg::vector_restart_forbidden(decoded_packet, VECTOR);
+      assign producer_vec_exc = riscv_pkg::vector_restart_forbidden(decoded_packet, VECTOR, VLEN);
       assign producer_vec_exc_next = riscv_pkg::vector_restart_forbidden(
-          decoded_packet_next, VECTOR);
+          decoded_packet_next, VECTOR, VLEN);
       assign producer_vec_exc_next_go = riscv_pkg::vector_restart_forbidden(
-          decoded_packet_next_go, VECTOR);
+          decoded_packet_next_go, VECTOR, VLEN);
       assign producer_vec_exc_next_hold = riscv_pkg::vector_restart_forbidden(
-          decoded_packet_next_hold, VECTOR);
+          decoded_packet_next_hold, VECTOR, VLEN);
       assign dispatch_vec_restart_forbidden = queue_vec_exc;
       logic producer_s2_vec, producer_s2_vec_next;
       logic producer_s2_vec_next_go, producer_s2_vec_next_hold;
@@ -2075,8 +2068,25 @@ module cpu_ooo #(
           (decoded_packet_2.is_real && decoded_packet_2.is_jump_and_link_register &&
            !decoded_packet_2.is_illegal_instruction && !decoded_packet_2.btb_predicted_taken);
 
+      // This veto depends only on the two decoded packets. Precompute it
+      // separately for the held and advancing ID outputs, ahead of the
+      // late stall mux. The queue moves it with the corresponding bundle.
+      function automatic logic pair_block_of(input riscv_pkg::id_dispatch_ctrl_t first,
+                                            input riscv_pkg::id_dispatch_ctrl_t second);
+        logic has_dest;
+        has_dest = first.has_fp_dest ||
+                   (first.has_int_dest && first.instruction.dest_reg != 5'd0);
+        pair_block_of = first.is_branch_or_jump &&
+            (!riscv_pkg::PairBranchFallthrough ||
+             ((first.is_jump_and_link || first.is_jump_and_link_register) &&
+              (!first.btb_predicted_taken || has_dest)) ||
+             second.is_branch_or_jump || second.is_csr_instruction || second.is_fence ||
+             second.is_fence_i || second.is_amo_instruction || second.is_mret || second.is_wfi);
+      endfunction
+
+
       // Check the same complete buses that drive the split shadow select.
-      localparam int unsigned SliceWidth = 2 * $bits(producer_ctrl) + $bits(producer_vlc) + 3;
+      localparam int unsigned SliceWidth = 2 * $bits(producer_ctrl) + $bits(producer_vlc) + 4;
       localparam int unsigned ShadowWidth = SliceWidth + (MOV_LOAD_STEER ? 5 : 0);
       logic [SliceWidth-1:0] slice, slice_next, slice_next_go, slice_next_hold;
       logic [SliceWidth-1:0] slice_out, slice_out_next;
@@ -2084,39 +2094,44 @@ module cpu_ooo #(
       logic [ShadowWidth-1:0] shadow_out, shadow_out_next;
       logic [riscv_pkg::RegAddrWidth-1:0] queue_base2_next;
       assign slice = {
+        pair_block_of(producer_ctrl, producer_ctrl_2),
         copy_ld_q, producer_vec_exc, producer_s2_vec, producer_vlc, producer_ctrl_2, producer_ctrl
       };
       assign slice_next = {
+        pair_block_of(producer_ctrl_next, producer_ctrl_next_2),
         pipeline_ctrl.stall ? copy_ld_hold : copy_ld_go,
         producer_vec_exc_next, producer_s2_vec_next, producer_vlc_next,
         producer_ctrl_next_2, producer_ctrl_next
       };
       assign slice_next_go = {
+        pair_block_of(producer_ctrl_next_go, producer_ctrl_next_go_2),
         copy_ld_go, producer_vec_exc_next_go, producer_s2_vec_next_go,
         producer_vlc_next_go, producer_ctrl_next_go_2, producer_ctrl_next_go
       };
       assign slice_next_hold = {
+        pair_block_of(producer_ctrl_next_hold, producer_ctrl_next_hold_2),
         copy_ld_hold, producer_vec_exc_next_hold, producer_s2_vec_next_hold,
         producer_vlc_next_hold, producer_ctrl_next_hold_2, producer_ctrl_next_hold
       };
-      assign {dispatch_copy_ld, queue_vec_exc, queue_s2_vec, queue_vlc, queue_ctrl_2, queue_ctrl} =
-          slice_out;
-      assign {queue_copy_ld_next, queue_vec_exc_next, queue_s2_vec_next, queue_vlc_next,
-              queue_ctrl_next_2, queue_ctrl_next} = slice_out_next;
+      assign {dispatch_branch_pair_block, dispatch_copy_ld, queue_vec_exc, queue_s2_vec,
+              queue_vlc, queue_ctrl_2, queue_ctrl} = slice_out;
+      assign {queue_branch_pair_block_next, queue_copy_ld_next, queue_vec_exc_next,
+              queue_s2_vec_next, queue_vlc_next, queue_ctrl_next_2, queue_ctrl_next} =
+          slice_out_next;
       if (MOV_LOAD_STEER) begin : gen_base2_shadow
         // The queue splits its shadow evenly between the late stall copies.
-        // One index bit at the end of each quarter, and two at the end of the
-        // last, leaves every other bit on the copy it uses without them.
-        function automatic logic [179:0] with_base2(input logic [174:0] bits,
+        // Each quarter contains 44 original bits. Put two index bits in
+        // the first group and one in each other group to keep their selects.
+        function automatic logic [180:0] with_base2(input logic [175:0] bits,
                                                     input logic [4:0] base2);
           with_base2 = {
-            base2[4:3], bits[174:132], base2[2], bits[131:88], base2[1], bits[87:44], base2[0],
+            base2[4], bits[175:132], base2[3], bits[131:88], base2[2], bits[87:44], base2[1:0],
             bits[43:0]
           };
         endfunction
         initial begin
-          if (SliceWidth != 175 || riscv_pkg::FetchPaHoldCopies != 4)
-            $fatal(1, "cpu_ooo: MOV_LOAD_STEER places its index for a 175-bit slice and 4 copies");
+          if (SliceWidth != 176 || riscv_pkg::FetchPaHoldCopies != 4)
+            $fatal(1, "cpu_ooo: MOV_LOAD_STEER places its index for a 176-bit slice and 4 copies");
         end
         // As for copy_ld_hold, a stalled ID must supply zero in reset.
         wire [4:0] base2_hold = pipeline_ctrl.reset ? 5'd0 : base2_q;
@@ -2125,12 +2140,12 @@ module cpu_ooo #(
         assign shadow_next_go = with_base2(slice_next_go, base2_go);
         assign shadow_next_hold = with_base2(slice_next_hold, base2_hold);
         // The same layout, read back.
-        assign {dispatch_base2[4:3], slice_out[174:132], dispatch_base2[2], slice_out[131:88],
-                dispatch_base2[1], slice_out[87:44], dispatch_base2[0], slice_out[43:0]} =
+        assign {dispatch_base2[4], slice_out[175:132], dispatch_base2[3], slice_out[131:88],
+                dispatch_base2[2], slice_out[87:44], dispatch_base2[1:0], slice_out[43:0]} =
             shadow_out;
-        assign {queue_base2_next[4:3], slice_out_next[174:132], queue_base2_next[2],
-                slice_out_next[131:88], queue_base2_next[1], slice_out_next[87:44],
-                queue_base2_next[0], slice_out_next[43:0]} = shadow_out_next;
+        assign {queue_base2_next[4], slice_out_next[175:132], queue_base2_next[3],
+                slice_out_next[131:88], queue_base2_next[2], slice_out_next[87:44],
+                queue_base2_next[1:0], slice_out_next[43:0]} = shadow_out_next;
       end else begin : gen_no_base2_shadow
         assign shadow = slice;
         assign shadow_next = slice_next;
@@ -2226,15 +2241,15 @@ module cpu_ooo #(
       always_ff @(posedge i_clk) begin
         if (reset_seen_q && !rst_self) begin
           assert (producer_vec_exc_next == riscv_pkg::vector_restart_forbidden(
-              decoded_packet_next, VECTOR));
+              decoded_packet_next, VECTOR, VLEN));
           assert (producer_vec_exc_next_go == riscv_pkg::vector_restart_forbidden(
-              decoded_packet_next_go, VECTOR));
+              decoded_packet_next_go, VECTOR, VLEN));
           assert (producer_vec_exc_next_hold == riscv_pkg::vector_restart_forbidden(
-              decoded_packet_next_hold, VECTOR));
+              decoded_packet_next_hold, VECTOR, VLEN));
         end
         if (reset_seen_q && !rst_self && queue_valid) begin
           p_queue_exception_classes_exact :
-          assert (queue_vec_exc == riscv_pkg::vector_restart_forbidden(queue_packet, VECTOR));
+          assert (queue_vec_exc == riscv_pkg::vector_restart_forbidden(queue_packet, VECTOR, VLEN));
         end
       end
       // The shadow moves whole words, so its legality and slot-2 vector bits
@@ -2435,6 +2450,7 @@ module cpu_ooo #(
       assign dispatch_slot1_rs_select = '0;
       assign dispatch_vec_restart_forbidden = '0;
       assign dispatch_copy_ld = copy_ld_q;
+      assign dispatch_branch_pair_block = 1'b0;
       assign dispatch_base2 = base2_q;
       assign from_id_to_ex = decoded_packet;
       assign from_id_to_ex_2 = decoded_packet_2;
@@ -3039,7 +3055,7 @@ module cpu_ooo #(
   logic [riscv_pkg::XLEN-1:0] amo_mem_write_hi;
   logic amo_mem_write_done;
   logic amo_mem_write_error;
-  // Router-derived |o_data_mem_bram_byte_wr_en for the debug store mirror.
+  // Reduction of o_data_mem_bram_byte_wr_en for the local store snoop.
   logic data_mem_bram_write_any;
 
   // Slot-1 done-repair channels.
@@ -3807,8 +3823,8 @@ module cpu_ooo #(
   assign o_dbg_parked = csr_debug_mode && !dbg_cmd_active_q;
   assign o_dbg_cmd_err = dbg_cmd_err_q;
   assign o_dbg_go_taken = dbg_go_taken;
-  // Low-BRAM store snoop for the debug instruction mirror. Use the router's
-  // any-byte flag for timing.
+  // Snoop the local memory port. AXI systems mirror accepted writes at
+  // the BRAM slave, where the address and lanes include vector traffic.
   assign o_dbg_bram_store = data_mem_bram_write_any;
   assign o_dbg_bram_store_addr = o_data_mem_addr[31:0];
   assign o_dbg_bram_store_strb = o_data_mem_bram_byte_wr_en;
@@ -3866,8 +3882,10 @@ module cpu_ooo #(
 `endif
 
   dispatch #(
+      .VLEN(VLEN),
       .VECTOR(VECTOR),
       .SLOT2_VALID_FROM_BUNDLE(DECODED_QUEUE_DEPTH > 0),
+      .REGISTERED_PAIR_BLOCK(DECODED_QUEUE_DEPTH > 0),
       .REGISTERED_QUEUE_CLASSES(VECTOR && DECODED_QUEUE_DEPTH > 0),
       .QUEUED_RESTART_CHECK(DECODED_QUEUE_DEPTH > 0),
       // The int_rf_dispatch_* reads below also feed the RAT's regfile-data
@@ -3887,6 +3905,7 @@ module cpu_ooo #(
       // In integer pointer mode ddc authorises the LD at the same address. Both
       // instructions dispatch in the mode that the LD is issued in.
       .i_copy_ld(dispatch_copy_ld && (!riscv_pkg::RVY || rvy_int_mode)),
+      .i_branch_pair_block(dispatch_branch_pair_block),
       .i_clk,
       .i_rst_n(~rst_leaf[RstLeafDispatch]),
 
@@ -4729,15 +4748,12 @@ module cpu_ooo #(
   // bubble). Lookup metadata is captured on tage_pd_accept; PD's registered-
   // packet decode outputs (pd_q_*) qualify the FTQ write and direction push
   // on the following cycle.
-  logic tage_pd_accept;
   logic [1:0] tage_slot_bank;
   logic [1:0] tage_base_taken;
   assign tage_pd_accept = !pipeline_ctrl.stall && !pipeline_ctrl.flush && !pd_redirect;
   assign tage_slot_bank[0] = from_if_to_pd.program_counter[2];
   assign tage_slot_bank[1] = from_if_to_pd_2.program_counter[2];
-  assign tage_base_taken[0] = from_if_to_pd.btb_predicted_taken || from_if_to_pd.bp_dir_taken;
-  assign tage_base_taken[1] = from_if_to_pd_2.btb_predicted_taken ||
-                              (riscv_pkg::Slot2BimodalFallback && from_if_to_pd_2.bp_dir_taken);
+  assign tage_base_taken = if_tage_base_taken;
 
   // Dispatch's tags and branch types, and its allocations registered.
   always_ff @(posedge i_clk) begin
@@ -4792,14 +4808,14 @@ module cpu_ooo #(
   logic [1:0] tage_commit_cf;
   assign tage_commit_cf[0] = rob_commit.is_branch;
   assign tage_commit_cf[1] = rob_commit_2.is_branch;
-  logic [1:0][riscv_pkg::PhysAddrBits-2:0] tage_commit_target;
+  logic [1:0][riscv_pkg::IttAddrBits-2:0] tage_commit_target;
   assign tage_commit_jalr[0] = rob_commit.is_branch && rob_commit.is_jalr;
   assign tage_commit_jalr[1] = rob_commit_2.is_branch && rob_commit_2.is_jalr;
   logic [1:0] tage_commit_jal;
   assign tage_commit_jal[0] = rob_commit.is_branch && rob_commit.is_jal;
   assign tage_commit_jal[1] = rob_commit_2.is_branch && rob_commit_2.is_jal;
-  assign tage_commit_target[0] = rob_commit.branch_target[riscv_pkg::PhysAddrBits-1:1];
-  assign tage_commit_target[1] = rob_commit_2.branch_target[riscv_pkg::PhysAddrBits-1:1];
+  assign tage_commit_target[0] = rob_commit.branch_target[riscv_pkg::IttAddrBits-1:1];
+  assign tage_commit_target[1] = rob_commit_2.branch_target[riscv_pkg::IttAddrBits-1:1];
 
   tage_history u_tage_history (
       .i_clk,
@@ -5248,7 +5264,7 @@ module cpu_ooo #(
 
     logic [XLEN-1:0] vec_unc_addr_xlen;
     logic vec_unc_launch, vec_unc_read_launch, vec_unc_write_launch;
-    logic vec_unc_is_dev, vec_unc_is_mem;
+    logic vec_unc_is_dev, vec_unc_is_mem, vec_unc_is_bram;
     logic vec_unc_read_active_q, vec_unc_write_active_q;
     logic vec_unc_fast_read_q, vec_unc_fast_write_done_q;
     logic vec_unc_port_grant_q;
@@ -5262,6 +5278,9 @@ module cpu_ooo #(
     assign vec_unc_write_launch = vec_unc_launch && vec_unc_req_write;
     assign vec_unc_is_dev = riscv_pkg::pma_device_quadrant(vec_unc_addr_xlen);
     assign vec_unc_is_mem = riscv_pkg::pma_memory_ok(vec_unc_addr_xlen);
+    // Neither the DDR alias nor DDR with the cached tier disabled is BRAM.
+    assign vec_unc_is_bram =
+        (vec_unc_addr_xlen - riscv_pkg::PmaUncachedBase) < riscv_pkg::PmaUncachedBytes;
 
     // Hold scalar load launches from load_queue while vec_head_mmu requests or
     // owns the shared uncached data port (all inputs are registered flops).
@@ -5339,9 +5358,9 @@ module cpu_ooo #(
     assign o_data_mem_per_byte_wr_en = (!VARIABLE_UNCACHED && vec_unc_write_launch) ?
         vec_unc_req_wstrb : router_data_mem_per_byte_wr_en;
     assign o_data_mem_bram_byte_wr_en = (!VARIABLE_UNCACHED && vec_unc_write_launch) ?
-        (vec_unc_is_dev ? '0 : vec_unc_req_wstrb) : router_data_mem_bram_byte_wr_en;
+        (vec_unc_is_bram ? vec_unc_req_wstrb : '0) : router_data_mem_bram_byte_wr_en;
     assign data_mem_bram_write_any = (!VARIABLE_UNCACHED && vec_unc_write_launch) ?
-        (!vec_unc_is_dev && (|vec_unc_req_wstrb)) : router_data_mem_bram_write_any;
+        (vec_unc_is_bram && (|vec_unc_req_wstrb)) : router_data_mem_bram_write_any;
     assign o_data_mem_read_enable = router_data_mem_read_enable ||
         (!VARIABLE_UNCACHED && vec_unc_read_launch);
     assign o_cached_read_ready = router_cached_read_ready && !vec_unc_fast_read_q;
@@ -5993,7 +6012,6 @@ module cpu_ooo #(
   csr_file #(
       .XLEN(XLEN),
       .COMMIT_EXCLUDES_CONTROL_TAKE(1'b1),
-      .CBO_INVAL_AS_FLUSH(CBO_INVAL_AS_FLUSH),
       .UsePerfCsrHalf(1'b1),
       .PERF_COUNTERS(PERF_COUNTERS),
       .VECTOR(VECTOR),
@@ -7956,33 +7974,35 @@ module cpu_ooo #(
   if (!Bf16SettingsBinary || (VECTOR && !riscv_pkg::Bf16ConfigValid)) begin : gen_bad_bf16
     $fatal(1, "Invalid BF16 switches or missing vector, conversion or MAC prerequisites");
   end
-  // These options have hardware only in a 256-bit vector unit. Any other core
-  // would leave them out silently, so reject the request.
-  localparam bit VectorFpOptions = VECTOR && VLEN == 256;
+  // Gate defaults by hardware support and reject incompatible explicit requests.
+  localparam bit VectorFpOptions = VECTOR && (VLEN == 256 || VLEN == 512);
   if (VEC_FP_ROLLING && vec_pkg::FpRollingExplicit && !VectorFpOptions) begin : gen_bad_fp_rolling
-    $fatal(1, "FROST_VEC_FP_ROLLING=1 requires the vector unit at VLEN 256");
+    $fatal(1, "FROST_VEC_FP_ROLLING=1 requires the vector unit at VLEN 256 or 512");
   end
   if (VEC_DOT_FP_PAIR && vec_pkg::DotFpPairExplicit &&
       !(VectorFpOptions && riscv_pkg::VectorDot4)) begin : gen_bad_dot_fp_pair
-    $fatal(1, "FROST_DOT_FP_PAIR=1 requires packed dots and the vector unit at VLEN 256");
+    $fatal(1, "FROST_DOT_FP_PAIR=1 requires packed dots and the vector unit at VLEN 256 or 512");
   end
   if (riscv_pkg::VectorBf16Rolling && riscv_pkg::VectorBf16RollingExplicit &&
       !VectorFpOptions) begin : gen_bad_bf16_rolling
-    $fatal(1, "FROST_VECTOR_BF16_ROLLING=1 requires the vector unit at VLEN 256");
+    $fatal(1, "FROST_VECTOR_BF16_ROLLING=1 requires the vector unit at VLEN 256 or 512");
   end
-  if (riscv_pkg::ZvvmState && !VECTOR) begin : gen_bad_zvvm_vector
+  if (vec_pkg::MulLanesExplicit && !(VECTOR && VLEN == 512)) begin : gen_bad_mul_lanes
+    $fatal(1, "FROST_VEC_MUL_LANES requires the vector unit at VLEN 512");
+  end
+  if (riscv_pkg::ZvvmRequired && !VECTOR) begin : gen_bad_zvvm_vector
     $fatal(1, "FROST_VECTOR_ZVVM_* requires VECTOR=1");
   end
-  if (riscv_pkg::ZvvmState && !(VLEN == 128 || VLEN == 256)) begin : gen_bad_zvvm_vlen
-    $fatal(1, "FROST_VECTOR_ZVVM_* requires VLEN 128 or 256");
+  if (riscv_pkg::ZvvmRequired && !riscv_pkg::zvvm_supported(1'b1, VLEN)) begin : gen_bad_zvvm_vlen
+    $fatal(1, "FROST_VECTOR_ZVVM_* requires VLEN 128, 256 or 512");
   end
-  if (riscv_pkg::VectorZvvmTile && !riscv_pkg::ZvvmLanded[0]) begin : gen_bad_zvvm_tile_unlanded
+  if (riscv_pkg::ZvvmExplicitOn[0] && !riscv_pkg::ZvvmLanded[0]) begin : gen_bad_zvvm_tile_unlanded
     $fatal(1, "FROST_VECTOR_ZVVM_TILE=1 requires the tile load/store datapath");
   end
-  if (riscv_pkg::VectorZvvmInt && !riscv_pkg::ZvvmLanded[1]) begin : gen_bad_zvvm_int_unlanded
+  if (riscv_pkg::ZvvmExplicitOn[1] && !riscv_pkg::ZvvmLanded[1]) begin : gen_bad_zvvm_int_unlanded
     $fatal(1, "FROST_VECTOR_ZVVM_INT=1 requires the integer matrix multiply datapath");
   end
-  if (riscv_pkg::VectorZvvmBf16 && !riscv_pkg::ZvvmLanded[2]) begin : gen_bad_zvvm_bf16_unlanded
+  if (riscv_pkg::ZvvmExplicitOn[2] && !riscv_pkg::ZvvmLanded[2]) begin : gen_bad_zvvm_bf16_unlanded
     $fatal(1, "FROST_VECTOR_ZVVM_BF16=1 requires the BF16 matrix multiply datapath");
   end
   if (VECTOR) begin : gen_vector_unit
@@ -8014,7 +8034,9 @@ module cpu_ooo #(
         ((from_id_to_ex.instruction_operation == riscv_pkg::VARITH) ||
          (from_id_to_ex.instruction_operation == riscv_pkg::VARITH_X) ||
          (from_id_to_ex.instruction_operation == riscv_pkg::VARITH_F) ||
-         (from_id_to_ex.instruction_operation == riscv_pkg::VARITH_C));
+         (from_id_to_ex.instruction_operation == riscv_pkg::VARITH_C) ||
+         (ZvvmComputeEnabled &&
+          (from_id_to_ex.instruction_operation == riscv_pkg::VARITH_M)));
     assign vec_alloc_is_vtox = vec_eff_valid &&
         ((from_id_to_ex.instruction_operation == riscv_pkg::VTOX) ||
          (from_id_to_ex.instruction_operation == riscv_pkg::VTOF));
@@ -8071,9 +8093,10 @@ module cpu_ooo #(
     );
     assign vec_vtype_valid = vec_tracker_valid && vec_arith_ready;
     vec_unit #(
-        .FP_ROLLING    (VECTOR && VLEN == 256 && VEC_FP_ROLLING),
-        .DOT_FP_PAIR   (VECTOR && VLEN == 256 && riscv_pkg::VectorDot4 && VEC_DOT_FP_PAIR),
+        .FP_ROLLING    (VectorFpOptions && VEC_FP_ROLLING),
+        .DOT_FP_PAIR   (VectorFpOptions && riscv_pkg::VectorDot4 && VEC_DOT_FP_PAIR),
         .VLEN          (VLEN),
+        .VECTOR_FP_LANES(VECTOR_FP_LANES),
         .CACHED_TIER_EN(CACHED_TIER_EN)
     ) u_vec_unit (
         .i_clk(i_clk),
@@ -8099,6 +8122,7 @@ module cpu_ooo #(
         .i_vcfg_commit_valid(vcfg_commit.valid),
         .i_vl(csr_vec_vl),
         .i_vtype(csr_vec_vtype),
+        .i_altfmt(csr_vec_altfmt),
         .i_vstart(csr_vec_vstart),
         .i_vxrm(csr_vec_vxrm),
         .o_vxsat_set(vec_vxsat_set),
@@ -8292,6 +8316,8 @@ module cpu_ooo #(
                           (from_id_to_ex.instruction_operation == riscv_pkg::VARITH_X) ||
                           (from_id_to_ex.instruction_operation == riscv_pkg::VARITH_F) ||
                           (from_id_to_ex.instruction_operation == riscv_pkg::VARITH_C) ||
+                          (ZvvmComputeEnabled &&
+                           (from_id_to_ex.instruction_operation == riscv_pkg::VARITH_M)) ||
                           (from_id_to_ex.instruction_operation == riscv_pkg::VTOF))) begin
           p_vec_arith_alloc_ready : assert (vec_arith_ready && vec_tracker_valid);
           p_vec_arith_legality_registered :
@@ -8343,7 +8369,7 @@ module cpu_ooo #(
     logic [11:0] fv80_expected;
     logic fv80_check, fv80_released, fv80_reg, fv80_reused, fv80_redirect;
     logic [8:0] fv80_old;
-    wire [2:0] fv80_cls = riscv_pkg::vector_exception_checks(from_id_to_ex, 1'b1);
+    wire [2:0] fv80_cls = riscv_pkg::vector_exception_checks(from_id_to_ex, 1'b1, VLEN);
     wire [31:0] fv80_insn = 32'(from_id_to_ex.instruction);
     wire fv80_widen = vec_alloc_is_varith && !vec_vtype_spec[8] &&
         vec_vtype_spec[5:0] == 6'h17 && !vec_vstart_nonzero &&
@@ -8487,7 +8513,8 @@ module cpu_ooo #(
     assign vec_vtox_commit = 1'b0;
     assign vec_vtox_complete = '0;
     logic unused_no_vec;
-    assign unused_no_vec = &{1'b0, vec_walk_req_ready, vec_walk_resp_valid, vec_lc_req_ready};
+    assign unused_no_vec = &{1'b0, vec_walk_req_ready, vec_walk_resp_valid, vec_lc_req_ready,
+                             csr_vec_altfmt};
   end
 `ifndef SYNTHESIS
   // Completion ownership is checked from physical state, without a timeout or
@@ -8500,7 +8527,7 @@ module cpu_ooo #(
 
   typedef logic [riscv_pkg::ReorderBufferDepth-1:0] completion_owner_mask_t;
   completion_owner_mask_t completion_owner_rs, completion_owner_fu;
-  completion_owner_mask_t completion_owner_mem, completion_owner_vec;
+  completion_owner_mask_t completion_owner_mem, completion_owner_vec, completion_owner_mx;
   completion_owner_mask_t completion_owner_edge, completion_owner_flush;
   completion_owner_mask_t completion_owner_step_drain;
   completion_owner_mask_t completion_owner_cap;
@@ -8569,6 +8596,9 @@ module cpu_ooo #(
     completion_owner_fu |= completion_packet_owner(u_tomasulo.fp_pipe_out);
     completion_owner_fu |= completion_packet_owner(u_tomasulo.alu_adapter_to_arbiter);
     completion_owner_fu |= completion_packet_owner(u_tomasulo.alu2_adapter_to_arbiter);
+    if (u_tomasulo.u_alu2_adapter.slot1_valid &&
+        !u_tomasulo.u_alu2_adapter.partial_flush_slot1)
+      completion_owner_fu[u_tomasulo.u_alu2_adapter.slot1_result.tag] = 1'b1;
     completion_owner_fu |= completion_packet_owner(u_tomasulo.mul_adapter_to_arbiter);
     completion_owner_fu |= completion_packet_owner(u_tomasulo.div_adapter_to_arbiter);
     completion_owner_fu |= completion_packet_owner(u_tomasulo.vcfg_adapter_to_arbiter);
@@ -8643,8 +8673,11 @@ module cpu_ooo #(
         completion_owner_vec[gen_vector_unit.u_vec_unit.vtox_tag_q] = 1'b1;
       completion_owner_vec |= completion_packet_owner(vec_vtox_complete);
     end
+    assign completion_owner_mx = ZvvmComputeEnabled ?
+        gen_vector_unit.u_vec_unit.head_mx_q : '0;
   end else begin : gen_completion_owner_no_vector
     assign completion_owner_vec = '0;
+    assign completion_owner_mx = '0;
   end
 
 `ifdef FROST_RVY
@@ -8707,6 +8740,11 @@ module cpu_ooo #(
         else
           $error("cpu_ooo: completion owner missing tag=%0d head=%0d head_pc=%016x exception=%0b",
                  t, head_tag, rob_trap_pc, u_tomasulo.u_rob.rob_exception[t]);
+        if (completion_owner_mx[t] && u_tomasulo.u_rob.rob_valid[t] &&
+            !u_tomasulo.u_rob.rob_done[t]) begin
+          p_mx_sole_owner : assert (completion_owner_vec[t] && !completion_owner_rs[t])
+          else $error("cpu_ooo: matrix op tag=%0d has non-exclusive completion ownership", t);
+        end
       end
     end
   end

@@ -1,9 +1,9 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[sq_forwarding_unit_prove]": {
-    "seconds": 174,
-    "source": "local-sq-commit-window-post1185",
-    "memory_peak_bytes": 2433618740,
-    "memory_source": "ci-50307577876",
+    "seconds": 39.606,
+    "source": "local-sq-physical-scan",
+    "memory_peak_bytes": 569749504,
+    "memory_source": "local-sq-physical-scan",
     "observations": [
       {
         "seconds": 76.97,
@@ -16,6 +16,13 @@
       {
         "seconds": 165,
         "source": "local-sq-commit-window-busy"
+      },
+      {
+        "seconds": 174,
+        "source": "local-sq-commit-window-post1185",
+        "memory_peak_bytes": 2433618740,
+        "memory_source": "ci-50307577876",
+        "superseded": "The earlier ring reference read the entire slot at a variable index on each step."
       }
     ]
   }

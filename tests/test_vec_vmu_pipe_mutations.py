@@ -22,6 +22,7 @@ import subprocess
 
 import pytest
 
+import formal_process
 from sby_config import stage_proof
 from test_vec_vmu_fwd_mutations import (
     COPY_LOOP_ANCHOR,
@@ -338,7 +339,7 @@ def test_vec_vmu_pipe_rejects_planted_bug(tmp_path: Path, bug: str) -> None:
     )
     logfile = tmp_path / "mutation.log"
     with logfile.open("w", encoding="utf-8") as log:
-        result = subprocess.run(
+        result = formal_process.run(
             ["sby", "-f", proof.name, mutation.task],
             cwd=proof.parent,
             stdout=log,

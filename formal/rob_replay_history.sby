@@ -1,13 +1,21 @@
 [tasks]
+f071_local_bmc bmc
 f071_local_cover cover
 
 [options]
-# Check local safety invariants and one-cycle interface contracts. Depth 12
-# limits runtime but does not reach a full buffer with pointer wraparound.
+# The replay sequence fits within the local ROB bound. Depth 12 limits
+# runtime but does not reach a full buffer with pointer wraparound.
+# Keep the nonbranch pair in both orders. Also observe a held JALR
+# retire with the link on each bus in turn.
+bmc: mode bmc
+bmc: depth 12
+bmc: aigsmt boolector
+bmc: timeout 600
 cover: mode cover
 cover: depth 30
 
 [engines]
+bmc: abc bmc3 -g
 cover: smtbmc boolector
 
 [script]
@@ -16,15 +24,36 @@ read -formal -sv sdp_dist_ram.sv
 read -formal -sv mwp_dist_ram.sv
 read -formal -sv mwp_dist_ram_ohread.sv
 read -formal -sv rob_serializer.sv sfence_operand_store.sv
-read -formal -sv -D ROB_REPLAY_HISTORY reorder_buffer.sv
+bmc: read -formal -sv -D ROB_REPLAY_HISTORY reorder_buffer.sv
+cover: read -formal -sv -D ROB_REPLAY_HISTORY -D ROB_REPLAY_LINK_COVER reorder_buffer.sv
 hierarchy -top reorder_buffer
 script free_undefined.ys
 prep -top reorder_buffer
 select -assert-count 48 t:$check r:FLAVOR=assert %i
-select -assert-count 17 t:$check r:FLAVOR=cover %i
+bmc: select -assert-count 17 t:$check r:FLAVOR=cover %i
+cover: select -assert-count 19 t:$check r:FLAVOR=cover %i
 
 cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_f71_* %d
-cover: select -assert-count 3 t:$check r:FLAVOR=cover %i
+cover: select -assert-count 5 t:$check r:FLAVOR=cover %i
+
+# reorder_buffer:bmc checks the underlying 45 assertions at depth 12.
+# Keep the replay checks and every source assumption. Flatten the RAM
+# drivers into the parent before removing unobserved top-level outputs.
+bmc:
+chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_f71_* %d
+select -assert-count 3 t:$check r:FLAVOR=assert %i
+chformal -cover -remove
+flatten
+delete -output reorder_buffer/w:*
+check -assert
+setattr -unset keep
+opt_clean -purge
+memory_map -keepdc
+opt -keepdc
+techmap
+opt -fast -keepdc
+setundef -undriven -anyseq
+--
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

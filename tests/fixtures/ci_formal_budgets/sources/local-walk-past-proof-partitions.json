@@ -1,0 +1,11 @@
+{
+  "local-walk-past-proof-partitions": {
+    "description": "Successful pytest call durations for the walk-past proof partitions with two workers in the pinned frost image. Container lifetime peaks bound each task's memory use. The SBY digest records the measured configuration before its allowances were rounded.",
+    "sby_sha256": {
+      "if_prediction_walk_past": "f822d76893df2efdb4a067cd4c31c2c2c85d4b4d27bb2d77083bc4f3ef9f1c87"
+    },
+    "input_sha256": {
+      "formal/if_prediction_walk_past_formal.sv": "2acf6f481115806124852531cab4753a8caa9a7f9bd68a9f1a6464ab00aa8b11"
+    }
+  }
+}

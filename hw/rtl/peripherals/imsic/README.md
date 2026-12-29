@@ -245,9 +245,9 @@ only 63 remains pending after each of 64 claims of 1 in each file.
 
 ## Delivery
 
-A file's line is set while `eidelivery` is 1 and some identity is pending,
-enabled, and below a nonzero `eithreshold`. With `eidelivery` 0 the line is
-clear. Like `*topei`, the line is registered from the file's registers and
+With `eidelivery` set to 1, a pending and enabled identity raises the file's
+line if `eithreshold` is zero or the identity is below it. With `eidelivery`
+set to 0 the line is clear. Like `*topei`, the line is registered from the file's registers and
 follows them a cycle later: a store presented to the write port in one cycle
 sets its pending bit at the end of the next cycle and can raise the line a
 cycle after that, and a claim of the last such identity drops the line at the
@@ -363,7 +363,10 @@ register reads and single writes. The two `prove_ids2047_prio_*` tasks
 check candidate selection and the lowest eligible identity. The other
 three `prove_ids2047_*` tasks check control and register accesses, pending
 and enable updates, and individual cases such as claim clearing. The
-depth-6 `cover_ids2047` exercises the priority pipeline and a claim.
+depth-6 `cover_ids2047` follows a claim of 2047 racing an MSI for that
+identity. It requires the pending bit to survive and the delivered top
+identity to be 2047. Delivery and threshold covers use the decision
+that produced the registered line and top.
 The `imsic_limits` simulation uses three harts at the same identity limit.
 
 The joint bench `verif/cocotb_tests/aplic_imsic/test_aplic_imsic.py` uses
@@ -388,7 +391,8 @@ configuration, with both decodes registered.
 
 The CPU programs `imsic_csr_test`, `imsic_msi_test` and
 `imsic_aplic_coexist_test` run in the interrupt CI group. They cover CSR
-legality and major-interrupt priority, both store byte orders and ignored
+legality, SEIP read-modify-write with delivery active, major-interrupt
+priority, both store byte orders and ignored
 sizes, translated MSI stores, WFI wakeup, trap claims, thresholds, delivery
 selection, UART/DMA direct delivery and APLIC MSI forwarding. The OpenSBI
 smoke test checks that firmware selects its `aia-imsic` IPI device.

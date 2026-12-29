@@ -359,6 +359,18 @@ static void signatures(void)
     VT_EQ(bits64(dot_f64_fma(da, db, d + 1)), 0xb970000000000000ull, "f64 fused tail");
     VT_EQ(bits32(dot_f32_ord(fa, fb, f + 1)), 0, "f32 ordered tail");
     VT_EQ(bits64(dot_f64_ord(da, db, d + 1)), 0, "f64 ordered tail");
+    /* All other doubles are still zero. Exercise both banks and the
+     * transition back to m1, with a nonzero product in the final strip. */
+    VT_EQ(bits64(dot_f64_fma(da, db, 64)), 0xb970000000000000ull, "f64 grouped cancellation");
+    da[64] = 0x1p-103;
+    db[64] = 1;
+    VT_EQ(bits64(dot_f64_fma(da, db, 65)), 0x3970000000000000ull, "f64 grouped tail");
+    /* Force a halfway sum across the ordered strip boundary. */
+    da[15] = 0x1p53;
+    da[16] = 1;
+    da[17] = -0x1p53;
+    db[15] = db[16] = db[17] = 1;
+    VT_EQ(bits64(dot_f64_ord(da, db, 64)), 0, "f64 ordered strip boundary");
     fa[0] = 0x1p24f;
     fa[1] = fb[1] = 1;
     fa[2] = -0x1p24f;

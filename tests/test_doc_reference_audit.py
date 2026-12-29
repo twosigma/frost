@@ -22,6 +22,7 @@ from pathlib import Path
 import re
 
 import test_run_cocotb as cocotb_runner
+from test_frost_signal_visibility import _strip_sv_comments_and_strings
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -32,6 +33,39 @@ def test_nic_pause_gmii_shard_matches_registry_and_readme() -> None:
     readme = (REPO_ROOT / "tests/README.md").read_text(encoding="utf-8")
     assert "Job E runs `nic_pause_gmii`" in readme
     assert "Job C runs `nic_pause_gmii`" not in readme
+
+
+def test_unit_toggle_receipts_match_unit_shards() -> None:
+    """Every unit toggle receipt must name cases selected by its unit job."""
+    fixtures = REPO_ROOT / "tests/fixtures"
+    toggle = json.loads((fixtures / "ci_toggle_budgets.json").read_text())
+    local = json.loads((fixtures / "ci_unit_budgets.json").read_text())[
+        "local_measurements"
+    ]
+    for tier in ("bram", "ddr"):
+        for name, row in toggle[tier].items():
+            pointer = row.get("coverage_measurements")
+            if not name.startswith("Unit Tests ") or pointer is None:
+                continue
+            match = re.fullmatch(
+                r"ci_unit_budgets\.json#/local_measurements/([0-9]+)", pointer
+            )
+            assert match, (tier, name, pointer)
+            index = int(match[1])
+            assert index < len(local), (tier, name, pointer)
+            cases = set(local[index]["measured_seconds"])
+            mark = f"cocotb_unit_{name.removeprefix('Unit Tests ').lower()}"
+            members = {
+                param.id
+                for param in cocotb_runner.UNIT_TEST_PARAMS
+                if any(item.name == mark for item in param.marks)
+            }
+            assert cases and cases <= members, (
+                tier,
+                name,
+                pointer,
+                sorted(cases - members),
+            )
 
 
 def test_unit_j_toggle_pointer_resolves_and_preserves_historical_provenance() -> None:
@@ -84,8 +118,8 @@ def test_store_boundary_readme_matches_sby_timeouts() -> None:
     assert timeouts["bmc_intervening_other_value_w0b"] == 12360
 
     readme = (REPO_ROOT / "formal/README.md").read_text(encoding="utf-8")
-    assert "18,840" in readme and "bmc_intervening_other_flow_w0b" in readme
-    assert "13,260" in readme and "bmc_intervening_other_value_w0a2" in readme
+    for task in ("bmc_intervening_other_flow_w0b", "bmc_intervening_other_value_w0a2"):
+        assert re.search(rf"`{timeouts[task]:,}` seconds for\s+`{task}`", readme), task
     assert "separate limits of 13,800 and" not in readme
 
 
@@ -115,21 +149,27 @@ def test_vector_retirement_writer_table_uses_verified_rtl_symbols_not_line_links
         r"<!-- writer-table -->(.*?)<!-- /writer-table -->", text, re.DOTALL
     )
     assert table_match is not None
-    table = table_match.group(1)
-    # Every [`file.sv`](../path/to/file.sv) (`sym1`, `sym2`) reference must resolve.
-    entries = re.findall(r"\[`([^`]+)`\]\(\.\./([^)#]+)\)\s*\(([^)]+)\)", table)
-    assert len(entries) >= 12
-    for label, rel_path, sym_group in entries:
-        rtl_path = REPO_ROOT / rel_path
-        assert rtl_path.is_file(), f"missing RTL file {rel_path}"
-        assert rtl_path.name == label
-        rtl_text = rtl_path.read_text(encoding="utf-8")
-        symbols = re.findall(r"`([A-Za-z_][A-Za-z0-9_]*)`", sym_group)
-        assert symbols, f"no symbols cited for {rel_path}"
-        for sym in symbols:
-            assert re.search(rf"\b{re.escape(sym)}\b", rtl_text), (
-                f"symbol {sym} not found in {rel_path}"
+    rows = table_match.group(1).strip().splitlines()[2:]
+    assert rows
+    entry = r"\[`([^`]+)`\]\(\.\./([^)#]+)\)\s*\(([^)]+)\)"
+    for row in rows:
+        owners = row.rsplit("|", 2)[1].strip()
+        refs = tuple(re.finditer(entry, owners))
+        assert refs and ", ".join(ref[0] for ref in refs) == owners, row
+        for ref in refs:
+            label, rel_path, sym_group = ref.groups()
+            rtl_path = REPO_ROOT / rel_path
+            assert rtl_path.is_file(), f"missing RTL file {rel_path}"
+            assert rtl_path.name == label
+            rtl_text = _strip_sv_comments_and_strings(
+                rtl_path.read_text(encoding="utf-8")
             )
+            symbols = re.findall(r"`([A-Za-z_][A-Za-z0-9_]*)`", sym_group)
+            assert symbols, f"no symbols cited for {rel_path}"
+            for sym in symbols:
+                assert re.search(rf"\b{re.escape(sym)}\b", rtl_text), (
+                    f"symbol {sym} not found in {rel_path}"
+                )
 
 
 def test_roadmap_x3_link_stage_reference_qualification() -> None:

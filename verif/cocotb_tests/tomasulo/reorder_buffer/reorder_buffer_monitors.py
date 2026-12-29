@@ -32,9 +32,9 @@ from .reorder_buffer_interface import (
 class CommitMonitor:
     """Compare slot 1 or both commit slots with queued expectations each cycle.
 
-    _check_commit_dict checks only applicable fields: value requires a
-    destination, exc_cause an exception, and redirect_pc a misprediction or
-    MRET. check_serializing controls checks of serializer flags.
+    _check_commit_dict checks value for a destination or CSR write, exc_cause
+    for an exception and redirect_pc on every branch, jump and xRET.
+    check_serializing controls checks of serializer flags and CSR metadata.
 
     Usage:
         expected_commits = deque()
@@ -55,8 +55,8 @@ class CommitMonitor:
         Args:
             dut: Device under test.
             expected_queue: Queue of expected commit outputs.
-            check_value: Whether to check result value (may skip for stores).
-            check_serializing: Whether to check serializing instruction flags.
+            check_value: Whether to check results and CSR write operands.
+            check_serializing: Whether to check serializer flags and CSR metadata.
         """
         self.dut = dut
         self.expected_queue = expected_queue
@@ -117,7 +117,10 @@ class CommitMonitor:
                 f"dest_valid: got {commit['dest_valid']}, expected {expected.dest_valid}"
             )
 
-        if self.check_value and expected.dest_valid:
+        # cpu_ooo writes the CSR from value even when rd is x0. Dispatch
+        # clears the low op bits on set/clear operations with no write intent.
+        csr_write = expected.is_csr and (expected.csr_op & 3) != 0
+        if self.check_value and (expected.dest_valid or csr_write):
             if commit["value"] != expected.value:
                 errors.append(
                     f"value: got {commit['value']:016x}, expected {expected.value:016x}"
@@ -162,7 +165,7 @@ class CommitMonitor:
                 f"misprediction: got {commit['misprediction']}, expected {expected.misprediction}"
             )
 
-        if expected.misprediction or expected.is_mret:
+        if expected.is_branch or expected.is_mret:
             if commit["redirect_pc"] != expected.redirect_pc:
                 errors.append(
                     f"redirect_pc: got {commit['redirect_pc']:08x}, expected {expected.redirect_pc:08x}"
@@ -177,6 +180,7 @@ class CommitMonitor:
             "is_return",
             "is_jal",
             "is_jalr",
+            "is_compressed",
         ]:
             actual = commit[flag]
             # The widened commit port ties predicted_taken low.
@@ -205,6 +209,12 @@ class CommitMonitor:
                 )
 
         if self.check_serializing:
+            if expected.is_csr:
+                for field in ("csr_addr", "csr_op"):
+                    actual = commit[field]
+                    wanted = getattr(expected, field)
+                    if actual != wanted:
+                        errors.append(f"{field}: got {actual:#x}, expected {wanted:#x}")
             for flag in [
                 "is_csr",
                 "is_fence",

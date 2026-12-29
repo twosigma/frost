@@ -16,34 +16,57 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import errno
+from functools import partial
 import hashlib
 import http.client
 import io
 import json
+import os
 from pathlib import Path
 import socket
 import struct
 import subprocess
+import sys
 import threading
 from typing import Any
 import urllib.error
 import urllib.request
+import zipfile
 
 import pytest
 import yaml  # type: ignore[import-untyped]
 
 import ci_transfers as ci
+from linux import debian_kernel
+from net10g import synthesize
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.mark.parametrize(
-    "failure",
-    ["timeout", "HTTP 503", "unexpected EOF", "no artifact matches", "bad digest"],
+    ("failure", "can_retry"),
+    [
+        ("timeout", True),
+        ("HTTP 503", True),
+        ("unexpected EOF", True),
+        ("unrecognized transport problem", True),
+        ("HTTP 403: API rate limit exceeded", True),
+        ("HTTP 403: You have exceeded a secondary rate limit", True),
+        (
+            "gh: To use GitHub CLI in a GitHub Actions workflow, set the GH_TOKEN environment variable.",
+            False,
+        ),
+        ("no artifact matches", False),
+        ("HTTP 403: Forbidden", False),
+        ("HTTP 404: Not Found", False),
+        ("write image: no space left on device", False),
+        ("bad digest", False),
+    ],
 )
 def test_image_retries_only_transport_in_fresh_storage(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str, can_retry: bool
 ) -> None:
     """Publish exactly one verified image, even after two interrupted attempts."""
     image = tmp_path / "frost-dev.tar.zst"
@@ -87,7 +110,7 @@ def test_image_retries_only_transport_in_fresh_storage(
     with pytest.raises(ValueError):
         ci.download_image("")
     assert not attempts
-    if failure in ("no artifact matches", "bad digest"):
+    if not can_retry:
         with pytest.raises((ValueError, subprocess.CalledProcessError)):
             ci.download_image(digest)
         assert len(attempts) == 1 and not image.exists() and not delays
@@ -114,7 +137,180 @@ def test_bounded_stall_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         ci.download_image("0" * 64)
     assert attempts == 3
     assert not list(tmp_path.iterdir())
-    assert attempts * ci.IMAGE_DOWNLOAD_TIMEOUT + sum(ci.DELAYS) < 12 * 60
+    assert 12 * 60 - ci.IMAGE_DOWNLOAD_BUDGET >= 60
+
+
+class _RetryClock:
+    """Advance through stalled transfers and retry pauses without sleeping."""
+
+    def __init__(self, wake_late: bool) -> None:
+        self.now = 0
+        self.wake_late = wake_late
+        self.pauses: list[int] = []
+
+    def monotonic(self) -> float:
+        return float(self.now)
+
+    def sleep(self, seconds: int) -> None:
+        self.pauses.append(seconds)
+        self.now += seconds + (1000 if self.wake_late else 0)
+
+
+@pytest.mark.parametrize("wake_late", (False, True))
+def test_staged_image_transfer_keeps_its_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wake_late: bool
+) -> None:
+    """Spend only the remaining transfer time after the retry pauses."""
+    clock = _RetryClock(wake_late)
+    monkeypatch.setattr(ci, "time", clock)
+    monkeypatch.setattr(ci, "IMAGE", tmp_path / "image")
+    monkeypatch.setenv("GITHUB_RUN_ID", "123")
+    calls: list[tuple[int, int]] = []
+
+    def stall(command: list[str], *, timeout: int, **kwargs: object) -> None:
+        calls.append((clock.now, timeout))
+        clock.now += timeout
+        raise subprocess.TimeoutExpired(command, timeout)
+
+    monkeypatch.setattr(ci.subprocess, "run", stall)
+    with pytest.raises(TimeoutError if wake_late else subprocess.TimeoutExpired):
+        ci.download_image("0" * 64)
+    assert calls == ([(0, 210)] if wake_late else [(0, 210), (230, 210), (550, 100)])
+    assert clock.pauses == ([20] if wake_late else [20, 110])
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("wake_late", (False, True))
+def test_submodule_transfer_keeps_its_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wake_late: bool
+) -> None:
+    """Clip the follow-up Git timeout to the time left after the first stall."""
+    clock = _RetryClock(wake_late)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(ci, "time", clock)
+    replies = iter(
+        (
+            ".git\n",
+            "submodule.suite.path\nsuite\0",
+            f"160000 commit {'0' * 40}\tsuite\n",
+        )
+    )
+    monkeypatch.setattr(ci.subprocess, "check_output", lambda *a, **kw: next(replies))
+    calls: list[tuple[int, int]] = []
+
+    def stall(command: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        if command[0] == "git":
+            assert command[:3] == ["git", "diff", "--cached"]
+            return subprocess.CompletedProcess(command, 0)
+        seconds = int(command[2].removesuffix("s"))
+        calls.append((clock.now, seconds))
+        clock.now += seconds
+        return subprocess.CompletedProcess(command, 124, stderr="")
+
+    monkeypatch.setattr(ci.subprocess, "run", stall)
+    with pytest.raises(TimeoutError if wake_late else subprocess.CalledProcessError):
+        ci.fetch_submodules(["suite"])
+    assert calls == ([(0, 240)] if wake_late else [(0, 240), (260, 25)])
+    assert clock.pauses == [20]
+
+
+@pytest.mark.parametrize(
+    "diagnostic", ("HTTP 503", "too many 503 error responses", "invalid hook")
+)
+def test_hook_bootstrap_retries_only_transport(
+    monkeypatch: pytest.MonkeyPatch, diagnostic: str
+) -> None:
+    """Set up hook environments without rerunning a lint failure."""
+    calls = 0
+    delays: list[int] = []
+
+    def install(command: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        nonlocal calls
+        calls += 1
+        assert command == [
+            "timeout",
+            "--kill-after=5s",
+            "240s",
+            "pre-commit",
+            "install-hooks",
+        ]
+        assert kwargs["stdout"] == subprocess.PIPE
+        return subprocess.CompletedProcess(
+            command, int(calls == 1), stdout=diagnostic if calls == 1 else "", stderr=""
+        )
+
+    monkeypatch.setattr(ci.subprocess, "run", install)
+    monkeypatch.setattr(ci.time, "sleep", delays.append)
+    if diagnostic == "invalid hook":
+        with pytest.raises(subprocess.CalledProcessError):
+            ci.install_hooks()
+        assert calls == 1 and not delays
+    else:
+        ci.install_hooks()
+        assert calls == 2 and delays == [ci.DELAYS[0]]
+
+
+@pytest.mark.parametrize(
+    "diagnostics",
+    [
+        pytest.param(
+            (
+                "net/http: TLS handshake timeout",
+                'Get "https://example.invalid": EOF',
+                "stream error: stream ID 3; INTERNAL_ERROR",
+                "Client.Timeout exceeded while awaiting headers",
+                "lookup example.invalid on 10.0.0.1:53: server misbehaving",
+            ),
+            id="go",
+        ),
+        pytest.param(
+            (
+                "fatal: Could not resolve host: github.com",
+                "Failed to connect to github.com port 443",
+                "GnuTLS recv error (-54)",
+                "fatal: the remote end hung up unexpectedly",
+                "OpenSSL SSL_connect: SSL_ERROR_SYSCALL",
+            ),
+            id="git",
+        ),
+        pytest.param(
+            (
+                "Max retries exceeded with url: /simple/ruff/",
+                "HTTP error 503 while getting a wheel",
+                "Read timed out.",
+                "Connection broken: IncompleteRead",
+                "[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred",
+            ),
+            id="pip",
+        ),
+        pytest.param(
+            (
+                "npm error code ECONNRESET",
+                "npm error code ETIMEDOUT",
+                "npm error code EAI_AGAIN",
+                "npm error code ECONNREFUSED",
+                "npm error socket hang up",
+            ),
+            id="npm",
+        ),
+    ],
+)
+def test_transfer_retries_tool_diagnostics(
+    monkeypatch: pytest.MonkeyPatch, diagnostics: tuple[str, ...]
+) -> None:
+    """Treat network diagnostics from hook installers as retryable."""
+    delays: list[int] = []
+    monkeypatch.setattr(ci.time, "sleep", delays.append)
+    command = ["pre-commit", "install-hooks"]
+    messages = iter(diagnostics)
+
+    def fail(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        return subprocess.CompletedProcess(cmd, 1, stderr=next(messages))
+
+    monkeypatch.setattr(ci.subprocess, "run", fail)
+    for message in diagnostics:
+        assert not ci.transfer(command, 0), message
+    assert delays == [ci.DELAYS[0]] * len(diagnostics)
 
 
 @pytest.mark.parametrize(
@@ -383,13 +579,17 @@ class _LocalHTTPServer:
                     + "".join(f"{k}: {v}\r\n" for k, v in all_headers.items())
                     + "\r\n"
                 )
-                conn.sendall(response_head.encode("latin-1"))
-                if self._chunk_size is None:
-                    if body:
-                        conn.sendall(body)
-                else:
-                    for offset in range(0, len(body), self._chunk_size):
-                        conn.sendall(body[offset : offset + self._chunk_size])
+                try:
+                    conn.sendall(response_head.encode("latin-1"))
+                    if self._chunk_size is None:
+                        if body:
+                            conn.sendall(body)
+                    else:
+                        for offset in range(0, len(body), self._chunk_size):
+                            conn.sendall(body[offset : offset + self._chunk_size])
+                except (BrokenPipeError, ConnectionResetError):
+                    # The loader may close after consuming the trusted payload.
+                    continue
 
     def close(self) -> None:
         self._stop.set()
@@ -1251,6 +1451,63 @@ def _make_in_memory_artifact_opener(
     return _Opener(), counts
 
 
+@pytest.mark.parametrize("checksum_matches", [False, True])
+def test_load_image_checks_checksum_when_deadline_expires_on_close(
+    monkeypatch: pytest.MonkeyPatch, checksum_matches: bool
+) -> None:
+    """A timeout at the end of an archive retries only if its checksum matches."""
+    payload = b"complete image payload"
+    digest = hashlib.sha256(payload).hexdigest() if checksum_matches else "0" * 64
+    opener, requests = _make_in_memory_artifact_opener(payload)
+    delays: list[int] = []
+    events: list[str] = []
+
+    class _DeadlineOnCancel:
+        def __init__(self, _interval: float, expire: Callable[[], None]) -> None:
+            self.expire = expire
+
+        def start(self) -> None:
+            pass
+
+        def cancel(self) -> None:
+            # The watchdog ran after the last byte and before cancellation.
+            self.expire()
+
+        def join(self) -> None:
+            pass
+
+    def fake_popen(cmd: list[str], **_kwargs: object) -> _FakeProcess:
+        sink = bytearray() if cmd[0] == "zstd" else None
+        return _FakeProcess(cmd, sink=sink, events=events)
+
+    def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        events.append(" ".join(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setenv("GH_TOKEN", "tok")
+    monkeypatch.setenv("GITHUB_API_URL", "https://api.example.test")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "org/repo")
+    monkeypatch.setenv("GITHUB_RUN_ID", "42")
+    monkeypatch.setattr(ci, "build_no_auth_opener", lambda: opener)
+    monkeypatch.setattr(ci.time, "sleep", delays.append)
+    monkeypatch.setattr(ci, "Timer", _DeadlineOnCancel)
+    monkeypatch.setattr(ci.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(ci.subprocess, "run", fake_run)
+
+    if checksum_matches:
+        with pytest.raises(TimeoutError, match="stream timed out"):
+            ci.load_image(digest, len(payload))
+        assert delays == list(ci.DELAYS)
+    else:
+        with pytest.raises(ValueError, match="checksum differs"):
+            ci.load_image(digest, len(payload))
+        assert delays == []
+    attempts = 1 + len(delays)
+    assert requests == {"list": attempts, "archive": attempts}
+    attempt_events = ["kill:zstd", "kill:docker", "docker rmi -f frost-dev:latest"]
+    assert events == attempt_events * attempts
+
+
 @pytest.mark.parametrize("target", ["zstd", "docker"])
 @pytest.mark.parametrize("err_name", ["etimedout", "econnreset"])
 @pytest.mark.parametrize("mode", ["persistent", "first_instance"])
@@ -1832,6 +2089,59 @@ def test_load_image_hash_init_errno_fails_fast_with_zero_spawns(
     assert events == []
 
 
+@pytest.mark.parametrize("api_error", ["invalid_json", "http_404"])
+def test_api_close_fault_preserves_the_primary_error(
+    monkeypatch: pytest.MonkeyPatch, api_error: str
+) -> None:
+    """List decoding and HTTP errors take precedence over response close faults."""
+    delays: list[int] = []
+    closed: list[str] = []
+    url = "https://api.example.test/repos/org/repo/actions/runs/42/artifacts"
+
+    class BadList:
+        def read(self) -> bytes:
+            return b"{invalid JSON"
+
+        def close(self) -> None:
+            closed.append("list")
+            raise ConnectionResetError(errno.ECONNRESET, "list close failed")
+
+    def close_missing() -> None:
+        closed.append("404")
+        raise OSError(errno.EIO, "HTTP error close failed")
+
+    missing = urllib.error.HTTPError(url, 404, "Not Found", {}, None)  # type: ignore[arg-type]
+    monkeypatch.setattr(missing, "close", close_missing)
+
+    class Opener:
+        def open(self, request: urllib.request.Request, timeout: int) -> BadList:
+            assert request.full_url.startswith(url + "?")
+            if api_error == "http_404":
+                raise missing
+            return BadList()
+
+    def unexpected(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("image load started after a failed artifact list request")
+
+    monkeypatch.setenv("GH_TOKEN", "tok")
+    monkeypatch.setenv("GITHUB_API_URL", "https://api.example.test")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "org/repo")
+    monkeypatch.setenv("GITHUB_RUN_ID", "42")
+    monkeypatch.setattr(ci, "build_no_auth_opener", Opener)
+    monkeypatch.setattr(ci.time, "sleep", delays.append)
+    monkeypatch.setattr(ci.subprocess, "Popen", unexpected)
+    if api_error == "http_404":
+        with pytest.raises(urllib.error.HTTPError) as error:
+            ci.load_image("1" * 64, 2, allow_fallback=True)
+        assert error.value is missing
+        assert closed == ["404"]
+    else:
+        with pytest.raises(json.JSONDecodeError):
+            ci.load_image("1" * 64, 2, allow_fallback=True)
+        assert closed == ["list"]
+    assert delays == []
+
+
 @pytest.mark.parametrize("close_err_name", ["econnreset", "etimedout", "eio"])
 @pytest.mark.parametrize(
     "primary_kind",
@@ -2394,8 +2704,54 @@ def test_ci_workflow_load_image_jobs_grant_actions_read() -> None:
             "image_sha256": "${{ needs.build-docker.outputs.image_sha256 }}",
             "image_bytes": "${{ needs.build-docker.outputs.image_bytes }}",
         }, name
+        assert steps[0]["timeout-minutes"] == 30, name
+        # Two exhausted streams and their pauses fit with room for a retry.
+        assert steps[0]["timeout-minutes"] * 60 > 2 * ci.IMAGE_TIMEOUT + sum(ci.DELAYS)
         load_jobs.append(name)
     assert len(load_jobs) >= 27
+
+
+def test_streaming_image_preserves_short_job_work_budgets() -> None:
+    """Preserve the time these jobs had for other work before image setup grew."""
+    from ci_verilator import (
+        EXTENDED_COCOTB_SHARDS,
+        extended_job_matrix,
+        toggle_job_minutes,
+    )
+
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+    old_setup, new_setup = 12, 30
+    old_fixed_limits = {
+        "test-net10g": 35,
+        "test-testrig-vector": 80,
+        "coverage-report": 30,
+        "test-slang-frontend": 15,
+        "test-aplic-msi-mutations": 60,
+        "test-native": 45,
+        "test-demo-image": 40,
+        "build-frost-linux-mmu": 60,
+        "linux-boot-qemu-mmu": 22,
+    }
+    for name, old_limit in old_fixed_limits.items():
+        assert jobs[name]["timeout-minutes"] - new_setup >= old_limit - old_setup, name
+    for name, old_limit in (
+        ("test-riscv-benchmarks", 70),
+        ("test-service-captures", 75),
+    ):
+        job = jobs[name]
+        assert job["timeout-minutes"] == "${{ matrix.timeout_minutes }}"
+        for row in job["strategy"]["matrix"]["include"]:
+            assert row["timeout_minutes"] - new_setup >= old_limit - old_setup, row
+    assert (
+        jobs["test-cocotb-extended"]["timeout-minutes"]
+        == "${{ matrix.timeout_minutes }}"
+    )
+    for row in extended_job_matrix()["include"]:
+        original, _ = EXTENDED_COCOTB_SHARDS[row["shard"]]
+        if original <= 90:
+            assert row["timeout_minutes"] - new_setup >= original - old_setup, row
+    assert toggle_job_minutes(0) - new_setup >= 45 - old_setup
+    assert toggle_job_minutes(360 * 60) == 360
 
 
 @pytest.mark.parametrize(
@@ -2495,7 +2851,7 @@ def test_load_image_default_budget_survives_slow_stream_and_docker_load(
     assert ci.IMAGE_TIMEOUT == 600
     assert ci.IMAGE_READ_TIMEOUT == 180
     assert ci.DOCKER_LOAD_FINISH_TIMEOUT == 180.0
-    assert (len(ci.DELAYS) + 1) * ci.IMAGE_READ_TIMEOUT + sum(ci.DELAYS) < 12 * 60
+    assert (len(ci.DELAYS) + 1) * ci.IMAGE_READ_TIMEOUT + sum(ci.DELAYS) < 30 * 60
 
     payload = b"zstd-layer-block" * 4
     digest = hashlib.sha256(payload).hexdigest()
@@ -2649,6 +3005,7 @@ def test_load_image_retries_stream_timeout_across_attempts(
     delays: list[int] = []
     received = bytearray()
     archive_responses: list[_TimeoutResponse] = []
+    closed_lists: list[int] = []
 
     class _TimeoutResponse:
         def __init__(
@@ -2691,9 +3048,19 @@ def test_load_image_retries_stream_timeout_across_attempts(
             assert timeout == ci.IMAGE_READ_TIMEOUT
             if "/artifacts?" in req.full_url:
                 counts["list"] += 1
-                return _make_http_response(ok_list_raw)
+                list_response = _make_http_response(ok_list_raw)
+                close = list_response.close
+                attempt = counts["list"]
+
+                def close_list() -> None:
+                    closed_lists.append(attempt)
+                    close()
+
+                monkeypatch.setattr(list_response, "close", close_list)
+                return list_response
             counts["archive"] += 1
-            fail_this_attempt = exhaust_all or counts["archive"] <= len(ci.DELAYS)
+            failures = 1 if timeout_source == "stream_deadline" else len(ci.DELAYS)
+            fail_this_attempt = exhaust_all or counts["archive"] <= failures
             resp = _TimeoutResponse(
                 _make_http_response(ok_zip_raw), fail_stream=fail_this_attempt
             )
@@ -2738,16 +3105,264 @@ def test_load_image_retries_stream_timeout_across_attempts(
         assert delays == list(ci.DELAYS)
         assert events == failed_attempt_events * 3
     else:
+        failures = 1 if timeout_source == "stream_deadline" else len(ci.DELAYS)
         assert ci.load_image(digest, len(payload)) is True
-        assert counts == {"list": 3, "archive": 3}
-        assert delays == list(ci.DELAYS)
+        assert counts == {"list": failures + 1, "archive": failures + 1}
+        assert delays == list(ci.DELAYS[:failures])
         assert events == [
-            *(failed_attempt_events * 2),
+            *(failed_attempt_events * failures),
             "wait:zstd",
             "wait:docker",
             "docker image inspect frost-dev:latest",
             "close:archive",
         ]
         assert bytes(received) == payload
-    assert len(archive_responses) == 3
+    assert len(archive_responses) == counts["archive"]
     assert all(resp.closed for resp in archive_responses)
+    assert closed_lists == list(range(1, counts["list"] + 1))
+
+
+def test_load_image_retries_when_a_full_pipe_blocks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A child that never reads its stdin cannot consume the whole setup step."""
+    payload = b"archive payload" * 100_000
+    digest = hashlib.sha256(payload).hexdigest()
+    opener, counts = _make_in_memory_artifact_opener(payload)
+    actual_popen = subprocess.Popen
+    stalled: list[subprocess.Popen[bytes]] = []
+    events: list[str] = []
+    received = bytearray()
+
+    def fake_popen(cmd: list[str], **kwargs: Any) -> Any:
+        if counts["archive"] == 1:
+            proc = actual_popen(
+                [sys.executable, "-c", "import time; time.sleep(20)"], **kwargs
+            )
+            stalled.append(proc)
+            return proc
+        return _FakeProcess(
+            cmd, sink=received if cmd[0] == "zstd" else None, events=events
+        )
+
+    def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        del kwargs
+        events.append(" ".join(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setenv("GH_TOKEN", "tok")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "org/repo")
+    monkeypatch.setenv("GITHUB_RUN_ID", "11")
+    monkeypatch.setattr(ci, "IMAGE_TIMEOUT", 1)
+    monkeypatch.setattr(ci, "build_no_auth_opener", lambda: opener)
+    monkeypatch.setattr(ci.time, "sleep", lambda _: None)
+    monkeypatch.setattr(ci.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(ci.subprocess, "run", fake_run)
+
+    assert ci.load_image(digest, len(payload))
+    assert counts == {"list": 2, "archive": 2}
+    assert [proc.returncode for proc in stalled] == [-9, -9]
+    assert bytes(received) == payload
+    assert events[0] == "docker rmi -f frost-dev:latest"
+
+
+@pytest.mark.parametrize(
+    ("responses", "body_is_valid", "attempts", "error"),
+    [
+        ([503, 503, 503, 200], True, 4, ""),
+        ([503], True, 6, "after 6 attempt(s)"),
+        ([503, 200], False, 2, "SHA-256 mismatch"),
+        ([404], True, 1, "after 1 attempt(s)"),
+        (None, True, 1, "after 1 attempt(s): curl: (23) Failed writing"),
+    ],
+)
+def test_vector_upload_download(
+    tmp_path: Path,
+    responses: list[int] | None,
+    body_is_valid: bool,
+    attempts: int,
+    error: str,
+) -> None:
+    """Use curl against loopback, with a stand-in for a local write error."""
+    client = b"""
+import fs from 'node:fs'
+fs.appendFileSync(process.env.GITHUB_OUTPUT, 'verified client ran')
+"""
+    wrong = b"""
+import fs from 'node:fs'
+fs.writeFileSync('unverified-client-ran', 'wrong')
+"""
+    calls: list[str] = []
+
+    def handler(
+        path: str, _headers: dict[str, str]
+    ) -> tuple[int, str, dict[str, str], bytes]:
+        assert responses is not None
+        status = responses[min(len(calls), len(responses) - 1)]
+        calls.append(path)
+        if status == 200:
+            return (status, "OK", {}, client if body_is_valid else wrong)
+        return (status, "Error", {}, b"")
+
+    archive = tmp_path / "shard.zip"
+    archive.write_bytes(b"shard evidence")
+    output = tmp_path / "output"
+    curl_path = os.environ["PATH"]
+    curl_calls = tmp_path / "curl.calls"
+    if responses is None:
+        curl = tmp_path / "curl"
+        curl.write_text(
+            "#!/bin/sh\n"
+            "printf '/client\\n' >> curl.calls\n"
+            "printf 200\n"
+            "printf 'curl: (23) Failed writing received data to disk\\n' >&2\n"
+            "exit 23\n"
+        )
+        curl.chmod(0o755)
+        curl_path = f"{tmp_path}{os.pathsep}{curl_path}"
+    source = """
+const [action, url, expected] = process.argv.slice(1)
+require(action).main({url, expected, sleep: async ms => console.log(ms)})
+  .catch(error => { console.error(error.message); process.exitCode = 1 })
+"""
+    server = _LocalHTTPServer(handler) if responses is not None else None
+    base_url = server.base_url if server is not None else "http://127.0.0.1"
+    url = f"{base_url}/client"
+    try:
+        process = subprocess.run(
+            [
+                "node",
+                "-e",
+                source,
+                str(ROOT / ".github/actions/rvv-upload/index.js"),
+                url,
+                hashlib.sha256(client).hexdigest(),
+            ],
+            cwd=tmp_path,
+            env={
+                **os.environ,
+                "PATH": curl_path,
+                "RUNNER_TEMP": str(tmp_path),
+                "INPUT_PATH": str(archive),
+                "INPUT_SHA256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+                "GITHUB_OUTPUT": str(output),
+                "NO_PROXY": "127.0.0.1",
+                "no_proxy": "127.0.0.1",
+            },
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    finally:
+        if server is not None:
+            server.close()
+    if responses is None:
+        calls = curl_calls.read_text().splitlines()
+    assert calls == ["/client"] * attempts
+    assert (
+        list(map(int, process.stdout.splitlines()))
+        == [5_000, 10_000, 20_000, 40_000, 80_000][: attempts - 1]
+    )
+    if error:
+        assert process.returncode == 1
+        assert error in process.stderr and len(process.stderr.splitlines()) == 1
+        assert not output.exists()
+    else:
+        assert process.returncode == 0 and not process.stderr
+        assert output.read_text() == "verified client ran"
+    assert not (tmp_path / "unverified-client-ran").exists()
+    assert not list(tmp_path.glob("rvv-upload-*"))
+
+
+@pytest.mark.parametrize("asset", ("kernel", "sv2v"))
+@pytest.mark.parametrize(
+    "case", ("recover", "cut-short", "corrupt", "not-found", "write-error")
+)
+def test_pinned_asset_download(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, asset: str, case: str
+) -> None:
+    """Retry service interruptions and stop immediately on permanent failures."""
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr("sv2v-Linux/sv2v", b"executable")
+        bundle.writestr("sv2v-Linux/LICENSE", b"license")
+        bundle.writestr("sv2v-Linux/NOTICE", b"notice")
+    payload = archive.getvalue() if asset == "sv2v" else b"pinned package"
+    sha256 = hashlib.sha256(payload).hexdigest()
+    requests = 0
+    delays: list[int] = []
+
+    def handler(
+        path: str, headers: dict[str, str]
+    ) -> tuple[int, str, dict[str, str], bytes]:
+        nonlocal requests
+        requests += 1
+        if case == "not-found":
+            return (404, "Not Found", {}, b"missing")
+        if case in ("recover", "corrupt") and requests < 3:
+            return (503, "Service Unavailable", {}, b"try again")
+        if case == "cut-short" and requests == 1:
+            return (
+                200,
+                "OK",
+                {"Content-Length": str(len(payload))},
+                payload[: len(payload) // 2],
+            )
+        body = b"x" + payload[1:] if case == "corrupt" else payload
+        return (200, "OK", {}, body)
+
+    server = _LocalHTTPServer(handler)
+    monkeypatch.setattr(ci.time, "sleep", delays.append)
+    try:
+        if asset == "kernel":
+            monkeypatch.setattr(debian_kernel, "SNAPSHOT_BASE", server.base_url)
+            package = debian_kernel.DebianPackage(
+                "test", "all", len(payload), sha256, ()
+            )
+
+            fetch = partial(debian_kernel.download, package, tmp_path)
+            integrity_error: type[BaseException] = RuntimeError
+        else:
+            monkeypatch.setattr(synthesize, "SV2V_URL", f"{server.base_url}/release")
+            monkeypatch.setattr(synthesize, "SV2V_SHA256", sha256)
+
+            fetch = partial(synthesize.fetch_frontend, tmp_path)
+            integrity_error = SystemExit
+        if case == "corrupt":
+            with pytest.raises(integrity_error, match=r"(?i)sha-?256"):
+                fetch()
+            assert not list(tmp_path.iterdir())
+        elif case == "not-found":
+            with pytest.raises(urllib.error.HTTPError, match="404"):
+                fetch()
+            assert not list(tmp_path.iterdir())
+        elif case == "write-error":
+            real_open = Path.open
+
+            def fail_write(data: bytes) -> int:
+                raise OSError(errno.ENOSPC, "No space left on device")
+
+            def open_file(
+                path: Path, mode: str = "r", *args: Any, **kwargs: Any
+            ) -> Any:
+                if path.parent == tmp_path and mode == "wb":
+                    sink = io.BytesIO()
+                    monkeypatch.setattr(sink, "write", fail_write)
+                    return sink
+                return real_open(path, mode, *args, **kwargs)
+
+            with monkeypatch.context() as local:
+                local.setattr(Path, "open", open_file)
+                with pytest.raises(OSError, match="No space left on device"):
+                    fetch()
+            assert not list(tmp_path.iterdir())
+        else:
+            assert fetch().read_bytes() == (
+                b"executable" if asset == "sv2v" else payload
+            )
+            assert fetch().is_file()
+        retries = {"recover": [20, 110], "corrupt": [20, 110], "cut-short": [20]}
+        assert delays == retries.get(case, [])
+        assert requests == len(delays) + 1
+    finally:
+        server.close()

@@ -1,13 +1,16 @@
 # FU CDB Adapter
 
-`fu_cdb_adapter` is a one-entry holding register between a functional unit
-(FU) and the [CDB arbiter](../cdb_arbiter/README.md). The wrapper instantiates
-one per populated FU slot, seven in the default core and eight with the
-vector unit. A pass-through adapter forwards a result granted in the cycle
-it arrives. An ungranted result waits in the adapter until a lane is
-available. `o_result_pending` tells the wrapper a result is waiting. The MUL
-and MEM instances use `ALWAYS_GRANTED` to keep the pending flag constant and
-remove unreachable holding logic.
+`fu_cdb_adapter` is a one-entry (`DEPTH=1`) or two-entry FIFO (`DEPTH=2`)
+holding buffer between a functional unit (FU) and the
+[CDB arbiter](../cdb_arbiter/README.md). The wrapper instantiates one adapter
+per populated FU slot, seven in the default core and eight with the vector
+unit, using `DEPTH=2` for the ALU2 slot and `DEPTH=1` for all other slots. A
+pass-through adapter forwards a result granted in the cycle it arrives. An
+ungranted result waits in the adapter until a lane is available.
+`o_result_pending` tells the wrapper at least one result is waiting, and
+`o_result_full` marks full occupancy (`result_pending` when `DEPTH=1`,
+occupancy two when `DEPTH=2`). The MUL and MEM instances use `ALWAYS_GRANTED`
+to keep the pending flag constant and remove unreachable holding logic.
 
 ## Behavior
 
@@ -33,6 +36,7 @@ cycle is not taken.
 
 | Parameter | Default | Effect when changed |
 |-----------|---------|---------------------|
+| `DEPTH` | 1 | 2: two-entry FIFO (`held_result` front, `slot1_result` back) with `o_result_full` marking occupancy two. Requires `REGISTER_OUTPUT=0`, `ALWAYS_GRANTED=0`, `ALLOW_GRANT_REFILL=1`, and `ALLOW_GRANT_REFILL_PAYLOAD_WRITE=1`. |
 | `REGISTER_OUTPUT` | 0 | 1: no pass-through; every result spends a cycle in the register. |
 | `ALLOW_GRANT_REFILL` | 1 | 0: a granted pending adapter goes idle and does not take a new input in the same cycle. |
 | `ALLOW_GRANT_REFILL_PAYLOAD_WRITE` | 1 | 0: `held_result` is written on every valid input, a simpler write enable. Legal only if a valid input never arrives while the adapter is pending. |
@@ -41,22 +45,35 @@ cycle is not taken.
 
 The wrapper's settings:
 
-| Adapters | `REGISTER_OUTPUT` | `ALLOW_GRANT_REFILL` | `ALLOW_GRANT_REFILL_PAYLOAD_WRITE` | `ALWAYS_GRANTED` |
-|----------|-------------------|----------------------|------------------------------------|------------------|
-| ALU, ALU2 | 0 | 1 | 0 | 0 |
-| MUL, MEM | 0 | 0 | 1 | 1 |
-| DIV, FP engine and divider, vector configuration | 1 | 0 | 1 | 0 |
-| FP pipeline | 0 | 0 | 1 | 0 |
+| Adapters | `DEPTH` | `REGISTER_OUTPUT` | `ALLOW_GRANT_REFILL` | `ALLOW_GRANT_REFILL_PAYLOAD_WRITE` | `ALWAYS_GRANTED` |
+|----------|---------|-------------------|----------------------|------------------------------------|------------------|
+| ALU | 1 | 0 | 1 | 0 | 0 |
+| ALU2 | 2 | 0 | 1 | 1 | 0 |
+| MUL, MEM | 1 | 0 | 0 | 1 | 1 |
+| DIV, FP engine and divider, vector configuration | 1 | 1 | 0 | 1 | 0 |
+| FP pipeline | 1 | 0 | 0 | 1 | 0 |
 
-The ALU2 and MEM adapters set `INPUT_YOUNGER_PRECOMPUTED`. ALU2's input tag
-follows the late choice between INT RS ports 0 and 1, so the wrapper compares
-both ports' stage-2 tags and selects the result. MEM qualifies each source
-against the partial flush before its final valid reduction, preserving the
-original priority: store fault, SC, uncached store, then LQ. A squashed higher
-priority source still prevents a lower source from taking its place. MEM
-drives the age port to zero because every remaining valid input is not younger
-during a partial flush. The packet's payload and the raw diagnostic packet
-retain their original values.
+The ALU2 slot uses `DEPTH=2` with `INPUT_YOUNGER_PRECOMPUTED=1`. Its front
+entry (`held_result`) presents the oldest-arriving held result and feeds
+`o_held_value` and `o_result_pending`. When occupancy is zero, a valid input
+passes through to the arbiter and writes `held_result` so `o_held_value`
+supplies the live restore after the CDB register. When occupancy is one, the
+adapter presents `held_result` and accepts one arrival into `held_result` on a
+front departure (grant or front-slot partial flush) or into `slot1_result`
+otherwise. When occupancy is two, `o_result_full` stalls the producer and
+`slot1_result` promotes to `held_result` on a front departure. Partial flush
+checks `held_result`, `slot1_result`, and the incoming result independently so
+out-of-order arrivals compact without dropping an older surviving result.
+
+The ALU2 (`DEPTH=2`) and MEM adapters set `INPUT_YOUNGER_PRECOMPUTED`.
+ALU2's input tag follows the late choice between INT RS ports 0 and 1, so the
+wrapper compares both ports' stage-2 tags and selects the result. MEM qualifies
+each source against the partial flush before its final valid reduction,
+preserving the original priority: store fault, SC, uncached store, then LQ. A
+squashed higher priority source prevents a lower source from taking its place.
+MEM drives the age port to zero because every remaining valid input is not
+younger during a partial flush. The packet's payload and the raw diagnostic
+packet keep their original values.
 
 `REGISTER_OUTPUT` suits the long-latency units, where one more cycle costs
 little and the pass-through valid path hurts timing.
@@ -82,38 +99,48 @@ incoming results, and both still take the real grant for the simulation
 assertion. The `mul_adapter_grant` formal target checks both against the
 real arbiter.
 
-The ALU adapters keep refill enabled, but neither receives an input while it
-is pending: a pending ALU2 adapter deasserts INT RS port 1's ready, and while
-the ALU adapter is pending, port 0's result goes to the idle ALU2 adapter
-instead; the wrapper asserts both. The same guarantee makes
-`ALLOW_GRANT_REFILL_PAYLOAD_WRITE=0` legal on both ALU adapters.
+The ALU adapter receives no input while pending, allowing
+`ALLOW_GRANT_REFILL_PAYLOAD_WRITE=0`. Port 0 can then redirect a staged
+non-`JALR` writer to ALU2 if port 1 is empty and ALU2 has space. A full
+ALU2 adapter blocks both redirection and staged port-1 issue. The wrapper
+checks that neither full adapter receives input. Empty stages can refill
+and non-writing conditional branches can issue without an adapter write.
 
 ## Flushes
 
-A partial flush (`i_flush_en` with `i_flush_tag`, ages measured from
-`i_rob_head_tag`) drops a held result younger than the flush point: it is
-hidden at once and cleared on the next edge. The same age check hides a
-younger result passing through and keeps a refill from taking one, so a
-result issued in the flush cycle cannot resurface later. The kill clears only
-`valid`. The value, tag, and other fields pass through unchanged, so every
-consumer must qualify them with `valid`; the arbiter never grants or selects
-an invalid input.
+A partial flush (`i_flush_en`) drops entries younger than `i_flush_tag`, with
+ages measured from `i_rob_head_tag`. It hides a squashed front entry immediately
+and clears it on the next edge. At `DEPTH=2`, the adapter checks the back
+entry independently. A surviving back entry moves forward only when a grant
+or flush removes the front entry.
+
+The same age check hides a squashed arrival on pass-through and prevents it
+from becoming valid in either slot, so it cannot reappear. At `DEPTH=2` with
+one entry held, a surviving arrival can replace a squashed front entry on the
+same edge. The kill clears only `valid`. The value, tag, and other fields pass
+through unchanged, so every consumer must qualify them with `valid`. The
+arbiter never grants or selects an invalid input.
 
 The age comparison uses three parallel unsigned tag comparisons. Tags below
 the ROB head follow tags at or above it; crossing that boundary reverses the
 numeric tag order. This is equivalent to comparing the two unsigned extended
 differences from the head, including equal tags and wraparound.
 
-A full flush (`i_flush`) clears `result_pending` on the next edge but leaves
-the output alone in the flush cycle. The arbiter's `i_kill` suppresses both
-CDB lanes in that cycle.
+A full flush (`i_flush`) clears `result_pending` (and `slot1_valid` when
+`DEPTH=2`) on the next edge but leaves the output alone in the flush cycle. The
+arbiter's `i_kill` suppresses both CDB lanes in that cycle.
 
 ## Held payload
 
-`held_result` has no reset. It captures every valid input that arrives while
-the adapter is idle, even one that is granted or flushed in the same cycle;
-`result_pending` alone decides whether the stored payload is visible. This
-keeps the grant and the full flush out of the wide register's write enable.
+`held_result` has no reset. While the adapter is idle, it captures every valid
+input, even one that is granted or flushed in the same cycle; `result_pending`
+alone decides whether the stored front payload is visible. For `DEPTH=1` with
+`ALLOW_GRANT_REFILL_PAYLOAD_WRITE=0` (the primary ALU adapter), this keeps the
+grant and the full flush out of the wide register's write enable. For `DEPTH=2`
+(the ALU2 adapter), `held_result` still captures every idle arrival, while
+front replacement at occupancy one or two qualifies the write enable with
+`slot0_leave` (`i_grant || partial_flush_held`) to pull in a same-cycle arrival
+or promote `slot1_result`.
 
 The ALU adapters depend on that capture. `o_held_value` exposes the stored
 value, unqualified, and the wrapper uses it twice: as the merge-tree fallback
@@ -128,7 +155,15 @@ pass-through, held results, back-pressure, both flushes, and tag reuse (a
 flushed tag never reappears until a new input brings it back).
 `fu_cdb_adapter_payload_no_refill` covers `ALLOW_GRANT_REFILL_PAYLOAD_WRITE=0`;
 its formal target assumes no input arrives while the adapter is pending, which
-the wrapper asserts. The wrapper tests exercise every instance in place.
+the wrapper asserts. `fu_cdb_adapter_2e` has standalone cocotb unit tests
+(registered with `DEPTH=2` and the internal tag compare,
+`INPUT_YOUNGER_PRECOMPUTED=0`) and unbounded plus bounded formal proofs
+(`formal/fu_cdb_adapter_2e.sby`) comparing the two-entry buffer against an
+independent FIFO reference across fill, streaming, drain, live value capture,
+reset, full flush, and all partial-flush subsets for both
+`INPUT_YOUNGER_PRECOMPUTED=0` and `1`. The wrapper tests exercise every
+instance in place, including the ALU2 instance with
+`INPUT_YOUNGER_PRECOMPUTED=1`.
 `tests/test_fu_cdb_adapter_age.py` proves the production age functions in the
 adapter, vector unit and wrapper equal to the extended-subtraction definition for all tag,
 flush-tag and head values, without assumptions about which tags are live.

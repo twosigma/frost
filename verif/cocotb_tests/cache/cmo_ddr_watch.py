@@ -72,25 +72,30 @@ def _image(words: list[int]) -> bytes:
     return b"".join(word.to_bytes(8, "little") for word in words)
 
 
-def svpbmt_windows(inval_flushes: bool) -> list[Window]:
-    """Predict both stores per mapping/opcode, then the nine conflict victims."""
+def svpbmt_windows() -> list[Window]:
+    """Predict both stores per mapping/opcode, the NC/IO/DMA inval cases, and the nine victims."""
     operations = []
     victims = []
     for index in range(9):
         line = 0x81100000 + index * 64
-        kind = index % 3
-        if kind == 0 and inval_flushes:
-            kind = 2
+        kind = 2 if index % 3 == 0 else index % 3
         words = [0xBA5E000000000000 + (index << 8) + i for i in range(8)]
         dirty = 0xD1D7000000000011 | (index << 8)
-        if kind:
-            words[0], words[7] = dirty, MASK64 ^ dirty
-        operations.append(Window(line, kind, _image(words), 3 if kind else 0))
-        if kind:
-            words[1] = MASK64 ^ dirty ^ 0x5A5A
-        operations.append(Window(line, kind, _image(words), 1 if kind else 0))
+        words[0], words[7] = dirty, MASK64 ^ dirty
+        operations.append(Window(line, kind, _image(words), 3))
+        words[1] = MASK64 ^ dirty ^ 0x5A5A
+        operations.append(Window(line, kind, _image(words), 1))
         words[2] = 0xE71C000000000000 | index
         victims.append(Window(line, None, _image(words), 1))
+    nc_words = [0xBA5E000000000900 + i for i in range(8)]
+    nc_words[0] = 0x99AABBCCDDEEFF09
+    operations.append(Window(0x81100000 + 9 * 64, 2, _image(nc_words), 1))
+    io_words = [0xBA5E000000000A00 + i for i in range(8)]
+    io_words[0] = 0xCAFEBABEDEADBEEF
+    operations.append(Window(0x81100000 + 10 * 64, 2, _image(io_words), 1))
+    dma_pat = 0x6B000B00
+    dma_words = [((dma_pat + 2 * i + 1) << 32) | (dma_pat + 2 * i) for i in range(8)]
+    operations.append(Window(0x81100000 + 11 * 64, 2, _image(dma_words), 3))
     return operations + victims
 
 
@@ -176,7 +181,7 @@ class CmoDdrWatch:
         self.width = 32 if "-GL2_LINE_BYTES=32" in args else 64
         self.images: list[dict[int, bytes]] = []
         if app_name == "svpbmt_cmo_test":
-            self.plan = svpbmt_windows("-DFROST_CBO_INVAL_AS_FLUSH=1" in args)
+            self.plan = svpbmt_windows()
         else:
             assert app_name == "cbo_zero_pages", f"No CMO fixture for {app_name}"
             images = page_rounds()

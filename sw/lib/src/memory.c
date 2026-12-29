@@ -65,6 +65,7 @@ __asm__(".pushsection .rodata.frost_heap_bounds, \"a\", @progbits\n"
         ".popsection");
 extern const unsigned long frost_heap_bounds[2];
 
+static char *heap_start_p;
 static char *heap_end_p;
 static char *heap_mark;
 
@@ -72,6 +73,7 @@ static void heap_init(void)
 {
     if (heap_mark == NULL) {
         heap_mark = frost_ptr(frost_heap_bounds[0], frost_heap_bounds[1] - frost_heap_bounds[0]);
+        heap_start_p = heap_mark;
         heap_end_p = heap_mark + (frost_heap_bounds[1] - frost_heap_bounds[0]);
     }
 }
@@ -354,20 +356,20 @@ void free(void *ptr)
     ptr = HEAP_WIDEN(ptr);
 #if FROST_MALLOC_GUARD_FREE
     /* Diagnostic mode: silently ignore a pointer that is misaligned or outside
-     * the allocated heap, or whose size header is misaligned, smaller than the
-     * header, or runs past heap_mark. */
+     * the allocated heap, or whose size header is misaligned, smaller than a
+     * minimum malloc block, or runs past heap_mark. */
     uintptr_t payload = (uintptr_t) ptr;
     uintptr_t heap_start = (uintptr_t) heap_start_p;
     uintptr_t heap_limit = (uintptr_t) heap_mark;
 
     if ((payload & (DEFAULT_ALIGN - 1)) != 0 || payload < heap_start + header_size ||
-        payload > heap_limit) {
+        payload >= heap_limit) {
         return;
     }
 
     struct metadata *guard_md = (struct metadata *) ptr - 1;
     uint32_t guarded_size = guard_md->size;
-    if ((guarded_size & (DEFAULT_ALIGN - 1)) != 0 || guarded_size < header_size ||
+    if ((guarded_size & (DEFAULT_ALIGN - 1)) != 0 || guarded_size < header_size + DEFAULT_ALIGN ||
         guarded_size > heap_limit - (payload - header_size)) {
         return;
     }

@@ -31,9 +31,12 @@
  *     its exact PC, that signal frames carry no extended state record, and
  *     that the extended ptrace regset returns EINVAL.
  *
- * The standalone dot4 command checks the signed byte dot product (vqdot.vv,
- * also named vdot4a.vv) against the live device tree's zvqdotq and zvdot4a8i
- * names, independently of the V discovery matrix.
+ * The zvvm command and both suites check all eight matrix forms, including
+ * negative controls at the exact instruction addresses.
+ *
+ * The standalone dot4 command checks the Zvdot4a8i signed byte dot product
+ * (vdot4a.vv) against either spelling in the live device tree, independently
+ * of the V discovery matrix.
  *
  * Built for RV64GC/LP64D with extended instructions confined to leaf routines
  * in frost_isa_probe_asm.S so startup, C code, and libc stay scalar.
@@ -70,6 +73,13 @@
 #include <time.h>
 #include <ucontext.h>
 #include <unistd.h>
+
+#ifndef SYS_pidfd_open
+#define SYS_pidfd_open 434
+#endif
+#ifndef SYS_pidfd_send_signal
+#define SYS_pidfd_send_signal 424
+#endif
 
 #if defined(__riscv) && !defined(FROST_ISA_PROBE_HOST_SELFTEST)
 #include <asm/hwcap.h>
@@ -264,6 +274,7 @@ _Static_assert(sizeof(struct __riscv_v_ext_state) == 48, "v_ext_state size");
 extern uint64_t isa_probe_first_use_vsetvli(void);
 extern uint64_t isa_probe_phase2_vsetvli(uint64_t avl);
 extern uint64_t isa_probe_read_vlenb(void);
+extern uint64_t isa_probe_matrix_state(void);
 extern void isa_probe_load_state(const struct ext_reg_state *in);
 extern void isa_probe_dump_state(struct ext_reg_state *out);
 extern void isa_probe_rearm_vstart(uint64_t vstart);
@@ -541,6 +552,8 @@ static size_t align_page_size(size_t size)
 }
 #endif
 
+static bool matrix_state;
+
 static void fill_pattern(struct ext_reg_state *st, uint8_t seed, uint64_t vlenb, int tuple_id)
 {
     memset(st, 0, sizeof(*st));
@@ -565,6 +578,10 @@ static void fill_pattern(struct ext_reg_state *st, uint8_t seed, uint64_t vlenb,
         st->vtype = 0x40;
         st->vstart = 2;
         st->vcsr = 5;
+    }
+    if (matrix_state) {
+        static const uint64_t upper[] = {0x26, 0x1a, 0x3c};
+        st->vtype |= upper[tuple_id] << 56;
     }
     st->vlenb = vlenb;
     for (uint64_t reg = 0; reg < 32; reg++) {
@@ -640,8 +657,19 @@ static bool compare_state(const struct ext_reg_state *got,
 }
 
 static bool
-check_zero_vregs(const struct ext_reg_state *got, uint64_t vlenb, char *diff, size_t diff_sz)
+check_initial_state(const struct ext_reg_state *got, uint64_t vlenb, char *diff, size_t diff_sz)
 {
+    /* The first e16,m1,tu,mu vsetvli preserves bs and both format bits.
+     * A new context must start with all three clear, even with a zero VRF. */
+    uint64_t want = matrix_state ? 0x2000000000000008ULL : 0x08;
+    if (got->vtype != want) {
+        snprintf(diff,
+                 diff_sz,
+                 "init_vtype got=0x%llx want=0x%llx",
+                 (unsigned long long) got->vtype,
+                 (unsigned long long) want);
+        return false;
+    }
     for (uint64_t reg = 0; reg < 32; reg++) {
         for (uint64_t byte = 0; byte < vlenb; byte++) {
             uint8_t g = got->vreg[reg * vlenb + byte];
@@ -716,14 +744,40 @@ static uint64_t parse_zvl_bits(const char *tok)
     return (uint64_t) bits;
 }
 
-static bool
-parse_isa_string(const char *raw, bool *has_v, bool *has_zve, uint64_t *max_zvl_bits_out)
+enum { ZFBFMIN = 1, ZVFBFMIN = 2, ZVFBFWMA = 4 };
+
+/* Only riscv,isa permits a version suffix on an extension name. */
+static unsigned bf16_token(const char *tok, bool versioned)
+{
+    static const char *const names[] = {"zfbfmin", "zvfbfmin", "zvfbfwma"};
+    for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        size_t n = strlen(names[i]);
+        if (strncmp(tok, names[i], n) != 0)
+            continue;
+        const char *suffix = tok + n;
+        if (versioned && isdigit((unsigned char) *suffix)) {
+            suffix += strspn(suffix, "0123456789");
+            if (*suffix == 'p' && isdigit((unsigned char) suffix[1])) {
+                suffix++;
+                suffix += strspn(suffix, "0123456789");
+            }
+        }
+        if (*suffix == '\0')
+            return 1U << i;
+    }
+    return 0;
+}
+
+static bool parse_isa_string(
+    const char *raw, bool *has_v, bool *has_zve, uint64_t *max_zvl_bits_out, unsigned *bf16)
 {
     *has_v = false;
     *has_zve = false;
     uint64_t max_zvl = 0;
     if (max_zvl_bits_out != NULL)
         *max_zvl_bits_out = 0;
+    if (bf16)
+        *bf16 = 0;
     if (raw == NULL)
         return false;
     while (*raw != '\0' && isspace((unsigned char) *raw))
@@ -752,6 +806,8 @@ parse_isa_string(const char *raw, bool *has_v, bool *has_zve, uint64_t *max_zvl_
             *has_v = true;
         if (is_zve_token(tok))
             *has_zve = true;
+        if (bf16 && n < sizeof(tok) - 1)
+            *bf16 |= bf16_token(tok, true);
         uint64_t zvl = parse_zvl_bits(tok);
         if (zvl > max_zvl)
             max_zvl = zvl;
@@ -765,6 +821,7 @@ struct dt_extensions {
     bool v;
     bool zve;
     bool dot4;
+    unsigned bf16;
     size_t count;
     uint64_t max_zvl_bits;
 };
@@ -788,8 +845,9 @@ static struct dt_extensions parse_dt_ext_list(const char *buf, size_t len)
                 dt.v = true;
             if (is_zve_token(tok))
                 dt.zve = true;
-            if (strcmp(tok, "zvqdotq") == 0 || strcmp(tok, "zvdot4a8i") == 0)
+            if (strcmp(tok, "zvdot4a8i") == 0 || strcmp(tok, "zvqdotq") == 0)
                 dt.dot4 = true;
+            dt.bf16 |= bf16_token(tok, false);
             uint64_t zvl = parse_zvl_bits(tok);
             if (zvl > dt.max_zvl_bits)
                 dt.max_zvl_bits = zvl;
@@ -799,6 +857,12 @@ static struct dt_extensions parse_dt_ext_list(const char *buf, size_t len)
             off++;
     }
     return dt;
+}
+
+static bool bf16_matches(struct dt_extensions dt, unsigned isa)
+{
+    return dt.bf16 == isa && (!(isa & ZVFBFMIN) || dt.v) &&
+           (!(isa & ZVFBFWMA) || ((isa & ZFBFMIN) && (isa & ZVFBFMIN)));
 }
 
 static bool parse_cpuinfo_buf(const char *buf,
@@ -1076,6 +1140,150 @@ static size_t build_synthetic_core(uint8_t *out,
     return hdr_total + npos;
 }
 
+/* The DT mask is in ISA-token order. Hardware mask bits are tile, integer
+ * and BF16. Each hardware bit needs every form in that group to work. */
+static const char *const matrix_names[] = {
+    "zvvbf16fp32mm", "zvvi16i32mm", "zvvi4i32mm", "zvvi8i32mm", "zvvmtls", "zvvmttls"};
+static const unsigned matrix_name_index[] = {4, 4, 5, 5, 1, 3, 2, 0};
+
+static bool matrix_name(const char *tok, size_t size, const char *name, bool legacy)
+{
+    size_t n = strlen(name);
+    if (size < n || strncasecmp(tok, name, n) != 0)
+        return false;
+    if (size == n)
+        return true;
+    if (!legacy || !isdigit((unsigned char) tok[n]))
+        return false;
+    while (n < size && isdigit((unsigned char) tok[n]))
+        n++;
+    if (n < size && tolower((unsigned char) tok[n]) == 'p') {
+        if (++n == size)
+            return false;
+        while (n < size && isdigit((unsigned char) tok[n]))
+            n++;
+    }
+    return n == size;
+}
+
+static int matrix_dt_mask(const char *buf, size_t len, bool legacy)
+{
+    if (!len || buf[len - 1] || (legacy && (len < 6 || strncasecmp(buf, "rv64", 4))))
+        return -1;
+    unsigned mask = 0;
+    size_t start = legacy ? 4 : 0;
+    /* A legacy string can omit the separator after its single-letter run. */
+    if (legacy) {
+        while (start < len - 1 && !strchr("_zZsSxX", buf[start])) {
+            if (!isalnum((unsigned char) buf[start]))
+                return -1;
+            start++;
+        }
+        if (start == len - 1)
+            return 0;
+        if (buf[start] == '_')
+            start++;
+    }
+    for (size_t i = start; i < len; i++) {
+        if (i + 1 != len && buf[i] != (legacy ? '_' : '\0')) {
+            if (!isalnum((unsigned char) buf[i]))
+                return -1;
+            continue;
+        }
+        if (i == start)
+            return -1;
+        for (unsigned k = 0; k < 6; k++) {
+            if (matrix_name(buf + start, i - start, matrix_names[k], legacy)) {
+                if (mask & (1u << k))
+                    return -1;
+                mask |= 1u << k;
+            }
+        }
+        start = i + 1;
+    }
+    return (int) mask;
+}
+
+struct matrix_status {
+    unsigned checked, absent, pc_match, hw;
+    int failed_op;
+};
+
+static const char *matrix_failure(struct matrix_status *s, unsigned dt, int wanted)
+{
+    if (s->checked & s->absent || (s->checked | s->absent) != 255)
+        return "incomplete_forms";
+    if (s->absent != s->pc_match)
+        return "sigill_mismatch";
+    for (int i = 0; i < 8; i++) {
+        if ((s->absent & (1u << i)) && (dt & (1u << matrix_name_index[i]))) {
+            s->failed_op = i;
+            return "dt_claims_zvvm_but_sigill";
+        }
+    }
+    static const unsigned forms[] = {15, 112, 128};
+    s->hw = 0;
+    for (int group = 0; group < 3; group++) {
+        if (s->checked & forms[group]) {
+            if ((s->checked & forms[group]) != forms[group])
+                return "partial_group";
+            s->hw |= 1u << group;
+        }
+    }
+    if (wanted >= 0 && s->hw != (unsigned) wanted)
+        return "unexpected_zvvm_mask";
+    return NULL;
+}
+
+/* Stop 2 writes the low byte of the e32 pattern. On resume vsetvl
+ * regenerates lambda from SEW and clears the three optional format bits. */
+static uint64_t ptrace_restored_e32(uint64_t vtype, bool matrix)
+{
+    return (vtype & 0xff) | (matrix ? 0x1000000000000000ULL : 0);
+}
+
+static bool ptrace_full_result(long rc, int error, size_t bytes, size_t want)
+{
+    return (rc == 0 && bytes == want) || (rc == -1 && error == EINVAL);
+}
+
+static bool matrix_selftest(void)
+{
+    if (ptrace_restored_e32(0x1a000000000000d0ULL, true) != 0x10000000000000d0ULL ||
+        ptrace_restored_e32(0xd0, false) != 0xd0 || !ptrace_full_result(0, 0, 512, 512) ||
+        !ptrace_full_result(-1, EINVAL, 512, 512) || ptrace_full_result(-1, EIO, 512, 512) ||
+        ptrace_full_result(0, 0, 256, 512))
+        return false;
+    const char list[] = "v\0zvvmtls\0zvvi8i32mm\0zvvbf16fp32mm";
+    const char isa[] = "rv64imafdcv_zvvmtls0p9_zvvi8i32mm1_zvvbf16fp32mm";
+    const char other[] = "xzvvmtls\0zvvmtls1\0zvvmtlsx";
+    const char broken[] = "rv64iv_zvvmtls\0_zvvmttls";
+    if (matrix_dt_mask(list, sizeof(list), false) != 25 ||
+        matrix_dt_mask(isa, sizeof(isa), true) != 25 ||
+        matrix_dt_mask(other, sizeof(other), false) != 0 ||
+        matrix_dt_mask(broken, sizeof(broken), true) >= 0 ||
+        matrix_dt_mask(list, sizeof(list) - 1, false) >= 0)
+        return false;
+    for (int wanted = 0; wanted <= 7; wanted++) {
+        unsigned forms =
+            ((wanted & 1) ? 15 : 0) | ((wanted & 2) ? 112 : 0) | ((wanted & 4) ? 128 : 0);
+        struct matrix_status s = {.checked = forms, .absent = 255 ^ forms, .pc_match = 255 ^ forms};
+        if (matrix_failure(&s, 0, -1) || matrix_failure(&s, 0, wanted) ||
+            !matrix_failure(&s, 0, wanted ^ 1))
+            return false;
+    }
+    struct matrix_status bad = {.absent = 255, .pc_match = 255};
+    const char *why = matrix_failure(&bad, 1, -1);
+    if (!why || strcmp(why, "dt_claims_zvvm_but_sigill") || bad.failed_op != 7)
+        return false;
+    bad.pc_match = 254;
+    if (!matrix_failure(&bad, 0, 0))
+        return false;
+    bad.checked = 1;
+    bad.absent = 254;
+    return matrix_failure(&bad, 0, -1) != NULL;
+}
+
 struct dot4_result {
     uint32_t value;
     uint64_t vstart;
@@ -1087,7 +1295,7 @@ static const char *dot4_failure(enum expect_mode expect, bool dt_dot4, const str
 {
     if (r->sigill) {
         if (dt_dot4)
-            return "dt_claims_zvqdotq_but_sigill";
+            return "dt_claims_zvdot4a8i_but_sigill";
         if (!r->pc_match)
             return "sigill_mismatch";
         return expect == EXPECT_PRESENT ? "expected_present_got_absent" : NULL;
@@ -1097,6 +1305,118 @@ static const char *dot4_failure(enum expect_mode expect, bool dt_dot4, const str
     if (r->vstart != 0)
         return "vstart_nonzero";
     return expect == EXPECT_ABSENT ? "expected_absent_got_present" : NULL;
+}
+
+struct probe_cli_args {
+    const char *cmd;
+    const char *run_id;
+    const char *stack_mode;
+    const char *core_dir;
+    enum expect_mode expect;
+    uint64_t vlenb;
+    int cpu;
+    int rounds;
+    int matrix_mask;
+    int mode_override; /* -1=auto, 0=absent, 1=present */
+};
+
+static enum expect_mode parse_expect_arg(const char *s)
+{
+    if (strcmp(s, "present") == 0)
+        return EXPECT_PRESENT;
+    if (strcmp(s, "absent") == 0)
+        return EXPECT_ABSENT;
+    return EXPECT_AUTO;
+}
+
+static bool is_valid_stack_mode(const char *s)
+{
+    return s != NULL &&
+           (strcmp(s, "both") == 0 || strcmp(s, "normal") == 0 || strcmp(s, "alt") == 0);
+}
+
+static int parse_cli_args(int argc, char **argv, struct probe_cli_args *opts, FILE *err)
+{
+    opts->cmd = (argc >= 2) ? argv[1] : "suite";
+    opts->run_id = "0";
+    opts->stack_mode = "both";
+    opts->core_dir = NULL;
+    opts->expect = EXPECT_AUTO;
+    opts->vlenb = DEFAULT_VLENB;
+    opts->cpu = 0;
+    opts->rounds = -1;
+    opts->matrix_mask = -1;
+    opts->mode_override = -1;
+
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--run-id") == 0 && i + 1 < argc) {
+            opts->run_id = argv[++i];
+        } else if (strcmp(argv[i], "--vlenb") == 0 && i + 1 < argc) {
+            opts->vlenb = strtoull(argv[++i], NULL, 0);
+        } else if (strcmp(argv[i], "--cpu") == 0 && i + 1 < argc) {
+            opts->cpu = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--rounds") == 0 && i + 1 < argc) {
+            opts->rounds = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--stack") == 0 && i + 1 < argc) {
+            opts->stack_mode = argv[++i];
+            if (!is_valid_stack_mode(opts->stack_mode)) {
+                if (err != NULL)
+                    fprintf(err, "frost_isa_probe: --stack requires both, normal or alt\n");
+                return 2;
+            }
+        } else if (strcmp(argv[i], "--dir") == 0 && i + 1 < argc) {
+            opts->core_dir = argv[++i];
+        } else if (strcmp(argv[i], "--zvvm-mask") == 0 && i + 1 < argc) {
+            const char *value = argv[++i];
+            if (opts->matrix_mask != -1 || strlen(value) != 1 || *value < '0' || *value > '7' ||
+                (strcmp(opts->cmd, "suite") && strcmp(opts->cmd, "zvvm"))) {
+                if (err != NULL)
+                    fprintf(err,
+                            "frost_isa_probe: --zvvm-mask requires a single value from 0 to 7\n");
+                return 2;
+            }
+            opts->matrix_mask = *value - '0';
+        } else if (strcmp(argv[i], "--expect") == 0 && i + 1 < argc) {
+            opts->expect = parse_expect_arg(argv[++i]);
+            if (opts->expect == EXPECT_AUTO && strcmp(argv[i], "auto") != 0) {
+                if (err != NULL)
+                    fprintf(err, "frost_isa_probe: --expect requires auto, present or absent\n");
+                return 2;
+            }
+        } else if (strcmp(argv[i], "--mode") == 0 && i + 1 < argc) {
+            const char *m = argv[++i];
+            if (strcmp(m, "present") == 0)
+                opts->mode_override = 1;
+            else if (strcmp(m, "absent") == 0)
+                opts->mode_override = 0;
+        } else {
+            if (err != NULL)
+                fprintf(err, "frost_isa_probe: unknown argument: %s\n", argv[i]);
+            return 2;
+        }
+    }
+
+    if (opts->vlenb != 0 && !is_supported_vlenb(opts->vlenb)) {
+        if (err != NULL)
+            fprintf(
+                err,
+                "frost_isa_probe: unsupported --vlenb %llu (supported: power of two in [%u, %u])\n",
+                (unsigned long long) opts->vlenb,
+                MIN_PROBE_VLENB,
+                MAX_PROBE_VLENB);
+        return 2;
+    }
+
+    if (strcmp(opts->cmd, "zvvm") == 0 && opts->expect != EXPECT_AUTO) {
+        int wanted = opts->expect == EXPECT_PRESENT ? 7 : 0;
+        if (opts->matrix_mask != -1 && opts->matrix_mask != wanted) {
+            if (err != NULL)
+                fprintf(err, "frost_isa_probe: conflicting --zvvm-mask and --expect\n");
+            return 2;
+        }
+        opts->matrix_mask = wanted;
+    }
+    return 0;
 }
 
 static int run_selftest(void)
@@ -1113,15 +1433,18 @@ static int run_selftest(void)
     /* 2. ISA string parser must not confuse rv64 or sv* extensions with V. */
     bool has_v = true, has_zve = true;
     uint64_t max_zvl = 0;
-    const char *stock_isa = "rv64imafdc_zfa_zfh_zfhmin_zicboz_svade_svinval_svnapot_svpbmt_svvptc";
-    if (!parse_isa_string(stock_isa, &has_v, &has_zve, &max_zvl) || has_v || has_zve ||
-        max_zvl != 0) {
+    unsigned bf16;
+    const char *stock_isa =
+        "rv64imafdc_zfa_zfbfmin_zfh_zfhmin_zicboz_svade_svinval_svnapot_svpbmt_svvptc";
+    if (!parse_isa_string(stock_isa, &has_v, &has_zve, &max_zvl, &bf16) || has_v || has_zve ||
+        max_zvl != 0 || bf16 != ZFBFMIN) {
         printf("FROST_ISA_SELFTEST isa-stock: FAIL has_v=%d has_zve=%d\n", has_v, has_zve);
         return 1;
     }
-    const char *present_isa = "rv64imafdcv_zfa_zvl128b_zvl512b_svade_svvptc";
-    if (!parse_isa_string(present_isa, &has_v, &has_zve, &max_zvl) || !has_v || has_zve ||
-        max_zvl != 512) {
+    const char *present_isa =
+        "rv64imafdcv_zfa_zfbfmin1p0_zvfbfmin_zvfbfwma_zvl128b_zvl512b_svade_svvptc";
+    if (!parse_isa_string(present_isa, &has_v, &has_zve, &max_zvl, &bf16) || !has_v || has_zve ||
+        max_zvl != 512 || bf16 != (ZFBFMIN | ZVFBFMIN | ZVFBFWMA)) {
         printf("FROST_ISA_SELFTEST isa-present: FAIL has_v=%d has_zve=%d zvl=%llu\n",
                has_v,
                has_zve,
@@ -1129,11 +1452,29 @@ static int run_selftest(void)
         return 1;
     }
     const char *zve_isa = "rv64imafdc_zve32x_svade";
-    if (!parse_isa_string(zve_isa, &has_v, &has_zve, &max_zvl) || has_v || !has_zve) {
+    if (!parse_isa_string(zve_isa, &has_v, &has_zve, &max_zvl, NULL) || has_v || !has_zve) {
         printf("FROST_ISA_SELFTEST isa-zve: FAIL has_v=%d has_zve=%d\n", has_v, has_zve);
         return 1;
     }
     printf("FROST_ISA_SELFTEST isa-parser: pass\n");
+
+    const char dt_bf16[] = "v\0zfbfmin\0zvfbfmin\0zvfbfwma\0";
+    const char other[] = "xzfbfmin\0zvfbfmin1p0\0zvfbfwmax\0";
+    struct dt_extensions full = parse_dt_ext_list(dt_bf16, sizeof(dt_bf16));
+    if (!bf16_matches(full, bf16) || parse_dt_ext_list(other, sizeof(other)).bf16 ||
+        bf16_token("zfbfmin1p", true) || bf16_token("zvfbfwma1p0x", true)) {
+        printf("FROST_ISA_SELFTEST bf16-token: FAIL\n");
+        return 1;
+    }
+    for (unsigned row = 0; row < 8; row++) {
+        struct dt_extensions partial = {.v = true, .bf16 = row};
+        if (bf16_matches(partial, row) != (row < 4 || row == 7) ||
+            bf16_matches(full, row) != (row == 7) || bf16_matches(partial, bf16) != (row == 7)) {
+            printf("FROST_ISA_SELFTEST bf16: FAIL row=%u\n", row);
+            return 1;
+        }
+    }
+    printf("FROST_ISA_SELFTEST bf16: pass\n");
 
     /* 3. DT NUL-delimited extension parser. */
     const char dt_stock[] = "i\0m\0a\0f\0d\0c\0svade\0svvptc\0";
@@ -1149,14 +1490,14 @@ static int run_selftest(void)
         return 1;
     }
     /* Either name alone is a claim. */
-    const char dt_primary[] = "v\0zvqdotq\0";
-    const char dt_alias[] = "v\0zvdot4a8i\0";
+    const char dt_primary[] = "v\0zvdot4a8i\0";
+    const char dt_alias[] = "v\0zvqdotq\0";
     if (!parse_dt_ext_list(dt_primary, sizeof(dt_primary)).dot4 ||
         !parse_dt_ext_list(dt_alias, sizeof(dt_alias)).dot4) {
         printf("FROST_ISA_SELFTEST dt-dot4-names: FAIL\n");
         return 1;
     }
-    const char dt_other[] = "v\0xzvqdotq\0zvqdotqx\0xzvdot4a8i\0zvdot4a8ix\0";
+    const char dt_other[] = "v\0xzvdot4a8i\0zvdot4a8ix\0xzvqdotq\0zvqdotqx\0";
     if (parse_dt_ext_list(dt_other, sizeof(dt_other)).dot4) {
         printf("FROST_ISA_SELFTEST dt-dot4-token: FAIL\n");
         return 1;
@@ -1178,8 +1519,8 @@ static int run_selftest(void)
         {EXPECT_ABSENT, false, trapped, ""},
         {EXPECT_AUTO, false, trapped, ""},
         {EXPECT_PRESENT, false, trapped, "expected_present_got_absent"},
-        {EXPECT_AUTO, true, trapped, "dt_claims_zvqdotq_but_sigill"},
-        {EXPECT_ABSENT, true, trapped, "dt_claims_zvqdotq_but_sigill"},
+        {EXPECT_AUTO, true, trapped, "dt_claims_zvdot4a8i_but_sigill"},
+        {EXPECT_ABSENT, true, trapped, "dt_claims_zvdot4a8i_but_sigill"},
         {EXPECT_ABSENT, false, {.sigill = true}, "sigill_mismatch"},
         {EXPECT_AUTO, false, {.value = 41}, "result_mismatch"},
         {EXPECT_AUTO, false, {.value = 40, .vstart = 1}, "vstart_nonzero"},
@@ -1193,6 +1534,11 @@ static int run_selftest(void)
         }
     }
     printf("FROST_ISA_SELFTEST dot4: pass\n");
+    if (!matrix_selftest()) {
+        printf("FROST_ISA_SELFTEST zvvm: FAIL\n");
+        return 1;
+    }
+    printf("FROST_ISA_SELFTEST zvvm: pass\n");
 
     /* 4. ELF64 core and regset encode/compare across VLEN 128, 256, and 512. */
     const uint64_t test_vlenbs[3] = {16U, 32U, 64U};
@@ -1268,12 +1614,31 @@ static int run_selftest(void)
     }
     struct ext_reg_state zst;
     memset(&zst, 0, sizeof(zst));
-    if (!check_zero_vregs(&zst, 32, diff, sizeof(diff))) {
-        printf("FROST_ISA_SELFTEST zero-check-clean: FAIL\n");
-        return 1;
+    for (size_t i = 0; i < 3; i++) {
+        uint64_t vb = test_vlenbs[i];
+        zst.vtype = 0x08;
+        if (!check_initial_state(&zst, vb, diff, sizeof(diff))) {
+            printf("FROST_ISA_SELFTEST zero-check-clean: FAIL\n");
+            return 1;
+        }
+        matrix_state = true;
+        if (check_initial_state(&zst, vb, diff, sizeof(diff))) {
+            printf("FROST_ISA_SELFTEST initial-vtype: FAIL missing lambda\n");
+            return 1;
+        }
+        for (unsigned fmt = 0; fmt < 8; fmt++) {
+            zst.vtype = 0x2000000000000008ULL | ((uint64_t) fmt << 57);
+            if (check_initial_state(&zst, vb, diff, sizeof(diff)) != (fmt == 0)) {
+                printf("FROST_ISA_SELFTEST zero-check-format: FAIL fmt=%u\n", fmt);
+                return 1;
+            }
+        }
+        matrix_state = false;
     }
+    printf("FROST_ISA_SELFTEST initial-vtype: pass\n");
+    zst.vtype = 0x08;
     zst.vreg[32 * 5 + 7] = 0x1;
-    if (check_zero_vregs(&zst, 32, diff, sizeof(diff))) {
+    if (check_initial_state(&zst, 32, diff, sizeof(diff))) {
         printf("FROST_ISA_SELFTEST zero-check-dirty: FAIL\n");
         return 1;
     }
@@ -1347,6 +1712,32 @@ static int run_selftest(void)
         }
     }
     printf("FROST_ISA_SELFTEST inactive-vreg-errno: pass\n");
+
+    char prog[] = "frost_isa_probe";
+    char cmd_sig[] = "signal";
+    char flag_stack[] = "--stack";
+    char mode_both[] = "both";
+    char mode_normal[] = "normal";
+    char mode_alt[] = "alt";
+    char mode_typo[] = "typo";
+    char mode_empty[] = "";
+    struct probe_cli_args cli;
+    char *ok_both[] = {prog, cmd_sig, flag_stack, mode_both};
+    char *ok_norm[] = {prog, cmd_sig, flag_stack, mode_normal};
+    char *ok_alt[] = {prog, cmd_sig, flag_stack, mode_alt};
+    char *bad_typo[] = {prog, cmd_sig, flag_stack, mode_typo};
+    char *bad_empty[] = {prog, cmd_sig, flag_stack, mode_empty};
+    char *bad_missing[] = {prog, cmd_sig, flag_stack};
+    if (parse_cli_args(4, ok_both, &cli, NULL) != 0 || strcmp(cli.stack_mode, "both") != 0 ||
+        parse_cli_args(4, ok_norm, &cli, NULL) != 0 || strcmp(cli.stack_mode, "normal") != 0 ||
+        parse_cli_args(4, ok_alt, &cli, NULL) != 0 || strcmp(cli.stack_mode, "alt") != 0 ||
+        parse_cli_args(4, bad_typo, &cli, NULL) != 2 ||
+        parse_cli_args(4, bad_empty, &cli, NULL) != 2 ||
+        parse_cli_args(3, bad_missing, &cli, NULL) != 2) {
+        printf("FROST_ISA_SELFTEST cli-args: FAIL\n");
+        return 1;
+    }
+    printf("FROST_ISA_SELFTEST cli-args: pass\n");
 
     printf("FROST_ISA_SELFTEST_PASS\n");
     return 0;
@@ -1422,22 +1813,92 @@ static bool find_of_cpu_node(int cpu, char *out_path, size_t out_sz)
     return found;
 }
 
-static int wait_child_deadline(pid_t pid, int *status_out, uint64_t deadline_ms)
+/* Kill and reap *pid if still owned (*pid > 0). Loops across EINTR and
+ * intermediate ptrace stops until terminal exit/signal or ECHILD. */
+static void kill_and_reap_tracked(pid_t *pid, int *status_out)
 {
-    bool polled_once = false;
+    int local_st = 0;
+    int *st = status_out ? status_out : &local_st;
+    if (*pid <= 0)
+        return;
+    pid_t target = *pid;
+    (void) kill(target, SIGKILL);
     for (;;) {
-        pid_t r = waitpid(pid, status_out, WNOHANG);
-        if (r == pid)
-            return 0;
+        pid_t r = waitpid(target, st, 0);
+        if (r == target) {
+            if (WIFEXITED(*st) || WIFSIGNALED(*st)) {
+                *pid = -1;
+                return;
+            }
+            continue;
+        }
         if (r < 0) {
             if (errno == EINTR)
                 continue;
+            if (errno == ECHILD)
+                *pid = -1;
+            return;
+        }
+    }
+}
+
+/* Poll *pid once without blocking. Returns 0 if still running, 1 if waitpid
+ * reported an event (clearing *pid ONLY on terminal exit/signal while keeping
+ * *pid valid on ptrace stops), or -1 on error (clearing *pid only on ECHILD). */
+static int poll_child_tracked(pid_t *pid, int *status_out)
+{
+    if (*pid <= 0) {
+        errno = ECHILD;
+        return -1;
+    }
+    for (;;) {
+        int st = 0;
+        pid_t r = waitpid(*pid, &st, WNOHANG);
+        if (r == 0)
+            return 0;
+        if (r == *pid) {
+            if (status_out)
+                *status_out = st;
+            if (WIFEXITED(st) || WIFSIGNALED(st))
+                *pid = -1;
+            return 1;
+        }
+        if (errno == EINTR)
+            continue;
+        if (errno == ECHILD)
+            *pid = -1;
+        return -1;
+    }
+}
+
+/* Unified tracked wait for terminal exit (expected_stop_sig == 0) or a ptrace
+ * stop (expected_stop_sig > 0, e.g. SIGSTOP or SIGTRAP). Retains *pid on stops
+ * and transient errors, clears *pid only on terminal status or ECHILD, and
+ * kills/reaps via kill_and_reap_tracked() on timeout. Returns 0 on the
+ * requested outcome and -1 otherwise. */
+static int
+wait_tracked_deadline(pid_t *pid, int *status_out, uint64_t deadline_ms, int expected_stop_sig)
+{
+    bool polled_once = false;
+    for (;;) {
+        int st = 0;
+        int pr = poll_child_tracked(pid, &st);
+        if (pr > 0) {
+            if (status_out)
+                *status_out = st;
+            if (expected_stop_sig > 0) {
+                if (WIFSTOPPED(st) && WSTOPSIG(st) == expected_stop_sig)
+                    return 0;
+                return -1;
+            }
+            if (WIFEXITED(st) || WIFSIGNALED(st))
+                return 0;
             return -1;
         }
+        if (pr < 0)
+            return -1;
         if (polled_once && mono_ms() >= deadline_ms) {
-            kill(pid, SIGKILL);
-            while (waitpid(pid, status_out, 0) < 0 && errno == EINTR) {
-            }
+            kill_and_reap_tracked(pid, status_out);
             errno = ETIMEDOUT;
             return -1;
         }
@@ -1446,26 +1907,13 @@ static int wait_child_deadline(pid_t pid, int *status_out, uint64_t deadline_ms)
     }
 }
 
-static int wait_ptrace_stop_deadline(pid_t pid, int *status_out, uint64_t deadline_ms)
+static int wait_child_deadline(pid_t pid, int *status_out, uint64_t deadline_ms)
 {
-    for (;;) {
-        pid_t r = waitpid(pid, status_out, WNOHANG);
-        if (r == pid)
-            return 0;
-        if (r < 0) {
-            if (errno == EINTR)
-                continue;
-            return -1;
-        }
-        if (mono_ms() >= deadline_ms) {
-            kill(pid, SIGKILL);
-            while (waitpid(pid, status_out, 0) < 0 && errno == EINTR) {
-            }
-            errno = ETIMEDOUT;
-            return -1;
-        }
-        sleep_ms(2);
-    }
+    pid_t tracked = pid;
+    int rc = wait_tracked_deadline(&tracked, status_out, deadline_ms, 0);
+    if (rc != 0 && tracked > 0)
+        kill_and_reap_tracked(&tracked, status_out);
+    return rc;
 }
 
 /* --- Case 1: discover (present and absent) --- */
@@ -1622,10 +2070,12 @@ run_discover(const char *run_id, enum expect_mode expect, uint64_t expected_vlen
     bool dt_ext_ok = dt.count > 0;
 
     bool dt_isa_ok = false, dt_isa_v = false, dt_isa_zve = false;
+    unsigned dt_isa_bf16 = 0;
     uint64_t dt_isa_zvl_bits = 0;
     if (dt_isa_len > 0) {
         dt_isa_buf[dt_isa_len] = '\0';
-        dt_isa_ok = parse_isa_string(dt_isa_buf, &dt_isa_v, &dt_isa_zve, &dt_isa_zvl_bits);
+        dt_isa_ok =
+            parse_isa_string(dt_isa_buf, &dt_isa_v, &dt_isa_zve, &dt_isa_zvl_bits, &dt_isa_bf16);
     } else {
         dt_isa_buf[0] = '\0';
     }
@@ -1642,8 +2092,8 @@ run_discover(const char *run_id, enum expect_mode expect, uint64_t expected_vlen
         ci_ok = parse_cpuinfo_buf(
             cpuinfo_buf, cpu, ci_isa, sizeof(ci_isa), ci_hart_isa, sizeof(ci_hart_isa));
         if (ci_ok) {
-            ci_ok = parse_isa_string(ci_isa, &ci_isa_v, &ci_isa_zve, NULL) &&
-                    parse_isa_string(ci_hart_isa, &ci_hart_v, &ci_hart_zve, NULL);
+            ci_ok = parse_isa_string(ci_isa, &ci_isa_v, &ci_isa_zve, NULL, NULL) &&
+                    parse_isa_string(ci_hart_isa, &ci_hart_v, &ci_hart_zve, NULL, NULL);
         }
     }
 
@@ -1731,6 +2181,21 @@ run_discover(const char *run_id, enum expect_mode expect, uint64_t expected_vlen
         return out;
     }
 
+    printf("%s id=%s case=discover zfbfmin=%d zvfbfmin=%d zvfbfwma=%d\n",
+           TOKEN_INFO,
+           run_id,
+           !!(dt.bf16 & ZFBFMIN),
+           !!(dt.bf16 & ZVFBFMIN),
+           !!(dt.bf16 & ZVFBFWMA));
+    if (!bf16_matches(dt, dt_isa_bf16)) {
+        snprintf(out.reason,
+                 sizeof(out.reason),
+                 "bf16_disagreement(ext=%u,isa=%u)",
+                 dt.bf16,
+                 dt_isa_bf16);
+        printf("%s id=%s case=discover verdict=FAIL reason=%s\n", TOKEN_PREFIX, run_id, out.reason);
+        return out;
+    }
     if (hwp_all_rc != 0 || hwp_hart_rc != 0 ||
         pairs_all[0].key != RISCV_HWPROBE_KEY_BASE_BEHAVIOR ||
         pairs_all[1].key != RISCV_HWPROBE_KEY_IMA_EXT_0 ||
@@ -1873,7 +2338,6 @@ static int worker_first_use(int shm_fd, uint64_t expected_vlenb)
                                      0);
     if (pat == MAP_FAILED)
         return 22;
-    fill_pattern(pat, 0x3c, expected_vlenb, 0);
     uint64_t p2_avl = (expected_vlenb / 4U) - 1U;
     shm->child_pid = getpid();
 
@@ -1899,6 +2363,8 @@ static int worker_first_use(int shm_fd, uint64_t expected_vlenb)
 
     /* Phase 2: second instruction must not re-enter the first-use handler. */
     shm->vl2 = isa_probe_phase2_vsetvli(p2_avl);
+    matrix_state = isa_probe_matrix_state() == 0x1000000000000010ULL;
+    fill_pattern(pat, 0x3c, expected_vlenb, 0);
     isa_probe_load_state(pat);
     isa_probe_dump_state(&shm->p2_snap);
     if (compare_state(&shm->p2_snap, pat, expected_vlenb, shm->diff, sizeof(shm->diff)))
@@ -2125,8 +2591,7 @@ static int run_first_use(const char *run_id, uint64_t expected_vlenb)
     bool gate_polled = false;
     while (__atomic_load_n(&shm->state, __ATOMIC_ACQUIRE) < 1U) {
         int st = 0;
-        if (waitpid(child, &st, WNOHANG) == child) {
-            child = -1;
+        if (poll_child_tracked(&child, &st) != 0) {
             snprintf(reason, sizeof(reason), "child_died_before_gate_%d", st);
             goto cleanup;
         }
@@ -2215,8 +2680,7 @@ static int run_first_use(const char *run_id, uint64_t expected_vlenb)
     bool p1_polled = false;
     while (__atomic_load_n(&shm->state, __ATOMIC_ACQUIRE) < 2U) {
         int st = 0;
-        if (waitpid(child, &st, WNOHANG) == child) {
-            child = -1;
+        if (poll_child_tracked(&child, &st) != 0) {
             snprintf(reason, sizeof(reason), "child_died_phase1_status_0x%x", st);
             goto cleanup;
         }
@@ -2245,7 +2709,7 @@ static int run_first_use(const char *run_id, uint64_t expected_vlenb)
         goto cleanup;
     }
     char zdiff[128] = "";
-    if (!check_zero_vregs(&shm->init_snap, expected_vlenb, zdiff, sizeof(zdiff))) {
+    if (!check_initial_state(&shm->init_snap, expected_vlenb, zdiff, sizeof(zdiff))) {
         snprintf(reason, sizeof(reason), "%s", zdiff);
         goto cleanup;
     }
@@ -2256,13 +2720,11 @@ static int run_first_use(const char *run_id, uint64_t expected_vlenb)
     probe_progress(run_id, "first-use", "phase2_release");
     __atomic_store_n(&shm->cmd, 2U, __ATOMIC_RELEASE);
     int status = 0;
-    if (wait_child_deadline(child, &status, budgets.phase_deadline_ms) != 0) {
-        child = -1;
+    pid_t done_pid = child;
+    if (wait_tracked_deadline(&child, &status, budgets.phase_deadline_ms, 0) != 0) {
         snprintf(reason, sizeof(reason), "phase2_timeout");
         goto cleanup;
     }
-    pid_t done_pid = child;
-    child = -1;
 
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
         snprintf(reason, sizeof(reason), "phase2_child_status_0x%x_diff_%.112s", status, shm->diff);
@@ -2307,10 +2769,7 @@ cleanup:
     probe_progress(run_id, "first-use", "cleanup");
     if (child > 0) {
         __atomic_store_n(&shm->cmd, 3U, __ATOMIC_RELEASE);
-        kill(child, SIGKILL);
-        int st = 0;
-        while (waitpid(child, &st, 0) < 0 && errno == EINTR) {
-        }
+        kill_and_reap_tracked(&child, NULL);
     }
     if (inst_created) {
         (void) write_file_all(tracing_on_path, O_WRONLY | O_TRUNC, "0\n", 2);
@@ -2441,9 +2900,7 @@ static int run_switch(const char *run_id, int rounds, int cpu, uint64_t vlenb)
 
     pid_t pid_b = fork();
     if (pid_b < 0) {
-        kill(pid_a, SIGKILL);
-        int st = 0;
-        waitpid(pid_a, &st, 0);
+        kill_and_reap_tracked(&pid_a, NULL);
         munmap(shm, align_page_size(sizeof(*shm)));
         printf("%s id=%s case=switch verdict=FAIL reason=fork_b_failed\n", TOKEN_PREFIX, run_id);
         return 1;
@@ -2454,26 +2911,25 @@ static int run_switch(const char *run_id, int rounds, int cpu, uint64_t vlenb)
 
     uint64_t deadline = mono_ms() + 55000ULL;
     int st_a = 0, st_b = 0;
-    bool done_a = false, done_b = false;
     bool timed_out = false;
-    while (!done_a || !done_b) {
-        if (!done_a && waitpid(pid_a, &st_a, WNOHANG) == pid_a)
-            done_a = true;
-        if (!done_b && waitpid(pid_b, &st_b, WNOHANG) == pid_b)
-            done_b = true;
-        if (done_a && done_b)
+    while (pid_a > 0 || pid_b > 0) {
+        if (pid_a > 0) {
+            int pa = poll_child_tracked(&pid_a, &st_a);
+            if (pa != 0 && pid_a > 0)
+                kill_and_reap_tracked(&pid_a, &st_a);
+        }
+        if (pid_b > 0) {
+            int pb = poll_child_tracked(&pid_b, &st_b);
+            if (pb != 0 && pid_b > 0)
+                kill_and_reap_tracked(&pid_b, &st_b);
+        }
+        if (pid_a <= 0 && pid_b <= 0)
             break;
         if (mono_ms() >= deadline) {
             timed_out = true;
             __atomic_store_n(&shm->abort_flag, 1U, __ATOMIC_RELEASE);
-            if (!done_a) {
-                kill(pid_a, SIGKILL);
-                waitpid(pid_a, &st_a, 0);
-            }
-            if (!done_b) {
-                kill(pid_b, SIGKILL);
-                waitpid(pid_b, &st_b, 0);
-            }
+            kill_and_reap_tracked(&pid_a, &st_a);
+            kill_and_reap_tracked(&pid_b, &st_b);
             break;
         }
         sleep_ms(5);
@@ -2809,8 +3265,7 @@ static bool run_signal_stack_phase(bool present_mode,
     for (int r = 0; r < rounds; r++) {
         while (__atomic_load_n(&shm->ready, __ATOMIC_ACQUIRE) == 0U) {
             int st = 0;
-            if (waitpid(child, &st, WNOHANG) == child) {
-                child = -1;
+            if (poll_child_tracked(&child, &st) != 0) {
                 snprintf(reason,
                          reason_sz,
                          "target_died_round_%d_status_0x%x_fc_%d_%s",
@@ -2841,9 +3296,9 @@ static bool run_signal_stack_phase(bool present_mode,
     int status = 0;
     if (child > 0) {
         if (!ok) {
-            kill(child, SIGKILL);
-            waitpid(child, &status, 0);
-        } else if (wait_child_deadline(child, &status, deadline) != 0) {
+            kill_and_reap_tracked(&child, &status);
+        } else if (wait_tracked_deadline(&child, &status, deadline, 0) != 0) {
+            kill_and_reap_tracked(&child, &status);
             snprintf(reason, reason_sz, "exit_timeout");
             ok = false;
         } else if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
@@ -2903,6 +3358,12 @@ static int run_signal(
     uint32_t norm_magic = 0, norm_sz = 0, alt_magic = 0, alt_sz = 0;
     bool do_norm = (strcmp(stack_mode, "both") == 0 || strcmp(stack_mode, "normal") == 0);
     bool do_alt = (strcmp(stack_mode, "both") == 0 || strcmp(stack_mode, "alt") == 0);
+    if (!do_norm && !do_alt) {
+        probe_progress(run_id, "signal", "done");
+        printf(
+            "%s id=%s case=signal verdict=FAIL reason=invalid_stack_mode\n", TOKEN_PREFIX, run_id);
+        return 1;
+    }
 
     if (do_norm) {
         probe_progress(run_id, "signal", "normal_start");
@@ -2987,6 +3448,8 @@ static int run_ptrace(const char *run_id, bool present_mode, uint64_t vlenb)
     struct ext_reg_state written;
     fill_pattern(&expected, 0x69, vlenb, 0);
     fill_pattern(&written, 0x96, vlenb, 1);
+    struct ext_reg_state restored = written;
+    restored.vtype = ptrace_restored_e32(written.vtype, matrix_state);
 
     pid_t parent_pid = getpid();
     pid_t child = fork();
@@ -3017,27 +3480,26 @@ static int run_ptrace(const char *run_id, bool present_mode, uint64_t vlenb)
         raise(SIGSTOP);
 
         struct ext_reg_state *bufs = mmap(NULL,
-                                          align_page_size(sizeof(*bufs) * 3),
+                                          align_page_size(sizeof(*bufs) * 2),
                                           PROT_READ | PROT_WRITE,
                                           MAP_PRIVATE | MAP_ANONYMOUS,
                                           -1,
                                           0);
         if (bufs == MAP_FAILED)
             _exit(52);
-        memset(bufs, 0, sizeof(*bufs) * 3);
+        memset(bufs, 0, sizeof(*bufs) * 2);
         fill_pattern(bufs, 0x69, vlenb, 0);
-        fill_pattern(bufs + 1, 0x96, vlenb, 1);
-        struct ext_reg_state *after = bufs + 2;
+        struct ext_reg_state *after = bufs + 1;
 
         /*
          * Live window 1: seed initial state (0x69), spin for Stop 2 while tracer
          * checks GETREGSET and writes new state (0x96) via SETREGSET, then resume
-         * with signal 0 and verify hardware registers equal the written state.
+         * with signal 0 and verify the complete restored state, including lambda.
          */
         isa_probe_load_state(bufs);
         isa_probe_spin_until_flag(&shm->ready, &shm->stop);
         isa_probe_dump_state(after);
-        if (!compare_state(after, bufs + 1, vlenb, shm->diff, sizeof(shm->diff)))
+        if (!compare_state(after, &restored, vlenb, shm->diff, sizeof(shm->diff)))
             _exit(53);
         shm->setregset_seen = 1;
 
@@ -3048,7 +3510,7 @@ static int run_ptrace(const char *run_id, bool present_mode, uint64_t vlenb)
         isa_probe_load_state(after);
         isa_probe_spin_until_flag(&shm->ready2, &shm->stop2);
         isa_probe_dump_state(after);
-        if (!compare_state(after, bufs + 1, vlenb, shm->diff, sizeof(shm->diff)))
+        if (!compare_state(after, &restored, vlenb, shm->diff, sizeof(shm->diff)))
             _exit(54);
         shm->resumed_ok = 1;
         _exit(0);
@@ -3063,7 +3525,7 @@ static int run_ptrace(const char *run_id, bool present_mode, uint64_t vlenb)
 
     if (!present_mode) {
         while (__atomic_load_n(&shm->ready, __ATOMIC_ACQUIRE) == 0U) {
-            if (waitpid(child, &status, WNOHANG) == child) {
+            if (poll_child_tracked(&child, &status) != 0) {
                 snprintf(reason, sizeof(reason), "child_exited_early_0x%x", status);
                 goto fail_stock;
             }
@@ -3073,8 +3535,8 @@ static int run_ptrace(const char *run_id, bool present_mode, uint64_t vlenb)
             }
             sleep_ms(2);
         }
-        if (kill(child, SIGSTOP) != 0 || wait_ptrace_stop_deadline(child, &status, deadline) != 0 ||
-            !WIFSTOPPED(status) || WSTOPSIG(status) != SIGSTOP) {
+        if (kill(child, SIGSTOP) != 0 ||
+            wait_tracked_deadline(&child, &status, deadline, SIGSTOP) != 0) {
             snprintf(reason, sizeof(reason), "stop_failed_0x%x", status);
             goto fail_stock;
         }
@@ -3101,7 +3563,7 @@ static int run_ptrace(const char *run_id, bool present_mode, uint64_t vlenb)
         }
         __atomic_store_n(&shm->stop, 1U, __ATOMIC_RELEASE);
         if (ptrace(PTRACE_CONT, child, NULL, NULL) != 0 ||
-            wait_child_deadline(child, &status, deadline) != 0 || !WIFEXITED(status) ||
+            wait_tracked_deadline(&child, &status, deadline, 0) != 0 || !WIFEXITED(status) ||
             WEXITSTATUS(status) != 0) {
             snprintf(reason, sizeof(reason), "resume_failed_0x%x", status);
             goto fail_stock;
@@ -3112,8 +3574,7 @@ static int run_ptrace(const char *run_id, bool present_mode, uint64_t vlenb)
         return 0;
 
     fail_stock:
-        kill(child, SIGKILL);
-        waitpid(child, &status, 0);
+        kill_and_reap_tracked(&child, &status);
         munmap(shm, align_page_size(sizeof(*shm)));
         probe_progress(run_id, "ptrace", "done");
         printf("%s id=%s case=ptrace verdict=FAIL reason=%s\n", TOKEN_PREFIX, run_id, reason);
@@ -3127,8 +3588,7 @@ static int run_ptrace(const char *run_id, bool present_mode, uint64_t vlenb)
         snprintf(reason, sizeof(reason), "stop1_uname_parse_failed_%s", krel);
         goto fail_pos;
     }
-    if (wait_ptrace_stop_deadline(child, &status, deadline) != 0 || !WIFSTOPPED(status) ||
-        WSTOPSIG(status) != SIGSTOP) {
+    if (wait_tracked_deadline(&child, &status, deadline, SIGSTOP) != 0) {
         snprintf(reason, sizeof(reason), "stop1_failed_0x%x", status);
         goto fail_pos;
     }
@@ -3159,7 +3619,7 @@ static int run_ptrace(const char *run_id, bool present_mode, uint64_t vlenb)
 
     /* Wait for live-state handshake, then Stop 2 (active). */
     while (__atomic_load_n(&shm->ready, __ATOMIC_ACQUIRE) == 0U) {
-        if (waitpid(child, &status, WNOHANG) == child) {
+        if (poll_child_tracked(&child, &status) != 0) {
             snprintf(reason, sizeof(reason), "child_died_before_stop2_0x%x", status);
             goto fail_pos;
         }
@@ -3169,8 +3629,8 @@ static int run_ptrace(const char *run_id, bool present_mode, uint64_t vlenb)
         }
         sleep_ms(2);
     }
-    if (kill(child, SIGSTOP) != 0 || wait_ptrace_stop_deadline(child, &status, deadline) != 0 ||
-        !WIFSTOPPED(status) || WSTOPSIG(status) != SIGSTOP) {
+    if (kill(child, SIGSTOP) != 0 ||
+        wait_tracked_deadline(&child, &status, deadline, SIGSTOP) != 0) {
         snprintf(reason, sizeof(reason), "stop2_failed_0x%x", status);
         goto fail_pos;
     }
@@ -3194,7 +3654,27 @@ static int run_ptrace(const char *run_id, bool present_mode, uint64_t vlenb)
         goto fail_pos;
     }
 
-    /* Write a distinct register state via PTRACE_SETREGSET and verify readback. */
+    /* Record whether the kernel accepts an extended vtype. The Debian
+     * kernel rejects values above 255 even when GETREGSET returns them. */
+    if (matrix_state) {
+        encode_regset_bytes(set_buf, &written, vlenb);
+        struct iovec full = {.iov_base = set_buf, .iov_len = want_bytes};
+        errno = 0;
+        long rc = ptrace(PTRACE_SETREGSET, child, (void *) (uintptr_t) NT_RISCV_VECTOR, &full);
+        int error = errno;
+        printf("%s id=%s case=ptrace full_vtype_rc=%ld full_vtype_errno=%d\n",
+               TOKEN_INFO,
+               run_id,
+               rc,
+               error);
+        if (!ptrace_full_result(rc, error, full.iov_len, want_bytes)) {
+            snprintf(reason, sizeof(reason), "stop2_full_errno_%d_len_%zu", error, full.iov_len);
+            goto fail_pos;
+        }
+    }
+
+    /* Verify the kernel's saved bytes before the hart restores this state. */
+    written.vtype &= 0xff;
     encode_regset_bytes(set_buf, &written, vlenb);
     struct iovec vi_set = {.iov_base = set_buf, .iov_len = want_bytes};
     if (ptrace(PTRACE_SETREGSET, child, (void *) (uintptr_t) NT_RISCV_VECTOR, &vi_set) != 0 ||
@@ -3222,7 +3702,7 @@ static int run_ptrace(const char *run_id, bool present_mode, uint64_t vlenb)
     probe_progress(run_id, "ptrace", "stop2_done");
 
     while (__atomic_load_n(&shm->ready2, __ATOMIC_ACQUIRE) == 0U) {
-        if (waitpid(child, &status, WNOHANG) == child) {
+        if (poll_child_tracked(&child, &status) != 0) {
             snprintf(
                 reason, sizeof(reason), "tracee_setregset_check_failed_0x%x_%s", status, shm->diff);
             goto fail_pos;
@@ -3233,8 +3713,8 @@ static int run_ptrace(const char *run_id, bool present_mode, uint64_t vlenb)
         }
         sleep_ms(2);
     }
-    if (kill(child, SIGSTOP) != 0 || wait_ptrace_stop_deadline(child, &status, deadline) != 0 ||
-        !WIFSTOPPED(status) || WSTOPSIG(status) != SIGSTOP) {
+    if (kill(child, SIGSTOP) != 0 ||
+        wait_tracked_deadline(&child, &status, deadline, SIGSTOP) != 0) {
         snprintf(reason, sizeof(reason), "stop3_failed_0x%x", status);
         goto fail_pos;
     }
@@ -3244,7 +3724,7 @@ static int run_ptrace(const char *run_id, bool present_mode, uint64_t vlenb)
         snprintf(reason, sizeof(reason), "stop3_vregset_errno_%d", errno);
         goto fail_pos;
     }
-    if (!compare_regset_bytes(vec_buf, vi3.iov_len, &written, vlenb, diff, sizeof(diff))) {
+    if (!compare_regset_bytes(vec_buf, vi3.iov_len, &restored, vlenb, diff, sizeof(diff))) {
         snprintf(reason, sizeof(reason), "stop3_readback_mismatch_%s", diff);
         goto fail_pos;
     }
@@ -3252,7 +3732,7 @@ static int run_ptrace(const char *run_id, bool present_mode, uint64_t vlenb)
 
     __atomic_store_n(&shm->stop2, 1U, __ATOMIC_RELEASE);
     if (ptrace(PTRACE_CONT, child, NULL, NULL) != 0 ||
-        wait_child_deadline(child, &status, deadline) != 0 || !WIFEXITED(status) ||
+        wait_tracked_deadline(&child, &status, deadline, 0) != 0 || !WIFEXITED(status) ||
         WEXITSTATUS(status) != 0 || shm->setregset_seen != 1 || shm->resumed_ok != 1) {
         snprintf(reason, sizeof(reason), "resume_failed_0x%x_%s", status, shm->diff);
         goto fail_pos;
@@ -3273,8 +3753,7 @@ static int run_ptrace(const char *run_id, bool present_mode, uint64_t vlenb)
     return 0;
 
 fail_pos:
-    kill(child, SIGKILL);
-    waitpid(child, &status, 0);
+    kill_and_reap_tracked(&child, &status);
     munmap(shm, align_page_size(sizeof(*shm)));
     probe_progress(run_id, "ptrace", "done");
     printf("%s id=%s case=ptrace verdict=FAIL reason=%s\n", TOKEN_PREFIX, run_id, reason);
@@ -3360,17 +3839,18 @@ static bool run_core_trial(const char *dir_path,
         _exit(63);
     }
 
+    pid_t core_pid = child;
     uint64_t deadline = mono_ms() + 15000ULL;
     int status = 0;
     while (__atomic_load_n(&shm->ready, __ATOMIC_ACQUIRE) == 0U) {
-        if (waitpid(child, &status, WNOHANG) == child) {
+        if (poll_child_tracked(&child, &status) != 0) {
+            kill_and_reap_tracked(&child, &status);
             munmap(shm, align_page_size(sizeof(*shm)));
             snprintf(reason, reason_sz, "child_exited_before_ready_0x%x", status);
             return false;
         }
         if (mono_ms() >= deadline) {
-            kill(child, SIGKILL);
-            waitpid(child, &status, 0);
+            kill_and_reap_tracked(&child, &status);
             munmap(shm, align_page_size(sizeof(*shm)));
             snprintf(reason, reason_sz, "ready_timeout");
             return false;
@@ -3379,7 +3859,8 @@ static bool run_core_trial(const char *dir_path,
     }
 
     kill(child, SIGQUIT);
-    if (wait_child_deadline(child, &status, deadline) != 0) {
+    if (wait_tracked_deadline(&child, &status, deadline, 0) != 0) {
+        kill_and_reap_tracked(&child, &status);
         munmap(shm, align_page_size(sizeof(*shm)));
         snprintf(reason, reason_sz, "wait_timeout");
         return false;
@@ -3392,7 +3873,7 @@ static bool run_core_trial(const char *dir_path,
     }
 
     char core_path[PATH_MAX];
-    snprintf(core_path, sizeof(core_path), "%s/core.%ld", dir_path, (long) child);
+    snprintf(core_path, sizeof(core_path), "%s/core.%ld", dir_path, (long) core_pid);
     struct stat st;
     if (stat(core_path, &st) != 0 || st.st_size <= 0 || st.st_size > 8 * 1024 * 1024) {
         snprintf(
@@ -3578,7 +4059,7 @@ struct fork_shm {
     char diff[128];
 };
 
-static bool pid_is_zombie(pid_t pid)
+static bool pid_stat_for_parent(pid_t pid, pid_t expected_ppid, bool *is_zombie_out)
 {
     char path[64];
     snprintf(path, sizeof(path), "/proc/%ld/stat", (long) pid);
@@ -3588,7 +4069,24 @@ static bool pid_is_zombie(pid_t pid)
         return false;
     buf[n] = '\0';
     char *rparen = strrchr(buf, ')');
-    return rparen != NULL && rparen[1] == ' ' && rparen[2] == 'Z';
+    if (rparen == NULL || rparen[1] != ' ' || rparen[2] == '\0' || rparen[3] != ' ')
+        return false;
+    char *end = NULL;
+    long ppid = strtol(rparen + 4, &end, 10);
+    if (end == rparen + 4 || ppid != (long) expected_ppid)
+        return false;
+    if (is_zombie_out)
+        *is_zombie_out = (rparen[2] == 'Z');
+    return true;
+}
+
+static int arm_traced_child_for_parent(pid_t expected_ppid)
+{
+    if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != expected_ppid)
+        return -1;
+    if (ptrace(PTRACE_TRACEME, 0, NULL, NULL) != 0)
+        return -1;
+    return 0;
 }
 
 static int run_fork_case(const char *run_id, int cpu, uint64_t vlenb)
@@ -3656,7 +4154,7 @@ static int run_fork_case(const char *run_id, int cpu, uint64_t vlenb)
             shm->child_pid = getpid();
             shm->child_ctrl = prctl(PR_RISCV_V_GET_CONTROL);
             (void) prctl(PR_SET_DUMPABLE, 1);
-            if (ptrace(PTRACE_TRACEME, 0, NULL, NULL) != 0)
+            if (arm_traced_child_for_parent(shm->parent_pid) != 0)
                 _exit(75);
             raise(SIGSTOP);
 
@@ -3665,7 +4163,7 @@ static int run_fork_case(const char *run_id, int cpu, uint64_t vlenb)
             if (vl != vlenb / 2U)
                 _exit(76);
             isa_probe_dump_state(got);
-            if (!check_zero_vregs(got, vlenb, shm->diff, sizeof(shm->diff)))
+            if (!check_initial_state(got, vlenb, shm->diff, sizeof(shm->diff)))
                 _exit(77);
             shm->child_init_zero = 1;
 
@@ -3691,17 +4189,14 @@ static int run_fork_case(const char *run_id, int cpu, uint64_t vlenb)
         /* Parent inspects child's never-used regset before child touches extended state. */
         uint64_t deadline = mono_ms() + 15000ULL;
         int st = 0;
-        if (wait_ptrace_stop_deadline(child, &st, deadline) != 0 || !WIFSTOPPED(st) ||
-            WSTOPSIG(st) != SIGSTOP) {
-            kill(child, SIGKILL);
-            waitpid(child, &st, 0);
+        if (wait_tracked_deadline(&child, &st, deadline, SIGSTOP) != 0) {
+            kill_and_reap_tracked(&child, &st);
             _exit(79);
         }
         struct user_regs_struct gpr;
         struct iovec gi = {.iov_base = &gpr, .iov_len = sizeof(gpr)};
         if (ptrace(PTRACE_GETREGSET, child, (void *) (uintptr_t) NT_PRSTATUS, &gi) != 0) {
-            kill(child, SIGKILL);
-            waitpid(child, &st, 0);
+            kill_and_reap_tracked(&child, &st);
             _exit(80);
         }
         uint8_t vec_buf[REGSET_HDR_BYTES + MAX_PROBE_VSIZE];
@@ -3713,23 +4208,22 @@ static int run_fork_case(const char *run_id, int cpu, uint64_t vlenb)
             errno != want_inactive_errno) {
             snprintf(
                 shm->diff, sizeof(shm->diff), "vreg_want_%d_got_%d", want_inactive_errno, errno);
-            kill(child, SIGKILL);
-            waitpid(child, &st, 0);
+            kill_and_reap_tracked(&child, &st);
             _exit(81);
         }
         if (ptrace(PTRACE_DETACH, child, NULL, NULL) != 0) {
-            kill(child, SIGKILL);
-            waitpid(child, &st, 0);
+            kill_and_reap_tracked(&child, &st);
             _exit(82);
         }
 
         /* Wait until child finishes its zero-init check before entering the syscall-free window. */
         while (__atomic_load_n(&shm->child_ready, __ATOMIC_ACQUIRE) == 0U) {
-            if (waitpid(child, &st, WNOHANG) == child)
+            if (poll_child_tracked(&child, &st) != 0) {
+                kill_and_reap_tracked(&child, &st);
                 _exit(82);
+            }
             if (mono_ms() >= deadline) {
-                kill(child, SIGKILL);
-                waitpid(child, &st, 0);
+                kill_and_reap_tracked(&child, &st);
                 _exit(82);
             }
             sleep_ms(2);
@@ -3749,10 +4243,9 @@ static int run_fork_case(const char *run_id, int cpu, uint64_t vlenb)
         isa_probe_dump_state(got);
         bool intact = compare_state(got, pat_parent, vlenb, shm->diff, sizeof(shm->diff));
 
-        if (wait_child_deadline(child, &st, deadline) != 0 || !WIFEXITED(st) ||
+        if (wait_tracked_deadline(&child, &st, deadline, 0) != 0 || !WIFEXITED(st) ||
             WEXITSTATUS(st) != 0) {
-            kill(child, SIGKILL);
-            waitpid(child, &st, 0);
+            kill_and_reap_tracked(&child, &st);
             _exit(82);
         }
         if (shm->child_pid == 0 || shm->child_pid == shm->parent_pid ||
@@ -3768,30 +4261,51 @@ static int run_fork_case(const char *run_id, int cpu, uint64_t vlenb)
     uint64_t deadline = mono_ms() + 18000ULL;
     int status = 0;
     int wr = -1;
+    int cpid_fd = -1;
+    bool cpid_fd_tried = false;
     for (;;) {
-        pid_t r = waitpid(launcher, &status, WNOHANG);
-        if (r == launcher) {
+        int pr = poll_child_tracked(&launcher, &status);
+        if (pr > 0 && launcher <= 0) {
             wr = 0;
             break;
         }
+        if (pr != 0) {
+            kill_and_reap_tracked(&launcher, &status);
+            wr = -1;
+            break;
+        }
         pid_t cpid = __atomic_load_n(&shm->child_pid_pub, __ATOMIC_ACQUIRE);
-        if (cpid > 0 && __atomic_load_n(&shm->child_exited, __ATOMIC_ACQUIRE) == 0U &&
-            pid_is_zombie(cpid)) {
-            probe_progress(run_id, "fork", "child_exited");
-            __atomic_store_n(&shm->child_exited, 1U, __ATOMIC_RELEASE);
+        if (cpid > 0 && __atomic_load_n(&shm->child_exited, __ATOMIC_ACQUIRE) == 0U) {
+            if (!cpid_fd_tried) {
+                cpid_fd_tried = true;
+                int fd = (int) syscall(SYS_pidfd_open, cpid, 0U);
+                if (fd >= 0) {
+                    if (pid_stat_for_parent(cpid, launcher, NULL))
+                        cpid_fd = fd;
+                    else
+                        close(fd);
+                }
+            }
+            bool is_z = false;
+            if (pid_stat_for_parent(cpid, launcher, &is_z) && is_z) {
+                probe_progress(run_id, "fork", "child_exited");
+                __atomic_store_n(&shm->child_exited, 1U, __ATOMIC_RELEASE);
+            }
         }
         if (mono_ms() >= deadline) {
+            /* Signal the grandchild only through a pidfd acquired before
+             * releasing launcher, never a raw published PID. */
+            if (__atomic_load_n(&shm->child_exited, __ATOMIC_ACQUIRE) == 0U && cpid_fd >= 0)
+                (void) syscall(SYS_pidfd_send_signal, cpid_fd, SIGKILL, NULL, 0U);
             __atomic_store_n(&shm->child_exited, 1U, __ATOMIC_RELEASE);
-            if (cpid > 0)
-                kill(cpid, SIGKILL);
-            kill(launcher, SIGKILL);
-            while (waitpid(launcher, &status, 0) < 0 && errno == EINTR) {
-            }
+            kill_and_reap_tracked(&launcher, &status);
             wr = -1;
             break;
         }
         sleep_ms(2);
     }
+    if (cpid_fd >= 0)
+        close(cpid_fd);
 
     probe_progress(run_id, "fork", "done");
     bool ok = (wr == 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0 &&
@@ -3990,7 +4504,9 @@ worker_exec_mode(const char *mode, const char *cookie_str, int shm_fd, uint64_t 
             return 93;
         }
         isa_probe_dump_state(bufs + 1);
-        if (!check_zero_vregs(bufs + 1, expected_vlenb, shm->reason, sizeof(shm->reason)))
+        /* exec reset our globals. Detect matrix state after taking the snapshot. */
+        matrix_state = isa_probe_matrix_state() == 0x1000000000000010ULL;
+        if (!check_initial_state(bufs + 1, expected_vlenb, shm->reason, sizeof(shm->reason)))
             return 94;
         shm->init_zero = 1;
 
@@ -4092,8 +4608,7 @@ static bool run_exec_trial(bool next_on, uint64_t cookie, uint64_t vlenb, char *
         }
         /* Stop 1: SIGTRAP on execve completion -> inactive V regset (8cdb04bd06c1: ENODATA on
          * >= 7.0). */
-        if (wait_ptrace_stop_deadline(child, &status, deadline) != 0 || !WIFSTOPPED(status) ||
-            WSTOPSIG(status) != SIGTRAP) {
+        if (wait_tracked_deadline(&child, &status, deadline, SIGTRAP) != 0) {
             snprintf(reason, rsz, "exec_on_trap_failed_0x%x", status);
             goto fail;
         }
@@ -4111,8 +4626,7 @@ static bool run_exec_trial(bool next_on, uint64_t cookie, uint64_t vlenb, char *
             goto fail;
         }
         /* Stop 2: SIGSTOP right before first extended use -> inactive V regset errno. */
-        if (wait_ptrace_stop_deadline(child, &status, deadline) != 0 || !WIFSTOPPED(status) ||
-            WSTOPSIG(status) != SIGSTOP) {
+        if (wait_tracked_deadline(&child, &status, deadline, SIGSTOP) != 0) {
             snprintf(reason, rsz, "exec_on_stop2_failed_0x%x_%s", status, shm->reason);
             goto fail;
         }
@@ -4129,11 +4643,10 @@ static bool run_exec_trial(bool next_on, uint64_t cookie, uint64_t vlenb, char *
         }
     }
 
-    if (wait_child_deadline(child, &status, deadline) != 0) {
+    if (wait_tracked_deadline(&child, &status, deadline, 0) != 0) {
         snprintf(reason, rsz, "exec_timeout");
-        goto done;
+        goto fail;
     }
-    child = -1;
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
         snprintf(reason, rsz, "exec_status_0x%x_%s", status, shm->reason);
         goto done;
@@ -4154,10 +4667,7 @@ static bool run_exec_trial(bool next_on, uint64_t cookie, uint64_t vlenb, char *
     goto done;
 
 fail:
-    if (child > 0) {
-        kill(child, SIGKILL);
-        waitpid(child, &status, 0);
-    }
+    kill_and_reap_tracked(&child, &status);
 done:
     close(shm_fd);
     munmap(shm, align_page_size(sizeof(*shm)));
@@ -4187,7 +4697,10 @@ static int run_exec_case(const char *run_id, uint64_t vlenb)
 
 /* --- Full suite driver --- */
 
+static int run_matrix(const char *run_id, int wanted);
+
 static int run_suite(const char *run_id,
+                     int matrix_mask,
                      enum expect_mode expect,
                      uint64_t vlenb,
                      int cpu,
@@ -4206,6 +4719,10 @@ static int run_suite(const char *run_id,
 
     int passed = 1;
     int failed = 0;
+    if (run_matrix(run_id, matrix_mask) == 0)
+        passed++;
+    else
+        failed++;
 
     if (disc.mode == OBS_PRESENT) {
         /* Run every untraced case before tracefs-based first-use. */
@@ -4250,11 +4767,11 @@ static int run_suite(const char *run_id,
                run_id,
                passed,
                failed,
-               (failed == 0 && passed == 8) ? "PASS" : "FAIL");
-        return (failed == 0 && passed == 8) ? 0 : 1;
+               (failed == 0 && passed == 9) ? "PASS" : "FAIL");
+        return (failed == 0 && passed == 9) ? 0 : 1;
     }
 
-    /* Stock / absent matrix: 4 cases. */
+    /* Scalar suite with labelled negative controls. */
     uint64_t absent_vlenb = (vlenb != 0) ? vlenb : 32U;
     if (run_illegal(run_id) == 0)
         passed++;
@@ -4276,23 +4793,170 @@ static int run_suite(const char *run_id,
            run_id,
            passed,
            failed,
-           (failed == 0 && passed == 4) ? "PASS" : "FAIL");
-    return (failed == 0 && passed == 4) ? 0 : 1;
-}
-
-static enum expect_mode parse_expect_arg(const char *s)
-{
-    if (strcmp(s, "present") == 0)
-        return EXPECT_PRESENT;
-    if (strcmp(s, "absent") == 0)
-        return EXPECT_ABSENT;
-    return EXPECT_AUTO;
+           (failed == 0 && passed == 5) ? "PASS" : "FAIL");
+    return (failed == 0 && passed == 5) ? 0 : 1;
 }
 
 static bool quick_kernel_present(void)
 {
     int ctrl = prctl(PR_RISCV_V_GET_CONTROL);
     return ctrl >= 0;
+}
+
+/* Use a separate child so discovery never consumes the parent's first use.
+ * The state-only build has canonical lambda even without any matrix opcode. */
+static bool detect_matrix_state(void)
+{
+    if (!quick_kernel_present() && !(getauxval(AT_HWCAP) & COMPAT_HWCAP_ISA_V))
+        return true;
+    pid_t pid = fork();
+    if (pid == 0) {
+        if (quick_kernel_present() && prctl(PR_RISCV_V_SET_CONTROL, PR_RISCV_V_VSTATE_CTRL_ON) < 0)
+            _exit(2);
+        uint64_t type = isa_probe_matrix_state();
+        _exit(type == 16 ? 0 : type == 0x1000000000000010ULL ? 1 : 2);
+    }
+    int status;
+    if (pid < 0 || wait_child_deadline(pid, &status, mono_ms() + 5000ULL) || !WIFEXITED(status) ||
+        WEXITSTATUS(status) > 1)
+        return false;
+    matrix_state = WEXITSTATUS(status) == 1;
+    return true;
+}
+
+typedef void matrix_fn(uint32_t *, uint64_t, uint32_t *, uint64_t *);
+#define DECLARE_FORM(name)                                                                         \
+    extern matrix_fn isa_probe_##name;                                                             \
+    extern const uint8_t isa_probe_##name##_insn[]
+DECLARE_FORM(vmtl);
+DECLARE_FORM(vmts);
+DECLARE_FORM(vmttl);
+DECLARE_FORM(vmtts);
+DECLARE_FORM(vwmmacc);
+DECLARE_FORM(vqmmacc);
+DECLARE_FORM(v8wmmacc);
+DECLARE_FORM(vfwmmacc);
+
+static const struct {
+    const char *name;
+    matrix_fn *fn;
+    const uint8_t *pc;
+} matrix_forms[] = {
+#define FORM(name) {#name, isa_probe_##name, isa_probe_##name##_insn}
+    FORM(vmtl),
+    FORM(vmts),
+    FORM(vmttl),
+    FORM(vmtts),
+    FORM(vwmmacc),
+    FORM(vqmmacc),
+    FORM(v8wmmacc),
+    FORM(vfwmmacc),
+};
+
+static int matrix_form_child(int op)
+{
+    bool control = quick_kernel_present();
+    bool has_v = control || (getauxval(AT_HWCAP) & COMPAT_HWCAP_ISA_V) != 0;
+    if ((control && prctl(PR_RISCV_V_SET_CONTROL, PR_RISCV_V_VSTATE_CTRL_ON) < 0) ||
+        !install_sigill_handler())
+        return 2;
+    if (sigsetjmp(g_sigill_jmp, 1)) {
+        uintptr_t pc = g_sigill_pc;
+        uintptr_t expected =
+            has_v ? (uintptr_t) matrix_forms[op].pc : (uintptr_t) matrix_forms[op].fn;
+        return g_sigill_code == ILL_ILLOPC && g_sigill_addr == pc && pc == expected ? 1 : 3;
+    }
+    const uint32_t before[] = {11, 22, 33, 44};
+    uint32_t memory[4] __attribute__((aligned(64)));
+    uint32_t image[MAX_PROBE_VLENB / 4] __attribute__((aligned(64))) = {55, 66};
+    uint64_t result[] = {UINT64_MAX, UINT64_MAX, 0};
+    memcpy(memory, before, sizeof(before));
+    if (has_v && isa_probe_read_vlenb() > MAX_PROBE_VLENB)
+        return 4;
+    matrix_forms[op].fn(memory, 2, image, result);
+    if (!has_v || !matrix_state || result[0] || result[1])
+        return 4;
+    if (op < 4) {
+        unsigned second = op < 2 ? 2 : 1;
+        bool store = op & 1;
+        if (result[2] != 2 || image[0] != (store ? 55 : before[0]) ||
+            image[1] != (store ? 66 : before[second]))
+            return 4;
+        for (unsigned i = 0; i < 4; i++) {
+            uint32_t want = store && i == 0 ? 55 : store && i == second ? 66 : before[i];
+            if (memory[i] != want)
+                return 4;
+        }
+    } else {
+        if (result[2] != isa_probe_read_vlenb() / 4 ||
+            (result[2] != 4 && result[2] != 8 && result[2] != 16))
+            return 4;
+        for (unsigned i = 0; i < result[2]; i++)
+            if (image[i] != (op == 7 ? 0x40000000U : 1U))
+                return 4;
+    }
+    return 0;
+}
+
+static int read_matrix_dt(void)
+{
+    const char *paths[] = {"/sys/firmware/devicetree/base/cpus/cpu@0/riscv,isa",
+                           "/sys/firmware/devicetree/base/cpus/cpu@0/riscv,isa-extensions"};
+    int seen = -1;
+    for (int i = 0; i < 2; i++) {
+        char buf[4096];
+        ssize_t n = read_file_bounded(paths[i], buf, sizeof(buf));
+        if (n < 0 && errno == ENOENT)
+            continue;
+        if (n <= 0 || (size_t) n == sizeof(buf))
+            return -1;
+        int mask = matrix_dt_mask(buf, (size_t) n, i == 0);
+        if (mask < 0 || (seen >= 0 && seen != mask))
+            return -1;
+        seen = mask;
+    }
+    return seen < 0 ? 0 : seen;
+}
+
+static int run_matrix(const char *run_id, int wanted)
+{
+    int dt = read_matrix_dt();
+    struct matrix_status s = {.failed_op = -1};
+    const char *reason = dt < 0 ? "invalid_matrix_dt" : NULL;
+    for (int i = 0; i < 8 && !reason; i++) {
+        pid_t pid = fork();
+        if (pid == 0)
+            _exit(matrix_form_child(i));
+        int status;
+        if (pid < 0 || wait_child_deadline(pid, &status, mono_ms() + 5000ULL) || !WIFEXITED(status))
+            reason = "child_failed";
+        else if (WEXITSTATUS(status) == 0)
+            s.checked |= 1u << i;
+        else if (WEXITSTATUS(status) == 1) {
+            s.absent |= 1u << i;
+            s.pc_match |= 1u << i;
+        } else
+            reason = WEXITSTATUS(status) == 3 ? "sigill_mismatch" : "setup_or_result_failed";
+        if (reason)
+            s.failed_op = i;
+    }
+    if (!reason)
+        reason = matrix_failure(&s, (unsigned) dt, wanted);
+    printf("%s id=%s case=zvvm verdict=%s", TOKEN_PREFIX, run_id, reason ? "FAIL" : "PASS");
+    if (reason)
+        printf(" reason=%s", reason);
+    if (s.failed_op >= 0)
+        printf(" ext=%s op=%s",
+               matrix_names[matrix_name_index[s.failed_op]],
+               matrix_forms[s.failed_op].name);
+    printf(" dt_mask=%d hw_mask=%u checked=%u absent=%u pc_match=%u state=%d\n",
+           dt,
+           s.hw,
+           s.checked,
+           s.absent,
+           s.pc_match,
+           matrix_state);
+    return reason ? 1 : 0;
 }
 
 static void dot4_child(struct dot4_result *r)
@@ -4349,7 +5013,7 @@ static int run_dot4(const char *run_id, enum expect_mode expect)
         reason = "child_failed";
     else
         reason = dot4_failure(expect, dt_dot4, shm);
-    printf("%s id=%s case=dot4 verdict=%s%s dt_zvqdotq=%d hw_zvqdotq=%d "
+    printf("%s id=%s case=dot4 verdict=%s%s dt_zvdot4a8i=%d hw_zvdot4a8i=%d "
            "result=%u vstart=%llu sigill=%d pc_match=%d\n",
            TOKEN_PREFIX,
            run_id,
@@ -4411,58 +5075,33 @@ int main(int argc, char **argv)
         return 126;
     }
 
-    const char *cmd = (argc >= 2) ? argv[1] : "suite";
-    const char *run_id = "0";
-    const char *stack_mode = "both";
-    const char *core_dir = NULL;
-    enum expect_mode expect = EXPECT_AUTO;
-    uint64_t vlenb = DEFAULT_VLENB;
-    int cpu = 0;
-    int rounds = -1;
-    int mode_override = -1; /* -1=auto, 0=absent, 1=present */
+    struct probe_cli_args opts;
+    int cli_rc = parse_cli_args(argc, argv, &opts, stderr);
+    if (cli_rc != 0)
+        return cli_rc;
 
-    for (int i = 2; i < argc; i++) {
-        if (strcmp(argv[i], "--run-id") == 0 && i + 1 < argc) {
-            run_id = argv[++i];
-        } else if (strcmp(argv[i], "--vlenb") == 0 && i + 1 < argc) {
-            vlenb = strtoull(argv[++i], NULL, 0);
-        } else if (strcmp(argv[i], "--cpu") == 0 && i + 1 < argc) {
-            cpu = atoi(argv[++i]);
-        } else if (strcmp(argv[i], "--rounds") == 0 && i + 1 < argc) {
-            rounds = atoi(argv[++i]);
-        } else if (strcmp(argv[i], "--stack") == 0 && i + 1 < argc) {
-            stack_mode = argv[++i];
-        } else if (strcmp(argv[i], "--dir") == 0 && i + 1 < argc) {
-            core_dir = argv[++i];
-        } else if (strcmp(argv[i], "--expect") == 0 && i + 1 < argc) {
-            expect = parse_expect_arg(argv[++i]);
-            if (strcmp(cmd, "dot4") == 0 && expect == EXPECT_AUTO && strcmp(argv[i], "auto") != 0) {
-                fprintf(stderr, "frost_isa_probe: --expect requires auto, present or absent\n");
-                return 2;
-            }
-        } else if (strcmp(argv[i], "--mode") == 0 && i + 1 < argc) {
-            const char *m = argv[++i];
-            if (strcmp(m, "present") == 0)
-                mode_override = 1;
-            else if (strcmp(m, "absent") == 0)
-                mode_override = 0;
-        } else {
-            fprintf(stderr, "frost_isa_probe: unknown argument: %s\n", argv[i]);
-            return 2;
-        }
+    const char *cmd = opts.cmd;
+    const char *run_id = opts.run_id;
+    const char *stack_mode = opts.stack_mode;
+    const char *core_dir = opts.core_dir;
+    enum expect_mode expect = opts.expect;
+    uint64_t vlenb = opts.vlenb;
+    int cpu = opts.cpu;
+    int rounds = opts.rounds;
+    int matrix_mask = opts.matrix_mask;
+    int mode_override = opts.mode_override;
+
+    if (strcmp(cmd, "dot4") && strcmp(cmd, "illegal") && !detect_matrix_state()) {
+        printf("%s id=%s case=zvvm verdict=FAIL reason=state_detection_failed\n",
+               TOKEN_PREFIX,
+               run_id);
+        return 1;
     }
-
-    if (vlenb != 0 && !is_supported_vlenb(vlenb)) {
-        fprintf(stderr,
-                "frost_isa_probe: unsupported --vlenb %llu (supported: power of two in [%u, %u])\n",
-                (unsigned long long) vlenb,
-                MIN_PROBE_VLENB,
-                MAX_PROBE_VLENB);
-        return 2;
-    }
-
+    if (strcmp(cmd, "zvvm") == 0)
+        return run_matrix(run_id, matrix_mask);
     if (strcmp(cmd, "suite") == 0) {
         return run_suite(run_id,
+                         matrix_mask,
                          expect,
                          vlenb,
                          cpu,

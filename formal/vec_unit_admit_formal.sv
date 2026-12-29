@@ -143,3 +143,76 @@ module vec_unit_admit_formal #(
       .o_idle()
   );
 endmodule
+
+`ifdef VEC_UNIT_ADMIT_CONTRACT_PROOF
+`ifndef VEC_UNIT_ADMIT_ABSTRACT_PROOF
+// Name the state predicates where the controller's enum is in scope.
+// The four admitted commands are unmasked, single-byte loads and stores.
+bind vec_head_mmu vec_admit_decode decode_checks (
+    .i_clk,
+    .i_rst,
+    .allowed(service_state inside {
+        HM_IDLE, HM_WAIT, HM_DECODE, HM_SPAN1_ADD, HM_SPAN2, HM_CHECK_P0,
+        HM_COMMIT_ARM, HM_COMMIT_SETTLE, HM_CDB_OK, HM_WAIT_RETIRE, HM_FATAL
+    }),
+    .resume_ok(state_q != HM_PREPARED || service_state == HM_COMMIT_ARM),
+    .pending(state_q inside {HM_WAIT, HM_DECODE}),
+    .decoding(state_q == HM_DECODE),
+    .span(state_q inside {HM_SPAN1_ADD, HM_SPAN2, HM_CHECK_P0}),
+    .split(state_q == HM_SPAN2),
+    .page(state_q == HM_CHECK_P0)
+);
+
+module vec_admit_decode (
+    input logic i_clk,
+    input logic i_rst,
+    input logic allowed,
+    input logic resume_ok,
+    input logic pending,
+    input logic decoding,
+    input logic span,
+    input logic split,
+    input logic page
+);
+  // Bits 11:7 select the register and bit 5 distinguishes load from store.
+  function automatic logic byte_access(input logic [31:0] insn);
+    return {insn[31:12], insn[6], insn[4:0]} == {12'h020, 5'd1, 3'd0, 1'b0, 5'h07};
+  endfunction
+
+  always_ff @(posedge i_clk) begin
+    if (!i_rst) begin
+      p_decode_head : assert (!vec_head_mmu.head_vmem_q || byte_access(vec_head_mmu.head_insn_q));
+      p_decode_cache :
+      assert ((!vec_head_mmu.decode_valid_q[0] || vec_head_mmu.decode_desc_q[0][3:2] == 0) &&
+              (!vec_head_mmu.decode_valid_q[1] || vec_head_mmu.decode_desc_q[1][3:2] == 0));
+      p_decode_path : assert (allowed);
+      p_decode_resume : assert (resume_ok);
+      if (pending) begin
+        p_decode_instruction :
+        assert (byte_access(
+            vec_head_mmu.insn_q
+        ) && !vec_head_mmu.dec_tile_q && vec_head_mmu.span_eew_q == 0);
+      end
+      if (decoding) begin
+        p_decode_operands :
+        assert (vec_head_mmu.vl_q == 1 && vec_head_mmu.vtype_q == 0 &&
+                vec_head_mmu.vstart_q == 0 && !vec_head_mmu.translate_q &&
+                vec_head_mmu.span_offset == 0);
+      end
+      // Both the captured and general address paths stay in one cached
+      // page. A later element run could otherwise change the proved shape.
+      if (span) begin
+        p_decode_span :
+        assert (vec_unit.f_h_shape_seen && !vec_head_mmu.translate_q &&
+                vec_head_mmu.rs1_q[63:8] == 56'h800001);
+      end
+      if (split || page) begin
+        p_decode_page :
+        assert (vec_head_mmu.bare_cached_ok[0] && !vec_head_mmu.span_has_p1 &&
+                (!page || !vec_head_mmu.has_p1_q));
+      end
+    end
+  end
+endmodule
+`endif
+`endif

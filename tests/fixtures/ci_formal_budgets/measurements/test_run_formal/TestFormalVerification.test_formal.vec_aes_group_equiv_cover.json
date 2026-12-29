@@ -1,8 +1,16 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_aes_group_equiv_cover]": {
-    "seconds": 11.333,
-    "source": "local-fp-area-b5b259d6c5f2",
-    "memory_peak_bytes": 374793831,
-    "memory_source": "ci-51040281951"
+    "seconds": 18.069,
+    "source": "local-vector-forwarding-cpu",
+    "memory_peak_bytes": 297263104,
+    "memory_source": "local-vector-forwarding-cpu",
+    "observations": [
+      {
+        "seconds": 11.333,
+        "source": "local-fp-area-b5b259d6c5f2",
+        "memory_peak_bytes": 374793831,
+        "memory_source": "ci-51040281951"
+      }
+    ]
   }
 }

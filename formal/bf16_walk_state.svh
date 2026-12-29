@@ -18,7 +18,7 @@
 // It makes the walk's checks inductive: without it, an induction step may start
 // with captured operands that no accepted command could have produced.
 
-// Element groups of eight share one set of source registers. Port 0 reads A,
+// Groups of N elements share one set of source registers. Port 0 reads A,
 // port 1 reads B of a vector-vector multiply-add, and port 2 its addend.
 function automatic logic [4:0] row(input int p, input logic [15:0] group);
   case (p)
@@ -39,7 +39,7 @@ function automatic logic wellformed(input command_t c);
   to = (n ? 32'hf : 32'hff) << d5;
   a_regs = (n ? 32'hff : 32'hf) << a5;
   b_regs = v ? 32'hf << b5 : '0;
-  return c.vl <= 64 && c.first < 64 && c.rm < 5 && c.insn[6:0] == 7'h57 &&
+  return c.vl <= MaxVl && c.first < MaxVl && c.rm < 5 && c.insn[6:0] == 7'h57 &&
         ((c.insn[31:26] == 18 && c.insn[14:12] == 1 && (b5 == 13 || b5 == 29)) ||
          (c.insn[31:26] == 59 && (v || c.insn[14:12] == 5))) &&
         !(|d5[1:0]) && !(|a5[1:0]) && (n ? !a5[2] : !d5[2]) &&
@@ -55,13 +55,13 @@ wire configured = decoded && dut.state != 2 && dut.state != 3;  // SNAP too
 wire masked = !active.insn[25];
 wire [2:0] used = {is_mac, is_mac && !is_vf, 1'b1};
 wire [15:0] origin = active.first & 16'hfffe;
-wire [15:0] group = index >> 3;
+wire [15:0] group = index >> Bits;
 wire snapshot = dut.state == 8 || walking;
-wire ahead = walking && index[2:0] == 6 && dut.bf_roll_installed_q;
+wire ahead = walking && index[Bits-1:0] == N - 2 && dut.bf_roll_installed_q;
 
 // This command writes a watched word only with a beat it has launched.
 wire [4:0] from_vd = watch_row - vd;
-wire [15:0] target = is_n ? {7'd0, from_vd, watch_word, 1'b0} : {8'd0, from_vd, watch_word};
+wire [15:0] target = is_n ? 16'({from_vd, watch_word, 1'b0}) : 16'({from_vd, watch_word});
 wire overwritten = active.wr[watch_row] && target >= origin && target < index;
 
 typedef struct packed {
@@ -74,19 +74,19 @@ always_ff @(posedge clk) begin
   from[0] <= '{element: index, base: vd, narrow: is_n};
   for (int t = 1; t < 10; t++) from[t] <= from[t-1];
 end
-function automatic logic [31:0] enabled(input logic [15:0] element, input logic narrow,
-                                        input logic [1:0] lanes);
-  logic [31:0] one;
+function automatic logic [VLEN/8-1:0] enabled(input logic [15:0] element, input logic narrow,
+                                              input logic [1:0] lanes);
+  logic [VLEN/8-1:0] one;
   one = (lanes[0] ? (narrow ? 32'h3 : 32'hf) : 32'h0) |
         (lanes[1] ? (narrow ? 32'hc : 32'hf0) : 32'h0);
-  return narrow ? one << {element[3:0], 1'b0} : one << {element[2:0], 2'b00};
+  return narrow ? one << {element[Bits:0], 1'b0} : one << {element[Bits-1:0], 2'b00};
 endfunction
-function automatic logic holds(input logic [3:0][255:0] data, input int p);
+function automatic logic holds(input logic [3:0][VLEN-1:0] data, input int p);
   return watch_row != addresses[p] || data[p][32*watch_word+:32] == old_word;
 endfunction
-wire  [3:0][255:0] arriving = REG_DATA ? read2 : read1;
+wire [3:0][VLEN-1:0] arriving = REG_DATA ? read2 : read1;
 // The tag that each beat still in a lane took at its launch.
-logic [8:0][  4:0] tag;
+logic [8:0][4:0] tag;
 always_comb begin
   logic [4:0] following;
   following = front;
@@ -99,13 +99,28 @@ end
 always_ff @(posedge clk)
   if (past_valid) begin
     assert (dut.state <= 8 || walking);
+    // With general FP read-ahead the phase decodes have their own
+    // registers. Prove that they stay aligned with the local state.
+    assert (dut.idle_port_q == !busy && !dut.bc_port_q);
+    assert (dut.pre_q == (dut.state == 1) && dut.pre2_q == (dut.state == 2));
+    assert (dut.snap_q == (dut.state == 3) && dut.extract_q == (dut.state == 8));
+    assert (dut.issue_q == walking);
     assert (!pending || wellformed(head));
     assert (!dut.prepare_forward_q && !dut.broadcast_pending_q && !dut.serial_we_q &&
               dut.prepare_match_q == 0 && !dut.dot_pair_q && dut.return_remaining_q <= 9);
+    // No general FP roll can be cancelled in this BF16-only walk.
+    // A pending retry would arm it at the next ADDRESS state.
+    p_no_roll_retry : assert (!dut.roll_retry_q);
+    // General FP cannot request a capture here. Prove this for
+    // each slice, including arbitrary induction starting states.
+    assert (dut.slice_due_q == '0);
+    assert (dut.slice_load == {3 * (VLEN / 32) {dut.capture}});
     assert (!dut.roll_q && !dut.force_addr_q && !dut.swapped_q && !dut.mask_skip_q &&
               !dut.cmp_q && !dut.cmp_reserved_q && !dut.cmp_prod_done_q &&
-              !dut.redminmax_q && !dut.mm_active_q && !dut.mm_prod_done_q);
-    if (watch_row == 0 && watch_word < 2) assert (word_q == mask_q[32*watch_word[0]+:32]);
+              !dut.redminmax_q && !dut.mm_active_q && !dut.mm_prod_done_q &&
+              !dut.iter_flight_q && dut.iter_done_q == '0);
+    if (watch_row == 0 && watch_word < MaxVl / 32)
+      assert (word_q == mask_q[32*watch_word[Bits-3:0]+:32]);
     // Owners.
     assert ((&occupied ? oldest == tail : !(|occupied) ? oldest == tail :
                          occupied[oldest] && tail == !oldest));
@@ -139,7 +154,7 @@ always_ff @(posedge clk)
                 dut.idx_q == (index == origin ? active.first : index));
       assert (dut.idx_done_q == (dut.idx_q >= active.vl));
       if (dut.state < 4) assert (index == origin);
-      if (!walking) assert (index == origin || index[2:0] == 0);
+      if (!walking) assert (index == origin || index[Bits-1:0] == 0);
       if (dut.state > 4) assert (dut.idx_q < active.vl);
       if (dut.state == 4 && index != origin) assert (dut.idx_q < active.vl);
       assert (addresses[3] == 0);
@@ -161,7 +176,7 @@ always_ff @(posedge clk)
         assert (dut.scalar_element_q == ((&active.fs[63:16]) ? 64'(active.fs[15:0]) : 64'h7fc0));
     end
     if (configured) begin
-      if (masked) assert (dut.mask_q[63:0] == old_mask);
+      if (masked) assert (dut.mask_q[MaxVl-1:0] == old_mask);
     end
     // The read pipeline, from the address to the snapshot.
     if (busy && dut.state <= 3 || (dut.state >= 5 && dut.state <= 7))
@@ -171,8 +186,8 @@ always_ff @(posedge clk)
         if (used[p] && (dut.state == 7 || (dut.state == 3 && dut.first_snapshot_q)))
           assert (holds(arriving, p));
       end
-    if (masked && dut.state == 2) assert (read1[3][63:0] == old_mask);
-    if (masked && dut.state == 3) assert (arriving[3][63:0] == old_mask);
+    if (masked && dut.state == 2) assert (read1[3][MaxVl-1:0] == old_mask);
+    if (masked && dut.state == 3) assert (arriving[3][MaxVl-1:0] == old_mask);
     if (snapshot)
       for (int p = 0; p < 3; p++)
       if (used[p] && watch_row == row(p, group + 16'(ahead)))
@@ -196,7 +211,7 @@ always_ff @(posedge clk)
       assert (occupied[pipe[t].slot] && writes[pipe[t].slot][pipe[t].regno] &&
                          !from[t].element[0] &&
                          pipe[t].regno == from[t].base +
-                             5'(from[t].element >> (from[t].narrow ? 4 : 3)) &&
+                             5'(from[t].element >> (from[t].narrow ? Bits + 1 : Bits)) &&
                          pipe[t].enables == enabled(
           from[t].element, from[t].narrow, pipe[t].lanes
       ));
@@ -211,21 +226,25 @@ always_ff @(posedge clk)
                   dut.tag_dw_q[tag[t]] == (from[t].narrow ? 1 : 2));
       end
     end
+    // With DOT_PAIR off the head carries seven byte bits at both widths.
     if (inflight != 0) begin
-      assert (dut.head_idx_q == dut.tags_q[front][7:0] &&
-              dut.head_byte_q == 7'(dut.tags_q[front] << dut.tag_dw_q[front]) &&
-              dut.head_waddr_q == dut.tag_vd_q[front] +
-                  5'((dut.tags_q[front] << dut.tag_dw_q[front]) >> 5) &&
-              dut.head_active_q == dut.tag_active_q[front] &&
-              dut.head_context_q == dut.tag_context_q[front] &&
-              dut.head_dw_q == dut.tag_dw_q[front]);
+      assert (dut.head_idx_q == dut.tags_q[front][$clog2(VLEN)-1:0] &&
+              dut.head_byte_q == 7'(dut.tags_q[front] << dut.tag_dw_q[front]) && dut.head_waddr_q ==
+              dut.tag_vd_q[front] + 5'((dut.tags_q[front] << dut.tag_dw_q[front]) >> (Bits + 2)) &&
+              dut.head_active_q == dut.tag_active_q[front] && dut.head_context_q ==
+              dut.tag_context_q[front] && dut.head_dw_q == dut.tag_dw_q[front]);
     end
   end
 
 if (vec_pkg::FpSumUnit) begin : g_no_sum
+  // sum_q is instruction payload, loaded on acceptance and unreset.
+  // The open request and the accumulator must be idle even between commands.
   always_ff @(posedge clk)
-    if (past_valid)
-      assert (!dut.sum_q && !dut.sum_new_q && !dut.g_sum.u_sum.busy_q);
+    if (past_valid) begin
+      if (busy) assert (!dut.sum_q);
+      assert (!dut.sum_new_q && !dut.sum_open && !dut.sum_issue_q &&
+              !dut.sum_take && !dut.g_sum.u_sum.busy_q);
+    end
 end
 
 // Read-ahead. The request, its age and the installed snapshot name the group
@@ -238,23 +257,23 @@ if (riscv_pkg::VectorBf16Rolling && REG_DATA) begin : g_ahead
       assert ($onehot0(age));
       assert (!dut.bf_roll_installed_q || (ahead && dut.bf_roll_q));
       if (dut.bf_roll_q)
-        assert (busy && active.first == 0 && active.vl > 8 &&
+        assert (busy && active.first == 0 && active.vl > N &&
                   (dut.state == 2 || dut.state == 3 || snapshot));
       if (dut.bf_roll_q && snapshot) begin
         // One request is outstanding for as long as there is a later group.
-        assert ((age != 0) == ((requested << 3) < active.vl));
+        assert ((age != 0) == ((requested << Bits) < active.vl));
         if (dut.state == 8) assert (index == 0);
       end
       if (dut.bf_roll_q && snapshot && age != 0) begin
         assert (dut.g_bf_roll.bf_owner_q == dut.context_q &&
                   dut.g_bf_roll.bf_group_q == requested[2:0]);
-        // Both read registers have it before the third beat asks for it.
+        // Both read registers have it before the penultimate beat asks for it.
         if (walking)
-          case (index[2:0])
+          case (index[Bits-1:0])
             0: if (index != 0) assert (!age[0]);
             2: assert (index == 2 ? !age[0] : age[2]);
-            4: assert (age[2]);
-            default: assert (ahead);
+            N - 2: assert (ahead);
+            default: assert (age[2]);
           endcase
         for (int p = 0; p < 3; p++) begin
           assert (addresses[p] == row(p, requested));

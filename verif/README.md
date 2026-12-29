@@ -11,6 +11,9 @@ The runners in [`tests/`](../tests/README.md) build the RTL with Verilator and
 launch these benches; that README covers commands, memory tiers, the ISA
 suites, and CI.
 
+The [SMP litmus guide](smp/litmus/README.md) explains the memory-order model
+and simulator trace checks exercised by [test_smp_order.py](../tests/test_smp_order.py).
+
 ## Non-H RVA23 target
 
 [`targets/rva23_non_h.json`](targets/rva23_non_h.json) records the default X3
@@ -18,12 +21,15 @@ configuration: RV64, one hart, VLEN 256, ELEN 64, hardware misalignment in
 1 GiB of coherent cached DDR, and the complete DDR NC/IO alias. It lists every
 RVA23U64 and RVA23S64 extension and option, its implementation status,
 enabling configuration, software advertisement, test sources and acceptance
-route. Ssstateen, with the Smstateen machine controls, is implemented for
-M/S/U. H and its dependent state remain excluded. The architectural claims are
-the [profile strings](../README.md#profile-strings): RVA23U64 for user mode and
-RVB23S64 with options for supervisor mode.
-The checker derives its expected status from the CSR existence map. An
-implemented status records source evidence, not certification.
+route. The Ssnpm and Ssstateen entries describe the S-mode controls.
+Full RVA23S64 requires `henvcfg.PMM` for PMLEN 0 and 7 and `Sha`, including
+the four hypervisor state-enable CSRs. These are outside the non-H target.
+The [profile strings](../README.md#profile-strings) select RVA23U64 for
+user mode and RVB23S64 with options for supervisor mode.
+
+The checker reads the CSR existence map to verify the supervisor state-enable
+registers, `senvcfg` and the absence of their hypervisor counterparts.
+An implemented status records source evidence. Qualification remains separate.
 
 The fast suite checks this manifest against the build defaults, generated
 device tree, Sail settings and architecture-test selection. Run it directly:
@@ -56,8 +62,8 @@ production tests needed beyond those subsets. Full RVA23S64 includes H, so this 
 does not claim complete RVA23S64 conformance.
 
 The `vector_companions` entries select [cocotb checks in regular CI](../tests/README.md#vector-profile-checks)
-for T3. `vec_arch_test_v256` checks X3 vector advertisement, element
-capacities and the functional constituents of Zvkn, Zvknc and Zvkng in
+for T3. `vec_arch_test_v256` checks all 64 bits of the X3 `misa` value,
+element capacities and the functional constituents of Zvkn, Zvknc and Zvkng in
 one image. `vec_arch_test_v128` uses a separate two-register SHA-512
 configuration. Both check independent SHA-512 results during timer and
 exception sweeps. All e64 SHA cases in the legacy ACT signatures skip
@@ -176,7 +182,7 @@ FROST_VERILATOR_EXTRA_ARGS="-GDDR_MODEL_LATENCY=160 -GDDR_MODEL_LATENCY_JITTER=3
 ./scripts/frost.py --image frost:toolchain-linux cocotb rva23_vm_test
 ```
 
-Ordinary CI runs all three programs with the job's own `FROST_DDR_MODEL_SEED`,
+Ordinary CI runs both programs with the job's own `FROST_DDR_MODEL_SEED`,
 without the qualification pins. Fast checks verify that the registry keeps
 all three settings available to that job's draw.
 
@@ -200,11 +206,11 @@ flowchart LR
     Sail --> Compare
 ```
 
-The pinned signature suites compare architectural results with Spike references
-committed to the repository, so Spike is needed only to regenerate them. The
-architecture tests of misaligned loads and stores in the DDR tier, where
-FROST performs those accesses in hardware, compare with references from the
-Sail model instead.
+Most architecture tests compare signatures with committed Spike references.
+The eight DDR misalignment tests use committed Sail results. Sv39, FLI.H
+and Zcmop use target-specific expectations derived from the linked program
+and architectural rules. The counted Zvk shards run Spike at the selected
+vector length and check active instruction retirements.
 
 ## Directory Structure
 
@@ -388,6 +394,14 @@ environment override starts the MAC clocks in this bench.
 - In a whole-SoC bench that uses `start_clocks`, change inputs from
   clock-edge callbacks, not timers, and run the test under `takes_last_edge`
   (see [Application bench](#application-bench)).
+- Before the first wait in a unit bench, call `start_clock_low(dut, period_ns)`
+  from `cocotb_tests.clock_start` to hold `i_rst` high while starting `i_clk`
+  low. Drive idle inputs, wait for the required rising edges under reset,
+  then release reset. Pass the input levels by name for a different reset
+  pin or a resetless unit's write inhibits.
+  The fast clock startup check tracks direct `Clock` calls in cocotb benches.
+  Record direct calls in `tests/cocotb_clock_allowlist.txt` when a bench needs
+  a separate clock sequence.
 - Override `DUTSignalPaths` for hierarchy differences instead of hardcoding
   paths in test logic.
 - When a `frost`-toplevel bench reads or drives an internal RTL signal, list

@@ -26,9 +26,9 @@ import os
 from typing import Any
 
 import cocotb
-from cocotb.clock import Clock
 from cocotb.handle import Immediate
 from cocotb.triggers import ReadWrite, RisingEdge, Timer
+from cocotb_tests.clock_start import start_clock_low
 from config import RVY
 
 CAP = 0x0123_4567_89AB_CDEF_FEDC_BA98_7654_3210
@@ -90,11 +90,15 @@ class Bench:
         await Timer(5, unit="ns")
         return result
 
-    async def reset(self) -> None:
-        """Reset the SoC and wait for the tag store's sweep."""
+    async def reset(self, *, soc_ns: int | None = None) -> None:
+        """Reset and wait for the tag sweep, starting a split SoC clock if requested."""
         for signal in self.dut:
             if signal._name.startswith("i_"):
                 signal.value = Immediate(0)
+        if soc_ns is not None:
+            start_clock_low(
+                self.dut, soc_ns, i_rst=1, i_ddr_axi_rst=1, i_power_on_rst=1
+            )
         await ReadWrite()
         for _ in range(16):
             await self.step(rst=1, ddr_axi_rst=1, power_on_rst=1)
@@ -507,8 +511,7 @@ async def split_clock_resets_clear_every_tag(dut: Any, soc_ns: int) -> None:
     CPU's clock period is a bench step, 10 ns.
     """
     b = Bench(dut)
-    Clock(dut.i_clk, soc_ns, unit="ns").start()
-    await b.reset()
+    await b.reset(soc_ns=soc_ns)
     cpu = ClearRequester(dut)
     cocotb.start_soon(cpu.run())
     sweeping = dut.gen_bram_window_tags.bram_tags.o_sweeping

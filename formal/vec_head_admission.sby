@@ -27,11 +27,14 @@ overlap_cover: smtbmc boolector
 read -formal -sv riscv_pkg.sv ma_pkg.sv
 decode: read -formal -D VEC_HEAD_MMU_DECODE_CACHE_PROOF -sv vec_head_mmu.sv
 overlap: read -formal -D VEC_HEAD_MMU_PREPARE_PROOF -D VEC_HEAD_MMU_ADMISSION_PROOF -sv vec_head_mmu.sv
-chparam -set VLEN 128 vec_head_mmu
+# The matching decode induction with spans enabled is in vec_head_stride_span.
+decode_prove: chparam -set VLEN 128 -set STRIDE_SPAN 0 vec_head_mmu
+decode_cover: chparam -set VLEN 128 -set STRIDE_SPAN 1 vec_head_mmu
+overlap: chparam -set VLEN 128 -set STRIDE_SPAN 1 vec_head_mmu
 hierarchy -top vec_head_mmu
 script free_undefined.ys
 prep -top vec_head_mmu -flatten
-decode: select -assert-count 13 t:$check r:FLAVOR=assert %i
+decode: select -assert-count 14 t:$check r:FLAVOR=assert %i
 decode: select -assert-count 5 t:$check r:FLAVOR=cover %i
 overlap: select -assert-count 26 t:$check r:FLAVOR=assert %i
 overlap: select -assert-count 16 t:$check r:FLAVOR=cover %i

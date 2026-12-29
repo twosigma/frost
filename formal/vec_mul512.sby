@@ -1,0 +1,106 @@
+[tasks]
+mul_w8_bmc
+mul_w16_bmc
+mul_w32_bmc
+mul_w64_bmc
+mac_w8_bmc
+mac_w16_bmc
+mac_w32_bmc
+mac_w64_bmc
+smul_w8_bmc
+smul_w16_bmc
+smul_w32_bmc
+smul_w64_bmc
+wmul_w8_bmc
+wmul_w16_bmc
+wmul_w32_bmc
+wmac_w8_bmc
+wmac_w16_bmc
+wmac_w32_bmc
+dot_w32_bmc
+
+[options]
+mode bmc
+depth 16
+vcd_sim on
+mul_w8_bmc: timeout 300
+mul_w16_bmc: timeout 300
+mul_w32_bmc: timeout 300
+mul_w64_bmc: timeout 300
+mac_w8_bmc: timeout 420
+mac_w16_bmc: timeout 420
+mac_w32_bmc: timeout 420
+mac_w64_bmc: timeout 540
+smul_w8_bmc: timeout 300
+smul_w16_bmc: timeout 300
+smul_w32_bmc: timeout 300
+smul_w64_bmc: timeout 240
+wmul_w8_bmc: timeout 300
+wmul_w16_bmc: timeout 300
+wmul_w32_bmc: timeout 300
+wmac_w8_bmc: timeout 300
+wmac_w16_bmc: timeout 300
+wmac_w32_bmc: timeout 300
+dot_w32_bmc: timeout 360
+
+[engines]
+btor btormc --checkall
+
+[script]
+mul_w8_bmc: read_slang --single-unit --top vec_mul512_formal -GW=8 -GGROUP=0 -DSYNTHESIS vec_pkg.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_mul512_formal.sv
+mul_w16_bmc: read_slang --single-unit --top vec_mul512_formal -GW=16 -GGROUP=0 -DSYNTHESIS vec_pkg.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_mul512_formal.sv
+mul_w32_bmc: read_slang --single-unit --top vec_mul512_formal -GW=32 -GGROUP=0 -DSYNTHESIS vec_pkg.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_mul512_formal.sv
+mul_w64_bmc: read_slang --single-unit --top vec_mul512_formal -GW=64 -GGROUP=0 -DSYNTHESIS vec_pkg.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_mul512_formal.sv
+mac_w8_bmc: read_slang --single-unit --top vec_mul512_formal -GW=8 -GGROUP=1 -DSYNTHESIS vec_pkg.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_mul512_formal.sv
+mac_w16_bmc: read_slang --single-unit --top vec_mul512_formal -GW=16 -GGROUP=1 -DSYNTHESIS vec_pkg.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_mul512_formal.sv
+mac_w32_bmc: read_slang --single-unit --top vec_mul512_formal -GW=32 -GGROUP=1 -DSYNTHESIS vec_pkg.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_mul512_formal.sv
+mac_w64_bmc: read_slang --single-unit --top vec_mul512_formal -GW=64 -GGROUP=1 -DSYNTHESIS vec_pkg.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_mul512_formal.sv
+smul_w8_bmc: read_slang --single-unit --top vec_mul512_formal -GW=8 -GGROUP=2 -DSYNTHESIS vec_pkg.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_mul512_formal.sv
+smul_w16_bmc: read_slang --single-unit --top vec_mul512_formal -GW=16 -GGROUP=2 -DSYNTHESIS vec_pkg.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_mul512_formal.sv
+smul_w32_bmc: read_slang --single-unit --top vec_mul512_formal -GW=32 -GGROUP=2 -DSYNTHESIS vec_pkg.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_mul512_formal.sv
+smul_w64_bmc: read_slang --single-unit --top vec_mul512_formal -GW=64 -GGROUP=2 -DSYNTHESIS vec_pkg.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_mul512_formal.sv
+wmul_w8_bmc: read_slang --single-unit --top vec_mul512_formal -GW=8 -GGROUP=3 -DSYNTHESIS vec_pkg.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_mul512_formal.sv
+wmul_w16_bmc: read_slang --single-unit --top vec_mul512_formal -GW=16 -GGROUP=3 -DSYNTHESIS vec_pkg.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_mul512_formal.sv
+wmul_w32_bmc: read_slang --single-unit --top vec_mul512_formal -GW=32 -GGROUP=3 -DSYNTHESIS vec_pkg.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_mul512_formal.sv
+wmac_w8_bmc: read_slang --single-unit --top vec_mul512_formal -GW=8 -GGROUP=4 -DSYNTHESIS vec_pkg.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_mul512_formal.sv
+wmac_w16_bmc: read_slang --single-unit --top vec_mul512_formal -GW=16 -GGROUP=4 -DSYNTHESIS vec_pkg.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_mul512_formal.sv
+wmac_w32_bmc: read_slang --single-unit --top vec_mul512_formal -GW=32 -GGROUP=4 -DSYNTHESIS vec_pkg.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_mul512_formal.sv
+dot_w32_bmc: read_slang --single-unit --top vec_mul512_formal -GW=32 -GGROUP=5 -DSYNTHESIS vec_pkg.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_mul512_formal.sv
+hierarchy -top vec_mul512_formal
+script free_undefined.ys
+connect -nomap -set \dut.u_mul.m_comb dq0
+connect -nomap -set \dut.u_mul.p8_comb db0
+connect -nomap -set \dut.gen_mul[1].u_mul.m_comb dq1
+connect -nomap -set \dut.gen_mul[1].u_mul.p8_comb db1
+connect -nomap -set \dut.gen_mul[2].u_mul.m_comb dq2
+connect -nomap -set \dut.gen_mul[2].u_mul.p8_comb db2
+connect -nomap -set \dut.gen_mul[3].u_mul.m_comb dq3
+connect -nomap -set \dut.gen_mul[3].u_mul.p8_comb db3
+connect -nomap -set \dut.gen_mul[4].u_mul.m_comb dq4
+connect -nomap -set \dut.gen_mul[4].u_mul.p8_comb db4
+connect -nomap -set \dut.gen_mul[5].u_mul.m_comb dq5
+connect -nomap -set \dut.gen_mul[5].u_mul.p8_comb db5
+connect -nomap -set \dut.gen_mul[6].u_mul.m_comb dq6
+connect -nomap -set \dut.gen_mul[6].u_mul.p8_comb db6
+connect -nomap -set \dut.gen_mul[7].u_mul.m_comb dq7
+connect -nomap -set \dut.gen_mul[7].u_mul.p8_comb db7
+opt -fast -noff -keepdc -purge
+prep -top vec_mul512_formal -flatten
+memory_map -keepdc
+opt_clean
+opt -fast -noff -keepdc -purge
+select -assert-none t:$check r:FLAVOR=assume %i
+select -assert-min 80 t:$check r:FLAVOR=assert %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_mul_lane.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_mask_unit.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_red_unit.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fixed_lane.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_div_lane.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_mask_bit.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_int_exec.sv
+free_undefined.ys
+vec_mul512_formal.sv
+vec_mul512_ops.svh

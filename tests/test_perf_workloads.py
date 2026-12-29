@@ -92,19 +92,71 @@ def test_chase_dependencies_and_independent_streams() -> None:
 
 
 def test_stream_aliases_and_record_sectors() -> None:
-    """Aliased streams share cache sets and record pairs share an L2 line."""
-    ops = model.build_kernel(
-        model.ProgramBuilder(), "ddr_bench_streams_aliased_read", 8
+    """Check both stream spacings and every pair of words in the sampled records."""
+    for name, base, stride in (
+        ("ddr_bench_streams_read", 0x81000000, 32 * 1024),
+        ("ddr_bench_streams_aliased_read", 0x82800000, 2 * 1024 * 1024),
+    ):
+        ops = model.build_kernel(model.ProgramBuilder(), name, 8)
+        assert [op.data_address for op in ops if op.kind == "load"] == [
+            base + stream * stride + offset
+            for offset in range(0, 32 * 1024 >> 8, 8)
+            for stream in range(4)
+        ]
+
+    # Low 16 bits of the first 16 xorshift32 steps in ddr_bench.c's
+    # record_read, starting from 0x2468ace. Both loads use the same step.
+    records = (
+        0x4B61,
+        0xF2EA,
+        0xB79F,
+        0xCFD8,
+        0xF867,
+        0x1340,
+        0xB334,
+        0x6C03,
+        0x6F22,
+        0x2AA1,
+        0x523F,
+        0xDF24,
+        0x4CC7,
+        0x50FC,
+        0x8543,
+        0x6362,
     )
-    addresses = [op.data_address for op in ops if op.kind == "load"]
-    assert addresses[:4] == [0x82800000, 0x82A00000, 0x82C00000, 0x82E00000]
-    assert addresses[4:8] == [address + 8 for address in addresses[:4]]
     ops = model.build_kernel(model.ProgramBuilder(), "ddr_bench_record_read", 8)
     loads = [op for op in ops if op.kind == "load"]
-    for lower, upper in zip(loads[::2], loads[1::2]):
-        assert upper.data_address - lower.data_address == 32
-        assert upper.data_address // 64 == lower.data_address // 64
+    for index, lower, upper in zip(records, loads[::2], loads[1::2], strict=True):
+        assert lower.data_address == 0x81800000 + index * 64
+        assert upper.data_address == lower.data_address + 32
         assert lower.op_id not in memory_ancestors(ops, upper)
+
+
+def test_interleaved_random_read_addresses() -> None:
+    """Check both streams of random_read from ddr_bench.c at shift eight."""
+    # Alternate the low 19 bits after advancing 0x1234567 and 0x89abcdef.
+    words = (
+        0x5A5A0,
+        0x4E964,
+        0x3AB44,
+        0x38D1C,
+        0x64A29,
+        0x7DB30,
+        0x3E9F4,
+        0x3B628,
+        0x72146,
+        0x64FAF,
+        0x34B51,
+        0x50C9A,
+        0x2F88D,
+        0x719B9,
+        0x2D36C,
+        0x1C6E5,
+    )
+    ops = model.build_kernel(model.ProgramBuilder(), "ddr_bench_random_read", 8)
+    assert [op.data_address for op in ops if op.kind == "load"] == [
+        0x81400000 + word * 8 for word in words
+    ]
 
 
 def test_copy_data_dependencies_and_store_addresses() -> None:
@@ -112,8 +164,10 @@ def test_copy_data_dependencies_and_store_addresses() -> None:
     ops = model.build_kernel(model.ProgramBuilder(), "ddr_bench_copy", 8)
     loads = [op for op in ops if op.kind == "load"]
     stores = [op for op in ops if op.kind == "store"]
-    for load, store in zip(loads, stores):
-        assert store.data_address - load.data_address == 576 * 1024
+    offsets = range(0, 256 * 1024 >> 8, 8)
+    for offset, load, store in zip(offsets, loads, stores, strict=True):
+        assert load.data_address == 0x82000000 + offset
+        assert store.data_address == 0x82000000 + 576 * 1024 + offset
         assert load.op_id in memory_ancestors(ops, store)
     ops = model.build_kernel(model.ProgramBuilder(), "ddr_mlp_store", mlp_lines=16)
     assert [op.data_address for op in ops if op.kind == "store"] == [

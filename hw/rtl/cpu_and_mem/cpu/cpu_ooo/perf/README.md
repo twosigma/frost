@@ -41,7 +41,7 @@ snapshot protocol below applies to the optional profiling counters.
 ## Build option
 
 `PERF_COUNTERS=1` includes the counters and the `mperf*` CSR state. This
-custom extension sets bit 23 (`X`) in the read-only `misa` register. On the
+custom extension sets bit 23 (`X`) in the fixed `misa` register. On the
 FPGA, `build.py --perf-counters` includes them. They default to off at
 any clock. The setting is fixed at synthesis, so a resumed build keeps its
 checkpoint's setting. Simulation targets that need the counters, such as
@@ -239,8 +239,8 @@ several room checks fail at once.
 ### Wrapper 42–51: ROB head-wait
 
 The counters read `o_perf_events` from `reorder_buffer.sv`. Counter 42 counts cycles with
-a valid unfinished ROB head and no full flush. Counters 43–49 recognize the
-classes below in priority order by branch, AMO or LR, store, then RS type.
+a valid unfinished ROB head and no full flush. Counters 43–49 give
+priority to branches, then AMO/LR/SC, then stores, then reservation station type.
 A head wait outside those classes, such as an `RS_NONE` `vcpop.m`, contributes
 only to 42.
 
@@ -251,8 +251,8 @@ only to 42.
 | 44 | 2 | `HEAD_WAIT_BRANCH` | cycle | …and the head is a branch or jump |
 | 45 | 3 | `HEAD_WAIT_MUL` | cycle | …and the head uses MUL_RS, including multiply, divide and `vset*` |
 | 46 | 4 | `HEAD_WAIT_MEM_LOAD` | cycle | …and the head is a load (INT or FP): a MEM-RS operation that is not a store or AMO |
-| 47 | 5 | `HEAD_WAIT_MEM_STORE` | cycle | …and the head is a store (including FP stores and SC) |
-| 48 | 6 | `HEAD_WAIT_MEM_AMO` | cycle | …and the head is an AMO or LR |
+| 47 | 5 | `HEAD_WAIT_MEM_STORE` | cycle | …and the head is an integer or floating-point store other than SC |
+| 48 | 6 | `HEAD_WAIT_MEM_AMO` | cycle | …and the head is an AMO, LR or SC |
 | 49 | 7 | `HEAD_WAIT_FP` | cycle | …and the head uses FP_RS, including `VARITH_F` |
 | 50 | 8 | (reserved) | n/a | Reads 0 |
 | 51 | 9 | (reserved) | n/a | Reads 0 |
@@ -640,6 +640,10 @@ The `perf_counter_aggregator` cocotb bench checks event counting, snapshots,
 the preceding cache bank, and out-of-range selects; `perf_csr_half` checks the
 CSR read path against a plain full-width read and predicts commit qualification,
 selector latency and snapshot contents from raw requests and event inputs.
+It also checks a pair of simultaneous HPM overflows when software writes
+one event or count on the wrapping edge. The pre-write OF bit controls
+the interrupt request for a wrapping count. A selector write installs the
+new OF bit, while a count write replaces the increment.
 `perf_off_test` and the `csr_file` task `bmc_perf_off` check the build without
 counters. The component cache benches check hit and miss accounting, maintenance
 exclusion, and the L2's write-fill and write-wait events. The coherent cluster

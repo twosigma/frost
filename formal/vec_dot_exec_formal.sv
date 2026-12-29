@@ -16,25 +16,28 @@
 
 // A single legal packed dot with disjoint register groups. Distinct words
 // identify each element and operand. The lane proof checks arbitrary data.
-module vec_dot_exec_formal (
+module vec_dot_exec_formal #(
+    parameter int unsigned VLEN = 256,
+    localparam int Words = VLEN / 32
+) (
     input logic i_clk,
-    input logic [21:0] i_case
+    input logic [2*Words+5:0] i_case
 );
   logic [4:0] cycle = '0;
   logic [1:0] op;
   logic vx, vm, two, restart;
-  logic [15:0] mask;
+  logic [2*Words-1:0] mask;
   wire scalar = vx || op == 3;
-  wire [15:0] vl = two ? 15 : 7;
-  wire [15:0] start = two && restart ? 9 : 1;
+  wire [15:0] vl = two ? 16'(2 * Words - 1) : 16'(Words - 1);
+  wire [15:0] start = two && restart ? 16'(Words + 1) : 1;
   wire [31:0] insn = {3'b101, op, 1'b0, vm, 5'd8, 5'd10, scalar ? 3'b110 : 3'b010, 5'd12, 7'h57};
   localparam logic [31:0] ScalarWord = 32'h3081fe07;
   logic [3:0][4:0] addr;
-  logic [3:0][255:0] pipe, data;
+  logic [3:0][VLEN-1:0] pipe, data;
   logic idle, sat, we;
-  logic [  4:0] dest;
-  logic [255:0] value;
-  logic [ 31:0] be;
+  logic [4:0] dest;
+  logic [VLEN-1:0] value;
+  logic [VLEN/8-1:0] be;
 
   function automatic logic [31:0] word(input logic [4:0] regno, input int k);
     case (regno)
@@ -62,7 +65,7 @@ module vec_dot_exec_formal (
   endfunction
 
   vec_int_exec #(
-      .VLEN(256)
+      .VLEN(VLEN)
   ) dut (
       .i_clk,
       .i_rst(cycle == 0),
@@ -89,17 +92,17 @@ module vec_dot_exec_formal (
 
   // Two-cycle read response. Each destination beat consumes the initial
   // accumulator before writing it, and no source aliases the destination.
-  logic [15:0] active, writes, seen;
+  logic [2*Words-1:0] active, writes, seen;
   logic complete_words, correct_data;
   always_comb begin
     complete_words = 1'b1;
     correct_data   = 1'b1;
-    for (int k = 0; k < 16; k++) begin
+    for (int k = 0; k < 2 * Words; k++) begin
       active[k] = k >= start && k < vl && (vm || mask[k]);
-      writes[k] = we && dest == 5'(12 + k / 8) && |be[4*(k%8)+:4];
+      writes[k] = we && dest == 5'(12 + k / Words) && |be[4*(k%Words)+:4];
       if (writes[k]) begin
-        if (!(&be[4*(k%8)+:4])) complete_words = 1'b0;
-        if (value[32*(k%8)+:32] != expected(k)) correct_data = 1'b0;
+        if (!(&be[4*(k%Words)+:4])) complete_words = 1'b0;
+        if (value[32*(k%Words)+:32] != expected(k)) correct_data = 1'b0;
       end
     end
   end
@@ -107,9 +110,9 @@ module vec_dot_exec_formal (
   always @(posedge i_clk) begin
     cycle <= cycle + 1'b1;
     for (int p = 0; p < 4; p++) begin
-      for (int k = 0; k < 8; k++)
+      for (int k = 0; k < Words; k++)
       pipe[p][32*k+:32] <= addr[p] == 0 && k == 0 ? 32'(mask) : word(
-          addr[p], k + (addr[p][0] ? 8 : 0)
+          addr[p], k + (addr[p][0] ? Words : 0)
       );
       data[p] <= pipe[p];
     end
@@ -126,8 +129,8 @@ module vec_dot_exec_formal (
       p_values : assert (correct_data);
       if (cycle == 23) begin
         p_done : assert (idle && seen == active);
-        c_cross : cover (idle && seen[7] && seen[8]);
-        c_restart : cover (idle && start == 9 && seen[9]);
+        c_cross : cover (idle && seen[Words-1] && seen[Words]);
+        c_restart : cover (idle && start == 16'(Words + 1) && seen[Words+1]);
         c_mask : cover (idle && !vm && seen[2] && !seen[3] && seen[4]);
         c_empty : cover (idle && !vm && active == 0 && seen == 0);
       end

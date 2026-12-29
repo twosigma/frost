@@ -1,53 +1,105 @@
 [tasks]
-v128_bmc v128 safety
+v128_bmc v128 safety cone
 v128_cover v128
-v256_bmc v256 safety
-v256_waw_bmc v256_waw safety
+v128_aes_cover v128
+v256_bmc v256 safety cone
+v256_waw_bmc v256_waw safety cone
+v256_waw_cover v256_waw safety cone
 v256_cover v256
-v512_bmc v512 safety
-v512_cover v512
+v256_aes_cover v256
+v256_key_cover v256
+v256_long_cover v256
+v256_nondest_cover v256
+v256_interior_cover v256
+v512_bmc v512 safety cone
+v512_cover v512 cone
+v512_aes_cover v512 cone
 
 [options]
-vcd_sim on
+safety: vcd_sim on
+# Trim unused cells before and after memory mapping for the proofs
+# and the widest cover. Smaller covers use the standard clean passes.
+# Only safety tasks substitute inactive units or arithmetic.
+# Keep BTOR witnesses for every goal without per-witness VCD replay.
+~safety: vcd off
 v128_bmc: mode prove
 v128_bmc: depth 1
 v128_cover: mode cover
+v128_aes_cover: mode cover
 v128_cover: depth 100
+v128_aes_cover: depth 100
 v256_bmc: mode prove
 v256_bmc: depth 1
 v256_waw_bmc: mode bmc
 v256_waw_bmc: depth 35
+v256_waw_cover: mode cover
+v256_waw_cover: depth 35
 v256_cover: mode cover
+v256_aes_cover: mode cover
+v256_key_cover: mode cover
+v256_long_cover: mode cover
+v256_nondest_cover: mode cover
+v256_interior_cover: mode cover
 v256_cover: depth 100
+v256_aes_cover: depth 100
+v256_key_cover: depth 100
+v256_long_cover: depth 100
+v256_nondest_cover: depth 100
+v256_interior_cover: depth 100
 v512_bmc: mode prove
 v512_bmc: depth 1
 v512_cover: mode cover
+v512_aes_cover: mode cover
 v512_cover: depth 100
+v512_aes_cover: depth 100
 v128_bmc: timeout 2400
-v256_bmc: timeout 2400
+v256_bmc: timeout 3120
 v256_waw_bmc: timeout 2400
-v512_bmc: timeout 2400
-v128_cover: timeout 3240
-v256_cover: timeout 2700
-v512_cover: timeout 3600
+v256_waw_cover: timeout 2400
+v512_bmc: timeout 6240
+v128_cover: timeout 4020
+v128_aes_cover: timeout 5160
+v256_cover: timeout 4500
+v256_aes_cover: timeout 780
+v256_key_cover: timeout 3900
+v256_long_cover: timeout 960
+v256_nondest_cover: timeout 660
+v256_interior_cover: timeout 3480
+v512_cover: timeout 6300
+v512_aes_cover: timeout 14280
 
 [engines]
 v128_bmc: smtbmc --nopresat boolector -- --noincr
 v128_cover: btor btormc
+v128_aes_cover: btor btormc
 v256_bmc: smtbmc --nopresat boolector -- --noincr
 v256_waw_bmc: btor btormc
+v256_waw_cover: btor btormc
 v256_cover: btor btormc
+v256_aes_cover: btor btormc
+v256_key_cover: btor btormc
+v256_long_cover: btor btormc
+v256_nondest_cover: btor btormc
+v256_interior_cover: btor btormc
 v512_bmc: smtbmc --nopresat boolector -- --noincr
 v512_cover: btor btormc
+v512_aes_cover: btor btormc
 
 [script]
-v128_bmc: read_slang --single-unit --top vec_crypto_bypass_formal -GVLEN=128 -DSYNTHESIS riscv_pkg.sv ma_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv bf16_convert.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_crypto_exec.sv vec_fp_pair_queue.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv vec_arith_legality.sv vec_dispatch_legality.sv gold_vec_clmul_lane.sv gold_vec_ghash_group.sv gold_vec_aes_group.sv vec_crypto_bypass_formal.sv
-v128_cover: read_slang --single-unit --top vec_crypto_bypass_formal -GVLEN=128 -GCOVER_MODE=1 -DSYNTHESIS riscv_pkg.sv ma_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv bf16_convert.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_crypto_exec.sv vec_fp_pair_queue.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv vec_arith_legality.sv vec_dispatch_legality.sv gold_vec_clmul_lane.sv gold_vec_ghash_group.sv gold_vec_aes_group.sv vec_crypto_bypass_formal.sv
-v256_bmc: read_slang --single-unit --top vec_crypto_bypass_formal -GVLEN=256 -DSYNTHESIS riscv_pkg.sv ma_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv bf16_convert.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_crypto_exec.sv vec_fp_pair_queue.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv vec_arith_legality.sv vec_dispatch_legality.sv gold_vec_clmul_lane.sv gold_vec_ghash_group.sv gold_vec_aes_group.sv vec_crypto_bypass_formal.sv
-v256_waw_bmc: read_slang --single-unit --top vec_crypto_waw_formal -GVLEN=256 -DSYNTHESIS riscv_pkg.sv ma_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv bf16_convert.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_crypto_exec.sv vec_fp_pair_queue.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv vec_arith_legality.sv vec_dispatch_legality.sv gold_vec_clmul_lane.sv gold_vec_ghash_group.sv gold_vec_aes_group.sv vec_crypto_waw_formal.sv
-v256_cover: read_slang --single-unit --top vec_crypto_bypass_formal -GVLEN=256 -GCOVER_MODE=1 -DSYNTHESIS riscv_pkg.sv ma_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv bf16_convert.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_crypto_exec.sv vec_fp_pair_queue.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv vec_arith_legality.sv vec_dispatch_legality.sv gold_vec_clmul_lane.sv gold_vec_ghash_group.sv gold_vec_aes_group.sv vec_crypto_bypass_formal.sv
-v512_bmc: read_slang --single-unit --top vec_crypto_bypass_formal -GVLEN=512 -DSYNTHESIS riscv_pkg.sv ma_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv bf16_convert.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_crypto_exec.sv vec_fp_pair_queue.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv vec_arith_legality.sv vec_dispatch_legality.sv gold_vec_clmul_lane.sv gold_vec_ghash_group.sv gold_vec_aes_group.sv vec_crypto_bypass_formal.sv
-v512_cover: read_slang --single-unit --top vec_crypto_bypass_formal -GVLEN=512 -GCOVER_MODE=1 -DSYNTHESIS riscv_pkg.sv ma_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv bf16_convert.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_crypto_exec.sv vec_fp_pair_queue.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv vec_arith_legality.sv vec_dispatch_legality.sv gold_vec_clmul_lane.sv gold_vec_ghash_group.sv gold_vec_aes_group.sv vec_crypto_bypass_formal.sv
+v128_bmc: read_slang --single-unit --top vec_crypto_bypass_formal -GVLEN=128 -DSYNTHESIS riscv_pkg.sv ma_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv bf16_convert.sv vec_fp_lane.sv vec_fp_fma_lite_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_crypto_exec.sv vec_fp_pair_queue.sv vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv vec_arith_legality.sv vec_dispatch_legality.sv gold_vec_clmul_lane.sv gold_vec_ghash_group.sv gold_vec_aes_group.sv vec_crypto_bypass_formal.sv
+v128_cover: read_slang --single-unit --top vec_crypto_bypass_formal -GVLEN=128 -GCOVER_MODE=1 -GCOVER_FAMILY=2 -DSYNTHESIS riscv_pkg.sv ma_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv bf16_convert.sv vec_fp_lane.sv vec_fp_fma_lite_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_crypto_exec.sv vec_fp_pair_queue.sv vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv vec_arith_legality.sv vec_dispatch_legality.sv gold_vec_clmul_lane.sv gold_vec_ghash_group.sv gold_vec_aes_group.sv vec_crypto_bypass_formal.sv
+v128_aes_cover: read_slang --single-unit --top vec_crypto_bypass_formal -GVLEN=128 -GCOVER_MODE=1 -GCOVER_FAMILY=1 -DSYNTHESIS riscv_pkg.sv ma_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv bf16_convert.sv vec_fp_lane.sv vec_fp_fma_lite_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_crypto_exec.sv vec_fp_pair_queue.sv vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv vec_arith_legality.sv vec_dispatch_legality.sv gold_vec_clmul_lane.sv gold_vec_ghash_group.sv gold_vec_aes_group.sv vec_crypto_bypass_formal.sv
+v256_bmc: read_slang --single-unit --top vec_crypto_bypass_formal -GVLEN=256 -DSYNTHESIS riscv_pkg.sv ma_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv bf16_convert.sv vec_fp_lane.sv vec_fp_fma_lite_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_crypto_exec.sv vec_fp_pair_queue.sv vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv vec_arith_legality.sv vec_dispatch_legality.sv gold_vec_clmul_lane.sv gold_vec_ghash_group.sv gold_vec_aes_group.sv vec_crypto_bypass_formal.sv
+v256_waw: read_slang --single-unit --top vec_crypto_waw_formal -GVLEN=256 -DSYNTHESIS riscv_pkg.sv ma_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv bf16_convert.sv vec_fp_lane.sv vec_fp_fma_lite_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_crypto_exec.sv vec_fp_pair_queue.sv vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv vec_arith_legality.sv vec_dispatch_legality.sv gold_vec_clmul_lane.sv gold_vec_ghash_group.sv gold_vec_aes_group.sv vec_crypto_waw_formal.sv
+v256_cover: read_slang --single-unit --top vec_crypto_bypass_formal -GVLEN=256 -GCOVER_MODE=1 -GCOVER_FAMILY=2 -DSYNTHESIS riscv_pkg.sv ma_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv bf16_convert.sv vec_fp_lane.sv vec_fp_fma_lite_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_crypto_exec.sv vec_fp_pair_queue.sv vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv vec_arith_legality.sv vec_dispatch_legality.sv gold_vec_clmul_lane.sv gold_vec_ghash_group.sv gold_vec_aes_group.sv vec_crypto_bypass_formal.sv
+v256_aes_cover: read_slang --single-unit --top vec_crypto_bypass_formal -GVLEN=256 -GCOVER_MODE=1 -GCOVER_FAMILY=3 -DSYNTHESIS riscv_pkg.sv ma_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv bf16_convert.sv vec_fp_lane.sv vec_fp_fma_lite_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_crypto_exec.sv vec_fp_pair_queue.sv vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv vec_arith_legality.sv vec_dispatch_legality.sv gold_vec_clmul_lane.sv gold_vec_ghash_group.sv gold_vec_aes_group.sv vec_crypto_bypass_formal.sv
+v256_key_cover: read_slang --single-unit --top vec_crypto_bypass_formal -GVLEN=256 -GCOVER_MODE=1 -GCOVER_FAMILY=4 -DSYNTHESIS riscv_pkg.sv ma_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv bf16_convert.sv vec_fp_lane.sv vec_fp_fma_lite_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_crypto_exec.sv vec_fp_pair_queue.sv vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv vec_arith_legality.sv vec_dispatch_legality.sv gold_vec_clmul_lane.sv gold_vec_ghash_group.sv gold_vec_aes_group.sv vec_crypto_bypass_formal.sv
+v256_long_cover: read_slang --single-unit --top vec_crypto_bypass_formal -GVLEN=256 -GCOVER_MODE=1 -GCOVER_FAMILY=6 -DSYNTHESIS riscv_pkg.sv ma_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv bf16_convert.sv vec_fp_lane.sv vec_fp_fma_lite_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_crypto_exec.sv vec_fp_pair_queue.sv vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv vec_arith_legality.sv vec_dispatch_legality.sv gold_vec_clmul_lane.sv gold_vec_ghash_group.sv gold_vec_aes_group.sv vec_crypto_bypass_formal.sv
+v256_nondest_cover: read_slang --single-unit --top vec_crypto_bypass_formal -GVLEN=256 -GCOVER_MODE=1 -GCOVER_FAMILY=7 -DSYNTHESIS riscv_pkg.sv ma_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv bf16_convert.sv vec_fp_lane.sv vec_fp_fma_lite_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_crypto_exec.sv vec_fp_pair_queue.sv vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv vec_arith_legality.sv vec_dispatch_legality.sv gold_vec_clmul_lane.sv gold_vec_ghash_group.sv gold_vec_aes_group.sv vec_crypto_bypass_formal.sv
+v256_interior_cover: read_slang --single-unit --top vec_crypto_bypass_formal -GVLEN=256 -GCOVER_MODE=1 -GCOVER_FAMILY=5 -DSYNTHESIS riscv_pkg.sv ma_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv bf16_convert.sv vec_fp_lane.sv vec_fp_fma_lite_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_crypto_exec.sv vec_fp_pair_queue.sv vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv vec_arith_legality.sv vec_dispatch_legality.sv gold_vec_clmul_lane.sv gold_vec_ghash_group.sv gold_vec_aes_group.sv vec_crypto_bypass_formal.sv
+v512_bmc: read_slang --single-unit --top vec_crypto_bypass_formal -GVLEN=512 -DSYNTHESIS riscv_pkg.sv ma_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv bf16_convert.sv vec_fp_lane.sv vec_fp_fma_lite_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_crypto_exec.sv vec_fp_pair_queue.sv vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv vec_arith_legality.sv vec_dispatch_legality.sv gold_vec_clmul_lane.sv gold_vec_ghash_group.sv gold_vec_aes_group.sv vec_crypto_bypass_formal.sv
+v512_cover: read_slang --single-unit --top vec_crypto_bypass_formal -GVLEN=512 -GCOVER_MODE=1 -GCOVER_FAMILY=2 -DSYNTHESIS riscv_pkg.sv ma_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv bf16_convert.sv vec_fp_lane.sv vec_fp_fma_lite_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_crypto_exec.sv vec_fp_pair_queue.sv vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv vec_arith_legality.sv vec_dispatch_legality.sv gold_vec_clmul_lane.sv gold_vec_ghash_group.sv gold_vec_aes_group.sv vec_crypto_bypass_formal.sv
+v512_aes_cover: read_slang --single-unit --top vec_crypto_bypass_formal -GVLEN=512 -GCOVER_MODE=1 -GCOVER_FAMILY=1 -DSYNTHESIS riscv_pkg.sv ma_pkg.sv dsp_tiled_multiplier_unsigned.sv divider.sv vec_pkg.sv vec_int_lane.sv vec_mul_lane.sv vec_mask_unit.sv vec_red_unit.sv vec_xbar.sv vec_clmul_lane.sv vec_aes_group.sv vec_sha2_group.sv vec_ghash_shared.sv vec_ghash_group.sv vec_vrf.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_f2f_widen.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_format_pkg.sv vec_f2i_multi.sv vec_i2f_multi.sv vec_fdivsqrt_multi.sv vec_fp_estimate_multi.sv vec_fp_misc_multi.sv bf16_convert.sv vec_fp_lane.sv vec_fp_fma_lite_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_sum.sv vec_fp_exec.sv vec_cfg_unit.sv vec_fixed_lane.sv vec_div_lane.sv vec_mask_bit.sv vec_int_exec.sv vec_crypto_exec.sv vec_fp_pair_queue.sv vec_matrix_bf16_pair.sv vec_matrix_int_reduce.sv vec_matrix_exec.sv vec_engine.sv vec_head_mmu.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmt.sv vec_unit.sv vec_arith_legality.sv vec_dispatch_legality.sv gold_vec_clmul_lane.sv gold_vec_ghash_group.sv gold_vec_aes_group.sv vec_crypto_bypass_formal.sv
 ~v256_waw: hierarchy -top vec_crypto_bypass_formal
 v256_waw: hierarchy -top vec_crypto_waw_formal
 script free_undefined.ys
@@ -64,6 +116,17 @@ safety: connect -nomap -set dut.sr g_products.sr
 safety: connect -nomap -set dut.gr g_products.gr
 safety: connect -nomap -set dut.cr g_products.cr
 safety: connect -nomap -set viq.eng_idle dut.o_idle
+# With pairing, the queue releases each owner on its own idle signal.
+# Only the crypto executor receives instructions in these transactions.
+safety: connect -nomap -set viq.crypto_idle dut.o_idle
+safety: connect -nomap -set viq.aux_idle 1'b1
+safety: connect -nomap -set viq.fp_idle 1'b1
+safety: connect -nomap -set viq.seq_empty 1'b1
+safety: connect -nomap -set viq.group_empty 1'b1
+safety: connect -nomap -set viq.no_compare 1'b1
+safety: connect -nomap -set viq.pair_fp_ready 1'b0
+safety: connect -nomap -set viq.eng_pair_rd_done 1'b1
+safety: connect -nomap -set viq.eng_pair_starved 1'b0
 safety: connect -nomap -set viq.eng_crypto_stream_ready dut.o_stream_ready
 safety: connect -nomap -set viq.eng_crypto_final_read dut.o_final_read
 safety: connect -nomap -set viq.eng_grp_ready 1'b1
@@ -114,17 +177,28 @@ safety: connect -nomap -set viq.o_vl_trim_valid 1'b0
 safety: connect -nomap -set viq.hmmu_rf_read_en 1'b0
 safety: connect -nomap -set viq.o_vxsat_set 1'b0
 safety: connect -nomap -set viq.o_fp_flags_valid 1'b0
-safety: opt -fast -keepdc -purge
+opt -fast -keepdc -purge
 ~v256_waw: prep -top vec_crypto_bypass_formal -flatten
 v256_waw: prep -top vec_crypto_waw_formal -flatten
-safety: setattr -unset keep
-safety: delete c:* t:$check %ci* %d
+setattr -unset keep
+cone: delete c:* t:$check %ci* %d
 memory_map -keepdc
 opt_clean
-safety: delete c:* t:$check %ci* %d
-safety: opt -fast -keepdc -purge
+cone: delete c:* t:$check %ci* %d
+opt -fast -keepdc -purge
 select -assert-min 1 t:$check r:FLAVOR=assert %i
 select -assert-min 1 t:$check r:FLAVOR=cover %i
+# Preserve 53, 59 and 63 witnesses at VLEN 128, 256 and 512.
+v128_cover: select -assert-count 42 t:$check r:FLAVOR=cover %i
+v128_aes_cover: select -assert-count 11 t:$check r:FLAVOR=cover %i
+v256_cover: select -assert-count 48 t:$check r:FLAVOR=cover %i
+v256_aes_cover: select -assert-count 6 t:$check r:FLAVOR=cover %i
+v256_key_cover: select -assert-count 2 t:$check r:FLAVOR=cover %i
+v256_long_cover: select -assert-count 1 t:$check r:FLAVOR=cover %i
+v256_nondest_cover: select -assert-count 1 t:$check r:FLAVOR=cover %i
+v256_interior_cover: select -assert-count 1 t:$check r:FLAVOR=cover %i
+v512_cover: select -assert-count 52 t:$check r:FLAVOR=cover %i
+v512_aes_cover: select -assert-count 11 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
@@ -164,6 +238,7 @@ select -assert-min 1 t:$check r:FLAVOR=cover %i
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_misc_multi.sv
 ../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/bf16_convert.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_lane.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_fma_lite_lane.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_forward.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_sum.sv
@@ -175,6 +250,9 @@ select -assert-min 1 t:$check r:FLAVOR=cover %i
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_int_exec.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_crypto_exec.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_pair_queue.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_bf16_pair.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_int_reduce.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_exec.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_engine.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_head_mmu.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_vmu.sv

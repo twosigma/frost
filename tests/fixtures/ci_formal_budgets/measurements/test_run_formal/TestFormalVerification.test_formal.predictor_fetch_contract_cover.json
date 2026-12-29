@@ -1,8 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[predictor_fetch_contract_cover]": {
-    "seconds": 60.08,
-    "source": "local-dispatch-repair",
+    "seconds": 106.493,
+    "source": "local-taken-pair",
     "memory_peak_bytes": 5549579060,
-    "memory_source": "ci-50897768355"
+    "memory_source": "ci-50897768355",
+    "observations": [
+      {
+        "seconds": 83.41,
+        "source": "local-scalar-regression-cpu"
+      }
+    ],
+    "process_group_peak_rss_bytes": 718987264
   }
 }

@@ -339,7 +339,11 @@
     "Zibi": {"supported": false},
     "Zic64b": {"supported": true},
     // cbo.clean/flush/inval on 64-byte blocks; menvcfg/senvcfg CBIE and CBCFE.
-    // Every FROST master is coherent, so they change no data, as in Sail.
+    // FROST executes every permitted cbo.inval as cbo.flush while keeping
+    // CBIE=11 readback. On systems with a coherent DDR cache, CPU and device
+    // accesses to DDR share L2. Non-cacheable and I/O reads of DDR can still
+    // hit there. Flushing on cbo.inval preserves dirty data, matching Sail's
+    // cacheless model.
     "Zicbom": {"supported": true},
     // prefetch.i/r/w retire as ORI to x0.
     "Zicbop": {"supported": true},

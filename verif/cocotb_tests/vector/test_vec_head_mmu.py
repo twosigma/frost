@@ -14,6 +14,10 @@
 
 """Head translation, precommit shield, and precise partial-fault descriptors."""
 
+import os
+import re
+import sys
+from pathlib import Path
 from typing import Any
 
 import cocotb
@@ -23,12 +27,50 @@ from cocotb_tests.cpu_structs import PTW_RESP_FIELDS
 from cocotb_tests.rvy_pointers import rvy_pointer_operand
 from cocotb_tests.vector.test_vec_vmu import edge, put
 from cocotb_tests.vector.vector_options import vector_option
-from config import VAL_W, pma_cached_limit
+from config import RVY_HYBRID, VAL_W, pma_cached_limit
 from utils.packed_structs import pack_struct, unpack_struct
 
-# The end of cached DDR with the default 1 GiB: the tag table of an RVY build is
-# above it.
-DDR_END = pma_cached_limit(30)
+_REPO_ROOT = str(Path(__file__).resolve().parents[3])
+_VERIF_ROOT = str(Path(__file__).resolve().parents[2])
+for _p in (_REPO_ROOT, _VERIF_ROOT):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from fpga.common.zvvm import Profile as ZvvmProfile  # noqa: E402
+from models.zvvm_ref import (  # noqa: E402
+    TileWalk,
+    frost_lambda,
+    tile_illegal,
+    tile_linear_span_eligible,
+    tile_word,
+)
+
+
+def _ddr_capacity_bits() -> int:
+    """Use the actual compile definition, including a command-line override."""
+    definitions = re.findall(
+        r"(?:--?D|\+)FROST_DDR_CAPACITY_LOG2_BYTES=(\d+)",
+        os.environ.get("FROST_VERILATOR_EXTRA_ARGS", ""),
+    )
+    return int(
+        definitions[-1]
+        if definitions
+        else os.getenv("FROST_DDR_CAPACITY_LOG2_BYTES", "30")
+    )
+
+
+DDR_BITS = _ddr_capacity_bits()
+# The tag table occupies the DDR space above the cached limit in an RVY build.
+DDR_LIMIT = pma_cached_limit(DDR_BITS)
+LAST_DDR_PPN = (DDR_LIMIT >> 12) - 1
+# PBMT aliases are above cached DDR. At 2 GiB bit 31 is part of the address.
+ALIAS = 0x8001_0000 | (1 << (32 if DDR_BITS == 31 else DDR_BITS))
+ALIAS_PPN = ALIAS >> 12
+
+HYBRID_INPUTS = (
+    dict(rvy_int_mode=0, rvy_ddc_acc=0, rvy_ddc_settling=0) if RVY_HYBRID else {}
+)
+
 
 FU_COMPLETE_FIELDS = [
     ("valid", 1),
@@ -55,6 +97,7 @@ async def test_translation_and_commit(dut: Any) -> None:
             )
             put(
                 dut,
+                **HYBRID_INPUTS,
                 clk=0,
                 rst=1,
                 head_tag=3,
@@ -228,46 +271,18 @@ def _frame(leaf: dict[str, int], vpn: int) -> int:
 
 
 def _reuse_walks(elements: list[list[int]], fault_vpns: set[int]) -> list[int]:
-    """Predict the walks of a translated run with the head's two-entry reuse table.
-
-    Each element lists its one or two 27-bit page numbers. Page 0 is looked up
-    before its check. Page 1 is looked up in the cycle that resolves page 0,
-    using the entries from before any fill on that edge. Fills write the victim
-    slot. A fill or taken hit makes the opposite slot the next victim, even
-    when the hit uses an evicted frame. A faulting walk ends the run without
-    filling a slot.
-    """
-    entries: list[int | None] = [None, None]
+    """Predict four round-robin entries with both lookups before either fill."""
+    entries: list[int | None] = [None] * 4
     victim = 0
     walks: list[int] = []
-
-    def lookup(vpn: int) -> int | None:
-        return 0 if entries[0] == vpn else 1 if entries[1] == vpn else None
-
-    def fill(vpn: int) -> None:
-        nonlocal victim
-        entries[victim] = vpn
-        victim ^= 1
-
     for pages in elements:
-        slot0 = lookup(pages[0])
-        if slot0 is not None:
-            victim = slot0 ^ 1
-            slot1 = lookup(pages[1]) if len(pages) == 2 else None
-        else:
-            walks.append(pages[0])
-            if pages[0] in fault_vpns:
-                break
-            slot1 = lookup(pages[1]) if len(pages) == 2 else None
-            fill(pages[0])
-        if len(pages) == 2:
-            if slot1 is not None:
-                victim = slot1 ^ 1
-            else:
-                walks.append(pages[1])
-                if pages[1] in fault_vpns:
-                    break
-                fill(pages[1])
+        missing = [vpn for vpn in pages if vpn not in entries]
+        for vpn in missing:
+            walks.append(vpn)
+            if vpn in fault_vpns:
+                return walks
+            entries[victim] = vpn
+            victim = (victim + 1) % 4
     return walks
 
 
@@ -300,8 +315,8 @@ async def _strided_case(
     bus_error_elem: int | None = None,
     bus_error_field: int = 0,
     bus_error_upper: bool = False,
-) -> None:
-    """Run one strided or indexed instruction; check every descriptor, fault and pulse.
+) -> list[int]:
+    """Check a strided or indexed instruction and return the VPNs accepted by the walker.
 
     leaf_of, if given, maps a page number to its walker leaf (fields of
     PTW_RESP_FIELDS other than vpn and fault_kind). invalidate_when, if given,
@@ -313,7 +328,7 @@ async def _strided_case(
     holds indices at EEW 2**ieew_log2 bytes; eew_log2 is then the data SEW.
     With nf > 1 it is a segment form (unit selects unit-stride addressing):
     each segment of nf fields is one element, and each field gets its own
-    descriptor, for register group v8 + field * EMUL.
+    descriptor. Each field occupies at least one register from v8 onward.
 
     For a FOF trim interrupt, delay arming until the faulting walk has
     responded, so the interrupt is taken in HM_RUN_TRIM.
@@ -364,14 +379,23 @@ async def _strided_case(
         for k in range(8):
             chunk = image[k * vlen // 8 : (k + 1) * vlen // 8]
             vregs[16 + k] = int.from_bytes(chunk.ljust(vlen // 8, b"\0"), "little")
+    # Data EEW is SEW here. A fractional group still advances a whole
+    # register between fields, including when injecting a late error.
+    field_regs = 1 if vlmul & 4 else 1 << vlmul
     # The expected run: active elements in order until the first one whose
     # pages include a faulting one.
     expected = []
     fault = None
     element_pages: list[list[int]] = []
+    index_reads: list[int] = []
+    expected_reads: list[int] = []
     for i in range(vstart, vl):
         if mask is not None and not (mask >> i) & 1:
             continue
+        if indices is not None:
+            reg = 16 + i * (8 << ieew_log2) // vlen
+            if reg not in expected_reads:
+                expected_reads.append(reg)
         ea = base + (i * stride if indices is None else indices[i])
         va = _pm_transform(ea & ((1 << 64) - 1), pm_mode, 1)
         last = _pm_transform((ea + nf * eew - 1) & ((1 << 64) - 1), pm_mode, 1)
@@ -396,7 +420,7 @@ async def _strided_case(
             fpages = [fva >> 12]
             if ((fva + eew - 1) >> 12) != (fva >> 12):
                 fpages.append((fva + eew - 1) >> 12)
-            expected.append((i, fva, fpages, 8 + f * (1 << vlmul)))
+            expected.append((i, fva, fpages, 8 + f * field_regs))
             if i == bus_error_elem and f == bus_error_field:
                 if bus_error_upper:
                     assert fva % 32 + eew > 32
@@ -409,6 +433,7 @@ async def _strided_case(
         trim, fault = fault[0], None
     put(
         dut,
+        **HYBRID_INPUTS,
         clk=0,
         rst=1,
         head_tag=3,
@@ -540,6 +565,11 @@ async def _strided_case(
         put(dut, rf_read_data=rvy_pointer_operand(read))
         if int(dut.o_vrf_read_en.value):
             vrf_pending = int(dut.o_vrf_read_addr.value)
+            if indices is not None and vrf_pending != 0:
+                index_reads.append(vrf_pending)
+        else:
+            # Only the response cycle carries the requested register.
+            vrf_pending = -1
         if response is not None and cycle == response[0]:
             vpn = response[1]
             put(
@@ -634,7 +664,7 @@ async def _strided_case(
             assert not int(dut.o_desc_free_vmt_on_done.value)
             launches.append(last)
             pending_error = elem == bus_error_elem and vd == 8 + (
-                bus_error_field << vlmul
+                bus_error_field * field_regs
             )
             done_at = cycle + 6
         pkt = unpack_struct(FU_COMPLETE_FIELDS, int(dut.o_vhead_complete.value))
@@ -642,12 +672,15 @@ async def _strided_case(
             completion = cycle
             assert consumed == len(expected), (expected, launches, consumed)
             assert pkt["exception"] == int(fault is not None)
-            if errors and fault is not None:
-                assert pkt["exc_cause"] == (7 if store else 5)
-                assert pkt["value"] == fault[1]
             if fault is None:
                 assert not int(dut.o_vmem_fault_vstart_valid.value)
             else:
+                # A cached response error is an access fault. The other faults
+                # here are injected page faults or noncanonical addresses.
+                if errors:
+                    assert pkt["exc_cause"] == (7 if store else 5)
+                else:
+                    assert pkt["exc_cause"] == (15 if store else 13)
                 assert int(dut.o_vmem_fault_vstart_valid.value)
                 assert int(dut.o_vmem_fault_vstart.value) == fault[0]
                 # The completion carries this register as xtval.
@@ -720,6 +753,11 @@ async def _strided_case(
         await edge(dut)
     else:
         raise AssertionError("strided run did not complete")
+    if indices is not None:
+        if irq_flushed:
+            assert index_reads == expected_reads[: len(index_reads)]
+        else:
+            assert index_reads == expected_reads, (index_reads, expected_reads)
     model = _reuse_walks(element_pages, {fault_vpn} if fault_vpn is not None else set())
     if not invalidations:
         if irq_flushed:
@@ -730,11 +768,12 @@ async def _strided_case(
         assert irq_flushed and irq_boundary_seen is not None
         assert not freed
         assert dirty == (0 if store else len(launches) - errors), (dirty, launches)
-        return
+        return walks
     if irq_at_launch is not None and irq_withdraw_cycles is not None:
         assert irq_boundary_seen is not None
     assert freed == (fault is None), "the VMT entry is freed exactly at retirement"
     assert dirty == (0 if store else len(launches) - errors), (dirty, launches)
+    return walks
 
 
 @cocotb.test()
@@ -819,7 +858,7 @@ async def test_strided_runs(dut: Any) -> None:
 
 @cocotb.test()
 async def test_indexed_runs(dut: Any) -> None:
-    """Indexed elements read their index, then run like strided ones."""
+    """Read once per active index register and use the right slice for every element."""
     vlen = len(dut.i_vrf_read_data)
     for store in (0, 1):
         for ordered in (0, 1):
@@ -846,7 +885,23 @@ async def test_indexed_runs(dut: Any) -> None:
             fault_vpn=0x402,
             vlmul=1,
         )
-        # 16-bit indices spanning two index registers, masked, from vstart.
+        # Touch all three register-offset bits. Skip three whole registers
+        # and the first index of the next. Restart inside the first one.
+        per = vlen // 64
+        count = 8 * per
+        await _strided_case(
+            dut,
+            store=store,
+            eew_log2=3,
+            base=0x400000,
+            vl=count,
+            vstart=1,
+            mask=sum(1 << i for i in range(count) if not 2 * per <= i <= 5 * per),
+            indices=[8 * ((41 * i + 7) % 509) for i in range(count)],
+            ieew_log2=3,
+            vlmul=3,
+        )
+        # 16-bit indices crossing a register boundary when VLEN permits.
         n = min(vlen // 16 + 4, 20)
         await _strided_case(
             dut,
@@ -870,6 +925,72 @@ async def test_indexed_runs(dut: Any) -> None:
             ieew_log2=2,
             pm_mode=2,
         )
+
+
+async def _check_split_segments(dut: Any, *, ff: bool) -> None:
+    """Check a masked restart with a page break in the second field."""
+    vlen = len(dut.i_vrf_read_data)
+    for eew in range(4):
+        size = 1 << eew
+        # Two m4 fields use v8..v11 and v12..v15. Start just before
+        # each field's third register. Skip a segment on either side
+        # of the fault, and leave a prestart mask bit set.
+        bad = 2 * (vlen // (8 * size)) + 1
+        vl = bad + 3
+        start = bad - 2
+        mask = 0b101011 << (bad - 3)
+        for before in range(size):
+            # Field one starts exactly on page 1 or has 'before' bytes
+            # left on page 0. Field zero is wholly on page 0.
+            va = 0x401000 - before - size
+            common: dict[str, Any] = dict(eew_log2=eew, vlmul=2, nf=2, vl=vl, mask=mask)
+            for store in (0,) if ff else (0, 1):
+                label = f"segment e{8 * size} {store=} {ff=} {bad=} {before=}"
+                first: dict[str, Any]
+                late: dict[str, Any]
+                if ff:
+                    # vlseg2e*ff trims to the absolute segment number
+                    # for either a translation failure or a late error.
+                    first = late = dict(base=va - bad * 2 * size, ff=True)
+                else:
+                    # The negative stride puts the completed segment
+                    # above both pages of the faulting segment.
+                    first = dict(base=va + bad * 8192, stride=-8192)
+                    # Ordered 16-bit indices. Poison inactive indices
+                    # and place the suffix on a separate page.
+                    indices = [0x7000] * vl
+                    indices[start] = 0x80
+                    indices[bad] = va - 0x400000
+                    indices[bad + 2] = 0x2020
+                    late = dict(base=0x400000, indices=indices, ieew_log2=1, ordered=1)
+                try:
+                    # A failed precheck launches neither field. A late
+                    # error follows the first field and names the first
+                    # failing byte of the second. Restart at field zero.
+                    await _strided_case(
+                        dut,
+                        store=store,
+                        vstart=start,
+                        fault_vpn=0x401,
+                        **common,
+                        **first,
+                    )
+                    await _strided_case(
+                        dut,
+                        store=store,
+                        vstart=start,
+                        bus_error_elem=bad,
+                        bus_error_field=1,
+                        bus_error_upper=bool(before),
+                        **common,
+                        **late,
+                    )
+                    if not ff:
+                        await _strided_case(
+                            dut, store=store, vstart=bad, **common, **late
+                        )
+                except AssertionError as error:
+                    raise AssertionError(label) from error
 
 
 @cocotb.test()
@@ -909,6 +1030,8 @@ async def test_segment_runs(dut: Any) -> None:
             nf=8,
         )
 
+    await _check_split_segments(dut, ff=False)
+
 
 @cocotb.test()
 async def test_fault_only_first_runs(dut: Any) -> None:
@@ -937,6 +1060,45 @@ async def test_fault_only_first_runs(dut: Any) -> None:
     await _strided_case(
         dut, store=0, eew_log2=1, base=0x401FF4, vl=5, nf=2, fault_vpn=0x402, ff=True
     )
+
+    # e16,mf4 has 2/4/8 elements at VLEN 128/256/512. Eight fields
+    # occupy v8..v15. Place the last field of the first active segment
+    # on the next page. Only absolute index zero takes a trap, even
+    # when every previous segment is prestart or masked off.
+    vl = len(dut.i_vrf_read_data) // 64
+    last = vl - 1
+    for first, start in ((0, 0), (last, 0), (last, 1)):
+        for late in (False, True):
+            await _strided_case(
+                dut,
+                store=0,
+                eew_log2=1,
+                vlmul=6,
+                nf=8,
+                base=0x402000 - 2 * (8 * first + 7),
+                vl=vl,
+                mask=(1 << first) | start,
+                vstart=start,
+                ff=True,
+                fault_vpn=None if late else 0x402,
+                bus_error_elem=first if late else None,
+                bus_error_field=7,
+            )
+    # With no enabled segment, the bad page is never walked and vl stays put.
+    await _strided_case(
+        dut,
+        store=0,
+        eew_log2=1,
+        vlmul=6,
+        nf=8,
+        base=0x402000,
+        vl=vl,
+        mask=0,
+        fault_vpn=0x402,
+        ff=True,
+    )
+
+    await _check_split_segments(dut, ff=True)
 
 
 @cocotb.test()
@@ -1305,14 +1467,15 @@ def _uncached_fields(
     pm_mode: int,
     page_map: dict[int, dict[str, int]] | None,
     vlenb: int,
+    cached_tier: bool,
 ) -> list[tuple[int, int]]:
     """Return (physical address, PBMT bit) of each uncached field, in beat order.
 
     Elements run in order, and the fields of a segment in field order. Each
     field's virtual address picks its leaf. The leaf's level gives the frame and
     its PBMT field gives the bit; Bare addresses have no type. A field with no
-    type in cached DDR goes to the VMU instead. Faults are not modeled: no beat
-    follows a faulting field, so a case's beats are a prefix of the list.
+    type in DDR goes to the VMU only with the cached tier enabled. The
+    beats through the first fault are a prefix of the list.
     """
     mop = (insn >> 26) & 3
     umop = (insn >> 20) & 0x1F
@@ -1341,8 +1504,8 @@ def _uncached_fields(
                 leaf = (page_map or {}).get(vpn, {"ppn": _ppn_of(vpn)})
                 pa = (_frame({"ppn": 0} | leaf, vpn) << 12) | (va & 0xFFF)
                 pbmt = int(leaf.get("pbmt", 0) != 0)
-            # riscv_pkg::pma_cached_ok with the default 1 GiB of DDR.
-            if pbmt or not 0x8000_0000 <= pa < DDR_END:
+            # Only the configured DDR window is cacheable.
+            if not cached_tier or pbmt or not 0x8000_0000 <= pa < DDR_LIMIT:
                 fields.append((pa, pbmt))
     return fields
 
@@ -1358,6 +1521,7 @@ async def _uncached_case(
     stride: int = 0,
     rs2_zero: bool = False,
     vstart: int = 0,
+    vill: bool = False,
     vlmul: int = 0,
     vsew_log2: int | None = None,
     mask: int | None = None,
@@ -1376,9 +1540,13 @@ async def _uncached_case(
     store_vregs: dict[int, int] | None = None,
     read_fn: Any = None,
     observe: Any = None,
+    reset_head: bool = True,
+    older_until: int = 0,
 ) -> dict[str, Any]:
     """Run one vector memory instruction through cached and/or uncached ports.
 
+    With reset_head=False the instruction follows the previous retirement.
+    older_until delays shared walks behind an older vector store.
     observe, if given, is called with the cycle number after every edge.
     """
     vlen = len(dut.i_vrf_read_data)
@@ -1394,8 +1562,9 @@ async def _uncached_case(
         vregs.update(store_vregs)
     put(
         dut,
+        **HYBRID_INPUTS,
         clk=0,
-        rst=1,
+        rst=int(reset_head),
         head_tag=3,
         rob_empty=0,
         head_safe=1,
@@ -1412,7 +1581,7 @@ async def _uncached_case(
         sq_committed_empty=0,
         int_take_armed=0,
         vl=vl,
-        vtype=(sew_code << 3) | vlmul,
+        vtype=0x100 if vill else (sew_code << 3) | vlmul,
         vstart=vstart,
         rf_read_data=0,
         vrf_read_data=vregs[0],
@@ -1434,8 +1603,9 @@ async def _uncached_case(
         unc_resp_data=0,
         unc_resp_error=0,
     )
-    await edge(dut)
-    await edge(dut)
+    if reset_head:
+        await edge(dut)
+        await edge(dut)
     put(dut, rst=0)
 
     unc_beats: list[dict[str, int]] = []
@@ -1446,6 +1616,7 @@ async def _uncached_case(
     vrf_writes: list[dict[str, int]] = []
     events: list[str] = []
     grant_stalls = 0
+    vrf_reads: list[int] = []
     vrf_pending = 0
     shield_prev = False
     bus_hold_prev = False
@@ -1473,6 +1644,7 @@ async def _uncached_case(
         pm_mode=pm_mode,
         page_map=page_map,
         vlenb=vlen // 8,
+        cached_tier=vector_option(dut, "CACHED_TIER_EN"),
     )
     walk_resp_at: tuple[int, int] | None = None
     vmu_done_at: int | None = None
@@ -1511,6 +1683,7 @@ async def _uncached_case(
             dut,
             walk_resp_valid=0,
             sq_committed_empty=int(cycle >= 20),
+            older_vec_store_busy=int(cycle < older_until),
             grant=0,
             commit_valid=0,
             vmu_done=0,
@@ -1521,7 +1694,9 @@ async def _uncached_case(
             int_take_armed=armed,
             flush_all=int(do_flush),
             head_safe=0 if (do_flush or irq_flushed) else 1,
-            head_is_vmem=0 if irq_flushed else 1,
+            head_is_vmem=int(
+                not irq_flushed and (completion is None or cycle <= completion + 2)
+            ),
             vrf_read_data=vregs.get(vrf_pending, 0),
         )
         if do_flush:
@@ -1531,6 +1706,7 @@ async def _uncached_case(
         put(dut, rf_read_data=rvy_pointer_operand(read))
         if int(dut.o_vrf_read_en.value):
             vrf_pending = int(dut.o_vrf_read_addr.value)
+            vrf_reads.append(vrf_pending)
         if walk_resp_at is not None and cycle == walk_resp_at[0]:
             vpn = walk_resp_at[1]
             info = (page_map or {}).get(
@@ -1579,6 +1755,7 @@ async def _uncached_case(
         if fault_cycle is None and int(dut.fault_vstart_en_q.value):
             fault_cycle = cycle
         if int(dut.o_walk_req_valid.value):
+            assert cycle >= older_until
             assert walk_resp_at is None
             walk_resp_at = (cycle + 2, int(dut.o_walk_vpn.value))
             walks.append(int(dut.o_walk_vpn.value))
@@ -1734,6 +1911,8 @@ async def _uncached_case(
         "desc_ppn1": desc_ppn1,
         "vmt_segs": vmt_segs,
         "walks": walks,
+        "completion": completion,
+        "vrf_reads": vrf_reads,
         "vrf_writes": vrf_writes,
         "events": events,
         "grant_stalls": grant_stalls,
@@ -1896,6 +2075,43 @@ async def test_uncached_all_forms_and_widths(dut: Any) -> None:
     )
     assert res_ws["exc"] is None and len(res_ws["unc_beats"]) == vlenb
 
+    # Under vill, vl is zero. Whole-register transfers use the encoded EEW
+    # and register count even at the last element. At and beyond the reserved
+    # restart limit FROST completes without issuing a walk or data access.
+    for nr, log2_bytes, store in ((1, 2, 0), (2, 0, 1), (4, 1, 0), (8, 3, 0)):
+        size = 1 << log2_bytes
+        evl = nr * vlenb // size
+        width = (0, 5, 6, 7)[log2_bytes]
+        # vl<n>re<eew>.v v8, (a0) or vs2r.v v8, (a0)
+        insn = ((nr - 1) << 29) | 0x02850407 | (width << 12) | (store << 5)
+        for start in (evl, evl + 1, evl - 1):
+            empty = start >= evl
+            res = await _uncached_case(
+                dut,
+                insn=insn,
+                base=0x400000 if empty else 0x18000,
+                vl=0,
+                vill=True,
+                vstart=start,
+                eew_log2=log2_bytes,
+                store=store,
+                translate=int(empty),
+            )
+            where = (hex(insn), vlen, start, evl)
+            assert not res["walks"] and not res["cached_descs"], where
+            assert res["exc"] is None and res["freed"], where
+            assert res["vl_trim"] is None, where
+            beats = res["unc_beats"]
+            writes = res["vrf_writes"]
+            if empty:
+                assert not beats and not writes and not res["dirty"], where
+                continue
+            assert len(beats) == 1 and beats[0]["size"] == log2_bytes, where
+            assert beats[0]["addr"] == 0x18000 + nr * vlenb - size, where
+            if not store:
+                assert len(writes) == 1 and writes[0]["addr"] == 8 + nr - 1, where
+                assert writes[0]["be"] == ((1 << size) - 1) << (vlenb - size), where
+
     # 3. Mask vlm.v and vsm.v on low BRAM.
     vlm = (1 << 25) | (0x0B << 20) | (10 << 15) | (0 << 12) | (8 << 7) | 0x07
     vsm = (1 << 25) | (0x0B << 20) | (10 << 15) | (0 << 12) | (8 << 7) | 0x27
@@ -1982,8 +2198,8 @@ async def test_sector_candidates_stay_exact_on_uncached(dut: Any) -> None:
         for base, translate, pbmt, pa in (
             (0x18000, 0, 0, 0x18000),
             (0x40000008, 0, 0, 0x40000008),
-            (0x400000, 1, 1, 0xC0010000),
-            (0x400000, 1, 2, 0xC0010000),
+            (0x400000, 1, 1, ALIAS),
+            (0x400000, 1, 2, ALIAS),
         ):
             for vstart in range(5):
                 for mask in (0, 1, 5, 15):
@@ -1998,7 +2214,7 @@ async def test_sector_candidates_stay_exact_on_uncached(dut: Any) -> None:
                         vstart=vstart,
                         mask=mask,
                         translate=translate,
-                        page_map={0x400: {"ppn": 0xC0010, "pbmt": pbmt}},
+                        page_map={0x400: {"ppn": ALIAS_PPN, "pbmt": pbmt}},
                         port_ready_mod=3,
                     )
                     elements = [e for e in range(vstart, 4) if mask >> e & 1]
@@ -2020,8 +2236,8 @@ async def test_line_stride_read_routing(dut: Any) -> None:
         (0x80010000, 0, 0x80010000),
         (0x18000, 0, 0x18000),
         (0x40000008, 0, 0x40000008),
-        (0x400000, 1, 0xC0010000),
-        (0x400000, 2, 0xC0010000),
+        (0x400000, 1, ALIAS),
+        (0x400000, 2, ALIAS),
     ):
         res = await _uncached_case(
             dut,
@@ -2032,7 +2248,7 @@ async def test_line_stride_read_routing(dut: Any) -> None:
             eew_log2=2,
             store=0,
             translate=int(bool(pbmt)),
-            page_map={0x400: {"ppn": 0xC0010, "pbmt": pbmt}},
+            page_map={0x400: {"ppn": ALIAS_PPN, "pbmt": pbmt}},
             port_ready_mod=3,
         )
         assert res["exc"] is None and res["freed"]
@@ -2060,7 +2276,7 @@ async def test_checked_stride_to_svpbmt_io(dut: Any) -> None:
         store=0,
         mask=mask,
         translate=1,
-        page_map={0x400: {"ppn": 0x83000}, 0x401: {"ppn": 0xC0010, "pbmt": 2}},
+        page_map={0x400: {"ppn": 0x83000}, 0x401: {"ppn": ALIAS_PPN, "pbmt": 2}},
         port_ready_mod=11,
         read_fn=lambda addr, _: addr,
     )
@@ -2089,13 +2305,15 @@ async def test_checked_stride_to_svpbmt_io(dut: Any) -> None:
         )
     ]
     assert [(b["addr"], b["size"]) for b in res["unc_beats"]] == [
-        (0xC0010008, 2),
-        (0xC0010018, 2),
+        (ALIAS + 0x8, 2),
+        (ALIAS + 0x18, 2),
     ]
     for i, wr in zip((5, 7), res["vrf_writes"], strict=True):
         reg, byte = divmod(i * 4, len(dut.i_vrf_read_data) // 8)
         assert wr["addr"] == 8 + reg and wr["be"] == 0xF << byte
-        assert (wr["data"] >> (8 * byte)) & 0xFFFFFFFF == 0xC0010000 + (i - 4) * 8
+        assert (wr["data"] >> (8 * byte)) & 0xFFFFFFFF == (
+            ALIAS + (i - 4) * 8
+        ) & 0xFFFFFFFF
 
 
 @cocotb.test()
@@ -2181,6 +2399,111 @@ async def test_superpage_beats_take_the_leaf_type(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_segment_device_replay(dut: Any) -> None:
+    """Distinguish a failed precheck from an error after a device transfer."""
+    store_word = 0x22056427  # vsseg2e32.v v8,(a0)
+    ff_word = 0x23056407  # vlseg2e32ff.v v8,(a0)
+    for store, word in ((1, store_word), (0, ff_word)):
+        # Field zero maps to a device. A walk fault or missing permission
+        # on field one must prevent even the first device request.
+        for denied in (
+            {"fault_kind": 2},
+            {"perm_w": 0} if store else {"perm_r": 0, "perm_w": 0, "perm_x": 1},
+        ):
+            run = await _uncached_case(
+                dut,
+                insn=word,
+                base=0x400FFC,
+                vl=1,
+                eew_log2=2,
+                store=store,
+                translate=1,
+                page_map={0x400: {"ppn": 0x40024}, 0x401: {"ppn": 0x40025, **denied}},
+            )
+            assert not run["unc_beats"] and not run["cached_descs"], run
+            assert run["walks"] == [0x400, 0x401]
+            assert run["exc"] == (15 if store else 13, 0x401000, 1, 0), run
+
+        # Both fields have the same alignment. Only the second touches
+        # a device page here. The first, cached field must also stay idle.
+        run = await _uncached_case(
+            dut,
+            insn=word,
+            base=0x400FFA,
+            vl=1,
+            eew_log2=2,
+            store=store,
+            translate=1,
+            page_map={0x400: {"ppn": 0x83000}, 0x401: {"ppn": 0x40024}},
+        )
+        assert not run["unc_beats"] and not run["cached_descs"], run
+        assert run["walks"] == [0x400, 0x401]
+        assert run["exc"] == (6 if store else 4, 0x400FFA, 1, 0), run
+
+    # Model an external AXI4-Lite FIFO followed by a register that fails
+    # once. Each invocation starts from the supplied architectural state.
+    # An accepted field remains observable across those invocations.
+    fifo = 0x40024008
+
+    async def push(start: int, error: int | None) -> dict[str, Any]:
+        return await _uncached_case(
+            dut,
+            insn=store_word,
+            base=fifo,
+            vl=1,
+            vstart=start,
+            eew_log2=2,
+            store=1,
+            store_vregs={8: 0x11223344, 9: 0x55667788},
+            bus_err_beat=error,
+        )
+
+    first = await push(0, 1)
+    assert first["exc"] == (7, fifo + 4, 1, 0), first
+    retry = await push(first["exc"][3], None)
+    assert retry["exc"] is None and retry["freed"], retry
+    for attempt in (first, retry):
+        beats = attempt["unc_beats"]
+        assert [b["addr"] for b in beats] == [fifo, fifo + 4]
+        assert beats[0]["wstrb"] == 0x0F
+        assert beats[0]["wdata"] & 0xFFFFFFFF == 0x11223344
+
+    # Segment one pops the FIFO before the next field returns an error.
+    # Continuing from the trimmed length reads the same address again.
+    popped: list[int] = []
+
+    def read(addr: int, _beat: int) -> int:
+        if addr == fifo:
+            popped.append(addr)
+            return len(popped)
+        return 0
+
+    ff = await _uncached_case(
+        dut,
+        insn=ff_word,
+        base=fifo - 8,
+        vl=2,
+        eew_log2=2,
+        store=0,
+        bus_err_beat=3,
+        read_fn=read,
+    )
+    assert ff["exc"] is None and ff["vl_trim"] == 1 and ff["freed"], ff
+    assert popped == [fifo]
+    rest = await _uncached_case(
+        dut,
+        insn=ff_word,
+        base=fifo - 8 + 8 * ff["vl_trim"],
+        vl=2 - ff["vl_trim"],
+        eew_log2=2,
+        store=0,
+        read_fn=read,
+    )
+    assert rest["exc"] is None and rest["vl_trim"] is None and rest["freed"], rest
+    assert popped == [fifo, fifo]
+
+
+@cocotb.test()
 async def test_uncached_faults_svpbmt_and_irq(dut: Any) -> None:
     """Alignment, PMA, Svpbmt, bus-error, FoF trim, and mid-run IRQ on uncached ops."""
     vle32 = (1 << 25) | (10 << 15) | (6 << 12) | (8 << 7) | 0x07
@@ -2197,7 +2520,7 @@ async def test_uncached_faults_svpbmt_and_irq(dut: Any) -> None:
             assert res["exc"] == (want_cause, addr, 1, 0), res["exc"]
 
     # 2. Bare access to unmapped PA and to Svpbmt alias window -> access fault (5/7).
-    for addr in (0x00040000, 0x40040000, 0xC0000000):
+    for addr in (0x00040000, 0x40040000, DDR_LIMIT):
         res = await _uncached_case(
             dut, insn=vle32, base=addr, vl=2, eew_log2=2, store=0
         )
@@ -2206,7 +2529,7 @@ async def test_uncached_faults_svpbmt_and_irq(dut: Any) -> None:
 
     # 3. Svpbmt NC DDR alias: aligned succeeds on uncached port; misaligned -> access fault (5);
     #    U-mode permission failure -> page fault (13).
-    alias_map = {0x400: {"ppn": 0xC0010, "pbmt": 1, "perm_u": 0}}
+    alias_map = {0x400: {"ppn": ALIAS_PPN, "pbmt": 1, "perm_u": 0}}
     res_nc = await _uncached_case(
         dut,
         insn=vle32,
@@ -2218,8 +2541,8 @@ async def test_uncached_faults_svpbmt_and_irq(dut: Any) -> None:
         page_map=alias_map,
     )
     assert res_nc["exc"] is None and [b["addr"] for b in res_nc["unc_beats"]] == [
-        0xC0010000,
-        0xC0010004,
+        ALIAS,
+        ALIAS + 0x4,
     ]
     res_nc_ma = await _uncached_case(
         dut,
@@ -2321,24 +2644,18 @@ async def test_uncached_faults_svpbmt_and_irq(dut: Any) -> None:
 
 
 def _reuse_entries(dut: Any) -> list[tuple[int, int, int] | None]:
-    """Read the head's translation reuse entries as (page, frame, epoch) or None."""
-    reuse = dut.u_page_reuse
-    valid = int(reuse.ent_valid_q.value)
-    vpns, ppns, epochs = (
-        int(x.value) for x in (reuse.ent_vpn_q, reuse.ent_ppn_q, reuse.ent_epoch_q)
-    )
-    vpn_w = len(reuse.ent_vpn_q) // 2
-    ppn_w = len(reuse.ent_ppn_q) // 2
-    epoch_w = len(reuse.ent_epoch_q) // 2
+    """Read (page, normalized frame, load/store rights) for each live entry."""
+    table = dut.u_page_reuse
+
+    def item(port: Any, index: int) -> int:
+        width = len(port) // 4
+        return (int(port.value) >> (width * index)) & ((1 << width) - 1)
+
     return [
-        (
-            (vpns >> (vpn_w * s)) & ((1 << vpn_w) - 1),
-            (ppns >> (ppn_w * s)) & ((1 << ppn_w) - 1),
-            (epochs >> (epoch_w * s)) & ((1 << epoch_w) - 1),
-        )
-        if (valid >> s) & 1
+        (item(table.o_vpn, i), item(table.o_frame, i), item(table.o_permission, i))
+        if item(table.o_valid, i)
         else None
-        for s in range(2)
+        for i in range(4)
     ]
 
 
@@ -2355,7 +2672,7 @@ async def test_reuse_fills_normalized_pages(dut: Any) -> None:
     page_map = {
         0x400: super_leaf,
         0x401: super_leaf,
-        0x402: {"ppn": 0xC0010, "pbmt": 1},
+        0x402: {"ppn": ALIAS_PPN, "pbmt": 1},
         0x403: super_leaf,
     }
     seen: dict[int, int] = {}
@@ -2364,8 +2681,8 @@ async def test_reuse_fills_normalized_pages(dut: Any) -> None:
         for entry in _reuse_entries(dut):
             if entry is None:
                 continue
-            vpn, ppn, epoch = entry
-            assert epoch == int(dut.prepare_epoch_q.value), (cycle, entry)
+            vpn, ppn, permission = entry
+            assert permission == 3, (cycle, entry)
             assert seen.setdefault(vpn, ppn) == ppn, (cycle, entry, seen)
 
     res = await _uncached_case(
@@ -2382,20 +2699,24 @@ async def test_reuse_fills_normalized_pages(dut: Any) -> None:
     )
     assert res["exc"] is None and res["freed"], res
     assert [d["ppn0"] for d in res["cached_descs"]] == [0x83200, 0x83201, 0x83203]
-    assert [b["addr"] for b in res["unc_beats"]] == [0xC0010FF0]
+    assert [b["addr"] for b in res["unc_beats"]] == [ALIAS + 0xFF0]
     assert seen == {0x400: 0x83200, 0x401: 0x83201, 0x403: 0x83203}, seen
-    assert _reuse_entries(dut) == [None, None], (
-        "the reuse entries outlived the instruction"
-    )
+    assert _reuse_entries(dut) == [
+        (0x400, 0x83200, 3),
+        (0x401, 0x83201, 3),
+        (0x403, 0x83203, 3),
+        None,
+    ]
 
 
 # hm_state_e values the reuse races aim at
 _CHECK_P0, _WALK_WAIT_P0, _CHECK_P1, _WALK_WAIT_P1, _RUN_ARM = 11, 13, 14, 16, 34
+_WALK_REQ_P1, _WALK_EVAL_P0, _WALK_EVAL_P1 = 15, 47, 48
 
 
 @cocotb.test()
 async def test_reuse_walk_patterns(dut: Any) -> None:
-    """Every index width, one-, two- and three-page patterns walk exactly as the table predicts."""
+    """Every index width, one through five pages walk exactly as the table predicts."""
     vlen = len(dut.i_vrf_read_data)
     for store in (0, 1):
         # One page: only the first element walks. With STRIDE_SPAN a full
@@ -2424,7 +2745,7 @@ async def test_reuse_walk_patterns(dut: Any) -> None:
                 ],
                 ieew_log2=ieew_log2,
             )
-            # Three pages in turn: every element walks (16-bit and wider indices).
+            # Three pages in turn share the first three translations.
             if width > 1:
                 await _strided_case(
                     dut,
@@ -2444,7 +2765,7 @@ async def test_reuse_walk_patterns(dut: Any) -> None:
             eew_log2=2,
             base=0x3FF000,
             vl=4,
-            indices=[0x1FFE, 0x2010, 0x0FFE, 0x1FF0],
+            indices=[0x1FFE, 0x3FFE, 0x0FFE, 0x1FF0],
             ieew_log2=2,
         )
         await _strided_case(
@@ -2519,6 +2840,7 @@ async def test_reuse_invalidation_races(dut: Any) -> None:
         "wait_p0": lambda st, d: st == _WALK_WAIT_P0,
         # After page 0 took a hit: both pages walk again.
         "check_p1": lambda st, d: st == _CHECK_P1,
+        "request_p1": lambda st, d: st == _WALK_REQ_P1,
         "wait_p1": lambda st, d: st == _WALK_WAIT_P1,
         # Before the element arms.
         "arm": lambda st, d: st == _RUN_ARM and int(d.run_started_q.value),
@@ -2538,7 +2860,7 @@ async def test_reuse_invalidation_races(dut: Any) -> None:
             # Elements straddle pages 0x400/0x401 and 0x401/0x402 and reuse
             # 0x401; every launch checks its frames and that its pages were
             # answered since the last invalidation.
-            await _strided_case(
+            walks = await _strided_case(
                 dut,
                 store=store,
                 eew_log2=2,
@@ -2548,6 +2870,12 @@ async def test_reuse_invalidation_races(dut: Any) -> None:
                 invalidate_when=when,
             )
             assert seen, f"race {name} never occurred"
+            if name == "request_p1":
+                # Cancel each of the first two second-page requests before
+                # acceptance. Each retry must recheck the first page before
+                # asking for the second, even if both frames are unchanged.
+                assert len(seen) == 2
+                assert walks[:4] == [0x400, 0x400, 0x400, 0x401], walks
 
 
 # Ssnpm pointer masking: pm_mode 2 ignores the top 7 address bits (PMLEN 7) and
@@ -2561,6 +2889,170 @@ VSE32 = VLE32 | 0x20
 VLE32FF = VLE32 | (0x10 << 20)
 VLSE32 = VLE32 | (2 << 26) | (11 << 20)
 VLSEG3E32 = VLE32 | (2 << 29)
+
+
+@cocotb.test()
+async def test_invalidate_during_leaf_check(dut: Any) -> None:
+    """A mapping change during PMA evaluation discards every stale frame."""
+    for split, span in ((False, False), (True, False), (True, True)):
+        pages = {0x400: {"ppn": 0x83000}, 0x401: {"ppn": 0x18}}
+        if not split:
+            pages[0x400] = {"ppn": 0x18}
+        target = _WALK_EVAL_P1 if split else _WALK_EVAL_P0
+        invalidated = False
+
+        def remap(_cycle: int) -> None:
+            nonlocal invalidated
+            pulse = not invalidated and int(dut.state_q.value) == target
+            if pulse:
+                invalidated = True
+                # A span retries just the second walk. A run repeats both.
+                if not span:
+                    pages[0x400] = {"ppn": 0x84000}
+                pages[0x401] = {"ppn": 0x85000}
+            put(dut, tlb_invalidate=int(pulse))
+
+        result = await _uncached_case(
+            dut,
+            insn=VLE32 if span else VLSE32,
+            base=0x400FFE if split else 0x400100,
+            stride=12,
+            vl=1,
+            eew_log2=2,
+            store=0,
+            translate=1,
+            page_map=pages,
+            observe=remap,
+        )
+        assert invalidated and result["exc"] is None, result
+        # A regular span hands its range to the VMU. A completed run
+        # releases its own VMT entry at retirement.
+        assert result["vmt_range_writes"] == int(span)
+        assert result["freed"] == (not span)
+        retry = [0x400, 0x401] if split else [0x400]
+        assert result["walks"] == ([0x400, 0x401, 0x401] if span else retry * 2)
+        assert result["unc_beats"] == []
+        assert [d["ppn0"] for d in result["cached_descs"]] == [
+            0x83000 if span else 0x84000
+        ]
+        if split:
+            assert result["desc_ppn1"] == [0x85000]
+
+
+@cocotb.test()
+async def test_segment_switches_ports_within_element(dut: Any) -> None:
+    """A page crossing can change the port between fields of one element."""
+    for store in (0, 1):
+        for frames in ((0x18, 0x83000), (0x83000, 0x18), None):
+            # The Bare case crosses between two consecutive uncached pages.
+            result = await _uncached_case(
+                dut,
+                insn=VLSEG3E32 | (store << 5),
+                base=0x400FFC if frames else 0x18FFC,
+                vl=1,
+                eew_log2=2,
+                store=store,
+                translate=int(frames is not None),
+                page_map=(
+                    {0x400: {"ppn": frames[0]}, 0x401: {"ppn": frames[1]}}
+                    if frames
+                    else None
+                ),
+                port_ready_mod=5,
+            )
+            assert result["exc"] is None and result["freed"], result
+            cached = ["desc", "cached_done"]
+            uncached = ["unc"] if store else ["unc", "write"]
+            first, second = frames or (0x18, 0x19)
+            expected_events = []
+            descriptors = []
+            beats = []
+            for field, ppn, off in ((8, first, 0xFFC), (9, second, 0), (10, second, 4)):
+                if ppn == 0x83000:
+                    expected_events.extend(cached)
+                    descriptors.append((field, ppn, off))
+                else:
+                    expected_events.extend(uncached)
+                    beats.append((ppn << 12) + off)
+            assert result["events"] == expected_events + ["publish", "complete"] + (
+                [] if store else ["retire"]
+            )
+            assert [
+                (d["vd"], d["ppn0"], d["off"]) for d in result["cached_descs"]
+            ] == descriptors
+            assert [b["addr"] for b in result["unc_beats"]] == beats
+
+
+@cocotb.test()
+async def test_straddle_fault_priority_and_trim(dut: Any) -> None:
+    """Report the second page for an alias or a hole, and trim a later FoF fault."""
+    # Two words finish on the first page. Word 2 straddles the boundary.
+    for leaf in ({"ppn": ALIAS_PPN, "pbmt": 1}, {"ppn": 0x40}):
+        for insn in (VLE32, VSE32, VLE32FF):
+            store = int(insn == VSE32)
+            result = await _uncached_case(
+                dut,
+                insn=insn,
+                base=0x400FF6,
+                vl=4,
+                eew_log2=2,
+                store=store,
+                translate=1,
+                page_map={0x400: {"ppn": 0x83000}, 0x401: leaf},
+            )
+            assert result["unc_beats"] == [] and result["vrf_writes"] == []
+            if insn == VLE32FF:
+                assert result["exc"] is None and result["vl_trim"] == 2, result
+                assert result["freed"]
+            else:
+                assert result["exc"] == (7 if store else 5, 0x401000, 1, 2), result
+            assert [(d["first"], d["last"]) for d in result["cached_descs"]] == (
+                [(0, 1)]
+                if leaf["ppn"] == 0x40 and insn != VLE32FF
+                else [(0, 0), (1, 1)]
+            ), result
+
+    # With no complete word on page zero there is no prefix to issue.
+    result = await _uncached_case(
+        dut,
+        insn=VLE32,
+        base=0x400FFE,
+        vl=2,
+        eew_log2=2,
+        store=0,
+        translate=1,
+        page_map={0x400: {"ppn": 0x83000}, 0x401: {"ppn": 0x40}},
+    )
+    assert result["exc"] == (5, 0x401000, 1, 0), result
+    assert result["unc_beats"] == [] and result["cached_descs"] == []
+    assert result["vmt_range_writes"] == 0
+
+
+@cocotb.test()
+async def test_first_active_fof_fault_at_restart(dut: Any) -> None:
+    """At nonzero vstart even the first active fault trims without issuing a beat."""
+    for base, pages in (
+        (0x18002, None),
+        (0x400002, {0x400: {"ppn": 0x18}}),
+        (0x400000, {0x400: {"ppn": 0x40}}),
+        (0x400FFA, {0x400: {"ppn": 0x83000}, 0x401: {"ppn": 0x40}}),
+        (DDR_LIMIT - 6, None),
+        ((1 << 38) - 6, {(1 << 26) - 1: {"ppn": 0x83000}}),
+    ):
+        result = await _uncached_case(
+            dut,
+            insn=VLE32FF,
+            base=base,
+            vl=3,
+            vstart=1,
+            eew_log2=2,
+            store=0,
+            translate=int(pages is not None),
+            page_map=pages,
+        )
+        assert result["exc"] is None and result["vl_trim"] == 1, (hex(base), result)
+        assert result["freed"] and result["vrf_writes"] == []
+        assert result["cached_descs"] == [] and result["unc_beats"] == []
 
 
 def _tagged(address: int, pm_mode: int) -> int:
@@ -2794,10 +3286,10 @@ async def test_unit_stride_pm_span_and_straddle(dut: Any) -> None:
                 dut,
                 "bare page 1 beyond DDR",
                 **common,
-                raw=DDR_END - 12,
-                exc=("access", DDR_END, 3),
-                descs=[(0, 2, (DDR_END >> 12) - 1, 0xFF4)],
-                segs=[((DDR_END >> 12) - 1, None)],
+                raw=DDR_LIMIT - 12,
+                exc=("access", DDR_LIMIT, 3),
+                descs=[(0, 2, LAST_DDR_PPN, 0xFF4)],
+                segs=[(LAST_DDR_PPN, None)],
             )
             # The kept top bit is a zero here, not a sign: xtval keeps it
             # as bit 63-PMLEN with zeros above.
@@ -2847,7 +3339,7 @@ async def test_ff_trim_with_pointer_masking(dut: Any) -> None:
         res = await _uncached_case(
             dut,
             insn=VLE32FF,
-            base=_tagged(DDR_END - 8, pm_mode),
+            base=_tagged(DDR_LIMIT - 8, pm_mode),
             vl=4,
             eew_log2=2,
             store=0,
@@ -2856,12 +3348,12 @@ async def test_ff_trim_with_pointer_masking(dut: Any) -> None:
         )
         spans = [(d["first"], d["last"], d["ppn0"]) for d in res["cached_descs"]]
         assert res["exc"] is None and res["vl_trim"] == 2, (pm_mode, res["exc"])
-        assert spans == [(0, 1, (DDR_END >> 12) - 1)] and not res["unc_beats"], (
+        assert spans == [(0, 1, LAST_DDR_PPN)] and not res["unc_beats"], (
             pm_mode,
             spans,
         )
         # Bare element 0: beyond DDR, and a kept top bit that zero-extends.
-        for raw in (0xC0000010, sign | 0x83000100):
+        for raw in (DDR_LIMIT + 16, sign | 0x83000100):
             res = await _uncached_case(
                 dut,
                 insn=VLE32FF,
@@ -2965,7 +3457,7 @@ async def test_uncached_fallback_with_pointer_masking(dut: Any) -> None:
         for half, va in (("lo", 0x400000), ("up", 0xFFFFFFFFC0400000)):
             a = (va >> 12) & VPN_MASK
             b = (a + 1) & VPN_MASK
-            nc = {"ppn": 0xC0010, "pbmt": 1, "perm_u": 1}
+            nc = {"ppn": ALIAS_PPN, "pbmt": 1, "perm_u": 1}
             invalid = {"fault_kind": 2, "perm_u": 1}
             res = await _uncached_case(
                 dut,
@@ -2981,7 +3473,7 @@ async def test_uncached_fallback_with_pointer_masking(dut: Any) -> None:
             where = (half, pm_mode)
             assert res["exc"] is None and res["freed"], (where, res["exc"])
             assert [b_["addr"] for b_ in res["unc_beats"]] == [
-                0xC0010010 + 4 * i for i in range(4)
+                ALIAS + 0x10 + 4 * i for i in range(4)
             ], where
             assert set(res["walks"]) == {a}, (where, res["walks"])
             for insn, store, cause, extra in (
@@ -3006,7 +3498,7 @@ async def test_uncached_fallback_with_pointer_masking(dut: Any) -> None:
                 step = 0x800 if insn == VLSE32 else 4
                 assert res["exc"] == (cause, first, 1, 2), (where, insn, res["exc"])
                 assert [x["addr"] for x in res["unc_beats"]] == [
-                    0xC0010000 + ((base + step * i) & 0xFFF) for i in range(2)
+                    ALIAS + ((base + step * i) & 0xFFF) for i in range(2)
                 ], (where, insn, res["unc_beats"])
                 assert set(res["walks"]) == {a, b}, (where, insn, res["walks"])
 
@@ -3047,10 +3539,10 @@ async def test_pm_tagged_irq_resume(dut: Any) -> None:
         # stop after two beats, restart at vstart 2 with the same pointer, and
         # withdraw the interrupt instead. Bare MMIO, then an NC page through Sv39.
         upper = 0xFFFFFFFFC0400000
-        nc = {(upper >> 12) & VPN_MASK: {"ppn": 0xC0010, "pbmt": 1, "perm_u": 1}}
+        nc = {(upper >> 12) & VPN_MASK: {"ppn": ALIAS_PPN, "pbmt": 1, "perm_u": 1}}
         pages: list[tuple[int, int, dict[str, Any]]] = [
             (0x40000008, 0x40000008, {}),
-            (upper, 0xC0010000, {"translate": 1, "page_map": nc}),
+            (upper, ALIAS, {"translate": 1, "page_map": nc}),
         ]
         for base, pa, kw in pages:
             common: dict[str, Any] = {
@@ -3077,3 +3569,1700 @@ async def test_pm_tagged_irq_resume(dut: Any) -> None:
             assert [b["addr"] for b in res["unc_beats"]] == [
                 pa + 4 * i for i in range(4)
             ]
+
+
+def _zvvm_tile_enabled(vlen: int) -> bool:
+    """Return True when FROST_VECTOR_ZVVM_TILE=1 is active in this build."""
+    return ZvvmProfile.from_runner(
+        os.environ,
+        os.environ.get("FROST_VERILATOR_EXTRA_ARGS", ""),
+        vector=True,
+        vlen=vlen,
+    ).tile
+
+
+def _tile_read_word(addr: int) -> int:
+    """Return an uncached test word with distinct bytes in each bus lane."""
+    return 0x3D26_1AF8_E705_B94C ^ ((addr & 0xFF) * 0x0101_0101_0101_0101)
+
+
+async def _tile_case(
+    dut: Any,
+    *,
+    insn: int,
+    base: int,
+    rs2_val: int = 0,
+    vl: int,
+    vtype: int,
+    vstart: int = 0,
+    mask: int | None = None,
+    store_vregs: dict[int, int] | None = None,
+    translate: int = 0,
+    eff_priv_u: int = 0,
+    pm_mode: int = 0,
+    page_map: dict[int, dict[str, int]] | None = None,
+    prepare_enable: int = 1,
+    irq_at_elem: int | None = None,
+    irq_withdraw_cycles: int | None = None,
+    invalidate_at_elem: int | None = None,
+    bus_error_elem: int | None = None,
+    bus_error_upper: bool = False,
+    unc_error_elem: int | None = None,
+    max_cycles: int = 4000,
+) -> dict[str, Any]:
+    """Run one Zvvm tile instruction on vec_head_mmu and log every side effect."""
+    vlen = len(dut.i_vrf_read_data)
+    rs1_field = (insn >> 15) & 0x1F
+    rs2_field = (insn >> 20) & 0x1F
+    regs = {
+        0: 0,
+        rs1_field: 0 if rs1_field == 0 else (base & ((1 << 64) - 1)),
+        rs2_field: 0 if rs2_field == 0 else (rs2_val & ((1 << 64) - 1)),
+    }
+    vregs = {0: ((1 << vlen) - 1) if mask is None else mask}
+    if store_vregs:
+        vregs.update(store_vregs)
+    pages = page_map or {}
+
+    put(
+        dut,
+        **HYBRID_INPUTS,
+        clk=0,
+        rst=1,
+        head_tag=3,
+        rob_empty=0,
+        head_safe=1,
+        head_is_vmem=1,
+        head_insn=insn,
+        head_vmt_idx=1,
+        flush_all=0,
+        fatal_stop=0,
+        commit_valid=0,
+        commit_tag=3,
+        commit_exception=0,
+        vec_idle=1,
+        prepare_enable=prepare_enable,
+        span_admit=1,
+        older_vec_store_busy=0,
+        vcfg_commit_valid=0,
+        vl_trim_pending=0,
+        flush_en=0,
+        csr_wb_pending=0,
+        sq_committed_empty=1,
+        int_take_armed=0,
+        vl=vl,
+        vtype=vtype,
+        vstart=vstart,
+        rf_read_data=0,
+        vrf_read_grant=1,
+        vrf_read_data=0,
+        translate=translate,
+        eff_priv_u=eff_priv_u,
+        sum=0,
+        mxr=0,
+        pm_mode=pm_mode,
+        tlb_invalidate=0,
+        walk_req_ready=1,
+        walk_resp_valid=0,
+        walk_resp=0,
+        grant=1,
+        vmu_done=0,
+        vmu_fatal=0,
+        vmu_run_error=0,
+        vmu_run_error_upper=0,
+        unc_port_ready=1,
+        unc_resp_valid=0,
+        unc_resp_data=0,
+        unc_resp_error=0,
+    )
+    await edge(dut)
+    await edge(dut)
+    put(dut, rst=0)
+
+    rf_pending: int | None = None
+    vrf_pending: int | None = None
+    walk_resp_due: tuple[int, int] | None = None
+    vmu_done_due: tuple[int, bool, bool] | None = None
+    unc_resp_due: tuple[int, int, bool] | None = None
+    commit_at: int | None = None
+    flush_at: int | None = None
+    irq_armed = False
+    irq_at_cycle: int | None = None
+    irq_boundary_vstart: int | None = None
+    invalidated = False
+
+    cached_descs: list[dict[str, int]] = []
+    unc_beats: list[dict[str, int]] = []
+    vrf_writes: list[dict[str, int]] = []
+    vmt_segs: list[tuple[int, int]] = []
+    walks: list[int] = []
+    ordered_accesses: list[tuple[str, int]] = []
+    exc: tuple[int, int, int, int] | None = None
+    freed = False
+    retired = False
+    completed = False
+    elem_count = 0
+
+    for cycle in range(max_cycles):
+        put(
+            dut,
+            rf_read_data=rvy_pointer_operand(regs.get(rf_pending, 0))
+            if rf_pending is not None
+            else 0,
+            vrf_read_data=vregs.get(vrf_pending, 0) if vrf_pending is not None else 0,
+            walk_resp_valid=0,
+            walk_resp=0,
+            vmu_done=0,
+            vmu_run_error=0,
+            vmu_run_error_upper=0,
+            unc_resp_valid=0,
+            unc_resp_data=0,
+            unc_resp_error=0,
+            commit_valid=0,
+            flush_all=0,
+            tlb_invalidate=0,
+            int_take_armed=int(irq_armed),
+        )
+        if walk_resp_due is not None and cycle == walk_resp_due[0]:
+            vpn = walk_resp_due[1]
+            leaf = pages.get(vpn, {"ppn": _ppn_of(vpn)})
+            fields = {
+                "vpn": vpn,
+                "ppn": leaf.get("ppn", _ppn_of(vpn)),
+                "level": leaf.get("level", 0),
+                "pbmt": leaf.get("pbmt", 0),
+                "perm_r": leaf.get("perm_r", 1),
+                "perm_w": leaf.get("perm_w", 1),
+                "perm_u": leaf.get("perm_u", eff_priv_u),
+                "perm_a": leaf.get("perm_a", 1),
+                "perm_d": leaf.get("perm_d", 1),
+                "fault_kind": leaf.get("fault_kind", 0),
+            }
+            put(dut, walk_resp_valid=1, walk_resp=pack_struct(PTW_RESP_FIELDS, fields))
+            walk_resp_due = None
+        if vmu_done_due is not None and cycle == vmu_done_due[0]:
+            _, err, upper = vmu_done_due
+            put(
+                dut,
+                vmu_done=1,
+                vmu_run_error=int(err),
+                vmu_run_error_upper=int(upper),
+            )
+            vmu_done_due = None
+        if unc_resp_due is not None and cycle == unc_resp_due[0]:
+            _, rdata, err = unc_resp_due
+            put(dut, unc_resp_valid=1, unc_resp_data=rdata, unc_resp_error=int(err))
+            unc_resp_due = None
+        if (
+            invalidate_at_elem is not None
+            and not invalidated
+            and elem_count == invalidate_at_elem
+        ):
+            put(dut, tlb_invalidate=1)
+            invalidated = True
+        if (
+            irq_at_cycle is not None
+            and irq_withdraw_cycles is not None
+            and cycle >= irq_at_cycle + irq_withdraw_cycles
+        ):
+            irq_armed = False
+            put(dut, int_take_armed=0)
+        if commit_at == cycle:
+            put(dut, commit_valid=1)
+            retired = True
+        if flush_at == cycle:
+            put(dut, flush_all=1)
+
+        await Timer(1, unit="ns")
+
+        rf_pending = (
+            int(dut.o_rf_read_addr.value) if int(dut.o_rf_read_en.value) else None
+        )
+        vrf_pending = (
+            int(dut.o_vrf_read_addr.value) if int(dut.o_vrf_read_en.value) else None
+        )
+        if int(dut.o_walk_req_valid.value):
+            vpn = int(dut.o_walk_vpn.value)
+            walks.append(vpn)
+            walk_resp_due = (cycle + 2, vpn)
+        if int(dut.o_vmt_range_valid.value):
+            vmt_segs.append(
+                (int(dut.o_vmt_range_seg0.value), int(dut.o_vmt_range_seg1.value))
+            )
+        if int(dut.o_zero_vmt_done_valid.value):
+            freed = True
+        if int(dut.o_desc_valid.value):
+            desc = {
+                "ppn0": int(dut.o_desc_ppn0.value),
+                "ppn1": int(dut.o_desc_ppn1.value),
+                "off": int(dut.o_desc_page_offset.value),
+                "first": int(dut.o_desc_first_elem.value),
+                "last": int(dut.o_desc_last_elem.value),
+                "eew_log2": int(dut.o_desc_eew_log2.value),
+                "run_element": int(dut.o_desc_run_element.value),
+                "run_sector": int(dut.o_desc_run_sector.value),
+                "stride2": int(dut.o_desc_stride2.value),
+                "active_mask": int(dut.o_desc_active_mask.value),
+                "is_store": int(dut.o_desc_is_store.value),
+                "vd_vs3": int(dut.o_desc_vd_vs3.value),
+                "free_vmt": int(dut.o_desc_free_vmt_on_done.value),
+                "seg0": int(dut.o_desc_seg0.value),
+                "seg1": int(dut.o_desc_seg1.value),
+                "retired_edge": int(commit_at == cycle),
+            }
+            cached_descs.append(desc)
+            ordered_accesses.append(("cached", len(cached_descs) - 1))
+            if desc["run_element"] or desc["run_sector"]:
+                err = bus_error_elem is not None and elem_count == bus_error_elem
+                vmu_done_due = (cycle + 2, err, bus_error_upper if err else False)
+                elem_count += 1
+                if irq_at_elem is not None and elem_count == irq_at_elem:
+                    irq_armed = True
+                    irq_at_cycle = cycle
+            else:
+                freed = True
+        if int(dut.o_unc_req_valid.value):
+            addr = int(dut.o_unc_req_addr.value)
+            beat = {
+                "addr": addr,
+                "write": int(dut.o_unc_req_write.value),
+                "size": int(dut.o_unc_req_size.value),
+                "pbmt": int(dut.o_unc_req_pbmt.value),
+                "wdata": int(dut.o_unc_req_wdata.value),
+                "wstrb": int(dut.o_unc_req_wstrb.value),
+            }
+            unc_beats.append(beat)
+            ordered_accesses.append(("uncached", len(unc_beats) - 1))
+            err = unc_error_elem is not None and elem_count == unc_error_elem
+            rdata = _tile_read_word(addr)
+            unc_resp_due = (cycle + 2, rdata, err)
+            elem_count += 1
+            if irq_at_elem is not None and elem_count == irq_at_elem:
+                irq_armed = True
+                irq_at_cycle = cycle
+        if int(dut.o_vrf_write_en.value):
+            vrf_writes.append(
+                {
+                    "addr": int(dut.o_vrf_write_addr.value),
+                    "data": int(dut.o_vrf_write_data.value),
+                    "be": int(dut.o_vrf_write_be.value),
+                }
+            )
+        if (
+            irq_armed
+            and irq_withdraw_cycles is None
+            and irq_boundary_vstart is None
+            and not int(dut.o_vmem_head_shield.value)
+            and int(dut.o_vmem_fault_vstart_valid.value)
+        ):
+            irq_boundary_vstart = int(dut.o_vmem_fault_vstart.value)
+            flush_at = cycle + 1
+
+        comp = unpack_struct(FU_COMPLETE_FIELDS, int(dut.o_vhead_complete.value))
+        if comp["valid"] and not completed:
+            completed = True
+            if comp["exception"]:
+                exc = (
+                    comp["exc_cause"],
+                    comp["value"],
+                    int(dut.o_vmem_fault_vstart_valid.value),
+                    int(dut.o_vmem_fault_vstart.value),
+                )
+                flush_at = cycle + 2
+            else:
+                commit_at = cycle + 2
+
+        await edge(dut)
+        if flush_at == cycle:
+            break
+        if retired and cycle >= (commit_at or 0) + 2:
+            break
+    else:
+        raise AssertionError(
+            f"tile case timed out: insn={insn:#010x} vl={vl} vtype={vtype:#x}"
+        )
+
+    return {
+        "cached_descs": cached_descs,
+        "unc_beats": unc_beats,
+        "vrf_writes": vrf_writes,
+        "vmt_segs": vmt_segs,
+        "walks": walks,
+        "ordered_accesses": ordered_accesses,
+        "exc": exc,
+        "freed": freed,
+        "retired": retired,
+        "irq_boundary_vstart": irq_boundary_vstart,
+    }
+
+
+@cocotb.test()
+async def test_zvvm_tile_legality_and_off_trap(dut: Any) -> None:
+    """Verify exact Zvvm tile legality boundaries on vec_head_mmu when TILE=1."""
+    vlen = len(dut.i_vrf_read_data)
+    if not _zvvm_tile_enabled(vlen):
+        # When TILE=0, instr_decoder rejects mew=1 before vec_head_mmu.
+        return
+    base = 0x8300_0000
+
+    # Masked v0 store (0x10b57027) is legal; masked v0 load (0x10b57007) traps.
+    res_st_v0 = await _tile_case(
+        dut, insn=0x10B5_7027, base=base, rs2_val=8, vl=4, vtype=0x10, mask=0xA
+    )
+    assert res_st_v0["exc"] is None and res_st_v0["retired"]
+    assert len(res_st_v0["cached_descs"]) == 2
+
+    res_ld_v0 = await _tile_case(
+        dut, insn=0x10B5_7007, base=base, rs2_val=8, vl=4, vtype=0x10, mask=0xA
+    )
+    assert res_ld_v0["exc"] is not None and res_ld_v0["exc"][:3] == (2, 0x10B5_7007, 0)
+    assert not res_ld_v0["cached_descs"]
+
+    # Directed legality boundaries across SEW, LMUL, override, vl, vd, vill.
+    cases = [
+        # (store, trans, ov, vm, rs2, vd, vill, vsew, vlmul, vl)
+        (False, False, 0, 1, 11, 2, 1, 2, 0, 4),  # vill=1 -> trap
+        (False, False, 0, 1, 11, 2, 0, 2, 7, 4),  # fractional LMUL -> trap
+        (False, False, 2, 1, 11, 2, 0, 2, 0, 4),  # SEW=32 bad override=2 -> trap
+        (False, False, 1, 1, 11, 2, 0, 2, 0, 4),  # SEW=32 legal override=1
+        (False, False, 3, 1, 11, 2, 0, 0, 0, 4),  # SEW=8 legal override=3 (lam=4)
+        (False, False, 1, 1, 11, 2, 0, 0, 0, 4),  # SEW=8 bad override=1 -> trap
+        (False, False, 0, 1, 11, 2, 0, 0, 0, 3),  # SEW=8 vl%4!=0 -> trap
+        (False, False, 0, 1, 11, 3, 0, 2, 1, 4),  # m2 misaligned vd=3 -> trap
+        (False, False, 0, 1, 11, 2, 0, 2, 1, 0),  # vl=0 legal zero-active
+        (False, False, 0, 1, 0, 2, 0, 2, 0, 4),  # rs2=x0 colliding with unit-stride
+        (False, False, 0, 1, 8, 2, 0, 2, 0, 4),  # rs2=x8 colliding with whole-reg
+        (False, False, 0, 1, 11, 2, 0, 2, 0, 4),  # rs2=x11 colliding with mask
+        (False, False, 0, 1, 16, 2, 0, 2, 0, 4),  # rs2=x16 colliding with FOF
+    ]
+    if vlen == 512:
+        # The override occupies the ordinary nf field. e8,m8 still needs
+        # eight aligned registers even with rs2=x8 and a nonzero override.
+        cases.extend(
+            [
+                (False, False, 3, 1, 8, 24, 0, 0, 3, 32),
+                (False, False, 3, 1, 8, 28, 0, 0, 3, 32),
+                (True, False, 3, 1, 8, 20, 0, 0, 3, 32),
+                (True, False, 3, 1, 8, 16, 0, 0, 3, 511),
+            ]
+        )
+    for store, tr, ov, vm, rs2, vd, vill, vsew, vlmul, vl in cases:
+        insn = tile_word(store, tr, ov, vm, rs2, 10, vd)
+        vtype = (vill << 8) | (vsew << 3) | vlmul
+        want_ill = tile_illegal(vlen, store, ov, vm, vd, vill, vsew, vlmul, vl)
+        res = await _tile_case(dut, insn=insn, base=base, rs2_val=4, vl=vl, vtype=vtype)
+        if want_ill:
+            assert res["exc"] is not None and res["exc"][:3] == (2, insn, 0), (
+                hex(insn),
+                hex(vtype),
+                vl,
+                res,
+            )
+            assert not res["cached_descs"] and not res["unc_beats"]
+        else:
+            assert res["exc"] is None and res["retired"], (
+                hex(insn),
+                hex(vtype),
+                vl,
+                res,
+            )
+            if vl == 0:
+                assert res["freed"] and not res["cached_descs"]
+
+
+@cocotb.test()
+async def test_zvvm_tile_linear_spans_and_redirects(dut: Any) -> None:
+    """Exercise all 3 linear-span forms, prepare_enable=0 fallback, and span-exit redirects."""
+    vlen = len(dut.i_vrf_read_data)
+    if not _zvvm_tile_enabled(vlen):
+        return
+
+    epr32 = vlen // 32
+    span_lmul = min(epr32, 8)
+    base = 0x8300_0040
+
+    # 1. All 3 linear-span forms (loads and stores, 1-page & 2-page Bare DDR):
+    #    (a) vmtl/vmts m1 with natural LD (rs2=x0 and explicit LD=lam)
+    #    (b) vmttl/vmtts e32/m1 with arbitrary LD (including LD=8 and LD=2^62)
+    #    (c) vmttl/vmtts e32 with 4, 8 or 16 rows and LMUL up to 8 VL=VLMAX LD=m
+    span_specs = [
+        # (store, tr, vsew, vlmul, vl, rs2, rs2_val, addr)
+        (False, False, 0, 0, vlen // 8, 0, 0, base),
+        (True, False, 1, 0, vlen // 16, 11, 2, base),
+        (False, False, 2, 0, epr32, 11, 1, 0x8300_0FF8),  # 2-page Bare DDR
+        (True, False, 3, 0, vlen // 64, 0, 0, 0x8300_0FF8),
+        (True, True, 2, 0, epr32, 11, 5, base),  # m1 transpose ignores LD.
+        (False, True, 2, 0, epr32, 11, 8, base),  # STRIDE_SPAN=1 must NOT set stride2!
+        (
+            True,
+            True,
+            2,
+            0,
+            epr32,
+            11,
+            1 << 62,
+            base,
+        ),  # LD=2^62 -> still linear for vmttl m1
+        (False, True, 3, 0, vlen // 64, 11, 7, 0x8300_0FF8),
+        (
+            False,
+            True,
+            2,
+            2 if vlen == 128 else 3,
+            epr32 * span_lmul,
+            11,
+            epr32,
+            0x8300_0FE0,
+        ),  # Full transposed load across a page boundary.
+        (
+            True,
+            True,
+            2,
+            2 if vlen == 128 else 3,
+            epr32 * span_lmul,
+            0,
+            0,
+            0x8300_0000,
+        ),  # rs2=x0 natural LD=m -> linear span
+    ]
+    for store, tr, vsew, vlmul, vl, rs2, rs2_val, addr in span_specs:
+        sew = 8 << vsew
+        lam = frost_lambda(sew)
+        lmul = 1 << vlmul
+        m = (vlen // sew) // lam
+        lines = vl // (lam * lmul)
+        ld = (lam * lmul if not tr else m) if (rs2 == 0 or rs2_val == 0) else rs2_val
+        assert tile_linear_span_eligible(not tr, lam, lmul, ld, lines, m)
+        insn = tile_word(store, tr, 0, 1, rs2, 10, 8)
+        vtype = (vsew << 3) | vlmul
+        res = await _tile_case(
+            dut,
+            insn=insn,
+            base=addr,
+            rs2_val=rs2_val,
+            vl=vl,
+            vtype=vtype,
+            prepare_enable=1,
+        )
+        assert res["exc"] is None and res["retired"], (hex(insn), hex(addr), res)
+        assert len(res["cached_descs"]) == 1, (hex(insn), len(res["cached_descs"]))
+        d = res["cached_descs"][0]
+        assert d["run_element"] == 0 and d["run_sector"] == 0 and d["stride2"] == 0, d
+        assert d["first"] == 0 and d["last"] == vl - 1 and d["free_vmt"] == 1, d
+        assert d["retired_edge"] == 1, "linear span must launch only at retirement"
+        assert d["ppn0"] == (addr >> 12) and d["off"] == (addr & 0xFFF), d
+        last_page = (addr + vl * (sew // 8) - 1) >> 12
+        if tr and lmul == span_lmul and not store:
+            assert last_page == (addr >> 12) + 1
+        if last_page != addr >> 12:
+            assert d["ppn1"] == last_page, d
+        assert len(res["vmt_segs"]) == 1
+
+    # 2. prepare_enable=0 forces element-run fallback even on a linear-shaped tile.
+    res_no_prep = await _tile_case(
+        dut,
+        insn=tile_word(False, False, 0, 1, 0, 10, 8),
+        base=base,
+        vl=4,
+        vtype=0x10,
+        prepare_enable=0,
+    )
+    assert res_no_prep["exc"] is None and res_no_prep["retired"]
+    assert len(res_no_prep["cached_descs"]) == 4
+    assert all(
+        d["run_element"] == 1 and d["stride2"] == 0 for d in res_no_prep["cached_descs"]
+    )
+    assert not res_no_prep["vmt_segs"]
+
+    # 3. Span-exit redirects to HM_TILE_RESTART (Bare & Sv39, P0 & P1, uncached & fault).
+    va0 = 0x0040_0000
+    vpn0 = (va0 >> 12) & VPN_MASK
+    vpn1 = (vpn0 + 1) & VPN_MASK
+    lin_ld = tile_word(False, False, 0, 1, 0, 10, 8)  # vmtl.v v8, (a0), x0
+    lin_st = tile_word(True, False, 0, 1, 0, 10, 8)  # vmts.v v8, (a0), x0
+
+    # P0 Bare uncached (BRAM 0x0001_0000): redirects and runs 4 uncached beats.
+    res_p0_unc = await _tile_case(
+        dut, insn=lin_ld, base=0x0001_0000, vl=4, vtype=0x10, prepare_enable=1
+    )
+    assert res_p0_unc["exc"] is None and res_p0_unc["retired"]
+    assert not res_p0_unc["cached_descs"] and not res_p0_unc["vmt_segs"]
+    assert [b["addr"] for b in res_p0_unc["unc_beats"]] == [
+        0x0001_0000 + 4 * i for i in range(4)
+    ]
+
+    # P0 Bare fault (unmapped 0x2000_0000): redirects and faults at i=0.
+    res_p0_flt = await _tile_case(
+        dut, insn=lin_ld, base=0x2000_0000, vl=4, vtype=0x10, prepare_enable=1
+    )
+    assert res_p0_flt["exc"] == (5, 0x2000_0000, 1, 0)
+    assert not res_p0_flt["cached_descs"] and not res_p0_flt["vmt_segs"]
+
+    # P0 Sv39 non-canonical: redirects and faults at i=0 with cause=13.
+    nc_va = 0x0000_0040_0000_0000
+    res_p0_nc = await _tile_case(
+        dut, insn=lin_ld, base=nc_va, vl=4, vtype=0x10, translate=1, prepare_enable=1
+    )
+    assert res_p0_nc["exc"] == (13, nc_va, 1, 0)
+
+    # P0 Sv39 walk fault: redirects and faults at i=0 with cause=13.
+    res_p0_wf = await _tile_case(
+        dut,
+        insn=lin_ld,
+        base=va0,
+        vl=4,
+        vtype=0x10,
+        translate=1,
+        page_map={vpn0: {"fault_kind": 2}},
+        prepare_enable=1,
+    )
+    assert res_p0_wf["exc"] == (13, va0, 1, 0)
+
+    # P0 Sv39 eval uncached (Svpbmt NC): redirects and runs 4 NC beats.
+    res_p0_evu = await _tile_case(
+        dut,
+        insn=lin_ld,
+        base=va0,
+        vl=4,
+        vtype=0x10,
+        translate=1,
+        page_map={vpn0: {"ppn": ALIAS_PPN, "pbmt": 1}},
+        prepare_enable=1,
+    )
+    assert res_p0_evu["exc"] is None and res_p0_evu["retired"]
+    assert [b["addr"] for b in res_p0_evu["unc_beats"]] == [
+        ALIAS + 4 * i for i in range(4)
+    ]
+
+    # P0 Sv39 eval access fault (valid leaf to unmapped PPN 0x20000): faults at i=0 cause=5.
+    res_p0_evf = await _tile_case(
+        dut,
+        insn=lin_ld,
+        base=va0,
+        vl=4,
+        vtype=0x10,
+        translate=1,
+        page_map={vpn0: {"ppn": 0x20000}},
+        prepare_enable=1,
+    )
+    assert res_p0_evf["exc"] == (5, va0, 1, 0)
+
+    # The last two words of DDR succeed. The third word faults on page one.
+    res_p1_bflt = await _tile_case(
+        dut, insn=lin_ld, base=DDR_LIMIT - 8, vl=4, vtype=0x10, prepare_enable=1
+    )
+    assert not res_p1_bflt["vmt_segs"], "never-partial: no VMT write on P1 redirect"
+    assert len(res_p1_bflt["cached_descs"]) == 2
+    assert [d["off"] for d in res_p1_bflt["cached_descs"]] == [0xFF8, 0xFFC]
+    assert res_p1_bflt["exc"] == (5, DDR_LIMIT, 1, 2)
+
+    # A transposed span restarts at element zero. The first three
+    # successful reads target distinct register rows before page 1 faults.
+    end = DDR_LIMIT
+    start = end - 3 * 4 * epr32
+    split = await _tile_case(
+        dut,
+        insn=tile_word(False, True, 0, 1, 11, 10, 8),
+        base=start,
+        rs2_val=epr32,
+        vl=4 * epr32,
+        vtype=0x12,
+        prepare_enable=1,
+    )
+    assert not split["vmt_segs"] and not split["retired"]
+    assert split["exc"] == (5, end, 1, 3)
+    assert [(d["off"], d["first"]) for d in split["cached_descs"]] == [
+        ((start + 4 * epr32 * i) & 0xFFF, epr32 * i) for i in range(3)
+    ]
+
+    # P1 Sv39 non-canonical (0x0000_003F_FFFF_FFF8 -> P1=0x0000_0040_0000_0000): i=0,1 ok, i=2 faults!
+    top_lo_va = 0x0000_003F_FFFF_FFF8
+    top_vpn = (top_lo_va >> 12) & VPN_MASK
+    res_p1_nc = await _tile_case(
+        dut,
+        insn=lin_ld,
+        base=top_lo_va,
+        vl=4,
+        vtype=0x10,
+        translate=1,
+        page_map={top_vpn: {"ppn": 0x83000}},
+        prepare_enable=1,
+    )
+    assert len(res_p1_nc["cached_descs"]) == 2
+    assert res_p1_nc["exc"] == (13, 0x0000_0040_0000_0000, 1, 2)
+
+    # P1 Sv39 walk fault, eval uncached (mixed cached P0 + NC P1), and eval access fault:
+    res_p1_wf = await _tile_case(
+        dut,
+        insn=lin_st,
+        base=va0 + 0xFF8,
+        vl=4,
+        vtype=0x10,
+        translate=1,
+        page_map={vpn0: {"ppn": 0x83000}, vpn1: {"fault_kind": 2}},
+        prepare_enable=1,
+    )
+    assert len(res_p1_wf["cached_descs"]) == 2
+    assert res_p1_wf["exc"] == (15, va0 + 0x1000, 1, 2)
+
+    res_p1_evu = await _tile_case(
+        dut,
+        insn=lin_ld,
+        base=va0 + 0xFF8,
+        vl=4,
+        vtype=0x10,
+        translate=1,
+        page_map={vpn0: {"ppn": 0x83000}, vpn1: {"ppn": ALIAS_PPN, "pbmt": 1}},
+        prepare_enable=1,
+    )
+    assert res_p1_evu["exc"] is None and res_p1_evu["retired"]
+    assert [d["off"] for d in res_p1_evu["cached_descs"]] == [0xFF8, 0xFFC]
+    assert [b["addr"] for b in res_p1_evu["unc_beats"]] == [ALIAS, ALIAS + 0x4]
+
+    res_p1_evf = await _tile_case(
+        dut,
+        insn=lin_ld,
+        base=va0 + 0xFF8,
+        vl=4,
+        vtype=0x10,
+        translate=1,
+        page_map={vpn0: {"ppn": 0x83000}, vpn1: {"ppn": 0x20000}},
+        prepare_enable=1,
+    )
+    assert len(res_p1_evf["cached_descs"]) == 2
+    assert res_p1_evf["exc"] == (5, va0 + 0x1000, 1, 2)
+
+    # Named Case 5: split-page vmttl.v e32,m4 at full VL and natural LD
+    # where P0 is cached DDR and P1 faults -> redirects via HM_TILE_RESTART,
+    # executes i=0,1,2, then faults at i=3 (offset 3*LD*4) with exact vstart=3!
+    m_e32 = epr32
+    vl_case5 = 4 * m_e32
+    base_case5 = va0 + 0x1000 - 3 * m_e32 * 4
+    res_c5 = await _tile_case(
+        dut,
+        insn=tile_word(False, True, 0, 1, 11, 10, 8),
+        base=base_case5,
+        rs2_val=m_e32,
+        vl=vl_case5,
+        vtype=0x12,  # e32, m4
+        translate=1,
+        page_map={vpn0: {"ppn": 0x83000}, vpn1: {"fault_kind": 2}},
+        prepare_enable=1,
+    )
+    assert not res_c5["vmt_segs"]
+    assert res_c5["exc"] == (13, va0 + 0x1000, 1, 3), res_c5["exc"]
+    assert [(d["off"], d["first"]) for d in res_c5["cached_descs"]] == [
+        ((base_case5 + i * m_e32 * 4) & 0xFFF, i * epr32) for i in range(3)
+    ], res_c5["cached_descs"]
+
+
+@cocotb.test()
+async def test_zvvm_tile_walk_and_named_cases(dut: Any) -> None:
+    """Check named cases and element-by-element TileWalk oracle across geometries."""
+    vlen = len(dut.i_vrf_read_data)
+    if not _zvvm_tile_enabled(vlen):
+        return
+
+    base = 0x8300_0100
+    all_ones = (1 << vlen) - 1
+
+    # Named Case 1: 0x12b57107 (vmtl.v v2, (a0), a1) e32/m2/VL8/LD8
+    # Named Case 2: vmtl.v v8 at e32/m2/VL4/LD5 -> [(0,0),(4,epr),(20,1),(24,epr+1)]
+    # Named Case 3: LD = 2^62 at SEW = 32 (zero-test BEFORE shift -> ld_bytes = 0)
+    # Named Case 4: masked v0 store 0x10b57027
+    named = [
+        # (desc, insn, sew, lmul, vl, rs2_val, mask, vstart, addr)
+        ("case1_raw", 0x12B5_7107, 32, 2, 8, 8, None, 0, base),
+        (
+            "case2_vmtl_m2_ld5",
+            tile_word(False, False, 0, 1, 11, 10, 8),
+            32,
+            2,
+            4,
+            5,
+            None,
+            0,
+            base,
+        ),
+        (
+            "case3_ld2p62_vmtl_m1",
+            tile_word(False, False, 0, 1, 11, 10, 8),
+            32,
+            1,
+            4,
+            1 << 62,
+            None,
+            0,
+            base,
+        ),
+        (
+            "case3_ld2p62_vmttl_m2",
+            tile_word(False, True, 0, 1, 11, 10, 8),
+            32,
+            2,
+            4,
+            1 << 62,
+            None,
+            0,
+            base,
+        ),
+        ("case4_masked_v0_st", 0x10B5_7027, 32, 1, 4, 8, 0b1011, 0, base),
+        (
+            "e8_m2_vmtl_ld5",
+            tile_word(False, False, 0, 1, 11, 10, 8),
+            8,
+            2,
+            16,
+            5,
+            None,
+            0,
+            base,
+        ),
+        (
+            "e8_m1_vmttl_nat",
+            tile_word(False, True, 0, 1, 0, 10, 8),
+            8,
+            1,
+            8,
+            0,
+            None,
+            0,
+            base,
+        ),
+        (
+            "vmtts_mask_last_in_line",
+            tile_word(True, True, 0, 0, 11, 10, 8),
+            32,
+            2,
+            vlen // 16,
+            11,
+            all_ones ^ (1 << (vlen // 32 - 1)),
+            0,
+            base,
+        ),
+        (
+            "e16_m2_vmtts_vstart",
+            tile_word(True, True, 0, 1, 11, 10, 8),
+            16,
+            2,
+            8,
+            7,
+            None,
+            3,
+            base,
+        ),
+        (
+            "e64_m2_vmtl_masked_unc",
+            tile_word(False, False, 0, 0, 11, 10, 8),
+            64,
+            2,
+            4,
+            3,
+            0b1010,
+            0,
+            0x0001_0000,
+        ),
+        (
+            "e32_m2_vmts_unc_store",
+            tile_word(True, False, 0, 1, 11, 10, 8),
+            32,
+            2,
+            4,
+            5,
+            None,
+            0,
+            0x0001_0000,
+        ),
+    ]
+
+    # Reach every row of the last register at e8,m8. At VLEN 512 the
+    # flat descriptor index is nine bits and the length needs ten.
+    for transpose in (False, True):
+        named.append(
+            (
+                f"full_e8_m8_{transpose}",
+                tile_word(False, transpose, 0, 1, 11, 10, 24),
+                8,
+                8,
+                vlen,
+                37,
+                None,
+                0,
+                base,
+            )
+        )
+    for name, insn, sew, lmul, vl, rs2_val, mask, vstart, addr in named:
+        tr = bool((insn >> 26) & 1)
+        store = bool((insn >> 5) & 1)
+        vd = (insn >> 7) & 0x1F
+        rs2_field = (insn >> 20) & 0x1F
+        eew_log2 = {8: 0, 16: 1, 32: 2, 64: 3}[sew]
+        lmul_code = {1: 0, 2: 1, 4: 2, 8: 3}[lmul]
+        vtype = (eew_log2 << 3) | lmul_code
+        eff_rs2 = 0 if rs2_field == 0 else rs2_val
+        res = await _tile_case(
+            dut,
+            insn=insn,
+            base=addr,
+            rs2_val=rs2_val,
+            vl=vl,
+            vtype=vtype,
+            vstart=vstart,
+            mask=mask,
+            # A full e8,m8 walk at VLEN 512 visits 512 elements in order.
+            max_cycles=max(4000, 16 * vl),
+            prepare_enable=1,
+        )
+        assert res["exc"] is None and res["retired"], (name, res)
+        walk = TileWalk(vlen, sew, lmul, not tr, addr, eff_rs2)
+        expected: list[tuple[int, int]] = []
+        for i in range(vl):
+            if i >= vstart and (mask is None or ((mask >> i) & 1)):
+                expected.append((walk.addr, walk.reg_elem()))
+            walk.advance()
+        if name == "case2_vmtl_m2_ld5" and vlen == 256:
+            assert [(a - base, r) for a, r in expected] == [
+                (0, 0),
+                (4, 8),
+                (20, 1),
+                (24, 9),
+            ]
+        # Verify exact ordered element access count and coordinates against TileWalk.
+        is_unc = addr < 0x40000
+        if is_unc:
+            assert not res["cached_descs"], name
+            assert len(res["unc_beats"]) == len(expected), (name, res["unc_beats"])
+            for beat, (exp_addr, exp_reg) in zip(
+                res["unc_beats"], expected, strict=True
+            ):
+                assert beat["addr"] == exp_addr, (
+                    name,
+                    hex(beat["addr"]),
+                    hex(exp_addr),
+                )
+                assert beat["write"] == int(store) and beat["size"] == eew_log2, name
+            if not store:
+                epr = vlen // sew
+                assert len(res["vrf_writes"]) == len(expected), name
+                for wr, (_, exp_reg) in zip(res["vrf_writes"], expected, strict=True):
+                    exp_vreg = vd + (exp_reg // epr)
+                    exp_lane = exp_reg % epr
+                    exp_be = ((1 << (1 << eew_log2)) - 1) << (exp_lane << eew_log2)
+                    assert wr["addr"] == exp_vreg and wr["be"] == exp_be, (
+                        name,
+                        wr,
+                        exp_vreg,
+                        hex(exp_be),
+                    )
+        else:
+            assert not res["unc_beats"], name
+            assert len(res["cached_descs"]) == len(expected), (
+                name,
+                len(res["cached_descs"]),
+                len(expected),
+            )
+            for desc, (exp_addr, exp_reg) in zip(
+                res["cached_descs"], expected, strict=True
+            ):
+                assert desc["run_element"] == 1 and desc["run_sector"] == 0, (
+                    name,
+                    desc,
+                )
+                assert desc["stride2"] == 0, (name, desc)
+                assert desc["active_mask"] == all_ones, (name, desc)
+                assert desc["first"] == exp_reg and desc["last"] == exp_reg, (
+                    name,
+                    desc["first"],
+                    desc["last"],
+                    exp_reg,
+                )
+                assert desc["ppn0"] == (exp_addr >> 12) and desc["off"] == (
+                    exp_addr & 0xFFF
+                ), (name, desc, hex(exp_addr))
+                assert desc["vd_vs3"] == vd and desc["is_store"] == int(store), name
+
+
+async def _check_uncached_tile_restart(dut: Any, sew: int, store: bool) -> None:
+    """Fault a masked transposed m8 tile, then check the retried suffix."""
+    vlen = len(dut.i_vrf_read_data)
+    size = 1 << sew
+    lam = frost_lambda(8 * size)
+    columns = 8 * lam
+    lines = vlen // (8 * size * lam)
+    # vl is a whole number of lines. Leave one tail line when possible.
+    vl = max(2, lines - 1) * columns
+    last = vl - columns
+    ld = lines + 1
+    base = 0x10000
+    vd = 0 if store else 24
+
+    # v0 supplies both predicate and store data. Leave bit zero and all
+    # tail bits set. Neither prestart nor tail may issue, even with ta,ma.
+    fault = last + lam + 1
+    active = [1, columns // 2 + 1, columns - 1, last, fault, vl - 1]
+    mask = 1 | sum(1 << i for i in active) | ((1 << vlen) - (1 << vl))
+    regs = {
+        r: int.from_bytes(bytes((31 * r + b) & 255 for b in range(vlen // 8)), "little")
+        for r in range(1, 8)
+    }
+    regs[0] = mask
+
+    # Mask and vstart count elements in walk order. Memory runs down
+    # columns, while each register contributes lambda lanes per line.
+    def address(i: int) -> int:
+        line, col = divmod(i, columns)
+        return base + (col * ld + line) * size
+
+    split = active.index(fault)
+    for retry in (False, True):
+        start = fault if retry else 1
+        label = f"transposed e{8 * size} store={store} start={start}"
+        res = await _tile_case(
+            dut,
+            insn=tile_word(store, True, 0, 0, 11, 10, vd),
+            base=base,
+            rs2_val=ld,
+            vl=vl,
+            vtype=0xC3 | (sew << 3),
+            vstart=start,
+            mask=mask,
+            store_vregs=regs if store else None,
+            unc_error_elem=None if retry else split,
+        )
+        exc = None if retry else (7 if store else 5, address(fault), 1, fault)
+        assert res["exc"] == exc and res["retired"] == retry, (label, res)
+        assert not res["cached_descs"] and not res["walks"], label
+        attempted = active[split:] if retry else active[: split + 1]
+        beats, writes = res["unc_beats"], res["vrf_writes"]
+        assert len(beats) == len(attempted), (label, beats)
+        completed = len(attempted) - int(not retry)
+        assert len(writes) == (0 if store else completed), (label, writes)
+        for j, i in enumerate(attempted):
+            addr = address(i)
+            line, col = divmod(i, columns)
+            reg, lane = divmod(col, lam)
+            offset = (line * lam + lane) * size
+            beat = beats[j]
+            assert (beat["addr"], beat["size"], beat["write"]) == (addr, sew, store), (
+                label,
+                i,
+                beat,
+            )
+            enables = (1 << size) - 1
+            bits = (1 << (8 * size)) - 1
+            if store:
+                assert beat["wstrb"] == enables << (addr % 8), (label, i, beat)
+                want = (regs[reg] >> (8 * offset)) & bits
+                got = (beat["wdata"] >> (8 * (addr % 8))) & bits
+                assert got == want, (label, "store payload", i, got, want)
+            elif j < completed:
+                wr = writes[j]
+                assert wr["addr"] == vd + reg and wr["be"] == enables << offset, (
+                    label,
+                    i,
+                    wr,
+                )
+                want = (_tile_read_word(addr) >> (8 * (addr % 8))) & bits
+                got = (wr["data"] >> (8 * offset)) & bits
+                assert got == want, (label, "load payload", i, got, want)
+
+
+@cocotb.test()
+async def test_zvvm_tile_pm_reuse_irq_and_bus_errors(dut: Any) -> None:
+    """Verify Ssnpm tags, reuse-table hits/invalidation, mid-tile IRQ resume, and bus errors."""
+    vlen = len(dut.i_vrf_read_data)
+    if not _zvvm_tile_enabled(vlen):
+        return
+
+    va0 = 0x0040_0000
+    vpn0 = (va0 >> 12) & VPN_MASK
+    vpn1 = (vpn0 + 1) & VPN_MASK
+    page_map = {
+        vpn0: {"ppn": 0x83000, "perm_u": 1},
+        vpn1: {"ppn": 0x83001, "perm_u": 1},
+    }
+
+    # 1. Ssnpm PMM7 & PMM16 on linear span and tag-carry fallback.
+    lin_ld = tile_word(False, False, 0, 1, 0, 10, 8)
+    for pm_mode in PM_TAGS:
+        # Normal tagged linear span succeeds in 1 descriptor.
+        res_pm = await _tile_case(
+            dut,
+            insn=lin_ld,
+            base=_tagged(va0 + 0x20, pm_mode),
+            vl=4,
+            vtype=0x10,
+            translate=1,
+            eff_priv_u=1,
+            pm_mode=pm_mode,
+            page_map=page_map,
+            prepare_enable=1,
+        )
+        assert res_pm["exc"] is None and res_pm["retired"]
+        assert len(res_pm["cached_descs"]) == 1
+        assert res_pm["cached_descs"][0]["run_element"] == 0
+        assert res_pm["walks"] == [vpn0]
+
+        # Tag-carry wrap: raw address 0x0000_FFFF_FFFF_FFF8 with PMM16 (48-bit) or
+        # 0x007F_FFFF_FFFF_FFF8 with PMM7 (57-bit) carries across the kept-bit boundary,
+        # forcing element-run fallback and faulting at masked canonical VA on element 2.
+        pmlen = PM_TAGS[pm_mode][0]
+        raw_wrap = (1 << (64 - pmlen)) - 8
+        wrap_va = _pm_transform(raw_wrap, pm_mode, 1)
+        wrap_vpn = (wrap_va >> 12) & VPN_MASK
+        res_wrap = await _tile_case(
+            dut,
+            insn=lin_ld,
+            base=_tagged(raw_wrap, pm_mode),
+            vl=4,
+            vtype=0x10,
+            translate=1,
+            eff_priv_u=1,
+            pm_mode=pm_mode,
+            page_map={
+                wrap_vpn: {"ppn": 0x83000, "perm_u": 1},
+                0: {"fault_kind": 2, "perm_u": 1},
+            },
+            prepare_enable=1,
+        )
+        assert len(res_wrap["cached_descs"]) == 2
+        assert all(d["run_element"] == 1 for d in res_wrap["cached_descs"])
+        assert res_wrap["exc"] == (13, 0, 1, 2), (pm_mode, res_wrap["exc"])
+
+    # 2. Reuse hits across an 8-element non-linear tile on 1 page -> only 1 walk!
+    #    With i_tlb_invalidate at element 3 -> exactly 2 walks!
+    run_ld = tile_word(False, False, 0, 1, 11, 10, 8)
+    res_reuse = await _tile_case(
+        dut,
+        insn=run_ld,
+        base=va0,
+        rs2_val=5,
+        vl=8,
+        vtype=0x11,  # e32, m2
+        translate=1,
+        eff_priv_u=1,
+        page_map=page_map,
+    )
+    assert res_reuse["exc"] is None and res_reuse["retired"]
+    assert len(res_reuse["cached_descs"]) == 8
+    assert res_reuse["walks"] == [vpn0], res_reuse["walks"]
+
+    res_inv = await _tile_case(
+        dut,
+        insn=run_ld,
+        base=va0,
+        rs2_val=5,
+        vl=8,
+        vtype=0x11,
+        translate=1,
+        eff_priv_u=1,
+        page_map=page_map,
+        invalidate_at_elem=3,
+    )
+    assert res_inv["exc"] is None and res_inv["retired"]
+    assert len(res_inv["cached_descs"]) == 8
+    assert len(res_inv["walks"]) >= 2, res_inv["walks"]
+
+    # 3. Mid-tile interrupt after 2 elements -> save vstart=2 -> resume at vstart=2 -> done.
+    res_irq = await _tile_case(
+        dut,
+        insn=run_ld,
+        base=0x8300_0200,
+        rs2_val=5,
+        vl=6,
+        vtype=0x11,
+        irq_at_elem=2,
+    )
+    assert res_irq["irq_boundary_vstart"] == 2, res_irq
+    assert len(res_irq["cached_descs"]) == 2
+    res_resume = await _tile_case(
+        dut,
+        insn=run_ld,
+        base=0x8300_0200,
+        rs2_val=5,
+        vl=6,
+        vtype=0x11,
+        vstart=2,
+    )
+    assert res_resume["exc"] is None and res_resume["retired"]
+    assert len(res_resume["cached_descs"]) == 4
+
+    # Withdrawn interrupt resumes in place and completes all 6 elements.
+    res_withdraw = await _tile_case(
+        dut,
+        insn=run_ld,
+        base=0x8300_0200,
+        rs2_val=5,
+        vl=6,
+        vtype=0x11,
+        irq_at_elem=2,
+        irq_withdraw_cycles=12,
+    )
+    assert res_withdraw["exc"] is None and res_withdraw["retired"]
+    assert len(res_withdraw["cached_descs"]) == 6
+
+    # 4. Cached and uncached bus errors mid-tile report exact vstart & tval and stop.
+    res_berr = await _tile_case(
+        dut,
+        insn=run_ld,
+        base=0x8300_0200,
+        rs2_val=5,
+        vl=6,
+        vtype=0x11,
+        bus_error_elem=2,
+    )
+    walk = TileWalk(vlen, 32, 2, True, 0x8300_0200, 5)
+    walk.advance()
+    walk.advance()
+    assert res_berr["exc"] == (5, walk.addr, 1, 2), res_berr["exc"]
+    assert len(res_berr["cached_descs"]) == 3  # elements 0, 1, 2 attempted; 3..5 not
+
+    if vlen == 512:
+        # Restart on the last byte of row 15. The first issued beat is
+        # element 511, even though the rs2 field aliases a whole transfer.
+        for store in (False, True):
+            base = 0x8300_0F00
+            last = base + 15 * 35 + 31
+            res = await _tile_case(
+                dut,
+                insn=tile_word(store, False, 3, 1, 8, 10, 24),
+                base=base,
+                rs2_val=35,
+                vl=512,
+                vtype=3,
+                vstart=511,
+                bus_error_elem=0,
+            )
+            assert res["exc"] == (7 if store else 5, last, 1, 511), res
+            (desc,) = res["cached_descs"]
+            assert desc["first"] == desc["last"] == 511
+            assert desc["run_element"] and not res["vmt_segs"]
+
+    res_uerr = await _tile_case(
+        dut,
+        insn=tile_word(True, False, 0, 1, 11, 10, 8),
+        base=0x0001_0000,
+        rs2_val=5,
+        vl=6,
+        vtype=0x11,
+        unc_error_elem=2,
+    )
+    walk_u = TileWalk(vlen, 32, 2, True, 0x0001_0000, 5)
+    walk_u.advance()
+    walk_u.advance()
+    assert res_uerr["exc"] == (7, walk_u.addr, 1, 2), res_uerr["exc"]
+    assert len(res_uerr["unc_beats"]) == 3
+
+    for sew in range(4):
+        for store in (False, True):
+            await _check_uncached_tile_restart(dut, sew, store)
+
+
+@cocotb.test()
+async def test_zvvm_tile_fault_and_resume_at_each_element(dut: Any) -> None:
+    """Fault each row in turn, then restart against a different mapping.
+
+    Use one e32 element per row and a page-sized leading dimension so
+    every position can be the first faulty translation. Make interrupt
+    withdrawal and entry exercise the same element boundaries.
+    """
+    vlen = len(dut.i_vrf_read_data)
+    if not _zvvm_tile_enabled(vlen):
+        return
+    rows = vlen // 32
+    va = 0x400000
+    vpn = va >> 12
+    for store in (False, True):
+        args: dict[str, Any] = dict(
+            insn=tile_word(store, False, 0, 1, 11, 10, 8),
+            base=va,
+            rs2_val=1024,
+            vl=rows,
+            vtype=0x10,
+            translate=1,
+            eff_priv_u=1,
+        )
+        pages = {vpn + i: {"ppn": 0x83000 + i, "perm_u": 1} for i in range(rows)}
+        other = {vpn + i: {"ppn": 0x84000 + i, "perm_u": 1} for i in range(rows)}
+        for stop in range(rows):
+            bad = {**pages, vpn + stop: {"fault_kind": 2}}
+            fault = await _tile_case(dut, page_map=bad, **args)
+            assert fault["exc"] == (15 if store else 13, va + 4096 * stop, 1, stop)
+            assert not fault["retired"] and not fault["unc_beats"]
+            expected = [(0x83000 + i, i) for i in range(stop)]
+            assert [(d["ppn0"], d["first"]) for d in fault["cached_descs"]] == expected
+
+            resumed = await _tile_case(dut, page_map=other, vstart=stop, **args)
+            assert resumed["retired"] and resumed["exc"] is None
+            assert [(d["ppn0"], d["first"]) for d in resumed["cached_descs"]] == [
+                (0x84000 + i, i) for i in range(stop, rows)
+            ]
+            if stop:
+                irq = await _tile_case(dut, page_map=pages, irq_at_elem=stop, **args)
+                assert irq["irq_boundary_vstart"] == stop and not irq["retired"]
+                assert [
+                    (d["ppn0"], d["first"]) for d in irq["cached_descs"]
+                ] == expected
+                withdrawn = await _tile_case(
+                    dut,
+                    page_map=pages,
+                    irq_at_elem=stop,
+                    irq_withdraw_cycles=12,
+                    **args,
+                )
+                assert withdrawn["retired"] and withdrawn["exc"] is None
+                assert [(d["ppn0"], d["first"]) for d in withdrawn["cached_descs"]] == [
+                    (0x83000 + i, i) for i in range(rows)
+                ]
+
+
+@cocotb.test()
+async def test_zvvm_tile_elements_across_pages(dut: Any) -> None:
+    """Check both halves of split tile elements and fault each page in turn."""
+    vlen = len(dut.i_vrf_read_data)
+    if not _zvvm_tile_enabled(vlen):
+        return
+    va, vpn = 0x400000, 0x400
+    checked = 0
+    splits = [(s, n) for s in (1, 2, 3) for n in range(1, 1 << s)]
+    for store in (False, True):
+        for tr in (False, True):
+            for sew, off in splits:
+                nbytes = 1 << sew
+                # One line of the walk is lambda * LMUL elements long. Page-sized
+                # leading dimension: the transposed walk steps by it in a line.
+                lam = 2 if sew == 1 else 1
+                lm = 4 if tr else 1
+                vl = min(vlen * lm // (8 * nbytes), 4 if not tr else lam * lm)
+                base = va + 0x1000 - off
+                walk = TileWalk(vlen, 8 * nbytes, lm, not tr, base, 4096 // nbytes)
+                addrs = []
+                for _ in range(vl):
+                    addrs.append(walk.addr)
+                    walk.advance()
+                straddle = [a for a in addrs if (a >> 12) != ((a + nbytes - 1) >> 12)]
+                assert straddle, (sew, off, tr, [hex(a) for a in addrs])
+                pages = {
+                    vpn + i: {"ppn": 0x83000 + 2 * i, "perm_u": 1} for i in range(12)
+                }
+                args: dict[str, Any] = dict(
+                    insn=tile_word(store, tr, 0, 1, 11, 10, 8),
+                    base=base,
+                    rs2_val=4096 // nbytes,
+                    vl=vl,
+                    vtype=(sew << 3) | {1: 0, 4: 2}[lm],
+                    translate=1,
+                    eff_priv_u=1,
+                )
+                good = await _tile_case(dut, page_map=pages, **args)
+                assert good["retired"] and good["exc"] is None, good["exc"]
+                assert len(good["cached_descs"]) == vl
+                for a, d in zip(addrs, good["cached_descs"], strict=True):
+                    p0 = (a >> 12) - vpn
+                    seg0 = _seg_fields(dut, d["seg0"])
+                    seg1 = _seg_fields(dut, d["seg1"])
+                    assert seg0[:2] == (1, 0x83000 + 2 * p0), (hex(a), seg0)
+                    if a in straddle:
+                        assert seg1 == (1, 0x83000 + 2 * (p0 + 1), 0, 0), (hex(a), seg1)
+                    else:
+                        assert seg1[0] == 0, (hex(a), seg1)
+                touched = sorted(
+                    {(a >> 12) for a in addrs} | {(a + nbytes - 1) >> 12 for a in addrs}
+                )
+                for page in touched:
+                    bad = {**pages, page: {"fault_kind": 2}}
+                    first = next(
+                        i
+                        for i, a in enumerate(addrs)
+                        if page in (a >> 12, (a + nbytes - 1) >> 12)
+                    )
+                    tval = addrs[first] if (addrs[first] >> 12) == page else page << 12
+                    res = await _tile_case(dut, page_map=bad, **args)
+                    want = (15 if store else 13, tval, 1, first)
+                    assert res["exc"] == want, (
+                        store,
+                        tr,
+                        sew,
+                        off,
+                        hex(page),
+                        res["exc"],
+                        want,
+                    )
+                    assert not res["retired"] and len(res["cached_descs"]) == first
+                    checked += 1
+    dut._log.info("%d faulting pages checked", checked)
+    assert checked == {128: 196, 256: 224, 512: 224}[vlen]
+
+
+@cocotb.test()
+async def test_mask_and_whole_store_restart(dut: Any) -> None:
+    """Restart byte stores with the skipped prefix on an unmapped page."""
+    vlenb = len(dut.i_vrf_read_data) // 8
+    data = bytes(range(0x20, 0x20 + 2 * vlenb))
+    regs = {
+        8: int.from_bytes(data[:vlenb], "little"),
+        9: int.from_bytes(data[vlenb:], "little"),
+    }
+    # vsm.v v8,(a0) has three bytes at vl=17. vs2r.v v8,(a0) uses both
+    # registers even at vl=0. The last two bytes start on the next page.
+    for insn, vl, evl in ((0x02B50427, 17, 3), (0x22850427, 0, 2 * vlenb)):
+        start = evl - 2
+        for restart, error in ((start, None), (start, 1), (evl, None)):
+            res = await _uncached_case(
+                dut,
+                insn=insn,
+                base=0x401000 - start,
+                vl=vl,
+                vlmul=1,
+                vstart=restart,
+                eew_log2=0,
+                store=1,
+                store_vregs=regs,
+                translate=1,
+                page_map={0x400: {"fault_kind": 2}, 0x401: {"ppn": 0x18}},
+                bus_err_beat=error,
+                port_ready_mod=3,
+            )
+            where = (hex(insn), restart, error)
+            assert not res["cached_descs"] and not res["vrf_writes"], where
+            if error is None:
+                assert res["exc"] is None and res["freed"], (where, res["exc"])
+            else:
+                assert res["exc"] == (7, 0x401001, 1, start + 1), (where, res["exc"])
+            if restart == evl:
+                # The whole-register case is reserved. FROST treats it as empty.
+                assert not res["unc_beats"] and not res["walks"], where
+                continue
+            assert set(res["walks"]) == {0x401}, (where, res["walks"])
+            assert len(res["unc_beats"]) == 2, where
+            for lane, beat in enumerate(res["unc_beats"]):
+                assert beat["addr"] == 0x18000 + lane and beat["size"] == 0, where
+                assert beat["wstrb"] == 1 << lane, where
+                assert (beat["wdata"] >> (8 * lane)) & 0xFF == data[start + lane], where
+
+
+async def _retained_span(
+    dut: Any,
+    *,
+    reset: bool = False,
+    store: int = 0,
+    frame: int = 0x83000,
+    rights: dict[str, int] | None = None,
+    address: int = 0x400100,
+    **controls: Any,
+) -> dict[str, Any]:
+    """Send a second head command without disturbing the translation context."""
+    return await _uncached_case(
+        dut,
+        insn=VSE32 if store else VLE32,
+        base=address,
+        vl=4,
+        eew_log2=2,
+        store=store,
+        translate=1,
+        reset_head=reset,
+        page_map={0x400: {"ppn": frame} | (rights or {})},
+        **controls,
+    )
+
+
+@cocotb.test()
+async def test_retained_translation(dut: Any) -> None:
+    """Use both rights between instructions, while a miss still waits for stores."""
+    for store in (0, 1):
+        first = await _retained_span(dut, reset=True, store=store, older_until=40)
+        assert first["walks"] == [0x400]
+        assert _reuse_entries(dut)[0] == (0x400, 0x83000, 3)
+        second = await _retained_span(dut, store=1 - store, older_until=40)
+        assert second["walks"] == [] and second["completion"] < 40
+        assert [d["ppn0"] for d in second["cached_descs"]] == [0x83000]
+
+    # A dirty-bit or write-permission miss takes the guarded route. A
+    # subsequent successful walk for the same VPN leaves one translation.
+    for field in ("perm_d", "perm_w"):
+        first = await _retained_span(dut, reset=True, rights={field: 0})
+        assert first["walks"] == [0x400]
+        assert _reuse_entries(dut)[0] == (0x400, 0x83000, 1)
+        retry = await _retained_span(dut, store=1, older_until=40)
+        assert retry["walks"] == [0x400] and retry["exc"] is None
+        assert [e for e in _reuse_entries(dut) if e] == [(0x400, 0x83000, 3)]
+
+    # Neither execute-only nor user mappings can grant a new right.
+    for flags, leaf in (
+        ({"mxr": 1}, {"perm_x": 1, "perm_r": 0, "perm_w": 0}),
+        ({"sum_enabled": 1}, {"perm_u": 1, "perm_w": 0}),
+    ):
+        load = await _retained_span(dut, reset=True, rights=leaf, **flags)
+        assert load["exc"] is None and load["walks"] == [0x400]
+        again = await _retained_span(dut, reset=False, rights=leaf, **flags)
+        assert again["walks"] == []
+        denied = await _retained_span(dut, rights=leaf)
+        assert denied["walks"] == [0x400] and denied["exc"] == (13, 0x400100, 1, 0)
+        assert not any(_reuse_entries(dut))
+
+    # Both pages of a split span, including the P1 lookup after a P0 hit.
+    for reset in (True, False):
+        span = await _retained_span(dut, reset=reset, address=0x400FF8)
+        assert span["walks"] == ([0x400, 0x401] if reset else [])
+        assert span["desc_ppn1"] == [0x83401]
+    put(dut, head_is_vmem=0, older_vec_store_busy=0)
+
+
+@cocotb.test()
+async def test_indexed_segments_after_index_reload(dut: Any) -> None:
+    """Reload indices across retirement or report the first unavailable page."""
+    cached = vector_option(dut, "CACHED_TIER_EN")
+    per = len(dut.i_vrf_read_data) // 32
+    vl = 4 * per
+    first = 3 * per
+    active = (first, first + 2, vl - 1)
+    mask = sum(1 << i for i in active)
+    indexed = (3 << 26) | (16 << 20) | (10 << 15) | (6 << 12)
+    for pbmt in (0, 2):
+        pages = {
+            0x400: {"ppn": 0x83000},
+            0x401: {"ppn": 0x18, "pbmt": pbmt},
+            0x402: {"ppn": 0x83200},
+        }
+        if not cached:
+            # BRAM answers the first access. The port rejects absent DDR.
+            pages[0x400] = {"ppn": 0x19, "pbmt": pbmt}
+        # vloxei32.v v16, (a0), v16, v0.t at e32,m4. Only v19 is active.
+        indices = [0] * vl
+        for i, offset in zip(active, (0x80, 0x2080, 0x84), strict=True):
+            indices[i] = offset
+        load = await _uncached_case(
+            dut,
+            insn=indexed | (16 << 7) | 0x07,
+            base=0x400000,
+            vl=vl,
+            vlmul=2,
+            mask=mask,
+            eew_log2=2,
+            indices=indices,
+            ieew_log2=2,
+            translate=1,
+            page_map=pages,
+            store=0,
+            read_fn=lambda addr, _: addr,
+            bus_err_beat=None if cached else 1,
+        )
+        assert load["vrf_reads"] == [0, 19]
+        assert load["walks"] == [0x400, 0x402]
+        if not cached:
+            assert load["exc"] == (5, 0x402080, 1, first + 2)
+            assert not load["cached_descs"] and not any(_reuse_entries(dut))
+            assert [(b["addr"], b["pbmt"]) for b in load["unc_beats"]] == [
+                (0x19080, int(pbmt != 0)),
+                (0x83200080, 0),
+            ]
+            (wr,) = load["vrf_writes"]
+            assert (wr["addr"], wr["be"], wr["data"] & 0xFFFFFFFF) == (19, 15, 0x19080)
+            continue
+        assert load["freed"] and load["exc"] is None
+        assert [d["off"] for d in load["cached_descs"]] == [0x80, 0x80, 0x84]
+
+        # Model the cached load result, then vsoxseg2ei32.v v8, (a0), v16, v0.t.
+        # Cross into the uncached page and back with opposite field numbers.
+        for i, offset in zip(active, (0xFFC, 0x1FFC, 0x1008), strict=True):
+            indices[i] = offset
+        store = await _uncached_case(
+            dut,
+            insn=(1 << 29) | indexed | (8 << 7) | 0x27,
+            base=0x400000,
+            vl=vl,
+            vlmul=2,
+            mask=mask,
+            eew_log2=2,
+            indices=indices,
+            ieew_log2=2,
+            translate=1,
+            page_map=pages,
+            store=1,
+            store_vregs={
+                r: sum((r * 256 + i) << (32 * i) for i in range(per)) for r in (11, 15)
+            },
+            reset_head=False,
+            port_ready_mod=7,
+        )
+        assert store["freed"] and store["exc"] is None and not store["dirty"]
+        assert [r for r in store["vrf_reads"] if r >= 16] == [19]
+        assert store["walks"] == [0x401] * 3
+        assert store["grant_stalls"] > 0
+        assert [e for e in store["events"] if e in ("desc", "unc")] == [
+            "desc",
+            "unc",
+            "unc",
+            "desc",
+            "unc",
+            "unc",
+        ]
+        assert [
+            (d["first"], d["vd"], d["ppn0"], d["off"]) for d in store["cached_descs"]
+        ] == [(first, 8, 0x83000, 0xFFC), (first + 2, 12, 0x83200, 0)]
+        assert [
+            (b["addr"], b["wstrb"], b["wdata"], b["pbmt"]) for b in store["unc_beats"]
+        ] == [
+            (addr, strobe, (r * 256 + lane) * 0x100000001, int(pbmt != 0))
+            for addr, strobe, r, lane in (
+                (0x18000, 0x0F, 15, 0),
+                (0x18FFC, 0xF0, 11, 2),
+                (0x18008, 0x0F, 11, per - 1),
+                (0x1800C, 0xF0, 15, per - 1),
+            )
+        ]
+
+
+@cocotb.test()
+async def test_split_store_evicts_retained_second_page(dut: Any) -> None:
+    """Keep the second page's own store rights when the first page evicts it."""
+    for writable in (1, 0):
+        pages = {0x401: {"ppn": 0x83123, "perm_w": writable}}
+        for vpn in range(0x401, 0x405):
+            warm = await _uncached_case(
+                dut,
+                reset_head=vpn == 0x401,
+                insn=VLE32,
+                base=vpn << 12,
+                vl=4,
+                eew_log2=2,
+                store=0,
+                translate=1,
+                page_map=pages,
+            )
+            assert warm["walks"] == [vpn] and warm["exc"] is None
+        assert _reuse_entries(dut)[0] == (0x401, 0x83123, 1 + 2 * writable)
+
+        # The page-0 walk wraps the replacement pointer. The page-1
+        # snapshot must survive with exactly the rights the load saved.
+        span = await _uncached_case(
+            dut,
+            reset_head=False,
+            insn=VSE32,
+            base=0x400FF8,
+            vl=4,
+            eew_log2=2,
+            store=1,
+            translate=1,
+            page_map=pages,
+            older_until=40,
+        )
+        assert not span["unc_beats"]
+        assert len(span["cached_descs"]) == 1
+        desc = span["cached_descs"][0]
+        assert (desc["ppn0"], desc["off"], desc["first"]) == (0x83400, 0xFF8, 0)
+        if writable:
+            assert span["walks"] == [0x400] and span["exc"] is None
+            assert desc["last"] == 3 and span["desc_ppn1"] == [0x83123]
+            assert _reuse_entries(dut)[0] == (0x400, 0x83400, 3)
+            continue
+
+        assert span["walks"] == [0x400, 0x401]
+        assert desc["last"] == 1 and span["exc"] == (15, 0x401000, 1, 2)
+        assert not any(_reuse_entries(dut))
+
+        # Remap the faulting page to IO in low BRAM and resume at element 2.
+        put(dut, head_is_vmem=0, tlb_invalidate=1, flush_all=1)
+        await edge(dut)
+        put(dut, tlb_invalidate=0, flush_all=0)
+        resumed = await _uncached_case(
+            dut,
+            reset_head=False,
+            insn=VSE32,
+            base=0x400FF8,
+            vl=4,
+            vstart=2,
+            eew_log2=2,
+            store=1,
+            translate=1,
+            page_map={0x401: {"ppn": 0x18, "pbmt": 2}},
+            port_ready_mod=5,
+            store_vregs={8: 0xAABBCCDD_11223344_00000000_00000000},
+        )
+        assert resumed["exc"] is None and not resumed["cached_descs"]
+        assert set(resumed["walks"]) == {0x401} and not any(_reuse_entries(dut))
+        beats = resumed["unc_beats"]
+        assert [(b["addr"], b["wstrb"], b["pbmt"]) for b in beats] == [
+            (0x18000, 0x0F, 1),
+            (0x18004, 0xF0, 1),
+        ]
+        assert beats[0]["wdata"] & 0xFFFFFFFF == 0x11223344
+        assert beats[1]["wdata"] >> 32 == 0xAABBCCDD
+
+
+@cocotb.test()
+async def test_retained_clear(dut: Any) -> None:
+    """A one-cycle change between commands cannot resurrect the old frame."""
+    for signal, value in (
+        ("tlb_invalidate", 1),
+        ("translate", 0),
+        ("eff_priv_u", 1),
+        ("mxr", 1),
+        ("sum", 1),
+        ("pm_mode", 2),
+        ("pm_mode", 3),
+        ("flush_all", 1),
+        ("rst", 1),
+        ("fatal_stop", 1),
+        ("vmu_fatal", 1),
+    ):
+        await _retained_span(dut, reset=True)
+        assert _reuse_entries(dut)[0] == (0x400, 0x83000, 3)
+        put(dut, head_is_vmem=0, **{signal: value})
+        await edge(dut)
+        assert not any(_reuse_entries(dut)), signal
+        put(dut, **{signal: int(signal == "translate")})
+        if signal in ("fatal_stop", "vmu_fatal"):
+            continue
+        for _ in range(3):
+            await edge(dut)
+        remap = await _retained_span(dut, frame=0x83100)
+        assert remap["walks"] == [0x400], signal
+        assert [d["ppn0"] for d in remap["cached_descs"]] == [0x83100], signal
+    put(dut, rst=1)
+    await edge(dut)
+
+
+@cocotb.test()
+async def test_retained_attributes_and_trim(dut: Any) -> None:
+    """Only normal cached slices survive. A suppressed first-fault trap drops them."""
+    for level, ppn, frame in (
+        (0, 0x83123, 0x83123),
+        (1, 0x83200, 0x83200),
+        (2, 0x80000, 0x80400),
+    ):
+        for reset in (True, False):
+            span = await _retained_span(
+                dut, reset=reset, frame=ppn, rights={"level": level}
+            )
+            assert span["walks"] == ([0x400] if reset else [])
+            assert [d["ppn0"] for d in span["cached_descs"]] == [frame]
+    for pbmt, frame in ((0, 0x00010), (1, ALIAS_PPN), (2, ALIAS_PPN)):
+        for reset in (True, False):
+            unc = await _retained_span(
+                dut, reset=reset, frame=frame, rights={"pbmt": pbmt}
+            )
+            assert unc["unc_beats"] and unc["walks"] and not any(_reuse_entries(dut))
+    for fault in (2, 3):
+        # A published fault drops earlier translations as well.
+        await _retained_span(dut, reset=True, address=0x401100)
+        assert _reuse_entries(dut)[0] == (0x401, 0x83401, 3)
+        bad = await _retained_span(dut, rights={"fault_kind": fault})
+        assert bad["walks"] == [0x400]
+        assert bad["exc"] is not None and not any(_reuse_entries(dut))
+    first = await _retained_span(dut, reset=True)
+    assert first["walks"] == [0x400]
+    trim = await _uncached_case(
+        dut,
+        reset_head=False,
+        insn=VLE32FF,
+        base=0x400FF8,
+        vl=4,
+        eew_log2=2,
+        store=0,
+        translate=1,
+        page_map={0x401: {"fault_kind": 2}},
+    )
+    assert trim["walks"] == [0x401]
+    assert trim["vl_trim"] == 2 and trim["exc"] is None
+    assert not any(_reuse_entries(dut))

@@ -1,8 +1,16 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_scalar_insert_vstart_insert_fp_cover]": {
-    "seconds": 60.72,
-    "source": "local-fp-area-b5b259d6c5f2",
     "memory_peak_bytes": 645346100,
-    "memory_source": "ci-50897768355"
+    "memory_source": "ci-50897768355",
+    "observations": [
+      {
+        "seconds": 60.694,
+        "source": "local-vector-scalar-insert",
+        "memory_peak_bytes": 314359808,
+        "memory_source": "local-vector-scalar-insert"
+      }
+    ],
+    "seconds": 60.72,
+    "source": "local-fp-area-b5b259d6c5f2"
   }
 }

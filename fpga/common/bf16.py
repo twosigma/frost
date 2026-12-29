@@ -25,10 +25,15 @@ SWITCHES = (
     "FROST_VECTOR_ZVFH",
 )
 EXTENSIONS = ("zfbfmin", "zvfbfmin", "zvfbfwma")
-# Only non-rolling profiles qualify for device-tree publication.
+# Read-ahead requires the vector minimum and VLEN 256 or 512. Profile checks
+# the width before a build can select one of these profiles.
 QUALIFIED: frozenset[tuple[str, bool, bool]] = frozenset(
-    (row, False, half)
-    for row in ("000", "100", "010", "110", "111")
+    (row, rolling, half)
+    for rolling, rows in (
+        (False, ("000", "100", "010", "110", "111")),
+        (True, ("010", "110", "111")),
+    )
+    for row in rows
     for half in (False, True)
 )
 
@@ -41,15 +46,20 @@ class Profile:
     vector: bool = True
     rolling: bool = False
     half: bool = True
+    vlen: int = 256
 
     def __post_init__(self) -> None:
-        """Reject configurations without the required operands or transports."""
+        """Check extension dependencies and the width required for read-ahead."""
+        if self.rolling and self.vlen not in (256, 512):
+            raise ValueError("FROST_VECTOR_BF16_ROLLING=1 requires VLEN 256 or 512")
         if self.row not in ("000", "100", "010", "110", "111"):
             raise ValueError("Zvfbfwma needs both BF16 minimum extensions")
         if self.row[1] == "1" and not self.vector:
             raise ValueError("Zvfbfmin needs VECTOR")
         if self.rolling and self.row[1] != "1":
             raise ValueError("rolling needs Zvfbfmin")
+        if self.vector and self.vlen not in (128, 256, 512):
+            raise ValueError("vector VLEN must be 128, 256 or 512")
 
     @classmethod
     def from_env(
@@ -61,8 +71,8 @@ class Profile:
         if any(b not in ("0", "1") for b in bits):
             raise ValueError("BF16 and Zvfh switches must be 0 or 1")
         if "FROST_VECTOR_BF16_ROLLING" not in env:
-            bits[3] = bits[1] if vector and vlen == 256 else "0"
-        return cls("".join(bits[:3]), vector, bits[3] == "1", bits[4] == "1")
+            bits[3] = bits[1] if vector and vlen in (256, 512) else "0"
+        return cls("".join(bits[:3]), vector, bits[3] == "1", bits[4] == "1", vlen)
 
     @property
     def defines(self) -> tuple[str, ...]:
@@ -106,9 +116,11 @@ class Profile:
 
     @property
     def spike(self) -> str:
-        """Select the reference ISA for the scalar or VLEN 256 probes."""
+        """Select the reference ISA for the profile's register length."""
         isa = "rv64gcv" if self.vector else "rv64gc"
         isa += "_zfa_zfhmin"
         if self.vector:
-            isa += "_zve64d_zvfhmin" + ("_zvfh" if self.half else "") + "_zvl256b"
+            isa += (
+                "_zve64d_zvfhmin" + ("_zvfh" if self.half else "") + f"_zvl{self.vlen}b"
+            )
         return "_".join((isa, *self.enabled))

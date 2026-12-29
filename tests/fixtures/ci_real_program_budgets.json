@@ -42,6 +42,7 @@
       "cf_ext_test": 9,
       "clint_test": 7,
       "coremark": 393,
+      "coremark_ddr_stack": 620,
       "coremark_link1": 514,
       "coremark_pro_cjpeg": 726,
       "coremark_pro_core": 3083,
@@ -53,6 +54,7 @@
       "coremark_pro_sha": 256,
       "coremark_pro_zip": 416,
       "coremark_profile": 620,
+      "coremark_sv39": 620,
       "csr_rmw_test": 233,
       "csr_test": 253,
       "csr_test_link1": 100,
@@ -121,6 +123,7 @@
       "ifread_test": 36,
       "ifread_test_equal_lines": 269,
       "ifread_test_l1i32": 37,
+      "ifread_test_l1i64": 716,
       "imsic_aplic_coexist_test": 13,
       "imsic_collision_test": 12,
       "imsic_csr_test": 805,
@@ -137,6 +140,7 @@
       "l1i_set_test": 534,
       "l1i_set_test_l1i32": 564,
       "l1i_set_test_l1i32_hw_sweep": 762,
+      "l1i_set_test_l1i64_hw_sweep": 881,
       "l2_capacity_chase_capacity": 2196,
       "l2_capacity_chase_smoke": 680,
       "l2_prefetch_bus_error_test": 60,
@@ -167,8 +171,8 @@
       "node_reuse_test": 2528,
       "ns16550_irq_console_test": 13,
       "ns16550_test": 41,
-      "odd_halfword_pred_test": 460,
-      "odd_halfword_pred_test_fetch_fuzz": 180,
+      "odd_halfword_pred_test": 537,
+      "odd_halfword_pred_test_fetch_fuzz": 527,
       "opensbi_reset_cold": 2154,
       "opensbi_reset_warm": 1808,
       "opensbi_smoke": 9972,
@@ -199,8 +203,8 @@
       "restore_window_stress": 679,
       "rv64_amo_test": 9,
       "rv64_smoke": 8,
-      "rvfi_memory": 300,
-      "rvfi_memory_l1i32": 300,
+      "rvfi_memory": 607,
+      "rvfi_memory_l1i32": 611,
       "satp_drain_test": 16,
       "served_window_resteer_fetch_fuzz": 744,
       "slot2_fault_test": 85,
@@ -208,6 +212,7 @@
       "smc_fencei_test": 83,
       "smc_fencei_test_equal_lines": 82,
       "smc_fencei_test_l1i32": 269,
+      "smc_fencei_test_l1i64": 269,
       "smc_predict_test": 24,
       "smc_stale_test": 4661,
       "smc_torture": 387,
@@ -227,7 +232,6 @@
       "svnapot_test_assert": 642,
       "svpbmt_bus_error": 60,
       "svpbmt_cmo_test": 636,
-      "svpbmt_cmo_test_inval_flush": 1109,
       "svpbmt_test": 1596,
       "svpbmt_test_2g": 334,
       "svpbmt_test_assert": 1597,
@@ -244,7 +248,7 @@
       "vec_crypto_exec_test_v128": 833,
       "vec_crypto_exec_test_v256": 48,
       "vec_debug_partial": 1400,
-      "vec_device_shield_test_v256": 80,
+      "vec_device_shield_test_v256": 157,
       "vec_dot4_disabled_v256": 544,
       "vec_dot4_v256": 1246,
       "vec_ff_test_v256": 187,
@@ -254,7 +258,7 @@
       "vec_mem_reserved_forms_test_v256": 1800,
       "vec_mem_source_eew_test_v256": 187,
       "vec_mem_test_v256": 651,
-      "vec_order_test_v256": 1037,
+      "vec_order_test_v256": 1269,
       "vec_page_reuse_test_v256": 570,
       "vec_ptw_bus_error_test_v256": 120,
       "vec_perf_bench_shapes_v128": 2700,
@@ -1643,7 +1647,12 @@
       "vec_string_dispatch_386_511_v512": 390,
       "vec_string_dispatch_512_513_v128": 720,
       "vec_string_dispatch_512_513_v256": 720,
-      "vec_string_dispatch_512_513_v512": 720
+      "vec_string_dispatch_512_513_v512": 720,
+      "vec_bf16_test_absent_v256": 6497,
+      "split_fetch_stall_test": 900,
+      "vec_tile_lsu_test_v128": 1886,
+      "vec_tile_lsu_test_v256": 4384,
+      "vec_mem_reserved_forms_test_zvvm_tile_v256": 4350
     },
     "ddr": {
       "ad_fault_test": 67,
@@ -1730,6 +1739,7 @@
       "ifread_test": 26,
       "ifread_test_equal_lines": 384,
       "ifread_test_l1i32": 22,
+      "ifread_test_l1i64": 622,
       "imsic_aplic_coexist_test": 14,
       "imsic_collision_test": 14,
       "imsic_csr_test": 968,
@@ -1744,6 +1754,7 @@
       "l1i_set_test": 309,
       "l1i_set_test_l1i32": 259,
       "l1i_set_test_l1i32_hw_sweep": 473,
+      "l1i_set_test_l1i64_hw_sweep": 473,
       "l2_capacity_chase_capacity": 393,
       "l2_capacity_chase_smoke": 229,
       "l2_prefetch_bus_error_test": 60,
@@ -1773,7 +1784,7 @@
       "node_reuse_test": 1448,
       "ns16550_irq_console_test": 12,
       "ns16550_test": 29,
-      "odd_halfword_pred_test": 120,
+      "odd_halfword_pred_test": 394,
       "packet_parser": 79,
       "pause_test": 246,
       "pd_itt_slot2": 88,
@@ -1805,6 +1816,7 @@
       "smc_fencei_test": 56,
       "smc_fencei_test_equal_lines": 63,
       "smc_fencei_test_l1i32": 268,
+      "smc_fencei_test_l1i64": 268,
       "smc_predict_test": 18,
       "smc_stale_test": 2031,
       "smc_torture": 237,
@@ -1824,7 +1836,6 @@
       "svnapot_test_assert": 217,
       "svpbmt_bus_error": 49,
       "svpbmt_cmo_test": 227,
-      "svpbmt_cmo_test_inval_flush": 497,
       "svpbmt_test": 1071,
       "svpbmt_test_2g": 798,
       "svpbmt_test_assert": 1071,
@@ -1849,7 +1860,7 @@
       "vec_mem_reserved_forms_test_v256": 800,
       "vec_mem_source_eew_test_v256": 87,
       "vec_mem_test_v256": 251,
-      "vec_order_test_v256": 307,
+      "vec_order_test_v256": 591,
       "vec_page_reuse_test_v256": 430,
       "vec_ptw_bus_error_test_v256": 120,
       "vec_segment_test_v256": 660,
@@ -1889,12 +1900,16 @@
       "vec_crypto_irq_test_v128_sha512": 1405,
       "vec_crypto_irq_test_v128_aes_sha256": 1278,
       "vec_crypto_irq_test_v256_sha512": 797,
-      "vec_crypto_irq_test_v256_aes_sha256": 1351
+      "vec_crypto_irq_test_v256_aes_sha256": 1351,
+      "vec_bf16_test_absent_v256": 547,
+      "vec_tile_lsu_test_v128": 553,
+      "vec_tile_lsu_test_v256": 735,
+      "vec_mem_reserved_forms_test_zvvm_tile_v256": 2531
     }
   },
   "job_overhead_seconds": {
     "bram": {
-      "32 KiB L1I": 253,
+      "32 and 64 KiB L1I": 343,
       "AMO and timer torture": 230,
       "C library and RTOS": 118,
       "CPU and fetch": 119,
@@ -1962,10 +1977,11 @@
       "Zicboz": 221,
       "Zicboz clearing benchmark": 110,
       "Zicboz eviction": 136,
-      "Zicboz large cache": 129
+      "Zicboz large cache": 129,
+      "Vector programs, BF16": 142
     },
     "ddr": {
-      "32 KiB L1I": 198,
+      "32 and 64 KiB L1I": 288,
       "AMO and timer torture": 240,
       "C library and RTOS": 106,
       "CPU and fetch": 171,
@@ -1998,7 +2014,8 @@
       "Vector programs, CSR ordering": 150,
       "Vector programs, memory and strides": 150,
       "Zicboz": 152,
-      "Zicboz eviction": 136
+      "Zicboz eviction": 136,
+      "Vector programs, BF16": 150
     }
   },
   "capped_plan_seconds": {
@@ -2008,6 +2025,42 @@
     }
   },
   "local_measurements": [
+    {
+      "base_commit": "360c5e795dacd2e039711ca7ebac90969ecf2d3e",
+      "description": "Clean VLEN 256 model builds and program runs with randomized startup and memory service using seeds order-256-bram-2 and order-256-ddr-3. The BRAM run includes line and branch coverage and two boots. The DDR run uses one boot without coverage.",
+      "program": "vec_order_test_v256",
+      "measured_seconds": {
+        "bram": 576.495,
+        "ddr": 268.277
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "877d16490d7e9cc08b132dc4f885c114ffd21255",
+      "test_source_sha256": {
+        "sw/apps/coremark/core_portme.c": "0c962893ff2ceb80402cfff82dbd248a0d7261a0be43245e76f292542f61afce",
+        "sw/apps/coremark/sv39.c": "7a0b93bd371cb222fdd59cb9136fb45c8cc8c8e1f57dce63ca80aaacdca0e466"
+      },
+      "description": "One iteration with code, data and stack in cached DDR on the BRAM axis, including the simulator build. Startup and DDR seed 2626. Each allowance covers the measured call plus up to 152 seconds of build time where the model is shared.",
+      "program": "coremark_ddr_stack",
+      "measured_seconds": {
+        "bram": 259.13
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "877d16490d7e9cc08b132dc4f885c114ffd21255",
+      "test_source_sha256": {
+        "sw/apps/coremark/core_portme.c": "0c962893ff2ceb80402cfff82dbd248a0d7261a0be43245e76f292542f61afce",
+        "sw/apps/coremark/sv39.c": "7a0b93bd371cb222fdd59cb9136fb45c8cc8c8e1f57dce63ca80aaacdca0e466"
+      },
+      "description": "One iteration with code, data and stack in cached DDR on the BRAM axis, using the same simulator. Startup and DDR seed 2626. Each allowance covers the measured call plus up to 152 seconds of build time where the model is shared.",
+      "program": "coremark_sv39",
+      "measured_seconds": {
+        "bram": 123.34
+      },
+      "allowance_multiplier": 2.2
+    },
     {
       "commit": "0c1bdd1c5fdc219d615b359d422b4ad46c7e9ae7",
       "test_source_sha256": {
@@ -2399,6 +2452,233 @@
         "bram": 278009
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "fd5606d16c6e43b27d146ecaf52890a50ef07f28",
+      "test_source_sha256": {
+        "sw/apps/vec_device_shield_test/main.c": "ced7f3413bdd3fe67719c0611e56170d00cd3c0debd7f183d1e7009666d520eb"
+      },
+      "description": "Complete pytest call with a shared simulator import, BRAM line and branch coverage, coverage off in DDR, and seed device-shield-308. The startup sweep is charged separately.",
+      "program": "vec_device_shield_test_v256",
+      "measured_seconds": {
+        "bram": 71.13,
+        "ddr": 20.33
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "fd5606d16c6e43b27d146ecaf52890a50ef07f28",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "program": "vec_bf16_test_absent_v256",
+      "test_source_sha256": {
+        "sw/apps/vec_bf16_test/main.c": "c16fa1c6892b3d664214cc62d9a3316ba3e718e8246e1d4ed1cc10ccc1373e50"
+      },
+      "description": "Default VLEN 256 BF16 with no ISA overrides. Clean full-core builds and runs with the BRAM coverage and DDR settings. Build and run with eight compiler jobs, one simulation thread and seed 2173. BRAM uses line, branch and user coverage and boots twice. DDR boots once. Each peak covers the whole container and cycles count the longest boot.",
+      "measured_seconds": {
+        "bram": 2952.82,
+        "ddr": 248.19
+      },
+      "clean_peak_bytes": {
+        "bram": 3540525056,
+        "ddr": 2330488832
+      },
+      "measured_cycles": {
+        "bram": 1381199,
+        "ddr": 158213
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "84386c40dceb0c62bdddc8d2888d3fdf8db8b8fe",
+      "description": "Total CPU seconds per complete call including the clean build for each tier. Two BRAM boots and one DDR boot with the hardware reset sweep. Retain at least the corresponding 32 KiB allowance.",
+      "program": "ifread_test_l1i64",
+      "measured_seconds": {
+        "bram": 325.12,
+        "ddr": 282.43
+      },
+      "container_memory_peak_bytes": {
+        "bram": 1676058624,
+        "ddr": 1676005376
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "84386c40dceb0c62bdddc8d2888d3fdf8db8b8fe",
+      "description": "Total CPU seconds per complete call using the verified executable built for ifread_test_l1i64. Two BRAM boots and one DDR boot with the hardware reset sweep. Retain at least the corresponding 32 KiB allowance.",
+      "program": "smc_fencei_test_l1i64",
+      "measured_seconds": {
+        "bram": 53.44,
+        "ddr": 30.58
+      },
+      "container_memory_peak_bytes": {
+        "bram": 401584128,
+        "ddr": 386318336
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "84386c40dceb0c62bdddc8d2888d3fdf8db8b8fe",
+      "description": "Total CPU seconds per complete call using the verified executable built for ifread_test_l1i64. Two BRAM boots and one DDR boot with the hardware reset sweep. Retain at least the corresponding 32 KiB allowance.",
+      "program": "l1i_set_test_l1i64_hw_sweep",
+      "measured_seconds": {
+        "bram": 400.42,
+        "ddr": 144.16
+      },
+      "container_memory_peak_bytes": {
+        "bram": 386617344,
+        "ddr": 400957440
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "5b93165c4dc51b46a7ab1615fa5bd4204dd3d9ef",
+      "test_source_sha256": {
+        "verif/cocotb_tests/test_rvfi_memory.py": "ce46934c486fb59f99e1777098f9a2272cd13c5115c95bf444cacdb1ca72269b"
+      },
+      "description": "Cold build with eight compiler jobs, one DDR CLINT boot, JTAG patches through an NC page and a program buffer byte update. The BRAM job uses the DDR model.",
+      "program": "rvfi_memory",
+      "measured_seconds": {
+        "bram": 275.625
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "5b93165c4dc51b46a7ab1615fa5bd4204dd3d9ef",
+      "test_source_sha256": {
+        "verif/cocotb_tests/test_rvfi_memory.py": "ce46934c486fb59f99e1777098f9a2272cd13c5115c95bf444cacdb1ca72269b"
+      },
+      "description": "Cold build with eight compiler jobs, one DDR CLINT boot, JTAG patches through an NC page and a program buffer byte update. The BRAM job uses the DDR model.",
+      "program": "rvfi_memory_l1i32",
+      "measured_seconds": {
+        "bram": 270.025
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "6e0c488b8424f376bbfbd389170f30a5b0deb876",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "program": "odd_halfword_pred_test_fetch_fuzz",
+      "test_source_sha256": {
+        "sw/apps/odd_halfword_pred_test/main.c": "1aaaaa474eaf9b94b8914ae6cabef03faa2ae2a591f8e7fdf840c36dc43b9a33",
+        "sw/apps/odd_halfword_pred_test/cases.S": "82412c3d04bd15f25bed3852f39dd99f9233990cab89beccad43544dd85d7c56"
+      },
+      "description": "Elapsed test seconds reported by cocotb across the complete guest runs. The CI job builds the shared simulation models separately. Container peak includes any local build and file cache. Random start seeds use ittage-sv39- followed by the tier, or fuzz for randomized fetch latency.",
+      "measured_seconds": {
+        "bram": 175.99
+      },
+      "boots": {
+        "bram": 2
+      },
+      "container_memory_peak_bytes": {
+        "bram": 1584803840
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "6e0c488b8424f376bbfbd389170f30a5b0deb876",
+      "image_id": "sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78",
+      "program": "odd_halfword_pred_test",
+      "test_source_sha256": {
+        "sw/apps/odd_halfword_pred_test/main.c": "1aaaaa474eaf9b94b8914ae6cabef03faa2ae2a591f8e7fdf840c36dc43b9a33",
+        "sw/apps/odd_halfword_pred_test/cases.S": "82412c3d04bd15f25bed3852f39dd99f9233990cab89beccad43544dd85d7c56"
+      },
+      "description": "Elapsed test seconds reported by cocotb across the complete guest runs. The CI job builds the shared simulation models separately. Container peak includes any local build and file cache. Random start seeds use ittage-sv39- followed by the tier, or fuzz for randomized fetch latency.",
+      "measured_seconds": {
+        "bram": 136.7,
+        "ddr": 82.86
+      },
+      "boots": {
+        "bram": 2,
+        "ddr": 1
+      },
+      "container_memory_peak_bytes": {
+        "bram": 1537290240,
+        "ddr": 1574998016
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "description": "One simulator thread with at least four concurrent workers. Both BRAM boots and the DDR boot include the firmware build and all serial checks.",
+      "program": "vec_tile_lsu_test_v128",
+      "parallel_workers": 4,
+      "measured_seconds": {
+        "bram": 857.12,
+        "ddr": 251.14
+      },
+      "peak_rss_bytes": {
+        "bram": 420098048,
+        "ddr": 421978112
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "description": "One simulator thread with at least four concurrent workers. Both BRAM boots and the DDR boot include the firmware build and all serial checks.",
+      "program": "vec_tile_lsu_test_v256",
+      "parallel_workers": 4,
+      "measured_seconds": {
+        "bram": 1992.31,
+        "ddr": 333.96
+      },
+      "peak_rss_bytes": {
+        "bram": 1670135808,
+        "ddr": 424521728
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "description": "One simulator thread with at least four concurrent workers. Both BRAM boots and the DDR boot include the firmware build and all serial checks.",
+      "program": "vec_mem_reserved_forms_test_zvvm_tile_v256",
+      "parallel_workers": 4,
+      "measured_seconds": {
+        "bram": 1977.18,
+        "ddr": 1150.24
+      },
+      "peak_rss_bytes": {
+        "bram": 1650262016,
+        "ddr": 1643675648
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "6c8652d0c04e4a9f2d05888ce37d65116a61632d",
+      "program": "odd_halfword_pred_test",
+      "test_source_sha256": {
+        "sw/apps/odd_halfword_pred_test/main.c": "4473028b785172b239d36fb17c87fc8583192d4bef0419472e6e311d881ef447",
+        "sw/apps/odd_halfword_pred_test/cases.S": "e3087a52a04d1a393014b225b9f79cda741a500c7dd7858f23c77d2852c33c08"
+      },
+      "description": "Separate branchless and conditional target selection in the same guest. Elapsed cocotb seconds cover all boots with one simulation thread, line and branch coverage and a random start. Peak RSS includes the local build when needed.",
+      "measured_seconds": {
+        "bram": 243.72,
+        "ddr": 178.77
+      },
+      "boots": {
+        "bram": 2,
+        "ddr": 1
+      },
+      "peak_rss_bytes": {
+        "bram": 3574136832,
+        "ddr": 486191104
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "6c8652d0c04e4a9f2d05888ce37d65116a61632d",
+      "program": "odd_halfword_pred_test_fetch_fuzz",
+      "test_source_sha256": {
+        "sw/apps/odd_halfword_pred_test/main.c": "4473028b785172b239d36fb17c87fc8583192d4bef0419472e6e311d881ef447",
+        "sw/apps/odd_halfword_pred_test/cases.S": "e3087a52a04d1a393014b225b9f79cda741a500c7dd7858f23c77d2852c33c08"
+      },
+      "description": "Separate branchless and conditional target selection in the same guest. Elapsed cocotb seconds cover all boots with one simulation thread, line and branch coverage and a random start. Peak RSS includes the local build when needed.",
+      "measured_seconds": {
+        "bram": 239.3
+      },
+      "boots": {
+        "bram": 2
+      },
+      "peak_rss_bytes": {
+        "bram": 3518992384
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "fetch_bram_call_seconds": {
@@ -2434,7 +2714,8 @@
     "Vector programs": "The BRAM row charges 2.2 times each complete local dot run. The enabled case shares the VLEN 256 model. Reserve another 1226 seconds for the serialized coverage build with dot instructions disabled, half the two-build vector crypto allowance, plus 43 seconds for seven startup seeds and three controls.",
     "Memory and cache benchmarks": "Packs lq_stale_slot_probe, cbo_zero_pages, full_line_test and node_reuse_test onto four workers sharing the default coverage-off frost simulator build, with 600 seconds reserved for setup and 69 startup samples per DDR-timing configuration.",
     "CoreMark-PRO / long": "Packs coremark_pro_core, coremark_pro_loops and coremark_pro_nnet onto three workers sharing the default coverage-off frost simulator build, with 600 seconds reserved for setup and submodule fetch; both tiers fit within the default 240-minute job timeout.",
-    "parallel_execution": "Multi-case real-program shards run up to four workers concurrently via tests/ci_parallel.py. Cases not directly measured under 4-worker load are scaled by 1.15x (calibrated from the 0.864x pure-simulation ratio measured on four concurrent Verilator processes in a 4-CPU/15 GiB container). OpenSBI smoke jobs remain single-test shards because cold OpenSBI boot to S-mode main() accounts for 97.0% of total simulation time (744.8s of 767.7s; all eight test sections combined take 22.9s)."
+    "parallel_execution": "Multi-case real-program shards run up to four workers concurrently via tests/ci_parallel.py. Cases not directly measured under 4-worker load are scaled by 1.15x (calibrated from the 0.864x pure-simulation ratio measured on four concurrent Verilator processes in a 4-CPU/15 GiB container). OpenSBI smoke jobs remain single-test shards because cold OpenSBI boot to S-mode main() accounts for 97.0% of total simulation time (744.8s of 767.7s; all eight test sections combined take 22.9s).",
+    "l1i64": "Add 90 seconds for 33 startup samples and three controls at 2.5 seconds each on the additional 64 KiB hardware-sweep build. The three programs share that build."
   },
   "measured_vector_seconds": {
     "vec_perf_bench_v128": 886,
@@ -2475,7 +2756,7 @@
   ],
   "shard_planned_seconds": {
     "bram": {
-      "32 KiB L1I": 1129,
+      "32 and 64 KiB L1I": 1580,
       "AMO and timer torture": 2464,
       "C library and RTOS": 1072,
       "CPU and fetch": 1218,
@@ -2510,20 +2791,20 @@
       "OpenSBI warm reset": 1953,
       "Privilege and MMU": 2318,
       "RVA23 privilege properties": 6695,
-      "Runtime and other": 3416,
+      "Runtime and other": 3633,
       "Runtime benchmarks": 1052,
       "SRAM macros": 1554,
       "Self-modifying code and fence.i": 5659,
       "Store-stream benchmark": 3949,
       "Vector crypto interrupts": 9654,
       "Vector profile checks": 9475,
-      "Vector programs": 4526,
+      "Vector programs": 4549,
       "Vector programs, CSR ordering": 2542,
       "Vector programs, FP software shapes VLEN128": 3200,
       "Vector programs, FP software shapes VLEN256": 3260,
       "Vector programs, utilization": 3500,
       "Vector programs, FP software shapes VLEN512": 3740,
-      "Vector programs, memory and strides": 3040,
+      "Vector programs, memory and strides": 6186,
       "Vector programs, scalar comparisons": 7526,
       "Vector strings 001": 9889,
       "Vector strings 002": 9889,
@@ -2543,10 +2824,11 @@
       "Zicboz": 828,
       "Zicboz clearing benchmark": 6409,
       "Zicboz eviction": 2442,
-      "Zicboz large cache": 5918
+      "Zicboz large cache": 5918,
+      "Vector programs, BF16": 6639
     },
     "ddr": {
-      "32 KiB L1I": 741,
+      "32 and 64 KiB L1I": 1204,
       "AMO and timer torture": 2950,
       "C library and RTOS": 1468,
       "CPU and fetch": 1291,
@@ -2560,7 +2842,7 @@
       "Debug and UART, OpenOCD and GDB": 1485,
       "Debug program buffer": 2310,
       "FP load squash": 302,
-      "Fetch and branch prediction": 792,
+      "Fetch and branch prediction": 871,
       "ISA, NAPOT and pointer masking": 918,
       "Interrupts": 2026,
       "Memory and cache benchmarks": 3918,
@@ -2570,16 +2852,17 @@
       "NIC stress": 851,
       "Privilege and MMU": 2858,
       "RVA23 privilege properties": 6378,
-      "Runtime and other": 1045,
+      "Runtime and other": 851,
       "Runtime benchmarks": 403,
       "Self-modifying code and fence.i": 2496,
       "Store-stream benchmark": 2463,
       "Vector crypto interrupts": 2635,
       "Vector programs": 1369,
       "Vector programs, CSR ordering": 1950,
-      "Vector programs, memory and strides": 2026,
+      "Vector programs, memory and strides": 3164,
       "Zicboz": 699,
-      "Zicboz eviction": 1029
+      "Zicboz eviction": 1029,
+      "Vector programs, BF16": 697
     }
   }
 }

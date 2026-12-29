@@ -36,6 +36,7 @@ from cocotb_tests.instruction_trace import IntegerRegisters, fields
 from cocotb_tests.sim_assertions import enable_simulation_assertions
 from cocotb_tests.test_real_program import (
     _load_imem_predecode_model,
+    check_program_entry,
     hold_nic_without_mac_clocks,
     load_program_images,
     prepare_program_start,
@@ -50,7 +51,9 @@ from cocotb_tests.vcu118_flash import (
     FSBL,
     JEDEC,
     KEEP,
-    MARKER,
+    HEADER_SIZE,
+    SCALAR,
+    VECTOR,
     OPENSBI,
     POISON,
     SLOT,
@@ -61,10 +64,7 @@ from cocotb_tests.vcu118_flash import (
 )
 
 STATUS, BYTE, WORD, PROGRAM = 0x40023004, 0x40023008, 0x4002300C, 0x40023014
-SCRUB = ((OPENSBI, 0x40000), (UBOOT, 0x200000), (DTB, 0x20000))
 STALL = 1 << 20
-SCALAR = 200_000_000
-VECTOR = 162_500_000
 ASYNC_CPU = bool(os.environ.get("FROST_CPU_PERIOD_PS", "").strip())
 SHARED_RESET_RELEASE_PHASES = (3, 2, 1, 0)
 PROGRAMMING_PHASES = frozenset(range(4))
@@ -118,6 +118,9 @@ async def start_flash(
     await ClockCycles(dut.i_clk, 12)
     await wait_for_power_on_reset(dut)
     await FallingEdge(dut.i_clk)
+    if not clocks_running:
+        # This bench supplies its own clocks, also for preloaded SRAM.
+        cocotb.start_soon(check_program_entry(dut))
     if reload_images:
         load_program_images(dut)
     else:
@@ -126,9 +129,12 @@ async def start_flash(
     enable_simulation_assertions()
     # Release reset after the selected SoC edge within the divided-clock period.
     await RisingEdge(dut.i_clk_div4)
+    # Both clocks rise in one time step. Count SoC edges from the next fall,
+    # so a task already waiting for them does not change the phase.
+    await FallingEdge(dut.i_clk)
     if reset_release_phase:
         await ClockCycles(dut.i_clk, reset_release_phase)
-    await FallingEdge(dut.i_clk)
+        await FallingEdge(dut.i_clk)
     dut.i_rst_n.value = 1
     clock = cocotb.start_soon(nor.clock())
     select = cocotb.start_soon(nor.select())
@@ -376,14 +382,22 @@ class Dram:
             return
         mask = int(core.sq_mem_write_byte_en.value)
         data = int(core.sq_mem_write_data.value)
-        if self.probes < 16:
-            # Eight test points then eight restores, including the 1 GiB offset.
-            if self.probes in (7, 15):
-                assert addr == 0xC0000000
+        probes = self.image.params.probes
+        if self.probes < len(probes):
+            probe = probes[self.probes]
+            assert (addr, data) == probe and mask == 0xFF, (
+                f"FSBL probe {self.probes} at clock {cycle}: "
+                f"got {addr:#x} data={data:#x} mask={mask:#x}, "
+                f"expected {probe[0]:#x} data={probe[1]:#x}"
+            )
             self.probes += 1
+            if self.probes == len(probes):
+                cocotb.log.info(
+                    "Checked %d FSBL probe stores at clock %d", self.probes, cycle
+                )
             return
-        if self.region < len(SCRUB):
-            start, size = SCRUB[self.region]
+        if self.region < len(self.image.params.scrub):
+            start, size = self.image.params.scrub[self.region]
             assert (addr, mask, data) == (start + self.offset, 255, 0), (
                 cycle,
                 self.region,
@@ -439,11 +453,11 @@ class Dram:
         pc, cycle = commit["pc"], boot.cycle
         bounds = self.image.bounds_branch
         if pc == bounds.pc:
-            assert self.region == len(SCRUB)
+            assert self.region == len(self.image.params.scrub)
             if self.mode == "bounds":
                 cover(
                     (boot.regs[bounds.rs1], boot.regs[bounds.rs2])
-                    == (SLOT - 32, SLOT - 31),
+                    == (SLOT - HEADER_SIZE, SLOT - HEADER_SIZE + 1),
                     "compare the corrupted length with the OpenSBI capacity",
                 )
                 assert commit["branch_taken"]
@@ -597,8 +611,9 @@ class Dram:
 class Writebacks:
     """Track accepted, single-beat DDR writes through successful B responses."""
 
-    def __init__(self, dut: Any) -> None:
+    def __init__(self, dut: Any, marker: int) -> None:
         """Pair AW and W in order and B by ID."""
+        self.marker = marker
         self.ddr = dut.cpu_and_memory_subsystem.soc.gen_behavioral_ddr.ddr_model
         self.aw: deque[tuple[int, int]] = deque()
         self.w: deque[tuple[int, int]] = deque()
@@ -622,7 +637,7 @@ class Writebacks:
             tag = int(ddr.o_axi_bid.value)
             assert not int(ddr.o_axi_bresp.value)
             addr, mask, data = self.pending[tag].popleft()
-            if addr in (MARKER, OPENSBI) and mask & 15:
+            if addr in (self.marker, OPENSBI) and mask & 15:
                 assert mask & 15 == 15
                 self.saved[addr] = data & 0xFFFFFFFF
                 cocotb.log.info(
@@ -676,12 +691,15 @@ class Boot:
 
     def check_reads(self, count: int) -> None:
         """Require exactly the expected header and payload transactions in order."""
+        self.nor.check_period()
         assert len(self.nor.frames) == count + 3
         assert not self.nor.tx and not self.nor.received and self.dut.o_spi_cs_n.value
         for index, (tx, rx) in enumerate(self.nor.frames[3:]):
             stage, payload = divmod(index, 2)
-            offset = SLOT * stage + 32 * payload
-            size = (len(self.image.payloads[stage]) + 3) & ~3 if payload else 32
+            offset = SLOT * stage + HEADER_SIZE * payload
+            size = (
+                (len(self.image.payloads[stage]) + 3) & ~3 if payload else HEADER_SIZE
+            )
             assert tx == b"\x13" + (FLASH_BASE + offset).to_bytes(4, "big") + bytes(
                 size
             )
@@ -802,8 +820,11 @@ class Boot:
                 cover(len(self.nor.frames) == 4, "three commands and one FSBL header")
                 cover(self.status is not None, "ROM status read")
                 self.nor.check_start(self.hz)
-                cover(self.read_bytes == 8 + 5 + 32 + 5 + 4, "ROM receive responses")
-                cover(len(self.header) == 32, "all ROM header stores")
+                cover(
+                    self.read_bytes == 8 + 5 + HEADER_SIZE + 5 + 4,
+                    "ROM receive responses",
+                )
+                cover(len(self.header) == HEADER_SIZE, "all ROM header stores")
                 assert self.header == self.nor.frames[3][1][5:]
                 assert not self.nor.received
                 assert (
@@ -858,13 +879,14 @@ async def _run(
     nor = SpiNor(dut, image, period)
     total = (
         (1 << 24)
-        + 64 * sum(size for _, size in SCRUB)
-        + 8192 * sum(len(p) + 32 for p in image.payloads)
+        + 64 * sum(size for _, size in image.params.scrub)
+        + 8192 * sum(len(p) + HEADER_SIZE for p in image.payloads)
     )
 
     async def observe_boot() -> None:
         boot = Boot(dut, nor, hz, mode, phase_coverage=phase_coverage)
-        writes = Writebacks(dut)
+        marker = image.params.marker
+        writes = Writebacks(dut, marker)
         restart = 0
         pulse = 0
         edge = RisingEdge(dut.i_clk)
@@ -873,7 +895,7 @@ async def _run(
             if mode == "reboot":
                 writes.sample(cycle)
                 if boot.dram.reset_store:
-                    assert writes.saved == {MARKER: KEEP, OPENSBI: POISON}, writes.saved
+                    assert writes.saved == {marker: KEEP, OPENSBI: POISON}, writes.saved
                 if boot.soc.sysreset_q.value:
                     assert not boot.soc.soc_axi_rst.value and dut.i_rst_n.value
                     if not restart:
@@ -895,7 +917,7 @@ async def _run(
                     continue
                 if restart:
                     assert pulse == 64 and not boot.soc.soc_axi_rst.value
-                    assert writes.saved[MARKER] == KEEP
+                    assert writes.saved[marker] == KEEP
                     if cycle == restart + pulse:
                         cocotb.log.info("SYSRESET released after %d clocks", pulse)
             boot.cycle = cycle
@@ -926,7 +948,7 @@ async def _run(
                     boot.dram.entry and boot.dram.uboot and "PASS\n" in boot.uart,
                     "reloaded firmware and marker",
                 )
-                assert writes.saved[MARKER] == KEEP
+                assert writes.saved[marker] == KEEP
                 cocotb.log.info(
                     "Retained marker and restored entry after reboot at clock %d", cycle
                 )
@@ -952,10 +974,11 @@ async def _run(
 
 
 @cocotb.test()
-@cocotb.parametrize(hz=[SCALAR, VECTOR])
-async def bootrom_spi_first_read(dut: Any, hz: int) -> None:
+@cocotb.parametrize(profile=["scalar", "vector"])
+async def bootrom_spi_first_read(dut: Any, profile: str) -> None:
     """Check SPI framing, ID, all header receives and the first SRAM word."""
-    await _run(dut, build_image(vector=hz == VECTOR), hz, "start")
+    vector = profile == "vector"
+    await _run(dut, build_image(vector=vector), VECTOR if vector else SCALAR, "start")
 
 
 @cocotb.test()

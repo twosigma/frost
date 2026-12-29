@@ -18,8 +18,8 @@
 # (sw.mem, sw.txt) and a DDR image (sw_ddr.mem, sw_ddr.txt) for fpga/load_software.
 #
 # Stage 1a builds OpenSBI and userspace with Buildroot's downloaded toolchain.
-# Stage 1b fetches Debian's kernel and adds the matching FROST NIC module and
-# loader script to the initramfs; Debian's kernel lacks this driver.
+# Stage 1b fetches Debian's kernel and adds the matching FROST NIC and memory
+# error modules and their loader scripts to the initramfs.
 # Stage 2 repacks the images and DTB for FPGA_CPU_CLK_FREQ (timer and UART)
 # FROST_LINUX_BOARD and FROST_LINUX_MEM_SIZE. The loader cleans Stage 2 before each load while
 # reusing the Buildroot build and linux/debian-kernel cache.
@@ -175,9 +175,9 @@ sw64.mem: sw.mem ../../common/make_dword_mem.py
 
 # Stage 1a: build the test initramfs. Buildroot's post-image hook also builds
 # OpenSBI; the firmware rule below checks it on every make.
-# Package-source and inittab prerequisites trigger frost-stress-rebuild;
-# Buildroot does not detect package-source edits itself. check_base_initramfs
-# in debian_kernel.py also rejects frost_stress without the counter token.
+# Rebuild frost-stress when its recipe, sources or inittab change. Buildroot
+# does not detect those edits. check_base_initramfs in debian_kernel.py
+# also rejects frost_stress without the counter token.
 #
 # Pass BR2_EXTERNAL on every call. The saved absolute BR2_EXTERNAL_FROST_PATH
 # still cannot be overridden this way, so reject builds configured through
@@ -186,7 +186,9 @@ sw64.mem: sw.mem ../../common/make_dword_mem.py
 # Reject configurations that build a kernel: their patch directory is absent
 # here. Rerunning defconfig would leave perf and elfutils in target/, since
 # Buildroot does not uninstall deselected packages; these builds need a new tree.
-FROST_STRESS_SRC := $(wildcard $(BR2_EXTERNAL)/package/frost-stress/src/*.c $(BR2_EXTERNAL)/package/frost-stress/src/*.S)
+FROST_STRESS_SRC := $(wildcard $(BR2_EXTERNAL)/package/frost-stress/frost-stress.mk \
+                              $(BR2_EXTERNAL)/package/frost-stress/src/*.c \
+                              $(BR2_EXTERNAL)/package/frost-stress/src/*.S)
 BR2_OVERLAY := $(wildcard $(BOARD_DIR)/rootfs-overlay-mmu/etc/inittab)
 BR2_RECORDED = $(patsubst "%",%,$(shell sed -n \
   's/^BR2_EXTERNAL_FROST_PATH=//p' "$(BR2_OUT)/.config" 2>/dev/null))
@@ -245,11 +247,45 @@ $(DEBIAN_IMAGE):
 	python3 "$(DEBIAN_KERNEL)" fetch
 
 # Stage 1b: the test initramfs with the driver modules for Debian's kernel, and
-# the init scripts that insmod them, appended. The drivers' sources are
-# prerequisites so an edited driver is rebuilt into its module.
+# the init scripts that insmod them, appended. The drivers' sources and the
+# prebuilt-module override stamp are prerequisites so edits or module override
+# changes rebuild the composed initramfs. Read overrides from the shell
+# environment (matching debian_kernel.py) and redirect into sha256sum so literal
+# names like '-' or 'a$b.ko' are hashed directly without pipeline status masking.
+.initrd-modules.stamp: FORCE_INITRD_MODULES
+	@set -e; \
+	test ! -d "$@"; \
+	tmp=$$(umask 077 && mktemp -- "$@.XXXXXX"); \
+	trap 'rm -f -- "$$tmp"' EXIT; \
+	trap 'exit 1' HUP INT QUIT TERM; \
+	for var in FROST_NET10G_MODULE FROST_MEMERR_MODULE; do \
+	    case "$$var" in \
+	        FROST_NET10G_MODULE) val=$$FROST_NET10G_MODULE ;; \
+	        FROST_MEMERR_MODULE) val=$$FROST_MEMERR_MODULE ;; \
+	    esac; \
+	    if [ -n "$$val" ]; then \
+	        if [ ! -f "$$val" ] || [ ! -r "$$val" ]; then \
+	            printf 'ERROR: %s=%s is not a readable file\n' "$$var" "$$val" >&2; \
+	            exit 1; \
+	        fi; \
+	        digest=$$(sha256sum < "$$val") || exit 1; \
+	        digest=$${digest%% *}; \
+	        printf '%s=prebuilt:%s:%s\n' "$$var" "$$digest" "$$val" >> "$$tmp"; \
+	    else \
+	        printf '%s=default\n' "$$var" >> "$$tmp"; \
+	    fi; \
+	done; \
+	if ! cmp -s -- "$$tmp" "$@"; then \
+	    chmod "$$(printf '%03o' $$((0666 & ~0$$(umask))))" -- "$$tmp"; \
+	    mv -f -- "$$tmp" "$@"; \
+	fi
+
+.PHONY: FORCE_INITRD_MODULES
+FORCE_INITRD_MODULES:
+
 $(INITRD_IMG): $(BR2_INITRD) $(DEBIAN_KERNEL) $(DRIVER_DIR)/frost_net10g.c \
     $(DRIVER_DIR)/Makefile $(MEMERR_DIR)/frost_memerr.c $(MEMERR_DIR)/Makefile \
-    | $(DEBIAN_IMAGE)
+    .initrd-modules.stamp | $(DEBIAN_IMAGE)
 	python3 "$(DEBIAN_KERNEL)" $(MODULE_CROSS) initramfs \
 	  --base "$(BR2_INITRD)" --out "$@"
 
@@ -260,10 +296,21 @@ rootfs.uimg: $(INITRD_IMG)
 # Record the selected packing settings and paths. The pack rule tracks input
 # file timestamps through its prerequisites.
 ENV_STATE = $(if $(filter undefined,$(origin $(1))),unset,set:$($(1)))
+MATRIX_PROFILE := $(foreach k,STATE TILE INT BF16,$(k)=$(call ENV_STATE,FROST_VECTOR_ZVVM_$(k))) discovery=$(call ENV_STATE,FROST_LINUX_ZVVM)
 BF16_PROFILE := zfbfmin=$(call ENV_STATE,FROST_ZFBFMIN) zvfbfmin=$(call ENV_STATE,FROST_VECTOR_ZVFBFMIN) zvfbfwma=$(call ENV_STATE,FROST_VECTOR_ZVFBFWMA) bf16_rolling=$(call ENV_STATE,FROST_VECTOR_BF16_ROLLING) zvfh=$(call ENV_STATE,FROST_VECTOR_ZVFH)
+PACK_CONFIG = $(PAYLOAD) $(PACK_ARGS) $(SHIM_PREFIX) $(BF16_PROFILE) $(MATRIX_PROFILE) dot4=$(call ENV_STATE,FROST_VECTOR_DOT4) shim_march=$(call ENV_STATE,FROST_SHIM_MARCH) shim_mabi=$(call ENV_STATE,FROST_SHIM_MABI)
+# Write inside the recipe so make -n leaves the previous stamp and scratch alone.
 .pack-config.stamp: FORCE_PACK_CONFIG
-	$(file >$@.tmp,$(PAYLOAD) $(PACK_ARGS) $(SHIM_PREFIX) $(BF16_PROFILE) dot4=$(call ENV_STATE,FROST_VECTOR_DOT4) shim_march=$(call ENV_STATE,FROST_SHIM_MARCH) shim_mabi=$(call ENV_STATE,FROST_SHIM_MABI))
-	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
+	@set -e; \
+	test ! -d "$@"; \
+	tmp=$$(umask 077 && mktemp -- "$@.XXXXXX"); \
+	trap 'rm -f -- "$$tmp"' EXIT; \
+	trap 'exit 1' HUP INT QUIT TERM; \
+	printf '%s\n' '$(subst ','"'"',$(PACK_CONFIG))' > "$$tmp"; \
+	if ! cmp -s -- "$$tmp" "$@"; then \
+	    chmod "$$(printf '%03o' $$((0666 & ~0$$(umask))))" -- "$$tmp"; \
+	    mv -f -- "$$tmp" "$@"; \
+	fi
 
 .PHONY: FORCE_PACK_CONFIG
 FORCE_PACK_CONFIG:
@@ -274,8 +321,9 @@ FORCE_PACK_CONFIG:
 # not start a second run for another of them.
 sw_ddr.mem sw.mem sw_ddr.txt sw.txt &: $(PAYLOAD) $(PACK_INITRD) $(FW_JUMP) \
     $(FROST_LINUX_DTB) $(BOARD_DIR)/frost_boot_image.py \
-    $(wildcard $(FROST_ROOT)/fpga/common/vcu118_metadata.py) \
-    $(wildcard $(FROST_ROOT)/fpga/common/bf16.py) .pack-config.stamp
+    $(wildcard $(FROST_ROOT)/fpga/common/vcu118_metadata.py \
+        $(FROST_ROOT)/fpga/common/vcu118_vector_cpu_clock_hz.txt) \
+    $(wildcard $(FROST_ROOT)/fpga/common/bf16.py $(FROST_ROOT)/fpga/common/zvvm.py) .pack-config.stamp
 	$(SHIM_CROSS) \
 	  python3 "$(BOARD_DIR)/frost_boot_image.py" \
 	    --firmware "$(FW_JUMP)" --payload "$(PAYLOAD)" $(PACK_ARGS) \
@@ -284,7 +332,8 @@ sw_ddr.mem sw.mem sw_ddr.txt sw.txt &: $(PAYLOAD) $(PACK_INITRD) $(FW_JUMP) \
 # Clean the board images and composed initramfs before each load. Keep the
 # Buildroot build and Debian kernel cache for repacking on another board.
 clean:
-	rm -f .pack-config.stamp .pack-config.stamp.tmp sw.mem sw64.mem sw.txt sw_ddr.mem sw_ddr.txt rootfs.cpio rootfs.uimg \
+	rm -f .pack-config.stamp .pack-config.stamp.tmp .initrd-modules.stamp \
+	      sw.mem sw64.mem sw.txt sw_ddr.mem sw_ddr.txt rootfs.cpio rootfs.uimg \
 	      shim.elf shim.bin frost_boot_shim.S \
 	      frost.dts frost.dtb
 

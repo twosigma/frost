@@ -13,6 +13,7 @@ error_wait_cover control
 route: mode cover
 control: mode cover
 overwrite_program_bmc: mode bmc
+overwrite_program_bmc: aigsmt boolector
 program: depth 36
 route_long_bmc: mode bmc
 route_long_bmc: aigsmt boolector
@@ -22,25 +23,29 @@ route_long_bmc: depth 24
 wide_byte_cover: depth 15
 denied_cover: depth 18
 error_wait_cover: depth 18
-~route_long_bmc: timeout 600
+route: timeout 600
+control: timeout 600
+overwrite_program_bmc: timeout 840
 route_long_bmc: timeout 2400
 
 [engines]
-~route_long_bmc: smtbmc boolector
+route: smtbmc boolector
+control: smtbmc boolector
+overwrite_program_bmc: abc bmc3
 route_long_bmc: abc bmc3
 
 [script]
-# Match route_bmc, route_v512_bmc, ctx_grant_bmc and err_bmc. Do not
+# Match route_bmc, route_v512_bmc, ctx_fast_bmc and err_fast_bmc. Do not
 # activate VEC_VMU_CTX_COVER's all-zero data or eager service assumptions.
-byte_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_DATA_WITNESS -DVEC_VMU_ROUTE_PROOF riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
-wide_byte_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_DATA_WITNESS -DVEC_VMU_ROUTE_PROOF -GVLEN=512 -GNCMD=2 riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
-denied_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_DATA_WITNESS -DVEC_VMU_CTX_FREE_GRANT riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
+byte_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -GEARLY_LOAD=0 -GFAST_TURN=0 -GSTRIDE_SPAN=0 -DVEC_VMU_DATA_WITNESS -DVEC_VMU_ROUTE_PROOF riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
+wide_byte_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -GEARLY_LOAD=0 -GFAST_TURN=0 -GSTRIDE_SPAN=0 -DVEC_VMU_DATA_WITNESS -DVEC_VMU_ROUTE_PROOF -GVLEN=512 -GNCMD=2 riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
+denied_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_CTX_COMPLETION -DVEC_VMU_DATA_WITNESS -DVEC_VMU_CTX_FREE_GRANT riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
 overwrite_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_DATA_WITNESS -DVEC_VMU_OVERWRITE_WITNESS -DVEC_VMU_ROUTE_PROOF riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
 overwrite_long_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_DATA_WITNESS -DVEC_VMU_OVERWRITE_WITNESS -DVEC_VMU_LONG_WITNESS -DVEC_VMU_ROUTE_PROOF riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
 route_long_bmc: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_ROUTE_PROOF riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
 overwrite_program_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_DATA_WITNESS -DVEC_VMU_OVERWRITE_WITNESS -DVEC_VMU_LONG_WITNESS -DVEC_VMU_OVERWRITE_PROGRAM -DVEC_VMU_ROUTE_PROOF riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
 overwrite_program_bmc: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_OVERWRITE_PROGRAM -DVEC_VMU_ROUTE_PROOF riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
-error_wait_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_DATA_WITNESS -DVEC_VMU_CTX_ERROR riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
+error_wait_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_CTX_COMPLETION -DVEC_VMU_DATA_WITNESS -DVEC_VMU_CTX_ERROR riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
 hierarchy -top vec_vmu_ctx_formal
 script free_undefined.ys
 prep -top vec_vmu_ctx_formal -flatten
@@ -50,13 +55,22 @@ route_long_bmc: opt -keepdc
 route_long_bmc: techmap
 route_long_bmc: opt -keepdc
 route_long_bmc: setundef -undriven -anyseq
-route_long_bmc: select -assert-count 38 t:$check r:FLAVOR=assert %i
+route_long_bmc: select -assert-count 41 t:$check r:FLAVOR=assert %i
 route_long_bmc: select -assert-none t:$check r:FLAVOR=cover %i
-overwrite_program_bmc: select -assert-count 38 t:$check r:FLAVOR=assert %i
+overwrite_program_bmc: memory_map -keepdc
+overwrite_program_bmc: opt -keepdc
+overwrite_program_bmc: techmap
+overwrite_program_bmc: opt -keepdc
+overwrite_program_bmc: setundef -undriven -anyseq
+overwrite_program_bmc: select -assert-count 41 t:$check r:FLAVOR=assert %i
 overwrite_program_bmc: select -assert-none t:$check r:FLAVOR=cover %i
-route: select -assert-count 38 t:$check r:FLAVOR=assert %i
-denied_cover: select -assert-count 33 t:$check r:FLAVOR=assert %i
-error_wait_cover: select -assert-count 37 t:$check r:FLAVOR=assert %i
+byte_cover: select -assert-count 38 t:$check r:FLAVOR=assert %i
+wide_byte_cover: select -assert-count 38 t:$check r:FLAVOR=assert %i
+overwrite_program_cover: select -assert-count 41 t:$check r:FLAVOR=assert %i
+overwrite_cover: select -assert-count 41 t:$check r:FLAVOR=assert %i
+overwrite_long_cover: select -assert-count 41 t:$check r:FLAVOR=assert %i
+denied_cover: select -assert-count 37 t:$check r:FLAVOR=assert %i
+error_wait_cover: select -assert-count 41 t:$check r:FLAVOR=assert %i
 route: select -assert-count 2 t:$check r:FLAVOR=cover %i
 control: select -assert-count 1 t:$check r:FLAVOR=cover %i
 

@@ -71,12 +71,34 @@ data and write match; capture take then selects a stored or shared update match
 at the final selector. Entry flags and payloads keep their encoded writes.
 The raw LQ compares the staged address with the holders directly. Both
 implementations qualify the sector matches with the current word masks.
-An aligned byte, halfword or word load selects one 4-byte word. A doubleword
-selects both words. Each matching record can block the load, including
+An aligned byte, halfword or word load selects one 4-byte word. Each holder
+checks that word and the pair of words in parallel. Each group of four
+holders also applies the pair result for doubleword loads.
+Each matching record can block the load, including
 after a combine adds bytes without changing the address. LR, AMO and Device
 accesses check the whole sector. Misaligned accesses wait for all records
 because they can cross a sector boundary. Holder zero covers the entire
 atomic sector and retains the conservative hold on ownership changes.
+
+A matching holder always stops a memory read, including a read during
+the probe. It need not stop an aligned ordinary cached load from taking
+a local result. In the core, nonzero checked L0 strobes on a store push
+identify a plain cached write by this hart. One bit records whether every
+push since the holders were empty qualifies, including combines. A zero
+block, its second push, an atomic or an unclassified write disables this
+exception until all records drain. A coherent cut still blocks local
+results. The exception also excludes admission, active locks, line and
+block invalidations and the second invalidation port.
+
+For a qualifying load, the staged SQ check keeps running. Phase 2 can
+forward only after every older address is known and the newest overlapping
+store supplies all requested bytes. The SQ still wins over the buffer.
+A partial match blocks the L0 as well. A hit needs the usual proof that
+no older store overlaps and the L0 masks both a writing store and its
+deferred update. A local result reports the usual coherence observation.
+A miss keeps the load pending and can launch as soon as the hold ends.
+A speculative read that meets the hold at its verdict is discarded even
+if the load completes locally.
 
 A response returns the entire dword. A load that passes a same-sector store
 can therefore receive stale bytes outside its result. The launch sets the
@@ -138,9 +160,9 @@ vector. Both forms retain entry-zero fallback when the vector is empty.
 ROB-head-relative age (`lq_entry_age_q[i] = lq_rob_tag[i] - i_rob_head_tag`,
 with physical index as tie-break) and finds, in parallel: the oldest entry
 holding a result, which moves into `cdb_stage`; the oldest entry ready for
-memory (address known or arriving, not issued, not staged, not fenced by an
-older AMO, read fence or overlapping vector memory instruction); and the ROB-head load
-if it is ready for memory and not held, which wins. A device load may be staged
+memory (address known or arriving, not issued, not staged, and clear of the
+older AMO, [fence and acquire](#read-fences), and vector range holds); and the
+ROB-head load if it is ready for memory and not held, which wins. A device load may be staged
 before it reaches the ROB head, but device loads, LRs and AMOs neither probe
 the SQ nor leave the LQ until they are at the head.
 
@@ -195,8 +217,9 @@ and selects the alignment bit at the winning update index. The chosen
 payload and its alignment bit enter the staging register together.
 The capture helper combines staging validity with issue and forwarding
 eligibility in each prepared outcome, with fault eligibility kept separate. An older pending
-AMO contributes to both capture and clear. Sector blocking permits capture
-and vetoes memory or forwarding release. Fault release requires both cut
+AMO contributes to both capture and clear. A parked load permits replacement
+and vetoes release. The local exception above vetoes memory release but
+allows release on a complete forward or permitted hit. Fault release requires both cut
 and sector permission. Cached-AMO protection qualifies memory and forwarding
 release inside each unheld outcome. Address faults, sector blocking and
 older-AMO capture permission are independent of that protection. Issue,
@@ -229,14 +252,12 @@ the live trap setting to that captured result. Candidate presence is
 independent of age ordering and the selected payload.
 The coherent L0 computes lookup permission from validity, memory type and
 invalidation independently of the tag comparison. A hit requires both.
-Each entry's data-valid update prepares local completion outcomes for the
-response-bypass and L0-hit decisions, and separate response eligibility for
-both bypass choices. Response acceptance joins the selected local outcome;
-an accepted response is never a dropped response. The two allocation valids
-then clear the selected free entries. Small preparation logic and explicit
-final LUT selectors preserve these decisions in the primitive build. Portable
-logic implements the same functions. The result-RAM write enables and these
-decisions use the same cycle's lookup and completion signals.
+Each entry's data-valid update selects its local result and qualifies the
+memory reply in parallel. The final selector combines the two results and
+clears data-valid if either allocation port takes the entry. The primitive
+build uses a LUT for this selector; portable logic implements the same
+function. The result-RAM write enables use the same cycle's lookup and
+completion signals.
 
 ### Age-ordered replacement and ROB-head priority
 
@@ -445,8 +466,8 @@ also blocks probe launches on a block invalidation from `cbo.zero`,
 operations need no hold of their own: an AMO older than the load keeps it
 from launching (`older_amo_write_pending`); an SC, store or Zicbom operation
 in the SQ that overlaps the load's dword or block makes the verdict drop the
-read. After handoff to the L1D, a store holds its written words
-and an SC keeps the port busy until its write completes. A store
+read. After handoff to the L1D, a store blocks reads from memory
+for its written words and an SC keeps the port busy until its write completes. A store
 never spans two sectors, since a misaligned access runs on the
 misaligned-access engine while nothing younger is in flight.
 
@@ -686,7 +707,7 @@ Head-serialized operations share port 2.
 
 | Source | Granule | When |
 |--------|---------|------|
-| Direct SQ write or plain write-buffer drain | Dword | Launch suppresses a hit on the dword. Normal write-through stores, including SC, update the enabled bytes on a hit and can allocate with a full-dword write. In the core, plain cached stores do the same outside a coherent cut hold; see [Cached stores](#cached-stores). Stores with zero L0 strobes clear a matching entry. The update or clear occurs in the launch cycle with `L0_STORE_DEFER=0` and one cycle later with `L0_STORE_DEFER=1`. |
+| Direct SQ write or plain write-buffer drain | Dword | Launch suppresses a hit on the dword. Normal write-through stores update the enabled bytes on a hit and can allocate with a full-dword write. A Normal SC can update L0 unless a full clear takes priority. With Normal caching and `NORMAL_MEMORY_WRITER=1`, `SC.aqrl` clears L0 even on success. Outside a coherent cut hold, eligible plain cached stores update matching bytes and can allocate on a full-dword write (see [Cached stores](#cached-stores)). Stores with zero L0 strobes clear a matching entry. The update or clear occurs in the launch cycle with `L0_STORE_DEFER=0` and one cycle later with `L0_STORE_DEFER=1`. |
 | Rejected Normal SC | Dword | `i_sc_fault_valid` captures a clear for the saved physical dword. Port 2 applies it one cycle later, before trap redirect. |
 | Cached `cbo.zero` | 64-byte block (eight entries, tag-blind) | At the direct SQ launch or the buffer drain, suppress same-cycle hits and clear the block. An in-flight load of the block fills no L0 entry. |
 | SQ cbo.flush / cbo.inval | 64-byte block (eight entries, tag-blind) | The cycle the entry frees, without a write; as for cached cbo.zero, including an in-flight load of the block |
@@ -697,8 +718,10 @@ The wrapper passes the byte enables of a store with the registered
 write-through PMA, from the SQ on direct writes and from the buffer on
 drains, and of a plain cached store, described next. Every other store
 gets zero strobes.
-SC.W merges into a matching dword and SC.D can allocate one before B.
-An OKAY response leaves those bytes in place. SC entries never forward,
+A Normal SC can update L0 unless a full clear takes priority. With Normal
+caching and `NORMAL_MEMORY_WRITER=1`, `SC.aqrl` clears L0 even on success.
+Otherwise, SC.W merges into a matching dword and SC.D can allocate one before
+B, and an OKAY response leaves those bytes in place. SC entries never forward,
 so the SQ holds overlapping loads until the SC completes. On a precise
 write error, the wrapper pulses `i_sc_fault_valid` on the first cycle of the
 SQ result. The LQ registers the pulse, physical address and low hash bits.
@@ -731,10 +754,11 @@ dword, and filtered successful loads fill with what memory returned, so a
 mispredict leaves no speculative store data in the L0. A branch recovery
 cannot kill a precise SC that has launched at the ROB head. CPU reset
 invalidates the L0.
-With Normal read caching and an independent writer, a read fence at the ROB
-head also clears all valid bits. The second BRAM port can change a dword
-without a store or DMA snoop. At this point all older loads have completed,
-and the registered fence hold still prevents younger hits and fills.
+With Normal read caching and an independent writer, a read fence or acquire
+`LR`/`SC.aqrl` at the ROB head also clears all valid bits. The second BRAM port
+can change a dword without a store or DMA snoop. At this point all older loads
+have completed, and the registered fence hold still prevents younger hits and
+fills.
 A response that arrives with the
 partial flush that kills its load may therefore still fill. A lookup sees a
 fill only from the next cycle; forwarding the fill would put the flush logic
@@ -766,13 +790,13 @@ over the store (see the response tracking above).
 against the newest value under this ordering, and that a clean answer stays
 true through the hold.
 
-`L0_CACHE_DEPTH` comes down from `frost` and must be a power of two from 8 to
-2^28: the index must reach above the four-dword DMA line, and the tag
-(`riscv_pkg::PhysAddrBits - 3 - $clog2(L0_CACHE_DEPTH)` bits, covering all
-configured physical address bits above the index) retains at least one bit at
-the 32-bit minimum `PhysAddrBits`. Nothing else is
-sized from it. Regressions cover 128, 256 and 512 entries; larger sizes have not
-been evaluated for resources or timing.
+`frost` passes down `L0_CACHE_DEPTH`, a power of two from 8 through 2^28.
+The index needs at least one bit above a four-dword DMA line. The hash needs
+three tag bits, so `riscv_pkg::PhysAddrBits - 3 - $clog2(L0_CACHE_DEPTH)`
+must be at least three. With 32 physical address bits this limits the
+depth to 2^26 entries. A depth of 2^28 requires at least 34 physical
+address bits. The L0 regressions exercise 8, 128, 256 and 512 entries.
+Larger depths have not been evaluated for resource use or timing.
 
 ```bash
 # CoreMark in simulation with a 256-entry L0
@@ -784,7 +808,8 @@ FROST_VERILATOR_EXTRA_ARGS=-GL0_CACHE_DEPTH=256 ./scripts/frost.py cocotb corema
 ### LR and SC
 
 The LR reservation (`o_reservation_valid`, `o_reservation_addr`) lives here.
-An LR reads memory and sets the reservation when its response is accepted.
+Launching an LR clears the previous reservation. Only an accepted,
+successful response without a matching invalidation sets the new one.
 Separate registers capture the set event, clear event and held validity.
 Their combined output gives clears priority on that same edge. A full flush
 clears the reservation on its edge; commit-time branch recovery preserves it.
@@ -805,6 +830,7 @@ branch recovered at commit preserves it. The SC goes through the SQ and
 [`sc_pending_unit`](../tomasulo_wrapper/atomics/sc_pending_unit.sv).
 Both cached and uncached SC selection require the exact LR address and size.
 The cached path repeats that check locally for a Modified sector or at home.
+An SC that completes without trapping returns 0 on success or 1 on failure.
 
 ### AMO sequence
 
@@ -855,11 +881,14 @@ loop progress rule.
 
 ### Read fences
 
-On the strict Normal port and when `NORMAL_MEMORY_WRITER=1`,
-`tomasulo_wrapper` selects the oldest live FENCE with a nonempty
-predecessor mask and a read or input successor. The latter includes input fences that FIOM
-can extend to memory reads. The ROB retires these fences only after the
-older instructions and committed stores have completed.
+With strict Normal reads or `NORMAL_MEMORY_WRITER=1`, the wrapper selects the
+oldest live instruction among qualifying read fences, `LR.aq`, `LR.aqrl` and
+`SC.aqrl`, counting from the ROB head across wrap. Qualifying read fences have
+a nonempty predecessor mask and a read or input successor (the input successor
+covers fences that FIOM can extend to memory reads), while AMOs already
+interlock younger loads through `older_amo_dep`. The ROB retires these fences
+and acquire atomics only after older instructions and committed stores have
+completed.
 
 For every live LQ entry, `fence_hold_d` compares its tag with that fence's
 tag relative to the ROB head. It joins the AMO and vector holds in
@@ -901,7 +930,7 @@ by every older live entry. NC/IO aliases may carry a different PPN from the
 cached backing address. The address update captures `is_mmio` before the
 registered overlap becomes usable, so the unknown-address hold covers that
 transition. Younger vector entries never cause the hold. The hold joins
-the AMO and read fence holds in one registered per-entry block,
+the older-AMO hold and the fence/acquire hold in one registered per-entry block,
 `issue_block_q`, which the issue selector reads in place of the AMO block
 (including for the ROB-head entry, since a retired vector store can still be
 writing) and which releases a staged entry like the AMO fence does. With the
@@ -927,8 +956,9 @@ recreating the reservation.
 The local cut hold blocks L0 hits, forwarding and memory-read launch during
 capture. Returned-load observations remain replayable after their LQ rows
 are released. Eight registered L1D holds name the pending store records,
-or a selected atomic while the store records are empty. A matching load is
-parked until a holder changes. Other rows remain eligible for issue.
+or a selected atomic while the store records are empty. Matching loads
+that cannot try a local result are parked until a holder changes. Other
+rows remain eligible for issue.
 
 ## DMA coherence
 

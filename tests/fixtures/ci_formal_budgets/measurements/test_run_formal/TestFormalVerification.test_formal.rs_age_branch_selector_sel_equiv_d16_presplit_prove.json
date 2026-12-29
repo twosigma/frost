@@ -1,7 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_age_branch_selector_sel_equiv_d16_presplit_prove]": {
-    "seconds": 33.78,
-    "source": "local-int-rs-age-branch-b2b",
-    "memory_peak_bytes": 134217728
+    "seconds": 95.173,
+    "source": "local-scalar-regression-elapsed",
+    "memory_peak_bytes": 134217728,
+    "memory_source": "local-int-rs-age-branch-b2b"
   }
 }

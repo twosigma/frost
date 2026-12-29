@@ -1,0 +1,5 @@
+{
+  "local-vector-cpu": {
+    "description": "Full test_run_formal.py runs in fresh frost containers with single-threaded Boolector. On a busy host we measured CPU seconds (user plus system) for the complete task, including elaboration and solving, to exclude time waiting for a CPU. CPU and wall time differed by at most 1% in these five runs. Peak memory is cgroup v2 memory.peak in bytes."
+  }
+}

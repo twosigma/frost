@@ -66,7 +66,9 @@ module coherent_hart_cache #(
     input logic i_write_sc,
     // A cbo.zero of the 64-byte block (see coherence_l1d).
     input logic i_write_zero = 1'b0,
-    // Another committed cached store follows this write (see coherence_l1d).
+    // A buffered drain can have another dword or plain entry waiting. On the
+    // direct path an unsent plain store can be speculative. This hint only
+    // extends gathering.
     input logic i_write_more = 1'b0,
     // The next write combines into this write's sector (see coherence_l1d).
     input logic i_next_same = 1'b0,

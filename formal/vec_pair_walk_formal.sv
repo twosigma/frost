@@ -14,12 +14,16 @@
  *    limitations under the License.
  */
 
-// Six vector instructions through the real issue queue, engine and executors.
+// Normally six vector instructions through the real issue queue, engine and executors.
 // The first is a packed dot and the second an FP form that can join it. The
 // rest are any mix of the sharing forms, and every register group is free.
 // Register reads and lane results are zero, because issue and port ownership
 // read no data. The simulation checks of the unit, engine and executors are the
 // properties.
+//
+// STARVE sends one full dot, a disjoint vfmacc.vv and 24 more full dots.
+// Five competing commands in the short walk can deny at most 20 clocks.
+// The longer stream can cross the 32-clock port starvation threshold.
 //
 // FORM 4 and 5 add BF16 instructions. In both, two of the six instructions are
 // packed dots, one FP form shares the ports with a dot, another runs alone and
@@ -28,10 +32,13 @@
 //   5  dot, FP sharing, BF16, FP alone, dot, BF16
 // Each instruction writes its own group and reads either groups that no
 // instruction writes or the destination just before it. The BF16 instructions
-// and the FP form that runs alone take 16 elements, enough to read ahead once.
+// and the FP form that runs alone take two rows, enough to read ahead once.
 `undef SYNTHESIS
 `include "vec_int_exec.sv"
 `include "vec_fp_exec.sv"
+`include "vec_matrix_bf16_pair.sv"
+`include "vec_matrix_int_reduce.sv"
+`include "vec_matrix_exec.sv"
 `include "vec_engine.sv"
 `include "vec_unit.sv"
 `define SYNTHESIS
@@ -56,7 +63,9 @@ module vec_vrf #(
 endmodule
 
 // verilog_lint: waive module-filename
-module vec_mul_lane (
+module vec_mul_lane #(
+    parameter bit FRAC_ROUND = 1'b0
+) (
     input  logic                     i_clk,
     input  logic                     i_rst,
     input  logic                     i_valid,
@@ -67,6 +76,9 @@ module vec_mul_lane (
     input  logic             [ 63:0] i_z,
     input  logic             [  7:0] i_late_z_en = 8'd0,
     input  logic             [ 63:0] i_late_z = 64'd0,
+    input  logic             [  1:0] i_vxrm = 2'd0,
+    output logic             [ 63:0] o_scaled,
+    output logic             [  7:0] o_overflow,
     output logic                     o_valid,
     output logic             [ 63:0] o_result,
     output logic             [127:0] o_wide
@@ -76,9 +88,11 @@ module vec_mul_lane (
     if (i_rst) valid_q <= '0;
     else valid_q <= {valid_q[5:0], i_valid};
   end
-  assign o_valid  = valid_q[6];
+  assign o_valid = valid_q[6];
   assign o_result = '0;
-  assign o_wide   = '0;
+  assign o_wide = '0;
+  assign o_scaled = '0;
+  assign o_overflow = '0;
 endmodule
 
 // verilog_lint: waive module-filename
@@ -108,11 +122,10 @@ module vec_fp_lane #(
     output logic [63:0] o_result,
     output logic [4:0] o_flags
 );
-  logic [17:0] valid_q;
-  // Only a BF16 build issues kind 7, a conversion with the latency of a FMA.
-  wire bf16_convert = riscv_pkg::VectorZvfbfmin && i_kind == 3'd7;
-  assign o_latency = i_kind >= 3'd3 && i_kind <= 3'd5 ? 5'd10 :
-      i_aw != i_dw && !bf16_convert ? 5'd18 : 5'd9;
+  `include "vec_fp_service_latency.svh"
+
+  logic [MaxLatency-1:0] valid_q;
+  assign o_latency = service_latency(i_kind, i_aw, i_bw, i_dw);
   assign o_pmu_normalize = 1'b0;
   assign o_ready = 1'b1;
   assign o_ready_next = 1'b1;
@@ -121,8 +134,61 @@ module vec_fp_lane #(
   assign o_flags = 5'd1;
   always_ff @(posedge i_clk) begin
     if (i_rst) valid_q <= '0;
-    else valid_q <= (valid_q >> 1) | (18'(i_valid) << (o_latency - 5'd1));
+    else valid_q <= (valid_q >> 1) | (MaxLatency'(i_valid) << (o_latency - 5'd1));
   end
+endmodule
+
+// verilog_lint: waive module-filename
+module vec_fp_fma_lite_lane #(
+    parameter bit EXECUTOR_ONLY = 1'b0
+) (
+    input logic i_clk,
+    i_rst,
+    i_valid,
+    input logic [2:0] i_kind,
+    input logic [3:0] i_op,
+    input logic [1:0] i_aw,
+    i_bw,
+    i_dw,
+    input logic [2:0] i_rm,
+    input logic i_neg_prod,
+    i_neg_add,
+    input logic [63:0] i_a,
+    i_b,
+    i_c,
+    output logic o_ready,
+    o_ready_next,
+    o_valid,
+    output logic [4:0] o_latency,
+    output logic [63:0] o_result,
+    output logic [4:0] o_flags
+);
+  vec_fp_lane #(
+      .EXECUTOR_ONLY(EXECUTOR_ONLY)
+  ) u_impl (
+      .i_clk,
+      .i_rst,
+      .i_valid,
+      .i_kind,
+      .i_op,
+      .i_aw,
+      .i_bw,
+      .i_dw,
+      .i_rm,
+      .i_signed(1'b0),
+      .i_neg_prod,
+      .i_neg_add,
+      .i_a,
+      .i_b,
+      .i_c,
+      .o_pmu_normalize(),
+      .o_ready,
+      .o_ready_next,
+      .o_valid,
+      .o_latency,
+      .o_result,
+      .o_flags
+  );
 endmodule
 
 // verilog_lint: waive module-filename
@@ -145,10 +211,13 @@ module vec_ordered_sum (
 endmodule
 
 module vec_pair_walk_formal #(
+    parameter int unsigned VLEN = 256,
     // 0: vfmacc.vv, 1: vfwmul.vf, 2: vfcvt.f.x.v, 3: any of them, 4 and 5: BF16 too.
-    parameter int FORM   = 3,
+    parameter int FORM = 3,
     // Commit one instruction in every clock, or stall at arbitrary clocks.
-    parameter bit STALLS = 1'b1
+    parameter bit STALLS = 1'b1,
+    parameter bit STARVE = 1'b0,
+    parameter bit BF16_COVER = 1'b0
 ) (
     input logic i_clk,
     input logic i_commit_ok,
@@ -174,13 +243,29 @@ module vec_pair_walk_formal #(
   logic [7:0] t = 8'd0;
   wire rst = t == 8'd0;
   logic [5:0][12:0] program_q;
-  logic [2:0] next_q;
-  wire [2:0] slot = 3'(t - 8'd1);
-  wire alloc = !rst && t <= 8'd6;
-  wire commit = t >= 8'd4 && next_q < 3'd6 && {5'd0, next_q} + 8'd4 <= t &&
-      (i_commit_ok || !STALLS);
+  // The BF16 cover driver may select a second program on the reset
+  // edge. Keep all six instructions in each original program intact.
+  wire contended = BF16_COVER && program_q[0][12];
+  localparam int Commands = STARVE ? 26 : 6;
+  localparam int CountW   = $clog2(Commands + 1);
+  logic [CountW-1:0] next_q;
+  logic hold_q;
+  wire [CountW-1:0] slot = CountW'(t - 8'd1);
+  wire alloc = !rst && t <= Commands;
+  // The long walk can fill the queue. The hold applies to the commit
+  // reported on the next clock over the registered bus.
+  wire commit = t >= 8'd4 && next_q < Commands && 8'(next_q) + 8'd4 <= t &&
+      (i_commit_ok || !STALLS) && (!STARVE || !hold_q);
+  wire [CountW-1:0] head = next_q + CountW'(commit);
 
   function automatic form_e form(input int k, input logic [12:0] raw);
+    if (contended) begin
+      case (k)
+        1, 4: return FMA;
+        5: return BfMac;
+        default: return DOT;
+      endcase
+    end
     if (k == 0) return raw[0] ? DOT_US : DOT;
     if (Bf16) begin
       if (k == First || k == 5)
@@ -225,17 +310,30 @@ module vec_pair_walk_formal #(
     return f == SCALE ? 9'h009 : f == MASK || f == SHIFT ? 9'h002 : 9'h012;
   endfunction
   function automatic logic [15:0] vl(input form_e f, input logic [2:0] k);
-    if (Bf16) return f >= BfWiden || k == 3'(Alone) ? 16'd16 : 16'd32;
-    return f == MASK || f == SHIFT ? 16'd128 : 16'd32;
+    if (contended) return k >= 4 ? 16'(VLEN / 16) : 16'(VLEN / 8);
+    if (Bf16) return f >= BfWiden || k == 3'(Alone) ? 16'(VLEN / 16) : 16'(VLEN / 8);
+    return f == MASK || f == SHIFT ? 16'(VLEN / 2) : 16'(VLEN / 8);
   endfunction
   form_e alloc_form, commit_form;
-  assign alloc_form  = form(int'(slot), program_q[slot]);
-  assign commit_form = form(int'(next_q), program_q[next_q]);
+  logic [31:0] alloc_insn;
+  if (STARVE) begin : g_stream
+    // All groups have four rows. The dots read v20 and accumulate into v0.
+    // The FMA reads v4 and v12 and accumulates into v8.
+    assign alloc_form = slot == 1 ? FMA : DOT;
+    assign commit_form = next_q == 1 ? FMA : DOT;
+    assign alloc_insn = encode(
+        alloc_form, slot == 1 ? {1'b0, 3'd3, 3'd1, 3'd2, 3'd0} : {1'b0, 3'd5, 3'd0, 3'd0, 3'd0}
+    );
+  end else begin : g_program
+    assign alloc_form  = form(int'(slot), program_q[slot]);
+    assign commit_form = form(int'(next_q), program_q[next_q]);
+    assign alloc_insn  = encode(alloc_form, fields(int'(slot), program_q[slot]));
+  end
   logic idle, flags;
   logic [1:0] pending;
 
   vec_unit #(
-      .VLEN(256),
+      .VLEN(VLEN),
       .CACHED_TIER_EN(1),
       .VMU_CONCURRENT(1),
       .DOT_FP_PAIR(1)
@@ -253,7 +351,7 @@ module vec_pair_walk_formal #(
       .i_alloc_is_vcfg(0),
       .i_alloc_vtype(vtype(alloc_form)),
       .i_alloc_vmt_idx('0),
-      .i_alloc_insn(encode(alloc_form, fields(int'(slot), program_q[slot]))),
+      .i_alloc_insn(alloc_insn),
       .i_alloc_2(0),
       .i_alloc_tag_2('0),
       .i_commit_valid(commit),
@@ -261,15 +359,15 @@ module vec_pair_walk_formal #(
       .i_commit_exception(0),
       .i_commit_value('0),
       .i_vcfg_commit_valid(0),
-      .i_vl(vl(commit_form, next_q)),
+      .i_vl(vl(commit_form, next_q[2:0])),
       .i_vtype(vtype(commit_form)),
       .i_vstart(0),
       .i_vxrm(0),
       .i_frm(0),
       .i_alloc_is_vfscalar(0),
       .i_fp_read_data('0),
-      .i_head_tag(TagW'(next_q + 3'(commit))),
-      .i_rob_empty(next_q == 3'd6),
+      .i_head_tag(TagW'(head)),
+      .i_rob_empty((STARVE ? head : next_q) == Commands),
       .i_head_safe(1),
       .i_flush_all(0),
       .i_flush_spec(0),
@@ -301,19 +399,27 @@ module vec_pair_walk_formal #(
   // The executor's inputs hold one of the three sharing forms.
   wire [31:0] fp_insn = u.u_engine.u_fp_exec.i_insn;
   wire [1:0] fp_sew = u.u_engine.u_fp_exec.i_sew;
-  wire sharing_form = fp_insn[6:0] == 7'h57 && fp_insn[25] && u.u_engine.u_fp_exec.i_vl == 32 &&
-      u.u_engine.u_fp_exec.i_vstart == 0 &&
+  wire sharing_form = fp_insn[6:0] == 7'h57 && fp_insn[25] &&
+      u.u_engine.u_fp_exec.i_vl == 16'(VLEN/8) && u.u_engine.u_fp_exec.i_vstart == 0 &&
       ((fp_sew == 2 && fp_insn[14:12] == 1 && fp_insn[31:26] == 6'h2c) ||
        (fp_sew == 2 && fp_insn[14:12] == 1 && fp_insn[31:26] == 6'h12 && fp_insn[19:15] == 3) ||
        (fp_sew == 1 && fp_insn[14:12] == 5 && fp_insn[31:26] == 6'h38));
   logic [1:0] peers_q;
+  // Keep the original covers on a first FMA. Also exercise a
+  // widening multiply stalled by a simultaneous integer write.
+  localparam bit Witness = FORM == 3 && !STALLS;
+  wire  first_fma = !Witness || form(1, program_q[1]) == FMA;
+  logic scale_q;
   logic starved_q, joined_q, released_q;
   always_ff @(posedge i_clk) begin
     if (t != 8'hff) t <= t + 8'd1;
     if (rst) begin
       program_q <= i_program;
       next_q <= '0;
-    end else if (commit) next_q <= next_q + 3'd1;
+    end else if (commit) next_q <= head;
+    hold_q <= !rst && u.o_commit_hold;
+    if (rst || !u.pair_fp_q) scale_q <= 0;
+    if (!rst && u.join_fp) scale_q <= fp_insn[31:26] == 6'h38;
     starved_q  <= !rst && u.eng_pair_starved;
     joined_q   <= !rst && (joined_q || u.join_fp);
     released_q <= !rst && (released_q || (joined_q && !u.pair_fp_q && !u.join_fp));
@@ -322,32 +428,96 @@ module vec_pair_walk_formal #(
     if (rst) begin
       // The widening form may overlap only the upper half of its destination.
       for (int k = 0; k < 6; k++) begin
-        assume (Bf16 || form(k, i_program[k]) != SCALE || i_program[k][11:9] != i_program[k][5:3] ||
-                i_program[k][12]);
+        assume (STARVE || Bf16 || form(k, i_program[k]) != SCALE ||
+                i_program[k][11:9] != i_program[k][5:3] || i_program[k][12]);
       end
     end else begin
       p_starved_stops : assert (!starved_q || !u.pair_fp_q || !u.pop);
-      // No peer of a sharing form follows it in the BF16 programs.
-      if (!Bf16) begin
-        c_hold : cover (u.u_engine.u_fp_exec.pair_wait);
-        c_peer_dot : cover (u.pop_int_exec && u.peer_int && !u.aux_idle);
-        c_peer_group : cover (u.pop_grp && u.peer_group);
-        c_two_peers : cover (peers_q == 2'd2);
+      if (Witness)
+        c_scale_deferred :
+        cover (scale_q && u.pair_fp_q && u.u_engine.fp_we && !u.u_engine.fp_wr_grant);
+      if (first_fma) begin
+        // The standalone BF16 programs exercise their own ordering covers.
+        if (!Bf16 && !STARVE) begin
+          c_hold : cover (u.u_engine.u_fp_exec.pair_wait);
+          c_peer_dot : cover (u.pop_int_exec && u.peer_int && !u.aux_idle);
+          c_peer_group : cover (u.pop_grp && u.peer_group);
+          c_two_peers : cover (peers_q == 2'd2);
+        end
+        c_join : cover (u.join_fp);
+        c_deferred : cover (u.pair_fp_q && u.u_engine.fp_we && !u.u_engine.fp_wr_grant);
+        c_released : cover (released_q && u.fp_idle);
+        if (vec_pkg::FpRolling && !STARVE) begin
+          c_ahead_after_join : cover (released_q && u.u_engine.u_fp_exec.roll_q);
+        end
       end
-      c_join : cover (u.join_fp);
-      c_deferred : cover (u.pair_fp_q && u.u_engine.fp_we && !u.u_engine.fp_wr_grant);
-      c_released : cover (released_q && u.fp_idle);
-      if (vec_pkg::FpRolling) begin
-        c_ahead_after_join : cover (released_q && u.u_engine.u_fp_exec.roll_q);
+    end
+  end
+
+  if (STARVE) begin : g_starve
+    // Count consecutive denials independently. Until grant the next word
+    // must still be offered. All four writes go to consecutive full rows.
+    logic [7:0] denied_q;
+    logic [2:0] writes_q;
+    logic eligible_q, veto_q, served_q;
+    wire waiting = u.pair_fp_q && u.u_engine.fp_we;
+    wire denied = waiting && !u.u_engine.fp_wr_grant;
+    wire granted = waiting && u.u_engine.fp_wr_grant;
+    // Reconstruct dot permission without the starvation veto. The registered
+    // verdict needs a stable, disjoint head on the preceding edge.
+    wire stable_dot = u.count_q != 0 && !u.pop && u.head_pair.dot;
+    wire ready_dot = eligible_q && u.pop_non_grp_base && u.e_is_extra && u.pair_fp_q &&
+        u.head_pair.dot && u.group_empty && u.crypto_idle &&
+        (u.aux_idle || (u.dot_owned_q && u.local_stream));
+    wire veto = denied && starved_q && u.eng_pair_starved && ready_dot && !u.pop;
+    always_ff @(posedge i_clk) begin
+      if (rst) begin
+        denied_q <= '0;
+        writes_q <= '0;
+        eligible_q <= 1'b0;
+        veto_q <= 1'b0;
+        served_q <= 1'b0;
+      end else begin
+        denied_q   <= denied ? denied_q + 8'd1 : '0;
+        eligible_q <= stable_dot && u.pair_fp_q && u.peer_hit == '0;
+        p_cutoff : assert (u.eng_pair_starved == (denied_q >= 8'd32));
+        p_keep_waiting : assert (denied_q == 0 || waiting);
+        if (waiting) begin
+          p_next_word : assert (writes_q < 4 && u.u_engine.fp_waddr == 5'd8 + 5'(writes_q));
+        end
+        if (veto) veto_q <= 1'b1;
+        if (granted) begin
+          writes_q <= writes_q + 3'd1;
+          p_write_port :
+          assert (u.u_engine.rf_we[0] && u.u_engine.rf_waddr[0] == u.u_engine.fp_waddr &&
+                  (&u.u_engine.rf_wbe[0]));
+          if (veto_q) served_q <= 1'b1;
+        end
+        c_veto : cover (veto);
+        c_grant : cover (veto_q && granted);
+        if (t == 8'd160) begin
+          p_service : assert (served_q && writes_q == 4 && next_q == Commands && idle);
+        end
       end
     end
   end
 
   if (Bf16) begin : g_bf16
+    // At LANES=2, BF16 uses dedicated bf_roll_take; at LANES=4, Bf16Rolling
+    // is disabled and widening BF16 ops use ordinary roll_swap. Track BF16 and
+    // non-BF16 read-ahead swaps separately so both lanes regimes prove and
+    // cover all three modes.
+    wire bf16_ahead = u.u_engine.u_fp_exec.bf_roll_take ||
+        (u.u_engine.u_fp_exec.roll_swap && riscv_pkg::vector_bf16(
+        u.u_engine.u_fp_exec.insn_q
+    ));
+    wire fp_ahead = u.u_engine.u_fp_exec.roll_swap && !riscv_pkg::vector_bf16(
+        u.u_engine.u_fp_exec.insn_q
+    );
     logic bf16_ahead_q, fp_ahead_q;
     always_ff @(posedge i_clk) begin
-      bf16_ahead_q <= !rst && (bf16_ahead_q || u.u_engine.u_fp_exec.bf_roll_take);
-      fp_ahead_q   <= !rst && (fp_ahead_q || u.u_engine.u_fp_exec.roll_swap);
+      bf16_ahead_q <= !rst && (bf16_ahead_q || bf16_ahead);
+      fp_ahead_q   <= !rst && (fp_ahead_q || fp_ahead);
       if (!rst) begin
         // A BF16 instruction is never marked to share the ports and never does,
         // and the executor's three modes exclude each other.
@@ -369,28 +539,36 @@ module vec_pair_walk_formal #(
         c_bf16_waits :
         cover (u.count_q != 0 && riscv_pkg::vector_bf16(u.e_insn) && u.dot_owned_q && !u.aux_idle);
         c_pair_bars : cover (u.count_q != 0 && riscv_pkg::vector_bf16(u.e_insn) && u.pair_fp_q);
-        c_bf16_ahead : cover (u.u_engine.u_fp_exec.bf_roll_take);
-        c_fp_ahead : cover (u.u_engine.u_fp_exec.roll_swap);
-        c_all_modes : cover (joined_q && bf16_ahead_q && fp_ahead_q);
+        c_bf16_ahead : cover (bf16_ahead);
+        c_fp_ahead : cover (fp_ahead);
+        c_all_modes : cover (!contended && joined_q && bf16_ahead_q && fp_ahead_q);
       end
     end
   end
 endmodule
 
-// Reachability driver for the BF16 programs. One program of each order reaches
-// every state that vec_pair_walk_formal covers: 4 bits of each instruction are
-// chosen here and the rest are 0.
+// Keep the two BF16 orders. Also offer a dot and FMA followed by
+// two more dots, a standalone FMA and a BF16 MAC. With four multiply lanes
+// one dot can drain before the FMA writes. Its peers keep the write
+// port busy, and the FMA can read ahead after the pair releases the ports.
 module vec_pair_bf16_cover #(
+    parameter int unsigned VLEN = 256,
     parameter int FORM = 4
 ) (
-    input logic i_clk
+    input logic i_clk,
+    input logic i_peers
 );
-  localparam logic [5:0][3:0] Program = FORM == 4 ? 24'he6459a : 24'h5e1139;
+  localparam logic [5:0][3:0] Program = FORM == 4 ? 24'he6459a : 24'h5e1239;
   logic [5:0][12:0] program_bits;
-  always_comb for (int k = 0; k < 6; k++) program_bits[k] = 13'(Program[k]);
+  always_comb begin
+    for (int k = 0; k < 6; k++) program_bits[k] = i_peers ? '0 : 13'(Program[k]);
+    program_bits[0][12] = i_peers;
+  end
   vec_pair_walk_formal #(
-      .FORM  (FORM),
-      .STALLS(1'b0)
+      .VLEN(VLEN),
+      .FORM(FORM),
+      .STALLS(1'b0),
+      .BF16_COVER(1'b1)
   ) walk (
       .i_clk(i_clk),
       .i_commit_ok(1'b1),

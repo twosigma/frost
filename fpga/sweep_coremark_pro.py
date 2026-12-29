@@ -24,13 +24,12 @@ the loader exit code and iterations per second. Each loader must exit zero
 within the workload budget for the sweep to pass. Loader failures and timeouts
 print the captured loader tail.
 
-A complete -v0 sweep also prints the official mark: 1000 times the geometric
-mean of each iter/s result scaled against its reference score (EEMBC Symmetric
-Multicore Benchmark User Guide 2.1.4, section 4.4; also
-``util/perl/cert_mark.pl``). FROST's single context supplies both the
-SingleCore and MultiCore result. Validation (-v1) is not score-eligible. A -v0
-run under the ten-second minimum warns that its registry iterations need
-recalibration.
+A single -v0 sweep supplies a regression estimate. It warns on short runs.
+Use --official DIR to collect a private submission record. It runs the full
+suite twice at one context (single and best). Each workload must validate
+once and then complete three performance runs of at least ten seconds each.
+Use the image already loaded and a new directory outside any Git checkout.
+Submit each result before publishing it.
 
 ``--board`` selects a registered FPGA board. With no app arguments, every
 hardware-supported workload runs. UART and JTAG targets have per-board
@@ -46,31 +45,39 @@ Examples (from the repo root):
     # -v1 validation sweep of every hardware-supported workload on X3
     ./fpga/sweep_coremark_pro.py --board x3 -v1
 
-    # -v0 performance sweep on X3 (registry-configured iteration counts)
+    # -v0 regression sweep on X3 (registry-configured iteration counts)
     ./fpga/sweep_coremark_pro.py --board x3 -v0
 
     # Sweep a subset on X3
     ./fpga/sweep_coremark_pro.py --board x3 -v0 coremark_pro_core coremark_pro_sha
+
+    # Collect the full submission record for the loaded image
+    ./fpga/sweep_coremark_pro.py --board x3 --official ~/private/run1 --image FILE --iteration-multiplier 3
 """
 
 import argparse
 import collections
 import fcntl
 import glob
+import hashlib
+import json
 import math
 import os
 import re
 import select
+import statistics
 import subprocess
 import sys
 import termios
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_DEFAULT = SCRIPT_DIR.parent
 
+sys.path.insert(0, str(REPO_DEFAULT))
 sys.path.insert(0, str(SCRIPT_DIR / "common"))
 sys.path.insert(0, str(REPO_DEFAULT / "sw" / "apps"))
 from hw_defaults import (  # noqa: E402
@@ -107,7 +114,34 @@ COREMARK_PRO_REFERENCE = {
     "zip-test": (1.0, 21.3618),
 }
 
-# Registry iterations must clear this official -v0 minimum.
+# Generated workload IDs in the pinned workloads/*/*.c entry points.
+WORKLOAD_UID = {
+    "cjpeg-rose7-preset": 236760500,
+    "core": 490760323,
+    "linear_alg-mid-100x100-sp": 1046644201,
+    "loops-all-mid-10k-sp": 1814569103,
+    "nnet_test": 549578576,
+    "parser-125k": 780641437,
+    "radix2-big-64k": 1862946660,
+    "sha-test": 1050863061,
+    "zip-test": 946108807,
+}
+
+# Only these benchmark definitions and the source include paths can differ
+# across workloads. Keep all other MITH options in the common flag check.
+WORKLOAD_DEFINES = {
+    "cjpeg-rose7-preset": {"-DUSE_PRESET=1", "-DSELECT_PRESET_ID=1"},
+    "core": {"-DUSE_CRC_TABLE=1"},
+    "linear_alg-mid-100x100-sp": {"-DUSE_FP32", "-DSP=1"},
+    "loops-all-mid-10k-sp": {"-DUSE_FP32", "-DSP=1"},
+    "nnet_test": {"-DUSE_FP64=1"},
+    "parser-125k": {"-DEZXML_NOMMAP=1"},
+    "radix2-big-64k": {"-DUSE_FP64"},
+    "sha-test": set(),
+    "zip-test": {"-DMITH_MEMORY_ONLY_VERSION=1", "-DZLIB_COMPAT_ALL", "-DZLIB_ANSI"},
+}
+
+# Performance floor from the bare-metal porting guide, section 3.5.
 SCORE_RULE_MIN_SECS = 10.0
 
 # MITH prints times with ``%8g``: space-padded, in decimal or exponent notation.
@@ -268,6 +302,8 @@ def run_one(
     timeout_s: float,
     loader_extra: list[str],
     target: str,
+    *,
+    submission_iters: int | None = None,
 ) -> dict[str, Any]:
     """Load one app and capture UART output until a marker or timeout."""
     program = COREMARK_PRO_PROGRAM_BY_APP.get(app)
@@ -282,6 +318,8 @@ def run_one(
         target,
         *loader_extra,
     ]
+    if submission_iters is not None:
+        cmd.extend(["--coremark-pro-submission-iters", str(submission_iters)])
     proc = subprocess.Popen(
         cmd,
         cwd=repo,
@@ -326,8 +364,9 @@ def run_one(
                 if data and program_started:
                     text = data.decode("utf-8", errors="replace")
                     serial_buf += text
-                    sys.stdout.write(text)
-                    sys.stdout.flush()
+                    if submission_iters is None:
+                        sys.stdout.write(text)
+                        sys.stdout.flush()
                     if (
                         "<<PASS>>" in serial_buf
                         or "<<FAIL>>" in serial_buf
@@ -430,7 +469,7 @@ def print_score_report(results: list[dict[str, Any]], mode: str) -> None:
     if mode == "-v1":
         print(
             "\nCoreMark-PRO score: n/a for -v1 validation sweeps (verification "
-            "runs are not score-eligible); rerun with -v0."
+            "alone cannot produce a mark). Use --official for a submission record."
         )
         return
 
@@ -442,7 +481,7 @@ def print_score_report(results: list[dict[str, Any]], mode: str) -> None:
         ):
             print(
                 f"warning: {r['workload']} ran {r['secs']:.1f}s, under the "
-                f"~{SCORE_RULE_MIN_SECS:.0f}s score-rule minimum; recalibrate "
+                f"{SCORE_RULE_MIN_SECS:.0f}s performance minimum; recalibrate "
                 "its iteration count in sw/apps/software_registry.py"
             )
 
@@ -452,15 +491,331 @@ def print_score_report(results: list[dict[str, Any]], mode: str) -> None:
     score, missing = coremark_pro_mark(ips_by_workload)
     if score is None:
         print(
-            "\nCoreMark-PRO score: n/a (the official mark needs a passing "
+            "\nCoreMark-PRO score: n/a (the estimate needs a passing "
             f"iter/s from all 9 workloads); missing: {', '.join(missing)}"
         )
     else:
         print(f"\nCoreMark-PRO score (single context): {score:.2f}")
         print(
-            "  1000 x geomean of the 9 weighted results; single core, so "
-            "SingleCore == MultiCore"
+            "  Regression estimate from one performance run per workload. "
+            "Use --official for a submission record."
         )
+
+
+def file_hash(path: Path) -> str:
+    """Hash the exact bytes of the selected image or build product."""
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def submission_directory(path: Path, repo: Path) -> Path:
+    """Require a fresh destination, resolving symlinks before checking it."""
+    output = path.expanduser().resolve()
+    if output.exists() or any(
+        output.is_relative_to(root.resolve()) for root in (repo, REPO_DEFAULT)
+    ):
+        raise ValueError("--official needs a new directory outside the repository")
+    if any((parent / ".git").exists() for parent in output.parents):
+        raise ValueError("keep submission records outside Git checkouts")
+    return output
+
+
+def submission_metadata(args: argparse.Namespace) -> dict[str, Any]:
+    """Bind the software checkout, loaded image and configured hardware."""
+    from fpga.coremark_results import ddr_clock_mhz
+    from fpga.load_software.load_software import board_clock_freq, board_ddr_bytes
+
+    repo = args.repo.resolve()
+    suite = repo / "sw/apps/coremark_pro/coremark-pro"
+
+    def git(root: Path, *cmd: str) -> str:
+        return subprocess.check_output(
+            ["git", *cmd], cwd=root, timeout=30, text=True
+        ).strip()
+
+    if repo != REPO_DEFAULT or not (suite / ".git").exists():
+        raise ValueError(
+            "run from the selected checkout with the CoreMark-PRO submodule initialized"
+        )
+    if git(repo, "status", "--porcelain", "--", "fpga", "sw") or git(
+        suite, "status", "--porcelain"
+    ):
+        raise ValueError(
+            "submission requires clean software, tools and benchmark sources"
+        )
+    upstream = git(suite, "rev-parse", "HEAD")
+    if upstream != git(repo, "rev-parse", "HEAD:sw/apps/coremark_pro/coremark-pro"):
+        raise ValueError("CoreMark-PRO must match the pinned submodule")
+    clock, _ = board_clock_freq(args.board, vector="--vector" in args.loader_extra)
+    return {
+        "started_utc": datetime.now(UTC).isoformat(),
+        "commit": git(repo, "rev-parse", "HEAD"),
+        "upstream_commit": upstream,
+        "image_sha256": file_hash(args.image),
+        "image_commit": git(
+            repo,
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            f"{args.image_commit}^{{commit}}",
+        ),
+        "board": args.board,
+        "clock_hz": clock,
+        "memory": {
+            "type": "DDR4",
+            "bytes": board_ddr_bytes(args.board),
+            "clock_mhz": ddr_clock_mhz(args.board),
+            "stack": "BRAM",
+        },
+        "contexts": 1,
+        "workers": 1,
+        "timer_hz": 1_000_000,
+    }
+
+
+def submission_build(
+    repo: Path, workload: str, mode: str, count: int, clock_hz: int
+) -> dict[str, Any]:
+    """Read the actual build stamp before the next load reuses this directory."""
+    root = repo / "sw/apps/coremark_pro"
+    stamp = (root / ".frost-build-config.bin").read_text().strip()
+    fields = stamp.split("|")
+    config = dict(field.split("=", 1) for field in fields)
+    required = {
+        "WORKLOAD": workload,
+        "COREMARK_PRO_OFFICIAL": "1",
+        "COREMARK_PRO_RUN_ARGS": f"-c1 -w1 {mode} -i{count}",
+        "FPGA_CPU_CLK_FREQ": str(clock_hz),
+        "MEM_CONFIG": "ddr",
+        "CMP_DIR": "coremark-pro",
+        "WORKLOAD_SRC": f"coremark-pro/workloads/{workload}/{workload}.c",
+        "FROST_DEBUG": "0",
+        "COREMARK_PRO_CACHE_COUNTERS": "0",
+        "COREMARK_PRO_TRACE": "0",
+        "FROST_MALLOC_DISABLE_FREE": "0",
+        "FROST_MALLOC_GUARD_FREE": "0",
+        "FROST_MALLOC_EVICT_FREE": "0",
+        "FROST_MEMORY_FENCE_WRITES": "0",
+    }
+    if len(config) != len(fields) or not required.items() <= config.items():
+        raise ValueError(f"{workload}: missing or mismatched build settings")
+    if (
+        not {"-DCOREMARK_PRO_SUBMISSION=1", "-DCMP_PGO_TRAINING=0"}
+        <= set(config["INTERPOSE_CFLAGS"].split())
+        or "-DTIMER_RES_DIVIDER=1000" not in config["MITH_CFLAGS"].split()
+    ):
+        raise ValueError("wrong entry point or timer")
+    return {
+        "flags": {
+            key: config[key]
+            for key in (
+                "BASE_FLAGS",
+                "MITH_CFLAGS",
+                "FROST_CFLAGS",
+                "INTERPOSE_CFLAGS",
+                "LDFLAGS",
+            )
+        },
+        "compiler": config["CC"],
+        "sources": config["ALL_MITH_SRC"].split(),
+        "workload_entry": "-Dmain=cmp_workload_main",
+        "sha256": {name: file_hash(root / name) for name in ("sw.txt", "sw_ddr.txt")},
+    }
+
+
+def check_sample(
+    result: dict[str, Any], workload: str, mode: str, count: int
+) -> dict[str, Any]:
+    """Reject incomplete UART records even if the application signalled PASS."""
+    if result["status"] != "PASS" or result["loader_exit"] != 0:
+        raise ValueError(
+            f"{workload} {mode}: {result['status']}, loader exit {result['loader_exit']}"
+        )
+    data = result["serial"].replace("\r", "")
+    verify = mode == "-v1"
+    name = re.escape(workload)
+    # The AL labels ticks as time(ns) even when TIMER_RES_DIVIDER selects us.
+    block = re.search(
+        rf"^-- Workload:{name}=([1-9]\d*)\n"
+        rf"-- {name}:time\(ns\)=(\d+)\n"
+        rf"-- {name}:contexts=1\n-- {name}:workers=1\n"
+        rf"-- {name}:iterations=(\d+)\n"
+        rf"-- {name}:time\(secs\)= *{MITH_NUMBER}\n"
+        rf"-- {name}:secs/workload= *{MITH_NUMBER}\n"
+        rf"-- {name}:workloads/sec= *{MITH_NUMBER}\n"
+        rf"(.*?)^-- Done:{name}=\1\n<<PASS>>\s*\Z",
+        data,
+        re.MULTILINE | re.DOTALL,
+    )
+    if (
+        not block
+        or int(block[1]) != WORKLOAD_UID[workload]
+        or any(
+            data.count(key) != 1
+            for key in ("Workload:", "Done:", ":iterations=", "<<PASS>>")
+        )
+        or re.search(
+            r"\b(errors?|failed|failure|fatal)\b|<<\w*TRAP>>|<<FAIL>>", data, re.I
+        )
+    ):
+        raise ValueError(f"{workload} {mode}: incomplete or invalid MITH report")
+    items = 7 if workload == "cjpeg-rose7-preset" else 1
+    details = block[7]
+    if verify:
+        checked = re.findall(r"^-- ([^:\n]+):UID=\d+\n-- \1:fails=0\n", details, re.M)
+        if (
+            "verification turned on" not in details
+            or len(checked) != items
+            or data.count(":fails=") != items
+            or len(re.findall(r"^-- [^:\n]+:count=1$", details, re.M)) != items
+        ):
+            raise ValueError(f"{workload}: incomplete verification")
+        # Correct names alone cannot distinguish a double-precision kernel.
+        precision_fields = {
+            "linear_alg-mid-100x100-sp": ("linear_alg-mid:v1", "linear_alg-mid:v2"),
+            "loops-all-mid-10k-sp": ("loops-all-mid:v4",),
+        }
+        for field in precision_fields.get(workload, ()):
+            bits = re.findall(rf"^-- {field}=(\d+)$", details, re.M)
+            if len(bits) != 1 or int(bits[0]) > 24:
+                raise ValueError(f"{workload}: inconsistent single precision")
+    elif "verification" in data or ":fails=" in data or ":UID=" in data:
+        raise ValueError(f"{workload}: verification data in performance report")
+    ticks, iterations = int(block[2]), int(block[3])
+    seconds, each, rate = map(float, block.group(4, 5, 6))
+    if (
+        iterations != (1 if verify else count)
+        or ticks < 1000
+        or (not verify and (seconds < SCORE_RULE_MIN_SECS or ticks < 10_000_000))
+        or not math.isclose(ticks / 1e6, seconds, rel_tol=MITH_TIME_TOLERANCE)
+        or not math.isclose(iterations * each, seconds, rel_tol=MITH_TIME_TOLERANCE)
+        or not math.isclose(rate * seconds, iterations, rel_tol=MITH_TIME_TOLERANCE)
+    ):
+        raise ValueError(
+            f"{workload} {mode}: short or inconsistent timing or iteration count"
+        )
+    # results_parser.pl formats iterations / time(secs) to two decimal places
+    # before cert_median.pl selects the middle performance rate.
+    ips = float(f"{iterations / seconds:.2f}")
+    if not verify and ips <= 0:
+        raise ValueError(f"{workload}: rate rounds to zero")
+    return {
+        "uid": block[1],
+        "mode": mode,
+        "iterations": iterations,
+        "seconds": seconds,
+        "ticks": ticks,
+        "reported_ips": rate,
+        "ips": ips,
+    }
+
+
+def run_submission(
+    args: argparse.Namespace,
+    fd: int,
+    target: str,
+    base_timeout: float,
+    record: dict[str, Any],
+) -> None:
+    """Follow certify-process and wcertify-% with a separate load per run."""
+    output = args.official
+    output.mkdir(mode=0o700, parents=True)
+    builds: dict[str, Any] = {}
+    common = None
+    passes = {}
+    marks = {}
+    for label, column in (("single", "SingleCore"), ("best", "MultiCore")):
+        medians = {}
+        samples = {}
+        for program in sorted(COREMARK_PRO_PROGRAMS, key=lambda p: p.workload):
+            app, workload = program.app_name, program.workload
+            count = program.iterations_for(args.board) * args.iteration_multiplier
+            timeout = coremark_pro_hardware_timeout(app, args.board, base_timeout)
+            rows = []
+            log = output / f"{workload}.log"
+            for index, mode in enumerate(("-v1", "-v0", "-v0", "-v0")):
+                print(f"{label} {workload} {mode} sample {index}", flush=True)
+                result = run_one(
+                    args.repo,
+                    fd,
+                    args.board,
+                    app,
+                    mode,
+                    timeout,
+                    ["--ddr", *args.loader_extra],
+                    target,
+                    submission_iters=count,
+                )
+                if any(
+                    value and value in result["serial"]
+                    for value in (target, args.serial, DEFAULT_SERIALS[args.board])
+                ):
+                    raise ValueError("unexpected device identifier in UART report")
+                with log.open("a") as stream:
+                    stream.write(f"\n# {label} {mode} sample {index}\n")
+                    stream.write(result["serial"])
+                row = check_sample(result, workload, mode, count)
+                build = submission_build(
+                    args.repo, workload, mode, count, record["clock_hz"]
+                )
+                # ELF symbol tables include temporary object names. Retain
+                # each hash and compare the actual loaded words across runs.
+                row["elf_sha256"] = file_hash(args.repo / "sw/apps/coremark_pro/sw.elf")
+                flags = build["flags"]
+                defines = WORKLOAD_DEFINES[workload]
+                options = flags["MITH_CFLAGS"].split()
+                if not defines.issubset(options):
+                    raise ValueError(f"{workload}: missing benchmark definitions")
+                mith = tuple(
+                    opt
+                    for opt in options
+                    if opt not in defines and not opt.startswith("-I")
+                )
+                shared = (
+                    build["compiler"],
+                    flags["BASE_FLAGS"],
+                    mith,
+                    flags["FROST_CFLAGS"],
+                    flags["LDFLAGS"],
+                )
+                if common is None:
+                    common = shared
+                    record["compiler"] = subprocess.check_output(
+                        [build["compiler"], "--version"], text=True, timeout=10
+                    ).splitlines()[0]
+                if common != shared:
+                    raise ValueError(
+                        "compiler or common flags changed during measurement"
+                    )
+                versions = builds.setdefault(workload, {})
+                if versions.setdefault(mode, build) != build:
+                    raise ValueError(f"{workload}: build changed between repetitions")
+                if versions["-v1"]["flags"]["MITH_CFLAGS"] != flags["MITH_CFLAGS"]:
+                    raise ValueError(
+                        f"{workload}: validation and performance flags differ"
+                    )
+                rows.append(row)
+            samples[workload] = rows
+            medians[workload] = statistics.median(r["ips"] for r in rows[1:])
+        mark, missing = coremark_pro_mark(medians)
+        if mark is None or set(medians) != set(COREMARK_PRO_REFERENCE):
+            raise ValueError(f"incomplete suite: {missing}")
+        passes[label] = {"samples": samples, "medians": medians}
+        marks[column] = mark
+        record[column] = round(mark, 2)
+    final = submission_metadata(args)
+    if any(
+        record[key] != value for key, value in final.items() if key != "started_utc"
+    ):
+        raise ValueError("image or checkout changed during measurement")
+    record["Scaling"] = round(marks["MultiCore"] / marks["SingleCore"], 2)
+    record.update(
+        builds=builds, passes=passes, finished_utc=datetime.now(UTC).isoformat()
+    )
+    temp = output / "result.tmp"
+    temp.write_text(json.dumps(record, indent=2, allow_nan=False) + "\n")
+    temp.rename(output / "result.json")
+    print(f"Private record saved to {output}. Submit before publishing.")
 
 
 def main() -> int:
@@ -476,8 +831,8 @@ def main() -> int:
         action="store_const",
         const="-v0",
         help=(
-            "longer performance/score sweep: runs the registry-configured "
-            "iteration counts and computes the official CoreMark-PRO score"
+            "single performance sweep using registry iteration counts "
+            "for a regression estimate"
         ),
     )
     mode_group.add_argument(
@@ -489,6 +844,23 @@ def main() -> int:
             "quick validation sweep: official result checking, iterations "
             "collapse to a single pass"
         ),
+    )
+    mode_group.add_argument(
+        "--official",
+        metavar="DIR",
+        type=Path,
+        help="collect both submission passes in a new directory outside Git (requires --image)",
+    )
+    parser.add_argument(
+        "--image", type=Path, help="file matching the loaded image, for hashing only"
+    )
+    parser.add_argument(
+        "--image-commit", help="source revision of that image (default: HEAD)"
+    )
+    parser.add_argument(
+        "--iteration-multiplier",
+        type=int,
+        help="scale every registry count for --official (default: 1)",
     )
     parser.add_argument(
         "--board",
@@ -542,12 +914,41 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    if args.mode is None:
-        parser.error(
-            "a run mode is required: -v0 for the longer performance/score sweep "
-            "(registry-configured iterations), or -v1 for the quick validation "
-            "sweep (official result checking)"
-        )
+    if args.official is not None:
+        if args.timeout is not None and (
+            not math.isfinite(args.timeout) or args.timeout <= 0
+        ):
+            parser.error("--timeout must be finite and positive")
+        if (
+            args.image is None
+            or not args.image.is_file()
+            or not args.image.stat().st_size
+        ):
+            parser.error("--official requires --image with a nonempty file")
+        if args.apps or args.loader_extra not in ([], ["--vector"]):
+            parser.error(
+                "--official requires all workloads and accepts only --loader-extra=--vector"
+            )
+        args.image_commit = args.image_commit or "HEAD"
+        if args.iteration_multiplier is None:
+            args.iteration_multiplier = 1
+        if args.iteration_multiplier < 1 or any(
+            p.iterations_for(args.board) * args.iteration_multiplier > 2**31 - 1
+            for p in COREMARK_PRO_PROGRAMS
+        ):
+            parser.error("scaled iteration counts must be positive signed integers")
+        try:
+            args.official = submission_directory(args.official, args.repo)
+            record = submission_metadata(args)
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            parser.error(str(exc))
+    elif args.mode is None:
+        parser.error("a run mode is required: -v0, -v1 or --official DIR")
+    elif any(
+        x is not None
+        for x in (args.image, args.image_commit, args.iteration_multiplier)
+    ):
+        parser.error("image and iteration options require --official")
 
     apps = list(args.apps) if args.apps else list(HW_APPS)
     unknown = [a for a in apps if a not in {p.app_name for p in COREMARK_PRO_PROGRAMS}]
@@ -575,6 +976,13 @@ def main() -> int:
     fd = configure_serial(serial)
     results = []
     try:
+        if args.official is not None:
+            try:
+                run_submission(args, fd, target, base_timeout, record)
+            except (KeyError, ValueError, OSError, subprocess.SubprocessError) as exc:
+                print(f"Submission stopped: {exc}", file=sys.stderr)
+                return 1
+            return 0
         for app in apps:
             print(f"\n===== {args.board} {app} {args.mode} =====", flush=True)
             timeout = coremark_pro_hardware_timeout(app, args.board, base_timeout)

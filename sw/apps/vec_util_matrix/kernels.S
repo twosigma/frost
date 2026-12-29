@@ -17,8 +17,9 @@
 // state crosses the call boundary, including during a Linux syscall.
     .text
 
-// Signed packed dot, vdot4a.vv in draft 0.7 Zvdot4a8i and vqdot.vv in
-// Zvqdotq. The assembler's x fields encode vector numbers.
+// Signed packed dot from Zvdot4a8i draft 0.7 (formerly `Zvqdotq`).
+// vdot4a.vv shares the vqdot.vv encoding. The assembler's x fields encode
+// vector numbers.
     .macro DOT vd, vs2
     .insn r 0x57, 2, 0x59, \vd, x16, \vs2
     .endm
@@ -30,7 +31,7 @@
 
     .macro STEP_LOAD
     vle32.v v24, (a1)
-    addi a1, a1, 256
+    add a1, a1, t4
     .endm
 
     .macro GCM
@@ -69,6 +70,10 @@
     li t2, 64
     li t3, 1
     fmv.d.x ft0, a3
+    .ifc \name,vle32_m8_stream_2m
+    csrr t4, vlenb
+    slli t4, t4, 3
+    .endif
     vsetvli t0, zero, e\width, m\size, tu, mu
 1:
     .rept \count
@@ -87,7 +92,7 @@
     .size \name, .-\name
     .endm
 
-#define CASE(name, tier, event, sew, m, repeat, beats, divisor, inputs, answer, ...) \
+#define CASE(name, tier, event, sew, m, repeat, b256, b512, d256, d512, inputs, answer, ...) \
     KERNEL name, sew, m, repeat, __VA_ARGS__
 #include "matrix.def"
 

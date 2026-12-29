@@ -34,7 +34,7 @@
   },
   "device_tree": {
     "source": "linux/buildroot-external/board/frost/frost_boot_image.py",
-    "isa": "rv64imafdcv_zfa_zfh_zfhmin_zic64b_zicbom_zicbop_zicboz_ziccamoa_ziccif_zicclsm_ziccrse_zicntr_zicond_zicsr_zifencei_zihintntl_zihintpause_zihpm_zimop_za64rs_zawrs_zba_zbb_zbc_zbkb_zbkc_zbkx_zbs_zcb_zcmop_zkt_zvbb_zvbc_zvdot4a8i_zve32f_zve32x_zve64d_zve64f_zve64x_zvfh_zvfhmin_zvkb_zvkg_zvkn_zvknc_zvkned_zvkng_zvknha_zvknhb_zvkt_zvqdotq_zvl32b_zvl64b_zvl128b_zvl256b_smaia_smstateen_ssaia_ssccptr_sscofpmf_sscounterenw_ssnpm_ssstateen_sstc_sstvala_sstvecd_ssu64xl_svade_svinval_svnapot_svpbmt_svvptc",
+    "isa": "rv64imafdcv_zfa_zfbfmin_zfh_zfhmin_zic64b_zicbom_zicbop_zicboz_ziccamoa_ziccif_zicclsm_ziccrse_zicntr_zicond_zicsr_zifencei_zihintntl_zihintpause_zihpm_zimop_za64rs_zawrs_zba_zbb_zbc_zbkb_zbkc_zbkx_zbs_zcb_zcmop_zkt_zvbb_zvbc_zvdot4a8i_zve32f_zve32x_zve64d_zve64f_zve64x_zvfbfmin_zvfbfwma_zvfh_zvfhmin_zvkb_zvkg_zvkn_zvknc_zvkned_zvkng_zvknha_zvknhb_zvkt_zvqdotq_zvvbf16fp32mm_zvvi16i32mm_zvvi4i32mm_zvvi8i32mm_zvvmtls_zvvmttls_zvl32b_zvl64b_zvl128b_zvl256b_smaia_smstateen_ssaia_ssccptr_sscofpmf_sscounterenw_ssnpm_ssstateen_sstc_sstvala_sstvecd_ssu64xl_svade_svinval_svnapot_svpbmt_svvptc",
     "isa_extensions": [
       "i",
       "m",
@@ -44,6 +44,7 @@
       "c",
       "v",
       "zfa",
+      "zfbfmin",
       "zfh",
       "zfhmin",
       "zic64b",
@@ -82,6 +83,8 @@
       "zve64d",
       "zve64f",
       "zve64x",
+      "zvfbfmin",
+      "zvfbfwma",
       "zvfh",
       "zvfhmin",
       "zvkb",
@@ -94,6 +97,12 @@
       "zvknhb",
       "zvkt",
       "zvqdotq",
+      "zvvbf16fp32mm",
+      "zvvi16i32mm",
+      "zvvi4i32mm",
+      "zvvi8i32mm",
+      "zvvmtls",
+      "zvvmttls",
       "zvl32b",
       "zvl64b",
       "zvl128b",
@@ -473,7 +482,8 @@
         "existing": [
           "verif/cocotb_tests/tomasulo/fu_shims/test_int_alu_shim.py",
           "sw/apps/rva23_u_exec/ops.inc",
-          "verif/cocotb_tests/rva23_u_exec.py"
+          "verif/cocotb_tests/rva23_u_exec.py",
+          "verif/testrig/traces/bitmanip_conditional.S"
         ],
         "routes": [
           "T1"
@@ -1401,7 +1411,8 @@
         "existing": [
           "verif/cocotb_tests/tomasulo/fu_shims/test_int_alu_shim.py",
           "sw/apps/rva23_u_exec/ops.inc",
-          "verif/cocotb_tests/rva23_u_exec.py"
+          "verif/cocotb_tests/rva23_u_exec.py",
+          "verif/testrig/traces/bitmanip_conditional.S"
         ],
         "routes": [
           "T1",
@@ -1479,6 +1490,7 @@
         "existing": [
           "verif/cocotb_tests/if_stage/test_rvc_decompressor.py",
           "verif/cocotb_tests/test_mops.py",
+          "sw/apps/arch_test/target_reference.py",
           "verif/testrig/traces/zcb_zimop_zcmop_ntl.S",
           "sw/apps/rva23_u_exec/ops.inc",
           "verif/cocotb_tests/rva23_u_exec.py",
@@ -1781,7 +1793,7 @@
         "routes": [
           "T7"
         ],
-        "gap": "The FROST DDR companion checks immediate Sv39-to-Bare data and fetch changes. The pinned ACT Bare cases require PMP and riscv-tests physical setup alone does not check this transition."
+        "gap": "The FROST DDR companion checks immediate Sv39-to-Bare data and fetch changes. The ACT header omits PMP setup. Neither ACT's Bare cases nor the riscv-tests physical setup checks this transition."
       }
     },
     {
@@ -2252,10 +2264,10 @@
         "RVA23S64"
       ],
       "status": "implemented",
-      "note": "Implementation evidence is not a conformance result.",
+      "note": "The non-H target implements senvcfg.PMM for PMLEN 0, 7 and 16. Full RVA23S64 also requires henvcfg.PMM for at least 0 and 7.",
       "enable": {
         "parameters": {},
-        "condition": "Always present in the selected core.",
+        "condition": "Effective U-mode data accesses use senvcfg.PMM with MXR clear.",
         "sources": [
           "hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv",
           "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv"
@@ -3082,15 +3094,17 @@
       "note": "Implementation evidence is not a conformance result.",
       "enable": {
         "parameters": {},
-        "condition": "Enabled by default (FROST_ZFBFMIN=1; set FROST_ZFBFMIN=0 to opt out).",
+        "condition": "Enabled by default (FROST_ZFBFMIN=1). Set FROST_ZFBFMIN=0 to opt out. For VECTOR=1, also set FROST_VECTOR_ZVFBFWMA=0.",
         "sources": [
           "hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_engine.sv",
           "hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv"
         ]
       },
       "advertisement": {
-        "isa_tokens": [],
-        "discovery": "Withheld for the default rolling BF16 profile."
+        "isa_tokens": [
+          "zfbfmin"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
       },
       "sail": {
         "path": "extensions.Zfbfmin.supported",
@@ -3119,22 +3133,27 @@
           "VLEN": 256,
           "VECTOR_ADVERTISE": 1
         },
-        "condition": "VECTOR=1 and default FROST_VECTOR_ZVFBFMIN=1 (set FROST_VECTOR_ZVFBFMIN=0 to opt out).",
+        "condition": "VECTOR=1 and FROST_VECTOR_ZVFBFMIN=1 by default. Set FROST_VECTOR_ZVFBFMIN=0 and FROST_VECTOR_ZVFBFWMA=0 to opt out.",
         "sources": [
           "hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv",
           "hw/rtl/cpu_and_mem/cpu/vector/vec_arith_legality.sv"
         ]
       },
       "advertisement": {
-        "isa_tokens": [],
-        "discovery": "Withheld for the default rolling BF16 profile."
+        "isa_tokens": [
+          "zvfbfmin"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
       },
       "sail": {
         "path": "extensions.Zvfbfmin.supported",
         "value": true
       },
       "tests": {
-        "existing": ["sw/apps/vec_bf16_test/main.c"],
+        "existing": [
+          "sw/apps/vec_bf16_test/main.c",
+          "tests/test_riscv_vector_tests.py"
+        ],
         "routes": [
           "T3"
         ],
@@ -3163,15 +3182,20 @@
         ]
       },
       "advertisement": {
-        "isa_tokens": [],
-        "discovery": "Withheld for the default rolling BF16 profile."
+        "isa_tokens": [
+          "zvfbfwma"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
       },
       "sail": {
         "path": "extensions.Zvfbfwma.supported",
         "value": true
       },
       "tests": {
-        "existing": ["sw/apps/vec_bf16_test/main.c"],
+        "existing": [
+          "sw/apps/vec_bf16_test/main.c",
+          "tests/test_riscv_vector_tests.py"
+        ],
         "routes": [
           "T3"
         ],
@@ -3659,7 +3683,8 @@
       },
       "tests": {
         "existing": [
-          "tests/test_arch_compliance.py"
+          "tests/test_arch_compliance.py",
+          "verif/testrig/traces/bitmanip_conditional.S"
         ],
         "routes": [
           "T1",
@@ -3731,7 +3756,8 @@
           "tests/test_arch_compliance.py",
           "tests/test_riscv_tests.py",
           "verif/cocotb_tests/tomasulo/fu_shims/test_int_alu_shim.py",
-          "formal/zkt_scalar.sby"
+          "formal/zkt_scalar.sby",
+          "verif/testrig/traces/bitmanip_conditional.S"
         ],
         "routes": [
           "T1",
@@ -3741,11 +3767,11 @@
       }
     },
     {
-      "name": "Zvqdotq",
+      "name": "Zvdot4a8i",
       "category": "additional",
       "profiles": [],
       "status": "implemented",
-      "note": "Additional implemented feature; not a separate profile option. Unratified draft; the device tree also lists it as zvdot4a8i.",
+      "note": "Draft packed byte dot products (formerly `Zvqdotq`). Device trees advertise both names for compatibility.",
       "enable": {
         "parameters": {
           "VECTOR": 1,
@@ -3780,6 +3806,241 @@
           "T3"
         ],
         "gap": "The pinned suites and Sail lack the dot products. The listed sources check FROST against its own models."
+      }
+    },
+    {
+      "name": "Zvvbf16fp32mm",
+      "category": "additional",
+      "profiles": [],
+      "status": "implemented",
+      "note": "Integrated Matrix Extension draft v0.9.0.",
+      "enable": {
+        "parameters": {
+          "VECTOR": 1,
+          "VLEN": 256,
+          "VECTOR_ADVERTISE": 1
+        },
+        "condition": "VECTOR=1, VLEN in {128, 256, 512}, effective FROST_VECTOR_ZVVM_BF16=1.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_exec.sv",
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_bf16_pair.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zvvbf16fp32mm"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "derived_from": [],
+        "note": "Sail 0.16 does not model the draft."
+      },
+      "tests": {
+        "existing": [
+          "verif/models/zvvm_ref.py",
+          "formal/zvvm_bf16_equiv.sv",
+          "verif/cocotb_tests/vector/test_vec_matrix_unit.py"
+        ],
+        "routes": [
+          "T3"
+        ],
+        "gap": "The pinned suites and Sail lack this extension. The listed tests use independent models."
+      }
+    },
+    {
+      "name": "Zvvi16i32mm",
+      "category": "additional",
+      "profiles": [],
+      "status": "implemented",
+      "note": "Integrated Matrix Extension draft v0.9.0.",
+      "enable": {
+        "parameters": {
+          "VECTOR": 1,
+          "VLEN": 256,
+          "VECTOR_ADVERTISE": 1
+        },
+        "condition": "VECTOR=1, VLEN in {128, 256, 512}, effective FROST_VECTOR_ZVVM_INT=1.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_exec.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zvvi16i32mm"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "derived_from": [],
+        "note": "Sail 0.16 does not model the draft."
+      },
+      "tests": {
+        "existing": [
+          "verif/models/zvvm_ref.py",
+          "formal/zvvm_int_equiv.sv",
+          "verif/cocotb_tests/vector/test_vec_matrix_unit.py"
+        ],
+        "routes": [
+          "T3"
+        ],
+        "gap": "The pinned suites and Sail lack this extension. The listed tests use independent models."
+      }
+    },
+    {
+      "name": "Zvvi4i32mm",
+      "category": "additional",
+      "profiles": [],
+      "status": "implemented",
+      "note": "Integrated Matrix Extension draft v0.9.0.",
+      "enable": {
+        "parameters": {
+          "VECTOR": 1,
+          "VLEN": 256,
+          "VECTOR_ADVERTISE": 1
+        },
+        "condition": "VECTOR=1, VLEN in {128, 256, 512}, effective FROST_VECTOR_ZVVM_INT=1.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_exec.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zvvi4i32mm"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "derived_from": [],
+        "note": "Sail 0.16 does not model the draft."
+      },
+      "tests": {
+        "existing": [
+          "verif/models/zvvm_ref.py",
+          "formal/zvvm_int_equiv.sv",
+          "verif/cocotb_tests/vector/test_vec_matrix_unit.py"
+        ],
+        "routes": [
+          "T3"
+        ],
+        "gap": "The pinned suites and Sail lack this extension. The listed tests use independent models."
+      }
+    },
+    {
+      "name": "Zvvi8i32mm",
+      "category": "additional",
+      "profiles": [],
+      "status": "implemented",
+      "note": "Integrated Matrix Extension draft v0.9.0.",
+      "enable": {
+        "parameters": {
+          "VECTOR": 1,
+          "VLEN": 256,
+          "VECTOR_ADVERTISE": 1
+        },
+        "condition": "VECTOR=1, VLEN in {128, 256, 512}, effective FROST_VECTOR_ZVVM_INT=1.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_matrix_exec.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zvvi8i32mm"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "derived_from": [],
+        "note": "Sail 0.16 does not model the draft."
+      },
+      "tests": {
+        "existing": [
+          "verif/models/zvvm_ref.py",
+          "formal/zvvm_int_equiv.sv",
+          "verif/cocotb_tests/vector/test_vec_matrix_unit.py"
+        ],
+        "routes": [
+          "T3"
+        ],
+        "gap": "The pinned suites and Sail lack this extension. The listed tests use independent models."
+      }
+    },
+    {
+      "name": "Zvvmtls",
+      "category": "additional",
+      "profiles": [],
+      "status": "implemented",
+      "note": "Integrated Matrix Extension draft v0.9.0.",
+      "enable": {
+        "parameters": {
+          "VECTOR": 1,
+          "VLEN": 256,
+          "VECTOR_ADVERTISE": 1
+        },
+        "condition": "VECTOR=1, VLEN in {128, 256, 512}, effective FROST_VECTOR_ZVVM_TILE=1.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_head_mmu.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zvvmtls"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "derived_from": [],
+        "note": "Sail 0.16 does not model the draft."
+      },
+      "tests": {
+        "existing": [
+          "verif/models/zvvm_ref.py",
+          "formal/zvvm_tile_equiv.sv",
+          "sw/apps/vec_tile_lsu_test/main.c"
+        ],
+        "routes": [
+          "T3"
+        ],
+        "gap": "The pinned suites and Sail lack this extension. The listed tests use independent models."
+      }
+    },
+    {
+      "name": "Zvvmttls",
+      "category": "additional",
+      "profiles": [],
+      "status": "implemented",
+      "note": "Integrated Matrix Extension draft v0.9.0.",
+      "enable": {
+        "parameters": {
+          "VECTOR": 1,
+          "VLEN": 256,
+          "VECTOR_ADVERTISE": 1
+        },
+        "condition": "VECTOR=1, VLEN in {128, 256, 512}, effective FROST_VECTOR_ZVVM_TILE=1.",
+        "sources": [
+          "hw/rtl/cpu_and_mem/cpu/vector/vec_head_mmu.sv"
+        ]
+      },
+      "advertisement": {
+        "isa_tokens": [
+          "zvvmttls"
+        ],
+        "discovery": "riscv,isa and riscv,isa-extensions"
+      },
+      "sail": {
+        "derived_from": [],
+        "note": "Sail 0.16 does not model the draft."
+      },
+      "tests": {
+        "existing": [
+          "verif/models/zvvm_ref.py",
+          "formal/zvvm_tile_equiv.sv",
+          "sw/apps/vec_tile_lsu_test/main.c"
+        ],
+        "routes": [
+          "T3"
+        ],
+        "gap": "The pinned suites and Sail lack this extension. The listed tests use independent models."
       }
     },
     {
@@ -4515,7 +4776,8 @@
       "tests": {
         "existing": [
           "verif/cocotb_tests/tomasulo/fu_shims/test_int_alu_shim.py",
-          "tests/test_arch_compliance.py"
+          "tests/test_arch_compliance.py",
+          "verif/testrig/traces/bitmanip_conditional.S"
         ],
         "routes": [
           "T1",
@@ -4550,7 +4812,8 @@
       "tests": {
         "existing": [
           "verif/cocotb_tests/tomasulo/fu_shims/test_int_alu_shim.py",
-          "tests/test_arch_compliance.py"
+          "tests/test_arch_compliance.py",
+          "verif/testrig/traces/bitmanip_conditional.S"
         ],
         "routes": [
           "T1",
@@ -4585,7 +4848,8 @@
       "tests": {
         "existing": [
           "verif/cocotb_tests/tomasulo/fu_shims/test_int_alu_shim.py",
-          "tests/test_arch_compliance.py"
+          "tests/test_arch_compliance.py",
+          "verif/testrig/traces/bitmanip_conditional.S"
         ],
         "routes": [
           "T1",
@@ -4633,6 +4897,14 @@
     }
   ],
   "limitations": [
+    {
+      "id": "hypervisor-state",
+      "routes": [
+        "T6",
+        "T9"
+      ],
+      "reason": "Full RVA23S64 requires Sha and the hypervisor side of Ssnpm. FROST has no H, hstateen0 through hstateen3 or henvcfg.PMM. The implemented Ssnpm and Ssstateen rows describe the supervisor controls only."
+    },
     {
       "id": "harness-pma",
       "routes": [
@@ -4711,7 +4983,7 @@
         "T9",
         "T10"
       ],
-      "reason": "Pinned ACT has filtered scalar coverage, missing profile suites, limited nested FP sampling and large FP exclusions in CI. Zcmop signatures depend on link addresses. Vector references use VLEN=128, not the target VLEN=256."
+      "reason": "Pinned ACT has filtered scalar coverage, missing profile suites, limited nested FP sampling and large FP exclusions in CI. Committed vector references use VLEN=128. The counted Zvk shards generate width-specific Spike results separately."
     },
     {
       "id": "legal-nondeterminism",

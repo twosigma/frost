@@ -60,6 +60,7 @@ FROST_FORWARDED_ENV_NAMES: frozenset[str] = frozenset(
 RESERVED_PROFILE_ENV_KEYS: frozenset[str] = frozenset(
     {
         PROFILE_ENV_VAR,
+        "FROST_SAIL_CONFIG",
         "FROST_VERILATOR_EXTRA_ARGS",
         "FROST_SIM_CXX",
         "FROST_COVERAGE",
@@ -122,7 +123,7 @@ class ConfigProfile:
     env: tuple[tuple[str, str], ...] = ()
     supports_vector: bool = True
     software_abi: str = "rv64gc"
-    sail_config: str = "verif/testrig/sail_frost.json"
+    sail_config: str = DEFAULT_SAIL_CONFIG
     tier1_unit_mark: str = ""
     tier1_formal_prefix: str = ""
     tier1_exclude_shards: tuple[str, ...] = ()
@@ -141,7 +142,7 @@ PROFILES: tuple[ConfigProfile, ...] = (
         env=(),
         supports_vector=True,
         software_abi="rv64gc",
-        sail_config="verif/testrig/sail_frost.json",
+        sail_config=DEFAULT_SAIL_CONFIG,
         elab_top="frost",
         slang_defines=(),
         identity_check=False,
@@ -155,7 +156,7 @@ PROFILES: tuple[ConfigProfile, ...] = (
         env=(),
         supports_vector=False,
         software_abi="rv64gc",
-        sail_config="verif/testrig/sail_frost.json",
+        sail_config=DEFAULT_SAIL_CONFIG,
         tier1_unit_mark="cocotb_unit_rvy",
         tier1_formal_prefix="rvy_",
         elab_top="frost",
@@ -171,12 +172,32 @@ PROFILES: tuple[ConfigProfile, ...] = (
         env=(),
         supports_vector=False,
         software_abi="rv64y_purecap",
-        sail_config="verif/testrig/sail_frost.json",
+        sail_config=DEFAULT_SAIL_CONFIG,
         elab_top="frost",
         slang_defines=(),
         identity_check=False,
     ),
 )
+
+
+def sail_config_path(profile: ConfigProfile, *, root: Path | None = None) -> Path:
+    """Resolve the Sail base in the same checkout as the other inputs."""
+    if root is None:
+        root = Path(__file__).resolve().parents[1]
+    directory = root / "verif" / "testrig"
+    name = Path(profile.sail_config).name
+    path = directory / name
+    if (
+        profile.sail_config != f"verif/testrig/{name}"
+        or not re.fullmatch(r"[A-Za-z0-9_-]+[.]json", name)
+        or path.is_symlink()
+        or not path.is_file()
+    ):
+        raise ValueError(
+            f"profile {profile.name!r} has invalid or missing sail_config "
+            f"{profile.sail_config!r}"
+        )
+    return path
 
 
 def _makefile_build_variables() -> tuple[str, ...]:
@@ -346,11 +367,11 @@ def validate_profiles(
         if not profile.enabled:
             continue
 
-        if profile.sail_config != DEFAULT_SAIL_CONFIG:
+        sail_config_path(profile)
+        if profile.tier == 0 and profile.sail_config != DEFAULT_SAIL_CONFIG:
             raise ValueError(
-                f"enabled profile {profile.name!r} sets custom sail_config "
-                f"{profile.sail_config!r}; custom Sail config files are not yet "
-                f"wired into tests/test_testrig.py (expected {DEFAULT_SAIL_CONFIG!r})"
+                f"enabled Tier-0 profile {profile.name!r} must use default "
+                f"sail_config {DEFAULT_SAIL_CONFIG!r}, got {profile.sail_config!r}"
             )
 
         if profile.tier == 0:
@@ -363,6 +384,8 @@ def validate_profiles(
                 f"software_abi='rv64y_purecap', got {profile.software_abi!r}"
             )
 
+        if profile.tier != 2 and profile.software_abi != "rv64gc":
+            raise ValueError(f"ordinary programs require rv64gc in {profile.name!r}")
         sig = effective_build_signature(profile, build_variables=build_variables)
         if sig in seen_signatures:
             other = seen_signatures[sig]

@@ -53,7 +53,9 @@ suite adds the following operations, in the spelling that `program.py` lists.
 | A column `D<n>` | A device, which performs its accesses one at a time |
 
 After a `cbo.inval` with no later store, a load may return any value that the
-bytes held since the last clean or flush.
+bytes held since the last clean or flush. An LR can reserve a value restored
+by an earlier invalidation. A peer store after that coherent version still
+prevents a successful SC when it intervenes between the LR and the SC.
 
 ## Outcomes
 
@@ -145,7 +147,10 @@ one JSON object on each line:
 
 It exits with 0 for an allowed execution, 1 for a forbidden one and 2 for a
 trace that it cannot use, for example because the stream of a hart is missing
-or a file is not UTF-8 text. It also exits with 2 if it cannot decide, because
+or a file is not UTF-8 text. By default the command expects one flush per cached
+home line for `cbo.inval`. With `--incomplete`, missing invalidates still count
+as flushes. Only `--raw-inval` permits the older values described below. Python
+callers checking CPU traces should use `Options(inval_as_flush=True)`. It also exits with 2 if it cannot decide, because
 one of the searches described below ends without an answer. `EVENT_FIELDS` in
 `order_check.py` lists the events and their fields. An RVFI record needs
 `order`, `insn`, `pc_rdata`, `rd_addr`, `rd_wdata`, `mem_addr`, `mem_wmask` and
@@ -379,7 +384,8 @@ that core. Add these arguments to the Verilator build:
 The simulation then writes the log to the file that `+frost_smp_trace=<path>`
 names, and nothing without that argument. `FROST_SMP_TRACE_HART` gives each
 L1D's hart number as an expression in the scope of `coherence_l1d`, such as the
-name of a parameter. The default is 0.
+name of a parameter. The default is 0. L1Ds in the same log need distinct
+hart numbers. The checker names both instances when two open as the same hart.
 
 A store gets its version when it becomes visible: an L1D store when its array
 write commits, and a write through the home when the home takes the write's
@@ -404,9 +410,9 @@ The log has these limits:
 - The clock period must be at least one time unit, because the log stores
   `$time`.
 
-The RVFI streams come from a separate collector such as
-[`frost_rvfi_dii.sv`](../../../hw/sim/frost_rvfi_dii.sv), written as JSON lines.
-Give them the same time unit as the log if they carry a time.
+Collect each hart's RVFI stream separately from the memory event log.
+Write one JSON object per instruction record using the RVFI fields above.
+If the records carry timestamps, use the event log's time unit.
 
 ## Compare with herd7
 

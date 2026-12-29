@@ -71,8 +71,8 @@ def check_selection(suite: Any) -> None:
             decode(bad_data)
 
 
-def linked(suite: Any, tmp_path: Path) -> None:
-    """Audit both complete linked layouts with the pinned compiler."""
+def linked(suite: Any, tmp_path: Path, *, slice_id: int = 0) -> None:
+    """Audit both linked layouts of the selected slice with the pinned compiler."""
     if not shutil.which("riscv64-linux-gcc") and not os.environ.get("CI"):
         pytest.skip("requires the pinned cross compiler")
     name = getattr(suite, "APP", suite.__name__.split(".")[-1])
@@ -87,17 +87,25 @@ def linked(suite: Any, tmp_path: Path) -> None:
     app = tmp_path / "apps" / name
     for tier in ("bram", "ddr"):
         subprocess.run(
-            ["make", "-s", "sw.elf", "MEM_CONFIG=" + tier],
+            [
+                "make",
+                "-s",
+                "sw.elf",
+                f"MEM_CONFIG={tier}",
+                f"FROST_RVA23_SLICE={slice_id}",
+            ],
             cwd=app,
             check=True,
             timeout=30,
         )
         image = wire.Image(app / "sw.elf")
-        image.check_map(suite.NUMBER)
+        image.check_map(suite.NUMBER, slice_id)
         suite.audit(image)
+        with pytest.raises(AssertionError):
+            image.check_map(suite.NUMBER, slice_id ^ 1)
         image.pc["rva23_suite"] = 0
         with pytest.raises(AssertionError):
-            image.check_map(suite.NUMBER)
+            image.check_map(suite.NUMBER, slice_id)
 
 
 def test_shared_inputs_exclude_tier_outputs(tmp_path: Path) -> None:

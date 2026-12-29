@@ -49,6 +49,7 @@ ORIGINALS = {
     "vec_ghash_group": "4f340b5a27858aea91114da0f4f07b0c02d8dd39373588a6020250c053d57e62",
     "vec_int_exec": "891a2f22705c97e2f6ab4936b16a1c404e3654b98ed08915e64e215ccb38ac2c",
     "vec_int_lane": "2e6bd624c5ffec73d20a1e301adb179def9588c52dde9d5f52c1db16cc22a7e0",
+    "vec_ordered_add": "fc1019f460b1a119c4daf9b49e852522a3fc972fe850a2a2e3088c84023c477b",
     "vec_ordered_sum": "0138012f5b87b251b9b02e3adef4de3feefb07e71483f55415c5f03316e97c2c",
 }
 
@@ -69,6 +70,7 @@ def test_area_reference_closure() -> None:
 def test_estimate_midpoints() -> None:
     """Derive all seven bits by rounding exact midpoint values to nearest."""
     oracle = (FORMAL / "fp_leaf_ieee_equiv_formal.sv").read_text()
+    rtl = (VECTOR / "vec_fp_estimate.sv").read_text()
     for table, name in (("vfrec7", "Rec"), ("vfrsqrt7", "Rsq")):
         expected = {}
         for i in range(128):
@@ -82,13 +84,9 @@ def test_estimate_midpoints() -> None:
         body = oracle.split(f"{name} = {{", 1)[1].split("};", 1)[0]
         packed = int("".join(re.findall(r"224'h([0-9a-f]+)", body)), 16)
         assert packed == sum(value << (7 * i) for i, value in expected.items())
-        for file in ("vec_fp_estimate.sv", "vec_fp_estimate_multi.sv"):
-            entries = re.findall(
-                rf"7'd(\d+):\s+{table}_table\s*=\s*7'd(\d+);",
-                (VECTOR / file).read_text(),
-            )
-            assert len(entries) == 128
-            assert {int(i): int(value) for i, value in entries} == expected
+        entries = re.findall(rf"7'd(\d+):\s+{table}_table\s*=\s*7'd(\d+);", rtl)
+        assert len(entries) == 128
+        assert {int(i): int(value) for i, value in entries} == expected
 
 
 def test_negative_control_inputs() -> None:

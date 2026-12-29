@@ -26,8 +26,8 @@
  * In v1 and v3-v5 the child can exit while the parent is still inside musl's
  * post-fork signal unblock, before any user-mode store to the parent's
  * copy-on-write-protected stack, so the kernel's write of the signal frame is
- * the first write and faults in S-mode. v7-v10 isolate that kernel-mode first
- * write.
+ * the first write and faults in S-mode. v9 isolates that kernel-mode first
+ * write on an alternate signal stack.
  *
  * Variants (busybox's shell installs handlers with sa_flags = 0 and a full
  * sa_mask, no SA_RESTART):
@@ -40,7 +40,8 @@
  *   v6  v2 repeated five times (five child exits, five signal returns)
  *   v7  v1 with SIGCHLD blocked across the fork; the parent touches its
  *       stack (user-mode copy-on-write fault) before unblocking
- *   v8  v7, but the parent touches its heap instead of its stack
+ *   v8  v7, except variant 8 deliberately writes a heap word. Compiler and
+ *       library code can also write to the stack before SIGCHLD is unblocked.
  *   v9  no fork: SIGALRM delivered onto a fresh, never-written alternate
  *       signal stack (the frame write is a kernel-mode first touch)
  *   v10 v9 with the alternate stack touched first
@@ -98,18 +99,30 @@ static pid_t wait_for_child(pid_t child, int *status)
     return result;
 }
 
+static int unblock_signal(int signo)
+{
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, signo);
+    return sigprocmask(SIG_UNBLOCK, &set, NULL);
+}
+
 /* Fork a child, wait for it in waitpid while SIGCHLD's handler runs. */
 static int one_round(int (*child_fn)(void))
 {
     int status = 0;
+    if (unblock_signal(SIGCHLD) != 0)
+        return 23;
+    g_got = 0;
     pid_t pid = fork();
     if (pid < 0)
         return 10;
     if (pid == 0)
         _exit(child_fn());
-    g_got = 0;
     if (wait_for_child(pid, &status) < 0)
         return 11;
+    if (!g_got)
+        return 13;
     return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : 11;
 }
 
@@ -118,15 +131,24 @@ static int blocked_fork_round(int touch_stack)
 {
     volatile unsigned long stack_word = 0;
     static volatile unsigned long *heap;
-    sigset_t chld, old;
+    sigset_t chld;
     int status = 0;
     pid_t pid;
     sigemptyset(&chld);
     sigaddset(&chld, SIGCHLD);
     if (install(SIGCHLD, 0, 1) != 0)
         return 20;
-    if (sigprocmask(SIG_BLOCK, &chld, &old) != 0)
+    if (!touch_stack) {
+        if (heap == NULL) {
+            heap = malloc(64);
+            if (heap == NULL)
+                return 26;
+        }
+        *heap = 0;
+    }
+    if (sigprocmask(SIG_BLOCK, &chld, NULL) != 0)
         return 23;
+    g_got = 0;
     pid = fork();
     if (pid < 0)
         return 10;
@@ -135,25 +157,49 @@ static int blocked_fork_round(int touch_stack)
     if (touch_stack) {
         stack_word = 1; /* a user-mode store to the stack before the unblock */
     } else {
-        if (heap == NULL)
-            heap = malloc(64);
+        /* Variant 8 deliberately writes a heap word. Compiler and library code
+         * can also write to the stack before SIGCHLD is unblocked. */
         *heap = 1;
     }
-    g_got = 0;
-    sigprocmask(SIG_SETMASK, &old, NULL); /* SIGCHLD delivered here */
+    if (sigprocmask(SIG_UNBLOCK, &chld, NULL) != 0) { /* A pending SIGCHLD can run here. */
+        (void) wait_for_child(pid, &status);
+        return 23;
+    }
     if (wait_for_child(pid, &status) < 0)
         return 11;
+    if (!g_got)
+        return 13;
     if (touch_stack && stack_word != 1)
         return 12;
+    if (!touch_stack && *heap != 1)
+        return 12;
     return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : 11;
+}
+
+static int wait_for_alarm(void)
+{
+    struct itimerval itv;
+    struct timespec rem = {0, 200 * 1000 * 1000};
+    if (unblock_signal(SIGALRM) != 0)
+        return 23;
+    g_got = 0;
+    memset(&itv, 0, sizeof(itv));
+    itv.it_value.tv_usec = 5000;
+    if (setitimer(ITIMER_REAL, &itv, NULL) != 0)
+        return 21;
+    while (!g_got) {
+        if (nanosleep(&rem, &rem) == 0)
+            break;
+        if (errno != EINTR)
+            break;
+    }
+    return g_got ? 0 : 22;
 }
 
 /* v9/v10: SIGALRM onto an alternate signal stack, fresh or pre-touched. */
 static int altstack_round(int touch_first)
 {
     struct sigaction sa;
-    struct itimerval itv;
-    struct timespec nap = {0, 20 * 1000 * 1000};
     stack_t ss;
     size_t len = 64 * 1024;
     void *mem = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -172,32 +218,17 @@ static int altstack_round(int touch_first)
     sigemptyset(&sa.sa_mask);
     if (sigaction(SIGALRM, &sa, NULL) != 0)
         return 20;
-    memset(&itv, 0, sizeof(itv));
-    itv.it_value.tv_usec = 5000;
-    if (setitimer(ITIMER_REAL, &itv, NULL) != 0)
-        return 21;
-    g_got = 0;
-    nanosleep(&nap, NULL);
-    return g_got ? 0 : 22;
+    return wait_for_alarm();
 }
 
 static int variant(int v)
 {
     struct timespec ts;
     switch (v) {
-        case 0: {
-            struct itimerval itv;
-            struct timespec nap = {0, 20 * 1000 * 1000};
+        case 0:
             if (install(SIGALRM, 0, 0) != 0)
                 return 20;
-            memset(&itv, 0, sizeof(itv));
-            itv.it_value.tv_usec = 5000;
-            if (setitimer(ITIMER_REAL, &itv, NULL) != 0)
-                return 21;
-            g_got = 0;
-            nanosleep(&nap, NULL);
-            return g_got ? 0 : 22;
-        }
+            return wait_for_alarm();
         case 1:
             if (install(SIGCHLD, 0, 1) != 0)
                 return 20;
@@ -255,10 +286,37 @@ static const char *const g_names[] = {
 };
 #define N_VARIANTS 11
 
+static int parse_variant_selector(const char *arg)
+{
+    char *end = NULL;
+    unsigned long val;
+    if (arg == NULL || arg[0] < '0' || arg[0] > '9')
+        return -1;
+    errno = 0;
+    val = strtoul(arg, &end, 10);
+    if (errno != 0 || end == arg || *end != '\0' || val >= N_VARIANTS)
+        return -1;
+    return (int) val;
+}
+
 int main(int argc, char **argv)
 {
-    int only = (argc > 1) ? atoi(argv[1]) : -1;
+    int only = -1;
     int result = EXIT_SUCCESS;
+    if (argc > 2) {
+        fprintf(stderr, "frost_sigprobe: usage: %s [0-%d]\n", argv[0], N_VARIANTS - 1);
+        return 2;
+    }
+    if (argc == 2) {
+        only = parse_variant_selector(argv[1]);
+        if (only < 0) {
+            fprintf(stderr,
+                    "frost_sigprobe: invalid variant selector '%s' (expected 0-%d)\n",
+                    argv[1],
+                    N_VARIANTS - 1);
+            return 2;
+        }
+    }
     setvbuf(stdout, NULL, _IONBF, 0);
     printf("FROST_SIGPROBE: starting\n");
     for (int v = 0; v < N_VARIANTS; v++) {

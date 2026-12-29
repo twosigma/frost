@@ -14,7 +14,7 @@
 
 """Check vec_red_unit against a Python model of each reduction.
 
-Random reductions of one to eight steps run in bursts with bubbles; each step's
+Widening limits and random reductions run in bursts with bubbles. Each step's
 running value is compared at its SEW-dependent pipeline latency after the cycle
 that takes it (fixed 5 cycles for LANES=1; 2..5 cycles for LANES=2 and 3..5
 cycles for LANES=4). Inactive elements must act as the operation's identity,
@@ -105,7 +105,7 @@ def word_value(rng: random.Random, lanes: int = 1) -> int:
 
 @cocotb.test()
 async def test_vec_red_unit_random(dut: Any) -> None:
-    """Random reductions in bursts with bubbles."""
+    """Check widened sums across masked beats, then random reductions."""
     lanes = len(dut.i_word) // 64
     act_bits = 8 * lanes
     act_full = (1 << act_bits) - 1
@@ -120,6 +120,24 @@ async def test_vec_red_unit_random(dut: Any) -> None:
     dut.i_rst.value = 0
 
     feed = []
+    # Drive every leaf to the same limit. The seed makes the first
+    # beat wrap at the widened sign or carry bit. A fully masked beat
+    # must preserve the sum for the next full beat.
+    for sew in range(3):
+        w = 8 << sew
+        top = 1 << (w - 1)
+        wide_top = 1 << (2 * w - 1)
+        for op, value, init in (
+            ("WSUM", top, wide_top),
+            ("WSUM", top - 1, wide_top - 1),
+            ("WSUMU", 2 * top - 1, 2 * wide_top - 1),
+        ):
+            word = sum(value << bit for bit in range(0, 64 * lanes, w))
+            steps = [(word, act_full), (word, 0), (word, act_full)]
+            results = reduce_steps(op, sew, init, steps, lanes)
+            for j, ((word, act), acc) in enumerate(zip(steps, results)):
+                feed.append((j == 0, op, sew, word, act, init, acc))
+
     names = list(OPS)
     for i in range(1500):
         op = names[i % len(names)] if i < 4 * len(names) else rng.choice(names)

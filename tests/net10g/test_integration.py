@@ -91,6 +91,10 @@ class WireReceiver:
         self.active: bytearray | None = None
         self.frames: list[bytes] = []
         self.faults = 0
+        self.interruptions = 0
+        self.post_error_expected: tuple[int, int] | None = None
+        self.expect_word: tuple[int, int] | None = None
+        self.post_error_blocks = 0
 
     def word(self, value: int) -> None:
         """Consume one raw word and check every frame it completes."""
@@ -104,9 +108,25 @@ class WireReceiver:
             assert header in (1, 2)
             data, ctrl, error = decode_reference(self.descrambler.word(payload), header)
             assert not error, "DUT emitted an invalid block"
-            if (data, ctrl) == (0x0200009C0200009C, 0x11):
-                self.faults += 1
+            if (data, ctrl) == (0xFEFEFEFEFEFEFEFE, 0xFF):
+                assert (
+                    self.active is not None and self.post_error_expected is not None
+                ), "unexpected error block"
+                self.interruptions += 1
                 self.active = None
+                self.expect_word = self.post_error_expected
+                continue
+            if self.expect_word is not None:
+                assert (data, ctrl) == self.expect_word, (
+                    f"unexpected block after error block: ({data:#x}, {ctrl:#x})"
+                )
+                self.post_error_blocks += 1
+                if (data, ctrl) == (0x0200009C0200009C, 0x11):
+                    self.faults += 1
+                continue
+            if (data, ctrl) == (0x0200009C0200009C, 0x11):
+                assert self.active is None, "missing error block before fault"
+                self.faults += 1
                 continue
             for lane, byte in enumerate(data.to_bytes(8, "little")):
                 if ctrl >> lane & 1:
@@ -572,13 +592,18 @@ async def silent_stop(dut: Any) -> None:
             break
     assert started
     before = wire.faults
+    wire.post_error_expected = (0x0200009C0200009C, 0x11)
     for edge in range(1, 297):
         await advance(edge == 180)
         assert dut.o_rx_locked.value and dut.i_rx_signal_ok.value
         if edge >= 135:
             blocked()
             assert not recovery.tx_request_q.value
+    assert wire.interruptions == 1
     assert wire.faults >= before + 120 and wire.active is None
+    assert wire.post_error_blocks == wire.faults - before
+    wire.post_error_expected = None
+    wire.expect_word = None
     # Interrupt another startup after a high is in flight. A stale reply
     # from it must not reopen the next generation.
     for _ in range(130):
@@ -611,3 +636,272 @@ async def silent_stop(dut: Any) -> None:
             )
         await advance(True)
     assert low and high and idle and dut.o_tx_link_ready.value
+
+
+@cocotb.test()
+async def remote_fault_interrupts_frame_with_error_block(dut: Any) -> None:
+    """Mid-frame remote fault replaces the tail with one error block, then idles."""
+    await initialize(dut)
+    scrambler = SerialReference()
+    reservoir = count = 0
+    wire = WireReceiver()
+
+    def next_raw(word: tuple[int, int]) -> int:
+        nonlocal reservoir, count
+        while count < 64:
+            payload, header, error = encode_reference(
+                list(word[0].to_bytes(8, "little")), word[1]
+            )
+            assert not error
+            reservoir |= ((scrambler.word(payload) << 2) | header) << count
+            count += 66
+        raw = reservoir & ((1 << 64) - 1)
+        reservoir >>= 64
+        count -= 64
+        return raw
+
+    idle_word = (0x0707070707070707, 0xFF)
+    remote_fault = (0x0200009C0200009C, 0x11)
+
+    async def advance(word: tuple[int, int]) -> None:
+        dut.i_rx_raw_data.value = next_raw(word)
+        dut.i_rx_raw_valid.value = 1
+        await Timer(3, unit="ns")
+        assert not dut.o_tx_bad_block.value
+        if int(dut.o_tx_raw_valid.value):
+            wire.word(int(dut.o_tx_raw_data.value))
+        dut.i_tx_clk.value = 1
+        await Timer(1, unit="ns")
+        dut.i_rx_clk.value = 1
+        await Timer(2, unit="ns")
+        dut.i_tx_clk.value = 0
+        dut.i_rx_clk.value = 0
+
+    for _ in range(400):
+        await advance(idle_word)
+    assert dut.o_tx_link_ready.value and dut.o_rx_locked.value
+    dut.s_axis_tdata.value = 0x0807060504030201
+    dut.s_axis_tkeep.value = 255
+    dut.s_axis_tvalid.value = 1
+    for beat in range(192):
+        dut.s_axis_tlast.value = int(beat == 191)
+        if not dut.s_axis_tready.value:
+            await advance(idle_word)
+        assert dut.s_axis_tready.value
+        await advance(idle_word)
+    dut.s_axis_tlast.value = 0
+    dut.s_axis_tvalid.value = 0
+    started = False
+    for _ in range(40):
+        await advance(idle_word)
+        if wire.active is not None:
+            started = True
+            break
+    assert started
+    before = wire.faults
+    wire.post_error_expected = idle_word
+    for _ in range(128):
+        await advance(remote_fault)
+    assert not dut.o_tx_link_ready.value and dut.o_rx_remote_fault.value
+    assert not dut.o_rx_local_fault.value
+    assert wire.interruptions == 1 and wire.faults == before and wire.active is None
+    assert wire.post_error_blocks >= 64
+
+
+@cocotb.test(timeout_time=250, timeout_unit="us")
+async def remote_fault_at_start_and_transient_recovery(dut: Any) -> None:
+    """Fault right after /S/ emits one /E/; transient RF/LF recovers without TX reset."""
+    await initialize(dut)
+    scrambler = SerialReference()
+    reservoir = count = 0
+    wire = WireReceiver()
+    rx_received: list[bytes] = []
+    rx_buf = bytearray()
+    rx_queue: deque[tuple[int, int]] = deque()
+
+    def next_raw(word: tuple[int, int]) -> int:
+        nonlocal reservoir, count
+        while count < 64:
+            source = rx_queue.popleft() if rx_queue else word
+            payload, header, error = encode_reference(
+                list(source[0].to_bytes(8, "little")), source[1]
+            )
+            assert not error
+            reservoir |= ((scrambler.word(payload) << 2) | header) << count
+            count += 66
+        raw = reservoir & ((1 << 64) - 1)
+        reservoir >>= 64
+        count -= 64
+        return raw
+
+    idle_word = (0x0707070707070707, 0xFF)
+    local_fault = (0x0100009C0100009C, 0x11)
+    remote_fault = (0x0200009C0200009C, 0x11)
+
+    stalled_beat: tuple[int, int, int] | None = None
+
+    async def advance(word: tuple[int, int]) -> None:
+        nonlocal stalled_beat
+        dut.i_rx_raw_data.value = next_raw(word)
+        dut.i_rx_raw_valid.value = 1
+        dut.m_axis_tready.value = 1
+        await Timer(3, unit="ns")
+        # Sample the source on every TX edge, including link recovery.
+        beat = None
+        if int(dut.s_axis_tvalid.value):
+            beat = (
+                int(dut.s_axis_tdata.value),
+                int(dut.s_axis_tkeep.value),
+                int(dut.s_axis_tlast.value),
+            )
+        if stalled_beat is not None:
+            assert beat == stalled_beat, "TX source changed a stalled beat"
+        stalled_beat = None if int(dut.s_axis_tready.value) else beat
+        assert not dut.o_tx_bad_block.value
+        if int(dut.o_tx_raw_valid.value):
+            wire.word(int(dut.o_tx_raw_data.value))
+        if int(dut.m_axis_tvalid.value):
+            nbytes = int(dut.m_axis_tkeep.value).bit_count()
+            rx_buf.extend(int(dut.m_axis_tdata.value).to_bytes(8, "little")[:nbytes])
+            if int(dut.m_axis_tlast.value):
+                rx_received.append(bytes(rx_buf))
+                rx_buf.clear()
+        dut.i_tx_clk.value = 1
+        await Timer(1, unit="ns")
+        dut.i_rx_clk.value = 1
+        await Timer(2, unit="ns")
+        dut.i_tx_clk.value = 0
+        dut.i_rx_clk.value = 0
+
+    for _ in range(400):
+        await advance(idle_word)
+    assert dut.o_tx_link_ready.value and dut.o_rx_locked.value
+
+    def drive_sweep_beat(beat: int) -> int:
+        """Hold the pending beat through link backpressure, including fault recovery."""
+        dut.s_axis_tvalid.value = int(beat < 16)
+        dut.s_axis_tlast.value = int(beat == 15)
+        return beat + int(beat < 16 and int(dut.s_axis_tready.value))
+
+    # Part A: start TX at step 0 and sweep RF onset delay to hit the exact
+    # word tick where /S/ (rs_tx_ctrl == 0x01, lane 0 == 0xFB) is followed
+    # immediately by !o_tx_link_ready with zero 8'h00 data words entering
+    # tx_in_frame_q.
+    hit_start_adjacent = False
+    for rf_delay in range(44):
+        dut.s_axis_tdata.value = 0x0807060504030201
+        dut.s_axis_tkeep.value = 255
+        dut.s_axis_tvalid.value = 0
+        dut.s_axis_tlast.value = 0
+        sent_beats = 0
+        saw_start = False
+        data_words = 0
+        interrupted_at_start = False
+        before_intr = wire.interruptions
+        for step in range(rf_delay + 48):
+            sent_beats = drive_sweep_beat(sent_beats)
+            if step == rf_delay:
+                wire.post_error_expected = idle_word
+            if int(dut.o_tx_word_tick.value):
+                ctrl = int(dut.rs_tx_ctrl.value)
+                data = int(dut.rs_tx_data.value)
+                if not int(dut.o_tx_link_ready.value):
+                    if saw_start and data_words == 0 and not interrupted_at_start:
+                        interrupted_at_start = True
+                elif ctrl == 0x01 and (data & 0xFF) == 0xFB:
+                    saw_start = True
+                elif ctrl == 0x00 and saw_start:
+                    data_words += 1
+            await advance(remote_fault if step >= rf_delay else idle_word)
+        assert int(dut.o_rx_remote_fault.value) and not int(dut.o_tx_link_ready.value)
+        assert wire.active is None
+        if interrupted_at_start:
+            assert wire.interruptions == before_intr + 1, (
+                "fault right after /S/ did not emit an error block"
+            )
+            hit_start_adjacent = True
+        # Clear RF without resetting TX, and confirm link recovers cleanly.
+        wire.post_error_expected = None
+        wire.expect_word = None
+        for _ in range(300):
+            sent_beats = drive_sweep_beat(sent_beats)
+            await advance(idle_word)
+        assert sent_beats == 16 and wire.active is None
+        assert int(dut.o_tx_link_ready.value)
+        assert not int(dut.o_rx_remote_fault.value)
+        assert not int(dut.o_rx_local_fault.value)
+        if hit_start_adjacent:
+            break
+    assert hit_start_adjacent, "sweep never aligned fault immediately after /S/"
+    wire.frames.clear()
+    intr_before_b = wire.interruptions
+
+    # Part B: transient RF -> LF -> clear mid-jumbo TX frame without i_tx_rst.
+    dut.s_axis_tdata.value = 0x1817161514131211
+    dut.s_axis_tkeep.value = 255
+    dut.s_axis_tvalid.value = 1
+    dut.s_axis_tlast.value = 0
+    for beat in range(1125):
+        dut.s_axis_tlast.value = int(beat == 1124)  # 9000 bytes
+        while not int(dut.s_axis_tready.value):
+            await advance(idle_word)
+        await advance(idle_word)
+    dut.s_axis_tvalid.value = 0
+    dut.s_axis_tlast.value = 0
+    started = False
+    for _ in range(120):
+        await advance(idle_word)
+        active = wire.active
+        if active is not None and len(active) >= 64:
+            started = True
+            break
+    assert started, "jumbo frame did not reach 64 wire bytes"
+    wire.post_error_expected = idle_word
+    for _ in range(40):
+        await advance(remote_fault)
+    assert int(dut.o_rx_remote_fault.value) and not int(dut.o_tx_link_ready.value)
+    assert wire.interruptions == intr_before_b + 1 and wire.active is None
+
+    # Switch from RF to LF while still suppressing the jumbo tail.
+    wire.post_error_expected = None
+    wire.expect_word = None
+    faults_before_lf = wire.faults
+    for _ in range(40):
+        await advance(local_fault)
+    assert int(dut.o_rx_local_fault.value) and not int(dut.o_tx_link_ready.value)
+    assert wire.faults > faults_before_lf and wire.active is None
+
+    # Clear all faults with quiet idles without i_tx_rst while MAC TX drains.
+    for _ in range(1600):
+        await advance(idle_word)
+        if int(dut.o_tx_link_ready.value):
+            break
+    assert int(dut.o_tx_link_ready.value)
+    assert not int(dut.o_rx_remote_fault.value) and not int(dut.o_rx_local_fault.value)
+    assert (
+        wire.interruptions == intr_before_b + 1
+        and wire.active is None
+        and not wire.frames
+    )
+
+    # Post-recovery TX and RX frames both complete intact without i_tx_rst.
+    tx_body = bytes((i * 13 + 7) & 0xFF for i in range(256))
+    rx_body = bytes((i * 29 + 3) & 0xFF for i in range(256))
+    rx_queue.extend(frame_words(rx_body))
+    tx_off = 0
+    for _ in range(400):
+        if tx_off < len(tx_body):
+            chunk = tx_body[tx_off : tx_off + 8]
+            dut.s_axis_tdata.value = int.from_bytes(chunk, "little")
+            dut.s_axis_tkeep.value = (1 << len(chunk)) - 1
+            dut.s_axis_tvalid.value = 1
+            dut.s_axis_tlast.value = int(tx_off + 8 >= len(tx_body))
+            if int(dut.s_axis_tready.value):
+                tx_off += 8
+        else:
+            dut.s_axis_tvalid.value = 0
+            dut.s_axis_tlast.value = 0
+        await advance(idle_word)
+        if wire.frames and rx_received:
+            break
+    assert wire.frames == [tx_body] and rx_received == [rx_body]

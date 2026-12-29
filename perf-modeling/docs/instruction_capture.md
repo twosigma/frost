@@ -3,8 +3,8 @@
 `FROST_INSTRUCTION_TRACE_PATH` enables a compressed instruction stream alongside
 `FROST_CALIBRATION_TRACE_PATH`. It follows the same selected run and retirement
 window, but is a separate contract, `frost-instructions-v1`. The aggregate
-dispatch/retire/AXI schema remains unchanged. Enable it only for the ordinary
-BRAM CoreMark run, using `FROST_CALIBRATION_TEST=coremark`.
+dispatch/retire/AXI schema remains unchanged. For the ordinary BRAM CoreMark
+run, use `FROST_CALIBRATION_TEST=coremark`.
 
 The recorder observes the production core's two allocation and retirement
 ports. It retains decoded packets by ROB tag, checks each retiring PC against
@@ -52,11 +52,10 @@ Capture each CI comparison in its existing simulation, rather than keeping
 a full versioned stream. Compiler flags, layout, seeds and predictor state
 can change independently of the workload name. Recapture prevents an old
 binary or old prediction behavior from silently calibrating new RTL. The
-verified capture contains 226,801 instructions and occupies about 1.9 MiB
-compressed. Capture stops all signal sampling after the timed window, while warm-up
-continues to establish architectural register values before it. It adds no
-simulation and retains only one timed window;
-the CI artifact directory already contains the larger aggregate event trace.
+verified compressed capture occupies about 1.9 MiB. Warm-up establishes
+architectural register values. Capture stops signal sampling after the timed
+window and adds no simulation. It retains only the timed window alongside
+the larger aggregate event trace in the CI artifacts.
 Small synthetic instruction fixtures exercise the contract in the fast suite.
 
 This capture currently supports nontrapping scalar integer code. It fails

@@ -192,7 +192,8 @@ package riscv_pkg;
     end
   endfunction
 
-  // IF may offer a sequential successor to PD behind a conditional branch.
+  // IF can pair a branch with its sequential successor or a queued
+  // branch, JAL x0 or return with the first instruction at its target.
   // Keep the stored sideband independent of prediction and of this switch.
   localparam bit PairBranchFallthrough = 1'b1;
 
@@ -1030,8 +1031,8 @@ package riscv_pkg;
       sb[ImemSbIsControlHi] = compressed_control_hi || imem_native_control(word[22:16]);
       sb[ImemSbCondBranchLo] = imem_cond_branch(word[15:0]);
       sb[ImemSbCondBranchHi] = imem_cond_branch(word[31:16]);
-      // Static pairing excludes all control flow. IF adds conditional branches
-      // only on the sequential path. Serializing instructions cannot pair.
+      // Static pairing excludes control flow. IF adds eligible transfers
+      // using the prediction and queue position. Serializing instructions cannot pair.
       // CSR results are read at commit, while the CDB carries only the
       // write operand, so a slot-2 partner could bypass the CSR dispatch hold.
       // Native slot 1 pairs via NEXT_LO/NEXT_HI; FP compute can use slot 1.
@@ -1367,7 +1368,8 @@ package riscv_pkg;
     // Zbkx (crossbar permutations): each element of rs2 selects an element of
     // rs1, and an index past the end of rs1 gives zero.
     XPERM4,                     // Permute nibbles
-    XPERM8                      // Permute bytes
+    XPERM8,                     // Permute bytes
+    VARITH_M                    // Zvvm matrix multiply-accumulate
     // verilog_format: off (it would move the comma onto the directive)
 `ifdef FROST_RVY
     ,
@@ -1545,7 +1547,7 @@ package riscv_pkg;
 
   // Machine-mode CSR addresses (for trap/interrupt handling)
   localparam bit [11:0] CsrMstatus = 12'h300;  // Machine status register
-  localparam bit [11:0] CsrMisa = 12'h301;  // Machine ISA register (read-only)
+  localparam bit [11:0] CsrMisa = 12'h301;  // Machine ISA register (writes ignored)
   localparam bit [11:0] CsrMedeleg = 12'h302;  // Machine exception delegation
   localparam bit [11:0] CsrMideleg = 12'h303;  // Machine interrupt delegation
   localparam bit [11:0] CsrMie = 12'h304;  // Machine interrupt enable
@@ -2671,6 +2673,10 @@ package riscv_pkg;
   // Indirect target predictor (ittage_predictor): per-bank index and tag
   // widths, and each table's history length in bits of the tagged
   // predictor's lookup history.
+  // Sign extension reconstructs the full indirect target in either mode.
+  // Above a wide bare physical address, keep one zero so its top bit is
+  // never mistaken for the sign of a translated address.
+  localparam int unsigned IttAddrBits = PhysAddrBits < Sv39VaBits ? Sv39VaBits : PhysAddrBits + 1;
   localparam int unsigned IttIndexBits = 7;
   localparam int unsigned IttTagBits = 11;
   localparam int unsigned IttHist1Bits = 8;
@@ -2720,6 +2726,8 @@ package riscv_pkg;
   localparam int unsigned PdTargetSplit = 13;
 
   typedef struct packed {
+    // Slot 2 carries the sequential position for the PD target adders.
+    // A paired transfer supplies its full target as slot 2's PC at PD.
     logic [XLEN-1:0] program_counter;
     // Raw 16-bit parcel at the instruction's start. PD takes slot 1's size and
     // compressed branch offset from it, and expands it only in simulation, as
@@ -2983,7 +2991,7 @@ package riscv_pkg;
     logic is_vmem;
   } id_dispatch_ctrl_t;
 
-  // Packed byte dots, draft 0.7, riscv-isa-manual PR 2576 (df736009d09c).
+  // Zvdot4a8i packed byte dots (vdot4a*), draft 0.7, riscv-isa-manual PR 2576 (df736009d09c).
   // OP-V (0x57), vm either, SEW=32. Keep the proposal out of the base table.
   // funct6   OPMVV (010)    OPMVX (110)    byte signs (vs2, vs1/rs1)
   // 101000   vdot4au.vv     vdot4au.vx     u,u
@@ -3090,7 +3098,8 @@ package riscv_pkg;
   endfunction
 
   // Integrated Matrix Extension (Zvvm 0.9.0) switches. Each switch accepts
-  // only the literal 0 or 1 and defaults to 0.
+  // only the literal 0 or 1. Datapath defaults depend on the instance's
+  // vector configuration. STATE requests format state even without compute or tiles.
 `ifdef FROST_VECTOR_ZVVM_STATE
   localparam bit ZvvmStateValue0Bit = 1'b0;
   localparam bit ZvvmStateValue1Bit = 1'b1;
@@ -3102,42 +3111,66 @@ package riscv_pkg;
 `endif
 
 `ifdef FROST_VECTOR_ZVVM_TILE
+  localparam bit ZvvmTileExplicit  = 1'b1;
   localparam bit ZvvmTileValue0Bit = 1'b0;
   localparam bit ZvvmTileValue1Bit = 1'b1;
   `define FROST_ZVVM_TILE_LITERAL(x) ZvvmTileValue``x``Bit
   localparam bit VectorZvvmTile = `FROST_ZVVM_TILE_LITERAL(`FROST_VECTOR_ZVVM_TILE);
   `undef FROST_ZVVM_TILE_LITERAL
 `else
-  localparam bit VectorZvvmTile = 1'b0;
+  localparam bit VectorZvvmTile   = 1'b1;
+  localparam bit ZvvmTileExplicit = 1'b0;
 `endif
 
 `ifdef FROST_VECTOR_ZVVM_INT
+  localparam bit ZvvmIntExplicit  = 1'b1;
   localparam bit ZvvmIntValue0Bit = 1'b0;
   localparam bit ZvvmIntValue1Bit = 1'b1;
   `define FROST_ZVVM_INT_LITERAL(x) ZvvmIntValue``x``Bit
   localparam bit VectorZvvmInt = `FROST_ZVVM_INT_LITERAL(`FROST_VECTOR_ZVVM_INT);
   `undef FROST_ZVVM_INT_LITERAL
 `else
-  localparam bit VectorZvvmInt = 1'b0;
+  localparam bit VectorZvvmInt   = 1'b1;
+  localparam bit ZvvmIntExplicit = 1'b0;
 `endif
 
 `ifdef FROST_VECTOR_ZVVM_BF16
+  localparam bit ZvvmBf16Explicit  = 1'b1;
   localparam bit ZvvmBf16Value0Bit = 1'b0;
   localparam bit ZvvmBf16Value1Bit = 1'b1;
   `define FROST_ZVVM_BF16_LITERAL(x) ZvvmBf16Value``x``Bit
   localparam bit VectorZvvmBf16 = `FROST_ZVVM_BF16_LITERAL(`FROST_VECTOR_ZVVM_BF16);
   `undef FROST_ZVVM_BF16_LITERAL
 `else
-  localparam bit VectorZvvmBf16 = 1'b0;
+  localparam bit VectorZvvmBf16   = 1'b1;
+  localparam bit ZvvmBf16Explicit = 1'b0;
 `endif
 
-  // Common vtype state exists when any matrix switch is enabled.
-  localparam bit ZvvmState = VectorZvvmState || VectorZvvmTile || VectorZvvmInt || VectorZvvmBf16;
-  // Implemented datapath mask: bit 0 tile, bit 1 integer multiply, bit 2 BF16 multiply.
-  localparam logic [2:0] ZvvmLanded = 3'b000;
-  localparam bit ZvvmTileEnabled = VectorZvvmTile && ZvvmLanded[0];
-  localparam bit ZvvmIntEnabled = VectorZvvmInt && ZvvmLanded[1];
-  localparam bit ZvvmBf16Enabled = VectorZvvmBf16 && ZvvmLanded[2];
+  // Bit 0 selects tile memory, bit 1 integer products and bit 2 BF16 products.
+  localparam logic [2:0] ZvvmLanded = 3'b111;
+  localparam logic [2:0] ZvvmRequested = {VectorZvvmBf16, VectorZvvmInt, VectorZvvmTile};
+  localparam logic [2:0] ZvvmExplicitOn =
+      ZvvmRequested & {ZvvmBf16Explicit, ZvvmIntExplicit, ZvvmTileExplicit};
+  localparam bit ZvvmRequired = VectorZvvmState || (|ZvvmExplicitOn);
+
+  function automatic bit zvvm_supported(input bit vector_enabled, input int unsigned vlen);
+    zvvm_supported = vector_enabled && (vlen == 128 || vlen == 256 || vlen == 512);
+  endfunction
+
+  function automatic logic [2:0] zvvm_datapaths(input bit vector_enabled, input int unsigned vlen);
+    zvvm_datapaths = zvvm_supported(vector_enabled, vlen) ? (ZvvmRequested & ZvvmLanded) : 3'b000;
+  endfunction
+
+  function automatic bit zvvm_compute_enabled(input bit vector_enabled, input int unsigned vlen);
+    logic [2:0] paths;
+    paths = zvvm_datapaths(vector_enabled, vlen);
+    zvvm_compute_enabled = |paths[2:1];
+  endfunction
+
+  function automatic bit zvvm_state_enabled(input bit vector_enabled, input int unsigned vlen);
+    zvvm_state_enabled = (zvvm_supported(vector_enabled, vlen) && VectorZvvmState) ||
+        (|zvvm_datapaths(vector_enabled, vlen));
+  endfunction
 
   // Supported Zvvm lambda code for each legal SEW: 4, 2, 1, 1 -> codes 3, 2, 1, 1.
   function automatic logic [2:0] zvvm_lambda_code(input logic [2:0] vsew);
@@ -3180,8 +3213,8 @@ package riscv_pkg;
         ((insn[14:12] == 3'b001) && (altfmt != 2'b11));
   endfunction
 
-  // Matrix compute dispatch legality reference (independent of VL): VLEN 128
-  // or 256, !vill, SEW 32, integer LMUL, aligned A/B (LMUL) and C (VLEN/32),
+  // Matrix compute dispatch legality reference (independent of VL): VLEN 128,
+  // 256 or 512, !vill, SEW 32, integer LMUL, aligned A/B (LMUL) and C (VLEN/32),
   // C disjoint from A and B (using max(EMUL_C, LMUL)), and vstart = 0.
   function automatic logic vector_matrix_illegal(input logic [8:0] vt, input logic [31:0] insn,
                                                  input int unsigned vlen,
@@ -3189,7 +3222,7 @@ package riscv_pkg;
     int unsigned ec, p0, ov;
     logic [4:0] vd, vs1, vs2;
     logic [4:0] ec_mask, p0_mask;
-    ec = (vlen == 128) ? 2 : 3;
+    ec = (vlen == 128) ? 2 : ((vlen == 512) ? 4 : 3);
     p0 = int'(vt[1:0]);
     ov = (ec > p0) ? ec : p0;
     vd = insn[11:7];
@@ -3197,13 +3230,12 @@ package riscv_pkg;
     vs2 = insn[24:20];
     ec_mask = 5'((1 << ec) - 1);
     p0_mask = 5'((1 << p0) - 1);
-    vector_matrix_illegal = (vlen != 128 && vlen != 256) ||
-        vt[8] || (vt[5:3] != 3'd2) || vt[2] || start_nonzero ||
-        (|(vd & ec_mask)) || (|(vs1 & p0_mask)) || (|(vs2 & p0_mask)) ||
+    vector_matrix_illegal = !zvvm_supported(1'b1, vlen) || vt[8] || (vt[5:3] != 3'd2) || vt[2] ||
+        start_nonzero || (|(vd & ec_mask)) || (|(vs1 & p0_mask)) || (|(vs2 & p0_mask)) ||
         ((vd >> ov) == (vs1 >> ov)) || ((vd >> ov) == (vs2 >> ov));
   endfunction
 
-  // Tile load/store legality reference: VLEN 128 or 256, !vill, SEW 8..64,
+  // Tile load/store legality reference: VLEN 128, 256 or 512, !vill, SEW 8..64,
   // integer LMUL, lambda override 0 or supported code, VL a multiple of
   // lambda * LMUL, aligned vd/vs3, and no masked load targeting v0 (masked
   // stores from v0 are legal).
@@ -3227,22 +3259,23 @@ package riscv_pkg;
     ls_mask = 16'((17'd1 << group_log2) - 17'd1);
     is_load = insn[6:0] == 7'h07;
     vm = insn[25];
-    vector_tile_illegal = (vlen != 128 && vlen != 256) ||
-        vt[8] || vsew[2] || vlmul[2] ||
-        ((override_code != 3'd0) && (override_code != lam_code)) ||
-        (|(vl & ls_mask)) || (|(vd & p0_mask)) || (is_load && !vm && (vd == 5'd0));
+    vector_tile_illegal = !zvvm_supported(1'b1, vlen) || vt[8] || vsew[2] || vlmul[2] ||
+        ((override_code != 3'd0) && (override_code != lam_code)) || (|(vl & ls_mask)) ||
+        (|(vd & p0_mask)) || (is_load && !vm && (vd == 5'd0));
   endfunction
 
   // Instruction-only vector exception classes used by the equivalence checks.
   // Dispatch samples vill, LMUL legality and vstart from the current state.
   // Bits 0/1/2 request vill/arithmetic/nonzero-vstart checks respectively.
-  function automatic logic [2:0] vector_exception_checks(input from_id_to_ex_t d,
-                                                         input logic vector_enabled);
+  function automatic logic [2:0] vector_exception_checks(
+      input from_id_to_ex_t d, input logic vector_enabled, input int unsigned vlen);
     logic arithmetic, extract_int, extract_fp, restart_forbidden;
     arithmetic = (d.instruction_operation == riscv_pkg::VARITH) ||
         (d.instruction_operation == riscv_pkg::VARITH_X) ||
         (vector_enabled && ((d.instruction_operation == riscv_pkg::VARITH_F) ||
-                            (d.instruction_operation == riscv_pkg::VARITH_C)));
+                            (d.instruction_operation == riscv_pkg::VARITH_C) ||
+                            (zvvm_compute_enabled(vector_enabled, vlen) &&
+        (d.instruction_operation == riscv_pkg::VARITH_M))));
     extract_int = d.instruction_operation == riscv_pkg::VTOX;
     extract_fp = vector_enabled && (d.instruction_operation == riscv_pkg::VTOF);
     restart_forbidden =
@@ -3258,10 +3291,10 @@ package riscv_pkg;
 
   // Only restart eligibility needs instruction-bit classification before the
   // queue. The vill and arithmetic classes use the registered operation.
-  function automatic logic vector_restart_forbidden(input from_id_to_ex_t d,
-                                                    input logic vector_enabled);
+  function automatic logic vector_restart_forbidden(
+      input from_id_to_ex_t d, input logic vector_enabled, input int unsigned vlen);
     logic [2:0] checks;
-    checks = vector_exception_checks(d, vector_enabled);
+    checks = vector_exception_checks(d, vector_enabled, vlen);
     vector_restart_forbidden = checks[2];
   endfunction
 
@@ -3457,18 +3490,17 @@ package riscv_pkg;
     dsp_tiled_stages = (staged < 3) ? 3 : staged;
   endfunction
 
-  // Integer multiplier wrapper latency: operand stage + tiled unit + signed
-  // correction stage. The core multiplies the operands' low XLEN bits with the
-  // default tiling.
+  // Full-product latency includes operand capture, a 32x32 tiled reduction,
+  // an alignment stage and signed correction. The depth calculation below
+  // uses the equivalent stage count for the default tile geometry.
   localparam int unsigned MulAWidth = XLEN;
   // Fetch hold copies for the decoded-queue shadow select, for fanout.
   localparam int unsigned FetchPaHoldCopies = 4;
   localparam int unsigned MulPipeDepth = 1 + dsp_tiled_stages(MulAWidth, MulAWidth, 27, 35) + 1;
 
-  // Carry-less multiply depth: 0 registers the operands first and takes three
-  // stages, 1 forms the partial products from the station's operands and
-  // takes two. int_muldiv_shim's CL_TWO_STAGE defaults to this value.
-  localparam bit ClMulTwoStage = 1'b1;
+  // The carry-less multiplier registers the result in one cycle. Setting
+  // ClMulTwoStage also registers the partial products, for two cycles.
+  localparam bit ClMulTwoStage = 1'b0;
 
   // 64-bit CTZ from byte counts, scanning from LSB to MSB; returns 0-64.
   function automatic [6:0] ctz64(input logic [63:0] val);
@@ -3519,9 +3551,10 @@ package riscv_pkg;
   localparam bit PrepareLoadWhileBusy = 1'b1;
   localparam int unsigned DecodedQueueDepth = 4;  // Two-instruction bundles
 
-  // Reservation Station depths (per RS type). The second integer issue port
-  // scans only the lowest eight entries, independently of the total capacity.
+  // Reservation station depths. The core's second integer issue port
+  // checks the entire integer station, which has 16 entries by default.
   localparam int unsigned IntRsDepth = 16;  // Integer ALU operations
+  // Frozen eight-entry setting for proofs of the limited issue window.
   localparam int unsigned IntRsIssue2Window = 8;
   localparam int unsigned MulRsDepth = 4;  // Multiply/divide operations
   localparam int unsigned MemRsDepth = 8;  // Load/store operations
@@ -5805,7 +5838,9 @@ package riscv_pkg;
 
   // Rounding policy for admitted OPFVV/OPFVF encodings. Legality, including
   // the available precisions, is checked separately. Exact widenings can
-  // still signal invalid. Reciprocal estimate needs frm on overflow.
+  // still signal invalid. BF16 widening (selector 13) checks frm;
+  // FP widening (selector 12) is mode-independent. Reciprocal estimate
+  // needs frm on overflow.
   function automatic logic vector_fp_uses_frm(input logic [31:0] insn);
     case (insn[31:26])
       6'h04, 6'h05, 6'h06, 6'h07, 6'h08, 6'h09, 6'h0a, 6'h0e, 6'h0f, 6'h10,
@@ -5911,6 +5946,7 @@ package riscv_pkg;
   function automatic logic vector_arith_illegal(input logic [8:0] vt, input logic [31:0] insn,
                                                 input int unsigned vlen, input logic [15:0] vl,
                                                 input logic [15:0] vstart);
+    logic [2:0] paths;
     int ml, sew, da, sa, sb, nd, na, nb, de, ae, be, dm, am, bm;
     logic [5:0] f6;
     logic [2:0] f3;
@@ -6002,7 +6038,10 @@ package riscv_pkg;
           !(sb == 0 || sb == 1 || sb == 3 || sb == 7) ||
           ((da & (nd - 1)) != 0) || ((sa & (nd - 1)) != 0);
     end
-    if (insn[6:0] == 7'h77 || vector_crypto_ok(insn))
+    paths = zvvm_datapaths(1'b1, vlen);
+    if (vector_matrix_ok(insn, paths[1], paths[2]))
+      vector_arith_illegal = vector_matrix_illegal(vt, insn, vlen, 1'b0);
+    else if (insn[6:0] == 7'h77 || vector_crypto_ok(insn))
       vector_arith_illegal = vector_crypto_illegal(vt, insn, vlen, vl, vstart);
     else if (vector_fp_ok(insn))
       vector_arith_illegal = vector_fp_illegal(
@@ -6095,10 +6134,11 @@ package riscv_pkg;
 
       // Instructions that don't need RS (dispatch directly to Reorder Buffer).
       // SRET and DRET ride the MRET machinery.
-      // VARITH_C, VLOAD and VSTORE complete from the vector unit at the ROB
-      // head; VTOX and VTOF complete in its off-head path. VARITH_F captures
-      // its scalar operand through FP_RS (above).
-      JAL, WFI, MRET, SRET, DRET, VTOX, VTOF, VARITH_C, VLOAD, VSTORE: get_rs_type = RS_NONE;
+      // VARITH_C, VARITH_M, VLOAD and VSTORE complete from the vector unit at
+      // the ROB head; VTOX and VTOF complete in its off-head path. VARITH_F
+      // captures its scalar operand through FP_RS (above).
+      JAL, WFI, MRET, SRET, DRET, VTOX, VTOF, VARITH_C, VARITH_M, VLOAD, VSTORE:
+      get_rs_type = RS_NONE;
 
       default: get_rs_type = RS_INT;  // Default fallback
     endcase
@@ -6253,7 +6293,7 @@ package riscv_pkg;
         LUI, AUIPC, JAL, ECALL, EBREAK, FENCE, FENCE_I, WFI, MRET, SRET, DRET, PAUSE, CSR_IMM, MOP,
         // Zfa FLI: rs1 is the constant index, not a register
         FLI_S, FLI_D, FLI_H, ILLEGAL, FETCH_FAULT, FETCH_PAGE_FAULT, VSETIVLI,
-        VARITH, VARITH_F, VARITH_C, VTOX, VTOF, VLOAD, VSTORE:
+        VARITH, VARITH_F, VARITH_C, VARITH_M, VTOX, VTOF, VLOAD, VSTORE:
         uses_int_rs1 = 1'b0;
         default: uses_int_rs1 = 1'b1;
       endcase

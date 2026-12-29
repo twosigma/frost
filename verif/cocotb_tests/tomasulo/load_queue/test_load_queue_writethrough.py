@@ -23,6 +23,7 @@ from .test_load_queue import (
     setup,
     alloc_and_addr,
     wait_for_fu_complete,
+    wait_for_mem_request,
     accept_fu_complete,
 )
 from .test_load_queue_axi_errors import launch
@@ -445,6 +446,117 @@ async def cached_exclusion_and_forwarding(dut: Any) -> None:
         await accept_fu_complete(interface)
         interface.drive_sq_all_older_known(False)
         interface.clear_sq_forward()
+
+
+async def finish_excluded_miss(
+    interface: LQInterface, tag: int, address: int, value: int
+) -> None:
+    """Check the first read after release and supply a fresh memory value."""
+    dut = interface.dut
+    request = await wait_for_mem_request(interface, max_cycles=12, quiet_cdb=True)
+    assert request["en"] and request["addr"] == address
+    check_capture(dut, tag, True)
+    assert not dut.o_sq_check_valid.value
+    await interface.step()
+    interface.drive_mem_response(value, cached=cached(address), slot=request["id"])
+    await interface.step()
+    interface.clear_mem_response()
+    result = await wait_for_fu_complete(interface, max_cycles=12)
+    assert result.valid and result.tag == tag and not result.exception
+    assert result.value == value
+    await accept_fu_complete(interface)
+
+
+@cocotb.test()
+async def disjoint_load_waits_for_read_fence(dut: Any) -> None:
+    """Keep the store exclusion across a fence but discard the old L0 value."""
+    interface, _ = await setup(dut)
+    address = 0x5000
+    dut.i_coh_query_addr.value = address
+    interface.drive_cache_invalidate(address)
+    dut.i_cache_store_data.value = 0xDEAD
+    dut.i_cache_store_strb.value = 0xFF
+    await interface.step()
+    interface.clear_cache_invalidate()
+    dut.i_cache_store_strb.value = 0
+    interface.drive_rob_head_tag(30)
+    dut.i_read_fence_valid.value = 1
+    dut.i_read_fence_tag.value = 31
+    interface.drive_sq_committed_empty(False)
+    live_stores(interface, 1, buffered=(2,))
+    interface.drive_alloc(2, size=MEM_SIZE_DOUBLE)
+    await interface.step()
+    interface.clear_alloc()
+    await deliver_address(interface, 2, address)
+    for _ in range(4):
+        assert dut.o_coh_query_held.value
+        assert not interface.read_mem_request()["en"]
+        assert not interface.read_fu_complete().valid
+        await interface.step()
+
+    # The older stores drain. A younger SQ entry with an unknown address
+    # cannot undo the beat exclusion captured for tag 2.
+    interface.drive_sq_committed_empty(True)
+    live_stores(interface)
+    interface.drive_sq_empty()
+    await interface.step()
+    interface.drive_sq_empty(False)
+    live_stores(interface, 0, known=False)
+    interface.drive_rob_head_tag(31)
+    await interface.step()
+    assert not dut.o_coh_query_held.value
+    assert not interface.read_mem_request()["en"]
+    assert not interface.read_fu_complete().valid
+    interface.drive_rob_head_tag(0)
+    dut.i_read_fence_valid.value = 0
+    await finish_excluded_miss(interface, 2, address, 0x1122334455667788)
+
+
+@cocotb.test()
+async def disjoint_load_waits_for_vector_store(dut: Any) -> None:
+    """Hold a scalar SQ miss behind the second page of an older vector store."""
+    interface, _ = await setup(dut)
+    address = 0x80005000
+    dut.i_coh_query_addr.value = address
+    await launch(interface, 30, address)
+    interface.drive_mem_response(0xDEAD, cached=True)
+    await interface.step()
+    interface.clear_mem_response()
+    result = await wait_for_fu_complete(interface)
+    assert result.valid and result.value == 0xDEAD
+    await accept_fu_complete(interface)
+
+    # The retired vector store covers sector 127 of page 0 and sector 0
+    # of page 1. Both scalar store keys miss the load's dword.
+    tag_bits = len(dut.i_rob_head_tag)
+    seg_bits = (len(dut.i_vmt) // 4 - tag_bits - 3) // 2
+    valid = 1 << (seg_bits - 1)
+    first = valid | (0x80004 << 14) | (127 << 7) | 127
+    second = valid | (0x80005 << 14)
+    header = (3 << (tag_bits + 1)) | (31 << 1) | 1
+    dut.i_vmt.value = (header << (2 * seg_bits)) | (second << seg_bits) | first
+    interface.drive_rob_head_tag(0)
+    interface.drive_sq_committed_empty(False)
+    live_stores(interface, 8, buffered=(9,))
+    interface.drive_alloc(1, size=MEM_SIZE_DOUBLE)
+    await interface.step()
+    interface.clear_alloc()
+    await deliver_address(interface, 1, address)
+    for _ in range(8):
+        assert dut.o_coh_query_held.value
+        assert not interface.read_mem_request()["en"]
+        assert not interface.read_fu_complete().valid
+        await interface.step()
+
+    # Invalidate the cached copy before releasing the vector's range.
+    dut.i_coh_inval_addr.value = address
+    dut.i_coh_inval_valid.value = 1
+    await interface.step()
+    dut.i_coh_inval_valid.value = 0
+    assert not dut.o_coh_query_held.value
+    assert not interface.read_mem_request()["en"]
+    dut.i_vmt.value = 0
+    await finish_excluded_miss(interface, 1, address, 0x1234)
 
 
 @cocotb.test()

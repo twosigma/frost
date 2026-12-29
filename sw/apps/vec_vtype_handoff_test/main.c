@@ -40,7 +40,7 @@ int main(void)
                      : "memory");
     VT_EQ(vl, VEC_VLEN / 64, "vsetvl result");
     VT_EQ(vt_trap_count, 0, "first vadd uses the new vtype");
-    VT_EQ(VT_CSR_READ(vtype), 0x18, "committed e64 m1");
+    VT_EQ(VT_CSR_READ(vtype), vt_expected_vtype(0x18), "committed e64 m1");
     VT_EQ(VT_CSR_READ(vstart), 0, "arithmetic clears vstart");
     return vt_finish("vec_vtype_handoff_test");
 }

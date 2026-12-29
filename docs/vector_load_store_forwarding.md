@@ -22,10 +22,16 @@ trace. **D** marks values derived from the RTL state sequence and measurements.
 
 ## Where a copy spends its cycles
 
-`memcpy_m1_word_256` runs `memcpy_m1_rvv`: `vsetvli e8,m1`, `vle8.v v0`, two
+On the pinned baseline, `memcpy_m1_word_256` runs `memcpy_m1_rvv`. Its loop uses
+`vsetvli e8,m1`, `vle8.v v0`, two
 scalar adds, `vse8.v v0`, an add and a branch, for 16, 8 and 4 iterations at
 VLEN 128, 256 and 512. Every store reads the register the load before it
 writes, and every load writes the register the store before it reads.
+The current paired callback sets e8/m1 once and issues independent
+byte loads into separate registers before their stores. Each pass
+takes one group from each 64-byte block, keeping consecutive 16-byte
+loads in distinct sectors at VLEN 128. The separate `BENCH` probe
+still measures the original byte loop.
 
 On the baseline, `vec_vmu` accepts a retired span into its free context once
 the issue datapath is idle and a registered check finds no conflict. A store
@@ -498,9 +504,10 @@ load is answered a cycle sooner, takes 27. From the pair model (**E**):
 On the `eec6e71ab` baseline, all three run the same `memcpy_rvv` loop
 (`vsetvli e8,m8`, `vle8.v v0`, `vse8.v v0`). `memmove_256` takes the forward
 path because its buffers are disjoint. Their vector windows differ only in
-the cycles before the first load. On main, the aligned `memcpy_256` and
-`memmove_256` paths use an e8/m8 vector prefix and a 128-byte scalar tail.
-`memcpy_m8_word_256` uses its own e64/m8 prefix with the same size scalar tail.
+the cycles before the first load. The main-tree versions at the time of
+this study used an e8/m8 prefix and a 128-byte scalar tail for aligned
+`memcpy_256` and `memmove_256`. `memcpy_m8_word_256` used an e64/m8 prefix
+with the same size scalar tail.
 
 On the baseline at VLEN 128, the loop takes two iterations of 128 bytes, with
 four sectors per command and two VRF registers per sector.

@@ -29,9 +29,10 @@
  * MMIO addresses in the zero-extended 01 quadrant always miss; DDR is
  * cacheable even when its upper addresses share those low quadrant bits.
  *
- * i_flush_all clears every valid bit. The LQ uses it for read fences
- * when another writer can update cached Normal RAM. Lines stay hot
- * across ordinary pipeline flushes.
+ * Reset clears all L0 entries. With a second Normal writer, a qualifying read
+ * fence, `LR.aq`, `LR.aqrl` or `SC.aqrl` at the ROB head also clears them.
+ * i_flush_all clears every valid bit. Lines stay hot across ordinary pipeline
+ * flushes.
  * A precise SC can install data before its response. A failed response
  * invalidates that dword before the handler can load it.
  *

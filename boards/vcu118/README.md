@@ -24,8 +24,8 @@ The L1I uses four ways, 256 sets and 32-byte lines; it is indexed by the
 translated line address, so its 8 KiB ways create no virtual aliases, and its
 256-deep banks occupy the same block RAMs as the 16 KiB default's 128-deep
 ones. The L2 uses four ways, 16,384 sets and 64-byte lines. The board top
-passes `L1I_CACHE_BYTES` and `L2_CACHE_BYTES` through the shared subsystem;
-their defaults remain 16 KiB and 2 MiB for other boards. The software loader
+passes `L1I_CACHE_BYTES` and `L2_CACHE_BYTES` through the shared subsystem.
+The subsystem defaults are 16 KiB and 2 MiB. The software loader
 defaults to `L1I_TEST_BYTES=32768` and `FROST_L2_CACHE_BYTES=4194304` for
 VCU118 applications. Exported values take precedence. Unset both variables
 to use the board's cache geometry for the tests.
@@ -36,7 +36,7 @@ to use the board's cache geometry for the tests.
 `SYSCLK1_300`, in a configuration selected at synthesis. The default build, the
 RVY hybrid design with the vector unit, runs at 125 MHz, and with `--no-vector`
 at 100 MHz. `--no-rvy` builds the design without RVY: scalar at 200 MHz, or with
-`--vector` at 162.5 MHz. `--cpu-clock-hz` selects another MMCM setting: 100 or
+`--vector` at 100 MHz. `--cpu-clock-hz` selects another MMCM setting: 100 or
 200 MHz for a scalar build, and 100, 125, 150 or 162.5 MHz for an RVY build with
 the vector unit; without RVY the vector build's clock is fixed. The loader takes
 the clock from the image's metadata. For an image without metadata, at another
@@ -71,32 +71,54 @@ region. Configuration primitives remain at their fixed device sites. Peripheral
 pins span multiple SLRs; top-level reset and status logic is outside that
 hierarchy selection.
 
-The vector build (the default, or `--no-rvy --vector`) includes the
+The vector unit defaults to two floating-point lanes at all three register
+lengths. With `--vector --vlen 256` or `--vector --vlen 512`, add
+`--vector-fp-lanes 4` to issue up to four independent arithmetic elements
+together. VLEN 128 requires two. See the [area comparison](../../docs/vector_fp_lanes.md).
+
+The vector build (the default RVY hybrid build at 125 MHz, or
+`./fpga/build/build.py vcu118 --no-rvy --vector`) includes the
 256-bit vector unit (`VECTOR=1`, `VLEN=256`, `VECTOR_ADVERTISE=1`, advertising
-`misa.V`) and selects its MMCM clock configuration in synthesis, the DDR block
-design, and the embedded boot ROM. It applies `constr/vcu118_vector.xdc` after
-`constr/vcu118.xdc` across synthesis, optimization, and placement to move the
-vector-unit hierarchy (`gen_vector_unit.u_vec_unit`, including its register
-file) out of `pblock_slr2` into `pblock_vec_slr1` in SLR1. The
-first routing pass uses `AggressiveExplore`, followed by up to three
-improving `AggressiveExplore` physical-optimization passes after routing. With
-RVY as well, `constr/vcu118_rvy_vector.xdc` follows it and lets the SoC
-peripherals leave SLR2, which the capability logic would otherwise fill; the
-10G MAC stays there, beside its transceiver.
-`--no-rvy` alone omits the vector unit and leaves `constr/vcu118.xdc`, the
-rated scalar clock configuration, and the default implementation directives
+`misa.V`). Without RVY, the expanded vector configuration uses a 100 MHz CPU
+clock in synthesis, the DDR block design, and the embedded boot ROM; the scalar
+CPU clock is 200 MHz. The vector build tools read
+`fpga/common/vcu118_vector_cpu_clock_hz.txt`, and the checked-in vector device
+tree carries the same setting. The build applies `constr/vcu118_vector.xdc`
+after `constr/vcu118.xdc` through synthesis, optimization, and placement to
+move the vector-unit hierarchy (`gen_vector_unit.u_vec_unit`, including its register
+file) out of `pblock_slr2` into `pblock_vec_slr1` in SLR1. The XDC reuses the
+region when a checkpoint already contains it. The first routing pass uses
+`AggressiveExplore`, followed by up to three improving `AggressiveExplore`
+physical-optimization passes after routing. With RVY as well,
+`constr/vcu118_rvy_vector.xdc` follows it and lets the SoC peripherals leave
+SLR2, which the capability logic would otherwise fill; the 10G MAC stays there,
+beside its transceiver. `--no-rvy` alone omits the vector unit and leaves
+`constr/vcu118.xdc`, the rated scalar clock configuration, and the default
+implementation directives
 unchanged.
 
-The scalar VCU118 device tree advertises Zfbfmin by default. The opt-in VCU118
-vector device trees (`dts/frost_vcu118_vector.dts` and `--vector` on
-`frost_boot_image.py` and `load_software.py`) advertise V, Zvbb, Zvbc,
-Zvdot4a8i, Zve32f, Zve32x, Zve64d, Zve64f, Zve64x, Zvfh,
-Zvfhmin, Zvkb, Zvkg, Zvkn, Zvknc, Zvkned, Zvkng, Zvknha, Zvknhb, Zvkt, Zvqdotq,
-Zvl32b, Zvl64b, Zvl128b and Zvl256b. The scalar and vector trees both list
-`svpbmt`. At VLEN 256 the default rolling profile withholds all three BF16
-tokens. Non-rolling vector builds, including the defaults at VLEN 128 and
-512, advertise enabled Zfbfmin, Zvfbfmin and Zvfbfwma extensions in the
-generated tree.
+The scalar VCU118 device tree advertises Zfbfmin by default. The checked-in
+vector tree (`dts/frost_vcu118_vector.dts`) and the default VLEN 256 trees
+generated with `--vector` on `frost_boot_image.py` or `load_software.py`
+advertise V, Zvbb, Zvbc, Zvdot4a8i, Zve32f, Zve32x, Zve64d, Zve64f, Zve64x,
+Zvfbfmin, Zvfbfwma, Zvfh, Zvfhmin, Zvkb, Zvkg, Zvkn, Zvknc, Zvkned, Zvkng,
+Zvknha, Zvknhb, Zvkt, `zvqdotq`, Zvl32b, Zvl64b, Zvl128b and Zvl256b. Both
+`riscv,isa` and `riscv,isa-extensions` list the draft packed dot products
+under the current name `Zvdot4a8i` and the former name `Zvqdotq`. Generated
+trees list length guarantees up to the selected VLEN and omit both dot-product
+names when advertisement is disabled. The scalar and vector trees both list
+`svpbmt` and Zfbfmin.
+The default vector tree lists all three BF16
+extensions at VLEN 128, 256 and 512. At VLEN 256 and 512, the two-lane default
+uses dedicated BF16 read-ahead. Four lanes use general FP read-ahead for
+eligible streams. Both settings advertise the same extensions, even if
+read-ahead is disabled.
+
+At every vector width the generated trees also list the enabled
+[Zvvm 0.9.0 groups](../../linux/README.md#integrated-matrix-extension)
+for tile transfers (Zvvmtls and Zvvmttls), integer products (Zvvi4i32mm,
+Zvvi8i32mm and Zvvi16i32mm) and BF16 products (Zvvbf16fp32mm).
+The BF16 matrix extension is independent of rolling.
 
 ### Cluster memory in SLR1
 
@@ -192,6 +214,12 @@ those synchronizer pins; legacy `-from $pcs_clk` selectors over `u_clk_ok_sync`
 and `u_phy_status_sync[0][1]` in `constr/vcu118.xdc` remain preserved until
 post-implementation endpoint review confirms safe narrowing.
 
+The final timing check reads each MAC's Gray event and FIFO pointer buses
+from the bus-skew report and resolves its cell selectors against the linked
+design, including literal lists and nested pin and net queries. It warns
+when a required bus lacks a constraint that includes all first-stage cells
+and their drivers together.
+
 ## Memory and reset
 
 The board has two physical 80-bit DDR4 interfaces. This target uses one
@@ -211,8 +239,13 @@ Physical addresses are 33 bits, and the 2 GiB of DDR has two views:
 
 For an Svpbmt NC or IO page over DDR, the page-table walker returns the alias
 address, with bit 32 set. The SoC sends each access to the alias through the
-coherent DMA port at the DDR address, so both views use the same 31-bit region
-offsets and the DDR interface never sees an alias address. The alias is not in
+coherent DMA port into the coherent home and L2 at the DDR address, so both
+views use the same 31-bit region offsets and the DDR interface never sees an
+alias address. On systems with a coherent DDR cache, CPU and device accesses
+to DDR share L2. Non-cacheable and I/O reads of DDR can still hit there;
+accordingly, every permitted `cbo.inval` executes as `cbo.flush` so
+invalidation never discards an NC/IO store or coherent device write held in
+L2. The alias is not in
 the PMA map. An untranslated access to it raises an access fault, and so does an
 access through a page-table leaf whose own frame is in the alias or in the
 unused range `0x1_0000_0000` to `0x1_7FFF_FFFF`. The VCU118 device trees and
@@ -244,15 +277,19 @@ entire sweep, including the last OKAY write response. A write error holds
 them in reset until the next controller reset starts another sweep. The
 wrapper releases the subsystem reset input after 20 consecutive CPU clocks
 with initialization complete and synchronized calibration high. Each bad
-sample restarts the full interval and clears both DDR JTAG release stages.
+sample restarts the full interval and cancels a pending DDR JTAG release.
 The loader leaves reset two CPU/4 edges after the subsystem input rises.
+It then stays live until SW5 or loss of clock lock resets SmartConnect.
 Core release also waits for the subsystem synchronizer, the 65,536-cycle
 CPU/4 startup delay and any BRAM load to finish.
 
-Loss of calibration alone holds the core and JTAG loader in reset. It
-preserves the completed sweep and leaves the transport and its write mux
-running so that accepted requests can drain. Recalibration then releases
-the requesters without clearing memory again.
+Loss of calibration alone holds the core in reset. It preserves the
+completed sweep and leaves the transport, write mux and any released
+DDR JTAG loader running so accepted requests can drain. Recalibration
+then releases the core without clearing memory again. The DDR port must
+retain accepted work while SmartConnect is live. Losing a scrub response
+during a controller-only reset can stall initialization until SW5 is
+pressed or clock lock is lost.
 The controller provides ECC, but this wrapper does not forward its error
 telemetry to the CPU memory error unit.
 
@@ -267,6 +304,14 @@ paired with its own `nic_engine`. Its NIC
 registers occupy `0x40030000` and use APLIC source 4. Both NIC engines use coherent
 DMA through the shared memory hierarchy and talk to their MAC blocks across the
 same core-clock 64-bit AXI4-Stream and sideband boundary.
+
+With the 100 MHz vector CPU clock, that boundary carries up to 6.4 Gb/s of
+frame data per direction before DMA stalls and frame overhead. The QSFP
+link still operates at 10 Gb/s. Its core stream requires at least 156.25 MHz
+to carry 10 Gb/s of data at one beat per cycle. The RX FIFO absorbs bursts.
+Its high-water mark can generate IEEE 802.3x PAUSE frames for a peer that
+honors them. Sending PAUSE is opt-in. Sustained ingress that exhausts the receive
+buffers causes frame drops and increments the RX overflow counter.
 
 SW5 or loss of CPU clock lock sets a reset catcher even with CPU/4
 stopped. The first two returning CPU/4 edges reset PHY management.
@@ -287,20 +332,23 @@ stable until the NIC acknowledges them. Missing PHY responses leave the last
 sample unchanged. The FCS diagnostic slots are reserved and read zero because
 this PHY exposes no FCS error count; use the MAC's `rx_mac_bad_fcs` instead. See the [NIC counter map](../../hw/rtl/peripherals/nic/README.md).
 
-The boot controller at `0x40023000` provides SPI transfers through STARTUPE3,
-DDR status and a programming port that writes low data SRAM and the
-instruction copy in the code region. SPI control and the
-SRAM address register honor byte strobes. The byte-transfer command uses
-the low byte, and the word-transfer and SRAM-data commands require a full
-word payload. To consume programmed data, wait for
-bit 1 of `0x40023004` to clear, then execute `FENCE I,R` before reading
-it. Executing new code also requires `FENCE.I`. The initial BRAM
-application loads an FSBL from flash into executable SRAM. The FSBL waits
-for DDR calibration and ECC scrub, then checks for aliasing by flushing and
-rereading address probes. For each of
+The boot controller at `0x40023000` provides SPI transfers through
+STARTUPE3, DDR status and a programming port that writes low data SRAM and
+the instruction copy in the code region. SPI control and the SRAM address
+register honor byte strobes. The byte-transfer command uses the low byte,
+and the word-transfer and SRAM-data commands require a full word payload.
+Write the byte address to `0x40023010` and each data word to `0x40023014`.
+Present limitation: VCU118 boot SRAM writes through port A do not invalidate
+CPU reservations. Keep the writer off every byte of the target from `LR.W`
+or `LR.D` through its `SC`. After programming, wait for bit 1 of
+`0x40023004` to clear and execute `FENCE I,R` before reading the data. Begin
+any LR/SC update with a fresh `LR`. Executing new code also requires
+`FENCE.I`. The initial BRAM application loads an FSBL from flash into
+executable SRAM. The FSBL waits for DDR calibration and ECC scrub, then
+checks for aliasing by flushing and rereading address probes. For each of
 OpenSBI, the device tree and U-Boot, the FSBL validates the flash header,
-copies the payload into DDR and checks the CRC-32 over the loaded bytes.
-A CRC mismatch halts the FSBL before handoff and leaves the payload in DDR.
+copies the payload into DDR and checks the CRC-32 over the loaded bytes. A
+CRC mismatch halts the FSBL before handoff and leaves the payload in DDR.
 With this flash boot path, Linux `reboot` requests SYSRESET, re-enters the
 surviving BRAM ROM and reloads these stages before U-Boot follows its boot
 command; `poweroff` halts with power still applied.
@@ -324,9 +372,9 @@ for its vector configuration.
 ./fpga/build/build.py vcu118 --no-rvy --vector
 ```
 
-Repeat the programming command above before loading applications. On a
-128-bit or 512-bit build, name the stages to run, because `vec_dot4_q4_bench`
-in the default list needs VLEN 256. See
+Repeat the programming command above before loading applications. The
+default list includes `vec_dot4_q4_bench`, which uses VLEN 256 or 512. On a
+128-bit build, select the stages explicitly. See
 [stage selection](../../fpga/README.md#hardware-regression) for the standalone
 CoreMark-PRO sweep.
 
@@ -396,7 +444,7 @@ Rebuild the ROM, FSBL and U-Boot together for the selected clock. The
 STARTUPE3 clock and MISO routes cross between SLR2 and SLR1. To allow
 28.6 ns for that round trip and two CPU cycles for synchronization, the
 boot stages limit SCK to 12.5 MHz at 200 MHz (divider 8) or about
-11.61 MHz at 162.5 MHz (divider 7). A divider counts CPU cycles per
+8.33 MHz at 100 MHz (divider 6). A divider counts CPU cycles per
 half SCK period.
 
 | Stage | Flash offset | Load address | Maximum payload |
@@ -420,32 +468,38 @@ The U-Boot build fetches its pinned v2026.10 source revision into
 `sw/uboot/build/source`. OpenSBI uses the repository's FROST configuration.
 By default the firmware is for the default bitstream: `bootrom` and `fsbl` are
 built for its 125 MHz clock and `dts/gen_device_tree.py` writes the hybrid
-design's device tree. `VECTOR=0` is for the scalar hybrid design, and
-`FPGA_CPU_CLK_FREQ` for another clock. For the design without RVY, pass
-`RVY_HYBRID=0`, which compiles the device tree from `dts/frost_vcu118.dts`, or
-with `VECTOR=1` from `dts/frost_vcu118_vector.dts`, and pack with
-`--no-rvy-hybrid`:
+design's device tree (scalar or default VLEN 256). `VECTOR=0` is for the scalar
+hybrid design, and `FPGA_CPU_CLK_FREQ` for another clock.
+
+For the design without RVY, pass `RVY_HYBRID=0` (and `--no-rvy-hybrid` to the
+packer). The scalar device tree is compiled from `dts/frost_vcu118.dts`. For
+non-RVY vector firmware, set `RVY_HYBRID=0 VECTOR=1` and choose `VLEN=128`,
+`256` or `512` (default 256), and pass the same length to the packer:
 
 ```bash
-./scripts/frost.py run make -C sw/uboot firmware RVY_HYBRID=0 VECTOR=1
-python3 fpga/flash/make_flash_image.py --no-rvy-hybrid --vector --output /path/to/boot_vector.bin
+./scripts/frost.py run make -C sw/uboot firmware RVY_HYBRID=0 VECTOR=1 VLEN=512
+python3 fpga/flash/make_flash_image.py --no-rvy-hybrid --vector --vlen 512 --output /path/to/boot_vector.bin
 ```
 
-Flash boot supports only the scalar builds and the default `VLEN=256` vector
-build (`make -C sw/uboot`, `make_flash_image.py`, and `program_flash.py`,
-including `--boot-only`, reject any non-256 VLEN); non-default `--vlen` widths
-(`128`, `512`) are supported over JTAG loading only.
+The non-RVY vector build uses `dts/frost_vcu118_vector.dts` and sets both ISA
+properties for the selected length. It writes `frost_vector.dtb` at 256,
+`frost_vector_v128.dtb` at 128 and `frost_vector_v512.dtb` at 512 in
+`boards/vcu118/`. For the RVY hybrid flash build (`RVY_HYBRID=1`), only scalar
+and VLEN 256 have generated flash device trees (`frost_hybrid.dtb` and
+`frost_hybrid_vector.dtb`).
 
 Component overrides on the packer are `--fsbl`, `--opensbi`, `--dtb`, and
 `--uboot`.
 
-The `firmware VECTOR=1` build above, like `make -C sw/uboot dtb VECTOR=1`,
-compiles the checked-in DTS as it is, so `FROST_VECTOR_DOT4=0` does not change
-`frost_vector.dtb`, which lists `zvqdotq` and `zvdot4a8i`. For an FPGA image
-built with that switch, remove both names from `riscv,isa` and
-`riscv,isa-extensions` in a copy of the vector DTS, compile the copy with
-`dtc -I dts -O dtb`, and pass the result to `make_flash_image.py --vector` as
-`--dtb`.
+Use the FPGA configuration's ISA switches when building the vector DTB.
+The vector tree lists all six matrix extensions by default.
+Use `FROST_LINUX_ZVVM=0` to omit them.
+Setting `FROST_VECTOR_DOT4=0` omits both `zvdot4a8i` and `zvqdotq` from
+`riscv,isa` and `riscv,isa-extensions`. The programmer checks vector presence
+and length in the packed device tree against the configuration record
+adjacent to the `.bit` file. That record is required at VLEN 128 and 512.
+At VLEN 256 and for scalar images, the programmer also accepts configuration
+files without a record.
 
 `dts/frost_vcu118.dts` is also the description every other build's tree is
 generated from. `dts/gen_device_tree.py` holds what differs for each build
@@ -456,9 +510,9 @@ either, run `python3 boards/vcu118/dts/gen_device_tree.py --write`.
 Remove `--prepare-only` to program the selected VCU118 configuration flash.
 Use `--target-exact` and `--hw-server-url` to select a cable and server.
 `--boot-only` replaces `--fpga-image` when updating the four software
-partitions (for scalar and default `VLEN=256` configurations only). Select the board's SPI configuration boot mode for startup
-from flash. The programmer erases and verifies the ranges in its generated
-configuration-memory file.
+partitions. Supply `--vlen 128` or `--vlen 512` for those vector configurations.
+Select SPI configuration boot mode for startup from flash. The programmer
+erases and verifies the ranges in its generated configuration-memory file.
 
 The mode switch is SW16. Positions 2, 3 and 4 are M2, M1 and M0 (ON = 1);
 position 1 is not a mode bit. Set **ON / OFF / OFF / ON** for Master SPI
@@ -487,8 +541,7 @@ filesystem. The software flash image contains firmware and a DTB, without a
 kernel or root filesystem.
 
 OpenSBI configures the hart from the flash DTB, and Linux reads the DTB that
-`booti` passes, so build both from `dts/frost_vcu118.dts` (or
-`dts/frost_vcu118_vector.dts` for the opt-in vector build) and replace them
+`booti` passes. Use the same device tree profile for both and replace them
 together. OpenSBI sets `menvcfg.CBZE` when the flash DTB lists `zicboz`. Linux
 then zeroes pages with `cbo.zero`, sets `senvcfg.CBZE` for user space and
 reports the extension and its 64-byte block through `riscv_hwprobe`, all from
@@ -497,6 +550,8 @@ lists `zicboz` needs a flash DTB that lists it too: `cbo.zero` in supervisor
 mode requires `menvcfg.CBZE`. In the same way, OpenSBI sets `menvcfg.CBCFE`
 and sets `menvcfg.CBIE` to 11 when the flash DTB lists `zicbom`; without them
 `cbo.clean`, `cbo.flush` and `cbo.inval` are illegal in supervisor mode.
+`CBIE` keeps reading back 11, and every permitted `cbo.inval` executes as
+`cbo.flush`.
 
 The Linux build can compose the test initramfs with the driver modules and
 startup scripts for its pinned Debian kernel, then wrap it as `rootfs.uimg`:

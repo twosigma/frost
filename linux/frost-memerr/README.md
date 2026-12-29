@@ -42,13 +42,20 @@ Already reported CE counts stay out of the new total. A failed poll may
 still deliver fields it obtained before stopping.
 
 At probe the driver reports counts since reset and handles pending errors
-before enabling all interrupt sources. Probe and each interrupt read the new
-CE and UE addresses indicated by `STATUS`, clear only the sampled bits by
-writing ones (W1C), reread those addresses, then recheck `STATUS`. If an
-address changed and its bit is clear, the driver reports both samples. A
-capture on or after W1C leaves its bit set, so the next level interrupt
-handles it, even if the address repeated. Each invocation makes at most one
-clear, including under continuous captures.
+before enabling the Linux IRQ and the device's interrupt sources. Probe and
+each interrupt read the CE and UE addresses flagged by `STATUS`, clear only
+the sampled bits by writing ones (W1C), reread those addresses, then recheck
+`STATUS`. If an address changed and its bit is clear, the driver reports both
+samples. A capture on or after W1C leaves its bit set for the next interrupt,
+even if the address repeated. Each invocation makes at most one clear.
+
+When the CE address changes across W1C and its address bit is pending, the
+driver saves the second address. The next interrupt that samples a CE address
+reports the saved line first if another line has replaced it. If the addresses
+match, the interrupt reports that line once. For example, if the driver reads
+A then B and the next interrupt reads C, it queues A in the first invocation
+and B then C in the second. If B remains pending, the second invocation queues
+only B.
 
 The driver samples counts after the clear and finishes all register reads
 before logging. It logs uncorrectable errors at `KERN_CRIT`, corrected errors
@@ -58,9 +65,10 @@ The unit provides no atomic snapshot across registers. Addresses and the
 latest AXI direction, response code and ID are separate observations, so an
 ID can already describe a later transaction than the counts in the log.
 
-Each observed corrected-error address queues a scrub in a work item. The driver
-maps its page with `vmap(..., PAGE_KERNEL)` and performs an `amoadd.d` of zero
-on each of the line's eight words. FROST writes even an unchanged AMO result.
+Each observed corrected line gets a scrub request even when warnings are
+rate-limited. The worker maps its page with `vmap(..., PAGE_KERNEL)` and
+performs an `amoadd.d` of zero on each of the line's eight words. FROST
+writes even an unchanged AMO result.
 On Zicbom systems the driver then issues `cbo.clean` for each cache block
 covering the line and an `mb()` before removing the mapping. This writes
 the correction back to DDR for fresh ECC. Without kernel or CPU Zicbom
@@ -84,14 +92,15 @@ Only a line that completes all eight AMOs and any required cache cleans
 counts in `scrubbed_lines`. A failed dirty writeback can stop the hart
 without a recoverable exception. The driver cannot recover from that stop.
 
-The unit retains only the latest address of each kind. An earlier capture
-can be overwritten before a read, and same-address repeats before W1C can
-coalesce. The X3 reader captures at most one corrected-error address per
-poll interval, and some reports have no address. Preserving every capture
-would require hardware buffering or backpressure. The driver queues up to 64
-observed addresses. A full queue, an unsafe address, a failed temporary
-mapping, or a faulted scrub increments `scrub_skipped`. Unobserved captures
-cannot be counted as skipped scrubs.
+The unit retains only the latest address of each kind. An address overwritten
+before the driver samples it is lost. Same-address repeats before
+W1C or between a saved readback and the next sample can coalesce. The X3
+reader captures at most one corrected-error address per poll interval, and
+some reports have no address. Preserving every capture would require hardware
+buffering or backpressure. The driver queues up to 64 observed addresses.
+A full queue, an unsafe address, a failed temporary mapping, or a faulted
+scrub increments `scrub_skipped`. Unobserved captures cannot be counted as
+skipped scrubs.
 
 A delayed work item patrols System RAM with one 8-byte
 `copy_from_kernel_nofault` read per 64-byte line through the linear map.
@@ -106,7 +115,10 @@ full pass. Its default is `86400` (one day); `0` disables patrol. Work is
 spread over the pass, with smaller batches at low rates. Scheduling and the
 batch limits can make a fast requested pass take longer. Set the parameter
 when loading the module, for example `modprobe frost_memerr patrol_seconds=3600`.
-Reload the module to change it.
+Reload the module to change it. Removal masks the unit and disables its
+Linux IRQ before cancelling work, so a pending interrupt cannot queue a
+scrub after cancellation. Removal counts a saved CE awaiting the next
+interrupt as a skipped request and leaves the hardware status pending.
 
 The device's sysfs directory,
 `/sys/bus/platform/drivers/frost_memerr/40021000.memory-controller/`, holds
@@ -188,18 +200,20 @@ On X3 the ECC reader must be active with an advancing, unsaturated poll
 count. A saturated final sample fails the liveness check as unknown. On
 VCU118 the stage requires no CPU-visible ECC reader activity. All four
 hardware error counts must be zero on both boards. The stage reloads the
-module at the default daily rate before continuing.
+module at the default daily rate and checks that the device's
+`patrol_lines` attribute is readable again before continuing.
 
 ## As a DKMS module on Debian
 
 As root on the board, from a checkout of this repository:
 
 ```bash
-apt install dkms linux-headers-<kernel version>
+kernel_release=$(uname -r)
+apt install dkms "linux-headers-$kernel_release"
 dkms add linux/frost-memerr
 ver=$(sed -n 's/^PACKAGE_VERSION="\(.*\)"$/\1/p' linux/frost-memerr/dkms.conf)
-dkms build frost-memerr/$ver -k <kernel version>
-dkms install frost-memerr/$ver -k <kernel version>
+dkms build "frost-memerr/$ver" -k "$kernel_release"
+dkms install "frost-memerr/$ver" -k "$kernel_release"
 ```
 
 udev then loads the module at boot from the device tree's node. Unlike the NIC
@@ -213,6 +227,9 @@ initramfs.
   `tests/test_frost_memerr_driver.py` checks that they match, compares the
   register map with the unit and `sw/lib/include/memory_error.h`, and replays
   captures and counter saturation against the driver's probe and IRQ paths.
+  The fixture also covers failure to register probe cleanup, a corrected
+  error after the previous interrupt cleared all pending bits, and a
+  pending interrupt during removal.
 - Follow the kernel's coding style: run the kernel's
   `scripts/checkpatch.pl --no-tree -f` on changed files. The repository's C
   formatter and license-header hooks skip this directory.

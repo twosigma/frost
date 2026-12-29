@@ -18,7 +18,7 @@
  * RISC-V Debug Module (Debug Spec 0.13.2 chapter 3).
  * One hart (hartsel reads zero), halt/resume/single-step through Debug Mode,
  * abstract GPR access, eight program-buffer words with impebreak,
- * abstractauto for data0/data1, and ndmreset. Always authenticated.
+ * autoexec for data and program words, and ndmreset. Always authenticated.
  * Memory access uses the program buffer; there is no system bus access.
  *
  * A halted hart waits at riscv_pkg::DebugParkAddr. debug_slice_writer copies
@@ -33,24 +33,25 @@
  * GO waits for a clean slice. GO and its target pass through a register.
  * Acknowledgement, module reset, ndmreset, core reset or fatal stop clears GO
  * on that clock edge. The command completes when the hart parks again.
- * Exceptions other than ebreak set cmderr 3.
+ * Exceptions other than ebreak set cmderr 3 unless a busy error takes priority.
  * Unless haltreq is set in the same write, resumereq redirects a halted
- * hart to the resume word. dret leaves Debug Mode, then resumeack asserts.
- * The dret can also be that of a program a deactivation left running in Debug
- * Mode, before the hart takes GO. So a pending resume ends, acknowledged,
- * whenever the hart is seen outside Debug Mode, unless reset, deactivation or
- * a fatal stop ends it first. A resume GO can then read 1 for the first clock
- * outside Debug Mode; the hart takes no GO there, and the next edge withdraws
- * it.
+ * hart to the resume word. Seeing the hart outside Debug Mode ends
+ * a pending resume, unless reset, deactivation or a fatal stop ended it
+ * first. A program that outlived a deactivation can execute its own dret
+ * before the hart takes GO. A fresh resumereq without haltreq clears
+ * resumeack even on the edge acknowledging that exit. A resume GO can
+ * read 1 for the first clock outside Debug Mode. The hart takes no GO
+ * there and the next edge withdraws it.
  *
  * A fatally stopped hart (i_hart_fatal_stop) cannot run Debug Mode code, so
  * it reads as unavailable until the reset that clears the stop: dmstatus
  * unavail, not running and not halted (haltsum0 reads 0), also when it was
  * already in Debug Mode. A supported command written then reports cmderr
- * 4. A command in flight ends with cmderr 4 and busy clear. A resumereq
- * without haltreq clears resumeack and starts no resume, and a resume in
- * flight ends with resumeack still 0. haltreq stays a level the module
- * keeps: the hart ignores it while stopped and halts on it after the reset.
+ * 4. An interrupted command clears busy and reports 4 unless a busy
+ * error takes priority. A resumereq without haltreq clears resumeack
+ * and starts no resume. A resume in flight ends with resumeack still 0.
+ * The hart ignores the stored haltreq level while stopped and halts on
+ * it after reset.
  *
  * Register map (DMI addresses): data0/1 0x04-0x05, dmcontrol 0x10, dmstatus
  * 0x11, hartinfo 0x12 (nscratch 2, dataaccess 0, datasize 1, dataaddr
@@ -58,8 +59,8 @@
  * abstractauto 0x18, progbuf0-7 0x20-0x27, haltsum0 0x40; everything else
  * reads zero and ignores writes (sbcs = 0 advertises no system bus).
  * cmderr: 1 busy (an access collided with a running command), 2 not
- * supported (only access register commands without postincrement are
- * accepted, and a transfer must target a GPR at 64 bits, or 32 bits for a
+ * supported (Access Register requires bit 23 and postincrement clear,
+ * and a transfer must target a GPR at 64 bits, or 32 bits for a
  * read), 3 exception (the command's code trapped), 4 halt/resume (the hart
  * was not halted and parked, or was resuming), 7 other (the store mirror
  * overflowed during the command, see debug_slice_writer). dmactive = 0 holds
@@ -74,7 +75,7 @@
  *              and a write clears it.
  *   aarsize 7  the whole capability: as aarsize 4, with the capability tag
  *              in bit 0 of data10.
- * A 32- or 64-bit write still writes a value with zero metadata and no tag.
+ * A 64-bit write clears the metadata and tag. The 32-bit form is read-only.
  * ddata is then a capability CSR (riscv_pkg::DbgDataW bits to and from the
  * hart), which the same two instructions move whole. The module presents
  * it in the view of the command that is running:
@@ -87,18 +88,24 @@
  *                              (drootc, the Infinite capability): a debugger
  *                              cannot forge a capability outside the root.
  * data4..data9 are the argument words Access Register does not use; they are
- * plain read/write words. abstractauto covers data0 and data1 only. Without
- * RVY none of this exists: datacount is 2 and 0x06-0x0e read zero.
+ * plain read/write words. Only data0 and data1 have autoexecdata bits.
+ * Without RVY datacount is 2 and 0x06-0x0e read zero.
  *
  * Reset: i_rst is soc_top's system reset (the board-level reset, which
  * on X3 follows the clock lock and DDR readiness, and the image-load reset),
  * and it resets this module too, dmactive included. Debug Spec 0.13.2
  * section 3.2 resets the module only at power-up and while dmactive is 0; on
  * an FPGA these resets serve as power-up. A core-only reset aborts resumes
- * and commands awaiting GO acceptance (cmderr 4). ndmreset does so while it
- * is set, without waiting for i_core_in_reset, so a resumereq in the same
+ * and commands awaiting GO acceptance (cmderr 4 unless a busy error
+ * takes priority). ndmreset does so as soon as it is set, without
+ * waiting for i_core_in_reset, so a resumereq in the same
  * write raises no GO. That write also leaves resumeack clear, unless haltreq
  * suppresses the resume, even when an earlier resume completes on its edge.
+ * Clearing ndmreset with haltreq set before first publication clears
+ * readback immediately. The module keeps o_ndmreset high until it presents
+ * the halt or the debugger cancels it. Sampling an independent core reset
+ * with haltreq set before publication also asserts o_ndmreset without
+ * changing readback. CPU reset can briefly release as the request travels.
  * An accepted command can still finish on re-park after SYSRESET.
  * i_power_on_rst synchronously clears the DMI pending-request bit, which
  * must survive system reset.
@@ -209,6 +216,7 @@ module debug_module #(
   logic [31:0] data0_q, data1_q;
   logic [31:0] progbuf_q[ProgbufWords];
   logic [1:0] autoexecdata_q;
+  logic [ProgbufWords-1:0] autoexecprogbuf_q;
   logic [31:0] command_q;  // retained for autoexec only
   logic narrow_read_q;
   logic [2:0] cmderr_q;
@@ -252,7 +260,7 @@ module debug_module #(
   // clocks later. A request that has not reached GO by the ndmreset write
   // never raises it. A GO that is due then can still read 1 for one clock;
   // the next edge withdraws it and cancels a take on that edge.
-  assign unavail = i_core_in_reset || ndmreset_q || i_hart_fatal_stop;
+  assign unavail = i_core_in_reset || o_ndmreset || i_hart_fatal_stop;
   assign halted  = i_debug_mode && !unavail;
 
   // ---------------------------------------------------------------------------
@@ -291,11 +299,10 @@ module debug_module #(
   assign dmcontrol_write = dmi_write && (addr == AddrDmcontrol);
   assign dm_clear = !dmactive_q || (dmcontrol_write && !wdata[0]);
 
-  // A resumereq without haltreq clears resumeack. When the same write sets
-  // ndmreset, resumeack stays clear even if an earlier resume completes on
-  // that edge.
-  logic ndmreset_resume_write;
-  assign ndmreset_resume_write = dmcontrol_write && wdata[30] && !wdata[31] && wdata[1];
+  // The hart is already running on the edge where the DM sees a DRET.
+  // A fresh resume request clears the ack even on that edge (section 3.5).
+  logic resume_write;
+  assign resume_write = dmcontrol_write && wdata[30] && !wdata[31];
 
   logic sel_progbuf;
   logic [2:0] progbuf_idx;
@@ -339,6 +346,7 @@ module debug_module #(
     abstractcs[3:0] = riscv_pkg::RVY ? 4'd11 : 4'd2;  // datacount
     abstractauto_rd = '0;
     abstractauto_rd[1:0] = autoexecdata_q;
+    abstractauto_rd[16+:ProgbufWords] = autoexecprogbuf_q;
   end
 
   logic [31:0] rdata;
@@ -378,7 +386,8 @@ module debug_module #(
   logic cmd_write_req, cmd_autoexec_req, cmd_start_req;
   assign cmd_write_req = dmi_write && dmactive_q && (addr == AddrCommand);
   assign cmd_autoexec_req = dmactive_q && (dmi_read || dmi_write) &&
-      ((addr == AddrData0 && autoexecdata_q[0]) || (addr == AddrData1 && autoexecdata_q[1]));
+      ((addr == AddrData0 && autoexecdata_q[0]) || (addr == AddrData1 && autoexecdata_q[1]) ||
+       (sel_progbuf && autoexecprogbuf_q[progbuf_idx]));
   assign cmd_start_req = cmd_write_req || cmd_autoexec_req;
   logic [31:0] cmd_value;
   assign cmd_value = cmd_write_req ? wdata : command_q;
@@ -399,7 +408,7 @@ module debug_module #(
   logic cmd_size_cap;
   assign cmd_size_cap = riscv_pkg::RVY && (cmd_aarsize == 3'd4 || cmd_aarsize == 3'd7);
   logic cmd_unsupported;
-  assign cmd_unsupported = (cmd_type != 8'd0) || cmd_postinc ||
+  assign cmd_unsupported = (cmd_type != 8'd0) || cmd_value[23] || cmd_postinc ||
       (cmd_transfer && ((cmd_regno[15:5] != 11'h080) ||  // GPRs x0..x31 only
       (cmd_aarsize != 3'd2 && cmd_aarsize != 3'd3 && !cmd_size_cap) ||
       (cmd_write && cmd_aarsize != 3'd3 && !cmd_size_cap)));
@@ -493,6 +502,11 @@ module debug_module #(
       (addr == AddrData0 || addr == AddrData1 || sel_data_hi || sel_progbuf)) ||
       (dmi_write && (addr == AddrCommand || addr == AddrAbstractcs || addr == AddrAbstractauto));
 
+  // A busy collision, including one on the last busy edge, hides the
+  // executing command's error. The command itself must still finish.
+  logic report_cmd_error;
+  assign report_cmd_error = (cmderr_q == CmderrNone) && !busy_access;
+
   logic [SliceWords-1:0] coherent_dirty_next;
   always_ff @(posedge i_clk) begin
     if (i_rst || dm_clear) begin
@@ -505,6 +519,7 @@ module debug_module #(
       data1_q     <= '0;
       narrow_read_q <= 1'b0;
       autoexecdata_q  <= 2'b00;
+      autoexecprogbuf_q <= '0;
       command_q       <= '0;
       cmderr_q        <= CmderrNone;
       overflow_seen_q <= 1'b0;
@@ -537,7 +552,10 @@ module debug_module #(
       end else if (dmi_write) begin
         unique case (addr)
           AddrAbstractcs:   cmderr_q <= cmderr_q & ~wdata[10:8];  // W1C
-          AddrAbstractauto: autoexecdata_q <= wdata[1:0];
+          AddrAbstractauto: begin
+            autoexecdata_q    <= wdata[1:0];
+            autoexecprogbuf_q <= wdata[16+:ProgbufWords];
+          end
           AddrData0:        data0_q <= wdata;
           AddrData1:        data1_q <= wdata;
           AddrCommand:      if (cmderr_q == CmderrNone) command_q <= wdata;
@@ -578,8 +596,10 @@ module debug_module #(
         CmdCheck: begin
           // The extra cycle catches a refused mirror push in the park cycle.
           // i_cmd_err and overflow_seen_q retain earlier errors.
-          if (i_cmd_err) cmderr_q <= CmderrException;
-          else if (overflow_seen_q || i_slice_overflow) cmderr_q <= CmderrOther;
+          if (report_cmd_error) begin
+            if (i_cmd_err) cmderr_q <= CmderrException;
+            else if (overflow_seen_q || i_slice_overflow) cmderr_q <= CmderrOther;
+          end
           cmd_state_q <= CmdIdle;
         end
         default: cmd_state_q <= CmdIdle;
@@ -592,13 +612,13 @@ module debug_module #(
         if (cmd_state_q == CmdSync || cmd_state_q == CmdGo ||
             (i_hart_fatal_stop &&
              (cmd_state_q == CmdWaitStart || cmd_state_q == CmdWaitDone))) begin
-          if (cmderr_q == CmderrNone) cmderr_q <= CmderrHaltResume;
+          if (report_cmd_error) cmderr_q <= CmderrHaltResume;
           cmd_state_q <= CmdIdle;
         end
         // Losing Debug Mode to reset or fatal stop is not a DRET.
         res_state_q <= ResIdle;
       end else if (res_exit) begin
-        if (!ndmreset_resume_write) resumeack_q <= 1'b1;
+        if (!resume_write) resumeack_q <= 1'b1;
         res_state_q <= ResIdle;
       end else begin
         unique case (res_state_q)
@@ -620,6 +640,8 @@ module debug_module #(
         if (cmd_busy) set_words = '0;
         else set_words[IdxProgbuf+32'(progbuf_idx)] = 1'b1;
       end
+      // A program write with autoexec sets both its own bit and the
+      // command bits. CmdSync waits for all of them before GO.
       if (cmd_accept) set_words[IdxA0+:3] = 3'b111;
     end
     // Leave words 0/1 intact when reactivating under a parked hart.
@@ -666,6 +688,19 @@ module debug_module #(
   // Hart-facing outputs
   // ---------------------------------------------------------------------------
   assign o_haltreq = haltreq_q && park_ready_q;
+  // Debug 0.13.2 sections 3.2 and 4.5 require a halt out of reset
+  // before the first instruction. The first halt needs the park word
+  // published, even if the loader owns the port across reset release.
+  // Keep dmcontrol readback separate from the registered reset output
+  // that drives the asynchronous reset synchronizers, and hold off
+  // release of any independent core reset seen while haltreq is held.
+  always_ff @(posedge i_clk) begin
+    if (i_rst || dm_clear) o_ndmreset <= 1'b0;
+    else if (dmcontrol_write)
+      o_ndmreset <= wdata[1] || ((o_ndmreset || i_core_in_reset) && wdata[31] && !park_ready_q);
+    else if (park_ready_q) o_ndmreset <= ndmreset_q;
+    else if (i_core_in_reset && haltreq_q) o_ndmreset <= 1'b1;
+  end
   always_ff @(posedge i_clk) begin
     if (i_rst || dm_clear) begin
       o_go <= 1'b0;
@@ -678,7 +713,6 @@ module debug_module #(
                                             riscv_pkg::DebugAbstractAddr;
     end
   end
-  assign o_ndmreset = ndmreset_q;
 
   // ---------------------------------------------------------------------------
   // RVY: data2..data10 and the capability view of ddata
@@ -794,6 +828,7 @@ module debug_module #(
                                                                riscv_pkg::DebugAbstractAddr));
       end
       if ($past(i_rst || dm_clear || i_go_taken)) assert (!o_go);
+      if ($past(i_rst || dm_clear)) p_reset_clears_ack : assert (!resumeack_q);
       if ($past(i_go_taken)) assert (cmd_state_q != CmdGo && res_state_q != ResGo);
       // Check both outcomes on every edge, including after a stop or reset.
       // A resume GO also falls once the hart is seen outside Debug Mode.
@@ -822,13 +857,12 @@ module debug_module #(
         assert (!cmd_busy);
       if (res_busy) assert (!resumeack_q);
       if ($past(unavail && res_busy)) assert (!resumeack_q);
-      // A resumereq that sets ndmreset reads unacknowledged after its edge,
-      // also when an earlier resume completes on it. Otherwise a completing
-      // resume is acknowledged, from whichever state it completes.
-      if ($past(dmcontrol_write && wdata[30] && !wdata[31] && wdata[1] && !i_rst && !dm_clear))
+      // A fresh effective request clears even a coincident completion.
+      // A suppressed request leaves that completion acknowledged.
+      if ($past(dmcontrol_write && wdata[30] && !wdata[31] && !i_rst && !dm_clear))
         assert (!resumeack_q);
       if ($past(res_busy && !i_debug_mode && !unavail && !i_rst && !dm_clear &&
-                !(dmcontrol_write && wdata[30] && !wdata[31] && wdata[1])))
+                !(dmcontrol_write && wdata[30] && !wdata[31])))
         assert (resumeack_q);
       // Only a pending resume seen outside Debug Mode sets resumeack.
       if (resumeack_q && !$past(resumeack_q))
@@ -840,6 +874,15 @@ module debug_module #(
         assert (!park_ready_q && !o_haltreq);
       if (haltreq_q && $past(park_ready_q || (slice_clean && !dmactive_rise)))
         assert (o_haltreq);
+      if ($past(o_ndmreset) && !o_ndmreset) assert (!haltreq_q || o_haltreq);
+      if (ndmreset_q) assert (o_ndmreset);
+      if (!ndmreset_q && (!haltreq_q || $past(park_ready_q))) assert (!o_ndmreset);
+      if ($past(i_core_in_reset && !i_rst && !dm_clear) && haltreq_q && !o_haltreq)
+        assert (o_ndmreset);
+      if ($past(!o_ndmreset && !i_core_in_reset) && !ndmreset_q) assert (!o_ndmreset);
+      cover ($past(o_ndmreset && !ndmreset_q && haltreq_q) && !o_ndmreset && o_haltreq);
+      cover ($past(!o_ndmreset && i_core_in_reset && !ndmreset_q && haltreq_q && !park_ready_q) &&
+             o_ndmreset && !ndmreset_q);
       cover ($past(i_hart_fatal_stop && !i_rst && !dm_clear && cmd_busy));
       cover ($past(i_hart_fatal_stop && !i_rst && !dm_clear && res_busy));
       cover (o_go && i_go_taken && o_go_addr == riscv_pkg::DebugAbstractAddr);
@@ -859,11 +902,17 @@ module debug_module #(
       // A resumereq that sets ndmreset on the edge where a resume completes.
       cover ($past(res_state_q == ResWait && !i_debug_mode && !unavail && !i_rst && !dm_clear &&
                    dmcontrol_write && wdata[30] && !wdata[31] && wdata[1]) && !resumeack_q);
+      // The same overlap with no reset and with the hart already running.
+      cover ($past(res_state_q == ResWait && !i_debug_mode && !unavail && !i_rst && !dm_clear &&
+                   dmcontrol_write && wdata[30] && !wdata[31] && !wdata[1]) && !resumeack_q);
       cover ($past(haltreq_q && !o_haltreq && !park_ready_q) && o_haltreq);
       // A program's own dret ends a resume before the hart takes GO: while the
       // slice is being published, and with the resume GO up.
-      cover ($past(res_state_q == ResSync && !i_debug_mode && !unavail && !i_rst && !dm_clear) &&
-             resumeack_q);
+      cover ($past(res_state_q == ResSync && !slice_clean && !i_debug_mode && !unavail &&
+                   !i_rst && !dm_clear) && resumeack_q);
+      c_reset_clears_ack : cover ($past(resumeack_q && i_rst) && !resumeack_q);
+      c_clear_races_resume : cover ($past(res_busy && !i_debug_mode && !unavail &&
+                                         !i_rst && dm_clear && !resume_write) && !resumeack_q);
       cover ($past(o_go && res_state_q == ResGo && !i_debug_mode && !unavail && !i_go_taken &&
                    !i_rst && !dm_clear) && resumeack_q && !o_go);
     end

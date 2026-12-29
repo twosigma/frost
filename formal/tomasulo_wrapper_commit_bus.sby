@@ -1,18 +1,20 @@
 [tasks]
 bmc
-cover
+cover witness
+cover_translation witness
 
 [options]
 bmc: mode bmc
-cover: mode cover
+witness: mode cover
 depth 10
 bmc: timeout 180
 bmc: aigsmt boolector
 cover: timeout 480
+cover_translation: timeout 180
 
 [engines]
 bmc: abc bmc3
-cover: smtbmc boolector
+witness: smtbmc boolector
 
 [script]
 read -formal -sv riscv_pkg.sv
@@ -27,7 +29,7 @@ read -sv register_alias_table.sv commit_bus_pipeline.sv
 read -sv cdb_arbiter.sv
 read -formal -D SYNTHESIS -sv tomasulo_wrapper.sv tomasulo_commit_bus_formal.sv
 chparam -set ROB_SHARED_LINK_BANK 1 tomasulo_wrapper
-cover: chparam -set GuideSatpCover 1 tomasulo_commit_bus_formal
+witness: chparam -set GuideSatpCover 1 tomasulo_commit_bus_formal
 hierarchy -top tomasulo_commit_bus_formal
 script free_undefined.ys
 
@@ -47,8 +49,8 @@ chformal -assume -remove tomasulo_wrapper/* @watchers %d
 chformal -cover -remove t:$check r:FLAVOR=cover %i tomasulo_commit_bus_formal/* %d
 bmc: chformal -cover -remove
 # The two slot-2 clear cases and the FP tag mismatch have explicit covers.
-cover: chformal -assert -coverenable @rat_checks @rat_checks_with_covers %d
-cover: chformal -assert -remove
+witness: chformal -assert -coverenable @rat_checks @rat_checks_with_covers %d
+witness: chformal -assert -remove
 
 # Remove the blocks outside the ROB-to-RAT path. At the ROB boundary, free
 # both CDB packets, their private match tags, the store-drained indication
@@ -82,7 +84,14 @@ opt_clean -purge
 prep -top tomasulo_commit_bus_formal
 check -assert
 bmc: select -assert-count 9 t:$check r:FLAVOR=assert %i
-cover: select -assert-count 13 t:$check r:FLAVOR=cover %i
+witness: select -assert-count 13 t:$check r:FLAVOR=cover %i
+# Preserve all thirteen goals. A separate search for the final CSR flush
+# starts from the same circuit without the earlier rename and fence queries.
+witness: select -assert-count 1 t:$check r:FLAVOR=cover %i c:c_translation_flush %i
+cover: chformal -cover -remove c:c_translation_flush
+cover_translation: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_translation_flush %d
+cover: select -assert-count 12 t:$check r:FLAVOR=cover %i
+cover_translation: select -assert-count 1 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

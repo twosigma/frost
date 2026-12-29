@@ -38,6 +38,7 @@ from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
+from cocotb.handle import Immediate
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge, Timer
 
 from config import RVY, RVY_HYBRID
@@ -666,8 +667,9 @@ async def test_programmed_fast_replica_and_parity_swap(dut: Any) -> None:
     assert {(0, 1), (1, 0)} <= odd_slot2_native_hi_pairs
     _check_offline_init_replica(words)
 
-    dut.i_port_a_rst.value = 1
-    dut.i_port_b_rst.value = 1
+    # The staged programming strobes can be active before the first reset edge.
+    dut.i_port_a_rst.value = Immediate(1)
+    dut.i_port_b_rst.value = Immediate(1)
     dut.i_port_a_enable.value = 0
     dut.i_port_a_byte_address.value = 0
     dut.i_port_a_write_data.value = 0
@@ -675,8 +677,8 @@ async def test_programmed_fast_replica_and_parity_swap(dut: Any) -> None:
     dut.i_port_b_enable.value = 0
     dut.i_port_b_byte_address.value = 0
     dut.i_port_b_next_byte_address.value = 4
-    dut.i_port_a_clk.value = 0
-    dut.i_port_b_clk.value = 0
+    dut.i_port_a_clk.value = Immediate(0)
+    dut.i_port_b_clk.value = Immediate(0)
     await Timer(1, unit="ps")
     initial_memory = _memory_snapshot(dut)
     if os.environ.get("FROST_RANDOM_START_SEED"):

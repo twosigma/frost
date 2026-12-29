@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[predictor_fetch_contract_prove_buffer_source]": {
-    "seconds": 350.0,
-    "source": "recorded-fetch-pc-validation",
+    "seconds": 654.402,
+    "source": "local-scalar-regression-cpu",
     "memory_peak_bytes": 5549579060,
     "memory_source": "ci-50897768355",
     "as_run_allowance_seconds": 1200,

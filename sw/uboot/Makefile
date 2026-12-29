@@ -43,8 +43,12 @@ ifeq ($(filter 0 1,$(VECTOR)),)
 $(error VECTOR must be 0 or 1 (got '$(VECTOR)'))
 endif
 ifeq ($(VECTOR),1)
-ifneq ($(or $(VLEN),256),256)
-$(error VLEN=$(VLEN) is not supported for flash builds; flash supports only default VLEN 256 (non-default VLENs are supported over JTAG loading only))
+VCU118_VLEN := $(or $(strip $(VLEN)),256)
+ifneq ($(strip $(filter-out 128 256 512,$(VCU118_VLEN)) $(word 2,$(VCU118_VLEN))),)
+$(error VLEN must be 128, 256 or 512 (got '$(VLEN)'))
+endif
+ifneq ($(VCU118_VLEN),256)
+$(error VLEN=$(VLEN) is not supported with RVY_HYBRID=1; flash RVY hybrid builds support VLEN 256 only (set RVY_HYBRID=0 for VLEN 128 or 512))
 endif
 else ifneq ($(and $(filter command line override,$(origin VLEN)),$(VLEN)),)
 $(error VLEN requires VECTOR=1 (got VLEN='$(VLEN)', VECTOR='$(VECTOR)'))
@@ -59,13 +63,18 @@ HYBRID_VARIANT := hybrid-linux$(if $(filter 1,$(VECTOR)),-vector)
 VCU118_DTS := $(BUILD_DIR)/frost_vcu118_$(HYBRID_VARIANT)_$(HYBRID_CLOCK).dts
 VCU118_DTB := ../../boards/vcu118/frost_hybrid$(if $(filter 1,$(VECTOR)),_vector).dtb
 else ifeq ($(VECTOR),1)
-VCU118_CLK_ARG := FPGA_CPU_CLK_FREQ=162500000
-$(if $(filter-out 162500000,$(FPGA_CPU_CLK_FREQ) $(FROST_CPU_CLK_HZ)),$(error VECTOR=1 flash firmware is for the 162500000 Hz build only))
-ifneq ($(or $(VLEN),256),256)
-$(error VLEN=$(VLEN) is not supported for flash builds; flash supports only default VLEN 256 (non-default VLENs are supported over JTAG loading only))
+VCU118_VECTOR_CLOCK_HZ := $(strip $(file <$(dir $(lastword $(MAKEFILE_LIST)))../../fpga/common/vcu118_vector_cpu_clock_hz.txt))
+ifeq ($(VCU118_VECTOR_CLOCK_HZ),)
+$(error missing VCU118 vector CPU clock)
+endif
+VCU118_CLK_ARG := FPGA_CPU_CLK_FREQ=$(VCU118_VECTOR_CLOCK_HZ)
+$(if $(filter-out $(VCU118_VECTOR_CLOCK_HZ),$(FPGA_CPU_CLK_FREQ) $(FROST_CPU_CLK_HZ)),$(error VECTOR=1 flash firmware is for the $(VCU118_VECTOR_CLOCK_HZ) Hz build only))
+VCU118_VLEN := $(or $(strip $(VLEN)),256)
+ifneq ($(strip $(filter-out 128 256 512,$(VCU118_VLEN)) $(word 2,$(VCU118_VLEN))),)
+$(error VLEN must be 128, 256 or 512 (got '$(VLEN)'))
 endif
 VCU118_DTS := ../../boards/vcu118/dts/frost_vcu118_vector.dts
-VCU118_DTB := ../../boards/vcu118/frost_vector.dtb
+VCU118_DTB := ../../boards/vcu118/frost_vector$(if $(filter-out 256,$(VCU118_VLEN)),_v$(VCU118_VLEN)).dtb
 else ifeq ($(VECTOR),0)
 ifneq ($(filter command line override,$(origin VLEN)),)
 ifneq ($(VLEN),)
@@ -128,7 +137,19 @@ $(VCU118_DTS): $(wildcard ../../boards/vcu118/dts/*)
 endif
 
 dtb: $(VCU118_DTB)
+# The profile and ISA switches can change between invocations.
+.PHONY: $(VCU118_DTB)
+ifeq ($(RVY_HYBRID),0)
+ifeq ($(VECTOR),1)
+$(VCU118_DTB): $(VCU118_DTS) build_vector_dtb.py
+	python3 build_vector_dtb.py "$<" "$@" --vlen $(VCU118_VLEN)
+else
 $(VCU118_DTB): $(VCU118_DTS)
 	dtc -I dts -O dtb -o "$@" "$<"
+endif
+else
+$(VCU118_DTB): $(VCU118_DTS)
+	dtc -I dts -O dtb -o "$@" "$<"
+endif
 
 endif

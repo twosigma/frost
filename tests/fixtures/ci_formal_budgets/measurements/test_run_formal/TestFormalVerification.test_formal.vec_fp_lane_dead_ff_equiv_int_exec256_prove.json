@@ -1,14 +1,72 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_lane_dead_ff_equiv_int_exec256_prove]": {
-    "seconds": 34.903,
-    "source": "ci-51040281951",
-    "memory_peak_bytes": 1941170176,
-    "memory_source": "ci-51040281951",
+    "memory_peak_bytes": 11058081792,
+    "memory_source": "local-vector-carry-extension",
     "observations": [
       {
         "seconds": 31.486,
         "source": "local-fp-area-engine-comp"
+      },
+      {
+        "seconds": 34.903,
+        "source": "ci-51040281951"
+      },
+      {
+        "memory_peak_bytes": 1201491968,
+        "memory_source": "local-vec-int-control",
+        "seconds": 1028.355,
+        "source": "local-vec-int-control"
+      },
+      {
+        "memory_peak_bytes": 1216253952,
+        "memory_source": "local-permute-decode",
+        "seconds": 1169.497,
+        "source": "local-permute-decode"
+      },
+      {
+        "memory_peak_bytes": 1941170176,
+        "memory_source": "ci-51040281951",
+        "seconds": 1169.497,
+        "source": "local-permute-decode"
+      },
+      {
+        "memory_peak_bytes": 1941170176,
+        "memory_source": "ci-51040281951",
+        "seconds": 34.903,
+        "source": "ci-51040281951"
+      },
+      {
+        "memory_peak_bytes": 8911425536,
+        "memory_source": "local-integer-transaction",
+        "seconds": 919.364606,
+        "source": "local-integer-transaction"
+      },
+      {
+        "memory_peak_bytes": 8046587904,
+        "memory_source": "local-integer-transaction",
+        "seconds": 1069.547482,
+        "source": "local-integer-transaction"
+      },
+      {
+        "memory_peak_bytes": 8911425536,
+        "memory_source": "local-integer-transaction",
+        "seconds": 1069.547482,
+        "source": "local-integer-transaction"
+      },
+      {
+        "memory_peak_bytes": 11058081792,
+        "memory_source": "local-vector-carry-extension",
+        "seconds": 1098.280285,
+        "source": "local-vector-carry-extension"
+      },
+      {
+        "seconds": 1011.638,
+        "source": "local-vector-scalar-insert",
+        "memory_peak_bytes": 1213267968,
+        "memory_source": "local-vector-scalar-insert"
       }
-    ]
+    ],
+    "seconds": 1169.497,
+    "source": "local-permute-decode"
   }
 }

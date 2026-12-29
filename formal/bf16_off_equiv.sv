@@ -15,9 +15,10 @@
  */
 
 module bf16_off_equiv #(
+    parameter int unsigned VLEN = 256,
     parameter bit REGISTERED = 1,
     // Pair the registers of both copies, for the induction tasks.
-    parameter bit INDUCTION  = 0
+    parameter bit INDUCTION = 0
 ) (
     input logic i_clk,
     i_rst,
@@ -38,7 +39,7 @@ module bf16_off_equiv #(
     b,
     c,
     input logic [2:0] i_frm,
-    input logic [3:0][255:0] i_rdata,
+    input logic [3:0][VLEN-1:0] i_rdata,
     input logic i_next_a,
     i_next_b,
     input logic [31:0] i_next_a_rw_mask,
@@ -91,11 +92,30 @@ module bf16_off_equiv #(
   // XPERM4 and XPERM8 are integer operations that the frozen decoder rejects.
   wire new_xperm = (i_insn & 32'hfe00707f) == 32'h28002033 ||
       (i_insn & 32'hfe00707f) == 32'h28004033;
-  // Zfh, and Zfa with Zfh: scalar FP instructions of format H that the frozen
-  // decoder rejects. instr_operand_classifier checks their encodings.
-  wire new_half = original_bad && i_insn[26:25] == 2'b10 && (i_insn[6:0] == OPC_OP_FP ||
+  // Format H shares OP-FP space with reserved words and FCVT.BF16.S.
+  wire half_format = i_insn[26:25] == 2'b10 && (i_insn[6:0] == OPC_OP_FP ||
       i_insn[6:0] == OPC_FMADD || i_insn[6:0] == OPC_FMSUB ||
       i_insn[6:0] == OPC_FNMSUB || i_insn[6:0] == OPC_FNMADD);
+  // Match the legal Zfh and Zfa H encodings independently of the decoder
+  // under test. The caller has already selected format H and an FP opcode.
+  function automatic logic scalar_half_encoding(input instr_t insn);
+    logic rm_ok;
+    rm_ok = insn.funct3 != 3'd5 && insn.funct3 != 3'd6;
+    if (insn.opcode != OPC_OP_FP) return rm_ok;  // Fused multiply-add forms
+    case (insn.funct7[6:2])
+      5'h00, 5'h01, 5'h02, 5'h03: return rm_ok;  // FADD, FSUB, FMUL, FDIV
+      5'h04: return insn.funct3 <= 3'd2;  // FSGNJ forms
+      5'h05: return insn.funct3 <= 3'd3;  // FMIN/FMAX, including Zfa
+      5'h08: return rm_ok && insn.source_reg_2 inside {5'd0, 5'd1, 5'd4, 5'd5};
+      5'h0B: return rm_ok && insn.source_reg_2 == 5'd0;  // FSQRT
+      5'h14: return insn.funct3 <= 3'd5 && insn.funct3 != 3'd3;  // Comparisons
+      5'h18, 5'h1A: return rm_ok && insn.source_reg_2 <= 5'd3;  // Integer conversions
+      5'h1C: return insn.funct3 <= 3'd1 && insn.source_reg_2 == 5'd0;  // FMV, FCLASS
+      5'h1E: return insn.funct3 == 3'd0 && insn.source_reg_2 <= 5'd1;  // FMV, FLI
+      default: return 1'b0;
+    endcase
+  endfunction
+  wire new_half = original_bad && half_format && scalar_half_encoding(instr_t'(i_insn));
   // The frozen scalar engine uses the iterative shifter for finite
   // FP-to-integer conversions (other than FCVTMOD.W.D) and normal-range
   // FP-to-FP conversions. Exclude only those newly accelerated launches on
@@ -170,19 +190,20 @@ module bf16_off_equiv #(
         assert (original_bad && !bad);
         assert (op == (i_insn[14] ? XPERM8 : XPERM4));
       end else begin
-        assert (bad == original_bad);
-        if (!bad || !Zfbfmin) assert (op == original_op);
+        p_decoder_illegal : assert (bad == original_bad);
+        // The two decoders may assign different operations to illegal H words.
+        if (!bad || (!Zfbfmin && !half_format)) assert (op == original_op);
       end
       assert (vector_fp_ok(i_insn) == baseline_rules::vector_fp_ok(i_insn));
       assert (geometry_bad == original_geometry_bad);
       assert (vector_arith_illegal(
-          vtype, i_insn, 256, i_vl, i_vstart
+          vtype, i_insn, VLEN, i_vl, i_vstart
       ) == baseline_rules::vector_arith_illegal(
-          vtype, i_insn, 256, i_vl, i_vstart
+          vtype, i_insn, VLEN, i_vl, i_vstart
       ));
       assert (vector_restart_ok(i_insn) == baseline_rules::vector_restart_ok(i_insn));
       assert (vector_exception_checks(
-          packet, 1
+          packet, 1, 256
       ) == baseline_rules::vector_exception_checks(
           packet, 1
       ));
@@ -197,12 +218,19 @@ module bf16_off_equiv #(
     logic [3:0][4:0] raddr;
     logic we;
     logic [4:0] addr;
-    logic [255:0] data;
-    logic [31:0] be;
+    logic [VLEN-1:0] data;
+    logic [VLEN/8-1:0] be;
   } signals_t;
   signals_t left, right;
-  wire i_valid = offer && left.ready;
+  // The frozen executor consumes the first lane pulse of each beat and still
+  // snapshots vector registers for scalar inserts. It cannot model
+  // independent divide/square-root returns or the direct insert schedule.
+  wire iterative = (i_insn[31:26] inside {6'h20, 6'h21}) ||
+      (i_insn[31:26] == 6'h13 && i_insn[19:15] == 0);
+  wire scalar_insert = (i_insn[14:12] == 3'd5) && (i_insn[31:26] == 6'h10);
+  wire i_valid = offer && left.ready && !iterative && !scalar_insert;
   baseline_vec_fp_exec #(
+      .VLEN(VLEN),
       .VRF_REG_DATA(REGISTERED),
       .REGISTERED_HAZARD(REGISTERED)
   ) gold (
@@ -220,6 +248,8 @@ module bf16_off_equiv #(
       .*
   );
   vec_fp_exec #(
+      .LANES(2),
+      .VLEN(VLEN),
       .VRF_REG_DATA(REGISTERED),
       .REGISTERED_HAZARD(REGISTERED)
   ) dut (
@@ -288,7 +318,7 @@ module bf16_off_equiv #(
       if (left.pulse) assert (left.flags == right.flags);
       if (left.we) begin
         assert (left.addr == right.addr && left.be == right.be);
-        for (int i = 0; i < 32; i++)
+        for (int i = 0; i < VLEN / 8; i++)
         if (left.be[i]) assert (left.data[8*i+:8] == right.data[8*i+:8]);
       end
       assert (gold.state == dut.state && gold.stream_step == dut.stream_step);
@@ -330,6 +360,7 @@ endmodule
 // checks together in bf16_off_equiv. Bounded checks and induction use that
 // module directly with every primary input free.
 module bf16_off_cover #(
+    parameter int unsigned VLEN = 256,
     parameter bit REGISTERED = 1
 ) (
     input logic i_clk,
@@ -362,6 +393,7 @@ module bf16_off_cover #(
     endcase
   end
   bf16_off_equiv #(
+      .VLEN(VLEN),
       .REGISTERED(REGISTERED)
   ) comparison (
       .i_clk(i_clk),
@@ -383,7 +415,7 @@ module bf16_off_cover #(
       .b('0),
       .c('0),
       .i_frm('0),
-      .i_rdata({32{32'h7f800001}}),
+      .i_rdata({(VLEN / 8) {32'h7f800001}}),
       .i_next_a(choice == 0),
       .i_next_b(1'b0),
       .i_next_a_rw_mask(32'h30),

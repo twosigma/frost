@@ -56,9 +56,10 @@ module lq_result_valid_prepare_formal;
     assert (o_response_eligible == eligible);
   end
 
-  // Use the same three production consumers as the queue. A new generation
+  // Follow the portable data path through the allocation check. A new generation
   // must start empty even when a completion names the allocated row.
-  wire [Depth-1:0] local_done, completed, next_valid;
+  wire [Depth-1:0] local_done, reply_done, next_valid;
+  wire [Depth-1:0] completed = local_done | reply_done;
   for (genvar i = 0; i < Depth; i++) begin : gen_entry
     lq_result_valid_select select_dut (
         .i_choices({o_choices[3][i], o_choices[2][i], o_choices[1][i], o_choices[0][i]}),
@@ -67,11 +68,11 @@ module lq_result_valid_prepare_formal;
         .o_completed(local_done[i])
     );
     lq_result_valid_response response_dut (
-        .i_local(local_done[i]),
+        .i_local(1'b0),
         .i_eligible({o_response_eligible[1][i], o_response_eligible[0][i]}),
         .i_response(response),
         .i_accept(accept),
-        .o_completed(completed[i])
+        .o_completed(reply_done[i])
     );
     lq_result_valid_allocate allocate_dut (
         .i_completed(completed[i]),
@@ -86,6 +87,7 @@ module lq_result_valid_prepare_formal;
   wire [Depth-1:0] allocated = alloc && alloc_2 ? first_room | second_room :
       alloc || alloc_2 ? first_room : '0;
   always_comb begin
+    assert (reply_done == (accept ? eligible[response] : '0));
     assert (completed == buffered);
     assert (next_valid == (buffered & ~allocated));
   end

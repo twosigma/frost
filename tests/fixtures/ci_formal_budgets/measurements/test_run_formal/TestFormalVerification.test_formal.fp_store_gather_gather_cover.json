@@ -1,10 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_store_gather_gather_cover]": {
-    "seconds": 69.545922646,
-    "sby_elapsed_whole_seconds": 67,
-    "memory_peak_bytes": 711241728,
-    "source": "local-in-contract-witnesses-post1167",
-    "memory_source": "local-in-contract-witnesses-post1167",
+    "seconds": 368.602,
+    "source": "local-formal-cpu",
+    "memory_peak_bytes": 1810452480,
     "observations": [
       {
         "seconds": 49.497003148,
@@ -17,6 +15,19 @@
         "sby_elapsed_whole_seconds": 67,
         "memory_peak_bytes": 711241728,
         "source": "local-in-contract-witnesses-post1167"
+      },
+      {
+        "seconds": 337.299,
+        "sby_elapsed_whole_seconds": 334,
+        "memory_peak_bytes": 711241728,
+        "source": "local-fp-store-gather",
+        "memory_source": "local-in-contract-witnesses-post1167",
+        "parallel_workers": 2
+      },
+      {
+        "seconds": 502.192,
+        "source": "local-formal-cpu",
+        "memory_peak_bytes": 3896324096
       }
     ]
   }

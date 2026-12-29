@@ -31,12 +31,13 @@ original_trace: read_slang --single-unit -GEXPECT_ROLLING=0 --top vec_fp_refill_
 hierarchy -top vec_fp_refill_identity_formal
 script free_undefined.ys
 prep -top vec_fp_refill_identity_formal -flatten
-prove_mode: select -assert-count 9 t:$check r:FLAVOR=assert %i
+rolling_local: select -assert-count 17 t:$check r:FLAVOR=assert %i
+original_local: select -assert-count 14 t:$check r:FLAVOR=assert %i
 prove_mode: select -assert-count 0 t:$check r:FLAVOR=assume %i
 original_trace: select -assert-count 24 t:$check r:FLAVOR=assert %i
 original_trace: select -assert-count 1 t:$check r:FLAVOR=cover %i
 original_trace: select -assert-count 0 t:$check r:FLAVOR=assume %i
-rolling_trace: select -assert-count 30 t:$check r:FLAVOR=assert %i
+rolling_trace: select -assert-count 33 t:$check r:FLAVOR=assert %i
 rolling_trace: select -assert-count 4 t:$check r:FLAVOR=cover %i
 rolling_trace: select -assert-count 0 t:$check r:FLAVOR=assume %i
 
@@ -46,6 +47,7 @@ cover_mode: memory_map -keepdc
 cover_mode: opt -fast -keepdc
 
 [files]
+vec_fp_service_latency.svh
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv

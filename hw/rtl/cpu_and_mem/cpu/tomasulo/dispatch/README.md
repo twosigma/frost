@@ -22,11 +22,15 @@ same-cycle functions of the bundle and the back end's resource status.
 Slot 2 fires only when slot 1 does, and a bundle fires or stalls as a unit.
 If a valid slot 2 lacks room in a structure it needs, the whole bundle waits
 and is presented again next cycle, so slot 2 never reaches the back end
-alone. A bundle holds at most one branch or jump. A conditional branch in
-slot 1 may carry a non-control, non-serializing instruction in slot 2 when
-PD predicts not taken. IF never pairs a jump or a fast taken prediction in
-slot 1. Dispatch checks the decoded control classes and final prediction
-before it admits a branch pair.
+alone. A bundle holds at most one branch or jump. IF and PD can pair a
+conditional with a non-control, non-serializing instruction on the final
+predicted path. A queued JAL x0 or return through ra can carry the first
+instruction at its predicted target. Dispatch requires a jump in such a
+pair to be predicted taken and to have no link destination. With the decoded
+queue, `cpu_ooo` sets `REGISTERED_PAIR_BLOCK` and supplies this entire
+branch pairing veto in the queue's registered shadow. Dispatch checks the
+bit against the packets even when resources stall the head. A direct ID
+connection computes the same predicate locally.
 
 FP-compute ops (bound for FP_RS) and vector instructions stay out of slot 2;
 FP loads and stores go to MEM_RS and may use either slot. The instruction
@@ -44,7 +48,7 @@ The checkpoint check is plain `i_checkpoint_available`, since a bundle saves
 at most one checkpoint. When slot 2 is the branch,
 `o_checkpoint_save_for_slot2` tells the RAT to include slot 1's same-cycle
 rename in the snapshot. A branch in slot 1 instead saves the map before
-either rename. If the branch resolves taken, recovery discards the younger
+either rename. On a direction or target miss, recovery discards the younger
 ROB entry and any load or store queue entry it allocated.
 
 With the decoded queue (the default), cpu_ooo sets `SLOT2_VALID_FROM_BUNDLE`,
@@ -61,6 +65,10 @@ slot-2 candidate directly, which is safe because a checkpoint save implies
 the fire.
 
 Resource checks form separate bundle, station and checkpoint decisions.
+Slot 1 checks the hold, ROB and checkpoint conditions in parallel with
+its queue requests. Slot 2 checks the LQ, SQ and checkpoint separately,
+then combines those results with its presence, pairing veto and ROB
+status. Its station checks run in parallel with these capacity checks.
 Slot-1 validity qualifies each completed decision and every allocation valid
 output.
 
@@ -144,7 +152,7 @@ admission. The wrapper discards that packet before station allocation
 because the ROB serializer handles the entire operation.
 
 JAL, WFI, MRET, SRET, DRET, and (with `VECTOR=1`) `VTOX`, `VTOF`,
-`VARITH_C`, `VLOAD`, and `VSTORE` have no station (`rs_type == RS_NONE`) and
+`VARITH_C`, `VARITH_M`, `VLOAD`, and `VSTORE` have no station (`rs_type == RS_NONE`) and
 allocate a ROB entry (plus a VMT entry for `VLOAD` and `VSTORE`). JAL is done at allocation, since its link
 address and target are known then. WFI and the xRETs are also done at
 allocation and wait at the ROB head in the serializing FSM (see "Serializing
@@ -155,10 +163,12 @@ instructions" in the same overview, and in the
 on older FP writes. It has no scalar destination; its completion value carries
 the operand through the ROB into the committed vector queue.
 
-For a fetch-fault pseudo-op, dispatch clears the JAL, JALR, FENCE, FENCE.I,
-WFI, and xRET class bits in the ROB request. The faulting page's bytes can
-decode as any of them, and a done-at-allocation class would let the entry
-retire before its fault arrived.
+For a fetch-fault pseudo-op, dispatch clears the JAL, JALR, FENCE, FENCE.I, WFI
+and MRET class bits in the ROB request. These masks protect the allocation
+interface. ID passes faulting fetches to that interface as decoded NOPs with
+the fault and PC attached. Dispatch also clears `is_amo` on illegal
+instructions and fetch faults so an illegal `OPC_AMO` encoding does not raise
+the atomic interrupt shield or count as an atomic head wait.
 
 ## PC-derived immediates
 
@@ -194,8 +204,15 @@ recovery and predictor training.
 
 The `dispatch` cocotb target covers stalls, station routing, source
 resolution and renaming, two-slot bundles, checkpoints, immediates, and
-rounding modes. The `dispatch_admission` formal target checks the bundle
-admission equations with `SLOT2_VALID_FROM_BUNDLE` off and on.
+rounding modes. A stalled integer pair retries across the tag wrap. Both
+station packets and the registered repair requests are checked against the
+last writer of each source in program order. Two more pairs check that the
+second instruction waits for the first only on a register of the same file.
+Back-to-back FP packets check all three registered repair channels. An FMA
+queries its renamed second and third sources. A square root queries only
+its first source, and only when renamed.
+The `dispatch_admission` formal target checks the bundle admission equations
+with `SLOT2_VALID_FROM_BUNDLE` off and on.
 
 See the [test runner](../../../../../../tests/README.md) for commands and the
 [formal guide](../../../../../../formal/README.md) for proof scope and assumptions.

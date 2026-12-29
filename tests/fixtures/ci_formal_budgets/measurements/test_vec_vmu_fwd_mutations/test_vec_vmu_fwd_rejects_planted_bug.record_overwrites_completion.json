@@ -25,6 +25,14 @@
         "seconds": 109.36,
         "source": "local-vector-sectors"
       }
+    ],
+    "observations": [
+      {
+        "seconds": 144.625,
+        "source": "local-vector-load-done",
+        "memory_peak_bytes": 571502592,
+        "memory_source": "local-vector-load-done"
+      }
     ]
   }
 }

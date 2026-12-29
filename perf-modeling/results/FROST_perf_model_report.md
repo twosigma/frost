@@ -30,7 +30,11 @@
 | faas_cold | 92752 | 92752 | +0.0% |
 | linux_service | 59471 | 59471 | +0.0% |
 | memory_stress | 20454 | 19666 | -3.9% |
-| coremark | 7054 | 7035 | -0.3% |
+| coremark (synthetic) | | | -0.3% |
+
+The synthetic CoreMark delta compares the recommended model configuration
+with the model baseline. The [sweep data](frost_perf_sweep.json) records the
+underlying model counters.
 
 The baseline has 1557 modeled L2-MSHR backpressure events across the workload set. The sweep holds L1D capacity fixed at 8 request endpoints.
 

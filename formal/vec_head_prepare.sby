@@ -32,10 +32,10 @@ bounds: smtbmc boolector
 read -formal -sv riscv_pkg.sv ma_pkg.sv
 prepare: read -formal -D VEC_HEAD_MMU_PREPARE_PROOF -sv vec_head_mmu.sv
 bounds: read -formal -D VEC_HEAD_MMU_BOUNDS_PROOF -sv vec_head_mmu.sv
-prepare: chparam -set VLEN 128 vec_head_mmu
-v128: chparam -set VLEN 128 vec_head_mmu
-v256: chparam -set VLEN 256 vec_head_mmu
-v512: chparam -set VLEN 512 vec_head_mmu
+prepare: chparam -set VLEN 128 -set STRIDE_SPAN 1 vec_head_mmu
+v128: chparam -set VLEN 128 -set STRIDE_SPAN 1 vec_head_mmu
+v256: chparam -set VLEN 256 -set STRIDE_SPAN 1 vec_head_mmu
+v512: chparam -set VLEN 512 -set STRIDE_SPAN 1 vec_head_mmu
 hierarchy -top vec_head_mmu
 script free_undefined.ys
 prep -top vec_head_mmu -flatten

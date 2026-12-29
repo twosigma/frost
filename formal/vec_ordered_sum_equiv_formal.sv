@@ -26,9 +26,10 @@
 // rules of the executor, whose widths change only between instructions. The
 // operands around a same-width request stay free.
 //
-// The adders are the same on both sides, so each run compares their launches
-// and replaces their results by one arbitrary value for both. The adder run
-// shows that such a result depends on the launch alone.
+// Compare adder launches and replace both results with the same arbitrary
+// value. The FP64 reference still uses five registers. vec_ordered_add
+// checks the new four-register adder against the reference FMA. The adder
+// runs below check independence from everything after the launch.
 module vec_ordered_sum_equiv_formal #(
     // 0 follows a request, 1 checks the FP32 adder, 2 the FP64 adder,
     // 3 the FP16 adder, 4 checks FP16 and pipelined same-width sum routing.
@@ -37,9 +38,11 @@ module vec_ordered_sum_equiv_formal #(
     input logic i_clk,
     i_rst,
     i_valid,
+    i_other_valid,
     input logic [1:0] i_aw,
     i_dw,
     input logic [2:0] i_rm,
+    i_other_rm,
     input logic [63:0] i_a,
     i_acc,
     i_other_a,
@@ -63,11 +66,12 @@ module vec_ordered_sum_equiv_formal #(
     logic [4:0] dut_flags_q;
     wire wide = aw != dw;
     // The cycles in which each adder takes the operands and returns the result.
-    // Pad-free widening starts u_add seven cycles ahead of gold_vec_ordered_sum.
+    // The current widener starts u_add seven cycles earlier. In FP64 the
+    // reference also delays the addition by one clock, even for a native sum.
     wire [4:0] gold_launch = wide ? 5'(GoldWiden) : 5'd0;
     wire [4:0] dut_launch = wide ? 5'(DutWiden) : 5'd0;
     wire [4:0] gold_due = gold_launch + (dw == 3 ? 5'd5 : 5'd4);
-    wire [4:0] dut_due = dut_launch + (dw == 3 ? 5'd5 : 5'd4);
+    wire [4:0] dut_due = dut_launch + 5'd4;
     gold_vec_ordered_sum gold (
         .i_clk,
         .i_rst,
@@ -110,15 +114,19 @@ module vec_ordered_sum_equiv_formal #(
         assume (gold.g_format[2].u_add.valid_q[2:0] == 0);
         assume (dut.g_format[2].u_add.valid_q[2:0] == 0);
         assume (gold.g_format[3].u_add.valid_q[3:0] == 0);
-        assume (dut.g_format[3].u_add.valid_q[3:0] == 0);
+        assume (dut.g_format[3].u_add.valid_q[2:0] == 0);
       end else if (age <= gold_due) begin
         // A same-width result may start the next request.
-        assume (!i_valid || (age == gold_due && !wide));
+        assume (!i_valid || (age >= dut_due && !wide));
         assume ({i_aw, i_dw} == {aw, dw});
         if (wide && age <= dut_due) assume ({i_rm, i_a, i_acc} == {rm, a, acc});
-        // Hold the shared symbolic adder output across the widening skew so
-        // both units receive the same arbitrary adder result and flags.
-        if (wide && age > dut_due) assume ($stable(add32_value) && $stable(add64_value));
+        // Share one arbitrary result across the time difference between
+        // the two returns. FP64 also has a one-cycle skew at native width.
+        if (age > dut_due) begin
+          if (dw == 3)
+            assume ($stable(add64_value));
+            else assume ($stable(add32_value));
+        end
       end
       if (age == dut_launch && (age == 0 ? i_valid : live)) begin
         assert (!dut.g_format[1].u_add.i_valid);
@@ -159,7 +167,7 @@ module vec_ordered_sum_equiv_formal #(
       if (age == gold_due) begin
         assert (gold_valid == live);
         if (live)
-          assert ({gold_result, gold_flags} == (wide ? {dut_result_q, dut_flags_q} :
+          assert ({gold_result, gold_flags} == ((wide || dw == 3) ? {dut_result_q, dut_flags_q} :
                                                 {dut_result, dut_flags}));
         for (int d = 2; d < 4; d++) begin
           cover (live && dw == d[1:0] && !wide);
@@ -177,12 +185,13 @@ module vec_ordered_sum_equiv_formal #(
     localparam int EXP = KIND == 3 ? 5 : (KIND == 1 ? 8 : 11);
     localparam int FRAC = KIND == 3 ? 10 : (KIND == 1 ? 23 : 52);
     localparam int W = 1 + EXP + FRAC;
-    localparam int Stages = KIND == 3 ? 3 : (KIND == 1 ? 4 : 5);
+    localparam int Stages = KIND == 3 ? 3 : 4;
     logic [1:0] valid;
     logic [1:0][W-1:0] result;
     logic [1:0][4:0] flags;
     logic live;
-    // Two adders with unrelated state take one operation in common.
+    // Two adders share only reset and the first request. Subsequent
+    // bubbles, rounding modes and operands are independent.
     for (genvar k = 0; k < 2; k++) begin : g_copy
       vec_ordered_add #(
           .EXP (EXP),
@@ -190,8 +199,8 @@ module vec_ordered_sum_equiv_formal #(
       ) u_add (
           .i_clk,
           .i_rst,
-          .i_valid(i_valid),
-          .i_rm,
+          .i_valid(age == 0 || k == 0 ? i_valid : i_other_valid),
+          .i_rm(age == 0 || k == 0 ? i_rm : i_other_rm),
           .i_a(age == 0 || k == 0 ? i_a[W-1:0] : i_other_a[W-1:0]),
           .i_b(age == 0 || k == 0 ? i_acc[W-1:0] : i_other_acc[W-1:0]),
           .o_valid(valid[k]),
@@ -212,13 +221,13 @@ module vec_ordered_sum_equiv_formal #(
   end else begin : g_pipe
     // Back-to-back pipelined same-width requests across FP16, FP32, and FP64
     // (used by unordered sums and FP16 ordered sums). Verify exact latency
-    // (3/4/5 stages), exact operand routing to g_format[dw].u_add, and zero
+    // (3/4/4 stages), exact operand routing to g_format[dw].u_add, and zero
     // cross-format interference.
     logic dut_valid;
     logic [63:0] dut_result;
     logic [4:0] dut_flags;
     logic [1:0] dw_q;
-    logic [4:0] pipe_v_q;
+    logic [3:0] pipe_v_q;
     vec_ordered_sum dut (
         .i_clk,
         .i_rst,
@@ -241,7 +250,7 @@ module vec_ordered_sum_equiv_formal #(
       end else begin
         assume (!i_rst);
         assume (i_dw == dw_q && i_aw == dw_q);
-        pipe_v_q <= {pipe_v_q[3:0], i_valid};
+        pipe_v_q <= {pipe_v_q[2:0], i_valid};
         assert (!dut.widening && dut.widen_valid_q == 0);
         if (i_valid) begin
           assert (dut.g_format[1].u_add.i_valid == (dw_q == 2'd1));
@@ -277,7 +286,7 @@ module vec_ordered_sum_equiv_formal #(
               assert (dut_result == {32'd0, add32_value[31:0]} && dut_flags == add32_value[68:64]);
           end
           default: begin
-            assert (dut_valid == pipe_v_q[4]);
+            assert (dut_valid == pipe_v_q[3]);
             if (dut_valid)
               assert (dut_result == add64_value[63:0] && dut_flags == add64_value[68:64]);
           end

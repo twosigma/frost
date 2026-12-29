@@ -1,21 +1,35 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_vmu_fwd_idle_cover]": {
-    "seconds": 7.58,
-    "source": "local-vector-sectors",
     "memory_peak_bytes": 1187595060,
     "memory_source": "ci-51040281951",
-    "previous_measurements": [
-      {
-        "seconds": 5.0,
-        "source": "local-vector-forwarding"
-      },
-      {
-        "seconds": 7.21,
-        "source": "local-vector-byte-range"
-      },
+    "seconds": 14.003,
+    "source": "local-vector-load-reply",
+    "observations": [
       {
         "seconds": 7.58,
-        "source": "local-vector-sectors"
+        "source": "local-vector-sectors",
+        "memory_peak_bytes": 1187595060,
+        "memory_source": "ci-51040281951",
+        "previous_measurements": [
+          {
+            "seconds": 5.0,
+            "source": "local-vector-forwarding"
+          },
+          {
+            "seconds": 7.21,
+            "source": "local-vector-byte-range"
+          },
+          {
+            "seconds": 7.58,
+            "source": "local-vector-sectors"
+          }
+        ]
+      },
+      {
+        "seconds": 13.837,
+        "source": "local-vector-load-done",
+        "memory_peak_bytes": 312143872,
+        "memory_source": "local-vector-load-done"
       }
     ]
   }

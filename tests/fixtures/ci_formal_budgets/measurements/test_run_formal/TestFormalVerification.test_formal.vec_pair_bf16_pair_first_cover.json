@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_pair_bf16_pair_first_cover]": {
+    "seconds": 258.9,
+    "source": "local-bf16-read-ahead",
+    "memory_peak_bytes": 3295391744
+  }
+}

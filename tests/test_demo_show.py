@@ -42,6 +42,7 @@ from typing import Any
 
 import pytest
 
+from ci_sim_reuse import Checkout
 from raytrace_uart import RENDERS, check_frame
 from test_coremark_sweep import invalid_native_reports
 from test_coremark_sweep import report as coremark_report
@@ -94,8 +95,8 @@ def _demo_build_copies(dockerfile: Path) -> list[tuple[Path, Path]]:
     return copies
 
 
-def test_demo_docker_stages_external_filelist_inputs() -> None:
-    """Every non-RTL filelist input must reach its expected path in the image."""
+def test_demo_docker_stages_external_inputs() -> None:
+    """Check staging for filelist inputs and statically imported build modules."""
     dockerfile = REPO_ROOT / "demo/Dockerfile"
     copies = _demo_build_copies(dockerfile)
     rules = []
@@ -109,11 +110,18 @@ def test_demo_docker_stages_external_filelist_inputs() -> None:
         matches = {REPO_ROOT} if pattern == "**" else set(REPO_ROOT.glob(pattern))
         rules.append((matches, include))
 
-    for source in sorted(set(_filelist_inputs(REPO_ROOT / "hw/rtl/frost.f", set()))):
+    checkout = Checkout(REPO_ROOT)
+    modules = {
+        REPO_ROOT / path
+        for path in checkout.closure(["sw/apps/compile_app.py"], imports_only=True)
+    }
+    assert REPO_ROOT / "fpga/common/zvvm.py" in modules
+    inputs = set(_filelist_inputs(REPO_ROOT / "hw/rtl/frost.f", set())) | modules
+    for source in sorted(inputs):
         relative = source.relative_to(REPO_ROOT)
         if relative.is_relative_to("hw/rtl"):
             continue
-        assert source.exists(), f"Missing filelist input {relative}"
+        assert source.exists(), f"Missing build input {relative}"
         source_and_parents = {source, *source.parents}
         # Docker applies the last matching rule for the file or an ancestor.
         assert next(
@@ -413,7 +421,7 @@ def test_frost_show_presents_both_programs(frost_show: Path, tmp_path: Path) -> 
     flat = " ".join(out.split())
     assert "Counted while rendering and inside CoreMark's timed loop;" in flat
     assert "start-up and character output are left out" in flat
-    assert "published CoreMark score is in its README" in out
+    assert "published CoreMark scores are in its README" in out
     assert "CoreMark/MHz" not in out
     assert "Both programs verified their own results." in out
     for marker in ("<<PASS>>", "Total ticks", "10000 Hz", "seedcrc"):
@@ -682,6 +690,36 @@ def test_run_demo_default_runs_frost_show(tmp_path: Path) -> None:
     assert run("--quick", "--app", "coremark").returncode == 2
     assert run("--mem-config", "ddr").returncode == 2
     assert run("--color", "sepia").returncode == 2
+    for bad_threads in ("0", "00", "000", "1x", ""):
+        assert run("--threads", bad_threads).returncode == 2
+    for requested, selected in (
+        ("08", "8"),
+        ("6", "4"),
+        ("9223372036854775808", "8"),
+    ):
+        proc = run("--threads", requested)
+        assert proc.returncode == 0, proc.stderr
+        assert proc.stderr == ""
+        assert f"--threads {selected}" in proc.stdout
+    # Without a request the CPU limit decides. A limit beyond the shell's
+    # integers is ignored, so the eight processors reported here select four.
+    nproc = tmp_path / "tools" / "nproc"
+    nproc.parent.mkdir()
+    nproc.write_text("#!/usr/bin/env bash\necho 8\n", encoding="utf-8")
+    nproc.chmod(0o755)
+    cpu_max = tmp_path / "cpu.max"
+    env["PATH"] = f"{nproc.parent}{os.pathsep}{env['PATH']}"
+    env["FROST_CGROUP_CPU_MAX"] = str(cpu_max)
+    for limit, selected in (
+        ("max 100000", "4"),
+        ("200000 100000", "1"),
+        ("9223372036854775808 100000", "4"),
+        ("800000 18446744073709551616", "4"),
+    ):
+        cpu_max.write_text(f"{limit}\n", encoding="utf-8")
+        proc = run()
+        assert proc.returncode == 0, proc.stderr
+        assert f"--threads {selected}" in proc.stdout
     for flag, mode in (("--truecolor", "truecolor"), ("--256", "256")):
         proc = run(flag)
         assert proc.returncode == 0, proc.stderr

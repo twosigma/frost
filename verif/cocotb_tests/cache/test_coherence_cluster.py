@@ -1264,10 +1264,10 @@ async def l1d_miss_l2_hit_round_trip_latency(dut: Any) -> None:
     elif links == 0 and misses >= 2:
         # An idle nonzero load endpoint answers on grant acceptance when the
         # response register is free and no other demand grant or unowned read
-        # waits: 19 cycles off, 17 on (-2), one cycle shorter than answering
-        # on the grant's first lookup cycle (20 off, 18 on).
+        # waits. Starting the miss on the hit-port reply saves
+        # two cycles, for 17 with fast tag launch off and 15 with it on.
         assert grant_bypassed
-        assert round_trip == (17 if fast else 19)
+        assert round_trip == (15 if fast else 17)
 
 
 class LaunchWatch(Cluster):

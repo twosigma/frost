@@ -42,6 +42,7 @@ from cocotb_tests.nic.dma_model import (
     ERR,
     FIRST,
     LAST,
+    TRUNC,
     Memory,
     desc_status,
     post_desc,
@@ -87,8 +88,10 @@ ST_RX_IDLE, ST_TX_IDLE, ST_RESET_BUSY, ST_RX_FIFO_EMPTY = 1, 2, 4, 8
 ST_RX_READY, ST_TX_READY, ST_RX_CONFIG_ERR, ST_TX_CONFIG_ERR = 0x10, 0x20, 0x40, 0x80
 IRQ_RX, IRQ_TX, IRQ_RX_DROP, IRQ_LINK, IRQ_DESC_ERR = 1, 2, 4, 8, 16
 LINK_CARRIER = 1 << 8
-CNT_RX_FRAMES, CNT_RX_BYTES, CNT_RX_FILTERED, CNT_RX_DESC_ERR = 0, 1, 2, 4
+CNT_RX_FRAMES, CNT_RX_BYTES, CNT_RX_FILTERED = 0, 1, 2
+CNT_RX_TRUNCATED, CNT_RX_DESC_ERR = 3, 4
 CNT_RX_MAC_OVERFLOW, CNT_RX_MAC_BAD_FRAME, CNT_RX_MAC_BAD_FCS = 10, 11, 12
+CNT_RX_PCS_BAD_BLOCK = 13
 CNT_RX_MAC_OVERFLOW_NO_DESC = 25
 
 CNT_TX_FRAMES, CNT_TX_BYTES = 6, 7
@@ -346,6 +349,7 @@ class _Wire:
         self.dut = dut
         self.incoming: deque[int] = deque()
         self.words: deque[tuple[int, int]] = deque()
+        self.raw_blocks: deque[tuple[int, int]] = deque()
         self._scrambler = SerialReference()
         self._reservoir = 0
         self._count = 0
@@ -356,11 +360,14 @@ class _Wire:
         self._tx = cocotb.start_soon(self._collect())
 
     def _encode_next(self) -> None:
-        data, ctrl = self.words.popleft() if self.words else self.IDLE
-        payload, header, error = encode_reference(
-            list(data.to_bytes(8, "little")), ctrl
-        )
-        assert not error
+        if self.raw_blocks:
+            payload, header = self.raw_blocks.popleft()
+        else:
+            data, ctrl = self.words.popleft() if self.words else self.IDLE
+            payload, header, error = encode_reference(
+                list(data.to_bytes(8, "little")), ctrl
+            )
+            assert not error
         block = (self._scrambler.word(payload) << 2) | header
         self._reservoir |= block << self._count
         self._count += 66
@@ -1654,4 +1661,266 @@ async def test_pause_enable_while_limit_busy(dut: Any) -> None:
     await nic.cycles(256)
     assert not int(cdc.want_pause.value) and len(nic.wire.frames) == 2
     _check_pause_body(nic.wire.frames[1], 0)
+    nic.stop()
+
+
+@cocotb.skipif(RAW_LOOPBACK, reason="needs independent clocks")
+@cocotb.test(timeout_time=100, timeout_unit="us")
+async def test_rx_truncation_desc_err_and_config_busy_refusal(dut: Any) -> None:
+    """Check RX_EN refusal, TRUNC and ERR accounting and IRQ_RX_DROP."""
+    nic = await _start(dut, 71, loopback=False, rx_ps=24000, phy_status=0xE)
+    await nic.program_rings()
+    await nic.wr(IRQ_MASK, 0x1F)
+    await nic.wr(IRQ_STATUS, 0x1F)
+    # Slow RX clock keeps the RX_FIFO_LIMIT mailbox busy across the CTRL write.
+    await nic.wr(RX_FIFO_LIMIT, 64)
+    cdc = dut.gen_mac_10g.u_mac.u_cdc
+    for _ in range(8):
+        if int(cdc.o_rx_fifo_limit_busy.value):
+            break
+        await nic.cycles(1)
+    else:
+        raise AssertionError("RX_FIFO_LIMIT transfer never became busy")
+    await nic.wr(CTRL, CTRL_RX_EN)
+    assert int(cdc.o_rx_fifo_limit_busy.value)
+    assert await nic.rd(CTRL) & CTRL_RX_EN == 0
+    assert await nic.rd(STATUS) & ST_RX_CONFIG_ERR
+    assert await nic.rd(IRQ_STATUS) & IRQ_DESC_ERR
+    # Wait for crossing to complete, then RX_EN succeeds and clears CONFIG_ERR.
+    await nic.cycles(256)
+    await nic.wr(IRQ_STATUS, 0x1F)
+    await nic.wr(CTRL, CTRL_RX_EN)
+    await nic.cycles(4)
+    assert await nic.rd(CTRL) & CTRL_RX_EN == CTRL_RX_EN
+    assert await nic.rd(STATUS) & ST_RX_CONFIG_ERR == 0
+    await nic.wait_carrier()
+
+    # Desc 0: short buffer (80 B) receives a 200 B frame -> TRUNC only.
+    buf0, buf1, buf2, buf3 = (RX_BUF + 0x4000 * i for i in range(4))
+    post_desc(nic.mem, RX_RING, 0, buf0, 80)
+    await nic.wr(RX_TAIL, 1)
+    f0 = nic.frame(200, STATION)
+    nic.wire.send([f0])
+    s0 = await nic.wait_done(RX_RING, 0)
+    await nic.wait_status(ST_RX_IDLE, ST_RX_IDLE, what="desc 0 idle")
+    assert s0 == DONE | TRUNC | 200, hex(s0)
+    assert nic.mem.read_bytes(buf0, 80) == f0[:80]
+    assert await nic.rd64(COUNTERS + 8 * CNT_RX_TRUNCATED) == 1
+    assert await nic.rd64(COUNTERS + 8 * CNT_RX_FRAMES) == 0
+    assert await nic.rd64(COUNTERS + 8 * CNT_RX_BYTES) == 0
+    assert await nic.rd64(COUNTERS + 8 * CNT_RX_DESC_ERR) == 0
+    irq0 = await nic.rd(IRQ_STATUS)
+    assert irq0 & IRQ_RX and not (irq0 & (IRQ_RX_DROP | IRQ_DESC_ERR))
+
+    # Desc 1: buf_len=0 -> ERR, CntRxDescErr++, IRQ_RX_DROP + IRQ_DESC_ERR.
+    await nic.wr(IRQ_STATUS, 0x1F)
+    post_desc(nic.mem, RX_RING, 1, buf1, 0)
+    await nic.wr(RX_TAIL, 2)
+    nic.wire.send([nic.frame(90, STATION)])
+    s1 = await nic.wait_done(RX_RING, 1)
+    await nic.wait_status(ST_RX_IDLE, ST_RX_IDLE, what="desc 1 idle")
+    assert s1 == DONE | ERR | 90, hex(s1)
+    assert await nic.rd64(COUNTERS + 8 * CNT_RX_DESC_ERR) == 1
+    assert await nic.rd64(COUNTERS + 8 * CNT_RX_TRUNCATED) == 1
+    assert await nic.rd(IRQ_STATUS) & (IRQ_RX_DROP | IRQ_DESC_ERR) == (
+        IRQ_RX_DROP | IRQ_DESC_ERR
+    )
+
+    # Desc 2: DMA failure sets ERR alongside TRUNC and counts as a descriptor error.
+    await nic.wr(IRQ_STATUS, 0x1F)
+    nic.port.error_ranges.append((buf2, buf2 + 128))
+    post_desc(nic.mem, RX_RING, 2, buf2, 80)
+    await nic.wr(RX_TAIL, 3)
+    nic.wire.send([nic.frame(200, STATION)])
+    s2 = await nic.wait_done(RX_RING, 2)
+    await nic.wait_status(ST_RX_IDLE, ST_RX_IDLE, what="desc 2 idle")
+    assert s2 == DONE | ERR | TRUNC | 200, hex(s2)
+    assert await nic.rd64(COUNTERS + 8 * CNT_RX_DESC_ERR) == 2
+    assert await nic.rd64(COUNTERS + 8 * CNT_RX_TRUNCATED) == 1
+    assert await nic.rd(IRQ_STATUS) & (IRQ_RX_DROP | IRQ_DESC_ERR) == (
+        IRQ_RX_DROP | IRQ_DESC_ERR
+    )
+    nic.port.error_ranges.clear()
+
+    # Desc 3: normal buffer recovers cleanly.
+    await nic.wr(IRQ_STATUS, 0x1F)
+    post_desc(nic.mem, RX_RING, 3, buf3, 2048)
+    await nic.wr(RX_TAIL, 4)
+    f3 = nic.frame(120, STATION)
+    nic.wire.send([f3])
+    s3 = await nic.wait_done(RX_RING, 3)
+    await nic.wait_status(ST_RX_IDLE, ST_RX_IDLE, what="desc 3 idle")
+    assert s3 == DONE | 120, hex(s3)
+    assert nic.mem.read_bytes(buf3, 120) == f3
+    assert await nic.rd64(COUNTERS + 8 * CNT_RX_FRAMES) == 1
+    assert await nic.rd64(COUNTERS + 8 * CNT_RX_BYTES) == 120
+    assert await nic.rd64(COUNTERS + 8 * CNT_RX_TRUNCATED) == 1
+    assert await nic.rd64(COUNTERS + 8 * CNT_RX_DESC_ERR) == 2
+    assert not (await nic.rd(IRQ_STATUS) & IRQ_RX_DROP)
+    nic.stop()
+
+
+@cocotb.skipif(not RAW_LOOPBACK, reason="runs in the RAW_LOOPBACK = 1 build")
+@cocotb.test(timeout_time=100, timeout_unit="us")
+async def test_rx_overflow_irq_drop_and_wrap_recovery(dut: Any) -> None:
+    """Starved RX overflow raises IRQ_RX_DROP; refilling across ring wrap conserves frames."""
+    nic = await _start(dut, 72, loopback=False)
+    ring_size = 4
+    await nic.wr(RX_BASE, RX_RING)
+    await nic.wr(RX_SIZE, 2)  # 4-entry ring
+    await nic.wr(TX_BASE, TX_RING)
+    await nic.wr(TX_SIZE, TX_SIZE_LOG2)
+    await nic.wr(RX_FIFO_LIMIT, 16)
+    await nic.cycles(40)
+    await nic.wr(IRQ_MASK, 0x1F)
+    await nic.wr(IRQ_STATUS, 0x1F)
+    await nic.wr(CTRL, CTRL_RX_EN)
+    assert await nic.rd(CTRL) & CTRL_RX_EN
+    await nic.wait_carrier()
+
+    # 36 x 1400 B (~50 KiB) exceeds the 32 KiB MAC RX store-and-forward buffer
+    # plus RX_FIFO_LIMIT, forcing descriptor-starved overflows while leaving a
+    # multi-wrap backlog of surviving frames to drain.
+    sent = [STATION + bytes([i]) + nic.frame(1400, STATION)[7:] for i in range(36)]
+    nic.wire.send(sent)
+    for _ in range(400):
+        if not nic.wire.words:
+            break
+        await nic.cycles(100)
+    else:
+        raise AssertionError("overflow burst did not finish")
+    await nic.cycles(160)
+    overflow = await nic.rd64(COUNTERS + 8 * CNT_RX_MAC_OVERFLOW)
+    no_desc = await nic.rd64(
+        COUNTERS_EXT + 8 * (CNT_RX_MAC_OVERFLOW_NO_DESC - NUM_BASE_COUNTERS)
+    )
+    assert overflow > 0 and no_desc == overflow
+    assert await nic.rd(IRQ_STATUS) & IRQ_RX_DROP, "overflow did not raise IRQ_RX_DROP"
+    await nic.wr(IRQ_STATUS, IRQ_RX_DROP)
+
+    # Drain every surviving queued frame by refilling across ring wraps.
+    delivered: list[bytes] = []
+    tail = head = 0
+    while True:
+        status_reg = await nic.rd(STATUS)
+        if (
+            status_reg & (ST_RX_FIFO_EMPTY | ST_RX_IDLE)
+            == (ST_RX_FIFO_EMPTY | ST_RX_IDLE)
+            and head == tail
+        ):
+            break
+        if (tail - head) % ring_size < ring_size - 1:
+            buf = RX_BUF + (tail % ring_size) * 0x4000
+            post_desc(nic.mem, RX_RING, tail % ring_size, buf, 2048)
+            tail = (tail + 1) % ring_size
+            await nic.wr(RX_TAIL, tail)
+        for _ in range(200):
+            s = desc_status(nic.mem, RX_RING, head % ring_size)
+            if s & DONE:
+                buf = RX_BUF + (head % ring_size) * 0x4000
+                assert s == DONE | 1400, hex(s)
+                delivered.append(nic.mem.read_bytes(buf, s & 0xFFFF))
+                head = (head + 1) % ring_size
+                break
+            if (await nic.rd(STATUS)) & (ST_RX_FIFO_EMPTY | ST_RX_IDLE) == (
+                ST_RX_FIFO_EMPTY | ST_RX_IDLE
+            ):
+                break
+            await nic.cycles(10)
+    assert len(delivered) + overflow == len(sent), (len(delivered), overflow, len(sent))
+    assert len(delivered) >= 2 * ring_size
+    indices = [sent.index(frame) for frame in delivered]
+    assert indices == sorted(set(indices)), indices
+    # Follow-on frames across another ring wrap arrive with zero new drops.
+    await nic.wr(IRQ_STATUS, 0x1F)
+    fresh = [
+        STATION + bytes([0x80 + i]) + nic.frame(121, STATION)[6:] for i in range(6)
+    ]
+    for frame in fresh:
+        if (tail - head) % ring_size == 0:
+            buf = RX_BUF + (tail % ring_size) * 0x4000
+            post_desc(nic.mem, RX_RING, tail % ring_size, buf, 2048)
+            tail = (tail + 1) % ring_size
+            await nic.wr(RX_TAIL, tail)
+        nic.wire.send([frame])
+        s = await nic.wait_done(RX_RING, head % ring_size)
+        buf = RX_BUF + (head % ring_size) * 0x4000
+        assert s == DONE | len(frame) and nic.mem.read_bytes(buf, len(frame)) == frame
+        head = (head + 1) % ring_size
+    await nic.wait_status(ST_RX_IDLE, ST_RX_IDLE, what="wrap recovery idle")
+    assert await nic.rd64(COUNTERS + 8 * CNT_RX_MAC_OVERFLOW) == overflow
+    assert not (await nic.rd(IRQ_STATUS) & IRQ_RX_DROP)
+    nic.stop()
+
+
+@cocotb.skipif(not RAW_LOOPBACK, reason="runs in the RAW_LOOPBACK = 1 build")
+@cocotb.test(timeout_time=100, timeout_unit="us")
+async def test_rx_pcs_bad_blocks_and_damaged_frames(dut: Any) -> None:
+    """Count PCS bad blocks and damaged wire frames through nic_top without corrupting RX."""
+    nic = await _start(dut, 73, loopback=False)
+    await nic.program_rings()
+    await nic.post_rx(4)
+    await nic.wr(IRQ_MASK, 0x1F)
+    await nic.wr(IRQ_STATUS, 0x1F)
+    await nic.wr(CTRL, CTRL_RX_EN)
+    await nic.wait_carrier()
+
+    # Wait until the wire has fed enough clean idles for a fresh lock window.
+    await nic.cycles(64)
+    # Three PCS bad blocks spaced apart so block lock stays up: invalid sync
+    # headers 2'b00 and 2'b11, and a control block (header 2'b01) with
+    # reserved block type 0x00.
+    idle_payload, idle_hdr, _ = encode_reference([7] * 8, 0xFF)
+    for bad_payload, bad_hdr in (
+        (idle_payload, 0b00),
+        (idle_payload, 0b11),
+        (0x00, 0b01),
+    ):
+        nic.wire.raw_blocks.append((bad_payload, bad_hdr))
+        for _ in range(8):
+            nic.wire.raw_blocks.append((idle_payload, idle_hdr))
+    while nic.wire.raw_blocks:
+        await nic.cycles(20)
+    await nic.cycles(120)
+    assert await nic.rd64(COUNTERS + 8 * CNT_RX_PCS_BAD_BLOCK) == 3
+    assert await nic.rd64(COUNTERS + 8 * CNT_RX_MAC_BAD_FRAME) == 0
+
+    # Five damaged wire frames (none a bad-FCS case):
+    # 1. Overlength 9217B frame (valid CRC).
+    nic.wire.words.extend(frame_words(nic.frame(9217, STATION)))
+    # 2. Tiny 0B runt (/S/ 55*6 D5 /T/).
+    nic.wire.words.extend(
+        pack_symbols(
+            [(0xFB, 1)] + [(0x55, 0)] * 6 + [(0xD5, 0), (0xFD, 1)] + [(0x07, 1)] * 15
+        )
+    )
+    # 3. Mid-frame /E/ control block (8x 0xFE, valid 64b/66b error block).
+    err_words = list(frame_words(nic.frame(76, STATION)))
+    err_words[4] = (0xFEFEFEFEFEFEFEFE, 0xFF)
+    nic.wire.words.extend(err_words)
+    # 4. Bad SFD (0xD4 instead of 0xD5).
+    bad_sfd = frame_symbols(nic.frame(80, STATION))
+    bad_sfd[7] = (0xD4, 0)
+    nic.wire.words.extend(pack_symbols(bad_sfd))
+    # 5. Missing /T/ (76B frame + 4B FCS ends on a word boundary; drop /T/ into IDLE).
+    unterm_words = list(frame_words(nic.frame(76, STATION)))
+    t_word_idx = next(
+        i for i, (d, c) in enumerate(unterm_words) if c and ((d & 0xFF) == 0xFD)
+    )
+    nic.wire.words.extend(unterm_words[:t_word_idx] + [nic.wire.IDLE] * 4)
+
+    good = nic.frame(128, STATION)
+    nic.wire.send([good])
+    s = await nic.wait_done(RX_RING, 0)
+    await nic.wait_status(ST_RX_IDLE, ST_RX_IDLE, what="good frame idle")
+    assert s == DONE | 128 and nic.rx_frame(0) == good
+    # 3 injected PCS bad blocks + 2 Clause 49 sequence errors (mid-frame /E/
+    # and unterminated D->IDLE without /T/).
+    assert await nic.rd64(COUNTERS + 8 * CNT_RX_PCS_BAD_BLOCK) == 5
+    assert await nic.rd64(COUNTERS + 8 * CNT_RX_MAC_BAD_FRAME) == 5
+    assert await nic.rd64(COUNTERS + 8 * CNT_RX_MAC_BAD_FCS) == 0
+    assert await nic.rd64(COUNTERS + 8 * CNT_RX_MAC_OVERFLOW) == 0
+    assert await nic.rd64(COUNTERS + 8 * CNT_RX_FRAMES) == 1
+    assert await nic.rd64(COUNTERS + 8 * CNT_RX_BYTES) == 128
+    assert not (await nic.rd(IRQ_STATUS) & IRQ_RX_DROP)
     nic.stop()

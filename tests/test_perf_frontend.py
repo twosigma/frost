@@ -53,11 +53,13 @@ def program(lengths: list[int], start: int = 0) -> list[Any]:
     return result
 
 
-def run_frontend(fe: Any, cycles: int = 200) -> tuple[list[int], list[int]]:
+def run_frontend(
+    fe: Any, cycles: int = 200, *, start_cycle: int = 0
+) -> tuple[list[int], list[int]]:
     """Drain decoded bundles each cycle and return IDs with delivery cycles."""
     ids: list[int] = []
     stamps: list[int] = []
-    for cycle in range(cycles):
+    for cycle in range(start_cycle, start_cycle + cycles):
         fe.step(cycle)
         if fe.decoded:
             bundle = fe.decoded[0]
@@ -149,7 +151,7 @@ def test_partial_bypass_compression_and_spanning(
 
 
 @pytest.mark.parametrize("lengths", [[4, 4], [2, 4], [2, 2, 2, 4]])
-def test_predicted_taken_can_span_and_never_pairs_past_branch(
+def test_predicted_taken_truncates_its_fetch_window(
     lengths: list[int],
 ) -> None:
     """A branch truncates its window, fetching its target without a recovery bubble."""
@@ -169,6 +171,84 @@ def test_predicted_taken_can_span_and_never_pairs_past_branch(
     assert ids == list(range(len(ops)))
     assert not any(k.startswith("redirect_") for k in fe.stats)
     assert fe.stats["f0_taken"] == 1
+
+
+@pytest.mark.parametrize(
+    "prefix, opcode, target, paired",
+    [
+        ([2, 2], 0x63, 0x13, True),
+        ([2, 2], 0x6F, 0x13, True),
+        ([2, 2], 0x8067, 0x13, True),
+        ([2, 2], 0xEF, 0x13, False),  # call
+        ([2, 2], 0x108067, 0x13, False),  # nonzero return offset
+        ([2, 2], 0x63, 0x50593, False),  # move
+        ([2, 2], 0x63, 0xA005B3, False),  # add a1, zero, a0
+        ([2, 2], 0x63, 0x1050593, True),  # nonzero ADDI
+        ([2, 4], 0x63, 0x13, False),  # spans two windows
+        ([], 0x63, 0x13, False),  # empty queue when the prediction arrived
+    ],
+)
+def test_queued_predicted_target(
+    prefix: list[int], opcode: int, target: int, paired: bool
+) -> None:
+    """Queue through a stall, then check the first target and its successor."""
+    ops = program([*prefix, 4])
+    ops[-1] = dataclasses.replace(
+        ops[-1],
+        raw=opcode.to_bytes(4, "little"),
+        instruction=opcode,
+        kind="branch",
+        taken=True,
+        next_pc=64,
+        prediction=stream.Prediction(True, 64, "none", True, 64, False),
+    )
+    offset = len(ops)
+    ops.extend(
+        dataclasses.replace(i, index=i.index + offset) for i in program([4, 4], 64)
+    )
+    ops[offset] = dataclasses.replace(
+        ops[offset], raw=target.to_bytes(4, "little"), instruction=target
+    )
+    fe = front.FetchFrontend(ops)
+    for cycle in range(6):
+        fe.step(cycle, decode_ready=False)
+    ids, stamps = run_frontend(fe, start_cycle=6)
+    assert ids == list(range(len(ops)))
+    assert (stamps[offset - 1] == stamps[offset]) == paired
+    assert fe.stats["branch_target_pairs"] == int(paired)
+    assert not fe.stats["branch_fallthrough_pairs"]
+
+
+@pytest.mark.parametrize(
+    "raw, expanded, paired",
+    [
+        (0x84A2, 0x008004B3, False),  # C.MV s1,s0
+        (0x44A1, 0x00800493, True),  # C.LI s1,8
+    ],
+)
+def test_compressed_return_target(raw: int, expanded: int, paired: bool) -> None:
+    """C.JR ra can lead a target pair, with the move exception at PC + 2."""
+    ops = program([2, 2, 2, 2, 4])
+    ops[2] = dataclasses.replace(
+        ops[2],
+        raw=b"\x82\x80",
+        instruction=0x8067,
+        kind="branch",
+        taken=True,
+        next_pc=66,
+        prediction=stream.Prediction(True, 66, "none", True, 66, False),
+    )
+    ops[3] = dataclasses.replace(
+        ops[3], raw=raw.to_bytes(2, "little"), instruction=expanded, pc=66, next_pc=68
+    )
+    ops[4] = dataclasses.replace(ops[4], pc=68, next_pc=72)
+    fe = front.FetchFrontend(ops)
+    for cycle in range(6):
+        fe.step(cycle, decode_ready=False)
+    ids, stamps = run_frontend(fe, start_cycle=6)
+    assert ids == list(range(len(ops)))
+    assert (stamps[2] == stamps[3]) == paired
+    assert fe.stats["branch_target_pairs"] == int(paired)
 
 
 @pytest.mark.parametrize(
@@ -293,23 +373,68 @@ def test_execute_recovery_waits_for_branch_operands() -> None:
     assert fe.decoded[0][0].index == 2
 
 
+@pytest.mark.parametrize("widths", [[2, 2], [2, 4], [4, 2], [4, 4]])
+def test_conditional_fallthrough_pairs_only_with_noncontrol(widths: list[int]) -> None:
+    """A conditional may lead a pair, but a second control needs its own bundle."""
+    ops = program(widths)
+    prediction = stream.Prediction(False, 0, "none", False, 0, False)
+    ops[0] = dataclasses.replace(
+        ops[0], kind="branch", instruction=0x63, prediction=prediction
+    )
+    fe = front.FetchFrontend(ops)
+    assert run_frontend(fe) == ([0, 1], [3, 3])
+    assert fe.stats["branch_fallthrough_pairs"] == 1
+    for follower in (
+        dataclasses.replace(
+            ops[1], kind="branch", instruction=0x63, prediction=prediction
+        ),
+        dataclasses.replace(ops[1], instruction=0x0F),
+    ):
+        fe = front.FetchFrontend([ops[0], follower])
+        assert run_frontend(fe) == ([0, 1], [3, 4])
+    # A taken PD override squashes the candidate even when execution
+    # eventually resolves to the fall-through.
+    ops[0] = dataclasses.replace(
+        ops[0], prediction=stream.Prediction(False, 0, "pd_direction", True, 64, True)
+    )
+    fe = front.FetchFrontend(ops)
+    fe.step(0)
+    fe.step(1)
+    assert fe.pd == (ops[0],)
+
+
 def test_native_execution_stages_and_l0_dependency_span() -> None:
     """Replay's scalar stage counts and three-cycle resident chase are explicit."""
     assert model.instruction_execution_cycles(0x00108093) == 2  # ADDI
-    assert model.instruction_execution_cycles(0x021080B3) == 8  # MUL
-    assert model.instruction_execution_cycles(0x021080BB) == 5  # MULW
-    assert model.instruction_execution_cycles(0x0A1090B3) == 4  # CLMUL
+    assert model.instruction_execution_cycles(0x021080B3) == 6  # MUL
+    assert model.instruction_execution_cycles(0x021090B3) == 8  # MULH
+    assert model.instruction_execution_cycles(0x021080BB) == 3  # MULW
+    assert model.instruction_execution_cycles(0x0A1090B3) == 3  # CLMUL
     with pytest.raises(ValueError, match="division"):
         model.instruction_execution_cycles(0x0210C0B3)
     ops = [
         model.MicroOp(i, "load", i * 4, 64, (i - 1,) if i else ()) for i in range(100)
     ]
-    pipe = model.FrostPipeline(model.ModelConfig(), ops, l0_hit_cycles=3)
+    pipe = model.FrostPipeline(
+        model.ModelConfig(), ops, l0_hit_cycles=model.L0_HIT_CYCLES
+    )
     pipe.l0_cache[8] = 8
     pipe.fetch_state = {pipe._fetch_line(op.fetch_address): "ready" for op in ops}
     result = pipe.run()
     assert result["cycles"] == 302
     assert result["pipeline"]["stats"]["l0_hits"] == 100
+    # Scalar replay adds a registered final broadcast. Each subsequent
+    # selection takes three cycles on the early path, four without it.
+    for early, expected in ((True, 303), (False, 402)):
+        scalar = model.FrostPipeline(
+            model.ModelConfig(early_load_wakeup=early),
+            ops,
+            l0_hit_cycles=model.L0_HIT_CYCLES,
+            scalar_replay=True,
+        )
+        scalar.l0_cache[8] = 8
+        scalar.fetch_state = pipe.fetch_state.copy()
+        assert scalar.run()["cycles"] == expected
 
 
 @pytest.mark.parametrize(
@@ -326,20 +451,19 @@ def test_registered_dispatch_done_repair(state: str) -> None:
     entry = model.RobEntry(producer, dispatched_cycle=0, issued=True)
     pipe.entries[0] = entry
     pipe.next_dispatch = 1
-    pipe.loop.cycle = 10
-    pipe.int_rs_in_use = int(state in {"dispatch_broadcast", "resident_broadcast"})
-    if state == "dispatch_broadcast":
-        pipe.completions.append(entry)
+    if state in {"dispatch_broadcast", "resident_broadcast"}:
+        pipe.loop.cycle = 9 if state == "dispatch_broadcast" else 10
+        pipe.alu_stage[0] = entry
         pipe._drain_cdb()
-    elif state != "resident_broadcast":
+    else:
         entry.done = True
         entry.retired = state == "retired"
         pipe.completed_ids.add(0)
+    pipe.loop.cycle = 10
+    pipe.loop.run_ready()
     pipe._dispatch()
     pipe.loop.cycle = 11
-    if state == "resident_broadcast":
-        pipe.completions.append(entry)
-        pipe._drain_cdb()
+    pipe.loop.run_ready()
     pipe._issue()
     delayed = state in {"done", "dispatch_broadcast"}
     assert pipe.entries[1].issued == (not delayed)
@@ -350,24 +474,33 @@ def test_registered_dispatch_done_repair(state: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "kinds,issued",
+    "age,kinds,issued",
     [
-        (("alu", "branch"), (True, False)),
-        (("branch", "alu"), (True, True)),
-        (("branch", "branch"), (True, False)),
+        (False, ("alu", "branch"), (True, False)),
+        (False, ("branch", "alu"), (True, True)),
+        (False, ("branch", "branch"), (True, False)),
+        (True, ("alu", "branch"), (True, True)),
+        (True, ("branch", "alu"), (True, True)),
+        (True, ("branch", "branch"), (True, False)),
     ],
 )
 def test_only_integer_issue_port_zero_accepts_branches(
-    kinds: tuple[str, str], issued: tuple[bool, bool]
+    age: bool, kinds: tuple[str, str], issued: tuple[bool, bool]
 ) -> None:
     """A ready branch cannot occupy the second integer issue port."""
     ops = [model.MicroOp(i, kind, i * 4) for i, kind in enumerate(kinds)]
-    pipe = model.FrostPipeline(model.ModelConfig(), ops, scalar_replay=True)
+    config = model.ModelConfig(
+        int_rs_issue2_window=16 if age else 8, int_rs_age_branch_sched=age
+    )
+    pipe = model.FrostPipeline(config, ops, scalar_replay=True)
     pipe.fetch_state[0] = "ready"
     pipe._dispatch()
     pipe.loop.cycle = 1
     pipe._issue()
+    assert pipe.alu_stage[0].op.kind == ("branch" if age else kinds[0])
+    assert pipe.alu_stage[1] is None or pipe.alu_stage[1].op.kind == "alu"
     assert tuple(pipe.entries[i].issued for i in range(2)) == issued
     pipe.loop.cycle = 2
+    pipe._drain_cdb()
     pipe._issue()
     assert all(entry.issued for entry in pipe.entries.values())

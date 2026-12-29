@@ -20,7 +20,7 @@ and writes UART bytes to standard output as the CPU produces them.
 [`frost_native.vlt`](frost_native.vlt) exposes only the internal signals that
 [`main.cpp`](main.cpp) accesses: the CPU UART write strobe and byte, three
 reset-synchronizer registers, the reorder buffer's retirement-log file
-descriptor, four read-only activity signals for `--stats`, and two read-only
+descriptor, NIC access and reset signals, four read-only activity signals for `--stats`, and two read-only
 reorder-buffer head PC signals for `--regions` (below).
 Keeping the rest of the hierarchy internal lets Verilator inline and partition
 combinational and sequential logic across C++ translation units without VPI
@@ -48,6 +48,11 @@ the fifth `i_clk_div4` rise overall and the third after power-on reset releases.
 In the native runner, either `--no-assert` or `+verilator+noassert` keeps
 assertions disabled.
 
+Both full-chip builds use `+define+FROST_DDR_SOC` to bind
+[`ddr_line_monitor.sv`](../ddr_line_monitor.sv) to `soc_top`. It checks
+the complete DDR requests, including WLAST, AxSIZE and AxBURST, before
+the memory model discards those signals.
+
 Both Makefiles also run
 [`hw/sim/fix_verilator_mtask_ids.py`](../fix_verilator_mtask_ids.py) after
 verilation on multithreaded builds to shift every 0-based `*_mtaskK` graph's
@@ -74,8 +79,6 @@ and [`tests/test_run_cocotb.py`](../../../tests/test_run_cocotb.py) for the
   [`frost_cocotb_visibility.vlt`](../frost_cocotb_visibility.vlt) plus
   `-fico-change-detect` (or `--public-flat-rw` when toggle coverage, the
   hang probe, or `FROST_FULL_VISIBILITY=1` is selected).
-- The full-chip cocotb reference binds the assertions in
-  [`ddr_line_monitor.sv`](../ddr_line_monitor.sv) with `+define+FROST_DDR_SOC`.
 - `hw/sim/native/Makefile` passes `-O3` to Verilator, whereas `tests/Makefile`
   leaves Verilator at its default HDL optimization level.
 - `hw/sim/native/Makefile` passes `--threads $(THREADS)` and adds
@@ -116,14 +119,39 @@ and [`tests/test_run_cocotb.py`](../../../tests/test_run_cocotb.py) for the
 - `frost-native` loads `sw.mem`, `sw64.mem`, and `sw_ddr.mem` at time zero via
   the RTL `$readmemh` initial blocks. It asserts `i_power_on_rst` after main
   rising edge 0, clears it after edge 7 and raises `i_rst_n` after edge 19.
+  On a warm boot the first rise schedules assertion of `i_rst_n`. The next
+  20 rises sample it low. The divided clock runs continuously across boots.
+  Program boots hold the external `i_ddr_axi_rst_n` high. The behavioral
+  DDR model uses system reset.
   When built with `RANDOM_START=1`, [`frost_native_random_start.vlt`](frost_native_random_start.vlt)
   exposes `tdp_bram_dc_byte_en.sim_load_image` and
   `axi_behavioral_memory.sim_load_image` so [`main.cpp`](main.cpp) reloads
   `sw64.mem` and `sw_ddr.mem` after cold-reset writes drain at the 18th rising
-  edge, matching `load_program_images` in
+  edge. It also exposes the instruction memory's banks and
+  `imem_predecode.init_mem`, their image from `sw.mem`. The first evaluation
+  runs every clocked process on random registers, so it can store a random
+  programming write in each parity. `main.cpp` copies every row from that
+  image again on the same edge. Together this matches `load_program_images` in
   [`verif/cocotb_tests/test_real_program.py`](../../../verif/cocotb_tests/test_real_program.py).
+
+  `tests/test_native_random_start.py` overwrites the real instruction banks
+  before the reload and checks both the fetch port and the backing-word
+  readback. It covers the savable program boot and the unsavable startup smoke
+  path.
+  The same visibility file exposes the simulation-only assertion probes
+  on the cached tier's NIC engine and DMA bridge. The common visibility
+  file exposes the SoC reset request and DMA front's reset history.
   Cocotb drives its own cold reset and loads memory with `sim_load_image`
   and a Python instruction-memory predecode loader.
+- Program boots hold the NIC MAC clocks and clock-OK inputs low. A
+  post-reset `soc.nic_access_q` pulse fails the boot immediately, including
+  during the UART observation window. Programs that need the MAC clocks
+  use cocotb with `FROST_NIC_MAC_CLOCKS=1`.
+  Startup smoke drives both clock-OK inputs high and toggles TX and RX
+  together every 2,625 ps. On the cached tier, startup smoke and program
+  boots clear `nic.u_front.reset_seen_q` after cold-start settling and check
+  the system reset request. The front must see reset before release, even
+  when random initialization is off. Restores preserve the saved history.
 - By default (`RANDOM_START=0`, `RUNTIME_DDR=0`), `frost-native` omits
   `+define+FROST_RUNTIME_DDR` and `+define+FROST_RANDOM_START`, fixing the
   behavioral AXI memory model timing at elaboration (`DDR_MODEL_LATENCY=80`)
@@ -140,6 +168,9 @@ and [`tests/test_run_cocotb.py`](../../../tests/test_run_cocotb.py) for the
   and accepts `+verilator+rand+reset+<0|1|2>` / `+verilator+seed+<N>` (or
   `FROST_RANDOM_START_SEED` / `FROST_RANDOM_START_VERILATOR_SEED` via `make run`)
   without recompiling across seeds.
+  Both runners pass an empty instance name to Verilator. The scope name
+  contributes to the initial values of randomized registers, including
+  the predictor write controls that can update tables on the first edge.
   Setting `RUNTIME_DDR=1` adds `+define+FROST_RUNTIME_DDR`, tags the model
   directory with `_d1`, and forwards runtime DDR timing/stress plusargs
   (`FROST_DDR_TIMING_ARGS`, `FROST_DDR_PROFILE_ARGS`, or individual `+ddr_*`
@@ -191,6 +222,13 @@ FROST_VERILATOR_EXTRA_ARGS='-GVECTOR=1 -GVLEN=128 -GVECTOR_ADVERTISE=1' \
     ./scripts/frost.py native vec_smoke
 ```
 
+The native runner and `make stage-app` use the model's `VECTOR`, `VLEN`
+and `FROST_VECTOR_ZVVM_*` settings for programs that check `vtype`. To
+disable matrix support, set all four switches to zero in the environment
+or in `FROST_VERILATOR_EXTRA_ARGS`. Conflicting settings fail the build.
+The X3 vector OpenSBI smoke image requires VLEN 256 and advertised V.
+With V hidden the smoke test uses the scalar payload and device tree.
+
 `stage-app` compiles the application for `bram` or `ddr` and copies `sw.mem`,
 `sw64.mem`, and `sw_ddr.mem` into
 `hw/sim/native/sim_build/apps/<app>_<mem_config>/`. All build directories stay
@@ -199,19 +237,29 @@ under `hw/sim/native/sim_build`, separate from `tests/sim_build`.
 The Makefile runs `hello_world` through 10,000 drain cycles after
 `Hello, world!`. The runner requires exactly the first timestamped greeting
 line.
-For other applications the default stop is a single final `<<PASS>>` line.
+Other applications must emit one terminal `<<PASS>>` marker. It can start
+the output or follow a whitespace byte, including a space after a label.
+When waiting for `<<PASS>>`, the native and cocotb runners fail as soon as
+`store_fill_bench` repeats its `=== store-stream benchmark ===` banner
+within one boot. A reset between runs starts a fresh UART transcript.
 The Makefile and raw demo pass `--expect hello_world` or `--expect coremark`
 to require the corresponding greeting or report. `--expect hello_world`
 requires `--stop 'Hello, world!'` and `--expect coremark` requires
 `--stop '<<PASS>>'`, which is the raw runner's default. A conflicting stop
 value exits with status 2 before simulation starts.
 
+The runner rejects a second retirement at the reset PC (zero) within
+one boot, even during the drain or after a checkpoint restore. Both BRAM
+startup and the DDR boot stub begin there. The summary reports
+`program_restart`. A limit-only capture (`--stop ""`) records the history
+without stopping. The separate `--startup-smoke` check deliberately runs
+a jump to itself at zero and checks for traps instead.
+
 A PASS starts a bounded check for immediate trailing output. The window is
 32 cycles for the generic marker and 512 for CoreMark. An explicit drain
-counts toward that window. A generic PASS can end immediately after the
-marker or with up to two CR bytes followed by an optional LF. The UART
-inserts a CR before LF, so a guest that writes CRLF can produce two CRs and
-the observation window can end before LF arrives. CoreMark requires the
+counts toward that window. Only CR and LF bytes may follow a generic
+marker, in any number or order, matching the cocotb program bench.
+CoreMark requires the
 exact `\r\n<<PASS>>\r\n` ending. The runner checks every CPU write and rejects
 any surplus bytes. A failure marker wins even when it starts before a
 checkpoint and ends after restore.
@@ -249,13 +297,14 @@ transmitter to become idle and compares the entire decoded sequence.
 | `MEM_CONFIG` / `--mem-config` | `bram` | Memory tier (`bram` or `ddr`) |
 | `THREADS` / `--threads` | `1` (or compiled partition count when invoking `frost-native` directly) | Verilator partition and worker thread count |
 | `MAX_CYCLES` / `--max-cycles` | `5000000` | Cycle limit per boot (`0` runs without a cycle limit) |
-| `--runs <N>` | `1` | Repeat the workload across `N` boots (`1..100`) with a 20-cycle warm reset between boots (preserving BRAM/DDR images, continuous `i_clk_div4` phase, and armed RTL assertions) and per-boot verdict validation. Disallowed with `--save`, `--restore`, `--stats`, `--regions`, `--startup-smoke`, or empty `--stop`. |
-| `--startup-smoke` | off | Run cold reset plus 300 post-reset cycles on a `RANDOM_START=1 ASSERTIONS=1` build and require armed assertions, `reset_synchronized == 0`, at least two retirements, and the first two retired PCs equal to `0` (`STARTUP_SMOKE_PASS`). |
+| `--runs <N>` | `1` | Repeat the workload across `N` boots (`1..100`) with a 20-cycle warm reset between boots (preserving BRAM/DDR images, continuous `i_clk_div4` phase, and armed RTL assertions) and per-boot verdict validation. For N greater than one, use a nonempty `--stop` and omit `--save`, `--save-at`, `--restore`, `--stats`, `--regions`, and `--startup-smoke`. |
+| `--startup-smoke` | off | Run cold reset plus 300 post-reset cycles on a `RANDOM_START=1 ASSERTIONS=1` build and require armed assertions, `reset_synchronized == 0`, no trap during the 300 cycles, at least two retirements, and the first two retired PCs equal to `0` (`STARTUP_SMOKE_PASS`). |
+| `--startup-control <name>` | off | With `--startup-smoke`, inject the cached tier's `bridge` or `nic_reset` violation eight edges after reset release. Each must trigger its RTL error. Only `bridge-withheld` skips arming and requires the same bridge injection to complete without an error. Missing probes fail the run. |
 | `STOP_MARKER` | `<<PASS>>` (`Hello, world!` for `hello_world`) | UART stop text. Use the default for `hello_world` and `coremark`. For other apps, an empty string captures through `MAX_CYCLES`. |
 | `DRAIN_CYCLES` | `0` (`10000` for `hello_world`) | Extra cycles simulated after `STOP_MARKER` appears |
 | `ASSERTIONS` | `1` | Compile SystemVerilog assertions (`1` or `0`) |
 | `SAVABLE` | `0` | Compile Verilator `--savable` checkpoint support (`1` or `0`) |
-| `RANDOM_START` | `0` | Enable Verilator seeded random power-up state (`--x-assign unique --x-initial unique --x-initial-edge +define+FROST_RANDOM_START`), cycle-18 data/DDR image reload via `frost_native_random_start.vlt`, and `_r1` model tagging (`1` or `0`). Seed runs with `FROST_RANDOM_START_VERILATOR_SEED`, `FROST_RANDOM_START_SEED`, or direct `+verilator+rand+reset+2 +verilator+seed+<N>` plusargs without rebuilding. Checkpoints (`--save`, `--save-at`, `--restore`) require saved cycle `>= 19` (after the cycle-18 reload). |
+| `RANDOM_START` | `0` | Enable Verilator seeded random power-up state (`--x-assign unique --x-initial unique --x-initial-edge +define+FROST_RANDOM_START`), cycle-18 reload of the instruction, data and DDR images via `frost_native_random_start.vlt`, and `_r1` model tagging (`1` or `0`). Seed runs with `FROST_RANDOM_START_VERILATOR_SEED`, `FROST_RANDOM_START_SEED`, or direct `+verilator+rand+reset+2 +verilator+seed+<N>` plusargs without rebuilding. Checkpoints (`--save`, `--save-at`, `--restore`) require saved cycle `>= 19` (after the cycle-18 reload). |
 | `RUNTIME_DDR` | `0` | Compile with `+define+FROST_RUNTIME_DDR` and `_d1` model tagging (`1` or `0`) so runtime `+DDR_MODEL_*` / `+ddr_*` plusargs (including `FROST_DDR_TIMING_ARGS` and `FROST_DDR_PROFILE_ARGS`) select DDR timing, stalls, watchdogs, and channel seeds without rebuilding. Leaving `RUNTIME_DDR` unset implicitly enables it when any individual `DDR_MODEL_STRESS`, `DDR_MODEL_MAX_STALL`, `DDR_MODEL_WATCHDOG`, or `DDR_MODEL_SEED_*` variable is set; explicitly passing `RUNTIME_DDR=0` alongside any of those knobs is rejected by Make. |
 | `DDR_MODEL_LATENCY` | `80` | Behavioral DDR base latency (`-GDDR_MODEL_LATENCY`). Always validated unconditionally as an unsigned ASCII decimal integer in `0..65535`, even when `DDR_MODEL_LATENCY_JITTER` and `DDR_MODEL_REORDER` are unset. |
 | `DDR_MODEL_LATENCY_JITTER`, `DDR_MODEL_REORDER` | unset | Optional elaboration overrides (`-GDDR_MODEL_LATENCY_JITTER` in `0..65535`, `-GDDR_MODEL_REORDER` in `0..1`, validated together with `DDR_MODEL_LATENCY` against the 16-bit total delay limit `<= 65535`). Omitted when unset so default builds stay unchanged. |
@@ -283,7 +332,7 @@ exit zero with both booleans false and no CoreMark ticks. This includes
 completion (`checkpoint`). A restore that advances no cycles reports
 `no_progress` and fails if a marker was required. Other reasons include
 `timeout`, `missed_save`, `interrupted`, `uart_failure`, `invalid_verdict`,
-`hdl_error` and `hdl_finish`.
+`nic_access`, `nic_reset`, `hdl_error` and `hdl_finish`.
 
 The measured endpoint is `cycles = marker_cycle + drain_cycles` for a
 successful run. `reset_cycles` gives the configured cold reset length.
@@ -291,10 +340,15 @@ successful run. `reset_cycles` gives the configured cold reset length.
 the extra observation edges after the measured endpoint. Checkpoints,
 retirement traces and activity counts stop at the measured endpoint.
 The UART capture and wall time include the observation window. Multi-boot runs
-also record `runs_requested`, `runs_completed`, `total_cycles`, and per-boot
-`boots` records alongside the final boot's top-level fields. `--startup-smoke`
+record `runs_requested`, `runs_completed` and `total_cycles`. The top-level
+`uart_bytes` counts the whole `--uart-out` file. Each entry in `boots` gives
+the length of one consecutive transcript. The top-level marker and cycle
+fields describe the final boot. `--startup-smoke`
 writes `reset_synchronized`, `total_retired`, and `retired_pcs` in its summary
-JSON.
+JSON. The startup control sets the matching RTL plusarg and drives the probe
+after checking the simulator assertion state. The sweep checks each armed
+failure for `hdl_error` and the expected diagnostic. A passing reverse
+control reports `assertions_armed=false` and `STARTUP_WITHHELD_ASSERTIONS_PASS`.
 
 At the end of a run, `frost-native` writes a summary block to standard error
 (leaving standard output clean for raw UART bytes):
@@ -359,8 +413,10 @@ docker run --rm -it -e COLORTERM frost-demo:local
 
 [`demo/run_demo.sh`](../../../demo/run_demo.sh) selects 4 simulator threads
 when at least 4 effective CPUs are available after CPU affinity and cgroup
-`--cpus` limits (`1` otherwise). By default it starts `frost-show`, which runs
-two programs in BRAM, each in its own `frost-native` process with `--stats`:
+`--cpus` limits (`1` otherwise). `--threads N` accepts a positive decimal integer
+and selects the largest bundled build with at most that many threads.
+By default it starts `frost-show`, which runs two programs in BRAM, each in its
+own `frost-native` process with `--stats`:
 
 1. The ray tracer (a glossy red sphere and a glossy blue sphere on a cream and teal
    tiled floor under a sunset, one ray a pixel, 8 bits a color channel, in the scene
@@ -380,7 +436,7 @@ two programs in BRAM, each in its own `frost-native` process with `--stats`:
 2. CoreMark runs one iteration; once CoreMark has validated its results,
    `frost-show` prints the iteration count, that every CRC was correct, and
    the cycle count by CoreMark's own tick count. It computes no score: the
-   published score is in the top-level README.
+   published scores are in the top-level README.
 
 A table of what the core did in each program (instructions, cycles,
 instructions per cycle, dual-retirement share, average reorder-buffer
@@ -392,21 +448,23 @@ programs stay in the lines above and below it. Every figure comes from the
 guest's UART output or the `--stats` counters. Both programs must exit
 cleanly with a terminal PASS and exactly one final counter sample. A failed
 self-check ends the run with exit status 1 and one sentence.
-`frost-show` draws in 24-bit color or in the 256-color palette (the nearest of
-the 6x6x6 cube and the gray ramp in CIELAB, no dithering). It decides only from
-these, in order: `--truecolor` or `--256` (also accepted by `run_demo.sh`;
-`--color auto|truecolor|256|none` is the long form); `NO_COLOR`; the
-`COLORTERM` variable (`truecolor` or `24bit`, forwarded into the container by
-`docker run -e COLORTERM`); a `TERM` that names direct color (such as
-`xterm-direct`); otherwise 256 colors, and on a terminal it then prints one
-line under the picture saying how to get full color (not with `--256`). It
-never queries the terminal and never changes the terminal's modes. It prints
-plain text with no status line, cursor or erase commands, and no color, when
-`NO_COLOR` is set (to any non-empty value), `TERM` is not one of the known
-cursor-addressable types (xterm and relatives, screen, tmux, rxvt, vt100 and
-later, linux, alacritty, kitty, foot, wezterm, ghostty, konsole, gnome, st,
-iterm; the terminfo database is not consulted), or the output is not a
-terminal. A picture wider than the terminal is scaled down by
+`frost-show` and `run_demo.sh` accept `--color auto|truecolor|256|none`.
+`--truecolor` and `--256` select explicit modes. An explicit mode overrides
+color detection. In `auto`, a nonempty `NO_COLOR`, redirected output or an
+unrecognized `TERM` selects plain text. On a recognized terminal,
+`COLORTERM=truecolor`, `COLORTERM=24bit` or a direct-color `TERM` such as
+`xterm-direct` selects 24-bit color. Pass `docker run -e COLORTERM` to
+forward `COLORTERM`. Otherwise the picture falls back to 256 colors with
+a hint for getting full color. The 256-color mode chooses the nearest of the
+6x6x6 cube and the gray ramp in CIELAB, with no dithering. `frost-show` reads
+the window size via `ioctl` and leaves terminal modes intact.
+
+Live status and cursor updates in any color mode require a terminal of a
+recognized type (not redirected output) with `NO_COLOR` unset or empty.
+Recognized terminal families include
+xterm and relatives, screen, tmux, rxvt, vt100 and later, linux, alacritty,
+kitty, foot, wezterm, ghostty, konsole, gnome, st, iterm and iterm2. The program
+uses its own list. A picture wider than the terminal is scaled down by
 a whole factor (averaging blocks of pixels) and all prose is wrapped to the
 terminal's width; below the least width a picture can be drawn at (39 columns
 for 76x44) one sentence replaces it. The demo requires the guest's final
@@ -555,6 +613,15 @@ under optimized Python.
 
 ```bash
 ./scripts/frost.py run python3 -m tests.test_native_sim --all
+```
+
+The separate seeded DDR test runs CoreMark with a fixed power-up seed
+and two DDR profiles, one with request stalls and one without. It checks
+the image hash, reset and PASS cycles, observation window, validated ticks
+and CPU UART bytes against a live cocotb run for each profile.
+
+```bash
+./scripts/frost.py run python3 -m pytest tests/test_native_sim.py::test_seeded_ddr_coremark_parity
 ```
 
 Portability scope:

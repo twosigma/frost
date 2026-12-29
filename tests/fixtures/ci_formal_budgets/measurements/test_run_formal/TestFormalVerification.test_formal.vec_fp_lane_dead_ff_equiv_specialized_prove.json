@@ -1,8 +1,22 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_lane_dead_ff_equiv_specialized_prove]": {
-    "seconds": 34.883,
-    "source": "local-fp-area-induction",
-    "memory_peak_bytes": 488821556,
-    "memory_source": "ci-51040281951"
+    "seconds": 77.538,
+    "source": "local-vec-fp-reuse",
+    "memory_peak_bytes": 372256768,
+    "memory_source": "local-vec-fp-reuse",
+    "observations": [
+      {
+        "seconds": 86.299,
+        "source": "local-vec-fp-transactions",
+        "memory_peak_bytes": 375332864,
+        "memory_source": "local-vec-fp-transactions"
+      },
+      {
+        "seconds": 34.883,
+        "source": "local-fp-area-induction",
+        "memory_peak_bytes": 488821556,
+        "memory_source": "ci-51040281951"
+      }
+    ]
   }
 }

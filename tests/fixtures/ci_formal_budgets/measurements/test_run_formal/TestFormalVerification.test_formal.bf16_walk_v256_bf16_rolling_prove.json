@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[bf16_walk_v256_bf16_rolling_prove]": {
+    "seconds": 120.0,
+    "source": "local-bf16-read-ahead",
+    "memory_peak_bytes": 324857856
+  }
+}

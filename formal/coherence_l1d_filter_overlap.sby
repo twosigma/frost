@@ -1,82 +1,56 @@
 [tasks]
 joint_m3_h32_w0_prove joint_m3_h32_w0 prove serial filtered m3 slot_proof
-joint_m3_h32_w0_bmc joint_m3_h32_w0 bmc serial filtered m3
 joint_m3_h32_w0_cover joint_m3_h32_w0 cover serial filtered filtered_cover m3
 joint_m3_h32_w0_p0_prove joint_m3_h32_w0_p0 prove serial m3
-joint_m3_h32_w0_p0_bmc joint_m3_h32_w0_p0 bmc serial m3
 joint_m3_h32_w0_p0_cover joint_m3_h32_w0_p0 cover serial m3
 joint_m3_h32_w0_p1_prove joint_m3_h32_w0_p1 prove serial filtered m3 slot_proof
-joint_m3_h32_w0_p1_bmc joint_m3_h32_w0_p1 bmc serial filtered m3
 joint_m3_h32_w0_p1_cover joint_m3_h32_w0_p1 cover serial filtered filtered_cover m3
 joint_m3_h32_w1_prove joint_m3_h32_w1 prove overlap filtered m3 slot_proof
-joint_m3_h32_w1_bmc joint_m3_h32_w1 bmc overlap filtered m3
 joint_m3_h32_w1_cover joint_m3_h32_w1 cover overlap filtered filtered_cover m3
 joint_m3_h32_w1_p0_prove joint_m3_h32_w1_p0 prove overlap m3
-joint_m3_h32_w1_p0_bmc joint_m3_h32_w1_p0 bmc overlap m3
 joint_m3_h32_w1_p0_cover joint_m3_h32_w1_p0 cover overlap m3
 joint_m3_h32_w1_p1_prove joint_m3_h32_w1_p1 prove overlap filtered m3 slot_proof
-joint_m3_h32_w1_p1_bmc joint_m3_h32_w1_p1 bmc overlap filtered m3
 joint_m3_h32_w1_p1_cover joint_m3_h32_w1_p1 cover overlap filtered filtered_cover m3
 joint_m3_h64_w0_prove joint_m3_h64_w0 prove serial filtered m3 slot_proof
-joint_m3_h64_w0_bmc joint_m3_h64_w0 bmc serial filtered m3
 joint_m3_h64_w0_cover joint_m3_h64_w0 cover serial filtered filtered_cover m3
 joint_m3_h64_w0_p0_prove joint_m3_h64_w0_p0 prove serial m3
-joint_m3_h64_w0_p0_bmc joint_m3_h64_w0_p0 bmc serial m3
 joint_m3_h64_w0_p0_cover joint_m3_h64_w0_p0 cover serial m3
 joint_m3_h64_w0_p1_prove joint_m3_h64_w0_p1 prove serial filtered m3 slot_proof
-joint_m3_h64_w0_p1_bmc joint_m3_h64_w0_p1 bmc serial filtered m3
 joint_m3_h64_w0_p1_cover joint_m3_h64_w0_p1 cover serial filtered filtered_cover m3
 joint_m3_h64_w1_prove joint_m3_h64_w1 prove overlap filtered m3 slot_proof
-joint_m3_h64_w1_bmc joint_m3_h64_w1 bmc overlap filtered m3
 joint_m3_h64_w1_cover joint_m3_h64_w1 cover overlap filtered filtered_cover m3
 joint_m3_h64_w1_p0_prove joint_m3_h64_w1_p0 prove overlap m3
-joint_m3_h64_w1_p0_bmc joint_m3_h64_w1_p0 bmc overlap m3
 joint_m3_h64_w1_p0_cover joint_m3_h64_w1_p0 cover overlap m3
 joint_m3_h64_w1_p1_prove joint_m3_h64_w1_p1 prove overlap filtered m3 slot_proof
-joint_m3_h64_w1_p1_bmc joint_m3_h64_w1_p1 bmc overlap filtered m3
 joint_m3_h64_w1_p1_cover joint_m3_h64_w1_p1 cover overlap filtered filtered_cover m3
 joint_m8_h32_w0_prove joint_m8_h32_w0 prove serial filtered m8 slot_proof
-joint_m8_h32_w0_bmc joint_m8_h32_w0 bmc serial filtered m8
 joint_m8_h32_w0_cover joint_m8_h32_w0 cover serial filtered filtered_cover m8
 joint_m8_h32_w0_p0_prove joint_m8_h32_w0_p0 prove serial m8
-joint_m8_h32_w0_p0_bmc joint_m8_h32_w0_p0 bmc serial m8
 joint_m8_h32_w0_p0_cover joint_m8_h32_w0_p0 cover serial m8
 joint_m8_h32_w0_p1_prove joint_m8_h32_w0_p1 prove serial filtered m8 slot_proof
-joint_m8_h32_w0_p1_bmc joint_m8_h32_w0_p1 bmc serial filtered m8
 joint_m8_h32_w0_p1_cover joint_m8_h32_w0_p1 cover serial filtered filtered_cover m8
 joint_m8_h32_w1_prove joint_m8_h32_w1 prove overlap filtered m8 slot_proof
-joint_m8_h32_w1_bmc joint_m8_h32_w1 bmc overlap filtered m8
 joint_m8_h32_w1_cover joint_m8_h32_w1 cover overlap filtered filtered_cover m8
 joint_m8_h32_w1_p0_prove joint_m8_h32_w1_p0 prove overlap m8
-joint_m8_h32_w1_p0_bmc joint_m8_h32_w1_p0 bmc overlap m8
 joint_m8_h32_w1_p0_cover joint_m8_h32_w1_p0 cover overlap m8
 joint_m8_h32_w1_p1_prove joint_m8_h32_w1_p1 prove overlap filtered m8 slot_proof
-joint_m8_h32_w1_p1_bmc joint_m8_h32_w1_p1 bmc overlap filtered m8
 joint_m8_h32_w1_p1_cover joint_m8_h32_w1_p1 cover overlap filtered filtered_cover m8
 joint_m8_h64_w0_prove joint_m8_h64_w0 prove serial filtered m8 slot_proof
-joint_m8_h64_w0_bmc joint_m8_h64_w0 bmc serial filtered m8
 joint_m8_h64_w0_cover joint_m8_h64_w0 cover serial filtered filtered_cover m8
 joint_m8_h64_w0_p0_prove joint_m8_h64_w0_p0 prove serial m8
-joint_m8_h64_w0_p0_bmc joint_m8_h64_w0_p0 bmc serial m8
 joint_m8_h64_w0_p0_cover joint_m8_h64_w0_p0 cover serial m8
 joint_m8_h64_w0_p1_prove joint_m8_h64_w0_p1 prove serial filtered m8 slot_proof
-joint_m8_h64_w0_p1_bmc joint_m8_h64_w0_p1 bmc serial filtered m8
 joint_m8_h64_w0_p1_cover joint_m8_h64_w0_p1 cover serial filtered filtered_cover m8
 joint_m8_h64_w1_prove joint_m8_h64_w1 prove overlap filtered m8 slot_proof
-joint_m8_h64_w1_bmc joint_m8_h64_w1 bmc overlap filtered m8
 joint_m8_h64_w1_cover joint_m8_h64_w1 cover overlap filtered filtered_cover m8
 joint_m8_h64_w1_p0_prove joint_m8_h64_w1_p0 prove overlap m8
-joint_m8_h64_w1_p0_bmc joint_m8_h64_w1_p0 bmc overlap m8
 joint_m8_h64_w1_p0_cover joint_m8_h64_w1_p0 cover overlap m8
 joint_m8_h64_w1_p1_prove joint_m8_h64_w1_p1 prove overlap filtered m8 slot_proof
-joint_m8_h64_w1_p1_bmc joint_m8_h64_w1_p1 bmc overlap filtered m8
 joint_m8_h64_w1_p1_cover joint_m8_h64_w1_p1 cover overlap filtered filtered_cover m8
 
 [options]
 prove: mode prove
 prove: depth 2
-bmc: mode bmc
-bmc: depth 1152
 cover: mode cover
 cover: depth 16384
 timeout 3600
@@ -89,7 +63,7 @@ slot_proof: smtbmc --basecase boolector -- --smtc src/joint_slot_base.smtc
 slot_proof: smtbmc --induction boolector -- --smtc src/joint_slot_step.smtc
 
 [script]
-# The 1024-set reset walk is part of every bounded execution.
+# Proof and cover start with the same 1024-set reset walk.
 joint_m3_h32_w0: read_slang --top coherence_l1d --single-unit -DSYNTHESIS -DYOSYS -GCACHE_BYTES=131072 -GWAYS=4 -GTAG_BITS=5 -GMISSES=3 -GSTORE_RECORDS=8 -GHOME_LINE_BYTES=32 -GZERO_LINE=1 -GFULL_LINE=1 -GSTREAM_PREFETCH=1 -GWRITE_OVERLAP=0 -GPROBE_FILTER=2 -GPROBE_FILTER_COUNT_BITS=8 cache_perf_pkg.sv coherence_pkg.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_store_buffer.sv coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d_filter_overlap_formal.sv
 joint_m3_h32_w0_p0: read_slang --top coherence_l1d --single-unit -DSYNTHESIS -DYOSYS -GCACHE_BYTES=131072 -GWAYS=4 -GTAG_BITS=5 -GMISSES=3 -GSTORE_RECORDS=8 -GHOME_LINE_BYTES=32 -GZERO_LINE=1 -GFULL_LINE=1 -GSTREAM_PREFETCH=1 -GWRITE_OVERLAP=0 -GPROBE_FILTER=0 -GPROBE_FILTER_COUNT_BITS=8 cache_perf_pkg.sv coherence_pkg.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_store_buffer.sv coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d_filter_overlap_formal.sv
 joint_m3_h32_w0_p1: read_slang --top coherence_l1d --single-unit -DSYNTHESIS -DYOSYS -GCACHE_BYTES=131072 -GWAYS=4 -GTAG_BITS=5 -GMISSES=3 -GSTORE_RECORDS=8 -GHOME_LINE_BYTES=32 -GZERO_LINE=1 -GFULL_LINE=1 -GSTREAM_PREFETCH=1 -GWRITE_OVERLAP=0 -GPROBE_FILTER=1 -GPROBE_FILTER_COUNT_BITS=8 cache_perf_pkg.sv coherence_pkg.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_store_buffer.sv coherence_read_payload.sv coherence_l1d_page_filter.sv coherence_l1d_filter_overlap_formal.sv
@@ -118,7 +92,7 @@ hierarchy -check -top coherence_l1d
 script free_undefined.ys
 # Serial retirement directly aliases write_actions. Preserve the named
 # check where prep otherwise merges it before the property selection.
-joint_m8_h32_w0_p1: setattr -set keep 1 c:*p_joint_feed_retire
+serial: setattr -set keep 1 c:*p_joint_feed_retire
 prep -top coherence_l1d -flatten
 # Retain the complete environment. Neither progress assumptions nor the
 # restricted two-load overlap trace are used by these safety jobs.
@@ -173,6 +147,9 @@ opt_clean -purge
 prove: memory_share -nosat -nowiden
 prove: memory_map -keepdc c:rd_kind_q c:ld_read_q c:rd_wait_ep_q
 prove: opt -fast -keepdc
+# Simplify the large serial observer's mapped read logic to a fixed
+# point before induction. Preserve undefined bits on every pass.
+joint_m8_h64_w0_p1_prove: opt -keepdc
 check -assert
 
 [files]

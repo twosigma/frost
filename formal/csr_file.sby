@@ -30,6 +30,8 @@ vector_bmc: timeout 17460
 vector_rmw_prove: timeout 600
 vector_presat_bmc: timeout 600
 vector_cover: timeout 2400
+vector_bmc: aigsmt boolector
+vector_rmw_prove: aigsmt boolector
 
 [engines]
 ~vector_safety: smtbmc boolector

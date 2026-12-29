@@ -483,17 +483,35 @@ def merge(
     for path in files:
         files_by_path.setdefault(path.resolve(), path)
     files = list(files_by_path.values())
+    # Jobs write canonical keys. While every key arrived in that form, a
+    # lookup matches an already validated point, regardless of input order.
+    canonical_inputs = not require_runs and len(files) > 1
     for path in files:
         valid = False
         with path.open("rb") as stream:
             for record in stream:
+                encoded = None
+                if canonical_inputs and record.startswith(b"C '"):
+                    body, _, suffix = record[3:].rpartition(b"' ")
+                    # Keep invalid UTF-8 distinct until split_record handles it.
+                    encoded = body.decode(errors="surrogateescape")
+                    hits = suffix.rstrip(b"\r\n")
+                    if encoded in counts and hits.isdigit():
+                        counts[encoded] += int(hits)
+                        valid = True
+                        continue
                 parsed = split_record(record)
                 if (
                     parsed is not None
                     and parsed[0].get("f")
                     and parsed[0].get("t") in KIND_TITLES
                 ):
-                    counts[merge_key(parsed[0])] += parsed[1]
+                    key = merge_key(parsed[0])
+                    # A rewritten key may never have appeared as input.
+                    # Parse the remaining records in full in that case.
+                    if canonical_inputs and key != encoded:
+                        canonical_inputs = False
+                    counts[key] += parsed[1]
                     valid = True
                 elif record.startswith(b"C "):
                     raise ValueError(f"Malformed coverage record in {path}")

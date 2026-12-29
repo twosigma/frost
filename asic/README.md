@@ -75,6 +75,15 @@ every minute. It adds the container's RAM use, limit, swap use, and memory
 pressure when the corresponding cgroup counters are available. The
 [CI job](#ci) sets the limit.
 
+On hosts that expose them, the log includes the container's peak RAM
+use (`memory.peak`, including file cache) and cumulative `memory.events`.
+`max` counts attempts to exceed the limit, which reclaim may resolve.
+`oom` counts times an allocation is about to fail at the limit.
+`oom_kill` counts processes in the group killed by an out-of-memory
+killer. This can include a host-wide shortage. Check the kernel log
+to identify the cause. These counters span stages in the same container
+and start over in a new one. Events after the last sample can be missed.
+
 Every container that `orfs.py` starts for the flow, its summary, and `paths`
 carries the label `org.frost.asic-flow`, and the flow's and the summary's
 containers have names. When the flow ends, or SIGINT or SIGTERM stops `run`,
@@ -92,8 +101,8 @@ docker ps --all --quiet --filter label=org.frost.asic-flow | xargs --no-run-if-e
 
 `run` has three steps:
 
-1. In the frost image, `orfs.py prepare` converts the NIC and MAC/PCS
-   sources with sv2v as [`tests/test_run_yosys.py`](../tests/test_run_yosys.py)
+1. In the frost image, `orfs.py prepare` converts the NIC, MAC/PCS
+   and BF16 matrix pair sources with sv2v as [`tests/test_run_yosys.py`](../tests/test_run_yosys.py)
    does, and writes the source list from [`hw/rtl/frost.f`](../hw/rtl/frost.f)
    and header directories to `asic/build/sources.mk`. The SRAM macros have
    no initial contents, and the synthesis view reads no memory images.
@@ -110,12 +119,22 @@ docker ps --all --quiet --filter label=org.frost.asic-flow | xargs --no-run-if-e
    through the requested target still pass verification. A failed run leaves
    its step logs for diagnosis. Save them before retrying.
 
+If SIGINT or SIGTERM interrupts the flow, `run` tries to write a partial
+summary after container cleanup without launching `make elapsed`. The
+wrapper replaces `summary.md` only after writing the report to a temporary
+file. A hard kill can prevent this. Once the flow has stopped,
+`./asic/orfs.py summary` can reconstruct the report. After a verified
+global route, the summary breaks out pin access, the initial route,
+incremental reroutes and repairs when their command times appear in
+`5_1_grt.log`. These are selected calls within the step. The step total
+also includes work such as estimating parasitics and writing reports.
+
 Stages run in order from `synth` through `floorplan`, `place`, `cts`, `grt`
 (global routing), `route` (detailed routing) and `finish`. A normal run
 reuses consecutive successful stages whose inputs still match. Changes
 to RTL, headers, file lists, generated inputs, SRAM views, synthesis hooks,
-[`array_exceptions.txt`](array_exceptions.txt), constraints or `config.mk`
-restart synthesis. Placement and power hook
+[`array_exceptions.txt`](array_exceptions.txt), constraints, `config.mk`
+or `asic/build/settings.mk` restart synthesis. Placement and power hook
 changes restart floorplanning. Editing the final report hook reruns
 finishing. Rerunning a stage invalidates its old outputs and those of
 later stages. These include `route.guide` from global routing and the
@@ -134,16 +153,58 @@ to keep it. A resume uses the saved periods and rejects both clock options.
 `paths` requires a current completed stage. `summary` uses the saved
 dimensions for a build even when the checkout's LEFs have changed.
 
+For an incomplete run with a verified prefix, the summary suggests the
+first stage to retry. Keep the entire build directory and use the same
+inputs. Set the thread count and memory limit again. For example, if the
+summary says `Verified through **grt**`, restart detailed routing and finish
+without repeating global routing or its repairs.
+
+```bash
+./asic/orfs.py run --from route --target finish --num-cores 8 --memory-limit 52
+```
+
+This restarts detailed routing from its beginning. If `route` already
+passed verification, use `--from finish` instead. The wrapper checks the
+saved clocks against the constraints it keeps. A partial constraint file
+from a stage that `--from` discards can be regenerated on that retry.
+The wrapper checks all generated constraints again after a successful
+Make invocation.
+
 | Output in `asic/build` | Contents |
 | --- | --- |
 | `build.json`, `.frost-complete-*` | Clock periods, input fingerprints, macro sizes, target, flow status and stage completion records |
-| `summary.md` | Run status and periods, synthesis and final metrics, stage and final per-clock timing, final slew and capacitance violations and worst IR drop on VDD and VSS, detailed router marker count, step times and process peaks, SRAMs and mocked memories |
+| `summary.md` | Run status and periods, retry stage for a partial build, synthesis and final metrics, stage and final per-clock timing, final slew and capacitance violations and worst IR drop on VDD and VSS, detailed router marker count, global routing and repair times, step times and process peaks, SRAMs and mocked memories |
 | `elapsed.txt` | The output of `make elapsed` for a verified, complete run |
 | `paths_<stage>.md` | The setup report of `paths` for one stage |
 | `orfs.log` | Preparation and flow output, reset on a normal run and appended on resume |
 | `logs/nangate45/frost/base/` | A log and a metrics file for each step |
 | `reports/nangate45/frost/base/` | Timing, DRC, and congestion reports, including `6_clock_slack.rpt` and the path tables of `paths` |
 | `results/nangate45/frost/base/` | The SRAM inventory `1_1_expected_srams.txt`, netlists and OpenROAD databases of each stage, `6_final.gds`, and `6_final.spef` |
+
+### Testing routing without incremental repair
+
+The pinned ORFS Makefile reads `settings.mk` in the build directory
+before it reads `config.mk`. To measure routing without the two costly
+[repair commands](#the-whole-flow), use this override in a fresh
+checkout with no `asic/build`.
+
+```bash
+mkdir asic/build &&
+  printf '%s\n' 'override export SKIP_INCREMENTAL_REPAIR := 1' > asic/build/settings.mk &&
+  ./asic/orfs.py run --num-cores 8 --memory-limit 52 --target finish
+```
+
+This skips both electrical and timing repair after global routing.
+Clock tree repair, fresh pin access, detailed routing, extraction and
+final checks still run. An incremental route for power recovery can
+still appear in the log. The timing, electrical, DRC and power results
+describe a different layout from one with the repairs. Keep them
+separate. When the initial route time is available, the summary flags
+missing repair times. An incomplete log can also cause missing times.
+
+The override applies to every run in that build directory. Move the
+directory aside before running the ordinary flow. Adding, removing or
+changing `settings.mk` invalidates checkpoints from synthesis onward.
 
 ## Design
 
@@ -163,7 +224,7 @@ dimensions for a build even when the checkout's LEFs have changed.
 | Global placement | `GLOBAL_PLACEMENT_ARGS`: `-max_phi_coef 1.03`, which lets the density penalty grow more slowly than OpenROAD's 1.05 per iteration. At 1.05 the placement of the one-hart design diverges after about 470 iterations (the wirelength grows a hundredfold, reaches OpenROAD's 5,000-iteration limit, and takes hours); at 1.03 it converges in about 1,000. `run` stops the flow when the wirelength passes 30 times its first iteration's, or when OpenROAD reports its iteration limit (`GPL-1010`) |
 | Synchroniser placement | [`place_synchronizers.tcl`](place_synchronizers.tcl) (`POST_GLOBAL_PLACE_TCL`) moves each synchroniser's stages, with the gates that drive only them, to its last stage; detailed placement spreads them over neighbouring sites |
 | Clock tree synthesis | `CTS_ARGS`: ORFS's default arguments, with the clock ports' nets as the roots ([Timing constraints](#timing-constraints)) |
-| Repairs after global routing | `SKIP_INCREMENTAL_REPAIR=0`: slew and capacitance repair over the routed wires, then setup and hold repair. With 4 threads they add over two hours to global routing and raise its peak memory from 15.6 to 21.1 GB. |
+| Repairs after global routing | `SKIP_INCREMENTAL_REPAIR=0`: slew and capacitance repair over the routed wires, then setup and hold repair. These calls can take most of the [global routing step](#the-whole-flow). |
 | Hold repair margin | `HOLD_SLACK_MARGIN=0.02`: hold repair at CTS and after global routing keeps a 0.02 ns margin at each endpoint |
 | Antenna repair after global routing | `SKIP_ANTENNA_REPAIR=1`: it finds nothing to repair, and the placement check after it needs 4.5 GB of memory |
 | Antenna repair after detailed routing | `SKIP_ANTENNA_REPAIR_POST_DRT=1`: the platform has no antenna diode cell to insert, and the final antenna check still writes `reports/.../drt_antennas.log` |
@@ -492,7 +553,7 @@ The asynchronous predictor memories below exceed the
 
 | Module | Memories | Rows per memory | Bits per row |
 | --- | ---: | ---: | ---: |
-| `ittage_predictor` lookup and training copies | 12 | 128 | 46 |
+| `ittage_predictor` lookup and training copies | 12 | 128 | 53 |
 | `tage_predictor` lookup and training copies | 16 | 512 | 16 |
 | `tage_history` early-recovery and training copies | 2 | 64 | 337 |
 
@@ -941,47 +1002,45 @@ on `main` are recorded under
 
 ## The whole flow
 
-`./asic/orfs.py run` takes the design from synthesis to GDS. These
-resource estimates come from earlier floorplans with fewer data RAM
-banks. The routing stages and the final report need more memory than
-synthesis.
+An eight-thread run of `./asic/orfs.py run` at `a4bb297f5` took 19 hours
+48 minutes from synthesis to GDS and used about 45 GiB of disk in
+`asic/build`. It had 1,736,411 standard cells after synthesis. The
+individual processes reached these peaks, rounded to 0.1 GiB.
 
-| Stage | Peak memory |
+| Stage | Peak RSS |
 | --- | ---: |
-| Synthesis | 10 to 11 GiB |
-| Floorplanning | 6 GiB |
-| Global placement | about 18 GiB |
-| Detailed placement, clock tree synthesis | about 16 GiB |
-| Global routing | 24 GiB |
-| Detailed routing | 28 GiB or more |
-| Final report | 35 GiB or more |
+| Synthesis | 15.4 GiB |
+| Floorplanning | 7.4 GiB |
+| Global placement | 22.5 GiB |
+| Detailed placement | 18.8 GiB |
+| Clock tree synthesis | 20.1 GiB |
+| Global routing | 41.0 GiB |
+| Detailed routing | 37.8 GiB |
+| Final report | 51.6 GiB |
 
-Detailed routing reached 28 GiB in the first 40% of its first iteration, and
-the final report 35 GiB in its IR drop analysis, where their measurements
-stopped; runs with 43 GiB and 51 GiB of RAM and swap together completed
-them. For planning, take the whole flow to need about 50 GiB of RAM, between
-the largest peak measured and the RAM and swap with which the final report
-completed; a machine with 64 GiB has room for it. The flow also needs about
-40 GiB of disk for `asic/build`. With four threads, runs without the repairs
-after global routing took about fifteen hours: synthesis with floorplanning
-about two and a half, placement about two, clock tree synthesis one to one
-and a half, global routing about two, detailed routing about five and a
-half, and the GDS with the final report about one and a half. The repairs
-add over two hours to global routing and raised its peak memory by about
-5 GiB. Those runs also reused global routing's pin access in detailed
-routing, which now does its own. Detailed routing keeps the threads busy for
-most of its time and runs faster with more of them; synthesis runs on one
-thread for most of its time.
+Allow room for other processes, the OS and design growth. The final
+report alone came close to the container's 52 GiB RAM limit. The
+step peaks and elapsed times depend on the design and host load.
 
-Global routing's pin access step builds the detailed router's copy of the
-design, 6 GiB with the database, and keeps it while the global router adds
-its grid, nets, and routes, 16 GiB more, for the parasitics and the timing
-report that follow. Detailed routing holds the 2.8 GiB database, the global
-router's grid, nets, and routes, about 8 GiB, which `detail_route.tcl`
-rebuilds to check that global routing finished and keeps through the step,
-and its own copy of the design with its shapes, guides, and routes. The
-final report holds the database with its 4.1 million fill cells, the
-extracted parasitics, the IR drop analysis, and the layout images.
+Of the 9 hours 6 minutes in `5_1_grt`, `repair_design` took 6 hours
+59 minutes and `repair_timing` another 65 minutes. The initial
+`global_route` command took 14 minutes. With eight threads the step
+averaged 1.4 CPUs (user plus system time divided by wall time).
+Detailed routing averaged 7.1 CPUs. At `e8ba33147` the two repairs
+together took 10 hours 41 minutes and the run reached detailed routing
+after nearly 20 hours. Budget for the remaining steps separately.
+On the completed run, detailed routing through GDS took another four
+hours.
+
+Pin access builds the detailed router's copy of the design. On an
+earlier, smaller design this took 6 GiB including the database. The
+global router added another 16 GiB for its grid, nets and routes while
+the first copy was still in memory. Detailed routing held the 2.8 GiB
+database, about 8 GiB of global routing data rebuilt by `detail_route.tcl`
+to check that global routing finished, and its own copy of the design
+with shapes, guides and routes. The final report held the database with
+4.1 million fill cells, extracted parasitics, IR drop analysis and layout
+images.
 
 Detailed routing does its own pin access, since the repairs after global
 routing add and move cells. Without those repairs, reusing global routing's
@@ -1000,3 +1059,7 @@ arguments, the platform's power grid, the PDN warning that `check-pdn`
 matches and the netlist names that `place_synchronizers.tcl` matches, update
 `ORFS_IMAGE` and the guards in `tests/test_asic_flow.py` as needed, and run
 the whole flow.
+
+The debug slice writer's `restart_sync_q` name lets the placement hook find
+the two registers that sample the divided-clock reset. The ASIC tests check
+placement using the register name from the RTL.

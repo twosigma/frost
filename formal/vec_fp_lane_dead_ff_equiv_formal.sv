@@ -14,15 +14,13 @@
  *    limitations under the License.
  */
 
-// KIND 0 checks exact conversion and addition, 1 and 2 exercise
-// standalone and specialized lanes, 3 the two-lane FP executor, 4 the
-// full engine with VRF, 5 the standalone integer executor, and 6 the
-// standalone crypto executor. Accepted kind-2 divide/root operations
-// (vfdiv, vfrdiv, vfsqrt) are excluded from the frozen KIND 1-4 lane,
-// executor, and engine lockstep domains (holding both dividers idle)
-// because radix-4 vec_fdivsqrt_multi changed latency relative to frozen
-// radix-2 gold_vec_fp_lane; the unit proof vec_fdivsqrt_multi_equiv does
-// not discharge lane launch, multi-lane alignment, or engine writeback.
+// KIND 0 checks conversion and addition. Kinds 1 and 2 follow one
+// operation in an ordered stream on the current lane. KIND 3 checks
+// two copies of the current executor or a single copy for the changed
+// schedules. KIND 4 checks engine routing around shared child interfaces.
+// Kinds 5 and 6 check the standalone integer and crypto executors.
+// Kinds 3 and 4 exclude estimates, divide and square root. The separate
+// vec_fp_lane_caller proof checks launch legality for these too.
 module vec_fp_lane_dead_ff_equiv_formal #(
     parameter int KIND = 0,
     parameter int VLEN = 128,
@@ -53,6 +51,7 @@ module vec_fp_lane_dead_ff_equiv_formal #(
     eng_aes_other,
     eng_sha_val,
     eng_sha_other,
+    input logic [575:0] scaled_other,
     input logic [831:0] eng_lane_val,
     eng_lane_other,
     input logic eng_fp_done,
@@ -117,6 +116,7 @@ module vec_fp_lane_dead_ff_equiv_formal #(
     input logic i_clk,
     raw_i_rst,
     raw_i_valid,
+    follow,
     i_prepare,
     raw_i_signed,
     raw_i_neg_prod,
@@ -142,30 +142,98 @@ module vec_fp_lane_dead_ff_equiv_formal #(
     next_b,
     input logic [3:0][VLEN-1:0] data
 );
-  // Only standalone cover tasks use the witness sequence. Fill every
-  // widening slot before resetting, then exercise signaling NaNs, a wide
-  // B operand where supported, and a narrow retry after the FMA conflict.
+  // Only lane covers use the witness programs. One fills the old
+  // widening slots before reset and exercises signaling NaNs and bypass.
+  // Another visits every ordered pair of fixed latencies A >= B, with
+  // launches A-B+1 clocks apart. A third sustains BF16 conversion and
+  // single-precision arithmetic. All proof inputs remain symbolic.
   logic [7:0] cycle = 0;
-  if (COVER_MODE) always @(posedge i_clk) cycle <= cycle + 1'b1;
+  logic pairs;
+  logic [7:0] pick;
+  if (COVER_MODE) begin : g_driver
+    always @(posedge i_clk) begin
+      cycle <= cycle + 1'b1;
+      if (cycle == 0) begin
+        pairs <= raw_i_signed;
+        pick  <= raw_i_a[7:0];
+      end
+    end
+  end
+  wire examples = COVER_MODE && cycle != 0 && pairs;
   wire wide_sample = cycle < 25;
   wire from_single = cycle == 22;
   wire direct_b = KIND == 1 && (cycle == 23 || cycle == 24);
-  wire i_rst = COVER_MODE ? cycle == 0 || cycle == 19 : raw_i_rst;
-  wire i_valid = COVER_MODE ? wide_sample || cycle == 34 : raw_i_valid;
+  logic example_valid;
+  logic [2:0] example_kind;
+  logic [1:0] example_aw, example_dw;
+  always_comb begin
+    example_valid = 1;
+    example_kind = 0;
+    example_aw = 1;
+    example_dw = 1;
+    case (cycle)
+      6, 20, 35: ;  // direct H, 9
+      12: begin
+        example_kind = 5;
+        example_dw   = 2;
+      end
+      13, 31, 49, 65, 83: example_kind = 1;
+      14, 32, 40, 50, 57: example_dw = 2;  // widening FMA, 11
+      15: begin
+        example_aw   = 2;
+        example_kind = 5;
+      end
+      17, 18, 66, 70, 76: example_kind = 4;
+      21: begin
+        example_aw = 2;
+        example_dw = 2;
+      end
+      23, 24, 44, 69: example_kind = 3;
+      27, 28, 39, 56, 75: example_kind = 6;
+      84: begin
+        example_kind = 7;
+        example_dw   = 2;
+      end
+      94, 102: begin
+        // Relaunch on the seven-cycle shortcut's unit response.
+        example_valid = cycle == 94 || raw_i_valid;
+        example_kind = 2;
+        example_dw = raw_i_dw == 0 ? 1 : raw_i_dw;
+        example_aw = example_dw;
+      end
+      default: example_valid = 0;
+    endcase
+    if (KIND == 2 && pick == 1) begin
+      example_valid = cycle <= 10;
+      example_kind = cycle[0] ? 0 : 7;
+      example_aw = 2;
+      example_dw = 2;
+    end
+  end
+  wire i_rst = COVER_MODE ? cycle == 0 || (!examples && cycle == 19) : raw_i_rst;
+  wire i_valid = !COVER_MODE ? raw_i_valid : examples ? example_valid :
+      wide_sample || cycle == 34 || cycle == 36 || cycle == 44;
   wire i_signed = COVER_MODE ? 1'b0 : raw_i_signed;
   wire i_neg_prod = COVER_MODE ? 1'b0 : raw_i_neg_prod;
   wire i_neg_add = COVER_MODE ? 1'b0 : raw_i_neg_add;
-  wire [2:0] i_kind = COVER_MODE ? 0 : raw_i_kind;
+  wire [2:0] i_kind = !COVER_MODE ? raw_i_kind : examples ? example_kind : cycle == 44 ? 5 : 0;
   wire [2:0] i_rm = COVER_MODE ? 0 : raw_i_rm;
-  wire [3:0] i_op = COVER_MODE ? 2 : raw_i_op;
-  wire [1:0] i_dw = COVER_MODE ? (from_single ? 3 : 2) : raw_i_dw;
-  wire [1:0] i_aw = COVER_MODE ? (wide_sample && !from_single ? 1 : 2) : raw_i_aw;
-  wire [1:0] i_bw = COVER_MODE ? (direct_b ? i_dw : i_aw) : raw_i_bw;
-  wire [63:0] i_a = COVER_MODE ?
-      (from_single ? 64'h7f800001 : cycle == 20 ? 64'h7c01 : 64'h3c00) : raw_i_a;
-  wire [63:0] i_b = COVER_MODE ?
-      (cycle == 20 || cycle == 21 ? 64'h7c01 : cycle == 24 ? 64'h3f807c01 :
-       direct_b || from_single ? 64'h3f800000 : 64'h3c00) : raw_i_b;
+  wire [3:0] i_op = !COVER_MODE ? raw_i_op : examples && example_kind == 2 ?
+      {3'd0, raw_i_op[0]} : cycle == 36 ? 0 : 2;
+  wire [1:0] i_dw = !COVER_MODE ? raw_i_dw : examples ? example_dw :
+      cycle == 36 ? 1 : from_single ? 3 : 2;
+  wire [1:0] i_aw = !COVER_MODE ? raw_i_aw : examples ? example_aw :
+      ((wide_sample && !from_single) || cycle == 36 || cycle == 44) ? 1 : 2;
+  wire [1:0] i_bw = !COVER_MODE ? raw_i_bw : !examples && direct_b ? i_dw : i_aw;
+  // Move the signaling NaN between adjacent results to expose leakage
+  // in both directions. The conversion is selected in the second trace.
+  wire reverse_nv = pick == 12;
+  wire [63:0] i_a = !COVER_MODE ? raw_i_a : examples ?
+      (cycle == (reverse_nv ? 6 : 12) ? 64'h7c01 : 64'h3c00) :
+      from_single ? 64'h7f800001 : cycle == 20 ? 64'h7c01 : 64'h3c00;
+  wire [63:0] i_b = !COVER_MODE ? raw_i_b : examples ? 64'h4000 :
+      cycle == 20 || cycle == 21 ? 64'h7c01 : cycle == 24 ? 64'h3f807c01 :
+      direct_b || from_single ? 64'h3f800000 : 64'h3c00;
   wire [63:0] i_c = COVER_MODE ? 0 : raw_i_c;
   localparam int Bytes = VLEN / 8;
   logic seen = 0;
@@ -248,10 +316,69 @@ module vec_fp_lane_dead_ff_equiv_formal #(
     logic gr, dr, gn, dn, gv, dv;
     logic [63:0] gy, dy;
     logic [4:0] gf, df, gl, dl;
+    // Width legality is shared with the executor boundary check.
+    `include "vec_fp_lane_protocol.svh"
+    logic [10:0] due;
+    logic [ 3:0] latest;
+    logic [ 1:0] wide_pipe;
+    logic div_busy, div_out, blocked, killed;
+    logic [1:0] div_width;
+    wire wide = i_kind == 0 && (i_aw != i_dw || i_bw != i_dw);
+    wire iterative = i_kind == 2;
+    wire [3:0] latency = lane_cycles(i_kind, i_aw, i_bw, i_dw);
+    wire fire = i_valid && !i_rst;
+    wire fixed_fire = fire && !iterative;
+
+    // An arbitrary launch can be the first one chosen. No selection state
+    // feeds the real stream. Only that request reaches the frozen lane.
+    // The BF16 converter has its own unit contract and no frozen counterpart.
+    logic [6:0] age;
+    logic [2:0] kind;
+    logic [1:0] aw, bw, dw;
+    wire active = age != 0;
+    wire take = fire && !active && (COVER_MODE ? cycle == pick : follow);
+    wire start_gold = take && i_kind != 7;
+    wire w_fma = kind == 0;
+    wire w_wide = w_fma && (aw != dw || bw != dw);
+    wire w_half = w_fma && !w_wide && dw == 1;
+    wire w_convert = kind == 5 && aw < dw;
+    wire [3:0] current = lane_cycles(kind, aw, bw, dw);
+    wire [6:0] last = kind == 2 ? (dw == 1 ? 24 : dw == 2 ? 37 : 66) :
+        kind == 6 ? (dw == 1 ? 16 : dw == 2 ? 29 : 58) :
+        w_half ? 17 : w_wide ? 18 : w_convert ? 11 : 7'(current);
+    wire [6:0] left = last - age;
+    wire [6:0] to_dut = 7'(current) - age;
+    wire at_entry = age == 1;
+    logic divide_done, divide_end;
+    // A divide's date comes from the unit, including a possible early exit.
+    // The lane must return it through exactly one output register.
+    wire leaf_end = active && (kind == 2 ? !divide_done && dut.div_v : to_dut == 1);
+    wire returned = active && (kind == 2 ? divide_done : age >= current);
+    wire sample_now = active && (kind == 2 ? divide_end : age == current);
+    // A reset cancels an outstanding transaction. Once the DUT return is
+    // visible, even a reset on this edge cannot erase comparison evidence.
+    wire ref_reset = !seen || (i_rst && !returned);
+    logic [68:0] saved;
+    wire [68:0] dut_matched = sample_now ? {df, dy} : saved;
+    always @(posedge i_clk) begin
+      if (ref_reset || (active && age == last)) age <= 0;
+      else if (take || active) age <= age + 1'b1;
+      if (take) begin
+        kind <= i_kind;
+        aw   <= i_aw;
+        bw   <= i_bw;
+        dw   <= i_dw;
+      end
+      if (sample_now) saved <= {df, dy};
+      divide_done <= !ref_reset && active && kind == 2 && age != last && (divide_done || dut.div_v);
+      divide_end <= !ref_reset && kind == 2 && leaf_end;
+    end
+    localparam int FmaPinW = 3 * 64 + 2 + 4 + 2 + 3;
+    logic [FmaPinW-1:0] wide_pins;
     gold_vec_fp_lane gold (
         .i_clk,
-        .i_rst,
-        .i_valid,
+        .i_rst(ref_reset),
+        .i_valid(start_gold),
         .i_kind,
         .i_op,
         .i_aw,
@@ -289,6 +416,7 @@ module vec_fp_lane_dead_ff_equiv_formal #(
         .i_a,
         .i_b,
         .i_c,
+        .o_pmu_normalize(),
         .o_ready(dr),
         .o_ready_next(dn),
         .o_latency(dl),
@@ -296,160 +424,61 @@ module vec_fp_lane_dead_ff_equiv_formal #(
         .o_result(dy),
         .o_flags(df)
     );
-    logic [1:0] wide_pipe;
-    wire wide = i_kind == 0 && (i_aw != i_dw || i_bw != i_dw);
-    wire half_fma = i_kind == 0 && !wide && i_dw == 1;
-    wire wide_f2f = i_kind == 5 && i_aw < i_dw;
-    wire iterative = 1'b0;
-    // Candidate protocol readiness derived strictly from prior accepted inputs
-    // (never from dr): direct FMA is blocked 2 cycles after a widening FMA.
-    wire dut_can_accept = !(i_kind == 0 && !wide && wide_pipe[1]);
-    wire fire = i_valid && gr;
-    // Frozen 24/37/66 kind-2 branch is unreachable while kind 2 and kind 6 are excluded.
-    wire [6:0] depth = 7'(gl);
-    wire [6:0] dut_depth = 7'(dl);
-    localparam int FmaPinW = 64 + 64 + 64 + 2 + 4 + 1 + 1 + 3;
-    logic [65:0] due, dut_due;
-    logic [6:0] latest, dut_latest;
-    logic [10:0] skew7_due;
-    logic [ 8:0] skew8_due;
-    logic [6:0] s7_v, dut_wfma_v, gold_wfma_pipe;
-    logic [6:0][68:0] s7_out;
-    logic [7:0] s8_v;
-    logic [7:0][68:0] s8_out;
-    logic [6:0][FmaPinW-1:0] dut_wfma_pins;
-    logic exclusive, iter_out, killed, blocked;
-    logic [17:0] wide_b, add_b, wide_h, wide_s, snan_a, snan_b;
-    logic [16:0] half_fma_pipe;
-    logic [10:0] wide_f2f_pipe;
-    wire [FmaPinW-1:0] dut_fma_pins = {
-      dut.fma_a,
-      dut.fma_b,
-      dut.fma_c,
-      dut.fma_dw,
-      dut.fma_op,
-      dut.fma_neg_prod,
-      dut.fma_neg_add,
-      dut.fma_rm
-    };
-    wire [68:0] dut_matched = s8_v[7] ? s8_out[7] : s7_v[6] ? s7_out[6] : {df, dy};
-    function automatic logic snan(input logic [1:0] w, input logic [63:0] x);
-      return w == 1 ? (&x[14:10] && !x[9] && |x[8:0]) : (&x[30:23] && !x[22] && |x[21:0]);
-    endfunction
+    logic [10:0] add_b;
+    wire add_one = wide && i_op == 2 && !i_neg_prod && !i_neg_add &&
+        i_aw == 1 && i_bw == 2 && i_dw == 2 && i_a == 16'h3c00 && i_b == 32'h3f800000;
+    logic ref_add;
+    wire [8:0] slots = dut.select_valid_q;
+    wire [9:0] entering = dut.accept && dut.accept_depth != 0 ? 10'd1 << dut.accept_depth : 0;
+    wire [15:0] ref_slots = gold.select_valid_q;
+    // vec_fp_exec gates stream_launch on predicted ready and the countdown.
+    // A divide can reuse the input on the unit return if both units are
+    // free. Its lane output follows one clock later.
     always @(posedge i_clk) begin
-      // Reciprocal estimates (kind == 6) are four-stage pipelined in the
-      // design (verified by vec_fp_estimate_multi_equiv), whereas the frozen
-      // gold_vec_fp_lane reference remains iterative.
-      assume (i_kind != 3'd6);
-      // Issue the same accepted stream to both lanes using only reference
-      // readiness and the candidate's caller-protocol reentry rule (never dr),
-      // so assert(dr) on fire is non-tautological.
-      assume (!i_valid || (gr && dut_can_accept));
+      if (fire) begin
+        assume (lane_shape(KIND == 2, i_kind, i_aw, i_bw, i_dw));
+        assume (!div_busy || dut.div_v);
+        if (iterative)
+          assume (due[10:2] == 0);
+          else assume (latency > latest);
+        assert (dr);
+      end
       if (i_rst) begin
         due <= 0;
-        dut_due <= 0;
         latest <= 0;
-        dut_latest <= 0;
-        skew7_due <= 0;
-        skew8_due <= 0;
-        s7_v <= 0;
-        s8_v <= 0;
-        dut_wfma_v <= 0;
-        gold_wfma_pipe <= 0;
+        div_busy <= 0;
+        div_out <= 0;
         wide_pipe <= 0;
-        half_fma_pipe <= 0;
-        wide_f2f_pipe <= 0;
-        exclusive <= 0;
-        iter_out <= 0;
-        blocked <= 0;
-        killed <= seen && |due;
-        wide_b <= 0;
-        wide_h <= 0;
-        wide_s <= 0;
         add_b <= 0;
-        snan_a <= 0;
-        snan_b <= 0;
+        blocked <= 0;
+        killed <= seen && (|due || div_busy);
       end else begin
-        // Documented lane domain: strictly ordered returns on both lanes, no
-        // iterative overlap while the iterative unit is busy (it returns to
-        // IDLE with o_ready high one cycle before vec_fp_lane.o_valid fires).
-        due <= due >> 1;
-        dut_due <= dut_due >> 1;
-        skew7_due <= skew7_due >> 1;
-        skew8_due <= skew8_due >> 1;
-        if (latest != 0) latest <= latest - 1'b1;
-        if (dut_latest != 0) dut_latest <= dut_latest - 1'b1;
-        s7_v <= {s7_v[5:0], dv && skew7_due[0]};
-        s8_v <= {s8_v[6:0], dv && skew8_due[0]};
-        dut_wfma_v <= {dut_wfma_v[5:0], dut.wide_valid_q[1]};
-        gold_wfma_pipe <= {gold_wfma_pipe[5:0], gold.wide_valid_q[8]};
-        iter_out <= exclusive && due[2];
-        if (due[2]) exclusive <= 0;
-        if (fire) begin
-          assume (i_kind < 6 && i_kind != 2 && !exclusive &&
-                  (!iterative || (due[65:2] == 0 && dut_due[65:2] == 0)));
-          assume (depth > latest && dut_depth > dut_latest);
-          case (i_kind)
-            0: begin
-              assume (i_dw > 0);
-              if (wide) begin
-                assume (i_dw >= 2 && (i_aw == i_dw || i_aw == i_dw - 1) &&
-                        (i_bw == i_dw || i_bw == i_dw - 1));
-                if (KIND == 2) assume (i_bw != i_dw);
-              end
-            end
-            3, 4, 5: begin
-              assume ((i_aw > i_dw ? i_aw - i_dw : i_dw - i_aw) <= 1);
-              if (i_kind != 4) assume (i_aw > 0);
-              if (i_kind != 3) assume (i_dw > 0);
-              if (i_kind == 5) assume (i_aw != i_dw);
-            end
-            default: assume (i_dw > 0);
-          endcase
-          due[depth-1] <= 1;
-          latest <= depth - 1'b1;
-          dut_due[dut_depth-1] <= 1;
-          dut_latest <= dut_depth - 1'b1;
-          if (wide || wide_f2f) skew7_due[dut_depth-1] <= 1;
-          if (half_fma) skew8_due[dut_depth-1] <= 1;
-          exclusive <= iterative;
-          assert (dr);
-        end
-        if (!dr && i_kind == 0 && !wide) blocked <= 1;
+        due <= (due >> 1) | (fixed_fire ? 11'd1 << (latency - 1) : 0);
+        if (fixed_fire) latest <= latency - 1;
+        else if (latest != 0) latest <= latest - 1;
+        div_busy <= (fire && iterative) || (div_busy && !dut.div_v);
+        div_out  <= dut.div_v;
+        if (fire && iterative) div_width <= i_dw;
         wide_pipe <= {wide_pipe[0], fire && wide};
-        half_fma_pipe <= {half_fma_pipe[15:0], fire && half_fma};
-        wide_f2f_pipe <= {wide_f2f_pipe[9:0], fire && wide_f2f};
-        wide_b <= {wide_b[16:0], fire && wide && i_bw == i_dw};
-        add_b <= {
-          add_b[16:0],
-          fire && wide && i_op == 2 && !i_neg_prod && !i_neg_add &&
-                  i_aw == 1 && i_bw == 2 && i_dw == 2 && i_a == 16'h3c00 && i_b == 32'h3f800000
-        };
-        wide_h <= {wide_h[16:0], fire && wide && i_dw == 2};
-        wide_s <= {wide_s[16:0], fire && wide && i_dw == 3};
-        snan_a <= {snan_a[16:0], fire && wide && i_aw != i_dw && snan(i_aw, i_a)};
-        snan_b <= {snan_b[16:0], fire && wide && i_bw != i_dw && snan(i_bw, i_b)};
+        add_b <= {add_b[9:0], fire && add_one};
+        if (!dr && i_kind == 0 && !wide) blocked <= 1;
       end
-      s7_out <= {s7_out[5:0], {df, dy}};
-      s8_out <= {s8_out[6:0], {df, dy}};
-      dut_wfma_pins <= {dut_wfma_pins[5:0], dut_fma_pins};
+      if (take) ref_add <= add_one;
       if (seen) begin
-        if (wide)
-          assert (gl == 5'd18 && dl == 5'd11);
-          else if (half_fma)
-            assert (gl == 5'd17 && dl == 5'd9);
-            else if (wide_f2f)
-              assert (gl == 5'd11 && dl == 5'd4);
-              else assert (gl == dl);
-        assert (gv == due[0]);
-        assert (dv == dut_due[0]);
-        assert (gv == (s8_v[7] || s7_v[6] || (dv && !skew7_due[0] && !skew8_due[0])));
-        assert ($onehot0({s8_v[7], s7_v[6], dv && !skew7_due[0] && !skew8_due[0]}));
-        // An already reserved slot shifts down before the next insertion.
-        if (gold.accept && gold.accept_depth > 0 && gold.accept_depth < 16)
-          assert (!gold.select_valid_q[gold.accept_depth[3:0]]);
+        assert (dl == latency);
+        assert (gl == (iterative || i_kind == 6 ? 0 : i_kind == 7 ? 2 :
+            wide ? 18 : i_kind == 0 && i_dw == 1 ? 17 : i_kind == 5 ? 11 : 5'(latency)));
+        assert (dv == (due[0] || div_out));
+        assert (!(due[0] && div_out));
+        assert (latest <= 10 && (due >> (latest + 1)) == 0);
+        assert (due == 0 ? latest == 0 : due[latest]);
+        assert (due[10:1] == ({1'b0, slots} | entering));
+        assert (!(slots & entering[8:0]));
         if (dut.accept && dut.accept_depth > 0 && dut.accept_depth < 9)
-          assert (!dut.select_valid_q[dut.accept_depth[3:0]]);
+          assert (!slots[dut.accept_depth[3:0]]);
+        if (gold.accept && gold.accept_depth > 0 && gold.accept_depth < 16)
+          assert (!ref_slots[gold.accept_depth[3:0]]);
+        if (start_gold) assert (gr);
         if ($past(
                 seen && !i_rst
             ) && {i_kind, i_aw, i_bw, i_dw} == $past(
@@ -458,46 +487,137 @@ module vec_fp_lane_dead_ff_equiv_formal #(
           assert (gr == $past(gn));
           assert (dr == $past(dn));
         end
-        assert (gold.entry_valid_q == dut.entry_valid_q);
-        assert (gold.wide_valid_q[1:0] == dut.wide_valid_q[1:0]);
-        assert (gold.wide_valid_q[8:2] == dut_wfma_v);
-        // Direct FP32/FP64 FMA enters both pipelines in lockstep; widening FMA
-        // enters the design's pipeline seven cycles ahead of gold.
-        assert ((gold.fma_start && !gold.wide_valid_q[8] && gold.fma_dw != 1) ==
-                (dut.fma_start && !dut.wide_valid_q[1] && !dut.half));
-        if (gold.fma_start) assert (gold.fma_input_flags[3:0] == 0);
-        if (gold.fma_start && !gold.wide_valid_q[8] && gold.fma_dw != 1) begin
-          assert ({gold.fma_a, gold.fma_b, gold.fma_c, gold.fma_dw, gold.fma_op,
-                   gold.fma_neg_prod, gold.fma_neg_add, gold.fma_rm} ==
-                  {dut.fma_a, dut.fma_b, dut.fma_c, dut.fma_dw, dut.fma_op,
-                   dut.fma_neg_prod, dut.fma_neg_add, dut.fma_rm});
+        assert (dr == (iterative ? i_dw != 0 && !dut.accept &&
+            (!div_busy || dut.div_v || div_width != i_dw) :
+            i_kind == 6 ? i_dw != 0 : !(i_kind == 0 && !wide && wide_pipe[1])));
+        assert (wide_pipe[0] == (dut.accept && dut.widening));
+        assert (wide_pipe[1] == dut.wide_valid_q[0]);
+        assert (!(dut.wide_valid_q[1] && dut.accept && dut.entry_kind_q == 0 && !dut.widening));
+        assert (gold.accept == (at_entry && kind != 7));
+        assert (gv == (active && age == last && kind != 7));
+        if (sample_now) assert (dv);
+        if (gv) begin
+          assert (returned);
+          assert ({gy, gf} == {dut_matched[63:0], dut_matched[68:64]});
         end
+        if (add_b[10]) assert (dv && dy == 32'h40000000 && df == 0);
+        if (gv && ref_add) assert (gy == 32'h40000000 && gf == 0);
         if (gold.wide_valid_q[8]) begin
           assert ({gold.fma_a, gold.fma_b, gold.fma_c, gold.fma_dw, gold.fma_op,
-                   gold.fma_neg_prod, gold.fma_neg_add, gold.fma_rm} == dut_wfma_pins[6]);
+                   gold.fma_neg_prod, gold.fma_neg_add, gold.fma_rm} == wide_pins);
         end
-        if (!i_rst && i_kind == 0 && !wide) assert (dr == !wide_pipe[1]);
-        if (gv) assert ({gy, gf} == {dut_matched[63:0], dut_matched[68:64]});
-        if (add_b[10]) assert (dv && dy == 32'h40000000 && df == 0);
-        if (add_b[17]) assert (gv && gy == 32'h40000000 && gf == 0);
-        cover (half_fma_pipe[16] && gv);
-        cover (wide_f2f_pipe[10] && gv);
-        cover (wide_h[17] && gv && gf[4] && snan_a[17] && snan_b[17]);
-        cover (wide_h[17] && gv && gf[4] && !snan_a[17] && snan_b[17]);
-        cover (wide_s[17] && gv && gf[4] && snan_a[17] && !snan_b[17]);
-        cover (blocked && fire && i_kind == 0 && !wide);
-        cover (gv && killed);
-        for (int k = 0; k < 18; k++) cover (due[k] && i_rst);
       end
     end
+
+    always @(posedge i_clk)
+      if (age == 3)
+        wide_pins <= {
+          dut.fma_a,
+          dut.fma_b,
+          dut.fma_c,
+          dut.fma_dw,
+          dut.fma_op,
+          dut.fma_neg_prod,
+          dut.fma_neg_add,
+          dut.fma_rm
+        };
+
     if (!COVER_MODE) begin : g_contracts
       `include "vec_fp_lane_lockstep.svh"
+    end
+    // Observe actual returns for every fixed pair. A and B clocks of
+    // service can finish one edge apart in issue order iff A >= B.
+    function automatic logic [3:0] service(input int n);
+      case (n)
+        0: return 4;
+        1: return 6;
+        2: return 8;
+        3: return 9;
+        4: return 10;
+        default: return 11;
+      endcase
+    endfunction
+    logic [10:0][3:0] dates;
+    logic [3:0] prev_latency;
+    logic snan_a, snan_b;
+    logic reset_after;
+    function automatic logic snan(input logic [1:0] w, input logic [63:0] x);
+      return w == 1 ? (&x[14:10] && !x[9] && |x[8:0]) : (&x[30:23] && !x[22] && |x[21:0]);
+    endfunction
+    always @(posedge i_clk) begin
+      dates <= {4'd0, dates[10:1]};
+      if (fixed_fire) dates[latency-1] <= latency;
+      prev_latency <= !i_rst && due[0] && dv ? dates[0] : 0;
+      if (take) begin
+        snan_a <= i_aw != i_dw && snan(i_aw, i_a);
+        snan_b <= i_bw != i_dw && snan(i_bw, i_b);
+        reset_after <= 0;
+      end else if (i_rst && returned) reset_after <= 1;
+      if (seen) begin
+        c_half_fma : cover (cycle == 53 && gv && w_half && {gf, gy} == dut_matched);
+        c_wide_f2f : cover (cycle == 55 && gv && w_convert && {gf, gy} == dut_matched);
+        cover (cycle == 38 && gv && w_wide && dw == 2 && gf[4] && snan_a && snan_b);
+        cover (cycle == 39 && gv && w_wide && dw == 2 && gf[4] && !snan_a && snan_b);
+        cover (cycle == 40 && gv && w_wide && dw == 3 && gf[4] && snan_a && !snan_b);
+        cover (blocked && fire && i_kind == 0 && !wide);
+        cover (gv && killed);
+        for (int k = 0; k < 18; k++) cover (active && kind == 0 && w_wide && left == k && i_rst);
+        c_add_convert :
+        cover (examples && cycle == 16 && dv && dy == 32'h7fc00000 && df == 5'h10 && $past(
+            dv && dy == 16'h4200 && df == 0
+        ) && $past(
+            fire && i_kind == 5 && i_aw == 1 && i_dw == 2, 4
+        ) && $past(
+            fire && i_kind == 0 && i_dw == 1 && i_op == 2, 10
+        ));
+        c_earlier_nv :
+        cover (examples && cycle == 16 && sample_now && w_convert && dv &&
+            dy == 32'h3f800000 && df == 0 && $past(
+            dv && dy == 16'h7e00 && df == 5'h10
+        ));
+        c_estimate : cover (cycle == 43 && gv && kind == 6 && {gf, gy} == dut_matched);
+        c_bf : cover (sample_now && kind == 7 && dv);
+        c_div_reuse :
+        cover (dv && div_out && dut.accept && dut.entry_kind_q == 2 && $past(
+            fire && iterative && dut.div_v && div_width == i_dw
+        ));
+        c_preserved : cover (cycle == 20 && gv && reset_after && {gf, gy} == saved);
+        for (int w = 1; w <= 3; w++)
+        cover (cycle == (w == 1 ? 118 : w == 2 ? 131 : 160) && gv &&
+                 kind == 2 && dw == w && {gf, gy} == saved);
+      end
+    end
+    for (genvar a = 0; a < 6; a++) begin : g_first
+      for (genvar b = 0; b <= a; b++) begin : g_second
+        always @(posedge i_clk)
+          c_adjacent :
+          cover (seen && dv && due[0] && prev_latency == service(a) && dates[0] == service(b));
+      end
+    end
+    if (KIND == 2) begin : g_bf16_service
+      // Discharge the nine-clock service used by bf16_lane_stub even
+      // for arbitrary width pins on conversions and continuous traffic.
+      wire form = i_kind == 7 || (i_kind == 0 && !wide && i_dw == 2);
+      logic only;
+      logic [8:0] history;
+      always @(posedge i_clk) begin
+        if (i_rst) only <= 1;
+        else if (fire && !form) only <= 0;
+        history <= i_rst ? 0 : {i_valid, history[8:1]};
+        if (seen && only) begin
+          assert (!div_busy && !div_out && !wide_pipe && due == {2'd0, history});
+          assert (dv == history[0]);
+          if (form) assert (dr && dn && dl == 9);
+          cover (&history && dv);
+          cover (&history && $past(i_kind == 0) && i_kind == 7 && !i_rst);
+        end
+      end
     end
     if (KIND == 1) begin : g_bypass
       always @(posedge i_clk)
         if (seen) begin
-          cover (add_b[17] && gv);
-          cover (wide_b[17] && gv && !gf[4]);
+          cover (gv && ref_add);
+          cover (cycle == 41 && gv && w_wide && bw == dw && !gf[4]);
           cover (wide && fire && i_bw == i_dw && i_b[15:0] == 16'h7c01);
         end
     end
@@ -522,14 +642,9 @@ module vec_fp_lane_dead_ff_equiv_formal #(
         (word[31:26] inside {6'h01, 6'h03, 6'h05, 6'h07, 6'h31, 6'h33});
     wire fp_estimate = fp && word[14:12] == 3'd1 && word[31:26] == 6'h13 &&
         (word[19:15] == 5'd4 || word[19:15] == 5'd5);
-    // Pad-free FP16 FMA/sum, widening FP arithmetic, widening vfwcvt.f.f, and
-    // widening ordered sums return earlier than the frozen pre-pad gold engine
-    // snapshot; streamed two-lane FP compares (vmfeq..vmfge), pipelined
-    // two-lane vfredmin.vs/vfredmax.vs, and FP16 vfredosum/vfredusum routed
-    // through vec_ordered_sum intentionally execute on faster schedules than
-    // frozen gold_vec_fp_exec. KIND == 4 excludes all changed schedules, while
-    // KIND == 3 verifies lockstep on unchanged ops plus dedicated contracts
-    // for CHANGED_MODE == 1 (FP16 sums) and symbolic cmp/redminmax mode.
+    // Engine comparison excludes the earlier FP returns, compares and
+    // min/max reductions. The caller checks two production instances
+    // in ordinary mode and just the DUT for changed schedules.
     wire [5:0] fp_f6 = word[31:26];
     wire fp_pad_changed = fp && (
         fp_f6 >= 6'h30 ||
@@ -543,15 +658,18 @@ module vec_fp_lane_dead_ff_equiv_formal #(
     wire fp_fp16sum_changed = fp && word[14:12] == 3'd1 && i_aw == 2'd1 &&
         (fp_f6 == 6'h01 || fp_f6 == 6'h03);
     wire fp_sched_changed = fp_cmp_mm_changed || fp_fp16sum_changed;
-    localparam bit ChangedFp16Sum = (KIND == 3 && CALLER_LOCKSTEP && CHANGED_MODE);
-    // Latch symbolic cmp/redminmax mode on reset when CHANGED_MODE == 0.
-    logic changed_mode_q;
+    // At reset the caller proofs choose symbolically between lockstep and
+    // compare/min-max, or fix the FP16 sum mode with CHANGED_MODE. The
+    // directed cover selects each schedule with its first instruction.
+    logic changed_mode_q, cover_fp16sum_q;
     always @(posedge i_clk) begin
-      if (i_rst)
-        changed_mode_q <= (KIND == 3 && CALLER_LOCKSTEP && !CHANGED_MODE) ? raw_i_signed : 1'b0;
+      if (i_rst) begin
+        changed_mode_q  <= CALLER_LOCKSTEP ? raw_i_signed : fp_cmp_mm_changed;
+        cover_fp16sum_q <= fp_fp16sum_changed;
+      end
     end
-    wire changed_cmp_mm = (KIND == 3 && CALLER_LOCKSTEP && !CHANGED_MODE) && changed_mode_q;
-    wire changed_fp16sum = ChangedFp16Sum;
+    wire changed_cmp_mm = KIND == 3 && !CHANGED_MODE && changed_mode_q;
+    wire changed_fp16sum = KIND == 3 && (CALLER_LOCKSTEP ? CHANGED_MODE : cover_fp16sum_q);
     wire changed_mode = changed_cmp_mm || changed_fp16sum;
     always @(posedge i_clk)
       if (!i_rst && i_valid) begin
@@ -576,10 +694,10 @@ module vec_fp_lane_dead_ff_equiv_formal #(
       // Registered VRF uses the split-issue production settings. A queued head
       // can be replaced by a push (A) or a pop (B). The two ports carry the
       // same symbolic next masks as only the selected pair is consumed.
-      // Under REG_DATA=1, VRF read data is registered and not valid until age 2
-      // (SNAP/CAPTURE); drive independent data into dut during PRE, PRE2,
-      // READ, READ2 (in changed_mode), and non-prepared IDLE so caller*_r1_prove
-      // proves i_rdata is never sampled early.
+      // Inject unrelated data before the registered read is valid.
+      // Comparison of the two copies can expose an early dependency.
+      // In changed modes the second copy is in reset, so independent
+      // checks are needed for any captured values.
       wire overlap = vec_pkg::vector_fp_overlap(word);
       wire [3:0][VLEN-1:0] caller_dut_rdata =
           (REG_DATA && (changed_mode ?
@@ -598,6 +716,7 @@ module vec_fp_lane_dead_ff_equiv_formal #(
       end
       vec_fp_exec #(
           .VLEN(VLEN),
+          .LANES(2),
           .VRF_REG_DATA(REG_DATA),
           .PREDECODED_OVERLAP(REG_DATA),
           .REGISTERED_HAZARD(REG_DATA)
@@ -625,6 +744,7 @@ module vec_fp_lane_dead_ff_equiv_formal #(
       );
       vec_fp_exec #(
           .VLEN(VLEN),
+          .LANES(2),
           .VRF_REG_DATA(REG_DATA),
           .PREDECODED_OVERLAP(REG_DATA),
           .REGISTERED_HAZARD(REG_DATA)
@@ -650,6 +770,7 @@ module vec_fp_lane_dead_ff_equiv_formal #(
           .i_wr_mask(wr),
           .i_rdata(caller_dut_rdata)
       );
+      initial assert (gold.LANES == 2 && dut.LANES == 2);
       logic [1:0][65:0] due;
       logic [1:0][ 6:0] remaining;
       logic [1:0] exclusive, iter_out, iter_ret;
@@ -657,8 +778,6 @@ module vec_fp_lane_dead_ff_equiv_formal #(
       logic [4:0] prev_dut_state_q;
       logic [3:0][4:0] prev_dut_raddr_q;
       wire [1:0] trk_launch = changed_mode ? dut.lane_launch : gold.lane_launch;
-      wire [2:0] trk_kind = changed_mode ? dut.lane_kind_q : gold.lane_kind_q;
-      wire [1:0] trk_dw = changed_mode ? dut.dw : gold.dw;
       wire [4:0] trk_lat = changed_mode ? dut.lane_latency : gold.lane_latency;
       // Frozen 24/37/66 kind-2 branch is unreachable while vfdiv/vfrdiv/vfsqrt
       // and pipelined estimates are excluded.
@@ -677,14 +796,16 @@ module vec_fp_lane_dead_ff_equiv_formal #(
             exclusive[k] <= 0;
             iter_out[k] <= 0;
             iter_ret[k] <= 0;
-          end else if (!changed_mode) begin
+          end else if (!changed_fp16sum) begin
+            // Compare and min/max launches use the DUT calendar while gold
+            // is held in reset. FP16 sums bypass the lanes entirely.
             due[k] <= due[k] >> 1;
             if (remaining[k] != 0) remaining[k] <= remaining[k] - 1'b1;
             iter_ret[k] <= iter_out[k];
             iter_out[k] <= exclusive[k] && due[k][2];
             if (due[k][2]) exclusive[k] <= 0;
             if (trk_launch[k]) begin
-              if (changed_mode) begin
+              if (changed_cmp_mm) begin
                 assert (dut.lane_readies[k]);
                 assert (!exclusive[k] && !iterative);
                 assert (dut.lane_kind_q == 3'd1 && dut.lane_latency == 5'd4 && dut.dw != 2'd0);
@@ -801,8 +922,8 @@ module vec_fp_lane_dead_ff_equiv_formal #(
     end else if (KIND == 4) begin : g_engine
       // Initialize every architectural byte through the external write port.
       // The memories, their selectors and the unowned pipeline data start free.
-      // Match caller*_r1_prove's exact u_fp_exec configuration
-      // (VRF_REG_DATA=1, PREDECODED_OVERLAP=1, REGISTERED_HAZARD=1).
+      // Both engines use the two lanes checked by the registered caller.
+      // Four-lane execution has a different completion schedule.
       logic [5:0] init;
       wire loading = init < 32;
       logic [VLEN-1:0] observed, observed_dut;
@@ -843,6 +964,7 @@ module vec_fp_lane_dead_ff_equiv_formal #(
       );
       vec_engine #(
           .VLEN(VLEN),
+          .VECTOR_FP_LANES(2),
           .FP_PREDECODED_OVERLAP(1'b1),
           .FP_REGISTERED_HAZARD(1'b1)
       ) dut (
@@ -864,6 +986,7 @@ module vec_fp_lane_dead_ff_equiv_formal #(
           .i_xw_be('1),
           .i_xw_data(data[0])
       );
+      initial assert (gold.u_fp_exec.LANES == 2 && dut.u_fp_exec.LANES == 2);
       if (!ENGINE_LOCKSTEP) begin : g_shadow
         logic [31:0][VLEN-1:0] shadow, dut_shadow;
         // Update just the selected register once. Avoid a full packed VRF
@@ -981,7 +1104,19 @@ module vec_fp_lane_dead_ff_equiv_formal #(
       end
     end else if (KIND == 5) begin : g_int_exec
       logic [1:0] int_age_q;
-      wire [3:0][VLEN-1:0] dut_rdata = (!dut.o_idle && int_age_q == 2'd2) ? data : eng_vrf_other;
+      // Division can read different groups on the same cycle. Keep the two
+      // data buses independent throughout divide transactions.
+      wire [3:0][VLEN-1:0] dut_rdata =
+          (!dut.o_idle && int_age_q == 2'd2 && !dut.divide_op) ? data : eng_vrf_other;
+      // The serial reference uses vmulh to schedule signed products for
+      // eight-lane vsmul. Both have the same operand and destination groups.
+      // The actual opcode and saturation pulse are tracked separately.
+      function automatic logic [31:0] mul_ref_word(input logic [31:0] inst);
+        mul_ref_word = inst;
+        if (VLEN == 512 && vec_pkg::MulLanes512 == 8 && inst[31:26] == 6'h27 &&
+            inst[14:12] inside {3'd0, 3'd4})
+          mul_ref_word[13] = 1'b1;
+      endfunction
       gold_vec_int_exec #(
           .VLEN(VLEN),
           .STREAM_ISSUE(1'b0)
@@ -989,7 +1124,7 @@ module vec_fp_lane_dead_ff_equiv_formal #(
           .i_clk,
           .i_rst,
           .i_valid,
-          .i_insn(word),
+          .i_insn(mul_ref_word(word)),
           .i_sew(i_aw),
           .i_lmul(lmul),
           .i_vl(vl),

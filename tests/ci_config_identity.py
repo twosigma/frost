@@ -70,6 +70,7 @@ NATIVE_NON_RTL_FILES: tuple[str, ...] = (
 CORE_NON_RTL_FILES: tuple[str, ...] = (
     "pyproject.toml",
     "tests/Makefile",
+    "tests/cocotb_test_filter.mk",
     "tests/architecture_manifest.json",
     "tests/conftest.py",
     "tests/test_run_cocotb.py",
@@ -87,6 +88,7 @@ CORE_NON_RTL_FILES: tuple[str, ...] = (
     "tests/ci_verilator.py",
     "tests/ci_config.py",
     "tests/ci_config_identity.py",
+    "tests/ci_testrig.py",
     "tests/random_start_sweep.py",
     "tests/cocotb_report.py",
     "tests/coverage_report.py",
@@ -117,6 +119,7 @@ CORE_NON_RTL_FILES: tuple[str, ...] = (
     "hw/sim/fix_verilator_mtask_ids.py",
     "hw/sim/fp_softfloat_ref.c",
     "hw/sim/frost_cocotb_visibility.vlt",
+    "hw/sim/ddr_line_monitor.sv",
     "hw/sim/sim_assertions.cpp",
     *NATIVE_NON_RTL_FILES,
     "verif/__init__.py",
@@ -124,6 +127,7 @@ CORE_NON_RTL_FILES: tuple[str, ...] = (
     "verif/ddr_timing.py",
     "verif/verification_types.py",
     "fpga/common/bf16.py",
+    "fpga/common/zvvm.py",
     "fpga/debug/openocd_bscan_common.cfg",
     "fpga/debug/openocd_sim.cfg",
     "fpga/flash/make_flash_image.py",
@@ -150,6 +154,7 @@ _DOC_EXCLUDED_PREFIXES: tuple[str, ...] = (
 )
 
 _NATIVE_HARNESS_EXTRA_FILES: tuple[str, ...] = (
+    "hw/sim/ddr_line_monitor.sv",
     "hw/sim/sim_assertions.cpp",
     "hw/sim/fix_verilator_mtask_ids.py",
 )
@@ -654,6 +659,9 @@ def digest_native_harness_sources(root: Path) -> str:
     """Hash all non-Markdown native harness and build sources on disk under ``root``."""
     repo = root.resolve()
     native_root = repo / "hw/sim/native"
+    for directory in (repo / "hw", repo / "hw/sim", native_root):
+        if directory.is_symlink():
+            raise ValueError(f"refusing symlinked native directory: {directory}")
     if not native_root.is_dir():
         raise ValueError(f"missing native simulator directory: {native_root}")
     file_hashes: dict[str, str] = {}
@@ -1005,6 +1013,7 @@ def compute_identity_key(
     main_block: str,
     env: Mapping[str, str] | None = None,
     native_models: Mapping[str, Mapping[str, Any]] | None = None,
+    root: Path | None = None,
 ) -> str:
     """Compute the full Tier-1 identity key binding cocotb, native, and non-RTL inputs."""
     if not tools_id.strip():
@@ -1047,6 +1056,12 @@ def compute_identity_key(
     payload = {
         "schema": SCHEMA,
         "profile": profile.name,
+        "software_abi": profile.software_abi,
+        "supports_vector": profile.supports_vector,
+        "sail_config": profile.sail_config,
+        "sail_sha256": hashlib.sha256(
+            ci_config.sail_config_path(profile, root=root).read_bytes()
+        ).hexdigest(),
         "verilator_extra_args": list(profile.verilator_extra_args),
         "profile_env": dict(sorted(profile.env)),
         "tools_id": tools_id,
@@ -1482,16 +1497,20 @@ def parse_model_configs_payload(raw: Any) -> ParsedModelConfigs:
             native_list = raw["native_models"]
         apps_raw = None
         if "apps" in raw:
-            if not isinstance(raw["apps"], list):
+            if not isinstance(raw["apps"], list) or not all(
+                isinstance(name, str) for name in raw["apps"]
+            ):
                 raise ValueError(
-                    "invalid tier1_model_configs payload: 'apps' must be a list"
+                    "invalid tier1_model_configs payload: 'apps' must be a list of strings"
                 )
             apps_raw = raw["apps"]
         tests_raw = None
         if "tests" in raw:
-            if not isinstance(raw["tests"], list):
+            if not isinstance(raw["tests"], list) or not all(
+                isinstance(name, str) for name in raw["tests"]
+            ):
                 raise ValueError(
-                    "invalid tier1_model_configs payload: 'tests' must be a list"
+                    "invalid tier1_model_configs payload: 'tests' must be a list of strings"
                 )
             tests_raw = raw["tests"]
     else:
@@ -1522,15 +1541,13 @@ def parse_model_configs_payload(raw: Any) -> ParsedModelConfigs:
                 )
             native_models[key] = payload
 
-    apps = [str(a) for a in apps_raw] if apps_raw is not None else []
-    tests = [str(t) for t in tests_raw] if tests_raw is not None else []
     return ParsedModelConfigs(
         cocotb_models=dict(sorted(cocotb_models.items())),
         native_models=dict(sorted(native_models.items())),
         native_models_explicit=(native_list is not None) or saw_native_in_models,
-        app_dirs=apps,
+        app_dirs=list(apps_raw or ()),
         apps_explicit=apps_raw is not None,
-        test_names=tests,
+        test_names=list(tests_raw or ()),
         tests_explicit=tests_raw is not None,
     )
 
@@ -1829,6 +1846,7 @@ def _cmd_compute(args: argparse.Namespace) -> int:
         main_lifetime=args.main_lifetime,
         main_block=args.main_block,
         env=env,
+        root=root,
     )
     prefix = cache_key_prefix(profile.name, identity_key)
     _write_step_output("identity_key", identity_key, args.output_file)

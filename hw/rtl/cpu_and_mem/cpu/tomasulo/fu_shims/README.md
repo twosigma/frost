@@ -11,20 +11,21 @@ depends on how many operations its unit can have in flight.
 | Shim | RS | Units | Unit latency (cycles) | In flight |
 |------|----|-------|-----------------------|-----------|
 | `int_alu_shim` (two copies) | INT_RS | ALU | 0 (combinational) | n/a |
-| `int_muldiv_shim` | MUL_RS | Pipelined multiplier plus a 32-bit word multiplier and a 64-bit carry-less multiplier; radix-8 divider; optional `vec_cfg_unit` (`VECTOR=1`) | MUL 5 (6 with `MUL_LOW_EARLY=0`), MULH/MULHSU/MULHU 6, MULW 2 (3 with `MULW_TWO_STAGE=0`), CLMUL/CLMULH/CLMULR 2 (3 with `CL_TWO_STAGE=0`), DIV/REM 2 to 24, word DIV/REM 2 to 14, `vset*` 1 | Up to 4 multiplies, 1 divide or `vset*` |
-| `fp_shim` | FP_RS | `fp_fma_pipe` (FADD, FSUB, FMUL, FMA), inlined 2-stage fast scalar FP pipeline (FSGNJ, FMIN/FMAX/FMINM/FMAXM, FEQ/FLT/FLE/FLTQ/FLEQ, FCLASS, FMV, FLI, VARITH_F), `fp_div_unit` (FDIV, FSQRT) and `fp_engine` (conversions and FROUND) | 7 FMA pipelined; 2 fast pipelined (plus 1 shared-FIFO write cycle, 0 skid cycles when idle); 9 / 12 / 19 for FDIV.H/S/D and 11 / 18 / 32 for FSQRT.H/S/D (5 for power-of-2 divisors or exact power-of-4 roots, 7+ for registered zero-remainder exits); operand-dependent on the slim engine (see below) | Up to 16 across both trackers, the 8-entry fast skid FIFO and the result FIFO, plus one on the engine or divider |
+| `int_muldiv_shim` | MUL_RS | Pipelined multiplier plus a 32-bit word multiplier and a 64-bit carry-less multiplier; radix-16 divider; optional `vec_cfg_unit` (`VECTOR=1`) | MUL 4 (6 with `MUL_LOW_EARLY=0`), MULH/MULHSU/MULHU 6, MULW 1 (3 with `MULW_TWO_STAGE=0`), CLMUL/CLMULH/CLMULR 1 (2 with `CL_TWO_STAGE=1`), DIV/REM 2 to 19, word DIV/REM 2 to 11, `vset*` 1 | Up to 6 multiplies (`DIRECT_MUL=1`; 4 with `DIRECT_MUL=0`), 1 divide or `vset*` |
+| `fp_shim` | FP_RS | `fp_fma_pipe` (FADD, FSUB, FMUL, FMA), inlined 2-stage fast scalar FP pipeline (FSGNJ, FMIN/FMAX/FMINM/FMAXM, FEQ/FLT/FLE/FLTQ/FLEQ, FCLASS, FMV, FLI, VARITH_F), `fp_div_unit` (FDIV, FSQRT) and `fp_engine` (conversions and FROUND) | 7 FMA pipelined; 2 fast pipelined (plus 1 shared-FIFO write cycle, 0 skid cycles when idle); 9 / 12 / 19 for FDIV.H/S/D and 8 / 12 / 22 for FSQRT.H/S/D (5 for power-of-2 divisors, 4 for power-of-4 radicands); operand-dependent on the slim engine (see below) | Up to 16 across both trackers, the 8-entry fast skid FIFO and the result FIFO, plus one on the engine or divider |
 
 The wrapper sets `int_muldiv_shim.DIRECT_MUL=1`. Each multiply result reaches
 the adapter in the cycle its arithmetic unit produces it. The registered CDB
-and consumer issue stage add two cycles: dependent MUL issues are seven cycles
+and consumer issue stage add two cycles: dependent MUL issues are six cycles
 apart (eight with `MUL_LOW_EARLY=0`), dependent MULH/MULHSU/MULHU issues eight,
-dependent MULW operations four (five with `MULW_TWO_STAGE=0`), and dependent
-carry-less operations four. An INT_RS consumer of a carry-less product can
-issue three cycles after it: the shim marks such a completion (`o_mul_is_cl`)
-and names the next completion's tag a cycle ahead (`o_mul_next_tag`), which the
-wrapper uses for its
-[early product wakeup](../tomasulo_wrapper/README.md#early-carry-less-products).
-With `CL_TWO_STAGE=0` both carry-less distances are one cycle longer.
+dependent MULW operations three (five with `MULW_TWO_STAGE=0`), and dependent
+carry-less operations three. Early multiply wakeup can let an eligible
+`INT_RS` consumer issue one cycle sooner for any multiply. With the default
+pipelines that is two cycles after `MULW` or a carry-less multiply, five
+after `MUL`, and seven after `MULH*`. The shim supplies the next result's tag
+a cycle early (`o_mul_next_tag`). See
+[early multiply wakeup](../tomasulo_wrapper/README.md#early-carry-less-products).
+With `CL_TWO_STAGE=1` both carry-less distances are one cycle longer.
 The standalone default, `DIRECT_MUL=0`, stores results in a four-entry FIFO,
 which adds at least one cycle and supports downstream back-pressure.
 
@@ -34,10 +35,11 @@ The wrapper instantiates two copies on the dual-issue INT RS: `u_alu_shim` on
 issue port 0 (CDB slot `FU_ALU`) and `u_alu2_shim` on port 1 (`FU_ALU2`). The
 ALU is single-cycle and has no multiplier or divider; M-extension operations
 go to `int_muldiv_shim`, and the shim asserts in simulation that none arrive
-here. The tag travels with the data and `o_fu_busy` is tied low. Back-pressure
-comes from the adapters: a pending ALU2 adapter deasserts port 1's ready, and
-while the ALU adapter is pending, port 0 presents only when its result can pass
-through the idle ALU2 adapter (tomasulo_wrapper README). Each shim's result
+here. The tag travels with the data and `o_fu_busy` is tied low. A full
+ALU2 adapter blocks staged port-1 issue. When the ALU adapter is pending,
+port 0 can send a non-`JALR` result to ALU2 if that adapter has space and
+port 1 is empty. Empty slots can refill and port 0 can resolve non-writing
+conditional branches even with both adapters full. Each shim's result
 also goes to INT_RS, MEM_RS and MUL_RS. While early wakeup is admitted, an
 operation can issue on that result in the same cycle (reservation station
 README, back-to-back wakeup). The result remains exported while the wrapper defers consuming these lanes
@@ -70,49 +72,56 @@ One MUL_RS issue port drives the multipliers and the divider. The full-width
 multiplier accepts one operation per cycle and takes `riscv_pkg::MulPipeDepth`
 cycles (6 at XLEN=64). With `MUL_LOW_EARLY=1` (the default), 64-bit `MUL` taps
 `u_multiplier.o_product_low_early` (the tiled core's registered low XLEN bits)
-one cycle before `S_final`, completing in 5 cycles. A dedicated 32-bit unit
-computes MULW in 2 cycles with `MULW_TWO_STAGE=1` (the default) via
-`mul_low_half`, which registers three 16x16 products of the station's operands
-in the issue cycle, then their sum. The fourth product starts at bit 32 and is
-not needed. With `MULW_TWO_STAGE=0`, MULW uses a 3-cycle unsigned tiled core
+two cycles before `S_final`, completing in 4 cycles. Four 32×32 partial
+products need two registered reduction levels. A register delays the full
+product to meet the high correction at its original edge. The shim retains
+the parameter name `MULW_TWO_STAGE` for compatibility. Its default value of
+1 selects the single-cycle `mul_low_half`. A 17×17 product and the low 15 bits
+of two cross terms suffice modulo 2^32. A carry-save reduction and two
+parallel seven-bit sums with carry selection feed the output register.
+With `MULW_TWO_STAGE=0`, MULW uses a 3-cycle unsigned tiled core
 whose first stage registers the operands (`INPUT_REGISTER`). `MULW_TWO_STAGE`
 has no effect with `SHORT_WORD_OPS=0`. The carry-less multiplier computes
-CLMUL, CLMULH, and CLMULR in 2 cycles. It reduces groups of eight multiplier
-bits in the issue cycle and combines those partial products in the next.
-Operand and result reversal select the high or reversed result through the same
-low-product datapath. `CL_TWO_STAGE=0` registers the operands first, for 3
-cycles. The parameter defaults to `riscv_pkg::ClMulTwoStage`, which is 1.
+CLMUL, CLMULH, and CLMULR in one cycle. It XORs shifted AND rows in
+triples, combines six triples per group, then XORs the four groups. The
+result register takes bits 63:0, 127:64, or 126:63 of the polynomial product,
+respectively. `CL_TWO_STAGE=1` registers the groups and their
+slice controls for a two-cycle result. The parameter defaults to
+`riscv_pkg::ClMulTwoStage`, which is 0.
 
 The multiply path has one tag tracker, a shift register as deep as the
 full-width unit. MULW and carry-less operations enter the tracker partway
 down to align their data with the shared tail, and with `MUL_LOW_EARLY=1`
-64-bit `MUL` enters at stage 1. If a live operation is about to enter the
-target stage, the shorter operation waits.
-Six-stage operations enter the head (stage 0), so a 5-stage `MUL` waits when a
-6-stage multiply issued one cycle before it. A 3-cycle operation waits when a
-6-stage multiply issued three cycles before it or a 5-stage `MUL` two cycles
-before it. A 2-cycle operation enters one stage further down and waits when a
-6-stage multiply issued four cycles before it, a 5-stage `MUL` three cycles
-before it, or a 3-cycle short multiply of the other kind one cycle before it.
-MULW and carry-less multiplies that both take 2 cycles never wait for each
-other. This busy term depends on the opcode; the RS presents its registered
-opcode independently of `ready`.
+64-bit `MUL` enters at stage 2. In the default configuration, high products
+enter at 0 and both word and carry-less products enter at 5. An operation
+entering stage N > 0 waits if stage N−1 holds a live operation. For example,
+a high product blocks a low product two cycles later and a word or carry-less
+product five cycles later. Word and carry-less issues can alternate every cycle.
+A previously flushed entry can be overwritten. The RS presents the registered
+opcode independently of `ready`. The next-tag preview uses the tag at stage 4
+if live, otherwise the incoming issue tag. Only a valid completion uses
+this preview.
 
-Multiply back-pressure (`o_fu_busy`) limits the path to four live operations.
-With `DIRECT_MUL=0`, FIFO occupancy also consumes credits. The FIFO pops when
-its adapter takes the head or when the head is flushed. With `DIRECT_MUL=1`,
-the tracker tail drives the completion directly, without a result FIFO. Every
-unsquashed completion must be accepted that cycle. The wrapper provides this
-contract through its always-granted MUL adapter and the highest-priority CDB
-slot. Same-cycle flush filtering belongs to the adapter and arbiter.
+With `DIRECT_MUL=0`, multiply back-pressure (`o_fu_busy`) limits live
+operations plus result-FIFO occupancy to four so the four-entry FIFO cannot
+overflow; the FIFO pops when its adapter takes the head or when the head is
+flushed. With `DIRECT_MUL=1`, the tracker tail drives the completion directly
+without a result FIFO and every unsquashed completion must be accepted that
+cycle. A slot collision can block issue, but FIFO credits play no role. Up to
+`MulPipeDepth` operations can be live, with one start per cycle for a
+homogeneous stream. An empty stage 2 retains the last opcode, so a short
+operation's collision check can delay refill even while the stage is empty.
+The wrapper provides
+this contract through its always-granted MUL adapter and the highest-priority
+CDB slot. Same-cycle flush filtering belongs to the adapter and arbiter.
 
 The divider runs one operation at a time on operand magnitudes. Three setup
 cycles capture the operands, count leading zeros on both dividend and divisor
 magnitudes, and align the dividend for the quotient's bit length.
-Each radix-8 recurrence produces three quotient bits. Counted from issue, a
+Each radix-16 recurrence produces four quotient bits. Counted from issue, a
 normal non-power-of-two result takes
-`3 + floor((bit_length(dividend) - bit_length(divisor)) / 3) + 1`
-cycles: at most 24 cycles for full-width operands and 14 for W forms. Divide by
+`3 + floor((bit_length(dividend) - bit_length(divisor)) / 4) + 1`
+cycles: at most 19 cycles for full-width operands and 11 for W forms. Divide by
 zero, full-width and W-form signed overflow (`MIN64 / -1` and `MIN32 / -1`), a
 dividend magnitude below the divisor, `|divisor| == 1`, equal magnitudes, and a
 hit in the single-entry magnitude-keyed memo cache (which shares results across
@@ -126,6 +135,11 @@ waiting divides back itself (see its
 multiplies in the station issue past them, and every divide the station
 presents starts at once unless a flush in the same cycle squashes it. A
 station full of waiting divides does stop dispatch.
+
+The first clock edge in DONE records a computed quotient and remainder
+even if the adapter has to wait. Killing the divide on that edge blocks
+the write. A later kill discards the held completion and preserves the
+memo entry for a matching divide or remainder.
 
 With `VECTOR` set (and vector register width `VLEN`, default 256), the shim also runs `vsetvli`, `vsetivli` and `vsetvl`
 through `vec_cfg_unit`: their result (`vl` for rd, plus the new `vtype` and
@@ -173,14 +187,14 @@ one of four paths:
 - [`fp_div_unit`](../../ex_stage/fpu/fp_div_unit.sv): FDIV.H, FDIV.S and FDIV.D
   in radix 16 (four quotient bits per cycle against fifteen precomputed
   multiples of the divisor; 9 cycles half, 12 single and 19 double for general
-  normal operands) and FSQRT.H, FSQRT.S and FSQRT.D in radix 4 (two root bits
-  per cycle; 11 cycles half, 18 single and 32 double for general normal
-  operands). Exact power-of-2 divisors and exact power-of-4 radicands bypass
-  the iterative loop in 5 cycles (6 for subnormals), registered zero-remainder
-  exits complete exact quotients (such as non-power-of-2 `x/x`) and exact
-  squares in 7+ cycles (7 cycles for 1-step exact exits such as `9.0` or
-  non-power-of-2 `x/x`, `6 + k` cycles for `k`-step exact exits plus
-  normalization), and special cases finish in 3 cycles.
+  normal operands) and FSQRT.H, FSQRT.S and FSQRT.D in radix 8 (three root
+  bits per cycle, 8 cycles half, 12 single and 22 double for general normal
+  operands). Power-of-2 divisors take 5 cycles and power-of-4 radicands
+  take 4. A registered zero remainder with no nonzero input bits left
+  completes exact quotients such as `x/x` in 7 or more cycles and exact
+  roots such as `sqrt(9)` in 6 or more. Subnormal inputs add one cycle to
+  division and two to square root. Special cases take 3 cycles.
+  See the [arithmetic and alignment details](../../ex_stage/fpu/README.md).
 - `fp_engine` with `ENABLE_FMA_DIV=0` for the remaining multi-cycle
   conversions and rounding (`FCVT*`, `FCVTMOD.W.D`, `FROUND/FROUNDNX`). This
   specialization omits the DSP multiplier, radix-4 divider and radix-2
@@ -194,12 +208,18 @@ idle. Both FMA and fast pipelined operations can issue during a divide,
 square root or conversion.
 
 The shim also drives a forward wake: in the cycle before an operation's result
-reaches the pipeline's tail register it presents the operation's tag
-(`o_fwd_wake_*`), and in the next cycle the tail register
-(`o_fwd_value`). FP_RS (`FWD_WAKE`) issues a dependent on the wake and reads
-the operand from the tail register, so a dependent FP chain costs the pipeline
-depth rather than depth plus the CDB register and issue. The CDB broadcast
-still follows through the FIFO, and a missed wake falls back to it.
+reaches its pipeline tail register it presents the operation's tag
+(`o_fwd_wake_*`), and in the next cycle the selected tail register
+(`o_fwd_value`). An unflushed FMA entry at `PipeDepth - 2` has priority; when
+none is present, an unflushed fast-pipe entry at `FastDepth - 2` is offered
+whenever the fast skid FIFO is empty and no live FMA/fast tail collision will
+push into it on that edge, ensuring every surviving fast offer enters the
+result FIFO directly on the next cycle. FP_RS (`FWD_WAKE`) issues a dependent
+on the wake and reads the operand from the tail register, so an eligible
+resident dependent FP chain costs 7 cycles for FMA operations and 2 cycles for
+direct-path fast operations rather than waiting on the result FIFO, CDB
+register and re-issue. The CDB broadcast still follows through the FIFO, and a
+missed or skid-deferred wake falls back to it.
 
 With `PIPELINE=0`, `fp_shim` starts every FP_RS issue on one
 [`fp_engine`](../../ex_stage/fpu/fp_engine.sv), which runs every F, D and Zfh
@@ -217,27 +237,27 @@ The engine's latency, from issue to the result cycle, depends on the operation
 and its operands. Moves, sign injection, FCLASS, comparisons and min/max take
 two cycles. Integer-to-FP conversion takes four cycles for a nonzero integer:
 operand capture, magnitude, leading-zero count and normalization, then rounding
-and packing. Zero integer conversions take two cycles. Arithmetic special
-results resolved during decode, including NaN, infinity, zero, invalid
-operations, divide by zero and FP-to-integer special/saturation cases take
-three cycles. Finite FP-to-integer conversions (excluding `FCVTMOD.W.D`) take
-five cycles on a dedicated barrel-shifted path that also handles post-round
-range checks and saturation; `FCVTMOD.W.D` remains on the iterative path.
+and packing. Zero integer conversions take two cycles. Arithmetic special results resolved during decode take three cycles. For
+FP-to-integer conversion, zero, NaN, infinity and inputs rejected by the
+exponent and sign check take three cycles. The five-cycle path handles all
+other inputs, including saturation after rounding. `FCVTMOD.W.D` uses the
+iterative path for nonzero finite inputs.
 Normal FP-to-FP widening (`FCVT.D.S`, `FCVT.S.H`, `FCVT.D.H`) completes in
 three cycles and normal-range narrowing (`FCVT.S.D`, `FCVT.H.S`, `FCVT.H.D`
 with unbiased exponent at or above destination minimum normal) completes in
 four cycles; subnormal FP-to-FP sources and destinations remain on the
 iterative normalization and rounding path. Half-precision iterative operations
-use the single-precision iteration counts. For normal operands:
+use the single-precision iteration counts. For normal operands, with
+nonzero exact results in the normal range for the arithmetic rows:
 
 | Operation | Single | Double |
 |-----------|--------|--------|
-| FADD, FSUB | 12 to 34 | 12 to 34 |
+| FADD, FSUB | 12 to 35 | 12 to 35 |
 | FMUL | 11 | 11 |
 | FMADD, FMSUB, FNMADD, FNMSUB | 14 to 37 | 14 to 37 |
 | FDIV | 27 to 28 | 41 to 42 |
 | FSQRT | 58 to 59 | 79 to 80 |
-| FP-to-integer conversions (excl. FCVTMOD.W.D) | 5 | 5 |
+| FP-to-integer conversions (excl. FCVTMOD.W.D) | 3 or 5 | 3 or 5 |
 | Integer-to-FP conversions | 2 or 4 | 2 or 4 |
 | FCVT.S.D, FCVT.D.S (by destination, normal range) | 4 | 3 |
 | FCVT.S.H, FCVT.D.H (normal source) | 3 | 3 |
@@ -246,10 +266,24 @@ use the single-precision iteration counts. For normal operands:
 | FCLASS, sign injection | 2 | 2 |
 | FMV.X.*, FMV.*.X | 2 | 2 |
 
+Subtracting 2^-126 from 2 takes 35 cycles. The 127-bit alignment takes
+22 cycles, and the difference needs a left shift before rounding.
 An exact cancellation (a zero sum from normal operands) finishes a few cycles
-sooner than these ranges. Subnormal operands and results take longer, because
-the engine normalizes them a few bits per cycle. The slowest case, a double-precision FMA on
-subnormal operands, takes about 90 cycles.
+sooner than these ranges. Iterative operations can take extra cycles to
+normalize subnormal operands or handle an exact magnitude below the minimum
+normal, even when rounding produces a normal result. For example,
+`FNMSUB.D(2^-1022, 2^-127, 2^-1022)` takes 38 cycles and rounds back to
+the minimum normal under RNE. The FP-to-integer conversion
+latencies apply to subnormal inputs as well.
+
+For binary64, let `s` be the smallest positive subnormal and `t` the
+largest. With round-to-nearest, ties-to-even, `FMADD.D(t, t, t)` takes
+16 cycles and `FNMSUB.D(s, s, s)` takes 77. A subnormal addend can take
+longer with two normal factors. In `FNMSUB.D(2^-1022, 2^-179, s)`, the
+engine shifts the addend left 52 places, aligns the product across a
+127-bit gap, then shifts back to the subnormal range. The result is
+`s` with UF and NX after 98 cycles. At a gap of 128 the aligner folds
+the product into a sticky bit in one cycle.
 
 ## Flushes
 
@@ -316,7 +350,9 @@ that reads those bits must also check the count.
 
 Each shim has a cocotb target of the same name. `int_alu_shim_shift_hint` and
 `int_muldiv_shim_full_width` rerun the ALU and MUL/DIV tests with
-`USE_SHIFT_AMOUNT_HINT=1` and `SHORT_WORD_OPS=0`. Both buffered MUL/DIV
+`USE_SHIFT_AMOUNT_HINT=1` and `SHORT_WORD_OPS=0`. Both ALU targets check
+consecutive exception and ordinary completions, including the fault address,
+cause, CSR operands and vector scalar operand. Both buffered MUL/DIV
 configurations check the unsigned tiled reduction and its valid bits on
 every cycle of a `MULHU` stream. The `int_muldiv_shim` formal
 target checks tracker alignment with the integer and carry-less multiplier
@@ -326,22 +362,35 @@ The direct-mode tasks check each source's complete surviving issue history,
 output tags and result selection. The `*_cl2` tasks repeat the buffered and
 direct checks with `CL_TWO_STAGE=1`, `MULW_TWO_STAGE=0`, and `MUL_LOW_EARLY=0`.
 The `*_mulw2` tasks run with `MULW_TWO_STAGE=1`, `CL_TWO_STAGE=0`, and
-`MUL_LOW_EARLY=1`, and the `*_mulw2_cl2` tasks set all three (`MULW_TWO_STAGE=1`,
-`CL_TWO_STAGE=1`, `MUL_LOW_EARLY=1`), matching the core defaults and covering
-the 6-stage-to-5-stage `MUL` collision guard. The base tasks clear all three
-switches. `mul_low_half` proves the two-stage MULW product for every operand
-pair.
+`MUL_LOW_EARLY=1`, matching the core defaults. The `*_mulw2_cl2` tasks set
+all three. Both sets cover the 6-stage-to-4-stage `MUL` collision guard.
+The base tasks clear all three switches. `mul_low_half` proves the one-cycle
+MULW product for every operand pair.
 `int_muldiv_shim_direct` checks exact result cycles, mixed operations, flushes,
-and tag reuse against integer models. The benches take MUL and MULW latencies
-from the shim's defaults and the carry-less latency from
-`riscv_pkg::ClMulTwoStage`, so they check either setting.
+and tag reuse against integer models. Both direct benches check the tag
+preview one cycle before each result, the carry-less classification on
+valid results, and a held divide or remainder beside six high products
+through reset and partial flush. They also retry short products on either
+side of a killed reservation, checking which cycle is free and which
+results need their slots. The standalone benches use the elaborated
+shim parameters to predict MUL, MULW and carry-less latencies. For example,
+`FROST_VERILATOR_EXTRA_ARGS='-GCL_TWO_STAGE=1 -GMULW_TWO_STAGE=0'` selects
+two cycles for carry-less products and three for short MULW.
 `int_muldiv_shim_direct_full_width` exercises direct delivery with the
-full-width MULW fallback. `mul_adapter_grant` proves the integrated acceptance
+full-width MULW fallback. Both direct benches reset six live products
+alongside a running divide or a held remainder, then immediately reuse
+the same seven tags with a different divide width and mixed products.
+`mul_adapter_grant` proves the integrated acceptance
 and same-cycle flush contract with the arbiter.
 
-The `fp_shim` cocotb bench exercises the engine alone. `fp_shim_pipe` enables
+The `fp_shim` cocotb bench exercises the engine alone, including latency
+and underflow flags on both sides of the 128-bit alignment cutoff.
+`fp_shim_pipe` enables
 the arithmetic pipeline and checks ROB tags, forward wake, values and FIFO
-completion against the issue history.
+completion against the issue history. It stalls acceptance across all 16
+credits with a divide in flight, checks mixed half and single results and
+flags across a partial flush and tag reuse, and resets with five skid
+entries (the maximum reachable) or a full result FIFO.
 
 The `fp_shim` formal target replaces the engine with a model of arbitrary
 latency and result. The `fp_shim_pipe` proof checks that the tracker matches a ghost

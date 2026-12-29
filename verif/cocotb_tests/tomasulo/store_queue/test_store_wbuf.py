@@ -51,6 +51,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
 from cocotb_tests.byte_coverage import Cases
+from cocotb_tests.clock_start import start_clock_low
 from config import RVY
 
 BASE = 0x8000_0000
@@ -1125,7 +1126,7 @@ async def collect_drains(dut: Any, cycles: int) -> list[tuple[int, ...]]:
 async def test_rvy_capability_store_and_forward(dut: Any) -> None:
     """A buffered capability store forwards whole and drains as one tagged write."""
     width = fwd_width(dut)
-    Clock(dut.i_clk, 10, unit="ns").start()
+    start_clock_low(dut, 10, i_rst_n=0)
     await reset(dut)
     lo, hi = 0x1111_2222_3333_4444, 0x5555_6666_7777_8888
     await sq_write(dut, BASE + 16, lo, cap=True, hi=hi, ctag=True)
@@ -1145,7 +1146,7 @@ async def test_rvy_capability_store_and_forward(dut: Any) -> None:
 async def test_rvy_partial_write_clears_tag(dut: Any) -> None:
     """A scalar store merged over a buffered capability clears the granule's tag."""
     width = fwd_width(dut)
-    Clock(dut.i_clk, 10, unit="ns").start()
+    start_clock_low(dut, 10, i_rst_n=0)
     await reset(dut)
     lo, hi = 0x0102_0304_0506_0708, 0x1112_1314_1516_1718
     await sq_write(dut, BASE + 32, lo, cap=True, hi=hi, ctag=True)
@@ -1205,8 +1206,6 @@ async def run_rvy_stream(
     """
     rng = random.Random(seed)
     width = fwd_width(dut)
-    clock = Clock(dut.i_clk, 10, unit="ns")
-    clock.start()
     await reset(dut)
     stats: Counter[str] = Counter()
     latest: dict[int, int] = {}
@@ -1395,7 +1394,6 @@ async def run_rvy_stream(
             progress = cycle
         assert cycle - progress <= 2000, ("buffer did not drain", cycle, issued)
 
-    clock.stop()
     assert mem == latest
     for g, t in latest_tag.items():
         assert mem_tag.get(g, 0) == t, (hex(g << 4), t)
@@ -1406,6 +1404,7 @@ async def run_rvy_stream(
 @cocotb.test(skip=not RVY)
 async def test_rvy_random_streams(dut: Any) -> None:
     """Random capability, scalar and zero streams keep bytes and tags exact."""
+    start_clock_low(dut, 10, i_rst_n=0)
     s = await run_rvy_stream(dut, 21, 3000, 128, 0.8, 0.7, 0.3, 0.0, 3)
     assert s["cap_fwd"] and s["cap_wait"] and s["cap_drain"] and s["fwd"], s
     for seed in range(22, 26):

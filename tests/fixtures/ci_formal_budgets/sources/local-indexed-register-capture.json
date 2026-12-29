@@ -1,0 +1,5 @@
+{
+  "local-indexed-register-capture": {
+    "description": "Sequential project image runs of the vector head and tile checks with one index read per active register. The complete proof times include setup. Mutation records use pytest call times and a shared memory bound. Use the larger of the child process peak and sampled container memory. Keep higher earlier estimates."
+  }
+}

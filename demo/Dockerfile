@@ -27,12 +27,15 @@ WORKDIR /src
 COPY hw/rtl /src/hw/rtl
 # This simulation model is referenced by the RTL filelists.
 COPY hw/sim/axi_behavioral_memory.sv /src/hw/sim/axi_behavioral_memory.sv
+COPY hw/sim/ddr_line_monitor.sv /src/hw/sim/ddr_line_monitor.sv
 COPY hw/sim/sim_assertions.cpp /src/hw/sim/sim_assertions.cpp
 COPY hw/sim/fix_verilator_mtask_ids.py /src/hw/sim/fix_verilator_mtask_ids.py
 COPY hw/sim/native /src/hw/sim/native
 COPY sw/common /src/sw/common
 COPY sw/lib /src/sw/lib
 COPY sw/apps/compile_app.py sw/apps/riscv_toolchain.py sw/apps/software_registry.py /src/sw/apps/
+# compile_app.py takes the native build settings from this module.
+COPY fpga/common/zvvm.py /src/fpga/common/zvvm.py
 COPY sw/apps/hello_world /src/sw/apps/hello_world
 COPY sw/apps/coremark /src/sw/apps/coremark
 COPY sw/apps/raytrace /src/sw/apps/raytrace

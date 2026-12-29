@@ -19,8 +19,8 @@
 //
 // The CPU and the loader share the BRAM. The first offered write puts the CPU
 // in reset, and a gate between the two AXI cores holds that write until the
-// CPU clock domain has handed the BRAM over. Only the loader's release command
-// ends that reset, so the CPU never runs a partial image.
+// CPU clock domain has handed the BRAM over. A successful release command
+// ends that reset. The loader must restart the image after an interrupted load.
 //
 // The CPU issues nothing new in reset, but bus writes it issued earlier still
 // finish. A BRAM store can wait behind a DDR write for as long as the DDR
@@ -32,8 +32,11 @@
 // The bridge, the BRAM controller and the programming port share the CPU/4
 // clock. PG174 rates the bridge for clocks up to 200 MHz; the CPU clock is
 // faster. The board reset can assert while CPU/4 is stopped. It clears the
-// loader reset, the gate and the memory strobes without a clock edge, so a
-// write interrupted by the stop cannot reach the BRAM when the clock returns.
+// loader reset, the gate and unsampled memory strobes without a clock edge,
+// so an unsampled write interrupted by the stop cannot reach the BRAM when
+// the clock returns. A strobe already sampled before the stop can still
+// finish updating the latched instruction copy on the first returning CPU/4
+// edge while the image-load hold remains asserted.
 module xilinx_bram_loader #(
     parameter int unsigned DRAIN_CYCLES = 1024
 ) (
@@ -124,30 +127,36 @@ module xilinx_bram_loader #(
   // clock in reset the bridge can still show an offer from before the reset.
   logic aw_taken_q = 1'b0;
   logic w_taken_q = 1'b0;
+  logic write_offer;
+  assign write_offer = bridge_awvalid || bridge_wvalid;
   logic write_active;
-  assign write_active = programming_reset_n &&
-      (bridge_awvalid || bridge_wvalid || aw_taken_q || w_taken_q);
+  assign write_active = programming_reset_n && (write_offer || aw_taken_q || w_taken_q);
 
   // Hold the CPU while JTAG writes the image. The first write offered starts
   // the hold, whatever its address and strobes. Only a write of LoadCompleteKey
   // with all four strobes to LoadCommandAddress, the window's last word, ends
   // it, and the loader sends that after the last image word. The hold's latest
-  // completed write decides: any other write after the key cancels it. The gate
-  // closes after the key's response is accepted, and the CPU leaves reset on
-  // the next clock if no other write has been offered. There is no timeout and
-  // a board reset does not end the hold, so a load that stalls or fails leaves
-  // the CPU in reset until this or a later load sends the release key, or the
-  // FPGA is configured again. FPGA configuration starts without a hold, so the
-  // built-in image runs without a loader. The address and key must match
+  // completed write decides: any newer write half offered beside or after the
+  // key cancels it. After a completed key sees an idle clock edge with no
+  // write active, release_auth_q registers positive release authorization and
+  // lifts the hold on the next clock if no new write has started. Reset clears
+  // release_auth_q asynchronously, so skewed reset arrival across the gate and
+  // activity paths cannot look like release permission if every clear and its
+  // effect arrive within one CPU/4 clock. There is no timeout
+  // and a board reset does not end the hold, so a load that stalls or fails
+  // leaves the CPU in reset until a load completes a successful release,
+  // or the FPGA is configured again. FPGA configuration starts without a hold,
+  // so the built-in image runs without a loader. The address and key must match
   // fpga/load_software/file_to_bram.tcl.
   localparam logic [31:0] LoadCommandAddress = 32'h0007_FFFC;
   localparam logic [31:0] LoadCompleteKey = 32'h444F_4E45;  // "DONE"
   logic gate_open = 1'b0;
   logic image_load_reset_n = 1'b1;
-  logic release_q = 1'b0;  // The hold's latest completed write was the key
+  logic release_q = 1'b0;  // Completed key with no newer write offer
+  logic release_auth_q = 1'b0;  // Registered positive release authorization
   always_ff @(posedge i_clk_div4) begin
     if (write_active) image_load_reset_n <= 1'b0;
-    else if (release_q && !gate_open) image_load_reset_n <= 1'b1;
+    else if (release_auth_q) image_load_reset_n <= 1'b1;
   end
   assign o_image_load_rst_n = image_load_reset_n;
 
@@ -191,28 +200,34 @@ module xilinx_bram_loader #(
 
   // Pass one write at a time. The gate closes only between writes, so neither
   // AXI core sees an offer withdrawn. The accepted address and data show whether
-  // a write is the release command, and its response puts that into effect. The
+  // a write is the release command, and an OKAY response puts it into effect. The
   // BRAM strobes cannot show it: a write without byte enables has none, and the
   // controller raises them before it accepts the write.
   logic aw_command_q = 1'b0, w_key_q = 1'b0;
   always_ff @(posedge i_clk_div4 or negedge programming_reset_n) begin
     if (!programming_reset_n) begin
-      own_request  <= 1'b0;
-      gate_open    <= 1'b0;
-      aw_taken_q   <= 1'b0;
-      w_taken_q    <= 1'b0;
-      aw_command_q <= 1'b0;
-      w_key_q      <= 1'b0;
-      release_q    <= 1'b0;
+      own_request    <= 1'b0;
+      gate_open      <= 1'b0;
+      aw_taken_q     <= 1'b0;
+      w_taken_q      <= 1'b0;
+      aw_command_q   <= 1'b0;
+      w_key_q        <= 1'b0;
+      release_q      <= 1'b0;
+      release_auth_q <= 1'b0;
     end else begin
       own_request <= !image_load_reset_n && (own_request || !own_grant_s);
       gate_open <= !image_load_reset_n && own_request && own_grant_s &&
           (write_active || !release_q);
-      if (image_load_reset_n) release_q <= 1'b0;
+      release_auth_q <= !image_load_reset_n && release_q && !write_active && !release_auth_q;
+      if (image_load_reset_n || write_offer) release_q <= 1'b0;
       if (axi_write_response_valid && axi_write_response_ready) begin
         aw_taken_q <= 1'b0;
-        w_taken_q  <= 1'b0;
-        release_q  <= aw_command_q && w_key_q;
+        w_taken_q <= 1'b0;
+        aw_command_q <= 1'b0;
+        w_key_q <= 1'b0;
+        release_q    <= !image_load_reset_n && aw_taken_q && w_taken_q &&
+            (axi_write_response == 2'b00) &&
+            aw_command_q && w_key_q && !write_offer;
       end else begin
         if (controller_awvalid && controller_awready) begin
           aw_taken_q   <= 1'b1;

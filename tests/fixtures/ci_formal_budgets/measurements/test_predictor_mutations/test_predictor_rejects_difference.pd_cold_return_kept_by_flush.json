@@ -1,8 +1,15 @@
 {
   "tests/test_predictor_mutations.py::test_predictor_rejects_difference[pd_cold_return_kept_by_flush]": {
-    "seconds": 2.38,
-    "source": "local-pd-cold-return",
+    "seconds": 8.31,
+    "source": "local-taken-pair",
     "memory_peak_bytes": 325071668,
-    "memory_source": "local-pd-cold-return-peaks"
+    "memory_source": "local-pd-cold-return-peaks",
+    "observations": [
+      {
+        "seconds": 2.38,
+        "source": "local-pd-cold-return"
+      }
+    ],
+    "process_group_peak_rss_bytes": 177360896
   }
 }

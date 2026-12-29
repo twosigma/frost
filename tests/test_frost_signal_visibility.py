@@ -35,6 +35,7 @@ from typing import Any
 import pytest
 import yaml  # type: ignore[import-untyped]
 
+from subprocess_workers import bounded_subprocess_workers
 from ci_required import AXIL_CHECKER_VIOLATIONS
 from slang_frontend import expand_filelist
 
@@ -297,14 +298,61 @@ def _scalar_replica_names() -> tuple[str, ...]:
     return tuple(name for name, _ in module.SCALAR_REPLICA_BITS)
 
 
-def parse_vlt_rules(vlt_text: str) -> list[tuple[str, str, str, int]]:
-    """Parse (directive, module_pattern, var_pattern, line_no) tuples from .vlt text."""
-    rules: list[tuple[str, str, str, int]] = []
-    for line_no, raw in enumerate(vlt_text.splitlines(), start=1):
-        match = RULE_RE.match(raw.strip())
-        if match:
-            rules.append((match.group(1), match.group(2), match.group(3), line_no))
-    return rules
+# Only these monitors run exclusively on capability builds. Helpers shared
+# with ordinary programs must still resolve with the unconditional rules.
+RVY_MONITORS = {
+    ROOT / "verif/cocotb_tests/cache/tag_controller_watch.py",
+    ROOT / "verif/cocotb_tests/mmu/cap_device_watch.py",
+}
+VisibilityRule = tuple[str, str, str, int]
+
+
+def parse_vlt_blocks(
+    vlt_text: str,
+) -> tuple[list[VisibilityRule], list[VisibilityRule]]:
+    """Read the common rules followed by a single guarded RVY extension."""
+    lines = vlt_text.splitlines()
+    common: list[VisibilityRule] = []
+    extra: list[VisibilityRule] = []
+    config_seen = guarded = closed = False
+    for line_no, raw in enumerate(lines, start=1):
+        stripped = raw.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("//"):
+            assert not stripped[2:].lstrip().lower().startswith("verilator"), (
+                f"line {line_no} starts a comment with 'verilator', which "
+                "Verilator parses as an inline pragma"
+            )
+            continue
+        if stripped == "`verilator_config":
+            assert not config_seen, f"repeated configuration on line {line_no}"
+            config_seen = True
+            continue
+        assert config_seen, f"rule before `verilator_config on line {line_no}"
+        directive = stripped.partition("//")[0].split()
+        if directive == ["`ifdef", "FROST_RVY"]:
+            assert not guarded and not closed, f"unexpected guard on line {line_no}"
+            guarded = True
+            continue
+        if directive == ["`endif"]:
+            assert guarded, f"unexpected endif on line {line_no}"
+            guarded = False
+            closed = True
+            continue
+        assert not closed, f"rule after RVY block on line {line_no}"
+        match = RULE_RE.match(stripped)
+        assert match is not None, f"malformed rule on line {line_no}: {raw}"
+        rule = (match.group(1), match.group(2), match.group(3), line_no)
+        (extra if guarded else common).append(rule)
+    assert config_seen
+    assert not guarded, "unterminated RVY guard"
+    return common, extra
+
+
+def parse_vlt_rules(vlt_text: str) -> list[VisibilityRule]:
+    """Read just the rules in a build without RVY."""
+    return parse_vlt_blocks(vlt_text)[0]
 
 
 def check_dead_rules(
@@ -1649,6 +1697,15 @@ def extract_bench_dut_paths(
                     "bridge",
                     {"cpu_and_memory_subsystem.soc.gen_cached_tier.dma_bridge"},
                 )
+            # FullLineWatch and BusFault pass the cluster home to HomeOrder
+            # across module boundaries, including on builds without RVY.
+            if cls == "HomeOrder" and "home" in arg_names:
+                aliases.setdefault(
+                    "home",
+                    {
+                        "cpu_and_memory_subsystem.cpu.cluster_memory.gen_coherent_tier.home"
+                    },
+                )
             if "ingress" in arg_names:
                 aliases.setdefault(
                     "ingress",
@@ -1759,6 +1816,8 @@ def check_bench_paths_against_rules(
     rules: list[tuple[str, str, str, int]],
     bench_files: tuple[Path, ...],
     shared_helpers: tuple[tuple[Path, tuple[str, ...]], ...] = (),
+    *,
+    rvy_rules: tuple[VisibilityRule, ...] = (),
 ) -> tuple[list[str], list[str]]:
     """Return (unresolved_paths, uncovered_leaves) across all frost bench files."""
     targets: list[tuple[Path, tuple[str, ...] | None]] = [
@@ -1770,26 +1829,36 @@ def check_bench_paths_against_rules(
     uncovered: list[str] = []
 
     @functools.cache
-    def covered(mod: str, var: str, written: bool) -> bool:
+    def covered(mod: str, var: str, written: bool, rvy: bool) -> bool:
         return any(
             fnmatch.fnmatchcase(mod, mp)
             and fnmatch.fnmatchcase(var, vp)
             and (not written or directive == "public_flat_rw")
-            for directive, mp, vp, _ in rules
+            for directive, mp, vp, _ in (all_rules if rvy else rules)
         )
 
+    all_rules = [*rules, *rvy_rules]
     full_visibility = forced_full_visibility_files()
+    ordinary: set[tuple[str, str]] = set()
+    monitors: set[tuple[str, str]] = set()
     for bf, rel, lineno, path, written, leaves in resolved_entries:
         if bf in full_visibility:
             continue
+        (monitors if bf in RVY_MONITORS else ordinary).update(leaves)
         for mod, var in leaves:
-            if not covered(mod, var, written):
+            if not covered(mod, var, written, bf in RVY_MONITORS):
                 uncovered.append(
                     f"{rel}:{lineno}: {path} "
                     f"(leaf {mod}.{var} requires "
                     f"{'public_flat_rw for write' if written else 'a visibility rule'} "
                     "in frost_cocotb_visibility.vlt)"
                 )
+    if rvy_rules and RVY_MONITORS <= set(bench_files):
+        # A monitor can also observe signals used by ordinary benches. Only
+        # its exclusive signals belong behind the guard.
+        for mod, var in sorted(monitors - ordinary):
+            if covered(mod, var, False, False):
+                uncovered.append(f"{mod}.{var} is visible without RVY")
     return unresolved, uncovered
 
 
@@ -1804,18 +1873,6 @@ def _verilator_supports_fico_change_detect(verilator_path: str) -> bool:
         check=False,
     )
     return probe.returncode == 0
-
-
-def _vis_workers(limit: int = 4) -> int:
-    """Return bounded worker count for independent read-only Makefile dry-runs."""
-    raw = os.environ.get("FROST_FAST_PYTHON_INNER_WORKERS", "").strip()
-    if raw.isdigit() and int(raw) >= 1:
-        return min(limit, int(raw))
-    cpus = os.cpu_count() or 1
-    env_cores = os.environ.get("NUMBER_OF_CPU_CORES", "").strip()
-    if env_cores.isdigit() and int(env_cores) >= 1:
-        cpus = min(cpus, int(env_cores))
-    return max(1, min(limit, cpus))
 
 
 def _ensure_verilator_stub_if_needed(tmp_path: Path) -> list[str]:
@@ -1879,55 +1936,23 @@ def _make_dry_run(tmp_path: Path, toplevel: str, *extra: str) -> str:
 
 def test_visibility_file_well_formed() -> None:
     """Check syntax, pragma safety, uniqueness, and sorting of the vlt list."""
-    lines = VISIBILITY_FILE.read_text(encoding="utf-8").splitlines()
-    config_seen = False
-    rw_rules: list[tuple[str, str]] = []
-    rd_rules: list[tuple[str, str]] = []
-
-    for line_no, raw in enumerate(lines, start=1):
-        stripped = raw.strip()
-        if not stripped:
-            continue
-        if stripped.startswith("//"):
-            assert not stripped[2:].lstrip().lower().startswith("verilator"), (
-                f"line {line_no} starts a comment with 'verilator', which "
-                "Verilator parses as an inline pragma"
-            )
-            continue
-        if stripped == "`verilator_config":
-            config_seen = True
-            continue
-        assert config_seen, f"rule before `verilator_config on line {line_no}"
-        match = RULE_RE.match(stripped)
-        assert match is not None, f"malformed rule on line {line_no}: {raw}"
-        directive, module, var = match.groups()
-        if directive == "public_flat_rw":
-            assert not rd_rules, (
-                f"public_flat_rw after public_flat_rd on line {line_no}"
-            )
-            rw_rules.append((module, var))
-        else:
-            rd_rules.append((module, var))
-
-    assert config_seen
-    assert ("frost", "i_*") in rw_rules
-    assert ("frost", "o_*") in rd_rules
-    assert len(rw_rules) == len(set(rw_rules)), "duplicate public_flat_rw rule"
-    assert len(rd_rules) == len(set(rd_rules)), "duplicate public_flat_rd rule"
-    overlapping_rules = set(rw_rules).intersection(rd_rules)
-    assert not overlapping_rules, (
-        f"public_flat_rd rules covered by public_flat_rw: {sorted(overlapping_rules)}"
-    )
-    assert rw_rules == sorted(rw_rules), "public_flat_rw rules are unsorted"
-    assert rd_rules == sorted(rd_rules), "public_flat_rd rules are unsorted"
+    common, extra = parse_vlt_blocks(VISIBILITY_FILE.read_text(encoding="utf-8"))
+    assert common and extra, "expected common rules and RVY visibility rules"
+    for block in (common, extra):
+        # Writable rules precede read-only rules within each block.
+        order = [(op == "public_flat_rd", mod, var) for op, mod, var, _ in block]
+        assert order == sorted(order), f"unsorted rules from line {block[0][3]}"
+    assert any(r[:3] == ("public_flat_rw", "frost", "i_*") for r in common)
+    assert any(r[:3] == ("public_flat_rd", "frost", "o_*") for r in common)
+    pairs = [(mod, var) for _, mod, var, _ in common + extra]
+    assert len(pairs) == len(set(pairs)), "duplicate or overlapping visibility rules"
+    rw_rules = [(m, v) for op, m, v, _ in common + extra if op == "public_flat_rw"]
 
     packages = build_rtl_packages()
     driven_packages = {module for module, _ in rw_rules}.intersection(packages)
     assert not driven_packages, f"writable package constants: {driven_packages}"
     known_scopes = {*build_rtl_hierarchy(), *packages}
-    referenced_scopes = {
-        module for module, _ in (*rw_rules, *rd_rules) if "*" not in module
-    }
+    referenced_scopes = {module for module, _ in pairs if "*" not in module}
     missing_scopes = sorted(referenced_scopes - known_scopes)
     assert not missing_scopes, (
         f"unknown modules or packages in visibility file: {missing_scopes}"
@@ -1937,8 +1962,8 @@ def test_visibility_file_well_formed() -> None:
 def test_frost_benches_and_visibility_rules_resolve() -> None:
     """Resolve every path and require rules unless its bench forces full VPI."""
     modules = build_rtl_hierarchy()
-    rules = parse_vlt_rules(VISIBILITY_FILE.read_text(encoding="utf-8"))
-    dead = check_dead_rules(modules, build_rtl_packages(), rules)
+    rules, extra = parse_vlt_blocks(VISIBILITY_FILE.read_text(encoding="utf-8"))
+    dead = check_dead_rules(modules, build_rtl_packages(), rules + extra)
     assert not dead, "dead rules in frost_cocotb_visibility.vlt:\n  " + "\n  ".join(
         dead
     )
@@ -1946,8 +1971,9 @@ def test_frost_benches_and_visibility_rules_resolve() -> None:
     bench_files = discover_frost_bench_files()
     shared_helpers = discover_frost_shared_helpers()
     assert len(bench_files) >= 24, f"unexpectedly few frost bench files: {bench_files}"
+    assert RVY_MONITORS <= set(bench_files)
     unresolved, uncovered = check_bench_paths_against_rules(
-        modules, rules, bench_files, shared_helpers
+        modules, rules, bench_files, shared_helpers, rvy_rules=tuple(extra)
     )
     assert not unresolved, "unresolved DUT paths in frost benches:\n  " + "\n  ".join(
         unresolved
@@ -2028,6 +2054,40 @@ def test_visibility_resolver_detects_missing_and_dead_rules() -> None:
         for item in uncovered
     ), uncovered
 
+    # Moving the missing rule to the guarded block must still fail for
+    # ordinary real programs, even when their capability monitors can see it.
+    moved = without_mtime.replace(
+        "`endif", 'public_flat_rd -module "soc_top" -var "mtime"\n`endif'
+    )
+    common, extra = parse_vlt_blocks(moved)
+    assert any(rule[1:3] == ("soc_top", "mtime") for rule in extra)
+    _, misplaced = check_bench_paths_against_rules(
+        modules, common, bench_files, shared_helpers, rvy_rules=tuple(extra)
+    )
+    assert any("test_real_program.py" in x and "soc_top.mtime" in x for x in misplaced)
+
+    # The tag monitor shares this signal with the ordinary home scoreboard.
+    common, extra = parse_vlt_blocks(vlt_text)
+    shared = next(r for r in common if r[1:3] == ("coherence_home", "decision_engine"))
+    common.remove(shared)
+    _, misplaced = check_bench_paths_against_rules(
+        modules, common, bench_files, shared_helpers, rvy_rules=(*extra, shared)
+    )
+    assert any(
+        "home_order.py" in x and "coherence_home.decision_engine" in x
+        for x in misplaced
+    )
+
+    # Conversely, exposing a capability-only signal in the common list
+    # changes the ordinary model even if the RVY bench still resolves.
+    common, extra = parse_vlt_blocks(vlt_text)
+    leaked = next(r for r in extra if r[1:3] == ("frost_tag_controller", "o_fatal"))
+    extra.remove(leaked)
+    _, misplaced = check_bench_paths_against_rules(
+        modules, [*common, leaked], bench_files, shared_helpers, rvy_rules=tuple(extra)
+    )
+    assert "frost_tag_controller.o_fatal is visible without RVY" in misplaced
+
     # Deleting a rule used via direct attribute chain must also fail and name the path.
     without_reset_seen = "\n".join(
         line
@@ -2043,8 +2103,8 @@ def test_visibility_resolver_detects_missing_and_dead_rules() -> None:
     ), uncovered_chain
 
     # Adding a rule whose variable does not exist in RTL must fail check_dead_rules.
-    with_dead_rule = (
-        vlt_text + '\npublic_flat_rw -module "frost_sram_2rw" -var "memory"\n'
+    with_dead_rule = vlt_text.replace(
+        "`ifdef", 'public_flat_rw -module "frost_sram_2rw" -var "memory"\n`ifdef'
     )
     dead = check_dead_rules(
         modules, build_rtl_packages(), parse_vlt_rules(with_dead_rule)
@@ -2570,10 +2630,15 @@ def test_visibility_resolver_detects_downgraded_write_rules(
     )
 
 
-def test_selective_visibility_makefile_and_thread_flags(tmp_path: Path) -> None:
+def test_selective_visibility_makefile_and_thread_flags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Check visibility and threads for each build mode, and the Verilator 5.052 check."""
     if shutil.which("cocotb-config") is None:
         pytest.skip("cocotb-config is not on PATH")
+    # Give the Makefile enough visible CPUs for a leaked --threads in the
+    # single-threaded modes to be observable even on a one-CPU worker.
+    monkeypatch.setenv("PYTHON_CPU_COUNT", "4")
     full_overrides = (
         "FROST_COVERAGE=1 FROST_COVERAGE_TOGGLE=1",
         "FROST_COVERAGE=1 FROST_COVERAGE_TOGGLE=control",
@@ -2590,14 +2655,6 @@ def test_selective_visibility_makefile_and_thread_flags(tmp_path: Path) -> None:
         "unit_cmd": (
             "cdb_arbiter",
             ("FROST_VERILATOR_THREADS=4", "FROST_RETIRE_TRACE=0"),
-        ),
-        "threaded_capped": (
-            "frost",
-            ("FROST_VERILATOR_THREADS=8", "NUMBER_OF_CPU_CORES=2"),
-        ),
-        "threaded_single": (
-            "frost",
-            ("FROST_VERILATOR_THREADS=4", "NUMBER_OF_CPU_CORES=1"),
         ),
         **{
             f"full:{override}": (
@@ -2619,7 +2676,7 @@ def test_selective_visibility_makefile_and_thread_flags(tmp_path: Path) -> None:
     indexed = [
         (idx, name, spec) for idx, (name, spec) in enumerate(dry_run_specs.items())
     ]
-    workers = _vis_workers(4)
+    workers = bounded_subprocess_workers(4)
     if workers > 1:
         with ThreadPoolExecutor(max_workers=workers) as pool:
             dry_runs = dict(pool.map(_run_spec, indexed))
@@ -2699,12 +2756,6 @@ def test_selective_visibility_makefile_and_thread_flags(tmp_path: Path) -> None:
     assert "+define+FROST_NO_RETIRE_TRACE" not in unit_cmd
     assert "--threads" not in unit_cmd
 
-    threaded_capped = dry_runs["threaded_capped"]
-    assert "--threads 2 -Wno-UNOPTTHREADS" in threaded_capped
-
-    threaded_single = dry_runs["threaded_single"]
-    assert "--threads" not in threaded_single
-
     # A Verilator lacking -fico-change-detect (e.g. 5.045) must fail with one clear sentence.
     old_vlt_dir = tmp_path / "verilator_5045_stub"
     old_vlt_dir.mkdir()
@@ -2777,7 +2828,7 @@ def test_selective_visibility_makefile_and_thread_flags(tmp_path: Path) -> None:
             timeout=30,
         )
 
-    workers = _vis_workers(4)
+    workers = bounded_subprocess_workers(4)
     if workers > 1:
         with ThreadPoolExecutor(max_workers=min(workers, len(bad_args))) as pool:
             bad_results = list(pool.map(_run_bad, enumerate(bad_args)))
@@ -2786,6 +2837,43 @@ def test_selective_visibility_makefile_and_thread_flags(tmp_path: Path) -> None:
     for expected, proc in bad_results:
         assert proc.returncode != 0
         assert expected in proc.stderr
+
+
+@pytest.mark.parametrize(
+    ("requested", "build_limit", "available", "expected"),
+    [
+        (2, 6, 4, 2),  # Requested count wins.
+        (8, 2, 4, 2),  # Build limit wins.
+        (8, 6, 3, 3),  # Process limit wins.
+        (4, 1, 3, 1),
+        (4, 3, 1, 1),
+    ],
+)
+def test_verilator_thread_limits(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    requested: int,
+    build_limit: int,
+    available: int,
+    expected: int,
+) -> None:
+    """Each limit can independently determine the selective build's thread count."""
+    # Only the dry run sees the synthetic process limit. On Python 3.12
+    # make's Python helper uses the actual affinity mask instead.
+    monkeypatch.setenv("PYTHON_CPU_COUNT", str(available))
+    if sys.version_info < (3, 13):
+        expected = min(requested, build_limit, len(os.sched_getaffinity(0)))
+    command = _make_dry_run(
+        tmp_path,
+        "frost",
+        f"FROST_VERILATOR_THREADS={requested}",
+        f"NUMBER_OF_CPU_CORES={build_limit}",
+    )
+    if expected == 1:
+        assert "--threads" not in command
+    else:
+        assert command.count("--threads") == 1
+        assert f"--threads {expected} -Wno-UNOPTTHREADS" in command
 
 
 def test_compiler_choice_changes_only_the_compiler_flags(tmp_path: Path) -> None:
@@ -2819,7 +2907,7 @@ def test_compiler_choice_changes_only_the_compiler_flags(tmp_path: Path) -> None
             ).split(),
         )
 
-    workers = _vis_workers(4)
+    workers = bounded_subprocess_workers(4)
     if workers > 1:
         with ThreadPoolExecutor(max_workers=min(workers, len(cases))) as pool:
             cmds = dict(pool.map(_run_compiler, cases))
@@ -3029,6 +3117,8 @@ def test_ci_workflow_verilator_threads_bounded() -> None:
     jobs = workflow["jobs"]
     single_thread_jobs = (
         "test-pa-width",
+        "test-rvy",
+        "test-rvy-hybrid",
         "test-arch-compliance",
         "test-riscv-tests",
         "test-riscv-benchmarks",

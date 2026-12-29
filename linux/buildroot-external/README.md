@@ -84,10 +84,14 @@ clock and DDR size:
 ./fpga/load_software/load_software.py x3 linux_boot
 ```
 
+The packer selects matrix names from the vector width and effective Zvvm
+switches. Pass `FROST_LINUX_ZVVM=0` to omit the names when preparing a
+Linux boot image for an older vector configuration.
+
 It sets `FPGA_CPU_CLK_FREQ` and `FROST_LINUX_MEM_SIZE` (1 GiB on X3). A
 standalone build derives the clock from `FROST_LINUX_BOARD` (default
 `x3`) and `FROST_LINUX_VECTOR`. VCU118 uses 200 MHz for scalar builds and
-162.5 MHz for vector builds. Standalone images default to 64 MiB of DDR.
+100 MHz for vector builds. Standalone images default to 64 MiB of DDR.
 
 ```bash
 ./scripts/frost.py run make -C sw/apps/linux_boot
@@ -133,6 +137,14 @@ adds the modules to the test initramfs. The [kernel](../README.md#kernel) and
 [module](../README.md#driver-modules) sections of the Linux reference describe
 its commands.
 
+The base `rootfs.cpio` must contain `/usr/bin/frost_stress`. In a layered
+archive, every spelling of that path must name a regular file with the
+`FROST_COUNTERS` marker. A later archive can replace an earlier member.
+
+`make -C sw/apps/linux_boot` rebuilds the composed test initramfs when
+`FROST_NET10G_MODULE` or `FROST_MEMERR_MODULE` is set or cleared, its
+path changes, or the named module's contents change.
+
 CI builds these images and boots them under QEMU. With the NFS and image
 overrides unset, `fpga/linux_boot_soak.py` repeatedly boots the test image on
 X3 and scalar VCU118. The `linux_boot` stage in `hw_regression.py` boots
@@ -144,8 +156,8 @@ Debian from NFS with this tree's OpenSBI. RTL simulation does not boot Linux.
 | --- | --- |
 | `frost_stress` | Boot-time stress of signals, process and memory operations, futexes, and atomics; prints `FROST_USERSPACE_STRESS_PASS` or `FROST_USERSPACE_STRESS_FAIL` |
 | `frost_stress --counters` | Runs a fixed workload in a child process and reports its cycles and instructions (counted through `perf_event_open` from the child's exec to its exit), the elapsed time, and IPC; replaces `perf stat` in this image |
-| `frost_sigprobe` | vDSO signal-return probe |
-| `frost_isa_probe` | Queries the ISA extensions the kernel exposes through the live device tree, `/proc/cpuinfo`, `riscv_hwprobe`, `AT_HWCAP`, and `prctl`, and runs the matching discovery and register-state verification matrix (`FROST_ISA_PROBE` / `FROST_ISA_PROBE_SUMMARY`) |
+| `frost_sigprobe [index]` | vDSO signal-return probe. With no index it runs every variant in order. An index selects one variant by number. |
+| `frost_isa_probe` | Queries the ISA extensions the kernel exposes through the live device tree, `/proc/cpuinfo`, `riscv_hwprobe`, `AT_HWCAP`, and `prctl`, checks that the two device tree ISA properties agree on Zfbfmin, Zvfbfmin and Zvfbfwma and their prerequisites, and runs the matching discovery and register-state verification matrix (`FROST_ISA_PROBE` / `FROST_ISA_PROBE_SUMMARY`) |
 | `frost_supm_probe` | Verifies Supm discovery (`riscv_hwprobe` and `/proc/cpuinfo`), enables user pointer masking through `prctl(PR_SET_TAGGED_ADDR_CTRL)` at PMLEN 7 and 16, exercises tagged loads, tagged stores, and syscall untagging, and verifies `SIGSEGV` faults on tagged loads and stores once tagging is disabled (`FROST_SUPM_PROBE` / `FROST_SUPM_PROBE_PASS`) |
 | `frost_nettest` | Driver loopback test; an optional interface argument selects the NIC. Prints `FROST_NET_LOOPBACK_PASS` or `FROST_NET_LOOPBACK_FAIL <reason>` and leaves the interface down with loopback disabled |
 
@@ -159,6 +171,13 @@ The NFS-root stage drops dentry and inode caches before the test and sets
 before the first counter read, exceeding NFS's default directory attribute
 cache lifetime. The stage checks a root write, sync and removal after
 restoring MTU, flags and IPv6.
+
+With loopback enabled, two consecutive carrier reads must succeed. On a
+five-second timeout the test dumps the NIC link registers and receive
+counters before taking the interface down. It watches carrier for another
+30 seconds and reports the first late rise measured from the original
+wait. A late rise or a diagnostic read error leaves the timeout verdict
+unchanged. The test skips this check while loopback is disabled.
 
 On an NFS root the kernel may send frames of its own while the interface is
 looped back, typically ARP requests for the server about once a second. They

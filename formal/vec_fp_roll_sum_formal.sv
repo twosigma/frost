@@ -18,6 +18,7 @@
 // feedback of the active return, inactive preservation and the group gap.
 // Fixed-service arithmetic supplies an arbitrary rounded result per term.
 module vec_fp_roll_sum_formal #(
+    parameter int unsigned VLEN = 256,
     parameter bit LOCAL_CHECK = 0,
     parameter bit LONG = 0
 ) (
@@ -28,19 +29,25 @@ module vec_fp_roll_sum_formal #(
     input logic [31:0] seed
 );
   logic past = 0;
-  wire rst = !past || (LOCAL_CHECK && reset);
-  logic [11:0] t;
+  wire  rst = !past || (LOCAL_CHECK && reset);
+  localparam int unsigned N = VLEN / 32;
+  localparam int unsigned LongTerms = VLEN / 2;
+  // The first half add launches at 10. Allow three clocks per term,
+  // seven per register crossing and two after the final response.
+  localparam int unsigned LongLast = 10 + 3 * LongTerms + 7 * 7 + 2;
+  localparam int unsigned TimeBits = VLEN == 512 ? 13 : 12;
+  logic [TimeBits-1:0] t;
   logic hole, sixteen;
   logic [31:0] seed_q;
-  wire  [15:0] length = LONG ? 128 : sixteen ? 16 : 9;
-  wire  [11:0] last = LONG ? 2597 : sixteen ? 83 : 55;
+  wire [15:0] length = 16'(LONG ? LongTerms : sixteen ? 2 * N : N + 1);
+  wire [TimeBits-1:0] last = TimeBits'(LONG ? LongLast : 10 + 4 * length + 7 + 2);
   logic ready, idle, we;
-  logic [31:0] be;
+  logic [VLEN/8-1:0] be;
   logic [4:0] dest;
-  logic [255:0] value;
+  logic [VLEN-1:0] value;
   logic [3:0][4:0] rows;
-  logic [3:0][255:0] rf, fabric;
-  wire valid = !rst && (t == 0 || (LONG && t == 2598));
+  logic [3:0][VLEN-1:0] rf, fabric;
+  wire valid = !rst && (t == 0 || (LONG && t == LongLast + 1));
   wire [31:0] insn = {6'd3, !hole, 5'd8, 5'd3, 3'd1, 5'd5, 7'h57};
   always @(posedge clk) begin
     past <= 1;
@@ -49,15 +56,15 @@ module vec_fp_roll_sum_formal #(
       hole <= mask_one && !LONG;
       sixteen <= longer;
       seed_q <= seed;
-    end else if (t < 3000) t <= t + 1;
-    for (int k = 0; k < 8; k++) rf[0][32*k+:32] <= 32'(rows[0]) * 8 + k;
-    rf[1]  <= 256'(seed_q);
+    end else if (t < (VLEN == 512 ? 6000 : 3000)) t <= t + 1;
+    for (int k = 0; k < N; k++) rf[0][32*k+:32] <= 32'(rows[0]) * N + k;
+    rf[1]  <= VLEN'(seed_q);
     rf[2]  <= 0;
-    rf[3]  <= ~(256'd1 << 3);
+    rf[3]  <= ~(VLEN'(1) << 3);
     fabric <= rf;
   end
   vec_fp_exec #(
-      .VLEN(256),
+      .VLEN(VLEN),
       .VRF_REG_DATA(1),
       .REGISTERED_HAZARD(1)
   ) dut (
@@ -86,7 +93,7 @@ module vec_fp_roll_sum_formal #(
       .o_wr_mask()
   );
   wire response = dut.state == 11 && dut.lane_valid;
-  wire fire = LONG ? dut.lane_launch[0] : dut.ordered_launch;
+  wire fire = dut.ordered_launch;
   always @(posedge clk) begin
     if (past) begin
       p_reset : assert (!$past(rst) || (idle && !we && !fire));
@@ -129,11 +136,12 @@ module vec_fp_roll_sum_formal #(
     end
   end
   if (!LOCAL_CHECK) begin : g_terms
-    logic [7:0] launched, returned;
+    logic [$clog2(VLEN)-1:0] launched, returned;
     logic [31:0] acc;
     wire [31:0] feedback = response && (!hole || returned != 3) ? dut.lane_result[31:0] : acc;
-    wire [11:0] launch_date = LONG ? 10 + launched*20 + (launched >> 4)*4 :
-        10 + launched*4 + (launched >> 3)*7;
+    wire [TimeBits-1:0] launch_date = TimeBits'(LONG ?
+        10 + launched * 3 + (launched / (2 * N)) * 7 :
+        10 + launched * 4 + (launched / N) * 7);
     always @(posedge clk) begin
       if (rst) begin
         launched <= 0;
@@ -150,7 +158,7 @@ module vec_fp_roll_sum_formal #(
         assert (returned <= launched && launched - returned <= 1);
         assert (fire == (launched < length && t == launch_date));
         if (fire && !LONG) begin
-          assert (dut.u_ordered_sum.i_a[31:0] == 64 + launched);
+          assert (dut.u_ordered_sum.i_a[31:0] == 8 * N + launched);
           assert (dut.u_ordered_sum.i_acc[31:0] == feedback);
         end
         if (response) assert (dut.active_q == (!hole || returned != 3));
@@ -161,11 +169,11 @@ module vec_fp_roll_sum_formal #(
           if (!LONG) assert (value[31:0] == acc);
         end
         if (LONG) begin
-          c_long : cover (t == 2598 && valid && ready && $past(we));
+          c_long : cover (t == LongLast + 1 && valid && ready && $past(we));
         end else begin
-          c_vl9 : cover (t == 55 && we && !hole);
-          c_vl16 : cover (t == 83 && we && hole);
-          c_boundary : cover (t == 43 && dut.state == 4 && returned == 8);
+          c_vl9 : cover (t == 10 + (N + 1) * 4 + 9 && we && !hole);
+          c_vl16 : cover (t == 10 + 8 * N + 9 && we && hole);
+          c_boundary : cover (t == 11 + 4 * N && dut.state == 4 && returned == N);
         end
       end
     end

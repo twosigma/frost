@@ -19,13 +19,15 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import time
 
 import pytest
 
+import formal_process
 from sby_config import read_source, source as sby_source, stage_proof
 
 ROOT = Path(__file__).resolve().parents[1]
-MUTATION_TIMEOUT_S = 2580
+MUTATION_TIMEOUT_S = 3000
 MUTATIONS = {
     "stolen_credit": (
         "vec_unit.sv",
@@ -62,21 +64,38 @@ MUTATIONS = {
 }
 
 
-def full_mutation_script(script: str) -> str:
-    """Use the concrete cover model, with its reachability restrictions removed."""
-    script = script.replace("admit_cover", "admit_bmc")
-    replacements = {
-        "admit_bmc admit full cover": "admit_bmc admit full bmc",
-        "admit_bmc: depth 110": "admit_bmc: depth 85",
-        " -DVEC_UNIT_ADMIT_COVER": "",
-        "[engines]": "[engines]\nadmit_bmc: smtbmc boolector",
-    }
+def mutation_timeout_s(bug: str) -> int:
+    """Only the retired_flush case runs with three workers."""
+    assert bug in MUTATIONS
+    return MUTATION_TIMEOUT_S if bug == "retired_flush" else 2580
+
+
+def mutation_model(script: str, bug: str) -> str:
+    """Build an 85-frame SMT witness from the queue or concrete model."""
+    # The queue partition admits arbitrary dequeue delays. Two entries
+    # can fill before the next retirement even if both loads could issue.
+    # Use SMT for a named failure and VCD directly from the failing model.
+    if bug == "stolen_credit":
+        script = script.replace("admit_queue_prove", "admit_bmc")
+        replacements = {
+            "admit_bmc admit abstract queue prove": "admit_bmc admit abstract queue bmc",
+            "admit_bmc: depth 1\n": "admit_bmc: depth 85\n",
+            "admit_bmc: abc pdr": "admit_bmc: smtbmc boolector",
+        }
+    else:
+        script = script.replace("admit_cover", "admit_bmc")
+        replacements = {
+            "admit_bmc admit full cover": "admit_bmc admit full bmc",
+            "admit_bmc: depth 110": "admit_bmc: depth 85",
+            " -DVEC_UNIT_ADMIT_COVER": "",
+            "[engines]": "[engines]\nadmit_bmc: smtbmc boolector",
+        }
     for old, new in replacements.items():
         assert script.count(old) == 1, old
         script = script.replace(old, new)
     script, count = re.subn(
         r"^admit_bmc: timeout \d+$",
-        f"admit_bmc: timeout {MUTATION_TIMEOUT_S}",
+        f"admit_bmc: timeout {mutation_timeout_s(bug)}",
         script,
         flags=re.MULTILINE,
     )
@@ -84,21 +103,31 @@ def full_mutation_script(script: str) -> str:
     return script
 
 
-def test_mutation_uses_full_admission_model() -> None:
-    """Negative witnesses cannot inherit a positive proof's assumed lemmas."""
+@pytest.mark.parametrize("bug", sorted(MUTATIONS))
+def test_mutation_uses_admission_model(bug: str) -> None:
+    """The queue proof and concrete traces check credit without assuming it."""
     path = ROOT / "formal/vec_unit_prepare.sby"
-    config = read_source(path, full_mutation_script(path.read_text())).task("admit_bmc")
+    script = mutation_model(path.read_text(), bug)
+    config = read_source(path, script).task("admit_bmc")
+    assert config.options["timeout"] == str(mutation_timeout_s(bug))
     assert config.options["mode"] == "bmc"
     assert config.options["depth"] == "85"
     assert tuple(map(tuple, config.engines)) == (("smtbmc", "boolector"),)
     commands = [" ".join(command.args) for command in config.parsed(path.parent)]
-    assert not any(
-        command.startswith(("connect ", "delete ", "chformal ")) for command in commands
-    )
     defines = " ".join(commands)
-    for flag in ("CONTRACT", "ABSTRACT", "QUEUE", "OWNER", "COVER"):
-        assert f"-DVEC_UNIT_ADMIT_{flag}" not in defines
+    assert "FROST_VEC_EARLY_LOAD" not in defines
     assert "select -assert-count 14 t:$check r:FLAVOR=assert %i" in commands
+    assert "chformal -assert2assume" not in defines
+    if bug == "stolen_credit":
+        queue = sby_source(path).task("admit_queue_prove")
+        assert config.commands(path.parent) == queue.commands(path.parent)
+    else:
+        assert not any(
+            command.startswith(("connect ", "delete ", "chformal "))
+            for command in commands
+        )
+        for flag in ("CONTRACT", "ABSTRACT", "QUEUE", "OWNER", "COVER"):
+            assert f"-DVEC_UNIT_ADMIT_{flag}" not in defines
 
 
 def test_admission_dependency_graph() -> None:
@@ -130,7 +159,7 @@ def test_admission_dependency_graph() -> None:
     }
     expected = {
         "admit_metadata_prove": (set(), 5),
-        "admit_shape_prove": (metadata, 1),
+        "admit_shape_prove": (metadata, 9),
         "admit_queue_prove": (set(), 14),
         "admit_owner_prove": (queue, 17),
         "admit_cover": (set(), 14),
@@ -152,6 +181,14 @@ def test_admission_dependency_graph() -> None:
             if cmd[:2] == ("select", "-assert-count") and "r:FLAVOR=assert" in cmd
         ]
         assert counts[-1] == count, task
+        if task == "admit_shape_prove":
+            assert cfg.options["depth"] == "2"
+            assert tuple(map(tuple, cfg.engines)) == (("smtbmc", "boolector"),)
+            assert any(
+                cmd[:3] == ("chformal", "-assert", "-remove")
+                and cmd[-4:] == ("c:*p_head_shape", "%d", "c:*p_decode_*", "%d")
+                for cmd in commands
+            )
         substitutions[task] = [
             cmd for cmd in commands if cmd[0] in ("connect", "delete")
         ]
@@ -234,9 +271,9 @@ def test_admission_rejects_planted_bug(tmp_path: Path, bug: str) -> None:
     """Each defect must violate ownership with a named assertion and witness."""
     if shutil.which("sby") is None:
         pytest.skip("SymbiYosys is unavailable")
+    deadline = time.monotonic() + mutation_timeout_s(bug)
     proof = stage_proof(ROOT / "formal/vec_unit_prepare.sby", ROOT, tmp_path)
-    script = proof.read_text(encoding="utf-8")
-    script = full_mutation_script(script)
+    script = mutation_model(proof.read_text(encoding="utf-8"), bug)
     proof.write_text(script, encoding="utf-8")
     filename, old, new, properties = MUTATIONS[bug]
     source = tmp_path / "hw/rtl/cpu_and_mem/cpu/vector" / filename
@@ -244,26 +281,44 @@ def test_admission_rejects_planted_bug(tmp_path: Path, bug: str) -> None:
     assert original.count(old) == 1, bug
     original = original.replace(old, new)
     source.write_text(original, encoding="utf-8")
-    # A stalled memory service exposes these three ownership defects without
+    # A stalled memory service exposes the ownership defects without
     # unrelated retries. Positive proofs retain arbitrary responses and cancels.
     witness = (
         "assume (i_rst == !f_admit_past);\n"
         "    assume (!f_reply && !f_partial && !f_config && i_lc_req_ready);\n"
         f"    assume (f_same_reg_in == 1'b{int(bug != 'retired_flush')});"
     )
+    if bug == "stolen_credit":
+        # Stall the queue partition's free dequeue until both entries
+        # are occupied and a third command seeks the same credit.
+        witness += "\n    assume (!f_admit_dequeue && !f_flush);"
     harness = tmp_path / "hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv"
     original = harness.read_text(encoding="utf-8")
     assert original.count("assume (i_rst == !f_admit_past);") == 1
     original = original.replace("assume (i_rst == !f_admit_past);", witness)
     harness.write_text(original, encoding="utf-8")
+    if bug == "stale_clear":
+        # Alternate loads and stores at one address. The store conflicts
+        # with the outstanding load even when early loads are enabled.
+        # Match both the concrete port drivers and the DUT assumptions.
+        for path, prefix in (
+            (tmp_path / "formal/vec_unit_admit_formal.sv", "dut."),
+            (harness, ""),
+        ):
+            text = path.read_text(encoding="utf-8")
+            kind = f"{prefix}f_alloc_count[1]"
+            address = f"64'h80000100 + (64'({prefix}f_retired_count) << 5)"
+            assert text.count(kind) == 2 and text.count(address) == 1, path
+            text = text.replace(kind, f"{prefix}f_alloc_count[0]")
+            path.write_text(text.replace(address, "64'h80000100"), encoding="utf-8")
     logfile = tmp_path / "mutation.log"
     with logfile.open("w", encoding="utf-8") as log:
-        result = subprocess.run(
+        result = formal_process.run(
             ["sby", "-f", proof.name, "admit_bmc"],
             cwd=proof.parent,
             stdout=log,
             stderr=subprocess.STDOUT,
-            timeout=MUTATION_TIMEOUT_S,
+            timeout=deadline - time.monotonic(),
             check=False,
         )
     with logfile.open(encoding="utf-8") as log:

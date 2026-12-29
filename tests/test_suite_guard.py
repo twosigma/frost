@@ -184,7 +184,7 @@ def test_pinned_union(tmp_path: Path) -> None:
         for c in suite_guard.inventory(suite)
         if c.outcome != "EXCLUDED"
     ]
-    assert len(expected) == 717 + 396 + 26 + 189 + 193 + 170
+    assert len(expected) == 747 + 426 + 44 + 189 + 193 + 170
     rows = []
     for case in expected:
         if case.suite == suite_guard.ISA:
@@ -313,6 +313,145 @@ def test_paged_fp_rejects_early_exit(
     assert result.status == "FAIL"
 
 
+@pytest.mark.parametrize("begin", [0x18000, 0x80001000])
+def test_zcmop_linked_signature(tmp_path: Path, begin: int) -> None:
+    """Require the right opcode, link map, seven RV64 values and both bounds."""
+    arch = test_arch_compliance
+    assert "Zcmop" in arch.SUPPORTED_EXTENSIONS
+    listing = tmp_path / "sw.S"
+    symbols = {f"inst_{i}": 0x400 + 12 * i for i in range(7)}
+    symbols.update(
+        begin_signature=begin, signature_x1_1=begin + 8, end_signature=begin + 80
+    )
+    for n in range(1, 16, 2):
+        name = f"c.mop.{n}-01.S"
+        path = arch.SUITE_ROOT / "rv64i_m/Zcmop/src" / name
+        assert arch.get_reference_path(path).name == "target_reference.py"
+        body = "".join(
+            f" {0x402 + 12 * i:x}: {0x6001 + 128 * n:04x} c.mop.{n}\n" for i in range(7)
+        )
+        listing.write_text(body)
+        words = arch.target_reference.zcmop_signature(name, symbols, listing)
+        guard = ["e7d4b281", "6f5ca309"]
+        zero = "00000000"
+        assert words == guard + [f"{begin + 8:08x}", zero] * 7 + guard + [zero, zero]
+        for i in range(len(words)):
+            broken = words.copy()
+            broken[i] = f"{int(words[i], 16) ^ 1:08x}"
+            assert not arch.compare_signatures(broken, words)[0]
+        for key in ("signature_x1_1", "end_signature"):
+            with pytest.raises(ValueError, match="layout"):
+                arch.target_reference.zcmop_signature(
+                    name, {**symbols, key: symbols[key] + 8}, listing
+                )
+        listing.write_text(body.replace(f"{0x6001 + 128 * n:04x}", "0001", 1))
+        with pytest.raises(ValueError, match="seven C.MOP"):
+            arch.target_reference.zcmop_signature(name, symbols, listing)
+
+
+@pytest.mark.parametrize(("mode", "ecall"), [("S", 9), ("U", 8)])
+def test_svade_permissions(tmp_path: Path, mode: str, ecall: int) -> None:
+    """A clear D bit denies the store only. A clear A bit denies all three."""
+    oracle = test_arch_compliance.target_reference
+    code = tmp_path / "sw.S"
+    code.write_text(
+        "".join(
+            f"{pc:x}: {op} insn\n"
+            for base in range(0x500, 0x5C0, 16)
+            for pc, op in zip(
+                range(base, base + 16, 4),
+                ("00c7aa23", "0147a703", "000780e7", "00000073"),
+                strict=True,
+            )
+        )
+    )
+    symbols = {
+        "main": 0x500,
+        "root_pt": 0x80001000,
+        "rvtest_slvl2_pg_tbl": 0x80002000,
+        "rvtest_slvl1_pg_tbl": 0x80003000,
+        "rvtest_data_1": 0x80000404,
+        "machine_trap": 0x5C0,
+        "signature_x13_1": 8,
+        "mtrap_sigptr": 520,
+        "trap_log": 1040,
+    }
+    words = oracle.vm_signature(f"vm_A_and_D_{mode}_mode.S", symbols, code)
+    # Failed stores leave memory intact. Failed loads leave a4 intact.
+    loaded = [0xFFFFFFFFBEEFCAF2, 32, 32, 32, 32, 96, 96, 96, 96, 160, 160, 160]
+    values = [
+        int("".join(reversed(words[i : i + 2])), 16) for i in range(0, len(words), 2)
+    ]
+    assert values[4:28:2] == loaded
+    user = 16 if mode == "U" else 0
+    assert values[65:89:2] == [0x80001028] * 4 + [0x80002000] * 4 + [0x80003000] * 4
+    assert (
+        values[66:90:2] == [0x20000000 + user + bits for bits in (79, 207, 143, 15)] * 3
+    )
+    log = values[130:]
+    assert (
+        log[::4]
+        == [15, ecall, ecall, 15, 13, 12, ecall, 15, 13, 12, ecall] * 3 + [0] * 31
+    )
+    assert log[:8] == [15, 0x500, 0x140000418, 0, ecall, 0x50C, 0, 0x514]
+    assert log[20:24] == [12, 0x140000404, 0x140000404, 0x52C]
+
+    # The same opcode counts can hide a load before the tested store.
+    code.write_text(code.read_text().replace("500:", "506:"))
+    with pytest.raises(ValueError, match="access sequence"):
+        oracle.vm_signature(f"vm_A_and_D_{mode}_mode.S", symbols, code)
+
+
+@pytest.mark.parametrize(
+    ("case", "address", "pattern"),
+    [
+        ("misaligned", 0x80200000, "superpage"),
+        ("reserved_svnapot", 0x80001000, "NAPOT"),
+    ],
+)
+def test_sv39_rejects_wrong_leaf_layout(
+    tmp_path: Path, case: str, address: int, pattern: str
+) -> None:
+    """An aligned superpage or the wrong NAPOT span invalidates the stimulus."""
+    listing = tmp_path / "sw.S"
+    listing.write_text("")
+    with pytest.raises(ValueError, match=pattern):
+        test_arch_compliance.target_reference.vm_signature(
+            f"vm_{case}_S_mode.S", {"rvtest_data_1": address}, listing
+        )
+
+
+def test_sv39_installed_pte_values() -> None:
+    """Missing N, G, RSW or low PPN bits can leave all trap records unchanged."""
+    entries = test_arch_compliance.target_reference.expected_page_entries
+    symbols = {
+        "root_pt": 0x80001000,
+        "rvtest_slvl2_pg_tbl": 0x80002000,
+        "rvtest_slvl1_pg_tbl": 0x80003000,
+        "rvtest_data_1": 0x80010000,
+    }
+    assert entries("reserved_svnapot", False, symbols) == [
+        0x80003000,
+        0x80000000200060CF,
+    ]
+    assert entries("misaligned", True, symbols) == [
+        0x80001028,
+        0x200040DF,
+        0x80002000,
+        0x200040DF,
+    ]
+    assert entries("res_global_pte", False, symbols)[1::2] == [
+        0x200000EF,
+        0x200000EF,
+        0x200040EF,
+    ]
+    assert entries("reserved_rsw_pte", True, symbols)[-5::2] == [
+        0x200041DF,
+        0x200042DF,
+        0x200043DF,
+    ]
+
+
 def test_vm_trap_and_fli_signatures(tmp_path: Path) -> None:
     """Pin a complete fault sequence independently of the oracle implementation."""
     arch = test_arch_compliance
@@ -322,6 +461,10 @@ def test_vm_trap_and_fli_signatures(tmp_path: Path) -> None:
     )
     syms = {
         "main": 0x80000450,
+        "root_pt": 0x80001000,
+        "rvtest_slvl2_pg_tbl": 0x80002000,
+        "rvtest_slvl1_pg_tbl": 0x80003000,
+        "rvtest_data_1": 0x80000404,
         "machine_trap": 0x80000540,
         "signature_x13_1": 8,
         "mtrap_sigptr": 520,

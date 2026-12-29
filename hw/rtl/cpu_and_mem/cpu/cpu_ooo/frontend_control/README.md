@@ -39,11 +39,13 @@ remaining parameters have module defaults `WIDTH = 32`, `SHADOW_WIDTH = 1`,
 `SPLIT_SHADOW_STALL = 0`, and `STALL_LATE_COPIES = 1`
 (`decoded_bundle_queue.sv`); `cpu_ooo.sv` overrides all four
 (`WIDTH = 2 * $bits(decoded_packet)`,
-`SHADOW_WIDTH = 2 * $bits(producer_ctrl) + $bits(producer_vlc) + 3`, plus 5
+`SHADOW_WIDTH = 2 * $bits(producer_ctrl) + $bits(producer_vlc) + 4`, plus 5
 with `MOV_LOAD_STEER`,
 `SPLIT_SHADOW_STALL = 1`, and
-`STALL_LATE_COPIES = riscv_pkg::FetchPaHoldCopies`). A nonzero depth must be a power of two of at least 2. Depth 0 removes the
-queue: ID feeds dispatch directly, dispatch back-pressure stalls the front
+`STALL_LATE_COPIES = riscv_pkg::FetchPaHoldCopies`). A nonzero depth must be
+a power of two of at least 2.
+The vector unit needs the queue. In a scalar build, depth 0 removes it.
+ID then feeds dispatch directly. Dispatch back-pressure stalls the front
 end, and ID replays its held bundle when the stall clears. One exception
 applies in that mode: if an unrelated stall already held ID when a CSR
 dispatched, ID still holds that CSR, so `ooo_pipeline_control` releases it
@@ -58,6 +60,12 @@ case.
 | Dispatch | Pops a whole bundle when slot 1 allocates its ROB entry (`rob_alloc_req.alloc_valid`); slot 2, if present, fires in the same cycle |
 | Flush | Any pipeline flush (trap, xRET, FENCE-class, or misprediction recovery, early or at commit) empties the queue, as does reset |
 
+The head packet register has a separate nonempty bit for each group of up
+to 64 bits. An empty queue or a pop enables every group. The load data
+comes from the second row when there are at least two rows and from ID
+otherwise. The 1,588-bit packet uses 25 groups. The final group has 52
+bits. All copies load the same next occupancy on the same edge.
+
 ID's output register can hold one bundle for several cycles while an
 unrelated front-end stall keeps ID from advancing. A consumed bit records that
 the queue has already accepted that bundle, so it is never enqueued twice; the
@@ -71,6 +79,15 @@ cycle it dispatches, so renaming always sees every older instruction. After a
 CSR dispatches, dispatch takes nothing more from the queue until the CSR has
 committed and any register result is written back, because a CSR's CDB broadcast
 carries only its write operand.
+
+The decoded queue also registers the branch pairing veto. ID computes it
+from the two packets for each outcome of the late stall decision. A stored
+bundle uses its own veto. Empty bypass uses the veto of the next ID
+registers, including on hold, reset and flush. Dispatch checks the result
+against the corresponding branch class, predicted direction, link write
+and slot-2 serializing fields. Resource checks and recovery stay in
+dispatch. Before the optional address index, the shadow contains 176 bits
+without RVY and 178 with RVY. Each of the two operation codes gains one bit.
 
 The queue takes every bundle with a real instruction in either slot. It also
 reports any queued unpredicted JALR (`o_indirect_pending`), except reserved
@@ -89,7 +106,9 @@ match with ID and the queue head, including the advancing and held outcomes
 on empty bypass. Both outcomes clear the bit on reset, even when ID stalls,
 because the queue's output shadow has no reset of its own.
 [Dispatch](../../tomasulo/dispatch/README.md#source-operands)
-uses it to select the copy's pre-rename operand.
+uses it to select the copy's pre-rename operand in integer pointer mode.
+In capability pointer mode, the LD waits for the untagged integer result of
+the ADDI. The source's capability cannot authorize that load.
 
 `cpu_ooo`'s `MOV_LOAD_STEER` parameter (on by default, off with RVY) also matches
 `add rd,x0,rs`, the form `c.mv` expands to, ahead of an integer LD on `rd`,
@@ -98,7 +117,7 @@ shadow bits then carry slot 2's rs1 read index: `rs` for such a pair, otherwise
 the instruction's own rs1. The register files, both RAT lookups, the
 commit-bypass compares and dispatch's intra-bundle check read this index. The
 instruction words keep their original fields. The index bits sit at the end of
-each late-stall group (44, 89, 134, 178 and 179 of 180), so every other bit
+each late-stall group (44, 45, 90, 135 and 180 of 181), so every other bit
 keeps the stall copy it uses without them.
 
 The move and a steered LD read `rs` through different register-file read ports.
@@ -161,8 +180,10 @@ an initial reset; covers reach a full pop, a valid-output flush and a restart
 exception class.
 The `decoded_bundle_queue_split_stall` and
 `decoded_bundle_queue_split_stall_depth2` targets also drive the separate
-advance/hold values, early and late stall terms, and flush override, with
-three late-stall copies distributed across eleven shadow bits.
+advance/hold values, early and late stall terms, and flush override. The
+depth-four test uses a 1,588-bit packet with four late-stall copies across
+181 shadow bits. The depth-two test uses a 32-bit packet with three copies
+across eleven shadow bits.
 
 See the [test runner](../../../../../../tests/README.md) for commands and the
 [formal guide](../../../../../../formal/README.md) for proof scope and assumptions.

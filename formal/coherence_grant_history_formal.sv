@@ -554,7 +554,8 @@ module coherence_grant_history_formal #(
           address <= Pair + 32'((reads_sent_q - 1) * 32) + 32'(watch_word * 8);
           reads_sent_q <= reads_sent_q + 1'b1;
         end
-        if (cluster.hart.active && cluster.hart.phase_q == 3 &&
+        // An isolated load miss sends its request from LookupWait.
+        if (cluster.hart.active && (cluster.hart.phase_q == 3 || cluster.hart.direct_get) &&
             cluster.hart.operation_q == 0 && |cluster.hart.ep_accept &&
             cluster.hart.acquisition.addr[31:5] == (Pair + 32) >> 5)
           upper_requested_q <= 1;

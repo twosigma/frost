@@ -15,6 +15,7 @@
 
 """Drive the passive AXI monitors directly, one simulator process per trace."""
 
+import os
 from pathlib import Path
 import re
 import shutil
@@ -617,8 +618,16 @@ class Simulator(NamedTuple):
 
 
 @pytest.fixture(scope="module")
+def monitor_cache(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Keep compiler objects private to this run of the monitor tests."""
+    return tmp_path_factory.mktemp("monitor_cache")
+
+
+@pytest.fixture(scope="module")
 def simulator(
-    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
+    request: pytest.FixtureRequest,
+    tmp_path_factory: pytest.TempPathFactory,
+    monitor_cache: Path,
 ) -> Simulator:
     """Compile each monitor configuration once for all its traces."""
     suite: Suite = request.param
@@ -627,7 +636,9 @@ def simulator(
     module = suite.module
     directory = tmp_path_factory.mktemp(module)
     source = (RTL / f"{module}.sv").read_text()
+    support_sources = []
     if module == "axi_register_slice":
+        support_sources.append(str(RTL / "axi_channel_register.sv"))
         # Deliberately introduce external combinational feedthrough in
         # the disposable source only. Exercise the real pin observer.
         original = "assign o_s_awready = aw_ready_q;"
@@ -639,6 +650,7 @@ def simulator(
     (directory / "tb.sv").write_text(
         bench(module, source, suite.cases, suite.exclusive)
     )
+    env = None
     if suite.four_state:
         build = ["iverilog", "-g2012", "-s", "tb", "-o", "sim"]
         command = ["vvp", "sim"]
@@ -655,9 +667,19 @@ def simulator(
             "tb",
         ]
         command = ["obj_dir/Vtb"]
+        if "OBJCACHE" not in os.environ and shutil.which("ccache"):
+            # The generated monitors differ but use the same Verilator runtime.
+            # Preprocess each translation unit so local headers count on every build.
+            build.extend(["-MAKEFLAGS", "OBJCACHE=ccache"])
+            env = {
+                **os.environ,
+                "CCACHE_DIR": str(monitor_cache),
+                "CCACHE_NODIRECT": "1",
+            }
     subprocess.run(
-        [*build, "dut.sv", "tb.sv"],
+        [*build, *support_sources, "dut.sv", "tb.sv"],
         cwd=directory,
+        env=env,
         check=True,
         stdout=subprocess.DEVNULL,
     )

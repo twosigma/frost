@@ -32,8 +32,9 @@ opt -fast -keepdc
 setundef -anyseq
 opt_clean -purge
 select -assert-none t:$check r:FLAVOR=assume %i
-select -assert-count 142 t:$check r:FLAVOR=assert %i
+select -assert-count 143 t:$check r:FLAVOR=assert %i
 select -assert-count 17 t:$check r:FLAVOR=assert %i c:*p_sc_* %d
+select -assert-count 1 t:$check r:FLAVOR=assert %i c:*p_sc_store_reuse %i
 select -assert-count 12 t:$check r:FLAVOR=assert %i c:*p_slot_* %i
 select -assert-count 2 t:$check r:FLAVOR=assert %i c:*p_gen_sc_grantm_no_wb* %i
 select -assert-count 2 t:$check r:FLAVOR=assert %i c:*p_gen_engine_put_* %i

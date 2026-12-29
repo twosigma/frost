@@ -345,9 +345,8 @@ class _ExpectedCboInval:
 
 
 # Regression floor preserving the delayed-store requirement (>=80 RUN steps).
-# Each delayed-store chain in cbo_pending_stores.S uses five dependent
-# divu / 3 steps starting from 2^64 - 1 (21+21+20+20+19 = 101 RUN steps cold,
-# and 80 even if the first divide hit the single-entry memo cache).
+# Seven dependent DIVUs by 3 from 2^64 - 1 take 16+16+15+15+15+14+14
+# RUN steps, or 89 if the first divide hits the single-entry memo cache.
 _MIN_DELAY_RECURRENCE_STEPS = 80
 
 _EXPECTED_CBO_INVAL_CASES = (
@@ -381,7 +380,7 @@ def _divu_recurrence_steps(
     divisor: int | None,
     memo_key: tuple[int, int] | None = None,
 ) -> tuple[int, bool]:
-    """Return (radix-8 RUN steps, writes_memo) for unsigned DIVU in divider.sv.
+    """Return (radix-16 RUN steps, writes_memo) for unsigned DIVU in divider.sv.
 
     Unknown operands, division by zero, dividend < divisor, divisor == 1,
     dividend == divisor, single-entry memo hits, and power-of-two divisors take
@@ -403,7 +402,7 @@ def _divu_recurrence_steps(
         return 0, True
     lz_a = 64 - dividend.bit_length()
     lz_b = 64 - divisor.bit_length()
-    return ((lz_b - lz_a) // 3) + 1, True
+    return ((lz_b - lz_a) // 4) + 1, True
 
 
 def _analyze_cbo_pending_stores(insns: list[_TraceInsn]) -> list[_CboInvalEvent]:
@@ -1353,14 +1352,14 @@ def test_cbo_pending_stores_guard_rejects_short_divu_delay(mode: str) -> None:
     """Removing or shortening 5f#0's divu chain via any divider fast path or memo must fail."""
     lines = _cbo_trace_lines()
     first_divu = _find_section_line(lines, "# 5f. U-mode ", "0x022fdfb3")
-    for k in range(5):
+    for k in range(7):
         assert lines[first_divu + k].lstrip().startswith(".4byte 0x022fdfb3")
     mutated = list(lines)
     if mode == "nops":
-        for k in range(5):
+        for k in range(7):
             mutated[first_divu + k] = ".4byte 0x00000013 # nop"
     elif mode == "smaller_dividend_fast_exit":
-        for k in range(5):
+        for k in range(7):
             mutated[first_divu + k] = ".4byte 0x02205fb3 # divu x31, x0, x2 (0 < 3)"
     elif mode == "leading_zero_skip":
         mutated.insert(
@@ -1373,13 +1372,13 @@ def test_cbo_pending_stores_guard_rejects_short_divu_delay(mode: str) -> None:
         # Power-of-two divisor triggers 3-cycle ALIGN exit (0 RUN).
         mutated.insert(first_divu, ".4byte 0x00400113 # addi x2, x0, 4")
     else:
-        # Restoring x31 = -1 before each divide causes steps 2..5 to hit the
-        # single-entry memo cache (only 21 RUN steps total, below the 80 floor).
+        # Restoring x31 = -1 before each divide causes steps 2..7 to hit the
+        # single-entry memo cache (only 16 RUN steps total, below the 80 floor).
         repeated: list[str] = []
-        for _ in range(5):
+        for _ in range(7):
             repeated.append(".4byte 0xfff00f93 # addi x31, x0, -1")
             repeated.append(".4byte 0x022fdfb3 # divu x31, x31, x2")
-        mutated[first_divu : first_divu + 5] = repeated
+        mutated[first_divu : first_divu + 7] = repeated
     with pytest.raises(
         AssertionError, match=r"case 5f#0.*without a delayed same-line store"
     ):
@@ -1479,9 +1478,9 @@ def test_unordered_pte_load_engine_control(
 
     def serve(side: int) -> None:
         try:
-            listeners[side].settimeout(10)
+            listeners[side].settimeout(testrig.DII_TEST_TIMEOUT_S)
             with listeners[side].accept()[0] as peer:
-                peer.settimeout(10)
+                peer.settimeout(testrig.DII_TEST_TIMEOUT_S)
                 reader = wire.PacketReader(peer)
                 records: list[bytes] = []
                 while True:
@@ -1549,7 +1548,9 @@ def test_unordered_pte_load_engine_control(
         threading.Thread(target=serve, args=(side,), daemon=True) for side in (0, 1)
     ]
     monitors = [
-        testrig.TraceMonitor(name, listener.getsockname()[1], 10)
+        testrig.TraceMonitor(
+            name, listener.getsockname()[1], testrig.DII_TEST_TIMEOUT_S
+        )
         for name, listener in zip(("Sail", "FROST"), listeners, strict=True)
     ]
     for worker in workers:
@@ -1573,7 +1574,7 @@ def test_unordered_pte_load_engine_control(
             cwd=tmp_path,
             capture_output=True,
             text=True,
-            timeout=20,
+            timeout=testrig.DII_TEST_TIMEOUT_S,
             check=False,
         )
     finally:
@@ -1581,7 +1582,7 @@ def test_unordered_pte_load_engine_control(
             monitor.close()
         for listener, worker in zip(listeners, workers, strict=True):
             listener.close()
-            worker.join(timeout=10)
+            worker.join(timeout=testrig.DII_TEST_TIMEOUT_S)
     assert not errors
     assert all(not monitor.errors for monitor in monitors)
     assert (result.returncode == 0) == expect_pass, result.stdout + result.stderr

@@ -1,0 +1,16 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_release_two512_cover]": {
+    "memory_peak_bytes": 590209024,
+    "memory_source": "local-vector-ordered-double",
+    "observations": [
+      {
+        "seconds": 58.145,
+        "source": "local-vec-fp-lane-choice",
+        "memory_peak_bytes": 554790912,
+        "memory_source": "local-vec-fp-lane-choice"
+      }
+    ],
+    "seconds": 68.407,
+    "source": "local-vector-ordered-double"
+  }
+}

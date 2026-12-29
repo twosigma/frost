@@ -21,11 +21,12 @@ import shutil
 import subprocess
 
 import pytest
+import formal_process
 from sby_config import stage_proof
 
 ROOT = Path(__file__).resolve().parents[1]
 QUEUE_MUTATION_TIMEOUT_S = 360
-DROPPED_MASK_TIMEOUT_S = 1320
+DROPPED_MASK_TIMEOUT_S = 600
 MUTATION_TIMEOUTS_S = {
     "test_queue_overlap_rejects_planted_bug": QUEUE_MUTATION_TIMEOUT_S,
     "test_vec_fp_mem_overlap_rejects_dropped_fp_read_mask": DROPPED_MASK_TIMEOUT_S,
@@ -114,7 +115,7 @@ def test_queue_overlap_rejects_planted_bug(tmp_path: Path, bug: str) -> None:
     rtl.write_text(text.replace(before, after), encoding="utf-8")
     logfile = tmp_path / "mutation.log"
     with logfile.open("w", encoding="utf-8") as log:
-        result = subprocess.run(
+        result = formal_process.run(
             ["sby", "-f", proof.name, "queue_bmc"],
             cwd=proof.parent,
             stdout=log,
@@ -146,13 +147,19 @@ def test_vec_fp_mem_overlap_rejects_dropped_fp_read_mask(tmp_path: Path) -> None
     # cannot represent all undefined memory bits in this composition.
     config = proof.read_text(encoding="utf-8")
     assert config.count("\nbmc: abc bmc3") == 1
-    assert config.count("\nbmc: timeout 1800") == 1
     count = "~queue: select -assert-count 10 t:$check r:FLAVOR=assert %i"
     assert config.count(count) == 1
-    config = config.replace("\nbmc: abc bmc3", "\nbmc: smtbmc boolector")
-    config = config.replace(
-        "\nbmc: timeout 1800", f"\nbmc: timeout {DROPPED_MASK_TIMEOUT_S}"
+    config = config.replace("\nbmc: abc bmc3", "\nbmc: smtbmc --nopresat boolector")
+    # Keep every transition from reset. The mutation needs a witness, so
+    # start the assertion queries once a conflicting load can write back.
+    # Match this task alone. The queue check has a separate time limit.
+    config, replaced = re.subn(
+        r"^bmc: timeout [0-9]+$",
+        f"bmc: timeout {DROPPED_MASK_TIMEOUT_S}\nbmc: skip 17",
+        config,
+        flags=re.MULTILINE,
     )
+    assert replaced == 1
     config = config.replace(
         count,
         "~queue: select -assert-count 9 t:$check r:FLAVOR=assert %i",
@@ -162,7 +169,20 @@ def test_vec_fp_mem_overlap_rejects_dropped_fp_read_mask(tmp_path: Path) -> None
     harness = tmp_path / "formal/vec_fp_mem_overlap_formal.sv"
     text = harness.read_text(encoding="utf-8")
     old_assume = "assume (eng_rd_mask == fp_rw_mask);"
-    new_assume = "assume (eng_rd_mask == 32'd0);"
+    # Hold a reader of v8 open and offer loads of v8 on a ready line
+    # client. A reply is valid for a pending ID. Leave the ID, issue
+    # times and the actual write symbolic.
+    # This schedule applies only to the mutant in the temporary tree.
+    new_assume = """assume (eng_rd_mask == 32'd0);
+    assume (!f_finish && !f_write && !f_reserve && !f_flags_valid);
+    assume (i_lc_req_ready && f_lc_reply);
+    if (cpush_valid_q) begin
+      assume (cpush_vd_q == 5'd9 && push_vs1 == 5'd10 && push_vs2 == 5'd8);
+    end
+    if (desc_launch_valid) begin
+      assume (!desc_launch_is_store && !desc_launch_stride2);
+      assume (desc_launch_vd_vs3 == 5'd8 && desc_launch_page_offset == 12'h100);
+    end"""
     assert text.count(old_assume) == 1
     assert text.count(EXPORT_ASSERT) == 1
     text = text.replace(old_assume, new_assume).replace(EXPORT_ASSERT, "")
@@ -170,7 +190,7 @@ def test_vec_fp_mem_overlap_rejects_dropped_fp_read_mask(tmp_path: Path) -> None
 
     logfile = tmp_path / "mutation.log"
     with logfile.open("w", encoding="utf-8") as log:
-        result = subprocess.run(
+        result = formal_process.run(
             ["sby", "-f", proof.name, "bmc"],
             cwd=proof.parent,
             stdout=log,

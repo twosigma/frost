@@ -16,12 +16,12 @@
 
 /*
  * Translated strided, indexed and segment vector loads and stores, whose
- * element runs reuse the instruction's earlier page translations.
+ * element runs can share page translations across instructions.
  *
  * The page-reuse cases run under MPRV with MPP = S on an Sv39 map and check each
  * loaded element and each stored byte through scalar accesses:
  *   1. One, two and three pages, a page per element, every index width, and
- *      two-field segments, for loads and stores.
+ *      a fifth fill with a held page, for loads and stores and two-field segments.
  *   2. A 2 MiB leaf: each 4 KiB page of it has its own frame.
  *   3. An invalid PTE made valid by a store, with no fence: the faulting
  *      element is retried from vstart and succeeds.
@@ -35,7 +35,7 @@
  *      has the same 27-bit page number; a noncanonical first page with that
  *      number page-faults too.
  * It then times warm same-page forms at e32, m1 and VLMAX, translated and bare,
- * five back-to-back instructions per measurement. The real-program observer
+ * five back-to-back instructions sharing a context. The real-program observer
  * checks the page walks and the complete set of 16 BENCH lines.
  * At VLEN 256 it also runs masked fault-only-first, strided, indexed, whole-
  * register and mask loads at the canonical boundary in S mode, with traps in M.
@@ -428,9 +428,10 @@ static void test_patterns(void)
             idx[i] = 0x30u + 4u * i + 4096u * (i % 3u);
         indexed_case("three pages vluxei", "three pages vsuxei", VA_BASE, idx, n, width);
     }
-    /* Element 2's first page replaces the entry its second page uses. */
+    /* Two split loads or stores fill all four slots. Element 2's first page
+     * replaces the entry that supplied the copy for its second page. */
     idx[0] = 0x1FFEu;
-    idx[1] = 0x2010u;
+    idx[1] = 0x3FFEu;
     idx[2] = 0x0FFEu;
     idx[3] = 0x1FF0u;
     indexed_case("evicted copy vluxei32", "evicted copy vsuxei32", VA_BASE, idx, 4, 4);

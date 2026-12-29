@@ -18,16 +18,21 @@ from __future__ import annotations
 
 import configparser
 import json
+import math
+import os
 import re
 import subprocess
 import sys
+from collections import Counter
 from collections.abc import Iterator
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml  # type: ignore[import-untyped]
 
+import ci_formal
 import ci_startup_plan
 from ci_landing_guard import HOST_TESTS
 from ci_matrix import workflow_jobs
@@ -97,35 +102,79 @@ def test_shorter_simulation_matrices_leave_room_for_long_jobs_on_main() -> None:
             )
             slots += 2
             continue
+        complete_campaign = (
+            r"inputs\.campaign == 'complete' && 9 \|\| " if name == "test-rvv" else ""
+        )
         match = re.fullmatch(
-            r"\$\{\{ github\.event_name == 'push' && ([1-9]\d*) \|\| 256 \}\}", limit
+            r"\$\{\{ github\.event_name == 'push' && ([1-9]\d*) \|\| "
+            + complete_campaign
+            + r"256 \}\}",
+            limit,
         )
         assert match, (name, limit)
         slots += int(match[1])
     assert slots < RUNNER_LIMIT
 
 
-def test_formal_shards_are_listed_longest_first_by_hosted_duration() -> None:
-    """List formal shards by decreasing hosted duration estimate."""
+# Each planner input holds the solo and concurrent costs, peak bytes and node ID.
+FormalTasks = dict[str, tuple[Decimal, Decimal, int | None, str]]
+
+
+@pytest.fixture(scope="module")
+def formal_tasks_by_shard() -> dict[str, FormalTasks]:
+    """Select the recorded costs once for dispatch estimates and worker replay."""
+    from _pytest.mark.expression import Expression
+
+    budget = ci_formal.FORMAL_MEMORY_BUDGET_BYTES
+    records = ci_formal.load_formal_budgets()["measurements"]
+    by_shard = {}
+    for shard in workflow_jobs()["test-formal"]["strategy"]["matrix"]["include"]:
+        name, workers = shard["shard"], shard["workers"]
+        expression = Expression.compile(shard["pytest_filter"])
+        tasks: FormalTasks = {}
+        for node, record in records.items():
+            if not expression.evaluate(
+                lambda word, /, **kw: not kw and word.casefold() in node.casefold()
+            ):
+                continue
+            peak = ci_formal.recorded_memory_peak_bytes(record)
+            serial = Decimal(str(record["seconds"]))
+            parallel = serial
+            if (
+                peak is not None
+                and peak <= budget
+                and record.get("parallel_workers", 1) < workers
+            ):
+                parallel *= ci_formal.PARALLEL_CONTENTION_FACTOR[workers]
+            tasks[node] = (serial, parallel, peak, node)
+        assert tasks, name
+        by_shard[name] = tasks
+    return by_shard
+
+
+def test_formal_shards_are_listed_longest_first_by_hosted_duration(
+    formal_tasks_by_shard: dict[str, FormalTasks],
+) -> None:
+    """Round each plan up before breaking ties by stable memory index."""
     shards = workflow_jobs()["test-formal"]["strategy"]["matrix"]["include"]
     hosted = json.loads(HOSTED_SECONDS_FILE.read_text())
-    names = [shard["shard"] for shard in shards]
-    missing = [name for name in names if name not in hosted["formal"]]
-    assert not missing, (
-        "add these shards to tests/fixtures/ci_hosted_job_seconds.json "
-        f"(an estimate goes under 'estimated' as well): {missing}"
-    )
-    assert set(hosted["formal"]) == set(names)
-    assert set(hosted["estimated"]) <= set(names)
-    assert len(names) == len(set(names))
-    assert all(
-        type(hosted["formal"][name]) is int and hosted["formal"][name] > 0
-        for name in names
-    )
-    seconds = [hosted["formal"][name] for name in names]
-    assert seconds == sorted(seconds, reverse=True), [
-        (name, second) for name, second in zip(names, seconds, strict=True)
-    ]
+    assert len(formal_tasks_by_shard) == len(shards)
+    assert hosted["formal"].keys() == formal_tasks_by_shard.keys()
+    assert hosted["estimated"].keys() == formal_tasks_by_shard.keys()
+    order = []
+    for shard in shards:
+        name = shard["shard"]
+        plan = ci_formal.SETUP_SECONDS + ci_formal.memory_parallel_plan_seconds(
+            list(formal_tasks_by_shard[name].values()),
+            shard["workers"],
+            ci_formal.FORMAL_MEMORY_BUDGET_BYTES,
+        )
+        seconds = hosted["formal"][name]
+        assert type(seconds) is int and seconds == math.ceil(plan), name
+        total = re.search(r"totals ([0-9.]+) s\.$", hosted["estimated"][name])
+        assert total and Decimal(total[1]) == plan, name
+        order.append((-seconds, shard["memory_index"]))
+    assert order == sorted(order)
 
 
 def test_reordering_keeps_artifacts_attached_to_their_shards() -> None:
@@ -137,6 +186,7 @@ def test_reordering_keeps_artifacts_attached_to_their_shards() -> None:
     rows = formal["strategy"]["matrix"]["include"]
     indices = {row["shard"]: row["memory_index"] for row in rows}
     assert len(set(indices.values())) == len(rows)
+    assert not {41, 44, 48, 56, 59, 68}.intersection(indices.values())
     assert indices["Coherence L1D 1"] == 0
     assert indices["Other tasks"] == 33
     assert indices["Coherence L1D serial 1"] == 34
@@ -195,6 +245,8 @@ def test_reordering_keeps_artifacts_attached_to_their_shards() -> None:
     assert active_by_index[160] == "ddr/Real Programs (Memory and cache benchmarks)"
     assert active_by_index[161] == "bram/Real Programs (CoreMark-PRO / long)"
     assert active_by_index[162] == "ddr/Real Programs (CoreMark-PRO / long)"
+    assert active_by_index[163] == "bram/Real Programs (Vector programs, BF16)"
+    assert active_by_index[164] == "ddr/Real Programs (Vector programs, BF16)"
 
 
 @pytest.mark.parametrize("toggle", [False, True])
@@ -216,7 +268,9 @@ def test_physical_map_units_use_the_budgeted_bram_jobs(toggle: bool) -> None:
     assert owners == expected
 
 
-def test_parallel_formal_jobs_follow_their_memory_plan() -> None:
+def test_parallel_formal_jobs_follow_their_memory_plan(
+    formal_tasks_by_shard: dict[str, FormalTasks],
+) -> None:
     """Replay every parallel job through the worker's own queue.
 
     The planner behind the job budgets and the queue the workers share are
@@ -224,36 +278,35 @@ def test_parallel_formal_jobs_follow_their_memory_plan() -> None:
     time, overlapping tasks must fit the memory budget, and a task above the
     budget must run alone.
     """
-    from decimal import Decimal
-
-    from _pytest.mark.expression import Expression
-
-    import ci_formal
     import ci_parallel
     from ci_parallel_worker import select_next_task
 
     budget = ci_formal.FORMAL_MEMORY_BUDGET_BYTES
-    records = ci_formal.load_formal_budgets()["measurements"]
     estimates = ci_parallel._formal_duration_estimates()
-    peaks: dict[str, int | None] = {**ci_parallel._formal_memory_peaks()}
+    worker_peaks = ci_parallel._formal_memory_peaks()
+    peaks: dict[str, int | None] = {**worker_peaks}
     shards = workflow_jobs()["test-formal"]["strategy"]["matrix"]["include"]
     parallel = [shard for shard in shards if shard["workers"] > 1]
-    assert parallel
+    assert Counter(row["workers"] for row in shards) == {1: 11, 2: 60, 3: 7}
+    assert {
+        row["memory_index"]: (row["shard"], row["timeout_minutes"])
+        for row in parallel
+        if row["workers"] == 3
+    } == {
+        7: ("Coherence L1D 8", 330),
+        8: ("Coherence L1D 9", 330),
+        24: ("Load and store queues 1", 360),
+        60: ("Coherence system serial 11", 360),
+        64: ("Coherence system serial 15", 360),
+        65: ("Coherence system serial 16", 360),
+        72: ("Core and vector serial 6", 360),
+    }
     for shard in parallel:
         name, workers = shard["shard"], shard["workers"]
-        expression = Expression.compile(shard["pytest_filter"])
-        tasks = {}
-        for node, record in records.items():
-            if not expression.evaluate(
-                lambda word, /, **kw: not kw and word.casefold() in node.casefold()
-            ):
-                continue
-            peak = peaks[node]
-            assert peak is not None, (name, node)
-            serial = Decimal(str(record["seconds"]))
-            alone = peak > budget or record.get("parallel_workers", 1) >= workers
-            factor = 1 if alone else ci_formal.PARALLEL_CONTENTION_FACTOR[workers]
-            tasks[node] = (serial, serial * factor, peak, node)
+        tasks = formal_tasks_by_shard[name]
+        if workers == 3:
+            largest = sorted((worker_peaks[node] for node in tasks), reverse=True)
+            assert len(largest) >= 3 and sum(largest[:3]) < budget, name
         pending = ci_parallel._order_longest_first(list(tasks), estimates)
         running: dict[str, dict[str, Any]] = {}
         now = Decimal(0)
@@ -264,9 +317,10 @@ def test_parallel_formal_jobs_follow_their_memory_plan() -> None:
                     break
                 assert index is not None
                 serial, slowed, peak, node = tasks[pending.pop(index)]
+                assert peak is not None and peaks[node] == peak, (name, node)
                 # With nothing left that fits beside it, a task runs alone.
                 alone = not running and all(
-                    peak + tasks[other][2] > budget for other in pending
+                    peak + worker_peaks[other] > budget for other in pending
                 )
                 running[node] = {
                     "memory_bytes": peak,
@@ -482,6 +536,101 @@ def _plans(
 def _fixture() -> dict[str, Any]:
     fixture: dict[str, Any] = json.loads(STARTUP_FLOOR_FILE.read_text())
     return fixture
+
+
+def test_startup_job_drops_stale_scratch_and_restores_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reusing a job's temporary directory and caller must be safe."""
+    import ci_sim_plan
+    import random_start_sweep
+
+    monkeypatch.setattr(ci_sim_plan, "registry_tests", lambda _row: ["nic_loopback"])
+    monkeypatch.setenv("FROST_STARTUP_SEEDS", "11")
+    row: dict[str, Any] = {"shard": {"workers": 1}}
+    plan_path = tmp_path / "startup_sweep/plan.json"
+    plan_path.parent.mkdir()
+    plan_path.write_text('{"count": 1}')
+    assert ci_startup_plan.plan_job(row, {}, tmp_path, monkeypatch) == {
+        "nic_loopback": 0
+    }
+    assert not plan_path.exists()
+
+    module_file = random_start_sweep.__file__
+    settings = {"FROST_STARTUP_SWEEP": "1", "FROST_STARTUP_SEEDS": "7"}
+    expected = {"nic_loopback": 7}
+    assert ci_startup_plan.plan_job(row, settings, tmp_path, monkeypatch) == expected
+    assert os.environ["FROST_STARTUP_SEEDS"] == "11"
+    assert random_start_sweep.__file__ == module_file
+    plan_path.write_text('{"count": 1}')
+    assert ci_startup_plan.plan_job(row, settings, tmp_path, monkeypatch) == expected
+    assert not plan_path.exists()
+
+
+def test_startup_job_cache_accounts_for_control_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reserving one more control costs a seed even on a repeated job."""
+    import ci_sim_plan
+    import random_start_sweep
+
+    monkeypatch.setattr(ci_sim_plan, "registry_tests", lambda _row: ["nic_loopback"])
+    row: dict[str, Any] = {"shard": {"workers": 1}}
+    settings = {"FROST_STARTUP_SWEEP": "1", "FROST_COVERAGE": "0"}
+    first = ci_startup_plan.plan_job(row, settings, tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        random_start_sweep, "CONTROL_STARTS", random_start_sweep.CONTROL_STARTS + 1
+    )
+    second = ci_startup_plan.plan_job(row, settings, tmp_path, monkeypatch)
+    assert first == {"nic_loopback": 69}
+    assert second == {"nic_loopback": 68}
+
+
+@pytest.mark.parametrize("value", ["", "false", "2"])
+def test_startup_job_excludes_nonrunning_models_from_shared_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    """A disabled model must leave every startup sample to the active model."""
+    from dataclasses import replace
+
+    import ci_sim_plan
+    from test_run_cocotb import TEST_REGISTRY
+
+    names = ["nic_loopback", "ddr_reset_distribution"]
+    monkeypatch.setattr(ci_sim_plan, "registry_tests", lambda _row: names)
+    config = TEST_REGISTRY[names[1]]
+    monkeypatch.setitem(
+        TEST_REGISTRY,
+        names[1],
+        replace(config, extra_env=(*config.extra_env, ("FROST_STARTUP_SWEEP", value))),
+    )
+    row: dict[str, Any] = {"shard": {"workers": 1}}
+    settings = {"FROST_STARTUP_SWEEP": "1", "FROST_COVERAGE": "0"}
+    assert ci_startup_plan.plan_job(row, settings, tmp_path, monkeypatch) == {
+        "nic_loopback": 69,
+        "ddr_reset_distribution": 0,
+    }
+
+
+def test_startup_job_cache_accounts_for_waveform_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Waveforms add Cocotb startup controls to this native-only job."""
+    import ci_sim_plan
+
+    program = "cbo_zero_bench"
+    monkeypatch.setattr(ci_sim_plan, "registry_tests", lambda _row: [program])
+    row: dict[str, Any] = {"shard": {"workers": 1}}
+    settings = {
+        "FROST_STARTUP_SWEEP": "1",
+        "FROST_COVERAGE": "0",
+        "FROST_NATIVE_BENCHMARKS": "1",
+    }
+    monkeypatch.setenv("WAVES", "0")
+    native = ci_startup_plan.plan_job(row, settings, tmp_path, monkeypatch)
+    monkeypatch.setenv("WAVES", "1")
+    with_waves = ci_startup_plan.plan_job(row, settings, tmp_path, monkeypatch)
+    assert 0 < with_waves[program] < native[program]
 
 
 def test_no_job_plans_fewer_startup_samples_than_its_programs_had(
@@ -709,11 +858,16 @@ def pytest_paths(command: str) -> Iterator[list[str]]:
         words = [word.strip("'\"") for word in line.split()]
         for start in (i for i, word in enumerate(words) if word == "pytest"):
             paths = [Path(word.partition("::")[0]) for word in words[start + 1 :]]
-            yield [str(path) for path in paths if path.parts[:1] == ("tests",)]
+            yield [
+                str(path)
+                for path in paths
+                if path.parts[:1] == ("tests",)
+                or path.parts[:3] == ("fpga", "ooc", "tests")
+            ]
 
 
 def test_jobs_name_their_test_files() -> None:
-    """Only the host test job collects a directory.
+    """Only the host test job collects directories.
 
     A file that a push marked [no-rtl] may change can then add a test to that
     job alone, whatever it imports.
@@ -725,7 +879,7 @@ def test_jobs_name_their_test_files() -> None:
                 for paths in pytest_paths(step.get("run", "")):
                     commands += 1
                     if name == "test-python":
-                        assert paths == ["tests"]
+                        assert paths == ["tests", "fpga/ooc/tests"]
                         continue
                     assert paths, (path.name, name)
                     assert all(Path(p).suffix == ".py" for p in paths), (name, paths)
@@ -749,6 +903,72 @@ def test_host_tests_have_no_mark_of_another_job() -> None:
     assert result.returncode == pytest.ExitCode.NO_TESTS_COLLECTED, result.stdout
     # The host test job runs all of them.
     assert re.search(r"no tests collected \((\d{3,}) deselected\)", result.stdout)
+
+
+@pytest.mark.parametrize(
+    ("workflow", "job"),
+    [
+        ("ci", "build-sim-models"),
+        ("ci", "build-sim-models-secondary"),
+        ("multi-config-sweep", "build-sim-models-sweep"),
+    ],
+)
+def test_model_hit_precedes_every_image_transfer(workflow: str, job: str) -> None:
+    """Only a published batch bypasses all transfers. Cancellation cannot upload."""
+    plan = yaml.safe_load((ROOT / f".github/workflows/{workflow}.yml").read_text())[
+        "jobs"
+    ][job]
+    assert plan["timeout-minutes"] == 90
+    steps = plan["steps"]
+    assert steps[0]["uses"].startswith("actions/checkout@")
+    tier_zero = job == "build-sim-models"
+    if tier_zero:
+        assert "ci_sim_reuse.py prune" in steps[1]["run"]
+    keys, restore, check, *fallback, upload = steps[2 if tier_zero else 1 :]
+    assert [s["id"] for s in (keys, restore, check)] == [
+        "model-cache-key",
+        "model-cache",
+        "allhit",
+    ]
+    assert (
+        check["run"]
+        == "python3 tests/ci_sim_models.py restore-allhit sim-model-cache sim-model-export"
+    )
+    assert check["env"]["CACHE_HITS"] == "${{ toJSON(steps.model-cache.outputs) }}"
+    assert check["env"]["IMAGE_ID"] == "${{ needs.build-docker.outputs.image_id }}"
+    assert (
+        check["env"]["IMAGE_COMPILER_ENV"]
+        == "${{ needs.build-docker.outputs.compiler_env }}"
+    )
+    assert (
+        "vars.FROST_SKIP_IMAGE_ON_ALLHIT" in check["env"]["FROST_SKIP_IMAGE_ON_ALLHIT"]
+    )
+    assert [s["name"] for s in fallback] == [
+        *([] if tier_zero else ["Download Docker image"]),
+        "Load Docker image",
+        "Build or restore in the run's image",
+        "Save Verilator model cache",
+    ]
+    assert fallback[0]["timeout-minutes"] == (30 if tier_zero else 12)
+    # A nonzero probe exit leaves outcome=failure even when continue-on-error
+    # lets the job proceed. Ignore a stale ready=true in that case.
+    assert check["if"] == "steps.model-cache.outcome == 'success'"
+    for step in steps:
+        optional = step in (restore, check, fallback[-1])
+        assert step.get("continue-on-error", False) is optional
+    guard = (
+        "${{ !cancelled() && success() && "
+        "!(steps.allhit.outcome == 'success' && steps.allhit.outputs.ready == 'true') }}"
+    )
+    assert all(step["if"] == guard for step in fallback)
+    build = fallback[-2]["run"]
+    assert "sim-model-cache/outputs.env" not in build
+    assert '"$hits_json" sim-model-step/outputs.env' in build
+    assert 'cat sim-model-step/outputs.env >> "$GITHUB_OUTPUT"' in build
+    assert upload["uses"].startswith("actions/upload-artifact@")
+    assert upload["if"] == "${{ !cancelled() && success() }}"
+    assert upload["with"]["path"] == "sim-model-export/"
+    assert upload["with"]["if-no-files-found"] == "error"
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 # FPGA Board Support
 
 The supported boards are Alveo X3522PV (X3) and VCU118. Both have 256 KiB
-BRAM and 128 KiB L1D. X3 has a 16 KiB L1I and a 2 MiB URAM L2 and exposes
+BRAM and 128 KiB L1D. X3 has a 64 KiB L1I and a 2 MiB URAM L2 and exposes
 1 GiB of DDR4; VCU118 has a 32 KiB L1I and a 4 MiB URAM L2 and exposes 2 GiB
 of DDR4. Both L2s are
 four-way with 64-byte lines. X3 has 10GBASE-R Ethernet; VCU118 has a 1 Gb/s
@@ -12,13 +12,19 @@ into OpenSBI and U-Boot. See the
 [FPGA guide](../fpga/README.md) for X3 usage
 and the [VCU118 guide](vcu118/README.md) for its board integration and usage.
 
+The X3 instruction cache has four ways, 512 sets and 32-byte lines.
+It selects the set with bits 13 through 5 of the translated address, so
+two virtual addresses for one physical line use the same set. The deeper
+banks fit in the same block RAMs as the 16 KiB default. The loader sets
+`L1I_TEST_BYTES=65536` for X3 unless the environment overrides it.
+
 The X3 has eight L1D read slots and eight L1D request endpoints, so up to
 seven load misses and one store or LR acquisition are in flight to the L2 at
 once, and eight load queue entries. Its L2 coherence home has eight fills
 with three demand seats each. A demand fill uses one seat for its initiating
-request; a prefetch fill starts with all three seats free. The home has two
-writeback slots and a stream prefetcher that reads ahead of the hart's data
-and instruction miss streams.
+request. A prefetch fill starts with all three seats free. The home has four
+writeback slots and a stream prefetcher that reads ahead of the hart's
+data and instruction miss streams.
 
 ## Architecture Overview
 
@@ -37,7 +43,7 @@ and instruction miss streams.
 | `x3/constr/x3_cdc.tcl` | Linked NIC clock checks, DDR reset checks and JTAG FIFO bounds |
 | `../fpga/build/nic_recovery.tcl` | Per-launch checks for both boards and reset recovery constraints for out-of-context MACs |
 | `../fpga/build/ddr_isolation.tcl` | Common hardware DDR mask, sampler and reset distribution checks on both boards |
-| `x3/constr/cpu_clock_boundary.tcl` | Debug transport clock/CDC and optional CPU clock-boundary constraints, applied after synthesis |
+| `x3/constr/cpu_clock_boundary.tcl` | Debug transport clock/CDC and optional CPU clock-boundary constraints, applied after synthesis. The Tcl tests reject missing or duplicate sources and destinations in both cancellation directions. |
 
 `x3/x3_frost.f` lists the board RTL. The Vivado flow generates the loader,
 DDR, and transceiver IP from `fpga/build/build_step.tcl`, `x3_ddr_bd.tcl`, and
@@ -143,17 +149,19 @@ channel still runs. Load software with the matching clock. The
 `PERF_COUNTERS` generic includes the profiling counters (`--perf-counters`).
 The X3 build includes the vector unit (`VECTOR`, at a `VLEN` of 256 bits) by
 default, and `./fpga/build/build.py x3 --no-vector` leaves it out (see the
-[FPGA guide](../fpga/README.md#vector-unit)). So does the VCU118 build, but
-with `--no-rvy` only when `--vector` is given (see the
-[VCU118 guide](vcu118/README.md)); the loader and regression runner have
-matching `--vector` options. `vec_state_test` runs on both boards. The
-loader uses the recorded VCU118 vector width when available and requires
-an explicit `--vlen` to match it. Use `--vec-advertise` or
-`--no-vec-advertise` to override the advertisement state for this test.
+[FPGA guide](../fpga/README.md#vector-unit)). So does the VCU118 build, while
+with `--no-rvy` VCU118 leaves it off by default and offers an opt-in 256-bit
+vector build (`./fpga/build/build.py vcu118 --no-rvy --vector`, see the
+[VCU118 guide](vcu118/README.md)) with matching `--vector` options in the
+loader and regression runner. `vec_state_test` runs on both boards. The
+loader uses the recorded VCU118 vector width when available. If you pass
+`--vlen`, it must match that width. Use `--vec-advertise` or
+`--no-vec-advertise` to set whether `vec_state_test` expects `misa.V` to be
+set.
 
-On X3, Linux `reboot` requests SYSRESET and re-enters the retained DDR images;
-they can be stale or hang in OpenSBI, so reload them for a fresh boot.
-`poweroff` halts with power still applied.
+On X3, Linux `reboot` returns to the BRAM boot shim. Reload BRAM and DDR when
+the shim requests both images. The [Linux guide](../linux/README.md#memory-map)
+describes the reset behavior.
 
 ## JTAG-based software loading
 
@@ -178,15 +186,23 @@ The BRAM window is 512 KiB, and the low BRAM is its lower half. A write to the
 upper half, or to any higher address that the 32-bit BRAM master can send, never
 reaches memory. Any write puts the CPU in reset, whatever its address and byte
 enables. Only the release key, written to `0x7FFFC` with all four byte enables,
-ends that reset, once its response has been accepted. Any later write keeps the
-CPU in reset or puts it back there, until the key is written again. The reset
-has no timeout, and a board reset does not end it. So a load that stalls, fails
-or is interrupted after the first command and before the release key leaves the
-CPU and its debug module in reset until this or a later load sends the release
-key, or the FPGA is configured again. A load that fails before the first write
-leaves the running program alone, and an error after the key, while the session
-closes, does not put the CPU back in reset. Configuration starts without this
-reset, so the image built into the FPGA runs without a loader.
+ends that reset once the loader accepts the key's OKAY response and two
+following CPU/4 edges complete with no new write offered. An error response
+keeps the hold active. Any later write keeps the CPU in reset or puts it back
+there until the key is written again. The reset has no
+timeout, and a board reset does not end it. A board reset that reaches the
+release logic before the second following CPU/4 edge also clears the pending
+release, so the CPU remains in reset until a fresh release key is sent. If the
+reset arrives together with that edge, the release can still complete, and the
+loaded image starts after the board reset.
+
+A load that stalls, fails or is interrupted after the first command but before
+release completes leaves the CPU and its debug module in reset until a
+successful release or a new FPGA configuration. Restart the entire load if
+reset interrupted an image write. A load that fails before the first write
+leaves the running program alone. A session-close error after release leaves
+the CPU running. Configuration starts without this reset, so the image
+built into the FPGA runs without a loader.
 
 The loader and the FPGA image must agree on this protocol. An FPGA image without
 the command word releases the CPU 2^27 CPU/4 cycles after the last BRAM write,
@@ -216,11 +232,17 @@ for 1,024 CPU clocks in a row. While the DDR accepts nothing, the load waits.
 Each image load needs a new handover. After it, one write passes at a time.
 
 The synchronized board reset clears a 16-bit startup timer and holds the
-BRAM programming port in reset. It also blocks the port's write strobes
-without a clock edge, so a write interrupted by a clock stop cannot reach the
-BRAM when the clocks return. The CPU waits for the startup timer and the
-image load, and `frost` synchronizes reset into both clock domains. The timer
-counts CPU/4 edges, so reset cannot end while the clocks are stopped. The
+BRAM programming port in reset. It also blocks unsampled write strobes from
+the programming port without a clock edge, so an unsampled write interrupted
+by a clock stop cannot reach the BRAM when the clocks return. If the
+programming port already sampled a strobe on a CPU/4 edge before the stop
+(for example, an early-strobe write interrupted before AXI acceptance), the
+data copy has already been written and the instruction stage's latched write
+still completes on the first returning CPU/4 edge while the image-load hold
+remains asserted. After a board reset during a load, start the load again.
+The CPU waits for the startup timer and the image load, and `frost`
+synchronizes reset into both clock domains. The timer counts CPU/4 edges, so
+reset cannot end while the clocks are stopped. The
 [SoC](../hw/rtl/soc_top/README.md) needs its clocks to run through reset.
 
 The DDR master writes memory directly, past the caches. In an RVY build it
@@ -269,7 +291,8 @@ To support another Xilinx FPGA board:
    port to it, and pass `ENABLE_CACHED_TIER=1` and `USE_BEHAVIORAL_DDR=0`.
    Hold the CPU in reset until DDR calibration (`mem_ok`) and, if the memory
    has ECC, until the region has been written. The cached tier includes a
-   configurable UltraRAM L2 (`L2_CACHE_BYTES`, 2 MiB by default), so the FPGA
+   configurable instruction cache (`L1I_CACHE_BYTES`, 16 KiB by default)
+   and a configurable UltraRAM L2 (`L2_CACHE_BYTES`, 2 MiB by default), so the FPGA
    needs enough UltraRAM for its selected capacity. A BRAM-only board
    leaves the cached tier off and needs no DDR block design.
 5. Write a constraint file with the board's pin assignments, including the
@@ -304,7 +327,8 @@ To support another Xilinx FPGA board:
 9. Calibrate the board's CoreMark-PRO `hardware_iterations` in
    `sw/apps/software_registry.py`, and set `hardware_timeout_minimums` if
    setup takes longer than the board's default timeout. Optionally record
-   score gates in `BASELINE_SCORES` in `fpga/hw_regression.py`.
+   the total score for the board and CPU clock in `BASELINE_SCORES`
+   in `fpga/hw_regression.py`.
 10. Add the board to this README.
 
 Before the first build, check that:

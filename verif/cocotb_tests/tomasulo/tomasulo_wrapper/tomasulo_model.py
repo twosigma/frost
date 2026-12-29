@@ -55,6 +55,7 @@ class TomasuloModel:
     def __init__(self) -> None:
         """Initialize composed ROB + RAT + 4 RS model."""
         self.rob = ReorderBufferModel()
+        self._rob_entry_epoch = 0
         self.rat = RATModel()
 
         self.int_rs = RSModel(depth=RS_DEPTHS[RS_INT])
@@ -82,6 +83,7 @@ class TomasuloModel:
     def reset(self) -> None:
         """Reset all sub-models."""
         self.rob.reset()
+        self._rob_entry_epoch = 0
         self.rat.reset()
         for rs in self._all_rs():
             rs.reset()
@@ -103,7 +105,7 @@ class TomasuloModel:
         ras_tos: int = 0,
         ras_valid_count: int = 0,
     ) -> int | None:
-        """Allocate a ROB entry, rename its destination, and save a checkpoint if asked.
+        """Allocate a ROB entry, optionally checkpoint, then rename the destination.
 
         Returns the allocated ROB tag, or None if ROB is full.
         """
@@ -111,16 +113,24 @@ class TomasuloModel:
         if tag is None:
             return None
 
-        if req.dest_valid:
-            self.rat.rename(req.dest_rf, req.dest_reg, tag)
-
+        # Save before rename. The jump's own link and its allocation
+        # epoch are separate from the older producers in the snapshot.
         if checkpoint_save:
             avail, cp_id = self.rat.checkpoint_available()
             if avail:
-                self.rat.checkpoint_save(cp_id, tag, ras_tos, ras_valid_count)
+                self.rat.checkpoint_save(
+                    cp_id,
+                    tag,
+                    ras_tos,
+                    ras_valid_count,
+                    rob_entry_epoch=self._rob_entry_epoch,
+                    link_reg=req.dest_reg if req.dest_valid and not req.dest_rf else 0,
+                )
                 self.rob.set_checkpoint(tag, cp_id)
-                return tag
 
+        self._rob_entry_epoch ^= 1 << tag
+        if req.dest_valid:
+            self.rat.rename(req.dest_rf, req.dest_reg, tag)
         return tag
 
     def try_commit(self) -> dict | None:
@@ -226,11 +236,17 @@ class TomasuloModel:
         self.rob.branch_update(update)
 
     def misprediction_recovery(self, checkpoint_id: int, flush_tag: int) -> None:
-        """Partial flush of ROB + all RS, restore RAT checkpoint."""
+        """Restore the surviving branch's checkpoint and discard younger work."""
+        valid = sum(int(e.valid) << i for i, e in enumerate(self.rob.entries))
+        self.rat.checkpoint_restore(
+            checkpoint_id,
+            rob_entry_valid=valid,
+            rob_entry_epoch=self._rob_entry_epoch,
+            rob_head_tag=self.rob.head_idx,
+        )
         self.rob.flush_partial(flush_tag)
         for rs in self._all_rs():
             rs.partial_flush(flush_tag, self.rob.head_idx)
-        self.rat.checkpoint_restore(checkpoint_id)
 
     def flush_all(self) -> None:
         """Full flush of all modules."""

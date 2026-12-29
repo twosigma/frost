@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Score DMA copies from the AXI4-Lite command down to individual AXI bytes."""
+"""Score DMA copies and fills from the AXI4-Lite command down to individual AXI bytes."""
 
 from random import Random
 from typing import Any
@@ -192,7 +192,7 @@ class _Memory:
 
 @cocotb.test(timeout_time=1, timeout_unit="ms")
 async def dma_axi_transfers(dut: Any) -> None:
-    """Check both transfer modes and aborts at every R position and both B types."""
+    """Check copies, fills and errors on both AXI transaction sizes."""
     rng = Random(0xD4A)
     regs = AxilMaster(dut, "reg_axil")
     regs.idle()
@@ -275,6 +275,54 @@ async def dma_axi_transfers(dut: Any) -> None:
             assert dut.o_irq.value
             assert await regs.read(0) == (10 if fault == "none" else 12), fault
             assert await regs.read(32) >> 32 == count
+            await program(4, 1)
+            assert not dut.o_irq.value and await regs.read(0) == 0
+
+        # One fill needs both masks in a single line. The other touches
+        # just one byte at each end and wraps the pattern in the middle.
+        for first, length, status_offset in ((27, 3, 20), (31, 34, 68)):
+            ram = _Memory(dut, burst, rng)
+            pattern = 0xFFFF_FFFE
+            for reg, value in (
+                (12, DST + first),
+                (16, length),
+                (20, 15 if burst else 7),
+                (24, pattern),
+                (28, DST + status_offset),
+                (32, VALUE),
+            ):
+                await program(reg, value)
+            active = True
+            await program(0, 1)
+            # Stall both channels while programming the next command.
+            await ram.start(False)
+            await program(16, 0)
+            await program(20, 0)
+            await program(24, 1)
+            await program(28, STATUS)
+            assert await regs.read(0) == 1
+
+            image = ram.mem.copy()
+            fill = {}
+            for i in range(first, first + length):
+                word = pattern + i // 4 - first // 4
+                fill[DST + i] = (word >> (8 * (i % 4))) & 0xFF
+            lines = sorted({addr & ~31 for addr in fill})
+            for n, line in enumerate(lines):
+                expected = {a: v for a, v in fill.items() if line <= a < line + 32}
+                await ram.write(line, expected, 2, bool(n % 2), False)
+            # A distinct status write shares the last data line.
+            status = dict(enumerate(VALUE.to_bytes(4, "little"), DST + status_offset))
+            await ram.write(lines[-1], status, 3, True, False)
+            image.update(fill)
+            image.update(status)
+            assert ram.mem == image
+            await FallingEdge(dut.i_clk)
+            ram.drive(dut)
+            active = False
+            await ClockCycles(dut.i_clk, 12)
+            assert dut.o_irq.value and await regs.read(0) == 10
+            assert await regs.read(32) >> 32 == len(lines)
             await program(4, 1)
             assert not dut.o_irq.value and await regs.read(0) == 0
     monitor.cancel()

@@ -1,0 +1,16 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fp_release_two256_prove]": {
+    "memory_peak_bytes": 300195840,
+    "memory_source": "local-vec-fp-lane-choice",
+    "observations": [
+      {
+        "seconds": 14.726,
+        "source": "local-vec-fp-lane-choice",
+        "memory_peak_bytes": 300195840,
+        "memory_source": "local-vec-fp-lane-choice"
+      }
+    ],
+    "seconds": 15.167,
+    "source": "local-vector-ordered-double"
+  }
+}

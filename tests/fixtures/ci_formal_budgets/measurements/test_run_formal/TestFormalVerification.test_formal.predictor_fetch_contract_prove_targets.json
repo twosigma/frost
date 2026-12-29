@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[predictor_fetch_contract_prove_targets]": {
-    "seconds": 24.82,
-    "source": "recorded-merged-fetch-cache",
+    "seconds": 53.604,
+    "source": "local-sv39-indirect",
     "memory_peak_bytes": 5549579060,
     "memory_source": "ci-50897768355",
     "observations": [
@@ -19,7 +19,13 @@
       {
         "seconds": 12.351,
         "source": "local-complete-fetch-windows-composed"
+      },
+      {
+        "seconds": 24.82,
+        "source": "recorded-merged-fetch-cache"
       }
-    ]
+    ],
+    "parallel_workers": 4,
+    "process_group_peak_rss_bytes": 498356224
   }
 }

@@ -132,7 +132,7 @@ class ConfigError(ValueError):
 
 
 # Only this complete pair can use the joint slot assertions. SymbiYosys
-# requires both passes. The shared [files] list also serves the bounded jobs.
+# requires both passes. The shared [files] list also serves the cover jobs.
 JOINT_SLOT_FILES = ("joint_slot_base.smtc", "joint_slot_step.smtc")
 JOINT_SLOT_ENGINES = (
     ("smtbmc", "--basecase", "boolector", "--", "--smtc", "src/joint_slot_base.smtc"),
@@ -623,6 +623,14 @@ SCRIPT_FORMS: tuple[CommandForm, ...] = (
         safe_reason="removes multiplexer ports that cannot be selected",
         transition="act",
         log_kind="pass",
+    ),
+    CommandForm(
+        "memory_collect",
+        "memory_collect",
+        safe_reason=(
+            "groups the ports of an opened memory without changing its initial "
+            "contents, per-bit enables or write priority"
+        ),
     ),
     CommandForm(
         "memory_share_ports",
@@ -1152,6 +1160,14 @@ SCRIPT_FORMS: tuple[CommandForm, ...] = (
         required_flags=frozenset({"-zero"}),
         flags=frozenset({"-init"}),
         rejected_reason="-zero picks 0 for undefined bits and -init sets initial values",
+        transition="act",
+        log_kind="pass",
+    ),
+    CommandForm(
+        "setundef_zero_undriven",
+        "setundef",
+        required_flags=frozenset({"-zero", "-undriven"}),
+        rejected_reason="-undriven -zero fixes both undefined bits and undriven nets",
         transition="act",
         log_kind="pass",
     ),
@@ -1884,7 +1900,7 @@ def stage_proof(path: Path, root: Path, fixture: Path) -> Path:
     root = Path(os.path.abspath(root))
     sources = proof_inputs(path)
     if replay := cmo_replay_helper(path):
-        sources.append(replay)
+        sources.extend((replay, replay.with_name("formal_process.py")))
     if projection := store_completion_cone_helper(path):
         sources.append(projection)
     sources.extend(zvkt_vtox_projection_inputs(path))

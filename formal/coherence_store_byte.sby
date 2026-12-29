@@ -18,7 +18,7 @@ chparam -set ADDR_WIDTH 8 -set TAG_BITS 2 -set EP_BITS 2 coherence_store_buffer
 hierarchy -top coherence_store_buffer
 script free_undefined.ys
 prep -top coherence_store_buffer
-select -assert-count 129 t:$check r:FLAVOR=assert %i
+select -assert-count 130 t:$check r:FLAVOR=assert %i
 select -assert-count 8 t:$check r:FLAVOR=cover %i
 
 [files]

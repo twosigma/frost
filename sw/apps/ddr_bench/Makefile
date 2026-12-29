@@ -12,5 +12,5 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-SRC_C   := ../../lib/src/uart.c ../../lib/src/tomasulo_profile_cache.c ddr_bench.c
+SRC_C   := ../../lib/src/uart.c ../../lib/src/tomasulo_profile_cache.c ddr_bench.c ddr_bench_shift16.c
 include ../../common/common.mk

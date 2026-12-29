@@ -298,9 +298,7 @@ type. Peripheral read strobes depend on the physical address.
 
 `L0_CACHE_DEPTH` defaults to 512 entries (4 KiB) with this option and 128 entries (1 KiB) otherwise. An explicit override selects either profile's capacity. Ordinary stores remain narrow write-through transactions. They update matching L0 bytes. A full-dword store can allocate an entry, but a partial store cannot allocate unknown bytes. A read that overlaps a newer store may complete to its original load but cannot reinstall stale L0 data.
 
-A Normal SC that passes its reservation check updates L0 at write launch.
-SC.D can allocate a dword and SC.W merges its bytes into a matching entry.
-On OKAY, a subsequent load can hit that entry without another AXI read.
+A Normal SC can update L0 unless a full clear takes priority. With Normal caching and `NORMAL_MEMORY_WRITER=1`, `SC.aqrl` clears L0 even on success. Otherwise, with Normal caching, the CPU applies eligible SC updates one cycle after write launch. SC.D can allocate a dword and SC.W can merge bytes on a hit. After OKAY, a load can hit that entry.
 On a write error, the first SQ result cycle arms an L0 invalidation for
 the next cycle. The dword clears before the store access fault redirects
 fetch. The SC blocks younger retirement until the trap squashes any
@@ -308,7 +306,10 @@ speculative reads of the rejected bytes. The handler reads unchanged RAM.
 
 Executable Normal memory uses a direct-mapped instruction cache with `NORMAL_FETCH_LINES` 32-byte lines (default 256 lines, or 8 KiB). The same parameter is exposed by `frost`, `platform_top`, and the X3 subsystem and wrapper; it has no effect when `CACHE_NORMAL_MEMORY=0`. Two fill slots serve instruction windows and permitted next-line prefetches. The prefetch address must remain executable under the configured PMA. Branches retain these entries; FENCE.I, CPU reset, and debug GO requests invalidate them and discard old fills.
 
-The first halt enters the park loop without a GO. The Debug Module waits for the activation writes to reach instruction memory before it passes the halt request to the CPU, so the first fill sees the park instruction.
+The first halt enters the park loop without a GO. The Debug Module presents
+the halt request once the park instruction is visible to fetch. A pending
+first halt can extend hart reset through publication of the park loop.
+`dmcontrol.ndmreset` reads back the requested reset bit.
 
 With Normal instruction caching enabled, `debug_fetch_barrier` captures each debug GO target and issues a registered invalidation pulse before releasing GO to the CPU. The requester makes debug instruction writes visible before asserting GO and holds the request until acknowledgement or cancellation. Withdrawal cancels a pending GO even if its invalidation has already occurred. A held request cannot replay after acknowledgement and must drop for a clock edge before another request. CPU reset clears the barrier and the Debug Module withdraws any outstanding GO. The uncached profile connects GO directly to the CPU. Every accepted GO target must be executable uncached Normal memory below 4 GiB. Cached debug execution would also need L1I maintenance and is unsupported.
 
@@ -320,7 +321,7 @@ Data and predecode are stored in one bank per word position within a line. The t
 
 Use Normal caching only for private or externally coordinated memory. The coherent ingress covers the separate writeback region. With the default `NORMAL_MEMORY_WRITER=0`, external data writes require CPU reset before cached data is reused. FROST's board image loaders hold the CPU in reset while replacing BRAM contents. Executable-memory changes require FENCE.I or reset before execution.
 
-On a strict Normal port or with `NORMAL_MEMORY_WRITER=1`, the load queue holds younger loads behind each live FENCE with a nonempty predecessor mask and R or I in its successor mask. Including I covers FIOM conservatively. With Normal caching enabled, these fences also invalidate L0 at the ROB head. This permits a coordinated handoff from an independent writer. The VCU118 platform enables this setting for its boot controller. Software waits for the status read to report completion and executes `FENCE I,R` before loading the data. This protocol does not provide continuous coherence or protect concurrent atomic updates.
+On a strict Normal port or with `NORMAL_MEMORY_WRITER=1`, the load queue holds younger loads behind each live FENCE with a nonempty predecessor mask and R or I in its successor mask, and behind each live `LR.aq`, `LR.aqrl`, or `SC.aqrl` (AMOs already block younger loads in `load_queue`). Including I covers FIOM conservatively. With Normal caching enabled, these fences and acquire atomics also invalidate L0 at the ROB head. This permits a coordinated handoff from an independent writer. The VCU118 platform enables this setting for its boot controller. This protocol does not provide continuous coherence. Present limitation: VCU118 boot SRAM writes through port A do not invalidate CPU reservations. Keep the writer off every byte of the target from `LR.W` or `LR.D` through its `SC`. After programming, wait for bit 1 of `0x40023004` to clear and execute `FENCE I,R` before reading the data. Begin any LR/SC update with a fresh `LR`.
 
 This policy creates no dirty BRAM cache lines. FENCE waits for the B response of each earlier write-through store. FROST's BRAM slave responds only after the RAM write, so a successful fence leaves those BRAM bytes updated. An external AXI fabric may acknowledge write-through traffic at an intermediate buffer; it must preserve ordering with subsequent accesses and drain those buffers before resetting or powering down that fabric. B completion alone does not prove final-memory visibility in such a fabric. Reset can still discard unissued store-buffer entries; software must drain writes whose persistence it requires before requesting CPU reset. Already presented AXI writes drain across CPU-only reset as specified above.
 
@@ -529,6 +530,7 @@ a second read of the target.
 | AXI errors | `cpu_top_boundary` checks precise instruction/data/device faults and a fatal buffered-store failure. `cpu_top_memory_errors` checks handler readback after rejected Normal SC.W and SC.D writes. `ptw_errors` checks walker failures. |
 | Ordering and fences | `cpu_top_boundary`, `data_mem_request_router_axi`, and `tomasulo_wrapper_axi` check store draining, delayed B responses, and store-conditional completion |
 | Loads after a read fence | `cpu_top_boundary` checks the flag and data retired after a peer publishes data, and checks the peer's read of an older store against the hart's data load. It covers R,R, TSO, I,I with FIOM, I,R, W,R and O,R. Empty predecessor and NOP controls allow early reads. |
+| Loads after acquire `LR`/`SC.aqrl` | `cpu_top_strict_map` (and `cpu_top_boundary`) checks `LR.W/D.aq`, `LR.W/D.aqrl`, successful `SC.W/D.aqrl`, and failed `SC.D.aqrl` against an ordered peer and a `FENCE R,R` control on the strict Normal port. |
 | Boot port and cached Normal data | `platform_dma_reset` and `platform_dma_reset_async` wait for the VCU118 boot writer to drain, then check that a load after `FENCE I,R` sees the programmed word both cold and after a prior L0 fill. |
 | Instruction visibility | `cpu_top_boundary` warms a 32-bit instruction split across noncontiguous Sv39 frames, rewrites both halfwords, executes FENCE.I and checks the new result |
 | Indirect calls and jumps | `cpu_top_boundary` trains ITTAGE to override a taken fast BTB hit above an older link. A call must leave exactly one inner link and predict the matching RET correctly. A plain jump must leave just the older link. Both cases check the architectural link register and target sequence. |

@@ -26,6 +26,7 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge
+from cocotb_tests.clock_start import start_clock_low
 
 from config import RVY
 
@@ -193,6 +194,7 @@ async def _start(dut: Any) -> None:
         "i_axi_wvalid",
         "i_axi_wdata",
         "i_axi_wstrb",
+        "i_axi_wuser",
         "i_axi_bready",
         "i_axi_arvalid",
         "i_axi_arid",
@@ -283,7 +285,6 @@ if RVY:
         """
         mode = os.environ["FROST_AXI_MEMORY_TEST_MODE"]
         for name in (
-            "i_rst",
             "i_axi_awvalid",
             "i_axi_awid",
             "i_axi_awaddr",
@@ -300,8 +301,7 @@ if RVY:
             "i_axi_rready",
         ):
             getattr(dut, name).value = 0
-        dut.i_rst.value = 1
-        Clock(dut.i_clk, 10, unit="ns").start()
+        start_clock_low(dut, 10)
         await _reset(dut)
         granules = LINE_BYTES // 16
         tags: dict[int, int] = {}

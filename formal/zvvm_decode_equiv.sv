@@ -17,9 +17,13 @@
 // Combinational decode predicate and legality proof for Zvvm 0.9.0.
 // Proves riscv_pkg::{vector_matrix_ok, vector_tile_ok, matrix_head_illegal,
 // vector_matrix_illegal, vector_tile_illegal} against independent reference
-// oracles across VLEN 128, 256, and 512, and verifies that instr_decoder traps
-// every matrix and tile instruction word while ZvvmLanded is zero.
-module zvvm_decode_equiv (
+// oracles across VLEN 128, 256, and 512, and verifies instr_decoder,
+// instr_operand_classifier and vec_arith_legality across the tile,
+// integer and BF16 switch configurations.
+module zvvm_decode_equiv #(
+    parameter logic [2:0] EXPECT_PATHS = 3'b111,
+    parameter bit         EXPECT_STATE = 1'b1
+) (
     input logic [31:0] i_insn,
     input logic        i_int_en,
     input logic        i_bf16_en,
@@ -74,7 +78,7 @@ module zvvm_decode_equiv (
     logic [4:0] vd, vs1, vs2;
     logic [31:0] c_mask, a_mask, b_mask;
     logic aligned_ok, overlap;
-    if (vlen != 128 && vlen != 256) begin
+    if (vlen != 128 && vlen != 256 && vlen != 512) begin
       ref_matrix_illegal = 1'b1;
     end else if (vt[8] || (vt[5:3] != 3'd2) || vt[2] || start_nonzero) begin
       ref_matrix_illegal = 1'b1;
@@ -114,7 +118,7 @@ module zvvm_decode_equiv (
     logic is_load, vm;
     vsew  = vt[5:3];
     vlmul = vt[2:0];
-    if ((vlen != 128 && vlen != 256) || vt[8] || (vsew > 3'd3) || vlmul[2]) begin
+    if ((vlen != 128 && vlen != 256 && vlen != 512) || vt[8] || (vsew > 3'd3) || vlmul[2]) begin
       ref_tile_illegal = 1'b1;
     end else begin
       lam = (vsew == 3'd0) ? 4 : (vsew == 3'd1) ? 2 : 1;
@@ -133,15 +137,37 @@ module zvvm_decode_equiv (
   endfunction
 
   // -------------------------------------------------------------------------
-  // Decoder instances: every matrix/tile word traps while ZvvmLanded is zero
+  // Decoder, classifier, and arithmetic legality instances
   // -------------------------------------------------------------------------
+  localparam logic [2:0] Paths = zvvm_datapaths(1'b1, 256);
+  instr_op_e dec_vec_op, dec_novec_op, dec_128_op, dec_512_op;
+  logic dec_128_illegal, dec_512_illegal;
+
+  instr_decoder #(
+      .VECTOR(1'b1),
+      .VLEN  (128)
+  ) u_dec_128 (
+      .i_instr          (instr_t'(i_insn)),
+      .i_cbo_inval_flush(i_cbo_inval_flush),
+      .o_instr_op       (dec_128_op),
+      .o_illegal        (dec_128_illegal)
+  );
+  instr_decoder #(
+      .VECTOR(1'b1),
+      .VLEN  (512)
+  ) u_dec_512 (
+      .i_instr          (instr_t'(i_insn)),
+      .i_cbo_inval_flush(i_cbo_inval_flush),
+      .o_instr_op       (dec_512_op),
+      .o_illegal        (dec_512_illegal)
+  );
   logic dec_vec_illegal, dec_novec_illegal;
   instr_decoder #(
       .VECTOR(1'b1)
   ) u_dec_vec (
       .i_instr          (instr_t'(i_insn)),
       .i_cbo_inval_flush(i_cbo_inval_flush),
-      .o_instr_op       (),
+      .o_instr_op       (dec_vec_op),
       .o_illegal        (dec_vec_illegal)
   );
   instr_decoder #(
@@ -149,8 +175,66 @@ module zvvm_decode_equiv (
   ) u_dec_novec (
       .i_instr          (instr_t'(i_insn)),
       .i_cbo_inval_flush(i_cbo_inval_flush),
-      .o_instr_op       (),
+      .o_instr_op       (dec_novec_op),
       .o_illegal        (dec_novec_illegal)
+  );
+
+  logic cls_has_int_dest, cls_has_fp_dest, cls_uses_int_rs1, cls_uses_int_rs2;
+  logic cls_uses_fp_rs1, cls_uses_fp_rs2, cls_uses_fp_rs3, cls_has_fp_flags;
+  logic [2:0] cls_rs_type;
+  instr_operand_classifier #(
+      .VECTOR(1'b1)
+  ) u_cls_vec (
+      .i_instr            (instr_t'(i_insn)),
+      .i_inject_nop       (1'b0),
+      .i_illegal          (dec_vec_illegal),
+      .i_fetch_fault      (1'b0),
+      .o_has_int_dest     (cls_has_int_dest),
+      .o_has_fp_dest      (cls_has_fp_dest),
+      .o_uses_int_rs1     (cls_uses_int_rs1),
+      .o_uses_int_rs2     (cls_uses_int_rs2),
+      .o_uses_fp_rs1      (cls_uses_fp_rs1),
+      .o_uses_fp_rs2      (cls_uses_fp_rs2),
+      .o_uses_fp_rs3      (cls_uses_fp_rs3),
+      .o_rs_type          (cls_rs_type),
+      .o_is_int_store     (),
+      .o_is_branch_or_jump(),
+      .o_is_fence         (),
+      .o_is_fence_i       (),
+      .o_is_sfence_vma    (),
+      .o_is_csr_imm       (),
+      .o_has_fp_flags     (cls_has_fp_flags),
+      .o_needs_lq         (),
+      .o_needs_sq         ()
+  );
+
+  logic leg_v128_illegal, leg_v256_illegal, leg_v512_illegal;
+  vec_arith_legality #(
+      .VLEN(128)
+  ) u_leg_v128 (
+      .i_vtype  (i_vtype),
+      .i_insn   (i_insn),
+      .i_vl     (i_vl),
+      .i_vstart ({15'b0, i_start_nonzero}),
+      .o_illegal(leg_v128_illegal)
+  );
+  vec_arith_legality #(
+      .VLEN(256)
+  ) u_leg_v256 (
+      .i_vtype  (i_vtype),
+      .i_insn   (i_insn),
+      .i_vl     (i_vl),
+      .i_vstart ({15'b0, i_start_nonzero}),
+      .o_illegal(leg_v256_illegal)
+  );
+  vec_arith_legality #(
+      .VLEN(512)
+  ) u_leg_v512 (
+      .i_vtype  (i_vtype),
+      .i_insn   (i_insn),
+      .i_vl     (i_vl),
+      .i_vstart ({15'b0, i_start_nonzero}),
+      .o_illegal(leg_v512_illegal)
   );
 
   logic [31:0] masked_insn;
@@ -171,12 +255,56 @@ module zvvm_decode_equiv (
     assert (!vector_matrix_ok(i_insn, 1'b0, 1'b0));
     assert (!vector_tile_ok(i_insn, 1'b0));
 
-    // Core decoder still traps every matrix and tile word while ZvvmLanded == 0.
-    assert (ZvvmLanded == 3'b000);
-    assert (!ZvvmTileEnabled && !ZvvmIntEnabled && !ZvvmBf16Enabled);
-    if (vector_matrix_ok(i_insn, 1'b1, 1'b1) || vector_tile_ok(i_insn, 1'b1)) begin
+    assert (ZvvmLanded == 3'b111);
+    assert (Paths == EXPECT_PATHS);
+    assert (zvvm_datapaths(1'b1, 128) == EXPECT_PATHS);
+    assert (zvvm_state_enabled(1'b1, 128) == EXPECT_STATE);
+    assert (zvvm_state_enabled(1'b1, 256) == EXPECT_STATE);
+    assert (zvvm_datapaths(1'b1, 512) == EXPECT_PATHS);
+    assert (zvvm_state_enabled(1'b1, 512) == EXPECT_STATE);
+    assert (!zvvm_state_enabled(1'b0, 256));
+    assert (dec_128_op == dec_vec_op && dec_128_illegal == dec_vec_illegal);
+    assert (dec_512_op == dec_vec_op && dec_512_illegal == dec_vec_illegal);
+    if (vector_matrix_ok(i_insn, Paths[1], Paths[2])) begin
+      assert (!dec_vec_illegal);
+      assert (dec_vec_op == VARITH_M);
+      assert (dec_novec_illegal);
+      assert (cls_rs_type == RS_NONE);
+      assert (!cls_has_int_dest && !cls_has_fp_dest);
+      assert (!cls_uses_int_rs1 && !cls_uses_int_rs2);
+      assert (!cls_uses_fp_rs1 && !cls_uses_fp_rs2 && !cls_uses_fp_rs3);
+      assert (cls_has_fp_flags == (i_insn[14:12] == 3'b001));
+      assert (leg_v128_illegal == vector_matrix_illegal(i_vtype, i_insn, 128, 1'b0));
+      assert (leg_v256_illegal == vector_matrix_illegal(i_vtype, i_insn, 256, 1'b0));
+      assert (leg_v512_illegal == vector_matrix_illegal(i_vtype, i_insn, 512, 1'b0));
+    end else if (vector_matrix_ok(i_insn, 1'b1, 1'b1)) begin
       assert (dec_vec_illegal);
       assert (dec_novec_illegal);
+    end
+    // VECTOR=0 always traps tile words regardless of Paths[0].
+    if (vector_tile_ok(i_insn, 1'b1)) begin
+      assert (dec_novec_illegal);
+    end
+    if (!Paths[0]) begin
+      if (vector_tile_ok(i_insn, 1'b1)) begin
+        assert (dec_vec_illegal);
+      end
+    end else begin
+      // With TILE=1 and VECTOR=1, exact tile words decode to VLOAD/VSTORE.
+      if (vector_tile_ok(i_insn, 1'b1)) begin
+        assert (!dec_vec_illegal);
+        assert (dec_vec_op == (i_insn[5] ? VSTORE : VLOAD));
+      end
+      // Every non-tile mew=1 vector-memory word (bit 27 == 1 or width != 111)
+      // remains illegal.
+      if (is_vector_mem(
+              i_insn[6:0], i_insn[14:12]
+          ) && i_insn[28] && !vector_tile_ok(
+              i_insn, 1'b1
+          )) begin
+        assert (dec_vec_illegal);
+        assert (dec_novec_illegal);
+      end
     end
 
     // Matrix dispatch legality matches register-set overlap oracle across VLEN 128/256/512.
@@ -190,7 +318,11 @@ module zvvm_decode_equiv (
     ) == ref_matrix_illegal(
         i_vtype, i_insn, 256, i_start_nonzero
     ));
-    assert (vector_matrix_illegal(i_vtype, i_insn, 512, i_start_nonzero) == 1'b1);
+    assert (vector_matrix_illegal(
+        i_vtype, i_insn, 512, i_start_nonzero
+    ) == ref_matrix_illegal(
+        i_vtype, i_insn, 512, i_start_nonzero
+    ));
 
     // Fractional LMUL (vlmul[2] == 1) is always rejected for matrix and tile ops.
     if (i_vtype[2]) begin
@@ -198,6 +330,8 @@ module zvvm_decode_equiv (
       assert (vector_matrix_illegal(i_vtype, i_insn, 256, 1'b0));
       assert (vector_tile_illegal(i_vtype, i_insn, 128, i_vl));
       assert (vector_tile_illegal(i_vtype, i_insn, 256, i_vl));
+      assert (vector_matrix_illegal(i_vtype, i_insn, 512, 1'b0));
+      assert (vector_tile_illegal(i_vtype, i_insn, 512, i_vl));
     end
 
     // Matrix head check matches specification oracle; VL = 0 is divisible by all LMUL.
@@ -221,7 +355,11 @@ module zvvm_decode_equiv (
     ) == ref_tile_illegal(
         i_vtype, i_insn, 256, i_vl
     ));
-    assert (vector_tile_illegal(i_vtype, i_insn, 512, i_vl) == 1'b1);
+    assert (vector_tile_illegal(
+        i_vtype, i_insn, 512, i_vl
+    ) == ref_tile_illegal(
+        i_vtype, i_insn, 512, i_vl
+    ));
 
     // Reachability covers across key architectural corner cases.
     cover (vector_matrix_ok(
@@ -266,16 +404,75 @@ module zvvm_decode_equiv (
            (i_insn[14:12] == 3'b000) && !vector_matrix_ok(
         i_insn, 1'b1, 1'b1
     ));
+    // Tile decode acceptance when TILE=1 (all 4 forms) and reserved mew=1 traps.
+    if (Paths[0]) begin
+      cover (!dec_vec_illegal && (dec_vec_op == VLOAD) && vector_tile_ok(
+          i_insn, 1'b1
+      ) && !i_insn[26]);
+      cover (!dec_vec_illegal && (dec_vec_op == VSTORE) && vector_tile_ok(
+          i_insn, 1'b1
+      ) && !i_insn[26]);
+      cover (!dec_vec_illegal && (dec_vec_op == VLOAD) && vector_tile_ok(
+          i_insn, 1'b1
+      ) && i_insn[26]);
+      cover (!dec_vec_illegal && (dec_vec_op == VSTORE) && vector_tile_ok(
+          i_insn, 1'b1
+      ) && i_insn[26]);
+      cover (is_vector_mem(
+          i_insn[6:0], i_insn[14:12]
+      ) && i_insn[28] && i_insn[27] && dec_vec_illegal);
+      cover (is_vector_mem(
+          i_insn[6:0], i_insn[14:12]
+      ) && i_insn[28] && !i_insn[27] && (i_insn[14:12] != 3'b111) && dec_vec_illegal);
+    end
+    // Enabled integer matrix decode and dispatch legality reachability.
+    if (Paths[1]) begin
+      cover (!dec_vec_illegal && (dec_vec_op == VARITH_M) && (i_insn[31:26] == 6'b111001) &&
+             !leg_v256_illegal);
+      cover (!dec_vec_illegal && (dec_vec_op == VARITH_M) && (i_insn[31:26] == 6'b111010) &&
+             !leg_v256_illegal);
+      cover (!dec_vec_illegal && (dec_vec_op == VARITH_M) && (i_insn[31:26] == 6'b111011) &&
+             !leg_v128_illegal);
+      // The largest int4 tile consumes all registers. Reach both aligned
+      // destinations and a forbidden overlap in the upper eight of C.
+      cover (!dec_512_illegal && (dec_512_op == VARITH_M) && (i_insn[31:26] == 6'b111011) &&
+             !leg_v512_illegal && i_vtype[2:0] == 3'd3 && i_insn[11:7] == 5'd0 &&
+             i_insn[19:15] == 5'd16 && i_insn[24:20] == 5'd24 && i_vl == 16'd128);
+      cover (!dec_512_illegal && (dec_512_op == VARITH_M) && (i_insn[31:26] == 6'b111011) &&
+             !leg_v512_illegal && i_vtype[2:0] == 3'd3 && i_insn[11:7] == 5'd16 &&
+             i_insn[19:15] == 5'd0 && i_insn[24:20] == 5'd8 && i_vl == 16'd128);
+      cover (!dec_512_illegal && (dec_512_op == VARITH_M) && (i_insn[31:26] == 6'b111011) &&
+             leg_v512_illegal && i_vtype == 9'h10 && i_insn[11:7] == 5'd0 &&
+             i_insn[19:15] == 5'd15 && i_insn[24:20] == 5'd16 && i_vl == 16'd0);
+      if (!Paths[2]) cover (vector_matrix_ok(i_insn, 1'b0, 1'b1) && dec_vec_illegal);
+      if (!Paths[0]) cover (vector_tile_ok(i_insn, 1'b1) && dec_vec_illegal);
+    end
+    // Enabled BF16 matrix decode, fp_flags classification, and altfmt head-trap reachability.
+    if (Paths[2]) begin
+      cover (!dec_vec_illegal && (dec_vec_op == VARITH_M) && (i_insn[31:26] == 6'b010101) &&
+             (i_insn[14:12] == 3'b001) && cls_has_fp_flags && !leg_v256_illegal &&
+             !matrix_head_illegal(
+          i_insn, i_vl[2:0], i_vtype[1:0], 1'b0, 2'b11
+      ));
+      cover (!dec_vec_illegal && (dec_vec_op == VARITH_M) && (i_insn[31:26] == 6'b010101) &&
+             (i_insn[14:12] == 3'b001) && cls_has_fp_flags && !leg_v128_illegal &&
+             matrix_head_illegal(
+          i_insn, i_vl[2:0], i_vtype[1:0], 1'b0, i_altfmt
+      ) && (i_altfmt != 2'b11));
+      if (!Paths[1]) cover (vector_matrix_ok(i_insn, 1'b1, 1'b0) && dec_vec_illegal);
+      if (!Paths[0]) cover (vector_tile_ok(i_insn, 1'b1) && dec_vec_illegal);
+    end
   end
 endmodule
 
-// Sequential end-to-end proof for Zvvm vtype state (FROST_VECTOR_ZVVM_STATE=1):
+// Sequential end-to-end proof for Zvvm vtype state (state only and default):
 // connects vec_cfg_unit -> vcfg_commit_t -> csr_file + vec_vtype_tracker and
 // checks architectural vtype readback, lambda encoding, altfmt export, bit-8
 // and reserved-bit vill clearing, save/restore round-trip, and tracker
 // 9-bit invariance.
 module zvvm_state_equiv #(
-    parameter int unsigned VLEN = 256
+    parameter int unsigned VLEN = 256,
+    parameter logic [2:0] EXPECT_PATHS = 3'b111
 ) (
     input logic i_clk,
     input logic i_rst,
@@ -581,9 +778,9 @@ module zvvm_state_equiv #(
   always_comb begin
     if (!past_valid) assume (i_rst);
 
-    // ZvvmState is enabled here, while datapaths remain unlanded.
-    assert (ZvvmState);
-    assert (ZvvmLanded == 3'b000);
+    assert (zvvm_state_enabled(1'b1, VLEN));
+    assert (zvvm_datapaths(1'b1, VLEN) == EXPECT_PATHS);
+    assert (ZvvmLanded == 3'b111);
 
     // vec_cfg_unit combinational checks.
     if ((i_op == VSETVLI) || (i_op == VSETIVLI) || (i_op == VSETVL)) begin

@@ -1,0 +1,5 @@
+{
+  "local-vec-crypto-paired-cover": {
+    "description": "The paired VLEN 256 solver reached all 53 goals. The budget includes 4327.533979 CPU seconds from its final cgroup user and system sample, two seconds for sampling, and 862.775047 CPU seconds for the runner outside the solver on the identical model with YOSYS_MAX_THREADS=1. This includes 50 witness conversions. Allow 15 seconds per remaining trace (three) and five seconds for teardown. The peak is the larger sampled cgroup v2 memory.peak of the two runs."
+  }
+}

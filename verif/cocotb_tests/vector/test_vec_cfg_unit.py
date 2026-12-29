@@ -63,17 +63,61 @@ def avls(op: str, limit: int) -> Iterator[tuple[int, int]]:
         yield 0, 0
         for bit in range(5):
             yield 1 << bit, 0
-        for avl in (
-            0,
-            1,
-            max(0, limit - 1),
-            limit,
-            limit + 1,
-            1 << 16,
-            1 << 63,
-            (1 << 64) - 1,
-        ):
+        # Include both ends of the strip-mining interval and every result
+        # that can be reused as an AVL. Exercise zero and one even with vill.
+        for avl in range(max(2, 2 * limit + 1)):
             yield 31, avl
+        for avl in (1 << 16, 1 << 63, (1 << 64) - 1):
+            yield 31, avl
+
+
+async def _check_format_grants(dut: Any, vlen: int, state: bool) -> None:
+    """Check that the six matrix bits leave ordinary vector lengths unchanged."""
+    # Each legal low byte admits every requested lambda, block size and
+    # input format combination when Zvvm state exists. An illegal low
+    # byte still sets vill, even if all the upper fields are supported.
+    dut.i_imm.value = 0x81F
+    dut.i_rs1_field.value = 31
+    dut.i_avl.value = (1 << 64) - 1
+    legal = 0
+    for low in range(256):
+        limit = capacity(vlen, low)
+        for upper in range(64):
+            request = (upper << 57) | low
+            dut.i_vtype.value = request
+            await Timer(1, unit="ns")
+            grant = limit if state or not upper else 0
+            written = bool(grant and state)
+            legal += bool(grant)
+            expected = (
+                not grant,
+                low if grant else 0,
+                written,
+                upper & 7 if written else 0,
+                grant,
+                grant,
+            )
+            actual = (
+                int(dut.o_vill.value),
+                int(dut.o_vtype.value),
+                int(dut.o_written.value),
+                int(dut.o_bs.value) << 2
+                | int(dut.o_altfmt_a.value) << 1
+                | int(dut.o_altfmt_b.value),
+                int(dut.o_vlmax.value),
+                int(dut.o_vl.value),
+            )
+            assert actual == expected, (
+                "vsetvl grant",
+                vlen,
+                hex(request),
+                actual,
+                expected,
+            )
+    assert legal == 88 * (64 if state else 1)
+    dut._log.info(
+        "VLEN=%d matrix state=%d vsetvl grants=%d of 16384", vlen, state, legal
+    )
 
 
 @cocotb.test()
@@ -147,7 +191,15 @@ async def configuration_matrix(dut: Any) -> None:
             6 if (zvvm_state and op == "VSETVL") else 0
         )
         assert len(legal) == expected_legal
-        assert checked == (256 + bits - 8) * (32 if op == "VSETIVLI" else 14)
+        if op == "VSETIVLI":
+            assert checked == (256 + bits - 8) * 32
+        else:
+            # Nine probes for x0, source selection and large AVLs, then
+            # 0..2*VLMAX for legal types or just 0 and 1 for illegal ones.
+            extra = sum(
+                2 * capacity(vlen, t, zvvm_state=zvvm_state, op=op) - 1 for t in legal
+            )
+            assert checked == 11 * (256 + bits - 8) + extra
         dut._log.info(
             "%s VLEN=%d zvvm=%d checked=%d legal types=%d",
             op,
@@ -156,8 +208,9 @@ async def configuration_matrix(dut: Any) -> None:
             checked,
             len(legal),
         )
+    dut.i_op.value = ops["VSETVL"]
+    await _check_format_grants(dut, vlen, zvvm_state)
     if zvvm_state:
-        dut.i_op.value = ops["VSETVL"]
         dut.i_imm.value = 0x81F
         dut.i_rs1_field.value = 31
         dut.i_avl.value = 8

@@ -199,6 +199,7 @@ LOOP_SWITCHES = (SWITCH, PAIR, "FROST_ZFBFMIN")
 def loop_cases(name: str, default: str) -> list[tuple[str | None, str, str]]:
     """Return (environment value or None, fileset definitions, expected result)."""
     other = "0" if default == "1" else "1"
+    conflict = f"error: Conflicting or invalid {name} definition"
     cases: list[tuple[str | None, str, str]] = [
         # Without the environment variable the default is defined, and a
         # fileset definition must agree with it.
@@ -209,12 +210,12 @@ def loop_cases(name: str, default: str) -> list[tuple[str | None, str, str]]:
             f"{name}={default} {name}={default}",
             f"{name}={default} {name}={default}",
         ),
-        (None, f"{name}={other}", "error"),
-        (None, name, "error"),
-        (None, f"{name}=", "error"),
-        (None, f"{name}=2", "error"),
-        (None, f"{name}=01", "error"),
-        (None, f"{name}={default} {name}={other}", "error"),
+        (None, f"{name}={other}", conflict),
+        (None, name, conflict),
+        (None, f"{name}=", conflict),
+        (None, f"{name}=2", conflict),
+        (None, f"{name}=01", conflict),
+        (None, f"{name}={default} {name}={other}", conflict),
         # Other definitions, also with a longer name, pass through.
         (None, f"OTHER {name}X=2", f"OTHER {name}X=2 {name}={default}"),
         (other, "OTHER", f"OTHER {name}={other}"),
@@ -222,18 +223,18 @@ def loop_cases(name: str, default: str) -> list[tuple[str | None, str, str]]:
         ("0", "", f"{name}=0"),
         ("1", "", f"{name}=1"),
         (other, f"{name}={other}", f"{name}={other}"),
-        (other, f"{name}={default}", "error"),
-        (default, f"{name}={other}", "error"),
-        (other, name, "error"),
-        (other, f"{name}={other} {name}={default}", "error"),
+        (other, f"{name}={default}", conflict),
+        (default, f"{name}={other}", conflict),
+        (other, name, conflict),
+        (other, f"{name}={other} {name}={default}", conflict),
     ]
-    cases += [(value, "", "error") for value in BAD_VALUES]
+    cases += [(value, "", f"error: {name} must be 0 or 1") for value in BAD_VALUES]
     return cases
 
 
 @pytest.mark.parametrize("name", LOOP_SWITCHES)
 def test_fpga_build_option(tmp_path: Path, name: str) -> None:
-    """The FPGA build defines the chosen value and stops on any other."""
+    """The FPGA build defaults to fast turnaround and checks explicit values."""
     script = (ROOT / "fpga/build/build_step.tcl").read_text()
     loops = re.findall(
         r"(?ms)^    foreach \{name default\} \{FROST_ZFBFMIN .*?^    \}$", script
@@ -242,10 +243,11 @@ def test_fpga_build_option(tmp_path: Path, name: str) -> None:
     words = loops[0].split("{name default} {")[1].split("}")[0].split()
     defaults = dict(zip(words[::2], words[1::2]))
     assert set(LOOP_SWITCHES) <= defaults.keys()
+    assert defaults[SWITCH] == "1", "The FPGA must enable fast turnaround by default"
     cases = loop_cases(name, defaults[name])
     harness = tmp_path / "options.tcl"
     harness.write_text(
-        f"proc apply_options {{current_verilog_defines}} {{\n{loops[0]}\n"
+        f"proc apply_options {{current_verilog_defines}} {{\n    set matrix_supported 1\n{loops[0]}\n"
         "    return $current_verilog_defines\n}\n"
         "foreach name [array names env FROST_*] {unset env($name)}\n"
         + "".join(
@@ -254,19 +256,19 @@ def test_fpga_build_option(tmp_path: Path, name: str) -> None:
                 if value is None
                 else f"set env({name}) {{{value}}}\n"
             )
-            + f"if {{[catch {{apply_options {{{present}}}}} got]}} {{puts error}} "
+            + f'if {{[catch {{apply_options {{{present}}}}} got]}} {{puts "error: $got"}} '
             "else {puts $got}\n"
             for value, present, _ in cases
         )
     )
     result = subprocess.run(
-        ["tclsh", str(harness)], capture_output=True, text=True, check=True
+        ["tclsh", str(harness)], capture_output=True, text=True, check=True, timeout=10
     )
     lines = result.stdout.split("\n")
     assert lines.pop() == ""
     others = [f"{key}={value}" for key, value in defaults.items() if key != name]
     for index, line in enumerate(lines):
-        if line != "error":
+        if not line.startswith("error: "):
             # Every other switch is defined once, with its default.
             definitions = line.split()
             for definition in others:

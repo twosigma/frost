@@ -31,7 +31,7 @@ module vcu118_frost #(
     parameter int unsigned L2_CACHE_BYTES = 4 * 1024 * 1024,
     // Complete plain misaligned loads and stores in cached DDR.
     parameter bit MISALIGNED_HW = 1'b1,
-    // Optional vector unit (VLEN 256) and misa.V advertisement.
+    // Optional vector unit (default VLEN 256, two FP lanes) and misa.V advertisement.
     parameter bit VECTOR = 1'b0,
     // Vector register length in bits with VECTOR (build.py --vlen: 128, 256 or 512).
     parameter int unsigned VLEN = 256,
@@ -39,7 +39,8 @@ module vcu118_frost #(
     parameter int unsigned L2_NUM_WB = 4,
     // Register stages on the channels around the cluster memory
     // (build.py --memory-link-stages: 0 to 3); 0 connects them directly.
-    parameter int unsigned MEMORY_LINK_STAGES = 0
+    parameter int unsigned MEMORY_LINK_STAGES = 0,
+    parameter int unsigned VECTOR_FP_LANES = 2
 ) (
     // Differential system clock SYSCLK1_300 (G31 / F31, Bank 47 in SLR1)
     input logic sysclk1_300_p,
@@ -309,6 +310,7 @@ module vcu118_frost #(
       .MISALIGNED_HW     (MISALIGNED_HW && (ENABLE_CACHED_TIER != 0)),
       .VECTOR            (VECTOR),
       .VLEN              (VLEN),
+      .VECTOR_FP_LANES   (VECTOR_FP_LANES),
       .VECTOR_ADVERTISE  (VECTOR_ADVERTISE),
       .RAW_LOOPBACK      (0),
       .ENABLE_1G_ETH     (1)
@@ -437,12 +439,16 @@ module vcu118_frost #(
   assign s00_wlast   = init_busy ? init_wlast   : ddr_axi_wlast;
   assign s00_bready  = init_busy ? init_bready  : ddr_axi_bready;
 
-  // Clear both loader stages immediately on a revoked release. The loader
-  // can only leave reset on its own second rising edge after the CPU hold.
+  // The CPU and CPU/4 clocks are related. Require two divided edges after
+  // CPU release. A bad sample revokes a pending release even on edge two.
+  // Once live, S01 must keep its AXI obligations until SmartConnect resets.
   (* ASYNC_REG = "TRUE" *) logic [1:0] jtag_aresetn_synchronizer = '0;
-  always_ff @(posedge divided_clock_by_4 or negedge frost_rst_n) begin
-    if (!frost_rst_n) jtag_aresetn_synchronizer <= '0;
-    else jtag_aresetn_synchronizer <= {jtag_aresetn_synchronizer[0], 1'b1};
+  always_ff @(posedge divided_clock_by_4 or negedge cpu_side_aresetn) begin
+    if (!cpu_side_aresetn) jtag_aresetn_synchronizer <= '0;
+    else if (!jtag_aresetn_synchronizer[1]) begin
+      if (!frost_rst_n || !mem_ok_synced) jtag_aresetn_synchronizer <= '0;
+      else jtag_aresetn_synchronizer <= {jtag_aresetn_synchronizer[0], 1'b1};
+    end
   end
 
   // DDR subsystem integration: tie off if in BRAM-only mode, or instantiate ddr_subsys

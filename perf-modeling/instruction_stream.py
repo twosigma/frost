@@ -64,6 +64,7 @@ class Instruction:
     next_pc: int
     prediction: Prediction | None
     depends_on: tuple[int, ...]
+    store_base: int | None = None  # Producer of rs1, independent of store data.
 
     @property
     def length(self) -> int:
@@ -80,8 +81,34 @@ class Instruction:
 
     @property
     def allows_pair(self) -> bool:
-        """Slot 1 control flow and serializing instructions end a bundle."""
-        return self.kind != "branch" and not self.serializing
+        """Check the surviving path and control class before testing parcel ownership."""
+        if self.kind != "branch":
+            return not self.serializing
+        pred = self.prediction
+        if pred is None or pred.execute_redirect or pred.pd_tier != "none":
+            return False
+        if self.instruction & 127 == 0x63:
+            return (self.instruction >> 13) & 3 != 1
+        # Use the expanded instruction for both C.J and C.JR ra.
+        return pred.f0_taken and (
+            self.instruction & 0xFFF == 0x06F or self.instruction == 0x00008067
+        )
+
+    @property
+    def reserve_target_move(self) -> bool:
+        """IF only inspects the first word for a possible move and load pair."""
+        if self.length == 2:
+            raw = int.from_bytes(self.raw, "little")
+            return raw & 0xF003 == 0x8002 and bool(raw & 0xF80) and bool(raw & 0x7C)
+        insn = self.instruction
+        if self.pc & 2 or insn & 0xF80 == 0:
+            return False
+        return (
+            insn & 0xFFF0707F == 0x13
+            and bool(insn & 0xF8000)
+            or insn & 0xFE0FF07F == 0x33
+            and bool(insn & 0x1F00000)
+        )
 
 
 @dataclass
@@ -198,6 +225,7 @@ def read_stream(
                     next_pc,
                     prediction,
                     deps,
+                    last_writer.get((insn >> 15) & 31) if kind == "store" else None,
                 )
             )
             if destination:

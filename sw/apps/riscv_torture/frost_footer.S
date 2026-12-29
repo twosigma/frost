@@ -1,5 +1,6 @@
-// Capture registers, FP status and the final data block. Send the signature
-// as 32-bit hex words and <<PASS>>. Write tohost to end the Spike run.
+// On success, capture registers, floating-point status, and final data.
+// Print 32-bit hexadecimal signature words followed by <<PASS>>.
+// On explicit failure, print <<FAIL>>. Both paths write tohost for Spike.
 // Registers occupy 8 bytes each (XLEN=FLEN=64); the dump walks 32-bit words.
 
 #define XSTORE sd
@@ -8,9 +9,9 @@
 #define DATA_OFFSET (FCSR_OFFSET + 12)
 #define DATA_BYTES 1024
 
-// Send the byte in \reg once the TX FIFO has room (UART_TX_STATUS, 0x28 past
-// the UART base in a2, bit 0). Clobbers t6, whose value is already in the
-// signature by then.
+// Wait for TX FIFO space, then send the byte in \reg.
+// This clobbers t6. The success path saves t6 before printing.
+// The failure path emits only its verdict.
 .macro frost_torture_putc reg
 1:
     lw t6, 0x28(a2)
@@ -20,6 +21,8 @@
 .endm
 
     .text
+    // Guard: falling off the end of body code in .text fails.
+    j _torture_test_fail
     .globl _torture_test_end
 _torture_test_end:
     // Words 0..63 are GPRs, 64..127 are FPRs. Borrow the excluded AMO
@@ -187,6 +190,47 @@ _frost_torture_sig_done:
 
 _frost_torture_halt:
     j _frost_torture_halt
+
+    .globl _torture_test_ecall
+_torture_test_ecall:
+    // Only live a7 == 93 is a valid ecall exit: a0 == 0 passes and any
+    // nonzero a0 fails. Any other a7 fails so non-exit calls cannot pass.
+    // Only t5 (x30) is clobbered, which _torture_test_end overwrites.
+    li t5, 93
+    bne a7, t5, _torture_test_fail
+    bnez a0, _torture_test_fail
+    j _torture_test_end
+
+    .globl _torture_test_fail
+_torture_test_fail:
+    // Print <<FAIL>> marker without emitting a signature.
+    li a2, 0x40000000
+    li a5, '<'
+    frost_torture_putc a5
+    li a5, '<'
+    frost_torture_putc a5
+    li a5, 'F'
+    frost_torture_putc a5
+    li a5, 'A'
+    frost_torture_putc a5
+    li a5, 'I'
+    frost_torture_putc a5
+    li a5, 'L'
+    frost_torture_putc a5
+    li a5, '>'
+    frost_torture_putc a5
+    li a5, '>'
+    frost_torture_putc a5
+    li a5, '\n'
+    frost_torture_putc a5
+
+    // Signal failure via tohost (HTIF exit status 1 = (1 << 1) | 1 = 3).
+    la a0, tohost
+    li a1, 3
+    XSTORE a1, 0(a0)
+
+_frost_torture_fail_halt:
+    j _frost_torture_fail_halt
 
     // tohost/fromhost for Spike. The cells are XLEN-wide, and tohost is
     // written with sd, because HTIF polls at XLEN width.

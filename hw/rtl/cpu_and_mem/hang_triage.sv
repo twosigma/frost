@@ -20,9 +20,9 @@
  * After QUIET_CYCLES without a CPU console write, take the UART and print.
  * Repeat REEMIT_CYCLES after each print while the console is quiet. Takeover
  * waits for an edge with no CPU byte. soc_top drops CPU bytes while o_active
- * is high. At the start of the print, capture the event counts, fetch-PC range,
- * last retired PCs, CLINT time and compare, their low-word difference, and
- * IRQ/status for the !!HANG line. The H line reads the live histogram one hex
+ * is high. At the start of the print, capture the event counts, slot-0 commit
+ * PC range, last retired PCs, CLINT time and compare, their low-word difference
+ * and IRQ/status for the !!HANG line. The H line reads the live histogram one hex
  * digit at a time. Buckets keep counting and clear on a CPU console write, so
  * a bucket can change between digits. Each value uses eight hex digits.
  *

@@ -62,11 +62,12 @@ async def _setup(dut: Any) -> None:
     await FallingEdge(dut.i_clk)
 
 
-async def _write(dut: Any, offset: int, value: int) -> None:
+async def _write(dut: Any, offset: int, value: int, *, strb: int = 0xF) -> None:
     """One register write, driven at a falling edge, taken at the next rising edge."""
     dut.i_wr_en.value = 1
     dut.i_wr_offset.value = offset
     dut.i_wr_data.value = value
+    dut.i_wr_strb.value = strb
     await FallingEdge(dut.i_clk)
     dut.i_wr_en.value = 0
 
@@ -181,6 +182,29 @@ async def test_count_threshold_with_deadline(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_maximum_delay(dut: Any) -> None:
+    """The longest timer interval raises once and can rearm after acknowledgement."""
+    await _setup(dut)
+    await _write(dut, TICK, 1)
+    await _write(dut, RX_ITR, 0xFFFF)
+    await _write(dut, MASK, BIT_RX)
+    await _pulse(dut, dut.i_rx_done)
+    # The counter reaches the deadline, then the status and IRQ register in turn.
+    await _cycles(dut, 0xFFFF)
+    assert _status(dut) == 0
+    await _cycles(dut, 1)
+    assert _status(dut) == BIT_RX and not int(dut.o_irq.value)
+    await _cycles(dut, 1)
+    assert int(dut.o_irq.value)
+    await _write(dut, STATUS, BIT_RX)
+    await _write(dut, RX_ITR, 1)
+    assert _status(dut) == 0 and not int(dut.o_irq.value)
+    await _pulse(dut, dut.i_rx_done)
+    await _cycles(dut, 2)
+    assert _status(dut) == BIT_RX
+
+
+@cocotb.test()
 async def test_timer_only_when_max_is_zero(dut: Any) -> None:
     """With max 0 the comparator is off: many completions still wait for the deadline."""
     await _setup(dut)
@@ -285,10 +309,22 @@ async def test_count_saturates(dut: Any) -> None:
     await _setup(dut)
     await _write(dut, RX_ITR, (255 << 16) | 1000)
     await _write(dut, TICK, 1)
-    for _ in range(300):
+    for _ in range(254):
         await _pulse(dut, dut.i_rx_done)
-    await _cycles(dut, 3)
-    assert _status(dut) & BIT_RX
+    await _cycles(dut, 1)
+    assert not (_status(dut) & BIT_RX), "raised before 255 completions"
+    await _pulse(dut, dut.i_rx_done)
+    # The active interval must still use its original moderation settings.
+    await _write(dut, RX_ITR, 0)
+    assert _status(dut) & BIT_RX, "255 completions must raise"
+    # With a wrapping counter these completions zero the count and then
+    # start an unintended immediate interval. Its raise defeats this W1C.
+    await _pulse(dut, dut.i_rx_done)
+    await _pulse(dut, dut.i_rx_done)
+    await _write(dut, STATUS, BIT_RX)
+    assert not (_status(dut) & BIT_RX), "completion wrap rearmed before W1C"
+    await _cycles(dut, 2)
+    assert not (_status(dut) & BIT_RX), "old interval raised after W1C"
 
 
 @cocotb.test()
@@ -309,11 +345,55 @@ async def test_long_masking_keeps_state(dut: Any) -> None:
     """Counting and latching go on while masked; the line asserts on unmask."""
     await _setup(dut)
     await _write(dut, MASK, 0)
-    await _write(dut, TX_ITR, (2 << 16) | 0)
+    await _write(dut, TICK, 1)
+    await _write(dut, TX_ITR, (2 << 16) | 1000)
     await _pulse(dut, dut.i_tx_done)
     await _cycles(dut, 300)
-    assert _status(dut) & BIT_TX
+    assert not (_status(dut) & BIT_TX)
+    await _pulse(dut, dut.i_tx_done)
+    await _cycles(dut, 2)
+    assert _status(dut) & BIT_TX, "the two masked completions must raise"
     assert int(dut.o_irq.value) == 0
     await _write(dut, MASK_SET, BIT_TX)
     await _cycles(dut, 2)
     assert int(dut.o_irq.value) == 1
+
+
+@cocotb.test()
+async def test_register_write_strobes(dut: Any) -> None:
+    """Check the low-byte gate and individually strobed moderation bytes."""
+    await _setup(dut)
+    await _pulse(dut, dut.i_link_change)
+    assert _status(dut) == BIT_LINK
+    await _write(dut, STATUS, BIT_LINK, strb=0x2)
+    assert _status(dut) == BIT_LINK
+    await _write(dut, STATUS, BIT_LINK, strb=0x1)
+    assert _status(dut) == 0
+
+    mask = BIT_LINK | BIT_TX
+    await _write(dut, MASK, mask, strb=0x1)
+    assert int(dut.o_mask.value) == mask
+    await _write(dut, MASK, 0, strb=0x2)
+    assert int(dut.o_mask.value) == mask
+    await _write(dut, MASK_SET, BIT_RX, strb=0x2)
+    assert int(dut.o_mask.value) == mask
+    await _write(dut, MASK_SET, BIT_RX, strb=0x1)
+    mask |= BIT_RX
+    assert int(dut.o_mask.value) == mask
+    await _write(dut, MASK_CLR, BIT_TX, strb=0x2)
+    assert int(dut.o_mask.value) == mask
+    await _write(dut, MASK_CLR, BIT_TX, strb=0x1)
+    assert int(dut.o_mask.value) == (mask & ~BIT_TX)
+
+    for offset, output, lanes in (
+        (RX_ITR, dut.o_rx_coalesce, 3),
+        (TX_ITR, dut.o_tx_coalesce, 3),
+        (TICK, dut.o_tick, 4),
+    ):
+        original = 0x12345678 & ((1 << (8 * lanes)) - 1)
+        for lane in range(4):
+            await _write(dut, offset, original)
+            await _write(dut, offset, 0xAABBCCDD, strb=1 << lane)
+            mask = 0xFF << (8 * lane) if lane < lanes else 0
+            expected = (original & ~mask) | (0xAABBCCDD & mask)
+            assert int(output.value) == expected, (offset, lane, expected)

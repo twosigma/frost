@@ -24,6 +24,7 @@ import pytest
 from fpga.ooc import manifest as mf
 from fpga.ooc.variants import (
     OPTIONS,
+    MATRIX_OPTIONS,
     Case,
     Features,
     comparisons,
@@ -128,7 +129,9 @@ def test_options_match_the_board_build():
     from fpga.build.build_reports import FP_SWITCHES
     from fpga.common.bf16 import Profile
 
-    macros = [macro for option in OPTIONS.values() for macro in option]
+    macros = [
+        macro for option in (OPTIONS | MATRIX_OPTIONS).values() for macro in option
+    ]
     # These have no option here. Zvfh is on by default alongside the three BF16 ISA switches.
     other = [
         "FROST_VECTOR_DOT4",
@@ -137,10 +140,6 @@ def test_options_match_the_board_build():
         "FROST_VEC_STRIDE_SPAN",
         "FROST_VEC_FAST_TURN",
         "FROST_VEC_SUM_UNIT",
-        "FROST_VECTOR_ZVVM_STATE",
-        "FROST_VECTOR_ZVVM_TILE",
-        "FROST_VECTOR_ZVVM_INT",
-        "FROST_VECTOR_ZVVM_BF16",
     ]
     assert sorted([*macros, *other]) == sorted(FP_SWITCHES)
     for level, rolling in ((0, None), (1, None), (1, 1), (2, 0), (2, 1)):
@@ -172,10 +171,10 @@ def test_options_belong_to_h6(h, option):
         ({"dot_pair": 1}, "has_dot_pair"),
         ({"bf16": 1}, "has_bf16"),
         ({"bf16": 1, "bf16_rolling": 1}, "has_bf16"),
-        # The logic exists only at 256 bits.
+        # Unsupported execution widths.
         ({"rolling": 1, "width": 128}, None),
-        ({"rolling": 0, "width": 512}, None),
-        ({"dot_pair": 1, "width": 512}, None),
+        ({"rolling": 0, "width": 128}, None),
+        ({"dot_pair": 1, "width": 128}, None),
         ({"bf16": 1, "bf16_rolling": 1, "width": 128}, None),
         # BF16 rolling needs the conversions.
         ({"bf16_rolling": 0}, None),
@@ -263,8 +262,8 @@ def test_filelist_and_lock(tmp_path):
     f, _, records = mf.check_lock(ROOT, mf.HERE / "interfaces.lock")
     for h, count in (
         (1, 5),
-        (2, 218 + f.has_filter),
-        (7, 308 + f.has_reset_hold + f.has_filter),
+        (2, 222 + f.has_filter),
+        (7, 313 + f.has_reset_hold + f.has_filter),
     ):
         src, inc, files = mf.filelist(ROOT, h)
         assert len(src) == len(set(src)) == count
@@ -408,12 +407,12 @@ def test_return_stack_depth(depth):
         with pytest.raises(ValueError, match="return stack depth"):
             mf.return_stack_depth(comment)
     # The fetch view's totals at each depth.
-    assert mf.expected_counts(Case(8), Features()) == (64, 34, 1955, 1613)
+    assert mf.expected_counts(Case(8), Features()) == (67, 35, 1966, 1629)
     assert mf.expected_counts(Case(8), Features(has_deep_ras=True)) == (
-        64,
-        34,
-        1957,
-        1617,
+        67,
+        35,
+        1968,
+        1633,
     )
     # The pointer and the count each gain a bit in every packet.
     extra = depth // 16
@@ -422,6 +421,35 @@ def test_return_stack_depth(depth):
         counts = mf.expected_counts(Case(h), Features(has_deep_ras=depth == 16))
         inputs, outputs = (2 * extra, 4 * extra) if h == 8 else (0, 0)
         assert counts == (*shallow[:2], shallow[2] + inputs, shallow[3] + outputs)
+
+
+@pytest.mark.parametrize(
+    ("text", "depth"),
+    [
+        ("localparam int unsigned/**/RasDepth = 8;", 8),
+        ('localparam string NAME = "//"; localparam RasDepth = 16;', 16),
+        ('localparam string NAME = "/*"; localparam RasDepth = 16; // */', 16),
+        ('localparam string NAME = "RasDepth = 8;"; localparam RasDepth = 16;', 16),
+        ("localparam RasDepth = 1/**/6;", None),
+        ('localparam string NAME = "RasDepth = 16;";', None),
+    ],
+)
+def test_return_stack_depth_reads_sv_tokens(text, depth):
+    """Recognize declarations with comments or strings next to the real tokens."""
+    if depth is None:
+        with pytest.raises(ValueError, match="return stack depth"):
+            mf.return_stack_depth(text)
+    else:
+        assert mf.return_stack_depth(text) == depth
+
+
+def test_fetch_view_address_widths():
+    """Both indirect targets keep their Sv39 width across the two maps."""
+    features = Features(has_deep_ras=True, has_ddr31_alias=True)
+    assert mf.expected_counts(Case(8, ddr=30), features) == (67, 35, 1968, 1633)
+    assert mf.expected_counts(Case(8, ddr=31), features) == (67, 35, 1968, 1639)
+    legacy = replace(features, has_ddr31_alias=False)
+    assert mf.expected_counts(Case(8, ddr=31), legacy) == (67, 35, 1968, 1633)
 
 
 def test_archived_driver_rejects_unknown_bytes(tmp_path):
@@ -1003,6 +1031,7 @@ def test_default_scalars_are_unchanged(c, later, sealed):
         has_overlap=True,
         has_reset_hold=True,
         has_exclusion=True,
+        has_ddr31_alias=True,
         **dict.fromkeys(later, True),
     )
     defines, params = c.flags(f)
@@ -1027,6 +1056,65 @@ def test_default_scalars_are_unchanged(c, later, sealed):
     )
     scalars = mf.projections(case, "discover")["variant"]
     assert mf.lines(scalars) == sealed.encode()
+
+
+def test_ddr31_alias_projection_uses_the_staged_package(tmp_path):
+    """Rebuild a missing capability and reject one that disagrees with RTL."""
+    case = staged_case(tmp_path, Case(1, ddr=31))
+    scalars = mf.projections(case, "discover")["variant"]
+    assert case["capabilities"].pop("has_ddr31_alias")
+    current = mf.normalized_case(case, tmp_path)
+    assert current["capabilities"]["has_ddr31_alias"]
+    assert mf.projections(current, "discover")["variant"] == scalars
+    case["capabilities"]["has_ddr31_alias"] = False
+    with pytest.raises(ValueError, match="DDR 31 alias capability"):
+        mf.normalized_case(case, tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("enable_expression", "enabled"),
+    [
+        ("1'b0", False),
+        ("1'b1", True),
+        ("PmaUsesFrostMap && DdrCapacityLog2Bytes >= 32", False),
+    ],
+)
+def test_ddr31_alias_checks_the_enable_expression(enable_expression, enabled):
+    """Detect the alias only when the receiver enables it at DDR 31."""
+    package = (ROOT / mf.NARROW[0]).read_text()
+    package, replaced = re.subn(
+        r"\bPbmtAliasEnabled\s*=[^;]*;",
+        f"PbmtAliasEnabled = {enable_expression};",
+        package,
+    )
+    assert replaced == 1
+    assert mf.has_ddr31_alias(package) is enabled
+
+
+@pytest.mark.parametrize(
+    ("pattern", "replacement", "enabled"),
+    [
+        (r"PmaUsesFrostMap\s*=[^;]+;", "PmaUsesFrostMap = 1'b0;", False),
+        (r"PmaUsesFrostMap\s*=[^;]+;", "PmaUsesFrostMap = 1'b1;", True),
+        (
+            r"FROST_PMA_LEGACY_DEVICE_STORES 1",
+            "FROST_PMA_LEGACY_DEVICE_STORES 0",
+            False,
+        ),
+        (r"PmaDevice0Bytes == 64'h31000", "PmaDevice0Bytes == 64'h21000", False),
+        (
+            r"PbmtAliasBit = \(DdrCapacityLog2Bytes <= 30\) \? 30",
+            "PbmtAliasBit = (DdrCapacityLog2Bytes <= 31) ? 31",
+            False,
+        ),
+    ],
+)
+def test_ddr31_alias_requires_reachable_bit(pattern, replacement, enabled):
+    """A disabled address map or an earlier matching arm can hide the alias."""
+    package = (ROOT / mf.NARROW[0]).read_text()
+    package, count = re.subn(pattern, replacement, package)
+    assert count == 1
+    assert mf.has_ddr31_alias(package) is enabled
 
 
 def test_option_projection(tmp_path):
@@ -1323,8 +1411,17 @@ def test_stage_before_depth_needs_eight_entries(tmp_path, h):
         mf.inventory(tmp_path, approval)
 
 
+def test_stage_checks_explicit_return_stack_depth(tmp_path):
+    """An approved manifest also needs the depth declared by its package."""
+    case = stage_before_depth(tmp_path, 8, depth=16)
+    case["capabilities"]["has_deep_ras"] = False
+    _, approval = approve(tmp_path, case)
+    with pytest.raises(ValueError, match="return stack depth capability"):
+        mf.inventory(tmp_path, approval)
+
+
 def test_stage_before_depth_rejects_other_gaps(tmp_path):
-    """Only has_deep_ras may be absent, and the recorded counts stay checked."""
+    """Require the recorded capabilities and bit totals for an older case."""
     case = stage_before_depth(tmp_path, 8)
     older = case["capabilities"]
     for name in older:
@@ -1376,3 +1473,37 @@ def test_bind_stage_before_depth(tmp_path, monkeypatch, capsys):
     assert mf.inventory(out, bound)[0] == case
     for name in ("variant.json", "variant"):
         assert (out / name).read_bytes() == (source / name).read_bytes()
+
+
+@pytest.mark.parametrize("h", range(2, 8))
+@pytest.mark.parametrize("width", [128, 256, 512])
+def test_matrix_projection(h, width):
+    """The cuts check actual consumers and keep omitted options implicit."""
+    plan = {"counts": [0] * 4, "ports": []}
+    c = Case(h, width=width)
+    assert {k: c.effective(EVERY)[k] for k in MATRIX_OPTIONS} == dict.fromkeys(
+        MATRIX_OPTIONS, 1
+    )
+    assert not any("ZVVM" in flag for flag in c.flags(EVERY)[0])
+    checks = mf.owner_checks(c, EVERY, plan)
+    assert checks["vec_head_mmu"] == {"ZvvmEnabled[0]": 1}
+    assert checks["vec_engine"]["ZvvmEnabled"] == 7
+    assert ("csr_file" in checks) == (h != 6)
+    zero = Case(h, width=width, **dict.fromkeys(MATRIX_OPTIONS, 0))
+    assert zero.effective(EVERY)["zvvm_state"] == 0
+    assert mf.owner_checks(zero, EVERY, plan)["vec_unit"]["ZvvmEnabled"] == 0
+    for key in MATRIX_OPTIONS:
+        options = {**dict.fromkeys(MATRIX_OPTIONS, 0), key: 1}
+        single = Case(h, width=width, **options)
+        assert single.effective(EVERY)["zvvm_state"] == 1
+        assert all(
+            f"{next(iter(macros))}={options[k]}" in single.flags(EVERY)[0]
+            for k, macros in MATRIX_OPTIONS.items()
+        )
+
+
+@pytest.mark.parametrize("h", [1, 8, 9])
+def test_nonvector_cut_rejects_matrix_option(h):
+    """Reject matrix settings on cuts without vector state."""
+    with pytest.raises(ValueError, match="zvvm_tile"):
+        Case(h, zvvm_tile=1).flags(EVERY)

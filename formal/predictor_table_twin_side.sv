@@ -69,7 +69,7 @@ module predictor_table_twin_side (
       .i_train_alt_taken(i.train_alt_taken), .i_train_taken(i.train_taken),
 `else
 `ifdef PREDICTOR_TWIN_REFERENCE
-  ittage_predictor dut (
+  ittage_predictor #(.TARGET_BITS(predictor_table_twin_pkg::TargetBits)) dut (
 `else
   // The original keeps a replaced entry's usefulness.
   ittage_predictor #(.IttageReplaceClearsUseful(1'b0)) dut (

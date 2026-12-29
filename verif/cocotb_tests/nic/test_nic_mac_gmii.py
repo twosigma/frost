@@ -41,6 +41,7 @@ class GmiiPeer:
         # The PCS status_vector, driven on i_pcs_status (a level in i_rx_clk).
         self.status = 0
         self.symbols: deque[int] = deque()
+        self.tx_starts = 0
         self.transmitted: deque[bytes] = deque()
         self.received: deque[bytes] = deque()
 
@@ -65,6 +66,8 @@ class GmiiPeer:
                     "unexpected GMII transmit error"
                 )
                 if int(self.dut.o_gmii_tx_en.value):
+                    if not frame:
+                        self.tx_starts += 1
                     frame.append(int(self.dut.o_gmii_txd.value))
                 elif frame:
                     self.transmitted.append(bytes(frame))
@@ -297,3 +300,81 @@ async def gmii_signal_loss_mid_frame(dut: Any, period: int, case: str) -> None:
         count = (totals >> (64 * index)) & ((1 << 64) - 1)
         assert count == (len(bad) if index == 1 else 0), (index, count)
     assert len(bad) == int(case == "successor")
+
+
+@cocotb.test(timeout_time=2, timeout_unit="ms")
+async def gmii_tx_signal_loss_and_runt_overlength_rx(dut: Any) -> None:
+    """Drop i_rx_signal_ok mid-TX to stall the next frame; drop GMII runts and overlength."""
+    peer = await _start_peer(dut)
+    for period in (1, 10):
+        peer.period = period
+        f1 = bytes((i * 11 + 5 + period) & 255 for i in range(512))
+        f2 = bytes((i * 23 + 9 + period) & 255 for i in range(512))
+
+        async def send_pair(first: bytes = f1, second: bytes = f2) -> None:
+            await _send(dut, first)
+            await _send(dut, second)
+
+        starts = peer.tx_starts
+        feeder = cocotb.start_soon(send_pair())
+        # Wait until frame 1 is actively streaming on GMII TX, then drop rx_signal_ok.
+        tx_seen = 0
+        for _ in range(4000 * period):
+            await RisingEdge(dut.i_rx_clk)
+            if int(dut.i_gmii_rx_clk_en.value) and int(dut.o_gmii_tx_en.value):
+                tx_seen += 1
+                if tx_seen >= 24:
+                    break
+        assert tx_seen >= 24
+        # Queue loss symbols and restore the signal after checking the gate.
+        peer.symbols.extend([0x400] * 1200)
+        got1 = await with_timeout(_take(peer.transmitted, dut.i_clk), 2, "ms")
+        assert got1 == _wire_frame(f1)
+        # While rx_signal_ok stays low, link TX ready must clear and frame 2 must wait.
+        await ClockCycles(dut.i_clk, 40 * period)
+        assert not (int(dut.o_link.value) & (1 << 4)), (
+            "tx_link_ready stayed high on signal loss"
+        )
+        assert not int(dut.mac_tx_tready.value), (
+            "mac_tx_tready stayed high on signal loss"
+        )
+        assert peer.tx_starts == starts + 1 and not peer.transmitted
+        # Restore signal and confirm link ready returns and frame 2 completes intact.
+        peer.symbols.clear()
+        await with_timeout(feeder, 2, "ms")
+        got2 = await with_timeout(_take(peer.transmitted, dut.i_clk), 2, "ms")
+        assert got2 == _wire_frame(f2)
+        assert int(dut.o_link.value) & (1 << 4)
+
+        # Inject GMII 0B runt, 59B CRC-valid runt, and 9217B overlength frame, then 100B good.
+        if period == 1:
+            totals_before = int(dut.o_totals.value)
+            bad_before = (totals_before >> 64) & ((1 << 64) - 1)
+            fcs_before = (totals_before >> 128) & ((1 << 64) - 1)
+            runt0 = b"\x55" * 7 + b"\xd5"
+            body59 = bytes(range(59))
+            runt59 = (
+                b"\x55" * 7
+                + b"\xd5"
+                + body59
+                + zlib.crc32(body59).to_bytes(4, "little")
+            )
+            body9217 = bytes((i * 7 + 1) & 255 for i in range(9217))
+            over9217 = (
+                b"\x55" * 7
+                + b"\xd5"
+                + body9217
+                + zlib.crc32(body9217).to_bytes(4, "little")
+            )
+            good = bytes((i * 17 + 3) & 255 for i in range(100))
+            for bad_wire in (runt0, runt59, over9217):
+                peer.inject(bad_wire)
+            peer.inject(_wire_frame(good))
+            assert await with_timeout(_take(peer.received, dut.i_clk), 2, "ms") == good
+            await ClockCycles(dut.i_clk, 200)
+            assert not peer.received
+            totals_after = int(dut.o_totals.value)
+            bad_after = (totals_after >> 64) & ((1 << 64) - 1)
+            fcs_after = (totals_after >> 128) & ((1 << 64) - 1)
+            assert bad_after == bad_before + 3, (bad_before, bad_after)
+            assert fcs_after == fcs_before, (fcs_before, fcs_after)

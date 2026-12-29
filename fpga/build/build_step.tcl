@@ -1258,6 +1258,11 @@ if {$step eq "synth"} {
             lappend current_verilog_defines $define_name
         }
     }
+    set matrix_supported [expr {
+        ($board_name eq "x3" && [getenv_default FROST_VECTOR 1] eq "1") ||
+        ($board_name eq "vcu118" && [vcu118_vector_enabled] eq "1" &&
+         [getenv_default FROST_VLEN 256] in {128 256 512})
+    }]
     # Apply the same package options to every compilation unit. Each takes 0 or 1
     # from the environment, or its default when unset, as build.py records it. A
     # definition already in the fileset must agree.
@@ -1267,9 +1272,13 @@ if {$step eq "synth"} {
                             FROST_DOT_FP_PAIR 1 FROST_VEC_EARLY_LOAD 1
                             FROST_VEC_STRIDE_SPAN 1 FROST_VEC_FAST_TURN 1
                             FROST_VEC_SUM_UNIT 1
-                            FROST_VECTOR_ZVVM_STATE 0 FROST_VECTOR_ZVVM_TILE 0
-                            FROST_VECTOR_ZVVM_INT 0 FROST_VECTOR_ZVVM_BF16 0} {
+                            FROST_VECTOR_ZVVM_STATE 0 FROST_VECTOR_ZVVM_TILE 1
+                            FROST_VECTOR_ZVVM_INT 1 FROST_VECTOR_ZVVM_BF16 1} {
         set value $default
+        set matrix [string match FROST_VECTOR_ZVVM_* $name]
+        if {$matrix && !$matrix_supported} {
+            set value 0
+        }
         if {$name eq "FROST_VECTOR_BF16_ROLLING"} {
             set value [expr {[lsearch -exact $current_verilog_defines FROST_VECTOR_ZVFBFMIN=1] >= 0 ? 1 : 0}]
         }
@@ -1277,6 +1286,9 @@ if {$step eq "synth"} {
             set value $::env($name)
         }
         if {$value ni {0 1}} {error "$name must be 0 or 1"}
+        if {$matrix && !$matrix_supported && $value eq "1"} {
+            error "$name requires a vector unit at VLEN 128, 256 or 512"
+        }
         foreach old $current_verilog_defines {
             if {[lindex [split $old =] 0] eq $name && $old ne "$name=$value"} {
                 error "Conflicting or invalid $name definition"
@@ -1360,22 +1372,40 @@ if {$step eq "synth"} {
         [lsearch -exact $current_verilog_defines FROST_DEBUG_FETCH_ILA] < 0} {
         lappend current_verilog_defines FROST_DEBUG_FETCH_ILA
     }
-    # On targets without matching hardware, omit auto-default VLEN-256 or
+    # On targets without matching hardware, omit default read-ahead or
     # packed-dot macros unless explicitly set in the environment or already
     # present on the fileset, so cpu_ooo auto-gates defaults while still
     # rejecting explicit incompatible overrides.
-    set target_v256 0
-    if {$board_name eq "x3" && [getenv_default FROST_VECTOR 1] eq "1"} {
-        set target_v256 1
-    } elseif {$board_name eq "vcu118" && [vcu118_vector_enabled] eq "1" &&
-              [getenv_default FROST_VLEN 256] eq "256"} {
-        set target_v256 1
+    set fp_supported [expr {
+        ($board_name eq "x3" && [getenv_default FROST_VECTOR 1] eq "1") ||
+        ($board_name eq "vcu118" && [vcu118_vector_enabled] eq "1" &&
+         [getenv_default FROST_VLEN 256] in {256 512})}]
+    # VLEN 512 has an optional four-lane integer multiplier.
+    set mul_define ""
+    if {$board_name eq "vcu118" && [vcu118_vector_enabled] eq "1" &&
+        [getenv_default FROST_VLEN 256] eq "512"} {
+        set lanes 8
+        if {[info exists ::env(FROST_VEC_MUL_LANES)]} {
+            set lanes $::env(FROST_VEC_MUL_LANES)
+        }
+        if {$lanes ni {4 8}} {error "FROST_VEC_MUL_LANES must be 4 or 8"}
+        set mul_define "FROST_VEC_MUL_LANES=$lanes"
+    } elseif {[info exists ::env(FROST_VEC_MUL_LANES)]} {
+        error "FROST_VEC_MUL_LANES requires VLEN 512"
+    }
+    foreach old $current_verilog_defines {
+        if {[lindex [split $old =] 0] eq "FROST_VEC_MUL_LANES" && $old ne $mul_define} {
+            error "Conflicting or invalid FROST_VEC_MUL_LANES definition"
+        }
+    }
+    if {$mul_define ne "" && [lsearch -exact $current_verilog_defines $mul_define] < 0} {
+        lappend current_verilog_defines $mul_define
     }
     set effective_dot4 [expr {[lsearch -exact $current_verilog_defines FROST_VECTOR_DOT4=1] >= 0}]
     foreach {opt_name supported} [list \
-        FROST_VEC_FP_ROLLING $target_v256 \
-        FROST_DOT_FP_PAIR [expr {$target_v256 && $effective_dot4}] \
-        FROST_VECTOR_BF16_ROLLING $target_v256] {
+        FROST_VEC_FP_ROLLING $fp_supported \
+        FROST_DOT_FP_PAIR [expr {$fp_supported && $effective_dot4}] \
+        FROST_VECTOR_BF16_ROLLING $fp_supported] {
         if {!$supported &&
             ![info exists ::env($opt_name)] &&
             [lsearch -exact $pre_existing_define_names $opt_name] < 0} {
@@ -1477,10 +1507,12 @@ if {$step eq "synth"} {
             lappend synth_args -generic MISALIGNED_HW=0
         }
         if {[vcu118_vector_enabled] eq "1"} {
-            set vector_clk_hz $vcu118_cpu_clk_hz
-            if {$vector_clk_hz eq ""} {
-                set vector_clk_hz 162500000
-                lappend synth_args -generic CPU_CLK_HZ=162500000
+            set vector_clock_hz $vcu118_cpu_clk_hz
+            if {$vector_clock_hz eq ""} {
+                set clock_file [open [file join $script_directory .. common vcu118_vector_cpu_clock_hz.txt] r]
+                set vector_clock_hz [string trim [read $clock_file]]
+                close $clock_file
+                lappend synth_args -generic CPU_CLK_HZ=$vector_clock_hz
             }
             lappend synth_args -generic VECTOR=1 -generic VECTOR_ADVERTISE=1
             # build.py --vlen exports FROST_VLEN; the board top's default is 256.
@@ -1491,8 +1523,21 @@ if {$step eq "synth"} {
             if {$vector_vlen != 256} {
                 lappend synth_args -generic VLEN=$vector_vlen
             }
-            puts "VCU118 vector unit included (CPU_CLK_HZ=$vector_clk_hz, VECTOR=1, VLEN=$vector_vlen, VECTOR_ADVERTISE=1)"
+            puts "VCU118 vector unit included (CPU_CLK_HZ=$vector_clock_hz, VECTOR=1, VLEN=$vector_vlen, VECTOR_ADVERTISE=1)"
         }
+    }
+    # build.py resolves the board default and omits this generic on scalar builds.
+    set fp_lanes [getenv_default FROST_VECTOR_FP_LANES ""]
+    if {$fp_lanes ne ""} {
+        if {($board_name eq "x3" && !$x3_vector) ||
+            ($board_name eq "vcu118" && ![vcu118_vector_enabled])} {
+            error "FROST_VECTOR_FP_LANES requires the vector unit"
+        }
+        if {$fp_lanes ni {2 4} ||
+            ($board_name eq "vcu118" && $vector_vlen == 128 && $fp_lanes != 2)} {
+            error "FROST_VECTOR_FP_LANES must be 2 at VLEN 128 or 2 or 4 at VLEN 256 or 512"
+        }
+        lappend synth_args -generic VECTOR_FP_LANES=$fp_lanes
     }
     set link_stages [memory_link_stages $board_name]
     if {$link_stages ne "0"} {

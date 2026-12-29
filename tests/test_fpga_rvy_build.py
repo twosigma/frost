@@ -14,8 +14,8 @@
 
 """An RVY bitstream takes the purecap BRAM program, any other the integer one.
 
-A VCU118 bitstream can also be built for a CPU clock below the rated one
-(--cpu-clock-hz), for a design that does not close timing there.
+VCU118 scalar and RVY vector designs can select an MMCM setting with
+--cpu-clock-hz. The vector design without RVY has one fixed clock.
 """
 
 import importlib.util
@@ -71,6 +71,10 @@ def _restore_build_environment(monkeypatch: pytest.MonkeyPatch) -> None:
         "FROST_DDR_CAPACITY_LOG2_BYTES",
         "FROST_VCU118_CPU_CLK_HZ",
         "FROST_VECTOR",
+        "FROST_VECTOR_FP_LANES",
+        "FROST_DEBUG_ILA",
+        "FROST_GTY_RX_EQ",
+        *fpga_build.FP_SWITCHES,
         "FROST_VLEN",
         "FROST_MISALIGNED_HW",
     ):
@@ -462,14 +466,8 @@ def test_rvy_reaches_synthesis_as_a_define_of_one() -> None:
     assert (REPO_ROOT / "sw/common/link_purecap.ld").is_file()
 
 
-def test_vcu118_clock_choices_are_the_board_mmcm_settings_up_to_the_rated_clock() -> (
-    None
-):
-    """--cpu-clock-hz offers MMCM settings at or below each build's own clock.
-
-    The scalar build has its 100 and 200 MHz settings, the RVY build with the
-    vector unit every setting up to the vector build's clock.
-    """
+def test_vcu118_clock_choices_are_board_mmcm_settings() -> None:
+    """The RVY vector build can use each setting below the scalar rating."""
     clock_rtl = (REPO_ROOT / "boards/vcu118/vcu118_clock.sv").read_text()
     case = re.search(r"case \(CPU_CLK_HZ\)\s*\n\s*([0-9_,\s]+):", clock_rtl)
     assert case is not None
@@ -481,7 +479,7 @@ def test_vcu118_clock_choices_are_the_board_mmcm_settings_up_to_the_rated_clock(
     rvy_vector = fpga_build.VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES
     assert set(choices) == {100_000_000, rated}
     assert set(choices) <= settings
-    assert set(rvy_vector) == {hz for hz in settings if hz <= vector}
+    assert set(rvy_vector) == {hz for hz in settings if hz < rated}
     # The loader accepts the same clocks for FROST_CPU_CLK_HZ.
     loader = _load_loader()
     assert loader.VCU118_CPU_CLOCK_HZ_CHOICES == choices
@@ -524,14 +522,14 @@ def test_vcu118_mmcm_makes_each_clock_exactly() -> None:
         ([], {"FROST_VCU118_CPU_CLK_HZ": ""}, 200_000_000, None),
         (["--cpu-clock-hz", "200000000"], {}, 200_000_000, None),
         (["--cpu-clock-hz", "100000000"], {}, 100_000_000, "100000000"),
-        (["--rvy", "--cpu-clock-hz", "100000000"], {}, 100_000_000, "100000000"),
+        (["--rvy", "--cpu-clock-hz", "100000000"], {}, 100_000_000, None),
         (
             ["--cpu-clock-hz", "100000000"],
             {"FROST_VCU118_CPU_CLK_HZ": "100000000"},
             100_000_000,
             "100000000",
         ),
-        # An RVY build with the vector unit can take a slower clock.
+        # The RVY vector build exports any override of the fixed vector clock.
         (["--rvy", "--vector"], {}, 125_000_000, "125000000"),
         (["--rvy", "--no-vector"], {}, 100_000_000, "100000000"),
         (
@@ -540,28 +538,22 @@ def test_vcu118_mmcm_makes_each_clock_exactly() -> None:
             200_000_000,
             None,
         ),
-        (
-            ["--rvy", "--vector", "--cpu-clock-hz", "162500000"],
-            {},
-            162_500_000,
-            None,
-        ),
         *(
             (
                 ["--rvy", *hybrid, "--vector", "--cpu-clock-hz", str(hz)],
                 {},
                 hz,
-                str(hz),
+                None if hz == fpga_build.VCU118_VECTOR_CLOCK_FREQ else str(hz),
             )
-            for hz in (100_000_000, 125_000_000, 150_000_000)
+            for hz in (100_000_000, 125_000_000, 150_000_000, 162_500_000)
             for hybrid in (["--no-rvy-hybrid"], ["--rvy-hybrid"])
         ),
         # The vector build keeps its fixed clock and exports nothing.
-        (["--vector"], {}, 162_500_000, None),
+        (["--vector"], {}, 100_000_000, None),
         (
             ["--vector"],
-            {"FROST_VCU118_CPU_CLK_HZ": "162500000"},
-            162_500_000,
+            {"FROST_VCU118_CPU_CLK_HZ": "100000000"},
+            100_000_000,
             None,
         ),
     ),
@@ -574,7 +566,7 @@ def test_vcu118_cpu_clock_reaches_the_boot_rom_and_synthesis(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A slower clock is exported for synthesis; the rated clock exports nothing."""
+    """Synthesis receives a clock override only when the default changes."""
     for name, value in environment.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(fpga_build, "__file__", str(tmp_path / "build.py"))
@@ -638,8 +630,8 @@ def test_vcu118_cpu_clock_reaches_the_boot_rom_and_synthesis(
         (
             "vcu118",
             ["--vector"],
-            {"FROST_VCU118_CPU_CLK_HZ": "100000000"},
-            "FROST_VCU118_CPU_CLK_HZ=100000000 in the environment conflicts",
+            {"FROST_VCU118_CPU_CLK_HZ": "162500000"},
+            "FROST_VCU118_CPU_CLK_HZ=162500000 in the environment conflicts",
         ),
     ),
 )
@@ -668,7 +660,7 @@ def test_vcu118_cpu_clock_refuses_other_boards_clocks_and_conflicts(
     assert message in capsys.readouterr().err
 
 
-def test_vcu118_cpu_clock_reaches_vivado_only_when_slower() -> None:
+def test_vcu118_cpu_clock_override_reaches_vivado_once() -> None:
     """Synthesis and the block design change only when the variable is set."""
     step_tcl = (REPO_ROOT / "fpga/build/build_step.tcl").read_text()
     assert 'set vcu118_cpu_clk_hz [getenv_default FROST_VCU118_CPU_CLK_HZ ""]' in (
@@ -682,16 +674,18 @@ def test_vcu118_cpu_clock_reaches_vivado_only_when_slower() -> None:
     assert step_tcl.count("-generic CPU_CLK_HZ=$vcu118_cpu_clk_hz") == 1
     # The vector build's own CPU_CLK_HZ is the only other one.
     assert step_tcl.count("-generic CPU_CLK_HZ=") == 2
-    assert step_tcl.count("-generic CPU_CLK_HZ=162500000\n") == 1
-    own = step_tcl.index('if {$vector_clk_hz eq ""} {')
-    assert own < step_tcl.index("-generic CPU_CLK_HZ=162500000\n")
+    vector_generic = "-generic CPU_CLK_HZ=$vector_clock_hz\n"
+    assert step_tcl.count(vector_generic) == 1
+    own = step_tcl.index('if {$vector_clock_hz eq ""} {')
+    assert own < step_tcl.index("vcu118_vector_cpu_clock_hz.txt", own)
+    assert own < step_tcl.index("set vector_clock_hz [string trim [read $clock_file]]")
+    assert own < step_tcl.index(vector_generic)
     vector_refused = step_tcl.index("the vector build's CPU clock is fixed", guarded)
     assert guarded < vector_refused < generic
     bd_tcl = (REPO_ROOT / "fpga/build/vcu118_ddr_bd.tcl").read_text()
-    assert (
-        'set cpu_clk_hz [expr {$frost_vector eq "1" ? 162500000 : 200000000}]\n'
-        in bd_tcl
-    )
+    assert "set cpu_clk_hz 200000000" in bd_tcl
+    assert "vcu118_vector_cpu_clock_hz.txt" in bd_tcl
+    assert "set cpu_clk_hz [string trim [read $clock_file]]" in bd_tcl
     assert "set cpu_clk_hz $::env(FROST_VCU118_CPU_CLK_HZ)" in bd_tcl
     top = (REPO_ROOT / "boards/vcu118/vcu118_frost.sv").read_text()
     assert "parameter int unsigned CPU_CLK_HZ = 200_000_000," in top
@@ -725,30 +719,28 @@ create_vcu118_ddr_bd
     (
         (None, None, None, 200_000_000),
         ("0", None, None, 200_000_000),
-        ("1", None, None, 162_500_000),
+        ("1", None, None, 100_000_000),
         (None, None, "100000000", 100_000_000),
         ("0", None, "100000000", 100_000_000),
         ("1", None, "100000000", "the vector build's CPU clock is fixed"),
         ("1", "0", "125000000", "the vector build's CPU clock is fixed"),
         ("1", None, "162500000", "the vector build's CPU clock is fixed"),
         (None, None, "100000001", "divisible by 4"),
-        ("1", "1", None, 162_500_000),
+        ("1", "1", None, 100_000_000),
         ("1", "1", "100000000", 100_000_000),
         ("1", "1", "125000000", 125_000_000),
         ("1", "1", "150000000", 150_000_000),
+        ("1", "1", "162500000", 162_500_000),
     ),
 )
-def test_vcu118_block_design_takes_the_slower_cpu_clock(
+def test_vcu118_block_design_takes_the_selected_cpu_clock(
     tmp_path: Path,
     vector: str | None,
     rvy: str | None,
     clock_env: str | None,
     expected: int | str,
 ) -> None:
-    """The block design's CPU and JTAG clocks follow a slower clock.
-
-    The vector build has one only with RVY.
-    """
+    """The CPU and JTAG clocks follow the override, allowed with vector only for RVY."""
     harness = tmp_path / "bd.tcl"
     harness.write_text(_BD_HARNESS)
     env = {
@@ -804,7 +796,7 @@ def _load_loader() -> Any:
     (
         (None, "100000000", True),
         (False, "100000000", True),
-        # An RVY vector build's slower clocks.
+        # The supported RVY vector settings.
         (True, "100000000", True),
         (True, "125000000", True),
         (True, "150000000", True),
@@ -812,7 +804,7 @@ def _load_loader() -> Any:
         (None, "200000000", True),
         (False, "200000000", True),
         (True, "200000000", False),
-        # The vector build's clock with --vector (no flag is the scalar build).
+        # The highest RVY vector setting is also unavailable on scalar builds.
         (None, "162500000", False),
         (True, "162500000", True),
         (False, "162500000", False),
@@ -1046,7 +1038,7 @@ def test_hybrid_build_refuses_wrong_combinations(
         ("vcu118", ["--no-vector"], ("1", "1"), "0", 100_000_000),
         ("vcu118", ["--no-rvy-hybrid"], ("1", None), "1", 125_000_000),
         ("vcu118", ["--no-rvy"], (None, None), "0", 200_000_000),
-        ("vcu118", ["--no-rvy", "--vector"], (None, None), "1", 162_500_000),
+        ("vcu118", ["--no-rvy", "--vector"], (None, None), "1", 100_000_000),
         ("x3", [], ("1", "1"), "1", 322_265_625 // 2),
         ("x3", ["--cpu-clock-div", "1"], ("1", "1"), "1", 322_265_625),
         ("x3", ["--no-rvy"], (None, None), "1", 322_265_625),

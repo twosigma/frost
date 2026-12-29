@@ -18,8 +18,9 @@
  * Directed test for odd-halfword slot-1 fast-BTB predictions, non-crossing
  * pending-prediction handoffs to odd targets, cache-line- and page-spanning
  * 32-bit branches/calls (including a faulting second page and RAS integrity),
- * overlapping 32-bit instructions across odd BTB entries, and two compressed
- * branches with opposite outcomes in one word.
+ * overlapping 32-bit instructions across odd BTB entries, two compressed
+ * branches with opposite outcomes in one word, and indirect calls between
+ * Sv39 regions with arithmetic and conditional target selection.
  */
 
 #include <stddef.h>
@@ -128,6 +129,21 @@ struct ohp_s_ctx {
     uint64_t fault_attempts;
     uint64_t va_itlb_evict_base;
     uint64_t itlb_evict_count;
+    uint64_t local_target;
+    uint64_t far_target;
+    uint64_t calls;
+    uint64_t fixed_cycles;
+    uint64_t fixed_misses;
+    uint64_t alternating_cycles;
+    uint64_t alternating_misses;
+    uint64_t local_calls;
+    uint64_t far_calls;
+    uint64_t jumps_back;
+    uint64_t selector_cycles;
+    uint64_t selector_misses;
+    uint64_t selector_local;
+    uint64_t selector_far;
+    uint64_t selector_back;
 };
 
 _Static_assert(offsetof(struct ohp_s_ctx, va_page0_entry) == 0, "offset 0");
@@ -147,6 +163,11 @@ _Static_assert(offsetof(struct ohp_s_ctx, exit_mcause) == 104, "offset 104");
 _Static_assert(offsetof(struct ohp_s_ctx, fault_attempts) == 112, "offset 112");
 _Static_assert(offsetof(struct ohp_s_ctx, va_itlb_evict_base) == 120, "offset 120");
 _Static_assert(offsetof(struct ohp_s_ctx, itlb_evict_count) == 128, "offset 128");
+
+_Static_assert(offsetof(struct ohp_s_ctx, local_target) == 136, "offset 136");
+_Static_assert(offsetof(struct ohp_s_ctx, jumps_back) == 208, "offset 208");
+_Static_assert(offsetof(struct ohp_s_ctx, selector_cycles) == 216, "offset 216");
+_Static_assert(offsetof(struct ohp_s_ctx, selector_back) == 248, "offset 248");
 
 static inline uint64_t read_mhpm3(void)
 {
@@ -350,6 +371,71 @@ run_overlap_case(const char *name,
     return ok;
 }
 
+/* Cases 6 and 7 reuse the page-end tests' DDR identity mapping and two
+ * of their eviction tables for a second Sv39 subtree. */
+static int run_indirect_cases(void)
+{
+    const unsigned long local = 0x2a00600000ul;
+    const unsigned long far = 0xffffffc000600000ul;
+    const unsigned long far_l1 = PT_L0_BASE + 0x1000ul;
+    const unsigned long far_l0 = PT_L0_BASE + 0x2000ul;
+    const unsigned long flags = PTE_V | PTE_R | PTE_X | PTE_A;
+    volatile unsigned long *root = (volatile unsigned long *) PT_ROOT;
+    volatile struct ohp_s_ctx *ctx = (volatile struct ohp_s_ctx *) OHP_CTX_ADDR;
+    root[(local >> 30) & 511] = PTE_PPN(PT_L1) | PTE_V;
+    root[(far >> 30) & 511] = PTE_PPN(far_l1) | PTE_V;
+    ((volatile unsigned long *) far_l1)[(far >> 21) & 511] = PTE_PPN(far_l0) | PTE_V;
+    ((volatile unsigned long *) far_l0)[0] = PTE_PPN(ohp_page1) | flags;
+
+    const unsigned long calls = 128;
+    ctx->local_target = local + 0x600;
+    ctx->far_target = far + 0x600;
+    ctx->calls = calls;
+    ctx->fault_attempts = 0;
+    ctx->exit_mcause = ~0ull;
+    unsigned long satp = SATP_SV39 | (PT_ROOT >> 12);
+    __asm__ volatile("csrw satp, %0\nsfence.vma" : : "r"(satp) : "memory");
+    ohp_enter_s_driver(local + 0x400, OHP_CTX_ADDR);
+    __asm__ volatile("csrw satp, zero\nsfence.vma" ::: "memory");
+
+    /* A predictor restricted to the caller's region misses every far call
+     * and every jump back. Count the loop branches and returns too. */
+    int ok = ctx->exit_mcause == 9 && ctx->local_calls == calls / 2 &&
+             ctx->far_calls == calls + calls / 2 && ctx->jumps_back == ctx->far_calls &&
+             ctx->fixed_misses < calls / 2 && ctx->alternating_misses < calls / 2;
+    uart_printf("%s 6 Sv39 indirect %lu calls each, fixed %lu cycles %lu misses, "
+                "alternating %lu cycles %lu misses, local %lu far %lu back %lu cause %lu\n",
+                ok ? "[PASS]" : "[FAIL]",
+                calls,
+                ctx->fixed_cycles,
+                ctx->fixed_misses,
+                ctx->alternating_cycles,
+                ctx->alternating_misses,
+                ctx->local_calls,
+                ctx->far_calls,
+                ctx->jumps_back,
+                ctx->exit_mcause);
+
+    /* Case 7 adds one alternating BEQ per call. It missed all 128 times
+     * in one of 20 simulated random starts. Allow that one miss per call
+     * on top of case 6's budget. Report when the tighter limit holds too. */
+    int selector_ok = ctx->exit_mcause == 9 && ctx->selector_local == calls / 2 &&
+                      ctx->selector_far == calls / 2 && ctx->selector_back == calls / 2 &&
+                      ctx->selector_misses < calls + calls / 2;
+    uart_printf("%s 7 alternating BEQ %lu calls, %lu cycles %lu misses, "
+                "under %lu misses %s, local %lu far %lu back %lu\n",
+                selector_ok ? "[PASS]" : "[FAIL]",
+                calls,
+                ctx->selector_cycles,
+                ctx->selector_misses,
+                calls / 2,
+                ctx->selector_misses < calls / 2 ? "yes" : "no",
+                ctx->selector_local,
+                ctx->selector_far,
+                ctx->selector_back);
+    return ok && selector_ok;
+}
+
 static int check_pinned_layout(void)
 {
     int ok = ((uintptr_t) ohp_case1a_bne - (uintptr_t) ohp_case1a_head == 0x06u) &&
@@ -436,6 +522,8 @@ int main(void)
                             176u,
                             64u,
                             528u);
+
+    all_ok &= run_indirect_cases();
 
     uart_puts(all_ok ? "<<PASS>>\n" : "<<FAIL>>\n");
     for (;;) {

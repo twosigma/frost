@@ -37,7 +37,7 @@ module decoded_exception_classes #(
     armed_q <= 1'b1;
     if (!armed_q) assume (i_rst);
     if (armed_q && !i_rst && valid)
-      assert (shadow == riscv_pkg::vector_restart_forbidden(packet, VECTOR));
+      assert (shadow == riscv_pkg::vector_restart_forbidden(packet, VECTOR, 256));
     cover (armed_q && full && i_pop);
     cover (armed_q && valid && i_flush);
     cover (armed_q && valid && shadow);
@@ -54,10 +54,10 @@ module decoded_exception_classes #(
       .i_advance(!(i_stall || i_stall_late) || i_flush),
       .i_valid(producer_q.is_real),
       .i_packet(producer_q),
-      .i_shadow(riscv_pkg::vector_restart_forbidden(producer_q, VECTOR)),
-      .i_shadow_next(riscv_pkg::vector_restart_forbidden(producer_next, VECTOR)),
-      .i_shadow_next_go(riscv_pkg::vector_restart_forbidden(i_next, VECTOR)),
-      .i_shadow_next_hold(riscv_pkg::vector_restart_forbidden(producer_q, VECTOR)),
+      .i_shadow(riscv_pkg::vector_restart_forbidden(producer_q, VECTOR, 256)),
+      .i_shadow_next(riscv_pkg::vector_restart_forbidden(producer_next, VECTOR, 256)),
+      .i_shadow_next_go(riscv_pkg::vector_restart_forbidden(i_next, VECTOR, 256)),
+      .i_shadow_next_hold(riscv_pkg::vector_restart_forbidden(producer_q, VECTOR, 256)),
       .i_stall_early(i_stall),
       .i_stall_late(i_stall_late),
       .i_stall_flush(i_flush),

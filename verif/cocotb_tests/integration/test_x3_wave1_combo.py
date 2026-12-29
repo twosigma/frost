@@ -19,7 +19,7 @@ from typing import Any
 
 import cocotb
 
-from config import RVY, RVY_TAG_TABLE_BYTES
+from config import RVY_TAG_TABLE
 from testrig import atomics, cmo
 
 from cocotb_tests.integration.test_coherent_cpu_faults import literal
@@ -189,7 +189,7 @@ async def vector_prefetch_ddr_top_aperture_clamp(dut: Any) -> None:
     pkg = cocotb.packages.riscv_pkg
     base, end = int(pkg.DdrBase.value), int(pkg.DdrLimit.value)
     # An RVY build's tag table takes the end of DDR; its lines are read for tags.
-    top = end - RVY_TAG_TABLE_BYTES
+    top = int(pkg.PmaCachedLimit.value) if RVY_TAG_TABLE else end
     start = top - 8 * LINE
     image = pattern(8)
     s.seed(start, image)
@@ -230,7 +230,8 @@ async def vector_prefetch_stream_ends_with_cached_memory(dut: Any) -> None:
     table follows, and a request for one of its lines stops the machine.
     """
     s = Combo(dut)
-    top = int(cocotb.packages.riscv_pkg.DdrLimit.value) - RVY_TAG_TABLE_BYTES
+    pkg = cocotb.packages.riscv_pkg
+    top = int((pkg.PmaCachedLimit if RVY_TAG_TABLE else pkg.DdrLimit).value)
     last_page = top - PAGE
     lines = 3 * PAGE // LINE + 8
     start = top - lines * LINE
@@ -384,8 +385,7 @@ async def combo_prefetch_dma_l0store_write_overlap_race(dut: Any) -> None:
     targets = set(range(dma_base, DATA + len(original), LINE))
     assert targets <= prefetched, [hex(addr) for addr in targets - prefetched]
     assert hits["train_vector"] >= 8 and hits["pf_req_fired"] >= 4
-    # InvalBlock, FlushBlock; an RVY build executes CBO.INVAL as CBO.FLUSH.
-    assert maintenance == [(12 if RVY else 13, inval), (12, flush)]
+    assert maintenance == [(12, inval), (12, flush)]  # cbo.inval executes as FlushBlock
     dma_active = True
     # Rewrite the destinations until the program reaches its flag poll, so the
     # stores and loads above run against DMA traffic whatever the timing.

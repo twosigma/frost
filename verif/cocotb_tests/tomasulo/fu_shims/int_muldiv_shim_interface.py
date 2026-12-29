@@ -22,6 +22,9 @@ from cocotb.triggers import FallingEdge, RisingEdge
 
 from .fp_shim_interface import pack_rs_issue, unpack_fu_complete, MASK_TAG
 
+# Cycles from issue to a valid high-half multiply result.
+MUL_HIGH_LATENCY = 6
+
 
 def carryless_latency() -> int:
     """Return the cycles from a carry-less multiply's issue to its product.
@@ -35,7 +38,7 @@ def carryless_latency() -> int:
     )
     if match is None:
         raise RuntimeError("Could not find ClMulTwoStage in riscv_pkg.sv")
-    return 2 if match[1] == "1" else 3
+    return 2 if match[1] == "1" else 1
 
 
 def word_multiply_latency() -> int:
@@ -52,7 +55,7 @@ def word_multiply_latency() -> int:
     )
     if match is None:
         raise RuntimeError("Could not find MULW_TWO_STAGE in int_muldiv_shim.sv")
-    return 2 if match[1] == "1" else 3
+    return 1 if match[1] == "1" else 3
 
 
 def mul_low_latency() -> int:
@@ -69,7 +72,7 @@ def mul_low_latency() -> int:
     )
     if match is None:
         raise RuntimeError("Could not find MUL_LOW_EARLY in int_muldiv_shim.sv")
-    return 5 if match[1] == "1" else 6
+    return 4 if match[1] == "1" else 6
 
 
 class IntMulDivShimInterface:

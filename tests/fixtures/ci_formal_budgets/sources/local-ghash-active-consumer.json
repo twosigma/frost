@@ -1,0 +1,5 @@
+{
+  "local-ghash-active-consumer": {
+    "description": "Full test_run_formal.py invocation in a fresh frost container per task on a shared host with eight build jobs. Elapsed seconds include the runner. Memory is the container cgroup v2 memory.peak in bytes. Separate observations preserve measurements under different host loads."
+  }
+}

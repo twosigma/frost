@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_owner_lead_prove_pair_uncached]": {
+    "seconds": 31.13,
+    "source": "local-fetch-owner-lead",
+    "memory_peak_bytes": 311451648
+  }
+}

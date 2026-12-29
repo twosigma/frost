@@ -21,9 +21,10 @@ images run as the invoking user with the checkout mounted at /workspace, and
 everything the flow writes goes under asic/build.
 
 ``prepare`` runs inside the frost image, like tests/test_run_yosys.py: it
-converts the NIC and MAC/PCS sources with sv2v. ``summary`` rereads a
-finished or partial build. ``check-pdn`` runs inside the ORFS image, from
-config.mk, and fails on vias that PDN generation removed.
+converts the NIC, MAC/PCS and BF16 matrix pair sources with sv2v.
+``summary`` rereads a finished or partial build. ``check-pdn`` runs inside
+the ORFS image, from config.mk, and fails on vias that PDN generation
+removed.
 """
 
 import argparse
@@ -170,17 +171,17 @@ def _write_if_changed(path: Path, content: bytes) -> None:
 
 
 def sources_makefile(
-    sources: Sequence[str], nic_source: str, include_dirs: Sequence[str] = ()
+    sources: Sequence[str], converted_source: str, include_dirs: Sequence[str] = ()
 ) -> str:
     """Return sources.mk with sources and header directories for asic/config.mk.
 
     Repository paths become $(FROST_ROOT)-relative so the list holds wherever
-    the checkout is mounted; the converted NIC lives in $(WORK_HOME).
+    the checkout is mounted; the sv2v output lives in $(WORK_HOME).
     """
     root = str(REPOSITORY_ROOT)
     lines = ["$(WORK_HOME)/src/nic.v"]
     for source in sources:
-        if source == nic_source:
+        if source == converted_source:
             continue
         resolved = str(Path(source).resolve())
         if not resolved.startswith(root + os.sep):
@@ -215,16 +216,18 @@ def prepare(build_directory: Path) -> None:
     runner = test_run_yosys.YosysRunner(memory_images=False)
     sources = runner.parse_filelist(runner.filelist)
     with TemporaryDirectory(prefix="frost-orfs-") as temporary:
-        converted = runner.convert_nic_sources(
+        converted = runner.convert_sv2v_sources(
             sources, Path(temporary), SV2V_DEFINES, SV2V_TIMEOUT_SECONDS
         )
-        nic_source = converted[0]
-        if Path(nic_source).parent != Path(temporary):
-            raise RuntimeError("hw/rtl/frost.f lists no NIC sources to convert")
+        converted_source = converted[0]
+        if Path(converted_source).parent != Path(temporary):
+            raise RuntimeError("hw/rtl/frost.f lists no sources to convert")
         _write_if_changed(
-            build_directory / "src" / "nic.v", Path(nic_source).read_bytes()
+            build_directory / "src" / "nic.v", Path(converted_source).read_bytes()
         )
-        makefile = sources_makefile(converted, nic_source, sorted(runner.include_dirs))
+        makefile = sources_makefile(
+            converted, converted_source, sorted(runner.include_dirs)
+        )
     _write_if_changed(build_directory / "sources.mk", makefile.encode())
     print(f"Prepared {len(converted)} sources in {build_directory}")
 
@@ -540,7 +543,7 @@ class MemoryReport:
         self.start = time.monotonic()
 
     def _container(self) -> str | None:
-        """Return the container's memory and swap use and its limit, or None."""
+        """Return the container's memory, swap and available event counters."""
         if self.cidfile is None:
             return None
         container = (_read(self.cidfile) or "").strip()
@@ -567,7 +570,20 @@ class MemoryReport:
             text += f" ({_gib(int(stat['anon']))} GiB anonymous)"
         if swap is not None and swap.strip().isdigit():
             text += f", swap {_gib(int(swap))} GiB"
-        return text + _stall_text(_read(directory / "memory.pressure"))
+        text += _stall_text(_read(directory / "memory.pressure"))
+        # A short peak or a worker's death can fall between samples. These
+        # counters cover the whole container, including earlier stages.
+        peak = (_read(directory / "memory.peak") or "").strip()
+        if peak.isdecimal():
+            text += f", peak {_gib(int(peak))} GiB"
+        events = re.findall(
+            r"^(max|oom|oom_kill) ([0-9]+)$",
+            _read(directory / "memory.events") or "",
+            re.M,
+        )
+        if events:
+            text += ", memory.events " + " ".join(f"{k}={v}" for k, v in events)
+        return text
 
     def __call__(self) -> str | None:
         """Return the line, or None if the host does not report its memory."""
@@ -1049,10 +1065,15 @@ class Build:
         except (ValueError, TypeError) as error:
             raise ValueError(f"invalid {path}, use an empty build directory") from error
 
-    def check_clocks(self, directory: Path) -> None:
-        """Compare the saved request with each evaluated stage constraint file."""
+    def check_clocks(self, directory: Path, *, discard_from: str | None = None) -> None:
+        """Check every constraint file except those an explicit retry discards."""
         results = directory / FLOW_SUBDIRECTORY.format(kind="results")
+        discarded = STAGES[STAGES.index(discard_from) :] if discard_from else ()
         for sdc in results.glob("*.sdc"):
+            # A stopped write can leave an empty or truncated SDC. Only skip
+            # files invalidate_from will remove before the flow can read them.
+            if output_stage(sdc.name) in discarded:
+                continue
             clocks = _literal_periods(sdc.read_text())
             if sdc.name == "1_2_yosys.sdc" and clocks.keys().isdisjoint(
                 {"core_clk", "cpu_clk"}
@@ -1082,6 +1103,13 @@ class Build:
         raise ValueError(f"unknown target {self.target}")
 
 
+def _save_summary(directory: Path, summary: str) -> None:
+    """Publish the summary only after the entire report has been written."""
+    temporary = directory / "summary.md.tmp"
+    temporary.write_text(summary)
+    temporary.replace(directory / "summary.md")
+
+
 def _run_build(
     args: argparse.Namespace, memory_limit: int | None, signals: _Signals
 ) -> int:
@@ -1091,7 +1119,7 @@ def _run_build(
     core = args.clock_period or default_clock_period()
     cpu = args.cpu_clock_period
     if previous:
-        previous.check_clocks(directory)
+        previous.check_clocks(directory, discard_from=args.first)
         if args.first:
             core, cpu = previous.core, previous.cpu
         elif core != previous.core:
@@ -1132,7 +1160,7 @@ def _run_build(
         if status:
             record.status = status
             record.save(directory)
-            (directory / "summary.md").write_text(summary_markdown(directory, ""))
+            _save_summary(directory, summary_markdown(directory, ""))
             return status
 
         record.inputs = input_fingerprints(directory)
@@ -1155,7 +1183,19 @@ def _run_build(
     variables = make_variables(
         args.num_cores, core if args.first else args.clock_period, cpu
     )
-    return _run_flow([*variables, *goals], memory_limit, log_path, signals, record)
+    try:
+        return _run_flow([*variables, *goals], memory_limit, log_path, signals, record)
+    except (KeyboardInterrupt, SystemExit):
+        # The flow container has already had its cleanup attempt. Don't start
+        # make elapsed during shutdown or obscure the signal if reporting fails.
+        if record.status is None:
+            try:
+                _save_summary(directory, summary_markdown(directory, ""))
+            except Exception as error:
+                print(
+                    f"Warning: could not save partial summary: {error}", file=sys.stderr
+                )
+        raise
 
 
 def run(args: argparse.Namespace) -> int:
@@ -1379,6 +1419,45 @@ def _electrical_checks(final: dict[str, object]) -> list[str]:
     ]
 
 
+def _global_route_times(log: Path) -> list[str]:
+    """Separate routing from repair in the global routing step's own log."""
+    try:
+        text = log.read_text(errors="replace")
+    except OSError:
+        return []
+    seconds: dict[str, int] = defaultdict(int)
+    for match in re.finditer(
+        r"^Took ([0-9]{1,9}) seconds: "
+        r"(pin_access|global_route(?: -(?:start|end)_incremental)?|"
+        r"repair_design|repair_timing)"
+        r"(?: |$)",
+        text,
+        re.M,
+    ):
+        seconds[match[2]] += int(match[1])
+    if not seconds:
+        return []
+    lines = [
+        "",
+        "## Global routing and repairs",
+        "",
+        "Selected commands in `5_1_grt.log`, summed over logged calls.",
+        "",
+        "| Command | Seconds |",
+        "| --- | ---: |",
+        *(f"| {name} | {total:,} |" for name, total in seconds.items()),
+    ]
+    repairs = (("repair_design", "electrical"), ("repair_timing", "timing"))
+    missing = [kind for command, kind in repairs if command not in seconds]
+    if "global_route" in seconds and missing:
+        lines += [
+            "",
+            f"**No time recorded for {' or '.join(missing)} repair after global routing.** "
+            "Check the flow settings and the step log before comparing layouts.",
+        ]
+    return lines
+
+
 def summary_markdown(build_directory: Path, elapsed: str) -> str:
     """Return a Markdown summary of the cell counts, slack, and run time."""
     record = Build.read(build_directory)
@@ -1412,6 +1491,13 @@ def summary_markdown(build_directory: Path, elapsed: str) -> str:
     if record.cpu is not None:
         lines += [f"CPU clock period: {format_period(record.cpu)} ns.", ""]
     lines += characterization_notes(record.warnings)
+    if completed and record.target not in trusted:
+        lines += [
+            "With unchanged inputs, retry `./asic/orfs.py run` with "
+            f"`--from {STAGES[completed]} --target {record.target}` "
+            "and your resource limits.",
+            "",
+        ]
     lines += [
         "| Metric | After synthesis | Final |",
         "| --- | ---: | ---: |",
@@ -1461,6 +1547,9 @@ def summary_markdown(build_directory: Path, elapsed: str) -> str:
     else:
         lines += ["The final report has not run."]
     lines += _electrical_checks(final)
+    logs = build_directory / FLOW_SUBDIRECTORY.format(kind="logs")
+    if "grt" in trusted:
+        lines += _global_route_times(logs / "5_1_grt.log")
     if record.target in trusted:
         lines += [
             "",
@@ -1495,9 +1584,7 @@ def summary_markdown(build_directory: Path, elapsed: str) -> str:
                     f"{count * width * height:,.0f} |"
                 )
 
-    mocked = mocked_memories(
-        build_directory / FLOW_SUBDIRECTORY.format(kind="logs") / "1_2_yosys.log"
-    )
+    mocked = mocked_memories(logs / "1_2_yosys.log")
     if mocked:
         lines += [
             "",
@@ -1627,7 +1714,7 @@ def summarize(*, uid: int, gid: int, signals: _Signals | None = None) -> int:
         else:
             elapsed_path.unlink(missing_ok=True)
         summary = summary_markdown(BUILD_DIRECTORY, elapsed.stdout)
-        (BUILD_DIRECTORY / "summary.md").write_text(summary)
+        _save_summary(BUILD_DIRECTORY, summary)
     except OSError as error:
         print(f"Error: could not write the summary: {error}", file=sys.stderr)
         return 1

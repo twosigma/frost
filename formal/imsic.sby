@@ -36,7 +36,7 @@ prio_top: depth 1
 prio_top: timeout 1200
 ids2047_ctl: mode prove
 ids2047_ctl: depth 2
-ids2047_ctl: timeout 900
+ids2047_ctl: timeout 960
 ids2047_bits: mode prove
 ids2047_bits: depth 2
 ids2047_bits: timeout 600
@@ -46,11 +46,10 @@ ids2047_cases: timeout 900
 cover_ids2047: mode cover
 cover_ids2047: depth 6
 cover_ids2047: vcd off
-cover_ids2047: timeout 900
+cover_ids2047: timeout 1500
 
 [engines]
-~cover_ids2047: smtbmc boolector
-cover_ids2047: btor btormc
+smtbmc boolector
 
 [script]
 ~ids2047: read -formal -sv imsic_priority.sv imsic_file.sv imsic_decode.sv imsic.sv

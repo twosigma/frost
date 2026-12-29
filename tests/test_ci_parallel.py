@@ -16,11 +16,15 @@
 
 from __future__ import annotations
 
-import importlib.util
+import importlib
 import json
+import os
+import signal
+import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -30,6 +34,7 @@ import pytest
 
 import ci_parallel
 import ci_parallel_worker
+import ci_reuse
 
 
 PEER_CLAIM_BARRIER = """\
@@ -80,22 +85,39 @@ def test_worker_fails_when_a_slot_is_never_released(
     }
     (tmp_path / "queue.json").write_text(json.dumps(state))
     plugin = ci_parallel_worker._ParallelWorkerPlugin(tmp_path, "0")
-    started = time.monotonic()
+    now = iter((0.0, 0.1, 0.4))
+    polls: list[float] = []
+    monkeypatch.setattr(
+        ci_parallel_worker,
+        "time",
+        SimpleNamespace(monotonic=lambda: next(now), sleep=polls.append),
+    )
     with pytest.raises(RuntimeError, match="never released"):
         plugin._claim_next()
-    assert time.monotonic() - started < 10.0
+    assert polls == [0.01]
 
 
-def _load_crypto_irq_watch() -> Any:
-    path = (
-        Path(__file__).resolve().parents[1]
-        / "verif/cocotb_tests/vector/crypto_irq_watch.py"
-    )
-    spec = importlib.util.spec_from_file_location("crypto_irq_watch_under_test", path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.CryptoIrqWatch
+@pytest.fixture
+def launched_workers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[list[subprocess.Popen[str]]]:
+    """Record real worker exit statuses and clean up workers left by the runner."""
+    popen = ci_parallel.subprocess.Popen
+    workers: list[subprocess.Popen[str]] = []
+
+    def launch(*args: Any, **kwargs: Any) -> subprocess.Popen[str]:
+        process = popen(*args, **kwargs)
+        workers.append(process)
+        return process
+
+    monkeypatch.setattr(ci_parallel.subprocess, "Popen", launch)
+    try:
+        yield workers
+    finally:
+        for worker in workers:
+            if worker.poll() is None:
+                worker.kill()
+                worker.wait(timeout=60)
 
 
 def test_order_longest_first_uses_estimates_and_stable_tiebreak() -> None:
@@ -165,6 +187,41 @@ def test_case(idx: int) -> None:
         for idx in range(6)
     }
     assert (rc != 0) == (fail_idx >= 0)
+
+
+def test_formal_queue_records_its_own_collection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Record the live selection and discard it after collection errors."""
+    reuse = tmp_path / "reuse"
+    monkeypatch.setenv("FROST_REUSE_DIR", str(reuse))
+    monkeypatch.setenv("FROST_REUSE_TOOLS_ID", "image-for-formal-selection-test")
+    suite = tmp_path / "test_formal_collection.py"
+    suite.write_text("def test_selected(): pass\ndef test_excluded(): assert False\n")
+    report = tmp_path / "report.json"
+    args = [
+        "formal",
+        "--record-selection",
+        "test_selected",
+        "--report-json",
+        str(report),
+        "--",
+        "pytest",
+        "--rootdir",
+        str(tmp_path),
+        str(suite),
+        "-k",
+        "test_selected",
+    ]
+    assert ci_parallel.main(args) == 0
+    path = reuse / ci_reuse.RECORD_NAME
+    record = json.loads(path.read_text())
+    nodes = [task["nodeid"] for task in json.loads(report.read_text())["tasks"]]
+    assert nodes == [f"{suite.name}::test_selected"] == record["nodes"]
+    assert record["roster"] == ci_reuse.roster_digest(nodes)
+    suite.write_text("raise RuntimeError('cannot collect')\n")
+    assert ci_parallel.main(args) != 0
+    assert not path.exists()
 
 
 def test_parallel_commands_runner_isolates_workdirs_and_propagates_status(
@@ -266,7 +323,9 @@ def test_commands_mode_nonzero_exit_returns_failure(tmp_path: Path) -> None:
 
 
 def test_commands_mode_records_worker_exception_and_kills_child(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    launched_workers: list[subprocess.Popen[str]],
 ) -> None:
     """A worker-thread exception kills the child, records an error, and exits non-zero."""
 
@@ -276,7 +335,6 @@ def test_commands_mode_records_worker_exception_and_kills_child(
 
     monkeypatch.setattr(ci_parallel, "_stream_pipe", explode)
     report = tmp_path / "worker_exc.json"
-    started = time.monotonic()
     rc = ci_parallel.main(
         [
             "commands",
@@ -285,13 +343,12 @@ def test_commands_mode_records_worker_exception_and_kills_child(
             "--report-json",
             str(report),
             "--",
-            "sleep 30",
-            "sleep 30",
+            "exec sleep 120",
+            "exec sleep 120",
         ]
     )
-    elapsed = time.monotonic() - started
     assert rc == 1
-    assert elapsed < 10.0
+    assert [worker.returncode for worker in launched_workers] == [-signal.SIGKILL] * 2
     data = json.loads(report.read_text())
     assert data["missing"] == []
     assert len(data["tasks"]) == 2
@@ -366,20 +423,23 @@ def test_named_runner_requires_one_completion_per_key(
 
 
 def test_cocotb_names_mode_handles_non_utf8_and_worker_exception(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    launched_workers: list[subprocess.Popen[str]],
 ) -> None:
     """cocotb-names decodes non-UTF-8 output cleanly and records worker exceptions."""
     fake_tests = tmp_path / "fake_tests"
     fake_tests.mkdir()
     (fake_tests / "test_run_cocotb.py").write_text(
-        "import sys, time\n"
+        "import signal, sys\n"
         "name = sys.argv[1]\n"
         "if name == 'uart_echo':\n"
         "    sys.stdout.buffer.write(b'bad\\xff\\n')\n"
         "    sys.stdout.buffer.flush()\n"
         "    sys.exit(3)\n"
         "if name == 'coremark':\n"
-        "    time.sleep(30)\n"
+        "    signal.alarm(120)\n"
+        "    signal.pause()\n"
     )
     monkeypatch.setattr(ci_parallel, "TESTS", fake_tests)
     monkeypatch.setattr(
@@ -412,7 +472,7 @@ def test_cocotb_names_mode_handles_non_utf8_and_worker_exception(
 
     monkeypatch.setattr(ci_parallel, "_stream_pipe", explode)
     exc_report = tmp_path / "names_exc.json"
-    started = time.monotonic()
+    launched_workers.clear()
     exc_rc = ci_parallel.main(
         [
             "cocotb-names",
@@ -425,7 +485,7 @@ def test_cocotb_names_mode_handles_non_utf8_and_worker_exception(
         ]
     )
     assert exc_rc == 1
-    assert time.monotonic() - started < 10.0
+    assert [worker.returncode for worker in launched_workers] == [-signal.SIGKILL]
     exc_data = json.loads(exc_report.read_text())
     assert exc_data["missing"] == []
     assert exc_data["tasks"][0]["outcome"] == "error"
@@ -529,7 +589,10 @@ def test_crypto_irq_case_mask_partitions_sha_expectations(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Case masks select disjoint SHA-512 and SHA-256 verification sets."""
-    watch_cls = _load_crypto_irq_watch()
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "verif"))
+    watch_cls = importlib.import_module(
+        "cocotb_tests.vector.crypto_irq_watch"
+    ).CryptoIrqWatch
     monkeypatch.delenv("FROST_CRYPTO_IRQ_CASE_MASK", raising=False)
     full = watch_cls.expected_sha_cases()
     assert full == {(f6, sew) for f6 in (0x2D, 0x2E, 0x2F) for sew in (2, 3)}
@@ -1293,3 +1356,351 @@ def test_worker_rejects_a_different_collection(
     )
     with pytest.raises(pytest.UsageError, match="worker collection differs"):
         plugin.pytest_runtestloop(session)
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_cocotb_seeds_lookup_before_workers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: int
+) -> None:
+    """A lone worker and a pool see both reused models and lazy misses."""
+    import ci_sim_models
+
+    def seed(directory: Path) -> set[str]:
+        (directory / "warm").mkdir()
+        (directory / "warm" / "ready").touch()
+        return {"warm", "cold"}
+
+    monkeypatch.setenv("FROST_SIM_MODELS", "1")
+    monkeypatch.setattr(ci_sim_models, "seed_local_models", seed)
+    monkeypatch.setattr(
+        ci_parallel, "_local_model_stats", lambda names, env: ({"same"}, 1)
+    )
+    suite = tmp_path / "test_slots.py"
+    suite.write_text(
+        "import os, pytest\n"
+        "from pathlib import Path\n"
+        "@pytest.mark.parametrize('name', ['a', 'b'])\n"
+        "def test_case(name):\n"
+        "    assert os.environ['FROST_COCOTB_LOCAL_SHARED_KEYS'] == 'cold,same,warm'\n"
+        "    root = Path(os.environ['FROST_COCOTB_LOCAL_CACHE'])\n"
+        "    assert (root / 'warm' / 'ready').is_file()\n"
+        "    assert not (root / 'cold').exists()\n"
+    )
+    assert (
+        ci_parallel.run_pytest_parallel("cocotb", workers, ["pytest", str(suite)]) == 0
+    )
+
+
+def _local_cache_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, count: int
+) -> list[str]:
+    import ci_sim_models
+    from ci_sim_plan import config_for
+    from test_run_cocotb import TEST_REGISTRY
+
+    names = ["hello_world", "debug_fatal_stop", "debug_fatal_stop_with_engine"][:count]
+    env = {"FROST_COVERAGE": "1", "FROST_RANDOM_START": "1", "FROST_SIM_CXX": "clang++"}
+    configs = [config_for(TEST_REGISTRY[name], env) for name in names]
+    by_key = {ci_sim_models.group(c): c for c in configs}
+    keys = sorted(by_key)
+    lookup = [dict(key=k, config=by_key[k]) for k in keys]
+    assert len(keys) == count
+    monkeypatch.setenv("FROST_SIM_MODELS", "1")
+    monkeypatch.delenv("FROST_LOCAL_SIM_MODEL_CACHE", raising=False)
+    monkeypatch.setattr(ci_sim_models, "STORE", tmp_path / "store")
+    ci_sim_models.receive(dict(shared=[], local=keys, lookup=lookup))
+    return keys
+
+
+def _check_cold_worker(tmp_path: Path, worker_fails: bool) -> None:
+    suite = tmp_path / "test_due.py"
+    suite.write_text(
+        "import os, pytest\n"
+        "from pathlib import Path\n"
+        "@pytest.mark.parametrize('name', ['hello_world'])\n"
+        "def test_program(name):\n"
+        "    assert os.environ['FROST_PARALLEL_WORKER_ID'] == '0'\n"
+        "    assert not os.environ['FROST_COCOTB_LOCAL_SHARED_KEYS']\n"
+        "    root = Path(os.environ['FROST_COCOTB_LOCAL_CACHE'])\n"
+        "    assert not list(root.glob('*/ready'))\n"
+        "    assert not list(root.glob('*.miss'))\n"
+        f"    Path({str(tmp_path / 'ran')!r}).write_text(name)\n"
+        f"    assert {not worker_fails}\n"
+    )
+    report = tmp_path / "report.json"
+    rc = ci_parallel.run_pytest_parallel(
+        "cocotb", 1, ["pytest", str(suite)], report_json=str(report)
+    )
+    assert rc == int(worker_fails)
+    assert (tmp_path / "ran").read_text() == "hello_world"
+    result = json.loads(report.read_text())
+    assert result["workers"] == 1 and not result["missing"]
+    (task,) = result["tasks"]
+    assert task["worker"] == "0"
+    assert task["nodeid"].endswith("test_due.py::test_program[hello_world]")
+    assert task["outcome"] == ("failed" if worker_fails else "passed")
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "truncated",
+        "unexpected",
+        "worker",
+        "truncated-reporting",
+        "unexpected-reporting",
+        "hits-directory",
+        "summary-directory",
+    ],
+)
+def test_local_cache_failure_runs_due_worker(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    failure: str,
+) -> None:
+    """A corrupt plan cannot stop fan-out or hide a failing worker."""
+    import ci_sim_models
+
+    keys = _local_cache_selection(
+        tmp_path, monkeypatch, 3 if failure == "summary-directory" else 1
+    )
+    expected = "JSONDecodeError"
+    if failure.endswith("-directory"):
+        expected = "local-hits.json"
+        monkeypatch.setenv("LOCAL_TOOLS_ID", "image")
+        monkeypatch.setenv("VERILATOR_VERSION", "5.054")
+        monkeypatch.setattr(
+            ci_sim_models.subprocess, "check_output", lambda *a, **kw: "Verilator 5.054"
+        )
+        ci_sim_models.action_slots("restore")
+        # An absent summary permits lazy exports for every eligible model.
+        control = tmp_path / "control"
+        control.mkdir()
+        assert ci_sim_models.seed_local_models(control) == set(keys)
+        assert {p.stem for p in control.glob("*.miss")} == set(keys)
+        (ci_sim_models.STORE / "local-hits.json").mkdir()
+        if failure == "summary-directory":
+            monkeypatch.setenv("START", "0")
+            with pytest.raises(IsADirectoryError):
+                ci_sim_models.action_summary("restore")
+        capsys.readouterr()
+    else:
+        (ci_sim_models.STORE / "local-cache.json").write_text("{")
+    if failure.startswith("unexpected"):
+        expected = "RuntimeError"
+
+        def interrupt_seed(directory: Path) -> set[str]:
+            key = keys[0]
+            (directory / key).mkdir()
+            (directory / key / "ready").touch()
+            (directory / f"{key}.miss").touch()
+            raise RuntimeError("interrupted seed")
+
+        monkeypatch.setattr(ci_sim_models, "seed_local_models", interrupt_seed)
+
+    diagnostics = []
+    if failure.endswith("-reporting"):
+
+        def broken_sink(event: str, **fields: Any) -> None:
+            diagnostics.append((event, fields))
+            raise OSError("cache reporting sink unavailable")
+
+        monkeypatch.setattr(ci_sim_models, "cache_event", broken_sink)
+
+    worker_fails = failure in {"worker", "hits-directory", "unexpected-reporting"}
+    _check_cold_worker(tmp_path, worker_fails)
+    log = capsys.readouterr().out
+    if failure.endswith("-reporting"):
+        ((event, fields),) = diagnostics
+        assert event == "local_model_restore" and fields["rejects"] == 1
+        assert expected in fields["error"]
+    else:
+        assert log.count('"rejects": 1') == 1
+        assert expected in log
+
+
+def _local_cache_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, count: int
+) -> tuple[list[str], list[str], Path]:
+    """Plan real registry models with a small, manifest-backed build."""
+    import ci_sim_models as models
+
+    for name in (
+        "tests/Makefile",
+        "hw/sim/fix_verilator_mtask_ids.py",
+        "hw/rtl/core.sv",
+        "verif/cocotb_tests/debug_fatal_stop.vlt",
+    ):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    monkeypatch.setattr(models, "ROOT", tmp_path)
+    monkeypatch.setattr(models, "TESTS", tmp_path / "tests")
+    monkeypatch.setenv("LOCAL_TOOLS_ID", "image")
+    monkeypatch.setenv("VERILATOR_VERSION", "5.054")
+    monkeypatch.setattr(
+        models.subprocess, "check_output", lambda *a, **kw: "Verilator 5.054"
+    )
+    monkeypatch.setattr(models, "scope", lambda: ["run", "sha"])
+    keys = _local_cache_selection(tmp_path, monkeypatch, count)
+    models.action_slots("restore")
+    slots = json.loads((models.STORE / "local-cache.json").read_text())["keys"]
+    first = models.local_lookup(models.selection(models.STORE / "selection.json"))[0]
+    extra = first["config"]["FROST_VERILATOR_EXTRA_ARGS"].split()
+    build = tmp_path / "build"
+    build.mkdir()
+    # Match a worker export with coverage and random startup enabled.
+    source = "/workspace/hw/rtl/core.sv"
+    args = [
+        "-cc",
+        "--exe",
+        "-Mdir",
+        "/workspace/.ci-cocotb-w1-123_456/sim_build",
+        "--top-module",
+        "frost",
+        "--assert",
+        "-j",
+        "4",
+        "+define+FROST_DDR_SOC",
+        "+define+FROST_SIM_ASSERTIONS",
+        "+define+FROST_RUNTIME_DDR",
+        "+define+FROST_NO_RETIRE_TRACE",
+        "-fico-change-detect",
+        "-fno-split",
+        "--x-assign",
+        "unique",
+        "--x-initial",
+        "unique",
+        "--x-initial-edge",
+        "+define+FROST_RANDOM_START",
+        "--coverage-line",
+        "--coverage-user",
+        "--coverage-branch",
+        "+define+FROST_COVERAGE",
+        "-GMEM_SIZE_BYTES=262144",
+        "-GENABLE_CACHED_TIER=1",
+        "-GDDR_MODEL_BYTES=67108864",
+        "-GDDR_MODEL_LATENCY=80",
+        "-GSIM_FAST_MAINT=1",
+        "-GMEMORY_LINK_STAGES=0",
+        "-GMISALIGNED_HW=1",
+        *extra,
+        source,
+        "/usr/local/lib/python3.14/site-packages/cocotb/share/lib/verilator/verilator.cpp",
+    ]
+    command = models.compile_command(
+        ["/usr/local/bin/verilator", *args], "CXX=clang++ LINK=clang++"
+    )
+    monkeypatch.setattr(models, "expected_command", lambda config: command)
+    (build / "Vtop").write_bytes(b"\x7fELF\x02\x01" + bytes(58))
+    (build / "Vtop__verFiles.dat").write_text(
+        f'C "{" ".join(args)}"\nS 1 2 3 4 5 6 "hash" "{source}"\n'
+    )
+    (build / "command.json").write_text(json.dumps(command))
+    return keys, slots, build
+
+
+def _damage_marker(path: Path, damage: str, target: Path, contents: bytes) -> None:
+    if damage == "directory":
+        path.mkdir()
+    elif damage == "fifo":
+        os.mkfifo(path)
+    else:
+        if damage == "symlink":
+            target.write_bytes(contents)
+        path.symlink_to(target)
+
+
+@pytest.mark.parametrize("count", [1, 3])
+@pytest.mark.parametrize("marker", ["miss", "save"])
+@pytest.mark.parametrize("damage", ["directory", "symlink", "dangling", "fifo"])
+def test_local_cache_marker_damage_discards_seed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    count: int,
+    marker: str,
+    damage: str,
+) -> None:
+    """Damage in the last cold slot must also discard a warm hit and sibling miss."""
+    import ci_sim_models as models
+
+    keys, slots, build = _local_cache_plan(tmp_path, monkeypatch, count)
+    if count == 3:
+        selection = models.selection(models.STORE / "selection.json")
+        first = models.local_lookup(selection)[0]
+        models.export_model(build, build / keys[0])
+        models.save_cached_bundle(
+            [first], build, tmp_path / "sim-model-cache" / slots[0], "image", slots[0]
+        )
+    monkeypatch.setenv("START", "0")
+    for i in range(models.CACHE_SLOTS):
+        monkeypatch.setenv(f"HIT_{i}", "true" if count == 3 and i == 0 else "")
+    models.action_summary("restore")
+    control = tmp_path / "control"
+    control.mkdir()
+    assert models.seed_local_models(control) == set(keys)
+    warm = set(keys[:1]) if count == 3 else set()
+    assert {p.parent.name for p in control.glob("*/ready")} == warm
+    assert {p.stem for p in control.glob("*.miss")} == set(keys) - warm
+    capsys.readouterr()
+
+    target = tmp_path / "target"
+    miss = f"{keys[-1]}.miss"
+    save = f"{slots[-1]}.save"
+    contents = (control / miss).read_bytes() if marker == "miss" else b""
+    seed = models.seed_local_models
+
+    def damaged_seed(directory: Path) -> set[str]:
+        path = directory / miss if marker == "miss" else models.STORE / save
+        _damage_marker(path, damage, target, contents)
+        return seed(directory)
+
+    monkeypatch.setattr(models, "seed_local_models", damaged_seed)
+    _check_cold_worker(tmp_path, worker_fails=count == 1)
+    log = capsys.readouterr().out
+    assert log.count('"rejects": 1') == 1
+    assert (miss if marker == "miss" else save) in log
+    assert "Restored cached Verilator bundle" not in log
+    if damage == "symlink":
+        assert target.read_bytes() == contents
+    else:
+        assert not target.exists()
+
+
+@pytest.mark.parametrize("damage", ["directory", "symlink", "dangling", "fifo"])
+def test_local_save_plan_is_atomic(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    damage: str,
+) -> None:
+    """A late marker failure must not expose even the first completed save."""
+    import ci_sim_models as models
+
+    keys, slots, build = _local_cache_plan(tmp_path, monkeypatch, 3)
+    cold = tmp_path / "cold"
+    cold.mkdir()
+    assert models.seed_local_models(cold) == set(keys)
+    assert {p.stem for p in cold.glob("*.miss")} == set(keys)
+    models.publish_local_model(build, cold, keys[1])
+    assert (models.STORE / f"{slots[1]}.save").is_file()
+    models.action_slots("save")
+    assert "save_1=true" in capsys.readouterr().out.splitlines()
+
+    target = tmp_path / "target"
+    marker = models.STORE / f"{slots[2]}.save"
+    _damage_marker(marker, damage, target, b"")
+    models.publish_local_model(build, cold, keys[2])
+    assert (cold / keys[2] / "ready").is_file()
+    assert (cold / keys[2] / "Vtop").read_bytes() == (build / "Vtop").read_bytes()
+    assert '"rejects": 1' in capsys.readouterr().out
+    with pytest.raises((IsADirectoryError, ValueError), match=marker.name):
+        models.action_slots("save")
+    assert capsys.readouterr().out == ""
+    assert not (tmp_path / "sim-model-cache" / slots[2]).exists()
+    if damage == "symlink":
+        assert target.read_bytes() == b""
+    else:
+        assert not target.exists()

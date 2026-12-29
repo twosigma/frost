@@ -252,12 +252,12 @@ and fetch cycles while computing the lower-priority PC arms independently.
 
 | Structure | Size | Predicts | Trained by |
 |-----------|------|----------|------------|
-| Fast BTB (`fetch_btb_2w`) | 256 entries by default, direct-mapped in two 128-entry even/odd word banks, 2-bit counters; 512 entries as a [build option](#fast-btb-size) | First taken branch, JAL, or JALR across both adjacent words `W` and `W+1` of a 64-bit fetch window; typed as a call, return, or swap | Mispredicted conditional branches, JALs, and JALRs; correctly predicted conditional branches at commit (registered one cycle). With `ColdReturnRedirect` set, the default, a correctly predicted return or eligible direct jump (`JAL`/`C.J`) installs its entry at commit without strengthening the counter |
+| Fast BTB (`fetch_btb_2w`) | 256 entries by default, direct-mapped in two 128-entry even/odd word banks, 2-bit counters; 512 entries as a [build option](#fast-btb-size); paired with a 512-entry (2 x 256) 6-bit-tagged F0 global-history direction override table | First taken branch, JAL, or JALR across both adjacent words `W` and `W+1` of a 64-bit fetch window; typed as a call, return, or swap | Fast BTB: mispredicted conditional branches, JALs, and JALRs; correctly predicted conditional branches at commit (registered one cycle); weak-install at commit for returns and eligible direct jumps (`JAL`/`C.J`) when `ColdReturnRedirect` is set. F0 GHR override table: allocated weakly on TAGE-qualified PD direction redirects and updated on matching PD-accepted conditional branches |
 | Backing BTB (`backing_btb`) | 1024 entries, two-way set-associative | Target of a JAL or JALR in any of the window's four halfwords that the fast BTB did not predict taken, through a PD redirect | Mispredicted JALs and JALRs at recovery. Each live qualifying backing hit in PD requests a refresh of replacement state |
 | Return address stack (`return_address_stack`) | 16 entries (`RasDepth`) | Target of a fast-BTB hit typed as a return (`jalr x0, 0(ra)`, `c.jr ra`) or coroutine swap (`jalr t0, 0(ra)`), and of a backing BTB redirect for one. With `ColdReturnRedirect` set, the default, also of one that neither BTB predicts | Speculative F0 calls/returns (registered one cycle); restored uniformly from EX recovery, unstalled PD redirects, or F1 resteers/span-tail faults |
 | Bimodal direction predictor (`fetch_dir_4b`) | 1024 2-bit counters in four halfword banks | Direction of slot-1 conditional branches without a taken BTB prediction or a tagged match, and of slot-2 ones with `Slot2BimodalFallback` set (looked up for all four halfwords in F0 and carried with each parcel) | Each conditional branch at commit |
 | Tagged direction predictor (`tage_predictor`) | Four tables of 1024 entries, hashed with 6, 18, 54 and 128 bits of direction history; 10-bit tags, 3-bit counters, 2-bit usefulness | Direction of conditional branches in either slot whose lookup matches a tag, either way (captured per window in F1 and carried in parcel-queue metadata) | Each conditional branch whose saved lookup covered its word, at commit using the saved indices |
-| Indirect target predictor (`ittage_predictor`) | Three tables of 256 entries, hashed with 8, 24 and 64 bits of path history; 11-bit tags, 2-bit confidence | Target of a non-return JALR in either slot, with a PD redirect on a hit unless a taken fast-BTB prediction matches target bits `[PhysAddrBits-1:1]` | Each non-return JALR whose saved lookup covered its word, at commit using the saved indices |
+| Indirect target predictor (`ittage_predictor`) | Three tables of 256 entries, hashed with 8, 24 and 64 bits of path history; 11-bit tags, 2-bit confidence | Target of a non-return JALR in either slot, with a PD redirect on a hit unless a taken fast-BTB prediction matches the full indirect target | Each non-return JALR whose saved lookup covered its word, at commit using the saved indices |
 
 A return is predicted like any BTB hit, from the lookup at its fetch window, but
 its entry is typed, so its target is the top of the return address stack
@@ -299,6 +299,29 @@ compressed/native size, control-flow opcode class, and fetch faults, cancelling
 any stale hit on an interior halfword or non-control instruction and resteering
 fetch sequentially.
 
+A 512-entry direction table in `fetch_btb_2w` lets F0 anticipate PD
+redirects on history-correlated branches. It has two banks of 256 rows in
+distributed RAM. Each entry holds a valid bit, a halfword bit, a 6-bit tag
+and a 2-bit saturating counter. F0 mixes the PC with locally registered
+folds of the newest 24 global direction bits. A matching entry overrides
+a conditional fast-BTB hit only at `2'b11` or `2'b00`. Reset or invalidation
+starts a 256-cycle scrub that writes zeros to both banks and both copies.
+The scrub blocks overrides and training writes.
+
+A TAGE-qualified PD direction redirect can allocate a weak entry. Accepted
+branches update matching entries through a two-stage pipeline with forwarding.
+Training uses TAGE on a hit and the raw bimodal bit on a miss, including for
+slot 2 when its PD bimodal fallback is disabled.
+
+For TAGE usefulness, the fast BTB separately selects the winner its PC-only
+counters predict. A taken first word blocks the second even if the first
+fails tier or instruction validation. IF checks that winner's own position,
+size, opcode, window width and faults and marks only its starting parcel.
+`o_tage_base_taken` combines that bit with the slot's bimodal prediction
+(enabled for slot 2 only with `Slot2BimodalFallback`). When there is no
+shorter tagged match, the FTQ saves this direction as the alternate even
+if the history override steers fetch with the provider.
+
 #### Fast BTB size
 
 `FAST_BTB_INDEX_BITS` on `cpu_ooo` and `if_stage` sets the number of fast BTB
@@ -331,9 +354,12 @@ misprediction recovery (conditional branches, JALRs when `EarlyJalrRecovery` is
 set, and allocated JALs when `EarlyJalRecovery` is set), commit-time
 misprediction recovery (conditional branches, JALs, and JALRs), and correctly
 predicted conditional branches at commit. Only taken updates allocate new fast
-BTB entries; a not-taken update steps an existing matching entry's counter down
-(or invalidates it when the target leaves its 4 GiB region) and leaves another
-branch's entry untouched on a tag miss. With `ColdReturnRedirect` set, the
+BTB entries. When the target stays in the branch's region (4 GiB at the default
+physical address width), a not-taken update steps a matching entry's counter
+down and leaves another branch's entry untouched on a tag miss. Any update
+(taken or not taken) whose target lies in another region clears the indexed
+row's valid bit without comparing the tag, so an aliasing entry in that row is
+also cleared. With `ColdReturnRedirect` set, the
 third source also installs correctly predicted returns. Whenever the selected
 update comes from the recovery of a JAL or JALR, it also trains the backing BTB.
 With `ColdReturnRedirect` set, correctly predicted JALs at commit also install
@@ -441,9 +467,16 @@ shortest tables above its provider whose entries are not useful
 counts down, which ages out entries that stop being useful (a
 periodic halving of every counter changed no workload by more than 0.04
 mispredictions per 1,000 instructions in the trace model, so there is none).
-When a newly allocated provider still holds the branch with zero usefulness and
-a weak counter (`UPDATE_ALT_ON_WEAK = 1`), the owned alternate tagged provider's
-counter also steps toward the outcome without changing its usefulness. A
+
+`ALLOC_MAX` can be zero (no allocation) through four (all tables).
+Both `tage_predictor` and `tage_history` require positive history lengths
+in nondecreasing order, up to the direction history width. That width is
+`HIST_BITS` in the predictor and `DIR_BITS` in the history unit. The loop
+predictor also requires `HIST1 = 6` when enabled.
+
+With `UPDATE_ALT_ON_WEAK=1`, commit also trains the alternate tagged counter
+if both entries still match the branch and the provider has a weak counter and
+zero usefulness. The update applies only to the alternate's direction counter. A
 16-entry bank of 4-bit saturating signed `use_alt_on_na` counters (`[-8, +7]`,
 indexed by bits `[3:0]` of table 0's tag; `USE_ALT_ON_NA = 1`) tracks whether
 shorter tagged alternates outperform weak, unuseful providers: when the counter
@@ -462,10 +495,16 @@ two-way tagged loop predictor (`loop_predictor.sv`, 2 banks × 16 sets × 2 ways
 `LOOP_PRED_EN = 1`). It extracts a 13-bit history-free PC key (4-bit set and
 9-bit tag, with the bank supplying `PC[2]`) from table 0's index and tag, using
 tag bit 0 to separate lower and upper halfwords when `HALFWORD_KEY` is set.
-Commit training follows the same two-stage read-then-registered-write pipeline
-with write-through bypass as the TAGE tables: it allocates on mispredictions
-into an invalid or zero-age way (otherwise decrementing both ways' 2-bit age),
-learns fixed trip counts (`>= 4`) on TAGE-mispredicted loop exits, precomputes
+Commit training uses the TAGE tables' two-stage read and registered write
+pipeline with write-through bypass. On a misprediction with no matching entry,
+it allocates an invalid or zero-age way. If neither way qualifies, it
+decrements both ways' 2-bit age counters. A mispredicted exit can establish a
+trip count for a matching entry when confidence is zero. A
+matching exit raises confidence up to its limit on a misprediction while
+learning or on a correct prediction once ready. A different nonzero,
+nonsaturated trip replaces the old count and clears nonzero confidence. An
+override requires a trip of at least four and confidence at or above the
+threshold. The loop predictor precomputes
 override enable and direction at write time, overrides matched TAGE predictions
 at learned exit iterations (and safe body iterations), and self-heals on
 mispredicted overrides or exceeded trip counts. Because any TAGE-hit branch can
@@ -508,11 +547,16 @@ The tagged predictor hashes a global direction history rather than the path
 history: each conditional branch shifts in one bit, its final predicted
 direction, taken or not, and each jump its predicted target's bit 2. PD forms the
 possible history bits for each slot before the fast prediction chooses between them.
+It captures the two control-flow flags and the slot-1 backing or cold-return
+choice with the packet. A flush during a stall holds the flags with the
+stalled instruction and clears the backing choice with the prediction.
 `tage_history` pushes a packet's bit when PD passes the packet to ID, from a
 register, so a lookup sees every packet PD passed up to two fetches before
-it. A jump fetched while the backing BTB clears shifts in 0 unless the fast
-BTB or ITTAGE predicts it. Not-taken branches enter the direction history,
-which is what loop exits and correlated branches need. Early recovery
+it. While the backing BTB clears, the fast BTB, ITTAGE or a cold return
+can predict a jump. A cold return in either slot uses bit 2 of the
+saved stack top. A jump without a prediction during the clear shifts in 0.
+Not-taken branches enter the direction history, which is what loop exits
+and correlated branches need. Early recovery
 restores the instruction's PD-time direction history and shifts in the
 resolved conditional outcome or bit 2 of
 the resolved jump target. Each of the four folded table indices shifts in that
@@ -531,17 +575,19 @@ tables hash a JALR's word address with the newest 8, 24 and 64 bits of the
 64-bit path history; each table is two 128-entry banks split by
 PC[2] and is looked up, registered and checked together with the tagged
 predictor, so the same coverage check applies. An entry holds a tag and
-target bits `[PhysAddrBits-1:1]`. For a redirect, PD clears bit 0 and takes
-the upper bits from the JALR's own PC, including when the second slot starts
-in the next virtual address region. The entry also holds a 2-bit confidence
-and a usefulness bit, and the longest-history match provides the target.
+target bits `[IttAddrBits-1:1]`. By default this stores bits 38 through 1,
+including the Sv39 sign bit. PD sign-extends the target and clears bit 0.
+`IttAddrBits` is the larger of 39 and `PhysAddrBits + 1`, so even the
+widest bare or M-mode physical address keeps a zero above its top bit.
+Each entry also holds a 2-bit confidence counter and a usefulness bit.
+The longest-history match provides the target.
 When the provider's target is wrong its confidence drops, and at zero
 confidence the new target replaces it. The entry then loses its usefulness,
 unless the predictor's `IttageReplaceClearsUseful` parameter, set by default,
 is cleared.
 PD redirects a non-return JALR on an ITTAGE hit unless a taken fast-BTB
-prediction has matching target bits `[PhysAddrBits-1:1]`. PD compares those
-bits in chunks and reduces the registered equality results. At execution,
+prediction matches bits `[IttAddrBits-1:1]`. PD compares up to three bits
+at a time and reduces the registered equality results. At execution,
 `branch_resolution.sv` compares the full resolved and predicted targets
 for a JALR predicted taken.
 
@@ -549,8 +595,8 @@ The redirect costs two bubbles and ID gives the JALR the new target to check.
 IF restores the pre-window return stack, discarding any speculative push by
 the fast BTB. It then pushes the link once for a call and leaves the checkpoint
 unchanged for a plain indirect jump. An eligible hit supplies the jump's
-history bit directly because the comparison includes bit 2. At commit a correct
-target raises the provider's confidence. A wrong prediction lowers confidence
+history bit directly because the comparison includes bit 2. At commit the provider's confidence
+rises only when all stored target bits match the resolved target. A wrong prediction lowers confidence
 or replaces the target if confidence is zero. A mispredicted JALR allocates in the
 shortest table above its provider whose entry is not useful. If the training
 row belongs to another tag, both copies receive that row. Because the BTB
@@ -589,6 +635,13 @@ the lookup, or the copies powered up with different contents), training
 writes that entry back as read. With equal copies this changes nothing; with
 unequal ones it gives the lookup copy the training copy's entry, so no
 prediction keeps coming from an entry that training never updates.
+
+A tag present only in the training copy can stay hidden. A lookup miss
+has no provider for that row, and a matching training tag prevents a new
+allocation there. If usefulness is zero, repeated misses for the same key
+can leave the row untouched. A write to the row brings the copies back
+into agreement. This affects prediction coverage when the two memories
+start with different contents.
 
 ### Backing BTB
 
@@ -683,8 +736,8 @@ not install.
 
 IF pairs two instructions only when all of these hold:
 
-- Slot 1 can be a conditional branch when the fetch path is sequential
-  and slot 2 is not control flow. Jumps always end a bundle.
+- A control transfer in slot 1 can pair only with a non-control instruction
+  on the selected path, under the rules below.
 - Slot 1 is not a native SYSTEM, MISC-MEM, or AMO instruction (CSR accesses,
   ECALL, EBREAK, xRET, WFI, SFENCE.VMA, FENCE, FENCE.I, and atomics including
   LR/SC). The Zimop may-be-operations (SYSTEM with funct3 100) are the
@@ -705,15 +758,28 @@ IF pairs two instructions only when all of these hold:
   deferred and emitted alone as slot 1 on the next cycle so the fault attaches
   to the right PC).
 
-With `riscv_pkg::PairBranchFallthrough` enabled (the default), IF checks
-the stored conditional-branch bit when assembling parcels. The queue
-distinguishes control flow from eligible non-control starts. Only the
-latter may follow a branch, including on an empty or partial bypass.
-A fast taken prediction at the branch position keeps the branch alone, even
-if PD later redirects to the fall-through. Otherwise IF can deliver the
-sequential instruction with the branch. The branch keeps its own window's
-lookup history. If PD predicts taken, it turns slot 2 into a bubble before
-ID and redirects fetch. Only a not-taken prediction keeps both instructions.
+With `riscv_pkg::PairBranchFallthrough` enabled (the default), a conditional
+branch can lead its sequential successor. A validated fast taken prediction
+can instead pair a queued conditional, JAL x0 or JALR x0, 0(ra) with the
+first instruction at the predicted target. The corresponding compressed
+encodings are eligible too. Calls and other indirect jumps end a bundle.
+
+A taken prediction truncates its own push. At the head of an empty queue
+it stays single. It also stays single if the transfer spans two windows,
+since a target would need a third metadata record. A jump must pass the
+position, length, class and fault checks on a launched request. IF reserves
+a move at the start of a predicted target for a possible dependent load in
+the next pair. This filter recognizes C.MV in either halfword and ADDI
+rd, rs, 0 or ADD rd, x0, rs at word alignment.
+
+The transfer keeps its own window's lookup history. The target carries
+its own window's return stack checkpoint. If a return retires and the
+target traps, recovery preserves the pop and restores the caller's link. The IF slot-2 PC
+always feeds a sequential position to the speculative branch adders.
+On a taken pair PD loads the architectural slot-2 PC from the full
+prediction in slot 1. A tagged reversal in either direction or a taken
+bimodal correction on the sequential path discards the partner before ID.
+The registered decision holds through a stall.
 
 A CSR instruction reads and writes its CSR at commit, and its CDB broadcast
 carries only its write operand, so dispatch holds everything younger until the
@@ -733,8 +799,8 @@ takes them as slot 1.
 Dispatch treats a bundle as a unit: slot 2 fires only with slot 1, and if slot
 2 lacks a resource the whole bundle waits. A pair can contain at most one
 control instruction, which owns the checkpoint. A slot-1 branch saves the
-map before slot 2's rename so a taken misprediction discards the partner's
-result. The
+map before slot 2's rename so a direction or target miss discards the
+partner's result. The
 [dispatch README](tomasulo/dispatch/README.md) has the resource checks, and
 the [ROB README](tomasulo/reorder_buffer/README.md) covers two-wide commit.
 
@@ -871,6 +937,11 @@ optional instruction-memory metadata banks used by component tests.
 
 ### Operation encoding
 
+FROST traps on the reserved SLLIW, SRLIW and SRAIW encodings with `imm[5]` set.
+
+Compressed HINTs execute as their base instruction expansions. In particular,
+`C.NTL` expands to `ADD x0, x0, rs2` and leaves a live LR reservation intact.
+
 `id_stage/instr_decoder.sv` maps each instruction to an eight-bit (nine-bit
 in an RVY build) `riscv_pkg::instr_op_e` value, while `id_stage/instr_operand_classifier.sv`
 extracts its reservation station, register-operand flags and serialization
@@ -896,7 +967,7 @@ loads and AMOs). Register and immediate CSR accesses use two operations
 `csr_op` field (clearing `csr_op[1:0]` when a set or clear form has `rs1` or
 `uimm` equal to zero), and `csr_file` reads `rob_commit.csr_op` at commit.
 Vector instructions use class operations (`VARITH`, `VARITH_X`, `VARITH_F`,
-`VARITH_C`, `VTOX`, `VTOF`, `VLOAD`, `VSTORE`) alongside `VSETVLI`,
+`VARITH_C`, `VARITH_M`, `VTOX`, `VTOF`, `VLOAD`, `VSTORE`) alongside `VSETVLI`,
 `VSETIVLI`, and `VSETVL`, with `vec_unit` keeping its own per-tag instruction
 copy
 written at allocation from `from_id_to_ex.instruction`. Half-precision
@@ -1152,10 +1223,16 @@ the coherent DMA port. The home probes L1D and merges dirty data.
 The bridge translates `AxCACHE=0000` into the `non_alloc` placement hint.
 A streaming miss installs the line in L2 way 0
 unless a new hit pins that way in the same set and a retry uses normal
-replacement. A hit can use any resident way. Two loads separated by
+replacement. A hit can use any resident way. On systems with a coherent DDR
+cache, CPU and device accesses to DDR share L2. Non-cacheable and I/O reads
+of DDR can still hit there. Consequently, two loads separated by
 `fence iorw, iorw` each reach the home, but only the first needs an external
-DDR read if it fills a cold line that stays resident. Switching
-between cacheable and uncached views requires the Svpbmt sequence
+DDR read if it fills a cold line that stays resident; software cannot use an
+NC or IO mapping of DDR to bypass L2 straight to DRAM, and NC/IO stores or
+coherent device writes can remain dirty in L2 until written back. Every
+permitted `cbo.inval` therefore executes as `cbo.flush` at every privilege
+so an invalidation never discards those writes. Switching
+between cacheable and uncached views still requires the Svpbmt sequence
 `fence iorw, iorw; cbo.flush; fence iorw, iorw`, with the flush naming that
 location.
 
@@ -1305,12 +1382,23 @@ transport. Inside the CPU the work is divided like this:
 | `csr/csr_file.sv` | Holds `dcsr`, `dpc`, `dscratch0`, `dscratch1`, and `ddata` (the debug module's data0/data1). On entry it saves `dpc` and `dcsr.cause`/`prv` and switches to M privilege; `dret` restores `dcsr.prv` and clears MPRV when returning below M |
 | `control/trap_unit.sv` | Treats Debug Mode as a third trap target: halt requests and step completion (ahead of all interrupts), the debug module's `go` redirect, `ebreak` routing by `dcsr.ebreakm/s/u`, and re-parking without CSR side effects on any exception in Debug Mode. Masks M and S interrupts in Debug Mode and while a step is armed |
 | ROB | Runs `dret` through the MRET path, and raises illegal-instruction for `dret` or a debug CSR outside Debug Mode |
-| `cpu_ooo.sv` | The single-step engine, and the status the debug module reads (`o_debug_mode`, `o_dbg_parked`, `o_dbg_cmd_err`, a snoop of low-BRAM stores) |
+| `cpu_ooo.sv` | The single-step engine, and the status the debug module reads (`o_debug_mode`, `o_dbg_parked`, `o_dbg_cmd_err`). BRAM stores reach the debug module from the memory side, where they are accepted |
+
+When `EBREAK` or `C.EBREAK` traps to M or S mode, FROST records the
+instruction PC in both `xepc` and `xtval`.
+
+The core fixes `dcsr.mprven` at one and `stepie`, `stopcount` and
+`stoptime` at zero. The counter inhibits still apply in Debug Mode.
+Both WRS instructions and WFI retire as NOPs there.
 
 Reset seeds the interrupt resume PC with `i_boot_addr`. A halt request
 at reset release therefore saves the boot address in `dpc` before the
 first instruction executes. A `dret` without a debugger edit resumes at
 that first instruction.
+
+A halt request can take priority over an EBREAK waiting for a store to
+drain. The halt saves the EBREAK address in `dpc`, so resuming at that
+address still executes the breakpoint.
 
 A `dret` with `dcsr.step` set arms a single step. The first retirement after
 that (a commit, an xRET, or a trap that does not enter Debug Mode) completes
@@ -1453,6 +1541,31 @@ so the second reset run checks that hardware clears them. The saved TestRIG trac
 AIA-specific masks and accesses are covered by the CPU application because
 Sail lacks AIA. S and U probes check FCSR access with the machine enables clear.
 
+## CSR reset and write choices
+
+FROST starts in M with FS Initial, VS Off, MIE and MPRV clear, and
+`mcause` zero for every reset source. The `misa` CSR accepts writes and
+keeps its build-time value. Both counter-enable registers reset
+to `0x7ff`, `mcountinhibit` to zero and `stimecmp` to all ones.
+
+| Field | FROST readback |
+|---|---|
+| `mstatus.MPP`, `dcsr.prv` | Encoding 2 writes U |
+| `mtvec`, `stvec` | Keep BASE and bit 0, clear bit 1 |
+| `mepc`, `sepc`, `dpc` | Keep bit 1, clear bit 0 |
+| `medeleg` | Writable mask `0xb3ff`. Bit 0 is writable even though IALIGN=16 precludes instruction-address-misaligned traps |
+| `mideleg` | Writable mask `0x2222` for supervisor interrupts and counter overflow |
+| `sip` | Only delegated bits are visible. SSIP and LCOFIP are writable when delegated. STIP and SEIP are read-only |
+| `mip.SEIP` | Reads include the external signal. Set and clear instructions modify the software bit alone |
+| `mcause`, `scause` | Keep all 64 bits on a software write, even for codes the hart never raises |
+| `mtval`, `stval` | Keep all 64 bits on a software write, including noncanonical addresses |
+| `satp` | Bare and Sv39 keep the low nine ASID bits and all 44 PPN bits. Software must write zero for Bare. Other MODE values leave the entire CSR unchanged |
+| `miselect`, `siselect` | Values above `0x1ff` read back as `0x1ff` |
+| `menvcfg.CBIE`, `senvcfg.CBIE` | Writing `10` stores `00`; `01` and `11` read back as written. Every permitted `cbo.inval` executes as `cbo.flush` at every privilege |
+| `senvcfg.PMM` | `00` disables masking, `10` masks seven bits and `11` masks sixteen. Writing `01` keeps the previous field value |
+| `mhpmevent3` through `mhpmevent10` | An unsupported event code reads back as zero. OF and the M, S and U inhibit bits remain writable |
+| `vtype` | Bit 63 and bits 7:0 hold the base vector fields. With [matrix state](vector/README.md#integrated-matrix-extension-switches-and-vtype-state) enabled, bits 62:60 depend on SEW and bits 59:57 hold the format controls. Setting `vill` clears all other bits |
+
 ## CSR writes
 
 CSR instructions execute one at a time at commit, sequenced by the ROB
@@ -1546,6 +1659,10 @@ result is `min(AVL, VLMAX)` for an immediate AVL or a nonzero `rs1`. With
 returns `vl` to `rd` on CDB slot 5. The wrapper keeps the result per ROB tag.
 When the instruction retires (never beside a second instruction), the CSR
 file installs `vtype` and `vl`, clears `vstart` and sets VS to Dirty.
+With matrix state (the default at all three vector widths), register-form `vsetvl` also accepts
+bits 62:57 of the requested type. The wrapper carries a write indicator
+and the three stored format bits to retirement. The tracker needs only
+the low eight bits and `vill` for speculative register group checks.
 With both registers `x0`, the instruction preserves `vl` when the old type
 is valid and VLMAX stays the same. The ISA reserves this form if `vill` was
 set or VLMAX changes. For a supported new type in this form, FROST clamps
@@ -1558,7 +1675,8 @@ below also execute. ID decodes them as `VARITH` (or `VARITH_X` with an
 x-register scalar operand), which dispatch sends to INT_RS only to hand the
 scalar operand to the ROB, or as `VARITH_F` with an f-register scalar operand,
 which uses FP_RS to capture its scalar operand; `vfmv.f.s` is `VTOF`. OP-VE element
-groups are `VARITH_C` and take no scalar reservation station. Legality
+groups are `VARITH_C` and Zvvm matrix multiply-accumulate ops are `VARITH_M`;
+neither takes a scalar reservation station. Legality
 that depends on `vtype` (vill, register-group alignment, mask-destination
 overlap, a masked write of v0) is decided at allocation from the `vtype` in
 effect at that point, which a tracker beside the rename checkpoints keeps
@@ -1606,9 +1724,11 @@ later CSR access or full flush discards the prediction before reloading the
 architectural state. The ownership bit adds no dispatch wait, including after
 immediate configuration instructions. Most arithmetic rejects nonzero `vstart`,
 which the specification permits. Whole-register moves, carry-less
-multiply and packed dots honor the start index. A packed dot checks the
-architectural index when the tracker predicts a nonzero start. An index
-at or above VLMAX traps, while an index in the tail leaves `vd` unchanged. Cryptographic element groups restart at multiples of four.
+multiply and packed dots honor the start index.
+`vmv<nr>r.v` traps with `vill`. On an otherwise valid move, FROST writes no elements for the reserved case `vstart >= nr * VLEN / SEW`.
+A packed dot checks the architectural index when the tracker predicts a
+nonzero start. An index at or above VLMAX traps, while an index in the tail
+leaves `vd` unchanged. Cryptographic element groups restart at multiples of four.
 AES, SHA-2 and GHASH use four-element groups. The registered geometry check
 requires room for a complete group even when `vl` is zero. SHA-512 at VLEN 128
 uses LMUL 2 or larger. A scalar AES key occupies the first group of its
@@ -1645,7 +1765,8 @@ the next grant, keeping the circular age comparison outside CDB selection.
 The ROB records an allocation fault and waits for completion before taking
 the exception. The fault clears the VIQ consumer flag. FP scalar-operand
 arithmetic (`VARITH_F`) captures its scalar through FP_RS and completes on
-CDB slot 6 through `fp_shim`'s pipelined fast scalar FP path. Crypto element groups (`VARITH_C`) use the vector unit's head
+CDB slot 6 through `fp_shim`'s pipelined fast scalar FP path. Crypto element groups (`VARITH_C`)
+and matrix multiply-accumulates (`VARITH_M`) use the vector unit's head
 service, and `VTOX` and `VTOF` use off-head service. `VARITH` and
 `VARITH_X`, including vector-vector FP, complete through the integer
 reservation station even when allocation has recorded a fault.
@@ -1675,8 +1796,10 @@ instruction for `mstatus.FS` (Off makes it illegal, at ID and again at
 allocation). FROST traps on reserved `frm` for dynamic rounding, including
 sum reductions, square root and reciprocal estimate, even with no active
 elements. Moves, slides, merge, min/max, sign, compares, class, reciprocal
-square-root estimate, fixed RTZ/ROD and exact widening conversions ignore
-`frm`. A `VARITH_F` instruction obtains its f-register operand
+square-root estimate, fixed RTZ/ROD and exact widening conversions other
+than BF16 ignore `frm`. BF16 widening (`vfwcvtbf16.f.f.v`, subcode 13) is
+exact. The specification reserves its use with an invalid `frm`, and FROST
+traps in that case. A `VARITH_F` instruction obtains its f-register operand
 through FP_RS, including ordinary producer dependencies and flush handling. The
 pipelined fast scalar FP path in `fp_shim` returns the raw scalar bits on CDB
 slot 6 with zero flags; retirement carries
@@ -1739,6 +1862,7 @@ Preparation does not read `v0`. Ordinary unmasked
 zero-`vstart` spans derive the first and last element directly from `vl`,
 skipping the two mask-search states while retaining registered address sums
 and page checks. Empty spans still perform no memory access.
+Whole-register loads and stores use `evl = NFIELDS * VLEN / EEW` even with `vill`. FROST makes no memory access for an otherwise valid transfer with the reserved `vstart >= evl`.
 
 With RVY the head checks every active element's bytes against the authorising
 capability, `rs1`'s or, in Integer Pointer Mode, `ddc`, before translating or
@@ -1853,7 +1977,11 @@ parts, and a balanced reduction joins the ROB groups with backend and VL
 checks. Uncached admission remains serialized behind the whole backend. On indexed stores, data
 and index groups may overlap only at equal element widths. Both checks cover
 every data field of a segment. The unit then computes the active byte span
-from `vl`, `vstart` and `v0`. It uses its own input to the shared L2 TLB and
+from `vl`, `vstart` and `v0`. Mask transfers index bytes up to
+`ceil(vl / 8)`. Whole-register transfers use `NFIELDS * VLEN / EEW`
+elements regardless of `vl`. The ISA reserves a whole-register restart
+at or beyond this length. FROST retires it without accessing memory.
+The unit uses its own input to the shared L2 TLB and
 page-table walker to translate the one or two touched pages, then records the
 physical page segments in `vec_vmt`. It completes on CDB slot 6 to retire
 alone in slot 1, clearing `vstart` and setting VS Dirty on loads and when
@@ -1992,8 +2120,14 @@ Strided and indexed loads and stores run their active elements in order at
 the ROB head, except the stride-8 word loads that `FROST_VEC_STRIDE_SPAN=1`
 turns into spans. A strided form reads its stride `rs2` through the same extra read
 port after `rs1` and forms element `i`'s address as `rs1 + i * rs2` by a running
-sum; an indexed form reads element `i` of the index group `vs2` through the VRF
-read port and adds it, zero-extended, to `rs1`. For each element the unit
+sum. An indexed run reads a register of `vs2` when its first active index
+is needed. The head keeps that register and its three-bit position in the
+index group. Later active indices in the same register use the saved bytes
+in `HM_RUN_SEEK`, skipping the read, capture and separate add states. Each
+address still adds one zero-extended index to `rs1`. Only a started run can
+reuse a register. A restart reads the first required register again, even
+at nonzero `vstart`. A legal overlapping load preserves all future indices.
+For each element the unit
 applies pointer masking, translates the one or two pages of the element's
 bytes, and then either gives `vec_vmu` a descriptor for the element or its eligible
 sector group (for cached DDR) or issues a single-beat request on the head uncached data port (for
@@ -2003,23 +2137,57 @@ element order. For unordered and strided stores, this last-active-writer
 behavior is a FROST policy. Indexed-ordered stores require it architecturally.
 For stride zero, FROST emits one access per active element even with `rs2 = x0`.
 The ISA requires that count for a nonzero register containing zero.
-Within a translated run, `vec_page_reuse` holds up to two successful cached
-translations for the current attempt as 4 KiB frames
-(each 4 KiB page of a superpage or NAPOT leaf has its own frame), keyed by the
-pointer-masked page number and the attempt epoch. An element whose first page
-is in the table takes that frame at its page check, after the canonicality
-check and the older-store drain, instead of walking. A split element looks up
-its second page again in the cycle that resolves the first. It can use the
-saved frame even if the first page's fill evicts that entry on the same edge.
-Using the saved frame leaves the replacement in the table, so a later element
-can walk the evicted page again. Only a matching cached walk response fills
-the table; faults, invalid PTEs, NC, IO and device leaves and
-their PMA evaluation never do. The start and end of the instruction, flush, a
-change of translation context and translation invalidation empty the table,
-and an invalidation after an element's first-page check and before the element
-arms sends it back to that check, so both of its pages are checked again while
-the elements already performed stay done. Bare runs and span forms do not use
-the table. A strided form's legality is that of the unit-stride form. An
+
+#### Translation reuse across vector instructions
+
+The vector head keeps four successful Sv39 translations in
+`vec_page_reuse`. Both spans and element runs consult it. Repeated strips
+of a loop can use the same source and destination pages even when the
+vector length changes. The table relies on the same translation discard
+signal as the shared walker. It has no local ASID or page-table root.
+
+The following invariants apply to every lookup.
+
+- **Identity.** A resident entry names one pointer-masked 4 KiB VPN.
+  Each slice of a 2 MiB, 1 GiB or NAPOT leaf has its own normalized frame.
+  Both page addresses must pass the usual canonicality checks.
+- **Admission.** Only a live walk owner can fill a slot. The response must
+  match the requested VPN and preparation epoch in the corresponding
+  page wait state. A cancelled, reissued, faulting, disallowed or out-of-range
+  reply cannot fill it. Only normal PMA cached DDR qualifies. Bare addresses,
+  uncached BRAM, devices and Svpbmt NC or IO pages take their usual paths.
+- **Rights.** The walker has checked the accessed bit. The head derives
+  load and store permissions separately from the returned PTE and sampled
+  context. Loads need R or MXR with X. Stores need W and D. A U page needs
+  U mode or SUM. Supervisor pages are inaccessible to U mode. Missing a
+  right requires a new walk and can result in a precise fault.
+- **Lifetime.** Reset, translation invalidation, full flush, fatal stop,
+  disabled translation or a change of effective privilege, SUM, MXR or
+  pointer masking clears all four slots and both registered results.
+  This includes the registered flush and fatal cleanup cycles. A write to
+  `satp`, SFENCE.VMA or SINVAL.VMA discards the whole table even for
+  selective invalidation.
+  Trap and debug entry use the full squash path. A published exception, a
+  fault-only-first trim, or entry into tile element-run startup (for a
+  non-linear tile or a linear tile span restart) also clears the table.
+  A clear wins over a simultaneous lookup and fill.
+  Partial recovery cancels unpublished preparation. Ordinary retirement,
+  `vsetvli` and data fences alone do not change the translation context.
+- **Replacement.** Fills advance the victim in round-robin order and
+  remove any other entry with the same VPN. Each lookup copies the full
+  payload before replacement. Page 1 can use this copy even when page 0
+  replaces its slot on the same edge.
+- **Ordering and faults.** A hit avoids the shared walk. A miss still
+  waits for the registered drain of older scalar and vector stores.
+  Launch ordering and the interrupt shield are unchanged. Invalidation
+  between a run element's first check and its arm restarts both checks
+  without repeating completed elements. Fault-only-first loads still
+  trap on element zero and trim at a later failing element. Software must
+  [order page-table changes](#ordering-page-table-stores).
+
+#### Element register groups
+
+A strided form's legality is that of the unit-stride form. An
 indexed form's data has EEW SEW and EMUL LMUL and its index group the width
 field's EEW and the matching EMUL, which must lie in `[1/8, 8]`; both groups
 must be aligned, and a load's destination may overlap the index group only with
@@ -2101,16 +2269,32 @@ registered commit, memory instructions at the head, `vcpop.m` and `vfirst.m`
 off the head once the load retires, and `vsetvli x0, x0` at its commit); a
 vector arithmetic instruction right behind the load reads it on the next edge,
 with no cycle to spare.
+FROST preserves `vl` when a fault-only-first load completes without a fault.
 
-The X3 configuration and the opt-in VCU118 `--vector` build use `VECTOR=1`,
-`VLEN=256` and `VECTOR_ADVERTISE=1`, so `misa.V` reads one. Their device trees
-advertise V, Zvbb, Zvbc, Zve32f, Zve32x, Zve64d, Zve64f, Zve64x, Zvfh, Zvfhmin,
-Zvkb, Zvkg, Zvkn, Zvknc, Zvkned, Zvkng, Zvknha, Zvknhb, Zvkt, and the Zvl32b,
-Zvl64b, Zvl128b and Zvl256b length guarantees. Software enables the state by
-writing `mstatus.VS`.
-`VECTOR_ADVERTISE=0` leaves `misa.V` clear without removing the unit.
+The X3 and VCU118 vector builds set `VECTOR=1` and `VECTOR_ADVERTISE=1`,
+so `misa.V` reads one. X3 uses VLEN 256. VCU118 enables V with `--vector`
+and defaults to 256 bits. Its `--vlen` option selects one of the sizes
+below. Software enables vector state through `mstatus.VS` and reads
+`vlenb` to find the size of one vector register.
+
+| VLEN in bits | `vlenb` in bytes | Largest Zvl in the device tree |
+|---|---|---|
+| 128 | 16 | `Zvl128b` |
+| 256 | 32 | `Zvl256b` |
+| 512 | 64 | `Zvl512b` |
+
+The device tree includes all smaller length guarantees down to Zvl32b.
+It also advertises V, Zvbb, Zvbc, Zve32f, Zve32x, Zve64d, Zve64f, Zve64x,
+Zvfh, Zvfhmin, Zvkb, Zvkg, Zvkn, Zvknc, Zvkned, Zvkng, Zvknha, Zvknhb
+and Zvkt.
+
+With `VECTOR=1`, the test setting `VECTOR_ADVERTISE=0` hides the unit
+from software probing `misa` while keeping its instructions and CSRs.
+[V 1.0](https://docs.riscv.org/reference/isa/unpriv/v-st-ext.html)
+requires a hart that implements `misa` and supports full V to set `misa.V`.
+
 With `VECTOR=0` the vector CSRs do not exist, VS reads zero and `misa.V`
-reads zero. This configuration requires `VECTOR_ADVERTISE=0`; advertising
+reads zero. This configuration requires `VECTOR_ADVERTISE=0`. Advertising
 V without the vector unit is an elaboration error.
 
 The vector unit's datapath blocks live in `vector/`, each with its own
@@ -2163,32 +2347,31 @@ reversal.
 `vec_ghash_group` wraps the same implementation for standalone group users.
 `vec_aes_group` runs the Zvkned operations on one 128-bit element group: the
 encryption and decryption rounds, round zero, and both key-schedule steps,
-with S-box lookups, ShiftRows and the round key, and MixColumns or
-InvMixColumns in three fixed cycles, so the timing does not depend on the data.
+in two fixed stages. The first registers the S-box results. The second
+combines byte permutation with round-key addition and the column transforms,
+or produces the next key. All operands follow the same schedule.
 `vec_sha2_group` runs `vsha2ms`, `vsha2cl` and `vsha2ch` on one element group of
 four 32-bit (SHA-256) or 64-bit (SHA-512) words: each round's sums use
 carry-save adders and one carry adder, and the two rounds, like the message
 schedule's two dependent word pairs, take four fixed cycles.
-`vec_crypto_exec` issues one registered VRF read per group, or per aligned pair
-of 64-bit elements for carry-less multiplication (with independent per-lane
-range and mask write enables). It captures the first scalar AES key
-group once, including after a restart. Each read carries its destination and
-slice through operand extraction, the arithmetic pipeline and byte-enabled
-writeback. Because `vec_crypto_exec` already registers the launch operands,
-it instantiates `vec_sha2_group` and `vec_ghash_shared` with `REG_INPUT=0`
-(their standalone default `REG_INPUT=1` keeps an extra input stage) and
-launches `vec_aes_group` directly from operand extraction into its own
-input register stage. AES results are therefore available at stage three
-for four-cycle dependent bypass and realigned through `aes_q` at stage four
-for five-cycle bypass and the shared write port. Non-split streams (128-bit
-groups, 256-bit SHA-512 at VLEN 256 and 512, and dual-lane 64-bit carry-less
-multiply with independent per-lane bypass)
-bypass results across read distances of six through eight (four through eight
-for AES producers) with youngest-wins priority, and split SHA-512 at VLEN 128
-streams during drain with bypass across distances eight through ten, so
-adjacent instructions can share the [crypto pipeline](vector/README.md#crypto-groups)
-when the issue queue checks their layout and dependencies. SHA-512 at VLEN 128
-captures both source halves before writing either destination register.
+The executor reads a 128-bit AES, SHA-256 or GHASH group per beat at VLEN 128
+and two such groups per aligned 256-bit beat at VLEN 256 or 512. A 256-bit
+SHA-512 group takes one read at VLEN 256 or 512 and two 128-bit reads at
+VLEN 128. Each carry-less multiply beat reads two 64-bit elements at VLEN 128
+or four at VLEN 256 or 512, with independent lane enables for range and mask.
+The executor captures the scalar AES key group from the instruction's first
+read response, including after a restart.
+Each read carries its destination and slice through extraction, arithmetic
+and byte-enabled writeback. All four cores launch from extraction.
+AES forwards at distances two and three. GHASH, carry-less multiply
+and non-split SHA-2 forward after four clocks.
+A shared register aligns their results for writeback. Pending writes
+extend forwarding through eight clocks. Split SHA-512 at VLEN 128
+forwards after eight to ten clocks and captures both source halves
+before either result half writes. Each lane takes the youngest matching
+value. Adjacent instructions can share the
+[crypto pipeline](vector/README.md#crypto-groups) when the issue queue
+checks their layout and dependencies.
 `vec_vrf` is the vector register file: its depth, width and numbers of read and
 write ports are parameters, so it serves an architectural file or a larger
 physical one. Every write port has its own storage copy for every read port,
@@ -2253,48 +2436,78 @@ halves for expansion into the existing lanes. Narrowing packs the low
 half of each shifted element and enables bytes in just the corresponding
 half of the destination. Mask, tail and restart checks use the element
 index of the wide group. No extra register file port is needed.
-`vec_int_exec` streams single-width and widening integer multiply,
-multiply-accumulate and packed dots through one shared 64-bit multiply lane in pipelined 64-bit
-beats (skipping register groups and upper beats outside `vstart..vl`), streams
-integer and widening-sum reductions up to four 64-bit lanes per cycle (128 bits
-at VLEN 128, 256 bits at VLEN 256/512) through the pipelined reduction tree,
-runs the mask logical instructions (`vmand.mm`
-through `vmxnor.mm` and their `vmmv`, `vmclr`, `vmset` and `vmnot` aliases) on
-64 packed mask bits per beat, streams mask prefix scans (`vmsbf.m`, `vmsif.m`,
-`vmsof.m`) at 64 mask bits per beat and `viota.m`/`vid.v` at one 64-bit
-destination word (`64/SEW` elements) per beat through `vec_mask_unit`, and
-executes one element at a time for divide, carry and borrow, extension, fixed
-point and permutations.
-When both mask sources name one register, the packed logic uses the
-`vs2` snapshot for both operands. This makes `vmset` and `vmclr` independent
-of the initial contents of the register file's read-port copies.
+`vec_int_exec` streams single-width and widening integer multiplies,
+multiply-accumulates and packed dots at one destination register per beat.
+VLEN 512 defaults to eight 64-bit lanes and supports four lanes at two
+beats per register. Eight lanes also stream fractional multiply.
+See the [lane counts](vector/README.md#integer-multiply-and-reduction).
+Multiply-accumulates can forward active destination bytes over ten clocks. The
+multiply stream bounds register groups and high beats using `vstart` and `vl`.
+
+Averaging, saturation, scaling shifts, narrowing clips and fractional
+multiply process one 128-bit destination beat at VLEN 128 or one 256-bit
+beat at VLEN 256 and 512. Each enabled byte contributes to writeback
+and only enabled elements can set saturation. The fixed-point path
+drains before the next instruction can use the executor. Fractional
+multiply reuses the packed multiply lanes. Carry, borrow and extension
+use the same beat size. A mask result accumulates a bit per element and
+writes once after the last beat. Extensions consume a fraction of a source
+register per beat. Integer scalar insert presents its low-element write
+two clocks after issue. FP scalar insert unboxes in PRE and presents its
+write three clocks after issue. Neither writes for an empty body.
+
+Integer and widening-sum reductions use a pipelined tree with two 64-bit lanes
+at VLEN 128 or four at VLEN 256 and 512. Packed mask logical forms from
+`vmand.mm` through `vmxnor.mm` and their aliases (`vmmv`, `vmclr`, `vmset`,
+`vmnot`) process 64 mask bits per beat, as do the three prefix scans.
+`viota.m` and `vid.v` produce one 64-bit destination word per beat. When both
+mask sources name one register, the packed logic uses the `vs2` snapshot for
+both operands. This makes `vmset` and `vmclr` independent of the initial
+contents of the register file's read-port copies.
 The VLEN-128 `vec_int_exec_mask` formal target compares the packed mask path
 with per-bit truth tables, checking restart and tail preservation, empty
 bodies and source/destination overlap; its covers require every logical
 opcode and assembler alias to complete (see the
 [formal guide](../../../../formal/README.md)).
-`vec_fixed_lane` separates arithmetic, shifts, rounding and
-saturation into registered stages; `vec_div_lane` uses 64 restoring steps. The
-multiply, mask and reduction units supply their respective results. Gathers and
-slides read the selected source element in a separate registered step. Compress
-visits every source element, including unselected elements, and advances a
-packed destination cursor.
+
+Slides and scalar gathers produce one destination register per clock once
+their pipelines are full. Vector-indexed gathers and `vcompress.vm` process
+one element per clock. Vector-indexed gathers can reuse a source snapshot for
+LMUL up to one. Compress visits every source element in range and packs the
+selected ones. Divide and remainder use four divider lanes.
+`vec_fixed_lane` serves the reference executor in formal comparisons and
+has its own arithmetic tests. `vec_div_lane` uses radix-4 restoring division
+with leading-zero quotient-length skipping. Fast paths take two cycles,
+powers of two take three and the remaining cases take 5 to 36.
 
 `vec_fp_exec` snapshots operand registers and streams independent elements
-through two `vec_fp_lane` instances. Pipelined arithmetic and conversions accept one
-beat per cycle, with up to two active elements per beat. A 32-entry destination
+through two full `vec_fp_lane` instances. With `VECTOR_FP_LANES=4` at
+VLEN 256 or 512, two
+`vec_fp_fma_lite_lane` instances join them for arithmetic, miscellaneous
+operations, comparisons and min/max reductions. These accept up to four
+elements per beat. Conversions, estimates, divide and square root use the
+two full lanes. A 32-entry destination
 FIFO associates each beat with its instruction context, destination format,
 aligned element index and active slots. Returned elements pack into one write
 through the existing VRF port. Two instruction contexts retain register masks,
 pending writes and accumulated flags through ordered completion. A single
 operand producer releases its snapshots after its final launch, so a register-
-independent FP instruction can enter while older results drain. Admission checks
+independent FP instruction can enter while older results drain when the context
+permits overlap. Same-width FP16 sums retain exclusive ownership through
+completion. Admission checks
 RAW, WAW and WAR against both contexts through each context's conflict with the
 VIQ head. Each live owner registers its conflict on allocation, on FP issue
 and on insertion into an empty queue. All other issue paths require an idle
 FP executor, so the integer group's final read cannot affect the FP check.
-Stream launches read lane readiness and the in-order return check registered a
-cycle ahead. Qualified unmasked FP32/64 arithmetic can also consume rounded
+Stream launches read lane readiness, tag space and the in-order return check
+registered a cycle ahead. The return join uses a registered nonempty flag.
+Both tag flags include simultaneous launches and returns. Each context
+also registers whether it can forward with the new occupancy, including
+the forwarding class of a new owner on allocation. A returning beat
+selects that flag by head context. Direct snapshot and capture compute the
+next byte offsets while checking forwarding. A retry selects the current
+offsets for extraction.
+Qualified unmasked FP32/64 arithmetic can also consume rounded
 beats from a finished producer before its writes drain. Both instructions must
 start at element zero, write one register, and use the same element width; the
 consumer cannot require more active elements than the producer supplies. Other
@@ -2329,53 +2542,44 @@ When an equal-width FP stream finishes a register and its ports are free
 of operand preparation, the final beat advances `vs2`, `vs1` and `vd`
 addresses for general element-wise streams, `vs2` and `vs1` only for
 streamed mask comparisons (`vmfeq`..`vmfge`), and `vs2` only for
-two-lane `vfredmin.vs`/`vfredmax.vs` reductions. Mixed widths use the
+streamed `vfredmin.vs`/`vfredmax.vs` reductions. Mixed widths use the
 general address stage.
 
 Unmasked `vfmv.v.f` broadcasts copy a prepared register pattern per transfer;
 `vl` and `vstart` bound the byte enables. A tagged pending broadcast write waits
 behind packed arithmetic writes. The final formatting edge can admit an
 independent instruction while the old payload drains. FP mask comparisons
-stream two elements per cycle across both lanes, gather active bits into a
+stream up to four elements per cycle, gather active bits into a
 snapshot of old `vd`, and emit one final write when at least one element is
-active (and no write when empty or fully masked). With two lanes, `vfredmin.vs`
-and `vfredmax.vs` stream two elements per cycle across both miscellaneous lanes
-into a three-entry partial pool seeded from raw `vs1[0]`, collapse remaining
+active (and no write when empty or fully masked). With two or four lanes, `vfredmin.vs`
+and `vfredmax.vs` stream one element per lane per cycle
+into a `LANES + 1` entry partial pool seeded from raw `vs1[0]`, collapse remaining
 partials, and emit one final write when `vstart < vl` (preserving raw `vs1[0]`
 with zero flags when all elements are masked, and writing nothing for
-`vl == 0`). Masked `vfmerge.vfm`, slides, single-lane min/max reductions, and
-ordered/unordered sum reductions retain sequential service. Sequential sum
-reductions reuse each source snapshot and advance the source index at the edge
-that captures each non-final rounded accumulator.
-Ordered and unordered FP32/FP64
-sums and widening sums use `vec_ordered_sum` and `vec_ordered_add`. Same-width
-steps within each source snapshot launch every four/five clocks; widening
-prepends exact conversion. By default (`FROST_VEC_SUM_UNIT=1`) these sums run
-beside the lanes and other FP instructions; set `FROST_VEC_SUM_UNIT=0` for the
-exclusive serial path. See [ordered accumulation](vector/README.md).
-Each `vec_fp_lane` shares one
-seven-stage scalar `fp_fma_pipe` among FP16, FP32 and FP64 through `vec_fd_fma`,
-which boxes raw FP32 inputs and strips result boxing. FP16 fields enter at the
-FP32 positions with their own bias, and `ENABLE_FP16` adds a rounder for them
-beside the last stage. The scalar pipeline leaves it out. Direct FP16, FP32 and
-FP64 multiply-add operations launch immediately on accept (unit depth 7, lane
-latency 9). Widening arithmetic uses a two-register line with two
-`vec_f2f_widen` units reading the entry register directly beside stage 0 before
-entering the shared multiply-add pipeline (unit depth 9, lane latency 11);
-widening FP-to-FP conversions (`vfwcvt.f.f`) return from stage 1 (unit depth 2,
-lane latency 4), while narrowing conversions (`vfncvt.f.f`) use `vec_f2f` (unit
-depth 9, lane latency 11). Widening ordered sums in `vec_ordered_sum` likewise
-use a two-cycle exact conversion (`vec_f2f_widen` plus registered output,
-six/seven clocks total).
-Each physical lane has one `vec_fp_misc_multi`, `vec_fdivsqrt_multi`,
+`vl == 0`). Masked `vfmerge.vfm` and slides retain sequential service. The
+[floating-point accumulation guide](vector/README.md) describes sum order,
+masking, and the serial path selected by `FROST_VEC_SUM_UNIT=0`.
+
+Each `vec_fp_lane` shares one seven-stage `fp_fma_pipe` across FP16, FP32
+and FP64 through `vec_fd_fma`, which boxes raw FP32 inputs and strips
+result boxing. FP16 fields enter at the FP32 positions with their own
+bias. Both the vector lane and the pipelined scalar shim enable the
+`ENABLE_FP16` rounder and supply the half-format qualifier. Widening
+arithmetic adds two stages before the shared multiply-add pipeline.
+See [lane return ownership](vector/README.md#lane-return-ownership) for
+the arithmetic and conversion latencies at the lane interface.
+
+Each full lane has one `vec_fp_misc_multi`, `vec_fdivsqrt_multi`,
 `vec_fp_estimate_multi`, `vec_f2i_multi` and `vec_i2f_multi`. Each fixed
 pipeline accepts a new format every cycle and returns its registered format.
 `vec_fp_estimate_multi` runs as a four-stage fixed-latency pipeline (unit depth
 4, lane latency 6) across FP16, FP32 and FP64 with `o_pmu_normalize` tied low.
-`vec_fdivsqrt_multi` runs exclusively with 6, 13 or 27 radix-4 steps for FP16,
-FP32 or FP64 (13, 20 or 34 unit cycles; 15, 22 or 36 lane cycles), and probes
-for other formats retain their independent ready bits. Two `vec_f2f_widen`
-units near the end of the operand line do exact widening of either operand, and
+`vec_fdivsqrt_multi` uses separate radix-4 divide and square-root subtractors.
+Special cases take three unit clocks. Power-of-two divisors and power-of-four
+radicands take seven. An exact residual can also end iteration early. Maximum
+latencies are 13, 20 and 34 unit clocks for FP16, FP32 and FP64 respectively,
+plus two lane clocks. Probes for other formats retain independent ready bits.
+Two `vec_f2f_widen` units do exact widening of either operand, and
 the `vec_f2f` pairs do rounded narrowing.
 A widening operation carries conversion invalid through the seven F/D stages.
 Only the executor specialization can omit the already-wide B bypass. Widening
@@ -2386,8 +2590,7 @@ rejects nonzero `vstart` for `vfmv.v.f`. Thus the standalone overflow values
 `0x8000`, `0x4000` and `0x2000` for FP16, FP32 and FP64 cannot reach it through
 the CPU. `vec_fp_test` checks CSR truncation and broadcast restart traps at all
 three VLENs, including preserved destinations and flags.
-Both sum reductions use the ordered evaluation, which the unordered form
-permits; the widening reductions accumulate at twice SEW. Compares merge their
+Widening sum reductions accumulate at twice SEW. Compares merge their
 result bit into the destination mask. `vec_fp_estimate_multi` computes `vfrec7` and
 `vfrsqrt7` from the specification's 128-entry tables in a four-stage pipeline
 that normalizes subnormal inputs via leading-zero count without a multiplier. Inactive elements raise no
@@ -2397,10 +2600,10 @@ legal; the FP16/FP32 conversions of Zvfhmin are always present.
 
 Group ALU instructions, including whole moves and mixed-width add, subtract
 and shift operations, stream through `vec_engine` back to back. They stall
-on RAW hazards and while a compare builds its mask. The next setup can
-overlap the compare's last accumulation and mask write. A reader of that
-mask waits for the write, including a masked operation reading `v0` and a
-compare merging its result into the same destination. Register-independent
+on RAW hazards and while a compare builds its mask. Compares merge active result bits into the destination mask. The next
+instruction can start setup during the compare's final accumulation and mask
+write. A masked instruction reading that mask or a compare merging into the
+same destination waits for the write before reading it. Register-independent
 instructions pop from the VIQ and run concurrently with `vec_vmu`. A load
 reserves its destination against reads and writes, and a store reserves its
 source against writes. Whole moves reserve both encoded groups, and each
@@ -2425,11 +2628,12 @@ and `tail_wr_q[0..9]` for VLEN 128 split SHA-512) and clears its active source
 and write masks on that edge; non-streaming crypto instructions keep their
 full reservation until idle. All destinations stay reserved through
 the last write. Other integer operations reserve all named registers
-for the duration of execution. Independent `vec_fp_exec` instructions
-can overlap in `vec_fp_contexts` (ordered and iterative FP instructions remain
-exclusive among FP contexts, except for the FP32/FP64 sums that the default
-`FROST_VEC_SUM_UNIT=1` runs in their own unit), exporting every live FP context's write and
-read/write masks through `vec_engine` alongside the group pipeline's pending
+for the duration of execution. Independent FP instructions can overlap in
+`vec_fp_contexts`. The default sum unit can finish a sum with an FP32 or FP64
+result beside a younger FP instruction. Other exclusive reductions and
+iterative FP instructions hold their context until completion. The executor
+exports every live FP context's write and read/write masks through `vec_engine`
+alongside the group pipeline's pending
 write and read reservations so overlapping `vec_vmu` loads and stores preserve
 all RAW, WAW and WAR dependencies. With `FROST_VEC_SUM_UNIT=1` a context exports its
 read/write mask until it has read its sources, and its write mask after that.
@@ -2572,17 +2776,23 @@ retirement.
 
 ### Target region limit
 
-The BTB stores the low `PhysAddrBits` bits of each target (32 bits at the
-default 1 GiB DDR aperture, 33 with 2 GiB or 4 GiB, and wider from 8 GiB up)
-and takes the
-upper bits from the branch's own PC, so a stored target is usable only if the
-branch and its target share a `2^PhysAddrBits`-byte region (4 GiB by default).
-Training with a target in another region invalidates the entry, so the BTB
-never supplies a wrong target: a taken
-crossing conditional branch can still be predicted by the PD redirect, and a
-crossing JAL mispredicts. A return that hits a valid entry predicts from the
-return address stack while the stack holds an entry, and the stack holds
-full-width addresses, so a crossing return can still be predicted.
+The fast and backing BTBs store the low `PhysAddrBits` bits of a target
+(32 bits at the default 1 GiB DDR aperture, 33 with 2 GiB or 4 GiB, and
+wider from 8 GiB up). They supply the upper bits from the PC, so they
+cannot install targets outside the branch's `2^PhysAddrBits`-byte region
+(4 GiB by default). Training with a target in another region clears
+the indexed row's valid bit in the fast BTB without comparing the tag.
+Even a not-taken tag miss can evict an aliasing branch in that row.
+The fast BTB cannot supply a truncated target.
+
+ITTAGE can predict a non-return JALR across that
+boundary, for example a call through the procedure linkage table into a
+shared library. The correction arrives in PD and costs two bubbles.
+A matching low address in a different region still needs that correction.
+
+A taken crossing conditional branch can also be predicted in PD. A
+crossing JAL mispredicts. The return address stack holds full addresses
+and can predict a crossing return.
 Conditional branches (offsets up to ±4 KiB) and JALs (up to ±1 MiB) cross a
 boundary only near one.
 
@@ -2685,6 +2895,7 @@ The fast-lookup training contract is pinned per mechanism:
 | Backing BTB hit vetoes | `pd_backing_redirect` formal proof (`prove_indirect`), `pd_stage` bench (non-jump, illegal, fault, bubble, and size-mismatch vetoes in both slots), and live `p_pd_redirect_registered_veto_exact` and `p_pd_redirect_target_boundary_exact` in `pd_stage` |
 | Halfword key of the tagged direction predictor (`TageHalfwordKey`) | `tage_predictor_twin` (`*_halfword_key` tasks: both halfwords' matches), `if_prediction_walk_past` (`tage_start_prove`: each slot's lookup belongs to its start) and `if_slot2_precompute` (`if_slot2_halfword_bmc`: the precomputed slot-2 selection), the `tage_predictor` and `if_stage` benches against a scalar predictor with the switch off and on (`*_halfword_key`), and the opposite branch pairs of `odd_halfword_pred_test` |
 | Cold return redirect and commit-time jump install (`ColdReturnRedirect`) | `pd_backing_redirect` (`prove_cold_return` and `bmc_cold_return`) and `pd_id_slot2_redirect` (`pd_id_cold_return_bmc`) formal proofs with the switch set, `pd_history_twin` (`prove_cold_return`: outputs unchanged on traces that exclude every cold-return pattern, including one in the data of a slot-2 bubble), `pd_stage_cold_return`, `ex_comb_synthesizer_cold_return` and `if_stage_cold_return` benches (each blocking condition in both slots, return and JAL weak-installs from either commit slot, 100 visits to one return, and promoted call/non-call JAL installs), and `cpu_top_boundary` (the return behind an `ECALL`, in either build) |
+| Indirect jumps between Sv39 regions | `odd_halfword_pred_test` counts misses and cycles for fixed and alternating calls with equal low addresses and a jump back to the caller's region. Case 6 selects the target without branching and requires fewer than 64 misses per 128 calls in each loop. Case 7 adds an alternating BEQ, reports whether the same limit holds and allows one extra miss per call. |
 | ITTAGE overrides of taken fast hits | `pd_backing_redirect` proves the push and pop controls in both slots. `pd_history_twin` checks the replayed link. `cpu_top_boundary` checks the restored stack on a call and a plain jump and the matching RET prediction. |
 
 Most front-end modules and `cpu_ooo` glue submodules have their own cocotb

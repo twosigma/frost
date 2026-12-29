@@ -16,9 +16,9 @@ smtbmc boolector
 # Payload twin: two tomasulo_wrapper copies on the same inputs from the same
 # zero state, each reservation station with RS_STAGE2_PAYLOAD_HAVOC (an
 # arbitrary, independent stage2/stage2b payload on every edge after which the
-# stage holds no packet). The harness asserts every wrapper output equal, and
-# the RS issue packets equal while valid: no reader takes the payload outside
-# its valid.
+# stage holds no packet). These covers reach the first use of the selected
+# outputs, including a memory issue after the idle payloads differed. The
+# separate twin safety tasks compare selected outputs and valid packets.
 read -formal -sv riscv_pkg.sv vec_hold_rows.sv
 read -formal -sv sdp_dist_ram.sv
 read -formal -sv mwp_dist_ram.sv

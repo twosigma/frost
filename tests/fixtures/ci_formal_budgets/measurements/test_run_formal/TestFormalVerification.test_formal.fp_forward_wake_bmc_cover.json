@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_forward_wake_bmc_cover]": {
-    "seconds": 133,
-    "source": "local-proof-additions",
+    "seconds": 314.453,
+    "source": "local-scalar-regression-cpu",
     "memory_peak_bytes": 7598149223,
     "memory_source": "ci-50307577876",
     "observations": [
@@ -9,6 +9,12 @@
         "seconds": 107.0,
         "source": "local-eight-record-peak-refresh",
         "peak_bytes": 1167867904
+      },
+      {
+        "seconds": 133,
+        "source": "local-proof-additions",
+        "memory_peak_bytes": 7598149223,
+        "memory_source": "ci-50307577876"
       }
     ]
   }

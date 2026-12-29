@@ -6,15 +6,16 @@
     with twelve branch checkpoints and a speculative vtype tracker. Branch
     prediction combines a 256-entry BTB, a 1024-entry two-way backing BTB, a
     1024-entry bimodal predictor, a four-table 4 x 1024 tagged direction
-    predictor, a three-table 3 x 256 indirect target predictor and a 16-entry
-    return address stack. Dispatch allocates the 32-entry reorder buffer, four
+    predictor, a 64-entry two-way loop predictor, a three-table 3 x 256
+    indirect target predictor and a 16-entry return address stack. A strong
+    history match can steer a conditional hit in first-cycle fetch. Dispatch allocates the 32-entry reorder buffer, four
     reservation stations, memory queues and the four-entry vector memory table.
     The INT, MUL, FP and MEM stations have 16, 4, 6 and 8 entries. INT issues
     to two ALUs with branch and JALR resolution on pipe 0. MUL serves integer
     multiply, divide, carry-less multiply and vector configuration (vset*). FP
     uses a seven-stage FMA pipeline for add, subtract, multiply and FMA, a
-    radix-16 divider and an FP engine for square root, conversions and misc
-    operations. Two CDB lanes broadcast results across eight FU slots to the
+    radix-16 divider with radix-8 square root, a conversion and rounding engine, and a
+    two-stage fast miscellaneous pipeline. Two CDB lanes broadcast results across eight FU slots to the
     reservation stations and ROB; staged loads and the FP pipeline also wake
     dependents early. The ROB commits up to two instructions in order to INT/FP
     register files, releases stores, and enqueues committed vector arithmetic
@@ -23,20 +24,19 @@
     modes. M can delegate eligible traps to S. Early recovery for conditional
     branches and JALRs redirects fetch and restores the RAT before flushing
     younger backend work. A mispredicted JAL stages at allocation and can
-    launch early recovery while behind the ROB head, once older branches and
-    JALRs resolve and the recovery payload is free. Traps and mispredictions
+    launch early recovery behind the ROB head when the recovery path is free. Traps and mispredictions
     still pending at retirement recover at commit. A hardware misaligned-access
     engine assists plain misaligned cached DDR loads and stores at commit.
     The VLEN 256 vector unit contains vector control (vtype tracking, dispatch
     legality, per-ROB-tag state and off-head VTOX/VTOF completion on CDB slot
     6), an eight-entry post-commit issue window (VIQ), the vector engine
     (32 x 256-bit 5R/2W vector register file, four 64-bit integer lanes, an
-    integer execution unit, a floating-point unit for FP16/32/64 and Zvfh, and
-    a crypto unit for Zvbc/Zvkng AES, SHA-2, GHASH and CLMUL), the four-entry
+    integer execution unit, two full FP lanes and two FMA/miscellaneous lanes
+    for FP16/32/64, a crypto unit, and an integer and BF16 matrix unit), the four-entry
     vector memory table (VMT) with head translation and ordering range holds
     checked by the load and store queues, and the vector memory unit (VMU) with
     six 32-byte sector slots supporting unit-stride, whole-register, mask,
-    strided, indexed and segment operations over an eight-ID coherent hart line
+    strided, indexed, segment and matrix tile operations over an eight-ID coherent hart line
     client shared with the misaligned-access engine. The vector engine pipelines
     integer element groups across eligible instructions and has two FP contexts
     for compatible operations. Sv39 uses a 16-entry ITLB in IF, a 16-entry DTLB
@@ -46,7 +46,7 @@
     a direct-mapped 512-entry L0 cache with eight-byte granules and receives
     store forwarding. Matching I, D and V badges connect the CPU to the system
     view below. Cached instruction fetch uses a 64-line direct-mapped fetch
-    store and a 16 KiB BRAM L1I with two miss slots. Cached data uses a 128 KiB
+    store and a 64 KiB BRAM L1I with two miss slots. Cached data uses a 128 KiB
     MSI L1D with eight read slots, eight request endpoints
     (seven available for ordinary load misses, four supporting stream prefetch),
     eight ordered store records and a Zicbom CMO requester. A read-hit pipeline
@@ -59,16 +59,16 @@
     dirty-data merges and load-queue cuts. Tagged channels join L1D, IF, PTW,
     VMU/MA, CMO, DMA and prefetch requests at the 2 MiB UltraRAM L2 home
     (four-way, 64-byte lines, eight fills). A coherent prefetch agent tracks
-    four data and two instruction streams (three data and one instruction
-    request in flight) and fills the L2. Private sectors are 32 bytes and home
+    four data and two instruction streams with three data request IDs and
+    one instruction request ID. L2 fills can outlive those requests. Private sectors are 32 bytes and home
     lines are 64 bytes; all three DDR caches are four-way. A 512-bit AXI4
     master reaches the board DDR4 controller for a 1 GiB cached region at
     0x80000000, and also serves 256 KiB low BRAM (with an 8 KiB instruction
     cache, L0 data reads and write-through stores) and SoC MMIO. SoC devices
     include UART, FIFO0/1, CLINT, a five-source APLIC with direct and MSI
     delivery to the CPU's M/S IMSIC files, the memory error unit, SYSRESET, and
-    the NIC and DMA engine's 64-bit AXI4-Lite registers. JTAG connects through
-    the DTM to the debug module for halt, resume and single-step. Capacities
+    the NIC and DMA engine registers on 64-bit AXI4-Lite ports. JTAG connects
+    through the DTM to the debug module for halt, resume and single-step. Capacities
     show the X3 configuration. Only selected connections are drawn; memory
     arrows follow requests, with responses omitted.
   </desc>
@@ -89,7 +89,7 @@
       hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_l0_cache.sv: L0 geometry.
       hw/rtl/cpu_and_mem/cpu/misaligned/ma_engine.sv: misaligned-access engine.
       hw/rtl/cpu_and_mem/cpu/vector/{vec_unit,vec_engine,vec_vrf,vec_int_lane,
-        vec_int_exec,vec_fp_exec,vec_fp_contexts,vec_crypto_exec,vec_vmt,vec_head_mmu,
+        vec_int_exec,vec_fp_exec,vec_fp_contexts,vec_crypto_exec,vec_matrix_exec,vec_vmt,vec_head_mmu,
         vec_vmu,vec_vtype_tracker,vec_dispatch_legality,vec_cfg_unit}.sv: vector unit.
       hw/rtl/platform_top.sv + cpu_top/{cpu_top,frost_hart,frost_cluster_memory}.sv
         + soc_top/soc_top.sv: fetch buffer, hart line client, memory, MMIO, debug.
@@ -248,9 +248,9 @@
     <text x="270" y="575" class="small">MUL / CLMUL</text>
     <text x="270" y="600" class="small">Div · vset*</text>
     <rect x="344" y="510" width="380" height="126" rx="10" class="execution"/>
-    <text x="534" y="545" class="label">FP units (3)</text>
+    <text x="534" y="545" class="label">Scalar FP paths</text>
     <text x="534" y="575" class="small">7-stage FMA pipe · add / sub / mul / FMA</text>
-    <text x="534" y="600" class="small">Radix-16 div · FP engine (sqrt / cvt / cmp)</text>
+    <text x="534" y="600" class="small">Div / sqrt · convert / round · fast misc</text>
     <rect x="740" y="510" width="116" height="220" rx="10" class="memory"/>
     <text x="798" y="543" class="label">DMMU</text>
     <text x="798" y="571" class="small">DTLB · 16</text>
@@ -353,7 +353,7 @@
     <path d="M 584 1026 V 1052" class="flow" marker-end="url(#flow-arrow)"/>
     <path d="M 942 1026 V 1052" class="memlink" marker-end="url(#memory-arrow)"/>
 
-    <!-- Bottom left: Vector engine (VRF + 4 lanes + INT + FP + Crypto). -->
+    <!-- Bottom left: Vector engine (VRF, integer, FP, crypto and matrix). -->
     <rect x="88" y="1052" width="652" height="242" rx="12" class="subpanel"/>
     <text x="104" y="1075" class="sublabel">Vector engine</text>
     <text x="724" y="1075" class="xs" text-anchor="end">vec_engine · VLEN 256 · pipelined groups · 2 FP contexts</text>
@@ -363,19 +363,19 @@
 
     <g class="center">
       <rect x="104" y="1138" width="304" height="66" rx="8" class="execution"/>
-      <text x="256" y="1160" class="sublabel">4 × 64-bit lanes</text>
-      <text x="256" y="1179" class="xs">vec_int_lane · single-width</text>
-      <text x="256" y="1196" class="xs">ALU · compare · merge · Zvbb</text>
+      <text x="256" y="1160" class="sublabel">Integer unit</text>
+      <text x="256" y="1179" class="xs">4 × 64-bit lanes · mul / div</text>
+      <text x="256" y="1196" class="xs">ALU · fixed-point · masks · Zvbb</text>
 
       <rect x="420" y="1138" width="304" height="66" rx="8" class="execution"/>
       <text x="572" y="1160" class="sublabel">Floating-point unit</text>
-      <text x="572" y="1179" class="xs">vec_fp_exec · FP16 / 32 / 64</text>
+      <text x="572" y="1179" class="xs">4 lanes · FP16 / 32 / 64</text>
       <text x="572" y="1196" class="xs">FMA · div/sqrt · cvt · Zvfh</text>
 
       <rect x="104" y="1216" width="304" height="66" rx="8" class="execution"/>
-      <text x="256" y="1238" class="sublabel">Integer unit</text>
-      <text x="256" y="1257" class="xs">vec_int_exec · mul / div</text>
-      <text x="256" y="1274" class="xs">Fixed-pt · mask · red · perm</text>
+      <text x="256" y="1238" class="sublabel">Matrix unit · Zvvm</text>
+      <text x="256" y="1257" class="xs">Integer and BF16 products</text>
+      <text x="256" y="1274" class="xs">Tile transfers through the VMU</text>
 
       <rect x="420" y="1216" width="304" height="66" rx="8" class="execution"/>
       <text x="572" y="1238" class="sublabel">Crypto unit</text>
@@ -392,7 +392,7 @@
       <text x="942" y="1080" class="label">Vector memory unit · VMU</text>
       <text x="942" y="1105" class="small">6 × 32 B sector slots (IDs 2..7)</text>
       <text x="942" y="1129" class="xs">Unit · whole-reg · mask spans</text>
-      <text x="942" y="1150" class="xs">Strided · indexed · segment ops</text>
+      <text x="942" y="1150" class="xs">Strided · indexed · segment · tile</text>
 
       <path d="M 942 1168 V 1192" class="memlink" marker-end="url(#memory-arrow)"/>
 
@@ -430,7 +430,7 @@
     <rect x="64" y="1498" width="244" height="100" rx="12" class="memory"/>
     <text x="186" y="1530" class="heading">Fetch buf. → L1I</text>
     <text x="186" y="1557" class="small">64 direct-mapped lines</text>
-    <text x="186" y="1582" class="xs">16 KiB · 4-way · 2 miss slots</text>
+    <text x="186" y="1582" class="xs">64 KiB · 4-way · 2 miss slots</text>
     <rect x="340" y="1498" width="244" height="100" rx="12" class="memory"/>
     <text x="462" y="1530" class="heading">L2 TLB → Sv39 PTW</text>
     <text x="462" y="1557" class="xs">2,048 entries (4-way) + 32 SP</text>

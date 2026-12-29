@@ -14,7 +14,6 @@
 
 """Check that the load-queue port-1 AMO exclusivity proof rejects broken fences."""
 
-import re
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -22,7 +21,9 @@ from pathlib import Path
 
 import pytest
 
+import formal_process
 from sby_config import stage_proof
+from sby_result import failed_assertions
 
 MUTATION_TIMEOUT_S = 180
 
@@ -57,27 +58,6 @@ MUTATIONS: dict[str, Mutation] = {
         "          older_amo_dep_d[i][j] = 1'b0;",
     ),
 }
-
-
-_ENGINE_ASSERT_RE = re.compile(
-    r"(?:^|\]\s+)engine_\d+(?:\.\w+)?:\s+##\s+[0-9:]+\s+"
-    r"Assert failed in ([^:]+): (\S+)(?: \((\S+)\))?"
-    r"(?:\s+\(step \d+\))?(?:\s+\[failed before\])?\s*$"
-)
-_SUMMARY_ASSERT_RE = re.compile(r"(?:^|\]\s+)summary:\s+failed assertion (\S+) at \S+")
-
-
-def _failed_assertions(output: str) -> set[str]:
-    """Return full hierarchical names of failed assertions from an SBY log."""
-    failed: set[str] = set()
-    for line in output.splitlines():
-        if match := _ENGINE_ASSERT_RE.search(line):
-            path = match.group(1).strip()
-            cell = (match.group(3) or match.group(2)).lstrip("\\")
-            failed.add(f"{path}.{cell}")
-        elif match := _SUMMARY_ASSERT_RE.search(line):
-            failed.add(match.group(1))
-    return failed
 
 
 def _replace_once(text: str, old: str, new: str) -> str:
@@ -136,7 +116,7 @@ def test_lq_port1_amo_exclusive_rejects_fault(tmp_path: Path, case: str) -> None
     run = tmp_path / "counterexample"
     logfile = tmp_path / "sby.log"
     with logfile.open("w", encoding="utf-8") as log:
-        result = subprocess.run(
+        result = formal_process.run(
             ["sby", "-f", "-d", str(run), proof.name, "prove_port1_amo"],
             cwd=proof.parent,
             stdout=log,
@@ -147,7 +127,7 @@ def test_lq_port1_amo_exclusive_rejects_fault(tmp_path: Path, case: str) -> None
     output = logfile.read_text(encoding="utf-8")
     tail = "\n".join(output.splitlines()[-60:])
     assert result.returncode == 2 and "DONE (FAIL, rc=2)" in tail, tail
-    failed_leaves = {name.rsplit(".", 1)[-1] for name in _failed_assertions(output)}
+    failed_leaves = {name.rsplit(".", 1)[-1] for name in failed_assertions(output)}
     assert "p_amo_port1_exclusive" in failed_leaves, tail
     assert (run / "engine_0/trace.yw").stat().st_size > 0
 
@@ -169,7 +149,7 @@ def test_lq_port1_amo_prove_rejects_dropped_fence(tmp_path: Path) -> None:
     run = tmp_path / "induction_fail"
     logfile = tmp_path / "sby.log"
     with logfile.open("w", encoding="utf-8") as log:
-        result = subprocess.run(
+        result = formal_process.run(
             ["sby", "-f", "-d", str(run), proof.name, "prove_port1_amo"],
             cwd=proof.parent,
             stdout=log,
@@ -181,6 +161,5 @@ def test_lq_port1_amo_prove_rejects_dropped_fence(tmp_path: Path) -> None:
     tail = "\n".join(output.splitlines()[-60:])
     assert result.returncode != 0 and "DONE (PASS," not in tail, tail
     assert any(
-        name.startswith("load_queue.p_amo_port1_")
-        for name in _failed_assertions(output)
+        name.startswith("load_queue.p_amo_port1_") for name in failed_assertions(output)
     ), tail

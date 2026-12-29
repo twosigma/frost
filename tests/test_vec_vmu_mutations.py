@@ -21,7 +21,8 @@ import subprocess
 
 import pytest
 
-from sby_config import stage_proof
+import formal_process
+import sby_config
 
 MUTATION_TIMEOUT_S = 600
 
@@ -38,16 +39,16 @@ MUTATIONS = {
     ),
     # Both contexts may complete on one edge, losing one completion.
     "completion": (
-        "assign ctx_enter_done[1] = ctx_drained[1] && !ctx_drained[0];",
-        "assign ctx_enter_done[1] = ctx_drained[1];",
+        "assign ctx_enter_done[1] = ctx_can_retire[1] && !ctx_can_retire[0];",
+        "assign ctx_enter_done[1] = ctx_can_retire[1];",
         # The lost command leaves the unit idle with a stale busy or mask output.
         ("p_idle_empty", "p_store_busy", "p_load_mask"),
     ),
     # A command may complete once its requests are issued, before their
     # responses arrive.
     "early_completion": (
-        "ctx_drained[c] = ctx_live_q[c] && !ctx_issuing_q[c] && !ctx_slot_busy[c] && !ctx_wb_busy[c];",
-        "ctx_drained[c] = ctx_live_q[c] && !ctx_issuing_q[c] && !ctx_wb_busy[c];",
+        "ctx_can_retire[c] = ctx_live_q[c] && !ctx_issuing_q[c] && !ctx_slot_busy[c] &&",
+        "ctx_can_retire[c] = ctx_live_q[c] && !ctx_issuing_q[c] &&",
         ("p_done_drained",),
     ),
     # A later load may read a sector a posted store has not finished writing.
@@ -71,10 +72,10 @@ def test_vec_vmu_context_rejects_planted_bug(tmp_path: Path, bug: str) -> None:
     """Every context-ordering mutation must fail one of its named properties with a trace."""
     if shutil.which("sby") is None:
         pytest.skip("SymbiYosys is unavailable")
-    proof = stage_proof(ROOT / "formal/vec_vmu_ctx.sby", ROOT, tmp_path)
+    proof = sby_config.stage_proof(ROOT / "formal/vec_vmu_ctx.sby", ROOT, tmp_path)
     # The bit-level engine finds each bug within the task's bound and writes
     # its trace through the SMT witness conversion.
-    assert proof.read_text(encoding="utf-8").count("bmc: abc bmc3") == 1
+    assert sby_config.source(proof).task("ctx_bmc").engines == [["abc", "bmc3"]]
     source = tmp_path / "hw/rtl/cpu_and_mem/cpu/vector/vec_vmu.sv"
     text = source.read_text(encoding="utf-8")
     old, new, properties = MUTATIONS[bug]
@@ -82,7 +83,7 @@ def test_vec_vmu_context_rejects_planted_bug(tmp_path: Path, bug: str) -> None:
     source.write_text(text.replace(old, new), encoding="utf-8")
     logfile = tmp_path / "mutation.log"
     with logfile.open("w", encoding="utf-8") as log:
-        result = subprocess.run(
+        result = formal_process.run(
             ["sby", "-f", proof.name, "ctx_bmc"],
             cwd=proof.parent,
             stdout=log,

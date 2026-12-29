@@ -1,11 +1,13 @@
 # Copyright (c) 2026 John Goodacre.
 # fp_shim with PIPELINE=1: tracker, forward wake, result FIFO and credits.
-# The datapath and the engine are abstracted (arbitrary results, arbitrary
-# engine latency); fp_fma_pipe_equiv checks the arithmetic.
+# prove and cover abstract the datapath and engine results and latency.
+# real_prove and real_cover load the real engine. fp_fma_pipe_equiv checks
+# the FMA arithmetic.
+# The 16 credits can all be in use with 14 results queued and two in flight.
 [tasks]
 prove abs
 cover abs
-real_bmc real
+real_prove real
 real_cover real
 
 [options]
@@ -13,16 +15,15 @@ prove: mode prove
 prove: depth 12
 cover: mode cover
 cover: depth 32
-real_bmc: mode bmc
-real_bmc: depth 16
-real_bmc: aigsmt boolector
+real_prove: mode prove
+real_prove: depth 4
 real_cover: mode cover
 real_cover: depth 16
 real_cover: vcd_sim on
 
 [engines]
 abs: smtbmc boolector
-real_bmc: abc bmc3
+real_prove: smtbmc boolector
 real_cover: btor btormc
 
 [script]
@@ -37,15 +38,9 @@ hierarchy -top fp_shim
 script free_undefined.ys
 prep -top fp_shim
 abs: select -assert-count 48 t:$check r:FLAVOR=assert %i
-abs: select -assert-count 17 t:$check r:FLAVOR=cover %i
+abs: select -assert-count 21 t:$check r:FLAVOR=cover %i
 real: select -assert-count 52 t:$check r:FLAVOR=assert %i
-real: select -assert-count 21 t:$check r:FLAVOR=cover %i
-real_bmc: memory_map -keepdc
-real_bmc: opt -keepdc
-real_bmc: techmap
-real_bmc: opt -fast -keepdc
-real_bmc: setundef -anyseq
-real_bmc: opt_clean
+real: select -assert-count 25 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

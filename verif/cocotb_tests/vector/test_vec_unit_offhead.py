@@ -46,7 +46,7 @@ from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge, Timer
 from cocotb_tests.cpu_structs import PTW_RESP_FIELDS
 from cocotb_tests.rvy_pointers import rvy_pointer_operand
 from cocotb_tests.vector.vector_options import vector_option
-from config import VAL_W
+from config import RVY_HYBRID, VAL_W
 from utils.packed_structs import pack_struct
 
 ROB_DEPTH = 32
@@ -246,6 +246,8 @@ class VecUnitBench:
             "i_lc_req_ready": 1,
             "i_grant": 1,
         }
+        if RVY_HYBRID:
+            self.state.update(i_rvy_int_mode=0, i_rvy_ddc_acc=0, i_rvy_ddc_settling=0)
         self.pulse_defaults: dict[str, int] = {
             "i_lc_resp_valid": 0,
             "i_lc_resp_id": 0,
@@ -292,8 +294,12 @@ class VecUnitBench:
             if values["i_alloc_is_vmem"]:
                 insn = values["i_alloc_insn"]
                 reads = [(insn >> 15) & 31]
-                if (insn >> 26) & 3 == 2:
-                    # Stride is read in RD and presented again during CAP.
+                if ((insn >> 26) & 3 == 2) or (
+                    ((insn >> 28) & 1 == 1)
+                    and ((insn >> 12) & 7 == 7)
+                    and ((insn >> 27) & 1 == 0)
+                ):
+                    # Stride or tile LD is read in RD and presented again during CAP.
                     reads.extend([(insn >> 20) & 31] * 2)
                 self.operands[tag] = reads
         if self.dut.o_rf_read_en.value:
@@ -379,7 +385,8 @@ class VecUnitBench:
         )
         sample["port4_requests"] = requests
         sample["port4_reads"] = reads
-        assert not (reads & ~grant), "An ungranted producer read port 4"
+        if not vals["i_rst"]:
+            assert not (reads & ~grant), "An ungranted producer read port 4"
         expected = reads or (1 << (requests.bit_length() - 1) if requests else 0)
         await RisingEdge(dut.i_clk)
         await ReadOnly()
@@ -446,10 +453,20 @@ class VecUnitBench:
         await self.wait_idle()
 
     async def run_vtox_expect(
-        self, insn: int, *, sew: int, vl: int, tag: int = 0, limit: int = 80
+        self,
+        insn: int,
+        *,
+        sew: int,
+        vl: int,
+        tag: int = 0,
+        limit: int = 80,
+        lmul_code: int = 0,
     ) -> int:
-        """Allocate and execute one off-head VTOX/VTOF op and return its CDB value."""
-        vtype = make_vtype(sew)
+        """Return the CDB value of one off-head VTOX/VTOF operation.
+
+        Use the encoded vlmul field for the requested group, defaulting to m1.
+        """
+        vtype = make_vtype(sew, lmul_code)
         self.set_state(i_head_tag=tag, i_rob_empty=0, i_vl=vl, i_vtype=vtype, i_grant=1)
         await self.tick(
             i_alloc=1,
@@ -1688,8 +1705,9 @@ async def test_queued_store_holds_translated_walk(dut: Any) -> None:
     # Every access is translated with an identity mapping. Tag 1 loads v4 and
     # its response is held. Tag 2 also loads v4, so it waits at the head of
     # the retired descriptor queue. Tag 3 stores v8 into the second entry.
-    # Tag 4's walk must wait until tag 3's write is acknowledged.
-    base = {1: 0x80000100, 2: 0x80000200, 3: 0x80000300, 4: 0x80000400}
+    # Put tag 4 on a fresh page so translation reuse cannot skip its walk.
+    # The walk must wait until tag 3's write is acknowledged.
+    base = {1: 0x80000100, 2: 0x80000200, 3: 0x80000300, 4: 0x80001400}
     program = (
         (1, 0, enc_vle32(4)),
         (2, 1, enc_vle32(4)),

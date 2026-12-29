@@ -16,15 +16,11 @@
 
 /*
  * Zicbom directed test. cbo.clean, cbo.flush and cbo.inval name the naturally
- * aligned 64-byte block containing rs1. Clean and flush write a dirty cached
- * DDR block to memory and keep its data; inval (M mode, or CBIE = 11 below M)
- * discards the cached copies, so the next load reads memory. Each DDR buffer
- * is filled and then flushed, so memory holds the fill pattern and every op
- * leaves the data intact; a store just before an inval is the one value an
- * invalidate may drop (section E). A CBO_INVAL_AS_FLUSH build (CBIE 11 reads
- * back 01) executes inval as flush. Low BRAM keeps no cached copy, so every
- * op there is an ordered no-op. Loads and stores around each op keep program
- * order.
+ * aligned 64-byte block containing rs1. Every permitted cbo.inval executes as
+ * cbo.flush at every privilege, so clean, flush and inval all write a dirty
+ * cached DDR block back to memory and preserve its data (including a finished
+ * coherent DMA write). Low BRAM keeps no cached copy, so every op there is an
+ * ordered no-op. Loads and stores around each op keep program order.
  *
  * Gates (menvcfg/senvcfg): CBCFE (bit 6) enables cbo.clean and cbo.flush below
  * M (S needs menvcfg.CBCFE, U needs both). CBIE (bits 5:4) is WARL {00, 01, 11}:
@@ -435,8 +431,8 @@ static int atomic_order(void)
     return old == expected && *word == expected + 8;
 }
 
-/* Standalone builds default to ordinary invalidation, or to flushing on an RVY
- * design. */
+/* CBIE reads back 11 (3), or 01 (1) on an RVY design configured for it;
+ * every permitted cbo.inval executes as flush. */
 #ifndef EXPECT_CBIE
 #ifdef FROST_RVY_DESIGN
 #define EXPECT_CBIE 1
@@ -459,12 +455,11 @@ int main(void)
     set_trap_handler(&cbo_trap_handler);
     csr_write(medeleg, 0);
     csr_write_num(0x30A, ENVCFG_CBIE(3));
-    const int inval_flushes = EXPECT_CBIE == 1;
     int cbie_ok = (csr_read_num(0x30A) & ENVCFG_CBIE_MASK) == ENVCFG_CBIE(EXPECT_CBIE);
     report(cbie_ok, "configured CBIE", 0);
     ok &= cbie_ok;
     csr_write_num(0x30A, 0);
-    uart_puts(inval_flushes ? "cbo.inval executes as flush\r\n" : "cbo.inval invalidates\r\n");
+    uart_puts("cbo.inval executes as flush\r\n");
 
     /* A: M executes each op on cached DDR and low BRAM with an unaligned rs1,
      * retires, and changes no data. */
@@ -494,9 +489,9 @@ int main(void)
         ok &= expect("B wild", op, CAUSE_STORE_ACCESS, wild, 1);
     }
 
-    /* C: CSR fields. CBIE is WARL {00, 01, 11}: 10 reads back 00. CBCFE and
-     * CBIE read back in both CSRs alongside PBMTE and PMM. A flush-only
-     * implementation also maps 11 to 01. */
+    /* C: CSR fields. CBIE is WARL {00, 01, 11}: 10 reads back 00, and 01 and
+     * 11 read back as written. CBCFE and CBIE read back in both CSRs alongside
+     * PBMTE and PMM. */
     {
         int c_ok = 1;
         unsigned long cbie_max = EXPECT_CBIE;
@@ -569,15 +564,11 @@ int main(void)
                 cbo_at(OP_FLUSH, (unsigned long) target);
                 *target = ~base;
                 run_lower(cases[i].mpp, op, (unsigned long) target + 3);
-                int flush =
-                    inval_flushes || (cases[i].menv & ENVCFG_CBIE_MASK) == ENVCFG_CBIE(1) ||
-                    (cases[i].mpp == 0 && (cases[i].senv & ENVCFG_CBIE_MASK) == ENVCFG_CBIE(1));
-                int discard = legal && op == OP_INVAL && !flush;
-                int data_ok = g_cause == want && *target == (discard ? base : ~base);
-                /* M-mode inval exposes memory unless the implementation always flushes.
-                 * A faulting instruction must leave the preceding store dirty. */
+                int data_ok = g_cause == want && *target == ~base;
+                /* Permitted cbo.inval executes as flush; a faulting op also
+                 * leaves the preceding store intact. */
                 cbo_at(OP_INVAL, (unsigned long) target);
-                data_ok &= *target == (discard || (!legal && !inval_flushes) ? base : ~base);
+                data_ok &= *target == ~base;
                 report(data_ok, "D cached data", op_name[op]);
                 ok &= data_ok;
             }
@@ -592,16 +583,14 @@ int main(void)
     }
 
     /* E: program order with no fence. Each op sits between a store and loads
-     * of its block in DDR and BRAM: the loads see the store (or, after a DDR
-     * invalidate, memory's fill value), the store after the op lands, and
-     * nothing else changes. */
+     * of its block in DDR and BRAM: the loads see the store (every permitted
+     * cbo.inval executes as flush), the store after the op lands, and nothing
+     * else changes. */
     for (int region = 0; region < 2; region++) {
         for (int op = 0; op < 3; op++) {
             volatile uint64_t *buf = region ? bram_buf : g_ddr_buf;
             unsigned long base = (unsigned long) &buf[BLOCK / 8];
             unsigned long seen, seen2, other;
-            /* An invalidate of DDR drops the store before it. */
-            int drops = region == 0 && op == OP_INVAL && !inval_flushes;
             fill_flushed(buf, 3 * BLOCK / 8);
             buf[BLOCK / 8 + 3] = PATTERN;
             cbo_at(op, base + 0x11);
@@ -610,9 +599,7 @@ int main(void)
             cbo_at(op, base + 0x30);
             seen2 = buf[BLOCK / 8 + 4];
             other = buf[BLOCK / 8 + 7];
-            int e_ok = seen == (drops ? pattern_at(BLOCK / 8 + 3) : PATTERN) &&
-                       seen2 == (drops ? pattern_at(BLOCK / 8 + 4) : ~PATTERN) &&
-                       other == pattern_at(BLOCK / 8 + 7);
+            int e_ok = seen == PATTERN && seen2 == ~PATTERN && other == pattern_at(BLOCK / 8 + 7);
             buf[BLOCK / 8 + 3] = pattern_at(BLOCK / 8 + 3);
             buf[BLOCK / 8 + 4] = pattern_at(BLOCK / 8 + 4);
             report(e_ok, region ? "E bram-order" : "E ddr-order", op_name[op]);
@@ -644,10 +631,8 @@ int main(void)
     }
 
     /* G: a DMA engine write lands while the CPU cleans and flushes the block,
-     * and a DMA copy reads a block the CPU just wrote and cleaned. The engine
-     * is coherent, so its bytes live in the coherent caches: the CPU flushes
-     * (an invalidate could drop them), reads the DMA bytes, and the copy sees
-     * the CPU's bytes. */
+     * a finished coherent DMA write survives fence, cbo.inval, fence and
+     * reload, and a DMA copy reads a block the CPU just wrote and cleaned. */
     {
         int g_ok = 1;
         unsigned long blk = 0x81410000ul;
@@ -665,6 +650,22 @@ int main(void)
             cbo_at(OP_FLUSH, blk + 32);
             for (int i = 0; i < 16; i++)
                 g_ok &= w[i] == pattern + (uint32_t) i;
+        }
+        /* Finished coherent DMA write -> full fence -> cbo.inval -> full fence -> reload. */
+        {
+            uint32_t pat = 0x6B00F000u;
+            for (int i = 0; i < 16; i++)
+                w[i] = 0x11110000u + (uint32_t) i;
+            cbo_at(OP_FLUSH, blk);
+            __asm__ volatile("fence iorw, iorw" ::: "memory");
+            dma_engine_setup(0, (uint32_t) blk, 64, DMA_ENGINE_MODE_FILL, pat, 0, 0);
+            dma_engine_start();
+            dma_engine_wait();
+            __asm__ volatile("fence iorw, iorw" ::: "memory");
+            cbo_at(OP_INVAL, blk);
+            __asm__ volatile("fence iorw, iorw" ::: "memory");
+            for (int i = 0; i < 16; i++)
+                g_ok &= w[i] == pat + (uint32_t) i;
         }
         unsigned long src = 0x81411000ul, dst = 0x81412000ul;
         volatile uint64_t *s = (volatile uint64_t *) src;

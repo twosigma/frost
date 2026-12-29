@@ -21,6 +21,9 @@ vl, compare writeback overlap, v0 hazards, and split i_int_valid
 handoff (including multi-beat single-width and widening multiply-accumulate).
 Crypto instructions also take the shared ports between an ALU producer and
 dependent ALU and integer consumers, including both SHA-512 registers.
+Clip-to-widen handoffs check rounding, saturation and both overlap directions.
+Scalar slides and gathers use full XLEN offsets. A first-set mask feeds a
+widening reduction that overwrites its own mask.
 All 32 architectural vector registers are checked against the element-level
 reference model after each burst.
 """
@@ -39,9 +42,12 @@ from cocotb_tests.vector.test_vec_engine import (
     Model,
     check_group,
     check_reads,
+    memory_writer_rows,
     start_clock_in_reset,
 )
 from cocotb_tests.vector.test_vec_crypto_exec import SPECS, execute as execute_crypto
+from cocotb_tests.vector.test_vec_integer_exec import execute as execute_integer
+from cocotb_tests.vector.test_vec_red_unit import step_latency
 
 NAME_TO_FUNCT6: dict[str, int] = {name: f6 for f6, (name, _) in OPS.items()}
 UNARY_TO_CODE: dict[str, int] = {name: code for code, name in UNARY.items()}
@@ -305,7 +311,7 @@ def read_mask(op: EngineOp) -> int:
 
 
 async def reset_engine(dut: Any) -> None:
-    """Reset the engine without initializing the vector register file."""
+    """Reset the engine with the memory-side write port idle."""
     for sig in (
         "i_valid",
         "i_int_valid",
@@ -322,13 +328,12 @@ async def reset_engine(dut: Any) -> None:
         "i_rs1",
         "i_rd_mask",
         "i_xr_addr",
-        "i_xw_en",
         "i_xw_addr",
         "i_xw_data",
         "i_xw_be",
     ):
         getattr(dut, sig).value = 0
-    start_clock_in_reset(dut, 2)
+    start_clock_in_reset(dut, 2, i_rst=1, i_xw_en=0)
     for _ in range(3):
         await RisingEdge(dut.i_clk)
     await FallingEdge(dut.i_clk)
@@ -502,9 +507,11 @@ def rand_grp_op(rng: random.Random, vlen: int, narrow_pool: bool) -> EngineOp:
 
 @cocotb.test(stage=-1)
 async def first_equal_reads(dut: Any) -> None:
-    """Check identities on fresh registers before any memory-side writes."""
+    """Check equal-source identities before the bench loads register values."""
     vlen = len(dut.o_xr_data)
+    power_up_rows = memory_writer_rows(dut)
     await reset_engine(dut)
+    assert memory_writer_rows(dut) == power_up_rows, "memory-side write during startup"
     full = (1 << vlen) - 1
     signs = sum(1 << bit for bit in range(31, vlen, 32))
     # For each operation the selected bits must be zero for every input.
@@ -630,7 +637,30 @@ async def test_vec_engine_split_directed(dut: Any) -> None:
     )
     await run_burst(dut, model, v0_ops, "v0_and_compare_hazards")
 
-    # The next setup can coincide with the previous compare's last W.
+    # Independent one-register compares start four cycles apart. At
+    # steady state the next compare seeds its mask on the older MWR.
+    stream = [
+        encode_grp_op("mslt", "vv", 32, 0, epr32 - 1, 0, 1, r, 8, 12)
+        for r in (1, 2, 3, 4, 1, 2, 3, 4)
+    ]
+    ov, stalls, _ = await run_burst(dut, model, stream, "compare_interval")
+    assert ov == len(stream) - 1
+    assert stalls == 3 * (len(stream) - 1), stalls
+
+    # The two earlier read opportunities still wait on a compare if
+    # either source, the mask or a partially overwritten vd needs it.
+    raw = [
+        encode_grp_op("mseq", "vv", 32, 0, epr32, 0, 1, 1, 8, 8),
+        encode_grp_op("mslt", "vv", 32, 0, epr32, 1, 1, 1, 8, 12),
+        encode_grp_op("xor", "vv", 32, 0, epr32, 0, 1, 16, 1, 8),
+        encode_grp_op("mseq", "vv", 32, 0, epr32, 0, 1, 2, 16, 8),
+        encode_grp_op("xor", "vv", 32, 0, epr32, 0, 1, 17, 8, 2),
+        encode_grp_op("mseq", "vv", 32, 0, epr32, 0, 1, 0, 17, 17),
+        encode_grp_op("xor", "vv", 32, 0, epr32, 0, 0, 18, 12, 8),
+    ]
+    await run_burst(dut, model, raw, "compare_early_raw")
+
+    # The next setup can coincide with the previous compare's last E1.
     # Read old vd again with a short masked body, then read the new v0.
     cmps = [
         encode_grp_op("mslt", "vv", 32, 2, 4 * epr32, 0, 1, r, 8, 12)
@@ -783,7 +813,7 @@ async def test_vec_engine_split_random(dut: Any) -> None:
 
 @cocotb.test()
 async def test_mul_4x_late_z_bypass(dut: Any) -> None:
-    """Exercise STREAM_ISSUE=1 4x mul/MAC/dot4/vwmacc late-z bypass chains."""
+    """Exercise STREAM_ISSUE=1 mul/MAC/dot4/vwmacc late-z bypass chains."""
     vlen = len(dut.o_xr_data)
     rng = random.Random(0x1A7E2 + vlen)
     model = await reset_and_load(dut, vlen, rng)
@@ -895,7 +925,7 @@ async def test_mul_4x_late_z_bypass(dut: Any) -> None:
     ) -> int:
         """Issue int ops with (spec, extra_wait_cycles, wait_idle_before)."""
         byp_hits = 0
-        for idx, (spec, extra_gap, wait_idle) in enumerate(seq):
+        for spec, extra_gap, wait_idle in seq:
             f6, f3, sew, lm_code, vl, vm, vd, vs2, vs1, rs1, insn = spec
             waited = 0
             while True:
@@ -927,9 +957,6 @@ async def test_mul_4x_late_z_bypass(dut: Any) -> None:
             dut.i_int_valid.value = 0
             if int(dut.u_int_exec.mul_late_z_en.value):
                 byp_hits += 1
-            # One mandatory cycle between stream issues (mirrors vec_unit issued_non_grp_q)
-            if idx + 1 < len(seq) and extra_gap == 0 and not seq[idx + 1][2]:
-                pass
         for _ in range(400):
             if int(dut.u_int_exec.mul_late_z_en.value):
                 byp_hits += 1
@@ -949,12 +976,12 @@ async def test_mul_4x_late_z_bypass(dut: Any) -> None:
 
     epr32 = vlen // 32
     epr16 = vlen // 16
-    total_byp = 0
+    mac_bypass = dot_bypass = 0
 
     # 1. Exact m1 short-chain distances (gaps 0..11):
     #    - Narrow m1: d=2..13 at VLEN=128/256/512 (one-beat PRE cannot hand off).
-    #    - Widening m1: d=2..13 at VLEN=128/256, d=4..15 at VLEN=512
-    #      (e.g., m1_vwmacc_gap7 & m1_vmacc_gap9 hit d=11 at VLEN=512).
+    #    - Widening m1: d=2..13 for full beats, d=4..15 for half beats
+    #      (gap 9 hits d=11 for full beats, gap 7 for widening half beats).
     for gap in range(12):
         # Non-widening vmacc m1 (d = gap + 2)
         seq_macc = [
@@ -962,7 +989,7 @@ async def test_mul_4x_late_z_bypass(dut: Any) -> None:
             (enc_opm(0x2D, 2, 32, 0, epr32, 1, 8, 17, 25), gap, False),
             (enc_opm(0x2F, 2, 32, 0, epr32, 1, 8, 18, 26), gap, False),
         ]
-        total_byp += await run_stream(seq_macc, f"m1_vmacc_gap{gap}")
+        mac_bypass += await run_stream(seq_macc, f"m1_vmacc_gap{gap}")
         # Non-widening vdot4 m1
         seq_dot = [
             (enc_opm(0x2C, 2, 32, 0, epr32, 1, 8, 16, 24), 0, True),
@@ -973,18 +1000,17 @@ async def test_mul_4x_late_z_bypass(dut: Any) -> None:
             ),
             (enc_opm(0x28, 2, 32, 0, epr32, 1, 8, 18, 26), gap, False),
         ]
-        total_byp += await run_stream(seq_dot, f"m1_vdot4_gap{gap}")
+        dot_bypass += await run_stream(seq_dot, f"m1_vdot4_gap{gap}")
         # Widening vwmul -> vwmacc -> vwmaccsu (mf2/m1)
         seq_wide = [
             (enc_opm(0x3B, 2, 16, 0, epr16, 1, 8, 16, 24), 0, True),
             (enc_opm(0x3D, 2, 16, 0, epr16, 1, 8, 17, 25), gap, False),
             (enc_opm(0x3F, 2, 16, 0, epr16, 1, 8, 18, 26), gap, False),
         ]
-        await run_stream(seq_wide, f"m1_vwmacc_gap{gap}")
+        assert await run_stream(seq_wide, f"m1_vwmacc_gap{gap}") == 0
 
-    assert total_byp > 0, (
-        "expected Stage-5 late-z bypass activations across short m1 chains"
-    )
+    assert mac_bypass > 0, "no late-z bypass in the MAC distance sweep"
+    assert dot_bypass > 0, "no late-z bypass in the packed dot distance sweep"
 
     # 2. Back-to-back m1/m2/m4/m8 chains (2-deep and 3-deep vmul->vmacc->vmacc & vwmul->vwmacc->vwmacc)
     for lm_code, lm in ((0, 1), (1, 2), (2, 4), (3, 8)):
@@ -1052,7 +1078,7 @@ async def test_mul_4x_late_z_bypass(dut: Any) -> None:
     ]
     await run_stream(seq_swap_ac, "vmadd_vnmsub_non_bypass")
 
-    # 5. Interleaved red->mul non-poisoning and serial lane-0 vsmul non-poisoning
+    # 5. Check that interleaved reductions and vsmul preserve the MAC input.
     seq_poison = [
         (enc_opm(0x25, 2, 32, 0, epr32, 1, 8, 16, 24), 0, True),
         # Reduction writes v8 after idle, then vmacc streams immediately on v9 then v8
@@ -1066,15 +1092,16 @@ async def test_mul_4x_late_z_bypass(dut: Any) -> None:
     await run_stream(seq_poison, "red_and_vsmul_non_poison")
 
     dut._log.info(
-        "test_mul_4x_late_z_bypass VLEN=%d PASSED (late_z_en active cycles=%d)",
+        "VLEN=%d late-z bypass enabled on %d MAC clocks and %d packed dot clocks",
         vlen,
-        total_byp,
+        mac_bypass,
+        dot_bypass,
     )
 
 
 @cocotb.test()
 async def test_mul_4x_d11_upper_refresh(dut: Any) -> None:
-    """Regression for VLEN=512 d=10..12 upper-half old-vd refresh across narrow/wide/masked MACs."""
+    """Check both halves at the ring boundary across narrow, wide and masked MACs."""
     vlen = len(dut.o_xr_data)
     rng = random.Random(0x512D11 + vlen)
     model = await reset_and_load(dut, vlen, rng)
@@ -1213,7 +1240,7 @@ async def test_mul_4x_d11_upper_refresh(dut: Any) -> None:
     epr32 = vlen // 32
     epr16 = vlen // 16
 
-    # 1. Exact deterministic repro: VLEN=512 e32 m8 vl=88 (11 beats -> d=11 on upper half of v8)
+    # 1. VLEN 512 e32 m8 vl=88 spans six full beats or eleven half beats.
     #    Two consecutive unmasked vmacc.vv v8, v16, v24 (0xb7882457): every active element must be 2.
     for r in range(8, 16):
         await write_reg(r, 0)
@@ -1225,7 +1252,7 @@ async def test_mul_4x_d11_upper_refresh(dut: Any) -> None:
         [(vmacc_11, 0, True), (vmacc_11, 0, False)], "exact_e32_m8_vl88_vmacc"
     )
 
-    # 2. Exact deterministic repro: VLEN=512 e16 m4 vl=88 (11 dest beats -> d=11 on upper half of v8)
+    # 2. VLEN 512 e16 m4 vl=88 spans six full or eleven half destination beats.
     #    Two consecutive unmasked vwmacc.vv v8, v16, v24 (0xf7882457): every active element must be 2.
     for r in range(8, 16):
         await write_reg(r, 0)
@@ -1237,7 +1264,7 @@ async def test_mul_4x_d11_upper_refresh(dut: Any) -> None:
         [(vwmacc_11, 0, True), (vwmacc_11, 0, False)], "exact_e16_m4_vl88_vwmacc"
     )
 
-    # 3. Masked & mixed producer chains spanning d=10, 11, 12 across narrow & widening upper halves.
+    # 3. Masked and mixed chains spanning d=10..12 in the half-width build.
     await write_reg(0, int("A5" * (vlen // 8), 16))
     for r in range(1, 32):
         await write_reg(r, rng.getrandbits(vlen))
@@ -1260,7 +1287,7 @@ async def test_mul_4x_d11_upper_refresh(dut: Any) -> None:
             ],
             f"mixed_masked_wide_vl{vl_w}",
         )
-    # Also isolated m1_vmacc_gap9 & m1_vwmacc_gap7 (d=11 at VLEN=512, 3-deep)
+    # Sweep through distances 10, 11 and 12 at either beat width.
     for gap in (6, 7, 8, 9, 10):
         await run_checked(
             [
@@ -1284,7 +1311,7 @@ async def test_mul_4x_d11_upper_refresh(dut: Any) -> None:
 
 @cocotb.test()
 async def test_mul_4x_wide_waw_overwrite(dut: Any) -> None:
-    """Verify legal vwmacc -> non-accumulating WAW overwrite and narrow d=1 bypass."""
+    """Check wide WAW overwrite and distance-one forwarding to both MAC widths."""
     vlen = len(dut.o_xr_data)
     rng = random.Random(0x5A17 + vlen)
     model = await reset_and_load(dut, vlen, rng)
@@ -1366,6 +1393,10 @@ async def test_mul_4x_wide_waw_overwrite(dut: Any) -> None:
                     pb = signed_val((b >> (8 * j)) & 0xFF, 8)
                     tot = (tot + pa * pb) & 0xFFFFFFFF
                 model.set_elem(vd, i, 32, tot)
+            elif f6 == 0x3B:  # vwmul
+                model.set_elem(
+                    vd, i, 2 * sew, (signed_val(a, sew) * signed_val(b, sew)) & dm
+                )
             elif f6 == 0x3D:  # vwmacc
                 c = get_e(vd, i, 2 * sew)
                 model.set_elem(
@@ -1384,7 +1415,7 @@ async def test_mul_4x_wide_waw_overwrite(dut: Any) -> None:
         ms = len(dut.u_int_exec.gm_valid_q)
         byp_depth = len(dut.u_int_exec.byp_valid_q)
         lane_bits = len(dut.u_int_exec.wb) - 10
-        mul_act_w = min(32, vlen // 8)
+        mul_act_w = 8 * int(dut.u_int_exec.MUL_LANES.value)
         lane_mask = (1 << lane_bits) - 1
 
         def decode_tag(val: int) -> tuple[int, int, int, int, int]:
@@ -1400,14 +1431,20 @@ async def test_mul_4x_wide_waw_overwrite(dut: Any) -> None:
             gm_v = int(dut.u_int_exec.gm_valid_q.value)
             if not ((gm_v >> (ms - 2)) & 1):
                 return
-            s2_wide, _s2_mac, s2_swap_ac, s2_vd, s2_lane = decode_tag(
+            s2_wide, s2_mac, s2_swap_ac, s2_vd, s2_lane = decode_tag(
                 int(dut.u_int_exec.s2_tag.value)
             )
-            if s2_wide or s2_swap_ac:
+            if (s2_wide and not s2_mac) or s2_swap_ac:
                 return
-            s2_shift = mul_act_w if (vlen == 512 and (s2_lane & 1)) else 0
+            s2_shift = mul_act_w if (mul_act_w < vlen // 8 and (s2_lane & 1)) else 0
             s2_be = int(dut.u_int_exec.be_q[ms - 2].value) << s2_shift
-            late_en_reg = int(dut.u_int_exec.mul_late_z_en.value) << s2_shift
+            # The wide adder takes its own forwarded addend. Count the live
+            # overlap independently of the result and check the data below.
+            late_en_reg = (
+                s2_be
+                if s2_wide
+                else int(dut.u_int_exec.mul_late_z_en.value) << s2_shift
+            )
 
             # Direct Stage-6 -> Stage-5 d=1 forwarding requires matching vd and
             # overlapping written (gm_wbe_next) & consumed (be_q[ms-2]) bytes.
@@ -1416,7 +1453,7 @@ async def test_mul_4x_wide_waw_overwrite(dut: Any) -> None:
                 wb_wide, wb_mac, _wb_swap_ac, wb_vd, _wb_lane = decode_tag(
                     int(dut.u_int_exec.wb.value)
                 )
-                if not (wb_wide and wb_mac) and wb_vd == s2_vd:
+                if (s2_wide or not (wb_wide and wb_mac)) and wb_vd == s2_vd:
                     gm_wbe = int(dut.u_int_exec.gm_wbe_next.value)
                     direct_mask = gm_wbe & s2_be & late_en_reg
                     if direct_mask:
@@ -1509,36 +1546,44 @@ async def test_mul_4x_wide_waw_overwrite(dut: Any) -> None:
             f"vwmacc_v8_to_{tag}_v9",
         )
 
-    # 3. Direct d=1 narrow Stage-6 -> Stage-5 forwarding (and d=2 ring case at VLEN=512).
-    #    At VLEN=512, full m2 vl=32 -> m1 vl=16 hits d=2 via ring entry 0 (disjoint halves
-    #    at d=1), whereas producer vl=24 -> consumer vl=8 overlaps bytes 0..31 directly at d=1.
+    # A full m2 producer ends at v9. At full width the first v8 beat
+    # is two cycles old. With half beats, both v9 halves are that old.
     for r in (8, 9, 16, 17, 24, 25):
         await write_reg(r, rng.getrandbits(vlen))
+    beat_bytes = 8 * int(dut.u_int_exec.MUL_LANES.value)
+    halves = beat_bytes < vlen // 8
     if vlen == 512:
-        d1_m_r, d1b_m_r, ring_m_r = await run_checked(
-            [
-                (enc_opm(0x25, 2, 32, 1, 2 * epr32, 1, 8, 24, 16), True),
-                (enc_opm(0x2D, 2, 32, 0, epr32, 1, 9, 24, 16), False),
-            ],
-            "m2_vmul_v8_vl32_to_m1_vmacc_v9_vl16_d2_ring",
-        )
-        d1_d_r, d1b_d_r, ring_d_r = await run_checked(
-            [
-                (enc_opm(0x25, 2, 32, 1, 2 * epr32, 1, 8, 24, 16), True),
-                (enc_opm(0x2C, 2, 32, 0, epr32, 1, 9, 24, 16), False),
-            ],
-            "m2_vmul_v8_vl32_to_m1_vdot4_v9_vl16_d2_ring",
-        )
-        assert d1_m_r == 0 and d1b_m_r == 0 and ring_m_r == 2, (
-            f"expected VLEN=512 vl=32->16 d=2 ring only, got d1={d1_m_r} bytes={d1b_m_r} ring={ring_m_r}"
-        )
-        assert d1_d_r == 0 and d1b_d_r == 0 and ring_d_r == 2, (
-            f"expected VLEN=512 vl=32->16 d=2 ring only, got d1={d1_d_r} bytes={d1b_d_r} ring={ring_d_r}"
-        )
+        for f6 in (0x2D, 0x2C):
+            hits = await run_checked(
+                [
+                    (enc_opm(0x25, 2, 32, 1, 2 * epr32, 1, 8, 24, 16), True),
+                    (
+                        enc_opm(f6, 2, 32, 0, epr32, 1, 9 if halves else 8, 24, 16),
+                        False,
+                    ),
+                ],
+                f"m2_vmul_to_m1_{f6:x}_d2_ring",
+            )
+            assert hits == (0, 0, 2 if halves else 1), (f6, hits)
+            # A partial v9 hits the low 32 bytes directly in either build.
+            hits = await run_checked(
+                [
+                    (enc_opm(0x25, 2, 32, 1, 24, 1, 8, 24, 16), True),
+                    (enc_opm(f6, 2, 32, 0, 8, 1, 9, 24, 16), False),
+                ],
+                f"m2_partial_to_m1_{f6:x}_d1",
+            )
+            assert hits == (1, 32, 0), (f6, hits)
 
-    prod_vl = 24 if vlen == 512 else 2 * epr32
-    cons_vl = 8 if vlen == 512 else epr32
-    exp_d1_bytes = min(32, vlen // 8)
+    # Exercise all bytes, including both sides of the lane 3/4 boundary.
+    prod_vl = 24 if halves else 2 * epr32
+    cons_vl = 8 if halves else epr32
+    exp_d1_bytes = beat_bytes
+    # Row v9 receives 7 * 11 from the producer. Give each consumer a distinct
+    # stale destination so the register data exposes a lost bypass.
+    await write_reg(17, splat(32, 7))
+    await write_reg(25, splat(32, 11))
+    await write_reg(9, splat(32, 0x55555555))
     d1_vmacc, d1b_vmacc, ring_vmacc = await run_checked(
         [
             (enc_opm(0x25, 2, 32, 1, prod_vl, 1, 8, 24, 16), True),
@@ -1546,6 +1591,7 @@ async def test_mul_4x_wide_waw_overwrite(dut: Any) -> None:
         ],
         f"m2_vmul_v8_vl{prod_vl}_to_m1_vmacc_v9_vl{cons_vl}_d1",
     )
+    await write_reg(9, splat(32, 0xAAAAAAAA))
     d1_vdot4, d1b_vdot4, ring_vdot4 = await run_checked(
         [
             (enc_opm(0x25, 2, 32, 1, prod_vl, 1, 8, 24, 16), True),
@@ -1561,9 +1607,28 @@ async def test_mul_4x_wide_waw_overwrite(dut: Any) -> None:
         f"expected direct d=1 vdot4 ({exp_d1_bytes}B, 0 ring), "
         f"got d1={d1_vdot4} bytes={d1b_vdot4} ring={ring_vdot4}"
     )
+    # 4. At the split engine boundary the last m2 vwmul beat can feed
+    # the first m1 vwmacc beat directly. End on the first beat of v10,
+    # including its upper half when all eight lanes are present.
+    wide_vl = beat_bytes // 4
+    prod_wvl = 2 * epr32 + wide_vl
+    for r in (8, 9, 10, 11, 16, 17, 24, 25):
+        await write_reg(r, rng.getrandbits(vlen))
+    d1_wide, d1b_wide, ring_wide = await run_checked(
+        [
+            (enc_opm(0x3B, 2, 16, 1, prod_wvl, 1, 8, 24, 16), True),
+            (enc_opm(0x3D, 2, 16, 0, wide_vl, 1, 10, 24, 16), False),
+        ],
+        f"m2_vwmul_v8_vl{prod_wvl}_to_m1_vwmacc_v10_vl{wide_vl}_d1",
+    )
+    assert (d1_wide, d1b_wide, ring_wide) == (1, exp_d1_bytes, 0), (
+        f"expected direct d=1 vwmacc ({exp_d1_bytes}B, 0 ring), "
+        f"got d1={d1_wide} bytes={d1b_wide} ring={ring_wide}"
+    )
     dut._log.info(
         "test_mul_4x_wide_waw_overwrite VLEN=%d PASSED "
-        "(direct d1_vmacc=%d/%dB ring=%d, d1_vdot4=%d/%dB ring=%d)",
+        "(direct d1_vmacc=%d/%dB ring=%d, d1_vdot4=%d/%dB ring=%d, "
+        "d1_vwmacc=%d/%dB ring=%d)",
         vlen,
         d1_vmacc,
         d1b_vmacc,
@@ -1571,4 +1636,371 @@ async def test_mul_4x_wide_waw_overwrite(dut: Any) -> None:
         d1_vdot4,
         d1b_vdot4,
         ring_vdot4,
+        d1_wide,
+        d1b_wide,
+        ring_wide,
     )
+
+
+@cocotb.test()
+async def reduction_handoffs(dut: Any) -> None:
+    """Issue on the previous final read, including a shorter exit behind a longer one."""
+    vlen = len(dut.i_xw_data)
+    red_width = min(256, vlen)
+    lanes = red_width // 64
+    mul_width = 64 * int(dut.u_int_exec.MUL_LANES.value)
+    mul_stages = len(dut.u_int_exec.gm_valid_q)
+    model = await reset_and_load(dut, vlen, random.Random(0xCE11 + vlen))
+    # Both operands of a product span two registers. A reduction takes
+    # only the low element of the first register as its seed.
+    for mask in (0, ((1 << vlen) - 1) // 3):
+        model.regs[0] = mask
+        dut.i_xw_en.value = 1
+        dut.i_xw_addr.value = 0
+        dut.i_xw_data.value = mask
+        await FallingEdge(dut.i_clk)
+        dut.i_xw_en.value = 0
+
+        for prev in range(5):
+            mul = prev == 4
+            # At VLEN 512 a multiply can read a whole register per beat.
+            # The next reduction still reads at most 256 bits at a time.
+            width = mul_width if mul else red_width
+            beats = 2 * vlen // width
+            p = 2 if mul else prev
+            for q in range(4):
+                w, x = 8 << p, 8 << q
+                # The second instruction fits in one physical beat, but
+                # spans more than 64 bits even behind a multiply.
+                specs = {
+                    0: (
+                        "mul" if mul else "redmin",
+                        0x25 if mul else 5,
+                        2,
+                        p,
+                        2,
+                        2 * vlen // w,
+                        int(mul),
+                        16,
+                        4,
+                        8,
+                    ),
+                    beats: (
+                        "wredsum" if q < 3 else "redmax",
+                        0x31 if q < 3 else 7,
+                        0 if q < 3 else 2,
+                        q,
+                        1,
+                        red_width // x,
+                        0,
+                        20,
+                        6,
+                        10,
+                    ),
+                }
+                # Count from the read edge. Two register file stages,
+                # arithmetic and a registered write. The new write must
+                # follow the older one even on a faster reduction tap.
+                writes = {}
+                if mul:
+                    for i in range(beats):
+                        be = ((1 << (width // 8)) - 1) << (i * width % vlen // 8)
+                        writes[3 + mul_stages + i] = (16 + i * width // vlen, be)
+                else:
+                    writes[beats + 3 + step_latency(lanes, p)] = (
+                        16,
+                        (1 << (w // 8)) - 1,
+                    )
+                finish = max(max(writes) + 1, beats + 4 + step_latency(lanes, q))
+                writes[finish] = (20, (1 << (min(2 * x, 64) // 8)) - 1)
+                for cycle in range(finish + 2):
+                    if cycle in specs:
+                        name, f6, f3, sew, lm, vl, vm, vd, vs1, vs2 = specs[cycle]
+                        if cycle:
+                            assert dut.o_int_stream_ready.value, (prev, q, width, cycle)
+                            assert dut.o_int_final_read.value, (prev, q, width, cycle)
+                        else:
+                            assert dut.o_idle.value
+                        dut.i_int_valid.value = 1
+                        dut.i_insn.value = (
+                            f6 << 26
+                            | vm << 25
+                            | vs2 << 20
+                            | vs1 << 15
+                            | f3 << 12
+                            | vd << 7
+                            | 0x57
+                        )
+                        dut.i_vsew.value = sew
+                        dut.i_vlmul.value = lm - 1
+                        dut.i_vl.value = vl
+                        execute_integer(
+                            model, name, 8 << sew, lm, vl, vm, vd, vs1, vs2, 0, False, 0
+                        )
+                    else:
+                        dut.i_int_valid.value = 0
+                    await FallingEdge(dut.i_clk)
+                    context = (prev, q, mask, cycle, writes)
+                    assert bool(dut.aux_we.value) == (cycle in writes), context
+                    if cycle in writes:
+                        reg, be = writes[cycle]
+                        assert int(dut.aux_waddr.value) == reg, context
+                        assert int(dut.aux_wbe.value) == be, context
+                        data = int(dut.aux_wdata.value)
+                        enabled = sum(
+                            255 << (8 * j) for j in range(vlen // 8) if be >> j & 1
+                        )
+                        assert (data ^ model.regs[reg]) & enabled == 0, context
+                    assert bool(dut.o_idle.value) == (cycle > finish), context
+                for reg in (16, 17, 20):
+                    dut.i_xr_addr.value = reg
+                    await FallingEdge(dut.i_clk)
+                    assert int(dut.o_xr_data.value) == model.regs[reg], (context, reg)
+
+
+async def _stage_rows(dut: Any, model: Model, rows: list[int]) -> None:
+    """Write selected rows of a model snapshot while the engine is idle."""
+    assert dut.o_idle.value
+    dut.i_xw_en.value = 1
+    dut.i_xw_be.value = (1 << (model.vlen // 8)) - 1
+    for reg in rows:
+        dut.i_xw_addr.value = reg
+        dut.i_xw_data.value = model.regs[reg]
+        await FallingEdge(dut.i_clk)
+    dut.i_xw_en.value = 0
+
+
+async def _check_rows(dut: Any, model: Model, label: str) -> None:
+    """Read every row back, including the unused parts of overlapping groups."""
+    for reg, want in enumerate(model.regs):
+        dut.i_xr_addr.value = reg
+        await FallingEdge(dut.i_clk)
+        got = int(dut.o_xr_data.value)
+        assert got == want, f"{label} v{reg}: got {got:#x}, expected {want:#x}"
+
+
+async def _issue_and_check(
+    dut: Any, model: Model, label: str, *, empty: bool = False
+) -> None:
+    """Issue a nonsaturating instruction and check all registers at idle."""
+    assert dut.o_idle.value or dut.o_int_finishing.value, label
+    dut.i_int_valid.value = 1
+    await FallingEdge(dut.i_clk)
+    dut.i_int_valid.value = 0
+    for _ in range(100):
+        assert not dut.o_sat.value and not dut.o_unsupported.value, label
+        if empty:
+            assert not dut.aux_we.value, label
+        if dut.o_idle.value:
+            break
+        await FallingEdge(dut.i_clk)
+    else:
+        raise AssertionError(f"{label} did not drain")
+    await _check_rows(dut, model, label)
+
+
+@cocotb.test()
+async def clip_to_widen_handoff(dut: Any) -> None:
+    """Consume a masked clip on its last write, with both legal overlap directions."""
+    vlen = len(dut.i_xw_data)
+    rng = random.Random(0xC11F + vlen)
+    model = await reset_and_load(dut, vlen, rng)
+    for sew in (8, 16, 32):
+        row = vlen // sew
+        size = sew // 8
+        vl = 4 * row - 2
+        for signed in (False, True):
+            clip = "nclip" if signed else "nclipu"
+            high = (1 << (sew - int(signed))) - 1
+            for rm in range(4):
+                for enable in (True, False):
+                    # vnclip[u].wi v24,v24,1,v0.t narrows v24..31 to v24..27.
+                    # Keep a tie on either side of a register boundary. The
+                    # last tie (high + 1/2) clips only under RNU and RNE.
+                    # Poison other inactive elements with definite overflow.
+                    # Nonzero starts stress only the executor, bypassing dispatch.
+                    start = 0 if enable else row - 1
+                    label = f"{clip} e{sew} {rm=} {start=} {vl=} {enable=}"
+                    active = {row - 1: 1, row: 3, vl - 2: 4}
+                    if enable:
+                        active[vl - 1] = 2 * high + 1
+                    model.regs[0] = (1 << vl) | sum(1 << i for i in active)
+                    if start:
+                        model.regs[0] |= (1 << start) - 1
+                    for i in range(4 * row):
+                        model.set_elem(24, i, 2 * sew, active.get(i, 2 * high + 2))
+                    model.set_elem(24, vl - 1, 2 * sew, 2 * high + 1)
+                    for r in range(20, 24):
+                        model.regs[r] = rng.getrandbits(vlen)
+                    # Make the multiplier of the last written element nonzero.
+                    final = max(active)
+                    model.set_elem(20, final, sew, model.elem(20, final, sew) | 1)
+                    await _stage_rows(dut, model, [0, *range(20, 32)])
+                    sat = execute_integer(
+                        model, clip, sew, 4, vl, 0, 24, 1, 24, 1, True, rm, start
+                    )
+                    assert sat == (enable and rm < 2), label
+                    dut.i_insn.value = (
+                        (0x2E + signed) << 26
+                        | 24 << 20
+                        | 1 << 15
+                        | 3 << 12
+                        | 24 << 7
+                        | 0x57
+                    )
+                    dut.i_vsew.value = sew.bit_length() - 4
+                    dut.i_vlmul.value = 2
+                    dut.i_vl.value = vl
+                    dut.i_vstart.value = start
+                    dut.i_vxrm.value = rm
+                    dut.i_int_valid.value = 1
+                    await FallingEdge(dut.i_clk)
+                    dut.i_int_valid.value = 0
+                    # Issue inputs are free to change after acceptance.
+                    dut.i_vxrm.value = rm ^ 2
+                    remaining = sum(((1 << size) - 1) << (i * size) for i in active)
+                    for _ in range(100):
+                        assert not dut.o_idle.value and not dut.o_unsupported.value, (
+                            label
+                        )
+                        written = 0
+                        if dut.aux_we.value:
+                            r = int(dut.aux_waddr.value)
+                            assert 24 <= r < 28, (label, r)
+                            written = int(dut.aux_wbe.value) << ((r - 24) * (vlen // 8))
+                            assert written and not written & ~remaining, (
+                                label,
+                                written,
+                                remaining,
+                            )
+                            remaining ^= written
+                        pulse = sat and bool(written >> ((vl - 1) * size))
+                        assert bool(dut.o_sat.value) == pulse, (label, written, pulse)
+                        if dut.o_int_finishing.value:
+                            assert written and not remaining, (label, remaining)
+                            break
+                        await FallingEdge(dut.i_clk)
+                    else:
+                        raise AssertionError(f"{label} missing clip handoff")
+
+                    # vwmul.vv / vwmulu.vv v16,v20,v24 consumes the last
+                    # clip result and reads the high half of its own v16..23.
+                    name, f6 = ("wmul", 0x3B) if signed else ("wmulu", 0x38)
+                    execute_integer(
+                        model, name, sew, 4, 4 * row, 1, 16, 24, 20, 0, False, 0
+                    )
+                    dut.i_insn.value = (
+                        f6 << 26
+                        | 1 << 25
+                        | 20 << 20
+                        | 24 << 15
+                        | 2 << 12
+                        | 16 << 7
+                        | 0x57
+                    )
+                    dut.i_vl.value = 4 * row
+                    dut.i_vstart.value = 0
+                    await _issue_and_check(dut, model, label)
+
+
+@cocotb.test()
+@cocotb.parametrize(name=["rgather", "slideup", "slidedown"])
+async def scalar_permutation_bounds(dut: Any, name: str) -> None:
+    """Use the full unsigned XLEN index, even at fractional LMUL and short vl."""
+    vlen = len(dut.i_xw_data)
+    model = await reset_and_load(dut, vlen, random.Random(0x51DE + vlen))
+    f6 = {"rgather": 0x0C, "slideup": 0x0E, "slidedown": 0x0F}[name]
+    for sew, lm, code in ((8, 8, 3), (64, 1, 0), (8, 1 / 8, 5)):
+        limit = int(vlen // sew * lm)
+        last = limit - 1
+        regs = max(1, int(lm))
+        # An out-of-range index with small low bits must not wrap. With a
+        # short vl, the last source element is still a legal read. Nonzero
+        # starts here test the executor interface in isolation from dispatch.
+        for offset, vl, start in (
+            (last, limit, 0),
+            (last, last, 0),
+            (limit, limit, 0),
+            ((1 << 32) + 1, limit, 0),
+            (1 << 63, limit, 0),
+            (1, limit, last),
+            (1, last, last),
+            (1, last - 1, last),
+            (0, 0, 0),
+        ):
+            label = f"{name}.vx e{sew} {lm=} {offset=:#x} {vl=} {start=}"
+            # Permit in-place slide down. Source bytes at 0, 1 and the
+            # group end are nonzero, distinct from the destination poison.
+            vd = 24 if name == "slidedown" else 8
+            mask = (1 << vlen) - 1
+            model.regs[0] = (mask // 3) | (1 << last)
+            for r in range(regs):
+                model.regs[8 + r] = mask
+                model.regs[24 + r] = mask
+            for i in range(limit):
+                model.set_elem(24, i, sew, i % 251 + 1)
+            rows = [0, *range(8, 8 + regs), *range(24, 24 + regs)]
+            await _stage_rows(dut, model, rows)
+            execute_integer(
+                model, name, sew, lm, vl, 0, vd, 5, 24, offset, True, 0, start
+            )
+            dut.i_insn.value = f6 << 26 | 24 << 20 | 5 << 15 | 4 << 12 | vd << 7 | 0x57
+            dut.i_rs1.value = offset
+            dut.i_vsew.value = sew.bit_length() - 4
+            dut.i_vlmul.value = code
+            dut.i_vl.value = vl
+            dut.i_vstart.value = start
+            await _issue_and_check(dut, model, label, empty=start >= vl)
+
+
+@cocotb.test()
+async def scan_to_masked_reduction(dut: Any) -> None:
+    """Consume vmsof.m on its final write to v0 and reduce back into v0."""
+    vlen = len(dut.i_xw_data)
+    model = await reset_and_load(dut, vlen, random.Random(0x5CA1 + vlen))
+    seed = 0x2381
+    model.regs[31] = seed
+    for i in range(vlen):
+        model.set_elem(8, i, 8, 0x80 + i % 127)
+    await _stage_rows(dut, model, [31, *range(8, 16)])
+    dut.i_vsew.value = 0
+    dut.i_vlmul.value = 3
+    for vl, first in (
+        (0, 0),
+        (1, 0),
+        (vlen, 63),
+        (vlen, 64),
+        (vlen, vlen - 1),
+        (vlen - 1, vlen - 1),
+        (vlen, vlen),
+    ):
+        label = f"vmsof -> vwredsum e8 m8 {vl=} {first=}"
+        # The old v0 and all bits following the first one would enable
+        # extra negative terms. The final two cases must return just seed.
+        model.regs[0] = (1 << vlen) - 1
+        model.regs[30] = model.regs[0] ^ ((1 << first) - 1)
+        await _stage_rows(dut, model, [0, 30])
+        dut.i_vl.value = vl
+        execute_integer(model, "msof", 8, 8, vl, 1, 0, 2, 30, 0, False, 0)
+        dut.i_insn.value = 0x14 << 26 | 1 << 25 | 30 << 20 | 2 << 15 | 2 << 12 | 0x57
+        if vl:
+            dut.i_int_valid.value = 1
+            await FallingEdge(dut.i_clk)
+            dut.i_int_valid.value = 0
+            for _ in range(100):
+                assert not dut.o_idle.value and not dut.o_unsupported.value, label
+                if dut.o_int_finishing.value:
+                    assert dut.aux_we.value and int(dut.aux_waddr.value) == 0, label
+                    break
+                await FallingEdge(dut.i_clk)
+            else:
+                raise AssertionError(f"{label} missing scan handoff")
+        else:
+            await _issue_and_check(dut, model, label, empty=True)
+
+        execute_integer(model, "wredsum", 8, 8, vl, 0, 0, 31, 8, 0, False, 0)
+        if vl:
+            term = -128 + first % 127 if first < vl else 0
+            assert model.elem(0, 0, 16) == seed + term, label
+        dut.i_insn.value = 0x31 << 26 | 8 << 20 | 31 << 15 | 0x57
+        await _issue_and_check(dut, model, label, empty=not vl)

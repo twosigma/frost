@@ -1,8 +1,42 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_fixed_mul_div_equiv_w64_bmc]": {
-    "seconds": 621.587,
-    "source": "local-fp-area-induction",
-    "memory_peak_bytes": 5104056320,
-    "memory_source": "ci-51040281951"
+    "seconds": 273.853904,
+    "source": "local-vector-divider-magnitude",
+    "memory_peak_bytes": 2360554292,
+    "memory_source": "local-vector-divider-magnitude",
+    "observations": [
+      {
+        "seconds": 621.587,
+        "source": "local-fp-area-induction",
+        "memory_peak_bytes": 5104056320,
+        "memory_source": "ci-51040281951",
+        "superseded": "Measured with division in the width check."
+      },
+      {
+        "seconds": 211.818,
+        "source": "local-vec-fixed-split",
+        "memory_peak_bytes": 1452298240,
+        "memory_source": "local-vec-fixed-split"
+      },
+      {
+        "memory_peak_bytes": 9350340608,
+        "memory_source": "local-vector-carry-extension",
+        "seconds": 258.914906,
+        "source": "local-vector-carry-extension"
+      },
+      {
+        "memory_peak_bytes": 11058081792,
+        "memory_source": "local-vector-divide-cutpoints",
+        "seconds": 262.941698,
+        "source": "local-vector-divide-cutpoints"
+      },
+      {
+        "memory_peak_bytes": 11058081792,
+        "memory_source": "local-vector-divide-cutpoints",
+        "seconds": 336.371404,
+        "source": "local-vector-integrated-tasks",
+        "superseded": "Measured before the divider reused sign restoration for early remainders."
+      }
+    ]
   }
 }

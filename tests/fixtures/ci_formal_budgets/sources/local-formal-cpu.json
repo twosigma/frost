@@ -1,0 +1,5 @@
+{
+  "local-formal-cpu": {
+    "description": "Pinned image with YOSYS_MAX_THREADS=1. Per-case user and system CPU seconds for the complete formal runner or mutation pytest invocation and its children. Memory includes all simultaneous cases. Use the container peak, or the largest memory.current sample at 50 ms intervals during the task if the peak counter still records a larger earlier run."
+  }
+}

@@ -27,7 +27,8 @@
   illegal here.
  */
 module instr_decoder #(
-    parameter bit VECTOR = 1'b0
+    parameter bit VECTOR = 1'b0,
+    parameter int unsigned VLEN = 256
 ) (
     input  riscv_pkg::instr_t    i_instr,
     // cbo.inval executes as cbo.flush (CBIE = 01 at a less privileged level,
@@ -43,6 +44,7 @@ module instr_decoder #(
     output riscv_pkg::instr_op_e o_instr_op,
     output logic                 o_illegal
 );
+  localparam logic [2:0] ZvvmEnabled = riscv_pkg::zvvm_datapaths(VECTOR, VLEN);
 
   // The pointer mode and the Y enable; constant in the builds without
   // Zyhybrid, which are always in Capability Pointer Mode with RVY.
@@ -55,7 +57,8 @@ module instr_decoder #(
   assign rvy_y_enabled = 1'b1;
 `endif
 
-  // The vector load and store forms decoded as VLOAD and VSTORE, for an instruction with a
+  // The enabled tile forms use mew 1 and take priority over ordinary
+  // vector memory decode. The following VLOAD and VSTORE forms use a
   // vector width (riscv_pkg::is_vector_mem) and mew 0. Unit-stride
   // addressing (mop 00) by lumop/sumop (bits 24:20):
   //   00000 unit-stride, nf + 1 fields (a segment form when nf > 0);
@@ -79,7 +82,9 @@ module instr_decoder #(
     umop = insn[24:20];
     width = insn[14:12];
     vector_mem_ok = 1'b0;
-    if (!insn[28] && (insn[27:26] == 2'b00)) begin
+    if (VECTOR && riscv_pkg::vector_tile_ok(insn, ZvvmEnabled[0])) begin
+      vector_mem_ok = 1'b1;
+    end else if (!insn[28] && (insn[27:26] == 2'b00)) begin
       unique case (umop)
         5'b00000: vector_mem_ok = VECTOR || (nf == 3'd0);
         5'b01000:
@@ -559,6 +564,10 @@ module instr_decoder #(
            (i_instr.source_reg_1 == 5'b00000 && i_instr.funct7[0]))) begin
         // vcpop.m, vfirst.m, vmv.x.s (unmasked only)
         o_instr_op = riscv_pkg::VTOX;
+      end else if (VECTOR && riscv_pkg::vector_matrix_ok(
+              32'(i_instr), ZvvmEnabled[1], ZvvmEnabled[2]
+          )) begin
+        o_instr_op = riscv_pkg::VARITH_M;
       end else if (VECTOR && riscv_pkg::vector_fp_ok(32'(i_instr))) begin
         // Vector FP, with the vector unit: vfmv.f.s (VTOF), the f-register
         // scalar forms (OPFVF, VARITH_F) and the vector-vector forms (OPFVV,

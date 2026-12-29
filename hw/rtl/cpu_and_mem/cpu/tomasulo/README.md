@@ -51,7 +51,7 @@ badges identify allocation and store-retirement connections.
 | [`load_queue/`](load_queue/README.md) | Loads, L0 cache, MMIO, LR/AMO |
 | [`store_queue/`](store_queue/README.md) | Stores, store-to-load forwarding, drain to memory |
 | [`cdb_arbiter/`](cdb_arbiter/README.md) | Two-lane CDB priority arbiter |
-| [`fu_cdb_adapter/`](fu_cdb_adapter/README.md) | One-entry holding register per FU slot |
+| [`fu_cdb_adapter/`](fu_cdb_adapter/README.md) | Per-FU holding buffer (two-entry FIFO on ALU2, one-entry on all other slots) |
 | [`fu_shims/`](fu_shims/README.md) | Adapters from RS issue ports to the functional units |
 
 Some blocks split out helper modules, such as `rob_serializer` and
@@ -174,7 +174,7 @@ The FP engine and divider complete on the `FP_ADD` slot; the vector-config unit
 (`vsetvli`, `vsetivli`, `vsetvl`, with the vector unit present) on the `FP_MUL`
 slot; and, with the vector unit, off-head vector-to-scalar completions
 (`vmv.x.s`, `vfmv.f.s`, `vcpop.m`, `vfirst.m`) and head-executed
-`VARITH_C`, `VLOAD`, and `VSTORE` completions on the `FP_DIV` slot, through its
+`VARITH_C`, `VARITH_M`, `VLOAD`, and `VSTORE` completions on the `FP_DIV` slot, through its
 test input, which `cpu_ooo` drives from the vector unit. The FP pipeline also
 completes on `FP_DIV`, whenever that input presents nothing. A completion that loses waits in its
 [`fu_cdb_adapter`](fu_cdb_adapter/README.md) and competes again the next
@@ -231,7 +231,10 @@ faults and SC results.
 | `MUL_RS`   | 4     | MUL/MULW/MULH\*/CLMUL/CLMULH/CLMULR/DIV\*/REM\*, and with `VECTOR=1` `vsetvli`, `vsetivli`, and `vsetvl` |
 | `MEM_RS`   | 8     | All loads and stores (INT and FP), AMO\*, LR.W, LR.D, SC.W, SC.D, FENCE.I, SFENCE.VMA, `cbo.zero`, `cbo.clean`, `cbo.flush`, `cbo.inval`, and `sinval.vma` |
 | `FP_RS`    | 6     | Every F, D, Zfh, and Zfa compute instruction: FADD/FSUB, FMUL, FMA (3-source), FDIV, FSQRT, FMIN/FMAX, FMINM/FMAXM, FEQ/FLT/FLE, FLEQ/FLTQ, FCVT\*, FCVTMOD.W.D, FROUND/FROUNDNX, FLI, FMV.{X.H,H.X,X.W,W.X,X.D,D.X}, FCLASS, FSGNJ\*, and the scalar operand of `VARITH_F` |
-| (none)     | n/a   | JAL, WFI, MRET, SRET, DRET, FENCE, `sfence.w.inval`, `sfence.inval.ir`, and with `VECTOR=1` `VTOX`, `VTOF`, `VARITH_C`, `VLOAD`, and `VSTORE`: ROB (and VMT for `VLOAD`/`VSTORE`) only, no reservation-station entry |
+| (none)     | n/a   | JAL, WFI, MRET, SRET, DRET, FENCE, `sfence.w.inval`, `sfence.inval.ir`, and with `VECTOR=1` `VTOX`, `VTOF`, `VARITH_C`, `VARITH_M`, `VLOAD`, and `VSTORE`: ROB (and VMT for `VLOAD`/`VSTORE`) only, no reservation-station entry |
+
+FENCE.TSO and reserved FENCE modes use the ordinary FENCE store drain.
+FENCE and FENCE.I ignore rd and rs1. FENCE.I also ignores its immediate.
 
 Dispatch checks MEM_RS capacity for both FENCE and FENCE.I. The wrapper
 omits the MEM_RS allocation for plain FENCE, including `sfence.w.inval` and
@@ -251,8 +254,10 @@ pre-issue candidates to the LQ (see the wrapper's
 [memory issue selection](tomasulo_wrapper/README.md#memory-issue-selection)).
 
 `INT_RS_DEPTH` must be a power of two from 2 to 32. Under `AGE_BRANCH_SCHED=1`,
-the INT RS's second issue port considers all `INT_RS_DEPTH` entries (legacy
-lowest-index configurations cap port 1 at `riscv_pkg::IntRsIssue2Window`).
+the INT RS's second issue port considers all `INT_RS_DEPTH` entries (in
+lowest-index mode, a nonzero `ISSUE2_WINDOW` can limit port 1 to the lowest
+entries; zero or a value at least as large as `INT_RS_DEPTH` scans the full
+station).
 
 Mixed INT/FP instructions such as FCVT.W.S, FMV.X.W, and FLW with an INT base
 read each source from the RAT that matches that source slot.
@@ -272,9 +277,10 @@ instruction traps and its result never retires.
 
 The 64-bit fetch aligner delivers one or two instructions per cycle,
 compressed or full size, including pairs that straddle two fetch words. It
-can pair a conditional branch in slot 1 with a non-control instruction on
-the sequential path. PD discards that partner if it predicts taken. Jumps
-end a bundle. Neither slot may be serializing, and slot 2 must have all its
+can pair a conditional branch with its sequential successor. A queued
+branch, JAL x0 or return through ra can also pair with its predicted target.
+In either case slot 2 must be a non-control instruction. PD discards that
+partner on a direction change. Neither slot may be serializing, and slot 2 must have all its
 parcels available and cannot be an FP compute op or a vector instruction.
 
 Dispatch fires the pair as a unit after checking that every target structure

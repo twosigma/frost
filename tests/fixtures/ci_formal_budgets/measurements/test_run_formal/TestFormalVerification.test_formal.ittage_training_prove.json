@@ -1,14 +1,19 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[ittage_training_prove]": {
-    "seconds": 2.377,
-    "source": "ci-50453837634",
+    "seconds": 6.741,
+    "source": "local-sv39-indirect",
     "memory_peak_bytes": 2433618740,
     "memory_source": "ci-50307577876",
     "observations": [
       {
         "seconds": 1.52,
         "source": "ci-46098319719"
+      },
+      {
+        "seconds": 2.377,
+        "source": "ci-50453837634"
       }
-    ]
+    ],
+    "local_memory_peak_bytes": 266289152
   }
 }

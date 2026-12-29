@@ -51,6 +51,7 @@ module mul_adapter_grant #(
       .i_grant(grants[Slot]),
       .o_held_value(),
       .o_result_pending(reference_pending),
+      .o_result_full(),
       .i_flush(flush),
       .i_flush_en(flush_en),
       .i_flush_tag(flush_tag),
@@ -67,22 +68,24 @@ module mul_adapter_grant #(
   // The second ALU has separate early age and late payload selectors.
   // Model the wrapper's two stage-2 choices with arbitrary result tags.
   // The input valid and backpressure come from the actual adapter path.
-  (* anyseq *) logic ready_base, first_pending, first_jalr;
-  logic second_pending;
+  (* anyseq *) logic ready_base, first_pending, first_jalr, first_writer, second_writer;
+  logic second_pending, second_full;
   riscv_pkg::fu_complete_t second_input, second_out;
-  wire select_age0 = first_pending && !first_jalr && !alu2.valid;
-  wire select_data0 = !second_pending && first_pending && !first_jalr &&
-      !(alu2.valid && ready_base);
+  wire first_writes = alu.valid && first_writer;
+  wire second_writes = alu2.valid && second_writer;
+  wire select_age0 = first_pending && first_writes && !first_jalr && !alu2.valid;
+  wire select_data0 = first_pending && !second_full && alu.valid && first_writer &&
+      !first_jalr && !alu2.valid;
   wire [TagBits-1:0] first_age = alu.tag - head_tag;
   wire [TagBits-1:0] second_age = alu2.tag - head_tag;
   wire [TagBits-1:0] selected_age = second_input.tag - head_tag;
   wire second_younger = select_age0 ? first_age > flush_age : second_age > flush_age;
   always_comb begin
     second_input = select_data0 ? alu : alu2;
-    second_input.valid = !second_pending && ready_base && (select_age0 ? alu.valid : alu2.valid);
+    second_input.valid = !second_full && ready_base && (select_age0 ? first_writes : second_writes);
   end
   fu_cdb_adapter #(
-      .ALLOW_GRANT_REFILL_PAYLOAD_WRITE(1'b0),
+      .DEPTH(2),
       .INPUT_YOUNGER_PRECOMPUTED(1'b1)
   ) second_adapter (
       .i_clk(i_clk),
@@ -93,6 +96,7 @@ module mul_adapter_grant #(
       .i_grant(grants[riscv_pkg::FU_ALU2]),
       .o_held_value(),
       .o_result_pending(second_pending),
+      .o_result_full(second_full),
       .i_flush(flush),
       .i_flush_en(flush_en),
       .i_flush_tag(flush_tag),
@@ -118,6 +122,7 @@ module mul_adapter_grant #(
       .i_grant(ALWAYS_GRANTED ? grants[Slot] : direct_out.valid),
       .o_held_value(),
       .o_result_pending(direct_pending),
+      .o_result_full(),
       .i_flush(flush),
       .i_flush_en(flush_en),
       .i_flush_tag(flush_tag),
@@ -174,7 +179,9 @@ module mul_adapter_grant #(
 `ifdef ADAPTER_AGE_PROOF
       if (rst_n && flush_en && second_input.valid) begin
         p_selected_age : assert (second_younger == (selected_age > flush_age));
-        p_selected_filter : assert (second_out.valid == (selected_age <= flush_age));
+        if (!second_pending) begin
+          p_selected_filter : assert (second_out.valid == (selected_age <= flush_age));
+        end
         c_port0_wrap : cover (select_data0 && alu.tag < head_tag && flush_tag >= head_tag);
         c_port1_wrap : cover (!select_data0 && alu2.tag >= head_tag && flush_tag < head_tag);
       end

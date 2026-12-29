@@ -24,6 +24,7 @@ SPI Flash Layout:
 """
 
 import argparse
+import os
 from pathlib import Path
 import struct
 import sys
@@ -33,9 +34,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "common"))
 sys.path.insert(
     0, str(Path(__file__).resolve().parents[2] / "linux/buildroot-external/board/frost")
 )
-from frost_boot_image import DDR_BASE, dtb_memory_size  # noqa: E402
-from vcu118_metadata import (  # noqa: E402
+# These standalone tools live on the two paths added above at runtime.
+from frost_boot_image import DDR_BASE, dtb_memory_size  # type: ignore[import-not-found]  # noqa: E402
+from zvvm import Profile as MatrixProfile, publication_policy  # type: ignore[import-not-found]  # noqa: E402
+from vcu118_metadata import (  # type: ignore[import-not-found]  # noqa: E402
     VCU118_DEFAULT_VECTOR_VLEN,
+    VCU118_VECTOR_VLENS,
     verify_dtb_rvy_hybrid,
     verify_dtb_vector_config,
 )
@@ -43,11 +47,13 @@ from vcu118_metadata import (  # noqa: E402
 IMAGE_MAGIC_FROST = 0x54535246  # "FRST"
 IMAGE_VERSION = 1
 HEADER_SIZE = 32
+STAGE_CAPACITY = 0x100000 - HEADER_SIZE
+DTB_CAPACITY = 0x20000
 
 # Must equal FLASH_BOOT_BASE in sw/lib/include/flash_boot.h.
 FLASH_BASE_OFFSET = 0x0400_0000
 
-PARTITIONS = [
+PARTITIONS: list[dict[str, str | int]] = [
     {
         "name": "FSBL",
         "flash_abs_offset": 0x0400_0000,
@@ -78,7 +84,12 @@ PARTITIONS = [
     },
 ]
 
-VECTOR_DTB_FILE = "boards/vcu118/frost_vector.dtb"
+VECTOR_DTB_FILES = {
+    128: "boards/vcu118/frost_vector_v128.dtb",
+    256: "boards/vcu118/frost_vector.dtb",
+    512: "boards/vcu118/frost_vector_v512.dtb",
+}
+VECTOR_DTB_FILE = VECTOR_DTB_FILES[VCU118_DEFAULT_VECTOR_VLEN]
 HYBRID_DTB_FILE = "boards/vcu118/frost_hybrid.dtb"
 HYBRID_VECTOR_DTB_FILE = "boards/vcu118/frost_hybrid_vector.dtb"
 
@@ -105,6 +116,7 @@ def build_flash_image(
     *,
     vector: bool = False,
     vlen: int | None = None,
+    zvvm: bool | None = None,
     rvy_hybrid: bool | None = None,
 ) -> None:
     """Pack validated payloads into four nonoverlapping flash partitions.
@@ -112,30 +124,31 @@ def build_flash_image(
     ``rvy_hybrid`` selects and requires the RVY hybrid design's device tree
     (True) or that of a design without it (False); None accepts either.
     """
-    vector_dtb = HYBRID_VECTOR_DTB_FILE if rvy_hybrid else VECTOR_DTB_FILE
-    if vlen is not None:
-        if not vector:
-            raise ValueError(
-                "--vlen requires --vector; flash supports only default VLEN 256 "
-                "(non-default VLENs are supported over JTAG loading only)"
-            )
-        if vlen != VCU118_DEFAULT_VECTOR_VLEN:
-            raise ValueError(
-                f"--vlen {vlen} is not supported in flash images; flash supports "
-                "only default VLEN 256 (non-default VLENs are supported over JTAG loading only)"
-            )
-    effective_vlen = VCU118_DEFAULT_VECTOR_VLEN if vector else 0
+    if vlen is not None and not vector:
+        raise ValueError("--vlen requires --vector")
+    if vlen is not None and vlen not in VCU118_VECTOR_VLENS:
+        raise ValueError("VLEN must be 128, 256 or 512")
+    effective_vlen = (vlen or VCU118_DEFAULT_VECTOR_VLEN) if vector else 0
     image = bytearray(b"\xff" * 0x400000)
     for part in PARTITIONS:
         name = str(part["name"])
         default_file = str(part["default_file"])
         if name == "DTB" and vector:
-            default_file = vector_dtb
+            if rvy_hybrid:
+                if effective_vlen != VCU118_DEFAULT_VECTOR_VLEN and "DTB" not in (
+                    components or {}
+                ):
+                    raise ValueError(
+                        f"--vlen {effective_vlen} requires --dtb with --rvy-hybrid"
+                    )
+                default_file = HYBRID_VECTOR_DTB_FILE
+            else:
+                default_file = VECTOR_DTB_FILES[effective_vlen]
         elif name == "DTB" and rvy_hybrid:
             default_file = HYBRID_DTB_FILE
         source = (components or {}).get(name, repo_root / default_file)
         payload = source.read_bytes()
-        capacity = {"FSBL": 0x13C00, "DTB": 0x20000}.get(name, 0x100000 - HEADER_SIZE)
+        capacity = {"FSBL": 0x13C00, "DTB": DTB_CAPACITY}.get(name, STAGE_CAPACITY)
         if not 0 < len(payload) <= capacity:
             raise ValueError(f"{name}: payload must contain 1..{capacity} bytes")
         if name == "DTB":
@@ -146,17 +159,16 @@ def build_flash_image(
             memory = dtb_memory_size(payload, 2 << 30)
             if int(part["load_addr"]) + capacity > DDR_BASE + memory:
                 raise ValueError("DTB: memory bank does not cover the flash DTB slot")
-            try:
-                isa = verify_dtb_vector_config(
-                    payload,
-                    expected_vector=vector,
-                    expected_vlen=effective_vlen,
-                    source=str(source),
-                )
-            except ValueError as error:
-                raise ValueError(
-                    f"{error} (non-default VLENs are supported over JTAG loading only)"
-                ) from error
+            isa = verify_dtb_vector_config(
+                payload,
+                expected_vector=vector,
+                expected_vlen=effective_vlen,
+                source=str(source),
+                matrix=MatrixProfile.from_env(
+                    os.environ, vector, effective_vlen or 256
+                ),
+                zvvm_policy=publication_policy(os.environ, zvvm),
+            )
             if rvy_hybrid is not None:
                 verify_dtb_rvy_hybrid(isa, rvy_hybrid, str(source))
         header = make_header(
@@ -180,10 +192,16 @@ def main() -> None:
     parser.add_argument("--dtb", type=Path)
     parser.add_argument("--uboot", type=Path)
     parser.add_argument(
+        "--zvvm",
+        action=argparse.BooleanOptionalAction,
+        help="Require all or none of the matrix extensions in the DTB",
+    )
+    parser.add_argument(
         "--vector",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="Take the VLEN-256 vector build's DTB when --dtb is omitted (default: on, but off with --no-rvy-hybrid)",
+        help="Use the VCU118 vector DTB for the selected VLEN when --dtb is omitted "
+        "(default: on, but off with --no-rvy-hybrid)",
     )
     parser.add_argument(
         "--rvy-hybrid",
@@ -194,22 +212,14 @@ def main() -> None:
     parser.add_argument(
         "--vlen",
         type=int,
-        default=None,
-        help="Vector register length in bits (flash supports only default VLEN 256; non-default VLENs are supported over JTAG loading only)",
+        choices=VCU118_VECTOR_VLENS,
+        help="Vector register length in bits (default: 256 with --vector)",
     )
     args = parser.parse_args()
     if args.vector is None:
         args.vector = args.rvy_hybrid
     if args.vlen is not None and not args.vector:
-        parser.error(
-            "--vlen requires --vector; flash supports only default VLEN 256 "
-            "(non-default VLENs are supported over JTAG loading only)"
-        )
-    if args.vlen is not None and args.vlen != VCU118_DEFAULT_VECTOR_VLEN:
-        parser.error(
-            f"--vlen {args.vlen} is not supported in flash images; flash supports "
-            "only default VLEN 256 (non-default VLENs are supported over JTAG loading only)"
-        )
+        parser.error("--vlen requires --vector")
     components = {
         name: path
         for name, path in (
@@ -221,17 +231,14 @@ def main() -> None:
         if path is not None
     }
     try:
-        kwargs: dict[str, object] = {
-            "vector": args.vector,
-            "rvy_hybrid": args.rvy_hybrid,
-        }
-        if args.vlen is not None:
-            kwargs["vlen"] = args.vlen
         build_flash_image(
             Path(__file__).resolve().parents[2],
             args.output,
             components,
-            **kwargs,  # type: ignore[arg-type]
+            vector=args.vector,
+            vlen=args.vlen,
+            zvvm=args.zvvm,
+            rvy_hybrid=args.rvy_hybrid,
         )
     except (ValueError, OSError) as error:
         parser.error(str(error))

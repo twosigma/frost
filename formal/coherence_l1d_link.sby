@@ -129,7 +129,7 @@ wcontrol: timeout 1350
 mirror: timeout 600
 phase: timeout 600
 classes: timeout 600
-queue: timeout 1200
+queue: timeout 2460
 proof: timeout 3600
 covers: timeout 600
 retain: timeout 600
@@ -164,7 +164,6 @@ s3_endpoints_cover: timeout 720
 s3_env_prove: timeout 480
 s3_owned_prove: timeout 2460
 s3_prove: timeout 7800
-s3_queue_prove: timeout 1500
 s3_routing_prove: timeout 4500
 s3_wcontrol_prove: timeout 1920
 

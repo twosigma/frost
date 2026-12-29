@@ -1,0 +1,20 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[if_prediction_walk_past_bmc_drain]": {
+    "seconds": 552.749,
+    "source": "local-walk-past-registered-replay",
+    "parallel_workers": 2,
+    "as_run_allowance_seconds": 1320,
+    "memory_peak_bytes": 979841024,
+    "memory_source": "local-walk-past-proof-partitions",
+    "observations": [
+      {
+        "seconds": 541.682,
+        "source": "local-walk-past-proof-partitions",
+        "parallel_workers": 2,
+        "memory_peak_bytes": 979841024,
+        "memory_source": "local-walk-past-proof-partitions",
+        "as_run_allowance_seconds": 1500
+      }
+    ]
+  }
+}

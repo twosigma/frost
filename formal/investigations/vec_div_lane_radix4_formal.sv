@@ -15,9 +15,10 @@
  */
 
 // Dedicated formal proof for radix-4 vec_div_lane:
-// - MODE=0 (prove_64): unbounded 64-bit algebraic & FSM induction with free reset.
-// - MODE=1 (bmc_sew8 / bmc_sew16): end-to-end SEW-extended reference equivalence
-//   and latency bound check against direct division/modulo.
+// - MODE=0 (prove_64): induction over the 64-bit controller, per-step arithmetic
+//   and register transfers, with free reset.
+// - MODE=1 (bmc_sew8): end-to-end SEW-extended reference equivalence and latency
+//   bound against direct division/modulo. The local BMC task selects SEW 8.
 // - MODE=2 (cover_64): full 64-bit reachability across fast paths, pow2 ctz=63,
 //   signed negative pow2, d1 > 0xaaaa_aaaa_aaaa_aaaa counterexample, 32-step
 //   alignment shift 0, mid-flight reset in every state, and back-to-back reuse.
@@ -43,7 +44,7 @@ module vec_div_lane_radix4_formal #(
   logic        o_valid;
   logic [63:0] o_result;
 
-  // For MODE=1 (SEW 8/16 BMC), sign- or zero-extend the low SEW bits exactly as
+  // For MODE=1, sign- or zero-extend the low SEW bits exactly as
   // vec_int_exec does when feeding vec_div_lane.
   logic [63:0] eff_a;
   logic [63:0] eff_b;
@@ -109,25 +110,41 @@ module vec_div_lane_radix4_formal #(
   end
 
   // Previous-cycle shadow registers (avoids $past in read_slang).
-  logic        p_rst;
-  logic        p_valid;
-  logic [ 2:0] p_state;
-  logic        p_prep_done;
-  logic        p_pow2;
-  logic [ 4:0] p_steps;
-  logic [63:0] p_exp_out;
-  logic        p_exp_valid;
+  logic         p_rst;
+  logic         p_valid;
+  logic [  2:0] p_state;
+  logic         p_prep_done;
+  logic         p_pow2;
+  logic [  4:0] p_steps;
+  logic [127:0] p_dividend_step;
+  logic [ 63:0] p_exp_out;
+  logic         p_exp_valid;
 
-  logic [63:0] exp_out_d;
-  logic        exp_valid_d;
+  // Track accepted operation metadata for induction, BMC, and covers.
+  logic         f_active;
+  logic         f_signed;
+  logic         f_rem;
+  logic [ 63:0] f_a;
+  logic [ 63:0] f_b;
+  logic [  5:0] f_age;
+  logic         f_was_pow2;
+  logic [  2:0] f_rst_state;
+  logic         f_restarted;
+
+  wire  [ 63:0] f_mag_a = (f_signed && f_a[63]) ? (~f_a + 64'd1) : f_a;
+  wire  [ 63:0] f_mag_b = (f_signed && f_b[63]) ? (~f_b + 64'd1) : f_b;
+  wire          f_neg = f_signed && (f_rem ? f_a[63] : (f_a[63] ^ f_b[63]));
+
+  logic [ 63:0] exp_out_d;
+  logic         exp_valid_d;
   always_comb begin
     exp_valid_d = 1'b0;
     exp_out_d   = 64'd0;
     if (!i_rst) begin
       if (dut.state_q == DivPrep && dut.is_prep_done) begin
         exp_valid_d = 1'b1;
-        if (dut.d1_q == 64'd0) exp_out_d = dut.rem_q ? dut.dividend_q : '1;
-        else if (dut.dividend_mag_q < dut.d1_q) exp_out_d = dut.rem_q ? dut.dividend_q : 64'd0;
+        if (dut.d1_q == 64'd0) exp_out_d = dut.rem_q ? f_a : '1;
+        else if (dut.dividend_mag_q < dut.d1_q) exp_out_d = dut.rem_q ? f_a : 64'd0;
         else if (dut.d1_q == 64'd1)
           exp_out_d = dut.rem_q ? 64'd0 :
               (dut.neg_q ? (~dut.dividend_mag_q + 64'd1) : dut.dividend_mag_q);
@@ -144,21 +161,6 @@ module vec_div_lane_radix4_formal #(
     end
   end
 
-  // Track accepted operation metadata for induction, BMC, and covers.
-  logic        f_active;
-  logic        f_signed;
-  logic        f_rem;
-  logic [63:0] f_a;
-  logic [63:0] f_b;
-  logic [ 5:0] f_age;
-  logic        f_was_pow2;
-  logic [ 2:0] f_rst_state;
-  logic        f_restarted;
-
-  wire  [63:0] f_mag_a = (f_signed && f_a[63]) ? (~f_a + 64'd1) : f_a;
-  wire  [63:0] f_mag_b = (f_signed && f_b[63]) ? (~f_b + 64'd1) : f_b;
-  wire         f_neg = f_signed && (f_rem ? f_a[63] : (f_a[63] ^ f_b[63]));
-
   always @(posedge i_clk) begin
     p_rst       <= i_rst;
     p_valid     <= i_valid;
@@ -168,6 +170,11 @@ module vec_div_lane_radix4_formal #(
     p_steps     <= dut.steps_left_q;
     p_exp_valid <= exp_valid_d;
     p_exp_out   <= exp_out_d;
+    if (dut.state_q == DivAlign) begin
+      p_dividend_step <= dut.align_shifted;
+    end else if (dut.state_q == DivRun) begin
+      p_dividend_step <= {dut.next_remainder, dut.quotient_q[61:0], dut.q_digit};
+    end
 
     if (i_rst) begin
       f_active    <= 1'b0;
@@ -229,11 +236,18 @@ module vec_div_lane_radix4_formal #(
         if (p_state == DivRun && p_steps == 5'd0)
           p_run_sign : assert (dut.state_q == DivSign && !o_valid);
         if (p_state == DivSign) p_sign_done : assert (dut.state_q == DivIdle && o_valid);
+
+        // Carry the checked ALIGN and RUN values through the registers to SIGN.
+        if (p_state == DivAlign && !p_pow2)
+          p_align_transport : assert ({dut.remainder_q, dut.quotient_q} == p_dividend_step);
+        if (p_state == DivRun)
+          p_run_transport : assert ({dut.remainder_q, dut.quotient_q} == p_dividend_step);
       end
 
       // Captured operand invariants throughout active operation.
       if (dut.busy_q) begin
-        p_cap_a : assert (dut.dividend_q == f_a && dut.dividend_mag_q == f_mag_a);
+        p_cap_a : assert (dut.dividend_mag_q == f_mag_a);
+        if (dut.state_q == DivPrep && f_rem) p_restore_a : assert (dut.signed_mag == f_a);
         p_cap_b : assert (dut.d1_q == f_mag_b);
         p_cap_ctrl : assert (dut.rem_q == f_rem && dut.neg_q == f_neg);
       end
@@ -291,7 +305,7 @@ module vec_div_lane_radix4_formal #(
   end
 
   // ---------------------------------------------------------------------------
-  // MODE=1: End-to-end SEW=8/16 reference equivalence + latency bound BMC
+  // MODE=1: End-to-end reference equivalence and latency bound at the selected SEW
   // ---------------------------------------------------------------------------
   if (MODE == 1) begin : g_sew_ref
     function automatic logic [63:0] sew_reference(input logic [SEW-1:0] a_in,

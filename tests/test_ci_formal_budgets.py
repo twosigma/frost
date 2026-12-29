@@ -187,6 +187,22 @@ def test_formal_shards_reject_bad_multiplicity(fault: str) -> None:
         shard_rosters(rows, nodes)
 
 
+def test_split_prefix_binds_each_roster_to_its_selected_case() -> None:
+    """Swapping cases between equal-sized jobs must invalidate both rosters."""
+    prefix = "tests/test_run_formal.py::TestFormalVerification::"
+    bmc = "test_formal[coherent_local_atomic_sc_bmc]"
+    cover = "test_formal[coherent_local_atomic_sc_cover]"
+    nodes = [prefix + bmc, prefix + cover]
+    rows: list[dict[str, Any]] = [
+        {"shard": "A", "pytest_filter": bmc},
+        {"shard": "B", "pytest_filter": cover},
+    ]
+    before = shard_rosters(rows, nodes)
+    assert before["A"] != before["B"]
+    rows[0]["pytest_filter"], rows[1]["pytest_filter"] = cover, bmc
+    assert shard_rosters(rows, nodes) == {"A": before["B"], "B": before["A"]}
+
+
 def test_formal_budget_checks_recorded_margin_for_allowance_jobs() -> None:
     """Apply recorded task margins even when the job sums allowances."""
     shards, selected, limits, fixture = plan("allowances")
@@ -359,6 +375,23 @@ def test_formal_budget_enforces_parallel_margin_and_allows_concurrent_pack() -> 
     shards[0]["timeout_minutes"] = 58
     with pytest.raises(AssertionError, match="below 2.2 x parallel measured job wall"):
         check_formal_shard_budgets(shards, selected, limits, fixture)
+
+
+def test_three_workers_scale_two_worker_observations() -> None:
+    """The full three-worker factor applies even after a two-worker pass."""
+    shards, selected, _, fixture = plan()
+    shards[0]["workers"] = 3
+    selected["New job"] = ["proof"]
+    fixture["measurements"] = {
+        "proof": {"seconds": 100, "parallel_workers": 2, "source": "receipt"}
+    }
+    # 100 * 1.28 * 2.2 = 281.6 seconds. Both limits must round up.
+    check_formal_shard_budgets(
+        shards, selected, {"proof": TaskBudget(282, 282)}, fixture
+    )
+    for limit in (TaskBudget(281), TaskBudget(282, 281)):
+        with pytest.raises(AssertionError, match="below 2.2"):
+            check_formal_shard_budgets(shards, selected, {"proof": limit}, fixture)
 
 
 def test_formal_budget_scales_serial_measurements_under_parallel_workers() -> None:

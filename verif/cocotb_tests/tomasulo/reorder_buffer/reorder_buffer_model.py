@@ -230,6 +230,7 @@ class ExpectedCommit:
     is_amo: bool = False
     is_lr: bool = False
     is_sc: bool = False
+    is_compressed: bool = False
 
 
 @dataclass(frozen=True)
@@ -238,6 +239,7 @@ class Retirement:
 
     ready: bool
     state: SerialState
+    wfi_wake: bool = False
 
 
 class ReorderBufferModel:
@@ -268,6 +270,7 @@ class ReorderBufferModel:
 
         # Serializing state
         self.serial_state: SerialState = SerialState.IDLE
+        self.wfi_wake = False
 
         # External coordination (inputs to model)
         self.sq_committed_empty: bool = True
@@ -282,6 +285,8 @@ class ReorderBufferModel:
         self.flush_all_active: bool = False
         self.flush_after_head_commit: bool = False
         self.mepc: int = 0
+        self.sepc: int = 0
+        self.dpc: int = 0
 
         # Expected output queues
         self.expected_commits: deque[ExpectedCommit] = deque()
@@ -386,6 +391,8 @@ class ReorderBufferModel:
         entry.is_fence_i = req.is_fence_i
         entry.is_wfi = req.is_wfi
         entry.is_mret = req.is_mret
+        entry.is_sret = req.is_sret
+        entry.is_dret = req.is_dret
         entry.is_amo = req.is_amo
         entry.is_lr = req.is_lr
         entry.is_sc = req.is_sc
@@ -592,10 +599,15 @@ class ReorderBufferModel:
                 return Retirement(False, SerialState.CSR_TRANSLATION_DRAIN)
         elif state == SerialState.TRAP_WAIT:
             return Retirement(False, SerialState.IDLE if self.trap_taken else state)
+        elif state == SerialState.WFI_WAIT:
+            # Only a waiting head owns a wake. A pulse during a retirement
+            # hold stays with that instruction until it retires or is flushed.
+            wake = self.interrupt_pending or self.wfi_wake
+            if not (wake and permit):
+                return Retirement(False, state, wfi_wake=wake)
         elif not {
             SerialState.FENCE_I_SYNC: self.fence_i_sync_done and permit,
             SerialState.CSR_TRANSLATION_DRAIN: self.sq_committed_empty and permit,
-            SerialState.WFI_WAIT: self.interrupt_pending,
             SerialState.MRET_EXEC: self.mret_done,
         }[state]:
             return Retirement(False, state)
@@ -611,12 +623,14 @@ class ReorderBufferModel:
         if not decision.ready:
             raise RuntimeError("Cannot commit - check can_commit() first")
         self.serial_state = decision.state
+        self.wfi_wake = decision.wfi_wake
         return self._retire()
 
     def advance(self) -> ExpectedCommit | None:
         """Clock the serializer exactly once, including stalled edges."""
         decision = self.retirement()
         self.serial_state = decision.state
+        self.wfi_wake = decision.wfi_wake
         return self._retire() if decision.ready else None
 
     def _retire(self) -> ExpectedCommit:
@@ -627,13 +641,16 @@ class ReorderBufferModel:
         misprediction = entry.is_branch and entry.mispredicted
         redirect_pc = 0
         if entry.is_mret:
-            redirect_pc = self.mepc & MASK_XLEN
-        elif misprediction:
+            target = (
+                self.dpc if entry.is_dret else self.sepc if entry.is_sret else self.mepc
+            )
+            redirect_pc = target & MASK_XLEN
+        elif entry.is_branch:
+            # The next PC also supplies the interrupt resume address when
+            # the branch prediction was correct.
             if entry.branch_taken:
-                # Predicted not-taken, resolved taken: redirect to the taken target
                 redirect_pc = entry.branch_target
             else:
-                # Predicted taken, resolved not-taken: redirect to the fall-through
                 redirect_pc = (entry.pc + (2 if entry.is_compressed else 4)) & MASK_XLEN
 
         commit_value = entry.value
@@ -676,6 +693,7 @@ class ReorderBufferModel:
             is_amo=entry.is_amo,
             is_lr=entry.is_lr,
             is_sc=entry.is_sc,
+            is_compressed=entry.is_compressed,
         )
 
         entry.valid = False
@@ -690,10 +708,15 @@ class ReorderBufferModel:
     # =========================================================================
 
     def flush_partial(self, flush_tag: int) -> int:
-        """Partial flush: invalidate entries after flush_tag.
+        """Drop younger entries and return their count.
 
-        Returns number of entries flushed.
+        A live branch survives a partial flush. When recovery follows its
+        retirement, every remaining entry is younger. The retired tag then
+        equals head - 1, also the youngest live tag in a full ROB.
         """
+        if self.flush_after_head_commit:
+            return self.flush_all()
+
         flushed = 0
 
         # Invalidate entries from flush_tag+1 to tail
@@ -727,6 +750,7 @@ class ReorderBufferModel:
 
         self.tail_ptr = self.head_ptr
         self.serial_state = SerialState.IDLE
+        self.wfi_wake = False
 
         self.total_flushes += 1
         return flushed
@@ -744,6 +768,7 @@ class ReorderBufferModel:
         self.head_ptr = 0
         self.tail_ptr = 0
         self.serial_state = SerialState.IDLE
+        self.wfi_wake = False
 
         self.sq_committed_empty = True
         self.fence_i_sync_done = True
@@ -757,6 +782,8 @@ class ReorderBufferModel:
         self.flush_all_active = False
         self.flush_after_head_commit = False
         self.mepc = 0
+        self.sepc = 0
+        self.dpc = 0
 
         self.expected_commits.clear()
         self.expected_alloc_responses.clear()

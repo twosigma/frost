@@ -25,6 +25,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+import suite_guard
 from native_result import (
     IMAGE_FILES as IMAGE_FILES,
     RESET_PREFIX,
@@ -41,6 +42,7 @@ NATIVE_INPUTS = (
     "sim/native/coremark_report.h",
     "sim/native/frost_native.vlt",
     "sim/native/main.cpp",
+    "sim/ddr_line_monitor.sv",
     "sim/sim_assertions.cpp",
     "sim/fix_verilator_mtask_ids.py",
 )
@@ -209,7 +211,7 @@ class VectorSimulator:
             ):
                 raise ValueError(f"conflicting {key} in FROST_VERILATOR_EXTRA_ARGS")
             args = [arg for arg in args if not arg.startswith(prefix)]
-        args.extend(("-GVECTOR=1", f"-GVLEN={vlen}"))
+        args.extend(("-GVECTOR=1", f"-GVLEN={vlen}", *suite_guard.BASE_RVV_ARGS))
         if backend == "native":
             # The runner includes drawn and pinned timing in its -G options.
             # Use its resolved values at launch so all seeds share one binary.
@@ -314,6 +316,8 @@ class VectorSimulator:
         if not os.access(path, os.X_OK):
             raise ValueError(f"{path}: prebuilt simulator must be executable")
         manifest = json.loads(Path(f"{path}.json").read_text())
+        if not isinstance(manifest, dict):
+            raise ValueError(f"{path}: malformed prebuilt simulator manifest")
         if manifest.get("settings") != self.model_settings or manifest.get(
             "sha256"
         ) != file_sha256(path):

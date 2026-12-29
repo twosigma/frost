@@ -35,9 +35,10 @@
  * Three tagged tables are indexed by a hash of the JALR's word address and
  * the newest HIST1, HIST2 and HIST3 bits of the 64-bit path history. An
  * entry holds a valid bit, a partial tag, the target's bits [TARGET_BITS-1:1]
- * (the upper bits come from the JALR's PC, as in the BTB), a 2-bit confidence
- * counter and a usefulness bit. The longest-history
- * table whose tag matches provides the target.
+ * including the sign, a 2-bit confidence counter and a usefulness bit.
+ * Training compares all stored bits. PD sign-extends the winning target
+ * and clears bit 0, so the JALR and its destination can occupy different
+ * Sv39 regions. The longest-history table whose tag matches provides the target.
  *
  * Each table is two banks split by word-address parity (PC[2]), so one lookup
  * reads both words of a fetch window, as in tage_predictor. Lookup: the fetch
@@ -69,7 +70,7 @@ module ittage_predictor #(
     parameter int unsigned HIST3 = riscv_pkg::IttHist3Bits,
     parameter int unsigned INDEX_BITS = riscv_pkg::IttIndexBits,
     parameter int unsigned TAG_BITS = riscv_pkg::IttTagBits,
-    parameter int unsigned TARGET_BITS = riscv_pkg::PhysAddrBits,
+    parameter int unsigned TARGET_BITS = riscv_pkg::IttAddrBits,
     // The hashes read word-address bits [LOOKUP_HI:2].
     parameter int unsigned LOOKUP_HI = riscv_pkg::TageLookupHiBit,
     // Clear usefulness when a wrong target at zero confidence replaces the

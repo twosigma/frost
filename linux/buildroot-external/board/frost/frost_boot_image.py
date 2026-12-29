@@ -26,6 +26,7 @@ fw_jump, built to pass a1 through. DDR offsets from 0x8000_0000 are:
 
   D = align_up(max(16 MiB, 2 MiB + footprint), 2 MiB)
 
+Each supplied binary must be nonempty. Omit --initrd for a boot without one.
 The footprint is the Image header's image_size (including bss), or the raw
 payload's length unless --payload-footprint specifies a larger runtime span.
 With STRICT_KERNEL_RWX, Linux reserves through the next
@@ -46,8 +47,8 @@ Outputs in --out:
 --nfsroot selects an NFS export (nfsroot_bootargs). With --initrd, use
 initramfs-tools' NFS boot, required when the kernel lacks NFS-root support.
 --mac replaces local-mac-address; boards on one network need distinct values.
-A generated vector tree advertises the packed byte dot products (Zvqdotq, also
-listed as Zvdot4a8i) unless --no-zvqdotq or FROST_VECTOR_DOT4=0 is given.
+A generated vector tree advertises Zvdot4a8i unless --no-zvdot4a8i or
+FROST_VECTOR_DOT4=0 is given.
 """
 
 import argparse
@@ -62,10 +63,17 @@ from pathlib import Path
 from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "fpga/common"))
+from zvvm import (
+    EXTENSIONS as ZVVM_EXTENSIONS,
+    Profile as MatrixProfile,
+    publication_policy,
+)  # noqa: E402
 from bf16 import EXTENSIONS as BF16_EXTENSIONS, Profile as Bf16Profile  # noqa: E402
 from vcu118_metadata import (  # noqa: E402
     VCU118_CPU_CLOCK_HZ_CHOICES,
     VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES,
+    VCU118_SCALAR_CLOCK_FREQ as VCU118_CLK_HZ,
+    VCU118_VECTOR_CLOCK_FREQ as VCU118_VECTOR_CLK_HZ,
     fdt_cpu_isa_info as fdt_cpu_isa_info,
     fdt_node_enabled,
     fdt_nodes,
@@ -129,9 +137,8 @@ CBOZ_BLOCK_BYTES = 64
 # Zicbop block size: the prefetch hints name the same 64-byte block (they
 # execute as no-ops).
 CBOP_BLOCK_BYTES = 64
-# The packed byte dot products (riscv_pkg::VectorDot4). The unratified draft
-# calls the extension Zvdot4a8i; Zvqdotq is its earlier name. A tree that
-# advertises the instructions lists both.
+# Zvdot4a8i (formerly `Zvqdotq`) covers the packed byte dot products
+# (riscv_pkg::VectorDot4). List both names for software that checks either.
 DOT4_EXTENSIONS = ("zvdot4a8i", "zvqdotq")
 ISA_STRING = "rv64imafdc_zfa_zfbfmin_zfh_zfhmin_zic64b_zicbom_zicbop_zicboz_ziccamoa_ziccif_zicclsm_ziccrse_zicntr_zicond_zicsr_zifencei_zihintntl_zihintpause_zihpm_zimop_za64rs_zawrs_zba_zbb_zbc_zbkb_zbkc_zbkx_zbs_zcb_zcmop_zkt_smaia_smstateen_ssaia_ssccptr_sscofpmf_sscounterenw_ssnpm_ssstateen_sstc_sstvala_sstvecd_ssu64xl_svade_svinval_svnapot_svpbmt_svvptc"
 
@@ -139,19 +146,20 @@ ISA_STRING = "rv64imafdc_zfa_zfbfmin_zfh_zfhmin_zic64b_zicbom_zicbop_zicboz_zicc
 # with --vlen) implement V with ELEN 64 and the same vector sub-extensions
 # (Zvfbfmin, Zvfbfwma, Zvfhmin, Zvfh, Zvbb/Zvkb, Zvbc, Zvkned, Zvknha, Zvknhb,
 # Zvkg, Zvkt, the NIST aggregates Zvkn, Zvknc and Zvkng, and the
-# DOT4_EXTENSIONS names).
+# DOT4_EXTENSIONS names). All supported vector widths implement the Zvvm groups.
 # Default VCU118 builds are scalar. Both boards' DDR maps carry an uncached
 # alias for Svpbmt, so the boards share the scalar and the vector extension
 # lists.
 X3_VECTOR_EXTENSIONS = (
     "zvbb", "zvbc", "zvdot4a8i",
     "zve32f", "zve32x", "zve64d", "zve64f", "zve64x",
+    "zvfbfmin", "zvfbfwma",
     "zvfh", "zvfhmin",
     "zvkb", "zvkg", "zvkn", "zvknc", "zvkned", "zvkng", "zvknha", "zvknhb",
-    "zvkt", "zvqdotq",
+    "zvkt", "zvqdotq", *ZVVM_EXTENSIONS,
     "zvl32b", "zvl64b", "zvl128b", "zvl256b",
 )  # fmt: skip
-# Default VLEN 256 uses rolling BF16. Select discovery independently of
+# VLEN 256 and 512 default to rolling BF16. Select discovery independently of
 # the scalar extension list and of any environment overrides at import.
 X3_ISA_EXTENSIONS = Bf16Profile.from_env({}, True).device_tree(
     (
@@ -183,6 +191,47 @@ def dot4_built(environ: Mapping[str, str]) -> bool:
     return value == "1"
 
 
+def dts_isa_properties(
+    vector: bool,
+    vlen: int,
+    dot4: bool | None = None,
+    zvvm: bool | None = None,
+    rvy_hybrid: bool = False,
+) -> str:
+    """Render both ISA properties for the same hardware profile."""
+    if dot4 and not vector:
+        raise ValueError("--zvdot4a8i requires a vector device tree (--vector)")
+    built = dot4_built(os.environ)
+    if dot4 and not built:
+        raise ValueError("--zvdot4a8i contradicts FROST_VECTOR_DOT4=0")
+    extensions = X3_ISA_EXTENSIONS if vector else ISA_EXTENSIONS
+    if vector and vlen != 256:
+        extensions = vector_length_extensions(extensions, vlen)
+    if not (built if dot4 is None else dot4):
+        extensions = tuple(ext for ext in extensions if ext not in DOT4_EXTENSIONS)
+    matrix = MatrixProfile.from_env(os.environ, vector, vlen)
+    published = matrix.advertised(publication_policy(os.environ, zvvm))
+    extensions = tuple(
+        name for name in extensions if name not in ZVVM_EXTENSIONS or name in published
+    )
+    extensions = Bf16Profile.from_env(os.environ, vector, vlen=vlen).device_tree(
+        extensions
+    )
+    if rvy_hybrid:
+        extensions = rvy_hybrid_extensions(extensions)
+        letters = "".join(ext for ext in extensions[1:] if len(ext) == 1)
+        names = [ext for ext in extensions if len(ext) > 1]
+        isa = "_".join([ISA_BASE + letters, *names])
+    else:
+        base = 7 if vector else 6
+        isa = "rv64" + "".join(extensions[:base]) + "_" + "_".join(extensions[base:])
+    extension_list = ",\n\t\t\t\t".join(
+        ", ".join(f'"{ext}"' for ext in extensions[i : i + 6])
+        for i in range(0, len(extensions), 6)
+    )
+    return f'\t\t\triscv,isa = "{isa}";\n\t\t\triscv,isa-extensions = {extension_list};'
+
+
 # Disable IPv6 autoconfiguration traffic, which returns through NIC loopback
 # and fails frost_nettest's idle checks. The initramfs needs no IPv6.
 DEFAULT_BOOTARGS = "earlycon console=ttyS0 rdinit=/sbin/init ipv6.disable=1"
@@ -195,8 +244,6 @@ DEFAULT_NFSROOT_IP = "dhcp"
 NFSROOT_OPTIONS = "vers=3,tcp,hard"
 DEFAULT_MODEL = "FROST RV64 (Sv39, OpenSBI)"
 X3_CLK_HZ = 322_265_625
-VCU118_CLK_HZ = 200_000_000
-VCU118_VECTOR_CLK_HZ = 162_500_000
 DEFAULT_SHIM_MARCH = "rv64i_zicsr"
 DEFAULT_SHIM_MABI = "lp64"
 
@@ -440,7 +487,8 @@ def gen_dts(
     board: str = "x3",
     vector: bool | None = None,
     vlen: int = 256,
-    zvqdotq: bool | None = None,
+    dot4: bool | None = None,
+    zvvm: bool | None = None,
     rvy_hybrid: bool = False,
 ) -> str:
     """Return the FROST device tree source for the OpenSBI + Sv39 boot.
@@ -449,44 +497,20 @@ def gen_dts(
     mem_size is the size of the memory node at DDR_BASE; vector overrides
     whether the CPU node advertises V (default: True for x3, False for vcu118);
     vlen is the vector register length, which bounds the Zvl*b names.
-    zvqdotq selects the DOT4_EXTENSIONS names; None lists them with V unless
-    FROST_VECTOR_DOT4=0. rvy_hybrid names the extensions of the RVY
-    hybrid build.
+    dot4 selects the DOT4_EXTENSIONS names; None lists them with V unless
+    FROST_VECTOR_DOT4=0. The zvvm option selects all or no matrix names.
+    With neither override the tree follows the hardware switches. rvy_hybrid
+    names the extensions of the RVY hybrid build.
     """
     has_vector = (board == "x3") if vector is None else vector
     if vlen not in (128, 256, 512):
         raise ValueError(f"vlen must be 128, 256 or 512 (got {vlen})")
     if not has_vector and vlen != 256:
         raise ValueError("--vlen requires a vector device tree (--vector)")
-    if zvqdotq and not has_vector:
-        raise ValueError("--zvqdotq requires a vector device tree (--vector)")
-    built = dot4_built(os.environ)
-    if zvqdotq and not built:
-        raise ValueError("--zvqdotq contradicts FROST_VECTOR_DOT4=0")
     if board == "x3" and vlen != 256:
-        raise ValueError("x3 vector length is fixed at 256 bits")
-    isa_extensions = X3_ISA_EXTENSIONS if has_vector else ISA_EXTENSIONS
-    if has_vector and vlen != 256:
-        isa_extensions = vector_length_extensions(isa_extensions, vlen)
-    if not (built if zvqdotq is None else zvqdotq):
-        isa_extensions = tuple(
-            ext for ext in isa_extensions if ext not in DOT4_EXTENSIONS
-        )
-    isa_extensions = Bf16Profile.from_env(
-        os.environ, has_vector, vlen=vlen
-    ).device_tree(isa_extensions)
-    base = 7 if has_vector else 6
-    isa_string = (
-        "rv64" + "".join(isa_extensions[:base]) + "_" + "_".join(isa_extensions[base:])
-    )
-    if rvy_hybrid:
-        isa_extensions = rvy_hybrid_extensions(isa_extensions)
-        letters = "".join(ext for ext in isa_extensions[1:] if len(ext) == 1)
-        names = [ext for ext in isa_extensions if len(ext) > 1]
-        isa_string = "_".join([ISA_BASE + letters, *names])
-    ext_list = ",\n\t\t\t\t".join(
-        ", ".join(f'"{e}"' for e in isa_extensions[i : i + 6])
-        for i in range(0, len(isa_extensions), 6)
+        raise ValueError("X3 vector device trees require VLEN 256.")
+    isa_properties = dts_isa_properties(
+        has_vector, vlen, dot4, zvvm, rvy_hybrid=rvy_hybrid
     )
     chosen = [f'\t\tstdout-path = "/soc@0/serial@{UART_BASE:x}:{UART_BAUD}n8";']
     if bootargs:
@@ -548,8 +572,7 @@ def gen_dts(
 \t\t\tcompatible = "riscv";
 \t\t\tmmu-type = "riscv,sv39";
 \t\t\triscv,isa-base = "{ISA_BASE}";
-\t\t\triscv,isa = "{isa_string}";
-\t\t\triscv,isa-extensions = {ext_list};
+{isa_properties}
 \t\t\triscv,cbom-block-size = <{CBOM_BLOCK_BYTES}>;
 \t\t\triscv,cboz-block-size = <{CBOZ_BLOCK_BYTES}>;
 \t\t\triscv,cbop-block-size = <{CBOP_BLOCK_BYTES}>;
@@ -805,7 +828,12 @@ def check_prebuilt_memory(path: Path, dtb: bytes, limit: int) -> int:
     """Check the preloaded words and initrd and return the usable DDR size."""
     size = dtb_memory_size(dtb, limit)
     end = 0
+    # The archive is the last packed region. Track the start of the final
+    # contiguous run of words, allowing holes before the archive.
+    run_start = 0
     for offset, words in _image_lines(path):
+        if offset > end:
+            run_start = offset
         end = offset + 4 * len(words)
         if end > size:
             break
@@ -814,6 +842,8 @@ def check_prebuilt_memory(path: Path, dtb: bytes, limit: int) -> int:
     initrd = fdt_chosen_initrd_range(dtb)
     if initrd and ((initrd[1] - DDR_BASE + 3) & ~3) != end:
         raise ValueError(f"{path}: preloaded image disagrees with the DTB initrd end")
+    if initrd and DDR_BASE + run_start > initrd[0]:
+        raise ValueError(f"{path}: missing preloaded words in the DTB initrd range")
     return size
 
 
@@ -951,8 +981,16 @@ def read_prebuilt_dtb(path: Path, mem_limit: int) -> bytes:
         raise ValueError(f"{path}: shim DTB slot exceeds DDR")
     data = bytearray()
     length = None
+    # The shim jumps to firmware and OpenSBI jumps to the payload. A
+    # sparse image can hold the correct DTB while skipping either entry.
+    end = 0
     for offset, words in _image_lines(path):
-        if offset + 4 * len(words) <= start:
+        if offset > end:
+            for name, entry in (("firmware", FW_OFFSET), ("payload", PAYLOAD_OFFSET)):
+                if end <= entry < offset:
+                    raise ValueError(f"{path}: missing {name} entry word")
+        end = offset + 4 * len(words)
+        if end <= start:
             continue
         if offset > start + len(data):
             break
@@ -973,6 +1011,9 @@ def read_prebuilt_dtb(path: Path, mem_limit: int) -> bytes:
                     raise ValueError(
                         f"{path}: shim DTB slot exceeds the DTB memory bank"
                     )
+                initrd = fdt_chosen_initrd_range(dtb)
+                if initrd and initrd[0] != DDR_BASE + start + DTB_SLOT_BYTES:
+                    raise ValueError(f"{path}: initrd must start after the DTB slot")
                 return dtb
     raise ValueError(
         f"{path}: missing or truncated DTB at shim address {DDR_BASE + start:#x}"
@@ -1009,31 +1050,39 @@ def validate_platform_dtb(
     clk_hz: int,
     mem_limit: int,
     source: str,
-    zvqdotq: bool | None = None,
+    dot4: bool | None = None,
+    zvvm: bool | None = None,
+    matrix: MatrixProfile | None = None,
 ) -> int:
-    """Check the platform, DDR limit, DOT4, BF16, and disabled-Zvfh claims.
+    """Check the platform, DDR limit and vector extension claims.
 
-    zvqdotq True requires a DOT4_EXTENSIONS name in each ISA property present
+    dot4 True requires a DOT4_EXTENSIONS name in each ISA property present
     and False requires neither name. None accepts both outcomes, except that
     FROST_VECTOR_DOT4=0 requires neither name. Each present ISA property must
     also match the qualified BF16 extensions and omit disabled Zvfh.
+    When Svpbmt identifies an unnamed platform, the ISA properties must agree.
     """
     isa_properties = verify_dtb_vector_properties(
-        dtb, expected_vector=vector, expected_vlen=vlen, source=source
+        dtb,
+        expected_vector=vector,
+        expected_vlen=vlen,
+        source=source,
+        matrix=matrix
+        or MatrixProfile.from_env(os.environ, vector, vlen if vector else 256),
+        zvvm_policy=publication_policy(os.environ, zvvm),
     )
-    isa = {token for tokens in isa_properties.values() for token in tokens}
     built = dot4_built(os.environ)
-    if zvqdotq and not built:
-        raise ValueError("--zvqdotq contradicts FROST_VECTOR_DOT4=0")
-    claim = zvqdotq if built else False
+    if dot4 and not built:
+        raise ValueError("--zvdot4a8i contradicts FROST_VECTOR_DOT4=0")
+    claim = dot4 if built else False
     if claim is not None:
         for name, tokens in isa_properties.items():
             if any(ext in tokens for ext in DOT4_EXTENSIONS) != claim:
-                if zvqdotq is None:
+                if dot4 is None:
                     raise ValueError(
-                        f"{source}: DTB {name} advertises disabled Zvqdotq"
+                        f"{source}: DTB {name} advertises disabled Zvdot4a8i"
                     )
-                flag = "--zvqdotq" if zvqdotq else "--no-zvqdotq"
+                flag = "--zvdot4a8i" if dot4 else "--no-zvdot4a8i"
                 raise ValueError(f"{source}: DTB {name} does not match {flag}")
     profile = Bf16Profile.from_env(os.environ, vector, vlen=vlen)
     expected_bf16 = set(profile.published)
@@ -1072,8 +1121,15 @@ def validate_platform_dtb(
     # platform through either an enabled RJ45 NIC or an enabled boot SPI
     # (VCU118), or through Svpbmt without those devices (X3).
     target = f"frost,{board}".encode()
-    legacy_match = vcu118_devices if board == "vcu118" else "svpbmt" in isa
-    matches_board = targets == {target} if targets else legacy_match
+    if targets:
+        matches_board = targets == {target}
+    elif vcu118_devices:
+        matches_board = board == "vcu118"
+    else:
+        svpbmt_claims = {"svpbmt" in tokens for tokens in isa_properties.values()}
+        if len(svpbmt_claims) > 1:
+            raise ValueError(f"{source}: DTB ISA properties disagree on Svpbmt")
+        matches_board = board == "x3" and any(svpbmt_claims)
     if not matches_board or (board == "x3" and vcu118_devices):
         label = "VCU118" if board == "vcu118" else "X3"
         raise ValueError(f"{source}: DTB platform does not match {label}")
@@ -1332,14 +1388,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="vector register length in bits; names Zvl*b up to it (default: 256)",
     )
     parser.add_argument(
-        "--zvqdotq",
-        "--zvdot4a8i",
+        "--zvvm",
         action=argparse.BooleanOptionalAction,
+        help="Require all or none of the six matrix extensions. By default generate "
+        "the implemented groups and accept consistent subsets in supplied trees.",
+    )
+    parser.add_argument(
+        "--zvdot4a8i",
+        "--zvqdotq",
+        action=argparse.BooleanOptionalAction,
+        dest="dot4",
         default=None,
-        help="advertise the packed byte dot products (zvqdotq and zvdot4a8i) with "
-        "V (default: on unless FROST_VECTOR_DOT4=0). With --dtb, check the "
-        "supplied ISA if a flag is given; without one, FROST_VECTOR_DOT4=0 "
-        "rejects a tree that lists either name",
+        help="advertise Zvdot4a8i packed byte dot products under both names "
+        "(zvdot4a8i and zvqdotq) with V "
+        "(default: on unless FROST_VECTOR_DOT4=0). With --dtb, check the supplied "
+        "ISA if a flag is given; without one, FROST_VECTOR_DOT4=0 rejects a tree "
+        "that lists either name",
     )
     parser.add_argument(
         "--rvy-hybrid",
@@ -1376,19 +1440,26 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("--ip applies only with --nfsroot")
     if args.vector is None:
         args.vector = args.board == "x3"
-    if args.zvqdotq and not args.vector:
-        parser.error("--zvqdotq requires a vector device tree (--vector)")
+    try:
+        args.zvvm = publication_policy(os.environ, args.zvvm)
+        MatrixProfile.from_env(os.environ, args.vector, args.vlen or 256).advertised(
+            args.zvvm
+        )
+    except ValueError as error:
+        parser.error(str(error))
+    if args.dot4 and not args.vector:
+        parser.error("--zvdot4a8i requires a vector device tree (--vector)")
     try:
         built = dot4_built(os.environ)
     except ValueError as error:
         parser.error(str(error))
-    if args.zvqdotq and not built:
-        parser.error("--zvqdotq contradicts FROST_VECTOR_DOT4=0")
+    if args.dot4 and not built:
+        parser.error("--zvdot4a8i contradicts FROST_VECTOR_DOT4=0")
     if args.vlen is not None:
         if not args.vector:
             parser.error("--vlen requires a vector device tree (--vector)")
         if args.board == "x3" and args.vlen != 256:
-            parser.error("x3 vector length is fixed at 256 bits")
+            parser.error("X3 vector device trees require VLEN 256.")
     args.vlen = 256 if args.vlen is None else args.vlen
     if args.rvy_hybrid:
         if args.dtb:
@@ -1430,6 +1501,10 @@ def main(argv: list[str] | None = None) -> int:
     firmware = Path(args.firmware).read_bytes()
     payload = Path(args.payload).read_bytes()
     initrd = Path(args.initrd).read_bytes() if args.initrd else None
+    if not firmware or not payload:
+        raise ValueError("firmware and payload must be nonempty")
+    if initrd == b"":
+        raise ValueError("initrd must be nonempty when supplied")
     footprint = payload_footprint(payload)
     if args.payload_footprint is not None:
         if args.payload_footprint < footprint:
@@ -1463,7 +1538,8 @@ def main(argv: list[str] | None = None) -> int:
             clk_hz=args.clk,
             mem_limit=args.mem_size,
             source=args.dtb,
-            zvqdotq=args.zvqdotq,
+            dot4=args.dot4,
+            zvvm=args.zvvm,
         )
     else:
         dtb = compile_dtb(
@@ -1477,7 +1553,8 @@ def main(argv: list[str] | None = None) -> int:
                 board=args.board,
                 vector=args.vector,
                 vlen=args.vlen,
-                zvqdotq=args.zvqdotq,
+                dot4=args.dot4,
+                zvvm=args.zvvm,
                 rvy_hybrid=args.rvy_hybrid,
             ),
             out_dir,

@@ -37,12 +37,9 @@ from ci_formal import (
 )
 from ci_matrix import WORKFLOW, workflow_jobs
 from ci_parallel import _cocotb_memory_peaks
-from ci_sim_models import (
-    DOWNLOAD_RETRY_DELAYS,
-    DOWNLOAD_TIMEOUT_SECONDS,
-    DOWNLOAD_WORKERS,
-)
+from ci_sim_models import DOWNLOAD_WORKERS
 from ci_sim_plan import compile_keyword_matcher, plan, registry_tests
+from ci_transfers import SIMULATOR_DOWNLOAD_TIMEOUT, SIMULATOR_RETRY_DELAYS
 from ci_verilator import (
     FETCH_BRAM,
     HOSTED_SECONDS_FILE,
@@ -93,6 +90,7 @@ VECTOR_SHARDS = frozenset(STRING_CI_NAMES) | frozenset(
         "Vector programs, FP software shapes VLEN256",
         "Vector programs, FP software shapes VLEN512",
         "Vector programs, CSR ordering",
+        "Vector programs, BF16",
     }
 )
 SPLIT_DEFAULT_SHARDS = frozenset(
@@ -109,6 +107,7 @@ SPLIT_DEFAULT_SHARDS = frozenset(
         "Vector programs, FP software shapes VLEN256",
         "Vector programs, FP software shapes VLEN512",
         "Vector programs, CSR ordering",
+        "Vector programs, BF16",
         "NIC stress",
         "Memory stress",
     }
@@ -485,6 +484,8 @@ def test_registered_programs_have_one_ci_shard(
         "c_ext_test_fetch_fuzz",
         "cache_counters_openocd",
         "call_stress_fetch_fuzz",
+        "coremark_ddr_stack",
+        "coremark_sv39",
         "cbo_zero_bench",
         "vec_arch_test_v128",
         "vec_arch_test_v256",
@@ -530,6 +531,7 @@ def test_registered_programs_have_one_ci_shard(
         "rvfi_memory",
         "rvfi_memory_l1i32",
         "served_window_resteer_fetch_fuzz",
+        "split_fetch_stall_test",
         "vec_perf_bench_shapes_v128",
         "vec_perf_bench_shapes_v256",
         "vec_perf_bench_shapes_v512",
@@ -737,10 +739,10 @@ def test_simulator_download_retries_fit_setup_budgets(
     """Keep all transfer attempts and backoffs inside existing setup allowances."""
     _, consumers = plan(full, matrix(campaign, 1, "", 20), toggle=toggle, event=event)
     jobs = workflow_jobs()
-    per_artifact = DOWNLOAD_TIMEOUT_SECONDS * (len(DOWNLOAD_RETRY_DELAYS) + 1)
-    per_artifact += sum(DOWNLOAD_RETRY_DELAYS)
-    assert DOWNLOAD_TIMEOUT_SECONDS > 0
-    assert DOWNLOAD_RETRY_DELAYS and all(delay > 0 for delay in DOWNLOAD_RETRY_DELAYS)
+    per_artifact = SIMULATOR_DOWNLOAD_TIMEOUT * (len(SIMULATOR_RETRY_DELAYS) + 1)
+    per_artifact += sum(SIMULATOR_RETRY_DELAYS)
+    assert SIMULATOR_DOWNLOAD_TIMEOUT > 0
+    assert SIMULATOR_RETRY_DELAYS and all(delay > 0 for delay in SIMULATOR_RETRY_DELAYS)
     for job, shards in consumers.items():
         fetch = next(
             step
@@ -949,7 +951,11 @@ def test_local_program_measurements_keep_allowance(budgets: dict[str, Any]) -> N
                 allowance_s,
             )
             measured_tiers.setdefault(program, set()).add(tier)
-    for program in ("vec_csr_order_test_v256", "vec_alloc_fault_test_v256"):
+    for program in (
+        "vec_csr_order_test_v256",
+        "vec_alloc_fault_test_v256",
+        "vec_bf16_test_absent_v256",
+    ):
         assert measured_tiers.get(program) == {"bram", "ddr"}, program
     for program in ("vec_dot4_v256", "vec_dot4_disabled_v256"):
         assert measured_tiers.get(program) == {"bram"}, program
@@ -1602,10 +1608,14 @@ def test_userspace_shard(
         and not entry.nic_mac_clocks
         and entry.rerun_after_reset
     )
-    assert (
-        entry.verilator_extra_args
-        == TEST_REGISTRY["rva23_vm_test"].verilator_extra_args
-    )
+    expected = TEST_REGISTRY["rva23_vm_test"].verilator_extra_args
+    if key in ("rva23_u_state", "rva23_u_edge"):
+        # These two signatures include Spike's complete base vtype.
+        from suite_guard import BASE_RVV_ARGS
+
+        i = expected.index("-GVECTOR=1")
+        expected = (*expected[:i], *BASE_RVV_ARGS, *expected[i:])
+    assert entry.verilator_extra_args == expected
     assert entry.verilator_extra_args.count("--assert") == 1
     assert dict(entry.extra_env) == {
         "COCOTB_MAX_CYCLES": str(PROFILE_LIMITS[key]),
@@ -1754,16 +1764,19 @@ def test_cli_benches_are_never_collected_by_ordinary_ci(
 def test_native_benchmark_allowlist_has_zero_cocotb_watchers(
     real_program_shards: list[ProgramShard],
 ) -> None:
-    """Every frost-native allowlisted scalar and vector benchmark is watcher-free."""
+    """Allowlisted programs need no cocotb-only watchers."""
+    import ci_sim_plan
     from native_benchmark_runner import (
+        NATIVE_CALIBRATED_VECTOR_TESTS,
         NATIVE_SCALAR_TESTS,
         NATIVE_VECTOR_STRING_APP,
         NATIVE_VECTOR_TESTS,
         use_native_benchmark,
     )
 
-    assert len(NATIVE_SCALAR_TESTS) == 23
-    assert NATIVE_VECTOR_TESTS == frozenset({"vec_csr_order_test_v256"})
+    assert len(NATIVE_SCALAR_TESTS) == 98
+    assert len(NATIVE_VECTOR_TESTS) == 17
+    assert len(NATIVE_CALIBRATED_VECTOR_TESTS) == 7
     cocotb_tests_dir = WORKFLOW.parents[2] / "verif" / "cocotb_tests"
     cocotb_sources = "\n".join(
         path.read_text(encoding="utf-8", errors="replace")
@@ -1772,6 +1785,7 @@ def test_native_benchmark_allowlist_has_zero_cocotb_watchers(
     real_program_source = (cocotb_tests_dir / "test_real_program.py").read_text(
         encoding="utf-8", errors="replace"
     )
+    assert "program_controls" not in real_program_source
     forbidden_env_keys = frozenset(
         {
             "FROST_CPU_PERIOD_PS",
@@ -1784,6 +1798,11 @@ def test_native_benchmark_allowlist_has_zero_cocotb_watchers(
             "FROST_RVA23_SUITE",
             "FROST_FULL_VISIBILITY",
             "FROST_HANG_PROBE",
+            "FROST_UART_LINE_CHECK",
+            "FROST_VEC_IRQ_LATENCY",
+            "FROST_CRYPTO_IRQ_GRANT",
+            "FROST_VEC_PERF_TRACE",
+            "FROST_VEC_FP_PROFILE",
         }
     )
     calibration_tests = {
@@ -1797,31 +1816,82 @@ def test_native_benchmark_allowlist_has_zero_cocotb_watchers(
         if not shard.coverage
         for name in shard.selected
     }
+    cov0_any_tier = {
+        name
+        for row in job_matrix(coverage_only=False)["include"]
+        if row["shard"]["name"].startswith("Real Programs")
+        and row["mem_config"] not in row["shard"].get("coverage", ())
+        for name in (c.name for c in ci_sim_plan.collected_cases(row) if not c.skipped)
+    }
 
-    pure_uart_tests = NATIVE_SCALAR_TESTS | NATIVE_VECTOR_TESTS
-    for name in sorted(pure_uart_tests):
+    assert "coremark" not in NATIVE_SCALAR_TESTS
+    random_start_tests = NATIVE_SCALAR_TESTS | NATIVE_VECTOR_TESTS
+    for name in sorted(random_start_tests):
         assert name in TEST_REGISTRY, name
         cfg = TEST_REGISTRY[name]
         assert cfg.hdl_toplevel_module == "frost", name
         assert cfg.python_test_module == "cocotb_tests.test_real_program", name
         assert cfg.app_name is not None and cfg.app_name != "", name
         assert cfg.nic_mac_clocks is False, name
-        assert name not in calibration_tests, name
-        assert name in cov0_programs, name
+        assert name in cov0_any_tier, name
         env_map = dict(cfg.extra_env)
         assert not (set(env_map) & forbidden_env_keys), (name, env_map)
         assert env_map.get("FROST_RANDOM_START") != "0", (name, env_map)
         assert not any(
             tok in ("--no-assert", "--noassert", "-UFROST_SIM_ASSERTIONS")
+            or tok.endswith(".vlt")
             for tok in cfg.verilator_extra_args
         ), (name, cfg.verilator_extra_args)
-        assert cfg.app_name not in cocotb_sources, (
-            f"allowlisted native test {name} (app {cfg.app_name}) is referenced in "
-            "verif/cocotb_tests/"
-        )
-        assert name not in cocotb_sources, (
-            f"allowlisted native test {name} is referenced in verif/cocotb_tests/"
-        )
+        assert name not in calibration_tests, name
+        if name in ("vec_crypto_exec_test_v128", "vec_crypto_exec_test_v256"):
+            assert cfg.app_name not in real_program_source, name
+            assert name not in real_program_source, name
+        else:
+            assert cfg.app_name not in cocotb_sources, (
+                f"allowlisted native test {name} (app {cfg.app_name}) is referenced in "
+                "verif/cocotb_tests/"
+            )
+            assert name not in cocotb_sources, (
+                f"allowlisted native test {name} is referenced in verif/cocotb_tests/"
+            )
+        assert use_native_benchmark(
+            name,
+            hdl_toplevel_module=cfg.hdl_toplevel_module,
+            python_test_module=cfg.python_test_module,
+            app_name=cfg.app_name,
+            verilator_extra_args=cfg.verilator_extra_args,
+            nic_mac_clocks=cfg.nic_mac_clocks,
+            env=env_map,
+        ), name
+
+    # Calibrated RANDOM_START=0 vector benchmarks validate strictly via pure-UART
+    # vector_pmu, vector_perf, and vector_perf_shapes.
+    for app_key in ("vec_util_matrix", "vec_perf_bench", "vec_perf_bench_shapes"):
+        assert real_program_source.count(f'app_name == "{app_key}"') == 1, app_key
+        assert len(re.findall(rf"\b{app_key}\b", real_program_source)) == 1, app_key
+    for name in sorted(NATIVE_CALIBRATED_VECTOR_TESTS):
+        assert name in TEST_REGISTRY, name
+        cfg = TEST_REGISTRY[name]
+        assert cfg.hdl_toplevel_module == "frost", name
+        assert cfg.python_test_module == "cocotb_tests.test_real_program", name
+        assert cfg.app_name in (
+            "vec_util_matrix",
+            "vec_perf_bench",
+            "vec_perf_bench_shapes",
+        ), name
+        assert cfg.rerun_after_reset is False, name
+        assert cfg.nic_mac_clocks is False, name
+        assert name not in calibration_tests, name
+        assert name in cov0_programs, name
+        env_map = dict(cfg.extra_env)
+        assert env_map.get("FROST_RANDOM_START") == "0", (name, env_map)
+        assert env_map.get("FROST_STARTUP_SWEEP") == "0", (name, env_map)
+        assert not (set(env_map) & forbidden_env_keys), (name, env_map)
+        assert not any(
+            tok in ("--no-assert", "--noassert", "-UFROST_SIM_ASSERTIONS")
+            or tok.endswith(".vlt")
+            for tok in cfg.verilator_extra_args
+        ), (name, cfg.verilator_extra_args)
         assert use_native_benchmark(
             name,
             hdl_toplevel_module=cfg.hdl_toplevel_module,
@@ -1867,12 +1937,13 @@ def test_native_benchmark_allowlist_has_zero_cocotb_watchers(
             env=env_map,
         ), name
 
-    # Verify the full-sweep local vec_string_v* and bf16 legacy entries stay off native.
+    # Verify full-sweep local vec_string_v* and bf16 legacy entries stay off native.
     for excluded in (
         "vec_string_v128",
         "vec_string_v256",
         "vec_string_v512",
         "bf16_legacy_vec_csr_order_test_v256",
+        "bf16_legacy_vec_perf_bench_shapes_v256",
     ):
         cfg = TEST_REGISTRY[excluded]
         assert not use_native_benchmark(

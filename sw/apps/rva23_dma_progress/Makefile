@@ -13,7 +13,7 @@
 #    limitations under the License.
 
 SRC_C := ../../lib/src/uart.c main.c
-FROST_MARCH_EXTENSIONS := imafdc_zicsr_zifencei
+FROST_MARCH_EXTENSIONS := imafdc_zicsr_zicntr_zifencei
 EXTRA_ASM_SRC := probes.S ../rva23_u_exec/trap.S dispatch.S
 FROST_RVA23_SLICE ?= 0
 ifneq ($(words $(FROST_RVA23_SLICE)),1)

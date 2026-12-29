@@ -1,8 +1,26 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[zvkt_exec_slide512_cover]": {
-    "seconds": 134,
-    "source": "recorded-local",
-    "memory_peak_bytes": 2004221543,
-    "memory_source": "ci-51040281951"
+    "seconds": 246.581,
+    "source": "local-slide-pair-elapsed",
+    "memory_peak_bytes": 2056818688,
+    "memory_source": "local-slide-pair-cgroup",
+    "observations": [
+      {
+        "seconds": 134,
+        "source": "recorded-local"
+      },
+      {
+        "seconds": 163.794,
+        "source": "local-zvkt-slide-sum",
+        "memory_peak_bytes": 1169768448,
+        "memory_source": "local-zvkt-slide-sum"
+      },
+      {
+        "seconds": 246.581,
+        "source": "local-slide-pair-elapsed",
+        "memory_peak_bytes": 2056818688,
+        "memory_source": "local-slide-pair-cgroup"
+      }
+    ]
   }
 }

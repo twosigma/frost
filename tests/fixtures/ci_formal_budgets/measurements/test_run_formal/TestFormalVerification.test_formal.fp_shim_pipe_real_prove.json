@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[fp_shim_pipe_real_prove]": {
+    "seconds": 410.04,
+    "source": "local-scalar-forward-progress",
+    "memory_peak_bytes": 300523520,
+    "memory_source": "local-scalar-forward-progress"
+  }
+}

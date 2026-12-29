@@ -18,19 +18,19 @@
 from typing import Any
 
 import cocotb
-from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly
+
+from cocotb_tests.clock_start import start_clock_low
 
 
 @cocotb.test()
 async def test_data_walk_train(dut: Any) -> None:
     """Verify D priority on back-to-back D requests and I handover after one idle D gap."""
-    dut.i_rst.value = 1
+    start_clock_low(dut, 10)
     dut.i_invalidate.value = 0
     dut.i_i_valid.value = dut.i_d_valid.value = 0
     dut.i_d_hold.value = dut.i_ready.value = 1
     dut.i_i_vpn.value = 0x1234
-    Clock(dut.i_clk, 10, unit="ns").start()
     await FallingEdge(dut.i_clk)
     dut.i_rst.value = 0
     dut.i_i_valid.value = dut.i_d_valid.value = 1
@@ -53,3 +53,50 @@ async def test_data_walk_train(dut: Any) -> None:
         await FallingEdge(dut.i_clk)
     assert dut.o_owner_i.value
     dut._log.info("Instruction walk acquired port after 2048 D walks and 1 idle gap")
+
+
+@cocotb.test()
+async def test_invalidate_clears_owner_and_priority(dut: Any) -> None:
+    """After both requests withdraw during invalidation, the owner clears and data wins the next contention."""
+    start_clock_low(dut, 10)
+    dut.i_invalidate.value = 0
+    dut.i_d_hold.value = 0
+    dut.i_d_valid.value = 0
+    dut.i_i_valid.value = 0
+    dut.i_ready.value = 1
+    dut.i_d_vpn.value = 0x2222
+    dut.i_i_vpn.value = 0x1111
+    await FallingEdge(dut.i_clk)
+    dut.i_rst.value = 0
+
+    # Accept an instruction walk so o_owner_i asserts.
+    dut.i_i_valid.value = 1
+    await ReadOnly()
+    assert dut.o_i_ready.value and dut.o_valid.value and int(dut.o_vpn.value) == 0x1111
+    await FallingEdge(dut.i_clk)
+    assert dut.o_owner_i.value
+
+    # Hold D without requesting so I is refused by the registered select,
+    # arming sticky I priority on the next edge.
+    dut.i_d_hold.value = 1
+    dut.i_d_valid.value = 0
+    dut.i_i_valid.value = 1
+    dut.i_ready.value = 1
+    await FallingEdge(dut.i_clk)
+
+    # Withdraw both requests while asserting i_invalidate with i_ready low.
+    dut.i_d_valid.value = 0
+    dut.i_i_valid.value = 0
+    dut.i_ready.value = 0
+    dut.i_invalidate.value = 1
+    await FallingEdge(dut.i_clk)
+    assert not dut.o_owner_i.value, "i_invalidate left o_owner_i set"
+
+    # Drop i_invalidate, re-present both requests, and raise i_ready: D wins.
+    dut.i_invalidate.value = 0
+    dut.i_d_valid.value = 1
+    dut.i_i_valid.value = 1
+    dut.i_ready.value = 1
+    await ReadOnly()
+    assert dut.o_d_ready.value and not dut.o_i_ready.value
+    assert dut.o_valid.value and int(dut.o_vpn.value) == 0x2222

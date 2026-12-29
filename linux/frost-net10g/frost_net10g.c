@@ -21,7 +21,7 @@
  *
  * A MAC direction whose clock domain restarts outside RESET (its clock was
  * lost, or the transceiver reset) drops READY. The NIC disables that
- * direction without necessarily changing carrier or raising an interrupt.
+ * direction, even if carrier was already down and no interrupt follows.
  * Check the enables periodically as well as on LINK events. The rings stay
  * posted and each direction resumes at its retained HEAD.
  *
@@ -257,7 +257,8 @@
 #define FROST_TX_DESC_MAX		9216
 #define FROST_TX_STOP_DESCS		(MAX_SKB_FRAGS + 3 + \
 					 DIV_ROUND_UP(GSO_LEGACY_MAX_SIZE, FROST_TX_DESC_MAX))
-#define FROST_TX_WAKE_DESCS		(2 * FROST_TX_STOP_DESCS)
+/* One ring entry stays empty. A small TX ring must still be able to wake. */
+#define FROST_TX_WAKE_DESCS(priv) min_t(u32, 2 * FROST_TX_STOP_DESCS, (priv)->tx_mask)
 
 /* One ring descriptor: 16 bytes, two per 32-byte line */
 struct frost_desc {
@@ -287,9 +288,10 @@ struct frost_priv {
 	struct timer_list refill_timer;
 	struct delayed_work enable_work;
 
-	/* Protects running, promisc, reenables and all non-RESET CTRL writes */
+	/* Protects running, irq_gen, promisc, reenables and all non-RESET CTRL writes */
 	spinlock_t ctrl_lock;
 	bool running;
+	u32 irq_gen;		/* incremented on each open so a delayed poll cannot unmask */
 	bool promisc;
 	unsigned long reenables;	/* CTRL writes that restored at least one direction */
 
@@ -333,6 +335,7 @@ struct frost_priv {
 	u64_stats_t rx_packets;
 	u64_stats_t rx_bytes;
 	u64_stats_t rx_errors;
+	u64_stats_t rx_dropped;
 
 	struct u64_stats_sync tx_syncp;
 	u64_stats_t tx_packets;
@@ -489,7 +492,8 @@ static void frost_tx_reap(struct frost_priv *priv, int budget)
 	struct net_device *ndev = priv->ndev;
 	struct netdev_queue *txq = netdev_get_tx_queue(ndev, 0);
 	unsigned int pkts = 0, bytes = 0;	/* every completed descriptor */
-	unsigned int good = 0, good_bytes = 0, errors = 0;
+	unsigned int good = 0, errors = 0;
+	u64 good_bytes = 0;
 
 	__netif_tx_lock(txq, smp_processor_id());
 	while (priv->tx_clean != priv->tx_head) {
@@ -514,8 +518,24 @@ static void frost_tx_reap(struct frost_priv *priv, int budget)
 			if (priv->tx_frame_err) {
 				errors++;
 			} else {
-				good += skb_is_gso(buf->skb) ? skb_shinfo(buf->skb)->gso_segs : 1;
-				good_bytes += buf->skb->len;
+				struct sk_buff *skb = buf->skb;
+				unsigned int last_len = skb->len;
+
+				/*
+				 * Count each Ethernet header and the MAC's padding.
+				 * BQL above still tracks only the mapped bytes.
+				 */
+				if (skb_is_gso(skb) && skb_shinfo(skb)->gso_segs > 1) {
+					unsigned int full = skb_shinfo(skb)->gso_segs - 1;
+					unsigned int mss = skb_shinfo(skb)->gso_size;
+					unsigned int len = skb_tcp_all_headers(skb) + mss;
+
+					good += full;
+					good_bytes += (u64)full * max_t(u32, len, ETH_ZLEN);
+					last_len -= full * mss;
+				}
+				good++;
+				good_bytes += max_t(u32, last_len, ETH_ZLEN);
 			}
 			priv->tx_frame_err = false;
 			napi_consume_skb(buf->skb, budget);
@@ -538,14 +558,14 @@ static void frost_tx_reap(struct frost_priv *priv, int budget)
 	 * netif_running(): stop is about to free the ring.
 	 */
 	__netif_txq_completed_wake(txq, pkts, bytes, frost_tx_free(priv),
-				   FROST_TX_WAKE_DESCS, !netif_running(ndev));
+				   FROST_TX_WAKE_DESCS(priv), !netif_running(ndev));
 	__netif_tx_unlock(txq);
 }
 
 static int frost_rx_reap(struct frost_priv *priv, int budget)
 {
 	struct net_device *ndev = priv->ndev;
-	unsigned int packets = 0, bytes = 0, errors = 0;
+	unsigned int packets = 0, bytes = 0, errors = 0, dropped = 0;
 	int work = 0;
 
 	while (work < budget && priv->rx_clean != priv->rx_tail) {
@@ -577,6 +597,9 @@ static int frost_rx_reap(struct frost_priv *priv, int budget)
 			page_pool_put_full_page(priv->rx_pool, page, true);
 			continue;
 		}
+		/* Good DMA frames count even when the host cannot allocate an skb. */
+		packets++;
+		bytes += len;
 		/* A coherent device needs no sync; the helper runs it only where the DMA API does */
 		if (dma_dev_need_sync(priv->dev))
 			page_pool_dma_sync_for_cpu(priv->rx_pool, page, buf->off + FROST_RX_HEADROOM, len);
@@ -597,7 +620,7 @@ static int frost_rx_reap(struct frost_priv *priv, int budget)
 			}
 		}
 		if (unlikely(!skb)) {
-			errors++;
+			dropped++;
 			page_pool_put_full_page(priv->rx_pool, page, true);
 			continue;
 		}
@@ -616,8 +639,6 @@ static int frost_rx_reap(struct frost_priv *priv, int budget)
 		}
 		skb->protocol = eth_type_trans(skb, ndev);
 		napi_gro_receive(&priv->napi, skb);
-		packets++;
-		bytes += len;
 	}
 
 	if (packets || errors) {
@@ -625,6 +646,7 @@ static int frost_rx_reap(struct frost_priv *priv, int budget)
 		u64_stats_add(&priv->rx_packets, packets);
 		u64_stats_add(&priv->rx_bytes, bytes);
 		u64_stats_add(&priv->rx_errors, errors);
+		u64_stats_add(&priv->rx_dropped, dropped);
 		u64_stats_update_end(&priv->rx_syncp);
 	}
 	return work;
@@ -687,7 +709,7 @@ static int frost_poll(struct napi_struct *napi, int budget)
 	struct net_device *ndev = priv->ndev;
 	bool refresh;
 	int work;
-	u32 st;
+	u32 st, gen;
 
 	/*
 	 * A zero budget (netpoll) reaps TX only. It acknowledges nothing: with
@@ -698,6 +720,8 @@ static int frost_poll(struct napi_struct *napi, int budget)
 		frost_tx_reap(priv, 0);
 		return 0;
 	}
+
+	gen = READ_ONCE(priv->irq_gen);
 
 	/*
 	 * Busy polling calls this without a scheduling request, possibly with
@@ -746,10 +770,18 @@ static int frost_poll(struct napi_struct *napi, int budget)
 		mod_timer(&priv->refill_timer,
 			  jiffies + msecs_to_jiffies(FROST_REFILL_MS));
 
-	/* An exhausted budget keeps the device masked for the next poll */
-	if (work < budget && napi_complete_done(napi, work))
-		writel(NET10G_IRQ_RX | NET10G_IRQ_TX | NET10G_IRQ_LINK,
-		       priv->base + NET10G_IRQ_MASK_SET);
+	/*
+	 * An exhausted budget keeps the device masked for the next poll.
+	 * napi_complete_done() releases NAPI ownership before returning, so
+	 * serialize unmasking with frost_quiesce() under ctrl_lock.
+	 */
+	if (work < budget && napi_complete_done(napi, work)) {
+		spin_lock_bh(&priv->ctrl_lock);
+		if (priv->running && priv->irq_gen == gen)
+			writel(NET10G_IRQ_RX | NET10G_IRQ_TX | NET10G_IRQ_LINK,
+			       priv->base + NET10G_IRQ_MASK_SET);
+		spin_unlock_bh(&priv->ctrl_lock);
+	}
 	return work;
 }
 
@@ -1081,6 +1113,8 @@ static int frost_up(struct net_device *ndev)
 		priv->promisc = !!(ndev->flags & IFF_PROMISC);
 		writel(frost_ctrl_value(priv, enables), priv->base + NET10G_CTRL);
 		enabled = (readl(priv->base + NET10G_CTRL) & enables) == enables;
+		if (enabled)
+			WRITE_ONCE(priv->irq_gen, priv->irq_gen + 1);
 		priv->running = enabled;
 		spin_unlock_bh(&priv->ctrl_lock);
 		if (enabled)
@@ -1219,7 +1253,7 @@ static netdev_tx_t frost_start_xmit(struct sk_buff *skb,
 		ndesc += DIV_ROUND_UP(size, priv->tx_desc_max);
 	}
 
-	/* The queue stops with FROST_TX_STOP_DESCS free, so this should not happen */
+	/* TX stops below FROST_TX_STOP_DESCS free entries. */
 	if (unlikely(!nseg || frost_tx_free(priv) < ndesc + is_gso)) {
 		if (nseg) {
 			netif_stop_subqueue(ndev, 0);
@@ -1298,7 +1332,7 @@ static netdev_tx_t frost_start_xmit(struct sk_buff *skb,
 	writel(priv->tx_head, priv->base + NET10G_TX_TAIL);
 
 	netif_subqueue_maybe_stop(ndev, 0, frost_tx_free(priv), FROST_TX_STOP_DESCS,
-				  FROST_TX_WAKE_DESCS);
+				  FROST_TX_WAKE_DESCS(priv));
 	return NETDEV_TX_OK;
 
 map_fail:
@@ -1364,6 +1398,7 @@ static void frost_get_stats64(struct net_device *ndev,
 		stats->rx_packets = u64_stats_read(&priv->rx_packets);
 		stats->rx_bytes = u64_stats_read(&priv->rx_bytes);
 		stats->rx_errors = u64_stats_read(&priv->rx_errors);
+		stats->rx_dropped = u64_stats_read(&priv->rx_dropped);
 	} while (u64_stats_fetch_retry(&priv->rx_syncp, start));
 
 	do {
@@ -1378,8 +1413,9 @@ static void frost_get_stats64(struct net_device *ndev,
 /*
  * The segmentation stage takes TCP over IPv4 or IPv6 behind an Ethernet header with at most one
  * VLAN tag, linear headers up to NET10G_TSO_MAX_HDR bytes and an even L4 offset. Anything else is
- * segmented by the stack before it reaches the driver. IPv6 extension headers also take the
- * software path: a routing header can change the pseudo-header's final destination.
+ * segmented by the stack before it reaches the driver. IPv4 source-route options
+ * and IPv6 routing headers can change the pseudo-header's final destination.
+ * Keep packets with IPv4 options or IPv6 extensions on the software path.
  */
 static netdev_features_t frost_features_check(struct sk_buff *skb, struct net_device *ndev,
 					      netdev_features_t features)
@@ -1391,12 +1427,22 @@ static netdev_features_t frost_features_check(struct sk_buff *skb, struct net_de
 		unsigned int hdr;
 
 		/* skb_tcp_all_headers() reads doff from the linear TCP header. */
-		if ((skb_shinfo(skb)->gso_type & ~(SKB_GSO_TCPV4 | SKB_GSO_TCPV6)) ||
-		    skb->encapsulation || (l3 != ETH_HLEN && l3 != ETH_HLEN + VLAN_HLEN) ||
-		    (ip6 ? l4 != l3 + sizeof(struct ipv6hdr) : l4 < l3 + sizeof(struct iphdr)) ||
+		if (skb->encapsulation || (l3 != ETH_HLEN && l3 != ETH_HLEN + VLAN_HLEN) ||
+		    l4 != l3 + (ip6 ? sizeof(struct ipv6hdr) : sizeof(struct iphdr)) ||
 		    (l4 & 1) || l4 > NET10G_TSO_MAX_HDR ||
 		    skb_headlen(skb) < l4 + sizeof(struct tcphdr))
 			return features & ~NETIF_F_GSO_MASK;
+
+		if (ip6) {
+			if (ipv6_hdr(skb)->version != 6 || ipv6_hdr(skb)->nexthdr != IPPROTO_TCP ||
+			    skb_shinfo(skb)->gso_type != SKB_GSO_TCPV6)
+				return features & ~NETIF_F_GSO_MASK;
+		} else if (vlan_get_protocol(skb) != htons(ETH_P_IP) ||
+			   ip_hdr(skb)->version != 4 || ip_hdr(skb)->ihl != 5 ||
+			   ip_hdr(skb)->protocol != IPPROTO_TCP ||
+			   skb_shinfo(skb)->gso_type != SKB_GSO_TCPV4) {
+			return features & ~NETIF_F_GSO_MASK;
+		}
 
 		hdr = skb_tcp_all_headers(skb);
 		if (hdr < l4 + sizeof(struct tcphdr) || hdr > NET10G_TSO_MAX_HDR ||
@@ -1420,6 +1466,32 @@ static const struct net_device_ops frost_netdev_ops = {
 	.ndo_get_stats64	= frost_get_stats64,
 	.ndo_features_check	= frost_features_check,
 };
+
+/*
+ * Register dump v1. Only read status and control words with no read
+ * side effects. Collect LINK first, before closing the interface can
+ * reset its state. Each word is sampled separately.
+ */
+static const u32 frost_link_regs[] = {
+	NET10G_LINK, NET10G_PHY_CTRL, NET10G_STATUS, NET10G_PHY_STATUS,
+	NET10G_CTRL, NET10G_IRQ_STATUS, NET10G_IRQ_MASK,
+};
+
+static int frost_get_regs_len(struct net_device *ndev)
+{
+	return sizeof(frost_link_regs);
+}
+
+static void frost_get_regs(struct net_device *ndev, struct ethtool_regs *regs, void *data)
+{
+	struct frost_priv *priv = netdev_priv(ndev);
+	u32 *words = data;
+	unsigned int i;
+
+	regs->version = 1;
+	for (i = 0; i < ARRAY_SIZE(frost_link_regs); i++)
+		words[i] = readl(priv->base + frost_link_regs[i]);
+}
 
 static void frost_get_drvinfo(struct net_device *ndev,
 			      struct ethtool_drvinfo *info)
@@ -1706,6 +1778,8 @@ static const struct ethtool_ops frost_ethtool_ops = {
 				     ETHTOOL_COALESCE_TX_USECS |
 				     ETHTOOL_COALESCE_TX_MAX_FRAMES,
 	.get_drvinfo	= frost_get_drvinfo,
+	.get_regs_len	= frost_get_regs_len,
+	.get_regs	= frost_get_regs,
 	.get_link	= ethtool_op_get_link,
 	.get_coalesce	= frost_get_coalesce,
 	.set_coalesce	= frost_set_coalesce,
@@ -2002,5 +2076,5 @@ module_platform_driver(frost_driver);
 
 MODULE_DESCRIPTION("FROST net10g 10GBASE-R Ethernet driver");
 /* The DKMS package version: PACKAGE_VERSION in dkms.conf matches it */
-MODULE_VERSION("1.6");
+MODULE_VERSION("1.8");
 MODULE_LICENSE("Dual BSD/GPL");

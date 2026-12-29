@@ -1,0 +1,34 @@
+{
+  "tests/test_run_formal.py::test_vec_fp_512[vec_int_slot-prove]": {
+    "seconds": 207.447,
+    "source": "local-vec-fp-512",
+    "memory_peak_bytes": 3554639872,
+    "memory_source": "local-vector-fp-512-combined",
+    "observations": [
+      {
+        "seconds": 207.447,
+        "source": "local-vec-fp-512",
+        "memory_peak_bytes": 1522421760,
+        "memory_source": "local-vec-fp-512"
+      },
+      {
+        "seconds": 178.114,
+        "source": "local-vector-fp-512-combined",
+        "memory_peak_bytes": 3554639872,
+        "memory_source": "local-vector-fp-512-combined"
+      },
+      {
+        "seconds": 207.447,
+        "source": "local-vec-fp-512",
+        "memory_peak_bytes": 3554639872,
+        "memory_source": "local-vector-fp-512-combined"
+      },
+      {
+        "seconds": 195.424,
+        "source": "local-vector-fp-512-combined",
+        "memory_peak_bytes": 1701190042,
+        "memory_source": "local-vector-fp-512-combined"
+      }
+    ]
+  }
+}

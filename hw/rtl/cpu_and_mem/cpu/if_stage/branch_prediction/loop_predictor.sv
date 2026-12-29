@@ -31,12 +31,13 @@
  *   - On a miss that mispredicts, allocates into an invalid or zero-age way
  *     (otherwise decrements both ways' age), seeding body direction = !taken.
  *   - On a hit where taken == dir, increments cur (saturating at IterMax).
- *     A misprediction while ready (false exit override) resets confidence;
- *     exceeding a learned trip count clears both confidence and trip.
+ *     A misprediction while ready (false exit override) clears confidence
+ *     and keeps the trip count even on overrun. Any other overrun clears
+ *     both confidence and trip. Either penalty decrements age once.
  *   - On a hit where taken != dir:
  *       * If cur == 0, flips dir to taken and sets cur = 1 (self-aligning a
  *         cold first-iteration allocation to the loop's true body direction).
- *       * If cur == trip (with trip != 0), increments confidence on TAGE-missed
+ *       * If cur == trip (with trip != 0), increments confidence on mispredicted
  *         exits during learning or on correct ready exits; a ready exit that
  *         still mispredicts (e.g. tight-loop in-flight lag) clears body_ok and
  *         backs off confidence by 2.
@@ -151,22 +152,101 @@ module loop_predictor #(
   // ===========================================================================
   // Commit training read stage (with 1-cycle write-through bypass) + write reg
   // ===========================================================================
+  // Each way computes its hit update in parallel with the tag comparison.
+  // The match selects the result only after the counter and override logic.
+  function automatic loop_entry_t train_hit(input loop_entry_t entry, input logic taken,
+                                            input logic mispredicted);
+    loop_entry_t result;
+    logic was_ready, overrun, safe_body;
+
+    result = entry;
+    was_ready = entry.valid && (entry.conf >= ConfThreshVal) && (entry.trip >= MinTripVal);
+    // The saturating increment exceeds a learned trip exactly when the
+    // current count has reached it and the trip is below saturation.
+    overrun = (entry.trip != '0) && (entry.trip != IterMax) && (entry.cur >= entry.trip);
+    if (taken == entry.dir) begin
+      // Loop body continues.
+      if (entry.cur != IterMax) result.cur = entry.cur + ITER_BITS'(1);
+      else result.cur = IterMax;
+
+      if (was_ready && mispredicted) begin
+        // False exit override: drop confidence immediately.
+        result.conf = '0;
+        if (entry.age != '0) result.age = entry.age - AGE_BITS'(1);
+      end else if (overrun) begin
+        // Exceeded learned trip count: reset confidence and trip.
+        result.conf = '0;
+        result.trip = '0;
+        if (entry.age != '0) result.age = entry.age - AGE_BITS'(1);
+      end
+    end else begin
+      // Opposite direction from tracked body direction.
+      if (entry.cur == '0) begin
+        // Consecutive opposite outcome at iter 0: flip tracked body dir.
+        result.dir     = taken;
+        result.cur     = ITER_BITS'(1);
+        result.conf    = '0;
+        result.trip    = '0;
+        result.body_ok = 1'b1;
+        if (entry.age != '0) result.age = entry.age - AGE_BITS'(1);
+      end else if (entry.cur == IterMax) begin
+        result.conf = '0;
+        result.trip = '0;
+        result.cur  = '0;
+      end else if ((entry.trip != '0) && (entry.cur == entry.trip)) begin
+        // Exact trip match.
+        if (was_ready) begin
+          if (mispredicted) begin
+            // Ready exit still mispredicted (in-flight lag): disable body
+            // override and back off confidence.
+            result.body_ok = 1'b0;
+            result.conf    = (entry.conf >= CONF_BITS'(2)) ? (entry.conf - CONF_BITS'(2)) : '0;
+          end else begin
+            result.conf = (entry.conf == ConfMax) ? ConfMax : (entry.conf + CONF_BITS'(1));
+            result.age  = AgeMax;
+          end
+        end else if (mispredicted) begin
+          // Build confidence toward override on mispredicted exits.
+          result.conf = (entry.conf == ConfMax) ? ConfMax : (entry.conf + CONF_BITS'(1));
+          result.age  = AgeMax;
+        end
+        result.cur = '0;
+      end else if (entry.conf == '0) begin
+        if (mispredicted) begin
+          result.trip    = entry.cur;
+          result.conf    = CONF_BITS'(1);
+          result.body_ok = 1'b1;
+          result.age     = AgeMax;
+        end
+        result.cur = '0;
+      end else begin
+        // Trip count changed while confident/learning: drop confidence.
+        result.trip    = entry.cur;
+        result.conf    = '0;
+        result.body_ok = 1'b1;
+        if (entry.age != '0) result.age = entry.age - AGE_BITS'(1);
+        result.cur = '0;
+      end
+    end
+
+    result.ready = result.valid && (result.conf >= ConfThreshVal) && (result.trip >= MinTripVal);
+    safe_body = result.body_ok && (({1'b0, result.cur} + BodyMarginExt) < {1'b0, result.trip});
+    result.ov_en = result.ready && ((result.cur == result.trip) || safe_body);
+    result.pred_taken = (result.cur == result.trip) ? !result.dir : result.dir;
+    train_hit = result;
+  endfunction
+
   logic tr_bypass_hit;
   logic [WAYS-1:0][EntryBits-1:0] tr_row_read;
   // Separate structs keep field selects on the two ways unambiguous in synthesis.
   loop_entry_t tr_way0, tr_way1;
   loop_entry_t tr_next0, tr_next1;
-  loop_entry_t tr_e;
-  loop_entry_t tr_en;
   loop_entry_t tr_fresh;
   logic [WAYS-1:0] tr_match;
   logic tr_hit;
-  logic tr_hit_way;
   logic tr_write_en;
   logic tr_alloc_done;
   logic tr_victim;
-  logic tr_was_ready;
-  logic tr_safe_body;
   logic [NUM_BANKS-1:0] tr_write_we;
   logic [WAYS-1:0][EntryBits-1:0] tr_write_row;
 
@@ -182,88 +262,15 @@ module loop_predictor #(
     tr_next0 = tr_way0;
     tr_next1 = tr_way1;
     tr_hit = |tr_match;
-    tr_hit_way = tr_match[0] ? 1'b0 : 1'b1;
-    tr_e = tr_hit_way ? tr_way1 : tr_way0;
-    tr_en = tr_e;
     tr_fresh = '0;
     tr_write_en = 1'b0;
     tr_alloc_done = 1'b0;
     tr_victim = 1'b0;
-    tr_was_ready = tr_e.valid && (tr_e.conf >= ConfThreshVal) && (tr_e.trip >= MinTripVal);
-    tr_safe_body = 1'b0;
 
     if (tr_hit) begin
-      if (i_train_taken == tr_e.dir) begin
-        // Loop body continues.
-        if (tr_e.cur != IterMax) tr_en.cur = tr_e.cur + ITER_BITS'(1);
-        else tr_en.cur = IterMax;
-
-        if (tr_was_ready && i_train_mispredicted) begin
-          // False exit override: drop confidence immediately.
-          tr_en.conf = '0;
-          if (tr_e.age != '0) tr_en.age = tr_e.age - AGE_BITS'(1);
-        end else if ((tr_e.trip != '0) && (tr_en.cur > tr_e.trip)) begin
-          // Exceeded learned trip count: reset confidence and trip.
-          tr_en.conf = '0;
-          tr_en.trip = '0;
-          if (tr_e.age != '0) tr_en.age = tr_e.age - AGE_BITS'(1);
-        end
-      end else begin
-        // Opposite direction from tracked body direction.
-        if (tr_e.cur == '0) begin
-          // Consecutive opposite outcome at iter 0: flip tracked body dir.
-          tr_en.dir     = i_train_taken;
-          tr_en.cur     = ITER_BITS'(1);
-          tr_en.conf    = '0;
-          tr_en.trip    = '0;
-          tr_en.body_ok = 1'b1;
-          if (tr_e.age != '0) tr_en.age = tr_e.age - AGE_BITS'(1);
-        end else if (tr_e.cur == IterMax) begin
-          tr_en.conf = '0;
-          tr_en.trip = '0;
-          tr_en.cur  = '0;
-        end else if ((tr_e.trip != '0) && (tr_e.cur == tr_e.trip)) begin
-          // Exact trip match.
-          if (tr_was_ready) begin
-            if (i_train_mispredicted) begin
-              // Ready exit still mispredicted (in-flight lag): disable body
-              // override and back off confidence.
-              tr_en.body_ok = 1'b0;
-              tr_en.conf    = (tr_e.conf >= CONF_BITS'(2)) ? (tr_e.conf - CONF_BITS'(2)) : '0;
-            end else begin
-              tr_en.conf = (tr_e.conf == ConfMax) ? ConfMax : (tr_e.conf + CONF_BITS'(1));
-              tr_en.age  = AgeMax;
-            end
-          end else if (i_train_mispredicted) begin
-            // Build confidence toward override on exits that TAGE mispredicts.
-            tr_en.conf = (tr_e.conf == ConfMax) ? ConfMax : (tr_e.conf + CONF_BITS'(1));
-            tr_en.age  = AgeMax;
-          end
-          tr_en.cur = '0;
-        end else if (tr_e.conf == '0) begin
-          if (i_train_mispredicted) begin
-            tr_en.trip    = tr_e.cur;
-            tr_en.conf    = CONF_BITS'(1);
-            tr_en.body_ok = 1'b1;
-            tr_en.age     = AgeMax;
-          end
-          tr_en.cur = '0;
-        end else begin
-          // Trip count changed while confident/learning: drop confidence.
-          tr_en.trip    = tr_e.cur;
-          tr_en.conf    = '0;
-          tr_en.body_ok = 1'b1;
-          if (tr_e.age != '0) tr_en.age = tr_e.age - AGE_BITS'(1);
-          tr_en.cur = '0;
-        end
-      end
-
-      tr_en.ready = tr_en.valid && (tr_en.conf >= ConfThreshVal) && (tr_en.trip >= MinTripVal);
-      tr_safe_body = tr_en.body_ok && (({1'b0, tr_en.cur} + BodyMarginExt) < {1'b0, tr_en.trip});
-      tr_en.ov_en = tr_en.ready && ((tr_en.cur == tr_en.trip) || tr_safe_body);
-      tr_en.pred_taken = (tr_en.cur == tr_en.trip) ? !tr_en.dir : tr_en.dir;
-      if (tr_hit_way) tr_next1 = tr_en;
-      else tr_next0 = tr_en;
+      // Way zero has priority even if both tags match.
+      if (tr_match[0]) tr_next0 = train_hit(tr_way0, i_train_taken, i_train_mispredicted);
+      else tr_next1 = train_hit(tr_way1, i_train_taken, i_train_mispredicted);
       tr_write_en = i_train_valid;
     end else if (i_train_valid && i_train_mispredicted) begin
       // Miss on misprediction: allocate into invalid or age-0 way, else age down.

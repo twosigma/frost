@@ -45,10 +45,17 @@ set fp_options {
     bf16_rolling {FROST_VECTOR_BF16_ROLLING 1}
 }
 
+set matrix_options {
+    zvvm_state {FROST_VECTOR_ZVVM_STATE 1}
+    zvvm_tile {FROST_VECTOR_ZVVM_TILE 1}
+    zvvm_int {FROST_VECTOR_ZVVM_INT 1}
+    zvvm_bf16 {FROST_VECTOR_ZVVM_BF16 1}
+}
+
 # List the macro definitions that the case's options call for.
 proc option_defines {cfg} {
     set result {}
-    dict for {option macros} $::fp_options {
+    dict for {option macros} [dict merge $::fp_options $::matrix_options] {
         if {![dict exists $cfg $option]} {continue}
         foreach {macro on} $macros {
             lappend result $macro=[expr {[dict get $cfg $option] in $on}]
@@ -89,7 +96,14 @@ proc validate_case_projection {fields approval} {
     # Only a requested option may define one of these macros.
     set options [lsearch -all -inline -regexp [rows defines] {^FROST_(VEC_|DOT_|ZF|VECTOR_)}]
     if {[lsort $options] ne [lsort [option_defines $cfg]]} {error "floating-point options"}
-    if {$h != 6 && [llength $options]} {error "h6 option on other top"}
+    foreach key [dict keys $::fp_options] {
+        if {$h != 6 && [dict exists $cfg $key]} {error "h6 option on other top"}
+    }
+    foreach key [dict keys $::matrix_options] {
+        if {![dict exists $cfg $key]} {continue}
+        set value [dict get $cfg $key]
+        if {$h < 2 || $h > 7 || $value ni {0 1}} {error "unsupported $key"}
+    }
     return $cfg
 }
 

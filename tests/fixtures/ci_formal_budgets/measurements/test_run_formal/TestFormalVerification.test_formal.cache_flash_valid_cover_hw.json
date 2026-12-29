@@ -1,13 +1,19 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[cache_flash_valid_cover_hw]": {
-    "seconds": 13.38,
-    "source": "ci-51040281951",
-    "memory_peak_bytes": 458746676,
-    "memory_source": "ci-50661477473",
+    "seconds": 21.676,
+    "source": "local-response-contracts",
+    "memory_peak_bytes": 575082496,
+    "memory_source": "local-response-contracts",
     "observations": [
       {
         "seconds": 11.78,
         "source": "ci-46807564232"
+      },
+      {
+        "seconds": 13.38,
+        "source": "ci-51040281951",
+        "memory_peak_bytes": 458746676,
+        "memory_source": "ci-50661477473"
       }
     ]
   }

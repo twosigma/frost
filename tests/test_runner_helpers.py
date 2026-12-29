@@ -19,11 +19,12 @@ import importlib.util
 import json
 import os
 import re
+import select
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
-import time
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -48,19 +49,73 @@ def _failed_simulation() -> subprocess.CompletedProcess[str]:
     )
 
 
+@pytest.mark.parametrize("directory", ["tests", "tests/net10g"])
+@pytest.mark.parametrize("from_command_line", [False, True])
+def test_make_passes_test_filter_as_data(
+    tmp_path: Path, directory: str, from_command_line: bool
+) -> None:
+    """The actual results recipe passes regex punctuation to the simulator."""
+    if shutil.which("cocotb-config") is None or shutil.which("verilator") is None:
+        pytest.skip("requires the cocotb Verilator makefiles")
+
+    root = Path(__file__).resolve().parents[1]
+    result = tmp_path / "results.xml"
+    observed = tmp_path / "filter.txt"
+    simulator = tmp_path / "Vtop"
+    simulator.write_text(
+        "#!/usr/bin/env python3\n"
+        "import os\n"
+        "from pathlib import Path\n"
+        f"Path({str(observed)!r}).write_text(os.environ['COCOTB_TEST_FILTER'])\n"
+        f"Path({str(result)!r}).write_text("  # cocotb still checks the result file
+        "'<testsuites><testsuite><testcase name=\"probe\"/></testsuite></testsuites>')\n"
+    )
+    simulator.chmod(0o755)
+
+    test_filter = r"(test_first|test_second) ['x']\$$"
+    env = dict(os.environ)
+    env.pop("COCOTB_TEST_FILTER", None)
+    command = [
+        "make",
+        "-o",
+        str(simulator),
+        "regression",
+        f"SIM_BUILD={tmp_path}",
+        f"COCOTB_RESULTS_FILE={result}",
+    ]
+    if from_command_line:
+        command.append(f"COCOTB_TEST_FILTER={test_filter}")
+    else:
+        env["COCOTB_TEST_FILTER"] = test_filter
+    completed = subprocess.run(
+        command,
+        cwd=root / directory,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+    output = completed.stdout + completed.stderr
+    assert "syntax error" not in output, output
+    assert completed.returncode == 0, output
+    assert observed.read_text() == test_filter
+
+
 @pytest.mark.parametrize("app", ["vec_smoke", "vec_state_test"])
 @pytest.mark.parametrize(
-    ("arguments", "external", "expected"),
+    ("arguments", "external", "expected", "has_matrix"),
     [
-        ((), "", 0),
-        (("-GVECTOR=1",), "", 0),
-        (("-GVECTOR=1", "-GVECTOR_ADVERTISE=1"), "", 1),
-        (("-GVECTOR=1", "-GVECTOR_ADVERTISE=1"), "-GVECTOR_ADVERTISE=0", 0),
-        (("-GVECTOR=1",), "-GVECTOR_ADVERTISE=1", 1),
+        ((), "", 0, False),
+        (("-GVECTOR=1",), "", 0, True),
+        (("-GVECTOR=1", "-GVECTOR_ADVERTISE=1"), "", 1, True),
+        (("-GVECTOR=1", "-GVECTOR_ADVERTISE=1"), "-GVECTOR_ADVERTISE=0", 0, True),
+        (("-GVECTOR=1",), "-GVECTOR_ADVERTISE=1", 1, True),
         (
             ("-GVECTOR=1", "-GVECTOR_ADVERTISE=1"),
             "-GVECTOR=0 -GVECTOR_ADVERTISE=0",
             0,
+            False,
         ),
     ],
 )
@@ -70,6 +125,7 @@ def test_misa_expectation_follows_simulation_parameters(
     arguments: tuple[str, ...],
     external: str,
     expected: int,
+    has_matrix: bool,
 ) -> None:
     """Program builds and debugger checks agree with the final vector parameters."""
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "sw/apps"))
@@ -90,7 +146,14 @@ def test_misa_expectation_follows_simulation_parameters(
     try:
         assert runner.setup_environment()["FROST_EXPECT_MISA_V"] == str(expected)
         assert runner._compile_app()
-        assert observed == [f"-DVEC_VLEN=256 -DVEC_ADVERTISE={expected}"]
+        flags = f"-DVEC_VLEN=256 -DVEC_ADVERTISE={expected}"
+        if has_matrix:
+            # Disabling misa.V advertisement leaves the vector hardware enabled.
+            flags += (
+                " -DFROST_VECTOR_ZVVM_STATE=1 -DFROST_VECTOR_ZVVM_TILE=1"
+                " -DFROST_VECTOR_ZVVM_INT=1 -DFROST_VECTOR_ZVVM_BF16=1"
+            )
+        assert observed == [flags]
         assert os.environ["EXTRA_CFLAGS"] == "-DVEC_VLEN=256"
     finally:
         runner.restore_environment()
@@ -1190,6 +1253,40 @@ def test_irq_latency_rejects_unknown_or_overflowing_parameters(
         runner.restore_environment()
 
 
+@pytest.mark.parametrize(
+    "override, expected",
+    [
+        ("2", 2),
+        ("32'd4", 4),
+        ("8", 8),
+        ("3 -GL1D_STORE_RECORDS=4", 4),
+        ("1", None),
+        ("3", None),
+        ("9", None),
+    ],
+)
+def test_cluster_fixture_store_record_count(
+    monkeypatch: pytest.MonkeyPatch, override: str, expected: int | None
+) -> None:
+    """Require a supported binary store-ring depth at the runner boundary."""
+    monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", f"-GL1D_STORE_RECORDS={override}")
+    runner = test_run_cocotb.CocotbRunner.for_test("coherence_cluster_misses")
+    try:
+        if expected is None:
+            with pytest.raises(ValueError, match="L1D_STORE_RECORDS must be 2, 4 or 8"):
+                runner.setup_environment()
+        else:
+            arguments = runner.setup_environment()["FROST_VERILATOR_EXTRA_ARGS"]
+            records = [
+                arg
+                for arg in arguments.split()
+                if arg.startswith("-GL1D_STORE_RECORDS=")
+            ]
+            assert records[-1] == f"-GL1D_STORE_RECORDS={expected}"
+    finally:
+        runner.restore_environment()
+
+
 def test_irq_latency_replaces_owned_macros_without_losing_quoted_flags(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1389,23 +1486,54 @@ def test_riscv_timeout_keeps_diagnostics(
     assert not any(tmp_path.iterdir())
 
 
-def test_run_in_process_group_kills_grandchildren_on_timeout(tmp_path: Path) -> None:
+def test_run_in_process_group_kills_grandchildren_on_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A timeout kills the command's whole process group, not just its shell."""
     pid_file = tmp_path / "child.pid"
-    with pytest.raises(subprocess.TimeoutExpired):
-        test_run_cocotb.run_in_process_group(
-            ["bash", "-c", f"sleep 60 & echo $! > {pid_file}; wait"],
-            env=os.environ,
-            timeout=1,
+    communicate = subprocess.Popen.communicate
+    child_fd: int | None = None
+
+    def time_out_after_spawn(
+        process: subprocess.Popen[str],
+        input: str | None = None,
+        timeout: float | None = None,
+    ) -> tuple[str, str]:
+        nonlocal child_fd
+        if child_fd is not None:
+            return communicate(process, input, timeout=60)
+        assert timeout == 1
+        assert process.stdout is not None
+        assert select.select([process.stdout], [], [], 60)[0], "no child PID"
+        assert process.stdout.readline() == "ready\n"
+        child_fd = os.pidfd_open(int(pid_file.read_text()))
+        raise subprocess.TimeoutExpired(process.args, timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", time_out_after_spawn)
+    try:
+        with pytest.raises(subprocess.TimeoutExpired) as expired:
+            test_run_cocotb.run_in_process_group(
+                [
+                    "bash",
+                    "-c",
+                    "sleep 120 </dev/null >/dev/null 2>&1 & "
+                    'echo "$!" > "$1"; echo ready; wait',
+                    "launcher",
+                    str(pid_file),
+                ],
+                env=os.environ,
+                timeout=1,
+            )
+        assert expired.value.timeout == 1
+        assert child_fd is not None
+        assert select.select([child_fd], [], [], 30)[0], (
+            "grandchild survived the timeout"
         )
-    child = int(pid_file.read_text())
-    for _ in range(50):
-        try:
-            os.kill(child, 0)
-        except ProcessLookupError:
-            return
-        time.sleep(0.1)
-    pytest.fail(f"grandchild {child} survived the timeout")
+    finally:
+        if child_fd is not None:
+            with contextlib.suppress(ProcessLookupError):
+                signal.pidfd_send_signal(child_fd, signal.SIGKILL)
+            os.close(child_fd)
 
 
 @pytest.mark.parametrize(

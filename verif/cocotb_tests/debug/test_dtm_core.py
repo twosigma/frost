@@ -132,6 +132,10 @@ class Bscan:
         dut.i_tdi.value = tdi
         dut.i_tlr.value = int(tlr)
         await Timer(TCK_HALF_NS, unit="ns")
+        if dmi and update:
+            # Every DMI update here follows a capture. A busy capture sets
+            # sticky status, and an idle one cannot start a request by itself.
+            assert not (int(dut.new_request.value) and int(dut.busy.value))
         tdo = int(dut.o_tdo_dmi.value if dmi else dut.o_tdo_dtmcs.value)
         dut.i_tck.value = 1
         await Timer(TCK_HALF_NS, unit="ns")
@@ -213,13 +217,13 @@ async def _wait_answered(jtag: Bscan, model: DebugModuleModel, count: int) -> No
 @cocotb.test()
 @cocotb.parametrize(before=("failed", "busy"))
 async def test_first_capture_after_power_on(dut: Any, before: str) -> None:
-    """The first dmi scan after power-on reset captures op 0 and requests nothing.
+    """The first DMI scan after power-on reset captures all zeros and requests nothing.
 
     Keep this test first in the file: its first scan then sees the power-up
     state, which a random start randomizes. The second reset interrupts a
-    sticky failure or a request in flight. The captured address and data are
-    logged but not checked: §6.1.5 lists zero for both, but dtm_core leaves
-    them unspecified until a request completes.
+    sticky failure or a request in flight. Capture precedes the first
+    Update-DR. The unspecified payload after a NOP in §6.1.5 applies
+    only to a subsequent capture.
     """
     jtag, model = await _setup(dut)
 
@@ -235,8 +239,9 @@ async def test_first_capture_after_power_on(dut: Any, before: str) -> None:
             captured >> 34,
             (captured >> 2) & 0xFFFF_FFFF,
         )
-        assert captured & 3 == STATUS_OK
-        assert _dmistat(await jtag.dtmcs()) == 0
+        assert captured == 0, f"{when}: first DMI capture {captured:#x}"
+        # Version 1, seven address bits, idle hint 3, no sticky error.
+        assert await jtag.dtmcs() == 0x3071
         assert len(model.requests) == count, "a nop scan reached the module"
 
     await first_scan("power-on")
@@ -283,6 +288,52 @@ async def test_read_write_roundtrip(dut: Any) -> None:
     assert await jtag.result() == (STATUS_OK, 0x1234_5678)
     assert model.requests == [(OP_WRITE, 0x04, 0x1234_5678), (OP_READ, 0x04, 0)]
 
+    # A successful read returns all seven address bits as well as data.
+    model.regs[0x69] = 0x89AB_CDEF
+    await jtag.dmi(OP_READ, 0x69)
+    await _wait_answered(jtag, model, 3)
+    captured = await jtag.capture_shift(OP_NOP, DMI_WIDTH, dmi=True)
+    await jtag.update(dmi=True)
+    assert captured == (0x69 << 34) | (0x89AB_CDEF << 2) | STATUS_OK
+
+
+async def _check_hardreset_capture(jtag: Bscan) -> None:
+    """Check all three fields before the first NOP update."""
+    raw = await jtag.capture_shift(OP_NOP, DMI_WIDTH, dmi=True)
+    await jtag.update(dmi=True)
+    assert raw == 0, f"first capture after hard reset {raw:#x}"
+
+
+@cocotb.test()
+@cocotb.parametrize(reset=("soft", "soft_in_flight", "hard"))
+async def test_dmi_result_across_reset(dut: Any, reset: str) -> None:
+    """Dmireset preserves a read result. A hard reset restores the DMI register."""
+    jtag, model = await _setup(dut)
+    model.regs[0x69] = 0x89AB_CDEF
+    model.regs[0x56] = 0xC0DE_5678
+    hard = reset == "hard"
+    if reset == "soft_in_flight":
+        model.latency = 600
+    await jtag.dmi(OP_READ, 0x69)
+    if reset != "soft_in_flight":
+        await _wait_answered(jtag, model, 1)
+    # No DMI scan between the read and the reset. The next capture
+    # precedes the update starting a second, distinct access.
+    await jtag.dtmcs(DTMCS_DMIHARDRESET if hard else DTMCS_DMIRESET)
+    if reset == "soft_in_flight":
+        assert int(dut.busy.value) and not model.cancelled
+        await _wait_answered(jtag, model, 1)
+        model.latency = 2
+    raw = await jtag.capture_shift((0x56 << 34) | OP_READ, DMI_WIDTH, dmi=True)
+    await jtag.update(dmi=True)
+    expected = 0 if hard else (0x69 << 34) | (0x89AB_CDEF << 2)
+    assert raw == expected, f"first capture {raw:#x}, expected {expected:#x}"
+    await _wait_answered(jtag, model, 2)
+    raw = await jtag.capture_shift(OP_NOP, DMI_WIDTH, dmi=True)
+    await jtag.update(dmi=True)
+    assert raw == (0x56 << 34) | (0xC0DE_5678 << 2)
+    assert model.requests == [(OP_READ, 0x69, 0), (OP_READ, 0x56, 0)]
+
 
 @cocotb.test()
 async def test_hardreset_abandons_request_in_flight(dut: Any) -> None:
@@ -309,10 +360,7 @@ async def test_hardreset_abandons_request_in_flight(dut: Any) -> None:
         f"the abandoned request was issued again: {model.requests[requests_before:]}"
     )
     assert model.regs[0x06] == 0x2222_2222
-    status, data = await jtag.dmi(OP_NOP)
-    assert status == STATUS_OK and data == 0x1111_1111, (
-        f"the abandoned response was kept: status {status} data {data:#x}"
-    )
+    await _check_hardreset_capture(jtag)
 
     model.latency = 2
     await jtag.dmi(OP_READ, 0x06)
@@ -331,6 +379,12 @@ async def test_hardreset_while_core_held(dut: Any) -> None:
         assert status == STATUS_OK and int(dut.busy.value)
         await jtag.dtmcs(DTMCS_DMIHARDRESET)
         assert not int(dut.busy.value)
+        await _check_hardreset_capture(jtag)
+        # The old request cannot be acknowledged yet. Its launch
+        # registers must stay stable even though the DMI register reset.
+        assert int(dut.o_dmi_req_addr.value) == 0x04
+        assert int(dut.o_dmi_req_data.value) == 0xDEAD_BEEF
+        assert int(dut.o_dmi_req_op.value) == OP_WRITE
     status, _ = await jtag.dmi(OP_WRITE, 0x06, 0xABCD_1234)
     assert status == STATUS_OK and int(dut.busy.value)
     assert not model.requests
@@ -369,8 +423,7 @@ async def test_hardreset_on_the_response_edge(dut: Any) -> None:
     assert int(dut.busy.value) == 0, "dmihardreset left the DTM busy"
     await jtag.idle(4)
     assert len(model.requests) == requests_before + 1
-    status, data = await jtag.dmi(OP_NOP)
-    assert status == STATUS_OK and data != 0xDEAD_BEEF
+    await _check_hardreset_capture(jtag)
 
     model.latency = 2
     await jtag.dmi(OP_READ, 0x07)
@@ -413,6 +466,27 @@ async def test_dmistat_reports_the_sticky_status(dut: Any) -> None:
     await jtag.dmi(OP_READ, 0x04)
     assert await jtag.result() == (STATUS_OK, 0)
     await RisingEdge(dut.i_clk)
+
+
+@cocotb.test()
+async def test_tap_reset_clears_busy_without_abandoning_read(dut: Any) -> None:
+    """Reset sticky busy during an outstanding read and collect its one response."""
+    jtag, model = await _setup(dut)
+    model.latency = 1200
+    model.regs[0x04] = 0x1234_5678
+    await jtag.dmi(OP_READ, 0x04)
+    # Capture sees busy. Even a write shifted into this scan must be ignored.
+    status, _ = await jtag.dmi(OP_WRITE, 0x04, 0xBAD0_1234)
+    assert status == STATUS_BUSY
+    # An idle edge with DTMCS selected must preserve sticky busy.
+    await jtag.edge(dtmcs=True)
+    assert _dmistat(await jtag.dtmcs()) == STATUS_BUSY
+    await jtag.edge(tlr=True)
+    assert _dmistat(await jtag.dtmcs()) == STATUS_OK
+    assert int(dut.busy.value), "TAP reset abandoned the pending read"
+    await _wait_answered(jtag, model, 1)
+    assert await jtag.dmi(OP_NOP) == (STATUS_OK, 0x1234_5678)
+    assert model.requests == [(OP_READ, 0x04, 0)]
 
 
 @cocotb.test()

@@ -43,6 +43,9 @@ as well as during them.
 With both responses accepted immediately, `continuous_writes_allow_pending_read`
 checks that one write wins, the waiting read is accepted on cycle 6, and
 all 1,024 writes complete.
+The `soc_axil` bench and its asynchronous variants check that only aligned
+word reads can claim an APLIC interrupt and only aligned word writes with
+the matching local byte strobes can change its configuration.
 The `soc_axil` bench drives the CPU-facing SoC AXI port to check both
 register banks, ignored partial wide stores, error responses, CPU
 backpressure, subsystem reset during reads and writes, and instruction-mirror
@@ -52,7 +55,10 @@ Mode. The bench also checks the no-reset case and runs both cases with an
 asynchronous CPU clock in `soc_axil_async_7000`. A common-clock case changes
 Debug Mode in both directions while AWVALID is stalled. The mode on the
 first AWVALID cycle determines whether the store pushes a mirror and
-updates the instruction copy. Its common-clock
+updates the instruction copy. On common and independent clocks, the
+bench writes every bit of the 32-bit MSIP word through each alias. It
+checks that the other alias returns only bit 0 and that the same bit
+reaches the hart. Its common-clock
 `timer_alias_atomic_rollover` case holds R and B over low-word carries,
 compares loads with the value at read capture, counts timer write pulses
 and checks half writes at carry and a high/low/high retry. Both `soc_axil` and
@@ -60,6 +66,9 @@ and checks half writes at carry and a high/low/high retry. Both `soc_axil` and
 `soc_axil_no_cached_tier` also builds the hang report
 (`ENABLE_HANG_TRIAGE=1`), and `core_reset_triage_report` resets the core on
 each edge of its first bytes and checks which bytes reach the UART. The
+standalone `hang_triage` test checks every byte of two reports with UART
+stalls, including the saved timer and PC fields, the live histogram and
+the delay before a second snapshot. The
 `axi_register_slice` and `axil_register_slice` benches check full-rate
 streaming, stalls and reset clearing across all five channels, and
 `soc_ext_plugins` and `soc_ext_axil_bram` exercise `EXT_DMA_PORTS`,
@@ -67,8 +76,15 @@ streaming, stalls and reset clearing across all five channels, and
 address handshakes before reset, one OKAY response with all eight bytes zero,
 and a successful readback after reset.
 
+`soc_vcu118` checks both NIC windows, flash transfers and executable SRAM.
+It drives all five interrupt sources through the SoC, including each input
+to shared source 2 and a stalled DDR error. It checks direct claims in the
+supervisor APLIC, switches to MSI with the same five active levels, and
+checks identities, order and selective rearming.
+
 `soc_axil` and its asynchronous variants check byte and halfword timer
-stores across the CLINT and native aliases, tick and compare timing, and
+stores across the CLINT and native aliases, tick and compare timing,
+atomic 64-bit `o_cpu_mtime` snapshots and sign-boundary MTIP updates, and
 narrow stores to the local, memory-error, DMA and NIC registers. The
 common-clock rollover case also clocks the debug writer through reset so
 earlier mirror completions cannot leak into the timer test.
@@ -124,11 +140,15 @@ of MTIP relative to an armed STI and a head ECALL. When MTIP first rises
 on the STI take edge, the test keeps STIP asserted with SIE clear. It
 checks the two commit holds and MTI entry at the S handler PC four
 cycles after STI. The vectored-entry test checks both targets for every
-cause, including a carry out of the low four word-address bits.
+cause, including a carry out of the low four word-address bits. A data-fault
+boundary test arbitrates sampled interrupts against held exceptions across
+store drain, checking pointer-masking sign/zero extension and trap return.
 
 The `mops` bench executes every Zimop and Zcmop variant in M, S and U modes,
 checks dependent consumers and unchanged register, CSR and memory state, and
 checks the original compressed encoding in `mtval` for reserved neighbors.
+It also runs uncontended LR.D/SC.D retry loops with each native and
+compressed NTL hint immediately before the SC, alongside NOP controls.
 The decompressor bench compares all 65,536 inputs with a specification oracle
 and the Python predecode mirror.
 
@@ -137,6 +157,11 @@ in M, S and U, every WARL bit, reset, all write forms, independent SE gates,
 AIA selector permissions, absent H/high halves and denied-write effects.
 Run it with `./scripts/frost.py cocotb ssstateen_test`. CI includes it in
 the Interrupts shard for both memory tiers and in the DDR toggle partition.
+
+`cpu_top_writethrough` also checks the registered branch pairing rule.
+`link_and_fallthrough_pair_shadow` puts a conditional fall-through
+between linking jumps. It checks the exact retired PCs across the two
+redirects while dispatch checks the queue decision against both packets.
 
 The `cpu_top_writethrough` interrupt suite checks SSI after an older store
 drains, retained SEI and newly eligible STI at SRET or SIE enable, MSI ahead
@@ -201,10 +226,11 @@ To select the added cases in the existing fixtures, use
 | Key | Boundary and required observations |
 | --- | --- |
 | `debug_slice_writer` | Mixed writes and mirrors across FIFO and counter wrap with random loader occupancy. Compare every physical write and check `o_all_done` on every core edge after two programming edges and two return samples. The independent 4 ns and 10.6 ns clocks exercise digital edge order only. Hardware still requires phase-related clocks for the binary `dc_fifo` pointers. |
-| `dma_test_engine_axi` | Program copies over AXI4-Lite. Score every strobe and selected byte on full-line transfers and four-beat bursts with AW or W leading. Poison unused read lanes and rotate through all WRAP starts. Check CTRL, IRQ, completed lines, ACK and absence of later requests on errors at each R position, a data B or the status B. |
-| `uart_rx_backpressure` | At 16 clocks per bit, vary start phase and bit duration by ±1.75%. Check valid at the synchronized stop midpoint, false starts, bad stops and retention through a second frame. |
+| `dma_test_engine_axi` | Program copies and fills over AXI4-Lite. Change the fill registers during a stall and check masked endpoints, pattern wrap and status on the final data line. Score every strobe and selected byte on full-line transfers and four-beat bursts with AW or W leading. Poison unused read lanes and rotate through all WRAP starts. Check CTRL, IRQ, completed lines, ACK and absence of later requests on errors at each R position, a data B or the status B. |
+| `uart_rx_backpressure` | At 16 clocks per bit, vary start phase and bit duration by ±1.75%. Check valid at the synchronized stop midpoint, false starts, bad stops and retention through a second frame. Move ready and clear across normal and BREAK publication and reset during a stalled frame. |
+| `dc_fifo` | Use the UART transmit FIFO's write-side clear snapshot at a reduced depth of 128. Clear a stalled output at every phase of the divided clock, discard any concurrent write and drain the following bytes in order. |
 | `uart_tx_min`, `uart_tx` | Decode 8N1 on the pin at one and 699 clocks per bit. Check every cycle from acceptance through the extra mark clock at the end of stop, continuous offers, ready and a reset in a low data bit. |
-| `jtag_tap` | Traverse both TMS choices in all 16 states. Check five-high reset, instruction capture and installation, all 32 opcodes, bypass latency, TDO after every falling edge in every state, pause and exactly one DR update per data scan. The TAP has no TDO output enable, so a pad on a shared scan chain must add one. |
+| `jtag_tap` | Traverse both TMS choices in all 16 states. Check five-high reset, TRST during a DMI scan with TCK stopped, instruction capture and installation, all 32 opcodes, bypass latency, TDO after every falling edge in every state, pause and exactly one DR update per data scan. The TAP has no TDO output enable, so a pad on a shared scan chain must add one. |
 | `imsic_decode`, `imsic_decode_limits` | Compare the registered hart, level and identity before and after each edge. Sweep both byte orders and every 64-ID boundary on three harts with 191 IDs and four harts with 2047 IDs. Reject unimplemented pages, registers and out-of-range identities. |
 
 The IMSIC decoder accepts qualified word writes. Its low two address bits
@@ -270,6 +296,9 @@ control checks the same retirement boundary.
 
 ## Fast checks
 
+[test_smp_order.py](test_smp_order.py) checks RVWMO litmus outcomes and
+memory-order traces using the [SMP litmus guide](../verif/smp/litmus/README.md).
+
 The "RVA23 privilege properties" CI selection runs `rva23_priv_test`,
 `rva23_vm_test`, the [userspace programs](#rva23u64-userspace-execution),
 [`parcel_publish_16_32`](#rva23s64-system-publication),
@@ -285,8 +314,8 @@ Ssu64xl and Sscounterenw. The translation cases cover Ssccptr, Svade,
 Sstvala and Svinval ordering, using cached DDR page tables in both tiers.
 
 The measured privilege and translation matrix covers the first two programs.
-The manual `x3-vm-ddr` shard runs two additional X3 tests with a 1 GiB
-DDR model. Both select DDR automatically. Run them separately with
+The manual `x3-vm-ddr` shard runs two additional X3 tests with a 64 KiB
+L1I and a 1 GiB DDR model. Both select DDR automatically. Run them separately with
 `./scripts/frost.py cocotb vm_retry_test` and
 `./scripts/frost.py cocotb rv64ssvnapot_ddr`. A UART completion marker
 triggers an independent [low RAM signature check](../verif/cocotb_tests/vm_signature.py).
@@ -310,17 +339,22 @@ configuration is consistent.
 
 ```bash
 ./scripts/frost.py doctor   # read-only check of Docker, the image, submodules, and file ownership
-./scripts/frost.py check    # CI's Lint and Fast Python Tests jobs
+./scripts/frost.py check    # Local lint and fast Python checks
 ```
 
-`check` reports both jobs; `--fail-fast` stops after the first failure. The
+`check` normally reports both checks. `--fail-fast` stops after the first failure. The
 lint hooks can modify files, so review the working tree afterward. The
 whitespace fixers skip the board UART captures in `tests/fixtures/*.log`,
-which must keep their exact bytes. To run only the fast Python tests:
+which must keep their exact bytes. Run just the fast Python tests with CI's
+four worker slots.
 
 ```bash
-./scripts/frost.py run pytest tests -m "not cocotb and not synthesis and not formal and not slow" -v
+./scripts/frost.py run python3 tests/ci_fast_python.py --workers 4 -- \
+    pytest tests fpga/ooc/tests -m "not cocotb and not synthesis and not formal and not slow" -v
 ```
+
+The runner accounts for each collected test. Fixtures that launch independent
+subprocesses use the worker slots allocated to their test file or shard.
 
 `test_combinational_reset.py` reads the synthesized view of `hw/rtl` and fails
 on a reset term outside an `always_ff` block that
@@ -426,9 +460,11 @@ FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb rva23_u_exec
 The `bindings` table under `rva23_u_edge` in
 [`rva23_non_h_tests.json`](../verif/targets/rva23_non_h_tests.json) maps each
 family to direct sites, named companions and their required observations.
-Collect each on its own route. The BRAM vector profile requires VLEN 256,
-1 GiB of backing, 16 results and 12 illegal groups. For IRQs either run the
-full sweep or keep both masks `0x038` and `0x1c7`. SM denials leave Zvksg
+Collect each on its own route. The BRAM vector profile checks the X3's
+advertised VLEN 256, including the exact `vlenb` and VLMAX at each element
+width. The profile uses 1 GiB of backing and requires 16 results and 12
+illegal groups. For IRQs either run the full sweep or keep both masks
+`0x038` and `0x1c7`. SM denials leave Zvksg
 partial. Timing and broad vector crosses still require separate evidence.
 
 `rva23_u_edge` compares the first trap and both closers for each phase.
@@ -448,6 +484,8 @@ S traps and 52 final M entries. The split LW at B+29 uses the same high-bit
 word as the aligned control. The checker verifies all 64 result bits,
 all 18 selected AMO words, bounded LR/SC success, cache controls, both
 DMA transfers at the SoC edge and both RX executions through one alias.
+The `cpu_top` companions `rva23_cached_memory`, `rva23_parcel_edges`,
+`rva23_atomic_edges` and `rva23_walk_edges` select the X3's 64 KiB L1I.
 The separate `rva23_cached_memory` selection requires seven passing DDR
 cases, including both byte-interference checks. Those cases supply
 external cache, DMA, refill and reservation observations.
@@ -476,8 +514,8 @@ broad publication, progress and complete profile qualification open.
 
 #### Linux payloads and discovery
 
-The optional build writes a static rv64gc launcher, eight payloads, their
-objects and audits, a missing-interpreter control and `build.json` into
+The optional build writes a static `rv64gc_zicntr` launcher, eight payloads,
+their objects and audits, a missing-interpreter control and `build.json` into
 an empty directory. The default Linux package and discovery programs
 do not link these probes. Use a mounted output directory to keep the files.
 
@@ -514,7 +552,9 @@ files copied over it.
 The pinned kernel's default user-access policy denies direct `rdcycle` and
 `rdinstret` reads, direct `hpmcounter3` reads and `cbo.inval`. The `Zicntr`,
 `Zihpm` and `Zicbom` rows therefore have to raise `SIGILL` at that instruction
-with memory untouched; the `Zicbom` row runs `cbo.clean` and `cbo.flush` first.
+with memory untouched. The `Zicntr` row reads `time` before the marked
+`rdcycle` instruction so a fault on the allowed read has a different address.
+The `Zicbom` row runs `cbo.clean` and `cbo.flush` first.
 The reported fault address has to be the instruction's offset from where the
 binary's file offset 0 is mapped.
 The report marks those requirements denied, and the bare-metal suite runs the
@@ -623,7 +663,9 @@ Two benches stay outside ordinary CI and each runs one named test:
   doorbell order. The default selection is bounded.
   `FROST_RVA23_EDGES_FULL=1` selects 38 pages with 988 parcel races and 50
   blocks with 800 block operations. Races in which the writer missed the fetch
-  window are binned and reported separately.
+  window are binned and reported separately. The fast tests compare each
+  selection with the expected page and block sets, every parcel and block
+  operation at each offset, and both doorbell directions at both ends.
 - `./scripts/frost.py cocotb rva23_alias_device` runs one S-mode program on
   `platform_top` with external DDR. A dirty cached store followed by an NC
   alias read of the same line must return the stored doubleword. Two cold alias
@@ -697,6 +739,8 @@ when the log is parsed. CI uses only slice 0. Slices 1 to 3 are manual runs on t
 DDR tier that need their own images and are not budgeted in CI. The trailer poison
 check runs when the first probe instruction retires at either alias, so slices 1
 and 2, which run no user-mode probe, are checked like the others.
+The DMA progress and parcel publication host tests check the expectations
+and both linked layouts for the selected slice.
 
 - Slice 1 repeats the handoff with the engine in burst mode, and with
   single-beat transfers and a relaxed `LW` poll followed by `FENCE R,R` (4 trials).
@@ -968,7 +1012,9 @@ inside FROST's pinned Yosys, without nested Docker. The dedicated CI job and
 manual hook use the same checker. The CI job reuses the shared FROST image
 and skips unrelated submodule initialization. A missing Yosys or `read_slang`, a source
 error, or any nonzero frontend exit fails the check; there are no tolerated
-source errors. Run it directly or through the manual hook:
+source errors. Each frontend invocation has a ten-minute watchdog, and a
+source projection has a two-minute watchdog. Run the checker directly or
+through the manual hook:
 
 ```bash
 ./scripts/frost.py run python3 tests/slang_frontend.py
@@ -998,7 +1044,8 @@ while the import omits initial state and image-loading work.
 The X3 and opt-in VCU118 `frost` views both enable the vector unit
 (`VECTOR=1`, `VLEN=256`) and advertise `misa.V` (`VECTOR_ADVERTISE=1`).
 Both use Xilinx primitives, the external DDR port, BSCAN debug, and hardware
-support for misaligned accesses. The VCU118 view adds a 32 KiB L1I, a 4 MiB
+support for misaligned accesses. The X3 view selects a 64 KiB L1I.
+The VCU118 view selects a 32 KiB L1I, a 4 MiB
 L2, a 2 GiB DDR aperture, and 1 Gb/s Ethernet. Simulation cases cover VLEN
 128, 256, and 512. All these cases elaborate the vector engine with the same
 declaration rules as the default tops. They check FROST's RTL without
@@ -1017,6 +1064,7 @@ tops and 24 independent module roots, including the load queue and L1D.
 Formal views are extracted from top-level `formal/*.sby` files. Task tags, independent read
 commands and their `FORMAL`/`SYNTHESIS` defaults, persistent defines, include
 paths, and final-top parameter overrides are preserved and deduplicated.
+Tasks that stage the same files share the resolved path map.
 Secondary-module parameter rewrites, renames, cutpoints, and solver commands
 are outside this check. Child types deliberately deleted by a proof get
 typed interfaces from their actual module headers; other unknown modules
@@ -1045,15 +1093,31 @@ execution; it does not use standalone `slang --lint-only`.
 
 ### `test_run_cocotb.py`
 
+Both dispatch targets run in Unit Tests F.
+`./scripts/frost.py cocotb dispatch` takes INT operand values from the RAT
+lookup. `./scripts/frost.py cocotb dispatch_raw_int_rf` sets
+`RAW_INT_RF_VALUES=1`, as the processor does, and takes them from the bypassed
+integer register file.
+
+The bench drives distinct values on the lookup and register file inputs to
+check the four INT read ports, x0 masking and slot-2 read-after-write
+dependencies. Both slots check the FP station's integer source with `fmv.d.x`.
+Slot 2 checks the operand multiplexer while FP compute issue is held for slot 1.
+The bench checks both forms of a move paired with a load, including
+an older renamed source and a move onto itself. A seeded run varies register
+addresses, producers and station routing across 128 bundles per mode. The
+log counts the directed and random port checks, including split packet
+readiness and registered repair requests.
+
 Run the scalar floating-point checks with `./scripts/frost.py cocotb <target>`.
 
 | Target | Checks |
 | --- | --- |
-| [`fp_engine_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | Result bits and flags at half, single and double precision against Berkeley SoftFloat, including boxed neighbors of exact cancellation, each upper bit of a half box, half ties on both sides of the normal boundary, RV32/RV64 clipping and multiply and divide rounding boundaries. A separate case measures engine latency against per-operation limits, including seven cycles for normal H-to-S, H-to-D and S-to-D conversions. |
-| [`fp_div_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | The same SoftFloat comparisons and kill checks with scalar FDIV and FSQRT routed to the unified radix-16/radix-4 `fp_div_unit`. |
+| [`fp_engine_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | Result bits and flags at half, single and double precision against Berkeley SoftFloat, including boxed neighbors of exact cancellation, each upper bit of a half box, half ties on both sides of the normal boundary, RV32/RV64 clipping and multiply and divide rounding boundaries. Later exact digits cover subnormal midpoint quotients, exact binary squares and their neighbors. A separate case measures engine latency against per-operation limits and requires exactly three cycles for normal H-to-S, H-to-D and S-to-D conversions. |
+| [`fp_div_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | The same SoftFloat comparisons and kill checks with scalar FDIV and FSQRT routed to the unified radix-16/radix-8 `fp_div_unit`, including root digit transitions, the early return cycle for exact roots and quotients at later digits, and cancellation during subnormal normalization. |
 | [`fp_fma_pipe_equiv`](../verif/cocotb_tests/ex_stage/test_fp_fma_pipe.py) | Half-, single- and double-precision adds, subtracts, multiplies and fused operations streamed through the pipeline. The bench checks result bits, flags and seven-cycle slot order across a bubble and a reset with two operations in flight. |
 | [`fp_shim`](../verif/cocotb_tests/tomasulo/fu_shims/test_fp_shim.py) | Fast-path latency, issue after completion, result tags, flush handling and the format each unit takes from the instruction bits. |
-| [`fplat_probe`](../sw/apps/fplat_probe) | Dependent chains, independent streams and pointer walks check results, retired instructions and minimum cycles in the full processor. The registered build bounds dependent and independent add, multiply and FMA, dependent divide at both precisions, and double-precision load-to-use. |
+| [`fplat_probe`](../sw/apps/fplat_probe) | Dependent chains (including H/S/D square root), independent streams and pointer walks check results, retired instructions and minimum cycles in the full processor. The registered build bounds dependent and independent add, multiply and FMA, dependent fast-pipe sign-injection and min/max, dependent divide at both precisions, and double-precision load-to-use. |
 
 Both FP equivalence targets exercise kill and reset and change the live opcode, rounding mode and
 operands after launch. They check one completion from the selected unit
@@ -1084,8 +1148,10 @@ The lane and standalone FMA checks also reject copies of a return with
 a corrupted result bit or inexact flag. The overlap checks track NV,
 UF+NX and OF+NX for each instruction separately. Only complete unmasked
 FP32/64 operations can forward. The masked dependency must wait for
-writeback. A reset cancels both pending owners and the bench checks 24
-quiet clocks. At VLEN 128 the two FP64 lanes share a single beat.
+writeback. A reset cancels each pending owner and the bench checks
+24 quiet clocks. The producer retires as the consumer launches its last
+forwarded beat. At VLEN 128 the two FP64 lanes share a single beat, so
+even a reset after the first launch cancels only the consumer.
 
 `vec_operand_widths` checks EEW=1 mask-source aliases, vector versus scalar
 source fields and the old destination read by widening multiply-accumulate,
@@ -1125,26 +1191,31 @@ show a drain in progress from the cycle the vector unit commits to the store
 until its descriptor is admitted, and the drain must finish before that commit.
 
 `./scripts/frost.py cocotb x3_wave1_combo` runs three cases at VLEN 256
-with coherent cached memory and 64-byte L2 lines. The first checks the
+with a 64 KiB L1I, coherent cached memory and 64-byte L2 lines. The first checks the
 data in every vector lane across a page boundary, then exercises prefetch
 aging and rearming. The second streams up to the last DDR line and checks
 accepted AXI reads and responses. The third checks that coherent DMA,
 scalar doubleword and byte stores, loads of other lines, and cache block
 maintenance preserve the expected data while L2 prefetch and L1D write
-overlap are active. DMA keeps writing until the program reaches its flag
-poll, which comes after every store.
+overlap are active. DMA repeats its writes until the first read of the flag
+retires. A fence orders the racing scalar stores before that poll. The vector
+copies follow the poll.
 
 | Peripheral test | What it checks |
 | --- | --- |
 | `uart_echo` | Interactive echo, then fresh boots for a valid 8N1 byte and a 10.25-bit low. The bench checks the synchronized start and stop samples, one FIFO transfer, LSR, IIR, RBR and one APLIC source 1 interrupt per trial. The valid frame delivers `0xa5` with no errors. The break delivers one zero with FE and BI and no extra byte on release. |
-| `uart_mmio_repro` | Directed BRAM SoC checks for empty RX reads, 16550 FIFO clears and break interrupt priority. Under a held break, both a native `UART_RX_DATA` pop and a 16550 FCR RX clear reset the break acknowledgement. The queue stays empty while RX remains low, and a fresh break reports line status after mark. |
+| `uart_mmio_repro` | Directed BRAM SoC checks for empty RX reads, 16550 FIFO clears, DLAB divisor-latch accesses, and line-status/RX/THRE interrupt priority. Under a held break, both a native `UART_RX_DATA` pop and a 16550 FCR RX clear reset the break acknowledgement. The queue stays empty while RX remains low, and a fresh break reports line status after mark. |
 | `dma_errors` | Read, data-write and status-write errors, interrupt lifetime on accepted and rejected restarts with an ACK control, and two-line copies with disjoint and overlapping buffers. The responder makes writes visible on completion. |
-| `dma_torture` | Cached DDR copies, CPU coherence, atomics, completion interrupts, abort and reuse. The bench samples raw APLIC source 3 across two starts without ACK and checks write completion before the second source read in both overlap directions and a disjoint copy. |
+| `dma_torture` | Cached DDR copies, CPU coherence, atomics, completion interrupts, abort and reuse. The app checks byte-granular fill masks and guard bytes in both beat modes, local loads during a store miss, and alternating stores interleaved with cache replacement and DMA writes. The bench samples raw APLIC source 3 across two starts without ACK and checks write completion before the second source read in both overlap directions and a disjoint copy. |
 
 [`directed_traps`](../verif/cocotb_tests/test_directed_traps.py) checks
 ECALL, EBREAK and illegal instructions against an addressed program in
-`cpu_tb`. Each handler reads the saved PC, cause and trap value, advances
-`mepc` by four and returns to a unique marker. The timer sweeps sample
+`cpu_tb`. In the return tests each handler reads the saved PC, cause and
+trap value, advances `mepc` by four and returns to a unique marker.
+A separate FP program checks all five accrued flags across two pairs of
+retirements, including a comparison targeting x0. Its handler checks that
+only the older divide raised flags, clears them and checks a new inexact
+result. The timer sweeps sample
 both retirement ports on every clock. They repeat the ALU and load streams
 with a serializing `mscratch` read to force stalled fetches and require MTIP
 injection during backpressure. The next
@@ -1172,6 +1243,13 @@ checks the saved cause, return PC and vectored target. STIP wins with STIE
 set and LCOFI wins with STIE clear. A `stimecmp` read, an STCE change and
 an `mscratch` write each keep the single-cycle interrupt refresh.
 
+`test_irq_aliases_before_mret` uses 96 seeded instruction sequences in
+`directed_traps`. While M interrupts are globally masked, the hart sets
+pending and enable bits, edits their S aliases and reads both TOPI CSRs.
+An independent model checks the readbacks, the first interrupt taken on
+return to U, the saved PC, status and cause, and the direct or vectored
+target. The test holds interrupt levels stable across MRET.
+
 It also checks that a one-cycle MTIP wakes a WFI while a younger taken BEQ
 recovers. That case zeroes the BEQ's bimodal counter and the TAGE tables
 after reset, so the BEQ predicts not taken even under random-start table
@@ -1189,7 +1267,7 @@ The [demo tests](test_demo_show.py) send host-rendered frames and damaged
 streams to both receivers. The presenter applies the same checks to a pipe,
 a live display and a terminal too narrow to draw. Its closing table requires
 final statistics with measured cycles and retired instructions for both
-rendering and CoreMark's timed loop. The loop cycles must equal CoreMark's ticks.
+rendering and the CoreMark® timed loop. The loop cycles must equal CoreMark's ticks.
 The same module follows `hw/rtl/frost.f` and its nested filelists to check that
 inputs outside `hw/rtl/` enter the Docker context and reach their build paths.
 
@@ -1209,10 +1287,9 @@ the delayed ROB in-flight indication, architectural reload, full flushes
 and checkpoint restore. `vec_vtype_handoff_test_v128/v256/v512` execute a
 register-form `vsetvl` immediately followed by `vadd.vv` from the reset
 `vill` state and check that no spurious trap occurs. With the vector unit,
-a simulation check in `cpu_ooo` compares the tracked `vtype` at the
-allocation of every vector arithmetic and vector-to-scalar instruction with
-the CSR file's `vtype` when it retires, so every vector program checks the
-tracker.
+a simulation check in `cpu_ooo` compares the tracked nine-bit geometry at
+allocation with the CSR geometry at retirement. Configuration and CSR
+tests check the architectural upper bits separately.
 
 `vec_vstart_reload_test_v128/v256/v512` check that register/immediate
 configuration and a CSR write of nonzero vstart, followed by a vector load
@@ -1253,22 +1330,16 @@ against the architectural reference.
 `vec_mem_reserved_forms_test_v128/v256/v512` exhaustively enumerate the 8,192
 unit-stride-class (`mop = 00`) vector load and store encodings across both
 opcodes, all 32 `lumop`/`sumop` values, all 8 `nf` values, both `mew` values,
-all four vector widths and both `vm` values against the specification's table
-of 214 defined combinations (checking fault PC, illegal-instruction cause and `mtval` for
-all 7,978 reserved encodings and execution for all 214 defined ones), enumerate
-all 256 whole-register load and store alignments across all 32 register numbers
-and defined `nf` values under `vill = 1`, and verify unchanged memory,
-destination registers, `vstart` and `mstatus.VS` for every reserved class
-beside legal data transfers. Passing requires all four table counts
-(7,978, 214, 136 and 120). The first mismatch survives diagnostic replay.
-A Spike negative control forces a trap only in the fast legal table and
-requires failure even when replay succeeds. Because `instr_decoder` has no `VLEN` parameter
-and `vec_head_mmu`'s legality predicate reads only the instruction fields and
-`vtype`, legality of these encodings cannot depend on `VLEN`; CI's vector
-real-program shard therefore runs `vec_mem_reserved_forms_test_v256` alone
-while the 128- and 512-bit entries remain CLI targets, and
-`tests/test_vector_reference.py` checks the program at all three vector lengths
-on both Spike and Sail.
+all four vector widths and both `vm` values. The sweep checks the fault PC,
+cause and `mtval` for every reserved word and executes every defined word.
+With tile transfers enabled at e64,m1 the counts are 7,722 reserved and
+470 defined. Otherwise they are 7,978 and 214. All configurations test
+256 whole-register alignments under `vill = 1` (136 legal and 120 illegal),
+including unchanged memory, destination registers, `vstart` and `mstatus.VS`
+on traps. A Spike negative control forces a trap in the fast legal table
+and requires failure even when diagnostic replay succeeds. CI runs the
+default and tile-only cases at VLEN 256. The other lengths are available
+by name. Spike and Sail use base vector encodings at all three lengths.
 
 Whole-register transfers under `vill` and mask transfers at partial-byte
 lengths check the exact write extent, adjacent registers and guard bytes.
@@ -1280,11 +1351,11 @@ Run the memory-region checks with `./scripts/frost.py cocotb <target>`.
 | `cpu_top_writethrough` | Sv39 NC and IO stores to write-through BRAM retire before the error response. SW checks SLVERR. S-mode SD checks both SLVERR and DECERR. The hart must latch the store's physical address and stop without retrying the store, retiring the fence or issuing the following load. |
 | `cpu_top_writethrough` | IO loads at PAs `0x18003` and `0x18006` each issue one Device read with the original byte or halfword size and `ARCACHE=0000`. |
 | `cpu_top_writethrough` | Fetch at the end of executable low BRAM, Bare and Sv39: a compressed parcel at `0x1fffe` and a word at `0x1fffc` execute, while a word split across `0x20000` and sequential fetch past it raise cause 1 with `mtval=0x20000`. |
-| `cpu_top_writethrough` | AMOADD.D and LR.D work on the last doubleword below `0x40000` and raise causes 7 and 5 at `0x40000`. A misaligned LW raises cause 4 at `0x3fffe` and cause 5 at `0x40001`. No faulting access reaches the bus. |
+| `cpu_top_writethrough` | AMOADD.D and LR.D return the last doubleword below `0x40000`. AMOADD.D also issues a write and updates the full doubleword. Both raise access faults at `0x40000`, causes 7 and 5 respectively. A misaligned LW raises cause 4 at `0x3fffe` and cause 5 at `0x40001`. No faulting access reaches the bus. |
 | `cpu_top_writethrough` | A Svpbmt NC byte load and NC and IO byte stores to write-through BRAM each issue one transfer with the original byte address and size and `AxCACHE=0000`. |
-| `cpu_top_vector_store_routes` | VLE64 and VSE64 that run past `0x40000` complete elements 0 and 1 and fault element 2 with cause 5 or 7, `vstart=2` and `mtval=0x40000`. |
-| `cpu_top_vector_store_routes` | e32 vector loads and stores to Svpbmt NC and IO pages of write-through BRAM issue one four-byte transfer per element, in element order, with `AxCACHE=0000`. |
-| `ddr_dma_reset` | Two fenced S-mode loads through an Sv39 NC or IO alias must reach the coherent home separately. The first fills a cold line in L2 way 0. The second hits that line without another DDR read. |
+| `cpu_top_vector_store_routes` | VLE64 and VSE64 that run past `0x40000` load both complete doublewords or update all 16 bytes before element 2 faults with cause 5 or 7, `vstart=2` and `mtval=0x40000`. |
+| `cpu_top_vector_store_routes` | e32 vector loads and stores to Svpbmt NC and IO pages of write-through BRAM issue one four-byte transfer per element, in element order, with `AxCACHE=0000`. The test checks all four returned or written elements. |
+| `ddr_dma_reset` | Two fenced S-mode loads through an Sv39 NC or IO alias must reach the coherent home separately. The first fills a cold line in L2 way 0, and the second hits that line without another DDR read (on systems with a coherent DDR cache, CPU and device accesses to DDR share L2, and non-cacheable and I/O reads of DDR can still hit there). Separate cases verify that an NC store, an IO store (store and reload through the same mapping) and a finished coherent DMA fill each survive `fence`, `cbo.inval`, `fence` and reload while writing back to DDR. |
 | `platform_asic_bram` | With the ASIC SRAM macros and the default platform RAM size, loads at `0x1fff8` and `0x20000` must both return OKAY before the terminating ECALL. |
 | `platform_no_cached_tier` | At `0x80000000`, LD (including after an SD to that address) and LR.W fault locally with cause 5. AMOADD.W faults locally with cause 7. VLE64 faults on DECERR with cause 5. Each trap must report the faulting PC and the DDR address in `mtval`. |
 | `rvfi_no_cached_tier` | The standalone RVFI platform must return the programmed doublewords at `0x20000` and `0x3fff8` with its default RAM size. VLE64 and VSE64 at `0x80000000` must receive DECERR without returning low BRAM data or enabling a BRAM write. Their fault causes are 5 and 7 respectively. |
@@ -1292,22 +1363,27 @@ Run the memory-region checks with `./scripts/frost.py cocotb <target>`.
 The standalone `frost_cache_errors` bench checks full-line no-fetch installs
 on a cache with no probe port. It holds an older dirty write-back, checks
 that a replacement of the same line waits, and verifies both generations
-at the downstream bus. The hierarchy bench drives dword stores on its
-probed CPU port.
+at the downstream bus. It also holds invalidate-all across a failed
+read and a late fill, then checks that the next load fetches fresh data.
+The hierarchy bench drives dword stores on its probed CPU port.
 
 The Zicbom programs and cluster benches run the following cases.
 
-The programs read back CBIE as 3 in the default build and 1 in the
-flush-only build. The nine hashed-set evictions check the word at offset 16
-and reload the complete line after successful DDR write-back.
+The programs read back `CBIE` as `3` (`11`) and execute every permitted
+`cbo.inval` as `cbo.flush`. On systems with a coherent DDR cache, CPU and
+device accesses to DDR share L2. Non-cacheable and I/O reads of DDR can still
+hit there, so writing dirty data back on `cbo.inval` prevents discarding
+NC/IO stores and coherent device writes. The nine hashed-set evictions check
+the word at offset 16 and reload the complete line after successful DDR
+write-back.
 
 | Registry entry | Checks |
 | --- | --- |
-| `cbo_mgmt_test`, `cbo_mgmt_test_assert` | Cacheable DDR, low BRAM and device accesses, S/U privilege gates, dirty-line policy, translation faults, ordering with stores, atomics, DMA and timer interrupts. |
-| `svpbmt_cmo_test`, `svpbmt_cmo_test_inval_flush` | Cacheable, NC and IO mappings of the same physical block, with per-operation DDR write checks in the default and flush-only configurations. Adjacent CMO/load pairs exercise every combination of the two mappings with a dirty cached line. Nine hashed-set eviction windows must each write the marked line back to DDR. The watch checks all dirty bytes and requires a successful B before GrantAck and window close. The page-clearing variants also check the freelist pointers and zeros in the evicted line. |
+| `cbo_mgmt_test`, `cbo_mgmt_test_assert` | Cacheable DDR, low BRAM and device accesses, S/U privilege gates, `CBIE=11` readback with flush-on-inval dirty-line write-back, finished coherent DMA write surviving `cbo.inval`, translation faults, and ordering with stores, atomics, DMA and timer interrupts. |
+| `svpbmt_cmo_test` | Cacheable, NC and IO mappings of the same physical block, with per-operation DDR write checks confirming that `cbo.clean`, `cbo.flush` and `cbo.inval` all write dirty data back to DDR, plus NC/IO stores (store and reload through the same mapping) and a finished coherent DMA write surviving `fence`, `cbo.inval`, `fence` and reload. Each opcode runs immediately before a load for all nine pairs of cacheable, NC and IO mappings. The monitor checks dirty bytes and requires a successful DDR response before the home offers the grant. Nine eviction windows check writeback and reload. |
 | `nic_cmo_loopback` | Eight transmitted payloads and descriptor completions while the CPU cleans packet blocks that DMA is reading, in both memory tiers. |
 | `coherence_home`, `coherence_home_equal` | An older DMA fill, a management request and a younger DMA read complete in order with 64-byte and 32-byte home lines. |
-| `coherence_cbo_mgmt`, `coherence_cbo_mgmt_fast_tag` | Dirty private and home copies, either dirty sector, absent or clean lines, DMA and write-backs in flight, with default and direct tag launch in the home. |
+| `coherence_cbo_mgmt`, `coherence_cbo_mgmt_fast_tag` | Dirty private and home copies, either dirty sector, absent blocks in fully dirty sets, clean lines, DMA and write-backs in flight, with default and direct tag launch in the home. |
 | `coherence_cbo_mgmt_misses`, `coherence_cbo_mgmt_equal_lines`, `coherence_cbo_mgmt_links` | The same data and ordering checks with three miss endpoints, 32-byte home lines or registered links. |
 
 The Svpbmt and `cbo_zero_pages` benches check the marked physical block and
@@ -1339,6 +1415,8 @@ except funct3=100, MISC-MEM, AMO, FP-compute, OP-V and OP-VE instructions. Zimop
 instructions can lead a pair or start slot 2. `imem_predecode_fast_replica`
 and `imem_predecode_capacity` enable the optional metadata banks and apply
 that rule through programming writes, bank swaps and overlay boundaries.
+The fast replica bench holds both resets before the first simulation step
+and checks that reset preserves every physical memory row.
 
 Run the following app-free benches with `./scripts/frost.py cocotb <key>`.
 Unit Tests H runs every key with coverage. Each run requires all the listed
@@ -1416,9 +1494,10 @@ further fill. All replies must match and the fabric must drain.
 `cluster_alias_redirect` runs a hart on `platform_top`. The bench forces the
 cold conditional branch to predict not taken by holding the bimodal direction
 low and masking tagged predictor hits. It releases both controls when the
-execute redirect reaches the target. With 2, 4, 6, 8, 10 or 12 dependent adds
-before the taken branch, both fetches reach the slave before the fill. With
-14 or 16 adds the fill precedes the second fetch. Both fetches must queue
+execute redirect reaches the target. It sweeps 2, 4, 6, 8, 10, 12, 14 and
+16 dependent adds before the taken branch, records from AXI handshakes
+whether the fill reaches DDR before or after the second target fetch leaves,
+and fails if either order is missing. Both fetches must queue
 while the alias owns the local port. The fill, load, fetch lines and UART
 byte must match the programmed images.
 Run either target by name with `./scripts/frost.py cocotb`.
@@ -1440,6 +1519,9 @@ replacement choices for every exclusion mask, preservation of data RAM, and
 a write in flight through reset, including a five-cycle home data write.
 The private-array benches alternate data and skipped-data hits, hold replies,
 and check replacement choices at the following lookup in each set.
+For an early reply they hold ready low through the data return. A miss
+requesting only hit data and a hit requesting only victim data must both
+report an available way and keep the reply stable with data valid low.
 They check duplicate-tag priority, modified-only data service, both skip
 flags, maintenance visits and excluded matching ways. Data-valid and complete
 held responses are checked alongside exact tag-only and data-read cycles.
@@ -1486,6 +1568,9 @@ home miss slots. They sweep eight refill phases with 128 more scalar loads,
 check service during contention, then check drain and readback. Each includes
 an all-ready control. The suffix selects one memory link stage instead of zero.
 
+The Cocotb runner accepts `L1D_STORE_RECORDS` overrides of 2, 4 or 8 for the
+cluster fixture. The store ring wraps at the width of its binary index.
+
 `coherence_home_completions`, `coherence_home`, `coherence_home_rowread`, `coherence_home_equal`,
 `coherence_cluster` and `coherent_cut` check the one-hart S/M controller, inclusion, pending writes, atomic bridges
 and CPU observation cuts; `coherence_home_rowread` runs the UltraRAM home with `PARALLEL_READ=0` so row reads after the decision and probe replies ahead of row data are exercised, and `coherence_cluster_misses` runs the cluster cases with three L1D request endpoints. `coherence_cluster_misses_link1` and `coherence_store_pressure_link1` repeat their cases with one register stage between the L1D and the home (the harness's `LINK_STAGES`). Home cases hold every memory fill while resident
@@ -1493,8 +1578,12 @@ requests execute, preserve waiter order across an older writer, check
 current data on waiter reentry, sweep fills, puts and dirty probe updates
 across parallel way reads of a set, verify that `DMAWrite` and Zicbom lookups
 skip parallel way reads with `FAST_TAG_LAUNCH` off and on, and run back-to-back
-hit lookups across
-and within a set. Two DMA reads with an intervening clean,
+hit lookups across and within a set.
+A standalone home case writes two different images of one dirty sector
+in separate PutM slots. It checks that the second slot cannot update
+the array until the first acknowledgement transfers, then reads back
+the second image after both acknowledgements.
+Two DMA reads with an intervening clean,
 flush or invalidate check that the later reader leaves the fill's way
 available to the management request. Streaming cases check way-0 miss placement,
 CPU line residency, dirty hits in other ways and progress after a pinned
@@ -1517,9 +1606,10 @@ configuration also checks all four copies for the hit port.
 It checks the change from two packed banks to four when the tag entry
 grows from 36 to 37 bits.
 
-`coherence_home_progress`, `coherence_home_progress_full` and the three
-stale-line reuse cases run in Unit Tests C. The cluster stress and
-fill cycle cases and the three `ddr_dma_reset*` benches run in B.
+Unit Tests G runs the home progress tests. The stale-line, cluster
+stress and fill-cycle tests span several jobs. Unit Tests A, D and E run
+`ddr_dma_reset`, `ddr_dma_reset_link` and `ddr_dma_reset_stopped`,
+respectively.
 See the [unit-bench shard budgets](#unit-bench-shard-budgets).
 The stress cases vary memory response order and delay, grant and release
 backpressure, and masked CPU and DMA writes. They check that every DMA read
@@ -1623,6 +1713,7 @@ by key. The runner checks that every required case ran, so omit `--testcase`.
 ./scripts/frost.py cocotb frost_cache_sequences_32
 ./scripts/frost.py cocotb frost_cache_sequences_64
 ./scripts/frost.py cocotb cache_dma_peer
+./scripts/frost.py cocotb lq_coherence_port
 ```
 
 Both `frost_cache_sequences_*` keys use `frost_cache_test_harness` with
@@ -1650,6 +1741,19 @@ exact replay mask and cancellation of a matching LR before the DMA write
 can enter L2. `test_dma_late_reply` checks that a stale reply cannot refill
 L0 and that a new LR or AMO waits for release. This pairing exercises the
 component interface independently of the CPU's home-based coherence path.
+
+`lq_coherence_port` drives the port alone. On its load queue invalidation
+pulse, `test_pending_observation` presents a load's first observation.
+The next cycle compares the line while this observation is still in
+the pipeline register. The test checks the exact replay mask at done
+for every tag, with matching and unrelated lines in both the register
+and the table.
+
+In the hart, the L1D holds the load queue from probe capture through
+replay marking. This blocks L0 hits, store forwarding and both normal
+and speculative read launches. No observation can arrive on the
+invalidation pulse. Live observations at comparison time are already in
+the table. A clean admission skips invalidation entirely.
 
 `coherence_full_line_pressure` delays one store miss that will replace a
 dirty upper sector. Eight consecutive stores to the original block acquire
@@ -1714,19 +1818,43 @@ drained hit and miss totals with the requests issued. The three multi-load
 configurations also return two grants back to back. They check a different-set
 lookup during write retirement, same-set blocking, reset on the commit edge
 and exactly one response per surviving read while C and U are delayed.
+With two load grants and a store grant waiting, the store gets the second
+turn even if the first load reports an error. A store on a borrowed
+endpoint can already have installed the line when a store-conditional
+arrives. The bench withdraws the reservation before releasing the store
+and checks for one failed result with no change to the bytes.
 
-The local `coherence_l1d_overlap_races` bench uses four endpoints and
+The local `coherence_l1d_overlap_races` bench requires an idle cold read
+to present GetS four clocks after acceptance and hold it under backpressure.
+It checks slot reuse on a hit, two live misses, a second read of the same
+sector, a racing masked store and reset at each stage of the hit-port lookup.
+A dirty-sector probe arriving after endpoint selection defers the direct
+GetS. The probe must return the dirty bytes, the cold load must finish once
+and the invalidated sector must refetch those bytes from home.
+
+The bench uses four endpoints and
 `WRITE_OVERLAP=1`. For hits and misses, a store push at `Update` or in the
 first `UpdateWait` cycle must block the read launch. A push at commit
 comes too late to cancel it. The bench also checks dirty probe replies
 at three write stages, grant errors and write-back credit, hit-port and
-`cbo.zero` interlocks, and reset during a read or store handoff. Run it with
+`cbo.zero` interlocks, and reset during a read or store handoff.
+Alternating Modified sectors exercise way reuse across ring wrap, including
+two different tags in the same set. A recall during a reused store must
+see its bytes and exclude younger bytes. A merge on the promotion edge
+must supply the newest byte. A return to the first of two Modified sectors
+combines a last-dword merge with an immediate recall and checks both
+sectors byte for byte. A fatal stop on that edge must keep the
+promoted store from writing before reset. Run the bench with
 `./scripts/frost.py cocotb coherence_l1d_overlap_races`.
 
 `perf_csr_half` drives dispatch independently of CSR commit to check HPM3
 when it switches from disabled or dispatch to L1I access. With L1I idle,
 both the early and later counter reads must stay at zero. The control
 inhibits HPM3 across the switch and checks that the next L1I access counts.
+It also checks all `mtopi`/`stopi` delegation partitions, Zicsr interrupt
+aliases across `stimecmp` sign boundaries and external SEIP, nested M/S
+privilege stacks across traps and returns, fixed-counter vs HPM inhibit
+masking, and mixed M/S/U HPM overflow histories against reference sums.
 
 `pmu_accounting` also runs the
 [compressed indirect-jump checks](../verif/cocotb_tests/integration/test_cpu_top_pred_fence.py)
@@ -1747,6 +1875,11 @@ Its probe service case supplies P after the home bytes are ready. It checks
 the first and repeated reads and a fast-cut invalidation of both a retained
 Modified copy and a downgraded Shared copy. A local AMO or successful SC
 between reads makes the next snapshot supply the new bytes.
+A held load also occupies the reply port while a local AMO reads a
+different word. The bench checks both replies and the updated line.
+During a line clean an invalidating probe can take the frozen dirty
+bytes before the put is accepted. The bench checks the probe data,
+the invalidated tag and the wait for the matching acknowledgement.
 Its buffered-store cases check overlapping byte masks, same-sector order,
 held sector coverage, probe-driven reacquisition, frozen writeback conflicts
 and fatal acquisition errors. Stream cases witness registered LR/AMO cancellation
@@ -1863,10 +1996,12 @@ For the full local measurement, run
 Check for exactly four `L2CC` lines in order (1024, 3072, 4096 and 5120 KiB)
 followed by the firmware's `<<PASS>>`. The single XML result cannot confirm
 the ring sizes.
-`l2_capacity_chase_capacity` uses a 32 KiB L2 and 4 KiB private caches.
-Each boot must retire 128 dependent loads on the warmed 8 KiB ring and
-2,048 on the 128 KiB ring. Only DDR reads within each ring count toward
-the respective limits of at most four and at least 256. Fast Python tests
+`l2_capacity_chase_capacity` uses a 32 KiB L2, 4 KiB private caches and a
+16-entry L0 so the 8 KiB ring reaches L2. A fence orders setup stores
+before the checked warm walk. Each boot must retire 128
+dependent loads on the warmed 8 KiB ring and 2,048 on the 128 KiB ring. Only
+DDR reads within each ring count toward the respective limits of zero and at
+least 256. Fast Python tests
 also compile and execute the C helpers against invalid sizes, short cycles,
 misaligned pointers and out-of-bounds pointers.
 Local Modified-sector AMO and SC cases hold each probe class across lookup,
@@ -1905,7 +2040,20 @@ It also checks abstract transfers to absent trigger CSRs, precise
 program-buffer termination on a trigger CSR read, and single-step stops at
 the probe and its illegal-instruction trap handler. A running probe waits
 for an older cached store to drain, and a probe allocated on a squashed
-branch path leaves the trap state intact.
+branch path leaves the trap state intact. In each of M, S and U, stepping
+an EBREAK checks its own `dcsr` enable against the other two enables.
+Only resuming in M retains MPRV across the breakpoint step. A separate
+test steps MRET to S, SRET to U and one user instruction with a delegated
+software interrupt pending. It checks the restored privilege and status
+after each return, then takes the interrupt with stepping disabled.
+With the matching bit clear, the step stops at the trap handler before
+its first instruction, including on a delegated breakpoint. Stepping a
+jump to an unmapped page defers the fetch fault to the next step. A U-mode
+step to a tagged PC checks that pointer masking leaves the instruction
+address, trap value and handler address intact. The program buffer also
+checks `dcsr` write masks and observes `mcycle` and `minstret`
+across WFI and both WRS instructions with counting enabled and inhibited.
+Single steps also check one retirement for each wait instruction.
 
 Both `debug_test` and the OpenOCD session in `debug_openocd_test` require
 a waiting WFI at `park_forever` when HALTREQ arrives, a saved PC four bytes
@@ -1944,9 +2092,13 @@ Both this case and its no-reset control require one mirror push, updated
 data and execution of the new instruction. `debug_fence_async` runs the
 patch and sibling-store checks with `FROST_CPU_PERIOD_PS=7000`.
 `debug_progbuf` checks abstract register transfers, both autoexec data
-halves, explicit and implicit breaks, precise exceptions, and Debug Mode
-CSR access. It checks that WFI retires without a pending interrupt and
-checks interrupt masking and MPRV translation with a timer interrupt
+halves, autoexec after replacing and reading a program word, explicit
+and implicit breaks, precise exceptions, and Debug Mode
+CSR access. After a 32-bit GPR read, the program sets, clears and swaps
+bits in the 64-bit `ddata` CSR. The test checks each old value and reads
+both words through DMI before another transfer can overwrite them.
+It checks that WFI retires without a pending interrupt and checks
+interrupt masking and MPRV translation with a timer interrupt
 pending. It also checks BRAM and DDR byte lanes through resume and fences
 across stalled FIFO responses.
 `debug_progbuf_btb_test` trains the BTB with taken branches and checks that
@@ -1986,18 +2138,39 @@ Successful local atomic cases inject interrupt and debug requests at every
 ownership phase, check a younger exception, and compare warm, fresh-sector and
 SC latency after a DMA read of a Modified sector.
 Every AMO operator runs at W/D widths, both word offsets and all aq/rl encodings.
-`coherent_cpu_local_contention` times a younger load's memory response to
-produce a same-set grant during local SC ownership. The grant and a DMA probe remain held
-through installation while an interrupt or debug request waits. The CPU
-retires SC and supplies its tagged write without waiting for either contender.
-A second case holds a DMA write's invalidating probe behind a local SC in
-`LocalWaitWrite`. It releases a held read when the L1D accepts the SC so younger
-aligned load access faults or registered misaligned store faults deny the first
-SC result slot. With and without a machine software interrupt (MSIP) drain, the
+
+`coherent_cpu_local_contention` checks reservation width and replacement
+in both memories, SC after a taken branch and trap return, and a conflicting
+load with and without a coherent DMA write.
+
+`coherent_cpu_local_contention` holds an older load from a different set
+until the younger load has an outstanding read. The older reply lets SC
+reach the ROB head. The bench offers DMA when SC arms and returns the
+younger read when the L1D accepts SC. With an interrupt or debug request
+pending, the same-set grant and DMA probe must stay blocked in `Update`,
+`UpdateWait` and `LocalRelease` (phases 5, 6 and 13). The CPU retires SC
+and supplies its tagged write before control entry.
+
+A second case also waits for the dependent loads or stores to queue
+before returning the older read. It holds a DMA write's invalidating
+probe behind a local SC in `LocalWaitWrite`. It releases the younger read
+when the SC arms. Aligned load access faults or registered misaligned
+store faults then deny the first SC result slot.
+With and without a machine software interrupt (MSIP) drain, the
 case checks that the held probe overlaps the slot denial and that the tagged
 write completes before the cache captures the probe and returns `R` within
 bounded cycles. With MSIP pending, it also checks that the drain overlaps the
 held-probe denial and protected SC commit before trap entry.
+
+The same-address control writes the operand by DMA for 256 clocks and
+checks the order of the DMA and SC writes against a full-sector read.
+Instruction fetches after the initial LR gate receive normal service,
+including speculative requests during a replay. A Device read supplies
+the next PC. It points back to the wait loop until DMA has drained and
+the first increment has been checked. The same hart must then complete
+a second LR/SC loop on a different code page and increment the value
+read back after the first loop.
+
 The fault bench checks exact address and W/D size matching for both cached and
 uncached SC, including the stored value after each operation.
 It checks architectural trap cause, EPC and virtual fault address with and without
@@ -2032,7 +2205,8 @@ AMO at the ROB head and remain armed through a machine timer trap.
 
 The `cocotb` and `pytest` shortcuts clean `tests/` first. With pytest, `-k`
 and `-m` select registry targets. For `--testcase`, quote the function regex
-in the shell. The runner appends `$` before setting `COCOTB_TEST_FILTER`.
+in the shell, for example `--testcase '(test_first|test_second)'`.
+The runner appends `$` before setting `COCOTB_TEST_FILTER`.
 `--seed-sweep` takes a positive count and draws distinct seeds. Each run
 gets its own build directory. The sweep prints a reproduction command for
 each failing seed to run from the image's `tests/` directory. From the
@@ -2125,7 +2299,7 @@ for the limits that retirement and recovery impose on a running program.
 | --- | --- |
 | Cache fill, shared line ports, lookup and home placement | `frost_cache_errors`, `line_port_arbiter_fixed`, `coherence_l1d`, `l1d_lookup_cpu`, `coherence_home` |
 | Pending reads, store traffic and instruction walks | `cpu_uncached_adapter`, `data_mem_request_router`, `cached_tier_adapter`, `walk_request_select` |
-| Result lanes, a head square root and low-row reuse ahead of a ready INT instruction | `cdb_arbiter`, `reservation_station`, `tomasulo_wrapper`, `cpu_cdb_progress` |
+| Result lanes, head square-root progress, age priority over lower INT rows and held issue packets | `cdb_arbiter`, `reservation_station`, `tomasulo_wrapper`, `cpu_cdb_progress` |
 | Head fault, store conditional and aged writes | `load_queue`, `tomasulo_wrapper`, `store_wbuf` |
 | PAUSE and data frames | `nic_pause_tx`, `nic_pause_tx_gmii` |
 | Gather reads, head and off-head service and sector writeback | `vec_vrf_read_arbiter`, `vec_unit_offhead_v128`, `vec_vmu_v128` |
@@ -2143,13 +2317,22 @@ slot during the drain. Directed cases stall marked requests behind AR, AW,
 and W independently and retire B while a stale read remains outstanding.
 A stale ID stays blocked until its response arrives.
 
+The `reorder_buffer` bench checks that an S-mode access captures the allocation
+permission of `stimecmp`. It checks the trap cause, PC and instruction bits
+for a blocked read and checks CSR issue for permitted `stimecmp` and
+unrelated `sscratch` reads.
+
 The explicit `exec_latency_probe` target records arithmetic issues, unit results,
 adapter results and CDB broadcasts in `.exec_latency/baseline.jsonl`. `FROST_EXECLAT_TRACE`
 selects another path, relative to `tests/` or absolute. ROB allocation maps issue
 tags to program addresses, since arithmetic issue packets omit their PCs. The
 bench checks the program's completion PC and fails on its failure PC or timeout.
+It derives the number of results and issue intervals from each instruction
+range in the linked program and records every multiplier tracker stage.
+The probe saves both dependent results and checks them after the independent
+multiply stream. This keeps speculative control recovery out of the measured chains.
 The integer chains check dependent issue two cycles after each multiply's
-latency: seven cycles for 64-bit `MUL` (eight with `MUL_LOW_EARLY=0`) and four
+latency. Expect six cycles for 64-bit `MUL` (eight with `MUL_LOW_EARLY=0`) and three
 cycles for `MULW` (five with `MULW_TWO_STAGE=0`).
 Each selected instruction's unit, adapter and CDB results are checked against
 the integer or exact double-precision vector, including flags and exceptions.
@@ -2180,6 +2363,10 @@ on, as the core builds it. `load_queue_probe_launch` sets
 set `LQ_PROBE_LAUNCH=1` on their top modules. `probe_zero_twin` loads the
 upper sector of a block whose `cbo.zero` waits for its second store-buffer
 record, and `coremark_profile` runs CoreMark with the profiling counters.
+`coremark_ddr_stack` and `coremark_sv39` each run one iteration with code,
+data and stack in cached DDR. The second uses user mode and 4 KiB pages.
+Both check the standard CRCs and final pass line. They select DDR directly
+and run once in the CoreMark shard on the BRAM axis.
 
 Run these app-free back-end checks with `./scripts/frost.py cocotb <target>`.
 Unit Tests A runs `tomasulo_wrapper_split_rs`, E runs
@@ -2204,7 +2391,11 @@ Cases include unknown
 stores, partial-key aliases, PBMT overrides, faults, misaligned loads,
 a coherence cut and tag reuse after a partial flush. Random queued and
 buffered beats, many one key bit from the load's, check the lookup. A waiting
-load keeps a saved miss when the buffer fills afterwards.
+load keeps a saved miss when the buffer fills afterwards. Across tag wrap,
+a load disjoint from scalar stores still waits for an older read fence or
+a retired vector store covering its sector on the second page of a split
+range. After invalidation and release, the load skips the scalar store
+probe and fetches fresh bytes.
 `cpu_top_writethrough` maps two Sv39 pages to one DDR page. It checks
 forwarding across aliases and an immediate L0 hit on a disjoint beat.
 
@@ -2223,6 +2414,11 @@ after early recovery, a full flush and recovery at branch retirement.
 source 3 when a partial flush coincides with the forward wake or the
 following data word. A surviving entry can use the delayed CDB broadcast,
 and a discarded entry must stay absent after row reuse.
+
+The `cl_product_wakeup` bench checks the issue clock and result of integer
+consumers after a low product, word product and each of the three signedness
+combinations for a high product. Carry-less cases check both source positions,
+both issue ports and a dependent chain.
 
 The `tomasulo_wrapper` LR.W/SC.W cases check sign extension at broadcast
 and retirement and the exact store-queue transfers. A successful SC.W
@@ -2245,7 +2441,13 @@ width, byte lanes and tag, and checks the full AMOADD.W write payload before
 acknowledging it. Its exclusion tests move a load across the cycles in which
 an older store enters the buffer and check when the load may skip the store
 check. Two random programs, one through Sv39 aliases, compare every load and
-the final memory with program order.
+the final memory with program order. Installation tests keep an L1D
+record live across a buffer forward, a newer store and a deferred L0
+update. They check that an incomplete word pair, a cut and an unknown
+holder still block the load. A CBO.ZERO accepted for another sector revokes
+local completion while the matching ordinary holder is live. The load
+returns the merged L0 value once its holder clears, while the zero is
+still pending.
 
 `l1d_lookup_cpu` also races plain cached stores that update or allocate L0
 dwords with coherent DMA writes to their 32-byte sector, started at a range
@@ -2266,6 +2468,9 @@ vector store's coherent write cuts the line. A vector store precedes or follows
 the scalar store, or a vector load copies the sector after the scalar store.
 The bench checks scalar loads before and after a fence, the copy, coherent DMA
 readback and L0 update and invalidation events.
+The second case checks LR/SC around vector memory operations on cached DDR
+and low BRAM, cached AMO ordering and message passing with coherent DMA.
+Run the whole target so both registered case names appear in the report.
 
 Unit Tests I runs `l0_cached_store_aliases` at VLEN 256 with the misaligned
 engine enabled. It has four cases. Each compares every load and a coherent DMA
@@ -2287,18 +2492,25 @@ Reads through the mapping that stored, and reads after a fence or around
 through the other mapping may return the old or the new dword, as the ISA does
 not order them.
 `speculative_l0_hit_probe_inval_branch_flush` runs a slow `div` and a
-mispredicted `bne`, each trial at a new branch address because the predictor
-keeps what it learned across the reset. On the wrong path are a store to the
-sector and two loads of L0 dword 0 whose address depends on the divide: they
-hit the L0 and wait until the flush kills them. A measuring run finds the flush
-cycle, and a coherent DMA write to dword 0 starts at offsets around the one
-that puts its line invalidate on that cycle. The L0 suppresses a lookup hit in
-the cycle a line invalidate names its line, so a hit, the invalidate and the
-flush never share a cycle. The case asserts that, and counts a hit one cycle
-before a flush and invalidate that share a cycle, and a hit and flush followed
-by the invalidate. The wrong path must never retire and every correct-path load
-must return the DMA data. The case ends with the queued variants of the
-`l1d_lookup_cpu` store and DMA race.
+mispredicted `bne`. Each trial boots at a new address, because the predictor
+keeps what it learned across the reset, and a trial whose branch it still
+guesses right is run again. The divide waits on a device read that the bench
+answers only once the memory port is idle, so that no instruction fetch delays
+the DMA probe when the branch flushes. On the wrong path are a store to the
+sector, two loads of L0 dword 0 whose address depends on the divide, and a jump
+to itself. The loads hit the L0 before the flush kills them. Trials without DMA
+add instructions ahead of the loads or of the branch until a hit comes in the
+flush cycle, and one of the four variants then adds two more ahead of the
+branch, to move the flush past the hits. A coherent DMA write to dword 0 then
+aims its line invalidate from three cycles before the flush to three after,
+correcting each start by the invalidate that the previous trial measured. The
+The case identifies the test branch's partial flush from its redirect PC.
+Across DMA trials it requires a hit one cycle before a flush and invalidate
+that share a cycle, and a hit and flush one cycle before the invalidate.
+Every trial checks that a lookup hit never shares a cycle with its line
+invalidate. The RTL assertions catch a missing flush gate on the L0 fast path. The wrong path must never
+retire and every correct-path load must return the DMA data. The case ends
+with the queued variants of the `l1d_lookup_cpu` store and DMA race.
 `l0_store_drain_during_cut_hold` holds a device read ahead of a plain cached
 `sd` or `sb` to a warm L0 dword, then starts a coherent DMA write to the
 neighbouring byte right after returning that read so the store's write-buffer
@@ -2345,6 +2557,11 @@ drains, each test waits for two ready requests to issue. The younger one
 finishes first and both must retire together in program order. The tests
 check that the ROB and stations are empty before the final flush.
 
+`cpu_top_boundary` checks accrued floating-point flags and `mstatus.FS`
+when retirement overlaps branch recovery, after a squash and at ECALL
+entry. Both floating-point engines check malformed single-precision boxes
+on divide and square root against SoftFloat.
+
 `cpu_top_boundary` checks a [backing-BTB call](../verif/cocotb_tests/integration/test_cpu_top.py)
 on the wrong path of an older branch. The test holds the bimodal direction low
 and masks tagged predictor hits so the conditional branch predicts not taken
@@ -2354,6 +2571,22 @@ bench delays a fetch reply for the sequential PC or the call target and
 checks PC selection, exactly one retirement at the correct successor and
 continued retirement. With the older prediction correct, PD must redirect
 once and the call must retire.
+
+At a cold JAL behind a device read, the bench checks the timer interrupt
+at the head of the ROB in two ways. An older BRAM load keeps the preceding
+return in the ROB until the cold JAL launches. This keeps the return's
+checkpoint occupied while the call allocates its own. The device supplies
+a byte that makes the older branch correct for either predicted direction.
+A younger branch depends on a separate Device read so it cannot take
+the recovery port from the call. That read must occur once, after the trap.
+With normal early recovery the call redirects past the unresolved branch
+and has no commit miss. For the collision case the bench holds the
+conditional predictions low and the early JAL slot empty. The interrupt
+and commit miss must coincide. A raw commit moves the head to a younger
+entry, so the bench checks that the trap selects the retired stack even
+if that entry has an identical snapshot. It must ignore the freed
+checkpoint, any data in an empty return stack and the squashed push.
+Both paths restore the caller's retired link and return the same result.
 
 A [return behind an ECALL](../verif/cocotb_tests/integration/test_cpu_top_frontend.py)
 runs in a system-call stub that neither BTB has seen, while the trap handler
@@ -2368,6 +2601,43 @@ FENCE.I. PD receives the rewritten JAL in slot 2 before the clear reaches the
 old entry, with no fast-BTB hit. The JAL must shift in 0 for either value of
 bit 2 of the old target. When the old jump was a return, it must do so for
 either value of bit 2 of the top return address.
+
+The [mixed-width program](../verif/cocotb_tests/integration/frontend_stream.py)
+runs under Spike and on `cpu_top_boundary`. It places each of the four
+adjacent width combinations at every halfword offset within a 64-byte
+line. The bench checks both commit PCs and integer results in program
+order through back-to-back dependencies, alternating indirect targets and
+wrong-path recovery. Each `instret` read must return its instruction index,
+since this CPU starts at the first instruction of the program. The test
+checks the delayed CSR write separately from ordinary ROB values.
+
+The bench predicts each bimodal update from the retiring PCs and the
+register values written by preceding instructions in the Spike trace.
+It evaluates each conditional branch and checks that the resulting PC
+matches Spike. Slot 1 has priority. A deferred slot 2
+precedes a fresh slot 2, and two retiring branches can replace the
+deferred update. The test checks the index, direction and valid bit at
+fetch, including cycles without a retiring instruction.
+
+For each update to the fast branch target buffer, the
+[target checker](../verif/cocotb_tests/integration/frontend_targets.py)
+checks the instruction width, jump and stack hints, and the displacement
+of a direct branch or jump. A late update must describe a PC and successor
+seen in the retiring program. Early recovery can train a younger instruction
+that is later discarded. The checker applies the retiring calls, returns
+and swaps in order to a list and checks the retired stack depth and top.
+
+Two [seeded loops](../verif/cocotb_tests/integration/frontend_random.py)
+use the same checks. They alternate calls through the two link registers,
+re-enter a coroutine, and visit branches 2 KiB apart with opposite
+outcomes at one direction index. The generator bounds each loop and
+initializes every register it reads.
+
+A fourth program alternates entry at a 32-bit LUI and at its upper
+halfword, which encodes a compressed branch. The first LUI straddles
+a page boundary. Both the compressed branch and a native branch target
+the next instruction. The operand-based checker exercises both outcomes
+at every halfword offset in a 64-byte line for each branch width.
 
 `cpu_top_writethrough` checks device-read acceptance at the router. Its
 [fetch tests](../verif/cocotb_tests/test_real_program.py) drive the AXI port
@@ -2452,8 +2722,10 @@ and `coherence_home_array` benches
 compare each stage against a Python queue through an isolated pulse, a gap,
 three consecutive inputs and a full drain. The FP bench checks each ROB tag
 from issue through forward wake, the result cycle and FIFO completion.
+Its partial-flush case overlaps queued fast results and in-flight fast
+operations, then checks each surviving tag, word and set of flags.
 The multiplier check uses
-`MULHU` to exercise all six tiles and each reduction level even when short
+`MULHU` to exercise all four tiles and each reduction level even when short
 word operations are enabled. To repeat these checks with selective VPI and
 two simulation threads, add the [unit probes](../verif/cocotb_tests/pipeline_visibility.vlt)
 to the system visibility list and override cocotb's `--public-flat-rw` flag.
@@ -2468,7 +2740,11 @@ done
 PD packet tests treat `inject_nop` as the only invalidation state. Payload
 loads or holds without a reset or bubble clear. The PD bench checks held
 payload across stalled reset, and ID checks that poisoned fault and illegal
-status on a bubble produces no fault or real instruction. The composed
+status on a bubble produces no fault or real instruction. A paired AUIPC
+takes its full target PC across a hold. A tagged reversal drops it, including
+when the branch falls through across address wrap. Dispatch checks that
+a branch or linkless jump owns the checkpoint across ROB tag wrap.
+The composed
 transition proof in `formal/check_pd_payload_equivalence.py` checks both
 scalar and vector decode. Its negative controls include payload and validity
 errors, an unqualified output and a missing ITTAGE call push.
@@ -2477,25 +2753,32 @@ The `decoded_bundle_queue` and `decoded_bundle_queue_depth2` benches run
 the FIFO scoreboard at depths four and two. The
 `decoded_bundle_queue_split_stall` and `decoded_bundle_queue_split_stall_depth2`
 variants use separate early and late stall inputs for the shadow controls.
+The depth-four split case drives two 794-bit packets and 181 shadow bits.
+It checks replacement across all 25 groups of the head register and all
+four late-stall copies. The depth-two split case uses three copies.
 All four also connect the queue to pipeline control, the frontend validity
 tracker and dispatch. With a tagged bundle held in ID, they flush a buffered
 indirect jump or a consumed bypass, check both ROB allocation requests through
 holdoff, and require the next two-slot bundle to dispatch exactly once.
 
 Run `./scripts/frost.py cocotb <key>` to select one of these app-free
-front-end benches. Unit Tests H runs the two standalone modules. Unit
-Tests B runs the three stage benches, Unit Tests F runs `if_stage_btb_512`, and
-Unit Tests I runs `if_stage_halfword_key`, the two `_cold_return` variants and
-the two `_slot2_bimodal` variants.
+front-end benches. Unit Tests A runs the return stack, G runs `if_stage`
+and `id_stage`, and H runs `pd_stage`, `fetch_dir_4b`, `instruction_type_decoder` and
+`id_stage_vector`.
+Unit Tests F runs `if_stage_btb_512`. Unit Tests I runs
+`if_stage_halfword_key`, the two `_cold_return` variants and the two
+`_slot2_bimodal` variants.
 
 | Key | Checks |
 | --- | --- |
+| `return_address_stack` | Crosses pending and replayed calls, returns, swaps and idle cycles at empty, one entry and every full-stack pointer. Checks the visible pending result, repairs a damaged top, drains every surviving link in order and resets during a full-stack pop. |
 | `fetch_dir_4b` | Compares the four predictions before and after commit training with a banked saturating-counter model. One-hot predictions distinguish the two word orders, including the last row wrapping to row zero. A fixed-seed stream mixes collisions with unrelated writes. |
 | `instruction_type_decoder` | Checks all 32,768 opcode, funct3 and funct5 combinations against a raw class table. Additional cases vary atomic ordering and rs2, CSR address and immediate, privileged encodings and return-stack hints. |
-| `id_stage` | Checks the load width carried in funct3 and legality in both slots. Reserved LOAD/111 retains its raw unsigned and load flags but cannot allocate a load queue entry. Both access and page faults check the fault address and prediction match at address wrap. |
-| `if_stage` | Checks that a spanning branch keeps its launch direction across a simultaneous write, stall and release. Flushing a held packet discards it, and an alias fetch sees the updated counter. Filling, overwriting and emptying the return stack keeps each entry's cached-region bit matched to its return address. Over 12,000 random clocks of memory waits, stalls, redirects, faults and training, the tagged lookup of every delivered instruction equals a scalar predictor's lookup of its own PC, with the history and tables of the clock that fetched its window. The case requires each start, bank, window word and queue source in both slots, lookups that do not cover their word, allocation after a miss, and entries lost before training. For both sizes of slot 1 and of a slot-2 branch, slot 2's bimodal bit reads zero although its counter predicts taken. The entry clears `TAGE_HALFWORD_KEY` and `COLD_RETURN`; the two rows below each set one and take the core's setting of the other. |
+| `id_stage` | Checks both registered operations against the scalar encodings in Spike's `riscv/encoding.h` with FS enabled and VS off. Rechecks accepted words with FS off. Includes fixed-bit neighbors, all rounding modes, and every OP and OP-32 function pair. Rejected words must have no operands, destination or memory queue requests. Checks the load width carried in funct3 and legality in both slots. Reserved LOAD/111 retains its raw unsigned and load flags but cannot allocate a load queue entry. Both access and page faults check the fault address and prediction match at address wrap. |
+| `id_stage_vector` | Checks OP-V, OP-VE and vector memory in both slots against Spike's fixed fields, the packed dot product encodings and a memory field table. FS off must reject floating-point arithmetic without disabling vector transfers. VS off must reject each accepted vector word. The Zvvm reference model selects matrix operations and tile transfers for the active profile. These default to enabled at VLEN 128, 256 and 512. Register group, overlap and vtype checks occur downstream. |
+| `if_stage` | A nested return followed by a simulated target trap restores the outer link for the next prediction. Resets with a partial instruction and again when a stalled queue stops fetch. The replacement stream starts at an odd halfword and exercises both widths under stalls and memory gaps. Checks that a spanning branch keeps its launch direction across a simultaneous write, stall and release. Flushing a held packet discards it, and an alias fetch sees the updated counter. Filling, overwriting and emptying the return stack keeps each entry's cached-region bit matched to its return address. Over 12,000 random clocks of memory waits, stalls, redirects, faults and training, the tagged lookup of every delivered instruction equals a scalar predictor's lookup of its own PC, with the history and tables of the clock that fetched its window. The case requires each start, bank, window word and queue source in both slots, lookups that do not cover their word, allocation after a miss, and entries lost before training. For both sizes of slot 1 and of a slot-2 branch, slot 2's bimodal bit reads zero although its counter predicts taken. The entry clears `TAGE_HALFWORD_KEY` and `COLD_RETURN`; the two rows below each set one and take the core's setting of the other. |
 | `if_stage_halfword_key` | Runs the `if_stage` cases with `TAGE_HALFWORD_KEY=1`, where each halfword of a word has its own tagged entries. |
-| `if_stage_cold_return` | Runs the `if_stage` cases with `COLD_RETURN=1`, where the bench trains each jump with a recovery. Over 100 visits to one return, only the first needs a PD redirect. Each visit commits a correct return. Its fast-BTB counter stays weakly taken and the backing BTB gets no entry. An install keeps the counter of an entry that predicts taken and writes any other entry weakly taken. A return or JAL targeting another 4 GiB region gets no entry and removes the one at its index. Promoted JAL installs write weakly taken, leave the backing BTB untouched, and push the RAS only for calls without marking them as returns. |
+| `if_stage_cold_return` | Runs the `if_stage` cases with `COLD_RETURN=1`, where the bench trains each jump with a recovery. Over 100 visits to one return, only the first needs a PD redirect. Each visit commits a correct return. Its fast-BTB counter stays weakly taken and the backing BTB gets no entry. An install keeps the counter of an entry that predicts taken and writes any other entry weakly taken. A return or JAL targeting another 4 GiB region gets no entry and removes the one at its index. The conflicting branch sits one fast-BTB table span away from the return PC. Promoted JAL installs write weakly taken, leave the backing BTB untouched, and push the RAS only for calls without marking them as returns. |
 | `if_stage_slot2_bimodal` | Runs the `if_stage` cases with `SLOT2_BIMODAL=1`. Slot 2's bimodal bit follows the counter of its own halfword while the window's other three counters predict the opposite, on the empty-queue bypass and from the queue. |
 | `pd_stage` | Checks spanning taken branches and fall-through overrides across address wrap. A held slot-2 backing prediction checks the target, refresh PC and return address for both predecessor sizes, with a plain jump as the no-push control. The entry clears `COLD_RETURN`, so no return without a BTB prediction redirects. Every combination of fast, tagged and bimodal predictions for a slot-2 branch gives the expected final direction and redirect, in both sizes and both offset signs. In this build the bimodal bit changes nothing. |
 | `pd_stage_cold_return` | Runs the `pd_stage` cases with `COLD_RETURN=1`. A return without a BTB prediction goes to the top of slot 1's stack snapshot from either slot, in both sizes and as a coroutine swap. An empty stack, a fast prediction, a backing entry of the other size, disabled jump predictions, a bubble and a fetch fault each block it. A stall holds the redirect until it is used once, and a flush withdraws it, also during the stall. |
@@ -2522,8 +2805,8 @@ prepared-drain interface, independently varies the unused arrival and drain
 cases, and checks raw control projections and masking of empty head entries.
 The registered formal target also checks the default scalar-drain interface
 with `bmc_raw` and `cover_raw`. The `if_stage` bench covers the same queue
-integrated with fetch validation and instruction pairing. It checks conditional
-branch pairs in both instruction widths, history selection across windows, delayed
+integrated with fetch validation and instruction pairing. It checks
+fall-through and target pairs, history selection across windows, delayed
 spanning predictions, recovery after short and certified false hits, and
 redirects while a split instruction awaits its upper half.
 
@@ -2551,7 +2834,9 @@ sides one fast BTB size, 256 entries unless `--fast-btb-index-bits 9` selects
 frontend modes, the selected arrival-shape proof, and negative controls are
 described in `formal/README.md`. A supplied queue snapshot with the same state
 encoding can additionally be compared over all states and inputs using
-`formal/check_fetch_queue_transition.py`.
+`formal/check_fetch_queue_transition.py`. With `--actual`, this check reads
+parcel and metadata widths from the elaborated fetch stage and verifies
+both standalone queues use those widths.
 
 Applications run from low BRAM by default. To run them from cached DDR:
 
@@ -2559,12 +2844,27 @@ Applications run from low BRAM by default. To run them from cached DDR:
 FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb hello_world
 ```
 
+The `32 and 64 KiB L1I` job runs in both tiers. The `ifread_test` and
+`smc_fencei_test` variants use `_l1i32` for VCU118 and `_l1i64` for X3.
+The X3 cases use the hardware reset sweep. Run
+`./scripts/frost.py cocotb l1i_set_test_l1i64_hw_sweep` to check all 512
+sets, a 48 KiB warm footprint, the data of a fourth line in each set, a
+five-line conflict at set 389 and two Sv39 aliases of physical set 426. The
+32 KiB cases are `l1i_set_test_l1i32` and `l1i_set_test_l1i32_hw_sweep`. The
+unsuffixed programs retain the 16 KiB default. Unit Tests I checks the same
+board capacities with `frost_cache_l1i32` and `frost_cache_l1i64`, including
+hardware initialization, instruction invalidation and the data of every L1I
+way. A fence issued on reset release must wait for the longer instruction
+tag sweep. The fence tests also hold the request after completion to check
+that the acknowledgement stays high until the request drops.
+
 Block benches ignore this setting, and so do applications with a fixed
 layout, such as `opensbi_smoke`. In the DDR tier, pytest skips the programs
 in `DDR_TIER_EXCLUDE`: the DDR probes (`ddr_*`), which already target DDR,
 the fetch fuzzers (`*_fetch_fuzz`), which use their own build,
-`rvfi_memory`, `rvfi_memory_l1i32`, `hart_mixed_page_word1` and
-`presenter_mixed_page_word1`, which already run from DDR,
+`rvfi_memory`, `rvfi_memory_l1i32`, `hart_mixed_page_word1`,
+`presenter_mixed_page_word1` and `split_fetch_stall_test`, which already run
+from DDR,
 `vec_dot4_v256` and `vec_dot4_disabled_v256`, which select their own layouts,
 `vec_string_<part>_v*` correctness sweeps, which CI runs in the BRAM tier,
 `fencei_jit_bench`, whose generated code already runs in DDR,
@@ -2576,6 +2876,11 @@ programs run from BRAM in either tier. `device_shield_test` (with
 `SIM_FAST_MAINT=0`) needs its device store to wait for the L2's reset
 sweep; a program in DDR cannot start before the sweep ends, so it runs in
 the BRAM tier only.
+
+`zfh_test` compares all 26 saved words from a dense mixed-precision FP
+sequence with a sequence separated by flag reads. It initializes each
+result buffer with a different marker so an omitted store in either
+sequence fails before the two results are compared for equality.
 
 `./scripts/frost.py cocotb ddr_walk` starts a BRAM program with a 256 KiB
 DDR model. Its own regular-CI shard preserves the other DDR probes' startup
@@ -2660,22 +2965,37 @@ It traces the L2 set walk after each external reset and each SYSRESET write.
 In the BRAM tier a SYSRESET can interrupt the preceding walk. The bench
 waits for the final walk after each reload.
 
-Run `./scripts/frost.py cocotb vcu118_boot_chain` separately from regular
-CI. Allow over an hour of simulation time on a shared host for the six
-cases, most of it for the two boots and the two rejected images.
+Run `./scripts/frost.py cocotb vcu118_boot_chain` for the OpenSBI and
+SYSRESET case and `./scripts/frost.py cocotb vcu118_boot_checks` for
+the other five cases. In CI the two jobs run only when someone starts
+the workflow manually with `extended_cocotb` enabled. Pushes to `main`
+and pull requests skip both jobs.
 
 The test starts `frost` in the BRAM boot ROM. A mode-0 SPI NOR
 serves an image packed by `fpga/flash/make_flash_image.py` with the FSBL,
 the compiled VCU118 device tree and small OpenSBI and U-Boot stand-ins.
 At each board clock period the test checks the SPI startup sequence and
-compares SCK with the limit in the matching scalar or vector device tree.
-It checks the bytes received by the ROM and the first firmware retirement
-in either slot. The stand-ins check the images with CPU loads, write
+compares SCK with both the firmware divider and the limit in the matching
+scalar or vector device tree. The divider uses each stage's recorded build
+clock and must allow the MISO round trip in the board constraints.
+The test checks the bytes received by the ROM and the first firmware
+retirement in either slot. It checks the address, data and byte enables of
+each FSBL probe and restore before checking the three clear ranges.
+The marker occupies the last DDR block, outside both probe passes and
+the cleared regions. The stand-ins check the images with CPU loads, write
 back a marker and a changed entry word, request SYSRESET, and check
 the reload. If the core retries a U-Boot load after a cache flush, the
 monitor checks that it retires at the same PC without a machine trap
 save. Bad OpenSBI bounds must halt before copying. A bad CRC must halt
 after the copy, fence and readback, before the DTB or U-Boot copy.
+
+The fast test in [test_vcu118_flash.py](test_vcu118_flash.py) compares
+the bench's expectations with SPI control writes from both boot stages,
+the FSBL stores through the start of the first clear and the marker
+written by the U-Boot stand-in. It runs the compiled code in Spike.
+It also checks the build clocks against the RTL and device trees, pins
+the original probe pattern and checks clear ranges against the linker
+layout and flash capacities.
 
 The ROM writes each word to `BOOT_SRAM_DATA_REG`, waits for SRAM busy to
 clear, then stores the same word through the CPU. It also polls SRAM busy
@@ -2811,13 +3131,14 @@ reset the CPU themselves for each case.
 | --- | --- |
 | `ddr_walk` | The zero sweep must precede all DDR writes. CPU reset retains the patterns from the first boot. |
 | `hart_mixed_page_word1`, `presenter_mixed_page_word1` | One boot of the fixed DDR image exercises both crossing directions and four same-page loops. The bench checks each retirement sequence through the final trap. |
+| `split_fetch_stall_test` | One boot of the fixed DDR image sweeps the full-queue stop across both page ends, checks the F1 owner and refetch PC, and requires a single-owner F1 bypass. |
 | `vec_arch_test_v256`, `vec_arch_test_v128` | One BRAM signature and timer sweep at each width. |
 | `vec_util_matrix` | Checks vector HPM pulses and useful work at VLEN 256 with fixed cached DDR. Runs once on the BRAM axis. |
 | `vec_perf_bench_v128`, `vec_perf_bench_v256`, `vec_perf_bench_v512`, `vec_perf_bench_shapes_v128`, `vec_perf_bench_shapes_v256`, `vec_perf_bench_shapes_v512` | One application boot with warmed scalar and vector measurements. Each width forces cached DDR and skips the duplicate tier. |
 | `coremark_pro_loops`, `coremark_pro_nnet`, `fencei_jit_bench`, `fetch_align_probe`, `fplat_probe`, `irq_take_latency`, `ldlat_probe`, `lq_stale_slot_probe`, `vec_stride_test_v256`, `vec_index_test_v256`, `vec_segment_test_v256`, `vec_ff_test_v256`, `vec_vstart_irq_test_v256`, `vec_uncached_test_v256`, `vec_uncached_grant_test_v256`, `vec_crypto_irq_test_v128_sha512`, `vec_crypto_irq_test_v128_aes_sha256`, `vec_crypto_irq_test_v256_sha512`, `vec_crypto_irq_test_v256_aes_sha256`, `vec_device_shield_test_v256`, `vec_csr_order_test_v256`, `vec_page_reuse_test_v256`, `zfh_test` | Run time |
 | `opensbi_smoke`, `opensbi_smoke_no_misaligned_hw` | The shim refuses to re-enter mutable OpenSBI state without a fresh preload |
 | `opensbi_reset_cold`, `opensbi_reset_warm` | Each bench issues its own S-mode reset, checks PC zero and waits for the reload request |
-| `amo_irq_torture_sim`, `coremark`, `coremark_link1`, `coremark_profile`, `coremark_pro_core`, `coremark_pro_linear_alg`, `coremark_pro_radix2`, `itlb_test` (and its aperture variants), `pde_return_hazard`, `restore_window_stress`, `sprintf_test`, `tick_torture_sim`, `tomasulo_perf`, `wfi_lost_tick`, `window_skip_repro` | Each kind of state it leaves for the reset is also left by a shorter application that runs twice, and where CI collects its coverage, its second run reaches no coverage point that another application misses |
+| `amo_irq_torture_sim`, `coremark`, `coremark_link1`, `coremark_ddr_stack`, `coremark_sv39`, `coremark_profile`, `coremark_pro_core`, `coremark_pro_linear_alg`, `coremark_pro_radix2`, `itlb_test` (and its aperture variants), `pde_return_hazard`, `restore_window_stress`, `sprintf_test`, `tick_torture_sim`, `tomasulo_perf`, `wfi_lost_tick`, `window_skip_repro` | Each kind of state it leaves for the reset is also left by a shorter application that runs twice, and where CI collects its coverage, its second run reaches no coverage point that another application misses |
 | `vec_string_<part>_v128`, `vec_string_<part>_v256`, `vec_string_<part>_v512` | Bounded string-correctness programs; each runs the application once and its cycle ceiling is measured |
 | `nic_dma_stress` | The registry sets `COCOTB_NUM_RUNS=1` and an 800,000-cycle budget. |
 | `sysreset_test` | Its harness reloads the same memories over all three stale markers and checks both reset widths on each load. |
@@ -2850,7 +3171,9 @@ reset, predecode and early recovery, and retirement restores. It covers saved
 lookup training for conditional branches and JALRs, the two-deep oldest-first
 slot-2 training hold FIFO (including same-cycle shift on drain, tail replacement
 on overflow, and per-slot FTQ reuse invalidation/compaction), and freeing JAL
-entries.
+entries. With `FROST_VERILATOR_EXTRA_ARGS=-GDUAL_HOLD=0`, the ordering case
+checks replacement in a one-entry hold and the three two-entry cases are
+marked skipped.
 The commit recovery cases drive a registered conditional or JAL miss on the
 flush edge. They check the restored histories, training for the retiring
 conditional, and training after reuse of the squashed branch's ROB tag. Both
@@ -2881,9 +3204,11 @@ and reaches a branch that saves while its fall-through instruction renames.
 Fast tests check the controller connections through `tomasulo_wrapper` and
 require matching sources, commands and depths for each safety and cover pair.
 
-The `ras_flush_checkpoint` formal target checks the return stack on a full
-flush against the latest snapshot dispatched to the ROB head. Its covers
-exercise both allocation slots and a head tag that wrapped to zero.
+The `ras_flush_checkpoint` formal target checks that a full flush restores
+the latest snapshot dispatched to a surviving ROB head, or the retired stack
+when the ROB is empty or a trap squashes the head's commit. It checks that the flush
+suppresses push and pop replay regardless of the checkpoint payload. Its
+covers exercise both allocation slots, head-tag wrap and the retired fallback.
 
 `ex_comb_synthesizer` checks the selected BTB update and return-stack
 operation for an early direct or indirect jump, call, return, or coroutine swap,
@@ -2917,24 +3242,61 @@ mixed traffic case
 also drains the queue at 255 and 256 writes to catch completion count aliasing.
 `dtm_core` checks sticky status and hard reset with outstanding requests,
 including a coincident reply and a replacement queued while the core is held.
-The first scan after power-on reset must capture `op` 0 and request nothing,
-also when the reset interrupts a failed or unanswered access. Its captured
-address and data are unspecified, although section 6.1.5 lists zero for both.
-`debug_module` checks DMI replies, cancellation of a pending write, byte
-enables across program-buffer words, attempts to clear errors while busy,
+The first DMI scan after power-on reset must capture zero address,
+data and status before the first update. The test shifts in a NOP and
+checks that it sends no request. It repeats the check after resetting
+during a failed or unanswered access and checks the idle hint, address
+width and version in `dtmcs` each time. A successful read returns the
+full seven-bit address alongside its data. The test also checks all
+41 bits after hard reset with and without an outstanding transaction.
+A soft status clear preserves both a pending read and its result.
+The test also captures busy while shifting in a write. It checks that
+an idle edge with DTMCS selected preserves busy before resetting the TAP.
+Sticky busy clears, the pending read returns its data and the write never
+reaches the module. On every DMI update the driver checks that a new
+request and a busy transport cannot coincide after a normal capture.
+`debug_module` checks the complete active DMI address map after
+activation, after writes to implemented words and absent addresses,
+and after reactivation. It checks that both hart reset bits clear together
+on acknowledgement and return if reset persists. It also probes every unsupported command type
+in both running and halted states and checks individual error clears.
+Further tests check DMI replies, cancellation of a pending write, byte
+enables across program-buffer words, read and write autoexec for each
+program word, attempts to clear errors while busy,
 halt priority with a prior resume acknowledgement and a full-width `ddata`
-write following a narrow read. The registered GO tests check slice completion after reactivation,
-stable targets, acknowledgement, reset and module deactivation. On an RVY build it also checks the eleven data registers,
+write following a narrow read. Access Register with bit 23 set reports
+`cmderr=2` before checking hart availability. A command write during
+busy reports `cmderr=1` ahead of a program exception, mirror overflow
+or a fatal stop on the same clock. Colliding reads and writes across
+`data0`, `data1` and `progbuf0..7` while busy latch `cmderr=1`, ignore
+later `command` writes until W1C clear, and re-run only the original
+command via `abstractauto`; with `transfer` clear, `write`, `aarsize`
+and `regno` are ignored, while 128-bit register transfers without RVY
+report `cmderr=2`. On an RVY build the bench checks the eleven data registers,
 the capability-wide transfer sizes, and the tag and metadata the module presents
-to the hart for each kind of command. The first halt waits
-for slice publication. The write that activates the module ignores
-`haltreq`, `ndmreset` and `resumereq`, and repeating it applies them.
+to the hart for each kind of command.
+A running hart ignores a resume request and queues nothing for the
+next halt. In a write that keeps the module active, `resumereq` without
+`haltreq` clears `resumeack` even on the edge that observes an earlier
+Debug Mode exit. The bench checks every resume stage, both with and
+without `ndmreset`, and checks that `haltreq` suppresses the clear.
+The slice writer must present the initial words at fixed addresses and
+generate the correct instructions for all 32 GPRs with and without
+program-buffer execution. The registered GO tests check slice completion
+after reactivation, stable targets, acknowledgement, reset and module
+deactivation. The first halt waits for slice publication. The write that
+activates the module ignores `haltreq`, `ndmreset` and `resumereq`,
+and repeating it applies them. A first halt during `ndmreset` release or an
+independent core reset checks reset and halt levels, control readback and
+availability through publication, halt cancellation, deactivation and
+non-assertion on a running hart.
 Core reset cancels commands and resumes awaiting GO acceptance. `ndmreset`
 cancels them on the clock after its write, with the core reset arriving 1, 3 or
 9 clocks later, and a resume in the same write never raises GO. On the clock
 where an earlier resume completes, a write with `resumereq` and `ndmreset`
-leaves `resumeack` clear, while `ndmreset` alone or with `haltreq` keeps the
-acknowledgement, whether or not the earlier resume's GO was taken. A command
+with `haltreq` clear leaves `resumeack` clear. A write with `ndmreset` alone or
+with `haltreq` keeps the acknowledgement, whether the earlier resume's GO
+was taken or still pending. A command
 whose GO the hart takes on the `ndmreset` write runs to completion after the
 reset, and a take one clock later is cancelled. Reset, fatal stop and
 deactivation leave an interrupted resume unacknowledged at every stage. A
@@ -2950,19 +3312,28 @@ clear, a resume in flight ending without acknowledgement, and a lone
 generic TAP's IDCODE after TAP reset, `dmihardreset` while system reset
 delays a DMI reply, and `dmstatus` while the debug module is inactive.
 Hart checks cover halt priority, narrow register reads, busy accesses to
-`abstractcs` and the program buffer, `command` readback, and unsupported
+`abstractcs` and the program buffer, zero `command` readback after both a
+successful command and one with a nonzero unsupported type, and unsupported
 options on a running hart. Back-to-back `dmcontrol` writes pulse `ndmreset`
 with `haltreq` held, both while running and after an injected fault latches
 a fatal stop. The hart parks with `dpc` at `BOOT_ADDR`, both `havereset` bits
 stay set until `ackhavereset`, and the first boot store reaches BRAM exactly
-once after resume. With `haltreq` clear, a halted hart runs after `ndmreset`:
+once after resume. Separate cases with `USE_BEHAVIORAL_DDR=0` hold the
+programming port busy from activation through reset release for `ndmreset`,
+`SYSRESET` and external DDR fabric reset (`i_ddr_axi_rst`), and also land a
+JTAG halt write on the last common-clock CPU reset edge and its neighboring
+edges for `SYSRESET` and `i_ddr_axi_rst`. A halt accepted by the final CPU
+reset edge saves the boot address without executing the store. A request one
+clock later lets the store execute once and halts the hart in its loop.
+With `haltreq` clear, a halted hart runs after `ndmreset`:
 it repeats its boot store, sets `havereset` and leaves `resumeack` clear.
 `ndmreset` cancels a resume requested in the same write, or one still waiting
 for a program-buffer word, before the hart sees GO. System reset without
 power-on reset clears a held `haltreq`, the program buffer and `data0`, and a
 DMI read started during it returns the inactive value afterwards.
-Run `./scripts/frost.py cocotb debug_conformance_async`
-to repeat the suite with independent CPU and SoC clocks.
+Run `./scripts/frost.py cocotb debug_conformance_async` for checks with
+independent CPU and SoC clocks. The six common-clock edge cases return
+immediately in this configuration.
 After the hart stores to `progbuf7`, the test compares DMI readback with what
 the hart loads and executes. A separate control checks the countdown with
 and without a data read while busy. Set `FROST_DMI_TRACE=1` to log DMI reads
@@ -2981,7 +3352,10 @@ stop in `debug_openocd_test`, whose program raises no memory error, so no
 OpenOCD run covers the unavailable state.
 `debug_test` drives the JTAG debug module directly. It checks the first park
 fetch with the programming port stalled, deactivation and core reset during run
-control, and completion of a program-buffer SYSRESET on re-park. When a program
+control, and completion of a program-buffer SYSRESET on re-park. For a reset
+in the JTAG scan immediately after resume, it follows GO, DRET and the resume
+acknowledgement. The DM reports the hart unavailable once it requests reset and
+keeps the acknowledgement after the hart becomes available again. When a program
 that a deactivation left running returns by its own `dret` while a resume waits
 for the slice, the resume is acknowledged, no GO follows and a later halt stays
 halted. It also checks precise halt and resume with a cached store, AMO or
@@ -2996,13 +3370,18 @@ running, and it halts once the reply arrives. The older-load-fault case checks
 both the return stack and the architectural state of a younger indirect call
 discarded by the trap. The branch fall-through test watches both ROB allocation
 and retirement ports for paired arithmetic, load, store and illegal instructions.
-It checks both outcomes and steps a branch with a younger store.
+It checks both outcomes and steps a branch with a younger store. The separate
+compressed-breakpoint case checks Debug Mode entry at the fall-through PC and
+execution at the target when the branch is taken.
 `debug_openocd_test` runs
 OpenOCD and GDB sessions through `remote_bitbang`, `cache_counters_openocd`
 reads the cache profiling counters that way with `fpga/debug/cache_counters.py`,
 and `hw_debug_check_openocd` runs the debug-port check and confirmation
 procedures of `hw_regression.py` (`fpga/debug/hw_debug_check.tcl`: dtmcs, halt,
 dpc, resume, and separate running-state confirmation) on the simulated core.
+The bench suppresses one raw DMI reply pulse to keep the request outstanding
+at `dmihardreset`. It also checks that the second reset finds DMI idle. Both
+resets require a cleared capture and a successful `hartinfo` read.
 If OpenOCD is missing, cocotb marks each affected session skipped in XML.
 Missing `${RISCV_PREFIX}gdb` skips only the GDB session. The CLI and pytest
 report a skip when every selected session skips. CI sets
@@ -3026,7 +3405,9 @@ tags and payloads, LQ look-ahead, permission changes, invalidation and remapping
 A partial flush overlaps a killed S1 resolution with an older bypass.
 A refusal read for a flushed operation leaves a later load or store on the
 same page waiting for its own walk, and a clean leaf read for it resolves
-that operation.
+that operation. A store arriving with the refusal follows the replacement
+load through translation. After DTLB eviction and an S1 refill, both early
+store ports must distinguish that NC or IO mapping from plain BRAM.
 In an RVY build with the tag table (the top 1/128 of DDR), the gigapage
 cases need a gigapage of DDR clear of the table, which 1 GiB of DDR does not
 have: `dmmu_rvy_4g` runs them at 4 GiB, and a gigapage that covers the table
@@ -3048,6 +3429,12 @@ respectively. Each checks `mcause`, `mepc` and `mtval` for misaligned
 raises an access fault in Bare mode and through a read-write Sv39 mapping.
 An execute-only Sv39 mapping must raise a page fault first. The bench
 also checks that no transaction reaches the unmapped address.
+
+In both builds, `misaligned_atomics_after_lr` first reserves an aligned
+word or doubleword in writable DDR or BRAM. A following `lr.aq`, `sc.rl`
+or `amoswap.aqrl` straddles a 4 KiB boundary. The handler reports the
+misaligned address, cause and faulting PC, the original LR result, the
+unchanged destination and both doublewords around the boundary.
 
 Run the standalone Sv39 physical address map checks with
 `./scripts/frost.py run bash -ec 'cd tests && make clean && pytest -v test_pmap.py'`.
@@ -3114,6 +3501,22 @@ sector. The `ma_engine` bench checks physical sector bases against its
 reference model and delivers late write errors after a local fatal error
 and a hart stop.
 
+#### Repeated program entry
+
+A trap with `mtvec=0` can restart a program without a reset. The second
+execution could print the expected UART marker even if the first failed.
+The cocotb boot benches and the native runner check both retirement
+slots for a second execution of the instruction at PC zero. This is the
+BRAM entry point and the start of the low-memory jump stub for DDR.
+The check runs through verdict observation and starts over on reset.
+It adds no instructions to the program. Native checkpoints preserve the
+count even when taken during a capture with no stop marker.
+
+No ordinary program is exempt. The startup smoke tests have their
+own harnesses and deliberately retire a jump to itself at zero. TestRIG
+supplies instructions directly. The check does not detect jumps into the
+middle of startup or a trap before the first boot instruction retires.
+
 #### Random power-up state
 
 `FROST_RANDOM_START_SEED` enables random power-up state for SoC and unit
@@ -3131,16 +3534,23 @@ corresponding `vec_perf_bench_shapes_v*` entries, along with `vec_util_matrix`,
 pin default initialization and fixed memory settings for comparable
 cycle counts. Their registry settings override the job's randomization.
 
+The paired vector and FP shape validators also accept saved UART output
+with `tests/vector_perf.py check-log` and `tests/vector_perf_shapes.py check-log`.
+Supply the program output through its final `<<PASS>>` line. The final
+line ending is optional. Both checks reject mixed or repeated verdicts,
+trailing output, and any nonzero failure count in the firmware summary.
+
 ```bash
 FROST_RANDOM_START_SEED=1 ./scripts/frost.py cocotb hello_world
 FROST_RANDOM_START_SEED=1 FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb hello_world
 ```
 
-A unit bench that drives its top's ports sees this state directly. Drive every
-input, idle ones included: an undriven input holds a random value, or zero if
-its port declares a default, which Verilator does not apply at the top level.
-Until reset has been clocked, outputs may reflect random state too, so check
-and record them only after the first edge with reset asserted.
+Drive every top-level input in a unit bench, including idle inputs.
+With random startup, an undriven input without a declared default can
+take a seeded random value. The `start_clock_low` helper drives the clock
+and reset with `Immediate` before the first HDL evaluation, then starts the
+clock low. A resetless bench can hold its write and clear enables inactive
+in the same way. Sample outputs after the first clock edge with reset asserted.
 
 The mode uses `--x-initial unique`, `--x-assign unique`, `--x-initial-edge`,
 and Verilator's seeded random reset. Initial edges let an asynchronous reset
@@ -3248,11 +3658,20 @@ share its completed check. By default the planner divides an estimated
 180-second job budget across configurations. It uses the effective build
 settings, including the capped Verilator thread count, along with runtime
 DDR timing and startup base. It fixes the seed count before the checks run.
+An explicit startup override must be exactly `1` to include a build in
+the allocation. The CI plan comparison uses each job's own environment
+and clears an old scratch plan before evaluating that job.
 SRAM and large-cache models use their own per-seed cost estimates.
-The allocation reserves three starts per cached-tier model: two assertion
-controls that must fail after reset with their original diagnostics, and
-one that must complete with arming deliberately withheld. BRAM-tier models
-reserve no control starts. The runner adds up the wall time of the sweeps
+Mixed jobs size the seed count from the cocotb builds. Native-only jobs
+use the same geometry estimates for seed selection. The reported estimate
+adds 0.25 seconds for each native start, including controls, per model,
+seed base and set of runtime DDR plusargs. In mixed jobs the estimate
+can exceed the seed allocation. The cumulative limit covers both backends.
+Each cached-tier model runs three controls: two assertion cases that must
+fail after reset with their original diagnostics and one that must complete
+with arming deliberately withheld. Cocotb controls are reserved before
+allocating seeds. Native controls are included in the reported estimate.
+BRAM-tier models run no controls. The runner adds up the wall time of the sweeps
 across a job's models, including time spent competing with other builds and
 simulations. With neither an explicit seed count nor a timeout override, the
 hard limit is 300 seconds per active worker, up to 1,200 seconds. All workers
@@ -3262,6 +3681,11 @@ The 180-second estimate used to select seeds stays the same at every worker
 count. Each process gets at most 120 seconds or the remaining job allowance,
 whichever is smaller. A timeout fails the check and identifies the limit
 that expired.
+
+For a successful cocotb start, including the control with assertions withheld,
+the fresh simulator report must show `startup_smoke` as the sole executed
+case. A skipped or unrelated case cannot satisfy the check even if the log
+contains a pass marker.
 
 Each seed comes from `random.Random(f"{base}:startup:{index}")`, with a draw
 from 1 through 2**31 - 1. The base is `FROST_RANDOM_START_SEED`, or
@@ -3304,7 +3728,7 @@ report. Per-seed logs, XML reports, executable digest, failures and elapsed
 time go to `tests/startup_sweep/` (override with `--output`). `--baseline`
 measures a model with checks enabled from its first evaluation.
 
-After the seeded starts, the cached-tier check deliberately violates the
+After the seeded starts, the cached-tier cocotb check deliberately violates the
 NIC AXI single-beat response check and the NIC reset identity assertion in
 separate processes, keeping `+verilator+noassert` so assertions arm only after
 cold reset just like the seeded starts. Each control requires a matching
@@ -3321,6 +3745,18 @@ arming and reads back the disabled simulator switch after reset and after
 the injected violation. This process must complete with a passing cocotb
 report and no assertion diagnostic. Both directions run in the simulator;
 the Python unit tests also use mocked outcomes to check failure classification.
+
+Native startup smoke drives aligned TX and RX MAC clocks with both
+clock-OK inputs high. For each cached-tier native configuration, it
+clears the NIC DMA front's reset history after initial settling and
+requires `reset_seen_q` before reset release. A trap during any of the 300
+post-reset cycles fails the check, even if execution returns to PC zero.
+The sweep runs the same two probes and the withheld bridge control with
+the first seed. It checks the original RTL error after each armed
+injection. The withheld run must finish all 300 cycles with assertions
+disabled and retire the entry jump twice. Native summaries and control
+transcripts go to `tests/startup_sweep/`.
+Calibrated vector runs use `RANDOM_START=0` and skip startup sweeps.
 
 TestRIG shard 3 requires a summary of both assertion failures and the
 withheld-arming completion for its seed base and current fixture. Its final
@@ -3352,7 +3788,12 @@ and parameter expansion. Include its cold allowance in the job budget.
 Check discovery with `./scripts/frost.py cocotb --list-tests`, then run
 `./scripts/frost.py cocotb new_feature`. If a `frost`-toplevel bench reads or
 drives an internal RTL signal, list it in `hw/sim/frost_cocotb_visibility.vlt`
-and run `pytest tests/test_frost_signal_visibility.py`. A bench that forces
+and run `pytest tests/test_frost_signal_visibility.py`. Put rules used by
+ordinary programs and shared helpers in the first block. The guarded
+`FROST_RVY` block adds the signals used only by the tag controller and
+capability device monitors. In each block, sort by module and variable
+within the writable rules and then within the read-only rules.
+A bench that forces
 `FROST_FULL_VISIBILITY=1` in every registration needs no selective rules for its
 own file; the same check still validates its RTL paths and imported helpers.
 An RTL change that gives a package both functions and constants adds a
@@ -3395,6 +3836,12 @@ byte lanes and preserved descriptor fields in both checksum layouts, including
 the status address and mask on failed attempts and their retries. The RX and TX
 rate checks verify six 1514-byte payloads and their completions at each memory
 latency before computing bytes per cycle.
+The RX bench interrupts both filtered frames and bad buffers with a MAC
+abort or a stop. A stopped discard must be idle on the next edge.
+During flush the test checks the outstanding write before idle.
+A stream beyond the MAC frame limit checks that the standalone
+engine saturates the reported length. `nic_irq` checks expiry and rearming
+at the maximum delay with one clock per tick.
 The short-buffer cases start 1, 7 or 31 bytes before a page end. Capacities
 and lengths end one byte short, exactly there or one byte beyond. Zero is
 a bad descriptor and must generate no data request. The bench stalls each
@@ -3408,7 +3855,10 @@ domain restarts, wire-side PAUSE validation during congestion, and cancellation 
 counters against the descriptor status, interrupts and outgoing stream. It restarts
 open TX chains through TX_BASE and checks that a new frame transmits after a stalled
 segmented-chain abort transfers or TX-domain READY loss cancels it. It also checks
-external-MAC carrier.
+external-MAC carrier and the PAUSE low watermark limit. On loss of RX
+readiness it checks the aborted descriptor, IRQs and counters. It waits
+for the FIFO limit to cross to the MAC with both short and extended
+mailbox delays, reenables RX and verifies the next frame in the next slot.
 `nic_dma_front` checks tagged requests in both directions during 4,096-cycle
 streams. The port accepts requests every 3, 5, 7 or 11 cycles, or repeats a
 31-cycle schedule of eight ready pulses three cycles apart followed by a
@@ -3424,7 +3874,9 @@ without the core clock. It interrupts mailbox recovery at each command.
 `nic_top_unrelated_clocks` checks carrier and interrupt changes with both
 MAC clocks parked and the pins still high. Standalone `integration` and
 `integration_sram_macros` check Remote Fault on the reconciled and decoded
-wire streams after a silent stop during a long frame.
+wire streams after a silent stop during a long frame. They inject a fault
+just after frame start, hold stalled input beats through recovery and check
+both directions after a remote fault followed by a local fault.
 The two MAC-level PAUSE benches measure the gap after a busy transmitter, the last start
 after PAUSE reception and the spacing of refresh FCS ends under load. They use
 enabled GMII bytes at all three speeds and enabled XGMII words with lane offsets.
@@ -3444,10 +3896,17 @@ Both MAC PAUSE benches require RX lock and TX link status. After part of a
 jumbo frame is accepted they check TX ready drops on clock loss and both
 domains recover before sending a fresh frame.
 `nic_mac_gmii` checks signal loss mid-frame, including RX recovery with and
-without a successor.
+without a successor. Signal loss during transmission must allow the
+active frame to finish and prevent the next start until recovery.
+The two PAUSE benches also check threshold clamping and rejection of
+short or corrupt control frames.
 `nic_top` and `nic_top_unrelated_clocks` check the zeroed 10G diagnostic slots and
 descriptor-starved MAC overflow. The unrelated-clock bench also checks LINK and
 its interrupt across resets with the MAC clocks stopped and with only clock-OK low.
+It checks that RX enable fails during a receive limit transfer and that
+short buffers, zero capacity and failed writes set the right flags and
+counters. The shared-clock builds check descriptor order across ring wraps,
+overflow interrupts and damaged frames followed by a good frame.
 `nic_top_gmii_diag` checks GMII and PHY event
 counts at the same register offsets.
 `nic_cmo_loopback`, `nic_sg_loopback` and `nic_rate` are
@@ -3486,7 +3945,7 @@ each invocation:
 
 ```bash
 ./scripts/frost.py run make -C tests clean
-./scripts/frost.py run python3 tests/test_arch_compliance.py --all
+./scripts/frost.py cocotb arch_compliance --all
 ```
 
 The examples below leave out the clean step. Each runner's pytest entry
@@ -3501,7 +3960,7 @@ point is marked `slow`:
 Runs the selected riscv-arch-test programs and two local companions. Most
 signatures use a committed Spike reference under
 `sw/apps/arch_test/references/`, which mirrors the suite's directory layout.
-Eight DDR misalignment tests compare with Sail. The Sv39 and FLI.H tests use
+Eight DDR misalignment tests compare with Sail. Sv39, FLI.H and Zcmop use
 independent X3 expectations in `sw/apps/arch_test/target_reference.py`.
 At the end of a test, `RVMODEL_HALT` (`sw/apps/arch_test/model_test.h`)
 prints `<<PASS>>` over the UART, and the bench then reads the signature from
@@ -3515,12 +3974,12 @@ BRAM tier. Both startup stubs initialize `a4`, which the pinned suite's
 initial state match Spike without assuming GPRs clear on reset.
 The extensions are I, M, A, F, D, C, B (including Zbc), K (Zbkb and Zbkx),
 Zicond, Zifencei, privilege, D_Zcd, hints, CMO (`cbo.zero`), F_Zfa, D_Zfa, Zfh,
-and Zimop; Zcf exists only on RV32. Most tests come from the suite's
+Zimop and Zcmop. Zcf exists only on RV32. Most tests come from the suite's
 `rv64i_m` directory; F and D also run the RV64-compatible tests that the suite
-keeps directly under `rv32i_m/F/src` and `rv32i_m/D/src`. Zfh runs 82 of its
-RV64-compatible files from both directories: every move, load, store, sign
-injection, FCLASS and conversion to half or between formats, and the
-special-value and rounding sets of the other operations. Every test runs with
+keeps directly under `rv32i_m/F/src` and `rv32i_m/D/src`. Zfh runs 104 of its
+RV64-compatible files from both directories. This covers every move, load,
+store, sign injection, classification, conversion and square root file.
+The other operations run the flat special-value and rounding sets. Every test runs with
 XLEN=64 and FLEN=64. Three additional DDR selectors are described below.
 
 `tests/architecture_manifest.json` lists sources relative to the pinned
@@ -3557,24 +4016,37 @@ Each cocotb shortcut cleans the simulator build before starting the runner.
   A local companion adds signed zero, infinity, NaN, halfway, underflow and
   overflow cases for both precisions under all five rounding modes. Spike
   supplies the results and FCSR words. Reference paths retain the subdirectory.
-* `vm_sv39` runs 16 of the 36 programs. The target header in
+* `vm_sv39` runs 34 of the 36 programs. The target header in
   `sw/apps/arch_test/sv39` maps code at its link address and uses the pinned
   PTE flags, levels, loads, stores, jumps and CSR sequences. M records every
   trap, including the return ECALLs. The checker verifies the cause, exact
   fault PC, trap value, return address and signature data for S and U tests
   of canonical addresses, invalid and non-leaf PTEs, reserved RWX, MPRV and
   MXR, plus S-mode SUM, TVM and satp access. It uses X3's nine ASID bits.
+  The target logs the address and readback of each test PTE in the unused
+  framework trap buffer. A missing mapping and a malformed leaf can cause
+  the same trap, so the checker compares both the mapping and the trap log.
+  Svade checks both A and D at each level. Other cases cover RSW and global
+  mappings, U access to supervisor pages, misaligned superpages, reserved
+  bits 60 through 54, PBMT with PBMTE clear, MPRV with SUM set and clear,
+  Bare and both ends of the virtual address space. The NAPOT source assumes
+  a core without Svnapot. Its encoding is valid on X3, so the target checks
+  successful access to the first subpage of a 64 KiB mapping. The global
+  tests leave mappings unchanged and allow a full flush. Only the two
+  supervisor big-endian programs are excluded because the core fixes SBE
+  to zero.
   Even files with zero `inst_` labels cost at least one unit when sharding.
 * `Zfa_H` enables V at VLEN 256. It checks all 32 NaN-boxed FLI.H constants,
   flags, FS updates, VS Off, execution with a reserved rounding mode and
   illegal traps for FS Off and a reserved encoding.
 
 ```bash
-./scripts/frost.py run python3 tests/test_arch_compliance.py --extensions I M A
-./scripts/frost.py run python3 tests/test_arch_compliance.py --test rv64i_m/I/src/addw-01.S
-./scripts/frost.py run python3 tests/test_arch_compliance.py --test rv32i_m/F/src/fadd_b1-01.S
-./scripts/frost.py run python3 tests/test_arch_compliance.py --extensions I --mem-config icache
-./scripts/frost.py run python3 tests/test_arch_compliance.py --extensions F D --mem-config bram --shard 1/3
+./scripts/frost.py cocotb arch_compliance --extensions I M A
+./scripts/frost.py cocotb arch_compliance --extensions Zcmop --mem-config bram
+./scripts/frost.py cocotb arch_compliance --test rv64i_m/I/src/addw-01.S
+./scripts/frost.py cocotb arch_compliance --test rv32i_m/F/src/fadd_b1-01.S
+./scripts/frost.py cocotb arch_compliance --extensions I --mem-config icache
+./scripts/frost.py cocotb arch_compliance --extensions F D --mem-config bram --shard 1/3
 ```
 
 | Memory tier | Code | Data and signature |
@@ -3594,6 +4066,11 @@ without a reviewed reference fails. Run
 `sw/apps/arch_test/generate_references.py` in the frost image to generate
 Spike references. The X3 oracles for Sv39 and FLI.H use linked instruction
 addresses and independently specified results and trap streams.
+The eight RV64 Zcmop files each copy the signature pointer to the register
+under test before each of seven C.MOP instructions. The runner checks the
+linked instruction encodings and compares all seven pointers with the address
+of the first data slot in that executable, including the x1 alias case.
+Both canaries and the alignment padding must match.
 
 In the `ddr` tier the misaligned-access engine performs misaligned loads and
 stores, which the pinned Spike cannot model, while low BRAM still traps them.
@@ -3617,8 +4094,9 @@ matrix excludes this directory. Five upstream tests have no signature:
 `vandn.vx`, `vrol.vx` and `vror.vx` overwrite their data pointer, and
 `vsha2ch-e32` and `vsha2cl-e32` use reserved overlapping registers. The
 suite skips cases whose AVL times SEW exceeds VLEN. That guard skips
-all 17 cases in each of the three e64 SHA files at VLEN 128. Each also
-has a destination overlap reachable at VLEN 256. Use the separate
+all 17 cases in each of the three e64 SHA files at VLEN 128. Standalone
+`--test` rejects those unchanged signatures. Each also has a destination
+overlap reachable at VLEN 256. Use the separate
 [vector profile checks](#vector-profile-checks) for SHA-512.
 
 Enable `arch_zvk` in regular manual CI to run the counted DDR shards at
@@ -3626,30 +4104,32 @@ VLEN 128, 256 and 512. Those shards apply local operand corrections, use
 width-matched Spike references and check retirements. The VLEN 128 SHA-512
 fill controls require zero retirements and an unchanged signature.
 
-Regular CI assigns 717 files to BRAM and 422 to DDR, including the
-26 cases in the b15, Sv39 and FLI.H DDR samples. Ordinary stores
+Regular CI assigns 747 files to BRAM and 470 to DDR, including the
+44 cases in the b15, Sv39 and FLI.H DDR samples. Ordinary stores
 cannot reach the separate instruction BRAM, so CI runs Zifencei in DDR.
 The runner reports Zifencei as SKIP in BRAM so `--all --mem-config bram`
 passes. Three BRAM jobs share F and D through `--shard K/3`. They attempt
 all 322 files within the case limit. Of those, 308 fit and the 14 in
 `FD_BRAM_OVERFLOW` may skip on linker overflow. Any other F/D BRAM overflow
-fails CI. The I B C BRAM group collects line and branch coverage and cover
-points. The `icache` tier runs locally.
+fails CI. Seven I files also overflow BRAM (the six conditional branches
+and JAL). Their DDR runs must pass. The I B C BRAM group collects line
+and branch coverage and cover points. The `icache` tier runs locally.
 
 Enable `arch_ddr` on a regular manual CI run to check the twelve files
 above the case limit (`FD_LONG`) and all fourteen BRAM overflows in DDR.
 Together the BRAM and optional DDR shards cover all 334 supported F/D
 files. Each of the three existing DDR jobs adds one `FD_DDR_SHARDS`
-selection, for 404 DDR files in total (including the DDR samples). The shards have four long files
-each and are balanced by measured wall time. Every named file must pass
-against its complete committed Spike signature. A SKIP fails the shard.
+selection, for 496 DDR files in total including the 44 DDR samples. The shards
+have four long files each and are balanced by measured wall time.
+Every named file must pass against its complete committed Spike signature.
+A SKIP fails the shard.
 Run the same selection locally with
 
 ```bash
 set -e
 for shard in 1/3 2/3 3/3; do
     ./scripts/frost.py run make -C tests clean
-    ./scripts/frost.py run python3 tests/test_arch_compliance.py --mem-config ddr --fd-ddr-shard "$shard"
+    ./scripts/frost.py cocotb arch_compliance --mem-config ddr --fd-ddr-shard "$shard"
 done
 ```
 
@@ -3670,6 +4150,14 @@ each one with a warning, so those cases would load other operands than their
 comments name. `sw/apps/arch_test/repair_constants.py` restores the intended
 values. The FROST build and `generate_references.py` both compile the
 repaired copy, so the committed references come from it too.
+
+The pinned `NAN_BOXED(value,16,FLEN)` emits a halfword and a doubleword
+before padding. That takes 16 bytes at FLEN 64, while the next load is
+only eight bytes away. Both builds box the half in a 32-bit word first
+and use the macro's 32-bit path for the rest. This keeps the upstream
+data offsets and gives each half the required 48 upper ones. Independent
+checks of the committed FCLASS.H, FCVT.D.H, FCVT.S.H and FCVT.W.H results
+catch a shared input error even when both simulators agree.
 
 ### `test_riscv_tests.py`
 
@@ -3705,9 +4193,8 @@ physically or under the Sv39 pager with
 
 Each simulation has a wall-clock limit that includes the model build: two
 hours for an ISA test, one hour for a benchmark and 220 minutes for `mm`. The
-CI benchmark jobs allow 70 minutes (the small benchmarks) and 240 minutes
-(`mm`), 1.8 times the slowest measured job rounded up, so a job's limit stays
-above its simulation's by the setup time.
+CI benchmark jobs allow 88 minutes for the small benchmarks and 240
+minutes for `mm`, including setup time.
 
 The physical test environment copies initialized data when its load and run
 addresses differ. DDR images already place data at its run address and skip
@@ -3758,19 +4245,66 @@ It checks each sector against client intervals and home admission order.
 A separate race requires the vector and DMA writers to overlap on a shared
 sector with different patterns. After both writers drain, a vector readback
 checks the last writer's bytes for every sector.
+
+After readback, each boot runs masked and unmasked ordered indexed and
+reverse-stride loads and stores with one or two fields in BRAM and cached
+DDR. Each operation faults halfway through on a missing Sv39 leaf. The
+program checks the prefix, changes the data, maps the page and retries
+the same instruction at the saved `vstart`. It compares both registers
+and memory against a scalar model. The observer checks each active field
+request and reply, including repeated indices, against a separate sequence.
+It checks each store's bytes and strobes even when a later lane overwrites it.
+It requires the preceding reply before another field issues, matching the
+implementation of these forms.
+The BRAM operands use two pages at `0x28000`, beyond the linker limit for
+BSS and well below the stack pointer in this program. The DDR operands
+use the pages at `0x83450000`, separate from the page tables and DMA buffers.
+
+`test_vec_element_order.py` tests the observer with bad field sequences
+and runs the guest checks on Spike with corrupted trap state, register
+values and memory. It also forces a retry from zero and an empty retry
+to check that the program notices repeated and skipped elements.
 The VLEN 256 memory and ordering programs run in the Vector programs, memory and strides CI shard.
 `FROST_VEC_ORDER_CHECK_WAITS=0` disables only the observer's wait assertions
-for negative tests; the program still checks all three architectural results.
+for negative tests. The program still checks the three fence results, the
+DMA races and the translated operations.
+
+The `vec_vmu_v*` benches time the first request from an idle unit. They
+expect two cycles after acceptance for a retired 16- or 32-byte contiguous
+load with a nonempty mask that starts at element zero, begins at a 16-byte
+boundary and stays within a sector. A short tail, restart, sector crossing
+or page crossing still takes four cycles in the directed cases. The byte
+model also checks the reply.
+
 The `vec_vmu_v*` and `vec_head_mmu_v*` unit benches check sector byte masks,
 response reordering, backpressure, stalled VRF read grants, optional mask-read
 suppression, fatal errors on retired and partial spans, two-page translation,
 split element responses in both orders across sectors, lines and pages,
 cached field faults and partial-fault descriptors, including an enabled suffix whose first element straddles the faulting page.
 For strided, indexed and segment runs, they check descriptor order (one per
-checked sector, individual cached element or segment field), index reads,
+checked sector, individual cached element or segment field), one VRF read
+per index register needed through the first fault (including masked gaps
+and nonzero `vstart`),
 precise faults with the faulting element's `vstart` and failing-part address, pointer
 masking and the VS-dirty report. `FROST_VEC_STRIDE_SPAN=1` turns some of the
 strided runs into spans, as described below.
+The head tests also remap a page during its physical attribute check,
+verify both frames and the retry order of a split access, and switch
+between cached and uncached ports within one segment. They check the
+fault address when a misaligned word reaches an uncached alias and the
+trimmed length when a fault-only-first load restarts at a nonzero element.
+
+`test_indexed_segments_after_index_reload` uses a masked indexed load to
+replace elements of its last index register. The bench supplies the loaded
+indices to a two-field indexed store without resetting the head. The store
+uses the two retained translations, crosses each edge of a Normal or IO
+uncached page and checks field order, grants, strobes and data. With the
+cached tier disabled, the test checks the first BRAM writeback and the
+faulting DDR load's address and restart index. Run this variant alone.
+
+```bash
+FROST_VERILATOR_EXTRA_ARGS=-GCACHED_TIER_EN=0 ./scripts/frost.py cocotb vec_head_mmu_v128 --testcase test_indexed_segments_after_index_reload
+```
 
 `test_unit_stride_pm_span_and_straddle`, `test_ff_trim_with_pointer_masking`,
 `test_uncached_fallback_with_pointer_masking` and `test_pm_tagged_irq_resume`
@@ -3784,6 +4318,14 @@ fault-only-first load, the masked and translated uncached beat addresses with
 their mid-run faults, and a mid-run interrupt that resumes from the same tagged
 base and `vstart`.
 
+`test_fault_only_first_runs` checks eight-field e16,mf4 segments with a
+page fault or a cached read error on field seven. The first active segment
+traps at index zero and trims `vl` at a later index even if all earlier
+segments were masked off or before `vstart`. An empty mask skips the walk.
+For synchronous traps, the cached strided, indexed, segment and fault-only-first
+cases distinguish page faults (causes 13 and 15) from late data access faults
+(causes 5 and 7) and check both the fault address and the restart index.
+
 `test_line_stride_read_routing` checks a load from four consecutive 64-byte
 lines. Only cached DDR produces VMU descriptors that can train the L2.
 BRAM, device and Svpbmt NC/IO reads issue exact-width uncached beats.
@@ -3794,6 +4336,16 @@ in the cycle before every beat and check alignment, PMA, Svpbmt NC/IO and
 bus-error faults with exact `xtval` and `vstart`, fault-only-first trimming,
 the pending head-fault flag (`o_vmem_head_fault`) and mid-run interrupt
 boundaries (`vstart == last_beat_elem + 1`).
+`test_segment_device_replay` checks that a fault in translation, permission
+or alignment on a later field prevents all transfers for that segment. It
+also models a device that fails the second field after accepting the first.
+Reissuing the store at the reported `vstart` repeats a FIFO write, and
+continuing after a fault-only-first trim repeats a FIFO read.
+With `vill` set, the bench checks the last whole-register element and verifies
+that no walk or transfer occurs at or beyond the effective length.
+`test_mask_and_whole_store_restart` restarts `vsm.v` and `vs2r.v` after
+an unmapped prefix. It checks the two remaining bytes, the byte index and
+address on a store error, and an empty restart at the effective length.
 `test_checked_stride_to_svpbmt_io` follows a masked stride-eight load
 from the last cached sector of one page to a Svpbmt IO page. It stalls the
 uncached grant and checks the two active IO words' addresses, widths, register
@@ -3813,6 +4365,11 @@ Restarting at element 2 retires with `vl=2`.
 The `vec_vmu_v*` bench holds the first response until nine later sectors
 have issued across two contexts. It checks ID reuse and every register
 byte as the remaining slots cycle through writeback.
+Another case returns two lower IDs before ID 7 so that ID 7 has to compete
+for writeback even when an earlier reply starts alignment on arrival.
+For a single short load, the bench checks the memory wait indication on
+the response edge and the first VRF write two cycles after the later of
+reply and destination release.
 It also runs random programs of loads and stores on shared
 registers and sectors through both contexts, holding each command for random
 cycles and answering requests after random delays in random order. Every
@@ -3861,27 +4418,37 @@ stores and arithmetic on shared registers through the production unit, with
 stalled requests and responses returned after random delays in random order,
 and compare every stored byte with an in-order reference. They check the
 PMU load and store pulses against the two-edge handshake history, the
-priority between stall reasons and the packed dot subset. They require
-independent multiply-adds to issue while a load is in flight, loads to start
-while older arithmetic on other registers runs, two independent loads to be
-in the memory unit at once, arithmetic to overwrite a store's source
-registers once the store has captured them, and a copy loop's load to start
-beside the previous strip's posted store, with a load of a just-stored
-sector and two stores to one sector in the same program. A separate result
-range preserves the loaded version. Mixed streams include strided and
-fault-only-first loads. The scalar operand port returns the requested
-register on the following cycle, and a directed line-client test exercises
-the earliest response edge. Integer streams check continuous issue through
-independent multiply-adds and reductions, repeated accumulator reads,
-one-beat returns, mask and seed dependencies and a flush while retired
-writes drain. Crypto programs compare issue and write cycles for two operand
-sets, exercising independent and dependent streams, all three vector source
-ports, a scalar key inside an earlier destination, memory and integer
+priority between stall reasons and the packed dot subset. At LMUL 8,
+loads with immediate replies target the last two source registers of a
+packed add with carry and a sign extension. The stores after each load
+must preserve the arithmetic result computed from the older operands.
+The ordinary and tile drivers also retire a single `vmv.v.x` into an
+idle unit. The pre-edge idle indication does not include the commit on
+that edge. Both drivers wait for the broadcast to drain and check the
+value with `vmv.x.s`.
+In both drivers a table release on the last edge of a program must
+remain available to the next program. The tests check all four vector
+memory table entries after drain.
+The benches require independent multiply-adds to issue while a load is in
+flight, loads to start while older arithmetic on other registers runs, two
+independent loads to be in the memory unit at once, arithmetic to overwrite
+a store's source registers once the store has captured them, and a copy
+loop's load to start beside the previous strip's posted store, with a load
+of a just-stored sector and two stores to one sector in the same program. A
+separate result range preserves the loaded version. Mixed streams include
+strided and fault-only-first loads. The scalar operand port returns the
+requested register on the following cycle, and a directed line-client test
+exercises the earliest response edge. Integer streams check continuous issue
+through independent multiply-adds and reductions, repeated accumulator
+reads, one-beat returns, mask and seed dependencies and a flush while
+retired writes drain. Crypto programs compare issue and write cycles for two
+operand sets, exercising independent and dependent streams, all three vector
+source ports, a scalar key inside an earlier destination, memory and integer
 dependencies, and flush during writeback. A carry-less multiply stream
 checks that an empty body at zero length or at `vstart == vl` leaves no
-dependency while a real producer enforces the ten-cycle separation.
-An older load feeding a multiply retains its base across a
-younger branch redirect but reads it again on a configuration change.
+dependency while a real producer enforces the ten-cycle separation. An older
+load feeding a multiply retains its base across a younger branch redirect
+but reads it again on a configuration change.
 
 A delayed-response test fills both memory contexts and queues a third load.
 A register-disjoint add issues while that load is still waiting. Stores check
@@ -3941,10 +4508,28 @@ cached DDR sector receives an AXI read error with a machine timer interrupt
 pending under the shield. The test checks that the trim retires first, the
 handler reads the successor PC, `vl=10` and `vstart=0`, and all 16 destination
 words retain the expected values, including the entire failed sector.
-Job D runs this bench with a 1,440-second allowance and a 9.0 GB reservation.
+Job D runs this bench with a 326-second allowance and a 6.5 GB reservation.
 A clean local toggle coverage run of the masked load with four compile jobs took 646.75 seconds
 and peaked at 8.34 GB. Job E runs `nic_pause_gmii`, D also runs
 `coherence_home_progress_full` and E runs `vec_integer_exec_v256`.
+
+`./scripts/frost.py cocotb cpu_top_operand_timing` runs a
+[straight-line program](../verif/cocotb_tests/integration/test_operand_timing.py)
+on the same VLEN 256 model. The program covers the implemented Zkt and Zvkt
+forms, both Zicond operations, AES, SHA-2 and GHASH. The test disassembles
+the binary and matches scalar issue by ROB tag and retirement PC. It
+compares the actual operations after compressed expansion and counts
+the instruction words at each vector execution path. The [input
+checks](test_operand_forms.py) separately validate the form selectors
+against the scalar and auxiliary vector proof assumptions. Four inputs run under
+each of two AXI schedules. The test checks both integer issue slots, multiply,
+memory and FP issue, result-bus grants, vector dispatch, register-file reads
+and writes, retired PCs and all five AXI channels every clock through WFI and
+bus drain. It checks vector read ownership every clock and compares active
+row addresses. AXI payloads are compared while valid, including stalls. Only
+the verified input word is removed from the comparison. This finite VLEN 256
+regression is not a whole-core constant-time proof; it complements the
+[unbounded component proofs](../formal/operand_independence.md).
 
 `cpu_top_debug_vector` checks Debug Mode against the vector unit through
 `cpu_top` at VLEN 256. The bench plays the debug module: it holds `haltreq`
@@ -4073,27 +4658,29 @@ sweep runs 18 samples plus assertion controls for each of the three models.
 
 <!-- /vector-string-ci-table -->
 
-The `vec_page_reuse` bench drives the head's translation reuse helper with
-directed sequences and random traffic against a cycle model of its two
-entries, registered per-page lookups and victim slot. A held copy outlives
-its evicted entry, invalidation wins over a same-cycle fill, and an epoch
-change matches nothing. The head bench checks that successful cached walks
-fill normalized 4 KiB frames of a 2 MiB leaf, that an Svpbmt NC leaf
-evaluated in `HM_WALK_EVAL_P0` never fills, and that the entries drop when
-the instruction ends. Every translated strided, indexed and
-segment case of the head bench compares its walks, one by one, with a model
-that looks up page 1 as page 0 resolves and tracks the victim slot. Cases
-cover one, two and three pages, every index width, and a third element whose
-first-page fill evicts the entry that supplied its second page's saved frame.
+The `vec_page_reuse` bench compares all four entries and both page results
+with a cycle model. It checks simultaneous replacement and lookup, held
+copies, same-page refills, separate load and store rights, and clear
+priority over fills. The head bench sends successive translated loads
+and stores without reset. It checks that a hit can skip the older-store
+walk guard while a miss waits, a change of context cannot recover an old
+frame, and faults and first-fault trims clear the table. Only positive
+cached translations enter. The tests distinguish 4 KiB, 2 MiB and 1 GiB
+leaves, uncached BRAM and Svpbmt NC and IO. Each index width is covered.
+A split element's fifth fill evicts its second page on the lookup edge.
+A split store also evicts a page retained by a previous load. A writable
+page can use the saved frame. A read-only page faults at element two,
+then the store resumes through an IO mapping with two masked BRAM writes.
 Each launch must use pages answered since the last invalidation, with their
 own frames. Further cases give each 4 KiB page of a 2 MiB leaf its own
 frame, fault on a noncanonical first or second page whose 27-bit page number
 is in the table, and invalidate in a page-0 check holding a hit, in each walk
 wait, after page 0 took a hit and before the arm.
 
-The `vec_vmt` bench checks all six distinct completion pairs, simultaneous
-retirement/completion/flush, pre-edge allocation, generation wrap and random
-lifecycle traffic. The composed formal proof uses the production two-producer
+The `vec_vmt` bench retires in order and checks all six distinct completion
+pairs on a retirement edge with and without a simultaneous flush. It checks
+pre-edge allocation, generation wrap, random lifecycle traffic and a one-edge
+reset with a retired entry and pending flushes. The composed formal proof uses the production two-producer
 completion merger; its dropped-completion mutation must produce a safety
 counterexample.
 
@@ -4106,6 +4693,11 @@ contracts and measurement boundaries. The program prints vector/scalar ratios;
 the real-program bench checks exact cycle counts after successful completion.
 Equality is not a win, and rounded ratios never decide the gate.
 
+`memcpy_m8_word_256` exercises the fixed-prefix path shared with the ordinary
+copy routine. Its vector side issues a 128-byte load and store before copying
+the aligned tail with scalar words. The scalar side uses a 64-bit word loop.
+The timed fence includes completion of both kinds of stores.
+
 The nine additional memcpy, memmove and memset probes at 16/32/64 bytes
 report measured results without a performance requirement. The three original
 early-exit workloads and all 24 admitted short-string workloads remain strict.
@@ -4115,9 +4707,21 @@ or tie fails; a listed loss that beats scalar fails until removed.
 The refreshed schema-3 baseline started at 96 pairs (36/31/29 at VLEN
 128/256/512) out of 231 total across 77 workloads, using warmed
 measurements so predictor and cache state come from the measured kernel itself.
-The list contains 27 exceptions (14/8/5). Enabling early retired loads, single-span
-stride-8 word loads, and one-cycle-faster VMU context turnaround by default
-recovers 14 additional pairs from the prior 48 (18/17/13) count. Continuous integer multiply and reduction
+The six remaining exceptions cover `memcpy_m1_word_256` and
+`popcount_u64_n64` at VLEN 128, 256 and 512.
+Wider dot products, reuse of centered values in layer normalization
+and overlapping scalar work with vector operations remove 15 exceptions.
+The original scalar callbacks and the thresholds for a win are unchanged.
+
+One fewer cycle per dependent FP64 addition recovers
+`dot_f64_ord_n64` at VLEN 256. Starting
+alignment on an arriving load reply recovers `gemv_f32_8x64` at VLEN 128. A shorter path
+for writing element zero from a scalar recovers `dot_f64_fma_n64` at
+VLEN 256. Starting short aligned loads in the allocation stage recovers `dot_f32_ord_n64` and `dot_f32_fma_n64`
+at VLEN 128 and `dot_i32_vwmacc_n64` at VLEN 256. Enabling early retired
+loads, single-span stride-8 word loads and faster VMU context turnaround
+by default recovers 14 pairs from the prior count of 48 (18/17/13).
+Continuous integer multiply and reduction
 feed recovers `dot_i32_wrap_n64` and `dot_i32_vmacc_n64` at VLEN 128
 and 256. Whole-register bursts recover
 `layernorm_f32_n64` at VLEN 512. Reusing ordinary decode across aligned
@@ -4142,6 +4746,10 @@ history fails instead of skipping this check.
 Negative controls cover the closed set of measured memory probes,
 ordinary ties, recoveries, rounded ratios, missing/duplicate rows, wrong widths,
 incorrect results, missing manifests, reassigned classes and re-added exceptions.
+The layout test also rejects a scalar argument, a false instruction boundary
+and a duplicate address when relocating a vector callback.
+The disassembly check requires vector transfers for m1 copy and popcount
+and rejects scalar data loads and stores in either callback.
 
 The companion `vec_perf_bench_shapes_v128`, `_v256` and `_v512` entries test
 the two retained FP software methods (`gemm_f32_8x8x8_tile4` and
@@ -4205,12 +4813,18 @@ alternating with an Svpbmt NC page in low BRAM, and an element straddling
 into the noncanonical `0x40_0000_0000` after one at `0xffff_ffc0_0000_0010`
 with the same 27-bit page number. They then print the cycles of five
 back-to-back warm same-page instructions of each form, translated and bare.
+The observer checks each walk. In a translated group, the first instruction
+walks once per page and the next four reuse those frames. The bare group
+must issue no walk.
 At VLEN 256, the program also runs S-mode fault-only-first, strided, indexed,
 whole-register and mask loads at the low Sv39 canonical boundary. The checks
 cover `vl` trimming, data loaded before a fault, and `mepc`, `mcause`, `mtval`
 and `vstart` in the M-mode handler. `vec_mem_test_v256` checks Bare `x0` stride,
 zero extension of narrow indices, and the fault address and alignment of a
-four-field segment at the end of low BRAM.
+four-field segment at the end of low BRAM. The `vec_mem_test` variants check
+masked aligned 16 B and 32 B loads at each element width, including 16 B loads
+from the upper half of a sector. Empty, full, sparse and last-element
+masks check loaded, inactive and tail elements against scalar values.
 
 The `vec_stride_test_v128`, `vec_stride_test_v256`, and `vec_stride_test_v512`
 programs check strided vector loads and stores: every element width and EMUL
@@ -4298,7 +4912,11 @@ initialization. The `DEBUG_HALT` log line reports each case's uninterrupted
 run, halt latency and their margin. An e32 m2 FP add crosses a register
 boundary on its ninth and last active element. The step checks the next PC,
 the invalid flag from that element, a preserved divide-by-zero flag and all
-16 destination words, including seven tails.
+16 destination words, including seven tails. Another single-step case steps
+a partial S-mode vector load across `mret` with enabled `SSIP` pending
+(`stepie=0`), repairs the second page and poisons the completed prefix,
+verifies restart with preserved `vstart`, and checks post-step `SSIP`
+delivery.
 
 The `vec_uncached_test_v128`, `vec_uncached_test_v256`, and
 `vec_uncached_test_v512` programs exercise every vector load and store form
@@ -4325,28 +4943,62 @@ Spike. The frost image supplies the pinned tools in `/opt/riscv-vector-tests`.
 
 `--rtl` selects the extensions in the core's vector ISA that the pinned
 generator supports (`V`, `Zvfhmin`, `Zvfh`, `Zvbb`, `Zvbc`, `Zvkg`, `Zvkned`,
-and `Zvknha`; the generator omits `Zvknhb`). Each vector length has 3,017 generated
-files across 665 instruction forms. The classes are `float` (1,243),
-`integer` (1,043), `load-store` (487), `mask-permute-reduce` (163), `bitmanip`
-(63) and `crypto` (18). The Spike selection also includes the upstream bfloat16
-and SM3/SM4 configurations. The narrowing and widening floating-point
-conversions each include the raw operands from both V and Zvfhmin. Each
-extra conversion starts at RNE with cleared flags and a distinct byte pattern
+`Zvknha`, `Zvfbfmin` and `Zvfbfwma`). The generator omits `Zvknhb`. Each vector
+length has 3,036 generated files across 669 instruction forms. The classes
+are `float` (1,262), `integer` (1,043), `load-store` (487), `mask-permute-reduce`
+(163), `bitmanip` (63) and `crypto` (18). Spike also runs the SM3 and SM4
+configurations outside the RTL selection.
+
+The BF16 set has three splits for each conversion, ten for scalar-vector
+widening multiply-accumulate and three for vector-vector widening
+multiply-accumulate. Each of these 19 programs must include an unmasked
+operation with nonzero AVL. The runner checks every e16 target instruction,
+the store of its destination and the number of comparisons against Spike,
+including fractional groups.
+
+The generator masks every case in the final splits of each conversion
+and the scalar-vector operation. At VLEN 128 both requested lanes are
+disabled in all 120 cases across these three splits. The runner retains
+these checks for undisturbed data and repeats the first case of each
+split without masking before generating the Spike comparisons. To replay
+the set, use
+`./scripts/frost.py run python3 tests/test_riscv_vector_tests.py --rtl --simulator native --pattern bf16 --vlen 256`.
+The generator checks whole-register results. The directed
+[`vec_bf16_test`](../sw/apps/vec_bf16_test) also checks floating-point flags.
+
+The narrowing and widening floating-point conversions each include the raw
+operands from both V and Zvfhmin. Each extra conversion starts at RNE with cleared flags and a distinct byte pattern
 throughout the destination. The program checks both registers for widening
 and checks `fflags` explicitly. Quiet NaNs and exact widening raise no flags.
 Tiny inexact narrowing raises UF and NX.
 
 The generator starts a separate process for each instruction form. Each
 form starts its own TestFloat operand sequence, so selecting a form alone
-produces the same data as selecting it in a full run. Two complete VLEN 128
-generations with the pinned suite produced identical assembly for all 3,017
-files across 665 instruction forms.
+produces the same data as selecting it in a full run. The measured BF16
+one-per-form programs and the corresponding complete BF16 splits must
+have identical memory images at the same VLEN.
 
 Each test compares whole registers against Spike. A legal choice such as the
 tail bits of a mask result or the granted `vl` for an AVL between VLMAX and
 twice VLMAX can affect these comparisons. The generated memory tests include
 fault-only-first instructions. Directed tests also exercise faults, `vstart`,
 and register overlap.
+
+The unordered floating-point sums, `vfredusum.vs` and `vfwredusum.vs`, may
+add the seed and active elements along any binary tree and round each node in a
+format with range and precision at least as great as the destination format.
+Arbitrary operands can have several legal results.
+Spike adds in element order and FROST adds in a tree. Before Spike records the
+results, [`rvv_sum_operands.py`](rvv_sum_operands.py) replaces operands for
+`vl > 0` with ones that give one result and flag set across reduction trees.
+The cases exercise exact sums, tiny and half-ulp addends, overflow, infinities,
+NaNs, signed zeros and subnormals. Widening range-end sums with active elements
+raise NX. They also raise OF when rounding toward infinity of the seed's sign.
+Inactive and tail slots hold signaling NaNs, including both source groups at
+`vl = 0`. Every sum checks `fflags`.
+`pytest tests/test_riscv_vector_tests.py -k sum_` enumerates small trees and
+samples larger trees, including both folds, at destination precision. It also
+checks the operand constraints for higher precision and the flag checks on Spike.
 
 ```bash
 # Run one class in full on the native RTL simulator.
@@ -4424,13 +5076,11 @@ The prebuilt check verifies the executable's SHA-256, model settings, Verilator
 version and working source tree against the build manifest. The tree SHA-256
 covers relative paths and file contents under `hw`, including uncommitted
 edits. It skips Markdown and the native Makefile's generated
-`hw/sim/native/sim_build` directory. All RTL file lists, modules and
-included headers for this model are under `hw/rtl`. The manifest also lists
+`hw/sim/native/sim_build` directory. The RTL file list under `hw/rtl` is supplemented by
+`hw/sim/ddr_line_monitor.sv` for DDR request checks. The manifest also lists
 individual hashes for the native Makefile, `main.cpp`,
 `coremark_report.h`, `frost_native.vlt`, the DPI glue in
-`hw/sim/sim_assertions.cpp`, and `hw/sim/fix_verilator_mtask_ids.py`. These
-supply the build recipe, C++ harness, CoreMark report parser, signal visibility,
-assertion control, and multithreaded mtask ID normalization. Build and
+`hw/sim/sim_assertions.cpp`, the DDR monitor and `hw/sim/fix_verilator_mtask_ids.py`. Build and
 consume artifacts in the pinned frost image.
 `FROST_DDR_MODEL_SEED` selects repeatable latency, jitter and reordering
 at launch in both backends. The native RVV build can serve different seeds.
@@ -4459,7 +5109,7 @@ Generated programs must print the pass marker after their last check.
 
 #### Generated vector programs in CI
 
-A main push covers all 1,995 one-per-form programs, 665 at each VLEN. Its
+A main push covers all 2,007 one-per-form programs, 669 at each VLEN. Its
 24 vector jobs share a pool of 20 runners and require at least two waves. A
 shard whose inputs are unchanged [reuses its last pass](#reusing-simulation-results)
 and uploads that pass's archive for the campaign check.
@@ -4472,9 +5122,9 @@ line naming the program on standard error.
 
 | Main VLEN | Jobs | Inner deadline (min) | Step limit (min) | Job limit (min) |
 | ---: | ---: | ---: | ---: | ---: |
-| 128 | 4 | 92 | 95 | 147 |
+| 128 | 4 | 93 | 96 | 148 |
 | 256 | 7 | 92 | 95 | 147 |
-| 512 | 13 | 96 | 99 | 151 |
+| 512 | 13 | 97 | 100 | 152 |
 
 To refresh the main profile, download the vector artifacts from the
 calibration runs and verify their published SHA-256, revision, native
@@ -4491,6 +5141,11 @@ run's column when available. See the
 [complete run](https://github.com/twosigma/frost/actions/runs/44655272352)
 and [main wall-time profile](fixtures/rvv_ci_form_times.csv).
 
+The BF16 weights are provisional measurements from local native runs at
+all three widths. The one-per-form and complete selections ran separately
+with the same DDR seed and assertion-enabled four-thread simulator.
+Replace each observation in its own column when hosted data are available.
+
 Model build time runs from the start of the vector step to publication
 of its simulator manifest. Guest preparation uses the largest remaining
 step time after model build and program execution on shards that finished.
@@ -4501,18 +5156,24 @@ inner deadline is 1.8 times its longest modeled inner time, rounded up to
 a whole minute.
 The vector step gets three additional minutes for container startup and
 saving partial results. The job limit is the vector step limit plus 47
-minutes for the six setup steps (5, 2, 5, 15, 15 and 5 minutes) and five
+minutes for the five setup steps (5, 2, 5, 30 and 5 minutes) and five
 minutes for the summary and artifact upload. Actual times depend on the
 runner and DDR seed.
 
-The complete campaign assigns all 9,051 programs to 44 vector jobs, with
-at least three waves on 20 runners.
+The complete campaign assigns all 9,108 programs to 45 vector jobs.
+The weekly and manual complete campaigns run at most nine shards at
+a time, leaving eleven of the account's 20 runner slots available
+for pushes and other jobs.
+With nine slots available throughout the campaign, the 45 jobs fit in
+five waves. Four waves at the longest job limit leave room to start
+the final wave within the 24-hour queue window if there are no other
+scheduling delays.
 
 | Complete VLEN | Jobs | Inner deadline (min) | Step limit (min) | Job limit (min) |
 | ---: | ---: | ---: | ---: | ---: |
-| 128 | 7 | 297 | 300 | 352 |
-| 256 | 11 | 296 | 299 | 351 |
-| 512 | 26 | 304 | 307 | 359 |
+| 128 | 7 | 299 | 302 | 354 |
+| 256 | 11 | 297 | 300 | 352 |
+| 512 | 27 | 295 | 298 | 350 |
 
 The complete profile weights each measured program by its process wall time.
 Each width uses its largest measured model build. Guest preparation uses
@@ -4562,7 +5223,7 @@ Selecting `reprove` on regular manual CI forces fresh
 formal and synthesis checks.
 
 To replay one slice, keep `rotation` and set `slice` to 0 through 19.
-Only the image build and three vector shards run. To run all 9,051
+Only the image build and three vector shards run. To run all 9,108
 programs, choose `complete` and leave `slice` empty. The image build,
 one simulator build per width, the complete vector shards and the
 campaign report run. To compare directed integer corners with Spike, enable
@@ -4596,16 +5257,16 @@ command in the shard summary.
 
 [The weekly workflow](../.github/workflows/rvv-weekly.yml) requests the
 same complete campaign every Saturday at 03:17 UTC. One run must cover
-all 9,051 distinct width and split pairs. The collector checks the merged
+all 9,108 distinct width and split pairs. The collector checks the merged
 names and profile digest against the complete wall-time profile. At each
-width it requires all 665 push cases and the 1,146 floating-point splits
-outside that selection, bringing the floating-point total to 1,243.
+width it requires all 669 push cases and the 1,161 floating-point splits
+outside that selection, bringing the floating-point total to 1,262.
 
 Each one-per-form, slice, crypto or complete-campaign shard uses a
 four-thread simulator. Shards at the same width share one build. A lone shard builds locally. Each checks the executable and
 source manifest and runs one program at a time. Before sharding, the
-selection must contain 665 programs per width for one per form,
-eight for the fixed crypto selection or 3,017 for the complete suite.
+selection must contain 669 programs per width for one per form,
+eight for the fixed crypto selection or 3,036 for the complete suite.
 An empty shard, missing results or a pass without armed assertions
 fails the job. Each program has a
 20,000,000-cycle limit and a 7,200-second process timeout. Main and
@@ -4629,9 +5290,10 @@ upload remains required on every non-cancelled job.
 
 The [upload action](../.github/actions/rvv-upload/index.js) checks the
 commit-pinned `actions/upload-artifact` distribution against its SHA-256.
-The client download can retry twice, including on connection resets.
-The five-minute upload step allows up to 140 seconds per attempt so the
-client can use its own HTTP backoff of up to 120 seconds.
+The client download allows six 20-second attempts, with 5-, 10-, 20-, 40-
+and 80-second pauses after transient failures. A checksum mismatch fails
+immediately. The ten-minute step also allows up to 140 seconds per upload
+attempt so the client can use its own HTTP backoff.
 It sends the ZIP directly and can repeat the transfer once after a
 recognized network error. It checks the ZIP before each attempt. CI
 requires an artifact ID and a returned digest matching the original ZIP.
@@ -4684,7 +5346,9 @@ in `tests/test_riscv_vector_tests.py`, with `path` pointing to
 
 For a source-only refresh, generate the assembly from the current revision
 with the matching frost image. Recompute `source_weight` for the affected
-one-per-form rows. The calibrated columns record the hosted measurements.
+one-per-form rows. Keep the measured columns unchanged.
+The four BF16 rows per width use the same formula with the four local
+one-per-form measurements as a single shard pending hosted calibration.
 
 1. Use one passing, assertion-armed hosted result per form and VLEN.
    For each shard, `shard_rate` is the sum of `cycles` divided by the
@@ -4704,8 +5368,8 @@ one-per-form rows. The calibrated columns record the hosted measurements.
 3. Write `tests/fixtures/rvv_ci_profile.csv` with its column header and
    LF line endings. Sort by numeric VLEN, then by program name. When
    refreshing the calibration, verify each width's `selection_sha256`
-   and cycle sum from the hosted rows before updating their expected
-   values in `tests/test_rvv_ci.py::test_ci_profile_matches_hosted_selection`.
+   and cycle sum from the measured rows before updating their expected
+   values in `tests/test_rvv_ci.py::test_ci_profile_matches_form_selection`.
 
 The suite selects program names before reading their weights. A recorded
 name keeps its weight even if its execution time changes, so a stale
@@ -4727,7 +5391,19 @@ this runs in the Fast Python job and needs no vector hardware.
 ./scripts/frost.py run pytest tests/test_vector_reference.py -v
 ```
 
-The registry runs vector programs at each vector length as
+[`vec_f32`](../sw/apps/vec_f32/) checks ordered single-precision reductions
+and fused AXPY under all five rounding modes on Spike. It checks output
+bits, accrued flags, exact aliases and memory bounds. Its DDR build
+prints cycle counts for eight lengths. It has no cocotb registry entry.
+
+[`vec_libc`](../sw/apps/vec_libc/) checks all pairs of byte offsets modulo
+64 and both directions of overlapping moves on Spike. It also places
+each input next to an inaccessible page and checks the first differing
+byte, terminator, search result and destination bounds. Its native DDR
+build reports cycle counts for the twelve library calls. This program
+runs in the Spike suite and has no cocotb registry entry.
+
+For programs in the cocotb registry, each vector length is available as
 `vec_<program>_v<VLEN>`, for example
 `./scripts/frost.py cocotb vec_smoke_v128` (`VLEN` 128, 256 or 512).
 `vec_smoke` and `vec_vsetvl_test` check `vlenb` and compute expected results from
@@ -4759,8 +5435,8 @@ The Vector programs job selects `vec_dot4_v256` and `vec_dot4_disabled_v256`
 once on the BRAM axis. Its arithmetic and crypto group covers both in toggle
 runs. The `vec_dot4_v128` and `vec_dot4_v512` variants stay CLI-only. All
 three enabled tests keep whole register images in cached DDR. They check all
-seven encodings of the packed byte dot products (Zvdot4a8i, also named
-Zvqdotq), both source orders for mixed-sign vv, all e32 groups, mask and tail
+seven encodings of the `Zvdot4a8i` packed byte dot products (formerly `Zvqdotq`),
+both source orders for mixed-sign vv, all e32 groups, mask and tail
 policies, wraparound, `vstart` and precise illegal traps. Sums worked out by
 hand cover byte extremes, lane order and accumulator wrap at m2. Each
 encoding must also trap with SEW 8, 16 or 64, with `vill` set, with a restart
@@ -4769,6 +5445,9 @@ unchanged. Misaligned m2, m4 and m8 groups trap. A masked instruction that
 reads v0 as a source traps and an unmasked one succeeds. An empty body clears
 `vstart` without writing, a dot marks the vector state dirty and a set
 `vxsat` stays set.
+`FROST_DOT4_TEST_SEED` selects a 64-bit decimal or hexadecimal seed for the
+generated operands and masks at build time. The enabled program prints the
+seed at startup.
 At m1 and m4 the accumulator can alias either vector source or both.
 An unmasked write to v0 must succeed. A masked write must trap at the dot
 instruction and leave the entire destination group intact.
@@ -4788,21 +5467,38 @@ each sign combination. `vec_operand_widths` covers every vtype and lengths
 outside the range that vector configuration can produce. The
 `vec_unit_memorder_v*` tests include dependent dot accumulations and a
 flush while committed work drains.
+The packed-dot and MAC distance sweeps each require an active accumulator
+bypass. In the m1 reduction train, the first read follows the last MAC read
+by four, three or two clocks at VLEN 128, 256 or 512. Further reductions
+start every two clocks. At VLEN 512 both beats read on consecutive clocks.
 
-`vec_dot4_q4_bench_v256` is CLI-only. It runs the two
+`vec_dot4_q4_bench_v256` is CLI-only. The firmware also accepts VLEN 512
+and selects the shared 32-output panel kernel at that width. The registered
+VLEN 256 case runs the two
 [packed 4-bit kernels](../sw/README.md#packed-4-bit-kernels) from cached DDR,
 compares them with a scalar reference and prints their cycle counts. No fixed
-cycle count is required. With `FROST_Q4_KERNEL=both` it does compare the two:
+cycle count is required. It checks every output and all 16 guard words on each
+side, and its correctness sweep checks that the kernels preserve all eight
+starting `vcsr` values. With `FROST_Q4_KERNEL=both` it does compare the two:
 it fails if the kernel that `auto` selects takes more than 17/16 of the other's
 cycles on either timed matrix. `FROST_DOT_FP_PAIR` selects the hardware build
 and `FROST_Q4_KERNEL` the kernel to time.
+
+`vec_dot_macs_v256` and `vec_dot_macs_v512` are CLI-only. They report
+[useful MACs per cycle](../sw/README.md#useful-macs-per-cycle) for Q4_0
+and Q8_0 with Q8_0 activations. The same program runs at both widths.
+Code lives in BRAM. The matrices and results live in cached DDR. Each
+call checks every output against a scalar reference and verifies the
+multiply and packed dot counts. There is no speed threshold.
 
 The `vec_integer_test_v128`, `vec_integer_test_v256` and
 `vec_integer_test_v512` entries exercise 149 integer, fixed-point, mask and
 permutation instruction forms without vector memory, reading register images
 through scalar moves, and reserved forms, one of them right behind a legal
 form so that dispatch judges it on its own registered legality. Each
-reserved form must trap at its own PC. The common `vmv.s.x` cases require a precise
+reserved form must trap at its own PC. The executor benches check the exact write cycle and byte
+enables for `vmv.s.x` and `vfmv.s.f`. They also check that an empty body
+or nonzero start produces no register write. The common `vmv.s.x` cases require a precise
 trap on any nonzero restart and check every destination word.
 `test_vector_reference.py` checks the expected images on Spike at all three
 lengths. At VLEN 128 it also flips one expected bit and requires the program
@@ -4820,10 +5516,10 @@ runs all six with coverage.
 
 | Key | Direct check |
 | --- | --- |
-| `vec_cfg_unit_v128`, `vec_cfg_unit_v256`, `vec_cfg_unit_v512` | All three vset forms, all 256 low bytes of `vtype`, every reserved bit, all immediate AVLs and register AVL boundaries. Check `vill`, type, x0 selection, VLMAX and VL before the CSR file handles `rd=x0`. |
+| `vec_cfg_unit_v128`, `vec_cfg_unit_v256`, `vec_cfg_unit_v512` | All three vset forms, all 256 low bytes of `vtype`, every reserved bit, all immediate AVLs and every register AVL from zero through twice VLMAX, plus high-bit probes. Check `vill`, type, x0 selection, VLMAX and VL before the CSR file handles `rd=x0`. |
 | `vec_fixed_lane` | All 65,536 byte pairs in each `vxrm` mode for each binary operation at SEW 8, with both carry and borrow settings where applicable. Clips use a double-width source. Wider boundaries include every effective scaling and clipping shift, halfway neighbors, signed limits, multiply saturation and extensions. Check each full result and saturation bit four clocks after launch, including gaps in the stream. |
 | `vec_div_lane` | Signed and unsigned division and remainder at SEW 8 through 64 with extended operands. Check exact variable radix-4, power-of-two, and fast-path latencies, SEW worst-case cycle bounds, 67-bit high-divisor thresholds, mid-flight reset in every state, and immediate reuse. |
-| `vec_ordered_sum` | Alternate native FP32 and FP64 with FP16-to-FP32 and FP32-to-FP64 sums. Compare every step with SoftFloat in all five rounding modes, including signed zeros, NaNs and ties. Pause between launches, feed back each observed result and check the running OR of the returned flags. Widening requests hold their operands until they return, and same-width ones change them a cycle after launch. The FP executor checks the final hardware flag pulse. |
+| `vec_ordered_sum` | Alternate native FP16, FP32 and FP64 (three, four and four clocks) with FP16-to-FP32 and FP32-to-FP64 sums (six clocks). Also issue same-width adds on consecutive cycles at each width, checking bubbles and reset with results in flight. Compare every step with SoftFloat in all five rounding modes, including signed zeros, NaNs and ties. Pause between launches, feed back each observed result and check the running OR of the returned flags. Widening requests hold their operands until they return, and same-width ones change them a cycle after launch. The FP executor checks the final hardware flag pulse. |
 
 Set `FROST_VECTOR_NEGATIVE_CONTROL=1` on the same command to require a
 deliberate mismatch. The fixtures flip a reserved-type verdict, a saturation
@@ -4831,11 +5527,25 @@ bit or a widening invalid flag, or report division one cycle early. Each
 such run should fail its comparison. The [leading-zero proof](../formal/fp_pipe_lzc.sby)
 runs separately with `./scripts/frost.py formal --target fp_pipe_lzc`.
 
+The direct `vcompress.vm` cases exercise two complete register writes with
+the destination sharing the mask source or data source, and with v0 as the
+destination. They check both write addresses, byte masks and every register.
+
 The `vec_integer_exec_v*` engine benches compare completion times for the
 base-vector and Zvbb forms covered by Zvkt with opposite vector, mask and scalar
 operands. They separately compare all registers,
 tails, inactive elements and saturation against an element model across SEW,
-LMUL and rounding modes. For scaling shifts and narrowing clips, the directed
+LMUL and rounding modes. `compare_narrow_copy_widen` issues a compare into
+`v0`, a masked narrowing shift, a four-register copy through `v31` and a
+masked widening shift at the first ready cycles. It checks the intermediate
+writes and the entire register file. The nonzero compare restart exercises
+the standalone engine only. CPU dispatch requires zero for this compare.
+
+In `integer_families`, eight cases reach the
+second data register with a reduction seed, mask input or mask destination
+in `v31`. These operands still occupy one register at LMUL 2. The regular
+and widening sums start at 5 and add 7 and 11 across the register boundary.
+For scaling shifts and narrowing clips, the directed
 cases use source width `w`, counts 0, 1, 2, w−1, w, w+1 and 2w−1 in register
 forms and the subset that fits five bits in immediate forms. They check
 both retained parities, ties and adjacent representable remainders, signed
@@ -4843,22 +5553,163 @@ and unsigned clip limits and the saturation contribution to `vxsat` for every
 `vxrm`. A one-bit shift admits only remainders zero and one. Saturating
 addition and subtraction cover both sides of the limit through SEW 64,
 including the width that cannot be a narrowing destination.
-For all 46 multiply, MAC, packed dot and reduction forms,
-they check consecutive lane launches, tagged write addresses and byte
+The `div_pool_4x` case checks signed-minimum division and remainder by −1
+with vector and scalar divisors at e64, including VLEN 128.
+The `packed_carry_and_extension` test checks all 84 combinations of
+encoding, mask mode and legal element width at each VLEN. It checks exact
+write and idle cycles, byte enables and all registers, including a mask
+result in v0 and a narrow input overlapping the high end of the result.
+The `fixed_beat_stream` test compares the ordered writes, active bytes,
+per-beat saturation and final register contents for packed operations.
+It includes empty and restarted bodies, source overlap, masked saturation
+and a short shift followed by a fractional multiply. The
+`vec_unit_memorder_v*` programs also check dependencies between packed
+saturation, register gather, loads, stores, floating-point work and
+cryptographic operations.
+
+`test_integer_write_order` in `vec_unit_memorder_v*` checks the queued
+configuration, each enabled byte and the saturation flag on each write against
+Python integer models. A long divide keeps the unit busy while seven
+instructions enter the issue queue, the most reachable under registered
+backpressure. Later instructions reuse destinations, so a final register
+dump alone could miss a wrong result. The test checks these cases.
+
+- Carry and borrow instructions update bits 0 through 64 in a single
+  write. The last byte must retain its seven upper bits. Adding
+  127 and 128 with carry-in must write the original carry bits back
+  into `v0`. A later three-element operation writes just the low byte.
+- A second prefix sum issues on the final write of the first. Three
+  successive scans feed compressions of 63, 64 and 65 elements, then
+  a slide and gather read the new last element.
+- A multiply writes `v30` and `v31`. A reduction must use the new
+  seed in `v31` before a comparison turns that row into a packed mask.
+- Each extra reduction beat allows the first read one clock closer to
+  a preceding product. An e8 product updates seven bytes of an e64
+  accumulator. At VLEN 512 the test covers the tenth clock of forwarding
+  and the first register-file read on the eleventh. Eight multiply
+  lanes process 64 bytes per beat. For distances 9 through 11 the test
+  inserts a three-beat product in independent registers.
+- All 16 OP-VE forms write the same destination in turn. Packed dots,
+  whole moves and crypto operations also resume from a nonzero start.
+- Fixed-point cases use every supported SEW and LMUL pair under all four
+  tail and mask policies. An alternating mask disables odd elements.
+  Two-element groups use separate lengths to expose the masked element
+  and the tail. FROST preserves inactive bytes even when the
+  policy permits changing them. Four narrowing clips give identical
+  bytes with alternating saturation flags. Inserting a single minimum
+  value before a fractional multiply places saturation on the last
+  beat. Shortening the same operation by one element removes it.
+
+`test_integer_reset` interrupts eleven kinds of live work with synchronous
+reset. These include busy divider lanes, four simultaneous remainder
+results, the last mask comparison, a saturating fractional product,
+dot accumulation, reduction, gather, a partial compressed row, a prefix
+sum, a partially assembled carry mask and SHA-512. A three-bit carry
+mask after reset must discard the previous byte enables. The test
+checks for stray writes, completions and CSR
+effects after reset, then reuses a tag and destination. The register
+file itself has no reset.
+
+`test_integer_restarts` sweeps active start indices at each supported
+capacity for whole moves, packed dots, carry-less products and OP-VE.
+The OP-VE positions are multiples of four elements. The sweep varies
+the operation at each position. For each active whole-move start it
+uses the smallest legal LMUL with VLMAX above that index. The move
+must still reach the end of its register group. The whole moves cover
+all four policies for every legal SEW and LMUL pair. The test also
+checks empty bodies, including whole moves with `vl` greater than
+the transfer length. Across VLEN 128, 256 and 512 there are 3,954
+active starts and 172 empty cases.
+
+The same test checks `vcpop.m` and `vfirst.m` through the maximum length
+at e8,m8. The mask can select bit 63, bit 64 or the very last bit of
+a register. For `vmv.x.s` the low element still determines the signed
+result when `vl` is zero. The test alternates the sign as it walks
+every m8 start at each element width. The three widths check a total
+of 2,016 scalar results.
+
+`test_integer_spike` compares a mixed integer program with the Spike
+library in the project image. It shuffles all 22 SEW and LMUL pairs
+and inserts dependent products, mask operations, permutations,
+reductions and crypto. At every size a carry or borrow mask replaces
+`v0` or the low register of a source. A dependent instruction reads
+the result. The group instructions can also read the preceding
+result twice, broadcast a single register within it or overwrite it,
+as each opcode allows. Each instruction starts with explicit vector
+bounds and rounding mode. The reference enables arithmetic restart
+for the forms accepted with a nonzero start. It clears `vxsat` before
+each instruction to isolate that instruction's flag.
+
+After each instruction the Python model and Spike must agree on all
+32 vector registers, `vl`, `vtype`, `vstart` and `vxsat`. The unit's
+enabled writes are checked against those Spike results, with saturation
+checked on the corresponding writes. Stores verify the final register
+image. The activity log counts input elements from the pre-instruction
+mask. The `empty`, `full` and `mixed` counts describe predicated bodies
+with no enabled elements, all enabled, or some of each. Carry and
+borrow inputs are counted separately. The differential program uses
+undisturbed policies. Directed tests use all four policies and check
+the packed dot extension separately.
+
+The default program seed is `0xf057 + VLEN`. To replay one or more
+seeds, supply a comma-separated list of decimal or prefixed integers.
+This selects the input data and instructions independently of the
+simulator initialization seed.
+
+```bash
+FROST_VEC_INT_SEEDS=0x1270000,0x1270001 ./scripts/frost.py cocotb vec_unit_memorder_v256 --testcase test_integer_spike
+```
+
+For all 46 multiply, MAC, packed dot and reduction forms, the unit benches
+check consecutive lane launches, tagged write addresses and byte
 enables, including fractional groups, restart boundaries and legal overlap.
+The divide-pool cases drive four consecutive launches with staggered radix-4
+step counts. They require all four lanes to return in the same cycle,
+track each result from its launch lane to the element selected as the
+buffers drain, and compare all registers with the element model.
+`mask_unit_64b_stream` compares each registered write address and byte
+enable for packed mask prefixes, `viota.m` and `vid.v`, including masked-off
+beats, partial beats and register crossings. It starts a zero-mask
+`viota.m` on the first idle cycle after an all-ones-mask `viota.m` and checks
+both destinations after the pair.
+`reset_before_arithmetic_write` resets the pool with one to four held
+results, then cancels a saturating product. Both reset tests sample
+the saturation condition just before the write edge. Eight lanes use
+the multiply pipeline. Two or four lanes use the packed path.
+The arithmetic test then checks a masked narrowing clip and an in-place
+fractional multiply. The clip of -257 shifted by one
+returns -128 in every rounding mode. Only RDN and ROD should saturate.
+
+At VLEN 512 the benches use the configured integer multiply lane count.
+Eight-lane fractional multiply checks all four rounding modes with the
+only saturating product in the upper half, both enabled and suppressed
+by masking, restart or the tail. Opposite inputs must take equal time.
 
 The `vec_vrf` and `vec_vrf_3w` benches start with `unwritten_reads`.
+The clock and write enables are driven low before HDL evaluation to keep
+the rows unwritten until the directed write.
 Every subset of two or more readers addresses the same unwritten entry
 for one cycle. The expected value comes from a separate read by the lowest
 numbered port in the subset. A final one-byte collision checks visibility
 on the write edge and the next edge while all other bytes remain unwritten.
 
-The `vec_engine_split_v*` tests overlap the next instruction's setup with
-compare writeback and check both old-destination and mask dependencies.
+The `vec_engine_split_v*` tests check a stream of eight independent
+one-register compares. One starts every four clocks. The next setup
+can coincide with the final group in E1, then the new mask takes its
+seed on the old mask's write edge. Separate bursts check that the
+intervening reads wait for either source, old destination or v0.
+`reduction_handoffs` issues a reduction on the last read of an older
+reduction for all 16 pairs of element widths, or of a multiply for
+each new width. It checks the exact write cycles, enabled bytes and
+values with partial and empty masks. At VLEN 512 the two-register
+multiply takes two reads with eight lanes or four with four lanes.
+The following reduction reads at most 256 bits in either case.
 Before the bench fills the register file, `first_equal_reads` checks
 `vxor`, `vsub` and `vssub` of a register with itself, including the
 saturation output. It checks that `vfsgnjx` clears every sign, `vmflt`
 clears every active mask bit and `vclmul` leaves every odd bit clear.
+It holds the memory-side write port idle and checks a copy of that
+writer's storage across startup.
 Two more cases make the old destination equal to `vs2` for `vnmsac.vx`
 with a multiplier of one and to `vs1` for `vghsh.vv`. Both must yield zero.
 Run `FROST_RANDOM_START_SEED=12345 ./scripts/frost.py cocotb vec_engine_split_v256 --testcase first_equal_reads`
@@ -4874,9 +5725,10 @@ body beats plus a fixed overhead. Bits before `vstart` and tail bits are
 retained. Keeping tail bits is permitted under the mask destination's
 always-tail-agnostic policy, regardless of `vta`.
 
-`first_mask_logic` runs before any register initialization. It checks
-the active byte of `vmset.m v0` and full-length equal-source operations
-on separate unwritten registers. Each must finish in four cycles plus one
+`first_mask_logic` checks that the memory-side writer's storage survives
+startup. Before the bench loads any register values, it checks the active
+byte of `vmset.m v0` and full-length equal-source operations on separate
+sources. Each operation takes four cycles plus one
 cycle per 64-bit beat. To replay with a fixed power-up state,
 run `FROST_RANDOM_START_SEED=12345 ./scripts/frost.py cocotb vec_integer_exec_v256 --testcase first_mask_logic`.
 
@@ -4905,9 +5757,12 @@ partial final mask byte. The cases check active quiet NaNs, disabled signaling
 NaNs, unchanged masked bits and FROST's preservation of neighbouring tail bits.
 
 Four explicit cocotb selectors check within-instruction FP read-ahead at
-VLEN 256. Run each once with `FROST_VEC_FP_ROLLING=0` and again with
+VLEN 256. Append `_v512` to each name for VLEN 512. The stall bench
+uses four lanes there to preserve two-beat FP64 coverage. The other
+executor benches use two lanes and the unit uses its production lane
+count. Run each once with `FROST_VEC_FP_ROLLING=0` and again with
 `FROST_VEC_FP_ROLLING=1`. The default is `1` (auto-gated off on scalar or
-non-256-bit vector cores). The runner rejects empty,
+128-bit vector cores). The runner rejects empty,
 bare, conflicting and nonnumeric settings before invoking Verilator.
 `test_vec_fp_rolling.py` checks those rejections. It also elaborates `cpu_ooo`
 with default settings and with explicit read-ahead, port sharing and BF16
@@ -4918,53 +5773,95 @@ auto-gating by default and one error for each explicit override.
   mask and tail preservation, launch dates and completion flags. It sweeps
   fractional and whole groups, boundary lengths, alternating empty pairs,
   first- and last-active masks and restarts at the execution interface.
+  The expected lane latency includes both interface registers. Native
+  FP16/32/64 multiply-add takes nine clocks and widening takes eleven.
+  The checker follows source release at the final stream beat with the
+  sum unit enabled. It matches writes by owner even if a younger result
+  passes a sum, then checks completions in order.
 * `vec_fp_roll_stall` reduces lane readiness with its matching prediction
-  and checks cancellation and retention of the last pair.
+  and checks cancellation and retention of the last pair. The first
+  pair issues four clocks after acceptance. Two-pair read-ahead needs
+  one more clock for extraction. A stall when a short group needs the
+  next word forces a fresh address. The test checks that read-ahead
+  restarts and launches consecutive beats through the remaining rows.
+  The four-lane overlap bench checks a short FP64 add followed by
+  independent FP32 and FP64 minimum, maximum, sign and class operations.
 * `vec_fp_refill_identity` perturbs a response only at consumption and
   checks the veto, fresh read, ordered sum and dependent reduction.
+  With the separate sum unit, fetching the next register overlaps
+  feedback. Set `FROST_VEC_SUM_UNIT=0` to check the serial path.
 * `vec_fp_roll_unit` uses the committed vector queue and physical VRF to
   check complete register masks, final writes and flags across redirects.
   Four more seeds each retire 1,024 mixed FP operations and 128 delayed
   loads. The checker follows issue order, source values, per-element
   results, flags, byte writes, pending status and queue drain.
 
-For a CPU and Spike comparison, `vec_fp_transcript_v256` runs
-`sw/apps/vec_fp_transcript` at VLEN 256. It records complete destination
+Unit Tests H runs `vec_fp_roll_stall_v512` and
+`vec_fp_refill_identity_v512` on the longer registers. The former
+checks cancellation in the two-beat FP64 schedule. The latter checks
+how the two-lane reader handles a response with a stale tag.
+`vec_bf16_stream_short_v512` runs the dedicated two-lane reader with
+`FROST_BF16_BOUNDARIES=1`. It includes the lengths just below, at
+and just above each register boundary. The full stream sweep stays
+available as `vec_bf16_stream_rolling_two_v512`.
+
+For CPU and Spike comparisons, `vec_fp_transcript_v256` and
+`vec_fp_transcript_v512` run `sw/apps/vec_fp_transcript` at the indicated
+width. The program records complete destination
 groups, `fcsr` and `vstart` after each masked operation. The second pass
 seeds DZ and runs the same three instructions without barriers. The
-Spike test in `test_vector_reference.py` checks both passes.
+Spike test in `test_vector_reference.py` checks both passes at VLEN 128, 256 and 512. The next ten
+lines capture two destination groups, vl, fcsr and vstart after seeded
+12-instruction FP32 programs spanning all five rounding modes. Compare
+the `FP` and `RAND` rows byte for byte at the same VLEN.
 
 Four more selectors run `test_vec_dot_fp_pair` on `vec_unit` at VLEN 256.
+Append `_v512` for the full local 512-bit versions.
+Unit Tests H runs `vec_dot_fp_panels_v512` with the three cases
+`directed_conflicts`, `mixed_panels` and `partial_panels`.
 `vec_dot_fp_pair` lets packed dots, FP and group forms share the register file
-ports. `vec_dot_fp_all` enables port sharing, FP read-ahead and the BF16
-operations together, but not BF16 read-ahead. CI runs both in Unit Tests J.
-`vec_dot_fp_serial` runs the same programs with port sharing off and is a local
-control. `vec_dot_fp_pair_sum` runs them locally with sharing and explicit
-`-DFROST_VEC_SUM_UNIT=1` (now the default), which keeps its own owner for a
-write. `FROST_VEC_FP_ROLLING=0` disables read-ahead on `vec_dot_fp_pair` and
-`vec_dot_fp_serial`. An in-order reference checks
-issue order, registers, memory and the flags of each FP instruction, with
+ports with FP read-ahead and BF16 disabled. `vec_dot_fp_all` enables port
+sharing, ordinary FP read-ahead and BF16 operations. Four lanes also use
+ordinary read-ahead for BF16. CI runs both in Unit Tests J. The local `vec_dot_fp_serial` control
+runs the same programs as `vec_dot_fp_pair` with exclusive ports.
+`vec_dot_fp_pair_sum` uses the `vec_dot_fp_pair` arguments and adds
+`-DFROST_VEC_SUM_UNIT=1` for a separate sum write owner. An in-order reference
+checks issue order, registers, memory and the flags of each FP instruction, with
 SoftFloat for the FP results and an exact integer model for BF16.
 
 - Fourteen directed programs place one register conflict or one restarted dot
-  at a time, with and without a full flush of a live pair. They check which
-  instructions join and issue beside it.
+  at a time. Each runs twice. In a paired build the second pass flushes a live
+  pair in the ten programs that can join. The checks identify the instructions
+  that join or issue beside it. At 512 they run with two and
+  four registers per panel. `mixed_panels` exercises all four size
+  combinations, including a later read of the upper half of an FP result.
+  `partial_panels` checks that a short dot or FP instruction cannot join,
+  even with 32 results in an m4 group.
 - An FP instruction waits behind a live pair, once with separate registers and
   twice with a register in conflict. Event 0x029 must count the wait in the
   last two cases and not in the first.
 - A trap flushes younger instructions while an FP result waits for the write
   port, at five points of that wait. The program then restarts a dot at a
   nonzero `vstart`, which must run without sharing.
-- Eight programs delay an FP instruction clock by clock against the dots around
-  it. In one of them the 32-clock limit must hold a dot, in one a dot must
-  issue in the first clock of the limit, and in one a load must start while the
-  limit holds. The four-entry write queue must fill.
-- An FP instruction arrives in each of the first 27 clocks of a dot with a
-  second FP instruction behind it. The bench pins the issue clocks of both for
-  each joining form, with and without a dependency between them, and logs how
-  much a join delays the second. With read-ahead enabled, a multiply must not
-  join in the last ten of these clocks. With a second dot or a load in place of
-  the second FP instruction, it must join in all of them.
+- Programs delay an FP instruction clock by clock against the dots around
+  it. They hit a held dot, a dot issued at the 32-clock limit and a load
+  started while the limit holds. At least one completed write must queue
+  and no more than two may wait in these programs.
+- A full m4 dot alone blocks the first FP issue for 15 clocks by default
+  or 19 clocks with four multiplier lanes at VLEN 512. The bench tries
+  every join from offset 2 through 14 or 18 respectively and two solo controls. With read-ahead enabled, a multiply
+  followed by FP work cannot join in the last ten clocks. With a second dot or a load
+  in place of the second FP instruction, it must join at all ten offsets.
+- The first FP operation launches at +4, or +5 for two-beat read-ahead.
+  A conversion takes 16 or 32 two-lane beats. Multiply takes 8 or 16
+  four-lane beats.
+  Without read-ahead each of the three refills takes three clocks,
+  or four for widening. A dependent follower waits for writeback, adding
+  ten clocks for conversion, nine for FP32 multiply-accumulate or eleven
+  for widening multiply. A joined instruction always refills and holds
+  the pair through writeback and any flag pulse. The bench also checks
+  the lost read grant for the first two join offsets with four dot reads
+  or the first six with eight reads.
 - In `vec_dot_fp_all`, `vfwmul.vf`, a `vfmacc.vv` that reads ahead and a BF16
   accumulate follow one dot in each order, with and without dependencies and a
   full flush. `vfwmul.vf` or `vfmacc.vv` joins the dot when it comes first. The
@@ -5003,7 +5900,16 @@ unit's parameter with `FROST_VERILATOR_EXTRA_ARGS=-GEARLY_LOAD=1`. They then
 also hold back the register writes of random loads, and
 `test_overlapping_loads_of_different_widths` requires a younger load of another
 element width to write no register before the older load it shares a register
-with.
+with. In `test_load_replacement_beside_partial_write` one load completes
+after its peer has written only its first word. The replacement targets
+a disjoint register, the released register or the partially written register.
+The test exercises both context orders. To combine early loads, same-cycle
+replacement and a stride-8 peer, run the case with the three parameters set.
+
+```bash
+FROST_VERILATOR_EXTRA_ARGS="-GEARLY_LOAD=1 -GFAST_TURN=1 -GSTRIDE_SPAN=1" \
+  ./scripts/frost.py cocotb vec_vmu_v128 --testcase test_load_replacement_beside_partial_write
+```
 
 The `vec_fp_exec_v*` engine benches compare every FP form, width and rounding
 mode with SoftFloat, including registers, tails, inactive elements, flags from
@@ -5012,30 +5918,59 @@ and none for one that raises none. They also check simultaneous two-lane
 launches, consecutive beats, one packed write per active beat for element-wise
 streams (and one final write when nonempty for streamed compares and min/max
 reductions), register-wide broadcasts without lane transactions, legal widening
-and narrowing aliases, sequential sum reductions, and reset with live elements
-followed by a new instruction, with both VRF read configurations. FP32/FP64
-ordered and unordered sums additionally check four/five clocks between dependent
-launches within each captured register group, including masked reductions.
-A register crossing adds six clocks for address generation, reading and
-operand preparation, plus one clock with `VRF_REG_DATA=1`.
-Directed sum cases cover all rounding modes, signed special values, cancellation,
-alignment, ties, subnormals, overflow, and all-inactive signaling-NaN seeds.
-Reset during each ordered and unordered sum form cancels a pending third addition
-after earlier results have accumulated flags; a fresh reduction checks that no
-partial result or flag survives. Widening sums retain exact
-conversion and sequential rounding; inactive elements preserve the accumulator
-and raise no flags.
-`vec_fp_exec_sum_v*` build the executor with `SUM_UNIT=1` and are run by name. A
-sum then launches only its active elements. Same-width additions start four/five
-clocks apart across register boundaries, and only a long run of inactive elements
-may add to that, one clock for each pair and the read time of a new register.
-Two-element widening sums check that their additions start fourteen/fifteen
-clocks apart.
+and narrowing aliases, sum reductions, and reset with live elements followed
+by a new instruction, with both VRF read configurations. Directed sums cover
+all rounding modes, signed special values, cancellation, alignment, ties,
+subnormals, overflow, and all-inactive signaling-NaN seeds. Reset during each
+ordered and unordered form checks that no partial result or flag survives.
+For randomized comparison and min/max tests, the length respects the chosen
+SEW and LMUL. Directed comparisons also place signaling NaNs before a
+nonzero start or under the mask. With finite active operands, they require
+the invalid flag to stay clear.
+
+Divide and square root checks count launches and completed beats independently.
+With operands ready, full iterations must start 14, 21 or 35 clocks apart
+for FP16, FP32 or FP64. A pair of special cases takes four clocks between
+launches. Other cases hold underflow, overflow and inexact flags in either
+lane while the other finishes. Alternating masks check each divider's
+launch interval across disjoint beats. A younger divide by zero finishes
+before an inexact divide, then waits while the next beat requests its
+lane. The test checks each flag update against SoftFloat and resets with
+two live tags, including a younger saved result.
+
+`bf16_narrow_read_ahead` checks launch, write and flag cycles for three
+consecutive conversions at LMUL 1, 2 and 4 at each VLEN and with both
+VRF read configurations. With registered reads at VLEN 256 or 512,
+the bench requires the selected ordinary FP read-ahead mode. The cases include
+masked tails, in-place conversion and a destination ending at v31.
+With four lanes and read-ahead at VLEN 256 or 512, `bf16_wide_read_ahead`
+repeats the timing and tail checks on widening
+conversions and both multiply-adds.
+
+At every VLEN, `bf16_context_reuse` crosses a narrowing conversion
+with a separate scalar-vector widening MAC, then consumes both results.
+It checks lane and instruction flags, both directions of legal register
+overlap, and preservation of masked and tail elements across six operations.
+
+With the default sum unit, dependent same-width ordered additions start
+three clocks apart at FP16 and four apart at FP32 and FP64 when operands
+are ready. Two-element ordered widening sums check seven clocks between
+launches at both widths, including two for conversion and one for relaunch.
+For unordered sums the reference constructs the tree before examining
+any operand or mask. It derives arrivals from the register read schedule,
+source and destination widths and `vl`, starting with the seed. It evaluates
+each node with SoftFloat or copies its only live input. The bench compares
+the operand sequence, write cycle, destination and flags, including pairs
+that differ only in the mask of an exact zero. With `FROST_VEC_SUM_UNIT=0`
+both forms follow the serial reference. `vec_fp_exec_sum_v*` explicitly set
+`SUM_UNIT=1` and can be run by name.
+
 Each configuration runs 13,300 reference cases, 900 directed sum cases,
 two LMUL=8 widening sums with the only signaling NaN in the last lane of
 v15, and 180 directed widening cases with either `vs1` or `vs2` occupying the
 highest registers of the destination group. This gives 86,292 cases across
-six configurations. Each complete active group in the multiply and
+six configurations, plus 574 sum corner cases per configuration. Each
+complete active group in the multiply and
 accumulate throughput checks must launch consecutive beats.
 All six executor configurations enable RTL assertions and run the full
 generated set in CI. They sweep legal instruction forms, widths, LMULs and
@@ -5078,15 +6013,17 @@ cancellation sign orders and the finite-to-infinite rounding boundary complement
 60,000 random pairs per format. The bench
 checks valid on every clock, including bubbles and reset with pending results.
 The `vec_fp_stream` formal target checks destination and flag ownership in the
-production vector FP executor with arbitrary ordered returns from both lanes and
-the ordered-sum adder. Its unbounded proof and twelve reachability covers run
-with both VRF read latencies and include two-slot writes, narrowing conversions,
-merge, both scalar slides and accumulator forwarding; two further cover tasks
-reach a full 32-entry destination ring. The proof also shows that one sum
+production vector FP executor with independent divide returns and ordered
+retirement. Its unbounded proof and twenty reachability covers run
+with both VRF read latencies. They include disjoint launches, an early
+younger result, retirement from saved slots, three tags, reset with two
+tags, two-slot writes, narrowing conversions, merge,
+both scalar slides and accumulator forwarding. Two further cover tasks reach
+a full 32-entry destination ring. The proof also shows that one sum
 addition is in flight at a time, fed by the previous active element's rounded
 result. They complement the arithmetic reference cases; the lane and adder
 abstraction does not replace their rounding, exception or initiation interval
-checks. The six streaming tasks have 1,320 seconds of total allowances.
+checks. The six streaming tasks have 2,280 seconds of total allowances.
 `vec_fd_fma` compares the shared F/D adapter with SoftFloat across mixed
 formats, rounding modes, exceptional values, bubbles and reset. Its 1,160
 directed cases cover negated zero products, signaling NaNs in ignored operands,
@@ -5125,28 +6062,54 @@ random initial clock edge from triggering assertions on uninitialized FP state.
 writes, owner reuse on the final write, and ordered per-instruction completion
 against a queue model.
 The `vec_fp_overlap_v*` and `vec_fp_overlap_reg_v*` benches exercise two live
-owners, RAW/WAW/WAR stalls,
-masked and widened register groups, mixed return latencies, competing broadcast
-and arithmetic writes, precise flags and reset. FP32/FP64 ordered and unordered
-sums, including widening forms, admit only after older FP work completes and
-hold younger independent work until their own write. `vec_fp_overlap_sum_v*`,
-run by name, give sums their own unit. They require
-sums and independent FP work to run side by side, and hold readers and writers
-of a sum's result until its write. They release its sources and mask once the
-elements are read, forward elements and seeds from a producer in flight, move a
+owners, RAW/WAW/WAR stalls, and a half add followed by a widening
+conversion. A signaling NaN in either instruction checks both directions
+of flag isolation. Each case checks the blocked launch, consecutive lane
+results, enabled write bytes and the clock of the single invalid pulse.
+With ordinary read-ahead selected at four-lane VLEN 256, the order-stall
+case requires read-ahead and consecutive launches across the later rows.
+The benches also check masked and widened register groups, mixed return
+latencies, competing broadcast and arithmetic writes, precise flags and
+reset. Both the default
+benches and the explicit `vec_fp_overlap_sum_v*` variants use the dedicated
+sum unit. With `FROST_VEC_SUM_UNIT=0`, FP32 and FP64 sums, including widening
+forms, wait for older FP work and hold younger instructions until the sum
+writes. With the unit enabled, sums must overlap independent FP work.
+Readers and writers of a sum's result wait for its write. The benches with
+the sum unit also check that sums release their sources and mask once the
+elements are read. They forward elements and seeds from a producer in flight, move a
 sum's result across lane returns and broadcast writes, run random conflicting
 mixes, and reset at each clock of a multiply, its sum and a younger addition.
+`switch_sum_order_while_busy` queues an ordered widening sum and an
+unordered FP64 sum in both orders. The second waits for the first to
+release the adder. A broadcast overwrites `v0` once the last source is
+captured. The checks distinguish the ordered sum's inexact flag from
+the unordered sum's invalid flag.
+At LMUL 8 the FP16 checks interrupt ordered sums while the 32-beat input
+queue blocks the source, or on the last beat when the group cannot fill it.
+An immediate masked unordered sum reuses the registers, changes result width
+and rounds a tie. Only the canceled operation sees active signaling NaNs.
 `vec_fp_vmu_sum_v*` repeat the memory hazards below with that unit, where an FP
 instruction holds a load only until it has read its sources. Rounded dependent chains
 sweep FP32/64 arithmetic, vector and scalar forms, all rounding modes,
 exceptional values, scalar NaN boxing, source aliases and repeated destination
 reuse. Prepared candidates check first-beat recurrence, rounded return-to-launch
 distance, replacement, changed geometry, withdrawal and intervening writes.
+The 24-operation chains launch ten clocks apart when the consumer can
+capture the rounded return immediately. With four lanes a full FP32
+register at VLEN 512 takes four beats. In the two-lane configuration
+it requires eight beats. From the third operation on, writes to the
+same destination invalidate the prepared read. For eight beats, setup
+then takes four clocks and first beats launch twelve clocks apart.
 Incomplete producers, mismatched element widths, and longer, masked or restarted
 consumers check the dependency fallback. Directed multi-producer cases check
 shrinking writers to one register followed by an intermediate-length consumer,
-and a consumer reading two live destinations through a VRF refresh and rounded
-forwarding. The `vec_fp_overlap_reg_v*` configurations build `vec_fp_exec` in
+and a consumer reading two destinations through a VRF refresh and rounded
+forwarding. At VLEN 512 the younger FP32 producer sends three or four
+beats with four lanes, seven or eight with two. The consumer issues
+on the older producer's last write except in the eight-beat case,
+where the last launch pushes admission back one clock.
+The `vec_fp_overlap_reg_v*` configurations build `vec_fp_exec` in
 the CPU's `REGISTERED_HAZARD=1` and `PREDECODED_OVERLAP=1` mode, drive the
 `i_next_a`/`i_next_b` queue-head interface, and assert both fast and forwarded
 admissions. The
@@ -5158,7 +6121,13 @@ coverage and release after drain. Additional directed WAR cases hold loads
 targeting either live FP context's read-only source, including an LMUL-4
 widening-FMA plus `vfmin.vv` sequence where delayed younger source reads
 expose a missing read reservation as corrupted architectural data. These
-composed checks run at VLEN 128, 256 and 512.
+composed checks run at VLEN 128, 256 and 512. The same models check BF16
+widening and multiply-accumulate across multiple registers, including the
+launch masks and every destination byte. In addition to the default widths,
+`vec_fp_vmu_two_v256` and `vec_fp_vmu_two_v512` require two FP lanes at the
+executor. At VLEN 256 and 512, both variants check which read-ahead
+path advances. Two lanes use the dedicated reader and four lanes use the
+general reader.
 The synthesis test `test_vec_fma_normalizing_shift` checks the native Yosys
 netlist's stage-9 right-shift amount against signed integer arithmetic for
 FP16, FP32 and FP64. It checks a zero head explicitly and proves the clamp
@@ -5173,6 +6142,11 @@ special values, flags, all five rounding modes and mid-flight pipeline reset.
 square root against SoftFloat, changing inputs while busy, launching again at
 first readiness, resetting on the second return edge and checking a fresh
 result at the documented latency.
+Run `./scripts/frost.py cocotb vec_fdivsqrt_multi` to exercise the shared
+divider locally with mixed FP16, FP32 and FP64 operands. The run checks
+operation capture while busy, reset and restart, and compares the result,
+format, exception flags and return cycle with the directed and randomized
+references.
 
 The `vec_alloc_fault_test_v128/v256/v512` programs exercise vector allocation
 exceptions through the full core on BRAM or DDR. Sixteen cases cover integer,
@@ -5234,10 +6208,29 @@ elements and tails must receive no write enables. The
 `vec_crypto_exec_reg_v*` variants repeat these checks with the engine's extra
 VRF output register. Every case checks the exact latency for its active
 group count, including empty bodies, masked elements and split SHA-512
-transfers. Single SHA-256 groups exercise reset and reuse at each active
-cycle. The split-engine tests put dependent crypto and ALU operations
-immediately after those writes.
-They are built with assertions on, so the engine's element-group bounds and
+transfers. `stream_bypass_hazards` exercises dependent AES rounds, initial
+key XOR and both key schedules at distance two, including repeated chains.
+Pairs also exercise the distance-three and shared taps. Queue tests check
+that a low-half key expansion and an older full-width producer can supply
+different halves at issue offsets 0, 2 and 4. The executor checks non-split
+SHA producers from
+distance four through nine and split SHA-512 from eight through eleven.
+An alternating `vsha2cl`, `vsha2ch`, `vsha2cl` chain reads the preceding
+result at distance four and the other state register at distance eight.
+Single SHA-256 groups exercise reset and reuse at each active
+cycle. `reset_group_writes` interrupts SHA-512, GHASH, AES and masked
+carry-less multiply at every edge of a restarted operation. It checks
+the writes visible through the reset edge and immediately reuses the
+destination for a broadcast AES round with a fresh key.
+The split-engine tests put dependent crypto and ALU operations
+immediately after those writes. `stream_bypass_hazards` compares overlapping
+AES, GHASH, carry-less multiply and SHA operations with an independent model.
+It issues two writes to the same register two clocks apart. When the second
+write covers only part of the register, the test checks that a later read uses
+the newest value for each part. It also checks dependent split SHA-512
+operations issued eight to eleven clocks apart. The direct-VRF case checks the
+register image and requires stream readiness to stay low.
+The benches build with assertions on, so the engine's element-group bounds and
 key-register checks run against every case, and all three run in CI.
 
 The `vec_crypto_irq_test_v*` programs arm a machine-timer interrupt at each
@@ -5321,16 +6314,21 @@ requires one broadcast, retirement and CSR update, then reuse of the discarded
 tag by the correct-path consumer. The program checks both destinations, the
 consumer, `vl`, `vtype`, `vstart` and VS Dirty.
 
-The `vec_device_shield_test_v*` programs run one `vdivu.vv` at e8/m8 in the
-engine while six short divides queue behind it, then issue a FIFO0 push
-or pop. Each divide consumes the previous quotient. The monitor checks all
-seven queue admissions, issues and completions per phase. It requires six
-waiting divides (the pressure threshold, with two slots reserved for the
-commit pipeline) and a busy engine at FIFO and handler retirement. A four-byte
-branch after the access supplies a stable interrupt resume PC. The handler
-advances past it. The program checks FIFO0 and every quotient element. Both
-timer traps must occur in the arming cycle, with the first handler instruction
-and CSR retiring within 256 cycles.
+The `vec_device_shield_test_v*` programs drain the operand loads and warm
+the trap entry before arming a timer in the instruction sequence that fills
+the vector issue queue. One `vdivu.vv` at e8/m8 runs while six dependent
+divides queue behind it. The sequence ends with a FIFO0 push or pop followed
+by a four-byte branch that holds the interrupt resume PC. The handler
+advances past the branch. The program checks FIFO0 and every quotient
+element. The monitor checks all seven queue admissions, issues and
+completions per phase. It requires six waiting divides and a busy engine
+at FIFO retirement, first handler retirement and first handler CSR
+retirement. The six entries reach the pressure threshold because the commit
+pipeline reserves two slots. Each timer trap coincides with interrupt
+arming, with the first handler instruction and CSR retiring within 256
+cycles. The interrupt can become pending after the device read shield
+clears. `device_shield_test` and `device_shield_stall_probe` exercise
+deferral while the shield is active.
 CI runs VLEN 256. VLEN 128 and 512 are also registered. This
 command forwards the build flag into the image to make all seven divides long.
 
@@ -5367,14 +6365,18 @@ runs the default. These selectors cover the option at VLEN 128, 256 and 512:
   programs take the build option. For example, run
   `FROST_VEC_FAST_TURN=1 ./scripts/frost.py cocotb vec_unit_memorder_v256`.
 
-Three tests read the setting from the design and check in which cycle a waiting
-instruction starts. `memory_hazards` does so for an FP instruction behind a
-single load. `test_load_drains_with_store` lets a load and a store finish in
-the same cycle, so the load completes after the store. With the option on, the
+Four tests read the setting from the design and check in which cycle a waiting
+instruction starts. `test_load_replacement_beside_partial_write` checks whether
+a new load takes the completing context on the same edge.
+`memory_hazards` checks when an FP instruction can start behind a
+single load. `test_load_drains_with_store` makes a load and a store request
+completion on the same edge. The store wins. With the option on, the
 waiting add must still issue in the cycle after the load's last register write.
 `test_load_reuses_released_register` puts a second load of the same register
-behind that load. With the option on, it must start while the first load has
-yet to complete.
+behind that load. With the option on, the replacement must start one cycle
+after the first load writes, while the store reports completion and the
+first load is still live. The stimulus leaves the older posted-store record
+occupied and times the other store's last reply to hit the collision.
 
 ### Vector profile checks
 
@@ -5394,11 +6396,14 @@ run the corresponding command.
 ./scripts/frost.py cocotb vec_arch_test_v128
 ```
 
-The first selects the advertised X3 parameters and 1 GiB DDR aperture.
+The first selects the advertised X3 vector parameters and 1 GiB DDR aperture.
 The second changes VLEN to 128 for cross-register groups. The program
-records `misa.V`, `vlenb` and LMUL=1 VLMAX for e8/e16/e32/e64. The X3
-checker requires 32 bytes and capacities 32/16/8/4, and checks the
-Zvl32b, Zvl64b, Zvl128b and Zvl256b lower bounds independently.
+records all of `misa`, `vlenb` and LMUL=1 VLMAX for e8/e16/e32/e64.
+Both profiles require `misa=0x800000000034112f` for RV64 IMAFDC, B, S, U
+and V with H clear. A build with the custom profiling counters must
+add just the X bit. The X3 checker requires 32 bytes and capacities
+32/16/8/4. It checks the Zvl32b, Zvl64b, Zvl128b and Zvl256b lower
+bounds independently.
 Fast Python tests in `test_arch_compliance.py` supply smaller-width
 fixtures and corrupt individual capacities and signature words.
 
@@ -5431,6 +6436,18 @@ case with no reference fails. Generation keeps the old pairs if compilation
 or Spike fails.
 Each UART capture must contain one full signature followed by the pass
 marker. The runner compares the signature with the program's Spike reference.
+The runner fails a case on a failure marker or timeout.
+In adapted raw assembly, `RVTEST_PASS` and `j _torture_test_end` enter
+the signature footer. An `ecall` succeeds only with full-width `a7 == 93`
+and `a0 == 0`. Use an explicit success marker for unconditional completion
+in older inputs. `RVTEST_FAIL` and `RVTEST_CODE_END` enter the failure
+footer. Execution that falls through the accepted code enters the failure
+footer. The adapter checks the generator's section and
+result-word forms, and allows instruction statements in `.text`.
+Behind its labels, a statement may contain letters, digits, blanks and
+`_ . $ , ( ) + -`. The adapter reports rejected preprocessor lines,
+continuations, statements and unsupported directive names with their
+line numbers.
 
 ```bash
 ./scripts/frost.py run python3 tests/test_riscv_torture.py --all
@@ -5449,7 +6466,7 @@ hold GPRs, including the original `x5`, and 64–127 hold FPRs. Only `sp`,
 `gp`, `x30` and `x31` are excluded as layout-dependent addresses. Word 128
 holds the final FCSR. Words 129 and 130 check clean flags after exact
 division and a sticky divide-by-zero flag after a fused operation.
-Words 131–386 cover the full 1 KiB mutable data block.
+Words 131–386 hold the 1 KiB block named `_torture_data`. They are zero when the input lacks that symbol.
 
 To regenerate the corpus and references with the pinned compiler and Spike
 (the committed corpus uses seed 20260803):
@@ -5476,20 +6493,35 @@ hits, and reports provider and L1I geometry.
 `rvfi_memory_l1i32` repeats that check with a 32 KiB L1I. Both smoke
 configurations use a 4 KiB L1D and 16 KiB shared cache to limit setup cost.
 They force full VPI visibility to inspect fixture geometry and fetch activity.
+Both also use JTAG to patch the upper word and then both words of a BRAM
+doubleword through an Sv39 NC leaf. A physical read and single steps check
+the data and the instruction mirror. A program buffer that stores into
+itself checks the debug module's copy.
 The fixture keeps response-error reporting disabled; production provider and
 memory-error benches cover that policy.
 
 `presenter_mixed_page_word1` runs an Sv39 program on the real-memory fixture.
 `hart_mixed_page_word1` runs the same image on the production hart. Both
 check split instruction bytes in each direction between BRAM and DDR and
-count eight iterations of each same-page loop at a mixed boundary. Each
-configuration runs once on the BRAM axis of CI with a fixed DDR driver.
+count eight iterations of each same-page loop at a mixed boundary. When the
+final NOP crosses into the next page, translation and instruction delivery
+wait for that page, including a direct exit that did not revisit the loop
+branch. Each configuration runs once on the BRAM axis of CI with a fixed
+DDR driver.
+`split_fetch_stall_test` crosses the same kind of boundary with a full fetch
+queue, which makes F0 launch the page's last window after both of its replies
+have arrived. Unless redirected, each split launch must be accepted by its
+registered F1 owner or refetched at the same PC. The bench exercises both
+directions and counts single-owner F1 bypasses after live F0 valid drops.
+Simulation assertions in `frost_hart.sv` check the six core-level assumptions
+of `fetch_owner_lead` outside reset in every simulation of the full hart that
+runs with assertions.
 
 ```bash
 ./scripts/frost.py run make -C tests clean
 ./scripts/frost.py run python3 tests/test_testrig.py
 ./scripts/frost.py run python3 tests/test_testrig.py --include '^(mem|pte)$' --tests 500
-./scripts/frost.py run python3 tests/test_testrig.py --trace tests/testrig_failures/failure-<time>.S
+./scripts/frost.py run python3 tests/test_testrig.py --trace verif/testrig/traces/access_fault_tval.S
 ./scripts/frost.py run python3 tests/test_testrig.py --trace-dir verif/testrig/traces
 ./scripts/frost.py run python3 tests/test_testrig.py --sscofpmf
 ./scripts/frost.py run python3 tests/test_testrig.py --crypto 50
@@ -5541,7 +6573,13 @@ in place of the engine's templates, from a seed the runner prints. A mismatch
 is shrunk by default to a short counterexample
 in `tests/testrig_failures/`, which `--trace` replays; the logs and the
 engine's coverage table go to `tests/testrig_logs/`. The pytest entry point
-replays the saved counterexamples in `verif/testrig/traces/`.
+replays the saved counterexamples and directed cases in
+`verif/testrig/traces/`. The
+[scalar bit-manipulation trace](../verif/testrig/traces/bitmanip_conditional.S)
+also specifies each register result explicitly. It covers RV64 Zba, Zbb,
+Zbs and Zicond, packing, per-byte reversal and crossbar permutations.
+The conditional operations alias a source with the destination and
+distinguish a high-half condition from zero.
 `--misaligned` replays five directed traces from `verif/testrig/misaligned.py`
 covering hardware misaligned loads and stores in cached DDR across every width,
 misaligned offset, and 8-byte, 32-byte, 64-byte, and 4 KiB page boundary,
@@ -5584,7 +6622,10 @@ aligned doubleword load inside that window.
 Synthesizes `platform_top` (the CPU tile, SoC memory system, and NIC, from
 `hw/rtl/frost.f`) with portable coarse synthesis (`generic`) and with full
 Xilinx UltraScale+ synthesis. Both fail on unresolved modules or latches.
-sv2v converts the NIC, MAC, and PCS sources for Yosys first. Generic
+sv2v converts the NIC, MAC, PCS and BF16 matrix pair sources for Yosys
+first. In `vec_matrix_bf16_pair`, native field selects on indexed arrays
+of packed structs would otherwise leave both lanes' product metadata
+undriven. A focused `check -assert` covers the pair after conversion. Generic
 synthesis does not check device mapping or timing. Each Xilinx synthesis run
 has a three-hour timeout, which `FROST_YOSYS_XILINX_TIMEOUT_SEC` overrides; CI
 gives each partition two hours.
@@ -5654,6 +6695,21 @@ file or in a package that the file imports or names, or with a named type
 and packed dimensions of its own. It matches source text and is not a full
 SystemVerilog parser.
 
+Yosys 0.70 can also reject a multidimensional packed local in an unnamed
+procedural block. The integer executor declares its three multiply operand
+views at module scope.
+Fast Python Tests runs `test_yosys_native_read.py` in the project image.
+It uses `read_verilog -sv -DSYNTHESIS` to read the two vector executors,
+their direct execution units and selected SoC modules outside the default
+platform hierarchy. Its source check covers ungrouped unary operators before
+literal, named and common expression widths. Group the cast first, as in
+`~(Bits'(1))`, so the native reader complements the mask. It can otherwise
+complement the width. The source check also guards against arrays of packed
+structs or unions in the vector issue queue, FP executor and FP sum pipeline.
+Packed words retain the full entry width and depth when indexed. The reader
+can collapse an array of packed structs into a single entry and treat a
+field write as an assignment to an implicit one-bit wire.
+
 `test_vec_engine_byte_enables` and `test_axi_bridge_read_ids`, also marked
 `synthesis`, evaluate two selects of the design whose index is computed from
 a loop variable. A size cast keeps the sign of its operand, so an index cast
@@ -5687,12 +6743,15 @@ The standalone Ethernet MAC/PCS has its own
 ### `test_yosys_equivalence.py`
 
 The Generic and checks synthesis shard compares the portable flow
-(`read_verilog`, with sv2v for the NIC and MAC) with `read_slang` on
-the generic `SYNTHESIS` view of `hw/rtl/frost.f`. Both elaborate the
-default `platform_top`. Before loading the cuts, each case checks both
-elaboration logs for their respective Verilog-2005 and SLANG frontend
-execution headers. The cases cover `soc_top`, `tage_history`, `dmmu`, `branch_jump_unit`,
-`axi_mux`, `fetch_btb_2w`, `lq_coherence_port`, `store_queue`,
+(`read_verilog`, with sv2v for the NIC, MAC and BF16 pair) with `read_slang` on
+the generic `SYNTHESIS` view of `hw/rtl/frost.f`. The native read defers
+elaboration to `hierarchy`, which builds the reachable parameterizations.
+The eager read in `test_run_yosys.py` covers modules outside that hierarchy
+and the defaults of modules instantiated with parameter overrides.
+Both frontends elaborate the default `platform_top`. Before loading the cuts,
+each case checks both elaboration logs for their respective Verilog-2005 and
+SLANG frontend execution headers. The cases cover `soc_top`, `tage_history`,
+`dmmu`, `branch_jump_unit`, `axi_mux`, `fetch_btb_2w`, `lq_coherence_port`, `store_queue`,
 `coherence_home_completions`, `cpu_ooo`, `coherence_l1d`, `load_queue`, and
 `coherence_home`. Each case selects an instance from that hierarchy to
 use its elaborated parameters. The comparison includes the selected module's
@@ -5839,8 +6898,8 @@ and proof evidence retain their existing seven-day policy.
 | Vector synthesis | `SYNTHESIS`, `VECTOR=1`, `VLEN=256`; includes one shared FP16, FP32 and FP64 multiply-add pipeline (`vec_fd_fma`) per vector lane |
 
 Both readers see `YOSYS`, as native `read_verilog` defines it implicitly.
-The native path uses the production sv2v conversion for the NIC and MAC;
-that conversion receives `SYNTHESIS` and the view's defines, without `YOSYS`.
+The native path uses the production sv2v conversion for the NIC, MAC and
+BF16 matrix pair. The conversion receives `SYNTHESIS` and the view's defines, without `YOSYS`.
 Slang reads their original SystemVerilog with `YOSYS` defined. Native Xilinx
 reads use Yosys's primitive library as opaque cells; slang uses the typed
 interfaces. SRAM macro pins come from the ASIC flow's Liberty files for both readers; their
@@ -5962,7 +7021,7 @@ and enable, clocks and initial contents.
 
 Slang gives `bit`, `int` and enum variables based on them the zero initial
 value that IEEE 1800 specifies for two-state types. Native `read_verilog`,
-the NIC's sv2v conversion and Vivado give them none. A register of such a
+sv2v and Vivado give them none. A register of such a
 type therefore states its initial value, or the comparison reports
 different initialization.
 
@@ -5975,9 +7034,11 @@ preprocessing and needs no temporal induction or reset reachability
 assumption. When every equivalence cell proves, the transition is equivalent.
 Otherwise a SAT miter checks every observable output and paired next-state bit
 with undefined-bit tracking. A synthesis `keep_hierarchy` attribute on the
-module is removed first, so the miter flattens both designs. The miter proves
-one output group at a time, selecting its complete input cone and the
-generated defined-input assumptions. A cut with more than 4,096 observed
+module is removed first, so the miter flattens both designs. The checker
+folds complementary Boolean rails in the defined-input constraints from
+undefined-bit tracking. It proves the resulting constraints by SAT before
+removing them. Each subsequent query selects the complete input cone of its
+output group. A cut with more than 4,096 observed
 ports compares each large family of them, names that differ only in their
 indices, in groups of up to 256 bits: the Xilinx view's `coherence_home`
 observes 21,437 ports, most of them single pins of per-bit LUT primitives,
@@ -6001,14 +7062,14 @@ a function's result undefined outside the branch that calls it; in
 CRC chains, which then share no structure with slang's, and SAT on the
 combined comparison does not finish. Their refined parts prove at word level,
 where the second stage queries each part first, 20 seconds per query within
-120 seconds. Parts still open go to the same netlist reduced to their
-combined input cones, mapped to gates with constants folded and equivalent
-nodes merged by ABC (`techmap`, `opt -fast`, `abc -g simple`), and are
-queried again. Shift and part-select amounts with few run-time bits fold
-there: `coherence_home_engine` writes bytes at a run-time half-line offset,
-and at word level each 32-bit group of its 512-bit line kept every 512-bit
-shift whole. Every comparison must report completed proofs;
-`observations.json` maps groups back to the original ports. This fallback
+120 seconds. The bit-level fallback maps the cones of up to 32 open
+observation groups at a time. It reduces operand widths after encoding
+undefined bits. Gate mapping folds shift and part-select amounts with few
+run-time bits, and ABC merges equivalent Boolean nodes. This bounds the
+number of cones mapped together when a datapath has wide shifts or
+variable-index selects. Every open definedness and value check must reach
+a partition and report a completed proof. `observations.json` maps groups
+back to the original ports. This fallback
 permits different internal wires without accepting a different transition.
 Do not add `equiv_simple -short`: the signed FMA regression passes
 incorrectly with that option in the pinned tool. Unsupported state layouts,
@@ -6187,7 +7248,9 @@ targets compare every prediction and RAM port with the original predictors.
 The `*_halfword_key` tasks compare the upper halfword's results as well, with
 the direction predictor's `HALFWORD_KEY` set.
 The `pd_history_twin` target compares PD and history together across the register
-boundary, including both decode packets and all training outputs. When
+boundary, including both decode packets and all training outputs. CI runs
+induction and cover for all three profiles. The local twelve-cycle `bmc`
+provides reset traces for the default profile's mutation tests. When
 ITTAGE overrides a fast-taken call, the original PD omits the stack push.
 The twin uses the reference packet to check that the corrected PD pushes
 the address just past the call. Its `prove_cold_return` task sets the candidate's
@@ -6235,11 +7298,15 @@ The [formal guide](../formal/README.md#ci-task-budgets) describes the
 assumptions and witness traffic.
 
 CI runs the 25-frame `vec_dot_exec` BMC and cover for
-packed byte dot products at VLEN 256, and both
+packed byte dot products at VLEN 256 and 512, and both
 `rob_wrap` pairs. The 34-frame pair checks two reclaimed tags. The
 45-frame `successor_bmc` and `successor_cover` pair follows twelve
 redirected instructions through CDB completion and retirement, including
 stale writes on the reallocation edge.
+
+The 16-frame `vec_mul512` tasks check all multiply widths on a full
+source register with an arbitrary mask, including both widening writes.
+A decoder comparison checks the registered groups and scalar forms.
 
 Fast checks compare all tasks with the SBY files and match the dot and
 wrap witnesses to their safety models and bounds.
@@ -6255,7 +7322,59 @@ Fast checks require disjoint, exhaustive placement of CI cases across the `test-
 matrix in `.github/workflows/ci.yml` and enforce at least 2.2 times the
 measured runtime under parallel load, as documented in the formal guide.
 `rs_payload_twin:cover_cmo_request` requires a simultaneous CMO request from
-both copies at the second commit comparison’s depth.
+both copies at the second commit comparison’s depth. The cover uses the
+real integer arithmetic. The six safety tasks share free arithmetic values
+only for matching inputs. The general task also checks the operation, tag
+and operand connections at issue. Run `python3 tests/rs_payload_twin_partition.py`
+in the formal image to inspect the compiled comparisons and run the cover.
+
+Run `./scripts/frost.py run python3 tests/vector_options.py` for the JSON
+inventory of vector options. It lists the top, task mode, CI status, top
+overrides, package values and direct switch bindings for each formal view
+and registered unit bench, including those available only by name.
+One proof may read more than one design. Compare
+`modules` with `shipped` to see which stand-alone defaults differ from
+the values passed by the core. `missing_ci_proof` lists uncovered RTL
+consumers and `missing_by_target` shows gaps at individual proof targets,
+including local checks. The list in `missing_by_target` is for information
+only. `gated` identifies FP options disabled by the width, lane count or
+interface. The executor supports sums with two or four lanes. With registered
+data at VLEN 256 and 512, both lane counts support general read-ahead and,
+with the shared read mux and registered hazards, pairing. Only two lanes
+use the dedicated BF16 reader. Check the task's assumptions for the instructions
+and schedules it exercises.
+
+`test_vector_options.py` checks that a CI safety task uses all shipped
+switch values together at each option-bearing boundary. It checks the
+eleven tracked package defaults separately because a proof that inherits a new value
+can need new invariants. The known-open set tracks local pairing and
+read-ahead proof targets and must shrink when they gain CI safety tasks.
+Unit benches and reachability tasks provide separate evidence.
+
+The memory checks include the stride-8 decoder, bare and translated
+loads, element runs and preparation in `vec_head_stride_span`.
+In `vec_vmu_ctx`, CI keeps the ordered routing and 512-bit checks, the
+ordered error and context covers, a cover with just early loads enabled
+and `ctx_fast_cover` with all three shipped options enabled. CI also runs
+`early_bmc`, `ctx_fast_bmc` and `err_fast_bmc` with those options and
+production grants, free grants and error responses respectively. Each
+checks 18 frames, including single completion across the two contexts
+and the store record. A context cannot complete while its own write
+lands. The commands are contiguous. The overwrite program checks
+byte routing with both loads owning one destination. Stride-8 data is
+checked in `vec_sector`. The early
+`vec_unit_prepare` arithmetic BMC checks one arithmetic instruction and
+one memory operation. The `vec_fp_release` memory checks allow a load
+to start while conflicting FP work is still queued. The `stale_clear`
+mutation uses alternating loads and stores at one address and
+`stolen_credit` stalls dequeue in the admission queue model. Both require
+a named assertion failure and a VCD with early loads enabled.
+
+At VLEN 256 the [issue and memory checks](../formal/README.md#vlen-256-issue-and-memory-traffic)
+follow nonzero restart state to the engine, compare each VMU writeback
+byte and check two-command routing. The shared-port FP case checks the
+effective register reservations beside loads. The queue and VMU writeback
+checks use induction. The two traffic models check 14 frames each.
 
 In formal CI, `test_predictor_mutations.py` changes one
 expression, condition, or register assignment in a private copy of the RTL for
@@ -6272,7 +7391,9 @@ jump predictions are disabled, its permission stays with a packet that is
 flushed during a stall, and a backing entry of the other size does not block it.
 Three cases cover slot 2's bimodal fallback: PD uses the bit in the default
 build, the bit overrides a tagged not-taken direction, and IF takes it from the
-wrong halfword.
+wrong halfword. Two cases exchange bits 4 and 3 in PD's second-slot rs1 or
+rs2 after IF supplies the input fields. Each requires a counterexample at the
+corresponding early source assertion.
 The fetch case inverts the branch flag on the served second slot and requires
 the packet checker to identify that flag. Three cases break the direction
 predictor's halfword key in the fetch stage: slot 2 takes the lower halfword's
@@ -6363,6 +7484,8 @@ assertions. The unmodified proof runs with ABC.
 against `load_queue:prove_port1_amo`: dropping `older_amo_block_d` from
 `issue_block_q` (testing both SQ-forward and L0-hit collisions and unmodified
 induction rejection) and clearing the allocation-time `older_amo_dep_d` rebuild.
+Each negative control has a 180-second subprocess limit. The positive
+`prove_port1_amo` proof has a 360-second limit.
 `test_rvy_cap_mutation.py` does the same for the RVY capability proofs: each
 case changes one expression of a capability helper or of the operand classifier
 and requires the proof that covers it to fail at the assertion named.
@@ -6496,18 +7619,21 @@ a recorded peak or with a peak above the budget run alone.
 Parallel shards require a recorded peak for every task and enough time
 for both task and job margins after adjusting for contention. Each job
 allows at least 2.2 times its planned wall time within the 360-minute cap.
-A job with a Coherence L1D task among several has a 330-minute cap. Cases
-whose own limits leave no room for a second worker run in the one-worker jobs
-named `serial`. The [formal guide](../formal/README.md#ci-task-budgets)
+A job with a Coherence L1D task among several has a 330-minute cap.
+The `workers` field controls concurrency even when the job name includes
+`serial`. The [formal guide](../formal/README.md#ci-task-budgets)
 describes how the cases are assigned and where a new case goes.
 `test_parallel_formal_jobs_follow_their_memory_plan` replays every parallel
 job through the workers' queue and compares it with the budget plan.
+For parameterized mutations, `collected_case_budget` in
+`ci_formal.py` applies the test module's `mutation_timeout_s`
+when a parameter has a tighter limit than the function's backstop.
 
 The store acquisition BMC fills a whole job with a 360-minute limit.
 The three-stage L1D link joint proof (`coherence_l1d_link_s3_prove`) runs
-in a one-worker job with a 7,800-second task limit, and its 18 peer proofs run
-in two-worker jobs. The one-stage joint proof has a
-4,500-second task limit, and the home store-pair proof has a 1,200-second
+in a one-worker job with a 7,800-second task limit. The other link tasks
+run in two- or three-worker jobs. The one-stage joint proof has a
+4,500-second task limit, and the home store-pair proof has a 1,260-second
 task limit. The task costs include the restored local completions and
 the largest applicable historical completed observations.
 
@@ -6537,9 +7663,19 @@ that sum allowances, with at least a 2.2x per-task and per-job margin under
 parallel load. For a hosted duration measured with overlapping tasks, record
 the observed `max_overlap` as `parallel_workers`. For example,
 `coh_l1d_multi_data2_bmc` has `"parallel_workers": 2` in a two-worker job.
-Its duration already includes contention. The planner in `tests/ci_formal.py`
-scales serial measurements by the empirical 4-CPU contention factors when
-the tasks can run concurrently.
+Its duration already includes contention at that worker count. For tasks
+that can overlap, `tests/ci_formal.py` applies the full contention factor
+when the job has more workers than the measurement. A three-worker job
+uses 1.28 times a one- or two-worker measurement. The two L1D jobs
+(indices 7 and 8) with three workers allow 330 minutes each. The other
+three-worker jobs (indices 24, 60, 64, 65 and 72) allow 360 minutes each.
+In each of these seven queues, the three largest retained memory bounds
+sum to less than 12.0 GB. The workflow lists each queue's worker count
+and memory index.
+
+The two-worker L1D queues use measured durations and memory bounds for
+packing. A long case can share a runner with work that fits beside it under
+the 12.0 GB budget. The job order uses the resulting memory-aware plans.
 
 The load-queue core-configuration and busy-port-disabled BMCs, L1D control
 proofs and other-sector probe proofs use independent assertion
@@ -6603,7 +7739,7 @@ settings to the tool directly, as in
 | Variable | Purpose |
 |----------|---------|
 | `COCOTB_TEST_FILTER` | Test-function regex. The runner appends `$` to the value passed through `--testcase`. |
-| `COCOTB_RANDOM_SEED` | Random seed (set by `--random-seed`) |
+| `COCOTB_RANDOM_SEED` | Cocotb stimulus seed. The CLI's `--random-seed` sets it and supplies a DDR timing seed when `FROST_DDR_MODEL_SEED` is unset. |
 | `FROST_BOUNDARY_NEGATIVE` | Set to the directed case name in the boundary log (for example `mask`) to inject a result mismatch. |
 | `FROST_COCOTB_MEM_CONFIG` | Application memory tier (`bram` default, or `ddr`) |
 | `EXTRA_CFLAGS` | Additional firmware compiler flags. `scripts/frost.py` forwards them to the container. |
@@ -6613,20 +7749,25 @@ settings to the tool directly, as in
 | `FROST_DDR_MAX_STALL` | Maximum consecutive injected stalls on each of AR, AW and W independently (0..65535, default 3 in stress mode, otherwise 0). A full queue can still block requests. |
 | `FROST_DDR_{RD,WR,AR,AW,W}_SEED` | Override individual service or READY phases with values from 1 to 65535. |
 | `FROST_DDR_WATCHDOG` | AR no-progress limit in cycles (default 1024, 0 disables). Deliberate READY stalls, outstanding countdowns and response backpressure do not count. |
-| `WAVES=1` | Write FST waveforms to `tests/dump.fst` |
+| `WAVES=1` | Write `dump.fst` in the simulation working directory, which defaults to `tests/` |
 | `FROST_COVERAGE=1` | Build with line and branch coverage and the cover points (see [Coverage](#coverage)) |
 | `FROST_COVERAGE_TOGGLE` | With `FROST_COVERAGE=1`: `0` (the default) disables toggle coverage, `1` collects the default set, and `control` selects control signals. Both toggle sets build `frost` with `--public-flat-rw`. |
 | `FROST_COVERAGE_DIR` | Where each run writes its coverage file (default `tests/coverage`; a relative path starts at the repository root) |
 | `NUMBER_OF_CPU_CORES` | Parallel Verilator build jobs (default: every core; a seed sweep divides them among its workers) |
+| `FROST_VERILATOR_PREBUILT_RT` | Defaults to `0`. Set to `1` for the [image runtime comparison](#build-products) on clean cocotb builds. |
 | `FROST_SIM_CXX` | C++ compiler for `tests/Makefile` cocotb simulation models: one bare executable name or absolute path without spaces or shell metacharacters. Unset or empty selects `clang++` when it is on `PATH`, else `g++`. The [native runner](../hw/sim/native/README.md) reads `FROST_NATIVE_CXX` (or `CXX`) instead, and standalone `tests/net10g/` harnesses build with `g++`. |
 | `FROST_NATIVE_CXX` | C++ compiler for the [native runner](../hw/sim/native/README.md) (`hw/sim/native/Makefile`): one bare executable name or absolute path without spaces or shell metacharacters. Forwarded by `scripts/frost.py` (`FROST_NATIVE_CXX=g++` is the portable rollback). In direct `make` calls, command-line `CXX` overrides an inherited `FROST_NATIVE_CXX` unless a non-empty `FROST_NATIVE_CXX` is also passed on the command line; environment `CXX` applies only when `FROST_NATIVE_CXX` is unset or empty and is not forwarded by `scripts/frost.py`. When both are unset or empty, selects `clang++` if on `PATH`, else `g++`. |
-| `FROST_NATIVE_BENCHMARKS` | `1` (the default) executes audited coverage-off scalar and vector benchmarks (`tests/native_benchmark_runner.py`, including `Vector strings 001..015` with `check_string_shard()` UART validation and `vec_csr_order_test_v256` on DDR) on prebuilt `frost-native` models (`RANDOM_START=1 RUNTIME_DDR=1 ASSERTIONS=1`) with warm-reset `--runs` and `--startup-smoke` parity. Set to `0` to roll every migrated row back to cocotb `Vtop`. |
+| `FROST_NATIVE_BENCHMARKS` | `1` (default) runs audited coverage-off scalar and vector programs on prebuilt, assertion-enabled `frost-native` models. Set `0` for cocotb. These programs check NIC reset history on the cached tier, guard clockless NIC access and observe 10,000 cycles after each PASS. A label may precede PASS if separated by whitespace. Only CR and LF may follow it. Both BRAM and DDR CoreMark stay on cocotb. Vector strings, performance, utilization and software shapes use the same UART validators as cocotb on every boot. Profiles advertising `misa.V` use cocotb. |
+| `FROST_NATIVE_CAPTURE` | A nonempty directory selects the cocotb Run 1 reference for native parity. Calibration trace paths and watcher requests also select cocotb, including any nonempty `FROST_FULL_LINE_WATCH`, `FROST_BP_COUNT` or branch trace range, skip or cycle setting. |
 | `FROST_FULL_VISIBILITY=1` | Build `frost` with `--public-flat-rw` instead of `hw/sim/frost_cocotb_visibility.vlt` |
 | `FROST_VERILATOR_THREADS` | Verilator `--threads` count for selective-visibility `frost` builds without waveforms or coverage (default 1, capped at `NUMBER_OF_CPU_CORES` and Python's available CPU count). `WAVES=1`, `FROST_COVERAGE=1`, full visibility, and unit tops use one thread. |
 | `FROST_RETIRE_TRACE=1` | Enable `tests/retire_trace.log` from the reorder buffer in `frost` runs (default 0). Unit tops that include the reorder buffer enable its writer by default. |
 | `COCOTB_MAX_CYCLES` | Cycle budget per application run (default 500,000); some targets set their own |
 | `COCOTB_COREMARK_MAX_CYCLES` | CoreMark and CoreMark-PRO cycle budget (default 15,000,000; the registry sets 20,000,000 for `coremark_pro_loops`) |
 | `COCOTB_AMO_TORTURE_MAX_CYCLES` | AMO interrupt workload cycle budget (default 6,000,000; the registry sets 12,000,000 for `amo_irq_torture_sim`) |
+| `FROST_COREMARK_IF_CHECK` | Set to `1` to check both dispatched instructions against `sw.S`, each at its own PC. A jump can enter the selected function in the second slot. |
+| `FROST_COREMARK_RETIRE_TRACE_PATH` | Trace up to 20,000 retired instructions in the selected function. |
+| `FROST_COREMARK_IF_CHECK_SYMBOL`, `FROST_COREMARK_RETIRE_TRACE_SYMBOL` | Select the function for the corresponding diagnostic. Both default to `core_bench_matrix`. Choose another symbol present in `sw.S` if the build inlines it. |
 | `COCOTB_COREMARK_PROGRESS_INTERVAL` | CoreMark progress diagnostics interval in cycles (default 500,000); `0` disables the optional per-cycle Python observer, as CI does for CoreMark-PRO |
 | `COCOTB_NUM_RUNS` | Positive boot count in the shared program bench, with a reset between boots. The bench checks the completed count. The default is 2. The runner sets 1 in DDR and for entries with `rerun_after_reset=False`. Some entries set the value directly. |
 | `FROST_CALIBRATION_TRACE_PATH` | Records a calibration trace of one run for the [performance model](../perf-modeling/README.md); the other `FROST_CALIBRATION_*` variables choose the run, the window, and more output files |
@@ -6636,7 +7777,8 @@ settings to the tool directly, as in
 | `FROST_ASYNC_CPU_CLOCK` | `1` enables the independent CPU boundary in `test_run_yosys.py` synthesis tests |
 | `FROST_YOSYS_EQUIV_DIR` | Empty directory for frontend equivalence scripts, logs and witnesses (default is a pytest temporary directory) |
 | `FROST_REUSE_DIR` | Turns on [reuse](#reusing-formal-and-synthesis-results) of formal and synthesis passes, with pass markers in this directory (a relative path starts at the repository root); unset or empty, every task runs and no marker is read or written |
-| `FROST_REUSE_TOOLS_ID` | The tool image's identity, required with `FROST_REUSE_DIR` (`python3 tests/ci_reuse.py image-id --image <image>`) |
+| `FROST_SKIP_IMAGE_ON_ALLHIT` | Set the Actions repository variable to `0` to load the image for every simulator producer. The default is `1`. |
+| `FROST_REUSE_TOOLS_ID` | The tool image's identity, required with `FROST_REUSE_DIR` (`python3 tests/ci_reuse.py image-id --archive <archive.tar>`) |
 | `FROST_REUSE_FORCE` | `true` or `1` runs every task and refreshes its marker |
 | `FROST_REUSE_MAIN_RUN` | The count of `main` runs; markers are reused only within a block of ten counts, and not in its first run |
 | `FROST_REUSE_MAIN_LIFETIME` | The run that started the count of `main` runs; markers of another lifetime are not reused |
@@ -6678,25 +7820,64 @@ Burst serialization, arbitration and backpressure can postpone transfers.
 
 ### Build products
 
-The image defaults both `tests/Makefile` cocotb models and the native runner
-(`hw/sim/native/Makefile`) to `clang++`. In CI, `test-native` pins
-`FROST_NATIVE_CXX=g++` (and the standalone `tests/net10g/` harnesses keep their
-own `g++` Makefile), so a full CI run still compiles the design with both
-compilers. `FROST_SIM_CXX=g++` builds the `tests/Makefile` cocotb models with
-GCC, and `FROST_NATIVE_CXX=g++` is the portable rollback to GCC for the native
-runner across `scripts/frost.py` and CI (for direct `make -C hw/sim/native`,
-command-line `CXX=g++` overrides an inherited `FROST_NATIVE_CXX`, while
-environment `CXX=g++` has lower precedence and is not forwarded by
-`scripts/frost.py`). CI takes `FROST_SIM_CXX` and `FROST_NATIVE_CXX` from the workflow's `env`,
+See the [tooling guide](../docs/tooling.md#tool-versions) for the C++ compiler
+defaults and overrides. CI takes `FROST_SIM_CXX` and `FROST_NATIVE_CXX` from the workflow's `env`,
 which the planner, the model producers and every consumer read, so changing one
 setting there moves all of them together with the model bundle keys and the
 simulation reuse keys. `test_run_cocotb.py` cleans a build made by the other
 compiler (and `hw/sim/native/Makefile` cleans stale objects and precompiled
 headers when `.build-config` changes). A direct `make` in `tests/` does not, so
 run `make -C tests clean` after switching.
+Both the Tier-1 non-RTL digest (`tests/ci_config_identity.py`) and the
+model bundle cache key (`tests/ci_sim_models.py`) include
+`tests/cocotb_test_filter.mk`. `tests/ci_sim_reuse.py` also tracks it
+through `tests/Makefile` and `tests/net10g/Makefile`.
 
-Build products go to `tests/sim_build/`, and cocotb writes JUnit results to
-`tests/results.xml`. A `test_run_cocotb.py` run passes only if the simulator
+The CI and multi-config sweep workflows pass `FROST_VERILATOR_PREBUILT_RT`
+to both the image build and the simulation jobs. Leave it at `0` until hosted
+comparisons include image build and transfer costs and cold simulation keys.
+With `1`, the image builds six individual Verilator runtime objects in an
+empty directory. The [runtime helper](verilator_runtime.py) checks the pinned
+manifest, object bytes and ordered compiler arguments. Clang must select the
+recorded target, resource directory, GCC installation and ordered include
+paths after the clean model directory. Dependencies, symlinks and their
+ancestors must match the recorded paths, belong to root and exclude group
+and world writes. Direct CI consumers run as the checkout owner.
+
+Only clean Clang `-Os` GNU C++17 coverage builds with VPI can use the objects.
+The generated link order, model, harness and precompiled headers belong to
+each build. The helper checks the values and origins of `SHELL` and
+`.SHELLFLAGS` with the build's make flags before previewing compiler commands
+with `make -n`. The default goal, `Vtop` and all six runtime targets must use
+GNU make's defaults. The generated fragment checks them again before
+installation. The only inherited assignments allowed in `MAKEFLAGS` are the exact
+`frost` and `cocotb_tests.test_real_program` pair from the architecture
+runners. The seeded DDR parameters are runtime inputs when they exactly
+match the three timing settings filtered out of the Verilator command.
+Additional make options, missing objects, writable paths, extra
+inputs, trace, SystemC and scheduled delays use the stock generated rules.
+The switch participates in the model and simulation reuse keys. Run
+`make -C tests clean` when changing modes.
+
+To qualify a tool update, use a scratch checkout and an image built with
+`--build-arg FROST_VERILATOR_PREBUILT_RT=1`. Inside that image, review the
+recipe, input paths and dependency and object digests. Run
+`sha256sum /opt/frost-verilator-rt/v2/manifest.json` and set `MANIFEST` in the
+scratch copy of `tests/verilator_runtime.py` to the candidate digest before
+running `pytest tests/test_verilator_runtime.py` as the non-root checkout
+owner. Confirm that `test_live_runtime` runs and passes. It checks the pin
+before comparing stock, isolated and image builds. Adopt the candidate pin
+only after verifying the three builds and reviewing their inputs.
+
+The local native runner caches executables in `tests/sim_build_native/`.
+It uses the CI model key with the checkout sources, build settings and
+local tool versions. A different runtime seed can use the same executable.
+Workers sharing `FROST_COCOTB_LOCAL_CACHE` use the same checks there.
+A build publishes its executable and configuration together under a lock.
+Run `make clean-local` in `tests/` to remove both default build directories.
+
+Cocotb builds go to `tests/sim_build/`, and cocotb writes JUnit results to
+`tests/results.xml`. A cocotb run passes only if the simulator
 exits with status 0 and writes a fresh report with no failures or errors.
 At least one test must run. If you specify `--testcase` or
 `COCOTB_TEST_FILTER`, at least one executed case must match your regex
@@ -6747,10 +7928,12 @@ the other channels, and ordered delivery through FIFO
 wraparound and single-cycle READY pulses. Their reset cases flush traffic
 at the RAM read, skid arrival and a stalled head in both assertion and
 release orders, including a second pulse during release. `axi_cdc_reset_pair`
-repeats the queued-traffic reset with either clock stopped. `cdc_mailbox`
-checks coherent snapshots. `cdc_reset_pair` checks reset release with a
-stopped clock. It steps each clock separately to check asynchronous
-assertion and the one-edge lead of each synchronized reset tap. The unit
+repeats the queued-traffic reset with either clock stopped.
+`cdc_mailbox` checks coherent snapshots, cancellation of a stalled
+receive, and handshake masking during reset.
+`cdc_reset_pair` checks reset release with a stopped clock. It steps each
+clock separately to check asynchronous assertion and the one-edge lead of
+each synchronized reset tap. The unit
 budgets allow 30 seconds for `axi_cdc_256` and 24 seconds for
 `axi_cdc_reset_pair` pending hosted measurements. The
 `soc_axil_async_1300`, `soc_axil_async_3000` and `soc_axil_async_7000`
@@ -6792,19 +7975,34 @@ the first clock edge. To repeat with another draw, set
 limit. A peer accepting eight writes on ID zero holds off the next address
 and data until B and checks release only after the last response.
 
+`low_bram_fetch_presenter` checks retries, retargets and publication
+holds. When readiness drops after a slow response is claimed, an unheld
+successor must reach the memory pins without repeating the claimed response.
+
+`memory_error_unit` checks saturation of all five counters, reports that
+coincide with a write-one-to-clear on each status bit, corrected address
+retention and reset during active writes and reports.
+
 `x3_ecc_consumer` connects the poller to the real MMIO unit. It samples
 reports on the consumer edge and checks sticky UE across boots, split
-maintenance writes, delayed errors, interrupt enable and simultaneous
-STATUS clear. The board peer permits only ECC_ON_OFF before core release.
+maintenance writes, delayed SLVERR and DECERR responses, interrupt enable
+and simultaneous STATUS clear. The reader checks both errors on the
+enable and subsequent reads. Both targets also inject EXOKAY, which is
+invalid on AXI4-Lite, to check that the poller stops on any nonzero code.
+The board peer permits only ECC_ON_OFF before core release.
 
 The board reset benches use the physical tops with clock and DDR peers and a
 four-word sweep. `vcu118_ddr_init_reset` interrupts split writes with SW5
 and lock loss and sweeps calibration bounces around the release threshold
-at all four CPU/4 phases.
+at all four CPU/4 phases. It stalls either half of a DDR JTAG write through
+calibration loss and checks completion without a new write. It also checks
+all four LED outputs across heartbeat
+transitions, button presses and lock loss.
 `x3_frost_reset` and `x3_frost_reset_div2` exercise the GTY clock path.
 `x3_frost_reset_div3` and `x3_frost_reset_div4` select the MMCM. They stop
 and restart clocks with pending writes and ECC reads, check the resets
-and AXI offers at the interconnect, and test recalibration. The X3 peer
+and AXI offers at the interconnect, and test recalibration. A second UI reset
+interrupts both the last divided hold edge and the release sequence. The X3 peer
 shortens the poll interval to 16 cycles. It binds the production BRAM
 loader, with models of its two generated AXI cores and a quiet time of 16 CPU
 clocks. The bench checks the first uninterrupted reset interval, offers
@@ -6813,14 +8011,36 @@ the release command. It stalls that command and cuts it off with a board
 reset, after which the CPU stays held unless it had already left reset. It
 also stops the clocks with half a write accepted or a write strobe high. A
 write may reach the BRAM only after the CPU has been held for the full quiet
-time, and an interrupted write never does.
+time; board reset during the clock stop blocks unsampled strobes, while a
+staged write to the instruction copy whose strobe was already sampled before
+the stop can still complete on the first returning CPU/4 edge while reset
+holds the CPU.
+The bench reads the command address while the core runs and while it is held.
+It stalls and then accepts the AXI read response in both cases and checks
+that the image-load reset state stays the same. The loader currently returns
+zero on reads.
 Three more loader cases run with both orders of the BRAM controller: strobes
 after it accepts a write, and strobes before that, as in the generated core. A
 write without byte enables directly behind the release command must keep the
-CPU held until a new command. A release command whose response stays waiting
-must hold the CPU until that response is accepted. A write above the image must
+CPU held until a new command. A release command holds the CPU until its OKAY
+response is accepted. A write above the image must
 not reach the BRAM, and the release key at an address that differs from the
-command's in any upper bit must not end the hold.
+command's in any upper bit must not end the hold. A fourth case runs with
+both strobe orders and checks that EXOKAY, SLVERR and DECERR leave the hold
+in place until another release command succeeds.
+Two more cases (`test_reset_during_write_after_key_keeps_hold` and
+`test_reset_during_half_write_after_key_keeps_hold`) model skewed asynchronous
+reset arrival during a full or single-channel write directly behind the release
+key and verify that the CPU remains held until a fresh release key. In addition,
+`tests/test_image_load_hold.py` runs an unbounded SBY ABC PDR proof
+(`test_hold_survives_reset_skew_proof`) across every skewed reset arrival order
+within one CPU/4 clock. It proves that the hold survives, and that an
+uninterrupted key with no new write offered ends it exactly two CPU/4 edges
+after the key's OKAY response. Only a write offer can restore the hold after
+release. The proof rejects design logic outside the reset synchronizer
+and startup timer that reads an unskewed reset at any of its three stages.
+Planted-fault negative controls
+(`test_hold_proof_catches_planted_faults`) check the proof itself.
 `bram_ownership` connects the loader, at its default quiet time, to `soc_top`
 and the CPU's AXI master. It holds a CPU store to low BRAM behind a cache
 writeback whose DDR address, data or both stall for 4,500 or 9,000 CPU clocks,
@@ -6869,14 +8089,16 @@ stop with the corresponding clock module's diagnostic.
 
 `frost_reset_release` checks the reset pipelines in FROST. Its explicit
 external-DDR variants `frost_reset_release_x3` and
-`frost_reset_release_vcu118` exercise the 30- and 31-bit apertures with
-the core held during scrub responses. BRAM programs then demand a line,
+`frost_reset_release_vcu118` use the respective 64 and 32 KiB instruction
+caches. They exercise the 30- and 31-bit apertures with the core held
+during scrub responses. BRAM programs then demand a line,
 dirty it and force its eviction. The X3 variant also replays short pulses
 directly at FROST, checking the first BRAM byte delivered to the UART
 with initially empty FIFOs. The VCU118 variant holds a read SLVERR and
 a write-back DECERR under backpressure in separate boots without an ECC
-reader. Unit Tests D runs the X3 variant and Unit Tests E runs the VCU118
-variant in CI.
+reader. It also checks DMA and scrub read errors, a fatal writeback
+during an active fill and recovery after a core reset. Unit Tests A runs
+the X3 variant and Unit Tests C runs the VCU118 variant.
 Initial local runs including
 compilation took 134 seconds for X3 and 91 seconds for VCU118. Run them with
 `./scripts/frost.py cocotb <name>`.
@@ -6957,9 +8179,9 @@ The [original queued-read trace](fixtures/memory_cdc_late_alias_core_reset_trace
 shows how the boot fetch once blocked the cold fill. The queued read and
 store pulse CPU reset after pushing the request into the crossing, with
 the SoC clock paused. When it restarts, the request reaches the slave
-while both core resets are held. The SoC would abort an alias that starts
-then, so the test holds the slave's local port busy until the resets
-release. The SoC clears the abort before starting the alias. The read test
+while both core resets are held. The queued-at-release cases hold the
+slave's local port busy until the resets release. The SoC clears the
+abort before starting the alias. The read test
 requires a DDR fill and its `0xa5` data while ID 32 is stale. The master
 must discard the old alias reply before issuing the reboot fetch. The new
 hart must repeat the page walk and receive `0xa5` from the resident line
@@ -6969,11 +8191,15 @@ single DDR line fill.
 The stalled-AR cases hold DDR ARREADY low with an older speculative cold
 read in the SoC's AR skid buffer and the alias queued behind it in the
 crossing's AR FIFO. The no-reset control releases ARREADY and completes
-the original alias load. The reset case holds the stall through a CPU-only
-reset of 24 SoC clocks and releases ARREADY after reset. The older DDR
-response must drain before the alias can fill its line while ID 32 is stale.
-The master discards both old responses before the reboot fetch, and the
-rebooted load returns `0xa5` from the line filled by the old alias.
+the original alias load. The reset case holds the core-reset request
+high for 24 SoC clocks while DDR ARREADY stays low. It releases ARREADY
+after both core resets fall. The bench records CPU-side AXI read
+transfers and their replies. The stale mask must match the unanswered
+reads abandoned by core reset, including any queued fetch. A reply
+accepted on the first reset edge retires its ID on that edge. All old
+responses must drain before the reboot fetch, and the older DDR response
+must drain before the alias fills its line. The rebooted load returns
+`0xa5` from the line filled by the old alias.
 
 The store cases write `0x39` to the same byte. A fenced BRAM marker
 makes the rebooted hart skip the store. A halfword load checks the
@@ -6981,20 +8207,28 @@ target byte and its unchanged neighbor (`0xd2`). With no reset the
 store must complete normally. Reset at the start of state 6
 aborts the store before it reaches the coherent ingress, leaving `0xa5`.
 With AW and W still queued at reset, the home must fill the line and
-merge the byte once. Only the old B response can retire stale ID 32.
-The test checks that the master discards it, the rebooted hart issues
-no write and its load returns `0xd239` without another fill of that line.
+merge the byte once if the alias starts after release. Only the old B
+response can retire stale ID 32. The test checks that the master discards
+it, the rebooted hart issues no write and its load returns `0xd239`
+without another fill of that line. A separate case lets the queued store
+start while the SoC's core reset is asserted. It requires an aborted B,
+no coherent write and a rebooted read of the original `0xd2a5`.
 
-`./scripts/frost.py cocotb memory_late_alias_core_reset` uses a 10 ns
-common clock and external DDR. It issues a cold doubleword load at
-`0xC000_0000` with AXI ID 32. A one-edge CPU reset at master acceptance
-lets the stale alias fill the line at `0x8000_0000`. The master discards
-the old reply before reboot, and the rebooted load returns the full
-doubleword from the line filled by the old alias. The two- and twenty-edge
-acceptance resets and the active-alias reset check that the aborted reply
-drains and the load succeeds after reboot. The no-reset control completes
-the original load. The split-clock cases run in Unit Tests G. The common-clock
-cases run in the [Extended Cocotb alias-core-reset shard](#extended-cocotb-cache-checks).
+`./scripts/frost.py cocotb memory_late_alias_core_reset` runs cold loads
+and byte stores through the DDR alias with an external DDR model and a
+shared CPU and SoC clock. A one-edge reset at master acceptance lets
+the old access fill the line. The active-alias reset and the two- and
+twenty-edge acceptance resets abort the old access before it reaches
+the coherent home. The old reply drains before the restarted core
+fetches instructions. The controls run without reset.
+
+On restart, a BRAM marker skips the store. Two alias reads check every byte
+of the two home responses. The line includes the changed byte after a
+completed store and its original contents after an abort. The core publishes
+the corresponding halfword from each sector. Short pulses exercise behavior
+below the platform's 20-clock reset minimum. The common-clock cases run in the manual
+[Extended Cocotb alias-core-reset shard](#extended-cocotb-cache-checks).
+The split-clock cases run in Unit Tests G.
 
 ### Board PHY interfaces
 
@@ -7014,6 +8248,8 @@ production timer values.
 * `x3_nic_gty_supervisor` and `vcu118_nic_gty_supervisor` use short timers
   to move synchronized block lock across the first and tenth retry and
   collide RX-only completion with a one-sample or persistent PLL loss.
+  A one-sample loss during drain, loopback settle or the reset pulse must
+  also trigger a full restart without shortening an active pulse.
 * `x3_nic_gty_mac` and `vcu118_nic_gty_mac` connect the production
   supervisors to the 10G MAC in raw loopback. They stop the receive clock at
   each point of a frame, drop RX reset done for 100 ps and resume after gaps
@@ -7137,7 +8373,7 @@ all of them.
 | Module | Cover point | Event |
 | --- | --- | --- |
 | `lq_coherence_port` | `cover_dma_write_replays_load` | A DMA write invalidates a line that an executed, unretired load read, and the load is flagged for replay |
-| `lq_coherence_port` | `cover_dma_write_replays_pending_observation` | The same, for a load whose observation is still in the port's pipeline register |
+| `lq_coherence_port` | `cover_dma_write_replays_pending_observation` | A load observation arrives on the invalidation pulse and matches one cycle later. Only the standalone unit test drives this case. The hart holds the load queue throughout invalidation |
 | `lq_coherence_port` | `cover_dma_admission_waits_for_atomic` | A DMA write's admission waits for an AMO or LR between its read and its write |
 | `lq_coherence_port` | `cover_dma_admission_clean` | A DMA write's admission finds its line clean |
 | `lq_coherence_port` | `cover_dma_admission_held` | A DMA write's admission finds its line held |
@@ -7254,7 +8490,9 @@ pull requests cancel earlier runs on the same label. Main CI and ASIC also retai
 one running and one waiting main run. In CI, a push that is marked
 [`[no-rtl]`](#landing-without-rtl) runs beside them in a group of its own. The
 ASIC flow and the equivalence workflow queue its commit like any other.
-`./scripts/frost.py check` runs the Lint and Fast Python Tests jobs locally.
+Use `./scripts/frost.py check` for local lint and the fast Python test
+selection used in CI. CI prepares the lint dependencies and supplies
+the vector performance baseline for its run.
 
 The AXI Checker Four-State job runs on Ubuntu in regular CI. It installs
 `iverilog` (which supplies `iverilog` and `vvp`) and `python3-pytest`.
@@ -7276,10 +8514,11 @@ three full vector inventories, including all 20 rotation selections
 at each width. It requires all nine legality comparisons across VLEN 128,
 256 and 512. The `controls` group sets
 `FROST_RVV_TESTS_RTL=1` to check native parity, corrupt data and modified
-RTL. The `dependencies` group fetches CoreMark-PRO, the architecture suite
-and riscv-tests including its environment. It checks the release/debug
-rebuild, image bytes and bounds, references and source inventories. It also
-runs all 17 [benchmark fault-injection cases](test_riscv_benchmark_checks.py)
+RTL. The `dependencies` group fetches CoreMark, CoreMark-PRO, the architecture
+suite and riscv-tests including its environment. It builds all four static
+Linux CoreMark programs and tests rejected profiles on both ports. It checks
+the release/debug rebuild, image bytes and bounds, references and source
+inventories. It also runs all 17 [benchmark fault-injection cases](test_riscv_benchmark_checks.py)
 on Spike. Each case requires the original driver to pass and the driver
 with an injected fault to fail. The Linux producer runs the `kernel` group
 on the actual Debian kernel. Each named pytest ID needs an executed pass.
@@ -7304,7 +8543,8 @@ of the bounded simulation jobs. `amo_irq_torture` runs 24,000 bursts of
 `tick_torture` needs at least 589,824 timer periods of 8,192 clocks per boot.
 Regular CI runs `amo_irq_torture_sim` and `tick_torture_sim` instead.
 
-The audit also checks slow and Cocotb pytest discovery against these jobs
+The audit also checks slow and Cocotb pytest discovery under both
+`tests/` and `fpga/ooc/tests/` against these jobs
 and standalone runners. Some developer checks stay local.
 `test_primitive_pin_fault` injects LUT or clock-enable
 faults into private copies of the [primitive comparisons](../formal/README.md#primitive-twins).
@@ -7312,8 +8552,10 @@ CI runs the unmodified proofs and covers. `test_rtl_sample` exercises a small
 subset of the generated vector campaign. `test_home_lookup_calibration` checks lookup latency and
 initiation interval at two RTL revisions and uses `FROST_LOOKUP_CALIBRATION_REV`
 to select the current revision. `test_native_exactness_and_checkpoints`
-requires a separate savable build and an extra live CoreMark run. The native
-CI job checks the portable runner with `--ci`. The
+requires a separate savable build and an extra live CoreMark run.
+`test_seeded_ddr_coremark_parity` compares native and cocotb runs of DDR
+CoreMark locally with the same power-up seed, with and without request
+stalls. The native CI job checks the portable runner with `--ci`. The
 [Linux stress suite](test_linux_stress.py) boots one-hart QEMU guests from
 a locally built Buildroot image to check perf counters and vector context.
 `test_scrub_recovers_from_amo_access_fault` boots the pinned RISC-V kernel
@@ -7339,7 +8581,13 @@ running at a time. Each of 2, 4, 8, 16 and 32 GiB gets four serial shards.
 The three program shards use one shared sparse DDR model per capacity.
 Firmware and the model use the same aperture exponent. Each BRAM program
 requires a fresh `test_real_program` pass. The engine builds locally for
-its address width. Each job uploads a `pa-results-<capacity>-<index>`
+its address width. The unit bench rejects a DDR alias on each of the source,
+destination and status registers before any line request. At 2 GiB,
+`dma_test_engine_wide_2g` uses the SoC's 33-bit port so the alias fits.
+The same shard runs `dma_test_engine_wide_min_2g` with the minimum 32-bit
+port, where the alias is above the port width. Both check the end of DDR,
+crossing transfers, overflow and addresses above the port width.
+Each job uploads a `pa-results-<capacity>-<index>`
 report with the outcome and wall time of each exact name.
 
 The bare program checks data and atomics in the final cache line, a distinct
@@ -7370,10 +8618,10 @@ initramfs validation logic with fixtures.
 | Suite | Configurations |
 | --- | --- |
 | Cocotb applications | BRAM and DDR where supported; multi-test shards run up to four independent tests concurrently via `tests/ci_parallel.py` with isolated per-worker work directories, shared job-local Verilator builds (serialized onto all four cores so coverage builds stay near 4.5 GiB), and per-worker coverage directories merged at the end of the job. Matrix rows are ordered longest-first by median hosted duration ([`fixtures/ci_hosted_job_seconds.json`](fixtures/ci_hosted_job_seconds.json)), and the matrix is meant to start them in that order ([job order](#job-order-and-setup-cost)). The three longest CoreMark-PRO workloads (`core`, `loops`, `nnet`) share the three-worker `CoreMark-PRO / long` shard and the other six share one; `lq_stale_slot_probe`, `cbo_zero_pages`, `full_line_test`, and `node_reuse_test` share the four-worker `Memory and cache benchmarks` shard; eligible indivisible single-worker coverage-off shards run with `FROST_VERILATOR_THREADS=4`; the `Vector crypto interrupts` shard runs its four disjoint case-mask halves (`v128`/`v256` x `sha512`/`aes_sha256`) in parallel; the two OpenSBI smoke jobs remain single-test shards because cold OpenSBI boot to S-mode payload entry accounts for ~97% of their runtime (leaving ~3% across all eight S-mode sections); the memory-system programs with one register stage between the hart and the cluster memory (`*_link1`) have three shards |
-| Zicboz applications | Basic, page and eviction configurations have separate BRAM/DDR shards. The two 4 MiB cache configurations select their own BRAM or DDR program layout in one additional shard; the clearing benchmark has its own shard |
+| Zicboz applications | Basic and eviction configurations have separate BRAM/DDR shards. The pages benchmark runs in `Memory and cache benchmarks`. The two 4 MiB cache configurations select their own BRAM or DDR program layout in one additional shard. The clearing benchmark has its own shard |
 | Cocotb unit benches (ten jobs with up to 4 workers and an 11.5 GB cap each, split by the `cocotb_unit_a` through `cocotb_unit_j` marks and sized by their [measured budgets](#unit-bench-shard-budgets)), DDR probes, fetch fuzzers, programs on the SRAM macros, OpenSBI smoke and reset, cache counters over OpenOCD | BRAM only: tier-independent or fixed-layout runs |
 | Physical address apertures | Software boundary, fetch, translation, DMA, and NIC checks at 1, 64, and 128 GiB (multi-test shards run up to four cases in parallel via `tests/ci_parallel.py`); generic synthesis at 128 GiB, with the Yosys jobs covering the 1 GiB default |
-| RVY build | `FROST_RVY=1`: Verilator lint with the internal tag table and with external tags, warnings fatal, and the unit benches whose RVY build differs, run by name in shards whose lanes and limits `tests/test_rvy_directed.py` checks against `fixtures/ci_rvy_budgets.json` |
+| RVY builds | `test-rvy` enables `FROST_RVY=1`. `test-rvy-hybrid` also enables `FROST_RVY_HYBRID=1`. Each has two shards. The first runs Verilator lint with internal and external tags and runs unit benches. The second runs vector benches. `tests/test_rvy_directed.py` checks the lane lists and limits against `fixtures/ci_rvy_budgets.json` and `fixtures/ci_rvy_hybrid_budgets.json`. |
 | Architecture compliance | BRAM and DDR both include CMO's Zicboz `cbo.zero`. Zifencei, b15, Sv39 and FLI.H run in DDR. F and D share three BRAM shards. Manual `arch_ddr` adds [three DDR shards](#test_arch_compliancepy) for all 26 long or BRAM-overflowing F/D files. Only I B C in BRAM collects coverage. |
 | riscv-tests | Physical mode in BRAM and DDR (including `rv64mzicbo`), user-level Sv39 tests in DDR, and benchmarks in both (ordered longest-first with `mm` first); each job runs a group of suites or benchmarks on one Verilator build; a fast check compares the workflow's suites with the runner's supported suites |
 | Torture | All 20 source and golden signature pairs in BRAM, DDR, and paged DDR |
@@ -7384,10 +8632,10 @@ initramfs validation logic with fixtures.
 | Ethernet | Standalone MAC/PCS simulation and portable synthesis |
 | Frontend equivalence | Both Yosys readers on changed synthesis module variants, their descendants and integration ancestors; a scheduled complete pass covers generic, PA-width, Xilinx, ASIC SRAM and vector views. Selected modules share up to 128 measured shards (up to 256 when many variants are unmeasured) with one to four workers each. Ordinary runs share six runner slots, weekly runs have two, and all phases stay within the combined eight-runner limit |
 | Tooling | Lint, fast Python tests (which include the ASIC flow's macro mapping and placement checks) and synthesis; the Xilinx target's partitions run in two synthesis jobs and the other synthesis tests in a third; the generic target and each Xilinx partition [reuse](#reusing-formal-and-synthesis-results) earlier passes |
-| Formal verification | Jobs group independent tasks by area and appear longest first by estimated duration. The 78 jobs use 71 two-worker and 7 one-worker queues. `tests/ci_parallel.py formal` applies a 12.0 GB concurrent memory budget. Parallel jobs require a recorded peak for every task. Tasks without a peak or above 12.0 GB run alone. The 360-minute cap includes the 2.2x job margin. See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
+| Formal verification | Jobs group independent tasks by area and appear longest first by estimated duration. The 78 jobs use 60 two-worker, 7 three-worker and 11 one-worker queues. `tests/ci_parallel.py formal` applies a 12.0 GB concurrent memory budget. Parallel jobs require a recorded peak for every task. Tasks without a peak or above 12.0 GB run alone. The 360-minute cap includes the 2.2x job margin. See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
 | ASIC flow | [OpenROAD](../asic/README.md) synthesis and floorplanning on Nangate45, with OpenRAM's SRAM macros, in a separate workflow started after `CI` completes on `main` (unless cancelled), which a newer run on `main` does not cancel; the rest of the flow, to GDS, runs with `./asic/orfs.py run` outside CI |
 | Linux | Firmware and root filesystem build, extracted kernel banner check, and three QEMU boots that each require ordered `frost_sigprobe` results and completion before stress, SUPM and login. The 3 GiB boot checks Linux memory use above 4 GiB |
-| Coverage | One job merges coverage from 44 jobs into a report |
+| Coverage | One job merges coverage from 48 jobs into a report |
 
 On `main`, the simulation jobs other than scalar TestRIG, Ethernet and the
 native runner also [reuse](#reusing-simulation-results) earlier passes.
@@ -7395,6 +8643,8 @@ native runner also [reuse](#reusing-simulation-results) earlier passes.
 The software aperture tests also have registry entries for 2, 4, 8, 16,
 and 32 GiB, available through `./scripts/frost.py cocotb <test_name>`.
 The AXI bridge unit tests cover all eight power-of-two capacities in CI.
+They check the last line reachable through both ports. In the default
+equal-width build the nonzero base makes the input address the limit.
 The standalone `test_ddr_width_config.sv` and `test_ptw_high_addr.sv`
 harnesses are not registered with the test runners or invoked by CI.
 
@@ -7426,29 +8676,95 @@ exact-user-set bundles.
 Compiled models are cached across runs with `actions/cache` via the
 `sim-model-cache-restore` and `sim-model-cache-save` composite actions
 (`tests/ci_sim_models.py` `cache-keys` and `build-or-restore`). Each batch with
-up to five models uses independent per-model cache slots (`slot-0` through
-`slot-4`, falling back to one whole-bundle key in `slot-0` if a rollback bundle
-exceeds five models). Each cache key hashes the image content identity
-(`tools_id`), Verilator version, compiler flags, model configuration,
+up to five models uses independent per-model cache slots. Larger bundles
+use one whole-bundle key. The v2 path is `sim-model-cache/<cache-key>` in
+every slot and workflow. Only exact hits qualify. Each key hashes the
+image identity (`tools_id`), Verilator release, compiler flags, model configuration,
 `tests/Makefile`, and only the active checkout inputs for that toplevel: the
 five non-`frost.f` shared harnesses hash their exact `.f` manifests and headers
 (failing closed to `hw/` on unrecognized flags or missing inputs), `frost.f`
 and native `rvv-*` builds hash `hw/`, explicit `FROST_VERILATOR_EXTRA_ARGS`
 sources and file lists are hashed directly, and `boards/`, `tests/fixtures/`,
 and `asic/sram/` enter the key only when selected by the toplevel or
-`FROST_SRAM_MACROS`. Inside the container, `build-or-restore` restores valid
-cached slots after verifying every binary's checksum, compiler flags,
-unambiguous `CXX=`/`LINK=` assignments, and live `source_digest` (or native
-`use_native` verification for `rvv-*` models) before re-stamping the current
-run's scope, and compiles only missed or rejected models; a corrupt or
-mismatched entry falls back cleanly to a fresh build. A configuration used once
-builds in its test job.
+`FROST_SRAM_MACROS`. The generated-vector CLI, simulator launcher, operand
+generator and shared RVV build flags enter the binary key for builds that
+invoke that CLI. A generated vector test result continues to depend on the
+full suite inputs. Native benchmark and generated-vector builds also hash
+the native benchmark runner and verdict reader. Cocotb producers compile
+the normalized model configuration with `make`.
 
-Simulator downloads make up to three attempts per artifact, each limited to
-40 seconds, with 5- and 10-second backoffs after transfer errors or timeouts.
+Tier 0, Tier 1 and sweep producers restore the slots before transferring the
+image. When every requested slot is an exact hit for a normalized cocotb
+configuration, `restore-allhit` validates private copies on the runner.
+It never runs a restored executable. The image builder exports the compiler
+environment and the SHA-256 digests of the configuration and its enclosing
+manifest, when present. Docker can identify the loaded image by either
+digest, depending on its image store. Producers and consumers verify this
+match before using the image. The run scope always uses the exported
+configuration digest. Reuse keys use the layers and environment from that
+same configuration.
+
+Both paths check the cache schema, key, platform, models, file hashes,
+compiler settings, recorded Verilator command and checkout sources. Each
+command must include the Makefile parameters and planned overrides in the
+order used by the consumer after normalization. Paths under `/workspace`
+refer to the checkout and relative paths start in `tests/`. Only
+`fp_engine_equiv_harness` and `fp_fma_pipe_equiv_harness` may use the exact
+SoftFloat include and linker options from the image recipe. The runner
+publishes the whole batch by renaming a staged directory after validation
+and stamping each manifest with the run, image ID and revision. Only a
+successful probe with `ready=true` skips image transfer. A failed probe
+or missing output selects the image. Cancellation stops both paths.
+Set the Actions variable `FROST_SKIP_IMAGE_ON_ALLHIT=0` to bypass the probe.
+
+For a miss, a failed check, a whole-bundle key or a batch containing native
+or RVV models, `build-or-restore` runs in the image. It validates each restored
+slot, checks native configurations and compares each restored `frost` command
+with the expanded make recipe. It compiles only missing or
+rejected slots. Only fresh builds without an exact cache hit request a cache
+save. The step writes its outputs in `sim-model-step/`, separate from the
+optional cache. A cache save failure leaves the fresh artifact available for
+upload.
+
+Real Programs jobs on tiers 0, 1 and 3 look up at most the first five sorted
+local `frost` keys after the job's pass decision. The descriptor includes
+effective simulation threads. In the run's image, the runner checks the key,
+target platform, files, expanded Make command and effective assertion mode
+before giving a cached model
+the current scope and marking it ready. The recorded build directory must be
+`/workspace/tests/sim_build` or the `sim_build` directory in a numbered
+`/workspace/.ci-cocotb-w<worker>-<pid>_<timestamp>` worktree. One worker or
+several use the same job-local directory. A missing model builds only on first use under its key
+lock and the heavy build lock. Successful main-branch jobs can save complete
+exports. An absent hit list allows lazy exports. Before staging any model,
+the runner checks the plan, hit list and every slot's `.miss` and `.save`
+paths. Malformed metadata or a non-regular file at any of these paths
+discards all optional imports and export requests. Workers run cold in
+that case. The save action validates every slot before publishing any
+outputs, so one damaged save marker cancels all saves for the job.
+Cache diagnostics are best effort. A failed export leaves the worker's
+executable available for simulation. Test execution, coverage and result
+recording must succeed independently of the cache.
+
+Set the repository variable `FROST_LOCAL_SIM_MODEL_CACHE` to `0` to skip
+local restores and saves on both workflows. The same environment setting
+disables lookup planning and seeding in direct runs. The shared builders,
+pass checks, program runs and coverage requirements are independent of this
+switch. JSON events report lookup attempts, validated hits, rejects, builds
+saved on first use, payload bytes and seconds for validation, staging and
+cache transfers.
+
+Simulator downloads make up to four attempts per artifact, each limited to
+40 seconds, with 10-, 30- and 80-second backoffs. GitHub rate limits can
+retry, including rate-limit responses with HTTP 403. Errors such as missing
+artifacts, unavailable credentials, denied access and local disk failures
+stop the download immediately.
 Each attempt extracts into a fresh temporary directory; only a completed
 download is copied into the model store. Retry allowances fit within the
 existing job setup budgets, including the vector job's five-minute fetch step.
+The download policy lives in `ci_transfers.py` and is loaded by consumers
+that fetch simulator artifacts. Changing that policy alone preserves model
+cache keys. The consumer still verifies the downloaded model before use.
 
 Cocotb consumers verify the run, checkout, Docker image, compiler arguments,
 source contents and checksums of the executable and its Verilator build
@@ -7509,7 +8825,7 @@ programs and adding the VLEN 128 sweep. The covered jobs are Arch Tests
 Debug program buffer, both OpenSBI smoke
 configurations, cold and warm OpenSBI reset,
 NIC stress, Memory stress, Cache management and memory errors, Self-modifying code and
-fence.i, Runtime benchmarks, Vector programs (memory and strides, CSR ordering, and the remaining
+fence.i, Runtime benchmarks, Vector programs (memory and strides, CSR ordering, BF16 and the remaining
 vector programs), Vector crypto interrupts, the three Fetch and branch prediction shards,
 ISA, NAPOT and pointer masking,
 Runtime and other, and
@@ -7605,8 +8921,11 @@ both memory tiers, with BRAM coverage (single-threaded) and 4-thread Verilator
 on coverage-off DDR. Its complete local BRAM run took
 1,081 seconds including the simulator build, so its allowance is 2,400
 seconds. The DDR case has a 1,800-second allowance and took 818 seconds in
-that local run. The current plans including setup for these three BRAM
-shards are listed in
+that local run. Vector programs, BF16 runs the default VLEN 256 program
+on one worker and one simulation thread per tier. Its measurements
+include a clean build with two covered BRAM boots or one uncovered DDR
+boot. Each tier reserves 2.2 times its measured time plus setup.
+The current plans including setup are listed in
 [`ci_real_program_budgets.json`](fixtures/ci_real_program_budgets.json).
 Vector crypto interrupts holds the SHA-256, AES and SHA-512 interrupt and
 exception sweeps, split into four slices across `VLEN=128/256` and disjoint
@@ -7735,10 +9054,10 @@ other markers with `./scripts/frost.py run pytest tests -m <marker>`.
 ### Extended Cocotb cache checks
 
 Enable `extended_cocotb` on a regular manual dispatch to run the cache
-checks below and additional CPU, SoC, vector and VM checks. The
-[selector](ci_verilator.py) assigns 14 shards with up to eight jobs at
+checks below and additional boot, CPU, SoC, vector and VM checks. The
+[selector](ci_verilator.py) assigns 16 shards with up to eight jobs at
 once. The original eight retain their 60-minute limits. The added shards
-allow 45 to 165 minutes each. Each runs its keys serially with a clean
+allow 45 to 360 minutes each. Each runs its keys serially with a clean
 build per key, coverage off and no random startup sweep.
 
 The [named job budgets](fixtures/ci_named_cocotb_budgets.json) list the
@@ -7751,17 +9070,24 @@ tasks can reuse a matching model within the job. The
 setup and upload, and 300 seconds for startup on each added aperture
 program shard. Each plan must use less than 80% of its job timeout.
 
+For the two VCU118 boot jobs, `local_seconds` measures container CPU
+time (user plus system), including the four-job build and single-thread
+simulation. Each job reserves five times that cost, rounded up to a
+whole second, plus setup and upload.
+
 | Registry keys | Checks |
 | --- | --- |
 | `coherence_stale_line_misses8`, `coherence_stale_line_stages`, `coherence_stale_line_prefetch` | Replay all three node reuse, copy and zero-twin programs with the selected endpoint, link or prefetch setting. |
 | `coherence_full_line_perf_on`, `coherence_full_line_perf_off` | Pair hinted and unhinted stores with full-line stores and home service events enabled or disabled. Both builds check the written data and the DMA acceptance pulses. The enabled build also runs the full-line functional cases. |
 | `fence_speed_slow`, `fence_speed_fast` | At full cache sizes, check writeback and invalidation intervals, tagged instruction refetches and idle state after maintenance. |
 | `l2_slots_8x2`, `l2_slots_16x4` | Hold the downstream port while cold misses accumulate, then check data, IDs, the 1,000-cycle wait bound and quiescence. |
-| `memory_late_alias_core_reset` | Check stale-response drain and reload with a CPU-only reset on a common clock. |
+| `memory_late_alias_core_reset` | Check stale-response drain, merged cold-line store and reload with a CPU-only reset on a common clock. |
+| `vcu118_boot_chain` | Boot through OpenSBI and check the complete reload across SYSRESET. |
+| `vcu118_boot_checks` | Check both SPI startup profiles, SRAM programming and FSBL rejection of bad CRCs and lengths. |
 | `compressed`, `directed_atomics`, `tomasulo_wrapper_sc_checker` | Check compressed retirement, LR/SC and the filtered SC success flow. |
 | `coherence_cluster_vector_retry`, `coherence_cluster_vector_retry_link1` | Exercise line-client retries with zero and one link stage. |
 | `cpu_top_pmap_32`, `cpu_top_pmap_55`, `cpu_top_pmap_56` | Check generic address maps with 18, 4 and 3 executed tests, respectively. |
-| `soc_async_reset`, `soc_axil_async_1300`, `soc_axil_async_3000`, `hello_world_period` | Check reset, 27 AXI4-Lite cases at each clock period and the greeting timer interval. |
+| `soc_async_reset`, `soc_axil_async_1300`, `soc_axil_async_3000`, `hello_world_period` | Check reset, 29 SoC AXI cases at each CPU period and the greeting timer interval. |
 | `vec_smoke_v128`, `vec_zvbb_v128` | Check vector configuration and bit manipulation at VLEN 128. |
 | `rv64ssvnapot_ddr`, `vm_retry_test` | Check independent DDR signatures for the pinned Svnapot test and translation retries. |
 
@@ -7817,8 +9143,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The ten jobs run 597 benches, with 76 in A, 24 in B, 16 in C, 68 in D, 26 in E,
-120 in F, 92 in G, 126 in H, 47 in I and two in J. Hosted Clang CI run
+The ten jobs run 630 benches, with 77 in A, 24 in B, 16 in C, 69 in D, 48 in E,
+121 in F, 93 in G, 132 in H, 48 in I and two in J. Hosted Clang CI run
 [51719284497](https://github.com/twosigma/frost/actions/runs/51719284497)
 (`a4bb297f5`, three workers, full line/branch/cover-point/toggle coverage,
 random start) measured all 591 benches in Unit Tests A through I (589 passing;
@@ -7834,28 +9160,70 @@ cap while keeping heavy full-core builds (`frost`, `platform_top`, `cpu_top`,
 whose three sibling workers are projected by the scheduler model to finish
 inside its duration (14.2-15.0 minutes of projected headroom at 1.00x-1.05x
 scaling; not yet measured on a hosted four-worker run). `Unit Tests G` remains
-scalar-only (92 benches, including the coalesced `platform_dma_reset_async` and
+scalar-only (93 benches, including the coalesced `platform_dma_reset_async` and
 `memory_cdc_late_alias_core_reset` pair so zero identical model keys are split
 across unit shards), and `Unit Tests J` remains vector-only (two benches). The
 shard checks require each unit bench to appear once.
 
 | Shard | Workers | Benches | Planned seconds (`shard_planned_seconds`) | Notes |
 | --- | ---: | ---: | ---: | --- |
-| Unit Tests A | 4 | 76 | 2,340 | Default complement shard |
+| Unit Tests A | 4 | 77 | 2,434 | Default complement shard |
 | Unit Tests B | 4 | 24 | 7,017 | Includes `vec_integer_exec_v512`, `immu_pa56`, `ptw_pa56`, `ptw_relocated_ddr` |
-| Unit Tests C | 4 | 16 | 2,408 | Includes `coherent_cpu_faults`, `bf16_scalar_boxes` |
-| Unit Tests D | 4 | 68 | 2,366 | Includes `cpu_top_vec_ff_irq`, `cpu_top_writethrough` |
-| Unit Tests E | 4 | 26 | 2,319 | Includes `dmmu_pa56` |
-| Unit Tests F | 4 | 120 | 6,660 | Retains conservative prior budgets for failed `coherent_zero_c0*` |
-| Unit Tests G | 4 | 92 | 2,361 | Scalar-only; coalesces `platform_dma_reset_async` + `memory_cdc_late_alias_core_reset` |
-| Unit Tests H | 4 | 126 | 2,446 | Includes `rs_age_branch_b2b`, `cpu_top_vector_store_routes`, `l0_cached_store_vector`, `vec_bf16_mac`, `vec_bf16_widths` |
-| Unit Tests I | 4 | 47 | 2,768 | Includes `x3_wave1_combo`, `cpu_top_debug_vector`, `l0_cached_store_aliases` |
+| Unit Tests C | 4 | 16 | 2,562 | Includes `coherent_cpu_faults`, `bf16_scalar_boxes` |
+| Unit Tests D | 4 | 69 | 2,889 | Includes `cpu_top_operand_timing`, `cpu_top_vec_ff_irq` and `cpu_top_writethrough` |
+| Unit Tests E | 4 | 48 | 3,692 | Includes `dmmu_pa56`, tile and matrix tests at all three widths |
+| Unit Tests F | 4 | 121 | 6,660 | Both dispatch operand modes and conservative budgets for `coherent_zero_c0*` |
+| Unit Tests G | 4 | 93 | 2,422 | Scalar benches including `platform_dma_reset_async` and `memory_cdc_late_alias_core_reset` sharing a build |
+| Unit Tests H | 4 | 132 | 3,595 | Four VLEN 512 FP checks plus `rs_age_branch_b2b`, `cpu_top_vector_store_routes`, `l0_cached_store_vector`, `vec_bf16_mac`, `vec_bf16_widths` |
+| Unit Tests I | 4 | 48 | 2,925 | Includes `x3_wave1_combo`, `cpu_top_debug_vector`, `l0_cached_store_aliases` |
 | Unit Tests J | 2 | 2 | 4,491 | Vector-only (`vec_dot_fp_pair`, `vec_dot_fp_all`); local coverage budgets |
+
+The `case_extensions` entry in `ci_unit_budgets.json` records extra
+simulation time for checks that share a build. Each case budget adds
+2.2 times that estimate, rounded up to whole seconds. The ECC targets
+include the nonzero response codes in their estimates. The five
+`coherence_cbo_mgmt` configurations share the dirty-set miss estimate.
+The shared-clock NIC configurations use the same overflow and damaged-frame
+estimate. Only `nic_top_unrelated_clocks` includes the limit transfer case.
+
+The `cpu_top_operand_timing` budget allows 454 seconds. This estimate
+uses local measurements for the new test. It takes
+the larger of 2.2 times the measured cold run and the hosted cost of
+`cpu_top_vec_ff_irq` plus 2.2 times the measured simulation. Both cases
+use the same Verilator parameters. The remeasurement with instruction-path
+checks fits the original allowance, which is retained.
+
+The `vec_cfg_unit_v*` budgets keep the hosted allowance and add 2.2 times
+the measured local simulation time for the full AVL sweep, rounded up.
+The expanded checks reuse the same RTL build.
+The `vec_head_mmu_v*` budgets add 2.2 times the larger of two local simulation
+totals for the fault-only-first, device replay and uncached forms cases to
+each hosted measurement, then round up to whole seconds.
+
+The `vec_unit_memorder` programs run the same integer subtests in
+the default and tile configurations. The allowances add 2.2 times
+the one-CPU simulation time of those subtests at the corresponding
+VLEN to each previous allowance, rounded up. The
+`vec_unit_memorder_subtests` record in `ci_unit_budgets.json` lists
+the local measurements by width. The historical measurements stay
+unchanged.
+
+The four X3 reset configurations use clean covered builds with seeded
+startup. The per-case allowances round up 2.2 times the recorded wall time
+and keep at least the earlier allowance.
 
 The estimate benches in F and H share a 2 GB reservation for
 `vec_fp_estimate_multi`. This conservative estimate allows for the wider
 pipeline above the 1.2 GB allowance of the single-format top. The hosted
 case times and RSS samples describe the single-format measurements.
+
+`sync_dist_ram_fifo` in H drives the 512-entry, 32-bit configuration shared
+by both MMIO FIFOs. A Python queue checks each readable head, the flags,
+empty reads with and without a write, full replacement through pointer wrap,
+drain and a reset during simultaneous read and write. The
+[bounded FIFO proof](../formal/sync_dist_ram_fifo.sby) checks an eight-entry
+instance. The unit budget includes 2.2 times the simulation and clean build
+time with coverage.
 
 #### Historical pre-Clang (`g++`, three-worker) calibration notes for F through I
 
@@ -8001,7 +9369,7 @@ benches used one full coverage run each (with `ex_comb_synthesizer_cold_return`
 keeping the margin of a slower earlier run); and the two `SLOT2_BIMODAL=1`
 benches recorded the larger resident peak of their two runs:
 
-| Bench | Standard (s) | Full coverage (s) | Peak cgroup (GB) | Allowance (s) | Planned memory (GB) |
+| Bench | Standard (s) | Full coverage (s) | Peak memory (GB) | Allowance (s) | Planned memory (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `x3_wave1_combo` | 176.51 | — | 5.61 | 2,302 | 10.5 |
 | `cpu_top_debug_vector` | 212.86 | — | 9.16 | 469 | 10.0 |
@@ -8018,6 +9386,21 @@ benches recorded the larger resident peak of their two runs:
 | `if_stage_slot2_bimodal` | 38.18 | 67.31 | 1.67 | 149 | 2.0 |
 | `pd_stage_slot2_bimodal` | 19.06 | 34.30 | 1.19 | 76 | 1.6 |
 
+#### Unit Tests H at VLEN 512
+
+Four checks run in both coverage matrices. The local times include a
+clean build with four compiler jobs, one simulation thread, random
+initialization and toggle coverage. Each allowance rounds 2.42 times
+the measured wall time up to a whole minute. The four-worker plan uses
+the measured container peaks and the 11.5 GB concurrent memory limit.
+
+| Bench | Seconds | Peak bytes | Allowance (minutes) |
+| --- | ---: | ---: | ---: |
+| `vec_bf16_stream_short_v512` | 89.212 | 435,830,784 | 4 |
+| `vec_dot_fp_panels_v512` | 590.785 | 2,016,796,672 | 24 |
+| `vec_fp_refill_identity_v512` | 57.187 | 447,852,544 | 3 |
+| `vec_fp_roll_stall_v512` | 120.859 | 507,645,952 | 5 |
+
 #### Unit Tests J and PA56 notes
 
 Unit Tests J continues to run `vec_dot_fp_pair` and `vec_dot_fp_all` with two
@@ -8031,6 +9414,9 @@ table below preserves that historical local measurement (recorded against
 and should not be read as a fresh measurement of later test-source revisions
 without re-running the coverage benches. The peak is the largest sum of
 resident memory over the processes of the coverage run.
+
+`test_doc_reference_audit.py` resolves each unit coverage measurement
+reference and checks that its named cases belong to the declared unit shard.
 
 | Bench | Standard (s) | Full coverage (s) | Peak resident (GB) | Allowance (s) | Planned memory (GB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -8073,8 +9459,8 @@ uses 120 seconds based on the other home variants. The initial allowances
 for `fetch_parcel_queue`, `cpu_debug_slice_cross_page` and `nic_mac_cdc` are
 60, 45 and 60 seconds, respectively, pending hosted measurements.
 `debug_conformance` allows 600 seconds, based on the other `platform_top`
-builds. The four X3 reset
-benches allow 40 seconds each and the expanded VCU118 reset bench allows
+builds. The four X3 reset benches use the coverage measurements above.
+The expanded VCU118 reset bench allows
 36 seconds pending hosted measurements. The memory-order
 benches at VLEN 128, 256 and 512 each allow 120 seconds, against local runs
 of 27.4, 36.2 and 41.5 seconds. The shared-link wrapper uses the 144-second
@@ -8120,9 +9506,11 @@ four runner cores via `heavy-build.lock`, while lighter unit benches backfill
 beside them within the 11.5 GB ceiling (leaving ample headroom for host OS,
 Docker and the hosted runner agent on 16 GB runners). In
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json),
-`toplevel_memory_peak_bytes` records measured peaks for all 204 unit toplevels
-(203 measured locally under Clang in hosted run 51719284497 and `vec_unit`
-retaining its 2.0 GB measured local build peak). `case_memory_peak_bytes`
+`toplevel_memory_peak_bytes` lists 208 unit tops. Of these, 204 have
+measurements in `memory_peak_measurements` and four have estimated
+reservations. The 1.4 GB reservation for `lq_coherence_port` includes
+headroom over a 1.10 GB local peak RSS with toggle coverage.
+`case_memory_peak_bytes`
 records bench-specific reservations for the 9 vector full-core builds
 (6.5-7.0 GB), the two failed `coherent_zero_c0*` benches (8.1 GB conservative
 prior ceiling) and the two Unit Tests J benches (3.8 GB). Benches without either
@@ -8149,8 +9537,11 @@ respectively, against unchanged floors of 6, 7 and 6.
 
 The fast shard check evaluates the actual mark and keyword selectors, requires
 exactly one selection and a budget for every unit bench, and enforces both the
-80% limit and the 2.2-times parallel budget margin. Refresh the per-test
-measurements when workloads or compilation costs change. The unit entries in
+80% limit and the 2.2-times parallel budget margin. The reuse planner's keyword
+selection searches registry IDs and pytest marker names. The roster check
+compares that selection with pytest collection, including a filter that matches
+a unit marker. Refresh the per-test measurements when workloads or compilation
+costs change. The unit entries in
 [ci_toggle_budgets.json](fixtures/ci_toggle_budgets.json) record the same
 parallel planned totals in `observed_seconds`, with their own source runs; the
 remaining toggle entries retain the file's original source run. All ten
@@ -8175,8 +9566,8 @@ computes a key for each one, a SHA-256 over:
 
 - for a formal task, the `.sby` file and the path and content of every file
   in its `[files]` section; for synthesis, the Yosys script the test
-  generates, every `read_verilog` source (including the sv2v conversion of the
-  NIC), and every file other than Python and Markdown in the working
+  generates, every `read_verilog` source (including the sv2v output for the
+  NIC, MAC and BF16 matrix pair), and every file other than Python and Markdown in the working
   directory, the source directories and the `-I` directories, where Yosys
   resolves includes and `$readmemh` names;
 - the task's timeout, and the source of `tests/test_run_formal.py` or
@@ -8184,7 +9575,7 @@ computes a key for each one, a SHA-256 over:
   registry tables, whose entries for the task enter the key by value. Each
   formal key also includes the task's entry in `tests/formal_define_inputs.json`
   and hashes `tests/sby_config.py`, `tests/sby_dump.sby`,
-  `tests/formal_model.cc` and `tests/formal_predicates.py`.
+  `tests/formal_model.cc`, `tests/formal_predicates.py` and `tests/formal_process.py`.
   The `rs_int_equiv`, `dmmu_ppn_equiv` and `l0_store_boundary_twin` keys
   include the Python validator for the corresponding elaborated model. The
   reuse tests copy these validators into their fixtures after `stage_proof`.
@@ -8261,6 +9652,8 @@ verifies its cached selection against the independently budgeted node IDs
 for the shard. It requires a nonempty, duplicate-free selection for the
 same `-k` expression, test modules, workflow and image, with a reusable
 marker for every task and no canaries. Invalid records force collection.
+The formal queue records the same live collection it gives to its workers.
+A failed collection clears the previous selection record.
 Each fresh formal pass must have a memory record. A skipped proof must
 have a matching reuse decision. Every job's summary lists each task as proved, reused
 (with a link to the run that proved it), proved again as a canary, or failed,
@@ -8280,9 +9673,10 @@ and manual runs simulate everything.
 
 `tests/ci_sim_reuse.py` gives each job a key, a SHA-256 over:
 
-- the mode and contents of every tracked file that the job can see, and the
-  commit of every submodule. The runner `tests/test_run_cocotb.py` and the two
-  files of time budgets enter only with their modes and the parts named below;
+- the mode and contents of the tracked files selected for the job's checkout,
+  including the commit of every submodule. The runner `tests/test_run_cocotb.py`
+  and the two files of time budgets enter only with their modes and the parts
+  named below;
 - the registry entry and the scheduling budgets of each test that the job
   collects or that its scripts look up;
 - the parameters, id and marks of each collected test, and whether it skips
@@ -8343,7 +9737,8 @@ for them. These files stay:
   name;
 - the Python files that its workflow steps, Makefiles and benches import or
   name (including a heuristic for chained `pathlib` `/` literal expressions
-  such as `ROOT / "fpga" / "debug" / "openocd_sim.cfg"`), and those that these
+  such as `ROOT / "fpga" / "debug" / "openocd_sim.cfg"` or
+  `Path("fpga/debug") / "openocd_sim.cfg"`), and those that these
   files import or name in turn;
 - all non-Markdown files of a directory in `OTHER_TREES`, expanded in `files()`
   after `closure()` if one of those selected Python files is in it. `fpga/` is
@@ -8435,11 +9830,12 @@ only for another marked one, and the waiting run of an RTL change keeps its
 place. The ASIC flow and the frontend equivalence workflow run after `CI` in
 groups of their own, which make no difference between marked and other pushes.
 
-A marked push may change Markdown, text, figures and recorded data in `docs/`,
+A marked push may change regular non-executable Markdown files anywhere. The
+same rule allows other supported text, figures and recorded data in `docs/`,
 `perf-modeling/docs/` and `perf-modeling/results/`, and the test files that
 `HOST_TESTS` in `tests/ci_landing_guard.py` lists. Only the Fast Python job runs
-those. Every other job names its own test files, and no other file names one of
-these.
+those tests. Every other job names its own test files, and no other file names
+one of these.
 
 Such a test must not have a mark that another job selects. A mark can come from
 any code that runs while pytest loads the file and collects its tests. The check
@@ -8643,14 +10039,20 @@ before it does its work, which took about 160 seconds in the 140 Real Programs
 jobs of main run 48467437493. The gate job skips the image. A formal job
 can skip download and load when it reuses its whole selection, and a
 simulation job skips them when it reuses its pass. Synthesis
-jobs load the image before pytest checks the pass markers. Two changes
-reduce image setup time.
+jobs load the image before pytest checks the pass markers.
+
+The image installs its entrypoint, the input files for `frost.py doctor`,
+and the workspace directory in one layer with fixed timestamps on the files
+and directories it creates or writes into. Checkouts with the same image
+inputs can share the tool identity when their upstream layers match. Reuse
+keys include every layer's digest and the image environment. Each job that
+loads the image checks the exact exported archive.
 
 - The image is stored in the run as one zstd file (`/tmp/frost-dev.tar.zst`),
   uploaded without deflating it again (`compression-level: 0`), alongside its
   SHA-256 digest and exact byte length (`image_sha256` and `image_bytes`). The
   archive is 1.6 GB, against 1.8 GB as a zip of the 5.8 GB tar, and unpacks as
-  fast as `docker load` reads it. Each job in `ci.yml` loads it through the
+  fast as `docker load` reads it. Jobs that stream the image use the
   [load-image action](../.github/actions/load-image/action.yml)
   (`tests/ci_transfers.py load-image`), which reads the STORE ZIP local file
   header directly from the redirected artifact stream and pipes exact
@@ -8659,24 +10061,26 @@ reduce image setup time.
   codes, and `docker image inspect` after both processes exit, and running
   best-effort `docker rmi -f` on any unsuccessful exit after `docker load`
   starts. Transient HTTP (`408, 429, 500, 502, 503, 504`) and transport
-  interruptions allow up to three attempts (180-second per-request socket
-  timeout, 600-second polled stream deadline, and 180-second post-EOF
-  `zstd` and `docker load` finish floor per attempt; three pure 180-second
-  stalls plus 5- and 10-second backoffs total 555 seconds, and the outer
-  720-second (12-minute) workflow step limit caps total wall time when
-  attempts make progress before stalling or child waits extend past the
-  polled deadline, with a 30-minute step limit on `test-rvv`), while a
-  missing token or GitHub API HTTP 403 falls back cleanly to
+  interruptions allow up to three attempts with pauses of 20 and 110 seconds.
+  The socket has a 180-second idle timeout. A 600-second stream deadline also
+  stops both child processes if a write or flush blocks. After the final byte,
+  the child processes have at least 180 seconds to finish. The 30-minute step
+  limit bounds the combined attempts. A missing token or GitHub API HTTP 403
+  falls back to
   `actions/download-artifact` plus `tests/ci_transfers.py load-local` with
   the same size and digest checks.
 - The [submodule action](../.github/actions/submodules/action.yml) fetches
   only the named submodules, shallow and up to eight at a time. It checks
   gitlink revisions, including nested ones for riscv-tests. A transport
   error, including Git's low-speed abort, allows up to two retries. Each
-  fetch has a 240-second limit including clone helpers, subject to the
-  enclosing step's deadline. Each retry clears the partial checkout and its
-  object store using the logical name in `.gitmodules`. Both this action
-  and the image download wait 5 and 10 seconds between attempts.
+  fetch has a 240-second limit including clone helpers, within a 285-second
+  total allowance. Each retry clears the partial checkout and its object
+  store using the logical name in `.gitmodules`. This action and the image
+  transfers wait 20 and 110 seconds between attempts. The staged image
+  download limits transfers to 650 seconds of the 12-minute step, leaving
+  70 seconds for hashing and publishing. Lint allows 240 seconds per
+  attempt to install hook dependencies. It uses the same pauses after
+  transient installation errors, then runs the hooks once.
   Real Programs shards request FreeRTOS, CoreMark, CoreMark-PRO or OpenSBI
   only when their applications use it. Unit and aperture jobs need none.
   Arch Tests alone fetch riscv-arch-test. The riscv-tests, benchmark,
@@ -8701,15 +10105,16 @@ first by measured or estimated hosted duration.
 durations, using the rounded-up median when several runs are sampled.
 The three BRAM fetch jobs, BRAM Vector programs, Vector strings and Unit
 Tests F, G, H, I and J use projected durations until measured separately.
-Formal jobs use the task plan including setup, rounded up to whole seconds,
-until hosted runs measure them. The `estimated` entries record each plan.
-Equal estimates follow `memory_index`.
+Formal jobs use the memory-aware task plan plus 600 seconds of setup,
+rounded up to whole seconds. The `estimated` entries record each plan.
+Equal estimates follow increasing `memory_index`.
 These estimates determine job order and do not set deadlines.
 Refresh both the file and the formal matrix order when durations change.
-The formal shard's `memory_index` stays with it. The ordinary Cocotb
-indices in `fixtures/ci_cocotb_artifacts.json` determine coverage upload
-names and the order in which the simulator planner groups builds. Keep retired
-slots as reservations and append shards to reserve their indices. Jobs without
+A formal shard keeps its `memory_index` for uploads. Retired indices stay
+reserved. The ordinary Cocotb indices in `fixtures/ci_cocotb_artifacts.json`
+determine coverage upload names and the order in which the simulator
+planner groups builds. Keep retired slots as reservations and append shards
+to reserve their indices. Jobs without
 a reservation receive slots after the list in declaration order. Toggle jobs
 keep their separately planned order.
 
@@ -8759,7 +10164,24 @@ source/source EEW reservation in the vector specification's Vector Operands
 section. The comparator checks that rule separately from the instruction
 functions, using operand names and the reference's SEW/LMUL, and reports those
 cases as `reserved_width`. Those counts are specification checks, not agreements
-with Spike. Every other legality outcome must agree with the reference. Use
+with Spike. All other outcomes in the Spike sweep must agree with the reference.
+The integer comparator also checks `vl=0` directly against the register
+rules for `vrgatherei16.vv`, `vwaddu.vv`, `vwmaccu.vv`, `vnsrl.wv` and
+`vmseq.vv`. Each `EMPTY` line counts all register triples and both mask
+settings across the 22 legal SEW/LMUL pairs with undisturbed policies.
+
+The crypto comparator checks every OP-V bits 31:12 pattern against the
+three reference form lists plus configuration, BF16 and packed dots. It
+also checks 32,768 vector load/store control combinations (including mew
+and all four addressing modes) for rejection or routing as a load or store.
+This is decode only, before register geometry and memory permissions.
+
+The same run checks all 32,768 combinations of OP-VE funct6,
+vm, funct3 and vs1 against the supported reference match masks at e32,m1.
+Each of the 202 recognized combinations also exercises lengths zero through
+four and start indices zero through three. This checks both decode and the
+final legality decision, including rejection of unsupported SM instructions.
+These checks are separate from the Spike execution totals. Use
 `--negative-control` to check that a flipped outcome fails the comparison.
 
 `python3 tests/test_vector_integer_corners.py --vlen 256 --rtl` adds fixed-point
@@ -8781,7 +10203,16 @@ An interrupt between descriptors sees `vstart` one past the last completed
 element, including on the flush edge. A final sector keeps the shield up
 through retirement. A head mismatch cancels the first launch, holds a later
 launch until it can publish exactly once, and lets an accepted descriptor
-finish while new work remains held. The benches drive the ROB head directly,
+finish while new work remains held. An indexed load crosses a register
+boundary and checks the original index after a stall through capture,
+address generation or either page check. Uncached stores lose the head
+during setup and must read fresh data after losing the VRF grant.
+Reusing a cached decode with x0 as the new base must read address zero
+even when the scalar port still holds the old address.
+Other cases withdraw the head before a restarted load can trim its
+length, invalidate a split access while a walk is outstanding and check
+that a fatal event keeps publication stopped after the input clears.
+The benches drive the ROB head directly,
 so they define `FROST_TEST_VEC_HEAD_MISMATCH` to drop the system-level check
 that a started run never sees such a mismatch.
 The five run-hold mutation checks use unrestricted transition witnesses: a
@@ -8852,15 +10283,22 @@ threshold with room for changes to the other programs.
 ### BF16 checks
 
 CI covers default-on BF16 in `Unit Tests C` (`bf16_scalar_boxes`, checking
-`Zfbfmin` scalar conversions, NaN-boxing and 4-cycle latency) and `Unit Tests H`
+`Zfbfmin` scalar conversions in five rounding modes, NaN-boxing, kill,
+reset and 4-cycle latency) and `Unit Tests H`
 (`vec_bf16_mac` and `vec_bf16_widths`, checking `Zvfbfmin`/`Zvfbfwma` lane
 arithmetic, legacy widening reentry, geometry and restart bounds) without
 explicit `-DFROST_*BF16*` build overrides.
 
-Run `./scripts/frost.py cocotb vec_bf16_test_v256` for full-core raw instruction
-and trap probes. Insert `_absent`, `_off`, `_scalar`, `_convert`, `_minima`,
+The Vector programs, BF16 job runs `vec_bf16_test_absent_v256` in BRAM
+and DDR. Neither the core nor the firmware overrides the BF16 switches.
+The program reports the expected ISA after checking instructions,
+traps and all destination bytes. To repeat with the dedicated BF16
+reader off, run `./scripts/frost.py cocotb vec_bf16_test_v256` or
+`./scripts/frost.py cocotb vec_bf16_test_v512`. Insert `_absent` before
+`_v512` for the 512-bit default profile.
+Insert `_off`, `_scalar`, `_convert`, `_minima`,
 `_nohalf`, `_convert_nohalf`, `_default_half`, `_convert_default_half`,
-`_novector`, `_disabled_novector` or `_rolling` before `_v256` to select
+`_novector`, `_disabled_novector` or `_rolling` before the width suffix to select
 another profile. The two default half cases omit the Zvfh switch from
 both RTL and firmware. Prefix a listed legacy vector
 case in the BF16 registry loop with `bf16_legacy_` to repeat it with all
@@ -8869,13 +10307,36 @@ three BF16 extensions enabled. These extended and opt-out profiles remain local.
 Use the same wrapper locally for `bf16_scalar_equiv`, `bf16_convert_equiv`,
 `vec_bf16_mac`, `vec_bf16_widths`, `vec_bf16_vmu_v256` and
 `vec_bf16_stream_v256`. The last test has ordinary VLEN 128 and 512
-controls, plus `vec_bf16_stream_rolling_v256` and
-`vec_bf16_stream_unreg_v256`. Set `FROST_BF16_EXHAUSTIVE=1` for the long
-stream sweep. Conversion tests exhaust widening and sample narrowing.
+controls. Both 256 and 512 accept the `_rolling` and `_unreg` variants.
+Use `_rolling_two` at either width for the dedicated two-lane reader.
+At 512 also run `vec_bf16_widths_v512` and `vec_bf16_vmu_v512`. With
+registered reads, a widening conversion or MAC starting at zero can use
+ordinary FP read-ahead beyond eight elements at VLEN 256 or 16 at VLEN
+512 when the dedicated reader is off.
+The four-lane executor can also read ahead for narrowing on the
+ordinary path. With two lanes, narrowing uses the dedicated BF16 path.
+BF16 multiply-accumulate can use either path. Set
+`FROST_BF16_EXHAUSTIVE=1` for the long stream sweep. Conversion tests exhaust widening and sample narrowing.
+Use `vec_bf16_vmu_default_v256` to check memory reservations with the
+shipped early loads and fast turnaround. The local
+`vec_bf16_dot_default_v256` case mixes BF16, packed dots and FP
+read-ahead with and without a flush, with the same default switches.
 The executor checks writes and untouched bytes against an integer model.
-The VMU test checks both serialization of a whole-register load and a
-read reservation blocking an ordinary load to v23 while a narrowing
-conversion at vl=1 still owns the full v16 through v23 group.
+The VMU test checks the v16 through v23 source group of a narrowing
+conversion even at vl=1. A whole-register load waits for backend idle.
+With the sum unit, the final pair releases the sources while v8 through
+v11 stay reserved for writes. The load sees this change one cycle later.
+Without the sum unit both masks persist until completion. A full-length
+conversion keeps the read reservation live when a load to v23 arrives.
+The bench counts requests and writes to v23. A whole register takes one
+256-bit transfer at VLEN 256 and two at VLEN 512. Each line has distinct
+bytes selected by its address, so the readback checks the order as well
+as the number of writes. An early load can
+fetch its data but must wait to write v23. With early loads disabled the
+descriptor itself waits. After each case slides and scalar reads check
+every word of v8 through v11 and v23. Distinct FP32 inputs, nonzero load
+data and seeded tails check both operations and untouched elements,
+including the result from the old v23 in the upper half of v11.
 
 ```sh
 ./scripts/frost.py run python3 -m pytest -q tests/test_bf16.py
@@ -8897,7 +10358,9 @@ preserve the original data.
 After the clean runs, `python3 tests/bf16_mutations.py /tmp/bf16-mutation-logs`
 checks 17 individual RTL faults in a disposable local clone of the current
 commit. The clone copies objects so the temporary directory can be on a
-different filesystem. It invokes `scripts/frost.py` for every cocotb and formal case.
+different filesystem. On the host it invokes `scripts/frost.py` for every case. Inside the
+project image it runs the same test drivers directly, including
+`make clean` before each simulation.
 Use `--case stall` to isolate the rolling swap during a stopped beat.
 The script requires an unmodified baseline for each selected command and
 keeps build failures and inconclusive results separate from detections.
@@ -8921,9 +10384,8 @@ coverage across every architecture:
   `tests/ci_sim_plan.py --secondary --image-root /workspace` plans the scalar
   DDR program matrix (`29` strictly scalar rows when `supports_vector=False`,
   `30` when `supports_vector=True`, plain without coverage), four scalar
-  TestRIG shards (using the profile's `FROST_SAIL_RISCV_SIM` override if set;
-  custom `sail_config` paths fail closed in `validate_profiles()` until
-  `tests/test_testrig.py` wires per-profile Sail config files), optional
+  TestRIG shards (using the profile's `sail_config` base JSON and optional
+  `FROST_SAIL_RISCV_SIM` executable), optional
   config-specific unit benches (`tier1_unit_mark`), and scoped simulator
   artifacts (`sim-t1-<profile>-<key>`). Every secondary and weekly job exports
   the profile's `profile_env` via `tests/ci_config.py write-env` so build and
@@ -8947,8 +10409,10 @@ coverage across every architecture:
   (requiring explicit completed `SUCCESS`/`SKIPPED` evidence on intervening
   push runs and failing closed on pull requests, missing `main_run` or
   current-run history, force flags, canary triggers, `FULL_RUN_PERIOD`
-  boundaries, or any non-passing attempt). Pass markers are recorded only by
-  the push-only `record-config-identity` job after all Tier-1 DDR shards
+  boundaries, or any non-passing attempt). Native harness hashing rejects
+  symlinked files and directories, including `hw`, `hw/sim` and
+  `hw/sim/native`. Pass markers are recorded only by the push-only
+  `record-config-identity` job after all Tier-1 DDR shards
   succeed on `main`.
 - **Tier 2 (purecap elaboration + weekly regression):** On every push and
   `run-ci` PR, `test-purecap-elab` runs strict `yosys-slang` elaboration
@@ -8964,17 +10428,34 @@ coverage across every architecture:
   scalar BRAM + DDR programs plus all non-empty BRAM unit shards (`81` Verilator
   rows when `supports_vector=False`, omitting all-vector unit shards such as
   `Unit Tests J` and rewriting mixed-shard `pytest_filter` expressions to
-  preserve all `477` scalar unit tests across the remaining `9` unit shards;
+  preserve all `484` scalar unit tests across the remaining `9` unit shards;
   `84` rows including all `10` unit shards when `supports_vector=True`), PA
   boundary checks, scalar architecture compliance
   (`10` rows when `supports_vector=False`, `11` with `Zfa_H` when
   `supports_vector=True`), riscv-tests/benchmarks/torture, scalar TestRIG, and
   profile-scoped coverage (`coverage-tier3-<profile>-*`).
 
+The secondary and weekly planners report ordinary simulation costs per
+selected profile on standard error. Planned seconds and hosted seconds
+are separate estimates from the default profile's job fixtures. Each
+filtered unit row counts as a whole shard. These sums exclude simulator
+builders, TestRIG, purecap elaboration and other jobs.
+
+Secondary and weekly TestRIG jobs run `tests/ci_testrig.py`. Use the same
+entry point for local profile runs and set `FROST_CI_PROFILE`. Standalone
+`tests/test_testrig.py` keeps the default configuration. The profiled
+entry point resolves the registered base JSON in `verif/testrig/` before
+applying the vector, WFI and platform overlays and setting DDR capacity.
+The workflow passes `FROST_SAIL_CONFIG` from the matrix. A mismatch with
+the registered file fails, as does a missing file. This setting belongs to
+the workflow and cannot be supplied through `profile.env`. The secondary
+identity key includes the base file's contents, path, ABI and vector
+support. The JSON does not change the compiled simulator key.
+
 #### Activating additional configurations
 
 1. **Step 1 (initial secondary and purecap activation):** Set `enabled=True`
-   and supply the profile's `verilator_extra_args`, `slang_defines`, and any
+   and supply the profile's `verilator_extra_args`, `slang_defines`, `sail_config` and any
    `FROST_SAIL_RISCV_SIM` override in `tests/ci_config.py`. Register any
    configuration-specific formal proofs in `FORMAL_TARGETS` with explicit
    defines/parameters inside each `.sby` `[script]` section and
@@ -8984,9 +10465,13 @@ coverage across every architecture:
    include vector-enabled DDR rows, vector unit tests in Tier 3, and `Zfa_H`.
 3. **Step 3 (promoting the secondary profile to Tier 0):** Swap `tier=0` and
    `tier=1` (and their `verilator_extra_args`) in `tests/ci_config.py` once the
-   RTL default changes.
+   RTL default changes. Save the old Sail settings for the demoted profile and
+   put the promoted settings in `sail_frost.json`.
 
 ## Integrated Matrix Extension (`Zvvm` 0.9.0) checks
+
+The [matrix switch table](../fpga/README.md#vector-and-floating-point-switches)
+lists the default settings by vector width.
 
 `tests/test_zvvm.py` checks the shared `fpga/common/zvvm.py` settings,
 complete accept/reject elaboration oracle across VLEN 128, 256, and 512,
@@ -9001,11 +10486,160 @@ bit-exact `verif/models/zvvm_ref.py` reference, `CocotbRunner` and
 ```
 
 `vec_cfg_unit_zvvm_v128` and `vec_cfg_unit_zvvm_v256` exercise `vec_cfg_unit`
-with `FROST_VECTOR_ZVVM_STATE=1` (94 legal `vsetvl` encodings, 88 for
-immediate forms). `vec_vsetvl_test_zvvm_v128` and `vec_vsetvl_test_zvvm_v256`
-run `vec_vsetvl_test` with `FROST_VECTOR_ZVVM_STATE=1`, including the `vtype`
-field transitions and illegal-instruction traps on all matrix and tile words.
-`zvvm_off_equiv` compares the default-off modules against frozen baseline
-copies across VLEN 128, 256, and 512. `zvvm_decode_equiv` proves the package
-decode and legality predicates and the enabled `vec_cfg_unit`/`csr_file`
-`vtype` state rules.
+with `FROST_VECTOR_ZVVM_STATE=1`. The low-byte and single-upper-bit sweep
+accepts 94 sampled `vsetvl` values and 88 for each immediate form.
+`vec_vsetvl_test_zvvm_v128` and `vec_vsetvl_test_zvvm_v256`
+run `vec_vsetvl_test` with only the state switch enabled, including the `vtype`
+field transitions and illegal-instruction traps on each disabled group of
+matrix and tile words. The two immediate tests also require a completed
+but unretired producer for the encoded register number x19.
+The runner rejects a mismatch between the simulator's VLEN and the unit
+oracle or an explicitly sized `vec_vsetvl_test` image. Geometry parameters
+accept both `-G` and `--G` with decimal or based literals. The runner
+normalizes those values before Make and preserves quoting in other arguments.
+If a registered case specifies `EXTRA_CFLAGS`, that setting replaces the
+caller's value before the runner synchronizes the matrix option.
+`zvvm_off_equiv` compares against frozen sources with all four switches at
+zero for VLEN 128, 256 and 512.
+`zvvm_decode_equiv` proves the package decode and legality predicates and
+the enabled `vec_cfg_unit`/`csr_file` `vtype` state rules. Its default cases
+check all three datapaths and the state at VLEN 128, 256 and 512.
+
+The ordinary vector build enables all three datapaths at VLEN 128, 256
+and 512. Setting all four switches to zero selects base vector state. The
+tile-only configurations isolate transfers from both compute groups.
+
+The board program `vec_matrix_test` also runs in simulation as
+`vec_matrix_test_v128`, `vec_matrix_test_v256` and `vec_matrix_test_v512`
+(explicit selections).
+It uses the supported compute shape, e32 with λ = 1. The number of rows
+is VLEN/32. Each register group from LMUL 1 through 8 supplies full,
+partial and empty column counts. The scalar reference checks int4, int8
+and int16 with both signs of each operand, and BF16 products with exactly
+representable sums. `FROST_MATRIX_TEST_SEED` selects a 64-bit decimal or
+hexadecimal seed for the generated operands at build time. The program prints
+the seed at startup. Readback covers all 32 registers. An illegal nonzero
+`vstart` must trap at the multiply and preserve the data. FROST rejects the
+four unsupported opcodes and five reserved or unsupported `vm=0` encodings,
+which include microscaling forms. The test
+also requires FROST to report the instruction in `mtval` and trap BF16
+operations for reserved `frm` values, alongside `mstatus.VS`/`FS` Off,
+non-BF16 `altfmt`, `vd` misalignment and overlap, `vl % LMUL != 0`, and
+non-e32, fractional or `vill` settings. The BF16 cases check `FS`, a
+signaling NaN in an inactive column, zero signs, round-to-odd
+intermediates and ties under five rounding modes, including identical
+inputs at both `bs=0` and `bs=1`. They read `NV`, `OF|NX` (`5`), `UF|NX`
+(`3`) and `NX`, verify sticky flag preservation, check the saturated
+overflow result, and read zero after an adjacent clear. They also test
+adjacent `fflags` and independent adjacent `mstatus` reads after a
+multiply, and check that an in-flight multiply keeps its old rounding
+mode when followed by a change to round toward positive infinity while
+the new mode reads back `3` and governs the next multiply. A timer
+interrupt must occur strictly between the first and last multiply. The
+handler saves the vector state, clears `bs` and both `altfmt` bits,
+selects the maximum length for e32,m8 and overwrites all 32 registers
+with four `vmv.v.x` instructions. The test checks restoration of all 32
+registers, `vl`, `vtype`, `vstart`, `fcsr` and `vcsr`, including a
+separate interrupt with nonzero `vstart`. Each opcode must take at least
+one interrupt within the load, multiply and store sequence across the
+sweep. The simulations run the program from cached DDR. Before these
+additions one VLEN 256 run took 10.5 million cycles from BRAM and 1.6
+million from DDR. The [FPGA runner](../fpga/README.md) selects the
+available groups and runs the separate tile test on images with the
+memory extension.
+
+Use `vec_head_mmu_zvvm_tile_v128` or `_v256` for the address and register
+walk, `vec_unit_memorder_zvvm_tile_v128` or `_v256` for dependencies and
+`vec_tile_lsu_test_v128` or `_v256` for whole-core transfer, fault and
+interrupt checks. The CLI case `vec_tile_lsu_test_v512` also checks
+the largest e8,m8 transfer, including restarts at elements 255 and 511.
+The default `vec_head_mmu_v512` and `vec_unit_memorder_v512` cases
+exercise the walker and memory ordering at full width. The
+programs also check adjacent scalar and tile accesses
+to dirty lines with no fence in between. The unit checks include a masked
+element at the end of a transposed line. Both head tests also check
+misaligned 16-, 32- and 64-bit elements across page boundaries, including
+the physical page, fault address and restart index for either half.
+`vec_mem_reserved_forms_test_zvvm_tile_v256` checks the
+8,192-word sweep including 256 legal tile encodings at e64,m1.
+The tile profile admits 470 encodings and rejects 7,722. With tiles
+disabled it admits 214 and rejects 7,978. The runner supplies
+the effective switches to firmware that checks the full `vtype` value.
+The whole-core RVV architecture, reference and random differential
+tests run with the matrix extension switched off. The vector unit's
+`test_integer_spike` runs in the standard and tile configurations.
+It uses ordinary vector types with the upper `vtype` fields clear.
+It does not check matrix operations or changes to those fields.
+`zvvm_tile_equiv` checks decode priority, walk progression and span
+eligibility in the vector formal job at 128 and 256 bits. The same
+job runs the 512-bit decoder with stride spans. The 512-bit walk
+and the decoder without spans are CLI tasks. The span-exit and run covers are
+explicit CLI tasks. The default PMA map reaches eleven exits. The remaining
+exit requires an uncached region directly above cached DDR.
+The `zvvm_off_equiv` tasks `zvvm_vhead_on_v128_stride_prove` and
+`zvvm_vhead_on_v256_stride_prove` compare ordinary loads and stores with
+tiles enabled against the original memory controller. They exclude tile
+instructions at the input and check both the common state and the outputs.
+Use `vec_unit_memorder_zvvm_tile_legacy_v128` and `_v256` to exercise
+the same memory checks with early loads, stride spans and fast turn off.
+
+`cpu_top_debug_zvvm_v128`, `_v256` and `_v512` replay a
+straight-line program with a separate software interrupt and debug halt in
+each observed operation state. Both handlers switch vector configuration
+and restore the interrupted state. The checks compare the resume PC,
+memory results and vector CSRs with an uninterrupted execution.
+A second program releases a burst of multiplies and scalar address
+calculations from one load. It checks that both ALU2 result slots fill,
+narrows two FP32 registers per operand, runs a BF16 matrix product and
+narrows its first two columns. It checks the stored bytes and flags.
+A third program reads both ends of a full int4 tile with
+`vmv.x.s` in all four signedness modes and both halves of the file.
+
+`vec_matrix_exec_v128`, `_v256` and `_v512` check int4, int8 and
+int16 against the integer reference. Every int4 shape and signedness
+runs with the first and last aligned accumulator group. The VLEN 128
+and 256 `vec_matrix_engine`
+and `vec_matrix_unit` configurations cover shared register ports, head
+legality, format capture and dependencies on the last accumulator register.
+The memory ordering case compares loads and stores around matrix issue
+with an in-order register and memory model. It also checks that a disjoint
+load can write its result while the matrix unit owns its operands. When
+tiles are enabled, with early loads enabled a transposed tile load
+overlaps BF16 execution and replaces source B at all three widths, a
+transposed store reads the final two accumulator registers after BF16
+execution, and a transposed tile load overlaps integer execution and
+replaces those final two accumulator registers at all three widths.
+With early loads enabled, both streams must have a load waiting to
+write a register reserved by the busy matrix engine. Both streams check
+for premature writes, compare flag values and pulse counts, require
+pending on each flag pulse and verify all 8 KiB of memory including the
+store at +0xd00. At VLEN 128 the load replacing the final pair was
+pending for the last busy cycle and requested data on the first idle
+cycle. A matrix product supplies the mask
+for the following stores. The test also checks linear `e8,m1` transfers
+and eight active positions in both masked `e8,m8` layouts, including
+element `VLEN-1`.
+The `vec_matrix_dual_unit_v128`, `_v256` and `_v512` handoff
+case checks all registers against a sequential model after mixed vector
+and matrix work. It exercises exact and inexact division, packed
+saturation, integer multiply and dot products, and dependent AES,
+GHASH and SHA groups at the two- and four-cycle forwarding distances.
+The `_off_v256` executor and engine checks exercise disabled configurations.
+`zvvm_int_equiv` proves the arithmetic lanes and the two stages of the
+production `vec_matrix_int_reduce` with independent products in all four
+positions. CI checks the VLEN 128 executor schedule with independent C rows.
+The VLEN 256 partitions and covers are available by name.
+The unit tests hold the completion port and flush at each clock before
+and after retirement, then read every accumulator register.
+
+`vec_matrix_bf16_pair` checks the round-to-odd pair sum. The
+`vec_matrix_bf16_{exec,engine,unit}_v{128,256}` checks cover BF16 alone.
+The `dual` unit and engine cases use the default build. CI checks the
+combined executor and unit at all three widths, the engine at 128 and
+256 and the disabled engine at 256. The BF16 formal selection includes
+the pair, both lanes, a VLEN 256 sequencer partition and the shared
+integer/BF16 ownership check. Use the CLI for additional partitions,
+the debug sweeps, isolated BF16 execution, the arithmetic covers and
+`zvvm_v512_matrix` (bounded VLEN 512 matrix sequencing and inductive
+`vec_unit` half-register-file reservation and pending-flag checks).
+The `zvvm_decode_all` tasks exercise the three datapaths together.

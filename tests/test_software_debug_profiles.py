@@ -271,3 +271,28 @@ def test_sysreset_image_clears_the_retained_marker(
             row += 1
     assert address // 8 in rows
     assert rows[address // 8] & 0xFFFFFFFF == 0
+
+
+def test_submission_build_uses_the_upstream_inputs(tmp_path: Path) -> None:
+    """The submission mode needs upstream's default inputs and its MITH entry."""
+    if not CMP_WORKLOAD.is_file():
+        pytest.skip("CoreMark-PRO submodule is not checked out")
+    app_dir = scratch_app(tmp_path, "coremark_pro")
+
+    def plan(workload: str, *variables: str) -> subprocess.CompletedProcess[str]:
+        settings = ["COREMARK_PRO_SUBMISSION=1", f"WORKLOAD={workload}", *variables]
+        return subprocess.run(
+            ["make", "-nB", "-C", str(app_dir), *settings, "sw.elf"],
+            capture_output=True,
+            text=True,
+        )
+
+    full = ("COREMARK_PRO_OFFICIAL=1", "MEM_CONFIG=ddr")
+    for refused in (full[:1], full[1:], (*full, "COREMARK_PRO_CACHE_COUNTERS=1")):
+        assert "Submission requires" in plan("core", *refused).stderr
+    core = plan("core", *full).stdout
+    assert "-DUSE_CRC_TABLE=1" in core and "mith_main_real" not in core
+    assert "goose_bmp.c" in plan("cjpeg-rose7-preset", *full).stdout
+    tables = plan("radix2-big-64k", *full).stdout
+    for name in ("2K", "4K", "32K", "data3_big", "data4_mid", "data5_small"):
+        assert f"fft_radix2/ref/{name}.c" in tables

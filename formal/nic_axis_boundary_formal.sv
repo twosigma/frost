@@ -43,7 +43,7 @@ module nic_axis_boundary_formal (
   wire [67:0] tx_axis_fifo_word = {tx_tuser ? TxAbortCode : tx_decoded_code, i_tx_data};
   wire [67:0] tx_ref_fifo_word = {i_tx_abort ? TxAbortCode : i_tx_code, i_tx_data};
 
-  // Side-FIFO first-beat tracking (AXIS path vs beat-code path).
+  // Encoding model only. nic_diag checks the actual MAC write pins.
   logic axis_first_q, ref_first_q;
   wire axis_ok = !axis_first_q || i_tx_csum_ready;
   wire ref_ok = !ref_first_q || i_tx_csum_ready;

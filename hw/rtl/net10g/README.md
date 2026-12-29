@@ -51,7 +51,8 @@ flowchart LR
 | `eth10g_mac_pcs` | Compose the independent MAC/PCS directions, synchronize registered RX faults into TX and qualify startup with a round trip through RX |
 
 The codec performs block-format conversion independently of frame sequencing.
-TX frame sequencing is supplied by the MAC and reconciliation logic. RX
+TX frame sequencing is supplied by the MAC, reconciliation logic and the
+interruption check at the PCS input in `eth10g_mac_pcs`. RX
 sequencing checks both the current state and the block following `/T/`, so a
 correct FCS alone cannot publish a frame with an invalid termination sequence.
 
@@ -217,7 +218,10 @@ A TX reset edge discards the reconciliation word in the PCS and suppresses
 the interrupted frame until the MAC supplies an enabled full idle word.
 A local receive fault causes remote-fault ordered sets on TX; a received
 remote fault causes idles. A fault interrupts any packet already on the
-wire. Frames accepted before a later link failure can be lost; there is no
+wire. On a fault after start or data, replace the first enabled control word
+with eight /E/ characters before scrambling, keeping `o_tx_bad_block` low.
+Subsequent fault or idle words pass through. Frames accepted
+before a later link failure can be lost. There is no
 per-packet delivery acknowledgment. The MAC continues its internal frame
 progress so recovery cannot expose an old packet tail or deadlock a partially
 received AXIS packet. Packet-level CDC, DMA completion semantics, and retry

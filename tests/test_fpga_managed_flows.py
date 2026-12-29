@@ -317,8 +317,8 @@ def test_loader_builds_with_board_l2_capacity(
     )
 
 
-@pytest.mark.parametrize("board,capacity", (("x3", 16 << 10), ("vcu118", 32 << 10)))
-@pytest.mark.parametrize("override", (None, "8192"))
+@pytest.mark.parametrize("board,capacity", (("x3", 64 << 10), ("vcu118", 32 << 10)))
+@pytest.mark.parametrize("override", (None, "16384"))
 def test_loader_builds_with_board_l1i_capacity(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -1131,7 +1131,12 @@ proc get_property {key object} {
 proc create_hw_axi_txn {name axi args} {
     if {[info exists ::transactions($name)]} {error "transaction $name exists"}
     if {[dict get $args -type] ne "write"} {error "unexpected read $name"}
-    set ::transactions($name) "$axi:[dict get $args -address]:[dict get $args -data]"
+    set data [dict get $args -data]
+    set beats [dict get $args -len]
+    if {[string length $data] != 8 * $beats} {
+        error "burst length mismatch on $name: len=$beats data_chars=[string length $data]"
+    }
+    set ::transactions($name) "$axi:[dict get $args -address]:$data"
 }
 proc get_hw_axi_txns {pattern} {
     return [lsort -dictionary [array names ::transactions $pattern]]
@@ -1504,6 +1509,233 @@ def test_tcl_loader_rejects_blank_bram_image(tmp_path: Path, ddr_words: int) -> 
     assert "BRAM image contains no data words" in result.stderr
     assert "OPEN_MANAGER" not in result.stdout
     assert "FROST_LOAD_COMPLETE" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("total_words", "blank_lines", "blank_pos"),
+    [
+        (1, 0, 0),
+        (1, 255, 0),
+        (1, 256, 0),
+        (257, 256, 256),
+        (1301, 1, 0),
+        (1301, 900, 0),
+        (33_000, 512, 32_768),
+    ],
+)
+def test_tcl_loader_writes_all_ddr_words_around_blank_lines(
+    tmp_path: Path, total_words: int, blank_lines: int, blank_pos: int
+) -> None:
+    """Skip blank DDR lines without losing words or misaligning default bursts."""
+    bram_words = [0x0010_0093, 0x01F0_9093, 0x0000_A103, 0x0000_006F]
+    expected_ddr = {
+        idx: (0x1234_5678 if total_words == 1 else 0x2000_0000 + idx)
+        for idx in range(total_words)
+    }
+    ddr_word_lines = [f"{expected_ddr[idx]:08x}" for idx in range(total_words)]
+    ddr_lines = (
+        ddr_word_lines[:blank_pos] + [""] * blank_lines + ddr_word_lines[blank_pos:]
+    )
+    result = _run_tcl_loader(
+        tmp_path,
+        board=None,
+        app="ddr_test",
+        bram_image="".join(f"{word:08x}\n" for word in bram_words),
+        ddr_image="\n".join(ddr_lines) + "\n",
+    )
+    assert result.returncode == 0, result.stderr
+    assert f"Loaded {total_words} DDR words" in result.stdout
+
+    writes = _completed_writes(result.stdout)
+    ddr_bursts = [(addr, words) for axi, addr, words in writes if axi == "ddr"]
+    written_ddr: dict[int, int] = {}
+    for index, (word_addr, words) in enumerate(ddr_bursts):
+        assert 1 <= len(words) <= 256
+        if index + 1 < len(ddr_bursts):
+            assert len(words) == 256
+        start_byte = 4 * word_addr
+        end_byte = start_byte + 4 * len(words) - 1
+        assert start_byte // 4096 == end_byte // 4096, (
+            f"DDR burst at 0x{start_byte:08x} ({len(words)} words) crosses 4 KiB"
+        )
+        for offset, word in enumerate(words):
+            written_ddr[word_addr + offset] = word
+
+    assert written_ddr == expected_ddr
+    assert writes[-3:] == [
+        ("bram", COMMAND_WORD, [HOLD_COMMAND]),
+        ("bram", 0, [bram_words[0]]),
+        ("bram", COMMAND_WORD, [RELEASE_KEY]),
+    ]
+
+
+@pytest.mark.parametrize(("limit", "count"), [(3, 1025), (255, 2051), (257, 257)])
+def test_tcl_ddr_burst_limits(tmp_path: Path, limit: int, count: int) -> None:
+    """Exercise the file2ddr length argument through the loader's AXI recorder."""
+    hook = tmp_path / "burst.tcl"
+    hook.write_text(
+        "rename file2ddr load_ddr\n"
+        f"proc file2ddr {{file axi}} {{load_ddr $file $axi {limit}}}\n"
+    )
+    image = [0x8000_0000 + index for index in range(count)]
+    result = _run_tcl_loader(
+        tmp_path,
+        ddr_image="".join(f"{word:08X}\n" for word in image),
+        hooks={"FROST_ILA_ARM_HOOK": str(hook)},
+    )
+    assert result.returncode == 0, result.stderr
+    writes = _completed_writes(result.stdout)
+    received: list[int] = []
+    for axi, address, words in writes:
+        if axi == "ddr":
+            assert address == len(received)
+            assert 1 <= len(words) <= min(limit, 256)
+            assert address // 1024 == (address + len(words) - 1) // 1024
+            received.extend(words)
+    assert received == image
+    assert writes[-1] == ("bram", COMMAND_WORD, [RELEASE_KEY])
+
+
+@pytest.mark.parametrize(
+    ("board", "part"), [("x3", "xcu26_ux35"), ("vcu118", "xcvu9p-flga2104-2L-e")]
+)
+@pytest.mark.parametrize("explicit", [True, False])
+@pytest.mark.parametrize("extra", [0, 1])
+def test_tcl_ddr_window(
+    tmp_path: Path, board: str, part: str, explicit: bool, extra: int
+) -> None:
+    """Probe both sides of each JTAG memory limit without a multi-GiB file."""
+    design = ecc.ECC_WINDOW_DESIGNS[board]
+    ranges = ecc.JTAG_ASSIGNMENT.findall(design.read_text().replace("\\\n", " "))
+    [(base, size)] = [
+        (int(addr, 16), int(span, 16))
+        for addr, span, name in ranges
+        if name == ecc.DATA_SEGMENT
+    ]
+    assert base == 0 and size == ecc.ecc_window_base(board)
+    count = size // 4 + extra
+    hook = tmp_path / "count.tcl"
+    hook.write_text(f"proc count_ddr_words {{filename}} {{return {count}}}\n")
+    result = _run_tcl_loader(
+        tmp_path,
+        board=board if explicit else None,
+        part=part,
+        hooks={"FROST_ILA_ARM_HOOK": str(hook)},
+    )
+    assert result.returncode == 1
+    writes = _completed_writes(result.stdout)
+    assert writes[:2] == [
+        ("bram", COMMAND_WORD, [HOLD_COMMAND]),
+        ("bram", 0, [PARKED_WORD]),
+    ]
+    if extra:
+        assert "DDR image exceeds" in result.stderr
+        assert len(writes) == 2
+    else:
+        # The preflight accepts an exact fit. Only one word is actually
+        # present, so the loader's independent second count prevents release.
+        assert "DDR image word count mismatch" in result.stderr
+        assert writes[2:] == [("ddr", 0, [0x13])]
+    assert "FROST_LOAD_COMPLETE" not in result.stdout
+
+
+def test_tcl_rejects_growth_before_writing_extra_words(tmp_path: Path) -> None:
+    """The second pass cannot write past the checked length."""
+    hook = tmp_path / "count.tcl"
+    hook.write_text("proc count_ddr_words {filename} {return 256}\n")
+    result = _run_tcl_loader(
+        tmp_path,
+        ddr_image="00000013\n" * 257,
+        hooks={"FROST_ILA_ARM_HOOK": str(hook)},
+    )
+    assert result.returncode == 1
+    assert "DDR image word count mismatch" in result.stderr
+    assert "FROST_LOAD_COMPLETE" not in result.stdout
+    for axi, addr, words in _completed_writes(result.stdout):
+        if axi == "ddr":
+            assert addr + len(words) <= 256
+
+
+def test_tcl_loader_handles_trailing_whitespace_and_checks_ddr_count(
+    tmp_path: Path,
+) -> None:
+    """Whitespace-only and trailing blanks load cleanly; a word-count mismatch aborts."""
+    ddr_lines = [
+        " \t ",
+        "  deadbeef  ",
+        "",
+        "   \t",
+        "cafe0001",
+        *([""] * 300),
+        " \t ",
+    ]
+    good = _run_tcl_loader(
+        tmp_path / "good",
+        app="ddr_test",
+        ddr_image="\n".join(ddr_lines) + "\n",
+    )
+    assert good.returncode == 0, good.stderr
+    ddr_writes = [
+        (addr, words)
+        for axi, addr, words in _completed_writes(good.stdout)
+        if axi == "ddr"
+    ]
+    assert ddr_writes == [(0, [0xDEADBEEF, 0xCAFE0001])]
+
+    mismatch_hook = tmp_path / "mismatch.tcl"
+    mismatch_hook.write_text("proc count_ddr_words {filename} { return 3 }\n")
+    bad = _run_tcl_loader(
+        tmp_path / "bad",
+        app="ddr_test",
+        ddr_image="\n".join(ddr_lines) + "\n",
+        hooks={"FROST_ILA_ARM_HOOK": str(mismatch_hook)},
+    )
+    assert bad.returncode == 1
+    assert "DDR image word count mismatch: wrote 2 of 3 words" in bad.stderr
+    assert "FROST_LOAD_COMPLETE" not in bad.stdout
+    assert all(
+        (axi, addr, words) != ("bram", COMMAND_WORD, [RELEASE_KEY])
+        for axi, addr, words in _completed_writes(bad.stdout)
+    )
+    assert bad.stdout.endswith("CLOSE_TARGET\nDISCONNECT_SERVER\nCLOSE_MANAGER\n")
+
+
+@pytest.mark.parametrize("target_file", ["bram", "ddr"])
+@pytest.mark.parametrize(
+    "bad_word",
+    ["1234", "0123456789abcdef", "fade", "@address", "12345678\x00"],
+)
+def test_tcl_loader_rejects_malformed_image_words(
+    tmp_path: Path, target_file: str, bad_word: str
+) -> None:
+    """Reject any nonblank BRAM or DDR line that is not eight hex digits before release."""
+    valid_bram = "00100093\n0000006f\n"
+    valid_ddr = "12345678\n"
+    malformed = f"00000013\n\n{bad_word}\n87654321\n"
+    result = _run_tcl_loader(
+        tmp_path,
+        board=None,
+        app="ddr_test",
+        bram_image=malformed if target_file == "bram" else valid_bram,
+        ddr_image=malformed if target_file == "ddr" else valid_ddr,
+    )
+    assert result.returncode == 1
+    expected_name = "sw.txt" if target_file == "bram" else "sw_ddr.txt"
+    assert f"{expected_name}:3:" in result.stderr
+    assert "Invalid 32-bit hex word" in result.stderr
+    assert "FROST_LOAD_COMPLETE" not in result.stdout
+    writes = _completed_writes(result.stdout)
+    assert all(
+        (axi, addr, words) != ("bram", COMMAND_WORD, [RELEASE_KEY])
+        for axi, addr, words in writes
+    )
+    if target_file == "bram":
+        assert writes == []
+    else:
+        assert all(axi != "ddr" for axi, _, _ in writes)
+        assert result.stdout.endswith(
+            "CLOSE_TARGET\nDISCONNECT_SERVER\nCLOSE_MANAGER\n"
+        )
 
 
 @pytest.mark.parametrize("name", ["ddr_walk", "x3_ecc_capture_order"])
@@ -2368,6 +2600,32 @@ def test_coremark_pro_modes_build_for_each_board(
     assert options["ddr_bytes"] == (1 << 30 if board == "x3" else 1 << 31)
 
 
+def test_coremark_pro_submission_sample_reaches_the_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The submission option selects the MITH entry and explicit run arguments."""
+    command = ["load_software.py", "x3", "coremark_pro_sha", "-v0", "--build-only"]
+    sample = ["--ddr", "--coremark-pro-submission-iters"]
+    builds: list[Any] = []
+
+    def compile_app(*args: Any, **_kwargs: Any) -> bool:
+        builds.append(args)
+        return True
+
+    monkeypatch.setattr(loader, "compile_app_for_board", compile_app)
+    monkeypatch.setattr(loader, "validate_prebuilt_app", lambda *a, **k: None)
+    monkeypatch.setattr(sys, "argv", [*command, *sample, "5"])
+    loader.main()
+    assert builds[0][4]["COREMARK_PRO_SUBMISSION"] == "1"
+    assert builds[0][4]["COREMARK_PRO_RUN_ARGS"] == "-c1 -w1 -v0 -i5"
+    for refused in ([sample[1], "5"], [*sample, "0"], [*sample, "5", "--debug"]):
+        monkeypatch.setattr(sys, "argv", [*command, *refused])
+        with pytest.raises(SystemExit) as rejected:
+            loader.main()
+        assert rejected.value.code == 2
+    assert len(builds) == 1
+
+
 @pytest.mark.parametrize("capacity", (1 << 30, 1 << 31))
 @pytest.mark.parametrize(
     "value",
@@ -2772,8 +3030,8 @@ def test_vec_vlen_apps_match_registered_sources() -> None:
 def test_packed_kernel_bench_needs_vector_and_ddr() -> None:
     """vec_dot4_q4_bench loads only where a vector unit and DDR are present.
 
-    It reads the vector length at run time, so it takes no VEC_VLEN. The Tcl
-    preflight test covers its entry in load_software.tcl.
+    The loader supplies VEC_VLEN to assemble the kernels for VLEN 256 or 512.
+    The Tcl preflight test covers its entry in load_software.tcl.
     """
     app = "vec_dot4_q4_bench"
     assert app in loader.VECTOR_UNIT_APPS
@@ -2781,14 +3039,14 @@ def test_packed_kernel_bench_needs_vector_and_ddr() -> None:
     assert app in loader.valid_apps_for_board("vcu118", vector=True)
     assert app not in loader.valid_apps_for_board("vcu118")
     assert app in loader.DDR_APPS
-    assert app not in loader.VEC_VLEN_APPS
+    assert app in loader.VEC_VLEN_APPS
 
 
 def test_bf16_program_loads_on_x3_only() -> None:
-    """vec_bf16_test loads on X3, not on a VCU118 build, scalar or vector.
+    """The Python loader selects vec_bf16_test only for X3.
 
-    Its register images are sized for VLEN 256, which a VCU118 vector build
-    need not select. It runs from BRAM and takes no VEC_VLEN. The BF16 switches
+    The firmware handles VLEN 256 and 512 but the loader supports X3 only.
+    It runs from BRAM and takes no VEC_VLEN. The BF16 switches
     it checks come from EXTRA_CFLAGS, so the loader adds none. The Tcl preflight
     test covers its entry in load_software.tcl.
     """
@@ -2875,7 +3133,9 @@ def test_loader_builds_bf16_program_for_x3(
     )
     loader.main()
     assert [app for app, _ in builds] == ["vec_bf16_test"]
-    assert "EXTRA_CFLAGS" not in (builds[0][1] or {})
+    assert (builds[0][1] or {})["EXTRA_CFLAGS"].split() == [
+        f"-DFROST_VECTOR_ZVVM_{key}=1" for key in ("STATE", "TILE", "INT", "BF16")
+    ]
 
 
 def test_board_vector_config_reads_rtl_defaults_and_variants(tmp_path: Path) -> None:
@@ -2947,6 +3207,44 @@ def test_board_vector_config_reads_rtl_defaults_and_variants(tmp_path: Path) -> 
     _write_vector_board_repo(bad_vlen, x3_vlen=64)
     with pytest.raises(ValueError, match="VLEN must be one of"):
         loader.board_vector_config("x3", project_root=bad_vlen)
+
+
+def test_board_vector_config_respects_explicit_sv_width(tmp_path: Path) -> None:
+    """Accept a representable VLEN and reject values that need more bits."""
+    _write_vector_board_repo(tmp_path)
+    top = tmp_path / "boards/x3/x3_frost.sv"
+    original = top.read_text(encoding="utf-8")
+    assert ".VLEN(256)" in original
+    top.write_text(original.replace(".VLEN(256)", ".VLEN(9'd256)"), encoding="utf-8")
+    assert loader.board_vector_config("x3", project_root=tmp_path) == (256, True)
+    for literal in ("4'd256", "8'h100", "0'd256"):
+        top.write_text(
+            original.replace(".VLEN(256)", f".VLEN({literal})"), encoding="utf-8"
+        )
+        with pytest.raises(ValueError, match="cannot parse VLEN parameter expression"):
+            loader.board_vector_config("x3", project_root=tmp_path)
+
+
+@pytest.mark.parametrize(("binding", "expected"), (("VLEN", 256), ("alt$VLEN", 128)))
+def test_board_vector_config_keeps_complete_parameter_names(
+    tmp_path: Path, binding: str, expected: int
+) -> None:
+    """The suffix of a parameter containing a dollar sign is a different name."""
+    _write_vector_board_repo(tmp_path)
+    top = tmp_path / "boards/x3/x3_frost.sv"
+    top.write_text(
+        "module x3_frost #(parameter int VLEN = 256, parameter int alt$VLEN = 128) ();\n"
+        f"  xilinx_frost_subsystem #(.VECTOR(1), .VLEN({binding})) subsystem ();\n"
+        "endmodule\n",
+        encoding="utf-8",
+    )
+    assert loader.board_vector_config("x3", project_root=tmp_path)[0] == expected
+
+
+MATRIX_DEFAULT_FLAGS = (
+    " -DFROST_VECTOR_ZVVM_STATE=1 -DFROST_VECTOR_ZVVM_TILE=1"
+    " -DFROST_VECTOR_ZVVM_INT=1 -DFROST_VECTOR_ZVVM_BF16=1"
+)
 
 
 @pytest.mark.parametrize(
@@ -3041,6 +3339,18 @@ def test_loader_vector_options_build_expected_make_vars(
         loader, "select_target", lambda *a, **k: pytest.fail("cable touched")
     )
     loader.main()
+    if (
+        app
+        in {
+            "vec_mem_reserved_forms_test",
+            "vec_vsetvl_test",
+            "vec_state_test",
+            "vec_vstart_reload_test",
+            "vec_vtype_handoff_test",
+        }
+        and "-DVEC_VLEN=0" not in expected_cflags
+    ):
+        expected_cflags += MATRIX_DEFAULT_FLAGS
     assert builds == [{"EXTRA_CFLAGS": expected_cflags}]
 
 
@@ -3178,7 +3488,10 @@ def test_loader_preserves_unrelated_extra_cflags_with_vector_settings(
         environment={"EXTRA_CFLAGS": "-DMY_FLAG=1 -DVEC_VLEN=128"},
         project_root=tmp_path,
     )
-    assert make_vars == {"EXTRA_CFLAGS": "-DMY_FLAG=1 -DVEC_VLEN=128 -DVEC_ADVERTISE=1"}
+    assert make_vars == {
+        "EXTRA_CFLAGS": "-DMY_FLAG=1 -DVEC_VLEN=128 -DVEC_ADVERTISE=1"
+        + MATRIX_DEFAULT_FLAGS
+    }
 
 
 def test_vec_state_test_vlen_and_advertise_reach_program_and_build_identity(
@@ -3507,19 +3820,19 @@ def test_validate_prebuilt_vector_contract_rejects_bad_configs(tmp_path: Path) -
 def test_vcu118_vector_loader_options_and_clocks(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Opt-in VCU118 --vector selects 162.5 MHz, VLEN 256, misa.V, vector apps, and V DTB."""
+    """Opt-in VCU118 --vector selects 100 MHz, VLEN 256, misa.V, vector apps, and V DTB."""
     # Default VCU118 remains scalar at 200 MHz with no vector-unit apps.
     assert loader.board_clock_freq("vcu118", {}) == (200_000_000, False)
     assert loader.board_vector_config("vcu118") == (0, False)
     assert not (set(loader.valid_apps_for_board("vcu118")) & loader.VECTOR_UNIT_APPS)
 
-    # Opt-in VCU118 vector selects 162.5 MHz, VLEN 256, advertised V, and vector apps.
-    assert loader.board_clock_freq("vcu118", {}, vector=True) == (162_500_000, False)
+    # Opt-in VCU118 vector selects 100 MHz, VLEN 256, advertised V, and vector apps.
+    assert loader.board_clock_freq("vcu118", {}, vector=True) == (100_000_000, False)
     assert loader.board_clock_freq(
-        "vcu118", {"FROST_CPU_CLK_HZ": "162500000"}, vector=True
-    ) == (162_500_000, True)
+        "vcu118", {"FROST_CPU_CLK_HZ": "100000000"}, vector=True
+    ) == (100_000_000, True)
     with pytest.raises(ValueError, match="fixed CPU clock"):
-        loader.board_clock_freq("vcu118", {"FROST_CPU_CLK_HZ": "162500000"})
+        loader.board_clock_freq("vcu118", {"FROST_CPU_CLK_HZ": "125000000"})
     assert loader.board_vector_config("vcu118", vector=True) == (256, True)
     vector_apps = set(loader.valid_apps_for_board("vcu118", vector=True))
     assert loader.VECTOR_UNIT_APPS - loader.X3_ONLY_VECTOR_APPS <= vector_apps
@@ -3530,10 +3843,10 @@ def test_vcu118_vector_loader_options_and_clocks(
         )
     with pytest.raises(ValueError, match="fixed CPU clock"):
         loader.board_clock_freq(
-            "vcu118", {"FROST_CPU_CLK_HZ": "162500000"}, vector=False
+            "vcu118", {"FROST_CPU_CLK_HZ": "125000000"}, vector=False
         )
 
-    # CLI builds vector apps and vec_state_test at 162.5 MHz with VLEN=256, VEC_ADVERTISE=1.
+    # CLI builds vector apps and vec_state_test at 100 MHz with VLEN=256, VEC_ADVERTISE=1.
     monkeypatch.delenv("FROST_CPU_CLK_HZ", raising=False)
     monkeypatch.delenv("EXTRA_CFLAGS", raising=False)
     monkeypatch.setattr(loader, "validate_prebuilt_app", lambda *a, **k: {})
@@ -3543,26 +3856,26 @@ def test_vcu118_vector_loader_options_and_clocks(
     monkeypatch.setattr(loader, "_linux_boot_preflight", lambda: None)
 
     for argv, expected_clock, expected_cflags, expected_vector in (
-        (["vcu118", "hello_world", "--vector", "--build-only"], 162_500_000, {}, True),
+        (["vcu118", "hello_world", "--vector", "--build-only"], 100_000_000, {}, True),
         (
             ["vcu118", "vec_arith_test", "--vector", "--build-only"],
-            162_500_000,
+            100_000_000,
             {"EXTRA_CFLAGS": "-DVEC_VLEN=256"},
             True,
         ),
         (
             ["vcu118", "vec_state_test", "--vector", "--build-only"],
-            162_500_000,
-            {"EXTRA_CFLAGS": "-DVEC_VLEN=256 -DVEC_ADVERTISE=1"},
+            100_000_000,
+            {"EXTRA_CFLAGS": "-DVEC_VLEN=256 -DVEC_ADVERTISE=1" + MATRIX_DEFAULT_FLAGS},
             True,
         ),
         (
             ["vcu118", "vec_fp_test", "--vector", "--build-only"],
-            162_500_000,
+            100_000_000,
             {"EXTRA_CFLAGS": "-DVEC_VLEN=256"},
             True,
         ),
-        (["vcu118", "linux_boot", "--vector", "--build-only"], 162_500_000, {}, True),
+        (["vcu118", "linux_boot", "--vector", "--build-only"], 100_000_000, {}, True),
         (["vcu118", "linux_boot", "--build-only"], 200_000_000, {}, False),
     ):
         seen: list[tuple[int, dict[str, str], bool]] = []
@@ -3591,7 +3904,7 @@ def test_vcu118_vector_loader_options_and_clocks(
         assert loader.compile_app_for_board(
             "linux_boot",
             ROOT / "sw/apps/linux_boot",
-            162_500_000 if vector_flag else 200_000_000,
+            100_000_000 if vector_flag else 200_000_000,
             10800,
             ddr_bytes=1 << 31,
             board="vcu118",
@@ -3600,7 +3913,7 @@ def test_vcu118_vector_loader_options_and_clocks(
         assert captured_envs[-1]["FROST_LINUX_BOARD"] == "vcu118"
         assert captured_envs[-1]["FROST_LINUX_VECTOR"] == expected_env
         assert captured_envs[-1]["FPGA_CPU_CLK_FREQ"] == str(
-            162_500_000 if vector_flag else 200_000_000
+            100_000_000 if vector_flag else 200_000_000
         )
 
     # A --vlen vector build exports FROST_LINUX_VLEN; scalar builds and the default clear it.
@@ -3614,7 +3927,7 @@ def test_vcu118_vector_loader_options_and_clocks(
         assert loader.compile_app_for_board(
             "linux_boot",
             ROOT / "sw/apps/linux_boot",
-            162_500_000 if vector_flag else 200_000_000,
+            100_000_000 if vector_flag else 200_000_000,
             10800,
             ddr_bytes=1 << 31,
             board="vcu118",
@@ -3675,7 +3988,7 @@ def _minimal_isa_dtb(tmp_path: Path, name: str, *, vector: bool, vlen: int) -> P
         "linux/buildroot-external/board/frost/frost_boot_image.py",
     )
     dts = packer_mod.gen_dts(
-        clk_hz=162_500_000 if vector else 200_000_000,
+        clk_hz=100_000_000 if vector else 200_000_000,
         initrd_range=None,
         bootargs="",
         model="frost",
@@ -3821,7 +4134,7 @@ def test_vcu118_software_takes_the_recorded_rvy_design(
         ("vcu118", [], True, True, 125_000_000),
         ("vcu118", ["--no-vector"], True, False, 100_000_000),
         ("vcu118", ["--no-rvy-hybrid"], False, False, 200_000_000),
-        ("vcu118", ["--no-rvy-hybrid", "--vector"], False, True, 162_500_000),
+        ("vcu118", ["--no-rvy-hybrid", "--vector"], False, True, 100_000_000),
         ("x3", [], True, False, 322_265_625 // 2),
         ("x3", ["--no-rvy-hybrid"], False, False, 322_265_625),
     ),
@@ -4225,13 +4538,13 @@ def test_vcu118_offline_image_and_dtb_verification(
     work_bit = fake_root / "fpga/build/vcu118/work/vcu118_frost.bit"
     work_bit.write_bytes(b"vcu118-local-v128")
     vcu118_meta.write_vcu118_bitstream_metadata(
-        work_bit, vector=True, vlen=128, cpu_clock_hz=162_500_000
+        work_bit, vector=True, vlen=128, cpu_clock_hz=100_000_000
     )
     vcu118_meta.write_vcu118_netlist_config(
         fake_root / "fpga/build/vcu118/work",
         vector=True,
         vlen=512,
-        cpu_clock_hz=162_500_000,
+        cpu_clock_hz=100_000_000,
         misaligned_hw=True,
     )
     work_sidecar = vcu118_meta.read_bitstream_sidecar(work_bit)
@@ -4467,7 +4780,7 @@ def test_vcu118_offline_image_and_dtb_verification(
     nfs_custom_128.write_bytes(
         packer_mod.compile_dtb(
             packer_mod.gen_dts(
-                clk_hz=162_500_000,
+                clk_hz=100_000_000,
                 initrd_range=None,
                 bootargs=packer_mod.nfsroot_bootargs("192.0.2.1:/export"),
                 model="test-custom-v128",
@@ -4645,5 +4958,117 @@ def test_upper_vcu118_ddr_needs_an_image() -> None:
     elf = minimal_debug_elf(writable_ddr=True, ddr_address=0xC0000000)
     with pytest.raises(ValueError, match="sw_ddr.txt is empty"):
         loader.inspect_debug_elf(
-            elf, True, empty_ddr=True, ddr_bytes=loader.board_ddr_bytes("vcu118")
+            elf, True, ddr_image_bytes=0, ddr_bytes=loader.board_ddr_bytes("vcu118")
         )
+
+
+@pytest.mark.parametrize("mask", range(8))
+@pytest.mark.parametrize("vlen", [128, 256, 512])
+def test_matrix_app_profile_selects_firmware(
+    tmp_path: Path, mask: int, vlen: int
+) -> None:
+    """Check compile defines for tile-only, single-compute and combined images."""
+    _write_vector_board_repo(tmp_path, x3_vlen=256, x3_advertise=True)
+    settings = {
+        "FROST_VECTOR_ZVVM_STATE": "1",
+        "FROST_VECTOR_ZVVM_TILE": str(mask & 1),
+        "FROST_VECTOR_ZVVM_INT": str((mask >> 1) & 1),
+        "FROST_VECTOR_ZVVM_BF16": str((mask >> 2) & 1),
+    }
+    for app, required in (("vec_tile_lsu_test", 1), ("vec_matrix_test", 6)):
+        assert app in loader.valid_apps_for_board("x3")
+        assert app in loader.valid_apps_for_board("vcu118", vector=True)
+        assert app not in loader.valid_apps_for_board("vcu118")
+        if not mask & required:
+            with pytest.raises(ValueError, match="requires its Zvvm datapath"):
+                loader.vector_app_make_vars(
+                    app, "x3", vlen=vlen, environment=settings, project_root=tmp_path
+                )
+            continue
+        flags = loader.vector_app_make_vars(
+            app, "x3", vlen=vlen, environment=settings, project_root=tmp_path
+        )["EXTRA_CFLAGS"].split()
+        assert f"-DVEC_VLEN={vlen}" in flags
+        for key, value in settings.items():
+            assert (f"-D{key}=1" in flags) == (value == "1")
+
+
+def test_loader_matrix_profiles(tmp_path: Path) -> None:
+    """Keep the effective state and the per-group firmware options synchronized."""
+    _write_vector_board_repo(tmp_path, x3_vlen=256, x3_advertise=True)
+    zero = {key: "0" for key in loader.MATRIX_SWITCHES}
+
+    def flags(env: dict[str, str], width: int = 256) -> str:
+        return loader.vector_app_make_vars(
+            "vec_mem_reserved_forms_test",
+            "x3",
+            vlen=width,
+            environment=env,
+            project_root=tmp_path,
+        )["EXTRA_CFLAGS"]
+
+    assert flags({}) == "-DVEC_VLEN=256" + MATRIX_DEFAULT_FLAGS
+    assert flags(zero) == "-DVEC_VLEN=256"
+    assert flags({**zero, "FROST_VECTOR_ZVVM_TILE": "1"}) == (
+        "-DVEC_VLEN=256 -DFROST_VECTOR_ZVVM_STATE=1 -DFROST_VECTOR_ZVVM_TILE=1"
+    )
+    assert flags({}) != flags({"FROST_VECTOR_ZVVM_TILE": "0"})
+    assert flags({}, 512) == "-DVEC_VLEN=512" + MATRIX_DEFAULT_FLAGS
+    assert flags({**zero, "FROST_VECTOR_ZVVM_INT": "1"}, 512) == (
+        "-DVEC_VLEN=512 -DFROST_VECTOR_ZVVM_STATE=1 -DFROST_VECTOR_ZVVM_INT=1"
+    )
+    with pytest.raises(ValueError, match="conflicts"):
+        flags({"EXTRA_CFLAGS": "-DFROST_VECTOR_ZVVM_TILE=0"})
+
+
+@pytest.mark.parametrize("segment", [False, True], ids=["section", "segment"])
+@pytest.mark.parametrize("offset", [1, 4], ids=["short-byte", "short-word"])
+def test_prebuilt_ddr_extent(tmp_path: Path, segment: bool, offset: int) -> None:
+    """A nonempty DDR image must extend through the last initialized byte."""
+    address = 0x80000000 + offset
+    elf = bytearray(minimal_debug_elf(writable_ddr=not segment, ddr_address=address))
+    if segment:
+        # PT_LOAD with four bytes in the file, followed by zero-fill memory.
+        struct.pack_into("<Q", elf, 32, len(elf))
+        struct.pack_into("<HH", elf, 54, 56, 1)
+        elf.extend(struct.pack("<IIQQQQQQ", 1, 6, 64, address, address, 4, 4096, 1))
+    app = tmp_path / "hello_world"
+    write_prebuilt(app, bytes(elf), FPGA_CPU_CLK_FREQ="1")
+    with pytest.raises(ValueError, match=f"covers 4 .*at least {offset + 4}"):
+        loader.validate_prebuilt_app(app, 1, "bram", True)
+    (app / "sw_ddr.txt").write_bytes(b"00000000\r\n12345678")
+    result = loader.validate_prebuilt_app(app, 1, "bram", True)
+    assert result["startStrategy"] == "attach"
+
+
+@pytest.mark.parametrize("board", ["x3", "vcu118"])
+def test_prebuilt_ddr_boundary(board: str) -> None:
+    """Place a word at the top of DDR, then move it one byte and one word."""
+    capacity = loader.board_ddr_bytes(board)
+    last = 0x80000000 + capacity - 4
+    loader.inspect_debug_elf(
+        minimal_debug_elf(writable_ddr=True, ddr_address=last),
+        True,
+        ddr_bytes=capacity,
+        ddr_image_bytes=capacity,
+    )
+    for offset in (1, 4):
+        with pytest.raises(ValueError, match="outside the board DDR window"):
+            loader.inspect_debug_elf(
+                minimal_debug_elf(writable_ddr=True, ddr_address=last + offset),
+                True,
+                ddr_bytes=capacity,
+            )
+
+
+def test_prebuilt_image_limit(tmp_path: Path) -> None:
+    """A full low BRAM fits. Reject the first word beyond it."""
+    app = tmp_path / "hello_world"
+    write_prebuilt(app, minimal_debug_elf(), FPGA_CPU_CLK_FREQ="1")
+    image = app / "sw.txt"
+    image.write_bytes(b"00000013\n" * 65536)
+    loader.validate_prebuilt_app(app, 1, "bram", True)
+    with image.open("a") as stream:
+        stream.write("00000013\n")
+    with pytest.raises(ValueError, match="sw.txt exceeds"):
+        loader.validate_prebuilt_app(app, 1, "bram", True)

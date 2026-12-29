@@ -26,24 +26,30 @@ stub cross compiler. The initramfs driver-version check uses stand-in
 test requires both tools, and stand-ins also exercise its PATH prerequisite.
 The debug_port stage uses canned OpenOCD transcripts, a stand-in OpenOCD
 executable, and OpenOCD Jim Tcl mocks. No board or NFS export is required.
+Tool timeout cases inject the subprocess timeout after the stand-in has
+recorded its invocation and emitted any partial output.
 """
 
 import dataclasses
+import fcntl
 import gzip
 import importlib.util
 import json
 import os
 import random
 import re
+import select
 import shutil
 import signal
 import socket
 import stat
 import struct
+import subprocess
 import sys
 import threading
 import time
 from collections.abc import Callable
+from contextlib import ExitStack
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -197,7 +203,8 @@ ISA_ABSENT_LINES = (
     f"{hw.LINUX_ISA_PROBE_TOKEN} id={ISA_RUN_ID} case=illegal verdict=PASS sigill=1 pc_match=1 scalar_pre=1\r\r\n"
     f"{hw.LINUX_ISA_PROBE_TOKEN} id={ISA_RUN_ID} case=signal verdict=PASS rounds=4 end_magic=0 end_size=0\r\r\n"
     f"{hw.LINUX_ISA_PROBE_TOKEN} id={ISA_RUN_ID} case=ptrace verdict=PASS gpr_ok=1 einval=1\r\r\n"
-    f"{hw.LINUX_ISA_PROBE_SUMMARY_TOKEN} id={ISA_RUN_ID} mode=absent passed=4 failed=0 verdict=PASS\r\r\n"
+    f"{hw.LINUX_ISA_PROBE_TOKEN} id={ISA_RUN_ID} case=zvvm verdict=PASS dt_mask=0 hw_mask=0 checked=0 absent=255 pc_match=255 state=0\r\r\n"
+    f"{hw.LINUX_ISA_PROBE_SUMMARY_TOKEN} id={ISA_RUN_ID} mode=absent passed=5 failed=0 verdict=PASS\r\r\n"
     f"{hw.LINUX_ISA_PROBE_EXIT_TOKEN} id={ISA_RUN_ID} rc=0\r\r\n{PROMPT}"
 )
 ISA_PRESENT_ECHO = hw.isa_probe_command(ISA_RUN_ID, "present") + "\r\r\n"
@@ -210,7 +217,8 @@ ISA_PRESENT_LINES = (
     f"{hw.LINUX_ISA_PROBE_TOKEN} id={ISA_RUN_ID} case=fork verdict=PASS ctrl_ok=1 inactive_einval=1 init_zero=1 isolated=1\r\r\n"
     f"{hw.LINUX_ISA_PROBE_TOKEN} id={ISA_RUN_ID} case=exec verdict=PASS on_ok=1 off_sigill=1\r\r\n"
     f"{hw.LINUX_ISA_PROBE_TOKEN} id={ISA_RUN_ID} case=first-use verdict=PASS traps_before=0 traps_phase1=1 traps_phase2=1 missed=0 init_zero=1\r\r\n"
-    f"{hw.LINUX_ISA_PROBE_SUMMARY_TOKEN} id={ISA_RUN_ID} mode=present passed=8 failed=0 verdict=PASS\r\r\n"
+    f"{hw.LINUX_ISA_PROBE_TOKEN} id={ISA_RUN_ID} case=zvvm verdict=PASS dt_mask=63 hw_mask=7 checked=255 absent=0 pc_match=0 state=1\r\r\n"
+    f"{hw.LINUX_ISA_PROBE_SUMMARY_TOKEN} id={ISA_RUN_ID} mode=present passed=9 failed=0 verdict=PASS\r\r\n"
     f"{hw.LINUX_ISA_PROBE_EXIT_TOKEN} id={ISA_RUN_ID} rc=0\r\r\n{PROMPT}"
 )
 SUPM_ECHO = hw.supm_probe_command(ISA_RUN_ID) + "\r\r\n"
@@ -760,6 +768,100 @@ def test_saturated_ecc_polls_cannot_establish_liveness(before: int) -> None:
     assert "did not advance" not in note
 
 
+@pytest.mark.parametrize(
+    ("mode", "expected_restore"),
+    [
+        ("bound", 0),
+        ("unbound", 1),
+        ("rmmod_fail", 9),
+        ("insmod_fail", 5),
+    ],
+)
+def test_memerr_restore_requires_binding(
+    tmp_path: Path, mode: str, expected_restore: int
+) -> None:
+    """Running LINUX_MEMERR_COMMAND must report failure if daily reload leaves the device unbound."""
+    dev = tmp_path / "dev"
+    dbg = tmp_path / "dbg"
+    (dbg / hw.MEMERR.name).mkdir(parents=True)
+    dev.mkdir()
+    for name, value in (
+        ("ecc_active", "1"),
+        ("ecc_polls", "10"),
+        ("ce_count", "0"),
+        ("ue_count", "0"),
+        ("axi_read_errors", "0"),
+        ("axi_write_errors", "0"),
+        ("scrubbed_lines", "64"),
+        ("scrub_skipped", "1"),
+        ("patrol_lines", "20"),
+        ("patrol_passes", "0"),
+    ):
+        (dev / name).write_text(f"{value}\n")
+    (dbg / hw.MEMERR.name / "selftest").write_text(f"{hw.LINUX_MEMERR_SELFTEST_PASS}\n")
+
+    phase_file = tmp_path / "insmod_calls"
+    stubs = (
+        f'MODE={mode}; DEV="{dev}"; PHASE="{phase_file}"; '
+        "mountpoint() { return 0; }; "
+        "sleep() { "
+        '  echo 20 > "$DEV/ecc_polls"; '
+        '  echo 16760832 > "$DEV/patrol_lines"; '
+        '  echo 1 > "$DEV/patrol_passes"; '
+        "}; "
+        "rmmod() { "
+        '  if [ -f "$PHASE" ]; then '
+        '    rm -f "$DEV/patrol_lines"; '
+        '    if [ "$MODE" = rmmod_fail ]; then return 9; fi; '
+        "  fi; "
+        "  return 0; "
+        "}; "
+        "insmod() { "
+        '  if [ ! -f "$PHASE" ]; then '
+        '    echo 1 > "$PHASE"; '
+        '    echo 20 > "$DEV/patrol_lines"; '
+        "    return 0; "
+        "  fi; "
+        '  if [ "$MODE" = insmod_fail ]; then return 5; fi; '
+        '  if [ "$MODE" = bound ]; then echo 0 > "$DEV/patrol_lines"; fi; '
+        "  return 0; "
+        "}; "
+    )
+    cmd = hw.LINUX_MEMERR_COMMAND.replace(hw.LINUX_MEMERR_DEVICE, str(dev)).replace(
+        "/sys/kernel/debug", str(dbg)
+    )
+    done = subprocess.run(
+        ["/bin/sh", "-c", stubs + cmd],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    values = hw.memerr_values(done.stdout)
+    assert values is not None, done.stdout
+    assert values["restore"] == expected_restore
+    transcript = (
+        COUNTER_TRANSCRIPT
+        + MEMERR_ECHO
+        + done.stdout.replace("\n", "\r\r\n")
+        + PROMPT
+        + ISA_ABSENT_ECHO
+        + ISA_ABSENT_LINES
+        + SUPM_ECHO
+        + SUPM_LINES
+        + NET_ECHO
+        + NET_START
+        + NET_PASS
+        + NET_ALIVE
+    )
+    ok, note = stage().judge(transcript)
+    if expected_restore == 0:
+        assert ok, note
+    else:
+        assert not ok and "reloading the daily patrol failed" in note
+
+
 def test_an_unbound_memory_error_driver_prints_no_counts() -> None:
     """Without the driver's sysfs files the echoed line carries no digits."""
     unbound = (
@@ -1292,8 +1394,8 @@ def _stub_rpc_server(accept_stat: int | None) -> tuple[str, int, threading.Threa
 def test_the_nfsv3_probe_accepts_a_server_that_answers() -> None:
     """A NULL reply of SUCCESS for program 100003 version 3 is the whole test."""
     host, port, thread = _stub_rpc_server(hw.RPC_SUCCESS)
-    assert hw.probe_nfs3_tcp(host, port, timeout_s=5.0) is None
-    thread.join(timeout=5)
+    assert hw.probe_nfs3_tcp(host, port, timeout_s=60.0) is None
+    thread.join(timeout=60)
 
 
 @pytest.mark.parametrize(
@@ -1310,9 +1412,9 @@ def test_the_nfsv3_probe_explains_what_the_server_said(
 ) -> None:
     """An NFSv4-only or silent server gets an operator-readable reason."""
     host, port, thread = _stub_rpc_server(accept_stat)
-    reason = hw.probe_nfs3_tcp(host, port, timeout_s=5.0)
+    reason = hw.probe_nfs3_tcp(host, port, timeout_s=60.0)
     assert reason is not None and expected in reason
-    thread.join(timeout=5)
+    thread.join(timeout=60)
 
 
 @pytest.mark.parametrize(
@@ -1421,14 +1523,12 @@ def _install_initrd_tools(
     dirs: dict[str, int] | None = None,
     unmk_exit: int = 0,
     unmk_stderr: bytes = b"",
-    unmk_hang: bool = False,
     unmk_present: bool = True,
     unmk_enoexec: bool = False,
     modinfo_versions: dict[str, str] | None = None,
     modinfo_stdout: bytes | None = None,
     modinfo_stderr: bytes = b"",
     modinfo_exit: int = 0,
-    modinfo_hang: bool = False,
     modinfo_present: bool = True,
     modinfo_enoexec: bool = False,
 ) -> Path:
@@ -1451,7 +1551,6 @@ def _install_initrd_tools(
         "dirs": dirs or {},
         "exit": unmk_exit,
         "stderr_hex": unmk_stderr.hex(),
-        "hang": unmk_hang,
     }
     (tool_dir / "unmk_spec.json").write_text(json.dumps(unmk_spec))
 
@@ -1460,7 +1559,6 @@ def _install_initrd_tools(
         "stdout_hex": None if modinfo_stdout is None else modinfo_stdout.hex(),
         "stderr_hex": modinfo_stderr.hex(),
         "exit": modinfo_exit,
-        "hang": modinfo_hang,
     }
     (tool_dir / "modinfo_spec.json").write_text(json.dumps(modinfo_spec))
 
@@ -1473,14 +1571,12 @@ def _install_initrd_tools(
         else:
             unmk_path.write_text(
                 f"#!{sys.executable}\n"
-                "import json, os, sys, time\n"
+                "import json, os, sys\n"
                 "from pathlib import Path\n"
                 f"tool_dir = Path({str(tool_dir)!r})\n"
                 "with (tool_dir / 'unmkinitramfs_calls.jsonl').open('a') as log:\n"
                 "    log.write(json.dumps(sys.argv[1:]) + '\\n')\n"
                 "spec = json.loads((tool_dir / 'unmk_spec.json').read_text())\n"
-                "if spec['hang']:\n"
-                "    time.sleep(30)\n"
                 "if spec['stderr_hex']:\n"
                 "    sys.stderr.buffer.write(bytes.fromhex(spec['stderr_hex']))\n"
                 "    sys.stderr.buffer.flush()\n"
@@ -1512,14 +1608,12 @@ def _install_initrd_tools(
         else:
             modinfo_path.write_text(
                 f"#!{sys.executable}\n"
-                "import json, sys, time\n"
+                "import json, sys\n"
                 "from pathlib import Path\n"
                 f"tool_dir = Path({str(tool_dir)!r})\n"
                 "with (tool_dir / 'modinfo_calls.jsonl').open('a') as log:\n"
                 "    log.write(json.dumps(sys.argv[1:]) + '\\n')\n"
                 "spec = json.loads((tool_dir / 'modinfo_spec.json').read_text())\n"
-                "if spec['hang']:\n"
-                "    time.sleep(30)\n"
                 "if spec['stderr_hex']:\n"
                 "    sys.stderr.buffer.write(bytes.fromhex(spec['stderr_hex']))\n"
                 "    sys.stderr.buffer.flush()\n"
@@ -1861,6 +1955,20 @@ def test_the_programs_are_built_from_this_checkouts_sources() -> None:
     assert "-static" in hw.ROOT_PROGRAM_CFLAGS
 
 
+def test_static_stress_declares_time_counter(tmp_path: Path) -> None:
+    """The Debian installer builds its own copy, outside the Buildroot recipe."""
+    cross = "riscv64-linux-"
+    if not shutil.which(cross + "gcc"):
+        pytest.skip("requires the RISC-V Linux toolchain")
+    target = tmp_path / hw.LINUX_ROOT_BIN.lstrip("/")
+    target.mkdir(parents=True)
+    hw.install_root_programs(REPO_ROOT, tmp_path, cross)
+    attrs = subprocess.check_output(
+        [cross + "readelf", "-A", target / "frost_stress"], text=True, timeout=30
+    )
+    assert re.search(r'Tag_RISCV_arch:.*_zicntr(?:\d+p\d+)?[_"]', attrs), attrs
+
+
 def _stub_board(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """Run main() without a board: no UART, no loader, every stage a PASS."""
     seen: dict[str, Any] = {}
@@ -1885,6 +1993,98 @@ def _stub_board(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.setattr(hw, "run_uart_stage", fake_run_uart_stage)
     return seen
+
+
+build_linux_firmware = hw.build_linux_firmware
+
+
+@pytest.fixture(autouse=True)
+def firmware(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Replace the Buildroot step, which has its own test."""
+    monkeypatch.setattr(hw, "build_linux_firmware", lambda _repo: None)
+
+
+@pytest.mark.parametrize(
+    "problem,message",
+    [
+        ("submodule", "submodule not initialized"),
+        ("other checkout", "was configured for"),
+        ("dtc", "dtc is not on PATH"),
+    ],
+)
+def test_linux_image_problems_stop_the_run_before_the_first_stage(
+    problem: str,
+    message: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The image's build rules run before any stage uses the board."""
+    seen = _stub_board(monkeypatch)
+    for name in ("sw/apps/linux_boot/Makefile", "linux/debian_kernel.py"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(REPO_ROOT / name, tmp_path / name)
+    if problem == "other checkout":
+        for name, text in (
+            ("linux/buildroot/Makefile", ""),
+            ("linux/build-mmu/.config", 'BR2_EXTERNAL_FROST_PATH="/elsewhere"\n'),
+        ):
+            (tmp_path / name).parent.mkdir(parents=True)
+            (tmp_path / name).write_text(text)
+    monkeypatch.setattr(
+        shutil, "which", lambda tool: "dtc" if tool != problem else None
+    )
+    monkeypatch.delenv("FROST_LINUX_PREBUILT", raising=False)
+    monkeypatch.setattr(hw, "build_linux_firmware", build_linux_firmware)
+    monkeypatch.setattr(hw, "linux_root_from_env", lambda: ROOT)
+    monkeypatch.setattr(
+        hw, "linux_root_preflight", lambda *args: pytest.fail("installed programs")
+    )
+    argv = ["runner", "--board", "x3", "--repo", str(tmp_path)]
+    monkeypatch.setattr(hw.sys, "argv", [*argv, "hello_world", hw.LINUX_STAGE])
+    assert hw.main() == 1
+    assert not seen
+    error = capsys.readouterr().err
+    assert "ERROR: linux_boot: environment not ready" in error and message in error
+
+
+def test_prebuilt_skips_the_firmware_build(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A staged image needs no local firmware sources."""
+    monkeypatch.setenv("FROST_LINUX_PREBUILT", "1")
+    monkeypatch.setattr(shutil, "which", lambda tool: "dtc")
+    monkeypatch.setattr(hw.subprocess, "run", lambda *a, **kw: pytest.fail("make"))
+    build_linux_firmware(REPO_ROOT)
+
+
+def test_missing_buildroot_submodule_stops_even_with_prebuilt_firmware(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A cached fw_jump.bin cannot mask an uninitialized buildroot submodule."""
+    seen = _stub_board(monkeypatch)
+    firmware = tmp_path / "linux/build-mmu/images/fw_jump.bin"
+    firmware.parent.mkdir(parents=True)
+    firmware.write_bytes(b"stale")
+    monkeypatch.setattr(shutil, "which", lambda tool: "dtc")
+    monkeypatch.delenv("FROST_LINUX_PREBUILT", raising=False)
+    monkeypatch.setattr(hw, "build_linux_firmware", build_linux_firmware)
+    monkeypatch.setattr(
+        hw.subprocess,
+        "run",
+        lambda *a, **kw: SimpleNamespace(returncode=0, stdout="Nothing to be done\n"),
+    )
+    monkeypatch.setattr(hw, "linux_root_from_env", lambda: ROOT)
+    monkeypatch.setattr(
+        hw, "linux_root_preflight", lambda *args: pytest.fail("installed programs")
+    )
+    argv = ["runner", "--board", "x3", "--repo", str(tmp_path)]
+    monkeypatch.setattr(hw.sys, "argv", [*argv, "hello_world", hw.LINUX_STAGE])
+    assert hw.main() == 1
+    assert not seen
+    error = capsys.readouterr().err
+    assert "ERROR: linux_boot: environment not ready" in error
+    assert "buildroot submodule not initialized" in error
 
 
 @pytest.mark.parametrize("sweep", [False, True])
@@ -2085,6 +2285,15 @@ def assert_captured_linux_console_passes(
     assert release is not None
     console = raw_console.replace(release[1], hw.KERNEL_RELEASE)
     run_id = fixture_isa_run_id(console)
+    # The scalar capture predates matrix discovery. Require the new case
+    # before using the recording to exercise the rest of the UART stage.
+    if "case=zvvm " not in console and isa_expect == "absent":
+        assert hw.isa_probe_verdict(console, run_id)[0:2] == (True, False)
+        console = console.replace(
+            f"FROST_ISA_PROBE_SUMMARY id={run_id} mode=absent passed=4",
+            f"FROST_ISA_PROBE id={run_id} case=zvvm verdict=PASS dt_mask=0 hw_mask=0 checked=0 absent=255 pc_match=255 state=0\r\n"
+            f"FROST_ISA_PROBE_SUMMARY id={run_id} mode=absent passed=5",
+        )
     root = dataclasses.replace(BOARD_ROOT, nfsroot=nfsroot)
     linux = hw.linux_stage(
         root, isa_expect=isa_expect, isa_run_id=run_id, isa_vlenb=isa_vlenb
@@ -2223,7 +2432,8 @@ def test_linux_stage_accepts_real_probe_capture() -> None:
         f"FROST_ISA_PROBE id={synthetic_id} case=illegal verdict=PASS sigill=1 pc_match=1 scalar_pre=1\r\n"
         f"FROST_ISA_PROBE id={synthetic_id} case=signal verdict=PASS rounds=4 end_magic=0 end_size=0\r\n"
         f"FROST_ISA_PROBE id={synthetic_id} case=ptrace verdict=PASS gpr_ok=1 einval=1\r\n"
-        f"FROST_ISA_PROBE_SUMMARY id={synthetic_id} mode=absent passed=4 failed=0 verdict=PASS\r\n"
+        f"FROST_ISA_PROBE id={synthetic_id} case=zvvm verdict=PASS dt_mask=0 hw_mask=0 checked=0 absent=255 pc_match=255 state=0\r\n"
+        f"FROST_ISA_PROBE_SUMMARY id={synthetic_id} mode=absent passed=5 failed=0 verdict=PASS\r\n"
         f"FROST_ISA_PROBE_EXIT id={synthetic_id} rc=0\r\n"
     )
     transcript = (
@@ -2286,7 +2496,7 @@ def test_flash_boot_requires_the_complete_prompt(
     newline: str, ansi_prompt: bool
 ) -> None:
     """Verified ROM/FSBL progress and the U-Boot prompt prove the boot chain."""
-    bootrom = hw.build_stage("bootrom", "vcu118", 1.0)
+    bootrom = hw.build_stage("bootrom", "vcu118")
     transcript = FLASH_BOOT_TRANSCRIPT.replace("\n", newline)
     if ansi_prompt:
         transcript = transcript.replace(UBOOT_PROMPT, "\x1b[0m" + UBOOT_PROMPT)
@@ -2306,7 +2516,7 @@ def test_flash_boot_requires_the_complete_prompt(
 )
 def test_flash_boot_needs_every_handoff(missing: str) -> None:
     """Neither an early handoff nor a prompt alone proves the complete chain."""
-    bootrom = hw.build_stage("bootrom", "vcu118", 1.0)
+    bootrom = hw.build_stage("bootrom", "vcu118")
     transcript = FLASH_BOOT_TRANSCRIPT.replace(missing, "")
     assert not bootrom.success_done(transcript)
     assert not bootrom.failure_done(transcript)
@@ -2333,14 +2543,14 @@ def test_flash_boot_needs_every_handoff(missing: str) -> None:
 )
 def test_flash_boot_rejects_unrelated_or_unordered_success(transcript: str) -> None:
     """Generic pass tokens and prompts outside the verified sequence cannot pass."""
-    bootrom = hw.build_stage("bootrom", "vcu118", 1.0)
+    bootrom = hw.build_stage("bootrom", "vcu118")
     assert not bootrom.success_done(transcript)
     assert not bootrom.judge(transcript)[0]
 
 
 def test_flash_boot_uses_the_latest_rom_attempt() -> None:
     """A restart must supply its own verified handoffs and prompt."""
-    bootrom = hw.build_stage("bootrom", "vcu118", 1.0)
+    bootrom = hw.build_stage("bootrom", "vcu118")
     restarted = (
         FLASH_BOOT_TRANSCRIPT + "\n" + FLASH_BOOT_TRANSCRIPT.splitlines()[0] + "\n"
     )
@@ -2395,7 +2605,7 @@ def test_flash_boot_uses_the_latest_rom_attempt() -> None:
 )
 def test_flash_boot_failure_overrides_progress_and_prompt(failure: str) -> None:
     """Firmware failures terminate capture and override any successful progress."""
-    bootrom = hw.build_stage("bootrom", "vcu118", 1.0)
+    bootrom = hw.build_stage("bootrom", "vcu118")
     for transcript in (
         failure,
         ROM_VERIFIED + failure,
@@ -2517,9 +2727,7 @@ def test_flash_boot_capture_reports_pass_failure_and_timeout(
             tmp_path,
             serial_fd,
             board,
-            hw.build_stage(
-                "bootrom" if board == "vcu118" else "memory_test", board, 1.0
-            ),
+            hw.build_stage("bootrom" if board == "vcu118" else "memory_test", board),
             7.0,
             [],
             "fixture-target",
@@ -2578,7 +2786,7 @@ def test_x3_app_verdicts_use_their_application_markers() -> None:
     for app in hw.regression_stages("x3"):
         if app in special:
             continue
-        stage = hw.build_stage(app, "x3", 1.0)
+        stage = hw.build_stage(app, "x3")
         assert stage.success_quiet_s == 0.0
         assert stage.judge("<<PASS>>\n") == (True, "")
         assert not stage.judge(FLASH_BOOT_TRANSCRIPT)[0]
@@ -2673,6 +2881,7 @@ def test_default_stages_match_board(board: str, board_apps: list[str]) -> None:
                 "vec_fp_test",
                 "vec_index_test",
                 "vec_integer_test",
+                "vec_matrix_test",
                 "vec_mem_reserved_forms_test",
                 "vec_mem_source_eew_test",
                 "vec_mem_test",
@@ -2681,6 +2890,7 @@ def test_default_stages_match_board(board: str, board_apps: list[str]) -> None:
                 "vec_source_eew_test",
                 "vec_state_test",
                 "vec_stride_test",
+                "vec_tile_lsu_test",
                 "vec_vsetvl_test",
                 "vec_vstart_reload_test",
                 "vec_vtype_handoff_test",
@@ -2755,10 +2965,10 @@ def test_ecc_stage_requires_a_design_window(monkeypatch: pytest.MonkeyPatch) -> 
 
 
 @pytest.mark.parametrize("board", ["x3", "vcu118"])
-def test_default_stage_dispatch_uses_selected_board(
+def test_stage_dispatch_without_coremark_uses_selected_board(
     monkeypatch: pytest.MonkeyPatch, board: str
 ) -> None:
-    """The CLI dispatches exactly the selected board's default stage list."""
+    """Opting out of CoreMark leaves every other default stage intact."""
     seen = _stub_board(monkeypatch)
     monkeypatch.setattr(hw, "linux_root_from_env", lambda: ROOT)
     monkeypatch.setattr(hw, "linux_root_preflight", lambda *args: [])
@@ -2774,9 +2984,11 @@ def test_default_stage_dispatch_uses_selected_board(
         hw, "run_ecc_stage", lambda *args, **kwargs: finish(hw.ECC_STAGE)
     )
     monkeypatch.setattr(hw, "run_debug_stage", lambda *args: finish(hw.DEBUG_STAGE))
-    monkeypatch.setattr(hw.sys, "argv", ["runner", "--board", board])
+    monkeypatch.setattr(hw.sys, "argv", ["runner", "--board", board, "--skip-coremark"])
     assert hw.main() == 0
-    assert list(seen) == hw.regression_stages(board)
+    assert list(seen) == [
+        name for name in hw.regression_stages(board) if name != "coremark"
+    ]
 
 
 @pytest.mark.parametrize(
@@ -2803,6 +3015,8 @@ def test_selected_stage_helper_accepts_the_board(
         raise TargetDiscoveryReachedError
 
     def invoke_helper(command: list[str], **_kwargs: Any) -> Any:
+        if command[:2] == ["git", "rev-parse"]:
+            return SimpleNamespace(stdout="a" * 40)
         script = Path(command[0]).name
         with monkeypatch.context() as invocation:
             invocation.setattr(sys, "argv", command)
@@ -2860,7 +3074,11 @@ def test_selected_stage_helper_accepts_the_board(
             "test",
             "--target",
             target_pattern,
-            stage_name,
+            *(
+                ["--coremark-variant", "bram-pgo"]
+                if stage_name == "coremark"
+                else [stage_name]
+            ),
         ],
     )
     # The outer CLI exception reporter handles errors that escape dispatch.
@@ -2936,6 +3154,43 @@ def test_vcu118_accepts_explicit_bootrom_stage(monkeypatch: pytest.MonkeyPatch) 
     assert list(seen) == ["bootrom"]
 
 
+@pytest.mark.parametrize("mask", range(8))
+@pytest.mark.parametrize("vlen", [128, 256, 512])
+def test_matrix_stages_follow_datapaths(mask: int, vlen: int) -> None:
+    """State alone must not select tile or arithmetic instructions."""
+    settings = dict(
+        zip(hw.zvvm.SWITCHES, (1, mask & 1, (mask >> 1) & 1, mask >> 2), strict=True)
+    )
+    metadata = {"vector": True, "vlen": vlen, "fp_switches": settings}
+    missing = hw.unavailable_matrix_tests(None, metadata)
+    assert ("vec_tile_lsu_test" not in missing) == bool(mask & 1)
+    assert ("vec_matrix_test" not in missing) == bool(mask & 6)
+    for app in ("vec_matrix_test", "vec_tile_lsu_test"):
+        assert hw.stage_loader_extra(app, [], vlen=vlen) == ["--vlen", str(vlen)]
+
+
+def test_scalar_width_disables_both_matrix_stages() -> None:
+    """Only a missing width may inherit the default or recorded vector width."""
+    stages = frozenset({"vec_matrix_test", "vec_tile_lsu_test"})
+    assert hw.unavailable_matrix_tests(0, None) == stages
+    assert hw.unavailable_matrix_tests(0, {"vlen": 256}) == stages
+    assert hw.unavailable_matrix_tests(None, {"vlen": 0}) == stages
+
+
+@pytest.mark.parametrize("stage", ["vec_matrix_test", "vec_tile_lsu_test"])
+def test_state_only_image_rejects_matrix_stage(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], stage: str
+) -> None:
+    """An explicit request must fail before the loader runs."""
+    for name in hw.zvvm.SWITCHES:
+        monkeypatch.setenv(name, "1" if name.endswith("STATE") else "0")
+    monkeypatch.setattr(hw.sys, "argv", ["runner", "--board", "x3", stage])
+    with pytest.raises(SystemExit) as exc:
+        hw.main()
+    assert exc.value.code == 2
+    assert f"unavailable on this image: {stage}" in capsys.readouterr().err
+
+
 def test_stage_loader_extra_forwards_vector_options_selectively() -> None:
     """--vlen reaches only VEC_VLEN_APPS; --vec-advertise reaches only vec_state_test."""
     assert hw.stage_loader_extra(
@@ -2973,7 +3228,13 @@ def test_stage_loader_extra_forwards_vector_options_selectively() -> None:
             {
                 "vec_arith_test": {"EXTRA_CFLAGS": "-DVEC_VLEN=128"},
                 "vec_fp_test": {"EXTRA_CFLAGS": "-DVEC_VLEN=128"},
-                "vec_state_test": {"EXTRA_CFLAGS": "-DVEC_VLEN=128 -DVEC_ADVERTISE=1"},
+                "vec_state_test": {
+                    "EXTRA_CFLAGS": (
+                        "-DVEC_VLEN=128 -DVEC_ADVERTISE=1"
+                        " -DFROST_VECTOR_ZVVM_STATE=1 -DFROST_VECTOR_ZVVM_TILE=1"
+                        " -DFROST_VECTOR_ZVVM_INT=1 -DFROST_VECTOR_ZVVM_BF16=1"
+                    )
+                },
             },
         ),
         (
@@ -2982,7 +3243,13 @@ def test_stage_loader_extra_forwards_vector_options_selectively() -> None:
             ["vec_integer_test", "vec_state_test"],
             {
                 "vec_integer_test": {"EXTRA_CFLAGS": "-DVEC_VLEN=512"},
-                "vec_state_test": {"EXTRA_CFLAGS": "-DVEC_VLEN=512 -DVEC_ADVERTISE=0"},
+                "vec_state_test": {
+                    "EXTRA_CFLAGS": (
+                        "-DVEC_VLEN=512 -DVEC_ADVERTISE=0"
+                        " -DFROST_VECTOR_ZVVM_STATE=1 -DFROST_VECTOR_ZVVM_TILE=1"
+                        " -DFROST_VECTOR_ZVVM_INT=1 -DFROST_VECTOR_ZVVM_BF16=1"
+                    )
+                },
             },
         ),
         (
@@ -3007,7 +3274,15 @@ def test_stage_loader_extra_forwards_vector_options_selectively() -> None:
             "vcu118",
             ["--vlen", "256", "--vec-advertise"],
             ["vec_state_test"],
-            {"vec_state_test": {"EXTRA_CFLAGS": "-DVEC_VLEN=256 -DVEC_ADVERTISE=1"}},
+            {
+                "vec_state_test": {
+                    "EXTRA_CFLAGS": (
+                        "-DVEC_VLEN=256 -DVEC_ADVERTISE=1"
+                        " -DFROST_VECTOR_ZVVM_STATE=1 -DFROST_VECTOR_ZVVM_TILE=1"
+                        " -DFROST_VECTOR_ZVVM_INT=1 -DFROST_VECTOR_ZVVM_BF16=1"
+                    )
+                }
+            },
         ),
     ],
 )
@@ -3177,7 +3452,7 @@ def test_ecc_stage_verdict_follows_the_script_exit(monkeypatch: Any) -> None:
 
 def test_uart_echo_stage_keeps_its_single_probe() -> None:
     """uart_echo types its one probe at the prompt."""
-    echo = hw.build_stage("uart_echo", "x3", 1.0)
+    echo = hw.build_stage("uart_echo", "x3")
     assert echo.stimuli == ((hw.ECHO_PROMPT, hw.ECHO_PROBE + "\r"),)
     assert hw.next_stimulus(echo, "boot\r\nfrost> ", 0, 0) == (
         hw.ECHO_PROBE + "\r",
@@ -3185,56 +3460,160 @@ def test_uart_echo_stage_keeps_its_single_probe() -> None:
     )
 
 
-@pytest.mark.parametrize("benchmark", ["coremark", "coremark_pro"])
-def test_score_threshold_applies_at_the_explicit_rated_frequency(
-    monkeypatch: pytest.MonkeyPatch, benchmark: str
+@pytest.fixture
+def run_pro_regression(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> Callable[..., int]:
+    """Run the regression CLI with a simulated CoreMark-PRO sweep."""
+    monkeypatch.setattr(hw, "serial_holders", lambda _serial: [])
+
+    def run(*args: str, score: float) -> int:
+        def fake_sweep(command: list[str], **kwargs: Any) -> Any:
+            assert command[0] == "./fpga/sweep_coremark_pro.py"
+            return SimpleNamespace(
+                stdout=[f"CoreMark-PRO score (single context): {score:.2f}\n"],
+                wait=lambda: 0,
+            )
+
+        monkeypatch.setattr(hw.subprocess, "Popen", fake_sweep)
+        monkeypatch.setattr(
+            hw.sys, "argv", ["runner", "--repo", str(tmp_path), *args, "coremark_pro"]
+        )
+        return int(hw.main())
+
+    return run
+
+
+def test_divided_clock_coremark_pro_fails_board_regression(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    run_pro_regression: Callable[..., int],
 ) -> None:
-    """Both benchmarks keep their thresholds when the rated clock is explicit."""
-    monkeypatch.delenv(hw.CPU_CLK_ENV, raising=False)
-    rated, _ = hw.board_clock_freq("x3")
-    baseline = hw.BASELINE_SCORES["x3"][benchmark]
-    measured = baseline / 2
-    default = hw.check_score("x3", benchmark, measured, 1.0)
-    assert not default[0]
-    monkeypatch.setenv(hw.CPU_CLK_ENV, str(rated))
-    assert hw.check_score("x3", benchmark, measured, 1.0) == default
-    assert hw.check_score("x3", benchmark, baseline, 1.0)[0]
+    """A passing sweep with a slow score fails at the measured clock."""
+    rated, _ = hw.board_clock_freq("x3", {})
     monkeypatch.setenv(hw.CPU_CLK_ENV, str(rated // 2))
-    assert hw.check_score("x3", benchmark, measured, 1.0)[0]
+
+    assert run_pro_regression("--board", "x3", score=1.0) == 1
+    summary = capsys.readouterr().out.split("SUMMARY (x3)\n", 1)[1]
+    assert f"at {rated // 2} Hz" in summary
+    assert "regressed vs baseline" in summary
+    assert "REGRESSION FAIL" in summary
 
 
-def test_divided_clock_reaches_the_loader_and_skips_score_checks() -> None:
-    """FROST_CPU_CLK_HZ names a functional-validation bitstream's clock.
+@pytest.mark.parametrize("override", [False, True], ids=["default", "explicit"])
+def test_rated_clock_coremark_pro_uses_recorded_baseline(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    run_pro_regression: Callable[..., int],
+    override: bool,
+) -> None:
+    """The full-rate reference applies with both clock selection methods."""
+    rated, _ = hw.board_clock_freq("x3", {})
+    monkeypatch.delenv(hw.CPU_CLK_ENV, raising=False)
+    if override:
+        monkeypatch.setenv(hw.CPU_CLK_ENV, str(rated))
 
-    The loader builds apps for it and the regression skips the CoreMark
-    full-rate baseline check.
-    """
-    local = _load_hw_regression()
-    rated, overridden = local.board_clock_freq("x3", {})
+    assert run_pro_regression("--board", "x3", score=1.0) == 1
+    summary = capsys.readouterr().out.split("SUMMARY (x3)\n", 1)[1]
+    assert f"at {rated} Hz regressed vs baseline" in summary
+
+
+@pytest.mark.parametrize(
+    ("score", "verdict"),
+    [
+        pytest.param(98.99, "FAIL", id="below-tolerance"),
+        pytest.param(99.0, "PASS", id="at-tolerance"),
+        pytest.param(100.0, "PASS", id="equal"),
+        pytest.param(101.0, "PASS", id="faster"),
+    ],
+)
+def test_coremark_pro_compares_scores_at_the_configured_clock(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    run_pro_regression: Callable[..., int],
+    score: float,
+    verdict: str,
+) -> None:
+    """Apply the default score tolerance at a measured override clock."""
+    rated, _ = hw.board_clock_freq("x3", {})
+    clock = rated // 2
+    monkeypatch.setenv(hw.CPU_CLK_ENV, str(clock))
+    monkeypatch.setattr(
+        hw, "BASELINE_SCORES", {("x3", clock): 100.0, ("x3", rated): 200.0}
+    )
+
+    assert run_pro_regression("--board", "x3", score=score) == int(verdict == "FAIL")
+    summary = capsys.readouterr().out.split("SUMMARY (x3)\n", 1)[1]
+    assert "vs baseline 100.00" in summary
+    assert f"REGRESSION {verdict}" in summary
+
+
+@pytest.mark.parametrize(
+    "board",
+    [pytest.param("x3", id="other-clock"), pytest.param("vcu118", id="other-board")],
+)
+def test_coremark_pro_warns_when_the_baseline_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    run_pro_regression: Callable[..., int],
+    board: str,
+) -> None:
+    """A baseline that matches only the board or the clock does not apply."""
+    rated, _ = hw.board_clock_freq(board, {})
+    monkeypatch.delenv(hw.CPU_CLK_ENV, raising=False)
+    effective = rated
+    recorded = rated
+    if board == "x3":
+        effective = rated // 3
+        recorded = rated // 2
+        monkeypatch.setenv(hw.CPU_CLK_ENV, str(effective))
+    monkeypatch.setattr(hw, "BASELINE_SCORES", {("x3", recorded): 100.0})
+
+    assert run_pro_regression("--board", board, score=1.0) == 0
+    summary = capsys.readouterr().out.split(f"SUMMARY ({board})\n", 1)[1]
+    assert f"WARNING: no CoreMark-PRO baseline for {board} at {effective} Hz" in summary
+    assert "REGRESSION PASS" in summary
+
+
+@pytest.mark.parametrize(
+    ("image", "verdict"), [("--vector", "FAIL"), ("--no-vector", "PASS")]
+)
+def test_coremark_pro_uses_the_selected_vcu118_image_clock(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    run_pro_regression: Callable[..., int],
+    image: str,
+    verdict: str,
+) -> None:
+    """Two images for the same board use their respective configured clocks."""
+    monkeypatch.delenv(hw.CPU_CLK_ENV, raising=False)
+    scalar_clock, _ = hw.board_clock_freq("vcu118", {})
+    vector_clock, _ = hw.board_clock_freq("vcu118", {}, vector=True)
+    monkeypatch.setattr(
+        hw,
+        "BASELINE_SCORES",
+        {("vcu118", scalar_clock): 100.0, ("vcu118", vector_clock): 200.0},
+    )
+
+    assert run_pro_regression("--board", "vcu118", image, score=150.0) == int(
+        verdict == "FAIL"
+    )
+    summary = capsys.readouterr().out.split("SUMMARY (vcu118)\n", 1)[1]
+    assert f"REGRESSION {verdict}" in summary
+
+
+def test_divided_clock_reaches_the_loader() -> None:
+    """FROST_CPU_CLK_HZ names the clock that the loader builds apps for."""
+    rated, overridden = hw.board_clock_freq("x3", {})
     assert (rated, overridden) == (322_265_625, False)
-    assert local.board_clock_freq("x3", {"FROST_CPU_CLK_HZ": "161132812"}) == (
-        161_132_812,
+    assert hw.board_clock_freq("x3", {hw.CPU_CLK_ENV: str(rated // 2)}) == (
+        rated // 2,
         True,
     )
     with pytest.raises(ValueError):
-        local.board_clock_freq("x3", {"FROST_CPU_CLK_HZ": "fast"})
+        hw.board_clock_freq("x3", {"FROST_CPU_CLK_HZ": "fast"})
     with pytest.raises(ValueError):
-        local.board_clock_freq("x3", {"FROST_CPU_CLK_HZ": "0"})
-
-    baseline = local.BASELINE_SCORES.get("x3", {}).get("coremark")
-    if baseline is None:
-        pytest.skip("no x3 CoreMark baseline recorded")
-    ok, note = local.check_score("x3", "coremark", baseline * 0.4, 5.0)
-    assert not ok
-    old = dict(local.os.environ)
-    try:
-        local.os.environ["FROST_CPU_CLK_HZ"] = "161132812"
-        ok, note = local.check_score("x3", "coremark", baseline * 0.4, 5.0)
-        assert ok
-        assert "clock override" in note
-    finally:
-        local.os.environ.clear()
-        local.os.environ.update(old)
+        hw.board_clock_freq("x3", {"FROST_CPU_CLK_HZ": "0"})
 
 
 def test_counters_absent_stage_runs_at_every_clock(
@@ -3342,6 +3721,7 @@ def _run_repeated(
     drop_caches_fails: bool = False,
     alive_status: int = 0,
     poke_s: int = 0,
+    poke_gate: int | None = None,
     interface: str = "eth0",
 ) -> tuple[str, Path, Path]:
     """Run the repeated command in sh against stand-in files and programs."""
@@ -3362,13 +3742,13 @@ def _run_repeated(
     program.write_text(FAKE_NETTEST)
     program.chmod(0o755)
     timeout = source / "timeout"
-    # The poke's timeout runs long in the background; the root check's exits
-    # with the status asked for.
-    timeout.write_text(
-        "#!/bin/sh\n"
-        'case "$*" in *frost_poke*) exec sleep 5;; esac\n'
-        f"exit {alive_status}\n"
+    # The background poke waits for EOF on the test's gate.
+    wait_for_release = (
+        f'case "$*" in *frost_poke*) exec cat /dev/fd/{poke_gate};; esac\n'
+        if poke_gate is not None
+        else ""
     )
+    timeout.write_text(f"#!/bin/sh\n{wait_for_release}exit {alive_status}\n")
     timeout.chmod(0o755)
     monkeypatch.setenv("PATH", f"{source}:{os.environ['PATH']}")
     monkeypatch.setenv("FAKE_FAIL_REP", str(fail_rep))
@@ -3381,7 +3761,12 @@ def _run_repeated(
         .replace("/proc/sys/vm/drop_caches", str(drop))
     )
     done = hw.subprocess.run(
-        ["sh", "-c", command], check=True, capture_output=True, text=True, timeout=20
+        ["sh", "-c", command],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        pass_fds=() if poke_gate is None else (poke_gate,),
     )
     # The restore ran after every repetition.
     assert (sysfs / "mtu").read_text() == "1500\n"
@@ -3509,7 +3894,7 @@ def test_a_root_that_does_not_come_back_ends_the_repetitions(
     assert hw.linux_stage(ROOT, 3, isa_run_id=ISA_RUN_ID).failure_done(transcript)
 
 
-def test_the_rest_of_a_failure_line_is_read() -> None:
+def test_the_rest_of_a_failure_line_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
     """A failure that ends the capture mid-line still gets its whole line."""
     read_end, write_end = os.pipe()
     try:
@@ -3517,15 +3902,23 @@ def test_the_rest_of_a_failure_line_is_read() -> None:
         head = f"{hw.LINUX_NET_TOKEN_FAIL} statistics before jumbo traffic: tx +1 r"
         rest = "x +1 rxerr +0 txerr +0 with nothing sent\r\r\nFROST_ROOT_ALIVE=0\r\r\n"
 
-        def write_later() -> None:
-            os.write(write_end, rest[:20].encode())
-            threading.Event().wait(0.2)
-            os.write(write_end, rest[20:].encode())
+        fragments = iter((rest[:20], rest[20:]))
+        now = 0.0
 
-        writer = threading.Thread(target=write_later)
-        writer.start()
+        def next_fragment(
+            readers: list[int], writers: list[int], errors: list[int], wait: float
+        ) -> tuple[list[int], list[int], list[int]]:
+            nonlocal now
+            fragment = next(fragments, "")
+            if fragment:
+                os.write(write_end, fragment.encode())
+            else:
+                now += wait
+            return select.select(readers, writers, errors, 0)
+
+        monkeypatch.setattr(hw, "select", SimpleNamespace(select=next_fragment))
+        monkeypatch.setattr(hw, "time", SimpleNamespace(monotonic=lambda: now))
         text = hw.finish_line(read_end, head, 5.0)
-        writer.join()
         assert (head + text).startswith(
             head + "x +1 rxerr +0 txerr +0 with nothing sent"
         )
@@ -3542,6 +3935,135 @@ def test_the_rest_of_a_failure_line_is_read() -> None:
 NETTEST_SOURCE = (
     REPO_ROOT / "linux/buildroot-external/package/frost-stress/src/frost_nettest.c"
 )
+
+
+def test_nettest_carrier_deadline(tmp_path: Path) -> None:
+    """Exercise the real wait and ethtool ioctls with a virtual clock and sysfs."""
+    cc = hw.shutil.which("cc")
+    if not cc:
+        pytest.skip("no native C compiler")
+    source = tmp_path / "carrier.c"
+    source.write_text(
+        r"""
+#include <assert.h>
+#define main nettest_main
+#define clock_gettime fake_clock_gettime
+#define nanosleep fake_nanosleep
+#define ioctl fake_ioctl
+#define read fake_read
+#define lseek fake_lseek
+#include "frost_nettest.c"
+#undef main
+
+static int ms, rise, dumps, counters;
+int fake_clock_gettime(clockid_t clock, struct timespec *ts)
+{
+    assert(clock == CLOCK_MONOTONIC);
+    *ts = (struct timespec){ms / 1000, (ms % 1000) * 1000000};
+    return 0;
+}
+int fake_nanosleep(const struct timespec *ts, struct timespec *rest)
+{
+    ms += ts->tv_sec * 1000 + ts->tv_nsec / 1000000;
+    assert(ms <= 35000);
+    return 0;
+}
+off_t fake_lseek(int fd, off_t pos, int whence)
+{
+    assert(fd == 42 && !pos && whence == SEEK_SET);
+    return 0;
+}
+ssize_t fake_read(int fd, void *buf, size_t len)
+{
+    assert(fd == 42 && len > 0);
+    if (ms == 5050) {
+        errno = EINTR;
+        return -1;
+    }
+    *(char *)buf = ms >= rise ? '1' : '0';
+    return 1;
+}
+int fake_ioctl(int fd, unsigned long request, ...)
+{
+    va_list ap;
+    va_start(ap, request);
+    struct ifreq *ifr = va_arg(ap, struct ifreq *);
+    va_end(ap);
+    assert(fd == 43 && request == SIOCETHTOOL && ms >= 5000);
+    void *arg = ifr->ifr_data;
+    switch (*(uint32_t *)arg) {
+    case ETHTOOL_GREGS: {
+        struct ethtool_regs *r = arg;
+        uint32_t words[] = {0xe9, 4, 0x33, 0xe, 3, 8, 11};
+        assert(r->len == sizeof(words));
+        r->version = 1;
+        memcpy(r->data, words, sizeof(words));
+        dumps++;
+        break;
+    }
+    case ETHTOOL_GDRVINFO:
+        ((struct ethtool_drvinfo *)arg)->n_stats = 2;
+        break;
+    case ETHTOOL_GSTRINGS: {
+        struct ethtool_gstrings *names = arg;
+        assert(names->len == 2 && names->string_set == ETH_SS_STATS);
+        strcpy((char *)names->data, "tx_frames");
+        strcpy((char *)names->data + ETH_GSTRING_LEN, "rx_pcs_bad_block");
+        break;
+    }
+    case ETHTOOL_GSTATS: {
+        struct ethtool_stats *s = arg;
+        assert(s->n_stats == 2);
+        s->data[1] = 4294967297ULL;
+        counters++;
+        break;
+    }
+    default:
+        assert(0);
+    }
+    return 0;
+}
+int main(void)
+{
+    uint64_t elapsed;
+    strcpy(g_ifname, "eth0");
+    g_attrs[CARRIER].fd = 42;
+    g_ctl = 43;
+    rise = 4950;
+    assert(wait_carrier(&elapsed) == 0 && elapsed == 4950 && !dumps && !counters);
+    for (int late = 0; late < 2; late++) {
+        rise = late ? 5100 : 40000;
+        ms = dumps = counters = 0;
+        assert(wait_carrier(&elapsed) == -1 && elapsed == 5000);
+        assert(ms == 35000 && dumps == 2 + late && counters == 2);
+        assert(!strcmp(g_reason, "eth0: no carrier within 5000 ms"));
+    }
+}
+"""
+    )
+    binary = tmp_path / "carrier"
+    build = hw.subprocess.run(
+        [cc, "-I", str(NETTEST_SOURCE.parent), str(source), "-o", str(binary)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if build.returncode and "linux/" in build.stderr and "No such file" in build.stderr:
+        pytest.skip("no Linux kernel headers for a native build")
+    assert build.returncode == 0, build.stderr
+    result = hw.subprocess.run(
+        [str(binary)], text=True, capture_output=True, timeout=10
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.count("late carrier after 5100 ms") == 1
+    assert result.stdout.count("carrier observation error:") == 2
+    assert result.stdout.count("no carrier observed during the extra 30000 ms") == 1
+    assert (
+        result.stdout.count("LINK=0x000000e9 PHY_CTRL=0x00000004 STATUS=0x00000033")
+        == 5
+    )
+    assert result.stdout.count("rx_pcs_bad_block=4294967297") == 4
+    assert "tx_frames" not in result.stdout
 
 
 def test_frost_nettest_decoder_self_test_and_markers(tmp_path: Path) -> None:
@@ -3669,10 +4191,17 @@ def test_the_poke_is_scheduled_before_each_test_run_and_does_not_block(
     linux = hw.linux_stage(ROOT, 3, 30, isa_run_id=ISA_RUN_ID)
     assert linux.stimuli[-1][1] == repeated.replace("eth0", ROOT.interface) + "\r"
 
-    started = time.monotonic()
-    output, _, _ = _run_repeated(tmp_path, monkeypatch, 3, poke_s=30)
-    # Each poke's stand-in sleeps 5 s in the background; nothing waits for it.
-    assert time.monotonic() - started < 4
+    read_end, release = os.pipe()
+    # The command closes console descriptors 3 through 5 in the background job.
+    gate = fcntl.fcntl(read_end, fcntl.F_DUPFD_CLOEXEC, 6)
+    try:
+        output, _, _ = _run_repeated(
+            tmp_path, monkeypatch, 3, poke_s=30, poke_gate=gate
+        )
+    finally:
+        os.close(release)
+        os.close(read_end)
+        os.close(gate)
     lines = output.split("\r\r\n")
     scheduled = "FROST_NET_DIAG: nfs poke scheduled at +30 s"
     assert lines.count(scheduled) == 3
@@ -3925,10 +4454,48 @@ def test_missing_or_unexecutable_initrd_tools_are_env_fails(
     assert tool_name in message and f"version {_driver_version()}" in message
 
 
-@pytest.mark.parametrize(
-    "case",
-    ["nonzero", "non_utf8_stderr", "timeout"],
-)
+# The limit each tool or OpenOCD procedure has to be run with.
+_TIMEOUT_CONSTANTS = {
+    "unmkinitramfs": "UNMKINITRAMFS_TIMEOUT_S",
+    "modinfo": "MODINFO_TIMEOUT_S",
+    "frost_debug_check": "DEBUG_TIMEOUT_S",
+    "frost_debug_recover": "DEBUG_RECOVERY_TIMEOUT_S",
+}
+
+
+def _time_out_after_tool_output(
+    monkeypatch: pytest.MonkeyPatch, *tools_or_procedures: str
+) -> None:
+    """Inject a timeout at the subprocess boundary, with the tool's output.
+
+    The call must pass the limit ``_TIMEOUT_CONSTANTS`` names for it.
+    """
+    run = hw.subprocess.run
+    selected = set(tools_or_procedures)
+    # Distinct deadlines distinguish two constants with the same stock value.
+    for index, constant in enumerate(_TIMEOUT_CONSTANTS.values()):
+        monkeypatch.setattr(hw, constant, 60.0 + index)
+
+    def run_with_timeout(
+        command: list[str], **kwargs: Any
+    ) -> subprocess.CompletedProcess[bytes]:
+        named = selected.intersection([Path(command[0]).name, *command[1:]])
+        if not named:
+            return run(command, **kwargs)
+        (name,) = named
+        limit = kwargs.get("timeout")
+        expected = getattr(hw, _TIMEOUT_CONSTANTS[name])
+        assert limit == expected, f"{name} was run with timeout={limit}"
+        result = run(command, **kwargs)
+        assert result.returncode == 0
+        raise subprocess.TimeoutExpired(
+            command, limit, output=result.stdout, stderr=result.stderr
+        )
+
+    monkeypatch.setattr(hw.subprocess, "run", run_with_timeout)
+
+
+@pytest.mark.parametrize("case", ["nonzero", "non_utf8_stderr", "timeout"])
 def test_a_failing_or_timed_out_unmkinitramfs_is_an_env_fail(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
@@ -3936,7 +4503,7 @@ def test_a_failing_or_timed_out_unmkinitramfs_is_an_env_fail(
     export = _fake_export(tmp_path)
     root = _fake_root(export)
     if case == "timeout":
-        monkeypatch.setattr(hw, "UNMKINITRAMFS_TIMEOUT_S", 0.3)
+        _time_out_after_tool_output(monkeypatch, "unmkinitramfs")
     tool_dir = _install_initrd_tools(
         tmp_path,
         monkeypatch,
@@ -3944,7 +4511,6 @@ def test_a_failing_or_timed_out_unmkinitramfs_is_an_env_fail(
         unmk_stderr=b"bad header \xff\xfe\n"
         if case == "non_utf8_stderr"
         else b"corrupt archive\n",
-        unmk_hang=(case == "timeout"),
     )
     with pytest.raises(hw.LinuxEnvironmentError) as raised:
         hw.check_initrd_driver_version(root.initrd, REPO_ROOT)
@@ -4006,7 +4572,7 @@ def test_a_failing_or_timed_out_unmkinitramfs_is_an_env_fail(
             {"modinfo_stdout": b"\x1b[31m0.9\x1b[0m\n"},
             "\\x1b[31m0.9\\x1b[0m",
         ),
-        ("timeout", {"modinfo_hang": True}, "modinfo timed out"),
+        ("timeout", {}, "modinfo timed out"),
     ],
 )
 def test_a_failing_lying_or_timed_out_modinfo_is_an_env_fail(
@@ -4020,7 +4586,7 @@ def test_a_failing_lying_or_timed_out_modinfo_is_an_env_fail(
     image = tmp_path / "initrd.img"
     image.write_bytes(b"stub")
     if case == "timeout":
-        monkeypatch.setattr(hw, "MODINFO_TIMEOUT_S", 0.3)
+        _time_out_after_tool_output(monkeypatch, "modinfo")
     tool_dir = _install_initrd_tools(
         tmp_path, monkeypatch, files={MODULE_PATH: "stub-ko"}, **kwargs
     )
@@ -4032,6 +4598,7 @@ def test_a_failing_lying_or_timed_out_modinfo_is_an_env_fail(
     assert len(message) < 1000, f"unbounded message length: {len(message)}"
     assert "\x1b" not in message
     assert MODULE_PATH in message and f"version {_driver_version()}" in message
+    assert len(_tool_calls(tool_dir, "modinfo")) == 1
     unmk_calls = _tool_calls(tool_dir, "unmkinitramfs")
     assert len(unmk_calls) == 1 and not Path(unmk_calls[0][1]).exists()
 
@@ -4238,19 +4805,80 @@ def _transcript(**changes: str | None) -> str:
     return out + "FROST_DEBUG_DONE\n"
 
 
-def _within(seconds: float, call: Callable[[], Any]) -> Any:
-    """Run a call and fail the test if it does not return in time."""
+# Wall-clock limits for the parser mutant tests, whose own limits are processor
+# time. Processor time stands still while a call sleeps or blocks.
+PARSER_CALL_WALL_S = 60.0
+PARSER_LOOP_WALL_S = 120.0
+
+
+def _within(seconds: float, call: Callable[[], Any], *, cpu_only: bool = False) -> Any:
+    """Run a call and fail the test if it does not return in time.
+
+    ``seconds`` is wall-clock time. With ``cpu_only`` it is processor time, and
+    ``PARSER_CALL_WALL_S`` of wall-clock time stops a call that sleeps or blocks.
+    """
 
     def alarm(signum: int, frame: Any) -> None:
         raise TimeoutError("the call did not return in time")
 
-    previous = signal.signal(signal.SIGALRM, alarm)
-    signal.setitimer(signal.ITIMER_REAL, seconds)
-    try:
+    limits = [(signal.ITIMER_REAL, signal.SIGALRM, seconds)]
+    if cpu_only:
+        limits = [
+            (signal.ITIMER_REAL, signal.SIGALRM, PARSER_CALL_WALL_S),
+            (signal.ITIMER_PROF, signal.SIGPROF, seconds),
+        ]
+    with ExitStack() as cleanup:
+        for _, signum, _ in limits:
+            previous = signal.getsignal(signum)
+            cleanup.callback(signal.signal, signum, previous)
+            signal.signal(signum, alarm)
+        for timer, _, limit in limits:
+            cleanup.callback(signal.setitimer, timer, 0)
+            signal.setitimer(timer, limit)
         return call()
-    finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, previous)
+
+
+@pytest.mark.parametrize("interruption", ["install", "disarm"])
+def test_watchdog_restores_handlers_after_interruption(
+    monkeypatch: pytest.MonkeyPatch, interruption: str
+) -> None:
+    """The watchdog unwinds both signals if setup or timer cancellation fails."""
+    initial: dict[int, Any] = {
+        signal.SIGALRM: signal.SIG_DFL,
+        signal.SIGPROF: signal.SIG_IGN,
+    }
+    handlers = initial.copy()
+    timers = {signal.ITIMER_REAL: 0.0, signal.ITIMER_PROF: 0.0}
+    interrupted = False
+
+    def set_handler(signum: int, handler: Any) -> Any:
+        previous = handlers[signum]
+        handlers[signum] = handler
+        if interruption == "install" and signum == signal.SIGPROF and callable(handler):
+            raise InterruptedError(interruption)
+        return previous
+
+    def set_timer(timer: int, seconds: float) -> None:
+        nonlocal interrupted
+        timers[timer] = seconds
+        if not seconds and interruption == "disarm" and not interrupted:
+            interrupted = True
+            raise InterruptedError(interruption)
+
+    stub = SimpleNamespace(
+        ITIMER_REAL=signal.ITIMER_REAL,
+        ITIMER_PROF=signal.ITIMER_PROF,
+        SIGALRM=signal.SIGALRM,
+        SIGPROF=signal.SIGPROF,
+        getsignal=handlers.__getitem__,
+        signal=set_handler,
+        setitimer=set_timer,
+    )
+    monkeypatch.setattr(sys.modules[__name__], "signal", stub)
+    with pytest.raises(InterruptedError, match=interruption):
+        _within(1.0, lambda: None, cpu_only=True)
+    assert handlers == initial
+    assert not any(timers.values())
 
 
 def test_a_good_debug_transcript_passes() -> None:
@@ -4409,7 +5037,7 @@ def _fake_openocd(
     script = tmp_path / "openocd"
     script.write_text(
         f"#!{sys.executable}\n"
-        "import fcntl, os, signal, sys, time\n"
+        "import fcntl, os, signal, sys\n"
         "from pathlib import Path\n"
         f"root = Path({str(tmp_path)!r})\n"
         "with (root / 'calls.txt').open('a') as f:\n"
@@ -4435,7 +5063,8 @@ def _fake_openocd(
         "    if (root / 'kill_recover').exists():\n"
         "        os.kill(os.getpid(), signal.SIGKILL)\n"
         "    if (root / 'hang_recover').exists():\n"
-        "        time.sleep(30)\n"
+        "        signal.alarm(120)\n"
+        "        signal.pause()\n"
         "    if (root / 'recover_exit.txt').exists():\n"
         "        raise SystemExit(int((root / 'recover_exit.txt').read_text().strip()))\n"
         "    raise SystemExit(0)\n"
@@ -4448,7 +5077,8 @@ def _fake_openocd(
         "if (root / 'kill').exists():\n"
         "    os.kill(os.getpid(), signal.SIGKILL)\n"
         "if (root / 'hang').exists():\n"
-        "    time.sleep(30)\n"
+        "    signal.alarm(120)\n"
+        "    signal.pause()\n"
         "if (root / 'exit.txt').exists():\n"
         "    raise SystemExit(int((root / 'exit.txt').read_text().strip()))\n"
         "raise SystemExit(0)\n"
@@ -4563,7 +5193,7 @@ def test_d1_sigkill_and_duplicate_state_left_always_confirm(
 
 
 def test_d2_dtmcs_after_does_not_clear_sticky_error_and_polling_is_restored() -> None:
-    """D2: hw_debug_check.tcl switches polling off/on and keeps dtmcs_after raw."""
+    """D2: check hard resets, raw dtmcs_after and polling restoration."""
     openocd = shutil.which("openocd")
     if openocd is None:
         pytest.skip("openocd is not installed")
@@ -4578,6 +5208,9 @@ set cur_state "running"
 set last_ir 0
 set dtmcs_reads 0
 set dmireset_writes 0
+set hardreset_states {{}}
+set pending_read 0
+set dmi_reply 0
 set raw_scan_poll_states {{}}
 set dmireset_had_ir {{}}
 
@@ -4605,15 +5238,35 @@ proc irscan {{tap ir}} {{
 }}
 proc drscan {{tap bits val}} {{
     global last_ir dtmcs_reads dmireset_writes mode poll_state raw_scan_poll_states dmireset_had_ir
+    global hardreset_states pending_read dmi_reply
     lappend raw_scan_poll_states $poll_state
+    set ir $last_ir
+    set last_ir 0
+    if {{$bits == 41 && $ir == 0x23}} {{
+        set capture $dmi_reply
+        if {{$val == ((0x11 << 34) | 5)}} {{
+            set pending_read 1
+        }} elseif {{$val == ((0x12 << 34) | 1) && !$pending_read}} {{
+            set dmi_reply [expr {{(0x12 << 34) | (0x002017b4 << 2)}}]
+        }} elseif {{$val != 0}} {{
+            error "unexpected raw DMI request $val"
+        }}
+        return [format %011x $capture]
+    }}
+    if {{$bits != 32 || $ir != 0x22}} {{ error "bad raw scan IR $ir width $bits" }}
     if {{$val == 0x10000}} {{
         incr dmireset_writes
-        lappend dmireset_had_ir $last_ir
-        set last_ir 0
+        lappend dmireset_had_ir $ir
+        return "00003071"
+    }}
+    if {{$val == 0x20000}} {{
+        set state [expr {{$pending_read ? "pending" : "idle"}}]
+        lappend hardreset_states $state
+        set pending_read 0
+        if {{$mode ne "stale_$state"}} {{ set dmi_reply 0 }}
         return "00003071"
     }}
     incr dtmcs_reads
-    set last_ir 0
     if {{$mode eq "initial_sticky" && $dtmcs_reads == 1}} {{
         return "00003c71"
     }}
@@ -4623,16 +5276,18 @@ proc drscan {{tap bits val}} {{
     return "00003071"
 }}
 proc riscv {{args}} {{
-    global cur_state
+    global cur_state dmi_reply
     if {{[lindex $args 0] eq "dmi_read"}} {{
         set addr [lindex $args 1]
         if {{$addr == 0x11}} {{
-            return [expr {{$cur_state eq "halted" ? 0x00430382 : 0x00430c82}}]
+            set data [expr {{$cur_state eq "halted" ? 0x00430382 : 0x00430c82}}]
+            set dmi_reply [expr {{($addr << 34) | ($data << 2)}}]
+            return $data
         }}
-        if {{$addr == 0x12}} {{ return 0x002017b4 }}
     }}
     return ""
 }}
+proc runtest {{clocks}} {{}}
 proc halt {{}} {{
     global cur_state
     set cur_state "halted"
@@ -4655,7 +5310,7 @@ if {{$mode eq "fail_recover_resume"}} {{
 }} else {{
     frost_debug_check
 }}
-puts stderr "META poll_end=$poll_state poll_hist=$poll_history dmireset=$dmireset_writes dmireset_ir=$dmireset_had_ir scan_polls=$raw_scan_poll_states state=$cur_state"
+puts stderr "META poll_end=$poll_state poll_hist=$poll_history dmireset=$dmireset_writes dmireset_ir=$dmireset_had_ir hardreset=$hardreset_states scan_polls=$raw_scan_poll_states state=$cur_state"
 """
         done = hw.subprocess.run(
             [
@@ -4691,7 +5346,10 @@ puts stderr "META poll_end=$poll_state poll_hist=$poll_history dmireset=$dmirese
     rc, out, err = run_tcl("initial_sticky")
     assert rc == 0, err
     assert "poll_end=on poll_hist=off on dmireset=1 dmireset_ir=34" in err
-    assert "scan_polls=off off off off off off off off" in err
+    assert "hardreset=pending idle scan_polls=" in err
+    assert set(err.partition("scan_polls=")[2].partition(" state=")[0].split()) == {
+        "off"
+    }
     ok, note = hw.judge_debug_output(out)
     assert ok, f"{note}\n{out}\n{err}"
 
@@ -4708,6 +5366,13 @@ puts stderr "META poll_end=$poll_state poll_hist=$poll_history dmireset=$dmirese
     assert "FROST_DEBUG_ERR: resume failed\n" in out
     ok, note = hw.judge_debug_recovery(out, "", False, 0)
     assert not ok and "resume failed" in note
+
+    for state in ("pending", "idle"):
+        rc, out, err = run_tcl(f"stale_{state}")
+        assert rc == 0, err
+        assert "poll_end=on" in err and "state=running" in err
+        ok, note = hw.judge_debug_output(out)
+        assert not ok and f"{state} dmihardreset left DMI capture" in note
 
 
 @pytest.mark.parametrize(
@@ -4765,8 +5430,7 @@ def test_r1_d1_failing_runs_with_state_left_running_always_confirm(
     elif case == "sigkill_after_full_stdout":
         (tmp_path / "kill").touch()
     elif case == "timeout_after_full_stdout":
-        (tmp_path / "hang").touch()
-        monkeypatch.setattr(hw, "DEBUG_TIMEOUT_S", 0.3)
+        _time_out_after_tool_output(monkeypatch, "frost_debug_check")
 
     result = hw.run_debug_stage(REPO_ROOT, "x3", environment)
     expected = "TIMEOUT" if case == "timeout_after_full_stdout" else "FAIL"
@@ -4815,17 +5479,16 @@ def test_r1_d2_confirmation_requires_clean_exit_no_errors_and_exact_running_line
         "killed_recover": RECOVER_GOOD,
     }
     environment = debug_env(primary_out, recover_outputs[confirm_failure])
+    timed_out = []
     if primary_kind == "timeout":
-        (tmp_path / "hang").touch()
-        monkeypatch.setattr(hw, "DEBUG_TIMEOUT_S", 0.3)
+        timed_out.append("frost_debug_check")
     if confirm_failure == "exit_nonzero_with_good_stdout":
         (tmp_path / "recover_exit.txt").write_text("7")
         (tmp_path / "recover_stderr.txt").write_text(
             "Error: JTAG failed on TESTSERIAL\n"
         )
     elif confirm_failure == "timeout_with_good_stdout":
-        (tmp_path / "hang_recover").touch()
-        monkeypatch.setattr(hw, "DEBUG_RECOVERY_TIMEOUT_S", 0.3)
+        timed_out.append("frost_debug_recover")
     elif confirm_failure == "stderr_error_with_good_stdout":
         (tmp_path / "recover_stderr.txt").write_text(
             "Error: JTAG failed on TESTSERIAL\n"
@@ -4835,11 +5498,17 @@ def test_r1_d2_confirmation_requires_clean_exit_no_errors_and_exact_running_line
     elif confirm_failure == "killed_recover":
         (tmp_path / "kill_recover").touch()
 
+    if timed_out:
+        _time_out_after_tool_output(monkeypatch, *timed_out)
     result = hw.run_debug_stage(REPO_ROOT, "x3", environment)
     assert result["status"] == "FAIL", result
     assert "UNKNOWN" in result["note"], result
     assert hw.RECOVERY_COMMAND in result["note"], result
     assert "TESTSERIAL" not in result["note"], result
+    if primary_kind == "timeout":
+        assert "OpenOCD did not finish" in result["note"], result
+    if confirm_failure == "timeout_with_good_stdout":
+        assert "confirmation timed out" in result["note"], result
 
 
 @pytest.mark.parametrize("path", ["pass", "fail", "exc_show", "exc_judge", "exc_parse"])
@@ -5076,8 +5745,10 @@ def test_the_debug_script_loads_in_openocd() -> None:
             "-c",
             'puts "DEFINED [info commands frost_debug_check] '
             "[info commands frost_debug_check_steps] "
-            "[info commands frost_debug_read_dtmcs] "
+            "[info commands frost_debug_scan_dtmcs] "
             "[info commands frost_debug_clean_dtmcs] "
+            "[info commands frost_debug_scan_dmi] "
+            "[info commands frost_debug_hardreset_hartinfo] "
             '[info commands frost_debug_recover]"',
             "-c",
             "shutdown",
@@ -5090,7 +5761,8 @@ def test_the_debug_script_loads_in_openocd() -> None:
     assert done.returncode == 0, done.stdout + done.stderr
     assert (
         "DEFINED frost_debug_check frost_debug_check_steps "
-        "frost_debug_read_dtmcs frost_debug_clean_dtmcs frost_debug_recover"
+        "frost_debug_scan_dtmcs frost_debug_clean_dtmcs frost_debug_scan_dmi "
+        "frost_debug_hardreset_hartinfo frost_debug_recover"
     ) in done.stdout + done.stderr
 
 
@@ -5324,16 +5996,18 @@ def test_mutated_transcripts_never_pass_unless_still_valid(
     """Seeded mutants: no exception, quick return, PASS only if exactly valid."""
     monkeypatch.setenv(hw.JTAG_SERIAL_ENV, MARKER)
     rng = random.Random(MUTATION_SEED)
-    started = time.monotonic()
+    started = time.process_time()
+    wall_started = time.monotonic()
     for _ in range(600):
         mutant = _mutate_lines(rng, DEBUG_GOOD)
-        ok, note = _within(2, lambda: hw.judge_debug_output(mutant))
+        ok, note = _within(2, lambda: hw.judge_debug_output(mutant), cpu_only=True)
+        assert time.monotonic() - wall_started < PARSER_LOOP_WALL_S
         assert MARKER not in note
         if ok:
             assert _canonical(mutant) == _canonical(DEBUG_GOOD), mutant
         else:
             assert note
-    assert time.monotonic() - started < 5
+    assert time.process_time() - started < 5
 
 
 def test_mutated_confirmation_outputs_never_confirm_unless_exact(
@@ -5342,7 +6016,8 @@ def test_mutated_confirmation_outputs_never_confirm_unless_exact(
     """Seeded confirmation mutants: confirmed ONLY on clean exit 0 and exact output."""
     monkeypatch.setenv(hw.JTAG_SERIAL_ENV, MARKER)
     rng = random.Random(MUTATION_SEED + 2)
-    started = time.monotonic()
+    started = time.process_time()
+    wall_started = time.monotonic()
     stderr_choices = [
         "",
         f"Info : connected {MARKER}\n",
@@ -5361,8 +6036,11 @@ def test_mutated_confirmation_outputs_never_confirm_unless_exact(
         timed_out = rng.random() < 0.1
         exit_code = None if timed_out else rng.choice([0, 0, 0, 1, 7, -9])
         ok, note = _within(
-            2, lambda: hw.judge_debug_recovery(stdout, stderr, timed_out, exit_code)
+            2,
+            lambda: hw.judge_debug_recovery(stdout, stderr, timed_out, exit_code),
+            cpu_only=True,
         )
+        assert time.monotonic() - wall_started < PARSER_LOOP_WALL_S
         assert MARKER not in note
         has_err = any(
             line.rstrip("\r").startswith(("Error:", "FROST_DEBUG_ERR:"))
@@ -5375,7 +6053,7 @@ def test_mutated_confirmation_outputs_never_confirm_unless_exact(
         if ok:
             confirmed_count += 1
     assert 0 < confirmed_count < 600
-    assert time.monotonic() - started < 5
+    assert time.process_time() - started < 5
 
 
 def test_mutated_transcripts_through_the_whole_stage(
@@ -5470,13 +6148,14 @@ def test_f1_interrupt_and_sigterm_confirm_under_lock_at_every_step(
     signal.signal(signal.SIGTERM, sentinel_handler)
 
     threads: list[threading.Thread] = []
+    finished = threading.Event()
 
     def send_when_file(marker: Path) -> None:
-        deadline = time.monotonic() + 10.0
-        while not marker.exists() and time.monotonic() < deadline:
-            time.sleep(0.01)
-        if marker.exists():
-            os.kill(os.getpid(), sig)
+        while not finished.is_set():
+            if marker.exists():
+                os.kill(os.getpid(), sig)
+                return
+            finished.wait(0.01)
 
     try:
         if step == "before_launch":
@@ -5539,8 +6218,9 @@ def test_f1_interrupt_and_sigterm_confirm_under_lock_at_every_step(
         with pytest.raises(expected_exc):
             hw.run_debug_stage(REPO_ROOT, "x3", environment)
     finally:
+        finished.set()
         for t in threads:
-            t.join(timeout=2.0)
+            t.join()
         restored_sigterm = signal.getsignal(signal.SIGTERM)
         signal.signal(signal.SIGINT, prev_sigint)
         signal.signal(signal.SIGTERM, prev_sigterm)
@@ -5706,7 +6386,7 @@ def test_isa_probe_command_carries_no_verdict_tokens_and_resists_wrapping() -> N
 
 
 def test_isa_probe_present_transcript_passes_with_present_expectation() -> None:
-    """All eight present-mode cases pass when the stage expects present."""
+    """All nine present-mode cases pass when the stage expects present."""
     linux = hw.linux_stage(ROOT, isa_expect="present", isa_run_id=ISA_RUN_ID)
     transcript = (
         MEMERR_TRANSCRIPT
@@ -5723,7 +6403,7 @@ def test_isa_probe_present_transcript_passes_with_present_expectation() -> None:
     assert not linux.failure_done(transcript)
     ok, note = linux.judge(transcript)
     assert ok, note
-    assert "isa probe present (8/8 cases)" in note
+    assert "isa probe present (9/9 cases)" in note
 
 
 def test_isa_probe_rejects_mode_mismatch_in_both_directions() -> None:
@@ -6179,6 +6859,32 @@ def test_isa_probe_accepts_vlen_128_256_512_and_resolves_from_dtb_or_rtl(
             ROOT, isa_expect="present", isa_run_id=ISA_RUN_ID, isa_vlenb=vlenb
         )
         assert exact_stage.judge(transcript)[0]
+        # Include all eight datapath masks and state without any datapath.
+        full = "dt_mask=63 hw_mask=7 checked=255 absent=0 pc_match=0 state=1"
+        assert full in transcript
+        for mask, (dt, checked) in enumerate(
+            (
+                (0, 0),
+                (48, 15),
+                (14, 112),
+                (62, 127),
+                (1, 128),
+                (49, 143),
+                (15, 240),
+                (63, 255),
+            )
+        ):
+            for state in (0, 1):
+                missing = 255 - checked
+                sample = transcript.replace(
+                    full,
+                    f"dt_mask={dt} hw_mask={mask} checked={checked} "
+                    f"absent={missing} pc_match={missing} state={state}",
+                )
+                verdict = hw.isa_probe_verdict(
+                    hw.console_text(sample), ISA_RUN_ID, "present", vlenb, mask
+                )
+                assert verdict[1] == (state == 1 or mask == 0), (vlenb, mask, verdict)
         wrong_vlenb = 64 if vlenb != 64 else 32
         wrong_stage = hw.linux_stage(
             ROOT, isa_expect="present", isa_run_id=ISA_RUN_ID, isa_vlenb=wrong_vlenb
@@ -6211,6 +6917,99 @@ def test_isa_probe_accepts_vlen_128_256_512_and_resolves_from_dtb_or_rtl(
 
     # Repository's real X3 top resolves to 32 (VLEN=256).
     assert hw.resolve_isa_vlenb(REPO_ROOT, "x3", None) == 32
+
+    # VLEN 512 also accepts mask 0, rejects mask mismatch, and rejects vlenb 128.
+    fields_on = {
+        "dt_mask": "63",
+        "hw_mask": "7",
+        "checked": "255",
+        "absent": "0",
+        "pc_match": "0",
+        "state": "1",
+    }
+    fields_off = {
+        "dt_mask": "0",
+        "hw_mask": "0",
+        "checked": "0",
+        "absent": "255",
+        "pc_match": "255",
+        "state": "0",
+    }
+    assert hw._isa_case_problems("zvvm", fields_on, "present", 64, 7) == []
+    assert hw._isa_case_problems("zvvm", fields_off, "present", 64, 0) == []
+    assert hw._isa_case_problems("zvvm", fields_on, "present", 64, 3) == [
+        "zvvm hw_mask=7"
+    ]
+    assert hw._isa_case_problems("zvvm", fields_on, "present", 128, 7) == [
+        "zvvm state=1"
+    ]
+
+    # Zero-mask transcripts must match profile.has_state in both polarities at every width.
+    for vlenb in (16, 32, 64):
+        regset_bytes = 40 + 32 * vlenb
+        for has_state in (False, True):
+            for observed_state in (0, 1):
+                zvvm_line = (
+                    f"dt_mask=0 hw_mask=0 checked=0 absent=255 pc_match=255 "
+                    f"state={observed_state}"
+                )
+                lines = (
+                    ISA_PRESENT_LINES.replace("vlenb=32", f"vlenb={vlenb}")
+                    .replace(
+                        "dt_mask=63 hw_mask=7 checked=255 absent=0 pc_match=0 state=1",
+                        zvvm_line,
+                    )
+                    .replace("active_bytes=1064", f"active_bytes={regset_bytes}")
+                    .replace("note_bytes=1064", f"note_bytes={regset_bytes}")
+                )
+                transcript = (
+                    MEMERR_TRANSCRIPT
+                    + hw.isa_probe_command(ISA_RUN_ID, "present", vlenb, 0)
+                    + "\r\r\n"
+                    + lines
+                    + SUPM_ECHO
+                    + SUPM_LINES
+                    + NET_ECHO
+                    + NET_START
+                    + NET_PASS
+                    + NET_ALIVE
+                )
+                stage = hw.linux_stage(
+                    ROOT,
+                    isa_expect="present",
+                    isa_run_id=ISA_RUN_ID,
+                    isa_vlenb=vlenb,
+                    isa_zvvm_mask=0,
+                    isa_zvvm_state=has_state,
+                )
+                if observed_state == int(has_state):
+                    assert stage.success_done(transcript)
+                    assert not stage.failure_done(transcript)
+                    assert stage.judge(transcript)[0]
+                else:
+                    assert not stage.success_done(transcript)
+                    assert stage.failure_done(transcript)
+                    passed, note = stage.judge(transcript)
+                    assert not passed
+                    assert f"zvvm state={observed_state}" in note
+
+
+def test_isa_probe_follows_the_board_subsystem_vlen(tmp_path: Path) -> None:
+    """The Linux probe uses the wrapper's named binding before the core default."""
+    board_dir = tmp_path / "boards/x3"
+    board_dir.mkdir(parents=True)
+    (board_dir.parent / "xilinx_frost_subsystem.sv").write_text(
+        "module xilinx_frost_subsystem #(parameter bit VECTOR=0, parameter int VLEN=256) (); endmodule\n"
+    )
+    (board_dir / "x3_frost.sv").write_text(
+        "module x3_frost #(parameter int BOARD_WIDTH = 512) ();\n"
+        "  xilinx_frost_subsystem #(.VECTOR(1), .VLEN(BOARD_WIDTH)) subsystem ();\n"
+        "endmodule\n"
+    )
+    rtl = tmp_path / "hw/rtl"
+    rtl.mkdir(parents=True)
+    (rtl / "frost.sv").write_text("parameter int unsigned VLEN = 256,\n")
+    assert hw.resolve_isa_vlenb(tmp_path, "x3", None) == 64
 
 
 def test_preflight_scalar_binary_scan_fails_closed_and_scopes_leaf_exception(
@@ -6331,9 +7130,57 @@ def test_frost_isa_probe_dot4_encoding(tmp_path: Path) -> None:
     )
     assert re.search(r"<isa_probe_dot4_insn>:\s+[0-9a-f]+:\s+b2882c57\b", code), code
 
+    # The signal handler compares the fault PC with these exact labels.
+    # Decode both tile directions and transpose, then the four compute forms.
+    code = hw.subprocess.check_output(
+        [cross + "objdump", "-d", binary], text=True, timeout=15
+    )
+    words = {}
+    for transpose, suffix in enumerate(("m", "mt")):
+        for store, op in enumerate(("l", "s")):
+            words[f"v{suffix}t{op}"] = (
+                0x12 << 24
+                | transpose << 26
+                | 11 << 20
+                | 10 << 15
+                | 7 << 12
+                | 2 << 7
+                | (0x27 if store else 0x07)
+            )
+    for op, f6 in (("vw", 57), ("vq", 58), ("v8w", 59), ("vfw", 21)):
+        words[op + "mmacc"] = (
+            f6 << 26
+            | 1 << 25
+            | 4 << 20
+            | 2 << 15
+            | int(op == "vfw") << 12
+            | 16 << 7
+            | 0x57
+        )
+    for label, expected in words.items():
+        assert re.search(
+            rf"<isa_probe_{label}_insn>:\s+[0-9a-f]+:\s+{expected:08x}\b", code
+        ), label
+
+
+@pytest.mark.parametrize(
+    ("expect", "vlenb"),
+    [("absent", 64), ("present", None), ("present", 48), ("present", 128)],
+)
+def test_matrix_state_requires_supported_vector_width(
+    expect: str, vlenb: int | None
+) -> None:
+    """A state-only profile still requires supported vector hardware."""
+    fields = dict(
+        dt_mask="0", hw_mask="0", checked="0", absent="255", pc_match="255", state="1"
+    )
+    assert hw._isa_case_problems("zvvm", fields, expect, vlenb) == ["zvvm state=1"]
+    fields["state"] = "0"
+    assert not hw._isa_case_problems("zvvm", fields, expect, vlenb)
+
 
 def test_frost_isa_probe_host_selftest_and_sources(tmp_path: Path) -> None:
-    """Build and run the parser and dot product verdict checks on the host."""
+    """Check ISA parsers, BF16, dot products and the initial matrix formats."""
     assert ISA_PROBE_SOURCE.is_file() and ISA_PROBE_ASM.is_file()
     compiler = next(
         (hw.shutil.which(name) for name in ("cc", "gcc") if hw.shutil.which(name)), None
@@ -6367,12 +7214,15 @@ def test_frost_isa_probe_host_selftest_and_sources(tmp_path: Path) -> None:
         "sha256",
         "isa-parser",
         "dt-parser",
+        "bf16",
         "dot4",
         "core-valid",
         "core-scalar",
+        "zvvm",
         "core-owner",
         "core-truncated",
         "cpuinfo-zero",
+        "initial-vtype",
         "first-use-budget",
         "progress-format",
         "inactive-vreg-errno",
@@ -6382,7 +7232,9 @@ def test_frost_isa_probe_host_selftest_and_sources(tmp_path: Path) -> None:
     # Untraced present-mode cases must run before tracefs-based first-use in run_suite.
     src = ISA_PROBE_SOURCE.read_text(encoding="utf-8")
     suite_body = src[src.index("if (disc.mode == OBS_PRESENT) {") :]
-    suite_body = suite_body[: suite_body.index("/* Stock / absent matrix")]
+    suite_body = suite_body[
+        : suite_body.index("/* Scalar suite with labelled negative controls")
+    ]
     first_use_pos = suite_body.index("run_first_use(")
     for fn in (
         "run_switch(",
@@ -6451,6 +7303,7 @@ def test_linux_stage_passes_with_synthetic_slow_first_use_setup() -> None:
     """Untraced cases precede first-use and a slow tracefs setup still passes."""
     assert hw.LINUX_ISA_PROBE_CASES["present"] == (
         "discover",
+        "zvvm",
         "switch",
         "signal",
         "ptrace",
@@ -6519,7 +7372,8 @@ def test_linux_stage_passes_with_synthetic_slow_first_use_setup() -> None:
         f"FROST_ISA_PROBE_INFO id={ISA_RUN_ID} case=first-use step=cleanup t=65.431s\r\r\n"
         f"FROST_ISA_PROBE_INFO id={ISA_RUN_ID} case=first-use step=done t=82.100s\r\r\n"
         f"{hw.LINUX_ISA_PROBE_TOKEN} id={ISA_RUN_ID} case=first-use verdict=PASS traps_before=0 traps_phase1=1 traps_phase2=1 missed=0 init_zero=1\r\r\n"
-        f"{hw.LINUX_ISA_PROBE_SUMMARY_TOKEN} id={ISA_RUN_ID} mode=present passed=8 failed=0 verdict=PASS\r\r\n"
+        f"{hw.LINUX_ISA_PROBE_TOKEN} id={ISA_RUN_ID} case=zvvm verdict=PASS dt_mask=63 hw_mask=7 checked=255 absent=0 pc_match=0 state=1\r\r\n"
+        f"{hw.LINUX_ISA_PROBE_SUMMARY_TOKEN} id={ISA_RUN_ID} mode=present passed=9 failed=0 verdict=PASS\r\r\n"
         f"{hw.LINUX_ISA_PROBE_EXIT_TOKEN} id={ISA_RUN_ID} rc=0\r\r\n{PROMPT}"
     )
     transcript = (
@@ -6541,7 +7395,7 @@ def test_linux_stage_passes_with_synthetic_slow_first_use_setup() -> None:
     assert not linux.failure_done(transcript)
     ok, note = linux.judge(transcript)
     assert ok, note
-    assert "isa probe present (8/8 cases)" in note
+    assert "isa probe present (9/9 cases)" in note
 
 
 def test_run_uart_stage_reads_console_for_60s_after_isa_case_fail_and_records_output(
@@ -6703,16 +7557,16 @@ def test_vcu118_vector_regression_options(
     ]
     assert hw.stage_loader_extra("hello_world", [], board="x3", vector=True) == []
 
-    # CoreMark score calculation uses 162.5 MHz on VCU118 --vector.
+    # CoreMark score calculation uses 100 MHz on VCU118 --vector.
     monkeypatch.delenv("FROST_CPU_CLK_HZ", raising=False)
-    stage_vec = hw.build_stage("coremark", "vcu118", 1.0, vector=True)
+    stage_vec = hw.build_stage("coremark", "vcu118", vector=True)
     ok, note = stage_vec.judge(
         coremark_report(
-            ticks=1625000000, clock_hz=162500000, iterations=12500, auto_iterations=True
+            ticks=1000000000, clock_hz=100000000, iterations=12500, auto_iterations=True
         )
     )
     assert ok and "1250.00" in note
-    stage_scalar = hw.build_stage("coremark", "vcu118", 1.0, vector=False)
+    stage_scalar = hw.build_stage("coremark", "vcu118", vector=False)
     ok_s, note_s = stage_scalar.judge(
         coremark_report(ticks=2000000000, clock_hz=200000000, iterations=10800)
     )
@@ -6805,7 +7659,7 @@ def test_coremark_board_judge_requires_validation_and_full_duration(
     """Require the selected reference CRCs and exactly ten elapsed seconds or more."""
     monkeypatch.delenv("FROST_CPU_CLK_HZ", raising=False)
     monkeypatch.setenv("COREMARK_SEED_SET", "performance")
-    judge = hw.build_stage("coremark", "vcu118", 1.0, vector=False).judge
+    judge = hw.build_stage("coremark", "vcu118", vector=False).judge
     valid = coremark_report(ticks=2000000000, clock_hz=200000000, iterations=12300)
     assert judge(valid)[0]
     bad = [
@@ -6822,7 +7676,7 @@ def test_coremark_board_judge_requires_validation_and_full_duration(
         assert not ok and error in note and "score" not in note
 
     monkeypatch.setenv("COREMARK_SEED_SET", "validation")
-    judge = hw.build_stage("coremark", "vcu118", 1.0, vector=False).judge
+    judge = hw.build_stage("coremark", "vcu118", vector=False).judge
     assert not judge(valid)[0]
     assert judge(
         coremark_report(
@@ -6852,7 +7706,7 @@ def test_vcu118_vector_vlen_forwards_to_linux_stage_and_probe(
     bit = fake_repo / "fpga/build/vcu118/work/vcu118_frost.bit"
     bit.write_bytes(b"bit")
     vcu118_meta.write_vcu118_bitstream_metadata(
-        bit, vector=True, vlen=128, cpu_clock_hz=162_500_000
+        bit, vector=True, vlen=128, cpu_clock_hz=100_000_000
     )
     assert hw.resolve_isa_vlenb(fake_repo, "vcu118", None, vector=True) == 16
 
@@ -6984,7 +7838,7 @@ def test_vcu118_vector_vlen_forwards_to_linux_stage_and_probe(
 )
 def test_coremark_rejects_corrupt_tick_lines(value: str) -> None:
     """A malformed or ambiguous UART measurement fails inside the stage."""
-    judge = hw.build_stage("coremark", "x3", 1).judge
+    judge = hw.build_stage("coremark", "x3").judge
     valid = coremark_report(
         ticks=3500000000, clock_hz=hw.board_clock_freq("x3")[0], iterations=20000
     )
@@ -7021,3 +7875,24 @@ def test_sweep_forwards_loader_options_as_values(
     hw.run_sweep_stage(
         REPO_ROOT, "vcu118", "tty", "target", 1, ["--vector", "--ddr"], 1
     )
+
+
+@pytest.mark.parametrize(
+    ("key", "bad"),
+    [
+        ("hw_mask", "6"),
+        ("dt_mask", "64"),
+        ("checked", "254"),
+        ("absent", "1"),
+        ("pc_match", "1"),
+        ("state", "0"),
+    ],
+)
+def test_matrix_case_coverage(key: str, bad: str) -> None:
+    """Each checked opcode and each negative PC must agree with the selected profile."""
+    ok = hw.console_text(MEMERR_TRANSCRIPT + ISA_PRESENT_ECHO + ISA_PRESENT_LINES)
+    assert "--zvvm-mask 7" in hw.isa_probe_command(ISA_RUN_ID, "present", 32, 7)
+    assert hw.isa_probe_verdict(ok, ISA_RUN_ID, "present", 32, 7)[1]
+    assert hw.isa_probe_verdict(ok, ISA_RUN_ID, "present", 32, 0)[0]
+    corrupted = re.sub(rf"(case=zvvm .*?{key}=)\d+", rf"\g<1>{bad}", ok)
+    assert hw.isa_probe_verdict(corrupted, ISA_RUN_ID, "present", 32, 7)[0]

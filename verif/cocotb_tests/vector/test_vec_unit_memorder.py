@@ -14,16 +14,20 @@
 
 """Register and memory ordering of vec_unit's arithmetic and memory overlap.
 
-Programs of e32 loads, stores and arithmetic run through the production
-unit at LMUL 1 and 2 with a simulated reorder buffer, vector memory table
-and line client. The client stalls requests and returns responses after
-random delays in random order. An in-order reference checks every accepted
+Programs of loads, stores and arithmetic run through the production
+unit with a simulated reorder buffer, vector memory table and line client.
+The client stalls requests and returns responses after random delays in
+random order. An in-order reference checks every accepted
 sector and VRF writeback, including stores later overwritten. Programs copy
 selected registers to memory for a final byte-image check. Overlap counters
 check concurrency. A directed FP case holds both memory contexts through
 flags and a full flush after retirement.
 Integer streams check uninterrupted feed, retired writes across a flush,
-source hazards, widening accumulator halves and memory ordering.
+source hazards, widening accumulator halves and memory ordering. Mixed
+integer programs check each instruction's enabled bytes and saturation,
+configuration changes and synchronous reset with live work. Restart
+cases sweep active positions, empty bodies and off-head scalar results.
+Seeded mixed integer programs compare individual instructions with Spike.
 Crypto streams check the head bounds service, dependent bypasses, key
 broadcast, empty issues and draining reservations across a speculative flush.
 Masked reductions and viota.m race individual source overwrites and stores of
@@ -35,9 +39,12 @@ allocation, including reuse of both the ROB tag and the VMT index.
 
 import ctypes
 import math
+import os
 import random
 import struct
+import sys
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import cocotb
@@ -55,12 +62,22 @@ from cocotb_tests.vector.test_vec_unit_offhead import (
     enc_vadd_vx,
     enc_vle32,
     enc_vmv_vx,
+    enc_vmv_xs,
     enc_vse32,
     make_vtype,
     unpack_fu_complete,
 )
 from cocotb_tests.vector.vector_options import vector_option
 from config import RVY
+
+_REPO_ROOT = str(Path(__file__).resolve().parents[3])
+_VERIF_ROOT = str(Path(__file__).resolve().parents[2])
+for _p in (_REPO_ROOT, _VERIF_ROOT):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from fpga.common.zvvm import Profile as ZvvmProfile  # noqa: E402
+from models.zvvm_ref import TileWalk, bf16_gemm, int_gemm, matrix_word, tile_word  # noqa: E402
 
 BASE = 0x8000_4000
 _LIBM = ctypes.CDLL("libm.so.6")
@@ -132,17 +149,27 @@ def enc_vmacc_vv(vd: int, vs1: int, vs2: int) -> int:
     )
 
 
-# Masked forms, with vs1 selecting the seed (or the viota.m subopcode).
 # Reference operation, funct6 and optional fixed vs1 field.
 CRYPTO = {
     "vaesem.vs": ("EM", 0x29, 2),
+    "vaesem.vv": ("EM", 0x28, 2),
+    "vaesef.vs": ("EF", 0x29, 3),
     "vaesef.vv": ("EF", 0x28, 3),
+    "vaesdm.vs": ("DM", 0x29, 0),
+    "vaesdm.vv": ("DM", 0x28, 0),
+    "vaesdf.vs": ("DF", 0x29, 1),
+    "vaesdf.vv": ("DF", 0x28, 1),
+    "vaesz.vs": ("Z", 0x29, 7),
     "vaeskf1": ("KF1", 0x22, 1),
+    "vaeskf2": ("KF2", 0x2A, 2),
     "vghsh": ("GHSH", 0x2C, None),
+    "vgmul": ("GMUL", 0x28, 17),
     "vsha2cl": ("CL", 0x2F, None),
     "vsha2ch": ("CH", 0x2E, None),
     "vsha2ms": ("MS", 0x2D, None),
 }
+MATRICES = ("vqmmacc.vv", "vfwmmacc.vv")
+# Masked forms, with vs1 selecting the seed (or the viota.m subopcode).
 MASKED = {
     "vredsum": (0, 2),
     "vwredsum": (0x31, 0),
@@ -165,6 +192,8 @@ class Op:
 
     def insn(self) -> int:
         """Return the instruction word."""
+        if self.kind in MATRICES:
+            return matrix_word(self.kind, self.vd, self.vs1, self.vs2)
         if self.kind in CRYPTO:
             _, f6, fixed = CRYPTO[self.kind]
             field = self.vs1 if fixed is None else fixed
@@ -195,6 +224,11 @@ class Op:
             return enc_vle32(self.vd) | (16 << 20)
         if self.kind == "vlse":
             return enc_vle32(self.vd) | (2 << 26) | (11 << 20)
+        if self.kind in ("vsaddu", "vrgather"):
+            op = 0x20 if self.kind == "vsaddu" else 0x0C
+            return (
+                (op << 26) | (1 << 25) | self.vs2 << 20 | 4 << 12 | self.vd << 7 | 0x57
+            )
         if self.kind == "vadd":
             return enc_vadd_vx(self.vd, self.vs2)
         if self.kind == "vdot4a":
@@ -203,6 +237,10 @@ class Op:
             return 0xC2002057 | self.vs2 << 20 | self.vs1 << 15 | self.vd << 7
         if self.kind == "vnsrl":
             return 0xB200B057 | self.vs2 << 20 | self.vd << 7  # vnsrl.wi by one
+        if self.kind == "vadc":
+            return 0x40000057 | self.vs2 << 20 | self.vs1 << 15 | self.vd << 7
+        if self.kind == "vsext":
+            return 0x4A03A057 | self.vs2 << 20 | self.vd << 7  # vsext.vf2
         if self.kind == "vmv8r":
             return 0x9E03B057 | self.vs2 << 20 | self.vd << 7
         if self.kind == "vmv":
@@ -276,6 +314,30 @@ class Reference:
                 data = self.regs[op.vd + g].to_bytes(nbytes, "little")
                 for b in range(nbytes):
                     self.mem[base + b] = data[b]
+        elif op.kind == "vqmmacc.vv":
+            int_gemm(
+                self.regs,
+                self.vlen,
+                self.lmul,
+                4,
+                self.lmul * self.vlen // 32,
+                True,
+                True,
+                op.vs1,
+                op.vs2,
+                op.vd,
+            )
+        elif op.kind == "vfwmmacc.vv":
+            bf16_gemm(
+                self.regs,
+                self.vlen,
+                self.lmul,
+                self.lmul * self.vlen // 32,
+                0,
+                op.vs1,
+                op.vs2,
+                op.vd,
+            )
         elif op.kind in CRYPTO:
             model = Model(self.vlen)
             model.regs = self.regs
@@ -314,6 +376,18 @@ class Reference:
                     else:
                         reduction += ctypes.c_int32(value).value
             self.regs[op.vd] = (self.regs[op.vd] & ~mask) | (reduction & mask)
+        elif op.kind == "vsaddu":
+            self.put(
+                op.vd, [min(e + op.scalar, 0xFFFF_FFFF) for e in self.elems(op.vs2)]
+            )
+        elif op.kind == "vrgather":
+            values = self.elems(op.vs2)
+            self.put(op.vd, [values[op.scalar]] * len(values))
+        elif op.kind == "vfdiv_mixed":
+            # Exactly 1/2 on even lanes and 1/3 rounded to nearest on odd lanes.
+            x, y = self.elems(op.vs2), self.elems(op.vs1)
+            assert set(x) == {0x3F800000} and set(y) == {0x40000000, 0x40400000}
+            self.put(op.vd, [0x3F000000 if v == 0x40000000 else 0x3EAAAAAB for v in y])
         elif op.kind == "vadd":
             self.put(op.vd, [e + op.scalar for e in self.elems(op.vs2)])
         elif op.kind in ("vwaddu", "vwmul", "vwmacc"):
@@ -334,6 +408,17 @@ class Reference:
                 op.vd,
                 [(lo >> 1) | (hi << 31) for lo, hi in zip(parts[::2], parts[1::2])],
             )
+        elif op.kind == "vadc":
+            carry = self.regs[0]
+            pairs = zip(self.elems(op.vs2), self.elems(op.vs1))
+            self.put(
+                op.vd, [a + b + (carry >> i & 1) for i, (a, b) in enumerate(pairs)]
+            )
+        elif op.kind == "vsext":
+            # The low half of the element list is one source group of LMUL / 2.
+            halves = [h for e in self.elems(op.vs2) for h in (e & 0xFFFF, e >> 16)]
+            count = len(halves) // 2
+            self.put(op.vd, [ctypes.c_int16(h).value for h in halves[:count]])
         elif op.kind == "vdot4a":
             x, y, acc = self.elems(op.vs1), self.elems(op.vs2), self.elems(op.vd)
             for i in range(len(acc)):
@@ -537,6 +622,8 @@ class Harness:
             "cmd_accept": int(dut.vmu_accept.value),
             "cmd_sector": int(dut.vmem_desc_run_sector_q.value),
             "cmd_free_vmt": int(dut.vmem_desc_free_vmt_q.value),
+            "head_desc_run_sector": int(dut.u_head_mmu.o_desc_run_sector.value),
+            "head_desc_stride2": int(dut.u_head_mmu.o_desc_stride2.value),
             "sector_busy": int(dut.u_vmu.sector_busy.value),
             "req": None,
         }
@@ -676,6 +763,13 @@ class Harness:
         )
         self.pending.append({"id": rid, "data": payload, "due": self.cycle + delay})
 
+    def release_vmt(self, done_mask: int) -> None:
+        """Return slots after this edge's allocation, including on the last edge."""
+        for idx in range(4):
+            if done_mask >> idx & 1:
+                assert idx not in self.free_vmt, f"VMT entry {idx} freed twice"
+                self.free_vmt.append(idx)
+
     async def run(self, program: list[Op], limit: int = 20000, lmul: int = 1) -> None:
         """Dispatch, complete and retire the program; wait until the unit drains."""
         b = self.bench
@@ -688,12 +782,7 @@ class Harness:
         next_tag = 0
         commit: dict[str, int] = {}
         cdb_at: dict[int, int] = {}
-        freed: list[int] = []
         for _ in range(limit):
-            # A table entry released on the last edge can be allocated again
-            # one cycle later, as in the production table.
-            self.free_vmt += freed
-            freed = []
             pulses: dict[str, int] = dict(commit)
             commit = {}
             if next_op < len(program) and len(rob) < 8:
@@ -726,7 +815,10 @@ class Harness:
                     next_tag = (next_tag + 1) % ROB_DEPTH
                     next_op += 1
             if rob:
-                b.set_state(i_rob_empty=0, i_head_tag=rob[0]["tag"])
+                # Do not expose stale head metadata when the matrix tag is
+                # reused in an empty ROB. Allocation writes it on this edge.
+                first = rob[0]["alloc"] == self.cycle and rob[0]["op"].kind in MATRICES
+                b.set_state(i_rob_empty=int(first), i_head_tag=rob[0]["tag"])
                 head_op = rob[0]["op"]
                 b.set_state(i_rf_read_data=head_op.addr)
             else:
@@ -745,18 +837,15 @@ class Harness:
             b.set_state(i_lc_req_ready=int(self.rng.random() < 0.8))
             s = await self.step(pulses)
             self.accept(s["req"])
-            for idx in range(4):
-                if s["done_mask"] >> idx & 1:
-                    assert idx not in self.free_vmt + freed, (
-                        f"VMT entry {idx} freed twice"
-                    )
-                    freed.append(idx)
+            self.release_vmt(s["done_mask"])
             if s["comp"]["valid"]:
                 assert rob and s["comp"]["tag"] == rob[0]["tag"], (s["comp"], rob)
                 tag = rob[0]["tag"]
                 gen = rob[0]["generation"]
                 assert s["comp"]["exception"] == 0 and tag not in cdb_at
-                if rob[0]["op"].kind in CRYPTO:
+                if rob[0]["op"].kind in MATRICES:
+                    assert s["comp"]["value"] == rob[0]["op"].scalar
+                elif rob[0]["op"].kind in CRYPTO:
                     assert s["comp"]["value"] == rob[0]["op"].insn()
                 else:
                     assert gen in self.plans
@@ -770,10 +859,17 @@ class Harness:
                     )
                 cdb_at[tag] = self.cycle
             # The registered commit bus follows raw retirement by one cycle.
-            # Memory and group crypto require a head completion first.
+            # Memory, crypto and matrix operations need a head completion first.
             if rob:
                 head = rob[0]
-                if head["op"].kind in ("vle", "vleff", "vlse", "vse", *CRYPTO):
+                if head["op"].kind in (
+                    "vle",
+                    "vleff",
+                    "vlse",
+                    "vse",
+                    *CRYPTO,
+                    *MATRICES,
+                ):
                     ok = (
                         head["tag"] in cdb_at
                         and self.cycle - cdb_at[head["tag"]] >= 1
@@ -794,9 +890,12 @@ class Harness:
                 next_op == len(program)
                 and not rob
                 and not commit
+                # Idle was sampled before the edge. The current commit
+                # can still put the last instruction in the push register.
+                and not pulses.get("i_commit_valid")
                 and not self.pending
                 and s["idle"]
-                and len(self.free_vmt) + len(freed) == 4
+                and len(self.free_vmt) == 4
             ):
                 assert not self.queue and not self.slots and not self.checked_release
                 assert self.retired_memory == self.plans.keys()
@@ -839,6 +938,7 @@ async def check_program(
     h.response_delay = response_delay
     await h.bench.reset()
     await h.run(program, lmul=lmul)
+    assert sorted(h.free_vmt) == [0, 1, 2, 3]
     ref = Reference(h.vlen, init_mem, lmul=lmul)
     for op in program:
         ref.run(op)
@@ -1019,6 +1119,9 @@ async def test_crypto_handoff(dut: Any) -> None:
                     Op("vaesem.vs", vd=8, vs2=27),
                     Op("vaeskf1", vd=8, vs2=24),
                     Op("vaesef.vv", vd=8, vs2=24),
+                    Op("vghsh", vd=8, vs2=16, vs1=24),
+                    Op("vaesem.vv", vd=12, vs2=8),
+                    Op("vgmul", vd=8, vs2=12),
                     Op("vsha2cl", vd=12, vs2=8, vs1=24),
                     Op("vsha2ch", vd=8, vs2=12, vs1=24),
                     Op("vsha2ms", vd=16, vs2=12, vs1=8),
@@ -1238,7 +1341,7 @@ async def test_crypto_empty_issue(dut: Any) -> None:
             64, 4, [vclmul(12, 16), vclmul(12, 18), vclmul(24, 12)], False
         ) == [0, 2, 6]
 
-    # 4. vaeskf1 WAW-only pair, 3-op vaesem -> vaeskf1 -> vaesem ([0, 2, 6], bypass 5'b10100),
+    # 4. vaeskf1 WAW-only pair, 3-op vaesem -> vaeskf1 -> vaesem ([0, 2, 4], distances two and four),
     # and vaesem.vs scalar-key hazard waiting for full tail_wr drain.
     def enc_vaeskf1(vd: int, vs2: int) -> int:
         return 0x8A00A077 | vs2 << 20 | vd << 7
@@ -1259,9 +1362,12 @@ async def test_crypto_empty_issue(dut: Any) -> None:
     assert len(key_feed) == 2 and key_feed[1] >= 10, key_feed
 
     # Queue vaesem -> vaeskf1 -> vaesem behind a vmacc so all three sit in VIQ together:
-    # confirms exact [0, 2, 6] spacing and multi-hit bypass_q[1][2] == 5'b10100.
+    # check the distance-two and distance-four hits together.
     def enc_vghsh_vv(vd: int, vs2: int, vs1: int) -> int:
         return 0xB2002077 | vs2 << 20 | vs1 << 15 | vd << 7
+
+    def enc_vgmul_vv(vd: int, vs2: int) -> int:
+        return 0xA208A077 | vs2 << 20 | vd << 7
 
     def enc_vsha2cl_vv(vd: int, vs2: int, vs1: int) -> int:
         return 0xBE002077 | vs2 << 20 | vs1 << 15 | vd << 7
@@ -1269,18 +1375,39 @@ async def test_crypto_empty_issue(dut: Any) -> None:
     def enc_vsha2ch_vv(vd: int, vs2: int, vs1: int) -> int:
         return 0xBA002077 | vs2 << 20 | vs1 << 15 | vd << 7
 
+    def enc_vsha2ms_vv(vd: int, vs2: int, vs1: int) -> int:
+        return 0xB6002077 | vs2 << 20 | vs1 << 15 | vd << 7
+
+    ghash_operands: list[int] = []
+
     async def run_queued_opve(
         words_after_vmacc: list[int],
         *,
         vl_val: int = 4,
+        vl_vals: list[int] | None = None,
+        lmul_code: int = 0,
+        seed: int | None = None,
         expect_byp: tuple[int, int] | None = None,
+        expect_byp_hi: tuple[int, int] | None = None,
     ) -> tuple[list[int], bool]:
-        hq = CryptoHarness(dut, random.Random(733))
+        hq = CryptoHarness(dut, random.Random(733 if seed is None else seed))
         bq = hq.bench
         await bq.reset()
-        vt32 = make_vtype(32)
+        if seed is not None:
+            # Load the operands into the reset-free VRF with identical service delays.
+            hq.rng = random.Random(42)
+            await hq.run(
+                [Op("vle", vd=r, addr=BASE + 64 * r) for r in (8, 12, 16, 20, 24)]
+            )
+        vt32 = make_vtype(32, lmul_code=lmul_code)
         bq.set_state(i_vtype=vt32, i_vl=vl_val, i_vstart=0, i_rob_empty=0)
-        all_words = [enc_vmacc_vv(4, 16, 20), *words_after_vmacc]
+        prefix = (
+            [enc_vmacc_vv(4, 16, 20), enc_vmacc_vv(4, 4, 20)]
+            if vl_vals is not None
+            else [enc_vmacc_vv(4, 16, 20)]
+        )
+        n_pre = len(prefix)
+        all_words = [*prefix, *words_after_vmacc]
         for tag, word in enumerate(all_words):
             await bq.tick(
                 i_alloc=1,
@@ -1290,8 +1417,13 @@ async def test_crypto_empty_issue(dut: Any) -> None:
                 i_alloc_vtype=vt32,
             )
         for tag in range(len(all_words)):
-            bq.set_state(i_head_tag=tag, i_rob_empty=0)
-            if tag >= 1:
+            op_vl = (
+                vl_vals[tag - n_pre]
+                if (tag >= n_pre and vl_vals is not None)
+                else vl_val
+            )
+            bq.set_state(i_head_tag=tag, i_vl=op_vl, i_rob_empty=0)
+            if tag >= n_pre:
                 for _ in range(16):
                     s = await hq.step({})
                     if s["comp"]["valid"]:
@@ -1300,17 +1432,41 @@ async def test_crypto_empty_issue(dut: Any) -> None:
                 else:
                     raise AssertionError("queued OP-VE head check timeout")
                 await hq.step({})
-            bq.set_state(i_head_tag=tag + 1, i_rob_empty=int(tag == len(all_words) - 1))
+            bq.set_state(
+                i_head_tag=tag if vl_vals is not None else tag + 1,
+                i_vl=op_vl,
+                i_rob_empty=int(tag == len(all_words) - 1),
+            )
             s = await hq.step(dict(i_commit_valid=1, i_commit_tag=tag))
             assert not s["commit_hold"]
         cq = dut.u_engine.u_crypto_exec
         saw = False
-        for _ in range(64):
+        for _ in range(96):
             s = await hq.step({})
+            if seed is not None and cq.ghash_launch.value:
+                # The first read uses vs2 = v16, with both 128-bit groups active.
+                assert int(cq.active.value) == 0b1111
+                ghash_operands.append(int(cq.i_rdata.value) & ((1 << 256) - 1))
             if expect_byp is not None and int(cq.launch.value):
                 port, pat = expect_byp
-                if ((int(cq.bypass_q[1].value) >> (5 * port)) & 31) == pat:
-                    saw = True
+                # Bits 6 and 5 are the AES taps at distances two and three.
+                hits = (int(cq.bypass_q[1].value) >> (5 * port)) & 31
+                hits |= ((int(cq.aes_now_q[1].value) >> (2 * port)) & 1) << 6
+                hits |= ((int(cq.aes_hit_q[1].value) >> (2 * port)) & 1) << 5
+                if hits == pat:
+                    if expect_byp_hi is None:
+                        saw = True
+                    else:
+                        hi_port, hi_pat = expect_byp_hi
+                        hi = (int(cq.bypass_hi_q[1].value) >> (5 * hi_port)) & 31
+                        hi |= (
+                            (int(cq.aes_now_q[1].value) >> (2 * hi_port + 1)) & 1
+                        ) << 6
+                        hi |= (
+                            (int(cq.aes_hit_q[1].value) >> (2 * hi_port + 1)) & 1
+                        ) << 5
+                        if hi == hi_pat:
+                            saw = True
             if s["idle"]:
                 break
         else:
@@ -1318,78 +1474,183 @@ async def test_crypto_empty_issue(dut: Any) -> None:
         assert hq.writes == [t + 5 for t in hq.feed]
         return [t - hq.feed[0] for t in hq.feed], saw
 
-    feed_waw, saw_10100 = await run_queued_opve(
-        [enc_vaesem_vv(8, 16), enc_vaeskf1(8, 20), enc_vaesem_vv(8, 24)],
-        expect_byp=(2, 0b10100),
-    )
-    assert feed_waw == [0, 2, 6], feed_waw
-    assert saw_10100, (
-        "expected bypass_q[1][2] == 5'b10100 on 3-op vaesem -> vaeskf1 -> vaesem"
-    )
+    # The youngest write supplies the low half in each chain.
+    for middle in (enc_vaeskf1(8, 20), enc_vaesem_vv(8, 20), enc_vaeskf1(8, 8)):
+        feed, saw = await run_queued_opve(
+            [enc_vaesem_vv(8, 16), middle, enc_vaesem_vv(8, 24)],
+            expect_byp=(2, 0b1010000),
+        )
+        assert feed == [0, 2, 4] and saw, (middle, feed, saw)
 
-    # 3-op S=4 AES round chain: [0, 4, 8] with multi-hit bypass_q[1][2] == 5'b10001.
-    feed_chain, saw_10001 = await run_queued_opve(
-        [enc_vaesem_vv(8, 16), enc_vaesem_vv(8, 20), enc_vaesem_vv(8, 24)],
-        expect_byp=(2, 0b10001),
-    )
-    assert feed_chain == [0, 4, 8], feed_chain
-    assert saw_10001, "expected bypass_q[1][2] == 5'b10001 on 3-op S=4 AES round chain"
-
-    # Broadcast vaesem.vs RAW on vd (disjoint vs2) streams at S=4; AES->GHASH
-    # and GHASH->GHASH stream at S=4 across all VLENs; SHA-256 chains and
-    # SHA-256->AES/GHASH stream at S=5; 256b dual AES -> 256b dual AES/SHA-256/GHASH
-    # streams at S=4; GHASH -> AES/SHA-256 keeps the conservative S=7 VIQ
-    # spacing at VLEN>=256 (S=4 at VLEN=128) with vec_unit.sv untouched.
+    # AES producers supply all e32 consumers at S=2. GHASH and SHA use S=4.
     vlen_crypto = len(dut.u_engine.u_crypto_exec.o_wdata)
     feed_vs_vd, _ = await run_queued_opve([enc_vaesem_vs(8, 16), enc_vaesem_vs(8, 20)])
-    assert feed_vs_vd == [0, 4], feed_vs_vd
+    assert feed_vs_vd == [0, 2], feed_vs_vd
     feed_aes_gh, _ = await run_queued_opve(
         [enc_vaesem_vv(8, 16), enc_vghsh_vv(12, 8, 24)]
     )
-    assert feed_aes_gh == [0, 4], feed_aes_gh
+    assert feed_aes_gh == [0, 2], feed_aes_gh
     feed_gh_aes, _ = await run_queued_opve(
         [enc_vghsh_vv(8, 16, 20), enc_vaesem_vv(12, 8)]
     )
-    assert feed_gh_aes == ([0, 7] if vlen_crypto >= 256 else [0, 4]), feed_gh_aes
-    feed_gh_waw, saw_gh_10100 = await run_queued_opve(
+    assert feed_gh_aes == [0, 4], feed_gh_aes
+    feed_gh_waw, saw_gh_waw = await run_queued_opve(
         [enc_vghsh_vv(8, 16, 20), enc_vaeskf1(8, 20), enc_vghsh_vv(8, 24, 28)],
-        expect_byp=(2, 0b10100),
+        expect_byp=(2, 0b1010000),
     )
-    assert feed_gh_waw == [0, 2, 6], feed_gh_waw
-    assert saw_gh_10100, "expected bypass_q[1][2] == 5'b10100 on vghsh WAW+RAW"
+    assert feed_gh_waw == [0, 2, 4], feed_gh_waw
+    assert saw_gh_waw, "expected two matching writers on vghsh WAW+RAW"
     feed_sha_sha, _ = await run_queued_opve(
         [enc_vsha2cl_vv(8, 16, 20), enc_vsha2ch_vv(12, 8, 24)]
     )
-    assert feed_sha_sha == [0, 5], feed_sha_sha
+    assert feed_sha_sha == [0, 4], feed_sha_sha
     feed_sha_aes, _ = await run_queued_opve(
         [enc_vsha2cl_vv(8, 16, 20), enc_vaesem_vv(12, 8)]
     )
-    assert feed_sha_aes == [0, 5], feed_sha_aes
+    assert feed_sha_aes == [0, 4], feed_sha_aes
+    # Both handoffs use the earliest tap. The SHA result must reach GHASH
+    # through vs1 before AES reads the GHASH destination through vs2.
+    feed_mixed, sha_hit = await run_queued_opve(
+        [enc_vsha2ch_vv(8, 16, 20), enc_vghsh_vv(12, 16, 8), enc_vaesem_vv(24, 12)],
+        expect_byp=(1, 0b10000),
+    )
+    assert feed_mixed == [0, 4, 8] and sha_hit, feed_mixed
+    feed_rounds, saw_rounds = await run_queued_opve(
+        [
+            enc_vsha2cl_vv(8, 16, 20),
+            enc_vsha2ch_vv(16, 8, 20),
+            enc_vsha2cl_vv(8, 16, 24),
+        ],
+        vl_val=min(8, vlen_crypto // 32),
+        expect_byp=(2, 0b00001),
+        expect_byp_hi=(0, 0b10000) if vlen_crypto >= 256 else None,
+    )
+    assert feed_rounds == [0, 4, 8] and saw_rounds, feed_rounds
     if vlen_crypto >= 256:
         feed_aes_aes_dual, _ = await run_queued_opve(
             [enc_vaesem_vv(8, 16), enc_vaesem_vv(12, 8)], vl_val=8
         )
-        assert feed_aes_aes_dual == [0, 4], feed_aes_aes_dual
+        assert feed_aes_aes_dual == [0, 2], feed_aes_aes_dual
         feed_aes_sha_dual, _ = await run_queued_opve(
             [enc_vaesem_vv(8, 16), enc_vsha2cl_vv(12, 8, 24)], vl_val=8
         )
-        assert feed_aes_sha_dual == [0, 4], feed_aes_sha_dual
+        assert feed_aes_sha_dual == [0, 2], feed_aes_sha_dual
         feed_aes_gh_dual, _ = await run_queued_opve(
             [enc_vaesem_vv(8, 16), enc_vghsh_vv(12, 8, 24)], vl_val=8
         )
-        assert feed_aes_gh_dual == [0, 4], feed_aes_gh_dual
+        assert feed_aes_gh_dual == [0, 2], feed_aes_gh_dual
         feed_gh_gh_dual, _ = await run_queued_opve(
             [enc_vghsh_vv(8, 16, 20), enc_vghsh_vv(12, 8, 24)], vl_val=8
         )
         assert feed_gh_gh_dual == [0, 4], feed_gh_gh_dual
-        feed_gh_aes_dual, _ = await run_queued_opve(
-            [enc_vghsh_vv(8, 16, 20), enc_vaesem_vv(12, 8)], vl_val=8
+        # Direct S=4 handoff from GHASH and GMUL to AES, KF1, and SHA-256 across all ports.
+        for prod_insn in (enc_vghsh_vv(8, 16, 20), enc_vgmul_vv(8, 16)):
+            for cons_insn, exp_port in (
+                (enc_vaesem_vv(12, 8), 0),  # AES vs2
+                (enc_vaesem_vv(8, 24), 2),  # AES vd
+                (enc_vaesem_vs(8, 24), 2),  # AES .vs disjoint key, RAW on vd
+                (enc_vaeskf1(12, 8), 0),  # KF1 vs2
+                (enc_vsha2cl_vv(12, 8, 24), 0),  # SHA-256 CL vs2
+                (enc_vsha2ch_vv(12, 24, 8), 1),  # SHA-256 CH vs1
+                (enc_vsha2ms_vv(12, 8, 24), 0),  # SHA-256 MS vs2
+                (enc_vsha2cl_vv(8, 16, 24), 2),  # SHA-256 CL vd
+            ):
+                feed_s4, saw_s4 = await run_queued_opve(
+                    [prod_insn, cons_insn],
+                    vl_val=8,
+                    expect_byp=(exp_port, 0b10000),
+                    expect_byp_hi=(exp_port, 0b10000),
+                )
+                assert feed_s4 == [0, 4], (hex(prod_insn), hex(cons_insn), feed_s4)
+                assert saw_s4, (hex(prod_insn), hex(cons_insn))
+        # Broadcast key aliasing GHASH vd (both base v8 and interior m2 reg v9) must drain.
+        feed_gh_key_base, _ = await run_queued_opve(
+            [enc_vghsh_vv(8, 16, 20), enc_vaesem_vs(12, 8)], vl_val=8
         )
-        assert feed_gh_aes_dual == [0, 7], feed_gh_aes_dual
-        feed_gh_sha_dual, _ = await run_queued_opve(
-            [enc_vghsh_vv(8, 16, 20), enc_vsha2cl_vv(12, 8, 24)], vl_val=8
+        assert len(feed_gh_key_base) == 2 and feed_gh_key_base[1] >= 10, (
+            feed_gh_key_base
         )
-        assert feed_gh_sha_dual == [0, 7], feed_gh_sha_dual
+        vl_int = 2 * (vlen_crypto // 32)
+        b1_int = vl_int // 8
+        feed_gh_key_int, _ = await run_queued_opve(
+            [enc_vghsh_vv(8, 16, 20), enc_vaesem_vs(12, 9)],
+            vl_val=vl_int,
+            lmul_code=1,
+        )
+        assert feed_gh_key_int[b1_int] - feed_gh_key_int[0] >= b1_int + 9, (
+            feed_gh_key_int
+        )
+        # Mixed-vl pairs (4,8), (8,4), and (12,16) (m2 at VLEN=256 / m1 both 256b slices at VLEN=512).
+        feed_4_8, saw_4_8 = await run_queued_opve(
+            [enc_vghsh_vv(8, 16, 20), enc_vaesem_vv(12, 8)],
+            vl_val=8,
+            vl_vals=[4, 8],
+            expect_byp=(0, 0b10000),
+            expect_byp_hi=(0, 0b00000),
+        )
+        assert feed_4_8 == [0, 4] and saw_4_8, (feed_4_8, saw_4_8)
+        feed_8_4, saw_8_4 = await run_queued_opve(
+            [enc_vghsh_vv(8, 16, 20), enc_vsha2cl_vv(12, 8, 24)],
+            vl_val=8,
+            vl_vals=[8, 4],
+            expect_byp=(0, 0b10000),
+            expect_byp_hi=(0, 0b10000),
+        )
+        assert feed_8_4 == [0, 4] and saw_8_4, (feed_8_4, saw_8_4)
+        lm_16 = 0 if vlen_crypto >= 512 else 1
+        feed_12_16, _ = await run_queued_opve(
+            [enc_vghsh_vv(8, 16, 20), enc_vaesem_vv(12, 8)],
+            vl_val=16,
+            vl_vals=[12, 16],
+            lmul_code=lm_16,
+        )
+        assert feed_12_16 == [0, 1, 4, 5], feed_12_16
+        # The low half sees both writers, the high half only GHASH.
+        for p3_insn in (enc_vaesem_vv(12, 8), enc_vsha2cl_vv(12, 8, 24)):
+            feed_3op, saw_3op = await run_queued_opve(
+                [enc_vghsh_vv(8, 16, 20), enc_vaeskf1(8, 24), p3_insn],
+                vl_val=8,
+                vl_vals=[8, 4, 8],
+                expect_byp=(0, 0b1010000),
+                expect_byp_hi=(0, 0b10000),
+            )
+            assert feed_3op == [0, 2, 4] and saw_3op, (hex(p3_insn), feed_3op, saw_3op)
+        # Alternating dependent GHASH -> AES -> GHASH -> AES train:
+        # 4-op m1 (vl=8) runs at [0, 4, 6, 10]; 4-op m4 (vl=32, B=4) has zero read bubbles.
+        feed_alt_m1, _ = await run_queued_opve(
+            [
+                enc_vghsh_vv(8, 16, 20),
+                enc_vaesem_vv(12, 8),
+                enc_vghsh_vv(8, 12, 20),
+                enc_vaesem_vv(12, 8),
+            ],
+            vl_val=8,
+        )
+        assert feed_alt_m1 == [0, 4, 6, 10], feed_alt_m1
+        feed_alt_m4, _ = await run_queued_opve(
+            [
+                enc_vghsh_vv(8, 16, 20),
+                enc_vaesem_vv(12, 8),
+                enc_vghsh_vv(8, 12, 20),
+                enc_vaesem_vv(12, 8),
+            ],
+            vl_val=32,
+            lmul_code=2 if vlen_crypto == 256 else 1,
+        )
+        assert feed_alt_m4 == list(range(16)), feed_alt_m4
+        # Zvkt fixed-control differing-data timing check on GHASH -> AES -> SHA.
+        feed_ct0, _ = await run_queued_opve(
+            [enc_vghsh_vv(8, 16, 20), enc_vaesem_vv(12, 8), enc_vsha2cl_vv(24, 12, 8)],
+            vl_val=8,
+            seed=101,
+        )
+        feed_ct1, _ = await run_queued_opve(
+            [enc_vghsh_vv(8, 16, 20), enc_vaesem_vv(12, 8), enc_vsha2cl_vv(24, 12, 8)],
+            vl_val=8,
+            seed=909,
+        )
+        assert len(ghash_operands) == 2 and ghash_operands[0] != ghash_operands[1]
+        assert feed_ct0 == [0, 4, 6] and feed_ct0 == feed_ct1, (feed_ct0, feed_ct1)
 
 
 @cocotb.test()
@@ -1411,7 +1672,7 @@ async def test_continuous_integer_issue(dut: Any) -> None:
         h.flush_tail = True
         await h.run(products + reductions, lmul=lm)
         assert h.flushed
-        beats = max(1, h.vlen // 256)
+        beats = h.vlen // (64 * int(dut.u_engine.u_int_exec.MUL_LANES.value))
         red_beats = max(1, h.vlen // 256)
         prod_beats = len(products) * lm * beats
         expected = prod_beats + len(reductions) * lm * red_beats
@@ -1427,7 +1688,16 @@ async def test_continuous_integer_issue(dut: Any) -> None:
         if lm == 4:
             assert h.feed == list(range(h.feed[0], h.feed[0] + expected)), h.feed
         else:
-            assert all(a < b for a, b in zip(h.feed, h.feed[1:])), h.feed
+            # The first reduction waits for a free write clock after the MAC.
+            # A single-beat reduction then leaves one issue clock between
+            # instructions. At VLEN 512 the two read beats can hand off.
+            transition = {128: 4, 256: 3, 512: 2}[h.vlen]
+            first_reduction = h.feed[prod_beats - 1] + transition
+            assert h.feed[prod_beats:] == [
+                first_reduction + 2 * i + beat
+                for i in range(len(reductions))
+                for beat in range(red_beats)
+            ], h.feed
         assert h.writes == [r for r in range(12, 32) for _ in range(beats)] + [
             op.vd for op in reductions
         ]
@@ -1483,7 +1753,7 @@ async def test_integer_stream_dependencies(dut: Any) -> None:
         h.flush_tail = True
         await h.run([dot] * 4, lmul=lm)
         assert h.flushed
-        beats = max(1, h.vlen // 256)
+        beats = h.vlen // (64 * int(dut.u_engine.u_int_exec.MUL_LANES.value))
         if lm == 4 and h.vlen >= 256:
             assert h.feed[-1] - h.feed[0] + 1 == 4 * lm * beats, h.feed
         h.feed.clear()
@@ -1569,6 +1839,35 @@ async def test_memory_beside_older_arithmetic(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_single_arithmetic_drain(dut: Any) -> None:
+    """A lone broadcast must finish even if the unit was idle at commit."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    h = Harness(dut, random.Random(17), {})
+    await h.bench.reset()
+    await h.run([Op("vmv", vd=1, scalar=0x1122_3344)])
+    value = await h.bench.run_vtox_expect(enc_vmv_xs(1), sew=32, vl=1)
+    assert value == 0x1122_3344
+
+
+@cocotb.test()
+async def test_load_overwrites_packed_source(dut: Any) -> None:
+    """A load into the last source registers waits for the final packed beat."""
+    r = stride(len(dut.u_engine.o_xr_data))
+    program = [Op("vle", vd=v, addr=BASE + v * r) for v in (0, 8, 16)]
+    for k in range(4):
+        out = BASE + 4096 + 16 * k * r
+        program += [
+            Op("vadc", vd=24, vs2=8, vs1=16),
+            Op("vle", vd=22, addr=BASE + 2048 + 4 * k * r, e8=True),
+            Op("vse", vd=24, addr=out),
+            Op("vsext", vd=24, vs2=16),
+            Op("vle", vd=18, addr=BASE + 2048 + (4 * k + 2) * r, e8=True),
+            Op("vse", vd=24, addr=out + 8 * r),
+        ]
+    await check_program(dut, 0x2A4, program, lmul=8, response_delay=0)
+
+
+@cocotb.test()
 async def test_loads_share_the_memory_unit(dut: Any) -> None:
     """Independent loads overlap in the memory unit; their consumer waits for both."""
     vlen = len(dut.u_engine.o_xr_data)
@@ -1587,11 +1886,11 @@ async def test_loads_share_the_memory_unit(dut: Any) -> None:
 
 
 class DrainTogetherHarness(Harness):
-    """Finish a store in the cycle of the last register write of a load beside it.
+    """Line up both completion requests, with the store in context zero.
 
     An older store keeps the posted-store record busy, so this one stays in its
-    context. Both contexts then drain on the same edge and complete one after
-    the other, the store first.
+    context. Both contexts ask for completion together. The store wins
+    the first cycle and the load follows one cycle later.
     """
 
     def __init__(
@@ -1603,6 +1902,8 @@ class DrainTogetherHarness(Harness):
         self.record = record
         self.store = store
         self.address: dict[int, int] = {}
+        self.fast_turn = vector_option(dut, "FAST_TURN")
+        self.first_load: int | None = None
         self.last_beat = False
         self.last_write: int | None = None
         self.issued: int | None = None
@@ -1618,8 +1919,20 @@ class DrainTogetherHarness(Harness):
     def respond(self) -> dict[str, int]:
         """Hold the older store's replies, and the other one's last until it is due."""
         hold = self.record if self.issued is None else set()
+        # Allow the following command to arrive before the fast completion.
+        if self.fast_turn and self.last_write is None:
+            loads = {self.address[p["id"]] for p in self.pending}
+            loads -= self.record | self.store
+            if loads and self.first_load is None:
+                self.first_load = self.cycle
+            if self.first_load is not None and self.cycle < self.first_load + 3:
+                hold = hold | loads
         left = [p for p in self.pending if self.address[p["id"]] in self.store]
-        if len(left) == 1 and not self.last_beat:
+        # An ack clears the store identity at the next edge. In fast
+        # mode the load asks to complete on its write edge, so answer
+        # while its last beat is still in the aligner.
+        finish = self.final_load_beat() if self.fast_turn else self.last_beat
+        if len(left) == 1 and not finish:
             hold = hold | self.store
         for reply in self.pending:
             if self.address[reply["id"]] not in hold:
@@ -1630,6 +1943,23 @@ class DrainTogetherHarness(Harness):
                     "i_lc_resp_data": reply["data"],
                 }
         return {}
+
+    def final_load_beat(self) -> bool:
+        """One active load identity and its final beat in the aligner."""
+        u = self.dut.u_vmu
+        loads = int(u.buf_valid_q.value) & ~int(u.buf_store_q.value)
+        return (
+            int(u.ctx_live_q.value) == 3
+            and bool(int(u.rec_valid_q.value))
+            and bool(int(u.wb_last_beat.value))
+            and loads.bit_count() == 1
+        )
+
+    async def step(self, pulses: dict[str, int]) -> dict[str, Any]:
+        """Let the aligner settle before choosing the next response."""
+        sample = await super().step(pulses)
+        await Timer(1, unit="ns")
+        return sample
 
     def observe(self) -> None:
         """Find the load's last beat and write, and the issue that waits for it."""
@@ -1642,18 +1972,12 @@ class DrainTogetherHarness(Harness):
                 self.issued = self.cycle
             if self.accepted is None and int(self.dut.vmu_accept.value):
                 self.accepted = self.cycle, int(u.ctx_live_q.value)
-        loads = int(u.buf_valid_q.value) & ~int(u.buf_store_q.value)
-        self.last_beat = (
-            int(u.ctx_live_q.value) == 3
-            and bool(int(u.rec_valid_q.value))
-            and bool(int(u.wb_last_beat.value))
-            and loads.bit_count() == 1
-        )
-        self.note("contexts_drain_together", int(u.ctx_drained.value) == 3)
+        self.last_beat = self.final_load_beat()
+        self.note("completion_collision", int(u.ctx_can_retire.value) == 3)
 
 
 async def load_beside_store(dut: Any, program: list[Op]) -> DrainTogetherHarness:
-    """Run program behind a load of v6 that drains together with a store."""
+    """Run behind a load of v6 that competes with a store for completion."""
     vlen = len(dut.u_engine.o_xr_data)
     first, second = BASE + 4096, BASE + 4352
     offsets = range(0, stride(vlen), 32)
@@ -1676,7 +2000,7 @@ async def load_beside_store(dut: Any, program: list[Op]) -> DrainTogetherHarness
         ]
     )
     check_memory(h, h.ref)
-    assert h.events.get("contexts_drain_together", 0) == 1, h.events
+    assert h.events.get("completion_collision", 0) == 1, h.events
     return h
 
 
@@ -1697,7 +2021,7 @@ async def test_load_reuses_released_register(dut: Any) -> None:
     assert h.last_write is not None and h.accepted is not None
     cycle, live = h.accepted
     if vector_option(dut, "FAST_TURN"):
-        assert (cycle - h.last_write, live) == (2, 0b10), (h.last_write, h.accepted)
+        assert (cycle - h.last_write, live) == (1, 0b10), (h.last_write, h.accepted)
     else:
         assert cycle - h.last_write > 2 and live == 0, (h.last_write, h.accepted)
 
@@ -1881,7 +2205,7 @@ async def test_register_hazards_through_memory(dut: Any) -> None:
 
 @dataclass(frozen=True)
 class FpDivide(Op):
-    """An unmasked e32 divide whose zero divisor raises DZ."""
+    """An unmasked e32 divide for exception and mixed-return tests."""
 
     def insn(self) -> int:
         """Encode vfdiv.vv vd, vs2, vs1."""
@@ -2217,6 +2541,39 @@ async def test_fp_overlap_and_memory_ordering(dut: Any) -> None:
         else "vle_war_held_by_fp"
     )
     assert total_events.get(held, 0) > 0, total_events
+
+    # Observe full register groups through memory after clients exchange
+    # ownership. A load reuses the divide source while its early lane waits.
+    # Two fast AES handoffs are bracketed by four-clock families. A packed
+    # saturating write feeds a gather, then a store snapshots that result
+    # before the next packed write reuses its destination.
+    mem = initial_memory(random.Random(0xB34))
+    for i, byte in enumerate(struct.pack("<ff", 2.0, 3.0) * (r // 4)):
+        mem[BASE + i] = byte
+    mixed = [
+        Op("vmv", vd=2, scalar=0x3F800000),
+        Op("vle", vd=4, addr=BASE),
+        Op("vle", vd=8, addr=BASE + 256),
+        Op("vle", vd=10, addr=BASE + 512),
+        Op("vle", vd=12, addr=BASE + 768),
+        FpDivide("vfdiv_mixed", vd=6, vs2=2, vs1=4),
+        Op("vle", vd=4, addr=BASE + 1024),
+        Op("vfadd", vd=14, vs2=6, vs1=2),
+        Op("vse", vd=14, addr=BASE + 4096),
+        Op("vsha2cl", vd=8, vs2=10, vs1=12),
+        Op("vghsh", vd=10, vs2=12, vs1=8),
+        Op("vaesem.vv", vd=4, vs2=10),
+        Op("vaesem.vv", vd=12, vs2=4),
+        Op("vghsh", vd=8, vs2=12, vs1=10),
+        Op("vsaddu", vd=10, vs2=8, scalar=0x70000000),
+        Op("vrgather", vd=12, vs2=10, scalar=vlen // 16 - 1),
+        Op("vse", vd=12, addr=BASE + 4352),
+        Op("vsaddu", vd=12, vs2=6, scalar=0xD0000000),
+        Op("vse", vd=10, addr=BASE + 4608),
+        Op("vse", vd=12, addr=BASE + 4864),
+        Op("vse", vd=8, addr=BASE + 5120),
+    ]
+    await check_program(dut, 0xB34, mixed, lmul=2, mem=mem, response_delay=11)
 
 
 @cocotb.test()
@@ -2975,3 +3332,549 @@ async def test_retired_span_after_sector_cancel(dut: Any) -> None:
             }
             span_requests = (address + h.vlen // 8 - 1) // 32 - address // 32 + 1
             assert h.events["read_requests"] == 1 + span_requests
+
+
+def _zvvm_tile_enabled(vlen: int) -> bool:
+    """Return True when FROST_VECTOR_ZVVM_TILE=1 is active in this build."""
+    return ZvvmProfile.from_runner(
+        os.environ,
+        os.environ.get("FROST_VERILATOR_EXTRA_ARGS", ""),
+        vector=True,
+        vlen=vlen,
+    ).tile
+
+
+@cocotb.test()
+async def test_zvvm_tile_memorder(dut: Any) -> None:
+    """Verify linear and element-run tile ops beside vector arithmetic, VMU, and uncached fallback."""
+    vlen = len(dut.u_engine.o_xr_data)
+    if not _zvvm_tile_enabled(vlen):
+        return
+
+    Clock(dut.i_clk, 10, unit="ns").start()
+    rng = random.Random(20260401)
+    vlen_bytes = vlen // 8
+    epr32 = vlen // 32
+
+    # Populate cached DDR [BASE..BASE+0x1000) and uncached BRAM [0x10000..0x10200).
+    init_mem: dict[int, int] = {}
+    for off in range(0x1000):
+        init_mem[BASE + off] = (off * 37 + 0x13) & 0xFF
+    unc_mem: dict[int, int] = {
+        0x0001_0000 + off: (off * 53 + 0x91) & 0xFF for off in range(0x200)
+    }
+
+    h = Harness(dut, rng, init_mem)
+    h.checking = False
+    b = h.bench
+    b.scalar_regs[11] = 8  # stride-8 trap check for STRIDE_SPAN=1!
+    b.scalar_regs[12] = 5  # non-natural LD=5
+    b.scalar_regs[13] = 1 << 62  # zero-test before shift -> ld_bytes = 0
+    b.state["i_unc_port_ready"] = 1
+    b.pulse_defaults.update(
+        i_unc_resp_valid=0,
+        i_unc_resp_data=0,
+        i_unc_resp_error=0,
+    )
+
+    # Reset the unit.
+    await b.tick(i_rst=1)
+    await b.tick(i_rst=1)
+    await b.tick(i_rst=0)
+
+    # Architectural model: 32 registers of VLEN bits + cached/uncached byte images.
+    arch_regs = [0] * 32
+    arch_mem = dict(init_mem)
+    arch_unc = dict(unc_mem)
+
+    def read_elem(reg_base: int, flat_idx: int) -> int:
+        r = reg_base + (flat_idx // epr32)
+        lane = flat_idx % epr32
+        return (arch_regs[r] >> (32 * lane)) & 0xFFFF_FFFF
+
+    def write_elem(reg_base: int, flat_idx: int, val: int) -> None:
+        r = reg_base + (flat_idx // epr32)
+        lane = flat_idx % epr32
+        mask = ~(0xFFFF_FFFF << (32 * lane))
+        arch_regs[r] = (arch_regs[r] & mask) | ((val & 0xFFFF_FFFF) << (32 * lane))
+
+    def apply_tile_ref(
+        store: bool,
+        trans: bool,
+        lmul: int,
+        vl: int,
+        vd: int,
+        base: int,
+        rs2_val: int,
+        vm: int = 1,
+    ) -> None:
+        walk = TileWalk(vlen, 32, lmul, not trans, base, rs2_val)
+        for i in range(vl):
+            if vm or ((arch_regs[0] >> i) & 1):
+                pa = walk.addr
+                re = walk.reg_elem()
+                target = arch_unc if pa < 0x40000 else arch_mem
+                if store:
+                    val = read_elem(vd, re)
+                    for k in range(4):
+                        target[pa + k] = (val >> (8 * k)) & 0xFF
+                else:
+                    val = sum((target.get(pa + k, 0) << (8 * k)) for k in range(4))
+                    write_elem(vd, re, val)
+            walk.advance()
+
+    async def exec_stream(
+        ops: list[dict[str, Any]], *, lmul: int, vl: int
+    ) -> tuple[list[int], int, int]:
+        """Run a mixed stream of vector arith, vmv.x.s, and tile loads/stores."""
+        lmul_code = {1: 0, 2: 1, 4: 2, 8: 3}[lmul]
+        vtype = make_vtype(32, lmul_code=lmul_code)
+        b.set_state(i_vl=vl, i_vtype=vtype, i_grant=1, i_vstart=0)
+        rob: list[dict[str, Any]] = []
+        next_op = 0
+        next_tag = 0
+        commit: dict[str, int] = {}
+        cdb_at: dict[int, int] = {}
+        vtox_results: list[int] = []
+        unc_due: tuple[int, int] | None = None
+        linear_tile_spans = 0
+        elem_run_tiles = 0
+
+        for _ in range(12000):
+            pulses: dict[str, int] = dict(commit)
+            commit = {}
+            if unc_due is not None and h.cycle == unc_due[0]:
+                pulses.update(i_unc_resp_valid=1, i_unc_resp_data=unc_due[1])
+                unc_due = None
+            if next_op < len(ops) and len(rob) < 8:
+                op = ops[next_op]
+                is_vmem = op["kind"] == "vmem"
+                is_vtox = op["kind"] == "vtox"
+                if not is_vmem or h.free_vmt:
+                    vmt = h.free_vmt.pop(0) if is_vmem else 0
+                    pulses.update(
+                        i_alloc=1,
+                        i_alloc_tag=next_tag,
+                        i_alloc_is_varith=int(not is_vmem),
+                        i_alloc_is_vtox=int(is_vtox),
+                        i_alloc_is_vmem=int(is_vmem),
+                        i_alloc_is_vload=int(is_vmem and not op["store"]),
+                        i_alloc_vtype=vtype,
+                        i_alloc_vmt_idx=vmt,
+                        i_alloc_insn=op["insn"],
+                    )
+                    rob.append(
+                        {"tag": next_tag, "op": op, "alloc": h.cycle, "vmt": vmt}
+                    )
+                    next_tag = (next_tag + 1) % ROB_DEPTH
+                    next_op += 1
+            if rob:
+                head_op = rob[0]["op"]
+                b.set_state(
+                    i_rob_empty=0,
+                    i_head_tag=rob[0]["tag"],
+                    i_rf_read_data=head_op.get("addr", BASE),
+                )
+            else:
+                b.set_state(i_rob_empty=1, i_head_tag=next_tag)
+            pulses.update(h.respond())
+            pulses["i_lc_req_ready"] = int(rng.random() < 0.75)
+            s = await h.step(pulses)
+            h.accept(s["req"])
+
+            # Track descriptor types: tiles must NEVER launch checked sectors
+            # or stride2 gathers (note: vec_unit ORs run_element into
+            # vmem_desc_run_sector_q, so check u_head_mmu.o_desc_run_sector
+            # directly on descriptor launch).
+            if s["desc_launch"]:
+                assert not s["head_desc_run_sector"], (
+                    "tile must never launch checked sector"
+                )
+                assert not s["head_desc_stride2"], "tile must never set stride2"
+            if s["cmd_accept"]:
+                assert not int(dut.vmem_desc_stride2_q.value), (
+                    "tile must never set stride2"
+                )
+                if s["cmd_free_vmt"]:
+                    linear_tile_spans += 1
+                else:
+                    elem_run_tiles += 1
+
+            # Handle uncached BRAM beats for HM_TILE_RESTART fallback.
+            if int(dut.o_unc_req_valid.value):
+                ua = int(dut.o_unc_req_addr.value)
+                uw = int(dut.o_unc_req_write.value)
+                if uw:
+                    wd = int(dut.o_unc_req_wdata.value)
+                    ws = int(dut.o_unc_req_wstrb.value)
+                    base8 = ua & ~7
+                    for lane in range(8):
+                        if (ws >> lane) & 1:
+                            unc_mem[base8 + lane] = (wd >> (8 * lane)) & 0xFF
+                    unc_due = (h.cycle + 2, 0)
+                else:
+                    base8 = ua & ~7
+                    rd = sum(
+                        unc_mem.get(base8 + lane, 0) << (8 * lane) for lane in range(8)
+                    )
+                    unc_due = (h.cycle + 2, rd)
+
+            if s["comp"]["valid"]:
+                assert not s["comp"]["exception"], s["comp"]
+                tag = s["comp"]["tag"]
+                cdb_at[tag] = h.cycle
+                if any(r["tag"] == tag and r["op"]["kind"] == "vtox" for r in rob):
+                    vtox_results.append(s["comp"]["value"] & 0xFFFF_FFFF)
+            h.release_vmt(s["done_mask"])
+            if rob:
+                head = rob[0]
+                if head["op"]["kind"] in ("vmem", "vtox"):
+                    ok = (
+                        head["tag"] in cdb_at
+                        and h.cycle - cdb_at[head["tag"]] >= 1
+                        and not s["commit_hold"]
+                    )
+                else:
+                    ok = h.cycle - head["alloc"] >= 2 and not s["commit_hold"]
+                if ok:
+                    rob.pop(0)
+                    cdb_at.pop(head["tag"], None)
+                    commit = {
+                        "i_commit_valid": 1,
+                        "i_commit_tag": head["tag"],
+                        "i_commit_value": head["op"].get("scalar", 0) & MASK64,
+                        "i_head_tag": (head["tag"] + 1) % ROB_DEPTH,
+                    }
+            if (
+                next_op == len(ops)
+                and not rob
+                and not commit
+                and not pulses.get("i_commit_valid")
+                and not h.pending
+                and unc_due is None
+                and s["idle"]
+                and len(h.free_vmt) == 4
+            ):
+                break
+        else:
+            raise AssertionError("tile memorder stream timed out")
+
+        return vtox_results, linear_tile_spans, elem_run_tiles
+
+    # Stream 1 (m1, VL=epr32): linear-span tiles overlapping arithmetic, tile-to-tile
+    # RAW/WAW, STRIDE_SPAN=1 rs2=8 check, uncached HM_TILE_RESTART fallback, and vmv.x.s!
+    s1_ops: list[dict[str, Any]] = [
+        # Linear vmtl.v v4, (BASE+0x000), x0
+        {
+            "kind": "vmem",
+            "store": False,
+            "insn": tile_word(False, False, 0, 1, 0, 10, 4),
+            "addr": BASE + 0x000,
+        },
+        # Dependent vadd.vx v8, v4, scalar=0x11112222
+        {"kind": "arith", "insn": enc_vadd_vx(8, 4), "scalar": 0x1111_2222},
+        # Independent linear vmttl.v v12, (BASE+0x080), x11 (rs2=8: must stay linear!)
+        {
+            "kind": "vmem",
+            "store": False,
+            "insn": tile_word(False, True, 0, 1, 11, 10, 12),
+            "addr": BASE + 0x080,
+        },
+        # Linear vmts.v v8, (BASE+0x200), x0
+        {
+            "kind": "vmem",
+            "store": True,
+            "insn": tile_word(True, False, 0, 1, 0, 10, 8),
+            "addr": BASE + 0x200,
+        },
+        # Linear vmtts.v v12, (BASE+0x240), x11 (rs2=8)
+        {
+            "kind": "vmem",
+            "store": True,
+            "insn": tile_word(True, True, 0, 1, 11, 10, 12),
+            "addr": BASE + 0x240,
+        },
+        # RAW load back from BASE+0x200 into v16 + off-head vmv.x.s consumer
+        {
+            "kind": "vmem",
+            "store": False,
+            "insn": tile_word(False, False, 0, 1, 0, 10, 16),
+            "addr": BASE + 0x200,
+        },
+        {"kind": "vtox", "insn": enc_vmv_xs(16)},
+        # Linear-shaped tile pointing at uncached BRAM -> HM_TILE_RESTART -> uncached beats!
+        {
+            "kind": "vmem",
+            "store": False,
+            "insn": tile_word(False, False, 0, 1, 0, 10, 20),
+            "addr": 0x0001_0000,
+        },
+        # Store v20 to cached DDR BASE+0x280 so we check every byte!
+        {
+            "kind": "vmem",
+            "store": True,
+            "insn": tile_word(True, False, 0, 1, 0, 10, 20),
+            "addr": BASE + 0x280,
+        },
+    ]
+    vtox, s1_lin, s1_run = await exec_stream(s1_ops, lmul=1, vl=epr32)
+    assert sorted(h.free_vmt) == [0, 1, 2, 3]
+    assert s1_lin >= 6 and s1_run == 0, (s1_lin, s1_run)
+
+    # Apply exact architectural reference for Stream 1.
+    apply_tile_ref(False, False, 1, epr32, 4, BASE + 0x000, 0)
+    for i in range(epr32):
+        write_elem(8, i, (read_elem(4, i) + 0x1111_2222) & 0xFFFF_FFFF)
+    apply_tile_ref(False, True, 1, epr32, 12, BASE + 0x080, 8)
+    apply_tile_ref(True, False, 1, epr32, 8, BASE + 0x200, 0)
+    apply_tile_ref(True, True, 1, epr32, 12, BASE + 0x240, 8)
+    apply_tile_ref(False, False, 1, epr32, 16, BASE + 0x200, 0)
+    assert vtox == [read_elem(16, 0)], (vtox, hex(read_elem(16, 0)))
+    apply_tile_ref(False, False, 1, epr32, 20, 0x0001_0000, 0)
+    apply_tile_ref(True, False, 1, epr32, 20, BASE + 0x280, 0)
+
+    for off in range(0x300):
+        assert h.mem[BASE + off] == arch_mem[BASE + off], (
+            f"Stream 1 mem mismatch at +{off:#x}: {h.mem[BASE + off]:#x} != {arch_mem[BASE + off]:#x}"
+        )
+
+    # Stream 2 (m2, VL=2*epr32): non-linear element-run tiles (LD=5, LD=2^62,
+    # transposed & non-transposed, masked v0 store 0x10c57027) behind busy arith!
+    vl_m2 = 2 * epr32
+    s2_ops: list[dict[str, Any]] = [
+        # Seed v0 mask = 0x55555555 via vmv.v.x v0
+        {"kind": "arith", "insn": enc_vmv_vx(0), "scalar": 0x5555_5555},
+        # Older linear vle32.v v2, (BASE+0x300) + vadd.vx v2, v2, 7 to keep VIQ/VMU busy
+        {"kind": "vmem", "store": False, "insn": enc_vle32(2), "addr": BASE + 0x300},
+        {"kind": "arith", "insn": enc_vadd_vx(2, 2), "scalar": 0x0000_0007},
+        # Non-linear vmtl.v v4, (BASE+0x400), x12 (LD=5)
+        {
+            "kind": "vmem",
+            "store": False,
+            "insn": tile_word(False, False, 0, 1, 12, 10, 4),
+            "addr": BASE + 0x400,
+        },
+        # Dependent arithmetic consuming non-linear tile load v4..v5
+        {"kind": "arith", "insn": enc_vadd_vx(6, 4), "scalar": 0x0102_0304},
+        # Non-linear vmts.v v6, (BASE+0x600), x12 (LD=5)
+        {
+            "kind": "vmem",
+            "store": True,
+            "insn": tile_word(True, False, 0, 1, 12, 10, 6),
+            "addr": BASE + 0x600,
+        },
+        # Non-linear vmttl.v v8, (BASE+0x400), x12 (LD=5)
+        {
+            "kind": "vmem",
+            "store": False,
+            "insn": tile_word(False, True, 0, 1, 12, 10, 8),
+            "addr": BASE + 0x400,
+        },
+        # Non-linear vmtts.v v8, (BASE+0x800), x12 (LD=5)
+        {
+            "kind": "vmem",
+            "store": True,
+            "insn": tile_word(True, True, 0, 1, 12, 10, 8),
+            "addr": BASE + 0x800,
+        },
+        # LD = 2^62 (x13): zero-test before shift -> ld_bytes = 0 -> reads base repeatedly
+        {
+            "kind": "vmem",
+            "store": False,
+            "insn": tile_word(False, False, 0, 1, 13, 10, 10),
+            "addr": BASE + 0x400,
+        },
+        # Dump v10..v11 linearly via vse32.v to BASE+0xA00
+        {"kind": "vmem", "store": True, "insn": enc_vse32(10), "addr": BASE + 0xA00},
+        # The 0x55 mask skips the last word of each transposed line.
+        # The first active word on the next line must use the new address.
+        {
+            "kind": "vmem",
+            "store": True,
+            "insn": tile_word(True, True, 0, 0, 12, 10, 6),
+            "addr": BASE + 0xC00,
+        },
+        # Masked v0 store vmts.v v0, (BASE+0xB00), x12, v0.t (legal!)
+        {
+            "kind": "vmem",
+            "store": True,
+            "insn": tile_word(True, False, 0, 0, 12, 10, 0),
+            "addr": BASE + 0xB00,
+        },
+    ]
+    _, s2_lin, s2_run = await exec_stream(s2_ops, lmul=2, vl=vl_m2)
+    assert sorted(h.free_vmt) == [0, 1, 2, 3]
+    assert s2_lin >= 2 and s2_run >= 5, (s2_lin, s2_run)
+
+    # Apply exact architectural reference for Stream 2.
+    for i in range(vl_m2):
+        write_elem(0, i, 0x5555_5555)
+    for i in range(vl_m2):
+        val = sum(arch_mem[BASE + 0x300 + 4 * i + k] << (8 * k) for k in range(4))
+        write_elem(2, i, (val + 7) & 0xFFFF_FFFF)
+    apply_tile_ref(False, False, 2, vl_m2, 4, BASE + 0x400, 5)
+    for i in range(vl_m2):
+        write_elem(6, i, (read_elem(4, i) + 0x0102_0304) & 0xFFFF_FFFF)
+    apply_tile_ref(True, False, 2, vl_m2, 6, BASE + 0x600, 5)
+    apply_tile_ref(False, True, 2, vl_m2, 8, BASE + 0x400, 5)
+    apply_tile_ref(True, True, 2, vl_m2, 8, BASE + 0x800, 5)
+    apply_tile_ref(False, False, 2, vl_m2, 10, BASE + 0x400, 1 << 62)
+    for g in range(2):
+        data = arch_regs[10 + g].to_bytes(vlen_bytes, "little")
+        for bi in range(vlen_bytes):
+            arch_mem[BASE + 0xA00 + g * vlen_bytes + bi] = data[bi]
+    apply_tile_ref(True, True, 2, vl_m2, 6, BASE + 0xC00, 5, vm=0)
+    apply_tile_ref(True, False, 2, vl_m2, 0, BASE + 0xB00, 5, vm=0)
+
+    for off in range(0x1000):
+        assert h.mem[BASE + off] == arch_mem[BASE + off], (
+            f"Stream 2 mem mismatch at +{off:#x}: {h.mem[BASE + off]:#x} != {arch_mem[BASE + off]:#x}"
+        )
+
+    # The tile driver has its own retirement loop. A final arithmetic
+    # commit in an otherwise idle unit must also drain here.
+    await exec_stream(
+        [{"kind": "arith", "insn": enc_vmv_vx(1), "scalar": 0x1122_3344}],
+        lmul=1,
+        vl=epr32,
+    )
+    quiet = await h.step({})
+    assert quiet["idle"] and not quiet["comp"]["valid"]
+    value = await b.run_vtox_expect(enc_vmv_xs(1), sew=32, vl=1)
+    assert value == 0x1122_3344
+
+
+@cocotb.test()
+async def test_integer_write_order(dut: Any) -> None:
+    """Compare each intermediate integer result through the production issue queue."""
+    from .integer_stream import (
+        Stream,
+        check_accumulator_spacing,
+        check_carry_masks,
+        check_reduction_spacing,
+        crypto_chain,
+        dependencies,
+        dot_chain,
+        geometries,
+        mask_chain,
+        top_register_chain,
+    )
+    from .test_vec_engine import start_clock_in_reset
+
+    start_clock_in_reset(dut, 10)
+    h = Stream(dut, 0x51DE)
+    await h.bench.reset()
+    await h.transfer(True)
+    await h.program(dependencies(h.vlen))
+    assert h.peak == 7 and h.events.get("hold"), (h.peak, h.events)
+    assert h.events.get("replace") and h.events.get("red_stall"), h.events
+    assert h.events.get("partial_lane"), h.events
+    assert h.events.get("iota_handoff"), h.events
+    await check_reduction_spacing(h)
+    await h.program(mask_chain(h.vlen))
+    await h.program(crypto_chain(h.vlen))
+    await h.program(geometries(h.vlen))
+    assert h.events.get("sat"), h.events
+    await check_accumulator_spacing(h)
+    await h.program(dot_chain(h.vlen))
+    await h.program(top_register_chain(h.vlen))
+    await check_carry_masks(h)
+    await h.transfer(False)
+    dut._log.info(
+        "Checked %d arithmetic instructions, %d writes, VIQ peak %d, events %s",
+        len(h.issues),
+        h.writes,
+        h.peak,
+        h.events,
+    )
+
+
+@cocotb.test()
+async def test_integer_reset(dut: Any) -> None:
+    """Discard live integer, prefix, permutation and crypto work on synchronous reset."""
+    from .integer_stream import IntegerOp, interrupt
+    from .test_vec_engine import start_clock_in_reset
+
+    start_clock_in_reset(dut, 10)
+    n = len(dut.u_engine.o_xr_data) // 8
+    for op in (
+        IntegerOp("divu", 8, vs2=16, sew=64, log_lm=3, vl=n, vx=True, scalar=3),
+        IntegerOp("remu", 8, vs2=16, vl=4, vx=True, scalar=3),
+        IntegerOp("msltu", 0, 24, 16, sew=8, log_lm=3, vl=8 * n),
+        IntegerOp("madc", 0, 16, 8, sew=8, log_lm=3, vl=8 * n, vm=0),
+        IntegerOp("smul", 8, 16, 16, sew=8, log_lm=1, vl=2 * n),
+        IntegerOp("dotss", 8, 16, 24, log_lm=2, vl=n),
+        IntegerOp("redsum", 8, 16, 24, log_lm=2, vl=n),
+        IntegerOp("rgather", 8, 16, 24, log_lm=2, vl=n),
+        IntegerOp("compress", 8, 16, 24, sew=8, vl=n - 1),
+        IntegerOp("iota", 8, vs2=16, log_lm=2, vl=n),
+        IntegerOp("vsha2ms", 8, 16, 24, sew=64, log_lm=2, vl=n // 2),
+    ):
+        await interrupt(dut, op)
+
+
+@cocotb.test()
+async def test_integer_restarts(dut: Any) -> None:
+    """Check every active start index at the supported whole-move and arithmetic sizes."""
+    from .integer_stream import Stream, restarts, scalar_edges
+    from .test_vec_engine import start_clock_in_reset
+
+    start_clock_in_reset(dut, 10)
+    h = Stream(dut, 0xB0D1)
+    await h.bench.reset()
+    masks_and_scalars = (
+        1 << (h.vlen - 1),
+        0x8123_4567_89AB_CDEF,
+        (1 << h.vlen) - 1,
+        3 << 63,
+        1 << 64,
+        0x0123_4567_0123_4567,
+    )
+    for r, value in enumerate(masks_and_scalars):
+        for i, byte in enumerate(
+            value.to_bytes(h.vlen // 8, "little"), BASE + r * h.vlen // 8
+        ):
+            h.mem[i] = h.ref.mem[i] = byte
+    await h.transfer(True)
+    for ops in restarts(h.vlen):
+        await h.program(ops)
+    await h.transfer(False)
+    scalar_cases = await scalar_edges(h)
+    dut._log.info(
+        "Checked %d restart cases, %d writes and %d scalar results",
+        len(h.issues),
+        h.writes,
+        scalar_cases,
+    )
+
+
+@cocotb.test()
+async def test_integer_spike(dut: Any) -> None:
+    """Compare a reproducible mixed integer stream with Spike instruction by instruction."""
+    import os
+
+    from .integer_spike import SpikeStream, program, spike_reference
+    from .test_vec_engine import start_clock_in_reset
+
+    start_clock_in_reset(dut, 10)
+    vlen = len(dut.u_engine.o_xr_data)
+    seeds = os.environ.get("FROST_VEC_INT_SEEDS", str(0xF057 + vlen))
+    with spike_reference() as reference:
+        for raw in seeds.split(","):
+            seed = int(raw, 0)
+            ops = program(vlen, seed)
+            dut._log.info(
+                "Integer Spike VLEN %d seed %#x instructions %d", vlen, seed, len(ops)
+            )
+            h = SpikeStream(dut, seed, reference)
+            await h.bench.reset()
+            await h.transfer(True)
+            await h.program(ops)
+            await h.transfer(False)
+            assert len(h.issues) == len(ops)
+            dut._log.info(
+                "Matched %d Spike instructions, %d writes, seed %#x",
+                len(h.issues),
+                h.writes,
+                seed,
+            )

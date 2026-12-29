@@ -67,6 +67,7 @@ OVERLAP_BASE = BASE_ADDR + 0x300000
 WALK_BASE = BASE_ADDR + 0x340000
 WALK2_BASE = BASE_ADDR + 0x380000
 WALK3_BASE = BASE_ADDR + 0x3C0000
+IWAYS_BASE = BASE_ADDR + 0x400000
 LATENCY_BASE = BASE_ADDR + 0xD80000
 RESPONSE_BASE = BASE_ADDR + 0xDC0000
 
@@ -500,8 +501,8 @@ async def make_l2_next_victim(dut: Any, addr: int, read: Any = None) -> list[int
     return lines
 
 
-async def _setup(dut: Any) -> None:
-    """Start the clock, reset, and wait out every level's tag-invalidate sweep."""
+async def _reset(dut: Any) -> None:
+    """Start the clock and monitors, returning on release of reset."""
     Clock(dut.i_clk, CLOCK_PERIOD_NS, unit="ns").start()
     _clear_inputs(dut)
     _aliases_used.clear()
@@ -512,6 +513,11 @@ async def _setup(dut: Any) -> None:
     dut.i_rst.value = 0
     for name in _port_ids:
         ports[name] = LinePort(dut, name)
+
+
+async def _setup(dut: Any) -> None:
+    """Start the clock, reset, and wait out every level's tag-invalidate sweep."""
+    await _reset(dut)
     for _ in range(SWEEP_TIMEOUT_CYCLES):
         await FallingEdge(dut.i_clk)
         if (
@@ -1253,8 +1259,8 @@ async def test_walker_mixed_id_traffic(dut: Any) -> None:
         await task
 
 
-async def _fence_sync(dut: Any) -> None:
-    """Run one fence.i cache-sync handshake (hold sync until done rises)."""
+async def _fence_sync(dut: Any, *, hold_done: int = 0) -> None:
+    """Hold sync through completion and any extra acknowledgement cycles."""
     await FallingEdge(dut.i_clk)
     dut.i_fence_sync.value = 1
     for _ in range(SWEEP_TIMEOUT_CYCLES):
@@ -1263,8 +1269,30 @@ async def _fence_sync(dut: Any) -> None:
             break
     else:
         raise AssertionError("fence sync never completed")
+    for _ in range(hold_done):
+        await FallingEdge(dut.i_clk)
+        assert int(dut.o_fence_done.value), "done dropped while sync was held"
     dut.i_fence_sync.value = 0
     await FallingEdge(dut.i_clk)
+    assert not int(dut.o_fence_done.value)
+
+
+@cocotb.test()
+@drained
+async def test_fence_while_instruction_tags_clear(dut: Any) -> None:
+    """An early sync must wait even when the instruction sweep outlasts data."""
+    await _reset(dut)
+    dut.i_fence_sync.value = 1
+    for _ in range(SWEEP_TIMEOUT_CYCLES):
+        await FallingEdge(dut.i_clk)
+        if int(dut.o_fence_done.value):
+            assert int(dut.o_iup_req_ready.value), "done during instruction sweep"
+            break
+    else:
+        raise AssertionError("early fence did not finish")
+    dut.i_fence_sync.value = 0
+    await FallingEdge(dut.i_clk)
+    assert not int(dut.o_fence_done.value)
 
 
 @cocotb.test()
@@ -1326,6 +1354,51 @@ async def test_fence_sync_invalidates_stale_l1i(dut: Any) -> None:
 
     got = await _port_transaction(dut, "iup", write=False, addr=addr)
     assert got == model.read_line(addr), "L1I served stale data after fence"
+
+
+@cocotb.test()
+@drained
+async def test_iport_ways_keep_their_own_data(dut: Any) -> None:
+    """Every L1I way returns its own line at both halves of the index range.
+
+    Two sets half the index range apart take one line per way, each with its
+    own tag and data, and every line is then read back from the L1I. A data or
+    tag bank with fewer rows than sets, or one that returns another way's row,
+    gives a line the wrong data or a miss.
+    """
+    await _setup(dut)
+    model = ReferenceModel(dut)
+    geom = cache_geometry(dut)
+    way_bytes = geom.l1i_bytes // geom.l1i_ways
+    full = (1 << LINE_BYTES) - 1
+    addrs = [
+        IWAYS_BASE
+        + LINE_BYTES
+        + half * (way_bytes // 2 + geom.l1i_bytes)
+        + way * way_bytes
+        for way in range(geom.l1i_ways)
+        for half in range(2)
+    ]
+    for i, addr in enumerate(addrs):
+        wdata = _line_int(bytes(range(i * LINE_BYTES, (i + 1) * LINE_BYTES)))
+        model.write_line(addr, wdata, full)
+        await _line_transaction(dut, write=True, addr=addr, wdata=wdata, wstrb=full)
+    await _fence_sync(dut)
+    for addr in addrs:
+        got = await _port_transaction(dut, "iup", write=False, addr=addr)
+        assert got == model.read_line(addr), f"L1I fill wrong @0x{addr:08x}"
+
+    counts = _new_perf_counts()
+    stop = [False]
+    monitor = cocotb.start_soon(_monitor_perf_events(dut, counts, stop))
+    for addr in addrs:
+        got = await _port_transaction(dut, "iup", write=False, addr=addr)
+        assert got == model.read_line(addr), f"L1I hit wrong @0x{addr:08x}"
+    await _settle(dut)
+    stop[0] = True
+    await monitor
+    assert counts["l1i"]["hit"] == len(addrs), "a line was not read from the L1I"
+    assert counts["l1i"]["miss"] == 0
 
 
 @cocotb.test()
@@ -1626,7 +1699,7 @@ async def test_fence_sync_idle_cache(dut: Any) -> None:
     """A fence with nothing dirty completes and disturbs nothing."""
     await _setup(dut)
     initial_data = ReferenceModel(dut).read_line(FENCE2_BASE)
-    await _fence_sync(dut)
+    await _fence_sync(dut, hold_done=3)
     await _fence_sync(dut)  # back-to-back syncs from idle
     got = await _port_transaction(dut, "iup", write=False, addr=FENCE2_BASE)
     assert got == initial_data

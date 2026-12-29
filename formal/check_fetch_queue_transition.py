@@ -28,7 +28,9 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "formal"))
 from check_fetch_queue_refinement import (  # noqa: E402
+    FAULT_BIT,
     QUEUE,
+    elaborate,
     esc,
     expose_transition,
     flop_bits,
@@ -37,17 +39,35 @@ from check_fetch_queue_refinement import (  # noqa: E402
 )
 
 
+def queue_widths(module):
+    """Read the four-parcel input and the metadata of one fetch window."""
+    ports = module["ports"]
+    width, remainder = divmod(len(ports["i_push_parcels"]["bits"]), 4)
+    meta = len(ports["i_push_meta"]["bits"])
+    if remainder or not width or not meta:
+        raise ValueError("invalid queue port widths")
+    return width, meta
+
+
 def prove(reference, name, width, meta, actual, raw):
     """Compare all outputs and all next-state bits under an exact state pairing."""
     work = ROOT / "sim_build/fetch_queue_transition" / name
     work.mkdir(parents=True, exist_ok=True)
     if actual:
-        width, meta = 93, 668
+        # Extract the queue instantiated by the current fetch stage. Metadata
+        # includes both indirect targets and varies with the predictor.
+        instance = work / "instance"
+        instance.mkdir(exist_ok=True)
+        width, meta = queue_widths(elaborate(instance, "gate", actual=True))
     parameters = (
         f"-GPARCEL_WIDTH={width} -GMETA_WIDTH={meta} -GPREPARED_DRAIN={int(not raw)}"
     )
     if actual:
-        parameters += " -GSTOP_META_THRESH=7 -GCTL_RAW_LOW=77 -GCTL_FAULT=37 -GCTL_ALLOWS_SLOT2=76 -GCTL_SLOT2_START=75 -GCTL_CONTROL=73"
+        parameters += (
+            f" -GSTOP_META_THRESH=7 -GCTL_RAW_LOW={width - 16} -GCTL_FAULT={FAULT_BIT}"
+            f" -GCTL_ALLOWS_SLOT2={width - 17} -GCTL_SLOT2_START={width - 18}"
+            f" -GCTL_CONTROL={width - 20}"
+        )
     modules = []
     hashes = {}
     for kind, source in (("gold", reference), ("gate", ROOT / QUEUE)):
@@ -79,6 +99,11 @@ def prove(reference, name, width, meta, actual, raw):
                 "fetch_parcel_queue"
             ]
         )
+        observed = queue_widths(modules[-1])
+        if observed != (width, meta):
+            raise ValueError(
+                f"{kind} queue widths {observed} differ from requested {(width, meta)}"
+            )
     states = [flop_bits(m) for m in modules]
     paired = match_state(*modules, *states)
     assert set(paired) == set(states[0]), (
@@ -159,6 +184,8 @@ def prove(reference, name, width, meta, actual, raw):
     assert rc == 0, tail
     record = dict(
         proved=True,
+        parcel_width=width,
+        meta_width=meta,
         reference=str(reference),
         source_sha256=hashes,
         paired_state_bits=len(paired),

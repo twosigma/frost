@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_pbmt_cover]": {
+    "seconds": 32.23,
+    "source": "local-pbmt",
+    "memory_peak_bytes": 292446208
+  }
+}

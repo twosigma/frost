@@ -1,0 +1,5 @@
+{
+  "local-vector-scalar-insert": {
+    "description": "Registered task CPU seconds in frost including setup and descendants. Memory is the maximum child RSS from wait4 for that task."
+  }
+}

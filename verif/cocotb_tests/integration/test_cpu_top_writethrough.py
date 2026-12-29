@@ -42,6 +42,40 @@ from encoders.instruction_encode import enc_csr, enc_i, enc_j, enc_lui, enc_r
 
 
 @cocotb.test()
+async def link_and_fallthrough_pair_shadow(dut: Any) -> None:
+    """Exercise both values of the registered pairing veto across redirects."""
+    s = System(dut)
+    # A linking jump always blocks a partner. A fall-through branch and
+    # an ADDI may issue together. An illegal wrong-path word must not retire.
+    s.program(
+        [
+            enc_j(1, 8),
+            0,
+            0x00001063,  # bne x0,x0,0
+            addi(7, 1, 1),
+            enc_j(5, 8),
+            0,
+            addi(8, 5, 1),
+            enc_j(0, 0),
+        ]
+    )
+    await s.reset()
+    expected = [s.boot + n for n in (0, 8, 12, 16, 24, 28)]
+    retired: list[int] = []
+    for _ in range(1000):
+        await s.step()
+        valid = int(dut.o_debug_commit_valid.value)
+        if valid & 1:
+            retired.append(int(dut.o_debug_commit_pc.value))
+        if valid & 2:
+            retired.append(int(dut.o_debug_commit_2_pc.value))
+        assert retired == expected[: len(retired)]
+        if retired == expected:
+            return
+    raise AssertionError(f"retired only {retired}")
+
+
+@cocotb.test()
 async def reset_stalled_copy_ld_shadow(dut: Any) -> None:
     """Reset cpu_ooo for one edge while ID holds an ADDI/LD pair."""
     cpu = dut.hart.cpu_inst

@@ -107,6 +107,25 @@ connect -nounset -set b_mul[52:0] u_base.u_engine.mul_b_q
 connect -nounset -set b_div[163:110] u_base.u_engine.div_rem_q
 connect -nounset -set b_div[109:56] u_base.u_engine.g_fma_div.div_d1_q
 connect -nounset -set b_div[55:0] u_base.u_engine.g_fma_div.div_d3_q
+connect -nounset -set b_bf_narrow u_base.u_engine.g_bf16.narrow_q
+connect -nounset -set b_bf_valid u_base.u_engine.g_bf16.u_convert.valid_q
+connect -nounset -set b_bf_pipe[100:84] u_base.u_engine.g_bf16.u_convert.top_q
+connect -nounset -set b_bf_pipe[83:81] u_base.u_engine.g_bf16.u_convert.rm_q
+connect -nounset -set b_bf_pipe[80:80] u_base.u_engine.g_bf16.u_convert.narrow_q
+connect -nounset -set b_bf_pipe[79:79] u_base.u_engine.g_bf16.u_convert.special_q
+connect -nounset -set b_bf_pipe[78:78] u_base.u_engine.g_bf16.u_convert.nan_q
+connect -nounset -set b_bf_pipe[77:77] u_base.u_engine.g_bf16.u_convert.tiny_candidate_q
+connect -nounset -set b_bf_pipe[76:76] u_base.u_engine.g_bf16.u_convert.carry_candidate_q
+connect -nounset -set b_bf_pipe[75:75] u_base.u_engine.g_bf16.u_convert.guard_q
+connect -nounset -set b_bf_pipe[74:74] u_base.u_engine.g_bf16.u_convert.sticky_q
+connect -nounset -set b_bf_pipe[73:58] u_base.u_engine.g_bf16.u_convert.magnitude_q
+connect -nounset -set b_bf_pipe[57:42] u_base.u_engine.g_bf16.u_convert.raw_q
+connect -nounset -set b_bf_pipe[41:41] u_base.u_engine.g_bf16.u_convert.trunc_q
+connect -nounset -set b_bf_pipe[40:40] u_base.u_engine.g_bf16.u_convert.exceptional_q
+connect -nounset -set b_bf_pipe[39:39] u_base.u_engine.g_bf16.u_convert.is_nan_q
+connect -nounset -set b_bf_pipe[38:38] u_base.u_engine.g_bf16.u_convert.tiny_q
+connect -nounset -set b_bf_pipe[37:37] u_base.u_engine.g_bf16.u_convert.discarded_q
+connect -nounset -set b_bf_pipe[36:0] u_base.u_engine.g_bf16.u_convert.stage2_q
 connect -nounset -set c_state u_cand.u_engine.state_q
 connect -nounset -set c_tag u_cand.tag_q
 connect -nounset -set c_squash u_cand.squash_q
@@ -168,6 +187,25 @@ connect -nounset -set c_mul[52:0] u_cand.u_engine.mul_b_q
 connect -nounset -set c_div[163:110] u_cand.u_engine.div_rem_q
 connect -nounset -set c_div[109:56] u_cand.u_engine.g_fma_div.div_d1_q
 connect -nounset -set c_div[55:0] u_cand.u_engine.g_fma_div.div_d3_q
+connect -nounset -set c_bf_narrow u_cand.u_engine.g_bf16.narrow_q
+connect -nounset -set c_bf_valid u_cand.u_engine.g_bf16.u_convert.valid_q
+connect -nounset -set c_bf_pipe[100:84] u_cand.u_engine.g_bf16.u_convert.top_q
+connect -nounset -set c_bf_pipe[83:81] u_cand.u_engine.g_bf16.u_convert.rm_q
+connect -nounset -set c_bf_pipe[80:80] u_cand.u_engine.g_bf16.u_convert.narrow_q
+connect -nounset -set c_bf_pipe[79:79] u_cand.u_engine.g_bf16.u_convert.special_q
+connect -nounset -set c_bf_pipe[78:78] u_cand.u_engine.g_bf16.u_convert.nan_q
+connect -nounset -set c_bf_pipe[77:77] u_cand.u_engine.g_bf16.u_convert.tiny_candidate_q
+connect -nounset -set c_bf_pipe[76:76] u_cand.u_engine.g_bf16.u_convert.carry_candidate_q
+connect -nounset -set c_bf_pipe[75:75] u_cand.u_engine.g_bf16.u_convert.guard_q
+connect -nounset -set c_bf_pipe[74:74] u_cand.u_engine.g_bf16.u_convert.sticky_q
+connect -nounset -set c_bf_pipe[73:58] u_cand.u_engine.g_bf16.u_convert.magnitude_q
+connect -nounset -set c_bf_pipe[57:42] u_cand.u_engine.g_bf16.u_convert.raw_q
+connect -nounset -set c_bf_pipe[41:41] u_cand.u_engine.g_bf16.u_convert.trunc_q
+connect -nounset -set c_bf_pipe[40:40] u_cand.u_engine.g_bf16.u_convert.exceptional_q
+connect -nounset -set c_bf_pipe[39:39] u_cand.u_engine.g_bf16.u_convert.is_nan_q
+connect -nounset -set c_bf_pipe[38:38] u_cand.u_engine.g_bf16.u_convert.tiny_q
+connect -nounset -set c_bf_pipe[37:37] u_cand.u_engine.g_bf16.u_convert.discarded_q
+connect -nounset -set c_bf_pipe[36:0] u_cand.u_engine.g_bf16.u_convert.stage2_q
 prep -top fp_launch_squash_miter
 # Fails on any undriven wire, so every probe must be connected.
 check -assert
@@ -175,7 +213,8 @@ select -assert-none t:$mul
 on: select -assert-count 3 t:$check r:FLAVOR=assume %i
 cover: select -assert-count 3 t:$check r:FLAVOR=assume %i
 off: select -assert-count 2 t:$check r:FLAVOR=assume %i
-select -assert-count 18 t:$check r:FLAVOR=assert %i
+select -assert-count 22 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 10 t:$check r:FLAVOR=cover %i
 select -assert-none t:$assume t:$assert t:$live t:$fair
 
 [files]
