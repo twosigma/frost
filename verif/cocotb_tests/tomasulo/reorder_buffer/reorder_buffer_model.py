@@ -230,6 +230,7 @@ class ExpectedCommit:
     is_amo: bool = False
     is_lr: bool = False
     is_sc: bool = False
+    is_compressed: bool = False
 
 
 @dataclass(frozen=True)
@@ -644,12 +645,12 @@ class ReorderBufferModel:
                 self.dpc if entry.is_dret else self.sepc if entry.is_sret else self.mepc
             )
             redirect_pc = target & MASK_XLEN
-        elif misprediction:
+        elif entry.is_branch:
+            # The next PC also supplies the interrupt resume address when
+            # the branch prediction was correct.
             if entry.branch_taken:
-                # Predicted not-taken, resolved taken: redirect to the taken target
                 redirect_pc = entry.branch_target
             else:
-                # Predicted taken, resolved not-taken: redirect to the fall-through
                 redirect_pc = (entry.pc + (2 if entry.is_compressed else 4)) & MASK_XLEN
 
         commit_value = entry.value
@@ -692,6 +693,7 @@ class ReorderBufferModel:
             is_amo=entry.is_amo,
             is_lr=entry.is_lr,
             is_sc=entry.is_sc,
+            is_compressed=entry.is_compressed,
         )
 
         entry.valid = False

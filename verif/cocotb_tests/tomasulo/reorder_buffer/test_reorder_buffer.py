@@ -1151,39 +1151,62 @@ async def test_in_order_commit(dut: Any) -> None:
 
 @cocotb.test()
 async def test_branch_resolution(dut: Any) -> None:
-    """Resolve a branch as predicted and check that it commits."""
-    cocotb.log.info("=== Test: Branch Resolution ===")
+    """Check the next PC on both commit ports after a correct prediction."""
+    from itertools import product
 
     dut_if, model = await setup_test(dut)
+    monitor = CommitMonitor(dut, model.expected_commits)
+    cocotb.start_soon(monitor.run(both_slots=True))
 
-    # Branch predicted taken to 0x2000.
-    req = make_branch_request(
-        pc=0x1000,
-        predicted_taken=True,
-        predicted_target=0x2000,
-    )
-    dut_if.drive_alloc_request(req)
-    model.allocate(req)
-    await RisingEdge(dut_if.clock)
-    await FallingEdge(dut_if.clock)
-    dut_if.clear_alloc_request()
+    # Both fall-through distances carry into the upper word.
+    # The backward target keeps the original upper word.
+    pc = 0x1_FFFF_FFFE
+    target = pc - 34
+    for second, taken, compressed in product((False, True), repeat=3):
+        if second:
+            # Keep the older result until the branch can retire beside it.
+            dut.i_commit_hold.value = 1
+            first = make_simple_alloc_request(pc=pc - 4, rd=5)
+            tag = await drive_single_alloc(dut_if, first)
+            assert model.allocate(first) == tag
+            result = CDBWrite(tag=tag, value=0xABCD)
+            dut_if.drive_cdb_write(result)
+            model.cdb_write(result)
 
-    assert dut_if.count == 1, "Should have 1 entry"
+        req = AllocationRequest(
+            pc=pc,
+            is_branch=True,
+            predicted_taken=taken,
+            predicted_target=target,
+            is_compressed=compressed,
+        )
+        branch = await drive_single_alloc(dut_if, req)
+        assert model.allocate(req) == branch
+        assert dut_if.count == model.count == (2 if second else 1)
+        dut_if.clear_cdb_write()
+        update = BranchUpdate(tag=branch, taken=taken, target=target)
+        dut_if.drive_branch_update(update)
+        model.branch_update(update)
+        await RisingEdge(dut_if.clock)
+        await FallingEdge(dut_if.clock)
+        dut_if.clear_branch_update()
 
-    # Resolve as predicted: taken to 0x2000.
-    update = BranchUpdate(tag=0, taken=True, target=0x2000, mispredicted=False)
-    dut_if.drive_branch_update(update)
-    model.branch_update(update)
-    await RisingEdge(dut_if.clock)
-    await FallingEdge(dut_if.clock)
-    dut_if.clear_branch_update()
-
-    await ClockCycles(dut_if.clock, 3)
-    await FallingEdge(dut_if.clock)
-
-    assert dut_if.empty, "Branch should have committed"
-
-    cocotb.log.info("=== Test Passed ===")
+        dut.i_commit_hold.value = 0
+        if second:
+            model.commit()
+        expected = model.commit()
+        next_pc = target if taken else pc + (2 if compressed else 4)
+        assert expected.redirect_pc == next_pc
+        await RisingEdge(dut_if.clock)
+        assert dut_if.read_commit()["valid"]
+        assert dut_if.read_commit_2()["valid"] == second
+        resume = (
+            dut.o_head_next_retired_next_pc if second else dut.o_head_retired_next_pc
+        )
+        assert int(resume.value) == next_pc
+        await FallingEdge(dut_if.clock)
+        assert dut_if.empty and model.empty
+        monitor.check_complete()
 
 
 @cocotb.test()
@@ -2016,6 +2039,7 @@ async def test_jal_call_commit_metadata(dut: Any) -> None:
             pc=jal_pc,
             predicted_taken=True,
             branch_taken=True,
+            redirect_pc=target,
             branch_target=target,
             is_branch=True,
             is_call=True,
@@ -3861,6 +3885,7 @@ async def test_jalr_return_commit_metadata(dut: Any) -> None:
             pc=return_pc,
             predicted_taken=True,
             branch_taken=True,
+            redirect_pc=target,
             branch_target=target,
             is_branch=True,
             is_return=True,
