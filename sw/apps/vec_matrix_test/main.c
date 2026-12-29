@@ -934,6 +934,27 @@ static void prepare(unsigned width, unsigned fmt, unsigned group)
     }
 }
 
+#if FROST_VECTOR_ZVVM_BF16
+/* Report whether the accumulator and all products of element c are +0.0.
+ * Only then is a zero sum +0.0 when rounding down. */
+static int positive_zero_terms(unsigned c)
+{
+    if (image[16 * M + c])
+        return 0;
+    for (unsigned k = 0; k < 2; ++k) {
+        uint32_t left = image[k * M + c % M];
+        uint32_t right = image[(8 + k) * M + c / M];
+        for (unsigned s = 0; s < 32; s += 16) {
+            uint32_t l = (left >> s) & 0xffffu;
+            uint32_t r = (right >> s) & 0xffffu;
+            if (((l & 0x7fffu) && (r & 0x7fffu)) || ((l ^ r) & 0x8000u))
+                return 0;
+        }
+    }
+    return 1;
+}
+#endif
+
 static void check_irq_context_clobber(void)
 {
     uint64_t vt = mk_vtype(1, 1, 1, 1, VT_VTYPE(VT_E32, VT_M2, 0));
@@ -955,8 +976,9 @@ static void check_irq_context_clobber(void)
             unsigned c = j * M + i;
 #if FROST_VECTOR_ZVVM_BF16
             int base_v = exact_int(image[16 * M + c]);
-            int delta = exact_int(expected[c]) - base_v;
-            seq_want[16 * M + c] = bits(base_v + (int) CLOBBER_REPS * delta);
+            int total = base_v + (int) CLOBBER_REPS * (exact_int(expected[c]) - base_v);
+            /* want_fcsr rounds down, where a sum that cancels gives -0.0. */
+            seq_want[16 * M + c] = total || positive_zero_terms(c) ? bits(total) : 0x80000000u;
 #else
             uint32_t delta = expected[c] - image[16 * M + c];
             seq_want[16 * M + c] = image[16 * M + c] + CLOBBER_REPS * delta;
