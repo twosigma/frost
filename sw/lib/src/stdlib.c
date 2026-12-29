@@ -22,7 +22,7 @@
 
 #include "stdlib.h"
 #include "ctype.h"
-#include "limits.h"
+#include <limits.h>
 
 static int digit_value(unsigned char c)
 {

@@ -512,7 +512,7 @@ remaining headers are self-contained. `stdlib.c` calls into `ctype.c`,
 |--------|---------|
 | [uart.h](lib/include/uart.h) | Console I/O and `uart_printf`; the hardware UART runs at 115200 baud, 8N1 |
 | [string.h](lib/include/string.h), [ctype.h](lib/include/ctype.h) | String and memory functions, character classification |
-| [stdlib.h](lib/include/stdlib.h), [limits.h](lib/include/limits.h) | Numeric conversion and LP64 integer limits |
+| [stdlib.h](lib/include/stdlib.h) | Numeric conversion using the toolchain integer limits |
 | [memory.h](lib/include/memory.h) | Arena allocator and a coalescing `malloc`/`free` heap in DDR |
 | [sprintf.h](lib/include/sprintf.h) | `sprintf`/`snprintf` without stdio; link with `EXTRA_LDFLAGS := -lgcc` |
 | [aplic.h](lib/include/aplic.h) | AIA APLIC domain, source, and MSI address configuration registers |
