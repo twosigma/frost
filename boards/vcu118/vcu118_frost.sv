@@ -439,12 +439,16 @@ module vcu118_frost #(
   assign s00_wlast   = init_busy ? init_wlast   : ddr_axi_wlast;
   assign s00_bready  = init_busy ? init_bready  : ddr_axi_bready;
 
-  // Clear both loader stages immediately on a revoked release. The loader
-  // can only leave reset on its own second rising edge after the CPU hold.
+  // The CPU and CPU/4 clocks are related. Require two divided edges after
+  // CPU release. A bad sample revokes a pending release even on edge two.
+  // Once live, S01 must keep its AXI obligations until SmartConnect resets.
   (* ASYNC_REG = "TRUE" *) logic [1:0] jtag_aresetn_synchronizer = '0;
-  always_ff @(posedge divided_clock_by_4 or negedge frost_rst_n) begin
-    if (!frost_rst_n) jtag_aresetn_synchronizer <= '0;
-    else jtag_aresetn_synchronizer <= {jtag_aresetn_synchronizer[0], 1'b1};
+  always_ff @(posedge divided_clock_by_4 or negedge cpu_side_aresetn) begin
+    if (!cpu_side_aresetn) jtag_aresetn_synchronizer <= '0;
+    else if (!jtag_aresetn_synchronizer[1]) begin
+      if (!frost_rst_n || !mem_ok_synced) jtag_aresetn_synchronizer <= '0;
+      else jtag_aresetn_synchronizer <= {jtag_aresetn_synchronizer[0], 1'b1};
+    end
   end
 
   // DDR subsystem integration: tie off if in BRAM-only mode, or instantiate ddr_subsys
