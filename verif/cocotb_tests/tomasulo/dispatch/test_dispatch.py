@@ -1794,6 +1794,37 @@ async def test_memory_dispatch_to_register_zero(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_illegal_amo_clears_rob_is_amo(dut: Any) -> None:
+    """Check that illegal and fetch-fault OPC_AMO encodings clear is_amo."""
+    dut_if = await _setup(dut)
+    illegal_amo = 0x2800202F  # OPC_AMO with reserved funct5=5'b00101, funct3=2
+    for flag in ("is_illegal_instruction", "is_fetch_fault"):
+        for second in (False, True):
+            if second:
+                dut_if.drive_instruction(
+                    valid=True,
+                    instruction_operation=ADD,
+                    instruction=_make_instr(dest_reg=6),
+                )
+            else:
+                dut_if.drive_instruction_2(valid=False)
+            drive = dut_if.drive_instruction_2 if second else dut_if.drive_instruction
+            drive(
+                valid=True,
+                instruction_operation=ILLEGAL,
+                instruction=illegal_amo,
+                is_amo_instruction=1,
+                **{flag: 1},
+            )
+            await dut_if.step()
+            req = (
+                dut_if.read_rob_alloc_req_2() if second else dut_if.read_rob_alloc_req()
+            )
+            assert req["alloc_valid"], (flag, second)
+            assert not req["is_amo"], (flag, second, req)
+
+
+@cocotb.test()
 async def test_x0_dest_no_rename(dut: Any) -> None:
     """ADD with rd=x0 should not rename (x0 is hardwired zero)."""
     dut_if = await _setup(dut)

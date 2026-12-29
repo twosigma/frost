@@ -166,7 +166,9 @@ the operand through the ROB into the committed vector queue.
 For a fetch-fault pseudo-op, dispatch clears the JAL, JALR, FENCE, FENCE.I,
 WFI, and xRET class bits in the ROB request. The faulting page's bytes can
 decode as any of them, and a done-at-allocation class would let the entry
-retire before its fault arrived.
+retire before its fault arrived. Dispatch also clears `is_amo` on illegal
+instructions and fetch faults so an illegal `OPC_AMO` encoding does not raise
+the atomic interrupt shield or count as an atomic head wait.
 
 ## PC-derived immediates
 

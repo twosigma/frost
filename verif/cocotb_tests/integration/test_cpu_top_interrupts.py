@@ -551,6 +551,43 @@ async def timer_waits_for_launched_amoadd(dut: Any) -> None:
 
 
 @cocotb.test()
+async def illegal_amo_does_not_shield_timer(dut: Any) -> None:
+    """Check that an illegal OPC_AMO does not raise the AMO interrupt shield."""
+    illegal_amo = 0x2800202F  # OPC_AMO with reserved funct5=5'b00101, funct3=2
+    for body, offset, label in (
+        ([illegal_amo, 0x6F], 0, "first"),
+        ([addi(7, 0, 1), illegal_amo, 0x6F], 4, "after_addi"),
+    ):
+        b = TrapBench(dut)
+        b.setup += write_csr(0x304, 128) + write_csr(0x300, 8)
+        pc = await b.start(body)
+        target_pc = pc + offset
+        await b.wait_for(
+            lambda: (
+                bool(b.rob.head_valid.value) and int(b.rob.head_pc.value) == target_pc
+            ),
+            f"illegal OPC_AMO at ROB head ({label})",
+        )
+        head_is_amo = bool(b.rob.o_head_is_amo.value)
+        b.arm()
+        dut.i_interrupts.value = 2
+        await b.step()
+        shield = bool(b.cpu.trap_amo_shield.value)
+        saved = await b.wait_for_save()
+        dut.i_interrupts.value = 0
+        dut._log.info(
+            "illegal_amo %s: o_head_is_amo=%s trap_amo_shield=%s saved=%s",
+            label,
+            head_is_amo,
+            shield,
+            saved,
+        )
+        assert not head_is_amo, f"o_head_is_amo set on illegal AMO ({label})"
+        assert not shield, f"trap_amo_shield raised on illegal AMO ({label})"
+        assert saved == ("m", (IRQ | 7, 0, target_pc), MTVEC), (label, saved)
+
+
+@cocotb.test()
 async def timer_between_consecutive_amoadds(dut: Any) -> None:
     """Assert MTIP as a protected AMO retires with another already queued."""
     b = TrapBench(dut)
