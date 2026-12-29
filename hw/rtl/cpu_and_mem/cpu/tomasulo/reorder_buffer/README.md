@@ -316,7 +316,11 @@ CSR retires on that pulse if retirement is permitted. Otherwise the
 serializer returns to IDLE and retries if the same head survives. Only a
 successful retirement puts the access on the registered commit bus.
 The CSR file performs the access the next cycle while cpu_ooo holds
-retirement. The read value reaches the destination register a cycle later.
+retirement. A nonzero destination register receives the read value a
+cycle later. Even with `rd=x0`, a write takes its operand from the commit
+packet's `value` field. An immediate operand is zero-extended. For CSRRS and
+CSRRC, dispatch clears `csr_op[1:0]` when `rs1=x0`. A nonzero register
+number preserves the operation even if the register holds zero.
 
 A CSR that may change address translation needs everything after it
 refetched. The ROB classifies these conservatively at allocation: any `satp`
@@ -454,7 +458,9 @@ tags, destinations, results, FP flags and branch outcomes across both slots.
 
 The `reorder_buffer` cocotb bench covers allocation, completion, branch
 resolution, two-wide commit, serialization (including translation CSRs),
-allocation-time faults, flushes, and tag reuse. At the tag wrap it checks
+allocation-time faults, flushes, and tag reuse. It checks the CSR address,
+operation and write operand after a blocked acknowledgement and retry,
+including writes with `rd=x0`. At the tag wrap it checks
 a load page fault on either lane beside a successful head, the trap
 payload until it is taken or reset, wrong-path cancellation after a
 redirect and both registered commit packets. Random traffic checks both

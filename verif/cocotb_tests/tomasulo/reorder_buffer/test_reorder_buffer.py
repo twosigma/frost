@@ -2186,44 +2186,56 @@ async def test_fence_wait_sq(dut: Any) -> None:
 
 @cocotb.test()
 async def test_csr_serialization(dut: Any) -> None:
-    """An ordinary CSR retries if a retirement hold blocks its done pulse."""
+    """A held CSR retries once and retires with its original access and operand."""
     b, m = await setup_test(dut)
-    req = AllocationRequest(
-        pc=0x1000,
-        dest_reg=5,
-        dest_valid=True,
-        is_csr=True,
-        csr_addr=0x340,  # mscratch
-        csr_write_intent=True,
-        csr_op=1,
-    )
-    tag = await drive_single_alloc(b, req)
-    assert tag == m.allocate(req)
-    cdb = CDBWrite(tag=tag, value=0x12345678)
-    b.drive_cdb_write(cdb)
-    await b.step()
-    b.clear_cdb_write()
-    m.cdb_write(cdb)
+    monitor = CommitMonitor(dut, m.expected_commits)
+    cocotb.start_soon(monitor.run(both_slots=True))
 
-    # Start, wait three clocks, then block just the first done pulse.
-    # Only the second attempt may put the write on the commit bus.
-    for cycle in range(8):
-        m.commit_hold = cycle == 4
-        m.csr_done = cycle in (4, 6)
-        dut.i_commit_hold.value = int(m.commit_hold)
-        b.set_csr_done(m.csr_done)
-        await b.wait_rising()
-        assert b.csr_start == (cycle in (0, 5)), cycle
-        packet = b.read_commit()
-        assert packet["valid"] == m.can_commit() == (cycle == 6), cycle
-        expected = m.advance()
-        if cycle == 6:
-            assert expected is not None
-            assert packet["is_csr"] and packet["tag"] == expected.tag == tag
-            assert packet["csr_addr"] == req.csr_addr
-            assert packet["value"] == expected.value == cdb.value
-        await b.wait_falling()
-    assert b.empty and m.empty and m.total_commits == 1
+    # rd, address, dispatch op, operand from the INT shim. For CSRRS,
+    # rs1 selects write intent even if its register holds zero.
+    cases = (
+        (5, 0x340, 0b001, 0x12345678),  # CSRRW
+        (0, CSR_SSCRATCH, 0b011, 0x8000000000000042),  # CSRRC
+        (0, 0x340, 0b101, 31),  # CSRRWI
+        (0, CSR_SSCRATCH, 0b010, 0),  # CSRRS with rs1 != x0
+        (0, CSR_SSCRATCH, 0b000, 0),  # CSRRS with rs1 = x0
+    )
+    for index, (rd, addr, op, operand) in enumerate(cases):
+        req = AllocationRequest(
+            pc=0x1000 + 4 * index,
+            dest_reg=rd,
+            dest_valid=rd != 0,
+            is_csr=True,
+            csr_addr=addr,
+            csr_write_intent=bool(op & 3),
+            csr_op=op,
+            csr_write_data=operand if op & 4 else 0,
+        )
+        tag = await drive_single_alloc(b, req)
+        assert tag == m.allocate(req)
+        cdb = CDBWrite(tag=tag, value=operand)
+        b.drive_cdb_write(cdb)
+        await b.step()
+        b.clear_cdb_write()
+        m.cdb_write(cdb)
+
+        # Block the first done pulse. Only the retry may retire.
+        for cycle in range(8):
+            m.commit_hold = cycle == 4
+            m.csr_done = cycle in (4, 6)
+            dut.i_commit_hold.value = int(m.commit_hold)
+            b.set_csr_done(m.csr_done)
+            expected = m.advance()
+            if expected is not None:
+                assert expected.is_csr and expected.tag == tag
+                assert expected.csr_addr == addr and expected.csr_op == op
+                assert expected.value == operand
+            await b.wait_rising()
+            assert b.csr_start == (cycle in (0, 5)), cycle
+            assert b.read_commit()["valid"] == (expected is not None) == (cycle == 6)
+            await b.wait_falling()
+        monitor.check_complete()
+        assert b.empty and m.empty and m.total_commits == index + 1
 
 
 @cocotb.test()
