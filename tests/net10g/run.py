@@ -15,7 +15,10 @@
 
 """Run the standalone Ethernet MAC/PCS benches in the frost image.
 
-Each target is cleaned before it builds; its results go to sim_build/<target>/.
+Simulation mode cleans each target before building and writes results to
+sim_build/<target>/. During simulation a nonempty COCOTB_TEST_FILTER must
+match an executed case. With --verify-results, the runner checks existing
+JUnit reports for the selected targets independently of that filter.
 """
 
 import argparse
@@ -67,10 +70,17 @@ def verify_result(target: str, result: Path, *, test_filter: str | None = None) 
 
 
 def main() -> None:
-    """Build and run each requested bench and check its JUnit result."""
+    """Run requested benches or check their saved JUnit results."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("targets", nargs="*", choices=[*TARGETS, "all"])
-    parser.add_argument("--verify-results", action="store_true")
+    parser.add_argument(
+        "--verify-results",
+        action="store_true",
+        help=(
+            "check existing JUnit reports for the selected targets "
+            "independently of COCOTB_TEST_FILTER"
+        ),
+    )
     args = parser.parse_args()
     if not Path("/.dockerenv").exists():
         parser.error(

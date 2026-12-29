@@ -1415,8 +1415,8 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         type=int,
         choices=vector.VECTOR_LENGTHS,
         help="build FROST with the vector unit at this vector length and give "
-        "Sail the same (needed to replay vector traces with --trace or "
-        "--trace-dir)",
+        "Sail the same. Set this for vector replays with --trace or --trace-dir "
+        "unless --production-pma supplies VLEN 256",
     )
     parser.add_argument(
         "--seed",

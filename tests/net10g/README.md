@@ -40,8 +40,9 @@ candidate slips, BER and XGMII recovery. These run in the unit jobs.
 set to 60 and 124, which brings the MAC's storage limits within a few frames.
 Cases that cannot occur at those limits are skipped. The runner counts only
 executed tests as passes and rejects reports with failures, errors or no
-executed cases. If `COCOTB_TEST_FILTER` is set, at least one executed case
-must match it.
+executed cases. During simulation a nonempty `COCOTB_TEST_FILTER` must match
+an executed case. With `--verify-results`, the runner checks existing JUnit
+reports for the selected targets independently of that filter.
 
 | Target | Coverage |
 | --- | --- |
