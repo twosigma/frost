@@ -286,10 +286,37 @@ static const char *const g_names[] = {
 };
 #define N_VARIANTS 11
 
+static int parse_variant_selector(const char *arg)
+{
+    char *end = NULL;
+    unsigned long val;
+    if (arg == NULL || arg[0] < '0' || arg[0] > '9')
+        return -1;
+    errno = 0;
+    val = strtoul(arg, &end, 10);
+    if (errno != 0 || end == arg || *end != '\0' || val >= N_VARIANTS)
+        return -1;
+    return (int) val;
+}
+
 int main(int argc, char **argv)
 {
-    int only = (argc > 1) ? atoi(argv[1]) : -1;
+    int only = -1;
     int result = EXIT_SUCCESS;
+    if (argc > 2) {
+        fprintf(stderr, "frost_sigprobe: usage: %s [0-%d]\n", argv[0], N_VARIANTS - 1);
+        return 2;
+    }
+    if (argc == 2) {
+        only = parse_variant_selector(argv[1]);
+        if (only < 0) {
+            fprintf(stderr,
+                    "frost_sigprobe: invalid variant selector '%s' (expected 0-%d)\n",
+                    argv[1],
+                    N_VARIANTS - 1);
+            return 2;
+        }
+    }
     setvbuf(stdout, NULL, _IONBF, 0);
     printf("FROST_SIGPROBE: starting\n");
     for (int v = 0; v < N_VARIANTS; v++) {

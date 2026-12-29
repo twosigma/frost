@@ -7464,3 +7464,127 @@ def test_frost_isa_probe_fork_grandchild_exits_when_launcher_dies(
     assert build.returncode == 0, build.stderr
     run = subprocess.run([str(binary)], capture_output=True, text=True, timeout=15)
     assert run.returncode == 0, run.stdout + run.stderr
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["11"],
+        ["foo"],
+        [""],
+        ["-1"],
+        ["+0"],
+        [" 0"],
+        ["1x"],
+        ["99999999999999999999999"],
+        ["0", "1"],
+    ],
+)
+def test_frost_sigprobe_rejects_invalid_and_non_numeric_selectors(
+    tmp_path: Path, args: list[str]
+) -> None:
+    """Invalid or extra selectors exit 2 before starting any variant."""
+    binary = _compile_host_frost_sigprobe(tmp_path, name="sigprobe_cli")
+    res = subprocess.run(
+        [str(binary), *args],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert res.returncode == 2, res.stdout + res.stderr
+    assert res.stdout == ""
+    assert "frost_sigprobe:" in res.stderr
+
+
+def test_frost_isa_probe_rejects_unknown_stack_mode(tmp_path: Path) -> None:
+    """Unknown --stack values fail before starting instead of reporting PASS."""
+    selftest_bin = tmp_path / "frost_isa_probe_selftest"
+    build_self = subprocess.run(
+        [
+            "cc",
+            "-DFROST_ISA_PROBE_HOST_SELFTEST",
+            "-O2",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-o",
+            str(selftest_bin),
+            str(FROST_ISA_PROBE_C),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert build_self.returncode == 0, build_self.stderr
+    done = subprocess.run(
+        [str(selftest_bin), "--selftest"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "FROST_ISA_SELFTEST cli-args: pass\n" in done.stdout
+
+    src = FROST_ISA_PROBE_C.read_text()
+    assert "int cli_rc = parse_cli_args(argc, argv, &opts, stderr);" in src
+    assert "reason=invalid_stack_mode" in src
+    cli_start = src.index("struct probe_cli_args {")
+    cli_end = src.index("static int run_selftest(void)")
+    cli_code = src[cli_start:cli_end]
+
+    harness = tmp_path / "isa_cli_test.c"
+    cli_bin = tmp_path / "isa_cli_test"
+    harness.write_text(
+        "#include <stdbool.h>\n"
+        "#include <stdint.h>\n"
+        "#include <stdio.h>\n"
+        "#include <stdlib.h>\n"
+        "#include <string.h>\n"
+        "#define MIN_PROBE_VLENB 16U\n"
+        "#define MAX_PROBE_VLENB 256U\n"
+        "#define DEFAULT_VLENB 0U\n"
+        "enum expect_mode { EXPECT_AUTO = 0, EXPECT_PRESENT = 1, EXPECT_ABSENT = 2 };\n"
+        "static bool is_supported_vlenb(uint64_t v)\n"
+        "{\n"
+        "    return v >= MIN_PROBE_VLENB && v <= MAX_PROBE_VLENB && (v & (v - 1U)) == 0U;\n"
+        "}\n" + cli_code + "\n"
+        "int main(int argc, char **argv)\n"
+        "{\n"
+        "    struct probe_cli_args opts;\n"
+        "    int rc = parse_cli_args(argc, argv, &opts, stderr);\n"
+        "    if (rc != 0)\n"
+        "        return rc;\n"
+        '    printf("%s\\n", opts.stack_mode);\n'
+        "    return 0;\n"
+        "}\n"
+    )
+    build_cli = subprocess.run(
+        ["cc", "-O2", "-Wall", "-Wextra", "-Werror", "-o", str(cli_bin), str(harness)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert build_cli.returncode == 0, build_cli.stderr
+
+    for bad in (
+        ["signal", "--stack", "typo"],
+        ["signal", "--stack", ""],
+        ["signal", "--stack"],
+    ):
+        res = subprocess.run(
+            [str(cli_bin), *bad], capture_output=True, text=True, timeout=10
+        )
+        assert res.returncode == 2, res.stdout + res.stderr
+        assert res.stdout == ""
+        assert "frost_isa_probe:" in res.stderr
+
+    for good in ("both", "normal", "alt"):
+        res = subprocess.run(
+            [str(cli_bin), "signal", "--stack", good],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert res.returncode == 0, res.stdout + res.stderr
+        assert res.stdout.strip() == good
+        assert res.stderr == ""
