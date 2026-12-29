@@ -5210,7 +5210,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="reservation_station",
         description=(
             "16-entry INT_RS oldest-first branch-first scheduling, 2-wide allocation order "
-            "across partial flush, and port-1 back-to-back ALU wakeup"
+            "across partial flush, port-1 back-to-back ALU wakeup, and indexed repair "
+            "with deferred lane-1 delivery across ROB tag wrap"
         ),
         unit_shard="h",
         verilator_extra_args=(

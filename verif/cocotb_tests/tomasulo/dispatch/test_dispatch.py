@@ -543,6 +543,7 @@ async def test_fp_rs_packet_carries_fma_source3(dut: Any) -> None:
 
     FMADD_S reads FP rs1, rs2, and rs3; FSQRT_S reads only rs1, so its
     sources 2 and 3 must dispatch ready whatever the RAT reports for them.
+    Check the registered repair requests alongside each accepted packet.
     """
     dut_if = await _setup(dut)
 
@@ -563,6 +564,11 @@ async def test_fp_rs_packet_carries_fma_source3(dut: Any) -> None:
     assert (fp["src1_ready"], fp["src1_value"]) == (1, 0x1111)
     assert (fp["src2_ready"], fp["src2_tag"]) == (0, 5)
     assert (fp["src3_ready"], fp["src3_tag"]) == (0, 9)
+    assert int(dut.o_bypass_valid_1.value) == 0
+    assert int(dut.o_bypass_valid_2.value) == 1
+    assert int(dut.o_bypass_tag_2.value) == 5
+    assert int(dut.o_bypass_valid_3.value) == 1
+    assert int(dut.o_bypass_tag_3.value) == 9
 
     dut_if.drive_instruction(
         valid=True,
@@ -577,6 +583,19 @@ async def test_fp_rs_packet_carries_fma_source3(dut: Any) -> None:
     assert (fp["src1_ready"], fp["src1_value"]) == (1, 0x1111)
     assert fp["src2_ready"] == 1, "FSQRT_S source 2 must dispatch ready"
     assert fp["src3_ready"] == 1, "FSQRT_S source 3 must dispatch ready"
+    assert int(dut.o_bypass_valid_1.value) == 0
+    assert int(dut.o_bypass_valid_2.value) == 0
+    assert int(dut.o_bypass_valid_3.value) == 0
+
+    # A renamed first operand on the same unary op needs only channel 1.
+    dut_if.drive_fp_src(1, renamed=1, tag=17)
+    await dut_if.step()
+    fp = dut_if.read_fp_rs_dispatch()
+    assert fp["valid"] and (fp["src1_ready"], fp["src1_tag"]) == (0, 17)
+    assert int(dut.o_bypass_valid_1.value) == 1
+    assert int(dut.o_bypass_tag_1.value) == 17
+    assert int(dut.o_bypass_valid_2.value) == 0
+    assert int(dut.o_bypass_valid_3.value) == 0
 
 
 @cocotb.test()

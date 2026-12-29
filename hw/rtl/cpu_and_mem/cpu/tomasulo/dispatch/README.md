@@ -206,6 +206,9 @@ rounding modes. A stalled integer pair retries across the tag wrap. Both
 station packets and the registered repair requests are checked against the
 last writer of each source in program order. Two more pairs check that the
 second instruction waits for the first only on a register of the same file.
+Back-to-back FP packets check all three registered repair channels. An FMA
+queries its renamed second and third sources. A square root queries only
+its first source, and only when renamed.
 The `dispatch_admission` formal target checks the bundle admission equations
 with `SLOT2_VALID_FROM_BUNDLE` off and on.
 
