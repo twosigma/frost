@@ -14,18 +14,18 @@
 
 """Integer multiply/divide shim tests.
 
-Full-width MULH/MULHSU/MULHU take 6 cycles. 64-bit MUL takes 4 cycles when the
-shim's MUL_LOW_EARLY defaults to 1 (6 when 0), the word multiplier takes 1 when
-MULW_TWO_STAGE defaults to 1 (3 when 0), and the carry-less multiplier takes 2
-when riscv_pkg::ClMulTwoStage is set (1 when 0). The radix-16 divider has three
+Full-width MULH/MULHSU/MULHU take 6 cycles. MUL takes 4 cycles with
+MUL_LOW_EARLY and 6 without it. The short word path takes 1 cycle with
+MULW_TWO_STAGE and 3 without it. Carry-less multiplication takes 2 cycles
+with CL_TWO_STAGE and 1 without it. The radix-16 divider has three
 setup cycles, sizes its recurrence to the quotient bit length, short-circuits
 trivial operands, power-of-two divisors and single-entry memo hits, and holds
 its result until accepted. Issue a divide only while o_div_busy is low, as
 MUL_RS does.
 
-Set FROST_TEST_SHORT_WORD_OPS=0 for a DUT built with SHORT_WORD_OPS=0, which
-runs MULW through the full-width multiplier, and FROST_TEST_MUL_LOW_EARLY=0 for
-a DUT built with MUL_LOW_EARLY=0.
+The standalone shim benches read the elaborated pipeline parameters.
+FROST_TEST_SHORT_WORD_OPS and FROST_TEST_MUL_LOW_EARLY can pin
+the expected settings independently.
 """
 
 import os
@@ -66,18 +66,28 @@ MAX_LATENCY = 80
 # These maxima exclude the issue edge and include the completion edge.
 DIV_LATENCY = ((XLEN - 2) // 4 + 1) + 2
 WORD_DIV_LATENCY = ((XLEN // 2 - 2) // 4 + 1) + 2
-SHORT_WORD_OPS = os.environ.get("FROST_TEST_SHORT_WORD_OPS", "1") == "1"
-_MUL_LOW_EARLY_ENV = os.environ.get("FROST_TEST_MUL_LOW_EARLY")
-MUL_LOW_LATENCY = (
-    (4 if _MUL_LOW_EARLY_ENV == "1" else 6)
-    if _MUL_LOW_EARLY_ENV is not None
-    else mul_low_latency()
-)
+# The wrapper bench imports this table too. Only the standalone shim
+# exposes all four pipeline switches at the top level.
+_top = getattr(cocotb, "top", None)
+if _top is not None and hasattr(_top, "MULW_TWO_STAGE"):
+    SHORT_WORD_OPS = bool(int(_top.SHORT_WORD_OPS.value))
+    MUL_LOW_LATENCY = 4 if int(_top.MUL_LOW_EARLY.value) else 6
+    MULW_LATENCY = 1 if int(_top.MULW_TWO_STAGE.value) else 3
+    CL_LATENCY = 2 if int(_top.CL_TWO_STAGE.value) else 1
+else:
+    SHORT_WORD_OPS = True
+    MUL_LOW_LATENCY = mul_low_latency()
+    MULW_LATENCY = word_multiply_latency()
+    CL_LATENCY = carryless_latency()
+if "FROST_TEST_SHORT_WORD_OPS" in os.environ:
+    SHORT_WORD_OPS = os.environ["FROST_TEST_SHORT_WORD_OPS"] == "1"
+if "FROST_TEST_MUL_LOW_EARLY" in os.environ:
+    MUL_LOW_LATENCY = 4 if os.environ["FROST_TEST_MUL_LOW_EARLY"] == "1" else 6
 MUL_LATENCIES = {
     "MUL": MUL_LOW_LATENCY,
     **dict.fromkeys(("MULH", "MULHSU", "MULHU"), 6),
-    "MULW": word_multiply_latency() if SHORT_WORD_OPS else 6,
-    **dict.fromkeys(("CLMUL", "CLMULH", "CLMULR"), carryless_latency()),
+    "MULW": MULW_LATENCY if SHORT_WORD_OPS else 6,
+    **dict.fromkeys(("CLMUL", "CLMULH", "CLMULR"), CL_LATENCY),
 }
 WORD_LATENCIES = (
     *((name, MUL_LATENCIES[name]) for name in ("MULW", "CLMUL", "CLMULH", "CLMULR")),

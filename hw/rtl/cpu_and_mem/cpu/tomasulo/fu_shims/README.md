@@ -362,9 +362,12 @@ MULW product for every operand pair.
 and tag reuse against integer models. Both direct benches check the tag
 preview one cycle before each result, the carry-less classification on
 valid results, and a held divide or remainder beside six high products
-through reset and partial flush. The benches take MUL and MULW latencies
-from the shim's defaults and the carry-less latency from
-`riscv_pkg::ClMulTwoStage`, so they check either setting.
+through reset and partial flush. They also retry short products on either
+side of a killed reservation, checking which cycle is free and which
+results need their slots. The standalone benches use the elaborated
+shim parameters to predict MUL, MULW and carry-less latencies. For example,
+`FROST_VERILATOR_EXTRA_ARGS='-GCL_TWO_STAGE=1 -GMULW_TWO_STAGE=0'` selects
+two cycles for carry-less products and three for short MULW.
 `int_muldiv_shim_direct_full_width` exercises direct delivery with the
 full-width MULW fallback. Both direct benches reset six live products
 alongside a running divide or a held remainder, then immediately reuse

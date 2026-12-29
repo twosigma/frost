@@ -16,6 +16,10 @@
 // bench inputs and the home reset test's initial state need write access.
 `verilator_config
 public_flat_rw -module "int_muldiv_shim" -var "i_*"
+public_flat_rd -module "int_muldiv_shim" -var "CL_TWO_STAGE"
+public_flat_rd -module "int_muldiv_shim" -var "MULW_TWO_STAGE"
+public_flat_rd -module "int_muldiv_shim" -var "MUL_LOW_EARLY"
+public_flat_rd -module "int_muldiv_shim" -var "SHORT_WORD_OPS"
 public_flat_rd -module "int_muldiv_shim" -var "o_*"
 public_flat_rd -module "dsp_tiled_multiplier_unsigned" -var "valid_pipe"
 public_flat_rd -module "dsp_tiled_multiplier_unsigned" -var "pipe_terms"
