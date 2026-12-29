@@ -443,8 +443,9 @@ The joint bench `verif/cocotb_tests/aplic_imsic/test_aplic_imsic.py` uses
 locked reset addresses, CPU-store arbitration and rejection of addresses
 above 32 bits. Shapes `aplic_imsic_h1` through `aplic_imsic_h4` cover one to
 four harts, both levels, source and `genmsi` delivery, a direct root with an
-MSI supervisor domain, direct passthrough, level EOI and claim races, and
-marker ordering behind a stalled store. High address bits are injected at
+MSI supervisor domain, direct passthrough, independent APLIC/IMSIC claims
+and `iforce` handling, level EOI and claim races, and marker ordering behind
+a stalled store. High address bits are injected at
 the receiver to check rejection without unlocking the reset configuration.
 
 The software-sequence tests exercise the address and delegation writes in
