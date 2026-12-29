@@ -220,5 +220,11 @@ module x3_ecc_consumer_formal (
     cover (have_w && !have_aw && consumer);
     cover (started && $past(terminal && consumer && !rst) && ue && mmio == 0);
     cover (poll && !ce && baseline == 1 && saved == 1);
+    // A successful terminal response can be held and then cancelled
+    // before it reaches the consumer. No poll pulse may escape.
+    c_cancel_held :
+    cover (started && $past(
+        terminal && !failed && consumer && !rst
+    ) && terminal && cancel && !consumer && !poll);
   end
 endmodule
