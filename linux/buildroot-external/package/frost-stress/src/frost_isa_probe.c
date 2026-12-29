@@ -657,8 +657,19 @@ static bool compare_state(const struct ext_reg_state *got,
 }
 
 static bool
-check_zero_vregs(const struct ext_reg_state *got, uint64_t vlenb, char *diff, size_t diff_sz)
+check_initial_state(const struct ext_reg_state *got, uint64_t vlenb, char *diff, size_t diff_sz)
 {
+    /* The first e16,m1,tu,mu vsetvli preserves bs and both format bits.
+     * A new context must start with all three clear, even with a zero VRF. */
+    uint64_t want = matrix_state ? 0x2000000000000008ULL : 0x08;
+    if (got->vtype != want) {
+        snprintf(diff,
+                 diff_sz,
+                 "init_vtype got=0x%llx want=0x%llx",
+                 (unsigned long long) got->vtype,
+                 (unsigned long long) want);
+        return false;
+    }
     for (uint64_t reg = 0; reg < 32; reg++) {
         for (uint64_t byte = 0; byte < vlenb; byte++) {
             uint8_t g = got->vreg[reg * vlenb + byte];
@@ -1603,12 +1614,31 @@ static int run_selftest(void)
     }
     struct ext_reg_state zst;
     memset(&zst, 0, sizeof(zst));
-    if (!check_zero_vregs(&zst, 32, diff, sizeof(diff))) {
-        printf("FROST_ISA_SELFTEST zero-check-clean: FAIL\n");
-        return 1;
+    for (size_t i = 0; i < 3; i++) {
+        uint64_t vb = test_vlenbs[i];
+        zst.vtype = 0x08;
+        if (!check_initial_state(&zst, vb, diff, sizeof(diff))) {
+            printf("FROST_ISA_SELFTEST zero-check-clean: FAIL\n");
+            return 1;
+        }
+        matrix_state = true;
+        if (check_initial_state(&zst, vb, diff, sizeof(diff))) {
+            printf("FROST_ISA_SELFTEST initial-vtype: FAIL missing lambda\n");
+            return 1;
+        }
+        for (unsigned fmt = 0; fmt < 8; fmt++) {
+            zst.vtype = 0x2000000000000008ULL | ((uint64_t) fmt << 57);
+            if (check_initial_state(&zst, vb, diff, sizeof(diff)) != (fmt == 0)) {
+                printf("FROST_ISA_SELFTEST zero-check-format: FAIL fmt=%u\n", fmt);
+                return 1;
+            }
+        }
+        matrix_state = false;
     }
+    printf("FROST_ISA_SELFTEST initial-vtype: pass\n");
+    zst.vtype = 0x08;
     zst.vreg[32 * 5 + 7] = 0x1;
-    if (check_zero_vregs(&zst, 32, diff, sizeof(diff))) {
+    if (check_initial_state(&zst, 32, diff, sizeof(diff))) {
         printf("FROST_ISA_SELFTEST zero-check-dirty: FAIL\n");
         return 1;
     }
@@ -2679,7 +2709,7 @@ static int run_first_use(const char *run_id, uint64_t expected_vlenb)
         goto cleanup;
     }
     char zdiff[128] = "";
-    if (!check_zero_vregs(&shm->init_snap, expected_vlenb, zdiff, sizeof(zdiff))) {
+    if (!check_initial_state(&shm->init_snap, expected_vlenb, zdiff, sizeof(zdiff))) {
         snprintf(reason, sizeof(reason), "%s", zdiff);
         goto cleanup;
     }
@@ -4133,7 +4163,7 @@ static int run_fork_case(const char *run_id, int cpu, uint64_t vlenb)
             if (vl != vlenb / 2U)
                 _exit(76);
             isa_probe_dump_state(got);
-            if (!check_zero_vregs(got, vlenb, shm->diff, sizeof(shm->diff)))
+            if (!check_initial_state(got, vlenb, shm->diff, sizeof(shm->diff)))
                 _exit(77);
             shm->child_init_zero = 1;
 
@@ -4474,11 +4504,12 @@ worker_exec_mode(const char *mode, const char *cookie_str, int shm_fd, uint64_t 
             return 93;
         }
         isa_probe_dump_state(bufs + 1);
-        if (!check_zero_vregs(bufs + 1, expected_vlenb, shm->reason, sizeof(shm->reason)))
+        /* exec reset our globals. Detect matrix state after taking the snapshot. */
+        matrix_state = isa_probe_matrix_state() == 0x1000000000000010ULL;
+        if (!check_initial_state(bufs + 1, expected_vlenb, shm->reason, sizeof(shm->reason)))
             return 94;
         shm->init_zero = 1;
 
-        matrix_state = isa_probe_matrix_state() == 0x1000000000000010ULL;
         fill_pattern(bufs, 0x99, expected_vlenb, 1);
         isa_probe_load_state(bufs);
         isa_probe_dump_state(bufs + 1);

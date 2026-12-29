@@ -6831,6 +6831,32 @@ def test_isa_probe_accepts_vlen_128_256_512_and_resolves_from_dtb_or_rtl(
             ROOT, isa_expect="present", isa_run_id=ISA_RUN_ID, isa_vlenb=vlenb
         )
         assert exact_stage.judge(transcript)[0]
+        # Include all eight datapath masks and state without any datapath.
+        full = "dt_mask=63 hw_mask=7 checked=255 absent=0 pc_match=0 state=1"
+        assert full in transcript
+        for mask, (dt, checked) in enumerate(
+            (
+                (0, 0),
+                (48, 15),
+                (14, 112),
+                (62, 127),
+                (1, 128),
+                (49, 143),
+                (15, 240),
+                (63, 255),
+            )
+        ):
+            for state in (0, 1):
+                missing = 255 - checked
+                sample = transcript.replace(
+                    full,
+                    f"dt_mask={dt} hw_mask={mask} checked={checked} "
+                    f"absent={missing} pc_match={missing} state={state}",
+                )
+                verdict = hw.isa_probe_verdict(
+                    hw.console_text(sample), ISA_RUN_ID, "present", vlenb, mask
+                )
+                assert verdict[1] == (state == 1 or mask == 0), (vlenb, mask, verdict)
         wrong_vlenb = 64 if vlenb != 64 else 32
         wrong_stage = hw.linux_stage(
             ROOT, isa_expect="present", isa_run_id=ISA_RUN_ID, isa_vlenb=wrong_vlenb
@@ -7109,8 +7135,24 @@ def test_frost_isa_probe_dot4_encoding(tmp_path: Path) -> None:
         ), label
 
 
+@pytest.mark.parametrize(
+    ("expect", "vlenb"),
+    [("absent", 64), ("present", None), ("present", 48), ("present", 128)],
+)
+def test_matrix_state_requires_supported_vector_width(
+    expect: str, vlenb: int | None
+) -> None:
+    """A state-only profile still requires supported vector hardware."""
+    fields = dict(
+        dt_mask="0", hw_mask="0", checked="0", absent="255", pc_match="255", state="1"
+    )
+    assert hw._isa_case_problems("zvvm", fields, expect, vlenb) == ["zvvm state=1"]
+    fields["state"] = "0"
+    assert not hw._isa_case_problems("zvvm", fields, expect, vlenb)
+
+
 def test_frost_isa_probe_host_selftest_and_sources(tmp_path: Path) -> None:
-    """Exercise the ISA parsers, BF16 property checks and dot product verdicts."""
+    """Check ISA parsers, BF16, dot products and the initial matrix formats."""
     assert ISA_PROBE_SOURCE.is_file() and ISA_PROBE_ASM.is_file()
     compiler = next(
         (hw.shutil.which(name) for name in ("cc", "gcc") if hw.shutil.which(name)), None
@@ -7152,6 +7194,7 @@ def test_frost_isa_probe_host_selftest_and_sources(tmp_path: Path) -> None:
         "core-owner",
         "core-truncated",
         "cpuinfo-zero",
+        "initial-vtype",
         "first-use-budget",
         "progress-format",
         "inactive-vreg-errno",
