@@ -3045,7 +3045,7 @@ Grouped by area; `--list-targets` shows each target's tasks.
 | `dma_fault` (`dma_fault_bmc`) | Cold DMA read fault with one stalled grant and matching error completion. |
 | `store_link_history` (`link_conflict_first_bmc`, `link_conflict_second_bmc`, `link_put_first_bmc`, `link_put_second_bmc`) | Linked store serialization and writeback pressure for the selected byte. |
 | `maintenance_production_cross` (`maint_cross_prod_bmc`, `maint_cross_prod_cover`) | Production cache maintenance through delayed rewrite, discard and consecutive fences. |
-| `vec_csr_ring` (`fp_ring_cover`) | CSR token wrap across vector retirement and recovery. |
+| `vec_csr_ring` (`fp_ring_cover`) | FP issue queue head wrap at the staged retirement input. One witness holds at most four entries through wrap, with an FP pop, push and flags on the same edge. A separate full push with a pop is a stress case outside the caller contract. |
 | `vec_scalar_wrap` (`vscalar_wrap_nc_bmc`, `vscalar_wrap_nc_cover`, `vscalar_wrap_io_bmc`, `vscalar_wrap_io_cover`, `vscalar_wrap_cached_bmc`, `vscalar_wrap_cached_cover`) | Scalar and vector boundary behavior at tag wrap for all three memory paths. |
 | `fetch_accepted` (`fetch_accepted_fetch_error_ownership_base_cover`, `fetch_accepted_fetch_error_ownership_direct_cover`, `fetch_accepted_fetch_shadow_capture_base_cover`, `fetch_accepted_fetch_shadow_capture_victim0_cover`, `fetch_accepted_fetch_shadow_capture_victim1_cover`, `fetch_accepted_fetch_shadow_capture_direct_cover`, `fetch_accepted_fetch_shadow_capture_pair_cover`, `fetch_accepted_fetch_shadow_capture_pair_direct_cover`, `fetch_accepted_fetch_shadow_capture_pair_uncached_bmc`, `fetch_accepted_fetch_shadow_capture_pair_uncached_cover`) | Fetch acceptance, redirects and physical error ownership using line IDs tracked from port handshakes. |
 | `fp_pipe_full_reuse` (`fp_pipe_full_reuse_bmc`, `fp_pipe_full_reuse_cover`) | Pipelined FP credit saturation and tag reuse through a real double divide. |
@@ -5892,7 +5892,10 @@ unbounded; the downstream inductive lemmas inherit the 12-cycle bound from
 `vec_csr_pending` binds to the production `vec_unit` queue and CSR-effect
 logic and composes it with the production `vec_fp_contexts`. Its boundary
 is the staged retired-instruction offer: FP instructions and masks are free,
-subject to queue capacity and an FP class matching the instruction encoding.
+subject to the abstract queue capacity and an FP class matching the instruction encoding.
+This interface permits a push into a full queue with a simultaneous pop.
+The production commit path applies pressure before full and forbids that push.
+These tasks leave the retirement source and its recovery logic outside the proof.
 The engine interface follows the context store's readiness and remains busy
 through its registered flag pulse. Reservations, writes, producer finishes,
 exception values and synchronous reset vary independently under the context

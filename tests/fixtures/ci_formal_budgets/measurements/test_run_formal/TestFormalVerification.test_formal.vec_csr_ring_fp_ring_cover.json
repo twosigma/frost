@@ -19,7 +19,7 @@
         "memory_source": "local-vec-csr-sum"
       }
     ],
-    "seconds": 95.848,
-    "source": "local-vec-csr-sum"
+    "seconds": 303,
+    "source": "local-formal-token-wrap"
   }
 }
