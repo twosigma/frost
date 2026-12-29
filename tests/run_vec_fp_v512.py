@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Depths are lower bounds for the longer reset-to-drain walks. Induction and
 # the local service contracts are independent of the number of elements.
 TARGETS: dict[str, dict[str, int]] = {
-    "vec_fp_cut": {"bmc": 96},
+    "vec_fp_cut": {"bmc": 96, "original_bmc": 104, "lanes2_original_bmc": 104},
     "vec_fp_due": {},
     "vec_fp_handoff": {"bmc": 224, "cover": 256},
     "vec_fp_refill_identity": {"bmc": 96},

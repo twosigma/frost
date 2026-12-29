@@ -22,13 +22,13 @@ prove: depth 8
 bmc: depth 64
 cover: depth 96
 original_prove: depth 8
-original_bmc: depth 64
+original_bmc: depth 72
 original_cover: depth 96
 lanes2_prove: depth 8
 lanes2_bmc: depth 64
 lanes2_cover: depth 96
 lanes2_original_prove: depth 8
-lanes2_original_bmc: depth 64
+lanes2_original_bmc: depth 72
 lanes2_original_cover: depth 96
 general_bmc: depth 16
 lanes2_general_bmc: depth 16
@@ -56,7 +56,10 @@ script free_undefined.ys
 prep -top vec_fp_cut_formal -flatten
 rolling: select -assert-count 20 t:$check r:FLAVOR=assert %i
 two_rolling: select -assert-count 21 t:$check r:FLAVOR=assert %i
-original: select -assert-count 23 t:$check r:FLAVOR=assert %i
+original_any: select -assert-count 23 t:$check r:FLAVOR=assert %i
+two_original_any: select -assert-count 23 t:$check r:FLAVOR=assert %i
+original_bmc: select -assert-count 25 t:$check r:FLAVOR=assert %i
+two_original_bmc: select -assert-count 25 t:$check r:FLAVOR=assert %i
 rolling: select -assert-count 7 t:$check r:FLAVOR=cover %i
 two_rolling: select -assert-count 8 t:$check r:FLAVOR=cover %i
 original: select -assert-count 7 t:$check r:FLAVOR=cover %i

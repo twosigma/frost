@@ -394,7 +394,7 @@ general read-ahead in the cut and unit targets. Each pair of tasks has
 the same depth, engine and inputs except for the lane parameter.
 The two-lane cut also proves that general read-ahead needs at least two
 beats per group. Its snapshot check includes a matching transfer from
-the separate BF16 reader when enabled. Besides the eight-word replay,
+the separate BF16 reader when enabled. Besides the eight-register replay,
 `general_bmc` checks arbitrary instructions for 16 frames from reset.
 The induction runs a new solver for each query.
 
@@ -404,7 +404,7 @@ Use an explicit target and task to run the other configurations.
 
 | Target | Induction, BMC, cover depths | Scope |
 | --- | --- | --- |
-| `vec_fp_cut` | 8, 16 or 64, 96 | Phase and current write equations, BF16 snapshot capture from the saved group, owner and age with two lanes, original registered schedule with both readers off, and an eight-word FMA replay. `general_bmc` checks arbitrary instructions for 16 frames |
+| `vec_fp_cut` | 8, 16, 64 or 72, 96 | Phase and current write equations, BF16 snapshot capture from the saved group, owner and age with two lanes, original registered schedule with both readers off, and an eight-register FMA replay. Both original-reader replays check each write address and byte mask and require every beat to drain to idle in 72 frames. The rolling replay uses 64 frames. `general_bmc` checks arbitrary instructions for 16 frames |
 | `vec_fp_roll` | 16, 64, 160, 192 | The four BMC tasks per mode partition native half, native single, widening half and widening single. Each checks pair positions, canceled early reads, retained operands, source rows and partial tails. With the repeated `0xf3` mask, ordinary reads skip the empty pair at positions 2 and 3 of each byte. The reference reads the mask independently and the cover reaches position 4 after one launch. Rolling reads visit the empty pair without launching. The ordinary schedule also checks for three launches per mask byte at drain. The rolling walks require read-ahead to resume after a stalled row refills. Each walk instantiates all four choices for the reset-sampled delay. The local proof retains arbitrary per-lane stalls. For these instruction shapes it proves that the separate two-lane BF16 reader cannot install a row. The two inductions and `stall_cover` allow 1,800 seconds each. Rolling covers also witness native double (`roll_short`), `vfmadd`, `vfcvt`, `vfwadd.wf` and `vfwadd.wv` across eight words. In the original schedule the four identical stream decode checks merge into one at preparation. `stall_cover` searches 64 clocks. |
 | `vec_fp_refill_identity` | 12, 80, 128 | Owner, word, route and row checks at the transfer. The two read stages use the actual register file in the bounded runs. |
 | `vec_fp_roll_double` | 160 | The local `double_bmc` and `original_double_bmc` walks check native FP64 group positions, retained operands, and partial tails. The first checks cancellation and refill. The second checks the launch count and skipping empty masked pairs across register boundaries. |
@@ -640,6 +640,8 @@ uses four rows of `VLEN / 64` pairs. It checks that the phase copies
 match the state and that a stale tag vetoes every operand slice.
 The bounded checks exercise the physical register file.
 The lane-only `vec_fp_roll_lanes` has no VLEN.
+At 512 the two original-reader `vec_fp_cut` replays use 104 frames to
+check all writes and the final idle state.
 
 At 512 a two-lane register takes at least four beats. For this width and
 lane count `vec_fp_due` covers the first request, a crossing, an advance
