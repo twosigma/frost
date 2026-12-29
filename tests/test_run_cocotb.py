@@ -6072,7 +6072,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.ex_stage.test_fp_engine",
         hdl_toplevel_module="fp_engine_equiv_harness",
         unit_shard="c",
-        description="Default-on Zfbfmin scalar BF16 conversions, NaN boxes and 4-cycle latency",
+        description="Scalar BF16 rounding, NaN boxes, four-cycle latency, kill and reset",
         verilator_extra_args=("--assert",),
         extra_env=(
             ("FROST_TEST_BF16", "1"),
@@ -9919,7 +9919,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "LR.D, SC.D and AMOADD.D, plus backing-BTB calls during recovery and the "
             "direction-history bit of a jump fetched while the backing BTB clears, "
             "mixed-width and aliasing loops against Spike, branches to fall-through, "
-            "instret, predictor updates and retired links"
+            "instret, predictor updates, retired links and FP flags at recovery and traps"
         ),
         verilator_extra_args=(
             "--assert",
