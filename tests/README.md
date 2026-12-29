@@ -3204,7 +3204,12 @@ halt priority with a prior resume acknowledgement and a full-width `ddata`
 write following a narrow read. Access Register with bit 23 set reports
 `cmderr=2` before checking hart availability. A command write during
 busy reports `cmderr=1` ahead of a program exception, mirror overflow
-or a fatal stop on the same clock.
+or a fatal stop on the same clock. Colliding reads and writes across
+`data0`, `data1` and `progbuf0..7` while busy latch `cmderr=1`, ignore
+later `command` writes until W1C clear, and re-run only the original
+command via `abstractauto`; with `transfer` clear, `write`, `aarsize`
+and `regno` are ignored, while 128-bit register transfers report
+`cmderr=2`.
 A running hart ignores a resume request and queues nothing for the
 next halt. In a write that keeps the module active, `resumereq` without
 `haltreq` clears `resumeack` even on the edge that observes an earlier
@@ -4696,7 +4701,11 @@ initialization. The `DEBUG_HALT` log line reports each case's uninterrupted
 run, halt latency and their margin. An e32 m2 FP add crosses a register
 boundary on its ninth and last active element. The step checks the next PC,
 the invalid flag from that element, a preserved divide-by-zero flag and all
-16 destination words, including seven tails.
+16 destination words, including seven tails. Another single-step case steps
+a partial S-mode vector load across `mret` with enabled `SSIP` pending
+(`stepie=0`), repairs the second page and poisons the completed prefix,
+verifies restart with preserved `vstart`, and checks post-step `SSIP`
+delivery.
 
 The `vec_uncached_test_v128`, `vec_uncached_test_v256`, and
 `vec_uncached_test_v512` programs exercise every vector load and store form
