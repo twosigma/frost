@@ -283,13 +283,14 @@ async def test_vec_fp_estimate_pipeline_reset(dut: Any) -> None:
     """Mid-flight reset flushes all 4 stages with zero leaked valid pulses."""
     await _reset_dut(dut)
 
-    # Fill 3 stages with mixed formats, then assert synchronous reset on edge 3.
+    # Fill all 4 stages so o_valid is high before asserting synchronous reset.
     inflight = [
         (1, 0, 1, 0x0001),  # FP16 min subnormal (RTZ overflow)
         (2, 1, 3, 0x80000000),  # FP32 -0.0 rsqrt7 (-Inf, DZ)
         (3, 0, 0, 0xFFF0000000000000),  # FP64 -Inf rec7 (-0.0)
+        (1, 0, 0, 0x0100),  # FP16 rec7 completes the four-input burst.
     ]
-    for fmt, rsqrt, rm, val in inflight:
+    for idx, (fmt, rsqrt, rm, val) in enumerate(inflight):
         dut.i_valid.value = 1
         dut.i_fmt.value = fmt
         dut.i_rsqrt.value = rsqrt
@@ -297,12 +298,12 @@ async def test_vec_fp_estimate_pipeline_reset(dut: Any) -> None:
         dut.i_a.value = val
         await RisingEdge(dut.i_clk)
         await ReadOnly()
-        assert int(dut.o_valid.value) == 0
+        assert int(dut.o_valid.value) == int(idx == 3)
         assert int(dut.o_ready.value) == READY_MASK
         assert int(dut.o_ready_next.value) == READY_MASK
         await FallingEdge(dut.i_clk)
 
-    # Pulse reset while all 3 stages hold live operations.
+    # Pulse reset while all 3 stages hold live operations and o_valid is high.
     dut.i_rst.value = 1
     dut.i_valid.value = 0
     await RisingEdge(dut.i_clk)
