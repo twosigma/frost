@@ -19,12 +19,13 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge, Timer
+from cocotb_tests.clock_start import start_clock_low
 from cocotb_tests.cpu_structs import PTW_RESP_FIELDS
 from cocotb_tests.vector.vector_options import vector_option
 from utils.packed_structs import pack_struct
 
 IDLE, WAIT, DECODE = 0, 1, 2
-WALK_WAIT_P0, WALK_WAIT_P1 = 13, 16
+CHECK_P0, WALK_WAIT_P0, CHECK_P1, WALK_WAIT_P1 = 11, 13, 14, 16
 PARTIAL_ARM, PARTIAL_SETTLE, PARTIAL_RUN = 17, 18, 19
 FAULT_ARM, FAULT_SETTLE, CDB_FAULT, WAIT_TRAP = 20, 21, 22, 23
 COMMIT_ARM, COMMIT_SETTLE, CDB_OK, WAIT_RETIRE, FATAL = 24, 25, 26, 27, 28
@@ -33,6 +34,7 @@ RUN_SEEK, RUN_ADDR, RUN_SPLIT = 31, 32, 33
 RUN_ARM, RUN_SETTLE, RUN_LAUNCH, RUN_WAIT = 34, 35, 36, 37
 RUN_IDX, RUN_IDX_CAP, RUN_IDX_ADD = 38, 39, 40
 RUN_TRIM, RUN_TRIM_SETTLE = 41, 42
+RUN_UNC_RD, RUN_UNC_PRE = 43, 44
 
 # vlse32.v v8, (x1), x2. From a sector-aligned base, stride 12 executes
 # one word at a time and stride 8 groups four words per 32-byte sector.
@@ -128,6 +130,9 @@ class Bench:
             i_vmu_done=0,
             i_vmu_run_error=0,
             i_vmu_fatal=0,
+            i_unc_port_ready=0,
+            i_unc_resp_valid=0,
+            i_unc_resp_error=0,
         )
         await self.tick(**values)
         await self.tick(i_rst=1)
@@ -443,7 +448,12 @@ async def test_fatal_in_settle(dut: Any) -> None:
         await b.reach(PARTIAL_SETTLE, fault=True, split=True)
         no_publication(await b.tick(**{stop: 1}))
         no_publication(await b.tick(**{stop: 0}))
-        assert int(dut.state_q.value) == FATAL
+        # A pulse must leave the unit stopped even after the sampled
+        # fatal input clears and the head remains eligible.
+        for _ in range(3):
+            no_publication(await b.tick(i_grant=1, i_span_admit=1))
+            assert int(dut.state_q.value) == FATAL
+            assert int(dut.o_vmem_head_shield.value)
 
 
 @cocotb.test()
@@ -653,8 +663,18 @@ async def test_fault_arm_irq_pause_after_started_elem(dut: Any) -> None:
         assert sample["o_vmem_fault_vstart_valid"] == 1
         assert sample["o_vmem_fault_vstart"] == 1
 
-    # Withdraw interrupt: FAULT_ARM -> FAULT_SETTLE (shield rises) -> CDB_FAULT.
-    no_publication(await b.tick(i_int_take_armed=0, i_grant=1))
+    # Lose the head on entry to FAULT_SETTLE. The earlier element already
+    # ran, so preserve the precise fault until the original head returns.
+    no_publication(await b.tick(i_int_take_armed=0, i_grant=1, i_head_safe=0))
+    for safe in (0, 1):
+        assert int(dut.state_q.value) == FAULT_SETTLE
+        sample = await b.tick(i_head_safe=safe)
+        no_publication(sample)
+        # No asynchronous restart while shielded. The precise index
+        # becomes valid with the fault on the CDB.
+        assert not sample["o_vmem_fault_vstart_valid"]
+        assert not sample["o_vmem_head_fault"]
+        assert int(dut.o_vmem_head_shield.value)
     assert int(dut.state_q.value) == FAULT_SETTLE
     assert int(dut.o_vmem_head_shield.value) == 1
     no_publication(await b.tick(i_int_take_armed=0, i_grant=1))
@@ -721,6 +741,158 @@ async def test_uncached_settle_flush_no_launch(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_uncached_store_head_and_grant_loss(dut: Any) -> None:
+    """Abandon a first store, but preserve a later store and reread its data."""
+    start_clock_low(dut, 10)
+    b = Bench(dut)
+    vse32 = (1 << 25) | (1 << 15) | (6 << 12) | (8 << 7) | 0x27
+    data = 0xCAFEBABE_12345678
+    base = 0x40000008
+    for pred, target in (
+        (CHECK_P0, RUN_ARM),
+        (RUN_ARM, RUN_SETTLE),
+        (RUN_SETTLE, RUN_UNC_RD),
+        (RUN_UNC_RD, RUN_UNC_PRE),
+    ):
+        for later in (False, True):
+            await b.reset(insn=vse32, vl=2, vtype=0x10)
+            sent: list[int] = []
+            respond = False
+            for _ in range(80):
+                state = int(dut.state_q.value)
+                if state == pred and bool(sent) == later and int(dut.run_q.value):
+                    break
+                request = bool(int(dut.o_unc_req_valid.value))
+                if request:
+                    assert later and not sent
+                    sent.append(int(dut.o_unc_req_addr.value))
+                    assert sent == [base]
+                    assert int(dut.o_unc_req_wdata.value) == 0x12345678_12345678
+                no_publication(
+                    await b.tick(
+                        i_rf_read_data=base,
+                        i_vrf_read_data=data,
+                        i_unc_port_ready=1,
+                        i_unc_resp_valid=int(respond),
+                        i_unc_resp_error=0,
+                    )
+                )
+                respond = request
+            else:
+                raise AssertionError((pred, later, sent, int(dut.state_q.value)))
+
+            # head_matches_q samples the head on entry to the target state.
+            no_publication(await b.tick(i_head_safe=0))
+            assert int(dut.state_q.value) == target
+            assert int(dut.head_matches_q.value) == 0
+            for edge in range(3):
+                assert int(dut.o_unc_req_valid.value) == 0
+                sample = await b.tick(
+                    i_vrf_read_data=0, i_head_safe=int(later and edge == 2)
+                )
+                no_publication(sample)
+                if later:
+                    assert sample["o_vrf_read_en"] == 0
+                    assert int(dut.state_q.value) == target
+                else:
+                    assert int(dut.state_q.value) == IDLE
+                shield = later and target != RUN_ARM
+                assert int(dut.o_unc_bus_hold.value) == shield
+                assert int(dut.o_vmem_head_shield.value) == shield
+            if not later:
+                continue
+
+            # A denied VRF read supplies garbage. Even on regrant the RAM
+            # needs one edge before its result belongs to this store.
+            if target == RUN_ARM:
+                no_publication(await b.tick())
+            if target in (RUN_ARM, RUN_SETTLE):
+                no_publication(await b.tick())
+            for _ in range(2):
+                sample = await b.tick(i_vrf_read_grant=0)
+                assert sample["o_vrf_read_en"] == 0
+                assert int(dut.o_unc_req_valid.value) == 0
+            assert (await b.tick(i_vrf_read_grant=1))["o_vrf_read_en"] == 1
+            assert int(dut.o_unc_req_valid.value) == 0
+            no_publication(await b.tick(i_vrf_read_data=data))
+            assert int(dut.o_unc_req_valid.value) == 1
+            assert int(dut.o_unc_req_addr.value) == base + 4
+            assert int(dut.o_unc_req_wstrb.value) == 0xF0
+            assert int(dut.o_unc_req_wdata.value) == 0xCAFEBABE_CAFEBABE
+            no_publication(await b.tick())
+            assert int(dut.o_unc_req_valid.value) == 0
+            no_publication(await b.tick(i_unc_resp_valid=1))
+            assert int(dut.state_q.value) == CDB_OK
+            assert int(dut.o_unc_bus_hold.value) == 0
+
+
+@cocotb.test()
+async def test_index_register_boundary_head_mismatch(dut: Any) -> None:
+    """An indexed load preserves a returning index through a head mismatch."""
+    start_clock_low(dut, 10)
+    b = Bench(dut)
+    # Cross from the last index in v16 to the first in v17. Only v17's
+    # response cycle carries the index that splits the word across pages.
+    second = len(dut.i_vrf_read_data) // 32
+    for pred, target in (
+        (RUN_SEEK, RUN_IDX),
+        (RUN_IDX, RUN_IDX_CAP),
+        (RUN_IDX_CAP, RUN_IDX_ADD),
+        (RUN_IDX_ADD, RUN_ADDR),
+        (RUN_ADDR, RUN_SPLIT),
+        (RUN_SPLIT, CHECK_P0),
+        (CHECK_P0, CHECK_P1),
+    ):
+        await b.reset(insn=0x07056407, vl=second + 1, vtype=0x11, vstart=second - 1)
+        for _ in range(60):
+            if int(dut.state_q.value) == RUN_LAUNCH:
+                break
+            no_publication(await b.tick())
+        assert int(dut.o_desc_first_elem.value) == second - 1
+        assert (await b.tick())["o_desc_valid"] == 1
+        no_publication(await b.tick(i_vmu_done=1))
+        b.check_boundary(second)
+        held = False
+        reads = 0
+        delay = 0
+        response = False
+        for _ in range(32):
+            state = int(dut.state_q.value)
+            if state == RUN_LAUNCH:
+                break
+            if state == target and not held:
+                held = True
+                assert int(dut.head_matches_q.value) == 0
+                delay = 3
+            elif state != target:
+                delay = 0
+            # A mismatch on the capture edge must preserve the result
+            # even when the shared port supplies unrelated data later.
+            data = 0xEFE if response else 0x20
+            sample = await b.tick(
+                i_head_safe=int(state != pred and delay <= 1),
+                i_vrf_read_data=data,
+                i_vmu_done=0,
+            )
+            response = bool(sample["o_vrf_read_en"])
+            reads += int(response)
+            no_publication(sample)
+            if delay:
+                assert not response
+                assert int(dut.state_q.value) == target
+                b.check_boundary(second)
+                delay -= 1
+        assert held and reads == 1
+        assert int(dut.o_desc_first_elem.value) == second
+        assert int(dut.o_desc_page_offset.value) == 0xFFE
+        assert int(dut.o_desc_ppn0.value) == 0x80000
+        assert int(dut.o_desc_ppn1.value) == 0x80001
+        assert (await b.tick())["o_desc_valid"] == 1
+        no_publication(await b.tick(i_vmu_done=1))
+        await b.retire_run()
+
+
+@cocotb.test()
 async def test_optional_mask_read_and_grant(dut: Any) -> None:
     """Unmasked forms ignore v0 and its grant; masked forms wait for capture."""
     Clock(dut.i_clk, 10, unit="ns").start()
@@ -782,6 +954,123 @@ def no_prepared_effect(sample: dict[str, int], dut: Any) -> None:
         assert not sample[name], (name, sample)
     for name in ("o_vmem_head_shield", "o_unc_req_valid", "o_vrf_write_en"):
         assert not int(getattr(dut, name).value), name
+
+
+@cocotb.test()
+async def test_restarted_trim_loses_head_before_publication(dut: Any) -> None:
+    """Drop an unstarted fault-only-first trim when the head goes away."""
+    start_clock_low(dut, 10)
+    b = Bench(dut)
+    # vle32ff.v v8, (x0). A nonzero register port value must be ignored.
+    insn = (1 << 25) | (0x10 << 20) | (6 << 12) | (8 << 7) | 0x07
+    for before, target in ((WALK_WAIT_P0, RUN_TRIM), (RUN_TRIM, RUN_TRIM_SETTLE)):
+        await b.reset(fault=True, insn=insn, vl=3, vtype=0x10, vstart=1)
+        for _ in range(40):
+            if int(dut.state_q.value) == WALK_REQ_P0:
+                break
+            no_publication(await b.tick())
+        assert int(dut.o_walk_vpn.value) == 0
+        assert (await b.tick())["o_walk_req_valid"]
+        assert int(dut.state_q.value) == WALK_WAIT_P0
+        no_publication(
+            await b.tick(
+                i_walk_resp_valid=1,
+                i_walk_resp=leaf_reply(0, fault=True),
+                i_head_safe=int(before != WALK_WAIT_P0),
+            )
+        )
+        assert int(dut.state_q.value) == RUN_TRIM
+        if before == RUN_TRIM:
+            no_publication(await b.tick(i_walk_resp_valid=0, i_head_safe=0))
+        assert int(dut.state_q.value) == target
+        assert not int(dut.run_started_q.value)
+        for _ in range(3):
+            no_publication(await b.tick(i_walk_resp_valid=0, i_grant=1))
+            assert int(dut.state_q.value) == IDLE
+            assert not int(dut.o_vmem_head_shield.value)
+            assert not int(dut.o_vl_trim_valid.value)
+
+
+@cocotb.test()
+async def test_split_run_remap_while_head_absent(dut: Any) -> None:
+    """A held split element must recheck both pages after a mapping change."""
+    start_clock_low(dut, 10)
+    b = Bench(dut)
+    # Both words straddle pages. No translation is shared between them.
+    for target in (WALK_EVAL_P0, WALK_REQ_P1, WALK_EVAL_P1):
+        await b.reset(insn=VLSE32, fault=True, vl=2, vtype=0x10)
+        issued: list[int] = []
+        launched: list[int] = []
+        held = blocked = False
+        for _ in range(120):
+            state = int(dut.state_q.value)
+            if state == CDB_OK:
+                break
+            vpn = int(dut.o_walk_vpn.value)
+            response = state in (WALK_WAIT_P0, WALK_WAIT_P1)
+            if state == target and len(launched) == 1 and not held:
+                assert int(dut.head_matches_q.value) == 0
+                for edge in range(3):
+                    no_publication(
+                        await b.tick(
+                            i_walk_resp_valid=0,
+                            i_tlb_invalidate=int(edge == 0),
+                            i_head_safe=int(edge == 2),
+                        )
+                    )
+                    assert int(dut.state_q.value) == target
+                held = True
+            if state == CHECK_P1 and len(launched) == 1 and not blocked:
+                # An older store still owns the walk port on entry.
+                no_publication(
+                    await b.tick(i_walk_resp_valid=0, i_older_vec_store_busy=0)
+                )
+                assert int(dut.state_q.value) == CHECK_P1
+                blocked = True
+            stale_fault = (
+                held
+                and target == WALK_REQ_P1
+                and issued == [0x400, 0x401, 0x402, 0x403]
+            )
+            lose = (
+                len(launched) == 1
+                and not held
+                and state
+                == {
+                    WALK_EVAL_P0: WALK_WAIT_P0,
+                    WALK_REQ_P1: CHECK_P1,
+                    WALK_EVAL_P1: WALK_WAIT_P1,
+                }[target]
+            )
+            leaf = leaf_reply(vpn, fault=stale_fault, uncached=lose and response)
+            base_or_stride = 0x2000 if int(dut.o_rf_read_addr.value) == 2 else 0x400FFE
+            assert not int(dut.o_unc_req_valid.value)
+            first = int(dut.o_desc_first_elem.value)
+            sample = await b.tick(
+                i_rf_read_data=base_or_stride,
+                i_walk_resp_valid=int(response),
+                i_walk_resp=leaf,
+                i_older_vec_store_busy=int(
+                    len(launched) == 1
+                    and not blocked
+                    and state == WALK_WAIT_P0
+                    and not lose
+                ),
+                i_head_safe=int(not lose),
+                i_tlb_invalidate=0,
+                i_vmu_done=int(state == RUN_WAIT),
+            )
+            if sample["o_walk_req_valid"]:
+                issued.append(vpn)
+            if sample["o_desc_valid"]:
+                launched.append(first)
+            assert sample["o_vmem_head_fault"] == 0
+        else:
+            raise AssertionError((target, state, issued, launched))
+        assert held and blocked
+        assert launched == [0, 1]
+        retry = [0x402] if target == WALK_EVAL_P0 else [0x402, 0x403]
+        assert issued == [0x400, 0x401, *retry, 0x402, 0x403], (target, issued)
 
 
 async def reach_preparation(
@@ -1123,12 +1412,15 @@ async def test_cached_decode_admission_and_cancellation(dut: Any) -> None:
     """A warm ordinary descriptor reads and decodes in two cycles beside older work."""
     Clock(dut.i_clk, 10, unit="ns").start()
     b = Bench(dut)
-    for change in (None, "head", "vtype", "flush", "interrupt"):
+    for change in (None, "head", "vtype", "flush", "interrupt", "x0"):
         await reach_preparation(b, PREPARED, translated=False)
         assert int(dut.decode_valid_q.value) & 1
         # Cancel the unpublished attempt; the decoded attributes remain valid.
         epoch = int(dut.prepare_epoch_q.value)
-        await b.tick(i_flush_en=1)
+        # Reuse the decoded shape with x0 as the new base. The scalar
+        # port still carries the previous cached address.
+        insn = 0x02006407 if change == "x0" else 0x0200E407
+        await b.tick(i_flush_en=1, i_head_insn=insn)
         assert int(dut.state_q.value) == IDLE
         await b.tick(i_flush_en=0)
         assert int(dut.state_q.value) == WAIT
@@ -1170,6 +1462,18 @@ async def test_cached_decode_admission_and_cancellation(dut: Any) -> None:
                     break
             else:
                 raise AssertionError("cached span failed to reach its admission wait")
+            if change == "x0":
+                assert int(dut.va_first_q.value) == 0
+                assert int(dut.prepared_resume_q.value) == RUN_SEEK
+                for _ in range(40):
+                    no_publication(await b.tick(i_vec_idle=1, i_unc_port_ready=1))
+                    if int(dut.o_unc_req_valid.value):
+                        break
+                else:
+                    raise AssertionError("no uncached load from x0")
+                assert not int(dut.o_unc_req_write.value)
+                assert int(dut.o_unc_req_addr.value) == 0
+                continue
             await b.tick(i_span_admit=1)
             assert int(dut.state_q.value) == COMMIT_SETTLE
             await b.tick()

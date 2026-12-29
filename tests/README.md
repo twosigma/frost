@@ -10125,7 +10125,16 @@ An interrupt between descriptors sees `vstart` one past the last completed
 element, including on the flush edge. A final sector keeps the shield up
 through retirement. A head mismatch cancels the first launch, holds a later
 launch until it can publish exactly once, and lets an accepted descriptor
-finish while new work remains held. The benches drive the ROB head directly,
+finish while new work remains held. An indexed load crosses a register
+boundary and checks the original index after a stall through capture,
+address generation or either page check. Uncached stores lose the head
+during setup and must read fresh data after losing the VRF grant.
+Reusing a cached decode with x0 as the new base must read address zero
+even when the scalar port still holds the old address.
+Other cases withdraw the head before a restarted load can trim its
+length, invalidate a split access while a walk is outstanding and check
+that a fatal event keeps publication stopped after the input clears.
+The benches drive the ROB head directly,
 so they define `FROST_TEST_VEC_HEAD_MISMATCH` to drop the system-level check
 that a started run never sees such a mismatch.
 The five run-hold mutation checks use unrestricted transition witnesses: a
