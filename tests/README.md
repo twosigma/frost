@@ -1578,11 +1578,12 @@ requests execute, preserve waiter order across an older writer, check
 current data on waiter reentry, sweep fills, puts and dirty probe updates
 across parallel way reads of a set, verify that `DMAWrite` and Zicbom lookups
 skip parallel way reads with `FAST_TAG_LAUNCH` off and on, and run back-to-back
-hit lookups across
-and within a set. A standalone home case repeats the same dirty sector
-image in a second PutM slot while the first acknowledgement stalls. It
-checks that repeated lookups cannot update the array until the first
-acknowledgement transfers. Two DMA reads with an intervening clean,
+hit lookups across and within a set.
+A standalone home case writes two different images of one dirty sector
+in separate PutM slots. It checks that the second slot cannot update
+the array until the first acknowledgement transfers, then reads back
+the second image after both acknowledgements.
+Two DMA reads with an intervening clean,
 flush or invalidate check that the later reader leaves the fill's way
 available to the management request. Streaming cases check way-0 miss placement,
 CPU line residency, dirty hits in other ways and progress after a pinned

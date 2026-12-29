@@ -1571,13 +1571,17 @@ async def same_sector_put_waits_for_held_ack(dut: Any) -> None:
     """Require the second lookup to retry while the first slot owns the sector."""
     b = Home(dut)
     await b.reset()
-    address, data = 0x80001000, 0x12345678
+    address = 0x80001000
+    images = (
+        int.from_bytes(b"\x3c" * 32, "little"),
+        int.from_bytes(b"\xa5" * 32, "little"),
+    )
     await b.read(address)
     await b.set(i_wa_ready=0)
     # Stress the home interface in isolation. A private cache normally
-    # freezes a given dirty sector only once. Repeat the same image in a
-    # second slot after the first has updated the array and is waiting for WA.
-    for slot in (0, 1):
+    # freezes a given dirty sector only once. Offer different bytes in
+    # the second slot while the first waits for WA.
+    for slot, data in enumerate(images):
         b.frozen[slot] = (address, data)
         await b.set(
             i_w_valid=1,
@@ -1603,7 +1607,7 @@ async def same_sector_put_waits_for_held_ack(dut: Any) -> None:
     await b.tick()
     assert [ack[1] for ack in b.acks] == [0, 1]
     assert not b.frozen and not b.failed_puts
-    assert await b.read(address) == data
+    assert await b.read(address) == images[1]
 
 
 @cocotb.test()

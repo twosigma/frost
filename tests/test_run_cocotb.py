@@ -8460,7 +8460,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Independent completions, parallel way reads, dispatch-cycle lookup "
             "offers, dirty recalls across hashed collisions, way pins, victim locks, "
-            "same-sector PutM retries behind a stalled acknowledgement, "
+            "same-sector PutM retries and data order behind a stalled acknowledgement, "
             "prefetches under four-slot write-back pressure, grants forwarded from "
             "fills, CMO ordering between DMA readers, streaming placement under "
             "overlapping sector pins and mixed-ID byte visibility"
