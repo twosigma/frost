@@ -6907,7 +6907,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="trap_unit",
         description=(
             "Synchronous cause delegation through store drain, interrupt progress "
-            "and pairwise priority across M and S targets, "
+            "and retry priority after partial or complete withdrawal for M and S targets, "
             "counter overflow, return arbitration and store draining"
         ),
     ),

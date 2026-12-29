@@ -143,6 +143,9 @@ cycles after STI. The vectored-entry test checks both targets for every
 cause, including a carry out of the low four word-address bits. A data-fault
 boundary test arbitrates sampled interrupts against held exceptions across
 store drain, checking pointer-masking sign/zero extension and trap return.
+When the last source in a retry set drops, a timer sampled during the
+retry must beat a returning external interrupt. The test checks the
+commit hold, destination, cause and vector for both trap targets.
 
 The `mops` bench executes every Zimop and Zcmop variant in M, S and U modes,
 checks dependent consumers and unchanged register, CSR and memory state, and
