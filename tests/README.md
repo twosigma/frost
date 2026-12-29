@@ -3870,6 +3870,10 @@ without a successor.
 `nic_top` and `nic_top_unrelated_clocks` check the zeroed 10G diagnostic slots and
 descriptor-starved MAC overflow. The unrelated-clock bench also checks LINK and
 its interrupt across resets with the MAC clocks stopped and with only clock-OK low.
+It checks that RX enable fails during a receive limit transfer and that
+short buffers, zero capacity and failed writes set the right flags and
+counters. The shared-clock builds check descriptor order across ring wraps,
+overflow interrupts and damaged frames followed by a good frame.
 `nic_top_gmii_diag` checks GMII and PHY event
 counts at the same register offsets.
 `nic_cmo_loopback`, `nic_sg_loopback` and `nic_rate` are
@@ -9111,7 +9115,7 @@ shard checks require each unit bench to appear once.
 | Unit Tests D | 4 | 69 | 2,889 | Includes `cpu_top_operand_timing`, `cpu_top_vec_ff_irq` and `cpu_top_writethrough` |
 | Unit Tests E | 4 | 48 | 3,692 | Includes `dmmu_pa56`, tile and matrix tests at all three widths |
 | Unit Tests F | 4 | 121 | 6,660 | Both dispatch operand modes and conservative budgets for `coherent_zero_c0*` |
-| Unit Tests G | 4 | 93 | 2,410 | Scalar benches including `platform_dma_reset_async` and `memory_cdc_late_alias_core_reset` sharing a build |
+| Unit Tests G | 4 | 93 | 2,419 | Scalar benches including `platform_dma_reset_async` and `memory_cdc_late_alias_core_reset` sharing a build |
 | Unit Tests H | 4 | 132 | 3,595 | Four VLEN 512 FP checks plus `rs_age_branch_b2b`, `cpu_top_vector_store_routes`, `l0_cached_store_vector`, `vec_bf16_mac`, `vec_bf16_widths` |
 | Unit Tests I | 4 | 48 | 2,925 | Includes `x3_wave1_combo`, `cpu_top_debug_vector`, `l0_cached_store_aliases` |
 | Unit Tests J | 2 | 2 | 4,491 | Vector-only (`vec_dot_fp_pair`, `vec_dot_fp_all`); local coverage budgets |
@@ -9121,6 +9125,8 @@ simulation time for checks that share a build. Each case budget adds
 2.2 times that estimate, rounded up to whole seconds. The ECC targets
 include the nonzero response codes in their estimates. The five
 `coherence_cbo_mgmt` configurations share the dirty-set miss estimate.
+The shared-clock NIC configurations use the same overflow and damaged-frame
+estimate. Only `nic_top_unrelated_clocks` includes the limit transfer case.
 
 The `cpu_top_operand_timing` budget allows 454 seconds. This estimate
 uses local measurements for the new test. It takes

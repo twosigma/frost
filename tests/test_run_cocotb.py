@@ -9447,7 +9447,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="nic_top",
         description=(
             "10G NIC wire traffic, descriptor-starved overflow and LINK across "
-            "resets and silent loss of independent TX/RX clocks"
+            "resets and silent loss of independent TX/RX clocks, RX configuration "
+            "refusal during transfer and descriptor error accounting"
         ),
         verilator_extra_args=("-GRAW_LOOPBACK=0",),
     ),
