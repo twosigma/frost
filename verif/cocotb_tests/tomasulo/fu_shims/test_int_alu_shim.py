@@ -645,6 +645,50 @@ async def test_csr_read(dut: Any) -> None:
     iface.clear_issue()
 
 
+@cocotb.test()
+async def test_side_results_and_exception_packets(dut: Any) -> None:
+    """Check the entire completion on consecutive traps and ordinary issues."""
+    iface = await setup(dut)
+    rs1 = 0x8000_0000_0000_00A5
+    fault_va = 0xFFFF_FFFF_8123_4000
+    # ECALL carries the M cause here. Commit adjusts it for U and S.
+    # Use distinct, nonzero operands even when the instruction ignores them.
+    cases = (
+        ("FETCH_FAULT", fault_va + 6, 1),
+        ("FETCH_PAGE_FAULT", fault_va, 12),
+        ("CSR_IMM", 0x15, 0),
+        ("ILLEGAL", 0, 2),
+        ("SLTU", 0, 0),
+        ("EBREAK", 0, 3),
+        ("VARITH_X", rs1, 0),
+        ("ECALL", 0, 11),
+        ("CSR_REG", rs1, 0),
+        ("MOP", 0, 0),
+        ("ADD", rs1 + 1, 0),
+    )
+    for tag, (name, value, cause) in enumerate(cases):
+        iface.drive_issue(
+            valid=True,
+            rob_tag=tag,
+            op=_op(name),
+            src1_value=rs1,
+            src2_value=1,
+            imm=fault_va + 6 if name == "FETCH_FAULT" else fault_va,
+            csr_imm=0x15,
+        )
+        await iface.step()
+        assert iface.read_fu_complete() == {
+            "valid": True,
+            "tag": tag,
+            "value": value,
+            "exception": cause != 0,
+            "exc_cause": cause,
+            "fp_flags": 0,
+        }, name
+        assert not iface.read_busy(), name
+    iface.clear_issue()
+
+
 # ============================================================================
 # RV64 vectors: ops and operand patterns that exist or matter only at
 # XLEN=64.

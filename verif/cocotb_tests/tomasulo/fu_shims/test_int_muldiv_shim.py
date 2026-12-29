@@ -1887,7 +1887,8 @@ async def test_exceptional_completion_races(dut: Any) -> None:
     """Align short or long divide and multiply outputs, then stall or kill.
 
     All issue offsets come from operand magnitudes, memo state, and configured
-    pipeline lengths. No DUT done signal is used to decide when to flush.
+    pipeline lengths. Include kills on either side of the memo write.
+    No DUT done signal is used to decide when to flush.
     """
     iface = await setup(dut)
     rng = random.Random(cocotb.RANDOM_SEED)
@@ -1920,10 +1921,22 @@ async def test_exceptional_completion_races(dut: Any) -> None:
                     key = (div, shape, mul, invert, race, delay)
                     pairs.append((key, op, mx, my))
 
+    rng.shuffle(pairs)
+
+    # A six-cycle DIVUW ties MULHU in either multiplier configuration.
+    # Use a fresh key. Kill on the first held edge, repeat and kill one
+    # edge later, then read the cached remainder with the same magnitudes.
+    for div, race, delay in (
+        ("DIVUW", "full", 0),
+        ("DIVUW", "kill-div", 1),
+        ("REMUW", "div-first", 0),
+    ):
+        op = Operation(0xFFFF_FFFF, 0x1_FFFD, False, True, div == "REMUW")
+        pairs.append(((div, "memo", "MULHU", 0, race, delay), op, mask64, mask64))
+
     bins = CheckedBins(
         "mixed issue", ((p[0], port) for p in pairs for port in ("mul", "div"))
     )
-    rng.shuffle(pairs)
     in_flight_kills = suppressed = same_edge_mul = simultaneous = memo_hits = 0
     memo: tuple[int, int] | None = None
     for key, op, mx, my in pairs:
@@ -1934,9 +1947,8 @@ async def test_exceptional_completion_races(dut: Any) -> None:
         if cold_latency > 1 and div_latency == 1:
             memo_hits += 1
         mul_latency = MUL_LATENCIES[mul]
-        # A one-cycle divide and a short multiply can have equal latency.
-        # With one issue port, start the divide first and hold its result
-        # for the extra cycle. The multiply still reaches the FIFO at due.
+        # Equal latencies share one issue port. Start the divide first
+        # and hold its result until the multiply reaches the FIFO.
         due = max(div_latency, mul_latency) + int(div_latency == mul_latency)
         div_issue = 0 if div_latency == mul_latency else due - div_latency
         mul_issue = due - mul_latency
@@ -2014,7 +2026,13 @@ async def test_exceptional_completion_races(dut: Any) -> None:
                     seen[port].append(cycle)
             if cycle == due and all(seen.values()):
                 simultaneous += 1
-        if writes_memo and "div" not in drop:
+        # The first edge in DONE stores the magnitudes unless killed.
+        # With equal latencies DIV finishes one cycle before MUL. A flush
+        # at due + 1 then drops the held result after the memo was written.
+        capture = ready["div"] + 1
+        if writes_memo and (
+            "div" not in drop or (flush is not None and capture < flush)
+        ):
             memo = (a_mag, b_mag)
         for port in take:
             end = flush if port in drop else take[port]

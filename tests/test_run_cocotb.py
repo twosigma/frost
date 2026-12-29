@@ -5397,12 +5397,12 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "int_alu_shim": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.fu_shims.test_int_alu_shim",
         hdl_toplevel_module="int_alu_shim",
-        description=("Integer ALU results and shift/rotate amounts"),
+        description="Integer ALU results, exceptions and shift/rotate amounts",
     ),
     "int_alu_shim_shift_hint": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.fu_shims.test_int_alu_shim",
         hdl_toplevel_module="int_alu_shim",
-        description=("Integer ALU results with captured shift amounts enabled"),
+        description="Integer ALU results and exceptions with captured shift amounts",
         verilator_extra_args=("-GUSE_SHIFT_AMOUNT_HINT=1",),
     ),
     **{
