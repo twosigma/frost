@@ -410,9 +410,9 @@ The log has these limits:
 - The clock period must be at least one time unit, because the log stores
   `$time`.
 
-The RVFI streams come from a separate collector such as
-[`frost_rvfi_dii.sv`](../../../hw/sim/frost_rvfi_dii.sv), written as JSON lines.
-Give them the same time unit as the log if they carry a time.
+Collect each hart's RVFI stream separately from the memory event log.
+Write one JSON object per instruction record using the RVFI fields above.
+If the records carry timestamps, use the event log's time unit.
 
 ## Compare with herd7
 
