@@ -64,185 +64,38 @@ module vec_red_unit #(
     is_signed = (op == vec_pkg::VR_MIN) || (op == vec_pkg::VR_MAX) || (op == vec_pkg::VR_WSUM);
   endfunction
 
-  function automatic logic [9:0] combine10(input vec_pkg::red_op_e op, input logic [9:0] x,
-                                           input logic [9:0] y);
-    logic sgn, want_max, lt, take_y;
-    logic [9:0] xc, yc;
-    sgn = (op == vec_pkg::VR_MIN) || (op == vec_pkg::VR_MAX);
-    want_max = (op == vec_pkg::VR_MAXU) || (op == vec_pkg::VR_MAX);
-    xc = {x[9] ^ sgn, x[8:0]};
-    yc = {y[9] ^ sgn, y[8:0]};
-    lt = xc < yc;
-    take_y = want_max ? lt : !lt;
-    unique case (op)
-      vec_pkg::VR_AND: combine10 = x & y;
-      vec_pkg::VR_OR: combine10 = x | y;
-      vec_pkg::VR_XOR: combine10 = x ^ y;
-      vec_pkg::VR_MINU, vec_pkg::VR_MIN, vec_pkg::VR_MAXU, vec_pkg::VR_MAX:
-      combine10 = take_y ? y : x;
-      default: combine10 = x + y;
-    endcase
-  endfunction
+  // Use the same operation at each node's native width.
+  `define VEC_RED_COMBINE(NAME, WIDTH) \
+    function automatic logic [WIDTH-1:0] NAME(input vec_pkg::red_op_e op, \
+        input logic [WIDTH-1:0] x, input logic [WIDTH-1:0] y); \
+      logic sgn, want_max, lt, take_y; \
+      logic [WIDTH-1:0] xc, yc; \
+      sgn = (op == vec_pkg::VR_MIN) || (op == vec_pkg::VR_MAX); \
+      want_max = (op == vec_pkg::VR_MAXU) || (op == vec_pkg::VR_MAX); \
+      xc = {x[WIDTH-1] ^ sgn, x[WIDTH-2:0]}; \
+      yc = {y[WIDTH-1] ^ sgn, y[WIDTH-2:0]}; \
+      lt = xc < yc; \
+      take_y = want_max ? lt : !lt; \
+      unique case (op) \
+        vec_pkg::VR_AND: NAME = x & y; \
+        vec_pkg::VR_OR: NAME = x | y; \
+        vec_pkg::VR_XOR: NAME = x ^ y; \
+        vec_pkg::VR_MINU, vec_pkg::VR_MIN, vec_pkg::VR_MAXU, vec_pkg::VR_MAX: \
+          NAME = take_y ? y : x; \
+        default: NAME = x + y; \
+      endcase \
+    endfunction
 
-  function automatic logic [10:0] combine11(input vec_pkg::red_op_e op, input logic [10:0] x,
-                                            input logic [10:0] y);
-    logic sgn, want_max, lt, take_y;
-    logic [10:0] xc, yc;
-    sgn = (op == vec_pkg::VR_MIN) || (op == vec_pkg::VR_MAX);
-    want_max = (op == vec_pkg::VR_MAXU) || (op == vec_pkg::VR_MAX);
-    xc = {x[10] ^ sgn, x[9:0]};
-    yc = {y[10] ^ sgn, y[9:0]};
-    lt = xc < yc;
-    take_y = want_max ? lt : !lt;
-    unique case (op)
-      vec_pkg::VR_AND: combine11 = x & y;
-      vec_pkg::VR_OR: combine11 = x | y;
-      vec_pkg::VR_XOR: combine11 = x ^ y;
-      vec_pkg::VR_MINU, vec_pkg::VR_MIN, vec_pkg::VR_MAXU, vec_pkg::VR_MAX:
-      combine11 = take_y ? y : x;
-      default: combine11 = x + y;
-    endcase
-  endfunction
-
-  function automatic logic [11:0] combine12(input vec_pkg::red_op_e op, input logic [11:0] x,
-                                            input logic [11:0] y);
-    logic sgn, want_max, lt, take_y;
-    logic [11:0] xc, yc;
-    sgn = (op == vec_pkg::VR_MIN) || (op == vec_pkg::VR_MAX);
-    want_max = (op == vec_pkg::VR_MAXU) || (op == vec_pkg::VR_MAX);
-    xc = {x[11] ^ sgn, x[10:0]};
-    yc = {y[11] ^ sgn, y[10:0]};
-    lt = xc < yc;
-    take_y = want_max ? lt : !lt;
-    unique case (op)
-      vec_pkg::VR_AND: combine12 = x & y;
-      vec_pkg::VR_OR: combine12 = x | y;
-      vec_pkg::VR_XOR: combine12 = x ^ y;
-      vec_pkg::VR_MINU, vec_pkg::VR_MIN, vec_pkg::VR_MAXU, vec_pkg::VR_MAX:
-      combine12 = take_y ? y : x;
-      default: combine12 = x + y;
-    endcase
-  endfunction
-
-  function automatic logic [16:0] combine17(input vec_pkg::red_op_e op, input logic [16:0] x,
-                                            input logic [16:0] y);
-    logic sgn, want_max, lt, take_y;
-    logic [16:0] xc, yc;
-    sgn = (op == vec_pkg::VR_MIN) || (op == vec_pkg::VR_MAX);
-    want_max = (op == vec_pkg::VR_MAXU) || (op == vec_pkg::VR_MAX);
-    xc = {x[16] ^ sgn, x[15:0]};
-    yc = {y[16] ^ sgn, y[15:0]};
-    lt = xc < yc;
-    take_y = want_max ? lt : !lt;
-    unique case (op)
-      vec_pkg::VR_AND: combine17 = x & y;
-      vec_pkg::VR_OR: combine17 = x | y;
-      vec_pkg::VR_XOR: combine17 = x ^ y;
-      vec_pkg::VR_MINU, vec_pkg::VR_MIN, vec_pkg::VR_MAXU, vec_pkg::VR_MAX:
-      combine17 = take_y ? y : x;
-      default: combine17 = x + y;
-    endcase
-  endfunction
-
-  function automatic logic [17:0] combine18(input vec_pkg::red_op_e op, input logic [17:0] x,
-                                            input logic [17:0] y);
-    logic sgn, want_max, lt, take_y;
-    logic [17:0] xc, yc;
-    sgn = (op == vec_pkg::VR_MIN) || (op == vec_pkg::VR_MAX);
-    want_max = (op == vec_pkg::VR_MAXU) || (op == vec_pkg::VR_MAX);
-    xc = {x[17] ^ sgn, x[16:0]};
-    yc = {y[17] ^ sgn, y[16:0]};
-    lt = xc < yc;
-    take_y = want_max ? lt : !lt;
-    unique case (op)
-      vec_pkg::VR_AND: combine18 = x & y;
-      vec_pkg::VR_OR: combine18 = x | y;
-      vec_pkg::VR_XOR: combine18 = x ^ y;
-      vec_pkg::VR_MINU, vec_pkg::VR_MIN, vec_pkg::VR_MAXU, vec_pkg::VR_MAX:
-      combine18 = take_y ? y : x;
-      default: combine18 = x + y;
-    endcase
-  endfunction
-
-  function automatic logic [18:0] combine19(input vec_pkg::red_op_e op, input logic [18:0] x,
-                                            input logic [18:0] y);
-    logic sgn, want_max, lt, take_y;
-    logic [18:0] xc, yc;
-    sgn = (op == vec_pkg::VR_MIN) || (op == vec_pkg::VR_MAX);
-    want_max = (op == vec_pkg::VR_MAXU) || (op == vec_pkg::VR_MAX);
-    xc = {x[18] ^ sgn, x[17:0]};
-    yc = {y[18] ^ sgn, y[17:0]};
-    lt = xc < yc;
-    take_y = want_max ? lt : !lt;
-    unique case (op)
-      vec_pkg::VR_AND: combine19 = x & y;
-      vec_pkg::VR_OR: combine19 = x | y;
-      vec_pkg::VR_XOR: combine19 = x ^ y;
-      vec_pkg::VR_MINU, vec_pkg::VR_MIN, vec_pkg::VR_MAXU, vec_pkg::VR_MAX:
-      combine19 = take_y ? y : x;
-      default: combine19 = x + y;
-    endcase
-  endfunction
-
-  function automatic logic [32:0] combine33(input vec_pkg::red_op_e op, input logic [32:0] x,
-                                            input logic [32:0] y);
-    logic sgn, want_max, lt, take_y;
-    logic [32:0] xc, yc;
-    sgn = (op == vec_pkg::VR_MIN) || (op == vec_pkg::VR_MAX);
-    want_max = (op == vec_pkg::VR_MAXU) || (op == vec_pkg::VR_MAX);
-    xc = {x[32] ^ sgn, x[31:0]};
-    yc = {y[32] ^ sgn, y[31:0]};
-    lt = xc < yc;
-    take_y = want_max ? lt : !lt;
-    unique case (op)
-      vec_pkg::VR_AND: combine33 = x & y;
-      vec_pkg::VR_OR: combine33 = x | y;
-      vec_pkg::VR_XOR: combine33 = x ^ y;
-      vec_pkg::VR_MINU, vec_pkg::VR_MIN, vec_pkg::VR_MAXU, vec_pkg::VR_MAX:
-      combine33 = take_y ? y : x;
-      default: combine33 = x + y;
-    endcase
-  endfunction
-
-  function automatic logic [33:0] combine34(input vec_pkg::red_op_e op, input logic [33:0] x,
-                                            input logic [33:0] y);
-    logic sgn, want_max, lt, take_y;
-    logic [33:0] xc, yc;
-    sgn = (op == vec_pkg::VR_MIN) || (op == vec_pkg::VR_MAX);
-    want_max = (op == vec_pkg::VR_MAXU) || (op == vec_pkg::VR_MAX);
-    xc = {x[33] ^ sgn, x[32:0]};
-    yc = {y[33] ^ sgn, y[32:0]};
-    lt = xc < yc;
-    take_y = want_max ? lt : !lt;
-    unique case (op)
-      vec_pkg::VR_AND: combine34 = x & y;
-      vec_pkg::VR_OR: combine34 = x | y;
-      vec_pkg::VR_XOR: combine34 = x ^ y;
-      vec_pkg::VR_MINU, vec_pkg::VR_MIN, vec_pkg::VR_MAXU, vec_pkg::VR_MAX:
-      combine34 = take_y ? y : x;
-      default: combine34 = x + y;
-    endcase
-  endfunction
-
-  function automatic logic [63:0] combine64(input vec_pkg::red_op_e op, input logic [63:0] x,
-                                            input logic [63:0] y);
-    logic sgn, want_max, lt, take_y;
-    logic [63:0] xc, yc;
-    sgn = (op == vec_pkg::VR_MIN) || (op == vec_pkg::VR_MAX);
-    want_max = (op == vec_pkg::VR_MAXU) || (op == vec_pkg::VR_MAX);
-    xc = {x[63] ^ sgn, x[62:0]};
-    yc = {y[63] ^ sgn, y[62:0]};
-    lt = xc < yc;
-    take_y = want_max ? lt : !lt;
-    unique case (op)
-      vec_pkg::VR_AND: combine64 = x & y;
-      vec_pkg::VR_OR: combine64 = x | y;
-      vec_pkg::VR_XOR: combine64 = x ^ y;
-      vec_pkg::VR_MINU, vec_pkg::VR_MIN, vec_pkg::VR_MAXU, vec_pkg::VR_MAX:
-      combine64 = take_y ? y : x;
-      default: combine64 = x + y;
-    endcase
-  endfunction
+  `VEC_RED_COMBINE(combine10, 10)
+  `VEC_RED_COMBINE(combine11, 11)
+  `VEC_RED_COMBINE(combine12, 12)
+  `VEC_RED_COMBINE(combine17, 17)
+  `VEC_RED_COMBINE(combine18, 18)
+  `VEC_RED_COMBINE(combine19, 19)
+  `VEC_RED_COMBINE(combine33, 33)
+  `VEC_RED_COMBINE(combine34, 34)
+  `VEC_RED_COMBINE(combine64, 64)
+  `undef VEC_RED_COMBINE
 
   // Extend element 0 of a word at width sew to 64 bits.
   function automatic logic [63:0] elem0_ext(input logic [63:0] word, input vec_pkg::sew_e sew,
