@@ -3406,6 +3406,11 @@ same page waiting for its own walk, and a clean leaf read for it resolves
 that operation. A store arriving with the refusal follows the replacement
 load through translation. After DTLB eviction and an S1 refill, both early
 store ports must distinguish that NC or IO mapping from plain BRAM.
+The [data-MMU driver](../verif/cocotb_tests/mmu/dmmu_driver.py) also supplies
+the last-page bench with issue and walk helpers and the store-buffer bench
+with its leaf type. Those benches can load the driver without collecting
+the data-MMU tests or loading their memory-map reference.
+
 `ptw_leaf_change` builds `cpu_top` with `PTW` and small L1/L2 caches and checks
 Sv39 wrong-path page walks whose leaf PTE is overwritten by `sd` and
 invalidated by a targeted `sfence.vma va, asid` before an architectural

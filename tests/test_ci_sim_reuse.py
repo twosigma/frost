@@ -2942,14 +2942,27 @@ def test_code_loads_in_the_reduced_checkout(
     "suite,library,readers",
     [
         (
-            "test_vec_integer_exec",
-            "integer_reference",
-            ("integer_stream", "test_vec_engine_split", "test_vec_fixed_lane"),
+            "vector.test_vec_integer_exec",
+            "vector.integer_reference",
+            (
+                "vector.integer_stream",
+                "vector.test_vec_engine_split",
+                "vector.test_vec_fixed_lane",
+            ),
         ),
-        ("test_vec_vmu", "memory_ports", ("test_vec_head_mmu",)),
+        (
+            "vector.test_vec_vmu",
+            "vector.memory_ports",
+            ("vector.test_vec_head_mmu",),
+        ),
+        (
+            "test_dmmu",
+            "mmu.dmmu_driver",
+            ("mmu.test_pa56", "tomasulo.tomasulo_wrapper.test_store_buffer"),
+        ),
     ],
 )
-def test_vector_helpers_do_not_load_another_suite(
+def test_bench_helpers_do_not_load_another_suite(
     push: tuple[reuse.KeyMaker, list[reuse.SimulationJob]],
     tmp_path: Path,
     suite: str,
@@ -2960,7 +2973,7 @@ def test_vector_helpers_do_not_load_another_suite(
     keys, jobs = push
 
     def path(name: str) -> str:
-        return f"verif/cocotb_tests/vector/{name}.py"
+        return reuse.bench_file(f".{name}")
 
     owner = path(suite)
     helper = path(library)
@@ -2988,7 +3001,7 @@ def test_vector_helpers_do_not_load_another_suite(
 
     keep(keys.checkout.closure(imports), tmp_path)
     assert not (tmp_path / owner).exists()
-    command = f"from cocotb_tests.vector import {', '.join(readers)}"
+    command = "\n".join(f"import cocotb_tests.{name}" for name in readers)
     result = run_in(tmp_path, sys.executable, "-c", command)
     assert result.returncode == 0, result.stderr
 
