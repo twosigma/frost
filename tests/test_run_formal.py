@@ -6248,7 +6248,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "x3_ecc_consumer.sby",
-        "ECC poll conservation across consumer resets, maintenance and AXI-Lite errors.",
+        "ECC terminal responses, consumer reset, cancellation and AXI-Lite errors.",
         tasks=("prove", "cover"),
     ),
     FormalTarget(

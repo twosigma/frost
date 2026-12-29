@@ -21,7 +21,7 @@ hierarchy -check -top x3_ecc_consumer_formal
 script free_undefined.ys
 prep -top x3_ecc_consumer_formal -flatten
 select -assert-count 17 t:$check r:FLAVOR=assert %i
-select -assert-count 7 t:$check r:FLAVOR=cover %i
+select -assert-count 8 t:$check r:FLAVOR=cover %i
 select -assert-none t:$check r:FLAVOR=assume %i
 
 [files]
