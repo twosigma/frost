@@ -1427,8 +1427,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="ddr_bench",
         nic_mac_clocks=False,
         description=(
-            "Check read sums, chase state, copy and write data on cold DDR regions at "
-            "1/16 scale, with profiling snapshots outside the timed kernels"
+            "At 1/16 scale, check cold DDR reads, the chase, copy and write, and a second "
+            "placement of each sequential and record-read loop"
         ),
         verilator_extra_args=("-GPERF_COUNTERS=1",),
         # Include initialization and writeback of the cold inputs at slow DDR timings.
