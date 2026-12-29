@@ -47,26 +47,25 @@ _start:
     # =========================================
     la      a0, msg_test3
     jal     ra, print_string
-    # Initialize 64-bit pattern at data_base + 8
-    li      t0, 0x89ABCDEF
-    sw      t0, 8(s1)        # low word
-    li      t1, 0x01234567
-    sw      t1, 12(s1)       # high word
-    # Clear the destination and fs0 first: a rerun after reset finds the
-    # previous run's results in both, which would hide a dropped c.fld/c.fsd.
-    sw      zero, 16(s1)
-    sw      zero, 20(s1)
+    li      t4, 0x0123456789ABCDEF
+    sd      t4, 8(s1)
+    # Clear the destination and fs0 so a dropped instruction cannot reuse
+    # a previous run's result.
+    sd      zero, 16(s1)
     fmv.d.x fs0, zero
     .option rvc
     c.fld   fs0, 8(s1)       # f8 from [s1 + 8]
+    .option norvc
+    fmv.x.d t2, fs0
+    bne     t2, t4, fail_test3
+
+    # Give C.FSD a separate source value to check its register selection.
+    li      t5, 0x0FEDCBA987654321
+    fmv.d.x fs0, t5
+    .option rvc
     c.fsd   fs0, 16(s1)      # store to [s1 + 16]
     .option norvc
-    lw      t2, 16(s1)
-    lw      t3, 20(s1)
-    # lw sign-extends at rv64; the compare constant must match (bit 31 set).
-    li      t4, 0xFFFFFFFF89ABCDEF
-    bne     t2, t4, fail_test3
-    li      t5, 0x01234567
+    ld      t3, 16(s1)
     bne     t3, t5, fail_test3
     la      a0, msg_ok
     jal     ra, print_string
@@ -77,24 +76,23 @@ _start:
     la      a0, msg_test4
     jal     ra, print_string
     addi    sp, sp, -32
-    li      t0, 0xA5A5A5A5
-    sw      t0, 0(sp)        # low word
-    li      t1, 0x5A5A5A5A
-    sw      t1, 4(sp)        # high word
-    sw      zero, 8(sp)      # cleared as in test 3
-    sw      zero, 12(sp)
+    li      t4, 0x5A5A5A5AA5A5A5A5
+    sd      t4, 0(sp)
+    sd      zero, 8(sp)
     fmv.d.x fs1, zero
     .option rvc
     c.fldsp fs1, 0(sp)       # f9 from [sp + 0]
+    .option norvc
+    fmv.x.d t2, fs1
+
+    li      t5, 0xA5A5A5A55A5A5A5A
+    fmv.d.x fs1, t5
+    .option rvc
     c.fsdsp fs1, 8(sp)       # store to [sp + 8]
     .option norvc
-    lw      t2, 8(sp)
-    lw      t3, 12(sp)
+    ld      t3, 8(sp)
     addi    sp, sp, 32
-    # lw sign-extends at rv64; the compare constant must match (bit 31 set).
-    li      t4, 0xFFFFFFFFA5A5A5A5
     bne     t2, t4, fail_test4
-    li      t5, 0x5A5A5A5A
     bne     t3, t5, fail_test4
     la      a0, msg_ok
     jal     ra, print_string
