@@ -39,7 +39,15 @@ from cocotb_tests.tomasulo.reorder_buffer.reorder_buffer_model import (
 from cocotb_tests.tomasulo.fu_shims.test_int_muldiv_shim import MUL_LATENCIES
 
 from .dispatch_routes import drive_hold
-from .test_b2b_wakeup import MASK, OPS, Op, evaluate, run_program, single_issues
+from .test_b2b_wakeup import (
+    EXTERNAL,
+    MASK,
+    OPS,
+    Op,
+    evaluate,
+    run_program,
+    single_issues,
+)
 from .test_tomasulo_wrapper import (
     FU_DIV,
     RS_INT,
@@ -163,6 +171,36 @@ async def test_consumer_issues_on_the_granted_product(dut: Any) -> None:
             # The early consumer still feeds the next ALU operation directly.
             assert at["chain"] == (start + EARLY + 1, "int0"), context
             assert set(results) == set(program), context
+
+
+@cocotb.test()
+async def test_product_feeds_both_permutation_operands(dut: Any) -> None:
+    """Cross both ALU results into the next pair after an early product wake."""
+    iface = await split_setup(dut)
+    # Multiplication by one preserves the sixteen distinct nibbles of the
+    # external value. The index bytes select across both halves and include
+    # two out-of-range indices. Port 1 needs all 64 bits, even with a
+    # separate six-bit shift amount.
+    indices = 0x0700_08FF_0205_0601
+    for product in ("CLMUL", "MUL"):
+        await iface.reset_dut()
+        program = {
+            "p": Op(product, -1, 1),
+            "data": Op("XPERM4", "p", EXTERNAL[1]),
+            "indices": Op("XOR", "p", EXTERNAL[1] ^ indices),
+            "nibbles": Op("XPERM4", "indices", "data"),
+            "bytes": Op("XPERM8", "data", "indices"),
+            "join": Op("XOR", "bytes", "nibbles"),
+        }
+        issues, results, _ = await run_program(iface, dut, program, {1: 1})
+        at = single_issues(issues)
+        first = at["p"][0] + MUL_LATENCIES[product] + 1
+        assert at["data"] == (first, "int0"), (product, at)
+        assert at["indices"] == (first, "int1"), (product, at)
+        assert at["nibbles"] == (first + 1, "int0"), (product, at)
+        assert at["bytes"] == (first + 1, "int1"), (product, at)
+        assert at["join"] == (first + 2, "int0"), (product, at)
+        assert set(results) == set(program), (product, results)
 
 
 @cocotb.test()

@@ -142,7 +142,7 @@ def evaluate(program: dict[str, Op], label: str) -> int:
         return a >> (b & 63)
     if op.name == "SLL":
         return (a << (b & 63)) & MASK
-    if op.name in ("MUL", "MULH", "MULHSU", "MULHU"):
+    if op.name in ("MUL", "MULH", "MULHSU", "MULHU", "XPERM4", "XPERM8"):
         return getattr(alu_model, op.name.lower())(a, b)
     if op.name == "MULW":
         low = (a * b) & 0xFFFF_FFFF
