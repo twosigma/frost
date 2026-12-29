@@ -1510,6 +1510,9 @@ replacement choices for every exclusion mask, preservation of data RAM, and
 a write in flight through reset, including a five-cycle home data write.
 The private-array benches alternate data and skipped-data hits, hold replies,
 and check replacement choices at the following lookup in each set.
+For an early reply they hold ready low through the data return. A miss
+requesting only hit data and a hit requesting only victim data must both
+keep the reply stable with data valid low.
 They check duplicate-tag priority, modified-only data service, both skip
 flags, maintenance visits and excluded matching ways. Data-valid and complete
 held responses are checked alongside exact tag-only and data-read cycles.
@@ -1567,7 +1570,10 @@ current data on waiter reentry, sweep fills, puts and dirty probe updates
 across parallel way reads of a set, verify that `DMAWrite` and Zicbom lookups
 skip parallel way reads with `FAST_TAG_LAUNCH` off and on, and run back-to-back
 hit lookups across
-and within a set. Two DMA reads with an intervening clean,
+and within a set. A standalone home case repeats the same dirty sector
+image in a second PutM slot while the first acknowledgement stalls. It
+checks that repeated lookups cannot update the array until the first
+acknowledgement transfers. Two DMA reads with an intervening clean,
 flush or invalidate check that the later reader leaves the fill's way
 available to the management request. Streaming cases check way-0 miss placement,
 CPU line residency, dirty hits in other ways and progress after a pinned
