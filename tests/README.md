@@ -4385,14 +4385,14 @@ and peaked at 8.34 GB. Job E runs `nic_pause_gmii`, D also runs
 [straight-line program](../verif/cocotb_tests/integration/test_operand_timing.py)
 on the same VLEN 256 model. The program covers the implemented Zkt and Zvkt
 forms, both Zicond operations, AES, SHA-2 and GHASH. Four inputs run under
-each of two AXI schedules. The test checks both integer issue slots, multiply
-issue, result-bus grants, vector dispatch, register-file writes, retired PCs
-and all five AXI channels every clock through WFI and bus drain (not
-`o_mem_rs_issue` or `o_fp_rs_issue`). AXI payloads are compared while valid,
-including stalls. Only the verified input word is removed from the comparison.
-This is a finite VLEN 256 regression, not a whole-core proof; [formal
-contracts](../formal/operand_independence.md) describe the unbounded proof
-boundaries.
+each of two AXI schedules. The test checks both integer issue slots, multiply,
+memory and FP issue, result-bus grants, vector dispatch, register-file reads
+and writes, retired PCs and all five AXI channels every clock through WFI and
+bus drain. It checks vector read ownership every clock and compares active
+row addresses. AXI payloads are compared while valid, including stalls. Only
+the verified input word is removed from the comparison. This finite VLEN 256
+regression is not a whole-core constant-time proof; it complements the
+[unbounded component proofs](../formal/operand_independence.md).
 
 `cpu_top_debug_vector` checks Debug Mode against the vector unit through
 `cpu_top` at VLEN 256. The bench plays the debug module: it holds `haltreq`
@@ -8965,7 +8965,7 @@ shard checks require each unit bench to appear once.
 | Unit Tests A | 4 | 77 | 2,426 | Default complement shard |
 | Unit Tests B | 4 | 24 | 7,017 | Includes `vec_integer_exec_v512`, `immu_pa56`, `ptw_pa56`, `ptw_relocated_ddr` |
 | Unit Tests C | 4 | 16 | 2,551 | Includes `coherent_cpu_faults`, `bf16_scalar_boxes` |
-| Unit Tests D | 4 | 69 | 2,854 | Includes `cpu_top_operand_timing`, `cpu_top_vec_ff_irq` and `cpu_top_writethrough` |
+| Unit Tests D | 4 | 69 | 2,889 | Includes `cpu_top_operand_timing`, `cpu_top_vec_ff_irq` and `cpu_top_writethrough` |
 | Unit Tests E | 4 | 48 | 3,692 | Includes `dmmu_pa56`, tile and matrix tests at all three widths |
 | Unit Tests F | 4 | 121 | 6,660 | Both dispatch operand modes and conservative budgets for `coherent_zero_c0*` |
 | Unit Tests G | 4 | 93 | 2,410 | Scalar benches including `platform_dma_reset_async` and `memory_cdc_late_alias_core_reset` sharing a build |
@@ -8973,7 +8973,7 @@ shard checks require each unit bench to appear once.
 | Unit Tests I | 4 | 48 | 2,925 | Includes `x3_wave1_combo`, `cpu_top_debug_vector`, `l0_cached_store_aliases` |
 | Unit Tests J | 2 | 2 | 4,491 | Vector-only (`vec_dot_fp_pair`, `vec_dot_fp_all`); local coverage budgets |
 
-The `cpu_top_operand_timing` budget allows 437 seconds. This estimate
+The `cpu_top_operand_timing` budget allows 454 seconds. This estimate
 uses local measurements for the new test. It takes
 the larger of 2.2 times the measured cold run and the hosted cost of
 `cpu_top_vec_ff_irq` plus 2.2 times the measured simulation. Both cases

@@ -473,9 +473,14 @@ enabled vector write bytes.
 The four input words run once with periodic backpressure and delayed reads
 and once with always-ready request channels and short reads. Within each
 schedule the cycle counts and sampled records must match. Each record
-includes both integer issue ports, multiply issue, early wakeups, CDB
-grants and destinations, vector queue and write activity, retirement and
-AXI ready and valid. Valid AXI packets include addresses, IDs, sidebands,
+includes both integer issue ports, multiply, memory and FP issue,
+early wakeups, CDB grants and destinations, vector queue activity,
+retirement and AXI ready and valid. It compares read ownership on
+every clock, all four engine row addresses while selected, the port-4
+address while enabled, and write destinations and byte strobes on each
+enabled write. Idle VRF selectors can retain prior state across resets.
+
+Valid AXI packets include addresses, IDs, sidebands,
 byte strobes and data even when stalled. The test identifies the one
 input response by accepted address and ID, verifies the entire beat and
 normalizes just that word. Coherence requests stay disabled. This is
