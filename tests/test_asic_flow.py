@@ -1341,6 +1341,7 @@ def test_interrupted_flow_never_publishes_a_torn_summary(
     assert _containers(fake_docker) == []
     assert "short write" in capsys.readouterr().err
     assert not (orfs.BUILD_DIRECTORY / "summary.md").exists()
+    assert not (orfs.BUILD_DIRECTORY / "summary.md.tmp").exists()
 
 
 def _sweep_step(state: Path) -> Path:
