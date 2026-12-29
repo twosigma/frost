@@ -220,9 +220,12 @@ when the scalar copy is in L1D.
 
 `vec_dot_rows` uses one Q8_0 input and 1, 2, 4 or 8 output rows.
 The column counts are 288 and 768. Enable packed byte dots
-(`Zvdot4a8i`, `FROST_VECTOR_DOT4=1` by default). The counter checks
-assume four physical multiply lanes. The 32-row controls use the MV
-kernels above. Run the native simulator from the repository root.
+(`Zvdot4a8i`, `FROST_VECTOR_DOT4=1` by default). The 32-row controls use the MV
+kernels above. A separate 16-element e32 multiply identifies four or
+eight physical multiply lanes before timing starts. With four lanes,
+each packed dot processes up to eight destinations per beat. With
+eight lanes it processes up to sixteen.
+Run the native simulator from the repository root.
 Substitute 512 for 256 to run the same software with wider registers.
 
 ```bash
@@ -259,32 +262,39 @@ columns, the ninth block updates just the first lane. Tail-undisturbed
 accumulation preserves the other seven lanes for the final reduction.
 At 768 columns all three groups use all eight lanes.
 
+Count the last group separately for each dot. For example, at 288
+columns each of the two Q4 dots covers 32 destinations in the first
+group and four in the tail. This takes ten beats per row on four
+multiply lanes and six on eight. The corresponding Q8 dot covers
+64 and eight destinations, taking nine or five beats per row.
+
 For `fold4`, the first halves of the activation blocks precede all the
 second halves within each group. The `fold8` kernel takes the same
 input layout as `rows8`. Reordering additions can affect rounding.
 The fixtures bound every partial sum so the expected result is exact.
 
-Simulated useful MACs per cycle for 768 columns with warm input,
-cold weights, four multiply lanes, four FP lanes and the default
-80-cycle DDR latency. Short prefixes can waste lanes and load bandwidth.
+Simulated cycles for 768 columns with warm input, cold weights and
+the default 80-cycle DDR latency. VLEN 256 uses four multiply lanes
+and VLEN 512 uses eight. Both use four FP lanes. Short prefixes
+can waste lanes and load bandwidth.
 At VLEN 512, eight rows fill half a register. The Q8_0 kernel at
 VLEN 256 can load the eight registers together.
 
 | Rows and kernel | Q4_0 at 256 | Q4_0 at 512 | Q8_0 at 256 | Q8_0 at 512 |
 |---|---:|---:|---:|---:|
-| 1 packed | 0.248 | 0.248 | 0.173 | 0.173 |
-| 1 folded | 0.828 | 0.855 | 0.876 | 0.909 |
-| 2 packed | 0.486 | 0.486 | 0.312 | 0.312 |
-| 2 folded | 1.274 | 1.346 | 1.070 | 1.119 |
-| 4 packed | 0.943 | 0.943 | 0.744 | 0.744 |
-| 4 folded | 1.551 | 1.658 | 1.346 | 1.409 |
-| 8 widening | 0.345 | 0.345 | 0.280 | 0.280 |
-| 8 packed | 1.703 | 1.893 | 1.537 | 1.460 |
-| 32 packed | 5.480 | 5.173 | 3.013 | 3.012 |
+| 1 packed | 3069 | 3066 | 4342 | 4342 |
+| 1 folded | 918 | 890 | 873 | 829 |
+| 2 packed | 3139 | 3139 | 4800 | 4799 |
+| 2 folded | 1203 | 1124 | 1426 | 1346 |
+| 4 packed | 3235 | 3234 | 4026 | 4027 |
+| 4 folded | 1987 | 1819 | 2284 | 2039 |
+| 8 widening | 17783 | 17783 | 21936 | 21936 |
+| 8 packed | 3613 | 3229 | 3938 | 4067 |
+| 32 packed | 4718 | 4537 | 7983 | 8442 |
 
 Across both column counts and all three warm-up conditions, grouping
-blocks saved 61.6–84.7% of the cycles for one row, 39.7–74.1% for two
-rows and 0.9–50.9% for four rows against the packed row kernels in
+blocks saved 61.8–85.0% of the cycles for one row, 38.2–74.0% for two
+rows and 0.6–51.3% for four rows against the packed row kernels in
 the same executable. These numbers exclude the change of activation
 layout. Reuse the prepared input across groups to amortize that cost.
 
