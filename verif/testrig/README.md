@@ -39,7 +39,8 @@ conformance bugs fixed for
 | [`vector_segments.py`](vector_segments.py) | Seeded deterministic generator for five segment memory matrix traces covering all 252 base-V segment encodings (`--vector-segments`) |
 | [`sail_frost.json`](sail_frost.json) | FROST architectural settings with the development harness memory map |
 | `sail_frost_vlen128.json`, `sail_frost_vlen256.json`, `sail_frost_vlen512.json` | Overlays on `sail_frost.json` that turn on the vector unit (`V`, `Zvfh`, `Zvfhmin`, `Zvfbfmin`, `Zvfbfwma`, `Zvbb`, `Zvbc`, `Zvkg`, `Zvkned`, `Zvknha`, `Zvknhb`, `Zvkt`) at one vector length; they differ only in `V.vlen_exp` |
-| [`traces/`](traces/) | Saved counterexamples, replayed in CI |
+| [`traces/`](traces/) | Saved counterexamples and directed traces, replayed in CI |
+| [`traces/bitmanip_conditional.S`](traces/bitmanip_conditional.S) | All 40 RV64 Zba, Zbb and Zbs forms, six additional Zbkb and Zbkx forms and both Zicond operations. Each write has an explicit expected value. The trace keeps its entire setup when replaying a failure. |
 | [`traces/ssstateen.S`](traces/ssstateen.S) | Smstateen/Ssstateen reset, shared WARL fields and M/S/U access controls, with explicit expected-value and trap assertions |
 | [`sscofpmf/controls.S`](sscofpmf/controls.S) | Deterministic Sscofpmf delegation, controls and implemented HPM aliases, replayed with `--sscofpmf` in CI |
 

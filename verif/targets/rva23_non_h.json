@@ -482,7 +482,8 @@
         "existing": [
           "verif/cocotb_tests/tomasulo/fu_shims/test_int_alu_shim.py",
           "sw/apps/rva23_u_exec/ops.inc",
-          "verif/cocotb_tests/rva23_u_exec.py"
+          "verif/cocotb_tests/rva23_u_exec.py",
+          "verif/testrig/traces/bitmanip_conditional.S"
         ],
         "routes": [
           "T1"
@@ -1410,7 +1411,8 @@
         "existing": [
           "verif/cocotb_tests/tomasulo/fu_shims/test_int_alu_shim.py",
           "sw/apps/rva23_u_exec/ops.inc",
-          "verif/cocotb_tests/rva23_u_exec.py"
+          "verif/cocotb_tests/rva23_u_exec.py",
+          "verif/testrig/traces/bitmanip_conditional.S"
         ],
         "routes": [
           "T1",
@@ -3681,7 +3683,8 @@
       },
       "tests": {
         "existing": [
-          "tests/test_arch_compliance.py"
+          "tests/test_arch_compliance.py",
+          "verif/testrig/traces/bitmanip_conditional.S"
         ],
         "routes": [
           "T1",
@@ -3753,7 +3756,8 @@
           "tests/test_arch_compliance.py",
           "tests/test_riscv_tests.py",
           "verif/cocotb_tests/tomasulo/fu_shims/test_int_alu_shim.py",
-          "formal/zkt_scalar.sby"
+          "formal/zkt_scalar.sby",
+          "verif/testrig/traces/bitmanip_conditional.S"
         ],
         "routes": [
           "T1",
@@ -4772,7 +4776,8 @@
       "tests": {
         "existing": [
           "verif/cocotb_tests/tomasulo/fu_shims/test_int_alu_shim.py",
-          "tests/test_arch_compliance.py"
+          "tests/test_arch_compliance.py",
+          "verif/testrig/traces/bitmanip_conditional.S"
         ],
         "routes": [
           "T1",
@@ -4807,7 +4812,8 @@
       "tests": {
         "existing": [
           "verif/cocotb_tests/tomasulo/fu_shims/test_int_alu_shim.py",
-          "tests/test_arch_compliance.py"
+          "tests/test_arch_compliance.py",
+          "verif/testrig/traces/bitmanip_conditional.S"
         ],
         "routes": [
           "T1",
@@ -4842,7 +4848,8 @@
       "tests": {
         "existing": [
           "verif/cocotb_tests/tomasulo/fu_shims/test_int_alu_shim.py",
-          "tests/test_arch_compliance.py"
+          "tests/test_arch_compliance.py",
+          "verif/testrig/traces/bitmanip_conditional.S"
         ],
         "routes": [
           "T1",

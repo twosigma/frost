@@ -1512,7 +1512,7 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
 @pytest.mark.cocotb
 @pytest.mark.slow
 def test_testrig_saved_traces() -> None:
-    """Replay the saved counterexamples on FROST and Sail."""
+    """Replay saved counterexamples and directed traces on FROST and Sail."""
     for name, variable in (
         ("sail_riscv_sim", "FROST_SAIL_RISCV_SIM"),
         ("QCVEngine", "FROST_QCVENGINE"),
