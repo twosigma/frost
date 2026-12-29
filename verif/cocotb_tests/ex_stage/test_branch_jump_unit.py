@@ -255,3 +255,18 @@ async def test_rv64_jump_targets(dut: Any) -> None:
         )
         await _settle()
         _assert_outputs(dut, taken=True, target=(base + offset) & ~1)
+
+
+@cocotb.test()
+async def test_precomputed_targets_preserve_noncanonical_address(dut: Any) -> None:
+    """Pass a noncanonical Sv39 branch or JAL target intact to fetch."""
+    # A branch or JAL at (1 << 38) - 4 with a +6 displacement crosses
+    # from a canonical instruction address to this noncanonical target.
+    target = (1 << 38) + 2
+    _drive(dut, branch_operation=BREQ, branch_target=target)
+    await _settle()
+    _assert_outputs(dut, taken=True, target=target)
+
+    _drive(dut, branch_operation=JUMP, is_jal=True, jal_target=target)
+    await _settle()
+    _assert_outputs(dut, taken=True, target=target)
