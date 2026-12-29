@@ -6769,3 +6769,71 @@ def test_frost_stress_counters_require_expected_child_exit_status(
     else:
         assert result.returncode == 1, result.stdout + result.stderr
         assert "verdict=FAIL" in result.stdout
+
+
+def test_frost_stress_cow_phase_performs_real_child_stores_under_o2(
+    tmp_path: Path,
+) -> None:
+    """Omitting child stores or exiting 0 in cow_phase() fails; RV64 emits sb/lbu."""
+
+    def omit_child_stores(src: str) -> str:
+        m = re.search(r"(static int cow_phase\(void\)\n\{.*?\n\}\n)", src, re.S)
+        assert m is not None
+        body = m.group(1)
+        child_idx = body.index("if (pid == 0)")
+        head, tail = body[:child_idx], body[child_idx:]
+        tail_new, count = re.subn(r"v?buf\[i\] = [^;]+;", "(void) i;", tail, count=1)
+        assert count == 1
+        return src.replace(body, head + tail_new, 1)
+
+    def child_exits_zero(src: str) -> str:
+        m = re.search(r"(static int cow_phase\(void\)\n\{.*?\n\}\n)", src, re.S)
+        assert m is not None
+        body = m.group(1)
+        target = "        if (pid == 0) {"
+        assert target in body
+        return src.replace(
+            body, body.replace(target, target + "\n            _exit(0);", 1), 1
+        )
+
+    for label, mutator in (
+        ("omit_stores", omit_child_stores),
+        ("exit_zero", child_exits_zero),
+    ):
+        bad_binary = _compile_host_frost_stress(
+            tmp_path,
+            shm_path=tmp_path / f"cow_{label}.shm",
+            mutate=mutator,
+            name=f"stress_cow_{label}",
+        )
+        bad_result = subprocess.run(
+            [str(bad_binary)], capture_output=True, text=True, timeout=15
+        )
+        assert bad_result.returncode == 1, bad_result.stdout + bad_result.stderr
+        assert "verdict=FAIL(cow)" in bad_result.stdout
+
+    ok_binary = _compile_host_frost_stress(
+        tmp_path, shm_path=tmp_path / "cow_ok.shm", name="stress_cow_ok"
+    )
+    ok_result = subprocess.run(
+        [str(ok_binary)], capture_output=True, text=True, timeout=15
+    )
+    assert ok_result.returncode == 0, ok_result.stdout + ok_result.stderr
+    assert "FROST_USERSPACE_STRESS_PASS" in ok_result.stdout
+
+    gcc = shutil.which("riscv64-linux-gcc")
+    objdump = shutil.which("riscv64-linux-objdump")
+    if gcc and objdump:
+        rv64_exe = tmp_path / "frost_stress_rv64_cow"
+        subprocess.run(
+            [gcc, *RV64_BUILDROOT_CFLAGS, "-o", str(rv64_exe), str(FROST_STRESS_SRC)],
+            check=True,
+            timeout=30,
+        )
+        disasm = subprocess.check_output(
+            [objdump, "-d", str(rv64_exe)], text=True, timeout=30
+        )
+        m = re.search(r"\bjal\s+\w+ <fork@plt>.*?\bbeqz\s+a0,(\w+) ", disasm, re.S)
+        assert m
+        sec = re.search(rf"^ +{m[1]}:.*?<_exit@plt>", disasm, re.S | re.M)
+        assert sec and re.search(r"\bsb\s+.*?\blbu\s+", sec[0], re.S)

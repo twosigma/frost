@@ -359,40 +359,59 @@ static pid_t spawn(const char *mode, const char *arg)
 #define COW_BYTES (64 * 1024)
 #define ANON_PAGES 256
 
-/* fork() without exec: the child rewrites a heap buffer and exits with a
- * checksum of what it wrote; the parent's copy must be untouched. Returns
- * the number of successful forks (2 expected), 0 on any failure. */
+/* fork() without exec: the child rewrites a heap buffer through a volatile
+ * pointer, rereads it to verify its own stores, and exits with a nonzero
+ * checksum; the parent's copy must stay untouched. Returns 2 on success, 0 on
+ * any failure. */
 static int cow_phase(void)
 {
     uint8_t *buf = malloc(COW_BYTES);
     if (!buf)
         return 0;
+    volatile uint8_t *vbuf = buf;
     for (int i = 0; i < COW_BYTES; i++)
-        buf[i] = (uint8_t) (i * 7);
+        vbuf[i] = (uint8_t) (i * 7);
     int forks = 0;
     for (int round = 0; round < 2; round++) {
+        uint8_t mask = (uint8_t) (0x5au + (unsigned) round);
         pid_t pid = fork();
-        if (pid < 0)
+        if (pid < 0) {
+            free(buf);
             return 0;
+        }
         if (pid == 0) {
-            unsigned sum = 0;
+            for (int i = 0; i < COW_BYTES; i++)
+                vbuf[i] = (uint8_t) (((uint8_t) (i * 7)) ^ mask);
+            unsigned hash = 0x1357u ^ (unsigned) round;
             for (int i = 0; i < COW_BYTES; i++) {
-                buf[i] = (uint8_t) (i ^ round);
-                sum += buf[i];
+                uint8_t got = vbuf[i];
+                uint8_t exp = (uint8_t) (((uint8_t) (i * 7)) ^ mask);
+                if (got != exp)
+                    _exit(64);
+                hash = ((hash << 5) ^ (hash >> 3) ^ (unsigned) got) & 0xffffu;
             }
-            _exit((int) (sum & 0x3f));
+            _exit(1 + (int) (hash % 63u));
         }
         int st = 0;
-        if (waitpid(pid, &st, 0) != pid || !WIFEXITED(st))
+        if (waitpid(pid, &st, 0) != pid || !WIFEXITED(st)) {
+            free(buf);
             return 0;
-        unsigned want = 0;
-        for (int i = 0; i < COW_BYTES; i++)
-            want += (uint8_t) (i ^ round);
-        if (WEXITSTATUS(st) != (int) (want & 0x3f))
+        }
+        unsigned want = 0x1357u ^ (unsigned) round;
+        for (int i = 0; i < COW_BYTES; i++) {
+            uint8_t exp = (uint8_t) (((uint8_t) (i * 7)) ^ mask);
+            want = ((want << 5) ^ (want >> 3) ^ (unsigned) exp) & 0xffffu;
+        }
+        if (WEXITSTATUS(st) != 1 + (int) (want % 63u)) {
+            free(buf);
             return 0;
-        for (int i = 0; i < COW_BYTES; i++)
-            if (buf[i] != (uint8_t) (i * 7))
+        }
+        for (int i = 0; i < COW_BYTES; i++) {
+            if (vbuf[i] != (uint8_t) (i * 7)) {
+                free(buf);
                 return 0; /* the child's writes leaked into the parent */
+            }
+        }
         forks++;
     }
     free(buf);
