@@ -240,7 +240,7 @@ schedules. A hit on either schedule cannot establish bounded safety.
 ### DMA peer backpressure
 
 `./scripts/frost.py formal --target nic_dma_hold --task hold_cover` checks
-two stronger goals in the 96-frame free-input DMA model. A passive observer
+the two long holds independently in the 96-frame free-input DMA model. A passive observer
 waits for the equal-descriptor reply sequence to finish. It requires 64
 consecutive cycles of an exact conflict with no intervening offers or
 replies, then a blocked request from the other engine. That engine has
