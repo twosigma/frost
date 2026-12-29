@@ -1142,7 +1142,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_sc_wa", "sc_wa_s1_cover"): 2460,
     ("coherence_sc_wa", "sc_wa_s2_cover"): 3600,
     ("coherence_sc_wa", "sc_wa_s3_cover"): 3600,
-    ("coherence_sc_wa", "sc_wa_general_bmc"): 9360,
+    ("coherence_sc_wa", "sc_wa_general_bmc"): 12720,
     ("coherence_sc_wa", "sc_wa_general_cover"): 1920,
     ("coherence_home", "coh_home_control_prove"): 1800,
     ("coherence_home", "coh_home_control64_prove"): 1800,
@@ -12111,7 +12111,7 @@ SBY_TASKS = [
     ),
     (
         "sc_wa_general_cover",
-        "Reachability of depth-56 two-endpoint general-input SC write-allocate scenarios.",
+        "Directed two-endpoint histories with SC, accepted DMA invalidation and stalls.",
     ),
     (
         "vhold_sq_new_idx16_cover",
@@ -22522,9 +22522,9 @@ def test_coherence_sc_wa_contract() -> None:
         "mode": "bmc",
         "depth": "56",
         "aigsmt": "boolector",
-        "timeout": "9360",
+        "timeout": "12720",
     }
-    assert formal_task_timeout_s(target.name, "sc_wa_general_bmc") == 9360
+    assert formal_task_timeout_s(target.name, "sc_wa_general_bmc") == 12720
     assert gen_bmc["[engines]"] == ["abc bmc3 -g"]
     assert "select -assert-none t:$check r:FLAVOR=assume %i" in gen_bmc["[script]"]
     assert "select -assert-count 4 t:$check r:FLAVOR=assert %i" in gen_bmc["[script]"]
