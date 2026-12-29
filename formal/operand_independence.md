@@ -388,15 +388,76 @@ Both captured source operands must differ in active bits of a consumed beat;
 unused scalar inputs, inactive bits and reset-free dead state cannot satisfy
 these witnesses.
 
-These proofs cover execution-unit completion and the stated local scheduling
-interfaces under equal public control streams. They do not establish a
-whole-core retirement/dependent-use noninterference theorem across the ROB,
-reservation stations, interrupts or unrelated memory traffic. Vector integration
-also remains open: VIQ admission, head-service draining for crypto and FP
-slide-one, VMU serialization, and the off-head path's upstream hazards and CDB
-arbitration can interact with variable-latency peers. That integration
-part of route T10 remains open. They also do not prove functional instruction
-results, analog leakage or whole-program constant-time behavior.
+## Shared scheduling logic
+
+[`test_operand_scheduling.py`](../tests/test_operand_scheduling.py) checks
+the connections around the paired units. It elaborates both production
+schedulers with Slang and Yosys at VLEN 128, 256 and 512 and maps their
+RAMs to registers. Each observed control bit has a cone of possible
+drivers. The check walks back through every data choice and select,
+including register inputs, enables and resets, until it reaches a fixed
+point. It preserves bit positions through storage and multiplexers. For
+operations without a bit-level rule it includes all inputs. An
+unaccounted driver or a single marked data bit in a control cone fails
+the test.
+
+This gives an induction over clocks. Start with the same state on the bits
+in that cone. Equal boundary controls imply equal observations **and** equal
+next values of all its registers. Thus no sequence of independent operand
+values can change those observations. Separate checks require paths from
+dispatch to issue, from completions to both result lanes, through the
+vector queue, from crypto results to the VRF and from a VRF read to scalar
+completion. These checks establish connectivity. Separate covers exercise
+the handshakes.
+
+* The scalar model elaborates `tomasulo_wrapper` with split dispatch,
+  repair, back-to-back wakeups, early product injection and vector support.
+  It marks dispatch operands and immediates, repair values, issue data,
+  result words and broadcasts. It checks both integer issue slots and the
+  multiply, memory and FP issue controls, station capacity, wakeup tags,
+  adapter occupancy, early product offer and injection, live bypass
+  selections, both CDB packets' metadata and the FU grants. The two
+  address operands of the memory issue packet must agree. Store
+  misalignment can otherwise change a completion request.
+* The vector model elaborates `vec_unit` and `vec_engine` at VLEN 128,
+  256 and 512. Scalar queue values, VRF responses, executor write data
+  and the off-head result are private. Observations include admission,
+  hazards and queue pops, group pipeline occupancy, draining masks, read
+  and write owners, port 4, register selectors, write strobes and
+  vector-to-scalar result control. These checks include arbitration with
+  busy peers whose control signals are equal across copies.
+
+### Limits
+
+The two checks have explicit boundaries. The structural check takes the
+control outputs of the listed peer modules as equal inputs. These include
+the ROB, rename, memory, FP and divider peers in the scalar model, and
+the auxiliary vector executors, VRF and memory peers in the vector model. The
+paired proofs above justify the stated handshake equalities for their
+instruction subsets; `fp_shim` (carrying `VFSLIDE1UP/DOWN.VF`),
+`reorder_buffer`, `register_alias_table` and `commit_bus_pipeline` have no
+paired operand-independence proof (VLEN 256 simulation only). Other controls,
+including integer and slide register addresses, are premises wherever they
+cross these boundaries. Byte enables and result data are outside the general
+timing contract.
+
+There is no unbounded proof here of the whole path from fetch to retirement.
+Secret-dependent control flow, memory addresses, exceptions or control
+inputs to other operations can change execution time. The checks do not
+establish functional correctness, power or electromagnetic leakage bounds,
+or whole-program constant time.
+
+### Negative controls
+
+To exercise the structural checks in a disposable copy, gate just one
+control with a low operand bit. For example, gate the product offer with
+`mul_shim_out.value[0]`, the back-to-back guard with `bypass_value_1[2]`,
+the multiply grant with its result bit zero or `pop_int_exec` with
+`e_scalar[0]`. Each change must expose a data path to the named control.
+For the paired checks, gating a lane's valid strobe with an operand bit
+in both copies must break the equality. A bounded failure from reset
+demonstrates reachability. An induction failure alone may start in an
+unreachable state.
 
 ## Whole-core finite simulation comparison
 
@@ -420,7 +481,7 @@ input response by accepted address and ID, verifies the entire beat and
 normalizes just that word. Coherence requests stay disabled. This is
 a finite integration regression with interrupts and debug inactive.
 
-Run the targets through the pinned image:
+Run the formal targets and integration checks through the pinned image.
 
 ```bash
 ./scripts/frost.py formal --target zkt_scalar
@@ -429,4 +490,6 @@ Run the targets through the pinned image:
 ./scripts/frost.py formal --target zvkt_exec
 ./scripts/frost.py formal --target zvkt_group
 ./scripts/frost.py formal --target zvkt_vtox
+./scripts/frost.py run python3 -m pytest -q tests/test_operand_scheduling.py
+./scripts/frost.py cocotb cpu_top_operand_timing
 ```
