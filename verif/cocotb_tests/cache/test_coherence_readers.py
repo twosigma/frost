@@ -458,6 +458,39 @@ async def two_refills_fence_and_reversed_completion(dut: Any) -> None:
 
 
 @cocotb.test()
+async def dropped_fence_needs_fresh_invalidation(dut: Any) -> None:
+    """Require a fresh instruction sync when a fence is reissued."""
+    b = Readers(dut)
+    await b.reset()
+    addr = 0x80000000
+    assert await b.read_l1i(addr, 1) is not None
+    await b.step(fence=1, imem_done=0)
+    await b.wait(lambda _: bool(int(dut.hart.l1i_busy.value)))
+    await b.wait(lambda _: not int(dut.hart.l1i_busy.value))
+
+    # Withdraw the first request after its sweep. A refill after that
+    # sweep must miss again once the second fence completes.
+    assert not (await b.step(fence=0))["fence_done"]
+    assert await b.read_l1i(addr, 2) is not None
+    assert await b.read_l1i(addr, 3) is None
+    assert not (await b.step(fence=1, imem_done=1))["fence_done"]
+    assert not (await b.step(imem_done=0))["fence_done"], "stale acknowledgement"
+    for _ in range(16):
+        assert not (await b.step())["fence_done"]
+        if int(dut.hart.l1i_busy.value):
+            break
+    else:
+        raise AssertionError("no second invalidation")
+    await b.wait(lambda _: not int(dut.hart.l1i_busy.value))
+    assert not (await b.step(imem_done=1))["fence_done"]
+    await b.wait(lambda s: s["fence_done"])
+    assert (await b.step())["fence_done"]
+    await b.step(fence=0)
+    assert not (await b.step())["fence_done"]
+    assert await b.read_l1i(addr, 4) is not None
+
+
+@cocotb.test()
 async def reused_mshr_error_and_held_identity(dut: Any) -> None:
     """Reuse an answered MSHR in the other slot and hold a third request for U."""
     b = Readers(dut)

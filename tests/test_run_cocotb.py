@@ -7182,7 +7182,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.cache.test_frost_cache_errors",
         hdl_toplevel_module="frost_cache",
         description=(
-            "Refill progress under hit traffic, read errors without cache poisoning, dirty data retention, "
+            "Refill progress under hit traffic, invalidation across mixed fills, read errors without cache poisoning, dirty data retention, "
             "and probe-free no-fetch installs behind older dirty writebacks"
         ),
         verilator_extra_args=(
@@ -8554,7 +8554,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "frost_cache": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_frost_cache",
         hdl_toplevel_module="frost_cache_test_harness",
-        description="L1/L2/DDR data integrity, writeback response ownership and cache maintenance",
+        description=(
+            "L1/L2/DDR data integrity, writeback response ownership and held fence "
+            "completion"
+        ),
     ),
     # Same functional suite with the sim-only fast maintenance path
     # (SIM_FAST_MAINT=1) enabled: checks that invalidate-all and writeback-all
@@ -8568,13 +8571,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "frost_cache_l1i32": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_frost_cache",
         hdl_toplevel_module="frost_cache_test_harness",
-        description="L1/L2/DDR data integrity and hardware sweep with a 32 KiB L1I",
+        description="L1/L2/DDR data integrity and fence during reset sweep with a 32 KiB L1I",
         verilator_extra_args=("-GL1I_CACHE_BYTES=32768",),
     ),
     "frost_cache_l1i64": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_frost_cache",
         hdl_toplevel_module="frost_cache_test_harness",
-        description="L1/L2/DDR data integrity and hardware sweep with a 64 KiB L1I",
+        description="L1/L2/DDR data integrity and fence during reset sweep with a 64 KiB L1I",
         verilator_extra_args=("-GL1I_CACHE_BYTES=65536",),
     ),
     # Same suites with the memory model completing transactions of different
@@ -9941,7 +9944,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.cache.test_coherence_readers",
         hdl_toplevel_module="coherence_readers_test_harness",
         description=(
-            "Overlapping IF refills, fence drain, killed fetches, early PTW errors "
+            "Overlapping IF refills, fence drain and reissue, killed fetches, early PTW errors "
             "and L1I eviction with refill errors"
         ),
         verilator_extra_args=("--assert",),

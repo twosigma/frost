@@ -1795,6 +1795,8 @@ check clean invalidation, stale observations and same-address load replay.
 `coherence_readers` controls grants and releases around the real L1I, fetch
 provider and PTW. It checks overlapping fills, invalidation, discarded fetches
 and walks, errors, reset, fatal stop and reuse of reader IDs before U.
+It drops a fence after the first invalidation, refills the line and checks
+that a reissued fence invalidates it again before acknowledging.
 Its L1I eviction test checks that five successful reads of distinct same-set
 lines evict the target. When the first two refills fail, the target still
 hits after five reads and is evicted on the sixth.
