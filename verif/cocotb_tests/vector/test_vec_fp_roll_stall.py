@@ -18,7 +18,7 @@ from typing import Any
 import cocotb
 from .test_vec_engine import start_clock_in_reset
 from .test_vec_fp_overlap import Instruction, OverlapBench
-from .test_vec_fp_rolling import Bench, stream, emit, image, VLEN
+from .test_vec_fp_rolling import Bench, Op, stream, emit, image, VLEN
 
 
 @cocotb.test()
@@ -126,7 +126,7 @@ async def short_group(dut: Any) -> None:
 
 @cocotb.test()
 async def individual_lanes(dut: Any) -> None:
-    """Hold either active lane on first, due, crossing and trailing pairs."""
+    """Hold individual lanes across pairs and in a dependent chain."""
     b = Bench(dut)
     for name, sew, q in (("wmacc", 32, 2), ("mul", 32, 4), ("macc", 16, 8)):
         op = stream(name, sew, 4, 0)
@@ -152,6 +152,29 @@ async def individual_lanes(dut: Any) -> None:
                             and (edge - first) % q == 0
                             and edge < first + pairs - q
                         )
+
+    # A late second result leaves a gap in a forwarded vector. The consumer
+    # may start with beat zero but must wait for the next beat to arrive.
+    n = VLEN // 32
+    ops = [
+        Op("macc", vl=n, vd=16, vs2=8, vs1=24),
+        Op("add", vl=n, vd=20, vs2=16, vs1=24),
+    ]
+    producer, consumer = await b.run(
+        ops,
+        image(627),
+        stalls=(5, 6, 7, 8),
+        blocked_lanes=1,
+        trace=True,
+    )
+    first, second = consumer.launches[:2]
+    assert first < producer.write_edges[1] <= second, (
+        producer.launches,
+        producer.write_edges,
+        consumer.launches,
+    )
+    assert b.trace[first + 1][1] == 8  # EXTRACT waits for a forwarded operand.
+    assert len(consumer.launches) == n // b.lanes
 
 
 @cocotb.test()

@@ -5730,6 +5730,10 @@ between m1 and m2 and change element width between 8 and 32 bits or
 16 and 64 bits in both directions. The test compares all registers
 against a serial model, including when a short or masked producer
 updates only part of the next accumulator element.
+At the split engine inputs, a widening multiply feeds a regular
+multiply-accumulate on the next beat. The test checks the number of
+bytes forwarded directly and the final register values. With a short
+product, the last addend must still come from the register file.
 Before the bench fills the register file, `first_equal_reads` checks
 `vxor`, `vsub` and `vssub` of a register with itself, including the
 saturation output. It checks that `vfsgnjx` clears every sign, `vmflt`
@@ -5819,6 +5823,9 @@ auto-gating by default and one error for each explicit override.
   A second add consumes forwarded results with and without a one-cycle
   denial of the first add's second beat. Both adds must launch their
   beats in order and exhibit the same gap.
+  A stalled producer leaves a gap between two forwarded beats. A dependent
+  add starts with the first result and waits for the second before issuing
+  its next beat.
   The four-lane overlap bench checks a short FP64 add followed by
   independent FP32 and FP64 minimum, maximum, sign and class operations.
 * `vec_fp_refill_identity` perturbs a response only at consumption and

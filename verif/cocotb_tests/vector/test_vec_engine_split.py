@@ -1669,6 +1669,22 @@ async def test_mul_4x_wide_waw_overwrite(dut: Any) -> None:
         f"expected direct d=1 vwmacc ({exp_d1_bytes}B, 0 ring), "
         f"got d1={d1_wide} bytes={d1b_wide} ring={ring_wide}"
     )
+    # The split engine can also send a signed widening product directly
+    # to a regular MAC. End in the first beat of v9. A short product must
+    # leave the last addend in that beat untouched in the register file.
+    await write_reg(16, splat(16, 0x8001))
+    await write_reg(24, splat(16, 0x2345))
+    for words in (wide_vl, wide_vl - 1):
+        await write_reg(9, splat(32, 0x12345678))
+        hits = await run_checked(
+            [
+                (enc_opm(0x3B, 2, 16, 0, epr32 + words, 1, 8, 24, 16), True),
+                (enc_opm(0x2D, 2, 32, 0, wide_vl, 1, 9, 24, 16), False),
+            ],
+            f"vwmul_to_vmacc_{words}_words",
+        )
+        assert hits == (1, 4 * words, 0), (words, hits)
+
     dut._log.info(
         "test_mul_4x_wide_waw_overwrite VLEN=%d PASSED "
         "(direct d1_vmacc=%d/%dB ring=%d, d1_vdot4=%d/%dB ring=%d, "

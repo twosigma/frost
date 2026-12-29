@@ -5730,7 +5730,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "vec_fp_roll_stall",
                 "roll_stall",
                 True,
-                "Vector FP lane backpressure, held swaps, read-ahead restart, chained adds and dependent sums",
+                "Vector FP lane backpressure, held swaps, read-ahead restart after a stalled pair, forwarding gaps, chained adds and dependent sums",
             ),
             (
                 "vec_fp_refill_identity",
@@ -6597,7 +6597,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=(
                 "First-use equal operands across all four executors, tail bytes across "
                 "readers, split-issue hazards, four-cycle compare spacing, dependent reads, "
-                f"mixed-width MAC forwarding, crypto port handoff and o_grp_ready at VLEN {vlen}"
+                "mixed-width MAC and wide product forwarding, crypto port handoff and "
+                f"o_grp_ready at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}", "-GSPLIT_ISSUE=1"),
         )
