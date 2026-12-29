@@ -28,6 +28,7 @@ from typing import Any
 import pytest
 import yaml  # type: ignore[import-untyped]
 
+from subprocess_workers import bounded_subprocess_workers
 from ci_matrix import (
     COVERAGE_AXES,
     UPLOAD_STEP,
@@ -453,18 +454,6 @@ def _collect_sim_build_hdl_from_filelist(
     return found
 
 
-def _coverage_probe_workers(limit: int = 4) -> int:
-    """Return bounded worker count for independent read-only Make probes."""
-    raw = os.environ.get("FROST_FAST_PYTHON_INNER_WORKERS", "").strip()
-    if raw.isdigit() and int(raw) >= 1:
-        return min(limit, int(raw))
-    cpus = os.cpu_count() or 1
-    env_cores = os.environ.get("NUMBER_OF_CPU_CORES", "").strip()
-    if env_cores.isdigit() and int(env_cores) >= 1:
-        cpus = min(cpus, int(env_cores))
-    return max(1, min(limit, cpus))
-
-
 def _probe_makefile_coverage_generated_sources(
     builds: list[tuple[str, str]], tmp_path: Path
 ) -> set[str]:
@@ -545,7 +534,7 @@ def _probe_makefile_coverage_generated_sources(
         return found
 
     generated: set[str] = set()
-    workers = _coverage_probe_workers(4)
+    workers = bounded_subprocess_workers(4)
     if workers > 1 and len(builds) > 1:
         with ThreadPoolExecutor(max_workers=min(workers, len(builds))) as pool:
             for found in pool.map(_probe_one, enumerate(builds)):

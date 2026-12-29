@@ -35,6 +35,7 @@ from typing import Any
 import pytest
 import yaml  # type: ignore[import-untyped]
 
+from subprocess_workers import bounded_subprocess_workers
 from ci_required import AXIL_CHECKER_VIOLATIONS
 from slang_frontend import expand_filelist
 
@@ -1806,18 +1807,6 @@ def _verilator_supports_fico_change_detect(verilator_path: str) -> bool:
     return probe.returncode == 0
 
 
-def _vis_workers(limit: int = 4) -> int:
-    """Return bounded worker count for independent read-only Makefile dry-runs."""
-    raw = os.environ.get("FROST_FAST_PYTHON_INNER_WORKERS", "").strip()
-    if raw.isdigit() and int(raw) >= 1:
-        return min(limit, int(raw))
-    cpus = os.cpu_count() or 1
-    env_cores = os.environ.get("NUMBER_OF_CPU_CORES", "").strip()
-    if env_cores.isdigit() and int(env_cores) >= 1:
-        cpus = min(cpus, int(env_cores))
-    return max(1, min(limit, cpus))
-
-
 def _ensure_verilator_stub_if_needed(tmp_path: Path) -> list[str]:
     """Use the ambient Verilator when it supports -fico-change-detect, else a 5.052 stub."""
     ambient = shutil.which("verilator")
@@ -2616,7 +2605,7 @@ def test_selective_visibility_makefile_and_thread_flags(
     indexed = [
         (idx, name, spec) for idx, (name, spec) in enumerate(dry_run_specs.items())
     ]
-    workers = _vis_workers(4)
+    workers = bounded_subprocess_workers(4)
     if workers > 1:
         with ThreadPoolExecutor(max_workers=workers) as pool:
             dry_runs = dict(pool.map(_run_spec, indexed))
@@ -2768,7 +2757,7 @@ def test_selective_visibility_makefile_and_thread_flags(
             timeout=30,
         )
 
-    workers = _vis_workers(4)
+    workers = bounded_subprocess_workers(4)
     if workers > 1:
         with ThreadPoolExecutor(max_workers=min(workers, len(bad_args))) as pool:
             bad_results = list(pool.map(_run_bad, enumerate(bad_args)))
@@ -2847,7 +2836,7 @@ def test_compiler_choice_changes_only_the_compiler_flags(tmp_path: Path) -> None
             ).split(),
         )
 
-    workers = _vis_workers(4)
+    workers = bounded_subprocess_workers(4)
     if workers > 1:
         with ThreadPoolExecutor(max_workers=min(workers, len(cases))) as pool:
             cmds = dict(pool.map(_run_compiler, cases))

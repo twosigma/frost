@@ -17,7 +17,6 @@
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import json
-import os
 from pathlib import Path
 import re
 import shutil
@@ -28,6 +27,7 @@ import pytest
 
 import asic.openram as openram
 import asic.orfs as orfs
+from subprocess_workers import bounded_subprocess_workers
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -211,24 +211,13 @@ def _top_parameters(directory: Path, cpu_period: str) -> dict[str, str]:
     return params
 
 
-def _parallel_workers(limit: int = 2) -> int:
-    """Return bounded worker count for concurrent read-only Yosys elaborations."""
-    raw = os.environ.get("FROST_FAST_PYTHON_INNER_WORKERS", "").strip()
-    if raw.isdigit() and int(raw) >= 1:
-        return min(limit, int(raw))
-    cpus = os.cpu_count() or 1
-    env_cores = os.environ.get("NUMBER_OF_CPU_CORES", "").strip()
-    if env_cores.isdigit() and int(env_cores) >= 1:
-        cpus = min(cpus, int(env_cores))
-    return max(1, min(limit, cpus))
-
-
 def _elaborate_platform_top(
     directory: Path,
     cpu_period: str,
     *,
-    converted_sources: list[str] | None = None,
-    defines: str | None = None,
+    yosys: str,
+    converted_sources: list[str],
+    defines: str,
 ) -> dict[str, list[Any]]:
     """Elaborate platform_top as the ASIC flow's synthesis reads it.
 
@@ -236,26 +225,6 @@ def _elaborate_platform_top(
     memories of more than 4,096 bits that the RAM wrappers keep as arrays, as
     (name, rows, width), each in name order, and the synthesis inventory rows.
     """
-    from test_run_yosys import YosysRunner
-
-    yosys = shutil.which("yosys")
-    if yosys is None or shutil.which("sv2v") is None:
-        pytest.skip("yosys or sv2v is missing")
-    if converted_sources is None or defines is None:
-        runner = YosysRunner(memory_images=False)
-        sources = runner.parse_filelist(runner.filelist)
-        # The flow's defines, source list and top parameters (asic/config.mk;
-        # asic/orfs.py prepare): sv2v for the NIC, MAC and BF16 pair, then Yosys.
-        defines = "-DSYNTHESIS -DFROST_SRAM_MACROS" + "".join(
-            f" -I{include}" for include in sorted(runner.include_dirs)
-        )
-        converted = runner.convert_sv2v_sources(sources, directory, "-DSYNTHESIS", 300)
-        converted += [
-            str(ROOT / "asic/sram/frost_sram_1w1r.sv"),
-            str(ROOT / "asic/sram/frost_sram_2rw.sv"),
-        ]
-    else:
-        converted = list(converted_sources)
     params = _top_parameters(directory, cpu_period)
     netlist = directory / "platform_top.json"
     # The one-row approximation must not collapse the eight word banks of
@@ -277,7 +246,9 @@ def _elaborate_platform_top(
     ]
     # -defer: a module is elaborated with its instances' parameters, never
     # with its defaults, as the flow reads it.
-    commands += [f"read_verilog -sv -defer {defines} {source}" for source in converted]
+    commands += [
+        f"read_verilog -sv -defer {defines} {source}" for source in converted_sources
+    ]
     commands += [
         f"chparam -set {name} {value} platform_top" for name, value in params.items()
     ]
@@ -360,7 +331,8 @@ def _platform_top_rams_cache(
     """Run sv2v once and elaborate the selected clock configurations concurrently."""
     from test_run_yosys import YosysRunner
 
-    if shutil.which("yosys") is None or shutil.which("sv2v") is None:
+    yosys = shutil.which("yosys")
+    if yosys is None or shutil.which("sv2v") is None:
         pytest.skip("yosys or sv2v is missing")
     needed: list[str] = []
     for item in request.session.items:
@@ -386,7 +358,7 @@ def _platform_top_rams_cache(
         period: tmp_path_factory.mktemp(f"platform_top_{idx}")
         for idx, period in enumerate(needed)
     }
-    workers = _parallel_workers(len(needed))
+    workers = bounded_subprocess_workers(len(needed))
     if workers > 1 and len(needed) > 1:
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futs = {
@@ -394,6 +366,7 @@ def _platform_top_rams_cache(
                     _elaborate_platform_top,
                     work_dirs[period],
                     period,
+                    yosys=yosys,
                     converted_sources=converted,
                     defines=defines,
                 )
@@ -404,6 +377,7 @@ def _platform_top_rams_cache(
         period: _elaborate_platform_top(
             work_dirs[period],
             period,
+            yosys=yosys,
             converted_sources=converted,
             defines=defines,
         )

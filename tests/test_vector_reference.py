@@ -31,7 +31,6 @@ execution suites and the reserved-memory suite run at their build widths.
 
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-import os
 from pathlib import Path
 import re
 import shutil
@@ -39,6 +38,7 @@ import subprocess
 
 import pytest
 
+from subprocess_workers import bounded_subprocess_workers
 from vector_string_shards import STRING_SHARDS
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -71,18 +71,6 @@ pytestmark = pytest.mark.skipif(
     shutil.which("spike") is None or shutil.which("riscv64-linux-gcc") is None,
     reason="needs spike and riscv64-linux-gcc (the frost image)",
 )
-
-
-def _parallel_workers(limit: int = 4) -> int:
-    """Return bounded worker count for independent read-only build/Spike runs."""
-    raw = os.environ.get("FROST_FAST_PYTHON_INNER_WORKERS", "").strip()
-    if raw.isdigit() and int(raw) >= 1:
-        return min(limit, int(raw))
-    cpus = os.cpu_count() or 1
-    env_cores = os.environ.get("NUMBER_OF_CPU_CORES", "").strip()
-    if env_cores.isdigit() and int(env_cores) >= 1:
-        cpus = min(cpus, int(env_cores))
-    return max(1, min(limit, cpus))
 
 
 def build_program(
@@ -187,7 +175,7 @@ def _spike_program_results(
         return {}
     root = tmp_path_factory.mktemp("spike_programs")
     unique_builds = list(dict.fromkeys((prog, bv) for prog, bv, _ in selected))
-    workers = _parallel_workers(4)
+    workers = bounded_subprocess_workers(4)
     built: dict[tuple[str, int], tuple[Path, str] | BaseException] = {}
 
     def _do_build(
@@ -281,7 +269,7 @@ def test_string_shards_preserve_every_case(tmp_path: Path) -> None:
         ("complete", "-DVT_QUICK"),
         *((part.name, part.cflags) for part in STRING_SHARDS),
     ]
-    workers = _parallel_workers(4)
+    workers = bounded_subprocess_workers(4)
     if workers > 1:
         with ThreadPoolExecutor(max_workers=workers) as pool:
             outcomes = list(pool.map(lambda item: cases(item[0], item[1]), jobs))
@@ -608,7 +596,7 @@ def _sail_reserved_forms_results(
     if not selected:
         return {}
     root = tmp_path_factory.mktemp("sail_reserved")
-    workers = _parallel_workers(len(selected))
+    workers = bounded_subprocess_workers(len(selected))
 
     def _run_one(vlen: int) -> tuple[int, tuple[int, str, str] | BaseException]:
         try:

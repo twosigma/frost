@@ -15,12 +15,13 @@
 """Prove fetch selection factoring preserves all state and outputs."""
 
 from concurrent.futures import ThreadPoolExecutor
-import os
 from pathlib import Path
 import shutil
 import subprocess
 
 import pytest
+
+from subprocess_workers import bounded_subprocess_workers
 
 ROOT = Path(__file__).resolve().parents[1]
 FAST_PYTHON_CPU_SLOTS = 4
@@ -125,18 +126,6 @@ _EQUIV_BY_ID: dict[str, tuple[int, int, int, str | None]] = dict(
 )
 
 
-def _equiv_workers(limit: int = 4) -> int:
-    """Return bounded worker count for independent read-only Yosys equiv proofs."""
-    raw = os.environ.get("FROST_FAST_PYTHON_INNER_WORKERS", "").strip()
-    if raw.isdigit() and int(raw) >= 1:
-        return min(limit, int(raw))
-    cpus = os.cpu_count() or 1
-    env_cores = os.environ.get("NUMBER_OF_CPU_CORES", "").strip()
-    if env_cores.isdigit() and int(env_cores) >= 1:
-        cpus = min(cpus, int(env_cores))
-    return max(1, min(limit, cpus))
-
-
 def _run_pc_selection_equiv(
     yosys: str,
     work_dir: Path,
@@ -216,7 +205,7 @@ def _pc_selection_equiv_results(
         ROOT / "hw/rtl/cpu_and_mem/cpu/if_stage/fetch_pc_decoupled.sv"
     ).read_text()
     root = tmp_path_factory.mktemp("pc_selection_equiv")
-    workers = _equiv_workers(len(selected))
+    workers = bounded_subprocess_workers(len(selected))
     if workers > 1 and len(selected) > 1:
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futs = [

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from collections import Counter
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -29,6 +30,39 @@ import ci_fast_python
 from ci_matrix import workflow, workflow_jobs
 import ci_sim_plan
 from ci_verilator import job_matrix
+from subprocess_workers import INNER_WORKERS_ENV, bounded_subprocess_workers
+
+
+@pytest.mark.parametrize(
+    ("slots", "cap", "cpus", "limit", "expected"),
+    [
+        (" 3 ", "1", 1, 4, 3),
+        ("8", "16", 16, 2, 2),
+        (None, "6", 2, 4, 2),
+        ("0", " 2 ", 8, 4, 2),
+        ("bad", None, 8, 4, 4),
+        (None, "0", None, 3, 1),
+    ],
+)
+def test_subprocess_worker_limits(
+    monkeypatch: pytest.MonkeyPatch,
+    slots: str | None,
+    cap: str | None,
+    cpus: int | None,
+    limit: int,
+    expected: int,
+) -> None:
+    """Use the runner's allocation first, otherwise cap the host CPU count."""
+    for name, value in (
+        (INNER_WORKERS_ENV, slots),
+        ("NUMBER_OF_CPU_CORES", cap),
+    ):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    monkeypatch.setattr(os, "cpu_count", lambda: cpus)
+    assert bounded_subprocess_workers(limit) == expected
 
 
 def test_extract_and_split_pytest_args() -> None:
