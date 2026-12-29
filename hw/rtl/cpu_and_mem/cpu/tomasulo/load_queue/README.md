@@ -160,9 +160,9 @@ vector. Both forms retain entry-zero fallback when the vector is empty.
 ROB-head-relative age (`lq_entry_age_q[i] = lq_rob_tag[i] - i_rob_head_tag`,
 with physical index as tie-break) and finds, in parallel: the oldest entry
 holding a result, which moves into `cdb_stage`; the oldest entry ready for
-memory (address known or arriving, not issued, not staged, not fenced by an
-older AMO, read fence or overlapping vector memory instruction); and the ROB-head load
-if it is ready for memory and not held, which wins. A device load may be staged
+memory (address known or arriving, not issued, not staged, and clear of the
+older AMO, [fence and acquire](#read-fences), and vector range holds); and the
+ROB-head load if it is ready for memory and not held, which wins. A device load may be staged
 before it reaches the ROB head, but device loads, LRs and AMOs neither probe
 the SQ nor leave the LQ until they are at the head.
 
@@ -252,14 +252,12 @@ the live trap setting to that captured result. Candidate presence is
 independent of age ordering and the selected payload.
 The coherent L0 computes lookup permission from validity, memory type and
 invalidation independently of the tag comparison. A hit requires both.
-Each entry's data-valid update prepares local completion outcomes for the
-response-bypass and L0-hit decisions, and separate response eligibility for
-both bypass choices. Response acceptance joins the selected local outcome;
-an accepted response is never a dropped response. The two allocation valids
-then clear the selected free entries. Small preparation logic and explicit
-final LUT selectors preserve these decisions in the primitive build. Portable
-logic implements the same functions. The result-RAM write enables and these
-decisions use the same cycle's lookup and completion signals.
+Each entry's data-valid update selects its local result and qualifies the
+memory reply in parallel. The final selector combines the two results and
+clears data-valid if either allocation port takes the entry. The primitive
+build uses a LUT for this selector; portable logic implements the same
+function. The result-RAM write enables use the same cycle's lookup and
+completion signals.
 
 ### Age-ordered replacement and ROB-head priority
 
@@ -932,7 +930,7 @@ by every older live entry. NC/IO aliases may carry a different PPN from the
 cached backing address. The address update captures `is_mmio` before the
 registered overlap becomes usable, so the unknown-address hold covers that
 transition. Younger vector entries never cause the hold. The hold joins
-the AMO and read fence holds in one registered per-entry block,
+the older-AMO hold and the fence/acquire hold in one registered per-entry block,
 `issue_block_q`, which the issue selector reads in place of the AMO block
 (including for the ROB-head entry, since a retired vector store can still be
 writing) and which releases a staged entry like the AMO fence does. With the
