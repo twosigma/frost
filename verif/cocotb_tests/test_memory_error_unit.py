@@ -234,17 +234,145 @@ async def test_status_and_interrupt(dut: Any) -> None:
 
 @cocotb.test()
 async def test_counters_saturate(dut: Any) -> None:
-    """Counters stop at 2^32 - 1."""
+    """Every error and poll counter stops at 2^32 - 1 without wrapping."""
     await _start(dut)
     await FallingEdge(dut.i_clk)
     dut.ce_count_q.value = 0xFFFF_FF00
-    dut.axi_rd_errs_q.value = 0xFFFF_FFFF
+    dut.ue_count_q.value = 0xFFFF_FFFE
+    dut.axi_rd_errs_q.value = 0xFFFF_FFFE
+    dut.axi_wr_errs_q.value = 0xFFFF_FFFE
+    dut.ecc_polls_q.value = 0xFFFF_FFFE
     await _pulse(dut, i_ce_valid=1, i_ce_count=0xFF)
     assert await _read32(dut, CE_COUNT) == 0xFFFF_FFFF
     await _pulse(dut, i_ce_valid=1, i_ce_count=1)
     assert await _read32(dut, CE_COUNT) == 0xFFFF_FFFF
-    await _pulse(dut, i_rd_err_valid=1, i_rd_err_resp=2)
-    assert await _read32(dut, AXI_RD_ERRS) == 0xFFFF_FFFF
+    for reg, pulse_kwargs in (
+        (UE_COUNT, {"i_ue_valid": 1}),
+        (AXI_RD_ERRS, {"i_rd_err_valid": 1, "i_rd_err_resp": 2}),
+        (AXI_WR_ERRS, {"i_wr_err_valid": 1, "i_wr_err_resp": 3}),
+        (ECC_POLLS, {"i_ecc_poll": 1}),
+    ):
+        await _pulse(dut, **pulse_kwargs)
+        assert await _read32(dut, reg) == 0xFFFF_FFFF
+        await _pulse(dut, **pulse_kwargs)
+        assert await _read32(dut, reg) == 0xFFFF_FFFF
+
+
+@cocotb.test()
+async def test_all_status_w1c_races_and_ce_addr_hold(dut: Any) -> None:
+    """Every STATUS bit's report wins a same-cycle W1C; CE_ADDR holds when invalid."""
+    await _start(dut)
+    await _write(dut, IRQ_EN, ST_ALL)
+    cases: tuple[tuple[int, dict[str, int]], ...] = (
+        (ST_CE, {"i_ce_valid": 1, "i_ce_count": 1}),
+        (ST_UE, {"i_ue_valid": 1}),
+        (ST_AXI_RD, {"i_rd_err_valid": 1, "i_rd_err_resp": 2, "i_rd_err_id": 1}),
+        (ST_AXI_WR, {"i_wr_err_valid": 1, "i_wr_err_resp": 3, "i_wr_err_id": 2}),
+        (ST_CE_ADDR, {"i_ce_addr_valid": 1, "i_ce_addr": 0x8000_0100}),
+        (ST_UE_ADDR, {"i_ue_addr_valid": 1, "i_ue_addr": 0x8000_0200}),
+    )
+    for expected_bit, pulse_kwargs in cases:
+        await _pulse(
+            dut,
+            i_ce_valid=1,
+            i_ce_count=1,
+            i_ce_addr_valid=1,
+            i_ce_addr=0x8000_0040,
+            i_ue_valid=1,
+            i_ue_addr_valid=1,
+            i_ue_addr=0x8000_0080,
+            i_rd_err_valid=1,
+            i_rd_err_resp=2,
+            i_wr_err_valid=1,
+            i_wr_err_resp=3,
+        )
+        assert await _read32(dut, STATUS) == ST_ALL
+        await FallingEdge(dut.i_clk)
+        dut.i_wr_en.value = 1
+        dut.i_wr_offset.value = STATUS
+        dut.i_wr_data.value = ST_ALL
+        for name, value in pulse_kwargs.items():
+            getattr(dut, name).value = value
+        await FallingEdge(dut.i_clk)
+        dut.i_wr_en.value = 0
+        for name in pulse_kwargs:
+            if name in PULSE_INPUTS:
+                getattr(dut, name).value = 0
+        assert await _read32(dut, STATUS) == expected_bit, (
+            f"W1C beat report for status bit 0x{expected_bit:x}"
+        )
+        assert int(dut.o_irq.value)
+
+    # A CE count without a valid address leaves CE_ADDR and ST_CE_ADDR alone.
+    await _write(dut, STATUS, ST_ALL)
+    await _pulse(dut, i_ce_addr_valid=1, i_ce_addr=0x8000_0100)
+    await _write(dut, STATUS, ST_ALL)
+    await _pulse(dut, i_ce_valid=1, i_ce_count=2, i_ce_addr=0x8000_99C0)
+    assert await _read32(dut, STATUS) == ST_CE
+    assert await _read64(dut, CE_ADDR) == 0x8000_0100
+
+
+@cocotb.test()
+async def test_mid_operation_reset_clears_all_registers(dut: Any) -> None:
+    """Synchronous reset clears every live register even with simultaneous reports."""
+    await _start(dut)
+    await FallingEdge(dut.i_clk)
+    dut.i_ecc_present.value = 1
+    await _write(dut, IRQ_EN, ST_ALL)
+    await _pulse(
+        dut,
+        i_ecc_poll=1,
+        i_ce_valid=1,
+        i_ce_count=9,
+        i_ce_addr_valid=1,
+        i_ce_addr=0x8001_0040,
+        i_ue_valid=1,
+        i_ue_addr_valid=1,
+        i_ue_addr=0x8002_0080,
+        i_rd_err_valid=1,
+        i_rd_err_resp=2,
+        i_rd_err_id=0x11,
+        i_wr_err_valid=1,
+        i_wr_err_resp=3,
+        i_wr_err_id=0x07,
+    )
+    assert await _read32(dut, STATUS) == ST_ALL
+    assert await _read32(dut, ECC_POLLS) == 1
+    assert int(dut.o_irq.value) == 1
+
+    # Assert reset while every report input and an IRQ_EN write are active.
+    await FallingEdge(dut.i_clk)
+    dut.i_rst.value = 1
+    dut.i_wr_en.value = 1
+    dut.i_wr_offset.value = IRQ_EN
+    dut.i_wr_data.value = ST_ALL
+    for name in PULSE_INPUTS:
+        getattr(dut, name).value = 1
+    dut.i_ce_count.value = 5
+    dut.i_ce_addr.value = 0x8003_0040
+    dut.i_ue_addr.value = 0x8004_0080
+    dut.i_rd_err_resp.value = 2
+    dut.i_rd_err_id.value = 0x15
+    dut.i_wr_err_resp.value = 3
+    dut.i_wr_err_id.value = 0x09
+    await FallingEdge(dut.i_clk)
+    dut.i_rst.value = 0
+    dut.i_wr_en.value = 0
+    for name in PULSE_INPUTS:
+        getattr(dut, name).value = 0
+
+    for offset in range(0, 0x40, 4):
+        value = await _read32(dut, offset)
+        expected = (VERSION << 8) | 1 if offset == CAPS else 0
+        assert value == expected, f"offset 0x{offset:02x} kept 0x{value:x} after reset"
+    assert int(dut.o_irq.value) == 0
+
+    # Reports resume cleanly from zero after reset release.
+    await _pulse(dut, i_ecc_poll=1, i_ce_valid=1, i_ce_count=1, i_ue_valid=1)
+    assert await _read32(dut, CE_COUNT) == 1
+    assert await _read32(dut, UE_COUNT) == 1
+    assert await _read32(dut, ECC_POLLS) == 1
+    assert await _read32(dut, STATUS) == ST_CE | ST_UE
 
 
 @cocotb.test()
