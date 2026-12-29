@@ -3163,7 +3163,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=(
                 f"VLEN {vlen}: The matrix test checks the available integer and BF16 "
                 "products, register groups, tails, illegal instructions, BF16 rounding "
-                "and flag ordering, and timer interrupts"
+                "and flag ordering, m2 traps with full register readback and timer interrupts"
             ),
             verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
             extra_env=(
