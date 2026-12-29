@@ -16,8 +16,9 @@
 
 Machine trap entry writes mepc and mcause, copies mstatus.MIE into MPIE,
 clears MIE, and jumps to mtvec. MRET restores MIE from MPIE, sets MPIE,
-and returns to mepc. The IMSIC tests check external versus timer priority
-at both privilege levels, including delegated interrupts in S-mode.
+and returns to mepc. FP cases check paired flag accrual around an illegal
+instruction. The IMSIC tests check external versus timer priority at both
+privilege levels, including delegated interrupts in S-mode.
 The Sstc tests race a timer compare write against HPM counter overflow.
 
 Usage: ``./scripts/frost.py cocotb directed_traps``.
@@ -220,6 +221,91 @@ class _ProgramTrace:
         self.entry = (self.next_pc, cause, tval)
         assert record == self.entry, f"trap {record}, expected {self.entry}"
         self.redirect(handler)
+
+
+@cocotb.test()
+async def test_paired_fp_flags_before_illegal_instruction(dut: Any) -> None:
+    """Accrue both slots' flags, exclude a fault and restart after clearing."""
+    from encoders.instruction_encode import (
+        CSRAddress,
+        enc_fadd_s,
+        enc_fdiv_s,
+        enc_flt_s,
+        enc_fmul_s,
+        enc_fmv_w_x,
+    )
+    from encoders.op_tables import CSRS, R_ALU
+
+    config = TestConfig()
+    interface = DUTInterface(dut)
+    trace = _ProgramTrace(interface)
+    Clock(interface.clock, config.clock_period_ns, unit="ns").start()
+    await trace.reset(config.reset_cycles)
+
+    trace.marker(1, _MTVEC >> 8)
+    trace.emit(I_ALU["slli"][0](1, 1, 8), 1, _MTVEC)
+    trace.emit(CSRS["csrrw"](0, CSRAddress.MTVEC, 1))
+    # +0, 1, signaling NaN, 3, least subnormal and greatest finite.
+    inputs = (0, 0x3F800000, 0x7F800001, 0x40400000, 1, 0x7F7FFFFF)
+    box = 0xFFFFFFFF00000000
+    for reg, bits in enumerate(inputs):
+        interface.write_register(reg + 8, bits)
+        trace.emit(enc_fmv_w_x(reg, reg + 8), reg, box | bits, fp=True)
+
+    # Keep the results together in the ROB behind a long integer divide.
+    # Use different divisors to avoid memo hits. One NOP retires beside DIVU.
+    dividend = (1 << 63) - 1
+    interface.write_register(24, dividend)
+
+    def hold_head(rs2: int, divisor: int) -> None:
+        interface.write_register(rs2, divisor)
+        trace.emit(CSRS["csrrwi"](0, _FFLAGS, 0))
+        trace.pad(4)
+        trace.emit(R_ALU["divu"][0](15, 24, rs2), 15, dividend // divisor)
+        trace.pad(1)
+
+    read = CSRS["csrrs"]
+    hold_head(25, 3)
+    dz = trace.emit(enc_fdiv_s(6, 1, 0, rm=0), 6, box | 0x7F800000, fp=True)
+    # FLTQ.S on a signaling NaN raises NV even with rd=x0.
+    nv = trace.emit(enc_flt_s(0, 2, 1) | (4 << 12))
+    trace.emit(read(16, _FFLAGS, 0), 16, 0x18)
+
+    hold_head(26, 5)
+    tiny = trace.emit(enc_fdiv_s(6, 4, 3, rm=0), 6, box, fp=True)
+    large = trace.emit(enc_fmul_s(7, 5, 3, rm=0), 7, box | 0x7F800000, fp=True)
+    trace.emit(read(17, _FFLAGS, 0), 17, 0x07)  # UF, OF and shared NX
+
+    hold_head(27, 7)
+    survivor = trace.emit(enc_fdiv_s(6, 1, 0, rm=0), 6, box | 0x7F800000, fp=True)
+    # FROST traps on the reserved rounding mode. Neither this instruction
+    # nor its speculative legal neighbor may raise NV in the handler.
+    bad = enc_fadd_s(7, 2, 1, rm=5)
+    fault_pc = trace.emit(bad)
+    trace.emit(enc_fadd_s(7, 2, 1, rm=0))
+    trace.pc = _MTVEC
+    trace.emit(read(18, _FFLAGS, 0), 18, 0x08)
+    trace.emit(CSRS["csrrwi"](19, _FFLAGS, 0), 19, 0x08)
+    trace.emit(enc_fdiv_s(6, 1, 3, rm=0), 6, box | 0x3EAAAAAB, fp=True)
+    trace.emit(read(20, _FFLAGS, 0), 20, 0x01)
+    trace.pad(6)
+    end = trace.pc
+    groups = []
+    for _ in range(1100):
+        await trace.step()
+        retired = [int(p.pc.value) for p in trace.ports if p.valid.value]
+        if any(pc in (dz, nv, tiny, large, survivor) for pc in retired):
+            groups.append(retired)
+        if trace.taken:
+            assert trace.traps == 1 and trace.next_pc == fault_pc
+            assert fault_pc in trace.accepted
+            trace.check_trap(2, bad, _MTVEC)
+        if trace.traps and trace.next_pc >= end:
+            break
+    else:
+        raise AssertionError(f"FP retirement stopped at {trace.next_pc:#x}")
+    assert not trace.pending and trace.traps == 1
+    assert groups == [[dz, nv], [tiny, large], [survivor]], groups
 
 
 @dataclass(frozen=True)

@@ -1210,8 +1210,12 @@ copies follow the poll.
 
 [`directed_traps`](../verif/cocotb_tests/test_directed_traps.py) checks
 ECALL, EBREAK and illegal instructions against an addressed program in
-`cpu_tb`. Each handler reads the saved PC, cause and trap value, advances
-`mepc` by four and returns to a unique marker. The timer sweeps sample
+`cpu_tb`. In the return tests each handler reads the saved PC, cause and
+trap value, advances `mepc` by four and returns to a unique marker.
+A separate FP program checks all five accrued flags across two pairs of
+retirements, including a comparison targeting x0. Its handler checks that
+only the older divide raised flags, clears them and checks a new inexact
+result. The timer sweeps sample
 both retirement ports on every clock. They repeat the ALU and load streams
 with a serializing `mscratch` read to force stalled fetches and require MTIP
 injection during backpressure. The next
