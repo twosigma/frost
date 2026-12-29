@@ -412,7 +412,7 @@ strcpy_rvv:
     andi    a2, a2, 63
     bnez    a4, .Lcopy_unaligned_tail
     copy_word_tail a1, a3
-    bnez    a2, .Lcopy_remainder
+    bnez    a2, memcpy_rvv_remainder
     ret
     .endm
 
@@ -430,7 +430,7 @@ memcpy_rvv:
     // Four whole blocks leave two vector blocks and two scalar blocks.
     srli    a5, a2, 6
     addi    a5, a5, -4
-    bnez    a5, .Lcopy_bulk
+    bnez    a5, memcpy_rvv_bulk
     copy_with_fixed_prefix
 #ifdef VSTR_STABLE_LAYOUT
     // Preserve the byte-loop and short-copy entry offsets.
@@ -500,7 +500,8 @@ memcpy_m8_rvv:
     j       memcpy_rvv
     .size   memcpy_m8_rvv, . - memcpy_m8_rvv
 
-.Lcopy_bulk:
+    .type   memcpy_rvv_bulk, @function
+memcpy_rvv_bulk:
     or      a4, a0, a1
     andi    a4, a4, 7
     bnez    a4, .Lcopy_vec
@@ -517,9 +518,12 @@ memcpy_m8_rvv:
     add     a3, a3, a4
     bnez    a5, .Lcopy_vbulk
     copy_word_tail a1, a3
-    bnez    a2, .Lcopy_remainder
+    bnez    a2, memcpy_rvv_remainder
     ret
-.Lcopy_remainder:
+    .size   memcpy_rvv_bulk, . - memcpy_rvv_bulk
+
+    .type   memcpy_rvv_remainder, @function
+memcpy_rvv_remainder:
     addi    a1, a1, 128
     addi    a3, a3, 128
     li      a4, 8
@@ -532,6 +536,7 @@ memcpy_m8_rvv:
     addi    a2, a2, -1
     bnez    a2, 1b
     ret
+    .size   memcpy_rvv_remainder, . - memcpy_rvv_remainder
 #ifdef VSTR_STABLE_LAYOUT
     // Keep the following benchmark callbacks at their fixed addresses.
     .org    memcpy_m8_rvv + 264

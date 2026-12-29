@@ -20,7 +20,8 @@ pointers. After the aligned word tail, a remainder of one to seven bytes
 uses scalar byte copies. Longer remainders use the short word-copy loop
 (with any trailing 1 to 7 bytes handled by the byte-vector loop). The
 byte-vector loop handles other lengths and unaligned ranges that cannot use
-the fixed prefix.
+the fixed prefix. The assembly labels the shared bulk and remainder paths
+with local ELF function symbols for profiling and disassembly.
 
 The length and search routines first align their input with byte reads, then
 probe eleven naturally aligned 64-bit words. Zbb byte masks locate the first
