@@ -6369,7 +6369,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Head vector translation, walk-fault cause and latency, commit shield, "
             "partial faults, cached FF/stride-8 sectors, masked stride-8 DDR to IO transitions, "
-            "index register reuse across mask gaps, mid-run interrupts, segment device prechecks "
+            "index register reuse across mask gaps, index reload with retained translations, "
+            "indexed faults without the cached tier, mid-run interrupts, segment device prechecks "
             "and replay, uncached runs (all forms, "
             "mask and whole-register restarts, "
             "registered grant, Svpbmt NC/IO, faults and IRQ vstart), translation reuse "
@@ -6385,7 +6386,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Head vector translation, walk-fault cause and latency, commit shield, "
             "partial faults, cached FF/stride-8 sectors, masked stride-8 DDR to IO transitions, "
-            "index register reuse across mask gaps, mid-run interrupts, segment device prechecks "
+            "index register reuse across mask gaps, index reload with retained translations, "
+            "indexed faults without the cached tier, mid-run interrupts, segment device prechecks "
             "and replay, uncached runs (all forms, "
             "mask and whole-register restarts, "
             "registered grant, Svpbmt NC/IO, faults and IRQ vstart), translation reuse "
@@ -6401,7 +6403,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Head vector translation, walk-fault cause and latency, commit shield, "
             "partial faults, cached FF/stride-8 sectors, masked stride-8 DDR to IO transitions, "
-            "index register reuse across mask gaps, mid-run interrupts, segment device prechecks "
+            "index register reuse across mask gaps, index reload with retained translations, "
+            "indexed faults without the cached tier, mid-run interrupts, segment device prechecks "
             "and replay, uncached runs (all forms, "
             "mask and whole-register restarts, "
             "registered grant, Svpbmt NC/IO, faults and IRQ vstart), translation reuse "

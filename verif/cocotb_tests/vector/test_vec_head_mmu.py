@@ -1386,14 +1386,15 @@ def _uncached_fields(
     pm_mode: int,
     page_map: dict[int, dict[str, int]] | None,
     vlenb: int,
+    cached_tier: bool,
 ) -> list[tuple[int, int]]:
     """Return (physical address, PBMT bit) of each uncached field, in beat order.
 
     Elements run in order, and the fields of a segment in field order. Each
     field's virtual address picks its leaf. The leaf's level gives the frame and
     its PBMT field gives the bit; Bare addresses have no type. A field with no
-    type in cached DDR goes to the VMU instead. Faults are not modeled: no beat
-    follows a faulting field, so a case's beats are a prefix of the list.
+    type in DDR goes to the VMU only with the cached tier enabled. The
+    beats through the first fault are a prefix of the list.
     """
     mop = (insn >> 26) & 3
     umop = (insn >> 20) & 0x1F
@@ -1423,7 +1424,7 @@ def _uncached_fields(
                 pa = (_frame({"ppn": 0} | leaf, vpn) << 12) | (va & 0xFFF)
                 pbmt = int(leaf.get("pbmt", 0) != 0)
             # Only the configured DDR window is cacheable.
-            if pbmt or not 0x8000_0000 <= pa < DDR_LIMIT:
+            if not cached_tier or pbmt or not 0x8000_0000 <= pa < DDR_LIMIT:
                 fields.append((pa, pbmt))
     return fields
 
@@ -1533,6 +1534,7 @@ async def _uncached_case(
     vrf_writes: list[dict[str, int]] = []
     events: list[str] = []
     grant_stalls = 0
+    vrf_reads: list[int] = []
     vrf_pending = 0
     shield_prev = False
     bus_hold_prev = False
@@ -1560,6 +1562,7 @@ async def _uncached_case(
         pm_mode=pm_mode,
         page_map=page_map,
         vlenb=vlen // 8,
+        cached_tier=vector_option(dut, "CACHED_TIER_EN"),
     )
     walk_resp_at: tuple[int, int] | None = None
     vmu_done_at: int | None = None
@@ -1620,6 +1623,7 @@ async def _uncached_case(
         put(dut, rf_read_data=regs.get(int(dut.o_rf_read_addr.value), 0))
         if int(dut.o_vrf_read_en.value):
             vrf_pending = int(dut.o_vrf_read_addr.value)
+            vrf_reads.append(vrf_pending)
         if walk_resp_at is not None and cycle == walk_resp_at[0]:
             vpn = walk_resp_at[1]
             info = (page_map or {}).get(
@@ -1825,6 +1829,7 @@ async def _uncached_case(
         "vmt_segs": vmt_segs,
         "walks": walks,
         "completion": completion,
+        "vrf_reads": vrf_reads,
         "vrf_writes": vrf_writes,
         "events": events,
         "grant_stalls": grant_stalls,
@@ -4650,6 +4655,111 @@ async def test_retained_translation(dut: Any) -> None:
         assert span["walks"] == ([0x400, 0x401] if reset else [])
         assert span["desc_ppn1"] == [0x83401]
     put(dut, head_is_vmem=0, older_vec_store_busy=0)
+
+
+@cocotb.test()
+async def test_indexed_segments_after_index_reload(dut: Any) -> None:
+    """Reload indices across retirement or report the first unavailable page."""
+    cached = vector_option(dut, "CACHED_TIER_EN")
+    per = len(dut.i_vrf_read_data) // 32
+    vl = 4 * per
+    first = 3 * per
+    active = (first, first + 2, vl - 1)
+    mask = sum(1 << i for i in active)
+    indexed = (3 << 26) | (16 << 20) | (10 << 15) | (6 << 12)
+    for pbmt in (0, 2):
+        pages = {
+            0x400: {"ppn": 0x83000},
+            0x401: {"ppn": 0x18, "pbmt": pbmt},
+            0x402: {"ppn": 0x83200},
+        }
+        if not cached:
+            # BRAM answers the first access. The port rejects absent DDR.
+            pages[0x400] = {"ppn": 0x19, "pbmt": pbmt}
+        # vloxei32.v v16, (a0), v16, v0.t at e32,m4. Only v19 is active.
+        indices = [0] * vl
+        for i, offset in zip(active, (0x80, 0x2080, 0x84), strict=True):
+            indices[i] = offset
+        load = await _uncached_case(
+            dut,
+            insn=indexed | (16 << 7) | 0x07,
+            base=0x400000,
+            vl=vl,
+            vlmul=2,
+            mask=mask,
+            eew_log2=2,
+            indices=indices,
+            ieew_log2=2,
+            translate=1,
+            page_map=pages,
+            store=0,
+            read_fn=lambda addr, _: addr,
+            bus_err_beat=None if cached else 1,
+        )
+        assert load["vrf_reads"] == [0, 19]
+        assert load["walks"] == [0x400, 0x402]
+        if not cached:
+            assert load["exc"] == (5, 0x402080, 1, first + 2)
+            assert not load["cached_descs"] and not any(_reuse_entries(dut))
+            assert [(b["addr"], b["pbmt"]) for b in load["unc_beats"]] == [
+                (0x19080, int(pbmt != 0)),
+                (0x83200080, 0),
+            ]
+            (wr,) = load["vrf_writes"]
+            assert (wr["addr"], wr["be"], wr["data"] & 0xFFFFFFFF) == (19, 15, 0x19080)
+            continue
+        assert load["freed"] and load["exc"] is None
+        assert [d["off"] for d in load["cached_descs"]] == [0x80, 0x80, 0x84]
+
+        # Model the cached load result, then vsoxseg2ei32.v v8, (a0), v16, v0.t.
+        # Cross into the uncached page and back with opposite field numbers.
+        for i, offset in zip(active, (0xFFC, 0x1FFC, 0x1008), strict=True):
+            indices[i] = offset
+        store = await _uncached_case(
+            dut,
+            insn=(1 << 29) | indexed | (8 << 7) | 0x27,
+            base=0x400000,
+            vl=vl,
+            vlmul=2,
+            mask=mask,
+            eew_log2=2,
+            indices=indices,
+            ieew_log2=2,
+            translate=1,
+            page_map=pages,
+            store=1,
+            store_vregs={
+                r: sum((r * 256 + i) << (32 * i) for i in range(per)) for r in (11, 15)
+            },
+            reset_head=False,
+            port_ready_mod=7,
+        )
+        assert store["freed"] and store["exc"] is None and not store["dirty"]
+        assert [r for r in store["vrf_reads"] if r >= 16] == [19]
+        assert store["walks"] == [0x401] * 3
+        assert store["grant_stalls"] > 0
+        assert [e for e in store["events"] if e in ("desc", "unc")] == [
+            "desc",
+            "unc",
+            "unc",
+            "desc",
+            "unc",
+            "unc",
+        ]
+        assert [
+            (d["first"], d["vd"], d["ppn0"], d["off"]) for d in store["cached_descs"]
+        ] == [(first, 8, 0x83000, 0xFFC), (first + 2, 12, 0x83200, 0)]
+        assert [
+            (b["addr"], b["wstrb"], b["wdata"], b["pbmt"]) for b in store["unc_beats"]
+        ] == [
+            (addr, strobe, (r * 256 + lane) * 0x100000001, int(pbmt != 0))
+            for addr, strobe, r, lane in (
+                (0x18000, 0x0F, 15, 0),
+                (0x18FFC, 0xF0, 11, 2),
+                (0x18008, 0x0F, 11, per - 1),
+                (0x1800C, 0xF0, 15, per - 1),
+            )
+        ]
 
 
 @cocotb.test()
