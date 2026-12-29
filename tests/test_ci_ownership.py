@@ -734,7 +734,13 @@ def test_cache_sequence_owners(toggle: bool) -> None:
         "test_dma_line_hold",
     )
     suites = {
-        "l0_cached_store_vector": ("Unit Tests H", ("cached_store_vector_order",)),
+        "l0_cached_store_vector": (
+            "Unit Tests H",
+            (
+                "cached_store_vector_order",
+                "scalar_atomics_under_posted_vector_traffic",
+            ),
+        ),
         "l0_cached_store_aliases": (
             "Unit Tests I",
             (

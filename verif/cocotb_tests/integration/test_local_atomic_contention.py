@@ -50,7 +50,7 @@ from cocotb_tests.integration.test_cpu_top import (
     store,
     trap_program,
 )
-from encoders.instruction_encode import enc_fence, enc_i_jalr, enc_lui
+from encoders.instruction_encode import enc_b, enc_fence, enc_i_jalr, enc_lui
 
 
 # The older load and the LR occupy different L1D and home sets.
@@ -1249,3 +1249,171 @@ async def local_sc_slot_contention_completes_invalidating_probe(dut: Any) -> Non
                 dma_response_cycle,
             )
             assert (await s.dma(address) & ((1 << 64) - 1)) == 0xA563
+
+
+@cocotb.test()
+async def lr_sc_width_mismatch_replacement_and_control_flow(dut: Any) -> None:
+    """Check LR/SC width, replacement, branches, ECALL and a conflicting load."""
+    divu_t0 = (0x01 << 25) | (29 << 20) | (28 << 15) | (5 << 12) | (30 << 7) | 0x33
+    ecall = 0x00000073
+    mret = 0x30200073
+    fence = enc_fence()
+    old_val = 0x1122_3344_5566_7788
+    new_val = 0x0000_0000_0000_0456
+    alt_val = 0x0000_0000_0000_0789
+
+    # Exercise both cached coherent DDR and uncached low BRAM.
+    for base in (0x8000_0200, 0x5200):
+        other = base + 64
+        s = System(dut)
+        put(s, base, old_val)
+        put(s, other, old_val)
+        # Handler at boot+0x400 advances mepc past ECALL and returns via MRET.
+        handler_pc = s.boot + 0x400
+        s.program(
+            [
+                csr(26, 0, 0x341, 2),
+                addi(26, 26, 4),
+                csr(0, 26, 0x341, 1),
+                mret,
+            ],
+            handler_pc,
+        )
+        body = (
+            literal(1, 0x4000_0000)
+            + literal(10, base)
+            + literal(11, other)
+            + literal(12, old_val)
+            + literal(13, new_val)
+            + literal(14, alt_val)
+            + literal(27, handler_pc)
+            + [
+                csr(0, 27, 0x305, 1),  # mtvec = handler_pc
+                addi(28, 0, 997),
+                addi(29, 0, 7),
+                # Dirty base so cached DDR hits Modified in L1D (local SC path).
+                store(12, 10, 0, 3),
+                store(12, 11, 0, 3),
+                fence,
+                # 1. LR.D(A) -> SC.W(A) fails (1) & consumes reservation (SC.D fails).
+                atomic(2, 5, 10, 0, 3),
+                atomic(3, 6, 10, 13, 2),
+                atomic(3, 7, 10, 13, 3),
+                store(6, 1, 0x00, 3),
+                store(7, 1, 0x08, 3),
+                # 2. LR.W(A) -> SC.D(A) fails (1) & consumes reservation (SC.W fails).
+                atomic(2, 5, 10, 0, 2),
+                atomic(3, 6, 10, 13, 3),
+                atomic(3, 7, 10, 13, 2),
+                store(6, 1, 0x10, 3),
+                store(7, 1, 0x18, 3),
+                # 3. LR replacement: LR.D(A) -> LR.D(B) -> SC.D(A) fails & clears B.
+                atomic(2, 5, 10, 0, 3),
+                atomic(2, 5, 11, 0, 3),
+                atomic(3, 6, 10, 13, 3),
+                atomic(3, 7, 11, 13, 3),
+                store(6, 1, 0x20, 3),
+                store(7, 1, 0x28, 3),
+                # 4. LR.D(A) -> LR.D(B) -> SC.D(B) succeeds (0).
+                atomic(2, 5, 10, 0, 3),
+                atomic(2, 5, 11, 0, 3),
+                atomic(3, 6, 11, 14, 3),
+                store(6, 1, 0x30, 3),
+                # 5. Same-address width replacement: LR.D(A) -> LR.W(A) -> SC.D(A) fails.
+                atomic(2, 5, 10, 0, 3),
+                atomic(2, 5, 10, 0, 2),
+                atomic(3, 6, 10, 13, 3),
+                store(6, 1, 0x38, 3),
+                # 6. Failed SC(B) clears reservation on A.
+                atomic(2, 5, 10, 0, 3),
+                atomic(3, 6, 11, 13, 3),
+                atomic(3, 7, 10, 13, 3),
+                store(6, 1, 0x40, 3),
+                store(7, 1, 0x48, 3),
+                # 7. Branching over SD and SC must preserve the reservation.
+                atomic(2, 5, 10, 0, 3),
+                divu_t0,
+                enc_b(0, 30, 1, 16),  # bne x30, x0, +16 (taken)
+                store(14, 10, 0, 3),  # wrong-path SD(A)
+                atomic(3, 6, 10, 14, 3),  # wrong-path SC.D(A)
+                NOP,
+                atomic(3, 6, 10, 13, 3),  # on-path SC.D(A) must succeed (0)
+                store(6, 1, 0x50, 3),
+                # 8. ECALL + MRET clears reservation.
+                atomic(2, 5, 10, 0, 3),
+                ecall,
+                atomic(3, 6, 10, 14, 3),
+                store(6, 1, 0x58, 3),
+                # Read back A and B and signal done.
+                fence,
+                load(8, 10, 0, 3),
+                load(9, 11, 0, 3),
+                store(8, 1, 0x60, 3),
+                store(9, 1, 0x68, 3),
+                store(0, 1, 0x70, 3),
+                SPIN,
+            ]
+        )
+        s.program(body)
+        await s.reset()
+        assert await s.until_write(0x4000_0070) == 0
+        got = {
+            addr - 0x4000_0000: val
+            for _, addr, val in s.effects
+            if 0x4000_0000 <= addr <= 0x4000_0070
+        }
+        assert got[0x00] == 1 and got[0x08] == 1, (hex(base), got)
+        assert got[0x10] == 1 and got[0x18] == 1, (hex(base), got)
+        assert got[0x20] == 1 and got[0x28] == 1, (hex(base), got)
+        assert got[0x30] == 0, (hex(base), got)
+        assert got[0x38] == 1, (hex(base), got)
+        assert got[0x40] == 1 and got[0x48] == 1, (hex(base), got)
+        assert got[0x50] == 0, (hex(base), got)
+        assert got[0x58] == 1, (hex(base), got)
+        assert got[0x60] == new_val and got[0x68] == alt_val, (hex(base), got)
+        if base >= 0x8000_0000:
+            assert (await s.dma(base) & ((1 << 64) - 1)) == new_val
+            assert (await s.dma(other) & ((1 << 64) - 1)) == alt_val
+
+    # Part 2 (cached DDR, 1-way 256B L1D): L1D capacity eviction alone preserves
+    # the reservation (quiet SC succeeds), whereas a coherent DMA write after
+    # L1D eviction invalidates it (SC fails and DMA bytes survive).
+    base = 0x8000_0200
+    evictor = base + 256  # Same 1-way 256B L1D set, different L2 set.
+    flag = 0x4000_0100
+    ready = 0x4000_0108
+    for dma_write in (False, True):
+        s = System(dut)
+        put(s, base, old_val)
+        put(s, evictor, 0x9999)
+        put(s, flag, 0)
+        body = (
+            literal(1, 0x4000_0000)
+            + literal(10, base)
+            + literal(11, evictor)
+            + literal(13, new_val)
+            + literal(15, flag)
+            + [
+                atomic(2, 5, 10, 0, 3),  # LR.D(base)
+                load(16, 11, 0, 3),  # access the same L1D set
+                store(16, 1, ready - 0x4000_0000, 3),  # report the load
+                load(17, 15, 0, 2),
+                enc_b(0, 17, 0, -4),  # beq x17, x0, -4 (wait for bench)
+                atomic(3, 6, 10, 13, 3),  # SC.D(base)
+                store(6, 1, 0x80, 3),
+                SPIN,
+            ]
+        )
+        s.program(body)
+        await s.reset()
+        assert await s.until_write(ready) == 0x9999
+        if dma_write:
+            await s.dma(base, 0xCAFE_BEEF, strobe=0xFF)
+        put(s, flag, 1, 4)
+        sc_res = await s.until_write(0x4000_0080)
+        assert sc_res == int(dma_write), (dma_write, sc_res)
+        final_word = await s.dma(base) & ((1 << 64) - 1)
+        assert final_word == (0xCAFE_BEEF if dma_write else new_val), (
+            dma_write,
+            hex(final_word),
+        )

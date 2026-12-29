@@ -2134,6 +2134,10 @@ ownership phase, check a younger exception, and compare warm, fresh-sector and
 SC latency after a DMA read of a Modified sector.
 Every AMO operator runs at W/D widths, both word offsets and all aq/rl encodings.
 
+`coherent_cpu_local_contention` checks reservation width and replacement
+in both memories, SC after a taken branch and trap return, and a conflicting
+load with and without a coherent DMA write.
+
 `coherent_cpu_local_contention` holds an older load from a different set
 until the younger load has an outstanding read. The older reply lets SC
 reach the ROB head. The bench offers DMA when SC arms and returns the
@@ -2459,6 +2463,9 @@ vector store's coherent write cuts the line. A vector store precedes or follows
 the scalar store, or a vector load copies the sector after the scalar store.
 The bench checks scalar loads before and after a fence, the copy, coherent DMA
 readback and L0 update and invalidation events.
+The second case checks LR/SC around vector memory operations on cached DDR
+and low BRAM, cached AMO ordering and message passing with coherent DMA.
+Run the whole target so both registered case names appear in the report.
 
 Unit Tests I runs `l0_cached_store_aliases` at VLEN 256 with the misaligned
 engine enabled. It has four cases. Each compares every load and a coherent DMA
