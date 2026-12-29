@@ -12,6 +12,7 @@ copies.
 | `axi_cdc.sv` | Five independent asynchronous FIFOs carrying all AXI4 channel fields between unrelated clocks |
 | `axi_coherent_bridge.sv` | AXI4 slave into the coherent ingress: classifies each burst, splits it into line requests, and returns B and R in AXI order |
 | `axi_channel_skid.sv` | One-entry fall-through buffer with registered READY for one AXI channel |
+| `axi_channel_register.sv` | Two-entry buffer with registered READY, VALID and payload for one AXI channel |
 | `axi_mux.sv` | N AXI4 slave ports onto one AXI4 master port, round-robin per burst, with the port index prefixed to ids |
 | `axi_register_slice.sv` | Five-channel AXI4 two-entry skid register slice isolating VALID, payload and READY outputs |
 | `axil_register_slice.sv` | Five-channel AXI4-Lite two-entry skid register slice isolating VALID, payload and READY outputs |
@@ -183,8 +184,9 @@ the forward paths.
 ## Register slices
 
 `axi_register_slice` (AXI4) and `axil_register_slice` (AXI4-Lite) put a
-two-entry skid buffer on each of the five channels (AW, W and AR forward; B
-and R reverse). Every VALID, payload and READY output comes directly from a
+two-entry `axi_channel_register` on each of the five channels. AW, W and AR
+travel toward the slave. B and R return toward the master. Every VALID,
+payload and READY output comes directly from a
 register, with zero combinational paths between slave and master ports. Each
 channel accepts and presents one beat per cycle when the consumer is ready,
 and holds VALID and payload steady across stalls.
@@ -245,8 +247,7 @@ The DMA source monitor checks that an accepted line command produces its
 address and all W beats independently of READY and accepts returned R beats
 without another command. These progress checks use FROST's known source
 availability. Silence on an arbitrary external port cannot establish intent.
-The external register slice compares both sets of output pins against
-their registers on both clock edges.
+On both edges the AXI4 monitor compares wrapper pins with channel outputs.
 
 The bridge monitor checks the stronger local order across IDs in each
 direction, line addresses, strobed bytes, error mapping, B after all written

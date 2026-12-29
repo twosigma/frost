@@ -627,7 +627,9 @@ def simulator(
     module = suite.module
     directory = tmp_path_factory.mktemp(module)
     source = (RTL / f"{module}.sv").read_text()
+    support_sources = []
     if module == "axi_register_slice":
+        support_sources.append(str(RTL / "axi_channel_register.sv"))
         # Deliberately introduce external combinational feedthrough in
         # the disposable source only. Exercise the real pin observer.
         original = "assign o_s_awready = aw_ready_q;"
@@ -656,7 +658,7 @@ def simulator(
         ]
         command = ["obj_dir/Vtb"]
     subprocess.run(
-        [*build, "dut.sv", "tb.sv"],
+        [*build, *support_sources, "dut.sv", "tb.sv"],
         cwd=directory,
         check=True,
         stdout=subprocess.DEVNULL,
