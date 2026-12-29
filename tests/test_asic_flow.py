@@ -1002,6 +1002,8 @@ def test_run_removes_a_container_whose_id_docker_has_not_written(
     assert _containers(fake_docker) == []
     run, *rest = _docker_calls(fake_docker)
     assert rest == [["rm", "--force", run[run.index("--name") + 1]]]
+    summary = (orfs.BUILD_DIRECTORY / "summary.md").read_text()
+    assert "--from grt --target finish" in summary
 
 
 def test_run_keeps_makes_status_when_the_memory_question_fails(
@@ -1095,6 +1097,94 @@ def test_run_honors_a_sigterm_during_the_removal_once_it_is_done(
     assert stop.value.code == 143
     assert _containers(fake_docker) == []
     assert not any("elapsed" in call for call in _docker_calls(fake_docker))
+
+
+def test_interrupted_route_reports_the_saved_global_route(
+    fake_docker: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A time limit leaves a useful summary without starting another container."""
+    build = orfs.BUILD_DIRECTORY
+    _write_synthesized_build(build, "3.1030", target="grt")
+    logs = build / orfs.FLOW_SUBDIRECTORY.format(kind="logs")
+    logs.mkdir(parents=True)
+    (logs / "5_1_grt.log").write_text(
+        "Took 100 seconds: pin_access\n"
+        "Took 90 seconds: global_route -congestion_iterations 30\n"
+        "Took 400 seconds: repair_design -verbose\n"
+        "Took 12 seconds: global_route -end_incremental -verbose\n"
+        "Took 300 seconds: repair_timing -verbose\n"
+        "Took 3 seconds: global_route -end_incremental\n"
+        "Took 50 seconds: repair_timing_extra\n"
+        "Took invalid seconds: repair_design\n"
+    )
+    (build / "orfs.log").write_text("Took 999 seconds: repair_design\n")
+    monkeypatch.setenv("FAKE_DOCKER_FLOW", "signal exit 2")
+    with pytest.raises(SystemExit) as stop:
+        orfs.main(["run", "--from", "route"])
+    assert stop.value.code == 143
+    assert _containers(fake_docker) == []
+    assert not any("elapsed" in call for call in _docker_calls(fake_docker))
+    summary = (build / "summary.md").read_text()
+    assert "incomplete. Verified through **grt**" in summary
+    assert "--from route --target finish" in summary
+    assert "## Elapsed time" not in summary
+    assert "| pin_access | 100 |" in summary
+    assert "| global_route | 90 |" in summary
+    assert "| global_route -end_incremental | 15 |" in summary
+    assert "| repair_design | 400 |" in summary
+    assert "| repair_timing | 300 |" in summary
+
+    monkeypatch.delenv("FAKE_DOCKER_FLOW")
+    assert orfs.main(["run", "--from", "route", "--target", "finish"]) == 0
+    runs = [call for call in _docker_calls(fake_docker) if "do-5_2_route" in call]
+    assert len(runs) == 2
+    assert all("do-grt" not in call for call in runs)
+    assert "Verified through **finish**" in (build / "summary.md").read_text()
+
+
+def test_summary_limits_route_times_and_resume_to_verified_stages(
+    tmp_path: Path,
+) -> None:
+    """A failed target may have written a complete-looking log and database."""
+    _write_synthesized_build(tmp_path, "3.1030", target="grt")
+    logs = tmp_path / orfs.FLOW_SUBDIRECTORY.format(kind="logs")
+    logs.mkdir(parents=True)
+    log = logs / "5_1_grt.log"
+    assert "## Global routing and repairs" not in orfs.summary_markdown(tmp_path, "")
+    log.write_text("Took 42 seconds: global_route\n")
+    summary = orfs.summary_markdown(tmp_path, "")
+    assert "| global_route | 42 |" in summary
+    assert "repair_design" not in summary
+    assert "--from" not in summary
+
+    record = orfs.Build.read(tmp_path)
+    assert record is not None
+    record.status = 2
+    record.save(tmp_path)
+    summary = orfs.summary_markdown(tmp_path, "")
+    assert "global_route" not in summary
+    assert "--from grt --target grt" in summary
+    (tmp_path / ".frost-complete-synth").unlink()
+    assert "--from" not in orfs.summary_markdown(tmp_path, "")
+
+
+def test_interrupted_flow_keeps_signal_if_summary_fails(
+    fake_docker: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A diagnostic failure cannot change the signal's exit code."""
+
+    def broken(directory: Path, elapsed: str) -> str:
+        raise OSError("summary unavailable")
+
+    monkeypatch.setattr(orfs, "summary_markdown", broken)
+    monkeypatch.setenv("FAKE_DOCKER_RM", "signal")
+    with pytest.raises(SystemExit) as stop:
+        orfs.main(["run", "--from", "grt"])
+    assert stop.value.code == 143
+    assert _containers(fake_docker) == []
+    assert "summary unavailable" in capsys.readouterr().err
 
 
 def _sweep_step(state: Path) -> Path:
