@@ -22,6 +22,7 @@ Operands mix random values with zeros, infinities, quiet and signaling NaNs,
 subnormals, the largest finite values and addends close to minus the product,
 so cancellation, subnormal results, overflow and every rounding mode are
 reached. Extra FMAs pair subnormal addends with products near the smallest
+normal and check cancellation to the least subnormal and half the smallest
 normal. A separate test crosses exact ties and both flanks at the range
 limits, dominant addend clamps and NaN precedence at the build format.
 """
@@ -36,7 +37,14 @@ from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
 
 from ..fma_cases import RANDOM_SUBNORMAL_FMAS, subnormal_fmas
-from ..fp_boundaries import FUSED_SIGNS, Case, Coverage, arithmetic_cases, boundary_rng
+from ..fp_boundaries import (
+    FUSED_SIGNS,
+    Case,
+    Coverage,
+    Format,
+    arithmetic_cases,
+    boundary_rng,
+)
 from .pipeline import issue_slots
 
 LATENCY = 14
@@ -159,6 +167,22 @@ async def test_vec_fma_softfloat(dut: Any) -> None:
     await reset_fma(dut)
 
     boundary = subnormal_fmas(width, 0xF00 + width)
+    fmt = Format(width)
+    f, n = fmt.frac, fmt.n
+    # minsub * 2**(f+1) minus (2*n-1) subnormal units leaves
+    # exactly one. The internal magnitude has just bit two set.
+    least = (1, fmt.one + (f + 1) * n, fmt.sign | (2 * n - 1))
+    # Leave exactly half the smallest normal at the longest left
+    # shift limited by the exponent. Half cannot encode 2**(2*f).
+    if width == 16:
+        # (n+1)**2 - n*(n+2) = 1 at a product exponent of five.
+        scaled = fmt.one + 5 * n
+        half = (fmt.one + 1, scaled + 1, fmt.sign | (scaled + 2))
+    else:
+        half = (1, fmt.one + 2 * f * n, fmt.sign | ((f + 1) * n - 1))
+    for (a, b, c), exact in ((least, 1), (half, n // 2)):
+        assert fmt.value(a) * fmt.value(b) - fmt.value(c ^ fmt.sign) == fmt.value(exact)
+        boundary.extend((rm, a, b, c) for rm in range(5))
     count = 60000 + len(boundary)
     pending: dict[int, tuple[int, int, int, int, int, int, int, int, int]] = {}
     checked = 0
@@ -205,7 +229,7 @@ async def test_vec_fma_softfloat(dut: Any) -> None:
     )
     assert checked == count and not pending
     dut._log.info(
-        "FP%d matched SoftFloat on %d operations including %d directed and %d random subnormal FMAs",
+        "FP%d matched SoftFloat on %d operations including %d directed FMAs and %d random subnormal FMAs",
         width,
         checked,
         len(boundary) - RANDOM_SUBNORMAL_FMAS,
