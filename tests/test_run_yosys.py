@@ -1493,6 +1493,20 @@ def test_vec_sha2_group_lut_budget() -> None:
     )
 
 
+@pytest.mark.synthesis
+def test_vec_div_lane_carry4_budget() -> None:
+    """Limit carry chains by sharing the preparation and trial adders."""
+    vector = "hw/rtl/cpu_and_mem/cpu/vector"
+    _evaluate_module(
+        "read_verilog",
+        "vec_div_lane",
+        [f"{vector}/vec_div_lane.sv"],
+        {},
+        [],
+        _mapped_budget("vec_div_lane", "CARRY4", 120),
+    )
+
+
 def _check_vec_int_lane(commands: Sequence[str]) -> None:
     vector = "hw/rtl/cpu_and_mem/cpu/vector"
     _evaluate_module(
