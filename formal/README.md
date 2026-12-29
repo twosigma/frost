@@ -59,10 +59,13 @@ The local `slide256_lanes2_prove` and `slide512_lanes2_prove` tasks in
 `zvkt_group` instantiate two. Both full lanes keep their checks. Only the
 four-lane builds have extra lanes to check for idle state.
 
-The registered-VRF crypto covers in `zvkt_exec` reach a legal SEW32 stream
-replacement at VLEN 128, 256 and 512. The consumer takes over while the
-producer is still busy and launches its first active group with VS2 forwarded
-from the producer's write on the extraction edge.
+At VLEN 128, 256 and 512, `zvkt_exec` compares the integer executor's
+port reservations, read pauses and stream readiness. Separate covers
+reach a last-read replacement, a finishing write with a successor, and
+resumption after a paired FP grant. The FP slide tasks check dependency
+masks and the absence of paired requests. Crypto covers exercise dependent
+stream handoffs including the early AES tap, distance-four forwarding
+and the split SHA-512 write tap at VLEN 128.
 
 The off-head VMV.X.S target uses the `vec_unit.sv` region preserved in
 `zvkt_vtox_body.svh`; `tests/test_zvkt_vtox_projection.py` checks that its
