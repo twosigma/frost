@@ -75,7 +75,9 @@ module data_mem_request_router #(
     output logic o_coherent_write_sc,
     // A cached cbo.zero write: the L1D zeroes the 64-byte block.
     output logic o_coherent_write_zero,
-    // Another committed cached store follows this cached SQ write.
+    // A buffered drain can have another dword or plain entry waiting. On the
+    // direct path an unsent plain store can be speculative. This hint only
+    // extends gathering.
     output logic o_coherent_write_more,
     // The SQ's next cached write combines into its last one's 32-byte sector.
     output logic o_coherent_next_same,
