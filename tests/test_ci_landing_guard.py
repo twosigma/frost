@@ -21,6 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from typing import Any
@@ -73,15 +74,18 @@ def git(root: Path, *arguments: str) -> str:
 class Main:
     """A checkout of main, with the pushes and the runs that GitHub lists."""
 
-    def __init__(self, root: Path) -> None:
-        """Start with one push that has no marker."""
-        root.mkdir()
-        git(root, "init", "-q", "-b", "main")
+    def __init__(self, root: Path, initial: Path | None = None) -> None:
+        """Start with one push that has no marker and a private Git directory."""
         self.root = root
         self.pushes: dict[str, str] = {}
         self.ran: set[str] = set()
         self.tip = "0" * 40
-        self.commit("Add the core", FILES)
+        if initial is None:
+            root.mkdir()
+            git(root, "init", "-q", "-b", "main")
+            self.commit("Add the core", FILES)
+        else:
+            shutil.copytree(initial, root, symlinks=True)
         self.push()
 
     def commit(self, message: str, files: Files | None = None) -> str:
@@ -124,12 +128,20 @@ class Main:
         return self.head()
 
 
+@pytest.fixture(scope="module")
+def initial_checkout(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Build the common first commit once. Tests edit only full copies."""
+    return Main(tmp_path_factory.mktemp("initial") / "checkout").root
+
+
 @pytest.fixture
-def main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Main:
+def main(
+    initial_checkout: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Main:
     """Return a repository with its own list of host tests."""
     names = frozenset(f"tests/test_{name}.py" for name in LISTED)
     monkeypatch.setattr(guard, "HOST_TESTS", names)
-    repository = Main(tmp_path / "checkout")
+    repository = Main(tmp_path / "checkout", initial_checkout)
     monkeypatch.setattr(guard, "pushes", lambda root: repository.pushes)
     monkeypatch.setattr(guard, "started", lambda root: repository.ran)
     return repository
@@ -4925,9 +4937,13 @@ def test_unknown_starting_point_fails(
     assert guard.main([*arguments, main.tip]) == 0
 
 
-def test_history_that_starts_with_a_marked_push_fails(main: Main) -> None:
+def test_history_that_starts_with_a_marked_push_fails(
+    main: Main, initial_checkout: Path
+) -> None:
     """A shallow checkout could end before the last push that ran."""
     git(main.root, "commit", "-q", "--amend", "-m", MARKED)
+    assert main.head() != main.tip
+    assert git(initial_checkout, "rev-parse", "HEAD") == main.tip
     main.tip = "0" * 40
     main.push()
     main.commit(MARKED, TEXT)
