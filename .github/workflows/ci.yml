@@ -3083,6 +3083,52 @@ jobs:
               or test_formal[vec_vmu_ctx_route_bmc]
               or test_formal[vec_vmu_ctx_v512_bmc]
               or test_formal[vec_crypto_bypass_v256_long_cover]
+          - shard: Scheduling and commit 1
+            memory_index: 26
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[cdb_
+              or test_formal[dispatch_admission_
+              or test_formal[dispatch_exception_
+              or test_formal[dispatch_station_bypass_copies_prove]
+              or test_formal[early_backend_
+              or test_formal[flush_
+              or test_formal[fu_
+              or test_formal[issue_
+              or test_formal[mem_wakeup_merge_bmc]
+              or test_formal[rat_
+              or test_formal[register_
+              or test_formal[reorder_buffer_cover]
+              or test_formal[reservation_
+              or test_formal[rob_alloc_
+              or test_formal[rob_bypass_control_bmc]
+              or test_formal[rob_control_next_bmc]
+              or test_formal[rob_empty_
+              or test_formal[rob_link_
+              or test_formal[rob_occupancy_
+              or test_formal[rob_retire_ready_prove]
+              or test_formal[rob_retire_stall_bmc]
+              or test_formal[rob_serializer_
+              or test_formal[rob_start_cofactor_prove]
+              or test_formal[rob_wfi_
+              or test_formal[rob_wrap_
+              or test_formal[rs_alloc_
+              or test_formal[rs_dispatch_
+              or test_formal[rs_divide_
+              or test_formal[rs_fold_delivery_rs_fold_delivery_cover]
+              or test_formal[rs_indexed_
+              or test_formal[rs_int_
+              or test_formal[rs_issue2_selector_bmc]
+              or test_formal[rs_issue_
+              or test_formal[rs_lq_
+              or test_formal[rs_mem_
+              or test_formal[tomasulo_wrapper_cover_b2b_reopen]
+              or test_formal[rob_replay_history_f071_local_
+              or test_formal[tomasulo_pullback_
+              or test_formal[tomasulo_translation_
+              or test_formal[tomasulo_write_route_
           - shard: Coherence L1D serial 5
             memory_index: 38
             workers: 2
@@ -3170,52 +3216,6 @@ jobs:
               or test_formal[coherent_hart_cache_coh_hart_maint_four_free_bmc]
               or test_formal[coherence_home_late_
               or test_formal[vec_crypto_bypass_v512_cover]
-          - shard: Scheduling and commit 1
-            memory_index: 26
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[cdb_
-              or test_formal[dispatch_admission_
-              or test_formal[dispatch_exception_
-              or test_formal[dispatch_station_bypass_copies_prove]
-              or test_formal[early_backend_
-              or test_formal[flush_
-              or test_formal[fu_
-              or test_formal[issue_
-              or test_formal[mem_wakeup_merge_bmc]
-              or test_formal[rat_
-              or test_formal[register_
-              or test_formal[reorder_buffer_cover]
-              or test_formal[reservation_
-              or test_formal[rob_alloc_
-              or test_formal[rob_bypass_control_bmc]
-              or test_formal[rob_control_next_bmc]
-              or test_formal[rob_empty_
-              or test_formal[rob_link_
-              or test_formal[rob_occupancy_
-              or test_formal[rob_retire_ready_prove]
-              or test_formal[rob_retire_stall_bmc]
-              or test_formal[rob_serializer_
-              or test_formal[rob_start_cofactor_prove]
-              or test_formal[rob_wfi_
-              or test_formal[rob_wrap_
-              or test_formal[rs_alloc_
-              or test_formal[rs_dispatch_
-              or test_formal[rs_divide_
-              or test_formal[rs_fold_delivery_rs_fold_delivery_cover]
-              or test_formal[rs_indexed_
-              or test_formal[rs_int_
-              or test_formal[rs_issue2_selector_bmc]
-              or test_formal[rs_issue_
-              or test_formal[rs_lq_
-              or test_formal[rs_mem_
-              or test_formal[tomasulo_wrapper_cover_b2b_reopen]
-              or test_formal[rob_replay_history_f071_local_
-              or test_formal[tomasulo_pullback_
-              or test_formal[tomasulo_translation_
-              or test_formal[tomasulo_write_route_
           - shard: Scheduling and commit 2
             memory_index: 27
             workers: 2
