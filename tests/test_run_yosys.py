@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 
 import pytest
 
@@ -1897,6 +1897,27 @@ def _rtl_sources() -> list[Path]:
     return sorted((Path(__file__).resolve().parents[1] / "hw/rtl").rglob("*.sv"))
 
 
+def _unpacked_dimensions(body: str, *, variables_only: bool = False) -> dict[str, int]:
+    """Count unpacked dimensions on each name, including comma-separated names."""
+    declarator = re.compile(
+        rf",\s*(?P<name>[A-Za-z_]\w*)\s*"
+        rf"(?P<unpacked>(?:{_DIM}\s*)*)(?=[;,=)])"
+    )
+    arrays: dict[str, int] = {}
+    if variables_only:
+        # An explicit net type takes precedence over its logic data type.
+        body = re.sub(r"\b(wire|tri)\s+logic\b", r"\1", body)
+    for declaration in _DECLARATION.finditer(body):
+        kind = declaration["type"]
+        if kind in _NOT_TYPES or (variables_only and kind not in ("logic", "reg")):
+            continue
+        item: re.Match[str] | None = declaration
+        while item:
+            arrays[item["name"]] = len(re.findall(_DIM, item["unpacked"]))
+            item = declarator.match(body, item.end())
+    return arrays
+
+
 def whole_unpacked_array_assignments(source: str) -> list[tuple[int, str]]:
     """Find assignments missing an element select on an unpacked dimension.
 
@@ -1914,26 +1935,10 @@ def whole_unpacked_array_assignments(source: str) -> list[tuple[int, str]]:
         rf"\b(?P<lhs>{reference})(?:<=|(?<![<>=!])=(?!=))\s*"
         rf"(?P<rhs>{reference})?"
     )
-    declarator = re.compile(
-        rf",\s*(?P<name>[A-Za-z_]\w*)\s*"
-        rf"(?P<unpacked>(?:{_DIM}\s*)*)(?=[;,=)])"
-    )
     found = []
     for module in re.finditer(r"\bmodule\b.*?\bendmodule\b", text, flags=re.S):
         body = module.group()
-        arrays: dict[str, int] = {}
-        for declaration in _DECLARATION.finditer(body):
-            if declaration.group("type") in _NOT_TYPES:
-                continue
-            arrays[declaration.group("name")] = len(
-                re.findall(_DIM, declaration.group("unpacked"))
-            )
-            end = declaration.end()
-            while more := declarator.match(body, end):
-                arrays[more.group("name")] = len(
-                    re.findall(_DIM, more.group("unpacked"))
-                )
-                end = more.end()
+        arrays = _unpacked_dimensions(body)
         for match in assignment.finditer(body):
             for side in ("lhs", "rhs"):
                 value = match.group(side)
@@ -2021,6 +2026,195 @@ module packed_words;
 endmodule
 """
     assert whole_unpacked_array_assignments(source) == [(6, "x"), (6, "y")]
+
+
+def _yosys_branches(text: str) -> str:
+    """Keep both arms of build options except where YOSYS decides the arm."""
+    if "YOSYS" not in text:
+        return text
+
+    # The XPM wrappers conditionally define a local switch under !YOSYS
+    # and use it later. Track such switches as well as the direct guards.
+    known = {"YOSYS": True}
+    active = [True]
+    taken = [False]
+    lines = []
+    for line in text.split("\n"):
+        directive = re.match(
+            r"\s*`(ifdef|ifndef|elsif|else|endif|define|undef)\b\s*(\w*)", line
+        )
+        if directive is None:
+            lines.append(line if active[-1] else "")
+            continue
+        lines.append("")
+        op, name = directive.groups()
+        if op in ("define", "undef"):
+            if op == "define" and not active[-1]:
+                known[name] = False
+            elif active[-1]:
+                # Another build option can still control this definition.
+                known.pop(name, None)
+        elif op == "endif":
+            active.pop()
+            taken.pop()
+        else:
+            if op in ("ifdef", "ifndef"):
+                active.append(False)
+                taken.append(False)
+            possible = name not in known or known[name] == (op != "ifndef")
+            active[-1] = active[-2] and not taken[-1] and possible
+            taken[-1] |= name in known and possible
+    return "\n".join(lines)
+
+
+def _array_pins(pins: str) -> Iterator[tuple[int, str, str]]:
+    """Yield the offset, name or position, and array for direct selects."""
+    if pins.lstrip().startswith("."):
+        for named in re.finditer(r"\.\s*(\w+)\s*\(\s*(\w+)\s*\[", pins):
+            yield named.start(), named[1], named[2]
+        return
+
+    # Only commas outside expressions advance the positional port number.
+    start = depth = position = 0
+    for token in re.finditer(r"[][(){},]|\Z", pins):
+        if token[0] in ("(", "[", "{"):
+            depth += 1
+        elif token[0] in (")", "]", "}"):
+            depth -= 1
+        elif depth == 0:
+            match = re.match(r"\s*(\w+)\s*\[", pins[start:])
+            if match:
+                yield start + match.start(1), str(position), match[1]
+            start = token.end()
+            position += 1
+
+
+def _primitive_array_outputs(sources: dict[Path, str]) -> list[str]:
+    """Find direct connections to unpacked variables at black-box pins."""
+    modules = re.compile(
+        r"(?P<box>\(\*[^*]*\bblack_?box\b[^*]*\*\)\s*)?"
+        r"\bmodule\s+(?P<name>\w+)\b(?P<header>[^;]*);(?P<body>.*?)\bendmodule\b",
+        re.S,
+    )
+    instance = re.compile(
+        rf"\b(\w+)\s*#\s*\([^;]*?\)\s*\w+\s*(?:{_DIM}\s*)*\(([^;]*)\)\s*;"
+    )
+    inputs: dict[str, set[str]] = {}
+    rtl: set[str] = set()
+    bodies: list[tuple[Path, re.Match[str]]] = []
+    for path, source in sources.items():
+        text = _yosys_branches(_blank_strings_and_comments(source))
+        for module in modules.finditer(text):
+            name, body = module["name"], module["body"]
+            if module["box"] or not body.strip():
+                # Use the typed interfaces in tests/slang. An undeclared
+                # external pin could be an output, so require a packed wire.
+                ports = re.split(r"\b(input|output|inout)\b", module["header"])
+                inputs[name] = set()
+                position = 0
+                for direction, group in zip(ports[1::2], ports[2::2], strict=True):
+                    for port in re.findall(r"(\w+)\s*[,)]", re.sub(_DIM, "", group)):
+                        if direction == "input":
+                            inputs[name].update((port, str(position)))
+                        position += 1
+            else:
+                rtl.add(name)
+                bodies.append((path, module))
+
+    found = []
+    for path, module in bodies:
+        body = module["body"]
+        if "#" not in body or "[" not in body:
+            continue
+        arrays = None
+        for cell in instance.finditer(body):
+            if cell[1] in rtl:
+                continue
+            for offset, port, array in _array_pins(cell[2]):
+                if port in inputs.get(cell[1], set()):
+                    continue
+                if arrays is None:
+                    arrays = _unpacked_dimensions(module.group(), variables_only=True)
+                if arrays.get(array):
+                    pos = module.start("body") + cell.start(2) + offset
+                    line = module.string.count("\n", 0, pos) + 1
+                    found.append(f"{path}:{line}: {cell[1]}.{port} on {array}")
+    return found
+
+
+def test_rtl_has_no_primitive_array_outputs() -> None:
+    """Native Yosys can drop a parameterized black-box output on a memory."""
+    root = Path(__file__).resolve().parents[1]
+    sources = {
+        path.relative_to(root): path.read_text()
+        for base in ("hw/rtl", "boards", "tests/slang")
+        for path in sorted((root / base).rglob("*"))
+        if path.suffix in (".sv", ".v", ".svh", ".vh")
+    }
+    found = _primitive_array_outputs(sources)
+    assert not found, "Collect primitive outputs on a packed wire.\n" + "\n".join(found)
+
+
+def test_primitive_array_output_check() -> None:
+    """Distinguish variables from nets, inputs, RTL and packed outputs."""
+    cells = """\
+(* blackbox *) module ext #(parameter W = 1) (input A, B, output Z); endmodule
+module child #(parameter W = 1) (output Z); assign Z = 1; endmodule
+"""
+    source = """\
+module m;
+  logic [7:0] held[4], data[4];
+  reg valid[4];
+  (* keep *) wire [7:0] lanes[4];
+  logic [7:0] collected;
+  ext #(.W($clog2(8))) u (.B(held[i][j]),
+      .Z (data[i][j]));
+  FDRE #(.INIT(1'b0)) ff (.Q(valid[i]));
+  ext #(1) w (.Z(lanes[i][j]));
+  ext #(1) p (.Z(collected[i]));
+  child #(1) r (.Z(data[i][j]));
+  ext plain (.Z(data[i][j]));
+  ext #(1) ordered (held[i][j], f(i, j), data[i][j]);
+  wire logic [7:0] wires[4];
+  ext #(1) net (.Z(wires[i][j]));
+  // ext #(1) comment (.Z(data[i][j]));
+  initial $display("ext #(1) text (.Z(data[i][j]));");
+endmodule
+module other;
+  logic [3:0][7:0] data;
+  ext #(1) ok (.Z(data[i][j]));
+endmodule
+"""
+    assert _primitive_array_outputs(
+        {Path("cells.sv"): cells, Path("design.sv"): source}
+    ) == [
+        "design.sv:7: ext.Z on data",
+        "design.sv:8: FDRE.Q on valid",
+        "design.sv:13: ext.2 on data",
+    ]
+
+
+def test_primitive_array_output_yosys_guards() -> None:
+    """A direct guard and a guarded local define both exclude the XPM."""
+    source = """\
+module m;
+  logic [7:0] row[4];
+`ifdef FPGA
+`ifndef YOSYS
+  `define USE_XPM
+  xpm #(8) direct (.doutb(row[i]));
+`else
+  LUT2 #(.INIT(4'h8)) active (.O(row[i][0]));
+`endif
+`endif
+`ifdef USE_XPM
+  xpm #(8) indirect (.doutb(row[i]));
+`endif
+endmodule
+"""
+    assert _primitive_array_outputs({Path("board.sv"): source}) == [
+        "board.sv:8: LUT2.O on row"
+    ]
 
 
 def test_rtl_generate_blocks_have_no_multidimensional_packed_arrays() -> None:
