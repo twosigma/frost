@@ -7588,10 +7588,12 @@ the other channels, and ordered delivery through FIFO
 wraparound and single-cycle READY pulses. Their reset cases flush traffic
 at the RAM read, skid arrival and a stalled head in both assertion and
 release orders, including a second pulse during release. `axi_cdc_reset_pair`
-repeats the queued-traffic reset with either clock stopped. `cdc_mailbox`
-checks coherent snapshots. `cdc_reset_pair` checks reset release with a
-stopped clock. It steps each clock separately to check asynchronous
-assertion and the one-edge lead of each synchronized reset tap. The unit
+repeats the queued-traffic reset with either clock stopped.
+`cdc_mailbox` checks coherent snapshots, cancellation of a stalled
+receive, and handshake masking during reset.
+`cdc_reset_pair` checks reset release with a stopped clock. It steps each
+clock separately to check asynchronous assertion and the one-edge lead of
+each synchronized reset tap. The unit
 budgets allow 30 seconds for `axi_cdc_256` and 24 seconds for
 `axi_cdc_reset_pair` pending hosted measurements. The
 `soc_axil_async_1300`, `soc_axil_async_3000` and `soc_axil_async_7000`
