@@ -93,13 +93,14 @@ class Profile:
         return self.enabled
 
     def device_tree(self, extensions: tuple[str, ...]) -> tuple[str, ...]:
-        """Build both ISA properties from the same set of qualified tokens."""
+        """Insert qualified tokens before half precision or AIA, else append."""
         if self.vector != ("v" in extensions):
             raise ValueError("BF16 profile disagrees with the selected vector target")
         tokens = [
             t for t in extensions if t not in EXTENSIONS and (self.half or t != "zvfh")
         ]
         if "zfbfmin" in self.published:
+            scalar_at = len(tokens)
             for anchor in ("zfh", "zfhmin", "smaia"):
                 if anchor in tokens:
                     scalar_at = tokens.index(anchor)
@@ -107,6 +108,7 @@ class Profile:
             tokens.insert(scalar_at, "zfbfmin")
         vec_published = [t for t in ("zvfbfmin", "zvfbfwma") if t in self.published]
         if vec_published:
+            vec_at = len(tokens)
             for anchor in ("zvfh", "zvfhmin", "smaia"):
                 if anchor in tokens:
                     vec_at = tokens.index(anchor)
