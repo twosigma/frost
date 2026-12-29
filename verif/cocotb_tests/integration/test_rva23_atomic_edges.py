@@ -120,7 +120,7 @@ def challenge_history() -> None:
 def frames(
     s: Machine, pa: int, width: int, previous: int, seed_flag: bool
 ) -> list[int]:
-    """Seed the Sv39 tables: one leaf for the alias, retargeted later, and one for the new frame."""
+    """Seed the original alias and map the page-table page so the test can rewrite the alias while translation is active."""
     offset = pa % 4096
     s.seed(previous, ref.COLD[:width])
     for address, pte in (
@@ -128,6 +128,7 @@ def frames(
         (MIDDLE + 8, mmu.make_pte(LEAVES, 1)),
         (LEAVES, mmu.make_pte(previous, 0xC7)),
         (LEAVES + 8, mmu.make_pte(pa, 0xC7)),
+        (LEAVES + 16, mmu.make_pte(LEAVES, 0xC7)),
     ):
         s.seed(address, pte.to_bytes(8, "little"))
     return [0x200000 + offset, 0x200000 + 4096 + offset]
@@ -138,15 +139,13 @@ def prologue(
 ) -> tuple[list[int], int]:
     """Warm the old translation, retarget the alias, fence, and leave translation on."""
     translated = mmu.csrw("mstatus", 9).word
-    physical = mmu.csrw("mstatus", 0).word
     size = 2 if width == 4 else 3
     body = literal(4, va) + literal(5, payload_pa) + literal(6, PAYLOAD)
     body += literal(7, operand) + literal(9, mmu.MSTATUS_MPRV | mmu.MSTATUS_MPP_S)
     body += literal(10, mmu.make_satp(0, ROOT))
-    body += literal(11, LEAVES) + literal(12, mmu.make_pte(pa, 0xC7))
+    body += literal(11, 0x202000) + literal(12, mmu.make_pte(pa, 0xC7))
     body += [mmu.csrw("satp", 10).word, mmu.sfence_vma().word, translated]
-    body += [load(13, 4, 0, size), physical, store(12, 11, 0, 3)]
-    body += [mmu.sfence_vma(4).word, translated]
+    body += [load(13, 4, 0, size), store(12, 11, 0, 3), mmu.sfence_vma(4).word]
     return body, size
 
 
@@ -259,13 +258,15 @@ async def reservation(dut: Any, width: int, conflict: bool) -> tuple[int, int]:
     va, _ = frames(s, pa, width, previous, False)
     body = literal(4, va) + literal(9, mmu.MSTATUS_MPRV | mmu.MSTATUS_MPP_S)
     body += literal(10, mmu.make_satp(0, ROOT))
-    body += literal(11, LEAVES) + literal(12, mmu.make_pte(pa, 0xC7))
+    body += literal(11, 0x202000) + literal(12, mmu.make_pte(pa, 0xC7))
     body += [
-        mmu.csrw("mstatus", 0).word,
-        store(12, 11, 0, 3),
         mmu.csrw("satp", 10).word,
+        mmu.sfence_vma().word,
+        mmu.csrw("mstatus", 9).word,
+        load(13, 4, 0, 2 if width == 4 else 3),
+        store(12, 11, 0, 3),
+        mmu.sfence_vma(4).word,
     ]
-    body += [mmu.sfence_vma().word, mmu.csrw("mstatus", 9).word]
     # LR and ADDI end one 64-byte line, SC starts the next, 192 bytes in.
     body += [addi(0, 0, 0)] * (46 - len(body))
     assert len(body) == 46, len(body)
