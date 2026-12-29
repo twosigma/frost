@@ -100,14 +100,18 @@ def expected_results(vlen: int = 256) -> dict[str, int]:
     return results
 
 
-def verify(words: list[int], vlen: int) -> str:
+def verify(words: list[int], vlen: int, *, perf_counters: bool = False) -> str:
     """Require every witness in this run, including the IRQ reference images."""
     record_size = result_words(vlen)
     assert len(words) == signature_words(vlen), "wrong vector signature size"
     data = [lo | hi << 32 for lo, hi in zip(words[::2], words[1::2], strict=True)]
     misa, vlenb, *capacities = data[:6]
     traps, bodies = data[6:8]
-    assert misa & (1 << 21), "misa.V missing"
+    # Both profiles require RV64, the advertised vector unit, S and U.
+    # Only builds with the custom profiling CSRs should set X.
+    letters = "IMAFDCBSUV" + ("X" if perf_counters else "")
+    want_misa = (2 << 62) | sum(1 << (ord(c) - ord("A")) for c in letters)
+    assert misa == want_misa, f"misa: got {misa:#018x}, expected {want_misa:#018x}"
     for bits in MINIMA:
         if bits <= vlen:
             check_minimum(bits, vlenb, capacities)
@@ -126,6 +130,6 @@ def verify(words: list[int], vlen: int) -> str:
     for extension, needed in WITNESSES.items():
         assert needed <= checked, f"{extension} missing {needed - checked}"
     return (
-        f"misa.V=1 vlenb={vlenb} VLMAX={capacities} traps={traps} "
+        f"misa={misa:#018x} vlenb={vlenb} VLMAX={capacities} traps={traps} "
         f"checked {bodies} results: {', '.join(expected)}"
     )

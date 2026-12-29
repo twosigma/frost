@@ -21,12 +21,15 @@ configuration: RV64, one hart, VLEN 256, ELEN 64, hardware misalignment in
 1 GiB of coherent cached DDR, and the complete DDR NC/IO alias. It lists every
 RVA23U64 and RVA23S64 extension and option, its implementation status,
 enabling configuration, software advertisement, test sources and acceptance
-route. Ssstateen, with the Smstateen machine controls, is implemented for
-M/S/U. H and its dependent state remain excluded. The architectural claims are
-the [profile strings](../README.md#profile-strings): RVA23U64 for user mode and
-RVB23S64 with options for supervisor mode.
-The checker derives its expected status from the CSR existence map. An
-implemented status records source evidence, not certification.
+route. The Ssnpm and Ssstateen entries describe the S-mode controls.
+Full RVA23S64 requires `henvcfg.PMM` for PMLEN 0 and 7 and `Sha`, including
+the four hypervisor state-enable CSRs. These are outside the non-H target.
+The [profile strings](../README.md#profile-strings) select RVA23U64 for
+user mode and RVB23S64 with options for supervisor mode.
+
+The checker reads the CSR existence map to verify the supervisor state-enable
+registers, `senvcfg` and the absence of their hypervisor counterparts.
+An implemented status records source evidence. Qualification remains separate.
 
 The fast suite checks this manifest against the build defaults, generated
 device tree, Sail settings and architecture-test selection. Run it directly:
@@ -59,8 +62,8 @@ production tests needed beyond those subsets. Full RVA23S64 includes H, so this 
 does not claim complete RVA23S64 conformance.
 
 The `vector_companions` entries select [cocotb checks in regular CI](../tests/README.md#vector-profile-checks)
-for T3. `vec_arch_test_v256` checks X3 vector advertisement, element
-capacities and the functional constituents of Zvkn, Zvknc and Zvkng in
+for T3. `vec_arch_test_v256` checks all 64 bits of the X3 `misa` value,
+element capacities and the functional constituents of Zvkn, Zvknc and Zvkng in
 one image. `vec_arch_test_v128` uses a separate two-register SHA-512
 configuration. Both check independent SHA-512 results during timer and
 exception sweeps. All e64 SHA cases in the legacy ACT signatures skip

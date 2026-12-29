@@ -260,6 +260,7 @@ def check(root: Path = ROOT) -> list[str]:
         sorted(g["id"] for g in manifest["limitations"]),
         sorted(
             [
+                "hypervisor-state",
                 "harness-pma",
                 "bram-copies",
                 "pbmt-overrides",
@@ -453,7 +454,16 @@ def check(root: Path = ROOT) -> list[str]:
         sorted(f"T{i}" for i in range(1, 11)),
     )
     try:
-        stateen_csrs = csr_existence_addresses(root) & set(range(0x10C, 0x110))
+        csr_addresses = csr_existence_addresses(root)
+        # RVA23S64 requires both privilege levels for Ssnpm and the
+        # state-enable part of Sha. Only the S controls exist on this target.
+        equal("Ssnpm senvcfg", 0x10A in csr_addresses, True)
+        equal(
+            "non-H henvcfg and hstateen CSRs",
+            sorted(csr_addresses & {0x60A, *range(0x60C, 0x610)}),
+            [],
+        )
+        stateen_csrs = csr_addresses & set(range(0x10C, 0x110))
         stateen_status = {0: "pending", 4: "implemented"}.get(
             len(stateen_csrs), "partial"
         )

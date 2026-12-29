@@ -4075,9 +4075,8 @@ physically or under the Sv39 pager with
 
 Each simulation has a wall-clock limit that includes the model build: two
 hours for an ISA test, one hour for a benchmark and 220 minutes for `mm`. The
-CI benchmark jobs allow 70 minutes (the small benchmarks) and 240 minutes
-(`mm`), 1.8 times the slowest measured job rounded up, so a job's limit stays
-above its simulation's by the setup time.
+CI benchmark jobs allow 88 minutes for the small benchmarks and 240
+minutes for `mm`, including setup time.
 
 The physical test environment copies initialized data when its load and run
 addresses differ. DDR images already place data at its run address and skip
@@ -6151,9 +6150,12 @@ run the corresponding command.
 
 The first selects the advertised X3 vector parameters and 1 GiB DDR aperture.
 The second changes VLEN to 128 for cross-register groups. The program
-records `misa.V`, `vlenb` and LMUL=1 VLMAX for e8/e16/e32/e64. The X3
-checker requires 32 bytes and capacities 32/16/8/4, and checks the
-Zvl32b, Zvl64b, Zvl128b and Zvl256b lower bounds independently.
+records all of `misa`, `vlenb` and LMUL=1 VLMAX for e8/e16/e32/e64.
+Both profiles require `misa=0x800000000034112f` for RV64 IMAFDC, B, S, U
+and V with H clear. A build with the custom profiling counters must
+add just the X bit. The X3 checker requires 32 bytes and capacities
+32/16/8/4. It checks the Zvl32b, Zvl64b, Zvl128b and Zvl256b lower
+bounds independently.
 Fast Python tests in `test_arch_compliance.py` supply smaller-width
 fixtures and corrupt individual capacities and signature words.
 

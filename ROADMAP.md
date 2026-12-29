@@ -115,10 +115,11 @@ support capabilities from the start.
 
 Qualify the [profile strings](README.md#profile-strings) on the X3 with default
 feature switches: RVA23U64 for user mode, and RVB23S64 with the vector and
-other options for supervisor mode. The supervisor strings cover every RVA23S64
-requirement except `Sha`, the augmented hypervisor extension, which includes H
-and its companion requirements. FROST implements `Ssstateen`, one of those
-requirements, separately.
+other options for supervisor mode. The supervisor target covers the non-H
+requirements of RVA23S64. Full RVA23S64 also requires `henvcfg.PMM` for
+`Ssnpm` and the augmented hypervisor extension `Sha`. FROST implements the
+supervisor controls for pointer masking and state enables. It lacks H and
+the corresponding hypervisor CSRs.
 Extend floating-point, vector, privilege and profile-property coverage and
 check Zkt and Zvkt through whole-core scheduling, retirement and dependent use.
 Use the [profile inventory](verif/targets/rva23_non_h.json) and the

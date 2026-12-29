@@ -7065,7 +7065,11 @@ async def test_real_program(dut: Any) -> None:
             cocotb.log.info(
                 "Vector signature: %s", " ".join(f"{word:08x}" for word in words)
             )
-            cocotb.log.info(vector_signature.verify(words, vlen))
+            cocotb.log.info(
+                vector_signature.verify(
+                    words, vlen, perf_counters=os.environ["FROST_EXPECT_MISA_X"] == "1"
+                )
+            )
         if app_name == "mmu_reach":
             from cocotb_tests.mmu.reach import check_reach
 

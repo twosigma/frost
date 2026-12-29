@@ -335,7 +335,7 @@ controls how many elements can run together at a given VLEN.
 | **Smaia, Ssaia** | AIA CSRs and machine/supervisor IMSIC files with 63 identities |
 | **Smstateen, Ssstateen** | Machine state-enable controls for supervisor environment, AIA and state-enable CSRs; `sstateen0`-`3` are read-only zero |
 | **Sscofpmf**     | HPM counter overflow (OF, `scountovf`, local counter-overflow interrupt 13) and MINH/SINH/UINH privilege filtering on counters 3..10 |
-| **Ssnpm**        | Pointer masking for U-mode (`senvcfg.PMM`, PMLEN 7 and 16): explicit scalar U-mode accesses, including AMOs, LR/SC and CBOs, ignore the top PMLEN address bits (sign-extended under Sv39, zero-extended under Bare). Vector memory execution applies the same transform to each element address. |
+| **Ssnpm**        | With MXR clear, `senvcfg.PMM` selects PMLEN 0, 7 or 16 for effective U-mode data accesses, including MPRV with MPP=U. Scalar loads, stores, AMOs, LR/SC, CBOs and vector element accesses replace the top PMLEN address bits by sign extension under Sv39 or zeros under Bare. MXR disables masking. Instruction fetch ignores PMM. |
 | **Supm**         | U-mode pointer masking supplied by Ssnpm and exposed by the pinned Debian 7.3 Linux kernel (`CONFIG_RISCV_ISA_SUPM`) through `prctl(PR_SET_TAGGED_ADDR_CTRL)` |
 | **Sstvala**      | An illegal-instruction exception writes the faulting instruction's bits to `mtval` or `stval`, a compressed instruction's 16 bits zero-extended; an instruction or data access, misaligned or page fault, a failed bus response included, writes the faulting virtual address |
 | **Ssu64xl**      | UXLEN is 64: `mstatus.UXL` and `sstatus.UXL` read 2 and cannot change |
@@ -377,10 +377,16 @@ hardware [misaligned access](fpga/README.md#misaligned-accesses) on the VCU118
 and the RTL setting `FROST_VECTOR_DOT4=1` for packed dot products.
 The draft dot products and the [Integrated Matrix Extension](hw/rtl/cpu_and_mem/cpu/vector/README.md#integrated-matrix-extension-switches-and-vtype-state)
 are outside these compiler strings. Vector builds at VLEN 128, 256 and 512
-enable all six Zvvm 0.9.0 extensions by default. Setting
-`FROST_VECTOR_ZVFH` or a BF16 switch to zero removes the corresponding
-extension from the strings below. Vector builds with `FROST_ZFBFMIN=0`
-or `FROST_VECTOR_ZVFBFMIN=0` also require `FROST_VECTOR_ZVFBFWMA=0`.
+enable all six Zvvm 0.9.0 extensions by default.
+
+For `FROST_VECTOR_ZVFH=0`, remove `_zvfh` from the user and GCC supervisor
+strings below. In the Clang supervisor string replace `_zvfh` with
+`_zvfhmin` to retain the two vector half-precision conversions. The user
+profile and GCC 16's `rvb23s64` already include `Zvfhmin`.
+
+Remove the corresponding suffix for each disabled BF16 switch. Vector
+builds with `FROST_ZFBFMIN=0` or `FROST_VECTOR_ZVFBFMIN=0` also require
+`FROST_VECTOR_ZVFBFWMA=0`.
 
 ```text
 # User mode
@@ -393,7 +399,7 @@ or `FROST_VECTOR_ZVFBFMIN=0` also require `FROST_VECTOR_ZVFBFWMA=0`.
 -march=rvb23s64_v_zvl256b_zfbfmin_zvfbfmin_zvfbfwma_zvfh_zvbc_zvkng_zvknc_zfh_zbc_zbkb_zbkc_zbkx_smaia_ssaia_smstateen_ssstateen_ssnpm_svvptc
 ```
 
-User mode is RVA23U64, which includes V, `Zvfhmin`, `Zvbb`, `Zvkt`, `Zfhmin`,
+The user compiler target is RVA23U64, which includes V, `Zvfhmin`, `Zvbb`, `Zvkt`, `Zfhmin`,
 `Zfa`, `Zicond`, `Zimop`, `Zcmop`, `Zcb`, `Zawrs`, `Zihintntl` and `Supm`. The
 suffixes add a VLEN of at least 256 bits (`Zvl256b`, which VLEN 256 and 512
 meet), BF16 conversions and widening multiply-accumulate (`Zfbfmin`,
@@ -403,12 +409,15 @@ scalar half-precision arithmetic (`Zfh`), and scalar `Zbc`, `Zbkb`, `Zbkc` and
 `Zbkx`.
 
 Supervisor mode builds on RVB23S64 because RVA23S64 requires the hypervisor
-extension, which FROST does not implement. RVB23S64 leaves V, `Zvbb`,
-`Zfhmin`, `Supm`, `Ssnpm` and `Svvptc` optional (`Zfh` implies `Zfhmin`), so
-the Clang string names the other five beside the user string's suffixes, with
-AIA (`Smaia`, `Ssaia`) and state enables (`Smstateen`, `Ssstateen`). GCC 16's
-`rvb23s64` includes `Zfhmin`, `Zvbb` and `Supm` beyond the profile and GCC
-rejects a repeated extension, so the GCC string leaves `Zvbb` and `Supm` out.
+extension. FROST provides `senvcfg.PMM` and `sstateen0` through `sstateen3`.
+It lacks the `henvcfg.PMM` settings required by RVA23S64 for `Ssnpm` and the
+hypervisor state required by `Sha`, including `hstateen0` through `hstateen3`.
+RVB23S64 leaves V, `Zvbb`, `Zfhmin`, `Supm`, `Ssnpm` and `Svvptc` optional.
+The Clang string names five of these explicitly, with `Zfh` implying
+`Zfhmin`. It also selects AIA (`Smaia`, `Ssaia`) and state enables
+(`Smstateen`, `Ssstateen`). GCC 16's `rvb23s64` includes `Zfhmin`,
+`Zvfhmin`, `Zvbb` and `Supm` beyond the profile. GCC rejects repeated
+extensions, so its string leaves `Zvbb` and `Supm` out.
 
 RVB23S64 also includes `Svpbmt`, which uses the uncached DDR alias on both the
 X3 and the VCU118 (above 4 GiB on the VCU118's 2 GiB map). The X3
