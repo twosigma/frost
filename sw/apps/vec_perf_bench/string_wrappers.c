@@ -14,6 +14,7 @@
  *    limitations under the License.
  */
 #include "../vec_string/string_rvv.h"
+#include "bench.h"
 #include <stdint.h>
 
 extern uint8_t vstr_text[], vstr_equal_text[];
@@ -85,7 +86,30 @@ VSTR_EARLY void strcpy_v(void)
 }
 
 /* The word-loop comparison has a fixed length and two aligned arrays. */
+#ifdef VPERF_STABLE_LAYOUT
+/* Match the entry offsets in link_ddr.ld. Keep each copy out of line. */
+#define VECTOR_COPY(offset)                                                                        \
+    __attribute__((noipa, section(".vcopy.v" #offset))) static void m8_##offset(void)              \
+    {                                                                                              \
+        memcpy_m8_aligned_256_rvv(vstr_output.bytes, vstr_text);                                   \
+    }
+
+VECTOR_COPY(0)
+VECTOR_COPY(8)
+VECTOR_COPY(16)
+VECTOR_COPY(24)
+VECTOR_COPY(32)
+VECTOR_COPY(40)
+VECTOR_COPY(48)
+VECTOR_COPY(56)
+#undef VECTOR_COPY
+
+__attribute__((section(".vcopy.table"))) const bench_fn copy_m8_placements[COPY_PLACEMENTS] = {
+    m8_0, m8_8, m8_16, m8_24, m8_32, m8_40, m8_48, m8_56};
+__asm__(".globl copy_m8_v\n.set copy_m8_v, m8_0");
+#else
 __attribute__((noinline, section(".vperf_short"))) void copy_m8_v(void)
 {
     memcpy_m8_aligned_256_rvv(vstr_output.bytes, vstr_text);
 }
+#endif
