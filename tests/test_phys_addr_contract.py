@@ -513,3 +513,389 @@ endmodule
         check=False,
     )
     assert run.returncode == 0 and "PASS" in run.stdout, run.stdout + run.stderr
+
+
+def test_nic_custom_aperture_bounds_rtl(tmp_path: Path) -> None:
+    """Verify NIC CSR, RX engine, and TX engine reject ADDR_WIDTH wrap under wide apertures."""
+    rtl_files = [
+        REPO_ROOT / "hw/rtl/lib/cdc/cdc_sync.sv",
+        REPO_ROOT / "hw/rtl/peripherals/nic/nic_pkg.sv",
+        REPO_ROOT / "hw/rtl/peripherals/nic/nic_csr.sv",
+        REPO_ROOT / "hw/rtl/peripherals/nic/nic_desc_fetch.sv",
+        REPO_ROOT / "hw/rtl/peripherals/nic/nic_byte_pack.sv",
+        REPO_ROOT / "hw/rtl/peripherals/nic/nic_byte_unpack.sv",
+        REPO_ROOT / "hw/rtl/peripherals/nic/nic_tx_beat_merge.sv",
+        REPO_ROOT / "hw/rtl/peripherals/nic/nic_tx_segment.sv",
+        REPO_ROOT / "hw/rtl/peripherals/nic/nic_completion.sv",
+        REPO_ROOT / "hw/rtl/peripherals/nic/nic_rx_engine.sv",
+        REPO_ROOT / "hw/rtl/peripherals/nic/nic_tx_engine.sv",
+    ]
+    tb = tmp_path / "tb_nic_bounds.sv"
+    tb.write_text(
+        r"""module tb_nic_bounds;
+  logic clk = 1'b0, rst = 1'b1;
+
+  // --- nic_csr under ADDR_WIDTH=32, 4 GiB aperture ---
+  logic        csr_wr_en = 1'b0;
+  logic [11:0] csr_wr_off = '0, csr_rd_off = '0;
+  logic [31:0] csr_wr_data = '0;
+  logic [63:0] csr_rd_pair;
+  logic        csr_rx_en, csr_tx_en, csr_desc_err;
+  logic [31:0] csr_rx_base, csr_tx_base;
+  logic [ 4:0] csr_rx_size, csr_tx_size;
+  nic_csr #(
+      .ADDR_WIDTH(32),
+      .APERTURE_BASE(64'h8000_0000),
+      .APERTURE_BYTES(64'h1_0000_0000),
+      .ENABLE_PHY_DIAG(1'b0)
+  ) u_csr (
+      .i_clk(clk),
+      .i_rst(rst),
+      .i_soft_rst(1'b0),
+      .i_wr_en(csr_wr_en),
+      .i_wr_offset(csr_wr_off),
+      .i_wr_data(csr_wr_data),
+      .i_wr_strb(4'hF),
+      .i_wr64_en(1'b0),
+      .i_wr64_data(64'd0),
+      .i_rd_offset(csr_rd_off),
+      .o_rd_pair(csr_rd_pair),
+      .i_irq_status(32'd0),
+      .i_irq_mask(32'd0),
+      .i_rx_coalesce(32'd0),
+      .i_tx_coalesce(32'd0),
+      .i_tick(32'd0),
+      .o_rx_en(csr_rx_en),
+      .o_tx_en(csr_tx_en),
+      .o_wide_mode(),
+      .o_rx_csum_en(),
+      .o_promisc(),
+      .o_mac(),
+      .o_reset_req(),
+      .o_rx_base(csr_rx_base),
+      .o_tx_base(csr_tx_base),
+      .o_rx_size_log2(csr_rx_size),
+      .o_tx_size_log2(csr_tx_size),
+      .o_rx_tail(),
+      .o_tx_tail(),
+      .o_rx_restart(),
+      .o_tx_restart(),
+      .o_phy_ctrl(),
+      .o_rx_fifo_limit(),
+      .o_rx_fifo_limit_wr(),
+      .o_pause_ctrl(),
+      .o_pause_high_water(),
+      .o_pause_low_water(),
+      .o_pause_interval(),
+      .i_rx_head(16'd0),
+      .i_tx_head(16'd0),
+      .i_rx_idle(1'b1),
+      .i_tx_idle(1'b1),
+      .i_reset_busy(1'b0),
+      .i_rx_fifo_empty(1'b1),
+      .i_rx_fifo_limit_busy(1'b0),
+      .i_rx_ready(1'b1),
+      .i_tx_ready(1'b1),
+      .i_link(8'hFF),
+      .i_phy_status(5'd0),
+      .i_phy_diag('0),
+      .o_phy_diag_ack(),
+      .i_rx_desc_err(1'b0),
+      .i_rx_complete(1'b0),
+      .i_rx_complete_flags(3'd0),
+      .i_rx_complete_bytes(16'd0),
+      .i_rx_filtered(1'b0),
+      .i_tx_desc_err(1'b0),
+      .i_tx_complete(1'b0),
+      .i_tx_complete_flags(3'd0),
+      .i_tx_complete_bytes(16'd0),
+      .i_segment_err(1'b0),
+      .i_mac_totals('0),
+      .o_link_change(),
+      .o_desc_err(csr_desc_err),
+      .o_rx_drop()
+  );
+
+  // --- nic_rx_engine under ADDR_WIDTH=32, 4 GiB aperture ---
+  logic [15:0] rx_tail = 16'd0;
+  logic        rx_fifo_valid = 1'b0, rx_fifo_ready;
+  logic [63:0] rx_fifo_data = 64'h0102_0304_0506_0708;
+  logic [ 3:0] rx_fifo_code = 4'b0111;
+  logic        rx_req_valid, rx_req_write;
+  logic [31:0] rx_req_addr;
+  logic [255:0] rx_req_wdata, rx_resp_rdata = '0;
+  logic [31:0] rx_req_wstrb;
+  logic [ 1:0] rx_req_kind, rx_resp_kind = '0;
+  logic [ 3:0] rx_req_tag, rx_resp_tag = '0;
+  logic        rx_resp_valid = 1'b0;
+  logic        rx_complete, rx_desc_err;
+  logic [ 2:0] rx_complete_flags;
+  nic_rx_engine #(
+      .ADDR_WIDTH(32),
+      .APERTURE_BASE(64'h8000_0000),
+      .APERTURE_BYTES(64'h1_0000_0000)
+  ) u_rx (
+      .i_clk(clk),
+      .i_rst(rst),
+      .i_enable(1'b1),
+      .i_wide_mode(1'b0),
+      .i_rx_csum_en(1'b0),
+      .i_base(32'h8010_0000),
+      .i_size_log2(5'd2),
+      .i_tail(rx_tail),
+      .i_restart(1'b0),
+      .i_promisc(1'b1),
+      .i_mac(48'h0),
+      .i_stop(1'b0),
+      .i_abort(1'b0),
+      .o_head(),
+      .o_idle(),
+      .i_fifo_valid(rx_fifo_valid),
+      .o_fifo_ready(rx_fifo_ready),
+      .i_fifo_data(rx_fifo_data),
+      .i_fifo_code(rx_fifo_code),
+      .o_req_valid(rx_req_valid),
+      .i_req_ready(1'b1),
+      .o_req_write(rx_req_write),
+      .o_req_addr(rx_req_addr),
+      .o_req_wdata(rx_req_wdata),
+      .o_req_wstrb(rx_req_wstrb),
+      .o_req_kind(rx_req_kind),
+      .o_req_tag(rx_req_tag),
+      .i_resp_valid(rx_resp_valid),
+      .i_resp_kind(rx_resp_kind),
+      .i_resp_tag(rx_resp_tag),
+      .i_resp_error(1'b0),
+      .i_resp_rdata(rx_resp_rdata),
+      .o_desc_err(rx_desc_err),
+      .o_complete(rx_complete),
+      .o_complete_flags(rx_complete_flags),
+      .o_complete_bytes(),
+      .o_filtered(),
+      .o_desc_starved()
+  );
+
+  // --- nic_tx_engine under ADDR_WIDTH=32, 4 GiB aperture ---
+  logic [15:0] tx_tail = 16'd0;
+  logic        tx_req_valid, tx_req_write;
+  logic [31:0] tx_req_addr;
+  logic [255:0] tx_req_wdata, tx_resp_rdata = '0;
+  logic [31:0] tx_req_wstrb;
+  logic [ 1:0] tx_req_kind, tx_resp_kind = '0;
+  logic [ 3:0] tx_req_tag, tx_resp_tag = '0;
+  logic        tx_resp_valid = 1'b0;
+  logic        tx_complete, tx_desc_err;
+  logic [ 2:0] tx_complete_flags;
+  nic_tx_engine #(
+      .ADDR_WIDTH(32),
+      .APERTURE_BASE(64'h8000_0000),
+      .APERTURE_BYTES(64'h1_0000_0000)
+  ) u_tx (
+      .i_clk(clk),
+      .i_rst(rst),
+      .i_enable(1'b1),
+      .i_wide_mode(1'b0),
+      .i_base(32'h8011_0000),
+      .i_size_log2(5'd2),
+      .i_tail(tx_tail),
+      .i_restart(1'b0),
+      .i_stop(1'b0),
+      .i_abort(1'b0),
+      .o_head(),
+      .o_idle(),
+      .o_fifo_valid(),
+      .i_fifo_ready(1'b1),
+      .o_fifo_data(),
+      .o_fifo_code(),
+      .o_fifo_csum(),
+      .o_fifo_abort(),
+      .o_segment_err(),
+      .o_req_valid(tx_req_valid),
+      .i_req_ready(1'b1),
+      .o_req_write(tx_req_write),
+      .o_req_addr(tx_req_addr),
+      .o_req_wdata(tx_req_wdata),
+      .o_req_wstrb(tx_req_wstrb),
+      .o_req_kind(tx_req_kind),
+      .o_req_tag(tx_req_tag),
+      .i_resp_valid(tx_resp_valid),
+      .i_resp_kind(tx_resp_kind),
+      .i_resp_tag(tx_resp_tag),
+      .i_resp_error(1'b0),
+      .i_resp_rdata(tx_resp_rdata),
+      .o_desc_err(tx_desc_err),
+      .o_complete(tx_complete),
+      .o_complete_flags(tx_complete_flags),
+      .o_complete_bytes()
+  );
+
+  // Two descriptors per 32-byte line: slot 0 wraps 2^32, slot 1 ends at 2^32.
+  localparam logic [255:0] RxDescLine = {
+      32'd0, 32'd0, 32'd64, 32'hFFFF_FFC0,
+      32'd0, 32'd0, 32'd64, 32'hFFFF_FFE0
+  };
+  localparam logic [255:0] TxDescLine = {
+      32'd0, 32'd0, 32'h0003_0040, 32'hFFFF_FFC0,
+      32'd0, 32'd0, 32'h0003_0040, 32'hFFFF_FFE0
+  };
+
+  int rx_data_reqs = 0, tx_data_reqs = 0;
+  int rx_comps = 0, tx_comps = 0;
+  logic [2:0] rx_flags[2], tx_flags[2];
+  logic [31:0] rx_addrs[4], tx_addrs[4];
+
+  task automatic tick();
+    logic rx_pend, tx_pend;
+    logic [1:0] rx_pkind, tx_pkind;
+    logic [3:0] rx_ptag, tx_ptag;
+    logic [255:0] rx_prdata, tx_prdata;
+    #1;
+    rx_pend = rx_req_valid;
+    rx_pkind = rx_req_kind;
+    rx_ptag = rx_req_tag;
+    rx_prdata = (rx_req_kind == nic_pkg::ReqKindDesc) ? RxDescLine : 256'd0;
+    if (rx_req_valid && rx_req_kind == nic_pkg::ReqKindData) begin
+      if (rx_req_addr < 32'h8000_0000) $fatal(1, "RX wrapped below aperture: %h", rx_req_addr);
+      if (rx_data_reqs < 4) rx_addrs[rx_data_reqs] = rx_req_addr;
+      rx_data_reqs++;
+    end
+    tx_pend = tx_req_valid;
+    tx_pkind = tx_req_kind;
+    tx_ptag = tx_req_tag;
+    tx_prdata = (tx_req_kind == nic_pkg::ReqKindDesc) ? TxDescLine : 256'hA5A5_A5A5;
+    if (tx_req_valid && tx_req_kind == nic_pkg::ReqKindData) begin
+      if (tx_req_addr < 32'h8000_0000) $fatal(1, "TX wrapped below aperture: %h", tx_req_addr);
+      if (tx_data_reqs < 4) tx_addrs[tx_data_reqs] = tx_req_addr;
+      tx_data_reqs++;
+    end
+    clk = 1'b1; #4;
+    if (rx_complete && rx_comps < 2) begin
+      rx_flags[rx_comps] = rx_complete_flags;
+      rx_comps++;
+    end
+    if (tx_complete && tx_comps < 2) begin
+      tx_flags[tx_comps] = tx_complete_flags;
+      tx_comps++;
+    end
+    clk = 1'b0; #5;
+    rx_resp_valid = rx_pend;
+    rx_resp_kind = rx_pkind;
+    rx_resp_tag = rx_ptag;
+    rx_resp_rdata = rx_prdata;
+    tx_resp_valid = tx_pend;
+    tx_resp_kind = tx_pkind;
+    tx_resp_tag = tx_ptag;
+    tx_resp_rdata = tx_prdata;
+  endtask
+
+  task automatic csr_wr(input logic [11:0] off, input logic [31:0] val);
+    csr_wr_off = off; csr_wr_data = val; csr_wr_en = 1'b1;
+    tick();
+    csr_wr_en = 1'b0;
+  endtask
+
+  task automatic push_rx_frame();
+    for (int beat = 0; beat < 8; beat++) begin
+      bit accepted;
+      accepted = 1'b0;
+      rx_fifo_valid = 1'b1;
+      rx_fifo_code = (beat == 7) ? 4'b1111 : 4'b0111;
+      for (int wait_c = 0; wait_c < 64; wait_c++) begin
+        #1;
+        if (rx_fifo_ready) begin
+          tick();
+          accepted = 1'b1;
+          break;
+        end
+        tick();
+      end
+      if (!accepted) $fatal(1, "RX beat %0d never accepted", beat);
+    end
+    rx_fifo_valid = 1'b0;
+  endtask
+
+  initial begin
+    repeat (3) tick();
+    rst = 1'b0;
+
+    // 1. CSR ring_ok: 64 B ring at 0xFFFF_FFE0 wraps 2^32 and must be refused.
+    csr_wr(nic_pkg::RxBaseOffset, 32'hFFFF_FFE0);
+    csr_wr(nic_pkg::RxSizeOffset, 32'd2);
+    csr_wr(nic_pkg::TxBaseOffset, 32'hFFFF_FFE0);
+    csr_wr(nic_pkg::TxSizeOffset, 32'd2);
+    csr_wr(nic_pkg::CtrlOffset, 32'h3);
+    csr_rd_off = nic_pkg::StatusOffset;
+    #1;
+    if (csr_rx_en || csr_tx_en) $fatal(1, "CSR enabled wrapping rings: rx=%0b tx=%0b", csr_rx_en, csr_tx_en);
+    if (csr_rd_pair[7:6] != 2'b11) $fatal(1, "expected RX/TX_CONFIG_ERR, got STATUS=%h", csr_rd_pair[31:0]);
+
+    // 64 B ring at 0xFFFF_FFC0 ends exactly at 2^32 and must succeed.
+    csr_wr(nic_pkg::RxBaseOffset, 32'hFFFF_FFC0);
+    csr_wr(nic_pkg::TxBaseOffset, 32'hFFFF_FFC0);
+    csr_wr(nic_pkg::CtrlOffset, 32'h3);
+    #1;
+    if (!csr_rx_en || !csr_tx_en) $fatal(1, "CSR refused boundary-fitting rings: rx=%0b tx=%0b", csr_rx_en, csr_tx_en);
+
+    // 2. RX engine: descriptor 0 wraps 2^32 (must fail with ERR, 0 data writes);
+    //    descriptor 1 ends at 2^32 (must succeed with 2 line writes).
+    rx_tail = 16'd2;
+    push_rx_frame();
+    for (int i = 0; i < 64 && rx_comps < 1; i++) tick();
+    if (rx_comps != 1 || !rx_flags[0][nic_pkg::FlagErr] || rx_data_reqs != 0)
+      $fatal(1, "RX bad desc: comps=%0d flags=%b data_reqs=%0d", rx_comps, rx_flags[0], rx_data_reqs);
+
+    push_rx_frame();
+    for (int i = 0; i < 64 && rx_comps < 2; i++) tick();
+    if (rx_comps != 2 || rx_flags[1] != 3'b000 || rx_data_reqs != 2 ||
+        rx_addrs[0] != 32'hFFFF_FFC0 || rx_addrs[1] != 32'hFFFF_FFE0)
+      $fatal(1, "RX good desc: comps=%0d flags=%b reqs=%0d addrs=%h,%h",
+             rx_comps, rx_flags[1], rx_data_reqs, rx_addrs[0], rx_addrs[1]);
+
+    // 3. TX engine: descriptor 0 wraps 2^32 (must fail with ERR, 0 data reads);
+    //    descriptor 1 ends at 2^32 (must succeed with 2 line reads).
+    tx_tail = 16'd1;
+    for (int i = 0; i < 64 && tx_comps < 1; i++) tick();
+    if (tx_comps != 1 || !tx_flags[0][nic_pkg::FlagErr] || tx_data_reqs != 0)
+      $fatal(1, "TX bad desc: comps=%0d flags=%b data_reqs=%0d", tx_comps, tx_flags[0], tx_data_reqs);
+
+    tx_tail = 16'd2;
+    for (int i = 0; i < 96 && tx_comps < 2; i++) tick();
+    if (tx_comps != 2 || tx_flags[1] != 3'b000 || tx_data_reqs != 2 ||
+        tx_addrs[0] != 32'hFFFF_FFC0 || tx_addrs[1] != 32'hFFFF_FFE0)
+      $fatal(1, "TX good desc: comps=%0d flags=%b reqs=%0d addrs=%h,%h",
+             tx_comps, tx_flags[1], tx_data_reqs, tx_addrs[0], tx_addrs[1]);
+
+    $display("PASS");
+    $finish;
+  end
+endmodule
+"""
+    )
+    build = subprocess.run(
+        [
+            "verilator",
+            "--binary",
+            "--assert",
+            "--timing",
+            "-DFROST_SIM_ASSERTIONS",
+            "--top-module",
+            "tb_nic_bounds",
+            *(str(path) for path in rtl_files),
+            str(tb),
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=90,
+        check=False,
+    )
+    assert build.returncode == 0, build.stderr
+    run = subprocess.run(
+        [str(tmp_path / "obj_dir/Vtb_nic_bounds")],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert run.returncode == 0 and "PASS" in run.stdout, run.stdout + run.stderr

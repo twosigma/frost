@@ -205,12 +205,14 @@ module nic_rx_engine #(
   logic [2:0] outstanding_q;  // data writes accepted by the front-end, not yet answered
   logic [TAG_BITS-1:0] seq_q;
 
+  localparam logic [64:0] PortEnd = 65'd1 << ADDR_WIDTH;
+  localparam logic [64:0] ApertureEnd = 65'(APERTURE_BASE) + 65'(APERTURE_BYTES);
+  localparam logic [64:0] ReachEnd = (ApertureEnd < PortEnd) ? ApertureEnd : PortEnd;
   function automatic logic in_aperture(input logic [63:0] addr, input logic [15:0] len);
     logic [64:0] last_plus_one;
     last_plus_one = 65'(addr) + 65'(len);
-    in_aperture = (addr >= APERTURE_BASE) &&
-        ((ADDR_WIDTH == 64) || ((addr >> ADDR_WIDTH) == 0)) &&
-        (last_plus_one <= (65'(APERTURE_BASE) + 65'(APERTURE_BYTES)));
+    in_aperture = (addr >= APERTURE_BASE) && ({1'b0, addr} < ReachEnd) &&
+        (last_plus_one <= ReachEnd);
   endfunction
 
   // S_IDLE registers filter and descriptor checks; S_ADMIT acts on them.
