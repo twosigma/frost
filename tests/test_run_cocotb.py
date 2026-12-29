@@ -9356,7 +9356,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Standalone NIC engine with core-clock AXI4-Stream and MAC sidebands, "
             "TX segmentation parameters, open-chain TX ring restart, RX and TX readiness loss, "
-            "PAUSE threshold limits, "
+            "RX limit replay, PAUSE threshold limits, "
             "descriptor error accounting and descriptor and status retries"
         ),
     ),
