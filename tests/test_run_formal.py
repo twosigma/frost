@@ -22541,12 +22541,13 @@ def test_coherence_sc_wa_overlap_contract() -> None:
         assert f"hierarchy -top {top}" in script
         assert f"prep -flatten -top {top}" in script
         assert "select -assert-none t:$check r:FLAVOR=assume %i" in script
-        assert "select -assert-count 142 t:$check r:FLAVOR=assert %i" in script
+        assert "select -assert-count 143 t:$check r:FLAVOR=assert %i" in script
         assert (
             "select -assert-count 17 t:$check r:FLAVOR=assert %i c:*p_sc_* %d" in script
         )
         assert not any(line.startswith("chformal -assert") for line in script)
         for count, pattern in (
+            (1, "*p_sc_store_reuse"),
             (2, "*p_gen_engine_put_*"),
             (12, "*p_slot_*"),
             (2, "*p_gen_sc_grantm_no_wb*"),
