@@ -165,12 +165,30 @@ static int blocked_fork_round(int touch_stack)
     return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : 11;
 }
 
+static int wait_for_alarm(void)
+{
+    struct itimerval itv;
+    struct timespec rem = {0, 200 * 1000 * 1000};
+    if (unblock_signal(SIGALRM) != 0)
+        return 23;
+    g_got = 0;
+    memset(&itv, 0, sizeof(itv));
+    itv.it_value.tv_usec = 5000;
+    if (setitimer(ITIMER_REAL, &itv, NULL) != 0)
+        return 21;
+    while (!g_got) {
+        if (nanosleep(&rem, &rem) == 0)
+            break;
+        if (errno != EINTR)
+            break;
+    }
+    return g_got ? 0 : 22;
+}
+
 /* v9/v10: SIGALRM onto an alternate signal stack, fresh or pre-touched. */
 static int altstack_round(int touch_first)
 {
     struct sigaction sa;
-    struct itimerval itv;
-    struct timespec nap = {0, 20 * 1000 * 1000};
     stack_t ss;
     size_t len = 64 * 1024;
     void *mem = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -189,32 +207,17 @@ static int altstack_round(int touch_first)
     sigemptyset(&sa.sa_mask);
     if (sigaction(SIGALRM, &sa, NULL) != 0)
         return 20;
-    memset(&itv, 0, sizeof(itv));
-    itv.it_value.tv_usec = 5000;
-    if (setitimer(ITIMER_REAL, &itv, NULL) != 0)
-        return 21;
-    g_got = 0;
-    nanosleep(&nap, NULL);
-    return g_got ? 0 : 22;
+    return wait_for_alarm();
 }
 
 static int variant(int v)
 {
     struct timespec ts;
     switch (v) {
-        case 0: {
-            struct itimerval itv;
-            struct timespec nap = {0, 20 * 1000 * 1000};
+        case 0:
             if (install(SIGALRM, 0, 0) != 0)
                 return 20;
-            memset(&itv, 0, sizeof(itv));
-            itv.it_value.tv_usec = 5000;
-            if (setitimer(ITIMER_REAL, &itv, NULL) != 0)
-                return 21;
-            g_got = 0;
-            nanosleep(&nap, NULL);
-            return g_got ? 0 : 22;
-        }
+            return wait_for_alarm();
         case 1:
             if (install(SIGCHLD, 0, 1) != 0)
                 return 20;

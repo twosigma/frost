@@ -6907,3 +6907,63 @@ def test_frost_sigprobe_requires_sigchld_delivery(tmp_path: Path) -> None:
         assert res.returncode == 1, res.stdout + res.stderr
         assert f"FROST_SIGPROBE v{variant} " in res.stdout
         assert ": exit 13\n" in res.stdout
+
+
+def test_frost_sigprobe_clears_flag_and_unblocks_sigalrm_before_setitimer(
+    tmp_path: Path,
+) -> None:
+    """Separately verify 15 ms early-alarm delay and inherited blocked SIGALRM."""
+
+    def inject_post_setitimer_delay(src: str) -> str:
+        pattern = (
+            r"([ \t]*if \(setitimer\(ITIMER_REAL, &itv, NULL\) != 0\)\n"
+            r"[ \t]*return 21;)"
+        )
+        delay = (
+            "\n    {\n"
+            "        struct timespec d = {0, 15 * 1000 * 1000};\n"
+            "        while (nanosleep(&d, &d) < 0 && errno == EINTR) {\n"
+            "        }\n"
+            "    }"
+        )
+        updated, count = re.subn(pattern, r"\1" + delay, src)
+        assert count >= 1
+        return updated
+
+    # (a) 15 ms delay with SIGALRM unblocked: preserves early alarm delivery.
+    delayed = _compile_host_frost_sigprobe(
+        tmp_path, mutate=inject_post_setitimer_delay, name="sigprobe_delay"
+    )
+    unblocked_launcher = (
+        "import os, signal, sys\n"
+        "signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})\n"
+        "os.execv(sys.argv[1], sys.argv[1:])\n"
+    )
+    for variant in (0, 9, 10):
+        res = subprocess.run(
+            [sys.executable, "-c", unblocked_launcher, str(delayed), str(variant)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert res.returncode == 0, res.stdout + res.stderr
+        assert f"FROST_SIGPROBE v{variant} " in res.stdout
+        assert ": ok\n" in res.stdout
+
+    # (b) Inherited blocked SIGALRM without delay: unblocked before setitimer.
+    normal = _compile_host_frost_sigprobe(tmp_path, name="sigprobe_alrm_ok")
+    blocked_launcher = (
+        "import os, signal, sys\n"
+        "signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})\n"
+        "os.execv(sys.argv[1], sys.argv[1:])\n"
+    )
+    for variant in (0, 9, 10):
+        res = subprocess.run(
+            [sys.executable, "-c", blocked_launcher, str(normal), str(variant)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert res.returncode == 0, res.stdout + res.stderr
+        assert f"FROST_SIGPROBE v{variant} " in res.stdout
+        assert ": ok\n" in res.stdout
