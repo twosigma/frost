@@ -261,6 +261,56 @@ module line_port_arbiter #(
     end
   end
 
+`ifdef LINE_ARBITER_GRANT_PROOF
+  // Index the original packet with the reference winner. The response
+  // can return in any order and need not be for the current winner.
+  always_comb begin
+    p_offer : assert (o_down_req_valid == (|i_up_req_valid));
+    p_port_ready :
+    assert (o_up_req_ready == ({NUM_PORTS{i_down_req_ready}} &
+            ((|i_up_req_valid) ? (NUM_PORTS'(1) << f_sel) : '1)));
+    if (|i_up_req_valid)
+      p_packet :
+      assert ({o_down_req_id, o_down_req_write, o_down_req_maintenance,
+               o_down_req_addr, o_down_req_wstrb, o_down_req_wdata} ==
+              {f_sel, i_up_req_id[f_sel], i_up_req_write[f_sel], i_up_req_maintenance[f_sel],
+               i_up_req_addr[f_sel], i_up_req_wstrb[f_sel], i_up_req_wdata[f_sel]});
+    p_reply_route :
+    assert (o_up_resp_valid == (i_down_resp_valid ?
+            NUM_PORTS'(1) << (i_down_resp_id >> UP_ID_BITS) : '0));
+    for (int p = 0; p < int'(NUM_PORTS); p++) begin
+      if (o_up_resp_valid[p])
+        assert ({PortBits'(p), o_up_resp_id[p], o_up_resp_error[p], o_up_resp_rdata[p]} ==
+                {i_down_resp_id, i_down_resp_error, i_down_resp_rdata});
+    end
+  end
+
+  // Count competing transfers, including grants to other starved
+  // ports. The reference keeps counting after the DUT saturates.
+  if (STARVATION_LIMIT != 0) begin : gen_wait_proof
+    localparam int unsigned Bound = STARVATION_LIMIT + NUM_PORTS - 2;
+    localparam int unsigned AgeBits = $clog2(Bound + 2);
+    logic [NUM_PORTS-1:0] expect_starved, due;
+    logic seen_reset = 1'b0;
+    always_ff @(posedge i_clk) if (i_rst) seen_reset <= 1'b1;
+    for (genvar p = 0; p < NUM_PORTS; p++) begin : gen_port
+      logic [AgeBits-1:0] age_q;
+      assign expect_starved[p] = i_up_req_valid[p] && age_q >= AgeBits'(STARVATION_LIMIT);
+      assign due[p] = i_up_req_valid[p] && age_q >= AgeBits'(Bound);
+      always_ff @(posedge i_clk) begin
+        if (i_rst || !i_up_req_valid[p] || o_up_req_ready[p]) age_q <= '0;
+        else if (i_down_req_ready) age_q <= age_q + 1'b1;
+      end
+    end
+    always_ff @(posedge i_clk) begin
+      if (seen_reset && !i_rst) begin
+        p_starvation : assert (starved == expect_starved);
+        if (i_down_req_ready) p_service : assert ((due & ~o_up_req_ready) == '0);
+      end
+    end
+  end
+`endif
+
 `ifndef SYNTHESIS
   // The priority rule in its encoded form: the lowest requesting port, then
   // the lowest starved port over it, 0 when idle. The flat grant above must
