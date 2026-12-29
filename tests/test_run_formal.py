@@ -12518,7 +12518,7 @@ SBY_TASKS = [
     ),
     (
         "zvvm_bf16_exec_v256_m2_bmc",
-        "Zvvm BF16 matrix NaN no-early-exit and late 0*inf equivalence at VLEN 256 (mode 2)",
+        "Zvvm BF16 matrix NaN propagation, late 0*inf and aliased m4 signaling NaN at VLEN 256 (mode 2)",
     ),
     (
         "zvvm_bf16_exec_v256_m3_lm0_bmc",
@@ -12534,7 +12534,7 @@ SBY_TASKS = [
     ),
     (
         "zvvm_bf16_exec_v256_cover",
-        "Zvvm BF16 matrix sequencer reachability at VLEN 256",
+        "Zvvm BF16 matrix sequencer reachability including shared operands at LMUL=4, vl=12 and VLEN 256",
     ),
     (
         "zvvm_bf16_dual_bmc",

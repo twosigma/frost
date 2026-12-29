@@ -444,16 +444,14 @@ module zvvm_bf16_equiv #(
   end
 endmodule
 
-// Bounded sequencer, VRF protocol, and full-VRF/fflags equivalence proof for
-// vec_matrix_exec(BF16_EN=1) at VLEN 128 or 256. Explores 4 curated modes
-// (exact flag-free per-register addressing, rounding-mode/RTO/signed-zero/
-// overflow/subnormal across all 5 frm modes, NaN no-early-exit + late 0*inf,
-// and tail sNaN isolation), LMUL in {1,2,4}, N in 0..Rows, vs1==vs2 aliasing,
-// and vd_base in {0,16}, with universal (col, row) verification checked in
-// always_comb and matched cover witnesses at CheckCycle. Optional
-// CHECK_MODE/CHECK_LMUL/CHECK_SAME_AB parameters (>= 0) partition VLEN=256 BMC
-// exhaustively across all modes, LMULs, and aliasing combinations with zero
-// assumptions.
+// Check the sequencer, VRF protocol, destination group and flags at VLEN
+// 128 and 256. Each mode explores m1 and m2 through N=Rows and m4 through
+// N=2, both destination bases, every column and row, and all five rounding
+// modes. Mode 0 checks exact addressing with separate or aliased sources.
+// Mode 1 includes rounding, signed zero, overflow and subnormals. Mode 2
+// checks late invalid operations after a NaN, including an extra VLEN 256
+// m4, N=3 case with shared operands and a signaling NaN. Mode 3 isolates
+// tail signaling NaNs. CHECK_* partitions select subsets of these cases.
 module zvvm_bf16_exec_formal #(
     parameter int unsigned VLEN          = 256,
     parameter int          CHECK_MODE    = -1,
@@ -474,7 +472,7 @@ module zvvm_bf16_exec_formal #(
   localparam logic [Bytes-1:0] HiHalfBe = {{HalfBytes{1'b1}}, {HalfBytes{1'b0}}};
   localparam logic [5:0] CheckCycle = (VLEN == 128) ? 6'd43 :
       (CHECK_LMUL == 0) ? 6'd34 :
-      (CHECK_LMUL == 2) ? 6'd43 : 6'd50;
+      ((CHECK_LMUL == 2) && ((CHECK_MODE == 0) || (CHECK_MODE == 3))) ? 6'd43 : 6'd50;
 
   logic [5:0] cycle = 6'd0;
   logic [1:0] mode_q, lmul_code_q;
@@ -486,7 +484,8 @@ module zvvm_bf16_exec_formal #(
   logic [1:0] mode_eff, lmul_eff;
   logic [2:0] frm_eff;
   logic [3:0] n_eff;
-  logic same_ab_eff;
+  wire select_alias = (CHECK_SAME_AB >= 0) ? 1'(CHECK_SAME_AB) : same_ab_raw_q;
+  logic same_ab_eff, late_snan_alias;
   logic [4:0] vd_base, vs1_base, vs2_base;
   logic [5:0] passes, two_n, pass_len, done_cycle;
 
@@ -494,10 +493,15 @@ module zvvm_bf16_exec_formal #(
     mode_eff = (CHECK_MODE >= 0) ? 2'(CHECK_MODE) : mode_q;
     lmul_eff = (CHECK_LMUL >= 0) ? 2'(CHECK_LMUL) : ((lmul_code_q == 2'd3) ? 2'd0 : lmul_code_q);
     frm_eff = (frm_raw_q > 3'd4) ? 3'd0 : frm_raw_q;
-    same_ab_eff = (mode_eff == 2'd0) ?
-        ((CHECK_SAME_AB >= 0) ? 1'(CHECK_SAME_AB) : same_ab_raw_q) : 1'b0;
+    // At VLEN 256 the mode 2 partition checks at cycle 50. Four passes
+    // over three columns finish at cycle 44, after the VLEN 128 check.
+    late_snan_alias = (VLEN == 256) && (mode_eff == 2'd2) && (lmul_eff == 2'd2) &&
+        select_alias && (n_sel_q == 4'd3);
+    same_ab_eff = (mode_eff == 2'd0) ? select_alias : late_snan_alias;
 
-    if (lmul_eff == 2'd2) begin
+    if (late_snan_alias) begin
+      n_eff = 4'd3;
+    end else if (lmul_eff == 2'd2) begin
       n_eff = (n_sel_q > 4'd2) ? 4'd2 : n_sel_q;
     end else begin
       n_eff = (n_sel_q > 4'(Rows)) ? 4'(Rows) : n_sel_q;
@@ -981,8 +985,11 @@ module zvvm_bf16_exec_formal #(
     always_comb begin
       if (mode_eff == 2'd0) ab_reg_tbl[gidx] = RegM0;
       else if (mode_eff == 2'd1) ab_reg_tbl[gidx] = RegM1;
-      else if (mode_eff == 2'd2) ab_reg_tbl[gidx] = RegM2;
-      else begin
+      else if (mode_eff == 2'd2) begin
+        ab_reg_tbl[gidx] = RegM2;
+        // The last shared register supplies both A row 0 and B column 0.
+        if (late_snan_alias && (gidx == 3)) ab_reg_tbl[gidx][15:0] = 16'h7F81;
+      end else begin
         ab_reg_tbl[gidx] = RegM0;
         if (gidx >= 4) begin
           for (int r = 0; r < Rows; r++) begin
@@ -1072,7 +1079,10 @@ module zvvm_bf16_exec_formal #(
         end else if (mode_eff == 2'd1) begin
           exp_tbl[gc][gr] = m1_val[31:0];
         end else begin
-          if (gr == 0) exp_tbl[gc][gr] = 32'h7FC0_0000;
+          // Away from the exceptional row and column both operands are
+          // 1.0, so C starts at 1 and gains four pairs of 1 * 1.
+          if ((gr == 0) || (late_snan_alias && (gc == 0))) exp_tbl[gc][gr] = 32'h7FC0_0000;
+          else if (late_snan_alias) exp_tbl[gc][gr] = 32'h4110_0000;
           else exp_tbl[gc][gr] = (lmul_eff == 2'd0) ? 32'h4040_0000 : 32'h7F80_0000;
         end
       end
@@ -1177,6 +1187,7 @@ module zvvm_bf16_exec_formal #(
       // Final VRF and accumulated fflags check at CheckCycle, paired with
       // explicit covers under the exact same sampling condition.
       if (cycle == CheckCycle) begin
+        p_complete_at_check : assert (cycle >= done_cycle);
         p_vrf_exact : assert (chk_actual == chk_expected);
         p_flags_exact :
         assert ((flags_seen_q == (exp_flags != 5'd0)) && (captured_flags_q == exp_flags));
@@ -1195,6 +1206,11 @@ module zvvm_bf16_exec_formal #(
         c_chk_tail_snan :
         cover ((mode_eff == 2'd3) && (n_eff == 4'(Rows - 1)) && (lmul_eff == 2'd0));
         c_chk_vl0 : cover (n_eff == 4'd0);
+        if (VLEN == 256) begin
+          c_chk_lmul4_alias_nan :
+          cover ((mode_eff == 2'd2) && (lmul_eff == 2'd2) && (vl_eff == 16'd12) &&
+                 (vd_base == 5'd16) && (vs1_base == vs2_base) && (captured_flags_q == 5'b10000));
+        end
         c_chk_lmul4 : cover ((mode_eff == 2'd1) && (lmul_eff == 2'd2) && (n_eff == 4'd2));
       end
     end
