@@ -2134,7 +2134,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "zvkt_exec.sby",
-        "Vector integer, crypto and FP slide-one executors: equal controls and independent data preserve completion and register-file write strobes at VLEN 128, 256 and 512",
+        "Vector integer, crypto and FP slide-one executors compare completion, write strobes, integer read reservations, stream handoffs and FP dependency masks at VLEN 128, 256 and 512",
         tasks=(
             "int128_prove",
             "int128_cover",

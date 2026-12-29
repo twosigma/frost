@@ -29,7 +29,15 @@ their own operand-independent latency requirement and are included here.
 | `zvkt_group` | Production group sequencer, dependency masks and integer lanes, at VLEN 128/256/512. Compares idle, group-ready, pending destination register masks, VRF write strobes and unsupported indication, including overlapping group instructions. Also checks compare ownership, the mask write port and the merge of an arbitrary bit. Registered VRF read responses are cut to independent unconstrained values, overapproximating all stored data. Auxiliary execution units are quiescent; their active contracts are checked separately. The proofs also keep the idle FP executor's contexts, beats and lane entries empty, so the cover tasks replace the FP lanes and the ordered-sum adder with the same idle stand-ins. |
 | `zvkt_vtox` | Off-head VMV.X.S at VLEN 128/256/512: oldest-tag selection, older-ROB/backend hazards, the production port-4 arbiter, data capture and CDB grant. Compares state, acceptance, port-4 request/grant, read enable, active read address, completion valid/tag, grant completion and local idle. Independent port-4 data can change every cycle. |
 
-The integer executor proof uses standalone issue. It compares both copies
+The integer executor uses the split-issue engine's `STREAM_ISSUE=1`.
+Both copies receive the same issue pulse. A fresh instruction may arrive
+on idle, stream readiness or the finishing write, as determined by the first
+copy. Equality of those three signals is a property. The paired FP grant
+and yield controls can vary independently each clock but are shared across
+the copies. This includes pauses of the final product read.
+The proof compares acceptance, the next read reservation, product read,
+final read and write-slot selection as well as completion and write strobes.
+It compares both copies
 in the current frame and proves the relation across one arbitrary step.
 The relation includes the first-read flag, widening selector, predicate
 capture, beat index, product strobes and final-read history. Carry, borrow
@@ -42,7 +50,18 @@ and excludes the old element loop. Mask logic still needs its snapshot.
 The proof frees write data and unused byte enables, divider completion
 decisions and compression results independently in each copy. All
 selected operations must preserve the observed timing for every value
-on those wires. Overlapping issue is checked separately.
+on those wires. Three covers require a legal product handoff on the last
+read, a legal successor on a finishing write and a product read resuming
+after a paired grant. A replacement clears eligibility for the isolated
+instruction covers so an older write cannot satisfy a successor's witness.
+
+The slide proof uses registered hazards, predecoded overlap and external
+read selection. FP rolling and dot pairing are enabled at VLEN 256 and
+512. The selection, preparation request and dependency masks are shared
+symbolic inputs. Slides issue singly with pairing and overlap inactive.
+The copies must also agree on the outstanding read/write and destination
+masks. A slide cannot request a paired read port or leave a paired read
+outstanding.
 
 The group proof keeps four induction frames. It checks that the idle
 auxiliary pipelines cannot produce a write, including after an arbitrary

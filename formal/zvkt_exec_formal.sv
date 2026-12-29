@@ -37,6 +37,16 @@ module zvkt_exec_formal #(
   (* anyseq *) logic [1:0][63:0] scalar;
   (* anyseq *) logic [1:0][3:0][VLEN-1:0] data;
   logic [1:0] idle, we;
+  (* anyseq *) logic pair_grant, pair_yield;
+  (* anyseq *) logic [31:0] rw_mask, wr_mask;
+  (* anyseq *) logic fp_prepare;
+  (* anyseq *) logic [3:0][4:0] selected_addr;
+  (* anyseq *) logic selected_fp;
+  logic [1:0] stream_ready, finishing, final_read, slot_next;
+  // Drive the same issue pulse into both copies, including the last read
+  // and drain of an older product. The queue may withhold any such pulse.
+  // Compare readiness itself below. Never assume agreement to admit work.
+  wire int_replace = KIND == 0 && valid && !idle[0] && (finishing[0] || stream_ready[0]);
   logic [1:0][3:0][VLEN-1:0] operand_data;
   logic [1:0][63:0] scalar_data;
   logic started = 1'b0;
@@ -70,6 +80,19 @@ module zvkt_exec_formal #(
   assign gather_vector = KIND == 0 && running_insn[14:12] == 0 &&
       (running_insn[31:26] inside {6'h0c,6'h0e});
   assign scalar_control = KIND == 0 && insn[14:12] == 4 && (f6 inside {6'h0c, 6'h0e, 6'h0f});
+  if (KIND == 0) begin : gen_stream_witness
+    // Reach a legal successor both on the last read and on a final write.
+    wire legal_next = !riscv_pkg::vector_arith_illegal(
+        {4'b0, sew, lmul}, insn, VLEN, vl, vstart
+    ) && vl <= vlmax;
+    always_ff @(posedge i_clk) begin
+      if (started && !rst && legal_q) begin
+        cover (legal_next && int_replace && final_read[0] && stream_ready[0]);
+        cover (legal_next && int_replace && finishing[0]);
+        cover (final_read[0] && $past(!rst && pair_grant && gen_copy[0].gen_int.dut.state == 24));
+      end
+    end
+  end
   if (KIND == 0) begin : gen_carry_witness
     assign carry_mask_different = gen_copy[0].gen_int.dut.mask0_q !=
         gen_copy[1].gen_int.dut.mask0_q;
@@ -295,11 +318,14 @@ module zvkt_exec_formal #(
   for (genvar c = 0; c < 2; c++) begin : gen_copy
     if (KIND == 0) begin : gen_int
       vec_int_exec #(
-          .VLEN(VLEN)
+          .VLEN(VLEN),
+          .STREAM_ISSUE(1'b1)
       ) dut (
           .i_clk(i_clk),
           .i_rst(rst),
-          .i_valid(valid),
+          .i_valid((valid && idle[0]) || int_replace),
+          .i_pair_yield(pair_yield),
+          .i_pair_grant(pair_grant),
           .i_insn(insn),
           .i_sew(sew),
           .i_lmul(lmul),
@@ -307,9 +333,10 @@ module zvkt_exec_formal #(
           .i_vstart(vstart),
           .i_scalar(scalar_data[c]),
           .i_vxrm(vxrm),
-          .o_stream_ready(),
-          .o_final_read(),
-          .o_finishing(),
+          .o_stream_ready(stream_ready[c]),
+          .o_final_read(final_read[c]),
+          .o_finishing(finishing[c]),
+          .o_rd_slot_next(slot_next[c]),
           .o_idle(idle[c]),
           .o_sat(),
           .o_raddr(),
@@ -346,6 +373,11 @@ module zvkt_exec_formal #(
       vec_fp_exec #(
           .VLEN(VLEN),
           .LANES(FP_LANES),
+          .DOT_PAIR(VLEN >= 256),
+          .FP_ROLLING(VLEN >= 256 && vec_pkg::FpRolling),
+          .EXTERNAL_READ_MUX(1'b1),
+          .PREDECODED_OVERLAP(1'b1),
+          .REGISTERED_HAZARD(1'b1),
           .VRF_REG_DATA(REG_DATA)
       ) dut (
           .i_clk(i_clk),
@@ -357,8 +389,11 @@ module zvkt_exec_formal #(
           .i_vstart(vstart),
           .i_scalar(scalar_data[c]),
           .i_frm(3'b0),
-          .i_rw_mask('1),
-          .i_wr_mask('1),
+          .i_rw_mask(rw_mask),
+          .i_wr_mask(wr_mask),
+          .i_prepare(fp_prepare && !idle[0]),
+          .i_selected_addr(selected_addr),
+          .i_selected_fp(selected_fp),
           .o_ready(),
           .o_wr_mask(),
           .o_rw_mask(),
@@ -391,6 +426,13 @@ module zvkt_exec_formal #(
     end
     always_comb begin
       if (started && !rst) begin
+        assert (slot_next[0] == slot_next[1]);
+        assert (final_read[0] == final_read[1]);
+        assert (stream_ready[0] == stream_ready[1]);
+        assert (finishing[0] == finishing[1]);
+        assert (gen_copy[0].gen_int.dut.accept == gen_copy[1].gen_int.dut.accept);
+        assert (gen_copy[0].gen_int.dut.rd_mul == gen_copy[1].gen_int.dut.rd_mul);
+        assert (gen_copy[0].gen_int.dut.pipe_write == gen_copy[1].gen_int.dut.pipe_write);
         assert (gen_copy[0].gen_int.dut.state == gen_copy[1].gen_int.dut.state);
         // Equal idle bits alone would let both copies accept in a busy
         // state during induction. Prove each registered decode as well.
@@ -899,6 +941,8 @@ module zvkt_exec_formal #(
   if (KIND == 2) begin : gen_relation_2
     always_ff @(posedge i_clk) begin
       if (started && !rst) begin
+        assert (gen_copy[0].gen_fp_slide.dut.o_wr_mask == gen_copy[1].gen_fp_slide.dut.o_wr_mask);
+        assert (gen_copy[0].gen_fp_slide.dut.o_rw_mask == gen_copy[1].gen_fp_slide.dut.o_rw_mask);
         assert (gen_copy[0].gen_fp_slide.dut.state == gen_copy[1].gen_fp_slide.dut.state);
         // The RTL's own check runs only after simulation has seen reset, so
         // induction can start with idx_done_q out of step with idx_q and limit_q.
@@ -1049,6 +1093,14 @@ module zvkt_exec_formal #(
           assert (
               !(gen_copy[c].gen_fp_slide.dut.state inside {5'd11, 5'd15, 5'd16, 5'd17, 5'd18})
           );
+          // A slide never joins a paired product. It accepts another
+          // operation precisely when the lone context has drained.
+          assert (gen_copy[c].gen_fp_slide.dut.o_ready == idle[c]);
+          assert (gen_copy[c].gen_fp_slide.dut.idle_port_q ==
+                  (gen_copy[c].gen_fp_slide.dut.state == 0));
+          assert (!gen_copy[c].gen_fp_slide.dut.dot_pair_q);
+          assert (!gen_copy[c].gen_fp_slide.dut.o_rd_req_next);
+          assert (gen_copy[c].gen_fp_slide.dut.o_rd_done);
           // A context's flags are cleared when it is allocated.
           assert (
               (!gen_copy[c].gen_fp_slide.dut.u_contexts.valid_q[0]
@@ -1127,8 +1179,8 @@ module zvkt_exec_formal #(
       split_seen <= 1'b0;
       crypto_completed_different <= 1'b0;
     end else begin
-      if (valid && idle[0]) begin
-        legal_q <= !riscv_pkg::vector_arith_illegal(
+      if ((valid && idle[0]) || int_replace) begin
+        legal_q <= !int_replace && !riscv_pkg::vector_arith_illegal(
             {4'b0, sew, lmul}, insn, VLEN, vl, vstart
         ) && vl <= vlmax;
         running_insn <= insn;

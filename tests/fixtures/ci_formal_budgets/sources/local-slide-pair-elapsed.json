@@ -1,0 +1,5 @@
+{
+  "local-slide-pair-elapsed": {
+    "description": "The VLEN 256 and 512 slide covers with the paired read port and its queue ran individually in the frost image on a shared host. Seconds measure elapsed time for each complete test_run_formal.py command. The local-slide-pair-cgroup samples are the largest container memory.current readings in bytes at 50 ms intervals during that command."
+  }
+}
