@@ -26,9 +26,9 @@
  * handler setup, the WFI/ECALL/EBREAK instructions, and the machine timer.
  *
  * FROST implements Machine (M), Supervisor (S), and User (U) privilege
- * modes. These helpers cover the M-mode side: a trap jumps to the address
- * in mtvec, saving the return address in mepc and the cause in mcause.
- * medeleg/mideleg can delegate S/U traps to S-mode instead.
+ * modes. A trap taken in M-mode saves its return address in mepc and its
+ * cause in mcause, using mtvec to select its entry address.
+ * medeleg/mideleg can delegate S/U traps to S-mode.
  *
  * Usage:
  *   // Set up trap handler
@@ -223,8 +223,8 @@ static inline uint64_t rdmtime(void)
 /**
  * Set the timer compare value (mtimecmp)
  *
- * The timer interrupt (MTIP) is asserted while mtime >= mtimecmp. To
- * acknowledge it, write a new compare value greater than mtime.
+ * MTIP reflects the previous SoC cycle's mtime >= mtimecmp comparison.
+ * To acknowledge it, write a new compare value greater than mtime.
  *
  * Write the high word as 0xFFFFFFFF before updating the low word and then
  * the real high word. This prevents a spurious interrupt while mtime
