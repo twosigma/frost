@@ -570,7 +570,9 @@ freestanding. Add the matching `lib/src/*.c` file to `SRC_C` for `uart`,
 `tomasulo_profile.h` for the profiling library's source requirements.
 For the vector memory and string routines, add
 [rvv_string.S](lib/src/rvv_string.S) to `EXTRA_ASM_SRC` and enable vector
-state before calling them. The remaining headers are self-contained.
+state before calling them. For the FP32 routines add
+[rvv_f32.S](lib/src/rvv_f32.S) and enable both FP and vector state.
+The remaining headers are self-contained.
 
 `stdlib.c` calls into `ctype.c`,
 `memory.c` and `sprintf.c` call into `string.c`, and `strdup` needs
@@ -580,6 +582,7 @@ state before calling them. The remaining headers are self-contained.
 |--------|---------|
 | [uart.h](lib/include/uart.h) | Console I/O and `uart_printf`; the hardware UART runs at 115200 baud, 8N1 |
 | [string.h](lib/include/string.h), [ctype.h](lib/include/ctype.h) | String and memory functions, character classification |
+| [rvv_f32.h](lib/include/rvv_f32.h) | Single-precision ordered sum and dot product and fused AXPY on RV64V with Zba |
 | [rvv_string.h](lib/include/rvv_string.h) | Explicit memory and string calls for RV64V with Zbb, including forward and reverse byte searches |
 | [stdlib.h](lib/include/stdlib.h) | Numeric conversion using the toolchain integer limits |
 | [memory.h](lib/include/memory.h) | Arena allocator and a coalescing `malloc`/`free` heap in DDR |
@@ -803,6 +806,7 @@ floating-point probe checks the exact result bits or ring pointer.
 | `vec_string/` | Vector `memcpy`, `memmove`, `memset`, `memcmp`, `strlen`, `strchr` and `strcpy`, including strings at the end of a mapped page. `-DVT_QUICK` steps the main copy, fill and string loops by 7. The page-end string loop goes up to 200, move and compare use their own length schedules, and directed boundary cases extend to 513 bytes. |
 | `vec_string_sweep/` | String-correctness sweep using the shared `vec_string` routines, partitioned for regular CI. Includes every early offset through 80, seven fill values and 63-, 64- and 65-byte `memmove` calls at 21 displacements. |
 | `vec_dot_int/` | int8, uint8, mixed-sign, int16, int32 and full-width int64 dot products, including widening and tail-undisturbed methods. Both 64-element int64 methods combine a vector reduction with two scalar sums. |
+| [`vec_f32/`](apps/vec_f32/) | Check ordered FP32 reductions and fused AXPY against scalar operations in all rounding modes. Measure warmed calls at eight lengths. |
 | `vec_dot_fp/` | Bit-exact float32 and float64 dot products against a scalar model and fixed signatures, including partial ordered strips and banked float64 loads. Grouped float16 dot products use an integer fused-rounding reference for Zvfh or conversions only with `-DVT_NO_ZVFH`. |
 | `vec_crypto/` | AES-128 and AES-256 key schedule, encryption and decryption, AES-GCM, and a SHA-256 block, against published answers and a scalar implementation |
 | `vec_zvbb/` | Zvbb and Zvbc: `vandn`, rotates, bit and byte reversal, count leading and trailing zeros, population count, `vwsll`, and carry-less multiply |

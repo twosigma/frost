@@ -5370,6 +5370,11 @@ this runs in the Fast Python job and needs no vector hardware.
 ./scripts/frost.py run pytest tests/test_vector_reference.py -v
 ```
 
+[`vec_f32`](../sw/apps/vec_f32/) checks ordered single-precision reductions
+and fused AXPY under all five rounding modes on Spike. It checks output
+bits, accrued flags, exact aliases and memory bounds. Its DDR build
+prints cycle counts for eight lengths. It has no cocotb registry entry.
+
 [`vec_libc`](../sw/apps/vec_libc/) checks all pairs of byte offsets modulo
 64 and both directions of overlapping moves on Spike. It also places
 each input next to an inaccessible page and checks the first differing

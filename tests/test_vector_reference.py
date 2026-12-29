@@ -53,6 +53,7 @@ PROGRAMS = (
     "vec_libc",
     "vec_dot_int",
     "vec_dot_fp",
+    "vec_f32",
     "vec_crypto",
     "vec_zvbb",
 )
