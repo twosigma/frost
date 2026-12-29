@@ -1103,6 +1103,13 @@ class Build:
         raise ValueError(f"unknown target {self.target}")
 
 
+def _save_summary(directory: Path, summary: str) -> None:
+    """Publish the summary only after the entire report has been written."""
+    temporary = directory / "summary.md.tmp"
+    temporary.write_text(summary)
+    temporary.replace(directory / "summary.md")
+
+
 def _run_build(
     args: argparse.Namespace, memory_limit: int | None, signals: _Signals
 ) -> int:
@@ -1153,7 +1160,7 @@ def _run_build(
         if status:
             record.status = status
             record.save(directory)
-            (directory / "summary.md").write_text(summary_markdown(directory, ""))
+            _save_summary(directory, summary_markdown(directory, ""))
             return status
 
         record.inputs = input_fingerprints(directory)
@@ -1183,7 +1190,7 @@ def _run_build(
         # make elapsed during shutdown or obscure the signal if reporting fails.
         if record.status is None:
             try:
-                (directory / "summary.md").write_text(summary_markdown(directory, ""))
+                _save_summary(directory, summary_markdown(directory, ""))
             except Exception as error:
                 print(
                     f"Warning: could not save partial summary: {error}", file=sys.stderr
@@ -1421,7 +1428,8 @@ def _global_route_times(log: Path) -> list[str]:
     seconds: dict[str, int] = defaultdict(int)
     for match in re.finditer(
         r"^Took ([0-9]{1,9}) seconds: "
-        r"(pin_access|global_route(?: -end_incremental)?|repair_design|repair_timing)"
+        r"(pin_access|global_route(?: -(?:start|end)_incremental)?|"
+        r"repair_design|repair_timing)"
         r"(?: |$)",
         text,
         re.M,
@@ -1429,7 +1437,7 @@ def _global_route_times(log: Path) -> list[str]:
         seconds[match[2]] += int(match[1])
     if not seconds:
         return []
-    return [
+    lines = [
         "",
         "## Global routing and repairs",
         "",
@@ -1439,6 +1447,15 @@ def _global_route_times(log: Path) -> list[str]:
         "| --- | ---: |",
         *(f"| {name} | {total:,} |" for name, total in seconds.items()),
     ]
+    repairs = (("repair_design", "electrical"), ("repair_timing", "timing"))
+    missing = [kind for command, kind in repairs if command not in seconds]
+    if "global_route" in seconds and missing:
+        lines += [
+            "",
+            f"**No time recorded for {' or '.join(missing)} repair after global routing.** "
+            "Check the flow settings and the step log before comparing layouts.",
+        ]
+    return lines
 
 
 def summary_markdown(build_directory: Path, elapsed: str) -> str:
@@ -1697,7 +1714,7 @@ def summarize(*, uid: int, gid: int, signals: _Signals | None = None) -> int:
         else:
             elapsed_path.unlink(missing_ok=True)
         summary = summary_markdown(BUILD_DIRECTORY, elapsed.stdout)
-        (BUILD_DIRECTORY / "summary.md").write_text(summary)
+        _save_summary(BUILD_DIRECTORY, summary)
     except OSError as error:
         print(f"Error: could not write the summary: {error}", file=sys.stderr)
         return 1

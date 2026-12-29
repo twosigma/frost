@@ -120,20 +120,21 @@ docker ps --all --quiet --filter label=org.frost.asic-flow | xargs --no-run-if-e
    its step logs for diagnosis. Save them before retrying.
 
 If SIGINT or SIGTERM interrupts the flow, `run` tries to write a partial
-summary after container cleanup without launching `make elapsed`. A hard
-kill can prevent this. Once the flow has stopped, `./asic/orfs.py summary`
-can reconstruct the report. After a verified global route, the summary
-breaks out pin access, the initial route, incremental reroutes and repairs
-when their command times appear in `5_1_grt.log`. These are selected calls
-within the step. The step total also includes work such as estimating
-parasitics and writing reports.
+summary after container cleanup without launching `make elapsed`. The
+wrapper replaces `summary.md` only after writing the report to a temporary
+file. A hard kill can prevent this. Once the flow has stopped,
+`./asic/orfs.py summary` can reconstruct the report. After a verified
+global route, the summary breaks out pin access, the initial route,
+incremental reroutes and repairs when their command times appear in
+`5_1_grt.log`. These are selected calls within the step. The step total
+also includes work such as estimating parasitics and writing reports.
 
 Stages run in order from `synth` through `floorplan`, `place`, `cts`, `grt`
 (global routing), `route` (detailed routing) and `finish`. A normal run
 reuses consecutive successful stages whose inputs still match. Changes
 to RTL, headers, file lists, generated inputs, SRAM views, synthesis hooks,
-[`array_exceptions.txt`](array_exceptions.txt), constraints or `config.mk`
-restart synthesis. Placement and power hook
+[`array_exceptions.txt`](array_exceptions.txt), constraints, `config.mk`
+or `asic/build/settings.mk` restart synthesis. Placement and power hook
 changes restart floorplanning. Editing the final report hook reruns
 finishing. Rerunning a stage invalidates its old outputs and those of
 later stages. These include `route.guide` from global routing and the
@@ -179,6 +180,31 @@ Make invocation.
 | `logs/nangate45/frost/base/` | A log and a metrics file for each step |
 | `reports/nangate45/frost/base/` | Timing, DRC, and congestion reports, including `6_clock_slack.rpt` and the path tables of `paths` |
 | `results/nangate45/frost/base/` | The SRAM inventory `1_1_expected_srams.txt`, netlists and OpenROAD databases of each stage, `6_final.gds`, and `6_final.spef` |
+
+### Testing routing without incremental repair
+
+The pinned ORFS Makefile reads `settings.mk` in the build directory
+before it reads `config.mk`. To measure routing without the two costly
+[repair commands](#the-whole-flow), use this override in a fresh
+checkout with no `asic/build`.
+
+```bash
+mkdir asic/build &&
+  printf '%s\n' 'override export SKIP_INCREMENTAL_REPAIR := 1' > asic/build/settings.mk &&
+  ./asic/orfs.py run --num-cores 8 --memory-limit 52 --target finish
+```
+
+This skips both electrical and timing repair after global routing.
+Clock tree repair, fresh pin access, detailed routing, extraction and
+final checks still run. An incremental route for power recovery can
+still appear in the log. The timing, electrical, DRC and power results
+describe a different layout from one with the repairs. Keep them
+separate. When the initial route time is available, the summary flags
+missing repair times. An incomplete log can also cause missing times.
+
+The override applies to every run in that build directory. Move the
+directory aside before running the ordinary flow. Adding, removing or
+changing `settings.mk` invalidates checkpoints from synthesis onward.
 
 ## Design
 

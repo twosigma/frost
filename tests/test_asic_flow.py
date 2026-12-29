@@ -1179,6 +1179,7 @@ def test_interrupted_route_reports_the_saved_global_route(
         "Took 100 seconds: pin_access\n"
         "Took 90 seconds: global_route -congestion_iterations 30\n"
         "Took 400 seconds: repair_design -verbose\n"
+        "Took 2 seconds: global_route -start_incremental\n"
         "Took 12 seconds: global_route -end_incremental -verbose\n"
         "Took 300 seconds: repair_timing -verbose\n"
         "Took 3 seconds: global_route -end_incremental\n"
@@ -1198,6 +1199,7 @@ def test_interrupted_route_reports_the_saved_global_route(
     assert "## Elapsed time" not in summary
     assert "| pin_access | 100 |" in summary
     assert "| global_route | 90 |" in summary
+    assert "| global_route -start_incremental | 2 |" in summary
     assert "| global_route -end_incremental | 15 |" in summary
     assert "| repair_design | 400 |" in summary
     assert "| repair_timing | 300 |" in summary
@@ -1208,6 +1210,68 @@ def test_interrupted_route_reports_the_saved_global_route(
     assert len(runs) == 2
     assert all("do-grt" not in call for call in runs)
     assert "Verified through **finish**" in (build / "summary.md").read_text()
+
+
+def test_summary_distinguishes_routing_without_recorded_repairs(tmp_path: Path) -> None:
+    """A successful route can have no repair times, even with an incremental pass."""
+    _write_synthesized_build(tmp_path, "3.103", target="finish")
+    logs = tmp_path / orfs.FLOW_SUBDIRECTORY.format(kind="logs")
+    logs.mkdir(parents=True)
+    log = logs / "5_1_grt.log"
+    times = (
+        "Took 582 seconds: global_route -verbose\n"
+        "Took 5 seconds: global_route -end_incremental -congestion_report_file "
+        "congestion_post_recover_power.rpt\n"
+    )
+    log.write_text(times)
+    summary = orfs.summary_markdown(tmp_path, "")
+    assert "Verified through **finish**" in summary
+    assert "No time recorded for electrical or timing repair" in summary
+    assert "| global_route -end_incremental | 5 |" in summary
+
+    times += "Took 0 seconds: repair_design -verbose\n"
+    log.write_text(times)
+    assert "No time recorded for timing repair" in orfs.summary_markdown(tmp_path, "")
+    log.write_text(times + "Took 3 seconds: repair_timing -verbose\n")
+    assert "No time recorded" not in orfs.summary_markdown(tmp_path, "")
+
+    log.write_text(times)
+    (tmp_path / ".frost-complete-grt").unlink()
+    assert "No time recorded" not in orfs.summary_markdown(tmp_path, "")
+
+
+def test_repair_diagnostic_keeps_its_own_checkpoints(tmp_path: Path) -> None:
+    """Use the pinned Makefile's settings order and keep the two runs separate."""
+    settings = tmp_path / "settings.mk"
+    settings.write_text("override export SKIP_INCREMENTAL_REPAIR := 1\n")
+    _write_synthesized_build(tmp_path, "3.103", target="finish")
+    config = ASIC_DIRECTORY / "config.mk"
+    skip = subprocess.check_output(
+        [
+            "make",
+            "--no-print-directory",
+            "-f",
+            "-",
+            f"DESIGN_CONFIG={config}",
+            f"WORK_HOME={tmp_path}",
+            "show",
+        ],
+        input=(
+            "-include settings.mk\n"
+            "include $(DESIGN_CONFIG)\n"
+            'show:\n\t@echo "$$SKIP_INCREMENTAL_REPAIR"\n'
+        ),
+        cwd=tmp_path,
+        text=True,
+        timeout=30,
+    )
+    assert skip.strip() == "1"
+    record = orfs.Build.read(tmp_path)
+    assert record is not None
+    saved = orfs.input_fingerprints(tmp_path)
+    assert record.completed(tmp_path, saved) == len(orfs.STAGES)
+    settings.unlink()
+    assert record.completed(tmp_path, orfs.input_fingerprints(tmp_path)) == 0
 
 
 def test_summary_limits_route_times_and_resume_to_verified_stages(
@@ -1253,6 +1317,30 @@ def test_interrupted_flow_keeps_signal_if_summary_fails(
     assert stop.value.code == 143
     assert _containers(fake_docker) == []
     assert "summary unavailable" in capsys.readouterr().err
+
+
+def test_interrupted_flow_never_publishes_a_torn_summary(
+    fake_docker: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A short write during shutdown must not publish a truncated summary."""
+    write = Path.write_text
+
+    def short_write(path: Path, data: str) -> int:
+        if path.parent == orfs.BUILD_DIRECTORY and path.name.startswith("summary.md"):
+            write(path, data[:20])
+            raise OSError("short write")
+        return write(path, data)
+
+    monkeypatch.setattr(Path, "write_text", short_write)
+    monkeypatch.setenv("FAKE_DOCKER_RM", "signal")
+    with pytest.raises(SystemExit) as stop:
+        orfs.main(["run", "--from", "grt"])
+    assert stop.value.code == 143
+    assert _containers(fake_docker) == []
+    assert "short write" in capsys.readouterr().err
+    assert not (orfs.BUILD_DIRECTORY / "summary.md").exists()
 
 
 def _sweep_step(state: Path) -> Path:
