@@ -182,7 +182,7 @@ FROST_VERILATOR_EXTRA_ARGS="-GDDR_MODEL_LATENCY=160 -GDDR_MODEL_LATENCY_JITTER=3
 ./scripts/frost.py --image frost:toolchain-linux cocotb rva23_vm_test
 ```
 
-Ordinary CI runs all three programs with the job's own `FROST_DDR_MODEL_SEED`,
+Ordinary CI runs both programs with the job's own `FROST_DDR_MODEL_SEED`,
 without the qualification pins. Fast checks verify that the registry keeps
 all three settings available to that job's draw.
 

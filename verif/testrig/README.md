@@ -175,8 +175,8 @@ The fixture uses `i_clk` for the CPU and SoC and requires
 `ASYNC_CPU_CLOCK=0`. The independent CPU boundary belongs to the production
 `platform_top` integration.
 
-CI runs four scalar TestRIG jobs in parallel. Each draws its own 100 sequences per
-template, 200 A-extension tests, 40 Sv39 MMU tests, 80 CMO and Sstvala
+CI runs four scalar TestRIG shards, with at most two running at once on pushes.
+Each draws its own 100 sequences per template, 200 A-extension tests, 40 Sv39 MMU tests, 80 CMO and Sstvala
 tests, 60 scalar FP tests (`--fp-ext 60 --test-length 250`), and 50 Zcb, Zcmop,
 Zimop, and Zihintntl tests (`--zcb 50 --test-length 200`). Shard 1 also replays
 `verif/testrig/traces` and runs `--misaligned`, `--page-transitions`,
