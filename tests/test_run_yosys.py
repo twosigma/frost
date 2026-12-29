@@ -1451,9 +1451,7 @@ def _evaluate_module(
     return result.stdout
 
 
-@pytest.mark.synthesis
-def test_vec_int_lane_lut_budget() -> None:
-    """Allow mapping variation while catching a second full shift barrel."""
+def _check_vec_int_lane(commands: Sequence[str]) -> None:
     vector = "hw/rtl/cpu_and_mem/cpu/vector"
     _evaluate_module(
         "read_verilog",
@@ -1461,12 +1459,35 @@ def test_vec_int_lane_lut_budget() -> None:
         [f"{vector}/vec_pkg.sv", f"{vector}/vec_int_lane.sv"],
         {},
         [],
+        commands,
+    )
+
+
+@pytest.mark.synthesis
+def test_vec_int_lane_result_mux() -> None:
+    """Check that operand selection and logic share a result input."""
+    # Allow the sum, shift, three reversals, three counts, one logic or
+    # selection word and a possible explicit zero for compares.
+    _check_vec_int_lane(
+        [
+            "opt",
+            "select -set words t:$pmux r:WIDTH=64 %i",
+            "select -assert-any @words",
+            "select -assert-none @words r:S_WIDTH>10 %i",
+        ]
+    )
+
+
+@pytest.mark.synthesis
+def test_vec_int_lane_lut_budget() -> None:
+    """Allow mapping variation while catching a second full shift barrel."""
+    _check_vec_int_lane(
         [
             "synth_xilinx -family xcup -flatten -noiopad -noclkbuf -top vec_int_lane",
             "check -assert",
             "select -assert-any vec_int_lane/t:LUT*",
             "select -assert-max 2500 vec_int_lane/t:LUT*",
-        ],
+        ]
     )
 
 
