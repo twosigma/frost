@@ -1,11 +1,10 @@
 # Operand-independent execution
 
-The Zkt and Zvkt targets compare two copies of the production execution RTL
-from reset. Instruction and external control streams are equal; data operands
-are independent symbolic values. The properties compare completion cycles,
-backpressure and write handshakes on every cycle. These are unbounded safety
-proofs, with separate reachable covers; they do not infer latency from
-instruction-result equivalence or a few chosen operand pairs.
+The Zkt and Zvkt targets compare pairs of production execution units
+from reset. Each pair shares instruction and external control streams
+and receives independent symbolic operands. Unbounded safety proofs
+compare completions, backpressure and write handshakes on every cycle.
+Separate covers demonstrate reachable executions.
 
 The instruction inventory follows the ratified ISA manual, version 20260120:
 [Zkt, scalar cryptography 1.0.1, section 31.1.5](https://docs.riscv.org/reference/isa/v20260120/unpriv/scalar-crypto.html)
@@ -22,7 +21,7 @@ their own operand-independent latency requirement and are included here.
 
 | Target | Observations and scope |
 | --- | --- |
-| `zkt_scalar` | Both ALU shift-hint settings and their production adapter parameters, including ALU2's two-entry buffer (`DEPTH=2`) and precomputed flush-age input; scalar multiply with production `VECTOR=1`, direct/buffered output and short/full-width MULW. Compares FU busy, FU completion valid/tag, CDB completion valid/tag, adapter pending, and adapter full. Full/partial flushes, tags, write hints, age hints and grants vary freely but equally. The ALU operation code is unrestricted, also covering Zicond and the other implemented ALU operations. |
+| `zkt_scalar` | Both ALU shift-hint settings and their production adapter parameters, including ALU2's two-entry buffer (`DEPTH=2`) and precomputed flush-age input; scalar multiply with vectors disabled and at VLEN 128/256/512, direct/buffered output and short/full-width MULW. Compares FU busy, FU completion valid/tag, CDB completion valid/tag, adapter pending, and adapter full. Full/partial flushes, tags, write hints, age hints and grants vary freely but equally. The ALU operation code is unrestricted, also covering Zicond and the other implemented ALU operations. |
 | `zkt_products` | Actual 64-bit signed-correction multiplier, 32-bit word multiplier and carry-less multiplier, the last with one stage and, in the `*_cl2` tasks, with two. Compares result-valid and completion preview between copies and against the exact pipeline delay, including resets and consecutive launches. |
 | `zvkt_lane` | All 32 integer lane operation selectors and SEW 8/16/32/64. Compares valid and proves the three-cycle pipeline delay with independent operands and merge-mask bits. |
 | `zvkt_exec` | Production integer, crypto and floating-point slide-one executors, at VLEN 128/256/512. Compares idle/completion, the register-file write strobe, all four read rows after the first accepted instruction and the destination on enabled writes. Result data are free. Compares active byte enables under the predicate conditions below. Uses the registered VRF-read setting used by `vec_engine`. The FP slide tasks issue an instruction only while the executor is ready, as `vec_engine` does. The proof tracks a single slide context in each copy and excludes the lane-result and broadcast states. It checks entry, selection and return strobes on both full lanes and, at VLEN 256 and 512, both reduced lanes. It proves that every FP lane, the beat FIFO and the separate sum unit stay empty from reset. No sum can reserve a write or return flags, and the ordered adder remains idle. Slide covers use idle stand-ins for the lanes and adder (`zvkt_fp_idle_units.sv`). The slide proofs use the real units. |
@@ -117,10 +116,18 @@ streams include MUL, MULH, MULHSU, MULHU, MULW, CLMUL, CLMULH and CLMULR, with
 arbitrary interleaving. The product proof separately checks the validity of
 the actual arithmetic pipelines. The direct shim compares the tag preview every cycle,
 checks it against the next valid return one edge later, and compares
-carry-less classification on valid returns. The two shims must agree
-on divider busy even though neither stream can launch a divide.
-Buffered adapters admit arbitrary shared grants. Direct
-multiply uses its production always-accepted contract.
+carry-less classification on valid returns. Buffered adapters admit
+arbitrary shared grants. Direct multiply uses its production
+always-accepted contract.
+
+Each product proof compares a VLEN 256 reference with a second VLEN
+256 shim, VLEN 128 and 512 shims and a shim with vectors disabled.
+These four share one operand stream independent of the reference.
+For any two streams at one width, both must match the same reference
+under equal controls. All five instances must keep the divider idle
+and its result invalid. Neither a configuration completion nor a
+configuration record may be valid on any cycle of a product stream.
+The grant covers use the two VLEN 256 copies.
 
 Vector instruction words, SEW, LMUL, VL, VSTART and launch/reset controls are
 equal. Integer-executor VXRM is equal and symbolic. The FP slide-one executor's
@@ -193,9 +200,8 @@ unchanged, with no new assumptions or operand restrictions.
 The 72 implemented RV64 Zkt table entries comprise 30 base instructions,
 five products, 16 compressed forms, three Zcb forms and 18 bit operations.
 Zicond adds two separate obligations. These paths are common to all vector
-widths. The multiply shim instantiates the 256-bit configuration unit,
-which is idle for products. The proof does not elaborate that unit at the
-other widths or with vectors disabled.
+widths. The multiply proof includes the idle configuration unit
+at each width and also checks the scalar-only configuration.
 Compressed instructions expand to their ordinary scalar operation before
 execution; decompression has no data-register inputs.
 
@@ -328,13 +334,15 @@ other vector proofs and product proofs use induction over several frames.
 
 | Target | Independent of VLEN | VLEN 128 | VLEN 256 | VLEN 512 |
 | --- | --- | --- | --- | --- |
-| `zkt_scalar` | 2 ALU and 4 multiply pairs | | | |
+| `zkt_scalar` | 2 ALU pairs | 4 shared multiply proofs | 4 multiply pairs | 4 shared multiply proofs |
 | `zkt_products` | 2 pairs | | | |
 | `zvkt_lane` | 1 pair | | | |
 | `zvkt_exec` | | integer, crypto, slide | integer, crypto, slide | integer, crypto, slide |
 | `zvkt_group` | | group | group | group |
 | `zvkt_vtox` | | move | move | move |
 
+Each multiply proof includes all three widths and the scalar-only
+configuration in the same task. The four covers use the VLEN 256 pair.
 Slide and group proofs use two FP lanes at VLEN 128 and four at VLEN
 256 and 512. Four additional local proofs repeat the same checks with
 two FP lanes at VLEN 256 and 512. The corresponding covers substitute
@@ -500,6 +508,12 @@ the handshakes.
   selections, both CDB packets' metadata and the FU grants. The two
   address operands of the memory issue packet must agree. Store
   misalignment can otherwise change a completion request.
+  It follows product admission and completion and divider start and
+  kill. It includes the real vector configuration unit sharing the
+  multiplier station. Configuration results may differ. Start, kill, occupancy,
+  arbitration, acceptance and completion tags must agree. Two checks
+  trace data from issue to the configuration result and from there
+  to the arbiter.
 * For VFSLIDE1UP/DOWN.VF the FP station issues `VARITH_F`. The fast
   path in `fp_shim` passes the scalar operand through `FAST_MVXF`.
   The check includes its tracker, forwarding, contention with FMA,
@@ -511,9 +525,12 @@ the handshakes.
   availability must agree. The ROB checks include allocation, occupancy,
   done bits, early write signals, the live commit packets and the two
   registered commit buses. Connectivity checks follow both CDB lanes to
-  retirement and a result back to dispatch repair. The store-conditional
-  success bit controls store retirement. Its registered indication is
-  a public input at `commit_q_sc_failed`.
+  retirement and a result back to dispatch repair. Store-conditional
+  failure controls store retirement. Before taking the registered
+  outcome as public, the check requires `commit_q_sc_failed` to sample
+  exactly `is_sc && value[0]` on each rising edge. This excludes
+  every non-SC result. The check follows store commit and discard
+  decisions under equal outcomes.
 * The core check elaborates `cpu_ooo` with real dispatch, commit actions
   and scalar register files. It checks the scheduler's allocation, hold,
   readiness, bypass and source-address inputs and the vector unit's
@@ -546,7 +563,7 @@ the handshakes.
 
 The structural checks have explicit boundaries. Each takes the
 control outputs of the listed peer modules as equal inputs. These include
-load and store queues, translation, vector configuration, divider and
+load and store queues, translation, divider and
 unrelated FP arithmetic units (`fp_engine`, `fp_div_unit`, `fp_fma_pipe`)
 in the scalar model and the auxiliary vector executors, VRF and
 memory peers in the vector model. The paired proofs above justify the
@@ -588,6 +605,9 @@ with a bit of write data, or let the choice between equal-address readers
 depend on one of the stored bits.
 At VLEN 256, gate the paired FP grant with an integer byte enable,
 or invert a selected VRF byte enable with a crypto result bit.
+For the shared scalar station, let a product set the configuration
+record valid bit at just one width, gate a configuration grant with its
+value or remove `is_sc` from the store-conditional failure test.
 For the paired checks, gating a lane's valid strobe with an operand bit
 in both copies must break the equality. A bounded failure from reset
 demonstrates reachability. An induction failure alone may start in an

@@ -18,10 +18,11 @@ prove: depth 16
 cover: mode cover
 cover: depth 32
 timeout 120
-mul_prove: timeout 180
-mul_full_prove: timeout 180
-mul_cover: timeout 300
-mul_full_cover: timeout 300
+mul_direct_full_cover: timeout 180
+mul_prove: timeout 420
+mul_full_prove: timeout 360
+mul_cover: timeout 420
+mul_full_cover: timeout 360
 prove: aigsmt boolector
 
 [engines]
