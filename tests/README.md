@@ -4178,6 +4178,18 @@ precise faults with the faulting element's `vstart` and failing-part address, po
 masking and the VS-dirty report. `FROST_VEC_STRIDE_SPAN=1` turns some of the
 strided runs into spans, as described below.
 
+`test_indexed_segments_after_index_reload` uses a masked indexed load to
+replace elements of its last index register. The bench supplies the loaded
+indices to a two-field indexed store without resetting the head. The store
+uses the two retained translations, crosses each edge of a Normal or IO
+uncached page and checks field order, grants, strobes and data. With the
+cached tier disabled, the test checks the first BRAM writeback and the
+faulting DDR load's address and restart index. Run this variant alone.
+
+```bash
+FROST_VERILATOR_EXTRA_ARGS=-GCACHED_TIER_EN=0 ./scripts/frost.py cocotb vec_head_mmu_v128 --testcase test_indexed_segments_after_index_reload
+```
+
 `test_unit_stride_pm_span_and_straddle`, `test_ff_trim_with_pointer_masking`,
 `test_uncached_fallback_with_pointer_masking` and `test_pm_tagged_irq_resume`
 repeat the unit-stride, fault-only-first, uncached and interrupt-resume forms with
