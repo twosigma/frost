@@ -1671,6 +1671,66 @@ async def test_mret_handshake(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_flush_after_branch_retirement(dut: Any) -> None:
+    """Recover one edge after a mispredicted JAL retires at every head tag."""
+    b, model = await setup_test(dut)
+    for tag in range(REORDER_BUFFER_DEPTH):
+        pc = 0x1000 + 16 * tag
+        branch = make_branch_request(pc, is_jal=True, branch_target=pc + 16)
+        dut.i_commit_hold.value = 1
+        assert await drive_single_alloc(b, branch) == model.allocate(branch) == tag
+        # Include no wrong-path entries, one, and a wrap through tag zero.
+        younger = min(tag, 2)
+        for i in range(younger):
+            req = make_simple_alloc_request(pc + 4 * (i + 1), rd=8 + i)
+            assert await drive_single_alloc(b, req) == model.allocate(req)
+        dut.i_commit_hold.value = 0
+        await b.wait_rising()
+        packet = b.read_commit()
+        expected = model.commit()
+        assert packet["valid"] and packet["tag"] == expected.tag == tag
+        assert dut.o_commit_misprediction_raw.value and expected.misprediction
+        assert packet["redirect_pc"] == expected.redirect_pc == pc + 16
+        assert not b.read_commit_2()["valid"]
+        await b.wait_falling()
+
+        # The retiring branch's tag now names head - 1. Treating it as a
+        # live branch at age 31 would leave a full window with no valid rows.
+        next_tag = (tag + 1) % REORDER_BUFFER_DEPTH
+        assert b.head_tag == model.head_idx == next_tag
+        assert b.count == model.count == younger
+        b.drive_partial_flush(tag)
+        dut.i_flush_after_head_commit.value = 1
+        model.flush_after_head_commit = True
+        await b.wait_rising()
+        assert not b.read_commit()["valid"] and not b.read_commit_2()["valid"]
+        assert model.flush_partial(tag) == younger
+        await b.wait_falling()
+        b.clear_partial_flush()
+        dut.i_flush_after_head_commit.value = 0
+        model.flush_after_head_commit = False
+        assert b.count == model.count == 0, (tag, b.count, model.count)
+        assert b.empty and model.empty and not b.full and not model.full
+        assert b.head_tag == model.tail_idx == next_tag
+        assert b.head_ptr == b.tail_ptr == model.head_ptr == model.tail_ptr
+        assert not any(e.valid for e in model.entries)
+
+    # Same head and flush tag as the last cut, but this time tag 31
+    # is a live branch at the tail of a full window. Keep every entry.
+    last = REORDER_BUFFER_DEPTH - 1
+    for i in range(last):
+        req = make_simple_alloc_request(0x2000 + 4 * i, rd=8)
+        assert await drive_single_alloc(b, req) == model.allocate(req) == i
+    branch = make_branch_request(0x2000 + 4 * last)
+    assert await drive_single_alloc(b, branch) == model.allocate(branch) == last
+    assert b.head_tag == model.head_idx == 0 and b.full and model.full
+    await b.partial_flush(last)
+    assert model.flush_partial(last) == 0
+    assert b.count == model.count == REORDER_BUFFER_DEPTH
+    assert b.full and model.full and all(e.valid for e in model.entries)
+
+
+@cocotb.test()
 async def test_partial_flush(dut: Any) -> None:
     """Flush the entries younger than a branch and check the count."""
     cocotb.log.info("=== Test: Partial Flush ===")
