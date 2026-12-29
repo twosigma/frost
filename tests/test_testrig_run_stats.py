@@ -15,10 +15,12 @@
 """Socket-only tests of transparent TestRIG comparison accounting."""
 
 import importlib
+import json
 import socket
 import threading
 from dataclasses import replace
 from io import BytesIO
+from pathlib import Path
 
 import pytest
 
@@ -70,7 +72,14 @@ def test_vector_store_reply_fields(
 @pytest.mark.parametrize("version", (1, 2))
 @pytest.mark.parametrize("valid", (False, True))
 @pytest.mark.parametrize("requested,received", ((0, 0), (2, 0), (2, 1), (2, 2), (2, 3)))
-def test_wire_counts(version: int, valid: bool, requested: int, received: int) -> None:
+def test_wire_counts(
+    version: int,
+    valid: bool,
+    requested: int,
+    received: int,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Non-halt replies count with either valid byte; all bytes are preserved."""
     listener = socket.create_server(("127.0.0.1", 0))
     listener.settimeout(testrig.DII_TEST_TIMEOUT_S)
@@ -107,8 +116,13 @@ def test_wire_counts(version: int, valid: bool, requested: int, received: int) -
 
     worker = threading.Thread(target=serve, daemon=True)
     worker.start()
+    coverage_path = tmp_path / "execution_coverage.json"
+    if version == 2:
+        monkeypatch.setenv("FROST_TESTRIG_COVERAGE_FILE", str(coverage_path))
+    else:
+        monkeypatch.delenv("FROST_TESTRIG_COVERAGE_FILE", raising=False)
     monitor = stats.TraceMonitor(
-        "peer", listener.getsockname()[1], testrig.DII_TEST_TIMEOUT_S
+        "FROST", listener.getsockname()[1], testrig.DII_TEST_TIMEOUT_S
     )
     sent = [
         wire.DiiPacket(wire.VERSION_QUERY_WORD, 0, wire.CMD_END_OF_TRACE).encode(),
@@ -137,6 +151,54 @@ def test_wire_counts(version: int, valid: bool, requested: int, received: int) -
     assert not monitor.errors
     assert monitor.traces == [stats.TraceCounts(requested, received)]
     assert requests == sent
+    if version == 2:
+        coverage = json.loads(coverage_path.read_text())
+        assert coverage["completed_traces"] == 1
+        assert coverage["execution_replies"] == received
+        assert coverage["instruction_bytes"] == ({"4": received} if received else {})
+    else:
+        assert not coverage_path.exists()
+
+
+def test_execution_coverage_configuration_and_traps(tmp_path: Path) -> None:
+    """Check observed policy and cause bins and reset the configuration per trace."""
+    coverage_path = tmp_path / "execution_coverage.json"
+    coverage = stats.ExecutionCoverage(coverage_path)
+    entries = (
+        wire.RvfiRecord(insn=0x00F570D7),  # vsetvli x1, a0, e16,mf2,tu,mu
+        wire.RvfiRecord(insn=0x008C0657),  # masked vadd.vv v12, v8, v24
+        wire.RvfiRecord(insn=0x0204_5427),  # vse16.v v8, (s0)
+        wire.RvfiRecord(insn=0x0000, trap=1),
+        wire.RvfiRecord(insn=0x34202573, rd_addr=10, rd_wdata=2),  # mcause
+        wire.RvfiRecord(insn=0x0204_5407, trap=1),  # faulting vle16.v
+        wire.RvfiRecord(insn=0x13, intr=1),  # raw interrupt marker
+        wire.RvfiRecord(insn=0x34202573, rd_addr=10, rd_wdata=5),  # late cause
+        wire.RvfiRecord(insn=0x800570D7),  # vsetvl: unknown source2 value
+        wire.RvfiRecord(insn=0xC2102573, rd_addr=10, rd_wdata=0xD9),  # vtype
+        wire.RvfiRecord(insn=0x028C0657),  # unmasked vadd.vv
+        wire.RvfiRecord(insn=0x4A869C57),  # vfwcvtbf16.f.f.v
+        wire.RvfiRecord(insn=0x4A8E9C57),  # vfncvtbf16.f.f.w
+    )
+    for entry in entries:
+        coverage.reply(entry)
+    coverage.start_trace()
+    coverage.reply(wire.RvfiRecord(insn=0x028C0657))
+    coverage.write()
+    summary = json.loads(coverage_path.read_text())
+    assert summary["trap_replies"] == 2
+    assert summary["trap_causes"] == {"0x2": 1}
+    assert summary["traps_without_cause_read"] == 1
+    assert summary["interrupt_marked_replies"] == 1
+    assert summary["vector_configurations"] == {"e16,mf2,tu,mu": 1, "unknown": 1}
+    assert summary["vector_operations"] == {
+        "0x57/f6=0x00/f3=0/e16,mf2,tu,mu/vm=0/retire": 1,
+        "0x27/eew=16/mop=0/nf=1/umop=0x00/e16,mf2,tu,mu/vm=1/retire": 1,
+        "0x07/eew=16/mop=0/nf=1/umop=0x00/e16,mf2,tu,mu/vm=1/trap": 1,
+        "0x57/f6=0x00/f3=0/e64,m2,ta,ma/vm=1/retire": 1,
+        "0x57/f6=0x00/f3=0/unknown/vm=1/retire": 1,
+        "0x57/f6=0x12/f3=1/selector=0x0d/e64,m2,ta,ma/vm=1/retire": 1,
+        "0x57/f6=0x12/f3=1/selector=0x1d/e64,m2,ta,ma/vm=1/retire": 1,
+    }
 
 
 def test_unconnected_monitor_closes() -> None:
@@ -148,9 +210,11 @@ def test_unconnected_monitor_closes() -> None:
     assert not monitor.errors
 
 
-@pytest.mark.parametrize("version", (1, 2))
-def test_truncated_reply(version: int) -> None:
-    """A peer closing before its halt token is an accounting error."""
+@pytest.mark.parametrize("version,coverage", ((1, False), (2, False), (2, True)))
+def test_truncated_reply(
+    version: int, coverage: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Report truncated replies before forwarding or decoding them for coverage."""
     listener = socket.create_server(("127.0.0.1", 0))
     listener.settimeout(testrig.DII_TEST_TIMEOUT_S)
 
@@ -161,12 +225,25 @@ def test_truncated_reply(version: int) -> None:
             reader.read(8)
             peer.sendall(wire.version_ack(version))
             reader.read(16)
-            peer.sendall(b"short")
+            if coverage:
+                # The outer packet is complete, but its int-data block has only a tag.
+                reply = wire.RvfiRecord(insn=0x13).encode_v2()[
+                    : wire.V2_HEADER_BYTES + 8
+                ]
+                peer.sendall(reply[:8] + len(reply).to_bytes(8, "little") + reply[16:])
+            else:
+                peer.sendall(b"short")
 
     worker = threading.Thread(target=serve, daemon=True)
     worker.start()
+    if coverage:
+        monkeypatch.setenv(
+            "FROST_TESTRIG_COVERAGE_FILE", str(tmp_path / "coverage.json")
+        )
     monitor = stats.TraceMonitor(
-        "peer", listener.getsockname()[1], testrig.DII_TEST_TIMEOUT_S
+        "FROST" if coverage else "peer",
+        listener.getsockname()[1],
+        testrig.DII_TEST_TIMEOUT_S,
     )
     try:
         with socket.create_connection(

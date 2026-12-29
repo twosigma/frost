@@ -14,6 +14,7 @@
 
 """Forward and count RVFI replies and normalize selected Sail replies."""
 
+import os
 import queue
 import socket
 import struct
@@ -22,8 +23,10 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from io import BytesIO
+from pathlib import Path
 from typing import Protocol
 
+from testrig.execution_coverage import ExecutionCoverage
 from testrig.rvfi_dii import (
     CMD_END_OF_TRACE,
     CMD_INSTRUCTION,
@@ -96,6 +99,12 @@ class TraceMonitor:
         self.backend_port = backend_port
         self.timeout = timeout
         self.clear_vector_stores = False
+        coverage_file = (
+            os.environ.get("FROST_TESTRIG_COVERAGE_FILE") if name == "FROST" else None
+        )
+        self._coverage = (
+            ExecutionCoverage(Path(coverage_file)) if coverage_file else None
+        )
         # Set before the engine connects. Request words are kept only for this.
         self.observer: Observer | None = None
         self.traces: list[TraceCounts] = []
@@ -216,6 +225,10 @@ class TraceMonitor:
                         if version != 2:
                             raise ValueError("reply checks require version 2")
                         checker = self.observer(self.name, words)
+                    if self._coverage is not None:
+                        if version != 2:
+                            raise ValueError("execution coverage requires version 2")
+                        self._coverage.start_trace()
                     while True:
                         if version == 1:
                             raw = reader.read(V1_PACKET_BYTES)
@@ -225,10 +238,14 @@ class TraceMonitor:
                             halt = raw[33]
                         if halt:
                             self.traces.append(TraceCounts(instructions, received))
+                            if self._coverage is not None:
+                                self._coverage.traces += 1
                         else:
                             # A transported execution packet counts even when
                             # its valid byte is clear, as in Sail's v2 replies.
                             received += 1
+                            if self._coverage is not None:
+                                self._coverage.reply(decode_v2(BytesIO(raw)))
                             if version == 2 and self.clear_vector_stores:
                                 raw = clear_vector_store_fields(raw)
                             if checker is not None:
@@ -238,7 +255,7 @@ class TraceMonitor:
                         engine.sendall(raw)
                         if halt:
                             break
-        except (EOFError, OSError, ValueError) as error:
+        except (EOFError, OSError, ValueError, struct.error) as error:
             self._error(error)
 
     def close(self) -> None:
@@ -252,8 +269,18 @@ class TraceMonitor:
                 pass
         self._listener.close()
         self._thread.join(timeout=2)
-        if self._thread.is_alive() and not self.errors:
-            self.errors.append(f"{self.name}: monitor did not stop")
+        if self._thread.is_alive():
+            if not self.errors:
+                self.errors.append(f"{self.name}: monitor did not stop")
+        elif self._coverage is not None:
+            coverage = self._coverage
+            self._coverage = None
+            try:
+                coverage.write()
+            except OSError as error:
+                self.errors.append(
+                    f"{self.name}: cannot write execution coverage: {error}"
+                )
 
 
 def is_vector_store(insn: int) -> bool:
