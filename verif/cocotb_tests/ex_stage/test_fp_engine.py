@@ -660,12 +660,33 @@ def _sig_patterns(rng: random.Random, bits: int) -> list[int]:
 
 @cocotb.test()
 async def test_root_digit_boundaries(dut: Any) -> None:
-    """Exact squares and adjacent inputs at every first radix-8 digit transition."""
+    """Check the first radix-8 transitions and the final double-precision trial."""
     await setup(dut)
     inj = Injector(dut)
     for suffix, width, encode in (("H", 16, hp), ("S", 32, sp), ("D", 64, dp)):
         high = MASK64 ^ ((1 << width) - 1)
         for rm in ROUNDING_MODES:
+            if suffix == "D":
+                # Four input ulps below 4, the last digit starts with
+                # Q = 2**52 - 2 and R = 2*Q. The trial for 7 goes
+                # negative before adding 16*Q back.
+                await inj.run("FSQRT_D", rm, 0x400F_FFFF_FFFF_FFFC)
+                # For M = 2**53 - 1, the first digit of (M-1)/(2*M)
+                # is 7 and the next remainder is 2*M - 16.
+                # A subnormal dividend puts the quotient just below
+                # the smallest normal. Only RUP rounds up to it.
+                await inj.run(
+                    "FDIV_D", rm, 0x000F_FFFF_FFFF_FFFF, 0x3FEF_FFFF_FFFF_FFFF
+                )
+                # At the next digit, these leave D-2, 2 and 4 for
+                # D = 2*M, 2*M-8 and 2*M-2 respectively. The last two
+                # minimize 16*R - j*D for j=1..5 and j=6..15.
+                for a, b in (
+                    (0x3FFB_FFFF_FFFF_FFFF, 0x3FFF_FFFF_FFFF_FFFF),
+                    (0x3FF3_FFFF_FFFF_FFFD, 0x3FFF_FFFF_FFFF_FFFB),
+                    (0x3FF3_FFFF_FFFF_FFFF, 0x3FFF_FFFF_FFFF_FFFE),
+                ):
+                    await inj.run("FDIV_D", rm, a, b)
             # A prefix of 1 followed by digit d represents (8 + d) / 8.
             # Include the carry from digit 7 to the next binade. Each exact
             # square clears sticky and its two neighbors require rounding.
