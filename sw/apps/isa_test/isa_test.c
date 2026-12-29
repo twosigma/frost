@@ -1088,11 +1088,15 @@ static void test_c_extension(void)
                      : "=r"(result)::"a1", "a2");
     TEST("mv", result, 0x12345678);
 
-    __asm__ volatile("la t0, 1f\n"
+    __asm__ volatile("li %0, 0\n"
+                     "la t0, 1f\n"
                      "c.jalr t0\n"
-                     "j 2f\n"
-                     "1: c.jr ra\n"
-                     "2: li %0, 1\n"
+                     "2: j 3f\n"
+                     "1: la t0, 2b\n"
+                     "bne ra, t0, 3f\n"
+                     "li %0, 1\n"
+                     "c.jr ra\n"
+                     "3:\n"
                      : "=r"(result)::"t0", "ra");
     TEST("jalr", result, 1);
 
