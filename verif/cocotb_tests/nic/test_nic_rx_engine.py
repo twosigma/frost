@@ -488,7 +488,9 @@ async def test_discard_interrupted(dut: Any, bad_buffer: bool, stop: bool) -> No
     assert env.beats_taken == 1
     if bad_buffer and not stop:
         await env.wait_completions(1, limit=200)
-    await env.wait_idle(limit=200)
+    # A stopped discard has no writes to drain. Check the first idle
+    # edge because a held stop also suppresses any status write.
+    await env.wait_idle(limit=1 if stop else 200)
     assert env.filtered == 0
     if bad_buffer and not stop:
         assert env.completions == [(0b110, 8)]

@@ -9187,7 +9187,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="nic_rx_engine",
         description=(
             "NIC RX data and status byte masks, short page splits, DONE reuse, ring wrap, "
-            "discard and flush cancellation, length saturation and verified payload rates"
+            "immediate stop during discard, flush cancellation, length saturation "
+            "and verified payload rates"
         ),
     ),
     "nic_tx_engine": CocotbRunConfig(
