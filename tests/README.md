@@ -3466,6 +3466,22 @@ sector. The `ma_engine` bench checks physical sector bases against its
 reference model and delivers late write errors after a local fatal error
 and a hart stop.
 
+#### Repeated program entry
+
+A trap with `mtvec=0` can restart a program without a reset. The second
+execution could print the expected UART marker even if the first failed.
+The cocotb boot benches and the native runner check both retirement
+slots for a second execution of the instruction at PC zero. This is the
+BRAM entry point and the start of the low-memory jump stub for DDR.
+The check runs through verdict observation and starts over on reset.
+It adds no instructions to the program. Native checkpoints preserve the
+count even when taken during a capture with no stop marker.
+
+No ordinary program is exempt. The startup smoke tests have their
+own harnesses and deliberately retire a jump to itself at zero. TestRIG
+supplies instructions directly. The check does not detect jumps into the
+middle of startup or a trap before the first boot instruction retires.
+
 #### Random power-up state
 
 `FROST_RANDOM_START_SEED` enables random power-up state for SoC and unit
