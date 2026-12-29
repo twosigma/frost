@@ -959,6 +959,14 @@ def test_sweep_promoted_report_and_final_handoff_bind_gty(
         programmer.check_image_completion(image, "x3")
 
 
+def test_vcu118_metadata_finds_clock_table_through_a_symlink(tmp_path: Path) -> None:
+    """Read the clock table beside the module's source file."""
+    link = tmp_path / "vcu118_metadata.py"
+    link.symlink_to(FPGA_COMMON_DIR / link.name)
+    metadata = _load_module("vcu118_metadata_symlink_test", link)
+    assert metadata.VCU118_VECTOR_CLOCK_FREQ == vcu118_meta.VCU118_VECTOR_CLOCK_FREQ
+
+
 @pytest.mark.parametrize("kind", ("netlist", "image"))
 @pytest.mark.parametrize(
     "vlen,lanes",
