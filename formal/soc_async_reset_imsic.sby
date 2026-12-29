@@ -21,7 +21,7 @@ bmc: chformal -cover -remove
 cover: chformal -assert -remove
 opt_clean -purge
 bmc: select -assert-count 3 t:$check r:FLAVOR=assert %i
-cover: select -assert-count 2 t:$check r:FLAVOR=cover %i
+cover: select -assert-count 3 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

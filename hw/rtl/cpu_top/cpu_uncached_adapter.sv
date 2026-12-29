@@ -241,11 +241,12 @@ module cpu_uncached_adapter #(
             reference_read_pending);
   end
   logic f_past_valid = 1'b0;
-  logic f_reset_q;
   always @(posedge i_clk) begin
     f_past_valid <= 1'b1;
-    f_reset_q <= i_rst;
-    if (f_past_valid && f_reset_q) p_read_pending_reset : assert (!read_pending_q);
+    if (f_past_valid) begin
+      p_read_pending_transition :
+      assert (read_pending_q == $past(i_rst ? 1'b0 : reference_read_pending));
+    end
   end
 `endif
 

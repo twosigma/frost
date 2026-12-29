@@ -6263,7 +6263,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "soc_async_reset_imsic.sby",
-        "IMSIC store select clearing when soc_cpu_rst extends past rst_core.",
+        "IMSIC select clearing under reset stress and stores with the SoC reset equation.",
         tasks=("bmc", "cover"),
     ),
     FormalTarget(
