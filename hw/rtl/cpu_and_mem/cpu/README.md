@@ -552,9 +552,11 @@ choice with the packet. A flush during a stall holds the flags with the
 stalled instruction and clears the backing choice with the prediction.
 `tage_history` pushes a packet's bit when PD passes the packet to ID, from a
 register, so a lookup sees every packet PD passed up to two fetches before
-it. A jump fetched while the backing BTB clears shifts in 0 unless the fast
-BTB or ITTAGE predicts it. Not-taken branches enter the direction history,
-which is what loop exits and correlated branches need. Early recovery
+it. While the backing BTB clears, the fast BTB, ITTAGE or a cold return
+can predict a jump. A cold return in either slot uses bit 2 of the
+saved stack top. A jump without a prediction during the clear shifts in 0.
+Not-taken branches enter the direction history, which is what loop exits
+and correlated branches need. Early recovery
 restores the instruction's PD-time direction history and shifts in the
 resolved conditional outcome or bit 2 of
 the resolved jump target. Each of the four folded table indices shifts in that

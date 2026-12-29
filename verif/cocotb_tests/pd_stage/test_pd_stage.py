@@ -2792,6 +2792,9 @@ async def _check_cold_redirect(
     assert bool(dut.o_pd_redirect_slot2.value) == bool(slot), label
     assert int(dut.o_pd_redirect_target.value) == stack_top, label
     assert dut.o_pd_redirect_ras_pop.value, label
+    assert int(dut.o_q_cf.value) == 1 << slot, label
+    assert int(dut.o_q_jalr.value) == 1 << slot, label
+    assert (int(dut.o_q_pred_taken.value) >> slot) & 1 == (stack_top >> 2) & 1, label
     assert bool(dut.o_pd_redirect_ras_push.value) == push, label
     if push:
         size = 2 if int(packet["raw_parcel"]) & 3 != 3 else 4
@@ -3000,6 +3003,15 @@ async def test_cold_return_holds_through_a_stall_and_drops_on_a_flush(
                 _drive_pipeline_ctrl(dut, {"stall": True, "flush": flush})
                 await _settle()
                 assert bool(dut.o_pd_redirect.value) is held, (case, first, cycle)
+                # During a stall the class belongs to the packet, even
+                # across a flush. Only a live prediction selects the RAS
+                # history bit. Both backing target inputs here are zero.
+                control = 0 if case == "flushed" else 1 << slot
+                assert int(dut.o_q_cf.value) == control, (case, first, cycle)
+                assert int(dut.o_q_jalr.value) == control, (case, first, cycle)
+                if control:
+                    bit = (int(dut.o_q_pred_taken.value) >> slot) & 1
+                    assert bit == int(held), (case, first, cycle)
                 if held:
                     assert bool(dut.o_pd_redirect_slot2.value) == bool(slot)
                     assert int(dut.o_pd_redirect_target.value) == stack_top
