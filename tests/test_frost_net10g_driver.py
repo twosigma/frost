@@ -258,9 +258,11 @@ def test_driver_ring_range_fits_the_nic_and_the_tx_queue_thresholds() -> None:
         size = int(_define(name))
         assert size & (size - 1) == 0, name
         assert (1 << lo) <= size <= (1 << hi), name
-    # A TX ring must be able to reach FROST_TX_WAKE_DESCS free entries:
+    # With Debian's fragment count the wake threshold needs no cap.
     # MAX_SKB_FRAGS (17) + 3 + ceil(65536 / 9216) = 28 to stop, twice that to wake
     assert 2 * (17 + 3 + -(-65536 // 9216)) < ring_min
+    # Even the largest Kconfig fragment count (45) stays below usable capacity.
+    assert 45 + 3 + -(-65536 // 9216) < ring_min
 
 
 def test_driver_set_ringparam_rounds_up_and_restores_on_failure() -> None:
@@ -627,11 +629,13 @@ def _tx_definitions() -> str:
     return flags + thresholds + f"#define FROST_RING_MIN {_define('FROST_RING_MIN')}\n"
 
 
-def test_tx_reap_wakes_at_descriptor_threshold(tmp_path: Path) -> None:
-    """Reap on the smallest ring, checking both sides of the wake threshold."""
+@pytest.mark.parametrize("fragments", [17, 32, 45])
+def test_tx_reap_wakes_at_descriptor_threshold(tmp_path: Path, fragments: int) -> None:
+    """Check the wake boundary and frame statistics on the smallest ring."""
     _run_driver_function(
         tmp_path,
         _tx_definitions()
+        + f"#define MAX_SKB_FRAGS {fragments}\n"
         + r"""
 #include <assert.h>
 #include <stdbool.h>
@@ -639,11 +643,14 @@ def test_tx_reap_wakes_at_descriptor_threshold(tmp_path: Path) -> None:
 #include <stdint.h>
 typedef uint32_t u32;
 #define BIT(n) (1u << (n))
-#define MAX_SKB_FRAGS 17
+typedef uint64_t u64;
+#define min_t(t, a, b) ((t)(a) < (t)(b) ? (t)(a) : (t)(b))
+#define max_t(t, a, b) ((t)(a) > (t)(b) ? (t)(a) : (t)(b))
+#define ETH_ZLEN 60
 #define GSO_LEGACY_MAX_SIZE 65536
 #define DIV_ROUND_UP(n, d) (((n) + (d) - 1) / (d))
-struct sk_buff { unsigned int len, gso_segs; };
-struct netdev_queue { bool stopped; };
+struct sk_buff { unsigned int len, gso_segs, gso_size, hdr; };
+struct netdev_queue { bool stopped; unsigned int completed; };
 struct net_device { struct netdev_queue txq; bool running; };
 struct frost_desc { u32 status; };
 struct frost_buf { struct sk_buff *skb; unsigned int len; };
@@ -662,6 +669,7 @@ struct frost_priv {
 #define frost_tx_unmap(p, b) ((void)0)
 #define skb_is_gso(s) ((s)->gso_segs > 1)
 #define skb_shinfo(s) (s)
+#define skb_tcp_all_headers(s) ((s)->hdr)
 #define napi_consume_skb(s, b) ((void)0)
 #define u64_stats_update_begin(p) ((void)0)
 #define u64_stats_update_end(p) ((void)0)
@@ -671,7 +679,8 @@ static void __netif_txq_completed_wake(struct netdev_queue *q, unsigned int pkts
                                        unsigned int bytes, unsigned int available,
                                        unsigned int threshold, bool down)
 {
-    assert(threshold == FROST_TX_WAKE_DESCS);
+    assert(threshold == (MAX_SKB_FRAGS == 17 ? 56 : 63));
+    q->completed += bytes;
     if (pkts && !down && available >= threshold)
         q->stopped = false;
 }
@@ -682,19 +691,29 @@ int main(void)
 {
     struct net_device ndev = { .txq.stopped = true, .running = true };
     struct frost_priv priv = { .ndev = &ndev, .tx_mask = FROST_RING_MIN - 1, .tx_head = 40 };
-    assert(FROST_TX_WAKE_DESCS == 56 && frost_tx_free(&priv) < FROST_TX_STOP_DESCS);
-    for (int i = 0; i < 32; i++)
+    struct sk_buff tso = { .len = 2974, .gso_segs = 2, .gso_size = 1460, .hdr = 54 };
+    struct sk_buff tiny = { .len = 42 };
+    priv.tx_bufs[0] = (struct frost_buf){ .skb = &tso, .len = tso.len };
+    priv.tx_bufs[1] = (struct frost_buf){ .skb = &tiny, .len = tiny.len };
+    assert(frost_tx_free(&priv) < FROST_TX_STOP_DESCS);
+    unsigned int threshold = MAX_SKB_FRAGS == 17 ? 56 : 63;
+    unsigned int first = threshold - 1 - frost_tx_free(&priv);
+    for (unsigned int i = 0; i < first; i++)
         priv.tx_ring[i].status = NET10G_DESC_DONE;
     frost_tx_reap(&priv, 64);
-    assert(frost_tx_free(&priv) == 55 && ndev.txq.stopped);
-    priv.tx_ring[32].status = NET10G_DESC_DONE;
+    assert(priv.tx_packets == 3 && priv.tx_bytes == 2 * 1514 + ETH_ZLEN);
+    assert(ndev.txq.completed == tso.len + tiny.len);
+    assert(frost_tx_free(&priv) == threshold - 1 && ndev.txq.stopped);
+    priv.tx_ring[first].status = NET10G_DESC_DONE;
     frost_tx_reap(&priv, 64);
-    assert(frost_tx_free(&priv) == 56 && !ndev.txq.stopped);
+    assert(frost_tx_free(&priv) == threshold && !ndev.txq.stopped);
     ndev.running = false;
     ndev.txq.stopped = true;
-    priv.tx_ring[33].status = NET10G_DESC_DONE;
+    if (priv.tx_clean == priv.tx_head)
+        priv.tx_head++;
+    priv.tx_ring[priv.tx_clean].status = NET10G_DESC_DONE;
     frost_tx_reap(&priv, 64);
-    assert(frost_tx_free(&priv) == 57 && ndev.txq.stopped);
+    assert(frost_tx_free(&priv) == (MAX_SKB_FRAGS == 17 ? 57 : 63) && ndev.txq.stopped);
     return 0;
 }
 """,
@@ -748,8 +767,8 @@ int main(void)
         assert body is not None and "frost_tx_unmap(priv, buf);" in body.group(0)
 
 
-def test_tso_uses_software_for_ipv6_extension_headers(tmp_path: Path) -> None:
-    """Reject routing headers and incomplete or malformed TCP headers before TSO."""
+def test_tso_uses_software_for_ip_options_and_extensions(tmp_path: Path) -> None:
+    """Reject possible source routes and incomplete or malformed TCP headers before TSO."""
     _run_driver_function(
         tmp_path,
         r"""
@@ -762,6 +781,8 @@ def test_tso_uses_software_for_ipv6_extension_headers(tmp_path: Path) -> None:
 #define ETH_HLEN 14
 #define VLAN_HLEN 4
 #define ETH_P_IPV6 0x86dd
+#define ETH_P_IP 0x0800
+#define IPPROTO_TCP 6
 #define NET10G_TSO_MAX_HDR 160
 #define NET10G_CTX_MSS 16383
 #define NET10G_CTX_PAYLOAD 65535
@@ -769,8 +790,12 @@ def test_tso_uses_software_for_ipv6_extension_headers(tmp_path: Path) -> None:
 #define htons(x) (x)
 typedef uint64_t netdev_features_t;
 struct net_device { int unused; };
-struct iphdr { char bytes[20]; };
-struct ipv6hdr { char bytes[40]; };
+struct iphdr { unsigned char version, ihl, protocol, bytes[17]; };
+struct ipv6hdr { unsigned char version, nexthdr, bytes[38]; };
+static struct iphdr v4 = { .version = 4, .ihl = 5, .protocol = IPPROTO_TCP };
+static struct ipv6hdr v6 = { .version = 6, .nexthdr = IPPROTO_TCP };
+#define ip_hdr(skb) (&v4)
+#define ipv6_hdr(skb) (&v6)
 struct tcphdr { char bytes[20]; };
 struct sk_buff { unsigned int len, headlen, l3, l4, hdr, protocol, encapsulation;
                  unsigned int gso_type, gso_size; };
@@ -795,15 +820,24 @@ int main(void)
                           .gso_size = 1460 };
     assert(frost_features_check(&skb, 0, 7) == 7);
     /* Same TCP packet with a 24-byte IPv6 routing header. */
+    v6.nexthdr = 43;
     skb.l4 += 24;
     skb.hdr += 24;
     assert(frost_features_check(&skb, 0, 7) == 4);
     /* Ordinary VLAN-tagged IPv6 remains eligible. */
+    v6.nexthdr = IPPROTO_TCP;
     skb.l3 = 18; skb.l4 = 58; skb.hdr = 78;
     assert(frost_features_check(&skb, 0, 7) == 7);
-    /* IPv4 options remain eligible. */
-    skb.protocol = 0x0800; skb.l3 = 14; skb.l4 = 38; skb.hdr = 58;
+    /* IPv4 options can include a source route whose first hop differs from the peer. */
+    skb.protocol = ETH_P_IP; skb.l3 = 14; skb.l4 = 42; skb.hdr = 62;
     skb.gso_type = SKB_GSO_TCPV4;
+    v4.ihl = 7;
+    assert(frost_features_check(&skb, 0, 7) == 4);
+    v4.ihl = 5;
+    assert(frost_features_check(&skb, 0, 7) == 4);
+    skb.l4 = 34; skb.hdr = 54; v4.ihl = 7;
+    assert(frost_features_check(&skb, 0, 7) == 4);
+    v4.ihl = 5;
     assert(frost_features_check(&skb, 0, 7) == 7);
     /* Split fixed header, then split TCP options. */
     skb.headlen = skb.l4 + 12;
@@ -819,17 +853,40 @@ int main(void)
     skb.l4 = skb.l3 + 16;
     skb.hdr = skb.l4 + 20;
     assert(frost_features_check(&skb, 0, 7) == 4);
+    /* Malformed IPv4/IPv6 headers or mismatched GSO metadata fall back. */
+    skb.l4 = skb.l3 + 20; skb.hdr = skb.l4 + 20; skb.headlen = skb.hdr;
+    assert(frost_features_check(&skb, 0, 7) == 7);
+    skb.gso_type = SKB_GSO_TCPV6;
+    assert(frost_features_check(&skb, 0, 7) == 4);
+    skb.gso_type = SKB_GSO_TCPV4;
+    v4.version = 6;
+    assert(frost_features_check(&skb, 0, 7) == 4);
+    v4.version = 4; v4.protocol = 17;
+    assert(frost_features_check(&skb, 0, 7) == 4);
+    v4.protocol = IPPROTO_TCP; skb.protocol = 0x88cc;
+    assert(frost_features_check(&skb, 0, 7) == 4);
+    skb.protocol = ETH_P_IPV6; skb.l4 = skb.l3 + 40; skb.hdr = skb.l4 + 20;
+    skb.headlen = skb.hdr; skb.gso_type = SKB_GSO_TCPV6;
+    assert(frost_features_check(&skb, 0, 7) == 7);
+    skb.gso_type = SKB_GSO_TCPV4;
+    assert(frost_features_check(&skb, 0, 7) == 4);
+    skb.gso_type = SKB_GSO_TCPV6; v6.version = 4;
+    assert(frost_features_check(&skb, 0, 7) == 4);
+    v6.version = 6; v6.nexthdr = 43;
+    assert(frost_features_check(&skb, 0, 7) == 4);
     return 0;
 }
 """,
     )
 
 
-def test_tso_xmit_ensures_writable_tcp_header(tmp_path: Path) -> None:
+@pytest.mark.parametrize("fragments", [17, 45])
+def test_tso_xmit_ensures_writable_tcp_header(tmp_path: Path, fragments: int) -> None:
     """A cloned TCP header can move on pull. Only the private copy may change."""
     _run_driver_function(
         tmp_path,
         _tx_definitions()
+        + f"#define MAX_SKB_FRAGS {fragments}\n"
         + r"""
 #include <assert.h>
 #include <errno.h>
@@ -844,7 +901,6 @@ typedef int netdev_tx_t;
 #define NETDEV_TX_OK 0
 #define NETDEV_TX_BUSY 1
 #define CHECKSUM_PARTIAL 3
-#define MAX_SKB_FRAGS 17
 #define GSO_LEGACY_MAX_SIZE 65536
 #define ETH_HLEN 14
 #define VLAN_HLEN 4
@@ -930,7 +986,8 @@ static uint16_t pseudo_sum(bool ipv6) { return ipv6 ? 0xaabb : 0x1234; }
 #define netdev_tx_sent_queue(q, n) ((q)->bytes += (n))
 #define dma_wmb() ((void)0)
 #define writel(v, addr) (doorbell = (v))
-#define netif_subqueue_maybe_stop(d, q, free, stop, wake) assert((free) >= (stop))
+#define netif_subqueue_maybe_stop(d, q, free, stop, wake) \
+    assert((free) >= (stop) && (wake) == (MAX_SKB_FRAGS == 17 ? 56u : 63u))
 """,
         ("frost_tx_free", "frost_start_xmit"),
         r"""
@@ -1427,7 +1484,7 @@ struct frost_priv {
     struct frost_desc *rx_ring;
     struct frost_buf *rx_bufs;
     unsigned int rx_tail, rx_clean, rx_mask, rx_truesize, rx_buf_len, rx_copybreak;
-    unsigned int rx_packets, rx_bytes, rx_errors;
+    unsigned int rx_packets, rx_bytes, rx_errors, rx_dropped;
     bool wide_abi;
 };
 static struct page page;
@@ -1547,8 +1604,8 @@ int main(void)
         assert(syncs == (needs_sync ? 2 : 0));
         assert(returned == ((copy || fail_skb) ? 2 : 0));
         assert(got == (fail_skb ? 0 : 2));
-        assert(p.rx_errors == (fail_skb ? 2 : 0));
-        assert(p.rx_packets == got && p.rx_bytes == got * wanted_len);
+        assert(p.rx_errors == 0 && p.rx_dropped == (fail_skb ? 2 : 0));
+        assert(p.rx_packets == 2 && p.rx_bytes == 2 * wanted_len);
         assert(built == ((!copy && !fail_skb) ? 2 : 0));
         assert(copied_count == ((copy && !fail_skb) ? 2 : 0));
         for (unsigned int i = 0; i < got; i++) {

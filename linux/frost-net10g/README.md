@@ -73,8 +73,9 @@ FCS-error counter, to diagnose frame-check failures.
 Scatter-gather is offered only when `ABI_CTRL` bit 6 identifies hardware that accepts descriptor
 chains; older hardware receives linear packets. TX completion and reset release each mapping
 at its final descriptor piece, using the matching single-buffer or page DMA unmap operation.
-TCP segmentation also requires bits 3 and 4. IPv6 packets with extension headers use software
-segmentation so routing headers retain their final-destination checksum seed. The driver
+TCP segmentation also requires bits 3 and 4. Packets with IPv4 options or IPv6 extension
+headers use software segmentation so source routes retain their final-destination
+checksum seed. The driver
 requires the full IP and TCP headers in the linear part of the skb and sends short,
 malformed or split headers to software segmentation. It makes the fixed TCP header
 writable before changing the checksum seed.
@@ -103,7 +104,14 @@ posted buffers occupy 8 MiB, plus descriptor and page-pool bookkeeping.
 The TX descriptor ring occupies 8 KiB at its default 512 entries.
 With the Debian kernel's 17-fragment limit, the driver stops TX below 28 free
 descriptors and wakes it when completions bring the free count to 56. Even
-the minimum 64-entry ring has 63 usable slots.
+the minimum 64-entry ring has 63 usable slots. On kernels with a larger
+fragment limit the wake threshold is capped at the usable ring capacity.
+
+The standard Linux interface statistics count all good RX descriptors,
+including packets subsequently dropped because the host could not allocate
+an skb. Those allocation failures increase `rx_dropped`. Successful TX
+counts include each segmented frame's header and any MAC padding, excluding
+the FCS. These software statistics differ from the NIC counters above.
 
 RX buffers come from a DMA-mapped page pool. At MTU 1500, two buffers share
 one page; smaller MTUs can fit more. Buffers too large to share use a whole
