@@ -39,7 +39,7 @@ module vec_fp_cut_formal #(
   localparam int unsigned Slices = 3 * (VLEN / 32);
   logic past = 0;
   // Induction and cover use arbitrary instructions and arbitrary service.
-  // BMC follows a full eight-word FMA with symbolic data to drain.
+  // Replay follows an unmasked FMA across eight registers with symbolic data.
   logic sent;
   wire  rst = !past || (!REPLAY && reset);
   always @(posedge clk) sent <= !rst;
@@ -126,6 +126,38 @@ module vec_fp_cut_formal #(
   end
   wire capture = bf_take || (dut.state == 3 && dut.first_snapshot_q) ||
       dut.state == 7 || (dut.state == 0 && dut.prepare_forward_q);
+  // The two-lane replay needs 32 (64 at VLEN 512) launches, seven
+  // three-cycle row crossings and the FMA drain. Count actual writes
+  // so that a missing issue cannot satisfy the final idle check.
+  if (REPLAY && !vec_pkg::FpRolling) begin : g_original_replay
+    localparam int unsigned BeatsPerRow = VLEN / (32 * LANES);
+    localparam int unsigned Writes = 8 * BeatsPerRow;
+    localparam int unsigned BytesPerBeat = 4 * LANES;
+    localparam int unsigned Bytes = VLEN / 8;
+    localparam logic [Bytes-1:0] FirstMask = Bytes'({BytesPerBeat{1'b1}});
+    // The final frame is 71 or 103, including the reset frame.
+    localparam int unsigned Deadline = VLEN / 8 + 38;
+    logic [6:0] age, writes;
+    always @(posedge clk) begin
+      if (rst) begin
+        age <= 0;
+        writes <= 0;
+      end else begin
+        age <= age + 1;
+        if (we) begin
+          p_replay_beat :
+          assert (writes < 7'(Writes) && waddr == 5'(16 + int'(writes) / BeatsPerRow) &&
+                  wbe == (FirstMask << (BytesPerBeat * (int'(writes) % BeatsPerRow))));
+          writes <= writes + 1;
+        end
+      end
+    end
+    // A clocked check observes the sample on the next solver frame.
+    // Check the final state directly, including the last possible write.
+    always_comb begin
+      if (!rst && age == 7'(Deadline)) p_drain : assert (writes == 7'(Writes) && idle && !we);
+    end
+  end
   // Independent recurrence for the original registered reader. In the
   // disabled configuration no new predicate can move its boundary date.
   if (!vec_pkg::FpRolling) begin : g_original

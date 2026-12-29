@@ -18908,6 +18908,19 @@ def test_vector_fp_lane_variants(name: str) -> None:
         assert commands == two.commands(directory)
 
 
+def test_vec_fp_cut_reaches_drain(tmp_path: Path) -> None:
+    """Keep the final replay assertion inside both original-reader walks."""
+    default = Path(__file__).resolve().parents[1] / FORMAL_DIR / "vec_fp_cut.sby"
+    wide = run_vec_fp_v512.stage("vec_fp_cut", tmp_path)
+    for path, width in ((default, 256), (wide, 512)):
+        source = sby_config.source(path)
+        for name in ("original_bmc", "lanes2_original_bmc"):
+            task = source.task(name)
+            # Eight rows in pairs of FP32 elements plus setup, crossings,
+            # service and drain. Age zero is the frame after reset.
+            assert int(task.options["depth"]) >= width // 8 + 40
+
+
 def test_zvkt_two_lane_tasks() -> None:
     """Each local proof changes only the FP lane count and its time limit."""
     directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
