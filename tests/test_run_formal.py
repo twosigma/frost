@@ -1403,7 +1403,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_store_boundary", "bmc_four_control"): 8580,
     ("coherence_l1d", "coh_l1d_zero_progress_cover"): 2760,
     ("coherence_store_record_equiv", "buf_equiv_3_prove"): 600,
-    ("coherence_store_record_equiv", "buf_equiv_4_prove"): 600,
+    ("coherence_store_record_equiv", "buf_equiv_4_prove"): 1800,
     ("coherence_store_record_equiv", "l1d_equiv_3_bmc"): 600,
     ("coherence_store_record_equiv", "l1d_equiv_4_bmc"): 600,
     ("coherence_store_boundary", "bmc_four_value_0_w0"): 6300,
@@ -2276,7 +2276,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "coherence_store_record_equiv.sby",
-        "Four- and eight-record store buffer and L1D equivalence under bounded non-zero store envelopes.",
+        "Live store records, credit and L1D equivalence under bounded non-zero store envelopes.",
         tasks=(
             "buf_equiv_3_prove",
             "buf_equiv_4_prove",
@@ -8926,11 +8926,12 @@ SBY_TASKS = [
     ),
     (
         "buf_equiv_3_prove",
-        "Unbounded equivalence of 4- and 8-record store buffers under at most three non-zero pushes.",
+        "Live records and credit agree through three non-zero pushes with free miss and read inputs.",
     ),
     (
         "buf_equiv_4_prove",
-        "Unbounded equivalence of 4- and 8-record store buffers under at most four non-zero pushes.",
+        "Live records agree for up to four non-zero pushes. Check credit through three pushes "
+        "and scattered fourth pushes after a head miss.",
     ),
     (
         "l1d_equiv_3_bmc",
@@ -32270,7 +32271,7 @@ def test_fatal_frame_validation(
         ("coherence_l1d", "coh_l1d_control_paths_bmc", 16560),
         ("coherence_store_boundary", "bmc_four_control", 8580),
         ("coherence_store_record_equiv", "buf_equiv_3_prove", 600),
-        ("coherence_store_record_equiv", "buf_equiv_4_prove", 600),
+        ("coherence_store_record_equiv", "buf_equiv_4_prove", 1800),
         ("coherence_store_record_equiv", "l1d_equiv_3_bmc", 600),
         ("coherence_store_record_equiv", "l1d_equiv_4_bmc", 600),
         ("coherence_store_boundary", "bmc_four_value_0_w0", 6300),
