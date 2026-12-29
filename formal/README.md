@@ -55,7 +55,8 @@ controls and the limits of the two-copy completion and handshake properties.
 The [scheduling checks](../tests/test_operand_scheduling.py) trace drivers
 through the scalar stations, bypasses, CDB and vector arbitration under equal
 peer controls. The `cpu_top_operand_timing` cocotb program runs a finite VLEN
-256 simulation comparing integer/multiply issue, grant and bus traces.
+256 simulation comparing all five issue ports, grants, active vector register
+addresses and bus traces.
 
 At VLEN 256 and 512 the default slide and group tasks use four FP lanes.
 The local `slide256_lanes2_prove` and `slide512_lanes2_prove` tasks in

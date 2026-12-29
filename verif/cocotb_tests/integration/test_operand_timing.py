@@ -13,7 +13,7 @@
 #    limitations under the License.
 
 
-"""Compare two-wide issue, execution, retirement and bus activity on every clock."""
+"""Compare issue, register use, retirement and bus activity on every clock."""
 
 from pathlib import Path
 import subprocess
@@ -267,7 +267,13 @@ class Trace:
         w = cpu.u_tomasulo
         row["wfi"] = int(cpu.wfi_waiting_q.value)
         assert not cpu.dbg_trap_taken_raw.value, self.pcs[-4:]
-        for issue_port in ("o_rs_issue", "int_rs_issue_2_w", "o_mul_rs_issue"):
+        for issue_port in (
+            "o_rs_issue",
+            "int_rs_issue_2_w",
+            "o_mul_rs_issue",
+            "o_mem_rs_issue",
+            "o_fp_rs_issue",
+        ):
             issue = unpack_rs_issue(int(getattr(w, issue_port).value))
             if issue["valid"]:
                 row[issue_port] = issue["rob_tag"]
@@ -314,6 +320,22 @@ class Trace:
         ):
             row[signal] = int(getattr(unit, signal).value)
         engine = unit.u_engine
+        # The VRF continuously addresses its rows. Idle selectors can hold
+        # unreset state, including the preceding run's last instruction.
+        # Compare ownership every cycle, and row numbers while in use.
+        for signal in ("crypto_idle", "fp_rd_sel", "aux_idle", "seq_issue_fire"):
+            row[signal] = int(getattr(engine, signal).value)
+        if (
+            not row["crypto_idle"]
+            or row["fp_rd_sel"]
+            or not row["aux_idle"]
+            or row["seq_issue_fire"]
+        ):
+            row["rf_raddr"] = int(engine.rf_raddr.value) & ((1 << 20) - 1)
+        for signal in ("ov_xr_en", "vhead_vrf_read_en", "vmu_xr_en"):
+            row[signal] = int(getattr(unit, signal).value)
+            if row[signal]:
+                row["xr_addr"] = int(engine.rf_raddr.value) >> 20
         row["rf_we"] = int(engine.rf_we.value)
         for port in range(2):
             if row["rf_we"] & (1 << port):
@@ -355,12 +377,16 @@ async def _run(dut: Any, image: bytes, secret: int, fast: bool) -> Trace:
         "o_rs_issue",
         "int_rs_issue_2_w",
         "o_mul_rs_issue",
+        "o_mem_rs_issue",
+        "o_fp_rs_issue",
         "o_cdb_2",
         "pop_grp",
         "pop_int_exec",
         "pop_crypto_exec",
         "pop_fp_exec",
         "ov_accept",
+        "rf_raddr",
+        "xr_addr",
     ):
         assert any(key in r and (key + "_op" in r or r[key]) for r in trace.samples), (
             key
