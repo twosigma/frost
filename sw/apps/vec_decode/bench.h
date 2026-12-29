@@ -23,7 +23,7 @@ struct head_case {
     const void *key, *value;
     const float *query, *expected;
 };
-extern const struct head_case inputs[3];
+extern const struct head_case inputs[4];
 extern float *const workspace;
 
 #endif

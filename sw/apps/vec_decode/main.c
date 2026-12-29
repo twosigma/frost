@@ -73,6 +73,57 @@ static void attention(int mode)
     check_guards(sum, WIDTH);
 }
 
+static uint32_t bits(float x)
+{
+    uint32_t word;
+    __builtin_memcpy(&word, &x, sizeof(word));
+    return word;
+}
+
+/* Compare against the original tree and ordered value sum. Include a
+ * short group, an exact group, a remainder and an empty prefix. */
+static void compare_half(void)
+{
+    float reference[WIDTH], guarded_out[WIDTH + 2];
+    static const size_t lengths[] = {0, 3, 4, 7, 8, 16, 18, N};
+    for (unsigned i = 0; i < sizeof(lengths) / sizeof(lengths[0]); ++i) {
+        size_t n = lengths[i];
+        float *out = guarded(guarded_out, n);
+        VT_CSR_WRITE(fflags, 8);
+        scores16(reference, half_key, STRIDE, q, n, 0);
+        unsigned long flags = VT_CSR_READ(fflags);
+        VT_CSR_WRITE(fflags, 8);
+        scores16_grouped(out, half_key, STRIDE, q, n, 0);
+        VT_EQ(VT_CSR_READ(fflags), flags, "score flags");
+        check_guards(out, n);
+        for (size_t j = 0; j < n; ++j)
+            VT_EQ(bits(out[j]), bits(reference[j]), "grouped score");
+
+        out = guarded(guarded_out, WIDTH);
+        VT_CSR_WRITE(fflags, 8);
+        values16(reference, half_key, STRIDE, p, n, 0);
+        flags = VT_CSR_READ(fflags);
+        VT_CSR_WRITE(fflags, 8);
+        values16_paired(out, half_key, STRIDE, p, n, 0);
+        VT_EQ(VT_CSR_READ(fflags), flags, "value flags");
+        check_guards(out, WIDTH);
+        for (size_t j = 0; j < WIDTH; ++j)
+            VT_EQ(bits(out[j]), bits(reference[j]), "paired value");
+    }
+
+    /* Widening with +0 must keep the signs of negative zero inputs.
+     * Use positive query entries so every partial product is -0. */
+    float ones[WIDTH], out[8];
+    _Float16 negative[8 * WIDTH];
+    for (int j = 0; j < WIDTH; ++j)
+        ones[j] = 1;
+    for (int j = 0; j < 8 * WIDTH; ++j)
+        negative[j] = -0.0f;
+    scores16_grouped(out, negative, WIDTH, ones, 8, 0);
+    for (int j = 0; j < 8; ++j)
+        VT_EQ(bits(out[j]), 0x80000000u, "negative zero");
+}
+
 static void softmax(void)
 {
     float storage[DIM + 2];
@@ -216,6 +267,8 @@ static void measure(int mode, int repeat)
     unsigned long start = stamp(query);
     if (mode == 2)
         scores32(row, k, 288, query, 128);
+    else if (mode == 3)
+        scores16_grouped(row, k, 288, query, 128, 0);
     else
         scores16(row, k, 288, query, 128, mode);
     unsigned long a = stamp(query);
@@ -223,6 +276,8 @@ static void measure(int mode, int repeat)
     unsigned long b = stamp(query);
     if (mode == 2)
         values32(out, v, 288, row, 128);
+    else if (mode == 3)
+        values16_paired(out, v, 288, row, 128, 0);
     else
         values16(out, v, 288, row, 128, mode);
     unsigned long end = stamp(query);
@@ -265,13 +320,14 @@ int main(void)
     }
     for (int mode = 0; mode < 3; ++mode)
         attention(mode);
+    compare_half();
     softmax();
     norm(0);
     norm(1);
     rotary();
 
     vt_puts("HEAD mode repeat keys softmax values total\r\n");
-    for (int mode = 0; mode < 3; mode++) {
+    for (int mode = 0; mode < 4; mode++) {
         measure(mode, 0);
         measure(mode, 1);
     }

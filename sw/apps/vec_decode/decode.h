@@ -32,6 +32,16 @@ void values16(
     float *out, const _Float16 *v, size_t stride, const float *p, size_t n, int round_input);
 void values32(float *out, const float *v, size_t stride, const float *p, size_t n);
 
+/* Use disjoint buffers. These alternatives share whole key rows or
+ * pair successive value loads while retaining the FP32 reduction order.
+ * Group 4 keys at VLEN 256 or 8 at 512. Use the original score path for
+ * remaining keys and the original value path for odd counts. A nonzero
+ * round_input selects the original rounding path for the entire call. */
+void scores16_grouped(
+    float *out, const _Float16 *k, size_t stride, const float *q, size_t n, int round_input);
+void values16_paired(
+    float *out, const _Float16 *v, size_t stride, const float *p, size_t n, int round_input);
+
 /* In-place softmax with a positive finite scale. Negative infinity masks
  * a score. Return zero for an empty or fully masked row, one otherwise. */
 int normalize_scores(float *scores, size_t n, float scale);

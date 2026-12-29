@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-SRC_C := ../../lib/src/uart.c ../../lib/src/string.c main.c decode.c build/heads.c
+SRC_C := ../../lib/src/uart.c ../../lib/src/string.c main.c decode.c grouped.c build/heads.c
 INCLUDE_DIR := ../vec_common
 FROST_MARCH_EXTENSIONS := imafdcv_zicsr_zicntr_zifencei_zfhmin_zvfh_zvl256b
 APP_TUNE_FLAGS := -fno-tree-vectorize

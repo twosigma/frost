@@ -400,10 +400,11 @@ longer scans. Check for the final `<<PASS>>`.
 ### Attention and vector reductions
 
 `vec_decode` checks a 48-feature attention head with FP16 or FP32 key
-and value storage. Four dot products share a tree of pairwise additions.
+and value storage. In modes 0 to 2, four dot products share a tree of
+pairwise additions.
 FP16 storage supports both FP32 inputs and queries and probabilities
-rounded to FP16. The sums use FP32. At VLEN 512 only the first
-register of each key subtotal is live. Concatenating those four registers
+rounded to FP16. The sums use FP32. At VLEN 512 these modes use only
+the first register of each key subtotal. Concatenating those four registers
 avoids slides of partially filled groups. The checks cover a partial group,
 non-unit row padding, a late softmax maximum, fully masked rows, layer
 and RMS normalization, rotary pairs with two nonzero products and
@@ -421,12 +422,23 @@ Floating-point addition order can affect results. See
 Each `HEAD` line reports the mode, repeat flag and simulated cycles for
 key products, softmax, value accumulation and their sum. Mode 0 uses FP16
 storage with FP32 queries and probabilities. Mode 1 also rounds those two
-inputs to FP16. Mode 2 uses FP32 throughout. The driver times 128 live
-positions at stride 288 with a warm query, separate key and value arrays
-per mode and a shared score row and output in cached DDR. Each first
-pass is followed by a repeat on the same arrays. Stage times include a
-vector drain, fence and clock read. Every result is checked against a
-double-precision reference after timing.
+inputs to FP16. Mode 2 uses FP32 throughout. Mode 3 uses the same
+precision and data as mode 0. It loads a whole key at once and computes
+four scores together at VLEN 256 or eight at 512. It pairs consecutive
+value loads and keeps each FP32 sum in position order. Both paths widen
+finite half values by subtracting positive zero. For incomplete score
+groups or an odd count of values, see the fallback rules in
+[`decode.h`](apps/vec_decode/decode.h). Short cases also compare exact
+FP32 words and exception flags and check the sign of a zero score.
+
+The driver times 128 live positions at stride 288 with a warm query.
+Each mode has separate key and value arrays. The score row and output
+in cached DDR are shared. Each first pass is followed by a repeat on
+the same arrays. Stage times include a vector drain, fence and clock
+read. The paired value stage can take more cycles on a first pass.
+Compare both the individual stages and the sum at the same repeat
+flag. Every result is checked against a double-precision reference
+after timing.
 
 Run at VLEN 256 or substitute 512.
 
