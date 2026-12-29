@@ -97,6 +97,7 @@ async def test_source_reset_with_rebase_keeps_total(dut: Any) -> None:
     dut.i_dst_rebase.value = 1
     for _ in range(4):
         await RisingEdge(dut.i_dst_clk)
+        assert int(dut.o_dst_total.value) == before, "total changed during rebase"
     await FallingEdge(dut.i_src_clk)
     dut.i_src_rst.value = 1
     for _ in range(8):
@@ -105,6 +106,7 @@ async def test_source_reset_with_rebase_keeps_total(dut: Any) -> None:
     dut.i_src_rst.value = 0
     for _ in range(6):
         await RisingEdge(dut.i_dst_clk)
+        assert int(dut.o_dst_total.value) == before, "total changed during rebase"
     await FallingEdge(dut.i_dst_clk)
     dut.i_dst_rebase.value = 0
     assert await _settle(dut) == before, "the rebase invented or lost events"
