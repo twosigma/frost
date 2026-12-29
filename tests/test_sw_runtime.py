@@ -362,3 +362,94 @@ def test_simulation_requires_matching_memory(
     monkeypatch.setenv(key, value)
     assert not compile_app.compile_app(app, mem_config=tier)
     assert error in capsys.readouterr().err
+
+
+@pytest.mark.skipif(not shutil.which("spike"), reason="needs Spike")
+@pytest.mark.parametrize(
+    "march",
+    ["rv64imafdcv", "rv64imafdc_zve32x"],
+)
+def test_vector_crt0_enables_vs(tmp_path: Path, march: str) -> None:
+    """Vector-targeted builds enable mstatus.VS before calling main."""
+    linker = tmp_path / "link.ld"
+    linker.write_text(
+        """ENTRY(_start)
+MEMORY { RAM (rwx) : ORIGIN = 0x80000000, LENGTH = 4M }
+SECTIONS {
+  .text : { KEEP(*(.init)) *(.text*) } > RAM
+  .data : ALIGN(16) { __data_load_start = .; __data_start = .; *(.data*) __data_end = .; } > RAM
+  .tohost : ALIGN(0x1000) { *(.tohost) } > RAM
+  .sbss : ALIGN(16) { __sbss_start = .; *(.sbss*) __sbss_end = .; } > RAM
+  .bss : ALIGN(16) { __bss_start = .; *(.bss*) __bss_end = .; } > RAM
+  __ddr_bss_start = 0; __ddr_bss_end = 0;
+  PROVIDE(__global_pointer$ = ADDR(.data) + 0x800);
+  _stack_top = ORIGIN(RAM) + LENGTH(RAM) - 0x10000;
+  /DISCARD/ : { *(.comment) *(.eh_frame) *(.riscv.attributes) }
+}
+"""
+    )
+    main_c = tmp_path / "main.c"
+    main_c.write_text(
+        """#include <stdint.h>
+__attribute__((section(".tohost"))) volatile uint64_t tohost = 0;
+__attribute__((section(".tohost"))) volatile uint64_t fromhost = 0;
+int main(void) {
+    unsigned long mstatus, vl;
+    __asm__ volatile("csrr %0, mstatus" : "=r"(mstatus));
+    if (((mstatus >> 9) & 3ul) != 1ul) {
+        tohost = 3ul;
+        for (;;) {}
+    }
+    __asm__ volatile("vsetivli %0, 1, e8, m1, ta, ma" : "=r"(vl));
+    tohost = (vl == 1) ? 1ul : 3ul;
+    for (;;) {}
+}
+"""
+    )
+    exe = tmp_path / "vec.elf"
+    subprocess.run(
+        [
+            CC,
+            f"-march={march}",
+            "-mabi=lp64d",
+            "-mcmodel=medany",
+            "-O2",
+            "-nostdlib",
+            "-nostartfiles",
+            "-ffreestanding",
+            "-static",
+            "-fno-pie",
+            "-no-pie",
+            "-fno-stack-protector",
+            "-Wl,--no-warn-rwx-segments",
+            "-T",
+            linker,
+            SW / "common/crt0.S",
+            main_c,
+            "-o",
+            exe,
+        ],
+        check=True,
+    )
+    subprocess.run(
+        ["spike", "--isa=rv64imafdcv", "-m0x80000000:0x400000", exe],
+        check=True,
+        timeout=15,
+    )
+    scalar_obj = tmp_path / "crt0_scalar.o"
+    subprocess.run(
+        [
+            CC,
+            "-march=rv64imafdc",
+            "-mabi=lp64d",
+            "-c",
+            SW / "common/crt0.S",
+            "-o",
+            scalar_obj,
+        ],
+        check=True,
+    )
+    disasm = subprocess.check_output(
+        ["riscv64-linux-objdump", "-d", scalar_obj], text=True
+    )
+    assert "csrs" not in disasm and "mstatus" not in disasm

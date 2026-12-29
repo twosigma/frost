@@ -482,7 +482,8 @@ widths, ordering, and device-read side effects.
 
 `common/crt0.S` sets `sp` and `gp`, copies `.data` and `.sdata` together,
 zeroes `.sbss`, `.bss`, and `.ddr_bss`, and calls `main()`, spinning if it
-returns. The BRAM linkers preserve the RAM alignment gap before `.sdata`
+returns. For a compiler target with V or a Zve subset, startup enables
+`mstatus.VS` before calling `main()`. The BRAM linkers preserve the RAM alignment gap before `.sdata`
 in the ROM load image. A DDR build copies in place and needs a fresh preload
 to restore modified initializers.
 `.ddr_data` is loaded in place and never copied. With `MEM_CONFIG=ddr`, a
