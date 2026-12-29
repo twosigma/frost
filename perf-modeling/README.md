@@ -58,6 +58,7 @@ perf-modeling/
 ├── board_workloads.py           # Loop bodies of the board memory benchmarks behind a board data set
 ├── capture_workloads.py         # Paired streams, dependent chases and row/bank access patterns
 ├── memory_service.py            # Opt-in DDR4 open-row/refresh service (Ddr4Service) and coherent DMA replay (CoherentDma)
+├── vector_memory.py             # Vector line client, coherent home and stream prefetch timing
 ├── README.md                    # This document
 ├── configs/
 │   ├── vcu118_l2_4mib.json      # VCU118 4 MiB L2 capacity override
@@ -76,6 +77,7 @@ perf-modeling/
 │   ├── refresh_baseline.py      # Recaptures CoreMark and rewrites the figures in ci_baseline.json
 │   ├── board_calibration.py     # Runs a board data set's benchmarks and records the model's residuals
 │   ├── capture_home_lookup.py   # Captures shared lookup service from a selected RTL revision
+│   ├── capture_vector_memory.py # Captures the vector stream and dependent load in RTL
 │   ├── memory_service_calibration.py # Derives endpoint constraints from qualified captures
 │   ├── memory_service_replay.py # Replays capture kernels with optional Ddr4Service / CoherentDma
 │   ├── memory_service_report.py # Aggregates native capture, pair, RTL and budget checks
@@ -91,7 +93,8 @@ perf-modeling/
 │   ├── sweep_read_credits.py    # Sweeps read credits, channel rates and vector group sizes
 │   └── sweep_memory.py          # Sweeps cache resources and physical-channel service with explicit configurations
 ├── rtl/
-│   └── frost_perf_probe.sv      # Simulation-only Verilog event monitor mapping RTL handshakes to JSONL
+│   ├── frost_perf_probe.sv      # Simulation-only Verilog event monitor mapping RTL handshakes to JSONL
+│   └── vector_memory_probe.sv   # Vector line client and home monitor for native simulation
 ├── tests/
 │   └── test_trace_contract.py   # Automated unit tests for trace validation and ID roundtripping
 ├── traces/                      # Curated benchmark execution traces (head slices for rapid regression tests)
@@ -490,7 +493,7 @@ Stream look-ahead follows `coherence_read_stream.sv`. The model tracks one ascen
 
 With `l1d_recall_controller=true` and `l2_coherent_home=true`, replacement recalls enter the L1D as offered ProbeRead operations: they exclude local controller selection through accepted R and then credit eligible local work for one turn; four consecutive probes can credit a pending read, and any offered probe cancels a hint at LookupWait or Acquire. Ownership is sampled through the lookup-conflict register. `CoherentHome` reserves a writeback slot for every valid victim, sends both sector probes, and releases a clean slot only after both replies and its row read complete at Detach. A dirty slot remains owned until the write response. Memory reads overlap these recalls. The [residual audit](docs/memory_residuals.md) records the probe evidence, remaining scheduling abstractions, and acceptance gates.
 
-The L2 prefetcher follows the home's data prefetch agent (`coherence_prefetch_agent.sv`, `l2_stream_prefetcher.sv`). Its four-entry stream table trains on every ordinary L1D request the L2 accepts, hits included, confirms a stream on two consecutive lines, and requests up to `l2_prefetch_distance` lines after its last line, never past the page. GetMZero does not train it. A request loads only while more than a quarter of the L2 miss slots are free and one of `l2_prefetch_inflight` identities is free; the home answers it after one lookup, and its identity returns through the modeled minimum result/G/C/U stages while any fill continues. The home fills only when two ways of the set are available and, for a valid victim, every writeback slot is free; otherwise, or for an in-flight line, the prefetch does nothing. A resident prefetch touches replacement state without fetching data. The model omits vector read training and the instruction prefetch table. The optional `CoherentDma` capture adapter pauses new offer loading through seven idle home edges; observations and already registered offers continue. Its DMA buffers must be disjoint from CPU buffers.
+The L2 prefetcher follows the home's data prefetch agent (`coherence_prefetch_agent.sv`, `l2_stream_prefetcher.sv`). Its four-entry stream table trains on every ordinary L1D request the L2 accepts, hits included, confirms a stream on two consecutive lines, and requests up to `l2_prefetch_distance` lines after its last line, never past the page. GetMZero does not train it. A request loads only while more than a quarter of the L2 miss slots are free and one of `l2_prefetch_inflight` identities is free; the home answers it after one lookup, and its identity returns through the modeled minimum result/G/C/U stages while any fill continues. The home fills only when two ways of the set are available and, for a valid victim, every writeback slot is free; otherwise, or for an in-flight line, the prefetch does nothing. A resident prefetch touches replacement state without fetching data. The default scalar model omits vector training and the instruction prefetch table. The vector sweep trains on line-client reads. The optional `CoherentDma` capture adapter pauses new offer loading through seven idle home edges; observations and already registered offers continue. Its DMA buffers must be disjoint from CPU buffers.
 
 `l1d_full_line_stores=true` enables the current GetMZero/GrantMZero path.
 The standalone [full-line experiment](configs/l1d_full_line_experiment.json)
@@ -703,82 +706,126 @@ The `controller` group drives a balanced sequential read stream directly through
 
 ### Read credits and memory channels
 
-The Q4 kernels load weights with register groups of 8 and 4 (LMUL 8 and 4). The
-vector memory unit turns each such load into one command and requests it as
-32-byte sectors, half of a 64-byte line. It holds at most six sectors in flight,
-each under a sector ID, and two commands at a time, each in a command slot. In
-the model, the "feeder" stands in for that unit and the "home" is the L2's
-coherence controller, which has eight fill slots (miss-status registers). An
-LMUL 8 load, or an LMUL 4 load at VLEN 512, can use all six IDs. At the model's
-default 80-clock read latency those cases wait longest for a free ID, and LMUL 4
-at VLEN 256 and LMUL 1 wait longest for a command slot; on the LMUL 8 and 4
-scans, changing fill slots and lookup spacing together then gains far more than
-changing any one limit. More than eight DDR reads in flight change nothing while
-the home has eight fill slots, because every read holds one.
+The Q4 kernels load weights with register groups of 8 and 4 (LMUL 8 and 4).
+The vector memory unit takes one command per group and issues a 32-byte
+request for each sector. It can hold two commands and six sector IDs.
+The home has eight fill slots and each DDR read owns one, so a larger DDR
+read window alone leaves throughput unchanged at this fill count.
 [Weight loads](../sw/apps/vec_dot4_q4_bench/q4_kernels.S#L86)
 [Vector issue and allocation](../hw/rtl/cpu_and_mem/cpu/vector/vec_vmu.sv#L52)
 
-Lookup spacing is the minimum number of clocks between two tag lookups in the
-home. The current UltraRAM home takes four in a directed probe without conflicts
-(`tests/test_capture_home_lookup.py:119`,
-`hw/rtl/lib/cache/coherence_home_array.sv:615`); the same probe of the `699b7068`
-RTL took five (`results/vcu118_sync10i/home_lookup.json:21`). The table gives
-five, four and three clocks, and one clock as an idealized bound. The study runs
-the home at the core clock.
-[Historical capture](results/vcu118_sync10i/home_lookup.json#L21)
+Data reads use the shared tag port and launch a parallel data-array read.
+The UltraRAM home can start a lookup every four clocks. A reply that claims
+the same set as the incoming lookup adds a clock. This gives adjacent sectors
+within each resident line five clocks of spacing and successive sets four.
+A resident read probes the private L1D and grants one sector when both the
+probe and row return. The read data can reach the VMU before the home releases
+the completion. The VMU frees its sector slot after VRF writeback. A fill
+serves both sectors, and waiting vector reads run their resident path after
+the install. Tag-only prefetches finish their lookup while their fills can
+continue independently.
 
-For later work on the memory path, compare the lookup, fill-slot and vector-unit
-limits before sizing the channel interface. The table gives modeled baseline DDR
-bandwidth and useful throughput gains for the four-stream Q4_0 scan at five /
-four / three clocks per lookup, one channel, 16 bytes per core clock of channel
-service and the model's default 80-clock read latency. Gains use the same amount
-of program data. In the 16- and 64-slot columns a prefetch still starts only
-while more than a quarter of the fill slots are free, as at eight, and 64 DDR
-reads are allowed, so DDR reads do not limit the added slots.
+Vector stores (`DMAWrite`) take no speculative data read, keep the L1D
+clear-page snapshot mode intact, serialize `ProbeInvalidate` clean cuts on
+the L1D probe port, write through the home's shared update arbiter, and
+respond after `U`. Unlike `DMARead`, a `DMAWrite` cannot join an in-flight
+fill and retries at the tag port until the fill installs. For dependent
+copies (`copy`), the VMU forwards loaded sectors per sector as they write
+back to the VRF instead of stalling the whole store command.
+[Array scheduling](../hw/rtl/lib/cache/coherence_home_array.sv)
+[Tag, data and reply capture](docs/rtl_correlation_guide.md#vector-memory-calibration)
 
-Baseline: two command slots, six sector IDs and eight fill slots. Each column
-changes one of these or the lookup spacing; the last changes fill slots and
-lookup together.
+The vector study uses the hardware's prefetch sampling and pacing rules.
+Eight sector reads can train between memory read launches. Predictions count
+pending lookups and occupied fills against the vector prefetch budget (six by
+default, with a 15-clock launch interval), with a smaller budget after a
+demand fill and a return window to overlap installation. The home always
+reserves a quarter of its fills (`fills / 4`) for demand misses. The same
+rules apply to resident scans, where a confirmed stream can track successors
+without continuing to issue predictions. The RTL capture compares resident
+and cold read streams, dependent and independent copies, mixed read/write
+streams, and a dependent scalar GetS across VLEN 256 and 512, fill counts,
+and simulated DDR delays, plus nine VLEN 256 LMUL 1, 2 and 4 holdout store
+points (18 measurements). All 38 stored LMUL 8 read and store stream rates
+match native RTL within 5% (worst read deviation 4.95% on the 4-fill cold
+read corner; the worst store error rounds to 4.29%). At VLEN 256, 14 of 18
+additional rates agree within 5%. At a simulated DDR delay of 60 clocks,
+the model overpredicts resident independent copy by 5.19% at LMUL 1 and
+8.38% at LMUL 2, resident LMUL 1 mixed by 6.91% and cold LMUL 2 mixed by
+5.53%. The feeder assumes ready commands. No stored RTL point varies the
+prefetch budget or launch interval. The original probe results include
+five VLEN 256 read pairs. The expanded probe added two VLEN 512 read
+pairs and twelve LMUL 8 store pairs. Configurable LMUL added nine store
+pairs. All use the same RTL and simulator sources. We reconstructed the
+build settings. The exact simulation checkouts and any local changes are
+unknown.
+[Stored RTL results](results/read_credits/vector_memory.json)
 
-| LMUL | VLEN | Base DDR B/core clock | 8 command slots | 12 sector IDs | 16 fill slots | 64 fill slots | 1-clock lookup | 64 fill slots and 1-clock lookup |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 8 | 256 | 3.10 / 3.23 / 3.36 | +0.7% / +3.8% / +3.1% | +5.2% / +8.0% / +11.2% | +3.6% / +20.4% / +46.3% | +3.6% / +20.4% / +46.3% | +14.3% / +9.3% / +5.3% | +98.6% / +89.9% / +83.0% |
-| 8 | 512 | 3.14 / 3.29 / 3.39 | 0.0% / 0.0% / 0.0% | +7.5% / +13.9% / +18.6% | +2.1% / +18.1% / +43.6% | +2.1% / +18.1% / +43.9% | +15.5% / +9.6% / +5.9% | +95.6% / +85.6% / +79.4% |
-| 4 | 256 | 2.83 / 3.01 / 3.08 | +10.8% / +10.8% / +14.6% | +2.2% / +1.5% / −4.2% | +15.1% / +30.5% / +49.0% | +15.1% / +31.0% / +55.6% | +16.7% / +9.6% / +6.2% | +100.9% / +88.6% / +82.8% |
-| 4 | 512 | 3.10 / 3.23 / 3.36 | +0.7% / +3.8% / +3.1% | +5.2% / +8.0% / +11.2% | +3.6% / +20.4% / +46.3% | +3.6% / +20.4% / +46.3% | +14.3% / +9.3% / +5.3% | +98.6% / +89.9% / +83.0% |
-| 1 | 256 | 2.61 / 2.72 / 2.77 | +28.2% / +29.6% / +31.0% | 0.0% / 0.0% / 0.0% | +11.6% / +6.0% / +5.9% | +11.0% / +8.4% / +8.6% | +4.9% / +0.7% / −1.2% | +15.9% / +11.2% / +9.1% |
-| 1 | 512 | 2.76 / 2.85 / 2.98 | +14.1% / +18.3% / +16.5% | 0.0% / 0.0% / 0.0% | +13.6% / +8.2% / +11.9% | +13.6% / +10.8% / +16.8% | +9.4% / +5.9% / +1.1% | +28.7% / +24.6% / +19.0% |
+The [weight-scan and store controls](results/read_credits/scan-controls.csv)
+report useful bytes per core clock and gains for packed Q4_0 and Q8_0
+(2 and 4 streams), copy, and mixed traffic across VLEN 256 and 512, LMUL 1,
+4, and 8, and 41-, 80-, and 115-clock read-hit latencies. Every comparison
+starts from the default geometry: two command slots, six sector IDs, eight
+fills, eight read credits, vector prefetch budget six, 15-clock launch
+interval, one 16-byte-per-clock channel, and four-clock lookup spacing.
 
-A few entries are negative: the added resource changes the order of requests, and
-the model's stream prefetcher then fetches fewer lines ahead.
+The following ranges cover both stream counts, VLEN 256 and 512, and LMUL 4
+and 8 at 80-clock read-hit latency. Every column names its prefetch budget
+(`b6` or `b12`) and launch interval (`i15` or `i8`).
 
-These rankings are for 80-clock reads, which is an assumption and not a
-measurement, and they change with it. At today's four clocks per lookup, more
-fill slots are the best single step for this scan at LMUL 8 and 4 (18.1% to
-31.0%); faster lookups add 9.3% to 9.6%. At five clocks faster lookups are the
-better step (14.3% to 16.7%), and at three clocks more fill slots win by more
-(43.9% to 55.6%). At LMUL 1, eight command slots give the best single gain,
-except at three clocks and VLEN 512, where 64 fill slots edge them out. For LMUL
-8 copy and mixed traffic on one channel, 12 sector IDs give the best single gain
-at all three spacings, 24.2% to 49.9%. With 41-clock reads, the shorter of the
-two fitted values quoted below, the order at four clocks per lookup reverses:
-the one-clock lookup is worth far more than more fill slots for this scan at
-LMUL 8 and 4. With 115-clock reads fill slots lead by more at that spacing, and
-they become the best step at LMUL 1 as well. Know the read latency of the target
-system before choosing between the two, and confirm the choice in RTL simulation.
+| Scan (LMUL 4 & 8, 80 clk) | Base (`8f,b6,i15`) | 48 reads (`8f,b6,i15`) | 16 fills (`16f,r16,b6,i15`) | 2 ch (`8f,b6,i15`) | 2-clk lookup (`8f,b6,i15`) | 16 fills + budget (`16f,r16,b12,i15`) | 16 fills + budget + interval (`16f,r16,b12,i8`) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Q4_0 | 3.17–3.28 B/c | 0.0% | +0.7% to +3.4% | −1.2% to +0.9% | +3.7% to +7.1% | +20.2% to +27.5% | +39.1% to +42.3% |
+| Q8_0 | 3.31–3.41 B/c | 0.0% | +0.7% to +2.8% | −0.7% to +0.6% | +4.5% to +7.3% | +20.8% to +27.9% | +42.4% to +44.7% |
 
-With 64 fill slots and a one-clock lookup together, the LMUL 8 and 4 Q4_0 scans
-gain 94–101% over five clocks per lookup, 84–94% over four and 74–83% over
-three, across one and two channels, with 12–15 reads in flight. Even then,
-allowing 64 DDR reads instead of eight adds only 0.8–6.1%. These figures too are
-for 80-clock reads: with 115-clock reads eight DDR reads do limit this case, and
-allowing more raises its throughput substantially.
+Keeping the default prefetch budget of six and 15-clock spacing caps
+sixteen fills to +0.7% to +3.4% at 80 clocks (LMUL 4 and 8), below a
+two-clock lookup (+3.7% to +7.3%) and below combining both at `b6,i15`
+(+6.6% to +10.8%). Scaling the vector prefetch budget to match the
+non-reserved fills (`fills - fills / 4`) reverses that ranking. Budget and
+spacing interact. At LMUL 4 and 8 with 12 fills, 16 credits and eight-clock
+spacing, raising the budget from 9 to 12 slows 13 of 16 packed scans at 80
+clocks and all 16 at 115. Across all three delays a second channel changes
+baseline rates by at most 1.33% and shifts gains with 16 fills, 16 credits,
+budget 12 and eight-clock spacing by up to 2.26 percentage points. At
+LMUL 1 and 41 clocks, eight command slots lead six of eight packed scans
+among single-parameter changes and four of eight across all configurations.
 
-A second channel on the eight-fill path changes vector cycles by −3.5% to +4.9%
-(negative is faster) at 16 bytes per core clock per channel and all three lookup
-spacings. No vector run moves more than 6.3 DDR bytes per core clock, less than
-half of one channel's 16, so a second channel pays off only with a unit that
-requests much faster.
+- **Eight fills (`reserve = 2`, ceiling 6):** raising the prefetch budget
+  above six with an 8-clock interval (`8f,b8,i8`) regresses LMUL 4 and 8
+  scans by −6.4% to −15.0% at 80 clocks and −4.3% to −14.1% at 115 clocks
+  (and −14.3% to −33.2% at LMUL 1 across 80 and 115 clocks) because
+  prefetches overshoot the home's reserve and are dropped while the stream
+  cursor still advances. Keeping `b6` at eight fills with an 8-clock
+  interval (`8f,b6,i8`) avoids overshoot and gains +8.0% to +15.6% at 41
+  clocks (−0.7% to +3.6% at 80 clocks).
+- **12 fills + budget 9 + interval 8 (`12f,r16,b9,i8`):** reaches +12.7% to
+  +22.7% at 41 clocks, +32.9% to +39.1% at 80 clocks, and +37.7% to +43.2%
+  at 115 clocks across LMUL 4 and 8 (Q4_0 and Q8_0).
+- **16 fills + budget 12 + interval 8 (`16f,r16,b12,i8`):** gains +13.0% to
+  +22.5% at 41 clocks, +39.1% to +44.7% at 80 clocks, and +62.1% to +76.4%
+  at 115 clocks for LMUL 4 and 8 (Q4_0 and Q8_0); with interval 15 held
+  fixed (`16f,r16,b12,i15`), gains are +0.7% to +5.0% at 41 clocks, +20.2%
+  to +27.9% at 80 clocks, and +44.2% to +57.0% at 115 clocks. Adding a
+  two-clock lookup on top of `16f,r16,b12,i8` reaches +63.4% to +75.2% at
+  41 clocks, +76.1% to +96.5% at 80 clocks, and +71.1% to +94.8% at 115
+  clocks.
+- **Reads outstanding:** 16 or 48 read credits gain 0.0% at eight fills
+  (`b6,i15`), and 48 read credits gain 0.0% over 16 credits even at
+  `16f,b12,i8`.
+- **LMUL 1:** at `8f,b6,i15`, eight command slots gain +2.3% to +49.8% at
+  41 clocks and reach +26.1% at 80 clocks; at 115 clocks `16f,r16,b12,i8`
+  reaches +16.7% to +64.8%.
+
+At LMUL 8 with four clocks per lookup and an 80-clock row hit, twelve
+sector IDs with default prefetch give modeled gains of 38.4–40.1% for
+copy and 29.1–29.3% for mixed traffic. With twelve IDs and
+`16f,r16,b12,i8`, the respective gains are 51.5–53.3% and 48.8–56.3% at
+80 clocks, and 64.7–67.1% and 63.0–69.6% at 115 clocks.
+
+These are fixed trial service settings with the home running at the core
+clock. A faster tag interval models an available launch opportunity with
+the same downstream pipeline. The one-clock case is an idealized launch rate.
 
 The scalar replays gain at most 4.8% in cycles, with 56 of 58 comparisons
 within 2%.
@@ -832,11 +879,13 @@ controller keep sustained reads below that.
 Run in the repository image. The first command regenerates the committed
 transport points and saturation records. The second also writes the full
 transport and workload point tables, including the vector controls and
-the workload latency and row-rate grid.
+the workload latency and row-rate grid. The third command regenerates
+the weight-scan and store controls.
 
 ```bash
 python3 perf-modeling/tools/sweep_read_credits.py --jobs 8 --out perf-modeling/results/read_credits
 python3 perf-modeling/tools/sweep_read_credits.py --jobs 8 --workload-points --out /tmp/read-credits
+python3 perf-modeling/tools/sweep_read_credits.py --jobs 8 --group scan-controls --out perf-modeling/results/read_credits
 ```
 
 A 64-byte stripe alternates lines between channels. A 256-byte stripe
@@ -870,21 +919,26 @@ feeder controls.
 The vector feeder uses aligned LMUL 8, 4 and 1 spans at VLEN 256 and 512.
 The read-only scans stream 512 packed blocks per stream, with 32 weights
 and an FP16 scale per block. Q4_0 uses 18 bytes per block and Q8_0 uses 34.
-Copy issues four source groups then their dependent destination stores.
-The mix sends two load groups per independent store. A captured retired
-store can move into one posted-store record, freeing its command slot
-while its sector identities stay live through acknowledgment. A captured
-store waits in its slot if the record is busy. Both store workloads prime
-dirty victims. A dependent pointer chase reads one eight-byte
-pointer per random line and carries one read in flight at both vector
-widths. Its cycle count is identical across channel counts, stripes and
-credit budgets for each fixed service assumption.
+Copy issues four load groups followed by their dependent stores. Each
+store sector waits for its source data, a free sector slot and payload
+space. The mix sends two load groups per
+independent store. A captured retired store can move into one posted-store
+record, freeing its command slot while its sector identities stay live
+through acknowledgment. A captured store waits in its slot if the record
+is busy. Store sweeps seed dirty victims at destination group starts and
+approximate recall contention. The vector pointer-chase control sends one dependent sector
+request per random line for its eight-byte pointer. Its cycle count is
+identical across channel counts, stripes and credit budgets for each fixed
+service assumption. The RTL calibration also runs a scalar GetS pointer
+chase to measure the penalty of a dependent load.
 
-The vector proxy takes translated addresses, uses the generic home stream
-prefetcher and abstracts vector arithmetic, front-end scheduling and VRF
-writeback. It measures each run through the final drain. The 29 scalar
-workloads use the stored synthetic inputs, sealed copy instruction stream,
-VCU118 Linux bodies with cache preparation, and DDR benchmark loops at
+The vector proxy takes translated addresses. It models sector writeback as
+a single VRF beat for aligned 32-byte sectors and abstracts vector arithmetic,
+front-end scheduling and mixed scalar traffic. The private L1D is disjoint
+from the vector buffers. The model drains accepted memory requests and
+completions. The 29 scalar workloads use the stored synthetic inputs,
+sealed copy instruction stream, VCU118 Linux bodies with cache preparation,
+and DDR benchmark loops at
 `scale_shift=5`. The DDR MLP loops also use 4 KiB L1D and L2 caches. Each
 archived replay covers retirement of its scaled body. All 29 plateau by
 eight read credits at every tested geometry at 16 bytes per core clock
@@ -915,7 +969,7 @@ hardware comparison.
 
 ## 12. Model tests and calibration scope
 
-The Fast Python Tests job collects `tests/test_perf*.py`, including the look-ahead observer checks, plus `tests/test_instruction_trace.py` and `tests/test_calibration_trace.py`. They cover model invariants, deterministic results, trace contracts, calibration checks, memory channel service, AXI ownership, kernel addresses and dependencies, and controller saturation. The model tests compare generated outputs with regression fixtures under `results/`; those fixtures are not independent RTL validation.
+The Fast Python Tests job collects `tests/test_perf*.py`, including the look-ahead observer checks, plus `tests/test_instruction_trace.py` and `tests/test_calibration_trace.py`. They cover model invariants, deterministic results, trace contracts, calibration checks, memory channel service, AXI ownership, kernel addresses and dependencies, and controller saturation. The tests check deterministic result tables and compare the vector feeder with independent RTL measurements stored under `results/read_credits/`.
 
 ```bash
 ./scripts/frost.py run pytest tests/test_perf*.py tests/test_instruction_trace.py \

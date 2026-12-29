@@ -24,7 +24,11 @@ import pytest
 
 from test_perf_model import RESULTS, _load, model
 
+FAST_PYTHON_WEIGHT = 127.0
+
 read_sweep: Any = _load("tools/sweep_read_credits.py", "frost_read_sweep_test")
+vector_memory: Any = _load("vector_memory.py", "frost_vector_memory_test")
+RTL_VECTOR_MEMORY = RESULTS / "read_credits/vector_memory.json"
 
 
 def advance(loop: Any, cycle: int) -> None:
@@ -271,39 +275,554 @@ def test_read_sweep_reproduces_a_large_group_feeder_row() -> None:
         assert point[field] == int(expected[field]), field
 
 
+def _rtl_vector_config(fills: int, delay: int) -> Any:
+    # The native RTL DDR endpoint (axi_behavioral_memory.sv) has a single R
+    # register and legacy countdown that returns after delay + 1 cycles.
+    cfg = read_sweep.configuration(fills, 1, 64, delay + 1, 1.0, rate=32)
+    return replace(read_sweep.vector_configuration(cfg, "scan"), l2_mshrs=fills)
+
+
+def _rtl_vector_spans(reference: dict[str, Any], vlen: int | None = None) -> list[Any]:
+    width = (vlen or reference["vlen"]) // 8 * reference["lmul"]
+    return [
+        read_sweep.Command(0x8000_0000 + offset, width)
+        for offset in range(0, reference["stream_bytes"], width)
+    ]
+
+
+def _rtl_store_spans(workload: str, vlen: int, lmul: int = 8) -> list[Any]:
+    width = vlen // 8 * lmul
+    base = 0x8000_0000
+    dst = 0x8004_0000
+    commands: list[Any] = []
+    groups = 131_072 // width
+    if workload == "copy_dep":
+        for index in range(groups):
+            commands.append(read_sweep.Command(base + index * width, width))
+            commands.append(
+                read_sweep.Command(dst + index * width, width, True, after=2 * index)
+            )
+    elif workload == "copy_indep":
+        for index in range(groups):
+            commands.append(read_sweep.Command(base + index * width, width))
+            commands.append(read_sweep.Command(dst + index * width, width, True))
+    elif workload == "mixed":
+        for index in range(groups):
+            commands.append(read_sweep.Command(base + (2 * index) * width, width))
+            commands.append(read_sweep.Command(base + (2 * index + 1) * width, width))
+            commands.append(read_sweep.Command(dst + index * width, width, True))
+    else:
+        raise ValueError(f"unknown store calibration workload {workload}")
+    return commands
+
+
+def test_vector_resident_stream_matches_rtl() -> None:
+    """Preserve the same-set turnaround and the overlapping sectors."""
+    reference = json.loads(RTL_VECTOR_MEMORY.read_text())
+    size = reference["stream_bytes"]
+    cycle_counts = set()
+    for group, vlen in (("points", 256), ("vlen512_points", 512)):
+        spans = _rtl_vector_spans(reference, vlen)
+        points = reference[group]
+        # Resident scans do not touch DDR; run one full scan per VLEN and check
+        # fill/delay invariance on a short slice across every stored geometry.
+        first = points[0]
+        window = read_sweep.vector_home(
+            _rtl_vector_config(first["fills"], first["ddr_latency_cycles"]),
+            spans,
+            resident=True,
+            dirty_victims=False,
+        )
+        cycle_counts.add(window.cycles)
+        slice_cycles = set()
+        for point in points:
+            fills, delay = point["fills"], point["ddr_latency_cycles"]
+            rtl = point["resident"]
+            assert size / window.cycles == pytest.approx(
+                size / rtl["cycles"], rel=0.05
+            ), (vlen, fills, delay)
+            assert (
+                window.pressure["tag_hits"] == rtl["vector_hits"] == rtl["sector_beats"]
+            )
+            assert window.pressure["tag_lookups"] == rtl["lookups"]
+            assert window.pressure["peak_vector_contexts"] == rtl["peak_live_contexts"]
+            assert (
+                window.pressure["peak_vector_sectors"] == rtl["peak_live_sector_slots"]
+            )
+            assert not window.ddr["stats"].get("read_completed")
+            slice_cycles.add(
+                read_sweep.vector_home(
+                    _rtl_vector_config(fills, delay),
+                    spans[:64],
+                    resident=True,
+                    dirty_victims=False,
+                ).cycles
+            )
+        assert len(slice_cycles) == 1
+    assert len(cycle_counts) == 1
+
+
+def test_vector_ddr_stream_matches_rtl() -> None:
+    """Exercise the DDR delay and fill-count parameters independent of the hot path."""
+    reference = json.loads(RTL_VECTOR_MEMORY.read_text())
+    size = reference["stream_bytes"]
+    cycles = {}
+    for group, vlen in (("points", 256), ("vlen512_points", 512)):
+        spans = _rtl_vector_spans(reference, vlen)
+        for point in reference[group]:
+            fills, delay = point["fills"], point["ddr_latency_cycles"]
+            window = read_sweep.vector_home(
+                _rtl_vector_config(fills, delay), spans, dirty_victims=False
+            )
+            assert size / window.cycles == pytest.approx(
+                size / point["cold"]["cycles"], rel=0.05
+            ), (vlen, fills, delay)
+            assert window.ddr["stats"]["read_completed"] == pytest.approx(
+                point["cold"]["ddr_reads"], rel=0.01
+            )
+            cycles[vlen, fills, delay] = window.cycles
+    assert cycles[256, 8, 40] < cycles[256, 8, 80] < cycles[256, 8, 160]
+    assert cycles[256, 4, 80] > cycles[256, 8, 80]
+    assert cycles[256, 16, 80] == pytest.approx(cycles[256, 8, 80], rel=0.01)
+    assert cycles[512, 8, 40] < cycles[512, 8, 80]
+
+
+def test_vector_store_workloads_match_rtl() -> None:
+    """Calibrate resident and cold copy_dep, copy_indep and mixed across VLEN and delay."""
+    reference = json.loads(RTL_VECTOR_MEMORY.read_text())
+    points = reference["store_points"]
+    assert {
+        (pt["workload"], pt["vlen"], pt["ddr_latency_cycles"]) for pt in points
+    } == {
+        (workload, vlen, delay)
+        for workload in ("copy_dep", "copy_indep", "mixed")
+        for vlen in (256, 512)
+        for delay in (40, 80)
+    }
+    resident_cache: dict[tuple[str, int, int, int], Any] = {}
+    resident_slice_cycles: dict[tuple[str, int, int, int], set[int]] = {}
+    for point in points:
+        workload = point["workload"]
+        vlen, fills, delay = point["vlen"], point["fills"], point["ddr_latency_cycles"]
+        lmul = point["lmul"]
+        useful = point["useful_bytes"]
+        cfg = _rtl_vector_config(fills, delay)
+        commands = _rtl_store_spans(workload, vlen, lmul)
+        key = (workload, vlen, lmul, fills)
+        if key not in resident_cache:
+            resident_cache[key] = read_sweep.vector_home(
+                cfg, commands, resident=True, dirty_victims=False
+            )
+        resident_slice_cycles.setdefault(key, set()).add(
+            read_sweep.vector_home(
+                cfg, commands[:16], resident=True, dirty_victims=False
+            ).cycles
+        )
+        res_rtl = point["resident"]
+        res_win = resident_cache[key]
+        assert useful / res_win.cycles == pytest.approx(
+            useful / res_rtl["cycles"], rel=0.05
+        ), (workload, vlen, delay, "resident")
+        assert res_win.pressure["tag_lookups"] == res_rtl["lookups"]
+        assert not res_win.ddr["stats"].get("read_completed")
+
+        cold_rtl = point["cold"]
+        cold_win = read_sweep.vector_home(
+            cfg, commands, resident=False, dirty_victims=False
+        )
+        assert useful / cold_win.cycles == pytest.approx(
+            useful / cold_rtl["cycles"], rel=0.05
+        ), (workload, vlen, delay, "cold")
+        assert cold_win.pressure["tag_lookups"] == pytest.approx(
+            cold_rtl["lookups"], rel=0.05
+        ), (workload, vlen, delay)
+        assert cold_win.ddr["stats"]["read_completed"] == pytest.approx(
+            cold_rtl["ddr_reads"], rel=0.01
+        )
+    assert all(len(cycles) == 1 for cycles in resident_slice_cycles.values())
+
+
+def test_vector_store_holdouts_match_rtl() -> None:
+    """Check stored LMUL 1, 2 and 4 holdouts with honest tolerances per regime."""
+    reference = json.loads(RTL_VECTOR_MEMORY.read_text())
+    holdouts = reference["holdout_points"]
+    assert {
+        (pt["workload"], pt["vlen"], pt["lmul"], pt["ddr_latency_cycles"])
+        for pt in holdouts
+    } == {
+        (workload, 256, lmul, delay)
+        for workload in ("copy_dep", "copy_indep", "mixed")
+        for lmul, delay in ((1, 60), (2, 60), (4, 115))
+    }
+    for point in holdouts:
+        workload = point["workload"]
+        vlen, lmul = point["vlen"], point["lmul"]
+        fills, delay = point["fills"], point["ddr_latency_cycles"]
+        useful = point["useful_bytes"]
+        cfg = _rtl_vector_config(fills, delay)
+        commands = _rtl_store_spans(workload, vlen, lmul)
+        for regime, is_resident in (("resident", True), ("cold", False)):
+            rtl = point[regime]
+            window = read_sweep.vector_home(
+                cfg, commands, resident=is_resident, dirty_victims=False
+            )
+            if (
+                (is_resident and lmul == 1 and workload in ("copy_indep", "mixed"))
+                or (is_resident and lmul == 2 and workload == "copy_indep")
+                or (not is_resident and lmul == 2 and workload == "mixed")
+            ):
+                # Ready-command feeder omits vec_head_mmu descriptor latency (+5.19..+8.38%).
+                tol = 0.10
+            else:
+                tol = 0.05
+            assert useful / window.cycles == pytest.approx(
+                useful / rtl["cycles"], rel=tol
+            ), (workload, vlen, lmul, delay, regime)
+            if is_resident:
+                assert abs(window.pressure["tag_lookups"] - rtl["lookups"]) <= 1
+                assert not window.ddr["stats"].get("read_completed")
+            else:
+                assert window.pressure["tag_lookups"] == pytest.approx(
+                    rtl["lookups"], rel=0.20
+                ), (workload, vlen, lmul, delay)
+                assert window.ddr["stats"]["read_completed"] == pytest.approx(
+                    rtl["ddr_reads"], rel=0.01
+                )
+
+
+def test_vector_store_gather_waits_for_slot_before_handoff(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """vec_vmu.sv checks slot/payload space at handoff and streams only on g_last_cap."""
+    offers: dict[Any, tuple[int, int]] = {}
+    acks: dict[Any, int] = {}
+    real_offer = read_sweep.VectorHome.offer_sector
+
+    def track_offer(self: Any, request: Any, slot: int) -> None:
+        offers[request.request_id] = (self.loop.cycle, slot)
+
+        def record(ok: bool) -> None:
+            acks[request.request_id] = self.loop.cycle
+            request.complete(ok)
+
+        real_offer(self, replace(request, complete=record), slot)
+
+    monkeypatch.setattr(read_sweep.VectorHome, "offer_sector", track_offer)
+    cfg = _rtl_vector_config(8, 80)
+    clock = cfg.l2_clock_cycles
+    read_sweep.vector_home(
+        cfg,
+        [read_sweep.Command(0x8000_0000, 256, write=True)],
+        resident=True,
+        dirty_victims=False,
+    )
+    # The first six sectors allocate at clocks 5, 6, 9, 10, 13 and 14.
+    assert acks[(0, 0)] == 33 * clock
+    assert offers[(0, 192)][0] - acks[(0, 0)] == 3 * clock
+    assert [offers[(0, off)][0] for off in range(0, 192, 32)] == [
+        t * clock for t in (5, 6, 9, 10, 13, 14)
+    ]
+
+    # Cold VLEN 256 LMUL 8 mixed at delay 80: whenever all six slots are full,
+    # a waiting store sector cannot allocate until >= 3 clocks after the freeing ack.
+    live_slots: set[int] = set()
+    stalled_store_deltas: list[int] = []
+    last_slot_free_ack: dict[int, int] = {}
+
+    def track_mixed(self: Any, request: Any, slot: int) -> None:
+        if request.is_write and slot in last_slot_free_ack:
+            stalled_store_deltas.append(self.loop.cycle - last_slot_free_ack.pop(slot))
+        live_slots.add(slot)
+
+        def record(ok: bool) -> None:
+            was_full = len(live_slots) == 6
+            live_slots.remove(slot)
+            if was_full and request.is_write:
+                last_slot_free_ack[slot] = self.loop.cycle
+            request.complete(ok)
+
+        real_offer(self, replace(request, complete=record), slot)
+
+    monkeypatch.setattr(read_sweep.VectorHome, "offer_sector", track_mixed)
+    commands = _rtl_store_spans("mixed", 256, 8)[:48]
+    read_sweep.vector_home(cfg, commands, resident=False, dirty_victims=False)
+    assert stalled_store_deltas
+    assert min(stalled_store_deltas) >= 3 * clock
+
+
+def test_vector_line_client_emits_at_most_one_reply_per_cycle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """coherence_dma_ingress has one response register and favors U over early reads."""
+    reply_cycles: list[int] = []
+    reply_is_write: dict[int, bool] = {}
+    collision_cycles: list[int] = []
+    real_offer = read_sweep.VectorHome.offer_sector
+    real_step = read_sweep.VectorHome.step_line_client
+
+    def track_offer(self: Any, request: Any, slot: int) -> None:
+        def record(ok: bool) -> None:
+            reply_cycles.append(self.loop.cycle)
+            reply_is_write[self.loop.cycle] = request.is_write
+            request.complete(ok)
+
+        real_offer(self, replace(request, complete=record), slot)
+
+    def track_step(self: Any) -> None:
+        if (
+            self.loop.cycle % self.clock_cycles == 0
+            and self.release_responses
+            and self.early_responses
+        ):
+            collision_cycles.append(self.loop.cycle)
+        real_step(self)
+
+    monkeypatch.setattr(read_sweep.VectorHome, "offer_sector", track_offer)
+    monkeypatch.setattr(read_sweep.VectorHome, "step_line_client", track_step)
+    cfg = _rtl_vector_config(8, 80)
+    clock = cfg.l2_clock_cycles
+    commands = _rtl_store_spans("mixed", 256, 8)[:48]
+    read_sweep.vector_home(cfg, commands, resident=False, dirty_victims=False)
+    assert len(reply_cycles) == len(set(reply_cycles))
+    assert collision_cycles
+    for cycle in collision_cycles:
+        assert reply_is_write[cycle + clock] is True
+
+    # Direct priority check: U write ack leaves at t+1 and early read waits until t+2.
+    monkeypatch.undo()
+    loop = model.EventLoop()
+    memory = model.MemoryHierarchy(
+        cfg, loop, coherent_home_type=vector_memory.VectorHome
+    )
+    home = memory.l2
+    assert isinstance(home, vector_memory.VectorHome)
+    delivered: list[tuple[str, int]] = []
+    home.live_client_slots.add(0)
+    home.release_responses.append(
+        (lambda ok: delivered.append(("write", loop.cycle)), True, 0)
+    )
+    home.early_responses[1] = (lambda ok: delivered.append(("read", loop.cycle)), True)
+    for _ in range(4):
+        loop.run_ready()
+        home.step_line_client()
+        loop.cycle += 1
+    assert delivered == [("write", clock), ("read", 2 * clock)]
+
+
+def test_vector_short_load_and_prefetch_bounds() -> None:
+    """Charge 3 clocks for 8-byte pointers and enforce zero-budget and DDR limits."""
+    cfg = _rtl_vector_config(8, 80)
+    base = read_sweep.BUFFER
+    short32 = read_sweep.vector_home(
+        cfg, [read_sweep.Command(base, 32)], resident=True, dirty_victims=False
+    )
+    short16 = read_sweep.vector_home(
+        cfg, [read_sweep.Command(base, 16)], resident=True, dirty_victims=False
+    )
+    ptr8 = read_sweep.vector_home(
+        cfg, [read_sweep.Command(base, 8)], resident=True, dirty_victims=False
+    )
+    assert short16.cycles == short32.cycles
+    assert ptr8.cycles - short32.cycles == 2 * cfg.l2_clock_cycles
+
+    # Zero fill_budget falls back to home.prefetch_room (coherence_prefetch_agent.sv).
+    loop = model.EventLoop()
+    memory = model.MemoryHierarchy(
+        cfg, loop, coherent_home_type=vector_memory.VectorHome
+    )
+    home = memory.l2
+    assert isinstance(home, vector_memory.VectorHome)
+    pf0 = vector_memory.VectorPrefetcher(home, cfg, fill_budget=0, interval=15)
+    page_lines = cfg.prefetch_page_bytes // cfg.l2_line_bytes
+    start_line = cfg.soc.ddr_base // cfg.l2_line_bytes
+    pf0.streams[0] = vector_memory.VectorStream(
+        line=start_line + 1, confirmed=True, next_page_ok=True
+    )
+    pf0.next_load = 100  # Ignored when fill_budget == 0.
+    assert pf0._load(0, False) is None  # prefetch_room_q is still 0 at reset.
+    loop.cycle = cfg.l2_clock_cycles
+    assert pf0._load(loop.cycle, False) is pf0.streams[0]
+
+    # Crossing out of the final DDR page is forbidden.
+    last_page_start = (
+        cfg.soc.ddr_base + cfg.soc.ddr_bytes - cfg.prefetch_page_bytes
+    ) // cfg.l2_line_bytes
+    pf = vector_memory.VectorPrefetcher(home, cfg, fill_budget=6, interval=15)
+    pf.observe(last_page_start + page_lines - 2)
+    loop.cycle += cfg.l2_clock_cycles
+    pf.step()
+    pf.observe(last_page_start + page_lines - 1)
+    loop.cycle += cfg.l2_clock_cycles
+    pf.step()
+    stream = pf.streams[0]
+    assert stream is not None and stream.confirmed
+    stream.page_history = 2
+    assert not stream.next_page_ok
+    assert pf._load(loop.cycle, False) is None
+
+    # Accesses outside the cached DDR window are ignored by the trainer.
+    pf_oob = vector_memory.VectorPrefetcher(home, cfg, fill_budget=6, interval=15)
+    oob_line = (cfg.soc.ddr_base + cfg.soc.ddr_bytes) // cfg.l2_line_bytes
+    pf_oob.observe(oob_line)
+    loop.cycle += cfg.l2_clock_cycles
+    pf_oob.step()
+    pf_oob.observe(oob_line + 1)
+    loop.cycle += cfg.l2_clock_cycles
+    pf_oob.step()
+    assert all(entry is None for entry in pf_oob.streams)
+    assert pf_oob._load(loop.cycle, False) is None
+
+
+def test_vector_memory_capture_revision_requires_uniform_known_commit() -> None:
+    """Collector emits rtl_revision only when every row records the same known commit."""
+    capture: Any = _load(
+        "tools/capture_vector_memory.py", "frost_capture_vector_memory_test"
+    )
+    assert capture._common_rtl_revision([]) is None
+    assert (
+        capture._common_rtl_revision(
+            [
+                {"provenance": {"git_commit": "a" * 40}},
+                {"provenance": {"git_commit": "b" * 40}},
+            ]
+        )
+        is None
+    )
+    assert capture._common_rtl_revision([{"workload": "copy_dep"}] * 9) is None
+    assert (
+        capture._common_rtl_revision(
+            [{"provenance": {"git_commit": "a" * 40}}] * 7
+            + [{"workload": "copy_dep"}] * 21
+        )
+        is None
+    )
+    assert capture._common_rtl_revision([{"provenance": {"git_commit": None}}]) is None
+    assert (
+        capture._common_rtl_revision([{"provenance": {"git_commit": "a" * 40}}] * 3)
+        == "a" * 40
+    )
+
+
+def test_scalar_dependent_load_matches_rtl() -> None:
+    """GetS can forward a cold line directly without replaying a DMARead."""
+    reference = json.loads(RTL_VECTOR_MEMORY.read_text())
+    for group in ("points", "vlen512_points"):
+        for point in reference[group]:
+            cfg = _rtl_vector_config(point["fills"], point["ddr_latency_cycles"])
+            hot = vector_memory.gets_latency(cfg, resident=True)
+            cold = vector_memory.gets_latency(cfg, resident=False)
+            rtl_hot = point["resident_chain"]["d_to_g_cycles"]
+            rtl_cold = point["cold_chain"]["d_to_g_cycles"]
+            assert hot == pytest.approx(rtl_hot, rel=0.05)
+            assert cold == pytest.approx(rtl_cold, rel=0.05)
+            assert cold - hot == pytest.approx(rtl_cold - rtl_hot, rel=0.05)
+            chain_penalty = (
+                point["cold_chain"]["cycles"] - point["resident_chain"]["cycles"]
+            ) / reference["chase_loads"]
+            assert cold - hot == pytest.approx(chain_penalty, rel=0.05)
+
+
+def test_vector_prefetch_budget_and_interval_controls() -> None:
+    """Scaling fills needs matching prefetch budget and shorter interval to unlock gains."""
+    cfg8 = read_sweep.vector_configuration(
+        read_sweep.configuration(8, 1, 64, *read_sweep.NOMINAL), "Q4_0_4streams"
+    )
+    cfg16 = replace(
+        read_sweep.vector_configuration(
+            read_sweep.configuration(16, 1, 64, *read_sweep.NOMINAL), "Q4_0_4streams"
+        ),
+        l2_mshrs=16,
+    )
+    commands = read_sweep.vector_commands("Q4_0_4streams", vlen=256, lmul=8)
+    base = read_sweep.vector_home(
+        cfg8, commands, prefetch_budget=6, prefetch_interval=15
+    )
+    f16_b6 = read_sweep.vector_home(
+        cfg16, commands, prefetch_budget=6, prefetch_interval=15
+    )
+    f16_b12 = read_sweep.vector_home(
+        cfg16, commands, prefetch_budget=12, prefetch_interval=15
+    )
+    f16_b12_i8 = read_sweep.vector_home(
+        cfg16, commands, prefetch_budget=12, prefetch_interval=8
+    )
+    assert f16_b12_i8.cycles < f16_b12.cycles < f16_b6.cycles < base.cycles
+    # Budget 12 unlocks >20% over baseline; interval 8 adds another large step.
+    assert base.cycles / f16_b12.cycles - 1 > 0.20
+    assert base.cycles / f16_b12_i8.cycles - 1 > 0.35
+
+    with (RESULTS / "read_credits/scan-controls.csv").open(newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    assert len(rows) == 108
+    match = next(
+        row
+        for row in rows
+        if row["workload"] == "Q4_0_4streams"
+        and row["vlen"] == "256"
+        and row["lmul"] == "8"
+        and row["read_hit_cycles"] == "80"
+    )
+    assert int(match["base_fills"]) == 8
+    assert int(match["base_prefetch_budget"]) == 6
+    assert int(match["base_prefetch_interval"]) == 15
+    assert float(match["f16_r16_b12_i15_gain_pct"]) == pytest.approx(
+        100 * (base.cycles / f16_b12.cycles - 1), abs=1e-4
+    )
+    assert float(match["f16_r16_b12_i8_gain_pct"]) == pytest.approx(
+        100 * (base.cycles / f16_b12_i8.cycles - 1), abs=1e-4
+    )
+
+
+@pytest.mark.parametrize("resident", [False, True])
+def test_vector_lookup_spacing_changes_throughput(resident: bool) -> None:
+    """A faster or slower issue interval must affect both stream regimes."""
+    reference = json.loads(RTL_VECTOR_MEMORY.read_text())
+    spans = _rtl_vector_spans(reference)[:64]
+    base = _rtl_vector_config(8, 80)
+    faster, baseline, slower = [
+        read_sweep.vector_home(
+            replace(base, l2_lookup_interval_cycles=interval), spans, resident=resident
+        ).cycles
+        for interval in (2, 4, 8)
+    ]
+    assert faster < baseline < slower
+
+
 @pytest.mark.parametrize("lookup_cycles", [4, 5])
 def test_vector_store_posts_before_acknowledgment(
     monkeypatch: pytest.MonkeyPatch, lookup_cycles: int
 ) -> None:
     """A captured store releases its slot while its sector and dependency stay live."""
-    acks: list[int] = []
-    releases: list[tuple[int, int]] = []
-    real_release = read_sweep.model.CoherentHome.release_request
-    real_after = read_sweep.model.EventLoop.after
+    u_cycles: dict[Any, int] = {}
+    ack_cycles: dict[Any, int] = {}
+    offer_cycles: dict[Any, int] = {}
+    real_offer = read_sweep.VectorHome.offer_sector
+    real_release = read_sweep.VectorHome.release_request
 
-    def track_release(self: Any, identity: Any) -> Any:
-        acks.append(self.loop.cycle)
-        return real_release(self, identity)
+    def track_offer(self: Any, request: Any, slot: int) -> None:
+        offer_cycles[request.request_id] = self.loop.cycle
 
-    def track_after(self: Any, delay: int, callback: Any) -> None:
-        if getattr(callback, "__name__", None) == "release_posted":
-            ack_cycle = acks[-1]
+        def record(ok: bool) -> None:
+            if request.is_write:
+                ack_cycles[request.request_id] = self.loop.cycle
+            request.complete(ok)
 
-            def wrapped() -> None:
-                releases.append((self.cycle, ack_cycle))
-                callback()
+        real_offer(self, replace(request, complete=record), slot)
 
-            real_after(self, delay, wrapped)
-            return
-        real_after(self, delay, callback)
+    def track_release(self: Any, identity: Any) -> None:
+        state = self._dma_service.get(identity)
+        if state is not None and state["is_write"]:
+            u_cycles[identity] = self.loop.cycle
+        real_release(self, identity)
 
-    monkeypatch.setattr(read_sweep.model.CoherentHome, "release_request", track_release)
-    monkeypatch.setattr(read_sweep.model.EventLoop, "after", track_after)
+    monkeypatch.setattr(read_sweep.VectorHome, "offer_sector", track_offer)
+    monkeypatch.setattr(read_sweep.VectorHome, "release_request", track_release)
     cfg = read_sweep.configuration(8, 1, 64, *read_sweep.NOMINAL)
     home = replace(
         read_sweep.vector_configuration(cfg, "copy"),
         l2_lookup_interval_cycles=lookup_cycles,
     )
+    clock = home.l2_clock_cycles
     base = read_sweep.BUFFER
     commands = [
         read_sweep.Command(base, 32, write=True),
@@ -316,16 +835,27 @@ def test_vector_store_posts_before_acknowledgment(
     assert window.pressure["posted_stores"] == 2
     assert window.pressure["deferred_store_posts"] == 1
     assert window.pressure["dependency"] > 0
-    # Measure from the release of the last sector identity to the release of the
-    # posted-store record, so lookup-interval changes do not break this pin.
-    assert len(releases) == window.pressure["posted_stores"]
-    assert [done - ack for done, ack in releases] == [2, 2]
-    acks.clear()
-    releases.clear()
+    # Separate home U -> VMU ack check: each write acknowledges one clock after U.
+    assert set(ack_cycles) == set(u_cycles) == {(0, 0), (1, 0)}
+    for ident in ack_cycles:
+        assert ack_cycles[ident] - u_cycles[ident] == clock
+    # After store 0's final ack A: rec_enter_done at A+1, rec_done_q at A+2
+    # (blocking same-edge reuse), deferred move of store 1 at A+3, context free
+    # at A+4, and short load 2 offers its sector at A+5.
+    assert offer_cycles[(2, 0)] - ack_cycles[(0, 0)] == 5 * clock
+
+    u_cycles.clear()
+    ack_cycles.clear()
+    offer_cycles.clear()
     stream = [read_sweep.Command(base + 64 * i, 32, write=True) for i in range(4)]
     held = read_sweep.vector_home(home, stream, contexts=2, sectors=4)
-    assert held.pressure["posted_stores"] == len(releases) == 3
-    assert [done - ack for done, ack in releases] == [2, 2, 2]
+    assert held.pressure["posted_stores"] == 3
+    assert set(ack_cycles) == set(u_cycles) == {(i, 0) for i in range(4)}
+    for ident in ack_cycles:
+        assert ack_cycles[ident] - u_cycles[ident] == clock
+    # Store 3 waits for store 1's deferred move at A0+3 -> context free at A0+4
+    # -> 5-clock store startup -> first sector offered at A0+9.
+    assert offer_cycles[(3, 0)] - ack_cycles[(0, 0)] == 9 * clock
 
 
 def test_read_sweep_fields_preserve_the_lookahead_record(
