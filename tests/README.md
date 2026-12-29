@@ -10616,6 +10616,10 @@ straight-line program with a separate software interrupt and debug halt in
 each observed operation state. Both handlers switch vector configuration
 and restore the interrupted state. The checks compare the resume PC,
 memory results and vector CSRs with an uninterrupted execution.
+For uncached tiles the test also requests each event after the first
+store reaches memory and before its response. It checks the saved
+store PC and `vstart=1`, then checks every accepted read and write
+in order to catch skipped or repeated accesses.
 A second program releases a burst of multiplies and scalar address
 calculations from one load. It checks that both ALU2 result slots fill,
 narrows two FP32 registers per operand, runs a BF16 matrix product and

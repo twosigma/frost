@@ -19,6 +19,8 @@ Record a reference execution first. Replay it from reset with a separate
 request at the first cycle of each state. Both handlers switch vtype and
 restore the interrupted state before returning. The resulting data and
 flags must still match the reference, including an interrupted element run.
+For uncached tiles also check each accepted access and the restart point
+when a request interrupts the first store before the write response.
 """
 
 import os
@@ -59,8 +61,10 @@ from cocotb_tests.vector.test_vec_unit_offhead import enc_vmv_vx, enc_vmv_xs
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from models.zvvm_ref import matrix_word, tile_word  # noqa: E402
 
-SRC = DDR + 0x10000
-DST = DDR + 0x12000
+UNCACHED_SRC = 0x10000
+UNCACHED_DST = 0x12000
+SRC = DDR + UNCACHED_SRC
+DST = DDR + UNCACHED_DST
 IRQ = 0x3000
 ROWS = int(os.environ.get("ZVVM_DEBUG_VLEN", "256")) // 32
 C_BASE = max(8, ROWS)
@@ -109,9 +113,9 @@ def setup(bench: Bench, op: str) -> tuple[Code, dict[int, int]]:
     expect = {0x20: 0, 0x28: 0x1600000000000010, 0x30: ROWS, 0x38: 0}
     if op.startswith("tile"):
         uncached = op == "tile-uncached"
-        dst = 0x12000 if uncached else DST
+        dst = UNCACHED_DST if uncached else DST
         step = 1 if op == "tile-span" else 3
-        src = 0x10000 if uncached else SRC
+        src = UNCACHED_SRC if uncached else SRC
         if uncached:
             c.put("mask", addi(10, 0, -1), enc_vmv_vx(0, 10))
         for i in range(ROWS):
@@ -158,8 +162,18 @@ def setup(bench: Bench, op: str) -> tuple[Code, dict[int, int]]:
     )
     c.put("done", addi(7, 0, 1), store(7, 1, 8, 3), SPIN)
     bench.s.program(c.words, c.base)
+    save = []
+    if op == "tile-uncached":
+        # Save mepc and vstart before changing the interrupted context.
+        save = [
+            csrr(27, 0x341),
+            store(27, 1, 0x40, 3),
+            csrr(27, CSR_VSTART),
+            store(27, 1, 0x48, 3),
+        ]
     bench.s.program(
-        [csrr(27, 0x342), store(27, 1, 0x18, 3), *switch_context(), 0x30200073], IRQ
+        [csrr(27, 0x342), store(27, 1, 0x18, 3), *save, *switch_context(), 0x30200073],
+        IRQ,
     )
     return c, expect
 
@@ -205,12 +219,24 @@ async def run(dut: Any, op: str, event: str = "", target: str = "") -> dict[str,
     c, expect = setup(bench, op)
     await bench.start()
     states: dict[str, int] = {}
+    first_store = target == "first-store"
     injected = False
     for _ in range(10000):
         state = observe(bench, op)
         if state:
             states.setdefault(state, bench.s.cycle)
-        if state == target and not injected:
+        # In addition to the state sweep, interrupt immediately after
+        # the first store has reached memory, before its response.
+        hit = state == target
+        if first_store:
+            hit = bool(bench.s.effects) and bench.s.effects[-1][1] == UNCACHED_DST
+        if hit and not injected:
+            if first_store:
+                assert int(bench.unit.o_vmem_head_shield.value)
+                assert all(addr != UNCACHED_DST for _, addr in bench.s.completed_writes)
+                dut._log.info(
+                    "Interrupting the first uncached tile store with %s", event
+                )
             injected = True
             if event == "halt":
                 await bench.halt()
@@ -222,6 +248,9 @@ async def run(dut: Any, op: str, event: str = "", target: str = "") -> dict[str,
                 )
                 assert saved[:2] == [0 if empty else ROWS, 0x1600000000000010], saved
                 assert 0 <= saved[2] < (ROWS if op.startswith("tile") else 1)
+                if first_store:
+                    assert state_at_halt["dpc"] == c.pc["store"], state_at_halt
+                    assert saved[2] == 1, saved
                 await bench.progbuf(switch_context())
                 assert await bench.read_csrs(CSR_VL, CSR_VTYPE, CSR_VSTART) == saved
                 await bench.resume()
@@ -242,12 +271,27 @@ async def run(dut: Any, op: str, event: str = "", target: str = "") -> dict[str,
     assert states
     if event == "irq":
         expect[0x18] = (1 << 63) | 3
+        if first_store:
+            expect[0x40] = c.pc["store"]
+            expect[0x48] = 1
+    if op == "tile-uncached":
+        # Equal final data would also result from replaying a store.
+        accesses = [
+            (kind, addr, size)
+            for _, kind, addr, size, _, _ in bench.s.transactions
+            if UNCACHED_SRC <= addr < UNCACHED_DST + ROWS * 12
+        ]
+        # The uncached adapter widens normal BRAM reads to aligned
+        # doublewords. Writes keep the four-byte element address and size.
+        reads = [("read", (UNCACHED_SRC + 12 * i) & ~7, 3) for i in range(ROWS)]
+        writes = [("write", UNCACHED_DST + 12 * i, 2) for i in range(ROWS)]
+        assert accesses == reads + writes, (event, target, accesses)
     for offset, want in expect.items():
         got = [v for _, a, v in bench.s.effects if a == MMIO + offset]
         assert got == [want], (op, event, target, offset, got, want)
     if op.startswith("tile"):
         uncached = op == "tile-uncached"
-        dst = 0x12000 if uncached else DST
+        dst = UNCACHED_DST if uncached else DST
         step = 1 if op == "tile-span" else 3
         for i in range(ROWS):
             data = bytes(
@@ -276,6 +320,9 @@ async def zvvm_redirects(dut: Any) -> None:
     ):
         trace = await run(dut, op)
         dut._log.info("Zvvm %s reference states %s", op, trace)
+        if op == "tile-uncached":
+            for event in ("irq", "halt"):
+                await run(dut, op, event, "first-store")
         for state in trace:
             # The two cached paths each get a full sweep. For BRAM
             # repeat only the additional mask and uncached states.
