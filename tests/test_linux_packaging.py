@@ -6321,3 +6321,326 @@ def test_frost_stress_counter_observer_builds_for_rv64_pie(tmp_path: Path) -> No
     user_insns = stress_test._observer(tmp_path, binary=exe)
     assert user_insns > 800_000
     assert (tmp_path / "observe.so").is_file()
+
+
+def _compile_host_frost_stress(
+    tmp_path: Path,
+    *,
+    shm_path: Path,
+    mutate: Any = None,
+    name: str = "frost_stress_host",
+    extra_cflags: tuple[str, ...] = (),
+) -> Path:
+    """Compile frost_stress.c natively on the host with a portable rdtime stub."""
+    src = FROST_STRESS_SRC.read_text()
+    src = src.replace(
+        '#define SHM_PATH "/frost_stress.shm"', f'#define SHM_PATH "{shm_path}"'
+    )
+    src = re.sub(
+        r"static uint64_t read_time64\(void\)\s*\{[^}]*\}",
+        (
+            "static uint64_t read_time64(void)\n"
+            "{\n"
+            "    struct timespec ts = {0, 0};\n"
+            "    clock_gettime(CLOCK_MONOTONIC, &ts);\n"
+            "    return (uint64_t) ts.tv_sec * 1000000000ULL + (uint64_t) ts.tv_nsec;\n"
+            "}"
+        ),
+        src,
+        count=1,
+    )
+    if mutate is not None:
+        src = mutate(src)
+    c_path = tmp_path / f"{name}.c"
+    bin_path = tmp_path / name
+    c_path.write_text(src)
+    result = subprocess.run(
+        [
+            "cc",
+            "-O2",
+            "-Wall",
+            "-Werror",
+            *extra_cflags,
+            "-o",
+            str(bin_path),
+            str(c_path),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    return bin_path
+
+
+@pytest.mark.parametrize("stage", ["futex", "atomics"])
+def test_frost_stress_fails_promptly_when_peer_exits_early(
+    tmp_path: Path, stage: str
+) -> None:
+    """If the stress peer exits before updating shared state, parent must not hang."""
+    shm_path = tmp_path / f"stress_{stage}.shm"
+
+    def inject_peer_exit(src: str) -> str:
+        if stage == "futex":
+            target = "    struct shared *sh = map_shared(0);"
+            assert target in src
+            return src.replace(target, "    return 97;\n" + target, 1)
+        target = "    __atomic_store_n(&sh->child_done, 1, __ATOMIC_RELEASE);"
+        assert target in src
+        return src.replace(target, "    return 98;\n" + target, 1)
+
+    binary = _compile_host_frost_stress(
+        tmp_path, shm_path=shm_path, mutate=inject_peer_exit, name=f"stress_{stage}"
+    )
+    result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=5)
+    assert result.returncode == 1
+    assert "verdict=FAIL(peer-exit)" in result.stdout
+    assert "FROST_USERSPACE_STRESS_FAIL" in result.stdout
+    assert not shm_path.exists()
+
+
+@pytest.mark.parametrize("when", ["before_publish", "after_publish"])
+def test_frost_stress_times_out_when_peer_stops_before_or_after_publication(
+    tmp_path: Path, when: str
+) -> None:
+    """A live stopped peer must time out both before and after setting child_done."""
+    shm_path = tmp_path / f"stress_stop_{when}.shm"
+
+    def inject_stop(src: str) -> str:
+        if when == "before_publish":
+            target = "    __atomic_store_n(&sh->child_done, 1, __ATOMIC_RELEASE);"
+            assert target in src
+            return src.replace(target, "    raise(SIGSTOP);\n" + target, 1)
+        target = (
+            "    if (futex(&sh->child_done, FUTEX_WAKE_OP, 1) < 0)\n        return 100;"
+        )
+        assert target in src
+        return src.replace(target, target + "\n    raise(SIGSTOP);", 1)
+
+    binary = _compile_host_frost_stress(
+        tmp_path,
+        shm_path=shm_path,
+        mutate=inject_stop,
+        name=f"stress_stop_{when}",
+        extra_cflags=("-DPEER_WAIT_TIMEOUT_S=1",),
+    )
+    result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=5)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "verdict=FAIL(peer-timeout)" in result.stdout
+    assert "FROST_USERSPACE_STRESS_FAIL" in result.stdout
+    assert not shm_path.exists()
+
+
+def test_frost_stress_peer_wait_expiry_recheck_and_clock_error(tmp_path: Path) -> None:
+    """Recheck shared word at deadline expiry and report clock_gettime failures."""
+    shm_ok = tmp_path / "stress_recheck.shm"
+
+    def inject_pause_past_deadline(src: str) -> str:
+        # Advance the clock past limit once on the first wait_peer_word poll
+        # after giving the peer a brief slice to clear the word.
+        target = "        uint64_t now_ns = 0;"
+        assert target in src
+        hook = (
+            "        static int jumped = 0;\n"
+            "        if (!jumped) {\n"
+            "            jumped = 1;\n"
+            "            for (int k = 0;\n"
+            "                 k < 200 && __atomic_load_n(addr, __ATOMIC_ACQUIRE) == blocked_val;\n"
+            "                 k++) {\n"
+            "                struct timespec nap = {0, 5000000};\n"
+            "                nanosleep(&nap, NULL);\n"
+            "            }\n"
+            "            start_ns = 1;\n"
+            "        }\n" + target
+        )
+        return src.replace(target, hook, 1)
+
+    recheck_bin = _compile_host_frost_stress(
+        tmp_path,
+        shm_path=shm_ok,
+        mutate=inject_pause_past_deadline,
+        name="stress_recheck",
+        extra_cflags=("-DPEER_WAIT_TIMEOUT_S=1",),
+    )
+    recheck_res = subprocess.run(
+        [str(recheck_bin)], capture_output=True, text=True, timeout=10
+    )
+    assert recheck_res.returncode == 0, recheck_res.stdout + recheck_res.stderr
+    assert "FROST_USERSPACE_STRESS_PASS" in recheck_res.stdout
+    assert not shm_ok.exists()
+
+    shm_clk = tmp_path / "stress_clock.shm"
+
+    def inject_clock_failure(src: str) -> str:
+        target = "    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)"
+        assert target in src
+        return src.replace(
+            target, "    if (1 || clock_gettime(CLOCK_MONOTONIC, &ts) != 0)", 1
+        )
+
+    clock_bin = _compile_host_frost_stress(
+        tmp_path,
+        shm_path=shm_clk,
+        mutate=inject_clock_failure,
+        name="stress_clock_fail",
+    )
+    clock_res = subprocess.run(
+        [str(clock_bin)], capture_output=True, text=True, timeout=5
+    )
+    assert clock_res.returncode == 1, clock_res.stdout + clock_res.stderr
+    assert "verdict=FAIL(peer-clock)" in clock_res.stdout
+    assert not shm_clk.exists()
+
+
+def test_frost_stress_rejects_corrupt_peer_word(tmp_path: Path) -> None:
+    """A corrupt shared-word value (e.g. 2 on the final turn) fails with peer-word."""
+    shm_path = tmp_path / "stress_corrupt_word.shm"
+
+    def corrupt_final_turn(src: str) -> str:
+        target = "__atomic_store_n(&sh->futex_word, 0, __ATOMIC_RELEASE);"
+        assert target in src
+        return src.replace(
+            target,
+            "__atomic_store_n(&sh->futex_word, r == FUTEX_ROUNDS - 1 ? 2u : 0u, __ATOMIC_RELEASE);",
+            1,
+        )
+
+    binary = _compile_host_frost_stress(
+        tmp_path,
+        shm_path=shm_path,
+        mutate=corrupt_final_turn,
+        name="stress_corrupt_word",
+    )
+    res = subprocess.run([str(binary)], capture_output=True, text=True, timeout=10)
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert "verdict=FAIL(peer-word)" in res.stdout
+    assert "FROST_USERSPACE_STRESS_FAIL" in res.stdout
+    assert not shm_path.exists()
+
+
+def test_frost_stress_child_times_out_when_parent_withholds_turn_or_go(
+    tmp_path: Path,
+) -> None:
+    """--stress-child returns 98 on lost turn, 99 on withheld go, 0 when released."""
+    import mmap
+    import struct
+
+    shm_path = tmp_path / "stress_child_timeout.shm"
+
+    def two_rounds(src: str) -> str:
+        target = "#define FUTEX_ROUNDS 64"
+        assert target in src
+        return src.replace(target, "#define FUTEX_ROUNDS 2", 1)
+
+    binary = _compile_host_frost_stress(
+        tmp_path,
+        shm_path=shm_path,
+        mutate=two_rounds,
+        name="stress_child_timeout",
+        extra_cflags=("-DPEER_WAIT_TIMEOUT_S=1",),
+    )
+
+    # 1. Withheld futex turn -> child exits 98.
+    shm_path.write_bytes(b"\x00" * 4096)
+    res_turn = subprocess.run(
+        [str(binary), "--stress-child", "0"],
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    assert res_turn.returncode == 98
+
+    # 2. Completed futex turns, withheld go -> child exits 99; released go -> exit 0.
+    for release_go, want_rc in ((False, 99), (True, 0)):
+        shm_path.write_bytes(b"\x00" * 4096)
+        with shm_path.open("r+b") as handle:
+            mm = mmap.mmap(handle.fileno(), 4096)
+            proc = subprocess.Popen(
+                [str(binary), "--stress-child", "0"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            try:
+                for _ in range(2):
+                    struct.pack_into("<I", mm, 0, 1)
+                    deadline = time.monotonic() + 3.0
+                    while struct.unpack_from("<I", mm, 0)[0] != 0:
+                        assert proc.poll() is None, (
+                            f"child exited early: {proc.returncode}"
+                        )
+                        assert time.monotonic() < deadline
+                        time.sleep(0.01)
+                if release_go:
+                    struct.pack_into("<I", mm, 16, 1)
+                proc.wait(timeout=5)
+                assert proc.returncode == want_rc
+                if release_go:
+                    assert struct.unpack_from("<I", mm, 8)[0] == 20000
+                    assert struct.unpack_from("<I", mm, 12)[0] == 1
+                else:
+                    assert struct.unpack_from("<I", mm, 8)[0] == 0
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                mm.close()
+
+
+def test_frost_stress_unlinks_shm_on_ftruncate_failure(
+    tmp_path: Path,
+) -> None:
+    """A failed ftruncate leaves no zero-byte shm file."""
+    import resource
+    import signal as sigmod
+
+    shm_fsize = tmp_path / "stress_fsize.shm"
+    binary_fsize = _compile_host_frost_stress(
+        tmp_path, shm_path=shm_fsize, name="stress_fsize"
+    )
+
+    def set_zero_fsize() -> None:
+        sigmod.signal(sigmod.SIGXFSZ, sigmod.SIG_IGN)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+
+    res_fsize = subprocess.run(
+        [str(binary_fsize)],
+        preexec_fn=set_zero_fsize,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert res_fsize.returncode == 1, res_fsize.stdout + res_fsize.stderr
+    assert "verdict=FAIL(mmap-shared)" in res_fsize.stdout
+    assert not shm_fsize.exists()
+
+
+@pytest.mark.parametrize("op", ["wait", "wake"])
+def test_frost_stress_reports_permanent_futex_error(tmp_path: Path, op: str) -> None:
+    """A failed wake must not pass via timed waits."""
+    shm_enosys = tmp_path / "stress_enosys.shm"
+
+    def inject_futex_enosys(src: str) -> str:
+        if op == "wait":
+            # Force the parent to wait even if the child runs first.
+            start = "    struct shared *sh = map_shared(0);"
+            assert start in src
+            src = src.replace(start, "    raise(SIGSTOP);\n" + start, 1)
+            target = "return syscall(SYS_futex, addr, FUTEX_WAIT_OP, val, ts, NULL, 0);"
+        else:
+            target = "return syscall(SYS_futex, addr, op, val, NULL, NULL, 0);"
+        assert target in src
+        return src.replace(target, "errno = ENOSYS; return -1;", 1)
+
+    binary_enosys = _compile_host_frost_stress(
+        tmp_path,
+        shm_path=shm_enosys,
+        mutate=inject_futex_enosys,
+        name="stress_enosys",
+        extra_cflags=("-DPEER_WAIT_TIMEOUT_S=1",),
+    )
+    res_enosys = subprocess.run(
+        [str(binary_enosys)], capture_output=True, text=True, timeout=10
+    )
+    assert res_enosys.returncode == 1, res_enosys.stdout + res_enosys.stderr
+    assert "verdict=FAIL(peer-futex)" in res_enosys.stdout
+    assert not shm_enosys.exists()
