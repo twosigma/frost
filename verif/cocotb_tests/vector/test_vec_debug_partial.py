@@ -23,13 +23,16 @@ from cocotb_tests.debug.jtag_dtm import (
     CMDERR_EXCEPTION,
     CSR_DCSR,
     CSR_DPC,
+    CSR_MEPC,
     CSR_MSTATUS,
+    CSR_MTVEC,
     DCSR_CAUSE_EBREAK,
     DCSR_CAUSE_HALTREQ,
     DCSR_CAUSE_MASK,
     DCSR_CAUSE_SHIFT,
     DCSR_CAUSE_STEP,
     DCSR_EBREAKM,
+    DCSR_PRV_MASK,
     DCSR_STEP,
     DM_DMCONTROL,
     DMCONTROL_DMACTIVE,
@@ -48,7 +51,15 @@ from cocotb_tests.debug.jtag_dtm import (
     load,
     store,
 )
-from cocotb_tests.debug.test_debug import _reset
+from cocotb_tests.debug.test_debug import (
+    CSR_MCAUSE,
+    CSR_MEDELEG,
+    CSR_MIDELEG,
+    CSR_MIE,
+    CSR_MIP,
+    CSR_MTVAL,
+    _reset,
+)
 from cocotb_tests.test_real_program import (
     CLK_PERIOD_NS,
     generate_divided_clock,
@@ -203,6 +214,98 @@ def _enc_vmem(
         | (vd << 7)
         | (0x27 if store_op else 0x07)
     )
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_step_vector_page_fault_and_restart(dut: Any) -> None:
+    """Step a partial S-mode load through MRET with an enabled SSIP pending."""
+    start_clocks((dut.i_clk,), CLK_PERIOD_NS * 1000)
+    start_cpu_clock(dut)
+    cocotb.start_soon(generate_divided_clock(dut))
+    await _reset(dut)
+    jtag = JtagDriver(dut, half_period=2)
+    await jtag.reset()
+    dm = DebugModule(Dtm(jtag, idle_cycles=0), cocotb.log)
+    await dm.activate()
+    await dm.halt()
+
+    root, l1, l0 = 0x8350_0000, 0x8350_1000, 0x8350_2000
+    first, second, dump = 0x8350_3000, 0x8350_4000, 0x8350_5000
+    code, handler = 0x8350_6000, 0x8350_6100
+    prefix, suffix = 0x3322_1100_7766_5544, 0x89AB_CDEF_0123_4567
+    vle32 = _enc_vmem(False, 1, 0, 1, 0, dm.S0, 6, 8)
+    # Sv39 maps the code gigapage directly. The load starts eight bytes
+    # before the end of the only mapped data page at VA 0x0040_0000.
+    for addr, value in (
+        (root, (l1 >> 2) | 1),
+        (root + 16, (0x8000_0000 >> 2) | 0xCF),
+        (l1 + 16, (l0 >> 2) | 1),
+        (l0, (first >> 2) | 0xC7),
+        (l0 + 8, 0),
+        (first + 4088, prefix),
+        (second, suffix),
+        (code, vle32 | (addi(7, 7, 1) << 32)),
+        (handler, 0x3020_0073 | (INSN_EBREAK << 32)),  # MRET, SSIP vector
+    ):
+        await dm.write_mem(addr, 8, value, fence=False)
+    await dm.fence_i()
+    await dm.write_csr(0x180, (8 << 60) | (root >> 12))
+    await dm.exec_progbuf([0x1200_0073])  # sfence.vma
+    await dm.write_csr(CSR_MTVEC, handler | 1)
+    await dm.write_csr(CSR_MEDELEG, 0)
+    await dm.write_csr(CSR_MIDELEG, 0)
+    await dm.write_csr(CSR_MSTATUS, 3 << 9)
+    await dm.exec_progbuf([0xC102_7057])  # vsetivli x0,4,e32,m1,tu,mu
+    await dm.write_csr(CSR_MSTATUS, (2 << 9) | 8)  # VS Clean, MIE
+    await dm.write_gpr(7, 0)
+    await dm.write_gpr(dm.S0, 0x0040_0FF8)
+    await dm.write_dpc(code)
+    await dm.write_dcsr(DCSR_STEP | DCSR_EBREAKM | 1)
+    ssip = 1 << 1
+    await dm.write_csr(CSR_MIE, ssip)
+    await dm.write_csr(CSR_MIP, ssip)
+
+    async def step_to(pc: int, prv: int, vstart: int) -> None:
+        await dm.resume(wait_halted=True)
+        await dm.exec_progbuf([csrr(10, CSR_DPC), csrr(11, CSR_DCSR), csrr(12, 0x008)])
+        dpc, dcsr, start = [await dm.read_gpr(reg) for reg in (10, 11, 12)]
+        detail = (hex(pc), hex(dpc), hex(dcsr), start)
+        assert dpc == pc and start == vstart, detail
+        assert dcsr & DCSR_PRV_MASK == prv and dcsr & DCSR_STEP, detail
+        assert (dcsr & DCSR_CAUSE_MASK) >> DCSR_CAUSE_SHIFT == DCSR_CAUSE_STEP, detail
+
+    # Debug 0.13.2 §4.4 stops before the first handler instruction.
+    # V §17.1 saves the faulting instruction and first unfinished element.
+    await step_to(handler, 3, 2)
+    trap = (CSR_MCAUSE, CSR_MEPC, CSR_MTVAL)
+    assert [await dm.read_csr(reg) for reg in trap] == [13, code, 0x0040_1000]
+    status = await dm.read_csr(CSR_MSTATUS)
+    assert status & 0x1E88 == 0x0E80, hex(status)  # MPP=S, VS Dirty, MPIE
+    assert await dm.read_csr(CSR_MIP) & ssip
+
+    # Repair the translation and poison the completed prefix. No vector
+    # instruction may intervene before the restart because it clears vstart.
+    await dm.write_mem(l0 + 8, 8, (second >> 2) | 0xC7)
+    poison = prefix ^ 0xFFFF_FFFF_FFFF_FFFF
+    await dm.write_mem(first + 4088, 8, poison)
+    assert await dm.read_mem(first + 4088, 8) == poison
+    await dm.exec_progbuf([0x1200_0073])
+    await step_to(code, 1, 2)
+    await step_to(code + 4, 1, 0)
+    await dm.write_gpr(dm.S0, dump)
+    await dm.exec_progbuf([_enc_vmem(True, 1, 0, 1, 0, dm.S0, 6, 8)])
+    assert await dm.read_mem(dump, 8) == prefix
+    assert await dm.read_mem(dump + 8, 8) == suffix
+
+    # With stepping off, the pending interrupt must precede the marker.
+    await dm.set_step(False)
+    await dm.resume(wait_halted=True)
+    assert await dm.read_dpc() == handler + 4
+    dcsr = await dm.read_dcsr()
+    assert (dcsr & DCSR_CAUSE_MASK) >> DCSR_CAUSE_SHIFT == DCSR_CAUSE_EBREAK
+    assert [await dm.read_csr(reg) for reg in trap] == [(1 << 63) | 1, code + 4, 0]
+    assert await dm.read_gpr(7) == 0
 
 
 @cocotb.test()

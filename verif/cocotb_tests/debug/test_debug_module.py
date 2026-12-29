@@ -761,6 +761,55 @@ async def test_abstractauto_enables(dut: Any) -> None:
 
 
 @cocotb.test()
+@cocotb.parametrize(op=(OP_READ, OP_WRITE))
+async def test_autoexec_after_busy_error(dut: Any, op: int) -> None:
+    """Busy word accesses fail and an ignored command cannot replace a retry."""
+    await _setup(dut)
+    await _activate_hart(dut)
+    # Debug 0.13.2 §§3.12.6–8, 3.12.11–12. Hold GO so the hart cannot
+    # change data or program words during a colliding DMI operation.
+    words = [(DM_DATA0, 0), (DM_DATA0 + 1, 1)]
+    words.extend((DM_PROGBUF0 + i, 16 + i) for i in range(8))
+    for addr, bit in words:
+        tag = f"DMI op={op} addr={addr:#x}"
+        await _request(dut, OP_WRITE, DM_ABSTRACTAUTO, 1 << bit)
+        await _prepare_go(dut, resume=False, command=COMMAND_POSTEXEC)
+        assert await _go_edge(dut) == (1, DEBUG_ABSTRACT_ADDR)
+        before = int(dut.o_data.value)
+        await _request(dut, op, addr, 0xA5A5_5A5A)
+        assert int(dut.o_data.value) == before, tag
+        assert not dut.o_slice_req_valid.value, tag
+        await _complete_go(dut, resume=False)
+        assert await _abstractcs(dut) == (0, 1), tag
+
+        # Neither an explicit read of x5 nor autoexec can start with the
+        # error latched. After W1C only the original postexec may run.
+        await _go_edge(dut, i_slice_req_ready=0, i_slice_all_done=0)
+        await _request(dut, OP_WRITE, DM_COMMAND, 0x0032_1005)
+        status, data = await _request(dut, OP_READ, addr)
+        assert status == STATUS_OK, tag
+        if addr >= DM_PROGBUF0:
+            assert data == 0, tag
+        assert await _abstractcs(dut) == (0, 1), tag
+        assert not dut.o_slice_req_valid.value and not dut.o_go.value, tag
+        await _clear_cmderr(dut)
+        await _request(dut, OP_READ, addr)
+        assert (await _abstractcs(dut))[0] == 1, tag
+        dut.i_slice_req_ready.value = 1
+        for offset in range(3):
+            assert dut.o_slice_req_valid.value and not dut.o_go.value, tag
+            word = (DEBUG_ABSTRACT_ADDR >> 2) + offset
+            assert int(dut.o_slice_word_addr.value) == word, tag
+            assert int(dut.o_slice_data.value) == INSN_NOP, (tag, offset)
+            await FallingEdge(dut.i_clk)
+        assert not dut.o_slice_req_valid.value, tag
+        await _go_edge(dut, i_slice_all_done=1)
+        assert await _go_edge(dut) == (1, DEBUG_ABSTRACT_ADDR)
+        await _complete_go(dut, resume=False)
+        assert await _abstractcs(dut) == (0, 0), tag
+
+
+@cocotb.test()
 @cocotb.parametrize(index=range(8))
 async def test_program_buffer_autoexec(dut: Any, index: int) -> None:
     """A DMI access reruns the command after the selected word is visible."""
@@ -1482,7 +1531,14 @@ async def test_published_instructions(dut: Any) -> None:
     await drain(5, [INSN_NOP] * 8)
 
     # Read xN by writing it to ddata. Write xN by reading ddata.
-    transfers = [(0, INSN_NOP)]
+    # With transfer clear, write, aarsize and regno do not describe a
+    # register operation (§3.6.1.1). Even a 128-bit non-GPR is ignored.
+    transfers = [(0, INSN_NOP), (0x0041_FFFF, INSN_NOP)]
+    for command in (0x0042_101F, 0x0043_101F):  # 128-bit read/write of x31
+        await _request(dut, OP_WRITE, DM_COMMAND, command | COMMAND_POSTEXEC)
+        assert await _abstractcs(dut) == (0, 2), hex(command)
+        assert not dut.o_slice_req_valid.value and not dut.o_go.value
+        await _clear_cmderr(dut)
     for reg in range(32):
         transfers.extend(
             [
