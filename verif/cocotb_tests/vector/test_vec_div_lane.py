@@ -74,6 +74,28 @@ def directed_pairs(width: int) -> list[tuple[int, int]]:
     mask = 2 * high - 1
     edges = (0, 1, 2, 3, 4, 5, 7, 8, high - 1, high, high + 1, mask - 2, mask - 1, mask)
     pairs: list[tuple[int, int]] = [(a, b) for a in edges for b in edges]
+    # Unsigned (h**2 - 1) / (h + 1) gives a quotient of all
+    # threes in radix 4. The second pair gives a leading one,
+    # all zeros below it and the largest remainder for that divisor.
+    h = 1 << (width // 2)
+    pairs.extend(((mask, h + 1), (mask - 1, h - 1)))
+    # Around one quarter of the range, q itself takes the power-of-two
+    # shortcut. With q+1 the final trial maximizes T-D and T-2D.
+    # With q-1 the final trial reaches T-3D = q-2 or T = 0.
+    q = 1 << (width - 2)
+    pairs.extend(((mask, q + 1), (mask - 4, q - 1), (mask - 3, q - 1)))
+    # The largest remainder after digit two uses D = mask / 3.
+    pairs.append((mask - 1, mask // 3))
+    # Signed magnitudes stop at high (the most negative dividend).
+    # Its quarter has different neighbors from the unsigned limit.
+    quarter = high // 4
+    pairs.extend(
+        (
+            (high, quarter + 1),
+            (high - 5, quarter - 1),
+            (high - 4, quarter - 1),
+        )
+    )
     # Signed negative dividends with power-of-two divisors (truncation toward zero
     # and remainder sign matching dividend sign).
     neg_dividends = [(-v) & mask for v in (1, 3, 5, 7, 9, 15, 17, high - 1, high)]
