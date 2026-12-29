@@ -195,6 +195,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("sdp_dist_ram", "ram_xlen_cover"): 60,
     ("coherence_l1d_reuse", "bmc"): 300,
     ("coherence_l1d_reuse", "cover"): 240,
+    ("coherence_l1d_store_grant", "prove"): 180,
+    ("coherence_l1d_store_grant", "cover"): 240,
     ("coherence_l1d_put", "prove"): 300,
     ("coherence_l1d_put", "prove_withdraw"): 300,
     ("coherence_l1d_put", "prove_serial_keep"): 300,
@@ -1865,6 +1867,13 @@ FORMAL_TARGETS = [
         "A masked store promoted on a saved way preserves both Modified lines. "
         "A probe sees the newest bytes and only invalidation requires an early GetS.",
         tasks=("bmc", "cover"),
+    ),
+    FormalTarget(
+        "coherence_l1d_store_grant.sby",
+        "With initial reset, maintenance disabled and remaining traffic inputs free, "
+        "induction proves that store_grant_open equals the conjunction of the live "
+        "read-turn permission and absence of sampled demand hold, mirroring the simulation check.",
+        tasks=("prove", "cover"),
     ),
     FormalTarget(
         "coherence_l1d_overlap.sby",
@@ -15641,6 +15650,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "cover_serial",
             "consumer_prove",
         ],
+        "coherence_l1d_store_grant": ["prove", "cover"],
         "coherence_l1d_local_overlap": [
             "prove",
             "cover",
@@ -16060,6 +16070,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "coherence_l1d_overlap",
         "coherence_l1d_put",
         "coherence_l1d_return",
+        "coherence_l1d_store_grant",
         "data_mem_response_mux",
         "decode_targets",
         "divider_reach",

@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_store_grant_prove]": {
+    "seconds": 28.885,
+    "source": "local-l1d-store-grant",
+    "memory_peak_bytes": 495427584,
+    "memory_source": "local-l1d-store-grant"
+  }
+}
