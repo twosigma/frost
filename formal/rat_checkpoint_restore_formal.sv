@@ -451,6 +451,7 @@ module rat_checkpoint_restore_formal #(
   logic [SeqWidth-1:0] ckpt_fp_seq[NumCheckpoints];
 
   logic watch_ckpt_written = 1'b0;
+  logic watch_ckpt_overlay = 1'b0;
   logic [RasPtrBits-1:0] watch_ckpt_ras_tos = '0;
   logic [RasPtrBits:0] watch_ckpt_ras_valid_count = '0;
   logic [XLEN-1:0] watch_ckpt_ras_top = '0;
@@ -539,6 +540,7 @@ module rat_checkpoint_restore_formal #(
       ckpt_int_has_prod        <= '0;
       ckpt_fp_has_prod         <= '0;
       watch_ckpt_written       <= 1'b0;
+      watch_ckpt_overlay       <= 1'b0;
     end else begin
       env_ckpt_in_use <= env_ckpt_in_use_next;
       rob_head_seq    <= rob_head_seq_next;
@@ -683,10 +685,12 @@ module rat_checkpoint_restore_formal #(
           end
 
           if (i_save_ckpt_id == watch_ckpt_id) begin
-            watch_ckpt_written         <= 1'b1;
-            watch_ckpt_ras_tos         <= i_ras_tos;
+            watch_ckpt_overlay <= dut_checkpoint_save_for_slot2 && dut_alloc_valid &&
+                !i_slot1_dest_rf && (i_slot1_dest_reg == watch_int_reg) && !dut_alloc_valid_2;
+            watch_ckpt_written <= 1'b1;
+            watch_ckpt_ras_tos <= i_ras_tos;
             watch_ckpt_ras_valid_count <= i_ras_valid_count;
-            watch_ckpt_ras_top         <= i_ras_top;
+            watch_ckpt_ras_top <= i_ras_top;
           end
         end
       end
@@ -1120,16 +1124,27 @@ module rat_checkpoint_restore_formal #(
   // ===========================================================================
   // Reachability Covers
   // ===========================================================================
+  // The proof permits any free ID. For the exhaustion witnesses only,
+  // follow the allocator as dispatch does. Save all slots in ascending
+  // order on consecutive cycles, starting with the empty pool.
+  wire save_selected = dut_checkpoint_save && o_checkpoint_available &&
+      (i_save_ckpt_id == o_checkpoint_alloc_id);
+  logic [NumCheckpoints-1:0] ordered_saves = '0;
+  always_ff @(posedge i_clk) begin
+    ordered_saves[0] <= i_rst_n && save_selected && (i_save_ckpt_id == 0) && !(|env_ckpt_in_use);
+    for (int c = 1; c < NumCheckpoints; c++) begin
+      ordered_saves[c] <= i_rst_n && ordered_saves[c-1] && save_selected &&
+          (i_save_ckpt_id == CheckpointIdWidth'(c));
+    end
+  end
   always_ff @(posedge i_clk) begin
     if (f_past_valid && i_rst_n) begin
       if (CHECK_INT) begin
-        // Reach checkpoint pool exhaustion (every checkpoint simultaneously live).
-        c_all_checkpoints_full : cover (!o_checkpoint_available);
+        c_all_checkpoints_full : cover (ordered_saves[NumCheckpoints-1] && !o_checkpoint_available);
 
-        // Reach highest priority-encoder slot selection (every lower id occupied,
-        // the last id free).
+        // Exercise a save to the last slot, beyond just offering it.
         c_alloc_id_last :
-        cover (o_checkpoint_available &&
+        cover (ordered_saves[NumCheckpoints-2] && save_selected &&
                (o_checkpoint_alloc_id == CheckpointIdWidth'(NumCheckpoints - 1)));
 
         // A slot-1 conditional pairs with a writer to an already renamed
@@ -1156,9 +1171,14 @@ module rat_checkpoint_restore_formal #(
         c_slot2_overlay_save_clobber_restore :
         cover ($past(
             i_rst_n && early_restore_active && (i_early_mispredict_ckpt_id == watch_ckpt_id) &&
-            ckpt_int_after_retire[watch_ckpt_id] &&
-            (!arch_int_has_prod || (arch_int_seq != ckpt_int_seq[watch_ckpt_id]))
-        ) && o_int_src1.renamed);
+            watch_ckpt_overlay && ckpt_int_after_retire[watch_ckpt_id] &&
+            arch_int_has_prod && o_int_src1.renamed &&
+            (SeqWidth'(arch_int_seq - rob_head_seq) > SeqWidth'(early_cand_seq - rob_head_seq))
+        ) && o_int_src1.renamed && o_int_src1.tag == $past(
+            ckpt_int_seq[watch_ckpt_id][TagWidth-1:0]
+        ) && o_int_src1.tag != $past(
+            o_int_src1.tag
+        ));
 
         // A younger rename of the same integer register is replaced by the live link.
         c_early_link_replaces_younger :
