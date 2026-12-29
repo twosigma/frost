@@ -293,7 +293,7 @@ void uart_printf(const char *fmt, ...)
                 if (s == NULL)
                     s = "(null)";
                 int length = 0;
-                while (s[length] != '\0')
+                while (length < width && s[length] != '\0')
                     length++;
                 uart_put_padding(width - length, ' ');
                 uart_puts(s);
