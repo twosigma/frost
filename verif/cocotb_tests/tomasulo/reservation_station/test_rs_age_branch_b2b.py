@@ -805,3 +805,71 @@ async def test_four_wake_sources_on_one_edge(dut: Any) -> None:
         assert iface.empty
         await iface.step()
         assert not iface.issue_valid and not read_issue2(dut)["valid"]
+
+
+@cocotb.test()
+async def test_high_rows_repair_and_deferred_lane(dut: Any) -> None:
+    """Repair both high rows across tag wrap, then hold a port-1 shift."""
+    iface = await setup_rs(dut)
+    # Tags 10 through 16 are older producers outside this station. Tag 10
+    # blocks the ROB and keeps rows 0 through 13 asleep.
+    dut.i_rob_head_tag.value = 10
+    for tag in range(17, 31, 2):
+        iface.drive_dispatch(rob_tag=tag, op=OPS["ADD"], src1_tag=10, src2_tag=10)
+        iface.drive_dispatch_2(
+            intent_1=True, rob_tag=tag + 1, op=OPS["ADD"], src1_tag=10, src2_tag=10
+        )
+        await iface.step()
+    assert iface.count == 14
+
+    # Both first operands arrive on lane 1 at dispatch. The other two
+    # producers completed earlier and will only be visible via repair.
+    saved = 0x8123_4567_89AB_CDEF
+    addend = 0x1234_5678_ABCD_0013
+    amount = 0xFEDC_BA98_7654_0027
+    iface.drive_cdb(16, 0x1616)
+    iface.drive_cdb_2(11, saved)
+    iface.drive_dispatch(rob_tag=31, op=OPS["ADD"], src1_tag=11, src2_tag=12)
+    iface.drive_dispatch_2(
+        intent_1=True, rob_tag=0, op=OPS["SRA"], src1_tag=11, src2_tag=13
+    )
+    await iface.step()
+    iface.clear_dispatch()
+    iface.clear_dispatch_2()
+    assert iface.count == 16 and iface.full
+
+    # Change both lanes during deferred delivery. Repair agrees with the
+    # saved first operands and supplies distinct second operands.
+    iface.drive_cdb(14, 0x1414)
+    iface.drive_cdb_2(15, 0x1515)
+    iface.drive_repair(1, 11, saved)
+    iface.drive_repair(2, 12, addend)
+    iface.drive_repair(4, 11, saved)
+    iface.drive_repair(5, 13, amount)
+    dut.i_fu_ready.value = 1
+    dut.i_fu_ready_2.value = 1
+    await iface.step()
+    assert iface.count == 16 and not iface.issue_valid and not read_issue2(dut)["valid"]
+    iface.clear_repairs()
+    iface.clear_cdb()
+    iface.clear_cdb_2()
+    await iface.step()
+
+    first, second = iface.read_issue(), read_issue2(dut)
+    assert iface.count == 14
+    assert first["valid"] and (first["rob_tag"], first["op"]) == (31, OPS["ADD"])
+    assert second["valid"] and (second["rob_tag"], second["op"]) == (0, OPS["SRA"])
+    assert (first["src1_value"], first["src2_value"]) == (saved, addend)
+    assert (second["src1_value"], second["src2_value"]) == (saved, amount)
+    assert int(dut.o_issue_shift_amount_2.value) == 39
+
+    dut.i_fu_ready_2.value = 0
+    await iface.step()
+    assert not iface.issue_valid and not read_issue2(dut)["valid"]
+    assert dut.o_issue_2_staged.value
+    dut.i_fu_ready_2.value = 1
+    await Timer(1, unit="ns")
+    assert read_issue2(dut) == second
+    assert int(dut.o_issue_shift_amount_2.value) == 39
+    await iface.step()
+    assert not iface.issue_valid and not read_issue2(dut)["valid"]
