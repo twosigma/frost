@@ -186,3 +186,83 @@ int main(int argc, char **argv) {
         if prec > 0:
             want += "." + f"{int(rem * (10**prec)):0{prec}d}"
         assert got == want, (hx, prec, got, want)
+
+
+@pytest.mark.skipif(not shutil.which("gcc"), reason="needs a host C compiler")
+def test_uart_printf_string_width_bounded(tmp_path: Path) -> None:
+    """Stop counting %s once the requested field width is satisfied."""
+    lib = Path(__file__).resolve().parents[1] / "sw/lib"
+    wrapped = tmp_path / "uart_wrapped.c"
+    text = (lib / "src/uart.c").read_text()
+    wrapped.write_text(
+        text.replace("void uart_puts(", "static void unused_uart_puts(", 1)
+    )
+    source = tmp_path / "uart_str.c"
+    source.write_text(r"""
+#include <assert.h>
+#include <stdint.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+static char out[64];
+static int pos;
+static int skip_puts;
+#define MMIO_H
+#define UART_RX_STATUS 0u
+#define UART_RX_DATA 0u
+#define UART_TX_STATUS 1u
+#define UART_TX (*(volatile uint8_t *) (out + (pos < 63 ? pos++ : 63)))
+void uart_puts(const char *s) {
+    if (skip_puts)
+        return;
+    while (*s)
+        out[pos++] = *s++;
+}
+#include "uart_wrapped.c"
+int main(void) {
+    const char *cases[][2] = {
+        {"", "    "},
+        {"ab", "  ab"},
+        {"abcd", "abcd"},
+        {"abcdef", "abcdef"},
+    };
+    for (int i = 0; i < 4; ++i) {
+        pos = 0;
+        skip_puts = 0;
+        uart_printf("%4s", cases[i][0]);
+        out[pos] = 0;
+        assert(!strcmp(out, cases[i][1]));
+    }
+    long page = sysconf(_SC_PAGESIZE);
+    char *mem = mmap(NULL, (size_t) (2 * page), PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    assert(mem != MAP_FAILED);
+    assert(mprotect(mem + page, (size_t) page, PROT_NONE) == 0);
+    mem[page - 1] = 'x';
+    pos = 0;
+    skip_puts = 1;
+    uart_printf("%1s", mem + page - 1);
+    assert(pos == 0);
+    munmap(mem, (size_t) (2 * page));
+    return 0;
+}
+""")
+    exe = tmp_path / "uart_str"
+    subprocess.run(
+        [
+            "gcc",
+            "-O2",
+            "-I",
+            tmp_path,
+            "-I",
+            lib / "src",
+            "-idirafter",
+            lib / "include",
+            source,
+            "-o",
+            exe,
+        ],
+        check=True,
+        timeout=15,
+    )
+    subprocess.run([exe], check=True, timeout=5)

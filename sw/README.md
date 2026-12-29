@@ -530,10 +530,13 @@ remaining headers are self-contained. `stdlib.c` calls into `ctype.c`,
 
 Library limits:
 
-- `uart_printf` handles `%c`, `%s`, signed and unsigned decimal, and hex
-  (with `l` and `ll`), right-aligned widths up to 255, and zero-padding for
-  integers. `%f` needs `-DUART_PRINTF_ENABLE_FLOAT=1`; its precision is
-  capped at 9, and finite magnitudes of 2^64 or more print as `ovf` or `-ovf`.
+- `uart_printf` handles `%c`, `%s`, signed and unsigned decimal, and hex,
+  including `l` and `ll` for integers. Fields are right-aligned up to a
+  width of 255 and integers support zero padding. String width limits the
+  padding scan. The formatter transmits the complete null-terminated
+  string. `%f` requires `UART_PRINTF_ENABLE_FLOAT=1` and truncates the
+  binary64 fraction to the requested precision, capped at nine digits.
+  Finite magnitudes at or above 2^64 print as `ovf` or `-ovf`.
 - `snprintf` supports integer, floating-point, string, character, and pointer
   conversions, the standard flags, `*` width and precision, and the
   `hh`/`h`/`l`/`ll`/`z`/`t` modifiers. Floating-point output is correctly
