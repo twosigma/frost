@@ -667,7 +667,9 @@ enabled element to set `vxsat`. The instruction retains the executor until
 the last write. With two or four lanes the packed fixed-point path rounds
 the full products from the same multipliers.
 
-`vec_red_unit` accepts one reduction beat per cycle.
+`vec_red_unit` accepts one reduction beat per cycle at a fixed SEW. At two
+or four lanes, the caller spaces steps that change SEW so their exit cycles
+increase strictly. Each reduction node computes at its own width.
 `vec_mask_unit` handles 64-bit beats for `vmsbf.m`, `vmsof.m`, `vmsif.m`
 (64 mask bits/cycle) and `viota.m`/`vid.v` (`64/SEW` elements/cycle).
 Mask-unit operations snapshot `vs2`, `v0`, and (for scans) old `vd` once before

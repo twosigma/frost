@@ -38,7 +38,8 @@ exactly its one name; any ``define``, ``undef``, ``include`` or macro use in the
 text of the file it reads; a macro that the file tests and a file read before it
 defines or undefines; an escaped identifier, a control character other than tab or
 newline, or a comment that opens with a tool name; and a read command or script line
-that it does not follow.
+that it does not follow. Only earlier files may continue a ``define`` body, and
+then only without further preprocessor tokens in that body.
 
 An assumption counts only in the top module that the task's script elaborates: the file
 may define modules and nothing else, defines the top exactly once, and instantiates every
@@ -76,6 +77,9 @@ DIRECTIVE_LINE = re.compile(
 # A conditional directive anywhere on a line, even one written with a gap.
 CONDITIONAL_WORD = re.compile(r"`[ \t]*(?:ifdef|ifndef|elsif|else|endif)\b")
 STRING = re.compile(r'"(?:\\.|[^"\\\n])*"')
+DEFINE_LINE = re.compile(r"[ \t]*`define[ \t]+[A-Za-z_][A-Za-z0-9_$]*")
+DEFINE_ANYWHERE = re.compile(r"`[ \t]*define\b")
+NESTED_DIRECTIVE = re.compile(r"`[ \t]*(?:define|undef|undefineall|include)\b")
 # Tools do not agree on a control character: some end a `//` comment at one.
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 # Yosys and slang skip the text between `translate_off` and `translate_on` when a
@@ -234,13 +238,17 @@ def read_exact(path: Path) -> str:
         return handle.read()
 
 
-def lexical_text(path: Path) -> str:
+def lexical_text(path: Path, *, macro_bodies: bool = False) -> str:
     """Return ``path`` with comments blanked and strings kept, if the tools read it alike.
 
     Text that the tools may split into tokens differently from this read raises,
     active or not: a control character (some tools end a ``//`` comment at one), an
     escaped identifier (which can hold ``//`` or ``/*``, so the code after it would
     look like a comment) and a comment that skips text, as ``translate_off`` does.
+
+    In earlier files, a single trailing backslash can continue a plain macro
+    body. A nested directive can set a name supplied by the caller, which the
+    literal name scan would miss. Reject it even in a one-line definition.
     """
     raw = read_exact(path)
 
@@ -264,13 +272,38 @@ def lexical_text(path: Path) -> str:
         return blank(found.group())
 
     text = STRING_OR_COMMENT.sub(keep_strings, raw)
+    stored = raw.split("\n")
+    in_body = False
     for number, line in enumerate(text.split("\n"), 1):
         code = STRING.sub(lambda found: blank(found.group()), line)
+        header = DEFINE_LINE.match(code) if macro_bodies and not in_body else None
+        continues = stored[number - 1].endswith("\\")
+        if in_body or header:
+            body = code[header.end() :] if header else code
+            if in_body or continues:
+                assert "`" not in body, (
+                    f"{path.name}:{number}: preprocessor token in a continued macro"
+                )
+            else:
+                assert not NESTED_DIRECTIVE.search(body), (
+                    f"{path.name}:{number}: nested directive in a macro"
+                )
+        in_body = (in_body or header is not None) and continues
+        if in_body:
+            assert code.endswith("\\") and '"' not in code, (
+                f"{path.name}:{number}: a macro body that continues behind a comment "
+                "or an open string, where the tools may end it differently"
+            )
+            code = code[:-1]
         assert "\\" not in code, (
             f"{path.name}:{number}: a backslash outside a string or comment; an "
             "escaped identifier can hold `//` or `/*`, which this read would take "
             "for a comment"
         )
+        if macro_bodies and not in_body and header is None:
+            assert not DEFINE_ANYWHERE.search(code), (
+                f"{path.name}:{number}: a define after other text on its line"
+            )
     return text
 
 
@@ -745,17 +778,19 @@ def check_shared_macros(unit: Path, earlier: list[Path]) -> None:
 
     The frontends carry a ``define`` from one file to the next, so a guard in ``unit``
     could depend on a macro this read never sees. Every ``define`` and ``undef``
-    counts, whether or not the lines around it are active.
+    counts, whether or not the lines around it are active. Earlier files may
+    continue a plain macro body but may not nest directives in it.
     """
 
-    def code(path: Path) -> str:
+    def code(path: Path, *, macro_bodies: bool = False) -> str:
         return STRING_OR_COMMENT.sub(
-            lambda found: blank(found.group()), lexical_text(path)
+            lambda found: blank(found.group()),
+            lexical_text(path, macro_bodies=macro_bodies),
         )
 
     touched: dict[str, str] = {}
     for path in earlier:
-        for name in MACRO_SET.findall(code(path)):
+        for name in MACRO_SET.findall(code(path, macro_bodies=True)):
             touched.setdefault(name, path.name)
     shared = sorted(set(MACRO_TESTED.findall(code(unit))) & touched.keys())
     assert not shared, (
@@ -1399,6 +1434,89 @@ def test_the_earlier_files_are_read_with_the_same_care(tmp_path: Path) -> None:
     unit.write_text("module unit;\n`ifdef GATE\n`endif\nendmodule\n")
     with pytest.raises(AssertionError, match="backslash outside a string"):
         check_shared_macros(unit, [early])
+
+
+def test_an_earlier_file_may_continue_a_macro_body(tmp_path: Path) -> None:
+    """Read a body over several lines and any macro that follows it."""
+    early = tmp_path / "early.sv"
+    early.write_text(
+        "`define PICK(a, b) \\\n  (a ? b : \\\n   1'b0)\n"
+        "`define GATE\n`undef PICK\nmodule early;\nendmodule\n"
+    )
+    unit = tmp_path / "unit.sv"
+    unit.write_text("module unit;\n`ifdef FREE\n`endif\nendmodule\n")
+    check_shared_macros(unit, [early])
+    for name in ("PICK", "GATE"):
+        unit.write_text(f"module unit;\n`ifdef {name}\n`endif\nendmodule\n")
+        with pytest.raises(AssertionError, match=f"tests `{name}` \\(early"):
+            check_shared_macros(unit, [early])
+
+
+@pytest.mark.parametrize(
+    "definition, message",
+    [
+        ("`define INSTALL(name) \\\n  `define name\n", "preprocessor token"),
+        ("`define INSTALL(name) `define name\n", "nested directive"),
+        ("`define INSTALL(name) \\\n  `define INNER \\\n  1\n", "preprocessor token"),
+    ],
+)
+def test_reject_nested_directive_in_a_macro(
+    tmp_path: Path, definition: str, message: str
+) -> None:
+    """The single-unit read expands name to GUARD_GATE before setting it."""
+    early = tmp_path / "early.sv"
+    early.write_text(definition + "`INSTALL(GUARD_GATE)\n")
+    unit = tmp_path / "unit.sv"
+    unit.write_text("module unit;\n`ifdef GUARD_GATE\n`endif\nendmodule\n")
+    with pytest.raises(AssertionError, match=message):
+        check_shared_macros(unit, [early])
+
+
+def test_reject_midline_define_in_an_earlier_file(tmp_path: Path) -> None:
+    """Reject a single-line define after other text in an earlier file."""
+    early = tmp_path / "early.sv"
+    early.write_text(
+        "wire a; `define INSTALL(name) `define name\n`INSTALL(GUARD_GATE)\n"
+    )
+    unit = tmp_path / "unit.sv"
+    unit.write_text("module unit;\n`ifdef GUARD_GATE\n`endif\nendmodule\n")
+    with pytest.raises(AssertionError, match="a define after other text on its line"):
+        check_shared_macros(unit, [early])
+
+
+@pytest.mark.parametrize(
+    "text, message",
+    [
+        ("wire a = b \\\n  | c;\n", "backslash outside a string"),
+        ("wire a; `define M b \\\n  | c\n", "backslash outside a string"),
+        ("`define M b \\ \nwire a;\n", "backslash outside a string"),
+        ("`define M b \\\\\nwire a;\n", "backslash outside a string"),
+        ("`define M \\hidden \\\n  `define GATE\n", "backslash outside a string"),
+        ("`define M \\hidden// \\\n  `define GATE\n", "behind a comment"),
+        ("`define M b\nwire a = b \\\n  | c;\n", "backslash outside a string"),
+        ("`define M b // note \\\n`define GATE\n", "behind a comment"),
+        ("`define M b /* x \\\n */ `define GATE\n", "behind a comment"),
+        ('`define M "b \\\n // `define GATE"\n', "or an open string"),
+    ],
+)
+def test_other_backslashes_in_an_earlier_file_fail(
+    tmp_path: Path, text: str, message: str
+) -> None:
+    """Accept nothing but one backslash at the end of a line of a macro body."""
+    early = tmp_path / "early.sv"
+    early.write_text(text)
+    unit = tmp_path / "unit.sv"
+    unit.write_text("module unit;\nendmodule\n")
+    with pytest.raises(AssertionError, match=message):
+        check_shared_macros(unit, [early])
+
+
+def test_the_checked_file_may_not_continue_a_macro_body(tmp_path: Path) -> None:
+    """Keep the stricter rule for the file whose assumptions are read."""
+    unit = tmp_path / "unit.sv"
+    unit.write_text("`define PICK(a) \\\n  a\nmodule unit;\nendmodule\n")
+    with pytest.raises(AssertionError, match="backslash outside a string"):
+        check_shared_macros(unit, [])
 
 
 def test_inactive_includes_and_macros_are_ignored(tmp_path: Path) -> None:

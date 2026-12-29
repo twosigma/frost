@@ -28,6 +28,8 @@ hierarchy -top vec_unit
 script free_undefined.ys
 cutpoint -blackbox
 prep -top vec_unit -flatten
+ordered: select -assert-count 1 t:$check r:FLAVOR=assume %i
+early: select -assert-count 1 t:$check r:FLAVOR=assume %i
 ordered: select -assert-count 7 t:$check r:FLAVOR=assert %i
 ordered: select -assert-count 6 t:$check r:FLAVOR=cover %i
 early: select -assert-count 17 t:$check r:FLAVOR=assert %i
