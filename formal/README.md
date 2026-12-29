@@ -75,7 +75,9 @@ The local `slide256_lanes2_prove` and `slide512_lanes2_prove` tasks in
 four-lane builds have extra lanes to check for idle state.
 
 At VLEN 128, 256 and 512, `zvkt_exec` compares the integer executor's
-port reservations, read pauses and stream readiness. Separate covers
+port reservations, read pauses and stream readiness. For both copies,
+it proves that the multiply stream flags its last read exactly when the
+beat index equals the limit, even during a paired pause. Separate covers
 reach a last-read replacement, a finishing write with a successor, and
 resumption after a paired FP grant. The FP slide tasks check dependency
 masks and the absence of paired requests. All three executors compare
