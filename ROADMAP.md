@@ -391,9 +391,8 @@ Every RTL block that instantiates Xilinx primitives under
    the [SRAM-instance list](asic/README.md#instances-built-from-sram-macros).
 3. Remaining memories in the [ASIC flow](asic/README.md). Replace the
    remaining single-row mocks with full memories, including TAGE and ITTAGE
-   tables and history copies, the backing BTB payload and update RAMs, ROB
-   and integer reservation station banks, and
-   the MAC's registered packet-length memory. Supply the macro layouts for
+   tables and history copies, the backing BTB payload and update RAMs,
+   and the ROB and integer reservation station banks. Supply macro layouts for
    GDS and move to a manufacturable foundry flow.
 4. Clock domains. The JTAG debug transport crosses between `jtag_tck` and
    the CPU clock (`cpu_clk` in split mode, `core_clk` in common mode).

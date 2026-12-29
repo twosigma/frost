@@ -360,8 +360,10 @@ each of them.
 On VCU118, Linux and flash device trees for VLEN 512 advertise `Zvl512b`.
 The packed Q4 benchmark and vector utilization matrix accept this width.
 Execution width varies by instruction, and the vector memory path transfers
-32-byte sectors. FP read-ahead, port sharing between packed dots and FP,
-and BF16 read-ahead require VLEN 256.
+32-byte sectors. FP read-ahead and port sharing between packed dots and FP
+are available at VLEN 256 and 512. Sharing requires packed dots. Two FP
+lanes use a separate BF16 read-ahead setting when `Zvfbfmin` is enabled.
+Four lanes use the general FP read-ahead setting.
 The registered BRAM tests for the architecture profile use VLEN 128 and 256.
 See the [vector performance events](docs/vector-pmu.md)
 for the work per beat and the [simulation guide](tests/README.md) for coverage
