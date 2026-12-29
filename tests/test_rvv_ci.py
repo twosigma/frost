@@ -32,11 +32,11 @@ from graphlib import TopologicalSorter
 from math import ceil
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TextIO
+from typing import Any, TextIO, cast
 
 import pytest
-import yaml  # type: ignore[import-untyped]
 
+from ci_matrix import workflow as load_workflow
 import rvv_ci as ci
 import rvv_simulator
 import test_riscv_vector_tests as suite
@@ -46,9 +46,14 @@ ROOT = Path(__file__).resolve().parents[1]
 NOT_REUSED = " && steps.reuse.outputs.run != 'false'"
 
 
+def _workflow_events(workflow: dict[str, Any]) -> dict[str, Any]:
+    """Return the events under the YAML key ``on``, resolved as ``True``."""
+    return cast(dict[str | bool, Any], workflow)[True]
+
+
 def test_testrig_vector_matrix_and_replay_arguments() -> None:
     """Run the seeded and directed suites with each job's vector length."""
-    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    workflow = load_workflow()
     job = workflow["jobs"]["test-testrig-vector"]
     assert job["timeout-minutes"] == 98, (
         "Vector TestRIG job needs the registered budget"
@@ -369,15 +374,15 @@ def test_testrig_vector_matrix_and_replay_arguments() -> None:
 
 def test_vector_workflow(tmp_path: Path) -> None:
     """Run the matrix-producing workflow step for every event."""
-    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
-    events = workflow[True]
+    workflow = load_workflow()
+    events = _workflow_events(workflow)
     assert set(events) == {"push", "pull_request", "workflow_dispatch", "workflow_call"}
     assert events["workflow_call"]["inputs"]["campaign"] == {
         "type": "string",
         "required": True,
     }
-    weekly = yaml.safe_load((ROOT / ".github/workflows/rvv-weekly.yml").read_text())
-    assert weekly[True] == {"schedule": [{"cron": "17 3 * * 6"}]}
+    weekly = load_workflow(ROOT / ".github/workflows/rvv-weekly.yml")
+    assert _workflow_events(weekly) == {"schedule": [{"cron": "17 3 * * 6"}]}
     assert weekly["jobs"]["vectors"] == {
         "uses": "./.github/workflows/ci.yml",
         "with": {"campaign": "complete"},
@@ -582,7 +587,7 @@ def test_vector_workflow(tmp_path: Path) -> None:
 
 def test_campaign_report_image_lifetime() -> None:
     """A report queued after the last shard can still load the campaign's image."""
-    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+    jobs = load_workflow()["jobs"]
     report = jobs["rvv-campaign-report"]
     assert set(report["needs"]) == {"build-docker", "test-rvv"}
     (image,) = (
@@ -858,7 +863,7 @@ def test_ci_job_scope(
     expected: set[str],
 ) -> None:
     """Check which jobs the selector, guards and dependencies enable."""
-    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    workflow = load_workflow()
     jobs = workflow["jobs"]
     assert set(jobs) == RECURRING_CI.union(
         {"check-no-rtl"},
@@ -898,7 +903,8 @@ def test_ci_job_scope(
         "needs.check-config-identity.outputs.run_programs": "",
         "needs.check-config-identity.outputs.identity_key": "",
     }
-    for key, spec in workflow[True]["workflow_dispatch"]["inputs"].items():
+    dispatch_inputs = _workflow_events(workflow)["workflow_dispatch"]["inputs"]
+    for key, spec in dispatch_inputs.items():
         value = (
             inputs.get(key, spec.get("default", ""))
             if event in ("workflow_dispatch", "schedule")
@@ -1601,7 +1607,7 @@ def test_package_requires_the_original_manifest_and_files(
 
 def test_integer_corner_workflow_packages_verified_results(tmp_path: Path) -> None:
     """Run manifest creation and packaging for a successful corner shard."""
-    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    workflow = load_workflow()
     steps = {
         s["id"]: s["run"]
         for s in workflow["jobs"]["test-rvv"]["steps"]
@@ -1668,7 +1674,7 @@ def test_integer_corner_workflow_packages_verified_results(tmp_path: Path) -> No
 
 def test_upload_requires_id_and_digest() -> None:
     """Execute the workflow's check, including absent and mismatched outputs."""
-    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    workflow = load_workflow()
     (verify,) = (
         step["run"]
         for step in workflow["jobs"]["test-rvv"]["steps"]
