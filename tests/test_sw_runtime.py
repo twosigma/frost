@@ -965,6 +965,29 @@ def test_torture_adapter_verdicts(tmp_path: Path) -> None:
             "unsupported directive",
         ),
         ("reject-altmacro", ".altmacro\n  RVTEST_PASS", "unsupported directive"),
+        (
+            "reject-symbol-assignment",
+            "  _torture_test_fail = _torture_test_end\n  RVTEST_FAIL",
+            "unsupported statement",
+        ),
+        (
+            "reject-spaced-label",
+            "  j target\na : .subsection 1\ntarget: nop\nb : .subsection 2\n"
+            "  RVTEST_PASS",
+            "unsupported statement",
+        ),
+        (
+            "reject-quoted-label",
+            '  j target\n"a": .subsection 1\ntarget: nop\n"b": .subsection 2\n'
+            "  RVTEST_PASS",
+            "unsupported statement",
+        ),
+        (
+            "reject-comment-behind-hash",
+            "  beq zero,zero,1f\n  RVTEST_PASS\n1:\n  nop # /*\n  RVTEST_FAIL\n*/\n"
+            "  RVTEST_PASS",
+            "unsupported preprocessor line",
+        ),
     ]
     for label, body, needle in reject_cases:
         case_dir = tmp_path / label
