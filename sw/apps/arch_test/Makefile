@@ -114,8 +114,8 @@ override ARCH := $(ARCH)_zvl$(ZVK_VLEN)b
 TEST_DEFINES += -DFROST_COUNT_ZVK
 endif
 
-# Use the same local copy as Spike for malformed F/D constants and for
-# register conflicts in the counted Zvk inputs. Keep the pinned suite intact.
+# Use the same local copy as Spike for F/D constants, half-precision
+# operand layout and register conflicts in the counted Zvk inputs.
 REPAIRED_SRC = test_src_repaired.S
 
 $(REPAIRED_SRC): $(TEST_SRC) repair_constants.py

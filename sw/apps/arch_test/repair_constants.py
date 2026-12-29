@@ -27,6 +27,10 @@ the first (one entry carries only the first suffix digit). Require exactly
 one split; stop with an error if none or several match. Values that fit are
 left alone.
 
+For 16-bit inputs the pinned NAN_BOXED macro emits both a halfword and
+a doubleword before padding. Use its 32-bit path with the inner 16-bit
+box already in place. Each operand then occupies one FLEN slot.
+
 The arch_test Makefile for FROST and generate_references.py for Spike also
 request register fixes for the counted Zvk shards. Leave the upstream files
 and the standalone VLEN 128 reference inputs intact.
@@ -39,6 +43,7 @@ import sys
 from pathlib import Path
 
 _NAN_BOXED = re.compile(r"NAN_BOXED\(0x([0-9a-fA-F]+),(\d+),FLEN\)")
+_HALF = re.compile(r"NAN_BOXED\((0x[0-9a-fA-F]+|[0-9]+),16,FLEN\)")
 
 
 def _repair_value(digits: str, width: int) -> str:
@@ -71,11 +76,19 @@ def repair(text: str) -> tuple[str, int]:
     return _NAN_BOXED.sub(fix, text), count
 
 
+def _box_half(match: re.Match[str]) -> str:
+    """Set the inner box bits and let NAN_BOXED supply the rest up to FLEN."""
+    value = int(match[1], 0)
+    if value >= 1 << 16:
+        raise ValueError(f"{match[1]} exceeds the 16-bit field")
+    return f"NAN_BOXED(0xffff{value:04x},32,FLEN)"
+
+
 def source_text(source: Path, *, counted_zvk: bool) -> str:
-    """Prepare the F/D constants or the counted Zvk register assignments."""
+    """Prepare the floating-point inputs or the counted Zvk register assignments."""
     text = source.read_text()
     if not counted_zvk:
-        return repair(text)[0]
+        return _HALF.sub(_box_half, repair(text)[0])
 
     fixes: dict[str, str] = {}
     if source.name in ("vandn.vx-01.S", "vrol.vx-01.S", "vror.vx-01.S"):

@@ -231,25 +231,20 @@ EXTENSION_TEST_FILTERS: dict[str, set[str]] = {
     "K": {"pack", "packh", "packw", "brev8", "xperm4", "xperm8"},
     "privilege": {"ebreak", "ecall", "misalign"},
     "CMO": {"cbo.zero"},
-    # Zfh supplies the half-precision tests. Moves, loads, stores, FCLASS, sign
-    # injection and the conversions to half run in full. The other operations
-    # run their special-value (b1) and rounding (b3) sets; fused forms have b1
-    # only in nested directories. Conversions to integers add rounding near
-    # integers (b24, b29), and FSQRT significand patterns (b9, b20).
+    # Run all flat Zfh moves, memory, classification, sign, conversion
+    # and square root programs. Other operations use the special-value
+    # (b1) and rounding (b3) sets. Fused b1 programs are nested.
     "Zfh": {
         "flh",
         "fsh",
         "fmv.",
         "fclass",
         "fsgnj",
-        "fcvt.s.h",
-        "fcvt.d.h",
-        "fcvt.h.",
-        *(f"fcvt.{i}.h_b{n}-" for i in ("w", "wu", "l", "lu") for n in (1, 24, 29)),
+        "fcvt.",
+        "fsqrt",
         *(f"f{op}_b1-" for op in ("min", "max", "eq", "lt", "le")),
         *(f"f{op}_b{n}-" for op in ("add", "sub", "mul", "div") for n in (1, 3)),
         *(f"f{op}_b3-" for op in ("madd", "msub", "nmadd", "nmsub")),
-        *(f"fsqrt_b{n}-" for n in (1, 9, 20)),
     },
 }
 
@@ -2024,6 +2019,55 @@ def check_source_inventory() -> None:
     }
 
 
+def test_half_precision_operand_size(tmp_path: Path) -> None:
+    """Use exactly one FLEN slot per half, even between wider operands."""
+    src = tmp_path / "operands.S"
+    src.write_text(
+        "NAN_BOXED(0,16,FLEN)\n"
+        "NAN_BOXED(32769,16,FLEN)\n"
+        "NAN_BOXED(0x7f7fffff139095039,32,FLEN)\n"
+        "NAN_BOXED(0x7fff,16,FLEN)\n"
+        "NAN_BOXED(0,32,FLEN)\n"
+        "NAN_BOXED(0,64,FLEN)\n"
+    )
+    prepare = _reference_generator().source_text
+    prepared = prepare(src, counted_zvk=False)
+    assert prepared == (
+        "NAN_BOXED(0xffff0000,32,FLEN)\n"
+        "NAN_BOXED(0xffff8001,32,FLEN)\n"
+        "NAN_BOXED(0x7f7fffff,32,FLEN)\n"
+        "NAN_BOXED(0xffff7fff,32,FLEN)\n"
+        "NAN_BOXED(0,32,FLEN)\n"
+        "NAN_BOXED(0,64,FLEN)\n"
+    )
+    src.write_text(prepared)
+    assert prepare(src, counted_zvk=False) == prepared
+    src.write_text("NAN_BOXED(65536,16,FLEN)\n")
+    with pytest.raises(ValueError, match="16-bit"):
+        prepare(src, counted_zvk=False)
+
+
+@pytest.mark.parametrize(
+    ("source", "results"),
+    [
+        # b1 starts with +0, -0, +2**-24 and -2**-24.
+        ("fcvt.d.h_b1", (0, 1 << 63, 0x3E70000000000000, 0xBE70000000000000)),
+        ("fclass_b1", (16, 8, 32, 4)),
+        ("fcvt.w.h_b1", (0, 0)),
+        # b22 begins with 0x3249 and 0x35b7, widened exactly to boxed singles.
+        ("fcvt.s.h_b22", (0xFFFFFFFF3E492000, 0xFFFFFFFF3EB6E000)),
+    ],
+)
+def test_boxed_half_results(source: str, results: tuple[int, ...]) -> None:
+    """Catch bad input shared by Spike and RTL without needing the submodule."""
+    path = REFERENCES_DIR / "rv32i_m/Zfh" / f"{source}-01.reference_output"
+    words = [int(w, 16) for w in load_reference(path)]
+    # Skip the 64-bit canary. Each result and its FCSR occupy two words each.
+    for i, result in enumerate(results):
+        start = 2 + 4 * i
+        assert words[start : start + 4] == [result & 0xFFFFFFFF, result >> 32, 0, 0]
+
+
 def test_reviewed_b15_references() -> None:
     """Verify the active FCSR records and the padding of the final short file."""
     sample = discover_tests("b15")
@@ -2173,7 +2217,7 @@ def test_arch_compliance_ci_coverage(mem_config: str, excluded: set[str]) -> Non
         assert all(files.values())
         assert (
             sum(len(src) for ext, src in files.items() if ext not in DDR_ONLY)
-            == {"bram": 725, "ddr": 404}[mem_config]
+            == {"bram": 747, "ddr": 426}[mem_config]
         )
         if mem_config == "ddr":
             check_source_inventory()
@@ -2203,7 +2247,7 @@ def test_arch_compliance_ci_coverage(mem_config: str, excluded: set[str]) -> Non
                 for src in paths
             }
             routed = {SUITE_ROOT / name for name in extra}
-            assert len(ordinary | routed) == 430
+            assert len(ordinary | routed) == 452
             assert routed <= {
                 src
                 for ext in ("F", "D")

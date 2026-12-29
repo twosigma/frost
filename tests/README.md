@@ -3925,10 +3925,10 @@ The extensions are I, M, A, F, D, C, B (including Zbc), K (Zbkb and Zbkx),
 Zicond, Zifencei, privilege, D_Zcd, hints, CMO (`cbo.zero`), F_Zfa, D_Zfa, Zfh,
 Zimop and Zcmop. Zcf exists only on RV32. Most tests come from the suite's
 `rv64i_m` directory; F and D also run the RV64-compatible tests that the suite
-keeps directly under `rv32i_m/F/src` and `rv32i_m/D/src`. Zfh runs 82 of its
-RV64-compatible files from both directories: every move, load, store, sign
-injection, FCLASS and conversion to half or between formats, and the
-special-value and rounding sets of the other operations. Every test runs with
+keeps directly under `rv32i_m/F/src` and `rv32i_m/D/src`. Zfh runs 104 of its
+RV64-compatible files from both directories. This covers every move, load,
+store, sign injection, classification, conversion and square root file.
+The other operations run the flat special-value and rounding sets. Every test runs with
 XLEN=64 and FLEN=64. Three additional DDR selectors are described below.
 
 `tests/architecture_manifest.json` lists sources relative to the pinned
@@ -4053,7 +4053,7 @@ VLEN 128, 256 and 512. Those shards apply local operand corrections, use
 width-matched Spike references and check retirements. The VLEN 128 SHA-512
 fill controls require zero retirements and an unchanged signature.
 
-Regular CI assigns 725 files to BRAM and 448 to DDR, including the
+Regular CI assigns 747 files to BRAM and 470 to DDR, including the
 44 cases in the b15, Sv39 and FLI.H DDR samples. Ordinary stores
 cannot reach the separate instruction BRAM, so CI runs Zifencei in DDR.
 The runner reports Zifencei as SKIP in BRAM so `--all --mem-config bram`
@@ -4068,7 +4068,7 @@ Enable `arch_ddr` on a regular manual CI run to check the twelve files
 above the case limit (`FD_LONG`) and all fourteen BRAM overflows in DDR.
 Together the BRAM and optional DDR shards cover all 334 supported F/D
 files. Each of the three existing DDR jobs adds one `FD_DDR_SHARDS`
-selection, for 474 DDR files in total including the 44 DDR samples. The shards
+selection, for 496 DDR files in total including the 44 DDR samples. The shards
 have four long files each and are balanced by measured wall time.
 Every named file must pass against its complete committed Spike signature.
 A SKIP fails the shard.
@@ -4099,6 +4099,14 @@ each one with a warning, so those cases would load other operands than their
 comments name. `sw/apps/arch_test/repair_constants.py` restores the intended
 values. The FROST build and `generate_references.py` both compile the
 repaired copy, so the committed references come from it too.
+
+The pinned `NAN_BOXED(value,16,FLEN)` emits a halfword and a doubleword
+before padding. That takes 16 bytes at FLEN 64, while the next load is
+only eight bytes away. Both builds box the half in a 32-bit word first
+and use the macro's 32-bit path for the rest. This keeps the upstream
+data offsets and gives each half the required 48 upper ones. Independent
+checks of the committed FCLASS.H, FCVT.D.H, FCVT.S.H and FCVT.W.H results
+catch a shared input error even when both simulators agree.
 
 ### `test_riscv_tests.py`
 
