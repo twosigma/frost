@@ -10,13 +10,16 @@ bmc: vcd_sim on
 cover: mode cover
 cover: skip 199
 cover: vcd_sim on
-safety: depth 200
+bmc: depth 200
+bmc_free_channels: depth 20
 cover: depth 240
-timeout 1800
+bmc: timeout 420
+bmc_free_channels: timeout 360
+cover: timeout 360
 
 [engines]
 bmc_free_channels: abc bmc3 -g
-bmc: btor btormc
+bmc: btor btormc --checkall
 cover: btor btormc
 
 [script]

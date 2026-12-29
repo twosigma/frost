@@ -1274,6 +1274,9 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("rs_payload_twin", "bmc"): 3600,
     ("coherence_home", "coh_home_cmo_cover"): 6000,
     ("coherence_home", "coh_home_cmo_fast_cover"): 600,
+    ("coherent_hart_cache_publication", "bmc"): 420,
+    ("coherent_hart_cache_publication", "bmc_free_channels"): 360,
+    ("coherent_hart_cache_publication", "cover"): 360,
     ("coherent_local_owners_reach", "bmc"): 660,
     ("coherent_hart_cache", "coh_hart_maint_prove"): 7200,
     ("coherent_hart_cache", "coh_hart_maint_owned_prove"): 1200,
@@ -1745,7 +1748,7 @@ LOCAL_FORMAL_TARGETS.extend(
         ),
         FormalTarget(
             "coherent_hart_cache_publication.sby",
-            "Four-record publication for all PTE RSW values with competing DMA and PTW errors",
+            "Four-record publication with DMA, including PTW faults, and early free-channel safety",
             tasks=(
                 "bmc",
                 "cover",
@@ -22555,6 +22558,35 @@ def _check_sc_wa_overlap_cover_wrapper_port_only(text: str) -> None:
             or (tokens[i] == "(" and re.match(r"[A-Za-z_$]", tokens[i - 1]))
             for i in condition
         ), f"the condition that reads {name} may write it"
+
+
+def test_publication_drivers() -> None:
+    """Keep both DMA contenders and check the deadline inside the finite BMC."""
+    target = "coherent_hart_cache_publication"
+    root = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    model = (root / "coherent_hart_cache_formal.sv").read_text()
+    for task, depth in (("bmc", 200), ("bmc_free_channels", 20), ("cover", 240)):
+        config = formal_task_config(target, task)
+        assert f"depth {depth}" in config["[options]"]
+        script = config["[script]"]
+        assert "chparam -set COMPETING_DMA 1 coherent_hart_cache_formal" in script
+        assert "select -assert-none t:$check r:FLAVOR=assume %i" in script
+        assert not any(line.startswith("chformal -assert") for line in script)
+        finite = "chparam -set COVER_MODE 1 coherent_hart_cache_formal" in script
+        assert finite == (task != "bmc_free_channels")
+        if task == "bmc":
+            assert f"COVER_MODE && publication_cycle_q == {depth - 1}" in model
+            assert "select -assert-count 97 t:$check r:FLAVOR=assert %i" in script
+            markers = "&competitors_q && saw_if_q && saw_line_q && saw_exit_q"
+            assert f"p_publication_deadline : assert ({markers});" in model
+        elif task == "cover":
+            assert "select -assert-count 11 t:$check r:FLAVOR=cover %i" in script
+        else:
+            assert "select -assert-min 96 t:$check r:FLAVOR=assert %i" in script
+    assert "stores_launched_q == 97 && (!COVER_MODE || four_records_seen_q)" in model
+    assert "fetch = !rst && fence_seen_q && !after_fetch_q;" in model
+    assert "walk = !rst && fence_seen_q && !walked_q;" in model
+    assert "request = COMPETING_DMA && !rst && !sent_q;" in model
 
 
 def test_coherence_sc_wa_overlap_contract() -> None:
