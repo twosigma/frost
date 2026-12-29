@@ -5944,6 +5944,11 @@ the sum unit also check that sums release their sources and mask once the
 elements are read. They forward elements and seeds from a producer in flight, move a
 sum's result across lane returns and broadcast writes, run random conflicting
 mixes, and reset at each clock of a multiply, its sum and a younger addition.
+`switch_sum_order_while_busy` queues an ordered widening sum and an
+unordered FP64 sum in both orders. The second waits for the first to
+release the adder. A broadcast overwrites `v0` once the last source is
+captured. The checks distinguish the ordered sum's inexact flag from
+the unordered sum's invalid flag.
 At LMUL 8 the FP16 checks interrupt ordered sums while the 32-beat input
 queue blocks the source, or on the last beat when the group cannot fill it.
 An immediate masked unordered sum reuses the registers, changes result width

@@ -5848,7 +5848,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="vec_fp_exec",
             description=(
                 f"Independent and rounded dependent FP chains, prepared operands, register "
-                f"hazards, mixed returns, sum dependencies, first/last beat flags, masks and reset at VLEN {vlen}"
+                f"hazards, mixed returns, sum dependencies, first/last beat flags, "
+                f"queued sum order changes, masks and reset at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}", "-GVRF_REG_DATA=1"),
         )
@@ -5860,7 +5861,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="vec_fp_exec",
             description=(
                 f"Registered-hazard (REGISTERED_HAZARD=1, PREDECODED_OVERLAP=1) FP "
-                f"forwarding, fast admissions, multi-producer hazards, first/last beat flags, masks and reset at VLEN {vlen}"
+                f"forwarding, fast admissions, multi-producer hazards, first/last beat flags, "
+                f"queued sum order changes, masks and reset at VLEN {vlen}"
             ),
             verilator_extra_args=(
                 "--assert",
@@ -5890,7 +5892,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ("exec", "FP instruction families", ()),
             (
                 "overlap",
-                "Overlapping FP instructions",
+                "Overlapping FP instructions and queued sum order changes",
                 ("-GPREDECODED_OVERLAP=1", "-GREGISTERED_HAZARD=1"),
             ),
         )
