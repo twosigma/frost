@@ -744,8 +744,9 @@ async def test_mul_div_boundaries(dut: Any) -> None:
 # ============================================================================
 # Engine latency per operation
 # ============================================================================
-# Upper bounds on engine cycles (ST_DEC1 to ST_DONE inclusive) for normal
-# operands, so a latency regression fails here.
+# Upper bounds on engine cycles (ST_DEC1 to ST_DONE inclusive) for the
+# specific normal operands in test_latency_table. Alignment and cancellation
+# can make other normal inputs take longer.
 LATENCY_LIMITS = {
     "FSGNJ_D": 2,
     "FCVT_S_H": 3,
@@ -996,6 +997,22 @@ async def test_latency_table(dut: Any) -> None:
         await inj.run(op, 0, a, b, c)
         got = int(dut.o_last_latency.value)
         assert got == expected_cycles, f"{op}: {got} cycles != {expected_cycles}"
+
+    # 127 columns take fifteen shifts by eight and seven by one. A
+    # subtraction just below a power of two then needs a left shift.
+    # The final case also shifts back to emin before rounding.
+    min_d = dp(2.0**-1022)
+    for op, a, b, c, cycles in (
+        ("FSUB_S", box(sp(2.0)), box(sp(2.0**-126)), 0, 35),
+        ("FADD_S", box(sp(2.0)), box(sp(-(2.0**-126))), 0, 35),
+        ("FSUB_D", dp(2.0), dp(2.0**-126), 0, 35),
+        ("FADD_D", dp(2.0), dp(-(2.0**-126)), 0, 35),
+        ("FMSUB_D", dp(2.0), dp(1.0), dp(2.0**-126), 37),
+        ("FNMSUB_D", min_d, dp(2.0**-127), min_d, 38),
+    ):
+        await inj.run(op, 0, a, b, c)
+        got = int(dut.o_last_latency.value)
+        assert got == cycles, f"{op}: {got} cycles != {cycles}"
 
     rows = []
     for op in LATENCY_LIMITS:

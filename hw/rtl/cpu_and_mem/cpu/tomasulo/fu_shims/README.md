@@ -247,11 +247,12 @@ three cycles and normal-range narrowing (`FCVT.S.D`, `FCVT.H.S`, `FCVT.H.D`
 with unbiased exponent at or above destination minimum normal) completes in
 four cycles; subnormal FP-to-FP sources and destinations remain on the
 iterative normalization and rounding path. Half-precision iterative operations
-use the single-precision iteration counts. For normal operands:
+use the single-precision iteration counts. For normal operands, with
+nonzero exact results in the normal range for the arithmetic rows:
 
 | Operation | Single | Double |
 |-----------|--------|--------|
-| FADD, FSUB | 12 to 34 | 12 to 34 |
+| FADD, FSUB | 12 to 35 | 12 to 35 |
 | FMUL | 11 | 11 |
 | FMADD, FMSUB, FNMADD, FNMSUB | 14 to 37 | 14 to 37 |
 | FDIV | 27 to 28 | 41 to 42 |
@@ -265,9 +266,14 @@ use the single-precision iteration counts. For normal operands:
 | FCLASS, sign injection | 2 | 2 |
 | FMV.X.*, FMV.*.X | 2 | 2 |
 
+Subtracting 2^-126 from 2 takes 35 cycles. The 127-bit alignment takes
+22 cycles, and the difference needs a left shift before rounding.
 An exact cancellation (a zero sum from normal operands) finishes a few cycles
 sooner than these ranges. Iterative operations can take extra cycles to
-normalize subnormal operands or results. The FP-to-integer conversion
+normalize subnormal operands or handle an exact magnitude below the minimum
+normal, even when rounding produces a normal result. For example,
+`FNMSUB.D(2^-1022, 2^-127, 2^-1022)` takes 38 cycles and rounds back to
+the minimum normal under RNE. The FP-to-integer conversion
 latencies apply to subnormal inputs as well. A double-precision FMA on
 subnormal operands takes about 90 cycles.
 
