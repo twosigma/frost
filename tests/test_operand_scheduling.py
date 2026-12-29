@@ -30,8 +30,10 @@ from typing import Any
 
 import pytest
 
+import slang_frontend
+
 ROOT = Path(__file__).resolve().parents[1]
-FAST_PYTHON_WEIGHT = 475.0
+FAST_PYTHON_WEIGHT = 546.0
 FAST_PYTHON_SHARDABLE = True
 FORMAL = ROOT / "formal"
 CPU = ROOT / "hw/rtl/cpu_and_mem/cpu"
@@ -54,7 +56,9 @@ vec_head_mmu vec_vmt_completion vec_vmu
 _MASKS = """
 module packets(
   output riscv_pkg::rat_lookup_t lookup,
+  output riscv_pkg::reorder_buffer_commit_t committed_value,
   output riscv_pkg::reorder_buffer_commit_t retire,
+  output riscv_pkg::rs_dispatch_t operands,
   output riscv_pkg::rs_dispatch_t dispatch,
   output riscv_pkg::rs_issue_t issue,
   output riscv_pkg::rs_issue_t address,
@@ -67,11 +71,13 @@ module packets(
     lookup.value = '1;
     retire = '0;
     retire.value = '1;
+    committed_value = retire;
     retire.fp_flags = '1;
     dispatch = '0;
     dispatch.src1_value = '1;
     dispatch.src2_value = '1;
     dispatch.src3_value = '1;
+    operands = dispatch;
     dispatch.imm = '1;
     issue = '0;
     issue.src1_value = '1;
@@ -197,6 +203,14 @@ class _Model:
                     elif not private:
                         self.controls[bit] = wire
 
+    def observe_ports(self, cell: Cell, names: str) -> None:
+        """Trace input pins at the instance, including any inline gating."""
+        for name in names.split():
+            assert cell["port_directions"][name] == "input"
+            for bit in cell["connections"][name]:
+                if isinstance(bit, int):
+                    self.controls[bit] = name
+
     def public_address(self) -> None:
         """Cut the two public memory address operands at issue."""
         # The misalignment check in the wrapper feeds a store exception
@@ -251,10 +265,14 @@ class _Model:
         assert data.intersection(reached), (source, dest)
 
 
-def _model(tmp: Path, *, vlen: int, vector: bool) -> _Model:
+def _packet_masks(tmp: Path) -> dict[str, Any]:
     mask = tmp / "packets.sv"
     mask.write_text(_MASKS)
-    fields = _elaborate(tmp, "packets", "", [CPU / "riscv_pkg.sv", mask])["ports"]
+    return _elaborate(tmp, "packets", "", [CPU / "riscv_pkg.sv", mask])["ports"]
+
+
+def _model(tmp: Path, *, vlen: int, vector: bool) -> _Model:
+    fields = _packet_masks(tmp)
     args = f"-GVLEN={vlen}"
     if vector:
         top, manifest, peers = "vec_unit", "vec_issue_admission", _VECTOR_PEERS
@@ -415,3 +433,195 @@ def test_vector_scheduling(tmp_path: Path, vlen: int) -> None:
     m.require_path("i_commit_value", "e_scalar")
     m.require_path("u_engine.crypto_wdata", "u_engine.rf_wdata")
     m.require_path("xr_data", "o_vtox_complete")
+
+
+@pytest.mark.parametrize("vlen", [128, 256, 512])
+def test_dispatch_scheduling(tmp_path: Path, vlen: int) -> None:
+    """Dispatch may use either register file and both rename lookups."""
+    masks = _packet_masks(tmp_path)
+    options = (
+        f"-GVLEN={vlen} -GVECTOR=1 -GSLOT2_VALID_FROM_BUNDLE=1"
+        " -GREGISTERED_PAIR_BLOCK=1 -GREGISTERED_QUEUE_CLASSES=1"
+        " -GQUEUED_RESTART_CHECK=1 -GRAW_INT_RF_VALUES=1"
+    )
+    src = [CPU / "riscv_pkg.sv", CPU / "tomasulo/dispatch/dispatch.sv"]
+    net = _elaborate(tmp_path, "dispatch", options, src)
+    m = _Model(net, masks, [])
+    # Check every output, excluding only the data fields of station packets.
+    packets = {"o_rs_dispatch"}
+    for suffix in ("", "_2"):
+        for kind, count in (("int", 2), ("fp", 3)):
+            for i in range(1, count + 1):
+                m.mark(f"i_{kind}_src{i}{suffix}", packet="lookup", private=True)
+                if kind == "int":
+                    m.mark(f"i_int_rf_rs{i}_data{suffix}", private=True)
+        for station in ("int", "mem", "mul", "fp"):
+            packets.add(f"o_{station}_rs_dispatch{suffix}")
+    for name, port in net["ports"].items():
+        if port["direction"] == "output":
+            m.mark(name, packet="operands" if name in packets else "")
+    m.check()
+    for suffix in ("", "_2"):
+        for station in ("int", "mem", "mul"):
+            m.require_path(
+                f"i_int_rf_rs1_data{suffix}", f"o_{station}_rs_dispatch{suffix}"
+            )
+        m.require_path(
+            f"i_fp_src1{suffix}", f"o_fp_rs_dispatch{suffix}", packet="lookup"
+        )
+
+
+def test_register_file_scheduling(tmp_path: Path) -> None:
+    """Protect write ports, all read rows and same-cycle forwarding controls."""
+    src = [
+        CPU / "riscv_pkg.sv",
+        CPU.parent.parent / "lib/ram/sdp_dist_ram.sv",
+        CPU.parent.parent / "lib/ram/mwp_dist_ram.sv",
+        CPU / "wb_stage/generic_regfile.sv",
+        CPU / "cpu_ooo/register_files/ooo_register_files.sv",
+    ]
+    opts = "-GSEPARATE_BYPASS_ADDR=1 -GEXTRA_READ_PORT=1"
+    net = _elaborate(tmp_path, "ooo_register_files", opts, src)
+    m = _Model(net, {}, [])
+    for kind, count in (("int", 2), ("fp", 3)):
+        prefix = "" if kind == "int" else "fp_"
+        m.mark(f"{kind}_rf_read_data o_extra_{kind}_read_data", private=True)
+        m.mark(f"{kind}_rf_write_enable {kind}_rf_write_addr")
+        # Both slots and the extra read have separate memory copies.
+        # At each copy check each physical bank and its last-writer table.
+        for inst, reads in (
+            (f"{prefix}regfile_inst.", 2 * count),
+            (f"gen_extra_read.extra_{kind}_regfile_inst.", 1),
+        ):
+            m.mark("write_enable i_read_addr i_write_addr", prefix=inst)
+            for index in range(reads):
+                ram = f"{inst}gen_read_port[{index}].gen_multi_write.read_port_ram."
+                m.mark("bank_read_data", prefix=ram, private=True)
+                for row in range(32):
+                    m.mark(f"lvt[{row}]", prefix=ram)
+                for bank in range(2):
+                    m.mark(
+                        "i_write_enable i_write_address i_read_address",
+                        prefix=f"{ram}g_banks[{bank}].u_bank.",
+                    )
+        for slot in range(2):
+            suffix = "_2" if slot else ""
+            m.mark(f"i_port{slot}_{kind}_data", private=True)
+            for j in range(1, count + 1):
+                operand = f"rs{j}{suffix}"
+                m.mark(f"{kind}_rf_wb_bypass_dispatch_{operand}")
+                for port in range(2):
+                    m.mark(f"{kind}_hit_dp_{operand}_p{port}")
+    m.check()
+    for kind in ("int", "fp"):
+        for slot in range(2):
+            m.require_path(f"i_port{slot}_{kind}_data", f"o_extra_{kind}_read_data")
+            m.require_path(
+                f"i_port{slot}_{kind}_data", f"o_{kind}_rf_dispatch_rs1_data"
+            )
+
+
+_CORE_PEERS = """
+if_stage pd_stage id_stage coherent_atomic_guard tomasulo_wrapper
+branch_resolution early_misprediction_recovery misprediction_flush_controller
+tage_history ex_comb_synthesizer ras_flush_checkpoint data_mem_request_router
+imsic_file csr_file walk_request_select l2tlb ptw ma_engine trap_unit
+vec_unit vec_vmt
+""".split()
+
+
+@pytest.mark.parametrize("vlen", [128, 256, 512])
+def test_core_scheduling(tmp_path: Path, vlen: int) -> None:
+    """Compare core controls between decode, commit, register files and issue."""
+    masks = _packet_masks(tmp_path)
+    sources = [
+        Path(f)
+        for f in slang_frontend.expand_filelist(ROOT / "hw/rtl/cpu_top/cpu_top.f")
+    ]
+    args = f"-GVLEN={vlen} -GVECTOR=1" + "".join(
+        f" --blackboxed-module {p}" for p in _CORE_PEERS
+    )
+    net = _elaborate(tmp_path, "cpu_ooo", args, sources)
+    m = _Model(net, masks, _CORE_PEERS)
+    m.mark("rob_commit rob_commit_2 rob_commit_comb rob_commit_comb_2", packet="retire")
+    m.mark("cdb_out cdb_out_2", packet="broadcast")
+    m.mark("rs_issue_int rs_issue_mul rs_issue_mem rs_issue_fp", packet="issue")
+    m.mark("rob_trap_value", private=True)
+    m.mark("vec_alloc vec_alloc_is_vtox vec_alloc_is_varith", prefix="gen_vector_unit.")
+    # Check the actual boundary wiring. Both directions must carry the
+    # full packet or the exact committed scalar word, in order.
+    scheduler = net["cells"]["u_tomasulo"]
+    vector = net["cells"]["gen_vector_unit.u_vec_unit"]
+    m.observe_ports(
+        scheduler,
+        """
+        i_alloc_fire i_alloc_req i_alloc_req_2 i_commit_hold i_widen_commit_ok
+        i_backend_recovery_hold i_station_backend_recovery_hold
+        i_flush_all i_flush_tag i_flush_after_head_commit i_flush_en
+        i_checkpoint_save i_checkpoint_restore i_checkpoint_id
+        i_rs_fu_ready i_mul_rs_fu_ready i_mem_rs_fu_ready i_fp_rs_fu_ready
+        i_station_bypass_valid i_station_bypass_tag
+    """,
+    )
+    m.observe_ports(
+        vector,
+        """
+        i_alloc i_alloc_tag i_alloc_fault i_alloc_is_varith i_alloc_is_vtox
+        i_alloc_is_vcfg i_alloc_is_vmem i_alloc_is_vload i_alloc_is_vfscalar
+        i_alloc_vtype i_alloc_vmt_idx i_alloc_insn i_alloc_2 i_alloc_tag_2
+        i_commit_valid i_commit_tag i_commit_exception i_vcfg_commit_valid
+        i_vl i_vtype i_vstart i_vxrm i_altfmt i_frm
+        i_head_tag i_rob_empty i_head_safe i_flush_all i_flush_spec i_flush_en
+        i_flush_tag i_csr_wb_pending i_sq_committed_empty i_int_take_armed i_grant
+    """,
+    )
+    rob = scheduler["connections"]
+    vec = vector["connections"]
+    result = [
+        bit
+        for bit, field in zip(
+            rob["o_commit"], masks["committed_value"]["bits"], strict=True
+        )
+        if field == "1"
+    ]
+    for i in range(1, 7):
+        m.observe_ports(scheduler, f"i_bypass_tag_{i} i_bypass_valid_{i}")
+    assert len(result) == 64 and len(set(result)) == 64
+    assert vec["i_commit_value"] == result
+    assert vec["o_vtox_complete"] == rob["i_fu_complete_6"]
+    assert vec["o_vtox_complete"] == m.nets["vec_vtox_complete"]["bits"]
+    m.mark("vec_vtox_complete", packet="completion")
+    m.mark("""
+        dispatch_status dispatch_stall rob_alloc_req rob_alloc_req_2
+        port0_int_we port1_int_we port0_fp_we port1_fp_we
+        port0_int_addr port1_int_addr port0_fp_addr port1_fp_addr instruction_retired_count
+        flush_all flush_en flush_tag vec_rf_read_addr
+    """)
+    m.mark("ma_extra_int_read_data ma_extra_fp_read_data", private=True)
+    for slot in range(2):
+        suffix = "_2" if slot else ""
+        for kind, count in (("int", 2), ("fp", 3)):
+            m.mark(f"port{slot}_{kind}_data", private=True)
+            for j in range(1, count + 1):
+                lookup = f"{kind}_src{j}_lookup{suffix}"
+                data = f"{kind}_rf_dispatch_rs{j}_data{suffix}"
+                m.mark(lookup, packet="lookup", private=True)
+                m.mark(data, private=True)
+                m.observe_ports(scheduler, f"i_{kind}_src{j}_addr{suffix}")
+                assert rob[f"o_{kind}_src{j}{suffix}"] == m.nets[lookup]["bits"]
+                assert rob[f"i_{kind}_regfile_data{j}{suffix}"] == m.nets[data]["bits"]
+        for kind in ("int", "mul", "mem", "fp"):
+            wire = f"{kind}_rs_dispatch{suffix}"
+            m.mark(wire, packet="operands")
+            assert rob[f"i_{wire}"] == m.nets[wire]["bits"]
+    m.check()
+    m.require_path("rob_commit", "port0_int_data", packet="committed_value")
+    m.require_path("rob_commit_2", "port1_fp_data", packet="committed_value")
+    for suffix in ("", "_2"):
+        for station in ("int", "mem", "mul"):
+            m.require_path(
+                f"int_rf_dispatch_rs1_data{suffix}", f"{station}_rs_dispatch{suffix}"
+            )
+        m.require_path(
+            f"fp_src1_lookup{suffix}", f"fp_rs_dispatch{suffix}", packet="lookup"
+        )
