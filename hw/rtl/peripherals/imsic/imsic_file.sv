@@ -67,10 +67,10 @@
  * leaves 0x40000000 with APLIC_DELIVERY, else 0, and clears the rest of the
  * file.
  *
- * o_eip, registered, is the interrupt line for mip.MEIP or mip.SEIP, from
- * the registers of a cycle earlier: with eidelivery 1 it is set while some
- * identity is pending, enabled and below a nonzero eithreshold, with
- * 0x40000000 it is i_aplic_eip one cycle later, and with 0 it is clear.
+ * o_eip, registered, follows the prior cycle's decision. With eidelivery
+ * 1 it indicates a pending and enabled identity below eithreshold, or
+ * any pending and enabled identity if eithreshold is zero. With
+ * 0x40000000 it follows the APLIC line. With 0 it stays clear.
  */
 module imsic_file #(
     // Implemented identities 1..NUM_IDS: one less than a multiple of 64, 63 to 2047.
@@ -671,20 +671,23 @@ module imsic_file #(
   // Reachability.
   always_comb begin
     if (f_past_valid && !i_rst) begin
-      cover (o_eip && deliver_q);
+      // The registered line and top reflect the prior decision.
+      c_local_delivery : cover (!f_rst_p && f_deliver_p && (|f_cand_p) && o_eip);
       // Claims of the highest identity, and of one racing an MSI for it.
       cover (i_topei_claim && (int'(top_q) == int'(NUM_IDS)));
       cover (i_topei_claim && (top_q != '0) && i_msi_valid && (i_msi_id == 11'(top_q)));
       // An MSI with a write to the word holding its identity.
       cover (i_msi_valid && (i_msi_id == 11'd1) && wr_eip[0]);
       // A threshold that hides a pending and enabled identity.
-      cover ((eithreshold_q != '0) && (top_q == '0) && (|(eip_q & eie_q)));
+      c_threshold_blocks :
+      cover (!f_rst_p && f_thr_p != '0 && (|(f_eip_p & f_eie_p)) && !(|f_cand_p) && top_q == '0);
 `ifdef IMSIC_VECTOR_ASSERTS
       // Full pipeline through the highest identity: candidate, claim, MSI race,
       // delivery enabled, and external interrupt asserted.
       cover_full_pipeline_top_id :
       cover (!f_rst_p && f_cand_p[NUM_IDS] && f_claimed_p[NUM_IDS] &&
-             f_msi_hit_p[NUM_IDS] && f_deliver_p && o_eip);
+             f_msi_hit_p[NUM_IDS] && f_deliver_p && o_eip &&
+             top_q == IdBits'(NUM_IDS) && eip_q[NUM_IDS]);
 `endif
     end
   end
@@ -693,7 +696,7 @@ module imsic_file #(
     // the file.
     always_comb begin
       if (f_past_valid && !i_rst) begin
-        cover (o_eip && aplic_q);
+        c_aplic_delivery : cover (!f_rst_p && f_aplic_p && f_aplic_eip_p && o_eip);
         cover (wr_eidelivery && aplic_q && deliver_d);
       end
     end

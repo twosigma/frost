@@ -1520,10 +1520,10 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("imsic", "bmc_ids2047"): 2400,
     ("imsic", "prove_ids2047_prio_oh"): 600,
     ("imsic", "prove_ids2047_prio_top"): 1200,
-    ("imsic", "prove_ids2047_ctl"): 900,
+    ("imsic", "prove_ids2047_ctl"): 960,
     ("imsic", "prove_ids2047_bits"): 600,
     ("imsic", "prove_ids2047_cases"): 900,
-    ("imsic", "cover_ids2047"): 900,
+    ("imsic", "cover_ids2047"): 1500,
     ("fp_forward_wake", "bmc"): 5460,
     ("fp_forward_wake", "cover"): 4860,
     ("fp_forward_wake", "delivery_bmc"): 9300,
@@ -12013,7 +12013,7 @@ SBY_TASKS = [
     ),
     (
         "cover_ids2047",
-        "Un-cut depth-6 reachability of 2047-ID IMSIC delivery, claim and priority paths.",
+        "At depth six, claim 2047 as an MSI restores it and delivery reports 2047.",
     ),
     (
         "cover_launch_squash",

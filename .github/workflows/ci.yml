@@ -2523,6 +2523,24 @@ jobs:
               or test_formal[coherence_store_buffer_
               or test_formal[coherence_store_byte_
               or test_formal[coherence_store_home_cover_free_pressure]
+          - shard: Memory management and interrupts
+            memory_index: 28
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[aplic_
+              or test_formal[dmmu_
+              or test_formal[dtlb_
+              or test_formal[immu_
+              or test_formal[imsic_
+              or test_formal[l2tlb_
+              or test_formal[pm_
+              or test_formal[pointer_
+              or test_formal[ptw_
+              or test_formal[stimecmp_
+              or test_formal[tlb_
+              or test_formal[vec_head_mmu_stride_
           - shard: Coherence L1D 11
             memory_index: 10
             workers: 2
@@ -3152,24 +3170,6 @@ jobs:
               or test_formal[coherent_hart_cache_coh_hart_maint_four_free_bmc]
               or test_formal[coherence_home_late_
               or test_formal[vec_crypto_bypass_v512_cover]
-          - shard: Memory management and interrupts
-            memory_index: 28
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[aplic_
-              or test_formal[dmmu_
-              or test_formal[dtlb_
-              or test_formal[immu_
-              or test_formal[imsic_
-              or test_formal[l2tlb_
-              or test_formal[pm_
-              or test_formal[pointer_
-              or test_formal[ptw_
-              or test_formal[stimecmp_
-              or test_formal[tlb_
-              or test_formal[vec_head_mmu_stride_
           - shard: Scheduling and commit 2
             memory_index: 27
             workers: 2
