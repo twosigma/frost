@@ -162,6 +162,7 @@ def test_calculated_threshold_decides_rounded_boundary(
         {"PATH_CLOCK": "nic_clock_from_mmcm"},
         {"STATE": "Optimized"},
         {"UU": "0.500"},
+        {"UU": "1.000"},
         {"UU": "+0.001"},
         {"UU": "-0.001"},
         {"UU": "0." + "0" * 400 + "1"},

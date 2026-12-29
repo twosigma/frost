@@ -495,11 +495,14 @@ def _x3_skew_entry(bus: str, case: str) -> tuple[str, str]:
     if bus.endswith("u_tx_fifo/sync_rptr"):
         if case == "wrong_driver":
             drivers[-1] = f"{parent}/wptr_bin_q_reg[9]"
-        source = cells(drivers)
-        if case == "empty_source":
+        if case == "combined":
+            source = f"[list {source} {cells(drivers[2:])}]"
+        elif case == "empty_source":
             source = "[get_cells [list]]"
         elif case == "unreadable":
             source = "[get_cells [unexpected_selector]]"
+        else:
+            source = cells(drivers)
     elif bus.endswith("u_tx_fifo/sync_wptr"):
         if case == "swapped":
             source = source.replace("sync_wptr", "sync_rptr")
@@ -515,7 +518,25 @@ def _x3_skew_entry(bus: str, case: str) -> tuple[str, str]:
             count = "Endpoints: 9\n"
         elif case == "missing_count":
             count = ""
-        dest = cells(stages[::-1])
+        if case == "combined":
+            dest = f"[list {dest} {cells(stages[3:6])}]"
+        elif case in ("nested", "nested_gap"):
+            tail = stages[5:] if case == "nested" else stages[6:]
+            dest = f"[list {cells(stages[:5])} [list {cells(tail)}]]"
+        elif case == "bare_list":
+            dest = "[list " + " ".join(f"{{{name}}}" for name in stages) + "]"
+        elif case == "bad_member":
+            dest = f"[list {dest} [unexpected_selector]]"
+        elif case == "quoted":
+            dest = f'[get_cells "{" ".join(stages)}"]'
+        elif case == "limit_first":
+            return model, f"set_bus_skew 3 -from {source} -to {dest}\n{count}"
+        elif case in ("wrapped", "wrapped_gap"):
+            names = stages if case == "wrapped" else stages[:-1]
+            dest = cells(names).replace("} {", "}\n  {")
+            return model, f"set_bus_skew -to {dest} \\\n  -from {source} 3.000\n{count}"
+        else:
+            dest = cells(stages[::-1])
     elif bus.endswith("g_events[10].u_count/sync_gray") and case == "partial_event":
         dest = cells(stages[:-1])
     return model, f"set_bus_skew -from {source} -to {dest} 3.000\n{count}"
@@ -537,6 +558,15 @@ def _x3_skew_entry(bus: str, case: str) -> tuple[str, str]:
         ("short_count", "9 of 10 endpoints"),
         ("missing_count", "u_tx_fifo/sync_wptr"),
         ("split", "sync_wptr/stage_q_reg[0][0]"),
+        ("nested_gap", "sync_wptr/stage_q_reg[0][5]"),
+        ("wrapped_gap", "sync_wptr/stage_q_reg[0][9]"),
+        ("bare_list", "unreadable cell list"),
+        ("bad_member", "unreadable cell list"),
+        ("combined", ""),
+        ("nested", ""),
+        ("wrapped", ""),
+        ("quoted", ""),
+        ("limit_first", ""),
         ("partial_first", ""),
         ("replica", ""),
         ("passing", ""),
