@@ -171,12 +171,15 @@ module nic_csr #(
   assign o_phy_ctrl = phy_ctrl_q;
   assign o_rx_fifo_limit = rx_limit_q;
 
+  localparam logic [64:0] PortEnd = 65'd1 << ADDR_WIDTH;
+  localparam logic [64:0] ApertureEnd = 65'(APERTURE_BASE) + 65'(APERTURE_BYTES);
+  localparam logic [64:0] ReachEnd = (ApertureEnd < PortEnd) ? ApertureEnd : PortEnd;
   function automatic logic ring_ok(input logic [ADDR_WIDTH-1:0] base, input logic [4:0] size);
     logic [64:0] end_addr;
     end_addr = 65'(base) + (65'd16 << size);
     ring_ok  = (base[4:0] == 5'b0) && (size >= 5'(nic_pkg::RingSizeLog2Min)) &&
         (size <= 5'(nic_pkg::RingSizeLog2Max)) && (64'(base) >= APERTURE_BASE) &&
-        (end_addr <= (65'(APERTURE_BASE) + 65'(APERTURE_BYTES)));
+        (end_addr <= ReachEnd);
   endfunction
 
   // ---- writes ------------------------------------------------------------------------

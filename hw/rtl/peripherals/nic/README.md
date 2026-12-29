@@ -323,9 +323,11 @@ both ring bases/sizes/tails and restarts both descriptor caches; software
 must fully reprogram the rings before enabling. A RESET returns to legacy
 mode. The old reserved word is **not** an implicit address high half.
 
-A ring has 2^SIZE entries at a 32-byte-aligned BASE in cached DDR. Software
-posts descriptors below TAIL, zeroing the status word: word 2 in the legacy
-layout or word 3 in the extended layout. Hardware consumes them in order from
+A ring has 2^SIZE entries at a 32-byte-aligned BASE in cached DDR. Every ring
+and data buffer must fit entirely inside both the cached DDR window and the
+port address space. Software posts descriptors below TAIL, zeroing the status
+word: word 2 in the legacy layout or word 3 in the extended layout. Hardware
+consumes them in order from
 HEAD (one frame per descriptor on RX; one or more chained descriptors per frame
 on TX, optionally preceded by a segmentation parameter descriptor) and writes
 that status word when it is done. Software polls DONE in the same word; extended word 2 retains the
