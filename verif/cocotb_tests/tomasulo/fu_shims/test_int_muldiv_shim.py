@@ -1313,7 +1313,7 @@ async def test_rv64_mulh_64(dut: Any) -> None:
 
 @cocotb.test()
 async def test_full_width_mul_corner_cross_product(dut: Any) -> None:
-    """Compare full-width products across signs and the 27- and 35-bit tile boundaries.
+    """Compare full-width products across tile boundaries and MULW carry limits.
 
     Issue whenever credits allow and accept each result immediately so
     adjacent products pass through the pipeline together.
@@ -1340,12 +1340,20 @@ async def test_full_width_mul_corner_cross_product(dut: Any) -> None:
         rng.getrandbits(64) | (1 << 63),
         rng.getrandbits(63),
     )
+    # The first two low sums are 127 and 128. Selecting the incremented
+    # upper sum changes the word sign. The last pair makes all three
+    # 15-bit terms 0x7fff and the low sum 254.
     pending = [
+        ("MULW", 0x8001, 0x8001_FFF9),
+        ("MULW", 0x8001, 0x8003_FFF9),
+        ("MULW", 0xDB6E_8001, 0xFFFF_FFF9),
+    ]
+    pending.extend(
         (name, a, b)
         for name in ("MUL", "MULH", "MULHSU", "MULHU")
         for a in corners
         for b in corners
-    ]
+    )
     expected: dict[int, tuple[str, int, int, int]] = {}
     tag = 0
     for _cycle in range(8 * len(pending)):
