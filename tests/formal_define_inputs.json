@@ -1281,7 +1281,6 @@
   "coherent_local_owners:cover": [],
   "coherent_local_owners:prove": [],
   "coherent_local_owners_reach:bmc": ["design 0 read 1: read_slang --no-synthesis-define -DL1D_HOME_PROOF -DOWNER_STABLE_BYTE coherent_local_owners_reach.sv"],
-  "coherent_local_owners_reach:bmc_raw": ["design 0 read 1: read_slang --no-synthesis-define -DL1D_HOME_PROOF coherent_local_owners_reach.sv"],
   "coherent_local_owners_reach:cover": ["design 0 read 1: read_slang --no-synthesis-define -DL1D_HOME_PROOF -DOWNER_STABLE_BYTE coherent_local_owners_reach.sv"],
   "coherent_rs_capacity:coh_rs_capacity16_prove": [],
   "coherent_rs_capacity:coh_rs_capacity4_prove": [],

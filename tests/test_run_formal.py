@@ -1274,6 +1274,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("rs_payload_twin", "bmc"): 3600,
     ("coherence_home", "coh_home_cmo_cover"): 6000,
     ("coherence_home", "coh_home_cmo_fast_cover"): 600,
+    ("coherent_local_owners_reach", "bmc"): 660,
     ("coherent_hart_cache", "coh_hart_maint_prove"): 7200,
     ("coherent_hart_cache", "coh_hart_maint_owned_prove"): 1200,
     ("coherent_hart_cache", "coh_hart_maint_owned_cover"): 1800,
@@ -12713,8 +12714,7 @@ LOCAL_FORMAL_TARGETS.extend(
         ),
         FormalTarget(
             "coherent_local_owners_reach.sby",
-            "Failed SC and waiting DMA probe at the L1D and home, with stable or raw observer index",
-            tasks=("bmc", "cover", "bmc_raw"),
+            "Failed SC and waiting DMA probe at the L1D and home with a stable byte observer",
         ),
         FormalTarget(
             "reorder_buffer_reach.sby",
@@ -15587,6 +15587,22 @@ def test_formal_cli_rejects_empty_selection(monkeypatch: pytest.MonkeyPatch) -> 
     with pytest.raises(SystemExit) as error:
         main()
     assert error.value.code == 2
+
+
+def test_local_owner_observer() -> None:
+    """Every scheduled trace compares the same symbolic byte across clocks."""
+    target = "coherent_local_owners_reach"
+    path = Path(__file__).resolve().parents[1] / FORMAL_DIR / f"{target}.sby"
+    source = sby_config.source(path)
+    assert set(source.tasks) == {"bmc", "cover"}
+    for task in source.tasks:
+        cfg = source.task(task)
+        assert cfg.options["depth"] == "140"
+        script = cfg.sections(path.parent)["[script]"]
+        assert "-DOWNER_STABLE_BYTE" in script[0].split()
+        assert "select -assert-count 24 t:$check r:FLAVOR=assume %i" in script
+        assert not any(line.startswith("chformal -assert") for line in script)
+    assert source.task("bmc").engines == [["btor", "btormc", "--checkall"]]
 
 
 def test_reach_targets_are_local(monkeypatch: pytest.MonkeyPatch) -> None:

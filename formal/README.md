@@ -808,17 +808,18 @@ in verbose output. A timeout alone says nothing about reachability.
 | `mul_adapter_grant_reach` | The arbiter supplies grants in competition. Modular tag distances feed a precomputed adapter beside the internally comparing one. A second ALU adapter uses separate early and late selectors modeled on the wrapper. |
 | `l2tlb_reach` | A fill, hit, matching flush and first retry with no intervening fill, plus two hit responses and a pending walk discard. Both geometries use page + ASID invalidation. The 16-frame cover includes a full ASID-only scan at two sets. Production checks safety through the global retry at step 13 (14 frames). |
 | `ptw_reach` | Each discard can change the watched line. A pending read retains its issue-time bytes. Check a changed pointer at the same PTE address and a late old reply before a change of root, with two, one and zero entries per walk cache. |
-| `coherent_local_owners_reach` | A directed L1D and home run tracks a failed SC by tag, stalls its result until a DMA probe is pending, checks exclusion and the unchanged data, then attempts a successful SC with different data. `bmc_raw` leaves the local-image observer index as imported. `bmc` and `cover` hold that one index constant as intended by its `anyconst` declaration. |
+| `coherent_local_owners_reach` | A directed L1D and home run tracks a failed SC by tag, stalls its result until a DMA probe is pending, checks exclusion and the unchanged data, then attempts a successful SC with different data. Both 140-frame tasks hold the symbolic byte index constant as intended by its `anyconst` declaration. `bmc` checks the disjunction of all assertion failures at each frame. |
 | `axi_mux_reach` | All three geometries allow requests at the old response limit. A saturated counter permits arbitrary further responses until reset. The witnesses exercise exact debt before saturation, counting downstream responses as they enter the response skids. |
 | `axi_coherent_bridge_reach` | A control sequence pairs two reads of one byte with a write, reversed line responses and a stalled R channel. Additional goals ask for different bytes and error codes under the original constant-image assumption. |
 | `pd_history_legacy_reach`, `pd_history_reach` | Observe JAL decode and history write in the disabled PD candidate. Separately track a JAL from either slot through the enabled history unit, early restore, retirement without training and retired restore against an independent single-entry reference. |
 
-In the raw local ownership trace, `read_slang` and the subsequent handling
-of undefined values permit `f_local_byte` to move from byte 0 to byte 2
-between cycles 42 and 43. The saved value is still from byte 0 when
-`p_local_image` fails at step 44. The native witness retains that change.
-A converted waveform can lose it. Keep the raw task for diagnosis and
-compare the stable-index tasks before drawing a conclusion about the data.
+For a frontend diagnostic, make a temporary copy of
+`coherent_local_owners_reach.sby`, omit `-DOWNER_STABLE_BYTE` and change
+the assumption count from 24 to 23. Running its `bmc` task from `formal/`
+lets `read_slang` and undefined-value handling select a different byte
+after sampling. For example, moving `f_local_byte` from 0 to 2 between
+cycles 42 and 43 makes `p_local_image` fail at step 44 on unchanged data.
+Check the native witness because conversion can lose the index change.
 
 ### CI task budgets
 
