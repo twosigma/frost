@@ -1518,6 +1518,20 @@ def test_vec_fp_sum_beat_ram(lanes: int, tmp_path: Path) -> None:
 
 
 @pytest.mark.synthesis
+def test_vec_mul_lane_byte_dsps() -> None:
+    """Keep the DSP mapping request on all eight byte products."""
+    vector = "hw/rtl/cpu_and_mem/cpu/vector"
+    _evaluate_module(
+        "read_verilog",
+        "vec_mul_lane",
+        [f"{vector}/vec_pkg.sv", f"{vector}/vec_mul_lane.sv"],
+        {},
+        [],
+        ["select -assert-count 8 vec_mul_lane/a:use_dsp=yes"],
+    )
+
+
+@pytest.mark.synthesis
 @pytest.mark.parametrize("reader", READERS)
 @pytest.mark.parametrize("vlen", [128, 256, 512])
 def test_vec_engine_byte_enables(vlen: int, reader: str) -> None:
