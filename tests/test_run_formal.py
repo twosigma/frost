@@ -98,7 +98,7 @@ L1D_JOINT_TASKS = tuple(
     for beat in (32, 64)
     for overlap in (0, 1)
     for control in ("", "_p0", "_p1")
-    for kind in ("prove", "bmc", "cover")
+    for kind in ("prove", "cover")
 )
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_drain", "prove"): 1200,
@@ -1079,76 +1079,52 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_twin", "l1d_twin_four"): 1500,
     ("coherence_l1d_twin", "l1d_twin_line32"): 600,
     ("coherence_l1d_filter_overlap", "joint_m3_h32_w0_prove"): 3600,
-    ("coherence_l1d_filter_overlap", "joint_m3_h32_w0_bmc"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m3_h32_w0_cover"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m3_h32_w0_p0_prove"): 3600,
-    ("coherence_l1d_filter_overlap", "joint_m3_h32_w0_p0_bmc"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m3_h32_w0_p0_cover"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m3_h32_w0_p1_prove"): 3600,
-    ("coherence_l1d_filter_overlap", "joint_m3_h32_w0_p1_bmc"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m3_h32_w0_p1_cover"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m3_h32_w1_prove"): 3600,
-    ("coherence_l1d_filter_overlap", "joint_m3_h32_w1_bmc"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m3_h32_w1_cover"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m3_h32_w1_p0_prove"): 3600,
-    ("coherence_l1d_filter_overlap", "joint_m3_h32_w1_p0_bmc"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m3_h32_w1_p0_cover"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m3_h32_w1_p1_prove"): 3600,
-    ("coherence_l1d_filter_overlap", "joint_m3_h32_w1_p1_bmc"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m3_h32_w1_p1_cover"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m3_h64_w0_prove"): 3600,
-    ("coherence_l1d_filter_overlap", "joint_m3_h64_w0_bmc"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m3_h64_w0_cover"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m3_h64_w0_p0_prove"): 3600,
-    ("coherence_l1d_filter_overlap", "joint_m3_h64_w0_p0_bmc"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m3_h64_w0_p0_cover"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m3_h64_w0_p1_prove"): 3600,
-    ("coherence_l1d_filter_overlap", "joint_m3_h64_w0_p1_bmc"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m3_h64_w0_p1_cover"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m3_h64_w1_prove"): 3600,
-    ("coherence_l1d_filter_overlap", "joint_m3_h64_w1_bmc"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m3_h64_w1_cover"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m3_h64_w1_p0_prove"): 3600,
-    ("coherence_l1d_filter_overlap", "joint_m3_h64_w1_p0_bmc"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m3_h64_w1_p0_cover"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m3_h64_w1_p1_prove"): 3600,
-    ("coherence_l1d_filter_overlap", "joint_m3_h64_w1_p1_bmc"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m3_h64_w1_p1_cover"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m8_h32_w0_prove"): 3600,
-    ("coherence_l1d_filter_overlap", "joint_m8_h32_w0_bmc"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m8_h32_w0_cover"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m8_h32_w0_p0_prove"): 3600,
-    ("coherence_l1d_filter_overlap", "joint_m8_h32_w0_p0_bmc"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m8_h32_w0_p0_cover"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m8_h32_w0_p1_prove"): 3600,
-    ("coherence_l1d_filter_overlap", "joint_m8_h32_w0_p1_bmc"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m8_h32_w0_p1_cover"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m8_h32_w1_prove"): 3600,
-    ("coherence_l1d_filter_overlap", "joint_m8_h32_w1_bmc"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m8_h32_w1_cover"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m8_h32_w1_p0_prove"): 3600,
-    ("coherence_l1d_filter_overlap", "joint_m8_h32_w1_p0_bmc"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m8_h32_w1_p0_cover"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m8_h32_w1_p1_prove"): 3600,
-    ("coherence_l1d_filter_overlap", "joint_m8_h32_w1_p1_bmc"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m8_h32_w1_p1_cover"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m8_h64_w0_prove"): 3600,
-    ("coherence_l1d_filter_overlap", "joint_m8_h64_w0_bmc"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m8_h64_w0_cover"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m8_h64_w0_p0_prove"): 3600,
-    ("coherence_l1d_filter_overlap", "joint_m8_h64_w0_p0_bmc"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m8_h64_w0_p0_cover"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m8_h64_w0_p1_prove"): 3600,
-    ("coherence_l1d_filter_overlap", "joint_m8_h64_w0_p1_bmc"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m8_h64_w0_p1_cover"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m8_h64_w1_prove"): 3600,
-    ("coherence_l1d_filter_overlap", "joint_m8_h64_w1_bmc"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m8_h64_w1_cover"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m8_h64_w1_p0_prove"): 3600,
-    ("coherence_l1d_filter_overlap", "joint_m8_h64_w1_p0_bmc"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m8_h64_w1_p0_cover"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m8_h64_w1_p1_prove"): 3600,
-    ("coherence_l1d_filter_overlap", "joint_m8_h64_w1_p1_bmc"): 3600,
     ("coherence_l1d_filter_overlap", "joint_m8_h64_w1_p1_cover"): 3600,
     ("coherence_l1d_page_filter", "page_filter_l1d_bmc"): 3600,
     ("reservation_station_twin", "rs_twin_indexed"): 600,
@@ -8468,7 +8444,7 @@ SBY_TASKS = [
         for beat in (32, 64)
         for overlap in (0, 1)
         for control in ("", "_p0", "_p1")
-        for kind in ("prove", "bmc", "cover")
+        for kind in ("prove", "cover")
     ),
     (
         "page_filter_prove",
@@ -22862,13 +22838,31 @@ def test_coherence_l1d_filter_overlap_contract() -> None:
     )
     configs = sby_config.resolved(path)
     assert set(configs) == set(L1D_JOINT_TASKS)
+    # Each production model has an unbounded safety proof and a reset
+    # witness search. Neither half may silently change the traffic model.
+    assert len(configs) == 48
     for name, task in configs.items():
         config = task.sections(path.parent)
         mode = name.rsplit("_", 1)[1]
         options = dict(line.split(None, 1) for line in config["[options]"])
         assert options["mode"] == mode
-        assert options["depth"] == {"prove": "2", "bmc": "1152", "cover": "16384"}[mode]
+        assert options["depth"] == {"prove": "2", "cover": "16384"}[mode]
         script = config["[script]"]
+        if mode == "prove":
+            model = name.removesuffix("_prove")
+            cover = configs[f"{model}_cover"]
+            assert task.files == cover.files
+            read = script[0]
+            assert read == cover.sections(path.parent)["[script]"][0]
+            match = re.fullmatch(r"joint_m([38])_h(32|64)_w([01])(?:_p([01]))?", model)
+            assert match is not None
+            misses, beat, write_overlap, control = match.groups("2")
+            flags = read.split()
+            assert f"-GMISSES={misses}" in flags
+            assert f"-GHOME_LINE_BYTES={beat}" in flags
+            assert f"-GWRITE_OVERLAP={write_overlap}" in flags
+            assert ("-DJOINT_OVERLAP" in flags) == (write_overlap == "1")
+            assert f"-GPROBE_FILTER={control}" in flags
         assert "select -assert-min 1 t:$check r:FLAVOR=assume %i" in script
         assumptions = 38 if "_m3_" in name else 43
         assert (
@@ -22880,6 +22874,7 @@ def test_coherence_l1d_filter_overlap_contract() -> None:
             "opt -fast -keepdc",
         ):
             assert (command in script) == (mode == "prove")
+        assert ("opt -keepdc" in script) == (name == "joint_m8_h64_w0_p1_prove")
         checks = "t:$check r:FLAVOR=assert %i"
         assert f"select -assert-count 8 {checks} c:*p_joint_contiguous %i" in script
         assert f"select -assert-count 8 {checks} c:*p_joint_feed_sealed %i" in script
