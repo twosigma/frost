@@ -9278,7 +9278,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "nic_mac_gmii": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_mac_gmii",
         hdl_toplevel_module="nic_mac_1g",
-        description="GMII framing, rate enables, signal loss, CRC errors and receive backpressure",
+        description="GMII framing, rate enables, TX and RX signal loss, CRC and backpressure",
     ),
     "nic_rx_fifo_limit": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_rx_fifo_limit",
@@ -9356,7 +9356,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         description=(
             "GMII link status, 802.3x pause wire timing, TX replay and restart, "
-            "station and threshold updates, refresh and release"
+            "station updates, threshold clamping, refresh and release"
         ),
     ),
     "nic_pause_10g": CocotbRunConfig(
@@ -9370,7 +9370,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         description=(
             "10GBASE-R link status, 802.3x pause wire timing, TX replay and restart, "
-            "station and threshold updates, refresh and release"
+            "station updates, threshold clamping, refresh and release"
         ),
     ),
     "nic_engine": CocotbRunConfig(

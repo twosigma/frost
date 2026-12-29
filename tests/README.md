@@ -3846,7 +3846,9 @@ without the core clock. It interrupts mailbox recovery at each command.
 `nic_top_unrelated_clocks` checks carrier and interrupt changes with both
 MAC clocks parked and the pins still high. Standalone `integration` and
 `integration_sram_macros` check Remote Fault on the reconciled and decoded
-wire streams after a silent stop during a long frame.
+wire streams after a silent stop during a long frame. They inject a fault
+just after frame start, hold stalled input beats through recovery and check
+both directions after a remote fault followed by a local fault.
 The two MAC-level PAUSE benches measure the gap after a busy transmitter, the last start
 after PAUSE reception and the spacing of refresh FCS ends under load. They use
 enabled GMII bytes at all three speeds and enabled XGMII words with lane offsets.
@@ -3866,7 +3868,10 @@ Both MAC PAUSE benches require RX lock and TX link status. After part of a
 jumbo frame is accepted they check TX ready drops on clock loss and both
 domains recover before sending a fresh frame.
 `nic_mac_gmii` checks signal loss mid-frame, including RX recovery with and
-without a successor.
+without a successor. Signal loss during transmission must allow the
+active frame to finish and prevent the next start until recovery.
+The two PAUSE benches also check threshold clamping and rejection of
+short or corrupt control frames.
 `nic_top` and `nic_top_unrelated_clocks` check the zeroed 10G diagnostic slots and
 descriptor-starved MAC overflow. The unrelated-clock bench also checks LINK and
 its interrupt across resets with the MAC clocks stopped and with only clock-OK low.
@@ -9115,7 +9120,7 @@ shard checks require each unit bench to appear once.
 | Unit Tests D | 4 | 69 | 2,889 | Includes `cpu_top_operand_timing`, `cpu_top_vec_ff_irq` and `cpu_top_writethrough` |
 | Unit Tests E | 4 | 48 | 3,692 | Includes `dmmu_pa56`, tile and matrix tests at all three widths |
 | Unit Tests F | 4 | 121 | 6,660 | Both dispatch operand modes and conservative budgets for `coherent_zero_c0*` |
-| Unit Tests G | 4 | 93 | 2,419 | Scalar benches including `platform_dma_reset_async` and `memory_cdc_late_alias_core_reset` sharing a build |
+| Unit Tests G | 4 | 93 | 2,422 | Scalar benches including `platform_dma_reset_async` and `memory_cdc_late_alias_core_reset` sharing a build |
 | Unit Tests H | 4 | 132 | 3,595 | Four VLEN 512 FP checks plus `rs_age_branch_b2b`, `cpu_top_vector_store_routes`, `l0_cached_store_vector`, `vec_bf16_mac`, `vec_bf16_widths` |
 | Unit Tests I | 4 | 48 | 2,925 | Includes `x3_wave1_combo`, `cpu_top_debug_vector`, `l0_cached_store_aliases` |
 | Unit Tests J | 2 | 2 | 4,491 | Vector-only (`vec_dot_fp_pair`, `vec_dot_fp_all`); local coverage budgets |
