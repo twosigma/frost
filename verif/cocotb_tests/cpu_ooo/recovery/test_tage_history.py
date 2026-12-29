@@ -1243,6 +1243,90 @@ async def test_indirect_training_uses_its_saved_slot_and_target(dut: Any) -> Non
 
 
 @cocotb.test()
+async def test_indirect_target_drains_across_jal_recovery(dut: Any) -> None:
+    """Train a deferred JALR in a different Sv39 region across a retiring JAL miss."""
+    await _setup_test(dut)
+    last = (1 << ROB_TAG_WIDTH) - 1
+    marker = 0xA62C1
+    target = 0x40_8000_024A
+    # Separate dispatches can retire together. The second pair puts the
+    # indirect jump behind a deferred conditional in the two-entry hold.
+    for tag in (last - 3, last - 2, last - 1, last, 0):
+        indirect = tag == last
+        direct = tag == 0
+        dut.i_itt_slot_lookup.value = marker if indirect else 0
+        index = await _accept_branch(
+            dut,
+            lookup={**LOOKUP_B, "index1": tag},
+            bank=int(indirect),
+            jalr=indirect,
+            jal=direct,
+            cf=True,
+            pred_taken=tag == last - 3,
+        )
+        dut.i_pd_q_itt_eligible.value = int(indirect)
+        await _allocate(
+            dut, tag, index, cond=not (indirect or direct), jalr=indirect, jal=direct
+        )
+
+    def branch(tag: int, taken: int = 0) -> dict[str, int]:
+        return dict(
+            valid=1,
+            tag=tag,
+            cf=1,
+            cond_branch=1,
+            taken=taken,
+            taken_cf=taken,
+            target_bits=1,
+        )
+
+    jump = dict(
+        valid=1,
+        tag=last,
+        cf=1,
+        jalr=1,
+        taken=1,
+        taken_cf=1,
+        target=target >> 1,
+        target_bits=2,
+    )
+    for tag, partner in ((last - 3, branch(last - 2)), (last - 1, jump)):
+        await _commit(dut, [branch(tag, int(tag == last - 3)), partner])
+        train = _train(dut)
+        assert train["valid"] and train["lookup"]["index1"] == tag
+        assert not dut.o_itt_train_valid.value
+
+    # The JAL owns a history entry but no training slot. Its commit
+    # rewinds speculative allocation and lets the oldest saved lookup drain.
+    miss = dict(
+        valid=1, tag=0, cf=1, jal=1, taken=1, taken_cf=1, mispredicted=1, target_bits=3
+    )
+    dut.i_flush_full.value = 1
+    await _commit(dut, [miss, None])
+    dut.i_flush_full.value = 0
+    dut.i_hist_restore_arm.value = 1 << ARM_RECOVERY
+    await _settle()
+    assert _lookup_hist(dut) == 0b01_10_11
+    assert int(dut.o_lookup_dir_hist.value) == 0b10001
+    assert int(dut.o_lookup_dir_fold.value) == _fold_dir_tables(0b10001)
+    if DUAL_HOLD:
+        train = _train(dut)
+        assert train["valid"] and train["lookup"]["index1"] == last - 2
+        assert train["alt_taken"] and not train["taken"]
+        assert not dut.o_itt_train_valid.value
+        await _step(dut)
+        dut.i_hist_restore_arm.value = 0
+    assert dut.o_itt_train_valid.value and not dut.o_train_valid.value
+    assert int(dut.o_itt_train_lookup.value) == marker
+    assert int(dut.o_itt_train_bank.value) == 1
+    assert int(dut.o_itt_train_target.value) == target >> 1
+    assert not dut.o_itt_train_mispredicted.value
+    await _step(dut)
+    dut.i_hist_restore_arm.value = 0
+    assert not dut.o_itt_train_valid.value and not dut.o_train_valid.value
+
+
+@cocotb.test()
 async def test_jal_entry_frees_on_commit_without_training(dut: Any) -> None:
     """A JAL takes a history-only FTQ entry that frees at commit without training."""
     await _setup_test(dut)
