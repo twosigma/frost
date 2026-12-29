@@ -24,6 +24,7 @@ Usage: ``./scripts/frost.py cocotb directed_traps``.
 """
 
 from dataclasses import dataclass
+from random import Random
 from types import SimpleNamespace
 from typing import Any
 
@@ -2426,3 +2427,93 @@ async def test_single_cycle_csr_irq_refresh(dut: Any) -> None:
         assert (
             not core.csr_irq_update_q.value and not core.csr_irq_dispatch_hold_q.value
         )
+
+
+@cocotb.test(timeout_time=1, timeout_unit="ms")
+async def test_irq_aliases_before_mret(dut: Any) -> None:
+    """Compare CSR aliases and TOPI with the interrupt taken on return to U."""
+    from encoders.instruction_encode import CSRAddress
+    from encoders.op_tables import CSRS
+
+    bench = WfiBench(dut)
+    trap = bench.core.trap_unit_inst
+    csr = bench.core.csr_file_inst
+    rng = Random(0x12_29_1A)
+    software = 0x2222  # SEIP, SSIP, STIP (STCE=0), LCOFIP
+
+    async def change(op: str, rd: int, address: int, bits: int) -> None:
+        # Assemble sparse 14-bit masks without sign-extending the low byte.
+        await bench.feed(bench.addi(6, 0, bits >> 8))
+        await bench.feed(bench.slli(6, 6, 8))
+        await bench.feed(bench.addi(6, 6, bits & 255))
+        await bench.feed(CSRS[op](rd, address, 6))
+
+    def topi(active: int) -> int:
+        # AIA default major interrupt priorities, no programmable priorities.
+        for code in (11, 3, 7, 9, 1, 5, 13):
+            if active & 1 << code:
+                return (code << 16) | 1
+        return 0
+
+    for trial in range(96):
+        await bench.reset()
+        # Keep MIE clear through setup. Alternate mixed destinations with
+        # exclusively delegated sources so M cannot hide every S outcome.
+        delegated = software if trial & 1 else rng.getrandbits(14) & software
+        lines = 0 if trial & 1 else rng.randrange(8)
+        dut.i_interrupts_reg.value = lines
+        pending = rng.getrandbits(14) & software
+        enabled = rng.getrandbits(14) & 0x2AAA
+        status = rng.choice((0, 2, 128, 130))  # SIE and MPIE, MPP=U
+        vectored = rng.randrange(2)
+        await bench.write_csr(CSRAddress.MTVEC, 1, 0x400 | vectored)
+        await bench.write_csr(CSR_STVEC, 2, 0x600 | vectored)
+        await bench.write_csr(CSRAddress.MEPC, 3, WFI_AT)
+        await bench.write_csr(CSRAddress.MSTATUS, 4, status)
+        await change("csrrw", 0, CSR_MIDELEG, delegated)
+        await change("csrrw", 0, CSRAddress.MIE, enabled)
+        await change("csrrw", 0, CSRAddress.MIP, pending)
+        # SIE exposes only delegated enables. SIP can change only delegated
+        # SSIP and LCOFIP. Both RMW instructions return their previous views.
+        old_sie, old_sip = enabled & delegated, pending & delegated
+        add, clear = rng.getrandbits(14), rng.getrandbits(14)
+        await change("csrrs", 10, 0x104, add)
+        await change("csrrc", 11, 0x144, clear)
+        enabled |= add & delegated
+        pending &= ~(clear & delegated & 0x2002)
+        for bit, code in enumerate((3, 7, 11)):
+            if lines & 1 << bit:
+                pending |= 1 << code
+        if not pending & enabled:
+            await bench.feed(CSRS["csrrsi"](0, CSRAddress.MIP, 2))
+            await bench.feed(CSRS["csrrsi"](0, CSRAddress.MIE, 2))
+            pending |= 2
+            enabled |= 2
+        machine = topi(pending & enabled & ~delegated)
+        supervisor = topi(pending & enabled & delegated)
+        for rd, address in enumerate((0x304, 0x344, 0xFB0, 0xDB0), 12):
+            await bench.feed(bench.csrrs(rd, address, 0))
+        await bench.feed(bench.mret)
+        bench.dut_if.instruction = bench.nop
+        tag = f"{trial=} {pending=:#x} {enabled=:#x} {delegated=:#x} {status=:#x}"
+        code = (machine or supervisor) >> 16
+        base = 0x400 if machine else 0x600
+        targets: list[int] = []
+        for _ in range(128):
+            await FallingEdge(bench.clk)
+            if trap.o_trap_taken.value:
+                targets.append(int(trap.o_trap_target.value))
+            if bench.entries:
+                break
+        assert targets == [base + 4 * code * vectored], (tag, targets)
+        assert bench.entries and bench.takes[0][1] == (not machine), tag
+        mepc, mcause, sepc, scause = bench.entries[0]
+        taken = (mepc, mcause) if machine else (sepc, scause)
+        assert taken == (WFI_AT, (1 << 63) | code), (tag, taken)
+        # MRET restores MIE from MPIE. M entry saves it again, whereas
+        # S entry saves SIE and leaves the restored M status alone.
+        saved = status if machine else 128 | ((status & 128) >> 4) | ((status & 2) << 4)
+        assert int(csr.mstatus.value) & 0x19AA == saved, (tag, saved)
+        expected = [old_sie, old_sip, enabled, pending, machine, supervisor]
+        observed = [bench.dut_if.read_register(rd) for rd in range(10, 16)]
+        assert observed == expected, (tag, observed, expected)

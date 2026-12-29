@@ -15,6 +15,7 @@
 """Trap arbitration, delegation, counter overflow and committed-store drain checks."""
 
 from itertools import combinations, product
+from random import Random
 from typing import Any
 
 import cocotb
@@ -1323,6 +1324,10 @@ async def test_synchronous_delegation_by_cause(dut: Any) -> None:
                     await RisingEdge(dut.i_clk)
 
 
+def _packed(mask: int, causes: tuple[int, ...]) -> int:
+    return sum(((mask >> code) & 1) << i for i, code in enumerate(causes))
+
+
 @cocotb.test()
 async def test_interrupt_priority_by_destination(dut: Any) -> None:
     """Check all pairs with each possible delegation of the live sources.
@@ -1331,10 +1336,6 @@ async def test_interrupt_priority_by_destination(dut: Any) -> None:
     Any M target wins over every S target. Within a destination the
     privileged architecture orders MEI, MSI, MTI, SEI, SSI, STI and LCOFI.
     """
-
-    def packed(mask: int, causes: tuple[int, ...]) -> int:
-        return sum(((mask >> code) & 1) << i for i, code in enumerate(causes))
-
     Clock(dut.i_clk, 10, unit="ns").start()
     priority = (11, 3, 7, 9, 1, 5, 13)
     supervisor_lines = (1, 5, 9)
@@ -1354,10 +1355,10 @@ async def test_interrupt_priority_by_destination(dut: Any) -> None:
             bits = (1 << high) | (1 << low)
             delegated = (int(high_s) << high) | (int(low_s) << low)
             dut.i_mie.value = bits
-            dut.i_interrupts.value = packed(bits, (3, 7, 11))
-            dut.i_s_pending.value = packed(bits, supervisor_lines)
+            dut.i_interrupts.value = _packed(bits, (3, 7, 11))
+            dut.i_s_pending.value = _packed(bits, supervisor_lines)
             dut.i_lcof_pending.value = bits >> 13
-            dut.i_mideleg_s.value = packed(delegated, supervisor_lines)
+            dut.i_mideleg_s.value = _packed(delegated, supervisor_lines)
             dut.i_mideleg_lcof.value = delegated >> 13
             for _ in range(4):
                 await FallingEdge(dut.i_clk)
@@ -1378,4 +1379,143 @@ async def test_interrupt_priority_by_destination(dut: Any) -> None:
             target = (base + 4 * cause) & ((1 << 64) - 1)
             assert int(dut.o_trap_entry_target.value) == target, case
             assert int(dut.o_trap_target.value) == target, case
+            await RisingEdge(dut.i_clk)
+
+
+def _pending_interrupt(
+    priv: int, status: int, pending: int, enabled: int, delegated: int
+) -> int | None:
+    """Privileged ISA, mip/mie. Apply destination priority before source priority."""
+    live = pending & enabled
+    for level in (PRIV_M, PRIV_S):
+        if priv > level or (priv == level and not (status & (1 << level))):
+            continue
+        eligible = live & (~delegated if level == PRIV_M else delegated)
+        for cause in (11, 3, 7, 9, 1, 5, 13):
+            if eligible & (1 << cause):
+                return cause
+    return None
+
+
+@cocotb.test()
+async def test_data_fault_at_interrupt_boundary(dut: Any) -> None:
+    """Arbitrate sampled interrupts against a held data fault, then return.
+
+    Keep the inputs stable until any eligible interrupt has armed. The
+    core takes such an interrupt before the head instruction. Otherwise
+    the exception must retain its own pointer mask and translation mode
+    while older stores drain.
+    """
+    Clock(dut.i_clk, 10, unit="ns").start()
+    rng = Random(0xA11CE)
+    mask = (1 << 64) - 1
+    modes = (PRIV_U, PRIV_S, PRIV_M)
+    faults = (4, 5, 6, 7, 13, 15)
+    for priv, mie, sie, fault, pmlen in product(
+        modes, (0, 1), (0, 1), faults, (0, 7, 16)
+    ):
+        # M-mode data accesses use MPRV with MPP=U. Ssnpm applies to
+        # effective U-mode accesses only.
+        if priv == PRIV_S and pmlen:
+            continue
+        status = (mie << 3) | (sie << 1) | (int(priv == PRIV_M) << 17)
+        for trial in range(4):
+            pending = rng.getrandbits(14) & 0x2AAA
+            enabled = rng.getrandbits(14) & 0x2AAA
+            ideleg = rng.getrandbits(14) & 0x2222
+            edeleg = rng.getrandbits(16) & 0xB3FF
+            irq = _pending_interrupt(priv, status, pending, enabled, ideleg)
+            virtual = fault in (13, 15) or bool(trial & 1)
+            address = rng.getrandbits(64) & ~7
+            if fault in (4, 6):
+                address |= 1
+            # Pointer Masking, hardware CSR writes. Interpret the low
+            # XLEN-PMLEN bits as signed only with address translation.
+            width = 64 - pmlen
+            value = address % (1 << width)
+            if virtual and value >= 1 << (width - 1):
+                value = (value - (1 << width)) & mask
+            case = (
+                f"{priv=} {status=:#x} {fault=} {pmlen=} {virtual=} {address=:#x} "
+                f"{pending=:#x} {enabled=:#x} {ideleg=:#x} {edeleg=:#x} {irq=}"
+            )
+            await _reset(dut)
+            dut.i_priv.value = priv
+            dut.i_mstatus.value = status
+            dut.i_mstatus_mie_direct.value = mie
+            dut.i_sstatus_sie_direct.value = sie
+            dut.i_mie.value = enabled
+            dut.i_medeleg.value = edeleg
+            dut.i_mideleg_s.value = _packed(ideleg, (1, 5, 9))
+            dut.i_mideleg_lcof.value = ideleg >> 13
+            dut.i_interrupts.value = _packed(pending, (3, 7, 11))
+            dut.i_s_pending.value = _packed(pending, (1, 5, 9))
+            dut.i_lcof_pending.value = pending >> 13
+            dut.i_mtvec.value = 0x1FFD
+            dut.i_stvec.value = 0x5FFD
+            dut.i_sq_committed_empty.value = 0
+            dut.i_exception_valid.value = 1
+            dut.i_exception_cause.value = fault
+            dut.i_exception_tval.value = address
+            dut.i_exception_tval_pm_mode.value = {0: 0, 7: 2, 16: 3}[pmlen]
+            dut.i_exception_tval_virt.value = int(virtual)
+            await RisingEdge(dut.i_clk)
+            dut.i_exception_valid.value = 0
+            dut.i_exception_tval.value = address ^ mask
+            dut.i_exception_tval_pm_mode.value = 0
+            dut.i_exception_tval_virt.value = int(not virtual)
+            for _ in range(rng.randint(3, 6)):
+                await FallingEdge(dut.i_clk)
+                _check_retry_hold(dut)
+                if irq is None:
+                    assert not dut.o_int_take_armed.value, case
+            if irq is not None:
+                for _ in range(8):
+                    if dut.o_int_take_armed.value:
+                        break
+                    await FallingEdge(dut.i_clk)
+                    _check_retry_hold(dut)
+                else:
+                    raise AssertionError(f"interrupt failed to arm, {case}")
+
+            dut.i_sq_committed_empty.value = 1
+            await Timer(1, unit="ns")
+            assert dut.o_trap_taken.value and dut.o_trap_or_xret_taken.value, case
+            if irq is None:
+                supervisor = priv < PRIV_M and bool(edeleg & (1 << fault))
+                cause, pc, offset = fault, 0x3000, 0
+            else:
+                supervisor = bool(ideleg & (1 << irq))
+                cause, pc, offset = (1 << 63) | irq, 0x4000, 4 * irq
+                value = 0
+            assert bool(dut.o_trap_save_s.value) == supervisor, case
+            assert bool(dut.o_trap_save_m.value) != supervisor, case
+            assert int(dut.o_trap_cause.value) == cause, case
+            assert int(dut.o_trap_pc.value) == pc, case
+            assert int(dut.o_trap_value.value) == value, case
+            target = (0x5FFC if supervisor else 0x1FFC) + offset
+            assert int(dut.o_trap_target.value) == target, case
+            assert int(dut.o_trap_entry_target.value) == target, case
+            await RisingEdge(dut.i_clk)
+
+            # The discarded head can signal its fault through the flush.
+            # Clear all interrupt sources and return to the saved PC.
+            _drive_defaults(dut)
+            dut.i_priv.value = PRIV_S if supervisor else PRIV_M
+            dut.i_exception_valid.value = 1
+            dut.i_exception_cause.value = fault
+            await FallingEdge(dut.i_clk)
+            assert not dut.o_trap_or_xret_taken.value, case
+            await RisingEdge(dut.i_clk)
+            dut.i_exception_valid.value = 0
+            if supervisor:
+                dut.i_sepc.value = pc
+                dut.i_sret_start.value = 1
+            else:
+                dut.i_mepc.value = pc
+                dut.i_mret_start.value = 1
+            await FallingEdge(dut.i_clk)
+            assert not dut.o_trap_taken.value, case
+            assert _xret_taken(dut) == [int(not supervisor), int(supervisor), 0], case
+            assert int(dut.o_trap_target.value) == pc, case
             await RisingEdge(dut.i_clk)

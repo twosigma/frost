@@ -140,7 +140,9 @@ of MTIP relative to an armed STI and a head ECALL. When MTIP first rises
 on the STI take edge, the test keeps STIP asserted with SIE clear. It
 checks the two commit holds and MTI entry at the S handler PC four
 cycles after STI. The vectored-entry test checks both targets for every
-cause, including a carry out of the low four word-address bits.
+cause, including a carry out of the low four word-address bits. A data-fault
+boundary test arbitrates sampled interrupts against held exceptions across
+store drain, checking pointer-masking sign/zero extension and trap return.
 
 The `mops` bench executes every Zimop and Zcmop variant in M, S and U modes,
 checks dependent consumers and unchanged register, CSR and memory state, and
@@ -1236,6 +1238,13 @@ M and S mode. It checks when the registered comparison raises STIP, then
 checks the saved cause, return PC and vectored target. STIP wins with STIE
 set and LCOFI wins with STIE clear. A `stimecmp` read, an STCE change and
 an `mscratch` write each keep the single-cycle interrupt refresh.
+
+`test_irq_aliases_before_mret` uses 96 seeded instruction sequences in
+`directed_traps`. While M interrupts are globally masked, the hart sets
+pending and enable bits, edits their S aliases and reads both TOPI CSRs.
+An independent model checks the readbacks, the first interrupt taken on
+return to U, the saved PC, status and cause, and the direct or vectored
+target. The test holds interrupt levels stable across MRET.
 
 It also checks that a one-cycle MTIP wakes a WFI while a younger taken BEQ
 recovers. That case zeroes the BEQ's bimodal counter and the TAGE tables
