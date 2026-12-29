@@ -23,7 +23,7 @@ cache/test_l2_stream_prefetcher.py 1
 cache/test_line_port_arbiter.py 1
 cache/test_line_port_axi_bridge.py 1
 clock_start.py 1
-control/test_trap_unit.py 32
+control/test_trap_unit.py 33
 cpu_ooo/commit/test_commit_actions.py 1
 cpu_ooo/frontend/test_frontend_validity_tracker.py 1
 cpu_ooo/memory/test_cached_tier_adapter.py 1
@@ -110,7 +110,7 @@ test_async_boundary.py 9
 test_compressed.py 1
 test_ddr_reset_distribution.py 3
 test_directed_atomics.py 1
-test_directed_traps.py 7
+test_directed_traps.py 8
 test_dmmu.py 1
 test_frost_ddr_reset.py 1
 test_frost_reset_release.py 2
