@@ -658,8 +658,11 @@ static int frost_memerr_probe(struct platform_device *pdev)
 			       dev_name(dev), me);
 	if (err)
 		return dev_err_probe(dev, err, "requesting IRQ %d\n", irq);
-	/* Stop all users of the mapping before devres releases the IRQ and MMIO. */
-	err = devm_add_action_or_reset(dev, frost_memerr_stop, me);
+	/*
+	 * Stop before devres releases the IRQ and MMIO. On failure the IRQ
+	 * is still disabled and no work has been queued, so skip stop.
+	 */
+	err = devm_add_action(dev, frost_memerr_stop, me);
 	if (err)
 		return err;
 	/* Report what arrived between the unit's reset and now. */

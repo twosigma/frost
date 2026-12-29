@@ -378,6 +378,26 @@ def test_ce_readback_across_overwrite(
     ]
 
 
+@pytest.mark.parametrize("entry", ["irq", "probe"])
+def test_ce_after_drain(replay: Callable[..., list[str]], entry: str) -> None:
+    """A later CE must not requeue the saved address after its IRQ drained it."""
+    lines = replay(entry, "ce", CE_A, ("on-clear", CE_B), ("after-drain", CE_C))
+    assert lines == [
+        "clear 17",
+        "warn 2 corrected memory errors (2 so far)",
+        *_ce_report(CE_A),
+        "pending 17",
+        "clear 17",
+        *_ce_report(CE_B),
+        "pending 0",
+        "clear 17",
+        "warn 1 corrected memory errors (3 so far)",
+        *_ce_report(CE_C),
+        "pending 0",
+        "pending 0",
+    ]
+
+
 @pytest.mark.parametrize(
     "event", ["mixed", "muted", "ce-limit", "address-only", "full"]
 )
@@ -435,6 +455,11 @@ def test_continuous_captures_leave_an_interrupt_pending(
     assert [line for line in lines if line.startswith("queue")] == [
         f"queue {0x180000040 + 64 * i:#x}" for i in range(4)
     ]
+
+
+def test_probe_action_failure(replay: Callable[..., list[str]]) -> None:
+    """A failed cleanup registration leaves the IRQ disabled and the CE pending."""
+    assert replay("probe", "action-failure") == ["pending 17"]
 
 
 def test_remove_excludes_late_irq(replay: Callable[..., list[str]]) -> None:

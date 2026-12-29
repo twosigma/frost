@@ -227,7 +227,9 @@ initramfs.
   `tests/test_frost_memerr_driver.py` checks that they match, compares the
   register map with the unit and `sw/lib/include/memory_error.h`, and replays
   captures and counter saturation against the driver's probe and IRQ paths.
-  The fixture also models a pending interrupt during removal.
+  The fixture also covers failure to register probe cleanup, a corrected
+  error after the previous interrupt cleared all pending bits, and a
+  pending interrupt during removal.
 - Follow the kernel's coding style: run the kernel's
   `scripts/checkpatch.pl --no-tree -f` on changed files. The repository's C
   formatter and license-header hooks skip this directory.
