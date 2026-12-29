@@ -110,8 +110,9 @@ export POST_GLOBAL_PLACE_TCL = $(DESIGN_DIR)/place_synchronizers.tcl
 # Repair after global routing, over its wires: buffer and resize for slew and
 # capacitance, then fix setup and hold timing. Without these repairs, the
 # routed design had over 4,000 slew and capacitance violations and failed hold.
-# With 4 threads they add over two hours to global routing and raise its peak
-# memory from 15.6 to 21.1 GB.
+# These calls can dominate global routing. See "The whole flow" in README.md
+# for measured times and "Testing routing without incremental repair" for a
+# separate routing experiment.
 export SKIP_INCREMENTAL_REPAIR = 0
 # Hold repair, here and at clock tree synthesis, keeps this margin in ns at
 # each endpoint, so that extracted parasitics do not turn it into a violation.
