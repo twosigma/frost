@@ -6698,8 +6698,21 @@ These are qualification targets. Collect passing time and peak-memory records be
 Core and vector serial 3 runs `bf16_walk_v256` and both `vec_pair_bf16`
 covers. Vector and floating-point 5 runs `bf16_owners_v256`. Both the
 walk and owner checks have `rolling` and `stress` profiles with a bounded
-check, an induction and a real-lane cover. The whole-CPU port checks
-stay local.
+check, an induction and a real-lane cover. The CPU port checks stay local.
+
+At VLEN 256, `bf16_ports_bmc` checks all 30 allocation, retirement and
+port assertions for 6 frames from initial reset with the cache response
+rules in force. This tests startup. It does not establish that a BF16
+operation reaches retirement. `bf16_ports_prove` uses PDR to prove three
+of these properties at all depths. At most one client reads the shared
+port, each read has its grant, and the registered queue push matches
+the preceding arithmetic commit. The proof keeps the port arbiter, the
+reset flag, the push register and the two sampling registers. Other flops
+can change arbitrarily and the two cache response assumptions are removed.
+The other 27 assertions have only the bounded check in this configuration.
+`bf16_ports_cover` searches for retirement and trap witnesses through
+192 frames.
+
 CI runs three fast BF16 tasks in Vector and floating-point 4,
 `bf16_mac_pipe` (`prove`, `cover`) and `bf16_mac_arith` (`sum_bmc`).
 The specialized lane induction checks the nine-clock BF16 service
@@ -6712,7 +6725,8 @@ Run them with `./scripts/frost.py formal --target bf16_decode_equiv` and
 `./scripts/frost.py formal --target bf16_off_equiv`. Each task list gives
 the profiles, engines and depths. SBY has
 2,400 seconds per BF16 task by default. The stress cover of
-`bf16_walk_v256` allows 2,640 seconds in SBY. The runner allows
+`bf16_walk_v256` allows 2,640 seconds in SBY. The local CPU port BMC
+and proof allow 1,080 and 600 seconds respectively. The runner allows
 30 more seconds for
 engine shutdown and the final status and timing summary (`bf16_lane_timing`
 uses 600 seconds for both limits, and `vec_pair_bf16` uses 7,200 seconds for

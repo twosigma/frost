@@ -117,6 +117,7 @@ module bf16_retire (
         assert (cpu_ooo.csr_vec_vstart == 0);
       end
       if (sampled)
+        p_port_push :
         assert (cpu_ooo.gen_vector_unit.u_vec_unit.push == $past(
             cpu_ooo.gen_vector_unit.u_vec_unit.varith_commit_only
         ));
@@ -152,7 +153,9 @@ module bf16_ports (
   end
   always_ff @(posedge clk)
     if (!rst) begin
+      p_port_onehot :
       assert ($onehot0({vec_unit.ov_xr_en, vec_unit.vhead_vrf_read_en, vec_unit.vmu_xr_en}));
+      p_port_grant :
       assert (({vec_unit.vmu_xr_en, vec_unit.vhead_vrf_read_en, vec_unit.ov_xr_en} &
              ~vec_unit.port4_grant) == 0);
       assert (!(vec_unit.vmu_xw_en && vec_unit.vhead_vrf_write_en));

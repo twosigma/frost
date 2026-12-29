@@ -356,6 +356,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
         for mode in ("bmc", "prove", "cover")
     },
     ("bf16_walk_v256", "bf16_stress_cover"): 2670,
+    ("bf16_owners_v256", "bf16_ports_bmc"): 1110,
+    ("bf16_owners_v256", "bf16_ports_prove"): 630,
     ("bf16_lane_timing", "prove"): 600,
     ("bf16_lane_timing", "cover"): 600,
     ("vec_fp_handoff", "prove"): 600,
@@ -12139,9 +12141,9 @@ SBY_TASKS = [
     ("bf16_ordinary_bmc", "BF16 ordinary bounded checks"),
     ("bf16_ordinary_cover", "BF16 ordinary reachability"),
     ("bf16_ordinary_prove", "BF16 ordinary induction"),
-    ("bf16_ports_bmc", "BF16 ports bounded checks"),
+    ("bf16_ports_bmc", "BF16 connected CPU startup checks"),
     ("bf16_ports_cover", "BF16 ports reachability"),
-    ("bf16_ports_prove", "BF16 ports induction"),
+    ("bf16_ports_prove", "BF16 read grants and registered push by PDR"),
     ("bf16_registered_bmc", "BF16 registered bounded checks"),
     ("bf16_retire_bmc", "BF16 retire bounded checks"),
     ("bf16_retire_cover", "BF16 retire reachability"),
@@ -18762,6 +18764,35 @@ def test_bf16_off_control_profile() -> None:
             assert check.files[path] == induction.files[path]
 
 
+def test_bf16_port_scope() -> None:
+    """Only the unbounded port checks may abstract the connected CPU."""
+    target = "bf16_owners_v256"
+    for task, engine in (
+        ("bf16_ports_bmc", "smtbmc --nopresat boolector"),
+        ("bf16_ports_prove", "abc pdr"),
+        ("bf16_ports_cover", "smtbmc boolector"),
+    ):
+        cfg = formal_task_config(target, task)
+        assert cfg["[engines]"] == [engine]
+        script = cfg["[script]"]
+        assert "prep -top cpu_ooo -flatten" in script
+        if task == "bf16_ports_prove":
+            assert "cutpoint t:$dff @arbiter %d @push %d" in script
+            assert "select -assert-count 3 t:$check r:FLAVOR=assert %i" in script
+            assert "select -assert-count 1 t:$check r:FLAVOR=assume %i" in script
+        else:
+            assert not any(
+                cmd.startswith(("cutpoint ", "chformal -assert", "chformal -assume"))
+                for cmd in script
+            )
+            if task == "bf16_ports_bmc":
+                assert "depth 6" in cfg["[options]"]
+                assert "select -assert-count 30 t:$check r:FLAVOR=assert %i" in script
+                assert "select -assert-count 3 t:$check r:FLAVOR=assume %i" in script
+            else:
+                assert "depth 192" in cfg["[options]"]
+
+
 def test_bf16_timeout_reporting() -> None:
     """Keep the solver budget and a separate margin for its final summary."""
     directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
@@ -18771,6 +18802,9 @@ def test_bf16_timeout_reporting() -> None:
             expected = dict.fromkeys(target.tasks, 2400)
             if target.name == "bf16_walk_v256":
                 expected["bf16_stress_cover"] = 2640
+            if target.name == "bf16_owners_v256":
+                expected["bf16_ports_bmc"] = 1080
+                expected["bf16_ports_prove"] = 600
             assert limits == expected
             for task in target.tasks:
                 assert formal_task_timeout_s(target.name, task) == limits[task] + 30

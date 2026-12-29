@@ -209,6 +209,9 @@ def test_v512_proof_width(target: str, tmp_path: Path) -> None:
     """Check every selected top in the staged proof, including mixed task files."""
     assert fp512.tasks(target)
     path = fp512.stage(target, tmp_path)
+    if target == "bf16_owners_v256":
+        cpu = sby_config.source(path).task("bf16_ports_bmc")
+        assert cpu.options["depth"] == "256"
     if target == "vec_fp_exclusive":
         script = path.read_text()
         assert "select -assert-count 7 t:$check r:FLAVOR=cover %i" in script

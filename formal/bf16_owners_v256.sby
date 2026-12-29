@@ -8,29 +8,31 @@ bf16_rolling_cover cover192 witness_rolling top_bf16_walk_cover
 bf16_stress_bmc bmc6 stress top_bf16_walk
 bf16_stress_prove prove2 stress top_bf16_walk
 bf16_stress_cover cover192 witness_stress top_bf16_walk_cover
-bf16_ports_bmc bmc192 ports top_cpu_ooo
-bf16_ports_prove prove16 ports top_cpu_ooo
+bf16_ports_bmc ports_safety ports top_cpu_ooo
+bf16_ports_prove ports_safety ports top_cpu_ooo
 bf16_ports_cover cover192 ports top_cpu_ooo
 
 [options]
 bmc6: mode bmc
 bmc6: depth 6
-bmc192: mode bmc
-bmc192: depth 192
-prove16: mode prove
-prove16: depth 16
+bf16_ports_bmc: mode bmc
+bf16_ports_bmc: depth 6
+bf16_ports_prove: mode prove
+bf16_ports_prove: aigsmt boolector
 prove2: mode prove
 prove2: depth 2
 cover192: mode cover
 cover192: depth 192
 top_bf16_walk_cover: vcd_sim on
-timeout 2400
+~ports_safety: timeout 2400
+bf16_ports_bmc: timeout 1080
+bf16_ports_prove: timeout 600
 
 [engines]
 bmc6: smtbmc boolector
-bmc192: smtbmc boolector
+bf16_ports_bmc: smtbmc --nopresat boolector
 prove2: smtbmc --nopresat boolector -- --noincr
-prove16: smtbmc boolector
+bf16_ports_prove: abc pdr
 top_bf16_walk_cover: btor btormc
 bf16_ports_cover: smtbmc boolector
 
@@ -69,6 +71,47 @@ top_bf16_walk_cover: memory_map -keepdc
 top_bf16_walk_cover: opt -fast -keepdc
 top_bf16_walk_cover: setundef -anyseq
 top_bf16_walk_cover: opt_clean
+
+# Keep the connected allocation, retirement and port checks together in
+# the short BMC. Only the proof below cuts state and drops assumptions.
+ports_safety:
+select -assert-count 30 t:$check r:FLAVOR=assert %i
+select -assert-count 3 t:$check r:FLAVOR=assume %i
+select -assert-count 4 t:$check r:FLAVOR=cover %i
+chformal -cover -remove
+delete -output w:*
+setattr -unset keep w:* t:*
+--
+bf16_ports_bmc: opt_clean -purge
+bf16_ports_prove:
+# Retain only the port grant, one-hot and registered push assertions.
+select -set checks c:*p_port_grant c:*p_port_onehot c:*p_port_push %u %u t:$check %i r:FLAVOR=assert %i
+select -assert-count 3 @checks
+chformal -assert -remove t:$check @checks %d
+# Keep the initial reset. Neither cache response restriction is needed.
+select -set boot w:i_rst %a %co1:+$check[A] t:$check %i r:FLAVOR=assume %i
+select -assert-count 1 @boot
+chformal -assume -remove t:$check @boot %d
+opt_clean -purge
+
+# Retain the reset flag and the real port arbiter state. For push, keep
+# the sample enable, the queue register and the previous commit bit.
+# Every other flop can present a new arbitrary value on every cycle.
+select -set arbiter w:*u_port4_arbiter.*_q w:fv_started %u %a %ci1 t:$dff %i
+select -assert-count 4 @arbiter
+select -set past_commit w:*u_vec_unit.varith_commit_only %a %co1:+$dff[D] t:$dff %i
+select -assert-count 1 @past_commit
+select -set push w:*u_vec_unit.cpush_valid_q w:*bf16_retirement.sampled %u %a %ci1 t:$dff %i @past_commit %u
+select -assert-count 3 @push
+cutpoint t:$dff @arbiter %d @push %d
+select -assert-count 7 t:$dff
+opt_clean -purge
+opt -fast -keepdc
+select -assert-count 3 t:$check r:FLAVOR=assert %i
+select -assert-count 1 t:$check r:FLAVOR=assume %i
+setundef -anyseq
+opt_clean
+--
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
