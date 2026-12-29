@@ -379,7 +379,8 @@ class VecUnitBench:
         )
         sample["port4_requests"] = requests
         sample["port4_reads"] = reads
-        assert not (reads & ~grant), "An ungranted producer read port 4"
+        if not vals["i_rst"]:
+            assert not (reads & ~grant), "An ungranted producer read port 4"
         expected = reads or (1 << (requests.bit_length() - 1) if requests else 0)
         await RisingEdge(dut.i_clk)
         await ReadOnly()

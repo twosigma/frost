@@ -10453,12 +10453,50 @@ def test_dtm_handshake_bounds_match_on_both_boards(
         timeout=10,
     )
     assert result.returncode == 0, result.stderr
-    assert sorted(
-        re.findall(
-            r"(?m)^MAX_DELAY 2\.4824 FROM_N=2 TO_N=1 .* TO=\S*/u_dtm/(\w+)_reg/D$",
-            result.stdout,
-        )
-    ) == ["cancel_ack_sync1", "cancel_sync1"]
+
+    def parse_replicated_cancel(output: str) -> dict[str, set[str]]:
+        delay_lines = [
+            line
+            for line in output.splitlines()
+            if line.startswith("MAX_DELAY 2.4824 FROM_N=2 TO_N=1 ")
+        ]
+        assert len(delay_lines) == 2, output
+        sources_by_dest: dict[str, set[str]] = {}
+        for line in delay_lines:
+            match = re.fullmatch(
+                r"MAX_DELAY 2\.4824 FROM_N=2 TO_N=1 "
+                r"FROM=\{?([^}]+)\}?\s+TO=(\S+)",
+                line,
+            )
+            assert match is not None, line
+            sources_by_dest[match.group(2)] = set(match.group(1).split())
+        return sources_by_dest
+
+    dtm = "sub/frost/soc/u_dtm"
+    expected_replicated = {
+        f"{dtm}/cancel_sync1_reg/D": {
+            f"{dtm}/cancel_q_reg",
+            f"{dtm}/cancel_q_reg_replica",
+        },
+        f"{dtm}/cancel_ack_sync1_reg/D": {
+            f"{dtm}/cancel_sync2_reg",
+            f"{dtm}/cancel_sync2_reg_replica",
+        },
+    }
+    assert parse_replicated_cancel(result.stdout) == expected_replicated
+    reversed_output = (
+        "MAX_DELAY 2.4824 FROM_N=2 TO_N=1 "
+        f"FROM={{{dtm}/cancel_q_reg_replica {dtm}/cancel_q_reg}} "
+        f"TO={dtm}/cancel_sync1_reg/D\n"
+        "MAX_DELAY 2.4824 FROM_N=2 TO_N=1 "
+        f"FROM={{{dtm}/cancel_sync2_reg_replica {dtm}/cancel_sync2_reg}} "
+        f"TO={dtm}/cancel_ack_sync1_reg/D\n"
+    )
+    assert parse_replicated_cancel(reversed_output) == expected_replicated
+    wrong_hierarchy = reversed_output.replace(
+        f"{dtm}/cancel_q_reg_replica", "sub/other/u_dtm/cancel_q_reg_replica"
+    )
+    assert parse_replicated_cancel(wrong_hierarchy) != expected_replicated
 
 
 def test_utilization_cli_distinguishes_empty_from_rejected_reports(
