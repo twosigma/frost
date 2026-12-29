@@ -12550,6 +12550,22 @@ SBY_TASKS = [
         "zvvm_bf16_dual_cover",
         "Zvvm dual INT+BF16 matrix executor reachability",
     ),
+    (
+        "zvvm_mx_v512_bmc",
+        "56-frame matrix sequencer safety at VLEN 512",
+    ),
+    (
+        "zvvm_mx_v512_cover",
+        "56-frame matrix sequencer reachability at VLEN 512",
+    ),
+    (
+        "zvvm_unit_v512_hazard_prove",
+        "VLEN 512 half-register-file hazards and pending flag transfer induction",
+    ),
+    (
+        "zvvm_unit_v512_hazard_cover",
+        "VLEN 512 unit hazards and BF16 flag reachability from reset in an abstract model",
+    ),
 ]
 
 LOCAL_FORMAL_TARGETS.append(
@@ -12557,6 +12573,19 @@ LOCAL_FORMAL_TARGETS.append(
         "vec_head_uncached_hold.sby",
         "Uncached vector requests retain bus ownership from the first reset",
         tasks=("v128_prove", "v128_cover", "v256_prove", "v256_cover"),
+    )
+)
+
+LOCAL_FORMAL_TARGETS.append(
+    FormalTarget(
+        "zvvm_v512_matrix.sby",
+        "Bounded matrix sequencing and inductive reservation checks at VLEN 512",
+        tasks=(
+            "zvvm_mx_v512_bmc",
+            "zvvm_mx_v512_cover",
+            "zvvm_unit_v512_hazard_prove",
+            "zvvm_unit_v512_hazard_cover",
+        ),
     )
 )
 
@@ -33585,6 +33614,8 @@ def test_vector_memory_measured_allowances() -> None:
         ("zvvm_tile_equiv", "tile_cover_run"),
         ("zvvm_tile_equiv", "tile_decode_v512_prove"),
         ("zvvm_tile_equiv", "tile_walk_v512_prove"),
+        ("zvvm_v512_matrix", "zvvm_unit_v512_hazard_prove"),
+        ("zvvm_v512_matrix", "zvvm_unit_v512_hazard_cover"),
     }
     # Both local crypto covers drive the bypass through vec_unit.
     connected |= {

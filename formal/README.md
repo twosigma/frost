@@ -6864,3 +6864,32 @@ includes the VLEN 512 stride decoder. At that width, run
 `tile_decode_v512_prove` and `tile_walk_v512_prove` separately for the
 other decoder and the walk. Use `tile_cover_redirects` and
 `tile_cover_run` for witnesses with the vector length bounded by VLMAX.
+
+`zvvm_v512_matrix` is a local target for VLEN 512 matrix sequencing and
+inductive reservation checks. For four VLEN 512 opcodes, the local
+56-frame check (`zvvm_mx_v512_bmc`) examines idle outputs after reset,
+write bounds and byte enables, write totals and exact cycle latency
+independently of accepting a new operation on the same cycle, progress
+bounds, flag isolation and accumulator read spacing inferred from
+pipeline tags. The 56-frame check allows either accumulator half, LMUL 1, 2, 4 or 8 and
+vl = N × LMUL for N from 0 through 16. It checks progress and, on
+completion, elapsed cycles and write totals even on immediate reissue.
+Short LMUL 8 int8 and int16 operations can finish in time. Full-width
+LMUL 8 completion and arithmetic values remain unproved.
+Separate covers (`zvvm_mx_v512_cover`) witness 16-column integer and
+LMUL 1 BF16 completions, BF16 flags, empty completion, immediate
+nonempty reissue, two nonempty completions and reset during work. With
+the execution engine blackboxed, depth-2 induction with no assumptions
+(`zvvm_unit_v512_hazard_prove`) checks individual reservation conflicts
+and exclusions, staged write masks, selected allocation bits and
+pending flag reservation from commit through `cpush`, VIQ capture and
+retention, pop transfer (including simultaneous push and pop) and busy
+ownership while the engine is not idle. The unit induction abstracts the execution engine. The depth-28 cover
+task starts at reset with the matrix engine and executor connected. It
+allows arbitrary dispatch and retirement inputs and abstracts register
+data, memory and other execution units. The solver reaches conflicts on
+a tracked tag, wraparound, an unblocked opposite half, simultaneous push
+and pop, and a BF16 flag pulse with pending set. This establishes
+neither a legal program nor the identity of the instruction that raised
+the flags. Simulation exercises the integrated engine. Run
+`./scripts/frost.py formal --target zvvm_v512_matrix`.
