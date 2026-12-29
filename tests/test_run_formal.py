@@ -6177,8 +6177,9 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "sq_forwarding_unit.sby",
-        "Store-queue forwarding: byte merge, CMO/MMIO/SC blocks, ring-order priority and tree equivalence.",
-        tasks=("prove", "cover", "tree_equiv"),
+        "Store-queue forwarding at eight and sixteen entries: byte merge, CMO/MMIO/SC blocks, "
+        "ring-order priority and tree equivalence at the core depth.",
+        tasks=("prove", "prove_cpu", "cover", "tree_equiv"),
     ),
     FormalTarget(
         "axi_cdc.sby",
@@ -11703,6 +11704,10 @@ SBY_TASKS = [
         "Bounded multi-write RAM equivalence without write staging.",
     ),
     (
+        "prove_cpu",
+        "Unbounded ring-order forwarding checks at the core's sixteen store entries.",
+    ),
+    (
         "tree_equiv",
         "Store-queue forwarding fixed-priority newest pick equals the linear formal selector.",
     ),
@@ -14428,6 +14433,30 @@ def test_predictor_twins_use_the_core_connections() -> None:
     base = pin(core_if, "o_tage_base_taken")
     assert expr(core, pin(core_hist, "i_base_taken")) == base
     assert pin(twin_hist, "i_base_taken") == f"i.{base}"
+
+
+def test_sq_forwarding_unit_safety_profiles() -> None:
+    """Check the same independent ring specification at both queue depths."""
+    target = next(t for t in FORMAL_TARGETS if t.name == "sq_forwarding_unit")
+    assert set(target.tasks) == {"prove", "prove_cpu", "cover", "tree_equiv"}
+    path = Path(__file__).resolve().parents[1] / FORMAL_DIR / target.sby_file
+    configs = sby_config.resolved(path)
+    full = configs["prove_cpu"].sections(path.parent)
+    assert configs["prove_cpu"].files == configs["prove"].files
+    assert full["[script]"] == configs["cover"].sections(path.parent)["[script]"]
+    assert "chparam -set DEPTH 16 sq_forwarding_unit_formal" in full["[script]"]
+    assert "select -assert-count 21 t:$check r:FLAVOR=assume %i" in full["[script]"]
+    assert "select -assert-count 10 t:$check r:FLAVOR=assert %i" in full["[script]"]
+    small = configs["prove"].sections(path.parent)
+    assert full["[options]"] == small["[options]"]
+    assert "mode prove" in full["[options]"]
+    assert "depth 4" in full["[options]"]
+    assert small["[script]"] == [
+        command.replace("DEPTH 16", "DEPTH 8").replace(
+            "assert-count 21", "assert-count 13"
+        )
+        for command in full["[script]"]
+    ]
 
 
 def test_pd_history_twin_safety_profiles() -> None:
