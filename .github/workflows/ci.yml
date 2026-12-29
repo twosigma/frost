@@ -2205,6 +2205,7 @@ jobs:
               or test_formal[load_
               or test_formal[low_
               or test_formal[lq_
+              or test_formal[lr_sc_retry_
               or test_formal[maintenance_
               or test_formal[mem_
               or test_formal[mispredict_
@@ -2934,6 +2935,15 @@ jobs:
               or test_formal[rvc_predecode_bmc]
               or test_formal[tage_
               or test_predictor_mutations
+          - shard: Load and store queues serial 2
+            memory_index: 77
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[lr_sc_retry_
+              or test_formal[tomasulo_wbuf_wbuf_bmc]
+              or test_formal[fp_forward_wake_slot2_reuse_cover]
           - shard: Coherence L1D serial 7
             memory_index: 40
             workers: 2
@@ -3284,14 +3294,6 @@ jobs:
               or test_formal[coherence_l1d_coh_l1d_stream_free_store_acq_bmc]
               or test_formal[coherence_l1d_coh_l1d_multi_store_bmc]
               or test_formal[coherence_l1d_grant_line_owned_prove]
-          - shard: Load and store queues serial 2
-            memory_index: 77
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[tomasulo_wbuf_wbuf_bmc]
-              or test_formal[fp_forward_wake_slot2_reuse_cover]
           - shard: Coherence L1D serial 10
             memory_index: 43
             workers: 2

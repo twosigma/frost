@@ -1,0 +1,5 @@
+{
+  "local-lr-sc-retry": {
+    "description": "Successful lr_sc_retry runs on the registered tasks in the project image. Each measurement covers the complete formal runner invocation with one Yosys thread. Each container peak includes input registration and the proof."
+  }
+}
