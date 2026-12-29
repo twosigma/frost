@@ -144,6 +144,8 @@ check, even on an idle link.
 The NIC resumes at the retained HEAD in each ring. Posted buffers and
 their DMA mappings keep their owners. Closing, reconfiguring or removing
 the interface stops the checks synchronously before resetting the rings.
+A completing NAPI poll can unmask interrupts only while the interface
+is running in the generation that started the poll.
 
 ### Diagnosing carrier loss
 
