@@ -223,10 +223,11 @@ async def message_passing(
     await s.finish()
     if direction == 1:
         old = s.result(amo, 8)
-        seen_flag = int(old & ((1 << (8 * width)) - 1) == new_flag)
+        expected_flag = ref.extend(new_flag, width)
+        seen_flag = int(old == expected_flag)
         data = s.result(reader, 15)
         pair = (seen_flag, int(data == PAYLOAD))
-        assert (old & ((1 << (8 * width)) - 1)) in (0, new_flag), hex(old)
+        assert old in (0, expected_flag), hex(old)
         assert data in (0, PAYLOAD), hex(data)
     else:
         old = s.result(amo, 8)
