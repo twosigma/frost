@@ -409,8 +409,10 @@ at commit preserves the reservation. The directed traces
 exercise both rules.
 
 An LR launches at the ROB head after committed stores drain. The trace
-[`lrsc_older_store.S`](traces/lrsc_older_store.S) places an older store in
-the other word of the reserved doubleword and checks the following SC.
+[`lrsc_older_store.S`](traces/lrsc_older_store.S) retires six mapped device
+stores and a store to the other word of the reserved doubleword before
+each LR. It checks both LR values, both SC results, and the final BRAM
+and device values.
 
 ## WFI
 
@@ -968,9 +970,10 @@ CI's TestRIG jobs replays all of them before its random run.
 | [`lr_reserved_rs2.S`](traces/lr_reserved_rs2.S) | Reserved `LR.W`/`LR.D` encodings with nonzero `rs2` trap as illegal without creating a reservation; legal `rs2 = 0` forms still pair with `SC` |
 | [`lrsc_amo.S`](traces/lrsc_amo.S) | AMOs to the first two doublewords of the reserved line cancel the reservation; an AMO to the next line preserves it |
 | [`lrsc_jump.S`](traces/lrsc_jump.S) | A JAL, JALR, or taken branch between LR and SC keeps the reservation |
-| [`lrsc_older_store.S`](traces/lrsc_older_store.S) | An older store to the other word of the reserved doubleword drains before LR and permits the following SC |
+| [`lrsc_older_store.S`](traces/lrsc_older_store.S) | Mapped device stores and an adjacent BRAM store precede LR/SC at both word positions. Checks retirement, both SC statuses, and BRAM and device readbacks |
 | [`pte_nonleaf_dau.S`](traces/pte_nonleaf_dau.S) | A non-leaf PTE with D, A, or U set raises a page fault |
 | [`pte_store_load.S`](traces/pte_store_load.S) | PTE stores followed by translated loads across ordered remaps (all four `sfence.vma` forms, full Svinval across both shared-root ASIDs, delayed-data stores, non-leaf and 2 MiB superpage updates, Svvptc invalid-to-valid via `mret`, and valid-to-invalid / read-only faults) and unordered valid-to-valid remaps (no fence, partial Svinval, single-ASID invalidation, and global-leaf ASID-only fence) |
+| [`scalar_bf16_rounding.S`](traces/scalar_bf16_rounding.S) | A scalar BF16 halfway conversion under immediate RNE and dynamic RMM checks boxed results, NX and exact widening |
 | [`svinval_sstc.S`](traces/svinval_sstc.S) | Svinval encodings, `mstatus.TVM`/U-mode legality, reserved `SYSTEM` `funct3=000` fields, and Sstc `stimecmp` gating across `menvcfg.STCE` and `mcounteren.TM` |
 | [`svinval_shared_root.S`](traces/svinval_shared_root.S) | Shared leaf remaps invalidate both ASIDs before switching back; preserves the original seed-1885204601 test with the missing invalidations added |
 | [`svinval_ordered_faults.S`](traces/svinval_ordered_faults.S) | Warm a valid translation, clear its PTE, and require a load page fault after a full Svinval sequence or selective `sfence.vma` |
