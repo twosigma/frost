@@ -9077,7 +9077,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "frost_reset_release_vcu118": CocotbRunConfig(
         python_test_module="cocotb_tests.test_frost_ddr_reset",
         hdl_toplevel_module="frost",
-        description="Live VCU118 DDR during core reset, handoff, read fault and fatal writeback",
+        description="VCU118 DDR reset, handoff, DMA and scrub errors and fatal writeback",
         verilator_extra_args=(
             "../verif/cocotb_tests/frost_ddr_reset.vlt",
             "-DFROST_DDR_CAPACITY_LOG2_BYTES=31",

@@ -1383,7 +1383,7 @@ write-back.
 | `svpbmt_cmo_test` | Cacheable, NC and IO mappings of the same physical block, with per-operation DDR write checks confirming that `cbo.clean`, `cbo.flush` and `cbo.inval` all write dirty data back to DDR, plus NC/IO stores (store and reload through the same mapping) and a finished coherent DMA write surviving `fence`, `cbo.inval`, `fence` and reload. Each opcode runs immediately before a load for all nine pairs of cacheable, NC and IO mappings. The monitor checks dirty bytes and requires a successful DDR response before the home offers the grant. Nine eviction windows check writeback and reload. |
 | `nic_cmo_loopback` | Eight transmitted payloads and descriptor completions while the CPU cleans packet blocks that DMA is reading, in both memory tiers. |
 | `coherence_home`, `coherence_home_equal` | An older DMA fill, a management request and a younger DMA read complete in order with 64-byte and 32-byte home lines. |
-| `coherence_cbo_mgmt`, `coherence_cbo_mgmt_fast_tag` | Dirty private and home copies, either dirty sector, absent or clean lines, DMA and write-backs in flight, with default and direct tag launch in the home. |
+| `coherence_cbo_mgmt`, `coherence_cbo_mgmt_fast_tag` | Dirty private and home copies, either dirty sector, absent blocks in fully dirty sets, clean lines, DMA and write-backs in flight, with default and direct tag launch in the home. |
 | `coherence_cbo_mgmt_misses`, `coherence_cbo_mgmt_equal_lines`, `coherence_cbo_mgmt_links` | The same data and ordering checks with three miss endpoints, 32-byte home lines or registered links. |
 
 The Svpbmt and `cbo_zero_pages` benches check the marked physical block and
@@ -8035,8 +8035,9 @@ dirty it and force its eviction. The X3 variant also replays short pulses
 directly at FROST, checking the first BRAM byte delivered to the UART
 with initially empty FIFOs. The VCU118 variant holds a read SLVERR and
 a write-back DECERR under backpressure in separate boots without an ECC
-reader. Unit Tests D runs the X3 variant and Unit Tests E runs the VCU118
-variant in CI.
+reader. It also checks DMA and scrub read errors, a fatal writeback
+during an active fill and recovery after a core reset. Unit Tests A runs
+the X3 variant and Unit Tests C runs the VCU118 variant.
 Initial local runs including
 compilation took 134 seconds for X3 and 91 seconds for VCU118. Run them with
 `./scripts/frost.py cocotb <name>`.
@@ -9104,9 +9105,9 @@ shard checks require each unit bench to appear once.
 
 | Shard | Workers | Benches | Planned seconds (`shard_planned_seconds`) | Notes |
 | --- | ---: | ---: | ---: | --- |
-| Unit Tests A | 4 | 77 | 2,427 | Default complement shard |
+| Unit Tests A | 4 | 77 | 2,428 | Default complement shard |
 | Unit Tests B | 4 | 24 | 7,017 | Includes `vec_integer_exec_v512`, `immu_pa56`, `ptw_pa56`, `ptw_relocated_ddr` |
-| Unit Tests C | 4 | 16 | 2,551 | Includes `coherent_cpu_faults`, `bf16_scalar_boxes` |
+| Unit Tests C | 4 | 16 | 2,555 | Includes `coherent_cpu_faults`, `bf16_scalar_boxes` |
 | Unit Tests D | 4 | 69 | 2,889 | Includes `cpu_top_operand_timing`, `cpu_top_vec_ff_irq` and `cpu_top_writethrough` |
 | Unit Tests E | 4 | 48 | 3,692 | Includes `dmmu_pa56`, tile and matrix tests at all three widths |
 | Unit Tests F | 4 | 121 | 6,660 | Both dispatch operand modes and conservative budgets for `coherent_zero_c0*` |
@@ -9118,7 +9119,8 @@ shard checks require each unit bench to appear once.
 The `case_extensions` entry in `ci_unit_budgets.json` records extra
 simulation time for checks that share a build. Each case budget adds
 2.2 times that estimate, rounded up to whole seconds. The ECC targets
-include the nonzero response codes in their estimates.
+include the nonzero response codes in their estimates. The five
+`coherence_cbo_mgmt` configurations share the dirty-set miss estimate.
 
 The `cpu_top_operand_timing` budget allows 454 seconds. This estimate
 uses local measurements for the new test. It takes

@@ -333,6 +333,270 @@ if BITS == 31:
         """One stalled dirty eviction error records its ID and stops retirement."""
         await _run(dut, DECERR)
 
+    @cocotb.test(timeout_time=150, timeout_unit="us")
+    async def test_dma_concurrent_with_ddr_errors_and_reset(dut: Any) -> None:
+        """Check DMA and scrub errors, fatal writeback during a fill and reset."""
+        src = LINE + 0x2000
+        dst = LINE + 0x4000
+        scrub = LINE + 0x6000
+        dst2 = LINE + 0x8000
+        src_off = OFFSET + 0x2000
+        scrub_off = OFFSET + 0x6000
+        cache_bytes = int(dut.L2_CACHE_BYTES.value)
+
+        # Compact BRAM program:
+        # Enable memerr IRQs and start a DMA copy that gets SLVERR. Issue
+        # a scrub AMO that gets DECERR before polling the DMA status.
+        # Clear the error and check a clean fill at DST. On the first boot,
+        # evict dirty LINE during a 256-line fill at DST2 and fail writeback.
+        words: list[int] = [
+            enc_i(0x300, 0, 0, 6),
+            enc_csr(0x305, 6, 1, 0),  # mtvec = 0x300
+            enc_lui(8, 0x40020),  # x8 = dma_test_engine
+            enc_lui(9, 0x40021),  # x9 = memory_error_unit
+            enc_i(0x3F, 0, 0, 6),
+            enc_s(6, 9, 2, 0x08),  # memerr IRQ_EN = 0x3F
+            # Program DMA copy SRC -> DST (64 B, MODE=4 copy+IRQ) and start.
+            *_address(src),
+            enc_s(5, 8, 2, 0x08),  # DMA SRC
+            *_address(dst),
+            enc_s(5, 8, 2, 0x0C),  # DMA DST
+            enc_i(64, 0, 0, 6),
+            enc_s(6, 8, 2, 0x10),  # DMA LEN = 64
+            enc_i(4, 0, 0, 6),
+            enc_s(6, 8, 2, 0x14),  # DMA MODE = IRQ (copy)
+            enc_i(1, 0, 0, 6),
+            enc_s(6, 8, 2, 0x00),  # DMA CTRL = START
+            # Execute a scrub AMO before polling the DMA result.
+            *_address(scrub),
+            0x0002B02F,  # amoadd.d x0, x0, (x5)
+        ]
+        # Poll DMA CTRL until BUSY (bit 0) clears.
+        poll1 = len(words)
+        words += [
+            enc_i_load(0x00, 8, 2, 6),  # lw x6, 0(x8)
+            enc_i(1, 6, 7, 7),  # andi x7, x6, 1
+            enc_b(0, 7, 1, -8),  # bne x7, x0, poll1
+            enc_lui(10, 0x40000),  # x10 = UART TX
+            enc_s(6, 10, 0, 0),  # emit phase-1 DMA CTRL (expect 0x0C)
+            enc_i_load(0x24, 8, 2, 7),
+            enc_s(7, 10, 0, 0),  # emit phase-1 DMA LINES (expect 0x00)
+            # Clear DMA error, then run a clean 64-byte fill to DST.
+            enc_i(1, 0, 0, 6),
+            enc_s(6, 8, 2, 0x04),  # DMA ACK
+            enc_i(1, 0, 0, 6),
+            enc_s(6, 8, 2, 0x14),  # DMA MODE = FILL
+            enc_lui(6, 0x12340),
+            enc_i(0x55, 6, 0, 6),  # DMA PATTERN = 0x12340055
+            enc_s(6, 8, 2, 0x18),
+            enc_i(1, 0, 0, 6),
+            enc_s(6, 8, 2, 0x00),  # DMA CTRL = START
+        ]
+        assert poll1 > 0
+        words += [
+            enc_i_load(0x00, 8, 2, 6),
+            enc_i(1, 6, 7, 7),
+            enc_b(0, 7, 1, -8),  # poll until !BUSY
+            enc_s(6, 10, 0, 0),  # emit clean DMA CTRL (expect 0x02)
+            *_address(dst),
+            enc_i_load(0, 5, 2, 7),  # read back filled word 0 (0x12340055)
+            enc_s(7, 10, 0, 0),  # emit low byte (expect 0x55)
+            enc_i_load(0x04, 9, 2, 7),  # memerr STATUS
+            enc_s(7, 10, 0, 0),
+            enc_i_load(0x10, 9, 2, 7),  # memerr CE_COUNT
+            enc_s(7, 10, 0, 0),
+            enc_i_load(0x14, 9, 2, 7),  # memerr UE_COUNT
+            enc_s(7, 10, 0, 0),
+            # Phase 2: dirty LINE, start 256-line DMA fill to DST2, evict LINE.
+            *_address(LINE),
+            enc_i_load(0, 5, 3, 7),
+            enc_i(DIRTY, 0, 0, 7),
+            enc_s(7, 5, 3, 0),
+            enc_i(1, 0, 0, 6),
+            enc_s(6, 8, 2, 0x04),  # DMA ACK
+            *_address(dst2),
+            enc_s(5, 8, 2, 0x0C),  # DMA DST = dst2
+            enc_lui(6, 2),
+            enc_s(6, 8, 2, 0x10),  # DMA LEN = 8192 (256 lines)
+            enc_i(1, 0, 0, 6),
+            enc_s(6, 8, 2, 0x00),  # DMA START (active during eviction)
+            0x0000100F,  # fence.i
+            enc_csr(0xC00, 0, 2, 7),
+        ]
+        for k in range(1, 9):
+            other = l2_alias(LINE, LINE + k * cache_bytes, cache_bytes)
+            words += [
+                *_address(other),
+                enc_r(0, 0, 7, 7, 7),
+                enc_r(0, 7, 5, 0, 5),
+                enc_i_load(0, 5, 3, 7),
+            ]
+        words.append(enc_j(0, 0))
+        assert len(words) <= 192, len(words)
+        words += [0] * (192 - len(words))
+        # Trap handler at 0x300: record mcause/mtval/mepc to 0x380..0x390 and resume.
+        words += [
+            enc_csr(0x342, 0, 2, 28),
+            enc_s(28, 0, 3, 0x380),
+            enc_csr(0x343, 0, 2, 28),
+            enc_s(28, 0, 3, 0x388),
+            enc_csr(0x341, 0, 2, 28),
+            enc_s(28, 0, 3, 0x390),
+            enc_i(4, 28, 0, 28),
+            enc_csr(0x341, 28, 1, 0),
+            0x30200073,  # mret
+        ]
+        words += [0] * (240 - len(words))
+
+        await _start(dut, words)
+        await _broadcast(dut)
+        platform = dut.cpu_and_memory_subsystem
+        soc = platform.soc
+        unit = soc.memory_errors
+        cpu = platform.cpu.hart.cpu_inst
+        mem: dict[int, int] = {}
+
+        async def run_boot(inject_ecc: bool, expect_fatal: bool) -> None:
+            dut.i_rst_n.value = 1
+            reads: deque[tuple[int, int]] = deque()
+            writes: deque[tuple[int, int]] = deque()
+            aw: deque[tuple[int, int]] = deque()
+            wdata_q: deque[int] = deque()
+            uart_bytes: list[int] = []
+            ecc_sent = False
+            phase1_checked = False
+            fatal_cycles = 0
+            post_fatal_axi = 0
+            for cycle in range(12000):
+                dut.i_ddr_axi_arready.value = 1
+                dut.i_ddr_axi_awready.value = 1
+                dut.i_ddr_axi_wready.value = 1
+                if inject_ecc and not ecc_sent and cycle == 40:
+                    dut.i_ecc_present.value = 1
+                    dut.i_ecc_ce_valid.value = 1
+                    dut.i_ecc_ce_count.value = 3
+                    dut.i_ecc_ce_addr_valid.value = 1
+                    dut.i_ecc_ce_addr.value = LINE + 0x100
+                    dut.i_ecc_ue_valid.value = 1
+                    dut.i_ecc_ue_addr_valid.value = 1
+                    dut.i_ecc_ue_addr.value = LINE + 0x200
+                    ecc_sent = True
+                else:
+                    dut.i_ecc_ce_valid.value = 0
+                    dut.i_ecc_ce_addr_valid.value = 0
+                    dut.i_ecc_ue_valid.value = 0
+                    dut.i_ecc_ue_addr_valid.value = 0
+
+                dut.i_ddr_axi_rvalid.value = int(bool(reads))
+                if reads:
+                    rid, raddr = reads[0]
+                    dut.i_ddr_axi_rid.value = rid
+                    dut.i_ddr_axi_rdata.value = mem.get(raddr, 0)
+                    if raddr == src_off:
+                        dut.i_ddr_axi_rresp.value = SLVERR
+                    elif raddr == scrub_off:
+                        dut.i_ddr_axi_rresp.value = DECERR
+                    else:
+                        dut.i_ddr_axi_rresp.value = 0
+                dut.i_ddr_axi_bvalid.value = int(bool(writes))
+                if writes:
+                    bid, waddr = writes[0]
+                    dut.i_ddr_axi_bid.value = bid
+                    dut.i_ddr_axi_bresp.value = (
+                        DECERR if expect_fatal and waddr == OFFSET else 0
+                    )
+                await Timer(1, unit="ns")
+                if soc.o_uart_wr_en.value:
+                    uart_bytes.append(int(soc.o_uart_wr_data.value))
+                if reads and dut.o_ddr_axi_rready.value:
+                    reads.popleft()
+                if writes and dut.o_ddr_axi_bready.value:
+                    writes.popleft()
+                if dut.o_ddr_axi_arvalid.value and dut.i_ddr_axi_arready.value:
+                    ar = (
+                        int(dut.o_ddr_axi_arid.value),
+                        int(dut.o_ddr_axi_araddr.value),
+                    )
+                    reads.append(ar)
+                    if fatal_cycles > 0:
+                        post_fatal_axi += 1
+                if dut.o_ddr_axi_awvalid.value and dut.i_ddr_axi_awready.value:
+                    aw.append(
+                        (
+                            int(dut.o_ddr_axi_awid.value),
+                            int(dut.o_ddr_axi_awaddr.value),
+                        )
+                    )
+                    if fatal_cycles > 0:
+                        post_fatal_axi += 1
+                if dut.o_ddr_axi_wvalid.value and dut.i_ddr_axi_wready.value:
+                    wdata_q.append(int(dut.o_ddr_axi_wdata.value))
+                    if fatal_cycles > 0:
+                        post_fatal_axi += 1
+                if aw and wdata_q:
+                    wid, waddr = aw.popleft()
+                    wval = wdata_q.popleft()
+                    if not (expect_fatal and waddr == OFFSET):
+                        mem[waddr] = wval
+                    writes.append((wid, waddr))
+
+                if not phase1_checked and len(uart_bytes) >= 7:
+                    assert uart_bytes[:4] == [0x0C, 0x00, 0x02, 0x55], uart_bytes
+                    assert int(unit.axi_rd_errs_q.value) == 2
+                    assert not platform.cpu.o_fatal_error.value
+                    assert int(cpu.csr_file_inst.mcause.value) == 7
+                    assert int(cpu.csr_file_inst.mtval.value) == scrub
+                    assert int(unit.irq_en_q.value) == 0x3F
+                    if inject_ecc:
+                        assert uart_bytes[4:7] == [0x37, 0x03, 0x01], uart_bytes
+                        assert int(unit.status_q.value) & 0x37 == 0x37
+                    else:
+                        assert uart_bytes[4:7] == [0x04, 0x00, 0x00], uart_bytes
+                    phase1_checked = True
+                    if not expect_fatal:
+                        return
+
+                if expect_fatal and platform.cpu.o_fatal_error.value:
+                    if fatal_cycles == 0:
+                        engine = soc.gen_cached_tier.dma_engine.engine
+                        assert int(engine.busy_q.value)
+                        assert 0 < int(engine.lines_q.value) < 256
+                    assert int(platform.cpu.o_fatal_addr.value) == LINE
+                    assert int(unit.axi_wr_errs_q.value) == 1
+                    assert int(unit.status_q.value) & 0x08
+                    assert int(unit.axi_err_q.value) & 0x07 == (DECERR << 1) | 1
+                    assert not soc.gen_cached_tier.dma_bridge.i_line_req_ready.value
+                    fatal_cycles += 1
+                    if fatal_cycles > 4:
+                        assert not platform.cpu.o_debug_commit_valid.value
+                    if fatal_cycles >= 32:
+                        assert phase1_checked
+                        assert post_fatal_axi == 0, (
+                            f"{post_fatal_axi} DDR transfers after fatal stop"
+                        )
+                        return
+                await FallingEdge(dut.i_clk)
+            raise AssertionError(
+                f"timeout phase1={phase1_checked} uart={uart_bytes} "
+                f"fatal={platform.cpu.o_fatal_error.value} "
+                f"rd_errs={unit.axi_rd_errs_q.value} wr_errs={unit.axi_wr_errs_q.value}"
+            )
+
+        await run_boot(inject_ecc=True, expect_fatal=True)
+        # Core-only reset while DDR AXI stays out of reset must clear fatal
+        # state and memerr registers and allow a clean rebooted DMA transfer.
+        await FallingEdge(dut.i_clk)
+        dut.i_rst_n.value = 0
+        dut.i_ecc_present.value = 0
+        for _ in range(16):
+            await FallingEdge(dut.i_clk)
+        assert not platform.cpu.o_fatal_error.value
+        assert int(unit.axi_rd_errs_q.value) == 0
+        assert int(unit.axi_wr_errs_q.value) == 0
+        assert int(unit.status_q.value) == 0
+        mem.clear()
+        await run_boot(inject_ecc=False, expect_fatal=False)
+
 
 if BITS == 30:
 
