@@ -564,21 +564,22 @@ async def test_device_read_shield_defers_interrupt_until_released(dut: Any) -> N
 
 
 @cocotb.test()
-async def test_device_read_shield_does_not_defer_exceptions(dut: Any) -> None:
-    """The device-read shield does not defer exceptions (nor does the AMO shield)."""
+@cocotb.parametrize(shield=["device_read", "amo"])
+async def test_head_shield_does_not_defer_exceptions(dut: Any, shield: str) -> None:
+    """A synchronous access fault takes while either head shield is active."""
     Clock(dut.i_clk, 10, unit="ns").start()
     await _reset(dut)
 
-    dut.i_device_read_at_head.value = 1
+    cause = 5 if shield == "device_read" else 7  # load or store/AMO access fault
+    getattr(dut, f"i_{shield}_at_head").value = 1
     dut.i_exception_valid.value = 1
-    dut.i_exception_cause.value = 2  # illegal instruction
-    # exception_pending is registered, so the take lands the following cycle.
-    # Unlike an interrupt, it is never deferred by the shield.
+    dut.i_exception_cause.value = cause
+    # The pending exception takes the cycle after it is sampled.
     await RisingEdge(dut.i_clk)
     dut.i_exception_valid.value = 0
     await Timer(1, unit="ns")
     assert int(dut.o_trap_taken.value) == 1
-    assert int(dut.o_trap_cause.value) == 2
+    assert int(dut.o_trap_cause.value) == cause
 
 
 @cocotb.test()
