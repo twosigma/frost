@@ -571,6 +571,10 @@ endmodule
 
 module cpu_ooo (input logic i_clk);
   logic dbg_trap_taken_q /* verilator public_flat_rd */ = 1'b0;
+  logic dbg_rob_commit_reg_valid /* verilator public_flat_rd */ = 1'b1;
+  logic dbg_rob_commit_2_reg_valid /* verilator public_flat_rd */ = 1'b0;
+  logic [63:0] dbg_rob_commit_reg_pc /* verilator public_flat_rd */ = 64'h4;
+  logic [63:0] dbg_rob_commit_2_reg_pc /* verilator public_flat_rd */ = 64'h0;
   logic [1:0] instruction_retired_count = 2'd1;
   logic [1:0] commit_branch_retired_count = 2'd0;
   logic [1:0] commit_branch_mispredict_count = 2'd0;
@@ -608,6 +612,7 @@ module soc_top (
     input logic i_clk,
     output logic [63:0] o_word0
 );
+  wire reset_request_soc = !frost.i_rst_n;
   logic nic_access_q = 1'b0;
   tdp_bram_dc_byte_en data_memory (.i_clk(i_clk), .o_word0(o_word0));
 
@@ -1064,16 +1069,17 @@ def test_synthetic_random_start_seeding_determinism_reload_and_checkpoint_isolat
     assert json.loads(restored19_summary.read_text(encoding="utf-8"))["passed"] is True
 
     raw19 = ckpt19.read_bytes()
-    header_start = len(raw19) - 32 - 368
-    assert struct.unpack_from("<Q", raw19, header_start + 304)[0] == 19
-    assert struct.unpack_from("<Q", raw19, header_start + 312)[0] == 1501 + 18 * 3000
+    header_start = len(raw19) - 32 - 376
+    assert struct.unpack_from("<Q", raw19, header_start + 304)[0] == 0  # In reset
+    assert struct.unpack_from("<Q", raw19, header_start + 312)[0] == 19
+    assert struct.unpack_from("<Q", raw19, header_start + 320)[0] == 1501 + 18 * 3000
     assert raw19[header_start + 13] == 1  # armed
     for forged_cycle, forged_armed in ((10, 0), (18, 1)):
         forged_buf = bytearray(raw19[:-32])
         forged_buf[header_start + 13] = forged_armed
-        struct.pack_into("<Q", forged_buf, header_start + 304, forged_cycle)
+        struct.pack_into("<Q", forged_buf, header_start + 312, forged_cycle)
         struct.pack_into(
-            "<Q", forged_buf, header_start + 312, 1501 + (forged_cycle - 1) * 3000
+            "<Q", forged_buf, header_start + 320, 1501 + (forged_cycle - 1) * 3000
         )
         forged_path = tmp_path / f"forged_{forged_cycle}.ckpt"
         forged_path.write_bytes(bytes(forged_buf) + hashlib.sha256(forged_buf).digest())
@@ -1224,9 +1230,16 @@ module cpu_ooo (
     input logic i_trap_pc
 );
   logic dbg_trap_taken_q /* verilator public_flat_rd */ = 1'b0;
+  logic dbg_rob_commit_reg_valid /* verilator public_flat_rd */ = 1'b1;
+  logic dbg_rob_commit_2_reg_valid /* verilator public_flat_rd */ = 1'b0;
+  logic [63:0] dbg_rob_commit_reg_pc /* verilator public_flat_rd */ = 64'h4;
+  logic [63:0] dbg_rob_commit_2_reg_pc /* verilator public_flat_rd */ = 64'h0;
   logic [1:0] instruction_retired_count = 2'd0;
   logic [1:0] commit_branch_retired_count = 2'd0;
   logic [1:0] commit_branch_mispredict_count = 2'd0;
+  // Separate one reset PC per program boot from the smoke test's JAL loop.
+  always_ff @(posedge i_clk)
+    dbg_rob_commit_reg_pc <= (frost.step == 5) ? 0 : 64'h4;
   logic [1:0] retired_next;
   bit trap_pending;
   sub_tomasulo u_tomasulo (

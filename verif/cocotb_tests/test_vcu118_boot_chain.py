@@ -36,6 +36,7 @@ from cocotb_tests.instruction_trace import IntegerRegisters, fields
 from cocotb_tests.sim_assertions import enable_simulation_assertions
 from cocotb_tests.test_real_program import (
     _load_imem_predecode_model,
+    check_program_entry,
     hold_nic_without_mac_clocks,
     load_program_images,
     prepare_program_start,
@@ -117,6 +118,9 @@ async def start_flash(
     await ClockCycles(dut.i_clk, 12)
     await wait_for_power_on_reset(dut)
     await FallingEdge(dut.i_clk)
+    if not clocks_running:
+        # This bench supplies its own clocks, also for preloaded SRAM.
+        cocotb.start_soon(check_program_entry(dut))
     if reload_images:
         load_program_images(dut)
     else:
@@ -125,9 +129,12 @@ async def start_flash(
     enable_simulation_assertions()
     # Release reset after the selected SoC edge within the divided-clock period.
     await RisingEdge(dut.i_clk_div4)
+    # Both clocks rise in one time step. Count SoC edges from the next fall,
+    # so a task already waiting for them does not change the phase.
+    await FallingEdge(dut.i_clk)
     if reset_release_phase:
         await ClockCycles(dut.i_clk, reset_release_phase)
-    await FallingEdge(dut.i_clk)
+        await FallingEdge(dut.i_clk)
     dut.i_rst_n.value = 1
     clock = cocotb.start_soon(nor.clock())
     select = cocotb.start_soon(nor.select())

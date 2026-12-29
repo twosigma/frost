@@ -610,6 +610,7 @@ struct Stop {
     uint64_t drain = 0;
     uint64_t edge = 0; // One-based end edge, or zero while waiting for a match.
     uint64_t end_byte = 0;
+    uint64_t entries = 0; // Saturate at two, including during diagnostic captures.
 
     // Call only after appending a new byte. A prefix from a checkpoint
     // can participate in the match but cannot finish it.
@@ -631,6 +632,7 @@ struct Stop {
     {
         edge = 0;
         end_byte = 0;
+        entries = 0;
     }
 };
 
@@ -846,7 +848,7 @@ Digest file_digest(const fs::path &path)
 // The format is local to one executable, including its ABI and byte order.
 struct Checkpoint {
     char magic[8] = "FROST\r\n";
-    uint32_t version = 1;
+    uint32_t version = 2;
     uint8_t arm_after_reset = 0;
     uint8_t armed = 0;
     char source[65] = FROST_SOURCE_SHA256;
@@ -854,6 +856,7 @@ struct Checkpoint {
     Digest binary;
     Digest controls;
     std::array<Digest, std::size(kImages)> images;
+    uint64_t entries = 0;
     uint64_t cycles = 0;
     uint64_t simtime = 0;
     uint64_t marker_edge = 0;
@@ -863,7 +866,7 @@ struct Checkpoint {
     uint64_t marker_bytes = 0;
     uint64_t uart_bytes = 0;
 };
-static_assert(std::is_trivially_copyable_v<Checkpoint> && sizeof(Checkpoint) == 368);
+static_assert(std::is_trivially_copyable_v<Checkpoint> && sizeof(Checkpoint) == 376);
 
 Digest runtime_digest(uint64_t threads, bool numa_assign, const std::vector<const char *> &args)
 {
@@ -934,6 +937,7 @@ void stage_checkpoint(CheckpointTempFile &file,
     saved.cycles = cycles;
     saved.simtime = top.contextp()->time();
     saved.armed = frost_sim_assertions_enabled();
+    saved.entries = stop.entries;
     saved.marker_edge = stop.edge;
     saved.end_byte = stop.end_byte;
     saved.drain = stop.drain;
@@ -1049,6 +1053,10 @@ Checkpoint read_checkpoint(const fs::path &path,
          uart.compare(saved.end_byte - marker.size(), marker.size(), marker) != 0)) {
         throw std::runtime_error("invalid checkpoint stop marker or end edge");
     }
+    if (saved.entries > 2) {
+        throw std::runtime_error("invalid checkpoint reset PC count");
+    }
+    stop.entries = saved.entries;
     if (marker == stop.marker && saved.drain == stop.drain) {
         stop.edge = saved.marker_edge;
         stop.end_byte = saved.end_byte;
@@ -1944,6 +1952,11 @@ try {
         // is already low before the first rise.
         const uint64_t reset_end = kResetCycles + (run_idx > 1);
         bool nic_access = false;
+        bool restarted = !stop.marker.empty() && stop.entries > 1;
+        if (restarted) {
+            std::cerr << "Error: checkpoint includes a program restart without reset\n";
+            failed = true;
+        }
         const uint64_t boot_start_cycle = run_idx == 1 ? start_cycle : 0;
 
         while (!failed && !ctx->gotFinish() && !g_interrupted &&
@@ -1992,8 +2005,37 @@ try {
                 stop.observe(uart_output, boot_edge + 1);
             }
 
+            // This is also asserted by software SYSRESET and debug reset.
+            // It drives the common-clock CPU reset on this rising edge.
+            const bool reset_requested =
+                root->frost__DOT__cpu_and_memory_subsystem__DOT__soc__DOT__reset_request_soc;
             top->i_clk = 1;
             top->eval();
+            // Match the registered retirement count with the registered
+            // commit PCs on this edge. A trap, replay or idle head at zero
+            // cannot count as a second execution of the boot instruction.
+            if (boot_edge >= reset_end) {
+                if (reset_requested) {
+                    stop.entries = 0;
+                } else if (stat_retired) {
+                    const bool first =
+                        root->frost__DOT__cpu_and_memory_subsystem__DOT__cpu__DOT__hart__DOT__cpu_inst__DOT__dbg_rob_commit_reg_valid &&
+                        root->frost__DOT__cpu_and_memory_subsystem__DOT__cpu__DOT__hart__DOT__cpu_inst__DOT__dbg_rob_commit_reg_pc ==
+                            0;
+                    const bool second =
+                        root->frost__DOT__cpu_and_memory_subsystem__DOT__cpu__DOT__hart__DOT__cpu_inst__DOT__dbg_rob_commit_2_reg_valid &&
+                        root->frost__DOT__cpu_and_memory_subsystem__DOT__cpu__DOT__hart__DOT__cpu_inst__DOT__dbg_rob_commit_2_reg_pc ==
+                            0;
+                    stop.entries = std::min<uint64_t>(2, stop.entries + first + second);
+                    if (stop.entries > 1 && !stop.marker.empty()) {
+                        std::cerr << "Error: program restarted without reset at boot " << run_idx
+                                  << " cycle " << boot_edge + 1 << " (PC 0)\n";
+                        restarted = true;
+                        failed = true;
+                        break;
+                    }
+                }
+            }
             // Program boots hold both MAC clocks low. The SoC registers
             // accesses on this edge and qualifies them with local reset.
             if (global_edge >= kResetCycles &&
@@ -2203,7 +2245,8 @@ try {
             saved_at_target && save_at_cycle != 0 && max_cycles == save_at_cycle;
         passed = false;
         if (failed) {
-            stop_reason = reset_failed      ? "nic_reset"
+            stop_reason = restarted         ? "program_restart"
+                          : reset_failed    ? "nic_reset"
                           : nic_access      ? "nic_access"
                           : uart_failed     ? "uart_failure"
                           : ctx->gotError() ? "hdl_error"

@@ -1223,3 +1223,50 @@ def test_vector_service_rejects_wrong_or_early_release() -> None:
             service.response(2, 0, 4)
         with pytest.raises(AssertionError):
             service.done(1 if fault == "missing_write" else 2, True)
+
+
+@pytest.mark.parametrize("slot", [1, 2])
+def test_repeated_reset_pc(monkeypatch: pytest.MonkeyPatch, slot: int) -> None:
+    """Ignore idle slots, squashed heads and real resets. Catch either retirement."""
+    bench = importlib.import_module("cocotb_tests.test_real_program")
+    signals = (
+        "rst_self",
+        "instruction_retired_count",
+        "dbg_rob_commit_reg_valid",
+        "dbg_rob_commit_reg_pc",
+        "dbg_rob_commit_2_reg_valid",
+        "dbg_rob_commit_2_reg_pc",
+    )
+    cpu = SimpleNamespace(**{name: SimpleNamespace(value=0) for name in signals})
+    hart = SimpleNamespace(cpu_inst=cpu)
+    platform = (
+        SimpleNamespace(soc=object(), cpu=SimpleNamespace(hart=hart))
+        if slot == 1
+        else SimpleNamespace(cpu_inst=cpu)
+    )
+    dut = SimpleNamespace(cpu_and_memory_subsystem=platform)
+    samples = iter(
+        [
+            (1, 2, 1, 0, 1, 0),
+            (0, 1, 1, 0, 0, 0),
+            (0, 0, 1, 0, 0, 0),
+            (0, 1, 1, 4, 0, 0),
+            (0, 1, 0, 0, 0, 0),
+            (1, 0, 0, 0, 0, 0),
+            (0, 2, 1, 0, 1, 4),
+            (0, 2, 1, 8, 1, 12),
+            (0, 1, 1, 0, 0, 0) if slot == 1 else (0, 2, 1, 16, 1, 0),
+        ]
+    )
+
+    class Edge:
+        def __await__(self) -> Iterator[None]:
+            for name, value in zip(signals, next(samples), strict=True):
+                getattr(cpu, name).value = value
+            return iter(())
+
+    monkeypatch.setattr(bench, "cpu_clock", lambda _: None)
+    monkeypatch.setattr(bench, "RisingEdge", lambda _: Edge())
+    with pytest.raises(AssertionError, match=f"program restarted .*slot {slot}"):
+        asyncio.run(bench.check_program_entry(dut))
+    assert not list(samples)

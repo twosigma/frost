@@ -669,6 +669,10 @@ async def generate_divided_clock(
         divided.value = level
     await ReadWrite()
     image_loader(dut)
+    # Start once per test, even when a program reloads its images later.
+    # The startup smoke uses its own loader for a jump to itself at zero.
+    if image_loader is load_program_images:
+        cocotb.start_soon(check_program_entry(dut, core_clock))
     cocotb.start_soon(_arm_simulation_assertions(cpu_reset, arm_assertions))
     while True:
         await clock_edge
@@ -773,6 +777,37 @@ NUM_RUNS = int(os.environ.get("COCOTB_NUM_RUNS", 2))
 # frost.sv needs at least 20 (five i_clk_div4 cycles) so that each dual-clock
 # FIFO applies reset on its i_clk_div4 side while its i_clk side is still held.
 RESET_CYCLES = 20
+
+
+async def check_program_entry(dut: Any, clock: Any | None = None) -> None:
+    """Check the reset instruction once per boot, including the post-verdict drain."""
+    # A standalone SoC has no CPU. TestRIG injects its own instruction
+    # stream. The RVFI memory configuration runs the ordinary boot image.
+    platform = getattr(dut, "cpu_and_memory_subsystem", None)
+    if platform is None or (
+        hasattr(platform, "u_rvfi_dii") and not hasattr(platform, "soc")
+    ):
+        return
+    cpu = platform.cpu.hart.cpu_inst if hasattr(platform, "soc") else platform.cpu_inst
+    reset = cpu.rst_self
+    retired = cpu.instruction_retired_count
+    valid, pc = cpu.dbg_rob_commit_reg_valid, cpu.dbg_rob_commit_reg_pc
+    valid2, pc2 = cpu.dbg_rob_commit_2_reg_valid, cpu.dbg_rob_commit_2_reg_pc
+    edge = RisingEdge(cpu_clock(dut) if clock is None else clock)
+    seen = False
+    while True:
+        await edge
+        if reset.value:
+            seen = False
+        elif retired.value:
+            # These mirrors and the count refer to the same registered
+            # commit. Invalid slots can hold the reset PC indefinitely.
+            if valid.value and int(pc.value) == 0:
+                assert not seen, "program restarted without reset (PC 0, slot 1)"
+                seen = True
+            if valid2.value and int(pc2.value) == 0:
+                assert not seen, "program restarted without reset (PC 0, slot 2)"
+                seen = True
 
 
 class UartMonitor:
