@@ -5312,8 +5312,6 @@ FORMAL_TARGETS = [
         "a slot-2 bubble. With the slot-2 bimodal fallback on they match on every packet except "
         "a slot-2 branch that only its bimodal bit predicts taken",
         tasks=(
-            "bmc",
-            "bmc_slot2_bimodal",
             "prove",
             "prove_cold_return",
             "prove_slot2_bimodal",
@@ -5321,6 +5319,7 @@ FORMAL_TARGETS = [
             "cover_cold_return",
             "cover_slot2_bimodal",
         ),
+        local_tasks=("bmc",),
     ),
     FormalTarget(
         "tage_predictor_twin.sby",
@@ -9481,10 +9480,6 @@ SBY_TASKS = [
     (
         "if_slot2_bimodal_cover",
         "Reachability of a slot-2 branch with its bimodal bit set, and the slot-2 packets",
-    ),
-    (
-        "bmc_slot2_bimodal",
-        "Bounded comparison with the slot-2 bimodal fallback on, without the branches it redirects",
     ),
     (
         "prove_slot2_bimodal",
@@ -14455,6 +14450,24 @@ def test_predictor_twins_use_the_core_connections() -> None:
     assert pin(twin_hist, "i_base_taken") == f"i.{base}"
 
 
+def test_pd_history_twin_safety_profiles() -> None:
+    """Run induction and reachability for every profile, keeping the mutation search local."""
+    target = next(t for t in FORMAL_TARGETS if t.name == "pd_history_twin")
+    assert target.local_tasks == ("bmc",)
+    assert set(target.tasks) == {
+        f"{mode}{suffix}"
+        for mode in ("prove", "cover")
+        for suffix in ("", "_cold_return", "_slot2_bimodal")
+    }
+    path = Path(__file__).resolve().parents[1] / FORMAL_DIR / target.sby_file
+    configs = sby_config.resolved(path)
+    assert configs["bmc"].files == configs["prove"].files
+    assert (
+        configs["bmc"].sections(path.parent)["[script]"]
+        == configs["prove"].sections(path.parent)["[script]"]
+    )
+
+
 def test_fetch_contract_selects_its_mutation_cases() -> None:
     """Editing the shared monitor selects the IF case and the history twin's PD cases."""
     from formal_selection import FIXTURE_PROOFS, ROOT, affected_nodes
@@ -18233,7 +18246,6 @@ PREDICTOR_ASSERTION_TASKS |= {
         depth,
     )
     for task, depth in (
-        ("bmc_slot2_bimodal", 12),
         ("prove_slot2_bimodal", 3),
         ("cover_slot2_bimodal", 7),
     )
@@ -32402,7 +32414,7 @@ def test_formal_runner_task_timeout(
     capture_output: bool,
 ) -> None:
     """CLI and captured runs apply each task's measured wall-clock allowance."""
-    target = next(target for target in FORMAL_TARGETS if target.name == target_name)
+    target = next(t for t in all_formal_targets() if t.name == target_name)
     assert task in target.tasks
     original_run = formal_process.run
     calls: list[dict[str, Any]] = []

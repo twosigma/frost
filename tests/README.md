@@ -7023,7 +7023,9 @@ targets compare every prediction and RAM port with the original predictors.
 The `*_halfword_key` tasks compare the upper halfword's results as well, with
 the direction predictor's `HALFWORD_KEY` set.
 The `pd_history_twin` target compares PD and history together across the register
-boundary, including both decode packets and all training outputs. When
+boundary, including both decode packets and all training outputs. CI runs
+induction and cover for all three profiles. The local twelve-cycle `bmc`
+provides reset traces for the default profile's mutation tests. When
 ITTAGE overrides a fast-taken call, the original PD omits the stack push.
 The twin uses the reference packet to check that the corrected PD pushes
 the address just past the call. Its `prove_cold_return` task sets the candidate's

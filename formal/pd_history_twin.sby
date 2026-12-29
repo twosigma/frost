@@ -1,12 +1,12 @@
 [tasks]
-bmc plain
-bmc_slot2_bimodal bmc bimodal
 prove plain
 prove_cold_return prove cold
 prove_slot2_bimodal prove bimodal
 cover plain
 cover_cold_return cover cold
 cover_slot2_bimodal cover bimodal
+# The predictor mutation tests use the reset search to reproduce faults.
+bmc plain
 
 [options]
 bmc: mode bmc
