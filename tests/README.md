@@ -10274,5 +10274,7 @@ combined executor and unit at all three widths, the engine at 128 and
 256 and the disabled engine at 256. The BF16 formal selection includes
 the pair, both lanes, a VLEN 256 sequencer partition and the shared
 integer/BF16 ownership check. Use the CLI for additional partitions,
-the debug sweeps, isolated BF16 execution and the arithmetic covers.
+the debug sweeps, isolated BF16 execution, the arithmetic covers and
+`zvvm_v512_matrix` (bounded VLEN 512 matrix sequencing and inductive
+`vec_unit` half-register-file reservation and pending-flag checks).
 The `zvvm_decode_all` tasks exercise the three datapaths together.
