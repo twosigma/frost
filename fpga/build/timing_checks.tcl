@@ -136,7 +136,7 @@ proc require_final_clocks {board} {
 }
 
 # Safely evaluate a Vivado selector from report_bus_skew without Tcl eval.
-proc vcu118_resolve_selector {expr} {
+proc resolve_skew_selector {expr} {
     set expr [string trim $expr]
     if {![regexp {^\[(.+)\]$} $expr -> inner]} {
         return -code error "not a bracketed query"
@@ -181,7 +181,7 @@ proc vcu118_resolve_selector {expr} {
     set args {}
     foreach tok [lrange $tokens 1 end] {
         if {[string index $tok 0] eq "\[" && [string index $tok end] eq "\]"} {
-            lappend args [vcu118_resolve_selector $tok]
+            lappend args [resolve_skew_selector $tok]
         } elseif {[string index $tok 0] eq "\{" && [string index $tok end] eq "\}"} {
             lappend args [string range $tok 1 end-1]
         } elseif {[string index $tok 0] eq "\"" && [string index $tok end] eq "\""} {
@@ -195,9 +195,11 @@ proc vcu118_resolve_selector {expr} {
 }
 
 # Check the cells listed in one report constraint against the linked netlist.
-proc vcu118_skew_shortfall {crossing from to endpoints} {
+proc skew_shortfall {board crossing from to endpoints} {
+    # Use the X3 XDC pattern to include copies of the first-stage registers.
+    set stage [expr {$board eq "x3" ? {stage_q_reg[0]*} : {stage_q_reg[0][*]*}}]
     set pins [get_pins -quiet -hierarchical -filter [format {
-        NAME =~ "*%s/stage_q_reg[0][*]*/D"} $crossing]]
+        NAME =~ "*%s/%s/D"} $crossing $stage]]
     if {![llength $pins]} {return "no first stage in the netlist"}
     if {$endpoints < [llength $pins]} {
         return "$endpoints of [llength $pins] endpoints"
@@ -211,7 +213,7 @@ proc vcu118_skew_shortfall {crossing from to endpoints} {
     foreach {selector cells} [list $from $sources $to $sinks] {
         # Read the report's get_cells query without running arbitrary Tcl commands.
         if {![regexp {^\[get_cells .+\]$} $selector] ||
-            [catch {vcu118_resolve_selector $selector} members]} {
+            [catch {resolve_skew_selector $selector} members]} {
             return "unreadable cell list $selector"
         }
         foreach cell $cells {
@@ -222,27 +224,23 @@ proc vcu118_skew_shortfall {crossing from to endpoints} {
 }
 
 # Require each board crossing by destination, independently of Vivado's IDs.
-# On VCU118 each required bus has all its cells in one constraint.
+# One constraint must cover all first-stage cells and their drivers.
 proc require_skew_coverage {board path} {
     set required {}
-    set events {0 1 2 3 4 5 8 9 10 15}
-    set mac [expr {$board eq "x3" ? "" : "nic_mac/u_cdc"}]
-    foreach index $events {
-        lappend required [format {%s/g_events[%d].u_count/sync_gray} $mac $index]
+    set macs {nic_mac}
+    foreach index {0 1 2 3 4 5 8 9 10 15} {
+        lappend required [format {nic_mac/u_cdc/g_events[%d].u_count/sync_gray} $index]
     }
-    if {$board eq "x3"} {
-        foreach fifo {u_tx_fifo u_rx_fifo u_tx_csum_fifo} {
-            foreach pointer {sync_rptr sync_wptr} {lappend required /$fifo/$pointer}
-        }
-    } else {
+    if {$board eq "vcu118"} {
+        lappend macs nic_1g_mac
         foreach index {0 1 2 4 6 7 8 9 10 11 12 13 15 16 17 18 19 20} {
             lappend required [format {nic_1g_mac/u_cdc/g_events[%d].u_count/sync_gray} $index]
         }
-        foreach mac {nic_mac nic_1g_mac} {
-            foreach fifo {u_tx_fifo u_rx_fifo u_tx_csum_fifo} {
-                foreach pointer {sync_rptr sync_wptr} {
-                    lappend required $mac/u_cdc/$fifo/$pointer
-                }
+    }
+    foreach mac $macs {
+        foreach fifo {u_tx_fifo u_rx_fifo u_tx_csum_fifo} {
+            foreach pointer {sync_rptr sync_wptr} {
+                lappend required $mac/u_cdc/$fifo/$pointer
             }
         }
     }
@@ -263,7 +261,7 @@ proc require_skew_coverage {board path} {
             if {[llength $entry] && [regexp {^\s*Endpoints:\s+([0-9]+)\s*$} $line -> endpoints]} {
                 lassign $entry crossing from to
                 set entry {}
-                set missing [vcu118_skew_shortfall $crossing $from $to $endpoints]
+                set missing [skew_shortfall $board $crossing $from $to $endpoints]
                 if {$missing eq ""} {
                     set required [lsearch -all -inline -not -exact $required $crossing]
                     dict unset shortfalls $crossing
@@ -277,9 +275,7 @@ proc require_skew_coverage {board path} {
                 if {$current eq ""} {error "Unassociated bus-skew constraint for $crossing"}
                 set current ""
                 if {$limit <= 0 || $limit > 3.0} {error "Invalid skew limit on $crossing"}
-                if {$board ne "vcu118"} {
-                    set required [lsearch -all -inline -not -exact $required $crossing]
-                } elseif {[regexp {^set_bus_skew -from (.+) -to } $line -> from]} {
+                if {[regexp {^set_bus_skew -from (.+) -to } $line -> from]} {
                     set entry [list $crossing $from $dest]
                 }
                 break
