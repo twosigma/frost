@@ -40,6 +40,7 @@ import os
 import re
 import shutil
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -1099,7 +1100,8 @@ def check_base_initramfs(base: Path, payload: bytes) -> None:
 
     Check for INITRAMFS_COUNTER_TOKEN in the program before appending an archive.
     The kernel unpacks concatenated archives in order, so a later copy replaces
-    an earlier one: every copy must hold the token. Links are not followed.
+    an earlier one: every copy must be a regular file that holds the token,
+    whichever way its path is spelled. Links are not followed.
     """
     if len(payload) % CPIO_ALIGN:
         raise RuntimeError(
@@ -1108,13 +1110,17 @@ def check_base_initramfs(base: Path, payload: bytes) -> None:
             "unless the remainder is aligned (init/initramfs.c, do_reset)"
         )
     programs = [
-        data
-        for name, _, data in cpio_members(payload)
-        if name.removeprefix("./") == INITRAMFS_COUNTER_PROGRAM
+        (mode, data)
+        for name, mode, data in cpio_members(payload)
+        if os.path.normpath(f"/{name}").lstrip("/") == INITRAMFS_COUNTER_PROGRAM
     ]
     if not programs:
         raise RuntimeError(f"{base}: holds no /{INITRAMFS_COUNTER_PROGRAM}")
-    if any(INITRAMFS_COUNTER_TOKEN.encode() not in program for program in programs):
+    if not all(stat.S_ISREG(mode) for mode, _ in programs):
+        raise RuntimeError(
+            f"{base}: its /{INITRAMFS_COUNTER_PROGRAM} is not a regular file"
+        )
+    if any(INITRAMFS_COUNTER_TOKEN.encode() not in data for _, data in programs):
         raise RuntimeError(
             f"{base}: its /{INITRAMFS_COUNTER_PROGRAM} predates "
             f"{INITRAMFS_COUNTER_TOKEN}, so the archive is out of date. "

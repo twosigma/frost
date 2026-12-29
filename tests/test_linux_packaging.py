@@ -5557,6 +5557,23 @@ def test_debian_kernel_refuses_a_base_that_cannot_drive_the_gates(
         with pytest.raises(RuntimeError, match="predates FROST_COUNTERS"):
             helper.compose_initramfs(base, tmp_path / "out.cpio", modules=modules)
 
+    # The kernel resolves other spellings of the path to the same file.
+    for spelled in (
+        "./usr/bin/frost_stress",
+        "/usr/bin/frost_stress",
+        "usr//bin/frost_stress",
+        "usr/bin/../bin/frost_stress",
+    ):
+        base.write_bytes(current + _newc_archive([(spelled, 0o100755, b"ELF...old")]))
+        with pytest.raises(RuntimeError, match="predates FROST_COUNTERS"):
+            helper.compose_initramfs(base, tmp_path / "out.cpio", modules=modules)
+
+    # A symbolic link's data is its target path, which can contain the token.
+    link = ("usr/bin/frost_stress", 0o120777, b"/tmp/FROST_COUNTERS")
+    base.write_bytes(current + _newc_archive([link]))
+    with pytest.raises(RuntimeError, match="is not a regular file"):
+        helper.compose_initramfs(base, tmp_path / "out.cpio", modules=modules)
+
     # The current archive passes, and nothing was written for the refusals.
     base.write_bytes(_newc_archive(BASE_ENTRIES))
     assert helper.compose_initramfs(
