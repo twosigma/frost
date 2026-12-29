@@ -38,6 +38,8 @@ import test_run_yosys
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = "image-test"
+# Each shard can parse its own registry. Staged proof trees are case-local.
+FAST_PYTHON_SHARDABLE = True
 
 
 class Capsys:
@@ -63,6 +65,8 @@ def unmarked_push(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_every_formal_task_has_a_key() -> None:
     """Every CI task has a key. Local diagnostics have only input declarations."""
     registry = ci_reuse.FormalRegistry(ROOT)
+    targets = {target.name: target for target in test_run_formal.FORMAL_TARGETS}
+    assert len(targets) == len(test_run_formal.FORMAL_TARGETS)
     expected = {
         f"{target.name}_{task}"
         for target in test_run_formal.FORMAL_TARGETS
@@ -78,9 +82,7 @@ def test_every_formal_task_has_a_key() -> None:
     cache = ci_reuse.FileCache()
     keys = set()
     for test_id, task in registry.tasks.items():
-        target = next(
-            t for t in test_run_formal.FORMAL_TARGETS if t.name == task.target
-        )
+        target = targets[task.target]
         assert target.sby_file == task.sby_file
         assert registry.timeout(task) == test_run_formal.formal_task_timeout_s(
             task.target, task.task
@@ -153,9 +155,52 @@ def formal_tree(root: Path) -> Path:
     return root
 
 
-def formal_key(root: Path, test_id: str = "trap_unit_bmc", tools: str = TOOLS) -> str:
-    """Return a formal key computed from scratch."""
-    return ci_reuse.formal_task_key(root, test_id, tools)
+class StagedFormalKeys:
+    """Compute keys for independent proof trees with a common runner."""
+
+    def __init__(self) -> None:
+        """Snapshot both sources read by FormalRegistry."""
+        sources = (Path("tests/test_run_formal.py"), sby_config.DEFINE_INPUTS_PATH)
+        self.inputs = {path: (ROOT / path).read_bytes() for path in sources}
+        self.original = ci_reuse.FormalRegistry(ROOT)
+
+    def registry(self, root: Path) -> ci_reuse.FormalRegistry:
+        """Parse a staged runner or define declaration whenever its bytes differ."""
+        for path, data in self.inputs.items():
+            staged = root / path
+            if not staged.is_file() or staged.read_bytes() != data:
+                return ci_reuse.FormalRegistry(root)
+        return self.original
+
+    def __call__(
+        self, root: Path, test_id: str = "trap_unit_bmc", tools: str = TOOLS
+    ) -> str:
+        """Read all proof and harness files with a fresh digest cache."""
+        return ci_reuse.formal_task_key(root, test_id, tools, self.registry(root))
+
+
+@pytest.fixture(scope="module")
+def formal_key() -> StagedFormalKeys:
+    """Share registry parsing across copies of the same sources."""
+    return StagedFormalKeys()
+
+
+def test_staged_registry_inputs(tmp_path: Path, formal_key: StagedFormalKeys) -> None:
+    """Check the shared and edited declarations against independent key builds."""
+    root = formal_tree(tmp_path)
+    assert formal_key.registry(root) is formal_key.registry(ROOT)
+    before = formal_key(root)
+    assert before == ci_reuse.formal_task_key(root, "trap_unit_bmc", TOOLS)
+    declarations = root / sby_config.DEFINE_INPUTS_PATH
+    rows = json.loads(declarations.read_text())
+    rows["trap_unit:bmc"].append("design 0 read 1: read -formal -DTEST trap_unit.sv")
+    declarations.write_text(json.dumps(rows))
+    after = formal_key(root)
+    assert after != before
+    assert after == ci_reuse.formal_task_key(root, "trap_unit_bmc", TOOLS)
+    declarations.unlink()
+    with pytest.raises(ci_reuse.ReuseKeyError, match="formal_define_inputs"):
+        formal_key(root)
 
 
 def test_formal_key_contains_the_task_define_declaration(
@@ -171,7 +216,7 @@ def test_formal_key_contains_the_task_define_declaration(
         return digest(payload)
 
     monkeypatch.setattr(ci_reuse, "canonical_digest", record_digest)
-    formal_key(ROOT, "pm_mode_select_bmc_ddr36")
+    ci_reuse.formal_task_key(ROOT, "pm_mode_select_bmc_ddr36", TOOLS)
     (payload,) = key_payloads
     declaration = sby_config.read_define_inputs(ROOT)["pm_mode_select:bmc_ddr36"]
     assert payload["define_inputs"] == declaration
@@ -208,7 +253,9 @@ def edit(path: Path, old: str, new: str) -> None:
         "new_helper",
     ],
 )
-def test_formal_key_changes_with_each_input(tmp_path: Path, change: str) -> None:
+def test_formal_key_changes_with_each_input(
+    tmp_path: Path, change: str, formal_key: StagedFormalKeys
+) -> None:
     """Changing any single input of a formal task changes its key."""
     root = formal_tree(tmp_path)
     before = formal_key(root)
@@ -269,9 +316,16 @@ def test_formal_key_changes_with_each_input(tmp_path: Path, change: str) -> None
         "unrelated_file",
     ],
 )
-def test_formal_key_ignores_everything_else(tmp_path: Path, change: str) -> None:
+def test_formal_key_ignores_everything_else(
+    tmp_path: Path, change: str, formal_key: StagedFormalKeys
+) -> None:
     """Edits outside a task's inputs, and the checkout's location, keep its key."""
     root = formal_tree(tmp_path / "a")
+    if change == "checkout_path":
+        other = formal_tree(tmp_path / "b")
+        before = ci_reuse.formal_task_key(root, "trap_unit_bmc", TOOLS)
+        assert ci_reuse.formal_task_key(other, "trap_unit_bmc", TOOLS) == before
+        return
     before = formal_key(root)
     module = root / "tests/test_run_formal.py"
     if change == "description":
@@ -294,10 +348,6 @@ def test_formal_key_ignores_everything_else(tmp_path: Path, change: str) -> None
             "def test_formal_target_tasks_are_registered() -> None:\n",
             "def test_formal_target_tasks_are_registered() -> None:\n    # x\n",
         )
-    elif change == "checkout_path":
-        other = formal_tree(tmp_path / "b")
-        assert formal_key(other) == before
-        return
     elif change == "file_order":
         proof = root / TRAP_PROOF.relative_to(ROOT)
         body = proof.read_text().splitlines()
@@ -497,7 +547,7 @@ def test_formal_key_file_list_is_order_independent() -> None:
     ],
 )
 def test_formal_key_rejects_files_outside_the_checkout(
-    tmp_path: Path, files_line: str | None
+    tmp_path: Path, files_line: str | None, formal_key: StagedFormalKeys
 ) -> None:
     """A [files] entry must be one relative path to a file of the checkout."""
     root = formal_tree(tmp_path / "repo")
@@ -1682,7 +1732,7 @@ def plan(root: Path, markers: Path, expression: str = "trap_unit") -> str:
 
 
 def test_plan_skips_the_image_only_when_every_task_is_reusable(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, formal_key: StagedFormalKeys
 ) -> None:
     """The host plan needs a matching selection record and a valid marker per task."""
     root = formal_tree(tmp_path / "repo")
