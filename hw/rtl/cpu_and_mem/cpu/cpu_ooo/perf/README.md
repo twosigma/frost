@@ -239,8 +239,8 @@ several room checks fail at once.
 ### Wrapper 42–51: ROB head-wait
 
 The counters read `o_perf_events` from `reorder_buffer.sv`. Counter 42 counts cycles with
-a valid unfinished ROB head and no full flush. Counters 43–49 recognize the
-classes below in priority order by branch, AMO or LR, store, then RS type.
+a valid unfinished ROB head and no full flush. Counters 43–49 give
+priority to branches, then AMO/LR/SC, then stores, then reservation station type.
 A head wait outside those classes, such as an `RS_NONE` `vcpop.m`, contributes
 only to 42.
 
@@ -251,8 +251,8 @@ only to 42.
 | 44 | 2 | `HEAD_WAIT_BRANCH` | cycle | …and the head is a branch or jump |
 | 45 | 3 | `HEAD_WAIT_MUL` | cycle | …and the head uses MUL_RS, including multiply, divide and `vset*` |
 | 46 | 4 | `HEAD_WAIT_MEM_LOAD` | cycle | …and the head is a load (INT or FP): a MEM-RS operation that is not a store or AMO |
-| 47 | 5 | `HEAD_WAIT_MEM_STORE` | cycle | …and the head is a store (including FP stores and SC) |
-| 48 | 6 | `HEAD_WAIT_MEM_AMO` | cycle | …and the head is an AMO or LR |
+| 47 | 5 | `HEAD_WAIT_MEM_STORE` | cycle | …and the head is an integer or floating-point store other than SC |
+| 48 | 6 | `HEAD_WAIT_MEM_AMO` | cycle | …and the head is an AMO, LR or SC |
 | 49 | 7 | `HEAD_WAIT_FP` | cycle | …and the head uses FP_RS, including `VARITH_F` |
 | 50 | 8 | (reserved) | n/a | Reads 0 |
 | 51 | 9 | (reserved) | n/a | Reads 0 |

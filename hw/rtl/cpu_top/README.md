@@ -306,7 +306,10 @@ speculative reads of the rejected bytes. The handler reads unchanged RAM.
 
 Executable Normal memory uses a direct-mapped instruction cache with `NORMAL_FETCH_LINES` 32-byte lines (default 256 lines, or 8 KiB). The same parameter is exposed by `frost`, `platform_top`, and the X3 subsystem and wrapper; it has no effect when `CACHE_NORMAL_MEMORY=0`. Two fill slots serve instruction windows and permitted next-line prefetches. The prefetch address must remain executable under the configured PMA. Branches retain these entries; FENCE.I, CPU reset, and debug GO requests invalidate them and discard old fills.
 
-The first halt enters the park loop without a GO. The Debug Module waits for the activation writes to reach instruction memory before it passes the halt request to the CPU, so the first fill sees the park instruction.
+The first halt enters the park loop without a GO. The Debug Module presents
+the halt request once the park instruction is visible to fetch. A pending
+first halt can extend hart reset through publication of the park loop.
+`dmcontrol.ndmreset` reads back the requested reset bit.
 
 With Normal instruction caching enabled, `debug_fetch_barrier` captures each debug GO target and issues a registered invalidation pulse before releasing GO to the CPU. The requester makes debug instruction writes visible before asserting GO and holds the request until acknowledgement or cancellation. Withdrawal cancels a pending GO even if its invalidation has already occurred. A held request cannot replay after acknowledgement and must drop for a clock edge before another request. CPU reset clears the barrier and the Debug Module withdraws any outstanding GO. The uncached profile connects GO directly to the CPU. Every accepted GO target must be executable uncached Normal memory below 4 GiB. Cached debug execution would also need L1I maintenance and is unsupported.
 

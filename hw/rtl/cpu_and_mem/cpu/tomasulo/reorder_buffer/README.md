@@ -146,13 +146,10 @@ Debug Mode transitions flush younger work, and hardware never sets
 A normal CDB completion leaves an allocation-time fault in place, while an
 exceptional one sets the exception and replaces the cause. ID marks F/D
 instructions illegal while `mstatus.FS` is Off, so no FP load or store
-reaches the memory pipeline and takes a memory fault. The only exceptional
-completion that can reach an entry with an allocation-time fault and name a
-different cause is an instruction fetch fault, which the privileged spec
-ranks above illegal-instruction: the fetch-fault pseudo-op carries the
-faulting fetch's bytes, and they can decode as, say, an access to a CSR that
-does not exist. Exceptional completions set the exception bit and cause only
-while the entry is valid, so a stale write for a recycled tag cannot
+reaches the memory pipeline and takes a memory fault. ID decodes a fetch
+fault as a NOP while preserving the fault and PC, so the raw instruction
+bytes cannot create a CSR access. Exceptional completions set the exception
+bit and cause only while the entry is valid, so a stale write for a recycled tag cannot
 overwrite the cause of the entry allocated there in the same cycle.
 
 ## Completion
