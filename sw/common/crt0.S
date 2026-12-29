@@ -50,7 +50,13 @@ _start:
     addi    t0, t0, 4
     j       8b
 
-9:  call    main
+9:
+#ifdef __riscv_vector
+    // Permit RVV instructions emitted in the compiled main prologue.
+    li      t0, (1 << 9)
+    csrs    mstatus, t0
+#endif
+    call    main
 
     // main() is not expected to return; spin here if it does.
 7:  j       7b
