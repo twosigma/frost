@@ -6271,7 +6271,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "nic_axis_boundary.sby",
-        "NIC AXI4-Stream beat-code bijection, abort code isolation and TX checksum side-FIFO framing.",
+        "NIC beat-code bijection, abort code isolation and a TX checksum framing model.",
         tasks=("prove", "cover"),
     ),
     FormalTarget(
@@ -6281,7 +6281,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "nic_diag.sby",
-        "NIC diagnostic CDC pin and register mapping, disabled slots, and PHY sample equivalence.",
+        "NIC TX FIFO handshakes, diagnostic CDC pins, disabled slots and PHY sample equivalence.",
         tasks=("prove", "cover"),
     ),
     FormalTarget(

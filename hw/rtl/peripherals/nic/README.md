@@ -943,7 +943,7 @@ controller. It also checks the four-clock reset window after DMA drain and
 each MAC domain's clock and generation requirements for READY.
 `nic_tx_beat_merge` proves byte order and end markers across segments,
 stalled tails and flushes. `nic_axis_boundary` proves the core-clock AXI4-Stream beat-code
-bijection and TX checksum side-FIFO framing. `nic_tx_hold` proves the hold
+bijection and a model of TX checksum framing. `nic_tx_hold` proves the hold
 rule at the engine's FIFO boundary and covers rejection and the reset drain.
 `cdc_mailbox` checks the two-phase CDC mailbox primitive under `cdc_reset_pair`.
 For the proof scope and the reset model's treatment of `nic_mac_cdc`'s
@@ -953,5 +953,6 @@ Linux driver testing uses `frost_nettest`. See the
 
 The `nic_rx_progress` and `eth10g_stop_fault` targets check local PAUSE
 inhibition and fresh PCS startup. The `nic_diag` proof checks the counter-to-register map and each live event
-counter's CDC boundary. It also checks the disabled diagnostic slots and
-the GMII PHY sample and acknowledgement sequence.
+counter's CDC boundary. It also checks the disabled diagnostic slots,
+the GMII PHY sample and acknowledgement sequence, and both MACs'
+TX data and checksum FIFO handshakes against the packet boundaries.
