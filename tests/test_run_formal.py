@@ -477,6 +477,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("lq_capture", "coh_lq_capture_plain_prove"): 120,
     ("lq_local_store", "bmc"): 360,
     ("lq_local_store", "cover"): 240,
+    ("lq_local_store_ext", "bmc"): 600,
+    ("lq_local_store_ext", "cover"): 300,
     ("lq_probe_store", "bmc"): 360,
     ("lq_probe_store", "cover"): 240,
     ("lq_units", "prove"): 180,
@@ -3672,6 +3674,16 @@ FORMAL_TARGETS = [
         "lq_local_store.sby",
         "A load under a matching store holder takes the updated L0 bytes or a complete SQ forward, "
         "never issues a read and cannot complete after recovery.",
+        tasks=("bmc", "cover"),
+    ),
+    FormalTarget(
+        "lq_local_store_ext.sby",
+        "Within 12 frames a sector hold blocks the modeled memory read. An L0 hit excludes a "
+        "live cut, atomic operation, coherence invalidation, block invalidation or admission "
+        "pulse. A held hit also excludes a prior block push, cut at push, prior atomic "
+        "activity, unrefilled invalidation and an empty mask. A kill suppresses results from "
+        "that cycle onward. Each valid result must equal the byte merge or modeled SQ data "
+        "after shifting and sign or zero extension.",
         tasks=("bmc", "cover"),
     ),
     FormalTarget(
@@ -15825,6 +15837,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "issue_valid_pins": ["prove", "cover", "product_prove", "product_cover"],
         "mmio_read_pins": ["prove", "cover"],
         "lq_state_pins": ["prove", "cover"],
+        "lq_local_store_ext": ["bmc", "cover"],
         "lq_sector_holders": ["cover"],
         "sdp_dist_ram": [
             f"{prefix}{mode}"
@@ -16087,6 +16100,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "l2tlb_scan",
         "lq_l0_store_update",
         "lq_state_pins",
+        "lq_local_store_ext",
         "lq_units",
         "mmio_read_pins",
         "nic_reset_split_equiv",
