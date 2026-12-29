@@ -7896,6 +7896,8 @@ production timer values.
 * `x3_nic_gty_supervisor` and `vcu118_nic_gty_supervisor` use short timers
   to move synchronized block lock across the first and tenth retry and
   collide RX-only completion with a one-sample or persistent PLL loss.
+  A one-sample loss during drain, loopback settle or the reset pulse must
+  also trigger a full restart without shortening an active pulse.
 * `x3_nic_gty_mac` and `vcu118_nic_gty_mac` connect the production
   supervisors to the 10G MAC in raw loopback. They stop the receive clock at
   each point of a frame, drop RX reset done for 100 ps and resume after gaps

@@ -5076,7 +5076,9 @@ witnesses include two PCS
 pulses followed by a datapath pulse and another PCS attempt, PHY reset
 preempting the last settle edge, and PLL loss competing with a due datapath
 retry in RUN. In a stalled RX wait, PLL loss or timeout escalates to full
-reset. Full completion requires synchronized PLL lock and ordered
+reset. The scoreboard also requires escalation on a collateral loss
+during drain, settle or an active RX-only pulse. An active pulse finishes
+first. Full completion requires synchronized PLL lock and ordered
 TX and RX done observations. Unexpected loss preempts either narrower
 completion, and a healthy completion wins on the timeout edge. A block
 lock sample on either retry boundary cancels that retry. A loopback change queued in a stalled full reset produces one RX

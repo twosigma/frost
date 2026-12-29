@@ -9186,7 +9186,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         f"{board}_nic_gty_supervisor": CocotbRunConfig(
             python_test_module="cocotb_tests.nic.test_gty_supervisor",
             hdl_toplevel_module=f"{board}_nic_gty_supervisor",
-            description=f"{board.upper()} block lock on retry and PLL loss at completion",
+            description=f"{board.upper()} retry boundary and PLL loss during RX resets",
             verilator_extra_args=(
                 "-GMS_CYCLES=8",
                 "-GLOCK_RETRY_MS=1",
