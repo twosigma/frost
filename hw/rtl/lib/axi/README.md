@@ -188,8 +188,9 @@ two-entry `axi_channel_register` on each of the five channels. AW, W and AR
 travel toward the slave. B and R return toward the master. Every VALID,
 payload and READY output comes directly from a
 register, with zero combinational paths between slave and master ports. Each
-channel accepts and presents one beat per cycle when the consumer is ready,
-and holds VALID and payload steady across stalls.
+channel sustains one beat per cycle and holds VALID and payload steady
+across stalls. If both entries fill, upstream READY rises after the first
+buffered beat is accepted downstream.
 
 `i_rst` is synchronous active-high at the flip-flops only. During reset every
 VALID and READY output clears on the clock edge and buffered beats are
