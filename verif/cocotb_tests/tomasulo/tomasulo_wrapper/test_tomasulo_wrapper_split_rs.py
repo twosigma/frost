@@ -934,6 +934,106 @@ async def test_split_sq_own_answer_repair_timing(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_held_fp_compare_flags_at_wide_commit(dut: Any) -> None:
+    """Hold FLTQ.H behind a slot-6 completion and retire NV beside DZ."""
+    iface = await setup_test(dut)
+    iface.set_commit_hold(True)
+    iface.set_all_fu_ready()
+    blocker = await iface.dispatch(AllocationRequest(pc=0x1000))
+    div, cmp_tag = [
+        await iface.dispatch(
+            AllocationRequest(
+                pc=pc,
+                rs_type=RS_FP,
+                is_fp_instruction=True,
+                has_fp_flags=True,
+                dest_valid=True,
+                dest_rf=rf,
+                dest_reg=rd,
+            )
+        )
+        for pc, rf, rd in ((0x1004, 1, 2), (0x1008, 0, 3))
+    ]
+    # A quiet comparison raises NV on a signaling NaN. The integer result
+    # is zero, so a value-only check cannot distinguish a lost exception.
+    iface.drive_split_rs_dispatch(
+        RS_FP,
+        rob_tag=cmp_tag,
+        op=instr_op_value("FLTQ_S"),
+        jalr_imm=1 << 6,  # FpHalfFmtBit
+        src1_ready=True,
+        src1_value=0xFFFF_FFFF_FFFF_7C01,
+        src2_ready=True,
+        src2_value=0xFFFF_FFFF_FFFF_3C00,
+        src3_ready=True,
+    )
+    await step_and_clear_dispatch(iface)
+    for _ in range(16):
+        if unpack_fu_complete(int(dut.fp_pipe_out.value)).valid:
+            break
+        await iface.step()
+    else:
+        raise AssertionError("FLTQ.H never reached the FIFO head")
+
+    offer = pack_fu_complete(
+        FuComplete(valid=True, tag=cmp_tag, value=0, fp_flags=0x10)
+    )
+    iface.drive_fu_complete(FU_FP_DIV, blocker, value=42)
+    await Timer(1, unit="ps")
+    assert int(dut.fp_pipe_adapter_to_arbiter.value) == offer
+    assert not dut.u_fp_pipe_adapter.i_grant.value
+    assert_cdb_packet(read_cdb_lanes(dut)[0], fu_type=FU_FP_DIV, tag=blocker, value=42)
+    await iface.step()
+    iface.clear_all_fu_completes()
+
+    # Release the vector slot and inject the older divide's completion on
+    # the engine lane. Keep the two ROB entries together for retirement.
+    inf = 0x7FF0_0000_0000_0000
+    iface.drive_fu_complete(FU_FP_ADD, div, value=inf, fp_flags=0x08)
+    await Timer(1, unit="ps")
+    assert (
+        dut.fp_pipe_adapter_result_pending.value and dut.u_fp_pipe_adapter.i_grant.value
+    )
+    assert int(dut.fp_pipe_adapter_to_arbiter.value) == offer
+    lanes = {p.tag: p for p in read_cdb_lanes(dut) if p.valid}
+    assert_cdb_packet(lanes[div], fu_type=FU_FP_ADD, tag=div, value=inf, fp_flags=0x08)
+    assert_cdb_packet(
+        lanes[cmp_tag], fu_type=FU_FP_DIV, tag=cmp_tag, value=0, fp_flags=0x10
+    )
+    await iface.step()
+    iface.clear_all_fu_completes()
+    registered = [
+        unpack_cdb_broadcast(int(signal.value))
+        for signal in (dut.cdb_bus_qualified, dut.cdb_bus_2_qualified)
+    ]
+    assert registered == list(lanes.values())
+    await iface.step()
+    iface.set_widen_commit_ok(False)
+    iface.set_commit_hold(False)
+    await Timer(1, unit="ps")
+    first = iface.read_commit()
+    assert (
+        first["valid"]
+        and first["tag"] == blocker
+        and not iface.read_commit_2()["valid"]
+    )
+    await iface.step()
+    iface.set_widen_commit_ok(True)
+    await Timer(1, unit="ps")
+    for commit, tag, value, flags in (
+        (iface.read_commit(), div, inf, 0x08),
+        (iface.read_commit_2(), cmp_tag, 0, 0x10),
+    ):
+        assert commit["valid"] and commit["tag"] == tag and not commit["exception"]
+        assert commit["has_fp_flags"] and commit["fp_flags"] == flags
+        assert commit["value"] == value
+    pair = (int(dut.o_commit_comb.value), int(dut.o_commit_comb_2.value))
+    await iface.step()
+    assert (int(dut.o_commit.value), int(dut.o_commit_2.value)) == pair
+    assert iface.rob_empty and not any(p.valid for p in read_cdb_lanes(dut))
+
+
+@cocotb.test()
 async def test_split_fp_held_offer_survives_mem_repair_and_reuse(dut: Any) -> None:
     """Keep a slot-two FSD waiting on a held FP result across younger row reuse."""
     iface = await setup_test(dut)
@@ -1933,11 +2033,27 @@ async def test_alu2_two_entry_buffer_fill_b2b_and_drain(dut: Any) -> None:
 
 @cocotb.test()
 async def test_alu2_two_entry_partial_flush_slot_matrix(dut: Any) -> None:
-    """Partial flush at ALU2 occupancy 2 kills slot0 only, slot1 only, both, or neither."""
-    # Mode selects which of the two buffered ALU2 entries (younger vs older relative to branch)
-    # are placed after the branch cut in the ROB.
-    for mode in ("kill_slot1_only", "kill_slot0_only", "kill_both", "keep_both"):
+    """Check all four kill masks and both arrival orders of wrapped faults."""
+    for mode in (
+        "kill_slot1_only",
+        "kill_slot0_only",
+        "kill_both",
+        "keep_both",
+        "keep_fault",
+        "promote_fault",
+    ):
         dut_if = await setup_test(dut)
+        faults = mode in ("keep_fault", "promote_fault")
+        if faults:
+            # Put the branch at 31 after twelve blockers and two older ALU operations.
+            for index in range(17):
+                tag = await dut_if.dispatch(AllocationRequest(pc=0x4000 + 4 * index))
+                dut_if.drive_fu_complete(FU_MUL, tag=tag, value=index)
+                await dut_if.step()
+                dut_if.clear_fu_complete(FU_MUL)
+            for _ in range(4):
+                await dut_if.step()
+            assert dut_if.rob_empty and dut_if.head_tag == 17
         dut_if.set_commit_hold(True)
         dut_if.set_fu_ready(RS_INT, False)
 
@@ -1954,7 +2070,7 @@ async def test_alu2_two_entry_partial_flush_slot_matrix(dut: Any) -> None:
         # For kill_slot0_only, give the younger op ready operands first so it
         # enters slot0 before the older op (which waits 1 cycle) enters slot1.
         cp_id = int(dut.o_checkpoint_alloc_id.value)
-        if mode == "kill_slot1_only":
+        if mode in ("kill_slot1_only", "keep_fault"):
             a0_tag = await dut_if.dispatch(AllocationRequest(pc=0x2000))
             s0_tag = await dut_if.dispatch(AllocationRequest(pc=0x2004))
             br_tag = await dut_if.dispatch(
@@ -1963,7 +2079,7 @@ async def test_alu2_two_entry_partial_flush_slot_matrix(dut: Any) -> None:
             s1_tag = await dut_if.dispatch(AllocationRequest(pc=0x200C))
             exp_survive = {a0_tag: 0x1001, s0_tag: 0x2002}
             exp_killed = {s1_tag}
-        elif mode == "kill_slot0_only":
+        elif mode in ("kill_slot0_only", "promote_fault"):
             a0_tag = await dut_if.dispatch(AllocationRequest(pc=0x2000))
             s1_tag = await dut_if.dispatch(AllocationRequest(pc=0x2004))
             br_tag = await dut_if.dispatch(
@@ -1991,6 +2107,13 @@ async def test_alu2_two_entry_partial_flush_slot_matrix(dut: Any) -> None:
             exp_survive = {a0_tag: 0x1001, s0_tag: 0x2002, s1_tag: 0x3003}
             exp_killed = set()
 
+        if faults:
+            assert br_tag == 31 and {s0_tag, s1_tag} == {30, 0}
+            # The two faults have different causes and fault addresses.
+            # Tag 30 survives in either arrival order.
+            cause, address = (1, 0x2006) if s0_tag == 30 else (12, 0x2004)
+            exp_survive[30] = address
+
         # Dispatch a0 (ALU0) and s0 (ALU2 slot0) ready immediately; dispatch s1
         # one cycle later (after s0 enters stage2b) so s0 is guaranteed to enter
         # slot0 and s1 enters slot1 even when s0 is younger than s1.
@@ -1998,7 +2121,8 @@ async def test_alu2_two_entry_partial_flush_slot_matrix(dut: Any) -> None:
             dut_if.drive_split_rs_dispatch(
                 RS_INT,
                 rob_tag=tag,
-                op=0,
+                op=instr_op_value("FETCH_FAULT") if faults and tag == s0_tag else 0,
+                imm=0x2006 if tag == 30 else 0x200E,
                 src1_ready=True,
                 src1_value=base,
                 src2_ready=True,
@@ -2017,7 +2141,8 @@ async def test_alu2_two_entry_partial_flush_slot_matrix(dut: Any) -> None:
         dut_if.drive_split_rs_dispatch(
             RS_INT,
             rob_tag=s1_tag,
-            op=0,
+            op=instr_op_value("FETCH_PAGE_FAULT") if faults else 0,
+            imm=0x2004 if s1_tag == 30 else 0x200C,
             src1_ready=True,
             src1_value=0x3000,
             src2_ready=True,
@@ -2045,9 +2170,13 @@ async def test_alu2_two_entry_partial_flush_slot_matrix(dut: Any) -> None:
             f"front={front_pkt.tag} (exp {s0_tag}), back={back_pkt.tag} (exp {s1_tag})"
         )
 
-        # Release CDB blockers and apply partial flush at br_tag.
-        dut_if.clear_fu_complete(FU_MUL)
-        dut_if.clear_fu_complete(FU_MEM)
+        if faults:
+            assert front_pkt.exception and front_pkt.exc_cause == 1
+            assert back_pkt.exception and back_pkt.exc_cause == 12
+
+        # Keep both lanes occupied through the cut for the fault cases.
+        if not faults:
+            dut_if.clear_all_fu_completes()
         dut_if.drive_branch_update(
             BranchUpdate(tag=br_tag, taken=True, target=0x9000, mispredicted=True)
         )
@@ -2055,16 +2184,39 @@ async def test_alu2_two_entry_partial_flush_slot_matrix(dut: Any) -> None:
         dut.i_flush_tag.value = br_tag
         dut.i_early_recovery_flush.value = 1
         dut_if.drive_checkpoint_restore(cp_id)
+        if faults:
+            await Timer(1, unit="ps")
+            grants = {p.tag for p in read_cdb_lanes(dut) if p.valid}
+            assert grants == {mul_tags[cyc], mem_tags[cyc]}, grants
         await dut_if.step()
+        dut_if.clear_all_fu_completes()
         dut_if.clear_branch_update()
         dut_if.clear_flush_en()
         dut.i_early_recovery_flush.value = 0
         dut_if.clear_checkpoint_restore()
 
+        if faults:
+            await Timer(1, unit="ps")
+            grants = {p.tag for p in read_cdb_lanes(dut) if p.valid}
+            assert grants.isdisjoint(exp_killed), grants
+            survivors = [p for p in read_cdb_lanes(dut) if p.valid and p.tag == 30]
+            assert len(survivors) == 1, survivors
+            assert_cdb_packet(
+                survivors[0],
+                fu_type=FU_ALU2,
+                tag=30,
+                value=address,
+                exception=True,
+                exc_cause=cause,
+            )
+            # Allocate tag 0 again before the old fault can affect it.
+            assert await dut_if.dispatch(AllocationRequest(pc=0x9000)) == 0
+
         # Drain remaining valid entries and verify zero stale broadcasts of killed tags.
         for _ in range(8):
             await Timer(1, unit="ps")
             for _fu, tag, _val in cdb_lane_packets(dut):
+                assert not faults or tag != 30, f"[{mode}] duplicate fault"
                 assert tag not in exp_killed, (
                     f"[{mode}] killed tag {tag} broadcast on CDB!"
                 )
@@ -2074,6 +2226,42 @@ async def test_alu2_two_entry_partial_flush_slot_matrix(dut: Any) -> None:
             assert dut_if.rob_entry_done(tag), f"[{mode}] surviving tag {tag} not done"
             got = await dut_if.read_rob_entry_value(tag)
             assert got == exp_val, f"[{mode}] tag {tag}: got {got:#x}, exp {exp_val:#x}"
+        if faults:
+            assert not dut_if.rob_entry_done(0)
+            # Finish any unused blockers, then let the oldest fault reach
+            # the trap port. The wrong-path fault must never take its place.
+            for m, n in zip(mul_tags, mem_tags, strict=True):
+                for tag, port in ((m, FU_MUL), (n, FU_MEM)):
+                    if not dut_if.rob_entry_done(tag):
+                        dut_if.drive_fu_complete(port, tag=tag, value=tag)
+                await dut_if.step()
+                dut_if.clear_all_fu_completes()
+            dut_if.set_commit_hold(False)
+            for _ in range(20):
+                await Timer(1, unit="ps")
+                if dut.o_trap_pending.value:
+                    break
+                await dut_if.step()
+            assert dut.o_trap_pending.value and dut_if.head_tag == 30
+            assert int(dut.o_trap_pc.value) == 0x2004
+            assert int(dut.o_trap_cause.value) == cause
+            assert int(dut.o_trap_value.value) == address
+            dut.i_trap_taken.value = 1
+            await dut_if.step()
+            dut.i_trap_taken.value = 0
+            dut_if.drive_flush_all()
+            await dut_if.step()
+            dut_if.clear_flush_all()
+            await Timer(1, unit="ps")
+            assert await dut_if.dispatch(AllocationRequest(pc=0xA000)) == 30
+            assert not dut_if.rob_entry_done(30) and not dut.o_trap_pending.value
+            dut_if.drive_fu_complete(FU_MUL, tag=30, value=123)
+            await dut_if.step()
+            dut_if.clear_all_fu_completes()
+            for _ in range(4):
+                await dut_if.step()
+                assert not dut.o_trap_pending.value
+            assert dut_if.rob_empty
         cocotb.log.info(f"[{mode}] passed")
 
 
