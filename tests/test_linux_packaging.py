@@ -6837,3 +6837,73 @@ def test_frost_stress_cow_phase_performs_real_child_stores_under_o2(
         assert m
         sec = re.search(rf"^ +{m[1]}:.*?<_exit@plt>", disasm, re.S | re.M)
         assert sec and re.search(r"\bsb\s+.*?\blbu\s+", sec[0], re.S)
+
+
+FROST_SIGPROBE_C = (
+    REPO_ROOT
+    / "linux"
+    / "buildroot-external"
+    / "package"
+    / "frost-stress"
+    / "src"
+    / "frost_sigprobe.c"
+)
+
+
+def _compile_host_frost_sigprobe(
+    tmp_path: Path, *, mutate: Any = None, name: str = "frost_sigprobe_host"
+) -> Path:
+    """Compile frost_sigprobe.c natively on the host."""
+    src = FROST_SIGPROBE_C.read_text()
+    if mutate is not None:
+        src = mutate(src)
+    c_path = tmp_path / f"{name}.c"
+    bin_path = tmp_path / name
+    c_path.write_text(src)
+    result = subprocess.run(
+        ["cc", "-O2", "-Wall", "-Werror", "-o", str(bin_path), str(c_path)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    return bin_path
+
+
+def test_frost_sigprobe_requires_sigchld_delivery(tmp_path: Path) -> None:
+    """Variants v1..v8 unblock SIGCHLD and fail with exit 13 when flag stays clear."""
+    normal = _compile_host_frost_sigprobe(tmp_path, name="sigprobe_ok")
+    blocked_launcher = (
+        "import os, signal, sys\n"
+        "signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGCHLD})\n"
+        "os.execv(sys.argv[1], sys.argv[1:])\n"
+    )
+    for variant in range(1, 9):
+        res = subprocess.run(
+            [sys.executable, "-c", blocked_launcher, str(normal), str(variant)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert res.returncode == 0, res.stdout + res.stderr
+        assert f"FROST_SIGPROBE v{variant} " in res.stdout
+        assert ": ok\n" in res.stdout
+
+    def drop_handler_flag(src: str) -> str:
+        target = "    g_got = 1;"
+        assert target in src
+        return src.replace(target, "    (void) g_got;", 1)
+
+    no_flag = _compile_host_frost_sigprobe(
+        tmp_path, mutate=drop_handler_flag, name="sigprobe_no_flag"
+    )
+    for variant in range(1, 9):
+        res = subprocess.run(
+            [str(no_flag), str(variant)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert res.returncode == 1, res.stdout + res.stderr
+        assert f"FROST_SIGPROBE v{variant} " in res.stdout
+        assert ": exit 13\n" in res.stdout

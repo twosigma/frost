@@ -98,18 +98,30 @@ static pid_t wait_for_child(pid_t child, int *status)
     return result;
 }
 
+static int unblock_signal(int signo)
+{
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, signo);
+    return sigprocmask(SIG_UNBLOCK, &set, NULL);
+}
+
 /* Fork a child, wait for it in waitpid while SIGCHLD's handler runs. */
 static int one_round(int (*child_fn)(void))
 {
     int status = 0;
+    if (unblock_signal(SIGCHLD) != 0)
+        return 23;
+    g_got = 0;
     pid_t pid = fork();
     if (pid < 0)
         return 10;
     if (pid == 0)
         _exit(child_fn());
-    g_got = 0;
     if (wait_for_child(pid, &status) < 0)
         return 11;
+    if (!g_got)
+        return 13;
     return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : 11;
 }
 
@@ -118,15 +130,16 @@ static int blocked_fork_round(int touch_stack)
 {
     volatile unsigned long stack_word = 0;
     static volatile unsigned long *heap;
-    sigset_t chld, old;
+    sigset_t chld;
     int status = 0;
     pid_t pid;
     sigemptyset(&chld);
     sigaddset(&chld, SIGCHLD);
     if (install(SIGCHLD, 0, 1) != 0)
         return 20;
-    if (sigprocmask(SIG_BLOCK, &chld, &old) != 0)
+    if (sigprocmask(SIG_BLOCK, &chld, NULL) != 0)
         return 23;
+    g_got = 0;
     pid = fork();
     if (pid < 0)
         return 10;
@@ -139,10 +152,14 @@ static int blocked_fork_round(int touch_stack)
             heap = malloc(64);
         *heap = 1;
     }
-    g_got = 0;
-    sigprocmask(SIG_SETMASK, &old, NULL); /* SIGCHLD delivered here */
+    if (sigprocmask(SIG_UNBLOCK, &chld, NULL) != 0) { /* A pending SIGCHLD can run here. */
+        (void) wait_for_child(pid, &status);
+        return 23;
+    }
     if (wait_for_child(pid, &status) < 0)
         return 11;
+    if (!g_got)
+        return 13;
     if (touch_stack && stack_word != 1)
         return 12;
     return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : 11;
