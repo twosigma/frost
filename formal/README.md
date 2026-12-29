@@ -3768,7 +3768,9 @@ its single goal, free inputs, assumptions and depth 6, reaching step 5 in 262,
 291 and 247 seconds within its default 2,400-second process allowance. The
 other searches extend to depth 24. Reopening needs admission to close, sixteen
 cycles without FP activity overlapping at least two resident memory rows to
-expire, and an integer producer to remain live.
+expire, and a live integer producer on each side of the transition.
+The producer can change. The standalone admission tasks also cover
+reopening with the same stalled producer.
 Its query runs at frame 23, with every transition from reset retained; no
 input or internal value is constrained to select a witness. Querying the final
 frame avoids spending the search budget on earlier reachability queries while
@@ -5784,8 +5786,10 @@ Yosys supports a subset of SystemVerilog Assertions:
 
 The registered early-lane admission target `rs_b2b_admission` proves both lane
 copies equal raw producer validity qualified by the guard sampled on the same
-edge, with no environment assumptions. Its covers reach closed admission,
-reopening on a resident producer, and a port-1 refill. The existing wakeup
+edge, with no environment assumptions. Both station sizes cover closed admission,
+reopening and port-1 issue. Two further histories require the same tag
+across a stall and reopening, and replacement by a different tag when
+port 1 accepts and refills on the same edge. The existing wakeup
 checks retain their scope. `rs_mem_onehot:select_prove` checks that the
 one-hot index winner matches a direct lowest-index scan.
 `rs_lq_prematch:onehot_bmc` and `onehot_prove` compose the

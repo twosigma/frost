@@ -2101,6 +2101,21 @@ module reservation_station #(
           c_b2b_admission_reopen : cover ($past(!allow_reference_q && |b2b_valid_bank_0) &&
               allow_reference_q && |b2b_admitted_bank_0);
           c_b2b_admission_lane1 : cover (|b2b_admitted_bank_1 && $past(issue_fire_2));
+`ifdef RS_B2B_WAKEUP_PROOF
+          // Reopen on the same stalled producer. A new issue cannot
+          // stand in for the producer that saw the closed guard.
+          c_b2b_admission_resident :
+          cover ($past(admission_initialized && i_rst_n && !allow_reference_q &&
+                       |b2b_valid_bank_0 && stage2_valid && !stage2_accept &&
+                       !stage2_should_flush && !issue_fire) &&
+                 allow_reference_q && |b2b_admitted_bank_0 &&
+                 b2b_tag_bank_0[0] == $past(b2b_tag_bank_0[0]));
+          // Port 1 consumes a producer while a different one arrives.
+          c_b2b_admission_refill :
+          cover ($past(admission_initialized && i_rst_n && |b2b_valid_bank_1 &&
+                       stage2b_accept_any && issue_fire_2) && |b2b_admitted_bank_1 &&
+                 b2b_tag_bank_1[0] != $past(b2b_tag_bank_1[0]));
+`endif
 `endif
         end
       end

@@ -32,7 +32,7 @@ prep -top rs_b2b_wakeup_formal
 select -assert-none t:$assume
 select -assert-none t:$check r:FLAVOR=assume %i
 prove: select -assert-count 2 t:$check r:FLAVOR=assert %i
-cover: select -assert-count 3 t:$check r:FLAVOR=cover %i
+cover: select -assert-count 5 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
