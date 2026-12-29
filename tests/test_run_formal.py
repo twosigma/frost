@@ -8362,8 +8362,8 @@ SBY_TASKS = [
         "link_cover_pressure",
         "The pressure schedule completes through one-stage links.",
     ),
-    ("limit_bmc", "Bounded proof that the runtime occupancy limit caps the writer."),
-    ("limit_cover", "The writer stalls at a runtime limit below the RAM's capacity."),
+    ("limit_bmc", "Check readiness at each limit and occupancy under any ceiling."),
+    ("limit_cover", "Refuse writes at a reduced cap and after a decrease below it."),
     ("install_bmc", "Returned and installed bytes for load, LR, AMO and SC witnesses."),
     (
         "owned_prove",
