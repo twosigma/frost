@@ -1,0 +1,5 @@
+{
+  "local-sq-physical-scan": {
+    "description": "Individual test_run_formal.py invocations in the pinned frost image on a shared host. Both queue depths use the two-pass ring reference. The full-depth proof ran first, followed by the eight-entry proof and the sixteen-entry cover. Wall times include the runner. Each memory bound includes the container high-water mark through that task, including earlier invocations."
+  }
+}

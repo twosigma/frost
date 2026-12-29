@@ -201,8 +201,11 @@ module sq_forwarding_unit_formal #(
     ref_load_mask_comb  = ref_byte_mask(2'(i_sq_check_size), i_sq_check_addr[2:0]);
     load_age            = {1'b0, i_sq_check_rob_tag} - {1'b0, ref_rob_head_tag_q};
 
-    for (int unsigned step = 0; step < DEPTH; step++) begin
-      slot = i_sq_head_idx + IdxWidth'(step);
+    // Traverse the ring twice in physical order, enabling exactly
+    // [head, DEPTH) on the first pass and [0, head) on the second.
+    // Every entry still participates once, oldest to youngest.
+    for (int unsigned step = 0; step < 2 * DEPTH; step++) begin
+      slot = IdxWidth'(step);
       entry_tag = sq_rob_tag_flat[slot*ReorderBufferTagWidth+:ReorderBufferTagWidth];
       entry_addr = sq_address_flat[slot*XLEN+:XLEN];
       entry_size_bits = sq_size_flat[slot*2+:2];
@@ -215,7 +218,7 @@ module sq_forwarding_unit_formal #(
                         (i_commit_valid_2 && (entry_tag == i_commit_rob_tag_2));
       entry_older = sq_valid[slot] && (entry_committed || (entry_age < load_age));
 
-      if (entry_older) begin
+      if (entry_older && ((step < DEPTH) == (slot >= i_sq_head_idx))) begin
         if (!sq_addr_valid[slot]) begin
           ref_all_older_known = 1'b0;
         end else begin

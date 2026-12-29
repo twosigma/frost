@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[sq_forwarding_unit_prove_cpu]": {
+    "seconds": 147.765,
+    "source": "local-sq-physical-scan",
+    "memory_peak_bytes": 569749504,
+    "memory_source": "local-sq-physical-scan"
+  }
+}

@@ -437,10 +437,11 @@ forwarding, pipelined drain, flushes, and SC discard. Inline formal properties
 check live-count consistency, write prerequisites, in-flight bounds,
 forwarding (including an independent capture-time payload reference around
 `u_sq_data_fwd`), and that committed stores survive a partial flush; `sq_forwarding_unit`
-proves the standalone forwarding unit unbounded at eight entries (at sixteen
-the base case does not finish within the task budget), covers it at sixteen,
-and checks `tree_equiv` between the synthesized fixed-priority newest pick and
-the linear formal selector at the core's `SqDepth`.
+proves the standalone forwarding unit by four-step induction at eight and
+sixteen entries (`prove` and `prove_cpu`), runs a bounded six-step `cover` at
+sixteen, and proves `tree_equiv` by three-step induction between the
+synthesized fixed-priority newest pick and the linear formal selector at the
+core's `SqDepth`.
 
 See the [test runner](../../../../../../tests/README.md) for commands and the
 [formal guide](../../../../../../formal/README.md) for proof scope and assumptions.
