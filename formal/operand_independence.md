@@ -218,7 +218,7 @@ functional tests.
 | VRGATHER.{VV,VX,VI}, VRGATHEREI16.VV | `int*`; index operands are public controls |
 | VSLL, VSRL, VSRA in .VV/.VX/.VI forms; VNSRL/VNSRA in .WV/.WX/.WI forms | `zvkt_lane`, `zvkt_group` |
 | VSLIDEUP/DOWN.{VX,VI}, VSLIDE1UP/DOWN.VX | `int*`; only the variable slide amount is public |
-| VFSLIDE1UP/DOWN.VF | `zvkt_exec:slide*` (executor only; scalar FP bits, including NaNs, remain free; `fp_shim`/ROB scalar handoff is simulated at VLEN 256, not formally proved) |
+| VFSLIDE1UP/DOWN.VF | FP station, `fp_shim` fast result, CDB and ROB controls (scheduling check), then `zvkt_exec:slide*` (executor). Scalar FP bits including NaNs remain free. The integration test exercises the connection from commit to the vector unit. |
 | VAESDF/DM/EF/EM.{VV,VS}, VAESZ.VS, VAESKF1/2.VI; VSHA2MS.VV, VSHA2CH/CL.VV at SEW32/64; VGHSH.VV, VGMUL.VV | `crypto*`, including real AES, SHA-2 and GHASH groups |
 
 Vector SM3/SM4 are not implemented. Storage, divide/remainder, saturating and
@@ -419,6 +419,20 @@ the handshakes.
   selections, both CDB packets' metadata and the FU grants. The two
   address operands of the memory issue packet must agree. Store
   misalignment can otherwise change a completion request.
+* For VFSLIDE1UP/DOWN.VF the FP station issues `VARITH_F`. The fast
+  path in `fp_shim` passes the scalar operand through `FAST_MVXF`.
+  The check includes its tracker, forwarding, contention with FMA,
+  skid queue and FIFO through result arbitration. Result bits and
+  FP flags are private. It checks connectivity from issue to the
+  fast result and on to forwarding and completion.
+* Both rename slots use the actual alias table. Register-file values
+  vary independently. Renamed bits, source tags and checkpoint
+  availability must agree. The ROB checks include allocation, occupancy,
+  done bits, early write signals, the live commit packets and the two
+  registered commit buses. Connectivity checks follow both CDB lanes to
+  retirement and a result back to dispatch repair. The store-conditional
+  success bit controls store retirement. Its registered indication is
+  a public input at `commit_q_sc_failed`.
 * The vector model elaborates `vec_unit` and `vec_engine` at VLEN 128,
   256 and 512. Scalar queue values, VRF responses, executor write data
   and the off-head result are private. Observations include admission,
@@ -431,12 +445,14 @@ the handshakes.
 
 The two checks have explicit boundaries. The structural check takes the
 control outputs of the listed peer modules as equal inputs. These include
-the ROB, rename, memory, FP and divider peers in the scalar model, and
-the auxiliary vector executors, VRF and memory peers in the vector model. The
-paired proofs above justify the stated handshake equalities for their
-instruction subsets; `fp_shim` (carrying `VFSLIDE1UP/DOWN.VF`),
-`reorder_buffer`, `register_alias_table` and `commit_bus_pipeline` have no
-paired operand-independence proof (VLEN 256 simulation only). Other controls,
+load and store queues, translation, vector configuration, divider and
+unrelated FP arithmetic units (`fp_engine`, `fp_div_unit`, `fp_fma_pipe`)
+in the scalar model and the auxiliary vector executors, VRF and
+memory peers in the vector model. The paired proofs above justify the
+stated handshake equalities for their instruction subsets. Dispatch
+controls are inputs. The two netlists stop at the wrapper boundaries,
+so their composition through the rest of the core, including the wiring
+between commit and vector issue, is exercised in simulation. Other controls,
 including integer and slide register addresses, are premises wherever they
 cross these boundaries. Byte enables and result data are outside the general
 timing contract.
@@ -454,6 +470,10 @@ control with a low operand bit. For example, gate the product offer with
 `mul_shim_out.value[0]`, the back-to-back guard with `bypass_value_1[2]`,
 the multiply grant with its result bit zero or `pop_int_exec` with
 `e_scalar[0]`. Each change must expose a data path to the named control.
+Gating `fast_direct_push` with `fast_result[0]` tests the FP handoff.
+For rename and retirement, gate the first source's renamed bit with a
+register-file bit, the ROB's raw commit with a head value bit, or the
+second registered commit strobe with an incoming result bit.
 For the paired checks, gating a lane's valid strobe with an operand bit
 in both copies must break the equality. A bounded failure from reset
 demonstrates reachability. An induction failure alone may start in an

@@ -31,7 +31,7 @@ from typing import Any
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-FAST_PYTHON_WEIGHT = 245.0
+FAST_PYTHON_WEIGHT = 475.0
 FAST_PYTHON_SHARDABLE = True
 FORMAL = ROOT / "formal"
 CPU = ROOT / "hw/rtl/cpu_and_mem/cpu"
@@ -40,9 +40,10 @@ CPU = ROOT / "hw/rtl/cpu_and_mem/cpu"
 # separately below. Keep the real stations, shims, adapters, CDB, VIQ,
 # group sequencer and VRF arbitration in the traversed netlists.
 _SCALAR_PEERS = """
-commit_bus_pipeline coherent_atomic_select tomasulo_perf_counters
-sc_pending_unit sq_early_addr_pipeline lq_coherence_port dmmu fp_shim
-load_queue vec_cfg_unit divider register_alias_table reorder_buffer store_queue
+coherent_atomic_select tomasulo_perf_counters
+sc_pending_unit sq_early_addr_pipeline lq_coherence_port dmmu
+fp_engine fp_div_unit fp_fma_pipe
+load_queue vec_cfg_unit divider store_queue
 """.split()
 _VECTOR_PEERS = """
 vec_matrix_exec vec_crypto_exec vec_fp_exec vec_int_exec vec_vrf
@@ -52,13 +53,21 @@ vec_head_mmu vec_vmt_completion vec_vmu
 # Get the bit positions from the same SystemVerilog types as the RTL.
 _MASKS = """
 module packets(
+  output riscv_pkg::rat_lookup_t lookup,
+  output riscv_pkg::reorder_buffer_commit_t retire,
   output riscv_pkg::rs_dispatch_t dispatch,
   output riscv_pkg::rs_issue_t issue,
   output riscv_pkg::rs_issue_t address,
+  output riscv_pkg::cdb_broadcast_t result,
   output riscv_pkg::cdb_broadcast_t broadcast,
   output riscv_pkg::fu_complete_t completion
 );
   always_comb begin
+    lookup = '0;
+    lookup.value = '1;
+    retire = '0;
+    retire.value = '1;
+    retire.fp_flags = '1;
     dispatch = '0;
     dispatch.src1_value = '1;
     dispatch.src2_value = '1;
@@ -72,10 +81,14 @@ module packets(
     address = '0;
     address.src1_value = '1;
     address.imm = '1;
+    result = '0;
+    result.value = '1;
     broadcast = '0;
     broadcast.value = '1;
+    broadcast.fp_flags = '1;
     completion = '0;
     completion.value = '1;
+    completion.fp_flags = '1;
   end
 endmodule
 """
@@ -196,11 +209,15 @@ class _Model:
                 self.inputs.add(bit)
                 self.secrets.pop(bit)
 
-    def _cone(self, roots: dict[int, str]) -> dict[int, str]:
-        """Compute the fixed point, rejecting unaccounted drivers."""
+    def _cone(
+        self, roots: dict[int, str], *, stop_at: set[int] | None = None
+    ) -> dict[int, str]:
+        """Trace all drivers. Only a connectivity check can stop at a match."""
         queue = list(roots)
         reached = dict(roots)
         for bit in queue:
+            if stop_at is not None and bit in stop_at:
+                break
             if bit in self.inputs:
                 continue
             assert bit in self.drivers, (bit, reached[bit])
@@ -228,7 +245,8 @@ class _Model:
         }
         assert data and data <= self.secrets.keys()
         reached = self._cone(
-            {bit: dest for bit in self.nets[dest]["bits"] if isinstance(bit, int)}
+            {bit: dest for bit in self.nets[dest]["bits"] if isinstance(bit, int)},
+            stop_at=data,
         )
         assert data.intersection(reached), (source, dest)
 
@@ -263,7 +281,7 @@ def _model(tmp: Path, *, vlen: int, vector: bool) -> _Model:
 
 @pytest.mark.parametrize("vlen", [128, 256, 512])
 def test_integer_scheduling(tmp_path: Path, vlen: int) -> None:
-    """Cover both issue slots, early wakeups and arbitration of both CDB lanes."""
+    """Cover rename, issue, early wakeups, both CDB lanes and retirement."""
     m = _model(tmp_path, vlen=vlen, vector=False)
     for kind in ("int", "mul", "mem", "fp"):
         port = f"i_{kind}_rs_dispatch"
@@ -283,6 +301,48 @@ def test_integer_scheduling(tmp_path: Path, vlen: int) -> None:
               mul_rs_issue_raw o_mul_rs_issue o_mem_rs_issue o_fp_rs_issue""",
         packet="issue",
     )
+    # VFSLIDE1UP/DOWN.VF pass the scalar input through VARITH_F on
+    # the fast FP pipeline. Keep the tracker and its actual competition
+    # with FMA for forwarding, skid space and the result FIFO.
+    m.mark("fp_shim_out fp_pipe_out", packet="completion")
+    m.mark("fp_fwd_value", private=True)
+    m.mark("e_result d_result e_flags d_flags", private=True, prefix="u_fp_shim.")
+    m.mark(
+        "pipe_result pipe_flags fast_result fast_flags",
+        private=True,
+        prefix="u_fp_shim.g_pipe.",
+    )
+    m.mark("""
+        fp_busy fp_pipe_busy fp_pipe_active fp_pipe_adapter_result_pending fp_rs_fu_ready
+        fp_fwd_wake_tag fp_fwd_wake_valid
+    """)
+    m.mark(
+        """
+        fast_in fast_trk_valid fast_trk_flushed fast_direct_push fast_offer fma_offer
+        fast_skid_push fast_skid_pop fast_skid_count fifo_push fifo_pop fifo_count
+    """,
+        prefix="u_fp_shim.g_pipe.",
+    )
+    # Both rename slots and the ROB's registered and live outputs.
+    for suffix in ("", "_2"):
+        for kind, count in (("int", 2), ("fp", 3)):
+            for src in range(1, count + 1):
+                m.mark(f"i_{kind}_regfile_data{src}{suffix}", private=True)
+                m.mark(f"o_{kind}_src{src}{suffix}", packet="lookup")
+    m.mark("cdb_bus cdb_bus_2", packet="broadcast")
+    m.mark("o_commit_comb o_commit_comb_2 o_commit o_commit_2", packet="retire")
+    m.mark("""
+        o_alloc_resp o_alloc_resp_2 o_rob_full o_rob_full_for_2 o_rob_empty o_rob_count
+        rob_entry_valid rob_entry_done o_checkpoint_available o_checkpoint_alloc_id
+        o_commit_valid_raw o_commit_2_valid_raw o_trap_pending
+        o_head_bypass_int_we_early o_head_bypass_fp_we_early
+        o_head_next_bypass_int_we_early o_head_next_bypass_fp_we_early
+    """)
+    # A store conditional is outside Zkt. Its success indication also
+    # controls store retirement. Compare under the same SC outcome.
+    (sc,) = m.nets["commit_q_sc_failed"]["bits"]
+    assert isinstance(sc, int) and sc in m.drivers
+    m.inputs.add(sc)
     m.public_address()
     m.mark(
         """o_cdb o_cdb_2 cdb_bus_comb cdb_bus_2_comb int_rs_lane_1
@@ -308,6 +368,17 @@ def test_integer_scheduling(tmp_path: Path, vlen: int) -> None:
     m.require_path("i_mul_rs_dispatch_2", "o_mul_rs_issue", packet="dispatch")
     m.require_path("alu_shim_out", "o_cdb_2", packet="completion")
     m.require_path("mul_shim_out", "o_cdb", packet="completion")
+    m.require_path("i_int_regfile_data1", "o_int_src1")
+    m.require_path("i_fp_regfile_data2_2", "o_fp_src2_2")
+    # The ROB takes the registered buses after live-value restoration.
+    m.require_path("cdb_bus", "o_commit", packet="result")
+    m.require_path("cdb_bus_2", "o_commit_2", packet="result")
+    m.require_path("cdb_bus", "bypass_value_1", packet="result")
+    fast = "u_fp_shim.g_pipe.fast_result"
+    m.require_path("o_fp_rs_issue", fast, packet="issue")
+    m.require_path(fast, "fp_fwd_value")
+    m.require_path(fast, "fp_pipe_out")
+    m.require_path("fp_pipe_out", "o_cdb", packet="completion")
 
 
 @pytest.mark.parametrize("vlen", [128, 256, 512])
