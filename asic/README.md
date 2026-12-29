@@ -154,8 +154,11 @@ without repeating global routing or its repairs.
 ```
 
 This restarts detailed routing from its beginning. If `route` already
-passed verification, use `--from finish` instead. The wrapper rechecks
-prerequisites on resume.
+passed verification, use `--from finish` instead. The wrapper checks the
+saved clocks against the constraints it keeps. A partial constraint file
+from a stage that `--from` discards can be regenerated on that retry.
+The wrapper checks all generated constraints again after a successful
+Make invocation.
 
 | Output in `asic/build` | Contents |
 | --- | --- |

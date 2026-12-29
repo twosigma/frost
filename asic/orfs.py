@@ -1052,10 +1052,15 @@ class Build:
         except (ValueError, TypeError) as error:
             raise ValueError(f"invalid {path}, use an empty build directory") from error
 
-    def check_clocks(self, directory: Path) -> None:
-        """Compare the saved request with each evaluated stage constraint file."""
+    def check_clocks(self, directory: Path, *, discard_from: str | None = None) -> None:
+        """Check every constraint file except those an explicit retry discards."""
         results = directory / FLOW_SUBDIRECTORY.format(kind="results")
+        discarded = STAGES[STAGES.index(discard_from) :] if discard_from else ()
         for sdc in results.glob("*.sdc"):
+            # A stopped write can leave an empty or truncated SDC. Only skip
+            # files invalidate_from will remove before the flow can read them.
+            if output_stage(sdc.name) in discarded:
+                continue
             clocks = _literal_periods(sdc.read_text())
             if sdc.name == "1_2_yosys.sdc" and clocks.keys().isdisjoint(
                 {"core_clk", "cpu_clk"}
@@ -1094,7 +1099,7 @@ def _run_build(
     core = args.clock_period or default_clock_period()
     cpu = args.cpu_clock_period
     if previous:
-        previous.check_clocks(directory)
+        previous.check_clocks(directory, discard_from=args.first)
         if args.first:
             core, cpu = previous.core, previous.cpu
         elif core != previous.core:
