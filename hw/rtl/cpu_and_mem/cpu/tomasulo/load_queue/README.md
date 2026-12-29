@@ -789,13 +789,13 @@ over the store (see the response tracking above).
 against the newest value under this ordering, and that a clean answer stays
 true through the hold.
 
-`L0_CACHE_DEPTH` comes down from `frost` and must be a power of two from 8 to
-2^28: the index must reach above the four-dword DMA line, and the tag
-(`riscv_pkg::PhysAddrBits - 3 - $clog2(L0_CACHE_DEPTH)` bits, covering all
-configured physical address bits above the index) retains at least one bit at
-the 32-bit minimum `PhysAddrBits`. Nothing else is
-sized from it. Regressions cover 128, 256 and 512 entries; larger sizes have not
-been evaluated for resources or timing.
+`frost` passes down `L0_CACHE_DEPTH`, a power of two from 8 through 2^28.
+The index needs at least one bit above a four-dword DMA line. The hash needs
+three tag bits, so `riscv_pkg::PhysAddrBits - 3 - $clog2(L0_CACHE_DEPTH)`
+must be at least three. With 32 physical address bits this limits the
+depth to 2^26 entries. A depth of 2^28 requires at least 34 physical
+address bits. The L0 regressions exercise 8, 128, 256 and 512 entries.
+Larger depths have not been evaluated for resource use or timing.
 
 ```bash
 # CoreMark in simulation with a 256-entry L0

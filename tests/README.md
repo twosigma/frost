@@ -2364,7 +2364,11 @@ Cases include unknown
 stores, partial-key aliases, PBMT overrides, faults, misaligned loads,
 a coherence cut and tag reuse after a partial flush. Random queued and
 buffered beats, many one key bit from the load's, check the lookup. A waiting
-load keeps a saved miss when the buffer fills afterwards.
+load keeps a saved miss when the buffer fills afterwards. Across tag wrap,
+a load disjoint from scalar stores still waits for an older read fence or
+a retired vector store covering its sector on the second page of a split
+range. After invalidation and release, the load skips the scalar store
+probe and fetches fresh bytes.
 `cpu_top_writethrough` maps two Sv39 pages to one DDR page. It checks
 forwarding across aliases and an immediate L0 hit on a disjoint beat.
 
