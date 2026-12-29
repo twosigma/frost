@@ -24,11 +24,20 @@ module coherent_local_owners_formal (
   always_ff @(posedge i_clk) past_q <= 1;
   (* anyseq *) logic lr, observe, evict, put_ack, start_atomic, sc, peer_request;
   (* anyseq *) logic install, accept_probe, accept_reply, grant_peer, peer_write, return_owner;
-  (* anyconst *) logic [7:0] initial_byte, replacement;
+  (* anyconst *)logic [7:0] initial_byte;
+  (* anyseq *)logic [7:0] replacement;
   logic local_m, peer_m, resident, frozen, reservation, observation, replay;
   logic atomic_owner, atomic_sc, atomic_written, request_pending, reply_pending, cut_done;
   logic [7:0] value, snapshot, reply_data;
-  logic peer_seen, evicted_reservation, evicted_observation;
+  logic evicted_reservation, evicted_observation, peer_cut;
+  wire failed_sc = start_atomic && sc && !reservation;
+  // A first local installation can be only two edges after reset.
+  // Guard the three-edge histories against uninitialized past inputs.
+  logic [2:0] history_q;
+  always_ff @(posedge i_clk) begin
+    if (rst) history_q <= '0;
+    else history_q <= {history_q[1:0], 1'b1};
+  end
   always_ff @(posedge i_clk) begin
     if (rst) begin
       local_m <= 1;
@@ -47,7 +56,7 @@ module coherent_local_owners_formal (
       value <= initial_byte;
       snapshot <= 0;
       reply_data <= 0;
-      peer_seen <= 0;
+      peer_cut <= 0;
       evicted_reservation <= 0;
       evicted_observation <= 0;
     end else begin
@@ -72,6 +81,11 @@ module coherent_local_owners_formal (
       if (observe) begin
         observation <= 1;
         replay <= 0;
+      end
+      // Link the failed retry to this reservation and this transfer.
+      if (lr || start_atomic) begin
+        evicted_reservation <= 0;
+        peer_cut <= 0;
       end
       if (evict) begin
         resident <= 0;
@@ -113,7 +127,7 @@ module coherent_local_owners_formal (
       if (grant_peer) begin
         request_pending <= 0;
         peer_m <= 1;
-        peer_seen <= 1;
+        peer_cut <= evicted_reservation;
       end
       if (peer_write) value <= replacement;
       if (return_owner) begin
@@ -122,10 +136,16 @@ module coherent_local_owners_formal (
         resident <= 1;
       end
       assert (!(local_m && peer_m));
+      // Exclusion is an input contract only while the owner is present.
+      // Check that a start establishes it and a pending write retains it
+      // even if a peer arrives before installation.
+      if (atomic_owner || $past(
+              !rst && ((start_atomic && (!sc || reservation)) || (atomic_owner && !atomic_written))
+          ))
+        p_owner_held : assert (atomic_owner && !accept_probe && !evict);
       if (atomic_owner) begin
         assert (local_m && resident && !peer_m);
-        assert (!accept_probe && !evict);
-        assert (value == (atomic_written ? replacement : snapshot));
+        p_local_byte : assert (value == (atomic_written ? $past(replacement) : snapshot));
         if (atomic_sc && !atomic_written) assert (reservation);
       end
       if (grant_peer) begin
@@ -133,14 +153,27 @@ module coherent_local_owners_formal (
         if (observation) assert (replay);
         assert (reply_data == value);
       end
-      if (peer_seen && evicted_reservation && !lr) begin
-        if (start_atomic && sc && !reservation) assert (!install);
-      end
+      if ($past(!rst && install)) p_install_byte : assert (value == $past(replacement));
+      if ($past(!rst && peer_write)) p_peer_byte : assert (value == $past(replacement));
+      // An SC decision and installation happen on separate edges.
+      if ($past(!rst && failed_sc)) p_failed_sc : assert (!atomic_owner && $stable(value));
+      c_failed_after_eviction :
+      cover ($past(!rst && peer_cut && failed_sc) && !atomic_owner && $stable(value));
+      c_repeated_peer : cover ($past(!rst && peer_write) && peer_write && value != replacement);
+      c_peer_to_local :
+      cover (history_q[2] && install && $past(
+          peer_write, 3
+      ) && $past(
+          return_owner, 2
+      ) && $past(
+          start_atomic
+      ) && value != replacement);
+      c_repeated_local :
+      cover (history_q[2] && install && $past(install, 3) && value != replacement);
       cover (atomic_owner && peer_request);
       cover (grant_peer && atomic_written);
       cover (grant_peer && evicted_reservation);
       cover (grant_peer && evicted_observation && replay);
-      cover (peer_seen && start_atomic && sc && !reservation);
       cover (atomic_written && evict);
     end
   end
