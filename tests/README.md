@@ -7645,7 +7645,9 @@ The board peer permits only ECC_ON_OFF before core release.
 The board reset benches use the physical tops with clock and DDR peers and a
 four-word sweep. `vcu118_ddr_init_reset` interrupts split writes with SW5
 and lock loss and sweeps calibration bounces around the release threshold
-at all four CPU/4 phases. It checks all four LED outputs across heartbeat
+at all four CPU/4 phases. It stalls either half of a DDR JTAG write through
+calibration loss and checks completion without a new write. It also checks
+all four LED outputs across heartbeat
 transitions, button presses and lock loss.
 `x3_frost_reset` and `x3_frost_reset_div2` exercise the GTY clock path.
 `x3_frost_reset_div3` and `x3_frost_reset_div4` select the MMCM. They stop

@@ -260,15 +260,19 @@ entire sweep, including the last OKAY write response. A write error holds
 them in reset until the next controller reset starts another sweep. The
 wrapper releases the subsystem reset input after 20 consecutive CPU clocks
 with initialization complete and synchronized calibration high. Each bad
-sample restarts the full interval and clears both DDR JTAG release stages.
+sample restarts the full interval and cancels a pending DDR JTAG release.
 The loader leaves reset two CPU/4 edges after the subsystem input rises.
+It then stays live until SW5 or loss of clock lock resets SmartConnect.
 Core release also waits for the subsystem synchronizer, the 65,536-cycle
 CPU/4 startup delay and any BRAM load to finish.
 
-Loss of calibration alone holds the core and JTAG loader in reset. It
-preserves the completed sweep and leaves the transport and its write mux
-running so that accepted requests can drain. Recalibration then releases
-the requesters without clearing memory again.
+Loss of calibration alone holds the core in reset. It preserves the
+completed sweep and leaves the transport, write mux and any released
+DDR JTAG loader running so accepted requests can drain. Recalibration
+then releases the core without clearing memory again. The DDR port must
+retain accepted work while SmartConnect is live. Losing a scrub response
+during a controller-only reset can stall initialization until SW5 is
+pressed or clock lock is lost.
 The controller provides ECC, but this wrapper does not forward its error
 telemetry to the CPU memory error unit.
 
