@@ -58,7 +58,7 @@ Main includes the following prerequisite changes for the remaining designs.
 | Prerequisite | Behavior on main |
 |---|---|
 | Concurrent VMU contexts and request queue | Two independent command contexts and a two-entry payload queue share six sector identities. The descriptor carries its register-group mask. A store releases its source-register reservation after final capture and retains VMT ownership through acknowledgement. `FROST_VEC_FAST_TURN`, on by default, releases the registers on the final load write. A retired load can request completion on that edge. A context can take its next command in the cycle it reports completion. |
-| Head preparation and translation reuse | The head prepares an authorized span while older vector work drains, with arithmetic read/write reservations, cancellation and stale-walk-response checks. Walks respect the older committed-store guard, and translation reuse observes invalidation. |
+| Head preparation and translation reuse | The head prepares an authorized span while older vector work drains, with arithmetic read/write reservations, cancellation and stale-walk-response checks. Walks respect the older committed-store guard. The [translation table](../hw/rtl/cpu_and_mem/cpu/README.md#translation-reuse-across-vector-instructions) can serve later instructions and clears on invalidation or a change in translation context. |
 | Admission overlap | The queue has two retired descriptor entries. Admission reserves credit before arming the head, keeps retired descriptors across younger flushes, and keeps preparation state private. Ordinary unmasked, zero-`vstart` spans derive bounds directly from `vl` and EEW. A descriptor selection change invalidates the cached conflict verdict. The `FROST_VEC_EARLY_LOAD` option (on by default) admits a span while older arithmetic is queued and lets a retired load read memory before that arithmetic finishes. |
 | Checked-sector coalescing | The head groups eligible aligned stride-8 word loads and fault-only-first loads within one checked 32-byte cached sector per command. It waits for the group's writes before starting the next sector. `FROST_VEC_STRIDE_SPAN`, on by default, runs an unmasked stride-8 word load inside one page as a span instead. |
 
@@ -117,9 +117,10 @@ context, byte mask and register destination for its ID. `ANY_FREE=0`
 selects the original circular policy.
 An ID's return to the VMU allocator does not imply that ingress has seen U;
 a new offer must still honor line-client ready. Neither a pipeline credit nor
-a response may overwrite a held request. Command completion waits for every
-request, response and registered VRF write, including the final store
-acknowledgement.
+a response may overwrite a held request. A store waits for its final
+acknowledgement before requesting completion. With `FROST_VEC_FAST_TURN=1`,
+a retired load can request completion on the edge of its final registered
+VRF write. The unit reports completion in the cycle after the request wins.
 
 For full aligned m1 commands with EEW equal to SEW, only VLEN 512 spans two
 sectors; VLEN 128 and 256 have no later sector interval to shorten. Larger
