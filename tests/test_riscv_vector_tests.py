@@ -82,9 +82,10 @@ RISCV_PREFIX = os.environ.get("RISCV_PREFIX", "riscv64-linux-")
 SUPPORTED_VLENS = (128, 256, 512)
 DEFAULT_VLEN = 128
 
-# Spike also exercises the upstream configurations outside the core's ISA.
-RTL_MARCH = "rv64gcv_zvbb_zvbc_zfh_zvfh_zvkg_zvkned_zvknha"
-MARCH = RTL_MARCH + "_zvksed_zvksh_zfbfmin_zvfbfmin_zvfbfwma"
+# The default vector build includes both BF16 conversions and widening MAC.
+# Only the Spike-only selection includes the ShangMi configurations.
+RTL_MARCH = "rv64gcv_zvbb_zvbc_zfh_zvfh_zvkg_zvkned_zvknha_zfbfmin_zvfbfmin_zvfbfwma"
+MARCH = RTL_MARCH + "_zvksed_zvksh"
 DEFAULT_DDR_BYTES = 8 * 1024 * 1024
 # Compiler options the suite's Makefile uses; the defines and code-generation
 # options are also passed to the FROST build.
@@ -398,6 +399,22 @@ def add_conversion_cases(source: Path, configs: list[Path]) -> None:
     source.write_text(text.replace(marker, "\n".join([*code, marker])))
 
 
+def add_unmasked_bf16_case(source: Path) -> None:
+    """Keep every masked case and give the last split an active result too."""
+    # These splits use v0.t throughout. At VLEN 128 the narrowing
+    # conversion requests two elements with both mask bits clear.
+    # Replay the first setup without masking, before the original setup
+    # reloads all operands. Spike supplies a separate result for each.
+    text = source.read_text()
+    start = text.index("# Generating tests for VL:")
+    end = text.index("\n", text.index("\n.word ", start) + 1) + 1
+    first = text[start:end]
+    if first.count(", v0.t\n") != 1 or "Mask: true" not in first:
+        raise ValueError(f"{source}: expected masked BF16 setup")
+    active = first.replace(", v0.t\n", "\n").replace("Mask: true", "Mask: false")
+    source.write_text(text[:start] + active + "\n" + text[start:])
+
+
 def generate_form(
     stage1: Path, configs: list[Path], vlen: int, march: str, pattern: str = ".*"
 ) -> list[str]:
@@ -442,6 +459,9 @@ def generate_form(
         names = parse_makefrag((temp / "Makefrag").read_text())
     if names and len(configs) > 1:
         add_conversion_cases(stage1 / f"{config.stem.replace('.', '_')}-0.S", configs)
+    for name in names:
+        if name in {"vfncvtbf16_f_f_w-2", "vfwcvtbf16_f_f_v-2", "vfwmaccbf16_vf-9"}:
+            add_unmasked_bf16_case(stage1 / f"{name}.S")
     return names
 
 
@@ -604,6 +624,54 @@ def run_on_spike(workdir: Path, name: str, vlen: int) -> VectorTestResult:
     return VectorTestResult(name, True)
 
 
+# Number of target instructions in each split of the four pinned forms.
+# The last conversion and scalar MAC splits include an unmasked replay.
+BF16_CASES = {
+    "vfncvtbf16_f_f_w": (223, 223, 7),
+    "vfwcvtbf16_f_f_v": (223, 223, 7),
+    "vfwmaccbf16_vf": (600,) * 9 + (109,),
+    "vfwmaccbf16_vv": (186, 186, 80),
+}
+
+
+def check_bf16_cases(path: Path, vlen: int) -> None:
+    """Require an e16 operation and a complete merged result for every case."""
+    form, split = path.stem.rsplit("-", 1)
+    expected = BF16_CASES[form]
+    code = path.read_text().split("RVTEST_CODE_END", 1)[0]
+    cases = code.split("# -------------- TEST BEGIN")[1:]
+    if int(split) >= len(expected) or len(cases) != expected[int(split)]:
+        raise ValueError(f"{path.stem}: unexpected BF16 case count")
+    mnemonic = re.escape(form.replace("_", "."))
+    target = re.compile(
+        rf"^li t0, (\d+)\nvsetvli t1, t0, e16,m(f?[124]),tu,mu\n{mnemonic} (v\d+), [^\n]+$",
+        re.M,
+    )
+    load = re.compile(
+        r"^\s*TEST_CASE\(\d+, t0, 0x[0-9a-f]+, ld t0, 0\(a0\); addi a0, a0, 8\)$",
+        re.M,
+    )
+    active = False
+    for index, case in enumerate(cases):
+        match = target.search(case)
+        if not match:
+            raise ValueError(f"{path.stem} case {index}: missing BF16 operation")
+        avl, lmul, dest = match.groups()
+        active |= int(avl) > 0 and "v0.t" not in match[0]
+        # Widening doubles EMUL. The generator saves at least one full
+        # register, including the untouched part of fractional groups.
+        narrow = form == "vfncvtbf16_f_f_w"
+        sew = 16 if narrow else 32
+        regs = 1 if lmul.startswith("f") else int(lmul) * (1 if narrow else 2)
+        store = f"vsetvli t1, x0, e{sew},m{regs},tu,mu\nvse{sew}.v {dest}, (a0)"
+        tail = case[match.end() :].split("# Generating tests for VL:", 1)[0]
+        _, found, checks = tail.partition(store)
+        if not found or len(load.findall(checks)) != regs * vlen // 64:
+            raise ValueError(f"{path.stem} case {index}: incomplete BF16 result")
+    if not active:
+        raise ValueError(f"{path.stem}: no unmasked case with nonzero AVL")
+
+
 def prepare(
     workdir: Path,
     vlen: int,
@@ -651,7 +719,10 @@ def prepare(
     if good:
         try:
             merge_stage2(workdir)
-        except RuntimeError as exc:
+            for name in good:
+                if name.rsplit("-", 1)[0] in BF16_CASES:
+                    check_bf16_cases(workdir / "stage2" / f"{name}.S", vlen)
+        except (RuntimeError, ValueError) as exc:
             return [], failures + [VectorTestResult(n, False, str(exc)) for n in good]
     return good, failures
 
@@ -1335,14 +1406,44 @@ def test_integer_corner_signed_clip(tmp_path: Path, vlen: int, name: str) -> Non
 
 
 @needs_suite
+@pytest.mark.parametrize("vlen", SUPPORTED_VLENS)
+def test_bf16_rtl_selection(tmp_path: Path, vlen: int) -> None:
+    """Check all generated BF16 splits and reject missing instructions or results."""
+    names, errors = prepare(tmp_path, vlen, "bf16", None, 4, rtl=True)
+    assert not errors, errors
+    assert len(names) == 19
+    assert set(names) == {
+        f"{form}-{i}" for form, counts in BF16_CASES.items() for i in range(len(counts))
+    }
+    assert len(one_per_form(names, vlen)) == 4
+    # The first operation reuses the first masked case's data. Forcing
+    # the original mask on it must remove the only unmasked result.
+    path = tmp_path / "stage2" / "vfncvtbf16_f_f_w-2.S"
+    text = path.read_text()
+    path.write_text(
+        re.sub(r"^(vfncvtbf16\.f\.f\.w .+)$", r"\1, v0.t", text, count=1, flags=re.M)
+    )
+    with pytest.raises(ValueError, match="no unmasked case"):
+        check_bf16_cases(path, vlen)
+    for token, reason in (
+        ("\nvfncvtbf16.f.f.w ", "missing BF16 operation"),
+        ("\nvse16.v ", "incomplete BF16 result"),
+        ("ld t0, 0(a0)", "incomplete BF16 result"),
+    ):
+        path.write_text(text.replace(token, "nop", 1))
+        with pytest.raises(ValueError, match=reason):
+            check_bf16_cases(path, vlen)
+
+
+@needs_suite
 @pytest.mark.slow
 @pytest.mark.parametrize("vlen", SUPPORTED_VLENS)
 def test_complete_rtl_inventory(tmp_path: Path, vlen: int) -> None:
     """Check split counts, unique names and rotation weights against the suite."""
     names = generate_tests(tmp_path, vlen, ".*", rtl=True)
-    assert len(names) == len(set(names)) == 3017
+    assert len(names) == len(set(names)) == 3036
     assert Counter(map(instruction_class, names)) == {
-        "float": 1243,
+        "float": 1262,
         "integer": 1043,
         "load-store": 487,
         "mask-permute-reduce": 163,
@@ -1353,7 +1454,7 @@ def test_complete_rtl_inventory(tmp_path: Path, vlen: int) -> None:
     import rvv_ci
 
     forms = one_per_form(names, vlen)
-    assert len(forms) == 665
+    assert len(forms) == 669
     weights = shard_weights(tmp_path / "stage1", forms, vlen, b"", one=True)
     assert weights == rvv_ci.rotation_source_weights(vlen)
     for index in range(rvv_ci.SLICES):

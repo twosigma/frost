@@ -3148,7 +3148,10 @@
         "value": true
       },
       "tests": {
-        "existing": ["sw/apps/vec_bf16_test/main.c"],
+        "existing": [
+          "sw/apps/vec_bf16_test/main.c",
+          "tests/test_riscv_vector_tests.py"
+        ],
         "routes": [
           "T3"
         ],
@@ -3187,7 +3190,10 @@
         "value": true
       },
       "tests": {
-        "existing": ["sw/apps/vec_bf16_test/main.c"],
+        "existing": [
+          "sw/apps/vec_bf16_test/main.c",
+          "tests/test_riscv_vector_tests.py"
+        ],
         "routes": [
           "T3"
         ],

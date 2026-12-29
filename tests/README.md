@@ -4757,22 +4757,40 @@ Spike. The frost image supplies the pinned tools in `/opt/riscv-vector-tests`.
 
 `--rtl` selects the extensions in the core's vector ISA that the pinned
 generator supports (`V`, `Zvfhmin`, `Zvfh`, `Zvbb`, `Zvbc`, `Zvkg`, `Zvkned`,
-and `Zvknha`; the generator omits `Zvknhb`). Each vector length has 3,017 generated
-files across 665 instruction forms. The classes are `float` (1,243),
-`integer` (1,043), `load-store` (487), `mask-permute-reduce` (163), `bitmanip`
-(63) and `crypto` (18). The Spike selection also includes the upstream bfloat16
-and SM3/SM4 configurations. The narrowing and widening floating-point
-conversions each include the raw operands from both V and Zvfhmin. Each
-extra conversion starts at RNE with cleared flags and a distinct byte pattern
+`Zvknha`, `Zvfbfmin` and `Zvfbfwma`). The generator omits `Zvknhb`. Each vector
+length has 3,036 generated files across 669 instruction forms. The classes
+are `float` (1,262), `integer` (1,043), `load-store` (487), `mask-permute-reduce`
+(163), `bitmanip` (63) and `crypto` (18). Spike also runs the SM3 and SM4
+configurations outside the RTL selection.
+
+The BF16 set has three splits for each conversion, ten for scalar-vector
+widening multiply-accumulate and three for vector-vector widening
+multiply-accumulate. Each of these 19 programs must include an unmasked
+operation with nonzero AVL. The runner checks every e16 target instruction,
+the store of its destination and the number of comparisons against Spike,
+including fractional groups.
+
+The generator masks every case in the final splits of each conversion
+and the scalar-vector operation. At VLEN 128 both requested lanes are
+disabled in all 120 cases across these three splits. The runner retains
+these checks for undisturbed data and repeats the first case of each
+split without masking before generating the Spike comparisons. To replay
+the set, use
+`./scripts/frost.py run python3 tests/test_riscv_vector_tests.py --rtl --simulator native --pattern bf16 --vlen 256`.
+The generator checks whole-register results. The directed
+[`vec_bf16_test`](../sw/apps/vec_bf16_test) also checks floating-point flags.
+
+The narrowing and widening floating-point conversions each include the raw
+operands from both V and Zvfhmin. Each extra conversion starts at RNE with cleared flags and a distinct byte pattern
 throughout the destination. The program checks both registers for widening
 and checks `fflags` explicitly. Quiet NaNs and exact widening raise no flags.
 Tiny inexact narrowing raises UF and NX.
 
 The generator starts a separate process for each instruction form. Each
 form starts its own TestFloat operand sequence, so selecting a form alone
-produces the same data as selecting it in a full run. Two complete VLEN 128
-generations with the pinned suite produced identical assembly for all 3,017
-files across 665 instruction forms.
+produces the same data as selecting it in a full run. The measured BF16
+one-per-form programs and the corresponding complete BF16 splits must
+have identical memory images at the same VLEN.
 
 Each test compares whole registers against Spike. A legal choice such as the
 tail bits of a mask result or the granted `vl` for an AVL between VLMAX and
@@ -4905,7 +4923,7 @@ Generated programs must print the pass marker after their last check.
 
 #### Generated vector programs in CI
 
-A main push covers all 1,995 one-per-form programs, 665 at each VLEN. Its
+A main push covers all 2,007 one-per-form programs, 669 at each VLEN. Its
 24 vector jobs share a pool of 20 runners and require at least two waves. A
 shard whose inputs are unchanged [reuses its last pass](#reusing-simulation-results)
 and uploads that pass's archive for the campaign check.
@@ -4918,9 +4936,9 @@ line naming the program on standard error.
 
 | Main VLEN | Jobs | Inner deadline (min) | Step limit (min) | Job limit (min) |
 | ---: | ---: | ---: | ---: | ---: |
-| 128 | 4 | 92 | 95 | 147 |
+| 128 | 4 | 93 | 96 | 148 |
 | 256 | 7 | 92 | 95 | 147 |
-| 512 | 13 | 96 | 99 | 151 |
+| 512 | 13 | 97 | 100 | 152 |
 
 To refresh the main profile, download the vector artifacts from the
 calibration runs and verify their published SHA-256, revision, native
@@ -4937,6 +4955,11 @@ run's column when available. See the
 [complete run](https://github.com/twosigma/frost/actions/runs/44655272352)
 and [main wall-time profile](fixtures/rvv_ci_form_times.csv).
 
+The BF16 weights are provisional measurements from local native runs at
+all three widths. The one-per-form and complete selections ran separately
+with the same DDR seed and assertion-enabled four-thread simulator.
+Replace each observation in its own column when hosted data are available.
+
 Model build time runs from the start of the vector step to publication
 of its simulator manifest. Guest preparation uses the largest remaining
 step time after model build and program execution on shards that finished.
@@ -4951,20 +4974,20 @@ minutes for the five setup steps (5, 2, 5, 30 and 5 minutes) and five
 minutes for the summary and artifact upload. Actual times depend on the
 runner and DDR seed.
 
-The complete campaign assigns all 9,051 programs to 44 vector jobs.
+The complete campaign assigns all 9,108 programs to 45 vector jobs.
 The weekly and manual complete campaigns run at most nine shards at
 a time, leaving eleven of the account's 20 runner slots available
 for pushes and other jobs.
-The recorded shard profile estimates about 14 hours for the matrix.
-Allowing 55 minutes of setup and reporting per shard gives 18 hours
-30 minutes to finish and 14 hours 50 minutes to start the last shard,
-within the 24-hour queue window when slots are available.
+With nine slots available throughout the campaign, the 45 jobs fit in
+five waves. Four waves at the longest job limit leave room to start
+the final wave within the 24-hour queue window if there are no other
+scheduling delays.
 
 | Complete VLEN | Jobs | Inner deadline (min) | Step limit (min) | Job limit (min) |
 | ---: | ---: | ---: | ---: | ---: |
-| 128 | 7 | 297 | 300 | 352 |
-| 256 | 11 | 296 | 299 | 351 |
-| 512 | 26 | 304 | 307 | 359 |
+| 128 | 7 | 299 | 302 | 354 |
+| 256 | 11 | 297 | 300 | 352 |
+| 512 | 27 | 295 | 298 | 350 |
 
 The complete profile weights each measured program by its process wall time.
 Each width uses its largest measured model build. Guest preparation uses
@@ -5014,7 +5037,7 @@ Selecting `reprove` on regular manual CI forces fresh
 formal and synthesis checks.
 
 To replay one slice, keep `rotation` and set `slice` to 0 through 19.
-Only the image build and three vector shards run. To run all 9,051
+Only the image build and three vector shards run. To run all 9,108
 programs, choose `complete` and leave `slice` empty. The image build,
 one simulator build per width, the complete vector shards and the
 campaign report run. To compare directed integer corners with Spike, enable
@@ -5048,16 +5071,16 @@ command in the shard summary.
 
 [The weekly workflow](../.github/workflows/rvv-weekly.yml) requests the
 same complete campaign every Saturday at 03:17 UTC. One run must cover
-all 9,051 distinct width and split pairs. The collector checks the merged
+all 9,108 distinct width and split pairs. The collector checks the merged
 names and profile digest against the complete wall-time profile. At each
-width it requires all 665 push cases and the 1,146 floating-point splits
-outside that selection, bringing the floating-point total to 1,243.
+width it requires all 669 push cases and the 1,161 floating-point splits
+outside that selection, bringing the floating-point total to 1,262.
 
 Each one-per-form, slice, crypto or complete-campaign shard uses a
 four-thread simulator. Shards at the same width share one build. A lone shard builds locally. Each checks the executable and
 source manifest and runs one program at a time. Before sharding, the
-selection must contain 665 programs per width for one per form,
-eight for the fixed crypto selection or 3,017 for the complete suite.
+selection must contain 669 programs per width for one per form,
+eight for the fixed crypto selection or 3,036 for the complete suite.
 An empty shard, missing results or a pass without armed assertions
 fails the job. Each program has a
 20,000,000-cycle limit and a 7,200-second process timeout. Main and
@@ -5137,7 +5160,9 @@ in `tests/test_riscv_vector_tests.py`, with `path` pointing to
 
 For a source-only refresh, generate the assembly from the current revision
 with the matching frost image. Recompute `source_weight` for the affected
-one-per-form rows. The calibrated columns record the hosted measurements.
+one-per-form rows. Keep the measured columns unchanged.
+The four BF16 rows per width use the same formula with the four local
+one-per-form measurements as a single shard pending hosted calibration.
 
 1. Use one passing, assertion-armed hosted result per form and VLEN.
    For each shard, `shard_rate` is the sum of `cycles` divided by the
@@ -5157,8 +5182,8 @@ one-per-form rows. The calibrated columns record the hosted measurements.
 3. Write `tests/fixtures/rvv_ci_profile.csv` with its column header and
    LF line endings. Sort by numeric VLEN, then by program name. When
    refreshing the calibration, verify each width's `selection_sha256`
-   and cycle sum from the hosted rows before updating their expected
-   values in `tests/test_rvv_ci.py::test_ci_profile_matches_hosted_selection`.
+   and cycle sum from the measured rows before updating their expected
+   values in `tests/test_rvv_ci.py::test_ci_profile_matches_form_selection`.
 
 The suite selects program names before reading their weights. A recorded
 name keeps its weight even if its execution time changes, so a stale
