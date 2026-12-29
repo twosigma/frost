@@ -1099,6 +1099,43 @@ def test_run_honors_a_sigterm_during_the_removal_once_it_is_done(
     assert not any("elapsed" in call for call in _docker_calls(fake_docker))
 
 
+@pytest.mark.parametrize(
+    ("first", "interrupted", "saved"),
+    [("route", "5_route", "5_1_grt"), ("finish", "6_final", "5_route")],
+)
+def test_resume_discards_only_the_constraints_it_will_replace(
+    fake_docker: Path,
+    capsys: pytest.CaptureFixture[str],
+    first: str,
+    interrupted: str,
+    saved: str,
+) -> None:
+    """A partially written SDC beyond the checkpoint must not block a retry."""
+    build = orfs.BUILD_DIRECTORY
+    _write_synthesized_build(build, "3.103", target="finish")
+    record = orfs.Build.read(build)
+    assert record
+    record.status = None
+    record.save(build)
+    (build / f".frost-complete-{first}").unlink()
+    results = build / orfs.FLOW_SUBDIRECTORY.format(kind="results")
+    resume = ["run", "--from", first]
+
+    previous = results / f"{saved}.sdc"
+    original = previous.read_text()
+    previous.write_text(original.replace("3.103", "9.0"))
+    assert orfs.main(resume) == 2
+    assert str(previous) in capsys.readouterr().err
+    assert not (fake_docker / "calls").exists()
+    previous.write_text(original)
+
+    (results / f"{interrupted}.sdc").write_text("create_clock -name core_clk")
+    assert orfs.main(resume) == 0
+    assert previous.read_text() == original
+    assert (results / f"{interrupted}.sdc").read_text() == original
+    assert "Verified through **finish**" in (build / "summary.md").read_text()
+
+
 def test_interrupted_route_reports_the_saved_global_route(
     fake_docker: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
