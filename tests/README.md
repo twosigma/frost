@@ -1967,10 +1967,12 @@ For the full local measurement, run
 Check for exactly four `L2CC` lines in order (1024, 3072, 4096 and 5120 KiB)
 followed by the firmware's `<<PASS>>`. The single XML result cannot confirm
 the ring sizes.
-`l2_capacity_chase_capacity` uses a 32 KiB L2 and 4 KiB private caches.
-Each boot must retire 128 dependent loads on the warmed 8 KiB ring and
-2,048 on the 128 KiB ring. Only DDR reads within each ring count toward
-the respective limits of at most four and at least 256. Fast Python tests
+`l2_capacity_chase_capacity` uses a 32 KiB L2, 4 KiB private caches and a
+16-entry L0 so the 8 KiB ring reaches L2. A fence orders setup stores
+before the checked warm walk. Each boot must retire 128
+dependent loads on the warmed 8 KiB ring and 2,048 on the 128 KiB ring. Only
+DDR reads within each ring count toward the respective limits of zero and at
+least 256. Fast Python tests
 also compile and execute the C helpers against invalid sizes, short cycles,
 misaligned pointers and out-of-bounds pointers.
 Local Modified-sector AMO and SC cases hold each probe class across lookup,

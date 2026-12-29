@@ -1476,6 +1476,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "L2 capacity on every boot"
         ),
         verilator_extra_args=(
+            "-GL0_CACHE_DEPTH=16",
             "-GL1_CACHE_BYTES=4096",
             "-GL1I_CACHE_BYTES=4096",
             "-GL2_CACHE_BYTES=32768",
