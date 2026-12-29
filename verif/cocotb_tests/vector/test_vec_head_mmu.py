@@ -916,6 +916,72 @@ async def test_indexed_runs(dut: Any) -> None:
         )
 
 
+async def _check_split_segments(dut: Any, *, ff: bool) -> None:
+    """Check a masked restart with a page break in the second field."""
+    vlen = len(dut.i_vrf_read_data)
+    for eew in range(4):
+        size = 1 << eew
+        # Two m4 fields use v8..v11 and v12..v15. Start just before
+        # each field's third register. Skip a segment on either side
+        # of the fault, and leave a prestart mask bit set.
+        bad = 2 * (vlen // (8 * size)) + 1
+        vl = bad + 3
+        start = bad - 2
+        mask = 0b101011 << (bad - 3)
+        for before in range(size):
+            # Field one starts exactly on page 1 or has 'before' bytes
+            # left on page 0. Field zero is wholly on page 0.
+            va = 0x401000 - before - size
+            common: dict[str, Any] = dict(eew_log2=eew, vlmul=2, nf=2, vl=vl, mask=mask)
+            for store in (0,) if ff else (0, 1):
+                label = f"segment e{8 * size} {store=} {ff=} {bad=} {before=}"
+                first: dict[str, Any]
+                late: dict[str, Any]
+                if ff:
+                    # vlseg2e*ff trims to the absolute segment number
+                    # for either a translation failure or a late error.
+                    first = late = dict(base=va - bad * 2 * size, ff=True)
+                else:
+                    # The negative stride puts the completed segment
+                    # above both pages of the faulting segment.
+                    first = dict(base=va + bad * 8192, stride=-8192)
+                    # Ordered 16-bit indices. Poison inactive indices
+                    # and place the suffix on a separate page.
+                    indices = [0x7000] * vl
+                    indices[start] = 0x80
+                    indices[bad] = va - 0x400000
+                    indices[bad + 2] = 0x2020
+                    late = dict(base=0x400000, indices=indices, ieew_log2=1, ordered=1)
+                try:
+                    # A failed precheck launches neither field. A late
+                    # error follows the first field and names the first
+                    # failing byte of the second. Restart at field zero.
+                    await _strided_case(
+                        dut,
+                        store=store,
+                        vstart=start,
+                        fault_vpn=0x401,
+                        **common,
+                        **first,
+                    )
+                    await _strided_case(
+                        dut,
+                        store=store,
+                        vstart=start,
+                        bus_error_elem=bad,
+                        bus_error_field=1,
+                        bus_error_upper=bool(before),
+                        **common,
+                        **late,
+                    )
+                    if not ff:
+                        await _strided_case(
+                            dut, store=store, vstart=bad, **common, **late
+                        )
+                except AssertionError as error:
+                    raise AssertionError(label) from error
+
+
 @cocotb.test()
 async def test_segment_runs(dut: Any) -> None:
     """Each segment's fields launch one at a time after the segment is translated."""
@@ -952,6 +1018,8 @@ async def test_segment_runs(dut: Any) -> None:
             ieew_log2=1,
             nf=8,
         )
+
+    await _check_split_segments(dut, ff=False)
 
 
 @cocotb.test()
@@ -1018,6 +1086,8 @@ async def test_fault_only_first_runs(dut: Any) -> None:
         fault_vpn=0x402,
         ff=True,
     )
+
+    await _check_split_segments(dut, ff=True)
 
 
 @cocotb.test()
