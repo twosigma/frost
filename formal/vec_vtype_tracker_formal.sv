@@ -14,10 +14,9 @@
  *    limitations under the License.
  */
 
-/* A surviving allocation's restart clear cannot become an older CSR value, for
- * every vector instruction other than configuration (arithmetic, floating point,
- * vector-to-scalar moves, loads and stores), and the tracked vtype follows its
- * specification in every cycle.
+/* A surviving vector allocation's restart clear cannot become an older CSR
+ * value. With a known vtype, check both values of the restart indication,
+ * including a nonzero value reloaded from the CSR or restored on recovery.
  * Inputs are free after an initial reset. Dispatch is quiescent during recovery
  * and a retiring CSR, and a checkpoint is saved only while slot 1 allocates;
  * checkpoints may be restored only after being saved in the current full-flush
@@ -49,10 +48,11 @@ module vec_vtype_tracker_formal (
   logic [8:0] vtype;
   logic seen_reset = 1'b0;
   logic owned_q, owned_n;
-  // The instructions that clear vstart when they retire, other than
-  // configuration: each allocation of one predicts vstart clear
+  // Each of these instructions predicts vstart clear at allocation.
   logic clears;
-  assign clears = (alloc_op == riscv_pkg::VARITH) || (alloc_op == riscv_pkg::VARITH_X) ||
+  assign clears = (alloc_op == riscv_pkg::VSETVLI) || (alloc_op == riscv_pkg::VSETIVLI) ||
+      (alloc_op == riscv_pkg::VSETVL) ||
+      (alloc_op == riscv_pkg::VARITH) || (alloc_op == riscv_pkg::VARITH_X) ||
       (alloc_op == riscv_pkg::VARITH_F) || (alloc_op == riscv_pkg::VARITH_C) ||
       (riscv_pkg::zvvm_compute_enabled(
       1'b1, 256
@@ -160,6 +160,12 @@ module vec_vtype_tracker_formal (
   assign alloc_valid_n = imm_op || ((alloc_op != riscv_pkg::VSETVL) && (valid || quiet));
   assign alloc_vtype_n = imm_op ? imm_vtype : valid ? vtype : arch_type;
 
+  // Compare start only with a known vtype. When it becomes known by
+  // reload, use the current CSR unless a surviving allocation owns a
+  // clear. A checkpoint captures the state after its own allocation.
+  wire next_start = !(alloc && clears) && (valid ? start : arch_start && !owned_q);
+  logic expect_start_q, watch_start_q, watch_branch_q, restore_over_clear_q;
+
   // The previous cycle; past_q: it was at or after the first reset
   logic past_q = 1'b0;
   logic valid_q, alloc_q, restore_q, imm_alloc_q, reg_alloc_q, quiet_q;
@@ -171,7 +177,13 @@ module vec_vtype_tracker_formal (
   logic reg_seen_q;
   always_ff @(posedge i_clk) begin
     busy_q <= {busy_q[1:0], rst || cfg_alloc || cfg_pending};
-    if (save && (save_id == watch_id)) watch_ckpt_q <= {alloc_valid_n, alloc_vtype_n};
+    expect_start_q <= next_start;
+    if (save && (save_id == watch_id)) begin
+      watch_ckpt_q   <= {alloc_valid_n, alloc_vtype_n};
+      watch_start_q  <= next_start;
+      watch_branch_q <= valid && start && alloc_op == riscv_pkg::BEQ;
+    end
+    restore_over_clear_q <= restore && valid && !start && owned_q;
     past_q <= seen_reset || rst;
     valid_q <= valid;
     vtype_q <= vtype;
@@ -207,6 +219,10 @@ module vec_vtype_tracker_formal (
       if (watch_restore_q)
         p_vtype_restores_checkpoint :
         assert ((valid == watch_ckpt_q[9]) && (!valid || (vtype == watch_ckpt_q[8:0])));
+      if (valid && !restore_q) p_restart_value : assert (start == expect_start_q);
+      if (watch_restore_q && valid) p_restart_checkpoint : assert (start == watch_start_q);
+      c_restore_nonzero :
+      cover (watch_branch_q && watch_restore_q && restore_over_clear_q && valid && start);
       c_vtype_stable : cover (valid_q && !alloc_q && !restore_q && valid);
       c_imm_legal : cover (imm_alloc_q && valid && !vtype[8]);
       c_imm_vill : cover (imm_alloc_q && valid && vtype[8]);
