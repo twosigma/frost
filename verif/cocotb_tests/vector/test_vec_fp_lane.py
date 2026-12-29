@@ -321,6 +321,78 @@ async def mixed_returns(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_stalled_direct_fma_held_until_accepted(dut: Any) -> None:
+    """Hold a direct FMA through widening reentry and score only the accepted return."""
+    await reset_lane(dut)
+    # Cycle 0: accept widening FP16->FP32 macc (1.0 * 2.0 + 1.0 = 3.0f).
+    # It returns on cycle 10 and reserves reentry on cycle 2.
+    dut.i_kind.value = 0
+    dut.i_op.value = 0
+    dut.i_aw.value = 1
+    dut.i_bw.value = 1
+    dut.i_dw.value = 2
+    dut.i_rm.value = 0
+    dut.i_signed.value = 0
+    dut.i_neg_prod.value = 0
+    dut.i_neg_add.value = 0
+    dut.i_a.value = 0x3C00
+    dut.i_b.value = 0x4000
+    dut.i_c.value = 0x3F800000
+    dut.i_valid.value = 1
+    await Timer(1, unit="ns")
+    assert int(dut.o_ready.value) == 1 and int(dut.o_latency.value) == 11
+    await RisingEdge(dut.i_clk)
+    await ReadOnly()
+    assert int(dut.o_valid.value) == 0
+    await FallingEdge(dut.i_clk)
+
+    # Cycle 1: idle while staging direct FP32 macc (2.0 * 3.0 + 1.0 = 7.0f).
+    dut.i_aw.value = 2
+    dut.i_bw.value = 2
+    dut.i_dw.value = 2
+    dut.i_a.value = 0x40000000
+    dut.i_b.value = 0x40400000
+    dut.i_c.value = 0x3F800000
+    dut.i_valid.value = 0
+    await Timer(1, unit="ns")
+    assert int(dut.o_ready.value) == 1 and int(dut.o_ready_next.value) == 0
+    await RisingEdge(dut.i_clk)
+    await ReadOnly()
+    assert int(dut.o_valid.value) == 0
+    await FallingEdge(dut.i_clk)
+
+    # Cycle 2: offer direct FMA during the widening reentry stall.
+    dut.i_valid.value = 1
+    await Timer(1, unit="ns")
+    assert int(dut.o_ready.value) == 0 and int(dut.o_ready_next.value) == 1
+    assert int(dut.o_latency.value) == 9
+    await RisingEdge(dut.i_clk)
+    await ReadOnly()
+    assert int(dut.o_valid.value) == 0
+    await FallingEdge(dut.i_clk)
+
+    # Cycle 3: hold the same direct FMA request until accepted.
+    await Timer(1, unit="ns")
+    assert int(dut.o_ready.value) == 1
+    await RisingEdge(dut.i_clk)
+    await ReadOnly()
+    assert int(dut.o_valid.value) == 0
+    await FallingEdge(dut.i_clk)
+
+    dut.i_valid.value = 0
+    expected = {10: (0x40400000, 0), 11: (0x40E00000, 0)}
+    for cycle in range(4, 16):
+        await RisingEdge(dut.i_clk)
+        await ReadOnly()
+        want = expected.get(cycle)
+        assert int(dut.o_valid.value) == int(want is not None), (cycle, want)
+        if want is not None:
+            got = (int(dut.o_result.value), int(dut.o_flags.value))
+            assert got == want, (cycle, got, want)
+        await FallingEdge(dut.i_clk)
+
+
+@cocotb.test()
 async def test_mixed_formats(dut: Any) -> None:
     """Check independent wide bypasses, invalid ownership and conversion boundaries."""
     await reset_lane(dut)
