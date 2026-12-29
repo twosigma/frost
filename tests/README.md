@@ -3359,6 +3359,12 @@ raises an access fault in Bare mode and through a read-write Sv39 mapping.
 An execute-only Sv39 mapping must raise a page fault first. The bench
 also checks that no transaction reaches the unmapped address.
 
+In both builds, `misaligned_atomics_after_lr` first reserves an aligned
+word or doubleword in writable DDR or BRAM. A following `lr.aq`, `sc.rl`
+or `amoswap.aqrl` straddles a 4 KiB boundary. The handler reports the
+misaligned address, cause and faulting PC, the original LR result, the
+unchanged destination and both doublewords around the boundary.
+
 Run the standalone Sv39 physical address map checks with
 `./scripts/frost.py run bash -ec 'cd tests && make clean && pytest -v test_pmap.py'`.
 This wrapper and the manual `cpu-pmap` shard run `cpu_top_pmap_32`,

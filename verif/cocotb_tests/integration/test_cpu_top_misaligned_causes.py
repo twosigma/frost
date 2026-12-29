@@ -18,6 +18,8 @@ from typing import Any
 
 import cocotb
 
+from testrig import atomics
+
 from cocotb_tests.integration.test_coherent_cpu_faults import literal
 from cocotb_tests.integration.test_cpu_top import (
     System,
@@ -118,3 +120,68 @@ async def misaligned_causes_by_path(dut: Any) -> None:
                 tval,
             )
             assert cause == expected, (name, mode, cause, expected)
+
+
+@cocotb.test()
+async def misaligned_atomics_after_lr(dut: Any) -> None:
+    """Check the faulting destination and both sides of a 4 KiB crossing."""
+    # Both pages allow aligned atomics. A v2.1 requires aligned LR/SC
+    # even for a mismatched SC. FROST has no misaligned AMO granule and
+    # raises 4 or 6 for these addresses with either assist setting.
+    before = 0xFEDC_BA98_7654_3210
+    after = 0x0123_4567_89AB_CDEF
+    image = before.to_bytes(8, "little") + after.to_bytes(8, "little")
+    for boundary in (0x8000_4000, 0x4000):
+        for width, offset in ((4, 3), (8, 4)):
+            aligned = boundary - width
+            address = aligned + offset
+            # LR.W reads the high word and sign extends it on RV64.
+            old = 0xFFFF_FFFF_FEDC_BA98 if width == 4 else before
+            for insn, cause in (
+                (atomics.lr(6, 9, width, aq=1), 4),
+                (atomics.sc(6, 7, 9, width, rl=1), 6),
+                (atomics.amo("amoswap", 6, 7, 9, width, aq=1, rl=1), 6),
+            ):
+                tag = f"{insn.text} at {address:#x}"
+                system = System(dut)
+                for i, byte in enumerate(image, boundary - 8):
+                    system.memory[i] = byte
+                body = literal(4, aligned) + [
+                    addi(9, 4, offset),
+                    addi(6, 0, 0x555),
+                    addi(7, 0, 0x5A),
+                    atomics.lr(5, 4, width).word,
+                    insn.word,
+                ]
+                # Report both registers and read back through the hart,
+                # so a partial write still in cache cannot escape detection.
+                handler = (
+                    store(5, 1, 0x28, 3),
+                    store(6, 1, 0x30, 3),
+                    load(11, 4, width - 8, 3),
+                    load(12, 4, width, 3),
+                    store(11, 1, 0x38, 3),
+                    store(12, 1, 0x40, 3),
+                )
+                start = trap_program(system, body, trap_prefix=handler)
+                pc = start + 4 * (len(body) - 1)
+                await system.reset()
+                for _ in range(20000):
+                    await system.step()
+                    reports = {a: v for _, a, v in system.effects}
+                    assert 0x40000008 not in reports, f"{tag} retired"
+                    if 0x40000020 in reports:
+                        break
+                else:
+                    raise AssertionError(f"{tag} did not report a trap")
+                expected = {
+                    0x40000010: cause,
+                    0x40000018: pc,
+                    0x40000020: address,
+                    0x40000028: old,
+                    0x40000030: 0x555,
+                    0x40000038: before,
+                    0x40000040: after,
+                }
+                for reg, value in expected.items():
+                    assert reports.get(reg) == value, (tag, hex(reg), value, reports)
