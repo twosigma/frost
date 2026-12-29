@@ -16,8 +16,11 @@
 
 """Adapt generated riscv-torture assembly for FROST.
 
-Wrap raw assembly with frost_header.S for startup and frost_footer.S for
-signature output. generate_tests.py produces wrapped tests directly.
+Wrap raw assembly in the generator's format with frost_header.S for startup
+and frost_footer.S for signature output. Refuse every other kind of line:
+preprocessor lines except the generator's includes, line continuations,
+directives outside a short list, and instructions outside .text.
+generate_tests.py produces wrapped tests directly.
 
 Usage:
     ./adapt_test.py input.S output.S
@@ -25,19 +28,222 @@ Usage:
 """
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).parent.resolve()
 
+_STRIP_LINES = frozenset(
+    {
+        '#include "riscv_test.h"',
+        '#include "test_macros.h"',
+        "RVTEST_CODE_BEGIN",
+        "RVTEST_DATA_BEGIN",
+        "RVTEST_DATA_END",
+        "TEST_DATA",
+        "_start:",
+        ".globl _start",
+        ".global _start",
+    }
+)
+_STRIP_RV_RE = re.compile(r"^RVTEST_RV[A-Za-z0-9_]+$")
+_HTIF_NAME_RE = re.compile(r"\b(?:tohost|fromhost)\b")
+_HTIF_GLOBL_RE = re.compile(r"^\.(?:globl|global)[ \t]+(?:tohost|fromhost)$")
+_HTIF_LABEL_RE = re.compile(r"^(tohost|fromhost):$")
+_HTIF_STORAGE_RE = re.compile(r"^\.(?:dword|quad|8byte)[ \t]+0$")
+_HTIF_INLINE_RE = re.compile(
+    r"^(?:tohost|fromhost):[ \t]+\.(?:dword|quad|8byte)[ \t]+0$"
+)
+_HTIF_ALIGN_RE = re.compile(r"^\.(?:align[ \t]+3|balign[ \t]+8|p2align[ \t]+3)$")
+_SECTION_ALLOW = (
+    (re.compile(r"^\.text$"), ".text"),
+    (re.compile(r"^\.data$"), ".data"),
+    (
+        re.compile(
+            r'^\.section[ \t]+\.rodata(?:[ \t]*,[ \t]*"a"[ \t]*,[ \t]*@progbits)?$'
+        ),
+        ".rodata",
+    ),
+    (
+        re.compile(
+            r'^\.section[ \t]+\.tohost(?:[ \t]*,[ \t]*"aw"[ \t]*,[ \t]*@progbits)?$'
+        ),
+        ".tohost",
+    ),
+)
+_DIRECTIVES = frozenset(
+    {
+        ".align",
+        ".balign",
+        ".p2align",
+        ".globl",
+        ".global",
+        ".byte",
+        ".half",
+        ".2byte",
+        ".word",
+        ".4byte",
+        ".dword",
+        ".8byte",
+        ".quad",
+    }
+)
+_LEADING_LABEL_RE = re.compile(r"^(?:[A-Za-z0-9_.$]+:[ \t]*)+")
+
+
+def _strip_comments(line: str, in_block_comment: bool) -> tuple[str, bool]:
+    """Return code outside comments and updated block-comment state.
+
+    A '#' before any code starts a preprocessor line and is returned as "#".
+    """
+    out: list[str] = []
+    i = 0
+    n = len(line)
+    quote: str | None = None
+    while i < n:
+        ch = line[i]
+        nxt = line[i + 1] if i + 1 < n else ""
+        if in_block_comment:
+            if ch == "*" and nxt == "/":
+                in_block_comment = False
+                i += 2
+                continue
+            i += 1
+            continue
+        if quote is not None:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(nxt)
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and nxt == "*":
+            in_block_comment = True
+            i += 2
+            continue
+        if ch == "#" and not "".join(out).strip():
+            return "#", in_block_comment
+        if (ch == "/" and nxt == "/") or ch == "#":
+            break
+        out.append(ch)
+        i += 1
+    return "".join(out).strip(), in_block_comment
+
+
+def _match_section(stripped: str) -> str | None:
+    """Return the normalized section name for an allowed section directive."""
+    for pattern, name in _SECTION_ALLOW:
+        if pattern.match(stripped):
+            return name
+    return None
+
+
+def _process_lines(lines: list[str]) -> tuple[list[str], int, str | None]:
+    """Accept only the kinds of line the generator writes."""
+    body_lines: list[str] = []
+    current_sec = ".text"
+    in_block_comment = False
+    comment_start_line = 0
+    expect_htif: tuple[int, str] | None = None
+
+    for lineno, line in enumerate(lines, start=1):
+        stripped = line.strip()
+
+        if expect_htif is not None:
+            if not in_block_comment and _HTIF_STORAGE_RE.match(stripped):
+                expect_htif = None
+                continue
+            _, label = expect_htif
+            return (
+                [],
+                lineno,
+                f"expected single .dword/.quad/.8byte 0 after {label} label: {stripped or '<blank>'}",
+            )
+
+        if stripped.endswith("\\"):
+            return [], lineno, f"unsupported line continuation: {stripped}"
+
+        if not body_lines and not in_block_comment and not stripped:
+            continue
+
+        was_in_block = in_block_comment
+        code, in_block_comment = _strip_comments(line, in_block_comment)
+        if not was_in_block and in_block_comment:
+            comment_start_line = lineno
+
+        if not was_in_block and not in_block_comment:
+            if stripped in _STRIP_LINES or _STRIP_RV_RE.match(stripped):
+                continue
+
+            if current_sec in {".data", ".rodata", ".tohost"}:
+                if _HTIF_GLOBL_RE.match(stripped) or _HTIF_INLINE_RE.match(stripped):
+                    continue
+                if m := _HTIF_LABEL_RE.match(stripped):
+                    expect_htif = (lineno, m.group(1))
+                    continue
+
+            if sec := _match_section(stripped):
+                current_sec = sec
+                body_lines.append(line)
+                continue
+
+        if code == "#":
+            return [], lineno, f"unsupported preprocessor line: {stripped}"
+
+        if _HTIF_NAME_RE.search(code):
+            return [], lineno, f"unsupported HTIF line: {stripped}"
+
+        if current_sec == ".tohost":
+            if (
+                not was_in_block
+                and not in_block_comment
+                and (not code or _HTIF_ALIGN_RE.match(stripped))
+            ):
+                body_lines.append(line)
+                continue
+            return [], lineno, f"unsupported line in .tohost section: {stripped}"
+
+        for part in code.split(";"):
+            statement = _LEADING_LABEL_RE.sub("", part.strip())
+            word = statement.split(None, 1)[0] if statement else ""
+            if word.startswith("."):
+                if word not in _DIRECTIVES:
+                    return [], lineno, f"unsupported directive: {stripped}"
+            elif word and current_sec != ".text":
+                return (
+                    [],
+                    lineno,
+                    f"instructions must be in .text (got {current_sec}): {stripped}",
+                )
+
+        body_lines.append(line)
+
+    if expect_htif is not None:
+        label_line, label = expect_htif
+        return [], label_line, f"missing .dword/.quad/.8byte 0 after {label} label"
+    if in_block_comment:
+        return [], comment_start_line, "unterminated block comment"
+
+    return body_lines, 0, None
+
 
 def adapt_test(input_path: Path, output_path: Path) -> bool:
-    """Wrap a raw test with FROST startup and signature output.
+    """Wrap a raw generator-format test with FROST startup and footer.
 
-    Remove upstream startup macros, _start and HTIF references. Route ecall,
-    RVTEST_PASS and RVTEST_FAIL to the register and FP status dump. Place
-    the original data sections after the test body. The footer also dumps
-    1 KiB at _torture_data when the input defines that label.
+    Strip exact upstream startup markers and generator-form tohost/fromhost
+    lines. Expand RVTEST_PASS, RVTEST_FAIL, RVTEST_CODE_END and ecall as
+    assembler macros scoped to the body so labels and comments are handled
+    by the assembler. Route fallthrough in .text to _torture_test_fail and
+    reject any section or HTIF line outside the accepted format.
     """
     try:
         lines = input_path.read_text().splitlines()
@@ -45,91 +251,48 @@ def adapt_test(input_path: Path, output_path: Path) -> bool:
         print(f"Error reading {input_path}: {e}", file=sys.stderr)
         return False
 
-    # Separate code and data sections
-    code_lines = []
-    data_lines = []
-    in_data = False
-    skip_tohost = False
+    body_lines, error_lineno, error = _process_lines(lines)
+    if error is not None:
+        print(f"Error adapting {input_path}:{error_lineno}: {error}", file=sys.stderr)
+        return False
 
-    # riscv_test.h macros and includes to strip entirely
-    strip_lines = {
-        '#include "riscv_test.h"',
-        '#include "test_macros.h"',
-        "RVTEST_CODE_END",
-        "RVTEST_DATA_BEGIN",
-        "RVTEST_DATA_END",
-        "TEST_DATA",
-    }
-    # Prefixes of riscv_test.h mode macros (RVTEST_RV64UF, RVTEST_RV32U, etc.)
-    strip_prefixes = ("RVTEST_RV",)
-
-    for line in lines:
-        stripped = line.strip()
-
-        if not code_lines and not data_lines and not stripped:
-            continue
-
-        # Strip riscv_test.h includes and macros
-        if stripped in strip_lines:
-            continue
-        if any(stripped.startswith(p) for p in strip_prefixes):
-            continue
-
-        # Strip RVTEST_CODE_BEGIN (defines _start, conflicts with frost_header)
-        if stripped == "RVTEST_CODE_BEGIN":
-            continue
-
-        if stripped.startswith(".data") or stripped.startswith(".section .data"):
-            in_data = True
-
-        # Drop tohost/fromhost lines and following directives. A blank or
-        # non-directive line ends the group.
-        if "tohost" in stripped or "fromhost" in stripped:
-            skip_tohost = True
-            continue
-        if skip_tohost and (stripped.startswith(".") or not stripped):
-            if not stripped:
-                skip_tohost = False
-            continue
-        skip_tohost = False
-
-        if stripped == "_start:" or stripped == ".globl _start":
-            continue
-
-        if in_data:
-            data_lines.append(line)
-        else:
-            # Replace ecall/RVTEST_FAIL/RVTEST_PASS with jump to footer
-            if stripped == "ecall":
-                code_lines.append("    j _torture_test_end")
-            elif stripped == "RVTEST_FAIL":
-                code_lines.append("    j _torture_test_end")
-            elif stripped == "RVTEST_PASS":
-                code_lines.append("    j _torture_test_end")
-            else:
-                code_lines.append(line)
-
-    adapted = []
-    adapted.append("// Adapted riscv-torture test for FROST")
-    adapted.append(f"// Original: {input_path.name}")
-    adapted.append("")
-    adapted.append('#include "frost_header.S"')
-    adapted.append("")
-    adapted.append("    .globl _torture_test_begin")
-    adapted.append("_torture_test_begin:")
-    adapted.append("")
-    adapted.extend(code_lines)
-    adapted.append("")
-    adapted.append("    // Jump to the signature dump")
-    adapted.append("    j _torture_test_end")
-    adapted.append("")
-
-    if data_lines:
-        adapted.extend(data_lines)
-        adapted.append("")
-
-    adapted.append('#include "frost_footer.S"')
-    adapted.append("")
+    adapted = [
+        "// Adapted riscv-torture test for FROST",
+        f"// Original: {input_path.name}",
+        "",
+        '#include "frost_header.S"',
+        "",
+        "    .text",
+        ".macro RVTEST_PASS",
+        "    j _torture_test_end",
+        ".endm",
+        ".macro RVTEST_FAIL",
+        "    j _torture_test_fail",
+        ".endm",
+        ".macro RVTEST_CODE_END",
+        "    j _torture_test_fail",
+        ".endm",
+        ".macro ecall",
+        "    j _torture_test_ecall",
+        ".endm",
+        "",
+        "    .globl _torture_test_begin",
+        "_torture_test_begin:",
+        "",
+        *body_lines,
+        "",
+        ".purgem ecall",
+        ".purgem RVTEST_CODE_END",
+        ".purgem RVTEST_FAIL",
+        ".purgem RVTEST_PASS",
+        "",
+        "    .text",
+        "    // Fallthrough without an explicit verdict is a failure",
+        "    j _torture_test_fail",
+        "",
+        '#include "frost_footer.S"',
+        "",
+    ]
 
     try:
         output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -188,18 +351,17 @@ def main() -> int:
         print(f"Adapted {n_ok} tests ({n_err} errors)")
         return 1 if n_err > 0 else 0
 
-    else:
-        if not input_path.is_file():
-            print(
-                f"Error: {input_path} is not a file (use --batch for a directory)",
-                file=sys.stderr,
-            )
-            return 1
-
-        if adapt_test(input_path, output_path):
-            print(f"Adapted: {input_path} -> {output_path}")
-            return 0
+    if not input_path.is_file():
+        print(
+            f"Error: {input_path} is not a file (use --batch for a directory)",
+            file=sys.stderr,
+        )
         return 1
+
+    if adapt_test(input_path, output_path):
+        print(f"Adapted: {input_path} -> {output_path}")
+        return 0
+    return 1
 
 
 if __name__ == "__main__":

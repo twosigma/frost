@@ -6137,6 +6137,16 @@ case with no reference fails. Generation keeps the old pairs if compilation
 or Spike fails.
 Each UART capture must contain one full signature followed by the pass
 marker. The runner compares the signature with the program's Spike reference.
+The runner fails a case on a failure marker or timeout.
+In adapted raw assembly, `RVTEST_PASS` and `j _torture_test_end` enter
+the signature footer. An `ecall` succeeds only with full-width `a7 == 93`
+and `a0 == 0`. Use an explicit success marker for unconditional completion
+in older inputs. `RVTEST_FAIL` and `RVTEST_CODE_END` enter the failure
+footer. Execution that falls through the accepted code enters the failure
+footer. The adapter checks the generator's section and
+result-word forms, and allows instruction statements in `.text`. It
+reports rejected preprocessor lines, continuations and unsupported
+directive names with their line numbers.
 
 ```bash
 ./scripts/frost.py run python3 tests/test_riscv_torture.py --all
@@ -6155,7 +6165,7 @@ hold GPRs, including the original `x5`, and 64–127 hold FPRs. Only `sp`,
 `gp`, `x30` and `x31` are excluded as layout-dependent addresses. Word 128
 holds the final FCSR. Words 129 and 130 check clean flags after exact
 division and a sticky divide-by-zero flag after a fused operation.
-Words 131–386 cover the full 1 KiB mutable data block.
+Words 131–386 hold the 1 KiB block named `_torture_data`. They are zero when the input lacks that symbol.
 
 To regenerate the corpus and references with the pinned compiler and Spike
 (the committed corpus uses seed 20260803):
