@@ -323,6 +323,7 @@ class RATInterface:
                     for_slot2,
                 ) = self._pending_checkpoint_save
                 overlay_rename = self._pending_rename if for_slot2 else None
+                owner = self._pending_rename_2 if for_slot2 else self._pending_rename
                 self._shadow_rat.checkpoint_save(
                     checkpoint_id,
                     branch_tag,
@@ -331,6 +332,7 @@ class RATInterface:
                     overlay_rename,
                     rob_entry_epoch=self.rob_entry_epoch_mask,
                     ras_top=ras_top,
+                    link_reg=owner[1] if owner and owner[0] == 0 else 0,
                 )
                 self._mark_checkpoint_owner_allocated(branch_tag)
 
