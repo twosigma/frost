@@ -1112,12 +1112,14 @@ struct frost_priv {
     struct delayed_work enable_work;
     unsigned long reenables;
     bool ctrl_lock, running, hw_up, link_refresh, promisc, wide_abi;
+    u32 irq_gen;
     u32 rx_clean, rx_tail, tx_clean, tx_head;
 };
 static struct frost_priv dev;
 static u32 ctrl, status, link, irq, reported;
 static bool replay, stopped, race, drop_tx;
 static unsigned int writes, carrier_calls, logs;
+#define READ_ONCE(x) (x)
 static bool xchg(bool *p, bool v) { bool old = *p; *p = v; return old; }
 #define spin_lock(p) assert(!xchg(p, true))
 #define spin_unlock(p) assert(xchg(p, false))
@@ -1169,8 +1171,8 @@ static void writel(u32 value, uintptr_t reg)
 {
     assert(!stopped);
     switch (reg - PORT) {
-    case NET10G_IRQ_MASK_CLR:
-    case NET10G_IRQ_MASK_SET: return;
+    case NET10G_IRQ_MASK_CLR: return;
+    case NET10G_IRQ_MASK_SET: assert(dev.ctrl_lock && dev.running); return;
     case NET10G_IRQ_STATUS: irq &= ~value; return;
     case NET10G_CTRL:
         assert(dev.running && dev.ctrl_lock && !(value & NET10G_CTRL_RESET));
@@ -1389,6 +1391,155 @@ int main(void)
 }
 """,
     )
+
+
+def test_poll_does_not_unmask_after_teardown_or_reconfigure(tmp_path: Path) -> None:
+    """A poll paused after napi_complete_done() must not unmask a stopped or reopened NIC."""
+    source = DRIVER_SOURCE.read_text()
+    registers = "\n".join(
+        re.findall(r"^#define (?:NET10G_\w+|FROST_\w+_MS)\s+.+$", source, re.M)
+    )
+    _run_driver_function(
+        tmp_path,
+        registers
+        + r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+typedef uint32_t u32;
+#define BIT(n) (1u << (n))
+#define GENMASK(h, l) ((~0u >> (31 - (h))) & (~0u << (l)))
+#define READ_ONCE(x) (x)
+#define unlikely(x) (x)
+#define GFP_ATOMIC 0
+#define container_of(p, type, member) ((type *)((char *)(p) - offsetof(type, member)))
+#define msecs_to_jiffies(ms) (ms)
+#define mod_timer(...) assert(0)
+#define frost_tx_reap(p, budget) ((void)(p), (void)(budget))
+#define frost_rx_reap(p, budget) ((void)(p), (void)(budget), 0)
+#define frost_rx_fill(p, gfp) ((void)(p), (void)(gfp))
+#define frost_reenable(p) ((void)(p))
+#define netif_carrier_on(d) ((void)(d))
+#define netif_carrier_off(d) ((void)(d))
+#define netif_tx_disable(d) ((void)(d))
+#define cancel_delayed_work_sync(w) ((void)(w))
+#define napi_disable(n) ((void)(n))
+#define timer_delete_sync(t) ((void)(t))
+#define synchronize_irq(i) ((void)(i))
+struct napi_struct { int unused; };
+struct net_device { int unused; };
+struct frost_priv {
+    struct net_device *ndev;
+    uintptr_t base;
+    int irq;
+    struct napi_struct napi;
+    int refill_timer, enable_work;
+    bool ctrl_lock, running, link_refresh;
+    u32 irq_gen, rx_clean, rx_tail;
+};
+static u32 irq_mask, irq_status, unmask_writes;
+static int race_mode;
+static bool in_lock_hook;
+static struct frost_priv *race_priv;
+static void frost_quiesce(struct frost_priv *priv);
+static bool xchg(bool *p, bool v) { bool old = *p; *p = v; return old; }
+static void lock_ctrl(bool *p)
+{
+    /* Interleave quiesce right before unmask acquires ctrl_lock. */
+    if (race_mode == 3 && !in_lock_hook && p == &race_priv->ctrl_lock && race_priv->running) {
+        in_lock_hook = true;
+        frost_quiesce(race_priv);
+        assert(irq_mask == 0);
+        in_lock_hook = false;
+    }
+    assert(!xchg(p, true));
+}
+#define spin_lock_bh(p) lock_ctrl(p)
+#define spin_unlock_bh(p) assert(xchg(p, false))
+static u32 readl(uintptr_t reg)
+{
+    switch (reg) {
+    case NET10G_IRQ_MASK: return irq_mask;
+    case NET10G_IRQ_STATUS: return irq_status;
+    case NET10G_LINK: return NET10G_LINK_CARRIER;
+    default: assert(0);
+    }
+}
+static void writel(u32 value, uintptr_t reg)
+{
+    switch (reg) {
+    case NET10G_IRQ_MASK_CLR: irq_mask &= ~value; return;
+    case NET10G_IRQ_MASK_SET:
+        assert(race_priv->ctrl_lock && race_priv->running);
+        irq_mask |= value;
+        unmask_writes++;
+        return;
+    case NET10G_IRQ_STATUS: irq_status &= ~value; return;
+    default: assert(0);
+    }
+}
+static bool napi_complete_done(struct napi_struct *napi, int work)
+{
+    (void)napi;
+    (void)work;
+    if (race_mode == 1 || race_mode == 2) {
+        frost_quiesce(race_priv);
+        assert(irq_mask == 0);
+    }
+    if (race_mode == 2) {
+        spin_lock_bh(&race_priv->ctrl_lock);
+        race_priv->irq_gen++;
+        race_priv->running = true;
+        spin_unlock_bh(&race_priv->ctrl_lock);
+    }
+    return true;
+}
+""",
+        ("frost_poll", "frost_quiesce"),
+        r"""
+int main(void)
+{
+    struct net_device ndev = {0};
+    struct frost_priv priv = {
+        .ndev = &ndev, .base = 0, .running = true, .irq_gen = 1, .rx_tail = 1
+    };
+    const u32 want = NET10G_IRQ_RX | NET10G_IRQ_TX | NET10G_IRQ_LINK;
+    race_priv = &priv;
+
+    /* Normal poll unmasks RX, TX and LINK under ctrl_lock. */
+    race_mode = 0;
+    assert(frost_poll(&priv.napi, 64) == 0);
+    assert(irq_mask == want && unmask_writes == 1 && !priv.ctrl_lock);
+
+    /* Teardown racing after napi_complete_done() leaves IRQs masked. */
+    race_mode = 1;
+    assert(frost_poll(&priv.napi, 64) == 0);
+    assert(irq_mask == 0 && unmask_writes == 1 && !priv.running && !priv.ctrl_lock);
+
+    /* Teardown racing immediately before unmask takes ctrl_lock leaves IRQs masked. */
+    priv.running = true;
+    race_mode = 3;
+    assert(frost_poll(&priv.napi, 64) == 0);
+    assert(irq_mask == 0 && unmask_writes == 1 && !priv.running && !priv.ctrl_lock);
+
+    /* Reconfigure reopening before the delayed poll resumes stays masked for the old poll. */
+    priv.running = true;
+    race_mode = 2;
+    assert(frost_poll(&priv.napi, 64) == 0);
+    assert(irq_mask == 0 && unmask_writes == 1 && priv.running && priv.irq_gen == 2);
+
+    /* A fresh poll in the new generation unmasks normally. */
+    race_mode = 0;
+    assert(frost_poll(&priv.napi, 64) == 0);
+    assert(irq_mask == want && unmask_writes == 2 && !priv.ctrl_lock);
+    return 0;
+}
+""",
+    )
+    up = re.search(r"(?s)(static int frost_up\(.*?\n\})", source)
+    assert up is not None
+    assert "WRITE_ONCE(priv->irq_gen, priv->irq_gen + 1);" in up.group(1)
 
 
 def test_reset_timeout_detaches_the_page_pool_from_napi() -> None:
