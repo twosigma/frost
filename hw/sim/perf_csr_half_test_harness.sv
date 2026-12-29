@@ -55,6 +55,13 @@ module perf_csr_half_test_harness #(
     input logic i_mret,
     input logic i_sret,
     input logic i_trap,
+    input logic i_trap_to_s,
+    input logic [63:0] i_trap_pc,
+    input logic [63:0] i_trap_cause,
+    input logic [63:0] i_trap_value,
+    input riscv_pkg::interrupt_t i_interrupts,
+    input logic i_seip_line,
+    output logic [63:0] o_mstatus,
     output logic [riscv_pkg::CounterMaskBits-1:0] o_counter_blocked,
     output logic [1:0] o_priv,
     output logic o_lcof_pending,
@@ -93,7 +100,8 @@ module perf_csr_half_test_harness #(
   assign o_counter_blocked = counter_blocked[0];
   logic [1:0] priv[3];
   logic lcof_pending[3], mideleg_lcof[3];
-  logic [63:0] mie[3];
+  logic [63:0] mie[3], mstatus[3];
+  assign o_mstatus = mstatus[0];
   assign o_priv = priv[0];
   assign o_lcof_pending = lcof_pending[0];
   assign o_mideleg_lcof = mideleg_lcof[0];
@@ -255,9 +263,9 @@ module perf_csr_half_test_harness #(
         .i_l2_prefetch_miss(i_hpm_refill_events[2]),
         .i_hpm_perf_event(hpm_perf_event),
         .o_hpm_perf_event_select(hpm_perf_select[k]),
-        .i_interrupts('0),
+        .i_interrupts(i_interrupts),
         .i_mtime(i_mtime),
-        .i_seip_line('0),
+        .i_seip_line(i_seip_line),
         .o_m_iselect(),
         .o_s_iselect(),
         .o_m_select_onehot(),
@@ -278,12 +286,12 @@ module perf_csr_half_test_harness #(
         .o_stateen_blocked(),
         .o_mstatus_vs_off(),
         .i_trap_taken(i_trap),
-        .i_trap_to_s('0),
-        .i_trap_pc('0),
-        .i_trap_cause('0),
-        .i_trap_value('0),
-        .i_trap_save_m(i_trap),
-        .i_trap_save_s('0),
+        .i_trap_to_s(i_trap_to_s),
+        .i_trap_pc(i_trap_pc),
+        .i_trap_cause(i_trap_cause),
+        .i_trap_value(i_trap_value),
+        .i_trap_save_m(i_trap && !i_trap_to_s),
+        .i_trap_save_s(i_trap && i_trap_to_s),
         .i_trap_enter_d('0),
         .i_mret_taken(i_mret),
         .i_sret_taken(i_sret),
@@ -302,7 +310,7 @@ module perf_csr_half_test_harness #(
         .i_dbg_data('0),
         .o_dbg_data_we(),
         .o_dbg_data_wdata(),
-        .o_mstatus(),
+        .o_mstatus(mstatus[k]),
         .o_mie(mie[k]),
         .o_mtvec(),
         .o_mtvec_traps_misaligned(),
@@ -377,6 +385,7 @@ module perf_csr_half_test_harness #(
       assert (selectors[0] == selectors[1]);
       assert (captures[0] == captures[1]);
       assert (previous[0] == previous[1]);
+      assert (mstatus[0] == mstatus[1]);
       assert (lcof_pending[0] == lcof_pending[1]);
       if (o_read_enable && commit_q.csr_addr == riscv_pkg::CsrMperfData)
         assert (o_perf_half == o_perf_data[31:0]);

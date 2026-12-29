@@ -83,7 +83,8 @@ supervisor APLIC, switches to MSI with the same five active levels, and
 checks identities, order and selective rearming.
 
 `soc_axil` and its asynchronous variants check byte and halfword timer
-stores across the CLINT and native aliases, tick and compare timing, and
+stores across the CLINT and native aliases, tick and compare timing,
+atomic 64-bit `o_cpu_mtime` snapshots and sign-boundary MTIP updates, and
 narrow stores to the local, memory-error, DMA and NIC registers. The
 common-clock rollover case also clocks the debug writer through reset so
 earlier mirror completions cannot leak into the timer test.
@@ -1817,6 +1818,10 @@ promoted store from writing before reset. Run the bench with
 when it switches from disabled or dispatch to L1I access. With L1I idle,
 both the early and later counter reads must stay at zero. The control
 inhibits HPM3 across the switch and checks that the next L1I access counts.
+It also checks all `mtopi`/`stopi` delegation partitions, Zicsr interrupt
+aliases across `stimecmp` sign boundaries and external SEIP, nested M/S
+privilege stacks across traps and returns, fixed-counter vs HPM inhibit
+masking, and mixed M/S/U HPM overflow histories against reference sums.
 
 `pmu_accounting` also runs the
 [compressed indirect-jump checks](../verif/cocotb_tests/integration/test_cpu_top_pred_fence.py)

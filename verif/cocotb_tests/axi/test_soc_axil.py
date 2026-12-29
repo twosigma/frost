@@ -408,12 +408,13 @@ async def timer_narrow_store(dut: Any, timer: str, size: int) -> None:
 
 @cocotb.test()
 async def timer_write_timing(dut: Any) -> None:
-    """Check the tick, compare writes, triage pulse and registered MTIP."""
+    """Check timer updates, triage, CPU snapshots and the registered MTIP."""
     b = Bench(dut)
     await b.reset()
     time_native, time_clint = 0x4000_0010, 0x4001_BFF8
     cmp_native, cmp_clint = 0x4000_0018, 0x4001_4000
     seen: set[tuple[int, int]] = set()
+    samples: dict[int, int] = {}
 
     async def check_edges() -> None:
         while True:
@@ -442,6 +443,22 @@ async def timer_write_timing(dut: Any) -> None:
             assert int(dut.mtime.value) == expected_time
             assert int(dut.mtimecmp.value) == expected_compare
             assert int(dut.mtip_registered.value) == (time >= compare)
+            if b.cpu_period:
+                samples[expected_time] = len(samples)
+            else:
+                assert int(dut.o_cpu_mtime.value) == expected_time
+
+    async def check_snapshots() -> None:
+        # Source time may jump in either direction. The asynchronous
+        # mailbox may omit ticks but must deliver whole samples in order.
+        last = -1
+        while True:
+            await RisingEdge(b.clock)
+            await ReadOnly()
+            snapshot = int(dut.o_cpu_mtime.value)
+            assert snapshot in samples, hex(snapshot)
+            assert samples[snapshot] >= last, (last, hex(snapshot))
+            last = samples[snapshot]
 
     monitor = cocotb.start_soon(check_edges())
     try:
@@ -461,6 +478,29 @@ async def timer_write_timing(dut: Any) -> None:
             (cmp_native, 0x02),
             (cmp_clint, 0xC0),
         }
+
+        # Alternate rewrites across the sign bit with distinct high and
+        # low words. A torn time fails even if it lasts just one CPU tick.
+        await b.write(cmp_native, 1 << 63, size=3)
+        snapshots = cocotb.start_soon(check_snapshots()) if b.cpu_period else None
+        try:
+            for addr, value in (
+                (time_clint, 0x1234_5678_7654_3210),
+                (time_native, 0xFEDC_BA98_0123_4567),
+                (time_clint, 0x4321_9876_7654_BA98),
+                (time_native, 0x8000_0000_FFFF_FFC0),
+            ):
+                await b.write(addr, value, size=3)
+                # Allow both the snapshot and the independent interrupt
+                # synchronizer to converge. They need not arrive together.
+                for _ in range(b.soc_steps(32)):
+                    await b.step()
+                observed = int(dut.o_cpu_mtime.value)
+                assert value <= observed <= int(dut.mtime.value), hex(observed)
+                assert bool(int(dut.o_cpu_interrupts.value) & 2) == (value >= 1 << 63)
+        finally:
+            if snapshots is not None:
+                snapshots.cancel()
     finally:
         monitor.cancel()
 
