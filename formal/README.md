@@ -4919,11 +4919,14 @@ eventual progress. CI runs both pairs.
 `coherence_observation` follows an arbitrary ROB tag, so it covers all 32 at
 XLEN 64: the pending observation, its table entry and line, cleanup on
 retirement or flush, the registered replay mask, and table payloads that a
-flush or reset should have discarded staying invisible. It assumes an initial
-reset and that neither commit lane retires a tag observed in the current or
-previous cycle; `prove_unrestricted` drops that timing assumption and still
-proves flush cleanup, commit cleanup when no observation overlaps, and that a
-pending write wins over a coinciding commit. A clean admission sees no live or
+flush or reset should have discarded staying invisible. All three tasks start
+in reset. The `prove` and `cover` tasks assume neither commit lane retires a
+tag observed in the current or previous cycle. The `prove_unrestricted` task
+checks the same table, replay and admission properties even for these
+overlaps. Commit clears old table data, a pending write wins over commit,
+and a new observation can enter the pipeline on that edge. A flush killing
+the tag takes priority over all three. The port checks do not establish
+which overlaps the CPU can produce. A clean admission sees no live or
 pending observation of its line. Because the replay mask is
 registered, it can name an observation cleared on the same edge; ROB
 acceptance and allocation timing keep such a mask from affecting the tag's

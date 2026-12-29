@@ -2850,28 +2850,6 @@ jobs:
               or test_formal[coherence_l1d_grant_line_zero_cover]
               or test_l1d_progress_rejects_planted_bug[borrowed_grant]
               or test_formal[coherence_l1d_coh_l1d_store_multi_grant_bmc]
-          - shard: Coherence system 3
-            memory_index: 14
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[coherence_array_coh_array4_port_bmc]
-              or test_formal[coherence_array_plru_
-              or test_formal[coherence_array_progress_
-              or test_formal[coherence_array_reset_
-              or test_formal[coherence_completion_
-              or test_formal[coherence_control_
-              or test_formal[coherence_d_
-              or test_formal[coherence_dma_
-              or test_formal[coherence_endpoints_
-              or test_formal[coherence_grant_history_amo_
-              or test_formal[coherence_grant_history_arrival_
-              or test_formal[coherence_grant_history_attached_
-              or test_formal[coherence_grant_history_lr_
-              or test_formal[coherence_grant_history_matrix_
-              or test_formal[coherence_grant_history_pair_
-              or test_formal[coherence_home_twin_home_twin_four]
           - shard: Coherence system 7
             memory_index: 18
             workers: 2
@@ -2894,6 +2872,28 @@ jobs:
               or test_formal[coherence_replay_
               or test_formal[coherence_store_boundary_bmc_four_value_0_w2]
               or test_formal[coherence_store_home_bmc_free_pressure]
+          - shard: Coherence system 3
+            memory_index: 14
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[coherence_array_coh_array4_port_bmc]
+              or test_formal[coherence_array_plru_
+              or test_formal[coherence_array_progress_
+              or test_formal[coherence_array_reset_
+              or test_formal[coherence_completion_
+              or test_formal[coherence_control_
+              or test_formal[coherence_d_
+              or test_formal[coherence_dma_
+              or test_formal[coherence_endpoints_
+              or test_formal[coherence_grant_history_amo_
+              or test_formal[coherence_grant_history_arrival_
+              or test_formal[coherence_grant_history_attached_
+              or test_formal[coherence_grant_history_lr_
+              or test_formal[coherence_grant_history_matrix_
+              or test_formal[coherence_grant_history_pair_
+              or test_formal[coherence_home_twin_home_twin_four]
           - shard: Frontend and fetch
             memory_index: 23
             workers: 2
