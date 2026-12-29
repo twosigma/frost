@@ -6801,6 +6801,10 @@ async def _ghr_train_opposite(dut: Any, slot: int, raw: bool) -> None:
         entry = Row(1, int(keys["tag1"]), 2 if raw else 5, 0).pack() if t == 0 else 0
         storage.u_lookup_copy.ram[idx].value = entry
         storage.u_train_copy.ram[idx].value = entry
+    loop_set = loop_extract_set(int(keys["index1"]), int(keys["tag1"]))
+    dut.u_tage_predictor.gen_loop.u_loop_predictor.gen_bank[slot].set_ram[
+        loop_set
+    ].value = 0
 
     for _ in range(2):
         await _ghr_window(
@@ -6828,6 +6832,47 @@ async def _ghr_train_opposite(dut: Any, slot: int, raw: bool) -> None:
         dut.i_pd_q_cond_branch.value = 0
         for _ in range(3):
             await _step(dut)
+
+
+@cocotb.test()
+@cocotb.parametrize(slot=(0, 1))
+async def test_ghr_training_once_per_live_pd_branch(dut: Any, slot: int) -> None:
+    """A held branch trains once. A flush discards the pending update."""
+    await _ghr_setup(dut)
+    # Install a matching entry so even training without allocation writes it.
+    await _ghr_train_opposite(dut, slot, raw=True)
+    writes = dut.u_fetch_btb_2w.ghr_s2_we_q
+    for flush in (False, True):
+        await _ghr_window(
+            dut,
+            ADD_INSTR_A if slot else _GHR_BRANCH,
+            _GHR_BRANCH if slot else NOP_INSTR,
+        )
+        branch = _read_packet(dut, slot2=bool(slot))
+        assert not branch["sel_nop"] and branch["program_counter"] == BASE_PC + 4 * slot
+        assert branch["tage_valid"] and not branch["btb_predicted_taken"]
+        dut.i_pd_accept.value = 1
+        await _step(dut)
+
+        # PD presents the decoded branch one cycle after acceptance.
+        dut.i_pd_accept.value = 0
+        _drive_window(dut, word0=NOP_INSTR, valid=0)
+        dut.i_pd_q_cond_branch.value = 1 << slot
+        _drive_pipeline_ctrl(dut, {"stall": not flush, "flush": flush})
+        await _step(dut)
+        assert int(writes.value) == 0
+        if flush:
+            dut.i_pd_q_cond_branch.value = 0
+            _drive_pipeline_ctrl(dut, {})
+
+        # Keep the stalled decode live through both training stages.
+        # Only the first presentation may write the branch's bank.
+        await _step(dut)
+        assert int(writes.value) == (0 if flush else 1 << slot)
+        await _step(dut)
+        assert int(writes.value) == 0
+        dut.i_pd_q_cond_branch.value = 0
+        _drive_pipeline_ctrl(dut, {})
 
 
 @cocotb.test()
