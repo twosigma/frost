@@ -1848,9 +1848,21 @@ module vec_int_exec #(
         mul_act_in[k] = (7'(k) < mul_beat_elems) && (e < ex_q.vl) && (e >= ex_q.start) &&
             (ex_q.vm || cur_mask[MaskBits'(e)]);
       end
+      // Reduction beats start at multiples of their element count.
+      // Only SEW8 can reach the upper half of these offsets. Each
+      // lower range also fits the next wider element size. Use the
+      // low bits common to every beat that can include the offset.
       for (int k = 0; k < RedActW; k++) begin
         logic [15:0] e;
-        e = ex_q.base + 16'(k);
+        if (k >= RedActW / 2) begin
+          e = {ex_q.base[15:RedShiftBase], RedShiftBase'(k)};
+        end else if (k >= RedActW / 4) begin
+          e = {ex_q.base[15:RedShiftBase-1], (RedShiftBase - 1)'(k)};
+        end else if (k >= RedActW / 8) begin
+          e = {ex_q.base[15:RedShiftBase-2], (RedShiftBase - 2)'(k)};
+        end else begin
+          e = {ex_q.base[15:RedShiftBase-3], (RedShiftBase - 3)'(k)};
+        end
         red_act_in[k] = (k < (RedActW >> ex_q.sew)) && (e < ex_q.vl) && (e >= ex_q.start) &&
             (ex_q.vm || cur_mask[MaskBits'(e)]);
       end
@@ -2726,6 +2738,9 @@ module vec_int_exec #(
       p_perm_write_mask :
       assert (!((perm_active || perm_active_q) && we_q && (wbe_q == '0)))
       else $error("vec_int_exec: permute/compress write with zero byte enables");
+      if (red_read_q[1])
+        assert ((ex_q.base & ((16'(RedActW) >> ex_q.sew) - 16'd1)) == 0)
+        else $error("vec_int_exec: unaligned reduction beat");
       assert (!(red_read_q[1] && ex_q.last && (ex_red_stages < 3'(RedStages)) &&
                 red_last_sr_q[ex_red_stages]))
       else $error("vec_int_exec: reduction final countdown collision");
