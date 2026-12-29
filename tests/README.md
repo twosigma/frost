@@ -3199,7 +3199,10 @@ program-buffer execution. The registered GO tests check slice completion
 after reactivation, stable targets, acknowledgement, reset and module
 deactivation. The first halt waits for slice publication. The write that
 activates the module ignores `haltreq`, `ndmreset` and `resumereq`,
-and repeating it applies them.
+and repeating it applies them. A first halt during `ndmreset` release or an
+independent core reset checks reset and halt levels, control readback and
+availability through publication, halt cancellation, deactivation and
+non-assertion on a running hart.
 Core reset cancels commands and resumes awaiting GO acceptance. `ndmreset`
 cancels them on the clock after its write, with the core reset arriving 1, 3 or
 9 clocks later, and a resume in the same write never raises GO. On the clock
@@ -3228,14 +3231,22 @@ options on a running hart. Back-to-back `dmcontrol` writes pulse `ndmreset`
 with `haltreq` held, both while running and after an injected fault latches
 a fatal stop. The hart parks with `dpc` at `BOOT_ADDR`, both `havereset` bits
 stay set until `ackhavereset`, and the first boot store reaches BRAM exactly
-once after resume. With `haltreq` clear, a halted hart runs after `ndmreset`:
+once after resume. Separate cases with `USE_BEHAVIORAL_DDR=0` hold the
+programming port busy from activation through reset release for `ndmreset`,
+`SYSRESET` and external DDR fabric reset (`i_ddr_axi_rst`), and also land a
+JTAG halt write on the last common-clock CPU reset edge and its neighboring
+edges for `SYSRESET` and `i_ddr_axi_rst`. A halt accepted by the final CPU
+reset edge saves the boot address without executing the store. A request one
+clock later lets the store execute once and halts the hart in its loop.
+With `haltreq` clear, a halted hart runs after `ndmreset`:
 it repeats its boot store, sets `havereset` and leaves `resumeack` clear.
 `ndmreset` cancels a resume requested in the same write, or one still waiting
 for a program-buffer word, before the hart sees GO. System reset without
 power-on reset clears a held `haltreq`, the program buffer and `data0`, and a
 DMI read started during it returns the inactive value afterwards.
-Run `./scripts/frost.py cocotb debug_conformance_async`
-to repeat the suite with independent CPU and SoC clocks.
+Run `./scripts/frost.py cocotb debug_conformance_async` for checks with
+independent CPU and SoC clocks. The six common-clock edge cases return
+immediately in this configuration.
 After the hart stores to `progbuf7`, the test compares DMI readback with what
 the hart loads and executes. A separate control checks the countdown with
 and without a data read while busy. Set `FROST_DMI_TRACE=1` to log DMI reads

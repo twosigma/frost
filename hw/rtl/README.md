@@ -480,6 +480,11 @@ system bus access.
 
 After activation the Debug Module holds the first `haltreq` until the slice
 writer has made the park loop (`jal x0, 0` at `0x17c00`) visible to fetch.
+In an active module the reset bit reads back as written. If a first halt is
+pending when the module samples core reset or a write clearing reset, a
+separate register can extend reset until one clock after the loop is ready.
+Clearing halt cancels the extension. Deactivation clears both requests. A
+first halt on a running hart leaves reset alone.
 Later command and program-buffer writes leave the halt level alone. Each
 command or resume waits for a clean slice before presenting registered GO
 with a stable target. Acknowledgement, module reset, `ndmreset`, core reset or

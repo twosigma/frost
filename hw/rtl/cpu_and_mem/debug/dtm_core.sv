@@ -109,7 +109,8 @@ module dtm_core (
   logic [1:0] sticky_q = RandomStart ? 'x : 2'd0;  // 0 none, 2 failed, 3 busy
   logic req_toggle_q = RandomStart ? 'x : 1'b0;
   logic [1:0] req_op_q = RandomStart ? 'x : 2'd0;
-  logic [Abits-1:0] req_addr_q = RandomStart ? 'x : '0;
+  // The clock constraints expect one register per address bit.
+  (* dont_touch = "true" *) logic [Abits-1:0] req_addr_q = RandomStart ? 'x : '0;
   logic [31:0] req_data_q = RandomStart ? 'x : '0;
   (* ASYNC_REG = "TRUE" *) logic ack_sync1 = RandomStart ? 'x : 1'b0;
   (* ASYNC_REG = "TRUE" *) logic ack_sync2 = RandomStart ? 'x : 1'b0;

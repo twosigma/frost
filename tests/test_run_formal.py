@@ -2535,7 +2535,7 @@ FORMAL_TARGETS = [
         "Registered debug GO holds its target until acknowledgement, reset, "
         "deactivation, fatal stop or a resume's Debug Mode exit. A new resume "
         "request clears an older acknowledgement even at completion. The first "
-        "halt waits for publication",
+        "halt waits for publication and holds off reset release until then",
         tasks=("prove", "cover"),
     ),
     FormalTarget(

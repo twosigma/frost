@@ -8934,7 +8934,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "DMI map and reset, unsupported command types, partial error clears, "
             "activation, running-hart resume requests, new requests "
             "at resume completion, GO cancellation on reset and "
-            "deactivation, first halt after publication and dirty-word priority, "
+            "deactivation, reset release during first halt publication, dirty-word priority, "
             "busy error priority, Access Register bit 23, GPR command encodings, "
             "slice stalls and program-buffer autoexec and store lanes"
         ),
@@ -8945,13 +8945,15 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="platform_top",
         description=(
             "RISC-V Debug 0.13.2 JTAG transport, module status, system reset, halting or "
-            "running out of ndmreset, abstract command and program buffer checks"
+            "running out of ndmreset, first halt across ndmreset, SYSRESET and external "
+            "DDR reset with a busy programming port, abstract command and program buffer checks"
         ),
         verilator_extra_args=(
             "--assert",
             "+define+FROST_SIM_ASSERTIONS",
             '"-GBOOT_ADDR=64\'h1000"',
             "-GENABLE_CACHED_TIER=0",
+            "-GUSE_BEHAVIORAL_DDR=0",
         ),
     ),
     "hang_triage": CocotbRunConfig(

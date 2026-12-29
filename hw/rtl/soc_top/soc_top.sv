@@ -1454,7 +1454,7 @@ module soc_top #(
       .i_cmd_err(dbg_cmd_err),
       .i_go_taken(dbg_go_taken),
       // The debug module reports the core's reset as status.
-      .i_core_in_reset(ASYNC_CPU_CLOCK ? o_cpu_rst : rst_core),
+      .i_core_in_reset(o_cpu_rst),
       .i_hart_fatal_stop(i_dbg_fatal_stop),
       .o_ndmreset(dbg_ndmreset),
       .i_store_valid(dm_store_valid),
