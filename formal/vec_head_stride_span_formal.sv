@@ -325,11 +325,11 @@ module vec_head_stride_span_formal #(
       if (desc_valid && !span) p_run_form : assert (!span_form);
       if (commit_valid && span_form) p_span_retires : assert (span);
       if (commit_valid && !span_form) p_run_complete : assert (next_elem_q == vl_q);
-      // A span publishes its range once. An empty load publishes invalid
-      // segments to complete the same interface handshake.
+      // A successful span publishes its range once before completion. An
+      // empty load publishes invalid segments for the same handshake.
       if (range_valid) begin
         p_published_range :
-        assert (!range_seen_q &&
+        assert (!range_seen_q && !faulted_q && !complete.valid &&
                 (span_form ? (range0 == span_range && !range1.valid) :
                              (vl_q == 16'd0 && !range0.valid && !range1.valid)));
       end
