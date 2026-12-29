@@ -10838,7 +10838,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.predecode.test_low_bram_fetch_presenter",
         hdl_toplevel_module="low_bram_fetch_presenter",
         description=(
-            "Low-BRAM fetch retries and response delivery through stalls and retargets"
+            "Low-BRAM retries, retargets and readiness loss after a slow fetch claim"
         ),
     ),
     "fetch_provider": CocotbRunConfig(

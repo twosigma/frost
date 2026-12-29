@@ -1216,11 +1216,22 @@ def test_optional_predecode_metadata_uses_scalar_overlay() -> None:
     ).read_text()
     assert "input logic i_response_claim" in presenter
     assert "presented_owner_low_q && presented_pa_valid_q" in presenter
+    repeat_condition = (
+        r"\(\(!i_response_ready\s*&&\s*!slow_response_published_q\)\s*\|\|\s*"
+        r"\(i_publish_hold\s*&&\s*!i_response_overlay_hit\)\)"
+    )
     assert re.search(
         r"assign repeat_presented\s*=\s*presented_owner_low_q\s*&&\s*"
-        r"presented_pa_valid_q\s*&&\s*!i_retarget\s*&&\s*"
-        r"\(!i_response_ready\s*\|\|\s*"
-        r"\(i_publish_hold\s*&&\s*!i_response_overlay_hit\)\);",
+        r"presented_pa_valid_q\s*&&\s*!i_retarget\s*&&\s*" + repeat_condition + r";",
+        presenter,
+        re.S,
+    )
+    assert re.search(
+        r"assign repeat_address\s*=\s*SEPARATE_ADDRESS_RETARGET\s*\?\s*"
+        r"\(presented_owner_low_q\s*&&\s*presented_pa_valid_q\s*&&\s*"
+        r"!i_address_retarget\s*&&\s*"
+        + repeat_condition
+        + r"\)\s*:\s*repeat_presented;",
         presenter,
         re.S,
     )

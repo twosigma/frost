@@ -7934,6 +7934,10 @@ the first clock edge. To repeat with another draw, set
 limit. A peer accepting eight writes on ID zero holds off the next address
 and data until B and checks release only after the last response.
 
+`low_bram_fetch_presenter` checks retries, retargets and publication
+holds. When readiness drops after a slow response is claimed, an unheld
+successor must reach the memory pins without repeating the claimed response.
+
 `memory_error_unit` checks saturation of all five counters, reports that
 coincide with a write-one-to-clear on each status bit, corrected address
 retention and reset during active writes and reports.

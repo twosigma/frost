@@ -14,7 +14,7 @@
 
 """Test low_bram_fetch_presenter by driving registered IMEM response flags.
 
-Unready low-BRAM requests must repeat exactly. Publication holds retain ready
+Unclaimed slow requests repeat while unready. Publication holds retain ready
 slow responses (overlay responses stay valid, with the request pins following
 the live inputs), and a claimed slow response must publish only once.
 Retargets cancel repeats, and a request captured with its physical address
@@ -26,6 +26,8 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import RisingEdge, Timer
+
+from cocotb_tests.clock_start import start_clock_low
 
 CLOCK_PERIOD_NS = 10
 
@@ -366,3 +368,99 @@ async def test_only_claimed_slow_identity_waits_for_live_change(dut: Any) -> Non
     await RisingEdge(dut.i_clk)
     await _settle()
     assert int(dut.o_response_valid.value) == 0
+
+
+@cocotb.test()
+async def test_claimed_slow_response_not_republished_on_readiness_drop(
+    dut: Any,
+) -> None:
+    """Launch the successor when readiness drops after a claimed slow response."""
+    start_clock_low(dut, CLOCK_PERIOD_NS, i_rst=1)
+    dut.i_response_ready.value = 0
+    dut.i_response_overlay_hit.value = 0
+    dut.i_response_claim.value = 0
+    dut.i_publish_hold.value = 0
+    dut.i_retarget.value = 0
+    dut.i_address_retarget.value = 0
+    _drive_request(dut, 0, pa_valid=0)
+    await RisingEdge(dut.i_clk)
+    await RisingEdge(dut.i_clk)
+    dut.i_rst.value = 0
+
+    # Launch slow request R1 and let it publish and be claimed while the live
+    # request stays at R1, setting slow_response_published_q = 1.
+    r1_pc, r1_pa = 0x5400, 0x0001_5400
+    r1_faults = (0, 0, 1, 0)
+    _drive_request(dut, r1_pc, pa0=r1_pa, faults=r1_faults)
+    await RisingEdge(dut.i_clk)
+    await _settle()
+    assert int(dut.o_response_valid.value) == 0
+    await RisingEdge(dut.i_clk)
+    dut.i_response_claim.value = 1
+    dut.i_response_ready.value = 1
+    await _settle()
+    assert int(dut.o_response_valid.value) == 1
+    _check_presented(dut, r1_pc, r1_pa, faults=r1_faults)
+    await RisingEdge(dut.i_clk)
+    await _settle()
+    assert int(dut.o_response_valid.value) == 0
+
+    # Live request advances to R2 without a retarget while readiness drops
+    # (as during a predecode write quarantine). Because R1 was already claimed
+    # and publication is not held, the presenter must launch R2 immediately
+    # instead of repeating R1 and later republishing a duplicate R1 response.
+    r2_pc, r2_pa = 0x5600, 0x0001_5600
+    r2_faults = (1, 0, 0, 0)
+    dut.i_response_claim.value = 0
+    dut.i_response_ready.value = 0
+    _drive_request(dut, r2_pc, pa0=r2_pa, faults=r2_faults)
+    await _settle()
+    assert int(dut.o_response_valid.value) == 0
+    _check_presented(dut, r2_pc, r2_pa, faults=r2_faults)
+    await RisingEdge(dut.i_clk)
+
+    # Next cycle: R2 is now presented and unready, so advancing live to R3
+    # repeats R2 until readiness returns, then publishes R2 exactly once.
+    r3_pc, r3_pa = 0x5800, 0x0001_5800
+    _drive_request(dut, r3_pc, pa0=r3_pa)
+    await _settle()
+    assert int(dut.o_response_valid.value) == 0
+    _check_presented(dut, r2_pc, r2_pa, faults=r2_faults)
+    await RisingEdge(dut.i_clk)
+    dut.i_response_claim.value = 1
+    dut.i_response_ready.value = 1
+    await _settle()
+    assert int(dut.o_response_valid.value) == 1
+    _check_presented(dut, r3_pc, r3_pa)
+    await RisingEdge(dut.i_clk)
+
+    # Publish hold with a claimed slow response still holds the presented entry
+    # and keeps o_response_valid low until release, then moves cleanly to live.
+    dut.i_response_ready.value = 0
+    dut.i_retarget.value = 1
+    dut.i_response_claim.value = 0
+    r4_pc, r4_pa = 0x5A00, 0x0001_5A00
+    _drive_request(dut, r4_pc, pa0=r4_pa)
+    await RisingEdge(dut.i_clk)
+    dut.i_retarget.value = 0
+    await _settle()
+    assert int(dut.o_response_valid.value) == 0
+    await RisingEdge(dut.i_clk)
+    dut.i_response_claim.value = 1
+    dut.i_response_ready.value = 1
+    await _settle()
+    assert int(dut.o_response_valid.value) == 1
+    await RisingEdge(dut.i_clk)
+    dut.i_publish_hold.value = 1
+    dut.i_response_ready.value = 0
+    dut.i_response_claim.value = 0
+    r5_pc, r5_pa = 0x5C00, 0x0001_5C00
+    _drive_request(dut, r5_pc, pa0=r5_pa)
+    await _settle()
+    assert int(dut.o_response_valid.value) == 0
+    _check_presented(dut, r4_pc, r4_pa)
+    await RisingEdge(dut.i_clk)
+    dut.i_publish_hold.value = 0
+    await _settle()
+    assert int(dut.o_response_valid.value) == 0
+    _check_presented(dut, r5_pc, r5_pa)
