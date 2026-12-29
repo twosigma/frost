@@ -774,6 +774,9 @@ if (IntMulLanes == 8) begin : g_frac_contract
   end
   always_comb begin
     if (seen) begin
+      // The controller can return to IDLE with a final write pending.
+      // Keep the issued word live through that write.
+      p_idle_decode : assert (dut.o_idle == (dut.state == 6'd0 && !dut.o_we));
       if (!dut.o_idle) assert (dut.insn_q == issued_q);
       if (mul_txn_q) begin
         if (dut.fractional) assert (!dut.o_stream_ready);
@@ -813,6 +816,10 @@ logic [IntMulActW-1:0] fx_act, fx_bytes, fx_act_q, fx_be_q[3:9];
 logic [4:0] fx_addr_q;
 logic [Bytes-1:0] fx_en_q;
 logic [VLEN-1:0] fx_data_q;
+// Split mask selection from the per-element checks. Each transaction
+// proves the beat base and the first-read flag at the execute stage.
+// Packed operations also check the selected mask against the saved copy.
+wire [VLEN-1:0] ex_mask = dut.ex_q.first ? dut.i_rdata[3] : dut.mask0_q;
 wire [VLEN-1:0] fx_mask = fx_initial_q[1] ? dut_rdata[3] : fx_mask_q;
 wire [15:0] fx_base = 16'(fx_index_q[1]) << (IntMulShiftBase - gold.sew_q);
 wire [4:0] fx_vd_exp = gold.vd + 5'(fx_index_q[9] >> IntMulBeatShift);
@@ -822,9 +829,9 @@ wire [IntMulActW-1:0] fx_be_exp = fx_be_q[9];
 always_comb begin
   for (int e = 0; e < IntMulActW; e++) begin
     logic [15:0] idx;
-    idx = fx_base + 16'(e);
+    idx = dut.ex_q.base + 16'(e);
     fx_act[e] = (e << gold.sew_q) < IntMulActW && idx >= gold.vstart_q &&
-        idx < gold.vl_q && (gold.carry_op || gold.insn_q[25] || fx_mask[IntMaskBits'(idx)]);
+        idx < gold.vl_q && (gold.carry_op || gold.insn_q[25] || ex_mask[IntMaskBits'(idx)]);
   end
   for (int b = 0; b < IntMulActW; b++) fx_bytes[b] = fx_act_q[b>>gold.sew_q];
 end
@@ -1865,6 +1872,7 @@ always_comb begin
       end
       if (fx_reads_q[1]) begin
         assert (int_age_q == 2 && dut.ex_q.first == fx_initial_q[1]);
+        assert (ex_mask == fx_mask);
         assert (dut.ex_q.vd == gold.vd + 5'(fx_index_q[1] >> IntMulBeatShift));
         assert (dut.ex_q.lane == IntLaneBits'(IntMulBeatShift != 0 && fx_index_q[1][0]));
         assert (!dut.ex_q.wide && dut.ex_q.sew == gold.sew_q && dut.ex_q.base == fx_base);
@@ -2348,9 +2356,7 @@ always_comb begin
           e_idx = dut.ex_q.base + 16'(k);
           exp_act = (k < (IntRedActW >> red_sew_q)) && (e_idx < red_vl_q) &&
               (e_idx >= red_vstart_q) &&
-              (red_insn_q[25] ||
-               (dut.ex_q.first ? dut.i_rdata[3][e_idx[IntMaskBits-1:0]] :
-                dut.mask0_q[e_idx[IntMaskBits-1:0]]));
+              (red_insn_q[25] || ex_mask[e_idx[IntMaskBits-1:0]]);
           assert (dut.u_red.i_act[k] == exp_act);
         end
       end
@@ -3246,9 +3252,7 @@ always_comb begin
           e_idx = dut.ex_q.base + 16'(k);
           exp_act = (k < ((mul_wide_q ? IntWideActW : IntMulActW) >> mul_sew_q)) &&
               (e_idx < mul_vl_q) && (e_idx >= mul_vstart_q) &&
-              (mul_insn_q[25] ||
-               (dut.ex_q.first ? dut.i_rdata[3][e_idx[IntMaskBits-1:0]] :
-                dut.mask0_q[e_idx[IntMaskBits-1:0]]));
+              (mul_insn_q[25] || ex_mask[e_idx[IntMaskBits-1:0]]);
           assert (dut.mul_act_in[k] == exp_act);
         end
       end else begin
