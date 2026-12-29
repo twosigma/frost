@@ -22,6 +22,8 @@ handoff (including multi-beat single-width and widening multiply-accumulate).
 Crypto instructions also take the shared ports between an ALU producer and
 dependent ALU and integer consumers, including both SHA-512 registers.
 Clip-to-widen handoffs check rounding, saturation and both overlap directions.
+Scalar slides and gathers use full XLEN offsets. A first-set mask feeds a
+widening reduction that overwrites its own mask.
 All 32 architectural vector registers are checked against the element-level
 reference model after each burst.
 """
@@ -1899,3 +1901,106 @@ async def clip_to_widen_handoff(dut: Any) -> None:
                     dut.i_vl.value = 4 * row
                     dut.i_vstart.value = 0
                     await _issue_and_check(dut, model, label)
+
+
+@cocotb.test()
+@cocotb.parametrize(name=["rgather", "slideup", "slidedown"])
+async def scalar_permutation_bounds(dut: Any, name: str) -> None:
+    """Use the full unsigned XLEN index, even at fractional LMUL and short vl."""
+    vlen = len(dut.i_xw_data)
+    model = await reset_and_load(dut, vlen, random.Random(0x51DE + vlen))
+    f6 = {"rgather": 0x0C, "slideup": 0x0E, "slidedown": 0x0F}[name]
+    for sew, lm, code in ((8, 8, 3), (64, 1, 0), (8, 1 / 8, 5)):
+        limit = int(vlen // sew * lm)
+        last = limit - 1
+        regs = max(1, int(lm))
+        # An out-of-range index with small low bits must not wrap. With a
+        # short vl, the last source element is still a legal read. Nonzero
+        # starts here test the executor interface in isolation from dispatch.
+        for offset, vl, start in (
+            (last, limit, 0),
+            (last, last, 0),
+            (limit, limit, 0),
+            ((1 << 32) + 1, limit, 0),
+            (1 << 63, limit, 0),
+            (1, limit, last),
+            (1, last, last),
+            (1, last - 1, last),
+            (0, 0, 0),
+        ):
+            label = f"{name}.vx e{sew} {lm=} {offset=:#x} {vl=} {start=}"
+            # Permit in-place slide down. Source bytes at 0, 1 and the
+            # group end are nonzero, distinct from the destination poison.
+            vd = 24 if name == "slidedown" else 8
+            mask = (1 << vlen) - 1
+            model.regs[0] = (mask // 3) | (1 << last)
+            for r in range(regs):
+                model.regs[8 + r] = mask
+                model.regs[24 + r] = mask
+            for i in range(limit):
+                model.set_elem(24, i, sew, i % 251 + 1)
+            rows = [0, *range(8, 8 + regs), *range(24, 24 + regs)]
+            await _stage_rows(dut, model, rows)
+            execute_integer(
+                model, name, sew, lm, vl, 0, vd, 5, 24, offset, True, 0, start
+            )
+            dut.i_insn.value = f6 << 26 | 24 << 20 | 5 << 15 | 4 << 12 | vd << 7 | 0x57
+            dut.i_rs1.value = offset
+            dut.i_vsew.value = sew.bit_length() - 4
+            dut.i_vlmul.value = code
+            dut.i_vl.value = vl
+            dut.i_vstart.value = start
+            await _issue_and_check(dut, model, label, empty=start >= vl)
+
+
+@cocotb.test()
+async def scan_to_masked_reduction(dut: Any) -> None:
+    """Consume vmsof.m on its final write to v0 and reduce back into v0."""
+    vlen = len(dut.i_xw_data)
+    model = await reset_and_load(dut, vlen, random.Random(0x5CA1 + vlen))
+    seed = 0x2381
+    model.regs[31] = seed
+    for i in range(vlen):
+        model.set_elem(8, i, 8, 0x80 + i % 127)
+    await _stage_rows(dut, model, [31, *range(8, 16)])
+    dut.i_vsew.value = 0
+    dut.i_vlmul.value = 3
+    for vl, first in (
+        (0, 0),
+        (1, 0),
+        (vlen, 63),
+        (vlen, 64),
+        (vlen, vlen - 1),
+        (vlen - 1, vlen - 1),
+        (vlen, vlen),
+    ):
+        label = f"vmsof -> vwredsum e8 m8 {vl=} {first=}"
+        # The old v0 and all bits following the first one would enable
+        # extra negative terms. The final two cases must return just seed.
+        model.regs[0] = (1 << vlen) - 1
+        model.regs[30] = model.regs[0] ^ ((1 << first) - 1)
+        await _stage_rows(dut, model, [0, 30])
+        dut.i_vl.value = vl
+        execute_integer(model, "msof", 8, 8, vl, 1, 0, 2, 30, 0, False, 0)
+        dut.i_insn.value = 0x14 << 26 | 1 << 25 | 30 << 20 | 2 << 15 | 2 << 12 | 0x57
+        if vl:
+            dut.i_int_valid.value = 1
+            await FallingEdge(dut.i_clk)
+            dut.i_int_valid.value = 0
+            for _ in range(100):
+                assert not dut.o_idle.value and not dut.o_unsupported.value, label
+                if dut.o_int_finishing.value:
+                    assert dut.aux_we.value and int(dut.aux_waddr.value) == 0, label
+                    break
+                await FallingEdge(dut.i_clk)
+            else:
+                raise AssertionError(f"{label} missing scan handoff")
+        else:
+            await _issue_and_check(dut, model, label, empty=True)
+
+        execute_integer(model, "wredsum", 8, 8, vl, 0, 0, 31, 8, 0, False, 0)
+        if vl:
+            term = -128 + first % 127 if first < vl else 0
+            assert model.elem(0, 0, 16) == seed + term, label
+        dut.i_insn.value = 0x31 << 26 | 8 << 20 | 31 << 15 | 0x57
+        await _issue_and_check(dut, model, label, empty=not vl)
