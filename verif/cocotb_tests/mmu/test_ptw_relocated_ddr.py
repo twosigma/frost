@@ -42,11 +42,13 @@ async def first_ddr_page_without_alias(dut: Any, pbmt: int, level: int) -> None:
     b.mem.write(ROOT, pte(table(0) >> 12, V))
     b.mem.write(table(0), pte(table(1) >> 12, V))
     b.mem.write(table(1) + 8, pte(0x80001, V | R | A, pbmt))
+    expected_perms = 0b100000  # V | R | A sets only perm_r.
     small = await b.walk(1)
-    assert (small["fault"], small["pbmt"], small["ppn"]) == (
+    assert (small["fault"], small["pbmt"], small["ppn"], small["perms"]) == (
         DFAULT_ACCESS,
         pbmt,
         0x80001,
+        expected_perms,
     )
 
     await b.discard()
@@ -57,7 +59,7 @@ async def first_ddr_page_without_alias(dut: Any, pbmt: int, level: int) -> None:
     assert (large["fault"], large["ppn"], large["perms"]) == (
         DFAULT_ACCESS,
         0x80000,
-        small["perms"],
+        expected_perms,
     )
 
     # A walk starting just below DDR must not install that same superpage.
@@ -70,8 +72,14 @@ async def first_ddr_page_without_alias(dut: Any, pbmt: int, level: int) -> None:
         await b.discard()
         b.mem.write(ROOT if level == 2 else table(0), pte(ppn, V | R | A, kind))
         allowed = await b.walk(1)
-        assert (allowed["fault"], allowed["ppn"], allowed["pbmt"]) == (
+        assert (
+            allowed["fault"],
+            allowed["ppn"],
+            allowed["pbmt"],
+            allowed["perms"],
+        ) == (
             DFAULT_NONE,
             ppn,
             kind,
+            expected_perms,
         )
