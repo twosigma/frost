@@ -6348,7 +6348,13 @@ in place of the engine's templates, from a seed the runner prints. A mismatch
 is shrunk by default to a short counterexample
 in `tests/testrig_failures/`, which `--trace` replays; the logs and the
 engine's coverage table go to `tests/testrig_logs/`. The pytest entry point
-replays the saved counterexamples in `verif/testrig/traces/`.
+replays the saved counterexamples and directed cases in
+`verif/testrig/traces/`. The
+[scalar bit-manipulation trace](../verif/testrig/traces/bitmanip_conditional.S)
+also specifies each register result explicitly. It covers RV64 Zba, Zbb,
+Zbs and Zicond, packing, per-byte reversal and crossbar permutations.
+The conditional operations alias a source with the destination and
+distinguish a high-half condition from zero.
 `--misaligned` replays five directed traces from `verif/testrig/misaligned.py`
 covering hardware misaligned loads and stores in cached DDR across every width,
 misaligned offset, and 8-byte, 32-byte, 64-byte, and 4 KiB page boundary,
