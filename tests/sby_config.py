@@ -127,7 +127,7 @@ class ConfigError(ValueError):
 
 
 # Only this complete pair can use the joint slot assertions. SymbiYosys
-# requires both passes. The shared [files] list also serves the bounded jobs.
+# requires both passes. The shared [files] list also serves the cover jobs.
 JOINT_SLOT_FILES = ("joint_slot_base.smtc", "joint_slot_step.smtc")
 JOINT_SLOT_ENGINES = (
     ("smtbmc", "--basecase", "boolector", "--", "--smtc", "src/joint_slot_base.smtc"),
