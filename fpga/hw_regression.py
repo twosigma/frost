@@ -1023,6 +1023,8 @@ ROOT_PROGRAM_EXTRA_SOURCES: dict[str, tuple[str, ...]] = {
     "frost_isa_probe": ("frost_isa_probe_asm.S",),
 }
 ROOT_PROGRAM_EXTRA_CFLAGS: dict[str, tuple[str, ...]] = {
+    # Keep the RV64G target of the pinned toolchain and name the time CSR extension.
+    "frost_stress": ("-march=rv64g_zicntr", "-mabi=lp64d"),
     "frost_isa_probe": (
         "-no-pie",
         "-march=rv64gc",
@@ -1039,8 +1041,8 @@ ROOT_PROGRAM_EXTRA_CFLAGS: dict[str, tuple[str, ...]] = {
 }
 # Explicit named exception for the pre-session scalar binary scan: only
 # frost_isa_probe's assembly leaf routines (prefix isa_probe_) may hold
-# non-RV64GC encodings; every other function and every other root program
-# must remain scalar RV64GC.
+# vector encodings. Every other function and root program must remain
+# scalar, including the time counter reads in frost_stress.
 ROOT_PROGRAM_EXT_LEAF_PREFIXES: dict[str, tuple[str, ...]] = {
     "frost_isa_probe": ("isa_probe_",),
 }
@@ -1096,11 +1098,11 @@ def _is_non_scalar_riscv_insn(word_hex: str, mnemonic: str) -> bool:
 
 
 def _check_scalar_static_binary(cross: str, built: Path, name: str) -> None:
-    """Verify a static root program carries plain RV64GC attributes and opcodes.
+    """Check a static root program for vector attributes and instructions.
 
     Fail closed when ``readelf`` or ``objdump`` is missing, exits nonzero, or
     produces no verifiable output. Only programs listed in
-    ``ROOT_PROGRAM_EXT_LEAF_PREFIXES`` may carry non-RV64GC encodings, and only
+    ``ROOT_PROGRAM_EXT_LEAF_PREFIXES`` may carry vector encodings, and only
     inside functions matching their declared leaf-routine prefixes.
     """
     readelf = shutil.which(cross + "readelf")

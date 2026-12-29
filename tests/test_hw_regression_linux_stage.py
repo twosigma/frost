@@ -1943,6 +1943,20 @@ def test_the_programs_are_built_from_this_checkouts_sources() -> None:
     assert "-static" in hw.ROOT_PROGRAM_CFLAGS
 
 
+def test_static_stress_declares_time_counter(tmp_path: Path) -> None:
+    """The Debian installer builds its own copy, outside the Buildroot recipe."""
+    cross = "riscv64-linux-"
+    if not shutil.which(cross + "gcc"):
+        pytest.skip("requires the RISC-V Linux toolchain")
+    target = tmp_path / hw.LINUX_ROOT_BIN.lstrip("/")
+    target.mkdir(parents=True)
+    hw.install_root_programs(REPO_ROOT, tmp_path, cross)
+    attrs = subprocess.check_output(
+        [cross + "readelf", "-A", target / "frost_stress"], text=True, timeout=30
+    )
+    assert re.search(r'Tag_RISCV_arch:.*_zicntr(?:\d+p\d+)?[_"]', attrs), attrs
+
+
 def _stub_board(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """Run main() without a board: no UART, no loader, every stage a PASS."""
     seen: dict[str, Any] = {}
