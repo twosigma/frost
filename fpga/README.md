@@ -692,8 +692,11 @@ and timeouts show the captured loader output. The summary shows the
 the loader.
 
 Set `FROST_CPU_CLK_HZ` to the build's CPU frequency when overriding the
-board default. CoreMark-PRO uses its score threshold at the standard X3
-frequency, whether `FROST_CPU_CLK_HZ` is unset or set to that value.
+board default. The CoreMark-PRO stage checks the total score against the
+baseline for the selected board and CPU clock. A drop beyond the score
+tolerance fails the regression. The summary reports the CPU clock with the
+score and warns when the score is informational because a recorded baseline
+is unavailable. All workloads must pass.
 
 ### CoreMark® results
 

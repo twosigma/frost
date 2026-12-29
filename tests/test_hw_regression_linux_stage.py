@@ -3432,56 +3432,160 @@ def test_uart_echo_stage_keeps_its_single_probe() -> None:
     )
 
 
-def test_score_threshold_applies_at_the_explicit_rated_frequency(
+@pytest.fixture
+def run_pro_regression(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> Callable[..., int]:
+    """Run the regression CLI with a simulated CoreMark-PRO sweep."""
+    monkeypatch.setattr(hw, "serial_holders", lambda _serial: [])
+
+    def run(*args: str, score: float) -> int:
+        def fake_sweep(command: list[str], **kwargs: Any) -> Any:
+            assert command[0] == "./fpga/sweep_coremark_pro.py"
+            return SimpleNamespace(
+                stdout=[f"CoreMark-PRO score (single context): {score:.2f}\n"],
+                wait=lambda: 0,
+            )
+
+        monkeypatch.setattr(hw.subprocess, "Popen", fake_sweep)
+        monkeypatch.setattr(
+            hw.sys, "argv", ["runner", "--repo", str(tmp_path), *args, "coremark_pro"]
+        )
+        return int(hw.main())
+
+    return run
+
+
+def test_divided_clock_coremark_pro_fails_board_regression(
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    run_pro_regression: Callable[..., int],
 ) -> None:
-    """CoreMark-PRO keeps its threshold when the rated clock is explicit."""
-    monkeypatch.delenv(hw.CPU_CLK_ENV, raising=False)
-    rated, _ = hw.board_clock_freq("x3")
-    benchmark = "coremark_pro"
-    baseline = hw.BASELINE_SCORES["x3"][benchmark]
-    measured = baseline / 2
-    default = hw.check_score("x3", benchmark, measured, 1.0)
-    assert not default[0]
-    monkeypatch.setenv(hw.CPU_CLK_ENV, str(rated))
-    assert hw.check_score("x3", benchmark, measured, 1.0) == default
-    assert hw.check_score("x3", benchmark, baseline, 1.0)[0]
+    """A passing sweep with a slow score fails at the measured clock."""
+    rated, _ = hw.board_clock_freq("x3", {})
     monkeypatch.setenv(hw.CPU_CLK_ENV, str(rated // 2))
-    assert hw.check_score("x3", benchmark, measured, 1.0)[0]
+
+    assert run_pro_regression("--board", "x3", score=1.0) == 1
+    summary = capsys.readouterr().out.split("SUMMARY (x3)\n", 1)[1]
+    assert f"at {rated // 2} Hz" in summary
+    assert "regressed vs baseline" in summary
+    assert "REGRESSION FAIL" in summary
 
 
-def test_divided_clock_reaches_the_loader_and_skips_pro_score_checks() -> None:
-    """FROST_CPU_CLK_HZ names a functional-validation bitstream's clock.
+@pytest.mark.parametrize("override", [False, True], ids=["default", "explicit"])
+def test_rated_clock_coremark_pro_uses_recorded_baseline(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    run_pro_regression: Callable[..., int],
+    override: bool,
+) -> None:
+    """The full-rate reference applies with both clock selection methods."""
+    rated, _ = hw.board_clock_freq("x3", {})
+    monkeypatch.delenv(hw.CPU_CLK_ENV, raising=False)
+    if override:
+        monkeypatch.setenv(hw.CPU_CLK_ENV, str(rated))
 
-    The loader builds apps for it and the regression skips the CoreMark-PRO
-    full-rate baseline check.
-    """
-    local = _load_hw_regression()
-    rated, overridden = local.board_clock_freq("x3", {})
+    assert run_pro_regression("--board", "x3", score=1.0) == 1
+    summary = capsys.readouterr().out.split("SUMMARY (x3)\n", 1)[1]
+    assert f"at {rated} Hz regressed vs baseline" in summary
+
+
+@pytest.mark.parametrize(
+    ("score", "verdict"),
+    [
+        pytest.param(98.99, "FAIL", id="below-tolerance"),
+        pytest.param(99.0, "PASS", id="at-tolerance"),
+        pytest.param(100.0, "PASS", id="equal"),
+        pytest.param(101.0, "PASS", id="faster"),
+    ],
+)
+def test_coremark_pro_compares_scores_at_the_configured_clock(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    run_pro_regression: Callable[..., int],
+    score: float,
+    verdict: str,
+) -> None:
+    """Apply the default score tolerance at a measured override clock."""
+    rated, _ = hw.board_clock_freq("x3", {})
+    clock = rated // 2
+    monkeypatch.setenv(hw.CPU_CLK_ENV, str(clock))
+    monkeypatch.setattr(
+        hw, "BASELINE_SCORES", {("x3", clock): 100.0, ("x3", rated): 200.0}
+    )
+
+    assert run_pro_regression("--board", "x3", score=score) == int(verdict == "FAIL")
+    summary = capsys.readouterr().out.split("SUMMARY (x3)\n", 1)[1]
+    assert "vs baseline 100.00" in summary
+    assert f"REGRESSION {verdict}" in summary
+
+
+@pytest.mark.parametrize(
+    "board",
+    [pytest.param("x3", id="other-clock"), pytest.param("vcu118", id="other-board")],
+)
+def test_coremark_pro_warns_when_the_baseline_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    run_pro_regression: Callable[..., int],
+    board: str,
+) -> None:
+    """A baseline that matches only the board or the clock does not apply."""
+    rated, _ = hw.board_clock_freq(board, {})
+    monkeypatch.delenv(hw.CPU_CLK_ENV, raising=False)
+    effective = rated
+    recorded = rated
+    if board == "x3":
+        effective = rated // 3
+        recorded = rated // 2
+        monkeypatch.setenv(hw.CPU_CLK_ENV, str(effective))
+    monkeypatch.setattr(hw, "BASELINE_SCORES", {("x3", recorded): 100.0})
+
+    assert run_pro_regression("--board", board, score=1.0) == 0
+    summary = capsys.readouterr().out.split(f"SUMMARY ({board})\n", 1)[1]
+    assert f"WARNING: no CoreMark-PRO baseline for {board} at {effective} Hz" in summary
+    assert "REGRESSION PASS" in summary
+
+
+@pytest.mark.parametrize(
+    ("image", "verdict"), [("--vector", "FAIL"), ("--no-vector", "PASS")]
+)
+def test_coremark_pro_uses_the_selected_vcu118_image_clock(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    run_pro_regression: Callable[..., int],
+    image: str,
+    verdict: str,
+) -> None:
+    """Two images for the same board use their respective configured clocks."""
+    monkeypatch.delenv(hw.CPU_CLK_ENV, raising=False)
+    scalar_clock, _ = hw.board_clock_freq("vcu118", {})
+    vector_clock, _ = hw.board_clock_freq("vcu118", {}, vector=True)
+    monkeypatch.setattr(
+        hw,
+        "BASELINE_SCORES",
+        {("vcu118", scalar_clock): 100.0, ("vcu118", vector_clock): 200.0},
+    )
+
+    assert run_pro_regression("--board", "vcu118", image, score=150.0) == int(
+        verdict == "FAIL"
+    )
+    summary = capsys.readouterr().out.split("SUMMARY (vcu118)\n", 1)[1]
+    assert f"REGRESSION {verdict}" in summary
+
+
+def test_divided_clock_reaches_the_loader() -> None:
+    """FROST_CPU_CLK_HZ names the clock that the loader builds apps for."""
+    rated, overridden = hw.board_clock_freq("x3", {})
     assert (rated, overridden) == (322_265_625, False)
-    assert local.board_clock_freq("x3", {"FROST_CPU_CLK_HZ": "161132812"}) == (
-        161_132_812,
+    assert hw.board_clock_freq("x3", {hw.CPU_CLK_ENV: str(rated // 2)}) == (
+        rated // 2,
         True,
     )
     with pytest.raises(ValueError):
-        local.board_clock_freq("x3", {"FROST_CPU_CLK_HZ": "fast"})
+        hw.board_clock_freq("x3", {"FROST_CPU_CLK_HZ": "fast"})
     with pytest.raises(ValueError):
-        local.board_clock_freq("x3", {"FROST_CPU_CLK_HZ": "0"})
-
-    baseline = local.BASELINE_SCORES.get("x3", {}).get("coremark_pro")
-    if baseline is None:
-        pytest.skip("no x3 CoreMark-PRO baseline recorded")
-    ok, note = local.check_score("x3", "coremark_pro", baseline * 0.4, 5.0)
-    assert not ok
-    old = dict(local.os.environ)
-    try:
-        local.os.environ["FROST_CPU_CLK_HZ"] = "161132812"
-        ok, note = local.check_score("x3", "coremark_pro", baseline * 0.4, 5.0)
-        assert ok
-        assert "clock override" in note
-    finally:
-        local.os.environ.clear()
-        local.os.environ.update(old)
+        hw.board_clock_freq("x3", {"FROST_CPU_CLK_HZ": "0"})
 
 
 def test_counters_absent_stage_runs_at_every_clock(
