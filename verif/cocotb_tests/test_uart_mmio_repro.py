@@ -39,6 +39,7 @@ NATIVE_RX_STATUS = 0x24
 RBR = 0
 IER = 4
 IIR_FCR = 8
+LCR = 12
 MCR = 0x10
 LSR = 0x14
 
@@ -255,10 +256,11 @@ async def l3_fcr_clears_fifos_and_controls_iir(dut: Any, fcr: int) -> None:
 
 
 @cocotb.test(timeout_time=2, timeout_unit="ms")
-@cocotb.parametrize(ier=[4, 5])
+@cocotb.parametrize(ier=[4, 5, 7])
 async def break_status_at_fifo_head(dut: Any, ier: int) -> None:
-    """Line status follows each queued break and takes priority over RX data."""
-    data_irq = 0xC4 if ier & 1 else 0xC1
+    """Check line status, RX and THRE priority across divisor accesses."""
+    empty_irq = 0xC2 if ier & 2 else 0xC1
+    data_irq = 0xC4 if ier & 1 else empty_irq
     reads = [
         (IIR_FCR, data_irq),
         (LSR, 0x61),
@@ -275,7 +277,7 @@ async def break_status_at_fifo_head(dut: Any, ier: int) -> None:
         (LSR, 0x61),  # The last zero was a valid frame.
         (RBR, 0),
         (LSR, 0x60),
-        (IIR_FCR, 0xC1),
+        (IIR_FCR, empty_irq),
     ]
     await _boot(
         dut,
@@ -290,16 +292,34 @@ async def break_status_at_fifo_head(dut: Any, ier: int) -> None:
             enc_lui(9, 2),  # Wait 8192 iterations for the other three bytes.
             enc_i(-1, 9, 0, 9),
             enc_b(0, 9, 1, -4),
+            # DLAB routes RBR and IER accesses to the divisor latches.
+            # Reading DLL must preserve the first byte. Writing DLM must
+            # leave the enabled interrupts visible through IIR.
+            enc_i(0x80, 0, 0, 6),
+            enc_s(6, 5, 2, LCR),
+            enc_i(0x55, 0, 0, 6),
+            enc_s(6, 5, 2, RBR),
+            enc_i(0xA8, 0, 0, 6),
+            enc_s(6, 5, 2, IER),
+            enc_i_load(RBR, 5, 2, 7),
+            enc_i_load(IER, 5, 2, 7),
+            enc_i_load(IIR_FCR, 5, 2, 7),
+            enc_s(0, 5, 2, LCR),
+            enc_i_load(IER, 5, 2, 7),
             *(enc_i_load(offset, 5, 2, 7) for offset, _ in reads),
             enc_j(0, 0),
         ],
     )
     rx = UartRxDriver(dut)
-    assert await _read_capture(dut, IIR_FCR) == 0xC1
+    assert await _read_capture(dut, IIR_FCR) == empty_irq
     await rx.send_byte(0x41)
     for _ in range(2):
         await rx.send_break(11, 1)
     await rx.send_byte(0)
+    assert await _read_capture(dut, RBR) == 0x55  # DLL
+    assert await _read_capture(dut, IER) == 0xA8  # DLM
+    assert await _read_capture(dut, IIR_FCR) == data_irq
+    assert await _read_capture(dut, IER) == ier
     for offset, expected in reads:
         value = await _read_capture(dut, offset)
         assert value == expected, (
