@@ -453,6 +453,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("issue_valid_pins", "product_cover"): 90,
     ("mmio_read_pins", "prove"): 90,
     ("mmio_read_pins", "cover"): 90,
+    ("mmio_shield_haltreq", "prove"): 90,
+    ("mmio_shield_haltreq", "cover"): 90,
     ("rob_serializer", "prove"): 90,
     ("rob_serializer", "cover"): 90,
     ("vec_sector", "prove_lemmas_ff"): 300,
@@ -2509,6 +2511,13 @@ FORMAL_TARGETS = [
         "mmio_read_pins.sby",
         "MMIO data FDREs match the portable response register across captures, holds "
         "and resets of the separate valid bit.",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "mmio_shield_haltreq.sby",
+        "For the two modeled device loads under MTIP, MEIP and haltreq, unbounded PDR proves "
+        "shielded acceptance, no trap or repeat launch through modeled commit, and a peripheral "
+        "pulse exactly on physical MMIO acceptance between resets.",
         tasks=("prove", "cover"),
     ),
     FormalTarget(
@@ -15836,6 +15845,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ],
         "issue_valid_pins": ["prove", "cover", "product_prove", "product_cover"],
         "mmio_read_pins": ["prove", "cover"],
+        "mmio_shield_haltreq": ["prove", "cover"],
         "lq_state_pins": ["prove", "cover"],
         "lq_local_store_ext": ["bmc", "cover"],
         "lq_sector_holders": ["cover"],
@@ -16103,6 +16113,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "lq_local_store_ext",
         "lq_units",
         "mmio_read_pins",
+        "mmio_shield_haltreq",
         "nic_reset_split_equiv",
         "nic_rx_progress",
         "nic_tx_beat_merge",

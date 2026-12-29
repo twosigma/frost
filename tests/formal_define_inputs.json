@@ -1968,6 +1968,8 @@
   "mispredict_capture:prove": ["design 0 read 2: read -formal -DSYNTHESIS -DMISPREDICT_CAPTURE_LOCAL_PROOF -sv misprediction_flush_controller.sv"],
   "mmio_read_pins:cover": ["design 0 read 1: read -sv -DSYNTHESIS riscv_pkg.sv soc_top.sv", "design 2 read 4: read -sv -DSYNTHESIS -DFROST_XILINX_PRIMS riscv_pkg.sv soc_top.sv"],
   "mmio_read_pins:prove": ["design 0 read 1: read -sv -DSYNTHESIS riscv_pkg.sv soc_top.sv", "design 2 read 4: read -sv -DSYNTHESIS -DFROST_XILINX_PRIMS riscv_pkg.sv soc_top.sv"],
+  "mmio_shield_haltreq:cover": ["design 0 read 1: read -sv -DSYNTHESIS riscv_pkg.sv data_mem_request_router.sv trap_unit.sv"],
+  "mmio_shield_haltreq:prove": ["design 0 read 1: read -sv -DSYNTHESIS riscv_pkg.sv data_mem_request_router.sv trap_unit.sv"],
   "mul_adapter_grant:cover": [],
   "mul_adapter_grant:cover_always_mem": [],
   "mul_adapter_grant:cover_always_mul": [],
