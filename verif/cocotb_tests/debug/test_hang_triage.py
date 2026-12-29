@@ -155,20 +155,25 @@ async def _edge(dut: Any) -> tuple[bool, bool, int]:
 
 
 @cocotb.test()
-async def test_full_reports_with_uart_stalls(dut: Any) -> None:
+@cocotb.parametrize(last_on_busy=[False, True])
+async def test_full_reports_with_uart_stalls(dut: Any, last_on_busy: bool) -> None:
     """Check frozen fields, live histogram and a second print after the gap."""
     await _start(dut)
     # A console write clears the PC window and histogram, but event counts
     # continue. Give each counter a different total and the two slots
     # different last retirement PCs.
     pcs = [0x80000000 + ((i * 7) % 64) * 65536 + i * 4 for i in range(QUIET_CYCLES)]
+    # In one run the last second-slot retirement coincides with the
+    # console write. Give it a distinct PC from the previous retirement.
+    second_slots = (-2, -1) if last_on_busy else (0, 17)
+    last_second_pc = (pcs[0] if last_on_busy else pcs[17]) + 4
     for i, pc in enumerate([0x80FE0000, pcs[0], *pcs], start=-2):
         dut.i_uart_busy.value = int(i == -1)
         dut.i_pc.value = pc
         dut.i_commit.value = 1
         dut.i_commit0_valid.value = 1
         dut.i_commit0_pc.value = pc
-        dut.i_commit1_valid.value = int(i in (0, 17))
+        dut.i_commit1_valid.value = int(i in second_slots)
         dut.i_commit1_pc.value = pc + 4
         dut.i_timer_event.value = int(i == 3)
         dut.i_cread_req.value = int(i in (1, 6, 11, 16, 21))
@@ -207,7 +212,7 @@ async def test_full_reports_with_uart_stalls(dut: Any) -> None:
         status = 0xC0 if repeat else 0xDC
         fields = (
             f"\n!!HANG c={commits:08X} t=00000001 q=00000005 v=00000004 w=00030002 "
-            f"l={first:08X} h={last:08X} r={retired:08X} s={pcs[17] + 4:08X} "
+            f"l={first:08X} h={last:08X} r={retired:08X} s={last_second_pc:08X} "
             f"m={now:08X} n=12345678 x=0ABCDEF0 y=789ABCDE d={delta:08X} p={status:08X} "
         )
         expected = (fields + histogram).encode("ascii")
