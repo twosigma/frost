@@ -21,6 +21,7 @@ vl, compare writeback overlap, v0 hazards, and split i_int_valid
 handoff (including multi-beat single-width and widening multiply-accumulate).
 Crypto instructions also take the shared ports between an ALU producer and
 dependent ALU and integer consumers, including both SHA-512 registers.
+Clip-to-widen handoffs check rounding, saturation and both overlap directions.
 All 32 architectural vector registers are checked against the element-level
 reference model after each burst.
 """
@@ -1753,3 +1754,148 @@ async def reduction_handoffs(dut: Any) -> None:
                     dut.i_xr_addr.value = reg
                     await FallingEdge(dut.i_clk)
                     assert int(dut.o_xr_data.value) == model.regs[reg], (context, reg)
+
+
+async def _stage_rows(dut: Any, model: Model, rows: list[int]) -> None:
+    """Write selected rows of a model snapshot while the engine is idle."""
+    assert dut.o_idle.value
+    dut.i_xw_en.value = 1
+    dut.i_xw_be.value = (1 << (model.vlen // 8)) - 1
+    for reg in rows:
+        dut.i_xw_addr.value = reg
+        dut.i_xw_data.value = model.regs[reg]
+        await FallingEdge(dut.i_clk)
+    dut.i_xw_en.value = 0
+
+
+async def _check_rows(dut: Any, model: Model, label: str) -> None:
+    """Read every row back, including the unused parts of overlapping groups."""
+    for reg, want in enumerate(model.regs):
+        dut.i_xr_addr.value = reg
+        await FallingEdge(dut.i_clk)
+        got = int(dut.o_xr_data.value)
+        assert got == want, f"{label} v{reg}: got {got:#x}, expected {want:#x}"
+
+
+async def _issue_and_check(
+    dut: Any, model: Model, label: str, *, empty: bool = False
+) -> None:
+    """Issue a nonsaturating instruction and check all registers at idle."""
+    assert dut.o_idle.value or dut.o_int_finishing.value, label
+    dut.i_int_valid.value = 1
+    await FallingEdge(dut.i_clk)
+    dut.i_int_valid.value = 0
+    for _ in range(100):
+        assert not dut.o_sat.value and not dut.o_unsupported.value, label
+        if empty:
+            assert not dut.aux_we.value, label
+        if dut.o_idle.value:
+            break
+        await FallingEdge(dut.i_clk)
+    else:
+        raise AssertionError(f"{label} did not drain")
+    await _check_rows(dut, model, label)
+
+
+@cocotb.test()
+async def clip_to_widen_handoff(dut: Any) -> None:
+    """Consume a masked clip on its last write, with both legal overlap directions."""
+    vlen = len(dut.i_xw_data)
+    rng = random.Random(0xC11F + vlen)
+    model = await reset_and_load(dut, vlen, rng)
+    for sew in (8, 16, 32):
+        row = vlen // sew
+        size = sew // 8
+        vl = 4 * row - 2
+        for signed in (False, True):
+            clip = "nclip" if signed else "nclipu"
+            high = (1 << (sew - int(signed))) - 1
+            for rm in range(4):
+                for enable in (True, False):
+                    # vnclip[u].wi v24,v24,1,v0.t narrows v24..31 to v24..27.
+                    # Keep a tie on either side of a register boundary. The
+                    # last tie (high + 1/2) clips only under RNU and RNE.
+                    # Poison other inactive elements with definite overflow.
+                    # Nonzero starts stress only the executor, bypassing dispatch.
+                    start = 0 if enable else row - 1
+                    label = f"{clip} e{sew} {rm=} {start=} {vl=} {enable=}"
+                    active = {row - 1: 1, row: 3, vl - 2: 4}
+                    if enable:
+                        active[vl - 1] = 2 * high + 1
+                    model.regs[0] = (1 << vl) | sum(1 << i for i in active)
+                    if start:
+                        model.regs[0] |= (1 << start) - 1
+                    for i in range(4 * row):
+                        model.set_elem(24, i, 2 * sew, active.get(i, 2 * high + 2))
+                    model.set_elem(24, vl - 1, 2 * sew, 2 * high + 1)
+                    for r in range(20, 24):
+                        model.regs[r] = rng.getrandbits(vlen)
+                    # Make the multiplier of the last written element nonzero.
+                    final = max(active)
+                    model.set_elem(20, final, sew, model.elem(20, final, sew) | 1)
+                    await _stage_rows(dut, model, [0, *range(20, 32)])
+                    sat = execute_integer(
+                        model, clip, sew, 4, vl, 0, 24, 1, 24, 1, True, rm, start
+                    )
+                    assert sat == (enable and rm < 2), label
+                    dut.i_insn.value = (
+                        (0x2E + signed) << 26
+                        | 24 << 20
+                        | 1 << 15
+                        | 3 << 12
+                        | 24 << 7
+                        | 0x57
+                    )
+                    dut.i_vsew.value = sew.bit_length() - 4
+                    dut.i_vlmul.value = 2
+                    dut.i_vl.value = vl
+                    dut.i_vstart.value = start
+                    dut.i_vxrm.value = rm
+                    dut.i_int_valid.value = 1
+                    await FallingEdge(dut.i_clk)
+                    dut.i_int_valid.value = 0
+                    # Issue inputs are free to change after acceptance.
+                    dut.i_vxrm.value = rm ^ 2
+                    remaining = sum(((1 << size) - 1) << (i * size) for i in active)
+                    for _ in range(100):
+                        assert not dut.o_idle.value and not dut.o_unsupported.value, (
+                            label
+                        )
+                        written = 0
+                        if dut.aux_we.value:
+                            r = int(dut.aux_waddr.value)
+                            assert 24 <= r < 28, (label, r)
+                            written = int(dut.aux_wbe.value) << ((r - 24) * (vlen // 8))
+                            assert written and not written & ~remaining, (
+                                label,
+                                written,
+                                remaining,
+                            )
+                            remaining ^= written
+                        pulse = sat and bool(written >> ((vl - 1) * size))
+                        assert bool(dut.o_sat.value) == pulse, (label, written, pulse)
+                        if dut.o_int_finishing.value:
+                            assert written and not remaining, (label, remaining)
+                            break
+                        await FallingEdge(dut.i_clk)
+                    else:
+                        raise AssertionError(f"{label} missing clip handoff")
+
+                    # vwmul.vv / vwmulu.vv v16,v20,v24 consumes the last
+                    # clip result and reads the high half of its own v16..23.
+                    name, f6 = ("wmul", 0x3B) if signed else ("wmulu", 0x38)
+                    execute_integer(
+                        model, name, sew, 4, 4 * row, 1, 16, 24, 20, 0, False, 0
+                    )
+                    dut.i_insn.value = (
+                        f6 << 26
+                        | 1 << 25
+                        | 20 << 20
+                        | 24 << 15
+                        | 2 << 12
+                        | 16 << 7
+                        | 0x57
+                    )
+                    dut.i_vl.value = 4 * row
+                    dut.i_vstart.value = 0
+                    await _issue_and_check(dut, model, label)
