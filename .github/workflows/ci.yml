@@ -462,6 +462,7 @@ jobs:
       - name: Keep only the files that the simulator builds see
         env:
           PLAN: ${{ needs.build-docker.outputs.sim_keys }}
+          MODELS: ${{ toJSON(matrix.models) }}
         run: python3 tests/ci_sim_reuse.py prune --plan "$PLAN"
       - name: Compute Verilator model cache keys
         id: model-cache-key

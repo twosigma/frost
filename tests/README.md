@@ -9744,6 +9744,11 @@ for them. These files stay:
 - `tests/cocotb_clock_allowlist.txt` and `tests/combinational_reset_allowlist.txt`
   only when selected code names them, including by basename. The fast Python
   checks read both in the full checkout;
+- the generated-vector suite and its operand helper for `test-rvv` and the
+  corresponding `vlen` simulator builds. The shared builder's declaration of
+  these paths does not select them for other models. A separate import or
+  literal reference selects the files. The builder refuses a planned batch that
+  mixes generated-vector models with other models;
 - all non-Markdown files of a directory in `OTHER_TREES`, expanded in `files()`
   after `closure()` if one of those selected Python files is in it. `fpga/` is
   listed by immediate subdirectory (`fpga/build/`, `fpga/common/`,
