@@ -72,8 +72,16 @@ from .test_vec_matrix_int import (  # noqa: E402
     start_vrf_model,
 )
 
-# 18+ named corner vectors: (a0, b0, a1, b1, expected_bits, expected_flags)
+# Named corner vectors: (a0, b0, a1, b1, expected_bits, expected_flags)
 NAMED_BF16_VECTORS: tuple[tuple[int, int, int, int, int, int], ...] = (
+    # Both significand products are 255**2. The sum needs a carry bit.
+    (0x3FFF, 0x3FFF, 0x3FFF, 0x3FFF, 0x40FE0100, 0),
+    (0x7F7F, 0x7F7F, 0x7F7F, 0x7F7F, MAXF, OF | NX),
+    # An eight-place alignment leaves 128*256 - 217*151 = 1.
+    # Scale the residual to a normal, the smallest normal and a subnormal.
+    (0x7F00, 0x0001, 0xBDD9, 0x3E17, 0x35000000, 0),
+    (0x4A80, 0x0001, 0xA3D9, 0x2397, 0x00800000, 0),
+    (0x3F00, 0x0001, 0x9DD9, 0x1E17, 0x00000001, 0),
     # Alignment-loss flag mandatory (sum exact in 24 bits, bits lost in right shift)
     (0x7F00, 0x8001, 0x4B00, 0x1914, 0xBC7FFFFF, NX),
     # Tight 17-guard counterexample (fails at g=16 even with keep_loss=True)
