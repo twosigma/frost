@@ -108,11 +108,11 @@
     "coherence_array_reset_bram_sweep": 24,
     "coherence_array_reset_uram_fast": 26,
     "coherence_array_reset_uram_sweep": 22,
-    "coherence_cbo_mgmt": 231,
-    "coherence_cbo_mgmt_equal_lines": 241,
-    "coherence_cbo_mgmt_fast_tag": 204,
-    "coherence_cbo_mgmt_links": 221,
-    "coherence_cbo_mgmt_misses": 199,
+    "coherence_cbo_mgmt": 233,
+    "coherence_cbo_mgmt_equal_lines": 243,
+    "coherence_cbo_mgmt_fast_tag": 206,
+    "coherence_cbo_mgmt_links": 223,
+    "coherence_cbo_mgmt_misses": 201,
     "coherence_cbo_zero": 55,
     "coherence_cbo_zero_equal_lines": 45,
     "coherence_cbo_zero_links": 65,
@@ -308,7 +308,7 @@
     "frost_cache_wide_addr": 58,
     "frost_cluster_memory": 117,
     "frost_reset_release": 29,
-    "frost_reset_release_vcu118": 292,
+    "frost_reset_release_vcu118": 295,
     "frost_reset_release_x3": 232,
     "fu_cdb_adapter": 20,
     "fu_cdb_adapter_2e": 20,
@@ -3976,9 +3976,9 @@
     "allowance_multiplier": 2.2
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 2427,
+    "Unit Tests A": 2428,
     "Unit Tests B": 7017,
-    "Unit Tests C": 2551,
+    "Unit Tests C": 2555,
     "Unit Tests D": 2889,
     "Unit Tests E": 3692,
     "Unit Tests F": 6660,
@@ -7085,11 +7085,23 @@
     "allowance_multiplier": 2.2,
     "previous_allowances": {
       "x3_ecc_reader": 14,
-      "x3_ecc_consumer": 14
+      "x3_ecc_consumer": 14,
+      "coherence_cbo_mgmt": 231,
+      "coherence_cbo_mgmt_equal_lines": 241,
+      "coherence_cbo_mgmt_fast_tag": 204,
+      "coherence_cbo_mgmt_misses": 199,
+      "coherence_cbo_mgmt_links": 221,
+      "frost_reset_release_vcu118": 292
     },
     "simulation_seconds": {
       "x3_ecc_reader": 0.55,
-      "x3_ecc_consumer": 0.08
+      "x3_ecc_consumer": 0.08,
+      "coherence_cbo_mgmt": 0.75,
+      "coherence_cbo_mgmt_equal_lines": 0.75,
+      "coherence_cbo_mgmt_fast_tag": 0.75,
+      "coherence_cbo_mgmt_misses": 0.75,
+      "coherence_cbo_mgmt_links": 0.75,
+      "frost_reset_release_vcu118": 1.13
     }
   }
 }
