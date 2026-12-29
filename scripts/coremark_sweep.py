@@ -87,27 +87,37 @@ def benchmark_inputs(directory: Path) -> list[Path]:
     )
 
 
+def untracked_files() -> list[str]:
+    """Return sorted repo-relative paths of non-ignored untracked files."""
+    raw = subprocess.check_output(
+        ["git", "ls-files", "-z", "--others", "--exclude-standard"], cwd=ROOT
+    )
+    return sorted(os.fsdecode(entry) for entry in raw.split(b"\0") if entry)
+
+
 def fingerprint() -> str:
     """Return a digest of the sources, to detect edits during the sweep."""
     digest = hashlib.sha256(capture("git", "rev-parse", "HEAD").encode())
     digest.update(
         subprocess.check_output(["git", "diff", "HEAD", "--binary"], cwd=ROOT)
     )
-    for name in sorted(
-        capture("git", "ls-files", "--others", "--exclude-standard").splitlines()
-    ):
+    for name in untracked_files():
         path = ROOT / name
         if path.is_file():
-            digest.update(name.encode())
-            digest.update(path.read_bytes())
+            data = path.read_bytes()
+            digest.update(os.fsencode(name))
+            digest.update(b"\0")
+            digest.update(str(len(data)).encode())
+            digest.update(b"\0")
+            digest.update(data)
     # git diff shows an edited submodule only as dirty, so a second edit would
     # not change it: hash the benchmark sources directly.
     benchmark = ROOT / "sw/apps/coremark/coremark"
     for path in benchmark_inputs(benchmark):
-        digest.update(path.name.encode())
+        digest.update(os.fsencode(path.name))
         digest.update(path.read_bytes())
     for path in sorted(benchmark.parent.glob("sw.elf-*.gcda")):
-        digest.update(path.name.encode())
+        digest.update(os.fsencode(path.name))
         digest.update(path.read_bytes())
     return digest.hexdigest()
 
@@ -187,9 +197,7 @@ def main(argv: list[str] | None = None) -> int:
     (output / "source.patch").write_bytes(
         subprocess.check_output(["git", "diff", "HEAD", "--binary"], cwd=ROOT)
     )
-    for name in capture(
-        "git", "ls-files", "--others", "--exclude-standard"
-    ).splitlines():
+    for name in untracked_files():
         path = ROOT / name
         if path.is_file():
             target = output / "untracked" / name
