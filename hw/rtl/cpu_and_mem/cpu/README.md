@@ -2461,16 +2461,20 @@ elements per beat. Conversions, estimates, divide and square root use the
 two full lanes. A 32-entry destination
 FIFO associates each beat with its instruction context, destination format,
 aligned element index and active slots. Returned elements pack into one write
-through the existing VRF port. Two instruction contexts retain register masks,
+through the existing VRF port. Two instruction contexts retain destination masks,
 pending writes and accumulated flags through ordered completion. A single
 operand producer releases its snapshots after its final launch, so a register-
 independent FP instruction can enter while older results drain when the context
 permits overlap. Same-width FP16 sums retain exclusive ownership through
-completion. Admission checks
-RAW, WAW and WAR against both contexts through each context's conflict with the
-VIQ head. Each live owner registers its conflict on allocation, on FP issue
-and on insertion into an empty queue. All other issue paths require an idle
-FP executor, so the integer group's final read cannot affect the FP check.
+completion. Admission checks RAW and WAW against both contexts. With
+`FROST_VEC_SUM_UNIT=0` it also checks WAR through each context's conflict
+with the VIQ head. With the unit enabled, all FP instructions consume
+their sources before admitting a younger FP writer and release source-only
+reservations on producer finish. Each live owner registers its conflict
+on allocation, on FP issue and on insertion into an empty queue. Other
+issue paths wait for FP idle except when a paired dot or group uses
+separate saved masks. The integer group's final read cannot affect the FP
+check.
 Stream launches read lane readiness, tag space and the in-order return check
 registered a cycle ahead. The return join uses a registered nonempty flag.
 Both tag flags include simultaneous launches and returns. Each context

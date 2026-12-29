@@ -34,10 +34,10 @@
 // ahead three words in single-beat FP64 mode) and keeps the instruction mask
 // for every group.
 // A FIFO carries each beat's destination and active slots until packed writeback.
-// Two tagged contexts retain masks and flags until their writes drain. With
-// SUM_UNIT, FP16/32/64 sums stream to vec_fp_sum and release their sources
-// after the last beat. Ordered sums fold in index order. Unordered sums use
-// a fixed tree of positions. Both widen each source exactly before adding.
+// Contexts keep destination masks and flags until ordered completion.
+// With SUM_UNIT all owners release source-only registers on producer finish.
+// vec_fp_sum folds ordered sums in index order and uses a fixed tree of
+// positions for unordered sums. Both widen sources exactly before adding.
 // Without the unit, both forms run sequentially on the dedicated adder.
 // Decode and scalar preparation precede element launch. Returned results
 // format directly into the packed write registers without an intermediate
@@ -2774,6 +2774,34 @@ module vec_fp_exec #(
   // random-start simulation.
   logic sim_reset_seen_q = 1'b0;
   always_ff @(posedge i_clk) if (i_rst) sim_reset_seen_q <= 1'b1;
+  // A forwardable instruction has no masked holes or group crossings.
+  // Once started it must launch every clock, except for injected stalls.
+  logic sim_next_launch_q;
+`ifdef FROST_VEC_FP_TEST
+  // A denied lane can leave a hole in the next owner's forwarded beats.
+  // Sample readiness at launch, when it describes the following beat.
+  logic [1:0] sim_stalled_q;
+  logic sim_gap_q;
+  wire sim_denied = issue_q && |(stream_active_q & block_q);
+  wire sim_gap = stream_launch && forwardable_q[context_q] && !eff_final_stream &&
+      (|forward_sources_q) && sim_stalled_q[forward_owner_q] && !forward_ready;
+  always_ff @(posedge i_clk) begin
+    sim_gap_q <= !i_rst && sim_gap;
+    if (i_rst) sim_stalled_q <= '0;
+    else if (accept_instruction) sim_stalled_q[context_id] <= 1'b0;
+    else if ((sim_next_launch_q && sim_denied) || sim_gap) sim_stalled_q[context_q] <= 1'b1;
+  end
+`endif
+  always_ff @(posedge i_clk) begin
+    sim_next_launch_q <= !i_rst && stream_launch && forwardable_q[context_q] && !eff_final_stream;
+    if (sim_reset_seen_q && !i_rst && sim_next_launch_q) begin
+`ifdef FROST_VEC_FP_TEST
+      assert (stream_launch || sim_denied || (sim_gap_q && state == EXTRACT));
+`else
+      assert (stream_launch);
+`endif
+    end
+  end
   always_ff @(posedge i_clk) begin
     if (sim_reset_seen_q && !i_rst) begin
       assert (!(i_valid && !o_ready));

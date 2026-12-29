@@ -16,6 +16,8 @@
 
 from typing import Any
 import cocotb
+from .test_vec_engine import start_clock_in_reset
+from .test_vec_fp_overlap import Instruction, OverlapBench
 from .test_vec_fp_rolling import Bench, stream, emit, image, VLEN
 
 
@@ -150,3 +152,76 @@ async def individual_lanes(dut: Any) -> None:
                             and (edge - first) % q == 0
                             and edge < first + pairs - q
                         )
+
+
+@cocotb.test()
+async def forwarded_sum_producer(dut: Any) -> None:
+    """Check source release, pair order and flags on a forwarded sum."""
+    lanes = int(dut.LANES.value)
+    assert (VLEN, lanes) in ((256, 2), (512, 4))
+    assert int(dut.SUM_UNIT.value)
+    start_clock_in_reset(dut, 10)
+    dut.i_rdata.value = 0
+    dut.i_refill_fault.value = 0
+    dut.i_block_next.value = 0
+    producer = Instruction("add", vl=6, vd=2, vs2=8, vs1=12)
+    reduction = Instruction("redusum", vl=6, vd=5, vs2=2, vs1=3)
+    last = 4 + 5 // lanes
+    b = OverlapBench(dut)
+    await b.tick(reset=True)
+    await b.tick(reset=True)
+    b.memory[3] = 0x4E800000  # +2**30
+    b.memory[8] = (0xCE800000 << 96) | (0x3F800000 << 128)
+    b.model.regs = b.memory.copy()
+    await b.send(producer, next_head=reduction)
+    for t in range(1, 64):
+        if await b.tick(reduction):
+            break
+        if t == last:
+            # The final launch frees v8 and v12 but still owns v2.
+            assert int(dut.o_rw_mask.value) == 1 << 2
+            assert int(dut.o_wr_mask.value) == 1 << 2
+    else:
+        raise AssertionError("reduction was never admitted")
+    launch = b.accepted_cycles[0]
+    assert b.launches == [(launch + t, lanes * (t - 4)) for t in range(4, last + 1)]
+    # The bench checks every pair and the final NX pulse. The sum
+    # (-2**30 + 1) rounds to -2**30 before meeting the seed.
+    await b.drain()
+    assert b.completed == 2
+    assert b.memory[5] == 0
+    assert b.forwarded_admissions == 1
+
+
+@cocotb.test()
+async def stalled_add_chain(dut: Any) -> None:
+    """Check that an add can inherit a gap even with all lanes ready."""
+    start_clock_in_reset(dut, 10)
+    dut.i_rdata.value = 0
+    dut.i_refill_fault.value = 0
+    lanes = int(dut.LANES.value)
+    producer = Instruction("add", vl=6, vd=2, vs2=8, vs1=12)
+    consumer = Instruction("add", vl=6, vd=5, vs2=2, vs1=3)
+    for delay in (0, 1):
+        b = OverlapBench(dut)
+        b.fill(25)
+        dut.i_block_next.value = 0
+        await b.tick(reset=True)
+        await b.tick(reset=True)
+        await b.send(producer, next_head=consumer)
+        for offset in range(1, 5):
+            # Lane zero is denied on the second beat of the producer.
+            dut.i_block_next.value = int(delay and offset == 4)
+            assert not await b.tick(consumer)
+        dut.i_block_next.value = 0
+        await b.send(consumer)
+        await b.drain()
+        assert b.completed == 2
+        assert b.forwarded_admissions == 1
+        beats = (6 + lanes - 1) // lanes
+        assert len(b.launches) == 2 * beats
+        for start in (0, beats):
+            first = b.launches[start][0]
+            assert b.launches[start : start + beats] == [
+                (first + i + (delay if i else 0), i * lanes) for i in range(beats)
+            ]
