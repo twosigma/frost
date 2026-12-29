@@ -2319,8 +2319,8 @@ module frost_cache #(
       (mshr_line_q[fw_sel_q][LineAddrBits-1-:TagBits] == flash_watch_tag);
   wire flash_watch_lookup = (t_set == flash_watch_set) && (t_tag == flash_watch_tag) &&
       t_plain && !t_write_q;
-  wire flash_watch_read_hit = flash_watch_lookup && t_is_read_hit;
-  wire flash_watch_read_miss = flash_watch_lookup && t_is_alloc;
+  wire flash_watch_read_hit = flash_watch_lookup && t_is_read_hit && t_done;
+  wire flash_watch_read_miss = flash_watch_lookup && t_is_alloc && t_done;
   wire flash_inval_accept = (mstate_q == M_IDLE) && i_invalidate_all && pipeline_idle;
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
@@ -2340,13 +2340,17 @@ module frost_cache #(
       if (flash_inval_accept) begin
         flash_watch_invalidated_q <= flash_watch_hit_q;
         flash_watch_hit_q <= 1'b0;
-        flash_watch_blocked_q <= flash_watch_installed_q;
+        // A line can already be valid in the arbitrary initial state.
+        // No installation needs to have occurred in this trace.
+        flash_watch_blocked_q <= 1'b1;
         flash_watch_missed_q <= 1'b0;
         flash_watch_reinstalled_q <= 1'b0;
       end
       if (flash_watch_blocked_q && flash_watch_read_miss) flash_watch_missed_q <= 1'b1;
       if (flash_watch_blocked_q && flash_watch_lookup && decide)
         p_flash_watch_no_stale_hit : assert (!hit);
+      c_miss_without_prior_install :
+      cover (!flash_watch_installed_q && flash_watch_blocked_q && flash_watch_read_miss);
       // Each task's cover run must observe an installed line being hit,
       // invalidated, missed, installed again and then hit again.
       cover (flash_watch_hit_q && flash_inval_accept);
