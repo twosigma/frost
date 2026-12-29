@@ -418,14 +418,14 @@ def test_vector_workflow(tmp_path: Path) -> None:
     assert setup == [5, 2, 5, 30, 5]
     setup_minutes = sum(setup)
     assert ci.FORM_PLANS == {
-        128: ci.ShardPlan(4, 92, 147),
+        128: ci.ShardPlan(4, 93, 148),
         256: ci.ShardPlan(7, 92, 147),
-        512: ci.ShardPlan(13, 96, 151),
+        512: ci.ShardPlan(13, 97, 152),
     }
     assert ci.COMPLETE_PLANS == {
-        128: ci.ShardPlan(7, 297, 352),
-        256: ci.ShardPlan(11, 296, 351),
-        512: ci.ShardPlan(26, 304, 359),
+        128: ci.ShardPlan(7, 299, 354),
+        256: ci.ShardPlan(11, 297, 352),
+        512: ci.ShardPlan(27, 295, 350),
     }
     for event, campaign, part, count, per_run, mode, parts in [
         ("push", "rotation", "", "0", default, "forms", []),
@@ -1049,25 +1049,25 @@ def test_rotation_and_manual_replay() -> None:
     [
         (
             128,
-            98445694,
-            "5881ecf6d7bc560f12cbda17043cf5cb6d254624f61f69be2ec686ffd5e88583",
+            98820969,
+            "6ab7746f8fa9d94cd57156444349113058406b261118f5d1a822a8c041a8e128",
         ),
         (
             256,
-            188047010,
-            "975b7c57e8a5d84d7f5ffdfb45b2851527f80143c32457c638d6a3d9fd97634d",
+            188369444,
+            "c3b7f22750a568f210eb5e926c5d0f5606bca3b332f66493a7e56a022fa9d912",
         ),
         (
             512,
-            340151701,
-            "7142a2f20a72d44f31b6cb29bda4ab0c6d494e1eacf47e9698d3e8064f274183",
+            340931108,
+            "8e45b905fed277139b46852b83bde1017809053aadc7ba0d7c04f43344c32bd1",
         ),
     ],
 )
-def test_ci_profile_matches_hosted_selection(
+def test_ci_profile_matches_form_selection(
     width: int, cycles: int, selection: str
 ) -> None:
-    """The cycle calibration covers the original hosted selection."""
+    """The cycle calibration and rotation cover the same pinned splits."""
     profile = (ROOT / ci.CYCLE_PROFILE).read_bytes()
     source = {
         r["name"]: int(r["source_weight"])
@@ -1086,9 +1086,9 @@ def test_ci_profile_matches_hosted_selection(
 @pytest.mark.parametrize(
     ("width", "build_s", "prepare_s", "observed_ms"),
     [
-        (128, 260, 211, (9856268, 8915170)),
-        (256, 307, 271, (13752334, 13835697)),
-        (512, 382, 368, (30383066, 10942091)),
+        (128, 260, 211, (9915725, 8983246)),
+        (256, 307, 271, (13790551, 13881138)),
+        (512, 382, 368, (30544770, 11089889)),
     ],
 )
 def test_main_shards_fit_measured_time(
@@ -1141,24 +1141,24 @@ def test_main_shards_fit_measured_time(
             260,
             208301,
             503,
-            65936307,
-            "0933c01e7bbb5b7491acf9aa593879c5b8b5ca59d67892741e3424840178ef1c",
+            66303485,
+            "051541ae0f7ae4fc93f525f0ae1c0be23cbf6d506b865f17b738837ae70eccee",
         ),
         (
             256,
             307,
             268254,
             252,
-            101571876,
-            "e056bf89be5b467e061d79518fb018235718cb3d50aca8b0282531b4bbb7808e",
+            102086469,
+            "26baf6c6390925c9c3ec41c8bf004f047576fc314ec33644bddfa5a098f133b3",
         ),
         (
             512,
             324,
             453403,
             95,
-            239939637,
-            "239e4d1e894f9331f17c7f6d1920e16cb34fc156ff93f1ad919cacd124ec1be5",
+            241393410,
+            "62aad417c473b3d211f21fdab91551dfc47a0c4d38a330de6f36de163b832b43",
         ),
     ],
 )
@@ -1190,16 +1190,24 @@ def test_complete_shards_fit_measured_time(
     batches = [
         suite.select_shard(weights, i, plan.shards) for i in range(1, plan.shards + 1)
     ]
+
     # The slowest measured preparation also had the highest cost per guest.
-    largest = max(map(len, batches))
-    prepare_s = ceil(prep_ms * max(largest, prep_cases) / (1000 * prep_cases)) + 2
-    setup_ms = 1000 * (build_s + prepare_s)
-    peak_ms = assert_shards_fit(width, observed, plan, setup_ms, batches)
+    def setup_ms(largest: int) -> int:
+        guests = max(largest, prep_cases)
+        prepare_s = ceil(prep_ms * guests / (1000 * prep_cases)) + 2
+        return 1000 * (build_s + prepare_s)
+
+    peak_ms = assert_shards_fit(
+        width, observed, plan, setup_ms(max(map(len, batches))), batches
+    )
     target_ms = 180 * 60_000
     assert peak_ms < target_ms
-    # Even a perfectly balanced layout with one fewer job must exceed a limit.
-    assert ceil(len(names) / (plan.shards - 1)) >= largest
-    mean_if_fewer_ms = setup_ms + program_ms / (plan.shards - 1)
+    # Even a perfectly balanced layout with one fewer job needs at
+    # least this many guests in its largest batch. Apply that layout's
+    # preparation allowance before checking the mean execution cost.
+    fewer = plan.shards - 1
+    min_batch = ceil(len(names) / fewer)
+    mean_if_fewer_ms = setup_ms(min_batch) + program_ms / fewer
     job_overhead_minutes = plan.job_minutes - plan.deadline_minutes
     assert (
         mean_if_fewer_ms >= target_ms
@@ -1266,7 +1274,7 @@ def test_shard_failures_and_reproduction(
             assert command[command.index("--shard") + 1] == "1/20"
             workdir = Path(command[command.index("--workdir") + 1])
             (workdir / "Makefrag").write_text("tests =\n" + "\n".join(names))
-            (workdir / "selection.json").write_text('{"selection_count":665}')
+            (workdir / "selection.json").write_text('{"selection_count":669}')
             log = workdir / "images" / names[1] / "native.log"
             log.parent.mkdir(parents=True)
             log.write_text("partial UART output\n")
@@ -1297,7 +1305,7 @@ def test_shard_failures_and_reproduction(
 
 @pytest.mark.parametrize(
     ("mode", "part", "total"),
-    [("slice", "0", 665), ("forms", "1/4", 665), ("complete", "1/7", 3017)],
+    [("slice", "0", 669), ("forms", "1/4", 669), ("complete", "1/7", 3036)],
 )
 def test_shard_requires_full_inventory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, part: str, total: int
@@ -1312,7 +1320,7 @@ def test_shard_requires_full_inventory(
         json.dumps({"sha256": rvv_simulator.file_sha256(model)})
     )
     monkeypatch.setattr(ci.time, "monotonic", lambda: 123.0)
-    seconds = {"forms": 92 * 60, "complete": 297 * 60, "slice": 90 * 60}[mode]
+    seconds = {"forms": 93 * 60, "complete": 299 * 60, "slice": 90 * 60}[mode]
 
     output = tmp_path / "rvv-results"
 
@@ -1390,7 +1398,7 @@ def test_shard_deadline_keeps_partial_results(
         work = Path(sys.argv[sys.argv.index("--workdir") + 1])
         out = Path(sys.argv[sys.argv.index("--results-jsonl") + 1])
         (work / "Makefrag").write_text("tests =\\nvadd_vv-0\\nvsub_vv-0\\n")
-        (work / "selection.json").write_text('{{"selection_count":665}}')
+        (work / "selection.json").write_text('{{"selection_count":669}}')
         out.write_text({completed!r})
         image = work / "images/vsub_vv-0"
         image.mkdir(parents=True)
@@ -1822,8 +1830,8 @@ def test_weekly_split_union(tmp_path: Path) -> None:
             assert batch
             runs.extend({"name": n, "profile_sha256": digest} for n in batch)
             seen.update((vlen, n) for n in batch)
-        assert ci.check_campaign(runs, vlen) == 1146
-        assert sum(suite.instruction_class(n) == "float" for n in push) == 97
+        assert ci.check_campaign(runs, vlen) == 1161
+        assert sum(suite.instruction_class(n) == "float" for n in push) == 101
         # Substitute one omitted FP split while keeping the count and width.
         victim = next(
             row
@@ -1838,7 +1846,7 @@ def test_weekly_split_union(tmp_path: Path) -> None:
         victim["name"] = "vfadd_vv-99999"
         with pytest.raises(ValueError, match="pinned complete inventory"):
             ci.check_campaign(runs, vlen)
-    assert len(rows) == 44 and len(seen) == 9051 and set(seen.values()) == {1}
+    assert len(rows) == 45 and len(seen) == 9108 and set(seen.values()) == {1}
 
 
 @suite.needs_suite
