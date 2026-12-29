@@ -24,12 +24,13 @@ import tarfile
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 import pytest
 import yaml  # type: ignore[import-untyped]
 
 import ci_main_runs
+from ci_matrix import workflow_jobs
 import ci_reuse
 import sby_config
 import test_run_formal
@@ -311,6 +312,17 @@ def test_formal_key_ignores_everything_else(tmp_path: Path, change: str) -> None
     assert formal_key(root) == before
 
 
+def _task_keys(root: Path) -> Callable[[str], str]:
+    """Read the registry once for tests that change only proof inputs."""
+    registry = ci_reuse.FormalRegistry(root)
+
+    def key(test_id: str) -> str:
+        # Each call needs a fresh file cache to see edits and deletions.
+        return ci_reuse.formal_task_key(root, test_id, TOOLS, registry)
+
+    return key
+
+
 def test_home_cmo_replay_staging_and_key(tmp_path: Path) -> None:
     """Stage the replay separately and invalidate only its cover when it changes."""
     root = formal_tree(tmp_path / "repo")
@@ -333,25 +345,26 @@ def test_home_cmo_replay_staging_and_key(tmp_path: Path) -> None:
     fast_cover = "coherence_home_coh_home_cmo_fast_cover"
     control = "coherence_home_coh_home_control_prove"
     ultra_fast = "coherence_home_coh_home_control_ultra_fast_prove"
+    key = _task_keys(root)
     cover_key, fast_cover_key, control_key, ultra_fast_key = (
-        formal_key(root, cover),
-        formal_key(root, fast_cover),
-        formal_key(root, control),
-        formal_key(root, ultra_fast),
+        key(cover),
+        key(fast_cover),
+        key(control),
+        key(ultra_fast),
     )
     with helper.open("a") as stream:
         stream.write("# changed replay\n")
-    assert formal_key(root, cover) != cover_key
-    assert formal_key(root, fast_cover) != fast_cover_key
-    assert formal_key(root, control) == control_key
-    assert formal_key(root, ultra_fast) == ultra_fast_key
+    assert key(cover) != cover_key
+    assert key(fast_cover) != fast_cover_key
+    assert key(control) == control_key
+    assert key(ultra_fast) == ultra_fast_key
     helper.unlink()
     with pytest.raises(ci_reuse.ReuseKeyError, match="missing formal replay helper"):
-        formal_key(root, cover)
+        key(cover)
     with pytest.raises(ci_reuse.ReuseKeyError, match="missing formal replay helper"):
-        formal_key(root, fast_cover)
-    assert formal_key(root, control) == control_key
-    assert formal_key(root, ultra_fast) == ultra_fast_key
+        key(fast_cover)
+    assert key(control) == control_key
+    assert key(ultra_fast) == ultra_fast_key
 
 
 @pytest.mark.parametrize(
@@ -371,10 +384,7 @@ def test_changed_model_checker_invalidates_its_markers(
     helper = root / "tests" / checker
     shutil.copy(ROOT / "tests" / checker, helper)
     store = ci_reuse.MarkerStore(tmp_path / "markers", "formal")
-    registry = ci_reuse.FormalRegistry(root)
-
-    def key(test_id: str) -> str:
-        return ci_reuse.formal_task_key(root, test_id, TOOLS, registry)
+    key = _task_keys(root)
 
     ids = [f"{target}_{task}" for task in tasks]
     for test_id in [*ids, "trap_unit_bmc"]:
@@ -404,13 +414,14 @@ def test_store_completion_projection_staging_and_keys(tmp_path: Path) -> None:
     assert sby_config.store_completion_cone_helper(staged) == helper
     assert helper.read_bytes() == (ROOT / "tests" / helper.name).read_bytes()
     tasks = ("store_completion_cofactor_prove", "store_completion_cofactor_cover")
-    before = {task: formal_key(root, task) for task in tasks}
-    trap_key = formal_key(root)
+    key = _task_keys(root)
+    before = {task: key(task) for task in tasks}
+    trap_key = key("trap_unit_bmc")
     with helper.open("a") as stream:
         stream.write("# changed projection\n")
     for task in tasks:
-        assert formal_key(root, task) != before[task]
-    assert formal_key(root) == trap_key
+        assert key(task) != before[task]
+    assert key("trap_unit_bmc") == trap_key
 
 
 @pytest.mark.parametrize(
@@ -436,23 +447,24 @@ def test_vtox_projection_staging_and_keys(tmp_path: Path, changed: str) -> None:
         for vlen in (128, 256, 512)
         for mode in ("prove", "cover")
     )
-    before = {task: formal_key(root, task) for task in tasks}
-    trap_key = formal_key(root)
+    key = _task_keys(root)
+    before = {task: key(task) for task in tasks}
+    trap_key = key("trap_unit_bmc")
     path = root / changed
     with path.open("a") as stream:
         stream.write(
             "\n# changed checker\n" if path.suffix == ".py" else "\n// changed source\n"
         )
     for task in tasks:
-        assert formal_key(root, task) != before[task]
-    assert formal_key(root) == trap_key
+        assert key(task) != before[task]
+    assert key("trap_unit_bmc") == trap_key
     path.unlink()
     for task in tasks:
         with pytest.raises(
             ci_reuse.ReuseKeyError, match="missing formal projection input"
         ):
-            formal_key(root, task)
-    assert formal_key(root) == trap_key
+            key(task)
+    assert key("trap_unit_bmc") == trap_key
 
 
 def test_formal_key_file_list_is_order_independent() -> None:
@@ -831,9 +843,7 @@ def count_main_run(
     The cache restores the saved count under the name of its entry, or under
     the matched name. Return whether the step passed, and its outputs.
     """
-    gate = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"][
-        "gate"
-    ]
+    gate = workflow_jobs()["gate"]
     (step,) = (s for s in gate["steps"] if s.get("id") == "count")
     # The count tells the gate from the run's other jobs by its name.
     assert gate["name"] == ci_main_runs.COUNTING_JOB
@@ -1297,9 +1307,7 @@ def test_reuse_needs_a_count_that_is_kept(
     reuse: bool,
 ) -> None:
     """Evaluate the gate's reuse output for each state of the count."""
-    gate = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"][
-        "gate"
-    ]
+    gate = workflow_jobs()["gate"]
     values = {
         "github.event_name": event,
         "steps.restore-count.outcome": "success" if restored else "failure",
@@ -1597,8 +1605,7 @@ def test_synthesis_hook_marks_passes_and_skips_them(
 
 def test_linux_cache_excludes_firmware_outputs() -> None:
     """Cache downloads and package objects by build inputs, never firmware."""
-    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
-    steps = workflow["jobs"]["build-frost-linux-mmu"]["steps"]
+    steps = workflow_jobs()["build-frost-linux-mmu"]["steps"]
     caches = [
         step["with"]
         for step in steps
@@ -1833,8 +1840,11 @@ def test_image_identity_from_archive(tmp_path: Path) -> None:
 
 def test_workflow_job_outputs_name_steps_of_their_job() -> None:
     """Each job output, such as the gate's, reads a step that the job has."""
-    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
-    for name, job in workflow["jobs"].items():
+    jobs = workflow_jobs()
+    assert (
+        jobs == yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+    )
+    for name, job in jobs.items():
         ids = {step.get("id") for step in job.get("steps", [])}
         for output in (job.get("outputs") or {}).values():
             for step in re.findall(r"steps\.([\w-]+)\.outputs", output):
@@ -1849,8 +1859,7 @@ def test_reuse_off_when_the_count_could_not_be_kept(
     The gate turns reuse off when it cannot keep the main-run count, and the
     formal and synthesis jobs then get an empty FROST_REUSE_DIR.
     """
-    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
-    jobs = workflow["jobs"]
+    jobs = workflow_jobs()
     reuse = jobs["gate"]["outputs"]["reuse"]
     assert "steps.restore-count.outcome == 'success'" in reuse
     assert "cache-matched-key" not in reuse  # A successful cold lookup can save passes.
@@ -1897,7 +1906,7 @@ def test_failed_image_identity_never_exports_a_scope(
     tmp_path: Path, lookup: str
 ) -> None:
     """Test the workflow shell itself with a failed, empty or malformed lookup."""
-    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+    jobs = workflow_jobs()
     steps = [step for job in jobs.values() for step in job.get("steps", [])]
     action = yaml.safe_load(
         (ROOT / ".github/actions/sim-models/action.yml").read_text()
