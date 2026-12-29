@@ -75,6 +75,15 @@ every minute. It adds the container's RAM use, limit, swap use, and memory
 pressure when the corresponding cgroup counters are available. The
 [CI job](#ci) sets the limit.
 
+On hosts that expose them, the log includes the container's peak RAM
+use (`memory.peak`, including file cache) and cumulative `memory.events`.
+`max` counts attempts to exceed the limit, which reclaim may resolve.
+`oom` counts times an allocation is about to fail at the limit.
+`oom_kill` counts processes in the group killed by an out-of-memory
+killer. This can include a host-wide shortage. Check the kernel log
+to identify the cause. These counters span stages in the same container
+and start over in a new one. Events after the last sample can be missed.
+
 Every container that `orfs.py` starts for the flow, its summary, and `paths`
 carries the label `org.frost.asic-flow`, and the flow's and the summary's
 containers have names. When the flow ends, or SIGINT or SIGTERM stops `run`,

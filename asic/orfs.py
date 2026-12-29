@@ -543,7 +543,7 @@ class MemoryReport:
         self.start = time.monotonic()
 
     def _container(self) -> str | None:
-        """Return the container's memory and swap use and its limit, or None."""
+        """Return the container's memory, swap and available event counters."""
         if self.cidfile is None:
             return None
         container = (_read(self.cidfile) or "").strip()
@@ -570,7 +570,20 @@ class MemoryReport:
             text += f" ({_gib(int(stat['anon']))} GiB anonymous)"
         if swap is not None and swap.strip().isdigit():
             text += f", swap {_gib(int(swap))} GiB"
-        return text + _stall_text(_read(directory / "memory.pressure"))
+        text += _stall_text(_read(directory / "memory.pressure"))
+        # A short peak or a worker's death can fall between samples. These
+        # counters cover the whole container, including earlier stages.
+        peak = (_read(directory / "memory.peak") or "").strip()
+        if peak.isdecimal():
+            text += f", peak {_gib(int(peak))} GiB"
+        events = re.findall(
+            r"^(max|oom|oom_kill) ([0-9]+)$",
+            _read(directory / "memory.events") or "",
+            re.M,
+        )
+        if events:
+            text += ", memory.events " + " ".join(f"{k}={v}" for k, v in events)
+        return text
 
     def __call__(self) -> str | None:
         """Return the line, or None if the host does not report its memory."""
