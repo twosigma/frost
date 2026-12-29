@@ -32,9 +32,9 @@ from .reorder_buffer_interface import (
 class CommitMonitor:
     """Compare slot 1 or both commit slots with queued expectations each cycle.
 
-    _check_commit_dict checks only applicable fields: value requires a
-    destination, exc_cause an exception, and redirect_pc a misprediction or
-    MRET. check_serializing controls checks of serializer flags.
+    _check_commit_dict checks value for a destination and exc_cause for an
+    exception. It checks redirect_pc on every branch, jump and xRET.
+    check_serializing controls checks of serializer flags.
 
     Usage:
         expected_commits = deque()
@@ -162,7 +162,7 @@ class CommitMonitor:
                 f"misprediction: got {commit['misprediction']}, expected {expected.misprediction}"
             )
 
-        if expected.misprediction or expected.is_mret:
+        if expected.is_branch or expected.is_mret:
             if commit["redirect_pc"] != expected.redirect_pc:
                 errors.append(
                     f"redirect_pc: got {commit['redirect_pc']:08x}, expected {expected.redirect_pc:08x}"
@@ -177,6 +177,7 @@ class CommitMonitor:
             "is_return",
             "is_jal",
             "is_jalr",
+            "is_compressed",
         ]:
             actual = commit[flag]
             # The widened commit port ties predicted_taken low.
