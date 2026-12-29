@@ -70,6 +70,7 @@ def test_area_reference_closure() -> None:
 def test_estimate_midpoints() -> None:
     """Derive all seven bits by rounding exact midpoint values to nearest."""
     oracle = (FORMAL / "fp_leaf_ieee_equiv_formal.sv").read_text()
+    rtl = (VECTOR / "vec_fp_estimate.sv").read_text()
     for table, name in (("vfrec7", "Rec"), ("vfrsqrt7", "Rsq")):
         expected = {}
         for i in range(128):
@@ -83,13 +84,9 @@ def test_estimate_midpoints() -> None:
         body = oracle.split(f"{name} = {{", 1)[1].split("};", 1)[0]
         packed = int("".join(re.findall(r"224'h([0-9a-f]+)", body)), 16)
         assert packed == sum(value << (7 * i) for i, value in expected.items())
-        for file in ("vec_fp_estimate.sv", "vec_fp_estimate_multi.sv"):
-            entries = re.findall(
-                rf"7'd(\d+):\s+{table}_table\s*=\s*7'd(\d+);",
-                (VECTOR / file).read_text(),
-            )
-            assert len(entries) == 128
-            assert {int(i): int(value) for i, value in entries} == expected
+        entries = re.findall(rf"7'd(\d+):\s+{table}_table\s*=\s*7'd(\d+);", rtl)
+        assert len(entries) == 128
+        assert {int(i): int(value) for i, value in entries} == expected
 
 
 def test_negative_control_inputs() -> None:

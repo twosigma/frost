@@ -6197,8 +6197,10 @@ through its write port before checking byte-enabled writes and readback.
 
 The estimate proof uses three induction frames with phase, owner and
 remaining-time invariants linking `vec_fp_estimate_multi` to the native bank,
-maps its constant tables before induction, and keeps its 140-frame cover
-horizon. `vec_fdivsqrt_multi_equiv` is a unit proof of the shared radix-4
+maps the two shared estimate tables before induction, and uses a 140-frame
+cover horizon. The midpoint test in `tests/test_fp_area_references.py` checks
+every table entry against an independent integer calculation.
+`vec_fdivsqrt_multi_equiv` is a unit proof of the shared radix-4
 divider against an independent arithmetic and 65-bit rounding oracle rather
 than a native per-format bank (the legacy `vec_fdivsqrt.sv` stays on the SBY
 read list for input stability but is not instantiated in the harness). It uses
