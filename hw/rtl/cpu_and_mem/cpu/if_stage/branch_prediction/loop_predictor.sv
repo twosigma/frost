@@ -31,8 +31,9 @@
  *   - On a miss that mispredicts, allocates into an invalid or zero-age way
  *     (otherwise decrements both ways' age), seeding body direction = !taken.
  *   - On a hit where taken == dir, increments cur (saturating at IterMax).
- *     A misprediction while ready (false exit override) resets confidence;
- *     exceeding a learned trip count clears both confidence and trip.
+ *     A misprediction while ready (false exit override) clears confidence
+ *     and keeps the trip count even on overrun. Any other overrun clears
+ *     both confidence and trip. Either penalty decrements age once.
  *   - On a hit where taken != dir:
  *       * If cur == 0, flips dir to taken and sets cur = 1 (self-aligning a
  *         cold first-iteration allocation to the loop's true body direction).

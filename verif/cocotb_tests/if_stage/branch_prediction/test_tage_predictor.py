@@ -1063,7 +1063,7 @@ async def test_loop_predictor_dir_flip_exceeded_trip_self_heal_and_age_evict(
     w0, _ = _peek_loop_ways(dut, 0, lset)
     assert w0.direction == 1 and w0.cur == 1
 
-    # 2. Exceeding a learned trip count clears conf and trip.
+    # 2. A correctly predicted body iteration beyond the learned trip clears both fields.
     ready_entry = LoopEntry(
         valid=1,
         ready=1,
@@ -1083,7 +1083,19 @@ async def test_loop_predictor_dir_flip_exceeded_trip_self_heal_and_age_evict(
     w0, _ = _peek_loop_ways(dut, 0, lset)
     assert w0.conf == 0 and w0.trip == 0 and w0.cur == 7 and w0.ov_en == 0
 
-    # 3. False exit override (ready && taken==dir && mispredicted) resets conf to 0.
+    # 3. A false exit takes priority on the same overrun. The retained
+    # trip cannot override a prediction. One more body clears it.
+    _poke_loop_ways(dut, 0, lset, ready_entry, empty)
+    await _train(dut, saved, 0, taken=True, mispredicted=True)
+    w0, _ = _peek_loop_ways(dut, 0, lset)
+    assert (w0.cur, w0.trip, w0.conf, w0.age) == (7, 6, 0, 2)
+    assert not w0.ready and not w0.ov_en
+    await _train(dut, saved, 0, taken=True, mispredicted=False)
+    w0, _ = _peek_loop_ways(dut, 0, lset)
+    assert (w0.cur, w0.trip, w0.conf, w0.age) == (8, 0, 0, 1)
+    assert not w0.ready and not w0.ov_en
+
+    # A false exit before the expected trip also resets confidence.
     _poke_loop_ways(dut, 0, lset, ready_entry._replace(cur=2), empty)
     await _train(dut, saved, 0, taken=True, mispredicted=True, alt_taken=False)
     w0, _ = _peek_loop_ways(dut, 0, lset)
