@@ -63,7 +63,7 @@ adapter wiring.
 | `PREPARE_LOAD_WHILE_BUSY` | 1 (`riscv_pkg::PrepareLoadWhileBusy`) | LQ: stage a load while the memory port is busy; the wrapper may separately permit unrelated L0 hits during buffered Normal stores and older Normal reads |
 | `LQ_PROBE_LAUNCH` | 0; 1 in `cpu_ooo` when `CACHED_TIER_EN` is set | LQ `PROBE_LAUNCH`: an ordinary cached load reads memory during its store-queue probe ([load queue](../load_queue/README.md#launch-during-the-probe)) |
 | `CACHE_NORMAL_MEMORY` | 0 | FROST enables the optional Normal read-cache/write-through policy outside the pages occupied by the debug slice |
-| `NORMAL_MEMORY_WRITER` | 0 | A second port can update Normal data during execution. Enable the read fence hold and clear L0 on these fences when Normal caching is enabled. |
+| `NORMAL_MEMORY_WRITER` | 0 | A second port can update Normal data during execution. Enable the read-fence and acquire (`LR.aq`/`LR.aqrl`, `SC.aqrl`) load hold and clear L0 when one reaches the ROB head under Normal caching. |
 | `CMO_HOME` | 0 | Route cached-DDR Zicbom CMOs to the coherent hierarchy (`store_queue` `CMO_HOME`) |
 | `MEM_RESPONSE_ERRORS` | 0 | Enable memory response errors in the LQ, precise uncached stores in the SQ (`PRECISE_UNCACHED`), and uncached L0 bypass (`CACHE_UNCACHED_DATA=0`); `cpu_ooo` passes `VARIABLE_UNCACHED` |
 | `L0_CACHE_DEPTH` | 128 (`riscv_pkg::LqL0Depth`) | LQ L0 entries; FROST passes 512 with Normal read caching |
@@ -105,12 +105,14 @@ the first free entry for a paired slot-2 operation. `FENCE.I` still takes a
 row and its retirement flushes any remaining work. `SFENCE.VMA` delivers
 its address and ASID operands through MEM_RS to the ROB.
 
-With strict Normal reads or an independent Normal writer, both dispatch
-lanes record the read fence class by ROB tag. The ROB valid vector removes
-retired and flushed entries. The wrapper selects the lowest live fence tag
-at or above the head, wrapping to the lowest live fence tag when needed.
+With strict Normal reads or `NORMAL_MEMORY_WRITER=1`, the wrapper selects the
+oldest live instruction among qualifying read fences, `LR.aq`, `LR.aqrl` and
+`SC.aqrl`, counting from the ROB head across wrap. Both dispatch lanes record
+this class by ROB tag (AMOs already block younger loads via `older_amo_dep`,
+and Zalrsc permits `SC.aq` without `rl` to behave like plain `SC`), and the
+ROB valid vector removes retired and flushed entries.
 The [load queue](../load_queue/README.md#read-fences)
-holds younger loads while an older read fence is live.The shared and split dispatch tests check store draining, instruction sync,
+holds younger loads while that instruction is live. The shared and split dispatch tests check store draining, instruction sync,
 SFENCE operand capture, and mixed fence/store pairs at MEM_RS capacity.
 
 ## Flush coordination

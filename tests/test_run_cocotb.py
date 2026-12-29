@@ -9560,7 +9560,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "cpu_top_strict_map": CocotbRunConfig(
         python_test_module="cocotb_tests.integration.test_cpu_top_strict_map",
         hdl_toplevel_module="cpu_top",
-        description="Generic PMA decode rejects unmapped device stores before AXI",
+        description=(
+            "Generic PMA rejects unmapped device stores before AXI and the "
+            "strict Normal port orders loads after acquire LR, SC.aqrl and FENCE R,R"
+        ),
         verilator_extra_args=(
             "-GSIM_FAST_MAINT=1",
             "-GL1_CACHE_BYTES=2048",
@@ -9879,7 +9882,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="cpu_top",
         description=(
             "Standalone CPU boot, cached/narrow traffic, store-to-AMO handoff, "
-            "uncached AMO to SQ error handoff, fences, cross-page FENCE.I, "
+            "uncached AMO to SQ error handoff, fences, acquire LR and SC.aqrl ordering, cross-page FENCE.I, "
             "RAS state after ITTAGE call and jump overrides, SLVERR/DECERR faults, inactive coherence, "
             "halt and resume at reset or during boot fetch, and MTIP progress past "
             "LR.D, SC.D and AMOADD.D, plus backing-BTB calls during recovery and the "

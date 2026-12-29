@@ -1193,7 +1193,9 @@ module load_queue #(
       (i_coh_inval_addr[XLEN-1:CohLineLsb] == reservation_addr[XLEN-1:CohLineLsb]);
   // Capture the fault and hashed index together, ahead of the port 2 tag read.
   // The SC still owns the ROB head. A flush must not cancel this clear since
-  // L0 survives the redirect. Only reset also clears every valid bit.
+  // L0 survives the redirect. Reset clears all L0 entries. With a second Normal
+  // writer, a qualifying read fence, `LR.aq`, `LR.aqrl` or `SC.aqrl` at the
+  // ROB head also clears them.
   wire vec_inval = VECTOR && i_vec_inval_valid;
   wire sc_fault = CACHE_NORMAL_MEMORY && MEM_RESPONSE_ERRORS && i_sc_fault_valid;
   logic sc_inval_q;
