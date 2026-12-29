@@ -44,6 +44,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <type_traits>
 #include <unistd.h>
@@ -93,6 +94,7 @@ constexpr uint64_t kFallingEdge = 1501;
 constexpr uint64_t kMacHalfPeriod = 7 * kPeriod / 8;
 constexpr const char *kImages[] = {"sw.mem", "sw64.mem", "sw_ddr.mem"};
 constexpr char kPassMarker[] = "<<PASS>>";
+constexpr std::string_view kStoreBanner = "=== store-stream benchmark ===";
 constexpr char kHelloMarker[] = "Hello, world!";
 static_assert(kCompiledThreads >= 1 && kCompiledThreads <= kMaxThreads,
               "FROST_COMPILED_THREADS must be between 1 and 256");
@@ -594,6 +596,13 @@ bool setup_image_staging(const fs::path &mem_dir,
         return false;
     }
     return true;
+}
+
+// uart contains one boot, including any prefix restored from a checkpoint.
+bool store_bench_restarted(std::string_view uart)
+{
+    const auto first = uart.find(kStoreBanner);
+    return first != uart.npos && uart.find(kStoreBanner, first + kStoreBanner.size()) != uart.npos;
 }
 
 struct Stop {
@@ -1637,7 +1646,8 @@ try {
     uint64_t check_target = 0;
     uint64_t verdict_check_cycles = 0;
     bool uart_failed = uart_output.find("<<FAIL>>") != std::string::npos ||
-                       uart_output.find("<<TRAP>>") != std::string::npos;
+                       uart_output.find("<<TRAP>>") != std::string::npos ||
+                       (pass_marker && store_bench_restarted(uart_output));
     bool failed = ctx->gotError() || uart_failed;
     bool reached = stop.complete(cycles);
     if (!startup_smoke && !failed && reached) {
@@ -1965,12 +1975,20 @@ try {
                 uart_output.push_back(ch);
                 // Search across checkpoint and drain boundaries, including a
                 // failure completed on the very last observation edge.
-                if (uart_output.size() >= 8) {
-                    const auto tail = std::string_view(uart_output).substr(uart_output.size() - 8);
+                const std::string_view uart(uart_output);
+                if (uart.size() >= 8) {
+                    const auto tail = uart.substr(uart.size() - 8);
                     uart_failed = tail == "<<FAIL>>" || tail == "<<TRAP>>";
                 }
                 std::fwrite(&ch, 1, 1, stdout);
                 std::fflush(stdout);
+                if (pass_marker && uart.size() >= kStoreBanner.size() &&
+                    uart.substr(uart.size() - kStoreBanner.size()) == kStoreBanner &&
+                    store_bench_restarted(uart)) {
+                    std::cerr << "\nError: store_fill_bench restarted during boot " << run_idx
+                              << " at cycle " << boot_edge + 1 << "\n";
+                    uart_failed = true;
+                }
                 stop.observe(uart_output, boot_edge + 1);
             }
 

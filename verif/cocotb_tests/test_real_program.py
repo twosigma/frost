@@ -24,6 +24,7 @@ report. Both ns16550 tests compare fixed serial transcripts.
 The MRET drain and machine timer programs must match a per-boot retirement trace.
 The PTW, CSR drain and resident-set programs also require per-boot hardware
 events. The MMU reach benchmark must report all 37 calibrated timing rows.
+The store-stream benchmark fails on a second banner within one boot.
 Each application runs twice by default, with reset between runs.
 The cpu_top group drives short programs and checks individual fetch responses
 and trap saves through the standalone hart and memory fabric.
@@ -111,6 +112,7 @@ COMMIT_MISPREDICTION_PATH = (
 COUNTER_TRAPS_MARKER = "<<SIGNATURE>>"
 PASS_MARKER = "<<PASS>>"
 FAIL_MARKER = "<<FAIL>>"
+STORE_STREAM_BANNER = "=== store-stream benchmark ==="
 # Count program cycles through the marker and continue sampling UART during the drain.
 UART_DRAIN_CYCLES = 10_000
 MRET_PROGRAMS = {"mret_drain_deadlock", "mtimer_stress"}
@@ -6299,6 +6301,12 @@ async def run_until_complete(
 
         if not output_changed:
             continue
+        if (
+            success_marker == PASS_MARKER
+            and uart_monitor.get_output().count(STORE_STREAM_BANNER) > 1
+        ):
+            failure_reason = "store-stream benchmark restarted during this boot"
+            break
         if (
             hello_world_period is not None
             and first_greeting_cycle is None
