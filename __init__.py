@@ -19,8 +19,13 @@ Zicntr, Zicond, Zbc, Zbkb, Zbkc, Zbkx, and Zihintpause. G includes IMAFD, Zicsr,
 Zifencei; B includes Zba, Zbb, and Zbs.
 """
 
-from ._version import __version__
+from pathlib import Path as _Path
 
-__all__ = [
-    "__version__",
-]
+# Pytest loads this file as a top-level __init__ if the directory name is not
+# a Python identifier. Package imports supply the version export.
+if __name__ == "__init__" and not _Path(__file__).parent.name.isidentifier():
+    __all__: list[str] = []
+else:
+    from ._version import __version__
+
+    __all__ = ["__version__"]

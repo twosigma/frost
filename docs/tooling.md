@@ -1,15 +1,20 @@
 # Development tooling
 
-The `frost` Docker image pins CI's build, lint, simulation, synthesis-check, and
-formal tools. Build it and check your setup from the repository root.
+The `frost` Docker image pins CI's Python, build, lint, simulation,
+synthesis-check, and formal tools. From the repository root, build the image
+with `docker build -t frost .` if needed. Check your setup and run one
+Python test.
 
 ```bash
-docker build -t frost .
-./scripts/frost.py doctor      # read-only check of Docker, the image, submodules, file ownership, and the cache
-./scripts/frost.py check       # Local lint and fast Python checks
+./scripts/frost.py doctor
+./scripts/frost.py run python3 -m pytest -q tests/test_frost_script.py::test_run_requires_a_command
 ```
 
-Rebuild the image whenever its inputs change. FPGA tools run on the host. The loader also builds software payloads there.
+`doctor` checks Docker, the image, submodules, file ownership, and the cache
+without modifying the checkout.
+
+Rebuild the image whenever its inputs change. FPGA tools run on the host.
+The loader builds software payloads there.
 The ASIC flow prepares sources in `frost` and runs the physical flow
 in the OpenROAD-flow-scripts image pinned by digest. See the
 [ASIC guide](../asic/README.md).
@@ -61,8 +66,18 @@ Initialize the submodules used by lint before running `check`, which skips
 automatic initialization. `doctor` reports submodule status. The wrapper
 caches tool downloads under
 `$XDG_CACHE_HOME/frost/container` (by default `~/.cache/frost/container`).
-`cocotb` and `pytest` run `make clean` in `tests/` first; `pytest` runs the
-targets registered in `tests/test_run_cocotb.py`.
+`cocotb` and `pytest` run `make clean` in `tests/` first. The `pytest` shortcut
+is for the cocotb targets registered in `tests/test_run_cocotb.py`. Use
+`run python3 -m pytest` with a `path::test_name` node ID for a plain Python test.
+
+The wrapper mounts the checkout at `/workspace`, so pytest sees `workspace`
+as its directory name even if the host checkout is named `frost-dev`. In a
+nested clone inside the container, check `pwd` and run the same
+`python3 -m pytest` command from that clone's root. `--collect-only` lists
+items without running item setup. If a checkout reports `attempted relative
+import with no known parent package` from its root `__init__.py` during setup,
+invoke the wrapper from that checkout's root on the host to mount it at
+`/workspace`.
 
 Variables starting with `COCOTB_` or `FROST_`, plus `WAVES`,
 `DDR_MODEL_LATENCY`, and a few other build and proxy variables, pass through
@@ -72,8 +87,10 @@ profile; see
 [multi-configuration tiered CI](../tests/README.md#multi-configuration-tiered-ci)).
 Weekly full sweeps for enabled secondary and purecap profiles run in the
 standalone `.github/workflows/multi-config-sweep.yml` workflow triggered by
-`.github/workflows/multi-config-weekly.yml`. `check` keeps going after a
-failed phase unless you add `--fail-fast`, and its lint hooks may modify
+`.github/workflows/multi-config-weekly.yml`.
+
+`./scripts/frost.py check` runs lint and the fast Python suite. It keeps going
+after a failed phase unless you add `--fail-fast`. Its lint hooks may modify
 files. Run `./scripts/frost.py --help` for every option.
 
 The fast Python suite, dedicated frontend CI job, and manual
