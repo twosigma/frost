@@ -95,6 +95,8 @@ async def test_parcels_metadata_and_backpressure(dut: Any) -> None:
                     | (3 if (data >> 3) & 1 else 0)
                 )
                 assert (int(dut.o_view_ctl.value) >> (5 * k)) & 31 == expected_ctl
+                if k < len(parcels):
+                    assert (int(dut.o_head_ctl.value) >> (5 * k)) & 31 == expected_ctl
             for k in range(4):
                 if k >= len(parcels):
                     assert (int(dut.o_head_ctl.value) >> (5 * k)) & 31 == 0
