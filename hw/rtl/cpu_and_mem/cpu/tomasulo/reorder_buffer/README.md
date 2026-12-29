@@ -313,11 +313,13 @@ them, so blocked cycles in those states still count.
 
 ### CSRs
 
-Entering CSR_EXEC raises `o_csr_start`; cpu_ooo returns `i_csr_done` a cycle
-later, and an ordinary CSR retires then. The CSR file reads and writes the
-register in the next cycle, from the registered commit bus, while cpu_ooo
-holds retirement; the read value reaches the destination register a cycle
-after that.
+Entering CSR_EXEC raises `o_csr_start`. Once any relevant vector effects
+have cleared, cpu_ooo returns `i_csr_done` on the next cycle. An ordinary
+CSR retires on that pulse if retirement is permitted. Otherwise the
+serializer returns to IDLE and retries if the same head survives. Only a
+successful retirement puts the access on the registered commit bus.
+The CSR file performs the access the next cycle while cpu_ooo holds
+retirement. The read value reaches the destination register a cycle later.
 
 A CSR that may change address translation needs everything after it
 refetched. The ROB classifies these conservatively at allocation: any `satp`
@@ -331,14 +333,15 @@ recovery ends in a full flush, which empties the store queue.
 
 FENCE, FENCE.I, and SFENCE.VMA wait at the head for committed stores to
 drain. FENCE.I and SFENCE.VMA then hold FENCE_I_SYNC, asserting
-`o_fence_i_sync_req` until the caches return `i_fence_i_sync_done`. By then
-the committed stores have been installed, instruction-copy writes have
-completed, and the L1I has invalidated. Refills probe L1D through the home,
-so code fetched after the fence sees the stores before it. For SFENCE.VMA,
-`o_sfence_window` is high for exactly the same cycles, and the wrapper turns
-it into the TLB and page-table-walker invalidate. The drain and the
-invalidate together order PTE stores before later page-table walks; see
-[Ordering page-table stores](../../README.md#ordering-page-table-stores).
+`o_fence_i_sync_req` until `i_fence_i_sync_done` and retirement permission
+coincide. By then the committed stores have been installed, instruction-copy
+writes have completed, and the L1I has invalidated. Refills probe L1D through
+the home, so code fetched after the fence sees the stores before it.
+
+For SFENCE.VMA, `o_sfence_window` is high for exactly the same cycles.
+The wrapper uses it to invalidate the TLB and page-table walker. The drain
+and the invalidate together order PTE stores before later page-table walks.
+See [Ordering page-table stores](../../README.md#ordering-page-table-stores).
 
 An SFENCE.VMA also carries its rs1 and rs2 values. With `SfenceOperands` set
 (`tomasulo_wrapper` does), the MEM_RS holds the instruction until both
@@ -385,12 +388,15 @@ arrives with `i_mret_done`, clears the ROB, xRET included.
 WFI always traps in U. In S with `mstatus.TW` set it traps immediately,
 even with an interrupt pending. TW leaves M execution unchanged.
 Any pending interrupt can wake a legal WFI, even if disabled or delegated.
-If retirement is blocked, the serializer remembers the wake across holds
-and younger branch recovery. Retirement consumes the wake and a full
-flush discards it. For an interrupt or halt that takes over a waiting
-WFI, cpu_ooo saves PC+4 and counts one retirement. By design, a WFI
-behind a retiring store still seeds the resume PC with PC+4 while the
-store drains and counts as retired on entry. A second WFI exposed by
+In WFI_WAIT the serializer remembers a wake across retirement holds
+and younger branch recovery. It ignores a pulse that ends while the
+instruction is still held in IDLE. Retirement consumes the wake and a
+full flush discards it.
+
+For an interrupt or halt that takes over a waiting WFI, cpu_ooo saves
+PC+4 and counts one retirement. A WFI behind a retiring store still
+seeds the resume PC with PC+4 while the store drains and counts as
+retired on entry. A second WFI exposed by
 the retirement of a waking WFI cannot advance that PC or count during
 the same interrupt hold.
 

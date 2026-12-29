@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Unit tests for commit_actions: commit register writes, delayed CSR writeback, and instret."""
+"""Check register writes at commit, delayed CSR and auxiliary writes, and instret."""
 
 from collections.abc import Mapping
 from typing import Any
@@ -47,6 +47,10 @@ async def setup_test(dut: Any) -> None:
     dut.i_rob_commit_valid.value = 0
     dut.i_csr_read_data.value = 0
     dut.i_retired_without_commit.value = 0
+    dut.i_aux_wb_valid.value = 0
+    dut.i_aux_wb_fp.value = 0
+    dut.i_aux_wb_rd.value = 0
+    dut.i_aux_wb_data.value = 0
     await RisingEdge(dut.i_clk)
     await FallingEdge(dut.i_clk)
     dut.i_rst.value = 0
@@ -269,6 +273,47 @@ async def test_csr_delayed_writeback_uses_port0(dut: Any) -> None:
     assert dut.o_port0_int_we.value
     assert int(dut.o_port0_int_addr.value) == 9
     assert int(dut.o_port0_int_data.value) == 0xA5A55A5A
+    assert int(dut.o_instruction_retired_count.value) == 0
+    assert not dut.o_csr_commit_fire.value
     assert_port1_idle(dut)
 
-    clear_commit(dut)
+    await RisingEdge(dut.i_clk)
+    await FallingEdge(dut.i_clk)
+    assert not dut.o_csr_wb_pending.value
+    assert_port0_idle(dut)
+    assert_port1_idle(dut)
+
+
+@cocotb.test()
+async def test_auxiliary_load_writeback(dut: Any) -> None:
+    """A completed assist writes one destination and retires exactly once."""
+    await setup_test(dut)
+    for fp, reg, value in (
+        (False, 31, 0x8000_1234_5678_ABCD),
+        (True, 0, 0xFFFF_FFFF_3F80_0000),
+    ):
+        # The engine registers its load result beside the retirement
+        # pulse. Neither ROB slot commits during this write.
+        dut.i_aux_wb_valid.value = 1
+        dut.i_aux_wb_fp.value = int(fp)
+        dut.i_aux_wb_rd.value = reg
+        dut.i_aux_wb_data.value = value
+        dut.i_retired_without_commit.value = 1
+        await RisingEdge(dut.i_clk)
+        assert bool(dut.o_port0_int_we.value) == (not fp)
+        assert bool(dut.o_port0_fp_we.value) == fp
+        addr = dut.o_port0_fp_addr if fp else dut.o_port0_int_addr
+        data = dut.o_port0_fp_data if fp else dut.o_port0_int_data
+        assert (int(addr.value), int(data.value)) == (reg, value)
+        assert_port1_idle(dut)
+        assert not dut.o_vld.value and not dut.o_pc_vld.value
+        assert int(dut.o_instruction_retired_count.value) == 1
+
+        await FallingEdge(dut.i_clk)
+        dut.i_aux_wb_valid.value = 0
+        dut.i_retired_without_commit.value = 0
+        await RisingEdge(dut.i_clk)
+        assert_port0_idle(dut)
+        assert_port1_idle(dut)
+        assert int(dut.o_instruction_retired_count.value) == 0
+        await FallingEdge(dut.i_clk)
