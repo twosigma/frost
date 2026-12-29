@@ -2388,11 +2388,14 @@ class Rows:
              KeywordMatcher.from_item(item))
             for item in items
         ]
-        found = [
-            [item.nodeid for item, marks, words in matchers
-             if Expression.compile(mark).evaluate(marks) and keyword.evaluate(words)]
-            for mark, text in rows for keyword in [Expression.compile(text)]
-        ]
+        found = []
+        for mark, text in rows:
+            marker = Expression.compile(mark)
+            keyword = Expression.compile(text)
+            found.append([
+                item.nodeid for item, marks, words in matchers
+                if marker.evaluate(marks) and keyword.evaluate(words)
+            ])
         marks = {i.nodeid: sorted(m.name for m in i.iter_markers()) for i in items}
         print("ROWS=" + json.dumps([found, marks]))
 
@@ -2894,8 +2897,9 @@ def test_runner_code_leaves_out_only_test_lists() -> None:
     """Every function, class and setting of the runner enters the keys."""
     source = (ROOT / reuse.RUNNER).read_text()
     kept = ast.parse(reuse.runner_code(source)).body
-    dropped = [n for n in ast.parse(source).body if reuse.registry_statement(n)]
-    assert len(kept) + len(dropped) == len(ast.parse(source).body)
+    statements = ast.parse(source).body
+    dropped = [n for n in statements if reuse.registry_statement(n)]
+    assert len(kept) + len(dropped) == len(statements)
     assert {type(node) for node in dropped} <= {ast.Assign, ast.AnnAssign, ast.For}
     names = set().union(*map(ci_reuse.ModuleSource.names, dropped))
     assert names == reuse.TEST_LISTS
@@ -3263,6 +3267,15 @@ def test_every_allowed_run_value_is_used(
     assert omitted == reuse.UNKEYED_MATRIX
 
 
+@pytest.fixture
+def cache_runner_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the workflow and actions vary within each mutation loop."""
+    monkeypatch.setattr(
+        reuse, "runner_code", functools.lru_cache(maxsize=1)(reuse.runner_code)
+    )
+
+
+@pytest.mark.usefixtures("cache_runner_source")
 def test_scoped_expression_and_action_mutations_are_refused(
     push: tuple[reuse.KeyMaker, list[reuse.SimulationJob]],
     monkeypatch: pytest.MonkeyPatch,
@@ -3829,6 +3842,7 @@ def test_ambiguous_or_errored_github_responses_force_simulation(
     assert "ended before it started" in reuse.superseded(record, selection, pr_inverted)
 
 
+@pytest.mark.usefixtures("cache_runner_source")
 @pytest.mark.parametrize("name", reuse.JOBS)
 def test_run_value_in_a_job_of_this_workflow_is_refused(
     push: tuple[reuse.KeyMaker, list[reuse.SimulationJob]], name: str
