@@ -3,20 +3,45 @@ bmc
 cover
 
 [options]
-bmc: mode bmc
-cover: mode cover
-depth 160
+bmc: mode prove
+bmc: depth 4
 bmc: timeout 2400
+cover: mode cover
+cover: depth 160
 cover: timeout 1200
 cover: skip 158
 cover: vcd_sim on
-bmc: aigsmt boolector
 
 [engines]
-bmc: abc dc2; bmc3 -c
+bmc: smtbmc --nopresat boolector -- --noincr
 cover: btor btormc
 
 [script]
+# The shared progress_bmc checks all seven burst properties. With all
+# three replies accepted, the held flags stay clear, so opportunities
+# and cycles have the same counts. Prove readiness without deadlines.
+bmc:
+read_slang --top coherence_l1d_progress_formal --single-unit -DSYNTHESIS -DL1D_REPLY_OPPORTUNITIES -DL1D_REPLY_INDUCTION cache_perf_pkg.sv coherence_pkg.sv coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_payload.sv coherence_store_buffer.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv coherence_l1d_page_filter.sv coherence_l1d.sv coherence_l1d_progress_formal.sv
+hierarchy -top coherence_l1d_progress_formal
+script free_undefined.ys
+prep -flatten -top coherence_l1d_progress_formal
+setattr -unset keep w:* t:*
+select -assert-count 37 t:$check r:FLAVOR=assert %i
+select -assert-count 14 t:$check r:FLAVOR=assume %i
+select -assert-count 27 c:*p_reply_* t:$check %i r:FLAVOR=assert %i
+select -assert-count 3 c:p_grant_ready c:p_release_ready c:p_ack_ready %u %u t:$check %i r:FLAVOR=assert %i
+chformal -cover -remove
+chformal -assume -remove
+chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_grant_ready c:p_release_ready c:p_ack_ready c:*p_reply_* %u %u %u %d
+select -assert-count 30 t:$check r:FLAVOR=assert %i
+select -assert-none t:$check r:FLAVOR=assume %i
+opt_clean
+opt -keepdc
+check -assert
+--
+
+# Keep the opportunity counters and all channel choices for the witness.
+cover:
 read -sv -D SYNTHESIS cache_perf_pkg.sv coherence_pkg.sv
 read -sv -D SYNTHESIS coherence_read_stream.sv coherence_request_endpoint.sv coherence_put_endpoint.sv
 read -sv -D SYNTHESIS coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv
@@ -78,17 +103,14 @@ setattr -unset keep w:* t:*
 opt_clean
 select -assert-count 10 t:$check r:FLAVOR=assert %i
 select -assert-count 5 t:$check r:FLAVOR=cover %i
-cover: chformal -cover -remove c:c_progress_witness
-bmc: select -assert-count 14 t:$check r:FLAVOR=assume %i
-cover: select -assert-count 14 t:$check r:FLAVOR=assume %i
-bmc: chformal -cover -remove
+chformal -cover -remove c:c_progress_witness
+select -assert-count 14 t:$check r:FLAVOR=assume %i
 memory_map -keepdc
 opt -keepdc
-bmc: techmap
-bmc: opt -fast -keepdc
 setundef -anyseq
 opt_clean
 check -assert
+--
 
 [files]
 ../hw/rtl/lib/cache/coherence_l2_index.svh

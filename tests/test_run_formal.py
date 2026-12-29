@@ -1725,7 +1725,7 @@ LOCAL_FORMAL_TARGETS.extend(
         ),
         FormalTarget(
             "coherence_l1d_arbitration.sby",
-            "Pending reply pairs through the burst deadlines with free channel arbitration",
+            "Unbounded L1D reply readiness and bounded pairs at the arbitration deadlines",
         ),
         FormalTarget(
             "coherence_l1d_filter_overlap.sby",
@@ -13014,8 +13014,9 @@ SBY_TARGET_TASK_MODE_OVERRIDES: dict[tuple[str, str], str] = {
     ("vec_crypto_bypass", "v128_bmc"): "prove",
     ("vec_crypto_bypass", "v256_bmc"): "prove",
     ("vec_crypto_bypass", "v512_bmc"): "prove",
-    # Preserve the public safety task name while requiring induction.
+    # Preserve the public safety task names while requiring induction.
     ("coherence_sc_wa_overlap", "bmc"): "prove",
+    ("coherence_l1d_arbitration", "bmc"): "prove",
 }
 
 
@@ -22850,6 +22851,42 @@ def test_connected_memory_collection() -> None:
             collect = script.index("memory_collect")
             assert script.index("script free_undefined.ys") < collect
             assert script[collect + 1] == "opt_clean -purge"
+
+
+def test_coherence_l1d_arbitration_and_progress() -> None:
+    """Pair unrestricted reply readiness with the full 160-frame burst."""
+    root = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    local = sby_config.resolved(root / "coherence_l1d_arbitration.sby")
+    progress = sby_config.resolved(root / "coherence_l1d_progress.sby")["progress_bmc"]
+    ready = local["bmc"]
+    assert ready.options["mode"] == "prove"
+    assert ready.options["depth"] == "4"
+    assert progress.options["mode"] == "bmc"
+    assert progress.options["depth"] == local["cover"].options["depth"] == "160"
+    assert local["cover"].options["skip"] == "158"
+    assert ready.files == local["cover"].files
+    assert ready.files == {
+        **progress.files,
+        "coherence_l1d_arbitration.svh": "coherence_l1d_arbitration.svh",
+    }
+
+    # Slang reads the same controller and burst, with hierarchical references
+    # to the endpoint phases for the additional inductive assertions.
+    proof = ready.sections(root)["[script]"]
+    burst = progress.sections(root)["[script]"]
+    assert [
+        word for line in proof for word in line.split() if word.endswith(".sv")
+    ] == [word for line in burst for word in line.split() if word.endswith(".sv")]
+    for script in (proof, burst):
+        assert not any(line.startswith(("chparam ", "cutpoint ")) for line in script)
+        assert "select -assert-count 14 t:$check r:FLAVOR=assume %i" in script
+    assert "chformal -assume -remove" in proof
+    assert "select -assert-none t:$check r:FLAVOR=assume %i" in proof
+    assert "select -assert-count 30 t:$check r:FLAVOR=assert %i" in proof
+    assert "select -assert-count 7 t:$check r:FLAVOR=assert %i" in burst
+    assert [line for line in burst if line.startswith("chformal ")] == [
+        "chformal -cover -remove"
+    ]
 
 
 def test_coherence_l1d_filter_overlap_memory_passes() -> None:
