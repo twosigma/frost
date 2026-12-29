@@ -36,6 +36,7 @@ conformance bugs fixed for
 | [`misaligned.py`](misaligned.py) | Directed misaligned load and store traces across widths, offsets, boundaries, and second-page faults (see [Misaligned loads and stores](#misaligned-loads-and-stores)) |
 | [`page_transitions.py`](page_transitions.py), [`page_transitions_oracle.py`](page_transitions_oracle.py) | Directed Sv39 page-transition traces, and their expected values, reply checks and negative controls (see [Page transitions](#page-transitions)) |
 | [`vector.py`](vector.py) | Random vector-instruction tests (see [The vector extension](#the-vector-extension)) |
+| [`vector_campaign.py`](vector_campaign.py) | Seeded mixed vector, compressed and cache-block tests (see [Mixed random programs](#mixed-random-programs)) |
 | [`vector_segments.py`](vector_segments.py) | Seeded deterministic generator for five segment memory matrix traces covering all 252 base-V segment encodings (`--vector-segments`) |
 | [`sail_frost.json`](sail_frost.json) | FROST architectural settings with the development harness memory map |
 | `sail_frost_vlen128.json`, `sail_frost_vlen256.json`, `sail_frost_vlen512.json` | Overlays on `sail_frost.json` that turn on the vector unit (`V`, `Zvfh`, `Zvfhmin`, `Zvfbfmin`, `Zvfbfwma`, `Zvbb`, `Zvbc`, `Zvkg`, `Zvkned`, `Zvknha`, `Zvknhb`, `Zvkt`) at one vector length; they differ only in `V.vlen_exp` |
@@ -123,6 +124,21 @@ the session must compare at least one instruction.
 Every non-halt execution packet counts, including replies with the RVFI
 `valid` byte clear. The transport carries the execution record for comparison;
 that byte is not a filter for packet counts.
+
+Set `FROST_TESTRIG_COVERAGE_FILE` to write a JSON summary of the FROST
+version 2 execution replies alongside the engine's mnemonic table. Use a
+distinct path for each run. The summary includes instruction lengths, trapping
+opcodes and observed cause reads, plus vector configurations and instruction
+forms split by SEW, LMUL, policy, encoded `vm` bit and trap or retirement.
+The engine reports some instructions, including vector operations, as
+`Unknown`. The reply counters bin vector instructions by their encoding.
+Vector memory bins include the encoded EEW and addressing form. Vector
+floating-point conversion and selected crypto forms include their subopcode.
+Register-form `vsetvl` leaves the configuration unknown until an explicit
+`vtype` read or another configuration instruction. A trap cause is counted only when
+the next reply uses `csrr` to read the cause CSR for its privilege mode.
+The interrupt-marker count describes the RVFI replies. The TestRIG fixture
+suppresses interrupt delivery.
 
 Empty runs fail with a nonzero exit status and a `TestRIG FAIL` line stating
 what was expected and what was found. Replay requires an existing trace file,
@@ -810,6 +826,55 @@ The unit tests in `tests/test_testrig_vector.py` check the replay inputs
 and match generated words against the assembler. They validate the Sail
 configurations and use two Sail instances to check trace agreement at each
 vector length and sensitivity to a width difference.
+
+## Mixed random programs
+
+`tests/testrig_campaign.py` generates seeded programs and replays them with
+TestRIG. The default is one group from each family per trace, in shuffled
+order. The groups mix FP16 arithmetic, scalar and vector BF16
+conversions, BF16 widening MACs, vector crypto instructions, strided loads
+and unit-stride stores, Zcb and Zcmop, cache-block operations, and precise
+exceptions.
+The generator varies group size, including fractional LMUL, active length,
+masking, operand values and FP rounding modes. Undisturbed results are
+read back across the whole destination group. Agnostic FP16 readback stores
+only defined elements into initialized memory, including the undisturbed
+tail under a masked `tu,ma` operation. The engine compares the accrued FP
+flags. Trace assertions check `vl` and the cause and value of planned exceptions.
+
+```bash
+./scripts/frost.py run make -C tests clean
+FROST_RANDOM_START_SEED=start-256 FROST_DDR_MODEL_SEED=ddr-256 \
+  ./scripts/frost.py run python3 tests/testrig_campaign.py \
+    --seed 42 --vlen 256 --memory ddr --tests 128 --groups 7 \
+    --log-dir tests/testrig_logs/campaign-ddr
+```
+
+Select VLEN 128, 256 or 512. Use `--memory bram` for low on-chip BRAM
+data addresses and `--memory ddr` for cacheable DDR data addresses. Both
+use the TestRIG injection fixture. Choose a log directory without an
+`inputs` subdirectory. The runner writes the inputs, `execution_coverage.json`,
+the engine's mnemonic table and any counterexamples there. Replay with
+`tests/test_testrig.py --trace <file> --vlen <bits>` and the original
+`FROST_RANDOM_START_SEED` and `FROST_DDR_MODEL_SEED`. Use `--trace-dir <dir>`
+to replay the entire corpus.
+
+The standard Sail vector overlays enable vector BF16. The BF16 MAC cases keep
+wide destinations separate from narrow sources and use finite scalar
+operands in the `.vf` form. Sail 0.16 widens the scalar before examining
+active elements, so an inactive signaling NaN can raise NV in that model.
+Cryptographic instructions use the functional comparison with legal
+element groups. Tests for execution timing are listed above. A faulting
+`cbo.zero` fits the Sail recorder's protocol. Successful block zeroing
+uses the standalone Zicboz tests. Draft Zvvm matrix and packed byte dot
+instructions use the scalar oracles in `vec_matrix_test` and
+`vec_dot4_test`. Timer interrupt delivery and restart are checked by the
+standalone programs.
+
+The mixed memory faults occur at element zero at `0x40000`. The directed
+vector tests cover partial faults, nonzero `vstart`, `vxsat` and source
+register preservation. The mixed cache-block cases compare retirement
+and following load values.
 
 ## Sv39 MMU, cache-block operations, and Sstvala
 
