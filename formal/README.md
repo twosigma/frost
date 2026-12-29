@@ -2645,6 +2645,11 @@ captured log lines, including output from shutdown. On Linux the runner
 starts a private session for each proof. On a timeout, interrupt or termination
 request it signals the proof command, then stops surviving processes in
 that session, including solver commands in separate process groups.
+It drains both pipes before reaping the command so the session ID stays
+reserved during cleanup. The runner uses `/proc` and signals tools through
+process file descriptors when permitted. If the kernel or container
+refuses those calls, it rechecks each tool's session before signaling by
+PID. Without `/proc`, cleanup can only target the command itself.
 
 If Yosys aborts model preparation on the RTLIL `memory_strings.count`
 assertion for `MEMID`, the runner logs the error and retries once in a
