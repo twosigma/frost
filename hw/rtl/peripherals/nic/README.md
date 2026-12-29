@@ -146,7 +146,9 @@ reset other than the PCS reset, restarts the count. A synchronized lock
 sample on the deadline cancels even the tenth retry. On a full restart
 the supervisor waits for TX done low, TX recovery and a subsequent RX
 done low. RUN requires synchronized PLL lock and both done levels. PHY
-reset or collateral loss preempts RX or PCS completion. A healthy
+reset or collateral loss preempts RX or PCS completion, even if sampled
+only during the drain, loopback settle or reset pulse. A pulse already on
+the pins finishes before the new full drain begins. A healthy
 completion wins on the last timeout sample. RX signal permission follows
 the decision through its own synchronizer.
 

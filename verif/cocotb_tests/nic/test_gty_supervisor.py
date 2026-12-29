@@ -129,6 +129,34 @@ async def retry_boundary(dut: Any, attempt: int, offset: int) -> None:
 
 
 @cocotb.test()
+@cocotb.parametrize(offset=(0, 6, 8))
+async def pll_before_wait(dut: Any, offset: int) -> None:
+    """Lose lock for one decision during drain, loopback settle or RX reset."""
+    d = dut
+    await boot(d)
+    d.i_pma_loopback.value = 1
+    await until(d, d.sig_permit_q, 0)
+    await tick(d, offset)
+    d.i_pll_lock.value = 0
+    await tick(d)
+    d.i_pll_lock.value = 1
+    await tick(d)
+    assert d.unexpected.value
+    assert bool(d.o_reset_rx_datapath.value) == (offset == 8)
+    # A two-edge pulse already on the pins must finish. Allow a further
+    # decision and eight full drain edges, well before the 32-edge timeout.
+    for n in range(11):
+        await tick(d)
+        assert not d.sig_permit_q.value
+        assert bool(d.o_reset_rx_datapath.value) == (offset == 8 and n == 0)
+        if d.o_reset_all.value:
+            assert n == (10 if offset == 8 else 8)
+            assert not d.o_tx_clk_ok.value and not d.o_rx_clk_ok.value
+            return
+    raise AssertionError("transient PLL loss failed to restart both directions")
+
+
+@cocotb.test()
 @cocotb.parametrize(pcs=(True, False), persistent=(True, False))
 async def pll_collision(dut: Any, pcs: bool, persistent: bool) -> None:
     """Loss on an otherwise successful RX-only completion wins immediately."""

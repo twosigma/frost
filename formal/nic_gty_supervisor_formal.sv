@@ -106,6 +106,14 @@ module nic_gty_supervisor_formal (
   wire acknowledged = s.pll && done_levels;
   wire collateral_loss = outstanding != Full && (!s.pll || !s.tx || (outstanding == Pcs && !s.rx));
 
+  // Remember a full reset request sampled while a narrower reset is
+  // already on the pins. Its last sample must still count in WAIT.
+  logic pulse_loss = 0;
+  always_ff @(posedge clk) begin
+    pulse_loss <= width_left != 0 && outstanding != Full &&
+        (pulse_loss || s.reset || collateral_loss);
+  end
+
   // A new command reserves four drain edges. Only a datapath command
   // reserves two more for the PMA mode to settle. A pulse already on the
   // pins finishes before another command can start.
@@ -116,10 +124,10 @@ module nic_gty_supervisor_formal (
       else if (change || (retry_due && !s.locked && pcs_attempts == 2)) request = Datapath;
       else if (retry_due && !s.locked) request = Pcs;
     end else if (lead != 0 && outstanding != Full) begin
-      if (s.reset) request = Full;
+      if (s.reset || collateral_loss) request = Full;
       else if (outstanding == Pcs && change) request = Datapath;
     end else if (waiting) begin
-      if (s.reset || collateral_loss || (!acknowledged && age == 8)) request = Full;
+      if (s.reset || collateral_loss || pulse_loss || (!acknowledged && age == 8)) request = Full;
       else if (acknowledged && change) request = Datapath;
     end
   end
