@@ -164,6 +164,8 @@ files, benchmark inputs and any separate copies in `profiles/`. Only
 `--pgo 1` creates that directory. Artifact hashes in `result.json` describe
 the saved copies. An edit restored between source checks can go undetected,
 so the archive cannot establish which bytes a concurrent compiler read.
+Set `--output` to an unused path outside the checkout. The sweep puts the
+resolved Docker image ID in `manifest.json` and uses that ID for every run.
 
 The native simulator and demo require the UART log to open with the port's
 blank line and a single startup banner. The banner must agree with the
