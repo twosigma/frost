@@ -55,7 +55,8 @@ controls and the limits of the two-copy completion and handshake properties.
 The [scheduling checks](../tests/test_operand_scheduling.py) trace drivers
 through dispatch, scalar register files, rename, stations, bypasses, FP
 slide result arbitration, CDB, ROB, commit buses, connections to vector
-issue and vector arbitration under equal peer controls. The
+issue and vector arbitration under equal peer controls. At equal byte
+enables they also check the vector register file's banks and selectors. The
 `cpu_top_operand_timing` cocotb program runs a finite VLEN 256 simulation
 comparing all five issue ports, grants, active vector register
 addresses and bus traces.
