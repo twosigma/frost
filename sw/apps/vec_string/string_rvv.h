@@ -17,6 +17,7 @@
 #ifndef STRING_RVV_H
 #define STRING_RVV_H
 
+#include <riscv_vector.h>
 #include <stddef.h>
 
 void *memmove_rvv(void *dst, const void *src, size_t n);
@@ -29,7 +30,28 @@ char *strchr_rvv_bulk(const char *s, int c);
 char *strcpy_rvv_bulk(char *dst, const char *src);
 
 void *memcpy_rvv(void *dst, const void *src, size_t n);
+void *memcpy_m8_rvv(void *dst, const void *src, size_t n);
 void *memset_rvv(void *dst, int c, size_t n);
+
+/* Like memcpy, with 256 bytes and two eight-byte-aligned pointers.
+ * Sixteen doublewords fit in one m8 group even at VLEN 128. The caller
+ * can start the load without a length or alignment test. */
+static inline __attribute__((always_inline)) void *memcpy_m8_aligned_256_rvv(void *dst,
+                                                                             const void *src)
+{
+    vuint64m8_t block = __riscv_vle64_v_u64m8(src, 16);
+    __riscv_vse64_v_u64m8(dst, block, 16);
+    __asm__ volatile(".irp off,128,144,160,176,192,208,224,240\n\t"
+                     "ld a4, \\off(%0)\n\t"
+                     "ld a5, (\\off+8)(%0)\n\t"
+                     "sd a4, \\off(%1)\n\t"
+                     "sd a5, (\\off+8)(%1)\n\t"
+                     ".endr"
+                     :
+                     : "r"(src), "r"(dst)
+                     : "a4", "a5", "memory");
+    return dst;
+}
 
 static inline __attribute__((always_inline)) int memcmp_rvv(const void *a, const void *b, size_t n)
 {

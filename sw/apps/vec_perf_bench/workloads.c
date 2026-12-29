@@ -529,7 +529,7 @@ static NOINLINE void copy_word_s(void)
     for (size_t i = 0; i < B / 8; i++)
         output.u64[i] = src[i];
 }
-/* LMUL-8 byte-vector prefix and an aligned 64-bit scalar tail. */
+/* Retain the variable-length m8 caller in its original slot. */
 static __attribute__((noinline, section(".vstr_early.mem"))) void copy_m8_v(void)
 {
     memcpy_m8_rvv(output.bytes, text, B);
@@ -632,8 +632,13 @@ static const char short_names[3][8][16] __attribute__((section(".vstr_early.name
      "strchr_first_64"},
 };
 
-static __attribute__((noinline, section(".vstr_early.workloads"))) unsigned
-bench_short_workloads(void)
+#ifndef VPERF_STABLE_LAYOUT
+/* The low-BRAM image writer needs word-aligned sections. The DDR linker
+ * script already aligns this section and the constant table that follows. */
+__attribute__((aligned(4)))
+#endif
+static
+    __attribute__((noinline, section(".vstr_early.workloads"))) unsigned bench_short_workloads(void)
 {
     length = 16;
     memset(text, 'a', sizeof text);
@@ -989,10 +994,12 @@ __asm__(".weak sum_v, max_v, set_v, stride_v, mac_i16_v\n"
         ".set set_v_layout, set_v\n"
         ".set stride_v_layout, stride_v\n"
         ".set mac_i16_v_layout, mac_i16_v\n");
-__asm__(".weak daxpy_v, layernorm_v, copy_m1_v, popcount_v\n"
-        ".globl daxpy_v_layout, layernorm_v_layout, copy_m1_v_layout, popcount_v_layout\n"
+__asm__(".weak daxpy_v, layernorm_v, copy_m1_v, copy_m8_v, popcount_v\n"
+        ".globl daxpy_v_layout, layernorm_v_layout, copy_m1_v_layout\n"
+        ".globl copy_m8_v_layout, popcount_v_layout\n"
         ".set daxpy_v_layout, daxpy_v\n"
         ".set layernorm_v_layout, layernorm_v\n"
         ".set copy_m1_v_layout, copy_m1_v\n"
+        ".set copy_m8_v_layout, copy_m8_v\n"
         ".set popcount_v_layout, popcount_v\n");
 #endif
