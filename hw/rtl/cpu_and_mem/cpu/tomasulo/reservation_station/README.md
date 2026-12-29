@@ -278,11 +278,12 @@ Port 1 feeds ALU2.
   takes port 0). With `B2B_PORT1=1`, both port 0 and port 1 wake from both
   back-to-back ALU lanes and capture forwarded operands through a post-select
   bypass mux and shift-amount override.
-- Without `AGE_BRANCH_SCHED` (legacy lowest-index mode), port 1 issues the
-  lowest-index ready entry below `ISSUE2_WINDOW` (eight entries by default)
-  that is not a branch and is not port 0's pick; with `B2B_PORT1=0`, port 1
-  excludes back-to-back-only entries while still excluding port 0's
-  lane-inclusive pick (`LOWER_READY`).
+- With `AGE_BRANCH_SCHED=0` (legacy lowest-index mode), port 1 selects the
+  lowest-index ready non-branch other than port 0's pick. `ISSUE2_WINDOW`
+  limits the search to entries below that index. The default `0` and values
+  at least `DEPTH` search the whole station. With `B2B_PORT1=0`, port 1
+  excludes back-to-back-only entries and port 0's lane-inclusive pick
+  (`LOWER_READY`).
 - Conditional branches and JALR issue only on port 0, which has the only path
   into branch resolution and the ROB's branch update.
 - Both modes exclude port 0's pick from port 1 even when port 0 is stalled, so
