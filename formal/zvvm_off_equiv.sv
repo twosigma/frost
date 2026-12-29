@@ -761,8 +761,9 @@ bind ordinary_vec_head_mmu zvvm_vhead_probe u_vhead_probe (
     .stride_span_val(stride_span)
 );
 
-// Compare against ordinary_vec_head_mmu for all inputs with tiles disabled,
-// or for ordinary instructions with tiles enabled at VLEN 128 and 256.
+// Compare against ordinary_vec_head_mmu for all inputs with tiles disabled at
+// VLEN 128, 256, and 512, or for ordinary instructions with tiles enabled at
+// VLEN 128 and 256.
 module zvvm_vhead_off_equiv #(
     parameter  int unsigned VLEN        = 256,
     parameter  bit          STRIDE_SPAN = 1'b0,
