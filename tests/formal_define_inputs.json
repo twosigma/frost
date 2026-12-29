@@ -1326,6 +1326,8 @@
   "csr_sscofpmf:prove_perf_off": ["design 0 read 2: read_verilog -formal -DSYNTHESIS -DCSR_SSCOFPMF_PROOF -sv csr_file.sv"],
   "csr_sscofpmf:prove_vector": ["design 0 read 2: read_verilog -formal -DSYNTHESIS -DCSR_SSCOFPMF_PROOF -sv csr_file.sv"],
   "csr_sscofpmf:prove_vector_perf_off": ["design 0 read 2: read_verilog -formal -DSYNTHESIS -DCSR_SSCOFPMF_PROOF -sv csr_file.sv"],
+  "csr_vector_updates:cover": ["design 0 read 1: read_slang -DSYNTHESIS riscv_pkg.sv csr_file.sv csr_vector_updates_formal.sv"],
+  "csr_vector_updates:prove": ["design 0 read 1: read_slang -DSYNTHESIS riscv_pkg.sv csr_file.sv csr_vector_updates_formal.sv"],
   "data_mem_request_router:bmc": [],
   "data_mem_request_router:bmc_var_uncached": [],
   "data_mem_request_router:cover": [],

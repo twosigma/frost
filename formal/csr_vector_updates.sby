@@ -1,0 +1,30 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 4
+cover: mode cover
+cover: depth 8
+
+[engines]
+smtbmc boolector
+
+[script]
+read_slang --top csr_file --single-unit -DSYNTHESIS -GPERF_COUNTERS=0 -GVECTOR=1 -GVLEN=256 riscv_pkg.sv csr_file.sv csr_vector_updates_formal.sv
+hierarchy -top csr_file
+script free_undefined.ys
+delete -output w:*
+setattr -unset keep
+opt_clean -purge
+prep -top csr_file -flatten
+select -assert-count 4 t:$check r:FLAVOR=assert %i
+select -assert-count 0 t:$check r:FLAVOR=assume %i
+select -assert-count 3 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv
+csr_vector_updates_formal.sv
+free_undefined.ys
