@@ -147,7 +147,10 @@ one JSON object on each line:
 
 It exits with 0 for an allowed execution, 1 for a forbidden one and 2 for a
 trace that it cannot use, for example because the stream of a hart is missing
-or a file is not UTF-8 text. It also exits with 2 if it cannot decide, because
+or a file is not UTF-8 text. By default the command expects one flush per cached
+home line for `cbo.inval`. With `--incomplete`, missing invalidates still count
+as flushes. Only `--raw-inval` permits the older values described below. Python
+callers checking CPU traces should use `Options(inval_as_flush=True)`. It also exits with 2 if it cannot decide, because
 one of the searches described below ends without an answer. `EVENT_FIELDS` in
 `order_check.py` lists the events and their fields. An RVFI record needs
 `order`, `insn`, `pc_rdata`, `rd_addr`, `rd_wdata`, `mem_addr`, `mem_wmask` and

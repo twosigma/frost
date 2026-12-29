@@ -29,9 +29,9 @@
   PMM selects U-mode pointer masking, WARL {00, 10, 11} (o_mmu_pm_mode).
   FIOM is stored only (see riscv_pkg::EnvcfgFiomBit); CBZE gates cbo.zero
   below M, and CBCFE and CBIE gate cbo.clean/cbo.flush and cbo.inval. CBIE is
-  WARL {00, 01, 11}: a write of the reserved 10 stores 00. With
-  CBO_INVAL_AS_FLUSH, 11 also stores 01 and cbo.inval executes as cbo.flush at
-  every privilege. PBMTE goes to the page-table walker (o_menvcfg_pbmte),
+  WARL {00, 01, 11}: a write of the reserved 10 stores 00, and 01 and 11 read
+  back as written. Every permitted cbo.inval executes as cbo.flush at every
+  privilege. PBMTE goes to the page-table walker (o_menvcfg_pbmte),
   which accepts Svpbmt PTE encodings only while it is set.
 
   mstateen0 implements SE0 (63), ENVCFG (62), CSRIND (60), AIA (59) and
@@ -145,10 +145,6 @@ module csr_file #(
     // This removes redundant trap priority from write paths. The default
     // retains trap-over-write priority.
     parameter bit COMMIT_EXCLUDES_CONTROL_TAKE = 1'b0,
-    // Zicbom: execute cbo.inval as cbo.flush at every privilege, so it never
-    // discards dirty data (the CHERI recommendation). CBIE then stores 01
-    // for a write of 11.
-    parameter bit CBO_INVAL_AS_FLUSH = 1'b0,
     // 1: i_perf_counter_csr_half already holds the counter half that the
     // current i_csr_address reads (cpu_ooo's aggregator selects it on the
     // edge that registers the address), and mperfdata/mperfdatah return it.
@@ -427,8 +423,8 @@ module csr_file #(
     // Zicbom, with the same change rule: cbo.clean and cbo.flush are illegal
     // in S without menvcfg.CBCFE and in U without both CBCFE bits; cbo.inval
     // is illegal in S with menvcfg.CBIE = 00 and in U with either CBIE = 00;
-    // o_cbo_inval_flush selects a flush for cbo.inval below M when a CBIE
-    // that applies is 01 (always, with CBO_INVAL_AS_FLUSH).
+    // CBIE=01 requires a flush. CBIE=11 permits an invalidate or a flush.
+    // This CPU flushes in both cases and suppresses issue on a trap.
     output logic o_cbo_cf_illegal,
     output logic o_cbo_inval_illegal,
     output logic o_cbo_inval_flush,
@@ -782,13 +778,9 @@ module csr_file #(
       (XLEN'(senvcfg_cbcfe) << riscv_pkg::EnvcfgCbcfeBit) |
       (XLEN'(senvcfg_cbie) << riscv_pkg::EnvcfgCbieLsb) |
       (XLEN'(senvcfg_fiom) << riscv_pkg::EnvcfgFiomBit);
-  // CBIE WARL: the reserved 10 stores 00; with CBO_INVAL_AS_FLUSH, 11 stores
-  // 01, so the field never selects an invalidate.
+  // CBIE WARL: the reserved 10 stores 00; 01 and 11 read back as written.
   function automatic logic [1:0] cbie_warl(input logic [1:0] written);
-    if (written == 2'b10) cbie_warl = riscv_pkg::EnvcfgCbieIllegal;
-    else if (CBO_INVAL_AS_FLUSH && written == riscv_pkg::EnvcfgCbieInval)
-      cbie_warl = riscv_pkg::EnvcfgCbieFlush;
-    else cbie_warl = written;
+    cbie_warl = (written == 2'b10) ? riscv_pkg::EnvcfgCbieIllegal : written;
   endfunction
 
   // Supervisor trap CSRs.
@@ -806,13 +798,9 @@ module csr_file #(
       (gate_priv_is_s && (menvcfg_cbie == riscv_pkg::EnvcfgCbieIllegal)) ||
       (gate_priv_is_u && ((menvcfg_cbie == riscv_pkg::EnvcfgCbieIllegal) ||
                           (senvcfg_cbie == riscv_pkg::EnvcfgCbieIllegal)));
-  // An illegal cbo.inval never reaches the decode that reads this, so 00 and
-  // 01 need not be told apart: below M, an inval executes as a flush unless
-  // every CBIE that applies is 11.
-  assign o_cbo_inval_flush = CBO_INVAL_AS_FLUSH ||
-      (gate_priv_is_s && (menvcfg_cbie != riscv_pkg::EnvcfgCbieInval)) ||
-      (gate_priv_is_u && ((menvcfg_cbie != riscv_pkg::EnvcfgCbieInval) ||
-                          (senvcfg_cbie != riscv_pkg::EnvcfgCbieInval)));
+  // CBIE=01 requires a flush. CBIE=11 permits an invalidate or a flush.
+  // This CPU flushes in both cases and suppresses issue on a trap.
+  assign o_cbo_inval_flush = 1'b1;
   assign o_wrs_nto_illegal = (gate_priv_is_s || gate_priv_is_u) && mstatus_tw;
   logic [XLEN-1:0] sscratch;
   logic [XLEN-1:0] sepc;  // bit 0 forced 0, like mepc
@@ -3490,17 +3478,10 @@ module csr_file #(
                (priv_q == riscv_pkg::PrivU) ? (menvcfg[5:4] == 2'b00 || senvcfg[5:4] == 2'b00) :
                1'b0));
       if (!o_cbo_inval_illegal) begin
-        p_cbo_inval_flush_export :
-        assert (o_cbo_inval_flush ==
-                (CBO_INVAL_AS_FLUSH ||
-                 ((priv_q == riscv_pkg::PrivS) ? (menvcfg[5:4] == 2'b01) :
-                  (priv_q == riscv_pkg::PrivU) ? (menvcfg[5:4] == 2'b01 || senvcfg[5:4] == 2'b01) :
-                  1'b0)));
+        p_cbo_inval_flush_export : assert (o_cbo_inval_flush == 1'b1);
       end
-      // CBIE never holds the reserved 10, nor 11 when inval executes as flush.
-      p_cbie_warl :
-      assert (menvcfg[5:4] != 2'b10 && senvcfg[5:4] != 2'b10 &&
-              !(CBO_INVAL_AS_FLUSH && (menvcfg[5:4] == 2'b11 || senvcfg[5:4] == 2'b11)));
+      // CBIE never holds the reserved 10.
+      p_cbie_warl : assert (menvcfg[5:4] != 2'b10 && senvcfg[5:4] != 2'b10);
       // wrs.nto legality: M always; S and U only with mstatus.TW clear.
       p_wrs_nto_gate_export :
       assert (o_wrs_nto_illegal == ((priv_q != riscv_pkg::PrivM) &&
@@ -3993,11 +3974,9 @@ module csr_file #(
       f_old_pm_enable <= !mstatus_mxr &&
         (mstatus_mprv ? (mstatus_mpp == 2'b00) : (priv_q == 2'b00));
   end
-  // Reference CBIE WARL: reserved 10 stores 00; 11 stores 01 when inval
-  // always executes as flush.
+  // Reference CBIE WARL: reserved 10 stores 00; 01 and 11 read back as written.
   function automatic logic [1:0] f_cbie_ref(input logic [1:0] written);
-    f_cbie_ref = (written == 2'b10) ? 2'b00 :
-        (CBO_INVAL_AS_FLUSH && written == 2'b11) ? 2'b01 : written;
+    f_cbie_ref = (written == 2'b10) ? 2'b00 : written;
   endfunction
   logic [$bits(sepc)-1:0] f_old_sepc;
   logic [$bits(sscratch)-1:0] f_old_sscratch;

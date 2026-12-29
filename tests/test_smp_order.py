@@ -3766,6 +3766,95 @@ def test_operation_reaches_all_of_the_block_that_an_event_gives(
             assert rules == ([f"lost {what}"] if options.complete else [])
 
 
+@pytest.mark.parametrize(
+    "options",
+    [Options(inval_as_flush=True), Options(complete=False, inval_as_flush=True)],
+    ids=["all", "incomplete"],
+)
+@pytest.mark.parametrize("known", [True, False], ids=["known", "unknown"])
+@pytest.mark.parametrize("ordered", [True, False], ids=["ordered", "unordered"])
+@pytest.mark.parametrize("line_bytes", [32, 64])
+def test_cbo_inval_accepts_flush_events(
+    line_bytes: int, ordered: bool, known: bool, options: Options
+) -> None:
+    """With inval_as_flush, cbo.inval expects flush events and rejects raw inval."""
+    program = stream(0, f"li x6,0 = {X + 40:#x}" if known else NOP, "cbo.inval (x6)")
+    fields = {"order": 1} if ordered else {}
+    events = reached("flush", X, line_bytes, **fields)
+    assert rules_of([program], [home(line_bytes), *events], options) == []
+    raw_inval = reached("inval", X, line_bytes, **fields)
+    assert "phantom store" in rules_of(
+        [program], [home(line_bytes), *raw_inval], options
+    )
+    if line_bytes == 32:
+        for half in events:
+            rules = rules_of([program], [home(line_bytes), half], options)
+            assert rules == (["lost cache-block operation"] if options.complete else [])
+
+
+@pytest.mark.parametrize(
+    "options",
+    [Options(inval_as_flush=True), Options(complete=False, inval_as_flush=True)],
+    ids=["all", "incomplete"],
+)
+@pytest.mark.parametrize("known", [True, False], ids=["known", "unknown"])
+@pytest.mark.parametrize("ordered", [True, False], ids=["ordered", "unordered"])
+@pytest.mark.parametrize(
+    "kinds",
+    [("flush", "inval"), ("inval", "flush")],
+    ids=["flush-inval", "inval-flush"],
+)
+def test_cbo_inval_refuses_mixed_flush_and_inval_split(
+    kinds: tuple[str, str], ordered: bool, known: bool, options: Options
+) -> None:
+    """One cbo.inval cannot claim one 32-byte line as flush and the other as inval."""
+    program = stream(0, f"li x6,0 = {X + 40:#x}" if known else NOP, "cbo.inval (x6)")
+    fields = {"order": 1} if ordered else {}
+    mixed = [
+        reached(kinds[0], X, 32, **fields)[0],
+        reached(kinds[1], X, 32, **fields)[1],
+    ]
+    rules = rules_of([program], [home(32), *mixed], options)
+    assert "phantom store" in rules
+
+
+@pytest.mark.parametrize(
+    "options",
+    [Options(inval_as_flush=True), Options(complete=False, inval_as_flush=True)],
+    ids=["all", "incomplete"],
+)
+@pytest.mark.parametrize("line_bytes", [32, 64])
+def test_cbo_inval_flush_events_enforce_flush_semantics_and_base_sharing(
+    line_bytes: int, options: Options
+) -> None:
+    """With inval_as_flush, cbo.inval preserves dirty stores and shares unknown bases."""
+    rows = [f"li x6,0 = {X:#x}", "li x7,1 = 1", "sw x7,0(x6)", "cbo.inval (x6)"]
+    log = [
+        home(line_bytes),
+        word(X, 0, ev="init"),
+        stored(X, 1),
+        *reached("flush", X, line_bytes),
+    ]
+    assert rules_of([stream(0, *rows, "lw x5,0(x6) = 1")], log, options) == []
+    assert rules_of([stream(0, *rows, "lw x5,0(x6) = 0")], log, options) == ["CoWR"]
+
+    # Deferred cbo.inval under incomplete log also preserves the dirty store.
+    if not options.complete:
+        deferred_log = [home(line_bytes), word(X, 0, ev="init"), stored(X, 1)]
+        assert (
+            rules_of([stream(0, *rows, "lw x5,0(x6) = 1")], deferred_log, options) == []
+        )
+        assert rules_of(
+            [stream(0, *rows, "lw x5,0(x6) = 0")], deferred_log, options
+        ) == ["CoWR"]
+
+    # An unknown base register shared with a store pins both to the same block.
+    shared = blank(stream(0, "cbo.inval (x6)", "sw x0,0(x6)"), 1)
+    for place, accepted in ((X, True), (X + 0x18, True), (Y + 0x18, False)):
+        events = [home(line_bytes), *reached("flush", X, line_bytes), stored(place)]
+        assert (not rules_of([shared], events, options)) == accepted, hex(place)
+
+
 @pytest.mark.parametrize("bases", [("x6", "x8"), ("x8", "x6")])
 @pytest.mark.parametrize("name", ["zero", "clean", "flush", "inval"])
 def test_block_of_an_operation_does_not_give_the_place_in_it(
@@ -6824,6 +6913,21 @@ def test_command_line(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> Non
     del lost.log[2]
     assert run(lost) == 2
     assert "unreadable trace: event log: event 2 is" in capsys.readouterr().err
+
+    # Command line expects flush events for cbo.inval unless --raw-inval is passed.
+    rvfi = tmp_path / "cbo_hart0.jsonl"
+    rvfi.write_text("\n".join(trace_writer.lines(stream(0, "cbo.inval (x6)"))))
+    for op, default_rc, raw_rc in (("flush", 0, 1), ("inval", 1, 0)):
+        ev_file = tmp_path / f"cbo_{op}.jsonl"
+        events = [
+            {"n": 0, "t": 0, **home()},
+            {"n": 1, "t": 10, "t0": 5, **reached(op, X)[0]},
+        ]
+        ev_file.write_text("\n".join(trace_writer.lines(events)))
+        args = ["--rvfi", str(rvfi), "--events", str(ev_file)]
+        assert order_check.main(args) == default_rc
+        assert order_check.main(["--raw-inval", *args]) == raw_rc
+        capsys.readouterr()
 
 
 @pytest.mark.parametrize("name", ["hart0", "hart1", "events"])

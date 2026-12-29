@@ -189,9 +189,8 @@ def memory(group: int, p: int) -> tuple[list[int], bytes]:
         if p < 4:
             b[64:128] = bytes(64)
         if 4 <= p <= 7:
-            if p != 6:
-                b[64:72] = pack(51)
-                b[96:104] = pack(52)
+            b[64:72] = pack(51)
+            b[96:104] = pack(52)
             q[3:5] = [int.from_bytes(b[x : x + 8], "little") for x in (64, 96)]
     elif p == 0:
         q[:4] = [B, B + 64, 64, 1]

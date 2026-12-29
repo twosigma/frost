@@ -798,8 +798,7 @@ module h2_dispatch #(
       .CACHED_BASE(riscv_pkg::DdrBase),
       .CACHED_SIZE_BYTES(riscv_pkg::DdrCapacityBytes),
       .CACHED_TIER_EN(1'b1),
-      .L2TLB_SETS(512),
-      .CBO_INVAL_AS_FLUSH(1'b0)
+      .L2TLB_SETS(512)
   ) cpu_inst (
       .i_coherent_store_pending(i_coherent_store_pending_q),
       .i_coherent_store_ready(i_coherent_store_ready_q),

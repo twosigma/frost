@@ -308,7 +308,7 @@ async def combo_prefetch_dma_l0store_write_overlap_race(dut: Any) -> None:
     targets = set(range(dma_base, DATA + len(original), LINE))
     assert targets <= prefetched, [hex(addr) for addr in targets - prefetched]
     assert hits["train_vector"] >= 8 and hits["pf_req_fired"] >= 4
-    assert maintenance == [(13, inval), (12, flush)]  # InvalBlock, FlushBlock
+    assert maintenance == [(12, inval), (12, flush)]  # cbo.inval executes as FlushBlock
     dma_active = True
     # Rewrite the destinations until the program reaches its flag poll, so the
     # stores and loads above run against DMA traffic whatever the timing.

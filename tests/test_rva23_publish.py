@@ -367,7 +367,7 @@ def test_models() -> None:
             assert diff and all(off <= i < off + width for i in diff)
     for blk in (0, 1):
         views = {op: pub.own_expected(blk, op)[2:10] for op in pub.OPS}
-        assert views["clean"] == views["flush"] != views["inval"] != views["zero"]
+        assert views["clean"] == views["flush"] == views["inval"] != views["zero"]
         assert views["zero"] == [0] * 8
         assert (
             pub.own_expected(blk, "zero")[34:42] != pub.own_expected(blk, "zero")[42:50]

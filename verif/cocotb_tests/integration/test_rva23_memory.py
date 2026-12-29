@@ -157,8 +157,8 @@ async def zic64b(dut: Any) -> None:
         body = literal(4, block) + literal(5, src)
         for i in range(0, 192, 8):
             body += [load(6, 5, i, 3), store(6, 4, i - 64, 3)]
-        # Establish the dirty bytes before INVAL can discard them, even if
-        # an erroneous store path happened to leave the cold image intact.
+        # Read back the dirty bytes before cache management so a missing store
+        # cannot pass unnoticed.
         body.append(FENCE)
         pre = BOOT + 4 * len(body)
         body += [load(8, 4, i, 3) for i in range(0, 64, 8)]
@@ -189,7 +189,7 @@ async def zic64b(dut: Any) -> None:
         s.watch = None
         assert twins == ([block + 32] if kind == "zero" else [])
         assert [pa for _, pa in s.completed_writes] == (
-            [block] if kind in ("clean", "flush") else []
+            [block] if kind in ("clean", "flush", "inval") else []
         )
         assert (
             b"".join(s.result(pre + 4 * i, 8).to_bytes(8, "little") for i in range(8))
@@ -203,8 +203,8 @@ async def zic64b(dut: Any) -> None:
             s.result(first_load + 4 * i, 8).to_bytes(8, "little") for i in range(24)
         )
         ref.check_block(kind, loads, backing)
-        if kind in ("inval", "flush"):
-            ref.challenge_external(17, int(kind == "flush"), bool(s.completed_writes))
+        if kind in ("zero", "inval", "flush"):
+            ref.challenge_external(17, int(kind != "zero"), bool(s.completed_writes))
         assert await s.readback(block - 64, 192) == loads
         dut._log.info("cbo.%s +%d CPU, DMA and AXI guards checked", kind, offset)
 

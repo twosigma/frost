@@ -227,8 +227,13 @@ Physical addresses are 33 bits, and the 2 GiB of DDR has two views:
 
 For an Svpbmt NC or IO page over DDR, the page-table walker returns the alias
 address, with bit 32 set. The SoC sends each access to the alias through the
-coherent DMA port at the DDR address, so both views use the same 31-bit region
-offsets and the DDR interface never sees an alias address. The alias is not in
+coherent DMA port into the coherent home and L2 at the DDR address, so both
+views use the same 31-bit region offsets and the DDR interface never sees an
+alias address. On systems with a coherent DDR cache, CPU and device accesses
+to DDR share L2. Non-cacheable and I/O reads of DDR can still hit there;
+accordingly, every permitted `cbo.inval` executes as `cbo.flush` so
+invalidation never discards an NC/IO store or coherent device write held in
+L2. The alias is not in
 the PMA map. An untranslated access to it raises an access fault, and so does an
 access through a page-table leaf whose own frame is in the alias or in the
 unused range `0x1_0000_0000` to `0x1_7FFF_FFFF`. The VCU118 device trees and
@@ -501,6 +506,8 @@ lists `zicboz` needs a flash DTB that lists it too: `cbo.zero` in supervisor
 mode requires `menvcfg.CBZE`. In the same way, OpenSBI sets `menvcfg.CBCFE`
 and sets `menvcfg.CBIE` to 11 when the flash DTB lists `zicbom`; without them
 `cbo.clean`, `cbo.flush` and `cbo.inval` are illegal in supervisor mode.
+`CBIE` keeps reading back 11, and every permitted `cbo.inval` executes as
+`cbo.flush`.
 
 The Linux build can compose the test initramfs with the driver modules and
 startup scripts for its pinned Debian kernel, then wrap it as `rootfs.uimg`:

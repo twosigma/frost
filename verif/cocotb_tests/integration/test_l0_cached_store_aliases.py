@@ -463,8 +463,7 @@ async def l0_store_vs_svpbmt_nc_io_pa_alias(dut: Any) -> None:
     the same mapping as the store, and reads after a fence, return the newest
     bytes exactly. An unfenced read behind a different mapping may return
     either the old or the new dword, as the ISA does not order them. cbo.inval
-    only follows cbo.clean, which writes the home's dirty data back: inval may
-    discard whatever is still dirty.
+    executes as cbo.flush, so dirty bytes are written back rather than discarded.
     """
     total: Counter[str] = Counter()
 

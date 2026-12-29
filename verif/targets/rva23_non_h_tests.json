@@ -1643,7 +1643,7 @@
             "svpbmt_cmo_test",
             "rva23_cached_memory"
           ],
-          "required": "Both levels of CBCFE/CBIE, forced flush, external writeback vs true discard and both sectors"
+          "required": "Both levels of CBCFE/CBIE, CBIE=11 readback, flush writeback on cbo.inval and both sectors"
         },
         "Zicboz Zic64b": {
           "sites": "16,19,203/0-3,203/8",

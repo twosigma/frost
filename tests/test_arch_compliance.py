@@ -2331,8 +2331,6 @@ def test_cached_block_controls(cached_memory: Any, kind: str) -> None:
     cpu, memory = bytearray(ref.DIRTY), bytearray(ref.COLD)
     if kind == "zero":
         cpu[64:128] = bytes(64)
-    elif kind == "inval":
-        cpu[64:128] = memory[64:128]
     else:
         memory[64:128] = cpu[64:128]
     ref.check_block(kind, cpu, memory)

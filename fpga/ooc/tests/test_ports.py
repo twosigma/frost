@@ -71,7 +71,7 @@ def test_primary_shells(receiver):
         + 3 * int(f.has_uncached_pbmt),
         11,
     )
-    assert overrides == 211 + int(f.has_keys) + 6 * int(f.has_vector)
+    assert overrides == 209 + int(f.has_keys) + 6 * int(f.has_vector)
 
 
 def test_uncached_attribute_ports(receiver):

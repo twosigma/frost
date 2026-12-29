@@ -466,7 +466,7 @@
 .4byte 0x0ff0000f # fence iorw, iorw
 .4byte 0x0704bd03 # ld x26, 112(x9) (readback +48 via NC VA)
 .4byte 0x07053d83 # ld x27, 112(x10) (readback +48 via IO VA)
-# 4c. S-mode menvcfg.CBIE=11 (real invalidate): delayed store A -> cbo.inval -> store B, and clean-backing reload
+# 4c. S-mode menvcfg.CBIE=11 (flush permitted): delayed store A -> cbo.inval -> store B, and clean-backing reload
 .4byte 0x00000073 # ecall
 .4byte 0x34202b73 # csrr x22, mcause
 .4byte 0x400007b7 # lui x15, 0x40000
@@ -694,7 +694,7 @@
 .4byte 0x34202b73 # csrr x22, mcause
 .4byte 0x34302bf3 # csrr x23, mtval
 .4byte 0x0782bc83 # ld x25, 120(x5) (M-mode readback +56: U-mode pending store survived CBZE=0 trap)
-# 5f. U-mode menvcfg.CBIE=11, senvcfg.CBIE=11 (real invalidate): delayed store A -> cbo.inval -> store B, and clean-backing reload
+# 5f. U-mode menvcfg.CBIE=11, senvcfg.CBIE=11 (flush permitted): delayed store A -> cbo.inval -> store B, and clean-backing reload
 .4byte 0x07000793 # addi x15, x0, 112
 .4byte 0x10a79073 # csrw senvcfg, x15
 .4byte 0x3001b073 # csrc mstatus, x3

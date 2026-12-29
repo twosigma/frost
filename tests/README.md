@@ -1355,7 +1355,7 @@ Run the memory-region checks with `./scripts/frost.py cocotb <target>`.
 | `cpu_top_writethrough` | A Svpbmt NC byte load and NC and IO byte stores to write-through BRAM each issue one transfer with the original byte address and size and `AxCACHE=0000`. |
 | `cpu_top_vector_store_routes` | VLE64 and VSE64 that run past `0x40000` load both complete doublewords or update all 16 bytes before element 2 faults with cause 5 or 7, `vstart=2` and `mtval=0x40000`. |
 | `cpu_top_vector_store_routes` | e32 vector loads and stores to Svpbmt NC and IO pages of write-through BRAM issue one four-byte transfer per element, in element order, with `AxCACHE=0000`. The test checks all four returned or written elements. |
-| `ddr_dma_reset` | Two fenced S-mode loads through an Sv39 NC or IO alias must reach the coherent home separately. The first fills a cold line in L2 way 0. The second hits that line without another DDR read. |
+| `ddr_dma_reset` | Two fenced S-mode loads through an Sv39 NC or IO alias must reach the coherent home separately. The first fills a cold line in L2 way 0, and the second hits that line without another DDR read (on systems with a coherent DDR cache, CPU and device accesses to DDR share L2, and non-cacheable and I/O reads of DDR can still hit there). Separate cases verify that an NC store, an IO store (store and reload through the same mapping) and a finished coherent DMA fill each survive `fence`, `cbo.inval`, `fence` and reload while writing back to DDR. |
 | `platform_asic_bram` | With the ASIC SRAM macros and the default platform RAM size, loads at `0x1fff8` and `0x20000` must both return OKAY before the terminating ECALL. |
 | `platform_no_cached_tier` | At `0x80000000`, LD (including after an SD to that address) and LR.W fault locally with cause 5. AMOADD.W faults locally with cause 7. VLE64 faults on DECERR with cause 5. Each trap must report the faulting PC and the DDR address in `mtval`. |
 | `rvfi_no_cached_tier` | The standalone RVFI platform must return the programmed doublewords at `0x20000` and `0x3fff8` with its default RAM size. VLE64 and VSE64 at `0x80000000` must receive DECERR without returning low BRAM data or enabling a BRAM write. Their fault causes are 5 and 7 respectively. |
@@ -1369,14 +1369,18 @@ The hierarchy bench drives dword stores on its probed CPU port.
 
 The Zicbom programs and cluster benches run the following cases.
 
-The programs read back CBIE as 3 in the default build and 1 in the
-flush-only build. The nine hashed-set evictions check the word at offset 16
-and reload the complete line after successful DDR write-back.
+The programs read back `CBIE` as `3` (`11`) and execute every permitted
+`cbo.inval` as `cbo.flush`. On systems with a coherent DDR cache, CPU and
+device accesses to DDR share L2. Non-cacheable and I/O reads of DDR can still
+hit there, so writing dirty data back on `cbo.inval` prevents discarding
+NC/IO stores and coherent device writes. The nine hashed-set evictions check
+the word at offset 16 and reload the complete line after successful DDR
+write-back.
 
 | Registry entry | Checks |
 | --- | --- |
-| `cbo_mgmt_test`, `cbo_mgmt_test_assert` | Cacheable DDR, low BRAM and device accesses, S/U privilege gates, dirty-line policy, translation faults, ordering with stores, atomics, DMA and timer interrupts. |
-| `svpbmt_cmo_test`, `svpbmt_cmo_test_inval_flush` | Cacheable, NC and IO mappings of the same physical block, with per-operation DDR write checks in the default and flush-only configurations. Adjacent CMO/load pairs exercise every combination of the two mappings with a dirty cached line. Nine hashed-set eviction windows must each write the marked line back to DDR. The watch checks all dirty bytes and requires a successful B before GrantAck and window close. The page-clearing variants also check the freelist pointers and zeros in the evicted line. |
+| `cbo_mgmt_test`, `cbo_mgmt_test_assert` | Cacheable DDR, low BRAM and device accesses, S/U privilege gates, `CBIE=11` readback with flush-on-inval dirty-line write-back, finished coherent DMA write surviving `cbo.inval`, translation faults, and ordering with stores, atomics, DMA and timer interrupts. |
+| `svpbmt_cmo_test` | Cacheable, NC and IO mappings of the same physical block, with per-operation DDR write checks confirming that `cbo.clean`, `cbo.flush` and `cbo.inval` all write dirty data back to DDR, plus NC/IO stores (store and reload through the same mapping) and a finished coherent DMA write surviving `fence`, `cbo.inval`, `fence` and reload. Each opcode runs immediately before a load for all nine pairs of cacheable, NC and IO mappings. The monitor checks dirty bytes and requires a successful DDR response before the home offers the grant. Nine eviction windows check writeback and reload. |
 | `nic_cmo_loopback` | Eight transmitted payloads and descriptor completions while the CPU cleans packet blocks that DMA is reading, in both memory tiers. |
 | `coherence_home`, `coherence_home_equal` | An older DMA fill, a management request and a younger DMA read complete in order with 64-byte and 32-byte home lines. |
 | `coherence_cbo_mgmt`, `coherence_cbo_mgmt_fast_tag` | Dirty private and home copies, either dirty sector, absent or clean lines, DMA and write-backs in flight, with default and direct tag launch in the home. |
@@ -1601,9 +1605,10 @@ configuration also checks all four copies for the hit port.
 It checks the change from two packed banks to four when the tag entry
 grows from 36 to 37 bits.
 
-`coherence_home_progress`, `coherence_home_progress_full` and the three
-stale-line reuse cases run in Unit Tests C. The cluster stress and
-fill cycle cases and the three `ddr_dma_reset*` benches run in B.
+Unit Tests G runs the home progress tests. The stale-line, cluster
+stress and fill-cycle tests span several jobs. Unit Tests A, D and E run
+`ddr_dma_reset`, `ddr_dma_reset_link` and `ddr_dma_reset_stopped`,
+respectively.
 See the [unit-bench shard budgets](#unit-bench-shard-budgets).
 The stress cases vary memory response order and delay, grant and release
 backpressure, and masked CPU and DMA writes. They check that every DMA read

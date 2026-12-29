@@ -54,11 +54,16 @@ the programmed data. The platform enables `NORMAL_MEMORY_WRITER` with
 this controller. The fence holds younger loads and clears L0.
 
 The DMA test engine, both NICs, optional external DMA ports and the CPU's
-Svpbmt DDR alias share the bridge to cached DDR. None has a route to
-either BRAM port. The `soc_ext_plugins` test writes a DDR line through
-external DMA, then checks that the engine reports an error for a low RAM
-destination, external DMA reads and writes return DECERR, and CPU reads
-still see the original words.
+Svpbmt DDR alias share the bridge to cached DDR through the coherent home and
+L2. On systems with a coherent DDR cache, CPU and device accesses to DDR share
+L2. Non-cacheable and I/O reads of DDR can still hit there, and NC/IO stores
+or finished coherent device writes can sit dirty in L2 until written back,
+which is why every permitted `cbo.inval` executes as `cbo.flush` at every
+privilege. The DMA engine, NICs, external DMA ports and the Svpbmt DDR alias
+cannot access either BRAM port. The `soc_ext_plugins` test
+writes a DDR line through external DMA, then checks that the engine reports an
+error for a low RAM destination, external DMA reads and writes return DECERR,
+and CPU reads still see the original words.
 
 The CPU drives AWUSER to zero. On the first cycle of AWVALID, `soc_top`
 tags the address with `i_debug_mode` in AWUSER bit 0 before the optional
