@@ -151,7 +151,8 @@ def declarations(path: Path) -> dict[str, str]:
     """Collect scalar defaults used in the named parameter bindings."""
     return dict(
         re.findall(
-            r"\b(?:local)?param(?:eter)?\s+(?:int(?: unsigned)?|bit)\s+(\w+)\s*=\s*([^,;\n)]+)",
+            r"\b(?:local)?param(?:eter)?\s+(?:int(?: unsigned)?|bit)\s+(\w+)\s*=\s*"
+            r"((?:\([^()\n]*\)|[^,;()\n])+)",
             source(path),
         )
     )
@@ -189,6 +190,10 @@ def bindings(
     if "riscv_pkg::Bf16Mac" in source(path):
         for key in ("Zfbfmin", "VectorZvfbfmin", "VectorZvfbfwma"):
             result[key] = values[key]
+    width = params.get("VLEN", declared.get("VLEN", ""))
+    if width.isdigit():
+        result["VLEN"] = int(width)
+    wide = result.get("VLEN", 0) >= 256
     for parameter, key in PARAMETERS.items():
         if parameter not in declared:
             continue
@@ -197,11 +202,12 @@ def bindings(
             result[key] = values[key]
         elif value in {"0", "1", "1'b0", "1'b1"}:
             result[key] = int(value[-1])
+        elif value == "VLEN >= 256":
+            result[key] = int(wide)
+        elif value == f"VLEN >= 256 && vec_pkg::{key}":
+            result[key] = int(wide and bool(values[key]))
         else:
             raise ValueError(f"unknown {module}.{parameter} = {value}")
-    width = params.get("VLEN", declared.get("VLEN", ""))
-    if width.isdigit():
-        result["VLEN"] = int(width)
     return result
 
 
@@ -214,7 +220,7 @@ def gated_options(
     def on(*keys: str) -> bool:
         return all(settings[key] in {"1", "1'b1"} for key in keys)
 
-    full = bound.get("VLEN") == 256
+    full = bound.get("VLEN") in (256, 512)
     gates: dict[str, bool] = {}
     if module in {"cpu_ooo", "vec_unit", "vec_engine"}:
         if module == "cpu_ooo":
@@ -224,12 +230,18 @@ def gated_options(
         gates["FpRolling"] = full
         gates["DotFpPair"] = full and bool(bound["VectorDot4"])
     if module == "vec_fp_exec":
-        two = settings["LANES"] == "2"
-        registered = full and two and on("VRF_REG_DATA")
+        # The default lane count depends on the elaborated width.
+        lanes = settings["LANES"]
+        if lanes == "(VLEN >= 256) ? 4 : 2":
+            lanes = "4" if full else "2"
+        parallel = lanes in {"2", "4"}
+        registered = full and parallel and on("VRF_REG_DATA")
         gates["FpRolling"] = registered
         gates["DotFpPair"] = registered and on("EXTERNAL_READ_MUX", "REGISTERED_HAZARD")
-        gates["FpSumUnit"] = two
-        gates["VectorBf16Rolling"] = registered and bool(bound["VectorZvfbfmin"])
+        gates["FpSumUnit"] = parallel
+        gates["VectorBf16Rolling"] = (
+            registered and lanes == "2" and bool(bound["VectorZvfbfmin"])
+        )
     return [key for key, active in gates.items() if bound[key] and not active]
 
 
@@ -291,30 +303,18 @@ def design(
                 if env["KIND"] not in kinds[name]:
                     continue
             resolved = {k: env.get(v, v) for k, v in args.items()}
-            if top == "cpu_ooo" and name == "vec_unit":
-                for k in ("FP_ROLLING", "DOT_FP_PAIR"):
-                    resolved[k] = env["VEC_" + k] if env["VLEN"] == "256" else "0"
-            if top == "vec_unit" and name == "vec_engine":
-                # Both signals are qualified by the production width.
-                for k in ("FP_ROLLING", "DOT_FP_PAIR"):
-                    resolved[k] = env[k] if env["VLEN"] == "256" else "0"
-            if top == "vec_engine" and name == "vec_fp_exec":
-                for k, parent in (
-                    ("FP_ROLLING", "FP_ROLLING"),
-                    ("DOT_PAIR", "DOT_FP_PAIR"),
-                ):
-                    resolved[k] = (
-                        env[parent]
-                        if env["VLEN"] == "256"
-                        and all(
-                            env[bit] in {"1", "1'b1"}
-                            for bit in (
-                                "SPLIT_ISSUE",
-                                "FP_PREDECODED_OVERLAP",
-                                "FP_REGISTERED_HAZARD",
-                            )
-                        )
-                        else "0"
+            if (top, name) in {
+                ("cpu_ooo", "vec_unit"),
+                ("vec_unit", "vec_engine"),
+                ("vec_engine", "vec_fp_exec"),
+            }:
+                # The child receives the parent's qualified enables. Reuse
+                # the width, interface and packed dot checks above.
+                pair = "DOT_PAIR" if name == "vec_fp_exec" else "DOT_FP_PAIR"
+                for parameter in ("FP_ROLLING", pair):
+                    key = PARAMETERS[parameter]
+                    resolved[parameter] = (
+                        "0" if key in gated.get(top, []) else str(modules[top][key])
                     )
             record(name, resolved)
     return modules, gated
