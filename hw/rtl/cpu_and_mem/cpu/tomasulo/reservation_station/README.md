@@ -376,7 +376,9 @@ than two MEM_RS rows occupied, no FP store in them when the scope is on, or the 
 any held stage-2 packet), pipeline, engine, and result adapters all idle.
 Reset starts with admission enabled. With `B2B_REGISTER_ADMISSION=1`, INT_RS
 registers a separate admitted-valid copy using `i_b2b_allow_next` and the
-producer validity for that edge. Held packets are qualified again every
+producer validity for that edge. With capabilities the copy excludes
+the preparation cycle of an address-changing instruction. The raw export
+is masked for that same cycle. Held packets are qualified again every
 cycle, including guard closure and reopening. MEM_RS and MUL_RS read the
 admitted copies on `i_b2b_lane_admitted`; raw lane exports stay available.
 The wrapper supplies the same next guard to these copies and its reference
