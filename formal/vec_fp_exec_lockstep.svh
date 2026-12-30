@@ -377,8 +377,16 @@ always_comb begin
              dut.mm_cnt_q, dut.mm_flt_q, dut.mm_pmu_q, dut.mask_skip_q});
     // These callers leave read-ahead disabled. Its controls stay clear from
     // reset, so every register boundary takes the original address stages.
-    assert (!gold.roll_q && !gold.force_addr_q && !gold.swapped_q &&
-            !dut.roll_q && !dut.force_addr_q && !dut.swapped_q);
+    assert (!gold.roll_q && !gold.roll_more_next_q && !gold.force_addr_q && !gold.swapped_q &&
+            !dut.roll_q && !dut.roll_more_next_q && !dut.force_addr_q && !dut.swapped_q);
+    assert (gold.stream_src_rdata_q == {2{gst == 3 || gst == 7}} &&
+            dut.stream_src_rdata_q == {2{gst == 3 || gst == 7}});
+    assert (gold.stream_nonstream_en_q ==
+            {2{gold.stream_q && ((gst == 3 && gold.first_snapshot_q) || gst == 7 || gst == 8)}} &&
+            dut.stream_nonstream_en_q ==
+            {2{dut.stream_q && ((gst == 3 && dut.first_snapshot_q) || gst == 7 || gst == 8)}});
+    assert (gold.stream_in_stream_q == {2{gold.stream_q && gst == 15}} &&
+            dut.stream_in_stream_q == {2{dut.stream_q && gst == 15}});
     assert (!dut.cmp_q && !dut.cmp_reserved_q && !dut.cmp_prod_done_q &&
             !dut.redminmax_q && !dut.mm_active_q && !dut.mm_prod_done_q &&
             dut.mm_flt_q == 4'd0);
@@ -628,7 +636,10 @@ always_comb begin
           assert (gold.group_active_q == dut.group_active_q);
           if (!(gst == 4 && gold.idx_done_q)) assert (gold.cur_grp_q == dut.cur_grp_q);
         end
-        if (gst inside {6, 7, 8, 15}) assert (gold.cur_grp_beats_q == dut.cur_grp_beats_q);
+        if (REG_DATA && gst == 6)
+          assert (gold.read_grp_beats_q == dut.read_grp_beats_q &&
+                  gold.read_grp_beats_q == gold.read_grp_beats);
+        if (gst inside {7, 8, 15}) assert (gold.cur_grp_beats_q == dut.cur_grp_beats_q);
         if (gst == 15) begin
           assert ({gold.skip_next_group_end_q, gold.skip_next_final_q} ==
                   {dut.skip_next_group_end_q, dut.skip_next_final_q});
@@ -740,7 +751,7 @@ always_comb begin
         assert ({gold.ordered_next_a_q, gold.ordered_next_active_q} ==
                 {dut.ordered_next_a_q, dut.ordered_next_active_q});
       if (gst inside {12, 13}) assert (gold.result_q == dut.result_q);
-      if ((gst inside {2, 3, 6, 7, 8, 15}) && gold.stream_q)
+      if ((gst inside {2, 3, 7, 8, 15}) && gold.stream_q)
         assert (gold.stream_offsets_q == dut.stream_offsets_q);
       if (gst == 15) begin
         assert (gold.stream_q && gold.stream_active_q == dut.stream_active_q);

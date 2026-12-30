@@ -357,7 +357,8 @@ module vec_fp_exec #(
   logic [7:0] snap_group_active, group_active_q;
   logic snap_any_active;
   logic [2:0] snap_grp0, cur_grp, cur_grp_q;
-  logic [MaxGroupBeats-1:0] snap_g0_beats, snap_g0_rem, cur_grp_beats_q, read_grp_beats;
+  logic [MaxGroupBeats-1:0] snap_g0_beats, snap_g0_rem, cur_grp_beats_q;
+  logic [MaxGroupBeats-1:0] read_grp_beats, read_grp_beats_q;
   logic [MaskBits-1:0] skip_next_idx_q;
   logic skip_next_group_end_q, skip_next_final_q;
   logic [2:0] skip_next_grp_q;
@@ -922,7 +923,8 @@ module vec_fp_exec #(
       read_grp_beats = read_grp_beats2;
     end
   end
-  assign {read_b_found, read_b_pos} = tzcnt_beats(read_grp_beats);
+  wire [MaxGroupBeats-1:0] read_eff_beats = VRF_REG_DATA ? read_grp_beats_q : read_grp_beats;
+  assign {read_b_found, read_b_pos} = tzcnt_beats(read_eff_beats);
   assign read_first_elem = beat_to_elem(cur_grp_q, read_b_pos);
   wire snap_direct = (state == SNAP) && stream_q && !broadcast_q && first_snapshot_q &&
       !(roll_q && roll_short) && (!mask_skip || snap_b0_active);
@@ -2009,10 +2011,14 @@ module vec_fp_exec #(
   // expected key independently from the accepted bases and the *consumer*
   // position. The descriptor, widths and owner stay fixed until the last beat
   // steps.
+  logic roll_more_next_q;
+  wire roll_cross_arm = (roll_single ? (roll_due && current_match) :
+      (roll_q && swapped_q && roll_more && pair_q == last_pair_q)) && roll_more_next_q;
+  wire word_update = pre_q || roll_restart || (roll_cross_arm && stream_step);
   logic [2:0] next_word;
   assign next_word = pre_q ? 3'd1 : group_q + 3'd2;
   always_ff @(posedge i_clk) begin
-    if (pre_q || roll_restart || (roll_cross && group_d < last_group_q)) begin
+    if (word_update) begin
       expected_word_q <= next_word;
       expected_q[0] <= vs2 + (5'(next_word) >> (widest_d - aw_d));
       expected_q[1] <= vs1 + (5'(next_word) >> (dw_d - bw_d));
@@ -2061,6 +2067,7 @@ module vec_fp_exec #(
     if (!Rolling || i_rst) begin
       overlap_saved_q <= 1'b0;
       roll_q <= 1'b0;
+      roll_more_next_q <= 1'b0;
       group_q <= '0;
       pair_q <= '0;
       pairs_left_q <= '0;
@@ -2068,9 +2075,10 @@ module vec_fp_exec #(
       last_pair_q <= '0;
     end else begin
       if (accept_instruction) overlap_saved_q <= incoming_overlap;
-      roll_q  <= roll_d;
+      roll_q <= roll_d;
+      roll_more_next_q <= ({1'b0, group_d} + 4'd1) < {1'b0, pre_q ? last_group[2:0] : last_group_q};
       group_q <= group_d;
-      pair_q  <= pair_d;
+      pair_q <= pair_d;
       if (pre_q) begin
         last_group_q <= last_group[2:0];
         last_pair_q  <= last_pair;
@@ -2114,6 +2122,8 @@ module vec_fp_exec #(
   if (Rolling) begin : g_snapshot
     for (genvar r = 0; r < 3; r++) begin : g_bank
       assign due_q[r] = slice_due_q[r][0];
+      (* keep = "true" *) wire bank_word_update = pre_q || roll_restart ||
+          (roll_cross_arm && stream_step);
       for (genvar b = 0; b < VLEN / 32; b++) begin : g_slice
         // Resolve the word check alongside the physical route and rows.
         // Each copy drives just one 32-bit snapshot enable.
@@ -2122,8 +2132,7 @@ module vec_fp_exec #(
         (* keep = "true" *) always_ff @(posedge i_clk) begin
           if (i_rst) due_local_q <= 1'b0;
           else due_local_q <= due_d;
-          if (pre_q || roll_restart || (roll_cross && group_d < last_group_q))
-            word_local_q <= next_word;
+          if (bank_word_update) word_local_q <= next_word;
         end
         (* max_fanout = 32 *) wire load;
         assign load = capture || (due_local_q && stream_step && packet_match &&
@@ -2357,10 +2366,12 @@ module vec_fp_exec #(
   always_comb begin
     retry_offsets = 1'b0;
     if (state == READ) begin
-      capture_next_idx = (mask_skip && read_b_found && read_b_pos > beat_in_grp) ?
-          read_first_elem : beat_idx;
-    end else if (state == READ2) capture_next_idx = beat_idx;
-    else if (state == SNAP) begin
+      capture_next_idx = (!VRF_REG_DATA && mask_skip && read_b_found &&
+          read_b_pos > beat_in_grp) ? read_first_elem : beat_idx;
+    end else if (state == READ2) begin
+      capture_next_idx = (VRF_REG_DATA && mask_skip && read_b_found &&
+          read_b_pos > beat_in_grp) ? read_first_elem : beat_idx;
+    end else if (state == SNAP) begin
       if (snap_direct) begin
         capture_next_idx = mask_skip ? snap_la_elem : following_idx;
         if (operands_ready) retry_offsets = 1'b0;
@@ -2383,6 +2394,32 @@ module vec_fp_exec #(
       else pre_ei[l] = idx_q[ByteBits-1:0];
     end
   end
+  // Predecode the streaming operand source select and capture enables per lane
+  // one cycle ahead so state decode stays off the barrel shifters and each lane
+  // has a local clock-enable net.
+  wire next_roll_single = (LANES == 4) && ((pre_q ? last_pair : last_pair_q) == '0);
+  wire stream_src_rdata_d = !i_rst &&
+      ((state_d == SNAP) || (state_d == CAPTURE) ||
+       (Rolling && (state_d == STREAM) && roll_d && next_roll_single));
+  wire next_stream_q = accept_instruction ? incoming_stream : stream_q;
+  wire next_first_snapshot_q = accept_instruction ?
+      (incoming_stream && i_vstart == 0 && i_vl != 0) : first_snapshot_q;
+  (* keep = "true", dont_touch = "true" *) logic [LANES-1:0] stream_src_rdata_q;
+  (* keep = "true", dont_touch = "true" *) logic [LANES-1:0] stream_nonstream_en_q;
+  (* keep = "true", dont_touch = "true" *) logic [LANES-1:0] stream_in_stream_q;
+  (* keep = "true", dont_touch = "true" *) logic [LANES-1:0] stream_op_en;
+  always_ff @(posedge i_clk) begin
+    stream_src_rdata_q <= {LANES{stream_src_rdata_d}};
+    stream_nonstream_en_q <= {LANES{!i_rst && next_stream_q &&
+        ((state_d == SNAP && next_first_snapshot_q) ||
+         state_d == CAPTURE || state_d == EXTRACT)}};
+    stream_in_stream_q <= {LANES{!i_rst && next_stream_q && (state_d == STREAM)}};
+  end
+  always_comb begin
+    for (int l = 0; l < LANES; l++) begin
+      stream_op_en[l] = stream_nonstream_en_q[l] || (stream_in_stream_q[l] && stream_step);
+    end
+  end
   always_ff @(posedge i_clk) begin
     if (fast_accept) begin
       for (int l = 0; l < LANES; l++) begin
@@ -2398,8 +2435,8 @@ module vec_fp_exec #(
           ByteBits'(pre_ei[l] << aw_d), ByteBits'(pre_ei[l] << bw_d), ByteBits'(pre_ei[l] << dw_d)
         };
       end
-    end else if (state == READ || state == READ2 || state == SNAP || state == CAPTURE ||
-                 state == WAIT_RESULT ||
+    end else if ((!VRF_REG_DATA && state == READ) || state == READ2 || state == SNAP ||
+                 state == CAPTURE || state == WAIT_RESULT ||
                  (state == EXTRACT && (!stream_q || operands_ready)) ||
                  (state == STREAM && stream_step && operands_ready)) begin
       for (int l = 0; l < LANES; l++) begin
@@ -2411,15 +2448,10 @@ module vec_fp_exec #(
     // EXTRACT, and STREAM returns to EXTRACT, so overwriting stream_*_q is
     // invisible until operands_ready rises. Keeping operands_ready off this
     // wide register enable reduces fanout.
-    if (stream_q && ((state == SNAP && first_snapshot_q) || state == CAPTURE ||
-                     state == EXTRACT || (state == STREAM && stream_step))) begin
-      for (int l = 0; l < LANES; l++) begin
+    for (int l = 0; l < LANES; l++) begin
+      if (stream_op_en[l]) begin
         {stream_a_q[l], stream_b_q[l], stream_c_q[l]} <= lane_operands(
-            stream_offsets_q[l],
-            forward_data[l],
-            (state == SNAP || state == CAPTURE || (state == STREAM && roll_q && roll_single)) ?
-                i_rdata[2:0] : regs_q
-        );
+            stream_offsets_q[l], forward_data[l], stream_src_rdata_q[l] ? i_rdata[2:0] : regs_q);
       end
     end
   end
@@ -2470,8 +2502,15 @@ module vec_fp_exec #(
           end
         end
       end
-    end else if (state == READ && mask_skip && !pair_wait) begin
-      if (read_b_found) cur_grp_beats_q <= read_grp_beats & ~(MaxGroupBeats'(1) << read_b_pos);
+    end else if (state == READ && !pair_wait) begin
+      if (VRF_REG_DATA) begin
+        read_grp_beats_q <= read_grp_beats;
+      end else if (mask_skip) begin
+        if (read_b_found) cur_grp_beats_q <= read_grp_beats & ~(MaxGroupBeats'(1) << read_b_pos);
+        else cur_grp_beats_q <= '0;
+      end
+    end else if (VRF_REG_DATA && state == READ2 && mask_skip) begin
+      if (read_b_found) cur_grp_beats_q <= read_grp_beats_q & ~(MaxGroupBeats'(1) << read_b_pos);
       else cur_grp_beats_q <= '0;
     end else if (mask_skip &&
                  ((state == CAPTURE && capture_to_stream) ||
@@ -2584,7 +2623,14 @@ module vec_fp_exec #(
         raddr_q[3]   <= 5'd0;
       end
       READ: begin
-        if (mask_skip && !pair_wait && read_b_found && read_b_pos > beat_in_grp) begin
+        if (!VRF_REG_DATA && mask_skip && !pair_wait && read_b_found &&
+            read_b_pos > beat_in_grp) begin
+          idx_q <= read_first_elem;
+          source_idx_q <= read_first_elem;
+        end
+      end
+      READ2: begin
+        if (VRF_REG_DATA && mask_skip && read_b_found && read_b_pos > beat_in_grp) begin
           idx_q <= read_first_elem;
           source_idx_q <= read_first_elem;
         end

@@ -115,10 +115,15 @@ always_ff @(posedge clk)
     // each slice, including arbitrary induction starting states.
     assert (dut.slice_due_q == '0);
     assert (dut.slice_load == {3 * (VLEN / 32) {dut.capture}});
-    assert (!dut.roll_q && !dut.force_addr_q && !dut.swapped_q && !dut.mask_skip_q &&
-              !dut.cmp_q && !dut.cmp_reserved_q && !dut.cmp_prod_done_q &&
+    assert (!dut.roll_q && !dut.force_addr_q && !dut.swapped_q &&
+              !dut.mask_skip_q && !dut.cmp_q && !dut.cmp_reserved_q && !dut.cmp_prod_done_q &&
               !dut.redminmax_q && !dut.mm_active_q && !dut.mm_prod_done_q &&
-              !dut.iter_flight_q && dut.iter_done_q == '0);
+              !dut.iter_flight_q && dut.iter_done_q == '0 &&
+              dut.stream_src_rdata_q == {2{dut.state == 3 || dut.state == 7}} &&
+              dut.stream_nonstream_en_q ==
+                  {2{busy && ((dut.state == 3 && dut.first_snapshot_q) ||
+                              dut.state == 7 || dut.state == 8)}} &&
+              dut.stream_in_stream_q == {2{walking}});
     if (watch_row == 0 && watch_word < MaxVl / 32)
       assert (word_q == mask_q[32*watch_word[Bits-3:0]+:32]);
     // Owners.
@@ -192,7 +197,7 @@ always_ff @(posedge clk)
       for (int p = 0; p < 3; p++)
       if (used[p] && watch_row == row(p, group + 16'(ahead)))
         assert (dut.regs_q[p][32*watch_word+:32] == old_word);
-    if (snapshot || (busy && dut.state inside {2, 3, 6, 7}))
+    if (snapshot || (busy && dut.state inside {2, 3, 7}))
       for (int l = 0; l < 2; l++)
       assert (dut.stream_offsets_q[l] == dut.element_offsets(
           index + (walking ? 16'd2 : 16'd0) + 16'(l)
