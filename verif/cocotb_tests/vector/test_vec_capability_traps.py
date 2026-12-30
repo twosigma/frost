@@ -58,6 +58,7 @@ from cocotb_tests.debug.test_debug_vector import (
 from cocotb_tests.integration.test_cpu_top import System, load
 from cocotb_tests.vector.test_vec_unit_offhead import enc_vle32, enc_vmv_vx, enc_vse32
 from cocotb_tests.vector.vector_options import matrix_profile
+from models.rvy_cap_model import ROOT_META
 from models.zvvm_ref import tile_word
 
 CSR_DDC = 0x03F
@@ -439,17 +440,15 @@ async def tile_capability_fault_and_tags(dut: Any) -> None:
             for i, offset in enumerate(HELD)
         }
         source = words32(SRC_DATA)
-        # A capability no tile touched: its tag and its two doublewords.
-        tag, low, high = whole = got[GAPLESS + 3 * GRANULE]
-        assert tag == 1 and high, whole
-        want = {offset: whole for offset in HELD}
+        # Every granule held ddc as reset leaves it: tag, address and metadata.
+        want = dict.fromkeys(HELD, (1, 0, ROOT_META))
         for line in range(KEPT if is_store else 0):
             # Four bytes written: the granule's tag is gone, its rest is not.
-            want[GRANULE * line] = (0, low >> 32 << 32 | source[line], high)
+            want[GRANULE * line] = (0, source[line], ROOT_META)
         for i in range(2):
             pair = [source[4 * i + j] | source[4 * i + j + 1] << 32 for j in (0, 2)]
             want[GAPLESS + GRANULE * i] = (0, pair[0], pair[1])
-            want[COPIED + GRANULE * i] = (0, low, high)
+            want[COPIED + GRANULE * i] = (0, 0, ROOT_META)
         wrong = {hex(o): (got[o], want[o]) for o in HELD if got[o] != want[o]}
         assert not wrong, wrong
         group = [values[SCRATCH + 0x400 + 4 * i] for i in range(LINES)]

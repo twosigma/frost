@@ -191,7 +191,7 @@
     VOK "vmts.v of two loaded capabilities", VMTS 8, s0, zero
     CHECK_TAGS "vmts.v of two loaded capabilities: tags", s0, 0xc
     ld      a3, 8(s0)
-    ld      a4, 0x38(s0)
+    yhir    a4, gp
     CHECK_RR "vmts.v of two loaded capabilities: metadata", a3, a4
 
     // Refused authorities, and none asked for when no element is active.

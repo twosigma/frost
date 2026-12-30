@@ -62,7 +62,7 @@
     "fetch_provider_direct": 12,
     "data_mem_response_mux": 7,
     "directed_traps": 104,
-    "vec_head_mmu_rvy_v128": 57,
+    "vec_head_mmu_rvy_v128": 77,
     "vec_head_mmu_rvy_v256": 90,
     "vec_head_mmu_v256": 13,
     "vec_head_controls_v256": 13,
