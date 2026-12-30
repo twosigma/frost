@@ -32,8 +32,15 @@ Two settings make the run fit simulation and both are set here:
   the packer's default, 0x8100_0000, is U-Boot's pre-console
   buffer, which U-Boot overwrites before dram_init reads the tree.
 
+A capability design (--purecap or --hybrid) keeps the capability tags of DDR
+in a table at the top of the DDR aperture, far above the dense model's
+default 64 MiB. These runs build the sparse DDR model (FROST_WIDE_DDR_TEST)
+with the VCU118's 2 GiB aperture (FROST_DDR_CAPACITY_LOG2_BYTES=31), and
+--ddr-bytes, the tree's memory size, has to end below the table.
+
 --purecap replaces the packer's integer stub by purecap_ddr_boot_shim.S
-(assembled with the RVY LLVM) and builds the design with FROST_RVY=1.
+(assembled with the RVY LLVM) and builds the design with FROST_RVY=1. Without
+--hybrid the tree is packed again with the extensions of the purecap build.
 --hybrid keeps the integer stub and images and builds the Zyhybrid design
 (FROST_RVY=1 and FROST_RVY_HYBRID=1), which leaves reset in Integer Pointer
 Mode; the run prints the SHA-256 of both images. --purecap --hybrid boots the
@@ -59,6 +66,7 @@ Run inside the FROST simulation image; the caller takes the heavy-job lock.
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -67,14 +75,19 @@ import struct
 import subprocess
 import sys
 from pathlib import Path
+from types import ModuleType
 
 ROOT = Path(__file__).resolve().parents[3]
 PACKER = ROOT / "linux/buildroot-external/board/frost/frost_boot_image.py"
 NATIVE = ROOT / "hw" / "sim" / "native"
 PURECAP_SHIM = NATIVE / "purecap_ddr_boot_shim.S"
 DWORD_MEM = ROOT / "sw" / "common" / "make_dword_mem.py"
+GENERATOR = ROOT / "boards" / "vcu118" / "dts" / "gen_device_tree.py"
 
 SIM_CLK_HZ = 2_000_000
+# The DDR of a capability design: the tag table sits at the top of the
+# aperture, so the model has to hold it (sparse) at the VCU118's 2 GiB.
+RVY_DDR = "-DFROST_WIDE_DDR_TEST -DFROST_DDR_CAPACITY_LOG2_BYTES=31"
 UBOOT_DTB_ADDRESS = 0x8220_0000
 PURECAP_ARCH = "rv64ymac_zicsr_zifencei_zylg"
 PURECAP_ABI = "l64pc128"
@@ -101,10 +114,52 @@ def design_defines(purecap: bool, hybrid: bool) -> str:
     """Return the Verilator arguments of the design the run boots."""
     design = f"-GCLK_FREQ_HZ={SIM_CLK_HZ}"
     if hybrid:
-        design += " +define+FROST_RVY=1 +define+FROST_RVY_HYBRID=1"
+        design += f" +define+FROST_RVY=1 +define+FROST_RVY_HYBRID=1 {RVY_DDR}"
     elif purecap:
-        design += " +define+FROST_RVY=1"
+        design += f" +define+FROST_RVY=1 {RVY_DDR}"
     return design
+
+
+def load_packer() -> ModuleType:
+    """Import the boot image packer, which also holds the memory limits."""
+    sys.path.insert(0, str(PACKER.parent))
+    try:
+        import frost_boot_image as packer
+    finally:
+        sys.path.pop(0)
+    return packer
+
+
+def purecap_device_tree(packed: Path, out: Path) -> Path:
+    """Compile the packed tree again with the purecap build's extensions.
+
+    ``packed`` is the integer tree the packer wrote (frost.dts). The extensions
+    change as boards/vcu118/dts/gen_device_tree.py says for the purecap build;
+    the memory node, clocks and boot arguments stay.
+    """
+    spec = importlib.util.spec_from_file_location("gen_device_tree", GENERATOR)
+    assert spec is not None and spec.loader is not None
+    trees = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = trees
+    spec.loader.exec_module(trees)
+    text = packed.read_text(encoding="utf-8")
+    listed = trees.EXTENSIONS_PATTERN.search(text)
+    if listed is None:
+        sys.exit(f"uboot_boot.py: {packed} lists no riscv,isa-extensions")
+    lines = trees.variant_extension_lines(
+        trees.parse_extension_lines(listed[2]), trees.VARIANTS["purecap"]
+    )
+    override = (
+        "\n&{/cpus/cpu@0} {\n"
+        f'\triscv,isa = "{trees.isa_string("rv64i", lines)}";\n'
+        f"{trees.render_extensions(chr(9), lines)}\n"
+        "};\n"
+    )
+    source = out / "frost_purecap.dts"
+    source.write_text(text + override, encoding="utf-8")
+    blob = out / "frost_purecap.dtb"
+    run(["dtc", "-I", "dts", "-O", "dtb", "-o", str(blob), str(source)])
+    return blob
 
 
 def rvy_llvm(given: str | None) -> Path:
@@ -143,12 +198,7 @@ def write_purecap_shim(out: Path, llvm: Path) -> None:
         ]
     )
     run([str(llvm / "bin" / "llvm-objcopy"), "-O", "binary", str(elf), str(binary)])
-    sys.path.insert(0, str(PACKER.parent))
-    try:
-        import frost_boot_image as packer
-    finally:
-        sys.path.pop(0)
-    words = packer.to_words(binary.read_bytes())
+    words = load_packer().to_words(binary.read_bytes())
     (out / "sw.mem").write_text("@00000000\n" + "\n".join(words) + "\n")
     (out / "sw.txt").write_text("\n".join(words) + "\n")
 
@@ -271,7 +321,8 @@ def main(argv: list[str] | None = None) -> int:
         "--ddr-bytes",
         type=lambda text: int(text, 0),
         default=0x400_0000,
-        help="DDR model size and the tree's memory size (default 64 MiB)",
+        help="DDR model size and the tree's memory size (default 64 MiB); below "
+        "the tag table with --purecap or --hybrid",
     )
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument(
@@ -281,6 +332,13 @@ def main(argv: list[str] | None = None) -> int:
         "--cross", default="riscv64-linux-", help="integer stub toolchain"
     )
     args = parser.parse_args(argv)
+    if args.purecap or args.hybrid:
+        limit = load_packer().RVY_MEM_LIMITS["vcu118"]
+        if args.ddr_bytes > limit:
+            parser.error(
+                f"--ddr-bytes: memory must end below the capability tag table, "
+                f"at most 0x{limit:x}"
+            )
 
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -332,6 +390,9 @@ def main(argv: list[str] | None = None) -> int:
         pack += ["--initrd", str(app)]
     run(pack)
     if args.purecap and not args.hybrid:
+        # The packer writes the integer tree for this board; pack the images
+        # again with the purecap build's extensions in it.
+        run([*pack, "--dtb", str(purecap_device_tree(out / "frost.dts", out))])
         write_purecap_shim(out, rvy_llvm(args.llvm))
     run([sys.executable, str(DWORD_MEM), str(out / "sw.mem"), str(out / "sw64.mem")])
     for name in ("frost.dtb", "sw.mem", "sw_ddr.mem"):
