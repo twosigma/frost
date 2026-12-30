@@ -1543,32 +1543,80 @@
     {
       "target": "vec_head_rvy",
       "task": "prove",
-      "seconds": 125,
-      "source": "local-rvy-formal"
+      "seconds": 139,
+      "source": "local-rvy-vector-head"
     },
     {
       "target": "vec_head_rvy",
       "task": "prove_v256",
-      "seconds": 142,
-      "source": "local-rvy-formal"
+      "seconds": 188,
+      "source": "local-rvy-vector-head"
+    },
+    {
+      "target": "vec_head_rvy",
+      "task": "prove_v512",
+      "seconds": 301,
+      "source": "local-rvy-vector-head"
     },
     {
       "target": "vec_head_rvy",
       "task": "cover",
-      "seconds": 796,
-      "source": "local-rvy-formal"
+      "seconds": 191,
+      "source": "local-rvy-vector-head"
+    },
+    {
+      "target": "vec_head_rvy",
+      "task": "tile_cover",
+      "seconds": 327,
+      "source": "local-rvy-vector-head"
+    },
+    {
+      "target": "vec_head_rvy",
+      "task": "translated_cover",
+      "seconds": 214,
+      "source": "local-rvy-vector-head"
+    },
+    {
+      "target": "vec_head_rvy",
+      "task": "fault_cover",
+      "seconds": 42,
+      "source": "local-rvy-vector-head"
     },
     {
       "target": "vec_head_rvy",
       "task": "hybrid_prove",
-      "seconds": 109,
-      "source": "local-rvy-formal"
+      "seconds": 152,
+      "source": "local-rvy-vector-head"
+    },
+    {
+      "target": "vec_head_rvy",
+      "task": "hybrid_prove_v256",
+      "seconds": 177,
+      "source": "local-rvy-vector-head"
+    },
+    {
+      "target": "vec_head_rvy",
+      "task": "hybrid_prove_v512",
+      "seconds": 232,
+      "source": "local-rvy-vector-head"
     },
     {
       "target": "vec_head_rvy",
       "task": "hybrid_cover",
-      "seconds": 1357,
-      "source": "local-rvy-formal"
+      "seconds": 203,
+      "source": "local-rvy-vector-head"
+    },
+    {
+      "target": "vec_head_rvy",
+      "task": "hybrid_translated_cover",
+      "seconds": 269,
+      "source": "local-rvy-vector-head"
+    },
+    {
+      "target": "vec_head_rvy",
+      "task": "hybrid_fault_cover",
+      "seconds": 49,
+      "source": "local-rvy-vector-head"
     }
   ],
   "mutations": [
