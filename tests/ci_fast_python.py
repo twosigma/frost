@@ -17,8 +17,8 @@
 """Run Fast Python pytest suites concurrently across isolated worker processes.
 
 The container image omits pytest-xdist, so CI and local checks can use this
-stdlib runner to collect pytest's exact selection once, partition files (and
-eligible large pure-Python files) into balanced work units, and execute them
+stdlib runner to collect pytest's exact selection once, partition the selected
+files and independent cases into balanced work units, and execute them
 concurrently across bounded CPU slots with isolated per-unit temporary
 directories and strict node-for-node completion accounting.
 
@@ -54,6 +54,10 @@ COLLECTION_ENV = "FROST_FAST_PYTHON_COLLECTION"
 SHARD_NODES_ENV = "FROST_FAST_PYTHON_SHARD_NODES"
 RESULTS_ENV = "FROST_FAST_PYTHON_RESULTS"
 
+ZVVM_FILE = "tests/test_zvvm.py"
+ZVVM_GUARD = "::test_cpu_ooo_zvvm_elaboration_guards["
+GUARDS_PER_SHARD = 4
+
 # Known heavy non-host files that parallelize independent read-only subprocesses
 # internally. Host test files declare FAST_PYTHON_CPU_SLOTS / FAST_PYTHON_WEIGHT /
 # FAST_PYTHON_SHARDABLE directly in their own module globals (read via AST).
@@ -64,7 +68,7 @@ MULTICORE_FILE_SLOTS: dict[str, tuple[int, float]] = {
     "tests/test_vector_reference.py": (4, 260.0),
     "tests/test_slang_frontend.py": (4, 237.0),
     "tests/test_asic_macro_placement.py": (2, 210.0),
-    "tests/test_zvvm.py": (4, 186.0),
+    ZVVM_FILE: (4, 1000.0),
 }
 
 # Approximate single-slot weights (seconds) for longest-first ordering of
@@ -350,12 +354,20 @@ def _inspect_test_file(file_path: Path) -> _FileHints:
     )
 
 
-def _shard_file_nodes(
-    file_path: str, nodes: list[str], num_shards: int
-) -> list[list[str]]:
-    """Distribute nodes round-robin after grouping any shared trace fixtures."""
+def _file_shards(
+    file_path: str, nodes: list[str], num_shards: int, weight: float
+) -> list[WorkUnit]:
+    """Balance elaborations independently and keep shared trace fixtures together."""
     shards: list[list[str]] = [[] for _ in range(num_shards)]
-    if file_path == "tests/test_smp_order.py":
+    if file_path == ZVVM_FILE:
+        # Filtering or reordering the selection must not concentrate the
+        # expensive cases. Preserve collection order within each shard.
+        counts: Counter[bool] = Counter()
+        for nodeid in nodes:
+            guard = ZVVM_GUARD in nodeid
+            shards[counts[guard] % num_shards].append(nodeid)
+            counts[guard] += 1
+    elif file_path == "tests/test_smp_order.py":
         # Keep the two trace-module fixture tests in shard 0 so their module
         # fixture builds only once, and balance the rest round-robin.
         trace_nodes: list[str] = []
@@ -371,7 +383,18 @@ def _shard_file_nodes(
     else:
         for idx, nodeid in enumerate(nodes):
             shards[idx % num_shards].append(nodeid)
-    return [shard for shard in shards if shard]
+    shards = [shard for shard in shards if shard]
+    return [
+        WorkUnit(
+            label=f"{file_path}#shard{idx}/{len(shards)}",
+            files=(file_path,),
+            nodes=tuple(shard),
+            slots=1,
+            weight=weight / len(shards),
+            shard_only=True,
+        )
+        for idx, shard in enumerate(shards, 1)
+    ]
 
 
 def plan_work_units(
@@ -380,7 +403,7 @@ def plan_work_units(
     *,
     root: Path = ROOT,
     outside_files: dict[str, str] | None = None,
-    shard_threshold: int = 120,
+    shard_threshold: int | None = None,
     batch_small_files: bool = True,
 ) -> list[WorkUnit]:
     """Partition collected pytest node IDs into balanced, slot-aware WorkUnits."""
@@ -402,9 +425,24 @@ def plan_work_units(
     # unnecessary shards. Targeted small invocations still use multi-slot and
     # aggressive sharding so individual heavy files finish quickly.
     outer_saturated = workers > 1 and len(file_order) >= workers * 4
+    threshold = shard_threshold if shard_threshold is not None else 120
 
     for file_key in file_order:
         file_nodes = by_file[file_key]
+        if (
+            file_key == ZVVM_FILE
+            and workers > 1
+            and (shard_threshold is None or 0 < threshold <= len(file_nodes))
+        ):
+            # The module fixture elaborates only the selected flag vectors.
+            # Limit work per invocation even when shards outnumber workers.
+            guards = sum(ZVVM_GUARD in node for node in file_nodes)
+            if guards > GUARDS_PER_SHARD:
+                count = (guards + GUARDS_PER_SHARD - 1) // GUARDS_PER_SHARD
+                weight = MULTICORE_FILE_SLOTS[file_key][1]
+                units.extend(_file_shards(file_key, file_nodes, count, weight))
+                continue
+
         hints = _inspect_test_file(root / file_key)
         multi_slots: int | None = None
         multi_weight: float | None = None
@@ -439,8 +477,8 @@ def plan_work_units(
         )
         can_shard = (
             workers > 1
-            and shard_threshold > 0
-            and len(file_nodes) >= shard_threshold
+            and threshold > 0
+            and len(file_nodes) >= threshold
             and (not outer_saturated or base_weight >= FULL_SUITE_SHARD_MIN_WEIGHT)
             and (
                 hints.shardable
@@ -452,26 +490,15 @@ def plan_work_units(
             if outer_saturated:
                 num_shards = min(workers, max(2, int(base_weight // 150.0) + 1))
             else:
-                num_shards = min(workers, max(2, len(file_nodes) // shard_threshold))
+                num_shards = min(workers, max(2, len(file_nodes) // threshold))
                 if base_weight >= 50.0:
                     num_shards = min(workers, max(num_shards, workers))
-            shards = _shard_file_nodes(file_key, file_nodes, num_shards)
-            for idx, shard_nodes in enumerate(shards):
-                units.append(
-                    WorkUnit(
-                        label=f"{file_key}#shard{idx + 1}/{len(shards)}",
-                        files=(file_key,),
-                        nodes=tuple(shard_nodes),
-                        slots=1,
-                        weight=base_weight / len(shards),
-                        shard_only=True,
-                    )
-                )
+            units.extend(_file_shards(file_key, file_nodes, num_shards, base_weight))
             continue
 
         small_limit = (
-            min(SMALL_FILE_NODE_LIMIT, shard_threshold - 1)
-            if shard_threshold > 0
+            min(SMALL_FILE_NODE_LIMIT, threshold - 1)
+            if threshold > 0
             else SMALL_FILE_NODE_LIMIT
         )
         if (
@@ -684,7 +711,7 @@ def run_fast_python_parallel(
     command: Sequence[str],
     *,
     report_json: str | None = None,
-    shard_threshold: int = 120,
+    shard_threshold: int | None = None,
     batch_small_files: bool = True,
     cwd: Path | None = None,
 ) -> int:
@@ -1059,8 +1086,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--shard-threshold",
         type=int,
-        default=120,
-        help="Minimum collected node count to shard an eligible large file (0 disables).",
+        help="Minimum collected nodes per file for sharding (default 120, "
+        "or five for Zvvm elaborations, 0 disables).",
     )
     parser.add_argument(
         "--no-batch-small-files",
