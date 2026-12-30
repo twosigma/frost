@@ -10671,3 +10671,11 @@ the debug sweeps, isolated BF16 execution, the arithmetic covers and
 `zvvm_v512_matrix` (bounded VLEN 512 matrix sequencing and inductive
 `vec_unit` half-register-file reservation and pending-flag checks).
 The `zvvm_decode_all` tasks exercise the three datapaths together.
+
+For a BF16 product with both sources in `v8` through `v11`, run
+`zvvm_bf16_exec_v256_m2_bmc` and `zvvm_bf16_exec_v256_cover` under
+`zvvm_bf16_equiv`. With LMUL=4 and vl=12, the last pass uses a
+signaling NaN in `v11`. The result must raise NV, produce canonical NaNs
+in row zero of the three active columns and throughout column zero, and
+preserve the five tail columns.
+The other LMUL=4 cases in this proof use at most two columns.
