@@ -210,11 +210,19 @@ if {$tag_table ne "" && $board_name ne ""} {
             -type read -address [format 0x%08x $tag_offset] -len 1
         set probe [frost_run_ddr_txn_status $ddr_axi tagprobe STATUS.RRESP]
         delete_hw_axi_txn [get_hw_axi_txns tagprobe]
+        set probe_before_refreshed [dict get $probe before_refreshed]
+        set probe_before [string trim [dict get $probe before_response]]
         set probe_failed [dict get $probe failed]
         set probe_refreshed [dict get $probe refreshed]
         set probe_response [string trim [dict get $probe response]]
+        set probe_before_okay [expr {
+            $probe_before_refreshed
+            && [regexp -nocase {^(okay|(0b)?0+)$} $probe_before]
+        }]
         set probe_decerr [expr {
-            $probe_refreshed && [regexp -nocase {^decerr$} $probe_response]
+            $probe_refreshed
+            && [regexp -nocase {^decerr$} $probe_response]
+            && (!$probe_failed || $probe_before_okay)
         }]
         set probe_okay [expr {
             !$probe_failed && $probe_refreshed
@@ -229,7 +237,11 @@ if {$tag_table ne "" && $board_name ne ""} {
                 error "The programmed design has no capability tag table, and this image was built for one: load with --no-rvy-hybrid and without FROST_PURECAP=1"
             }
         } else {
-            set failure [frost_format_ddr_txn_failure $ddr_axi STATUS.RRESP $probe]
+            if {$probe_failed && $probe_refreshed && [regexp -nocase {^decerr$} $probe_response] && !$probe_before_okay} {
+                set failure "response '$probe_response' from $ddr_axi was not preceded by OKAY (before: '$probe_before'): [dict get $probe message]"
+            } else {
+                set failure [frost_format_ddr_txn_failure $ddr_axi STATUS.RRESP $probe]
+            }
             if {$tag_table} {
                 error "Cannot check the programmed design: $failure. STATUS: [frost_axi_status $ddr_axi]"
             } else {

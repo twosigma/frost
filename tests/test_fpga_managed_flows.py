@@ -1124,7 +1124,12 @@ proc open_hw_target {} {puts OPEN_TARGET}
 proc get_hw_devices {} {return device0}
 proc current_hw_device {device} {}
 proc refresh_hw_device {device} {puts "REFRESH:$device"}
-proc reset_hw_axi {axi} {puts RESET}
+proc reset_hw_axi {axis} {
+    puts RESET
+    foreach m $axis {
+        dict set ::core_status $m {STATUS.RRESP OKAY STATUS.BRESP OKAY}
+    }
+}
 proc set_property {key value object} {puts "PROPERTY:$key:$value:$object"}
 proc get_hw_axis {args} {
     puts "AXIS:$args"
@@ -1188,7 +1193,7 @@ proc run_hw_axi {names} {
         }
         if {$response eq "MISSING"} {
             # A core whose properties have other names.
-            dict set ::core_status $::master($name) STATUS.OTHER unknown
+            dict set ::core_status $::master($name) {STATUS.OTHER unknown}
             if {$read && $::env(TEST_RUN_ERROR) ne ""} {
                 error $::env(TEST_RUN_ERROR)
             }
@@ -1702,6 +1707,79 @@ def test_tcl_probe_requires_refresh_success(tmp_path: Path) -> None:
     assert "Cannot check the programmed design: could not refresh ddr" in result.stderr
     assert "STATUS:" in result.stderr
     assert not _completed_writes(result.stdout)
+
+
+@pytest.mark.parametrize("tag_table", ["1", "0"])
+@pytest.mark.parametrize("prior", ["DECERR", "SLVERR", "MISSING"])
+def test_tcl_probe_rejects_retained_decerr_after_aborted_read(
+    tmp_path: Path, tag_table: str, prior: str
+) -> None:
+    """An aborted read that leaves prior DECERR must be classified as unknown."""
+    hook = tmp_path / "abort_read.tcl"
+    if prior == "MISSING":
+        init = "dict set ::core_status ddr {STATUS.OTHER unknown}\n"
+        after = "dict set ::core_status ddr STATUS.RRESP DECERR\n"
+    else:
+        init = (
+            f"dict set ::core_status ddr {{STATUS.RRESP {prior} STATUS.BRESP OKAY}}\n"
+        )
+        after = (
+            ""
+            if prior == "DECERR"
+            else "dict set ::core_status ddr STATUS.RRESP DECERR\n"
+        )
+    hook.write_text(
+        init
+        + "rename run_hw_axi orig_run_hw_axi\n"
+        + "proc run_hw_axi {names} {\n"
+        + '    if {$names eq "tagprobe"} {\n'
+        + f"        {after}"
+        + '        error "read aborted before AXI response"\n'
+        + "    }\n"
+        + "    orig_run_hw_axi $names\n"
+        + "}\n"
+    )
+    result = _run_tcl_loader(
+        tmp_path,
+        ddr_image="",
+        tag_table=tag_table,
+        hooks={"FROST_ILA_ARM_HOOK": str(hook)},
+    )
+    if tag_table == "1":
+        assert result.returncode == 1
+        assert "Cannot check the programmed design:" in result.stderr
+        assert "was not preceded by OKAY" in result.stderr
+        assert "STATUS:" in result.stderr
+        assert not _completed_writes(result.stdout)
+    else:
+        assert result.returncode == 0, result.stderr
+        assert "WARNING: could not read DDR offset 0x3f800000:" in result.stdout
+        assert "has a capability tag table" not in result.stderr
+
+
+@pytest.mark.parametrize("tag_table", ["1", "0"])
+def test_tcl_probe_accepts_completed_refusal_that_raises(
+    tmp_path: Path, tag_table: str
+) -> None:
+    """A read that transitions OKAY -> DECERR and raises counts as DECERR."""
+    result = _run_tcl_loader(
+        tmp_path,
+        ddr_image="",
+        tag_table=tag_table,
+        responses={"tagprobe": "DECERR"},
+        run_raises=True,
+    )
+    if tag_table == "1":
+        assert result.returncode == 0, result.stderr
+        assert _completed_writes(result.stdout)[-1] == (
+            "bram",
+            COMMAND_WORD,
+            [RELEASE_KEY],
+        )
+    else:
+        assert result.returncode == 1
+        assert "The programmed design has a capability tag table" in result.stderr
+        assert not _completed_writes(result.stdout)
 
 
 @pytest.mark.parametrize(
