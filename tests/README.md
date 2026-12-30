@@ -1233,13 +1233,16 @@ with a serializing `mscratch` read to force stalled fetches and require MTIP
 injection during backpressure. The next
 unretired PC, including NOPs, determines the exact interrupt `mepc`.
 
-With RVY enabled, `directed_traps` resets the core as a register write or
-jump retires and checks the restored register tags and PCC. It checks that
-a refused instruction fetch cannot select an atomic, a jump or the paired
-copy/load path, and that a reserved SC.Y traps with no atomic flags at the
-ROB head. A loop ends in a compressed jump just below the PCC's exclusive
-top. The test requires a predicted pair and checks that the second slot
-uses the in-bounds target at 16 even though the sequential PC is 48.
+With RVY enabled, `directed_traps` resets the core as a register write or jump
+retires and checks the restored register tags and PCC. It checks that a
+refused instruction fetch cannot select an atomic, a jump or the paired
+copy/load path, and that SC.Y, SC.D and LR.D with the reserved base x0 trap
+with no atomic flags at the ROB head. A refused branch or jump beside a
+permitted instruction must not add a branch-history entry or train fetch, also
+when a younger branch redirects before the fault retires. A loop ends in a
+compressed jump just below the PCC's exclusive top. The test requires a
+predicted pair and checks that the second slot uses the in-bounds target at 16
+even though the sequential PC is 48.
 
 | Branch prediction test | What it checks |
 |---|---|
