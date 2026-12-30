@@ -2482,7 +2482,7 @@ neighbor and the signed old value. LWU provides an unsigned control.
 drains can await delayed completions. In every cycle it compares the beat
 sets and the veto for the load queue's exclusion check with its model. Its two
 merge-rate benchmarks keep next-cycle acknowledgements for comparable drain
-counts.
+counts. A stalled L1D exercises the ordinary store stream's drain deadline.
 `tomasulo_wrapper_wbuf` enables the post-commit buffer, deferred L0 store
 writes and probe-cycle launches. It checks load forwarding and retries
 with stale probe data, then holds a drain response across fences, atomics,

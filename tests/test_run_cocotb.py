@@ -5437,7 +5437,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="Post-commit write buffer byte reuse, merging, overlapping and delayed "
         "drains, aged drain under load pressure, SQ cursor priority, forwarding, the beat "
         "sets for the load queue's exclusion check and per-byte order against a byte model, "
-        "including overlapping hot beats through refill",
+        "including overlapping hot beats through refill. "
+        "A stalled L1D exercises the ordinary store stream's drain deadline.",
         verilator_extra_args=("--assert",),
     ),
     "store_queue_axi": CocotbRunConfig(
