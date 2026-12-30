@@ -572,6 +572,12 @@ load result. The merge requires the LQ result to own the MEM adapter's input,
 with no store fault, SC result, or uncached-store completion ahead of it and
 the adapter idle.
 
+With RVY, MEM_RS takes the lane payloads from this merge and computes
+their valid bits separately. A registered result always keeps its lane.
+Otherwise the first free lane can take a staged load. All eligibility
+checks except the uncached store reply run in parallel with it. The
+reply has final priority over the load on either lane.
+
 INT_RS merges the token into its local CDB copies. Its issue tag inputs are
 registers that make the same lane selection one edge earlier, from the next
 CDB valids and the LQ's next staged tag, so the issue compares start at a

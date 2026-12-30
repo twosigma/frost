@@ -3851,10 +3851,39 @@ module tomasulo_wrapper #(
     cdb_bus_2_mem_qualified.valid,
     cdb_bus_mem_qualified.valid
   };
+`ifdef FROST_RVY
+  // An uncached store reply can delay the staged load. Prepare the
+  // other conditions first so the reply meets registered occupancy
+  // at the last gate. Keep the payload from the usual lane merge.
+  (* keep = "true" *) wire mem_load_without_store_reply;
+  assign mem_load_without_store_reply = EARLY_LOAD_WAKEUP && !sc_valid_wakeup_q &&
+      !store_misalign_fu_complete_reg.valid && !mem_adapter_result_pending &&
+      lq_fu_complete_staged && !lq_fu_complete.exception;
+  (* keep = "true" *) wire [1:0] mem_lane_valid;
+  assign mem_lane_valid[0] = cdb_bus_mem_qualified.valid ||
+      (mem_load_without_store_reply && !uncached_store_complete.valid);
+  assign mem_lane_valid[1] = cdb_bus_2_mem_qualified.valid ||
+      (cdb_bus_mem_qualified.valid && mem_load_without_store_reply &&
+       !uncached_store_complete.valid);
+  always_comb begin
+    mem_rs_cdb_0 = EARLY_LOAD_WAKEUP ? mem_rs_wakeup_0 : cdb_bus_mem_qualified;
+    mem_rs_cdb_1 = EARLY_LOAD_WAKEUP ? mem_rs_wakeup_1 : cdb_bus_2_mem_qualified;
+    mem_rs_cdb_0.valid = mem_lane_valid[0];
+    mem_rs_cdb_1.valid = mem_lane_valid[1];
+  end
+`ifndef SYNTHESIS
+`ifndef FORMAL
+  always @(posedge i_clk) if (sc_check_armed && i_rst_n)
+    p_mem_lane_valid_exact :
+    assert (mem_lane_valid == {mem_rs_wakeup_1.valid, mem_rs_wakeup_0.valid});
+`endif
+`endif
+`else
   // With EARLY_LOAD_WAKEUP off, MEM_RS takes the registered lanes directly,
   // bit for bit (invalid payloads included), with no merge logic between.
   assign mem_rs_cdb_0 = EARLY_LOAD_WAKEUP ? mem_rs_wakeup_0 : cdb_bus_mem_qualified;
   assign mem_rs_cdb_1 = EARLY_LOAD_WAKEUP ? mem_rs_wakeup_1 : cdb_bus_2_mem_qualified;
+`endif
   // The early token uses registered state and omits recovery gating for timing.
   // MEM_RS blocks new issue selection and dispatch during recovery. A retained
   // wakeup belongs to a surviving consumer, whose producer load is older and
