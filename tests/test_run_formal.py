@@ -3551,7 +3551,7 @@ FORMAL_TARGETS = [
         "absorption-cycle matching, pending coverage, delayed in-order completions, "
         "SQ cursor priority and the L1D credit contract; the load verdict and L0 fill veto "
         "from any state; with RVY, the capability lanes keep each granule's tag and "
-        "forward whole capabilities",
+        "forward whole capabilities, and each buffered byte and mask follows the strobes",
         tasks=(
             "bmc",
             "bmc_deep",
@@ -11588,7 +11588,10 @@ SBY_TASKS = [
     ("cover", "Search for reachable cover scenarios"),
     ("scan_bmc", "Check the write buffer's load verdict and fill veto from any state"),
     ("scan_cover", "Reach the write buffer's load verdict and fill veto scenarios"),
-    ("rvy_scan_bmc", "One-edge load verdict and fill veto with FROST_RVY=1"),
+    (
+        "rvy_scan_bmc",
+        "One-edge byte update, load verdict and fill veto with FROST_RVY=1",
+    ),
     ("rvy_scan_cover", "Load verdict and fill veto cases with FROST_RVY=1"),
     (
         "load_lanes_cover",

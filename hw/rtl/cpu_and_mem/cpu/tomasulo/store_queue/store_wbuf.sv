@@ -450,6 +450,45 @@ module store_wbuf #(
     end
   end
 
+  // Prepare each dword's data and strobes in parallel with the sector
+  // match. The late merge decision chooses between replacing the tail
+  // dword and updating individual bytes of the youngest entry. Only odd
+  // dwords can take the upper half of a capability store.
+  if (riscv_pkg::RVY) begin : gen_rvy_gather
+    for (genvar d = 0; d < 4; d++) begin : gen_dword
+      wire lower = sq_dw == 2'(d);
+      wire upper = in_cap && sq_dw_hi == 2'(d);
+      wire [63:0] payload = (d % 2 == 1 && in_cap) ? i_sq_write_hi : i_sq_write_data;
+      (* keep = "true" *) logic [7:0] strobes;
+      assign strobes = upper ? 8'hff : (lower ? i_sq_write_byte_en : 8'h00);
+      wire [7:0] fresh = i_sq_write_zero && !upper ? 8'h00 : strobes;
+      for (genvar i = 0; i < DEPTH; i++) begin : gen_entry
+        wire  new_entry = absorb && tail == IdxW'(i);
+        wire  youngest = yng == IdxW'(i);
+        (* keep = "true" *)logic replace_word;
+        assign replace_word = new_entry && (lower || upper);
+        always_ff @(posedge i_clk) begin
+          if (merge ? youngest : new_entry) mask_q[i][d] <= fresh | ({8{merge}} & mask_q[i][d]);
+          for (int b = 0; b < 8; b++)
+          if (merge ? (youngest && strobes[b]) : replace_word)
+            data_q[i][d][b*8+:8] <= payload[b*8+:8];
+        end
+      end
+    end
+  end else begin : gen_scalar_gather
+    always_ff @(posedge i_clk) begin
+      if (alloc) begin
+        for (int d = 0; d < 4; d++) mask_q[tail][d] <= '0;
+        mask_q[tail][sq_dw] <= i_sq_write_zero ? 8'h00 : i_sq_write_byte_en;
+        data_q[tail][sq_dw] <= i_sq_write_data;
+      end else if (merge) begin
+        mask_q[yng][sq_dw] <= mask_q[yng][sq_dw] | i_sq_write_byte_en;
+        for (int b = 0; b < 8; b++)
+        if (i_sq_write_byte_en[b]) data_q[yng][sq_dw][b*8+:8] <= i_sq_write_data[b*8+:8];
+      end
+    end
+  end
+
   // Payload (no reset; read only under valid masks). The drain payload loads
   // the dword that would drain on every cycle, so the credit does not reach
   // it: it is read only with dr_en_q, which follows a fire cycle, and a fire
@@ -459,21 +498,6 @@ module store_wbuf #(
     if (alloc) begin
       sec_q[tail] <= i_sq_write_addr[XLEN-1:5];
       buffered_q[tail] <= i_sq_write_buffered;
-      for (int d = 0; d < 4; d++) mask_q[tail][d] <= '0;
-      mask_q[tail][sq_dw] <= i_sq_write_zero ? 8'h00 : i_sq_write_byte_en;
-      data_q[tail][sq_dw] <= i_sq_write_data;
-      if (in_cap) begin
-        mask_q[tail][sq_dw_hi] <= 8'hff;
-        data_q[tail][sq_dw_hi] <= i_sq_write_hi;
-      end
-    end else if (merge) begin
-      mask_q[yng][sq_dw] <= mask_q[yng][sq_dw] | i_sq_write_byte_en;
-      for (int b = 0; b < 8; b++)
-      if (i_sq_write_byte_en[b]) data_q[yng][sq_dw][b*8+:8] <= i_sq_write_data[b*8+:8];
-      if (in_cap) begin
-        mask_q[yng][sq_dw_hi] <= 8'hff;
-        data_q[yng][sq_dw_hi] <= i_sq_write_hi;
-      end
     end
     dr_addr_q <= fire_l0_addr;
     dr_data_q <= d_zero ? 64'd0 : data_q[dptr_q][fire_dw];
@@ -889,6 +913,33 @@ module store_wbuf #(
       if (i_check_cap)
         assume (i_check_addr[3:0] == '0 && i_check_size == riscv_pkg::MEM_SIZE_DOUBLE);
     end
+    // Check a symbolic byte and its valid bit across one update from any
+    // state. Allocation clears the other masks. A merge preserves bytes
+    // outside the strobe, and a capability also writes the high dword.
+    (* anyconst *) logic [IdxW-1:0] f_row;
+    (* anyconst *) logic [1:0] f_dw;
+    (* anyconst *) logic [2:0] f_offset;
+    wire [7:0] f_byte = data_q[f_row][f_dw][f_offset*8+:8];
+    wire f_valid = mask_q[f_row][f_dw][f_offset];
+    logic [7:0] f_byte_q;
+    logic f_valid_q;
+    always_ff @(posedge i_clk) begin
+      f_byte_q  <= f_byte;
+      f_valid_q <= f_valid;
+      if (alloc && tail == f_row) begin
+        f_valid_q <= !i_sq_write_zero && sq_dw == f_dw && i_sq_write_byte_en[f_offset];
+        if (sq_dw == f_dw) f_byte_q <= i_sq_write_data[f_offset*8+:8];
+      end else if (merge && yng == f_row && sq_dw == f_dw && i_sq_write_byte_en[f_offset]) begin
+        f_valid_q <= 1'b1;
+        f_byte_q  <= i_sq_write_data[f_offset*8+:8];
+      end
+      if (((alloc && tail == f_row) || (merge && yng == f_row)) && in_cap && sq_dw_hi == f_dw) begin
+        f_valid_q <= 1'b1;
+        f_byte_q  <= i_sq_write_hi[f_offset*8+:8];
+      end
+    end
+    always_comb if (f_edge_q) p_scan_gather : assert ({f_valid, f_byte} == {f_valid_q, f_byte_q});
+
     logic f_cap_q, f_ctag_q, f_high_q, f_absorb_high_q;
     // The high dword of a capability store, met by a scalar load of that dword,
     // and a younger scalar store to the other dword of a capability load's

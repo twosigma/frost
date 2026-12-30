@@ -295,7 +295,9 @@ Only buffered intervals use the following absorption and drain rules.
   (a zero entry: one 64-byte block). A plain store merges into the youngest
   entry when that entry is of the same sector, unsealed and not a zero entry;
   otherwise it allocates at the tail. Byte masks keep the latest value of
-  each byte.
+  each byte. With RVY, each dword prepares its data and strobes beside
+  the sector match. A capability writes both halves of one granule.
+  Allocation replaces the masks. Merging updates just the selected bytes.
 - **Drain.** The oldest unsent entry writes one dword per cycle (the 64-bit
   beat and strobe of the data-tier bus) under the L1D's store credit, with at
   most two writes outstanding; a zero entry writes its block alone, with
@@ -434,6 +436,8 @@ and permits the oldest outstanding beat to complete after any delay. It
 excludes pass-through writes. Its `scan_bmc` task compares the load verdict, the
 forwarded bytes and `o_fill_veto` with a byte-by-byte walk of the entries over
 one edge from any buffer state, and `scan_cover` reaches five scenarios.
+With RVY, `rvy_scan_bmc` checks the forwarded tag and the data and mask
+of an arbitrary byte after allocation, merging or no write.
 `formal/tomasulo_wbuf_fill.sby` runs the real LQ, L0 and buffer in the wrapper
 and proves by induction that a cached read launched beside a buffered byte of
 its dword never fills the L0, even after the entry is freed.
