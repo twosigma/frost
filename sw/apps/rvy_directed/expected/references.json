@@ -1135,27 +1135,27 @@
       "instruction_count": null,
       "model_rev": null,
       "profile": "hybrid",
-      "provenance": "reference_model",
+      "provenance": "source_derived",
       "reference": {
         "banner": "h_vec_seg: integer-pointer-mode segment accesses under ddc",
         "checks": 14,
         "lines": 16,
         "path": "expected/hybrid/h_vec_seg.console",
-        "provenance": "reference_model",
-        "sha256": "23200d3386bdf8cef07b127b4d91f55aa848ee0c28b9683d545b63b0e3621a49",
-        "verdict": "<<PASS>>"
+        "provenance": "source_derived",
+        "sha256": "7688d1ed1a50b06cd2bd5b21fdb7eb9e13afc388e360313c983c6b1843fd3744",
+        "verdict": "<<FAIL>>"
       },
       "ruled_console": {
         "banner": "h_vec_seg: integer-pointer-mode segment accesses under ddc",
         "checks": 14,
         "lines": 16,
         "path": "expected/ruled/h_vec_seg.console",
-        "provenance": "ruled_console",
-        "sha256": "7688d1ed1a50b06cd2bd5b21fdb7eb9e13afc388e360313c983c6b1843fd3744",
-        "verdict": "<<FAIL>>"
+        "provenance": "source_derived",
+        "sha256": "23200d3386bdf8cef07b127b4d91f55aa848ee0c28b9683d545b63b0e3621a49",
+        "verdict": "<<PASS>>"
       },
       "source": "tests/vector/h_vec_seg.S",
-      "source_sha256": "c80c71aec5205a8abe2b7116035b1e7e4053e814085e0a227a38b7feb4fc13e5",
+      "source_sha256": "26c85f7115bced017f7a14398d4d247e31dee36b77b5dec9ba8b35c2e59a3e27",
       "vlen": 256
     },
     "hybrid:tests/vector/h_vec_tile.S": {
@@ -1941,27 +1941,27 @@
       "instruction_count": null,
       "model_rev": null,
       "profile": "hybridcap",
-      "provenance": "reference_model",
+      "provenance": "source_derived",
       "reference": {
         "banner": "vec_seg: segment loads and stores",
-        "checks": 90,
-        "lines": 92,
+        "checks": 91,
+        "lines": 93,
         "path": "expected/hybridcap/vec_seg.console",
-        "provenance": "reference_model",
-        "sha256": "7a022a76bf71d7b14159b43c278d8b03c32d2fb4ae690388c5b9dfb677abee8a",
-        "verdict": "<<PASS>>"
+        "provenance": "source_derived",
+        "sha256": "d173eca30837648c02e8484ef12259c3bb313696e0603dc44348ac8a0b22b95f",
+        "verdict": "<<FAIL>>"
       },
       "ruled_console": {
         "banner": "vec_seg: segment loads and stores",
-        "checks": 90,
-        "lines": 92,
+        "checks": 91,
+        "lines": 93,
         "path": "expected/ruled/vec_seg.console",
-        "provenance": "ruled_console",
-        "sha256": "447cbd570974ddc9e4ec6f219a59c466f23777aca0133d767d86a5f261bf7ffc",
-        "verdict": "<<FAIL>>"
+        "provenance": "source_derived",
+        "sha256": "2ecd2b07f0fe43765a559c35d0c50cc0f84e4785a3d52c226cf4fbab32bce594",
+        "verdict": "<<PASS>>"
       },
       "source": "tests/vector/vec_seg.S",
-      "source_sha256": "5f88ca9c877f0c5fef5925b96dd1c83597a26989f9222c57896edda691a9ecbd",
+      "source_sha256": "429b4c2114507d0f157d1b8519eb3dc5d704f7f93c9fbfb28c5241be17eff9cb",
       "vlen": 256
     },
     "hybridcap:tests/vector/vec_stride.S": {
@@ -3313,27 +3313,27 @@
       "instruction_count": null,
       "model_rev": null,
       "profile": "purecap",
-      "provenance": "reference_model",
+      "provenance": "source_derived",
       "reference": {
         "banner": "vec_seg: segment loads and stores",
-        "checks": 90,
-        "lines": 92,
+        "checks": 91,
+        "lines": 93,
         "path": "expected/purecap/vec_seg.console",
-        "provenance": "reference_model",
-        "sha256": "7a022a76bf71d7b14159b43c278d8b03c32d2fb4ae690388c5b9dfb677abee8a",
-        "verdict": "<<PASS>>"
+        "provenance": "source_derived",
+        "sha256": "d173eca30837648c02e8484ef12259c3bb313696e0603dc44348ac8a0b22b95f",
+        "verdict": "<<FAIL>>"
       },
       "ruled_console": {
         "banner": "vec_seg: segment loads and stores",
-        "checks": 90,
-        "lines": 92,
+        "checks": 91,
+        "lines": 93,
         "path": "expected/ruled/vec_seg.console",
-        "provenance": "ruled_console",
-        "sha256": "447cbd570974ddc9e4ec6f219a59c466f23777aca0133d767d86a5f261bf7ffc",
-        "verdict": "<<FAIL>>"
+        "provenance": "source_derived",
+        "sha256": "2ecd2b07f0fe43765a559c35d0c50cc0f84e4785a3d52c226cf4fbab32bce594",
+        "verdict": "<<PASS>>"
       },
       "source": "tests/vector/vec_seg.S",
-      "source_sha256": "5f88ca9c877f0c5fef5925b96dd1c83597a26989f9222c57896edda691a9ecbd",
+      "source_sha256": "429b4c2114507d0f157d1b8519eb3dc5d704f7f93c9fbfb28c5241be17eff9cb",
       "vlen": 256
     },
     "purecap:tests/vector/vec_stride.S": {

@@ -16,10 +16,10 @@
 // The exception of a segment that leaves the bounds is that of its first
 // field out of bounds: that field's address and the segment's index.
 //
-// RULED (expected/ruled/vec_seg.txt): the checks marked [FIELDS] state what
-// the reference model does with the fields ahead of the failing one: it has
-// loaded or stored them. FROST checks a whole segment before it accesses any
-// field and leaves all of them alone.
+// RULED (expected/ruled/vec_seg.txt): FROST checks a whole segment before
+// accessing any field and leaves all of them alone. The checks marked
+// [FIELDS] compare every byte (and saved tags) against that rule, including
+// the untouched fields of the refused segment and the tail behind it.
 #include "rvy_test.h"
 #include "vec.inc"
 
@@ -61,8 +61,6 @@
     yaddi   t4, a7, 16
     VFAULT "vlseg3e16.v, segment 2 field 2 partly out", CAUSE_CHERI_LOAD, 2, vlseg3e16.v v8, (a7)
     SEG3    2
-    EXP_COPY 4, s1, 12, 2
-    EXP_COPY VLENB + 4, s1, 14, 2
     CHECK_GROUP "[FIELDS] vlseg3e16.v, segment 2 field 2 partly out: data", 4
     // The base inside segment 0: field 0 is the one that fails.
     MKCAP   a7, VEC_DATA + 2, 22
@@ -100,17 +98,23 @@
     ld      a4, 0x40 + VLENB(s1)
     CHECK_RR "vsseg2e64.v: segment 0 field 1", a3, a4
     ld      a3, 16(s4)
-    ld      a4, 0x48(s1)
+    mv      a4, t6
     CHECK_RR "[FIELDS] vsseg2e64.v: segment 1 field 0", a3, a4
     ly      a3, 16(s4)
     ytagr   a3, a3
-    CHECK_EQ "[FIELDS] vsseg2e64.v: tag under segment 1", a3, 0
+    CHECK_EQ "[FIELDS] vsseg2e64.v: tag under segment 1", a3, 1
     ld      a3, 24(s4)
     yhir    a4, t6
     CHECK_RR "vsseg2e64.v: segment 1 field 1", a3, a4
     ly      a3, 32(s4)
     ytagr   a3, a3
     CHECK_EQ "vsseg2e64.v: tag under segment 2", a3, 1
+    EXP_OLD
+    EXP_COPY 0, s1, 0x40, 8
+    EXP_COPY 8, s1, 0x40 + VLENB, 8
+    sy      t6, 16(s3)
+    sy      t6, 32(s3)
+    CHECK_MEM "[FIELDS] vsseg2e64.v: memory", s4, 0x40
 
     // Strided: segments of two words at 0, 20, 40.
     MKCAP   a7, VEC_DATA, 45
@@ -124,7 +128,6 @@
     EXP_COPY VLENB, s1, 4, 4
     EXP_COPY 4, s1, 20, 4
     EXP_COPY VLENB + 4, s1, 24, 4
-    EXP_COPY 8, s1, 40, 4
     CHECK_GROUP "[FIELDS] vlsseg2e32.v, segment 2 field 1 partly out: data", 2
     MKCAP   a7, VEC_DATA + 0x1000, 45
     FILL    s4, VEC_OLD
@@ -136,7 +139,6 @@
     EXP_COPY 4, s1, 0x40 + VLENB, 4
     EXP_COPY 20, s1, 0x44, 4
     EXP_COPY 24, s1, 0x44 + VLENB, 4
-    EXP_COPY 40, s1, 0x48, 4
     CHECK_MEM "[FIELDS] vssseg2e32.v, segment 2 field 1 partly out: memory", s4, 0x40
 
     // Indexed: segments of four bytes at 32, 16, 40.
@@ -154,8 +156,6 @@
     EXP_COPY \f * VLENB, s1, 32 + \f, 1
     EXP_COPY \f * VLENB + 1, s1, 16 + \f, 1
     .endr
-    EXP_COPY 2, s1, 40, 1
-    EXP_COPY VLENB + 2, s1, 41, 1
     CHECK_GROUP "[FIELDS] vluxseg4ei8.v, segment 2 field 2 out: data", 4
     MKCAP   a7, VEC_DATA + 0x1000, 42
     FILL    s4, VEC_OLD
@@ -167,8 +167,6 @@
     EXP_COPY 32 + \f, s1, 0x40 + \f * VLENB, 1
     EXP_COPY 16 + \f, s1, 0x41 + \f * VLENB, 1
     .endr
-    EXP_COPY 40, s1, 0x42, 1
-    EXP_COPY 41, s1, 0x42 + VLENB, 1
     CHECK_MEM "[FIELDS] vsoxseg4ei8.v, segment 2 field 2 out: memory", s4, 0x40
 
     // Fault-only-first: a field out of bounds in segment 2 trims vl; in
@@ -194,7 +192,6 @@
     csrr    a3, vl
     CHECK_EQ "vlseg2e64ff.v, segment 0 field 1 out: vl", a3, 4
     EXP_OLD
-    EXP_COPY 0, s1, 0, 8
     CHECK_GROUP "[FIELDS] vlseg2e64ff.v, segment 0 field 1 out: data", 2
 
     // Eight fields of eight bytes: the largest segment, its last field out.
@@ -206,9 +203,6 @@
     EXP_OLD
     .irp    f, 0, 1, 2, 3, 4, 5, 6, 7
     EXP_COPY \f * VLENB, s1, 8 * \f, 8
-    .if     \f < 7
-    EXP_COPY \f * VLENB + 8, s1, 64 + 8 * \f, 8
-    .endif
     .endr
     CHECK_GROUP "[FIELDS] vlseg8e64.v, segment 1 field 7 partly out: data", 8
 
@@ -235,21 +229,17 @@
     yaddi   t4, a7, 28
     VFAULT "low RAM: vlseg2e32.v, segment 3 field 1 out", CAUSE_CHERI_LOAD, 3, vlseg2e32.v v8, (a7)
     EXP_OLD
-    .irp    i, 0, 1, 2, 3
+    .irp    i, 0, 1, 2
     EXP_COPY 4 * \i, s1, 8 * \i, 4
-    .if     \i < 3
     EXP_COPY VLENB + 4 * \i, s1, 8 * \i + 4, 4
-    .endif
     .endr
     CHECK_GROUP "[FIELDS] low RAM: vlseg2e32.v, segment 3 field 1 out: data", 2
     FILL    s4, VEC_OLD
     VFAULT "low RAM: vsseg2e32.v, segment 3 field 1 out", CAUSE_CHERI_STORE, 3, vsseg2e32.v v16, (a7)
     EXP_OLD
-    .irp    i, 0, 1, 2, 3
+    .irp    i, 0, 1, 2
     EXP_COPY 8 * \i, s1, 0x40 + 4 * \i, 4
-    .if     \i < 3
     EXP_COPY 8 * \i + 4, s1, 0x40 + VLENB + 4 * \i, 4
-    .endif
     .endr
     CHECK_MEM "[FIELDS] low RAM: vsseg2e32.v, segment 3 field 1 out: memory", s4, 0x40
     VEC_END

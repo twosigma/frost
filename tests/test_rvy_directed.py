@@ -57,8 +57,12 @@ CHECK_PREFIXES = ("  PASS: ", "  FAIL: ")
 PROGRAM_CHECKS_ONLY = frozenset(
     {"tests/vector/vec_tile.S", "tests/vector/h_vec_tile.S"}
 )
-SOURCE_DERIVED_REFS: frozenset[str] = frozenset()
-SOURCE_DERIVED_RULED = frozenset({"tests/csr/csr_pmm.S"})
+SOURCE_DERIVED_REFS = frozenset(
+    {"tests/vector/h_vec_seg.S", "tests/vector/vec_seg.S"}
+)
+SOURCE_DERIVED_RULED = frozenset(
+    {"tests/csr/csr_pmm.S", "tests/vector/h_vec_seg.S", "tests/vector/vec_seg.S"}
+)
 
 
 def parse_manifest(
