@@ -1646,7 +1646,8 @@ def main() -> None:
         action="store_true",
         help=(
             "Build the application to run from the cached DDR region "
-            "(MEM_CONFIG=ddr); needs a board with DDR"
+            "(MEM_CONFIG=ddr). This requires a board with DDR and is the "
+            "default for coremark_pro_cjpeg."
         ),
     )
     parser.add_argument(
@@ -1879,7 +1880,8 @@ def main() -> None:
 
     if not args.software_app:
         parser.error("software_app is required unless using --list-targets")
-    if args.ddr or os.environ.get("MEM_CONFIG", "bram") != "bram":
+    mem_config = "ddr" if args.ddr else os.environ.get("MEM_CONFIG")
+    if mem_config not in (None, "bram"):
         if args.software_app == "irq_take_hold_test":
             parser.error("irq_take_hold_test requires BRAM execution")
         if args.software_app in {"ddr_walk", "x3_ecc_capture_order"}:
@@ -1945,6 +1947,11 @@ def main() -> None:
             f"'{args.software_app}' uses the DDR-backed cached region, which "
             f"board '{args.board}' does not provide in this bitstream."
         )
+    if args.software_app == "coremark_pro_cjpeg":
+        if mem_config == "bram":
+            parser.error("Official cjpeg requires DDR (MEM_CONFIG=ddr).")
+        if mem_config is None:
+            mem_config = "ddr"
 
     coremark_pro_error = coremark_pro_hardware_error(args.software_app)
     if coremark_pro_error is not None:
@@ -2334,7 +2341,7 @@ def main() -> None:
         clock_freq,
         coremark_iterations,
         make_vars,
-        mem_config="ddr" if args.ddr else None,
+        mem_config=mem_config,
         debug=args.debug,
         **board_memory,
         board=args.board,
@@ -2363,7 +2370,7 @@ def main() -> None:
             descriptor = validate_prebuilt_app(
                 app_dir,
                 clock_freq,
-                "ddr" if args.ddr else os.environ.get("MEM_CONFIG", "bram"),
+                "bram" if mem_config is None else mem_config,
                 args.debug or os.environ.get("FROST_DEBUG") == "1",
                 app_name=args.software_app,
                 make_vars=make_vars,

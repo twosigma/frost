@@ -157,6 +157,8 @@ Bare-metal programs link statically, without PIE, against FROST's own startup
 code, linker scripts, and runtime. CoreMark-PRO takes its math routines from
 musl's `libc.a` but brings its own minimal runtime; it does not use Linux
 startup code or system calls.
+The official `coremark_pro` cjpeg image puts the full Rose256 data in DDR and
+keeps its boot stub in on-chip memory. See the [DDR linker script](../sw/common/link_ddr.ld).
 
 ## Maintaining the image
 

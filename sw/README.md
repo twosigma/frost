@@ -40,7 +40,7 @@ changes or after a change to a header included only through `APP_TUNE_FLAGS`.
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `RISCV_PREFIX` | `riscv64-linux-` | Toolchain prefix |
-| `MEM_CONFIG` | `bram` | Program placement: `bram` or `ddr` |
+| `MEM_CONFIG` | `bram` for most applications | Select `bram` or `ddr` for program placement |
 | `OPT_LEVEL` | `-O3` | Optimization level |
 | `UNROLL_LOOPS` | `-funroll-loops` | Set empty to disable loop unrolling |
 | `MABI` | `lp64d` | ABI |
@@ -52,6 +52,16 @@ changes or after a change to a header included only through `APP_TUNE_FLAGS`.
 | `EXTRA_ASM_SRC` | empty | Assembly sources linked with the C startup code |
 | `LINKER_SCRIPT` | set by `MEM_CONFIG` | Replaces the common linker script |
 | `GENERATE_IMEM_INIT` | `0` | `1` also writes the split instruction-BRAM init files for Vivado |
+
+Build the official `coremark_pro` cjpeg image with this command.
+
+```bash
+make -C sw/apps/coremark_pro WORKLOAD=cjpeg-rose7-preset COREMARK_PRO_OFFICIAL=1
+```
+
+The official cjpeg image defaults to DDR. Setting `MEM_CONFIG=bram` fails
+before compilation because the Rose256 preset exceeds the on-chip ROM budget.
+The small simulation build uses `COREMARK_PRO_OFFICIAL=0` and defaults to BRAM.
 
 `-march` is `rv64` followed by `FROST_MARCH_EXTENSIONS`, which defaults to
 `imafdc_zicsr_zicntr_zihpm_zifencei_zicbop_zicboz_zfa_zfh_zimop_zcb_zba_zbb_zbc_zbs_zicond_zbkb_zbkc_zihintpause_zawrs`. An app

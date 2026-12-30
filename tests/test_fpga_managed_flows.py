@@ -3004,6 +3004,7 @@ def test_coremark_pro_modes_build_for_each_board(
 ) -> None:
     """Every registered workload reaches compilation with explicit mode settings."""
     monkeypatch.delenv("FROST_CPU_CLK_HZ", raising=False)
+    monkeypatch.delenv("MEM_CONFIG", raising=False)
     monkeypatch.setattr(
         sys, "argv", ["load_software.py", board, app, mode, "--build-only"]
     )
@@ -3033,6 +3034,68 @@ def test_coremark_pro_modes_build_for_each_board(
             reference_args = reference["COREMARK_PRO_RUN_ARGS"].split()
             assert int(run_args[1][2:]) == 2 * int(reference_args[1][2:])
     assert options["ddr_bytes"] == (1 << 30 if board == "x3" else 1 << 31)
+    assert options["mem_config"] == ("ddr" if app == "coremark_pro_cjpeg" else None)
+
+
+@pytest.mark.parametrize(
+    "memory,extra",
+    [(None, []), ("ddr", []), ("bram", ["--ddr"])],
+)
+def test_coremark_pro_cjpeg_skip_build_expects_ddr(
+    monkeypatch: pytest.MonkeyPatch, memory: str | None, extra: list[str]
+) -> None:
+    """The loader checks a prebuilt cjpeg image against the DDR configuration."""
+    if memory is None:
+        monkeypatch.delenv("MEM_CONFIG", raising=False)
+    else:
+        monkeypatch.setenv("MEM_CONFIG", memory)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["load_software.py", "x3", "coremark_pro_cjpeg", "-v1", "--skip-build", *extra],
+    )
+    monkeypatch.setattr(
+        loader, "compile_app_for_board", lambda *a, **k: pytest.fail("must not rebuild")
+    )
+    validated: list[str] = []
+    monkeypatch.setattr(
+        loader, "validate_prebuilt_app", lambda *a, **k: validated.append(a[2])
+    )
+    monkeypatch.setattr(loader, "select_target", lambda *a, **k: TARGET)
+    monkeypatch.setattr(loader, "run_vivado", lambda command: None)
+    loader.main()
+    assert validated == ["ddr"]
+
+
+@pytest.mark.parametrize("has_ddr", [True, False])
+def test_coremark_pro_cjpeg_rejects_bram_before_build_or_target(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], has_ddr: bool
+) -> None:
+    """An explicit BRAM request or a board without DDR fails before build or load."""
+    monkeypatch.setattr(
+        sys, "argv", ["load_software.py", "x3", "coremark_pro_cjpeg", "-v1"]
+    )
+    monkeypatch.setitem(loader.BOARD_CONFIG["x3"], "has_ddr", has_ddr)
+    if has_ddr:
+        monkeypatch.setenv("MEM_CONFIG", "bram")
+        error = "Official cjpeg requires DDR (MEM_CONFIG=ddr)."
+    else:
+        monkeypatch.delenv("MEM_CONFIG", raising=False)
+        error = (
+            "'coremark_pro_cjpeg' uses the DDR-backed cached region, which "
+            "board 'x3' does not provide"
+        )
+    monkeypatch.setattr(
+        loader, "compile_app_for_board", lambda *a, **k: pytest.fail("build ran")
+    )
+    monkeypatch.setattr(
+        loader, "select_target", lambda *a, **k: pytest.fail("cable touched")
+    )
+    with pytest.raises(SystemExit) as rejected:
+        loader.main()
+    assert rejected.value.code == 2
+    diagnostic = capsys.readouterr().err.splitlines()[-1]
+    assert diagnostic.startswith(f"load_software.py: error: {error}")
 
 
 def test_coremark_pro_submission_sample_reaches_the_build(

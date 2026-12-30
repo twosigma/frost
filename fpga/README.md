@@ -81,6 +81,7 @@ connection does not stop the server or release the cable.
 ./fpga/load_software/load_software.py x3 hello_world
 ./fpga/load_software/load_software.py x3 hello_world --ddr
 ./fpga/load_software/load_software.py x3 coremark_pro_core -v1
+./fpga/load_software/load_software.py x3 coremark_pro_cjpeg -v1
 ./fpga/load_software/load_software.py x3 coremark_pro_radix2 -v0
 ./fpga/load_software/load_software.py x3 vec_state_test
 ./fpga/load_software/load_software.py vcu118 vec_state_test
@@ -92,6 +93,11 @@ VCU118 iteration budgets are estimates derived from the X3 settings. The
 single performance sweep warns if a sample lasts less than ten seconds.
 See [Collecting CoreMark-PRO results](#collecting-coremark-pro-results)
 for the full submission procedure.
+
+The loader defaults `coremark_pro_cjpeg` to DDR, including with `--build-only`
+and `--skip-build`. A `MEM_CONFIG=bram` request without `--ddr` fails before
+compilation. Loading the official cjpeg image requires a board with DDR.
+
 The loader holds the CPU in reset while writing DDR and low BRAM. It sends
 the release command after both images are written. The
 [loading protocol](../boards/README.md#jtag-based-software-loading) explains
@@ -558,6 +564,7 @@ nine CoreMark-PRO workloads and Debian from an NFS root. The CoreMark-PRO
 stage uses one performance sample per workload for regression checks. Four
 CoreMark variants run after the Debian checks in the same session. The DDR
 ECC check runs last where supported.
+The cjpeg regression sample uses the loader's DDR default.
 Prepare the [Debian export](../docs/debian_nfsroot.md#hardware-regression) and
 describe it in the Git-ignored `fpga/site.env`:
 

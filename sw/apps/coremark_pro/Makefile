@@ -154,11 +154,15 @@ ifeq ($(WORKLOAD),core)
 
 else ifeq ($(WORKLOAD),cjpeg-rose7-preset)
   # consumer_v2/cjpeg = libjpeg compressor driven by the MITH "lite" harness.
-  # Official builds use the Rose256 preset required by cjpeg-rose7-preset.
+  # Official builds use the Rose256 preset, whose image requires DDR.
   # Simulation builds use frost_cjpeg_tiny.c, which feeds the upstream cjpeg
   # compressor a tiny generated BMP and CRC-checks the result.
   WL_DIR   := cjpeg-rose7-preset
   ifeq ($(COREMARK_PRO_OFFICIAL),1)
+    MEM_CONFIG ?= ddr
+    ifeq ($(MEM_CONFIG),bram)
+      $(error Official cjpeg requires DDR (MEM_CONFIG=ddr))
+    endif
     WL_BENCH := \
         $(B)/consumer_v2/cjpeg/bmark_lite.c \
         $(B)/consumer_v2/cjpeg/bm_lib.c \

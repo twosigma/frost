@@ -273,6 +273,51 @@ def test_sysreset_image_clears_the_retained_marker(
     assert rows[address // 8] & 0xFFFFFFFF == 0
 
 
+@pytest.mark.parametrize(
+    "workload,official,settings,memory",
+    [
+        ("cjpeg-rose7-preset", 1, (), "ddr"),
+        ("cjpeg-rose7-preset", 1, ("MEM_CONFIG=ddr",), "ddr"),
+        ("cjpeg-rose7-preset", 0, (), "bram"),
+        ("cjpeg-rose7-preset", 0, ("MEM_CONFIG=ddr",), "ddr"),
+        ("core", 1, (), "bram"),
+    ],
+)
+def test_coremark_pro_selects_linker_for_memory(
+    tmp_path: Path, workload: str, official: int, settings: tuple[str, ...], memory: str
+) -> None:
+    """The Makefile selects an image layout without requiring upstream sources."""
+    app = scratch_app(tmp_path, "coremark_pro")
+    result = build(
+        app,
+        ".frost-build-config.bin",
+        f"WORKLOAD={workload}",
+        f"COREMARK_PRO_OFFICIAL={official}",
+        *settings,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    stamp = (app / ".frost-build-config.bin").read_text().split("|")
+    linker = "link_ddr.ld" if memory == "ddr" else "link.ld"
+    assert f"MEM_CONFIG={memory}" in stamp
+    assert f"LINKER_SCRIPT=../../common/{linker}" in stamp
+
+
+def test_official_cjpeg_rejects_bram_before_compiling(tmp_path: Path) -> None:
+    """An unsupported layout fails before Make looks for benchmark sources."""
+    app = scratch_app(tmp_path, "coremark_pro")
+    result = build(
+        app,
+        "--dry-run",
+        "WORKLOAD=cjpeg-rose7-preset",
+        "COREMARK_PRO_OFFICIAL=1",
+        "MEM_CONFIG=bram",
+        "CMP_DIR=missing",
+    )
+    assert result.returncode == 2
+    assert not result.stdout
+    assert "Official cjpeg requires DDR (MEM_CONFIG=ddr)." in result.stderr
+
+
 def test_submission_build_uses_the_upstream_inputs(tmp_path: Path) -> None:
     """The submission mode needs upstream's default inputs and its MITH entry."""
     if not CMP_WORKLOAD.is_file():
