@@ -34,6 +34,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = SCRIPT_DIR.parent.parent
 
 sys.path.insert(0, str(SCRIPT_DIR.parent / "common"))
+sys.path.insert(0, str(PROJECT_ROOT / "sw" / "common"))
 sys.path.insert(0, str(PROJECT_ROOT / "sw" / "apps"))
 sys.path.insert(0, str(PROJECT_ROOT / "linux"))
 sys.path.insert(0, str(PROJECT_ROOT))
@@ -45,6 +46,7 @@ from frost_boot_image import (  # noqa: E402
     read_prebuilt_dtb,
     validate_platform_dtb,
 )
+from ddr_layout import ddr_data_bytes  # noqa: E402
 from debian_kernel import kernel_image  # noqa: E402
 from hw_defaults import CPU_ECC_READER_BOARDS  # noqa: E402
 from hw_target import add_target_args, select_target, validate_target_args  # noqa: E402
@@ -479,8 +481,7 @@ def linux_ddr_limit(
     An RVY design keeps its capability tag table in the top 1/128 of DDR,
     where every access faults, so Linux's memory ends below it.
     """
-    if rvy_hybrid:
-        ddr_bytes -= ddr_bytes // 128
+    ddr_bytes = ddr_data_bytes(ddr_bytes, rvy_hybrid)
     if override is None:
         return ddr_bytes
     try:
@@ -973,6 +974,7 @@ def compile_app_for_board(
     vector: bool = False,
     vlen: int | None = None,
     rvy_hybrid: bool = False,
+    purecap_only: bool = False,
 ) -> bool:
     """Compile an app with board settings and optional Make overrides.
 
@@ -985,10 +987,15 @@ def compile_app_for_board(
     vector build, vlen selects the Zvl*b names in the generated device tree.
     rvy_hybrid builds for the RVY hybrid design, which runs integer programs:
     the program and Linux's memory end below the capability tag table.
+    purecap_only builds for the purecap-only RVY design, whose program the
+    environment selects with FROST_PURECAP=1.
     """
     env = os.environ.copy()
     if rvy_hybrid:
         env |= {"FROST_RVY": "1", "FROST_RVY_HYBRID": "1", "FROST_PURECAP": "0"}
+    elif purecap_only:
+        env["FROST_RVY"] = "1"
+        env.pop("FROST_RVY_HYBRID", None)
     if "RISCV_PREFIX" not in env:
         env["RISCV_PREFIX"] = default_riscv_prefix(PROJECT_ROOT)
 
@@ -1099,6 +1106,101 @@ def compile_app_for_board(
     except Exception as e:
         print(f"Error compiling {app_name}: {e}", file=sys.stderr)
         return False
+
+
+def _build_config_fields(config_bytes: bytes) -> dict[str, str]:
+    """Return the fields of a .frost-build-config.bin stamp."""
+    config: dict[str, str] = {}
+    for field in config_bytes.decode().strip().split("|"):
+        key, separator, value = field.partition("=")
+        if not separator or key in config:
+            raise ValueError("invalid or duplicate prebuilt Make configuration field")
+        config[key] = value.strip()
+    return config
+
+
+def purecap_only_app_error(
+    app_name: str, skip_build: bool, environment: Mapping[str, str]
+) -> str | None:
+    """Why the purecap-only RVY design cannot take this load, or None.
+
+    That design runs purecap code only, and every RVY design keeps its tag
+    table where ddr_walk and the X3 ECC capture test reach.
+    """
+    if app_name in {"ddr_walk", "x3_ecc_capture_order"}:
+        return (
+            f"{app_name} covers all of DDR, and the RVY design's capability tag "
+            "table is there; it needs an image built with --no-rvy"
+        )
+    if app_name in {"linux_boot", "opensbi_smoke"}:
+        return (
+            f"{app_name} runs integer software, which the purecap-only RVY design "
+            "does not run"
+        )
+    if not skip_build and environment.get("FROST_PURECAP", "").strip() != "1":
+        return (
+            "the recorded VCU118 bitstream is the purecap-only RVY design, which "
+            "runs purecap code only: set FROST_PURECAP=1 and FROST_RVY_LLVM for a "
+            "purecap build"
+        )
+    return None
+
+
+def _read_build_config(app_dir: Path) -> dict[str, str]:
+    """Return an app's build stamp fields, or {} without a readable stamp."""
+    try:
+        return _build_config_fields(
+            (app_dir / ".frost-build-config.bin").read_bytes()
+        )
+    except (OSError, ValueError):
+        return {}
+
+
+def is_purecap_build(config: Mapping[str, str]) -> bool:
+    """Return whether a build stamp is of an RVY purecap program."""
+    return config.get("LINKER_SCRIPT", "").endswith("_purecap.ld")
+
+
+def image_design_error(
+    app_dir: Path,
+    config: Mapping[str, str],
+    *,
+    rvy_hybrid: bool,
+    purecap_only: bool | None,
+) -> str | None:
+    """Why the built bare-metal image does not fit the design, or None.
+
+    ``config`` is the image's build stamp: it tells integer from purecap code,
+    and whether an integer program was built for an RVY design. Assembly-only
+    and CoreMark-PRO builds have the same code on every design. purecap_only is
+    None without a recorded design, where a design that is not the hybrid one
+    may be either.
+    """
+    flags = config.get("CFLAGS", "").split()
+    if is_purecap_build(config):
+        hybrid_start = "-DFROST_PURECAP_HYBRID" in flags
+        if rvy_hybrid and hybrid_start:
+            return None
+        if not rvy_hybrid and not hybrid_start and purecap_only is not False:
+            return None
+        design = (
+            "the RVY hybrid design"
+            if rvy_hybrid
+            else "the purecap-only RVY design" if purecap_only else "a design without RVY"
+        )
+        return f"{app_dir.name} holds a purecap image that {design} does not run"
+    if purecap_only:
+        return (
+            f"{app_dir.name} holds an integer image; the purecap-only RVY design "
+            "runs purecap code only"
+        )
+    if "CFLAGS" in config and ("-DFROST_RVY_DESIGN=1" in flags) != rvy_hybrid:
+        design = "an RVY design" if rvy_hybrid else "a design without RVY"
+        return (
+            f"{app_dir.name} was not built for {design}; run --build-only first, "
+            "with the matching --rvy-hybrid or --no-rvy-hybrid"
+        )
+    return None
 
 
 def _image_bytes(path: Path, capacity: int) -> int:
@@ -1284,12 +1386,7 @@ def validate_prebuilt_app(
                 f"missing prebuilt file: {app_dir / name}; run --build-only first"
             )
     config_bytes = (app_dir / ".frost-build-config.bin").read_bytes()
-    config: dict[str, str] = {}
-    for field in config_bytes.decode().strip().split("|"):
-        key, separator, value = field.partition("=")
-        if not separator or key in config:
-            raise ValueError("invalid or duplicate prebuilt Make configuration field")
-        config[key] = value.strip()
+    config = _build_config_fields(config_bytes)
     effective_memory = "ddr" if app_name in FORCED_DDR_APPS else mem_config
     required = {
         "MEM_CONFIG": effective_memory,
@@ -1808,11 +1905,13 @@ def main() -> None:
         ).read()
 
     recorded_clock: int | None = None
+    # Whether the recorded design runs purecap code only; None when unknown.
+    purecap_only: bool | None = None
     image_switches: dict[str, str] = {}
 
     def check_vcu118_image(target: str | None) -> int | None:
         """Check the selected image profile and return its vector width."""
-        nonlocal recorded_clock
+        nonlocal recorded_clock, purecap_only
         try:
             vcu118_meta = read_profile(target)
             if vcu118_meta is not None:
@@ -1825,6 +1924,13 @@ def main() -> None:
         if vcu118_meta is not None:
             recorded_clock = int(vcu118_meta["cpu_clock_hz"])
             recorded_hybrid = bool(vcu118_meta.get("rvy_hybrid", False))
+            purecap_only = bool(vcu118_meta.get("rvy", False)) and not recorded_hybrid
+            if purecap_only:
+                error = purecap_only_app_error(
+                    args.software_app, args.skip_build, os.environ
+                )
+                if error is not None:
+                    parser.error(error)
             if args.rvy_hybrid is None:
                 args.rvy_hybrid = recorded_hybrid
             elif args.rvy_hybrid != recorded_hybrid:
@@ -2024,6 +2130,7 @@ def main() -> None:
                 ),
                 "clk_hz": clock_freq,
                 "mem_limit": mem_limit,
+                "rvy_hybrid": rvy_hybrid,
             }
             if args.skip_build or os.environ.get("FROST_LINUX_PREBUILT") == "1":
                 prebuilt_txt = app_dir / "sw_ddr.txt"
@@ -2136,6 +2243,11 @@ def main() -> None:
     compile_vector: dict[str, bool] = {"vector": True} if vcu118_vector else {}
     compile_vlen: dict[str, int] = {} if linux_vlen is None else {"vlen": linux_vlen}
     compile_rvy: dict[str, bool] = {"rvy_hybrid": True} if rvy_hybrid else {}
+    # A purecap build for a design not known to lack RVY is for the
+    # purecap-only design.
+    purecap_build = os.environ.get("FROST_PURECAP", "").strip() == "1"
+    if purecap_only or (purecap_only is None and not rvy_hybrid and purecap_build):
+        compile_rvy = {"purecap_only": True}
     if not args.skip_build and not compile_app_for_board(
         args.software_app,
         app_dir,
@@ -2152,6 +2264,8 @@ def main() -> None:
     ):
         print(f"Error: Failed to compile {args.software_app}", file=sys.stderr)
         sys.exit(1)
+
+    build_config = _read_build_config(app_dir)
 
     descriptor = None
     # Validate the images and build settings of debuggable applications for
@@ -2199,6 +2313,18 @@ def main() -> None:
         if args.board == "vcu118":
             check_vcu118_image(selected_target)
 
+    # The recorded design is known by now: an image built for another one is
+    # refused. A build made here is right for a hybrid design and one without
+    # RVY, but not every app has a purecap build.
+    purecap_image = is_purecap_build(build_config)
+    if args.software_app in DEBUG_APPS and (
+        args.skip_build or purecap_only or purecap_image
+    ):
+        error = image_design_error(
+            app_dir, build_config, rvy_hybrid=rvy_hybrid, purecap_only=purecap_only
+        )
+        if error is not None:
+            parser.error(error)
     # Vivado options must precede -tclargs or Tcl receives them as arguments.
     vivado_command = [
         args.vivado_path,

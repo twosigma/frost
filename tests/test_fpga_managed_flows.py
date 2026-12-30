@@ -4211,6 +4211,105 @@ def test_hybrid_programs_end_below_the_tag_table(
     assert not environments
 
 
+# The record build.py writes for a --no-rvy-hybrid VCU118 bitstream.
+PURECAP_ONLY_RECORD = {
+    "vector": True,
+    "vlen": 256,
+    "cpu_clock_hz": 125_000_000,
+    "rvy": True,
+    "rvy_hybrid": False,
+}
+
+
+@pytest.mark.parametrize(
+    "app, purecap, refused",
+    (
+        ("hello_world", None, "set FROST_PURECAP=1"),
+        ("linux_boot", "1", "runs integer software"),
+        ("opensbi_smoke", "1", "runs integer software"),
+        ("hello_world", "1", None),
+    ),
+)
+def test_recorded_purecap_only_design_takes_purecap_programs(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    app: str,
+    purecap: str | None,
+    refused: str | None,
+) -> None:
+    """A purecap-only bitstream runs purecap code, and no integer software."""
+    monkeypatch.setattr(
+        loader, "read_vcu118_bitstream_metadata", lambda _root: PURECAP_ONLY_RECORD
+    )
+    monkeypatch.setattr(loader, "validate_prebuilt_app", lambda *a, **k: {})
+    for name in ("FROST_CPU_CLK_HZ", "FROST_LINUX_RVY_HYBRID", "FROST_PURECAP"):
+        monkeypatch.delenv(name, raising=False)
+    if purecap is not None:
+        monkeypatch.setenv("FROST_PURECAP", purecap)
+    builds: list[tuple[bool, bool]] = []
+
+    def compile_app(*_args: Any, **build: Any) -> bool:
+        builds.append(
+            (build.get("rvy_hybrid", False), build.get("purecap_only", False))
+        )
+        return True
+
+    monkeypatch.setattr(loader, "compile_app_for_board", compile_app)
+    argv = ["load", "vcu118", app, "--build-only", "--no-rvy-hybrid", "--vector"]
+    monkeypatch.setattr(sys, "argv", argv)
+    if refused is None:
+        loader.main()
+        assert builds == [(False, True)]
+        return
+    with pytest.raises(SystemExit):
+        loader.main()
+    assert refused in capsys.readouterr().err
+    assert not builds
+
+
+INTEGER_STAMP = {"CFLAGS": "-O3", "LINKER_SCRIPT": "../../common/link.ld"}
+HYBRID_STAMP = {**INTEGER_STAMP, "CFLAGS": "-O3 -DFROST_RVY_DESIGN=1"}
+PURECAP_STAMP = {"CFLAGS": "-O3", "LINKER_SCRIPT": "../../common/link_purecap.ld"}
+HYBRID_START_STAMP = {**PURECAP_STAMP, "CFLAGS": "-DFROST_PURECAP_HYBRID"}
+ASSEMBLY_STAMP = {"ASM_FLAGS": "", "LINKER_SCRIPT": "../../common/link.ld"}
+
+
+@pytest.mark.parametrize(
+    "stamp, rvy_hybrid, purecap_only, refused",
+    (
+        (INTEGER_STAMP, False, False, None),
+        (INTEGER_STAMP, False, None, None),
+        (INTEGER_STAMP, True, False, "not built for an RVY design"),
+        (INTEGER_STAMP, False, True, "holds an integer image"),
+        (HYBRID_STAMP, True, False, None),
+        (HYBRID_STAMP, False, False, "not built for a design without RVY"),
+        (ASSEMBLY_STAMP, True, False, None),
+        (ASSEMBLY_STAMP, False, True, "holds an integer image"),
+        (PURECAP_STAMP, False, True, None),
+        (PURECAP_STAMP, False, None, None),
+        (PURECAP_STAMP, False, False, "a design without RVY does not run"),
+        (PURECAP_STAMP, True, False, "the RVY hybrid design does not run"),
+        (HYBRID_START_STAMP, True, False, None),
+        (HYBRID_START_STAMP, False, True, "the purecap-only RVY design does not run"),
+    ),
+)
+def test_image_design_must_match(
+    tmp_path: Path,
+    stamp: dict[str, str],
+    rvy_hybrid: bool,
+    purecap_only: bool | None,
+    refused: str | None,
+) -> None:
+    """A build stamp tells which designs run its image."""
+    error = loader.image_design_error(
+        tmp_path, stamp, rvy_hybrid=rvy_hybrid, purecap_only=purecap_only
+    )
+    if refused is None:
+        assert error is None
+    else:
+        assert error is not None and refused in error
+
+
 @pytest.mark.parametrize("change", ["replace", "remove"])
 def test_vcu118_checks_published_profile_before_discovery(
     vcu118_project: Path,

@@ -4529,7 +4529,8 @@ def _main() -> int:
         help=(
             f"The image has the vector unit ({VCU118_VECTOR_CLOCK_FREQ} Hz CPU clock "
             "with --no-rvy-hybrid, vector stages enabled, --vector forwarded to "
-            "load_software.py; default: on, but off for vcu118 with --no-rvy-hybrid)"
+            "load_software.py; default: the recorded VCU118 image's setting, else "
+            "on, but off for vcu118 with --no-rvy-hybrid)"
         ),
     )
     parser.add_argument(
@@ -4579,8 +4580,19 @@ def _main() -> int:
             "pass --rvy-hybrid/--no-rvy-hybrid directly so the loader and judge use "
             "the same clock"
         )
+    # The recorded image's design is the default; without a record it is
+    # build.py's.
+    vcu118_meta: dict[str, Any] | None = None
+    if board == "vcu118":
+        try:
+            vcu118_meta = read_vcu118_bitstream_metadata(args.repo)
+        except ValueError as error:
+            parser.error(str(error))
     if args.vector is None and board == "vcu118":
-        args.vector = DEFAULT_RVY if args.rvy_hybrid is None else args.rvy_hybrid
+        if vcu118_meta is not None:
+            args.vector = bool(vcu118_meta["vector"])
+        else:
+            args.vector = DEFAULT_RVY if args.rvy_hybrid is None else args.rvy_hybrid
     vcu118_vector = board == "vcu118" and bool(args.vector)
 
     if args.vlen == 0 and args.vec_advertise:
@@ -4664,14 +4676,19 @@ def _main() -> int:
             parser.error(
                 f"--vlen 0 cannot run vector-unit stages: {', '.join(vector_only)}"
             )
-    vcu118_meta: dict[str, Any] | None = None
     if board == "vcu118":
-        try:
-            vcu118_meta = read_vcu118_bitstream_metadata(args.repo)
-        except ValueError as error:
-            parser.error(str(error))
         if vcu118_meta is not None:
             recorded_hybrid = bool(vcu118_meta.get("rvy_hybrid", False))
+            if (
+                vcu118_meta.get("rvy", False)
+                and not recorded_hybrid
+                and os.environ.get("FROST_PURECAP", "").strip() != "1"
+            ):
+                parser.error(
+                    "recorded VCU118 bitstream is the purecap-only RVY design, which "
+                    "runs purecap code only: set FROST_PURECAP=1 and FROST_RVY_LLVM, "
+                    "and select stages that build purecap"
+                )
             if args.rvy_hybrid not in (None, recorded_hybrid):
                 parser.error(
                     "recorded VCU118 bitstream is "
