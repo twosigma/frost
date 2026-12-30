@@ -21,12 +21,12 @@
     "g6"
   ],
   "inputs": {
-    "check_sailref.py": "2d2343b56172fd950b6bed079299dc5c9b60bd65d3c0de457a5e689df9e3fa68",
+    "check_sailref.py": "7fe115609944bbd5195369768f4d1988ade40dff4e742dcd04d72cbaadb640aa",
     "extract_clauses.py": "03715a4ce4d213ab0b9646f7c1c64eafa5ef9d0431b5ca9e9bba52fb4855e2e0",
     "fix_globals.py": "4969c6d1edfe5eb3fa6ac055aded5f22462774f9d79570407a2bcbbe3af7ed58",
     "fix_sailref.sh": "73ba36da43f34626442f99fbb3b1f172cb45f1741f51659bcd80cc359281a1e9",
     "gen_sailref.sh": "d013465065067c272fad537d16dabb85ba9a91c4c61c6319391d6798cb888f57",
-    "make_sailref.sh": "f42d8ba932e114549335dced802bc26acac4b72652db517cdf89d7f23fc32f4c",
+    "make_sailref.sh": "e1b1466bc7603c1835b1ea5d1c54e58de9ae263c3d7f2b729c234a2fbe85d66b",
     "merge_hybrid.py": "1a5fe9ced645cd647f56bfdd89f57c819e7fa6179c6cfdd1a8d54a02cba93b55",
     "prune_sailref.py": "899461d15204da9ca5d55ea5a45854a512d2d7e6b931d041bbbeeec33a447a96",
     "rv64_rvy_hybrid.json": "161cc534b9d68d6e67e6ea1bcdb2296db5702d6ec8d7c4725a595d5694e80258",
@@ -35,7 +35,7 @@
     "rvy_entry.sail.in": "4232376d01e649232dbd06fc9679db3578a440fc37b0de48be9db802b81abb99",
     "rvy_sail_prims.sv": "f5d3d5bd033fb6e675a0cea91b019bd31a8398049829fd2647b9fa0c6e0f368d"
   },
-  "inputs_sha256": "4011d17811cf6110cd358d0cddc062b02a1e9de0e3da4faaa70704ef32f9f651",
+  "inputs_sha256": "9aab14f5ac6286c904f5c09b081a02d6cc16f17a2eef82c71833f8c04689c44d",
   "model_commit": "27083b38e7142e9f1702196df6e256b08729219d",
   "model_sources": {
     "cheri/cheri_cap_common.sail": null,

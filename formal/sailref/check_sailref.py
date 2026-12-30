@@ -97,9 +97,11 @@ def list_local_inputs(sailref_dir: Path, manifest_path: Path) -> dict[str, str]:
     return inputs
 
 
-def list_generated_outputs(sailref_dir: Path) -> dict[str, str]:
-    """Return SHA-256 digests of all files under generated/."""
-    gen_dir = sailref_dir / "generated"
+def list_generated_outputs(
+    sailref_dir: Path, generated_dir: Path | None = None
+) -> dict[str, str]:
+    """Return SHA-256 digests of all files under generated/ (or generated_dir)."""
+    gen_dir = generated_dir if generated_dir is not None else sailref_dir / "generated"
     if not gen_dir.is_dir():
         raise ValueError(f"missing generated directory: {gen_dir}")
     outputs: dict[str, str] = {}
@@ -107,6 +109,14 @@ def list_generated_outputs(sailref_dir: Path) -> dict[str, str]:
         if entry.is_file():
             outputs[entry.name] = sha256_file(entry)
     return outputs
+
+
+def unset_model_sources(manifest_path: Path) -> list[str]:
+    """Return sorted model source paths whose digests are still null."""
+    model_sources = load_manifest(manifest_path).get("model_sources", {})
+    if not isinstance(model_sources, dict):
+        return []
+    return sorted(name for name, digest in model_sources.items() if digest is None)
 
 
 def load_manifest(manifest_path: Path) -> dict[str, Any]:
@@ -248,7 +258,11 @@ def verify_inputs(
 
 
 def stamp_manifest(
-    sailref_dir: Path, manifest_path: Path, model_dir: Path | None
+    sailref_dir: Path,
+    manifest_path: Path,
+    model_dir: Path | None,
+    generated_dir: Path | None = None,
+    output_path: Path | None = None,
 ) -> dict[str, Any]:
     """Build and write sailref_manifest.json."""
     existing: dict[str, Any] = {}
@@ -283,7 +297,7 @@ def stamp_manifest(
             model_sources_sha256 = None
 
     inputs = list_local_inputs(sailref_dir, manifest_path)
-    generated = list_generated_outputs(sailref_dir)
+    generated = list_generated_outputs(sailref_dir, generated_dir)
     data = {
         "schema": 1,
         "sail_version": SAIL_VERSION,
@@ -297,7 +311,8 @@ def stamp_manifest(
         "generated": generated,
         "generated_sha256": combined_sha256(generated),
     }
-    manifest_path.write_text(
+    target = output_path if output_path is not None else manifest_path
+    target.write_text(
         json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
     return data
@@ -320,6 +335,8 @@ def main(argv: list[str] | None = None) -> int:
 
     p_stamp = sub.add_parser("stamp")
     p_stamp.add_argument("--model", type=Path, default=None)
+    p_stamp.add_argument("--generated-dir", type=Path, default=None)
+    p_stamp.add_argument("--output", type=Path, default=None)
     p_stamp.add_argument("--sailref-dir", type=Path, default=HERE)
     p_stamp.add_argument("--manifest", type=Path, default=None)
 
@@ -341,7 +358,16 @@ def main(argv: list[str] | None = None) -> int:
             errors = verify_offline(sailref_dir, manifest_path)
             for err in errors:
                 print(f"check_sailref: {err}", file=sys.stderr)
-            return 1 if errors else 0
+            if errors:
+                return 1
+            unset = unset_model_sources(manifest_path)
+            if unset:
+                print(
+                    f"check_sailref: unset model source digests ({len(unset)}): "
+                    + ", ".join(unset),
+                    file=sys.stderr,
+                )
+            return 0
         if args.cmd == "verify-inputs":
             errors = verify_inputs(
                 sailref_dir, manifest_path, args.model.resolve(), args.config
@@ -354,6 +380,10 @@ def main(argv: list[str] | None = None) -> int:
                 sailref_dir,
                 manifest_path,
                 args.model.resolve() if args.model is not None else None,
+                args.generated_dir.resolve()
+                if args.generated_dir is not None
+                else None,
+                args.output.resolve() if args.output is not None else None,
             )
             return 0
         if args.cmd == "print-digest":

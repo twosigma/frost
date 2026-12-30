@@ -213,6 +213,54 @@ hyb = "1" if "hybrid" in cfg else "0"
     )
 
 
+def test_make_sailref_fails_when_library_file_missing(tmp_path: Path) -> None:
+    """Missing sail_memory.sv aborts without replacing generated/ or manifest."""
+    sailref_copy, model_dir, sail_prefix, invoked = _make_stub_env(tmp_path)
+    (sail_prefix / "share/sail/lib/sv/sail_modules.sv").write_text(
+        "// stub modules\n", encoding="utf-8"
+    )
+    manifest_path = sailref_copy / "sailref_manifest.json"
+    old_manifest = manifest_path.read_text(encoding="utf-8")
+    old_mem = (sailref_copy / "generated/sail_memory.sv").read_bytes()
+    env = os.environ.copy()
+    env.pop("SAIL_GROUPS", None)
+    res = subprocess.run(
+        [
+            "bash",
+            str(sailref_copy / "make_sailref.sh"),
+            "--update-manifest",
+            str(sail_prefix),
+            str(model_dir),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode != 0
+    assert "sail_memory.sv" in res.stderr
+    assert not invoked.exists()
+    assert manifest_path.read_text(encoding="utf-8") == old_manifest
+    assert (sailref_copy / "generated/sail_memory.sv").read_bytes() == old_mem
+
+
+def test_verify_offline_reports_unset_model_source_digests() -> None:
+    """CLI verify-offline exits 0 and names every unset model source digest."""
+    res = subprocess.run(
+        [
+            "python3",
+            "-I",
+            str(SAILREF / "check_sailref.py"),
+            "verify-offline",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 0
+    assert "unset model source digests (15):" in res.stderr
+    assert "core/range_util.sail" in res.stderr
+    assert "cheri/cheri_insts.sail" not in res.stderr
+
+
 def test_make_sailref_rejects_one_helper_and_config_substitution(
     tmp_path: Path,
 ) -> None:

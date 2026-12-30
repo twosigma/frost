@@ -21,7 +21,7 @@
 # scripts are checked against sailref_manifest.json before Sail runs; pass
 # --update-manifest when intentionally regenerating from a new model revision.
 # SAIL_GROUPS overrides the entry functions made (default g1 g3a g4 g5 g6,
-# what the proofs read).
+# what the proofs read). Use SAIL_GROUPS only without --update-manifest.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 MANIFEST=${SAILREF_MANIFEST:-"$HERE/sailref_manifest.json"}
@@ -42,14 +42,42 @@ if [ "$UPDATE_MANIFEST" -eq 0 ]; then
     --config "$HERE/rv64_rvy_purecap.json" \
     --config "$HERE/rv64_rvy_hybrid.json"
 fi
+for lib in sail_memory.sv sail_modules.sv; do
+  if [ ! -f "$SAIL_PREFIX/share/sail/lib/sv/$lib" ]; then
+    echo "make_sailref: missing Sail library file $lib" >&2
+    exit 1
+  fi
+done
+GROUPS=${SAIL_GROUPS:-g1 g3a g4 g5 g6}
 INPUTS_SHA=$(python3 -I "$HERE/check_sailref.py" print-digest --sailref-dir "$HERE" --manifest "$MANIFEST" --field inputs_sha256)
 MODEL_SHA=$(python3 -I "$HERE/check_sailref.py" print-digest --sailref-dir "$HERE" --manifest "$MANIFEST" --model "$MODEL" --field model_sources_sha256)
 PURECAP_SHA=$(python3 -I "$HERE/check_sailref.py" print-digest --sailref-dir "$HERE" --manifest "$MANIFEST" --field config:rv64_rvy_purecap.json)
 HYBRID_SHA=$(python3 -I "$HERE/check_sailref.py" print-digest --sailref-dir "$HERE" --manifest "$MANIFEST" --field config:rv64_rvy_hybrid.json)
 OUT=$(mktemp -d)
-SAILREF_SKIP_INPUT_CHECK=1 SAILREF_MANIFEST="$MANIFEST" SAIL_GROUPS=${SAIL_GROUPS:-g1 g3a g4 g5 g6} "$HERE/gen_sailref.sh" "$SAIL_PREFIX/bin/sail" "$MODEL" "$HERE/rv64_rvy_purecap.json" "$OUT" nounion
-SAILREF_SKIP_INPUT_CHECK=1 SAILREF_MANIFEST="$MANIFEST" SAIL_GROUPS=${SAIL_GROUPS:-g1 g3a g4 g5 g6} "$HERE/gen_sailref.sh" "$SAIL_PREFIX/bin/sail" "$MODEL" "$HERE/rv64_rvy_hybrid.json" "$OUT/hybrid" nounion
-mkdir -p "$HERE/generated"
+STAGE=$(mktemp -d "$HERE/.sailref_stage.XXXXXX")
+OLD_GEN=""
+MANIFEST_TMP=""
+cleanup() {
+  if [ -n "$OLD_GEN" ] && [ -d "$OLD_GEN" ] && [ ! -e "$HERE/generated" ]; then
+    mv "$OLD_GEN" "$HERE/generated"
+    OLD_GEN=""
+  fi
+  rm -rf -- "$OUT" "$STAGE"
+  if [ -n "$MANIFEST_TMP" ]; then
+    rm -f -- "$MANIFEST_TMP"
+  fi
+  if [ -n "$OLD_GEN" ]; then
+    rm -rf -- "$OLD_GEN"
+  fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+SAILREF_SKIP_INPUT_CHECK=1 SAILREF_MANIFEST="$MANIFEST" SAIL_GROUPS=$GROUPS "$HERE/gen_sailref.sh" "$SAIL_PREFIX/bin/sail" "$MODEL" "$HERE/rv64_rvy_purecap.json" "$OUT" nounion
+SAILREF_SKIP_INPUT_CHECK=1 SAILREF_MANIFEST="$MANIFEST" SAIL_GROUPS=$GROUPS "$HERE/gen_sailref.sh" "$SAIL_PREFIX/bin/sail" "$MODEL" "$HERE/rv64_rvy_hybrid.json" "$OUT/hybrid" nounion
+if [ "$UPDATE_MANIFEST" -eq 0 ] && [ -d "$HERE/generated" ]; then
+  cp -p "$HERE/generated"/* "$STAGE/"
+fi
 for f in "$SAIL_PREFIX"/share/sail/lib/sv/*.sv; do
   n=$(basename "$f")
   {
@@ -58,9 +86,9 @@ for f in "$SAIL_PREFIX"/share/sail/lib/sv/*.sv; do
     echo "// Sail is under the BSD two-clause licence of its LICENSE file."
     echo "// SPDX-License-Identifier: BSD-2-Clause"
     cat "$f"
-  } > "$HERE/generated/$n"
+  } > "$STAGE/$n"
 done
-for g in ${SAIL_GROUPS:-g1 g3a g4 g5 g6}; do
+for g in $GROUPS; do
   "$HERE/fix_sailref.sh" "$OUT/nounion/rvy_ref_$g.sv" "$OUT/$g.sv"
   python3 -I "$HERE/fix_globals.py" "$OUT/$g.sv" "$OUT/$g.fixed.sv"
   python3 -I "$HERE/prune_sailref.py" "$OUT/$g.fixed.sv" "$OUT/$g.pruned.sv" \
@@ -83,10 +111,40 @@ for g in ${SAIL_GROUPS:-g1 g3a g4 g5 g6}; do
     echo "// licence of its LICENCE file, and so is this text."
     echo "// SPDX-License-Identifier: BSD-2-Clause"
     cat "$OUT/$g.merged.sv"
-  } > "$HERE/generated/rvy_ref_$g.sv"
+  } > "$STAGE/rvy_ref_$g.sv"
+done
+for req in sail_memory.sv sail_modules.sv; do
+  if [ ! -f "$STAGE/$req" ]; then
+    echo "make_sailref: missing staged output $req" >&2
+    exit 1
+  fi
+done
+for g in $GROUPS; do
+  if [ ! -f "$STAGE/rvy_ref_$g.sv" ]; then
+    echo "make_sailref: missing staged output rvy_ref_$g.sv" >&2
+    exit 1
+  fi
 done
 if [ "$UPDATE_MANIFEST" -eq 1 ]; then
+  MANIFEST_TMP=$(mktemp "$(dirname "$MANIFEST")/.sailref_manifest.XXXXXX")
   python3 -I "$HERE/check_sailref.py" stamp \
-    --sailref-dir "$HERE" --manifest "$MANIFEST" --model "$MODEL"
+    --sailref-dir "$HERE" --generated-dir "$STAGE" \
+    --manifest "$MANIFEST" --output "$MANIFEST_TMP" --model "$MODEL"
 fi
-rm -rf "$OUT"
+if [ -d "$HERE/generated" ]; then
+  OLD_GEN=$(mktemp -d "$HERE/.sailref_old.XXXXXX")
+  rmdir "$OLD_GEN"
+  mv "$HERE/generated" "$OLD_GEN"
+fi
+if ! mv "$STAGE" "$HERE/generated"; then
+  if [ -n "$OLD_GEN" ] && [ -d "$OLD_GEN" ]; then
+    mv "$OLD_GEN" "$HERE/generated"
+    OLD_GEN=""
+  fi
+  exit 1
+fi
+STAGE=""
+if [ "$UPDATE_MANIFEST" -eq 1 ]; then
+  mv -f "$MANIFEST_TMP" "$MANIFEST"
+  MANIFEST_TMP=""
+fi
