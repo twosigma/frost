@@ -1231,8 +1231,7 @@ module frost_tag_controller #(
     for (int s = 0; s < int'(NSlots); s++) begin
       if (f_home_pending_q[s] != (busy_q[s] || (o_home_resp_valid && f_resp_slot == SlotBits'(s))))
         f_ok_resp_bound = 1'b0;
-      if (f_mem_pending_q[id_of(SlotBits'(s))] != (busy_q[s] && !seen_q[s]))
-        f_ok_resp_bound = 1'b0;
+      if (f_mem_pending_q[id_of(SlotBits'(s))] != (busy_q[s] && !seen_q[s])) f_ok_resp_bound = 1'b0;
     end
     if (f_tr_valid_q) begin
       if (!home_id_ok(f_tr_id_q) || f_tr_id_q != id_of(f_tr_slot_q)) f_ok_resp_bound = 1'b0;
