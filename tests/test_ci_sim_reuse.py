@@ -2255,17 +2255,94 @@ def test_actions_without_a_key(main: Path, cache: Cache) -> None:
     assert not unknown.start("bram/Unknown") and unknown.failed
 
 
-def test_builder_sees_a_part_of_every_job(main: Path, cache: Cache) -> None:
-    """The keys then hold everything that can change a shared simulator."""
+@pytest.mark.parametrize("kind", ["config", "native", "vlen", "standalone"])
+def test_builder_only_sees_its_inputs(main: Path, cache: Cache, kind: str) -> None:
+    """Prune before cache lookup, keeping the suite for its own builds."""
+    for path in reuse.RVV_SUITE_FILES:
+        edit(main, path, "VALUE = 1\n")
     job = Job(main, cache, run=1)
     checkout = reuse.Checkout(main)
     builder = set(checkout.files(job.plan["jobs"][reuse.BUILDER]))
     assert {"hw/rtl/cpu.sv", "tests/ci_sim_models.py"} <= builder < seen(main)
+    assert builder.isdisjoint(reuse.RVV_SUITE_FILES)
     command = [sys.executable, "tests/ci_sim_reuse.py", "prune", "--plan"]
     command.append(json.dumps(job.plan))
-    subprocess.run(command, cwd=job.root, env=job.environment, check=True)
+    env = dict(job.environment)
+    if kind == "standalone":
+        env.pop("GITHUB_JOB", None)
+        env.pop("MODELS", None)
+    else:
+        env["GITHUB_JOB"] = reuse.BUILDER
+        env["MODELS"] = json.dumps(
+            [{"key": "cpu", kind: 128 if kind == "vlen" else {}}]
+        )
+    subprocess.run(command, cwd=job.root, env=env, check=True)
     kept = {p for p in checkout.entries if (job.root / p).is_file()}
+    if kind in {"vlen", "standalone"}:
+        builder.update(reuse.RVV_SUITE_FILES)
     assert kept == builder - {SUBMODULE}
+
+
+@pytest.mark.parametrize(
+    "path", ["tests/test_riscv_vector_tests.py", "tests/rvv_sum_operands.py"]
+)
+def test_only_generated_vector_readers_need_the_suite(
+    repository: Path, path: str
+) -> None:
+    """The shared builder's table does not make other models load the suite."""
+    edit(repository, path, "VALUE = 1\n")
+    ordinary = key(repository)
+    assert path not in seen(repository)
+    edit(repository, path, "VALUE = 2\n")
+    assert key(repository) == ordinary
+    edit(repository, "tests/helper.py", f"import {Path(path).stem}\n")
+    assert path in seen(repository)
+    reader = key(repository)
+    edit(repository, path, "VALUE = 3\n")
+    assert key(repository) != reader
+
+
+def test_vector_suite_changes_invalidate_generated_jobs(
+    push: tuple[reuse.KeyMaker, list[reuse.SimulationJob]],
+) -> None:
+    """Each suite script affects both the row and its campaign seed."""
+    keys, jobs = push
+    job = next(job for job in jobs if job.job == "test-rvv")
+    entry = keys.plan(job)
+    files = keys.selected(job)[1]["files"]
+    for path in reuse.RVV_SUITE_FILES:
+        changed = {**files, path: "100644 " + reuse.blob(b"changed")}
+        assert reuse.files_key(entry["values"], changed) != entry["key"]
+        common = keys.values(job, keys.selected(job)[0])
+        assert reuse.files_key(common, changed) != entry["campaign"]
+
+
+def test_another_builder_reference_still_counts(repository: Path) -> None:
+    """Only the explicit declaration of generated-vector files is special."""
+    path = "tests/test_riscv_vector_tests.py"
+    edit(repository, path, "VALUE = 1\n")
+    builder = "tests/ci_sim_models.py"
+    text = (repository / builder).read_text()
+    edit(repository, builder, text + f"\nANOTHER = {path!r}\n")
+    assert path in seen(repository)
+    reader = key(repository)
+    edit(repository, path, "VALUE = 2\n")
+    assert key(repository) != reader
+
+
+@pytest.mark.parametrize(
+    "models",
+    [
+        [],
+        [{"key": "unknown"}],
+        [{"key": "both", "vlen": 128, "config": {}}],
+        [{"key": "cpu", "config": {}}, {"key": "rvv", "vlen": 128}],
+    ],
+)
+def test_bad_builder_batches_are_refused(models: list[dict[str, Any]]) -> None:
+    """Unplanned combinations must not expose files outside a consumer's key."""
+    with pytest.raises(reuse.ReuseKeyError):
+        reuse.builder_view({"roots": []}, models)
 
 
 def test_canary_picks_one_job_in_twenty() -> None:
@@ -2607,7 +2684,12 @@ def test_keys_hold_all_shared_inputs(
     }
     shared |= {"Dockerfile", "pyproject.toml", "scripts/frost.py", "tests/Makefile"}
     shared |= {reuse.RUNNER, *CACHE_BUILD_FILES}
-    shared |= {"tests/rvv_simulator.py", "tests/test_riscv_vector_tests.py"}
+    shared.add("tests/rvv_simulator.py")
+    rvv = reuse.builder_view(keys.view(reuse.BUILDER), [{"key": "rvv", "vlen": 128}])
+    vector_builder = keys.checkout.files(rvv)
+    suite = set(reuse.RVV_SUITE_FILES)
+    assert suite.isdisjoint(builder)
+    assert suite <= vector_builder.keys()
     assert len(shared) > 100 and shared <= entries.keys()
     for job in jobs:
         tests, view = keys.selected(job)
@@ -2616,6 +2698,10 @@ def test_keys_hold_all_shared_inputs(
         assert reuse.HOST_ALLOWLISTS.isdisjoint(files), job.name
         if job.job == "test-rvv":
             assert set(CACHE_RVV_BUILD_FILES) <= files.keys(), job.name
+            assert vector_builder.keys() <= files.keys(), job.name
+        else:
+            assert suite.isdisjoint(files), job.name
+            assert builder.keys() <= files.keys(), job.name
         names = {*job.applications, *reuse.JOBS[job.job]}
         programs = tuple(f"sw/apps/{name}/" for name in names)
         assert files.keys() >= {
@@ -3152,7 +3238,10 @@ def test_builder_keeps_only_the_keyed_files() -> None:
     """It does so before it reads the checkout for the model cache."""
     checkout, prune, *steps = CI_JOBS[reuse.BUILDER]["steps"]
     assert checkout["uses"].startswith("actions/checkout@") and "if" not in prune
-    assert prune["env"] == {"PLAN": "${{ needs.build-docker.outputs.sim_keys }}"}
+    assert prune["env"] == {
+        "PLAN": "${{ needs.build-docker.outputs.sim_keys }}",
+        "MODELS": "${{ toJSON(matrix.models) }}",
+    }
     assert prune["run"] == 'python3 tests/ci_sim_reuse.py prune --plan "$PLAN"'
     assert any("cache-key" in step.get("run", "") for step in steps)
 
