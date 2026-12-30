@@ -5828,7 +5828,7 @@ module reservation_station #(
       if (fu_ready) loaded <= 1'b1;
       if (loaded) begin
         p_no_forward : assert (!stage2_src1_fwd_mask);
-        p_request : assert (o_mem_bounds_pending == needs_bounds(o_issue.src1_value));
+        p_o_mem_bounds_pending : assert (o_mem_bounds_pending == needs_bounds(o_issue.src1_value));
         c_hold : cover (stage2_valid && o_mem_bounds_pending && !fu_ready);
         c_flush : cover (stage2_valid && !o_mem_bounds_pending && stage2_should_flush);
       end
@@ -5864,6 +5864,27 @@ module reservation_station #(
     always_ff @(posedge i_clk) begin
       if (fu_ready) o_issue_shift_amount <= controls[0] ? pl_imm[5:0] : issue_src2_final[5:0];
     end
+`ifdef RVY_RS_SHIFT_PROOF
+    // Derive the reference from the public issue packet, independently
+    // of the lookup, bypass choices and shift register inputs. Before
+    // the first load, both unreset payloads have arbitrary contents.
+    logic loaded = 1'b0;
+    logic [6:0] packet_controls;
+    assign packet_controls = riscv_pkg::projected_shift_controls(o_issue.op);
+    always_ff @(posedge i_clk) begin
+      if (fu_ready) loaded <= 1'b1;
+      if (loaded) begin
+        p_o_issue_shift_amount :
+        assert (o_issue_shift_amount ==
+            (packet_controls[0] ? o_issue.imm[5:0] : o_issue.src2_value[5:0]));
+        c_hold : cover (o_issue_staged && !fu_ready && o_issue_shift_amount != '0);
+        c_imm : cover (o_issue.valid && o_issue.op == riscv_pkg::SLLI &&
+            o_issue.imm[5:0] != o_issue.src2_value[5:0]);
+        c_reg : cover (o_issue.valid && o_issue.op == riscv_pkg::SLL &&
+            o_issue.imm[5:0] != o_issue.src2_value[5:0]);
+      end
+    end
+`endif
 `ifndef SYNTHESIS
     logic [6:0] held_controls;
     assign held_controls = riscv_pkg::projected_shift_controls(stage2_op);
