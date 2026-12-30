@@ -126,9 +126,12 @@ entry, MEM_RS issue wins, followed by early slot 1 and early slot 2. Only a
 valid packet from the selected source makes the address visible. With translation on,
 an early address is captured only together with a successful translation.
 
-A payload can be written before its valid bit is set when a pre-kill DMMU
-capture fires. Forwarding and the drain read a payload only after its valid bit
-is set.
+A pre-kill DMMU result or a bare store waiting for its RVY bounds check
+can write a payload before its valid bit is set. This capture takes the
+same priority as issue over a simultaneous early address for the same
+entry. It cannot set a valid bit. Acceptance writes any unresolved
+payload again and sets its valid bit. Forwarding and the drain read a
+payload only after its valid bit is set.
 
 ## Draining to memory
 
