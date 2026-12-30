@@ -982,10 +982,12 @@ jobs:
               fetch_provider_direct data_mem_response_mux directed_traps
           - name: Vector unit benches
             lint: false
-            timeout_minutes: 30
+            timeout_minutes: 40
             tests: >-
-              vec_head_mmu_rvy_v128 vec_head_mmu_rvy_v256 vec_head_mmu_v256
-              vec_head_controls_v256 vec_unit_offhead_v256
+              vec_head_mmu_rvy_v128 vec_head_mmu_rvy_v256
+              vec_head_mmu_rvy_v512 vec_head_mmu_rvy_stride_span_v128
+              vec_head_mmu_rvy_stride_span_v256 vec_head_mmu_rvy_stride_span_v512
+              vec_head_mmu_v256 vec_head_controls_v256 vec_unit_offhead_v256
               vec_unit_memorder_v256
     env:
       FROST_SKIP_SUBMODULE_INIT: "1"
@@ -1067,10 +1069,12 @@ jobs:
               fetch_provider_direct data_mem_response_mux directed_traps
           - name: Vector unit benches
             lint: false
-            timeout_minutes: 45
+            timeout_minutes: 55
             tests: >-
-              vec_head_mmu_rvy_v128 vec_head_mmu_rvy_v256 vec_head_mmu_v256
-              vec_head_controls_v256 vec_unit_offhead_v256
+              vec_head_mmu_rvy_v128 vec_head_mmu_rvy_v256
+              vec_head_mmu_rvy_v512 vec_head_mmu_rvy_stride_span_v128
+              vec_head_mmu_rvy_stride_span_v256 vec_head_mmu_rvy_stride_span_v512
+              vec_head_mmu_v256 vec_head_controls_v256 vec_unit_offhead_v256
               vec_unit_memorder_v256 cpu_top_vec_capability_traps
     env:
       FROST_SKIP_SUBMODULE_INIT: "1"

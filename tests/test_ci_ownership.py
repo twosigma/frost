@@ -79,7 +79,7 @@ LOCAL_GROUPS = {
     "Standalone mixed-format vector divide and square root bench": [
         "vec_fdivsqrt_multi",
     ],
-    "Stride-8 vector loads as one span, an option that is off by default": [
+    "Stride-8 vector loads as one span (default on in vec_pkg::StrideSpan)": [
         f"vec_{unit}_stride_span_v{width}"
         for unit in ("head_mmu", "vmu")
         for width in (128, 256, 512)
@@ -327,10 +327,10 @@ LOCAL_GROUPS = {
         "soc_bram_tags_split_clock",
         "tomasulo_wrapper_low_ram_caps",
     ],
-    "RVY vector head capability check, run by the RVY build jobs at VLEN 128 and 256": [
+    "RVY vector head capability check, run by the RVY build jobs at VLEN 128, 256 and 512": [
         f"vec_head_mmu_rvy_v{vlen}" for vlen in (128, 256, 512)
     ],
-    "RVY vector head check with an option that is off by default, run by name": [
+    "RVY vector head check with stride-8 spans, run by the RVY build jobs at VLEN 128, 256 and 512": [
         f"vec_head_mmu_rvy_stride_span_v{vlen}" for vlen in (128, 256, 512)
     ],
     "RVY hybrid invalid Sv39 jump and bounds-end program, run with FROST_RVY=1 and FROST_RVY_HYBRID=1": [
