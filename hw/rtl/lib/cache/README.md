@@ -1697,7 +1697,8 @@ With `L2_VECTOR_CROSS_PAGE=1`, a vector stream can read into the next
 physical 4 KiB page after two consecutive page transitions. Each transition
 requires a vector read of the last line followed by one of the first line
 of the next page in that stream. The agent checks the cached DDR range
-`[DdrBase, DdrLimit)` before tracking a vector read. The table requires
+`[DdrBase, PmaCachedLimit)` before tracking a vector read (equal to
+`[DdrBase, DdrLimit)` without an RVY tag table). The table requires
 room for the entire next page and can speculate at most eight lines into
 it. A prediction grants no permission to a later load. Scalar, instruction
 and component streams always stop at the page boundary.
