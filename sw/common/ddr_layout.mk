@@ -35,5 +35,6 @@ frost_ddr_data_bytes = (($(1)) - ($(1)) / (8 * $(FROST_TAG_GRANULE_BYTES)))
 # 1 GiB window rather than common.mk's. $(1), when set, is a simulation's
 # backing and takes the window's place. On a 1 or 2 GiB bank with a table the
 # result ends below the table. An empty result keeps the script's own value.
+frost_ddr_capacity_error = FROST_DDR_CAPACITY_LOG2_BYTES must be 30..37 (1..128 GiB; 512 MiB is unsupported)
 frost_bank_log2 = $(or $(strip $(FROST_DDR_CAPACITY_LOG2_BYTES)),30)
-frost_default_window_bytes = $(if $(filter 1-30 1-31,$(FROST_TAG_TABLE)-$(frost_bank_log2)),$(shell window=$$(($(call frost_ddr_data_bytes,1 << $(frost_bank_log2)))); backing=$$(($(or $(strip $(1)),1 << 30))); printf '0x%x' $$((backing < window ? backing : window))),$(strip $(1)))
+frost_default_window_bytes = $(if $(and $(filter 1,$(words $(frost_bank_log2))),$(filter 30 31 32 33 34 35 36 37,$(frost_bank_log2))),$(if $(filter 1-30 1-31,$(FROST_TAG_TABLE)-$(frost_bank_log2)),$(shell window=$$(($(call frost_ddr_data_bytes,1 << $(frost_bank_log2)))); backing=$$(($(or $(strip $(1)),1 << 30))); printf '0x%x' $$((backing < window ? backing : window))),$(strip $(1))),$(error $(frost_ddr_capacity_error)))
