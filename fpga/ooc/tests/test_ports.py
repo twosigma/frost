@@ -843,6 +843,49 @@ if {![file exists COMPLETE] || [file exists DISCOVERED]} {error marker}
     ]
 
 
+def test_vrf_write_enables(tmp_path):
+    """Match combined write pins exactly and split enables by RAM."""
+    run_tcl(
+        tmp_path,
+        r"""
+source $here/queries.tcl
+source $here/vrf.tcl
+proc get_cells {flag pins} {
+    if {$flag ne "-of_objects"} {error $flag}
+    return [lsort -unique [lmap p $pins {file dirname $p}]]
+}
+proc get_property {key objects} {
+    switch $key {
+        NAME {return $objects}
+        REF_NAME {return RAMB36E2}
+        REF_PIN_NAME {
+            if {[llength $objects] == 1} {return [file tail [lindex $objects 0]]}
+            return [lmap p $objects {file tail $p}]
+        }
+        default {error $key}
+    }
+}
+set scope {vrf/gen_w\[0\][./]}
+set a {vrf/gen_w[0].mem_reg_1_0}
+set b {vrf/gen_w[0].mem_reg_1_1}
+set both [list $a/ENBWREN $b/ENBWREN]
+set bytes [list $a/WEBWE\[0\] $a/WEBWE\[1\] $b/WEBWE\[0\]]
+set oq::bindings [dict create wr $both strobe $bytes read $a/ENARDEN]
+set wr [oq::ramPins wr $scope we]
+set be [oq::ramPins strobe $scope be]
+oq::vrfByteUnion split $wr $be
+oq::vrfByteUnion combined $be [lreverse $be]
+foreach {key role} {read we wr be} {
+    if {![catch {oq::ramPins $key $scope $role}]} {error "$key accepted as $role"}
+}
+foreach {en pins} [list $wr [lrange $be 0 1] [lrange $wr 0 0] $be \
+        $be [lrange $be 1 end] $wr [list $a/WEA $b/WEA] [concat $wr $be] $be] {
+    if {![catch {oq::vrfByteUnion bad $en $pins}]} {error "accepted $en / $pins"}
+}
+""",
+    )
+
+
 def test_ram_ports_and_clocks(tmp_path):
     """Resolve actual primitive ports and preserve programming and runtime clocks."""
     output = run_tcl(

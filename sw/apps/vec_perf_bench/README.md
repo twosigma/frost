@@ -161,12 +161,25 @@ The paired rows cover integer and FP dots, memory and strings, strided
 copies, integer sum and maximum, FP32 saxpy and FP64 axpy, FP32 GEMV and GEMM,
 softmax and layer normalization, popcount, AES, GHASH, GCM and SHA-256. They
 link the shared implementations from `vec_string`, `vec_dot_int`,
-`vec_dot_fp` and `vec_crypto`. The explicit m8 copy uses `memcpy_m8_rvv`, which
-shares the 256-to-319-byte copy sequence with `memcpy_rvv`. The sequence issues
-a 128-byte e8/m8 load and store before copying the aligned tail in 64-bit
-words. Unaligned tails use byte vectors. Benchmark callbacks can handle the
-first byte locally and then call the shared bulk entries.
+`vec_dot_fp` and `vec_crypto`. The fixed 256-byte m8 copy calls
+`memcpy_m8_aligned_256_rvv` from `vec_string`. Both arrays are aligned, so
+the callback issues a 128-byte e64/m8 load and store without a size or
+alignment test. It copies the remaining 128 bytes in pairs of scalar
+doublewords. The ordinary copy and forward move keep the variable-length
+path. String callbacks can handle the first byte locally and then call
+the shared bulk entries.
 `vec_string_sweep` separately checks the shared string routines.
+
+The registered DDR image measures `memcpy_m8_word_256` at eight matched
+entry offsets modulo 64 bytes. Offsets 0 through 56 in steps of eight
+sample one whole line. Each position gets the same
+scalar word loop, vector copy, warmups, destination preparation, checks
+and completion fence. A wrong offset or any bad sample fails the row.
+The reported scalar and vector counts are the **sums** of the best
+samples at each position. Comparing these sums tests the means without
+rounding. Divide each count by 8 to compare with the historical single-call
+baseline. All other rows and the standalone BRAM build keep single-call
+counts.
 
 Scalar C uses `-O2` with automatic vectorization and forced loop unrolling
 disabled. Inputs and accumulators are ordinary objects. Both sides use fused
@@ -227,17 +240,19 @@ can affect later cache and predictor state even when every string
 instruction retains its address.
 Both row kinds use the same compiled measurement function. Linker assertions
 leave at least 64 KiB of stack. The sum, maximum, stride, wrapping
-16-bit dot, fill, double AXPY, popcount, m1 byte copy and normalization
-callbacks occupy `.vperf_short` at the end of
-`.text.vdot_acc2`. Use
+16-bit dot, fill, double AXPY, popcount, m1 copy and normalization
+callbacks occupy `.vperf_short` in `.text.vdot_acc2`. The matched word
+loops, m8 copies, address tables and driver follow them. Use
 `python3 sw/apps/vec_perf_bench/check_layout.py reference.elf candidate.elf`
 to verify callback placement, retained entry slots and unrelated code.
 For comparisons that also freeze the whole string section use
 `python3 sw/apps/vec_perf_bench/check_layout.py --main-layout reference.elf candidate.elf`.
 It checks every original slot's address and size, including the retained
 callback aliases, and compares the original string, scalar callback and
-measurement instructions. In the paired driver it permits just the address
-loads for vector callbacks that move to the appended section.
+measurement instructions. In the paired driver it checks the address
+loads for relocated vector callbacks. For the matched m8 comparison it
+also checks the address of the scalar table and the call target. The m1
+comparison still uses the original scalar callback.
 
 Inputs are deterministic. Ordinary dots and elementwise operations use 64
 elements; GEMV is 8 by 64 and GEMM is 8 by 8 by 8. Ordinary memory workloads

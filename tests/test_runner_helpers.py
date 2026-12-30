@@ -14,6 +14,7 @@
 
 """Fast regression tests for standalone simulation-runner result handling."""
 
+import argparse
 import contextlib
 import importlib.util
 import json
@@ -1615,10 +1616,127 @@ def test_registry_selection_is_never_substituted(
         selected.restore_environment()
 
 
+@pytest.mark.parametrize(
+    "testcase",
+    (
+        "test_fast_overlap|test_held_channel",
+        "(?# pick cases)(?i)TEST_FAST_OVERLAP|test_held_channel",
+        "(?# escaped newline\\\n)(?i)TEST_FAST_OVERLAP|test_held_channel",
+        "(?x) # pick cases\n (?i)TEST_FAST_OVERLAP|test_held_channel # end",
+        "(?i:TEST_FAST_OVERLAP)|test_held_channel",
+    ),
+)
+def test_cocotb_cli_anchors_each_testcase_alternative(
+    monkeypatch: pytest.MonkeyPatch, testcase: str
+) -> None:
+    """A testcase regex must match a name ending at any of its alternatives."""
+    runner = test_run_cocotb.CocotbRunner
+    monkeypatch.setattr(sys, "argv", ["runner", "cdb_arbiter", "--testcase", testcase])
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+
+    def simulate(
+        self: test_run_cocotb.CocotbRunner, **kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        pattern = re.compile(self.setup_environment()["COCOTB_TEST_FILTER"])
+        assert pattern.search("cocotb_tests.test_fast_overlap")
+        assert pattern.search("cocotb_tests.test_held_channel")
+        assert not pattern.search(
+            "cocotb_tests.test_fast_overlap_and_stale_mmio_cached_payload"
+        )
+        if testcase.startswith("(?i:"):
+            assert not pattern.search("cocotb_tests.TEST_HELD_CHANNEL")
+        return subprocess.CompletedProcess(args=[], returncode=0)
+
+    monkeypatch.setattr(runner, "run_simulation", simulate)
+    monkeypatch.setattr(runner, "check_for_failures", lambda *_: False)
+    test_run_cocotb.main()
+
+
+def test_cocotb_cli_accepts_existing_grouped_filter_pin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An explicit regex identical to a grouped registry pin can still run."""
+    runner = test_run_cocotb.CocotbRunner
+    testcase = "(test_first|test_second)"
+    pinned = f"{testcase}$"
+    config = test_run_cocotb.TEST_REGISTRY["cdb_arbiter"]
+    monkeypatch.setitem(
+        test_run_cocotb.TEST_REGISTRY,
+        "cdb_arbiter",
+        replace(config, extra_env=(("COCOTB_TEST_FILTER", pinned),)),
+    )
+    monkeypatch.setattr(sys, "argv", ["runner", "cdb_arbiter", "--testcase", testcase])
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+
+    def simulate(
+        self: test_run_cocotb.CocotbRunner, **kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        assert self.setup_environment()["COCOTB_TEST_FILTER"] == pinned
+        return subprocess.CompletedProcess(args=[], returncode=0)
+
+    monkeypatch.setattr(runner, "run_simulation", simulate)
+    monkeypatch.setattr(runner, "check_for_failures", lambda *_: False)
+    test_run_cocotb.main()
+
+
+def test_testcase_overrides_inherited_filter_for_report_validation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The XML check observes the explicit filter and restores the inherited one."""
+    monkeypatch.setenv("COCOTB_TEST_FILTER", "unrelated$")
+    report_path = tmp_path / "results.xml"
+    monkeypatch.setenv("COCOTB_RESULTS_FILE", str(report_path))
+    runner = test_run_cocotb.CocotbRunner.for_test(
+        "cdb_arbiter", testcase="first|second"
+    )
+    runner.test_directory = tmp_path
+    monkeypatch.setattr(runner, "_verilator_needs_rebuild", lambda _path: False)
+
+    def simulate(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        report_path.write_text('<testsuite><testcase name="first"/></testsuite>')
+        return subprocess.CompletedProcess(args=[], returncode=0)
+
+    monkeypatch.setattr(subprocess, "run", simulate)
+    try:
+        assert runner.run_simulation().returncode == 0
+    finally:
+        runner.restore_environment()
+    assert os.environ["COCOTB_TEST_FILTER"] == "unrelated$"
+
+
+def test_seed_worker_anchors_each_testcase_alternative(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The seed worker passes the full anchored regex to its simulation."""
+    runner = test_run_cocotb.CocotbRunner
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+
+    def simulate(
+        self: test_run_cocotb.CocotbRunner, **kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        pattern = re.compile(self.setup_environment()["COCOTB_TEST_FILTER"])
+        assert pattern.search("module.first")
+        assert pattern.search("module.second")
+        assert not pattern.search("module.first_suffix")
+        return subprocess.CompletedProcess(args=[], returncode=0)
+
+    monkeypatch.setattr(runner, "run_simulation", simulate)
+    monkeypatch.setattr(runner, "check_for_failures", lambda *_: False)
+    _, passed, error = test_run_cocotb._run_single_seed(
+        "cdb_arbiter", 123, "first|second", str(tmp_path), None
+    )
+    assert passed, error
+
+
+@pytest.mark.parametrize("testcase", ("chosen", "(chosen|another)", "-chosen"))
 @pytest.mark.parametrize("original_filter", (None, "other$"))
 @pytest.mark.parametrize("fail_first", (False, True))
 def test_seed_sweep_keeps_each_result_and_restores_environment(
-    monkeypatch: pytest.MonkeyPatch, fail_first: bool, original_filter: str | None
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    testcase: str,
+    fail_first: bool,
+    original_filter: str | None,
 ) -> None:
     """Keep every result, apply the testcase and restore the environment."""
     from concurrent.futures import Future
@@ -1650,15 +1768,17 @@ def test_seed_sweep_keeps_each_result_and_restores_environment(
 
     worker_settings: list[tuple[str | None, str | None]] = []
 
+    pinned = f"{testcase}$"
     config = test_run_cocotb.CocotbRunConfig(
         python_test_module="cocotb_tests.sweep_probe",
         hdl_toplevel_module="sweep_probe",
-        extra_env=(("FROST_SWEEP_ENV_PROBE", "set"), ("COCOTB_TEST_FILTER", "chosen$")),
+        extra_env=(("FROST_SWEEP_ENV_PROBE", "set"), ("COCOTB_TEST_FILTER", pinned)),
     )
     monkeypatch.setitem(test_run_cocotb.TEST_REGISTRY, "sweep_probe", config)
     monkeypatch.setattr(test_run_cocotb, "ProcessPoolExecutor", _InlineExecutor)
     monkeypatch.delenv("FROST_SWEEP_ENV_PROBE", raising=False)
     monkeypatch.delenv("NUMBER_OF_CPU_CORES", raising=False)
+    monkeypatch.delenv("FROST_DDR_MODEL_SEED", raising=False)
     monkeypatch.setattr(os, "cpu_count", lambda: 8)
     monkeypatch.setattr(test_run_cocotb.random, "sample", lambda *_: [123, 456])
     if original_filter is None:
@@ -1667,7 +1787,7 @@ def test_seed_sweep_keeps_each_result_and_restores_environment(
         monkeypatch.setenv("COCOTB_TEST_FILTER", original_filter)
 
     report = test_run_cocotb.run_seed_sweep(
-        "sweep_probe", num_seeds=2, testcase="chosen"
+        "sweep_probe", num_seeds=2, testcase=testcase
     )
 
     assert report["total"] == len(report["details"]) == 2
@@ -1676,9 +1796,35 @@ def test_seed_sweep_keeps_each_result_and_restores_environment(
     assert "FROST_SWEEP_ENV_PROBE" not in os.environ
     # The two workers split the eight cores for their builds, and the
     # setting ends with the sweep.
-    assert worker_settings == [("4", "chosen$"), ("4", "chosen$")]
+    assert worker_settings == [("4", pinned), ("4", pinned)]
     assert "NUMBER_OF_CPU_CORES" not in os.environ
     assert os.environ.get("COCOTB_TEST_FILTER") == original_filter
+    if fail_first:
+        output = capsys.readouterr().out
+        replay = next(
+            line.lstrip()
+            for line in output.splitlines()
+            if line.lstrip().startswith("./test_run_cocotb.py")
+        )
+        subprocess.run(
+            ["bash", "-n"],
+            input=replay + "\n",
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        executable, *args = shlex.split(replay)
+        assert executable == "./test_run_cocotb.py"
+        parser = argparse.ArgumentParser()
+        parser.add_argument("target")
+        parser.add_argument("--testcase")
+        parser.add_argument("--random-seed", type=int)
+        selection = parser.parse_args(args)
+        assert (selection.target, selection.testcase, selection.random_seed) == (
+            "sweep_probe",
+            testcase,
+            123,
+        )
 
 
 @pytest.mark.parametrize("testcase", (None, "other"))

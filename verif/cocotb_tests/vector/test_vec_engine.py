@@ -199,8 +199,8 @@ class Model:
 
 
 def memory_writer_rows(dut: Any) -> tuple[int, ...]:
-    """Read one storage copy of the VRF's memory-side writer."""
-    return tuple(int(row.value) for row in dut.u_vrf.gen_w[1].gen_r[0].mem)
+    """Read the VRF's memory-side writer storage."""
+    return tuple(int(row.value) for row in dut.u_vrf.gen_w[1].mem)
 
 
 @cocotb.test()

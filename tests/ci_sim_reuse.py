@@ -98,11 +98,12 @@ from ci_sim_models import (
     CACHE_FULL_TREES,
     CACHE_SLOTS,
     RUNTIME_SWITCH,
+    RVV_SUITE_FILES,
 )
 
 # Bump SCHEMA when the meaning of a key or a record changes. Bump SALT to make
 # every key new, for example after a change to an input the key leaves out.
-SCHEMA = 3
+SCHEMA = 5
 SALT = "2026-12-22"
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -111,7 +112,7 @@ SELECTION = Path(".ci-sim-reuse/selection.json")
 STATE = Path(".ci-sim-reuse/state")
 EVIDENCE = Path(".ci-sim-reuse/evidence")
 RUNNER = "tests/test_run_cocotb.py"
-# The job that builds the shared simulators sees a part of every job's files.
+# Each shared simulator builder sees a subset of its consumers' files.
 BUILDER = "build-sim-models"
 
 # The directories in sw/apps that each job builds, besides the applications of
@@ -131,9 +132,8 @@ JOBS: dict[str, tuple[str, ...]] = {
 # entries and the image. Their scripts do not run in a simulation job.
 BY_RESULT = ("build-docker", "gate")
 
-# Trees and files that only the jobs that name one of their files see. Any
-# other file outside sw/apps that is neither Python nor Markdown is in every
-# key.
+# Trees and files outside the shared inputs. A selected Python module in
+# one of these trees brings in its other files as well.
 OTHER_TREES = (
     ".github/",
     ".vscode/",
@@ -166,6 +166,12 @@ OTHER_FILES = (
     "tests/formal_model.cc",
     "tests/sby_dump.sby",
 )
+# The fast Python checks read these lists. Keep them only for a job that
+# names one. Construct the paths here so the reuse script does not count
+# as a reader when the planner scans its own string literals.
+HOST_ALLOWLISTS = {
+    f"tests/{name}_allowlist.txt" for name in ("cocotb_clock", "combinational_reset")
+}
 HDL_SUFFIXES = {".sv", ".svh", ".v", ".vh", ".vlt", ".f"}
 # Files whose relevant parts enter by value, besides their modes: the runner
 # without its lists of tests, and the budgets of the job's own tests.
@@ -851,7 +857,7 @@ def static_input(path: str) -> bool:
     """Return whether a file outside sw/apps is in every key."""
     if path.startswith(tuple(f"{tree}/" for tree in CACHE_FULL_TREES)):
         return not path.endswith(".md")
-    if path.endswith((".md", ".py")) or path in BY_VALUE:
+    if path.endswith((".md", ".py")) or path in BY_VALUE or path in HOST_ALLOWLISTS:
         return False
     if path.startswith((*OTHER_TREES, *OTHER_FILES, "asic/")):
         return False
@@ -974,7 +980,8 @@ class Checkout:
     def paths(self, text: str) -> set[str]:
         """Return the tracked files that a text names.
 
-        A name without a directory stands for the Python files with that name.
+        A bare name can identify a Python module. Keep the host allowlists
+        on any basename match, including absolute paths in the container.
         """
         found = set()
         for match in PATH_NAME.findall(text):
@@ -984,6 +991,7 @@ class Checkout:
                 found |= {p for p in named if p == name or p.endswith(f"/{name}")}
             elif name.endswith(".py"):
                 found |= named
+            found |= named & HOST_ALLOWLISTS
         return found
 
     def build_file_paths(self, path: str) -> set[str]:
@@ -1035,7 +1043,15 @@ class Checkout:
         )
         directory = PurePosixPath(path).parent.as_posix()
         nodes = list(ast.walk(tree))
-        documentation = {id(n.value) for n in nodes if isinstance(n, ast.Expr)}
+        ignored = {id(n.value) for n in nodes if isinstance(n, ast.Expr)}
+        if path == "tests/ci_sim_models.py" and not imports_only:
+            # The builder declares the suite paths once. Add them by model
+            # below. Follow any other literal or import, even in this file.
+            declaration = ast.parse(f"RVV_SUITE_FILES = {RVV_SUITE_FILES!r}").body[0]
+            expected = ast.dump(declaration)
+            for stmt in tree.body:
+                if isinstance(stmt, ast.Assign) and ast.dump(stmt) == expected:
+                    ignored.update(id(node) for node in ast.walk(stmt.value))
         found = set()
         for node in nodes:
             names: list[str] = []
@@ -1055,13 +1071,13 @@ class Checkout:
             elif imports_only:
                 continue
             elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-                if id(node) not in documentation:
+                if id(node) not in ignored:
                     names = [node.value]
                     found |= self.paths(node.value)
             elif (
                 isinstance(node, ast.BinOp)
                 and isinstance(node.op, ast.Div)
-                and id(node) not in documentation
+                and id(node) not in ignored
                 and (joined := _joined_path_literal(node)) is not None
             ):
                 found |= self.paths(joined)
@@ -1727,7 +1743,9 @@ class KeyMaker:
                         },
                     )
         check_fields("workflow", self.definition(job)["shared"])
-        roots = sorted(p for p in scripts if p.endswith(".py"))
+        if job == "test-rvv":
+            scripts.update(RVV_SUITE_FILES)
+        roots = sorted(p for p in scripts if p.endswith(".py") or p in HOST_ALLOWLISTS)
         self._views[job] = {
             "roots": [p for p in roots if not p.startswith(NOT_LOADED)],
             "actions": sorted(actions),
@@ -2310,11 +2328,43 @@ def command_decide(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def builder_view(view: Mapping[str, Any], models: Any) -> dict[str, Any]:
+    """Keep the generated-vector suite only for its own model batches.
+
+    Sharing a checkout across these batches would expose a file outside
+    some consumers' keys. Refuse that plan before pruning.
+    """
+    if not isinstance(models, list) or not models:
+        raise ReuseKeyError("expected a nonempty model batch")
+    for model in models:
+        if not isinstance(model, dict) or set(model) not in (
+            {"key", "config"},
+            {"key", "native"},
+            {"key", "vlen"},
+        ):
+            raise ReuseKeyError("unknown simulator build inputs")
+    generated = ["vlen" in model for model in models]
+    if any(generated) and not all(generated):
+        raise ReuseKeyError("mixed generated-vector and other models")
+    roots = set(view["roots"])
+    if all(generated):
+        roots.update(RVV_SUITE_FILES)
+    return {**view, "roots": sorted(roots)}
+
+
 def command_prune(arguments: argparse.Namespace) -> int:
     """Delete the files that the job that builds the simulators does not see."""
     plan = json.loads(arguments.plan)
     if plan["planned"]:
-        prune(ROOT, plan, plan["jobs"][BUILDER])
+        view = plan["jobs"][BUILDER]
+        if "MODELS" in os.environ:
+            view = builder_view(view, json.loads(os.environ["MODELS"]))
+        elif os.environ.get("GITHUB_JOB") == BUILDER:
+            raise ReuseKeyError("no model batch for the shared builder")
+        else:
+            # A standalone prune without a specific batch keeps both sets.
+            view = {**view, "roots": [*view["roots"], *RVV_SUITE_FILES]}
+        prune(ROOT, plan, view)
     return 0
 
 

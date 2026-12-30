@@ -186,7 +186,8 @@ def test_reordering_keeps_artifacts_attached_to_their_shards() -> None:
     rows = formal["strategy"]["matrix"]["include"]
     indices = {row["shard"]: row["memory_index"] for row in rows}
     assert len(set(indices.values())) == len(rows)
-    assert not {41, 44, 48, 56, 59, 68}.intersection(indices.values())
+    retired = {41, 44, 47, 48, 56, 59, 60, 61, 62, 63, 68}
+    assert retired.isdisjoint(indices.values())
     assert indices["Coherence L1D 1"] == 0
     assert indices["Other tasks"] == 33
     assert indices["Coherence L1D serial 1"] == 34
@@ -287,7 +288,7 @@ def test_parallel_formal_jobs_follow_their_memory_plan(
     peaks: dict[str, int | None] = {**worker_peaks}
     shards = workflow_jobs()["test-formal"]["strategy"]["matrix"]["include"]
     parallel = [shard for shard in shards if shard["workers"] > 1]
-    assert Counter(row["workers"] for row in shards) == {1: 11, 2: 60, 3: 7}
+    assert Counter(row["workers"] for row in shards) == {1: 11, 2: 56, 3: 6}
     assert {
         row["memory_index"]: (row["shard"], row["timeout_minutes"])
         for row in parallel
@@ -296,7 +297,6 @@ def test_parallel_formal_jobs_follow_their_memory_plan(
         7: ("Coherence L1D 8", 330),
         8: ("Coherence L1D 9", 330),
         24: ("Load and store queues 1", 360),
-        60: ("Coherence system serial 11", 360),
         64: ("Coherence system serial 15", 360),
         65: ("Coherence system serial 16", 360),
         72: ("Core and vector serial 6", 360),

@@ -1,8 +1,16 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[zkt_scalar_mul_prove]": {
-    "seconds": 39,
-    "source": "recorded-local",
-    "memory_peak_bytes": 487186023,
-    "memory_source": "ci-50897768355"
+    "seconds": 165.925,
+    "source": "local-scalar-shared-ports",
+    "memory_peak_bytes": 703516672,
+    "memory_source": "local-scalar-shared-ports",
+    "observations": [
+      {
+        "seconds": 39,
+        "source": "recorded-local",
+        "memory_peak_bytes": 487186023,
+        "memory_source": "ci-50897768355"
+      }
+    ]
   }
 }

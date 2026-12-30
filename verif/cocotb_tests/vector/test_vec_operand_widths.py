@@ -85,6 +85,24 @@ async def operand_widths(dut: Any) -> None:
                 ("wide FP scalar accumulator", 16, funct6, 1, 17, 8, 5, 16, True)
             )
             cases.append(("wide FP disjoint", 16, funct6, 1, 8, 24, 1, 16, False))
+    # Each result row holds VLEN / 32 words. The square accumulator
+    # therefore spans that many registers, even with LMUL 2 sources.
+    rows = int(dut.VLEN.value) // 32
+    dst = rows
+    left, right = dst - 2, (dst + rows) % 32
+    for f6, f3 in ((0x39, 0), (0x3A, 0), (0x3B, 0), (0x15, 1)):
+        cases.extend(
+            (
+                ("matrix disjoint", 17, f6, 1, left, right, f3, dst, False),
+                ("matrix alias vs2", 17, f6, 1, dst, right, f3, dst, True),
+                ("matrix alias vs1", 17, f6, 1, left, dst + rows - 2, f3, dst, True),
+                ("matrix misaligned C", 17, f6, 1, 0, right, f3, dst // 2, True),
+                ("matrix misaligned A", 17, f6, 1, left - 1, right, f3, dst, True),
+                ("matrix misaligned B", 17, f6, 1, left, right + 1, f3, dst, True),
+                ("matrix fractional", 23, f6, 1, left, right, f3, dst, True),
+                ("matrix wrong SEW", 9, f6, 1, left, right, f3, dst, True),
+            )
+        )
     for name, vt, f6, vm, vs2, vs1, f3, vd, illegal in cases:
         dut.i_insn.value = (
             (f6 << 26)

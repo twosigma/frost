@@ -52,14 +52,18 @@ with the reference on input 3 and the proof must fail at every width.
 The [operand-independence proofs](operand_independence.md) enumerate the
 implemented Zkt/Zvkt instructions, their execution paths, the shared public
 controls and the limits of the two-copy completion and handshake properties.
+The scalar product proofs compare the three vector widths and the
+scalar-only build and require both shared side ports to stay idle.
 The [scheduling checks](../tests/test_operand_scheduling.py) trace drivers
 through dispatch, scalar register files, rename, stations, bypasses, FP
-slide result arbitration, CDB, ROB, commit buses, connections to vector
+slide and vector configuration result arbitration, CDB, ROB, store
+commit and discard, commit buses, connections to vector
 issue and vector arbitration under equal peer controls. At equal byte
 enables they also check the vector register file's banks and selectors. The
 `cpu_top_operand_timing` cocotb program runs a finite VLEN 256 simulation
 comparing all five issue ports, grants, active vector register
-addresses and bus traces. The [form checks](../tests/test_operand_forms.py)
+addresses, vector performance events and bus traces. The
+[form checks](../tests/test_operand_forms.py)
 test the assembled selectors against the actual scalar and auxiliary
 vector proof assumptions. The simulation checks the corresponding issue
 ports and instruction words.
@@ -78,9 +82,9 @@ masks and the absence of paired requests. All three executors compare
 four read selectors from the first accepted instruction onward, and
 the destination on each enabled write. The group check compares rows
 on issue and destinations on active writes. All four paths check byte
-enables for equal execution predicates. Carry, borrow and merge bits
-remain free. The integer proof also checks the destinations and byte
-enables of live forwarding slots. See the
+enables and performance events for equal execution predicates. Carry,
+borrow and merge bits remain free. The integer proof also checks the
+destinations and byte enables of live forwarding slots. See the
 [mask conditions](operand_independence.md#byte-enables) for the exact
 comparison points. Crypto covers exercise dependent stream handoffs
 including the early AES tap, distance-four forwarding and the split
@@ -150,8 +154,9 @@ The harness issues one instruction after reset. Register addresses and all
 32 initial register images are symbolic. A byte-write register file with
 two-cycle reads models source/destination overlap. When both sources name
 one register, the second read port can return an independent symbolic
-value to model an unwritten copy. The reference uses one value for both
-operands. The `vmset` and `vmclr` covers require different low bytes on the
+value. This exercises the executor even with inputs that the register
+file cannot produce. The reference uses one value for both operands.
+The `vmset` and `vmclr` covers require different low bytes on the
 two copies with all eight bits active. `vstart` spans the full input range
 and `vl` spans zero through VLMAX for every legal
 SEW/LMUL at VLEN 128 and ELEN 64, including `vl=128`. Only the instruction
@@ -899,6 +904,12 @@ prefetch, and remaining-operation parts run at depth 31;
 1.75 GiB peak), `coh_l1d_window_q_prove` runs at depth 2 (measured at 46.57
 seconds, 387.1 MiB runner peak / 318.4 MiB standalone SBY peak); and
 `coherence_array:coh_array4_port_bmc` runs at depth 24.
+
+All six bounded checks of `coherence_array` use
+ABC `dc2` followed by `bmc3 -g` (Glucose). Each checks all 22 assertions
+from reset with the request and update way bounds. The hit-port checks
+also retain all 13 cover statements.
+
 `coh_l1d_stream_free_bmc` (control), `coh_l1d_stream_free_ep_bmc` (pairwise
 endpoint distinctness), `coh_l1d_stream_free_store_bmc` (store head, probe
 exclusion and yield checks), `coh_l1d_stream_free_store_acq_bmc` (store
@@ -1533,6 +1544,9 @@ including the deadlines and the requirement to hold stalled packets.
 Twenty-seven helper assertions check the endpoint phases and packet keys
 and rule out absorption in this probe-free burst. The three readiness
 checks and all helpers are proved together from reset.
+The proof removes unused logic, preserves undefined bits during
+optimization and lets undriven wires and remaining undefined bits
+take arbitrary values on each cycle.
 
 This also covers the opportunity-based interpretation of the seven
 `progress_bmc` checks. A competing reply loses an opportunity only when
@@ -2399,16 +2413,15 @@ Four jobs cover RVY. The tag controller, memory and coherence, Zyhybrid,
 and capability core jobs select the capability tasks and their mutation
 checks independently of the ordinary jobs. Each uses one worker.
 
-The `test-formal` matrix has 78 jobs. Of these, 60 use two workers, 7 use
+The `test-formal` matrix has 73 jobs. Of these, 56 use two workers, 6 use
 three and 11 use one. The `workers` field controls concurrency. Of the jobs
-with `serial` in their names, 26 use two workers, 4 use three and 7 use one.
+with `serial` in their names, 22 use two workers, 3 use three and 7 use one.
 
 | Three-worker job | Memory index | Job limit (minutes) |
 | --- | ---: | ---: |
 | Coherence L1D 8 | 7 | 330 |
 | Coherence L1D 9 | 8 | 330 |
 | Load and store queues 1 | 24 | 360 |
-| Coherence system serial 11 | 60 | 360 |
 | Coherence system serial 15 | 64 | 360 |
 | Coherence system serial 16 | 65 | 360 |
 | Core and vector serial 6 | 72 | 360 |
@@ -4319,7 +4332,7 @@ to check the cluster's four sources at the home interface. Its
 | `vec_head_prepare` | Unpublished preparation with delayed older-store acknowledgements, independently owned walk responses, arbitrary span admission, cancellation and same-VPN retry. Sixteen assertions check private metadata/faults, no VRF read, store-safe walks, head/epoch ownership, drain before epoch reuse, consumed fresh responses, inert obsolete responses, and that only a fault-free cached span arms before the older backend drains. Nine covers include bare/translated overlap, prepared faults, an admitted arm beside busy older work, cancellation with an old reply, retirement and uncached fallback. BMC depth 40; coverage depth 55 (per-task limits live in `formal/vec_head_prepare.sby` and `tests/test_run_formal.py`). The six direct-bound tasks run with them (see below). The store-guard, prepared-fault, corrupted-epoch and unrestricted-admission mutations must emit named safety witnesses |
 | `vec_unit_csr_memory` | The production vector unit retires a cached store, a disjoint load and an FP divide. Memory responses and request stalls are arbitrary; a full flush may follow retirement. A ghost arithmetic engine accepts the actual issue pulse, remains busy for an arbitrary duration, and publishes flags on its first idle cycle. Six assertions check uninterrupted FP CSR ownership from retirement through flag publication, no CSR reservation for memory alone, no saturation effect, exact auxiliary read/write reservations and store-source capture before the FP overwrite. Four covers reach flags with both memory commands live (the posted store in its context or, once captured, in the posted-store record), the same event after a full flush, CSR release before memory drains, and complete drain. The arithmetic datapath contract is checked by the directed `vec_unit_memorder_v128/256/512` tests with real FP division and byte-exact store readback. Both tasks retain a 70-frame bound; safety has 2,400 seconds and coverage 600 seconds. Mutations removing active CSR capture or clearing it on a flush use the SMT engine and must fail with a named ownership assertion and a VCD trace |
 | `vec_unit_prepare` | Production head, descriptor handoff, read arbiter and VMU composition. The arithmetic engine is abstracted as idle for the two-memory-instruction traces, with arbitrary VRF data; memory request/response control remains concrete. Cached-load to uncached-load checks write-port exclusion and full drain; cached-store to translated-load checks the actual older-store summary through acknowledgement. Separate store-to-walk tasks use a cached or uncached unit-stride load, or a cached masked strided load that exercises a serial descriptor. The memory modes check read grants and that serial or partial memory launches wait for an idle memory unit; independent cached spans can overlap. The arithmetic mode (`arith_early_bmc` in CI and `arith_bmc` for an explicit ordered comparison) retires one vadd.vx or vmacc.vv and one cached vle8.v or vse8.v in either order, with registers from v8..v11; the engine is a ghost that holds the arithmetic instruction's registers for an arbitrary time and exports them while busy. Its four extra assertions forbid a memory-unit write of a register that executing arithmetic reads or writes, a store gather of a register it writes, and either access to the registers of older arithmetic that has retired but not finished, queued or executing. Its covers reach a memory launch beside executing older arithmetic and an arithmetic issue beside an active memory transfer. CI runs `arith_early_bmc` and `arith_early_cover` with early loads enabled and `arith_cover` with them disabled. A tenth assertion requires older arithmetic to be queued before a memory instruction launches (`p_older_arith_queued`), and the cover reaches the register write of a load that entered beside arithmetic using its registers. Five, six and nine assertions in the write-port, store-to-walk and arithmetic modes; the write-port and arithmetic modes have two covers each, and the store-to-walk covers are described below; BMC depth 75 for write-port exclusion and store-to-walk ordering and 45 for the arithmetic mode. Bound store-to-walk coverage uses depth 75, the unbound memory covers use depth 90, and arithmetic coverage uses depth 50 (per-task limits live in `formal/vec_unit_prepare.sby` and `tests/test_run_formal.py`). The write-port, store-ordering and arithmetic checks use the bit-level engine. Two planted bugs in the arithmetic mode, group-engine sources left out of the read reservation and an auxiliary instruction that releases its registers before its executor finishes, must each fail one of its four ordering assertions with a trace. They run with the SMT engine (see `tests/test_vec_unit_prepare_mutations.py` and `tests/fixtures/ci_formal_budgets/` for current parallel-calibrated limits) |
-| `vec_vrf_read_arbiter` | The depth-3 control task proves one-owner grants, retention through synchronous capture, retired-store priority and equivalence to the original recurrence after reset. It also proves that all ten pairs of readers return identical data for equal addresses on the preceding edge. This check uses one byte of the production five-reader, two-writer VRF with arbitrary addresses, writes and initial storage. Each byte has an independent live writer and shares the same reader selection. The control task guards 14 assertions and 3 covers. At VLEN 128/256/512, depth-12 BMC checks a granted port's captured byte against an independent model with a symbolic byte index (4 assertions and 6 covers retained). The depth-8 cover tasks include both instances (14 assertions and 7 covers), reaching consecutive store captures from different registers and all five readers agreeing on an unwritten row despite differing copies. No request or response fairness is assumed. The VLEN-128/256 data BMC tasks allow 600 seconds and VLEN-512 allows 1,320 seconds with the bit-level engine. Control, coverage and the capture-grant-theft mutation run alongside them in the parallel `test-formal` matrix. Head component proofs assume a read grant. The grant proof and head, VMU and composed unit benches check contention and stalled reads. |
+| `vec_vrf_read_arbiter` | The depth-3 control task proves one-owner grants, retention through synchronous capture, retired-store priority and equivalence to the original recurrence after reset. It also proves that all ten pairs of readers return identical data for equal addresses on the preceding edge. This check uses one byte of the production five-reader, two-writer VRF with arbitrary addresses, writes and initial storage. It also checks all 25 ordered reader pairs on consecutive edges when the first edge does not write the addressed byte. The control task guards 15 assertions and 3 covers. At VLEN 128/256/512, depth-12 BMC checks a granted port's captured byte against an independent model with a symbolic byte index (4 assertions and 6 covers retained). The depth-8 cover tasks include both instances (15 assertions and 7 covers), reaching consecutive store captures from different registers and all five readers agreeing with an earlier read of a nonzero unwritten byte. No request or response fairness is assumed. The VLEN-128/256 data BMC tasks allow 600 seconds and VLEN-512 allows 1,320 seconds with the bit-level engine. Control, coverage and the capture-grant-theft mutation run alongside them in the parallel `test-formal` matrix. Head component proofs assume a read grant. The grant proof and head, VMU and composed unit benches check contention and stalled reads. |
 | `vec_vmt` | The production completion merger and memory table against a ghost reorder buffer: pre-edge-free allocation, delayed flush cleanup, retirement winning over cleanup, fixed ranges, exact quiet/full, and allocation generations. Independent head and memory producers capture an index, sequence and generation token at retirement and may return it once, after an arbitrary delay or on that edge. The proof checks that every retained token stays live and retired with its captured generation, that each completed bit owns that live entry, and that simultaneous producers name distinct owners; it does not assume the completed entry is live. All 12 ordered producer pairs, completion plus commit plus flush, each entry's generation wrap, and a flush that keeps two retired entries are covered. The unchanged head/VMU proofs and unit checks cover producer service; this composition assumes their completion contract. 14 frames, exactly 39 assertions and 27 covers, 1,800 seconds per task. The dropped-memory-completion mutation must fail `p_completion_mask` and emit a witness within 180 seconds |
 | `vec_vmt_wrap` | `vmt_bmc` and `cover` keep all 39 assertions and the legal-token premise at depth 14. A fourth allocation of slot zero wraps the generation. Its retired owner holds a matching memory token, consumes it and leaves the slot and both tokens clear. |
 | `fv118` | `fv118_bmc` and `fv118_cover` follow six owners of slot zero at VLEN 128 through 320 frames. A directed ROB history, modeled translations and delayed line replies drive the real vector head, descriptor queue, VMU, completion merger, table and scalar hold logic. Only the arithmetic engine is abstracted as idle. Publication coincides with a younger rollback, a fault discards the prefix, and a different-page restart reuses its slot. A stride load returns through the head. The fourth owner completes after generation wrap and two more owners revisit earlier generations. Completion is checked against the owner at launch, acceptance, request and response. `fv118_cover` selects rollback at publication and stalls each reply for one cycle. The standalone BMC and the local `fv118_free:fv118_free_cover` search leave both inputs free. |
@@ -4618,6 +4631,14 @@ three covers, depth one and a 90-second allowance; the slowest took 36
 seconds in a loaded run.
 
 ### ROB, CSRs, traps, and recovery
+
+With profiling counters enabled, `csr_file:bmc` passes all 186 prepared
+assertions to ABC BMC3 with CaDiCaL for frames 0 through 19. The hosted
+`csr_file:pm_mode_bmc` runs SMTBMC with Boolector on the same prepared
+model for the same 20 frames. It checks that the assumptions are
+satisfiable at each step and selects just the three pointer-masking
+assertions for its safety queries. Run both tasks to include that
+satisfiability check.
 
 The vector CSR safety tasks use `PERF_COUNTERS=0`, `VECTOR=1` and `VLEN=256`.
 `csr_file:vector_rmw_prove` proves `p_csr_local_rmw_matches_generic` and
@@ -6592,6 +6613,12 @@ independently, saves the even response in the reference, checks the
 whole saved register and takes its upper half on the odd beat with
 unrelated data on the live port. This includes responses from any fixed
 snapshot. The joint covers retain the common snapshot.
+The harness checks the reducer input word and activity on every valid
+beat and the seed on the first beat. The DUT uses up to four reduction
+lanes even when it has eight multiply lanes. The proof and covers give
+the idle multipliers independent arbitrary results through their packed
+return buses. The reduction feed, accumulator and writeback use the
+executor logic throughout.
 Both sides independently track the seed, mask, active elements, tree
 stages, early exit, accumulator and truncation. The checks include
 width extension and associativity over identical active elements, mask

@@ -1,0 +1,5 @@
+{
+  "local-vector-reduction-lanes": {
+    "description": "User and system CPU seconds for one complete registered reduction case and its descendants in frost. Memory is the larger of peak RSS and the peak of a separate container for each task. Larger historical costs remain in force."
+  }
+}

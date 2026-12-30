@@ -1,0 +1,5 @@
+{
+  "local-scalar-shared-ports": {
+    "description": "Product tasks with one reference and four peers sharing a second independent operand stream. Each command ran separately in the frost image on a shared host. Seconds measure test_run_formal.py elapsed time. The peak is the largest container memory.current sample in bytes at 50 ms intervals."
+  }
+}

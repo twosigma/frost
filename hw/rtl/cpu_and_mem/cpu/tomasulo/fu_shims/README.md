@@ -4,8 +4,9 @@ A shim connects a reservation station's issue port to a functional unit (FU).
 It turns the RS's `rs_issue_t` into the unit's native ports, tracks the ROB
 tags of operations in flight, applies flushes and back-pressure, and packs each
 result into a `fu_complete_t` for the slot's
-[`fu_cdb_adapter`](../fu_cdb_adapter/README.md). The arithmetic itself lives
-in [`ex_stage/`](../../ex_stage/); the shims add none. How much a shim tracks
+[`fu_cdb_adapter`](../fu_cdb_adapter/README.md). Most arithmetic units live
+in [`ex_stage/`](../../ex_stage/). The FP shim implements the fast scalar FP
+pipeline directly. How much a shim tracks
 depends on how many operations its unit can have in flight.
 
 | Shim | RS | Units | Unit latency (cycles) | In flight |

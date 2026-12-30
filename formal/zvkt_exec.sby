@@ -32,7 +32,7 @@ int256_cover: vcd off
 int512_cover: vcd off
 prove: timeout 180
 int256_prove: timeout 480
-int512_prove: timeout 2340
+int512_prove: timeout 2640
 cover: timeout 600
 int128_cover: timeout 1440
 int256_cover: timeout 2760

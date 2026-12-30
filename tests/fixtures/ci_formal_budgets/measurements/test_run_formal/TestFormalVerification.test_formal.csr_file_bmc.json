@@ -1,13 +1,22 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[csr_file_bmc]": {
-    "seconds": 3278.062,
-    "source": "ci-50307577876",
-    "memory_peak_bytes": 6729996698,
-    "memory_source": "ci-50453837634",
+    "seconds": 391.594,
+    "parallel_workers": 4,
+    "source": "local-scalar-csr-safety",
+    "memory_peak_bytes": 2041518900,
+    "memory_source": "local-scalar-csr-safety",
     "observations": [
       {
         "seconds": 2705.52,
-        "source": "ci-46749865194"
+        "source": "ci-46749865194",
+        "superseded": "Measured with smtbmc boolector before the faster abc bmc3 -c run at the same depth."
+      },
+      {
+        "seconds": 3278.062,
+        "source": "ci-50307577876",
+        "memory_peak_bytes": 6729996698,
+        "memory_source": "ci-50453837634",
+        "superseded": "Measured with smtbmc boolector before the faster abc bmc3 -c run at the same depth."
       }
     ]
   }

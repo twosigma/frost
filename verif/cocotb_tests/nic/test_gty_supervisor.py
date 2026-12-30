@@ -91,6 +91,69 @@ async def pcs_retry(d: Any) -> None:
 
 
 @cocotb.test()
+@cocotb.parametrize(collision=("completion", "drain", "both", "settle"))
+async def change_recovery(dut: Any, collision: str) -> None:
+    """Reconsider the pending reset when the loopback or PHY request changes."""
+    d = dut
+    await boot(d)
+    full = collision in ("both", "settle")
+    if collision == "settle":
+        d.i_pma_loopback.value = 1
+        await until(d, d.sig_permit_q, 0)
+        await until(d, d.timer_q, 6)
+        # Cross the PHY request just as the loopback output changes.
+        d.i_phy_reset.value = 1
+        await tick(d, 2)
+        assert d.o_pma_loopback.value and not d.timer_q.value
+    else:
+        d.i_block_lock.value = 0
+        await until(d, d.sig_permit_q, 0)
+        assert int(d.retries_q.value) == 1
+        d.i_block_lock.value = 1
+        if collision == "completion":
+            await until(d, d.o_rx_pcs_reset)
+            d.i_rx_pcs_done.value = 0
+            await tick(d, 5)
+            d.i_rx_pcs_done.value = 1
+        else:
+            await until(d, d.timer_q, 5)
+            d.i_phy_reset.value = int(full)
+        d.i_pma_loopback.value = 1
+        await tick(d, 2)
+        assert d.loop_change.value
+        if collision == "completion":
+            assert d.complete.value and not d.unexpected.value
+        else:
+            assert int(d.timer_q.value) == 7
+
+    assert bool(d.phy_reset.value) == full
+    d.i_phy_reset.value = 0
+    # A new action needs a fresh eight-cycle drain. Only a receive reset
+    # waits two more cycles for the loopback pins to settle.
+    for n in range(13):
+        await tick(d)
+        assert not d.sig_permit_q.value and not d.o_rx_signal_ok.value
+        assert not d.o_rx_pcs_reset.value
+        assert bool(d.o_reset_all.value) == (full and n in (8, 9))
+        assert bool(d.o_reset_rx_datapath.value) == (not full and n in (10, 11))
+        if not full:
+            assert d.o_tx_clk_ok.value
+        if n >= 8:
+            assert d.o_pma_loopback.value
+    # Require a fresh completion, including TX first for a full reset.
+    d.i_tx_done.value = int(not full)
+    d.i_rx_done.value = 0
+    await tick(d, 4)
+    d.i_tx_done.value = 1
+    await tick(d, 4)
+    assert not d.sig_permit_q.value
+    d.i_rx_done.value = 1
+    await until(d, d.sig_permit_q)
+    await tick(d, 12)
+    assert d.o_rx_signal_ok.value and d.o_tx_clk_ok.value and d.o_rx_clk_ok.value
+
+
+@cocotb.test()
 @cocotb.parametrize(attempt=(1, 10), offset=(-1, 0, 1))
 async def retry_boundary(dut: Any, attempt: int, offset: int) -> None:
     """Recover one sample before, at or just after the eighth miss."""

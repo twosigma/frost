@@ -1908,16 +1908,36 @@ def copy_results_to_main_work(
     post-synth checkpoint records the synthesis-time netlist options
     (``netlist_config.json``) needed by downstream stages.
     """
-    prefix = source_report_prefix or report_prefix
-    if not stage_files_present(work_dir, prefix):
+    try:
+        prefix = source_report_prefix or report_prefix
+        if not stage_files_present(work_dir, prefix):
+            return False
+
+        # Start at the producing stage even when its output is promoted as final.
+        start = (
+            STEPS.index(step)
+            if step is not None
+            else [STEP_REPORT_PREFIX[stage] for stage in STEPS].index(report_prefix)
+        )
+        _publish_stage_files(
+            work_dir, main_work, checkpoint_name, report_prefix, prefix, board, start
+        )
+        return True
+    except OSError as error:
+        print(f"Error: cannot publish {checkpoint_name} from {work_dir}: {error}")
         return False
 
-    # Start at the producing stage even when its output is promoted as final.
-    start = (
-        STEPS.index(step)
-        if step is not None
-        else [STEP_REPORT_PREFIX[stage] for stage in STEPS].index(report_prefix)
-    )
+
+def _publish_stage_files(
+    work_dir: Path,
+    main_work: Path,
+    checkpoint_name: str,
+    report_prefix: str,
+    prefix: str,
+    board: str,
+    start: int,
+) -> None:
+    """Replace the producing stage and invalidate its downstream products."""
     (main_work / "completed_reports.json").unlink(missing_ok=True)
     for stage in STEPS[start:]:
         checkpoint = main_work / STEP_PRODUCES_CHECKPOINT[stage]
@@ -2045,7 +2065,6 @@ def copy_results_to_main_work(
     if vivado_log.exists():
         dst = main_work / f"{report_prefix}_vivado.log"
         shutil.copy2(vivado_log, dst)
-    return True
 
 
 def format_sweep_ns(value: float | None) -> str:
@@ -4952,6 +4971,18 @@ Examples:
         directive = step_directives[step]
         retiming = args.retiming if step == "synth" else False
 
+        if (
+            board_name == "x3"
+            and step == "post_place_physopt"
+            and "place" in steps_to_run
+        ):
+            try:
+                verify_stage(main_work, board_name, "post_place.dcp")
+            except (OSError, ValueError) as error:
+                print(
+                    f"Error: cannot verify placement ancestry: {error}. Restart synthesis."
+                )
+                sys.exit(1)
         if (
             board_name == "x3"
             and step in STEPS[STEPS.index("place") + 1 :]

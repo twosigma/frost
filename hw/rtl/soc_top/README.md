@@ -307,7 +307,7 @@ Setting `EXT_DMA_PORTS` above zero appends external 256-bit AXI4 DMA slave
 ports (with `EXT_DMA_ID_BITS`-wide IDs) to `axi_mux`, each behind an
 `axi_register_slice` on `i_clk` and `o_soc_rst`. Setting `EXTERNAL_MAC=1`
 omits the internal `nic_mac_10g` block and exports the primary `nic_engine`'s
-core-clock 64-bit AXI4-Stream TX/RX and MAC sideband ports to the SoC
+SoC-clock 64-bit AXI4-Stream TX/RX and MAC sideband ports to the SoC
 boundary.
 `axi_mux` joins the masters, round-robin per burst, and
 `axi_coherent_bridge` turns their bursts into line requests on `cpu_top`'s

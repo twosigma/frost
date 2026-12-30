@@ -12,8 +12,8 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-SRC_C := ../../lib/src/uart.c ../../lib/src/string.c main.c build/fixtures.c
-EXTRA_ASM_SRC := ../vec_dot4_q4_bench/q4_kernels.S ../vec_dot_macs/panels.S
+SRC_C := ../../lib/src/uart.c ../../lib/src/string.c main.c pair.c build/fixtures.c
+EXTRA_ASM_SRC := pair_tile.S ../vec_dot4_q4_bench/q4_kernels.S ../vec_dot_macs/panels.S
 INCLUDE_DIR := ../vec_common ../vec_dot4_q4_bench
 FROST_MARCH_EXTENSIONS := imafdcv_zicsr_zicntr_zifencei_zfhmin_zvfh_zvl256b
 UNROLL_LOOPS :=

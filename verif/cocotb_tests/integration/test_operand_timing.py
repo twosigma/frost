@@ -336,6 +336,9 @@ class Trace:
         if row["ov_accept"]:
             tag = int(unit.ov_pick_tag.value)
             row["ov_accept_word"] = int(unit.insn_q[tag].value)
+        # The event word is sampled again on its way to the CSR file.
+        row["vector_events"] = int(unit.o_vec_pmu_pulse_q.value)
+        row["hpm_events"] = int(cpu.hpm_vec_pmu_q.value)
         engine = unit.u_engine
         # The VRF continuously addresses its rows. Idle selectors can hold
         # unreset state, including the preceding run's last instruction.
@@ -390,6 +393,10 @@ async def _run(dut: Any, image: bytes, secret: int, fast: bool) -> Trace:
         system.reads or system.replies or system.r or system.b or system.aw or system.w
     )
     assert [(address, data) for _, address, data in system.effects] == [(REPORT, 1)]
+    # Require an active backend and useful group, multiply, FP and
+    # crypto beats (selectors 0x20, 0x21, 0x22, 0x24 and 0x25).
+    for event in (0, 1, 2, 4, 5):
+        assert any(row["hpm_events"] & (1 << event) for row in trace.samples), event
     for key in (
         "o_rs_issue",
         "int_rs_issue_2_w",

@@ -27,12 +27,12 @@ Run the tests and print outcome tables with:
 ## How the outcomes are derived
 
 The tables in `suite.py` are written by hand, and the fast tests require each
-one to equal the solver's result. The solver builds every global memory order
-that contains preserved program order (rules 1 to 13) and satisfies the load
+one to equal the solver's result. The solver explores global memory orders
+that satisfy preserved program order (rules 1 to 13) and satisfies the load
 value and atomicity axioms of the [RVWMO
 chapter](https://docs.riscv.org/reference/isa/v20260120/unpriv/rvwmo.html), for
-every choice of branch directions and SC results. An outcome is allowed if one
-of those orders reaches it. Every other combination of the listed values is
+every choice of branch directions and SC results. It merges equivalent search
+states. An outcome is allowed if one of those orders reaches it. Every other combination of the listed values is
 forbidden. An SC that fails performs no memory operation, so no rule involves
 it, as in the manual's [formal
 models](https://docs.riscv.org/reference/isa/v20260120/unpriv/mm-formal.html).
@@ -190,7 +190,7 @@ instruction's. A hart's stores to the same bytes become visible in program
 order, so each instruction in turn has the oldest events that it can have made.
 A misaligned or vector store and a cache-block operation make several events, of
 which some may have `order` and others not. A trapped instruction and a failed
-SC make none. An event without an instruction is an error, and so is an
+SC generate no store event. An event without an instruction is an error, and so is an
 instruction that lacks an event, such as the one for the second half of a
 `cbo.zero` or for one home line of a `cbo.clean`. A trapped instruction writes
 no register either, whatever its record shows.
@@ -331,8 +331,10 @@ The verdict has these limits:
 - The initial value of a byte comes from an `init` event, or else from the first
   read that can have no other source, even after a `cbo.inval`. If that read was
   wrong, only a read that disagrees with it can show the error.
-- Accesses outside `0x8000_0000` to `0xffff_ffff` and the I/O sets of `fence`
-  are ignored.
+- Ordinary memory-order checks use the cached range, which defaults to
+  `0x8000_0000` through `0xffff_ffff`, and ignore the I/O sets of `fence`.
+  The checker still verifies explicitly named scalar load samples and atomic
+  alignment outside that range.
 - With address translation, RVFI records must carry physical addresses. The
   checker does not follow a change of the translation. If the records show only
   one of the physical pages that a virtual page had, it may reject an allowed

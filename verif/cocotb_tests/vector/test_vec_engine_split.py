@@ -46,7 +46,7 @@ from cocotb_tests.vector.test_vec_engine import (
     start_clock_in_reset,
 )
 from cocotb_tests.vector.test_vec_crypto_exec import SPECS, execute as execute_crypto
-from cocotb_tests.vector.test_vec_integer_exec import execute as execute_integer
+from cocotb_tests.vector.integer_reference import execute as execute_integer
 from cocotb_tests.vector.test_vec_red_unit import step_latency
 
 NAME_TO_FUNCT6: dict[str, int] = {name: f6 for f6, (name, _) in OPS.items()}
@@ -528,16 +528,27 @@ async def first_equal_reads(dut: Any) -> None:
         ("vclmul.vv", dut.i_crypto_valid, 0x0C, 2, 64, 10, 11, 11, full // 3 * 2),
         ("vghsh.vv", dut.i_crypto_valid, 0x2C, 2, 32, 12, 13, 12, full),
     )
-    failures = []
-    for name, issue, f6, f3, sew, vd, vs2, vs1, mask in cases:
+
+    async def execute(
+        name: str,
+        issue: Any,
+        f6: int,
+        f3: int,
+        sew: int,
+        vd: int,
+        vs2: int,
+        vs1: int,
+        *,
+        vl: int | None = None,
+    ) -> int:
         assert int(dut.o_idle.value)
         opcode = 0x77 if name == "vghsh.vv" else 0x57
         dut.i_insn.value = (
             f6 << 26 | 1 << 25 | vs2 << 20 | vs1 << 15 | f3 << 12 | vd << 7 | opcode
         )
-        dut.i_rs1.value = 1
+        dut.i_rs1.value = int(name == "vnmsac.vx")
         dut.i_vsew.value = {8: 0, 32: 2, 64: 3}[sew]
-        dut.i_vl.value = vlen // sew
+        dut.i_vl.value = vlen // sew if vl is None else vl
         dut.i_xr_addr.value = vd
         issue.value = 1
         await FallingEdge(dut.i_clk)
@@ -553,11 +564,24 @@ async def first_equal_reads(dut: Any) -> None:
             raise AssertionError(f"{name} did not finish")
         assert cycles, f"{name} did not issue"
         await FallingEdge(dut.i_clk)  # Read after the last write edge.
-        bad = int(dut.o_xr_data.value) & mask
-        dut._log.info(f"{name} busy={cycles} nonzero={bad:#x} sat={sat}")
-        if bad or sat:
-            failures.append(f"{name} nonzero={bad:#x} sat={sat}")
-    assert not failures, failures
+        value = int(dut.o_xr_data.value)
+        dut._log.info(f"{name} busy={cycles} v{vd}={value:#x} sat={sat}")
+        assert not sat, name
+        return value
+
+    for name, issue, f6, f3, sew, vd, vs2, vs1, mask in cases:
+        value = await execute(name, issue, f6, f3, sew, vd, vs2, vs1)
+        assert not (value & mask), name
+
+    # v15 has never been written. Take two vs2 snapshots, clear just its
+    # low byte and read it again on vs1. No initial tail value is assumed.
+    slide = await execute("vslideup.vi", dut.i_int_valid, 0x0E, 3, 8, 16, 15, 0)
+    add = await execute("vadd.vx", dut.i_valid, 0, 4, 8, 17, 15, 0)
+    partial = await execute("vmv.v.i", dut.i_valid, 0x17, 3, 8, 15, 0, 0, vl=1)
+    move = await execute("vmv.v.v", dut.i_valid, 0x17, 0, 8, 18, 0, 15)
+    assert slide == add
+    assert move == (add & ~0xFF)
+    assert partial == move
 
 
 @cocotb.test()
@@ -813,7 +837,7 @@ async def test_vec_engine_split_random(dut: Any) -> None:
 
 @cocotb.test()
 async def test_mul_4x_late_z_bypass(dut: Any) -> None:
-    """Exercise STREAM_ISSUE=1 mul/MAC/dot4/vwmacc late-z bypass chains."""
+    """Check late accumulator forwarding, including changes of SEW and LMUL."""
     vlen = len(dut.o_xr_data)
     rng = random.Random(0x1A7E2 + vlen)
     model = await reset_and_load(dut, vlen, rng)
@@ -977,6 +1001,26 @@ async def test_mul_4x_late_z_bypass(dut: Any) -> None:
     epr32 = vlen // 32
     epr16 = vlen // 16
     mac_bypass = dot_bypass = 0
+
+    # Match the old destination by byte even when the element boundaries
+    # and group sizes change. A masked producer can update just part
+    # of one consumer element.
+    mixed_hits = 0
+    for prod_sew, cons_sew in ((8, 32), (32, 8), (16, 64), (64, 16)):
+        for prod_lm, cons_lm in ((0, 1), (1, 0)):
+            for vm, trim in ((1, 0), (1, 1), (0, 1)):
+                prod_vl = (vlen << prod_lm) // prod_sew - trim
+                cons_vl = (vlen << cons_lm) // cons_sew
+                prod = enc_opm(0x25, 2, prod_sew, prod_lm, prod_vl, vm, 8, 2, 4)
+                cons = enc_opm(0x2D, 2, cons_sew, cons_lm, cons_vl, 1, 8, 16, 24)
+                label = (
+                    f"vmul{prod_sew} vl={prod_vl} vm={vm} vmacc{cons_sew} vl={cons_vl}"
+                )
+                hits = await run_stream([(prod, 0, True), (cons, 0, False)], label)
+                if not trim:
+                    assert hits, f"{label} missed late accumulator forwarding"
+                mixed_hits += hits
+    dut._log.info(f"Observed {mixed_hits} late forwards across element widths")
 
     # 1. Exact m1 short-chain distances (gaps 0..11):
     #    - Narrow m1: d=2..13 at VLEN=128/256/512 (one-beat PRE cannot hand off).
@@ -1625,6 +1669,22 @@ async def test_mul_4x_wide_waw_overwrite(dut: Any) -> None:
         f"expected direct d=1 vwmacc ({exp_d1_bytes}B, 0 ring), "
         f"got d1={d1_wide} bytes={d1b_wide} ring={ring_wide}"
     )
+    # The split engine can also send a signed widening product directly
+    # to a regular MAC. End in the first beat of v9. A short product must
+    # leave the last addend in that beat untouched in the register file.
+    await write_reg(16, splat(16, 0x8001))
+    await write_reg(24, splat(16, 0x2345))
+    for words in (wide_vl, wide_vl - 1):
+        await write_reg(9, splat(32, 0x12345678))
+        hits = await run_checked(
+            [
+                (enc_opm(0x3B, 2, 16, 0, epr32 + words, 1, 8, 24, 16), True),
+                (enc_opm(0x2D, 2, 32, 0, wide_vl, 1, 9, 24, 16), False),
+            ],
+            f"vwmul_to_vmacc_{words}_words",
+        )
+        assert hits == (1, 4 * words, 0), (words, hits)
+
     dut._log.info(
         "test_mul_4x_wide_waw_overwrite VLEN=%d PASSED "
         "(direct d1_vmacc=%d/%dB ring=%d, d1_vdot4=%d/%dB ring=%d, "

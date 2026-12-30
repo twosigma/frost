@@ -20,9 +20,9 @@ INNER_WORKERS_ENV = "FROST_FAST_PYTHON_INNER_WORKERS"
 
 
 def environment_worker_count(name: str) -> int:
-    """Read an optional decimal worker count, using zero for invalid settings."""
+    """Read an optional ASCII decimal count, using zero for invalid settings."""
     value = os.environ.get(name, "").strip()
-    if value.isdecimal():
+    if value.isascii() and value.isdecimal():
         try:
             return int(value)
         except ValueError:

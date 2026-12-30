@@ -21,7 +21,10 @@ import subprocess
 
 import pytest
 
-from sw.apps.vec_perf_bench.check_layout import _relocate_callbacks
+from sw.apps.vec_perf_bench.check_layout import (
+    _matches_copy_driver,
+    _relocate_callbacks,
+)
 from vector_perf import (
     ADDED_BASELINE,
     ADDED_SLOWER,
@@ -64,6 +67,30 @@ def test_vector_callback_relocation() -> None:
     repeated = struct.pack("<II", 0xFFFFF617, 0x7F860613)
     with pytest.raises(ValueError, match="duplicate vector callback"):
         _relocate_callbacks(before + repeated, 0x1000, targets)
+
+
+def test_copy_driver_relocation() -> None:
+    """Only the word argument and the matched comparison call may change."""
+    # At 0x1000 a2 points at 0x1800. At 0x1008 a1 moves from 0x808 to
+    # 0x1808. At 0x1020 the JAL target moves from 0x1024 to 0x1028.
+    vector = struct.pack("<II", 0x1617, 0x80060613)
+    old = struct.pack("<II", 0x597, 0x80058593)
+    new = struct.pack("<II", 0x1597, 0x80058593)
+    operands = b"\x01\x00" * 8
+    expected = vector + old + operands + struct.pack("<I", 0x4000EF) + old
+    actual = vector + new + operands + struct.pack("<I", 0x8000EF) + old
+
+    def matches(body: bytes) -> bool:
+        return _matches_copy_driver(
+            expected, body, 0x1000, 0x1800, 0x808, 0x1808, 0x1024, 0x1028
+        )
+
+    assert matches(actual)
+    assert not matches(expected)
+    for index in range(len(actual)):
+        changed = bytearray(actual)
+        changed[index] ^= 1
+        assert not matches(bytes(changed))
 
 
 def test_shared_serial_q4_accumulators() -> None:

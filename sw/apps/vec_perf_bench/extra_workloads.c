@@ -44,8 +44,6 @@ extern size_t length __asm__("vperf_length");
 
 extern _Float16 ah[N] __asm__("vperf_ah"), bh[N] __asm__("vperf_bh");
 void *memcpy_rvv(void *, const void *, size_t);
-/* The shared byte-copy implementation already uses e8/m8 strips. */
-void *memcpy_m8_rvv(void *, const void *, size_t) __asm__("memcpy_rvv");
 void *memmove_rvv(void *, const void *, size_t);
 void *memset_rvv(void *, int, size_t);
 int memcmp_rvv(const void *, const void *, size_t);

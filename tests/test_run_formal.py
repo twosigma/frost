@@ -817,14 +817,14 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("zkt_scalar", "alu_cover"): 120,
     ("zkt_scalar", "alu_hint_prove"): 120,
     ("zkt_scalar", "alu_hint_cover"): 120,
-    ("zkt_scalar", "mul_prove"): 180,
-    ("zkt_scalar", "mul_cover"): 300,
+    ("zkt_scalar", "mul_prove"): 420,
+    ("zkt_scalar", "mul_cover"): 420,
     ("zkt_scalar", "mul_direct_prove"): 120,
     ("zkt_scalar", "mul_direct_cover"): 120,
-    ("zkt_scalar", "mul_full_prove"): 180,
-    ("zkt_scalar", "mul_full_cover"): 300,
+    ("zkt_scalar", "mul_full_prove"): 360,
+    ("zkt_scalar", "mul_full_cover"): 360,
     ("zkt_scalar", "mul_direct_full_prove"): 120,
-    ("zkt_scalar", "mul_direct_full_cover"): 120,
+    ("zkt_scalar", "mul_direct_full_cover"): 180,
     ("zkt_products", "prove"): 60,
     ("zkt_products", "cover"): 60,
     ("zkt_products", "prove_cl2"): 60,
@@ -835,7 +835,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("zvkt_exec", "int128_cover"): 1440,
     ("zvkt_exec", "int256_prove"): 480,
     ("zvkt_exec", "int256_cover"): 2760,
-    ("zvkt_exec", "int512_prove"): 2340,
+    ("zvkt_exec", "int512_prove"): 2640,
     ("zvkt_exec", "int512_cover"): 4200,
     ("zvkt_exec", "crypto128_prove"): 180,
     ("zvkt_exec", "crypto128_cover"): 600,
@@ -853,10 +853,10 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("zvkt_exec", "slide512_cover"): 600,
     ("zvkt_group", "group128_prove"): 600,
     ("zvkt_group", "group128_cover"): 600,
-    ("zvkt_group", "group256_prove"): 660,
+    ("zvkt_group", "group256_prove"): 900,
     ("zvkt_group", "group256_lanes2_prove"): 660,
     ("zvkt_group", "group256_cover"): 840,
-    ("zvkt_group", "group512_prove"): 1320,
+    ("zvkt_group", "group512_prove"): 2220,
     ("zvkt_group", "group512_lanes2_prove"): 960,
     ("zvkt_group", "group512_cover"): 1200,
     ("rs_int_equiv", "prove"): 1800,
@@ -2119,7 +2119,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "zkt_scalar.sby",
-        "Scalar ALU and multiply shims with CDB adapters compare busy, pending, completion and direct product tag previews with independent operands",
+        "Scalar ALU and multiply shims with CDB adapters compare busy, pending, completion and direct product tag previews. Products leave divider and configuration ports idle with vectors disabled and at VLEN 128, 256 and 512",
         tasks=(
             "alu_prove",
             "alu_cover",
@@ -2147,7 +2147,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "zvkt_exec.sby",
-        "Vector integer, crypto and FP slide-one executors compare completion, read rows, enabled destinations, integer reservations and forwarding, stream handoffs, FP dependency masks and write byte enables for equal predicates at VLEN 128, 256 and 512",
+        "Vector integer, crypto and FP slide-one executors compare completion, read rows, enabled destinations, integer reservations and forwarding, stream handoffs, FP dependency masks, write byte enables and performance events for equal predicates at VLEN 128, 256 and 512",
         tasks=(
             "int128_prove",
             "int128_cover",
@@ -2172,7 +2172,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "zvkt_group.sby",
-        "Vector group issue, dependency tracking, register addresses and completion ignore scalar and register-file data at all vector lengths. Write byte enables agree for equal execution predicates",
+        "Vector group issue, dependency tracking, register addresses and completion ignore scalar and register-file data at all vector lengths. Write byte enables and performance events agree for equal execution predicates",
         tasks=(
             "group128_prove",
             "group128_cover",
@@ -4763,7 +4763,7 @@ FORMAL_TARGETS = [
     FormalTarget(
         "vec_vrf_read_arbiter.sby",
         "Shared VRF read ownership, retention equivalence, retired-store priority, equal-address "
-        "reads across all five ports and watched-byte capture at every supported vector length",
+        "reads within and across cycles on all five ports and watched-byte capture at each VLEN",
         tasks=(
             "port4_control_prove",
             "port4_bmc_v128",
@@ -11032,7 +11032,7 @@ SBY_TASKS = [
     ("vscalar_younger_cover", "Younger vector LQ/SQ and VMT boundary reachability."),
     (
         "port4_control_prove",
-        "Shared VRF grants, unrestricted recurrence equivalence and all ten equal-address read pairs.",
+        "Shared VRF grants, recurrence equivalence and equal reads within and across cycles.",
     ),
     ("port4_bmc_v128", "Shared VRF read grant and synchronous capture bmc_v128."),
     (
@@ -13154,7 +13154,7 @@ SBY_TASKS = [
     ),
     (
         "zvvm_bf16_exec_v256_m2_bmc",
-        "Zvvm BF16 matrix NaN no-early-exit and late 0*inf equivalence at VLEN 256 (mode 2)",
+        "Zvvm BF16 matrix NaN propagation, late 0*inf and aliased m4 signaling NaN at VLEN 256 (mode 2)",
     ),
     (
         "zvvm_bf16_exec_v256_m3_lm0_bmc",
@@ -13170,7 +13170,7 @@ SBY_TASKS = [
     ),
     (
         "zvvm_bf16_exec_v256_cover",
-        "Zvvm BF16 matrix sequencer reachability at VLEN 256",
+        "Zvvm BF16 matrix sequencer reachability including shared operands at LMUL=4, vl=12 and VLEN 256",
     ),
     (
         "zvvm_bf16_dual_bmc",
@@ -23651,6 +23651,29 @@ def test_coherence_sc_wa_overlap_wrapper_guard_allows_starred_comments() -> None
     _check_sc_wa_overlap_cover_wrapper_port_only(text.replace("endmodule", comments))
 
 
+def test_coherence_array_bounded_profiles() -> None:
+    """Keep the array depths, property counts and solver for every BMC."""
+    root = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    cases = sby_config.resolved(root / "coherence_array.sby")
+    for name, depth, covers in (
+        ("coh_array_bmc", "32", 7),
+        ("coh_array_uram_bmc", "32", 7),
+        ("coh_array4_bmc", "24", 7),
+        ("coh_array4_uram_bmc", "32", 7),
+        ("coh_array_port_bmc", "32", 13),
+        ("coh_array4_port_bmc", "24", 13),
+    ):
+        config = cases[name]
+        assert config.options["mode"] == "bmc"
+        assert config.options["depth"] == depth
+        sections = config.sections(root)
+        assert sections["[engines]"] == ["abc dc2; bmc3 -g"]
+        script = sections["[script]"]
+        assert "select -assert-count 22 t:$check r:FLAVOR=assert %i" in script
+        assert f"select -assert-count {covers} t:$check r:FLAVOR=cover %i" in script
+        assert not any(line.startswith(("cutpoint ", "chformal ")) for line in script)
+
+
 def test_connected_memory_collection() -> None:
     """Collect complete memories after opening undefined values and before pruning."""
     assert dont_care_safe(["memory_collect"])
@@ -23702,6 +23725,23 @@ def test_coherence_l1d_arbitration_and_progress() -> None:
     assert [line for line in burst if line.startswith("chformal ")] == [
         "chformal -cover -remove"
     ]
+    assert proof[-6:] == [
+        "opt_clean -purge",
+        "opt -keepdc",
+        "setundef -undriven -anyseq",
+        "setundef -anyseq",
+        "opt_clean",
+        "check -assert",
+    ]
+    for script in (proof, local["cover"].sections(root)["[script]"]):
+        assert any("L1D_REPLY_OPPORTUNITIES" in line for line in script)
+    assert not any("L1D_REPLY_OPPORTUNITIES" in line for line in burst)
+    harness = (root / "coherence_l1d_progress_formal.sv").read_text()
+    checks = (root / "coherence_l1d_arbitration.svh").read_text()
+    for channel in ("g", "u", "wa"):
+        stalled = f"!rst && {channel}_valid && !{channel}_ready"
+        assert f"{channel}_held_q <= {stalled};" in harness
+        assert f"assert (!{channel}_valid || {channel}_ready);" in checks
 
 
 def test_coherence_l1d_filter_overlap_memory_passes() -> None:

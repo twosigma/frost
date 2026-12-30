@@ -151,10 +151,10 @@ A precise uncommitted entry is uncached and cannot use buffered overlap, so
 its permission does not pass through the overlapping launch checks. Shared
 ROB-head permission and shield checks qualify the precise arm after its
 per-entry decisions have been reduced. Uncached
-completion includes the last-beat decision before address classification;
-every cached launch completes its entry. These are the same launch and
-completion conditions with no added state or cycles.
-Every store is a single 64-bit beat: sub-dword data is replicated across the
+completion includes the last-beat decision before address classification.
+A cached launch advances the drain cursor. Its acknowledgement frees the SQ
+entry.
+A plain store uses one 64-bit beat: sub-dword data is replicated across the
 beat and the byte strobe selects the lanes. A `cbo.zero` entry keeps `rs1`
 as its address. A cached block launches one write at the naturally aligned
 block base with zero data, every strobe set and `o_coherent_write_zero`.
@@ -310,7 +310,8 @@ Only buffered intervals use the following absorption and drain rules.
   buffer, or an uncached store, SC or Zicbom waiting at the SQ cursor forces
   even an open youngest entry to drain when the port allows it. Each drain
   carries its own registered L0 index bits and write-through permission.
-  The SQ registers those fields for direct writes.
+  For direct writes, the SQ registers the write-through permission and
+  derives the index bits from the registered address.
 - **Pass-through.** SC, MMIO, uncached and Svpbmt NC/IO writes go straight to
   the router. The buffer's valid entries join the L1D's store records in the
   SQ's `i_coherent_store_pending`, so those writes launch only with the buffer

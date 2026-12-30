@@ -34,9 +34,21 @@
         "memory_source": "local-vector-carry-extension",
         "seconds": 99.377407,
         "source": "local-vector-carry-extension"
+      },
+      {
+        "memory_peak_bytes": 9350340608,
+        "memory_source": "local-vector-carry-extension",
+        "seconds": 162.4,
+        "source": "local-vector-compare-issue"
+      },
+      {
+        "seconds": 177.833,
+        "source": "local-vector-event-checks",
+        "memory_peak_bytes": 1434304512,
+        "memory_source": "local-vector-event-checks"
       }
     ],
-    "seconds": 162.4,
-    "source": "local-vector-compare-issue"
+    "seconds": 177.833,
+    "source": "local-vector-event-checks"
   }
 }

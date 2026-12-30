@@ -22,12 +22,10 @@
   before any write on that edge. When two write ports write the same byte of
   the same entry on one edge, the higher-numbered port wins.
 
-  Every (write port, read port) pair has its own copy of the storage, written
-  only by its write port, and a live-value table holds, for every byte of
-  every entry, which write port wrote it last; each read port selects each
-  byte from the writer the table names. With NW = 1 the table is left out.
-  Reads of the same entry on one edge share the lowest numbered reader's
-  copy, including bytes whose independent copies have never been written.
+  Each writer has one memory with NR read ports. A per-byte live-value table
+  selects the last writer. With NW = 1 the table is left out. All reads of
+  an unwritten byte see the same arbitrary initial value, even on different
+  edges or when another byte of the entry has been written.
 */
 module vec_vrf #(
     parameter int unsigned DEPTH = 32,
@@ -47,39 +45,19 @@ module vec_vrf #(
     output logic [NR-1:0][   WIDTH-1:0] o_rdata
 );
 
-  // Storage copies: copy (w, r) holds what write port w wrote, for read port r.
-  logic [NW-1:0][NR-1:0][WIDTH-1:0] copy_q;
-  for (genvar w = 0; w < NW; w++) begin : gen_w
-    for (genvar r = 0; r < NR; r++) begin : gen_r
-      logic [WIDTH-1:0] mem[DEPTH];
-      logic [WIDTH-1:0] q;
-      always_ff @(posedge i_clk) begin
-        for (int b = 0; b < int'(Bytes); b++)
-        if (i_we[w] && i_wbe[w][b]) mem[i_waddr[w]][8*b+:8] <= i_wdata[w][8*b+:8];
-        q <= mem[i_raddr[r]];
-      end
-      assign copy_q[w][r] = q;
-    end
-  end
-
-  // Compare addresses on the memory read edge. Choose a reader within each
-  // writer before selecting bytes, since equal addresses have the same live
-  // writer. This lets the two-source case use one match bit and one writer
-  // bit to select among four data bits.
+  // One image per writer keeps the initial contents independent of the
+  // reader. Physical replicas must start alike and receive the same writes.
   logic [NW-1:0][NR-1:0][WIDTH-1:0] read_copy;
-  for (genvar w = 0; w < NW; w++) begin : gen_first
-    assign read_copy[w][0] = copy_q[w][0];
-  end
-  for (genvar r = 1; r < NR; r++) begin : gen_alias
-    logic [r-1:0] same_q;
-    for (genvar p = 0; p < r; p++) begin : gen_pair
-      always_ff @(posedge i_clk) same_q[p] <= i_raddr[r] == i_raddr[p];
+  for (genvar w = 0; w < NW; w++) begin : gen_w
+    logic [WIDTH-1:0] mem[DEPTH];
+    always_ff @(posedge i_clk) begin
+      for (int b = 0; b < int'(Bytes); b++)
+      if (i_we[w] && i_wbe[w][b]) mem[i_waddr[w]][8*b+:8] <= i_wdata[w][8*b+:8];
     end
-    for (genvar w = 0; w < NW; w++) begin : gen_writer
-      always_comb begin
-        read_copy[w][r] = copy_q[w][r];
-        for (int p = int'(r) - 1; p >= 0; p--) if (same_q[p]) read_copy[w][r] = copy_q[w][p];
-      end
+    for (genvar r = 0; r < NR; r++) begin : gen_r
+      logic [WIDTH-1:0] q;
+      always_ff @(posedge i_clk) q <= mem[i_raddr[r]];
+      assign read_copy[w][r] = q;
     end
   end
 

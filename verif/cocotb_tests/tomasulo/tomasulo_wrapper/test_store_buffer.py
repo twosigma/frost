@@ -36,7 +36,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
 from config import VAL_W
 
-from cocotb_tests.test_dmmu import Leaf
+from cocotb_tests.mmu.dmmu_driver import Leaf
 from cocotb_tests.tomasulo.load_queue.lq_interface import unpack_lq_addr_update
 from cocotb_tests.tomasulo.reorder_buffer.reorder_buffer_model import AllocationRequest
 from .test_tomasulo_wrapper import (

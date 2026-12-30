@@ -13,6 +13,8 @@ pm_mode_bmc: mode bmc
 pm_mode_bmc: depth 20
 bmc: mode bmc
 bmc: depth 20
+bmc: timeout 1800
+bmc: aigsmt boolector
 cover: mode cover
 cover: depth 25
 bmc_perf_off: mode bmc
@@ -34,7 +36,11 @@ vector_bmc: aigsmt boolector
 vector_rmw_prove: aigsmt boolector
 
 [engines]
-~vector_safety: smtbmc boolector
+~vector_safety:
+~bmc: smtbmc boolector
+--
+# pm_mode_bmc retains the presat check on this same scalar model.
+bmc: abc bmc3 -c
 vector_bmc: abc bmc3 -c
 vector_rmw_prove: abc pdr
 # Generate a 20-frame witness under the original assumptions and assertions.

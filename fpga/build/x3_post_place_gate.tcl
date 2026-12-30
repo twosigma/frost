@@ -54,8 +54,9 @@ namespace eval ::frost_x3_post_place_gate {
         set explicit 0
         foreach line [split $text \n] {
             if {[string first "User Uncertainty" $line] >= 0} {
-                if {![regexp {User Uncertainty\s*\(UU\):\s*([-+0-9.]+)ns\s*$} $line -> value] ||
-                    ![finite $value] || $value != 0} {
+                # Check the decimal digits directly so either sign is valid
+                # on zero and a small nonzero value cannot round to zero.
+                if {![regexp {User Uncertainty\s*\(UU\):\s*[-+]?0+([.]0+)?ns\s*$} $line]} {
                     error "Post-place gate requires zero added CPU setup uncertainty"
                 }
                 incr explicit

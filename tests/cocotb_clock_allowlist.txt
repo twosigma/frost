@@ -70,6 +70,7 @@ lib/test_cdc_synchronizers.py 1
 lib/test_dc_fifo.py 1
 lib/test_sync_dist_ram_fifo.py 1
 misaligned/test_ma_engine.py 3
+mmu/dmmu_driver.py 1
 mmu/test_l2tlb.py 1
 mmu/test_ptw_walk_cache.py 1
 nic/test_eth10g_pcs_rx.py 1
@@ -111,7 +112,6 @@ test_compressed.py 1
 test_ddr_reset_distribution.py 3
 test_directed_atomics.py 1
 test_directed_traps.py 8
-test_dmmu.py 1
 test_frost_ddr_reset.py 1
 test_frost_reset_release.py 2
 test_memory_error_unit.py 1

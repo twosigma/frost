@@ -34,6 +34,25 @@ SECTIONS
         *(.vstr_early.fp.saxpy)
         . = ALIGN(16);
         *(.vperf_short)
+        /* Both entries sample a full line at equal offsets. */
+        . = ALIGN(64) + 0; *(.vcopy.s0)
+        . = ALIGN(64) + 0; *(.vcopy.v0)
+        . = ALIGN(64) + 8; *(.vcopy.s8)
+        . = ALIGN(64) + 8; *(.vcopy.v8)
+        . = ALIGN(64) + 16; *(.vcopy.s16)
+        . = ALIGN(64) + 16; *(.vcopy.v16)
+        . = ALIGN(64) + 24; *(.vcopy.s24)
+        . = ALIGN(64) + 24; *(.vcopy.v24)
+        . = ALIGN(64) + 32; *(.vcopy.s32)
+        . = ALIGN(64) + 32; *(.vcopy.v32)
+        . = ALIGN(64) + 40; *(.vcopy.s40)
+        . = ALIGN(64) + 40; *(.vcopy.v40)
+        . = ALIGN(64) + 48; *(.vcopy.s48)
+        . = ALIGN(64) + 48; *(.vcopy.v48)
+        . = ALIGN(64) + 56; *(.vcopy.s56)
+        . = ALIGN(64) + 56; *(.vcopy.v56)
+        *(.vcopy.table)
+        *(.vcopy.compare)
         . = ALIGN(16);
     } > DDR
 }

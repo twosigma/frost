@@ -15,13 +15,13 @@
  */
 
 /*
- * Directed test for taking interrupts between elements of strided, indexed,
- * segment, and fault-only-first vector loads and stores (VLEN 128/256/512):
- *   1. M-mode timer interrupts (MTI + mret) mid-run on long strided (positive,
- *      negative, zero stride, masked, multi-interrupt), indexed (unordered,
- *      ordered, masked, and in-place vd == vs2), segment (unit-stride,
- *      strided, indexed, nf = 2 and nf = 4), and fault-only-first loads and
- *      stores.
+ * Directed test for interrupts between vector elements at VLEN 128/256/512.
+ *   1. M-mode timer interrupts (MTI + mret) during strided, indexed and
+ *      segment loads and stores, plus fault-only-first loads. Strided cases
+ *      include positive, negative and zero strides, masking and repeated
+ *      interrupts. Indexed cases include ordered, unordered, masked and
+ *      in-place (vd == vs2) operations. Segments use unit stride, explicit
+ *      strides or indices, with two or four fields.
  *   2. Check each timer cause, PC, VL, Dirty VS and increasing vstart in
  *      (0, vl). Each entry must be at or after its deadline and less than
  *      half an uninterrupted run late. Both multi-interrupt cases require
@@ -33,8 +33,9 @@
  *      handler), and masked-off faulting elements preserving vl.
  *   4. Combined mid-run interrupt followed by a synchronous Sv39 page fault on
  *      the same instruction, verifying both vstart paths agree.
- *   5. Delegated S-mode timer interrupts (Sstc stimecmp + sret) across all
- *      four classes (loads and stores).
+ *   5. Delegated S-mode timer interrupts (Sstc stimecmp + sret) on a strided
+ *      load and store, an indexed load, a two-field segment store and a
+ *      fault-only-first load.
  */
 
 #include <stdint.h>

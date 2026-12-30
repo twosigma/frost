@@ -1,13 +1,21 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_array_coh_array4_port_bmc]": {
-    "seconds": 5226.099,
-    "source": "ci-50453837634",
-    "memory_peak_bytes": 485325210,
-    "memory_source": "ci-50897768355",
+    "seconds": 161.76,
+    "source": "local-array-glucose",
+    "memory_peak_bytes": 551223296,
+    "memory_source": "local-array-glucose",
     "observations": [
       {
         "seconds": 3985.86,
-        "source": "ci-46749865194"
+        "source": "ci-46749865194",
+        "superseded": "The earlier search used the default ABC bmc3 solver without dc2."
+      },
+      {
+        "seconds": 5226.099,
+        "source": "ci-50453837634",
+        "memory_peak_bytes": 485325210,
+        "memory_source": "ci-50897768355",
+        "superseded": "The earlier search used the default ABC bmc3 solver without dc2."
       }
     ]
   }

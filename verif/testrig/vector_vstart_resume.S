@@ -1,4 +1,4 @@
-# Nonzero-vstart resumption across strided, indexed, segment and fault-only-first loads and stores.
+# Nonzero-vstart resumption across strided, indexed and segment loads and stores, plus fault-only-first loads.
 .noshrink
 # Enable mstatus.VS, zero v0..v31, set cached DDR bases.
 .4byte 0x60000293  # addi t0, zero, 0x600

@@ -124,6 +124,34 @@ static __attribute__((noinline)) uint64_t measure(bench_fn fn, unsigned id, stru
     return best;
 }
 
+static inline __attribute__((always_inline)) void report(const char *kind,
+                                                         const char *name,
+                                                         unsigned id,
+                                                         const struct comparison *row,
+                                                         uint64_t sc,
+                                                         uint64_t vc)
+{
+    failures += !row->correct;
+    vt_puts(kind);
+    vt_puts(name);
+    vt_puts(" vlen=");
+    vt_dec(vt_vlenb() * 8);
+    vt_puts(" scalar=");
+    vt_dec(sc);
+    vt_puts(" vector=");
+    vt_dec(vc);
+    vt_puts(" ratio=");
+    uint64_t milli = (vc * 1000 + sc / 2) / sc;
+    vt_dec(milli / 1000);
+    vt_putc('.');
+    vt_putc((char) ('0' + milli / 100 % 10));
+    vt_putc((char) ('0' + milli / 10 % 10));
+    vt_putc((char) ('0' + milli % 10));
+    vt_puts(" id=");
+    vt_dec(id);
+    vt_puts(row->correct ? " OK\r\n" : " FAIL\r\n");
+}
+
 static void compare(const char *kind,
                     const char *name,
                     bench_fn scalar,
@@ -146,25 +174,7 @@ static void compare(const char *kind,
     uint64_t sc = measure(scalar, 2 * id, &row);
     poison(&row);
     uint64_t vc = measure(vector, 2 * id + 1, &row);
-    failures += !row.correct;
-    vt_puts(kind);
-    vt_puts(name);
-    vt_puts(" vlen=");
-    vt_dec(vt_vlenb() * 8);
-    vt_puts(" scalar=");
-    vt_dec(sc);
-    vt_puts(" vector=");
-    vt_dec(vc);
-    vt_puts(" ratio=");
-    uint64_t milli = (vc * 1000 + sc / 2) / sc;
-    vt_dec(milli / 1000);
-    vt_putc('.');
-    vt_putc((char) ('0' + milli / 100 % 10));
-    vt_putc((char) ('0' + milli / 10 % 10));
-    vt_putc((char) ('0' + milli % 10));
-    vt_puts(" id=");
-    vt_dec(id);
-    vt_puts(row.correct ? " OK\r\n" : " FAIL\r\n");
+    report(kind, name, id, &row, sc, vc);
 }
 
 unsigned bench_failures(void)
@@ -183,3 +193,48 @@ void bench_variant(
 {
     compare("VARIANT ", name, scalar, vector, output, bytes, tolerance);
 }
+
+#ifdef VPERF_STABLE_LAYOUT
+struct copy_cycles {
+    uint64_t scalar;
+    uint64_t vector;
+};
+
+/* Keep the loop state out of the caller's comparison record. A larger
+ * caller frame can evict input words from L0 during sample preparation. */
+static __attribute__((noinline, section(".vcopy.compare"))) struct copy_cycles measure_placements(
+    unsigned id, const bench_fn *scalar, const bench_fn *vector, struct comparison *row)
+{
+    /* Comparing sums tests the means without rounding away small differences.
+     * Each placement gets its own warm-ups, reference, poison and checks. */
+    uint64_t sc = 0;
+    uint64_t vc = 0;
+    for (unsigned i = 0; i < COPY_PLACEMENTS; i++) {
+        if (((uintptr_t) scalar[i] & 63) != (64 / COPY_PLACEMENTS) * i ||
+            ((uintptr_t) vector[i] & 63) != (64 / COPY_PLACEMENTS) * i)
+            row->correct = 0;
+        memset(row->output, 0xa5, row->bytes);
+        sc += measure(scalar[i], 2 * id, row);
+        poison(row);
+        vc += measure(vector[i], 2 * id + 1, row);
+    }
+    return (struct copy_cycles){sc, vc};
+}
+
+__attribute__((section(".vcopy.compare"))) void bench_copy_pair(const char *name,
+                                                                const bench_fn *scalar,
+                                                                const bench_fn *vector,
+                                                                void *output,
+                                                                size_t bytes,
+                                                                float tolerance)
+{
+    unsigned id = ++pair_id;
+    if (bytes != 256 || tolerance != 0) {
+        failures++;
+        return;
+    }
+    struct comparison row = {.output = output, .bytes = 256, .correct = 1};
+    struct copy_cycles sum = measure_placements(id, scalar, vector, &row);
+    report("PAIR ", name, id, &row, sum.scalar, sum.vector);
+}
+#endif

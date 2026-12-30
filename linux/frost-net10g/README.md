@@ -37,7 +37,7 @@ Offloads, reported by `ethtool -k <interface>`:
 
 | Feature | `ethtool -k` line | What the hardware does |
 |---|---|---|
-| Scatter-gather | `scatter-gather: on`, `tx-scatter-gather: on` | A frame is a chain of descriptors, one per skb segment, so the stack hands over fragments without copying them |
+| Scatter-gather | `scatter-gather: on`, `tx-scatter-gather: on` | One or more descriptors carry each nonempty skb segment. The stack hands over fragments without copying them |
 | TX checksum | `tx-checksum-ip-generic: on` (`NETIF_F_HW_CSUM`) | For a non-GSO `CHECKSUM_PARTIAL` packet, hardware needs an even start and an even, nonzero checksum offset, each at most 254 bytes. The driver encodes them in the first descriptor and uses `skb_checksum_help()` when hardware cannot handle the request. |
 | RX checksum | `rx-checksumming: on` | The NIC reports the sum of the frame after the Ethernet header and the driver sets `CHECKSUM_COMPLETE` |
 | RX copybreak | `ethtool --get-tunable <interface> rx-copybreak`, `ethtool --set-tunable <interface> rx-copybreak N` | Frames of at most N bytes, including the Ethernet header, are copied into a small skb so their RX fragment can return to the pool immediately. The default is 256, the range is 0 to 1024, and 0 disables copying. Changes take effect while the interface is up |

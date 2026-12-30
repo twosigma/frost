@@ -155,7 +155,8 @@ operation. The optional `vec_fp_fma_lite_lane` instances handle FMA and
 miscellaneous operations.
 
 The numeric build option `FROST_VEC_FP_ROLLING` defaults to `1` at VLEN 256 or 512. Set it
-to `0` to disable read-ahead within one instruction. The production engine also
+to `0` to disable general FP read-ahead. The dedicated BF16 reader has a
+separate switch. The production engine also
 requires split issue, predecoded overlap, registered hazards, two or four
 lanes, VLEN 256 or 512 and registered VRF data.
 An explicit `FROST_VEC_FP_ROLLING=1` requires a vector build at VLEN 256 or 512.
@@ -193,8 +194,10 @@ of the instruction use ordinary refills. See the
 [read-ahead schedule](../../../../../docs/vector_fp_forward.md#read-ahead-within-an-instruction)
 for the response and refill timing. Ordered sums keep their boundary reads.
 
-Admission retains the complete register masks and waits for the producer's
-final step and context permission. Every configuration registers the strobe
+Admission waits for the producer's final step and context permission.
+With `FROST_VEC_SUM_UNIT=1`, each FP owner releases source-only registers
+on producer finish. Otherwise both masks remain reserved until completion.
+Every configuration registers the strobe
 of a serial write in the format step that precedes it. The enabled
 configuration adds separate phase registers that qualify idle and broadcast
 writes. All of them preserve current-edge readiness and writeback. The queue
@@ -406,7 +409,8 @@ spans:
 
 The [formal notes](../../../../../formal/README.md#stride-8-loads-as-spans)
 describe the proof of the head's decisions and its limits. The unit benches
-and `vec_stride_test` run with either value. CI builds only the default.
+and `vec_stride_test` run with either value. CI also runs tile MMU tests with
+both settings.
 
 # Vector register file read port 4
 
@@ -883,7 +887,7 @@ can be used independently. F and the half-width transfers they need are always p
 | `FROST_ZFBFMIN` | 1 | `fcvt.s.bf16` and `fcvt.bf16.s` through the scalar FP engine |
 | `FROST_VECTOR_ZVFBFMIN` | 1 | `vfwcvtbf16.f.f.v` and `vfncvtbf16.f.f.w` with VECTOR |
 | `FROST_VECTOR_ZVFBFWMA` | 1 | `vfwmaccbf16.vv` and `vfwmaccbf16.vf` with both minima |
-| `FROST_VECTOR_BF16_ROLLING` | follows `FROST_VECTOR_ZVFBFMIN` at VLEN 256 and 512 with vectors, disabled otherwise | Look ahead one group with Zvfbfmin on two-lane builds |
+| `FROST_VECTOR_BF16_ROLLING` | build profiles follow `FROST_VECTOR_ZVFBFMIN` at VLEN 256 and 512 with vectors and disable it elsewhere | Look ahead one group with Zvfbfmin on two-lane builds |
 | `FROST_VECTOR_ZVFH` | 1 | Vector binary16 arithmetic, independent of BF16 and Zvfhmin |
 
 Elaboration of `cpu_ooo` fails if a switch is not `0` or `1`, if

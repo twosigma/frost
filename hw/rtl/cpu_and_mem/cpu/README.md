@@ -2206,10 +2206,14 @@ two pages are translated first, and each field then either gets its own
 head uncached data port (when uncached), for register
 group `vd + f * EMUL` (EMUL at least one register), so translation, permission,
 PMA, and alignment faults on a segment are reported before any of its fields is
-accessed. RVV leaves partial segment accesses before a trap
-implementation-defined. In FROST, a cached or uncached response error on field `k > 0`
-occurs after fields `0..k-1` have completed. On a trap, the core reports the
-segment index in `vstart` and the failing field's address in `xtval`. A
+accessed. If any page requires natural alignment, an address-misaligned
+trap (cause 4 or 6) reports the segment base in `xtval`. All fields have
+the same alignment. During these checks a page or access fault on the
+second page reports its base. RVV leaves partial segment accesses before a trap
+implementation-defined. In FROST, a cached or uncached response error on
+field `k > 0` occurs after fields `0..k-1` have completed. That error
+reports the failing field or portion in `xtval` as described below.
+In all cases `vstart` holds the segment index on a trap. A
 fault-only-first load past segment zero suppresses the trap and trims `vl`
 to the segment index.
 Restarting a segment load or store at the reported `vstart` starts at field
@@ -2283,10 +2287,14 @@ below. Software enables vector state through `mstatus.VS` and reads
 | 256 | 32 | `Zvl256b` |
 | 512 | 64 | `Zvl512b` |
 
-The device tree includes all smaller length guarantees down to Zvl32b.
-It also advertises V, Zvbb, Zvbc, Zve32f, Zve32x, Zve64d, Zve64f, Zve64x,
-Zvfh, Zvfhmin, Zvkb, Zvkg, Zvkn, Zvknc, Zvkned, Zvkng, Zvknha, Zvknhb
-and Zvkt.
+The device tree includes all smaller length guarantees down to `Zvl32b`.
+The X3 and VCU118 vector trees advertise V and share the extension list
+[`X3_VECTOR_EXTENSIONS`](../../../../linux/buildroot-external/board/frost/frost_boot_image.py).
+By default it includes both packed dot-product names (`Zvdot4a8i` and
+`Zvqdotq`), `Zvfbfmin`, `Zvfbfwma` and all six Zvvm extensions.
+The generator adjusts the length guarantees and filters optional names
+for the selected build and publication settings. See
+[Advertised ISA](../../../../linux/README.md#advertised-isa).
 
 With `VECTOR=1`, the test setting `VECTOR_ADVERTISE=0` hides the unit
 from software probing `misa` while keeping its instructions and CSRs.
@@ -2374,12 +2382,13 @@ value. Adjacent instructions can share the
 checks their layout and dependencies.
 `vec_vrf` is the vector register file: its depth, width and numbers of read and
 write ports are parameters, so it serves an architectural file or a larger
-physical one. Every write port has its own storage copy for every read port,
-and a live-value table records the last writer of each byte. Reads are
+physical one. Each writer has one memory with a port for each reader.
+A live-value table records the last writer of each byte. Reads are
 registered and see the file before that edge's writes. When two ports write
-one byte together the higher-numbered port wins. Ports reading the same
-entry on one edge use the lowest numbered reader's copy, so even unwritten
-bytes agree. If the number of writers is not a power of two, unused table
+one byte together the higher-numbered port wins. An unwritten byte has one
+unspecified value across readers and cycles. A partial write preserves that
+value for each disabled byte. Physical read replicas require identical
+initial contents and writes. If the number of writers is not a power of two, unused table
 codes on unwritten bytes select writer 0.
 
 The engine uses ports 0 and 1 for `vs2` and `vs1`, port 2 for
@@ -2489,16 +2498,20 @@ elements per beat. Conversions, estimates, divide and square root use the
 two full lanes. A 32-entry destination
 FIFO associates each beat with its instruction context, destination format,
 aligned element index and active slots. Returned elements pack into one write
-through the existing VRF port. Two instruction contexts retain register masks,
+through the existing VRF port. Two instruction contexts retain destination masks,
 pending writes and accumulated flags through ordered completion. A single
 operand producer releases its snapshots after its final launch, so a register-
 independent FP instruction can enter while older results drain when the context
 permits overlap. Same-width FP16 sums retain exclusive ownership through
-completion. Admission checks
-RAW, WAW and WAR against both contexts through each context's conflict with the
-VIQ head. Each live owner registers its conflict on allocation, on FP issue
-and on insertion into an empty queue. All other issue paths require an idle
-FP executor, so the integer group's final read cannot affect the FP check.
+completion. Admission checks RAW and WAW against both contexts. With
+`FROST_VEC_SUM_UNIT=0` it also checks WAR through each context's conflict
+with the VIQ head. With the unit enabled, all FP instructions consume
+their sources before admitting a younger FP writer and release source-only
+reservations on producer finish. Each live owner registers its conflict
+on allocation, on FP issue and on insertion into an empty queue. Other
+issue paths wait for FP idle except when a paired dot or group uses
+separate saved masks. The integer group's final read cannot affect the FP
+check.
 Stream launches read lane readiness, tag space and the in-order return check
 registered a cycle ahead. The return join uses a registered nonempty flag.
 Both tag flags include simultaneous launches and returns. Each context

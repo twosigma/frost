@@ -39,8 +39,9 @@ sim_build/home_model --config c5 --reverse no-borrow --dump
 `--stages` can be repeated. `--dump` prints the state after each step,
 `--coverage` counts the transitions of each kind. The counts sum to the
 transition total for each configuration. `--only N` checks one invariant
-alone, `--no-progress` leaves out the search for starvation, and `--limit N` stops
-after N states. The program exits with 0 if the invariants hold, 1 if one fails,
+alone and `--no-progress` leaves out the search for starvation. With `--limit N`,
+the program checks the state count after each batch and stops when it exceeds
+N. The program exits with 0 if the invariants hold, 1 if one fails,
 2 for a wrong command and 3 at the limit. Without arguments it lists the
 configurations and rules.
 
@@ -294,8 +295,8 @@ which a hart sends a Put of a second line in a slot before the home has taken th
 `wait_put` reply that names the slot is accepted.
 
 `--make-log CONFIG` prints the log of a pseudo-random run. The self-test replays an
-example, checks that each forged version of it is refused at the forged packet, and
-removes or repeats every packet of a longer run.
+example and checks that each forgery is refused at the forged packet. In a longer
+run it checks each duplicate before END and each omission before END except FILL.
 
 ## Bounds
 

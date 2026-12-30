@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Generate tile and stream copies of the same signed weights."""
+"""Generate matching weight copies and one, two or four packed inputs."""
 
 import random
 import struct
@@ -75,6 +75,16 @@ def tile(rows: list[Row]) -> tuple[bytes, bytes]:
     return bytes(payload), bytes(scales)
 
 
+def four(rows: list[Row]) -> bytes:
+    """Interleave four inputs in groups of four consecutive samples."""
+    data = bytearray()
+    for block in zip(*rows, strict=True):
+        data.extend(b"".join(map(scale, block)))
+        for i in range(0, 32, 4):
+            data.extend(b"".join(words(b)[i : i + 4] for b in block))
+    return bytes(data)
+
+
 def emit(label: str, data: bytes) -> None:
     """Emit one page-aligned array with padding after the data."""
     # Keep a gap between otherwise adjacent regions in the cold scan.
@@ -91,6 +101,9 @@ def main() -> None:
     cases = [(32, 32), (64, 64), (96, 96), (288, 1024), (768, 288)]
     rng = random.Random(73518)
     jobs = []
+    groups = []
+    pairs = []
+    extra = random.Random(51953)
     for i, (k, nc) in enumerate(cases):
         x = make_row(rng, k, 128)
         weights = [make_row(rng, k, 8) for _ in range(nc)]
@@ -107,9 +120,36 @@ def main() -> None:
         print(f"static const uint32_t ref{i}[] DDR = {{{expected}}};")
         flags = max(f for _, f in answer)
         jobs.append(
-            f"{{{k},{nc},tiles{i},stream{i},blocks{i},words{i},ref{i},{flags}}}"
+            f"{{{k},{nc},1,tiles{i},stream{i},blocks{i},words{i},ref{i},{flags}}}"
         )
-    size = max(nc for _, nc in cases) + 32
+        inputs = [x] + [make_row(extra, k, 128) for _ in range(3)]
+        # The long single-input case uses a larger matrix. For two and
+        # four inputs test the first 288 outputs of the same matrix.
+        nc = min(nc, 288)
+        tiled = tiled[: nc * k // 32 * 18]
+        weights = weights[:nc]
+        emit(f"interleaved{i}", four(inputs))
+        emit(f"separate{i}", tiled)
+        emit(f"grouped{i}", tiled)
+        answers = [reference(row, a) for a in inputs for row in weights]
+        expected = ",".join(str(a) for a, _ in answers)
+        print(f"static const uint32_t grouped_ref{i}[] DDR = {{{expected}}};")
+        flags = max(f for _, f in answers)
+        groups.append(
+            f"{{{k},{nc},4,separate{i},grouped{i},interleaved{i},"
+            f"interleaved{i},grouped_ref{i},{flags}}}"
+        )
+        emit(f"twice{i}", tiled)
+        emit(f"pair{i}", tiled)
+        raw = b"".join(scale(b) + words(b) for a in inputs[:2] for b in a)
+        emit(f"raw{i}", raw)
+        flags = max(f for _, f in answers[: 2 * nc])
+        pairs.append(
+            f"{{{k},{nc},2,twice{i},pair{i},raw{i},raw{i},grouped_ref{i},{flags}}}"
+        )
+    jobs.extend(groups)
+    jobs.extend(pairs)
+    size = max(max(nc for _, nc in cases) + 32, 4 * (288 + 32))
     print(
         f'static uint32_t buffer[{size}] __attribute__((section(".ddr_bss"), aligned(64)));'
     )

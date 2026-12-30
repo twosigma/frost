@@ -24,7 +24,13 @@ from ..load_queue.lq_interface import unpack_fu_complete
 from ..load_queue.lq_model import FuComplete
 from .sq_interface import SQInterface
 from .sq_model import MemWriteReq
-from .test_store_queue import setup, store_beat, store_strobe, _pack_vmt_entry0
+from .test_store_queue import (
+    alloc_zero_block,
+    setup,
+    store_beat,
+    store_strobe,
+    _pack_vmt_entry0,
+)
 
 
 async def no_write(dut_if: Any, cycles: int = 5) -> None:
@@ -215,6 +221,67 @@ async def test_head_shield_delayed_completion_and_fault(dut: Any) -> None:
                 await peer.reply(error)
                 assert dut_if.empty
     assert len(peer.transfers) == len(peer.accepted) == 30
+
+
+@cocotb.test()
+async def test_uncached_zero_collects_write_errors(dut: Any) -> None:
+    """An uncached cbo.zero has eight replies and one precise result."""
+    port, _ = await setup(dut)
+
+    def result() -> FuComplete:
+        return unpack_fu_complete(int(dut.o_uncached_store_complete.value))
+
+    # Fault each beat alone, then two beats. Finish with a clean block
+    # without resetting the accumulator between instructions.
+    masks = [0, *(1 << i for i in range(8)), 0x41, 0]
+    for tag, errors in enumerate(masks, 1):
+        base = 0x1000 + 64 * tag
+        await alloc_zero_block(port, rob_tag=tag, address=base + 19)
+        port.drive_rob_head_tag(tag)
+        await no_write(port)
+        assert dut.o_uncached_store_pending.value
+        dut.i_uncached_store_shield.value = 1
+        dut.i_head_side_effects_allowed.value = 1
+        for beat in range(8):
+            for _ in range(24):
+                await port.step()
+                assert not port.empty and not result().valid
+                req = port.read_mem_write()
+                if req.en:
+                    break
+            else:
+                raise AssertionError(f"No write for {tag=} {beat=}")
+            assert req == MemWriteReq(
+                en=True, addr=base + 8 * beat, data=0, byte_en=0xFF
+            )
+            assert not dut.o_mem_write_buffered.value
+            for _ in range(1 + beat % 3):
+                await port.step()
+                assert not port.read_mem_write().en
+                assert not port.empty and not result().valid
+            dut.i_mem_write_error.value = (errors >> beat) & 1
+            port.drive_mem_write_done()
+            await port.step()
+            port.clear_mem_write_done()
+            dut.i_mem_write_error.value = 0
+            assert not port.read_mem_write().en
+            if beat < 7:
+                assert not port.empty and not result().valid
+
+        expected = FuComplete(
+            valid=True, tag=tag, exception=bool(errors), exc_cause=7 if errors else 0
+        )
+        for _ in range(4):
+            assert port.empty and result() == expected, (tag, errors, result())
+            await port.step()
+            assert not port.read_mem_write().en
+        assert result() == expected
+        dut.i_uncached_store_result_ready.value = 1
+        await port.step()
+        dut.i_uncached_store_result_ready.value = 0
+        dut.i_uncached_store_shield.value = 0
+        dut.i_head_side_effects_allowed.value = 0
+        assert not result().valid and not port.read_mem_write().en
 
 
 @cocotb.test()

@@ -422,13 +422,16 @@ point, so the wrapper must be able to reset the cluster and DMA masters
 without waiting for all outstanding responses.
 
 CPU reset clears the ingress queue and cancels inbound requests and responses.
-The AXI bridge, mux and both connected masters reset with that ownership.
+The SoC resets the AXI bridge, mux and internal DMA masters as part of
+the reset sequence. External DMA ports use the SoC interface reset.
 Requests accepted before reset are not guaranteed a response. Outgoing AXI
 transactions already presented drain as described above.
 
 Requests must be aligned to 32 bytes and remain within the configured cached
-memory region. An invalid address is not accepted and triggers a simulation
-assertion. The ingress queues requests; the coherence home probes the L1D
+memory region. The port rejects invalid addresses. With
+`MEMORY_LINK_STAGES=0`, an invalid offer also triggers a simulation
+assertion after reset. The ingress queues requests; the coherence home
+probes the L1D
 and orders their service. The L1D coordinates invalidations with the load
 queue, and the home orders DMA with atomic and SC operations. FROST connects
 its NIC and DMA test engine, both AXI4 masters, through `axi_mux` and
@@ -560,9 +563,9 @@ The interrupt suite also checks these entry and retirement boundaries.
   [CPU rechecks pending sources](../cpu_and_mem/cpu/README.md#aia-interrupt-files).
   The steady-timer control expects STI.
 
-A queued SC.D or AMOADD.D can still retire before the timer interrupt that
-woke WFI. The two WFI wake tests expect that specific failure. The ADDI
-control requires the interrupt to enter before ADDI retires.
+The WFI wake tests require the timer interrupt to save the queued
+successor's PC before a queued SC.D, AMOADD.D or ADDI retires or changes
+architectural state.
 
 The full-platform `debug_openocd_test` additionally checks halt and resume at WFI,
 single-step, breakpoints, register/memory access, privilege, and reset through

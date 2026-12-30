@@ -983,7 +983,10 @@ module vec_red_unit #(
     logic fin_valid, fin_first, fin_act;
     vec_pkg::red_op_e fin_op;
     vec_pkg::sew_e fin_sew;
-    logic [63:0] fin_word, fin_init;
+    logic [63:0] fin_word;
+    // Select the initial value alongside the first-beat flag. Keep
+    // this selection independent of the accumulator feedback.
+    (* keep = "true" *) logic [63:0] fin_init;
     assign tap_s2 = s2_valid && (s2_sew == vec_pkg::SEW64);
     assign tap_s3 = s3_valid && (s3_sew == vec_pkg::SEW32);
     assign tap_s4 = s4_valid;

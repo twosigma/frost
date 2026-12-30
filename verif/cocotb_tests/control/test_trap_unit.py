@@ -24,6 +24,8 @@ from cocotb.triggers import FallingEdge, RisingEdge, Timer
 from cocotb_tests.clock_start import start_clock_low
 from config import RVY
 
+from cocotb_tests.clock_start import start_clock_low
+
 
 MSTATUS_MIE = 1 << 3
 MIE_MEIE = 1 << 11
@@ -396,6 +398,39 @@ async def test_vectored_entry_after_simultaneous_withdrawals(dut: Any) -> None:
             assert int(dut.o_trap_entry_target.value) == base + 4 * cause
             assert int(dut.o_trap_target.value) == base + 4 * cause
             await RisingEdge(dut.i_clk)
+
+
+@cocotb.test()
+async def test_retry_after_last_source_withdraws(dut: Any) -> None:
+    """When the retry set empties, only a previously sampled level can win."""
+    start_clock_low(dut, 10)
+    for supervisor in (False, True):
+        await _reset(dut)
+        dut.i_priv.value = PRIV_U
+        dut.i_mie.value = sum(1 << i for i in (11, 3, 7, 9, 1, 5))
+        dut.i_mideleg_s.value = 0b111 if supervisor else 0
+        dut.i_mtvec.value = 0x103D
+        dut.i_stvec.value = 0x503D
+        pending = dut.i_s_pending if supervisor else dut.i_interrupts
+
+        # Arm with external and software pending. Dropping external leaves
+        # software in the retry set while the timer is sampled. Next drop
+        # software and restore external on the very same edge.
+        for levels in (0b101, 0b101, 0b011, 0b110):
+            pending.value = levels
+            await FallingEdge(dut.i_clk)
+            _check_retry_hold(dut)
+            await RisingEdge(dut.i_clk)
+
+        # Both levels are still pending. Only the timer survived the sample.
+        await FallingEdge(dut.i_clk)
+        cause, base = (5, 0x503C) if supervisor else (7, 0x103C)
+        assert dut.o_trap_taken.value
+        assert int(dut.o_trap_save_s.value) == supervisor
+        assert int(dut.o_trap_save_m.value) == (not supervisor)
+        assert int(dut.o_trap_cause.value) == (1 << 63) | cause
+        assert int(dut.o_trap_target.value) == base + 4 * cause
+        await RisingEdge(dut.i_clk)
 
 
 @cocotb.test()

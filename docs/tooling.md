@@ -86,9 +86,10 @@ standalone `.github/workflows/multi-config-sweep.yml` workflow triggered by
 `.github/workflows/multi-config-weekly.yml`.
 
 `./scripts/frost.py check` runs lint and the fast Python suite, including
-`fpga/ooc/tests`. It keeps going after a failed phase unless you add
-`--fail-fast`. Its lint hooks may modify files. Run
-`./scripts/frost.py --help` for every option.
+`fpga/ooc/tests`. It continues after an ordinary lint failure unless you add
+`--fail-fast`. A Docker launch failure or an interrupt stops the checks.
+The lint hooks may edit files. Run `./scripts/frost.py --help` to list
+workflows and `./scripts/frost.py check --help` for check options.
 
 The fast Python suite, dedicated frontend CI job, and manual
 `slang-frontend` hook share the [strict elaboration matrix](../tests/README.md#strict-systemverilog-elaboration).

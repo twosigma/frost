@@ -28,10 +28,11 @@ three edits separate the two: `unit_depth` has no arm for kind 7, the BF16
 converter and its signals are gone, and the result selection has no arm for
 kind 7.
 
-The induction offers any instruction. The shared pipeline and the separate
-FP16 unit answer a widening operation at SEW=8 differently. Dispatch rejects
-that reserved form, but this harness offers it. The single reset-frame bounded
-check and directed cover tasks still read the frozen `baseline_vec_fp_lane.sv`
+The induction compares symbolic instructions under the harness's execution
+restrictions. The harness can exercise reserved widening at SEW=8, which
+dispatch rejects. The frozen lane's separate FP16 unit handles that form
+differently from the shared pipeline. The single reset-frame bounded check
+and directed cover tasks still read the frozen `baseline_vec_fp_lane.sv`
 snapshot; the directed covers do not exercise estimates, and a multi-cycle
 comparison against that frozen lane covering estimates would require a
 latency-aware reference.

@@ -24,9 +24,9 @@ cycles can be absent. Each AXI request's `bytes` field records the 64-byte
 bus width. Local data and fetch clients can transfer narrower values.
 
 `calibration/trace_contract.py` checks JSON objects for known event names,
-required common and event-specific fields, nondecreasing integer CPU cycle
-stamps, and a `bytes` value of 64 for requests. It requires a `meta` header
-and permits additional fields. The
+required common and event-specific fields, nonnegative and nondecreasing
+integer CPU cycle stamps, and a `bytes` value of 64 for requests. It requires
+a `meta` header and permits additional fields. The
 [event table](../README.md#supported-trace-events) also lists the accepted
 cache, MSHR, and backpressure records. `calibration/trace_schema.json`
 documents the fields.

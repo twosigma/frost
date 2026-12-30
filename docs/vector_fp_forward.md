@@ -86,22 +86,24 @@ swap. Reduction feedback and boundary reads are unchanged.
 
 ## Forwarding between instructions
 
-The producer releases its snapshots on its final step. With the sum unit
-enabled, it also releases its source-only reservations when operand
-production finishes. Its context keeps its destination reservations and
-flags until ordered completion, which can coincide with the final actual
-VRF write.
+The producer releases its snapshots on its final step. Its context keeps
+destination reservations and flags until ordered completion, which can
+coincide with the final VRF write. With `FROST_VEC_SUM_UNIT=1`, every
+FP owner releases source-only reservations on finishing its operand work.
+With `FROST_VEC_SUM_UNIT=0`, those reservations last through completion.
 The completion indication and nonzero flag publication remain registered.
 
-A dependent instruction may enter while a finished producer's results drain
-when both instructions are unmasked, same-width FP32/64 add, subtract, multiply
-or fused arithmetic. Each destination must have a one-register write mask.
+For arithmetic-to-arithmetic forwarding, a dependent instruction may enter
+while a finished producer's results drain. Both instructions must be unmasked,
+same-width FP32/64 add, subtract, multiply or fused arithmetic. Each
+destination must have a one-register write mask.
 Both instructions must have `vstart=0` and a nonzero `vl` that fits in one
 register at the selected element width. The consumer's `vl` must be at most
 the producer's.
 Multi-register masks, longer consumers, conversions, widening, narrowing,
-reductions, comparisons, broadcasts, slides, divides and estimates keep the
-existing dependency interlocks. Ordinary independent overlap remains available.
+comparisons, broadcasts, slides, divides and estimates keep the existing
+dependency interlocks. Among reductions only the eligible sums described
+below can consume forwarded results. Independent overlap remains available.
 
 Each eligible producer retains its rounded beats in storage tagged by owner
 and beat position. A consumer identifies which of its three source registers
@@ -112,12 +114,21 @@ consumer waits when neither is available. Arithmetic launches only from these
 operand registers. Flags stay with the producing instruction and are never
 forwarded as consumer exceptions.
 
+In simulation a forwardable instruction must launch consecutive beats
+after the first. The lane test adapter can deny a launch. A dependent
+instruction can also wait for the missing beat of a stalled producer.
+The check allows this wait only when the forwarded operand is unavailable
+on the preceding launch and the consumer returns to extraction.
+
 The older producer has captured all source registers before dependent admission,
 so a younger write cannot destroy an unread older source. Every older beat has
 also reserved its return position. The existing calendar keeps younger returns
 and writes after those older reservations, including writes to the same register.
 Vector memory, integer work and scalar vector-register reads use the
 remaining context reservations.
+For example, after the last launch of `vfadd.vv v4,v8,v12` at LMUL=1,
+the default configuration allows a younger load to write v8 while v4
+drains. A load into v4 still waits for that destination to be released.
 An owner may be reused on its final-write/completion edge; its flags are published
 from the old owner before the new owner starts accumulating flags.
 Allocation also requires the current operand producer to have released its
@@ -137,9 +148,10 @@ entry state once for that pulse, including admission beside a final broadcast.
 
 With two or four lanes, the default `FROST_VEC_SUM_UNIT=1` runs FP16, FP32 and FP64
 sums in their own unit. Setting it to `0` selects exclusive serial
-accumulation. A sum releases its source registers once its last operand beat is
-read, so an eligible younger load can write them while it accumulates. Sums with
-an FP32 or FP64 result can overlap younger FP instructions. Same-width FP16
+accumulation. With the unit enabled, a sum releases its source-only
+registers on its last operand beat, allowing a younger load to write them.
+Sums with an FP32 or FP64 result can overlap younger FP instructions.
+Same-width FP16
 sums keep exclusive FP context ownership. An eligible same-width FP32 or FP64
 sum of one register can take elements and its seed from a prepared producer's
 rounded beats. Integer, group and crypto operations wait for FP idle, or follow

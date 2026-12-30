@@ -276,7 +276,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--margin",
         type=float,
-        help="factor over every recorded peak (default: 1.10 cgroup, 1.20 rss records)",
+        help=(
+            "factor over the recorded peak or bound (default: 1.10 for exact, "
+            "upper-bound and sampled cgroup records, 1.20 for other samples)"
+        ),
     )
     parser.add_argument("--source", help="memory_source label (default ci-<run id>)")
     parser.add_argument("--allow-lower", action="store_true")

@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[zkt_scalar_mul_full_cover]": {
-    "seconds": 99.818,
-    "source": "local-mul-grant-elapsed",
+    "seconds": 143.053,
+    "source": "local-scalar-shared-ports",
     "memory_peak_bytes": 930439168,
     "memory_source": "local-mul-grant-cgroup",
     "observations": [
@@ -10,6 +10,18 @@
         "source": "local-scalar-regression-cpu",
         "memory_peak_bytes": 439201383,
         "memory_source": "ci-50661477473"
+      },
+      {
+        "seconds": 99.818,
+        "source": "local-mul-grant-elapsed",
+        "memory_peak_bytes": 930439168,
+        "memory_source": "local-mul-grant-cgroup"
+      },
+      {
+        "seconds": 143.053,
+        "source": "local-scalar-shared-ports",
+        "memory_peak_bytes": 647667712,
+        "memory_source": "local-scalar-shared-ports"
       }
     ]
   }

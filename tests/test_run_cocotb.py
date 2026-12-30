@@ -2935,9 +2935,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="vec_vstart_irq_test",
         nic_mac_clocks=False,
         description=(
-            "M-mode and S-mode interrupts mid-run on strided, indexed, segment and "
-            "fault-only-first vector loads and stores: vstart, prestart preservation, "
-            "bounded latency on every delivery, three-interrupt restart and fault agreement; VLEN 256"
+            "M-mode and S-mode interrupts during strided, indexed and segment vector "
+            "loads and stores, plus fault-only-first loads. Checks vstart, prestart preservation, "
+            "bounded latency on every delivery, three-interrupt restart and fault agreement at VLEN 256"
         ),
         verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=256"),
         rerun_after_reset=False,
@@ -3207,7 +3207,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=(
                 f"VLEN {vlen}: The matrix test checks the available integer and BF16 "
                 "products, register groups, tails, illegal instructions, BF16 rounding "
-                "and flag ordering, and timer interrupts"
+                "and flag ordering, m2 traps with full register readback and timer interrupts"
             ),
             verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
             extra_env=(
@@ -5116,7 +5116,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "rvfi_recorder": CocotbRunConfig(
         python_test_module="cocotb_tests.test_rvfi_recorder",
         hdl_toplevel_module="frost_rvfi_dii",
-        description="Retirement record capacity, delayed store and CSR data, and drain timeout",
+        description=(
+            "Retirement record capacity, layout boundaries, protocol errors, "
+            "delayed store and CSR data and drain timeout"
+        ),
         verilator_extra_args=(str(RVFI_DII_HARNESS), "-GMaxInsns=16", "-GMaxEvents=32"),
     ),
     # Unit benches (no application), starting with the Tomasulo back end
@@ -5439,7 +5442,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "store_queue_axi": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.store_queue.test_store_queue_axi",
         hdl_toplevel_module="store_queue",
-        description="Head-only uncached stores, precise payloads, shield arming, AXI faults, SC and ordering",
+        description=(
+            "Head-only uncached stores, precise payloads, shield arming, AXI faults "
+            "across cbo.zero beats, SC and ordering"
+        ),
         verilator_extra_args=("-GPRECISE_UNCACHED=1",),
     ),
     "int_alu_shim": CocotbRunConfig(
@@ -5537,7 +5543,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             required_cases=("vec_engine_matrix_integration",),
             include_in_pytest=False,
         )
-        for vlen in (128, 256)
+        for vlen in (128, 256, 512)
     },
     "vec_matrix_engine_off_v256": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_matrix_engine",
@@ -5647,21 +5653,25 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             required_cases=("vec_engine_matrix_integration",),
             include_in_pytest=False,
         )
-        for vlen in (128, 256)
+        for vlen in (128, 256, 512)
     },
     **{
         f"vec_matrix_dual_engine_v{vlen}": CocotbRunConfig(
             python_test_module="cocotb_tests.vector.test_vec_matrix_engine",
             hdl_toplevel_module="vec_engine",
-            description=f"Zvvm dual INT+BF16 matrix multiply interleaved in vec_engine at VLEN {vlen}",
+            description=(
+                f"Zvvm dual INT+BF16 matrix multiply interleaved in vec_engine at VLEN {vlen}"
+                + (" (CLI-only)" if vlen == 512 else "")
+            ),
             verilator_extra_args=(
                 "--assert",
                 f"-GVLEN={vlen}",
             ),
             required_cases=("vec_engine_matrix_integration",),
-            unit_shard="e",
+            include_in_pytest=vlen != 512,
+            unit_shard="e" if vlen != 512 else None,
         )
-        for vlen in (128, 256)
+        for vlen in (128, 256, 512)
     },
     **{
         f"vec_matrix_bf16_unit_v{vlen}": CocotbRunConfig(
@@ -5785,7 +5795,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "vec_fp_roll_stall",
                 "roll_stall",
                 True,
-                "Vector FP lane backpressure, held swaps and read-ahead restart after a stalled pair",
+                "Vector FP lane backpressure, held swaps, read-ahead restart after a stalled pair, forwarding gaps, chained adds and dependent sums",
             ),
             (
                 "vec_fp_refill_identity",
@@ -5981,7 +5991,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_operand_widths",
         hdl_toplevel_module="vec_arith_legality",
         description=(
-            "Integer and FP operand widths, packed dot bounds and widening accumulator overlap "
+            "Integer and FP operand widths, matrix group alignment and aliases, packed dot bounds and widening accumulator overlap "
             "legality"
         ),
         extra_env=(("FROST_VECTOR_TEST_FP", "1"),),
@@ -6011,7 +6021,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_mask_unit",
         hdl_toplevel_module="vec_mask_unit",
         description=(
-            "Vector mask unit: mask logical operations, vcpop, vfirst, vmsbf/vmsif/vmsof, "
+            "Vector mask unit: full logical results, vcpop, vfirst, vmsbf/vmsif/vmsof, "
             "viota and vid against a Python model, including count 512 and first index 511"
         ),
     ),
@@ -6072,13 +6082,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "vec_vrf": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_vrf",
         hdl_toplevel_module="vec_vrf",
-        description="Vector register file, 32 entries of 256 bits, 5 read and 2 write ports with unwritten aliases and byte conflicts",
+        description="Vector register file, 32 entries of 256 bits, 5 read and 2 write ports with unwritten bytes across readers and byte conflicts",
         verilator_extra_args=("-GDEPTH=32", "-GWIDTH=256", "-GNR=5", "-GNW=2"),
     ),
     "vec_vrf_3w": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_vrf",
         hdl_toplevel_module="vec_vrf",
-        description="Vector register file, 64 entries of 128 bits, 3 read and 3 write ports with unwritten aliases and byte conflicts",
+        description="Vector register file, 64 entries of 128 bits, 3 read and 3 write ports with unwritten bytes across readers and byte conflicts",
         verilator_extra_args=("-GDEPTH=64", "-GWIDTH=128", "-GNR=3", "-GNW=3"),
     ),
     **{
@@ -6152,7 +6162,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_operand_widths",
         hdl_toplevel_module="vec_arith_legality",
         unit_shard="h",
-        description="Default-on BF16 geometry, full SEW and restart bounds against independent intervals",
+        description=(
+            "BF16 geometry, matrix register groups, full SEW and restart bounds "
+            "against independent intervals"
+        ),
         verilator_extra_args=("--assert", "-GVLEN=256"),
         extra_env=(("FROST_TEST_BF16", "1"),),
         required_cases=("operand_widths", "dot_bounds", "bf16_geometry"),
@@ -6677,8 +6690,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.vector.test_vec_engine_split",
             hdl_toplevel_module="vec_engine",
             description=(
-                "First-use equal operands across all four executors, split-issue hazards, "
-                f"four-cycle compare spacing, dependent reads, crypto port handoff and o_grp_ready at VLEN {vlen}"
+                "First-use equal operands across all four executors, tail bytes across "
+                "readers, split-issue hazards, four-cycle compare spacing, dependent reads, "
+                "mixed-width MAC and wide product forwarding, crypto port handoff and "
+                f"o_grp_ready at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}", "-GSPLIT_ISSUE=1"),
         )
@@ -6987,7 +7002,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="trap_unit",
         description=(
             "Synchronous cause delegation through store drain, interrupt progress "
-            "and pairwise priority across M and S targets, "
+            "and retry priority after partial or complete withdrawal for M and S targets, "
             "counter overflow, return arbitration and store draining"
         ),
     ),
@@ -8796,7 +8811,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "cache_dma_peer": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_cache_dma_peer",
         hdl_toplevel_module="cache_dma_peer",
-        description="DMA admission, replay and reservation cancellation with the LQ and SC unit",
+        description=(
+            "DMA admission, replay, reservation cancellation and delayed SC commit "
+            "with the LQ and SC unit"
+        ),
         unit_shard="h",
         verilator_extra_args=("--assert",),
         required_cases=(
@@ -9148,7 +9166,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.debug.test_hang_triage",
         hdl_toplevel_module="hang_triage",
         description=(
-            "Complete hang reports across UART stalls, repeat timing, CPU output "
+            "Complete hang reports with second-slot retirement during UART activity, "
+            "stalls, repeat timing, CPU output "
             "priority and immediate reset"
         ),
         verilator_extra_args=("-GQUIET_CYCLES=40", "-GREEMIT_CYCLES=100"),
@@ -9378,7 +9397,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         f"{board}_nic_gty_supervisor": CocotbRunConfig(
             python_test_module="cocotb_tests.nic.test_gty_supervisor",
             hdl_toplevel_module=f"{board}_nic_gty_supervisor",
-            description=f"{board.upper()} retry boundary and PLL loss during RX resets",
+            description=(
+                f"{board.upper()} block lock on retry, PLL loss during RX resets "
+                "and at completion, and PHY reset priority over loopback changes"
+            ),
             verilator_extra_args=(
                 "-GMS_CYCLES=8",
                 "-GLOCK_RETRY_MS=1",
@@ -9561,7 +9583,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.cache.test_dma_test_engine_wide",
         required_cases=("test_wide_copy_status_and_range",),
         hdl_toplevel_module="dma_test_engine",
-        description="64 GiB coherent-DMA address ABI and out-of-range rejection",
+        description="64 GiB coherent-DMA address ABI, aborts and range rejection",
         include_in_pytest=False,
         verilator_extra_args=(
             "-GADDR_WIDTH=37",
@@ -9574,7 +9596,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             required_cases=("test_wide_copy_status_and_range",),
             hdl_toplevel_module="dma_test_engine",
             description=(
-                f"Wide DMA last-line and range checks at {1 << (bits - 30)} GiB "
+                f"Wide DMA last-line, abort and range checks at {1 << (bits - 30)} GiB "
                 f"with a {width}-bit port"
             ),
             include_in_pytest=False,
@@ -9843,7 +9865,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Finite VLEN 256 Zkt/Zvkt trace with four inputs under two AXI schedules. "
             "Check each listed form's issue path. Compare all five issue ports, "
-            "grants, VRF use, retire and bus cycles."
+            "grants, VRF use, vector performance events, retire and bus cycles."
         ),
         verilator_extra_args=(
             "--assert",
@@ -9884,7 +9906,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         f"cpu_top_debug_zvvm_v{vlen}": CocotbRunConfig(
             python_test_module="cocotb_tests.debug.test_debug_zvvm",
             hdl_toplevel_module="cpu_top",
-            description=f"Zvvm interrupts, debug halts, vector context restore, scalar/BF16 handoffs and full int4 tiles at VLEN {vlen} with the available datapaths enabled; CLI-only",
+            description=f"Zvvm interrupts, debug halts, uncached tile restart, vector context restore, scalar/BF16 handoffs and full int4 tiles at VLEN {vlen} with the available datapaths enabled; CLI-only",
             required_cases=(
                 "zvvm_redirects",
                 "zvvm_scalar_and_bf16_handoffs",
@@ -10243,7 +10265,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="l2tlb",
         description=(
             "Second-level TLB: ASID and global entries, superpages, every SFENCE.VMA "
-            "form, 512-page and 32-superpage residency, a random run against a reference and high-PPN endpoint retries"
+            "form, 512-page and 32-superpage residency, speculative miss backpressure, "
+            "a random run against a reference and high-PPN endpoint retries"
         ),
     ),
     "flash_boot_fsbl": CocotbRunConfig(
@@ -11278,12 +11301,15 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "backing_btb": CocotbRunConfig(
         python_test_module="cocotb_tests.if_stage.branch_prediction.test_backing_btb",
         hdl_toplevel_module="backing_btb",
-        description="Backing BTB training, slot positions, replacement, and reset",
+        description="Backing BTB training, slot positions, fetch window, replacement and reset",
     ),
     "backing_btb_four_way": CocotbRunConfig(
         python_test_module="cocotb_tests.if_stage.branch_prediction.test_backing_btb",
         hdl_toplevel_module="backing_btb",
-        description="Backing BTB with four ways",
+        description=(
+            "Backing BTB with four ways, including fetch window fields and wrap "
+            "suppression"
+        ),
         verilator_extra_args=("-GWAYS=4",),
     ),
     "fetch_dir_4b": CocotbRunConfig(
@@ -12303,7 +12329,16 @@ for _mode in ("pair", "serial", "pair_sum", "all"):
 # Keep the full programs available locally. The shorter runs pin the
 # 512-bit row boundary, cancellation and both panel sizes in CI.
 for _selector, _cases in (
-    ("vec_fp_roll_stall_v512", ("backpressure", "short_group", "individual_lanes")),
+    (
+        "vec_fp_roll_stall_v512",
+        (
+            "backpressure",
+            "short_group",
+            "individual_lanes",
+            "forwarded_sum_producer",
+            "stalled_add_chain",
+        ),
+    ),
     (
         "vec_fp_refill_identity_v512",
         ("deadline", "ordered_control", "canceled_producer", "early_miss"),
@@ -13481,13 +13516,36 @@ class SelectionError(ValueError):
     """A requested cocotb selection conflicts with a registry requirement."""
 
 
+def _end_anchored_testcase(testcase: str) -> str:
+    """Apply a suffix anchor to every alternative in a test-name regex."""
+    try:
+        verbose = bool(re.compile(testcase).flags & re.VERBOSE)
+    except re.error as error:
+        raise SelectionError(f"invalid --testcase regex: {error}") from error
+    if "|" not in testcase and not verbose:
+        return f"{testcase}$"
+
+    # Global flags must stay outside the group. Python allows regex comments
+    # before them, plus whitespace and line comments in verbose mode.
+    prologue = r"\(\?[aiLmsux]+\)|\(\?#(?:\\.|[^\\)])*\)"
+    separator = ""
+    if verbose:
+        prologue += r"|[ \t\n\r\f\v]|#[^\n]*"
+        separator = "\n"
+    prefix = re.match(f"(?:{prologue})*", testcase, re.DOTALL)
+    assert prefix is not None
+    # In verbose mode the newlines end any trailing line comments.
+    return f"{prefix.group()}{separator}(?:{testcase[prefix.end() :]}{separator})$"
+
+
 def check_registry_selection(
     extra_env: tuple[tuple[str, str], ...],
     *,
     seed_sweep: bool = False,
     testcase: str | None = None,
-) -> None:
-    """Reject conflicting selections before applying any registry overrides."""
+) -> str | None:
+    """Reject conflicts and return the filter for an explicit testcase."""
+    testcase_filter = _end_anchored_testcase(testcase) if testcase else None
     for key, pinned in extra_env:
         if key == "COCOTB_RANDOM_SEED":
             if seed_sweep:
@@ -13496,13 +13554,20 @@ def check_registry_selection(
                 )
             requested = os.environ.get(key)
         elif key == "COCOTB_TEST_FILTER":
-            requested = f"{testcase}$" if testcase else os.environ.get(key)
+            if testcase and pinned == f"{testcase}$":
+                # Preserve the registry's spelling for an exact selection of
+                # its pin, including pins that already group alternatives.
+                testcase_filter = pinned
+            requested = (
+                testcase_filter if testcase_filter is not None else os.environ.get(key)
+            )
         else:
             continue
         if requested is not None and requested != pinned:
             raise SelectionError(
                 f"requested {key}={requested!r} conflicts with registry value {pinned!r}"
             )
+    return testcase_filter
 
 
 def run_in_process_group(
@@ -13601,9 +13666,10 @@ class CocotbRunner:
         self.app_name = app_name
         self.verilator_extra_args = verilator_extra_args
         # Apply overrides to both the app build and simulation.
-        check_registry_selection(extra_env, testcase=testcase)
-        if testcase:
-            extra_env = (*extra_env, ("COCOTB_TEST_FILTER", f"{testcase}$"))
+        testcase_filter = check_registry_selection(extra_env, testcase=testcase)
+        self._requested_test_filter = testcase_filter
+        if testcase_filter is not None:
+            extra_env = (*extra_env, ("COCOTB_TEST_FILTER", testcase_filter))
         self.extra_env = extra_env
         # Restore overrides after each run so they cannot leak between tests.
         self._environment_before_overrides = {
@@ -13663,13 +13729,13 @@ class CocotbRunner:
         return runner
 
     @classmethod
-    def for_test(cls, test_name: str) -> "CocotbRunner":
+    def for_test(cls, test_name: str, *, testcase: str | None = None) -> "CocotbRunner":
         """Create the runner of a registry test.
 
         Its coverage file takes the test's name, and an application's also its
         memory tier.
         """
-        runner = cls.from_config(TEST_REGISTRY[test_name])
+        runner = cls.from_config(TEST_REGISTRY[test_name], testcase=testcase)
         runner.test_name = test_name
         runner.coverage_label = (
             f"{test_name}_{runner.mem_config}" if runner.app_name else test_name
@@ -14774,7 +14840,8 @@ class CocotbRunner:
                     report_path,
                     required,
                     env.get("COCOTB_TEST_FILTER"),
-                    self._environment_before_overrides.get("COCOTB_TEST_FILTER"),
+                    self._requested_test_filter
+                    or self._environment_before_overrides.get("COCOTB_TEST_FILTER"),
                     optional=optional,
                 )
                 self._update_verilator_toplevel_marker(sim_build_dir)
@@ -15103,10 +15170,7 @@ def _run_single_seed(
     # working directory lets concurrent workers overwrite each other's results.
     os.environ["COCOTB_RESULTS_FILE"] = os.path.join(temp_dir, f"results_{seed}.xml")
 
-    if testcase:
-        os.environ["COCOTB_TEST_FILTER"] = f"{testcase}$"
-
-    runner = CocotbRunner.for_test(test_name)
+    runner = CocotbRunner.for_test(test_name, testcase=testcase)
     runner.coverage_label += f"_seed{seed}"
     # The IRQ budget is compiled into the program and depends on this
     # worker's draw. Snapshot its images under the shared app build lock.
@@ -15267,7 +15331,7 @@ def run_seed_sweep(
             print(f"  Seed {seed}:")
             for line in tail_lines:
                 print(f"    {line}")
-        testcase_arg = f" --testcase {testcase}" if testcase else ""
+        testcase_arg = f" --testcase={shlex.quote(testcase)}" if testcase else ""
         print("\nTo reproduce a failure, run:")
         pin = (
             f"{DDR_MODEL_SEED_VARIABLE}={shlex.quote(root)} "
@@ -15382,9 +15446,6 @@ Available tests:
     if args.testcase == "" or args.random_seed == "":
         parser.error("--testcase and --random-seed require nonempty values")
 
-    if args.testcase and args.seed_sweep is None:
-        # Anchor only at the end because cocotb may prefix the module path.
-        os.environ["COCOTB_TEST_FILTER"] = f"{args.testcase}$"
     if args.random_seed:
         os.environ["COCOTB_RANDOM_SEED"] = args.random_seed
         os.environ.setdefault(DDR_MODEL_SEED_VARIABLE, args.random_seed)
@@ -15400,7 +15461,7 @@ Available tests:
             sys.exit(1 if results["failed"] else 0)
 
         os.environ["SIM"] = "verilator"
-        runner = CocotbRunner.for_test(args.test)
+        runner = CocotbRunner.for_test(args.test, testcase=args.testcase)
     except SelectionError as error:
         parser.error(f"{args.test}: {error}")
 

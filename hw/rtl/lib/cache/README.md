@@ -18,7 +18,7 @@ benches compose these modules independently of the CPU hierarchy.
 | `coherence_l1d.sv` | MSI data cache with probes, tagged reads and eight ordered store records |
 | `coherence_l1d_page_filter.sv` | Counting page filter that answers snapshots and victim recalls for absent pages without an array lookup |
 | `coherence_home.sv` | Shared L2 home with sector ordering, dirty-data merge, configurable fills, lookup-only Prefetch service and streaming DMA placement |
-| `coherence_dma_ingress.sv` | Independent request lifetimes, read responses at grant and write responses after release, for the SoC's DMA port and a hart's line client |
+| `coherence_dma_ingress.sv` | Independent request lifetimes, read responses after grant and write responses after release, for the SoC's DMA port and a hart's line client |
 | `frost_cache.sv` | Generic line cache, used by the CPU L1I and the component hierarchy benches |
 | `frost_hart_cache.sv` | Private caches in the line-cache component hierarchy: the L1D and the L1I, the walker port's coherence sequencer, the probe injection register that the walker and DMA probes share into the L1D, and `fence.i` sequencing |
 | `frost_cluster_cache.sv` | Shared level in the line-cache component hierarchy: the L1D, walker, L1I, and DMA ports and the stream prefetcher over the arbiter tree, the DMA coherence sequencer, the line-size adapter, and the L2 |
@@ -32,16 +32,15 @@ benches compose these modules independently of the CPU hierarchy.
 | `coherence_prefetch_pause.sv` | Holds new prefetch requests while DMA is offered or outstanding and for seven idle cycles after |
 | `line_port_axi_bridge.sv` | Line port to single-beat AXI4 master; line ids become AXI ids, and each response carries the error bit of its RRESP or BRESP. The NIC's DMA master is one |
 | [`axi_behavioral_memory.sv`](../../../sim/axi_behavioral_memory.sv) | Simulation-only DDR model: concurrent transactions, latency and jitter settings, optional out-of-order completion, and injected error responses |
-| `cache_perf_pkg.sv` | Per-cache access, hit, miss, writeback, refill and identified-prefetch pulses. L1D tracks hit-path hits, hit-under-miss, outstanding misses, two stall classes and would-skip, skipped and forced probes. L2 tracks write misses that fetch their line and writes that wait for a read of their line. |
+| `cache_perf_pkg.sv` | Per-cache access, hit, miss, writeback, refill and identified-prefetch pulses. L1D tracks hit-path hits, hit-under-miss, outstanding misses, two stall classes and would-skip, skipped and forced probes. A component L2 records writes that fetch a missing line or wait on a read of that line. The coherence home leaves the write/read-wait fields zero. |
 | `*_test_harness.sv` | cocotb tops: line-cache hierarchy + bridge + memory (with a bench-paced hold on the bridge), arbiter + bridge + memory, and coherence endpoint, cluster, prefetch and reader harnesses |
 
 ## Line protocol
 
 In the line-port hierarchy, each port between the CPU-side adapters and the
-AXI bridge carries one line per transaction with a transaction id. Lines are
-32 bytes from the CPU-side adapters down to the line-size adapter and
-64 bytes from there to
-the bridge (`LINE_BYTES` below):
+AXI bridge carries one line per transaction with a transaction id. In the
+default geometry, lines are 32 bytes down to the line-size adapter and
+64 bytes from there to the bridge (`LINE_BYTES` below):
 
 ```
 request:  valid  ready  write  addr[ADDR_WIDTH]  wdata[8*LINE_BYTES]  wstrb[LINE_BYTES]  id[ID_BITS]  maintenance
@@ -68,9 +67,9 @@ response: valid  id[ID_BITS]  rdata[8*LINE_BYTES]  error
   write. The AXI bridge gives no such order (it can issue a read while an
   earlier write still waits), so same-line ordering is the hierarchy's job.
 - Writes carry byte strobes. A write that sets every strobe of the cache's
-  line allocates without fetching it. In the hierarchy no write does: an
-  L1D eviction covers half an L2 line, so an L2 that lacks the line fetches
-  it and merges the written half (see The L2 line size). Such a write would
+  line allocates without fetching it. With the default geometry, an L1D
+  eviction covers half an L2 line. An L2 that lacks the line fetches it and
+  merges the written half (see The L2 line size). A full-line write would
   install even while a probe withholds the line's fills (see Probes), so a
   cache with `NUM_PROBE > 0` must not receive one on its upstream port. In
   the component hierarchy that is the L1D, so callers driving its upstream port
@@ -341,14 +340,16 @@ the array keeps one NRU reference bit per way in independent single-bit RAMs:
 hits set the accessed way's bit to 1; victim selection picks the lowest
 eligible invalid way, else the lowest eligible way with NRU bit 0 (falling
 back to the lowest eligible way when all eligible ways are 1); an insertion
-sets the filled way's bit to 1 on an upgrade hit, `i_update_touch`, or 1 time
-in 128 from an LFSR advanced only by accepted insertions (and 0 otherwise); a
+sets the filled way's bit to 1 on an upgrade hit, `i_update_touch`, or when
+the insertion LFSR's low seven bits are zero. Accepted insertions advance
+the LFSR. Other insertions set the bit to 0. A
 miss fill into a full set whose NRU bits are all 1 clears the other ways to 0.
-Way 0 is the victim of an all-ones set, so an explicit promotion
-(`i_update_touch`) of way 0 also clears the other ways if their bits are all 1.
+When all ways are eligible, way 0 is the victim of an all-ones set.
+An explicit promotion (`i_update_touch`) of way 0 also clears the others
+if their bits are all 1.
 Promoting a higher way that was the last with bit 0 leaves every bit at 1: the
-next miss replaces way 0 and clears the other ways then, so the set keeps its
-history until that miss.
+next miss replaces the lowest eligible way and clears the other ways,
+so the set keeps its history until that miss.
 The controller decides this clear from its own copy of the set's bits: the row
 the lookup read, plus the hit-port touches to the same set after tag selection,
 up to the edge before insertion. Those touches count toward the clear without
@@ -1045,9 +1046,8 @@ finds both entries full is dropped.
 There are no E grants, silent upgrades or sharer hints.
 The L1D has eight read slots and `L1D_NUM_MSHR` request endpoints.
 The home has `L2_NUM_MSHR` fills and `L2_NUM_WB` victim write slots.
-The CPU permits 1 to 16 fills with one or two L1D endpoints, and 2 to 16
-with three or more. Each fill has three read waiter seats, a count no parameter
-sets. `L2_PREFETCH`, `L2_PREFETCH_DISTANCE`, `L2_PREFETCH_INFLIGHT`,
+The CPU requires one fill for the head store plus one for each borrowed
+lookahead store, up to 16 fills. Each fill has three read waiter seats. `L2_PREFETCH`, `L2_PREFETCH_DISTANCE`, `L2_PREFETCH_INFLIGHT`,
 `L2_VECTOR_PREFETCH_INFLIGHT` and `L2_VECTOR_CROSS_PAGE` configure the home's
 prefetcher (see The home's prefetcher).
 
@@ -1177,9 +1177,9 @@ is its offer, its registered slot match (`o_result_match`, set for every
 offering engine, which the completions check against the slot table) and the
 home's run flop. The completions take each engine's offer and result directly
 (`RESULT_BY_ENGINE`): result buffer e belongs to engine e and loads its
-engine's offer while it holds no ready result, and each slot's result state
-reads the offers and the engines' registered matches, never a decode of a
-result's tid or a choice among the offers. The home presents the lowest
+engine's offer while it holds no ready result. Each slot updates from
+every qualified offer carrying its TID, regardless of which offer supplies
+the grant register. The home presents the lowest
 offering engine's result, which an idle grant register loads on its offer's
 edge (a ready buffer's grant goes first), so a quick hit's grant loads on its
 arrival edge; the other offers wait ready in their buffers, which the grant
@@ -1494,8 +1494,8 @@ set builds no filter. `o_probe_filter_events` pulses `would_skip` for a
 captured probe the filter clears, `skipped` for one it answers and `forced`
 for a captured snapshot or read probe that takes the lookup.
 `coherent_hart_cache` passes them out as `o_l1d_probe_filter_events`, which
-no hardware performance counter selects yet. Simulation prints the totals at
-the end of a run.
+no hardware performance counter selects yet. Simulation prints totals since the last reset if the
+filter records a lookup or a probe it can skip.
 
 Every M sector has a resident L2 merge destination, or a fill that blocks
 its line until the destination is installed. Clean S and L0 copies
@@ -2152,8 +2152,8 @@ combines into the youngest record keeps the look-ahead sample.
 inside the `GetMZero`'s hold on the line, and every byte the L1D installs
 under it comes from a store record: the zero image that a zero fill leaves in
 the L2 is never observed, because the L1D holds both sectors Modified with the
-stores' bytes before the home's U, and DMA, the other hart and L2 replacement
-reach them through probes. Records still install in program order at the head,
+stores' bytes before the home's U. DMA and L2 replacement reach them
+through probes. Records still install in program order at the head,
 and the two records of a pair are adjacent program-order stores to one block
 with no other store between them. Local loads wait for each record's
 installation as for any record; SC, AMO, LR and maintenance wait for the
@@ -2164,8 +2164,8 @@ records to drain, which the window cannot delay once writes stop.
 `cbo.clean`, `cbo.flush` and `cbo.inval` act on a naturally aligned 64-byte
 block, one or two home lines, with DRAM behind the memory controller as the
 point of coherence: every permitted `cbo.inval` executes as `cbo.flush` at
-every privilege (while `menvcfg.CBIE` and `senvcfg.CBIE` keep reading back
-`11` when written), so clean, flush and inval each complete only after the
+every privilege. Writing `11` to `menvcfg.CBIE` or `senvcfg.CBIE` still
+reads back as `11`. Clean, flush and inval each complete only after the
 memory write of a dirty line has received B. DDR then contains the dirty
 bytes. On systems with a coherent DDR cache,
 CPU and device accesses to DDR share L2. Non-cacheable and I/O reads of DDR
@@ -2266,12 +2266,11 @@ With `BIMODAL_INSERT`, `frost_cache` updates
 its tree PLRU state on an allocation only one time in 32, chosen by a
 free-running LFSR. The component hierarchy enables this option on its L1D.
 The shipped L1I disables it. The coherent L1D (`coherence_array` with
-`BIMODAL_INSERT && WAYS > 1`) instead uses 1-bit per-way NRU with 1/128 bimodal
-insertion: hits set the accessed way's NRU bit to 1, an insertion sets the
-filled way's NRU bit to 1 only on an upgrade hit, `i_update_touch`, or 1 time
-in 128 from an LFSR advanced only by accepted insertions (and 0 otherwise),
-and a miss fill into a full set whose NRU bits are all 1 clears the other ways
-to 0. An insertion into way 0 with `i_update_touch` also clears the other ways
+`BIMODAL_INSERT && WAYS > 1`) uses 1-bit per-way NRU with bimodal insertion.
+Hits set the accessed way's NRU bit. An insertion sets the filled way's bit
+on an upgrade hit, `i_update_touch`, or when the insertion LFSR's low seven
+bits are zero. Accepted insertions advance the LFSR. A miss fill into a full
+set whose NRU bits are all 1 clears the other ways to 0. An insertion into way 0 with `i_update_touch` also clears the other ways
 when their bits are all 1. An unpromoted line that is filled and not hit again keeps NRU bit 0 and
 stays eligible as its set's next victim. A cyclic working set somewhat larger
 than the L1D then keeps part of itself resident, where promoting every fill
@@ -2286,16 +2285,16 @@ with NRU bit 0 (falling back to the lowest eligible way when all eligible ways
 have bit 1). When every way of a set is owned, a miss in that set waits. In a
 4-way tree pseudo-LRU set (`frost_cache` without `BIMODAL_INSERT` or the coherent
 L2), the next five accesses to the set after an installed line's last access
-evict it if they reach the cache, target five different other lines that no
-miss is already fetching, and all fill successfully. The bound assumes no
-intervening invalidation in the set. A failed fill leaves its reserved way
+evict it when they reach the cache, fill five distinct other lines
+successfully, and run serially with every way eligible for each miss.
+The bound assumes no intervening invalidation in the set. A failed fill leaves its reserved way
 invalid. Once the reservation is released, the next miss in a serialized
 same-set sequence reuses that way, which can delay eviction. With `BIMODAL_INSERT` in
 `frost_cache`, repeated misses can keep replacing the same way. Each evicting
 line must also be hit after installation so its way is touched before the
 next access in the sequence.
 
-In the 4-way coherent L1D (1-bit per-way NRU with 1/128 bimodal insertion),
+In the 4-way coherent L1D (1-bit per-way NRU with bimodal insertion),
 each evicting line must also be hit once it is installed so its NRU
 bit becomes 1 (`sw/lib/include/cache_evict.h` reads a line and then hits it),
 and up to seven (`2 * WAYS - 1`, `CACHE_EVICTING_LINES`) distinct touched lines
@@ -2587,9 +2586,9 @@ in-flight map into a second map of transactions still owed from before it,
 which only their responses clear, and the bridge accepts no request until
 that map is empty. An image load relies on those transactions completing
 promptly in another way. The BRAM loader answers its first write only after
-the DDR has taken every beat the bridge still presented. But nothing orders
-the JTAG loader's DDR writes after the writes the DDR took, so those must
-land before the loader's first DDR write.
+the DDR has accepted the CPU's already presented write addresses and
+data. The CPU's accepted writes must land before the loader's first DDR
+write because the interfaces provide no ordering between them.
 
 Production `cpu_top` uses `cpu_memory_fabric` and `cpu_axi_master` to combine
 cache lines with narrow uncached data and instruction traffic.
@@ -2621,8 +2620,9 @@ defaults to 0 in the generic line-cache modules. The CPU enables response
 errors on its instruction cache and propagates coherent data errors.
 
 The behavioral DDR model accepts `+axi_rd_error_addr=<hex>` and
-`+axi_wr_error_addr=<hex>` for region-relative failed lines. `line_port_axi_bridge`
-also requires `+axi_error_check=0` when such errors are intentional.
+`+axi_wr_error_addr=<hex>` for region-relative failed lines. With
+`RESP_ERRORS=0`, pass `+axi_error_check=0` to allow intentional non-OKAY
+responses through `line_port_axi_bridge` in simulation.
 `sw/apps/ecc_scrub_test` observes writebacks with the write form. Evicting a
 clean line writes nothing. After eight atomic no-ops, `cbo.clean` writes the
 line once without eviction. The injected write error stops the CPU.
@@ -2673,8 +2673,8 @@ each request channel even with free slots. See the
 
 ## The L2 line size
 
-In the generic line-cache hierarchy, the L1s, walker and DMA port use
-32-byte lines. The arbiters, both coherence sequencers and L1D probes
+In the default line-cache configuration, the L1s, walker and DMA port
+use 32-byte lines. The arbiters, both coherence sequencers and L1D probes
 use the same line size. The L2 uses 64-byte lines, each holding two 32-byte lines as
 its lower and upper halves, so every DDR transfer is one 512-bit beat, the
 width of the X3 DDR4 controller's word. The controller runs ECC without a
@@ -2921,7 +2921,7 @@ to answer.
 | `frost_cache_concurrency*` | Hits and misses under outstanding misses, merge and waiter paths, a miss waiting for a way of its set, downstream writeback and fill arbitration, and `fence.i`. Continuous read and partial store hits check the generic L1D's four-cycle response and three-cycle installation wait bounds, hit throughput and returned data. |
 | `frost_cache_dma*` | Coherent reads and writes, line-aware load-queue admission, invalidation and release, ordering, and concurrent CPU and walker traffic |
 | `frost_cache_sequences_32`, `frost_cache_sequences_64` | Concurrent client and prefetch IDs across reordered fills, stalled maintenance, walker and DMA probes during dirty eviction, and same-line atomic exclusion with 32- and 64-byte L2 lines |
-| `cache_dma_peer` | DMA sequencer connected to the load queue, coherence port and SC unit. Checks replay, cancellation of LR, late replies, and atomic exclusion through L2 acceptance |
+| `cache_dma_peer` | DMA sequencer connected to the load queue, coherence port and SC unit. Checks replay, cancellation of LR, late replies, delayed SC commit, and atomic exclusion through L2 acceptance |
 | `frost_cache_l2_lines*` | 64-byte L2 lines: both halves of a line sharing one fill and a reader past the waiter seats waiting, write misses that fill and merge in either half, a writeback waiting behind its line's read fill, halves combining in one line, whole-line writebacks, DMA writes changing only their half, L2 ordering across halves, a refill waiting for its line's writeback, `fence.i` into lines the L2 lacks, reset with misses in flight, and every port's misses at once; every AXI transfer checked as one aligned whole-line INCR beat with a unique live ID, paired AW/W and a single successful response. The write-cost events count each write miss that fetches its line once, and no hit, merge, or read miss, and each write held behind a read of its line once, with the cycles from its first decision to the one that completes it, and no merge or waiting read |
 | `*_equal_lines` | The data-integrity, concurrency, and DMA suites with 32-byte L2 lines, equal to the L1s', as a control; also DDR load and store, fetch, atomic, DMA, page-table-walk, and `fence.i` programs on the whole system with 32-byte L2 lines and a 256-bit DDR port |
 | `*_16x4` | The L2-line, concurrency, and DMA suites with 16 L2 miss slots and 4 writeback slots |

@@ -28,7 +28,7 @@ from typing import Any
 
 from .test_vec_crypto_exec import execute as crypto
 from .test_vec_engine import Model, OPS, UNARY, check_group
-from .test_vec_integer_exec import SPECS, check_operands, execute, smul_saturating
+from .integer_reference import SPECS, check_operands, execute, smul_saturating
 from .test_vec_unit_memorder import (
     BASE,
     CRYPTO,
