@@ -54,6 +54,7 @@ product_bmc: cutpoint w:dut.m_comb w:dut.p8_comb
 # Keep every operand free and hold the instruction, width and mode.
 arithmetic: connect -nomap -set \g_vlen[0].dut.insn_q word
 arithmetic: connect -nomap -set \g_vlen[0].dut.sew_q size
+arithmetic: connect -nomap -set \g_vlen[0].dut.fx_aw_q src_size
 arithmetic: connect -nomap -set \g_vlen[0].dut.rm_q rm
 arithmetic: connect -nomap -set \g_vlen[0].dut.fx_cin carry_in[15:0]
 arithmetic: connect -nomap -set \g_vlen[0].dut.operands registers[383:0]
@@ -64,6 +65,7 @@ arithmetic: connect -nomap -set \g_vlen[0].dut.beat_b right[127:0]
 arithmetic: connect -nomap -set \g_vlen[0].dut.fx_products products[255:0]
 arithmetic: connect -nomap -set \g_vlen[1].dut.insn_q word
 arithmetic: connect -nomap -set \g_vlen[1].dut.sew_q size
+arithmetic: connect -nomap -set \g_vlen[1].dut.fx_aw_q src_size
 arithmetic: connect -nomap -set \g_vlen[1].dut.rm_q rm
 arithmetic: connect -nomap -set \g_vlen[1].dut.fx_cin carry_in[31:0]
 arithmetic: connect -nomap -set \g_vlen[1].dut.operands registers[767:0]
@@ -74,6 +76,7 @@ arithmetic: connect -nomap -set \g_vlen[1].dut.beat_b right[255:0]
 arithmetic: connect -nomap -set \g_vlen[1].dut.fx_products products[511:0]
 arithmetic: connect -nomap -set \g_vlen[2].dut.insn_q word
 arithmetic: connect -nomap -set \g_vlen[2].dut.sew_q size
+arithmetic: connect -nomap -set \g_vlen[2].dut.fx_aw_q src_size
 arithmetic: connect -nomap -set \g_vlen[2].dut.rm_q rm
 arithmetic: connect -nomap -set \g_vlen[2].dut.fx_cin carry_in[63:0]
 arithmetic: connect -nomap -set \g_vlen[2].dut.operands registers[1535:0]
@@ -84,6 +87,7 @@ arithmetic: connect -nomap -set \g_vlen[2].dut.beat_b right[511:0]
 arithmetic: connect -nomap -set \g_vlen[2].dut.fx_products products[1023:0]
 arithmetic: connect -nomap -set \g_vlen[3].dut.insn_q word
 arithmetic: connect -nomap -set \g_vlen[3].dut.sew_q size
+arithmetic: connect -nomap -set \g_vlen[3].dut.fx_aw_q src_size
 arithmetic: connect -nomap -set \g_vlen[3].dut.rm_q rm
 arithmetic: connect -nomap -set \g_vlen[3].dut.fx_cin carry_in[31:0]
 arithmetic: connect -nomap -set \g_vlen[3].dut.operands registers[1535:0]

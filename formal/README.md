@@ -6200,7 +6200,8 @@ alignment, 32 digit steps and sign restoration precede the response.
    streaming executor. At 512, `v512_prove` covers eight lanes and
    `v512_half_prove` covers four. Both check exclusive dispatch of
    fractional multiply to the product or packed fixed-point stream. A
-   saved issue predicts the first register, last beat and every read. Two clocks later the checker compares the operand
+   saved issue predicts the first register, last beat, captured source
+   width and every read. Two clocks later the checker compares the operand
    buses against the returning read ports, the saved low-beat snapshot
    for upper halves, and the architecturally extended scalar or immediate.
    The read tags carry independently calculated byte masks and positions.
@@ -6222,9 +6223,10 @@ alignment, 32 digit steps and sign restoration precede the response.
    `vec_fixed_digits.svh` checks the signed partial multipliers with
    independent uninitialized inputs on the first edge.
 3. The four width tasks sample arbitrary beat data in arbitrary initial
-   state at each vector length. With the instruction, SEW and rounding
-   mode held as proved by the transaction checker, compare every output
-   and every saturation bit four clocks later. The reference uses extended
+   state at each vector length. With the instruction, SEW, captured source
+   width and rounding mode held as proved by the transaction checker,
+   compare every output and every saturation bit four clocks later. The
+   reference uses extended
    signed integers, a single arithmetic shift, discarded bits, rounding
    and a range comparison. On two or four lanes fractional multiply uses
    the product arriving one edge before this comparison. Signed W-bit products lie between

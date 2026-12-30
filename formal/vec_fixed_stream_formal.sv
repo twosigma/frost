@@ -288,6 +288,7 @@ module vec_fixed_stream_formal #(
       assert ({dut.insn_q,dut.sew_q,dut.rm_q,dut.lmul_q,dut.vl_q,dut.vstart_q,dut.scalar_q} ==
               {word,sew,rm,lm,vl,start,arg});
       assert (dut.fx_op && dut.fractional == frac && dut.narrow == clip);
+      assert (dut.fx_aw_q == sew + 2'(clip));
       assert (dut.extend_op == extend_op && dut.carry_op == carry && dut.carry_mask == mask_result);
       if (carry || extend_op) assert (!sat && dut.fx_sat == 0);
       assert (drained && !ready && !dut.o_final_read);
