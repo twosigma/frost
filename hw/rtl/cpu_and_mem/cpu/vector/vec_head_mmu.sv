@@ -1740,9 +1740,9 @@ module vec_head_mmu #(
             walk_reissue_q      <= 1'b0;
             xlate_stale_q       <= 1'b0;
 `ifdef FROST_RVY
-            rvy_ok_q            <= 1'b0;
+            rvy_ok_q <= 1'b0;
 `endif
-            state_q             <= HM_RUN_SEEK;
+            state_q <= HM_RUN_SEEK;
           end
 
           HM_SPAN0: begin
