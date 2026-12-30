@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_parked_fault_rvy_prove]": {
+    "seconds": 36.765,
+    "source": "local-rvy-parked-load"
+  }
+}

@@ -275,6 +275,11 @@ module sq_forwarding_unit_formal #(
                 covers) begin
               ref_can_forward = 1'b1;
               ref_data        = sq_data_fwd_flat[slot*FLEN+:FLEN] << {entry_addr[2:0], 3'b000};
+`ifdef FROST_RVY
+              // Scalar byte lanes stop at the dword boundary. Only an
+              // aligned capability transfer consumes the upper bits.
+              ref_data[FLEN-1:XLEN] = ref_win_raw_data[FLEN-1:XLEN];
+`endif
             end else begin
               ref_can_forward = 1'b0;
               ref_data        = '0;

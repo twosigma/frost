@@ -1,0 +1,5 @@
+{
+  "local-rvy-parked-load": {
+    "description": "Successful serial pytest call for the RVY load queue fault proof in the pinned frost image with four CPUs on 2026-12-30."
+  }
+}

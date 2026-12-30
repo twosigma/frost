@@ -5342,7 +5342,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="load_queue",
         description=(
             "Load-queue forwarding for every integer size, lane and extension, "
-            "and coincident RVY replies with different load permissions"
+            "coincident RVY replies with different load permissions, and a refused load "
+            "waiting for a store to drain"
         ),
         verilator_extra_args=("-GENABLE_SQ_FORWARD_FAST_PATH=1",),
         extra_env=(("FROST_TEST_SQ_FORWARD_FAST_PATH", "1"),),
@@ -5430,7 +5431,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.tomasulo.store_queue.test_store_queue",
         hdl_toplevel_module="store_queue",
         description="Store-queue allocation, rejection at capacity and refill with "
-        "byte and capability granule checks, concurrent address updates, forwarding, "
+        "byte and capability granule checks, concurrent address updates, forwarded lanes, "
         "tag reuse, pipelined committed writes, drain, recovery, "
         "and scalar/Zicbom ordering against vector memory across Svpbmt aliases",
     ),
@@ -11577,7 +11578,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Tomasulo integration with contended SC and FP results, single-bus dispatch, "
             "mixed products, head bypass on both result lanes, dispatch repair, "
             "MEM and FP issue, dual retirement and RVY authority checks through "
-            "stalls, translation, flushes, same-address replay and delayed AMOSWAP.Y replies"
+            "stalls, translation, flushes, same-address replay, forwarded granules "
+            "and delayed AMOSWAP.Y replies"
         ),
         # --assert compiles the wrapper's immediate assertions (the CDB value
         # checks among them); without it Verilator drops them.

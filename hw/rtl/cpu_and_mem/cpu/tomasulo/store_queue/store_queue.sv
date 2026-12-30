@@ -3118,7 +3118,8 @@ endmodule
   // eligibility on i_sq_check_capture_valid. Comparing against the real
   // u_sq_data_fwd output and o_sq_forward.data on the consume cycle proves for
   // every slot and bit that the selected RAM row holds its pre-edge payload
-  // across the capture edge and is shifted by the pre-edge byte offset.
+  // across the capture edge. The pre-edge byte offset shifts the low dword.
+  // Upper bits come from the same row unchanged.
   (* anyconst *) logic [IdxWidth-1:0] f_fwd_watch_slot;
   (* anyconst *) logic [$clog2(ValW)-1:0] f_fwd_watch_bit;
   logic [   DEPTH-1:0] f_data_match;
@@ -3158,16 +3159,20 @@ endmodule
   assign f_fwd_out_byte = {1'b0, f_fwd_watch_bit[5:3]} + {1'b0, f_fwd_capture_off_q};
 
   always_comb begin
-    if (i_rst_n && o_sq_forward.can_forward && (sq_data_fwd_rd_idx == f_fwd_watch_slot)) begin
+    if (i_rst_n && o_sq_forward.can_forward && (sq_data_fwd_rd_idx == f_fwd_watch_slot) &&
+        (int'(f_fwd_watch_bit) < ValW)) begin
       p_fwd_watch_eligible : assert (f_fwd_capture_eligible_q);
       p_fwd_ram_stable_across_capture :
       assert (sq_data_fwd_rd[f_fwd_watch_bit] == f_fwd_capture_bit_q);
-      if (!f_fwd_out_byte[3]) begin
+      if (int'(f_fwd_watch_bit) >= XLEN) begin
+        p_fwd_upper_bits_unshifted :
+        assert (o_sq_forward.data[f_fwd_watch_bit] == f_fwd_capture_bit_q);
+      end else if (!f_fwd_out_byte[3]) begin
         p_fwd_data_matches_capture :
         assert (o_sq_forward.data[{f_fwd_out_byte[2:0], f_fwd_watch_bit[2:0]}] ==
             f_fwd_capture_bit_q);
       end
-      if (f_fwd_watch_bit[5:3] < f_fwd_capture_off_q) begin
+      if ((int'(f_fwd_watch_bit) < XLEN) && (f_fwd_watch_bit[5:3] < f_fwd_capture_off_q)) begin
         p_fwd_data_low_lanes_zero : assert (o_sq_forward.data[f_fwd_watch_bit] == 1'b0);
       end
     end
@@ -3359,8 +3364,16 @@ endmodule
   always_ff @(posedge i_clk) begin
     if (i_sq_check_capture_valid) begin
       sim_fwd_capture_raw_q <= u_sq_data_fwd.ram[sq_forwarding_unit_inst.fwd_match_idx];
+`ifdef FROST_RVY
+      sim_fwd_capture_data_q[ValW-1:XLEN] <=
+          u_sq_data_fwd.ram[sq_forwarding_unit_inst.fwd_match_idx][ValW-1:XLEN];
+      sim_fwd_capture_data_q[XLEN-1:0] <=
+          u_sq_data_fwd.ram[sq_forwarding_unit_inst.fwd_match_idx][XLEN-1:0] <<
+          {sq_forwarding_unit_inst.fwd_winner_store_off, 3'b000};
+`else
       sim_fwd_capture_data_q <= u_sq_data_fwd.ram[sq_forwarding_unit_inst.fwd_match_idx] <<
           {sq_forwarding_unit_inst.fwd_winner_store_off, 3'b000};
+`endif
     end
     if (reset_seen_q && i_rst_n && o_sq_forward.can_forward) begin
       a_fwd_ram_stable_across_capture :
