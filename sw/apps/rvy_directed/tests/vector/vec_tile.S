@@ -15,15 +15,27 @@
 // Tile loads and stores (Zvvm): cs1 authorises every element of a tile on its
 // own, and vstart counts the elements in the order they are accessed. A tile
 // that ends exactly at the bound, one element beyond it, a tile across a page
-// boundary with and without translation, a restart at a nonzero vstart, and
-// the tags of the capabilities a tile store writes over. The reference model
-// has no tile instructions; tests/MANIFEST says what the expected consoles are.
+// boundary with and without translation, a restart at a nonzero vstart, the
+// tags of the capabilities a tile store writes over, and x0, which is reserved
+// as a base. The reference model has no tile instructions; tests/MANIFEST says
+// what the expected consoles are.
 #include "rvy_test.h"
 #include "vec.inc"
 #include "vec_tile.inc"
 #define PTE_RW (0xc7 | 1 << 58)             /* V R W A D and Y, supervisor */
 #define PTE_RWX (0xcf | 1 << 58)
 #define PAGE (VEC_DATA + 0x1000)
+
+// One tile instruction that is illegal, before any capability check.
+.macro ILLEGAL name, insn:vararg
+    TRAP_ARM 801f
+800: \insn
+801: CHECK_TRAP "\name", CAUSE_ILLEGAL
+    LADDR   t5, 800b
+    CHECK_RR "\name: mepc", s10, t5
+    lwu     t5, 0(t5)
+    CHECK_RR "\name: mtval", s9, t5
+.endm
 
 // Tiles of the pattern whose second line starts a page: two lines of four
 // 32-bit elements, the second line 0x40 bytes on.
@@ -211,6 +223,11 @@
     vmv.s.x v0, t2
     vsetivli zero, 8, e32, m4, tu, mu
     VOK "vmtl.v, the second line out and masked off", VMTL_M 8, a7, t3
+    // Base register x0 is reserved, whatever vl holds.
+    ILLEGAL "vmtl.v from x0", VMTL 8, x0, zero
+    ILLEGAL "vmts.v from x0", VMTS 8, x0, t3
+    vsetivli zero, 0, e32, m4, tu, mu
+    ILLEGAL "vmttl.v from x0, vl = 0", VMTTL 8, x0, zero
 
     PAGES   "M"
     PT_AT   a6

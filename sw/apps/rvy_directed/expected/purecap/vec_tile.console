@@ -82,6 +82,15 @@ vec_tile: tile loads and stores
   PASS: vmtl.v, vl = 0, untagged: vstart
   PASS: vmtl.v, the second line out and masked off: no trap
   PASS: vmtl.v, the second line out and masked off: vstart
+  PASS: vmtl.v from x0: cause
+  PASS: vmtl.v from x0: mepc
+  PASS: vmtl.v from x0: mtval
+  PASS: vmts.v from x0: cause
+  PASS: vmts.v from x0: mepc
+  PASS: vmts.v from x0: mtval
+  PASS: vmttl.v from x0, vl = 0: cause
+  PASS: vmttl.v from x0, vl = 0: mepc
+  PASS: vmttl.v from x0, vl = 0: mtval
   PASS: M: vmtl.v, line 1 on the next page, exact bounds: no trap
   PASS: M: vmtl.v, line 1 on the next page, exact bounds: vstart
   PASS: M: vmtl.v, line 1 on the next page, exact bounds: data
