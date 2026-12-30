@@ -30,6 +30,10 @@ if [ "${1:-}" = "--update-manifest" ]; then
   UPDATE_MANIFEST=1
   shift
 fi
+if [ "$UPDATE_MANIFEST" -eq 1 ] && [ "${SAIL_GROUPS+x}" = "x" ]; then
+  echo "make_sailref: --update-manifest cannot be used with SAIL_GROUPS" >&2
+  exit 2
+fi
 SAIL_PREFIX=$1; MODEL=$2
 COMMIT=$(sed -n 's|^// rvy-model-commit: ||p' "$HERE/rvy_entry.sail")
 if [ "$UPDATE_MANIFEST" -eq 0 ]; then

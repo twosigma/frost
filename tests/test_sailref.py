@@ -15,7 +15,9 @@
 """Offline digest and input-verification tests for formal/sailref."""
 
 import importlib.util
+import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -77,8 +79,15 @@ def test_offline_check_rejects_edited_generated_output(tmp_path: Path) -> None:
 
 
 def test_make_sailref_rejects_unrecorded_model_sources(tmp_path: Path) -> None:
-    """The committed manifest blocks generation until helper digests are recorded."""
+    """An unrecorded helper digest blocks generation before Sail runs."""
     sailref_copy, model_dir, sail_prefix, invoked = _make_stub_env(tmp_path)
+    manifest_path = sailref_copy / "sailref_manifest.json"
+    data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    data["model_sources"]["core/range_util.sail"] = None
+    data["model_sources_sha256"] = None
+    manifest_path.write_text(
+        json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
     res = subprocess.run(
         [
             "bash",
@@ -93,6 +102,115 @@ def test_make_sailref_rejects_unrecorded_model_sources(tmp_path: Path) -> None:
     assert res.returncode != 0
     assert "model_sources[core/range_util.sail]: unrecorded digest" in res.stderr
     assert not invoked.exists()
+
+
+def test_make_sailref_refuses_update_manifest_with_sail_groups(tmp_path: Path) -> None:
+    """--update-manifest refuses SAIL_GROUPS with exit 2 and leaves the manifest alone."""
+    sailref_copy, model_dir, sail_prefix, invoked = _make_stub_env(tmp_path)
+    manifest_path = sailref_copy / "sailref_manifest.json"
+    before = manifest_path.read_text(encoding="utf-8")
+    res = subprocess.run(
+        [
+            "bash",
+            str(sailref_copy / "make_sailref.sh"),
+            "--update-manifest",
+            str(sail_prefix),
+            str(model_dir),
+        ],
+        env={**os.environ, "SAIL_GROUPS": "g1"},
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 2
+    assert len(res.stderr.strip().splitlines()) == 1
+    assert "--update-manifest" in res.stderr and "SAIL_GROUPS" in res.stderr
+    assert not invoked.exists()
+    assert manifest_path.read_text(encoding="utf-8") == before
+
+
+def test_make_sailref_complete_update_manifest_records_all_digests(
+    tmp_path: Path,
+) -> None:
+    """A full --update-manifest run stamps all 16 model sources and both configs."""
+    sailref_copy, model_dir, sail_prefix, _ = _make_stub_env(tmp_path)
+    mod = load_check_sailref()
+    # Align rvy_entry.sail's recorded clause digest with the stand-in model.
+    entry = sailref_copy / "rvy_entry.sail"
+    old_clause = mod.parse_entry_header(entry)[1][f"model/{mod.CLAUSE_SOURCE}"]
+    new_clause = mod.sha256_file(model_dir / mod.CLAUSE_SOURCE)
+    entry.write_text(
+        entry.read_text(encoding="utf-8").replace(old_clause, new_clause),
+        encoding="utf-8",
+    )
+    (sail_prefix / "share/sail/lib/sv/sail_memory.sv").write_text(
+        "// stub memory\n", encoding="utf-8"
+    )
+    (sail_prefix / "share/sail/lib/sv/sail_modules.sv").write_text(
+        "// stub modules\n", encoding="utf-8"
+    )
+    stub_sail = sail_prefix / "bin/sail"
+    stub_sail.write_text(
+        """#!/usr/bin/env python3
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+cfg = Path(args[args.index("--config") + 1]).name
+top = args[args.index("--sv-toplevel") + 1]
+out_dir = Path(args[args.index("--sv-output-dir") + 1])
+name = args[args.index("-o") + 1]
+hyb = "1" if "hybrid" in cfg else "0"
+(out_dir / f"{name}.sv").write_text(
+    f'`include "sail_modules.sv"\\n'
+    f"module {top}();\\nendmodule\\n"
+    f"module sail_toplevel();\\nendmodule\\n"
+    f"module initialize_registers();\\n"
+    f"  always_comb begin\\n"
+    f"    cheri_has_zyhybrid_1 = 1'h{hyb};\\n"
+    f"  end\\n"
+    f"endmodule\\n",
+    encoding="utf-8",
+)
+""",
+        encoding="utf-8",
+    )
+    stub_sail.chmod(0o755)
+    env = os.environ.copy()
+    env.pop("SAIL_GROUPS", None)
+    res = subprocess.run(
+        [
+            "bash",
+            str(sailref_copy / "make_sailref.sh"),
+            "--update-manifest",
+            str(sail_prefix),
+            str(model_dir),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 0, res.stderr
+    manifest_path = sailref_copy / "sailref_manifest.json"
+    data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert len(data["model_sources"]) == 16
+    assert all(
+        isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v)
+        for v in data["model_sources"].values()
+    )
+    assert re.fullmatch(r"[0-9a-f]{64}", data["model_sources_sha256"])
+    assert mod.verify_offline(sailref_copy, manifest_path) == []
+    assert (
+        mod.verify_inputs(
+            sailref_copy,
+            manifest_path,
+            model_dir,
+            [
+                sailref_copy / "rv64_rvy_purecap.json",
+                sailref_copy / "rv64_rvy_hybrid.json",
+            ],
+        )
+        == []
+    )
 
 
 def test_make_sailref_rejects_one_helper_and_config_substitution(
