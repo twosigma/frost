@@ -10820,7 +10820,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.test_vcu118_ddr_init_reset",
         hdl_toplevel_module="vcu118_frost",
         description=(
-            "VCU118 split writes at reset, ECC rescrub, calibration bounce at the release threshold "
+            "VCU118 split writes at reset, RVY UI reset, ECC rescrub, calibration bounce at the release threshold "
             "and DDR JTAG write drain across calibration loss, reset with stopped clocks and all four LEDs"
         ),
         verilator_extra_args=("-DFROST_DDR_CAPACITY_LOG2_BYTES=31", "--assert"),

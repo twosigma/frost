@@ -145,7 +145,14 @@ proc create_vcu118_ddr_bd {} {
   connect_bd_net [get_bd_ports jtag_clk] [get_bd_pins ddr_smc/aclk2] [get_bd_pins jtag_axi_ddr/aclk]
 
   connect_bd_net [get_bd_ports sys_reset] [get_bd_pins ddr4_0/sys_rst]
-  connect_bd_net [get_bd_pins ddr4_0/c0_ddr4_ui_clk_sync_rst] [get_bd_pins rst_inv/Op1]
+  if {$guard_jtag} {
+    set ui_reset [create_bd_port -dir O -type rst ui_reset]
+    set_property CONFIG.POLARITY ACTIVE_HIGH $ui_reset
+    connect_bd_net [get_bd_pins ddr4_0/c0_ddr4_ui_clk_sync_rst] [get_bd_pins rst_inv/Op1] \
+        [get_bd_ports ui_reset]
+  } else {
+    connect_bd_net [get_bd_pins ddr4_0/c0_ddr4_ui_clk_sync_rst] [get_bd_pins rst_inv/Op1]
+  }
   connect_bd_net [get_bd_pins rst_inv/Res] [get_bd_pins ddr4_0/c0_ddr4_aresetn]
   connect_bd_net [get_bd_pins ddr4_0/c0_init_calib_complete] [get_bd_ports mem_ok]
   connect_bd_net [get_bd_ports cpu_aresetn] [get_bd_pins ddr_smc/aresetn]

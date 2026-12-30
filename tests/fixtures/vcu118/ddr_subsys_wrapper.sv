@@ -27,6 +27,7 @@ module ddr_subsys_wrapper (
 `ifdef FROST_RVY
     input  logic load_enable,
     output logic load_busy,
+    output logic ui_reset,
 `endif
     output logic mem_ok,
 

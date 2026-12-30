@@ -7993,7 +7993,10 @@ The board peer permits only ECC_ON_OFF before core release.
 
 The board reset benches use the physical tops with clock and DDR peers and a
 four-word sweep. `vcu118_ddr_init_reset` interrupts split writes with SW5
-and lock loss and sweeps calibration bounces around the release threshold
+and lock loss. It interrupts a pending CPU read and JTAG write, then the
+replacement sweep, with UI reset on RVY or SW5 otherwise. With RVY it
+checks the 16 CPU/4 edges and three CPU edges before transport release.
+It sweeps calibration bounces around the release threshold
 at all four CPU/4 phases. It stalls either half of a DDR JTAG write through
 calibration loss and checks completion without a new write. It also checks
 all four LED outputs across heartbeat

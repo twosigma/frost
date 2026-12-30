@@ -36,6 +36,7 @@ class Board:
         self.clk = dut.u_clock_gen
         self.cpu = dut.u_frost_subsystem
         self.ddr = dut.gen_real_ddr.ddr_subsystem
+        self.ui_reset = getattr(self.ddr, "ui_reset", None)
         self.init = dut.gen_real_ddr.u_ddr_init
         self.cycle = 0
         self.epoch = 0
@@ -68,17 +69,21 @@ class Board:
         self.data = [self.epoch * 0xFEED if n % 2 else 0 for n in range(WORDS)]
         self.hold_aw = self.hold_w = self.hold_b = self.refuse_one = False
 
-    async def pins(self, button: int, locked: int, ready: int) -> None:
+    async def pins(self, button: int, locked: int, ready: int, *, ui: int = 0) -> None:
         """Change asynchronous sources without advancing either clock."""
         self.dut.cpu_reset.value = button
         self.clk.o_locked.value = locked
         self.ddr.mem_ok.value = ready
+        if self.ui_reset is not None:
+            self.ui_reset.value = ui
         await Timer(1, unit="ns")
         reset = bool(button or not locked)
         assert int(self.clk.i_rst.value) == button
         assert int(self.ddr.sys_reset.value) == reset
-        assert int(self.ddr.cpu_aresetn.value) == (not reset)
-        assert int(self.cpu.i_ddr_axi_rst_n.value) == (not reset)
+        reset |= bool(ui)
+        if reset or self.ui_reset is None:
+            assert int(self.ddr.cpu_aresetn.value) == (not reset)
+        assert self.cpu.i_ddr_axi_rst_n.value == self.ddr.cpu_aresetn.value
         if reset:
             self.good_edges = self.loader_edges = 0
             if not self.in_reset:
@@ -230,8 +235,20 @@ class Board:
             assert not int(getattr(self.init, name).value), name
 
     async def release_controller(self, *, check_edges: bool = True) -> None:
-        """Hold calibration low for 24 clocks and check the three release stages."""
+        """Keep calibration low through fabric and initializer release."""
         await self.pins(0, 1, 0)
+        if self.ui_reset is not None:
+            # Count the returning divided-clock edges, then the three
+            # CPU clocks that synchronize the fabric release.
+            remaining = (-self.cycle) % 4 + 15 * 4 + 1 + 3
+            for _ in range(remaining):
+                assert (
+                    not self.ddr.cpu_aresetn.value
+                    and not self.cpu.i_ddr_axi_rst_n.value
+                )
+                self.reset_quiet()
+                await self.tick()
+            assert self.ddr.cpu_aresetn.value and self.cpu.i_ddr_axi_rst_n.value
         for edge in range(1, 25):
             if check_edges:
                 assert int(self.init.i_rst_n.value) == int(edge > 3)
@@ -399,6 +416,43 @@ class Board:
 async def test_cold_release(dut: Any) -> None:
     """Switch from reset to the first full scrub and both qualified releases."""
     await Board(dut).boot(check_edges=True)
+
+
+@cocotb.test(timeout_time=10, timeout_unit="us")
+async def test_ui_or_button_reset(dut: Any) -> None:
+    """Discard a CPU response and a JTAG write, then interrupt the new scrub."""
+    board = Board(dut)
+    ui = int(board.ui_reset is not None)
+    await board.boot()
+    c, j = board.cpu, board.ddr.s01
+    c.o_ddr_axi_rready.value = 0
+    c.o_ddr_axi_arvalid.value = 1
+    j.start.value = 1
+    await board.tick()
+    c.o_ddr_axi_arvalid.value = 0
+    for _ in range(4):
+        await board.tick()
+    j.start.value = 0
+    assert len(board.r) == 1 and j.busy.value
+    # Without a clock edge, lock loss or calibration drop, reset both
+    # masters. Use the button on boards with no UI reset output.
+    await board.pins(1 - ui, 1, 1, ui=ui)
+    board.reset_quiet()
+    assert not j.busy.value
+    if ui:
+        assert not dut.mem_ok_synced.value
+    c.o_ddr_axi_rready.value = 1
+    await board.release_controller()
+    board.hold_b = True
+    await board.pins(0, 1, 1)
+    for _ in range(12):
+        await board.tick()
+    assert board.b and not board.init.o_done.value
+    await board.pins(1 - ui, 1, 0, ui=ui)
+    board.reset_quiet()
+    await board.release_controller()
+    await board.sweep()
+    await board.first_accesses()
 
 
 @cocotb.test(timeout_time=10, timeout_unit="us")
