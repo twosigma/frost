@@ -26,7 +26,9 @@ zero at VLEN 128, 256 and 512.
 
 ## Ordinary memory comparison
 
-The original two-entry head requests a walk on every new instruction.
+The original two-entry head clears its translation cache between
+instructions. Each instruction requests a walk for its first page that
+needs translation.
 A comparison against those exact request cycles would reject intended
 changes to ordinary memory timing. The ordinary reference applies the
 four-entry permission and lifetime rules to that pre-tile algorithm.

@@ -1,8 +1,8 @@
 # Counted Zvk architecture tests in DDR
 
 Enable `arch_zvk` in a regular manual CI run. Each of the three DDR rows
-builds one traced vector simulator and runs disjoint file lists at its own
-VLEN. The scalar push matrix and the standalone 128-bit references stay
+builds a traced vector simulator for its VLEN and runs all five disjoint
+file shards. The scalar push matrix and the standalone 128-bit references stay
 unchanged.
 
 With the pinned `riscv-arch-test` submodule checked out, run any combination

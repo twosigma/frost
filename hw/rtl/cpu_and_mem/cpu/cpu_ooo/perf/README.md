@@ -318,8 +318,8 @@ delta by elapsed cycles for average occupancy. Counter 75 counts drains.
 | 76 | 34 | `LQ_L0_HIT` | event | A load completed through the L0 cache |
 | 77 | 35 | `LQ_L0_FILL` | event | A memory response is offered to the L0 for a fill. A simultaneous store update takes the write port and can displace the fill. |
 | 78 | 36 | `HEAD_AND_NEXT_DONE` | cycle | Commit fired while the entry behind the head was also valid and done; an upper bound on 2-wide retirement |
-| 79 | 37 | `HEAD_WAIT_LOAD_OUTSTANDING` | cycle | `HEAD_WAIT_MEM_LOAD` while the LQ owes any memory response (not necessarily the head load's) |
-| 80 | 38 | `HEAD_WAIT_LOAD_NO_OUTSTANDING` | cycle | `HEAD_WAIT_MEM_LOAD` with no memory response in flight (split by 84–88) |
+| 79 | 37 | `HEAD_WAIT_LOAD_OUTSTANDING` | cycle | `HEAD_WAIT_MEM_LOAD` with a live fast tracker or an occupied cached response slot |
+| 80 | 38 | `HEAD_WAIT_LOAD_NO_OUTSTANDING` | cycle | `HEAD_WAIT_MEM_LOAD` with neither tracker nor slot active (split by 84–88) |
 | 81 | 39 | `HEAD_PLUS_ONE_DONE` | cycle | The entry behind the head is valid and done, whether or not commit fires (no full flush active). 81 − 78 measures finished work waiting behind a stalled head |
 | 82 | 40 | `COMMIT_2_OPPORTUNITY` | event | Both entries pass the two-wide readiness and hazard checks before the final slot-2 permission |
 | 83 | 41 | `COMMIT_2_FIRE_ACTUAL` | event | Both entries retire. Requires 82's gate, two-wide commit enabled, debug single-step disarmed, and no result for head+1 held by the ALU adapter. |
@@ -330,8 +330,8 @@ and AMO reads, which never use the L0. 79 + 80 = 46.
 ### Wrapper 84–93: head-load decomposition
 
 Source: `load_queue.sv` head-load diagnostics. Every row also requires
-`HEAD_WAIT_MEM_LOAD` with no memory response in flight. Counters 84–88 are
-sub-buckets of 80, and 90, 92 and 93 partition 86.
+counter 80's condition. Counters 84–88 are sub-buckets of 80, and 90, 92
+and 93 partition 86.
 
 | Idx | Local | Name | Type | Increments when |
 |-----|-------|------|------|-----------------|
@@ -405,7 +405,7 @@ in-flight L2 samples, including write statistics and occupancy levels.
 | 116 | 10 | `L2_MISS` | event | An L2 access misses at the tag stage |
 | 117 | 11 | `L2_WRITEBACK` | event | Memory accepts a write from an L2 writeback slot, including dirty-block writes from `cbo.clean` and `cbo.flush` |
 | 118 | 12 | `L1I_FETCH_MISS_STALL` | cycle | At least one word needs the cached tier, its response is pending, and an L1I miss is outstanding (including a next-line prefetch). Pipeline stalls, BRAM-only fetches, fills discarded by `fence.i`, and prefetch misses behind a ready cached response do not count |
-| 119 | 13 | `L1D_MISS_CYCLES_SUM` | sum | The number of L1D misses outstanding this cycle: read slots waiting on a miss, acquired store records, the head store waiting to acquire after a miss, and a home SC waiting for its grant or result (`miss_outstanding`, `cache_perf_pkg::MissOutstandingBits` wide, at most 12) |
+| 119 | 13 | `L1D_MISS_CYCLES_SUM` | sum | The number of L1D misses outstanding this cycle: read slots waiting on a miss, acquired store records, the head store waiting to acquire after a miss, and a home SC waiting for its grant or result (`miss_outstanding`, `cache_perf_pkg::MissOutstandingBits` wide; the formal bound is `8 + STORE_RECORDS`) |
 | 120 | 14 | `L2_MISS_CYCLES_SUM` | sum | Occupied non-CMO home fills this cycle, including prefetch fills and installed fills waiting for their seats to clear |
 | 121 | 15 | `L1I_HIT_UNDER_MISS` | event | An L1I hit resolved while at least one L1I miss was outstanding |
 | 122 | 16 | `L1D_HIT_UNDER_MISS` | event | An L1D hit resolved while at least one L1D miss was outstanding. Each merged load answered by that lookup counts separately. |

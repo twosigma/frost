@@ -48,8 +48,8 @@ musl bundle, with GCC 16.2.0 and Linux 6.12 userspace headers.
 Initialize the submodules before a native build. The defconfig's toolchain
 URL and the hash in `patches/toolchain-external-custom/` must name the same
 Bootlin musl archive as the Dockerfile. After changing Buildroot or the
-compiler, use a fresh output directory: Buildroot cannot switch compilers
-inside an existing one.
+compiler, use a fresh output directory or clean and fully rebuild the
+existing one.
 
 ## Build
 
@@ -183,9 +183,10 @@ On an NFS root the kernel may send frames of its own while the interface is
 looped back, typically ARP requests for the server about once a second. They
 pass through the NIC like test frames. The test captures traffic on a second
 packet socket and checks the idle intervals and verified traffic bursts.
-The transmit and receive packet deltas must equal the test frames plus the
-kernel frames the capture saw sent. Each kernel frame expected by the receive
-filter must come back exactly once with the bytes it was sent with, up to the
+The transmit packet delta, plus drops in a window that takes the link down,
+must equal the test frames plus the captured kernel transmissions. The receive
+packet delta must equal the test frames plus the captured kernel receives.
+Each kernel frame expected by the receive filter must come back exactly once with the bytes it was sent with, up to the
 MAC's padding. The test also fails on unsolicited frames, test frames from
 other windows and capture drops. The receive filter accepts broadcast,
 multicast and the interface's own address. A frame for another station, such

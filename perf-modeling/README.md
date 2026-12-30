@@ -339,11 +339,12 @@ Maintainers evaluating this contribution can verify the model with four standard
    defaults to eight L2 fill slots. The model's eight SQ entries also differ
    from the RTL's 16.
 
-4. **Verify Synthesizable RTL Isolation**:
+4. **Check for RTL source changes** against the checkout's base commit.
+   Substitute that commit for `BASE_SHA`.
    ```bash
-   git diff hw/rtl/
+   git diff --exit-code BASE_SHA -- ':(glob)hw/rtl/**/*.sv' ':(glob)hw/rtl/**/*.svh'
    ```
-   *Expected output: Completely empty. No synthesizable RTL files are modified.*
+   An empty diff exits with status zero.
 
 CI's Fast Python Tests job runs the unit tests and the self-test through `tests/test_perf_model.py`, which also validates the sample event traces in `traces/`, rejects them as instruction replay, and checks the model output against the self-test, audit, CoreMark run, CoreMark exploration, and sweep results stored in `results/`, apart from wall-clock fields. To run it locally:
 
@@ -461,7 +462,7 @@ width and the associated DMA aperture contract, including relocated
 maps and 56-bit external limits. The checked-in calibrations use smaller
 apertures and pin the measured model source until a matched RTL replay.
 
-Caches reserve a victim way while a fill is pending. Same-line requests share a bounded miss record. The coherent L1D sends GetS/GetM first, then freezes a modified victim during grant installation after the acquisition response. Only endpoint 0 reserves writeback credit at acquisition, including upgrades and clean victims. A head store that finds no credit pays only for its initial lookup and sets a pending-miss flag; it yields the controller until a slot frees, allowing younger store look-ahead acquisitions. Nonzero endpoints acquire without that credit and wait for a free slot before starting GrantOp; a dirty victim takes the slot then. PutM retains the victim address and slot until acknowledgement. Endpoint 0 also retains its reserved credit through installation if PutM acknowledges sooner, and releases unused credit at installation. The home overlaps the replacement read with recalls, then sends a dirty victim after Detach. L1D victims remain visible to probes and the hit port until installation. Ordinary controller reads still exclude reserved ways, an earlier exclusion than in RTL. Cache responses are pipelined at one per cycle after their configured latency.
+Caches reserve a victim way while a fill is pending. Same-line requests share a bounded miss record. The coherent L1D sends GetS/GetM first, then freezes a modified victim during grant installation after the acquisition response. Only endpoint 0 reserves writeback credit at acquisition, including upgrades and clean victims. A head store that finds no credit pays only for its initial lookup and sets a pending-miss flag; it yields the controller until a slot frees, allowing younger store look-ahead acquisitions. Nonzero endpoints acquire without that credit and wait for a free slot before starting GrantOp; a dirty victim takes the slot then. PutM retains the victim address and slot until acknowledgement. Endpoint 0 also retains its reserved credit through installation if PutM acknowledges sooner, and releases unused credit at installation. The optional coherent home overlaps the replacement read with recalls, then sends a dirty victim after Detach. With the L1D recall controller enabled, victims remain visible to probes and hit-path lookups until installation. Ordinary controller reads still exclude reserved ways, an earlier exclusion than in RTL. Cache responses are pipelined at one per cycle after their configured latency.
 
 MEM_RS frees an entry when it selects one load or store per cycle
 (`reservation_station.sv`). The LQ frees an entry when its result reaches
@@ -493,7 +494,7 @@ Stream look-ahead follows `coherence_read_stream.sv`. The model tracks one ascen
 
 With `l1d_recall_controller=true` and `l2_coherent_home=true`, replacement recalls enter the L1D as offered ProbeRead operations: they exclude local controller selection through accepted R and then credit eligible local work for one turn; four consecutive probes can credit a pending read, and any offered probe cancels a hint at LookupWait or Acquire. Ownership is sampled through the lookup-conflict register. `CoherentHome` reserves a writeback slot for every valid victim, sends both sector probes, and releases a clean slot only after both replies and its row read complete at Detach. A dirty slot remains owned until the write response. Memory reads overlap these recalls. The [residual audit](docs/memory_residuals.md) records the probe evidence, remaining scheduling abstractions, and acceptance gates.
 
-The L2 prefetcher follows the home's data prefetch agent (`coherence_prefetch_agent.sv`, `l2_stream_prefetcher.sv`). Its four-entry stream table trains on every ordinary L1D request the L2 accepts, hits included, confirms a stream on two consecutive lines, and requests up to `l2_prefetch_distance` lines after its last line, never past the page. GetMZero does not train it. A request loads only while more than a quarter of the L2 miss slots are free and one of `l2_prefetch_inflight` identities is free; the home answers it after one lookup, and its identity returns through the modeled minimum result/G/C/U stages while any fill continues. The home fills only when two ways of the set are available and, for a valid victim, every writeback slot is free; otherwise, or for an in-flight line, the prefetch does nothing. A resident prefetch touches replacement state without fetching data. The default scalar model omits vector training and the instruction prefetch table. The vector sweep trains on line-client reads. The optional `CoherentDma` capture adapter pauses new offer loading through seven idle home edges; observations and already registered offers continue. Its DMA buffers must be disjoint from CPU buffers.
+The L2 prefetcher follows the home's data prefetch agent (`coherence_prefetch_agent.sv`, `l2_stream_prefetcher.sv`). Its four-entry stream table trains on every ordinary L1D request the L2 accepts, hits included, confirms a stream on two consecutive lines, and requests up to `l2_prefetch_distance` lines after its last line, never past the page. GetMZero does not train it. A request loads only while more than a quarter of the L2 miss slots are free and one of `l2_prefetch_inflight` identities is free; the home answers it after one lookup, and its identity returns through the modeled minimum result/G/C/U stages while any fill continues. The home fills only when two ways of the set are available and, for a valid victim, at least two writeback slots are free (or all slots if the configuration has fewer than two). Otherwise, or for an in-flight line, the prefetch does nothing. A resident prefetch touches replacement state without fetching data. The default scalar model omits vector training and the instruction prefetch table. The vector sweep trains on line-client reads. The optional `CoherentDma` capture adapter pauses new offer loading through seven idle home edges; observations and already registered offers continue. Its DMA buffers must be disjoint from CPU buffers.
 
 `l1d_full_line_stores=true` enables the current GetMZero/GrantMZero path.
 The standalone [full-line experiment](configs/l1d_full_line_experiment.json)
@@ -707,12 +708,13 @@ The `controller` group drives a balanced sequential read stream directly through
 
 ### Read credits and memory channels
 
-The Q4 kernels load weights with register groups of 8 and 4 (LMUL 8 and 4).
+The Q4 kernels load weights with LMUL 8 and 4 at VLEN 256, and with
+LMUL 4 and 2 at VLEN 512.
 The vector memory unit takes one command per group and issues a 32-byte
 request for each sector. It can hold two commands and six sector IDs.
 The home has eight fill slots and each DDR read owns one, so a larger DDR
 read window alone leaves throughput unchanged at this fill count.
-[Weight loads](../sw/apps/vec_dot4_q4_bench/q4_kernels.S#L114)
+[Weight load groups](../sw/apps/vec_dot4_q4_bench/q4_kernels.S#L39)
 [Vector issue and allocation](../hw/rtl/cpu_and_mem/cpu/vector/vec_vmu.sv#L52)
 
 Data reads use the shared tag port and launch a parallel data-array read.
@@ -961,8 +963,9 @@ eight-fill home. They used the behavioral and DDR4 endpoints. Peak DDR
 read occupancy at the pins was unavailable from the recorded counters.
 The closest end-to-end DDR4 candidate was rejected. It missed at least one
 accuracy limit in 27 of 38 capture groups and was off by more than 25% in
-cycles in 23. It predicted streaming reads at 1.92–1.96 times and copies
-at 1.38–1.57 times the measured cycles. Every interleaved result here,
+cycles in 23. Predictions for clean and steady streaming reads were
+1.92–1.96 times the measured cycles, and copy predictions were 1.37–1.57
+times the measured cycles. Every interleaved result here,
 including one-channel results, is an extrapolation without an interleaved
 hardware comparison.
 [Capture constraints](results/x3_copy_pair/README.md#calibration-boundary)

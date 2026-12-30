@@ -155,7 +155,8 @@ operation. The optional `vec_fp_fma_lite_lane` instances handle FMA and
 miscellaneous operations.
 
 The numeric build option `FROST_VEC_FP_ROLLING` defaults to `1` at VLEN 256 or 512. Set it
-to `0` to disable read-ahead within one instruction. The production engine also
+to `0` to disable general FP read-ahead. The dedicated BF16 reader has a
+separate switch. The production engine also
 requires split issue, predecoded overlap, registered hazards, two or four
 lanes, VLEN 256 or 512 and registered VRF data.
 An explicit `FROST_VEC_FP_ROLLING=1` requires a vector build at VLEN 256 or 512.
@@ -406,7 +407,8 @@ spans:
 
 The [formal notes](../../../../../formal/README.md#stride-8-loads-as-spans)
 describe the proof of the head's decisions and its limits. The unit benches
-and `vec_stride_test` run with either value. CI builds only the default.
+and `vec_stride_test` run with either value. CI also runs tile MMU tests with
+both settings.
 
 # Vector register file read port 4
 

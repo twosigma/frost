@@ -102,8 +102,8 @@ ln -sf /dev/null ${R:?}/etc/systemd/network/99-default.link
 rm -f ${R:?}/etc/resolv.conf
 echo 'nameserver <resolver-ip>' > ${R:?}/etc/resolv.conf
 
-# A time source the board can reach. It has no RTC and boots at systemd's build
-# date, and apt rejects current repository metadata until the clock is set.
+# A time source the board can reach. Without an RTC, the initial clock can
+# be stale. apt can reject current repository metadata until the clock is set.
 mkdir -p ${R:?}/etc/systemd/timesyncd.conf.d
 printf '[Time]\nNTP=<ntp-server>\n' > ${R:?}/etc/systemd/timesyncd.conf.d/ntp.conf
 
@@ -279,9 +279,9 @@ EOF
 systemctl enable --now board-nat.service
 ```
 
-With `ip_forward` set, the server forwards traffic for any host that routes
-through it, unless its `FORWARD` policy is `DROP`. `DROP` is the safer choice
-on a shared network, and Docker sets it. Under `DROP`, also accept the board's
+With `ip_forward` set, the firewall's `FORWARD` rules control which traffic
+the server forwards. The chain policy applies when no rule decides the
+packet. Docker can set this policy to `DROP`. Under `DROP`, accept the board's
 traffic and its replies, with a matching delete for each rule, in the
 `[Service]` section:
 

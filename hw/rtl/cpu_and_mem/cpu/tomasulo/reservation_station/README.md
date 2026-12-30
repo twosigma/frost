@@ -529,13 +529,13 @@ issued while another entry was also ready; the wrapper exports it for MEM_RS.
 | `AGE_BRANCH_SCHED` | 0 | 1 on INT | Oldest-first, branch-first dual-issue scheduling via a lower-triangular age matrix (`age_tri`) and `rs_age_branch_selector`; requires `DUAL_ISSUE=1`, `ONEHOT_INDEX_ISSUE=0`, and full-depth `ISSUE2_WINDOW` |
 | `B2B_PORT1` | 0 | `INT_B2B_WAKEUP` on INT | Allow port 1 to wake and capture operands and variable shift amounts from both back-to-back ALU lanes; requires `DUAL_ISSUE=1` and `B2B_WAKEUP=1` |
 | `LANE1_ISSUE_BYPASS` | 1 | Default everywhere | CDB lane 1 feeds the same-cycle issue bypass; off, a lane-1 result wakes consumers a cycle later |
-| `DISPATCH_CDB_2_VIEW` | 0 | `CL_PRODUCT_WAKEUP` on INT | Dispatch compares its sources with `i_dispatch_cdb_2_valid` and `i_dispatch_cdb_2_tag` instead of `i_cdb_2`, so an early completion on lane 1 is neither matched nor deferred at dispatch |
+| `DISPATCH_CDB_2_VIEW` | 0 | `CL_PRODUCT_WAKEUP && EARLY_LOAD_WAKEUP` on INT | Dispatch compares its sources with `i_dispatch_cdb_2_valid` and `i_dispatch_cdb_2_tag` instead of `i_cdb_2`, so an early completion on lane 1 is neither matched nor deferred at dispatch |
 | `TAG_INDEXED_BRANCH_PAYLOAD` | 0 | 1 on INT | Branch side RAM; off, port 0 drives `pc`, `link_addr`, and `predicted_target` to zero |
 | `FWD_WAKE` | 0 | 1 on FP | Forward wake from the FP pipeline (above) |
 | `FP_ENGINE_GATE` | 0 | 1 on FP | The divide gate's class is every non-pipelined FP operation |
 | `B2B_WAKEUP` | 0 | 1 on INT, MEM and MUL (`INT_B2B_WAKEUP`, `MEM_B2B_WAKEUP`, `MUL_B2B_WAKEUP`) | [Back-to-back wakeup](#back-to-back-wakeup) from INT_RS's two stage-2 registers; INT_RS's own lanes require `PREPARE_ISSUE_CONTROLS`, `CAPTURE_PRIMARY_EFFECTIVE_OPERANDS`, `DUAL_ISSUE` and `TRACK_INT_WRITEBACK_HINT`; both forms require `HAS_SRC3` and `FWD_WAKE` off |
 | `B2B_EXTERNAL_LANES` | 0 | 1 on MEM and MUL | With `B2B_WAKEUP`, read the lanes from `i_b2b_lane_valid` and `i_b2b_lane_tag` instead of this station's stage-2 registers; requires `DUAL_ISSUE` off |
-| `B2B_LANE_EXPORTS` | 0 | 2 on INT, one per station that reads its lanes | Register copies of both lanes on `o_b2b_lane_valid` and `o_b2b_lane_tag` |
+| `B2B_LANE_EXPORTS` | 0 | One per MEM or MUL station using INT's lanes (2 by default) | Register copies of both lanes on `o_b2b_lane_valid` and `o_b2b_lane_tag` |
 | `DIVIDE_ISSUE_GATE` | 0 | 1 on MUL, FP | A divide entry is not ready while `i_divider_busy` is high or stage 2 holds a divide; `stage2_op` loads only on issue, for `int_muldiv_shim`; requires `DUAL_ISSUE=0` |
 | `TRACK_INT_WRITEBACK_HINT` | 0 | 1 on INT | Drives `o_issue_writes_cdb_hint`, set for every op except conditional branches; `int_alu_shim` raises a completion only when it is set |
 | `ALLOC_INDEXED_REPAIR` | 0 | 1 on INT, MUL, MEM | Done repair by allocation instead of tag match |
@@ -558,7 +558,7 @@ station does:
 | `BROADCAST_FREE_SOURCE_VALUES` | 0 | 1 on INT, MEM | Write slot 1's source values into every free entry and slot 2's into its target; requires speculative writes |
 | `ISSUE_CDB_TAG_SHADOW` | 0 | 1 on INT | A second src1/src2 tag bank used only by the same-cycle bypass; equal to the main tags for every valid entry |
 | `ISSUE_CDB_META_ANCHORS` | 0 | 1 on INT and MUL | The issue compares use separate valid and tag inputs (`i_issue_cdb_*`). Both stations can merge early load tags into the registered lanes. INT can also wake on an early multiply product |
-| `ISSUE_CDB_TAG_BANKS` | 1 | 4 on INT | With `ISSUE_CDB_META_ANCHORS`, entry e's issue compares read copy `e * ISSUE_CDB_TAG_BANKS / DEPTH` of the issue tags (`i_issue_cdb_tag_bank`, `i_issue_cdb_2_tag_bank`), so each copy serves one contiguous group of entries, an equal share when `ISSUE_CDB_TAG_BANKS` divides `DEPTH`; each `i_issue_cdb_tag_bank` copy must equal `i_issue_cdb_tag` and each `i_issue_cdb_2_tag_bank` copy `i_issue_cdb_2_tag` (simulation asserts both). 1 uses the single tags |
+| `ISSUE_CDB_TAG_BANKS` | 1 | Up to 4 on INT, limited by `INT_RS_DEPTH` | With `ISSUE_CDB_META_ANCHORS`, entry e's issue compares read copy `e * ISSUE_CDB_TAG_BANKS / DEPTH` of the issue tags (`i_issue_cdb_tag_bank`, `i_issue_cdb_2_tag_bank`), so each copy serves one contiguous group of entries, an equal share when `ISSUE_CDB_TAG_BANKS` divides `DEPTH`; each `i_issue_cdb_tag_bank` copy must equal `i_issue_cdb_tag` and each `i_issue_cdb_2_tag_bank` copy `i_issue_cdb_2_tag` (simulation asserts both). 1 uses the single tags |
 | `CAPTURE_PRIMARY_EFFECTIVE_OPERANDS` | 0 | 1 on INT | Port 0 registers final src1/src2 values at issue instead of muxing CDB values after stage 2; requires `HAS_SRC3=0` |
 | `BRANCH_PREDICATE_TAG_ANCHOR` | 0 | 1 on INT | A copy of the stage-2 ROB tag drives `o_branch_predicate_tag` for branch resolution's checkpoint and age compares; off, the output is the stage-2 tag |
 

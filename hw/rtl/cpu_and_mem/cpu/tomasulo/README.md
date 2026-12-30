@@ -16,8 +16,8 @@ the vector unit. The integer station issues two operations per cycle to two
 ALUs, with branches and JALR only on the first. Every other station issues
 one. Up to five operations can therefore start in one cycle. A result on
 either CDB lane can wake a waiting RS entry and let it issue in the same
-cycle. INT_RS, MEM_RS and FP_RS also accept a staged load result through an
-idle lane before its registered CDB broadcast. INT_RS, MEM_RS and MUL_RS also
+cycle. All four stations also accept a staged load result through an idle
+lane before its registered CDB broadcast. INT_RS, MEM_RS and MUL_RS also
 wake entries from the ALU operations in INT_RS's two stage-2 registers and
 take the ALU results, so an operation that depends on a single-cycle integer
 result can issue in the cycle after its producer. This early wakeup is deferred
@@ -128,7 +128,7 @@ side effects are safe. The LQ and SQ order atomics instead (last row).
 
 | Class | Ordering |
 |-------|----------|
-| WFI | Waits at the head for a pending interrupt. |
+| WFI | Waits at the head for a pending interrupt, Debug Mode, or an armed single step. TestRIG can bypass or limit the wait. |
 | CSR | Runs its read/update handshake at the head. The value read reaches the register file through a delayed writeback at commit, and the front end holds younger instructions until then, because the CDB carries the CSR's write operand, not the value it reads. Translation CSRs also wait for committed stores to drain. |
 | FENCE / FENCE.I / SFENCE.VMA | Wait for committed stores to drain. FENCE.I and SFENCE.VMA then wait for instruction-copy writes and L1I invalidation, and flush fetch; SFENCE.VMA also invalidates the TLBs and the page-table walker. |
 | xRET | Handshakes with the trap unit and returns to `mepc`, `sepc`, or `dpc`. |

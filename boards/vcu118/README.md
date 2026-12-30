@@ -337,9 +337,9 @@ checks for aliasing by flushing and rereading address probes. For each of
 OpenSBI, the device tree and U-Boot, the FSBL validates the flash header,
 copies the payload into DDR and checks the CRC-32 over the loaded bytes. A
 CRC mismatch halts the FSBL before handoff and leaves the payload in DDR.
-With this flash boot path, Linux `reboot` requests SYSRESET, re-enters the
-surviving BRAM ROM and reloads these stages before U-Boot follows its boot
-command; `poweroff` halts with power still applied.
+With this flash boot path, Linux `reboot` requests SYSRESET. The surviving
+BRAM ROM reloads these stages and U-Boot returns to the `frost=>` prompt.
+`poweroff` halts with power still applied.
 
 ## Build and load
 
@@ -413,7 +413,8 @@ checksums. The ROM loads the FSBL at reset; the FSBL enters OpenSBI, which
 starts U-Boot in supervisor mode. No JTAG software load is needed for this
 path. The FSBL is a flash stage, not a standalone JTAG application.
 
-Rebuild the ROM, FSBL and U-Boot together for the selected clock. The
+Build the ROM, FSBL and device tree for the selected clock. U-Boot reads
+the SPI clock frequency from the device tree. The
 STARTUPE3 clock and MISO routes cross between SLR2 and SLR1. To allow
 28.6 ns for that round trip and two CPU cycles for synchronization, the
 boot stages limit SCK to 12.5 MHz at 200 MHz (divider 8) or about

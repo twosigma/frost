@@ -2798,7 +2798,7 @@ Available extensions: {", ".join(SUPPORTED_EXTENSIONS)}
     group.add_argument(
         "--all",
         action="store_true",
-        help="Run all supported extensions",
+        help="Run all extensions available in the selected memory configuration",
     )
     group.add_argument(
         "--test",

@@ -20,11 +20,11 @@
 Advanced Interrupt Architecture (AIA) 1.0, chapter 3, for a group of harts.
 Each hart has a machine-level and a supervisor-level interrupt file
 (`imsic_file.sv`). A file records message-signaled interrupts (MSIs), 32-bit
-stores of an interrupt identity to the file's page, and signals the hart's
-machine or supervisor external interrupt while one of them is pending and
-enabled. Software reaches a file through the Smaia and Ssaia CSRs: `miselect`
-and `mireg` with `mtopei` at machine level, `siselect` and `sireg` with
-`stopei` at supervisor level. The module gives each file a port for those
+stores of an interrupt identity to the file's page. With file delivery enabled,
+it signals the hart's external interrupt when a pending, enabled identity
+passes the threshold. Software reaches a file through the Smaia and Ssaia
+CSRs: `miselect` and `mireg` with `mtopei` at machine level, `siselect`
+and `sireg` with `stopei` at supervisor level. The module gives each file a port for those
 CSRs, which the hart's CSR file connects to. An inter-processor interrupt is a
 store to the target hart's page. `frost_hart` holds the two files beside
 `csr_file` in `cpu_ooo`, with 63 identities and APLIC delivery. The CSR file
@@ -120,10 +120,11 @@ For two harts at `0x48000000` and `0x48100000`, these are
 `NUM_IDS = 63` and `APLIC_DELIVERY = 1`.
 
 OpenSBI programs the APLIC address registers only when the root APLIC node
-has `msi-parent`; it skips the writes when the lock is set. Linux does not
-program them. The locked reset values therefore also permit a root domain
-in direct mode and a supervisor domain in MSI mode. A tree may give only
-the supervisor APLIC `msi-parent` when those addresses are locked at reset.
+has `msi-parent`. It skips the writes when the lock is set. Supervisor-mode
+Linux leaves the root address registers alone. The locked reset values also
+permit a root domain in direct mode and a supervisor domain in MSI mode.
+A tree may give only the supervisor APLIC `msi-parent` when those addresses
+are locked at reset.
 
 The APLIC's 56-bit MSI port shares this module's 32-bit store port with CPU
 IPI stores. CPU stores take priority and hold the APLIC's ready low. Before
@@ -146,10 +147,11 @@ in the regions.
 | `i_aplic_meip`, `i_aplic_seip` | An APLIC's direct-mode interrupt lines, by hart index |
 | `o_meip`, `o_seip` | Registered external interrupt lines for each hart's `mip.MEIP` and `mip.SEIP` |
 
-The AIA supports only naturally aligned 32-bit accesses to a file's page and
-requires others to be ignored, so the SoC asserts `i_wr_en` only for a
-32-bit store. A store reaches its file one cycle after the cycle that
-presents it; writes to one file stay in order, as the spec requires.
+The AIA supports naturally aligned 32-bit simple reads and writes. It
+prefers an access fault or bus error for other accesses and permits the
+implementation to ignore them. The SoC forwards only word stores to the
+decoder. A store reaches its file one cycle after the decoder accepts it.
+Writes to one file stay in order, as the spec requires.
 
 Each file has the hart-side ports below, prefixed `i_m_` and `o_m_` for the
 machine-level files and `i_s_` and `o_s_` for the supervisor-level files. The
@@ -376,9 +378,10 @@ harts, locked addresses, source and `genmsi` delivery, direct passthrough,
 level EOI and claim races, CPU-store arbitration, marker ordering and
 rejection of every high address bit before the 32-bit IMSIC port.
 
-The file computes the top identity, its one-hot decode and the output line
-from its registers alone, through one `imsic_priority` tree, so no claim,
-`*ireg` write or MSI reaches the tree in the cycle it happens. The tree's
+The file computes the top identity and its one-hot decode with one
+`imsic_priority` tree. The output line uses a reduction of the same
+candidates and the delivery mode. Candidate selection sees the effects of
+a claim, `*ireg` write or MSI on the following cycle. The tree's
 eight-identity groups and 64-identity words find earlier candidates in
 parallel, and each identity bit is a reduction of a fixed mask.
 `PREDECODED_SELECT` accepts a registered one-hot select in the order
