@@ -12646,6 +12646,7 @@ RVY_DIRECTED_PROGRAMS: dict[str, tuple[str, ...]] = {
         "tests/vector/vec_prep.S",
         "tests/vector/vec_reuse.S",
         "tests/vector/vec_sweep.S",
+        "tests/vector/vec_tile.S",
     ),
     "hybridcap": (
         "tests/purecap/asr.S",
@@ -12688,6 +12689,7 @@ RVY_DIRECTED_PROGRAMS: dict[str, tuple[str, ...]] = {
         "tests/vector/vec_prep.S",
         "tests/vector/vec_reuse.S",
         "tests/vector/vec_sweep.S",
+        "tests/vector/vec_tile.S",
     ),
     "hybrid": (
         "tests/hybrid/h_cap_traps.S",
@@ -12735,6 +12737,7 @@ RVY_DIRECTED_PROGRAMS: dict[str, tuple[str, ...]] = {
         "tests/vector/h_vec_pm.S",
         "tests/vector/h_vec_pm_end.S",
         "tests/vector/h_vec_seg.S",
+        "tests/vector/h_vec_tile.S",
     ),
     "rvy0": (
         "tests/csr/csr_envcfg_y.S",

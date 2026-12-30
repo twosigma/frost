@@ -17,6 +17,9 @@
 # The programs of tests/vector need the vector unit: their reference profiles
 # add V with VLEN 256 (128 for vec_unit_v128), F and D, and their lanes build
 # the design with that VLEN.
+# The tile programs (vec_tile, h_vec_tile) are the exception: the reference
+# model has no Zvvm tile loads and stores, so their expected consoles are not
+# from a reference run. They list every check of the program as passed.
 # The RVY profiles set extensions.Y.invalidate_ddc_with_invalid_addr false:
 # FROST's ddc keeps a capability with an invalid address as written
 # (h_ddc_inva).
@@ -116,6 +119,7 @@ tests/vector/vec_device.S            purecap,hybridcap
 tests/vector/vec_prep.S              purecap,hybridcap
 tests/vector/vec_reuse.S             purecap,hybridcap
 tests/vector/vec_sweep.S             purecap,hybridcap
+tests/vector/vec_tile.S              purecap,hybridcap
 tests/vector/vec_unit_v128.S         purecap
 tests/vector/h_vec_ddc.S             hybrid
 tests/vector/h_vec_misaligned.S      hybrid  RULED
@@ -123,3 +127,4 @@ tests/vector/h_vec_modesw.S          hybrid
 tests/vector/h_vec_pm.S              hybrid  RULED
 tests/vector/h_vec_pm_end.S          hybrid  RULED
 tests/vector/h_vec_seg.S             hybrid  RULED
+tests/vector/h_vec_tile.S            hybrid
