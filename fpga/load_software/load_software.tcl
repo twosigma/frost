@@ -179,6 +179,9 @@ set ddr_axi [lindex $ddr_masters 0]
 if {$preserve_ddr && $ddr_axi eq ""} {
     error "Cannot identify both masters without writing DDR. Found: $master_list"
 }
+if {$tag_table eq "1" && $ddr_axi eq ""} {
+    error "DDR master missing for capability image. Found: $master_list"
+}
 set axi_report "JTAG-AXI masters: BRAM loader = ${bram_axi}"
 if {$ddr_axi ne ""} {
     append axi_report ", DDR loader = ${ddr_axi}"
@@ -205,18 +208,33 @@ if {$tag_table ne "" && $board_name ne ""} {
     if {$ddr_axi ne ""} {
         create_hw_axi_txn tagprobe [get_hw_axis $ddr_axi] \
             -type read -address [format 0x%08x $tag_offset] -len 1
-        set failure [frost_run_ddr_txns $ddr_axi tagprobe STATUS.RRESP]
+        set probe [frost_run_ddr_txn_status $ddr_axi tagprobe STATUS.RRESP]
         delete_hw_axi_txn [get_hw_axi_txns tagprobe]
-        if {[regexp -nocase {decerr} $failure]} {
+        set probe_failed [dict get $probe failed]
+        set probe_refreshed [dict get $probe refreshed]
+        set probe_response [string trim [dict get $probe response]]
+        set probe_decerr [expr {
+            $probe_refreshed && [regexp -nocase {^decerr$} $probe_response]
+        }]
+        set probe_okay [expr {
+            !$probe_failed && $probe_refreshed
+            && [regexp -nocase {^(okay|(0b)?0+)$} $probe_response]
+        }]
+        if {$probe_decerr} {
             if {!$tag_table} {
                 error "The programmed design has a capability tag table, and this image was not built for it: load with --rvy-hybrid, or a purecap build on a purecap-only design"
             }
-        } elseif {$tag_table && $failure eq ""} {
-            error "The programmed design has no capability tag table, and this image was built for one: load with --no-rvy-hybrid and without FROST_PURECAP=1"
-        } elseif {$tag_table} {
-            error "Cannot check the programmed design: $failure. STATUS: [frost_axi_status $ddr_axi]"
-        } elseif {$failure ne ""} {
-            puts "WARNING: could not read DDR offset [format 0x%08x $tag_offset]: $failure"
+        } elseif {$probe_okay} {
+            if {$tag_table} {
+                error "The programmed design has no capability tag table, and this image was built for one: load with --no-rvy-hybrid and without FROST_PURECAP=1"
+            }
+        } else {
+            set failure [frost_format_ddr_txn_failure $ddr_axi STATUS.RRESP $probe]
+            if {$tag_table} {
+                error "Cannot check the programmed design: $failure. STATUS: [frost_axi_status $ddr_axi]"
+            } else {
+                puts "WARNING: could not read DDR offset [format 0x%08x $tag_offset]: $failure"
+            }
         }
     }
 }

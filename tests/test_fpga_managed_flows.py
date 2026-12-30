@@ -1091,6 +1091,7 @@ def _run_tcl_loader(
     tag_table: str | None = None,
     responses: dict[str, str] | None = None,
     run_raises: bool = False,
+    run_error: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run the loader with a simulated device and trace its completed AXI writes.
 
@@ -1188,10 +1189,16 @@ proc run_hw_axi {names} {
         if {$response eq "MISSING"} {
             # A core whose properties have other names.
             dict set ::core_status $::master($name) STATUS.OTHER unknown
+            if {$read && $::env(TEST_RUN_ERROR) ne ""} {
+                error $::env(TEST_RUN_ERROR)
+            }
             continue
         }
         set property [expr {$read ? "STATUS.RRESP" : "STATUS.BRESP"}]
         dict set ::core_status $::master($name) $property $response
+        if {$read && $::env(TEST_RUN_ERROR) ne ""} {
+            error $::env(TEST_RUN_ERROR)
+        }
         if {$response ne "OKAY" && $::env(TEST_RUN_RAISES) eq "1"} {
             error "AXI transaction error condition"
         }
@@ -1221,6 +1228,7 @@ source $actual_script
     fitting = {"tagprobe": "DECERR"} if tag_table == "1" else {}
     env["TEST_RESPONSES"] = _tcl_dict({**fitting, **(responses or {})})
     env["TEST_RUN_RAISES"] = str(int(run_raises))
+    env["TEST_RUN_ERROR"] = run_error or ""
     env["TEST_AXI_MASTERS"] = _tcl_dict(
         {name: _tcl_dict(properties) for name, properties in masters.items()}
     )
@@ -1597,6 +1605,103 @@ def test_tcl_capability_loads_stop_without_an_answer(
     assert said in result.stderr
     released = ("bram", COMMAND_WORD, [RELEASE_KEY])
     assert released not in _completed_writes(result.stdout)
+
+
+def test_tcl_capability_load_stops_without_ddr_master(tmp_path: Path) -> None:
+    """A capability image must stop before holding the CPU when no DDR master exists."""
+    result = _run_tcl_loader(
+        tmp_path / "cap",
+        ddr_image="",
+        masters={"bram": BRAM_MASTER},
+        tag_table="1",
+    )
+    assert result.returncode == 1
+    assert "DDR master missing" in result.stderr
+    assert not _completed_writes(result.stdout)
+
+    # A design recorded without capabilities still loads BRAM-only without probing.
+    plain = _run_tcl_loader(
+        tmp_path / "plain",
+        ddr_image="",
+        masters={"bram": BRAM_MASTER},
+        tag_table="",
+    )
+    assert plain.returncode == 0, plain.stderr
+    assert "READ:" not in plain.stdout
+    assert _completed_writes(plain.stdout)[-1] == ("bram", COMMAND_WORD, [RELEASE_KEY])
+
+
+@pytest.mark.parametrize("tag_table", ["1", "0"])
+@pytest.mark.parametrize("response", ["MISSING", "SLVERR", "OKAY"])
+def test_tcl_probe_ignores_decerr_in_run_error_message(
+    tmp_path: Path, tag_table: str, response: str
+) -> None:
+    """A failed read mentioning DECERR in its error text must not pass as DECERR."""
+    result = _run_tcl_loader(
+        tmp_path,
+        ddr_image="",
+        tag_table=tag_table,
+        responses={"tagprobe": response},
+        run_error="transport failure after prior DECERR",
+    )
+    if tag_table == "1":
+        assert result.returncode == 1
+        assert "Cannot check the programmed design:" in result.stderr
+        assert "STATUS:" in result.stderr
+        assert not _completed_writes(result.stdout)
+    else:
+        assert result.returncode == 0, result.stderr
+        assert "WARNING: could not read DDR offset 0x3f800000:" in result.stdout
+        assert "has a capability tag table" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("response", "tag_table", "expect_ok", "fragment"),
+    [
+        ("  decerr \t", "1", True, ""),
+        ("  decerr \t", "0", False, "has a capability tag table"),
+        (" okay ", "0", True, ""),
+        (" okay ", "1", False, "has no capability tag table"),
+        ("0b00", "0", True, ""),
+        ("0b00", "1", False, "has no capability tag table"),
+        ("NOT_DECERR", "1", False, "STATUS.RRESP=NOT_DECERR"),
+        ("3", "1", False, "STATUS.RRESP=3"),
+        ("0b11", "1", False, "STATUS.RRESP=0b11"),
+    ],
+)
+def test_tcl_probe_matches_exact_refreshed_status_only(
+    tmp_path: Path, response: str, tag_table: str, expect_ok: bool, fragment: str
+) -> None:
+    """Compare the trimmed refreshed STATUS.RRESP exactly (ignoring case and blanks)."""
+    result = _run_tcl_loader(
+        tmp_path,
+        ddr_image="",
+        tag_table=tag_table,
+        responses={"tagprobe": response},
+    )
+    assert (result.returncode == 0) is expect_ok, result.stderr
+    if fragment:
+        assert fragment in result.stderr
+        assert not _completed_writes(result.stdout)
+
+
+def test_tcl_probe_requires_refresh_success(tmp_path: Path) -> None:
+    """A failed refresh_hw_axi must not pass a capability probe."""
+    hook = tmp_path / "fail_refresh.tcl"
+    hook.write_text(
+        "dict set ::shown_status ddr STATUS.RRESP DECERR\n"
+        'proc refresh_hw_axi {axi} {error "refresh failed: DECERR"}\n'
+    )
+    result = _run_tcl_loader(
+        tmp_path,
+        ddr_image="",
+        tag_table="1",
+        hooks={"FROST_ILA_ARM_HOOK": str(hook)},
+    )
+    assert result.returncode == 1
+    assert "Cannot check the programmed design: could not refresh ddr" in result.stderr
+    assert "STATUS:" in result.stderr
+    assert not _completed_writes(result.stdout)
 
 
 @pytest.mark.parametrize(
