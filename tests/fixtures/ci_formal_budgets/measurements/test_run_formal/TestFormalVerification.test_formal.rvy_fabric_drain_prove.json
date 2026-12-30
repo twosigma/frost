@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rvy_fabric_drain_prove]": {
+    "seconds": 5.77,
+    "source": "local-rvy-checks",
+    "memory_peak_bytes": 357576704,
+    "memory_source": "local-rvy-checks"
+  }
+}

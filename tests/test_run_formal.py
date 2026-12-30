@@ -3806,9 +3806,9 @@ FORMAL_TARGETS = [
     FormalTarget(
         "rvy_fabric_drain.sby",
         "Within 72 frames, after 56 reset-free cycles the model requires a fetch "
-        "response on ID 0. It uses independent two-cycle stall limits and two read "
-        "priorities.",
-        tasks=("bmc", "cover", "mutant_cover"),
+        "response on ID 0. It uses independent two-cycle stall limits and selects "
+        "any eligible read ID.",
+        tasks=("prove", "bmc", "cover", "mutant_cover"),
     ),
     FormalTarget(
         "frost_tag_controller.sby",

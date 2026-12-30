@@ -54,6 +54,7 @@ TAGCTL = Path("hw/rtl/lib/cache/frost_tag_controller.sv")
 TAGCTL_PROOF = ROOT / "formal/frost_tag_controller.sby"
 FABRIC_DRAIN_HARNESS = Path("formal/rvy_fabric_drain.sv")
 FABRIC_DRAIN_PROOF = ROOT / "formal/rvy_fabric_drain.sby"
+CPU_AXI_MASTER = Path("hw/rtl/cpu_top/cpu_axi_master.sv")
 CAP_UNIT = Path("hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/rvy_cap_unit.sv")
 CAP_UNIT_PIPE_PROOF = ROOT / "formal/rvy_cap_unit_pipe.sby"
 
@@ -890,6 +891,82 @@ def test_rvy_fabric_drain_rejects_missing_fetch_reply(tmp_path: Path) -> None:
         "    2'b00, owed_q[2] && (alias_write_q || alias_q == None || alias_q == Answer), owed_q[1:0]",
         "p_restarts",
     )
+
+
+@pytest.mark.formal
+@pytest.mark.parametrize(
+    ("original", "mutated"),
+    (
+        pytest.param(
+            "  assign r_known = pending_q[i_axi_rid] && !write_q[i_axi_rid];",
+            "  assign r_known = (pending_q[i_axi_rid] && !write_q[i_axi_rid]) || "
+            "(i_axi_rid == ID_BITS'(34) && i_req_valid && i_req_id == ID_BITS'(34));",
+            id="early_fetch_reply",
+        ),
+        pytest.param(
+            "        else r_valid_q <= 1'b0;",
+            "        else if (r_id_q != ID_BITS'(34)) r_valid_q <= 1'b0;",
+            id="duplicate_fetch_reply",
+        ),
+    ),
+)
+def test_rvy_fabric_drain_rejects_fetch_reply_ownership_mutation(
+    tmp_path: Path, original: str, mutated: str
+) -> None:
+    """An early/stale or duplicate fetch reply from cpu_axi_master must fail p_fetch_reply_owned."""
+    if shutil.which("sby") is None:
+        pytest.skip("SymbiYosys is unavailable")
+    # Build a depth-16 BMC from prove with only p_fetch_reply_owned
+    # active so failures are guaranteed reachable from reset, and check that
+    # the unmutated RTL passes the exact same check as a positive control.
+    source = (ROOT / CPU_AXI_MASTER).read_text(encoding="utf-8")
+    assert source.count(original) == 1, f"{CPU_AXI_MASTER}: mutated text changed"
+
+    def _stage_ownership_bmc(dest: Path, *, mutate: bool) -> Path:
+        proof = stage_proof(FABRIC_DRAIN_PROOF, ROOT, dest)
+        script = proof.read_text(encoding="utf-8")
+        script = script.replace("prove: mode prove", "prove: mode bmc")
+        script = script.replace("prove: depth 2", "prove: depth 16")
+        checks = (
+            "prove: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_fetch_reply_owned %d\n"
+            "prove: select -assert-count 1 t:$check r:FLAVOR=assert %i\n"
+        )
+        assert script.count("\n[files]") == 1
+        proof.write_text(
+            script.replace("\n[files]", f"\n{checks}\n[files]"), encoding="utf-8"
+        )
+        if mutate:
+            (dest / CPU_AXI_MASTER).write_text(
+                source.replace(original, mutated), encoding="utf-8"
+            )
+        return proof
+
+    ctrl_proof = _stage_ownership_bmc(tmp_path / "control", mutate=False)
+    ctrl = subprocess.run(
+        ["sby", "-f", ctrl_proof.name, "prove"],
+        cwd=ctrl_proof.parent,
+        capture_output=True,
+        text=True,
+        timeout=MUTATION_TIMEOUT_S,
+        check=False,
+    )
+    assert ctrl.returncode == 0 and "DONE (PASS," in ctrl.stdout + ctrl.stderr, (
+        ctrl.stdout + ctrl.stderr
+    )
+
+    mut_proof = _stage_ownership_bmc(tmp_path / "mutant", mutate=True)
+    mut = subprocess.run(
+        ["sby", "-f", mut_proof.name, "prove"],
+        cwd=mut_proof.parent,
+        capture_output=True,
+        text=True,
+        timeout=MUTATION_TIMEOUT_S,
+        check=False,
+    )
+    output = mut.stdout + mut.stderr
+    assert mut.returncode != 0 and "DONE (FAIL," in output, output
+    failed = [line for line in output.splitlines() if "failed assertion" in line]
+    assert any("p_fetch_reply_owned" in line for line in failed), output
 
 
 @pytest.mark.formal
