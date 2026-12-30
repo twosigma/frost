@@ -83,9 +83,22 @@ ifneq ($(or $(VLEN),256),256)
 $(error VLEN=$(VLEN) is not supported: the device tree names VLEN 256)
 endif
 DTS_VARIANT := hybrid-linux-vector
-FPGA_CPU_CLK_FREQ ?= 162500000
 else ifneq ($(VECTOR),0)
 $(error VECTOR must be 0 or 1 (got '$(VECTOR)'))
+endif
+# The default clock is build.py's for the design: the vector design's with
+# VECTOR=1, else the scalar one's. The purecap-only design has no VECTOR
+# setting; build.py gives it the vector unit, and so that clock, unless
+# --no-vector.
+ifeq ($(origin FPGA_CPU_CLK_FREQ),undefined)
+ifeq ($(FROST_PURECAP_HYBRID)$(VECTOR),10)
+FPGA_CPU_CLK_FREQ := $(call vcu118_metadata,m.VCU118_RVY_SCALAR_DEFAULT_CLOCK_FREQ)
+else
+FPGA_CPU_CLK_FREQ := $(call vcu118_metadata,m.VCU118_RVY_VECTOR_DEFAULT_CLOCK_FREQ)
+endif
+endif
+ifeq ($(strip $(FPGA_CPU_CLK_FREQ)),)
+$(error cannot read the VCU118 clocks from fpga/common/vcu118_metadata.py)
 endif
 JOBS ?= 8
 UBOOT_SOURCE   := $(BUILD_DIR)/u-boot-source
@@ -99,7 +112,9 @@ UBOOT_CONFIG_FRAGMENT ?=
 UBOOT_FRAGMENTS := $(strip $(UBOOT_HYBRID_FRAGMENT) $(UBOOT_CONFIG_FRAGMENT))
 
 LLVM_BIN := $(FROST_RVY_LLVM)/bin
-PURECAP_APP_ARGS := FROST_PURECAP=1 FROST_RVY_LLVM="$(FROST_RVY_LLVM)"
+# The boot ROM and FSBL, built for the purecap-only design and its clock.
+PURECAP_APP_ARGS := FROST_PURECAP=1 FROST_RVY_LLVM="$(FROST_RVY_LLVM)" \
+  FROST_RVY=1 FPGA_CPU_CLK_FREQ=$(strip $(FPGA_CPU_CLK_FREQ))
 
 # U-Boot's own LLVM build: the compiler driver for C, assembly and
 # preprocessing, lld, and the LLVM binary tools.
@@ -112,6 +127,14 @@ UBOOT_MAKE = $(MAKE) -C "$(UBOOT_SOURCE)" O="$(UBOOT_OUTPUT)" \
 
 .PHONY: all clean firmware opensbi dtb
 all: $(BUILD_DIR)/u-boot.bin
+
+# The fragments u-boot.bin was made with: a change, also dropping one, rebuilds
+# it.
+UBOOT_CONFIG_STAMP := $(BUILD_DIR)/.frost-uboot-config
+.PHONY: FORCE
+$(UBOOT_CONFIG_STAMP): FORCE
+	@mkdir -p "$(BUILD_DIR)"
+	@echo "$(UBOOT_FRAGMENTS)" | cmp -s - "$@" || echo "$(UBOOT_FRAGMENTS)" > "$@"
 
 # A private checkout at the pinned commit with the patches applied. It is
 # rebuilt from the pin when a patch changes.
@@ -136,7 +159,8 @@ $(OPENSBI_SOURCE)/.frost-source: $(OPENSBI_PATCHES) purecap.mk
 	touch "$@"
 
 $(BUILD_DIR)/u-boot.bin: $(UBOOT_SOURCE)/.frost-source frost_net10g_uboot.c frost_spi.c \
-		configs/$(UBOOT_DEFCONFIG) $(UBOOT_FRAGMENTS) Makefile purecap.mk check_config.py
+		configs/$(UBOOT_DEFCONFIG) $(UBOOT_FRAGMENTS) $(UBOOT_CONFIG_STAMP) \
+		Makefile purecap.mk check_config.py
 	cp frost_net10g_uboot.c "$(UBOOT_SOURCE)/drivers/net/frost_net10g.c"
 	cp frost_spi.c "$(UBOOT_SOURCE)/drivers/spi/frost_spi.c"
 	@if ! grep -q CONFIG_FROST_NET10G "$(UBOOT_SOURCE)/drivers/net/Makefile"; then \
@@ -182,12 +206,14 @@ $(BUILD_DIR)/fw_jump.bin: $(OPENSBI_SOURCE)/.frost-source ../../linux/opensbi_fr
 	cp "$(OPENSBI_OUTPUT)/platform/generic/firmware/fw_jump.elf" "$(BUILD_DIR)/fw_jump.elf"
 	cp "$(OPENSBI_OUTPUT)/platform/generic/firmware/fw_jump.bin" "$@"
 
-# The tree names the CPU clock (timebase, UART, NIC and SPI clocks). At the
-# rated 200 MHz it is the committed tree; a bitstream built with build.py
-# --cpu-clock-hz runs slower, and FPGA_CPU_CLK_FREQ=<Hz> on this make then
-# writes that clock's tree. The boot ROM and FSBL take the same variable. A
-# stamp holding the variant and the clock rebuilds the tree when one changes.
-FPGA_CPU_CLK_FREQ ?= 200000000
+# The tree names the CPU clock (timebase, UART, NIC and SPI clocks). The
+# committed purecap tree is for the board's rated clock, which an RVY bitstream
+# does not take by default; for every other clock, the default one included,
+# gen_device_tree.py writes it. FPGA_CPU_CLK_FREQ=<Hz> on this make names the
+# clock of a bitstream built with build.py --cpu-clock-hz. The boot ROM and FSBL
+# take the same clock. A stamp holding the variant and the clock rebuilds the
+# tree when one changes.
+VCU118_RATED_CLOCK := $(call vcu118_metadata,m.VCU118_SCALAR_CLOCK_FREQ)
 DTB_CLOCK_STAMP := $(BUILD_DIR)/.frost-dtb-clock
 ifneq ($(MAKECMDGOALS),clean)
 $(shell mkdir -p "$(BUILD_DIR)" && { echo "$(DTS_VARIANT) $(strip $(FPGA_CPU_CLK_FREQ))" | \
@@ -196,7 +222,7 @@ $(shell mkdir -p "$(BUILD_DIR)" && { echo "$(DTS_VARIANT) $(strip $(FPGA_CPU_CLK
 endif
 
 dtb: $(BUILD_DIR)/frost.dtb
-ifeq ($(DTS_VARIANT) $(strip $(FPGA_CPU_CLK_FREQ)),purecap 200000000)
+ifeq ($(DTS_VARIANT) $(strip $(FPGA_CPU_CLK_FREQ)),purecap $(VCU118_RATED_CLOCK))
 $(BUILD_DIR)/frost.dtb: ../../boards/vcu118/dts/frost_vcu118_purecap.dts ../../boards/vcu118/dts/frost_vcu118.dts $(DTB_CLOCK_STAMP)
 	mkdir -p "$(BUILD_DIR)"
 	dtc -I dts -O dtb -o "$@" "$<"
@@ -222,5 +248,6 @@ clean:
 	$(RM) -r "$(UBOOT_OUTPUT)" "$(OPENSBI_OUTPUT)"
 	$(RM) "$(BUILD_DIR)/u-boot.bin" "$(BUILD_DIR)/u-boot.elf" "$(BUILD_DIR)/fw_jump.bin" \
 	  "$(BUILD_DIR)/fw_jump.elf" "$(BUILD_DIR)/frost.dtb" "$(BUILD_DIR)/frost_defconfig" \
+	  "$(UBOOT_CONFIG_STAMP)" \
 	  "$(BUILD_DIR)/bootrom.bin" "$(BUILD_DIR)/fsbl.bin" "$(DTB_CLOCK_STAMP)" \
 	  "$(BUILD_DIR)/frost_vcu118_clocked.dts"

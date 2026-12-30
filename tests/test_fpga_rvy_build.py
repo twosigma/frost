@@ -882,10 +882,10 @@ def test_no_program_gives_a_pointer_to_an_integer_operand() -> None:
 def test_purecap_firmware_tree_follows_the_cpu_clock() -> None:
     """The purecap firmware's tree is the committed one at the rated clock only."""
     purecap_mk = (REPO_ROOT / "sw/uboot/purecap.mk").read_text()
-    assert "FPGA_CPU_CLK_FREQ ?= 200000000" in purecap_mk
+    assert "call vcu118_metadata,m.VCU118_SCALAR_CLOCK_FREQ" in purecap_mk
     assert (
-        "ifeq ($(DTS_VARIANT) $(strip $(FPGA_CPU_CLK_FREQ)),purecap 200000000)"
-        in purecap_mk
+        "ifeq ($(DTS_VARIANT) $(strip $(FPGA_CPU_CLK_FREQ)),purecap "
+        "$(VCU118_RATED_CLOCK))" in purecap_mk
     )
     assert "--cpu-clock-hz $(strip $(FPGA_CPU_CLK_FREQ))" in purecap_mk
 

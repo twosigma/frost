@@ -12,6 +12,12 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
+# The clocks of the VCU118's RVY designs, from the description build.py uses:
+# $(call vcu118_metadata,EXPRESSION) prints a value of its module m.
+VCU118_METADATA_DIR := $(dir $(lastword $(MAKEFILE_LIST)))../../fpga/common
+vcu118_metadata = $(shell PYTHONPATH="$(VCU118_METADATA_DIR)" \
+  python3 -B -c 'import vcu118_metadata as m; print($(1))')
+
 # FROST_PURECAP=1 builds the RVY purecap firmware instead (purecap.mk).
 FROST_PURECAP ?= 0
 ifeq ($(FROST_PURECAP),1)
@@ -53,12 +59,24 @@ endif
 else ifneq ($(and $(filter command line override,$(origin VLEN)),$(VLEN)),)
 $(error VLEN requires VECTOR=1 (got VLEN='$(VLEN)', VECTOR='$(VECTOR)'))
 endif
-HYBRID_CLOCK := $(or $(strip $(FPGA_CPU_CLK_FREQ)),$(strip $(FROST_CPU_CLK_HZ)),$(if $(filter 1,$(VECTOR)),125000000,100000000))
-HYBRID_CLOCKS := $(if $(filter 1,$(VECTOR)),100000000 125000000 150000000 162500000,100000000 200000000)
+ifeq ($(VECTOR),1)
+HYBRID_DEFAULT_CLOCK := $(call vcu118_metadata,m.VCU118_RVY_VECTOR_DEFAULT_CLOCK_FREQ)
+HYBRID_CLOCKS := $(call vcu118_metadata,*m.VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES)
+else
+HYBRID_DEFAULT_CLOCK := $(call vcu118_metadata,m.VCU118_RVY_SCALAR_DEFAULT_CLOCK_FREQ)
+HYBRID_CLOCKS := $(call vcu118_metadata,*m.VCU118_CPU_CLOCK_HZ_CHOICES)
+endif
+ifeq ($(strip $(HYBRID_CLOCKS)),)
+$(error cannot read the VCU118 clocks from fpga/common/vcu118_metadata.py)
+endif
+HYBRID_CLOCK := $(or $(strip $(FPGA_CPU_CLK_FREQ)),$(strip $(FROST_CPU_CLK_HZ)),$(HYBRID_DEFAULT_CLOCK))
 ifneq ($(filter $(HYBRID_CLOCKS),$(HYBRID_CLOCK)),$(HYBRID_CLOCK))
 $(error the RVY hybrid design runs at one of $(HYBRID_CLOCKS) Hz (got '$(HYBRID_CLOCK)'))
 endif
 VCU118_CLK_ARG := FPGA_CPU_CLK_FREQ=$(HYBRID_CLOCK)
+# The boot ROM and FSBL of an RVY design: RV64Y predecode images, and a DDR
+# that ends below the capability tag table.
+VCU118_RVY_ARG := FROST_RVY=1 FROST_RVY_HYBRID=1
 HYBRID_VARIANT := hybrid-linux$(if $(filter 1,$(VECTOR)),-vector)
 VCU118_DTS := $(BUILD_DIR)/frost_vcu118_$(HYBRID_VARIANT)_$(HYBRID_CLOCK).dts
 VCU118_DTB := ../../boards/vcu118/frost_hybrid$(if $(filter 1,$(VECTOR)),_vector).dtb
@@ -121,8 +139,8 @@ clean:
 
 .PHONY: firmware dtb
 firmware: all dtb
-	$(MAKE) -C ../apps/bootrom RISCV_PREFIX="$(CROSS_COMPILE)"$(if $(VCU118_CLK_ARG), $(VCU118_CLK_ARG))
-	$(MAKE) -C ../apps/fsbl RISCV_PREFIX="$(CROSS_COMPILE)"$(if $(VCU118_CLK_ARG), $(VCU118_CLK_ARG))
+	$(MAKE) -C ../apps/bootrom RISCV_PREFIX="$(CROSS_COMPILE)"$(if $(VCU118_CLK_ARG), $(VCU118_CLK_ARG))$(if $(VCU118_RVY_ARG), $(VCU118_RVY_ARG))
+	$(MAKE) -C ../apps/fsbl RISCV_PREFIX="$(CROSS_COMPILE)"$(if $(VCU118_CLK_ARG), $(VCU118_CLK_ARG))$(if $(VCU118_RVY_ARG), $(VCU118_RVY_ARG))
 	python3 ../../linux/opensbi_build.py --out "$(BUILD_DIR)/opensbi" \
 	  --cross "$(CROSS_COMPILE)" --jobs $(JOBS)$(if $(filter 1,$(RVY_HYBRID)), --rvy-hybrid)
 
