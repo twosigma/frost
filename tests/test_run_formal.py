@@ -358,6 +358,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("bf16_walk_v256", "bf16_stress_cover"): 2670,
     ("bf16_owners_v256", "bf16_ports_bmc"): 1110,
     ("bf16_owners_v256", "bf16_ports_prove"): 630,
+    ("bf16_owners_v256", "bf16_alloc_prove"): 1230,
     ("bf16_lane_timing", "prove"): 600,
     ("bf16_lane_timing", "cover"): 600,
     ("vec_fp_handoff", "prove"): 600,
@@ -6395,6 +6396,7 @@ FORMAL_TARGETS = [
             "bf16_ordinary_cover",
             "bf16_ports_bmc",
             "bf16_ports_prove",
+            "bf16_alloc_prove",
             "bf16_ports_cover",
         ),
     ),
@@ -12152,6 +12154,7 @@ SBY_TASKS = [
     ("bf16_ports_bmc", "BF16 connected CPU startup checks"),
     ("bf16_ports_cover", "BF16 ports reachability"),
     ("bf16_ports_prove", "BF16 read grants and registered push by PDR"),
+    ("bf16_alloc_prove", "BF16 allocation and fetch faults by PDR"),
     ("bf16_registered_bmc", "BF16 registered bounded checks"),
     ("bf16_retire_bmc", "BF16 retire bounded checks"),
     ("bf16_retire_cover", "BF16 retire reachability"),
@@ -18780,6 +18783,7 @@ def test_bf16_port_scope() -> None:
     for task, engine in (
         ("bf16_ports_bmc", "smtbmc --nopresat boolector"),
         ("bf16_ports_prove", "abc pdr"),
+        ("bf16_alloc_prove", "abc pdr"),
         ("bf16_ports_cover", "smtbmc boolector"),
     ):
         cfg = formal_task_config(target, task)
@@ -18788,6 +18792,43 @@ def test_bf16_port_scope() -> None:
         assert "prep -top cpu_ooo -flatten" in script
         if task == "bf16_ports_prove":
             assert "cutpoint t:$dff @arbiter %d @push %d" in script
+            assert "select -assert-count 3 t:$check r:FLAVOR=assert %i" in script
+            assert "select -assert-count 1 t:$check r:FLAVOR=assume %i" in script
+        elif task == "bf16_alloc_prove":
+            assert "mode prove" in cfg["[options]"]
+            assert (
+                "select -set checks c:*p_bf_alloc_* t:$check %i r:FLAVOR=assert %i"
+                in script
+            )
+            assert "select -assert-count 3 @checks" in script
+            assert (
+                "select -set boot w:i_rst %a %co1:+$check[A] t:$check %i r:FLAVOR=assume %i"
+                in script
+            )
+            assert [cmd for cmd in script if cmd.startswith("chformal ")] == [
+                "chformal -cover -remove",
+                "chformal -assert -remove t:$check @checks %d",
+                "chformal -assume -remove t:$check @boot %d",
+            ]
+            selection = [
+                "select -set decoder w:decoded_packet w:decoded_packet_2 %u %a %ci1 t:$dff %i",
+                "select -assert-count 130 @decoder",
+                "select -set queue w:*gen_decoded_queue.u_queue.* %a %ci1 t:$dff %i",
+                "select -assert-count 59 @queue",
+                "select -set pd_valid w:dbg_pd_valid_q %a %ci1 t:$dff %i",
+                "select -assert-count 1 @pd_valid",
+                "select -set boot_state w:fv_started %a %ci1 t:$dff %i",
+                "select -assert-count 1 @boot_state",
+                "cutpoint t:$dff @queue %d @decoder %d @pd_valid %d @boot_state %d",
+                "select -assert-count 191 t:$dff",
+                "opt_clean -purge",
+                "select -assert-count 2 t:$mem_v2",
+                "select -assert-count 1 c:*gen_decoded_queue.u_queue.packet_q t:$mem_v2 %i",
+                "select -assert-count 1 c:*gen_decoded_queue.u_queue.shadow_q t:$mem_v2 %i",
+                "memory_map -keepdc",
+            ]
+            start = script.index(selection[0])
+            assert script[start : start + len(selection)] == selection
             assert "select -assert-count 3 t:$check r:FLAVOR=assert %i" in script
             assert "select -assert-count 1 t:$check r:FLAVOR=assume %i" in script
         else:
@@ -18815,6 +18856,7 @@ def test_bf16_timeout_reporting() -> None:
             if target.name == "bf16_owners_v256":
                 expected["bf16_ports_bmc"] = 1080
                 expected["bf16_ports_prove"] = 600
+                expected["bf16_alloc_prove"] = 1200
             assert limits == expected
             for task in target.tasks:
                 assert formal_task_timeout_s(target.name, task) == limits[task] + 30
@@ -33806,6 +33848,7 @@ def test_vector_memory_measured_allowances() -> None:
         }
     }
     connected |= {("vec_pair_bf16", f"pair_{order}_bmc") for order in ("first", "last")}
+    connected.add(("bf16_owners_v256", "bf16_alloc_prove"))
     # Only the head comparisons in zvvm_off_equiv elaborate the MMU.
     connected |= {
         ("zvvm_off_equiv", f"zvvm_vhead_{task}")

@@ -6758,7 +6758,14 @@ port, each read has its grant, and the registered queue push matches
 the preceding arithmetic commit. The proof keeps the port arbiter, the
 reset flag, the push register and the two sampling registers. Other flops
 can change arbitrarily and the two cache response assumptions are removed.
-The other 27 assertions have only the bounded check in this configuration.
+`bf16_alloc_prove` uses PDR for three more assertions. A BF16
+arithmetic allocation requires both a ready legality result and a valid
+type tracker. A fetch fault excludes arithmetic allocation. This proof
+keeps the initial reset, the decode and queue registers in the selected
+logic, and the two decoded-queue memories. Before memory mapping, it
+lets the other flip-flop outputs vary each cycle. Neither cache response
+assumption is used. The remaining 24 assertions have only the six-frame
+check in this configuration.
 `bf16_ports_cover` searches for retirement and trap witnesses through
 192 frames.
 
@@ -6775,8 +6782,8 @@ Run them with `./scripts/frost.py formal --target bf16_decode_equiv` and
 the profiles, engines and depths. SBY has
 2,400 seconds per BF16 task by default. The stress cover of
 `bf16_walk_v256` allows 2,640 seconds in SBY. The local CPU port BMC
-and proof allow 1,080 and 600 seconds respectively. The runner allows
-30 more seconds for
+allows 1,080 seconds. The port and allocation proofs allow 600 and
+1,200 seconds respectively. The runner allows 30 more seconds for
 engine shutdown and the final status and timing summary (`bf16_lane_timing`
 uses 600 seconds for both limits, and `vec_pair_bf16` uses 7,200 seconds for
 both limits). A timeout leaves the task unresolved.

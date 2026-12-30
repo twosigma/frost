@@ -10,6 +10,7 @@ bf16_stress_prove prove2 stress top_bf16_walk
 bf16_stress_cover cover192 witness_stress top_bf16_walk_cover
 bf16_ports_bmc ports_safety ports top_cpu_ooo
 bf16_ports_prove ports_safety ports top_cpu_ooo
+bf16_alloc_prove ports_safety ports top_cpu_ooo
 bf16_ports_cover cover192 ports top_cpu_ooo
 
 [options]
@@ -18,6 +19,8 @@ bmc6: depth 6
 bf16_ports_bmc: mode bmc
 bf16_ports_bmc: depth 6
 bf16_ports_prove: mode prove
+bf16_alloc_prove: mode prove
+bf16_alloc_prove: aigsmt boolector
 bf16_ports_prove: aigsmt boolector
 prove2: mode prove
 prove2: depth 2
@@ -27,12 +30,14 @@ top_bf16_walk_cover: vcd_sim on
 ~ports_safety: timeout 2400
 bf16_ports_bmc: timeout 1080
 bf16_ports_prove: timeout 600
+bf16_alloc_prove: timeout 1200
 
 [engines]
 bmc6: smtbmc boolector
 bf16_ports_bmc: smtbmc --nopresat boolector
 prove2: smtbmc --nopresat boolector -- --noincr
 bf16_ports_prove: abc pdr
+bf16_alloc_prove: abc pdr
 top_bf16_walk_cover: btor btormc
 bf16_ports_cover: smtbmc boolector
 
@@ -73,7 +78,7 @@ top_bf16_walk_cover: setundef -anyseq
 top_bf16_walk_cover: opt_clean
 
 # Keep the connected allocation, retirement and port checks together in
-# the short BMC. Only the proof below cuts state and drops assumptions.
+# the short BMC. Only the proofs below cut state and drop assumptions.
 ports_safety:
 select -assert-count 30 t:$check r:FLAVOR=assert %i
 select -assert-count 3 t:$check r:FLAVOR=assume %i
@@ -83,6 +88,42 @@ delete -output w:*
 setattr -unset keep w:* t:*
 --
 bf16_ports_bmc: opt_clean -purge
+bf16_alloc_prove:
+# Keep only the allocation assertions and the initial reset.
+select -set checks c:*p_bf_alloc_* t:$check %i r:FLAVOR=assert %i
+select -assert-count 3 @checks
+chformal -assert -remove t:$check @checks %d
+select -set boot w:i_rst %a %co1:+$check[A] t:$check %i r:FLAVOR=assume %i
+select -assert-count 1 @boot
+chformal -assume -remove t:$check @boot %d
+opt_clean -purge
+
+# Select the CPU wires driven by o_from_id_to_ex and o_from_id_to_ex_2.
+# Following decoder inputs also keeps predecode flops and fetch memories.
+select -set decoder w:decoded_packet w:decoded_packet_2 %u %a %ci1 t:$dff %i
+select -assert-count 130 @decoder
+select -set queue w:*gen_decoded_queue.u_queue.* %a %ci1 t:$dff %i
+select -assert-count 59 @queue
+# Flattening keeps the CPU alias of the predecode validity register.
+select -set pd_valid w:dbg_pd_valid_q %a %ci1 t:$dff %i
+select -assert-count 1 @pd_valid
+select -set boot_state w:fv_started %a %ci1 t:$dff %i
+select -assert-count 1 @boot_state
+cutpoint t:$dff @queue %d @decoder %d @pd_valid %d @boot_state %d
+select -assert-count 191 t:$dff
+opt_clean -purge
+select -assert-count 2 t:$mem_v2
+select -assert-count 1 c:*gen_decoded_queue.u_queue.packet_q t:$mem_v2 %i
+select -assert-count 1 c:*gen_decoded_queue.u_queue.shadow_q t:$mem_v2 %i
+memory_map -keepdc
+opt -fast -keepdc
+select -assert-count 3 t:$check r:FLAVOR=assert %i
+select -assert-count 1 t:$check r:FLAVOR=assume %i
+setundef -undriven -anyseq
+setundef -anyseq
+opt_clean
+check -assert
+--
 bf16_ports_prove:
 # Retain only the port grant, one-hot and registered push assertions.
 select -set checks c:*p_port_grant c:*p_port_onehot c:*p_port_push %u %u t:$check %i r:FLAVOR=assert %i
