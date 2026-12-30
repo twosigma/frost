@@ -164,11 +164,13 @@ module vec_mul_lane #(
   logic [127:0] p8_comb;
   always_comb begin
     for (int k = 0; k < 4; k++) m_comb[k] = sa_ax[k] * sa_ay[k];
-    for (int e = 0; e < 8; e++) begin
-      logic signed [17:0] pe;
-      pe = sa_a8x[e] * sa_a8y[e];
-      p8_comb[16*e+:16] = pe[15:0];
-    end
+  end
+  // Each signed byte product can use a DSP with the operand and product
+  // registers on either side. Dot products tap the second product stage.
+  for (genvar e = 0; e < 8; e++) begin : gen_byte_product
+    (* use_dsp = "yes" *) logic signed [17:0] pe;
+    assign pe = sa_a8x[e] * sa_a8y[e];
+    assign p8_comb[16*e+:16] = pe[15:0];
   end
 
   // Multiplier pipeline: MulStages register stages absorbed into the DSP

@@ -655,6 +655,9 @@ It also measures ordinary multiply, reduction and slide controls.
 The default writes one destination register per beat for ordinary
 multiplies, MACs, packed dots and widening products. Widening consumes
 half as many source bits as the destination width.
+Each lane shares eight signed byte multipliers between SEW 8 operations
+and packed dots. The RTL requests DSPs for these products to save LUTs.
+The dot reduction still reads the second product stage.
 
 | VLEN | MUL_LANES | Destination bits per beat | 128-bit widening results per beat | Reduction bits per beat |
 | --- | --- | --- | --- | --- |

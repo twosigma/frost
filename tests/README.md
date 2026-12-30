@@ -6780,6 +6780,9 @@ queue that Vivado needs for RAM inference. At both FP lane counts,
 marked for distributed RAM with a whole-beat asynchronous read and
 a synchronous write.
 
+The multiply lane check `test_vec_mul_lane_byte_dsps` verifies that the
+DSP inference attribute reaches every byte product.
+
 `test_vec_engine_byte_enables` and `test_axi_bridge_read_ids`, also marked
 `synthesis`, evaluate two selects of the design whose index is computed from
 a loop variable. A size cast keeps the sign of its operand, so an index cast
