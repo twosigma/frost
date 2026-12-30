@@ -1,0 +1,8 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_mem_auth_boundary_rejects_mutation[lq_translated_drop_valid]": {
+    "seconds": 2.59,
+    "source": "local-rvy-checks",
+    "memory_peak_bytes": 317833216,
+    "memory_source": "local-rvy-checks"
+  }
+}

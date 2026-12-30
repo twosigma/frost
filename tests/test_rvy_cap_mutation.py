@@ -608,6 +608,14 @@ def test_access_rel_proof_rejects_mutation(
         ),
         pytest.param(
             "bmc",
+            "    end else begin\n      lq_addr_update_final = lq_addr_update;\n    end",
+            "    end else begin\n      lq_addr_update_final = lq_addr_update;\n"
+            "      lq_addr_update_final.valid = lq_addr_update.valid && !mem_iss_refused;\n    end",
+            "p_refused_load_parks",
+            id="lq_bare_drop_valid",
+        ),
+        pytest.param(
+            "bmc",
             "      lq_addr_update_final.fault_kind = dmmu_out_fault;",
             "      lq_addr_update_final.fault_kind = riscv_pkg::DFAULT_NONE;",
             "p_refused_translated_load_parks",
@@ -615,10 +623,40 @@ def test_access_rel_proof_rejects_mutation(
         ),
         pytest.param(
             "bmc",
+            "      lq_addr_update_final.valid = dmmu_out_lq_capture_valid;",
+            "      lq_addr_update_final.valid = dmmu_out_lq_capture_valid && !dmmu_out_cheri;",
+            "p_refused_translated_load_parks",
+            id="lq_translated_drop_valid",
+        ),
+        pytest.param(
+            "bmc",
             "(dmmu_out_fault == riscv_pkg::DFAULT_NONE);",
             "1'b1;",
             "p_refused_translated_store_not_ok",
             id="dmmu_store_ok",
+        ),
+        pytest.param(
+            "bmc",
+            "  assign store_misalign_issue = i_translation_active ? dmmu_store_fault",
+            "  assign store_misalign_issue = i_translation_active ? 1'b0",
+            "p_refused_translated_store_faults",
+            id="translated_store_fault",
+        ),
+        pytest.param(
+            "bmc",
+            "  assign dmmu_iss_valid = i_translation_active &&",
+            "  assign dmmu_iss_valid = i_translation_active && !dmmu_iss_refused &&",
+            "p_dmmu_issue_live",
+            id="dmmu_iss_valid_drop",
+        ),
+        pytest.param(
+            "bmc",
+            "    mem_rs_issue_w = mem_rs_issue_raw;\n"
+            "    if (i_backend_recovery_hold) mem_rs_issue_w.valid = 1'b0;",
+            "    mem_rs_issue_w = mem_rs_issue_raw;\n"
+            "    if (i_backend_recovery_hold || mem_iss_refused) mem_rs_issue_w.valid = 1'b0;",
+            "p_wrapper_issue_gate",
+            id="wrapper_issue_gate",
         ),
         pytest.param(
             "bmc",

@@ -25,12 +25,16 @@
 // u_lq, u_dmmu, and u_rob, and that cap_region_denied matches dmmu.sv.
 //
 // Assumptions (explicit):
-//  * a_mem_rs_issue_valid: u_mem_rs drives o_mem_rs_issue.valid from
-//    stage2_valid (mem_rs_issue_staged) and mem_rs_fu_ready_base
-//    (checked by formal/reservation_station.sby).
+//  * a_mem_rs_issue_valid / a_mem_rs_next_issue_valid /
+//    a_mem_rs_next_issue_needs_lq: u_mem_rs drives o_issue.valid from
+//    stage2_valid (mem_rs_issue_staged) and i_fu_ready (mem_rs_fu_ready),
+//    and drives o_next_issue_valid / o_next_issue_needs_lq from stage2
+//    (reservation_station.sv). The wrapper gate onto o_mem_rs_issue.valid
+//    is asserted (p_wrapper_issue_gate), not assumed.
 //  * a_mem_rs_bounds_pending: The boundary assumes the bounds request matches
 //    src1. The station proof establishes this after the first payload load. A
-//    staged packet after reset satisfies that condition.
+//    staged packet after reset satisfies that condition. Guarded by
+//    mem_rs_issue_staged here.
 //  * Operand hold while !mem_rs_fu_ready_base is not composed here with
 //    u_mem_rs: when decoded_q rises on a bare finite-bounds check, u_mem_rs
 //    holds the issuing operands across the wait cycle so the registered
@@ -110,14 +114,24 @@ module mem_auth_boundary #(
 `endif
   );
 
-  // reservation_station drives o_issue.valid from stage2_valid and i_fu_ready,
-  // and registers o_mem_bounds_pending with src1 (proved in rvy_mem_bounds.sby).
+  // reservation_station drives its raw issue outputs from stage2 and
+  // i_fu_ready (reservation_station.sv), and registers o_mem_bounds_pending
+  // with src1 (proved in rvy_mem_bounds.sby). Assert the wrapper gate.
   always_comb begin
     a_mem_rs_issue_valid :
-    assume (dut.o_mem_rs_issue.valid == (dut.mem_rs_issue_staged && dut.mem_rs_fu_ready_base));
-    a_mem_rs_bounds_pending :
-    assume (dut.mem_rs_bounds_pending ==
-        (dut.gen_rvy_mem_auth.cap_valid && !dut.gen_rvy_mem_auth.cap_infinite));
+    assume (dut.mem_rs_issue_raw.valid == (dut.mem_rs_issue_staged && dut.mem_rs_fu_ready));
+    a_mem_rs_next_issue_valid : assume (dut.mem_rs_next_issue_valid == dut.mem_rs_issue_staged);
+    a_mem_rs_next_issue_needs_lq :
+    assume (dut.mem_rs_next_issue_needs_lq ==
+        (dut.mem_rs_issue_staged && dut.mem_rs_issue_raw.mem_needs_lq));
+    if (dut.mem_rs_issue_staged)
+      a_mem_rs_bounds_pending :
+      assume (dut.mem_rs_bounds_pending ==
+          (dut.gen_rvy_mem_auth.cap_valid && !dut.gen_rvy_mem_auth.cap_infinite));
+    p_wrapper_issue_gate :
+    assert (dut.o_mem_rs_issue.valid ==
+        (dut.mem_rs_issue_raw.valid && !i_backend_recovery_hold) &&
+        dut.o_mem_rs_issue.valid == (dut.mem_rs_issue_staged && dut.mem_rs_fu_ready_base));
   end
 
   // The direct path recognizes infinite bounds without assuming that the
@@ -180,9 +194,18 @@ module mem_auth_boundary #(
       );
 `endif
 
+`ifdef FROST_RVY_HYBRID
+  wire f_pmm_legal = (i_mmu_pm_mode == riscv_pkg::EnvcfgPmmPmlen7) ||
+      (i_mmu_pm_mode == riscv_pkg::EnvcfgPmmPmlen16);
+  wire f_pm_base_changed =
+      dut.mem_rs_issue_base != dut.o_mem_rs_issue.src1_value[riscv_pkg::XLEN-1:0];
+`endif
+
   logic f_past_valid = 1'b0;
+  logic f_rst_seen_q = 1'b0;
   always_ff @(posedge i_clk) begin
     f_past_valid <= 1'b1;
+    if (!i_rst_n) f_rst_seen_q <= 1'b1;
     if (f_past_valid) begin
       p_answer_owner :
       assert (dut.gen_rvy_mem_auth.decoded_q == $past(
@@ -196,29 +219,57 @@ module mem_auth_boundary #(
             dut.gen_rvy_mem_auth.permitted &&
             $past(f_reference)
         ));
-        c_answer_refused : cover (dut.mem_iss_cheri_fault && $past(dut.mem_auth_wait));
+        c_answer_refused :
+        cover (f_rst_seen_q && i_rst_n && dut.mem_iss_cheri_fault && $past(dut.mem_auth_wait));
 `ifdef FROST_RVY_HYBRID
         c_hybrid_ddc_refused :
-        cover (dut.mem_iss_cheri_fault && $past(dut.mem_auth_wait) &&
-               $past(i_rvy_int_mode && (i_mmu_pm_mode != riscv_pkg::EnvcfgPmmOff)));
+        cover (f_rst_seen_q && i_rst_n && !i_translation_active &&
+               !dut.speculative_flush_all && !dut.speculative_flush_en && $stable(f_ddc_acc) &&
+               (!dut.gen_rvy_mem_auth.mem_rs_issue_is_cbo || dut.o_mem_rs_issue.imm == '0) &&
+               dut.o_mem_rs_issue.valid &&
+               (dut.o_mem_rs_issue.mem_needs_lq || dut.o_mem_rs_issue.mem_needs_sq) &&
+               dut.gen_rvy_mem_auth.permitted &&
+               dut.gen_rvy_mem_auth.mem_iss_offset_ok &&
+               dut.mem_range_denied && dut.mem_iss_cheri_fault &&
+               i_rvy_int_mode && f_pmm_legal && f_pm_base_changed &&
+               $past(i_rst_n && dut.mem_auth_wait && !dut.gen_rvy_mem_auth.killed &&
+                     i_rvy_int_mode && f_pmm_legal && f_pm_base_changed) &&
+               dut.o_mem_rs_issue.rob_tag == $past(dut.o_mem_rs_issue.rob_tag) &&
+               dut.o_mem_rs_issue.op == $past(dut.o_mem_rs_issue.op) &&
+               dut.o_mem_rs_issue.rm == $past(dut.o_mem_rs_issue.rm) &&
+               dut.o_mem_rs_issue.mem_size == $past(dut.o_mem_rs_issue.mem_size) &&
+               dut.o_mem_rs_issue.mem_needs_lq == $past(dut.o_mem_rs_issue.mem_needs_lq) &&
+               dut.o_mem_rs_issue.mem_needs_sq == $past(dut.o_mem_rs_issue.mem_needs_sq) &&
+               dut.o_mem_rs_issue.src1_value == $past(dut.o_mem_rs_issue.src1_value) &&
+               dut.mem_rs_issue_base == $past(dut.mem_rs_issue_base) &&
+               i_mmu_pm_mode == $past(i_mmu_pm_mode) &&
+               dut.o_mem_rs_issue.imm == $past(dut.o_mem_rs_issue.imm));
 `endif
       end
       if ($past(i_translation_active && dut.gen_rvy_mem_auth.check_bounds)) begin
         p_translation_answer : assert (dut.mem_range_denied == !$past(f_reference));
         c_translation_refused :
-        cover (dut.mem_range_denied &&
-               $past(dut.gen_rvy_mem_auth.pending && dut.mem_rs_fu_ready_base &&
+        cover (f_rst_seen_q && i_rst_n && dut.mem_range_denied &&
+               $past(i_rst_n && dut.gen_rvy_mem_auth.pending && dut.mem_rs_fu_ready_base &&
                      !dut.gen_rvy_mem_auth.killed));
 `ifdef FROST_RVY_HYBRID
         c_hybrid_ddc_translation_refused :
-        cover (dut.mem_range_denied &&
-               $past(dut.gen_rvy_mem_auth.pending && dut.mem_rs_fu_ready_base &&
-                     !dut.gen_rvy_mem_auth.killed && i_rvy_int_mode &&
-                     (i_mmu_pm_mode != riscv_pkg::EnvcfgPmmOff)));
+        cover (f_rst_seen_q && i_rst_n && dut.mem_range_denied &&
+               !dut.speculative_flush_all && !dut.speculative_flush_en && $stable(f_ddc_acc) &&
+               i_translation_active && i_rvy_int_mode && $stable(i_mmu_pm_mode) &&
+               $past(f_rst_seen_q && i_rst_n && i_translation_active && dut.dmmu_iss_valid &&
+                     (!dut.gen_rvy_mem_auth.mem_rs_issue_is_cbo || dut.o_mem_rs_issue.imm == '0) &&
+                     dut.o_mem_rs_issue.valid && dut.gen_rvy_mem_auth.pending &&
+                     dut.mem_rs_fu_ready_base && !dut.gen_rvy_mem_auth.killed &&
+                     dut.gen_rvy_mem_auth.permitted &&
+                     dut.gen_rvy_mem_auth.mem_iss_offset_ok &&
+                     !dut.dmmu_iss_refused && i_rvy_int_mode &&
+                     f_pmm_legal && f_pm_base_changed));
 `endif
       end
       c_cancel :
-      cover ($past(dut.mem_auth_wait && dut.gen_rvy_mem_auth.killed && i_rst_n) &&
+      cover (f_rst_seen_q && i_rst_n &&
+             $past(dut.mem_auth_wait && dut.gen_rvy_mem_auth.killed && i_rst_n) &&
              !dut.gen_rvy_mem_auth.decoded_q);
     end
     if (i_translation_active && dut.gen_rvy_mem_auth.check_bounds)
@@ -295,43 +346,71 @@ module mem_auth_boundary #(
         assert (!dut.sq_addr_update.valid && !dut.sq_data_update.valid &&
                 !dut.store_complete_valid && !dut.lq_addr_update_final.valid);
         c_provisional_store :
-        cover (dut.sq_addr_update_capture_valid && dut.sq_data_update_capture_valid &&
+        cover (f_rst_seen_q && i_rst_n &&
+               dut.sq_addr_update_capture_valid && dut.sq_data_update_capture_valid &&
                dut.store_addr_pma_ok && !dut.gen_rvy_mem_auth.killed);
       end
     end
     if (!i_translation_active && dut.o_mem_rs_issue.valid && dut.mem_iss_refused) begin
       if (dut.o_mem_rs_issue.mem_needs_sq) begin
-        p_refused_store_faults : assert (dut.store_misalign_issue);
+        p_refused_store_faults :
+        assert (dut.store_misalign_issue && dut.store_misalign_fu_complete.valid &&
+                dut.store_misalign_fu_complete.exception &&
+                dut.store_misalign_fu_complete.tag == dut.o_mem_rs_issue.rob_tag);
       end
       p_refused_store_never_completes : assert (!dut.store_complete_valid);
       p_refused_store_no_sq_addr_valid : assert (!dut.sq_addr_update.valid);
       p_refused_store_no_sq_data_valid : assert (!dut.sq_data_update.valid);
-      p_refused_load_parks :
-      assert (dut.lq_addr_update_final.fault_kind == riscv_pkg::DFAULT_ACCESS);
+      if (dut.o_mem_rs_issue.mem_needs_lq) begin
+        p_refused_load_parks :
+        assert (dut.lq_addr_update_final.valid &&
+                dut.lq_addr_update_final.rob_tag == dut.o_mem_rs_issue.rob_tag &&
+                dut.lq_addr_update_final.address == dut.lq_effective_addr &&
+                dut.lq_addr_update_final.fault_kind == riscv_pkg::DFAULT_ACCESS);
+      end
     end
+    if (i_translation_active && dut.o_mem_rs_issue.valid &&
+        (dut.o_mem_rs_issue.mem_needs_lq || dut.o_mem_rs_issue.mem_needs_sq))
+      p_dmmu_issue_live : assert (dut.dmmu_iss_valid);
     if (i_translation_active && (!dut.gen_rvy_mem_auth.permitted ||
         !dut.gen_rvy_mem_auth.mem_iss_offset_ok ||
         (dut.mem_iss_is_cap && dut.lq_effective_addr[3:0] != '0)))
       p_refused_reaches_dmmu_refused : assert (dut.dmmu_iss_refused);
     if (i_translation_active && f_dmmu_contract && dut.dmmu_out_cheri) begin
       p_refused_translated_store_not_ok : assert (!dut.dmmu_store_ok);
+      if (dut.dmmu_out_valid && dut.dmmu_out_needs_sq)
+        p_refused_translated_store_faults :
+        assert (dut.dmmu_store_fault && dut.store_misalign_issue &&
+                dut.store_misalign_fu_complete.valid &&
+                dut.store_misalign_fu_complete.exception &&
+                dut.store_misalign_fu_complete.tag == dut.dmmu_out_tag);
       p_refused_translated_store_no_sq_addr_valid : assert (!dut.sq_addr_update.valid);
       p_refused_translated_store_no_sq_data_valid : assert (!dut.sq_data_update.valid);
       p_refused_translated_store_never_completes : assert (!dut.store_complete_valid);
-      p_refused_translated_load_parks :
-      assert (dut.lq_addr_update_final.fault_kind != riscv_pkg::DFAULT_NONE);
-      if (dut.dmmu_out_cap_fault)
-        p_refused_translated_cap_load_access_fault :
-        assert (dut.lq_addr_update_final.fault_kind == riscv_pkg::DFAULT_ACCESS);
+      if (dut.dmmu_out_lq_capture_valid) begin
+        p_refused_translated_load_parks :
+        assert (dut.lq_addr_update_final.valid &&
+                dut.lq_addr_update_final.rob_tag == dut.dmmu_out_tag &&
+                dut.lq_addr_update_final.address == dut.dmmu_out_addr &&
+                dut.lq_addr_update_final.fault_kind != riscv_pkg::DFAULT_NONE);
+        if (dut.dmmu_out_cap_fault)
+          p_refused_translated_cap_load_access_fault :
+          assert (dut.lq_addr_update_final.valid &&
+                  dut.lq_addr_update_final.fault_kind == riscv_pkg::DFAULT_ACCESS);
+      end
     end
     c_refused_store :
-    cover (!i_translation_active && dut.o_mem_rs_issue.valid &&
+    cover (f_rst_seen_q && i_rst_n && !i_translation_active && dut.o_mem_rs_issue.valid &&
            dut.o_mem_rs_issue.mem_needs_sq && dut.mem_iss_refused && dut.store_addr_pma_ok);
+    c_refused_load :
+    cover (f_rst_seen_q && i_rst_n && !i_translation_active && dut.o_mem_rs_issue.valid &&
+           dut.o_mem_rs_issue.mem_needs_lq && dut.mem_iss_refused &&
+           dut.lq_addr_update_final.valid);
     c_clean_store_completes :
-    cover (!i_translation_active && dut.store_complete_valid && !dut.mem_iss_refused &&
-           dut.sq_addr_update.valid && dut.sq_data_update.valid);
+    cover (f_rst_seen_q && i_rst_n && !i_translation_active && dut.store_complete_valid &&
+           !dut.mem_iss_refused && dut.sq_addr_update.valid && dut.sq_data_update.valid);
     c_translated_refused_store :
-    cover (i_translation_active && f_dmmu_contract && dut.dmmu_out_valid &&
-           dut.dmmu_out_needs_sq && dut.dmmu_out_cheri);
+    cover (f_rst_seen_q && i_rst_n && i_translation_active && f_dmmu_contract &&
+           dut.dmmu_out_valid && dut.dmmu_out_needs_sq && dut.dmmu_out_cheri);
   end
 endmodule : mem_auth_boundary
