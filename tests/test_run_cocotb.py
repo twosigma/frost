@@ -5379,8 +5379,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         f"lq_l0_cache_{depth}": CocotbRunConfig(
             python_test_module="cocotb_tests.tomasulo.load_queue.test_lq_l0_cache",
             hdl_toplevel_module="lq_l0_cache",
-            description=f"{depth}-entry hashed-index L0 load-cache data, coherence and cbo.zero block "
-            "invalidation",
+            description=f"{depth}-entry hashed L0 load cache, coherence and block invalidation "
+            "by cbo.zero and AMOSWAP.Y",
             verilator_extra_args=(f"-GDEPTH={depth}",),
             extra_env=(("FROST_TEST_L0_DEPTH", str(depth)),),
         )
@@ -5390,7 +5390,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         f"lq_l0_cache_{depth}_defer": CocotbRunConfig(
             python_test_module="cocotb_tests.tomasulo.load_queue.test_lq_l0_cache",
             hdl_toplevel_module="lq_l0_cache",
-            description=f"{depth}-entry hashed L0 load cache with the deferred store write",
+            description=f"{depth}-entry hashed L0 load cache with the deferred store write "
+            "and block invalidation by cbo.zero and AMOSWAP.Y",
             verilator_extra_args=(f"-GDEPTH={depth}", "-GSTORE_DEFER=1"),
             extra_env=(
                 ("FROST_TEST_L0_DEPTH", str(depth)),

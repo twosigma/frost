@@ -3426,22 +3426,17 @@ module load_queue #(
       .i_fill_addr (cache_fill_addr),
       .i_fill_data (cache_fill_data),
 
-      // SQ launches and head-serialized invalidations use separate ports.
+      // AMOSWAP.Y clears the whole block to cover both dwords. Only
+      // the block decoder needs its address. Keep the store tag RAM
+      // addressed by the SQ even while an AMO is completing.
+`ifdef FROST_RVY
+      .i_swap_block(amo_cap_cache_inv),
+      .i_swap_addr(amo_write_addr_q),
 `endif
-`ifdef L0_STORE_BOUNDARY_PROOF
+`endif
       .i_invalidate_valid(i_cache_invalidate_valid),
       .i_invalidate_addr(cache_invalidate_addr),
       .i_invalidate_block(i_cache_invalidate_block),
-`else
-      // RVY: an AMOSWAP.Y writes both dwords of its granule, so its
-      // completion also takes the SQ port (and its index bits) as a capability
-      // store's drain does: the whole block, which covers the high dword.
-      // (The boundary proof is of the build without RVY.)
-      .i_invalidate_valid(i_cache_invalidate_valid || (riscv_pkg::RVY && amo_cap_cache_inv)),
-      .i_invalidate_addr((riscv_pkg::RVY && amo_cap_cache_inv) ? amo_write_addr_q :
-                                                                  cache_invalidate_addr),
-      .i_invalidate_block(i_cache_invalidate_block || (riscv_pkg::RVY && amo_cap_cache_inv)),
-`endif
       .i_store_data(i_cache_store_data),
       .i_store_strb(cache_store_strb),
 
@@ -3480,9 +3475,7 @@ module load_queue #(
       // Registered index bits [2:0] beside each address.
       .i_lookup_index_lo(sq_check_l0_lo_q),
       .i_fill_index_lo(issued_l0_lo),
-      .i_invalidate_index_lo((riscv_pkg::RVY && amo_cap_cache_inv) ?
-          l0_index_lo(amo_write_addr_q[5:3], amo_write_addr_q[(3+L0IndexWidth)+:3]) :
-          L0_STORE_INDEX_IN ? i_cache_invalidate_index_lo : l0_index_lo(
+      .i_invalidate_index_lo(L0_STORE_INDEX_IN ? i_cache_invalidate_index_lo : l0_index_lo(
           cache_invalidate_addr[5:3], cache_invalidate_addr[(3+L0IndexWidth)+:3])),
       .i_invalidate2_index_lo(l0_inval2_index_lo)
   );
