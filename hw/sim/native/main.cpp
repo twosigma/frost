@@ -1892,6 +1892,11 @@ try {
             region_prev_pc1 = stat_head_pc;
             region_prev_pc2 = stat_head_next_pc;
 
+#ifdef FROST_NATIVE_SPI_FLASH
+            if (spi_flash) {
+                step_spi_flash(*top, *spi_flash);
+            }
+#endif
             drive_to_edge(kFallingEdge + edge * kPeriod, false);
             if (ctx->gotError()) {
                 smoke_failed = true;
@@ -1965,11 +1970,6 @@ try {
             std::cout << "STARTUP_SMOKE_PASS\n";
             std::cout.flush();
         }
-#ifdef FROST_NATIVE_SPI_FLASH
-        if (spi_flash) {
-            step_spi_flash(*top, *spi_flash);
-        }
-#endif
 
         if (!write_startup_smoke_summary(summary_json_path,
                                          smoke_reason,
@@ -2267,6 +2267,11 @@ try {
                 region_prev_pc2 = stat_head_next_pc;
             }
 
+#ifdef FROST_NATIVE_SPI_FLASH
+            if (spi_flash) {
+                step_spi_flash(*top, *spi_flash);
+            }
+#endif
             ctx->time(kFallingEdge + global_edge * kPeriod);
             top->i_clk = 0;
             top->eval();
