@@ -28,7 +28,7 @@
 //   :255-257  NOTE: 36 before W and before A/D so that one trap serves both
 // Cause 35 is the lowest priority (src/cheri/riscv-priv-integration.adoc:
 // 287-301, src/cheri/cheri-pte-ext.adoc:98-99): any page fault, a capability
-// misalignment (an access fault, :283-284 of the priority table) and a CHERI
+// misalignment, a physical access fault on local RAM and a CHERI
 // check on the authority (33) all come first. FROST raises 35 conservatively
 // at translation, after every other check.
 #include "rvy_test.h"
@@ -110,6 +110,14 @@
     // An LY through a page with YW = 0: the store fields do not matter.
     S_ACCESS DATA_PPN | RW_S | YR | YRG, ly a3, 0(s3)
     EXPECT_TRAP "ly, YRG stale, YW = 0", CAUSE_CHERI_PTE_LOAD, VA_T
+
+    // Use an offset inside low RAM in slot 3. VA_T is 1 MiB into the
+    // gigapage, beyond the end of local RAM. Both atomics require DDR.
+    CAPAT   s3, 0xc0010000
+    S_ACCESS RW_S | YR | YRG | YW | YD, lr.y a3, (s3)
+    EXPECT_TRAP_AT "lr.y in low RAM, YRG stale", CAUSE_LOAD_ACCESS, 0xc0010000
+    S_ACCESS RW_S | YR | YRG | YW | YD, amoswap.y a3, s4, (s3)
+    EXPECT_TRAP_AT "amoswap.y untagged in low RAM, YRG stale", CAUSE_STORE_ACCESS, 0xc0010000
 
     csrw    CSR_SATP, zero
     TEST_END

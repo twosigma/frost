@@ -2300,9 +2300,9 @@ package riscv_pkg;
 
   // RVY: the physical addresses a capability-width access (LY, SY) may use.
   // Every other address is an access fault for it, cause 5 for a load and 7
-  // for a store. This is the one place that decides it: the untranslated
-  // check at MEM_RS issue and the check of a translated address, both in
-  // tomasulo_wrapper, call it. It is cached main memory, where the L1D holds
+  // for a store. The wrapper checks the bare address at MEM_RS issue.
+  // The data MMU checks each translated leaf against this map before
+  // checking the read generation. It is cached main memory, where the L1D holds
   // a tag for every 16-byte granule, and the low block RAM where that has a
   // 16-byte access and a tag store (low_ram_caps): FROST's SoC, through the
   // uncached adapter. The one-cycle local port of cpu_tb and of the RVFI
@@ -2323,8 +2323,8 @@ package riscv_pkg;
   // SY. The coherent L1D serves every atomic and keeps a tag
   // for each granule it holds. Anywhere else the access is an access fault,
   // cause 5 for LR.Y and 7 for SC.Y and AMOSWAP.Y, the causes this core
-  // gives an integer atomic outside pma_atomic_ok. Its two callers are
-  // beside pma_cap_ok's in tomasulo_wrapper.
+  // gives an integer atomic outside pma_atomic_ok. The wrapper checks
+  // bare addresses and the data MMU checks translated addresses.
   function automatic logic pma_cap_atomic_ok(input logic [XLEN-1:0] addr);
     pma_cap_atomic_ok = pma_cached_ok(addr);
   endfunction

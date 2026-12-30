@@ -16,9 +16,9 @@
 
 // RVY: an access its authority refuses at MEM_RS issue enters the memory
 // pipeline only as a fault: it reaches the data MMU and the queues
-// marked refused. The statements between the COPY markers are tomasulo_wrapper's
-// own, verbatim (tests/test_mem_auth_boundary.py checks each against the
-// wrapper). The pending check starts in arbitrary state. Across one edge
+// marked refused. The statements between the COPY markers come from
+// tomasulo_wrapper and dmmu. tests/test_mem_auth_boundary.py checks each
+// against its source. The pending check starts in arbitrary state. Across one edge
 // a bare owner must survive and stay in stage 2. A translated owner
 // instead takes the same answer in the MMU's S0 or S1.
 // With arbitrary decoded bounds, the registered endpoints must give the
@@ -71,7 +71,6 @@ module mem_auth_boundary (
     input logic dmmu_out_valid,
     input logic dmmu_out_needs_sq,
     input riscv_pkg::data_fault_kind_e dmmu_out_fault,
-    input logic dmmu_out_cap_pma_fault,
     input logic dmmu_out_cheri,
     input logic f_complete_rest,
     input logic f_pma_ok_rest
@@ -131,8 +130,7 @@ module mem_auth_boundary (
   // COPY END
   // COPY BEGIN dmmu_store_ok
   assign dmmu_store_ok = dmmu_out_valid && dmmu_out_needs_sq &&
-      (dmmu_out_fault == riscv_pkg::DFAULT_NONE) &&
-      !(riscv_pkg::RVY && dmmu_out_cap_pma_fault);
+      (dmmu_out_fault == riscv_pkg::DFAULT_NONE);
   // COPY END
 
   // The direct path recognizes infinite bounds without assuming that the
@@ -256,23 +254,18 @@ module mem_auth_boundary (
   // (dmmu p_rvy_clean_memory). Check both choices of local RAM support.
   // COPY BEGIN cap_region_denied
   function automatic logic cap_region_denied(input logic [riscv_pkg::XLEN-1:0] addr,
-                                             input logic is_atomic, input logic low_ram_caps);
+                                             input logic cached_only);
     if (riscv_pkg::PmaUncachedBase <= riscv_pkg::PmaUncachedLimit &&
-          riscv_pkg::PmaUncachedLimit <= riscv_pkg::DdrBase)
-      cap_region_denied = (is_atomic || !low_ram_caps) && (addr < riscv_pkg::DdrBase);
-    else
-      cap_region_denied = is_atomic ? !riscv_pkg::pma_cap_atomic_ok(
-          addr
-      ) : !riscv_pkg::pma_cap_ok(
-          addr, low_ram_caps
-      );
+        riscv_pkg::PmaUncachedLimit <= riscv_pkg::DdrBase)
+      cap_region_denied = cached_only && (addr < riscv_pkg::DdrBase);
+    else cap_region_denied = cached_only && !riscv_pkg::pma_cap_atomic_ok(addr);
   endfunction
   // COPY END
   always_comb begin
     if (riscv_pkg::pma_atomic_ok(f_pa)) begin
       p_legal_region :
       assert (cap_region_denied(
-          f_pa, f_cap_atomic, f_low_ram_caps
+          f_pa, f_cap_atomic || !f_low_ram_caps
       ) == (f_cap_atomic ? !riscv_pkg::pma_cap_atomic_ok(
           f_pa
       ) : !riscv_pkg::pma_cap_ok(

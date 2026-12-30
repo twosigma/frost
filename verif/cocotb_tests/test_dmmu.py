@@ -2097,7 +2097,7 @@ def _y_expected(
     if leaf.fault:
         return va, ACCESS, 0, Y_NONE, 0
     mapped = tag_mem or (device and not op.atomic and not y.cap)
-    if not mapped:
+    if not mapped or (y.cap and op.atomic and pa < 0x8000_0000):
         return va, ACCESS, 0, Y_NONE, 0
     # Lowest: a stale capability read generation.
     if load_c and y.yrge and tag_mem and rvy & YR:
@@ -2162,7 +2162,15 @@ _Y_OPS = {
 
 
 async def _y_run(
-    dut: Any, op: Op, y: YOp, leaf: Leaf, rvy: int, a0: int, via_walk: bool
+    dut: Any,
+    op: Op,
+    y: YOp,
+    leaf: Leaf,
+    rvy: int,
+    a0: int,
+    via_walk: bool,
+    *,
+    evict: bool = False,
 ) -> tuple[int, int, int]:
     """Resolve one op against one leaf; return (fault, CHERI cause, clear)."""
     leaf = replace(leaf, vpn=(op.va >> 12) & VPN_MASK)
@@ -2173,6 +2181,10 @@ async def _y_run(
     dut.i_walk_resp_rvy.value = (a0 << 4) | rvy
     if not via_walk:
         await _install(dut, leaf)
+        if evict:
+            # Replace every DTLB entry while keeping this S1 cache set.
+            for i in range(16):
+                await _install(dut, Leaf(vpn=0x610 + i, ppn=0x83000 + i))
     _issue(dut, op)
     await _cycle(dut)
     dut.i_iss_valid.value = 0
@@ -2304,6 +2316,40 @@ if RVY:
             Y_NONE,
             1,
         )
+        _y_drive(dut, YOp())
+        dut.i_walk_resp_rvy.value = 0
+
+    @cocotb.test()
+    async def test_rvy_low_ram_atomic_fault_order(dut: Any) -> None:
+        """An access fault on local RAM precedes a stale read generation."""
+        await _setup(dut)
+        bram = Leaf(vpn=0, ppn=0x10)
+        for via_walk, evict in ((False, False), (False, True), (True, False)):
+            for name in ("LR.Y", "AMOSWAP.Y untagged", "AMOSWAP.Y tagged", "LY"):
+                op, y = _Y_OPS[name]
+                for stale in (True, False):
+                    field = YR | YW | YD | (YRG if stale else 0)
+                    result = await _y_run(
+                        dut,
+                        op,
+                        replace(y, yrge=1),
+                        bram,
+                        field,
+                        0,
+                        via_walk,
+                        evict=evict,
+                    )
+                    if op.atomic:
+                        assert result == (ACCESS, Y_NONE, 0)
+                    elif stale:
+                        assert result == (PAGE, Y_LOAD, 0)
+                    else:
+                        assert result == (NONE, Y_NONE, 0)
+            # A store-side page rule still has priority over physical faults.
+            op, y = _Y_OPS["AMOSWAP.Y tagged"]
+            assert await _y_run(
+                dut, op, replace(y, yrge=1), bram, YR | YRG, 0, via_walk, evict=evict
+            ) == (PAGE, Y_STORE, 0)
         _y_drive(dut, YOp())
         dut.i_walk_resp_rvy.value = 0
 

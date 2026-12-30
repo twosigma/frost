@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_dmmu_generation_order_rejects_mutation[tlb]": {
+    "seconds": 8.382,
+    "source": "local-rvy-memory-order"
+  }
+}

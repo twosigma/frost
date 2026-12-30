@@ -10904,22 +10904,28 @@ if RVY:
 
     @cocotb.test()
     async def test_rvy_translated_cap_region(dut: Any) -> None:
-        """A leaf fault outranks the local RAM restriction and both retain the VA."""
+        """A store page fault, a local RAM refusal and a stale read retain the VA."""
         bus, _ = await setup_test(dut)
         va = 0x4000_1020
         # The wrapper's default local RAM has no tags. With Y clear, a
         # tagged store first takes CHERI Store/AMO Page Fault (CDB code 20).
-        for store, ppn, y, cause in (
+        # A stale read generation (CDB code 19) comes after a local
+        # RAM access fault. The same generation on DDR takes code 19.
+        for store, ppn, field, cause in (
             (True, 0x10, 0, 20),
-            (True, 0x10, 1, _STORE_ACCESS),
-            (False, 0x10, 1, _LOAD_ACCESS),
+            (True, 0x10, 8, _STORE_ACCESS),
+            (False, 0x10, 8, _LOAD_ACCESS),
+            (False, 0x10, 15, _LOAD_ACCESS),
+            (False, 0x80000, 15, 19),
             (False, 0x80000, 0, None),
-            (False, 0x80000, 1, None),
+            (False, 0x80000, 8, None),
         ):
             await bus.reset_dut()
             bus.set_commit_hold(True)
             bus.set_fu_ready(RS_MEM, True)
             dut.i_translation_active.value = 1
+            dut.i_mmu_yrge.value = int(field == 15)
+            dut.i_mmu_syrg.value = 0
             dut.i_walk_req_ready.value = 1
             tag = await bus.dispatch(make_store_req() if store else make_int_req())
             bus.drive_rs_dispatch(
@@ -10952,7 +10958,7 @@ if RVY:
                 PTW_RESP_FIELDS,
                 {"vpn": va >> 12, "ppn": ppn, "perm_r": 1, "perm_w": 1, "perm_d": 1},
             )
-            dut.i_walk_resp_rvy.value = y << 3
+            dut.i_walk_resp_rvy.value = field
             dut.i_walk_resp_valid.value = 1
             await bus.step()
             dut.i_walk_resp_valid.value = 0
@@ -10982,7 +10988,7 @@ if RVY:
                         if cause is None:
                             assert requested
                             assert reply.value == rvy_cap_model.pack(
-                                0xABCD, _Y_ROOT, bool(y)
+                                0xABCD, _Y_ROOT, bool(field)
                             )
                         else:
                             assert (reply.exc_cause, reply.value) == (cause, va)

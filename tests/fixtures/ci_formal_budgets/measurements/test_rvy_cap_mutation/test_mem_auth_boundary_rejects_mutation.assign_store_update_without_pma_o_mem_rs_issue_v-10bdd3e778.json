@@ -1,6 +1,16 @@
 {
   "tests/test_rvy_cap_mutation.py::test_mem_auth_boundary_rejects_mutation[assign store_update_without_pma = o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq &&\\n      !(riscv_pkg::RVY && mem_iss_refused) &&-assign store_update_without_pma = o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq &&-p_refused_store_no_sq_valid]": {
-    "seconds": 0.28,
-    "source": "local-rvy-formal"
+    "seconds": 0.77,
+    "source": "local-rvy-memory-order",
+    "observations": [
+      {
+        "seconds": 0.28,
+        "source": "local-rvy-formal"
+      },
+      {
+        "seconds": 0.77,
+        "source": "local-rvy-memory-order"
+      }
+    ]
   }
 }

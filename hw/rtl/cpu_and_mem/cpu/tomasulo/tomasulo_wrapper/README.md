@@ -420,9 +420,12 @@ A refusal parks a fault in the load queue or takes the store fault path.
 It takes precedence over alignment, page and physical access faults.
 
 A capability-width load or store always uses S1 under translation.
-The physical region check uses S2's resolved page directly. When a
-clean translation reaches a region that cannot hold the access, the
-fault reports the original virtual address from the same S2 packet.
+The data MMU checks the physical region on the DTLB hit, S1 cache hit
+or walk result. An atomic needs cached memory. LY and SY may also use
+local RAM on platforms that store tags there. A store page rule takes
+priority over a physical access fault, which takes priority over a
+stale read generation. S2 reports the original virtual address for
+each fault.
 
 ## Store-conditional resolution
 
