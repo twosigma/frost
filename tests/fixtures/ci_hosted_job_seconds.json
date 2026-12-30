@@ -212,8 +212,8 @@
     "Vector FP 512": "No hosted sample of this selection. The ci_formal_budgets plan with 2 workers and 600 s for setup totals 1918.12560 s.",
     "RVY tag controller": "No hosted sample of this selection. The ci_formal_budgets plan with 1 worker and 600 s for setup totals 8164.07 s.",
     "RVY memory and coherence": "No hosted sample of this selection. The ci_formal_budgets plan with 1 worker and 600 s for setup totals 4566.565 s.",
-    "RVY capability core": "No hosted sample of this selection. The ci_formal_budgets plan with 1 worker and 600 s for setup totals 8472.632 s.",
-    "RVY Zyhybrid": "No hosted sample of this selection. The ci_formal_budgets plan with 1 worker and 600 s for setup totals 4257.271 s."
+    "RVY capability core": "No hosted sample of this selection. The ci_formal_budgets plan with 1 worker and 600 s for setup totals 8495.552 s.",
+    "RVY Zyhybrid": "No hosted sample of this selection. The ci_formal_budgets plan with 1 worker and 600 s for setup totals 4278.951 s."
   },
   "formal": {
     "Coherence L1D serial 1": 9812,
@@ -287,8 +287,8 @@
     "Vector FP 512": 1919,
     "RVY tag controller": 8165,
     "RVY memory and coherence": 4567,
-    "RVY capability core": 8473,
-    "RVY Zyhybrid": 4258
+    "RVY capability core": 8496,
+    "RVY Zyhybrid": 4279
   },
   "source": "Hosted job seconds including setup. Cocotb uses the median of successful jobs in main runs 48847619461, 48930055604, 48957806028 and 48973327847, rounded up. The BRAM vector string groups use run 52382430913. FP load squash uses main run 49905458299. Unit Tests A through I use four-worker Clang parallel plans derived from main run 51719284497 until measured separately. The Debug program buffer rows use the ordinary wall-time plans until a hosted run measures them. The three BRAM Fetch and branch prediction jobs and the DDR walk use planned seconds until measured separately. Formal ordering uses the ci_formal_budgets plan of each job including setup, rounded up, until hosted runs measure the jobs. The estimated entries give each plan."
 }
