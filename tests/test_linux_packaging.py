@@ -1970,6 +1970,16 @@ def test_packer_rejects_invalid_vlen_combinations(
             ["--board", "vcu118", "--rvy-hybrid", "--mem-size", "0x80000000"],
             "below the capability tag table",
         ),
+        (
+            ["--board", "vcu118", "--rvy-purecap"],
+            "--rvy-purecap checks a tree given with --dtb",
+        ),
+        (
+            ["--rvy-purecap", "--dtb", "t.dtb", "--mem-size", "0x40000000"],
+            "--rvy-purecap: memory must end below the capability tag table: "
+            "--mem-size at most 0x3f800000",
+        ),
+        (["--rvy-hybrid", "--rvy-purecap", "--dtb", "t.dtb"], "not allowed with"),
         (["--extra", "Image"], "FILE@ADDRESS"),
         (["--extra", "Image@0x1000"], "FILE@ADDRESS"),
     ],
@@ -1977,7 +1987,7 @@ def test_packer_rejects_invalid_vlen_combinations(
 def test_packer_rejects_invalid_hybrid_and_extra_options(
     capsys: pytest.CaptureFixture[str], argv: list[str], expected: str
 ) -> None:
-    """--rvy-hybrid bounds the memory size, and --extra needs a DDR address."""
+    """Capability designs bound the memory size; --extra needs a DDR address."""
     packer = _load_module(SBI_PACKER)
     command = ["--firmware", "fw", "--payload", "img", *argv]
     with pytest.raises(SystemExit):
@@ -2080,7 +2090,7 @@ def test_packer_memory_limits_end_below_the_tag_table(
 def test_packer_supplied_tree_must_name_the_selected_design(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """--dtb with --rvy-hybrid packs a hybrid tree, and without it a plain one."""
+    """--dtb packs the tree of the selected design and refuses the others'."""
     packer = _load_module(SBI_PACKER)
     fw = tmp_path / "fw"
     image = tmp_path / "Image"
@@ -2105,6 +2115,29 @@ def test_packer_supplied_tree_must_name_the_selected_design(
         pack("plain-on-hybrid", "--rvy-hybrid", "--dtb", str(plain))
     with pytest.raises(ValueError, match="not those of a design without RVY"):
         pack("hybrid-on-plain", "--dtb", str(hybrid))
+    if shutil.which("dtc") is None:
+        return
+    # The purecap-only design's tree is the board's committed one.
+    boards = REPO_ROOT / "boards/vcu118/dts"
+    purecap = tmp_path / "purecap.dtb"
+    subprocess.run(
+        ["dtc", "-I", "dts", "-O", "dtb", "-o", str(purecap)]
+        + ["frost_vcu118_purecap.dts"],
+        cwd=boards,
+        check=True,
+        capture_output=True,
+    )
+    board = ("--board", "vcu118", "--mem-size", "0x7f000000", "--clk", "200000000")
+    supplied = pack("purecap", *board, "--rvy-purecap", "--dtb", str(purecap))
+    assert supplied.read_bytes() == purecap.read_bytes()
+    with pytest.raises(ValueError, match="not those of a design without RVY"):
+        pack("purecap-on-plain", *board, "--dtb", str(purecap))
+    with pytest.raises(ValueError, match="not those of the RVY hybrid design"):
+        pack("purecap-on-hybrid", *board, "--rvy-hybrid", "--dtb", str(purecap))
+    with pytest.raises(ValueError, match="not those of the purecap-only RVY design"):
+        pack("plain-on-purecap", "--rvy-purecap", "--dtb", str(plain))
+    with pytest.raises(ValueError, match="not those of the purecap-only RVY design"):
+        pack("hybrid-on-purecap", "--rvy-purecap", "--dtb", str(hybrid))
 
 
 def test_packer_places_extra_images(tmp_path: Path) -> None:

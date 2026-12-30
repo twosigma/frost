@@ -286,8 +286,10 @@ self-test set for the running kernel release (supporting both Linux 6.12's
 `--vector` the VCU118 device tree describes the scalar configuration. For the
 RVY hybrid design, `--rvy-hybrid` adds its extensions, and the memory must end
 below the capability tag table; `load_software.py` does both by default. With
-`--dtb`, `--rvy-hybrid` requires a tree that names `y` and `zyhybrid`; without
-it the tree may name neither.
+`--dtb`, `--rvy-hybrid` requires a tree that names `y` and `zyhybrid`, and
+`--rvy-purecap` (the purecap-only design, for which the packer writes no tree)
+one that names `y` without `zyhybrid`; both hold the memory below the table.
+Without either the tree may name neither.
 
 The draft `Zvdot4a8i` extension (formerly `Zvqdotq`) defines the packed byte dot
 products. Its `vdot4a*` mnemonics share the earlier `vqdot*` encodings.

@@ -1079,11 +1079,14 @@ def validate_platform_dtb(
     zvvm: bool | None = None,
     matrix: MatrixProfile | None = None,
     rvy_hybrid: bool = False,
+    rvy_purecap: bool = False,
 ) -> int:
     """Check the platform, DDR limit and vector extension claims.
 
-    rvy_hybrid requires the extensions of the RVY hybrid design; otherwise
-    they must be those of a design without capabilities.
+    The design is one of three: rvy_hybrid requires the extensions of the RVY
+    hybrid design ("y" with "zyhybrid"), rvy_purecap those of the purecap-only
+    RVY design ("y" without "zyhybrid"), and with neither the tree must be that
+    of a design without capabilities (neither name).
 
     dot4 True requires a DOT4_EXTENSIONS name in each ISA property present
     and False requires neither name. None accepts both outcomes, except that
@@ -1091,6 +1094,8 @@ def validate_platform_dtb(
     also match the qualified BF16 extensions and omit disabled Zvfh.
     When Svpbmt identifies an unnamed platform, the ISA properties must agree.
     """
+    if rvy_hybrid and rvy_purecap:
+        raise ValueError("rvy_hybrid and rvy_purecap name two different designs")
     isa_properties = verify_dtb_vector_properties(
         dtb,
         expected_vector=vector,
@@ -1122,6 +1127,9 @@ def validate_platform_dtb(
             )
         if not profile.half and "zvfh" in tokens:
             raise ValueError(f"{source}: DTB {name} advertises disabled Zvfh")
+    # Before the clocks: a tree of another design also has that design's clock.
+    for tokens in isa_properties.values():
+        verify_dtb_rvy_hybrid(tokens, rvy_hybrid, source, rvy=rvy_hybrid or rvy_purecap)
     nodes = fdt_nodes(dtb)
     compatibles = nodes[("",)].get("compatible", b"").split(b"\0")
     targets = {name for name in (b"frost,x3", b"frost,vcu118") if name in compatibles}
@@ -1168,8 +1176,6 @@ def validate_platform_dtb(
     for path, clock in clocked.items():
         if clock is None or len(clock) != 4 or _fdt_uint(clock) != clk_hz:
             raise ValueError(f"{source}: {path} clock-frequency must be {clk_hz} Hz")
-    for tokens in isa_properties.values():
-        verify_dtb_rvy_hybrid(tokens, rvy_hybrid, source, rvy=rvy_hybrid)
     return dtb_memory_size(dtb, mem_limit)
 
 
@@ -1436,12 +1442,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "ISA if a flag is given; without one, FROST_VECTOR_DOT4=0 rejects a tree "
         "that lists either name",
     )
-    parser.add_argument(
+    design = parser.add_mutually_exclusive_group()
+    design.add_argument(
         "--rvy-hybrid",
         action="store_true",
         help="advertise the extensions of the RVY hybrid build "
         "(build.py --rvy --rvy-hybrid) in the generated device tree, or "
         "require them of --dtb",
+    )
+    design.add_argument(
+        "--rvy-purecap",
+        action="store_true",
+        help="require of --dtb the extensions of the purecap-only RVY build "
+        "(build.py --rvy --no-rvy-hybrid); the packer writes no tree for it, "
+        "so --dtb is required",
     )
     parser.add_argument(
         "--simulation",
@@ -1493,10 +1507,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         if args.board == "x3" and args.vlen != 256:
             parser.error("X3 vector device trees require VLEN 256.")
     args.vlen = 256 if args.vlen is None else args.vlen
-    if args.rvy_hybrid:
+    if args.rvy_purecap and not args.dtb:
+        parser.error(
+            "--rvy-purecap checks a tree given with --dtb; the packer writes none "
+            "for the purecap-only design"
+        )
+    rvy = args.rvy_hybrid or args.rvy_purecap
+    if rvy:
         if args.mem_size > RVY_MEM_LIMITS[args.board]:
+            flag = "--rvy-hybrid" if args.rvy_hybrid else "--rvy-purecap"
             parser.error(
-                f"--rvy-hybrid: memory must end below the capability tag table: "
+                f"{flag}: memory must end below the capability tag table: "
                 f"--mem-size at most 0x{RVY_MEM_LIMITS[args.board]:x}"
             )
     if args.board == "vcu118":
@@ -1504,9 +1525,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         if args.vector:
             # A slower clock needs an RVY build (build.py --cpu-clock-hz).
             clocks = (
-                VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES
-                if args.rvy_hybrid
-                else (VCU118_VECTOR_CLK_HZ,)
+                VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES if rvy else (VCU118_VECTOR_CLK_HZ,)
             )
         if args.clk is None:
             args.clk = clocks[-1]
@@ -1571,6 +1590,7 @@ def main(argv: list[str] | None = None) -> int:
             dot4=args.dot4,
             zvvm=args.zvvm,
             rvy_hybrid=args.rvy_hybrid,
+            rvy_purecap=args.rvy_purecap,
         )
     else:
         dtb = compile_dtb(
