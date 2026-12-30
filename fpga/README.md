@@ -181,7 +181,8 @@ Program the board first. Supply the file that matches the loaded image and
 its source revision (defaults to `HEAD`). The sweep hashes the file. It
 cannot verify which image is running. Check that the board configuration
 matches that image. It takes the clock from a VCU118 image's metadata file
-where there is one, and otherwise the default design's clock: set
+where there is one, and otherwise the clock of the design it loads for: set
+`FROST_LINUX_RVY_HYBRID=0` for an image built with `--no-rvy`, and
 `FROST_CPU_CLK_HZ` for an image at another clock.
 
 ```bash
