@@ -69,6 +69,7 @@ class ClusterMemoryBench:
         self.dma_live: dict[int, tuple[int, int | None]] = {}
         self.axi_reads: list[tuple[int, int]] = []
         self.axi_writes: list[tuple[int, int]] = []
+        self.axi_write_payloads: list[tuple[int, int, int, int]] = []
         self.write_trace: list[WriteEdge] = []
         self._r_queue: list[tuple[int, int, int]] = []
         self._b_queue: list[tuple[int, int, int]] = []
@@ -394,6 +395,7 @@ class ClusterMemoryBench:
                 if not refused:
                     self.memory[awaddr] = cur
                 self.axi_writes.append((self.cycle, awaddr))
+                self.axi_write_payloads.append((self.cycle, awaddr, wdata, wstrb))
                 self._b_queue.append(
                     (self.cycle + self.axi_write_delay, awid, 2 if refused else 0)
                 )
