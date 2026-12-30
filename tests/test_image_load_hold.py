@@ -1022,7 +1022,7 @@ module tb #(parameter integer DDR_BITS = 30);
   logic [7:0] len;
   logic [2:0] size;
   logic [1:0] burst;
-  logic ax, w, last, accept, b, r, take_b, take_r;
+  logic ax, w, last, wlast, accept, b, r, take_b, take_r;
   wire awready, wready, arready, bvalid, rvalid, bid, rid, rlast;
   wire [1:0] bresp, rresp;
   wire [31:0] data;
@@ -1034,7 +1034,7 @@ module tb #(parameter integer DDR_BITS = 30);
       .jtag_clk(clk), .jtag_aresetn(rst_n), .load_enable, .load_busy,
       .s_axi_awvalid(ax), .s_axi_awready(awready), .s_axi_awid(1'b1),
       .s_axi_awaddr(addr), .s_axi_awlen(len), .s_axi_awsize(size), .s_axi_awburst(burst),
-      .s_axi_wvalid(w), .s_axi_wready(wready), .s_axi_wlast(last),
+      .s_axi_wvalid(w), .s_axi_wready(wready), .s_axi_wlast(wlast),
       .s_axi_wdata(32'hcafef00d), .s_axi_wstrb(4'h7),
       .s_axi_bready(take_b), .s_axi_bvalid(bvalid), .s_axi_bid(bid), .s_axi_bresp(bresp),
       .s_axi_arvalid(ax), .s_axi_arready(arready), .s_axi_arid(1'b1),
@@ -1067,12 +1067,14 @@ module tb #(parameter integer DDR_BITS = 30);
   endtask
 
   task automatic transfer(input logic [31:0] start, input integer beats,
-                          input bit wr_ok, rd_ok, input bit release_during_stall = 0);
+                          input bit wr_ok, rd_ok, input bit release_during_stall = 0,
+                          input bit invert_wlast = 0);
     bit b_first;
     b_first = release_during_stall && DDR_BITS == 31;
     addr = start;
     len = 8'(beats-1);
     last = beats == 1;
+    wlast = invert_wlast ? !last : last;
     w = 1;
     tick();
     assert (!wready && !mw && awready && arready);
@@ -1093,6 +1095,7 @@ module tb #(parameter integer DDR_BITS = 30);
     accept = 1;
     for (int beat = 0; beat < beats; beat++) begin
       last = beat == beats-1;
+      wlast = invert_wlast ? !last : last;
       #1;
       assert (wready && !bvalid && mw == wr_ok);
       assert (!mw || (mdata == 32'hcafef00d && mstrb == 7 && mlast == last));
@@ -1183,6 +1186,8 @@ module tb #(parameter integer DDR_BITS = 30);
     repeat (1200) tick();
     assert (load_enable && !running);
     transfer(0, 1, 1, 1);
+    transfer(0, 2, 1, 1, 0, 1);
+    transfer(T, 2, 0, 0, 0, 1);
     transfer(T, 256, 0, 0);
     transfer(T-4, 2, 0, 0);
     transfer(N-4, 1, 0, 0);

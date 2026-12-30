@@ -731,7 +731,7 @@ The main parameters; `frost.sv` documents the rest.
 | `frost.sv` | `SIM_TIMER_SPEEDUP` | `1` | `mtime` increment per cycle (simulation) |
 | `frost.sv` | `CACHED_BASE` | `32'h8000_0000` | Cached-region base address |
 | `riscv_pkg.sv` | `FROST_DDR_CAPACITY_LOG2_BYTES` | `30` | Compile-time DDR aperture size as log2 bytes; 30–37 selects 1–128 GiB and derives the physical and AXI-offset widths |
-| `frost.sv` | `CACHED_SIZE_BYTES` | `riscv_pkg::DdrCapacityBytes` | Physical DDR capacity including tag storage. PMA and DMA exclude the internal RVY tag table |
+| `frost.sv` | `CACHED_SIZE_BYTES` | `riscv_pkg::DdrCapacityBytes` | Physical DDR capacity including tag storage; must equal `riscv_pkg::DdrCapacityBytes`. PMA and DMA exclude the internal RVY tag table |
 | `frost.sv` | `ENABLE_CACHED_TIER` | `0` | 1 builds the cache hierarchy; simulation sets it with `-G`, and boards with a DDR controller pass 1 |
 | `frost.sv` | `L1_CACHE_BYTES` / `L1I_CACHE_BYTES` / `L2_CACHE_BYTES` | `128 KiB` / `16 KiB` / `2 MiB` | L1D, L1I, and L2 sizes |
 | `frost.sv` | `L2_NUM_MSHR` | `8` | L2 home fills, 1 to 16 with one or two L1D endpoints and 2 to 16 with three or more. Prefetch leaves `L2_NUM_MSHR / 4` fills for demand misses, rounded down. |

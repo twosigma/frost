@@ -763,6 +763,32 @@ async def dma_upper_limit(dut: Any) -> None:
         assert (await bus.read(DMA_BASE + DMA_CTRL)) & 7 == 4
         assert not mem.requests
 
+        # A burst starting below the limit that would cross into the tag
+        # table also crosses a 4 KiB boundary (illegal in AXI4). Pause the
+        # passive AXI protocol monitors across these two malformed bursts so
+        # the bridge itself answers SLVERR on every beat without touching memory.
+        tier = dut.gen_cached_tier
+        base_ports = int(tier.BaseDmaPorts.value)
+        checkers = [
+            tier.gen_ext_dma.gen_port[0].u_ext_check,
+            tier.gen_ext_dma.gen_port[1].u_ext_check,
+            tier.gen_dma_port_check[base_ports].u_check,
+            tier.gen_dma_port_check[base_ports + 1].u_check,
+            tier.u_dma_bridge_check,
+        ]
+        for chk in checkers:
+            chk.reset_seen_q.value = 0
+        try:
+            await dma.write_burst(
+                0, 5, last, [bytes([0xEE] * 32)] * 2, [0xFFFF_FFFF] * 2, expect_resp=2
+            )
+            assert await dma.read_burst(1, 6, last, 2, expect_resp=2) == bytes(64)
+            assert not mem.requests
+        finally:
+            await RisingEdge(dut.i_clk)
+            for chk in checkers:
+                chk.reset_seen_q.value = 1
+
         # An AXI burst cannot straddle this page boundary. The first burst
         # on the other side must complete with DECERR on every beat.
         await dma.write_burst(
