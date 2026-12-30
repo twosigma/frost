@@ -204,6 +204,7 @@ module lq_capture_equiv #(
   (* anyseq *) logic p_exclude_hit;
   (* anyseq *) logic p_is_lr;
   (* anyseq *) logic p_is_amo;
+  (* anyseq *) logic p_is_cap;
   (* anyseq *) logic p_is_mmio;
   (* anyseq *) logic p_cacheable;
   (* anyseq *) logic p_at_head;
@@ -303,7 +304,9 @@ module lq_capture_equiv #(
           qualified && (!holders || p_group)));
     end
   end
-  wire allow_local = STORE_STRB_PMA_CHECKED && p_group && !i_coherent_atomic_live &&
+  // A capability load waits on any store to its sector. A matching
+  // holder also prevents local completion, including an SQ forward.
+  wire allow_local = STORE_STRB_PMA_CHECKED && p_group && !i_coherent_atomic_live && !p_is_cap &&
       p_region && !p_stage_misaligned && !p_is_lr && !p_is_amo && !p_is_mmio &&
       !p_address_fault && !i_coh_admit_pulse && !(|i_coh_block_valid) &&
       !i_coh_inval_valid && !p_inval2 && !(i_cache_invalidate_valid && i_cache_invalidate_block);
@@ -428,7 +431,7 @@ module lq_capture_equiv #(
           p_stage_address[riscv_pkg::XLEN-1:5] ==
           i_coherent_block_addr[holder][riscv_pkg::XLEN-1:5];
       if (i_coherent_block_valid[holder] && same_sector)
-        reference_sector_hold |= p_is_lr || p_is_amo || p_is_mmio ||
+        reference_sector_hold |= p_is_cap || p_is_lr || p_is_amo || p_is_mmio ||
             (p_stage_size == riscv_pkg::MEM_SIZE_DOUBLE ?
              |i_coherent_block_word_mask[holder][{p_stage_address[4:3], 1'b0}+:2] :
              i_coherent_block_word_mask[holder][p_stage_address[4:2]]);

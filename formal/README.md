@@ -2733,7 +2733,7 @@ the mapping commands nor the solver, assertions, assumptions or bounds. The
 closed script grammar accepts only this exact executable string; arbitrary
 executables and scripts remain rejected.
 
-All nine `lq_capture` and seven `lq_result_valid` parameter cases use
+All ten `lq_capture` and seven `lq_result_valid` parameter cases use
 this launch. Capture allows 360 seconds at 16 entries and 120 seconds
 otherwise. Result validity allows 210 seconds at 16 entries and 90
 seconds otherwise. The CI budget fixture records per-case durations and
@@ -4129,6 +4129,11 @@ zero. It does not relate those comparison bits to current addresses.
 Even when a qualified store permits local completion, a raw conflict must
 block both launch paths and discard a speculative read at its verdict.
 Without a conflict an outstanding read can settle while the port is busy.
+
+`lq_capture:rvy_prove` checks the same probe configuration with RVY. A
+capability load waits for every matching sector, even when the store
+mask misses both words of the addressed doubleword. A local forward
+cannot bypass this hold.
 
 `lq_probe_store` starts from reset with one committed store. The SQ write
 enters `store_wbuf`, which acknowledges it before load allocation. No SQ

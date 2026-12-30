@@ -476,6 +476,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("lq_capture", "coh_lq_capture8_xilinx_prove"): 120,
     ("lq_capture", "coh_lq_capture_checked_prove"): 120,
     ("lq_capture", "coh_lq_capture_probe_prove"): 120,
+    ("lq_capture", "rvy_prove"): 120,
     ("lq_capture", "coh_lq_capture16_prove"): 360,
     ("lq_capture", "coh_lq_capture_no_forward_prove"): 120,
     ("lq_capture", "coh_lq_capture_no_l0_prove"): 120,
@@ -3700,12 +3701,14 @@ FORMAL_TARGETS = [
     FormalTarget(
         "lq_capture.sby",
         "Capture choices, clear outputs, completion validity, bypass eligibility, entry release and staged "
-        "next state match the reference for arbitrary current state with checked or unchecked store strobes.",
+        "next state match the reference for arbitrary current state with checked or unchecked store strobes. "
+        "The RVY probe case checks the whole sector for capability loads.",
         tasks=(
             "coh_lq_capture4_prove",
             "coh_lq_capture8_prove",
             "coh_lq_capture_checked_prove",
             "coh_lq_capture_probe_prove",
+            "rvy_prove",
             "coh_lq_capture16_prove",
             "coh_lq_capture_no_forward_prove",
             "coh_lq_capture_no_l0_prove",
@@ -17589,7 +17592,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "lq_capture": (
         "abc -g AND, which reads an undefined bit as 0, after cutpoint has cut every flop",
         {
-            "coh_lq_capture4_prove coh_lq_capture8_prove coh_lq_capture_checked_prove coh_lq_capture_probe_prove coh_lq_capture8_xilinx_prove coh_lq_capture16_prove coh_lq_capture_no_forward_prove coh_lq_capture_no_l0_prove coh_lq_capture_plain_prove": [
+            "coh_lq_capture4_prove coh_lq_capture8_prove coh_lq_capture_checked_prove coh_lq_capture_probe_prove rvy_prove coh_lq_capture8_xilinx_prove coh_lq_capture16_prove coh_lq_capture_no_forward_prove coh_lq_capture_no_l0_prove coh_lq_capture_plain_prove": [
                 'abc -g AND -exe "stdbuf -o0 yosys-abc"'
             ],
         },
