@@ -579,11 +579,12 @@ the handshakes.
 * A standalone check of `vec_vrf` follows all five readers and both
   writers at each width. Write data and every storage read may differ.
   Given equal addresses, write strobes and byte enables, the check
-  traces all physical memory control pins, including each storage
-  copy's per-byte write enables. It checks the same-address reader
-  selection and the complete last-writer table per byte, including
-  each table's write data and the registered writer selection at
-  each read port.
+  traces the control pins of both writer memories, including their
+  per-byte write enables and all five read ports on each memory.
+  The proof allows even reads of the same address to vary independently.
+  It checks the complete last-writer table per byte, including each
+  table's write data and the registered writer selection at each read
+  port.
 
 ### Limits
 
@@ -627,7 +628,7 @@ integer operand or a bank write or bypass hit with the incoming word.
 In the core, gate vector allocation with a commit value bit, or invert
 one bit on the scalar path into the vector unit.
 In the vector register file, gate one byte write or last-writer update
-with a bit of write data, or let the choice between equal-address readers
+with a bit of write data, or let the address on the fifth read port
 depend on one of the stored bits.
 At VLEN 256, gate the paired FP grant with an integer byte enable,
 or invert a selected VRF byte enable with a crypto result bit.
