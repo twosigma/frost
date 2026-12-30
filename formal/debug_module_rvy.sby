@@ -6,7 +6,7 @@ cover
 prove: mode prove
 prove: depth 2
 cover: mode cover
-cover: depth 2
+cover: depth 3
 
 [engines]
 smtbmc boolector
@@ -17,15 +17,16 @@ smtbmc boolector
 # a value that is not a capability subset of the debug root, or while the
 # running command's transfer carries no tag (a 32-, 64- or 128-bit Access
 # Register), and a 32- or 64-bit transfer offers zero metadata. The
-# properties hold in every state, so the proof needs no reset.
+# tag matches the subset check one cycle after a data write, with no
+# reset assumption. A write suppresses the previous check immediately.
 read_slang --top debug_module --single-unit -DFORMAL -DSYNTHESIS -DFROST_RVY=1 riscv_pkg.sv debug_dirty_next.sv debug_module.sv
 hierarchy -top debug_module
 script free_undefined.ys
 prep -top debug_module -flatten
 # RVY: each task's assert and cover counts after its script.
-cover: select -assert-count 5 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 6 t:$check r:FLAVOR=assert %i
 cover: select -assert-count 2 t:$check r:FLAVOR=cover %i
-prove: select -assert-count 5 t:$check r:FLAVOR=assert %i
+prove: select -assert-count 6 t:$check r:FLAVOR=assert %i
 prove: select -assert-count 2 t:$check r:FLAVOR=cover %i
 
 [files]

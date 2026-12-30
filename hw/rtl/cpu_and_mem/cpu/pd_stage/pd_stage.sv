@@ -63,7 +63,7 @@ module pd_stage #(
     input riscv_pkg::from_if_to_pd_t i_from_if_to_pd_2,
     output riscv_pkg::from_pd_to_id_t o_from_pd_to_id_2,
     // RVY: the PCC's fetch-check operands and whether fetch translation is
-    // active, and per slot, registered beside o_from_pd_to_id[_2]: the PCC
+    // active. Each verdict accompanies o_from_pd_to_id[_2] when the PCC
     // check decides the instruction's fetch fault (cause 32). ID makes such an
     // instruction a fetch-fault pseudo-op. Zero without RVY.
     input riscv_pkg::ypcc_chk_t i_rvy_pcc_chk = '0,
@@ -2074,13 +2074,13 @@ module pd_stage #(
   // RVY: PCC fetch check
   // ===========================================================================
   // Each slot's instruction is checked against the PCC (riscv_pkg::
-  // ypcc_fetch_fault) and the verdict that decides its fault is registered
-  // with the same clears as the IF fetch fault. The PCC never changes while
-  // an instruction is in flight, so the check here is the architectural one.
+  // ypcc_fetch_fault). A bubble in either slot suppresses its fault.
+  // The PCC stays constant while an instruction is in flight.
   // PD's own prediction and redirect logic still treats such an instruction
   // as a live one; any redirect it makes is discarded by the trap.
   if (riscv_pkg::RVY) begin : gen_rvy_fetch_check
-    logic cheri_1, cheri_2, cheri_1_q, cheri_2_q;
+    logic cheri_1, cheri_1_q;
+    logic [1:0] sequential_q, target_q;
     assign cheri_1 = riscv_pkg::ypcc_fetch_cheri(
         riscv_pkg::ypcc_fetch_fault(
             i_rvy_pcc_chk, i_from_if_to_pd.program_counter, i_rvy_fetch_translation_active
@@ -2089,31 +2089,45 @@ module pd_stage #(
         i_from_if_to_pd.fetch_fault_hi,
         pd_sel_compressed
     );
-    // The partner of a taken transfer executes at the target PC, just
-    // as in the slot 2 register above. IF carries the sequential PC.
-    assign cheri_2 = riscv_pkg::ypcc_fetch_cheri(
-        riscv_pkg::ypcc_fetch_fault(
-            i_rvy_pcc_chk,
-            i_from_if_to_pd.btb_predicted_taken ? i_from_if_to_pd.btb_predicted_target :
-                                                  i_from_if_to_pd_2.program_counter,
-            i_rvy_fetch_translation_active
-        ),
-        i_from_if_to_pd_2.fetch_fault,
-        i_from_if_to_pd_2.fetch_fault_hi,
-        pd_sel_compressed_2
-    );
+    // IF carries a sequential PC even for the partner of a taken
+    // transfer. Check both possible addresses in parallel. The registered
+    // prediction selects the parcel faults just as it selects the partner
+    // PC. Size and IF fault priority come from that same held packet.
     always_ff @(posedge i_clk) begin
-      if (i_pipeline_ctrl.reset) begin
-        cheri_1_q <= 1'b0;
-        cheri_2_q <= 1'b0;
-      end else if (~i_pipeline_ctrl.stall) begin
+      if (i_pipeline_ctrl.reset) cheri_1_q <= 1'b0;
+      else if (!i_pipeline_ctrl.stall)
         cheri_1_q <= !(i_pipeline_ctrl.flush || pd_redirect_r) && !i_from_if_to_pd.sel_nop &&
             cheri_1;
-        cheri_2_q <= !(i_pipeline_ctrl.flush || pd_redirect_r) && !pd_slot2_nop && cheri_2;
+      if (!i_pipeline_ctrl.stall) begin
+        sequential_q <= riscv_pkg::ypcc_fetch_fault(
+            i_rvy_pcc_chk, i_from_if_to_pd_2.program_counter, i_rvy_fetch_translation_active);
+        target_q <= riscv_pkg::ypcc_fetch_fault(
+            i_rvy_pcc_chk, i_from_if_to_pd.btb_predicted_target, i_rvy_fetch_translation_active);
       end
     end
-    assign o_rvy_fetch_cheri   = cheri_1_q;
-    assign o_rvy_fetch_cheri_2 = cheri_2_q;
+    assign o_rvy_fetch_cheri = cheri_1_q;
+    assign o_rvy_fetch_cheri_2 = !o_from_pd_to_id_2.inject_nop && riscv_pkg::ypcc_fetch_cheri(
+        o_from_pd_to_id.btb_predicted_taken ? target_q : sequential_q,
+        o_from_pd_to_id_2.fetch_fault, o_from_pd_to_id_2.fetch_fault_hi,
+        o_from_pd_to_id_2.is_compressed);
+
+`ifndef SYNTHESIS
+    // A single check of the selected PC must agree even across a stall
+    // that changes the live prediction, translation or PCC inputs.
+    logic partner_fault_q;
+    always_ff @(posedge i_clk) begin
+      if (i_pipeline_ctrl.reset) partner_fault_q <= 1'b0;
+      else if (!i_pipeline_ctrl.stall)
+        partner_fault_q <= !(i_pipeline_ctrl.flush || pd_redirect_r || pd_slot2_nop) &&
+            riscv_pkg::ypcc_fetch_cheri(riscv_pkg::ypcc_fetch_fault(
+                i_rvy_pcc_chk, i_from_if_to_pd.btb_predicted_taken ?
+                i_from_if_to_pd.btb_predicted_target : i_from_if_to_pd_2.program_counter,
+                i_rvy_fetch_translation_active), i_from_if_to_pd_2.fetch_fault,
+                i_from_if_to_pd_2.fetch_fault_hi, pd_sel_compressed_2);
+      if (pd_reset_seen_q && !i_pipeline_ctrl.reset)
+        p_partner_fetch_order : assert (o_rvy_fetch_cheri_2 == partner_fault_q);
+    end
+`endif
   end else begin : gen_no_rvy_fetch_check
     assign o_rvy_fetch_cheri   = 1'b0;
     assign o_rvy_fetch_cheri_2 = 1'b0;

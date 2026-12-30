@@ -298,14 +298,14 @@ module reservation_station #(
     // logic that feeds i_fu_ready. It loads only on issue_fire, so while
     // stage 2 is empty it keeps the last issued packet's bit.
     output logic                                                        o_issue_is_jalr,
-    // Stage2 holds a packet (o_issue.valid without i_fu_ready), for logic that
+    // Stage2 offers a result (o_issue.valid without i_fu_ready), for logic that
     // feeds i_fu_ready or that applies it last.
     output logic                                                        o_issue_staged,
 
     // Second issue port (DUAL_ISSUE only; tied off otherwise).
     output riscv_pkg::rs_issue_t       o_issue_2,
     input  logic                       i_fu_ready_2,
-    // Stage2b holds a packet (o_issue_2.valid without i_fu_ready_2).
+    // Stage2b offers a result (o_issue_2.valid without i_fu_ready_2).
     output logic                       o_issue_2_staged,
     output logic                       o_issue_writes_cdb_hint_2,
     // Effective barrel amount captured on the same edge as port-1 operands.
@@ -679,8 +679,26 @@ module reservation_station #(
   // Stage 2 Pipeline Register
   // ===========================================================================
   // Stage2 holds the selected payload and operands for downstream issue.
-  // It presents a one-shot valid when i_fu_ready is high; branch words may
+  // It presents a one-shot valid when fu_ready is high; branch words may
   // come from the tag-indexed side RAM.
+
+`ifdef FROST_RVY
+  // INT_RS keeps an address-changing operation resident for one extra
+  // edge. The shim samples the address then checks representability.
+  // Treat that edge as backpressure on just this port. The payload,
+  // branch recovery and the adapter all use their ordinary hold rules.
+  logic prepare_addr, prepare_addr_2;
+  wire fu_ready = i_fu_ready && !prepare_addr;
+  wire fu_ready_2 = i_fu_ready_2 && !prepare_addr_2;
+
+  function automatic logic needs_address(input logic [riscv_pkg::InstrOpWidth-1:0] op);
+    needs_address = TRACK_INT_WRITEBACK_HINT && riscv_pkg::rvy_is_alu_op(op) &&
+        (op != riscv_pkg::YMV);
+  endfunction
+`else
+  wire fu_ready = i_fu_ready;
+  wire fu_ready_2 = i_fu_ready_2;
+`endif
 
   logic stage2_valid;
   logic [ReorderBufferTagWidth-1:0] stage2_rob_tag;
@@ -2023,6 +2041,12 @@ module reservation_station #(
   localparam bit Port1HintIsPresence = PREPARE_ISSUE_CONTROLS && DUAL_ISSUE &&
       TRACK_INT_WRITEBACK_HINT && B2B_WAKEUP && !B2B_EXTERNAL_LANES;
 
+`ifdef FROST_RVY
+  // A resident producer can wake a consumer only once its checked
+  // result is available. Apply the same mask to local and exported
+  // copies, including those for the memory and multiply stations.
+  wire [1:0] result_ready = {~prepare_addr_2, ~prepare_addr};
+`endif
   localparam int unsigned B2bCopies = ISSUE_CDB_TAG_BANKS + B2B_LANE_EXPORTS;
   (* keep = "true", equivalent_register_removal = "no" *)
   logic [B2bCopies-1:0] b2b_valid_bank_0, b2b_valid_bank_1;
@@ -2032,6 +2056,15 @@ module reservation_station #(
   logic [B2bCopies-1:0] b2b_admitted_bank_0, b2b_admitted_bank_1;
   for (genvar c = 0; c < (B2B_LANE_EXPORTS > 0 ? B2B_LANE_EXPORTS : 1); c++) begin : gen_b2b_export
     if (c < B2B_LANE_EXPORTS) begin : gen_copy
+`ifdef FROST_RVY
+      assign o_b2b_lane_valid[c] = result_ready & {
+        b2b_valid_bank_1[ISSUE_CDB_TAG_BANKS+c], b2b_valid_bank_0[ISSUE_CDB_TAG_BANKS+c]
+      };
+      assign o_b2b_lane_admitted[c] = result_ready & {
+        b2b_admitted_bank_1[ISSUE_CDB_TAG_BANKS+c],
+        b2b_admitted_bank_0[ISSUE_CDB_TAG_BANKS+c]
+      };
+`else
       assign o_b2b_lane_valid[c] = {
         b2b_valid_bank_1[ISSUE_CDB_TAG_BANKS+c], b2b_valid_bank_0[ISSUE_CDB_TAG_BANKS+c]
       };
@@ -2039,6 +2072,7 @@ module reservation_station #(
         b2b_admitted_bank_1[ISSUE_CDB_TAG_BANKS+c],
         b2b_admitted_bank_0[ISSUE_CDB_TAG_BANKS+c]
       };
+`endif
       assign o_b2b_lane_tag[c] = {
         b2b_tag_bank_1[ISSUE_CDB_TAG_BANKS+c], b2b_tag_bank_0[ISSUE_CDB_TAG_BANKS+c]
       };
@@ -2066,8 +2100,8 @@ module reservation_station #(
           if (Port1HintIsPresence) begin
             if (!i_rst_n) b2b_admitted_bank_1[bank] <= 1'b0;
             else b2b_admitted_bank_1[bank] <= i_b2b_allow_next && !stage2b_flush_any &&
-                ((i_fu_ready_2 && !i_flush_all && !i_flush_en && any_ready_2) ||
-                 (!i_fu_ready_2 && b2b_valid_bank_1[bank]));
+                ((fu_ready_2 && !i_flush_all && !i_flush_en && any_ready_2) ||
+                 (!fu_ready_2 && b2b_valid_bank_1[bank]));
           end else begin
             if (!i_rst_n || stage2b_flush_any) b2b_admitted_bank_1[bank] <= 1'b0;
             else b2b_admitted_bank_1[bank] <= i_b2b_allow_next &&
@@ -2125,10 +2159,17 @@ module reservation_station #(
     assign b2b_admitted_bank_0 = b2b_valid_bank_0 & {B2bCopies{i_b2b_allow}};
     assign b2b_admitted_bank_1 = b2b_valid_bank_1 & {B2bCopies{i_b2b_allow}};
   end
+`ifdef FROST_RVY
+  wire [ISSUE_CDB_TAG_BANKS-1:0] b2b_match_valid_0 =
+      b2b_admitted_bank_0[ISSUE_CDB_TAG_BANKS-1:0] & {ISSUE_CDB_TAG_BANKS{result_ready[0]}};
+  wire [ISSUE_CDB_TAG_BANKS-1:0] b2b_match_valid_1 =
+      b2b_admitted_bank_1[ISSUE_CDB_TAG_BANKS-1:0] & {ISSUE_CDB_TAG_BANKS{result_ready[1]}};
+`else
   wire [ISSUE_CDB_TAG_BANKS-1:0] b2b_match_valid_0 =
       b2b_admitted_bank_0[ISSUE_CDB_TAG_BANKS-1:0];
   wire [ISSUE_CDB_TAG_BANKS-1:0] b2b_match_valid_1 =
       b2b_admitted_bank_1[ISSUE_CDB_TAG_BANKS-1:0];
+`endif
   (* keep = "true" *) logic [DEPTH-1:0] src1_b2b_0, src1_b2b_1, src2_b2b_0, src2_b2b_1;
   (* keep = "true" *) logic [DEPTH-1:0] src1_b2b_or_ready, src2_b2b_or_ready;
   for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_b2b_match
@@ -2975,15 +3016,15 @@ module reservation_station #(
   )));
 
   // Stage2 content consumed by downstream FU this cycle (one-shot pulse).
-  assign stage2_accept = stage2_valid && i_fu_ready && !stage2_should_flush;
+  assign stage2_accept = stage2_valid && fu_ready && !stage2_should_flush;
 
   // RS may load stage2 when it is empty or being consumed this cycle.
   assign can_issue_to_stage2 = !stage2_valid || stage2_accept;
 
-  // Loading stage2 requires i_fu_ready; this register does not decouple
+  // Loading stage2 requires fu_ready; this register does not decouple
   // issue from downstream readiness. Block refills during any flush because
   // the ready scan still sees the pre-flush valid bits.
-  assign issue_fire = any_ready && i_fu_ready && can_issue_to_stage2 && !i_flush_all && !i_flush_en;
+  assign issue_fire = any_ready && fu_ready && can_issue_to_stage2 && !i_flush_all && !i_flush_en;
 
   // Duplicate the stage2 tag for branch checkpoint and age compares.
   generate
@@ -2993,9 +3034,9 @@ module reservation_station #(
 
       always_ff @(posedge i_clk) begin
         // Loads only on issue_fire outside reset. stage2_rob_tag loads on
-        // every i_fu_ready cycle; both take primary_issue_tag at each issue
+        // every fu_ready cycle; both take primary_issue_tag at each issue
         // and neither changes while stage 2 holds a packet without
-        // i_fu_ready, so they agree whenever stage2_valid is set.
+        // fu_ready, so they agree whenever stage2_valid is set.
         if (i_rst_n && issue_fire) stage2_branch_predicate_tag <= primary_issue_tag;
       end
 
@@ -3004,7 +3045,7 @@ module reservation_station #(
 `ifndef SYNTHESIS
 `ifndef FORMAL
       // Neither tag has a reset, and stage2_rob_tag also loads on idle
-      // i_fu_ready cycles, so compare only while stage2_valid is set.
+      // fu_ready cycles, so compare only while stage2_valid is set.
       always_ff @(posedge i_clk) begin
         if (reset_seen_q && i_rst_n && stage2_valid) begin
           assert (stage2_branch_predicate_tag == stage2_rob_tag)
@@ -3431,7 +3472,7 @@ module reservation_station #(
   //   - dmmu registers memory issues and must apply its iss_killed age check
   //     so a delayed fault or address cannot reach a reused ROB tag.
   // A flushed stage2 packet is not accepted internally and is cleared at the edge.
-  assign o_issue.valid = stage2_valid && i_fu_ready;
+  assign o_issue.valid = stage2_valid && fu_ready;
   assign o_issue.rob_tag = stage2_rob_tag;
   assign o_issue.op = stage2_op;
   // Effective operand capture stores final src1/src2 values. Otherwise,
@@ -3493,8 +3534,16 @@ module reservation_station #(
   assign o_issue.is_jal = stage2_is_jal;
   assign o_issue.is_jalr = stage2_is_jalr;
   assign o_issue_is_jalr = stage2_is_jalr;
+`ifdef FROST_RVY
+  always_ff @(posedge i_clk) begin
+    prepare_addr <= i_rst_n && issue_fire && needs_address(pl_op_bits);
+  end
+  assign o_issue_staged = stage2_valid && !prepare_addr;
+  assign o_issue_2_staged = stage2b_valid && !prepare_addr_2;
+`else
   assign o_issue_staged = stage2_valid;
   assign o_issue_2_staged = stage2b_valid;
+`endif
   assign o_issue.branch_op = stage2_branch_op;
 
   assign o_issue_writes_cdb_hint = stage2_writes_cdb_hint;
@@ -4112,13 +4161,13 @@ module reservation_station #(
           (i_flush_all || (i_flush_en && should_flush_entry(
           stage2b_rob_tag, i_flush_tag, i_rob_head_tag
       )));
-      assign stage2b_accept = stage2b_valid && i_fu_ready_2 && !stage2b_should_flush;
+      assign stage2b_accept = stage2b_valid && fu_ready_2 && !stage2b_should_flush;
       assign can_issue_to_stage2b = !stage2b_valid || stage2b_accept;
-      assign issue_fire_2 = any_ready_2 && i_fu_ready_2 && can_issue_to_stage2b &&
+      assign issue_fire_2 = any_ready_2 && fu_ready_2 && can_issue_to_stage2b &&
           !i_flush_all && !i_flush_en;
 
       assign coherent_issue2_clear_mask = issue_sel_2 &
-          {DEPTH{i_fu_ready_2 && can_issue_to_stage2b && !i_flush_all && !i_flush_en}};
+          {DEPTH{fu_ready_2 && can_issue_to_stage2b && !i_flush_all && !i_flush_en}};
 `ifdef COHERENT_RS_CONTROL_LOCAL_PROOF
       always_comb begin
         p_coherent_use_imm_exact : assert (coherent_issue2_use_imm == issue2_use_imm_selected);
@@ -4199,8 +4248,8 @@ module reservation_station #(
               if (!i_rst_n) b2b_valid_bank_1[bank] <= 1'b0;
               else
                 b2b_valid_bank_1[bank] <= !stage2b_should_flush &&
-                    ((i_fu_ready_2 && !i_flush_all && !i_flush_en && any_ready_2) ||
-                     (!i_fu_ready_2 && b2b_valid_bank_1[bank]));
+                    ((fu_ready_2 && !i_flush_all && !i_flush_en && any_ready_2) ||
+                     (!fu_ready_2 && b2b_valid_bank_1[bank]));
             end else begin
               if (!i_rst_n || stage2b_should_flush) b2b_valid_bank_1[bank] <= 1'b0;
               else if (issue_fire_2)
@@ -4209,7 +4258,7 @@ module reservation_station #(
                      issue2_writes_cdb_hint_selected);
               else if (stage2b_accept) b2b_valid_bank_1[bank] <= 1'b0;
             end
-            if (i_fu_ready_2)
+            if (fu_ready_2)
               b2b_tag_bank_1[bank] <= PREPARE_ISSUE_CONTROLS ?
                   coherent_issue2_rob_tag : issue2_rob_tag_selected;
           end
@@ -4219,7 +4268,13 @@ module reservation_station #(
         assign b2b_tag_bank_1 = '0;
       end
 
-      // Stage2b payload: no reset, loads on every cycle with i_fu_ready_2,
+`ifdef FROST_RVY
+      always_ff @(posedge i_clk) begin
+        prepare_addr_2 <= i_rst_n && issue_fire_2 && needs_address(pl2_op_bits);
+      end
+`endif
+
+      // Stage2b payload: no reset, loads on every cycle with fu_ready_2,
       // read only while stage2b_valid is set (as for stage2 above).
 `ifdef RS_STAGE2_PAYLOAD_HAVOC
       (* anyseq *) logic [$bits({
@@ -4234,7 +4289,7 @@ module reservation_station #(
       })-1:0] f_stage2b_havoc;
 `endif
       always_ff @(posedge i_clk) begin
-        if (i_fu_ready_2) begin
+        if (fu_ready_2) begin
           stage2b_rob_tag <= PREPARE_ISSUE_CONTROLS ?
               coherent_issue2_rob_tag : issue2_rob_tag_selected;
           stage2b_op <= riscv_pkg::instr_op_e'(pl2_op_bits);
@@ -4277,7 +4332,7 @@ module reservation_station #(
           stage2b_branch_op <= riscv_pkg::branch_taken_op_e'(pl2_branch_op_bits);
         end
 `ifdef RS_STAGE2_PAYLOAD_HAVOC
-        if (!issue_fire_2 && (!stage2b_valid || i_fu_ready_2 || stage2b_should_flush)) begin
+        if (!issue_fire_2 && (!stage2b_valid || fu_ready_2 || stage2b_should_flush)) begin
           {
             stage2b_rob_tag, stage2b_op, stage2b_src1_value, stage2b_src2_value,
             stage2b_shift_amount, stage2b_src3_value, stage2b_imm, stage2b_jalr_imm,
@@ -4425,7 +4480,7 @@ module reservation_station #(
 
       // Port-1 issue follows the same flush rule: its CDB adapter drops flushed
       // results, and the arbiter also drops them on full flush.
-      assign o_issue_2.valid = stage2b_valid && i_fu_ready_2;
+      assign o_issue_2.valid = stage2b_valid && fu_ready_2;
       assign o_issue_2.rob_tag = stage2b_rob_tag;
       assign o_issue_2.op = stage2b_op;
       // Drive the captured operands directly from stage2b for timing.
@@ -4594,11 +4649,11 @@ module reservation_station #(
       always @(posedge i_clk) begin
         if (f_stage2b_equiv_past_valid && i_rst_n && $past(i_rst_n)) begin
           cover_stage2b_ready_fall :
-          cover ($past(issue_fire_2) && stage2b_valid && !i_fu_ready_2);
+          cover ($past(issue_fire_2) && stage2b_valid && !fu_ready_2);
           cover_stage2b_back_to_back :
           cover ($past(issue_fire_2) && stage2b_accept && issue_fire_2);
           cover_stage2b_held_then_flushed :
-          cover ($past(stage2b_valid && !i_fu_ready_2 && !stage2b_should_flush) &&
+          cover ($past(stage2b_valid && !fu_ready_2 && !stage2b_should_flush) &&
                  stage2b_valid && stage2b_should_flush);
         end
       end
@@ -4630,6 +4685,9 @@ module reservation_station #(
       assign issue_fire_2 = 1'b0;
       assign coherent_issue2_clear_mask = '0;
       assign stage2b_valid = 1'b0;
+`ifdef FROST_RVY
+      assign prepare_addr_2 = 1'b0;
+`endif
       assign stage2b_head_query_match = 1'b0;
       assign o_issue_2 = '0;
       assign o_issue_writes_cdb_hint_2 = 1'b0;
@@ -4643,7 +4701,7 @@ module reservation_station #(
       assign stage2b_accept_any = 1'b0;
       assign stage2b_flush_any = 1'b0;
       logic unused_fu_ready_2;
-      assign unused_fu_ready_2 = ^{i_fu_ready_2, i_b2b_value_2};
+      assign unused_fu_ready_2 = ^{fu_ready_2, i_b2b_value_2};
     end
   endgenerate
 
@@ -5419,7 +5477,7 @@ module reservation_station #(
   // stage2_valid keeps the reset, flush, issue_fire and accept terms below:
   // it sets on issue_fire and clears on reset, on a flush that covers the
   // packet, and on stage2_accept without a refill. The payload registers
-  // after it load on every i_fu_ready cycle instead (see the comment there).
+  // after it load on every fu_ready cycle instead (see the comment there).
   // These keep the issue_fire load, so they hold the last issued packet's
   // value while stage 2 is empty:
   //   - The divider issue gate reads stage2_op even while the stage is empty.
@@ -5445,7 +5503,7 @@ module reservation_station #(
 
   // B2B_WAKEUP lane 0: register copies of stage2_valid &&
   // stage2_writes_cdb_hint, with stage2_valid's load terms, and of
-  // stage2_rob_tag, with its i_fu_ready load. With external lanes, every
+  // stage2_rob_tag, with its fu_ready load. With external lanes, every
   // copy of each lane is INT_RS's copy on the inputs.
   if (B2B_WAKEUP && B2B_EXTERNAL_LANES) begin : gen_b2b_external_lanes
     assign b2b_valid_bank_0 = {B2bCopies{i_b2b_lane_valid[0]}};
@@ -5459,7 +5517,7 @@ module reservation_station #(
         else if (issue_fire)
           b2b_valid_bank_0[bank] <= TRACK_INT_WRITEBACK_HINT && primary_issue_hint;
         else if (stage2_accept) b2b_valid_bank_0[bank] <= 1'b0;
-        if (i_fu_ready) b2b_tag_bank_0[bank] <= primary_issue_tag;
+        if (fu_ready) b2b_tag_bank_0[bank] <= primary_issue_tag;
       end
     end
   end else begin : gen_no_b2b_lane_0
@@ -5494,13 +5552,13 @@ module reservation_station #(
     else stage2_fwd_first_q <= FWD_WAKE && issue_fire;
     if (stage2_fwd_first_q) stage2_fwd_value_q <= i_fwd_value;
   end
-  // Stage2 payload: no reset, and it loads on every cycle with i_fu_ready.
+  // Stage2 payload: no reset, and it loads on every cycle with fu_ready.
   // Every reader takes it only while stage2_valid is set, and the payload
   // equals the issue_fire capture whenever stage2_valid is set:
-  //   - issue_fire implies i_fu_ready, so each issue loads the same values;
-  //   - with i_fu_ready and no issue_fire, stage2 is empty, accepted or
+  //   - issue_fire implies fu_ready, so each issue loads the same values;
+  //   - with fu_ready and no issue_fire, stage2 is empty, accepted or
   //     flushed, so stage2_valid is clear after the edge;
-  //   - without i_fu_ready the payload holds, as a blocked packet needs.
+  //   - without fu_ready the payload holds, as a blocked packet needs.
   // The flush terms (flush_en replicas, the stage2 age compare) and the
   // ready scan leave the payload enable.
 `ifdef RS_STAGE2_PAYLOAD_HAVOC
@@ -5517,7 +5575,7 @@ module reservation_station #(
   })-1:0] f_stage2_havoc;
 `endif
   always_ff @(posedge i_clk) begin
-    if (i_fu_ready) begin
+    if (fu_ready) begin
       stage2_rob_tag <= primary_issue_tag;
       stage2_is_divide <= primary_issue_divide;
       if (CAPTURE_PRIMARY_EFFECTIVE_OPERANDS) begin
@@ -5581,7 +5639,7 @@ module reservation_station #(
 `ifdef RS_STAGE2_PAYLOAD_HAVOC
     // Formal payload twin only (rs_payload_twin.sby): a stage2 that holds no
     // packet after this edge takes an arbitrary payload.
-    if (!issue_fire && (!stage2_valid || i_fu_ready || stage2_should_flush)) begin
+    if (!issue_fire && (!stage2_valid || fu_ready || stage2_should_flush)) begin
       {
         stage2_rob_tag, stage2_is_divide, stage2_src1_value, stage2_src2_value,
         stage2_src1_bypass_mask, stage2_src2_bypass_mask, stage2_src1_bypass_mask_l1,
@@ -5611,9 +5669,9 @@ module reservation_station #(
       (* anyseq *) riscv_pkg::instr_op_e f_stage2_op_havoc;
 `endif
       always_ff @(posedge i_clk) begin
-        if (i_fu_ready) stage2_op <= riscv_pkg::instr_op_e'(pl_op_bits);
+        if (fu_ready) stage2_op <= riscv_pkg::instr_op_e'(pl_op_bits);
 `ifdef RS_STAGE2_PAYLOAD_HAVOC
-        if (!issue_fire && (!stage2_valid || i_fu_ready || stage2_should_flush)) begin
+        if (!issue_fire && (!stage2_valid || fu_ready || stage2_should_flush)) begin
           stage2_op <= f_stage2_op_havoc;
         end
 `endif
@@ -6376,7 +6434,7 @@ module reservation_station #(
 
           cover_stage2_flush : cover (stage2_should_flush);
 
-          cover_stage2_blocked : cover (stage2_valid && !i_fu_ready && !stage2_should_flush);
+          cover_stage2_blocked : cover (stage2_valid && !fu_ready && !stage2_should_flush);
 
           // The per-entry checks above reach the last entry: a wakeup, a
           // partial flush it survives, and a pend captured at dispatch.
@@ -6887,7 +6945,7 @@ module reservation_station #(
 `endif
 
 `ifdef RS_STAGE2_PAYLOAD_EQUIV_LOCAL_PROOF
-  // Compare the i_fu_ready stage2 payload load against the issue_fire capture
+  // Compare the fu_ready stage2 payload load against the issue_fire capture
   // across flushes, stalls, back-to-back issues, and mid-run resets.
   initial assume (!i_rst_n);
 
@@ -7095,16 +7153,16 @@ module reservation_station #(
   always @(posedge i_clk) begin
     if (f_stage2_equiv_past_valid && i_rst_n && $past(i_rst_n)) begin
       cover_stage2_ready_fall :
-      cover ($past(issue_fire) && stage2_valid && !i_fu_ready);
+      cover ($past(issue_fire) && stage2_valid && !fu_ready);
       cover_stage2_flush_in_issue_cycle :
-      cover (any_ready && i_fu_ready && can_issue_to_stage2 && i_flush_en && !issue_fire);
+      cover (any_ready && fu_ready && can_issue_to_stage2 && i_flush_en && !issue_fire);
       cover_stage2_partial_flush_after_issue :
       cover ($past(issue_fire) && stage2_valid && i_flush_en && !i_flush_all &&
              stage2_should_flush);
       cover_stage2_back_to_back :
       cover ($past(issue_fire) && stage2_accept && issue_fire);
       cover_stage2_held_then_flushed :
-      cover ($past(stage2_valid && !i_fu_ready && !stage2_should_flush) &&
+      cover ($past(stage2_valid && !fu_ready && !stage2_should_flush) &&
              stage2_valid && stage2_should_flush);
     end
     if (f_stage2_equiv_past_valid && !i_rst_n) begin

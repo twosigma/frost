@@ -20,8 +20,10 @@
  * Translates rs_issue_t from the INT reservation station into the ALU's native
  * port interface and packs the result into fu_complete_t for the CDB.
  *
- * The ALU is combinational, so the shim presents each result in its issue
- * cycle. It has no multiplier or divider: M-extension operations issue
+ * The ALU presents the result in the issue cycle. For a capability
+ * address change the station first presents the same operands for one
+ * cycle with valid low, to form the new address for the range check.
+ * M-extension operations issue
  * through MUL_RS to int_muldiv_shim.
  *
  * Dispatch puts JALR's link address (PC + 2 or PC + 4) in imm and its
@@ -55,7 +57,7 @@ module int_alu_shim #(
     // FU completion to CDB adapter
     output riscv_pkg::fu_complete_t o_fu_complete,
 
-    // Back-pressure: ALU is single-cycle, always ready
+    // The RS holds address changes for preparation. Issue is always ready.
     output logic o_fu_busy
 );
 
@@ -155,7 +157,8 @@ module int_alu_shim #(
 `ifdef FROST_RVY
   if (riscv_pkg::RVY) begin : gen_rvy_alu
     riscv_pkg::yval_t src1, src2, cap;
-    riscv_pkg::ydrv_t cap_drv;
+    riscv_pkg::yval_t cap_q;
+    logic [riscv_pkg::XLEN-1:0] new_addr_q;
     logic is_shift_add, is_uw;
     logic [2:0] shift;
     logic [riscv_pkg::XLEN-1:0] increment, sum, new_addr;
@@ -194,28 +197,42 @@ module int_alu_shim #(
       endcase
 
       cap = is_shift_add ? src2 : src1;
-      cap_drv = riscv_pkg::ydrv(cap);
       if (is_shift_add)
         increment = (is_uw ? riscv_pkg::XLEN'(src1.addr[31:0]) : src1.addr) << shift;
       else if (i_rs_issue.use_imm) increment = i_rs_issue.imm;  // YADDI
       else increment = src2.addr;
       sum = cap.addr + increment;
 
-      if (i_rs_issue.op == riscv_pkg::YADDRW) begin
-        new_addr = src2.addr;
-        representable = riscv_pkg::yrep_set(cap.addr, src2.addr, cap_drv);
-      end else begin
-        // Formed from the operands, beside the adder, not from the sum.
-        new_addr = sum;
-        representable = riscv_pkg::yrep_add(cap.addr, increment, cap_drv);
-      end
-
-      if (i_rs_issue.op == riscv_pkg::YMV) rvy_value = riscv_pkg::ValW'(src1);
-      else
-        rvy_value = riscv_pkg::ValW'({
-          cap.drv_x, cap.ctag && !cap.meta[riscv_pkg::YMetaCT] && representable, cap.meta, new_addr
-        });
+      new_addr = (i_rs_issue.op == riscv_pkg::YADDRW) ? src2.addr : sum;
     end
+
+    // The station owns the tag, flush and hold state for both cycles.
+    // Repeating a blocked packet recomputes the same pair. YMV bypasses
+    // the registers and passes the whole value through in one cycle.
+    always_ff @(posedge i_clk) begin
+      cap_q <= cap;
+      new_addr_q <= new_addr;
+    end
+    assign representable = riscv_pkg::yrep_set(cap_q.addr, new_addr_q, riscv_pkg::ydrv(cap_q));
+    assign rvy_value = (i_rs_issue.op == riscv_pkg::YMV) ? riscv_pkg::ValW'(src1) :
+        riscv_pkg::ValW'({
+          cap_q.drv_x,
+          cap_q.ctag && !cap_q.meta[riscv_pkg::YMetaCT] && representable,
+          cap_q.meta,
+          new_addr_q
+        });
+
+`ifndef SYNTHESIS
+    always_ff @(posedge i_clk) begin
+      if (i_rst_n && i_rs_issue.valid && rvy_op && i_rs_issue.op != riscv_pkg::YMV) begin
+        p_address_pair : assert (cap_q == cap && new_addr_q == new_addr);
+        p_address_tag :
+        assert (representable == ((i_rs_issue.op == riscv_pkg::YADDRW) ?
+                riscv_pkg::yrep_set(cap.addr, src2.addr, riscv_pkg::ydrv(cap)) :
+                riscv_pkg::yrep_add(cap.addr, increment, riscv_pkg::ydrv(cap))));
+      end
+    end
+`endif
   end
 `else
   assign rvy_op = 1'b0;

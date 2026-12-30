@@ -231,7 +231,7 @@ module rvy_csr_caps #(
     logic [XLEN-1:0] x;
   } rep_pre_t;
   function automatic logic [XLEN-1:0] rep_hi_mask(input riscv_pkg::ydrv_t d);
-    rep_hi_mask = ~XLEN'(0) << (7'(d.e) + 7'(riscv_pkg::YMW));
+    rep_hi_mask = ~(XLEN'(0)) << (7'(d.e) + 7'(riscv_pkg::YMW));
   endfunction
   function automatic rep_pre_t rep_pre(input logic [XLEN-1:0] a, input riscv_pkg::ydrv_t d);
     rep_pre.a_hi = (riscv_pkg::YMW'(a >> d.e) < d.r);
@@ -416,21 +416,63 @@ module rvy_csr_caps #(
               !s1_odd && (s1_whole ? (s1_cap.ctag && s1_to_valid) : wr_keep_tag)};
   end
 
-  // The PCC with its address set to the saved pc.
-  riscv_pkg::ypcc_t trap_pcc, debug_entry_pcc;
-  logic ta;
-  assign ta = i_fetch_translation_active;
-  assign trap_pcc = cap_set_addr(pcc, i_pcc_addr, i_trap_pc, 1'b0, 1'b1, ta);
+  // The interrupt decision selects the saved PC late. Capture it on
+  // the save edge along with the source of the address change. In the
+  // first cycle of the new EPC, forward its checked tag and write that
+  // tag back unless a new save or CSR write replaces this same EPC.
+  // This gives even a read immediately after entry the checked value.
+  riscv_pkg::ypcc_t saved_pcc_q, trap_pcc, debug_entry_pcc;
+  riscv_pkg::ypcc_t mepc_raw_q, sepc_raw_q, dpc_raw_q;
+  logic [XLEN-1:0] saved_from_q, saved_pc_q;
+  logic saved_ta_q, saved_m_q, saved_s_q, saved_d_q;
+  wire save_m = !i_storage_csr_write && !i_trap_save_s && i_trap_save_m;
+  wire save_s = !i_storage_csr_write && i_trap_save_s;
+  wire save_d = !i_debug_csr_write && i_trap_enter_d;
+
+  always_ff @(posedge i_clk) begin
+    saved_m_q <= !i_rst && save_m;
+    saved_s_q <= !i_rst && save_s;
+    saved_d_q <= !i_rst && save_d;
+    saved_pcc_q <= pcc;
+    saved_from_q <= i_pcc_addr;
+    saved_pc_q <= i_trap_pc;
+    saved_ta_q <= i_fetch_translation_active;
+  end
+  assign trap_pcc = cap_set_addr(saved_pcc_q, saved_from_q, saved_pc_q, 1'b0, 1'b1, saved_ta_q);
   assign debug_entry_pcc = cap_set_addr(
-      pcc, i_pcc_addr, {i_trap_pc[XLEN-1:1], 1'b0}, 1'b0, 1'b1, ta
+      saved_pcc_q, saved_from_q, {saved_pc_q[XLEN-1:1], 1'b0}, 1'b0, 1'b1, saved_ta_q
   );
+  always_comb begin
+    mepc_cap_q = mepc_raw_q;
+    sepc_cap_q = sepc_raw_q;
+    dpc_cap_q = dpc_raw_q;
+    if (saved_m_q) mepc_cap_q.ctag = trap_pcc.ctag;
+    if (saved_s_q) sepc_cap_q.ctag = trap_pcc.ctag;
+    if (saved_d_q) dpc_cap_q.ctag = debug_entry_pcc.ctag;
+  end
+
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      mepc_raw_q <= riscv_pkg::YPccRoot;
+      sepc_raw_q <= riscv_pkg::YPccRoot;
+      dpc_raw_q <= riscv_pkg::YPccNull;
+    end else begin
+      if (save_m) mepc_raw_q <= pcc;
+      else if (i_storage_csr_write && i_csr_write_intent && s1_hot[KMepc]) mepc_raw_q <= csr_wr;
+      else if (saved_m_q) mepc_raw_q.ctag <= trap_pcc.ctag;
+      if (save_s) sepc_raw_q <= pcc;
+      else if (i_storage_csr_write && i_csr_write_intent && s1_hot[KSepc]) sepc_raw_q <= csr_wr;
+      else if (saved_s_q) sepc_raw_q.ctag <= trap_pcc.ctag;
+      if (save_d) dpc_raw_q <= pcc;
+      else if (i_debug_csr_write && i_csr_write_intent && s1_hot[KDpc]) dpc_raw_q <= csr_wr;
+      else if (saved_d_q) dpc_raw_q.ctag <= debug_entry_pcc.ctag;
+    end
+  end
 
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       mtvec_cap_q    <= riscv_pkg::YPccRoot;
       stvec_cap_q    <= riscv_pkg::YPccRoot;
-      mepc_cap_q     <= riscv_pkg::YPccRoot;
-      sepc_cap_q     <= riscv_pkg::YPccRoot;
       mscratch_cap_q <= riscv_pkg::YPccNull;
       sscratch_cap_q <= riscv_pkg::YPccNull;
       mtidc_cap_q    <= riscv_pkg::YPccNull;
@@ -443,8 +485,6 @@ module rvy_csr_caps #(
       if (i_csr_write_intent) begin
         if (s1_hot[KMtvec]) mtvec_cap_q <= csr_wr;
         if (s1_hot[KStvec]) stvec_cap_q <= csr_wr;
-        if (s1_hot[KMepc]) mepc_cap_q <= csr_wr;
-        if (s1_hot[KSepc]) sepc_cap_q <= csr_wr;
         if (s1_hot[KMscratch]) mscratch_cap_q <= csr_wr;
         if (s1_hot[KSscratch]) sscratch_cap_q <= csr_wr;
         if (s1_hot[KMtidc]) begin
@@ -460,26 +500,18 @@ module rvy_csr_caps #(
           utidc_cap_q <= csr_wr;
         end
       end
-    end else if (i_trap_save_s) begin
-      sepc_cap_q <= trap_pcc;
-    end else if (i_trap_save_m) begin
-      mepc_cap_q <= trap_pcc;
     end
   end
 
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
-      dpc_cap_q       <= riscv_pkg::YPccNull;
       dscratch0_cap_q <= riscv_pkg::YPccNull;
       dscratch1_cap_q <= riscv_pkg::YPccNull;
     end else if (i_debug_csr_write) begin
       if (i_csr_write_intent) begin
-        if (s1_hot[KDpc]) dpc_cap_q <= csr_wr;
         if (s1_hot[KDscratch0]) dscratch0_cap_q <= csr_wr;
         if (s1_hot[KDscratch1]) dscratch1_cap_q <= csr_wr;
       end
-    end else if (i_trap_enter_d) begin
-      dpc_cap_q <= debug_entry_pcc;
     end
   end
 
@@ -553,11 +585,18 @@ module rvy_csr_caps #(
   // with o_ddc_settling.
   riscv_pkg::yval_t ddc_val;
   assign ddc_val = {ddc_cap_q.drv ^ riscv_pkg::YDrvZero, ddc_cap_q.ctag, ddc_cap_q.meta, ddc_q};
-  riscv_pkg::yacc_t ddc_acc_q;
+  riscv_pkg::yacc_t ddc_acc_q, ddc_decode;
+  always_comb begin
+    ddc_decode = riscv_pkg::yaccess_decode(ddc_val);
+    // The exponent identifies infinite bounds directly after integrity
+    // checking (rvy_inf_equiv), independently of prefix correction.
+    ddc_decode.infinite = !ddc_cap_q.drv.malformed &&
+        (ddc_cap_q.drv.e == 6'(riscv_pkg::YMaxE));
+  end
   riscv_pkg::yauth_t ddc_yauth_q;
   logic ddc_settling_q;
   always_ff @(posedge i_clk) begin
-    ddc_acc_q <= riscv_pkg::yaccess_decode(ddc_val);
+    ddc_acc_q <= ddc_decode;
     ddc_yauth_q <= riscv_pkg::yauth_of(ddc_cap_q.meta, ddc_cap_q.drv.malformed);
     ddc_settling_q <= i_rst || ddc_write || i_trap_enter_d || i_dret;
   end
@@ -646,6 +685,10 @@ module rvy_csr_caps #(
 
 `ifdef FORMAL
   // Properties of the rules above, proved by formal/rvy_csr_caps.sby.
+  riscv_pkg::ypcc_t f_epc, f_debug_epc;
+  assign f_epc = cap_set_addr(pcc, i_pcc_addr, i_trap_pc, 1'b0, 1'b1, i_fetch_translation_active);
+  assign f_debug_epc = cap_set_addr(pcc, i_pcc_addr, {i_trap_pc[XLEN-1:1], 1'b0}, 1'b0, 1'b1,
+                                    i_fetch_translation_active);
   logic f_past_valid = 1'b0;
   always_ff @(posedge i_clk) f_past_valid <= 1'b1;
   always_ff @(posedge i_clk) if (!f_past_valid) assume (i_rst);
@@ -908,14 +951,24 @@ module rvy_csr_caps #(
                  mtidc_cap_q, stidc_cap_q, utidc_cap_q} ==
                 $past({mtvec_cap_q, stvec_cap_q, mepc_cap_q, sepc_cap_q, mscratch_cap_q,
                        sscratch_cap_q, mtidc_cap_q, stidc_cap_q, utidc_cap_q}));
-      // Trap entry saves the PCC's metadata; its tag survives only if the
-      // PCC had it.
-      if ($past(i_trap_save_m && !i_storage_csr_write))
-        p_trap_saves_pcc_m :
-        assert ((mepc_cap_q.meta == $past(pcc.meta)) && (!mepc_cap_q.ctag || $past(pcc.ctag)));
-      if ($past(i_trap_save_s && !i_storage_csr_write))
-        p_trap_saves_pcc_s :
-        assert ((sepc_cap_q.meta == $past(pcc.meta)) && (!sepc_cap_q.ctag || $past(pcc.ctag)));
+      // Compare the visible EPC, including its tag, to an address
+      // change on the trapping cycle. Also check retention while a
+      // different EPC is being saved, including consecutive saves.
+      if ($past(i_trap_save_m && !i_storage_csr_write)) begin
+        p_trap_saves_pcc_m : assert (mepc_cap_q == $past(f_epc));
+      end else if (!$past(f_wr_s && s1_hot[KMepc])) begin
+        p_trap_keeps_m : assert (mepc_cap_q == $past(mepc_cap_q));
+      end
+      if ($past(i_trap_save_s && !i_storage_csr_write)) begin
+        p_trap_saves_pcc_s : assert (sepc_cap_q == $past(f_epc));
+      end else if (!$past(f_wr_s && s1_hot[KSepc])) begin
+        p_trap_keeps_s : assert (sepc_cap_q == $past(sepc_cap_q));
+      end
+      if ($past(i_trap_enter_d && !i_debug_csr_write)) begin
+        p_trap_saves_pcc_d : assert (dpc_cap_q == $past(f_debug_epc));
+      end else if (!$past(f_wr_d && s1_hot[KDpc])) begin
+        p_trap_keeps_d : assert (dpc_cap_q == $past(dpc_cap_q));
+      end
     end
   end
 

@@ -27,7 +27,8 @@ rvy_hybrid_bmc: read -formal -sv -D FROST_RVY=1 -D FROST_RVY_HYBRID=1 rvc_predec
 hierarchy -top rvc_predecode_equiv
 script free_undefined.ys
 prep -top rvc_predecode_equiv
-select -assert-count 20 t:$check r:FLAVOR=assert %i
+~rvy_hybrid_bmc: select -assert-count 20 t:$check r:FLAVOR=assert %i
+rvy_hybrid_bmc: select -assert-count 21 t:$check r:FLAVOR=assert %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

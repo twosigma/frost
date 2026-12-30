@@ -1789,7 +1789,13 @@ if RVY:
         """A debugger's tag reaches the hart only on a well-formed subset of the root."""
         await _setup(dut)
         await _activate_hart(dut)
-        for meta, tag in ((ROOT_META, 1), (NO_ASR_META, 1), (MALFORMED_META, 0)):
+        # E=52 with nonzero T[11:0] is well formed but extends past 2**64.
+        for meta, tag in (
+            (ROOT_META, 1),
+            (NO_ASR_META, 1),
+            (MALFORMED_META, 0),
+            (ROOT_META | (1 << 17), 0),
+        ):
             await _set_data(dut, ADDR, meta, 1)
             seen = await _run_command(dut, _access(7, write=True))
             assert seen == _pack(ADDR, meta, tag), (

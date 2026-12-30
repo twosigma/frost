@@ -3728,6 +3728,9 @@ module tomasulo_wrapper #(
   reservation_station #(
       .DEPTH(riscv_pkg::MulRsDepth),
       .PREPARE_ISSUE_CONTROLS(1'b1),
+      // Resolve the capability-width CDB mux before the issue register,
+      // keeping its select off the word multiplier and vector length.
+      .CAPTURE_PRIMARY_EFFECTIVE_OPERANDS(riscv_pkg::RVY),
       .ISSUE_CDB_META_ANCHORS(1'b1),
       // Dispatch checks capacity for both slots before asserting valid.
       .TRUST_DISPATCH_VALID(1'b1),

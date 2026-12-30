@@ -18,8 +18,8 @@ hierarchy -top rvy_bounds_equiv
 script free_undefined.ys
 prep -top rvy_bounds_equiv
 # RVY: each task's assert and cover counts after its script.
-bmc: select -assert-count 19 t:$check r:FLAVOR=assert %i
-hybrid_bmc: select -assert-count 19 t:$check r:FLAVOR=assert %i
+bmc: select -assert-count 20 t:$check r:FLAVOR=assert %i
+hybrid_bmc: select -assert-count 20 t:$check r:FLAVOR=assert %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

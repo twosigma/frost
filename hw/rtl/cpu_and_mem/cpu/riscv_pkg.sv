@@ -3814,27 +3814,35 @@ package riscv_pkg;
     logic ef;
     logic [YMW-1:0] b, t, a_mid;
     logic a_hi;
-    logic [6:0] sh;
-    logic [XLEN:0] a_top, inc, b_bits, t_bits;
+    logic [5:0] sh;
+    logic [XLEN:0] prefix_mask, prefix, next_prefix, prev_prefix, b_bits, t_bits;
     logic [XLEN:0] base0, base1, top0, top1;
-    logic big;
     ef = meta[YMetaEF];
     b = {meta[13:3], ef ? meta[2:0] : 3'b000};
     t = {d.t_msb, meta[25:17], ef ? meta[16:14] : 3'b000};
     a_mid = YMW'(addr >> d.e);
     a_hi = (a_mid < d.r);
-    sh = 7'(d.e) + 7'(YMW);
-    a_top = ({1'b0, addr} >> sh) << sh;
-    inc = (XLEN + 1)'(1) << sh;
-    b_bits = (XLEN + 1)'(b) << d.e;
-    t_bits = (XLEN + 1)'(t) << d.e;
-    base0 = (a_top + (d.b_hi ? inc : '0)) | b_bits;
-    base1 = (a_top - (d.b_hi ? '0 : inc)) | b_bits;
-    top0 = (a_top + (d.t_hi ? inc : '0)) | t_bits;
-    top1 = (a_top - (d.t_hi ? '0 : inc)) | t_bits;
-    big = (d.e < 6'(YMaxE - 1));
-    if (big && ((top0[XLEN:XLEN-1] - {1'b0, base0[XLEN-1]}) > 2'b01)) top0[XLEN] = !top0[XLEN];
-    if (big && ((top1[XLEN:XLEN-1] - {1'b0, base1[XLEN-1]}) > 2'b01)) top1[XLEN] = !top1[XLEN];
+    sh = d.e;
+    // The correction moves only the prefix above the mantissa. Set
+    // every lower bit for the carry into the next prefix, or clear
+    // them for the borrow from the previous one. Both bounds share
+    // these three prefixes, including wrap in XLEN+1 bits.
+    prefix_mask = (~((XLEN + 1)'(0)) << YMW) << sh;
+    prefix = {1'b0, addr} & prefix_mask;
+    next_prefix = ({1'b0, addr} | ~prefix_mask) + 1'b1;
+    prev_prefix = (prefix - 1'b1) & prefix_mask;
+    b_bits = (XLEN + 1)'(b) << sh;
+    t_bits = (XLEN + 1)'(t) << sh;
+    base0 = (d.b_hi ? next_prefix : prefix) | b_bits;
+    base1 = (d.b_hi ? prefix : prev_prefix) | b_bits;
+    top0 = (d.t_hi ? next_prefix : prefix) | t_bits;
+    top1 = (d.t_hi ? prefix : prev_prefix) | t_bits;
+    // Flipping bit 64 on a negative two-bit difference cancels its
+    // original value, leaving just the borrow from bit 63.
+    if (d.e < 6'(YMaxE - 1)) begin
+      top0[XLEN] = base0[XLEN-1] && !top0[XLEN-1];
+      top1[XLEN] = base1[XLEN-1] && !top1[XLEN-1];
+    end
     ybounds_cand = {top0, top1, XLEN'(base0), XLEN'(base1), a_hi};
   endfunction
   // The selected bounds; a malformed capability decodes to base 0, top 0
@@ -3954,32 +3962,37 @@ package riscv_pkg;
   function automatic ysetb_t ysetbounds(input logic [XLEN-1:0] base, input logic [XLEN-1:0] len,
                                         input logic [XLEN:0] top, input logic [5:0] e);
     logic ie;
-    logic [6:0] sh;
     logic [XLEN:0] mask;
     logic [11:0] b12, t12;
     logic lost_b, lost_t, lost_b1, lost_t1;
-    logic [10:0] t_ie, len_ie, t_ie1;
+    logic [10:0] t_ie, delta, t_ie1;
+    logic grow;
     logic [5:0] e_f, ie_f;
     logic [13:0] bb, tb;
     logic exact;
     ie = (e != 6'd0) || len[12];
-    sh = 7'(e) + 7'd3;
-    mask = ~(~(XLEN + 1)'(0) << sh);
-    b12 = 12'({1'b0, base} >> sh);
-    t12 = 12'(top >> sh);
+    // With an internal exponent three bits always lie below the
+    // mantissa. Remove them before the variable shift.
+    mask = ~((~((XLEN + 1)'(0)) << 3) << e);
+    b12 = 12'(base[XLEN-1:3] >> e);
+    t12 = 12'(top[XLEN:3] >> e);
     lost_b = |({1'b0, base} & mask);
     lost_t = |(top & mask);
     t_ie = t12[10:0] + 11'(lost_t);
-    len_ie = t_ie - b12[10:0];
+    // Rounding adds lost_t to the unrounded length. Only a carry
+    // through its low ten bits changes bit 10. Compute both rounded
+    // tops in parallel, including the discarded bit on growth.
+    delta = t12[10:0] - b12[10:0];
+    grow = delta[10] ^ (lost_t && (&delta[9:0]));
     lost_b1 = lost_b | b12[0];
-    lost_t1 = lost_t | t_ie[0];
+    lost_t1 = lost_t | t12[0];
     t_ie1 = t12[11:1] + 11'(lost_t1);
     if (!ie) begin
       bb = base[13:0];
       tb = top[13:0];
       exact = 1'b1;
       e_f = 6'd0;
-    end else if (len_ie[10]) begin
+    end else if (grow) begin
       // Rounding grew the length past the mantissa: one exponent higher.
       bb = {b12[11:1], 3'b000};
       tb = {t_ie1, 3'b000};
@@ -3991,7 +4004,8 @@ package riscv_pkg;
       exact = !(lost_b || lost_t);
       e_f = e;
     end
-    ie_f = 6'(YMaxE) - e_f;
+    // Select the encoded exponent alongside the mantissas.
+    ie_f = grow ? (6'(YMaxE - 1) - e) : (6'(YMaxE) - e);
     ysetbounds = {
       !ie, tb[11:3], ie ? ie_f[5:3] : tb[2:0], bb[13:3], ie ? ie_f[2:0] : bb[2:0], exact, ie, e_f
     };

@@ -2218,7 +2218,15 @@ if RVY:
         assert _cap.tag_of(sealed) and await _cap_op(iface, "YTYPER", sealed) == 1
         assert not _cap.tag_of(await _cap_op(iface, "YBNDSW", sealed, 0x100))
         # YAMASK of a length is the alignment its rounded bounds need.
-        assert await _cap_op(iface, "YAMASK", 0x100) == _MASK64
+        # Exactly representable maximum length for each alignment and
+        # the first length that rounds up to the next alignment.
+        for shift in range(3, 55):
+            last = 1023 << shift
+            for length, bits in ((last, shift), (last + 1, shift + 1)):
+                mask = await _cap_op(iface, "YAMASK", length)
+                assert mask == (_MASK64 << bits) & _MASK64, (length, mask)
+        assert await _cap_op(iface, "YAMASK", 4095) == _MASK64
+        assert await _cap_op(iface, "YAMASK", 4096) == _MASK64 ^ 7
         mask = await _cap_op(iface, "YAMASK", 0x12_3457)
         rounded = await _cap_op(iface, "YBNDSRW", _cap.pack(0x8000_0000), 0x12_3457)
         d = _cap.decode(_cap.addr_of(rounded), _cap.meta_of(rounded))
@@ -2371,6 +2379,41 @@ if RVY:
             result = await wait_for_div_complete(iface)
             seen[result["tag"]] = int(result["value"])
         assert seen == {3: 1000 // 7, 4: 1}, seen
+
+    @cocotb.test()
+    async def test_rvy_mask_fifo_across_wrap(dut: Any) -> None:
+        """Hold a mask, keep an ordinary result and kill a later mask across tag wrap."""
+        iface = await setup(dut)
+        for tag, op, src in (
+            (31, "YAMASK", 8192),
+            (0, "YHIR", _cap.pack(0x1234)),
+            (1, "YAMASK", 4096),
+        ):
+            iface.drive_issue(
+                valid=True, rob_tag=tag, op=_op(op), src1_value=src, src2_value=0
+            )
+            await RisingEdge(iface.clock)
+            iface.clear_issue()
+            await FallingEdge(iface.clock)
+            assert iface.read_div_fu_complete()["valid"] == (tag == 1)
+        for _ in range(3):
+            result = iface.read_div_fu_complete()
+            assert result["tag"] == 31 and result["value"] == _MASK64 ^ 15
+            await RisingEdge(iface.clock)
+            await FallingEdge(iface.clock)
+        iface.drive_partial_flush(flush_tag=0, head_tag=31)
+        await RisingEdge(iface.clock)
+        iface.clear_partial_flush()
+        for tag, value in ((31, _MASK64 ^ 15), (0, _cap.ROOT_META)):
+            await FallingEdge(iface.clock)
+            result = iface.read_div_fu_complete()
+            assert result["valid"] and (result["tag"], result["value"]) == (tag, value)
+            iface.drive_div_accepted()
+            await RisingEdge(iface.clock)
+            iface.clear_div_accepted()
+        for _ in range(4):
+            await FallingEdge(iface.clock)
+            assert not iface.read_div_fu_complete()["valid"]
 
     @cocotb.test()
     async def test_rvy_partial_flush_drops_result(dut: Any) -> None:

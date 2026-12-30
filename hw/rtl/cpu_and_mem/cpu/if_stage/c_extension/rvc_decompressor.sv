@@ -549,3 +549,53 @@ module rvc_decompressor (
   end
 
 endmodule : rvc_decompressor
+
+`ifdef FROST_RVY_HYBRID
+// Reconstruct the integer-mode expansion of an already expanded compressed
+// instruction. The stored expansion supplies all operands, even for the Zcd
+// encodings reused for capabilities. No raw parcel bits feed this decoder.
+// Bit 32 is the illegal flag in both tables.
+module rvc_integer_expansion (
+    input  logic [32:0] i_cap,
+    output logic [32:0] o_integer
+);
+  logic [11:0] offset, fp_offset;
+  logic store, stack;
+  always_comb begin
+    store = i_cap[14:12] == 3'b010;
+    // The register-relative forms use x8..x15, the stack forms x2.
+    stack = i_cap[19:15] == 5'd2;
+    offset = store ? {i_cap[31:25], i_cap[11:7]} : i_cap[31:20];
+    // The high capability offset bit moves to bit 3 for doublewords.
+    fp_offset = stack ? {3'b0, offset[8:4], offset[9], 3'b0} :
+                        {4'b0, offset[7:4], offset[8], 3'b0};
+    o_integer = i_cap;
+    if (i_cap[6:0] == riscv_pkg::OPC_RVY_A) begin
+      unique case (i_cap[14:12])
+        3'b000: begin  // C.YMV -> C.MV
+          o_integer[31:0] = {7'b0, i_cap[19:15], 5'b0, 3'b000, i_cap[11:7], riscv_pkg::OPC_OP};
+        end
+        3'b001: begin  // C.LY[SP] -> C.FLD[SP]. f0 is a valid destination.
+          o_integer = {1'b0, fp_offset, i_cap[19:15], 3'b011, i_cap[11:7],
+                       riscv_pkg::OPC_LOAD_FP};
+        end
+        3'b010: begin  // C.SY[SP] -> C.FSD[SP]
+          o_integer[31:0] = {fp_offset[11:5], i_cap[24:15], 3'b011,
+                             fp_offset[4:0], riscv_pkg::OPC_STORE_FP};
+        end
+        3'b100: begin  // C.ADDI4SPN and C.ADDI16SP keep the zero-immediate restriction.
+          o_integer[14:12] = 3'b000;
+          o_integer[6:0] = riscv_pkg::OPC_OP_IMM;
+        end
+        default: ;
+      endcase
+    end else if (i_cap[6:0] == riscv_pkg::OPC_OP_IMM) begin
+      // C.ADDI with immediate zero and the zero shifts are RV64C hints.
+      // Recover C.ADDI's rd from rs1 even when its capability-mode
+      // expansion writes x0. C.LI also uses ADDI but has rs1 = x0.
+      o_integer[32] = 1'b0;
+      if (i_cap[14:12] == 3'b000 && i_cap[19:15] != 0) o_integer[11:7] = i_cap[19:15];
+    end
+  end
+endmodule : rvc_integer_expansion
+`endif

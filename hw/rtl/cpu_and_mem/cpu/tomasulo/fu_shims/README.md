@@ -11,7 +11,7 @@ depends on how many operations its unit can have in flight.
 
 | Shim | RS | Units | Unit latency (cycles) | In flight |
 |------|----|-------|-----------------------|-----------|
-| `int_alu_shim` (two copies) | INT_RS | ALU | 0 (combinational) | n/a |
+| `int_alu_shim` (two copies) | INT_RS | ALU | 0, plus 1 for RVY address changes | one per port |
 | `int_muldiv_shim` | MUL_RS | Pipelined multiplier plus a 32-bit word multiplier and a 64-bit carry-less multiplier; radix-16 divider; optional `vec_cfg_unit` (`VECTOR=1`) | MUL 4 (6 with `MUL_LOW_EARLY=0`), MULH/MULHSU/MULHU 6, MULW 1 (3 with `MULW_TWO_STAGE=0`), CLMUL/CLMULH/CLMULR 1 (2 with `CL_TWO_STAGE=1`), DIV/REM 2 to 19, word DIV/REM 2 to 11, `vset*` 1 | Up to 6 multiplies (`DIRECT_MUL=1`; 4 with `DIRECT_MUL=0`), 1 divide or `vset*` |
 | `fp_shim` | FP_RS | `fp_fma_pipe` (FADD, FSUB, FMUL, FMA), inlined 2-stage fast scalar FP pipeline (FSGNJ, FMIN/FMAX/FMINM/FMAXM, FEQ/FLT/FLE/FLTQ/FLEQ, FCLASS, FMV, FLI, VARITH_F), `fp_div_unit` (FDIV, FSQRT) and `fp_engine` (conversions and FROUND) | 7 FMA pipelined; 2 fast pipelined (plus 1 shared-FIFO write cycle, 0 skid cycles when idle); 9 / 12 / 19 for FDIV.H/S/D and 8 / 12 / 22 for FSQRT.H/S/D (5 for power-of-2 divisors, 4 for power-of-4 radicands); operand-dependent on the slim engine (see below) | Up to 16 across both trackers, the 8-entry fast skid FIFO and the result FIFO, plus one on the engine or divider |
 
@@ -34,17 +34,25 @@ which adds at least one cycle and supports downstream back-pressure.
 
 The wrapper instantiates two copies on the dual-issue INT RS: `u_alu_shim` on
 issue port 0 (CDB slot `FU_ALU`) and `u_alu2_shim` on port 1 (`FU_ALU2`). The
-ALU is single-cycle and has no multiplier or divider; M-extension operations
-go to `int_muldiv_shim`, and the shim asserts in simulation that none arrive
+ALU handles ordinary integer operations and YMV in one cycle. M-extension
+operations go to `int_muldiv_shim`, and the shim asserts in simulation that none arrive
 here. The tag travels with the data and `o_fu_busy` is tied low. A full
 ALU2 adapter blocks staged port-1 issue. When the ALU adapter is pending,
 port 0 can send a non-`JALR` result to ALU2 if that adapter has space and
-port 1 is empty. Empty slots can refill and port 0 can resolve non-writing
+port 1 has no result ready. Empty slots can refill and port 0 can resolve non-writing
 conditional branches even with both adapters full. Each shim's result
 also goes to INT_RS, MEM_RS and MUL_RS. While early wakeup is admitted, an
 operation can issue on that result in the same cycle (reservation station
 README, back-to-back wakeup). The result remains exported while the wrapper defers consuming these lanes
 for overlapping FP activity and memory-station occupancy.
+
+With RVY, YADD, YADDI, YADDRW and YSH1ADD through YSH4ADD (including
+the .UW forms) take two cycles. On the first edge the shim captures the
+source capability and the new address. The second cycle checks whether
+the new address is representable and clears the tag for sealed, malformed
+or unrepresentable inputs. INT_RS keeps the packet and its ROB tag on
+that port and suppresses wakeup and adapter admission during the first
+cycle. A flush can discard the packet in either cycle.
 
 The RS sends conditional branches and JALR only to port 0, so only
 `u_alu_shim` sees them. Conditional branches do not write the CDB:

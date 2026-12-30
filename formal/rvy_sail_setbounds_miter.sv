@@ -16,11 +16,11 @@
 
 // The bounds-setting helpers of riscv_pkg, composed as the capability unit
 // composes them for YBNDSW, YBNDSRW and YAMASK (rvy_cap_unit.sv, stages P and
-// A and the integrity check at its result), against the SystemVerilog
-// generated from the CHERI Alliance Sail model (sailref/rvy_entry.sail, group
-// 4), for every capability and length. The composition below is a copy of
-// the unit's and is trusted to be one; rvy_cap_unit_sail_formal.sv is the
-// check of the unit itself.
+// A, mask expansion and integrity checking at the FIFO output), against the
+// SystemVerilog generated from the CHERI Alliance Sail model
+// (sailref/rvy_entry.sail, group 4), for every capability and length.
+// The composition below is a copy of the unit's and is trusted to be one.
+// rvy_cap_unit_sail_formal.sv checks the unit itself.
 module rvy_sail_setbounds_miter (
     input logic        tag,
     input logic [63:0] addr,
