@@ -791,8 +791,8 @@ def run_pytest_parallel(
             if mode == "formal":
                 from ci_formal import format_ric3_not_run, ric3_not_run_for_expression
 
-                selector_expr = record_selection or ""
-                if not selector_expr and "-k" in pytest_args:
+                selector_expr: str | None = record_selection
+                if selector_expr is None and "-k" in pytest_args:
                     k_idx = pytest_args.index("-k")
                     if k_idx + 1 < len(pytest_args):
                         selector_expr = pytest_args[k_idx + 1]

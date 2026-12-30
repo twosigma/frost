@@ -80,8 +80,16 @@ def test_ric3_unavailable_tasks_are_excluded_and_pinned(
     from _pytest.mark.expression import Expression
 
     ci = yaml.safe_load((root / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
-    for shard in ci["jobs"]["test-formal"]["strategy"]["matrix"]["include"]:
-        expr = shard["pytest_filter"]
+    # All workflow pytest_filter entries (test-formal and test-synthesis) are
+    # accepted and match pytest's selection over excluded proofs.
+    workflow_filters = [
+        (shard["shard"], shard["pytest_filter"])
+        for shard in ci["jobs"]["test-formal"]["strategy"]["matrix"]["include"]
+    ] + [
+        (f"test-synthesis:{row['shard']}", row["pytest_filter"])
+        for row in ci["jobs"]["test-synthesis"]["strategy"]["matrix"]["include"]
+    ]
+    for label, expr in workflow_filters:
         compiled = Expression.compile(expr)
         expected_matches = [
             name
@@ -97,9 +105,7 @@ def test_ric3_unavailable_tasks_are_excluded_and_pinned(
                 )
             )
         ]
-        assert ci_formal.ric3_not_run_for_expression(expr) == expected_matches, shard[
-            "shard"
-        ]
+        assert ci_formal.ric3_not_run_for_expression(expr) == expected_matches, label
 
     cli = subprocess.run(
         [
@@ -129,13 +135,7 @@ def test_ric3_unavailable_tasks_are_excluded_and_pinned(
 
     # Path 1: fresh queue run (CHECK_QUEUE=true).
     (tmp_path / "formal-queue.json").write_text(
-        json.dumps(
-            {
-                "tasks": [{"nodeid": "example", "outcome": "passed"}],
-                "ric3_not_run": [sample],
-                "ric3_not_run_count": 1,
-            }
-        ),
+        json.dumps({"tasks": [{"nodeid": "example", "outcome": "passed"}]}),
         encoding="utf-8",
     )
     step_out = tmp_path / "gh_output"
@@ -156,9 +156,43 @@ def test_ric3_unavailable_tasks_are_excluded_and_pinned(
         capture_output=True,
         check=True,
     )
-    expected_note = ci_formal.format_ric3_not_run([sample])
+    expected_note = ci_formal.format_ric3_not_run(tagctl_expected)
     assert expected_note in proc.stderr
     assert expected_note in step_sum.read_text(encoding="utf-8")
+
+    # Missing filter (variable unset) lists every excluded proof on both paths.
+    assert ci_formal.ric3_not_run_for_expression(None) == sorted(listed)
+    all_note = ci_formal.format_ric3_not_run(sorted(listed))
+    for flag in ([], ["-S"]):
+        missing_cli = subprocess.run(
+            ["python3", *flag, str(root / "tests/ci_formal.py"), "ric3-not-run"],
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        assert missing_cli.stdout.strip() == all_note
+    for check_queue in ("true", "false"):
+        unset_env = {
+            **os.environ,
+            "CHECK_QUEUE": check_queue,
+            "SHARD": "All",
+            "GITHUB_OUTPUT": str(tmp_path / f"gh_output_unset_{check_queue}"),
+            "GITHUB_STEP_SUMMARY": str(tmp_path / f"gh_summary_unset_{check_queue}"),
+            "FROST_REUSE_REPORT": "ci-reuse-report.jsonl",
+        }
+        unset_env.pop("PYTEST_FILTER", None)
+        unset_proc = subprocess.run(
+            ["bash", "-ec", run_script],
+            cwd=tmp_path,
+            env=unset_env,
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        assert all_note in unset_proc.stderr
+        assert all_note in Path(unset_env["GITHUB_STEP_SUMMARY"]).read_text(
+            encoding="utf-8"
+        )
 
     # Path 2: warm reuse hit (CHECK_QUEUE=false, no formal-queue.json).
     (tmp_path / "formal-queue.json").unlink()
@@ -208,16 +242,50 @@ def test_ric3_unavailable_tasks_are_excluded_and_pinned(
     assert "Not run (" not in clean_proc.stderr
     assert "Not run (" not in clean_sum.read_text(encoding="utf-8")
 
-    # Malformed and unsupported expressions match pytest's verdict and fail closed.
-    probe_exprs = [
+    # Every accepted sample means the same in pinned pytest (one direction).
+    accepted_samples = [
+        "tag_controller",
+        "TAG_CONTROLLER",
+        "(rvy and hybrid)",
+        "( rvy and hybrid )",
+        "test_formal[rvy_sail_ref_]",
+        "not tag_controller",
+    ]
+    for expr in accepted_samples:
+        compiled = Expression.compile(expr)
+        expected = [
+            name
+            for name in sorted(listed)
+            if compiled.evaluate(
+                lambda word, /, **kw: (
+                    not kw
+                    and word.casefold()
+                    in (
+                        f"tests/test_run_formal.py::TestFormalVerification"
+                        f"::test_formal[{name}]"
+                    ).casefold()
+                )
+            )
+        ]
+        assert ci_formal.ric3_not_run_for_expression(expr) == expected, expr
+
+    # Refused samples exit nonzero on both summary paths, with and without -S.
+    (tmp_path / "formal-queue.json").write_text(
+        json.dumps({"tasks": [{"nodeid": "example", "outcome": "passed"}]}),
+        encoding="utf-8",
+    )
+    refused_samples = [
         "",
-        "   \t  ",
-        "tag_controller\n",
+        " ",
+        " tag_controller",
+        "tag_controller ",
+        "tag_controller  and hybrid",
+        "tag_controller\thybrid",
+        "tag_controller\nhybrid",
+        "\ntag_controller",
+        "\u017fail",
         "tag_controller|hybrid",
         "tag_controller&hybrid",
-        "tag_controller*",
-        "tag_controller$1",
-        "tag_controller;hybrid",
         "'tag_controller'",
         '"tag_controller"',
         "tag_controller and",
@@ -228,39 +296,18 @@ def test_ric3_unavailable_tasks_are_excluded_and_pinned(
         "tag_controller)",
         "()",
         "tag_controller hybrid",
-        "a:b+c-d.e[f]\\g/h",
+        "a:b",
+        "a.b",
+        "a-b",
     ]
-    for expr in probe_exprs:
-        try:
-            compiled = Expression.compile(expr)
-        except SyntaxError:
-            pytest_ok = False
-            pytest_matches: list[str] | None = None
-        else:
-            pytest_ok = True
-            pytest_matches = [
-                name
-                for name in sorted(listed)
-                if compiled.evaluate(
-                    lambda word, /, **kw: (
-                        not kw
-                        and word.casefold()
-                        in (
-                            f"tests/test_run_formal.py::TestFormalVerification"
-                            f"::test_formal[{name}]"
-                        ).casefold()
-                    )
-                )
-            ]
-        if pytest_ok:
-            assert ci_formal.ric3_not_run_for_expression(expr) == pytest_matches, expr
-        else:
-            with pytest.raises(ValueError):
-                ci_formal.ric3_not_run_for_expression(expr)
+    for expr in refused_samples:
+        with pytest.raises(ValueError):
+            ci_formal.ric3_not_run_for_expression(expr)
+        for flag in ([], ["-S"]):
             bad_cli = subprocess.run(
                 [
                     "python3",
-                    "-S",
+                    *flag,
                     str(root / "tests/ci_formal.py"),
                     "ric3-not-run",
                     expr,
@@ -268,14 +315,15 @@ def test_ric3_unavailable_tasks_are_excluded_and_pinned(
                 text=True,
                 capture_output=True,
             )
-            assert bad_cli.returncode != 0, expr
-            assert "ci_formal:" in bad_cli.stderr, (expr, bad_cli.stderr)
-            bad_warm = subprocess.run(
+            assert bad_cli.returncode != 0, (expr, flag)
+            assert "ci_formal:" in bad_cli.stderr, (expr, flag, bad_cli.stderr)
+        for check_queue in ("true", "false"):
+            bad_sum = subprocess.run(
                 ["bash", "-ec", run_script],
                 cwd=tmp_path,
                 env={
                     **os.environ,
-                    "CHECK_QUEUE": "false",
+                    "CHECK_QUEUE": check_queue,
                     "SHARD": "RVY tag controller",
                     "PYTEST_FILTER": expr,
                     "GITHUB_OUTPUT": str(tmp_path / "gh_output_bad"),
@@ -285,5 +333,5 @@ def test_ric3_unavailable_tasks_are_excluded_and_pinned(
                 text=True,
                 capture_output=True,
             )
-            assert bad_warm.returncode != 0, expr
-            assert "ci_formal:" in bad_warm.stderr, (expr, bad_warm.stderr)
+            assert bad_sum.returncode != 0, (expr, check_queue)
+            assert "ci_formal:" in bad_sum.stderr, (expr, check_queue, bad_sum.stderr)
