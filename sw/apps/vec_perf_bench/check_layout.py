@@ -86,9 +86,9 @@ RELOCATED_CALLERS = {
 VECTOR_OPCODES = {0x07, 0x27, 0x57}
 
 
-def _jal_target(pc: int, insn: int) -> int | None:
-    """Return the target of a RISC-V `j` (`jal x0, offset`) instruction."""
-    if (insn & 0xFFF) != 0x06F:
+def _jal_target(pc: int, insn: int, rd: int = 0) -> int | None:
+    """Decode JAL only for the expected destination register."""
+    if (insn & 0xFFF) != (rd << 7 | 0x06F):
         return None
     imm = (
         ((insn >> 31) & 1) << 20
@@ -276,12 +276,12 @@ def check(reference: Path, candidate: Path) -> dict:
     }
 
 
-def _callback_address(pc: int, target: int) -> bytes:
-    """Encode AUIPC a2 and ADDI a2,a2 for bench_pair's vector argument."""
+def _callback_address(pc: int, target: int, rd: int = 12) -> bytes:
+    """Encode the AUIPC and ADDI that load a callback argument."""
     delta = target - pc
     high = (delta + 0x800) & 0xFFFFF000
     low = (delta & 0xFFF) << 20
-    return struct.pack("<II", high | 0x617, low | 0x60613)
+    return struct.pack("<II", high | rd << 7 | 0x17, low | rd << 15 | rd << 7 | 0x13)
 
 
 def _relocate_callbacks(body: bytes, address: int, targets: dict[int, int]) -> bytes:
@@ -308,6 +308,42 @@ def _relocate_callbacks(body: bytes, address: int, targets: dict[int, int]) -> b
     return bytes(relocated)
 
 
+def _matches_copy_driver(
+    expected: bytes,
+    actual: bytes,
+    address: int,
+    vector_table: int,
+    scalar: int,
+    scalar_table: int,
+    compare: int,
+    compare_copy: int,
+) -> bool:
+    """After vector relocation, allow only the m8 scalar table and call."""
+    # The m8 row loads a2, a1 and a0, sets the length and calls bench_pair.
+    # The m1 row also uses the word loop and must keep the original address.
+    if len(expected) != len(actual):
+        return False
+    for pos in range(0, len(expected) - 35, 2):
+        pc = address + pos
+        if expected[pos : pos + 8] != _callback_address(pc, vector_table):
+            continue
+        if expected[pos + 8 : pos + 16] != _callback_address(pc + 8, scalar, 11):
+            continue
+        call = pos + 32
+        return (
+            _jal_target(pc + 32, struct.unpack_from("<I", expected, call)[0], 1)
+            == compare
+            and _jal_target(pc + 32, struct.unpack_from("<I", actual, call)[0], 1)
+            == compare_copy
+            and expected[: pos + 8] == actual[: pos + 8]
+            and actual[pos + 8 : pos + 16]
+            == _callback_address(pc + 8, scalar_table, 11)
+            and expected[pos + 16 : call] == actual[pos + 16 : call]
+            and expected[call + 4 :] == actual[call + 4 :]
+        )
+    return False
+
+
 def check_main_layout(reference: Path, candidate: Path) -> dict:
     """Preserve the admitted layout and instructions outside updated kernels."""
     old, new = symbols(reference), symbols(candidate)
@@ -332,6 +368,13 @@ def check_main_layout(reference: Path, candidate: Path) -> dict:
             failures.append(f"invalid appended callback: {name}")
             continue
         targets[address] = entry
+    paired = "bench_copy_pair" in new and "bench_copy_pair" not in old
+    if paired:
+        for name in ("copy_word_placements", "copy_m8_placements", "bench_copy_pair"):
+            [(entry, length, _)] = new[name]
+            if not (start <= entry < entry + length <= start + size):
+                failures.append(f"copy comparison outside extension: {name}")
+        targets[old["copy_m8_v"][0][0]] = new["copy_m8_placements"][0][0]
     for name in (".boot", ".rodata", ".data", ".sdata", ".text.vstr_early"):
         if name not in old_sections:
             continue
@@ -346,13 +389,37 @@ def check_main_layout(reference: Path, candidate: Path) -> dict:
         ):
             failures.append(f"original symbol moved or changed size: {name}")
             continue
+        if paired and name == "copy_m8_v" and "copy_m8_v_layout" in old:
+            # The single fixed copy has moved to the first matched slot.
+            [(entry, count, binding)] = new[name]
+            if (
+                entry != new["m8_0"][0][0]
+                or count != values[0][1]
+                or binding != "T"
+                or not (start <= entry < entry + count <= start + size)
+            ):
+                failures.append("invalid first matched m8 callback")
+            continue
         for address, length, kind in values:
             if kind.lower() not in {"t", "w"} or not length:
                 continue
             original = contents(before, old_sections, address, length)
             updated = contents(after, new_sections, address, length)
             if name == "bench_workloads" and targets:
-                if _relocate_callbacks(original, address, targets) != updated:
+                expected = _relocate_callbacks(original, address, targets)
+                if paired:
+                    if not _matches_copy_driver(
+                        expected,
+                        updated,
+                        address,
+                        new["copy_m8_placements"][0][0],
+                        old["vperf_copy_word_s"][0][0],
+                        new["copy_word_placements"][0][0],
+                        old["bench_pair"][0][0],
+                        new["bench_copy_pair"][0][0],
+                    ):
+                        failures.append("driver changed beyond the copy comparison")
+                elif expected != updated:
                     failures.append(
                         "benchmark driver changed beyond callback addresses"
                     )

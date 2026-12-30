@@ -4717,7 +4717,9 @@ Equality is not a win, and rounded ratios never decide the gate.
 `memcpy_m8_word_256` exercises the fixed-size aligned copy in `vec_string`.
 Its vector side issues a 128-byte e64/m8 load and store before copying the
 tail with scalar words. The scalar side uses a 64-bit word loop.
-The timed fence includes completion of both kinds of stores.
+The timed fence includes completion of both kinds of stores. This row
+sums the best samples at eight matched entry offsets per side. The strict
+comparison of those totals is equivalent to comparing unrounded means.
 
 The nine additional memcpy, memmove and memset probes at 16/32/64 bytes
 report measured results without a performance requirement. The three original

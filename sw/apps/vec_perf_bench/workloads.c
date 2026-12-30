@@ -523,14 +523,38 @@ static NOINLINE void dot_mac_v(void)
 {
     output.u64[0] = (uint32_t) dot_i32_rvv_vmacc(a32, b32, N);
 }
-static NOINLINE void copy_word_s(void)
+static inline __attribute__((always_inline)) void copy_words_256(void)
 {
     const uint64_t *src = (const uint64_t *) text;
     for (size_t i = 0; i < B / 8; i++)
         output.u64[i] = src[i];
 }
+static NOINLINE void copy_word_s(void)
+{
+    copy_words_256();
+}
+
+#ifdef VPERF_STABLE_LAYOUT
+#define SCALAR_COPY(offset)                                                                        \
+    __attribute__((noipa, section(".vcopy.s" #offset))) static void word_##offset(void)            \
+    {                                                                                              \
+        copy_words_256();                                                                          \
+    }
+SCALAR_COPY(0)
+SCALAR_COPY(8)
+SCALAR_COPY(16)
+SCALAR_COPY(24)
+SCALAR_COPY(32)
+SCALAR_COPY(40)
+SCALAR_COPY(48)
+SCALAR_COPY(56)
+#undef SCALAR_COPY
+
+__attribute__((section(".vcopy.table"))) const bench_fn copy_word_placements[COPY_PLACEMENTS] = {
+    word_0, word_8, word_16, word_24, word_32, word_40, word_48, word_56};
+#endif
 /* Retain the variable-length m8 caller in its original slot. */
-static __attribute__((noinline, section(".vstr_early.mem"))) void copy_m8_v(void)
+static __attribute__((noinline, used, section(".vstr_early.mem"))) void copy_m8_v(void)
 {
     memcpy_m8_rvv(output.bytes, text, B);
 }
@@ -772,7 +796,11 @@ unsigned bench_workloads(void)
     bench_pair("dot_i32_vwmul_n64", dot_i32_s, dot_wmul_v, &output, 8, 0);
     bench_pair("dot_i32_vmacc_n64", mac_i32_s, dot_mac_v, &output, 8, 0);
     length = B;
+#ifdef VPERF_STABLE_LAYOUT
+    bench_copy_pair("memcpy_m8_word_256", copy_word_placements, copy_m8_placements, &output, B, 0);
+#else
     bench_pair("memcpy_m8_word_256", copy_word_s, copy_m8_v, &output, B, 0);
+#endif
     bench_pair("memcpy_m1_word_256", copy_word_s, copy_m1_v, &output, B, 0);
     bench_pair("dot_f16_fma_n64", dot_half_s, dot_half_v, &output, 2, 0);
     bench_pair("dot_f16_fwma_n64", dot_halfwide_s, dot_halfwide_v, &output, 4, 0);
