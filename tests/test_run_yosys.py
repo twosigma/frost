@@ -1492,6 +1492,32 @@ def test_vec_int_lane_lut_budget() -> None:
 
 
 @pytest.mark.synthesis
+@pytest.mark.parametrize("lanes", [2, 4])
+def test_vec_fp_sum_beat_ram(lanes: int, tmp_path: Path) -> None:
+    """Keep one distributed source memory with whole-beat reads and writes."""
+    vector = "hw/rtl/cpu_and_mem/cpu/vector"
+    model = tmp_path / "sum.json"
+    _evaluate_module(
+        "read_verilog",
+        "vec_fp_sum",
+        [f"{vector}/vec_f2f_widen.sv", f"{vector}/vec_fp_sum.sv"],
+        {"LANES": lanes},
+        [],
+        ["memory_collect", f"write_json {model}"],
+    )
+    cells = json.loads(model.read_text())["modules"]["vec_fp_sum"]["cells"]
+    data = cells["data_q"]
+    assert data["type"] == "$mem_v2"
+    assert data["attributes"].get("ram_style") == "distributed"
+    params = data["parameters"]
+    assert int(params["WIDTH"], 2) == 64 * lanes
+    assert int(params["SIZE"], 2) == 32
+    assert int(params["RD_PORTS"], 2) == int(params["WR_PORTS"], 2) == 1
+    assert params["RD_CLK_ENABLE"] == "0"
+    assert params["WR_CLK_ENABLE"] == "1"
+
+
+@pytest.mark.synthesis
 @pytest.mark.parametrize("reader", READERS)
 @pytest.mark.parametrize("vlen", [128, 256, 512])
 def test_vec_engine_byte_enables(vlen: int, reader: str) -> None:
@@ -1855,6 +1881,21 @@ def whole_unpacked_array_assignments(source: str) -> list[tuple[int, str]]:
                     offset = module.start() + match.start(side)
                     found.append((text.count("\n", 0, offset) + 1, name))
     return found
+
+
+def test_vec_fp_sum_flat_words() -> None:
+    """Vivado needs one packed dimension to infer the source queue RAM."""
+    # Yosys flattens both declarations to the same memory. Vivado keeps
+    # an array of packed lanes in flops even with ram_style set.
+    root = Path(__file__).resolve().parents[1]
+    source = root / "hw/rtl/cpu_and_mem/cpu/vector/vec_fp_sum.sv"
+    text = _blank_strings_and_comments(source.read_text())
+    dimensions = [
+        len(re.findall(_DIM, decl.group("dims")))
+        for decl in _DECLARATION.finditer(text)
+        if decl.group("name") == "data_q" and decl.group("type") not in _NOT_TYPES
+    ]
+    assert dimensions == [1], "Store each beat as one flat packed word"
 
 
 def test_vector_rtl_has_no_whole_unpacked_array_assignments() -> None:

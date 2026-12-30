@@ -305,7 +305,7 @@ module vec_fp_sum_formal #(
           ) || a == value_q[lane]);
         end
         if (check) begin
-          d_value : assert (!waits || dut.data_q[beat_slot][lane] == value_q[lane]);
+          d_value : assert (!waits || dut.data_q[beat_slot][64*lane+:64] == value_q[lane]);
           o_past :
           assert (!seen || !active_q[lane] ||
               (waits && !(beat_slot == head_slot && lane < int'(dut.elem_q))) ||
@@ -696,7 +696,7 @@ module vec_fp_sum_formal #(
           if (pl <= dut.count_q) begin
             for (int k = 0; k < LANES; k++) begin
               if (dut.active_q[s][k] && !(slot_t'(s) == head_slot && k < int'(dut.elem_q)))
-                queue_xor ^= dut.data_q[s][k][bit_pos_q];
+                queue_xor ^= dut.data_q[s][64*k+int'(bit_pos_q)];
             end
           end
         end
@@ -745,7 +745,7 @@ module vec_fp_sum_formal #(
     for (genvar lane = 0; lane < LANES; lane++) begin : g_unord_lane
       always_ff @(posedge i_clk) begin
         if (check) begin
-          d_value : assert (!waits || dut.data_q[beat_slot][lane] == value_q[lane]);
+          d_value : assert (!waits || dut.data_q[beat_slot][64*lane+:64] == value_q[lane]);
           o_past :
           assert (!seen || !active_q[lane] ||
               (waits && !(beat_slot == head_slot && lane < int'(dut.elem_q))) ||
