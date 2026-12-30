@@ -915,6 +915,9 @@ module h2_dispatch #(
       .i_fatal_stop(i_fatal_stop_q),
       .o_pc(o_pc_d),
       .o_fetch_pa0(o_fetch_pa0_d),
+`ifdef OOC_RVY
+      .o_fetch_pa0_cached(),
+`endif
       .o_fetch_pa1(o_fetch_pa1_d),
       .o_fetch_split_hint(o_fetch_split_hint_d),
       .o_fetch_pa_valid(o_fetch_pa_valid_d),

@@ -118,7 +118,7 @@ proc validate_case_projection {fields approval} {
         error "rvy option"
     }
     if {[llength [lsearch -all -exact $defs OOC_RVY]] !=
-        ($want_rvy && $h in {2 3 4 5 9})} {error "OOC_RVY"}
+        ($want_rvy && $h in {1 2 3 4 5 7 8 9})} {error "OOC_RVY"}
     if {[llength [lsearch -all -exact $defs OOC_RVY_HYBRID]] !=
         ($want_hybrid && $h in {6 8})} {error "OOC_RVY_HYBRID"}
     return $cfg
