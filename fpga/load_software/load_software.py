@@ -1149,9 +1149,7 @@ def purecap_only_app_error(
 def _read_build_config(app_dir: Path) -> dict[str, str]:
     """Return an app's build stamp fields, or {} without a readable stamp."""
     try:
-        return _build_config_fields(
-            (app_dir / ".frost-build-config.bin").read_bytes()
-        )
+        return _build_config_fields((app_dir / ".frost-build-config.bin").read_bytes())
     except (OSError, ValueError):
         return {}
 
@@ -1186,7 +1184,9 @@ def image_design_error(
         design = (
             "the RVY hybrid design"
             if rvy_hybrid
-            else "the purecap-only RVY design" if purecap_only else "a design without RVY"
+            else "the purecap-only RVY design"
+            if purecap_only
+            else "a design without RVY"
         )
         return f"{app_dir.name} holds a purecap image that {design} does not run"
     if purecap_only:
@@ -2001,10 +2001,10 @@ def main() -> None:
     if args.rvy_hybrid is None:
         args.rvy_hybrid = DEFAULT_RVY
     rvy_hybrid = args.rvy_hybrid
-    if rvy_hybrid and args.software_app == "ddr_walk":
+    if rvy_hybrid and args.software_app in {"ddr_walk", "x3_ecc_capture_order"}:
         parser.error(
-            "ddr_walk covers all of DDR, and the RVY design's capability tag table "
-            "is there; it needs an image built with --no-rvy"
+            f"{args.software_app} covers all of DDR, and the RVY design's capability "
+            "tag table is there; it needs an image built with --no-rvy"
         )
 
     # The firmware payloads use the recorded vector length in their device tree.

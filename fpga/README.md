@@ -878,12 +878,16 @@ in place. On VCU118 let flash boot finish first. Use the matching
 `--vector` setting on a vector VCU118.
 
 ```bash
-./fpga/hw_regression.py --board x3 ddr_walk ddr_ecc
-./fpga/hw_regression.py --board vcu118 ddr_walk ddr_ecc
+./fpga/hw_regression.py --board x3 --no-rvy-hybrid ddr_walk ddr_ecc
+./fpga/hw_regression.py --board vcu118 --no-rvy-hybrid ddr_walk ddr_ecc
 ```
 
 Code, stack and data stay in BRAM, and the loader writes no DDR for this
 application. It stops unless cell name or protocol identify both masters.
+The walk and its `--check-walk` readback need an image built with `--no-rvy`:
+they reach the last line of DDR, where a design with a capability tag table
+keeps the table and refuses both. `hw_regression.py` needs `--no-rvy-hybrid`
+for X3 and unrecorded VCU118 images of that build.
 On X3 the program reads every byte of all 16,777,216 initialized lines
 before its first DDR store. It then walks a one and a zero through all
 512 positions on each of twelve lines spanning the two bank groups,

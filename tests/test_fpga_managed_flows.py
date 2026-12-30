@@ -1537,9 +1537,7 @@ def test_tcl_capability_loads_stay_held_and_below_the_table(
     assert not [w for w in _completed_writes(result.stdout) if w[0] == "ddr"]
 
 
-@pytest.mark.parametrize(
-    "tag_table", [True, False], ids=["capability", "without-rvy"]
-)
+@pytest.mark.parametrize("tag_table", [True, False], ids=["capability", "without-rvy"])
 def test_loader_gives_the_tcl_script_the_design(
     monkeypatch: pytest.MonkeyPatch, tag_table: bool
 ) -> None:
@@ -2029,6 +2027,10 @@ proc get_property {key object} {
         PART {return $::env(TEST_ECC_PART)}
         CELL_NAME {return [dict get {bram jtag_to_axi_bridge ddr ddr_subsys/jtag_axi_ddr} $object]}
         NAME {return $object}
+        STATUS.RRESP {
+            if {[info exists ::env(TEST_WALK_REFUSED)]} {return DECERR}
+            return OKAY
+        }
         DATA {
             if {$object eq "walkrd"} {return [dict get $::env(TEST_WALK_DATA) $::address]}
             if {[info exists ::env(TEST_ECC_WRONG_WINDOW)]} {
@@ -2395,6 +2397,16 @@ def test_walk_jtag_readback(
             f"TXN ddr -type read -address {a:#010x} -len 16" for a in offsets
         ]
         assert txns[4] == f"TXN ddr -type read -address {offsets[-1] + 64:#010x} -len 1"
+
+    # A capability design refuses these reads: stop at the first.
+    monkeypatch.setenv("TEST_WALK_REFUSED", "1")
+    assert ecc.main() == 1
+    captured = capsys.readouterr()
+    assert "DDR walk readback refused" in captured.out + captured.err
+    transcript = results[-1].stdout.splitlines()
+    assert [line for line in transcript if line.startswith("TXN ")] == [
+        "TXN ddr -type read -address 0x00000000 -len 16"
+    ]
 
 
 def test_ecc_register_offsets_match_the_controller() -> None:
@@ -4308,14 +4320,15 @@ def test_loader_defaults_to_the_default_design(
 def test_hybrid_design_refuses_the_whole_ddr_walk(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The DDR walk would write the capability tag table, where accesses fault."""
+    """These diagnostics reach the capability tag table, where accesses fault."""
     monkeypatch.delenv("FROST_LINUX_RVY_HYBRID", raising=False)
-    argv = ["load", "x3", "ddr_walk", "--build-only", "--rvy-hybrid"]
-    monkeypatch.setattr(sys, "argv", argv)
-    with pytest.raises(SystemExit) as rejected:
-        loader.main()
-    assert rejected.value.code == 2
-    assert "ddr_walk covers all of DDR" in capsys.readouterr().err
+    for name in ("ddr_walk", "x3_ecc_capture_order"):
+        argv = ["load", "x3", name, "--build-only", "--rvy-hybrid"]
+        monkeypatch.setattr(sys, "argv", argv)
+        with pytest.raises(SystemExit) as rejected:
+            loader.main()
+        assert rejected.value.code == 2
+        assert f"{name} covers all of DDR" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("board, capacity", (("vcu118", 1 << 31), ("x3", 1 << 30)))
@@ -5320,9 +5333,7 @@ def test_prebuilt_capability_images_end_below_the_tag_table(
     memory = change.get("memory", 4096)
     elf.extend(struct.pack("<IIQQQQQQ", 1, 6, 64, address, physical, 4, memory, 1))
     if error is None:
-        loader.inspect_debug_elf(
-            bytes(elf), True, ddr_bytes=usable, tag_table=True
-        )
+        loader.inspect_debug_elf(bytes(elf), True, ddr_bytes=usable, tag_table=True)
         return
     with pytest.raises(ValueError, match=error):
         loader.inspect_debug_elf(bytes(elf), True, ddr_bytes=usable, tag_table=True)
@@ -5337,9 +5348,7 @@ def test_prebuilt_capability_zero_fill_is_checked(tmp_path: Path) -> None:
     struct.pack_into("<Q", elf, 32, len(elf))
     struct.pack_into("<HH", elf, 54, 56, 1)
     # Four file bytes at the bottom of DDR, zero filled into the table.
-    elf.extend(
-        struct.pack("<IIQQQQQQ", 1, 6, 64, 0x80000000, 0x80000000, 4, memory, 1)
-    )
+    elf.extend(struct.pack("<IIQQQQQQ", 1, 6, 64, 0x80000000, 0x80000000, 4, memory, 1))
     app = tmp_path / "hello_world"
     write_prebuilt(app, bytes(elf), FPGA_CPU_CLK_FREQ="1")
     loader.validate_prebuilt_app(app, 1, "bram", True)

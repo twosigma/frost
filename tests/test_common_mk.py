@@ -1158,3 +1158,31 @@ def test_physical_limit_carry_needs_its_page_outside_the_tag_table(
             assert "capability tag table" in result.stderr
         else:
             assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    ("app", "defines", "refused"),
+    [
+        ("ddr_walk", (), False),
+        ("ddr_walk", TAG_TABLE_FLAGS, True),
+        ("ddr_walk", (*TAG_TABLE_FLAGS, "-DDDR_WALK_SIM"), False),
+        ("x3_ecc_capture_order", (), False),
+        ("x3_ecc_capture_order", TAG_TABLE_FLAGS, True),
+    ],
+)
+def test_whole_ddr_diagnostics_refuse_a_tag_table(
+    app: str, defines: tuple[str, ...], refused: bool
+) -> None:
+    """Diagnostics that reach the last line of DDR do not build over a tag table."""
+    result = subprocess.run(
+        ["cc", "-E", "-I../../lib/include", *defines, "main.c"],
+        cwd=REPO_ROOT / "sw/apps" / app,
+        capture_output=True,
+        text=True,
+        timeout=TEST_PROCESS_TIMEOUT_S,
+    )
+    if refused:
+        assert result.returncode != 0
+        assert "without RVY" in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr

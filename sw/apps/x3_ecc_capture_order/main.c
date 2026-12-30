@@ -23,6 +23,12 @@
 #include "trap.h"
 #include "uart.h"
 
+/* LINE_B, the last line of DDR, is in the capability tag table of an RVY
+ * design, which also refuses the injection of errors. */
+#ifdef FROST_RVY_TAG_TABLE
+#error X3 ECC injection needs a build for a design without RVY
+#endif
+
 #define LINE_A 0x80000040ul
 #define LINE_B 0xbfffffc0ul
 #define DATA 0xa55aa55aa55aa55aul

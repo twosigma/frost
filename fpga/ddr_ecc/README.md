@@ -1,5 +1,11 @@
 # X3 ECC capture order
 
+Use an image built with `build.py --no-rvy`. The diagnostic writes the last
+line of DDR and injects errors through the ECC controller, and a design with a
+capability tag table keeps the table there, refuses the injection register's
+writes and refuses JTAG DDR accesses while the processor runs. The scripts
+check every response and stop at a refusal.
+
 Use this destructive diagnostic by itself. It requires an X3 with the
 ordinary ECC reader, a local JTAG server and exclusive use of its UART.
 The BRAM program waits for commands. Only its commanded loads should read
@@ -60,7 +66,8 @@ The default X3 image must use the same CPU frequency as the software build.
 ./fpga/load_software/load_software.py x3 --list-targets
 export X3='<exact X3 target>'
 export UART=/dev/ttyUSB3
-./fpga/load_software/load_software.py x3 x3_ecc_capture_order --target-exact "$X3"
+./fpga/load_software/load_software.py x3 x3_ecc_capture_order --no-rvy-hybrid \
+    --target-exact "$X3"
 set -o pipefail
 vivado -mode batch -nojournal -nolog -source fpga/ddr_ecc/x3_ecc_capture_order.tcl \
     -tclargs "$X3" "$UART" 2>&1 | tee x3-ecc.log
