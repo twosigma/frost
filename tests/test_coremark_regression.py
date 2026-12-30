@@ -291,6 +291,7 @@ def test_record_requires_valid_evidence(tmp_path: Path) -> None:
 def _design_without_rvy(monkeypatch: pytest.MonkeyPatch) -> None:
     """Run the tool for the design without RVY, whose rated clocks scores use."""
     monkeypatch.setattr(hw, "DEFAULT_RVY", False)
+    hw._linux_console_scanner.reset()
     # main() exports these for the loader it runs; put them back afterwards.
     for name in ("FROST_LINUX_RVY_HYBRID", hw.CPU_CLK_ENV):
         monkeypatch.setenv(name, "")
@@ -1325,3 +1326,475 @@ def test_publish_requires_end_marker(tmp_path: Path, path: Path, marker: str) ->
         coremark_docs.publish(source, tmp_path)
     assert not (tmp_path / cm.BASELINE).exists()
     assert all(dest.read_text() == text for dest, text in files.items())
+
+
+@pytest.mark.parametrize("variant", ["bram-pgo", "linux-pgo"])
+@pytest.mark.parametrize("first", ["miss", "pass"])
+@pytest.mark.parametrize("second", ["timeout", "env-error"])
+@pytest.mark.parametrize("keep_going", [False, True])
+def test_coremark_keeps_first_failure_on_later_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    variant: str,
+    first: str,
+    second: str,
+    keep_going: bool,
+) -> None:
+    """A measured FAIL survives a later timeout or environment error."""
+    if variant == "bram-pgo" and second == "env-error":
+        return
+    baseline = _reference()
+    record = cm.Record(
+        "f" * 40, baseline.board, baseline.vector, baseline.cpu_mhz, baseline.ddr_mhz
+    )
+    calls: list[str] = []
+    linux = (
+        hw.LinuxCoreMark(
+            "frost_coremark_pgo",
+            "e" * 64,
+            _flags("pgo"),
+            "-DMEM_METHOD=MEM_STACK",
+            "musl",
+        )
+        if variant == "linux-pgo"
+        else None
+    )
+
+    def report_fn(*args: Any) -> Any:
+        dataset = args[2] if variant == "linux-pgo" else args[4]
+        calls.append(dataset)
+        if dataset == "validation":
+            if second == "timeout":
+                raise TimeoutError("console timed out")
+            raise hw.LinuxEnvironmentError("guest unavailable")
+        ticks = 2100000000 if first == "miss" else 2000000000
+        return (
+            _bare_parse(variant, dataset, ticks)
+            if variant == "bram-pgo"
+            else _linux_parse(dataset, ticks)
+        )
+
+    def _bare_parse(_v: str, dataset: str, ticks: int) -> Any:
+        return parse_bare_coremark_report(
+            _bare_report("pgo", dataset, ticks=ticks), dataset
+        )
+
+    def _linux_parse(dataset: str, ticks: int) -> Any:
+        parsed = parse_linux_coremark_report(
+            _posix(dataset, 20000).replace("-O3", _flags("pgo")), dataset
+        )
+        return replace(
+            parsed,
+            compiler=f"{parsed.compiler} (riscv64-linux-musl)",
+            ticks=10500 if ticks > 2000000000 else 10000,
+        )
+
+    monkeypatch.setattr(hw, "_bare_coremark_report", report_fn)
+    monkeypatch.setattr(hw, "_linux_coremark_report", report_fn)
+    monkeypatch.setattr(
+        cm, "bare_build", lambda *a: ({"sw.txt": "b" * 64}, "-DMEM_METHOD=MEM_STACK")
+    )
+    res = hw.run_coremark_variant(
+        tmp_path,
+        -1,
+        variant,
+        10.0,
+        "hw",
+        [],
+        True,
+        linux,
+        record,
+        baseline,
+        1.0,
+        keep_going,
+    )
+    if not keep_going and first == "miss":
+        assert calls == ["performance"]
+        assert res["status"] == "FAIL"
+        assert "timed_out" not in res and "env_error" not in res
+        return
+    assert calls == ["performance", "validation"]
+    if first == "miss":
+        assert res["status"] == "FAIL"
+        marker = (
+            "validation TIMEOUT:" if second == "timeout" else "validation ENV_FAIL:"
+        )
+        assert res["note"].index("performance regression:") < res["note"].index(marker)
+    else:
+        assert res["status"] == (
+            "TIMEOUT" if second == "timeout" else hw.ENV_FAIL_STATUS
+        )
+    assert res.get("timed_out", False) == (second == "timeout")
+    assert ("env_error" in res) == (second == "env-error")
+
+    if variant == "linux-pgo" and first == "pass" and second == "env-error":
+        missing = hw.run_coremark_variant(
+            tmp_path,
+            -1,
+            variant,
+            10.0,
+            "hw",
+            [],
+            True,
+            "no build",
+            record,
+            baseline,
+            1.0,
+            True,
+        )
+        assert missing["status"] == hw.ENV_FAIL_STATUS
+        assert "env_error" not in missing
+
+
+@pytest.mark.parametrize("second", ["timeout", "env-error"])
+def test_main_retires_linux_console_after_fail_then_timeout(
+    rig: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    second: str,
+) -> None:
+    """Later Linux variants skip a lost console even when the first row stays FAIL."""
+    real_linux = hw._linux_coremark_report
+
+    def linux_miss_then_err(
+        fd: int, binary: Any, dataset: str, timeout: float, iterations: int
+    ) -> Any:
+        if binary.name == "frost_coremark_pgo" and dataset == "validation":
+            if second == "timeout":
+                raise TimeoutError("lost reply")
+            raise hw.LinuxEnvironmentError("console lost")
+        report = real_linux(fd, binary, dataset, timeout, iterations)
+        if binary.name == "frost_coremark_pgo" and dataset == "performance":
+            return replace(report, ticks=int(report.ticks * 1.1))
+        return report
+
+    monkeypatch.setattr(hw, "_linux_coremark_report", linux_miss_then_err)
+    assert rig.run("--keep-going", "coremark", "ddr_ecc") == 1
+    out = capsys.readouterr().out
+    assert "coremark-linux-pgo: FAIL" in out
+    for variant in ("linux-tuned", "linux-o3", "linux-o3-rvc"):
+        assert f"coremark-{variant}: ENV_FAIL" in out
+    assert not any(ev.startswith("linux-tuned") for ev in rig.events)
+    assert rig.events[-1] == "ecc"
+
+
+def test_bare_fail_then_timeout_does_not_retire_linux(
+    rig: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A bare CoreMark miss followed by timeout leaves the Linux stage eligible."""
+    real_bare = hw._bare_coremark_report
+
+    def bare_miss_then_timeout(
+        repo: Path,
+        fd: int,
+        board: str,
+        variant: str,
+        dataset: str,
+        timeout: float,
+        target: str,
+        extra: list[str],
+        vector: bool | None,
+    ) -> Any:
+        if variant == "bram-pgo" and dataset == "validation":
+            raise TimeoutError("bare lost")
+        report = real_bare(
+            repo, fd, board, variant, dataset, timeout, target, extra, vector
+        )
+        if variant == "bram-pgo" and dataset == "performance":
+            return replace(report, ticks=int(report.ticks * 1.1))
+        return report
+
+    monkeypatch.setattr(hw, "_bare_coremark_report", bare_miss_then_timeout)
+    assert rig.run("--keep-going", "coremark", "ddr_ecc") == 1
+    out = capsys.readouterr().out
+    assert "coremark-bram-pgo: FAIL" in out
+    assert "coremark-linux-pgo: PASS" in out
+
+
+def test_linux_failure_scanner_escapes_and_splits() -> None:
+    """Strip split terminal titles/colors before matching and clear on reset."""
+    title = "\x1b]0;root@DEBUG: ~\x07"
+    scanner = hw.LinuxFailureScanner()
+    assert scanner.feed(title) is False
+    for split in range(1, len(title)):
+        scanner.reset()
+        assert scanner.feed(title[:split]) is False
+        assert scanner.feed(title[split:]) is False
+        assert scanner.feed("\n") is False
+    # An unterminated OSC title suppresses its own line only; a newline ends it.
+    scanner.reset()
+    assert scanner.feed("\x1b]0;root@DEBUG: ~") is False
+    assert scanner.feed(" still title") is False
+    assert scanner.feed("\nOops\n") is True
+    # Color code split inside a failure marker still matches after cleaning.
+    colored = "Oo\x1b[31mps"
+    for split in range(1, len(colored)):
+        scanner.reset()
+        assert scanner.feed(colored[:split]) is False
+        assert scanner.feed(colored[split:]) is True
+    # Reset clears both pending text and prior match state.
+    scanner.reset()
+    assert scanner.feed("Oo") is False
+    scanner.reset()
+    assert scanner.feed("ps") is False
+    assert scanner.matched is False
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "boot-osc-whole",
+        "boot-osc-split",
+        "boot-loop-timeout",
+        "boot-to-finish-line",
+        "finish-line-to-post-wait",
+        "boot-to-coremark",
+        "coremark-perf-to-validation",
+        "healthy",
+    ],
+)
+def test_linux_failure_scanner_splits_across_all_borders_and_timeouts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Catch split Oo+ps across every Linux console reader border and timeout."""
+    scanner = hw.LinuxFailureScanner()
+    assert scanner.feed("Oo") is False
+    assert scanner.feed("ps") is True
+    scanner.reset()
+    assert scanner.feed("Oo") is False and scanner.feed("k\n") is False
+    hw._linux_console_scanner.reset()
+
+    if case in (
+        "boot-osc-whole",
+        "boot-osc-split",
+        "boot-loop-timeout",
+        "boot-to-finish-line",
+        "finish-line-to-post-wait",
+    ):
+        now = 0.0
+        uart_chunks = (
+            [b"\x1b]0;root@DEBUG: ~\x07\nREADY\n"]
+            if case == "boot-osc-whole"
+            else [b"\x1b]0;root@DE", b"BUG: ~\x07\nREADY\n"]
+            if case == "boot-osc-split"
+            else [b"Oo", b"ps"]
+            if case == "boot-loop-timeout"
+            else [b"FAIL_NOW Oo"]
+            if case == "boot-to-finish-line"
+            else [b"FAIL_NOW "]
+        )
+        grace_chunks = (
+            [b"ps"]
+            if case == "boot-to-finish-line"
+            else [b"Oo"]
+            if case == "finish-line-to-post-wait"
+            else []
+        )
+        post_chunks = [b"ps\n"] if case == "finish-line-to-post-wait" else []
+
+        def fake_popen(*_a: Any, **_kw: Any) -> Any:
+            return SimpleNamespace(
+                stdout=SimpleNamespace(fileno=lambda: 10),
+                poll=lambda: 0,
+                returncode=0,
+                wait=lambda timeout=None: 0,
+            )
+
+        loader_sent = False
+        in_grace = False
+        in_post = False
+
+        def fake_select(
+            rlist: list[Any], *_a: Any
+        ) -> tuple[list[int], list[int], list[int]]:
+            nonlocal now
+            if 10 in rlist and not loader_sent:
+                return [10], [], []
+            if uart_chunks or (in_grace and grace_chunks) or (in_post and post_chunks):
+                return [5], [], []
+            now += 1.0
+            return [], [], []
+
+        def fake_read(fd: int) -> bytes:
+            nonlocal loader_sent, now
+            if fd == 10:
+                if loader_sent:
+                    return b""
+                loader_sent = True
+                return f"{hw.LOAD_COMPLETE_SENTINEL}\n".encode()
+            if in_post and post_chunks:
+                return post_chunks.pop(0)
+            if in_grace and grace_chunks:
+                return grace_chunks.pop(0)
+            if uart_chunks:
+                return uart_chunks.pop(0)
+            now += 1.0
+            return b""
+
+        real_finish = hw.finish_line
+        real_read_for = hw.read_for_duration
+
+        def wrap_finish(*a: Any, **kw: Any) -> str:
+            nonlocal in_grace
+            in_grace = True
+            try:
+                return real_finish(*a, **kw)
+            finally:
+                in_grace = False
+
+        def wrap_post(*a: Any, **kw: Any) -> str:
+            nonlocal in_post
+            in_post = True
+            try:
+                return real_read_for(*a, **kw)
+            finally:
+                in_post = False
+
+        monkeypatch.setattr(hw.subprocess, "Popen", fake_popen)
+        monkeypatch.setattr(hw.os, "set_blocking", lambda *_a: None)
+        monkeypatch.setattr(hw, "drain", lambda *_a: None)
+        monkeypatch.setattr(hw, "finish_loader", lambda *_a: None)
+        monkeypatch.setattr(hw, "select", SimpleNamespace(select=fake_select))
+        monkeypatch.setattr(hw, "read_available", fake_read)
+        monkeypatch.setattr(hw, "finish_line", wrap_finish)
+        monkeypatch.setattr(hw, "read_for_duration", wrap_post)
+        monkeypatch.setattr(
+            hw, "time", SimpleNamespace(monotonic=lambda: now, sleep=lambda _d: None)
+        )
+        stage = hw.UartStage(
+            hw.LINUX_STAGE,
+            success_done=lambda b: "READY" in b,
+            failure_done=lambda b: "FAIL_NOW" in b,
+            judge=(
+                (lambda _b: (True, "ok"))
+                if case in ("boot-osc-whole", "boot-osc-split")
+                else (lambda b: (False, "oops" if "Oops" in b else "other"))
+            ),
+            failure_line_grace_s=1.0
+            if case not in ("boot-loop-timeout", "boot-osc-whole", "boot-osc-split")
+            else 0.0,
+            failure_post_wait_s=(
+                (lambda _b: 1.0) if case == "finish-line-to-post-wait" else None
+            ),
+        )
+        res = hw.run_uart_stage(tmp_path, 5, "x3", stage, 5.0, [], "hw")
+        if case in ("boot-osc-whole", "boot-osc-split"):
+            assert res["status"] == "PASS"
+            assert hw._linux_console_scanner.matched is False
+        else:
+            assert res["status"] == "FAIL"
+            assert hw._linux_console_scanner.matched is True
+        return
+
+    binary = hw.LinuxCoreMark(
+        "frost_coremark_o3", "e" * 64, _flags("o3"), "-DMEM_METHOD=MEM_STACK", "musl"
+    )
+    perf_body = "\n".join(
+        [
+            "2K performance run parameters for coremark.",
+            "CoreMark Size    : 666",
+            "Total ticks : 10000",
+            "Total time (secs): 10.000000",
+            "Iterations/Sec : 2000.000000",
+            "Iterations : 20000",
+            "Compiler version : GCC 15.3.0",
+            f"Compiler flags : {_flags('o3')}",
+            "Memory location : DDR (stack)",
+            "seedcrc : 0xe9f5",
+            "[0]crclist : 0xe714",
+            "[0]crcmatrix : 0x1fd7",
+            "[0]crcstate : 0x8e3a",
+            "[0]crcfinal : 0xe714",
+            "Correct operation validated. See README.md for run and reporting rules.",
+        ]
+    )
+    pending: list[bytes] = []
+    now = 0.0
+
+    def send(_fd: int, command: str) -> None:
+        tag = re.findall(r"CM_[0-9a-f]+", command)[0]
+        path = command.split("sha256sum ")[1].split()[0]
+        if case == "boot-to-coremark":
+            pending.append(b"ps")
+        elif case == "healthy":
+            pending.extend(
+                [
+                    f"k\n{tag} begin\n{'e' * 64}  {path}\n{tag} start\n".encode(),
+                    f"{perf_body}\n{tag} exit=0\n".encode(),
+                ]
+            )
+        elif " 0 0 0x66 " in command:
+            pending.extend(
+                [
+                    f"\n{tag} begin\n{'e' * 64}  {path}\n{tag} start\n".encode(),
+                    f"{perf_body}\n{tag} exit=0\nOo".encode(),
+                ]
+            )
+        else:
+            pending.append(b"ps")
+
+    def read(_fd: int) -> bytes:
+        nonlocal now
+        data = pending.pop(0)
+        if b"Total ticks" in data:
+            now = 10.0
+        elif (
+            case in ("boot-to-coremark", "coremark-perf-to-validation")
+            and data == b"ps"
+        ):
+            now = 60.0
+        return data
+
+    monkeypatch.setattr(hw, "send_uart_probe", send)
+    monkeypatch.setattr(
+        hw,
+        "select",
+        SimpleNamespace(select=lambda *_a: ([0], [], []) if pending else ([], [], [])),
+    )
+    monkeypatch.setattr(hw, "read_available", read)
+    monkeypatch.setattr(hw, "time", SimpleNamespace(monotonic=lambda: now))
+    if case in ("boot-to-coremark", "healthy"):
+        hw._linux_console_scanner.feed("Oo")
+    if case == "healthy":
+        assert (
+            hw._linux_coremark_report(-1, binary, "performance", 60.0, 20000).iterations
+            == 20000
+        )
+        assert hw._linux_console_scanner.matched is False
+        return
+    if case == "coremark-perf-to-validation":
+        assert (
+            hw._linux_coremark_report(-1, binary, "performance", 60.0, 20000).iterations
+            == 20000
+        )
+    with pytest.raises(ValueError, match=hw.LINUX_FAILURE_NOTE):
+        hw._linux_coremark_report(-1, binary, "validation", 60.0, 20000)
+
+
+def test_linux_coremark_cli_split_oops_fails_regression(
+    rig: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Split Oops across performance reply and validation read fails, never passes."""
+    real_read = hw.read_available
+
+    def read_with_split(fd: int) -> bytes:
+        data = real_read(fd)
+        if data.endswith(b"=0\n") and rig.events[-1] == "linux-pgo-performance":
+            return data + b"Oo"
+        if rig.events[-1] == "linux-pgo-validation":
+            return b"ps" + data
+        return data
+
+    monkeypatch.setattr(hw, "read_available", read_with_split)
+    assert rig.run("--keep-going", "coremark", "ddr_ecc") == 1
+    out = capsys.readouterr().out
+    assert "REGRESSION FAIL" in out
+    assert "coremark-linux-pgo: FAIL" in out
+    assert hw.LINUX_FAILURE_NOTE in out
+    for variant in ("linux-tuned", "linux-o3", "linux-o3-rvc"):
+        assert f"coremark-{variant}: ENV_FAIL" in out
+    assert rig.events[-1] == "ecc"
