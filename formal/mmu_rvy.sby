@@ -46,9 +46,10 @@ smtbmc boolector
 #   l2tlb: a hit in either array returns the stored field with the stored
 #     permissions, and a pass-through returns the walker's side signal.
 #   dmmu_leaf_bmc: for every op, leaf and CSR state, the data MMU's leaf result
-#     (fault, CHERI cause, tag clear) on a DTLB hit and on a walk response
-#     equals riscv_pkg::ypte_leaf_verdict, the order of the translation
-#     algorithm. Misalignment suppresses a tag clear only on a clean leaf.
+#     (fault, CHERI cause, tag clear) on a DTLB hit, S1 cache hit or walk
+#     response equals riscv_pkg::ypte_leaf_verdict. An atomic outside cached
+#     memory faults before a stale read generation. Misalignment suppresses
+#     a tag clear only on a clean leaf.
 #     A CHERI cause is a page fault with the VA. An op that is
 #     not marked as a capability access meets no capability rule.
 #   dmmu_capture: the registered packets, bypass and look-ahead of

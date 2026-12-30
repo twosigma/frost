@@ -1,6 +1,16 @@
 {
   "tests/test_rvy_cap_mutation.py::test_dmmu_refusal_proof_rejects_mutation[assign iss_noncanonical = !riscv_pkg::sv39_va_canonical(iss_in.va) || i_iss_cheri;-assign iss_noncanonical = !riscv_pkg::sv39_va_canonical(iss_in.va);-p_rvy_refused_no_bypass]": {
-    "seconds": 1.32,
-    "source": "local-rvy-formal"
+    "seconds": 2.472,
+    "source": "local-rvy-memory-order",
+    "observations": [
+      {
+        "seconds": 1.32,
+        "source": "local-rvy-formal"
+      },
+      {
+        "seconds": 2.472,
+        "source": "local-rvy-memory-order"
+      }
+    ]
   }
 }

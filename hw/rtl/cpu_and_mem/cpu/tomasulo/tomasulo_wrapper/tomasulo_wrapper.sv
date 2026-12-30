@@ -2147,11 +2147,6 @@ module tomasulo_wrapper #(
   // Refusal and cause of the op leaving the data MMU's S2.
   logic dmmu_out_cheri;
   logic dmmu_out_cap_fault;
-  // RVY: the op leaving S2 resolved clean, is capability-width, and its
-  // physical address is outside pma_cap_ok: an access fault at its virtual
-  // address (dmmu_out_va).
-  logic dmmu_out_cap_pma_fault;
-  logic [riscv_pkg::XLEN-1:0] dmmu_out_va, dmmu_out_cap_pa;
   // RVY: the CHERI page-table cause of the op leaving S2 (the MMU part's
   // o_iss_out_y_fault: 1 store/AMO page fault, cause 36; 2 load capability
   // fault, cause 35), and its request to clear a loaded tag.
@@ -2424,22 +2419,17 @@ module tomasulo_wrapper #(
       endcase
       // RVY: a refusal at issue is the cause, whatever kind the MMU resolved
       // the refused op with: the authority's refusal, or the access fault of
-      // a misaligned capability store. A clean capability store outside
-      // pma_cap_ok is an access fault. A page fault the MMU part marks as
+      // a misaligned capability store. A page fault the MMU marks as
       // the CHERI store/AMO page fault takes that cause.
       if (riscv_pkg::RVY && dmmu_out_cheri)
         store_misalign_fu_complete.exc_cause = dmmu_out_cap_fault ?
             riscv_pkg::exc_cause_t'(riscv_pkg::ExcStoreAccessFault[riscv_pkg::ExcCauseWidth-1:0]) :
             riscv_pkg::ExcCodeCheriStoreFault;
-      else if (riscv_pkg::RVY && dmmu_out_cap_pma_fault)
-        store_misalign_fu_complete.exc_cause = riscv_pkg::exc_cause_t'(
-            riscv_pkg::ExcStoreAccessFault[riscv_pkg::ExcCauseWidth-1:0]);
       else if (riscv_pkg::RVY && (dmmu_out_y_fault == 2'd1))
         store_misalign_fu_complete.exc_cause = riscv_pkg::ExcCodeCheriPteStoreFault;
       // The MMU parks the virtual address for xtval on every fault.
       store_misalign_fu_complete.value = {
-        {(riscv_pkg::ValW - riscv_pkg::XLEN) {1'b0}},
-        (riscv_pkg::RVY && dmmu_out_cap_pma_fault) ? dmmu_out_va : dmmu_out_addr
+        {(riscv_pkg::ValW - riscv_pkg::XLEN) {1'b0}}, dmmu_out_addr
       };
     end else begin
       store_misalign_fu_complete.tag = o_mem_rs_issue.rob_tag;
@@ -5733,10 +5723,11 @@ module tomasulo_wrapper #(
       .i_iss_store_perms((o_mem_rs_issue.mem_needs_sq && !mem_rs_issue_is_cmo) || dmmu_iss_is_amo),
       .i_iss_is_sc(mem_rs_issue_is_sc),
       .i_iss_is_cmo(mem_rs_issue_is_cmo),
-      // RVY: a capability-width access takes the atomic PMA class: ordinary
-      // memory only, never a device page or an NC or IO mapping.
+      // The capability bit already excludes device pages. The atomic
+      // bit on a capability additionally excludes local RAM. LY and SY
+      // need that restriction only when local RAM cannot hold a tag.
       .i_iss_atomic(dmmu_iss_is_amo || dmmu_iss_is_lr || mem_rs_issue_atomic_pma ||
-                    (riscv_pkg::RVY && mem_iss_is_cap)),
+                    (riscv_pkg::RVY && !LOW_RAM_CAPS && mem_iss_is_cap)),
       .i_iss_store_data(o_mem_rs_issue.src2_value[riscv_pkg::XLEN-1:0]),
       .i_iss_amo_rs2(o_mem_rs_issue.src2_value[riscv_pkg::XLEN-1:0]),
       .i_iss_cheri(dmmu_iss_refused),
@@ -5744,8 +5735,6 @@ module tomasulo_wrapper #(
       .i_iss_range_pending(mem_range_pending),
       .i_range_denied(mem_range_denied),
       .o_iss_out_range_denied(dmmu_out_range_denied),
-      .o_iss_out_y_va(dmmu_out_va),
-      .o_iss_out_y_pa(dmmu_out_cap_pa),
 `endif
       .o_iss_out_cheri(dmmu_out_cheri),
       // RVY: the page-table rules for capability loads and stores
@@ -5792,13 +5781,10 @@ module tomasulo_wrapper #(
   );
 
   // Store-family split of the issue-out pulse.
-  // RVY: a clean capability store outside pma_cap_ok joins the faults.
   assign dmmu_store_fault = dmmu_out_valid && dmmu_out_needs_sq &&
-      ((dmmu_out_fault != riscv_pkg::DFAULT_NONE) ||
-       (riscv_pkg::RVY && dmmu_out_cap_pma_fault));
+      (dmmu_out_fault != riscv_pkg::DFAULT_NONE);
   assign dmmu_store_ok = dmmu_out_valid && dmmu_out_needs_sq &&
-      (dmmu_out_fault == riscv_pkg::DFAULT_NONE) &&
-      !(riscv_pkg::RVY && dmmu_out_cap_pma_fault);
+      (dmmu_out_fault == riscv_pkg::DFAULT_NONE);
 
   // ===========================================================================
   // RVY memory authority
@@ -6031,9 +6017,9 @@ module tomasulo_wrapper #(
     // an access fault at its address (riscv-cheri, "Instructions to Load
     // and Store Capability Data"; the Sail's cap_mem_standard_errors), after
     // the authority check. Under translation the alignment is tested here
-    // and the physical address where it leaves the MMU
-    // (dmmu_out_cap_pma_fault). A capability atomic may use cached main
-    // memory only (pma_cap_atomic_ok): LR.Y faults with cause 5,
+    // and the physical address in the MMU, before the read generation
+    // test. A capability atomic may use cached main memory only
+    // (pma_cap_atomic_ok). LR.Y faults with cause 5,
     // SC.Y and AMOSWAP.Y with 7, before an SC.Y looks at its reservation.
     assign mem_iss_cap_fault = mem_iss_is_cap && !mem_iss_cheri_fault &&
         ((|lq_effective_addr[3:0]) ||
@@ -6081,23 +6067,22 @@ module tomasulo_wrapper #(
          (mem_rs_dispatch_2.op == riscv_pkg::AMOSWAP));
 
     // What an op's issue decided, by ROB tag, for the op as it leaves the
-    // data MMU a cycle or more later: capability width, and whether it is a
-    // capability atomic; a provisional capability alignment fault, which
-    // a later bounds refusal overrides; the load rules; an SY's, SC.Y's or
+    // data MMU a cycle or more later: capability width, a provisional
+    // capability alignment fault that a later bounds refusal overrides,
+    // the load rules and an SY's, SC.Y's or
     // AMOSWAP.Y's high dword and stored tag (the MMU's store-data sideband is
     // XLEN wide). S2 holds the virtual address for a physical access
     // fault. Every op issues from MEM_RS before it leaves the MMU, and a
     // ROB tag is reused only after its instruction has left the ROB.
     typedef struct packed {
       logic                     is_cap;
-      logic                     is_cap_atomic;
       logic                     cap_fault;
       riscv_pkg::yauth_t        yauth;
       logic [riscv_pkg::XLEN:0] store_hi_tag;
     } mem_iss_y_t;
     mem_iss_y_t mem_iss_y, dmmu_out_y;
     assign mem_iss_y = {
-      mem_iss_is_cap, mem_iss_is_cap_atomic, mem_iss_cap_fault, mem_iss_yauth, mem_iss_store_hi_tag
+      mem_iss_is_cap, mem_iss_cap_fault, mem_iss_yauth, mem_iss_store_hi_tag
     };
     logic mem_iss_fire;
     assign mem_iss_fire = lq_addr_update.valid ||
@@ -6132,39 +6117,6 @@ module tomasulo_wrapper #(
     assign lq_addr_update_yauth = i_translation_active ? dmmu_out_yauth : mem_iss_yauth;
     assign lq_addr_update_store_hi_tag =
         i_translation_active ? dmmu_out_store_hi_tag : mem_iss_store_hi_tag;
-    // Every clean capability translation has passed pma_atomic_ok. It
-    // can only be cached memory or local RAM. Where the latter is below
-    // DDR, a lower-bound test distinguishes them without testing the end
-    // of DDR again. An atomic always requires cached memory.
-    function automatic logic cap_region_denied(input logic [riscv_pkg::XLEN-1:0] addr,
-                                               input logic is_atomic, input logic low_ram_caps);
-      if (riscv_pkg::PmaUncachedBase <= riscv_pkg::PmaUncachedLimit &&
-            riscv_pkg::PmaUncachedLimit <= riscv_pkg::DdrBase)
-        cap_region_denied = (is_atomic || !low_ram_caps) && (addr < riscv_pkg::DdrBase);
-      else
-        cap_region_denied = is_atomic ? !riscv_pkg::pma_cap_atomic_ok(
-            addr
-        ) : !riscv_pkg::pma_cap_ok(
-            addr, low_ram_caps
-        );
-    endfunction
-    assign dmmu_out_cap_pma_fault = dmmu_out_is_cap &&
-        (dmmu_out_fault == riscv_pkg::DFAULT_NONE) &&
-        cap_region_denied(dmmu_out_cap_pa, dmmu_out_y.is_cap_atomic, LOW_RAM_CAPS);
-`ifndef SYNTHESIS
-`ifndef FORMAL
-    always_ff @(posedge i_clk) begin
-      if (sc_check_armed && i_rst_n && dmmu_out_valid && dmmu_out_is_cap &&
-          dmmu_out_fault == riscv_pkg::DFAULT_NONE) begin
-        p_cap_memory_class : assert (riscv_pkg::pma_atomic_ok(dmmu_out_addr));
-        p_cap_physical_access :
-        assert (dmmu_out_cap_pma_fault ==
-                (dmmu_out_y.is_cap_atomic ? !riscv_pkg::pma_cap_atomic_ok(dmmu_out_addr) :
-                 !riscv_pkg::pma_cap_ok(dmmu_out_addr, LOW_RAM_CAPS)));
-      end
-    end
-`endif
-`endif
 
     // The MMU's capability interface. The data
     // MMU takes three bits with the issue (u_dmmu above) and returns the
@@ -6216,11 +6168,11 @@ module tomasulo_wrapper #(
       if (i_rst_n && mem_adapter_to_arbiter.valid && mem_cheri_by_tag[mem_adapter_to_arbiter.tag])
         p_rvy_refused_access_faults : assert (mem_adapter_to_arbiter.exception);
     end
-    // The data MMU is told of a capability-width op twice: by its capability
-    // bits, and as the atomic PMA class, which refuses a device page.
+    // The MMU checks every capability atomic against cached memory.
     always_ff @(posedge i_clk) begin
       if (i_rst_n && u_dmmu.i_iss_valid && u_dmmu.i_iss_y_cap)
-        p_rvy_mmu_cap_is_atomic : assert (u_dmmu.i_iss_atomic);
+        p_rvy_mmu_cached_only :
+        assert (u_dmmu.i_iss_atomic == (mem_iss_is_cap_atomic || !LOW_RAM_CAPS));
     end
     // A capability-width op (LY, SY, LR.Y, SC.Y, AMOSWAP.Y) never completes
     // with an address-misaligned cause: a misaligned one is an access fault
@@ -6250,10 +6202,7 @@ module tomasulo_wrapper #(
     assign mem_iss_yauth = '0;
     assign dmmu_out_is_cap = 1'b0;
     assign dmmu_out_cap_fault = 1'b0;
-    assign dmmu_out_cap_pma_fault = 1'b0;
     assign dmmu_out_store_hi_tag = '0;
-    assign dmmu_out_va = '0;
-    assign dmmu_out_cap_pa = '0;
     assign dmmu_out_yauth = '0;
     assign mem_iss_y_cap = 1'b0;
     assign mem_iss_y_store_tag = 1'b0;
@@ -6380,14 +6329,9 @@ module tomasulo_wrapper #(
       lq_addr_update_final.is_mmio = dmmu_out_is_mmio;
       lq_addr_update_final.fault_kind = dmmu_out_fault;
       // RVY: a misaligned capability load is an access fault, whatever kind
-      // the MMU resolved the refused op with; a clean capability load
-      // outside pma_cap_ok is one too, parked with its virtual address.
+      // the MMU resolved the refused op with.
       if (riscv_pkg::RVY && dmmu_out_cheri && dmmu_out_cap_fault)
         lq_addr_update_final.fault_kind = riscv_pkg::DFAULT_ACCESS;
-      if (riscv_pkg::RVY && dmmu_out_cap_pma_fault) begin
-        lq_addr_update_final.address = dmmu_out_va;
-        lq_addr_update_final.fault_kind = riscv_pkg::DFAULT_ACCESS;
-      end
       lq_addr_update_final.amo_rs2 = dmmu_out_amo_rs2;
     end else begin
       lq_addr_update_final = lq_addr_update;

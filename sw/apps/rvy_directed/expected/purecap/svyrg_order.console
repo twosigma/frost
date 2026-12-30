@@ -48,4 +48,10 @@ svyrg_order: Svyrg faults against page faults
   PASS: amoswap.y untagged, YRG stale: mepc
   PASS: ly, YRG stale, YW = 0: cause
   PASS: ly, YRG stale, YW = 0: tval
+  PASS: lr.y in low RAM, YRG stale: cause
+  PASS: lr.y in low RAM, YRG stale: tval
+  PASS: lr.y in low RAM, YRG stale: mepc
+  PASS: amoswap.y untagged in low RAM, YRG stale: cause
+  PASS: amoswap.y untagged in low RAM, YRG stale: tval
+  PASS: amoswap.y untagged in low RAM, YRG stale: mepc
 <<PASS>>

@@ -11373,7 +11373,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "dmmu_rvy_4g": CocotbRunConfig(
         python_test_module="cocotb_tests.test_dmmu",
         hdl_toplevel_module="dmmu",
-        description="Sv39 translation at 4 GiB DDR with RVY gigapages and pending bounds checks",
+        description=(
+            "Sv39 at 4 GiB DDR with RVY gigapages, pending bounds checks and "
+            "local RAM access faults before stale read generations"
+        ),
         include_in_pytest=False,
         extra_env=(("FROST_DDR_CAPACITY_LOG2_BYTES", "32"),),
         verilator_extra_args=("-DFROST_DDR_CAPACITY_LOG2_BYTES=32",),

@@ -4201,7 +4201,7 @@ FORMAL_TARGETS = [
         "Clean physical results obey the capability memory map. "
         "An access refused at MEM_RS issue raises its fault, "
         "never completes, sets no store-queue valid, parks in the load queue as a "
-        "fault and reaches the data MMU with its check (the wrapper's own statements)",
+        "fault and reaches the data MMU with its check (statements from both modules)",
         tasks=("bmc", "cover"),
     ),
     FormalTarget(
@@ -4261,8 +4261,9 @@ FORMAL_TARGETS = [
         "bits by YRGE, leaf payload, the marked A=0 refusal), in the data TLB and "
         "the second-level TLB, and the data MMU's leaf result (causes 35 and 36, "
         "the tag clear) follow the translation order through misalignment, and "
-        "clean capability translations resolve to Normal memory. The two addresses "
-        "for the physical region check belong to the same operation",
+        "the physical map is checked before a stale read generation. A clean "
+        "capability atomic always reaches cached memory. The physical and "
+        "virtual addresses in S2 belong to the same operation",
         tasks=(
             "ptw_bmc",
             "ptw_cover",

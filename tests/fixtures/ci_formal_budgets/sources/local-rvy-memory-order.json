@@ -1,0 +1,5 @@
+{
+  "local-rvy-memory-order": {
+    "description": "Successful serial pytest call durations for the translated store and read generation checks in the pinned frost image with four CPUs on 2026-12-30."
+  }
+}
