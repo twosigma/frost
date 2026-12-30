@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import stat
@@ -938,3 +939,110 @@ def test_common_mk_bram_text_preserves_previous_image_on_converter_error(
     assert failed.returncode != 0, failed.stdout + failed.stderr
     assert not list(target.iterdir())
     assert _orphan_temps(app, target.name) == []
+
+
+def _link_bounds(app: str, *args: str) -> list[str]:
+    """Return the __frost_ddr_usable_bytes values an app's link would get."""
+    result = subprocess.run(
+        [
+            "make",
+            "--no-print-directory",
+            "--eval",
+            'print-flags: ; @echo "$(LDFLAGS) $(LINK_FLAGS)"',
+            "print-flags",
+            *args,
+        ],
+        cwd=REPO_ROOT / "sw/apps" / app,
+        env=_clean_make_env(),
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=TEST_PROCESS_TIMEOUT_S,
+    )
+    return re.findall(r"__frost_ddr_usable_bytes=(\w+)", result.stdout)
+
+
+# One program of each build: common.mk, standalone_asm.mk and coremark_pro.
+RVY_ARGS = ("FROST_RVY=1", "FROST_RVY_HYBRID=1")
+
+
+@pytest.mark.parametrize(
+    ("args", "common", "other"),
+    [
+        ((), ["0x40000000"], []),
+        (RVY_ARGS, ["0x3f800000"], ["0x3f800000"]),
+        (("FROST_RVY=1", "FROST_PURECAP=1", "FROST_RVY_LLVM=/none"),)
+        + (["0x3f800000"], ["0x3f800000"]),
+        ((*RVY_ARGS, "FROST_RVY_EXTERNAL_TAGS=1"), ["0x40000000"], []),
+        # A 2 GiB bank's default 1 GiB window lies below its table; the whole
+        # bank does not.
+        ((*RVY_ARGS, "FROST_DDR_CAPACITY_LOG2_BYTES=31"), ["0x40000000"], []),
+        ((*RVY_ARGS, "FROST_SIM_DDR_BYTES=67108864"),)
+        + (["0x4000000"], ["67108864"]),
+        (("FROST_SIM_DDR_BYTES=67108864",), ["0x4000000"], ["67108864"]),
+    ],
+    ids=["off", "hybrid", "purecap", "external-tags", "2g", "short-model", "off-model"],
+)
+def test_rvy_links_end_below_the_tag_table(
+    args: tuple[str, ...], common: list[str], other: list[str]
+) -> None:
+    """Every bare-metal link window ends below an RVY design's tag table."""
+    assert _link_bounds("hello_world", *args) == common
+    if "FROST_PURECAP=1" not in args:
+        # The assembly and CoreMark-PRO builds keep a simulation's size as it
+        # was given, and without one the linker script's own window.
+        bounds = _link_bounds("c_ext_test", *args)
+        assert [int(v, 0) for v in bounds] == [int(v, 0) for v in other]
+        bounds = _link_bounds("coremark_pro", *args)
+        assert [int(v, 0) for v in bounds] == [int(v, 0) for v in other]
+
+
+def test_rvy_link_bound_on_the_whole_2g_bank() -> None:
+    """Linking all 2 GiB of an RVY board stops at the table's 16 MiB."""
+    assert _link_bounds(
+        "hello_world",
+        *RVY_ARGS,
+        "FROST_DDR_CAPACITY_LOG2_BYTES=31",
+        "FROST_DDR_USABLE_LOG2_BYTES=31",
+    ) == ["0x7f000000"]
+
+
+@pytest.mark.skipif(
+    shutil.which("riscv64-linux-gcc") is None, reason="needs the RISC-V toolchain"
+)
+def test_rvy_program_past_the_tag_table_does_not_link(tmp_path: Path) -> None:
+    """A DDR object that reaches the table fails the link; below it, it fits."""
+    app = _make_fixture_app(tmp_path)
+    source = (
+        'char big[SIZE] __attribute__((section(".ddr_bss")));\n'
+        "int main(void) { return big[0]; }\n"
+    )
+    (app / "main.c").write_text(source, encoding="utf-8")
+    for size, args, fits in (
+        ("0x3F900000", (), True),
+        ("0x3F900000", RVY_ARGS, False),
+        ("0x3F700000", RVY_ARGS, True),
+    ):
+        # The program runs from DDR: low-BRAM code cannot address this far.
+        result = _run_make(
+            app,
+            "sw.elf",
+            "MEM_CONFIG=ddr",
+            f"EXTRA_CFLAGS=-DSIZE={size}",
+            *args,
+            env=_clean_make_env(),
+        )
+        assert (result.returncode == 0) is fits, result.stdout + result.stderr
+        if not fits:
+            assert "DDR" in result.stderr and "overflow" in result.stderr
+            continue
+        symbols = subprocess.run(
+            ["riscv64-linux-nm", "sw.elf"],
+            cwd=app,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=TEST_PROCESS_TIMEOUT_S,
+        ).stdout
+        [heap_end] = re.findall(r"^(\w+) . _heap_end$", symbols, re.MULTILINE)
+        assert int(heap_end, 16) == (0xBF800000 if args else 0xC0000000)
