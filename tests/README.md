@@ -8289,6 +8289,9 @@ production timer values.
   collide RX-only completion with a one-sample or persistent PLL loss.
   A one-sample loss during drain, loopback settle or the reset pulse must
   also trigger a full restart without shortening an active pulse.
+  The tests change loopback at PCS completion and at the last drain
+  sample, request a PHY reset with a loopback change or during settling,
+  and check the new drain interval and the selected reset pulse.
 * `x3_nic_gty_mac` and `vcu118_nic_gty_mac` connect the production
   supervisors to the 10G MAC in raw loopback. They stop the receive clock at
   each point of a frame, drop RX reset done for 100 ps and resume after gaps
