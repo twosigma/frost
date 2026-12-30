@@ -73,10 +73,14 @@ static void code(unsigned long pa, unsigned a, unsigned b)
     __asm__ volatile("fence rw, rw\n fence.i" ::: "memory");
 }
 
-/* Five passes, so that later ones follow a trained predictor; with a register
- * target the fourth goes elsewhere. */
-static void run(const char *name, struct job j, uint64_t cause, uint64_t tval, uint64_t epc,
-                uint64_t tag, int link)
+/* Run each case five times and change a nonzero register target on the fourth pass. */
+static void run(const char *name,
+                struct job j,
+                uint64_t cause,
+                uint64_t tval,
+                uint64_t epc,
+                uint64_t tag,
+                int link)
 {
     int ok = 1;
     for (int pass = 0; pass < 5; pass++) {
@@ -90,9 +94,16 @@ static void run(const char *name, struct job j, uint64_t cause, uint64_t tval, u
             result.epc != epc + d || result.epc_tag != tag || result.link != want_link ||
             result.link_tag != (link == CAPLINK) || result.link_type != (link == CAPLINK)) {
             ok = 0;
-            uart_printf("  pass %d: cause=%lx tval=%lx epc=%lx tag=%lx link=%lx ltag=%lx ltype=%lx\r\n",
-                        pass, result.cause, result.tval, result.epc, result.epc_tag, result.link,
-                        result.link_tag, result.link_type);
+            uart_printf(
+                "  pass %d: cause=%lx tval=%lx epc=%lx tag=%lx link=%lx ltag=%lx ltype=%lx\r\n",
+                pass,
+                result.cause,
+                result.tval,
+                result.epc,
+                result.epc_tag,
+                result.link,
+                result.link_tag,
+                result.link_type);
         }
     }
     uart_printf("%s %s\r\n", ok ? "[PASS]" : "[FAIL]", name);
@@ -101,7 +112,10 @@ static void run(const char *name, struct job j, uint64_t cause, uint64_t tval, u
 
 /* PCC length, entry, PCC integer mode, target length, target address, target integer. */
 #define JOB(pl, en, pi, tl, ta, tp)                                                                \
-    (struct job){0, pl, en, pi, 0, tl, ta, tp, SV39, MPP_S}
+    (struct job)                                                                                   \
+    {                                                                                              \
+        0, pl, en, pi, 0, tl, ta, tp, SV39, MPP_S                                                  \
+    }
 #define INF 0
 #define BAD (T + 0x1000)
 

@@ -876,15 +876,24 @@ def rvy_ci_shards(job: str) -> list[dict[str, Any]]:
     return list(test["strategy"]["matrix"]["shard"])
 
 
+# Program lanes allowed in the RVY CI jobs (compiled with stock GCC).
+RVY_CI_PROGRAM_LANES = {
+    "test-rvy": frozenset(),
+    "test-rvy-hybrid": frozenset({"rvy_inva_jump"}),
+}
+
+
 @pytest.mark.parametrize("job", sorted(RVY_CI_JOBS))
 def test_rvy_ci_job_runs_registered_benches_on_the_rvy_build(job: str) -> None:
-    """Each RVY job lints once and runs registered unit benches once each."""
+    """Each RVY job lints once and runs registered lanes once each."""
     shards = rvy_ci_shards(job)
     lanes = [lane for shard in shards for lane in shard["tests"].split()]
     assert len(lanes) == len(set(lanes)), "a lane is in two shards"
     assert set(lanes) <= set(TEST_REGISTRY), set(lanes) - set(TEST_REGISTRY)
-    # Unit benches only: no lane builds a program.
-    assert all(TEST_REGISTRY[lane].app_name is None for lane in lanes)
+    program_lanes = {lane for lane in lanes if TEST_REGISTRY[lane].app_name is not None}
+    assert program_lanes == RVY_CI_PROGRAM_LANES[job]
+    for lane in program_lanes:
+        assert ("FROST_PURECAP", "0") in TEST_REGISTRY[lane].extra_env, lane
     assert [shard["lint"] for shard in shards].count(True) == 1
 
 
