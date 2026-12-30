@@ -1430,7 +1430,7 @@ async def test_rv64_csr_write_masks(dut: Any) -> None:
         0x306: 0x7FF,
         0x308: 0,
         0x309: 0x222,
-        0x30C: 0xDC << 56,
+        0x30C: (0xDC << 56) | (int(RVY) << 3),  # mstateen0.TIDC
         **dict.fromkeys(range(0x30D, 0x310), 1 << 63),
         0x320: 0x7FD,
         0x340: ones,
