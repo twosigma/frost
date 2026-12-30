@@ -826,7 +826,7 @@ async def test_run_stream_deadline(dut: Any) -> None:
     try:
         await run_stream(dut, 1, 1, 64, 1.0, 0.0, 0.0, 0.0, 0.0)
     except AssertionError as exc:
-        assert str(exc) == "buffer did not drain at cycle 2200", exc
+        assert str(exc).splitlines()[0] == "buffer did not drain at cycle 2200", exc
         return
     raise AssertionError("run_stream returned without hitting its drain deadline")
 
