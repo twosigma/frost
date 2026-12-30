@@ -20,9 +20,13 @@
 #include "q4_kernels.h"
 #include <stdint.h>
 
+/* Workspace limit for a single rearranged activation. */
+#define MAX_COLUMNS 768
+
 struct stream_case {
-    int columns, rows;
-    const uint8_t *tiles, *stream, *blocks, *words;
+    int columns, rows, inputs;
+    const uint8_t *control, *candidate;
+    const uint8_t *narrow, *wide;
     const uint32_t *expected;
     unsigned flags;
 };

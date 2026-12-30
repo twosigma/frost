@@ -113,7 +113,8 @@ to use two e32 registers per tile and one e16 register for scales.
 `FROST_DOT_FP_PAIR=1` lets an independent FP instruction join a dot.
 
 At VLEN 512, a third kernel calls `mv4_512` once per 32-row weight tile.
-It packs the shared activation words before their scales.
+It packs the shared activation words before their scales. Align the
+input to eight bytes for the 64-bit loads in the bias calculation.
 
 The default selection times every available kernel on a small matrix at
 startup and uses the fastest one. Select the timed kernels with
@@ -198,7 +199,8 @@ the current one. The layouts and schedules differ.
   512-byte weight banks and uses one 32-output accumulator. Both widths
   correct the low nibble bias with a scalar sum inside the timed call.
 - The 512-bit Q4_0 MV and both Q8_0 MV kernels use aligned input words
-  followed by the FP16 scales. Q8_0 at 256 alternates two 256-byte
+  followed by the FP16 scales. The Q4_0 MV needs eight-byte alignment
+  for its input. Q8_0 at 256 alternates two 256-byte
   weight banks, refilling both before scaling. At 512 it rotates three
   512-byte banks, refilling one while using the other two.
 - Both MM kernels interleave the aligned input words and scales across
@@ -300,6 +302,35 @@ rows and 0.6–51.3% for four rows against the packed row kernels in
 the same executable. These numbers exclude the change of activation
 layout. Reuse the prepared input across groups to amortize that cost.
 
+### Packing four inputs
+
+`vec_pack_q8` converts four FP32 rows into signed bytes for use with
+`dot4_group`. For each group of 32 columns the output contains four
+FP16 scales and eight groups of four words. Word *i* of a group holds
+four consecutive samples of input *i*. The scalar and vector methods
+use the FP32 scale for the reciprocal. Both round halfway values away
+from zero, including negative ties. See the [input contract](apps/vec_pack_q8/pack.h).
+
+The vector path normalizes 32 values at a time. A register gather puts
+the words of the four rows in memory order before one contiguous store.
+At VLEN 512 each row contributes only the first eight words of a
+sixteen-word register. The gather skips the other eight.
+
+Run either width by setting VLEN to 256 or 512.
+
+```bash
+./scripts/frost.py run make -C hw/sim/native run APP=vec_pack_q8 \
+    ASSERTIONS=1 RUNTIME_DDR=1 FROST_VERILATOR_EXTRA_ARGS="-GVECTOR=1 -GVLEN=256" \
+    MAX_CYCLES=1800000
+```
+
+Each `Q8` row gives the method, columns per input, cycles, FP beats
+and port and issue conflicts. The interval covers one call on warm
+inputs and the following fence. The test checks the result byte for
+byte, guards on both sides, the rounding mode and accrued exceptions.
+Inputs include signed zero, an exact subnormal half scale, positive
+and negative ties, and the FP32 neighbours of a tie.
+
 ### Streaming packed weights
 
 `vec_dot_stream` compares two orders for the same signed 4-bit matrix
@@ -313,6 +344,7 @@ last tile skips that refill.
 At VLEN 256 the comparison runs `dot4_split` and `dot4_stream`. At
 VLEN 512 it runs `mv4_512` once per tile and `mv4_stream_512` once
 for the matrix. See the [packing contract](apps/vec_dot4_q4_bench/q4_kernels.h).
+Align the input to eight bytes for both VLEN 512 kernels.
 Each call needs the layout for exactly the rows it will process.
 For example, to split work between two calls, pack a separate payload
 and scale array for each. A pointer into the middle of a longer
@@ -324,17 +356,39 @@ enabled. Substitute 512 for 256 to change register width.
 ```bash
 ./scripts/frost.py run make -C hw/sim/native run APP=vec_dot_stream \
     ASSERTIONS=1 RUNTIME_DDR=1 FROST_VERILATOR_EXTRA_ARGS="-GVECTOR=1 -GVLEN=256" \
-    MAX_CYCLES=1500000
+    MAX_CYCLES=3500000
 ```
 
 Each `Q4` data row prints the layout, columns, rows, multiply beats,
 dot beats, DDR prefetch and demand reads, FP beats, port and issue
 conflicts, cycles and VMU starvation. The cycle count covers the call
 through the store drain. The input starts warm and the two weight
-copies start cold. Input and weight packing happen outside the
-measurement. Compare layouts at the same shape. A single tile has no
-next tile to preload and can take more cycles in the stream kernel.
+copies start cold. Single-input runs exclude input and weight packing.
+Compare layouts at the same shape. A single tile has no next tile to
+preload and can take more cycles in the stream kernel.
 Keep the tile kernel for that case.
+
+For two or four inputs the program also compares two ways to use the
+original tiled weights. All methods write one output row per input.
+Each row has guards on both sides. The interval includes any change
+from the supplied input layout to the kernel's working layout.
+
+- `twice` runs a single-input kernel for each of two successive Q8_0
+  inputs. `pair` uses `dot4_pair` to align the input words once, then
+  keeps two sums per output while consuming each weight tile once.
+  This case accepts up to 768 columns per input.
+- `separate` extracts each of four interleaved inputs before multiplying.
+  `grouped` uses `dot4_group` on the interleaved inputs directly. At
+  VLEN 256 each pass covers 16 outputs. At 512 it covers all 32.
+  The four sums stay independent. The input layout is the one produced
+  by [the four-row packer](#packing-four-inputs).
+
+Compare methods with matching input counts and matrix sizes. The
+two- and four-input runs use up to 288 outputs, including the first
+288 outputs of the 1,024-row matrix. With cold weights at VLEN 256,
+two calls to `dot4_split` can take fewer cycles than `pair`, which
+also copies the two inputs. Time the intended matrix size and input
+order before choosing a kernel.
 
 The test checks every FP32 bit against signed products rounded after
 each block, the accrued FP flags, 16 guard words on each side and
@@ -820,7 +874,8 @@ floating-point probe checks the exact result bits or ring pointer.
 | `vec_dot4_q4_bench/` | Packed 4-bit matrix-vector kernels at VLEN 256 and 512. The benchmark checks every FP32 word, the FP flags and the vector CSRs against a scalar reference for one to four blocks of 32 columns in all five rounding modes. It times two matrices. [`FROST_Q4_KERNEL`](#packed-4-bit-kernels) selects the kernel to time |
 | `vec_dot_macs/` | [Useful MACs per cycle](#useful-macs-per-cycle) for Q4_0 and Q8_0 matrix-vector and matrix-matrix products at VLEN 256 and 512 |
 | `vec_dot_rows/` | [Short row groups](#short-row-groups) for Q4_0 and Q8_0 with widening multiplies and packed dots across rows or across blocks |
-| `vec_dot_stream/` | [Streaming packed weights](#streaming-packed-weights) across 32-row tiles with one scale array for a 4-bit matrix |
+| `vec_pack_q8/` | [Packing four inputs](#packing-four-inputs) into interleaved signed bytes with FP16 scales |
+| `vec_dot_stream/` | [Streaming packed weights](#streaming-packed-weights) across 32-row tiles and reusing weights for two or four inputs |
 | `vec_decode/` | [Attention and vector reductions](#attention-and-vector-reductions) with FP16 and FP32 inputs and per-stage cycle counts |
 | `vector_memory_probe/` | Native simulation of reads, copies, mixed traffic and scalar pointer tours at VLEN 256 and 512 with the DDR image seeded by capture_vector_memory.py. |
 | `fs_off_test/` | F, D, Zfh and Zfa instructions with `mstatus.FS` Off: illegal-instruction ahead of access and misaligned faults, no device read by a trapping FP load, and `mstatus.FS` writes, through `mstatus` or `sstatus`, that apply from the next instruction, including retention of a NaN payload and `fcsr` through Off and Initial. Checks FP dirty state for every half-precision instruction, halfword store forwarding, Zcd denials and, with FS enabled, FCLASS.H, reserved half-precision encodings and FCVTMOD rounding controls |
