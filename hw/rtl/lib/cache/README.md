@@ -2517,7 +2517,7 @@ The CPU hierarchy uses `coherent_hart_cache`, `coherence_home`,
 `coherence_prefetch_agent`, L1D stream prefetch, the hart line client and
 Zicbom CMO.
 
-[![FROST cache hierarchy: coherent CPU path (coherent_hart_cache, hart line client, DMA ingress, prefetch agent and L2 coherence home) and component-bench line-cache hierarchy (frost_hart_cache and frost_cluster_cache)](../../../../docs/diagrams/cache-hierarchy.svg)](../../../../docs/diagrams/cache-hierarchy.svg)
+[![FROST cache hierarchy: coherent CPU path (coherent_hart_cache, hart line client, DMA ingress, prefetch agent, L2 coherence home and RVY (CHERI) tag controller) and component-bench line-cache hierarchy (frost_hart_cache and frost_cluster_cache)](../../../../docs/diagrams/cache-hierarchy.svg)](../../../../docs/diagrams/cache-hierarchy.svg)
 
 Section 01 of the diagram shows the coherent CPU cache hierarchy; section 02
 shows the line-cache component hierarchy. Arrows follow requests and probes;
