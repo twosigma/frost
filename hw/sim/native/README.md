@@ -248,12 +248,16 @@ requires `--stop 'Hello, world!'` and `--expect coremark` requires
 `--stop '<<PASS>>'`, which is the raw runner's default. A conflicting stop
 value exits with status 2 before simulation starts.
 
-The runner rejects a second retirement at the reset PC (zero) within
-one boot, even during the drain or after a checkpoint restore. Both BRAM
-startup and the DDR boot stub begin there. The summary reports
-`program_restart`. A limit-only capture (`--stop ""`) records the history
-without stopping. The separate `--startup-smoke` check deliberately runs
-a jump to itself at zero and checks for traps instead.
+The runner rejects a second machine-mode retirement (`csr_priv == 3`) at
+the reset PC (zero) within one boot, even during the drain or after a
+checkpoint restore. Both BRAM startup and the DDR boot stub begin there.
+The guard ignores all supervisor- and user-mode retirements at virtual
+address zero. This includes genuine restarts, such as a delegated trap to
+`stvec=0` with translation disabled or an `mret` to `mepc=0` with MPP set
+to supervisor or user mode. The summary reports `program_restart`. A
+limit-only capture (`--stop ""`) records the history without stopping. The
+separate `--startup-smoke` check runs a jump to itself and requires the
+first two retirements to be at PC zero with no trap after reset.
 
 A PASS starts a bounded check for immediate trailing output. The window is
 32 cycles for the generic marker and 512 for CoreMark. An explicit drain

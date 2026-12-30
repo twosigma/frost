@@ -792,6 +792,7 @@ async def check_program_entry(dut: Any, clock: Any | None = None) -> None:
     cpu = platform.cpu.hart.cpu_inst if hasattr(platform, "soc") else platform.cpu_inst
     reset = cpu.rst_self
     retired = cpu.instruction_retired_count
+    priv = cpu.csr_priv
     valid, pc = cpu.dbg_rob_commit_reg_valid, cpu.dbg_rob_commit_reg_pc
     valid2, pc2 = cpu.dbg_rob_commit_2_reg_valid, cpu.dbg_rob_commit_2_reg_pc
     edge = RisingEdge(cpu_clock(dut) if clock is None else clock)
@@ -800,9 +801,11 @@ async def check_program_entry(dut: Any, clock: Any | None = None) -> None:
         await edge
         if reset.value:
             seen = False
-        elif retired.value:
-            # These mirrors and the count refer to the same registered
-            # commit. Invalid slots can hold the reset PC indefinitely.
+        elif retired.value and int(priv.value) == 3:
+            # Both valid registered commit slots share csr_priv. A trap or
+            # privilege return that changes csr_priv sets flush_all on the
+            # same edge and masks both valid bits. Count a zero PC only in a
+            # valid slot.
             if valid.value and int(pc.value) == 0:
                 assert not seen, "program restarted without reset (PC 0, slot 1)"
                 seen = True

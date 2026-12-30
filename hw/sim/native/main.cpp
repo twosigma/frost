@@ -2089,13 +2089,18 @@ try {
                 root->frost__DOT__cpu_and_memory_subsystem__DOT__soc__DOT__reset_request_soc;
             top->i_clk = 1;
             top->eval();
-            // Match the registered retirement count with the registered
-            // commit PCs on this edge. A trap, replay or idle head at zero
-            // cannot count as a second execution of the boot instruction.
+            // Both valid registered commit slots share
+            // csr_priv. A trap or privilege return that
+            // changes csr_priv sets flush_all on the same
+            // edge and masks both valid bits. Count a zero
+            // PC only in a valid slot.
             if (boot_edge >= reset_end) {
                 if (reset_requested) {
                     stop.entries = 0;
-                } else if (stat_retired) {
+                } else if (
+                    stat_retired &&
+                    root->frost__DOT__cpu_and_memory_subsystem__DOT__cpu__DOT__hart__DOT__cpu_inst__DOT__csr_priv ==
+                        3) {
                     const bool first =
                         root->frost__DOT__cpu_and_memory_subsystem__DOT__cpu__DOT__hart__DOT__cpu_inst__DOT__dbg_rob_commit_reg_valid &&
                         root->frost__DOT__cpu_and_memory_subsystem__DOT__cpu__DOT__hart__DOT__cpu_inst__DOT__dbg_rob_commit_reg_pc ==
