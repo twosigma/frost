@@ -4194,12 +4194,12 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "mem_auth_boundary.sby",
-        "RVY memory authority: the registered bounds check follows its held issue, "
+        "RVY memory authority: the bounds check follows bare issue or translation, "
         "agrees with the range and block rules and is discarded on a kill. "
         "Clean physical results obey the capability memory map. "
         "An access refused at MEM_RS issue raises its fault, "
         "never completes, sets no store-queue valid, parks in the load queue as a "
-        "fault and reaches the data MMU refused (the wrapper's own statements)",
+        "fault and reaches the data MMU with its check (the wrapper's own statements)",
         tasks=("bmc", "cover"),
     ),
     FormalTarget(
@@ -11922,11 +11922,11 @@ SBY_TASKS = [
     ),
     (
         "dmmu_capture_prove",
-        "RVY: data MMU packets, bypass and look-ahead with capability ops",
+        "RVY: data MMU packets, pending bounds, bypass and look-ahead with capability ops",
     ),
     (
         "dmmu_capture_cover",
-        "RVY: reach causes 36 and 35 and a tag clear at the S2 packet",
+        "RVY: reach causes 36 and 35, tag clear, skid refusal and a killed bounds answer",
     ),
     ("prove_rvy", "Unbounded checks of the build with FROST_RVY=1"),
     ("cover_rvy", "Cover checking of the build with FROST_RVY=1"),

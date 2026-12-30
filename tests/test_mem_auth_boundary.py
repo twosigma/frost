@@ -55,6 +55,7 @@ def test_harness_copies_every_gate() -> None:
         "store_update_without_pma",
         "lq_fault_kind",
         "dmmu_i_iss_cheri",
+        "dmmu_i_iss_range",
         "dmmu_store_ok",
         "cap_infinite",
         "pending",
@@ -64,6 +65,7 @@ def test_harness_copies_every_gate() -> None:
         "capture_bounds",
         "range_ok",
         "check_span",
+        "initial_refusal",
         "cap_region_denied",
     ]
 

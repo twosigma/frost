@@ -86,10 +86,10 @@ dmmu_capture: setundef -undriven -anyseq
 dmmu_capture: opt
 dmmu_capture: prep -top dmmu
 # RVY: each task's assert and cover counts after its script.
-dmmu_capture_cover: select -assert-count 18 t:$check r:FLAVOR=assert %i
-dmmu_capture_cover: select -assert-count 8 t:$check r:FLAVOR=cover %i
-dmmu_capture_prove: select -assert-count 18 t:$check r:FLAVOR=assert %i
-dmmu_capture_prove: select -assert-count 8 t:$check r:FLAVOR=cover %i
+dmmu_capture_cover: select -assert-count 25 t:$check r:FLAVOR=assert %i
+dmmu_capture_cover: select -assert-count 10 t:$check r:FLAVOR=cover %i
+dmmu_capture_prove: select -assert-count 25 t:$check r:FLAVOR=assert %i
+dmmu_capture_prove: select -assert-count 10 t:$check r:FLAVOR=cover %i
 dmmu_leaf_bmc: select -assert-count 23 t:$check r:FLAVOR=assert %i
 l2tlb_bmc: select -assert-count 14 t:$check r:FLAVOR=assert %i
 l2tlb_bmc: select -assert-count 24 t:$check r:FLAVOR=cover %i

@@ -10842,7 +10842,12 @@ if RVY:
     async def test_rvy_refused_translation(dut: Any) -> None:
         """A bounds fault takes precedence over a walk and over misalignment."""
         bus, _ = await setup_test(dut)
-        for is_store in (True, False):
+        for is_store, cap in (
+            (True, True),
+            (False, True),
+            (True, False),
+            (False, False),
+        ):
             await bus.reset_dut()
             dut.i_translation_active.value = 1
             dut.i_trap_misaligned_accesses.value = 1
@@ -10860,15 +10865,22 @@ if RVY:
                 src2_value=0xBAD0_F00D,
                 src3_ready=True,
                 mem_needs_sq=is_store,
-                mem_size=2,
+                mem_size=3 if cap else 2,
+                rm=int(cap),
                 mem_signed=False,
                 use_imm=True,
             )
             await bus.step()
             bus.clear_rs_dispatch()
             replies = []
+            pending = False
             for _ in range(18):
                 await Timer(1, unit="ps")
+                assert not int(dut.mem_auth_wait.value)
+                if int(dut.dmmu_iss_valid.value):
+                    assert int(dut.mem_range_pending.value)
+                    assert bool(dut.mem_iss_cap_fault.value) == cap
+                    pending = True
                 assert not int(dut.o_walk_req_valid.value)
                 assert not int(dut.u_sq.sq_data_valid.value)
                 assert not bus.read_lq_mem_request()["en"]
@@ -10879,6 +10891,7 @@ if RVY:
                             (seen.tag, seen.exception, seen.exc_cause, seen.value)
                         )
                 await bus.step()
+            assert pending
             cause = _CHERI_STORE if is_store else _CHERI_LOAD
             assert replies == [(tag, True, cause, addr)]
 

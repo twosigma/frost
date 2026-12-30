@@ -11344,7 +11344,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "dmmu_rvy_4g": CocotbRunConfig(
         python_test_module="cocotb_tests.test_dmmu",
         hdl_toplevel_module="dmmu",
-        description="Sv39 data translation at 4 GiB DDR: RVY gigapages clear of the tag table",
+        description="Sv39 translation at 4 GiB DDR with RVY gigapages and pending bounds checks",
         include_in_pytest=False,
         extra_env=(("FROST_DDR_CAPACITY_LOG2_BYTES", "32"),),
         verilator_extra_args=("-DFROST_DDR_CAPACITY_LOG2_BYTES=32",),
@@ -11545,7 +11545,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Tomasulo integration with contended SC and FP results, single-bus dispatch, "
             "mixed products, head bypass on both result lanes, dispatch repair, "
             "MEM and FP issue, dual retirement and RVY authority checks through "
-            "stalls, flushes and same-address replay"
+            "stalls, translation, flushes and same-address replay"
         ),
         # --assert compiles the wrapper's immediate assertions (the CDB value
         # checks among them); without it Verilator drops them.

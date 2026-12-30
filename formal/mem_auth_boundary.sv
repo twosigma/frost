@@ -19,7 +19,8 @@
 // marked refused. The statements between the COPY markers are tomasulo_wrapper's
 // own, verbatim (tests/test_mem_auth_boundary.py checks each against the
 // wrapper). The pending check starts in arbitrary state. Across one edge
-// its owner must survive and stay in stage 2 to use the registered bounds.
+// a bare owner must survive and stay in stage 2. A translated owner
+// instead takes the same answer in the MMU's S0 or S1.
 // With arbitrary decoded bounds, the registered endpoints must give the
 // same decision as checking the range length or block directly.
 //
@@ -35,8 +36,8 @@
 //      parked fault, which never reads memory and completes only with its
 //      exception (load_queue p_parked_fault_reads_nothing,
 //      p_parked_fault_completes_with_exception);
-//  * translated: the data MMU takes the refusal (i_iss_cheri is
-//    mem_iss_refused) and leaves S2 with a fault (dmmu
+//  * translated: the data MMU takes the initial decision at issue and
+//    the bounds result one cycle later. A refusal leaves S2 with a fault (dmmu
 //    p_rvy_refused_leaves_as_fault, assumed here as f_dmmu_contract), so
 //    p_refused_translated_store_not_ok: the store is never resolved clean
 //    (no SQ update, no completion).
@@ -46,6 +47,8 @@ module mem_auth_boundary (
     input logic killed,
     input logic mem_rs_issue_staged,
     input logic check_bounds,
+    input logic permitted,
+    input logic mem_iss_offset_ok,
     input logic f_ready,
     input logic [riscv_pkg::XLEN-1:0] f_pa,
     input logic f_cap_atomic,
@@ -77,7 +80,7 @@ module mem_auth_boundary (
   logic store_update_without_pma, dmmu_store_ok, dmmu_store_fault;
   logic complete_without_pma, o_complete, o_pma_ok, i_issue_without_pma;
   riscv_pkg::lq_addr_update_t lq_addr_update;
-  logic dmmu_i_iss_cheri;
+  logic dmmu_iss_refused, mem_range_pending, mem_range_denied;
 
   // COPY BEGIN store_misalign_issue_legacy
   assign store_misalign_issue_legacy =
@@ -119,9 +122,13 @@ module mem_auth_boundary (
     // COPY END
   end
   // COPY BEGIN dmmu_i_iss_cheri
-  //    .i_iss_cheri(mem_iss_refused),
+  //    .i_iss_cheri(dmmu_iss_refused),
   // COPY END
-  assign dmmu_i_iss_cheri = mem_iss_refused;
+  // COPY BEGIN dmmu_i_iss_range
+  //    .i_iss_range_pending(mem_range_pending),
+  //    .i_range_denied(mem_range_denied),
+  //    .o_iss_out_range_denied(dmmu_out_range_denied),
+  // COPY END
   // COPY BEGIN dmmu_store_ok
   assign dmmu_store_ok = dmmu_out_valid && dmmu_out_needs_sq &&
       (dmmu_out_fault == riscv_pkg::DFAULT_NONE) &&
@@ -152,10 +159,11 @@ module mem_auth_boundary (
         (o_mem_rs_issue.mem_needs_lq || o_mem_rs_issue.mem_needs_sq) && check_bounds;
   // COPY END
   // COPY BEGIN wait_for_decode
-  assign mem_auth_wait = pending && !decoded_q;
+  assign mem_range_pending = check_bounds;
+  assign mem_auth_wait = !i_translation_active && pending && !decoded_q;
   always_ff @(posedge i_clk) begin
     if (!i_rst_n || killed || mem_rs_fu_ready_base) decoded_q <= 1'b0;
-    else decoded_q <= pending;
+    else decoded_q <= !i_translation_active && pending;
   end
   // COPY END
 
@@ -198,12 +206,14 @@ module mem_auth_boundary (
   // COPY BEGIN range_ok
   assign range_ok = riscv_pkg::yspan_ok(span_q, first_q, last_q, translated_q);
   // COPY END
-  logic mem_iss_cheri_fault, mem_iss_offset_ok, permitted;
-  assign mem_iss_offset_ok = 1'b1;
-  assign permitted = 1'b1;
+  logic mem_iss_cheri_fault;
   // COPY BEGIN check_span
-  assign mem_iss_cheri_fault = !mem_iss_offset_ok || !permitted ||
-        (decoded_q && (!range_ok || (overlap_q && span_q.top <= {1'b0, span_q.base})));
+  assign mem_range_denied = !range_ok || (overlap_q && span_q.top <= {1'b0, span_q.base});
+  assign mem_iss_cheri_fault = !mem_iss_offset_ok || !permitted || (decoded_q && mem_range_denied);
+  // COPY END
+  // COPY BEGIN initial_refusal
+  assign dmmu_iss_refused = !mem_iss_offset_ok || !permitted ||
+        (mem_iss_is_cap && (|lq_effective_addr[3:0]));
   // COPY END
 
   logic [riscv_pkg::YAccLenW-1:0] f_bytes;
@@ -220,14 +230,24 @@ module mem_auth_boundary (
     f_past_valid <= 1'b1;
     if (f_past_valid) begin
       p_answer_owner :
-      assert (decoded_q == $past(i_rst_n && !killed && pending && !mem_rs_fu_ready_base));
+      assert (decoded_q == $past(
+          i_rst_n && !killed && !i_translation_active && pending && !mem_rs_fu_ready_base
+      ));
       if (decoded_q) begin
-        p_answer_exact : assert (mem_iss_cheri_fault == !$past(f_reference));
+        p_answer_exact :
+        assert (mem_iss_cheri_fault == !(mem_iss_offset_ok && permitted && $past(f_reference)));
         c_answer_refused : cover (mem_iss_cheri_fault && $past(mem_auth_wait));
+      end
+      if ($past(i_translation_active && check_bounds)) begin
+        p_translation_answer : assert (mem_range_denied == !$past(f_reference));
+        c_translation_refused :
+        cover (mem_range_denied && $past(pending && mem_rs_fu_ready_base && !killed));
       end
       c_cancel : cover ($past(mem_auth_wait && killed && i_rst_n) && !decoded_q);
     end
-    if (mem_rs_issue_staged && check_bounds &&
+    if (i_translation_active && check_bounds)
+      p_translation_pending : assert (mem_range_pending && !mem_auth_wait);
+    if (!i_translation_active && mem_rs_issue_staged && check_bounds &&
         (o_mem_rs_issue.mem_needs_sq || o_mem_rs_issue.mem_needs_lq) && !decoded_q)
       p_hold_for_answer : assert (mem_auth_wait);
   end
@@ -273,8 +293,10 @@ module mem_auth_boundary (
       p_refused_store_never_completes : assert (!o_complete);
       p_refused_store_no_sq_valid : assert (!(store_update_without_pma && store_addr_pma_ok));
       p_refused_load_parks : assert (lq_addr_update.fault_kind == riscv_pkg::DFAULT_ACCESS);
-      p_refused_reaches_dmmu_refused : assert (dmmu_i_iss_cheri);
     end
+    if (i_translation_active && (!permitted || !mem_iss_offset_ok ||
+        (mem_iss_is_cap && lq_effective_addr[3:0] != '0)))
+      p_refused_reaches_dmmu_refused : assert (dmmu_iss_refused);
     if (f_dmmu_contract && dmmu_out_cheri) begin
       p_refused_translated_store_not_ok : assert (!dmmu_store_ok);
     end

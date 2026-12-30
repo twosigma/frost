@@ -211,6 +211,10 @@ async def _setup(dut: Any) -> None:
         "i_syrg",
     ):
         getattr(dut, name).value = 0
+    dut.i_iss_cheri.value = 0
+    if RVY:
+        dut.i_iss_range_pending.value = 0
+        dut.i_range_denied.value = 0
     dut.i_active.value = 1
     dut.i_trap_misaligned.value = 1
     dut.i_walk_req_ready.value = 1
@@ -1892,6 +1896,77 @@ if RVY:
         assert int(dut.o_iss_out_needs_sq.value) == op.needs_sq, op
         assert int(dut.o_iss_out_lq_capture_valid.value) == 1 - op.needs_sq, op
         assert int(dut.o_iss_out_sq_capture_valid.value) == op.needs_sq, op
+
+    @cocotb.test()
+    async def test_rvy_range_owner(dut: Any) -> None:
+        """A pending answer belongs to the last issue through hits, skid and kill."""
+        await _setup(dut)
+        leaf = Leaf(vpn=0x400, ppn=0x80000)
+        denied = Op(va=0x400018, tag=2, needs_sq=1, store=1)
+        allowed = Op(va=0x400020, tag=3)
+        await _install(dut, leaf)
+
+        # A clean hit every cycle. Only the first packet's range is bad.
+        _issue(dut, denied)
+        dut.i_iss_range_pending.value = 1
+        await _cycle(dut)
+        assert not int(dut.o_iss_out_valid.value)
+        _issue(dut, allowed)
+        dut.i_range_denied.value = 1
+        await _cycle(dut)
+        _check_refused(dut, denied)
+        assert int(dut.o_iss_out_range_denied.value)
+        dut.i_iss_valid.value = 0
+        dut.i_iss_range_pending.value = 0
+        dut.i_range_denied.value = 0
+        await _cycle(dut)
+        _check(dut, allowed, leaf)
+        assert not int(dut.o_iss_out_cheri.value)
+        await _cycle(dut)
+
+        # Hold the first miss for several cycles. The refusal reaches
+        # the skid while S1 waits for the older operation's walk.
+        miss = Op(va=0x500010, tag=1)
+        other = Leaf(vpn=0x500, ppn=0x80001)
+        _issue(dut, miss)
+        await _cycle(dut)
+        assert int(dut.o_walk_req_valid.value)
+        _issue(dut, denied)
+        dut.i_iss_range_pending.value = 1
+        await _cycle(dut)
+        dut.i_iss_valid.value = 0
+        dut.i_iss_range_pending.value = 0
+        dut.i_range_denied.value = 1
+        await _cycle(dut)
+        dut.i_range_denied.value = 0
+        assert int(dut.o_stall.value)
+        await _install(dut, other)
+        _check(dut, miss, other)
+        assert not int(dut.o_iss_out_cheri.value)
+        await _cycle(dut)
+        _check_refused(dut, denied)
+        assert int(dut.o_iss_out_range_denied.value)
+        await _cycle(dut)
+
+        # Kill a refused miss precisely on the answer and reuse its tag.
+        _issue(dut, Op(va=0x600010, tag=allowed.tag))
+        dut.i_iss_range_pending.value = 1
+        await _cycle(dut)
+        dut.i_iss_valid.value = 0
+        dut.i_iss_range_pending.value = 0
+        dut.i_range_denied.value = 1
+        dut.i_flush_en.value = 1
+        dut.i_flush_tag.value = allowed.tag - 1
+        await Timer(1, unit="ns")
+        assert not int(dut.o_walk_req_valid.value)
+        await _cycle(dut)
+        assert not int(dut.o_iss_out_valid.value)
+        dut.i_flush_en.value = 0
+        dut.i_range_denied.value = 0
+        _issue(dut, allowed)
+        await _cycle(dut)
+        _check(dut, allowed, leaf)
+        assert not int(dut.o_iss_out_cheri.value)
 
     @cocotb.test()
     async def test_rvy_refused_op_faults_with_its_address(dut: Any) -> None:

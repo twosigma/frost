@@ -2136,8 +2136,15 @@ module tomasulo_wrapper #(
   logic mem_iss_cap_fault;
   // Either refusal: the access is withheld from the queues and faults.
   logic mem_iss_refused;
-  // The op leaving the data MMU's S2 was refused at issue, and what the
-  // issue recorded for it (the "RVY memory authority" section).
+  // Translation can take a pending check. Its range result follows the
+  // issue by one cycle and overrides a capability alignment fault.
+  logic dmmu_iss_refused;
+`ifdef FROST_RVY
+  logic mem_range_pending, mem_range_denied, dmmu_out_range_denied;
+`else
+  assign dmmu_iss_refused = 1'b0;
+`endif
+  // Refusal and cause of the op leaving the data MMU's S2.
   logic dmmu_out_cheri;
   logic dmmu_out_cap_fault;
   // RVY: the op leaving S2 resolved clean, is capability-width, and its
@@ -5729,7 +5736,12 @@ module tomasulo_wrapper #(
                     (riscv_pkg::RVY && mem_iss_is_cap)),
       .i_iss_store_data(o_mem_rs_issue.src2_value[riscv_pkg::XLEN-1:0]),
       .i_iss_amo_rs2(o_mem_rs_issue.src2_value[riscv_pkg::XLEN-1:0]),
-      .i_iss_cheri(mem_iss_refused),
+      .i_iss_cheri(dmmu_iss_refused),
+`ifdef FROST_RVY
+      .i_iss_range_pending(mem_range_pending),
+      .i_range_denied(mem_range_denied),
+      .o_iss_out_range_denied(dmmu_out_range_denied),
+`endif
       .o_iss_out_cheri(dmmu_out_cheri),
       // RVY: the page-table rules for capability loads and stores
       // (riscv-cheri pte.rvy and Svyrg). The op bits come from the memory
@@ -5876,18 +5888,20 @@ module tomasulo_wrapper #(
     end
 
     // A queue entry is allocated as usual. Its address update, data and
-    // completion wait together while MEM_RS owns a finite-bounds check.
-    // Stage 2 holds the packet on a wait, including through other stalls.
-    // Only its own answer may release it. A covering flush cancels both.
+    // completion wait together for a finite-bounds check. Without
+    // translation, stage 2 holds the packet, including through stalls.
+    // Under translation the MMU takes ownership of the check on issue.
+    // A covering flush cancels the packet and its answer in either case.
     logic pending, killed, decoded_q;
     assign pending = mem_rs_issue_staged &&
         (o_mem_rs_issue.mem_needs_lq || o_mem_rs_issue.mem_needs_sq) && check_bounds;
     assign killed = speculative_flush_all || (speculative_flush_en &&
         is_younger(o_mem_rs_issue.rob_tag, i_flush_tag, head_tag));
-    assign mem_auth_wait = pending && !decoded_q;
+    assign mem_range_pending = check_bounds;
+    assign mem_auth_wait = !i_translation_active && pending && !decoded_q;
     always_ff @(posedge i_clk) begin
       if (!i_rst_n || killed || mem_rs_fu_ready_base) decoded_q <= 1'b0;
-      else decoded_q <= pending;
+      else decoded_q <= !i_translation_active && pending;
     end
 
     // Compare the first and last bytes with the selected bounds. Whole
@@ -5938,8 +5952,13 @@ module tomasulo_wrapper #(
 `else
     assign range_ok = riscv_pkg::yspan_ok(span_q, first_q, last_q, translated_q);
 `endif
+    assign mem_range_denied = !range_ok || (overlap_q && span_q.top <= {1'b0, span_q.base});
     assign mem_iss_cheri_fault = !mem_iss_offset_ok || !permitted ||
-        (decoded_q && (!range_ok || (overlap_q && span_q.top <= {1'b0, span_q.base})));
+        (decoded_q && mem_range_denied);
+    // Only the faults already known at issue feed the bypass and S0.
+    // The physical memory check belongs to the translated result.
+    assign dmmu_iss_refused = !mem_iss_offset_ok || !permitted ||
+        (mem_iss_is_cap && (|lq_effective_addr[3:0]));
 
 `ifndef SYNTHESIS
 `ifndef FORMAL
@@ -5975,11 +5994,25 @@ module tomasulo_wrapper #(
 `else
     assign mem_iss_auth_ok = mem_iss_cap_auth_ok;
 `endif
+    logic check_translation_q, check_failed_q, check_expected_q;
     always_ff @(posedge i_clk) begin
+      check_translation_q <= sc_check_armed && i_rst_n && !killed && dmmu_iss_valid &&
+          mem_range_pending;
+      check_failed_q <= mem_iss_cheri_fault;
+      check_expected_q <= !(mem_iss_auth_ok && mem_iss_offset_ok);
+      if (sc_check_armed && i_rst_n && check_translation_q)
+        p_translation_answer_exact :
+        assert ((check_failed_q || mem_range_denied) == check_expected_q);
       if (sc_check_armed && i_rst_n && !killed && o_mem_rs_issue.valid &&
           (o_mem_rs_issue.mem_needs_lq || o_mem_rs_issue.mem_needs_sq)) begin
-        p_authority_answer_present : assert (!check_bounds || decoded_q);
-        p_authority_exact : assert (mem_iss_cheri_fault == !(mem_iss_auth_ok && mem_iss_offset_ok));
+        if (i_translation_active) begin
+          p_initial_refusal : assert (dmmu_iss_refused == mem_iss_refused);
+        end else begin
+          p_authority_answer_present : assert (!check_bounds || decoded_q);
+        end
+        if (!i_translation_active || !mem_range_pending)
+          p_authority_exact :
+          assert (mem_iss_cheri_fault == !(mem_iss_auth_ok && mem_iss_offset_ok));
       end
     end
 `endif
@@ -6044,8 +6077,8 @@ module tomasulo_wrapper #(
 
     // What an op's issue decided, by ROB tag, for the op as it leaves the
     // data MMU a cycle or more later: capability width, and whether it is a
-    // capability atomic; that its refusal was the capability alignment fault
-    // and not the authority's; the load rules; an SY's, SC.Y's or
+    // capability atomic; a provisional capability alignment fault, which
+    // a later bounds refusal overrides; the load rules; an SY's, SC.Y's or
     // AMOSWAP.Y's high dword and stored tag (the MMU's store-data sideband is
     // XLEN wide); and the virtual address, for a capability access that
     // resolves to a physical address it may not use. Every op issues from
@@ -6079,7 +6112,11 @@ module tomasulo_wrapper #(
         .o_read_data    (dmmu_out_y)
     );
     assign dmmu_out_is_cap = dmmu_out_y.is_cap;
-    assign dmmu_out_cap_fault = dmmu_out_y.cap_fault;
+`ifdef FROST_RVY
+    assign dmmu_out_cap_fault = dmmu_out_y.cap_fault && !dmmu_out_range_denied;
+`else
+    assign dmmu_out_cap_fault = 1'b0;
+`endif
     assign dmmu_out_store_hi_tag = dmmu_out_y.store_hi_tag;
     assign dmmu_out_va = dmmu_out_y.va;
     // The page may clear the tag an LY, LR.Y or AMOSWAP.Y loads (the MMU
@@ -6145,8 +6182,8 @@ module tomasulo_wrapper #(
     // Whether a memory op's authority refused it, by ROB tag. Every op that
     // completes through the MEM adapter issued from MEM_RS first, and the
     // bit is written there (at the data MMU's result under translation), so
-    // it describes the op that completes with the tag. A refusal that is
-    // the capability alignment fault keeps its access-fault cause. Beside
+    // it describes the op that completes with the tag. An alignment
+    // refusal alone keeps its access-fault cause. Beside
     // it, the MMU part's CHERI cause of a page fault.
     logic [riscv_pkg::ReorderBufferDepth-1:0] mem_cheri_by_tag;
     // A flat vector, two bits a ROB tag: Yosys's Verilog frontend mis-reads
