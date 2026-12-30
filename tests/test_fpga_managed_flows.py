@@ -4215,6 +4215,8 @@ def test_vcu118_software_takes_the_recorded_clock(
     (vcu118_project / "sw/apps/hello_world").mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(loader, "PROJECT_ROOT", vcu118_project)
     monkeypatch.delenv("EXTRA_CFLAGS", raising=False)
+    # Unset, the loader takes the design from the record.
+    monkeypatch.delenv("FROST_LINUX_RVY_HYBRID", raising=False)
     monkeypatch.setattr(loader, "validate_prebuilt_app", lambda *a, **k: {})
     clocks: list[int] = []
 
