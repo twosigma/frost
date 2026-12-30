@@ -1,6 +1,7 @@
 # FPGA Board Support
 
-The supported boards are Alveo X3522PV (X3) and VCU118. Both have 256 KiB
+The supported boards are the Alveo X3522PV (X3, UltraScale+ `xcux35`) and
+the VCU118 Evaluation Board (Virtex UltraScale+ `xcvu9p`). Both have 256 KiB
 BRAM and 128 KiB L1D. X3 has a 64 KiB L1I and a 2 MiB URAM L2 and exposes
 1 GiB of DDR4; VCU118 has a 32 KiB L1I and a 4 MiB URAM L2 and exposes 2 GiB
 of DDR4. Both L2s are

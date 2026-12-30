@@ -1,8 +1,8 @@
 # FROST RTL
 
-This directory holds FROST's synthesizable SystemVerilog: a single-hart
-RV64GCB out-of-order CPU, its memory system, and its peripherals. The
-vector configuration adds V. The CPU schedules with Tomasulo's algorithm,
+FROST's single-hart RV64GCB out-of-order CPU, memory system, and peripherals
+are written directly in synthesizable SystemVerilog. The vector configuration
+adds V. The CPU schedules with Tomasulo's algorithm,
 decodes, renames, and commits up to two instructions per cycle, and runs
 M, S, and U modes with Sv39 virtual memory.
 Around it sit 256 KiB of on-chip BRAM, a three-cache hierarchy over a
@@ -62,6 +62,78 @@ carry their ASID and the leaf's global bit, so a `satp` write that changes
 only the ASID keeps the entries and `sfence.vma` flushes by address, by ASID,
 or both. A `satp` write that changes the root under one ASID flushes every
 entry.
+
+## Supported RISC-V Extensions
+
+G comprises IMAFD, Zicsr, and Zifencei. The table covers the integer-pointer
+ISA, the optional vector unit, and privilege modes. See the
+[RVY design](../../fpga/README.md#rvy-design) for the CHERI extensions,
+[advertised ISA](../../linux/README.md#advertised-isa) for device-tree
+properties, and [profile strings](../../verif/README.md#profile-strings)
+for compiler options.
+
+| Extension        | Description                                    |
+|------------------|------------------------------------------------|
+| **RV64I**        | Base 64-bit integer instruction set |
+| **M**            | Integer multiply/divide                        |
+| **A**            | Word and doubleword atomic memory operations (LR/SC and AMO) |
+| **F**            | Single-precision floating-point (32-bit)       |
+| **D**            | Double-precision floating-point (64-bit)       |
+| **Zfh, Zfhmin**  | Half-precision floating-point (16-bit), and its subset of loads, stores, moves and conversions to and from single and double precision |
+| **Zfbfmin**      | Scalar BF16 conversions to and from single precision (`fcvt.s.bf16`, `fcvt.bf16.s`). Enabled by default. Set `FROST_ZFBFMIN=0` to opt out, also setting `FROST_VECTOR_ZVFBFWMA=0` on vector builds. |
+| **Zfa**          | `fli`, `fminm`/`fmaxm`, `fround`/`froundnx` and `fleq`/`fltq` at half, single and double precision, and `fcvtmod.w.d` |
+| **C**            | Compressed instructions (16-bit encodings) |
+| **Zcb**          | Compressed byte/halfword loads and stores, `c.zext.*`, `c.sext.*`, `c.not`, `c.mul`, expanded at instruction fill |
+| **Zcmop**        | Compressed may-be-operations `c.mop.n`, which write no register |
+| **B**            | Bit manipulation (B = Zba + Zbb + Zbs)         |
+| **V**            | Vector extension (ELEN 64). X3 has VLEN 256 bits. VCU118 vector builds support VLEN 128, 256, or 512 bits (default 256). Integer, fixed-point, floating-point, mask and permutation instructions and every vector load and store form. |
+| **Zvfhmin**      | Vector half-precision floating-point conversions (`vfwcvt.f.f.v`, `vfncvt.f.f.w`) |
+| **Zvfh**         | Vector half-precision floating-point arithmetic, compares, reductions, moves and conversions at SEW 16 |
+| **Zvfbfmin**     | Vector BF16 conversions to and from single precision (`vfwcvtbf16.f.f.v`, `vfncvtbf16.f.f.w`). Enabled by default on vector builds (`FROST_VECTOR_ZVFBFMIN=0` with `FROST_VECTOR_ZVFBFWMA=0` opts out). |
+| **Zvfbfwma**     | Vector BF16 widening fused multiply-accumulate (`vfwmaccbf16.vv`, `vfwmaccbf16.vf`). Enabled by default on vector builds (`FROST_VECTOR_ZVFBFWMA=0` opts out). |
+| **Zvbb, Zvkb**   | Vector basic bit-manipulation (`vandn`, `vbrev`, `vbrev8`, `vrev8`, `vclz`, `vctz`, `vcpop`, `vrol`, `vror`, `vwsll`) and its cryptography subset (`Zvkb`) |
+| **Zvbc**         | Vector carry-less multiplication (`vclmul`, `vclmulh`) at SEW 64 |
+| **Zvkned**       | Vector AES encryption/decryption rounds and key schedules (`vaes*`) |
+| **Zvknha, Zvknhb** | Vector SHA-256 (SEW 32) and SHA-512 (SEW 64) compression and message schedules (`vsha2*`) |
+| **Zvkg**         | Vector GCM/GMAC carry-less multiply-accumulate (`vghsh.vv`, `vgmul.vv`) |
+| **Zvkt**         | Data-independent execution latency for the Zvkt vector instructions |
+| **Zvkn, Zvknc, Zvkng** | Vector NIST cryptography suites (`Zvkn` = `Zvkned` + `Zvknhb` + `Zvkb` + `Zvkt`, `Zvknc` = `Zvkn` + `Zvbc`, `Zvkng` = `Zvkn` + `Zvkg`) |
+| **Zvdot4a8i** | Vector packed 4x8-bit integer dot products with 32-bit accumulation at SEW 32 (formerly `Zvqdotq`), following version 0.7 of the draft specification. The `vdot4a*` mnemonics share encodings with the earlier `vqdot*` mnemonics. |
+| **Zvvmtls, Zvvmttls** | Order-preserving and transposing vector tile loads and stores (`vmtl.v`, `vmts.v`, `vmttl.v`, `vmtts.v`) |
+| **Zvvi16i32mm, Zvvi8i32mm, Zvvi4i32mm** | Integer matrix multiply-accumulate with 32-bit results (`vwmmacc.vv`, `vqmmacc.vv`, `v8wmmacc.vv`) |
+| **Zvvbf16fp32mm** | BF16 matrix multiply-accumulate with FP32 results (`vfwmmacc.vv`) |
+| **Zicsr**        | CSR access instructions                        |
+| **Zicntr**       | Base counters (cycle, time, instret)           |
+| **Zihpm**        | Performance counters `hpmcounter3`-`10`, gated by `mcounteren`/`scounteren` |
+| **Zifencei**     | Instruction fence                              |
+| **Zicond**       | Conditional zero                               |
+| **Zbkb**         | Bit manipulation for crypto                    |
+| **Zbc**          | Carry-less multiplication (clmul, clmulh, clmulr) |
+| **Zbkc**         | Carry-less multiplication for crypto (clmul, clmulh) |
+| **Zbkx**         | Crossbar permutations of nibbles and bytes (xperm4, xperm8) |
+| **Zihintpause**  | Pause hint for spin-wait loops                 |
+| **Zihintntl**    | Non-temporal locality hints (`ntl.*`, `c.ntl.*`), retired as no-ops |
+| **Zimop**        | May-be-operations `mop.r.n`/`mop.rr.n`, which write zero to rd |
+| **Zawrs**        | `wrs.nto`/`wrs.sto` retire at once. `wrs.nto` traps below M with `mstatus.TW` set |
+| **Zicboz**       | Cache-block zero (`cbo.zero`, 64-byte blocks of cached DDR and low BRAM) |
+| **Zicbom**       | Cache-block management for 64-byte blocks of coherent DDR through cacheable, NC, or IO mappings. Every permitted `cbo.inval` executes as `cbo.flush` at every privilege, so `cbo.clean`, `cbo.flush` and `cbo.inval` all write dirty coherent data back to DDR before completing, and `cbo.flush` and `cbo.inval` evict coherent data copies. Below M-mode, the applicable `menvcfg.CBIE` and `senvcfg.CBIE` fields gate legality (`00` traps, `10` stores `00`, and `01` and `11` are permitted and read back as written). On systems with a coherent DDR cache, CPU and device accesses to DDR share L2. Non-cacheable and I/O reads of DDR can hit there. Writing dirty data back on `cbo.inval` preserves an NC/IO store or coherent device write held in L2. The device tree declares `riscv,cbom-block-size = <64>`. Instruction-cache synchronization uses `fence.i`. |
+| **Zicbop**       | Cache-block prefetch hints (`prefetch.i/r/w`), executed as no-ops |
+| **Machine Mode** | M-mode privilege (mret, wfi, ecall, ebreak)    |
+| **Supervisor Mode** | S-mode privilege, trap delegation, Sv39 virtual memory, Sstc timers |
+| **Smaia, Ssaia** | AIA CSRs and machine/supervisor IMSIC files with 63 identities |
+| **Smstateen, Ssstateen** | Machine state-enable controls for supervisor environment, AIA and state-enable CSRs. `sstateen0`–`sstateen3` are read-only zero without RVY. With RVY, `mstateen0.TIDC` and `sstateen0.TIDC` (bit 3) are writable, and `sstateen0.TIDC` reads zero and writes store zero while `mstateen0.TIDC` is zero. |
+| **Sscofpmf**     | HPM counter overflow (OF, `scountovf`, local counter-overflow interrupt 13) and MINH/SINH/UINH privilege filtering on counters 3..10 |
+| **Ssnpm**        | With MXR clear, `senvcfg.PMM` selects PMLEN 0, 7 or 16 for effective U-mode data accesses, including MPRV with MPP=U. Scalar loads, stores, AMOs, LR/SC, CBOs and vector element accesses replace the top PMLEN address bits by sign extension under Sv39 or zeros under Bare. MXR disables masking. Instruction fetch ignores PMM. In the hybrid RVY build it applies in integer pointer mode only, ahead of the `ddc` check. The purecap RVY build has no pointer masking and `senvcfg.PMM` reads zero. |
+| **Supm**         | U-mode pointer masking supplied by Ssnpm and exposed by the pinned Debian 7.3 Linux kernel (`CONFIG_RISCV_ISA_SUPM`) through `prctl(PR_SET_TAGGED_ADDR_CTRL)` |
+| **Sstvala**      | An illegal-instruction exception writes the faulting instruction's bits to `mtval` or `stval`, zero-extending a compressed instruction's 16 bits. An instruction or data access fault, misaligned fault, or page fault writes the faulting virtual address, including access faults from failed bus responses. |
+| **Ssu64xl**      | UXLEN is 64. `mstatus.UXL` and `sstatus.UXL` read 2 and cannot change. |
+| **Svade**        | Software-managed accessed and dirty bits. An access that needs one set raises a page fault. |
+| **Svinval**      | Fine-grained address-translation cache invalidation (`sinval.vma`, `sfence.w.inval`, `sfence.inval.ir`) |
+| **Svnapot**      | For 64 KiB NAPOT leaf PTEs (N = 1, PPN[3:0] = 1000 at level 0), each page translates with PPN[3:0] = VA[15:12] and fills the TLBs as a 4 KiB entry. Every other N encoding is a page fault. |
+| **Svpbmt**       | With `menvcfg.PBMTE` enabled, PTE bits 62:61 select the memory type. Scalar NC and IO loads issue uncached at the ROB head. Interrupts and debug halts wait for an accepted IO load to retire. They can interrupt and replay an NC memory load. DDR mappings require a configured alias into the coherent DMA port. On systems with a coherent DDR cache, CPU and device accesses to DDR share L2. Non-cacheable and I/O reads of DDR can hit there. The X3 and VCU118 maps configure an alias, above 4 GiB on VCU118. Device mappings need none. AMO/LR/SC, `cbo.zero` and fetch on NC or IO pages are access faults. |
+| **Svvptc**       | A PTE changed from invalid to valid becomes visible to the walker within a bounded time without `sfence.vma`. An access right after the store can still take a page fault and must be retried. Every other translation-affecting change whose new value must be observed needs `sfence.vma` ([details](cpu_and_mem/cpu/README.md#ordering-page-table-stores)) |
+| **Zic64b, Ziccif, Ziccrse, Ziccamoa, Zicclsm, Za64rs, Zkt, Ssccptr, Sstvecd, Sscounterenw** | RVA22 profile properties: 64-byte cache blocks, instruction fetch, LR/SC, AMOs and misaligned loads and stores in cached memory (performed in hardware by default on the X3 and VCU118), reservation sets of at most 64 bytes, data-independent latency for the Zkt instructions, page-table walks of cached memory, direct-mode `stvec`, and a writable `scounteren` bit for each counter that is not read-only zero. |
+| **User Mode**    | U-mode privilege and system calls |
 
 ## Directory Map
 

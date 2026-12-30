@@ -3,6 +3,8 @@
 `hw/sim/native` compiles the full `frost` SystemVerilog SoC from
 [`hw/rtl/frost.f`](../../rtl/frost.f) into a standalone C++ Verilator executable
 (`frost-native`) with no Python or VPI layer in the simulation loop.
+Every simulated clock cycle evaluates the hardware model in software, so RTL
+simulation runs far slower than the hardware.
 
 `frost-native` instantiates `frost` with the default parameters of
 [`tests/Makefile`](../../../tests/Makefile): the two-wide out-of-order RV64GCB
@@ -417,8 +419,9 @@ docker run --rm -it -e COLORTERM frost-demo:local
 
 [`demo/run_demo.sh`](../../../demo/run_demo.sh) selects 4 simulator threads
 when at least 4 effective CPUs are available after CPU affinity and cgroup
-`--cpus` limits (`1` otherwise). `--threads N` accepts a positive decimal integer
-and selects the largest bundled build with at most that many threads.
+`--cpus` limits (`1` otherwise). Allow about five minutes for the default
+demonstration on a four-core host. `--threads N` accepts a positive decimal
+integer and selects the largest bundled build with at most that many threads.
 By default it starts `frost-show`, which runs two programs in BRAM, each in its
 own `frost-native` process with `--stats`:
 
@@ -455,26 +458,33 @@ self-check ends the run with exit status 1 and one sentence.
 `frost-show` and `run_demo.sh` accept `--color auto|truecolor|256|none`.
 `--truecolor` and `--256` select explicit modes. An explicit mode overrides
 color detection. In `auto`, a nonempty `NO_COLOR`, redirected output or an
-unrecognized `TERM` selects plain text. On a recognized terminal,
+unset or unrecognized `TERM` (such as `tty33`, `dumb`, or `unknown`) selects
+plain text. On a recognized terminal,
 `COLORTERM=truecolor`, `COLORTERM=24bit` or a direct-color `TERM` such as
-`xterm-direct` selects 24-bit color. Pass `docker run -e COLORTERM` to
-forward `COLORTERM`. Otherwise the picture falls back to 256 colors with
-a hint for getting full color. The 256-color mode chooses the nearest of the
-6x6x6 cube and the gray ramp in CIELAB, giving the squared lightness
-difference twice the weight of either chromatic component. It uses no
-dithering. `frost-show` reads
-the window size via `ioctl` and leaves terminal modes intact.
+`xterm-direct` selects 24-bit color. Otherwise the picture falls back to
+xterm palette entries 16–255 and shows how to select full color with
+`-e COLORTERM=truecolor` or `--truecolor`. The 256-color mode chooses the
+nearest of the 6x6x6 cube and the gray ramp in CIELAB, giving the squared
+lightness difference twice the weight of either chromatic component. It uses
+no dithering. `frost-show` reads the window size via `ioctl` and leaves
+terminal modes intact.
+
+With `docker run -t`, Docker defaults to `TERM=xterm`. Pass `-e TERM` or
+`-e COLORTERM` to forward the setting from your shell. With
+`-e COLORTERM=truecolor`, Docker sets the value explicitly.
 
 Live status and cursor updates in any color mode require a terminal of a
 recognized type (not redirected output) with `NO_COLOR` unset or empty.
 Recognized terminal families include
 xterm and relatives, screen, tmux, rxvt, vt100 and later, linux, alacritty,
 kitty, foot, wezterm, ghostty, konsole, gnome, st, iterm and iterm2. The program
-uses its own list. A picture wider than the terminal is scaled down by
-a whole factor (averaging blocks of pixels) and all prose is wrapped to the
-terminal's width; below the least width a picture can be drawn at (39 columns
-for 76x44) one sentence replaces it. The demo requires the guest's final
-frame checksum verdict and a validated CoreMark report with matching CRCs.
+ignores dash suffixes and accepts names beginning with `xterm`, `screen`,
+or `rxvt`. A picture wider than the terminal is scaled down by a whole factor
+by averaging blocks of pixels, and prose wraps to the terminal's width. The
+full picture requires 77 columns at its original size and 39 when scaled
+down. The quick picture requires 25 columns. A sentence replaces the picture
+below the minimum width for the selected size. The demo requires the guest's
+final frame checksum verdict and a validated CoreMark report with matching CRCs.
 Missing or malformed final counters also make `frost-show` exit 1. `--quick` runs
 the 24x12 picture instead. `--raw` runs `hello_world`
 and the single-iteration CoreMark with their unfiltered UART output and the

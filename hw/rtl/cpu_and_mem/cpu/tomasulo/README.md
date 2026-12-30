@@ -8,7 +8,7 @@ reorder buffer (ROB), so exceptions stay precise. The core implements RV64GCBV
 plus Zicntr, Zihpm, Zicond, Zbc, Zbkb, Zbkc, Zbkx, Zfh, Zfa, Zihintpause,
 Zihintntl, Zimop, Zcb, Zcmop, Zawrs, Zicboz, Zicbom, Zicbop, and the vector
 sub-extensions, profile properties, and supervisor extensions listed in the
-[ISA table](../../../../../README.md#supported-risc-v-extensions).
+[ISA table](../../../README.md#supported-risc-v-extensions).
 
 Dispatch, rename, the common data bus (CDB), and commit are all two wide. Four
 reservation stations feed seven functional-unit (FU) slots, or eight with

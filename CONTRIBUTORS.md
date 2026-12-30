@@ -1,5 +1,11 @@
 # Contributors
 
+FROST stands for FPGA RISC-V Open-sourced in SystemVerilog by TwoSigma.
+
+FROST uses the [Apache License 2.0](LICENSE). The Linux drivers are dual-licensed
+under GPL-2.0-only or BSD-2-Clause. The U-Boot drivers use GPL-2.0-or-later.
+Third-party code in submodules keeps its own license.
+
 ## Two Sigma Employees
 
 ### Adam Bagley ([@adambagley](https://github.com/adambagley))

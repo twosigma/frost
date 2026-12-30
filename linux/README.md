@@ -378,7 +378,7 @@ The kernel rejects values above 255 on both base-vector and Zvvm builds.
 ### Other device tree properties
 
 The generated DTB declares the
-[implemented extensions and profile properties](../README.md#supported-risc-v-extensions),
+[implemented extensions and profile properties](../hw/rtl/README.md#supported-risc-v-extensions),
 including Sstc, Smaia, Ssaia, Smstateen, Ssstateen, Sscofpmf, Sstvala, Svade,
 Svinval, Svpbmt and Svvptc, 64-byte
 `riscv,cbom-block-size`, `riscv,cboz-block-size` and `riscv,cbop-block-size`,
