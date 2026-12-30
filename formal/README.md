@@ -62,7 +62,8 @@ issue and vector arbitration under equal peer controls. At equal byte
 enables they also check the vector register file's banks and selectors. The
 `cpu_top_operand_timing` cocotb program runs a finite VLEN 256 simulation
 comparing all five issue ports, grants, active vector register
-addresses and bus traces. The [form checks](../tests/test_operand_forms.py)
+addresses, vector performance events and bus traces. The
+[form checks](../tests/test_operand_forms.py)
 test the assembled selectors against the actual scalar and auxiliary
 vector proof assumptions. The simulation checks the corresponding issue
 ports and instruction words.
@@ -81,9 +82,9 @@ masks and the absence of paired requests. All three executors compare
 four read selectors from the first accepted instruction onward, and
 the destination on each enabled write. The group check compares rows
 on issue and destinations on active writes. All four paths check byte
-enables for equal execution predicates. Carry, borrow and merge bits
-remain free. The integer proof also checks the destinations and byte
-enables of live forwarding slots. See the
+enables and performance events for equal execution predicates. Carry,
+borrow and merge bits remain free. The integer proof also checks the
+destinations and byte enables of live forwarding slots. See the
 [mask conditions](operand_independence.md#byte-enables) for the exact
 comparison points. Crypto covers exercise dependent stream handoffs
 including the early AES tap, distance-four forwarding and the split

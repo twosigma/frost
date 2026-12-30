@@ -501,6 +501,16 @@ def test_vector_scheduling(tmp_path: Path, vlen: int) -> None:
     m.mark("u_engine.rf_wbe")
     m.check()
 
+    # The paired group proof compares active elements on every valid
+    # beat with equal execution predicates. Keep stall and conflict
+    # logic in this model. The event word has no exemption for writes.
+    m.controls.clear()
+    active = m.nets["u_engine.e2_act_q"]["bits"]
+    assert len(active) == vlen // 8 and all(isinstance(b, int) for b in active)
+    m.inputs.update(active)
+    m.mark("u_engine.o_pmu_beats o_vec_pmu_pulse_q")
+    m.check(extra_private="u_engine.w_wbe_q")
+
 
 @pytest.mark.parametrize("vlen", [128, 256, 512])
 def test_dispatch_scheduling(tmp_path: Path, vlen: int) -> None:
@@ -642,6 +652,11 @@ def test_core_scheduling(tmp_path: Path, vlen: int) -> None:
         i_flush_tag i_csr_wb_pending i_sq_committed_empty i_int_take_armed i_grant
     """,
     )
+    pulses = vector["connections"]["o_vec_pmu_pulse_q"]
+    assert len(pulses) == 16 and pulses == m.nets["vec_pmu_pulse_q"]["bits"]
+    csr = net["cells"]["csr_file_inst"]["connections"]
+    assert csr["i_vec_pmu_pulse"] == m.nets["hpm_vec_pmu_q"]["bits"]
+    m.mark("hpm_vec_pmu_q")
     rob = scheduler["connections"]
     vec = vector["connections"]
     result = [

@@ -462,6 +462,7 @@ module zvkt_exec_formal #(
         // The last product can still be writing after that handoff.
         if (issued) assert (raddr[0] == raddr[1]);
         if (we[0]) assert (waddr[0] == waddr[1]);
+        assert (gen_copy[0].gen_int.dut.o_pmu_iter == gen_copy[1].gen_int.dut.o_pmu_iter);
         assert (slot_next[0] == slot_next[1]);
         assert (final_read[0] == final_read[1]);
         assert (stream_ready[0] == stream_ready[1]);
@@ -512,6 +513,7 @@ module zvkt_exec_formal #(
           assert (gen_copy[0].gen_int.dut.r1_q.base == gen_copy[1].gen_int.dut.r1_q.base);
           assert (gen_copy[0].gen_int.dut.r1_q.vd == gen_copy[1].gen_int.dut.r1_q.vd);
           assert (gen_copy[0].gen_int.dut.r1_q.lane == gen_copy[1].gen_int.dut.r1_q.lane);
+          assert (gen_copy[0].gen_int.dut.r1_q.mul_op[3] == gen_copy[1].gen_int.dut.r1_q.mul_op[3]);
           assert (gen_copy[0].gen_int.dut.r1_q.mac == gen_copy[1].gen_int.dut.r1_q.mac);
           assert (gen_copy[0].gen_int.dut.r1_q.swap_ac == gen_copy[1].gen_int.dut.r1_q.swap_ac);
         end
@@ -528,6 +530,7 @@ module zvkt_exec_formal #(
           assert (gen_copy[0].gen_int.dut.ex_q.base == gen_copy[1].gen_int.dut.ex_q.base);
           assert (gen_copy[0].gen_int.dut.ex_q.vd == gen_copy[1].gen_int.dut.ex_q.vd);
           assert (gen_copy[0].gen_int.dut.ex_q.lane == gen_copy[1].gen_int.dut.ex_q.lane);
+          assert (gen_copy[0].gen_int.dut.ex_q.mul_op[3] == gen_copy[1].gen_int.dut.ex_q.mul_op[3]);
           assert (gen_copy[0].gen_int.dut.ex_q.mac == gen_copy[1].gen_int.dut.ex_q.mac);
           assert (gen_copy[0].gen_int.dut.ex_q.swap_ac == gen_copy[1].gen_int.dut.ex_q.swap_ac);
         end
@@ -547,6 +550,11 @@ module zvkt_exec_formal #(
           if (busy[5]) assert (gen_copy[0].gen_int.dut.fx_be_q == gen_copy[1].gen_int.dut.fx_be_q);
         end
         if (same_predicates) begin
+          // Useful-beat events can depend on the execution predicate.
+          // A carry mask remains data on its path to the counters.
+          assert (gen_copy[0].gen_int.dut.o_pmu_integer == gen_copy[1].gen_int.dut.o_pmu_integer);
+          assert (gen_copy[0].gen_int.dut.o_pmu_mul == gen_copy[1].gen_int.dut.o_pmu_mul);
+          assert (gen_copy[0].gen_int.dut.o_pmu_dot == gen_copy[1].gen_int.dut.o_pmu_dot);
           // Until the first response, the saved predicate can be stale.
           // A younger read must see that response or the saved word.
           if (ex_live && !gen_copy[0].gen_int.dut.ex_q.first &&
@@ -789,6 +797,7 @@ module zvkt_exec_formal #(
   if (KIND == 1) begin : gen_relation_1
     always @(posedge i_clk) begin
       if (started && !rst) begin
+        assert (gen_copy[0].gen_crypto.dut.o_pmu_crypto == gen_copy[1].gen_crypto.dut.o_pmu_crypto);
         assert (gen_copy[0].gen_crypto.dut.state == gen_copy[1].gen_crypto.dut.state);
         if (!issued)
           assert (gen_copy[0].gen_crypto.dut.state == 0 && gen_copy[1].gen_crypto.dut.state == 0);
@@ -1049,6 +1058,11 @@ module zvkt_exec_formal #(
         if (we[0]) assert (waddr[0] == waddr[1]);
         if (we[0])
           assert (gen_copy[0].gen_fp_slide.dut.o_wbe == gen_copy[1].gen_fp_slide.dut.o_wbe);
+        assert (gen_copy[0].gen_fp_slide.dut.o_pmu_fp == gen_copy[1].gen_fp_slide.dut.o_pmu_fp);
+        assert (gen_copy[0].gen_fp_slide.dut.o_pmu_refill ==
+                gen_copy[1].gen_fp_slide.dut.o_pmu_refill);
+        assert (gen_copy[0].gen_fp_slide.dut.o_pmu_conflict ==
+                gen_copy[1].gen_fp_slide.dut.o_pmu_conflict);
         assert (gen_copy[0].gen_fp_slide.dut.o_wr_mask == gen_copy[1].gen_fp_slide.dut.o_wr_mask);
         assert (gen_copy[0].gen_fp_slide.dut.o_rw_mask == gen_copy[1].gen_fp_slide.dut.o_rw_mask);
         assert (gen_copy[0].gen_fp_slide.dut.state == gen_copy[1].gen_fp_slide.dut.state);

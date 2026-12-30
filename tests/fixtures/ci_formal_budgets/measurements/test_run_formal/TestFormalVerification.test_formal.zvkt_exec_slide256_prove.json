@@ -2,8 +2,8 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[zvkt_exec_slide256_prove]": {
     "seconds": 198.207,
     "source": "local-vector-forwarding-cpu",
-    "memory_peak_bytes": 992436224,
-    "memory_source": "local-vector-forwarding-cpu",
+    "memory_peak_bytes": 1047269376,
+    "memory_source": "local-vector-event-checks",
     "previous_measurements": [
       {
         "seconds": 39,
@@ -28,6 +28,18 @@
         "source": "local-zvkt-slide-sum",
         "memory_peak_bytes": 803131392,
         "memory_source": "local-zvkt-slide-sum"
+      },
+      {
+        "seconds": 198.207,
+        "source": "local-vector-forwarding-cpu",
+        "memory_peak_bytes": 992436224,
+        "memory_source": "local-vector-forwarding-cpu"
+      },
+      {
+        "seconds": 183.631,
+        "source": "local-vector-event-checks",
+        "memory_peak_bytes": 1047269376,
+        "memory_source": "local-vector-event-checks"
       }
     ]
   }

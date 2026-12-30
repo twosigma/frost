@@ -170,6 +170,23 @@ handshake assertion in force even when those predicates differ.
   For merge, v0 selects result data.
 * Crypto and FP slide writes compare all byte enables on every write.
 
+### Vector performance events
+
+The [vector performance counters](../docs/vector-pmu.md) can expose
+a change in useful work even at equal elapsed time. The paired checks
+compare each executor's event outputs on every clock.
+
+* Integer multiply, dot and other useful beats have the same predicate
+  condition as the byte enables. The iteration event always agrees.
+  The proof checks the dot selector in both multiply read stages.
+* Crypto useful beats and FP slide useful beats, refills and conflicts
+  must agree. The crypto and slide mask rules are unchanged.
+* The group proof compares busy, compare ownership, FP conflict, RAW,
+  iteration and simultaneous write events. It compares useful group
+  work on each valid beat with equal execution predicates and on
+  every bubble. No idle auxiliary may report useful work. In particular,
+  the proof keeps the FP sum queue empty and excludes adder launches.
+
 ### Reset and legal inputs
 
 Reset is required initially and remains free afterward. Vector configuration
@@ -550,6 +567,15 @@ the handshakes.
   A second pass checks the byte enables selected at the VRF ports
   given equal producer enables. It treats the group's registered
   write mask as an input only for this second check.
+* The vector event check follows useful beats, stalls and conflicts
+  through `vec_unit` to its registered event word. It takes the group's
+  E2 active elements and peer events as equal inputs. The paired
+  group check above covers inactive cycles when E2 data can be stale.
+  The check rejects paths from the group write byte mask and the
+  marked payload bits to this word. The core check follows the
+  event word to the CSR file input.
+  This boundary excludes event selector programming, CSR-local
+  events and the contents of the counters themselves.
 * A standalone check of `vec_vrf` follows all five readers and both
   writers at each width. Write data and every storage read may differ.
   Given equal addresses, write strobes and byte enables, the check
@@ -605,6 +631,9 @@ with a bit of write data, or let the choice between equal-address readers
 depend on one of the stored bits.
 At VLEN 256, gate the paired FP grant with an integer byte enable,
 or invert a selected VRF byte enable with a crypto result bit.
+For the vector events, gate an active multiply, slide, AES or group
+beat with a data bit, perturb the event sample with a queued scalar
+bit or change the CSR-bound pulse with a bit of the commit value.
 For the shared scalar station, let a product set the configuration
 record valid bit at just one width, gate a configuration grant with its
 value or remove `is_sc` from the store-conditional failure test.
@@ -638,10 +667,13 @@ and once with always-ready request channels and short reads. Within each
 schedule the cycle counts and sampled records must match. Each record
 includes both integer issue ports, multiply, memory and FP issue,
 early wakeups, CDB grants and destinations, vector queue activity,
-retirement and AXI ready and valid. It compares read ownership on
-every clock, all four engine row addresses while selected, the port-4
-address while enabled, and write destinations and byte strobes on each
-enabled write. Idle VRF selectors can retain prior state across resets.
+retirement and AXI ready and valid. It compares both registered copies
+of the vector event word and requires observations of backend activity,
+integer activity, multiplies, FP slides and crypto work. It compares
+read ownership on every clock, all four engine row addresses while
+selected, the port-4 address while enabled, and write destinations
+and byte strobes on each enabled write. Idle VRF selectors can retain
+prior state across resets.
 
 Valid AXI packets include addresses, IDs, sidebands,
 byte strobes and data even when stalled. The test identifies the one
