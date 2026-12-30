@@ -24,7 +24,7 @@ With RVY the last tests cover the capability field of the PTE
 (riscv-cheri pte.rvy): causes 35 and 36, the tag clear, and their order.
 """
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import os
 from typing import Any
 
