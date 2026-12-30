@@ -1,5 +1,5 @@
 {
   "local-immu-rvy-page-offset": {
-    "description": "Successful serial pytest calls for the RVY instruction address proofs in the pinned frost image with four CPUs on 2026-12-30."
+    "description": "Successful serial pytest calls for the RVY instruction address proofs in the pinned frost image with four CPUs on 2026-12-30. Each memory peak is the cgroup v2 memory.peak in bytes after a separate passing pytest run of that task alone in a fresh container."
   }
 }
