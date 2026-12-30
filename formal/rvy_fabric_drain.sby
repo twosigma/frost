@@ -19,12 +19,12 @@ mutant_cover
 
 [options]
 bmc: mode bmc
-bmc: depth 56
+bmc: depth 72
 bmc: aigsmt boolector
 cover: mode cover
-cover: depth 24
+cover: depth 34
 mutant_cover: mode cover
-mutant_cover: depth 56
+mutant_cover: depth 72
 
 [engines]
 bmc: abc bmc3
@@ -39,9 +39,9 @@ script free_undefined.ys
 prep -top rvy_fabric_drain -flatten
 # The master's own covers name tag payloads, which are zero here.
 delete t:$check r:FLAVOR=cover %i c:*fabric.master* %i
-~mutant_cover: select -assert-count 21 t:$check r:FLAVOR=assert %i
-~mutant_cover: select -assert-count 3 t:$check r:FLAVOR=cover %i
-mutant_cover: select -assert-count 20 t:$check r:FLAVOR=assert %i
+~mutant_cover: select -assert-count 22 t:$check r:FLAVOR=assert %i
+~mutant_cover: select -assert-count 4 t:$check r:FLAVOR=cover %i
+mutant_cover: select -assert-count 21 t:$check r:FLAVOR=assert %i
 mutant_cover: select -assert-count 1 t:$check r:FLAVOR=cover %i
 
 [files]

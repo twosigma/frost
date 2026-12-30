@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_mem_auth_boundary_rejects_mutation[hybrid_pmm_check]": {
+    "seconds": 2.64,
+    "source": "local-rvy-checks"
+  }
+}

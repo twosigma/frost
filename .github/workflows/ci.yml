@@ -3318,6 +3318,14 @@ jobs:
               or test_formal[coherence_grant_timing_pair_alt_w1_
               or test_formal[coherence_store_boundary_bmc_four_8rec]
               or test_formal[coherence_store_boundary_bmc_four_value_2_w2]
+          - shard: RVY capability core
+            memory_index: 84
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 345
+            pytest_filter: >-
+              (rvy or ycap or read_cap_capture or cache_tag_merge or bram_window_tags or axi_master_tags or lq_parked_fault or mem_auth_boundary or tag_controller or reorder_buffer_csr_head)
+              and not (tag_controller or hybrid or immu_page_offset or ((coherence_ or cache_tag_merge or bram_window_tags or axi_master_tags or mmu_rvy or lq_parked_fault or mem_auth_boundary or sq_forwarding_unit_rvy or rvy_tag_table_pma) and not test_rvy_cap_mutation))
           - shard: Coherence system serial 15
             memory_index: 64
             workers: 3
@@ -3368,14 +3376,6 @@ jobs:
               or test_formal[tomasulo_wrapper_cover_fu_depth6]
               or test_formal[tomasulo_wrapper_cover_wakeup_depth6]
               or test_formal[tomasulo_wrapper_fp_repair_bmc]
-          - shard: RVY capability core
-            memory_index: 84
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 345
-            pytest_filter: >-
-              (rvy or ycap or read_cap_capture or cache_tag_merge or bram_window_tags or axi_master_tags or lq_parked_fault or mem_auth_boundary or tag_controller or reorder_buffer_csr_head)
-              and not (tag_controller or hybrid or immu_page_offset or ((coherence_ or cache_tag_merge or bram_window_tags or axi_master_tags or mmu_rvy or lq_parked_fault or mem_auth_boundary or sq_forwarding_unit_rvy or rvy_tag_table_pma) and not test_rvy_cap_mutation))
           - shard: Load and store queues serial 1
             memory_index: 76
             workers: 1
@@ -3807,13 +3807,6 @@ jobs:
               (rvy or coh_home_line64 or ycap or read_cap_capture or cache_tag_merge or bram_window_tags or axi_master_tags or lq_parked_fault or mem_auth_boundary)
               and (coherence_ or cache_tag_merge or bram_window_tags or axi_master_tags or mmu_rvy or lq_parked_fault or mem_auth_boundary or sq_forwarding_unit_rvy or rvy_tag_table_pma)
               and not test_rvy_cap_mutation
-          - shard: RVY Zyhybrid
-            memory_index: 83
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 125
-            pytest_filter: >-
-              ((rvy and hybrid) or pointer_masking_hybrid) and not lq_l0_store_update
           - shard: RVY tag controller
             memory_index: 81
             workers: 1
@@ -3821,6 +3814,13 @@ jobs:
             timeout_minutes: 95
             pytest_filter: >-
               tag_controller
+          - shard: RVY Zyhybrid
+            memory_index: 83
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 125
+            pytest_filter: >-
+              ((rvy and hybrid) or pointer_masking_hybrid) and not lq_l0_store_update
           - shard: Vector FP 512
             memory_index: 80
             workers: 2

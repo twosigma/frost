@@ -1,27 +1,96 @@
 [tasks]
-bmc
-cover
+bmc purecap p_ddr30
+cover purecap p_ddr30
+bmc_ddr31 purecap p_ddr31
+bmc_ddr37 purecap p_ddr37
+hybrid_bmc hybrid
+hybrid_cover hybrid
 
 [options]
 bmc: mode bmc
+bmc_ddr31: mode bmc
+bmc_ddr37: mode bmc
+hybrid_bmc: mode bmc
 cover: mode cover
+hybrid_cover: mode cover
 depth 3
 
 [engines]
 smtbmc boolector
 
 [script]
-# RVY (FROST_RVY=1): an access its authority refuses at MEM_RS issue enters the
-# memory pipeline only as a fault (mem_auth_boundary.sv). Three steps check one transition
-# from arbitrary state and both sides of the issue gates.
-read_slang --top mem_auth_boundary --single-unit -DFORMAL -DFROST_RVY=1 riscv_pkg.sv mem_auth_boundary.sv
+# RVY (purecap and Zyhybrid, 1/2/128 GiB DDR): an access its authority refuses
+# at MEM_RS issue enters the memory pipeline only as a fault. Instantiates the
+# production tomasulo_wrapper with child modules blackboxed and checks the final
+# store-queue, load-queue, store-completion and DMMU outputs directly. Three
+# steps check one transition from arbitrary state and both sides of the gates.
+p_ddr30: read_slang --top mem_auth_boundary --single-unit -DSYNTHESIS -DFROST_RVY=1 --blackboxed-module cdb_arbiter --blackboxed-module cdb_live_value_restore --blackboxed-module coherent_atomic_select --blackboxed-module commit_bus_pipeline --blackboxed-module dispatch_rs_router --blackboxed-module dmmu --blackboxed-module fp_shim --blackboxed-module fu_cdb_adapter --blackboxed-module int_alu_shim --blackboxed-module int_muldiv_shim --blackboxed-module load_queue --blackboxed-module lq_coherence_port --blackboxed-module mem_wakeup_merge --blackboxed-module register_alias_table --blackboxed-module reorder_buffer --blackboxed-module reservation_station --blackboxed-module sc_pending_unit --blackboxed-module sdp_dist_ram --blackboxed-module sq_early_addr_pipeline --blackboxed-module store_queue --blackboxed-module store_wbuf --blackboxed-module tomasulo_perf_counters riscv_pkg.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rob_serializer.sv sfence_operand_store.sv reorder_buffer.sv register_alias_table.sv rs_issue2_selector.sv coherent_rs_capacity.sv coherent_rs_issue2_selector.sv coherent_rs_payload_store.sv reservation_station.sv cdb_arbiter.sv fu_cdb_adapter.sv int_alu_shim.sv rvy_cap_unit.sv int_muldiv_shim.sv load_unit.sv coherent_l0_flags.sv lq_l0_cache.sv lq_issue_selector.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv coherent_lq_address_store.sv load_queue.sv sq_forwarding_unit.sv store_queue.sv store_wbuf.sv dtlb.sv dmmu.sv tomasulo_perf_counters.sv sq_early_addr_pipeline.sv commit_bus_pipeline.sv dispatch_rs_router.sv sc_pending_unit.sv coherent_atomic_select.sv mem_wakeup_merge.sv lq_coherence_port.sv divider.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv alu.sv bf16_convert.sv fp_engine.sv fp_pipe_lzc.sv fp_fma_pipe.sv fp_div_unit.sv fp_shim.sv tomasulo_wrapper.sv mem_auth_boundary.sv
+p_ddr31: read_slang --top mem_auth_boundary --single-unit -DSYNTHESIS -DFROST_RVY=1 -DFROST_DDR_CAPACITY_LOG2_BYTES=31 --blackboxed-module cdb_arbiter --blackboxed-module cdb_live_value_restore --blackboxed-module coherent_atomic_select --blackboxed-module commit_bus_pipeline --blackboxed-module dispatch_rs_router --blackboxed-module dmmu --blackboxed-module fp_shim --blackboxed-module fu_cdb_adapter --blackboxed-module int_alu_shim --blackboxed-module int_muldiv_shim --blackboxed-module load_queue --blackboxed-module lq_coherence_port --blackboxed-module mem_wakeup_merge --blackboxed-module register_alias_table --blackboxed-module reorder_buffer --blackboxed-module reservation_station --blackboxed-module sc_pending_unit --blackboxed-module sdp_dist_ram --blackboxed-module sq_early_addr_pipeline --blackboxed-module store_queue --blackboxed-module store_wbuf --blackboxed-module tomasulo_perf_counters riscv_pkg.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rob_serializer.sv sfence_operand_store.sv reorder_buffer.sv register_alias_table.sv rs_issue2_selector.sv coherent_rs_capacity.sv coherent_rs_issue2_selector.sv coherent_rs_payload_store.sv reservation_station.sv cdb_arbiter.sv fu_cdb_adapter.sv int_alu_shim.sv rvy_cap_unit.sv int_muldiv_shim.sv load_unit.sv coherent_l0_flags.sv lq_l0_cache.sv lq_issue_selector.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv coherent_lq_address_store.sv load_queue.sv sq_forwarding_unit.sv store_queue.sv store_wbuf.sv dtlb.sv dmmu.sv tomasulo_perf_counters.sv sq_early_addr_pipeline.sv commit_bus_pipeline.sv dispatch_rs_router.sv sc_pending_unit.sv coherent_atomic_select.sv mem_wakeup_merge.sv lq_coherence_port.sv divider.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv alu.sv bf16_convert.sv fp_engine.sv fp_pipe_lzc.sv fp_fma_pipe.sv fp_div_unit.sv fp_shim.sv tomasulo_wrapper.sv mem_auth_boundary.sv
+p_ddr37: read_slang --top mem_auth_boundary --single-unit -DSYNTHESIS -DFROST_RVY=1 -DFROST_DDR_CAPACITY_LOG2_BYTES=37 --blackboxed-module cdb_arbiter --blackboxed-module cdb_live_value_restore --blackboxed-module coherent_atomic_select --blackboxed-module commit_bus_pipeline --blackboxed-module dispatch_rs_router --blackboxed-module dmmu --blackboxed-module fp_shim --blackboxed-module fu_cdb_adapter --blackboxed-module int_alu_shim --blackboxed-module int_muldiv_shim --blackboxed-module load_queue --blackboxed-module lq_coherence_port --blackboxed-module mem_wakeup_merge --blackboxed-module register_alias_table --blackboxed-module reorder_buffer --blackboxed-module reservation_station --blackboxed-module sc_pending_unit --blackboxed-module sdp_dist_ram --blackboxed-module sq_early_addr_pipeline --blackboxed-module store_queue --blackboxed-module store_wbuf --blackboxed-module tomasulo_perf_counters riscv_pkg.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rob_serializer.sv sfence_operand_store.sv reorder_buffer.sv register_alias_table.sv rs_issue2_selector.sv coherent_rs_capacity.sv coherent_rs_issue2_selector.sv coherent_rs_payload_store.sv reservation_station.sv cdb_arbiter.sv fu_cdb_adapter.sv int_alu_shim.sv rvy_cap_unit.sv int_muldiv_shim.sv load_unit.sv coherent_l0_flags.sv lq_l0_cache.sv lq_issue_selector.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv coherent_lq_address_store.sv load_queue.sv sq_forwarding_unit.sv store_queue.sv store_wbuf.sv dtlb.sv dmmu.sv tomasulo_perf_counters.sv sq_early_addr_pipeline.sv commit_bus_pipeline.sv dispatch_rs_router.sv sc_pending_unit.sv coherent_atomic_select.sv mem_wakeup_merge.sv lq_coherence_port.sv divider.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv alu.sv bf16_convert.sv fp_engine.sv fp_pipe_lzc.sv fp_fma_pipe.sv fp_div_unit.sv fp_shim.sv tomasulo_wrapper.sv mem_auth_boundary.sv
+hybrid: read_slang --top mem_auth_boundary --single-unit -DSYNTHESIS -DFROST_RVY=1 -DFROST_RVY_HYBRID=1 --blackboxed-module cdb_arbiter --blackboxed-module cdb_live_value_restore --blackboxed-module coherent_atomic_select --blackboxed-module commit_bus_pipeline --blackboxed-module dispatch_rs_router --blackboxed-module dmmu --blackboxed-module fp_shim --blackboxed-module fu_cdb_adapter --blackboxed-module int_alu_shim --blackboxed-module int_muldiv_shim --blackboxed-module load_queue --blackboxed-module lq_coherence_port --blackboxed-module mem_wakeup_merge --blackboxed-module register_alias_table --blackboxed-module reorder_buffer --blackboxed-module reservation_station --blackboxed-module sc_pending_unit --blackboxed-module sdp_dist_ram --blackboxed-module sq_early_addr_pipeline --blackboxed-module store_queue --blackboxed-module store_wbuf --blackboxed-module tomasulo_perf_counters riscv_pkg.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rob_serializer.sv sfence_operand_store.sv reorder_buffer.sv register_alias_table.sv rs_issue2_selector.sv coherent_rs_capacity.sv coherent_rs_issue2_selector.sv coherent_rs_payload_store.sv reservation_station.sv cdb_arbiter.sv fu_cdb_adapter.sv int_alu_shim.sv rvy_cap_unit.sv int_muldiv_shim.sv load_unit.sv coherent_l0_flags.sv lq_l0_cache.sv lq_issue_selector.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv coherent_lq_address_store.sv load_queue.sv sq_forwarding_unit.sv store_queue.sv store_wbuf.sv dtlb.sv dmmu.sv tomasulo_perf_counters.sv sq_early_addr_pipeline.sv commit_bus_pipeline.sv dispatch_rs_router.sv sc_pending_unit.sv coherent_atomic_select.sv mem_wakeup_merge.sv lq_coherence_port.sv divider.sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv alu.sv bf16_convert.sv fp_engine.sv fp_pipe_lzc.sv fp_fma_pipe.sv fp_div_unit.sv fp_shim.sv tomasulo_wrapper.sv mem_auth_boundary.sv
 hierarchy -top mem_auth_boundary
 script free_undefined.ys
-prep -top mem_auth_boundary
-select -assert-count 18 t:$check r:FLAVOR=assert %i
-select -assert-count 6 t:$check r:FLAVOR=cover %i
+cutpoint -blackbox
+setattr -unset keep
+setundef -undriven -anyseq
+prep -top mem_auth_boundary -flatten
+select -assert-count 1 t:$check r:FLAVOR=assume %i
+select -assert-count 24 t:$check r:FLAVOR=assert %i
+purecap: select -assert-count 7 t:$check r:FLAVOR=cover %i
+hybrid: select -assert-count 9 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_hold_rows.sv
+../hw/rtl/lib/ram/sdp_dist_ram.sv
+../hw/rtl/lib/ram/mwp_dist_ram.sv
+../hw/rtl/lib/ram/mwp_dist_ram_ohread.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/rob_serializer.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/sfence_operand_store.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/reorder_buffer.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/register_alias_table/register_alias_table.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/rs_issue2_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/coherent_rs_capacity.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/coherent_rs_issue2_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/coherent_rs_payload_store.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/reservation_station.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/cdb_arbiter/cdb_arbiter.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_cdb_adapter/fu_cdb_adapter.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/int_alu_shim.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/rvy_cap_unit.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/int_muldiv_shim.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_unit.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_l0_flags.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_l0_cache.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_issue_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_issue_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_candidate_select.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_address_store.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/sq_forwarding_unit.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_queue.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_wbuf.sv
+../hw/rtl/cpu_and_mem/cpu/mmu/dtlb.sv
+../hw/rtl/cpu_and_mem/cpu/mmu/dmmu.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/perf/tomasulo_perf_counters.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/store_addr/sq_early_addr_pipeline.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/commit_bus/commit_bus_pipeline.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/dispatch_routing/dispatch_rs_router.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/atomics/sc_pending_unit.sv
+../hw/rtl/cpu_and_mem/cpu/cpu_ooo/memory_if/coherent_atomic_select.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/wakeup/mem_wakeup_merge.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/coherence/lq_coherence_port.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/alu/divider.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/dsp_tiled_multiplier_unsigned.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/alu/multiplier.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/cl_multiplier.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/alu/alu.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/bf16_convert.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_engine.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_pipe_lzc.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_fma_pipe.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_div_unit.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/fp_shim.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv
 mem_auth_boundary.sv
 free_undefined.ys

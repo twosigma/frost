@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_rvy_cap_unit_pipe_rejects_mutation[zero_rob_tag]": {
+    "seconds": 4.57,
+    "source": "local-rvy-checks"
+  }
+}

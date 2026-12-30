@@ -1033,7 +1033,24 @@ module frost_tag_controller #(
   // something whenever a request is outstanding, a tag-line request within
   // three cycles, and home requests for two arbitrary memory lines only, the
   // watched one and f_other.
+  localparam logic [1:0] FTrFifo = 2'd0;
+  localparam logic [1:0] FTrEng = 2'd1;
+  localparam logic [1:0] FTrRel = 2'd2;
+  localparam logic [1:0] FTrOut = 2'd3;
   logic [7:0] f_fetch_age_q, f_evict_age_q;
+`ifdef F_TAGCTL_FAIR
+`ifndef F_TAGCTL_JOINT
+  (* anyseq *) logic f_tr_pick;
+  logic f_tr_valid_q;
+  logic [SlotBits-1:0] f_tr_slot_q;
+  logic [ID_BITS-1:0] f_tr_id_q;
+  logic [1:0] f_tr_phase_q;
+  logic [7:0] f_tr_age_q;
+  logic [1:0] f_tr_mem_age_q;
+  logic [1:0] f_tr_rel_age_q;
+  logic [SlotCount-1:0] f_tr_lost_q;
+`endif
+`endif
 `ifdef F_TAGCTL_NOMINAL
   (* anyconst *) logic [LineIdxBits-1:0] f_other;
 `endif
@@ -1053,9 +1070,15 @@ module frost_tag_controller #(
     assume (i_mem_req_ready);
     if (f_mem_pending_q != '0) assume (i_mem_resp_valid);
     assume (f_fetch_age_q < 8'd3 && f_evict_age_q < 8'd3);
+`ifndef F_TAGCTL_JOINT
+    // For the end-to-end request timer, the memory also answers the chosen
+    // home request within three cycles.
+    if (f_tr_valid_q && f_tr_phase_q != FTrOut && !seen_q[f_tr_slot_q])
+      assume (f_tr_mem_age_q < 2'd3);
+`endif
 `endif
   end
-  // Bounded response under the fair memory, in three steps.
+  // Bounded response under the fair memory, in four steps.
   //
   // The engine leaves a state it waits in within a fixed number of cycles,
   // passes through every other state in one, and removes at most one
@@ -1068,13 +1091,76 @@ module frost_tag_controller #(
   // So an arbitrary queued operation, f_w_*, reaches the engine in time:
   // its age, the rest of the operation in the engine and a full turn for
   // each operation ahead of it never add up to more than FPopBound
-  // (f_ok_pop). A request is answered within FPopBound + FOpBound cycles of
-  // acceptance, and the two after it that the release takes.
+  // (f_ok_pop).
+  //
+  // Finally, f_tr_* times an arbitrary accepted home request all the way
+  // from home_accept through the queue, the engine, its memory reply and
+  // the release arbiter to o_home_resp_valid with its matching id, within
+  // FRespBound cycles (f_ok_resp_bound, for NSlots <= 3 where a released
+  // lower slot cannot re-enter release_ready within two cycles).
   localparam int unsigned FOpBound = 36;
   localparam int unsigned FTurn = FOpBound + 2;
   localparam int unsigned FPopBound = FOpBound + (NSlots - 1) * FTurn + 2;
+  localparam int unsigned FRelBound = NSlots;
+  localparam int unsigned FRespBound = FPopBound + FOpBound + FRelBound;
   logic [7:0] f_stay_q, f_age_q, f_w_age_q;
   logic f_folded_q;
+`ifdef F_TAGCTL_FAIR
+`ifndef F_TAGCTL_JOINT
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      f_tr_valid_q <= 1'b0;
+      f_tr_age_q <= 8'd0;
+      f_tr_mem_age_q <= 2'd0;
+      f_tr_rel_age_q <= 2'd0;
+      f_tr_lost_q <= '0;
+    end else if (f_tr_valid_q) begin
+      if (o_home_resp_valid && o_home_resp_id == f_tr_id_q) begin
+        f_tr_valid_q <= 1'b0;
+        f_tr_age_q <= 8'd0;
+        f_tr_mem_age_q <= 2'd0;
+        f_tr_rel_age_q <= 2'd0;
+        f_tr_lost_q <= '0;
+      end else begin
+        f_tr_age_q <= f_tr_age_q + 8'd1;
+        f_tr_mem_age_q <= seen_q[f_tr_slot_q] ? 2'd0 : f_tr_mem_age_q + 2'd1;
+        unique case (f_tr_phase_q)
+          FTrFifo: begin
+            if (fifo_pop && f_w_ahead_q == '0) f_tr_phase_q <= FTrEng;
+          end
+          FTrEng: begin
+            if (fin && cur_slot_q == f_tr_slot_q) begin
+              f_tr_phase_q <= FTrRel;
+              f_tr_rel_age_q <= 2'd0;
+              f_tr_lost_q <= '0;
+            end
+          end
+          FTrRel: begin
+            if (release_any && release_slot == f_tr_slot_q) begin
+              f_tr_phase_q <= FTrOut;
+            end else begin
+              f_tr_rel_age_q <= f_tr_rel_age_q + 2'd1;
+              if (release_any) f_tr_lost_q[release_slot] <= 1'b1;
+            end
+          end
+          default: ;
+        endcase
+      end
+    end else begin
+      f_tr_age_q <= 8'd0;
+      f_tr_mem_age_q <= 2'd0;
+      f_tr_rel_age_q <= 2'd0;
+      f_tr_lost_q <= '0;
+      if (home_accept && ((req_bad && f_tr_pick) || (!req_bad && !f_w_valid_q && f_pick))) begin
+        f_tr_valid_q <= 1'b1;
+        f_tr_slot_q <= f_req_slot;
+        f_tr_id_q <= i_home_req_id;
+        f_tr_phase_q <= req_bad ? FTrRel : FTrFifo;
+      end
+    end
+  end
+`endif
+`endif
   always_ff @(posedge i_clk) begin
     f_stay_q <= (i_rst || state_d != state_q) ? 8'd0 : f_stay_q + 8'd1;
     if (i_rst || state_q == StIdle) f_folded_q <= 1'b0;
@@ -1105,6 +1191,82 @@ module frost_tag_controller #(
       32'(FOpBound) - 32'(f_age_q) : 32'd0;
   wire f_ok_pop = !f_w_valid_q ||
       (32'(f_w_age_q) + f_engine_rest + 32'(f_w_ahead_q) * FTurn + 32'd2 <= FPopBound);
+`ifdef F_TAGCTL_FAIR
+`ifndef F_TAGCTL_JOINT
+  logic [7:0] f_tr_rem;
+  logic [7:0] f_tr_eng_rest;
+  logic f_ok_resp_bound;
+  logic [1:0] f_tr_lost_cnt;
+  assign f_tr_eng_rest = (f_engine_active && f_age_q < 8'(FOpBound)) ?
+      (8'(FOpBound) - f_age_q) : 8'd0;
+  always_comb begin
+    f_tr_rem = 8'd0;
+    unique case (f_tr_phase_q)
+      FTrFifo:
+      f_tr_rem = f_tr_eng_rest + (f_w_ahead_q[1] ? 8'(2 * FTurn) : 8'd0) +
+          (f_w_ahead_q[0] ? 8'(FTurn) : 8'd0) + 8'(2 + FOpBound + FRelBound);
+      FTrEng: f_tr_rem = f_tr_eng_rest + 8'(FRelBound);
+      FTrRel:
+      f_tr_rem = ((f_tr_rel_age_q <= 2'(NSlots - 1)) ?
+                  8'(2'(NSlots - 1) - f_tr_rel_age_q) : 8'd0) + 8'd1;
+      default: f_tr_rem = 8'd0;
+    endcase
+    f_tr_lost_cnt = 2'd0;
+    for (int s = 0; s < int'(SlotCount); s++) f_tr_lost_cnt += 2'(f_tr_lost_q[s]);
+    f_ok_resp_bound = 1'b1;
+    // Pending home ids match live slots plus the registered response slot.
+    for (int s = 0; s < int'(NSlots); s++) begin
+      if (f_home_pending_q[s] != (busy_q[s] || (o_home_resp_valid && f_resp_slot == SlotBits'(s))))
+        f_ok_resp_bound = 1'b0;
+    end
+    if (f_tr_valid_q) begin
+      if (!home_id_ok(f_tr_id_q) || f_tr_id_q != id_of(f_tr_slot_q)) f_ok_resp_bound = 1'b0;
+      if ({1'b0, f_tr_age_q} + {1'b0, f_tr_rem} > 9'(FRespBound)) f_ok_resp_bound = 1'b0;
+      if (f_tr_phase_q == FTrOut) begin
+        if (!(o_home_resp_valid && o_home_resp_id == f_tr_id_q)) f_ok_resp_bound = 1'b0;
+      end else begin
+        if (!busy_q[f_tr_slot_q] || !f_home_pending_q[f_tr_slot_q]) f_ok_resp_bound = 1'b0;
+        if (o_home_resp_valid && o_home_resp_id == f_tr_id_q) f_ok_resp_bound = 1'b0;
+        unique case (f_tr_phase_q)
+          FTrFifo: begin
+            if (done_q[f_tr_slot_q] || !f_w_valid_q || f_tr_age_q != f_w_age_q)
+              f_ok_resp_bound = 1'b0;
+            if (f_w_op_q[OpBits-1-:SlotBits] != f_tr_slot_q) f_ok_resp_bound = 1'b0;
+            if (!seen_q[f_tr_slot_q] &&
+                (f_tr_age_q >= 8'd3 || {6'd0, f_tr_mem_age_q} != f_tr_age_q))
+              f_ok_resp_bound = 1'b0;
+          end
+          FTrEng: begin
+            if (done_q[f_tr_slot_q] || !f_engine_active || cur_slot_q != f_tr_slot_q)
+              f_ok_resp_bound = 1'b0;
+            if ((state_q == StLook && !f_folded_q) ? (f_tr_age_q < 8'd1) : (f_tr_age_q < 8'd2))
+              f_ok_resp_bound = 1'b0;
+            if (!seen_q[f_tr_slot_q] &&
+                (f_tr_age_q >= 8'd3 || {6'd0, f_tr_mem_age_q} != f_tr_age_q))
+              f_ok_resp_bound = 1'b0;
+          end
+          FTrRel: begin
+            if (!done_q[f_tr_slot_q] || !seen_q[f_tr_slot_q]) f_ok_resp_bound = 1'b0;
+            if (32'(f_tr_rel_age_q) > NSlots - 1) f_ok_resp_bound = 1'b0;
+            if (NSlots <= 3) begin
+              if (f_tr_lost_cnt != f_tr_rel_age_q) f_ok_resp_bound = 1'b0;
+              for (int s = 0; s < int'(SlotCount); s++) begin
+                if (f_tr_lost_q[s]) begin
+                  if (32'(s) >= 32'(f_tr_slot_q) || busy_q[s]) f_ok_resp_bound = 1'b0;
+                  if (f_tr_rel_age_q == 2'd1 &&
+                      !(o_home_resp_valid && f_resp_slot == SlotBits'(s) && f_home_pending_q[s]))
+                    f_ok_resp_bound = 1'b0;
+                end
+              end
+            end
+          end
+          default: ;
+        endcase
+      end
+    end
+  end
+`endif
+`endif
 
   wire f_all_ok = f_ok_resp && f_ok_read_tag && f_ok_no_tag && f_ok_data && f_ok_root &&
       f_ok_i1 && f_ok_mirror && f_ok_mem && f_ok_fetch && f_ok_fifo && f_ok_accept &&
@@ -1142,7 +1304,7 @@ module frost_tag_controller #(
 `else
 `ifdef F_TAGCTL_BOUND
       assume (f_joint && f_ok_stay);
-      p_bounded_response : assert (f_ok_op && f_ok_pop);
+      p_bounded_response : assert (f_ok_op && f_ok_pop && f_ok_resp_bound);
 `elsif F_TAGCTL_JOINT
 `ifdef F_TAGCTL_FAIR
       p_unbounded_set : assert (f_joint && f_ok_stay);
@@ -1171,6 +1333,7 @@ module frost_tag_controller #(
       p_engine_advances : assert (f_ok_stay);
       p_operation_bounded : assert (f_ok_op);
       p_queue_wait_bounded : assert (f_ok_pop);
+      p_request_response_bounded : assert (f_ok_resp_bound);
 `endif
 `endif
       if (!$past(i_rst)) begin
@@ -1197,6 +1360,7 @@ module frost_tag_controller #(
       c_evict_write : cover (o_perf_events[4]);
       c_fold : cover (o_perf_events[5]);
       c_refused : cover (o_home_resp_valid && f_bad_q[f_resp_slot] && o_fatal);
+      c_two_ready_slots : cover ((release_ready & (release_ready - SlotCount'(1))) != '0);
 `endif
     end
   end

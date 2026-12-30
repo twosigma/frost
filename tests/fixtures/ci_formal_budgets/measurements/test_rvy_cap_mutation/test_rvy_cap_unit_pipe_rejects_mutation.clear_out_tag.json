@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_rvy_cap_unit_pipe_rejects_mutation[clear_out_tag]": {
+    "seconds": 4.12,
+    "source": "local-rvy-checks"
+  }
+}

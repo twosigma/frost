@@ -1631,8 +1631,9 @@ LOCAL_FORMAL_TARGETS.extend(
     [
         FormalTarget(
             "frost_tag_controller_open.sby",
-            "RVY tag controller under rIC3: the end-to-end read check and the progress "
-            "bounds without a bound, and the safety set at the shipped tag-line width",
+            "RVY tag controller under rIC3: the end-to-end read check and the three-slot "
+            "end-to-end response bound without a bound (fixed-priority fairness at larger "
+            "slot counts is not proved), and the safety set at the shipped tag-line width",
             tasks=(
                 "tagctl_open_e2e_prove",
                 "tagctl_open_fair_e2e_prove",
@@ -3804,17 +3805,23 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "rvy_fabric_drain.sby",
-        "RVY bus port restart: the boot fetch is accepted a bounded time after every "
-        "CPU reset, also when an access to the uncached alias that is still owed from "
-        "before it needs a line fill, and nothing but that drain leaves before the "
-        "low RAM's tags are cleared",
+        "RVY bus port restart: with independent fair readiness on all five AXI "
+        "channels (at most two stalled cycles in a row per channel), the new boot "
+        "fetch receives its reply (o_fetch_resp_valid) within 56 cycles of every "
+        "CPU reset (checked to depth 72), including when reset arrives between the "
+        "AW and W beats of an uncached alias store needing a line fill, and nothing "
+        "but that drain leaves before the low RAM's tags are cleared; unbounded "
+        "restart beyond depth 72 is not proved",
         tasks=("bmc", "cover", "mutant_cover"),
     ),
     FormalTarget(
         "frost_tag_controller.sby",
         "RVY tag controller: a read returns the last tag written to its granule, no "
-        "tag appears without a tagged write, the root bitmap covers every set tag "
-        "and every request completes",
+        "tag appears without a tagged write, the root bitmap covers every set tag, "
+        "and on the tiny three-slot geometry under fair memory (including the "
+        "chosen request's reply) every accepted request reaches its matching "
+        "o_home_resp_valid within FRespBound cycles; fixed-priority release "
+        "fairness at larger slot counts is not proved",
         tasks=(
             "tagctl_prove",
             "tagctl_bmc",
@@ -4109,8 +4116,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "rvy_sail_ref.sby",
-        "RVY capability helpers and the capability unit equal SystemVerilog "
-        "generated from the Sail model, for every input",
+        "Sail checks selected helpers and the values of repeated YPERMR operations on "
+        "fixed operands",
         tasks=(
             "sail_bounds_smt_prove",
             "sail_perms_smt_prove",
@@ -4128,9 +4135,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "rvy_sail_ref_hybrid.sby",
-        "In the Zyhybrid build, the RVY capability helpers and the capability unit, "
-        "YMODER included, equal SystemVerilog generated from the Sail model with "
-        "Zyhybrid",
+        "Sail checks selected helpers and the values of repeated YPERMR operations on "
+        "fixed operands, plus YMODER on hybrid",
         tasks=(
             "sail_bounds_smt_prove",
             "sail_perms_smt_prove",
@@ -4148,6 +4154,17 @@ FORMAL_TARGETS = [
             "sail_cu_g6_bmc",
             "sail_cu_g6_prove",
         ),
+    ),
+    FormalTarget(
+        "rvy_cap_unit_pipe.sby",
+        "RVY capability unit (purecap and Zyhybrid): distinct consecutive operations, "
+        "ROB tag ownership, held completions, full and partial flushes, busy credits "
+        "and exact tagged outputs (c_tagged) through the real rvy_cap_unit pipeline "
+        "and result FIFO, checked to depth 8 against riscv_pkg helpers for exponent "
+        "0, infinite and malformed operands (lengths below 8192); arbitrary exponents "
+        "are proved in rvy_bounds_equiv and rvy_cap_equiv, and unbounded depth is not "
+        "proved here",
+        tasks=("bmc", "cover", "hybrid_bmc", "hybrid_cover"),
     ),
     FormalTarget(
         "rvy_cap_equiv.sby",
@@ -4205,14 +4222,24 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "mem_auth_boundary.sby",
-        "RVY memory authority: the bounds check follows bare issue or translation, "
-        "agrees with the range and block rules and is discarded on a kill. "
-        "Bare and translated addresses obey the capability memory map. "
-        "A pending bare store can write a hidden payload without completing. "
-        "An access refused at MEM_RS issue raises its fault, "
-        "never completes, sets no store-queue valid, parks in the load queue as a "
-        "fault and reaches the data MMU with its check (statements from both modules)",
-        tasks=("bmc", "cover"),
+        "RVY memory authority on tomasulo_wrapper (purecap and Zyhybrid, 1/2/128 GiB DDR): "
+        "the bounds check follows bare issue or translation, agrees with the range and block "
+        "rules (including DDC and pointer masking on Zyhybrid), and is discarded on a kill; "
+        "bare and translated addresses obey the capability memory map; a pending bare store "
+        "may capture hidden payload without setting store-queue valid, load-queue valid or "
+        "store completion; a refused access raises its fault, never completes, leaves both "
+        "store-queue update valids low, parks in the load queue as a fault and reaches the "
+        "data MMU marked refused. Assumes u_mem_rs holds stage-2 operands across "
+        "!mem_rs_fu_ready_base (checked in test_tomasulo_wrapper.py) and relies on the data "
+        "MMU's proved fault guarantee under translation",
+        tasks=(
+            "bmc",
+            "cover",
+            "bmc_ddr31",
+            "bmc_ddr37",
+            "hybrid_bmc",
+            "hybrid_cover",
+        ),
     ),
     FormalTarget(
         "lq_parked_fault.sby",
@@ -10822,16 +10849,22 @@ SBY_TASKS = [
     ("sail_subset_kind_prove", "RVY: the subset test and YBLD equal generated Sail."),
     (
         "sail_cu_g3_bmc",
-        "RVY: YPERMR through the capability unit equals generated Sail.",
+        "RVY: repeated YPERMR on fixed operands through the capability unit equals Sail.",
     ),
-    ("sail_cu_g3_prove", "RVY: the same through the capability unit, unbounded."),
-    ("sail_cu_g3_cover", "RVY: the capability unit harness reaches a completion."),
+    (
+        "sail_cu_g3_prove",
+        "RVY: repeated YPERMR on fixed operands through the capability unit, unbounded.",
+    ),
+    ("sail_cu_g3_cover", "RVY: the repeated-YPERMR harness reaches a completion."),
     (
         "sail_cu_g6_bmc",
-        "Zyhybrid: YMODER through the capability unit equals generated Sail.",
+        "Zyhybrid: repeated YMODER on fixed operands through the capability unit equals Sail.",
     ),
-    ("sail_cu_g6_prove", "Zyhybrid: the same through the capability unit, unbounded."),
-    ("sail_cu_g6_cover", "Zyhybrid: the YMODER harness reaches a completion."),
+    (
+        "sail_cu_g6_prove",
+        "Zyhybrid: repeated YMODER on fixed operands through the capability unit, unbounded.",
+    ),
+    ("sail_cu_g6_cover", "Zyhybrid: the repeated-YMODER harness reaches a completion."),
     ("bram_tags_prove", "RVY: BRAM window tag rows, unbounded."),
     ("bram_tags_bmc", "RVY: BRAM window tag rows, bounded."),
     (
