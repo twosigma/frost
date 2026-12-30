@@ -3879,7 +3879,7 @@ module coherence_l1d #(
       .i_update_touch(grant_touch_q),
       .i_update_mask(update_mask_q),
       .i_update_data(image_q),
-      .i_update_ctag(image_ctag_q),
+      .i_update_ctag(RVY ? image_ctag_q : 2'b00),
       .i_hp_valid(path_offer || hint_port_offer),
       .i_hp_addr(PrefetchPort && !path_req_q ? hint_addr_q : path_addr_q),
       .i_hp_no_touch(PrefetchPort && !path_req_q),
