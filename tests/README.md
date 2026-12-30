@@ -10522,9 +10522,13 @@ with four `vmv.v.x` instructions. The test checks restoration of all 32
 registers, `vl`, `vtype`, `vstart`, `fcsr` and `vcsr`, including a
 separate interrupt with nonzero `vstart`. Each opcode must take at least
 one interrupt within the load, multiply and store sequence across the
-sweep. The simulations run the program from cached DDR. Before these
-additions one VLEN 256 run took 10.5 million cycles from BRAM and 1.6
-million from DDR. The [FPGA runner](../fpga/README.md) selects the
+sweep.
+With `vstart=0` and LMUL 2, an incomplete column must trap. BF16 also
+checks all three reserved input-format combinations at zero and nonzero
+length and the three reserved rounding modes. The program checks the trap
+PC and instruction bits, sticky flags and all 32 vector registers.
+The simulations run the program from cached DDR. The
+[FPGA runner](../fpga/README.md) selects the
 available groups and runs the separate tile test on images with the
 memory extension.
 

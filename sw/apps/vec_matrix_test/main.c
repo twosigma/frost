@@ -247,6 +247,44 @@ extern unsigned long run_tile(const uint32_t *src,
                               unsigned long start,
                               unsigned long step);
 
+/* A compressed return can leave the next instruction only halfword aligned. */
+static void check_illegal(const char *op, unsigned start)
+{
+    unsigned long word = 0;
+    for (unsigned i = 0; i < 4; ++i)
+        word |= (unsigned long) (unsigned char) op[i] << (8 * i);
+    VT_EQ(vt_trap_epc, op, "illegal matrix PC");
+    VT_EQ(vt_trap_cause, 2, "illegal matrix cause");
+    VT_EQ(vt_trap_tval, word, "illegal matrix instruction bits");
+    VT_EQ(vt_trap_vstart, start, "vstart at exception");
+}
+
+/* Isolate one invalid field at a time with e32,m2 and vstart zero.
+ * Preserve a sticky DZ flag across the fault and check every VRF byte. */
+static void reserved(const char *op, unsigned fmt, unsigned frm, unsigned vl)
+{
+    const unsigned long type = VT_VTYPE(VT_E32, VT_M2, 0) | ((unsigned long) (fmt & 1) << 58) |
+                               ((unsigned long) (fmt >> 1) << 57);
+    unsigned long saved = VT_CSR_READ(fcsr);
+    unsigned long expected_fcsr = (frm << 5) | 8u;
+    ++cases;
+    vt_trap_clear();
+    for (unsigned i = 0; i < WORDS; ++i)
+        result[i] = ~image[i];
+    VT_CSR_WRITE(fcsr, expected_fcsr);
+    unsigned long final = run_tile(image, result, vl, type, op, 0, VEC_VLEN);
+    unsigned long after = VT_CSR_READ(fcsr);
+    VT_CSR_WRITE(fcsr, saved);
+    VT_EQ(vt_trap_count, 1, "reserved matrix trap count");
+    check_illegal(op, 0);
+    VT_EQ(final, 0, "reserved matrix final vstart");
+    VT_EQ(VT_CSR_READ(vl), vl, "reserved matrix vl");
+    VT_EQ(VT_CSR_READ(vtype), (1ul << 60) | type, "reserved matrix vtype");
+    VT_EQ(after, expected_fcsr, "reserved matrix fcsr");
+    for (unsigned i = 0; i < WORDS; ++i)
+        VT_EQ(result[i], image[i], "reserved matrix register image");
+}
+
 static void arm(unsigned delay)
 {
     uint32_t hi, lo;
@@ -1050,11 +1088,8 @@ static void check(const char *op, unsigned fmt, unsigned log, unsigned cols, uns
         VT_EQ(VT_CSR_READ(vtype), (1ul << 60) | type, "e32 lambda 1 and operand formats");
         VT_EQ(VT_CSR_READ(fflags), 0, "exact arithmetic");
         VT_EQ(vt_trap_count, start != 0, "trap count");
-        if (start) {
-            VT_EQ(vt_trap_epc, op, "illegal matrix PC");
-            VT_EQ(vt_trap_cause, 2, "nonzero vstart is illegal");
-            VT_EQ(vt_trap_vstart, start, "vstart at exception");
-        }
+        if (start)
+            check_illegal(op, start);
         unsigned bad = 0;
         for (unsigned i = 0; i < WORDS; ++i) {
             unsigned c = i - 16 * M;
@@ -1085,6 +1120,15 @@ static void sweep(const char *op, unsigned width)
         check(op, 3, log, M, 1);
     }
     VT_TRUE(in_window > before, "timer interrupted this matrix sequence");
+    reserved(op, 3, 0, 1); /* One element cannot fill an m2 column. */
+    if (width == 0) {
+        for (unsigned fmt = 0; fmt < 3; ++fmt) {
+            reserved(op, fmt, 0, 2);
+            reserved(op, fmt, 0, 0);
+        }
+        for (unsigned frm = 5; frm <= 7; ++frm)
+            reserved(op, 3, frm, 2);
+    }
 }
 
 int main(void)
