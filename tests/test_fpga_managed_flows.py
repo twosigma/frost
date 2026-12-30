@@ -1102,7 +1102,7 @@ def _run_tcl_loader(
     Write number ``fail_at``, counting from zero, fails without reaching the bus.
     ``masters`` maps each JTAG-to-AXI master, in enumeration order, to the
     properties it reports. ``tag_table`` is the loader's 8th argument; only with
-    it "0" may the loader read, to probe for a capability tag table.
+    it "0" or "1" may the loader read, to probe for a capability tag table.
     ``responses`` gives the AXI response of the transaction named by a key, as
     a capability design reports refusals; the others are OKAY. As in Vivado, a
     response is a property of the master, not of the transaction, and shows what
@@ -1211,8 +1211,11 @@ source $actual_script
     env = os.environ.copy()
     env["TEST_FAIL_AT"] = str(-1 if fail_at is None else fail_at)
     env["TEST_PART"] = part
-    env["TEST_PROBE"] = tag_table if tag_table == "0" else ""
-    env["TEST_RESPONSES"] = _tcl_dict(responses or {})
+    env["TEST_PROBE"] = "1" if tag_table in ("0", "1") else ""
+    # Unless told otherwise, the design fits the image: one with a tag table
+    # refuses the probe.
+    fitting = {"tagprobe": "DECERR"} if tag_table == "1" else {}
+    env["TEST_RESPONSES"] = _tcl_dict({**fitting, **(responses or {})})
     env["TEST_RUN_RAISES"] = str(int(run_raises))
     env["TEST_AXI_MASTERS"] = _tcl_dict(
         {name: _tcl_dict(properties) for name, properties in masters.items()}
@@ -1490,28 +1493,32 @@ def test_tcl_loader_stall_past_the_timer(tmp_path: Path, window_words: int) -> N
 )
 @pytest.mark.parametrize("run_raises", [False, True])
 @pytest.mark.parametrize("response", ["OKAY", "DECERR"])
+@pytest.mark.parametrize("tag_table", ["0", "1"])
 def test_tcl_loader_probes_for_a_tag_table(
     tmp_path: Path,
     board: str,
     part: str,
     offset: str,
+    tag_table: str,
     response: str,
     run_raises: bool,
 ) -> None:
-    """An image built without a tag table is refused on a design that has one."""
+    """An image is refused on a design whose tag table it was not built for."""
     result = _run_tcl_loader(
         tmp_path,
         board=board,
         part=part,
-        tag_table="0",
+        tag_table=tag_table,
         responses={"tagprobe": response},
         run_raises=run_raises,
     )
     assert f"READ:tagprobe:read:ddr:{offset}:1" in result.stdout
     writes = _completed_writes(result.stdout)
-    if response == "DECERR":
+    # Only a design with a tag table refuses the read.
+    if (response == "DECERR") != (tag_table == "1"):
         assert result.returncode == 1
-        assert "has a capability tag table" in result.stderr
+        has = "has a" if tag_table == "0" else "has no"
+        assert f"The programmed design {has} capability tag table" in result.stderr
         assert not writes
     else:
         assert result.returncode == 0, result.stderr
@@ -1520,13 +1527,14 @@ def test_tcl_loader_probes_for_a_tag_table(
 
 
 @pytest.mark.parametrize("run_raises", [False, True])
+@pytest.mark.parametrize("tag_table", ["0", "1"])
 def test_tcl_loader_goes_on_after_another_probe_failure(
-    tmp_path: Path, run_raises: bool
+    tmp_path: Path, tag_table: str, run_raises: bool
 ) -> None:
     """Only a design with a tag table answers DECERR: another error warns."""
     result = _run_tcl_loader(
         tmp_path,
-        tag_table="0",
+        tag_table=tag_table,
         responses={"tagprobe": "SLVERR"},
         run_raises=run_raises,
     )
@@ -1551,7 +1559,7 @@ def test_tcl_capability_loads_check_every_ddr_write(
         responses={"ddrwr0": response},
         run_raises=run_raises,
     )
-    assert "READ:" not in result.stdout
+    assert result.stdout.count("READ:") == 1  # the probe
     released = ("bram", COMMAND_WORD, [RELEASE_KEY])
     if response == "OKAY":
         assert result.returncode == 0, result.stderr

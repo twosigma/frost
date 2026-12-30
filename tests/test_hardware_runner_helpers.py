@@ -14,6 +14,7 @@
 
 """Tests for the CoreMark-PRO hardware timeout minimums and the sweep that uses them."""
 
+import importlib
 import importlib.util
 import json
 import os
@@ -53,6 +54,32 @@ def _load_sweep_coremark_pro() -> Any:
 
 
 sweep_coremark_pro: Any = _load_sweep_coremark_pro()
+
+
+@pytest.mark.parametrize("setting", ["", "0", "1"])
+def test_submission_clock_follows_the_design(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: str
+) -> None:
+    """A submission names the clock of the design the loader builds for."""
+    loader = importlib.import_module("fpga.load_software.load_software")
+    sweep = sweep_coremark_pro
+    (tmp_path / "sw/apps/coremark_pro/coremark-pro/.git").mkdir(parents=True)
+    image = tmp_path / "image.bit"
+    image.write_bytes(b"example")
+    monkeypatch.setattr(sweep, "REPO_DEFAULT", tmp_path)
+    monkeypatch.setattr(
+        sweep.subprocess,
+        "check_output",
+        lambda command, **_kwargs: "" if command[1] == "status" else "abc\n",
+    )
+    monkeypatch.setenv("FROST_LINUX_RVY_HYBRID", setting)
+    monkeypatch.delenv(loader.CPU_CLK_ENV, raising=False)
+    args = SimpleNamespace(
+        repo=tmp_path, board="x3", image=image, image_commit="HEAD", loader_extra=[]
+    )
+    clock = sweep.submission_metadata(args)["clock_hz"]
+    base = int(loader.BOARD_CONFIG["x3"]["clock_freq"])
+    assert clock == (base if setting == "0" else base // loader.X3_RVY_CLOCK_DIV)
 
 
 def test_x3_zip_timeout_honors_workload_floor() -> None:
