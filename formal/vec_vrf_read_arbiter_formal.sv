@@ -83,8 +83,7 @@ module vec_vrf_read_arbiter_formal #(
       c_retired_store_priority : cover (grant == 4 && priority_q == 4 && read_q == 0);
     end
   end
-  // Read selection is shared across the register and the live writer is
-  // independent per byte. Prove one complete byte with all five readers,
+  // Each byte has an independent live writer. Prove one complete byte with all five readers,
   // both writers, arbitrary addresses and unconstrained power-up contents.
   (* anyseq *) logic [4:0][4:0] raddr;
   (* anyseq *) logic [1:0] we;
@@ -115,19 +114,27 @@ module vec_vrf_read_arbiter_formal #(
       end
     end
 
-    // Read v0 with port 1 as its first reader, then with all five. With
-    // no intervening writes, the two different bytes expose independent
-    // copies of the same row. All five reads must return port 0's byte.
+    // Two consecutive read addresses may name the same byte on any two
+    // ports. Only a write on the first read edge can change the value.
+    (* anyconst *) logic [2:0] first, second;
+    wire [4:0] src = raddr[first];
+    logic hold_q = 1'b0;
+    logic check_q = 1'b0;
+    logic [4:0] row_q;
+    logic [7:0] previous_q;
     logic unwritten_q = 1'b1;
-    logic port1_first_q = 1'b0;
-    logic [7:0] port1_byte_q;
     always_ff @(posedge i_clk) begin
-      unwritten_q   <= unwritten_q && !(|we);
-      port1_first_q <= past_q && raddr_q[0] != 0 && raddr_q[1] == 0 && raddr_q[3] == 0;
-      port1_byte_q  <= rdata[1];
+      hold_q <= first < 5 && !(we[0] && waddr[0] == src) && !(we[1] && waddr[1] == src);
+      check_q <= hold_q;
+      row_q <= raddr_q[first];
+      previous_q <= rdata[first];
+      if (check_q && second < 5 && row_q == raddr_q[second])
+        p_byte_stable : assert (previous_q == rdata[second]);
+
+      unwritten_q <= unwritten_q && !(|we);
       c_unwritten_alias :
-      cover (unwritten_q && port1_first_q && raddr_q == '0 &&
-             port1_byte_q != rdata[0] && rdata == {5{rdata[0]}});
+      cover (check_q && unwritten_q && first == 1 && row_q == 0 && raddr_q == '0 &&
+             previous_q != 0 && rdata == {5{previous_q}});
     end
   end
 

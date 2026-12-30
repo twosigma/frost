@@ -4455,7 +4455,7 @@ FORMAL_TARGETS = [
     FormalTarget(
         "vec_vrf_read_arbiter.sby",
         "Shared VRF read ownership, retention equivalence, retired-store priority, equal-address "
-        "reads across all five ports and watched-byte capture at every supported vector length",
+        "reads within and across cycles on all five ports and watched-byte capture at each VLEN",
         tasks=(
             "port4_control_prove",
             "port4_bmc_v128",
@@ -10551,7 +10551,7 @@ SBY_TASKS = [
     ("vscalar_younger_cover", "Younger vector LQ/SQ and VMT boundary reachability."),
     (
         "port4_control_prove",
-        "Shared VRF grants, unrestricted recurrence equivalence and all ten equal-address read pairs.",
+        "Shared VRF grants, recurrence equivalence and equal reads within and across cycles.",
     ),
     ("port4_bmc_v128", "Shared VRF read grant and synchronous capture bmc_v128."),
     (

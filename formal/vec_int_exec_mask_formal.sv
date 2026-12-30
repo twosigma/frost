@@ -104,7 +104,7 @@ module vec_int_exec_mask_formal (
   always_ff @(posedge i_clk) begin
     if (cycle != 5'd15) cycle <= cycle + 5'd1;
     for (int port_idx = 0; port_idx < 4; port_idx++) begin
-      // Unwritten copies can disagree. Include both equal and unequal reads.
+      // Stress the executor with independent values even for aliased reads.
       if (port_idx == 1 && raddr[0] == raddr[1]) read_pipe[port_idx] <= vs1_copy;
       else read_pipe[port_idx] <= vrf[raddr[port_idx]];
       rdata[port_idx] <= read_pipe[port_idx];

@@ -2345,12 +2345,13 @@ value. Adjacent instructions can share the
 checks their layout and dependencies.
 `vec_vrf` is the vector register file: its depth, width and numbers of read and
 write ports are parameters, so it serves an architectural file or a larger
-physical one. Every write port has its own storage copy for every read port,
-and a live-value table records the last writer of each byte. Reads are
+physical one. Each writer has one memory with a port for each reader.
+A live-value table records the last writer of each byte. Reads are
 registered and see the file before that edge's writes. When two ports write
-one byte together the higher-numbered port wins. Ports reading the same
-entry on one edge use the lowest numbered reader's copy, so even unwritten
-bytes agree. If the number of writers is not a power of two, unused table
+one byte together the higher-numbered port wins. An unwritten byte has one
+unspecified value across readers and cycles. A partial write preserves that
+value for each disabled byte. Physical read replicas require identical
+initial contents and writes. If the number of writers is not a power of two, unused table
 codes on unwritten bytes select writer 0.
 
 The engine uses ports 0 and 1 for `vs2` and `vs1`, port 2 for

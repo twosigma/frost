@@ -41,7 +41,7 @@ def pack(values: list[int], width: int) -> int:
 
 @cocotb.test(stage=-1)
 async def unwritten_reads(dut: Any) -> None:
-    """Read every subset of ports together, then collide on one byte."""
+    """Check aliases, a byte collision and untouched bytes across readers."""
     nw = len(dut.i_we)
     width = len(dut.i_wdata) // nw
     nr = len(dut.o_rdata) // width
@@ -54,8 +54,8 @@ async def unwritten_reads(dut: Any) -> None:
         await FallingEdge(dut.i_clk)
         return int(dut.o_rdata.value)
 
-    # With distinct addresses each port supplies its own power-up value.
-    # Each subset reads the row of its lowest port on a different edge.
+    # Sample one initial value per row. Each subset reads the row of
+    # its lowest port on a different edge.
     initial = await read(list(range(nr)))
     own = [(initial >> (p * width)) & ((1 << width) - 1) for p in range(nr)]
     for size in range(2, nr + 1):
@@ -64,7 +64,7 @@ async def unwritten_reads(dut: Any) -> None:
             assert await read(rows) == pack([own[row] for row in rows], width), ports
 
     # All readers see the old byte on the write edge and the winner on the
-    # next edge. The remaining bytes come from the same unwritten copy.
+    # next edge. The remaining bytes keep their initial values.
     dut.i_we.value = (1 << nw) - 1
     dut.i_waddr.value = 0
     dut.i_wbe.value = pack([1] * nw, width // 8)
@@ -72,6 +72,18 @@ async def unwritten_reads(dut: Any) -> None:
     assert await read([0] * nr) == pack([own[0]] * nr, width)
     dut.i_we.value = 0
     assert await read([0] * nr) == pack([own[0] ^ 0xFF] * nr, width)
+
+    # Move the partially written row between readers on successive edges.
+    # No other reader addresses it, so a same-edge alias cannot hide a
+    # difference in the untouched bytes.
+    for port in range(1, nr):
+        rows = list(range(nr))
+        rows[0], rows[port] = rows[port], 0
+        value = (await read(rows) >> (width * port)) & ((1 << width) - 1)
+        assert value & 0xFF == (own[0] ^ 0xFF) & 0xFF
+        assert value >> 8 == own[0] >> 8, (
+            f"reader {port} saw {value:#x}, expected {own[0] ^ 0xFF:#x}"
+        )
 
 
 @cocotb.test()

@@ -207,8 +207,8 @@ module vec_int_exec #(
   logic [15:0] ml_last;
   assign ml_last = vl_q - 16'd1;
   assign ml_a = mask2_q[64*int'(ml_beat_q)+:64];
-  // Unwritten VRF copies can differ. Equal source addresses name one
-  // operand, so vmset and vmclr must use the same snapshot twice.
+  // Equal source addresses name one operand. Use one snapshot twice
+  // for vmset and vmclr even with independent executor test inputs.
   assign ml_b = ml_same_src_q ? ml_a : mask1_q[64*int'(ml_beat_q)+:64];
   assign ml_old = regs_q[2][64*int'(ml_beat_q)+:64];
   always_comb begin

@@ -15,7 +15,8 @@
 proc oq::ramPins {key scope role} {
     set pins [M $key]
     set rx [dict get {
-        we {^(WEA|WEBWE|WE|WREN)(\[[0-9]+\])?$}
+        we {^(ENBWREN|(WEA|WEBWE|WE|WREN)(\[[0-9]+\])?)$}
+        be {^(WEA|WEBWE|WE|WREN)(\[[0-9]+\])?$}
         wa {^(ADDRARDADDR|ADDRBWRADDR|WADR|WADDR|ADDR[A-D]|A)(\[[0-9]+\]|[0-9]+)?$}
         wd {^(DINADIN|DINBDIN|DINPADINP|DINPBDINP|DI[A-D]?|D)(\[[0-9]+\]|[0-9]+)?$}
         ra {^(ADDRARDADDR|ADDRBWRADDR|RADR|DPRA|ADDR[A-D]|A)(\[[0-9]+\]|[0-9]+)?$}
@@ -29,6 +30,20 @@ proc oq::ramPins {key scope role} {
     }
     return $pins
 }
+proc oq::vrfByteUnion {key enables bytes} {
+    # A separate write-port enable gates all byte strobes on its RAM.
+    # For combined enables each byte must match the exact pin as well.
+    set refs [get_property REF_PIN_NAME $enables]
+    if {"ENBWREN" in $refs} {
+        if {[lsort -unique $refs] ne "ENBWREN" ||
+            [lsearch -not -regexp [get_property REF_PIN_NAME $bytes] {^WEBWE(\[[0-9]+\])?$}] >= 0} {
+            error "$key inconsistent port B enables"
+        }
+        set enables [get_cells -of_objects $enables]
+        set bytes [get_cells -of_objects $bytes]
+    }
+    same $key.byteUnion [names $enables] [names $bytes]
+}
 proc oq::vrf {v width} {
     variable cpuClock
     set e $v/u_engine
@@ -41,7 +56,9 @@ proc oq::vrf {v width} {
     foreach w {0 1} {
         foreach r {0 1 2 3 4} {
             set key vrf.w$w.r$r
-            set scope [format {%s/gen_w\[%d\][./]gen_r\[%d\][./]} $root $w $r]
+            # One memory hierarchy per writer. Reader identity comes from
+            # the distinct RAMs and the checked address and return paths.
+            set scope [format {%s/gen_w\[%d\][./]} $root $w]
             foreach f {we wa wd ra rd} {set p($f) [ramPins $key.$f $scope $f]}
             distinct $p(we) $p(wa) $p(wd) $p(ra) $p(rd)
             lappend storage [get_cells -of_objects $p(we)]
@@ -63,7 +80,7 @@ proc oq::vrf {v width} {
             }
             set lanes {}
             for {set b 0} {$b < $bytes} {incr b} {
-                set pins [ramPins $key.byte.$b $scope we]
+                set pins [ramPins $key.byte.$b $scope be]
                 lappend lanes $pins
                 if {$w == 1} {
                     q vmuW1.$r.byte.$b [reg $v/u_vmu/xw_be_q $b] $pins
@@ -73,7 +90,7 @@ proc oq::vrf {v width} {
                 }
             }
             distinct {*}$lanes
-            same $key.byteUnion [names $p(we)] [names [concat {*}$lanes]]
+            vrfByteUnion $key $p(we) [concat {*}$lanes]
             route $key.readAddress $key.readCapture
             set ra [M $key.raLaunch]
             set out [M $key.returnD]

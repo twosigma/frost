@@ -5691,7 +5691,8 @@ the rows unwritten until the directed write.
 Every subset of two or more readers addresses the same unwritten entry
 for one cycle. The expected value comes from a separate read by the lowest
 numbered port in the subset. A final one-byte collision checks visibility
-on the write edge and the next edge while all other bytes remain unwritten.
+on the write edge and the next edge. Each other port then reads the row
+alone. Only the byte that won the collision may differ from the initial read.
 
 The `vec_engine_split_v*` tests check a stream of eight independent
 one-register compares. One starts every four clocks. The next setup
@@ -5713,10 +5714,13 @@ Before the bench fills the register file, `first_equal_reads` checks
 `vxor`, `vsub` and `vssub` of a register with itself, including the
 saturation output. It checks that `vfsgnjx` clears every sign, `vmflt`
 clears every active mask bit and `vclmul` leaves every odd bit clear.
-It holds the memory-side write port idle and checks a copy of that
-writer's storage across startup.
+It holds the memory-side write port idle and checks that writer's
+storage across startup.
 Two more cases make the old destination equal to `vs2` for `vnmsac.vx`
 with a multiplier of one and to `vs1` for `vghsh.vv`. Both must yield zero.
+A slide and an add snapshot an unwritten register through `vs2`. After
+a one-byte write, a move reads it through `vs1` and checks every tail
+byte against those snapshots.
 Run `FROST_RANDOM_START_SEED=12345 ./scripts/frost.py cocotb vec_engine_split_v256 --testcase first_equal_reads`
 to exercise independent power-up values.
 

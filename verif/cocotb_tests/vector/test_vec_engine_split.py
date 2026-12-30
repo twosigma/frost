@@ -528,16 +528,27 @@ async def first_equal_reads(dut: Any) -> None:
         ("vclmul.vv", dut.i_crypto_valid, 0x0C, 2, 64, 10, 11, 11, full // 3 * 2),
         ("vghsh.vv", dut.i_crypto_valid, 0x2C, 2, 32, 12, 13, 12, full),
     )
-    failures = []
-    for name, issue, f6, f3, sew, vd, vs2, vs1, mask in cases:
+
+    async def execute(
+        name: str,
+        issue: Any,
+        f6: int,
+        f3: int,
+        sew: int,
+        vd: int,
+        vs2: int,
+        vs1: int,
+        *,
+        vl: int | None = None,
+    ) -> int:
         assert int(dut.o_idle.value)
         opcode = 0x77 if name == "vghsh.vv" else 0x57
         dut.i_insn.value = (
             f6 << 26 | 1 << 25 | vs2 << 20 | vs1 << 15 | f3 << 12 | vd << 7 | opcode
         )
-        dut.i_rs1.value = 1
+        dut.i_rs1.value = int(name == "vnmsac.vx")
         dut.i_vsew.value = {8: 0, 32: 2, 64: 3}[sew]
-        dut.i_vl.value = vlen // sew
+        dut.i_vl.value = vlen // sew if vl is None else vl
         dut.i_xr_addr.value = vd
         issue.value = 1
         await FallingEdge(dut.i_clk)
@@ -553,11 +564,24 @@ async def first_equal_reads(dut: Any) -> None:
             raise AssertionError(f"{name} did not finish")
         assert cycles, f"{name} did not issue"
         await FallingEdge(dut.i_clk)  # Read after the last write edge.
-        bad = int(dut.o_xr_data.value) & mask
-        dut._log.info(f"{name} busy={cycles} nonzero={bad:#x} sat={sat}")
-        if bad or sat:
-            failures.append(f"{name} nonzero={bad:#x} sat={sat}")
-    assert not failures, failures
+        value = int(dut.o_xr_data.value)
+        dut._log.info(f"{name} busy={cycles} v{vd}={value:#x} sat={sat}")
+        assert not sat, name
+        return value
+
+    for name, issue, f6, f3, sew, vd, vs2, vs1, mask in cases:
+        value = await execute(name, issue, f6, f3, sew, vd, vs2, vs1)
+        assert not (value & mask), name
+
+    # v15 has never been written. Take two vs2 snapshots, clear just its
+    # low byte and read it again on vs1. No initial tail value is assumed.
+    slide = await execute("vslideup.vi", dut.i_int_valid, 0x0E, 3, 8, 16, 15, 0)
+    add = await execute("vadd.vx", dut.i_valid, 0, 4, 8, 17, 15, 0)
+    partial = await execute("vmv.v.i", dut.i_valid, 0x17, 3, 8, 15, 0, 0, vl=1)
+    move = await execute("vmv.v.v", dut.i_valid, 0x17, 0, 8, 18, 0, 15)
+    assert slide == add
+    assert move == (add & ~0xFF)
+    assert partial == move
 
 
 @cocotb.test()
