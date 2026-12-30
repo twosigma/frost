@@ -456,7 +456,13 @@ def test_flash_packer_vector_selects_vector_dtb(
 
     monkeypatch.setattr(packer, "build_flash_image", capture)
     argv = ["make_flash_image.py", "-o", str(tmp_path / "cli.bin"), "--vector"]
-    for extra in ([], ["--zvvm"], ["--no-rvy-hybrid", "--vlen", "128", "--no-zvvm"]):
+    for extra in (
+        [],
+        ["--zvvm"],
+        ["--no-rvy-hybrid"],
+        ["--no-rvy-hybrid", "--zvvm"],
+        ["--no-rvy-hybrid", "--vlen", "128", "--no-zvvm"],
+    ):
         monkeypatch.setattr(sys, "argv", [*argv, *extra])
         packer.main()
     monkeypatch.setattr(sys, "argv", argv[:-1])
@@ -466,6 +472,8 @@ def test_flash_packer_vector_selects_vector_dtb(
     assert captured == [
         ({}, True, None, None, True),
         ({}, True, None, True, True),
+        ({}, True, None, None, False),
+        ({}, True, None, True, False),
         ({}, True, 128, False, False),
         ({}, True, None, None, True),
         ({}, False, None, None, False),
