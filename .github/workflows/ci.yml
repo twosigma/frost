@@ -3036,24 +3036,6 @@ jobs:
             timeout_minutes: 360
             pytest_filter: >-
               test_formal[coherence_l1d_coh_l1d_multi_grant_ep1_bmc]
-          - shard: Core and vector serial 4
-            memory_index: 70
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[vec_head_mmu_index_bmc]
-              or test_formal[fp_forward_wake_service_
-              or test_formal[fp_forward_wake_slot2_prefix_cover]
-              or test_formal[fp_forward_wake_slot2_reuse_bmc]
-              or test_formal[vec_head_mmu_index_fault_e0_bmc]
-              or test_formal[vec_head_mmu_reuse_evict_bmc]
-              or test_formal[vec_crypto_bypass_v128_aes_cover]
-              or test_formal[vec_unit_prepare_store_walk_serial_cover]
-              or test_formal[vec_unit_prepare_store_walk_uncached_bmc]
-              or test_formal[vec_scalar_
-              or test_formal[rs_payload_twin_bmc_operands]
-              or test_formal[vec_crypto_bypass_v256_interior_cover]
           - shard: Scheduling and commit 1
             memory_index: 26
             workers: 2
@@ -3100,6 +3082,24 @@ jobs:
               or test_formal[tomasulo_pullback_
               or test_formal[tomasulo_translation_
               or test_formal[tomasulo_write_route_
+          - shard: Core and vector serial 4
+            memory_index: 70
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[vec_head_mmu_index_bmc]
+              or test_formal[fp_forward_wake_service_
+              or test_formal[fp_forward_wake_slot2_prefix_cover]
+              or test_formal[fp_forward_wake_slot2_reuse_bmc]
+              or test_formal[vec_head_mmu_index_fault_e0_bmc]
+              or test_formal[vec_head_mmu_reuse_evict_bmc]
+              or test_formal[vec_crypto_bypass_v128_aes_cover]
+              or test_formal[vec_unit_prepare_store_walk_serial_cover]
+              or test_formal[vec_unit_prepare_store_walk_uncached_bmc]
+              or test_formal[vec_scalar_
+              or test_formal[rs_payload_twin_bmc_operands]
+              or test_formal[vec_crypto_bypass_v256_interior_cover]
           - shard: Other tasks
             memory_index: 33
             workers: 2
