@@ -14071,14 +14071,58 @@ class CocotbRunner:
         """
         return self._effective_rvy_profile() == "hybrid"
 
+    def _resolve_rvy_directed_console(
+        self, hw_profile: str, *, announce: bool = True
+    ) -> str | None:
+        """Validate and return the lane's expected console, or None for custom flags."""
+        extra_env = dict(self.extra_env)
+        program_profile = extra_env.get(
+            "RVY_DIRECTED_PROFILE", os.environ.get("RVY_DIRECTED_PROFILE", "")
+        )
+        source = extra_env.get(
+            "RVY_DIRECTED_TEST", os.environ.get("RVY_DIRECTED_TEST", "")
+        )
+        custom = [
+            name
+            for name in ("RVY_DIRECTED_ASFLAGS", "EXTRA_CFLAGS")
+            if os.environ.get(name, "").strip()
+        ]
+        if custom:
+            if announce:
+                print(
+                    f"rvy_directed: custom build flags ({', '.join(custom)}); "
+                    f"running {source} ({program_profile}) without FROST_EXPECTED_CONSOLE",
+                    flush=True,
+                )
+            return None
+        suite = self.repository_root_directory / "sw/apps/rvy_directed"
+        sys.path.insert(0, str(suite))
+        try:
+            import validate_references  # type: ignore[import-not-found]
+
+            return str(
+                validate_references.validate_record(
+                    suite,
+                    program_profile,
+                    source,
+                    expected_hw_profile=hw_profile,
+                    expected_console_path=extra_env.get("FROST_EXPECTED_CONSOLE"),
+                )
+            )
+        finally:
+            sys.path.pop(0)
+
     def _check_rvy_directed_build(self) -> None:
-        """Reject a directed program run against the wrong hardware profile."""
+        """Reject a directed program run against the wrong hardware or reference."""
         if self.app_name != "rvy_directed":
             return
         program_profile = dict(self.extra_env).get(
             "RVY_DIRECTED_PROFILE", os.environ.get("RVY_DIRECTED_PROFILE", "")
         )
-        check_rvy_directed_profile(program_profile, shlex.split(self._raw_arguments()))
+        hw_profile = check_rvy_directed_profile(
+            program_profile, shlex.split(self._raw_arguments())
+        )
+        self._resolve_rvy_directed_console(hw_profile, announce=False)
 
     def _compile_app(self) -> bool:
         """Compile the app; return True on success or when no app is configured."""
@@ -14415,6 +14459,18 @@ class CocotbRunner:
 
         environment_variables["SIM"] = "verilator"
         environment_variables["ROOT"] = str(self.repository_root_directory)
+        if self.app_name == "rvy_directed":
+            program_profile = dict(self.extra_env).get(
+                "RVY_DIRECTED_PROFILE", os.environ.get("RVY_DIRECTED_PROFILE", "")
+            )
+            hw_profile = check_rvy_directed_profile(
+                program_profile, shlex.split(self._raw_arguments())
+            )
+            expected_console = self._resolve_rvy_directed_console(hw_profile)
+            if expected_console is None:
+                environment_variables.pop("FROST_EXPECTED_CONSOLE", None)
+            else:
+                environment_variables["FROST_EXPECTED_CONSOLE"] = expected_console
         environment_variables.setdefault("VERILATOR_NUMA_STRATEGY", "none")
         environment_variables["FROST_SELECTIVE_VISIBILITY"] = (
             "1"

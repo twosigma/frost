@@ -18,15 +18,13 @@ The RVY CI jobs' lanes and time limits (test-rvy on the purecap build and
 test-rvy-hybrid on the Zyhybrid build) are checked here as well.
 """
 
-import hashlib
 import importlib.util
 import json
 import lzma
-import re
 import shutil
 import sys
-from math import ceil
 from pathlib import Path
+from math import ceil
 from types import ModuleType
 from typing import Any
 
@@ -52,52 +50,25 @@ from test_run_cocotb import (
 ROOT = Path(__file__).resolve().parents[1]
 SUITE = ROOT / "sw/apps/rvy_directed"
 REFERENCES_PATH = SUITE / "expected/references.json"
-INCLUDE_RE = re.compile(r'^\s*#include\s+"([^"]+)"', re.M)
-HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
-CHECK_PREFIXES = ("  PASS: ", "  FAIL: ")
-PROGRAM_CHECKS_ONLY = frozenset(
-    {"tests/vector/vec_tile.S", "tests/vector/h_vec_tile.S"}
-)
-SOURCE_DERIVED_REFS = frozenset(
-    {
-        "tests/vector/h_vec_seg.S",
-        "tests/vector/vec_seg.S",
-        "tests/purecap/capmem.S",
-        "tests/purecap/traps.S",
-    }
-)
-SOURCE_DERIVED_RULED = frozenset(
-    {"tests/csr/csr_pmm.S", "tests/vector/h_vec_seg.S", "tests/vector/vec_seg.S"}
-)
 
 
-def parse_manifest(
-    suite: Path = SUITE,
-) -> tuple[dict[str, list[str]], dict[str, set[str]], dict[str, set[str]]]:
-    """Return (by_profile, ruled_profiles, ruled_console_profiles) from MANIFEST."""
-    by_profile: dict[str, list[str]] = {}
-    ruled_profiles: dict[str, set[str]] = {}
-    ruled_consoles: dict[str, set[str]] = {}
-    for line in (suite / "tests/MANIFEST").read_text(encoding="utf-8").splitlines():
-        fields = line.split()
-        if not fields or fields[0].startswith("#"):
-            continue
-        assert len(fields) in (2, 4), line
-        profiles = fields[1].split(",")
-        for profile in profiles:
-            by_profile.setdefault(profile, []).append(fields[0])
-        if len(fields) == 4:
-            assert fields[2] == "RULED", line
-            ruled_profiles[fields[0]] = set(profiles)
-            if fields[3] == "CONSOLE":
-                ruled_consoles[fields[0]] = set(profiles)
-            elif fields[3].startswith("CONSOLE="):
-                named = set(fields[3].split("=", 1)[1].split(","))
-                assert named and named <= set(profiles), line
-                ruled_consoles[fields[0]] = named
-            else:
-                raise AssertionError(f"bad ruling declaration: {line}")
-    return by_profile, ruled_profiles, ruled_consoles
+def _load_validate_references() -> ModuleType:
+    """Load sw/apps/rvy_directed/validate_references.py."""
+    spec = importlib.util.spec_from_file_location(
+        "rvy_directed_validate_references", SUITE / "validate_references.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_VR = _load_validate_references()
+parse_manifest = _VR.parse_manifest
+console_summary = _VR.console_summary
+expected_vlen = _VR.expected_vlen
+build_reference_records = _VR.build_records
+validate_reference_records = _VR.validate_all
 
 
 def ruled_sources(suite: Path = SUITE) -> set[str]:
@@ -108,223 +79,6 @@ def ruled_sources(suite: Path = SUITE) -> set[str]:
 def manifest(suite: Path = SUITE) -> dict[str, list[str]]:
     """Return the sources of tests/MANIFEST by build profile, in file order."""
     return parse_manifest(suite)[0]
-
-
-def sha256_file(path: Path) -> str:
-    """Return lowercase hex SHA-256 of a file."""
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def collect_program_inputs(suite: Path, source: str) -> list[str]:
-    """Return sorted companion input files (includes and sibling .c) of source."""
-    seen: set[Path] = set()
-    source_path = (suite / source).resolve()
-    stack = [source_path]
-    suite_resolved = suite.resolve()
-    while stack:
-        current = stack.pop()
-        text = current.read_text(encoding="utf-8")
-        for inc in INCLUDE_RE.findall(text):
-            candidates = [current.parent / inc, suite_resolved / inc]
-            target = next((c.resolve() for c in candidates if c.is_file()), None)
-            if target is None:
-                raise ValueError(f"{source}: missing included file {inc}")
-            if target == source_path or target in seen:
-                continue
-            target.relative_to(suite_resolved)
-            seen.add(target)
-            stack.append(target)
-    sibling_c = source_path.with_suffix(".c")
-    if sibling_c.is_file():
-        seen.add(sibling_c.resolve())
-    return sorted(str(p.relative_to(suite_resolved)) for p in seen)
-
-
-def reference_provenance(source: str) -> str:
-    """Return provenance for expected/<profile>/<program>.console."""
-    if source in PROGRAM_CHECKS_ONLY:
-        return "program_checks"
-    if source in SOURCE_DERIVED_REFS:
-        return "source_derived"
-    return "reference_model"
-
-
-def ruled_provenance(source: str) -> str:
-    """Return provenance for expected/ruled/<program>.console."""
-    return "source_derived" if source in SOURCE_DERIVED_RULED else "ruled_console"
-
-
-def console_summary(
-    path: Path, rel_path: str, *, provenance: str | None = None
-) -> dict[str, Any]:
-    """Return digest, structure and verdict metadata for one console file."""
-    lines = path.read_text(encoding="utf-8").splitlines()
-    if len(lines) < 3:
-        raise ValueError(f"{rel_path}: expected at least 3 lines, got {len(lines)}")
-    checks = sum(1 for line in lines[1:-1] if line.startswith(CHECK_PREFIXES))
-    if checks < 1:
-        raise ValueError(f"{rel_path}: reference console has no check lines")
-    if lines[-1] not in ("<<PASS>>", "<<FAIL>>"):
-        raise ValueError(f"{rel_path}: invalid verdict {lines[-1]!r}")
-    summary: dict[str, Any] = {
-        "path": rel_path,
-        "sha256": sha256_file(path),
-        "lines": len(lines),
-        "checks": checks,
-        "banner": lines[0],
-        "verdict": lines[-1],
-    }
-    if provenance is not None:
-        summary["provenance"] = provenance
-    return summary
-
-
-def expected_vlen(suite: Path, source: str) -> int | None:
-    """Return the VLEN a program targets, or None for non-vector programs."""
-    if not source.startswith("tests/vector/"):
-        return None
-    text = (suite / source).read_text(encoding="utf-8")
-    defined = [
-        int(line.split()[2])
-        for line in text.splitlines()
-        if line.startswith("#define VEC_VLEN ")
-    ]
-    return defined[0] if defined else 256
-
-
-def build_reference_records(suite: Path = SUITE) -> dict[str, Any]:
-    """Build expected/references.json records from the current suite tree."""
-    by_profile, _, ruled_consoles = parse_manifest(suite)
-    entries: dict[str, Any] = {}
-    for profile, sources in sorted(by_profile.items()):
-        for source in sorted(sources):
-            stem = Path(source).stem
-            ref_rel = f"expected/{profile}/{stem}.console"
-            ruled_rel: str | None = None
-            if profile in ruled_consoles.get(source, set()):
-                ruled_rel = f"expected/ruled/{stem}.console"
-            entries[f"{profile}:{source}"] = {
-                "profile": profile,
-                "hardware_profile": RVY_DIRECTED_HARDWARE_PROFILE[profile],
-                "source": source,
-                "source_sha256": sha256_file(suite / source),
-                "includes_sha256": {
-                    rel: sha256_file(suite / rel)
-                    for rel in collect_program_inputs(suite, source)
-                },
-                "vlen": expected_vlen(suite, source),
-                "provenance": reference_provenance(source),
-                "elf_sha256": None,
-                "model_rev": None,
-                "instruction_count": None,
-                "reference": console_summary(
-                    suite / ref_rel, ref_rel, provenance=reference_provenance(source)
-                ),
-                "ruled_console": (
-                    None
-                    if ruled_rel is None
-                    else console_summary(
-                        suite / ruled_rel,
-                        ruled_rel,
-                        provenance=ruled_provenance(source),
-                    )
-                ),
-            }
-    return {"schema": 1, "entries": entries}
-
-
-def validate_reference_records(suite: Path = SUITE) -> None:
-    """Validate expected/references.json against MANIFEST, sources and consoles."""
-    records = json.loads(
-        (suite / "expected/references.json").read_text(encoding="utf-8")
-    )
-    if records.get("schema") != 1:
-        raise ValueError(f"unsupported references schema: {records.get('schema')!r}")
-    entries = records.get("entries")
-    if not isinstance(entries, dict):
-        raise ValueError("references.json entries must be an object")
-
-    by_profile, ruled_profiles, ruled_consoles = parse_manifest(suite)
-    expected_keys = {
-        f"{profile}:{source}"
-        for profile, sources in by_profile.items()
-        for source in sources
-    }
-    if set(entries) != expected_keys:
-        missing = sorted(expected_keys - set(entries))
-        extra = sorted(set(entries) - expected_keys)
-        raise ValueError(
-            f"references.json key mismatch: missing={missing[:3]} extra={extra[:3]}"
-        )
-
-    for source in ruled_profiles:
-        txt = suite / f"expected/ruled/{Path(source).stem}.txt"
-        if not txt.is_file():
-            raise ValueError(f"missing ruling text: {txt.relative_to(suite)}")
-
-    for key, rec in sorted(entries.items()):
-        profile, source = key.split(":", 1)
-        if rec.get("profile") != profile or rec.get("source") != source:
-            raise ValueError(f"{key}: profile/source record mismatch")
-        if rec.get("hardware_profile") != RVY_DIRECTED_HARDWARE_PROFILE[profile]:
-            raise ValueError(f"{key}: hardware_profile mismatch")
-        if rec.get("vlen") != expected_vlen(suite, source):
-            raise ValueError(f"{key}: vlen mismatch")
-        want_prov = reference_provenance(source)
-        if rec.get("provenance") != want_prov:
-            raise ValueError(f"{key}: provenance mismatch")
-        elf_sha = rec.get("elf_sha256")
-        if elf_sha is not None and not (
-            isinstance(elf_sha, str) and HEX64_RE.match(elf_sha)
-        ):
-            raise ValueError(f"{key}: invalid elf_sha256")
-        model_rev = rec.get("model_rev")
-        if model_rev is not None and not (isinstance(model_rev, str) and model_rev):
-            raise ValueError(f"{key}: invalid model_rev")
-        insn_count = rec.get("instruction_count")
-        if insn_count is not None and not (type(insn_count) is int and insn_count > 0):
-            raise ValueError(f"{key}: invalid instruction_count")
-        actual_source_sha = sha256_file(suite / source)
-        if rec.get("source_sha256") != actual_source_sha:
-            raise ValueError(f"{key}: stale source_sha256")
-        actual_includes = {
-            rel: sha256_file(suite / rel)
-            for rel in collect_program_inputs(suite, source)
-        }
-        if rec.get("includes_sha256") != actual_includes:
-            raise ValueError(f"{key}: stale includes_sha256")
-
-        stem = Path(source).stem
-        ref_rel = f"expected/{profile}/{stem}.console"
-        ref_path = suite / ref_rel
-        if not ref_path.is_file():
-            raise ValueError(f"{key}: missing reference console {ref_rel}")
-        actual_ref = console_summary(ref_path, ref_rel, provenance=want_prov)
-        if rec.get("reference") != actual_ref:
-            raise ValueError(f"{key}: reference console record mismatch for {ref_rel}")
-
-        wants_ruled = profile in ruled_consoles.get(source, set())
-        if wants_ruled:
-            ruled_rel = f"expected/ruled/{stem}.console"
-            ruled_path = suite / ruled_rel
-            if not ruled_path.is_file():
-                raise ValueError(f"{key}: missing required ruled console {ruled_rel}")
-            actual_ruled = console_summary(
-                ruled_path, ruled_rel, provenance=ruled_provenance(source)
-            )
-            if rec.get("ruled_console") != actual_ruled:
-                raise ValueError(
-                    f"{key}: ruled console record mismatch for {ruled_rel}"
-                )
-            if actual_ruled["banner"] != actual_ref["banner"]:
-                raise ValueError(f"{key}: ruled banner differs from reference banner")
-            if (
-                ruled_path.read_text(encoding="utf-8").splitlines()
-                == ref_path.read_text(encoding="utf-8").splitlines()
-            ):
-                raise ValueError(f"{key}: ruled console equals reference console")
-        elif rec.get("ruled_console") is not None:
-            raise ValueError(f"{key}: unexpected ruled_console record")
 
 
 def compare_console() -> ModuleType:
@@ -562,6 +316,103 @@ def test_reference_records_reject_truncated_swapped_missing_and_stale(
     src.write_text(src.read_text(encoding="utf-8") + "\n// stale\n", encoding="utf-8")
     with pytest.raises(ValueError, match="stale source_sha256"):
         validate_reference_records(suite)
+
+    suite = _copy_suite(tmp_path / "stale_linker")
+    ld = suite / "link_rvy_directed.ld"
+    ld.write_text(
+        ld.read_text(encoding="utf-8") + "\n/* changed */\n", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="stale linker_script_sha256"):
+        validate_reference_records(suite)
+
+    suite = _copy_suite(tmp_path / "stale_flags")
+    mk = suite / "Makefile"
+    mk.write_text(
+        mk.read_text(encoding="utf-8").replace("ABI  := l64pc128", "ABI  := lp64", 1),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="stale makefile_sha256"):
+        validate_reference_records(suite)
+
+
+def test_runner_validates_reference_and_drops_it_for_custom_flags(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Runner rejects mismatched/stale records and drops reference on custom flags."""
+    # Byte-identical hybridcap capmem reference is refused for purecap.
+    with pytest.raises(ValueError, match="does not match"):
+        _VR.validate_record(
+            SUITE,
+            "purecap",
+            "tests/purecap/capmem.S",
+            expected_hw_profile="purecap",
+            expected_console_path="sw/apps/rvy_directed/expected/hybridcap/capmem.console",
+        )
+    assert (
+        compare_console().main(
+            [
+                "--profile",
+                "purecap",
+                str(SUITE / "expected/hybridcap/capmem.console"),
+                str(SUITE / "expected/purecap/capmem.console"),
+            ]
+        )
+        == 2
+    )
+
+    # Valid purecap lane sets FROST_EXPECTED_CONSOLE after offline validation.
+    monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", "+define+FROST_RVY=1")
+    monkeypatch.delenv("RVY_DIRECTED_ASFLAGS", raising=False)
+    monkeypatch.delenv("EXTRA_CFLAGS", raising=False)
+    runner = CocotbRunner.for_test("rvy_directed_tagsoak")
+    env = runner.setup_environment()
+    assert (
+        env["FROST_EXPECTED_CONSOLE"]
+        == "sw/apps/rvy_directed/expected/purecap/tagsoak.console"
+    )
+
+    # Custom RVY_DIRECTED_ASFLAGS or EXTRA_CFLAGS drops FROST_EXPECTED_CONSOLE once.
+    for var, val in (
+        ("RVY_DIRECTED_ASFLAGS", "-Wa,-defsym,TS_ITERS=1"),
+        ("EXTRA_CFLAGS", "-DTS_ITERS=1"),
+    ):
+        monkeypatch.setenv(var, val)
+        env = runner.setup_environment()
+        notices = [
+            line
+            for line in capsys.readouterr().out.splitlines()
+            if line.startswith("rvy_directed:")
+        ]
+        assert "FROST_EXPECTED_CONSOLE" not in env
+        assert len(notices) == 1
+        assert "without FROST_EXPECTED_CONSOLE" in notices[0]
+        monkeypatch.delenv(var, raising=False)
+
+    # Stale linker script stops the live runner before compiling.
+    fake_repo = tmp_path / "repo"
+    suite_copy = fake_repo / "sw/apps/rvy_directed"
+    shutil.copytree(SUITE, suite_copy)
+    ld = suite_copy / "link_rvy_directed.ld"
+    ld.write_text(
+        ld.read_text(encoding="utf-8") + "\n/* changed */\n", encoding="utf-8"
+    )
+    runner.repository_root_directory = fake_repo
+    with pytest.raises(ValueError, match="stale linker_script_sha256"):
+        runner._check_rvy_directed_build()
+
+    # Altered build_flags record is rejected even when Makefile is untouched.
+    suite_flags = _copy_suite(tmp_path / "altered_flags")
+    recs = json.loads(
+        (suite_flags / "expected/references.json").read_text(encoding="utf-8")
+    )
+    recs["entries"]["purecap:tests/purecap/capmem.S"]["build_flags"]["abi"] = "lp64"
+    (suite_flags / "expected/references.json").write_text(
+        json.dumps(recs, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="stale build_flags"):
+        _VR.validate_record(suite_flags, "purecap", "tests/purecap/capmem.S")
 
 
 @pytest.mark.parametrize(

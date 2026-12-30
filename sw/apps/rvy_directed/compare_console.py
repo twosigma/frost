@@ -21,7 +21,7 @@ Multi-boot simulator logs are checked boot by boot by the live lane
 tool compares one captured console file (without simulator log lines) against
 one reference console file:
 
-    compare_console.py expected/purecap/jumps.console jumps.console[.xz]
+    compare_console.py [--profile P] expected/purecap/jumps.console jumps.console[.xz]
 
 Exit status: 0 when the console equals the reference, 1 when it differs
 (missing lines, extra lines, extra boots, wrong banner or wrong verdict), and
@@ -72,9 +72,25 @@ def main(argv: list[str] | None = None) -> int:
             "simulator logs to the live lane (FROST_EXPECTED_CONSOLE)."
         ),
     )
+    parser.add_argument(
+        "--profile",
+        choices=("rvy0", "purecap", "hybrid", "hybridcap"),
+        default=None,
+        help="require expected/<profile>/... (or expected/ruled/...) to match",
+    )
     parser.add_argument("expected", type=Path, help="reference console file")
     parser.add_argument("console", type=Path, help="single console file, plain or .xz")
     args = parser.parse_args(argv)
+
+    if args.profile is not None:
+        parent = args.expected.resolve().parent.name
+        if parent not in (args.profile, "ruled"):
+            print(
+                f"{args.expected}: reference profile '{parent}' does not match "
+                f"--profile '{args.profile}'",
+                file=sys.stderr,
+            )
+            return 2
 
     expected = read_text(args.expected).splitlines()
     ref_error = check_reference(expected, args.expected)
