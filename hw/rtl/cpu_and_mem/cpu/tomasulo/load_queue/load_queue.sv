@@ -4894,19 +4894,29 @@ module load_queue #(
         .i_wbuf_block,
         .o_wbuf_clear(wbuf_clear)
     );
+    // Both queues and the buffer use physical addresses. Sv39 preserves every
+    // key bit [8:3], so aliases of a beat always match both groups.
+    wire cached_load = CACHED_TIER_EN && coherent_update_class[0] &&
+        riscv_pkg::pma_cached_ok(i_addr_update.address);
+`ifdef FROST_RVY
+    // A refusal can arrive after the beat and region checks. Prepare
+    // those together, then qualify both capture and storage with the
+    // final fault result. A refused address never earns an exclusion.
+    (* keep = "true" *) wire beat_prechecked;
+    assign beat_prechecked = sq_exclude_clear && wbuf_clear && !i_addr_update.is_mmio &&
+        (coherent_update_class[3] || cached_load);
+    wire update_clear = beat_prechecked && i_addr_update.fault_kind == riscv_pkg::DFAULT_NONE;
+`else
     // Alignment is part of the pre-match. Keep the beat's miss in the SQ and
     // in the write buffer and the fault check in parallel with the late PMA
     // and MMIO classification.
     (* keep = "true" *) wire beat_prechecked;
     assign beat_prechecked = sq_exclude_clear && wbuf_clear &&
         i_addr_update.fault_kind == riscv_pkg::DFAULT_NONE;
-    // Both queues and the buffer use physical addresses. Sv39 preserves every
-    // key bit [8:3], so aliases of a beat always match both groups.
-    wire cached_load = CACHED_TIER_EN && coherent_update_class[0] &&
-        riscv_pkg::pma_cached_ok(i_addr_update.address);
     (* keep = "true" *) wire update_clear;
     assign update_clear = beat_prechecked && !i_addr_update.is_mmio &&
         (coherent_update_class[3] || cached_load);
+`endif
 
     // A negative stays true for the life of this load. No later dispatch
     // creates an older store. An older store that enters the write buffer
@@ -4928,6 +4938,19 @@ module load_queue #(
     (* keep = "true" *) wire stored_candidates_clear;
     assign stored_candidates_clear = !(|(stored_waiting & ~stored_clear_q));
     assign sq_exclude_hit = stored_candidates_clear && (!i_addr_update.valid || update_clear);
+`ifdef FROST_RVY
+`ifdef COHERENT_LQ_PARKED_PROOF
+    // Check both the value saved for a later pick and the live choice.
+    wire blocked = i_addr_update.fault_kind != riscv_pkg::DFAULT_NONE ||
+        i_addr_update.is_mmio || !(coherent_update_class[3] || cached_load) ||
+        !sq_exclude_clear || !wbuf_clear;
+    always_comb
+      p_parked_fault_exclusion_exact :
+      assert (update_clear == !blocked &&
+          sq_exclude_hit == !(|(stored_waiting & ~stored_clear_q) ||
+              (i_addr_update.valid && blocked)));
+`endif
+`endif
   end else begin : gen_no_sq_exclusion
     assign sq_exclude_hit = 1'b0;
     assign stored_clear_q = '0;
