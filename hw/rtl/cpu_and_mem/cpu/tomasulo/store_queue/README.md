@@ -457,8 +457,13 @@ its dword never fills the L0, even after the entry is freed.
 `formal/store_wbuf_exclusion.sby` proves by unbounded induction, with no
 assumption on any input, that both beat sets or the veto name every buffered
 dword that a load reads from, except for a write absorbed in the last
-cycle. There it models the store's SQ slot, which
-`formal/lq_sq_commit_window.sby` checks with the real queue.
+cycle. There it models the store's SQ slot.
+`formal/lq_sq_commit_window.sby` checks the plain store case with the
+real queue. The hybrid exclusion tasks count both beats of an absorbed
+capability store and cover a read of its high beat before the sets name
+it. They also check a capability load with buffered data in the upper
+beat alone. Such a load always probes. The real SQ blocks every key for
+a capability store.
 The `tomasulo_wrapper_wbuf` bench checks forwarding, loads beside a buffered
 word and drain ordering with the real SQ, LQ and ROB, including pass-through
 SC and MMIO stores, and loads that arrive in each cycle around a store's move
