@@ -3391,7 +3391,9 @@ if RVY:
         first_pair_at = None
         retired = 0
         for cycle in range(1024):
-            cpu.instruction = words.get(int(dut.o_pc.value), NOP_INSTRUCTION)
+            # A predicted compressed branch can restart at the upper
+            # parcel. cpu_tb requests its containing word at that PC.
+            cpu.instruction = words.get(int(dut.o_pc.value) & ~3, NOP_INSTRUCTION)
             assert not core.dbg_trap_taken_raw.value, (
                 cycle,
                 retired,
