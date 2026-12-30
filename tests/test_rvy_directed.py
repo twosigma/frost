@@ -553,6 +553,66 @@ def test_captured_check_for_failures_ignores_only_accepted_transcript(
     corrupt = subprocess.CompletedProcess([], 0, stdout=boot1 + bad_boot2, stderr="")
     assert runner.check_for_failures(corrupt) is True
 
+    # Interleaved benign INFO inside a ruled transcript passes; stray markers
+    # or extra FAIL lines in between still fail.
+    ruled_lines = ruled.splitlines(keepends=True)
+    verbose_info = (
+        "1500.00ns INFO test test_real_program.py:6293 in run_until_complete "
+    )
+    for info_line in (
+        " 1500.00ns INFO     test    progress\n",
+        verbose_info + "progress\n",
+    ):
+        interleaved_ok = (
+            "".join([ruled_lines[0], info_line, *ruled_lines[1:]]).rstrip("\n")
+            + " 2000.00ns INFO     test    Run 1 PASSED: ok\n"
+        )
+        assert (
+            runner.check_for_failures(
+                subprocess.CompletedProcess(
+                    [], 0, stdout=interleaved_ok + boot2, stderr=""
+                )
+            )
+            is False
+        )
+    for marker in ("<<PASS>>", "<<FAIL>>"):
+        interleaved_bad = (
+            "".join(
+                [
+                    ruled_lines[0],
+                    f" 1500.00ns INFO     test    saw {marker}\n",
+                    *ruled_lines[1:],
+                ]
+            ).rstrip("\n")
+            + " 2000.00ns INFO     test    Run 1 PASSED: ok\n"
+        )
+        assert (
+            runner.check_for_failures(
+                subprocess.CompletedProcess(
+                    [], 0, stdout=interleaved_bad + boot2, stderr=""
+                )
+            )
+            is True
+        )
+    for fail_line in (
+        "  FAIL: unexpected\n",
+        "FAIL\n",
+        "1500.00ns INFO     test    FAIL: unexpected\n",
+        verbose_info + "FAIL: unexpected\n",
+    ):
+        interleaved_fail = (
+            "".join([ruled_lines[0], fail_line, *ruled_lines[1:]]).rstrip("\n")
+            + " 2000.00ns INFO     test    Run 1 PASSED: ok\n"
+        )
+        assert (
+            runner.check_for_failures(
+                subprocess.CompletedProcess(
+                    [], 0, stdout=interleaved_fail + boot2, stderr=""
+                )
+            )
+            is True
+        )
+
     # Any <<PASS>> or <<FAIL>> outside the accepted transcript fails.
     for marker in ("<<PASS>>", "<<FAIL>>"):
         before = subprocess.CompletedProcess(
@@ -733,6 +793,7 @@ def test_rvy_directed_design_profile_refuses_unusual_options(
         ("COCOTB_PLUSARGS", "`id`"),
         ("BUILD_ARGS", "FROST_RVY=1"),
         ("FROST_CPU_CONFIG", '"hybrid.svh"'),
+        ("MAKEFILES", "override.mk"),
         ("MAKEFLAGS", "PROFILE=hybridcap"),
         ("MFLAGS", "PROFILE=hybridcap"),
         ("GNUMAKEFLAGS", "FROST_VERILATOR_EXTRA_ARGS=-DFROST_RVY=1"),
