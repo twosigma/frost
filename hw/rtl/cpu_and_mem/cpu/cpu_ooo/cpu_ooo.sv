@@ -167,6 +167,9 @@ module cpu_ooo #(
     // its physical side (see if_stage / mmu/immu).
     output logic [XLEN-1:0] o_pc,
     output logic [riscv_pkg::PhysAddrBits-1:0] o_fetch_pa0,  // PA of the window's word 0
+`ifdef FROST_RVY
+    output logic o_fetch_pa0_cached,
+`endif
     output logic [riscv_pkg::PhysAddrBits-1:0] o_fetch_pa1,  // PA of the next word
     output logic o_fetch_split_hint,  // early provider split, meaningful with PA valid
     output logic o_fetch_pa_valid,  // always with translation off; Sv39: o_pc's result is visible
@@ -1167,6 +1170,9 @@ module cpu_ooo #(
       .o_f1_owner_wait,
       .o_fetch_need_word1,
       .o_fetch_pa0,
+`ifdef FROST_RVY
+      .o_fetch_pa0_cached,
+`endif
       .o_fetch_pa1,
       .o_fetch_pa_valid,
       .o_fetch_split_hint,

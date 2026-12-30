@@ -135,6 +135,9 @@ module immu_test_harness #(
       .i_pc(pc_q),
       .i_pc_page_cross(pc_page_cross_q),
       .o_pa0(o_pa0),
+`ifdef FROST_RVY
+      .o_pa0_cached(),
+`endif
       .o_pa1(o_pa1),
       .o_split_hint(),
       .o_pa_valid(o_pa_valid),

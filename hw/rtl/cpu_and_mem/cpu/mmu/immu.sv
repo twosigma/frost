@@ -86,6 +86,10 @@ module immu #(
     input logic i_pc_page_cross,
 
     output logic [riscv_pkg::PhysAddrBits-1:0] o_pa0,
+`ifdef FROST_RVY
+    // Same cached-range decision as a decode of o_pa0, even on a miss.
+    output logic o_pa0_cached,
+`endif
     output logic [riscv_pkg::PhysAddrBits-1:0] o_pa1,
     output logic o_pa_valid,
     // Early split indication for fetch steering. Exact when o_pa_valid,
@@ -1146,6 +1150,18 @@ module immu #(
   assign o_pa0 = {
     i_active ? selected_ppn0 : bare_pc[riscv_pkg::PhysAddrBits-1:12], i_pc[11:0]
   };
+`ifdef FROST_RVY
+  // A saved window may drive word 0 only in the primary's tier.
+  // The fetch owner can use that tier while the physical page is
+  // selected. Bare fetches use the physical address width as on o_pa0.
+  // A tag table smaller than one page can split the final DDR page.
+  if ((riscv_pkg::PmaCachedLimit % 4096) == 0) begin : gen_cached_page
+    assign o_pa0_cached = i_active ? pa0_cached_q :
+        riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(bare_pc));
+  end else begin : gen_cached_subpage
+    assign o_pa0_cached = riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(o_pa0));
+  end
+`endif
   // Pick the second word's page independently in each window. An
   // interior address takes word 0's page even for a captured crossing.
   // The final selection uses the same low page bits as word 0.
@@ -1258,6 +1274,10 @@ module immu #(
       if (!$isunknown({i_active, i_pc, i_pc_page_cross, o_pa1}) && !i_active) begin
         p_bare_pa1_exact : assert (o_pa1 == bare_pa1);
       end
+`ifdef FROST_RVY
+      p_cached_word_zero :
+      assert (o_pa0_cached == riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(o_pa0)));
+`endif
       if (!$isunknown({i_active, i_pc, i_pc_page_cross, key_cross_q, o_pa1, pa1_live_ref})) begin
         p_pa1_live_select_exact : assert (o_pa1 == pa1_live_ref);
       end
@@ -1555,6 +1575,10 @@ module immu #(
       p_saved_select_qualified :
       assert (!saved_select ||
               (saved_valid_q && saved_q.cached == pa0_cached_q && !primary_bank_match));
+`ifdef FROST_RVY
+      p_cached_output_exact :
+      assert (o_pa0_cached == riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(o_pa0)));
+`endif
       p_live_tier_is_primary :
       assert (!i_active || riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(o_pa0)) ==
           riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(
