@@ -976,11 +976,30 @@ RVY_ARGS = ("FROST_RVY=1", "FROST_RVY_HYBRID=1")
         ((*RVY_ARGS, "FROST_RVY_EXTERNAL_TAGS=1"), ["0x40000000"], []),
         # A 2 GiB bank's default 1 GiB window lies below its table; the whole
         # bank does not.
-        ((*RVY_ARGS, "FROST_DDR_CAPACITY_LOG2_BYTES=31"), ["0x40000000"], []),
+        ((*RVY_ARGS, "FROST_DDR_CAPACITY_LOG2_BYTES=31"),)
+        + (["0x40000000"], ["0x40000000"]),
+        (
+            (
+                *RVY_ARGS,
+                "FROST_DDR_CAPACITY_LOG2_BYTES=31",
+                "FROST_SIM_DDR_BYTES=2147483648",
+            ),
+            ["0x40000000"],
+            ["0x7f000000"],
+        ),
         ((*RVY_ARGS, "FROST_SIM_DDR_BYTES=67108864"),) + (["0x4000000"], ["67108864"]),
         (("FROST_SIM_DDR_BYTES=67108864",), ["0x4000000"], ["67108864"]),
     ],
-    ids=["off", "hybrid", "purecap", "external-tags", "2g", "short-model", "off-model"],
+    ids=[
+        "off",
+        "hybrid",
+        "purecap",
+        "external-tags",
+        "2g",
+        "2g-model",
+        "short-model",
+        "off-model",
+    ],
 )
 def test_rvy_links_end_below_the_tag_table(
     args: tuple[str, ...], common: list[str], other: list[str]

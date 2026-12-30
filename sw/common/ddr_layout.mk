@@ -32,7 +32,8 @@ override FROST_TAG_TABLE = $(if $(filter 1,$(FROST_RVY) $(FROST_PURECAP)),$(if $
 frost_ddr_data_bytes = (($(1)) - ($(1)) / (8 * $(FROST_TAG_GRANULE_BYTES)))
 
 # __frost_ddr_usable_bytes for a build that links the linker scripts' own
-# 1 GiB window rather than common.mk's: on a 1 GiB bank with a table it ends
-# below the table. $(1), when set, is the shorter backing of a simulation.
-# Empty keeps the script's own value.
-frost_default_window_bytes = $(if $(filter 1-30,$(FROST_TAG_TABLE)-$(or $(strip $(FROST_DDR_CAPACITY_LOG2_BYTES)),30)),$(shell window=$$(($(call frost_ddr_data_bytes,1 << 30))); backing=$$(($(or $(strip $(1)),1 << 30))); printf '0x%x' $$((backing < window ? backing : window))),$(strip $(1)))
+# 1 GiB window rather than common.mk's. $(1), when set, is a simulation's
+# backing and takes the window's place. On a 1 or 2 GiB bank with a table the
+# result ends below the table. An empty result keeps the script's own value.
+frost_bank_log2 = $(or $(strip $(FROST_DDR_CAPACITY_LOG2_BYTES)),30)
+frost_default_window_bytes = $(if $(filter 1-30 1-31,$(FROST_TAG_TABLE)-$(frost_bank_log2)),$(shell window=$$(($(call frost_ddr_data_bytes,1 << $(frost_bank_log2)))); backing=$$(($(or $(strip $(1)),1 << 30))); printf '0x%x' $$((backing < window ? backing : window))),$(strip $(1)))
