@@ -462,8 +462,14 @@ def test_rvy_reaches_synthesis_as_a_define_of_one() -> None:
     common_mk = (REPO_ROOT / "sw/common/common.mk").read_text()
     assert "ifeq ($(FROST_PURECAP),1)" in common_mk
     # The purecap linker scripts of the two BRAM programs.
-    assert (REPO_ROOT / "sw/apps/bootrom/link_purecap.ld").is_file()
-    assert (REPO_ROOT / "sw/common/link_purecap.ld").is_file()
+    expected_ddr = (
+        "DDR  (rwx) : ORIGIN = 0x80000000, "
+        "LENGTH = DEFINED(__frost_ddr_usable_bytes) ? __frost_ddr_usable_bytes : 1024M"
+    )
+    for linker in sorted((REPO_ROOT / "sw").rglob("link_purecap.ld")):
+        text = linker.read_text(encoding="utf-8")
+        assert expected_ddr in text, linker
+        assert "LENGTH = 2048M" not in text, linker
 
 
 def test_vcu118_clock_choices_are_board_mmcm_settings() -> None:
