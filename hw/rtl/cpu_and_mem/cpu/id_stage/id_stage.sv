@@ -225,6 +225,14 @@ module id_stage #(
       .o_immediate_j_type(immediate_j_type)
   );
 
+  // The parallel type decoder recognizes the whole capability atomic
+  // space. A reserved encoding or a disabled Y extension must not mark
+  // the ROB head as an atomic or a store-conditional.
+  logic raw_amo, raw_lr, raw_sc;
+  assign {is_amo_instruction, is_lr, is_sc} =
+      (riscv_pkg::RVY && instruction.opcode == riscv_pkg::OPC_RVY_A && decoder_illegal) ?
+      '0 : {raw_amo, raw_lr, raw_sc};
+
   instruction_type_decoder #(
       .XLEN(XLEN)
   ) instruction_type_decoder_inst (
@@ -235,9 +243,9 @@ module id_stage #(
       .o_is_csr_instruction(is_csr_instruction),
       .o_csr_address(csr_address),
       .o_csr_imm(csr_imm),
-      .o_is_amo_instruction(is_amo_instruction),
-      .o_is_lr(is_lr),
-      .o_is_sc(is_sc),
+      .o_is_amo_instruction(raw_amo),
+      .o_is_lr(raw_lr),
+      .o_is_sc(raw_sc),
       .o_is_mret(is_mret),
       .o_is_sret(is_sret),
       .o_is_dret(is_dret),
@@ -859,6 +867,11 @@ module id_stage #(
       .o_immediate_j_type(immediate_j_type_2)
   );
 
+  logic raw_amo_2, raw_lr_2, raw_sc_2;
+  assign {is_amo_instruction_2, is_lr_2, is_sc_2} =
+      (riscv_pkg::RVY && instruction_2.opcode == riscv_pkg::OPC_RVY_A && decoder_illegal_2) ?
+      '0 : {raw_amo_2, raw_lr_2, raw_sc_2};
+
   instruction_type_decoder #(
       .XLEN(XLEN)
   ) instruction_type_decoder_inst_2 (
@@ -869,9 +882,9 @@ module id_stage #(
       .o_is_csr_instruction(is_csr_instruction_2),
       .o_csr_address(csr_address_2),
       .o_csr_imm(csr_imm_2),
-      .o_is_amo_instruction(is_amo_instruction_2),
-      .o_is_lr(is_lr_2),
-      .o_is_sc(is_sc_2),
+      .o_is_amo_instruction(raw_amo_2),
+      .o_is_lr(raw_lr_2),
+      .o_is_sc(raw_sc_2),
       .o_is_mret(is_mret_2),
       .o_is_sret(is_sret_2),
       .o_is_dret(is_dret_2),

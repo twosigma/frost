@@ -2613,6 +2613,30 @@ if RVY:
                 assert packet["is_amo_instruction"] is True, asm
                 assert packet["is_lr"] is is_lr and packet["is_sc"] is is_sc, asm
 
+    @cocotb.test()
+    async def test_rvy_illegal_atomic_classes(dut: Any) -> None:
+        """Reserved encodings and disabled Y operations have no atomic effects."""
+        await _setup_test(dut)
+        for slot2 in (False, True):
+            cases = [
+                (word, 0, 1) for _, word in _RVY_ILLEGAL if (word & 0x707F) == 0x307B
+            ]
+            if RVY_HYBRID:
+                cases.extend((word, 1, 0) for _, word, *_ in _RVY_ATOMICS)
+            for word, int_mode, enabled in cases:
+                packet = await _decode(
+                    dut, word, slot2=slot2, int_mode=int_mode, y_enabled=enabled
+                )
+                assert packet["is_illegal_instruction"] and packet["rs_type"] == RS_INT
+                for field in (
+                    "is_amo_instruction",
+                    "is_lr",
+                    "is_sc",
+                    "needs_lq",
+                    "needs_sq",
+                ):
+                    assert not packet[field], (hex(word), slot2, field)
+
     # Zabhlrsc (required with RVY and Zalrsc): LR.B, LR.H, SC.B and SC.H are
     # the LR and SC operations at byte and halfword size; the Zabha byte and
     # halfword AMOs stay illegal.

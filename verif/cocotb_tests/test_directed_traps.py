@@ -3069,3 +3069,27 @@ if RVY:
                 return
             await FallingEdge(cpu.clock)
         raise AssertionError(f"No instruction capability fault at {top:#x}")
+
+    @cocotb.test()
+    async def test_rvy_reserved_sc_trap(dut: Any) -> None:
+        """A reserved SC.Y traps without marking the ROB head as atomic."""
+        cpu = DUTInterface(dut)
+        core = dut.device_under_test
+        start_clock_low(dut, 10)
+        cpu.instruction = NOP_INSTRUCTION
+        await ClockCycles(cpu.clock, 3, FallingEdge)
+        cpu.reset = 0
+        bad = 0x18C0357B  # sc.y a0, a2, (x0) is reserved in capability mode
+        words = {0: 0x5600007B if RVY_HYBRID else NOP_INSTRUCTION, 4: bad}
+        for _ in range(1024):
+            cpu.instruction = words.get(int(dut.o_pc.value), NOP_INSTRUCTION)
+            if core.head_valid.value:
+                assert not core.rob_head_is_amo.value
+                assert not core.trap_amo_shield.value
+                assert not core.rob_head_mem_atomic.value
+            if core.csr_file_inst.mcause.value == 2:
+                assert int(core.csr_file_inst.mepc.value) & MASK_XLEN == 4
+                assert int(core.csr_file_inst.mtval.value) == bad
+                return
+            await FallingEdge(cpu.clock)
+        raise AssertionError("Reserved SC.Y did not trap")
