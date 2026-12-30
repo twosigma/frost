@@ -508,6 +508,7 @@ async def test_capability_simultaneous_results(dut: Any) -> None:
         port.drive_sq_all_older_known(True)
         port.drive_sq_empty(False)
         port.clear_result_accepted()
+        slot = -1
         for tag in (1, 2):
             dut.i_alloc_cap.value = 1
             port.drive_alloc(tag, size=MEM_SIZE_DOUBLE)
@@ -531,14 +532,22 @@ async def test_capability_simultaneous_results(dut: Any) -> None:
         mem_low = 0x1234
         fwd_low = 0xFEDC
         port.drive_sq_forward(True, True, (1 << 128) | (high << 64) | fwd_low)
+        probe_slot = None
         for _ in range(10):
             await Timer(1, unit="ps")
             if int(dut.sq_do_forward.value):
                 break
-            assert not port.read_mem_request()["en"]
+            probe = port.read_mem_request()
+            if probe["en"]:
+                assert (
+                    PROBE_LAUNCH and probe_slot is None and probe["addr"] == addr + 128
+                )
+                probe_slot = int(probe["id"])
+                assert probe_slot != slot
             await port.step()
         else:
             raise TimeoutError("second load did not take its forwarded capability")
+        assert (probe_slot is not None) == PROBE_LAUNCH
         port.drive_mem_response(mem_low, cached=True, slot=slot)
         dut.i_mem_read_ctag.value = 1
         dut.i_mem_read_hi.value = high
@@ -549,6 +558,18 @@ async def test_capability_simultaneous_results(dut: Any) -> None:
         port.clear_mem_response()
         dut.i_mem_read_ctag.value = 0
         dut.i_mem_read_hi.value = 0
+        if probe_slot is not None:
+            # A cached read can start alongside the SQ probe. Forwarding
+            # cancels that read. A late reply must leave both results intact.
+            port.drive_mem_response(MASK64, cached=True, slot=probe_slot)
+            dut.i_mem_read_hi.value = MASK64
+            dut.i_mem_read_ctag.value = 1
+            await Timer(1, unit="ps")
+            assert not int(dut.lq_data_we.value)
+            await port.step()
+            port.clear_mem_response()
+            dut.i_mem_read_hi.value = 0
+            dut.i_mem_read_ctag.value = 0
         for tag, low in ((1, mem_low), (2, fwd_low)):
             reduces = (tag == 1) == memory_reduces
             expected = cap.pack(low, reduced if reduces else high, reduces)
