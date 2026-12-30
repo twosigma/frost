@@ -1,8 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[l2tlb_cover]": {
-    "seconds": 4.38,
-    "source": "ci-46807564232",
+    "seconds": 7.071,
+    "source": "local-response-contracts",
     "memory_peak_bytes": 1460638925,
-    "memory_source": "ci-51040281951"
+    "memory_source": "ci-51040281951",
+    "observations": [
+      {
+        "seconds": 4.38,
+        "source": "ci-46807564232"
+      }
+    ]
   }
 }
