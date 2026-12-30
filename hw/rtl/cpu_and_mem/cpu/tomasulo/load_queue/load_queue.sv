@@ -3925,7 +3925,9 @@ module load_queue #(
   // write. With RVY, preselect the wide result and address as soon as
   // the write is active. Only the enable needs the acknowledgement.
   wire amo_data_wr_fire = (amo_state == AMO_WRITE_ACTIVE) && i_amo_mem_write_done;
-  wire amo_port_select = riscv_pkg::RVY ? (amo_state == AMO_WRITE_ACTIVE) : amo_data_wr_fire;
+`ifdef FROST_RVY
+  wire amo_port_select = amo_state == AMO_WRITE_ACTIVE;
+`endif
   (* keep = "true" *) wire ram_hit_write_eligible;
   assign ram_hit_write_eligible = cache_hit_eligible;
   (* keep = "true" *) wire ram_non_hit_write;
@@ -3939,17 +3941,28 @@ module load_queue #(
         ValW'(i_mem_read_data) : ValW'(lu_data_out);
 
     lq_data_we[1] = ram_non_hit_write || (ram_hit_write_eligible && cache_lookup_hit);
+`ifdef FROST_RVY
     lq_data_wr_addr[1] = amo_port_select ? amo_entry_idx : sq_check_idx;
     // AMOSWAP.Y keeps the filtered read result until the write finishes.
     lq_data_wd[1] = amo_port_select ?
-        ((riscv_pkg::RVY && amo_is_cap_q) ? amo_cap_old_value : ValW'(amo_old_value)) :
+        (amo_is_cap_q ? amo_cap_old_value : ValW'(amo_old_value)) :
         ram_sq_payload;
+`else
+    lq_data_wr_addr[1] = amo_data_wr_fire ? amo_entry_idx : sq_check_idx;
+    lq_data_wd[1] = amo_data_wr_fire ? ValW'(amo_old_value) : ram_sq_payload;
+`endif
   end
 `ifndef SYNTHESIS
 `ifndef FORMAL
+`ifdef FROST_RVY
   assert property (@(posedge i_clk) disable iff (!reset_seen_q || !i_rst_n)
       !((amo_state == AMO_WRITE_ACTIVE) && (cache_hit_fast_path || sq_do_forward)))
   else $error("LQ: active AMO write coincided with L0 hit or SQ forward on port 1");
+`else
+  assert property (@(posedge i_clk) disable iff (!reset_seen_q || !i_rst_n)
+      !(amo_data_wr_fire && (cache_hit_fast_path || sq_do_forward)))
+  else $error("LQ: AMO write completion collided with L0 hit or SQ forward on port 1");
+`endif
 `endif
 `endif
 

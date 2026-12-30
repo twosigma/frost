@@ -239,7 +239,11 @@ module sq_forwarding_unit #(
   // scalar store between a capability store and a capability load blocks
   // the forward.
   always_comb begin
+`ifdef FROST_RVY
     logic overlap;
+`else
+    logic same_dword;
+`endif
     logic older_store;
     logic store_committed;
     logic [riscv_pkg::MemStrbBits-1:0] store_byte_mask;
@@ -252,14 +256,14 @@ module sq_forwarding_unit #(
 `ifdef FROST_RVY
     logic same_granule, wide;
 `else
-    logic same_dword;
     logic [DwordAddrWidth-1:0] sq_check_dword_for_entry;
     logic [XLEN-1:0] block_probe_addr;
 `endif
 
     for (int unsigned i = 0; i < DEPTH; i++) begin
+`ifdef FROST_RVY
       overlap = 1'b0;
-`ifndef FROST_RVY
+`else
       same_dword = 1'b0;
 `endif
       older_store = 1'b0;
@@ -317,19 +321,13 @@ module sq_forwarding_unit #(
         // the Zicbom request to complete. Cached loads also wait for a
         // matching L1D record to install.
         if (sq_addr_valid[i]) begin
-          store_byte_mask = sq_is_zero[i] ? '1 : gen_byte_en(entry_address[2:0], entry_size);
 `ifdef FROST_RVY
+          store_byte_mask = sq_is_zero[i] ? '1 : gen_byte_en(entry_address[2:0], entry_size);
           // The low bits decide how much of the matching block overlaps.
           // A capability on either side covers both dwords of its granule.
           overlap = block_match[i] && (sq_is_zero[i] ? (|load_byte_mask) :
               same_granule && (wide || ((entry_address[3] == sq_check_addr_for_entry[3]) &&
                                         (|(store_byte_mask & load_byte_mask)))));
-`else
-          same_dword = sq_is_zero[i] ?
-              block_addr_eq(entry_address[XLEN-1:3], block_probe_addr[XLEN-1:3]) :
-              dword_addr_eq(entry_address[XLEN-1:3], sq_check_dword_for_entry);
-          overlap = same_dword && (|(store_byte_mask & load_byte_mask));
-`endif
           if (overlap) begin
             fwd_conflict_mask[i] = 1'b1;
 
@@ -338,12 +336,31 @@ module sq_forwarding_unit #(
             // fail and write nothing, so its data must never reach a younger
             // load.
             if (sq_data_valid[i] && !sq_is_mmio[i] && !sq_is_sc[i] && !sq_is_zero[i] &&
-                ((riscv_pkg::RVY && (sq_is_cap[i] || i_sq_check_cap)) ?
+                (wide ?
                  (sq_is_cap[i] && i_sq_check_cap) :
                  ((store_byte_mask & load_byte_mask) == load_byte_mask))) begin
               fwd_can_forward_mask[i] = 1'b1;
             end
           end
+`else
+          same_dword = sq_is_zero[i] ?
+              block_addr_eq(entry_address[XLEN-1:3], block_probe_addr[XLEN-1:3]) :
+              dword_addr_eq(entry_address[XLEN-1:3], sq_check_dword_for_entry);
+          store_byte_mask = sq_is_zero[i] ? '1 : gen_byte_en(entry_address[2:0], entry_size);
+
+          if (same_dword && (|(store_byte_mask & load_byte_mask))) begin
+            fwd_conflict_mask[i] = 1'b1;
+
+            // Forward only from non-MMIO, non-SC stores with valid data whose
+            // lanes cover every lane the load reads. A store-conditional can
+            // fail and write nothing, so its data must never reach a younger
+            // load.
+            if (sq_data_valid[i] && !sq_is_mmio[i] && !sq_is_sc[i] && !sq_is_zero[i] &&
+                ((store_byte_mask & load_byte_mask) == load_byte_mask)) begin
+              fwd_can_forward_mask[i] = 1'b1;
+            end
+          end
+`endif
         end
       end
     end

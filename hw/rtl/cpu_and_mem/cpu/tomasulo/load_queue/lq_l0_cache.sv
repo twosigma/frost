@@ -233,7 +233,7 @@ module lq_l0_cache #(
 `ifdef FROST_RVY
   wire block_clear = (i_invalidate_valid && i_invalidate_block) || i_swap_block;
   wire [IndexWidth-1:0] block_index = i_swap_block ? i_swap_addr[3+:IndexWidth] : inv_index;
-`else
+`elsif FORMAL
   wire block_clear = i_invalidate_valid && i_invalidate_block;
   wire [IndexWidth-1:0] block_index = inv_index;
 `endif
@@ -649,8 +649,13 @@ module lq_l0_cache #(
         .i_inv2_tag_match(inv2_tag_match),
         .i_line(i_invalidate_line_valid),
         .i_line_index(line_index),
+`ifdef FROST_RVY
         .i_block(block_clear),
         .i_block_index(block_index),
+`else
+        .i_block(i_invalidate_valid && i_invalidate_block),
+        .i_block_index(inv_index),
+`endif
         .o_next(next_valid)
     );
     always_ff @(posedge i_clk) begin

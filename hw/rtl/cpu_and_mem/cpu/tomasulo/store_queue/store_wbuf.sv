@@ -450,44 +450,32 @@ module store_wbuf #(
     end
   end
 
+`ifdef FROST_RVY
   // Prepare each dword's data and strobes in parallel with the sector
   // match. The late merge decision chooses between replacing the tail
   // dword and updating individual bytes of the youngest entry. Only odd
   // dwords can take the upper half of a capability store.
-  if (riscv_pkg::RVY) begin : gen_rvy_gather
-    for (genvar d = 0; d < 4; d++) begin : gen_dword
-      wire lower = sq_dw == 2'(d);
-      wire upper = in_cap && sq_dw_hi == 2'(d);
-      wire [63:0] payload = (d % 2 == 1 && in_cap) ? i_sq_write_hi : i_sq_write_data;
-      (* keep = "true" *) logic [7:0] strobes;
-      assign strobes = upper ? 8'hff : (lower ? i_sq_write_byte_en : 8'h00);
-      wire [7:0] fresh = i_sq_write_zero && !upper ? 8'h00 : strobes;
-      for (genvar i = 0; i < DEPTH; i++) begin : gen_entry
-        wire  new_entry = absorb && tail == IdxW'(i);
-        wire  youngest = yng == IdxW'(i);
-        (* keep = "true" *)logic replace_word;
-        assign replace_word = new_entry && (lower || upper);
-        always_ff @(posedge i_clk) begin
-          if (merge ? youngest : new_entry) mask_q[i][d] <= fresh | ({8{merge}} & mask_q[i][d]);
-          for (int b = 0; b < 8; b++)
-          if (merge ? (youngest && strobes[b]) : replace_word)
-            data_q[i][d][b*8+:8] <= payload[b*8+:8];
-        end
-      end
-    end
-  end else begin : gen_scalar_gather
-    always_ff @(posedge i_clk) begin
-      if (alloc) begin
-        for (int d = 0; d < 4; d++) mask_q[tail][d] <= '0;
-        mask_q[tail][sq_dw] <= i_sq_write_zero ? 8'h00 : i_sq_write_byte_en;
-        data_q[tail][sq_dw] <= i_sq_write_data;
-      end else if (merge) begin
-        mask_q[yng][sq_dw] <= mask_q[yng][sq_dw] | i_sq_write_byte_en;
+  for (genvar d = 0; d < 4; d++) begin : gen_dword
+    wire lower = sq_dw == 2'(d);
+    wire upper = in_cap && sq_dw_hi == 2'(d);
+    wire [63:0] payload = (d % 2 == 1 && in_cap) ? i_sq_write_hi : i_sq_write_data;
+    (* keep = "true" *) logic [7:0] strobes;
+    assign strobes = upper ? 8'hff : (lower ? i_sq_write_byte_en : 8'h00);
+    wire [7:0] fresh = i_sq_write_zero && !upper ? 8'h00 : strobes;
+    for (genvar i = 0; i < DEPTH; i++) begin : gen_entry
+      wire  new_entry = absorb && tail == IdxW'(i);
+      wire  youngest = yng == IdxW'(i);
+      (* keep = "true" *)logic replace_word;
+      assign replace_word = new_entry && (lower || upper);
+      always_ff @(posedge i_clk) begin
+        if (merge ? youngest : new_entry) mask_q[i][d] <= fresh | ({8{merge}} & mask_q[i][d]);
         for (int b = 0; b < 8; b++)
-        if (i_sq_write_byte_en[b]) data_q[yng][sq_dw][b*8+:8] <= i_sq_write_data[b*8+:8];
+        if (merge ? (youngest && strobes[b]) : replace_word)
+          data_q[i][d][b*8+:8] <= payload[b*8+:8];
       end
     end
   end
+`endif
 
   // Payload (no reset; read only under valid masks). The drain payload loads
   // the dword that would drain on every cycle, so the credit does not reach
@@ -495,10 +483,24 @@ module store_wbuf #(
   // cycle loads the dword that fires. The drain's L0 index bits and
   // write-through permission are outputs of their own and load only on fire.
   always_ff @(posedge i_clk) begin
+`ifdef FROST_RVY
     if (alloc) begin
       sec_q[tail] <= i_sq_write_addr[XLEN-1:5];
       buffered_q[tail] <= i_sq_write_buffered;
     end
+`else
+    if (alloc) begin
+      sec_q[tail] <= i_sq_write_addr[XLEN-1:5];
+      buffered_q[tail] <= i_sq_write_buffered;
+      for (int d = 0; d < 4; d++) mask_q[tail][d] <= '0;
+      mask_q[tail][sq_dw] <= i_sq_write_zero ? 8'h00 : i_sq_write_byte_en;
+      data_q[tail][sq_dw] <= i_sq_write_data;
+    end else if (merge) begin
+      mask_q[yng][sq_dw] <= mask_q[yng][sq_dw] | i_sq_write_byte_en;
+      for (int b = 0; b < 8; b++)
+      if (i_sq_write_byte_en[b]) data_q[yng][sq_dw][b*8+:8] <= i_sq_write_data[b*8+:8];
+    end
+`endif
     dr_addr_q <= fire_l0_addr;
     dr_data_q <= d_zero ? 64'd0 : data_q[dptr_q][fire_dw];
     dr_strb_q <= d_zero ? 8'hff : mask_q[dptr_q][fire_dw];
