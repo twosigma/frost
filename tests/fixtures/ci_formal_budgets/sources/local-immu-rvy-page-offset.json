@@ -1,0 +1,5 @@
+{
+  "local-immu-rvy-page-offset": {
+    "description": "Successful serial pytest calls for the RVY instruction address proofs in the pinned frost image with four CPUs on 2026-12-30."
+  }
+}

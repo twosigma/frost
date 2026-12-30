@@ -5806,8 +5806,9 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "immu_page_offset.sby",
-        "Both fetch keys preserve page offsets, context, fault verdicts and crossing windows",
-        tasks=("bmc", "prove", "cover"),
+        "Both fetch keys preserve page offsets, context, fault verdicts and crossing windows. "
+        "In both RVY builds the cached output matches a decode of the physical address",
+        tasks=("bmc", "prove", "cover", "rvy_prove", "hybrid_prove"),
     ),
     FormalTarget(
         "immu_memo.sby",
@@ -17606,7 +17607,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "immu_page_offset": (
         "not converted: plain opt after its setundef",
         {
-            "bmc prove": ["opt"],
+            "bmc prove rvy_prove hybrid_prove": ["opt"],
         },
     ),
     "immu_twin": (
