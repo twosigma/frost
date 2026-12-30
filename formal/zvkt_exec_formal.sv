@@ -456,6 +456,15 @@ module zvkt_exec_formal #(
           gen_copy[c].gen_int.dut.fx_last_pipe_q[2:0],
           gen_copy[c].gen_int.dut.ex_q.last, gen_copy[c].gen_int.dut.r1_q.last};
     end
+    // A paired read can hide the last-beat flag for a cycle. Prove its
+    // value in each copy even while the multiply stream is paused.
+    for (genvar c = 0; c < 2; c++) begin : gen_last_read
+      always_comb begin
+        if (started && !rst && gen_copy[c].gen_int.dut.state == 6'd24)
+          assert (gen_copy[c].gen_int.dut.stream_last_q ==
+              (gen_copy[c].gen_int.dut.rd_beat_q == gen_copy[c].gen_int.dut.rd_last_q));
+      end
+    end
     always_comb begin
       if (started && !rst) begin
         // An accepted instruction initializes all four read selectors.
