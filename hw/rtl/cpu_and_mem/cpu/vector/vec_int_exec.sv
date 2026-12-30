@@ -699,13 +699,24 @@ module vec_int_exec #(
       (reduce_op ? red_single_beat : (wide_mul ? wmul_single_beat : mul_single_beat)) :
       at_beat_limit;
   assign o_final_read = (rd_mul || rd_red) && rd_last;
-  // PRE cannot hand off, nor can a paused final multiply beat. Use the
-  // registered beat limit directly to keep PRE bound tests off issue paths.
-  // The queue gives vsmul exclusive ownership through its saturation write.
+  // On entry to GM_LAUNCH or GR_FEED, PRE has loaded the restart
+  // address or consumed the first beat. A stalled PRE recomputes the
+  // flag. A paired read in GM_LAUNCH holds both the beat and the flag.
+  logic [6:0] mul_start_beat, pre_stream_beat;
+  logic stream_last_q;
+  assign mul_start_beat = wide_mul ? (7'(first_g_raw) << WideSrcBeatShift) :
+      (7'(first_g_raw) << MulBeatShift);
+  assign pre_stream_beat = (grp_mul_op && offset_start) ? mul_start_beat : rd_beat_q + 7'd1;
+  always_ff @(posedge i_clk) begin
+    if (state == PRE) stream_last_q <= pre_stream_beat == last_beat;
+    else if (state == GR_FEED || (state == GM_LAUNCH && !i_pair_grant))
+      stream_last_q <= (rd_beat_q + 7'd1) == rd_last_q;
+  end
+  // A paused multiply cannot hand off its read ports. The queue gives
+  // vsmul exclusive ownership through its saturation write.
   assign o_stream_ready = !(MulLanes == 8 && fractional) && (
       (state == GM_WAIT || state == GR_WAIT) ||
-      ((state == GM_LAUNCH) && (rd_beat_q == rd_last_q) && !i_pair_grant) ||
-      ((state == GR_FEED) && (rd_beat_q == rd_last_q)));
+      (stream_last_q && (state == GR_FEED || (state == GM_LAUNCH && !i_pair_grant))));
   assign o_finishing = (state == IDLE) && we_q;
   assign accept = i_valid && (STREAM_ISSUE || o_idle);
   always_ff @(posedge i_clk) begin
@@ -2402,8 +2413,7 @@ module vec_int_exec #(
           raddr_q[2] <= carry_mask ? vd : vs2 + (5'(first_g_raw) << 1) + 5'd1;
         end
         if (grp_mul_op && offset_start) begin
-          rd_beat_q <= wide_mul ? (7'(first_g_raw) << WideSrcBeatShift) :
-              (7'(first_g_raw) << MulBeatShift);
+          rd_beat_q  <= mul_start_beat;
           raddr_q[0] <= vs2 + 5'(first_g_raw);
           raddr_q[1] <= vs1 + 5'(first_g_raw);
           raddr_q[2] <= vd + (5'(first_g_raw) << wide_mul);
@@ -2734,6 +2744,9 @@ module vec_int_exec #(
       else $error("vec_int_exec: d=1 widening MAC feeding non-widening late-z MAC");
       assert (!(gm_valid_q[MulStages-1] && red_last_sr_q[0]))
       else $error("vec_int_exec: stream write collision");
+      if (state == GM_LAUNCH || state == GR_FEED)
+        assert (stream_last_q == (rd_beat_q == rd_last_q))
+        else $error("vec_int_exec: wrong final stream beat");
       assert (!accept || o_idle || o_finishing || o_stream_ready)
       else $error("vec_int_exec: instruction replaced before last read");
     end
