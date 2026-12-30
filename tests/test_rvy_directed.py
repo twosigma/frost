@@ -702,8 +702,8 @@ def test_compare_console_accepts_one_equal_console(
         ("demo: a program\n  PASS: first\n  PASS: second\n", 1),
         # Damaged banner line.
         ("another program\n  PASS: first\n  PASS: second\n<<PASS>>\n", 1),
-        # Extra lines or a second boot after the first verdict (EOF at boot 2 verdict).
-        (EXPECTED + EXPECTED, 1),
+        # Extra lines or a second boot after the first verdict cannot be compared.
+        (EXPECTED + EXPECTED, 2),
         # Empty console file cannot be compared.
         ("", 2),
         # Three consoles with an "All 2" summary line cannot be compared.
@@ -773,9 +773,23 @@ def test_compare_console_catches_damaged_second_capmem_boot(
     boot2 = [line for idx, line in enumerate(lines, 1) if idx not in (1, 16)]
     console = tmp_path / "capmem_two_boots.console"
     console.write_text("\n".join(lines + boot2) + "\n", encoding="utf-8")
-    assert compare_console().main([str(ref), str(console)]) == 1
-    out = capsys.readouterr().out
-    assert "differs from" in out
+    assert compare_console().main([str(ref), str(console)]) == 2
+    out = capsys.readouterr().err
+    assert "cannot compare" in out
+
+
+def test_compare_console_rejects_two_equal_two_verdict_files(tmp_path: Path) -> None:
+    """Two equal transcripts that each contain two verdicts are refused."""
+    doubled = tmp_path / "doubled.console"
+    doubled.write_text(EXPECTED + EXPECTED, encoding="utf-8")
+    assert compare_console().main([str(doubled), str(doubled)]) == 2
+
+
+def test_gitattributes_pins_lf_for_recorded_inputs() -> None:
+    """Recorded directed and Sail inputs are pinned to LF line endings."""
+    attrs = (ROOT / ".gitattributes").read_text(encoding="utf-8").splitlines()
+    assert "sw/apps/rvy_directed/** text eol=lf" in attrs
+    assert "formal/sailref/** text eol=lf" in attrs
 
 
 WORKFLOW = ROOT / ".github/workflows/ci.yml"

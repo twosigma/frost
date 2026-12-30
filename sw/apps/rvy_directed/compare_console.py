@@ -16,17 +16,16 @@
 
 """Compare one clean directed program console file with its reference.
 
-Multi-boot simulator logs are checked boot by boot by the live lane
-(verif/cocotb_tests/test_real_program.py via FROST_EXPECTED_CONSOLE). This
-tool compares one captured console file (without simulator log lines) against
-one reference console file:
+This tool compares one captured UART transcript. The live lane checks UART
+output separately for each reset.
 
     compare_console.py [--profile P] expected/purecap/jumps.console jumps.console[.xz]
 
 Exit status: 0 when the console equals the reference, 1 when it differs
 (missing lines, extra lines, extra boots, wrong banner or wrong verdict), and
-2 when the reference is incomplete or the input cannot be compared cleanly
-(empty file or simulator log messages present).
+2 when the reference is incomplete or invalid (including interior verdicts)
+or the input cannot be compared cleanly (empty file, interior verdict, or
+simulator log messages present).
 """
 
 import argparse
@@ -52,6 +51,11 @@ def read_text(path: Path) -> str:
     return data.decode("utf-8", errors="replace")
 
 
+def has_interior_verdict(lines: list[str]) -> bool:
+    """Return True when a verdict marker appears before the final line."""
+    return any(line.startswith(MARKERS) for line in lines[:-1])
+
+
 def check_reference(lines: list[str], path: Path) -> str | None:
     """Return an error string if lines is not a complete reference console."""
     if len(lines) < 3:
@@ -60,6 +64,8 @@ def check_reference(lines: list[str], path: Path) -> str | None:
         return f"{path}: incomplete reference (no check lines)"
     if lines[-1] not in MARKERS:
         return f"{path}: incomplete reference (missing verdict marker)"
+    if has_interior_verdict(lines):
+        return f"{path}: invalid reference (verdict marker before final line)"
     return None
 
 
@@ -68,8 +74,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__.splitlines()[0],
         epilog=(
-            "Only one clean console file is accepted; leave multi-boot "
-            "simulator logs to the live lane (FROST_EXPECTED_CONSOLE)."
+            "This tool compares one captured UART transcript. The live lane "
+            "checks UART output separately for each reset."
         ),
     )
     parser.add_argument(
@@ -110,6 +116,13 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 2
+    if has_interior_verdict(actual):
+        print(
+            f"{args.console}: cannot compare (verdict marker before final line; "
+            "use the live lane for multi-boot logs)",
+            file=sys.stderr,
+        )
+        return 2
     if actual == expected:
         print(f"{len(actual)} lines equal to {args.expected}")
         return 0
