@@ -1113,3 +1113,83 @@ def test_ric3_unavailable_tasks_are_excluded_and_pinned(
     )
     assert "Not run (" not in clean_proc.stderr
     assert "Not run (" not in clean_sum.read_text(encoding="utf-8")
+
+    # Malformed and unsupported expressions match pytest's verdict and fail closed.
+    probe_exprs = [
+        "",
+        "   \t  ",
+        "tag_controller\n",
+        "tag_controller|hybrid",
+        "tag_controller&hybrid",
+        "tag_controller*",
+        "tag_controller$1",
+        "tag_controller;hybrid",
+        "'tag_controller'",
+        '"tag_controller"',
+        "tag_controller and",
+        "and tag_controller",
+        "tag_controller or",
+        "not",
+        "(tag_controller",
+        "tag_controller)",
+        "()",
+        "tag_controller hybrid",
+        "a:b+c-d.e[f]\\g/h",
+    ]
+    for expr in probe_exprs:
+        try:
+            compiled = Expression.compile(expr)
+        except SyntaxError:
+            pytest_ok = False
+            pytest_matches: list[str] | None = None
+        else:
+            pytest_ok = True
+            pytest_matches = [
+                name
+                for name in sorted(listed)
+                if compiled.evaluate(
+                    lambda word, /, **kw: (
+                        not kw
+                        and word.casefold()
+                        in (
+                            f"tests/test_run_formal.py::TestFormalVerification"
+                            f"::test_formal[{name}]"
+                        ).casefold()
+                    )
+                )
+            ]
+        if pytest_ok:
+            assert ci_formal.ric3_not_run_for_expression(expr) == pytest_matches, expr
+        else:
+            with pytest.raises(ValueError):
+                ci_formal.ric3_not_run_for_expression(expr)
+            bad_cli = subprocess.run(
+                [
+                    "python3",
+                    "-S",
+                    str(root / "tests/ci_formal.py"),
+                    "ric3-not-run",
+                    expr,
+                ],
+                text=True,
+                capture_output=True,
+            )
+            assert bad_cli.returncode != 0, expr
+            assert "ci_formal:" in bad_cli.stderr, (expr, bad_cli.stderr)
+            bad_warm = subprocess.run(
+                ["bash", "-ec", run_script],
+                cwd=tmp_path,
+                env={
+                    **os.environ,
+                    "CHECK_QUEUE": "false",
+                    "SHARD": "RVY tag controller",
+                    "PYTEST_FILTER": expr,
+                    "GITHUB_OUTPUT": str(tmp_path / "gh_output_bad"),
+                    "GITHUB_STEP_SUMMARY": str(tmp_path / "gh_summary_bad"),
+                    "FROST_REUSE_REPORT": "ci-reuse-report.jsonl",
+                },
+                text=True,
+                capture_output=True,
+            )
+            assert bad_warm.returncode != 0, expr
+            assert "ci_formal:" in bad_warm.stderr, (expr, bad_warm.stderr)

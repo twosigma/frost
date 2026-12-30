@@ -557,9 +557,38 @@ def format_ric3_not_run(tasks: Sequence[str]) -> str:
     )
 
 
+# Exact identifier pattern from pytest 9.1.1's _pytest.mark.expression.Scanner.
+_K_IDENT_RE = re.compile(r"(?:\w|:|\+|-|\.|\[|\]|\\|/)+")
+
+
+def _lex_k_expression(expression: str) -> list[str]:
+    """Tokenize a pytest -k expression, refusing tokens pytest refuses."""
+    tokens: list[str] = []
+    pos = 0
+    length = len(expression)
+    while pos < length:
+        ch = expression[pos]
+        if ch in (" ", "\t"):
+            pos += 1
+        elif ch in ("(", ")"):
+            tokens.append(ch)
+            pos += 1
+        else:
+            match = _K_IDENT_RE.match(expression, pos)
+            if match is None:
+                raise ValueError(
+                    f"unexpected character {ch!r} in expression: {expression!r}"
+                )
+            tokens.append(match.group(0))
+            pos = match.end()
+    return tokens
+
+
 def _eval_k_expression(expression: str, node: str) -> bool:
     """Evaluate a pytest -k boolean expression against node without importing pytest."""
-    tokens = re.findall(r"\(|\)|[^\s()]+", expression)
+    tokens = _lex_k_expression(expression)
+    if not tokens:
+        return False
     pos = 0
     haystack = node.casefold()
 
@@ -612,7 +641,8 @@ def _eval_k_expression(expression: str, node: str) -> bool:
 
 def ric3_not_run_for_expression(expression: str) -> list[str]:
     """Return sorted RIC3_UNAVAILABLE_TASKS whose test node matches expression."""
-    if not expression.strip():
+    tokens = _lex_k_expression(expression)
+    if not tokens:
         return []
     matched = []
     for name in sorted(RIC3_UNAVAILABLE_TASKS):
@@ -650,7 +680,10 @@ def shard_rosters(shards: list[dict[str, Any]], nodes: Sequence[str]) -> dict[st
 
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "ric3-not-run":
-        note = format_ric3_not_run(ric3_not_run_for_expression(sys.argv[2]))
+        try:
+            note = format_ric3_not_run(ric3_not_run_for_expression(sys.argv[2]))
+        except ValueError as exc:
+            raise SystemExit(f"ci_formal: {exc}") from None
         if note:
             print(note)
     elif len(sys.argv) == 1:

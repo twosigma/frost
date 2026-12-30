@@ -1024,11 +1024,9 @@ jobs:
           ./scripts/frost.py --image frost-dev:latest run \
             python3 tests/ci_parallel.py cocotb-names --workers 1 -- "${tests[@]}"
 
-  # The Zyhybrid build (FROST_RVY=1 with FROST_RVY_HYBRID=1): the lint and
-  # unit benches of test-rvy, on the build that switches pointer mode. Its
-  # directed programs need the RVY LLVM, which CI does not have, so they
-  # run locally (tests/test_run_cocotb.py, RVY_DIRECTED_PROGRAMS). Sized by
-  # measured plan: tests/fixtures/ci_rvy_hybrid_budgets.json.
+  # The hybrid job lints the RVY hybrid build, runs its unit benches, and runs
+  # the jump program with the stock compiler. Directed programs that require
+  # RVY LLVM run locally.
   test-rvy-hybrid:
     name: RVY hybrid build (${{ matrix.shard.name }})
     permissions:
