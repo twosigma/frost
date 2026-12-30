@@ -1,0 +1,5 @@
+{
+  "local-rvy-store-queue": {
+    "description": "Successful serial pytest call for the RVY store queue proof in the pinned frost image with four CPUs on 2026-12-30."
+  }
+}

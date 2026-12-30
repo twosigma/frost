@@ -3191,15 +3191,22 @@ if RVY:
         raise AssertionError(f"No instruction capability fault at {top:#x}")
 
     @cocotb.test()
-    async def test_rvy_reserved_sc_trap(dut: Any) -> None:
-        """A reserved SC.Y traps without marking the ROB head as atomic."""
+    @cocotb.parametrize(
+        bad=[
+            0x18C0357B,  # sc.y a0, a2, (x0)
+            0x18C0352F,  # sc.d a0, a2, (x0)
+            0x1000352F,  # lr.d a0, (x0)
+        ]
+    )
+    async def test_rvy_reserved_sc_trap(dut: Any, bad: int) -> None:
+        """An atomic based on x0 traps without marking the ROB head as atomic."""
         cpu = DUTInterface(dut)
         core = dut.device_under_test
         start_clock_low(dut, 10)
         cpu.instruction = NOP_INSTRUCTION
         await ClockCycles(cpu.clock, 3, FallingEdge)
         cpu.reset = 0
-        bad = 0x18C0357B  # sc.y a0, a2, (x0) is reserved in capability mode
+        # x0 is reserved as a base in capability mode.
         words = {0: 0x5600007B if RVY_HYBRID else NOP_INSTRUCTION, 4: bad}
         saw_reserved = False
         for _ in range(1024):
@@ -3222,7 +3229,140 @@ if RVY:
                 assert int(core.csr_file_inst.mtval.value) == bad
                 return
             await FallingEdge(cpu.clock)
-        raise AssertionError("Reserved SC.Y did not trap")
+        raise AssertionError(f"Reserved atomic {bad:#x} did not trap")
+
+    @cocotb.test()
+    @cocotb.parametrize(
+        case=[
+            "second_bne",
+            "second_jalr",
+            "first_bne",
+            "first_jalr",
+            "first_jal",
+            "first_addi",
+        ]
+    )
+    async def test_rvy_refused_history(dut: Any, case: str) -> None:
+        """Only permitted control flow owns FTQ entries and trains fetch history."""
+        from cocotb_tests.cpu_structs import PD_TO_ID_FIELDS
+        from encoders.instruction_encode import enc_b, enc_i_jalr, enc_j, enc_lui, enc_r
+        from utils.packed_structs import unpack_struct
+
+        cpu = DUTInterface(dut)
+        dut.i_disable_branch_prediction.value = 0
+        core = dut.device_under_test
+        history = core.u_tage_history
+        fetch = core.if_stage_inst
+        start_clock_low(dut, 10)
+        cpu.instruction = NOP_INSTRUCTION
+        await ClockCycles(cpu.clock, 3, FallingEdge)
+        cpu.reset = 0
+        first = case.startswith("first_")
+        permitted_branch = case == "first_addi"
+        refused = 24 if first else 20
+        addi = I_ALU["addi"][0](9, 0, 1)
+        bne = enc_b(0, 0, 1, 8)  # falls through to the next slot
+        jalr = enc_i_jalr(0, 6, 0)
+        peer = bne if permitted_branch else addi
+        if first:
+            # DIV keeps the fault from retiring while younger, in-bounds
+            # control flow recovers. If BEQ at 32 is correctly predicted
+            # taken, the cold JALR at 40 still forces a recovery. Neither
+            # may consume an FTQ entry belonging to PC 24.
+            refused_op = {
+                "first_bne": bne,
+                "first_jalr": jalr,
+                "first_jal": enc_j(0, 8),
+                "first_addi": addi,
+            }[case]
+            words = {
+                0: 0x5600007B if RVY_HYBRID else NOP_INSTRUCTION,
+                4: enc_j(0, 60),
+                24: refused_op,
+                28: peer,
+                32: enc_b(0, 0, 0, 8),  # beq x0, x0, +8
+                40: enc_i_jalr(20, 5, 0),  # jalr x0, 20(x5)
+                48: enc_lui(6, 0x40000),
+                52: I_ALU["addi"][0](7, 0, 3),
+                56: enc_r(1, 7, 6, 4, 8),  # div x8, x6, x7
+                60: enc_j(0, 24 - 60),
+                64: 0x00000297,  # auipc x5, 0
+                68: 0xFDC2C2FB,  # yaddi x5, x5, -36
+                72: 0xE402D2FB,  # ybndswi x5, x5, 64
+                76: enc_i_jalr(20, 5, 0),  # install [28, 92) at PC 48
+            }
+        else:
+            words = _bounded_jump(refused)
+            words[16] = peer
+            words[20] = bne if case == "second_bne" else jalr
+
+        seen = recovered = False
+        for _ in range(1024):
+            cpu.instruction = words.get(int(dut.o_pc.value), NOP_INSTRUCTION)
+            slots = [
+                unpack_struct(PD_TO_ID_FIELDS, int(p.value))
+                for p in (core.from_pd_to_id, core.from_pd_to_id_2)
+            ]
+            faults = [
+                int(core.rvy_fetch_cheri.value),
+                int(core.rvy_fetch_cheri_2.value),
+            ]
+            if (
+                history.pd_accept_q.value
+                and faults[int(not first)]
+                and slots[int(not first)]["program_counter"] == refused
+            ):
+                assert not core.rvy_int_mode.value
+                bad_slot = int(not first)
+                assert not slots[bad_slot]["inject_nop"]
+                assert slots[bad_slot]["instruction"] == words[refused]
+                assert not faults[int(first)]
+                if case not in ("first_jal", "first_jalr"):
+                    assert not slots[int(first)]["inject_nop"]
+                    assert slots[int(first)]["instruction"] == peer
+                # Exercise the live PD class before the permission mask.
+                expected_raw = 1 if first and not permitted_branch else 2
+                assert int(core.pd_q_cf.value) == expected_raw
+                if case == "first_jalr":
+                    assert int(core.pd_q_jalr.value) == 1
+                seen = True
+                # A refused ADDI in slot 1 must leave slot 2's branch,
+                # its single FTQ entry and both training paths intact.
+                for signal in (
+                    history.i_pd_q_cond_branch,
+                    history.i_pd_q_cf,
+                    fetch.i_pd_q_cond_branch,
+                ):
+                    assert int(signal.value) == (2 if permitted_branch else 0), (
+                        f"{case} {signal._name}={signal.value}"
+                    )
+                for signal in (
+                    history.pd_entry_pending,
+                    history.pd_dir_push,
+                    fetch.f0_ghr_train_valid,
+                ):
+                    assert int(signal.value) == int(permitted_branch), (
+                        f"{case} {signal._name}={signal.value}"
+                    )
+                assert not history.i_pd_q_jalr.value
+                assert not history.i_pd_q_itt_eligible.value
+                if permitted_branch:
+                    assert history.pd_branch_slot.value
+                    assert fetch.f0_ghr_train_slot.value
+            if (
+                seen
+                and core.early_mispredict_active.value
+                and int(core.early_mispredict_pc.value) in (32, 40)
+            ):
+                recovered = True
+            if core.csr_file_inst.mcause.value == 32:
+                assert int(core.csr_file_inst.mepc.value) & MASK_XLEN == refused
+                assert seen
+                if first:
+                    assert recovered
+                return
+            await FallingEdge(cpu.clock)
+        raise AssertionError(f"No instruction capability fault at {refused:#x}")
 
     @cocotb.test()
     async def test_rvy_taken_pair_pcc(dut: Any) -> None:
@@ -3251,7 +3391,9 @@ if RVY:
         first_pair_at = None
         retired = 0
         for cycle in range(1024):
-            cpu.instruction = words.get(int(dut.o_pc.value), NOP_INSTRUCTION)
+            # A predicted compressed branch can restart at the upper
+            # parcel. cpu_tb requests its containing word at that PC.
+            cpu.instruction = words.get(int(dut.o_pc.value) & ~3, NOP_INSTRUCTION)
             assert not core.dbg_trap_taken_raw.value, (
                 cycle,
                 retired,

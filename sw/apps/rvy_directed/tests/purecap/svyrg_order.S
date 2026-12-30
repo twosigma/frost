@@ -18,7 +18,7 @@
 // (Svade; FROST and the model never update A/D in hardware):
 //   :226  step 6, pte.u against the privilege, SUM, MXR -> page fault
 //   :228  step 7, a capability store with tag 1 not allowed by pte.rvy
-//         (YW = 0) -> CHERI Store/AMO Page Fault (36)
+//         (YW = 0) -> CHERI Store/AMO Page Fault (36), including device pages
 //   :232  step 9, R/W/X -> page fault
 //   :234-238  step 10, A = 0, or a store with D = 0, or a tagged capability
 //         store with YD = 0: under Svade, 36 if it is a tagged capability
@@ -80,6 +80,23 @@
     // A supervisor page from U.
     U_ACCESS DATA_PPN | RW_S | YRG, sy s2, 16(s3)
     EXPECT_TRAP "U: sy tagged, YW = 0, supervisor page", CAUSE_STORE_PF, VA_T + 16
+
+    // YW is a page permission even if the physical target cannot hold
+    // tags. Use the device window at PA 0x40010000 and an IO mapping
+    // of local RAM. Restore the address and PBMTE after the checks.
+    CAPAT   s3, 0xc0010000
+    S_ACCESS (0x40000 << 10) | PTE_V | PTE_R | PTE_A | PTE_D | YD, sy s2, 0(s3)
+    EXPECT_TRAP_AT "sy tagged, device, YW = W = 0", CAUSE_CHERI_PTE_STORE, 0xc0010000
+    S_ACCESS (0x40000 << 10) | RW_S | YD, sc.y a3, s2, (s3)
+    EXPECT_TRAP_AT "sc.y tagged, device, YW = 0", CAUSE_CHERI_PTE_STORE, 0xc0010000
+    li      t2, 1 << 62
+    csrrs   t4, CSR_MENVCFG, t2
+    S_ACCESS (2 << 61) | RW_S | YD, amoswap.y a3, s2, (s3)
+    EXPECT_TRAP_AT "amoswap.y tagged, IO, YW = 0", CAUSE_CHERI_PTE_STORE, 0xc0010000
+    csrw    CSR_MENVCFG, t4
+    CAPAT   s3, VA_T
+    S_ACCESS RW_S | YD, sy s2, 0(s3)
+    EXPECT_TRAP_AT "sy tagged, unmapped PA, YW = 0", CAUSE_CHERI_PTE_STORE, VA_T
 
     // ---- Loads: cause 35 is the lowest ----
     // (YR = 1, YRG = 1 against SYRG = 0: a stale generation.)

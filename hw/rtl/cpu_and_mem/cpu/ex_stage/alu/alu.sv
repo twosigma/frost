@@ -154,7 +154,7 @@ module alu #(
 
   // Only shift and rotate operations consume these projected controls; values
   // for other operations are unused. Assertions tie them to the enum encoding.
-  // The RS uses the same function for the INT port-1 shift-amount hint.
+  // The RS uses the same function for each INT shift-amount hint.
   logic [6:0] shift_controls;
   assign shift_controls = riscv_pkg::projected_shift_controls(i_instruction_operation);
   assign shift_uses_immediate = shift_controls[0];

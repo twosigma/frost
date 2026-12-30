@@ -35,7 +35,11 @@ sys.path.insert(
     0, str(Path(__file__).resolve().parents[2] / "linux/buildroot-external/board/frost")
 )
 # These standalone tools live on the two paths added above at runtime.
-from frost_boot_image import DDR_BASE, dtb_memory_size  # type: ignore[import-not-found]  # noqa: E402
+from frost_boot_image import (  # type: ignore[import-not-found]  # noqa: E402
+    DDR_BASE,
+    dtb_memory_size,
+    verify_dtb_below_tag_table,
+)
 from zvvm import Profile as MatrixProfile, publication_policy  # type: ignore[import-not-found]  # noqa: E402
 from vcu118_metadata import (  # type: ignore[import-not-found]  # noqa: E402
     VCU118_DEFAULT_VECTOR_VLEN,
@@ -122,7 +126,8 @@ def build_flash_image(
     """Pack validated payloads into four nonoverlapping flash partitions.
 
     ``rvy_hybrid`` selects and requires the RVY hybrid design's device tree
-    (True) or that of a design without it (False); None accepts either.
+    (True) or that of a design without it (False); None accepts either. A tree
+    of a design with RVY must end its memory below the capability tag table.
     """
     if vlen is not None and not vector:
         raise ValueError("--vlen requires --vector")
@@ -171,6 +176,7 @@ def build_flash_image(
             )
             if rvy_hybrid is not None:
                 verify_dtb_rvy_hybrid(isa, rvy_hybrid, str(source))
+            verify_dtb_below_tag_table(payload, isa, "vcu118", str(source))
         header = make_header(
             int(part["load_addr"]),
             int(part["entry_addr"]),

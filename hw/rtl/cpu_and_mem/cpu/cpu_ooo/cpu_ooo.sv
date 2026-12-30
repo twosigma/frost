@@ -163,6 +163,9 @@ module cpu_ooo #(
     // its physical side (see if_stage / mmu/immu).
     output logic [XLEN-1:0] o_pc,
     output logic [riscv_pkg::PhysAddrBits-1:0] o_fetch_pa0,  // PA of the window's word 0
+`ifdef FROST_RVY
+    output logic o_fetch_pa0_cached,
+`endif
     output logic [riscv_pkg::PhysAddrBits-1:0] o_fetch_pa1,  // PA of the next word
     output logic o_fetch_split_hint,  // early provider split, meaningful with PA valid
     output logic o_fetch_pa_valid,  // always with translation off; Sv39: o_pc's result is visible
@@ -1108,6 +1111,13 @@ module cpu_ooo #(
   logic [1:0] pd_q_itt_eligible;
   logic [1:0] pd_q_cf;
   logic [1:0] pd_q_pred_taken;
+  // ID drops the class of an instruction whose PCC check failed. The branch
+  // history and fetch training must drop it too: dispatch would never consume
+  // its history entry, and later branches would read the wrong one.
+  logic [1:0] pd_q_permitted;
+  assign pd_q_permitted = ~{
+    riscv_pkg::RVY && rvy_fetch_cheri_2, riscv_pkg::RVY && rvy_fetch_cheri
+  };
   logic tage_pd_accept;
   logic [1:0] if_tage_base_taken;
   logic [riscv_pkg::TageDirHistBits-1:0] tage_dir_hist;
@@ -1163,6 +1173,9 @@ module cpu_ooo #(
       .o_f1_owner_wait,
       .o_fetch_need_word1,
       .o_fetch_pa0,
+`ifdef FROST_RVY
+      .o_fetch_pa0_cached,
+`endif
       .o_fetch_pa1,
       .o_fetch_pa_valid,
       .o_fetch_split_hint,
@@ -1221,7 +1234,7 @@ module cpu_ooo #(
       .i_pd_backing_refresh_pc(pd_backing_refresh_pc),
       .i_pd_accept(tage_pd_accept),
       .i_pd_redirect_slot2(pd_redirect_slot2),
-      .i_pd_q_cond_branch(pd_q_cond_branch),
+      .i_pd_q_cond_branch(pd_q_cond_branch & pd_q_permitted),
       .o_tage_base_taken(if_tage_base_taken),
       .o_pc,
       .o_from_if_to_pd(from_if_to_pd),
@@ -4843,10 +4856,10 @@ module cpu_ooo #(
       .i_tage_lookup_hist(tage_packet_hist),
       .i_itt_slot_lookup(itt_slot_lookup),
       .i_itt_slot_lookup_2(itt_slot_lookup_2),
-      .i_pd_q_cond_branch(pd_q_cond_branch),
-      .i_pd_q_jalr(pd_q_jalr),
-      .i_pd_q_itt_eligible(pd_q_itt_eligible),
-      .i_pd_q_cf(pd_q_cf),
+      .i_pd_q_cond_branch(pd_q_cond_branch & pd_q_permitted),
+      .i_pd_q_jalr(pd_q_jalr & pd_q_permitted),
+      .i_pd_q_itt_eligible(pd_q_itt_eligible & pd_q_permitted),
+      .i_pd_q_cf(pd_q_cf & pd_q_permitted),
       .i_pd_q_pred_taken(pd_q_pred_taken),
       .o_lookup_dir_hist(tage_dir_hist),
       .o_lookup_dir_fold(tage_dir_fold),

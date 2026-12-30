@@ -80,6 +80,7 @@ module vec_fp_contexts #(
   logic complete, retiring;
   logic [1:0] owner_forward;
   (* keep = "true" *)logic [1:0] owner_blocked;
+  (* keep = "true" *)logic [1:0] retire_candidate;
   (* keep = "true" *)logic [1:0] owner_retiring;
   (* keep = "true" *)logic [1:0] forward_hit_raw;
   // A request conflicts with an owner when either writes a register the other
@@ -101,8 +102,11 @@ module vec_fp_contexts #(
           conflicts(
         i_query_rw_mask, i_query_wr_mask, rw_q[k], wr_q[k]
     ))));
-    assign owner_retiring[k] = valid_q[k] && finished_q[k] && head_q == 1'(k) &&
-        pending_q[k][5:1] == '0 &&
+    // Only a finished head with at most one write left can retire.
+    // Check the balance in parallel with the write port grant.
+    assign retire_candidate[k] = valid_q[k] && finished_q[k] && head_q == 1'(k) &&
+        pending_q[k][5:1] == '0;
+    assign owner_retiring[k] = retire_candidate[k] &&
         (!pending_q[k][0] || (i_write && i_write_id == 1'(k)));
   end
   // Index each owner's destination mask before gating with late owner_retiring.

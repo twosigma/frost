@@ -107,7 +107,9 @@ module vec_ghash_karatsuba_equiv_formal #(
       .o_valid (ref_gv_fast),
       .o_result(ref_gr_fast)
   );
-  gold_vec_clmul_lane separate (
+  // The standalone comparison discharges both uncut carry references,
+  // including the data of the second lane when its valid input is low.
+  vec_clmul_lane separate (
       .i_clk,
       .i_rst,
       .i_valid  (carry),
@@ -118,7 +120,7 @@ module vec_ghash_karatsuba_equiv_formal #(
       .o_result (raw),
       .o_product()
   );
-  gold_vec_clmul_lane separate1 (
+  vec_clmul_lane separate1 (
       .i_clk,
       .i_rst,
       .i_valid  (carry1),
@@ -171,53 +173,138 @@ module vec_ghash_karatsuba_equiv_formal #(
       .o_carry_valid(cv4_fast),
       .o_carry(cr_fast)
   );
-  // Prove both concrete lanes implement the carryless polynomial on
-  // arbitrary inputs, including bubbles. Each byte row accumulates eight
-  // shifted copies. The XOR of all rows is the product. Registration
-  // and the choice of half are checked separately from the group cut.
   if (!COVER_MODE) begin : g_rows
-    function automatic logic [127:0] row(input logic [63:0] a, input logic [7:0] b,
+    // Check the operand capture and all partial products on uncut lanes.
+    // The other pair exercises both sets of registers and output logic
+    // with fresh partials, including bubbles and reset edges.
+    gold_vec_clmul_lane byte_lane (
+        .i_clk,
+        .i_rst,
+        .i_valid,
+        .i_high,
+        .i_a,
+        .i_b,
+        .o_valid  (),
+        .o_result (),
+        .o_product()
+    );
+    vec_clmul_lane split_lane (
+        .i_clk,
+        .i_rst,
+        .i_valid,
+        .i_high,
+        .i_a,
+        .i_b,
+        .o_valid  (),
+        .o_result (),
+        .o_product()
+    );
+
+    function automatic logic [127:0] row(input logic [63:0] a, input logic [15:0] b,
                                          input int offset);
       row = 0;
-      for (int j = 0; j < 8; j++) if (b[j]) row = row ^ (128'(a) << (offset + j));
+      for (int j = 0; j < 16; j++) if (b[j]) row = row ^ (128'(a) << (offset + j));
     endfunction
+
+    // Each bit selects one 16-bit quarter, least significant first.
+    localparam logic [3:0] Masks[9] = '{4'h1, 4'h2, 4'h3, 4'h4, 4'h8, 4'hc, 4'h5, 4'ha, 4'hf};
+    function automatic logic [15:0] pick(input logic [63:0] x, input logic [3:0] mask);
+      pick = 0;
+      for (int i = 0; i < 4; i++) if (mask[i]) pick = pick ^ x[16*i+:16];
+    endfunction
+
+    // Let p[i][j] stand for the product of quarter i of a and quarter j
+    // of b. All sixteen words and the four odd byte rows can change
+    // independently on every clock. For a concrete pair of operands take
+    // the actual quarter products and the actual odd rows.
+    (* anyseq *) logic [3:0][3:0][31:0] p;
+    (* anyseq *) logic [3:0][127:0] odd_rows;
+    (* keep *) wire [127:0] byte_terms[8];
+    (* keep *) wire [31:0] split_terms[9];
+
+    // XORing two adjacent byte rows gives one aligned 16-bit column.
+    // Thus the odd row and the column determine the even row.
+    for (genvar j = 0; j < 4; j++) begin : g_column
+      logic [127:0] column;
+      always_comb begin
+        column = 0;
+        for (int i = 0; i < 4; i++) column = column ^ (128'(p[i][j]) << (16 * (i + j)));
+      end
+      assign byte_terms[2*j]   = odd_rows[j] ^ column;
+      assign byte_terms[2*j+1] = odd_rows[j];
+    end
+
+    for (genvar g = 0; g < 8; g++) begin : g_byte
+      wire [127:0] ref_part = row(byte_lane.s0_a, 16'(byte_lane.s0_b[8*g+:8]), 8 * g);
+      always @(posedge i_clk) begin
+        assert (byte_lane.part[g] == ref_part);
+        assert (gold.part[g] == byte_terms[g]);
+        if (seen && filled[1]) begin
+          assert (byte_lane.s1_part[g] == $past(ref_part));
+          assert (gold.s1_part[g] == $past(byte_terms[g]));
+        end
+      end
+    end
+
+    // Distributivity selects the Cartesian product of the mask with
+    // itself. Check each concrete product using the same shifted-row rule.
+    for (genvar g = 0; g < 9; g++) begin : g_split
+      localparam logic [3:0] Mask = Masks[g];
+      wire  [15:0] x = pick(split_lane.s0_a, Mask);
+      wire  [15:0] z = pick(split_lane.s0_b, Mask);
+      wire  [31:0] ref_part = 32'(row(64'(x), z, 0));
+      logic [31:0] term;
+      always_comb begin
+        term = 0;
+        for (int i = 0; i < 4; i++)
+        for (int j = 0; j < 4; j++) if (Mask[i] && Mask[j]) term = term ^ p[i][j];
+      end
+      assign split_terms[g] = term;
+      always @(posedge i_clk) begin
+        assert (split_lane.a2[g] == x && split_lane.b2[g] == z);
+        assert (split_lane.part[g] == ref_part);
+        assert (dut.part[g] == split_terms[g]);
+        if (seen && filled[1]) begin
+          assert (split_lane.s1_part[g] == $past(ref_part));
+          assert (dut.s1_part[g] == $past(split_terms[g]));
+        end
+      end
+    end
+
     logic [127:0] product;
     always_comb begin
       product = 0;
       for (int k = 0; k < 8; k++) product = product ^ gold.s1_part[k];
     end
-    // A product coefficient is an XOR of single-bit products. Check
-    // distributivity for every pair of one-bit terms. XOR over all
-    // offsets and rows gives middle = ll ^ lh ^ hl ^ hh.
+    // A coefficient is an XOR of single-bit products. Distribute each
+    // pair of XORs at both splits and in the group product.
     wire [1:0] u = i_a[1:0];
     wire [1:0] vbit = i_b[1:0];
     always @(posedge i_clk) begin
       assert (((^u) & (^vbit)) == ((u[0]&vbit[0]) ^ (u[0]&vbit[1]) ^
                                     (u[1]&vbit[0]) ^ (u[1]&vbit[1])));
       if (seen) begin
+        assert ({byte_lane.s0_a, byte_lane.s0_b} == $past({i_a, i_b}));
+        assert ({split_lane.s0_a, split_lane.s0_b} == $past({i_a, i_b}));
         assert ({gold.s0_a, gold.s0_b, gold.s0_high} == $past({i_a, i_b, i_high}));
         assert ({dut.s0_a, dut.s0_b, dut.s0_high} == $past({i_a, i_b, i_high}));
-        if (filled[1]) assert (gold.s1_high == $past(gold.s0_high));
+        if (filled[1]) begin
+          assert (gold.s1_high == $past(gold.s0_high));
+          assert (dut.product == product);
+        end
         if (&filled) begin
           assert (r[127:0] == $past(product));
           assert (r[191:128] == $past(gold.s1_high ? product[127:64] : product[63:0]));
         end
       end
     end
-    for (genvar g = 0; g < 8; g++) begin : g_byte
-      wire [127:0] ref_part = row(gold.s0_a, gold.s0_b[8*g+:8], 8 * g);
-      always @(posedge i_clk)
-        if (seen && filled[1]) begin
-          assert (gold.s1_part[g] == $past(ref_part));
-          assert (gold.s1_part[g] == (128'(dut.s1_part[g]) << (8 * g)));
-        end
-    end
+
     // A three-register lane samples these pins at group age one for the
     // registered REG_INPUT=1 path (product cut at age four) and at launch
     // for the direct REG_INPUT=0 path (product cut at age three). Keep
     // both reduction cones and the registered carry path concrete, while
     // direct mode also cuts shared_fast.selected to the standalone lane
-    // carry result (SBY line 36) after matching its launch inputs.
+    // carry result after matching its launch inputs.
     wire [3:0][63:0] a = {
       original.u_hh.i_a, original.u_hl.i_a, original.u_lh.i_a, original.u_ll.i_a
     };
@@ -304,11 +391,11 @@ module vec_ghash_karatsuba_equiv_formal #(
         if (carries[3]) assert (d1 == {shared.selected1, shared.selected});
       end
     end
-    for (genvar g = 0; g < 8; g++) begin : g_carry
+    for (genvar g = 0; g < 9; g++) begin : g_carry
       always @(posedge i_clk) begin
         if (seen && carries[1]) begin
-          assert (separate.s1_part[g] == (128'(shared.u_ll.part[g]) << (8 * g)));
-          assert (separate1.s1_part[g] == (128'(shared.u_mid.part[g]) << (8 * g)));
+          assert (separate.s1_part[g] == shared.u_ll.part[g]);
+          assert (separate1.s1_part[g] == shared.u_mid.part[g]);
         end
       end
     end
@@ -357,6 +444,8 @@ module vec_ghash_karatsuba_equiv_formal #(
     if (seen) begin
       assert (rv == due[2] && v == rv);
       if (rv || &filled) assert (y == r);
+      // Both carry inputs in the concrete examples equal the gold inputs.
+      if (COVER_MODE && &filled) assert (raw == r[191:128] && raw1 == r[191:128]);
       if (i_rst && |due) killed <= 1;
       cover (killed && v);
       cover (&due && v);

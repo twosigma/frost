@@ -50,7 +50,7 @@ module int_alu_shim #(
     // From INT reservation station (issue output)
     input riscv_pkg::rs_issue_t       i_rs_issue,
     input logic                       i_issue_writes_cdb_hint,
-    // Used only with USE_SHIFT_AMOUNT_HINT (the second INT pipe). It belongs to
+    // Used only with USE_SHIFT_AMOUNT_HINT. The hint belongs to
     // the same issue packet and must equal the amount the ALU would select.
     input logic                 [5:0] i_shift_amount_hint,
 

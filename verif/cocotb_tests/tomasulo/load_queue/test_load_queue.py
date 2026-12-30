@@ -37,7 +37,7 @@ from config import MASK32, MASK64, MASK_XLEN, RVY
 from models import rvy_cap_model as cap
 
 from ..capacity import capacity_offers, check_capacity
-from .lq_interface import CACHED_BASE, LQInterface
+from .lq_interface import CACHED_BASE, LQInterface, pack_lq_addr_update
 from .lq_model import (
     LQModel,
     CACHED_SLOTS,
@@ -488,6 +488,60 @@ async def test_capability_load_waits_for_its_sector(dut: Any) -> None:
         req = await wait_for_mem_request(dut_if, max_cycles=12, quiet_cdb=True)
         assert req["en"] and req["addr"] == base
         assert dut.o_mem_read_cap.value
+
+
+@cocotb.test(skip=not RVY)
+async def test_refused_load_waits_for_store_drain(dut: Any) -> None:
+    """A sector conflict holds an access fault even when the SQ offers data."""
+    port, _ = await setup(dut)
+    addr = CACHED_BASE + 0x800
+    for wide in (False, True):
+        await port.reset_dut()
+        port.drive_rob_head_tag(2)
+        port.drive_sq_empty(False)
+        port.drive_sq_all_older_known(True)
+        port.drive_sq_forward(match=True, can_forward=True, data=0xABCD)
+        port.drive_cache_invalidate(addr)
+        dut.i_cache_store_strb.value = 0xFF
+        dut.i_coherent_store_push_addr.value = addr
+        dut.i_coherent_store_push.value = 1
+        dut.i_alloc_cap.value = int(wide)
+        port.drive_alloc(2, size=MEM_SIZE_DOUBLE)
+        await port.step()
+        port.clear_alloc()
+        port.clear_cache_invalidate()
+        dut.i_cache_store_strb.value = 0
+        dut.i_coherent_store_push.value = 0
+        dut.i_alloc_cap.value = 0
+        dut.i_coherent_block_valid.value = 1
+        dut.i_coherent_block_addr.value = addr
+        dut.i_coherent_block_word_mask.value = 3
+        # The wrapper parks an authority refusal as an access fault.
+        dut.i_addr_update.value = pack_lq_addr_update(True, 2, addr, fault_kind=3)
+        await port.step()
+        port.clear_addr_update()
+        for _ in range(6):
+            await Timer(1, unit="ns")
+            assert not port.read_mem_request()["en"]
+            assert not port.read_fu_complete().valid
+            await port.step()
+        dut.i_coherent_block_valid.value = 0
+        for _ in range(12):
+            await Timer(1, unit="ns")
+            assert not port.read_mem_request()["en"]
+            result = port.read_fu_complete()
+            if result.valid:
+                break
+            await port.step()
+        else:
+            raise TimeoutError(
+                "The refused load did not report its fault after the drain"
+            )
+        assert result.exception and result.tag == 2
+        assert result.value == addr and result.exc_cause == 5
+        await accept_fu_complete(port)
+        await port.step()
+        assert port.empty and not port.read_fu_complete().valid
 
 
 @cocotb.test(skip=not (RVY and SQ_FORWARD_FAST_PATH))

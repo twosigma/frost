@@ -1942,8 +1942,8 @@ def _y_expected(
     # Step 6.
     if not (bool(op.priv_u or op.sum_) if leaf.u else not op.priv_u):
         return va, PAGE, 0, Y_NONE, 0
-    # Step 7: the Y bit, or YW with Svyrg (only over tag memory).
-    if store_tag and ((tag_mem and not rvy & YW) if y.yrge else not rvy & YD):
+    # Step 7 checks page write permission even if the PA cannot hold a tag.
+    if store_tag and not (rvy & (YW if y.yrge else YD)):
         return va, PAGE, 0, Y_STORE, 0
     # Step 9.
     if not (leaf.w if op.store else (leaf.r or (op.mxr and leaf.x))):
@@ -2214,14 +2214,43 @@ if RVY:
         dut.i_walk_resp_rvy.value = 0
 
     @cocotb.test()
+    async def test_rvy_page_write_before_device_fault(dut: Any) -> None:
+        """On a device mapping U precedes YW, which precedes W and PMA."""
+        await _setup(dut)
+        leaf = Leaf(vpn=0, ppn=0x40000)
+        for via_walk, evict in ((False, False), (False, True), (True, False)):
+            for name in ("SY tagged", "SC.Y tagged", "AMOSWAP.Y tagged"):
+                op, y = _Y_OPS[name]
+                for u, w, yw, expected in (
+                    (0, 0, 0, (PAGE, Y_STORE, 0)),
+                    (0, 1, 0, (PAGE, Y_STORE, 0)),
+                    (1, 1, 0, (PAGE, Y_NONE, 0)),
+                    (0, 0, YW, (PAGE, Y_NONE, 0)),
+                    (0, 1, YW, (ACCESS, Y_NONE, 0)),
+                ):
+                    assert (
+                        await _y_run(
+                            dut,
+                            op,
+                            replace(y, yrge=1),
+                            replace(leaf, u=u, w=w),
+                            YR | YRG | yw,
+                            0,
+                            via_walk,
+                            evict=evict,
+                        )
+                        == expected
+                    )
+        _y_drive(dut, YOp())
+        dut.i_walk_resp_rvy.value = 0
+
+    @cocotb.test()
     async def test_rvy_capability_access_needs_tag_memory(dut: Any) -> None:
         """Device windows and NC or IO mappings refuse capability-width accesses.
 
-        Device windows, and Svpbmt NC and IO: an access
-        fault, after the page-level tests. With YRGE clear the Y rule has no
-        physical-memory condition, so a tagged store to a Y=0 page of a device
-        is still cause 36; with YRGE set the Svyrg rules apply only over tag
-        memory, so the same store ends as the access fault.
+        The Y or YW check for a tagged store precedes ordinary write
+        permission and physical faults. Dirty tracking and read-generation
+        checks apply only to tag memory.
         """
         await _setup(dut)
         seen = {}
@@ -2260,8 +2289,11 @@ if RVY:
         # The base Y rule has no physical-memory condition.
         assert seen["mmio/SY tagged/yrge0/0000"] == (PAGE, Y_STORE, 0)
         assert seen["no alias/SY tagged/yrge0/0000"] == (PAGE, Y_STORE, 0)
-        # The Svyrg rules apply only over tag memory.
-        assert seen["mmio/SY tagged/yrge1/1011"] == (ACCESS, Y_NONE, 0)
+        # The YW rule is independent of tag storage, as is the base Y rule.
+        for page in ("mmio", "imsic", "nc alias", "io bram", "outside", "no alias"):
+            for name in ("SY tagged", "SC.Y tagged", "AMOSWAP.Y tagged"):
+                assert seen[f"{page}/{name}/yrge1/1011"] == (PAGE, Y_STORE, 0)
+        # A clear YD or stale generation still requires tag memory.
         assert seen["nc alias/SY tagged/yrge1/0111"] == (ACCESS, Y_NONE, 0)
         assert seen["mmio/LY/yrge1/1111"] == (ACCESS, Y_NONE, 0)
         assert seen["ddr/LY/yrge1/1111"] == (PAGE, Y_LOAD, 0)

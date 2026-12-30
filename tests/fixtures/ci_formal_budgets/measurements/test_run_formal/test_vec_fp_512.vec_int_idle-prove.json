@@ -28,6 +28,12 @@
         "source": "local-vector-fp-512-combined",
         "memory_peak_bytes": 744013824,
         "memory_source": "local-vector-fp-512-combined"
+      },
+      {
+        "memory_peak_bytes": 714104832,
+        "memory_source": "local-vector-handoff-flag",
+        "seconds": 26.437,
+        "source": "local-vector-handoff-flag"
       }
     ]
   }

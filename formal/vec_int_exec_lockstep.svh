@@ -3003,6 +3003,7 @@ always_comb begin
           if (dut.state == 6'd26) begin
             assert (dut.cp_iss_q || dut.cp_r1_v_q || dut.cp_ex_v_q);
             assert (dut.cp_be_q == perm_cp_be_q);
+            assert (dut.cp_elem_be_q == perm_cp_elem_be_c);
             for (int unsigned b = 0; b < Bytes; b++) begin
               if (perm_cp_be_q[b]) assert (dut.cp_buf_q[8*b+:8] == perm_cp_buf_q[8*b+:8]);
             end
@@ -3031,6 +3032,7 @@ always_comb begin
                 else assert (16'(dut.perm_r1_idx_q) == perm_vl_q - 16'd1);
             end
             if (dut.cp_ex_v_q) begin
+              assert (dut.cp_m1_q == perm_cp_m1_c);
               assert (int_age_q == 2'd2);
               assert (16'(dut.perm_ex_idx_q) >= perm_vstart_q &&
                       16'(dut.perm_ex_idx_q) < perm_vl_q);

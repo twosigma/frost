@@ -185,10 +185,12 @@ switching back to direct mode resumes following the wire.
 ## Direct delivery
 
 For each IDC, `topi` reports the pending and enabled source of the domain whose
-target names the IDC's hart and whose priority number is below a nonzero
-`ithreshold`. The smallest priority number wins, and the lowest identity number
-breaks a tie. A domain asserts its line to a hart while its IE and the hart's
-`idelivery` are set and either `iforce` is set or `topi` is nonzero. `topi`
+target names the IDC's hart. A nonzero `ithreshold` admits only priority
+numbers below it. The smallest eligible priority number wins, and the lowest identity number
+breaks a tie. Each group of five sources compares its candidates against
+the best priority from the higher groups. An equal priority can replace
+a higher source ID. A domain's line reflects the previous cycle. It is asserted if
+IE and the hart's `idelivery` were set and either `iforce` was set or `topi` was nonzero. `topi`
 does not depend on IE or `idelivery`.
 
 A performed read of `claimi` returns `topi`. If that is nonzero, it clears the
@@ -197,7 +199,9 @@ level-sensitive source stays pending until its wire drops. If it is zero, it
 clears `iforce`. A `claimi` read without `i_rd_capture` has no side effect. The
 claim's value and its side effect come from the same state, because `topi` is
 combinational; when a claim and a register write arrive in the same cycle, the
-claim takes effect first. The interrupt lines are registered.
+claim takes effect first. Read capture can discard a retained pending bit.
+It cannot suppress a simultaneous set or override the level in force
+after a configuration write. The interrupt lines are registered.
 
 `target` holds `clog2(NUM_HARTS)` bits of hart index; a hart index with no IDC
 receives nothing. `IPRIO` keeps `IPRIOLEN` bits, and a write of zero sets 1.

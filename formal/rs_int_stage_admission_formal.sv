@@ -198,6 +198,9 @@ module rs_int_stage_admission_formal #(
     logic wr0, wr1;
     logic is_jalr0;
     logic v0, v1;
+`ifdef FROST_RVY
+    logic [5:0] shift_1;
+`endif
     logic [5:0] shift_2;
     logic [3:0] b2b_exp_valid;
     logic [3:0] b2b_exp_admitted;
@@ -321,6 +324,9 @@ module rs_int_stage_admission_formal #(
         .i_fu_ready_2(int_rs_fu_ready_2),
         .o_issue_2_staged(v1),
         .o_issue_writes_cdb_hint_2(wr1),
+`ifdef FROST_RVY
+        .o_issue_shift_amount(shift_1),
+`endif
         .o_issue_shift_amount_2(shift_2),
         .o_next_issue_valid(),
         .o_next_issue_is_sc(),
@@ -347,12 +353,18 @@ module rs_int_stage_admission_formal #(
         .o_perf_two_ready_one_issued()
     );
 
-    int_alu_shim u_alu (
+    int_alu_shim #(
+        .USE_SHIFT_AMOUNT_HINT(riscv_pkg::RVY)
+    ) u_alu (
         .i_clk(i_clk),
         .i_rst_n(i_rst_n),
         .i_rs_issue(issue_w),
         .i_issue_writes_cdb_hint(wr0),
+`ifdef FROST_RVY
+        .i_shift_amount_hint(shift_1),
+`else
         .i_shift_amount_hint('0),
+`endif
         .o_fu_complete(alu_shim_out),
         .o_fu_busy()
     );

@@ -301,6 +301,10 @@ module reservation_station #(
     // Stage2 offers a result (o_issue.valid without i_fu_ready), for logic that
     // feeds i_fu_ready or that applies it last.
     output logic                                                        o_issue_staged,
+`ifdef FROST_RVY
+    // Effective barrel amount when the primary operands are captured at issue.
+    output logic [5:0] o_issue_shift_amount,
+`endif
 
     // Second issue port (DUAL_ISSUE only; tied off otherwise).
     output riscv_pkg::rs_issue_t       o_issue_2,
@@ -688,6 +692,7 @@ module reservation_station #(
   // Treat that edge as backpressure on just this port. The payload,
   // branch recovery and the adapter all use their ordinary hold rules.
   logic prepare_addr, prepare_addr_2;
+  logic [1:0] prepare_next;
   wire fu_ready = i_fu_ready && !prepare_addr;
   wire fu_ready_2 = i_fu_ready_2 && !prepare_addr_2;
 
@@ -2046,6 +2051,10 @@ module reservation_station #(
   // result is available. Apply the same mask to local and exported
   // copies, including those for the memory and multiply stations.
   wire [1:0] result_ready = {~prepare_addr_2, ~prepare_addr};
+  // Local registered lanes already exclude the preparation cycle
+  // at the admission edge. Raw producer copies still need the mask.
+  wire [1:0] admitted_ready = B2B_WAKEUP && B2B_REGISTER_ADMISSION &&
+      !B2B_EXTERNAL_LANES ? 2'b11 : result_ready;
 `endif
   localparam int unsigned B2bCopies = ISSUE_CDB_TAG_BANKS + B2B_LANE_EXPORTS;
   (* keep = "true", equivalent_register_removal = "no" *)
@@ -2060,7 +2069,7 @@ module reservation_station #(
       assign o_b2b_lane_valid[c] = result_ready & {
         b2b_valid_bank_1[ISSUE_CDB_TAG_BANKS+c], b2b_valid_bank_0[ISSUE_CDB_TAG_BANKS+c]
       };
-      assign o_b2b_lane_admitted[c] = result_ready & {
+      assign o_b2b_lane_admitted[c] = admitted_ready & {
         b2b_admitted_bank_1[ISSUE_CDB_TAG_BANKS+c],
         b2b_admitted_bank_0[ISSUE_CDB_TAG_BANKS+c]
       };
@@ -2109,6 +2118,13 @@ module reservation_station #(
                  b2b_lane_1_next_hint) :
                  (!stage2b_accept_any && b2b_valid_bank_1[bank]));
           end
+`ifdef FROST_RVY
+          // Do not wake a consumer on the edge that starts an
+          // address calculation. The held producer qualifies again
+          // on the next edge, when its tag check is available.
+          if (prepare_next[0]) b2b_admitted_bank_0[bank] <= 1'b0;
+          if (prepare_next[1]) b2b_admitted_bank_1[bank] <= 1'b0;
+`endif
         end
       end
 `ifndef SYNTHESIS
@@ -2127,9 +2143,17 @@ module reservation_station #(
       always @(posedge i_clk) begin
         if (admission_initialized && i_rst_n) begin
           p_b2b_admission_0 : assert (b2b_admitted_bank_0 ==
+`ifdef FROST_RVY
+              (b2b_valid_bank_0 & {B2bCopies{allow_reference_q && result_ready[0]}}));
+`else
               (b2b_valid_bank_0 & {B2bCopies{allow_reference_q}}));
+`endif
           p_b2b_admission_1 : assert (b2b_admitted_bank_1 ==
+`ifdef FROST_RVY
+              (b2b_valid_bank_1 & {B2bCopies{allow_reference_q && result_ready[1]}}));
+`else
               (b2b_valid_bank_1 & {B2bCopies{allow_reference_q}}));
+`endif
 `ifdef FORMAL
           c_b2b_admission_closed : cover (|b2b_valid_bank_0 && !allow_reference_q);
           c_b2b_admission_reopen : cover ($past(!allow_reference_q && |b2b_valid_bank_0) &&
@@ -2161,9 +2185,9 @@ module reservation_station #(
   end
 `ifdef FROST_RVY
   wire [ISSUE_CDB_TAG_BANKS-1:0] b2b_match_valid_0 =
-      b2b_admitted_bank_0[ISSUE_CDB_TAG_BANKS-1:0] & {ISSUE_CDB_TAG_BANKS{result_ready[0]}};
+      b2b_admitted_bank_0[ISSUE_CDB_TAG_BANKS-1:0] & {ISSUE_CDB_TAG_BANKS{admitted_ready[0]}};
   wire [ISSUE_CDB_TAG_BANKS-1:0] b2b_match_valid_1 =
-      b2b_admitted_bank_1[ISSUE_CDB_TAG_BANKS-1:0] & {ISSUE_CDB_TAG_BANKS{result_ready[1]}};
+      b2b_admitted_bank_1[ISSUE_CDB_TAG_BANKS-1:0] & {ISSUE_CDB_TAG_BANKS{admitted_ready[1]}};
 `else
   wire [ISSUE_CDB_TAG_BANKS-1:0] b2b_match_valid_0 =
       b2b_admitted_bank_0[ISSUE_CDB_TAG_BANKS-1:0];
@@ -3535,8 +3559,9 @@ module reservation_station #(
   assign o_issue.is_jalr = stage2_is_jalr;
   assign o_issue_is_jalr = stage2_is_jalr;
 `ifdef FROST_RVY
+  assign prepare_next[0] = issue_fire && needs_address(pl_op_bits);
   always_ff @(posedge i_clk) begin
-    prepare_addr <= i_rst_n && issue_fire && needs_address(pl_op_bits);
+    prepare_addr <= i_rst_n && prepare_next[0];
   end
   assign o_issue_staged = stage2_valid && !prepare_addr;
   assign o_issue_2_staged = stage2b_valid && !prepare_addr_2;
@@ -4269,8 +4294,9 @@ module reservation_station #(
       end
 
 `ifdef FROST_RVY
+      assign prepare_next[1] = issue_fire_2 && needs_address(pl2_op_bits);
       always_ff @(posedge i_clk) begin
-        prepare_addr_2 <= i_rst_n && issue_fire_2 && needs_address(pl2_op_bits);
+        prepare_addr_2 <= i_rst_n && prepare_next[1];
       end
 `endif
 
@@ -4686,6 +4712,7 @@ module reservation_station #(
       assign coherent_issue2_clear_mask = '0;
       assign stage2b_valid = 1'b0;
 `ifdef FROST_RVY
+      assign prepare_next[1] = 1'b0;
       assign prepare_addr_2 = 1'b0;
 `endif
       assign stage2b_head_query_match = 1'b0;
@@ -5678,6 +5705,32 @@ module reservation_station #(
       end
     end
   endgenerate
+
+`ifdef FROST_RVY
+  // The primary barrel drives the next instruction's bypass operands.
+  // Move the immediate select ahead of the barrel. Capture exactly the
+  // operand the ALU would use, including both CDB and ALU bypass lanes.
+  if (CAPTURE_PRIMARY_EFFECTIVE_OPERANDS && TRACK_INT_WRITEBACK_HINT) begin : gen_primary_shift
+    logic [6:0] controls;
+    assign controls = riscv_pkg::projected_shift_controls(riscv_pkg::instr_op_e'(pl_op_bits));
+    always_ff @(posedge i_clk) begin
+      if (fu_ready) o_issue_shift_amount <= controls[0] ? pl_imm[5:0] : issue_src2_final[5:0];
+    end
+`ifndef SYNTHESIS
+    logic [6:0] held_controls;
+    assign held_controls = riscv_pkg::projected_shift_controls(stage2_op);
+    always_ff @(posedge i_clk) begin
+      if (reset_seen_q && i_rst_n && stage2_valid) begin
+        p_primary_shift_amount_matches_payload :
+        assert (o_issue_shift_amount ==
+            (held_controls[0] ? stage2_imm[5:0] : stage2_src2_value[5:0]));
+      end
+    end
+`endif
+  end else begin : gen_no_primary_shift
+    assign o_issue_shift_amount = '0;
+  end
+`endif
 
   // Keep the JALR bit with the issued packet. The wrapper checks it only
   // for a staged instruction when deciding whether ALU2 may take a writer.

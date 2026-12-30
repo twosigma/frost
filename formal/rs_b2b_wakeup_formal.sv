@@ -64,6 +64,9 @@ module rs_b2b_wakeup_formal #(
 
   riscv_pkg::rs_issue_t issue, issue_2;
   logic hint, hint_2;
+`ifdef FROST_RVY
+  logic [5:0] shift_1;
+`endif
   logic [5:0] shift_2;
   riscv_pkg::fu_complete_t alu_out, alu2_out;
 
@@ -148,6 +151,9 @@ module rs_b2b_wakeup_formal #(
         .i_fu_ready_2(i_fu_ready_2),
         .o_issue_2_staged(),
         .o_issue_writes_cdb_hint_2(hint_2),
+`ifdef FROST_RVY
+        .o_issue_shift_amount(shift_1),
+`endif
         .o_issue_shift_amount_2(shift_2),
         .o_next_issue_valid(),
         .o_next_issue_is_sc(),
@@ -174,12 +180,18 @@ module rs_b2b_wakeup_formal #(
         .o_perf_two_ready_one_issued()
     );
 
-    int_alu_shim u_alu (
+    int_alu_shim #(
+        .USE_SHIFT_AMOUNT_HINT(riscv_pkg::RVY)
+    ) u_alu (
         .i_clk(i_clk),
         .i_rst_n(i_rst_n),
         .i_rs_issue(issue),
         .i_issue_writes_cdb_hint(hint),
+`ifdef FROST_RVY
+        .i_shift_amount_hint(shift_1),
+`else
         .i_shift_amount_hint('0),
+`endif
         .o_fu_complete(alu_out),
         .o_fu_busy()
     );
@@ -274,6 +286,9 @@ module rs_b2b_wakeup_formal #(
         .i_fu_ready_2(1'b0),
         .o_issue_2_staged(),
         .o_issue_writes_cdb_hint_2(),
+`ifdef FROST_RVY
+        .o_issue_shift_amount(),
+`endif
         .o_issue_shift_amount_2(),
         .o_next_issue_valid(),
         .o_next_issue_is_sc(),

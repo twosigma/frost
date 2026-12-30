@@ -110,6 +110,12 @@ images beyond the window and stops if the word count changes during the
 transfer. The DDR helper limits each burst to
 256 words or the smaller requested limit and splits it at 4 KiB boundaries.
 
+A design with a [capability tag table](#rvy-design) refuses every JTAG access
+to it. An image for such a design must end below the table; the loader writes
+it only while the CPU is held and requires an OKAY response to every DDR write.
+For any other image it first reads the table's first word, and stops before
+writing if the design refuses the read.
+
 | Option | Behavior |
 |--------|----------|
 | `--ddr` | Build an eligible application to run from cached DDR. `bootrom` runs from BRAM to keep the reset entry fixed. `ddr_test`, `ddr_walk` and `x3_ecc_capture_order` run from BRAM to preserve their DDR test regions. The loader runs `irq_take_hold_test` from BRAM. |
@@ -424,12 +430,23 @@ expands them again in Integer Pointer Mode.
 
 The capability tag table takes the top 1/128 of DDR, where every access faults.
 For the hybrid design, `load_software.py` ends the programs' and Linux's memory
-below it and names the design's extensions in Linux's device tree. The VCU118
-image's metadata records RVY, the vector length and the clock; the loader and
-`hw_regression.py` follow it, and refuse options that differ from it. Without
-metadata, as on the X3, they expect the default image: pass `--no-rvy-hybrid` for
-one built with `--no-rvy`, and set `FROST_CPU_CLK_HZ` for a clock other than the
-design's default. `ddr_walk` covers all of DDR and needs an image without RVY.
+below it and names the design's extensions in Linux's device tree; a supplied or
+prebuilt device tree must name them too, and one of a design without RVY must
+not. A prebuilt program must have been built for the design: its build stamp
+tells integer from purecap code, and whether an integer program was built for an
+RVY design. The VCU118 image's metadata records RVY, the vector length and the
+clock; the loader and `hw_regression.py` follow it, and refuse options that
+differ from it. A recorded purecap-only design (RVY without Zyhybrid) takes
+purecap programs only: set `FROST_PURECAP=1` and `FROST_RVY_LLVM`. The loader
+refuses Linux, OpenSBI and integer images on it. Without metadata, as on the X3,
+they expect the default image: pass `--no-rvy-hybrid` for one built with
+`--no-rvy`, and set `FROST_CPU_CLK_HZ` for a clock other than the design's
+default. `ddr_walk` covers all of DDR and needs an image without RVY. For a
+capability design the loader's image checks also require every load segment,
+zero fill included, and the heap to end below the tag table. The VCU118 flash
+tools require a capability design's device tree, one that names `y` or
+`zyhybrid`, to end its memory below the tag table, and the programmer checks
+the tree's extensions against the configuration's metadata.
 The benchmark scores of an RVY image are reported without comparison, as the
 baselines are of the rated clocks.
 
@@ -698,7 +715,8 @@ when the image has integer or BF16 matrix arithmetic. Each runs as a
 bare-metal program and checks its own answers. To run just these stages
 on an X3 with the default extensions, use
 `./fpga/hw_regression.py --board x3 vec_tile_lsu_test vec_matrix_test`.
-For VCU118, pass `--board vcu118 --vector`. Recorded width and matrix
+For VCU118, pass `--board vcu118 --vector`, which a recorded image's
+configuration makes the default. Recorded width and matrix
 options select the tests for that image. An explicit request for an
 unavailable stage fails before loading the program. The tile test uses
 cached DDR, page tables and uncached BRAM even when the program boots
@@ -860,12 +878,16 @@ in place. On VCU118 let flash boot finish first. Use the matching
 `--vector` setting on a vector VCU118.
 
 ```bash
-./fpga/hw_regression.py --board x3 ddr_walk ddr_ecc
-./fpga/hw_regression.py --board vcu118 ddr_walk ddr_ecc
+./fpga/hw_regression.py --board x3 --no-rvy-hybrid ddr_walk ddr_ecc
+./fpga/hw_regression.py --board vcu118 --no-rvy-hybrid ddr_walk ddr_ecc
 ```
 
 Code, stack and data stay in BRAM, and the loader writes no DDR for this
 application. It stops unless cell name or protocol identify both masters.
+The walk and its `--check-walk` readback need an image built with `--no-rvy`:
+they reach the last line of DDR, where a design with a capability tag table
+keeps the table and refuses both. `hw_regression.py` needs `--no-rvy-hybrid`
+for X3 and unrecorded VCU118 images of that build.
 On X3 the program reads every byte of all 16,777,216 initialized lines
 before its first DDR store. It then walks a one and a zero through all
 512 positions on each of twelve lines spanning the two bank groups,

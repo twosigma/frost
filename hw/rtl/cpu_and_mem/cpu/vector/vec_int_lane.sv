@@ -129,34 +129,40 @@ module vec_int_lane (
   logic [7:0] byte_eq;
   always_comb for (int i = 0; i < 8; i++) byte_eq[i] = (s0_a[8*i+:8] == s0_b[8*i+:8]);
 
-  // Both barrels share the preceding stage across widths. All taps, wrap
-  // points and sign sources are elaboration constants.
-  logic [63:0] left_stage[7], right_stage[7];
-  assign left_stage[0]  = s0_a;
-  assign right_stage[0] = s0_a;
+  // Reverse the lane at both ends for a left shift or rotate. This also
+  // reverses the element order, so take each distance from the mirrored
+  // element of B without reversing the bits of the distance itself.
+  logic left;
+  logic [63:0] right_stage[7];
+  logic [63:0] shift_sel;
+  assign left = (s0_op == vec_pkg::VI_SLL) || (s0_op == vec_pkg::VI_ROL);
+  for (genvar i = 0; i < 64; i++) begin : g_direction
+    assign right_stage[0][i] = left ? s0_a[63-i] : s0_a[i];
+    assign shift_sel[i] = left ? right_stage[6][63-i] : right_stage[6][i];
+  end
+  // Select the step enable separately so each bit needs just one bypass
+  // mux. Steps at least as wide as the element always bypass the tap.
+  // The narrow port observes ROR for every non-shift opcode, even ADD.
   for (genvar k = 0; k < 6; k++) begin : g_step
     for (genvar i = 0; i < 64; i++) begin : g_bit
-      logic [3:0] lhs, rhs;
+      logic [3:0] rhs, step;
       for (genvar f = 0; f < 4; f++) begin : g_width
         localparam int W = 8 << f;
         localparam int Base = i / W * W;
         localparam int P = i - Base;
         localparam int D = 1 << k;
         if (D >= W) begin : g_pass
-          assign lhs[f] = left_stage[k][i];
-          assign rhs[f] = right_stage[k][i];
+          assign step[f] = 1'b0;
+          assign rhs[f]  = 1'b0;
         end else begin : g_shift
-          wire l = left_stage[k][Base+(P+W-D)%W];
           wire r = right_stage[k][Base+(P+D)%W];
-          wire fill_l = (s0_op == vec_pkg::VI_ROL) && l;
           wire fill_r = (s0_op == vec_pkg::VI_SRA) ? s0_a[Base+W-1] :
-                        (s0_op != vec_pkg::VI_SRL) && r;
-          assign lhs[f] = s0_b[Base+k] ? (P < D ? fill_l : l) : left_stage[k][i];
-          assign rhs[f] = s0_b[Base+k] ? (P + D >= W ? fill_r : r) : right_stage[k][i];
+                        (s0_op != vec_pkg::VI_SLL) && (s0_op != vec_pkg::VI_SRL) && r;
+          assign step[f] = left ? s0_b[64-W-Base+k] : s0_b[Base+k];
+          assign rhs[f]  = P + D >= W ? fill_r : r;
         end
       end
-      assign left_stage[k+1][i]  = lhs[s0_sew];
-      assign right_stage[k+1][i] = rhs[s0_sew];
+      assign right_stage[k+1][i] = step[s0_sew] ? rhs[s0_sew] : right_stage[k][i];
     end
   end
 
@@ -180,9 +186,6 @@ module vec_int_lane (
   logic [3:0] s1_lz8[8], s1_tz8[8], s1_pop8[8];
   logic [4:0] s1_lz16[4], s1_tz16[4], s1_pop16[4];
   logic [5:0] s1_lz32[2], s1_tz32[2], s1_pop32[2];
-  // The narrow port observes ROR for every non-shift opcode, even ADD.
-  wire [63:0] shift_sel = (s0_op == vec_pkg::VI_SLL || s0_op == vec_pkg::VI_ROL) ?
-                          left_stage[6] : right_stage[6];
   always_ff @(posedge i_clk) begin
     if (i_rst) s1_valid <= 1'b0;
     else s1_valid <= s0_valid;
@@ -218,7 +221,7 @@ module vec_int_lane (
   // --------------------------------------------------------------------------
   // Stage 2: per-element flags, counts, reversals and the result select
   // --------------------------------------------------------------------------
-  // Per-element flags, kept at the element's lowest byte index for the
+  // Per-element flags, kept at the element's highest byte index for the
   // replication below: eq, a < b unsigned, a < b signed.
   logic [7:0] el_eq, el_ltu, el_lt;
   logic [7:0] tops2;
@@ -345,6 +348,34 @@ module vec_int_lane (
   assign lt_bytes  = spread(el_lt, s1_sew);
   assign ltu_bytes = spread(el_ltu, s1_sew);
 
+  // Use one result arm for bitwise logic and byte selection. The output
+  // for (a, b) = (0, 0) is always zero. The other three truth table entries
+  // are a_only, b_only and both. Selecting A or B makes the first two
+  // complementary and sets both to one.
+  logic [7:0] a_only, b_only;
+  logic both;
+  logic [63:0] logic_result;
+  always_comb begin
+    unique case (s1_op)
+      vec_pkg::VI_MINU: a_only = ltu_bytes;
+      vec_pkg::VI_MIN: a_only = lt_bytes;
+      vec_pkg::VI_MAXU: a_only = ~ltu_bytes;
+      vec_pkg::VI_MAX: a_only = ~lt_bytes;
+      vec_pkg::VI_MERGE: a_only = ~merge_bytes;
+      vec_pkg::VI_AND, vec_pkg::VI_MV: a_only = '0;
+      default: a_only = '1;
+    endcase
+    unique case (s1_op)
+      vec_pkg::VI_AND, vec_pkg::VI_ANDN: b_only = '0;
+      vec_pkg::VI_OR, vec_pkg::VI_XOR: b_only = '1;
+      default: b_only = ~a_only;
+    endcase
+    both = s1_op != vec_pkg::VI_XOR && s1_op != vec_pkg::VI_ANDN;
+    for (int i = 0; i < 64; i++) begin
+      logic_result[i] = s1_a[i] ? (s1_b[i] ? both : a_only[i/8]) : (s1_b[i] && b_only[i/8]);
+    end
+  end
+
   logic [63:0] result;
   logic [ 7:0] mask_at_top;
   always_comb begin
@@ -352,25 +383,12 @@ module vec_int_lane (
     mask_at_top = '0;
     unique case (s1_op)
       vec_pkg::VI_ADD, vec_pkg::VI_SUB, vec_pkg::VI_RSUB: result = s1_sum;
-      vec_pkg::VI_AND: result = s1_a & s1_b;
-      vec_pkg::VI_OR: result = s1_a | s1_b;
-      vec_pkg::VI_XOR: result = s1_a ^ s1_b;
-      vec_pkg::VI_ANDN: result = s1_a & ~s1_b;
-      vec_pkg::VI_MINU, vec_pkg::VI_MIN, vec_pkg::VI_MAXU, vec_pkg::VI_MAX: begin
-        logic [7:0] pick_a;
-        unique case (s1_op)
-          vec_pkg::VI_MINU: pick_a = ltu_bytes;
-          vec_pkg::VI_MIN: pick_a = lt_bytes;
-          vec_pkg::VI_MAXU: pick_a = ~ltu_bytes;
-          default: pick_a = ~lt_bytes;
-        endcase
-        for (int i = 0; i < 8; i++) result[8*i+:8] = pick_a[i] ? s1_a[8*i+:8] : s1_b[8*i+:8];
-      end
+      vec_pkg::VI_AND, vec_pkg::VI_OR, vec_pkg::VI_XOR, vec_pkg::VI_ANDN,
+      vec_pkg::VI_MINU, vec_pkg::VI_MIN, vec_pkg::VI_MAXU, vec_pkg::VI_MAX,
+      vec_pkg::VI_MERGE, vec_pkg::VI_MV:
+      result = logic_result;
       vec_pkg::VI_SLL, vec_pkg::VI_SRL, vec_pkg::VI_SRA, vec_pkg::VI_ROL, vec_pkg::VI_ROR:
       result = s1_shift;
-      vec_pkg::VI_MERGE:
-      for (int i = 0; i < 8; i++) result[8*i+:8] = merge_bytes[i] ? s1_b[8*i+:8] : s1_a[8*i+:8];
-      vec_pkg::VI_MV: result = s1_b;
       vec_pkg::VI_BREV: result = brev_v;
       vec_pkg::VI_BREV8: result = brev8_v;
       vec_pkg::VI_REV8: result = rev8_v;

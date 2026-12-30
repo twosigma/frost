@@ -140,6 +140,12 @@ ifeq ($(filter 30 31 32 33 34 35 36 37,$(FROST_DDR_USABLE_LOG2_BYTES)),)
 $(error FROST_DDR_USABLE_LOG2_BYTES must be 30..37)
 endif
 FROST_DDR_USABLE_BYTES := $(shell printf '0x%x' $$((1 << $(FROST_DDR_USABLE_LOG2_BYTES))))
+# A link window of the whole DDR bank of an RVY design ends below the design's
+# capability tag table (ddr_layout.mk). A smaller window, such as the default
+# one on a 2 GiB bank, lies below it already.
+ifeq ($(FROST_TAG_TABLE)-$(or $(strip $(FROST_DDR_CAPACITY_LOG2_BYTES)),$(FROST_DDR_USABLE_LOG2_BYTES)),1-$(FROST_DDR_USABLE_LOG2_BYTES))
+FROST_DDR_USABLE_BYTES := $(shell printf '0x%x' $$(( $(call frost_ddr_data_bytes,$(FROST_DDR_USABLE_BYTES)) )))
+endif
 ifneq ($(strip $(FROST_SIM_DDR_BYTES)),)
 # compile_app.py supplies a validated model size independent of the PMA aperture.
 FROST_DDR_USABLE_BYTES := $(shell printf '0x%x' $$(( $(FROST_SIM_DDR_BYTES) < $(FROST_DDR_USABLE_BYTES) ? $(FROST_SIM_DDR_BYTES) : $(FROST_DDR_USABLE_BYTES) )))
@@ -278,14 +284,15 @@ ifeq ($(FROST_RVY)-$(FROST_RVY_HYBRID),1-1)
 IMEM_INIT_RVY_FLAG += --rvy-hybrid
 endif
 # FROST_RVY_DESIGN tells an integer program that it runs on an RVY design, where
-# some CSR fields differ and cbo.inval always executes as cbo.flush. An RVY
-# design's capability tag table takes the top 1/128 of DDR, where an access
-# faults, unless its tags are stored outside DDR.
+# some CSR fields differ and cbo.inval always executes as cbo.flush.
 ifeq ($(FROST_RVY),1)
 CFLAGS += -DFROST_RVY_DESIGN=1
-ifneq ($(FROST_RVY_EXTERNAL_TAGS),1)
-CFLAGS += -DFROST_RVY_TAG_TABLE=1
 endif
+# An RVY design's capability tag table takes the top of DDR, where an access
+# faults (ddr_layout.mk). A program that reaches for the end of memory, past its
+# link window too, finds the table's size through these.
+ifeq ($(FROST_TAG_TABLE),1)
+CFLAGS += -DFROST_RVY_TAG_TABLE=1 -DFROST_TAG_GRANULE_BYTES=$(FROST_TAG_GRANULE_BYTES)
 endif
 # Build bookkeeping. The .bin and .o suffixes match .gitignore patterns, so
 # these files stay out of git status.

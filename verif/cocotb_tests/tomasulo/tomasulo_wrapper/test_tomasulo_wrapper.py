@@ -10769,6 +10769,64 @@ if RVY:
             cdb = await wait_for_cdb(dut_if)
         assert cdb.tag == 3 and cdb.exception and cdb.exc_cause == _CHERI_STORE
 
+    async def _step_legal_probe(
+        bus: TomasuloInterface, load: int, addr: int, previous: int | None
+    ) -> int | None:
+        """Only the legal load can probe. Return other data after its verdict."""
+        req = bus.read_lq_mem_request()
+        if req["en"]:
+            assert bus.dut.u_lq.probe_launch_fire.value
+            assert req["tag"] == load and req["addr"] == addr
+        await bus.step()
+        bus.clear_lq_mem_response()
+        if previous is not None:
+            bus.drive_lq_mem_response(
+                0x1234_5678, cached=True, dword=True, slot=previous
+            )
+        return req["id"] if req["en"] else None
+
+    @cocotb.test()
+    async def test_rvy_forwarded_granule(dut: Any) -> None:
+        """An uncommitted SY forwards the granule under the LY's load rules."""
+        bus, _ = await setup_test(dut)
+        addr = 0x8000_1020
+        value = rvy_cap_model.pack(0x8000_5078, _Y_ROOT, True)
+        for auth, tag_out in ((_Y_ROOT, True), (_Y_NO_C, False)):
+            await bus.reset_dut()
+            bus.set_commit_hold(True)
+            bus.set_fu_ready(RS_MEM, True)
+            store = await bus.dispatch(make_store_req())
+            load = await bus.dispatch(make_int_req(pc=0x1004))
+            for op, tag, meta in ((OP_SD, store, _Y_ROOT), (OP_LW, load, auth)):
+                bus.drive_rs_dispatch(
+                    rs_type=RS_MEM,
+                    rob_tag=tag,
+                    op=op,
+                    src1_ready=True,
+                    src1_value=rvy_cap_model.pack(addr, meta, True),
+                    src2_ready=True,
+                    src2_value=value,
+                    src3_ready=True,
+                    mem_needs_sq=op == OP_SD,
+                    mem_size=3,
+                    mem_signed=False,
+                    use_imm=True,
+                    rm=1,
+                )
+                await bus.step()
+                bus.clear_rs_dispatch()
+            probe = None
+            replies = []
+            for _ in range(16):
+                await Timer(1, unit="ps")
+                assert not bus.read_sq_mem_write()["en"]
+                for lane in _read_cdb_lanes(dut):
+                    if lane.valid:
+                        replies.append((lane.tag, lane.exception, lane.value))
+                probe = await _step_legal_probe(bus, load, addr, probe)
+            expected = rvy_cap_model.pack(0x8000_5078, _Y_ROOT, tag_out)
+            assert replies == [(load, False, expected)]
+
     @cocotb.test()
     async def test_rvy_refusal_replay(dut: Any) -> None:
         """Kill a refused load on its answer and replay it beside a same-address store."""
@@ -10860,6 +10918,7 @@ if RVY:
         )
         await bus.step()
         bus.clear_rs_dispatch()
+        probe = None
         replies = []
         load_issued = False
         for _ in range(16):
@@ -10868,14 +10927,13 @@ if RVY:
             load_issued |= bool(issue["valid"] and issue["rob_tag"] == load)
             assert not int(dut.u_sq.sq_data_valid.value)
             assert not ((int(dut.sq_forward.value) >> VAL_W) & 1)
-            assert not bus.read_lq_mem_request()["en"]
             assert not bus.read_sq_mem_write()["en"]
             for seen in _read_cdb_lanes(dut):
                 if seen.valid:
                     replies.append(
                         (seen.tag, seen.exception, seen.exc_cause, seen.value)
                     )
-            await bus.step()
+            probe = await _step_legal_probe(bus, load, addr, probe)
         assert load_issued
         assert replies == [(store, True, _CHERI_STORE, addr)]
 

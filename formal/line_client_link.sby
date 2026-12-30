@@ -47,16 +47,16 @@ ids8: chparam -set IDS 8 line_client_link
 hierarchy -top line_client_link
 script free_undefined.ys
 prep -top line_client_link
-s0: select -assert-count 132 t:$check r:FLAVOR=assert %i
-line_link1_bmc: select -assert-count 139 t:$check r:FLAVOR=assert %i
-line_link1_two_cover: select -assert-count 139 t:$check r:FLAVOR=assert %i
-ids4: select -assert-count 201 t:$check r:FLAVOR=assert %i
-ids8: select -assert-count 348 t:$check r:FLAVOR=assert %i
-s0: select -assert-count 14 t:$check r:FLAVOR=cover %i
-line_link1_bmc: select -assert-count 13 t:$check r:FLAVOR=cover %i
-line_link1_two_cover: select -assert-count 13 t:$check r:FLAVOR=cover %i
-ids4: select -assert-count 16 t:$check r:FLAVOR=cover %i
-ids8: select -assert-count 17 t:$check r:FLAVOR=cover %i
+s0: select -assert-count 133 t:$check r:FLAVOR=assert %i
+line_link1_bmc: select -assert-count 140 t:$check r:FLAVOR=assert %i
+line_link1_two_cover: select -assert-count 140 t:$check r:FLAVOR=assert %i
+ids4: select -assert-count 202 t:$check r:FLAVOR=assert %i
+ids8: select -assert-count 349 t:$check r:FLAVOR=assert %i
+s0: select -assert-count 15 t:$check r:FLAVOR=cover %i
+line_link1_bmc: select -assert-count 14 t:$check r:FLAVOR=cover %i
+line_link1_two_cover: select -assert-count 14 t:$check r:FLAVOR=cover %i
+ids4: select -assert-count 17 t:$check r:FLAVOR=cover %i
+ids8: select -assert-count 18 t:$check r:FLAVOR=cover %i
 bmc_mode: memory_map -keepdc
 bmc_mode: opt -keepdc
 bmc_mode: techmap

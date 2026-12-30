@@ -24,6 +24,12 @@
 #include "trap.h"
 #include "uart.h"
 
+/* The walk reaches the last line of DDR, where an RVY design keeps its
+ * capability tags. The reduced simulation fixture stays below them. */
+#if defined(FROST_RVY_TAG_TABLE) && !defined(DDR_WALK_SIM)
+#error ddr_walk covers all of DDR: build it for a design without RVY
+#endif
+
 #ifndef FROST_DDR_CAPACITY_LOG2_BYTES
 #define FROST_DDR_CAPACITY_LOG2_BYTES 30
 #endif

@@ -130,18 +130,23 @@
   RVY builds check every access against its authorising capability before its
   translation: rs1's in Capability Pointer Mode, ddc in Integer Pointer Mode.
   The capability is decoded once per instruction into registered bounds
-  (rvy_span_q), and registered addresses are compared with them into a
-  registered verdict:
+  (rvy_span_q) in the cycle after HM_DECODE, which also adds the last address
+  of a span captured there. Registered addresses are compared with the bounds
+  into a registered verdict:
     - A span is checked whole, from its first to its last active byte, in
       HM_RVY_SPAN, before HM_SPAN2 can commit or translate it. Bounds are one
       interval, so the verdict holds for each active element. A refused span
       becomes an element run, which finds the first element that fails.
       A strided load that STRIDE_SPAN runs as a span is checked the same way:
-      the words it skips lie between its first and its last element.
+      the words it skips lie between its first and its last element. So is a
+      prepared tile whose elements leave no gap; refused, it starts again from
+      its first element in HM_TILE_RESTART.
     - A run element is checked in HM_RUN_SPLIT, a segment as a whole, and
       HM_CHECK_P0 needs the verdict before translation, the reuse table and
       every access. The rest of a sector group needs its own verdict, made in
-      HM_CHECK_P0; without it the element goes alone.
+      HM_CHECK_P0; without it the element goes alone. A tile's elements are
+      run elements in the order it accesses them, which vstart counts; each
+      has its own verdict, whatever ran before the tile started again.
     - A refused element raises a CHERI load or store fault with vstart naming
       it and xtval its address, ahead of alignment and page faults, or trims
       vl as other faults do. Nothing of a refused segment is accessed; xtval
@@ -619,9 +624,9 @@ module vec_head_mmu #(
   logic [3:0] cached_desc;
   logic [1:0] span_eew_q;
   logic capture_span;
-  // span_step is log2 of the distance between elements in the bounds that
-  // HM_DECODE registers. stride_span_take turns the strided load in HM_SPAN0
-  // into a span, and stride_span marks that load until the next decode.
+  // span_step is log2 of the distance between elements in a captured span's
+  // bounds. stride_span_take turns the strided load in HM_SPAN0 into a span,
+  // and stride_span marks that load until the next decode.
   logic [1:0] span_step;
   logic stride_span, stride_span_take;
   // With credit available, a newly decoded Bare span can register its
@@ -815,7 +820,10 @@ module vec_head_mmu #(
   assign span_va_last_end = rs1_q + ((64'(last_active_elem_q) << eew_log2_q) | eew_last_byte_mask);
   // The candidate supplies the width before the scalar operand arrives. An
   // ordinary span can register the base and last byte on its decode edge.
-  // Page splitting and PMA then use the registered address pair.
+  // Page splitting and PMA then use the registered address pair. With
+  // capabilities the last byte is added one cycle later, while the authority
+  // is decoded, from the registered base: the sum does not follow the read of
+  // the integer registers.
   logic [XLEN-1:0] operand_base, operand_last_end, operand_byte_mask;
   logic [12:0] operand_page_bytes;
   assign operand_base = (dec_rs1 == 5'd0) ? '0 : i_rf_read_data[XLEN-1:0];
@@ -836,7 +844,11 @@ module vec_head_mmu #(
   end else begin : gen_no_span_offset
     assign span_offset = (19'(dec_span_last) << span_step) | 19'(operand_byte_mask);
   end
+`ifdef FROST_RVY
+  assign operand_last_end = rs1_q + 64'(span_offset);
+`else
   assign operand_last_end = operand_base + 64'(span_offset);
+`endif
   assign operand_page_bytes = 13'd4096 - {1'b0, operand_base[11:0]};
   assign span_has_p1 = (va_first_q[XLEN-1:12] != va_last_end_q[XLEN-1:12]);
   // The first element on page 1, taken in HM_SPAN1_ADD from the
@@ -1668,9 +1680,11 @@ module vec_head_mmu #(
               if (STRIDE_SPAN) begin
                 // A strided load that becomes a span uses these bounds. Every
                 // other path that needs bounds registers its own later.
-                va_first_q    <= riscv_pkg::pm_tval(operand_base, pm_mode_q, translate_q);
+                va_first_q <= riscv_pkg::pm_tval(operand_base, pm_mode_q, translate_q);
+`ifndef FROST_RVY
                 va_last_end_q <= riscv_pkg::pm_tval(operand_last_end, pm_mode_q, translate_q);
-                run_addr_q    <= operand_base;
+`endif
+                run_addr_q <= operand_base;
               end
               // Only an ordinary captured span consumes this value. A
               // strided span stays in one page, and HM_SPAN1_ADD supplies
@@ -1686,7 +1700,9 @@ module vec_head_mmu #(
                   // STRIDE_SPAN has already captured the same bounds.
                   if (!STRIDE_SPAN) begin
                     va_first_q <= riscv_pkg::pm_tval(operand_base, pm_mode_q, translate_q);
+`ifndef FROST_RVY
                     va_last_end_q <= riscv_pkg::pm_tval(operand_last_end, pm_mode_q, translate_q);
+`endif
                     run_addr_q <= operand_base;
                   end
                   if (!ZvvmEnabled[0]) cand_p1_q <= 16'(operand_page_bytes >> span_eew_q);
@@ -1706,7 +1722,15 @@ module vec_head_mmu #(
 
           // The extra read port presents rs2 (o_rf_read_addr) in both
           // states; the stride or tile leading dimension is taken on the second.
-          HM_STRIDE_RD: state_q <= HM_STRIDE_CAP;
+          HM_STRIDE_RD: begin
+`ifdef FROST_RVY
+            // The last address of a load that may become a span; HM_RVY_SPAN
+            // adds that of an ordinary span.
+            if (STRIDE_SPAN)
+              va_last_end_q <= riscv_pkg::pm_tval(operand_last_end, pm_mode_q, translate_q);
+`endif
+            state_q <= HM_STRIDE_CAP;
+          end
 
           HM_STRIDE_CAP: begin
             stride_q <= (dec_umop == 5'd0) ? '0 : i_rf_read_data[XLEN-1:0];
@@ -1736,9 +1760,9 @@ module vec_head_mmu #(
             walk_reissue_q      <= 1'b0;
             xlate_stale_q       <= 1'b0;
 `ifdef FROST_RVY
-            rvy_ok_q            <= 1'b0;
+            rvy_ok_q <= 1'b0;
 `endif
-            state_q             <= HM_RUN_SEEK;
+            state_q <= HM_RUN_SEEK;
           end
 
           HM_SPAN0: begin
@@ -1790,10 +1814,12 @@ module vec_head_mmu #(
           end
 
 `ifdef FROST_RVY
-          // The span's bytes, first to last active, against the bounds. The
-          // decode of a span whose addresses were registered in HM_DECODE is
-          // one cycle behind them.
+          // The span's bytes, first to last active, against the bounds. A
+          // span captured in HM_DECODE takes two cycles here: the first
+          // decodes the authority and adds the last address.
           HM_RVY_SPAN: begin
+            if (!rvy_span_valid_q)
+              va_last_end_q <= riscv_pkg::pm_tval(operand_last_end, pm_mode_q, translate_q);
             rvy_ok_q <= rvy_range_ok;
             if (rvy_span_valid_q) state_q <= HM_SPAN2;
           end
@@ -4446,6 +4472,9 @@ module vec_head_mmu #(
   //      beat's address is mapped NC or IO, in either page of a segment.
   function automatic logic f_is_run_hold_state(input hm_state_e st);
     case (st)
+`ifdef FROST_RVY
+      HM_RVY_FIELD_ADDR, HM_RVY_FIELD_CHECK, HM_RVY_FIELD_NEXT: f_is_run_hold_state = 1'b1;
+`endif
       HM_RUN_SEEK, HM_RUN_IDX, HM_RUN_IDX_CAP, HM_RUN_IDX_ADD,
       HM_RUN_ADDR, HM_RUN_SPLIT,
       HM_CHECK_P0, HM_WALK_REQ_P0, HM_WALK_EVAL_P0,
@@ -4469,6 +4498,17 @@ module vec_head_mmu #(
     endcase
   endfunction
 
+  // RVY: the capability check of a whole range and the search for a segment's
+  // refused field have states of their own.
+  logic f_state_rvy_span, f_state_rvy_field;
+`ifdef FROST_RVY
+  assign f_state_rvy_span = (state_q == HM_RVY_SPAN);
+  assign f_state_rvy_field = (state_q == HM_RVY_FIELD_ADDR) ||
+      (state_q == HM_RVY_FIELD_CHECK) || (state_q == HM_RVY_FIELD_NEXT);
+`else
+  assign f_state_rvy_span  = 1'b0;
+  assign f_state_rvy_field = 1'b0;
+`endif
   logic f_state_nonrun_only;
   logic f_state_run_pre_addr;
   logic f_state_run_post_addr;
@@ -4481,7 +4521,7 @@ module vec_head_mmu #(
   assign f_walk_ppn0 = walk_pa[0][12+:riscv_pkg::VmtPpnBits];
   assign f_walk_ppn1 = walk_pa[1][12+:riscv_pkg::VmtPpnBits];
   always_comb begin
-    f_state_nonrun_only =
+    f_state_nonrun_only = f_state_rvy_span ||
         (state_q == HM_SPAN1_ADD) || (state_q == HM_SPAN2) ||
         (state_q == HM_P1_SPAN0) || (state_q == HM_P1_SPAN1) ||
         (state_q == HM_P1_SPAN1_ADD) || (state_q == HM_P1_SPAN1_TVAL) ||
@@ -4506,7 +4546,8 @@ module vec_head_mmu #(
     // verilog_format: off
     // Only an unpublished span can take the tile retry. The registered
     // span flag survives a successful handoff until the next idle cycle.
-    f_private_span = (state_q == HM_SPAN0) || (state_q == HM_SPAN1) ||
+    f_private_span = f_state_rvy_span || f_state_rvy_field ||
+        (state_q == HM_SPAN0) || (state_q == HM_SPAN1) ||
         (state_q == HM_SPAN1_ADD) || (state_q == HM_SPAN2) ||
         (state_q == HM_P1_SPAN0) || (state_q == HM_P1_SPAN1) ||
         (state_q == HM_P1_SPAN1_ADD) || (state_q == HM_P1_SPAN1_TVAL) ||
@@ -5350,14 +5391,14 @@ module vec_head_mmu #(
                  (o_vmem_fault_vstart == 16'(f_bus_elem)) &&
                  (o_vhead_complete.exc_cause == (f_store ? riscv_pkg::ExcStoreAccessFault :
                                                            riscv_pkg::ExcLoadAccessFault)) &&
-                 (o_vhead_complete.value == riscv_pkg::FLEN'(f_bus_tval))) :
+                 (o_vhead_complete.value == riscv_pkg::ValW'(f_bus_tval))) :
                 ((o_vhead_complete.exception == (f_fault_page != 2'd3)) &&
                  (f_launches == ((f_fault_page == 2'd3) ? f_elems : f_fault_elem)) &&
                  ((f_fault_page == 2'd3) ||
                   (o_vmem_fault_vstart_valid && (o_vmem_fault_vstart == 16'(f_fault_elem)) &&
                    (o_vhead_complete.exc_cause == (f_store ? riscv_pkg::ExcStorePageFault :
                                                              riscv_pkg::ExcLoadPageFault)) &&
-                   (o_vhead_complete.value == riscv_pkg::FLEN'(f_fault_tval)))))));
+                   (o_vhead_complete.value == riscv_pkg::ValW'(f_fault_tval)))))));
       end
       if (f_cdb_accepted) f_cdb_registered <= 1'b1;
       if (i_commit_valid) f_retired <= 1'b1;

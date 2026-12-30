@@ -39,8 +39,13 @@
 #define FROST_DDR_CAPACITY_LOG2_BYTES 31
 #endif
 
-#define DDR_BASE 0x80000000ul
-#define DDR_END (DDR_BASE + (1ul << FROST_DDR_CAPACITY_LOG2_BYTES))
+#include "../../common/ddr_layout.h"
+
+/* The probe sits at the lower of 4 GiB and the end of DDR, which the tag table
+ * of an RVY design would cover up to 2 GiB of DDR. */
+#if defined(FROST_RVY_TAG_TABLE) && FROST_DDR_CAPACITY_LOG2_BYTES <= 31
+#error This probe needs its page of DDR outside the capability tag table
+#endif
 
 #define ROOT_PA 0x81000000ul
 #define SECOND_PA 0x81004000ul
@@ -101,7 +106,8 @@ static int translated_straddle(uintptr_t first_pa)
 int main(void)
 {
     /* The control keeps the same entry address and extends the aperture. */
-    const uintptr_t boundary = DDR_END < 0x100000000ul ? DDR_END : 0x100000000ul;
+    const uintptr_t boundary =
+        FROST_DDR_RAW_END < 0x100000000ul ? FROST_DDR_RAW_END : 0x100000000ul;
     const uintptr_t entry = boundary - 32;
     volatile uint32_t *code = (volatile uint32_t *) entry;
     code[0] = 0x00250513u; /* addi a0,a0,2 */

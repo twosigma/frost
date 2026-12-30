@@ -30,6 +30,8 @@ set ::load_command_address 0x0007fffc
 set ::load_hold_command 484F4C44  ;# "HOLD": any value except the key
 set ::load_complete_key 444F4E45  ;# "DONE"
 set ::parked_word 0000006F        ;# jal x0, 0
+# 1 between hold_image_load and release_image_load.
+set ::image_load_held 0
 
 # Return the next nonblank 32-bit hex word, or an empty string at EOF.
 # Advances line_var for each line read and aborts with filename and line number
@@ -76,6 +78,7 @@ proc write_bram_word {axi_interface_name transaction_name address word} {
 proc hold_image_load {axi_interface_name} {
     write_bram_word $axi_interface_name loadhold $::load_command_address $::load_hold_command
     write_bram_word $axi_interface_name loadpark 0 $::parked_word
+    set ::image_load_held 1
 }
 
 # Write the image's first word over the parked one, then let the CPU run. Call
@@ -87,6 +90,7 @@ proc release_image_load {axi_interface_name first_word} {
     write_bram_word $axi_interface_name loadhold $::load_command_address $::load_hold_command
     write_bram_word $axi_interface_name loadfirst 0 $first_word
     write_bram_word $axi_interface_name loaddone $::load_command_address $::load_complete_key
+    set ::image_load_held 0
 }
 
 # Write the image except its first word, and return that word for

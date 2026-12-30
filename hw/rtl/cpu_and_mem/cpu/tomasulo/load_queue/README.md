@@ -391,6 +391,11 @@ A staged head AMO does not wait for
 younger stores' addresses (`sq_head_amo_clear`), since no store older than it
 exists.
 
+A fault cannot use a local store's permission to bypass a sector hold.
+With RVY, the result bus decision for that fault also controls release
+of the staged load. An atomic write acknowledgement can still block a
+local data result. It does not change the fault decision.
+
 ### Forwarding results captured on a flush cycle
 
 The SQ's forwarding result register captures under

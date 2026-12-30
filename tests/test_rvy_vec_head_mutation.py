@@ -15,11 +15,12 @@
 """RVY: the vector head's proof must fail when any one of its checks is removed.
 
 Each mutation takes out or weakens one check of vec_head_mmu, or of the
-package function it compares with. A mutation of the head that a short trace
-exposes is checked from reset against one property alone, so the failure is
-the unit letting the access out, or naming the wrong field. The others, which
-need a second element or field, must fail the induction step at the named
-property.
+package function it compares with, on ordinary, tile and strided forms. A
+mutation of the head that a short trace exposes is checked from reset against
+one property alone, so the failure is the unit letting the access out, or
+naming the wrong field. The others, which need a second element or field, a
+tile or a strided load, a used translation or a change of head, must fail the
+induction step at the named property.
 """
 
 from collections import deque
@@ -39,23 +40,27 @@ HEAD_PROOF = ROOT / "formal/vec_head_rvy.sby"
 ACCESS_PROOF = ROOT / "formal/rvy_access_equiv.sby"
 MASKING_PROOF = ROOT / "formal/pointer_masking.sby"
 
+Text = str | tuple[str, ...]
+Mutation = tuple[str, Text, Text, str, bool]
+
 # Mutation name: (task, original text, replacement, property, whether a trace
-# from reset shows it). Either of two properties may report the induction step.
-HEAD_MUTATIONS = {
+# from reset shows it). A change in two places gives a tuple of texts and one of
+# replacements. Any of the properties named may report the induction step.
+HEAD_MUTATIONS: dict[str, Mutation] = {
     # A refused span goes on to commit or translate.
     "span_check": (
         "prove",
-        "            if (access_refused) begin\n              // Some active element fails.",
-        "            if (1'b0) begin\n              // Some active element fails.",
+        "            if (access_refused) begin\n              // Retry in element order",
+        "            if (1'b0) begin\n              // Retry in element order",
         "p_out_range",
         True,
     ),
     # The one-page shortcut alone skips the verdict.
     "span_shortcut": (
         "prove",
-        "            if (access_refused) begin\n              // Some active element fails.",
+        "            if (access_refused) begin\n              // Retry in element order",
         "            if (access_refused && !checked_span_q) begin\n"
-        "              // Some active element fails.",
+        "              // Retry in element order",
         "p_out_range",
         True,
     ),
@@ -86,9 +91,84 @@ HEAD_MUTATIONS = {
     # A reuse table hit stands in for the check.
     "reuse_bypass": (
         "prove",
-        "              if (access_refused) begin\n`ifdef",
-        "              if (access_refused && !(translate_q && reuse_take0)) begin\n`ifdef",
-        "p_reuse_page0|p_fault_ahead",
+        (
+            "              if (access_refused) begin\n`ifdef",
+            "!walk_reissue_q && !reuse_clear && !access_refused;",
+        ),
+        (
+            "              if (access_refused && !(translate_q && reuse_hit[0])) begin\n"
+            "`ifdef",
+            "!walk_reissue_q && !reuse_clear;",
+        ),
+        "p_reuse_page0|p_fault_ahead|p_reuse_allowed",
+        False,
+    ),
+    # A refused element's hit counts as a use of the translation.
+    "reuse_refused": (
+        "prove",
+        "!walk_reissue_q && !reuse_clear && !access_refused;",
+        "!walk_reissue_q && !reuse_clear;",
+        "p_reuse_allowed",
+        False,
+    ),
+    # A refused tile span goes on to commit or translate.
+    "tile_span_check": (
+        "prove",
+        "            if (access_refused) begin\n              // Retry in element order",
+        "            if (access_refused && !tile_mode) begin\n"
+        "              // Retry in element order",
+        "p_inv_span_ok",
+        False,
+    ),
+    # The elements of a tile that started again are not checked.
+    "tile_element_check": (
+        "prove",
+        "              rvy_ok_q <= rvy_range_ok;\n              rvy_group_last_q",
+        "              rvy_ok_q <= rvy_range_ok || tile_mode;\n              rvy_group_last_q",
+        "p_inv_ok|p_inv_run_verdict",
+        False,
+    ),
+    # A tile's refused element named by its place in the register group.
+    "tile_fault_element": (
+        "prove",
+        "              fault_vstart_q <= first_p0_elem_q;\n`ifdef FROST_RVY",
+        "              fault_vstart_q <= tile_mode ? 16'(tile_desc_elem) : first_p0_elem_q;\n"
+        "`ifdef FROST_RVY",
+        "p_fault_element",
+        False,
+    ),
+    # A tile that starts again by element keeps the verdict of its span.
+    "tile_restart_verdict": (
+        "prove",
+        "`ifdef FROST_RVY\n            rvy_ok_q <= 1'b0;\n`endif\n            state_q <= HM_RUN_SEEK;",
+        "            state_q <= HM_RUN_SEEK;",
+        "p_tile_restart_clears_rvy_ok",
+        False,
+    ),
+    # A captured span keeps the last address of the instruction before.
+    "span_last_address": (
+        "prove",
+        "            if (!rvy_span_valid_q)\n"
+        "              va_last_end_q <= riscv_pkg::pm_tval(operand_last_end, pm_mode_q, translate_q);\n",
+        "",
+        "p_inv_span_last",
+        False,
+    ),
+    # So does a strided load that may become a span.
+    "stride_last_address": (
+        "prove",
+        "            if (STRIDE_SPAN)\n"
+        "              va_last_end_q <= riscv_pkg::pm_tval(operand_last_end, pm_mode_q, translate_q);\n",
+        "",
+        "p_inv_stride_last",
+        False,
+    ),
+    # A strided load's span checked as if its elements were adjacent.
+    "stride_span_end": (
+        "prove",
+        "    assign span_step = span_step_q;",
+        "    assign span_step = span_eew_q;",
+        "p_inv_span_step|p_inv_stride_last",
         False,
     ),
     # A sector group rides on its first element's verdict.
@@ -173,9 +253,17 @@ HEAD_MUTATIONS = {
         "p_inv_run_first|p_fault_wrap",
         False,
     ),
+    # A segment's field search goes on under another instruction's head.
+    "mismatch_hold": (
+        "run_hold_prove",
+        "          HM_RVY_FIELD_ADDR: begin\n            if (!midrun_mismatch_hold) begin",
+        "          HM_RVY_FIELD_ADDR: begin\n            if (1'b1) begin",
+        "p_midrun_mismatch_holds_state",
+        False,
+    ),
 }
 
-ACCESS_MUTATIONS = {
+ACCESS_MUTATIONS: dict[str, Mutation] = {
     # The byte at the top allowed.
     "top": (
         "span_range_bmc",
@@ -203,7 +291,7 @@ ACCESS_MUTATIONS = {
 }
 
 
-MASKING_MUTATIONS = {
+MASKING_MUTATIONS: dict[str, Mutation] = {
     # The scalar check given the sign-extended address without translation.
     "issue_address": (
         "hybrid_bmc",
@@ -235,7 +323,7 @@ def expect_failure(
     tmp_path: Path,
     proof_file: Path,
     source_file: Path,
-    mutation: tuple[str, str, str, str, bool],
+    mutation: Mutation,
 ) -> None:
     """Run one task on a staged copy with one check changed."""
     if shutil.which("sby") is None:
@@ -244,8 +332,12 @@ def expect_failure(
     proof = stage_proof(proof_file, ROOT, tmp_path)
     source = tmp_path / source_file
     text = source.read_text(encoding="utf-8")
-    assert text.count(original) == 1, f"{source_file}: mutated text changed"
-    source.write_text(text.replace(original, mutated), encoding="utf-8")
+    originals = (original,) if isinstance(original, str) else original
+    replacements = (mutated,) if isinstance(mutated, str) else mutated
+    for old, new in zip(originals, replacements, strict=True):
+        assert text.count(old) == 1, f"{source_file}: mutated text changed"
+        text = text.replace(old, new)
+    source.write_text(text, encoding="utf-8")
     script = proof.read_text(encoding="utf-8")
     if from_reset and f"{task}: mode prove\n" in script:
         # A bounded check of the named property alone, its assumptions kept.

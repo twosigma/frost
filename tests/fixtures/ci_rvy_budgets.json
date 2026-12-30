@@ -1,5 +1,5 @@
 {
-  "description": "Clean container runs of the test-rvy steps at FROST_RVY=1 in frost-rvy:v5054 (Verilator 5.054), one job of four CPUs as on a hosted runner, FROST_VERILATOR_THREADS=1; measured seconds are each step's wall time, the lint the two tag configurations without and with the vector unit together; soc_bram_tags_split_clock, load_queue_probe_launch and axi_behavioral_memory_dense ran on two CPUs of a shared host, an upper bound; planned seconds include a 2.2x allowance and the job setup.",
+  "description": "Clean container runs of the test-rvy steps at FROST_RVY=1 in frost-rvy:v5054 (Verilator 5.054), one job of four CPUs as on a hosted runner, FROST_VERILATOR_THREADS=1; measured seconds are each step's wall time, the lint the two tag configurations without and with the vector unit together; soc_bram_tags_split_clock, load_queue_probe_launch and axi_behavioral_memory_dense ran on two CPUs of a shared host and vec_head_mmu_rvy_v128 and _v256 beside three other runs on four, upper bounds; planned seconds include a 2.2x allowance and the job setup.",
   "job_overhead_seconds": 600,
   "allowance_multiplier": 2.2,
   "measured_seconds": {
@@ -62,8 +62,8 @@
     "fetch_provider_direct": 12,
     "data_mem_response_mux": 7,
     "directed_traps": 104,
-    "vec_head_mmu_rvy_v128": 40,
-    "vec_head_mmu_rvy_v256": 47,
+    "vec_head_mmu_rvy_v128": 57,
+    "vec_head_mmu_rvy_v256": 90,
     "vec_head_mmu_v256": 13,
     "vec_head_controls_v256": 13,
     "vec_unit_offhead_v256": 30,

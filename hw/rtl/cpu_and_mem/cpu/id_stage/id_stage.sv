@@ -225,13 +225,13 @@ module id_stage #(
       .o_immediate_j_type(immediate_j_type)
   );
 
-  // The parallel type decoder recognizes the whole capability atomic
-  // space. A reserved encoding or a disabled Y extension must not mark
-  // the ROB head as an atomic or a store-conditional.
+  // The parallel type decoder recognizes the whole atomic space, ordinary
+  // and capability. An encoding that is illegal in the active pointer mode
+  // (x0 as a capability base, a disabled Y extension) must not mark the ROB
+  // head as an atomic or a store-conditional.
   logic raw_amo, raw_lr, raw_sc;
   assign {is_amo_instruction, is_lr, is_sc} =
-      (riscv_pkg::RVY && instruction.opcode == riscv_pkg::OPC_RVY_A && decoder_illegal) ?
-      '0 : {raw_amo, raw_lr, raw_sc};
+      (riscv_pkg::RVY && decoder_illegal) ? '0 : {raw_amo, raw_lr, raw_sc};
 
   instruction_type_decoder #(
       .XLEN(XLEN)
@@ -869,8 +869,7 @@ module id_stage #(
 
   logic raw_amo_2, raw_lr_2, raw_sc_2;
   assign {is_amo_instruction_2, is_lr_2, is_sc_2} =
-      (riscv_pkg::RVY && instruction_2.opcode == riscv_pkg::OPC_RVY_A && decoder_illegal_2) ?
-      '0 : {raw_amo_2, raw_lr_2, raw_sc_2};
+      (riscv_pkg::RVY && decoder_illegal_2) ? '0 : {raw_amo_2, raw_lr_2, raw_sc_2};
 
   instruction_type_decoder #(
       .XLEN(XLEN)

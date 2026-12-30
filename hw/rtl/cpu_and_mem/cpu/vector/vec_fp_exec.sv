@@ -959,6 +959,12 @@ module vec_fp_exec #(
   // min/max reductions reserve one write at SNAP when vstart < vl.
   assign reserve_write = (stream_launch && (!dot_pair_q || group_end) &&
       (!cmp_q || !cmp_reserved_q)) || broadcast_enqueue || reserve_serial || sum_open || mm_open;
+  // A paired request writes only on a grant. Qualify the request here
+  // so the owner and the pair queue can check the grant in parallel.
+  logic pair_grant;
+  (* keep = "true" *)logic context_write;
+  assign pair_grant = dot_pair_q && i_wr_grant;
+  assign context_write = o_we && (!dot_pair_q || pair_grant);
   assign context_flags_valid = stream_result || serial_finish || sum_take || mm_emit_write;
   assign context_flags = stream_result ? beat_flags :
       sum_take ? sum_flags : mm_emit_write ? mm_flags_q : acc_flags_q;
@@ -993,7 +999,7 @@ module vec_fp_exec #(
       .o_rw_mask(o_rw_mask),
       .i_reserve(reserve_write),
       .i_reserve_id(context_q),
-      .i_write(dot_pair_q ? pair_q_pop : o_we),
+      .i_write(context_write),
       .i_write_id(stream_we_q ? stream_context_q :
           broadcast_grant ? broadcast_context_q : serial_context),
       .i_finish(producer_finish),
@@ -1738,7 +1744,7 @@ module vec_fp_exec #(
         .i_beat_reg(head_byte_q[ByteBits+:2]),
         .i_beat_bank(head_byte_q[ByteBits-1:3]),
         .i_beat_data(packed_result[32*LANES-1:0]),
-        .i_grant(dot_pair_q && i_wr_grant),
+        .i_grant(pair_grant),
         .o_valid(pair_q_valid),
         .o_data(pair_q_data),
         .o_pop(pair_q_pop),
@@ -3089,6 +3095,7 @@ module vec_fp_exec #(
                     ((tags_q[tag_head_q] << tag_dw_q[tag_head_q]) >> (ByteBits + 2)) == 0 &&
                     head_context_q == context_q);
           p_pair_writer : assert (!stream_we_q && !serial_we_q && !broadcast_pending_q);
+          p_pair_context_write : assert (context_write == pair_q_pop);
           p_pair_no_sum : assert (!sum_q && !sum_done && sum_free);
           if (pair_q_pop) p_pair_write_owner : assert (serial_context == context_q);
         end

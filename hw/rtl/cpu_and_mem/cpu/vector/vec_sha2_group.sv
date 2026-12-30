@@ -99,20 +99,25 @@ module vec_sha2_group #(
     add_split = {w64 && lo[32] ? hi_inc : hi, lo[31:0]};
   endfunction
 
-  // Sum of five words: three carry-save levels (with bit-32 carry masked off
-  // when w64=0) and one carry-select adder.
-  function automatic logic [63:0] sum5_split(input logic [63:0] p, input logic [63:0] q,
-                                             input logic [63:0] r, input logic [63:0] s,
-                                             input logic [63:0] t, input logic w64);
+  // Each carry-save level reduces the word count by one. The caller
+  // supplies a constant count so the final adder takes the first pair
+  // that includes all operands. At SEW 32 the carry stops at bit 31.
+  function automatic logic [63:0] sum_split(input logic [63:0] p, input logic [63:0] q,
+                                            input logic [63:0] r, input logic [63:0] s,
+                                            input logic [63:0] t, input logic w64, input int words);
     logic [63:0] cmask, s1, c1, s2, c2, s3, c3;
-    cmask      = w64 ? 64'hFFFF_FFFF_FFFF_FFFF : 64'hFFFF_FFFE_FFFF_FFFF;
-    s1         = p ^ q ^ r;
-    c1         = (((p & q) | (p & r) | (q & r)) << 1) & cmask;
-    s2         = s1 ^ c1 ^ s;
-    c2         = (((s1 & c1) | (s1 & s) | (c1 & s)) << 1) & cmask;
-    s3         = s2 ^ c2 ^ t;
-    c3         = (((s2 & c2) | (s2 & t) | (c2 & t)) << 1) & cmask;
-    sum5_split = add_split(s3, c3, w64);
+    cmask = w64 ? 64'hFFFF_FFFF_FFFF_FFFF : 64'hFFFF_FFFE_FFFF_FFFF;
+    s1    = p ^ q ^ r;
+    c1    = (((p & q) | (p & r) | (q & r)) << 1) & cmask;
+    s2    = s1 ^ c1 ^ s;
+    c2    = (((s1 & c1) | (s1 & s) | (c1 & s)) << 1) & cmask;
+    s3    = s2 ^ c2 ^ t;
+    c3    = (((s2 & c2) | (s2 & t) | (c2 & t)) << 1) & cmask;
+    case (words)
+      3: sum_split = add_split(s1, c1, w64);
+      4: sum_split = add_split(s2, c2, w64);
+      default: sum_split = add_split(s3, c3, w64);
+    endcase
   endfunction
 
   // Word k of one 256-bit group at SEW 64, or packed {group1[k], group0[k]} at SEW 32.
@@ -219,8 +224,8 @@ module vec_sha2_group #(
     else s2_valid <= s1_valid;
     s2_op  <= s1_op;
     s2_w64 <= s1_w64;
-    s2_a1  <= sum5_split(s1_r.hwk, s1_r.s1, s1_r.ch, s1_r.s0, s1_r.maj, s1_w64);
-    s2_e1  <= sum5_split(s1_r.hwk, s1_r.s1, s1_r.ch, s1_r.d, 64'd0, s1_w64);
+    s2_a1  <= sum_split(s1_r.hwk, s1_r.s1, s1_r.ch, s1_r.s0, s1_r.maj, s1_w64, 5);
+    s2_e1  <= sum_split(s1_r.hwk, s1_r.s1, s1_r.ch, s1_r.d, 64'd0, s1_w64, 4);
     s2_a   <= s1_r.a;
     s2_b   <= s1_r.b;
     s2_c   <= s1_r.c;
@@ -228,10 +233,10 @@ module vec_sha2_group #(
     s2_f   <= s1_r.f;
     s2_g   <= s1_r.g;
     s2_wk1 <= s1_r.wk1;
-    s2_w16 <= sum5_split(s1_m16[0], s1_m16[1], s1_m16[2], s1_m16[3], 64'd0, s1_w64);
-    s2_w17 <= sum5_split(s1_m17[0], s1_m17[1], s1_m17[2], s1_m17[3], 64'd0, s1_w64);
-    s2_r18 <= sum5_split(s1_w11, s1_sg3, s1_w2, 64'd0, 64'd0, s1_w64);
-    s2_r19 <= sum5_split(s1_w12, s1_sg4, s1_w3, 64'd0, 64'd0, s1_w64);
+    s2_w16 <= sum_split(s1_m16[0], s1_m16[1], s1_m16[2], s1_m16[3], 64'd0, s1_w64, 4);
+    s2_w17 <= sum_split(s1_m17[0], s1_m17[1], s1_m17[2], s1_m17[3], 64'd0, s1_w64, 4);
+    s2_r18 <= sum_split(s1_w11, s1_sg3, s1_w2, 64'd0, 64'd0, s1_w64, 3);
+    s2_r19 <= sum_split(s1_w12, s1_sg4, s1_w3, 64'd0, 64'd0, s1_w64, 3);
   end
 
   // Stage 3: second-round terms on (a1, a, b, c, e1, e, f, g); sigma1 of
@@ -265,8 +270,8 @@ module vec_sha2_group #(
   logic [63:0] a2, e2, w18, w19;
   logic [255:0] result;
   logic [3:0][63:0] r;
-  assign a2  = sum5_split(s3_gwk, s3_s1, s3_ch, s3_s0, s3_maj, s3_w64);
-  assign e2  = sum5_split(s3_gwk, s3_s1, s3_ch, s3_c, 64'd0, s3_w64);
+  assign a2  = sum_split(s3_gwk, s3_s1, s3_ch, s3_s0, s3_maj, s3_w64, 5);
+  assign e2  = sum_split(s3_gwk, s3_s1, s3_ch, s3_c, 64'd0, s3_w64, 4);
   assign w18 = add_split(s3_sg16, s3_r18, s3_w64);
   assign w19 = add_split(s3_sg17, s3_r19, s3_w64);
   always_comb begin

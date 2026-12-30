@@ -771,10 +771,22 @@ def verify_dtb_vector_config(
     return {token for tokens in properties.values() for token in tokens}
 
 
-def verify_dtb_rvy_hybrid(isa: set[str], expected: bool, source: str) -> None:
-    """Check that a DTB's extensions are those of a build with or without RVY."""
-    if ("zyhybrid" in isa) != expected:
-        design = "the RVY hybrid design" if expected else "a design without RVY"
+def verify_dtb_rvy_hybrid(
+    isa: set[str], expected: bool, source: str, *, rvy: bool | None = None
+) -> None:
+    """Check that a DTB's extensions are those of a build with or without RVY.
+
+    ``expected`` is whether the build is the RVY hybrid design. ``rvy`` is
+    whether it has capabilities at all: the purecap-only design advertises "y"
+    without "zyhybrid". None leaves "y" unchecked.
+    """
+    if expected:
+        design = "the RVY hybrid design"
+    elif rvy:
+        design = "the purecap-only RVY design"
+    else:
+        design = "a design without RVY"
+    if ("zyhybrid" in isa) != expected or (rvy is not None and ("y" in isa) != rvy):
         raise ValueError(f"{source}: DTB extensions are not those of {design}")
 
 

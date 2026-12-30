@@ -239,7 +239,7 @@ module store_queue #(
     output logic o_mem_write_is_cached,
 
 `ifndef L0_STORE_BOUNDARY_PROOF
-    // RVY: the write on the bus is a capability store (SY). Its address is
+    // RVY: the write is a capability store (SY or successful SC.Y). Its address is
     // the 16-byte granule's and its byte enables are all ones:
     // o_mem_write_data is the granule's low dword, o_mem_write_hi its high
     // dword and o_mem_write_ctag the tag to store. Registered with the write;
@@ -269,8 +269,8 @@ module store_queue #(
     // L0 index bits [2:0] of o_cache_invalidate_addr (lq_l0_cache l0_index),
     // registered with it.
     output logic [                2:0] o_cache_invalidate_index_lo,
-    // With o_cache_invalidate_valid: invalidate the 64-byte block at the
-    // address, a cached cbo.zero, instead of its dword.
+    // With o_cache_invalidate_valid, invalidate the 64-byte block for a
+    // cached cbo.zero, a capability store, or a block maintenance pulse.
     output logic                       o_cache_invalidate_block,
     // Write-through PMA of the registered invalidate address.
     output logic                       o_cache_store_writethrough,
@@ -1785,8 +1785,8 @@ module store_queue #(
     end
 `ifndef SYNTHESIS
 `ifndef FORMAL
-    // A capability store is one aligned doubleword-sized write of a cached
-    // granule; it is never an SC, a cbo.zero or a Zicbom operation.
+    // SY and a successful SC.Y each issue one doubleword-sized write
+    // covering the whole aligned granule. SC.Y requires cached memory.
     always_ff @(posedge i_clk) begin
       if (i_rst_n && o_mem_write_en && o_mem_write_cap) begin
         p_rvy_cap_store_shape :
@@ -1971,8 +1971,9 @@ module store_queue #(
   // Invalidate in the write bus cycle to prevent stale L0 hits while the write
   // is pending. The router orders reads behind it, including cached writes.
   // At worst, early invalidation costs a refill miss. One pulse covers every
-  // size because stores do not cross dwords; MMIO invalidation is harmless.
-  // A cached zero write's pulse covers its whole block (o_cache_invalidate_block).
+  // scalar size because scalar stores stay within a dword. MMIO invalidation
+  // is harmless. A capability store or cached zero write covers its whole
+  // block (o_cache_invalidate_block).
   // A cbo.flush or cbo.inval pulses the same block invalidation, without a
   // write, on the cycle after it fires, as it frees (o_mem_write_en is low then).
 `endif
@@ -2960,7 +2961,8 @@ endmodule
   // bytes with every strobe inside that entry's block. A cached zero entry
   // is one write at its block base, marked for the L1D and for a block-wide
   // L0 invalidation, which completes it; an uncached one completes on its
-  // eighth beat. No other write carries either mark.
+  // eighth beat. A capability store also invalidates the block, but only
+  // a cached zero entry requests a zero write from the L1D.
   logic f_mem_write_zero_stg, f_mem_write_zero_cached_stg;
   // The claim on the cycle that the next write fired (the write's bus cycle
   // follows it), and the sector of the write before. A full flush empties
@@ -2987,9 +2989,13 @@ endmodule
               !drain_zero_cached);
     end
     if (i_rst_n && o_mem_write_en) begin
+`ifdef FROST_RVY
+      p_cap_write_slot : assert (o_mem_write_cap == sq_is_cap[mem_write_entry_idx_stg]);
+`endif
       p_zero_write_marks :
       assert (o_coherent_write_zero == f_mem_write_zero_cached_stg &&
-              o_cache_invalidate_block == f_mem_write_zero_cached_stg);
+              o_cache_invalidate_block ==
+              (f_mem_write_zero_cached_stg || (riscv_pkg::RVY && o_mem_write_cap)));
       if (f_mem_write_zero_cached_stg) begin
         p_zero_write_cached : assert (o_mem_write_is_cached && f_mem_write_zero_stg);
         p_zero_write_once : assert (f_mem_write_beat_stg == '0 && mem_write_completes_stg);
@@ -3118,7 +3124,8 @@ endmodule
   // eligibility on i_sq_check_capture_valid. Comparing against the real
   // u_sq_data_fwd output and o_sq_forward.data on the consume cycle proves for
   // every slot and bit that the selected RAM row holds its pre-edge payload
-  // across the capture edge and is shifted by the pre-edge byte offset.
+  // across the capture edge. The pre-edge byte offset shifts the low dword.
+  // Upper bits come from the same row unchanged.
   (* anyconst *) logic [IdxWidth-1:0] f_fwd_watch_slot;
   (* anyconst *) logic [$clog2(ValW)-1:0] f_fwd_watch_bit;
   logic [   DEPTH-1:0] f_data_match;
@@ -3158,16 +3165,23 @@ endmodule
   assign f_fwd_out_byte = {1'b0, f_fwd_watch_bit[5:3]} + {1'b0, f_fwd_capture_off_q};
 
   always_comb begin
-    if (i_rst_n && o_sq_forward.can_forward && (sq_data_fwd_rd_idx == f_fwd_watch_slot)) begin
+    if (i_rst_n && o_sq_forward.can_forward && (sq_data_fwd_rd_idx == f_fwd_watch_slot) &&
+        (int'(f_fwd_watch_bit) < ValW)) begin
       p_fwd_watch_eligible : assert (f_fwd_capture_eligible_q);
       p_fwd_ram_stable_across_capture :
       assert (sq_data_fwd_rd[f_fwd_watch_bit] == f_fwd_capture_bit_q);
-      if (!f_fwd_out_byte[3]) begin
+`ifdef FROST_RVY
+      if (int'(f_fwd_watch_bit) >= XLEN) begin
+        p_fwd_upper_bits_unshifted :
+        assert (o_sq_forward.data[f_fwd_watch_bit] == f_fwd_capture_bit_q);
+      end
+`endif
+      if ((int'(f_fwd_watch_bit) < XLEN) && !f_fwd_out_byte[3]) begin
         p_fwd_data_matches_capture :
         assert (o_sq_forward.data[{f_fwd_out_byte[2:0], f_fwd_watch_bit[2:0]}] ==
             f_fwd_capture_bit_q);
       end
-      if (f_fwd_watch_bit[5:3] < f_fwd_capture_off_q) begin
+      if ((int'(f_fwd_watch_bit) < XLEN) && (f_fwd_watch_bit[5:3] < f_fwd_capture_off_q)) begin
         p_fwd_data_low_lanes_zero : assert (o_sq_forward.data[f_fwd_watch_bit] == 1'b0);
       end
     end
@@ -3359,8 +3373,16 @@ endmodule
   always_ff @(posedge i_clk) begin
     if (i_sq_check_capture_valid) begin
       sim_fwd_capture_raw_q <= u_sq_data_fwd.ram[sq_forwarding_unit_inst.fwd_match_idx];
+`ifdef FROST_RVY
+      sim_fwd_capture_data_q[ValW-1:XLEN] <=
+          u_sq_data_fwd.ram[sq_forwarding_unit_inst.fwd_match_idx][ValW-1:XLEN];
+      sim_fwd_capture_data_q[XLEN-1:0] <=
+          u_sq_data_fwd.ram[sq_forwarding_unit_inst.fwd_match_idx][XLEN-1:0] <<
+          {sq_forwarding_unit_inst.fwd_winner_store_off, 3'b000};
+`else
       sim_fwd_capture_data_q <= u_sq_data_fwd.ram[sq_forwarding_unit_inst.fwd_match_idx] <<
           {sq_forwarding_unit_inst.fwd_winner_store_off, 3'b000};
+`endif
     end
     if (reset_seen_q && i_rst_n && o_sq_forward.can_forward) begin
       a_fwd_ram_stable_across_capture :

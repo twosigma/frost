@@ -556,10 +556,11 @@ module dmmu (
   // step 10 once the W test has passed; it comes after the U test and before
   // every other leaf test. "y_load": the page has a stale read generation;
   // it applies only when nothing else faults. "tag_mem": the page maps memory
-  // that holds tags, the condition of the Svyrg rules. A walk answers with a
-  // clean leaf for these rules, as for D = 0, and a clean leaf resolves any op
-  // on its page: a read for a flushed op can fault a later one. SFENCE.VMA
-  // orders a change that makes the page allow the access.
+  // that holds tags. Only dirty tracking and the read rules require tag
+  // storage. The YW permission applies to all leaf mappings. A clean leaf
+  // from a walk resolves any op on its page, as for D = 0. A read for a
+  // flushed op can fault a later one. SFENCE.VMA orders a change that
+  // makes the page allow the access.
   function automatic logic leaf_priv_ok(input logic u);
     leaf_priv_ok = u ? (i_eff_priv_u || i_sum) : !i_eff_priv_u;
   endfunction
@@ -585,7 +586,7 @@ module dmmu (
     assign walk_y_store = s1_y_store_tag && (walk_leaf || walk_a0) && leaf_priv_ok(
         i_walk_resp.perm_u
     ) && (riscv_pkg::ypte_store_refused(
-        i_walk_resp_rvy.rvy, i_yrge, walk_tag_mem
+        i_walk_resp_rvy.rvy, i_yrge
     ) || (i_walk_resp.perm_w && riscv_pkg::ypte_store_not_dirty(
         i_walk_resp_rvy.rvy, i_yrge, walk_tag_mem
     )));
@@ -600,7 +601,7 @@ module dmmu (
     assign s1c_y_store = s1_y_store_tag && leaf_priv_ok(
         s1c_rd.u
     ) && (riscv_pkg::ypte_store_refused(
-        s1c_rvy, i_yrge, s1c_tag_mem
+        s1c_rvy, i_yrge
     ) || (s1c_rd.w && riscv_pkg::ypte_store_not_dirty(
         s1c_rvy, i_yrge, s1c_tag_mem
     )));

@@ -47,7 +47,8 @@ smtbmc boolector
 #     permissions, and a pass-through returns the walker's side signal.
 #   dmmu_leaf_bmc: for every op, leaf and CSR state, the data MMU's leaf result
 #     (fault, CHERI cause, tag clear) on a DTLB hit, S1 cache hit or walk
-#     response equals riscv_pkg::ypte_leaf_verdict. An atomic outside cached
+#     response equals riscv_pkg::ypte_leaf_verdict. The reference checks Y
+#     or YW independently on every mapping. An atomic outside cached
 #     memory faults before a stale read generation. Misalignment suppresses
 #     a tag clear only on a clean leaf.
 #     A CHERI cause is a page fault with the VA. An op that is

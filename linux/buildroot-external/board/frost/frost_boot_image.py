@@ -62,7 +62,9 @@ from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "fpga/common"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "sw/common"))
+sys.path.insert(1, str(Path(__file__).resolve().parents[4] / "fpga/common"))
+from ddr_layout import ddr_data_bytes  # noqa: E402
 from zvvm import (
     EXTENSIONS as ZVVM_EXTENSIONS,
     Profile as MatrixProfile,
@@ -77,11 +79,12 @@ from vcu118_metadata import (  # noqa: E402
     fdt_cpu_isa_info as fdt_cpu_isa_info,
     fdt_node_enabled,
     fdt_nodes,
+    verify_dtb_rvy_hybrid,
     verify_dtb_vector_config as verify_dtb_vector_config,
     verify_dtb_vector_properties,
 )
 
-sys.path.pop(0)
+del sys.path[:2]
 
 DDR_BASE = 0x8000_0000
 FW_OFFSET = 0x0
@@ -107,8 +110,8 @@ FW_MAX_BYTES = 0x10_0000
 DTB_GROWTH_BYTES = 0x2000
 
 # Each board's DDR (2 GiB, 1 GiB) less the capability tag table of an RVY
-# build, its top 1/128, where every access faults.
-RVY_MEM_LIMITS = {"vcu118": 0x7F00_0000, "x3": 0x3F80_0000}
+# build, where every access faults (sw/common/ddr_layout.mk).
+RVY_MEM_LIMITS = {"vcu118": ddr_data_bytes(2 << 30), "x3": ddr_data_bytes(1 << 30)}
 
 LINUX_IMAGE_MAGIC = b"RISCV\x00\x00\x00"  # header offset 0x30
 LINUX_IMAGE_SIZE_OFFSET = 0x10  # u64 image_size (text + bss)
@@ -824,6 +827,25 @@ def dtb_memory_size(dtb: bytes, limit: int) -> int:
     return size
 
 
+def verify_dtb_below_tag_table(
+    dtb: bytes, isa: set[str], board: str, source: str
+) -> None:
+    """Refuse a capability design's tree whose memory reaches the tag table.
+
+    ``isa`` holds the tree's extensions: a tree naming "y" or "zyhybrid" is for
+    a design with RVY, which keeps its capability tags at the top of DDR.
+    """
+    if not isa & {"y", "zyhybrid"}:
+        return
+    try:
+        dtb_memory_size(dtb, RVY_MEM_LIMITS[board])
+    except ValueError as error:
+        raise ValueError(
+            f"{source}: a design with RVY keeps its capability tags at the top "
+            f"of DDR: {error}"
+        ) from error
+
+
 def check_prebuilt_memory(path: Path, dtb: bytes, limit: int) -> int:
     """Check the preloaded words and initrd and return the usable DDR size."""
     size = dtb_memory_size(dtb, limit)
@@ -1053,8 +1075,12 @@ def validate_platform_dtb(
     dot4: bool | None = None,
     zvvm: bool | None = None,
     matrix: MatrixProfile | None = None,
+    rvy_hybrid: bool = False,
 ) -> int:
     """Check the platform, DDR limit and vector extension claims.
+
+    rvy_hybrid requires the extensions of the RVY hybrid design; otherwise
+    they must be those of a design without capabilities.
 
     dot4 True requires a DOT4_EXTENSIONS name in each ISA property present
     and False requires neither name. None accepts both outcomes, except that
@@ -1139,6 +1165,8 @@ def validate_platform_dtb(
     for path, clock in clocked.items():
         if clock is None or len(clock) != 4 or _fdt_uint(clock) != clk_hz:
             raise ValueError(f"{source}: {path} clock-frequency must be {clk_hz} Hz")
+    for tokens in isa_properties.values():
+        verify_dtb_rvy_hybrid(tokens, rvy_hybrid, source, rvy=rvy_hybrid)
     return dtb_memory_size(dtb, mem_limit)
 
 
@@ -1409,7 +1437,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--rvy-hybrid",
         action="store_true",
         help="advertise the extensions of the RVY hybrid build "
-        "(build.py --rvy --rvy-hybrid) in the generated device tree",
+        "(build.py --rvy --rvy-hybrid) in the generated device tree, or "
+        "require them of --dtb",
     )
     parser.add_argument(
         "--simulation",
@@ -1462,8 +1491,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             parser.error("X3 vector device trees require VLEN 256.")
     args.vlen = 256 if args.vlen is None else args.vlen
     if args.rvy_hybrid:
-        if args.dtb:
-            parser.error("--rvy-hybrid generates the device tree; drop --dtb")
         if args.mem_size > RVY_MEM_LIMITS[args.board]:
             parser.error(
                 f"--rvy-hybrid: memory must end below the capability tag table: "
@@ -1540,6 +1567,7 @@ def main(argv: list[str] | None = None) -> int:
             source=args.dtb,
             dot4=args.dot4,
             zvvm=args.zvvm,
+            rvy_hybrid=args.rvy_hybrid,
         )
     else:
         dtb = compile_dtb(
