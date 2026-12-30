@@ -8608,7 +8608,12 @@ fault and concurrent scrubbing.
 
 The 15 regular jobs exercise 1, 64 and 128 GiB. At 64 GiB the unit job
 runs both `dma_test_engine_wide_64g` and `dma_test_engine_wide`. They share
-an elaboration and each needs its own passing result.
+an elaboration and each needs its own passing result. At every aperture
+the bench checks that the legacy source, destination and status words
+are read-only in wide mode. It aborts stalled reads, fills and status
+writes with and without acceptance on the abort edge. Only accepted
+requests need a response before the error interrupt. The next copy must
+complete without a reset.
 
 Enable `pa_width_sweep` on regular manual CI to add 20 jobs, with two
 running at a time. Each of 2, 4, 8, 16 and 32 GiB gets four serial shards.
