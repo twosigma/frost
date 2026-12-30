@@ -350,7 +350,9 @@ module h1_fetch #(
       pc_page_cross_q <= &i_pc_d_q[11:2];
     end
   end
+`ifndef OOC_RVY
   assign fetch_pa0_is_cached = riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(fetch_pa0));
+`endif
   assign provider_sel[0] = fetch_pa0_is_cached;
   assign provider_sel[1] = riscv_pkg::fetch_word1_cached(
       fetch_pa0_is_cached, fetch_pa1, o_pa_valid_d, fetch_fault0, fetch_fault1
@@ -428,7 +430,7 @@ module h1_fetch #(
       .i_pc_page_cross(pc_page_cross_q),
       .o_pa0(fetch_pa0),
 `ifdef OOC_RVY
-      .o_pa0_cached(),
+      .o_pa0_cached(fetch_pa0_is_cached),
 `endif
       .o_pa1(fetch_pa1),
       .o_pa_valid(o_pa_valid_d),

@@ -1512,14 +1512,26 @@ def test_nonvector_cut_rejects_matrix_option(h):
 @pytest.mark.parametrize("rvy", [0, 1, 2])
 def test_rvy_option_defines_and_projections(tmp_path, rvy):
     """RVY modes pass explicit defines and keep default scalar bytes unchanged."""
-    for h in (2, 4, 6, 8, 9):
+    for h in (1, 2, 4, 5, 6, 7, 8, 9):
         c = Case(h, rvy=rvy)
         defs, _ = c.flags(EVERY)
         assert ("FROST_RVY=1" in defs) == (rvy in (1, 2))
         assert ("FROST_RVY_HYBRID=1" in defs) == (rvy == 2)
-        assert ("OOC_RVY" in defs) == (rvy in (1, 2) and h in (2, 4, 8, 9))
+        assert ("OOC_RVY" in defs) == (rvy in (1, 2) and h in (1, 2, 4, 5, 7, 8, 9))
         assert ("OOC_RVY_HYBRID" in defs) == (rvy == 2 and h in (6, 8))
         assert not any(d == "FROST_RVY=0" or d == "FROST_RVY_HYBRID=0" for d in defs)
+    for name, port in (
+        ("h1_fetch.sv.in", "o_pa0_cached"),
+        ("h8_fetch_pc.sv.in", "o_fetch_pa0_cached"),
+    ):
+        text = (ROOT / "fpga/ooc/templates" / name).read_text()
+        assert (
+            "`ifndef OOC_RVY\n"
+            "  assign fetch_pa0_is_cached = "
+            "riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(fetch_pa0));\n"
+            "`endif" in text
+        )
+        assert f"`ifdef OOC_RVY\n      .{port}(fetch_pa0_is_cached),\n`endif" in text
     with pytest.raises(ValueError, match="unsupported rvy=2"):
         Case(2, rvy=2).flags(replace(EVERY, has_rvy=True, has_rvy_hybrid=False))
     with pytest.raises(ValueError, match="unsupported rvy=1"):

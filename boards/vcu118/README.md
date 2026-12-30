@@ -39,9 +39,9 @@ at 100 MHz. `--no-rvy` builds the design without RVY: scalar at 200 MHz, or with
 `--vector` at 100 MHz. `--cpu-clock-hz` selects another MMCM setting: 100 or
 200 MHz for a scalar build, and 100, 125, 150 or 162.5 MHz for an RVY build with
 the vector unit; without RVY the vector build's clock is fixed. The loader takes
-the clock from the image's metadata. For an image without metadata, pass the
-image's vector and hybrid settings explicitly and set `FROST_CPU_CLK_HZ` for a
-nondefault scalar clock on a connected board. The purecap firmware is built with
+the clock from the image's metadata. For an image without metadata, pass its
+vector and hybrid settings explicitly. Set `FROST_CPU_CLK_HZ` if the scalar or
+RVY vector image uses a nondefault CPU clock. The purecap firmware is built with
 `FPGA_CPU_CLK_FREQ`, which defaults to `build.py`'s clock for the design and also
 sets the device tree's clocks (`dts/gen_device_tree.py --cpu-clock-hz`).
 The DDR controller uses its independent reference input. The optional GTY

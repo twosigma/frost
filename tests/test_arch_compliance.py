@@ -2678,6 +2678,13 @@ def test_vector_profile_result_images(vector_oracle: Any, width: int) -> None:
             broken[16 + record_words * index + word] ^= 1
             with pytest.raises(AssertionError, match=f"{name}: got"):
                 vector_oracle.verify(broken, width)
+    with pytest.raises(AssertionError, match="signature size"):
+        vector_oracle.verify(words[:-1], width)
+    for offset in (0, 2, 4, 6, 8, 10, 12, 14):
+        broken = words.copy()
+        broken[offset] = 0
+        with pytest.raises(AssertionError):
+            vector_oracle.verify(broken, width)
 
 
 @pytest.mark.parametrize(
