@@ -45,7 +45,7 @@ _SCALAR_PEERS = """
 coherent_atomic_select tomasulo_perf_counters
 sc_pending_unit sq_early_addr_pipeline lq_coherence_port dmmu
 fp_engine fp_div_unit fp_fma_pipe
-load_queue vec_cfg_unit divider store_queue
+load_queue divider store_queue
 """.split()
 _VECTOR_PEERS = """
 vec_matrix_exec vec_crypto_exec vec_fp_exec vec_int_exec vec_vrf
@@ -58,6 +58,7 @@ module packets(
   output riscv_pkg::rat_lookup_t lookup,
   output riscv_pkg::reorder_buffer_commit_t committed_value,
   output riscv_pkg::reorder_buffer_commit_t retire,
+  output riscv_pkg::reorder_buffer_commit_t sc_test,
   output riscv_pkg::rs_dispatch_t operands,
   output riscv_pkg::rs_dispatch_t dispatch,
   output riscv_pkg::rs_issue_t issue,
@@ -72,6 +73,9 @@ module packets(
     retire = '0;
     retire.value = '1;
     committed_value = retire;
+    sc_test = '0;
+    sc_test.is_sc = 1;
+    sc_test.value[0] = 1;
     retire.fp_flags = '1;
     dispatch = '0;
     dispatch.src1_value = '1;
@@ -212,6 +216,37 @@ class _Model:
                 if isinstance(bit, int):
                     self.controls[bit] = name
 
+    def public_sc_outcome(self) -> None:
+        """Limit the retirement exception to the actual SC outcome."""
+        # Check the registered predicate before treating it as public.
+        # Non-SC operations must never expose their value bit, even for
+        # invalid commit slots. Require the unqualified register and its
+        # two-input AND so any extra operand or enable fails closed.
+        (sc,) = self.nets["commit_q_sc_failed"]["bits"]
+        assert isinstance(sc, int) and sc in self.drivers
+        flop, index = self.drivers[sc]
+        assert flop["type"] == "$dff"
+        assert flop["connections"]["CLK"] == self.nets["i_clk"]["bits"]
+        assert int(flop["parameters"]["CLK_POLARITY"], 2) == 1
+        sample = flop["connections"]["D"][index]
+        assert sample in self.drivers
+        gate, _ = self.drivers[sample]
+        assert gate["type"] in {"$and", "$logic_and"}
+        pins = gate["connections"]
+        assert len(pins["Y"]) == len(pins["A"]) == len(pins["B"]) == 1
+        required = {
+            bit
+            for bit, field in zip(
+                self.nets["o_commit_comb"]["bits"],
+                self.masks["sc_test"]["bits"],
+                strict=True,
+            )
+            if field == "1"
+        }
+        assert len(required) == 2 and all(isinstance(b, int) for b in required)
+        assert required == set(pins["A"] + pins["B"])
+        self.inputs.add(sc)
+
     def public_address(self) -> None:
         """Cut the two public memory address operands at issue."""
         # The misalignment check in the wrapper feeds a store exception
@@ -346,6 +381,16 @@ def test_integer_scheduling(tmp_path: Path, vlen: int) -> None:
     """,
         prefix="u_fp_shim.g_pipe.",
     )
+    # Vector configuration shares the multiplier station, divider
+    # busy signal and CDB bandwidth. Its VL value may depend on data.
+    m.mark(
+        "multiplier_valid_input mul_completing div_start div_kill",
+        prefix="u_muldiv_shim.",
+    )
+    m.mark("vcfg_shim_out vcfg_adapter_to_arbiter", packet="completion")
+    m.mark("vcfg_result_accepted vcfg_adapter_result_pending o_vcfg_in_flight")
+    m.mark("vcfg_start vcfg_kill held_valid_q", prefix="u_muldiv_shim.gen_vcfg.")
+    m.mark("sq_commit_valid sq_commit_valid_scan sc_discard sc_discard_raw")
     # Both rename slots and the ROB's registered and live outputs.
     for suffix in ("", "_2"):
         for kind, count in (("int", 2), ("fp", 3)):
@@ -363,9 +408,7 @@ def test_integer_scheduling(tmp_path: Path, vlen: int) -> None:
     """)
     # A store conditional is outside Zkt. Its success indication also
     # controls store retirement. Compare under the same SC outcome.
-    (sc,) = m.nets["commit_q_sc_failed"]["bits"]
-    assert isinstance(sc, int) and sc in m.drivers
-    m.inputs.add(sc)
+    m.public_sc_outcome()
     m.public_address()
     m.mark(
         """o_cdb o_cdb_2 cdb_bus_comb cdb_bus_2_comb int_rs_lane_1
@@ -391,6 +434,8 @@ def test_integer_scheduling(tmp_path: Path, vlen: int) -> None:
     m.require_path("i_mul_rs_dispatch_2", "o_mul_rs_issue", packet="dispatch")
     m.require_path("alu_shim_out", "o_cdb_2", packet="completion")
     m.require_path("mul_shim_out", "o_cdb", packet="completion")
+    m.require_path("o_mul_rs_issue", "vcfg_shim_out", packet="issue")
+    m.require_path("vcfg_shim_out", "cdb_arb_in_5", packet="completion")
     m.require_path("i_int_regfile_data1", "o_int_src1")
     m.require_path("i_fp_regfile_data2_2", "o_fp_src2_2")
     # The ROB takes the registered buses after live-value restoration.

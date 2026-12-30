@@ -52,9 +52,12 @@ with the reference on input 3 and the proof must fail at every width.
 The [operand-independence proofs](operand_independence.md) enumerate the
 implemented Zkt/Zvkt instructions, their execution paths, the shared public
 controls and the limits of the two-copy completion and handshake properties.
+The scalar product proofs compare the three vector widths and the
+scalar-only build and require both shared side ports to stay idle.
 The [scheduling checks](../tests/test_operand_scheduling.py) trace drivers
 through dispatch, scalar register files, rename, stations, bypasses, FP
-slide result arbitration, CDB, ROB, commit buses, connections to vector
+slide and vector configuration result arbitration, CDB, ROB, store
+commit and discard, commit buses, connections to vector
 issue and vector arbitration under equal peer controls. At equal byte
 enables they also check the vector register file's banks and selectors. The
 `cpu_top_operand_timing` cocotb program runs a finite VLEN 256 simulation

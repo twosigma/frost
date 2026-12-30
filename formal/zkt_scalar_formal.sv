@@ -14,7 +14,9 @@
  *    limitations under the License.
  */
 
-// Two executions share instruction/control streams but no operand values.
+// Compare the reference with an independent operand stream. The extra
+// product configurations reuse that second stream, so each comparison
+// with the reference still quantifies over both sets of operand bits.
 // Reset is initially asserted; subsequent resets, stalls and flushes are free.
 module zkt_scalar_formal #(
     parameter bit MULTIPLY = 1'b0,
@@ -31,11 +33,13 @@ module zkt_scalar_formal #(
   (* anyseq *)logic [1:0][63:0] immediate;
   (* anyseq *)logic [1:0][ 5:0] shift_hint;
   localparam bit Alu2Depth2 = !MULTIPLY && HINT;
-  logic [1:0] busy, pending, full;
-  riscv_pkg::fu_complete_t result[2], complete[2];
+  // Retain the two default instances for the original witnesses.
+  localparam int Copies = MULTIPLY ? 5 : 2;
+  logic [Copies-1:0] busy, pending, full;
+  riscv_pkg::fu_complete_t result[Copies], complete[Copies];
   logic started = 1'b0;
-  logic [1:0] div_busy, is_cl;
-  logic [1:0][riscv_pkg::ReorderBufferTagWidth-1:0] next_tag;
+  logic [Copies-1:0] div_busy, is_cl;
+  logic [Copies-1:0][riscv_pkg::ReorderBufferTagWidth-1:0] next_tag;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] witness_tag_q;
   logic first_mul_q, isolated_mul_q, issued_q, completed_q;
   logic buffered_different_q, slot1_different_q, stalled_q, result_different, granted;
@@ -60,18 +64,22 @@ module zkt_scalar_formal #(
     if (!started) assume (rst);
     if (MULTIPLY) assume (mul_op);
   end
-  for (genvar c = 0; c < 2; c++) begin : gen_copy
+  for (genvar c = 0; c < Copies; c++) begin : gen_copy
+    localparam int Side = c == 0 ? 0 : 1;
     riscv_pkg::rs_issue_t issue;
     always_comb begin
       issue = control;
-      issue.src1_value = src1[c];
-      issue.src2_value = src2[c];
-      issue.src3_value = src3[c];
-      issue.imm = immediate[c];
+      issue.src1_value = src1[Side];
+      issue.src2_value = src2[Side];
+      issue.src3_value = src3[Side];
+      issue.imm = immediate[Side];
     end
     if (MULTIPLY) begin : gen_mul
+      riscv_pkg::fu_complete_t div_result, cfg_result;
+      riscv_pkg::vcfg_record_t cfg_record;
       int_muldiv_shim #(
-          .VECTOR(1'b1),
+          .VECTOR(c != 4),
+          .VLEN(c == 2 ? 128 : c == 3 ? 512 : 256),
           .SHORT_WORD_OPS(SHORT),
           .DIRECT_MUL(DIRECT)
       ) dut (
@@ -79,9 +87,9 @@ module zkt_scalar_formal #(
           .i_rst_n(!rst),
           .i_rs_issue(issue),
           .o_mul_fu_complete(result[c]),
-          .o_div_fu_complete(),
-          .o_vcfg_fu_complete(),
-          .o_vcfg_record(),
+          .o_div_fu_complete(div_result),
+          .o_vcfg_fu_complete(cfg_result),
+          .o_vcfg_record(cfg_record),
           .o_fu_busy(busy[c]),
           .o_div_busy(div_busy[c]),
           .o_mul_is_cl(is_cl[c]),
@@ -94,6 +102,16 @@ module zkt_scalar_formal #(
           .i_div_accepted(1'b1),
           .i_vcfg_accepted(1'b1)
       );
+      // A product must never reserve the divider or use the shared
+      // configuration result slot, even with identical data on both sides.
+      always_ff @(posedge i_clk) begin
+        if (started && !rst) begin
+          assert (!div_busy[c]);
+          assert (!div_result.valid);
+          assert (!cfg_result.valid);
+          assert (!cfg_record.valid);
+        end
+      end
     end else begin : gen_alu
       int_alu_shim #(
           .USE_SHIFT_AMOUNT_HINT(HINT)
@@ -102,7 +120,7 @@ module zkt_scalar_formal #(
           .i_rst_n(!rst),
           .i_rs_issue(issue),
           .i_issue_writes_cdb_hint(writes_hint),
-          .i_shift_amount_hint(shift_hint[c]),
+          .i_shift_amount_hint(shift_hint[Side]),
           .o_fu_complete(result[c]),
           .o_fu_busy(busy[c])
       );
@@ -200,24 +218,21 @@ module zkt_scalar_formal #(
       if (MULTIPLY && result[0].valid) seen_ops <= {seen_ops[0], 1'b1};
     end
     if (started && !rst) begin
-      assert (busy[0] == busy[1]);
-      assert (pending[0] == pending[1]);
-      assert (full[0] == full[1]);
-      assert (result[0].valid == result[1].valid);
-      assert (complete[0].valid == complete[1].valid);
-      if (result[0].valid) assert (result[0].tag == result[1].tag);
-      if (complete[0].valid) assert (complete[0].tag == complete[1].tag);
-      if (MULTIPLY) begin
-        assert (div_busy[0] == div_busy[1]);
-        if (DIRECT) begin
-          // INT_RS captures this tag before the product is offered.
-          assert (next_tag[0] == next_tag[1]);
-          if (result[0].valid) begin
-            assert (is_cl[0] == is_cl[1]);
-            assert (result[0].tag == $past(next_tag[0]));
-          end
+      for (int c = 1; c < Copies; c++) begin
+        assert (busy[0] == busy[c]);
+        assert (pending[0] == pending[c]);
+        assert (full[0] == full[c]);
+        assert (result[0].valid == result[c].valid);
+        assert (complete[0].valid == complete[c].valid);
+        if (result[0].valid) assert (result[0].tag == result[c].tag);
+        if (complete[0].valid) assert (complete[0].tag == complete[c].tag);
+        if (MULTIPLY && DIRECT) begin
+          assert (next_tag[0] == next_tag[c]);
+          if (result[0].valid) assert (is_cl[0] == is_cl[c]);
         end
       end
+      // INT_RS captures this tag before the product is offered.
+      if (MULTIPLY && DIRECT && result[0].valid) assert (result[0].tag == $past(next_tag[0]));
       cover (completed_q && !flush && !flush_en);
       cover (completed_q && control.valid && !busy[0]);
       cover (completed_q && flush_en);
