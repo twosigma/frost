@@ -96,8 +96,10 @@ Zyhybrid design (`opensbi_build.py --rvy-hybrid`, which
 [opensbi_frost_rvy_hybrid.patch](opensbi_frost_rvy_hybrid.patch): with
 `menvcfg.Y` set, such a trap from S-mode or U-mode goes to S-mode instead of
 being emulated, because the program's capabilities limit the access and the
-emulator runs with the authority of the firmware. No FROST boot stage sets
-`menvcfg.Y`; without it the firmware emulates the access as before.
+emulator runs with the authority of the firmware. Without `menvcfg.Y` the
+firmware emulates the access as before, and the integer boot chain never sets
+it. The capability firmware of [`sw/uboot`](../sw/uboot/purecap.mk) sets it
+and leaves these traps to S-mode too.
 
 ## Memory map
 
