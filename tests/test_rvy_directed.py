@@ -381,3 +381,35 @@ def test_rvy_ci_shards_fit_their_limits(job: str) -> None:
         limit = shard["timeout_minutes"] * 60
         assert planned < limit * 80 // 100, (shard["name"], planned, limit)
     assert set(measured) == set(steps), f"update {RVY_CI_JOBS[job][0].name}"
+
+
+def test_rvy_llvm_skipped_build_count_is_pinned() -> None:
+    """Pin the tests skipped in CI while FROST_RVY_LLVM is absent from the image."""
+    import ast
+
+    source = (ROOT / "tests/test_fpga_rvy_build.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    programs: list[str] | None = None
+    skip_reasons: list[str] = []
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id == "PURECAP_PROGRAMS":
+                    programs = [
+                        sub.value
+                        for sub in ast.walk(node.value)
+                        if isinstance(sub, ast.Constant) and isinstance(sub.value, str)
+                    ]
+        elif (
+            isinstance(node, ast.FunctionDef)
+            and node.name == "test_purecap_programs_compile"
+        ):
+            for dec in node.decorator_list:
+                if isinstance(dec, ast.Call):
+                    for kw in dec.keywords:
+                        if kw.arg == "reason":
+                            skip_reasons.append(ast.literal_eval(kw.value))
+    assert programs is not None
+    assert len(programs) == 25, f"PURECAP_PROGRAMS grew to {len(programs)}"
+    assert skip_reasons == ["FROST_RVY_LLVM is not set"]
+    assert sum(len(sources) for sources in RVY_DIRECTED_PROGRAMS.values()) == 144
