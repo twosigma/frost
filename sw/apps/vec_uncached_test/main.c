@@ -19,20 +19,20 @@
  * BRAM, MMIO devices with read side effects, and Svpbmt NC/IO pages) across
  * VLEN 128, 256 and 512:
  *   1. Low BRAM (static BSS and stack buffers in [0, 0x40000)): unit-stride
- *      (EEW 8/16/32/64, masked/unmasked, vstart > 0), whole-register
- *      (vl1/2re8/16/32/64, vs1/2r, including under vill=1), mask (vlm/vsm),
- *      strided (positive, negative, zero), indexed (unordered and ordered,
- *      index EEW 8/16/32/64), segments (unit-stride, strided, indexed, nf=2/4),
- *      and fault-only-first (unit-stride and segment, including boundary trim
- *      at 0x40000).
+ *      (EEW 8/16/32/64, plus masked e32 with vstart > 0), whole-register
+ *      (vl1re32/vs1r and vl2re64/vs2r under vill=1), mask (vlm/vsm),
+ *      negative-stride load and positive-stride store, indexed (16-bit
+ *      indices), segments (unit-stride with four fields, strided or indexed
+ *      with two fields and 32-bit indices for indexed segments), and
+ *      fault-only-first loads (unit-stride and segment, trim at 0x40000).
  *   2. Low-BRAM L0 cache coherence (scalar load warms L0 -> vector store ->
  *      scalar load sees updated value) and LR/SC reservation invalidation.
  *   3. Side-effecting devices (FIFO0 at 0x40000008, FIFO1 at 0x4000000C,
  *      MTIME at 0x40000010): exact element order and zero duplicate reads/pops
- *      across unit-stride, whole-register, strided (stride 0, +4, -4, masked),
- *      indexed (ordered and unordered, alternating FIFO0/FIFO1 and mixed
- *      DDR+BRAM+FIFO0+FIFO1), segment (nf=2 on FIFO0/FIFO1), and fault-only-
- *      first forms.
+ *      across unit-stride, whole-register, strided (stride 0, -4, masked),
+ *      indexed (32-bit indices for FIFO0/FIFO1 and a 64-bit indexed load
+ *      across DDR, BRAM and both FIFOs), segment (nf=2 on FIFO0/FIFO1),
+ *      and fault-only-first loads.
  *   4. Program order with scalar MMIO (interleaved scalar and vector FIFO0/1
  *      pushes and pops) and wrong-path non-speculation (mispredicted branch
  *      over a FIFO0 vector load must not pop FIFO0).
@@ -562,7 +562,7 @@ static void test_low_bram_all_forms(void)
         check(bram_dst[6] == 0xEEu, "BRAM mask tail guard", 6, bram_dst[6], 0xEEu);
     }
 
-    /* 1d. Strided (positive, negative, zero stride) in low BRAM */
+    /* 1d. Negative-stride load and positive-stride store in low BRAM */
     {
         volatile uint32_t *s32 = (volatile uint32_t *) bram_src;
         volatile uint32_t *d32 = (volatile uint32_t *) bram_dst;
@@ -583,7 +583,7 @@ static void test_low_bram_all_forms(void)
               0xA0000003u);
     }
 
-    /* 1e. Indexed (ordered & unordered, index EEW 16 & 32) in low BRAM */
+    /* 1e. Unordered load and ordered store with 16-bit indices in low BRAM */
     {
         volatile uint32_t *s32 = (volatile uint32_t *) bram_src;
         volatile uint32_t *d32 = (volatile uint32_t *) bram_dst;
@@ -611,7 +611,7 @@ static void test_low_bram_all_forms(void)
               0xB000000Bu);
     }
 
-    /* 1f. Segments (unit-stride nf=2 & nf=4, strided nf=2, indexed nf=2) in low BRAM */
+    /* 1f. Segments (unit-stride nf=4, strided nf=2, indexed nf=2) in low BRAM */
     {
         volatile uint32_t *s32 = (volatile uint32_t *) bram_src;
         volatile uint32_t *d32 = (volatile uint32_t *) bram_dst;
@@ -921,7 +921,7 @@ static void test_device_side_effects_and_order(void)
               0,
               0);
 
-        /* Unordered vluxei32 mixing DDR, low BRAM, FIFO0, FIFO1, DDR in one op */
+        /* Unordered vluxei64 mixing DDR, low BRAM, FIFO0, FIFO1, DDR in one op */
         volatile uint32_t *ddr32 = (volatile uint32_t *) ddr_scratch;
         volatile uint32_t *bram32 = (volatile uint32_t *) bram_src;
         ddr32[0] = 0xD0000001u;
