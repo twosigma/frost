@@ -2409,16 +2409,15 @@ that lengthen the boundary tasks. The `test-formal` matrix in
 to exactly one job. Keep a job's name when its tasks change, because the name
 selects its reuse cache.
 
-The `test-formal` matrix has 74 jobs. Of these, 60 use two workers, 7 use
+The `test-formal` matrix has 69 jobs. Of these, 56 use two workers, 6 use
 three and 7 use one. The `workers` field controls concurrency. Of the jobs
-with `serial` in their names, 26 use two workers, 4 use three and 7 use one.
+with `serial` in their names, 22 use two workers, 3 use three and 7 use one.
 
 | Three-worker job | Memory index | Job limit (minutes) |
 | --- | ---: | ---: |
 | Coherence L1D 8 | 7 | 330 |
 | Coherence L1D 9 | 8 | 330 |
 | Load and store queues 1 | 24 | 360 |
-| Coherence system serial 11 | 60 | 360 |
 | Coherence system serial 15 | 64 | 360 |
 | Coherence system serial 16 | 65 | 360 |
 | Core and vector serial 6 | 72 | 360 |
