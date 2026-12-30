@@ -56,6 +56,14 @@ def test_harness_copies_every_gate() -> None:
         "lq_fault_kind",
         "dmmu_i_iss_cheri",
         "dmmu_store_ok",
+        "cap_infinite",
+        "pending",
+        "wait_for_decode",
+        "endpoints",
+        "capture_addresses",
+        "capture_bounds",
+        "range_ok",
+        "check_span",
     ]
 
 

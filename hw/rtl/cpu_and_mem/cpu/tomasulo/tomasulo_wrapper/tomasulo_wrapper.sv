@@ -2832,7 +2832,14 @@ module tomasulo_wrapper #(
   // occupied (an op waiting behind a DTLB miss). It is zero while translation
   // is inactive.
   logic dmmu_stall;
-  assign mem_rs_fu_ready_base = i_mem_rs_fu_ready &&
+  // A held stage 2 keeps both operands and the LQ's direct match current.
+  // Gate the common ready so that issue, LQ forwarding and translation all
+  // consume the same checked packet.
+  logic mem_auth_wait;
+`ifndef FROST_RVY
+  assign mem_auth_wait = 1'b0;
+`endif
+  assign mem_rs_fu_ready_base = i_mem_rs_fu_ready && !mem_auth_wait &&
                                 !sc_valid_issue_q &&
                                 !mem_adapter_result_pending &&
                                 !i_backend_recovery_hold &&
@@ -5831,41 +5838,121 @@ module tomasulo_wrapper #(
     assign mem_iss_cbo_whole = (o_mem_rs_issue.op == riscv_pkg::CBO_ZERO) ||
         (o_mem_rs_issue.op == riscv_pkg::CBO_INVAL) ||
         o_mem_rs_issue.rm[riscv_pkg::YMemCboInvalRmBit];
-    // The check in its issue form (riscv_pkg::yaccess_rel_ok;
-    // the issue form): the access's bytes, or the
-    // cache-block operation's block, compared with the authority's bounds
-    // relative to its address, without decoding the bounds first. It takes
-    // the immediate's low 12 bits; every MEM_RS access's immediate is a
-    // sign-extended 12-bit one or zero, and an access whose immediate is not
-    // is refused (mem_iss_offset_ok), so the check never sees a truncated
-    // offset. The effective address is the authority's address plus the
-    // immediate: the address the queues take (lq_effective_addr), because
-    // Capability Pointer Mode has no pointer masking (csr_file
-    // o_mmu_pm_mode).
-    logic mem_iss_offset_ok, mem_iss_auth_ok;
+    riscv_pkg::ydrv_t mem_authority_drv;
+    assign mem_authority_drv = riscv_pkg::ydrv(mem_authority_cap);
+
+    // All scalar offsets are signed 12-bit values, including zero for
+    // atomics and block operations. Reject an unrepresentable offset even
+    // when the authority covers every address.
+    logic mem_iss_offset_ok;
     assign mem_iss_offset_ok =
         (o_mem_rs_issue.imm[riscv_pkg::XLEN-1:11] == '0) ||
         (o_mem_rs_issue.imm[riscv_pkg::XLEN-1:11] == '1);
+
+`ifdef FROST_RVY
+    // Invalid authorities always refuse. Infinite bounds never need an
+    // address comparison, even across a wrap. For E = 52, the low twelve
+    // bits of B form the base above bit 51 and T[12] is the top's bit 64.
+    // Check those bits explicitly, even for arbitrary derived fields.
+    logic cap_valid, cap_infinite, check_bounds, permitted, need_read;
+    assign cap_valid = mem_authority_cap.ctag && !mem_authority_cap.meta[riscv_pkg::YMetaCT] &&
+        !mem_authority_drv.malformed;
+    assign cap_infinite = mem_authority_drv.e == 6'd52 && mem_authority_drv.t_msb[0] &&
+        (mem_authority_cap.meta[11:3] == '0) &&
+        (!mem_authority_cap.meta[riscv_pkg::YMetaEF] || mem_authority_cap.meta[2:0] == '0);
+    assign need_read = mem_rs_issue_is_cbo ? o_mem_rs_issue.op != riscv_pkg::CBO_ZERO :
+        mem_access_needs_read;
+    always_comb begin
+      check_bounds = cap_valid && !cap_infinite;
+      permitted = cap_valid && (!need_read || mem_authority_cap.meta[riscv_pkg::YMetaApLo+2]) &&
+          (!mem_access_needs_write || mem_authority_cap.meta[riscv_pkg::YMetaApLo+1]);
 `ifdef FROST_RVY_HYBRID
-    // Zyhybrid: in Integer Pointer Mode the authority is ddc and the
-    // effective address is the base register's integer value plus the
-    // immediate (the Sail's get_cheri_mode_cap_addr), which is not ddc's
-    // address, so the relative form does not apply. ddc's bounds, decoded
-    // at its own address a cycle after it changed, are compared with the
-    // access at the address the queues take: the decode form that the
-    // relative form is proved equal to (riscv_pkg::yaccess_range_ok,
-    // yaccess_block_ok). Under pointer masking the access checked is the one
-    // at the transformed address (yaccess_range_pm_ok, yaccess_block_pm_ok):
-    // the queues' address, with the masked bits zero when translation is off.
-    // An address the memory pipeline accepts is exactly the one checked
-    // (formal/pointer_masking.sv). The pointer mode is registered and changes only at
-    // a flush, so it selects between the two verdicts last.
-    logic mem_iss_cap_auth_ok, mem_iss_ddc_auth_ok;
+      if (i_rvy_int_mode) begin
+        check_bounds = i_rvy_ddc_acc.ok && !i_rvy_ddc_acc.infinite;
+        permitted = i_rvy_ddc_acc.ok && (!need_read || i_rvy_ddc_acc.r) &&
+            (!mem_access_needs_write || i_rvy_ddc_acc.w);
+      end
+`endif
+    end
+
+    // A queue entry is allocated as usual. Its address update, data and
+    // completion wait together while MEM_RS owns a finite-bounds check.
+    // Stage 2 holds the packet on a wait, including through other stalls.
+    // Only its own answer may release it. A covering flush cancels both.
+    logic pending, killed, decoded_q;
+    assign pending = mem_rs_issue_staged &&
+        (o_mem_rs_issue.mem_needs_lq || o_mem_rs_issue.mem_needs_sq) && check_bounds;
+    assign killed = speculative_flush_all || (speculative_flush_en &&
+        is_younger(o_mem_rs_issue.rob_tag, i_flush_tag, head_tag));
+    assign mem_auth_wait = pending && !decoded_q;
+    always_ff @(posedge i_clk) begin
+      if (!i_rst_n || killed || mem_rs_fu_ready_base) decoded_q <= 1'b0;
+      else decoded_q <= pending;
+    end
+
+    // Compare the first and last bytes with the selected bounds. Whole
+    // blocks use their two endpoints. For an overlap, compare the block's
+    // last byte against the base and its first against the top, and require
+    // nonempty bounds. Both endpoints share the same canonical address bits.
+    riscv_pkg::yacc_t authority;
+    riscv_pkg::yspan_t span_q;
+    logic [riscv_pkg::XLEN-1:0] first, last, first_q, last_q;
+    logic [3:0] last_delta;
+    logic overlap_q, translated_q, range_ok;
+    assign last_delta = mem_iss_is_cap ? 4'd15 : (4'd1 << o_mem_rs_issue.mem_size) - 4'd1;
+    always_comb begin
+      first = lq_effective_addr;
+      last = mem_rs_issue_base + o_mem_rs_issue.imm + riscv_pkg::XLEN'(last_delta);
+      if (mem_rs_issue_is_cbo) begin
+        first[riscv_pkg::CboBlockLog2-1:0] = {riscv_pkg::CboBlockLog2{!mem_iss_cbo_whole}};
+        last = {
+          lq_effective_addr[riscv_pkg::XLEN-1:riscv_pkg::CboBlockLog2],
+          {riscv_pkg::CboBlockLog2{mem_iss_cbo_whole}}
+        };
+      end
+    end
+`ifdef FROST_RVY_HYBRID
+    riscv_pkg::pm_mode_t mode, mode_q;
+    assign mode = i_rvy_int_mode ? i_mmu_pm_mode : riscv_pkg::EnvcfgPmmOff;
+    assign authority = i_rvy_int_mode ? i_rvy_ddc_acc :
+        riscv_pkg::yaccess_decode(mem_authority_cap);
+`else
+    assign authority = riscv_pkg::yaccess_decode(mem_authority_cap);
+`endif
+    always_ff @(posedge i_clk) begin
+`ifdef FROST_RVY_HYBRID
+      mode_q <= mode;
+      first_q <= riscv_pkg::pm_check_addr(first, i_translation_active, mode);
+      last_q <= riscv_pkg::pm_check_addr(last, i_translation_active, mode);
+`else
+      first_q <= first;
+      last_q <= last;
+`endif
+      span_q <= {authority.top, authority.base, authority.ok, authority.infinite};
+      overlap_q <= mem_rs_issue_is_cbo && !mem_iss_cbo_whole;
+      translated_q <= i_translation_active;
+    end
+    // The R and W tests above include both permissions for an AMO.
+`ifdef FROST_RVY_HYBRID
+    assign range_ok = riscv_pkg::yspan_pm_ok(span_q, first_q, last_q, translated_q, mode_q);
+`else
+    assign range_ok = riscv_pkg::yspan_ok(span_q, first_q, last_q, translated_q);
+`endif
+    assign mem_iss_cheri_fault = !mem_iss_offset_ok || !permitted ||
+        (decoded_q && (!range_ok || (overlap_q && span_q.top <= {1'b0, span_q.base})));
+
+`ifndef SYNTHESIS
+`ifndef FORMAL
+    // Compare every accepted packet with the relative-bounds expression
+    // at its own operands. This also checks the direct path and holds.
+    logic mem_iss_auth_ok, mem_iss_cap_auth_ok;
     assign mem_iss_cap_auth_ok = riscv_pkg::yaccess_rel_ok(
         mem_authority_cap, o_mem_rs_issue.imm[11:0],
         mem_iss_is_cap ? 5'd16 : (5'd1 << o_mem_rs_issue.mem_size),
         mem_rs_issue_is_cbo ? (o_mem_rs_issue.op != riscv_pkg::CBO_ZERO) : mem_access_needs_read,
         mem_access_needs_write, mem_rs_issue_is_cbo, mem_iss_cbo_whole, i_translation_active);
+`ifdef FROST_RVY_HYBRID
+    logic mem_iss_ddc_auth_ok;
     assign mem_iss_ddc_auth_ok = mem_rs_issue_is_cbo ?
         riscv_pkg::yaccess_block_pm_ok(
         i_rvy_ddc_acc,
@@ -5886,13 +5973,20 @@ module tomasulo_wrapper #(
     );
     assign mem_iss_auth_ok = i_rvy_int_mode ? mem_iss_ddc_auth_ok : mem_iss_cap_auth_ok;
 `else
-    assign mem_iss_auth_ok = riscv_pkg::yaccess_rel_ok(
-        mem_authority_cap, o_mem_rs_issue.imm[11:0],
-        mem_iss_is_cap ? 5'd16 : (5'd1 << o_mem_rs_issue.mem_size),
-        mem_rs_issue_is_cbo ? (o_mem_rs_issue.op != riscv_pkg::CBO_ZERO) : mem_access_needs_read,
-        mem_access_needs_write, mem_rs_issue_is_cbo, mem_iss_cbo_whole, i_translation_active);
+    assign mem_iss_auth_ok = mem_iss_cap_auth_ok;
 `endif
-    assign mem_iss_cheri_fault = !(mem_iss_auth_ok && mem_iss_offset_ok);
+    always_ff @(posedge i_clk) begin
+      if (sc_check_armed && i_rst_n && !killed && o_mem_rs_issue.valid &&
+          (o_mem_rs_issue.mem_needs_lq || o_mem_rs_issue.mem_needs_sq)) begin
+        p_authority_answer_present : assert (!check_bounds || decoded_q);
+        p_authority_exact : assert (mem_iss_cheri_fault == !(mem_iss_auth_ok && mem_iss_offset_ok));
+      end
+    end
+`endif
+`endif
+`else
+    assign mem_iss_cheri_fault = 1'b0;
+`endif
 
     // A capability-width access must be aligned to 16 bytes and, without
     // translation, lie in the memory such an access may use; otherwise it is
@@ -5915,10 +6009,6 @@ module tomasulo_wrapper #(
     // LR.Y or AMOSWAP.Y applies to what it loads, and the tag an SY, SC.Y or
     // AMOSWAP.Y stores, cleared without C and, for a capability that is not
     // global, without SL.
-    // (The derived fields go through a signal: Yosys's Verilog frontend, which
-    // the ASIC elaboration uses, takes no member of a function's result.)
-    riscv_pkg::ydrv_t mem_authority_drv;
-    assign mem_authority_drv = riscv_pkg::ydrv(mem_authority_cap);
 `ifdef FROST_RVY_HYBRID
     assign mem_iss_yauth = i_rvy_int_mode ? i_rvy_ddc_yauth :
         riscv_pkg::yauth_of(mem_authority_cap.meta, mem_authority_drv.malformed);

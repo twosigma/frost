@@ -4194,7 +4194,9 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "mem_auth_boundary.sby",
-        "RVY memory authority: an access refused at MEM_RS issue raises its fault, "
+        "RVY memory authority: the registered bounds check follows its held issue, "
+        "agrees with the range and block rules and is discarded on a kill. "
+        "An access refused at MEM_RS issue raises its fault, "
         "never completes, sets no store-queue valid, parks in the load queue as a "
         "fault and reaches the data MMU refused (the wrapper's own statements)",
         tasks=("bmc", "cover"),

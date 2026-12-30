@@ -10725,3 +10725,218 @@ if RVY:
         if not cdb.valid:
             cdb = await wait_for_cdb(dut_if)
         assert cdb.tag == 3 and cdb.exception and cdb.exc_cause == _CHERI_STORE
+
+    @cocotb.test()
+    async def test_rvy_refusal_replay(dut: Any) -> None:
+        """Kill a refused load on its answer and replay it beside a same-address store."""
+        bus, _ = await setup_test(dut)
+        addr = 0x8000_1020
+        for store_first in (False, True):
+            await bus.reset_dut()
+            bus.set_commit_hold(True)
+            bus.set_fu_ready(RS_MEM, True)
+            for kill in (True, False):
+                # Allocate in age order. Resolve the store first in both cases
+                # so that its data is ready when the refused load probes.
+                if store_first:
+                    store = await bus.dispatch(make_store_req())
+                    load = await bus.dispatch(make_int_req(pc=0x1004))
+                else:
+                    load = await bus.dispatch(make_int_req())
+                    store = await bus.dispatch(make_store_req(pc=0x1004))
+                await issue_sw_via_mem_rs(bus, store, addr, 0xBAD0_F00D)
+                assert int(dut.u_sq.sq_data_valid.value)
+                bus.drive_rs_dispatch(
+                    rs_type=RS_MEM,
+                    rob_tag=load,
+                    op=OP_LW,
+                    src1_ready=True,
+                    src1_value=rvy_cap_model.pack(addr, _Y_BOUNDED, True),
+                    src2_ready=True,
+                    src3_ready=True,
+                    mem_size=2,
+                    mem_signed=False,
+                    use_imm=True,
+                )
+                await bus.step()
+                bus.clear_rs_dispatch()
+                waited = 0
+                for _ in range(10):
+                    await Timer(1, unit="ps")
+                    assert not bus.read_lq_mem_request()["en"]
+                    assert not any(lane.valid for lane in _read_cdb_lanes(dut))
+                    if bus.read_rs_issue_for(RS_MEM)["valid"]:
+                        break
+                    waited += int(dut.mem_auth_wait.value)
+                    await bus.step()
+                else:
+                    raise TimeoutError("refused load did not issue")
+                assert waited == 1
+                assert int(dut.mem_iss_cheri_fault.value)
+                if kill:
+                    bus.drive_flush_all()
+                await bus.step()
+                bus.clear_flush_all()
+                replies = []
+                for _ in range(12):
+                    await Timer(1, unit="ps")
+                    assert not bus.read_lq_mem_request()["en"]
+                    assert not bus.read_sq_mem_write()["en"]
+                    for seen in _read_cdb_lanes(dut):
+                        if seen.valid:
+                            replies.append(
+                                (seen.tag, seen.exception, seen.exc_cause, seen.value)
+                            )
+                    await bus.step()
+                assert replies == ([] if kill else [(load, True, _CHERI_LOAD, addr)])
+
+    @cocotb.test()
+    async def test_rvy_refused_store_blocks_forward(dut: Any) -> None:
+        """An older refused store cannot feed a same-address load before squash."""
+        bus, _ = await setup_test(dut)
+        addr = 0x8000_1020
+        bus.set_commit_hold(True)
+        bus.set_fu_ready(RS_MEM, True)
+        store = await bus.dispatch(make_store_req())
+        load = await bus.dispatch(make_int_req(pc=0x1004))
+        await present_store_via_mem_rs(
+            bus, store, rvy_cap_model.pack(addr, _Y_BOUNDED, True), 0xBAD0_F00D
+        )
+        assert int(dut.mem_iss_cheri_fault.value)
+        bus.drive_rs_dispatch(
+            rs_type=RS_MEM,
+            rob_tag=load,
+            op=OP_LW,
+            src1_ready=True,
+            src1_value=ybase(addr),
+            src2_ready=True,
+            src3_ready=True,
+            mem_size=2,
+            mem_signed=False,
+            use_imm=True,
+        )
+        await bus.step()
+        bus.clear_rs_dispatch()
+        replies = []
+        load_issued = False
+        for _ in range(16):
+            await Timer(1, unit="ps")
+            issue = bus.read_rs_issue_for(RS_MEM)
+            load_issued |= bool(issue["valid"] and issue["rob_tag"] == load)
+            assert not int(dut.u_sq.sq_data_valid.value)
+            assert not ((int(dut.sq_forward.value) >> VAL_W) & 1)
+            assert not bus.read_lq_mem_request()["en"]
+            assert not bus.read_sq_mem_write()["en"]
+            for seen in _read_cdb_lanes(dut):
+                if seen.valid:
+                    replies.append(
+                        (seen.tag, seen.exception, seen.exc_cause, seen.value)
+                    )
+            await bus.step()
+        assert load_issued
+        assert replies == [(store, True, _CHERI_STORE, addr)]
+
+    @cocotb.test()
+    async def test_rvy_refused_translation(dut: Any) -> None:
+        """A bounds fault takes precedence over a walk and over misalignment."""
+        bus, _ = await setup_test(dut)
+        for is_store in (True, False):
+            await bus.reset_dut()
+            dut.i_translation_active.value = 1
+            dut.i_trap_misaligned_accesses.value = 1
+            bus.set_commit_hold(True)
+            bus.set_fu_ready(RS_MEM, True)
+            addr = 0x8000_101F
+            tag = await bus.dispatch(make_store_req() if is_store else make_int_req())
+            bus.drive_rs_dispatch(
+                rs_type=RS_MEM,
+                rob_tag=tag,
+                op=OP_SW if is_store else OP_LW,
+                src1_ready=True,
+                src1_value=rvy_cap_model.pack(addr, _Y_BOUNDED, True),
+                src2_ready=True,
+                src2_value=0xBAD0_F00D,
+                src3_ready=True,
+                mem_needs_sq=is_store,
+                mem_size=2,
+                mem_signed=False,
+                use_imm=True,
+            )
+            await bus.step()
+            bus.clear_rs_dispatch()
+            replies = []
+            for _ in range(18):
+                await Timer(1, unit="ps")
+                assert not int(dut.o_walk_req_valid.value)
+                assert not int(dut.u_sq.sq_data_valid.value)
+                assert not bus.read_lq_mem_request()["en"]
+                assert not bus.read_sq_mem_write()["en"]
+                for seen in _read_cdb_lanes(dut):
+                    if seen.valid:
+                        replies.append(
+                            (seen.tag, seen.exception, seen.exc_cause, seen.value)
+                        )
+                await bus.step()
+            cause = _CHERI_STORE if is_store else _CHERI_LOAD
+            assert replies == [(tag, True, cause, addr)]
+
+
+if RVY_HYBRID:
+
+    @cocotb.test()
+    async def test_rvy_integer_ddc_wait(dut: Any) -> None:
+        """The root DDC keeps direct issue. A finite DDC checks both masked ends."""
+        bus, _ = await setup_test(dut)
+        for finite, offset, refused in (
+            (False, 32, False),
+            (True, 28, False),
+            (True, 30, True),
+        ):
+            await bus.reset_dut()
+            bus.set_commit_hold(True)
+            bus.set_fu_ready(RS_MEM, True)
+            base, top = (0x8000_1000, 0x8000_1020) if finite else (0, 1 << 64)
+            # yacc_t with two identical candidates, a_hi clear and both R and W.
+            ddc = top
+            for field, width in (
+                (base, 64),
+                (top, 65),
+                (top, 65),
+                (base, 64),
+                (base, 64),
+            ):
+                ddc = (ddc << width) | field
+            dut.i_rvy_ddc_acc.value = (ddc << 5) | 0b01110 | int(not finite)
+            dut.i_rvy_int_mode.value = 1
+            dut.i_mmu_pm_mode.value = 3
+            tag = await bus.dispatch(make_store_req())
+            bus.drive_rs_dispatch(
+                rs_type=RS_MEM,
+                rob_tag=tag,
+                op=OP_SW,
+                src1_ready=True,
+                src1_value=0xFFFF_0000_8000_1000,
+                src2_ready=True,
+                src2_value=0xBAD0_F00D,
+                src3_ready=True,
+                imm=offset,
+                mem_needs_sq=True,
+                mem_size=2,
+                mem_signed=False,
+                use_imm=True,
+            )
+            await bus.step()
+            bus.clear_rs_dispatch()
+            waited = 0
+            for _ in range(8):
+                await Timer(1, unit="ps")
+                if bus.read_rs_issue_for(RS_MEM)["valid"]:
+                    break
+                waited += int(dut.mem_auth_wait.value)
+                await bus.step()
+            else:
+                raise TimeoutError("integer store did not issue")
+            assert waited == int(finite)
+            assert bool(dut.mem_iss_cheri_fault.value) == refused
+            await bus.step()
+            assert bool(dut.u_sq.sq_data_valid.value) != refused
