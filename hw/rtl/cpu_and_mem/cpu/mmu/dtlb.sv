@@ -43,8 +43,10 @@
  * NC/IO leaf with its original PPN; PBMT refuses fetch after permission checks.
  *
  * RVY. A data-side entry (DATA_VERDICTS) also keeps the leaf's capability
- * field, PTE bits 58:55, and returns it raw on a hit (o_rvy); the data MMU
- * applies it with the live mstatus bits. The instruction side keeps none.
+ * field, PTE bits 58:55, and returns it raw on a hit (o_rvy). Each entry
+ * checks its field against the live status bits alongside the primary VPN
+ * match. Only the winning verdicts reach the data MMU. The instruction
+ * side keeps no capability field.
  *
  * Lookups are combinational. Walks install on misses using the echoed VPN;
  * installs do not remove overlapping entries. Software that changes mappings
@@ -100,6 +102,16 @@ module dtlb #(
     // RVY: the hit entry's capability field. Zero on a miss, without RVY, and
     // with DATA_VERDICTS disabled (the instruction side keeps no field).
     output logic [NUM_PORTS-1:0][riscv_pkg::PteRvyBits-1:0] o_rvy,
+`ifdef FROST_RVY
+    // Data port zero resolves the issuing instruction. The other ports
+    // probe scalar stores. The caller supplies the operation qualifiers.
+    input logic i_yrge = 1'b0,
+    input logic i_uyrg = 1'b0,
+    input logic i_syrg = 1'b0,
+    output logic o_y_store_refused,
+    output logic o_y_load_stale,
+    output logic o_y_load_clear,
+`endif
     // Effective device page, including NC/IO mappings of memory and the uncached alias.
     output logic [NUM_PORTS-1:0] o_device_page,
     // Data permissions: stores require W and D; loads require R or X with
@@ -1019,6 +1031,25 @@ module dtlb #(
         end
       end
     end
+`ifdef FROST_RVY
+    // Keep each page's U/W, PMA class and capability field together. In
+    // particular a write of a set tag can fail after the U check but
+    // before W, and dirty tracking can refuse it only if W was set.
+    (* keep = "true" *) logic [NUM_ENTRIES-1:0] refused, stale, clear_tag;
+    for (genvar e = 0; e < NUM_ENTRIES; e++) begin : gen_verdict
+      wire tag_mem = leaf_atomic_page[0][e] && !e_ppn_hi_nonzero[e];
+      wire priv_ok = e_u[e] ? (i_perm_priv_u || i_perm_sum) : !i_perm_priv_u;
+      assign refused[e] = priv_ok && (riscv_pkg::ypte_store_refused(e_rvy[e], i_yrge, tag_mem) ||
+          (e_w[e] && riscv_pkg::ypte_store_not_dirty(e_rvy[e], i_yrge, tag_mem)));
+      assign stale[e] = riscv_pkg::ypte_load_stale(
+          e_rvy[e], e_u[e], i_yrge, tag_mem, i_uyrg, i_syrg
+      );
+      assign clear_tag[e] = riscv_pkg::ypte_load_clear(e_rvy[e], i_yrge, tag_mem);
+    end
+    assign o_y_store_refused = |(lowest_match[0] & refused);
+    assign o_y_load_stale = |(lowest_match[0] & stale);
+    assign o_y_load_clear = |(lowest_match[0] & clear_tag);
+`endif
 `ifndef SYNTHESIS
     // Reference: the field of the lowest matching entry.
     for (genvar gp = 0; gp < NUM_PORTS; gp++) begin : gen_reference
@@ -1056,6 +1087,11 @@ module dtlb #(
 `endif
   end else begin : gen_no_rvy
     assign o_rvy = '0;
+`ifdef FROST_RVY
+    assign o_y_store_refused = 1'b0;
+    assign o_y_load_stale = 1'b0;
+    assign o_y_load_clear = 1'b0;
+`endif
   end
 
 endmodule : dtlb

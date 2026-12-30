@@ -4196,6 +4196,7 @@ FORMAL_TARGETS = [
         "mem_auth_boundary.sby",
         "RVY memory authority: the registered bounds check follows its held issue, "
         "agrees with the range and block rules and is discarded on a kill. "
+        "Clean physical results obey the capability memory map. "
         "An access refused at MEM_RS issue raises its fault, "
         "never completes, sets no store-queue valid, parks in the load queue as a "
         "fault and reaches the data MMU refused (the wrapper's own statements)",
@@ -4257,7 +4258,8 @@ FORMAL_TARGETS = [
         "MMU with RVY: the capability field of the PTE in the walker (reserved "
         "bits by YRGE, leaf payload, the marked A=0 refusal), in the data TLB and "
         "the second-level TLB, and the data MMU's leaf result (causes 35 and 36, "
-        "the tag clear) equal to the order of the translation algorithm",
+        "the tag clear) follow the translation order through misalignment, and "
+        "clean capability translations resolve to Normal memory",
         tasks=(
             "ptw_bmc",
             "ptw_cover",

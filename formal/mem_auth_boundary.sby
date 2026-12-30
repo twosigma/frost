@@ -18,7 +18,7 @@ read_slang --top mem_auth_boundary --single-unit -DFORMAL -DFROST_RVY=1 riscv_pk
 hierarchy -top mem_auth_boundary
 script free_undefined.ys
 prep -top mem_auth_boundary
-select -assert-count 10 t:$check r:FLAVOR=assert %i
+select -assert-count 11 t:$check r:FLAVOR=assert %i
 select -assert-count 4 t:$check r:FLAVOR=cover %i
 
 [files]

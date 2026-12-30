@@ -64,6 +64,7 @@ def test_harness_copies_every_gate() -> None:
         "capture_bounds",
         "range_ok",
         "check_span",
+        "cap_region_denied",
     ]
 
 

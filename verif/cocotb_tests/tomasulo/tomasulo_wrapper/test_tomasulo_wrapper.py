@@ -27,6 +27,8 @@ from cocotb.triggers import RisingEdge, FallingEdge, ReadOnly, Timer
 from config import MASK32, MASK_XLEN, RVY, RVY_HYBRID, VAL_W, XLEN, pma_cached_limit
 from models import rvy_cap_model
 from models.fp_model import fmadd_d
+from cocotb_tests.cpu_structs import PTW_RESP_FIELDS
+from utils.packed_structs import pack_struct
 
 from .tomasulo_interface import (
     TomasuloInterface,
@@ -10879,6 +10881,95 @@ if RVY:
                 await bus.step()
             cause = _CHERI_STORE if is_store else _CHERI_LOAD
             assert replies == [(tag, True, cause, addr)]
+
+    @cocotb.test()
+    async def test_rvy_translated_cap_region(dut: Any) -> None:
+        """A leaf fault outranks the local RAM restriction and both retain the VA."""
+        bus, _ = await setup_test(dut)
+        va = 0x4000_1020
+        # The wrapper's default local RAM has no tags. With Y clear, a
+        # tagged store first takes CHERI Store/AMO Page Fault (CDB code 20).
+        for store, ppn, y, cause in (
+            (True, 0x10, 0, 20),
+            (True, 0x10, 1, _STORE_ACCESS),
+            (False, 0x10, 1, _LOAD_ACCESS),
+            (False, 0x80000, 0, None),
+            (False, 0x80000, 1, None),
+        ):
+            await bus.reset_dut()
+            bus.set_commit_hold(True)
+            bus.set_fu_ready(RS_MEM, True)
+            dut.i_translation_active.value = 1
+            dut.i_walk_req_ready.value = 1
+            tag = await bus.dispatch(make_store_req() if store else make_int_req())
+            bus.drive_rs_dispatch(
+                rs_type=RS_MEM,
+                rob_tag=tag,
+                op=OP_SD if store else OP_LW,
+                src1_ready=True,
+                src1_value=ybase(va),
+                src2_ready=True,
+                src2_value=ybase(0xABCD),
+                src3_ready=True,
+                mem_needs_sq=store,
+                mem_size=3,
+                mem_signed=False,
+                use_imm=True,
+                rm=1,
+            )
+            await bus.step()
+            bus.clear_rs_dispatch()
+            for _ in range(10):
+                await Timer(1, unit="ps")
+                if int(dut.o_walk_req_valid.value):
+                    break
+                await bus.step()
+            else:
+                raise TimeoutError("no translation request")
+            assert int(dut.o_walk_vpn.value) == va >> 12
+            await bus.step()
+            dut.i_walk_resp.value = pack_struct(
+                PTW_RESP_FIELDS,
+                {"vpn": va >> 12, "ppn": ppn, "perm_r": 1, "perm_w": 1, "perm_d": 1},
+            )
+            dut.i_walk_resp_rvy.value = y << 3
+            dut.i_walk_resp_valid.value = 1
+            await bus.step()
+            dut.i_walk_resp_valid.value = 0
+            dut.i_walk_resp_rvy.value = 0
+            requested = False
+            for _ in range(18):
+                await Timer(1, unit="ps")
+                assert not bus.read_sq_mem_write()["en"]
+                assert not int(dut.u_sq.sq_data_valid.value)
+                bus.clear_lq_mem_response()
+                request = bus.read_lq_mem_request()
+                if request["en"]:
+                    assert not requested and cause is None
+                    assert request["addr"] == (ppn << 12) + (va & 0xFFF)
+                    requested = True
+                    await bus.step()
+                    dut.i_lq_mem_read_ctag.value = 1
+                    dut.i_lq_mem_read_hi.value = _Y_ROOT
+                    bus.drive_lq_mem_response(0xABCD, dword=True)
+                else:
+                    replies = [c for c in _read_cdb_lanes(dut) if c.valid]
+                    if replies:
+                        (reply,) = replies
+                        assert reply.tag == tag and reply.exception == (
+                            cause is not None
+                        )
+                        if cause is None:
+                            assert requested
+                            assert reply.value == rvy_cap_model.pack(
+                                0xABCD, _Y_ROOT, bool(y)
+                            )
+                        else:
+                            assert (reply.exc_cause, reply.value) == (cause, va)
+                        break
+                await bus.step()
+            else:
+                raise TimeoutError("no translated capability result")
 
 
 if RVY_HYBRID:

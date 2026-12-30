@@ -6094,15 +6094,39 @@ module tomasulo_wrapper #(
     assign lq_addr_update_yauth = i_translation_active ? dmmu_out_yauth : mem_iss_yauth;
     assign lq_addr_update_store_hi_tag =
         i_translation_active ? dmmu_out_store_hi_tag : mem_iss_store_hi_tag;
-    // A capability-width op that the MMU resolved clean to a physical
-    // address it may not use: outside pma_cap_ok, or for a capability atomic
-    // outside pma_cap_atomic_ok. The MMU's atomic PMA class, which every
-    // capability-width op takes, already refuses device pages and NC and IO
-    // mappings; this adds the memory the class admits and those sets do not.
+    // Every clean capability translation has passed pma_atomic_ok. It
+    // can only be cached memory or local RAM. Where the latter is below
+    // DDR, a lower-bound test distinguishes them without testing the end
+    // of DDR again. An atomic always requires cached memory.
+    function automatic logic cap_region_denied(input logic [riscv_pkg::XLEN-1:0] addr,
+                                               input logic is_atomic, input logic low_ram_caps);
+      if (riscv_pkg::PmaUncachedBase <= riscv_pkg::PmaUncachedLimit &&
+            riscv_pkg::PmaUncachedLimit <= riscv_pkg::DdrBase)
+        cap_region_denied = (is_atomic || !low_ram_caps) && (addr < riscv_pkg::DdrBase);
+      else
+        cap_region_denied = is_atomic ? !riscv_pkg::pma_cap_atomic_ok(
+            addr
+        ) : !riscv_pkg::pma_cap_ok(
+            addr, low_ram_caps
+        );
+    endfunction
     assign dmmu_out_cap_pma_fault = dmmu_out_is_cap &&
         (dmmu_out_fault == riscv_pkg::DFAULT_NONE) &&
-        (dmmu_out_y.is_cap_atomic ? !riscv_pkg::pma_cap_atomic_ok(dmmu_out_addr) :
-                                    !riscv_pkg::pma_cap_ok(dmmu_out_addr, LOW_RAM_CAPS));
+        cap_region_denied(dmmu_out_addr, dmmu_out_y.is_cap_atomic, LOW_RAM_CAPS);
+`ifndef SYNTHESIS
+`ifndef FORMAL
+    always_ff @(posedge i_clk) begin
+      if (sc_check_armed && i_rst_n && dmmu_out_valid && dmmu_out_is_cap &&
+          dmmu_out_fault == riscv_pkg::DFAULT_NONE) begin
+        p_cap_memory_class : assert (riscv_pkg::pma_atomic_ok(dmmu_out_addr));
+        p_cap_physical_access :
+        assert (dmmu_out_cap_pma_fault ==
+                (dmmu_out_y.is_cap_atomic ? !riscv_pkg::pma_cap_atomic_ok(dmmu_out_addr) :
+                 !riscv_pkg::pma_cap_ok(dmmu_out_addr, LOW_RAM_CAPS)));
+      end
+    end
+`endif
+`endif
 
     // The MMU's capability interface. The data
     // MMU takes three bits with the issue (u_dmmu above) and returns the

@@ -48,7 +48,8 @@ smtbmc boolector
 #   dmmu_leaf_bmc: for every op, leaf and CSR state, the data MMU's leaf result
 #     (fault, CHERI cause, tag clear) on a DTLB hit and on a walk response
 #     equals riscv_pkg::ypte_leaf_verdict, the order of the translation
-#     algorithm; a CHERI cause is a page fault with the VA; an op that is
+#     algorithm. Misalignment suppresses a tag clear only on a clean leaf.
+#     A CHERI cause is a page fault with the VA. An op that is
 #     not marked as a capability access meets no capability rule.
 #   dmmu_capture: the registered packets, bypass and look-ahead of
 #     dmmu_capture.sby with capability ops present.
@@ -89,7 +90,7 @@ dmmu_capture_cover: select -assert-count 18 t:$check r:FLAVOR=assert %i
 dmmu_capture_cover: select -assert-count 8 t:$check r:FLAVOR=cover %i
 dmmu_capture_prove: select -assert-count 18 t:$check r:FLAVOR=assert %i
 dmmu_capture_prove: select -assert-count 8 t:$check r:FLAVOR=cover %i
-dmmu_leaf_bmc: select -assert-count 20 t:$check r:FLAVOR=assert %i
+dmmu_leaf_bmc: select -assert-count 23 t:$check r:FLAVOR=assert %i
 l2tlb_bmc: select -assert-count 14 t:$check r:FLAVOR=assert %i
 l2tlb_bmc: select -assert-count 24 t:$check r:FLAVOR=cover %i
 l2tlb_cover: select -assert-count 14 t:$check r:FLAVOR=assert %i

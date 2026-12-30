@@ -532,6 +532,12 @@ module dmmu (
     leaf_priv_ok = u ? (i_eff_priv_u || i_sum) : !i_eff_priv_u;
   endfunction
   logic tlb_tag_mem, s1c_tag_mem, walk_tag_mem, walk_leaf, walk_a0;
+  logic tlb_store_refused, tlb_load_stale, tlb_load_clear;
+`ifndef FROST_RVY
+  assign tlb_store_refused = 1'b0;
+  assign tlb_load_stale = 1'b0;
+  assign tlb_load_clear = 1'b0;
+`endif
   logic tlb_y_store, tlb_y_load, s1c_y_store, s1c_y_load, walk_y_store, walk_y_load;
   assign walk_leaf = (i_walk_resp.fault_kind == riscv_pkg::DFAULT_NONE) ||
       ((i_walk_resp.fault_kind == riscv_pkg::DFAULT_ACCESS) &&
@@ -540,16 +546,10 @@ module dmmu (
     assign tlb_tag_mem = tlb_atomic_page[0] && !tlb_hi_nonzero[0];
     assign walk_tag_mem = walk_atomic_page && !walk_hi_nonzero;
     assign walk_a0 = i_walk_resp_rvy.leaf_a0 && (i_walk_resp.fault_kind == riscv_pkg::DFAULT_PAGE);
-    assign tlb_y_store = s1_y_store_tag && leaf_priv_ok(
-        tlb_u[0]
-    ) && (riscv_pkg::ypte_store_refused(
-        tlb_rvy[0], i_yrge, tlb_tag_mem
-    ) || (tlb_w[0] && riscv_pkg::ypte_store_not_dirty(
-        tlb_rvy[0], i_yrge, tlb_tag_mem
-    )));
-    assign tlb_y_load = s1_y_load_c && riscv_pkg::ypte_load_stale(
-        tlb_rvy[0], tlb_u[0], i_yrge, tlb_tag_mem, i_uyrg, i_syrg
-    );
+    // The DTLB checks each candidate leaf before the lowest match
+    // selects it. Apply the access's own tag and C qualifiers here.
+    assign tlb_y_store = s1_y_store_tag && tlb_store_refused;
+    assign tlb_y_load = s1_y_load_c && tlb_load_stale;
     assign walk_y_store = s1_y_store_tag && (walk_leaf || walk_a0) && leaf_priv_ok(
         i_walk_resp.perm_u
     ) && (riscv_pkg::ypte_store_refused(
@@ -683,10 +683,8 @@ module dmmu (
   // RVY: a clean capability access through a page that clears loaded tags.
   logic tlb_y_clear, s1c_y_clear, walk_y_clear;
   if (riscv_pkg::RVY) begin : gen_rvy_clear
-    assign tlb_y_clear = s1_y.cap && (tlb_fault == riscv_pkg::DFAULT_NONE) &&
-        riscv_pkg::ypte_load_clear(
-        tlb_rvy[0], i_yrge, tlb_tag_mem
-    );
+    assign tlb_y_clear = s1_y.cap && tlb_clean_hit[0] && !tlb_y_store && !tlb_y_load &&
+        tlb_load_clear;
     assign s1c_y_clear = s1_y.cap && (s1c_fault == riscv_pkg::DFAULT_NONE) &&
         riscv_pkg::ypte_load_clear(
         s1c_rvy, i_yrge, s1c_tag_mem
@@ -772,18 +770,19 @@ module dmmu (
     always_comb begin
       resolve_y_fault = riscv_pkg::YPTE_FAULT_NONE;
       resolve_y_clear = 1'b0;
-      // Misalignment wins only over a clean translation (as resolve_fault).
-      if (s1_valid_q && !(clean_translation && i_trap_misaligned && s1_misaligned) &&
-          !s1_noncanonical) begin
+      // A capability cause already implies a translation fault, so
+      // misalignment cannot mask it. A tag clear requires a clean leaf
+      // and is suppressed on misalignment.
+      if (s1_valid_q && !s1_noncanonical) begin
         if (tlb_hit[0]) begin
           resolve_y_fault = tlb_y_fault;
-          resolve_y_clear = tlb_y_clear;
+          resolve_y_clear = tlb_y_clear && !(i_trap_misaligned && s1_misaligned);
         end else if (s1c_hit) begin
           resolve_y_fault = s1c_y_fault;
-          resolve_y_clear = s1c_y_clear;
+          resolve_y_clear = s1c_y_clear && !(i_trap_misaligned && s1_misaligned);
         end else if (walk_resp_for_s1) begin
           resolve_y_fault = walk_y_fault;
-          resolve_y_clear = walk_y_clear;
+          resolve_y_clear = walk_y_clear && !(i_trap_misaligned && s1_misaligned);
         end
       end
     end
@@ -1741,6 +1740,14 @@ module dmmu (
       .o_level(),
       .o_pbmt(tlb_pbmt),
       .o_rvy(tlb_rvy),
+`ifdef FROST_RVY
+      .i_yrge(i_yrge),
+      .i_uyrg(i_uyrg),
+      .i_syrg(i_syrg),
+      .o_y_store_refused(tlb_store_refused),
+      .o_y_load_stale(tlb_load_stale),
+      .o_y_load_clear(tlb_load_clear),
+`endif
       .o_device_page(tlb_device_page),
       .i_perm_store({2'b11, s1_q.store_perms}),
       .i_perm_priv_u(i_eff_priv_u),
@@ -1776,8 +1783,8 @@ module dmmu (
 
   // The capture proof deletes the DTLB. Its clean-hit verdict is its hit with
   // no fault, as the DTLB's own checks prove. The MMIO proof reads the DTLB.
-  // With RVY the DTLB's verdict does not know the entry's two capability
-  // faults (DMMU_TLB_CLEAN0 applies them), so the relation names its own terms.
+  // The DTLB reports its capability decisions separately from clean_hit.
+  // DMMU_TLB_CLEAN0 applies them after the operation qualifiers.
 `ifdef DMMU_CAPTURE_LOCAL_PROOF
   if (riscv_pkg::RVY) begin : gen_rvy_capture_tlb
     always_comb
@@ -1903,6 +1910,23 @@ module dmmu (
         p_rvy_walk_leaf_order :
         assert ({walk_fault, walk_y_fault, walk_y_clear} ==
                 {walk_ref.fault, walk_ref.y_fault, walk_ref.load_clear});
+      end
+      // Check the cause and tag-clear priority after the hit select,
+      // including any coincidence with the misalignment trap.
+      if (armed && s1_valid_q && !s1_noncanonical &&
+          (tlb_hit[0] || s1c_hit || walk_resp_for_s1)) begin
+        if (clean_translation && i_trap_misaligned && s1_misaligned) begin
+          p_rvy_misalign_clean :
+          assert (resolve_y_fault == riscv_pkg::YPTE_FAULT_NONE && !resolve_y_clear);
+        end else begin
+          p_rvy_selected_leaf :
+          assert ({resolve_y_fault, resolve_y_clear} ==
+                  (tlb_hit[0] ? {tlb_y_fault, tlb_y_clear} :
+                   s1c_hit ? {s1c_y_fault, s1c_y_clear} : {walk_y_fault, walk_y_clear}));
+        end
+      end
+      if (armed && s1_y.cap && resolve_pa) begin
+        p_rvy_clean_memory : assert (riscv_pkg::pma_atomic_ok(resolve_addr));
       end
       // A refused walk that carries no leaf keeps its own fault.
       if (armed && s1_valid_q && walk_resp_for_s1 && !(walk_leaf || walk_a0)) begin

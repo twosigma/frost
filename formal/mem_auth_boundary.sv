@@ -47,6 +47,9 @@ module mem_auth_boundary (
     input logic mem_rs_issue_staged,
     input logic check_bounds,
     input logic f_ready,
+    input logic [riscv_pkg::XLEN-1:0] f_pa,
+    input logic f_cap_atomic,
+    input logic f_low_ram_caps,
     input logic mem_iss_is_cap,
     input logic mem_rs_issue_is_cbo,
     input logic mem_iss_cbo_whole,
@@ -227,6 +230,35 @@ module mem_auth_boundary (
     if (mem_rs_issue_staged && check_bounds &&
         (o_mem_rs_issue.mem_needs_sq || o_mem_rs_issue.mem_needs_lq) && !decoded_q)
       p_hold_for_answer : assert (mem_auth_wait);
+  end
+
+  // A clean capability translation is in Normal memory
+  // (dmmu p_rvy_clean_memory). Check both choices of local RAM support.
+  // COPY BEGIN cap_region_denied
+  function automatic logic cap_region_denied(input logic [riscv_pkg::XLEN-1:0] addr,
+                                             input logic is_atomic, input logic low_ram_caps);
+    if (riscv_pkg::PmaUncachedBase <= riscv_pkg::PmaUncachedLimit &&
+          riscv_pkg::PmaUncachedLimit <= riscv_pkg::DdrBase)
+      cap_region_denied = (is_atomic || !low_ram_caps) && (addr < riscv_pkg::DdrBase);
+    else
+      cap_region_denied = is_atomic ? !riscv_pkg::pma_cap_atomic_ok(
+          addr
+      ) : !riscv_pkg::pma_cap_ok(
+          addr, low_ram_caps
+      );
+  endfunction
+  // COPY END
+  always_comb begin
+    if (riscv_pkg::pma_atomic_ok(f_pa)) begin
+      p_legal_region :
+      assert (cap_region_denied(
+          f_pa, f_cap_atomic, f_low_ram_caps
+      ) == (f_cap_atomic ? !riscv_pkg::pma_cap_atomic_ok(
+          f_pa
+      ) : !riscv_pkg::pma_cap_ok(
+          f_pa, f_low_ram_caps
+      )));
+    end
   end
 
   // The data MMU's guarantee (dmmu p_rvy_refused_leaves_as_fault).
