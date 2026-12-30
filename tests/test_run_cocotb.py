@@ -12965,6 +12965,7 @@ _RVY_DIRECTED_DDEFINE_RE = re.compile(r"^-D[A-Za-z_][A-Za-z0-9_]*(?:=.*)?$")
 _RVY_DIRECTED_PARAM_RE = re.compile(
     r"^-G[A-Za-z_][A-Za-z0-9_]*=(?:(?:\d+)?'[sS]?[bBoOdDhH][0-9a-fA-F_]+|[0-9a-zA-Z_]+)$"
 )
+_RVY_DIRECTED_THREADS_RE = re.compile(r"^[1-9]\d*$")
 
 
 def _validate_rvy_directed_args(
@@ -12986,7 +12987,33 @@ def _validate_rvy_directed_args(
                     f"{source_name}: expansion character in '{token}' is refused; "
                     "pass explicit +define+, -D or -G arguments in FROST_VERILATOR_EXTRA_ARGS"
                 )
-    for token in tokens:
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        if "FROST_CPU_CONFIG" in token:
+            raise ValueError(
+                f"{source_name}: macro FROST_CPU_CONFIG ('{token}') is refused on RVY "
+                "directed lanes; remove it and pass explicit defines in "
+                "FROST_VERILATOR_EXTRA_ARGS"
+            )
+        if token == "--threads":
+            if i + 1 >= len(tokens) or not _RVY_DIRECTED_THREADS_RE.match(
+                tokens[i + 1]
+            ):
+                raise ValueError(
+                    f"{source_name}: --threads requires a positive integer on RVY "
+                    "directed lanes"
+                )
+            i += 2
+            continue
+        if token.startswith("--threads="):
+            if not _RVY_DIRECTED_THREADS_RE.match(token.split("=", 1)[1]):
+                raise ValueError(
+                    f"{source_name}: '{token}' requires a positive integer on RVY "
+                    "directed lanes"
+                )
+            i += 1
+            continue
         if _RVY_DIRECTED_PLUSDEFINE_RE.match(token) or _RVY_DIRECTED_DDEFINE_RE.match(
             token
         ):
@@ -13002,8 +13029,10 @@ def _validate_rvy_directed_args(
                         "use +define+FROST_RVY=1, +define+FROST_RVY_HYBRID=1 or "
                         "+define+FROST_RVY_EXTERNAL_TAGS=0|1 (or -D equivalents)"
                     )
+            i += 1
             continue
         if _RVY_DIRECTED_PARAM_RE.match(token) or token in RVY_DIRECTED_ALLOWED_FLAGS:
+            i += 1
             continue
         raise ValueError(
             f"{source_name}: unsupported option '{token}' for RVY directed lane; "
@@ -14682,6 +14711,7 @@ class CocotbRunner:
         # Verilator arguments like -GMEM_RESPONSE_ERRORS=1 are ordinary text.
         output = f"{simulation_result.stdout or ''}\n{simulation_result.stderr or ''}"
         output = re.sub(r"\x1b\[[0-9;]*m", "", output)
+        stray_verdict = False
         if self.app_name == "rvy_directed":
             expected_path = self._resolve_rvy_directed_console(
                 self._effective_rvy_profile(), announce=False
@@ -14691,6 +14721,7 @@ class CocotbRunner:
                 output = _strip_accepted_transcript(
                     output, ref_file.read_text(encoding="utf-8").splitlines()
                 )
+                stray_verdict = "<<PASS>>" in output or "<<FAIL>>" in output
         diagnostic = re.search(
             r"^\s*(?:[\d.]+\s*(?:fs|ps|ns|us|ms|s)\s+)?(?:ERROR[:\s]|CRITICAL\s|%Error\b|"
             r"AssertionError\b|Test Failed:|\*\* TEST FAILED \*\*|FAIL:|FAILED\b|failed:)",
@@ -14703,7 +14734,7 @@ class CocotbRunner:
             output,
             re.MULTILINE,
         )
-        return diagnostic is not None or summary is not None
+        return diagnostic is not None or summary is not None or stray_verdict
 
     def _get_sim_build_dir(self, env: Mapping[str, str] | None = None) -> Path:
         """Return sim_build directory, honoring SIM_BUILD if set."""

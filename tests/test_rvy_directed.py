@@ -443,6 +443,26 @@ def test_captured_check_for_failures_ignores_only_accepted_transcript(
     corrupt = subprocess.CompletedProcess([], 0, stdout=boot1 + bad_boot2, stderr="")
     assert runner.check_for_failures(corrupt) is True
 
+    # Any <<PASS>> or <<FAIL>> outside the accepted transcript fails.
+    for marker in ("<<PASS>>", "<<FAIL>>"):
+        before = subprocess.CompletedProcess(
+            [], 0, stdout=f"{marker}\n" + boot1 + boot2, stderr=""
+        )
+        inside_sim = subprocess.CompletedProcess(
+            [],
+            0,
+            stdout=boot1 + f" 1500.00ns INFO     test    saw {marker}\n" + boot2,
+            stderr="",
+        )
+        after_line = subprocess.CompletedProcess(
+            [], 0, stdout=boot1 + boot2 + f"{marker}\n", stderr=""
+        )
+        glued_after = subprocess.CompletedProcess(
+            [], 0, stdout=boot1 + ruled.rstrip("\n") + marker + "\n", stderr=""
+        )
+        for case in (before, inside_sim, after_line, glued_after):
+            assert runner.check_for_failures(case) is True
+
 
 @pytest.mark.parametrize(
     ("program_profile", "args", "valid"),
@@ -497,6 +517,9 @@ def test_runner_rejects_mismatched_directed_profile_before_compile(
         ((), "rvy0"),
         (("-GVECTOR=1", "-GVLEN=256", "--assert"), "rvy0"),
         ("-GVLEN=32'd256 -GBOOT_ADDR=64'h1000", "rvy0"),
+        ("--threads 2", "rvy0"),
+        (("--threads", "2"), "rvy0"),
+        (("--threads=2",), "rvy0"),
         (
             (
                 "--assert",
@@ -561,6 +584,11 @@ def test_rvy_directed_design_profile_accepts_repo_spellings(
         (("-DFROST_RVY_HYBRID=0",), "-DFROST_RVY_HYBRID=0"),
         (("-DFROST_RVY_PURECAP=1",), "-DFROST_RVY_PURECAP=1"),
         (("-D", "FROST_RVY=1"), "-D"),
+        (("--threads",), "--threads"),
+        (("--threads", "0"), "--threads"),
+        (("--threads", "abc"), "--threads"),
+        (("--threads", "-f"), "--threads"),
+        (("--threads=0",), "--threads=0"),
         ("$(FROST_REVIEW_PROFILE)", "FROST_VERILATOR_EXTRA_ARGS"),
         ("`echo -DFROST_RVY=1`", "FROST_VERILATOR_EXTRA_ARGS"),
     ],
@@ -612,6 +640,41 @@ def test_runner_refuses_make_header_and_profile_indirections(
     with pytest.raises(ValueError) as exc_info:
         runner._compile_app()
     assert env_var in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    "env_var",
+    [
+        "FROST_VERILATOR_EXTRA_ARGS",
+        "EXTRA_ARGS",
+        "COMPILE_ARGS",
+        "SIM_ARGS",
+        "PLUSARGS",
+        "COCOTB_PLUSARGS",
+        "BUILD_ARGS",
+        "FROST_DDR_TIMING_ARGS",
+        "FROST_DDR_PROFILE_ARGS",
+    ],
+)
+def test_runner_refuses_frost_cpu_config_macro_in_all_arg_vars(
+    monkeypatch: pytest.MonkeyPatch, env_var: str
+) -> None:
+    """Refuse FROST_CPU_CONFIG (-D, +define+, -U, quoted or not) in every arg var."""
+    monkeypatch.delenv("FROST_RVY_LLVM", raising=False)
+    for spelling in (
+        "-DFROST_CPU_CONFIG=hybrid.svh",
+        '-DFROST_CPU_CONFIG="hybrid.svh"',
+        "'-DFROST_CPU_CONFIG=\"hybrid.svh\"'",
+        "+define+FROST_CPU_CONFIG=hybrid.svh",
+        "'+define+FROST_CPU_CONFIG=\"hybrid.svh\"'",
+        "-UFROST_CPU_CONFIG",
+    ):
+        monkeypatch.setenv(env_var, spelling)
+        runner = CocotbRunner.for_test("rvy_directed_rvy0_csr_pmm")
+        with pytest.raises(ValueError) as exc_info:
+            runner._compile_app()
+        msg = str(exc_info.value)
+        assert env_var in msg and "FROST_CPU_CONFIG" in msg, (env_var, spelling, msg)
 
 
 def test_ci_static_args_and_directed_registry_entries_are_accepted() -> None:
