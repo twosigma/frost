@@ -92,9 +92,14 @@ proc get_hw_axis {name} {return $name}
 proc get_hw_axi_txns {name} {return $name}
 proc create_hw_axi_txn {name axi args} {puts "$axi $args"}
 proc run_hw_axi {name} {}
+proc refresh_hw_axi {axi} {set ::refreshed($axi) 1}
 proc delete_hw_axi_txn {name} {}
-proc get_property {prop txn} {
-    if {[string match STATUS.* $prop]} {return OKAY}
+proc get_property {prop object} {
+    if {[string match STATUS.* $prop]} {
+        # A property of the master, as of its last refresh_hw_axi.
+        if {![info exists ::refreshed($object)]} {error "no $prop on $object"}
+        return OKAY
+    }
     return $::value
 }
 set value 00000001
@@ -125,32 +130,50 @@ x3::expect raw [x3_read ddr 0x400002c0 2] 0x0100003fff03f807
     ]
 
 
+@pytest.mark.parametrize("raises", [False, True])
 @pytest.mark.parametrize("response", ["DECERR", "SLVERR"])
-def test_inject_stops_at_a_refused_write(tmp_path: Path, response: str) -> None:
+def test_inject_stops_at_a_refused_write(
+    tmp_path: Path, response: str, raises: bool
+) -> None:
     """A refused injection write ends the injection before DDR is written."""
+    # Vivado keeps a response on the master, not on the transaction, and
+    # get_property shows what refresh_hw_axi last read.
     output = run_tcl(
         tmp_path,
         """
 proc get_hw_axis {name} {return $name}
 proc get_hw_axi_txns {name} {return $name}
-proc create_hw_axi_txn {name axi args} {puts "$axi $args"}
-proc run_hw_axi {name} {}
+proc create_hw_axi_txn {name axi args} {
+    puts "$axi $args"
+    set ::type($name) [dict get $args -type]
+}
+proc run_hw_axi {name} {
+    if {$::type($name) eq "read"} {
+        set ::core(STATUS.RRESP) OKAY
+        return
+    }
+    set ::core(STATUS.BRESP) RESPONSE
+    if {RAISES} {error "AXI transaction write error condition"}
+}
+proc refresh_hw_axi {axi} {array set ::shown [array get ::core]}
 proc delete_hw_axi_txn {name} {}
-proc get_property {prop txn} {
-    if {$prop eq "STATUS.BRESP"} {return RESPONSE}
-    if {$prop eq "STATUS.RRESP"} {return OKAY}
-    return 00000001
+proc get_property {prop object} {
+    if {![string match STATUS.* $prop]} {return 00000001}
+    if {$object ne "ddr"} {error "no $prop on $object"}
+    return $::shown($prop)
 }
 if {![catch {x3_inject ddr 0xbfffffc0 ce a55aa55a} message]} {error "not refused"}
 puts $message
-""".replace("RESPONSE", response),
+""".replace("RESPONSE", response).replace("RAISES", str(int(raises))),
     )
     lines = output.splitlines()
     assert lines[:2] == [
         "ddr -type read -address 0x40000008 -len 1",
         "ddr -type write -address 0x40000300 -len 1 -data 00000001",
     ]
-    assert lines[2].startswith("Refused write of 0x40000300")
+    assert lines[2].startswith(
+        f"Refused write of 0x40000300: response '{response}' from ddr"
+    )
     assert ("--no-rvy" in lines[2]) == (response == "DECERR")
     assert not any("-len 16" in line for line in lines)
 

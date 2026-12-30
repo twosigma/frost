@@ -1095,6 +1095,7 @@ def _run_tcl_loader(
     masters: dict[str, dict[str, str]] | None = None,
     tag_table: str | None = None,
     responses: dict[str, str] | None = None,
+    run_raises: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     """Run the loader with a simulated device and trace its completed AXI writes.
 
@@ -1103,7 +1104,10 @@ def _run_tcl_loader(
     properties it reports. ``tag_table`` is the loader's 8th argument; only with
     it "0" may the loader read, to probe for a capability tag table.
     ``responses`` gives the AXI response of the transaction named by a key, as
-    a capability design reports refusals; the others are OKAY.
+    a capability design reports refusals; the others are OKAY. As in Vivado, a
+    response is a property of the master, not of the transaction, and shows what
+    refresh_hw_axi last read. ``run_raises`` makes run_hw_axi itself fail on a
+    response other than OKAY.
     """
     if masters is None:
         masters = {"bram": BRAM_MASTER, "ddr": DDR_MASTER}
@@ -1139,17 +1143,15 @@ proc get_property {key object} {
         return $::env(TEST_PART)
     }
     if {$key eq "NAME"} {return $object}
-    if {$key in {STATUS.BRESP STATUS.RRESP}} {
-        if {[dict exists $::env(TEST_RESPONSES) $object]} {
-            return [dict get $::env(TEST_RESPONSES) $object]
-        }
-        return OKAY
+    if {[string match STATUS.* $key]} {
+        return [dict get $::shown_status $object $key]
     }
     # Reading a property that an object does not have is an error.
     return [dict get $::env(TEST_AXI_MASTERS) $object $key]
 }
 proc create_hw_axi_txn {name axi args} {
     if {[info exists ::transactions($name)]} {error "transaction $name exists"}
+    set ::master($name) $axi
     if {[dict get $args -type] eq "read" && $::env(TEST_PROBE) ne ""} {
         set ::transactions($name) "read:$axi:[dict get $args -address]:[dict get $args -len]"
         return
@@ -1169,15 +1171,35 @@ proc delete_hw_axi_txn {names} {
     foreach name $names {unset ::transactions($name)}
 }
 set completed_writes 0
+set core_status {}
+set shown_status {}
 proc run_hw_axi {names} {
     foreach name $names {
-        if {[string match "read:*" $::transactions($name)]} {
-            puts "READ:$name:$::transactions($name)"
-            continue
+        set read [string match "read:*" $::transactions($name)]
+        if {!$read && $::completed_writes == $::env(TEST_FAIL_AT)} {
+            error "injected transfer failure"
         }
-        if {$::completed_writes == $::env(TEST_FAIL_AT)} {error "injected transfer failure"}
-        incr ::completed_writes
-        puts "WRITE:$name:$::transactions($name)"
+        if {$read} {
+            puts "READ:$name:$::transactions($name)"
+        } else {
+            incr ::completed_writes
+            puts "WRITE:$name:$::transactions($name)"
+        }
+        # The core keeps the response of its last read and of its last write.
+        set response OKAY
+        if {[dict exists $::env(TEST_RESPONSES) $name]} {
+            set response [dict get $::env(TEST_RESPONSES) $name]
+        }
+        set property [expr {$read ? "STATUS.RRESP" : "STATUS.BRESP"}]
+        dict set ::core_status $::master($name) $property $response
+        if {$response ne "OKAY" && $::env(TEST_RUN_RAISES) eq "1"} {
+            error "AXI transaction error condition"
+        }
+    }
+}
+proc refresh_hw_axi {axi} {
+    if {[dict exists $::core_status $axi]} {
+        dict set ::shown_status $axi [dict get $::core_status $axi]
     }
 }
 proc after {milliseconds} {puts "PAUSE:$milliseconds"}
@@ -1191,6 +1213,7 @@ source $actual_script
     env["TEST_PART"] = part
     env["TEST_PROBE"] = tag_table if tag_table == "0" else ""
     env["TEST_RESPONSES"] = _tcl_dict(responses or {})
+    env["TEST_RUN_RAISES"] = str(int(run_raises))
     env["TEST_AXI_MASTERS"] = _tcl_dict(
         {name: _tcl_dict(properties) for name, properties in masters.items()}
     )
@@ -1465,9 +1488,15 @@ def test_tcl_loader_stall_past_the_timer(tmp_path: Path, window_words: int) -> N
         ("vcu118", "xcvu9p-flga2104-2L-e", "0x7f000000"),
     ),
 )
+@pytest.mark.parametrize("run_raises", [False, True])
 @pytest.mark.parametrize("response", ["OKAY", "DECERR"])
 def test_tcl_loader_probes_for_a_tag_table(
-    tmp_path: Path, board: str, part: str, offset: str, response: str
+    tmp_path: Path,
+    board: str,
+    part: str,
+    offset: str,
+    response: str,
+    run_raises: bool,
 ) -> None:
     """An image built without a tag table is refused on a design that has one."""
     result = _run_tcl_loader(
@@ -1476,6 +1505,7 @@ def test_tcl_loader_probes_for_a_tag_table(
         part=part,
         tag_table="0",
         responses={"tagprobe": response},
+        run_raises=run_raises,
     )
     assert f"READ:tagprobe:read:ddr:{offset}:1" in result.stdout
     writes = _completed_writes(result.stdout)
@@ -1485,12 +1515,33 @@ def test_tcl_loader_probes_for_a_tag_table(
         assert not writes
     else:
         assert result.returncode == 0, result.stderr
+        assert "WARNING:" not in result.stdout
         assert writes[-1] == ("bram", COMMAND_WORD, [RELEASE_KEY])
 
 
+@pytest.mark.parametrize("run_raises", [False, True])
+def test_tcl_loader_goes_on_after_another_probe_failure(
+    tmp_path: Path, run_raises: bool
+) -> None:
+    """Only a design with a tag table answers DECERR: another error warns."""
+    result = _run_tcl_loader(
+        tmp_path,
+        tag_table="0",
+        responses={"tagprobe": "SLVERR"},
+        run_raises=run_raises,
+    )
+    assert result.returncode == 0, result.stderr
+    assert (
+        "WARNING: could not read DDR offset 0x3f800000: response 'SLVERR' from ddr"
+        in result.stdout
+    )
+    assert _completed_writes(result.stdout)[-1] == ("bram", COMMAND_WORD, [RELEASE_KEY])
+
+
+@pytest.mark.parametrize("run_raises", [False, True])
 @pytest.mark.parametrize("response", ["OKAY", "DECERR", "SLVERR"])
 def test_tcl_capability_loads_check_every_ddr_write(
-    tmp_path: Path, response: str
+    tmp_path: Path, response: str, run_raises: bool
 ) -> None:
     """A refused DDR write stops the load before the CPU is released."""
     result = _run_tcl_loader(
@@ -1498,6 +1549,7 @@ def test_tcl_capability_loads_check_every_ddr_write(
         ddr_image="00000013\n" * 3,
         tag_table="1",
         responses={"ddrwr0": response},
+        run_raises=run_raises,
     )
     assert "READ:" not in result.stdout
     released = ("bram", COMMAND_WORD, [RELEASE_KEY])
@@ -2011,6 +2063,7 @@ set actual_script [lindex $argv 0]
 set argv [lrange $argv 1 end]
 set argc [llength $argv]
 set txn_count 0
+proc refresh_hw_axi {axi} {set ::refreshed($axi) 1}
 proc open_hw_manager {} {puts OPEN_MANAGER}
 proc connect_hw_server {args} {puts "CONNECT:$args"}
 proc get_hw_targets {} {return [list [lindex $::argv 0]]}
@@ -2028,7 +2081,11 @@ proc get_property {key object} {
         CELL_NAME {return [dict get {bram jtag_to_axi_bridge ddr ddr_subsys/jtag_axi_ddr} $object]}
         NAME {return $object}
         STATUS.RRESP {
-            if {[info exists ::env(TEST_WALK_REFUSED)]} {return DECERR}
+            # A property of the master, as of its last refresh_hw_axi.
+            if {![info exists ::refreshed($object)]} {error "no $key on $object"}
+            if {[info exists ::env(TEST_WALK_RESPONSE)]} {
+                return $::env(TEST_WALK_RESPONSE)
+            }
             return OKAY
         }
         DATA {
@@ -2398,15 +2455,20 @@ def test_walk_jtag_readback(
         ]
         assert txns[4] == f"TXN ddr -type read -address {offsets[-1] + 64:#010x} -len 1"
 
-    # A capability design refuses these reads: stop at the first.
-    monkeypatch.setenv("TEST_WALK_REFUSED", "1")
-    assert ecc.main() == 1
-    captured = capsys.readouterr()
-    assert "DDR walk readback refused" in captured.out + captured.err
-    transcript = results[-1].stdout.splitlines()
-    assert [line for line in transcript if line.startswith("TXN ")] == [
-        "TXN ddr -type read -address 0x00000000 -len 16"
-    ]
+    # A capability design refuses these reads: stop at the first. Another error
+    # response stops the walk too, without naming the build option.
+    for response in ("DECERR", "SLVERR"):
+        monkeypatch.setenv("TEST_WALK_RESPONSE", response)
+        assert ecc.main() == 1
+        captured = capsys.readouterr()
+        said = captured.out + captured.err
+        assert "DDR walk readback refused" in said
+        assert f"response '{response}' from ddr" in said
+        assert ("--no-rvy" in said) == (response == "DECERR")
+        transcript = results[-1].stdout.splitlines()
+        assert [line for line in transcript if line.startswith("TXN ")] == [
+            "TXN ddr -type read -address 0x00000000 -len 16"
+        ]
 
 
 def test_ecc_register_offsets_match_the_controller() -> None:

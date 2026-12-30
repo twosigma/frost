@@ -27,7 +27,7 @@
 #
 # A capability design takes a limit_bytes: the region offset of its tag table,
 # which the image must end below. It takes DDR writes only while the CPU is
-# held, and every write response must be OKAY.
+# held, and a refused write ends the load.
 
 # Share read_image_word from file_to_bram.tcl (already sourced by
 # load_software.tcl, and sourced here if file_to_ddr.tcl is used standalone).
@@ -50,10 +50,11 @@ proc count_ddr_words {firmware_filename} {
 }
 
 # Run the queued DDR write bursts and delete them. A capability design's
-# responses are checked: every one must be OKAY before the CPU is released.
-proc run_ddr_write_batch {checked} {
+# responses are checked: a refused write ends the load before the CPU is
+# released.
+proc run_ddr_write_batch {axi checked} {
     if {$checked} {
-        set refused [frost_run_ddr_txns ddrwr* STATUS.BRESP]
+        set refused [frost_run_ddr_txns $axi ddrwr* STATUS.BRESP]
         if {$refused ne ""} {
             error "DDR write refused: $refused"
         }
@@ -140,7 +141,7 @@ proc file2ddr {firmware_filename {axi_interface_name hw_axi_2} {burst_words 256}
             incr total_words $beats
             incr current_address [expr {4 * $beats}]
             if {$batch >= $batch_limit} {
-                run_ddr_write_batch $checked
+                run_ddr_write_batch $axi_interface_name $checked
                 set batch 0
                 puts "  DDR load progress: $total_words words"
                 flush stdout
@@ -154,7 +155,7 @@ proc file2ddr {firmware_filename {axi_interface_name hw_axi_2} {burst_words 256}
     }
 
     if {$batch > 0} {
-        run_ddr_write_batch $checked
+        run_ddr_write_batch $axi_interface_name $checked
     }
 
     if {$total_words != $expected_words} {
