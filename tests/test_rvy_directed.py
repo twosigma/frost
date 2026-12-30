@@ -805,7 +805,7 @@ RVY_CI_JOBS = {
 
 def rvy_ci_shards(job: str) -> list[dict[str, Any]]:
     """Return the shards of one of the workflow's RVY build jobs."""
-    import yaml  # type: ignore[import-untyped]
+    import yaml
 
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
     test = jobs[job]
