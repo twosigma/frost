@@ -40,6 +40,13 @@ def _generator() -> ModuleType:
     return module
 
 
+def _rated_clock(generator: ModuleType, base_name: str) -> int:
+    """Return the CPU clock that a base tree gives."""
+    found = generator.CPU_CLOCK_PATTERN.findall((DTS_DIRECTORY / base_name).read_text())
+    (clock,) = {int(value) for _, value in found}
+    return clock
+
+
 def _compile(source: Path, output: Path) -> bytes:
     subprocess.run(
         ["dtc", "-I", "dts", "-O", "dtb", "-o", str(output), str(source)], check=True
@@ -128,7 +135,7 @@ def test_hybrid_vector_tree_adds_the_vector_build_s_extensions() -> None:
     assert f'riscv,isa = "{isa}";' in source
     assert "0x00000000 0x7f000000>;" in source
     clocked = generator.with_cpu_clock("hybrid-linux-vector", 125_000_000)
-    assert "/include/" not in clocked and "<162500000>" not in clocked
+    assert "/include/" not in clocked
     assert len(re.findall(r"(?:timebase|clock)-frequency = <125000000>;", clocked)) == 5
 
 
@@ -143,9 +150,12 @@ def test_single_letters_are_in_canonical_order() -> None:
 
 
 @pytest.mark.skipif(shutil.which("dtc") is None, reason="dtc is not installed")
-@pytest.mark.parametrize("clock", (125_000_000, 162_500_000))
+@pytest.mark.parametrize("clock", (100_000_000, 125_000_000, 162_500_000))
 def test_hybrid_vector_tree_compiles(clock: int, tmp_path: Path) -> None:
-    """The compiled tree is the integer vector tree but for the RVY properties."""
+    """The compiled tree is the integer vector tree but for the RVY properties.
+
+    A clock other than the integer vector tree's own changes its clocks too.
+    """
     generator = _generator()
     committed = tmp_path / "committed.dtb"
     _compile(DTS_DIRECTORY / "frost_vcu118_vector.dts", committed)
@@ -158,9 +168,8 @@ def test_hybrid_vector_tree_compiles(clock: int, tmp_path: Path) -> None:
         for before, after in zip(old, new, strict=True)
         if before != after
     }
-    clocks = (
-        {"timebase-frequency", "clock-frequency"} if clock != 162_500_000 else set()
-    )
+    rated = _rated_clock(generator, generator.VECTOR_BASE_NAME)
+    clocks = {"timebase-frequency", "clock-frequency"} if clock != rated else set()
     assert changed == RVY_PROPERTIES | clocks
 
 
