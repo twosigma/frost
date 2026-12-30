@@ -62,8 +62,6 @@ DEFAULT_RVY = True
 # unit and without it: the fastest settings at which the design closes timing.
 VCU118_RVY_VECTOR_DEFAULT_CLOCK_FREQ = 125_000_000
 VCU118_RVY_SCALAR_DEFAULT_CLOCK_FREQ = 100_000_000
-# The X3's RVY build runs at half the board's CPU clock.
-X3_RVY_CLOCK_DIV = 2
 # Register stages on the cluster-memory links. The SLR1 cluster-memory floorplan
 # needs one register on each side of the SLR boundary.
 VCU118_MEMORY_LINK_STAGES = (0, 1, 2, 3)

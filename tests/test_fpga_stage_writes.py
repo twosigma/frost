@@ -112,7 +112,7 @@ def test_build_rechecks_placement_ancestry_before_physopt(
                 "fp_switches": fpga_build.FP_SWITCHES,
                 "normal_fetch_lines": 256,
                 "cpu_base_clock_hz": fpga_build.X3_BASE_CLOCK,
-                "cpu_clock_div": 1 + rvy,
+                "cpu_clock_div": 1,
                 "ddr_capacity_log2_bytes": 30,
                 "gty_rx_eq": fpga_build.GTY_RX_EQ_DEFAULT,
                 "rvy": rvy,

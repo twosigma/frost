@@ -63,7 +63,6 @@ from vcu118_metadata import (  # noqa: E402
     VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES,
     VCU118_RVY_VECTOR_DEFAULT_CLOCK_FREQ,
     VCU118_DEFAULT_VECTOR_VLEN,
-    X3_RVY_CLOCK_DIV,
     Vcu118Target,
     read_vcu118_bitstream_metadata,
 )
@@ -367,9 +366,7 @@ def board_clock_freq(
     vcu118_vector = board == "vcu118" and bool(vector)
     if recorded:
         rated = recorded
-    elif rvy_hybrid and board == "x3":
-        rated = int(BOARD_CONFIG[board]["clock_freq"]) // X3_RVY_CLOCK_DIV
-    elif rvy_hybrid:
+    elif rvy_hybrid and board == "vcu118":
         rated = (
             VCU118_RVY_VECTOR_DEFAULT_CLOCK_FREQ
             if vcu118_vector

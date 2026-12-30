@@ -1083,7 +1083,8 @@ def test_hybrid_build_refuses_wrong_combinations(
         ("vcu118", ["--no-rvy-hybrid"], ("1", None), "1", 125_000_000),
         ("vcu118", ["--no-rvy"], (None, None), "0", 200_000_000),
         ("vcu118", ["--no-rvy", "--vector"], (None, None), "1", 100_000_000),
-        ("x3", [], ("1", "1"), "1", 322_265_625 // 2),
+        ("x3", [], ("1", "1"), "1", 322_265_625),
+        ("x3", ["--no-rvy-hybrid"], ("1", None), "1", 322_265_625),
         ("x3", ["--cpu-clock-div", "1"], ("1", "1"), "1", 322_265_625),
         ("x3", ["--no-rvy"], (None, None), "1", 322_265_625),
     ),
@@ -1110,6 +1111,8 @@ def test_default_design(
         environment = fpga_build.os.environ
         rvy = environment.get("FROST_RVY"), environment.get("FROST_RVY_HYBRID")
         observed.append((rvy, environment["FROST_VECTOR"], hz))
+        if board == "x3":
+            assert environment["FROST_CPU_CLK_DIV"] == "1"
         return False
 
     monkeypatch.setattr(fpga_build, "compile_hello_world", compile_firmware)

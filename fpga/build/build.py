@@ -88,7 +88,6 @@ from vcu118_metadata import (  # noqa: E402
     VCU118_SCALAR_CLOCK_FREQ,
     VCU118_SPLIT_MIN_LINK_STAGES,
     VCU118_VECTOR_CLOCK_FREQ,
-    X3_RVY_CLOCK_DIV,
     read_vcu118_netlist_config,
     write_vcu118_bitstream_metadata,
     write_vcu118_netlist_config,
@@ -424,8 +423,9 @@ CPU_CLOCK_DIV_CHOICES = (1, 2, 3, 4)
 # build is rated at 200 MHz and takes VCU118_CPU_CLOCK_HZ_CHOICES. The vector
 # build's clock is VCU118_VECTOR_CLOCK_FREQ, the only one it has without RVY;
 # with RVY it takes VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES, some of them faster
-# (both lists are in vcu118_metadata.py). The RVY design does not close timing
-# at the rated clocks, so its default clock is its own. build.py exports a
+# (both lists are in vcu118_metadata.py). On the VCU118, the RVY design does
+# not close timing at the rated clocks, so its default clock is its own.
+# build.py exports a
 # clock other than the build's rated one as FROST_VCU118_CPU_CLK_HZ, which
 # build_step.tcl passes to synthesis as CPU_CLK_HZ and vcu118_ddr_bd.tcl gives
 # the block design's CPU clock port; at the rated clock the variable is unset
@@ -437,10 +437,10 @@ VCU118_CPU_CLOCK_ENV = "FROST_VCU118_CPU_CLK_HZ"
 def resolve_design_defaults(args: argparse.Namespace) -> None:
     """Fill the design options the command line leaves open.
 
-    The default design has RVY with Zyhybrid and the vector unit. The RVY
-    design does not close timing at the boards' rated clocks yet, so it takes
-    a slower clock by default. --no-rvy alone restores the design without RVY
-    and its defaults: the rated clock and, on the VCU118, no vector unit.
+    The default design has RVY with Zyhybrid and the vector unit. On the
+    VCU118, the RVY design does not close timing at the rated clocks yet, so it
+    takes a slower clock by default. --no-rvy alone restores the design without
+    RVY and its defaults: the rated clock and, on the VCU118, no vector unit.
     """
     if args.rvy is None:
         args.rvy = DEFAULT_RVY
@@ -448,10 +448,6 @@ def resolve_design_defaults(args: argparse.Namespace) -> None:
         args.rvy_hybrid = args.rvy
     if args.vector is None and args.board_name == "vcu118":
         args.vector = args.rvy
-    if args.cpu_clock_div is None:
-        args.cpu_clock_div = (
-            X3_RVY_CLOCK_DIV if args.rvy and args.board_name == "x3" else 1
-        )
     if args.cpu_clock_hz is None and args.rvy and args.board_name == "vcu118":
         args.cpu_clock_hz = (
             VCU118_RVY_VECTOR_DEFAULT_CLOCK_FREQ
@@ -4224,10 +4220,9 @@ Examples:
         "--cpu-clock-div",
         type=int,
         choices=CPU_CLOCK_DIV_CHOICES,
-        default=None,
+        default=1,
         metavar="N",
-        help="Divide the x3 CPU clock of 322265625 Hz by N (default: "
-        f"{X3_RVY_CLOCK_DIV}, or 1 with --no-rvy). Larger values "
+        help="Divide the x3 CPU clock of 322265625 Hz by N (default: 1). Larger values "
         "select the fast validation flow. When running the board, set "
         "FROST_CPU_CLK_HZ to the divided frequency.",
     )

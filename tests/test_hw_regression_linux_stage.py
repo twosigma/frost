@@ -7945,3 +7945,43 @@ def test_recorded_scalar_design_needs_no_design_options(
     else:
         assert hw.main() == 0
         assert stages == ["hello_world"]
+
+
+@pytest.mark.parametrize(
+    "board, options, expected_env",
+    [
+        ("x3", [], None),
+        ("x3", ["--no-rvy-hybrid"], None),
+        ("vcu118", [], "125000000"),
+        ("vcu118", ["--no-vector"], "100000000"),
+    ],
+    ids=["x3-hybrid", "x3-plain", "vcu118-hybrid-vec", "vcu118-hybrid-scalar"],
+)
+def test_rvy_regression_sets_clock_env_only_for_vcu118(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    board: str,
+    options: list[str],
+    expected_env: str | None,
+) -> None:
+    """Only VCU118 RVY overrides FROST_CPU_CLK_HZ; X3 leaves it unset."""
+    monkeypatch.setattr(hw, "DEFAULT_RVY", True)
+    monkeypatch.delenv(hw.CPU_CLK_ENV, raising=False)
+    monkeypatch.delenv("FROST_LINUX_RVY_HYBRID", raising=False)
+    fake_repo = tmp_path / "repo"
+    fake_repo.mkdir()
+    observed: list[str | None] = []
+
+    def fake_uart(*args: Any, **_kwargs: Any) -> dict[str, Any]:
+        observed.append(hw.os.environ.get(hw.CPU_CLK_ENV))
+        return {"stage": args[3].app, "status": "PASS", "elapsed": 0.1, "note": "ok"}
+
+    monkeypatch.setattr(hw, "serial_holders", lambda _serial: [])
+    monkeypatch.setattr(hw, "configure_serial", lambda _serial: 99)
+    monkeypatch.setattr(hw.os, "close", lambda _fd: None)
+    monkeypatch.setattr(hw, "run_uart_stage", fake_uart)
+    argv = ["runner", "--repo", str(fake_repo), "--board", board, *options]
+    argv.append("hello_world")
+    monkeypatch.setattr(hw.sys, "argv", argv)
+    assert hw.main() == 0
+    assert observed == [expected_env]

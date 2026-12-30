@@ -128,9 +128,6 @@ check and a CPU read of the word still reports an error response.
 | Ethernet TX / recovered RX | GTY user clocks, about 161.13 MHz |
 | GTY reset controllers | 300 MHz input / 2 = 150 MHz, independent of both transceivers and the link |
 
-These are the full rates, with `CPU_CLK_DIV` 1. With RVY the X3 build defaults
-to 2, about 161.13 MHz for the CPU and 40.28 MHz for CPU/4.
-
 The CPU clock comes from its own GTY channel, X0Y29 in the NIC's quad: a
 CPLL at 3.22265625 GHz from the Ethernet reference clock, a 6.4453125 Gb/s
 transmitter that carries no data (held in electrical idle), and TXOUTCLK from

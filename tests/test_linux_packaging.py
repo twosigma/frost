@@ -2083,7 +2083,7 @@ def test_packer_x3_hybrid_tree_adds_the_hybrid_names() -> None:
     (
         ("vcu118", False, 200_000_000, 100_000_000),
         ("vcu118", True, 100_000_000, 125_000_000),
-        ("x3", False, 322_265_625, 161_132_812),
+        ("x3", False, 322_265_625, 322_265_625),
     ),
 )
 def test_packer_default_clock_is_the_one_the_design_is_built_with(
