@@ -431,14 +431,9 @@ static int atomic_order(void)
     return old == expected && *word == expected + 8;
 }
 
-/* CBIE reads back 11 (3), or 01 (1) on an RVY design configured for it;
- * every permitted cbo.inval executes as flush. */
+/* CBIE reads back 11 (3) even though every permitted cbo.inval flushes. */
 #ifndef EXPECT_CBIE
-#ifdef FROST_RVY_DESIGN
-#define EXPECT_CBIE 1
-#else
 #define EXPECT_CBIE 3
-#endif
 #endif
 
 int main(void)

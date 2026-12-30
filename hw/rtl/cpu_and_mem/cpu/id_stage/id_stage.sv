@@ -54,9 +54,8 @@ module id_stage #(
     // and debug transitions flush the decode that used the old permission.
     input logic i_cbo_zero_illegal,
     // Zicbom gates, registered by cpu_ooo the same way: cbo.clean/cbo.flush
-    // illegal (CBCFE), cbo.inval illegal (CBIE = 00), and cbo.inval executed
-    // as cbo.flush (CBIE = 01), which ID decodes as CBO_FLUSH so nothing
-    // downstream sees CBIE.
+    // illegal (CBCFE) and cbo.inval illegal (CBIE = 00 or RVY ASR denied).
+    // The CSR file requests CBO_FLUSH for every permitted cbo.inval.
     input logic i_cbo_cf_illegal,
     input logic i_cbo_inval_illegal,
     input logic i_cbo_inval_flush,

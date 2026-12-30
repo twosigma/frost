@@ -1549,9 +1549,9 @@ module cpu_ooo #(
       id_cbo_inval_flush_q   <= csr_cbo_inval_flush;
     end
   end
-  // RVY: cbo.inval also needs ASR in PCC outside Debug Mode, even when CSR
-  // state executes it as a flush (riscv-cheri insns/cbo.inval.adoc); without
-  // it the instruction is illegal, as with CBIE = 00, so it takes no
+  // RVY: cbo.inval always executes as a flush but still needs ASR in PCC
+  // outside Debug Mode (riscv-cheri insns/cbo.inval.adoc). Without ASR
+  // the instruction is illegal, as with CBIE = 00, so it takes no
   // store-queue entry and no memory fault can replace its cause. Registered
   // the same way: the PCC changes at a trap or xRET (a full flush) or at the
   // commit of a JALR that installs it, whose recovery flushes the front end;
