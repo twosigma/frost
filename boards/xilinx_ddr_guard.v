@@ -144,8 +144,11 @@ module xilinx_ddr_guard #(
     output wire        m_axi_rready
     // verilog_format: on
 );
-  localparam integer DdrBytes  = 32'd1 << DDR_BITS;
-  localparam integer DataLimit = DdrBytes - (DdrBytes >> 7);
+  // Verilog-2001 unsigned 32-bit limits (Vivado BD module reference).
+  // verilog_lint: waive explicit-parameter-storage-type
+  localparam [31:0] DdrBytes  = 32'd1 << DDR_BITS;
+  // verilog_lint: waive explicit-parameter-storage-type
+  localparam [31:0] DataLimit = DdrBytes - (DdrBytes >> 7);
 
   // All window boundaries are page aligned. Check the whole INCR burst
   // before forwarding its address or any write data, including for LEN=255.
@@ -189,7 +192,10 @@ module xilinx_ddr_guard #(
   assign m_axi_wvalid = write_active && !data_done && write_pass && s_axi_wvalid;
   assign m_axi_wdata = s_axi_wdata;
   assign m_axi_wstrb = s_axi_wstrb;
-  assign m_axi_wlast = s_axi_wlast;
+  // Derive M_AXI WLAST from the accepted burst length so a malformed
+  // master flag cannot stall downstream SmartConnect.
+  wire unused_wlast = s_axi_wlast;
+  assign m_axi_wlast = (wleft == 0);
   assign s_axi_bvalid = write_active && data_done && (!write_pass || m_axi_bvalid);
   assign s_axi_bid = write_id;
   assign s_axi_bresp = write_pass ? m_axi_bresp : 2'b11;

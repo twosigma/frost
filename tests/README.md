@@ -2152,6 +2152,10 @@ Its randomized flush test compares issued tags and operands with the model,
 including the last staged packet.
 
 The `coherent_cpu_faults` bench injects SC refill errors after clean replacement.
+With RVY, `tagged_store_reuses_way` acquires two Modified sectors and runs
+two alternating bursts so a promoted store reuses the first sector's way in
+both tag directions (scalar B then tagged SY to A, and tagged SY to B then
+scalar SD to A), checking via LY and YTAGR that A's tag follows each burst.
 Its `pbmt_io_interrupt_sweep` maps a byte register with Sv39 PBMT=IO over
 physical MMIO, the DDR alias and low BRAM. For each mapping it raises MSIP
 on every cycle from 20 cycles before the uninterrupted AXI read handshake

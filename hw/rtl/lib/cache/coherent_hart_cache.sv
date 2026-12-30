@@ -52,8 +52,8 @@ module coherent_hart_cache #(
     input logic i_read_ready,
     output logic [2:0] o_read_id,
     output logic [63:0] o_read_data,
-    // RVY: the L1D's capability read and write ports (coherence_l1d). The
-    // hart does not issue capability loads or stores to them yet.
+    // RVY: the L1D's capability read and write ports (coherence_l1d) for
+    // LY, SY, LR.Y, SC.Y and AMOSWAP.Y.
     output logic [63:0] o_read_hi,
     output logic o_read_ctag,
     output logic o_read_error,

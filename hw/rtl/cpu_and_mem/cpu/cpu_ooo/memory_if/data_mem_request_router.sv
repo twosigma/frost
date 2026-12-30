@@ -212,8 +212,8 @@ module data_mem_request_router #(
     // Cached-tier write data: SQ-store drain data, or the AMO new value on the
     // single cycle a cached AMO write is launched to the adapter.
     output logic [       riscv_pkg::MemDataBits-1:0] o_data_mem_cached_wr_data,
-    // RVY, with a cached SQ write: it is a capability store, its high dword
-    // and its tag. Zero for every other write (an AMO's write is data).
+    // RVY, with a cached SQ or AMOSWAP.Y write: capability flag, high dword
+    // and tag. Zero for every other write.
     output logic                                     o_data_mem_cached_wr_cap,
     output logic [              riscv_pkg::XLEN-1:0] o_data_mem_cached_wr_hi,
     output logic                                     o_data_mem_cached_wr_ctag,
