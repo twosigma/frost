@@ -160,7 +160,7 @@ summary says `Verified through **grt**`, restart detailed routing and finish
 without repeating global routing or its repairs.
 
 ```bash
-./asic/orfs.py run --from route --target finish --num-cores 8 --memory-limit 52
+./asic/orfs.py run --from route --target finish --num-cores 8 --memory-limit 64
 ```
 
 This restarts detailed routing from its beginning. If `route` already
@@ -191,7 +191,7 @@ checkout with no `asic/build`.
 ```bash
 mkdir asic/build &&
   printf '%s\n' 'override export SKIP_INCREMENTAL_REPAIR := 1' > asic/build/settings.mk &&
-  ./asic/orfs.py run --num-cores 8 --memory-limit 52 --target finish
+  ./asic/orfs.py run --num-cores 8 --memory-limit 64 --target finish
 ```
 
 This skips both electrical and timing repair after global routing.
