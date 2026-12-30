@@ -946,7 +946,9 @@ def test_ric3_unavailable_tasks_are_excluded_and_pinned(
     assert sum(t.startswith("frost_tag_controller_open_") for t in listed) == 11
     assert sum(t.startswith("rvy_sail_ref_sail_") for t in listed) == 6
     assert sum(t.startswith("rvy_sail_ref_hybrid_") for t in listed) == 8
-    assert all(reason == ci_formal.RIC3_UNAVAILABLE_REASON for reason in listed.values())
+    assert all(
+        reason == ci_formal.RIC3_UNAVAILABLE_REASON for reason in listed.values()
+    )
 
     # None of the 25 may be selected in FORMAL_TARGETS (required CI); all stay
     # runnable explicitly via --target (all_formal_targets).
