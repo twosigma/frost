@@ -264,6 +264,7 @@ def test_scalar_csr_bmc_keeps_assumption_check() -> None:
     assert safety.files == pmm.files
     assert safety.files == {
         "riscv_pkg.sv": "../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv",
+        "rvy_csr_caps.sv": "../hw/rtl/cpu_and_mem/cpu/csr/rvy_csr_caps.sv",
         "csr_file.sv": "../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv",
         "free_undefined.ys": "free_undefined.ys",
     }
@@ -282,7 +283,7 @@ def test_scalar_csr_bmc_keeps_assumption_check() -> None:
 
     setup = [
         "read -formal -sv riscv_pkg.sv",
-        "read -formal -sv csr_file.sv",
+        "read -formal -sv rvy_csr_caps.sv csr_file.sv",
         "hierarchy -top csr_file",
         "script free_undefined.ys",
         "prep -top csr_file",

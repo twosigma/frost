@@ -24,8 +24,6 @@ from cocotb.triggers import FallingEdge, RisingEdge, Timer
 from cocotb_tests.clock_start import start_clock_low
 from config import RVY
 
-from cocotb_tests.clock_start import start_clock_low
-
 
 MSTATUS_MIE = 1 << 3
 MIE_MEIE = 1 << 11
