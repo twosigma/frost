@@ -194,8 +194,10 @@ of the instruction use ordinary refills. See the
 [read-ahead schedule](../../../../../docs/vector_fp_forward.md#read-ahead-within-an-instruction)
 for the response and refill timing. Ordered sums keep their boundary reads.
 
-Admission retains the complete register masks and waits for the producer's
-final step and context permission. Every configuration registers the strobe
+Admission waits for the producer's final step and context permission.
+With `FROST_VEC_SUM_UNIT=1`, each FP owner releases source-only registers
+on producer finish. Otherwise both masks remain reserved until completion.
+Every configuration registers the strobe
 of a serial write in the format step that precedes it. The enabled
 configuration adds separate phase registers that qualify idle and broadcast
 writes. All of them preserve current-edge readiness and writeback. The queue

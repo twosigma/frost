@@ -5793,6 +5793,12 @@ auto-gating by default and one error for each explicit override.
   one more clock for extraction. A stall when a short group needs the
   next word forces a fresh address. The test checks that read-ahead
   restarts and launches consecutive beats through the remaining rows.
+  At VLEN 256 and 512 the bench checks that an FP32 add releases its
+  sources on the final launch while retaining its destination. It checks
+  forwarding to an unordered sum, including the add pairs, result and flags.
+  A second add consumes forwarded results with and without a one-cycle
+  denial of the first add's second beat. Both adds must launch their
+  beats in order and exhibit the same gap.
   The four-lane overlap bench checks a short FP64 add followed by
   independent FP32 and FP64 minimum, maximum, sign and class operations.
 * `vec_fp_refill_identity` perturbs a response only at consumption and

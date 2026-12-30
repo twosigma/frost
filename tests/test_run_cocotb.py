@@ -5726,7 +5726,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "vec_fp_roll_stall",
                 "roll_stall",
                 True,
-                "Vector FP lane backpressure, held swaps and read-ahead restart after a stalled pair",
+                "Vector FP lane backpressure, held swaps, read-ahead restart, chained adds and dependent sums",
             ),
             (
                 "vec_fp_refill_identity",
@@ -11993,7 +11993,16 @@ for _mode in ("pair", "serial", "pair_sum", "all"):
 # Keep the full programs available locally. The shorter runs pin the
 # 512-bit row boundary, cancellation and both panel sizes in CI.
 for _selector, _cases in (
-    ("vec_fp_roll_stall_v512", ("backpressure", "short_group", "individual_lanes")),
+    (
+        "vec_fp_roll_stall_v512",
+        (
+            "backpressure",
+            "short_group",
+            "individual_lanes",
+            "forwarded_sum_producer",
+            "stalled_add_chain",
+        ),
+    ),
     (
         "vec_fp_refill_identity_v512",
         ("deadline", "ordered_control", "canceled_producer", "early_miss"),
