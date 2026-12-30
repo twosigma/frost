@@ -4265,6 +4265,9 @@ response reordering, backpressure, stalled VRF read grants, optional mask-read
 suppression, fatal errors on retired and partial spans, two-page translation,
 split element responses in both orders across sectors, lines and pages,
 cached field faults and partial-fault descriptors, including an enabled suffix whose first element straddles the faulting page.
+The VMU bench also cancels on the same edge that an upper request gains
+ready and a lower error returns. Only the lower request may be accepted.
+The cancelled operation must drain without a write, error or VMT release.
 For strided, indexed and segment runs, they check descriptor order (one per
 checked sector, individual cached element or segment field), one VRF read
 per index register needed through the first fault (including masked gaps
@@ -4320,6 +4323,9 @@ in the cycle before every beat and check alignment, PMA, Svpbmt NC/IO and
 bus-error faults with exact `xtval` and `vstart`, fault-only-first trimming,
 the pending head-fault flag (`o_vmem_head_fault`) and mid-run interrupt
 boundaries (`vstart == last_beat_elem + 1`).
+For a misaligned segment crossing between cached DDR and BRAM in either
+direction, the alignment trap names the segment base. With a second-page
+NC DDR alias, the access fault names the page boundary.
 `test_segment_device_replay` checks that a fault in translation, permission
 or alignment on a later field prevents all transfers for that segment. It
 also models a device that fails the second field after accepting the first.
