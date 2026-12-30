@@ -802,7 +802,7 @@ MUTATIONS = (
         "vec_int_lane_opt_equiv",
         "prove",
         "vec_int_lane",
-        "(s0_op != vec_pkg::VI_SRL) && r",
+        "s0_shift_rot && r",
         "(s0_op == vec_pkg::VI_ROR) && r",
         "assert (gold.s1_shift",
     ),
