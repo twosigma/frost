@@ -1,0 +1,72 @@
+Subject: [PATCH] lib: sbi_pmu: match hardware events within their range
+
+An event index outside an entry's range could match it, and raw events
+matched on their data alone. Match the range first, then the selector of
+a raw event, in both counter configuration and event info, as the integer
+firmware does (linux/opensbi_frost.patch).
+---
+diff --git a/lib/sbi/sbi_pmu.c b/lib/sbi/sbi_pmu.c
+index 68af895..5c91065 100644
+--- a/lib/sbi/sbi_pmu.c
++++ b/lib/sbi/sbi_pmu.c
+@@ -756,6 +756,19 @@ static int pmu_ctr_find_fixed_hw(unsigned long evt_idx_code)
+ 		return SBI_EINVAL;
+ }
+
++static bool pmu_hw_event_matches(const struct sbi_pmu_hw_event *event,
++				 uint32_t event_idx, uint64_t data)
++{
++	if (event_idx < event->start_idx || event_idx > event->end_idx)
++		return false;
++
++	if (event_idx == SBI_PMU_EVENT_RAW_IDX ||
++	    event_idx == SBI_PMU_EVENT_RAW_V2_IDX)
++		return event->select == (data & event->select_mask);
++
++	return true;
++}
++
+ static int pmu_ctr_find_hw(struct sbi_pmu_hart_state *phs,
+ 			   unsigned long cbase, unsigned long cmask,
+ 			   unsigned long flags,
+@@ -784,19 +797,8 @@ static int pmu_ctr_find_hw(struct sbi_pmu_hart_state *phs,
+ 		mctr_inhbt = csr_read(CSR_MCOUNTINHIBIT);
+ 	for (i = 0; i < num_hw_events; i++) {
+ 		temp = &hw_event_map[i];
+-		if ((temp->start_idx > event_idx && event_idx < temp->end_idx) ||
+-		    (temp->start_idx < event_idx && event_idx > temp->end_idx))
++		if (!pmu_hw_event_matches(temp, event_idx, data))
+ 			continue;
+-
+-		/* For raw events, event data is used as the select value */
+-		if (event_idx == SBI_PMU_EVENT_RAW_IDX ||
+-			event_idx == SBI_PMU_EVENT_RAW_V2_IDX) {
+-			uint64_t select_mask = temp->select_mask;
+-
+-			/* The non-event map bits of data should match the selector */
+-			if (temp->select != (data & select_mask))
+-				continue;
+-		}
+ 		/* Fixed counters should not be part of the search */
+ 		ctr_mask = temp->counters & (cmask << cbase) &
+ 			   (~SBI_PMU_FIXED_CTR_MASK);
+@@ -1078,17 +1080,8 @@ int sbi_pmu_event_get_info(unsigned long shmem_phys_lo, unsigned long shmem_phys
+ 		} else {
+ 			for (j = 0; j < num_hw_events; j++) {
+ 				temp = &hw_event_map[j];
+-				/* For raw events, event data is used as the select value */
+-				if (event_idx == SBI_PMU_EVENT_RAW_IDX ||
+-					event_idx == SBI_PMU_EVENT_RAW_V2_IDX) {
+-					/* just match the selector */
+-					if (temp->select == (einfo[i].event_data &
+-									temp->select_mask)) {
+-						found = true;
+-						break;
+-					}
+-				} else if (temp->start_idx <= event_idx &&
+-					   event_idx <= temp->end_idx) {
++				if (pmu_hw_event_matches(temp, event_idx,
++							 einfo[i].event_data)) {
+ 					found = true;
+ 					break;
+ 				}

@@ -227,6 +227,34 @@ def test_misaligned_vector_emulators(tmp_path: Path) -> None:
     subprocess.run([probe], check=True, timeout=10)
 
 
+def _added_function(patch: Path, signature: str) -> str:
+    """Return the function a patch adds that begins with ``signature``."""
+    added = [
+        line[1:]
+        for line in patch.read_text().splitlines()
+        if line.startswith("+") and not line.startswith("+++")
+    ]
+    start = next(i for i, line in enumerate(added) if line.startswith(signature))
+    return "\n".join(added[start : added.index("}", start) + 1])
+
+
+@pytest.mark.parametrize(
+    "port_patch,signature",
+    [
+        ("0004-", "static void syscon_cache_ranges("),
+        ("0005-", "static bool pmu_hw_event_matches("),
+    ],
+)
+def test_capability_port_carries_the_integer_fixes(
+    port_patch: str, signature: str
+) -> None:
+    """The capability firmware selects reset ranges and PMU events the same way."""
+    patches = ROOT / "sw/uboot/patches-purecap-opensbi"
+    (port,) = patches.glob(f"{port_patch}*.patch")
+    integer = ROOT / "linux/opensbi_frost.patch"
+    assert _added_function(port, signature) == _added_function(integer, signature)
+
+
 HYBRID_HARNESS = r"""
 #include <assert.h>
 #include <stdbool.h>

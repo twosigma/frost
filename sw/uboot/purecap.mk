@@ -24,9 +24,12 @@
 # Upstream OpenSBI and U-Boot have no RVY support, so both come from the RVY
 # ports at pinned commits, fetched at build time like the integer U-Boot.
 # OpenSBI gets patches-purecap-opensbi/ (the CHERI exception causes delegated
-# to S-mode, stidc and utidc enabled below M-mode, and misaligned vector
-# accesses left to S-mode). U-Boot gets patches-purecap/ (a hart without
-# Zyhybrid, and "go" for bare-metal applications) and the two FROST drivers.
+# to S-mode, stidc and utidc enabled below M-mode, misaligned vector accesses
+# left to S-mode, and from linux/opensbi_frost.patch the cache write-back
+# before a reset and the matching of PMU events). Its ISA has no F or D, so it
+# does not emulate a misaligned floating-point load or store: S-mode gets the
+# trap. U-Boot gets patches-purecap/ (a hart without Zyhybrid, and "go" for
+# bare-metal applications) and the two FROST drivers.
 #
 # FROST_PURECAP_HYBRID=1 builds the same firmware for the Zyhybrid design
 # (FROST_RVY_HYBRID=1), in build-purecap-hybrid: OpenSBI and U-Boot are entered
@@ -196,7 +199,8 @@ endif
 # with the same layout (firmware at 0x80000000, U-Boot at +2 MiB, a1 passed
 # through); it is given the port's source, the RVY LLVM and the purecap ISA.
 # The port does not take linux/opensbi_frost.patch: its sbi_trap_ldst.c differs
-# from the integer firmware's, and the patch does not apply to it.
+# from the integer firmware's, and the patch does not apply to it. Its patches
+# carry over the parts the port needs.
 opensbi: $(BUILD_DIR)/fw_jump.bin
 $(BUILD_DIR)/fw_jump.bin: $(OPENSBI_SOURCE)/.frost-source ../../linux/opensbi_frost_defconfig \
 		../../linux/opensbi_build.py purecap.mk
