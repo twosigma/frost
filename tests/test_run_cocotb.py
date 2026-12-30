@@ -7521,10 +7521,12 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "With MOV_LOAD_STEER, an LD paired behind ADD rd,x0,rs on its base rd "
             "reads rs, native and compressed, and other pairs do not; the steered LD "
             "takes a buffered or queued store's bytes, waits on a younger partial "
-            "store and restarts after a DMA write, and its read index clears in reset"
+            "store and restarts after a DMA write, and its read index clears in reset. "
+            "Hybrid builds also check that steering stops in capability pointer mode"
         ),
         required_cases=(
             "steered_base_and_refusals",
+            "pair_after_flush",
             "write_buffer_forwards_to_steered_load",
             "partial_store_blocks_steered_load",
             "low_store_forwards_to_steered_load",

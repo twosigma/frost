@@ -2567,8 +2567,11 @@ Unit Tests I also runs `cpu_top_mov_load_steer`, which builds `cpu_top` with
 `MOV_LOAD_STEER` on. It checks which `mv` and `ld` pairs read the move's source
 as the load's base, in 32-bit and compressed form, and every value they retire.
 Eleven other pairs each fail one condition of the match, and their second
-instruction must keep its own base register. Three programs run once as a
-steered pair and once with a NOP splitting the pair. In the first, the load
+instruction must keep its own base register. A pair repeated across
+`fence.i` must steer both times. A hybrid build switches to capability
+pointer mode before the second pair. That LD must fault on the untagged
+base written by the move. Three programs run once as a steered pair
+and once with a NOP splitting the pair. In the first, the load
 takes the bytes of an `sd` held in the write buffer. In the second, a younger
 `sb` replaces one of those bytes, and the load waits while the `sb` is in the
 store queue, in every cycle of the hand-over to the buffer, and until the buffer

@@ -112,15 +112,21 @@ uses it to select the copy's pre-rename operand in integer pointer mode.
 In capability pointer mode, the LD waits for the untagged integer result of
 the ADDI. The source's capability cannot authorize that load.
 
-`cpu_ooo`'s `MOV_LOAD_STEER` parameter (on by default, off with RVY) also matches
+`cpu_ooo`'s `MOV_LOAD_STEER` parameter also matches
 `add rd,x0,rs`, the form `c.mv` expands to, ahead of an integer LD on `rd`,
-under the same qualification and with all three registers nonzero. Five more
+under the same qualification and with all three registers nonzero. It is on
+by default in ordinary and hybrid builds. A purecap-only build refuses it.
+In a hybrid build ID selects `rs` only in integer pointer mode, where the
+address is unchanged and DDC authorizes the load. In capability pointer
+mode LD must read the untagged result in `rd`. A pointer mode switch or
+a trap flushes younger packets and their indices before refetch. Five more
 shadow bits then carry slot 2's rs1 read index: `rs` for such a pair, otherwise
 the instruction's own rs1. The register files, both RAT lookups, the
 commit-bypass compares and dispatch's intra-bundle check read this index. The
 instruction words keep their original fields. The index bits sit at the end of
-each late-stall group (44, 45, 90, 135 and 180 of 181), so every other bit
-keeps the stall copy it uses without them.
+each late-stall group (44, 45, 90, 135 and 180 of 181 in an ordinary
+build, 45, 90, 91, 137 and 182 of 183 in a hybrid build), so every
+other bit keeps the stall copy it uses without them.
 
 The move and a steered LD read `rs` through different register-file read ports.
 Each port has its own RAM copy, so the ports agree on a register the program has
@@ -170,7 +176,9 @@ pulses reset for one cycle with a stalled ADDI/LD pair in ID. It checks
 the announced and bypass shadows against ID on the first cycle after reset.
 The `cpu_top_mov_load_steer` target builds with `MOV_LOAD_STEER` on. It repeats
 that check for a steered pair, and checks which pairs steer, the values they
-retire, and a steered load restarted by a DMA write. It also checks that a
+retire, and a steered load restarted by a DMA write. In a hybrid build it also
+checks an integer load before a mode switch and a load capability fault on
+the same pair after the switch. It checks that a
 steered load takes its bytes from a store held in the write buffer, waits when a
 younger partial store overlaps that dword, also while that store moves from the
 store queue to the buffer, and takes a store below DDR from the store queue.
