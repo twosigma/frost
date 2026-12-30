@@ -101,8 +101,10 @@ flags from ID select, and becomes an RS operand:
   producer tag, including done repair on channels 1 and 4. This also works
   if the load overwrites `rs`. The ADDI still allocates, renames, executes
   and retires normally. ADDIW can sign-extend and never qualifies.
-- `add rd,x0,rs` ahead of the same LD needs no select here. With `cpu_ooo`'s
-  `MOV_LOAD_STEER` (on by default), `i_rs1_addr_2` already names `rs`, so the
+- Both shortcuts require integer pointer mode. A load in capability
+  pointer mode waits for the move's untagged result in `rd`.
+- `add rd,x0,rs` ahead of the same LD needs no select here. When ID steers
+  the pair with `MOV_LOAD_STEER`, `i_rs1_addr_2` already names `rs`, so the
   LD takes `rs`'s ordinary lookup and channel 4 repairs the producer that
   channel 2 repairs for the move. If `rs` is `rd` the intra-bundle check still
   matches, and the LD waits for the move.

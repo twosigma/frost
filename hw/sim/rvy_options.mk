@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Options that an RVY build cannot have. tests/Makefile and hw/sim/native/Makefile
+# Options that a purecap-only build cannot have. tests/Makefile and hw/sim/native/Makefile
 # include this file for the arguments of FROST_VERILATOR_EXTRA_ARGS. The design
 # refuses the same pair at elaboration (cpu_ooo), but Verilator reports
 # that stop as a warning, which -Wno-fatal would let through.
@@ -23,9 +23,13 @@ rvy_option_value = $(lastword $(patsubst +define+$(1)=%,%,$(patsubst -D$(1)=%,%,
 	+define+$(1)=% -D$(1)=%,$(FROST_VERILATOR_EXTRA_ARGS)))))
 RVY_OPTION_DEFINED := $(filter +define+FROST_RVY +define+FROST_RVY=% -DFROST_RVY \
 	-DFROST_RVY=%,$(FROST_VERILATOR_EXTRA_ARGS))
+RVY_HYBRID_OPTION_DEFINED := $(filter +define+FROST_RVY_HYBRID +define+FROST_RVY_HYBRID=% \
+	-DFROST_RVY_HYBRID -DFROST_RVY_HYBRID=%,$(FROST_VERILATOR_EXTRA_ARGS))
 ifneq ($(RVY_OPTION_DEFINED),)
+ifeq ($(RVY_HYBRID_OPTION_DEFINED),)
 ifneq ($(filter-out 0,$(call rvy_option_value,FROST_MOV_LOAD_STEER)),)
-$(error FROST_RVY=1 cannot be built with FROST_MOV_LOAD_STEER=1: a load must not take its \
+$(error In a purecap-only build FROST_RVY=1 cannot be built with FROST_MOV_LOAD_STEER=1: a load must not take its \
 	authority from the source of the move that writes its base)
+endif
 endif
 endif

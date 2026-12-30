@@ -17,7 +17,8 @@
 cpu_ooo recognizes ADD rd,x0,rs / LD rt,offset(rd) in one bundle and gives the
 LD rs as its read index, so it does not wait for the move. These programs run
 from cached DDR on the coherent hart and check which pairs dispatch steered,
-where the LD's base comes from, and every retired value.
+where the LD's base comes from, and every retired value. On a hybrid hart
+only integer pointer mode permits steering.
 
 The write buffer must answer a steered LD as it answers an unsteered one: it
 forwards a buffered SD, and a younger partial store blocks that hit in the SQ,
@@ -46,6 +47,7 @@ from cocotb_tests.integration.test_rva23_memory import BOOT, Machine
 from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_interface import unpack_cdb_broadcast
 from cocotb_tests.tomasulo.dispatch.dispatch_interface import unpack_rob_alloc_req
 from cocotb_tests.tomasulo.store_queue.sq_interface import unpack_sq_forward
+from config import RVY_HYBRID
 from encoders.instruction_encode import enc_i, enc_r
 
 SECTOR = 0x8200_0040
@@ -211,6 +213,56 @@ async def steered_base_and_refusals(dut: Any) -> None:
     assert not s.pairs[own].ready
     # Both kinds of base occurred: already available, and still pending.
     assert {s.pairs[pc].ready for pc in steered if pc != own} == {0, 1}
+
+
+@cocotb.test()
+async def pair_after_flush(dut: Any) -> None:
+    """Refetch a pair after FENCE.I or a switch to capability pointer mode."""
+    s = Steered(dut)
+    s.seed(SECTOR, VALUE.to_bytes(8, "little"))
+    body = literal(10, SECTOR)
+    first = add_pair(body, move(11, 10), load(12, 11, 0, 3))
+    # FENCE.I keeps integer mode. YMODESWY also flushes younger
+    # instructions, then refetches them in capability mode.
+    body += [0x5600007B if RVY_HYBRID else 0x0000100F, NOP]
+    address = BOOT + 4 * len(body)
+    if RVY_HYBRID:
+        # AUIPC supplies a tagged code pointer in capability mode.
+        body += [0x00000517, 0xF445037B]  # auipc x10,0 / ytagr x6,x10
+    second = add_pair(body, move(11, 10), load(12, 11, 0, 3))
+    await s.start(body)
+    if not RVY_HYBRID:
+        await s.finish()
+        assert s.pairs[first].base == s.pairs[second].base == 10
+        assert s.result(first, 12) == s.result(second, 12) == VALUE
+        return
+
+    cpu = s.cpu
+    faults: list[tuple[int, int, int]] = []
+
+    def observe() -> None:
+        if cpu.dbg_trap_taken_raw.value:
+            faults.append(
+                (
+                    int(cpu.dbg_trap_pc_internal.value),
+                    int(cpu.dbg_trap_cause_internal.value),
+                    int(cpu.trap_value_internal.value),
+                )
+            )
+        else:
+            s.observe()
+
+    s.before_edge = observe
+    await s.wait_for(lambda: bool(faults))
+    assert s.pairs[first].base == 10
+    assert s.result(first, 12) == VALUE
+    assert s.result(address + 4, 6) == 1
+    # ADD preserves the address and drops the tag. Reusing x10 here
+    # would give the load authority its actual base x11 does not have.
+    assert s.result(second - 4, 11) == address
+    assert s.bases[second] == 11
+    assert faults == [(second, 33, address)]
+    assert second not in s.retired
 
 
 class Verdict(NamedTuple):

@@ -31,14 +31,10 @@
 `ifndef FROST_FAST_BTB_INDEX_BITS
 `define FROST_FAST_BTB_INDEX_BITS 8
 `endif
-// -DFROST_MOV_LOAD_STEER=0 clears MOV_LOAD_STEER in the same way. It is off by
-// default in an RVY build, which does not support it.
+// -DFROST_MOV_LOAD_STEER=0 disables move/load steering. Only builds
+// with integer pointer mode can use this shortcut.
 `ifndef FROST_MOV_LOAD_STEER
-`ifdef FROST_RVY
-`define FROST_MOV_LOAD_STEER 0
-`else
-`define FROST_MOV_LOAD_STEER 1
-`endif
+`define FROST_MOV_LOAD_STEER (!riscv_pkg::RVY || riscv_pkg::RVYHybrid)
 `endif
 module cpu_ooo #(
     // Build this module's reset leaves (the reset-leaf block below); 0 keeps one reset net.
@@ -1715,11 +1711,9 @@ module cpu_ooo #(
     else if (!pipeline_ctrl.stall) copy_ld_q <= copy_ld_go;
   end
 
-  // With RVY the move writes an integer without a tag, and a load through it
-  // must not take its authority from the move's source, so the option is
-  // refused at elaboration.
-  if (riscv_pkg::RVY && MOV_LOAD_STEER) begin : gen_rvy_mov_load_steer_refused
-    $fatal(1, "cpu_ooo: FROST_RVY=1 cannot be built with MOV_LOAD_STEER=1");
+  // Purecap has no integer pointer mode in which to use the shortcut.
+  if (riscv_pkg::RVY && !riscv_pkg::RVYHybrid && MOV_LOAD_STEER) begin : gen_no_purecap_steer
+    $fatal(1, "cpu_ooo (purecap only): FROST_RVY=1 cannot be built with MOV_LOAD_STEER=1");
   end
 
   // MOV_LOAD_STEER also matches ADD rd,x0,rs / LD rt,offset(rd), under the
@@ -1733,7 +1727,11 @@ module cpu_ooo #(
   generate
     if (MOV_LOAD_STEER) begin : gen_mov_load_steer
       logic steer_go;
-      assign steer_go = decoded_packet_next_go.is_real && decoded_packet_next_go_2.is_real &&
+      // Integer-mode LD uses DDC and the move preserves the address.
+      // In capability mode the move clears the tag, so LD must read rd.
+      // A mode change flushes the packet and its registered index together.
+      assign steer_go = (!riscv_pkg::RVY || rvy_int_mode) &&
+          decoded_packet_next_go.is_real && decoded_packet_next_go_2.is_real &&
           !from_pd_to_id.illegal_instruction && !pd_fetch_fault &&
           !from_pd_to_id_2.illegal_instruction && !pd_fetch_fault_2 &&
           from_pd_to_id.instruction.opcode == riscv_pkg::OPC_OP &&
@@ -2130,19 +2128,22 @@ module cpu_ooo #(
               queue_s2_vec_next, queue_vlc_next, queue_ctrl_next_2, queue_ctrl_next} =
           slice_out_next;
       if (MOV_LOAD_STEER) begin : gen_base2_shadow
-        // The queue splits its shadow evenly between the late stall copies.
-        // Each quarter contains 44 original bits. Put two index bits in
-        // the first group and one in each other group to keep their selects.
-        function automatic logic [180:0] with_base2(input logic [175:0] bits,
+        // Keep each control bit on the same late stall copy. The four
+        // groups gain 2/1/1/1 index bits at width 176 and 1/2/1/1 at 178.
+        localparam int unsigned Q1 = (SliceWidth + 3) / 4;
+        localparam int unsigned Q2 = (SliceWidth + 1) / 2;
+        localparam int unsigned Q3 = (3 * SliceWidth + 3) / 4;
+        localparam int unsigned First = (ShadowWidth + 3) / 4 - Q1;
+        function automatic logic [ShadowWidth-1:0] with_base2(input logic [SliceWidth-1:0] bits,
                                                     input logic [4:0] base2);
           with_base2 = {
-            base2[4], bits[175:132], base2[3], bits[131:88], base2[2], bits[87:44], base2[1:0],
-            bits[43:0]
+            base2[4], bits[SliceWidth-1:Q3], base2[3], bits[Q3-1:Q2],
+            base2[2:First], bits[Q2-1:Q1], base2[First-1:0], bits[Q1-1:0]
           };
         endfunction
         initial begin
-          if (SliceWidth != 176 || riscv_pkg::FetchPaHoldCopies != 4)
-            $fatal(1, "cpu_ooo: MOV_LOAD_STEER places its index for a 176-bit slice and 4 copies");
+          if (SliceWidth != (riscv_pkg::RVY ? 178 : 176) || riscv_pkg::FetchPaHoldCopies != 4)
+            $fatal(1, "cpu_ooo: unexpected MOV_LOAD_STEER control width or stall copies");
         end
         // As for copy_ld_hold, a stalled ID must supply zero in reset.
         wire [4:0] base2_hold = pipeline_ctrl.reset ? 5'd0 : base2_q;
@@ -2151,12 +2152,12 @@ module cpu_ooo #(
         assign shadow_next_go = with_base2(slice_next_go, base2_go);
         assign shadow_next_hold = with_base2(slice_next_hold, base2_hold);
         // The same layout, read back.
-        assign {dispatch_base2[4], slice_out[175:132], dispatch_base2[3], slice_out[131:88],
-                dispatch_base2[2], slice_out[87:44], dispatch_base2[1:0], slice_out[43:0]} =
-            shadow_out;
-        assign {queue_base2_next[4], slice_out_next[175:132], queue_base2_next[3],
-                slice_out_next[131:88], queue_base2_next[2], slice_out_next[87:44],
-                queue_base2_next[1:0], slice_out_next[43:0]} = shadow_out_next;
+        assign {dispatch_base2[4], slice_out[SliceWidth-1:Q3], dispatch_base2[3],
+                slice_out[Q3-1:Q2], dispatch_base2[2:First], slice_out[Q2-1:Q1],
+                dispatch_base2[First-1:0], slice_out[Q1-1:0]} = shadow_out;
+        assign {queue_base2_next[4], slice_out_next[SliceWidth-1:Q3], queue_base2_next[3],
+                slice_out_next[Q3-1:Q2], queue_base2_next[2:First], slice_out_next[Q2-1:Q1],
+                queue_base2_next[First-1:0], slice_out_next[Q1-1:0]} = shadow_out_next;
       end else begin : gen_no_base2_shadow
         assign shadow = slice;
         assign shadow_next = slice_next;
@@ -3867,7 +3868,7 @@ module cpu_ooo #(
   // The same check for slot 2's read index, at each of its readers. The move
   // is recognized from the decoded operation, not the encoding compared above.
   logic dispatch_steers_base2;
-  assign dispatch_steers_base2 = MOV_LOAD_STEER &&
+  assign dispatch_steers_base2 = MOV_LOAD_STEER && (!riscv_pkg::RVY || rvy_int_mode) &&
       from_id_to_ex.is_real && from_id_to_ex_2.is_real &&
       !from_id_to_ex.is_fetch_fault && !from_id_to_ex.is_illegal_instruction &&
       !from_id_to_ex_2.is_fetch_fault && !from_id_to_ex_2.is_illegal_instruction &&
