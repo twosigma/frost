@@ -899,6 +899,12 @@ prefetch, and remaining-operation parts run at depth 31;
 1.75 GiB peak), `coh_l1d_window_q_prove` runs at depth 2 (measured at 46.57
 seconds, 387.1 MiB runner peak / 318.4 MiB standalone SBY peak); and
 `coherence_array:coh_array4_port_bmc` runs at depth 24.
+
+All six bounded checks of `coherence_array` use
+ABC `dc2` followed by `bmc3 -g` (Glucose). Each checks all 22 assertions
+from reset with the request and update way bounds. The hit-port checks
+also retain all 13 cover statements.
+
 `coh_l1d_stream_free_bmc` (control), `coh_l1d_stream_free_ep_bmc` (pairwise
 endpoint distinctness), `coh_l1d_stream_free_store_bmc` (store head, probe
 exclusion and yield checks), `coh_l1d_stream_free_store_acq_bmc` (store

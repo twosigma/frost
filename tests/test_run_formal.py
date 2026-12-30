@@ -22928,6 +22928,29 @@ def test_coherence_sc_wa_overlap_wrapper_guard_allows_starred_comments() -> None
     _check_sc_wa_overlap_cover_wrapper_port_only(text.replace("endmodule", comments))
 
 
+def test_coherence_array_bounded_profiles() -> None:
+    """Keep the array depths, property counts and solver for every BMC."""
+    root = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    cases = sby_config.resolved(root / "coherence_array.sby")
+    for name, depth, covers in (
+        ("coh_array_bmc", "32", 7),
+        ("coh_array_uram_bmc", "32", 7),
+        ("coh_array4_bmc", "24", 7),
+        ("coh_array4_uram_bmc", "32", 7),
+        ("coh_array_port_bmc", "32", 13),
+        ("coh_array4_port_bmc", "24", 13),
+    ):
+        config = cases[name]
+        assert config.options["mode"] == "bmc"
+        assert config.options["depth"] == depth
+        sections = config.sections(root)
+        assert sections["[engines]"] == ["abc dc2; bmc3 -g"]
+        script = sections["[script]"]
+        assert "select -assert-count 22 t:$check r:FLAVOR=assert %i" in script
+        assert f"select -assert-count {covers} t:$check r:FLAVOR=cover %i" in script
+        assert not any(line.startswith(("cutpoint ", "chformal ")) for line in script)
+
+
 def test_connected_memory_collection() -> None:
     """Collect complete memories after opening undefined values and before pruning."""
     assert dont_care_safe(["memory_collect"])
