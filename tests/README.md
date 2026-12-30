@@ -9302,8 +9302,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The ten jobs run 630 benches, with 77 in A, 24 in B, 16 in C, 69 in D, 48 in E,
-121 in F, 93 in G, 132 in H, 48 in I and two in J. Hosted Clang CI run
+The ten jobs run 635 benches, with 77 in A, 24 in B, 16 in C, 69 in D, 48 in E,
+126 in F, 93 in G, 132 in H, 48 in I and two in J. Hosted Clang CI run
 [51719284497](https://github.com/twosigma/frost/actions/runs/51719284497)
 (`a4bb297f5`, three workers, full line/branch/cover-point/toggle coverage,
 random start) measured all 591 benches in Unit Tests A through I (589 passing;
