@@ -1734,6 +1734,9 @@ module tomasulo_wrapper #(
   // Second INT issue pipe (ALU2): its own adapter back-pressure gate.
   riscv_pkg::rs_issue_t int_rs_issue_2_raw;
   riscv_pkg::rs_issue_t int_rs_issue_2_w;
+`ifdef FROST_RVY
+  logic [5:0] int_rs_issue_shift_amount;
+`endif
   logic [5:0] int_rs_issue_shift_amount_2;
   logic int_rs_fu_ready_2;
   logic int_rs_issue_writes_cdb_hint_2;
@@ -3620,6 +3623,9 @@ module tomasulo_wrapper #(
       .i_fu_ready_2(int_rs_fu_ready_2),
       .o_issue_2_staged(int_rs_issue_2_staged),
       .o_issue_writes_cdb_hint_2(int_rs_issue_writes_cdb_hint_2),
+`ifdef FROST_RVY
+      .o_issue_shift_amount(int_rs_issue_shift_amount),
+`endif
       .o_issue_shift_amount_2(int_rs_issue_shift_amount_2),
       .o_next_issue_valid(),
       .o_next_issue_is_sc(),  // unused: no SC ops in INT_RS
@@ -3795,6 +3801,9 @@ module tomasulo_wrapper #(
       .i_fu_ready_2(1'b0),
       .o_issue_2_staged(),
       .o_issue_writes_cdb_hint_2(),
+`ifdef FROST_RVY
+      .o_issue_shift_amount(),
+`endif
       .o_issue_shift_amount_2(),
       .o_next_issue_valid(),
       .o_next_issue_is_sc(),  // unused: no SC ops in MUL_RS
@@ -4345,6 +4354,9 @@ module tomasulo_wrapper #(
       .i_fu_ready_2(1'b0),
       .o_issue_2_staged(),
       .o_issue_writes_cdb_hint_2(),
+`ifdef FROST_RVY
+      .o_issue_shift_amount(),
+`endif
       .o_issue_shift_amount_2(),
       .o_next_issue_valid(mem_rs_next_issue_valid),
       .o_next_issue_is_sc(mem_rs_next_is_sc),
@@ -4677,6 +4689,9 @@ module tomasulo_wrapper #(
       .i_fu_ready_2               (1'b0),
       .o_issue_2_staged           (),
       .o_issue_writes_cdb_hint_2  (),
+`ifdef FROST_RVY
+      .o_issue_shift_amount     (),
+`endif
       .o_issue_shift_amount_2     (),
       .o_next_issue_valid         (),
       .o_next_issue_is_sc         (),                        // unused: no SC ops in FP_RS
@@ -4709,12 +4724,22 @@ module tomasulo_wrapper #(
   // ===========================================================================
   // ALU Shim: translate rs_issue_t -> ALU -> fu_complete_t
   // ===========================================================================
+`ifdef FROST_RVY
+  int_alu_shim #(
+      .USE_SHIFT_AMOUNT_HINT(1'b1)
+  ) u_alu_shim (
+`else
   int_alu_shim u_alu_shim (
+`endif
       .i_clk                  (i_clk),
       .i_rst_n                (i_rst_n),
       .i_rs_issue             (int_rs_issue_w),
       .i_issue_writes_cdb_hint(int_rs_issue_writes_cdb_hint),
+`ifdef FROST_RVY
+      .i_shift_amount_hint    (int_rs_issue_shift_amount),
+`else
       .i_shift_amount_hint    (6'b0),
+`endif
       .o_fu_complete          (alu_shim_out),
       .o_fu_busy              (alu_fu_busy)
   );

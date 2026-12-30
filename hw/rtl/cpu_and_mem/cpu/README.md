@@ -996,6 +996,11 @@ Under Sv39, `FETCH_PAGE_KEYS=2` keeps a primary window and a saved
 window. Both compare the full virtual page and share a privilege and ASID.
 The saved window supplies a page only when its PMA tier matches that of the
 primary window's word 0, so a move to the other tier takes a capture.
+With capabilities, the hart uses this registered primary tier for
+translated word 0 while the IMMU selects the physical page. It decodes
+the presented physical address in Bare mode or when the cached region
+ends partway through a page. The tier is valid even on a miss. The
+translation and fault checks still determine whether the fetch can proceed.
 A hit takes the live page offset without a bubble. A window crossing a
 4 KiB boundary also requires the exact starting PC, including the parcel
 offset. A miss takes one capture cycle and can need another for the next-page

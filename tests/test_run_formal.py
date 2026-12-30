@@ -4144,7 +4144,8 @@ FORMAL_TARGETS = [
     FormalTarget(
         "rvy_cap_equiv.sby",
         "RVY permission, bounds-encode, subset, load and store helpers and the "
-        "Representable Range checks equal the specification for every input",
+        "Representable Range checks equal the specification for every input. "
+        "Representable vector endpoints imply a representable mode-bit address",
         tasks=(
             "perm",
             "perm_hybrid",

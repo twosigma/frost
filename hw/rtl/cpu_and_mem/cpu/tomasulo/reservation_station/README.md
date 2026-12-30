@@ -353,7 +353,10 @@ flip-flops. Port 1 also registers a six-bit shift amount, `o_issue_shift_amount_
 the immediate's low six bits for an immediate shift, otherwise the low six bits
 of the final src2 value (including any post-select back-to-back ALU result when
 `B2B_PORT1=1`), decoded by `riscv_pkg::projected_shift_controls` as in the ALU.
-ALU2 shifts by this amount; port 0's ALU derives its own.
+ALU2 shifts by this amount. In capability builds INT_RS also captures
+`o_issue_shift_amount` from port 0's selected immediate or final src2 on
+the same edge as its operands. Both ports keep their amounts on stalls.
+Without capabilities port 0's ALU derives its own amount.
 
 ## Back-to-back wakeup
 
@@ -373,7 +376,9 @@ than two MEM_RS rows occupied, no FP store in them when the scope is on, or the 
 any held stage-2 packet), pipeline, engine, and result adapters all idle.
 Reset starts with admission enabled. With `B2B_REGISTER_ADMISSION=1`, INT_RS
 registers a separate admitted-valid copy using `i_b2b_allow_next` and the
-producer validity for that edge. Held packets are qualified again every
+producer validity for that edge. With capabilities the copy excludes
+the preparation cycle of an address-changing instruction. The raw export
+is masked for that same cycle. Held packets are qualified again every
 cycle, including guard closure and reopening. MEM_RS and MUL_RS read the
 admitted copies on `i_b2b_lane_admitted`; raw lane exports stay available.
 The wrapper supplies the same next guard to these copies and its reference

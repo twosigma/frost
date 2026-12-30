@@ -60,14 +60,28 @@ def expect_failure(
     original: str,
     mutated: str,
     assertion: str,
+    *,
+    isolate: bool = False,
 ) -> None:
-    """Run one task on a staged copy with one expression changed."""
+    """Run one mutation, optionally demanding a witness for one property."""
     if shutil.which("sby") is None:
         pytest.skip("SymbiYosys is unavailable")
     source = (ROOT / source_file).read_text(encoding="utf-8")
     assert source.count(original) == 1, f"{source_file}: mutated text changed"
 
     proof = stage_proof(proof_file, ROOT, tmp_path)
+    if isolate:
+        # Apply this after the normal assertion counts in the staged script.
+        # An absent label must fail setup, never pass as a counterexample.
+        script = proof.read_text(encoding="utf-8")
+        assert script.count("\n[files]") == 1
+        checks = (
+            f"chformal -assert -remove t:$check r:FLAVOR=assert %i c:{assertion} %d\n"
+            "select -assert-count 1 t:$check r:FLAVOR=assert %i\n"
+        )
+        proof.write_text(
+            script.replace("\n[files]", f"\n{checks}\n[files]"), encoding="utf-8"
+        )
     (tmp_path / source_file).write_text(
         source.replace(original, mutated), encoding="utf-8"
     )
@@ -112,7 +126,12 @@ def test_bounds_proof_rejects_mutation(
     tmp_path: Path, original: str, mutated: str, assertion: str
 ) -> None:
     """The bounds proof reports a changed decode or integrity check."""
-    expect_failure(tmp_path, BOUNDS_PROOF, "bmc", PKG, original, mutated, assertion)
+    # The boundary mutation also trips p_candidates on arbitrary stored
+    # fields. Require a failure of the actual decoded base independently
+    # of which property the solver would falsify first.
+    expect_failure(
+        tmp_path, BOUNDS_PROOF, "bmc", PKG, original, mutated, assertion, isolate=True
+    )
 
 
 @pytest.mark.formal

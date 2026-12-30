@@ -89,6 +89,29 @@ module rvy_rep_set_equiv #(
           p_representable : assert (impl == ref_r);
         end
       end
+
+      // A vectored trap CSR stores the aligned base plus one. Check
+      // the mode bit for every old address, base and threshold, even
+      // if the last vector wraps. Exponents >= 50 cover all addresses.
+      if (ek < 50) begin : gen_vector
+        logic [63:0] vector_base, vector_last;
+        riscv_pkg::ydrv_t fields;
+        always_comb begin
+          vector_base = {b[63:2], 2'b00};
+          vector_last = vector_base + 64'(4 * riscv_pkg::MieLcofBit);
+          fields = '0;
+          fields.e = 6'(ek);
+          fields.r = meta[riscv_pkg::YMW-1:0];
+          if (riscv_pkg::yrep_set(
+                  a, vector_base, fields
+              ) && riscv_pkg::yrep_set(
+                  a, vector_last, fields
+              )) begin
+            p_vector_mode_representable :
+            assert (riscv_pkg::yrep_set(a, vector_base + 64'd1, fields));
+          end
+        end
+      end
     end
   end
 endmodule : rvy_rep_set_equiv

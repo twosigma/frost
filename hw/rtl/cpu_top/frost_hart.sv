@@ -245,7 +245,9 @@ module frost_hart #(
   logic instruction_served_prev_word_valid_high;
   logic [riscv_pkg::PhysAddrBits-1:0] fetch_pa0, fetch_pa1;
   logic fetch_pa0_is_cached;
+`ifndef FROST_RVY
   assign fetch_pa0_is_cached = riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(fetch_pa0));
+`endif
   logic fetch_pa_valid, fetch_split_hint;
   logic fetch_fault0, fetch_fault0_page, fetch_fault1, fetch_fault1_page;
   logic fetch_line_after_ok, fetch_redirect, fetch_cached_retarget, fetch_xret_retarget;
@@ -517,6 +519,9 @@ module frost_hart #(
       .o_f1_owner_wait(f1_owner_wait),
       .o_fetch_need_word1(fetch_need_word1),
       .o_fetch_pa0(fetch_pa0),
+`ifdef FROST_RVY
+      .o_fetch_pa0_cached(fetch_pa0_is_cached),
+`endif
       .o_fetch_pa1(fetch_pa1),
       .o_fetch_pa_valid(fetch_pa_valid),
       .o_fetch_split_hint(fetch_split_hint),
@@ -1254,6 +1259,12 @@ module frost_hart #(
     if (check_reset_seen_q && rst_self)
       assert (!i_boot_addr[0])
       else $error("frost_hart: boot address must be halfword aligned");
+`ifdef FROST_RVY
+    if (check_reset_seen_q && !i_rst) begin
+      p_live_fetch_tier :
+      assert (fetch_pa0_is_cached == riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(fetch_pa0)));
+    end
+`endif
     if (check_reset_seen_q && !i_rst && fetch_pa_valid) begin
       p_split_hint_exact : assert (fetch_split_hint == (^provider_sel));
     end

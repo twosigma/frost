@@ -137,6 +137,9 @@ module if_stage #(
     output logic o_f1_owner_wait,
     output logic o_fetch_need_word1,
     output logic [riscv_pkg::PhysAddrBits-1:0] o_fetch_pa0,
+`ifdef FROST_RVY
+    output logic o_fetch_pa0_cached,
+`endif
     output logic [riscv_pkg::PhysAddrBits-1:0] o_fetch_pa1,
     output logic o_fetch_split_hint,  // early provider split, meaningful with PA valid
     output logic o_fetch_pa_valid,
@@ -1074,6 +1077,9 @@ module if_stage #(
       .i_pc(pc),
       .i_pc_page_cross(pc_page_cross),
       .o_pa0(fetch_pa0_live),
+`ifdef FROST_RVY
+      .o_pa0_cached(o_fetch_pa0_cached),
+`endif
       .o_pa1(fetch_pa1_live),
       .o_pa_valid(fetch_pa_valid),
       .o_split_hint(o_fetch_split_hint),
