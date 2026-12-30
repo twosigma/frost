@@ -12984,7 +12984,8 @@ _RVY_DIRECTED_DDEFINE_RE = re.compile(r"^-D[A-Za-z_][A-Za-z0-9_]*(?:=.*)?$")
 _RVY_DIRECTED_PARAM_RE = re.compile(
     r"^-G[A-Za-z_][A-Za-z0-9_]*=(?:(?:\d+)?'[sS]?[bBoOdDhH][0-9a-fA-F_]+|[0-9a-zA-Z_]+)$"
 )
-_RVY_DIRECTED_THREADS_RE = re.compile(r"^\d+$")
+# Accept --threads followed by a positive decimal count written with digits 0 through 9.
+_RVY_DIRECTED_THREADS_RE = re.compile(r"[0-9]+")
 
 
 def _validate_rvy_directed_args(
@@ -13018,12 +13019,12 @@ def _validate_rvy_directed_args(
         if token == "--threads":
             if (
                 i + 1 >= len(tokens)
-                or not _RVY_DIRECTED_THREADS_RE.match(tokens[i + 1])
+                or not _RVY_DIRECTED_THREADS_RE.fullmatch(tokens[i + 1])
                 or int(tokens[i + 1]) <= 0
             ):
                 raise ValueError(
-                    f"{source_name}: --threads requires a positive integer on RVY "
-                    "directed lanes"
+                    f"{source_name}: Accept --threads followed by a positive decimal "
+                    "count written with digits 0 through 9."
                 )
             i += 2
             continue
@@ -13113,9 +13114,9 @@ def check_rvy_directed_profile(
 
 
 # Ruled consoles declared by CONSOLE / CONSOLE=<profiles> in
-# sw/apps/rvy_directed/tests/MANIFEST. Kept here so loading TEST_REGISTRY
-# reads no file under sw/; tests/test_rvy_directed.py checks equality with
-# MANIFEST.
+# sw/apps/rvy_directed/tests/MANIFEST. Loading the test registry no longer
+# reads the directed program suite; tests/test_rvy_directed.py checks equality
+# with MANIFEST.
 RVY_DIRECTED_RULED_CONSOLES: dict[str, frozenset[str]] = {
     "tests/csr/csr_pmm.S": frozenset({"hybrid", "rvy0"}),
     "tests/hybrid/h_pm_ddc.S": frozenset({"hybrid"}),
@@ -14242,6 +14243,11 @@ class CocotbRunner:
         source = extra_env.get(
             "RVY_DIRECTED_TEST", os.environ.get("RVY_DIRECTED_TEST", "")
         )
+        ruled_console = rvy_directed_ruled_console(source, program_profile)
+        if ruled_console is not None:
+            ruled_path = self.repository_root_directory / ruled_console
+            if not ruled_path.is_file():
+                raise ValueError(f"missing required ruled console {ruled_console}")
         custom = [
             name
             for name in ("RVY_DIRECTED_ASFLAGS", "EXTRA_CFLAGS")
