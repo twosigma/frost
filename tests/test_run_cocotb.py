@@ -7846,7 +7846,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.cache.test_coherence_l1d",
         hdl_toplevel_module="coherence_l1d",
         description=(
-            "Buffered stores, masked hits, merged-hit counts across read ID reuse, "
+            "Buffered stores, RVY tag changes on way reuse, masked hits, merged-hit counts across read ID reuse, "
             "fast load bursts beside confidence-gated store-miss deferral and full "
             "resident store buffers, lookup under store pressure, read turns, "
             "grants, probe invalidation during maintenance, queued AMO replies, "

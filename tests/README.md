@@ -1822,6 +1822,8 @@ runs the ingress and the hart together during WFI. The two tests allow
 4,096 and 6,144 cycles respectively and check one correct external
 response per request.
 
+With RVY, `coherence_l1d` alternates stores to two Modified sectors and
+checks both tag transitions when a store reuses the way of an earlier hit.
 `coherence_l1d` checks that a row hit with seven peers produces eight hits
 even when the CPU reuses each read ID immediately after its response.
 `coherence_l1d_stream_3`, `coherence_l1d_stream_4` and `coherence_l1d_stream_8`
