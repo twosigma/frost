@@ -3071,15 +3071,22 @@ if RVY:
         raise AssertionError(f"No instruction capability fault at {top:#x}")
 
     @cocotb.test()
-    async def test_rvy_reserved_sc_trap(dut: Any) -> None:
-        """A reserved SC.Y traps without marking the ROB head as atomic."""
+    @cocotb.parametrize(
+        bad=[
+            0x18C0357B,  # sc.y a0, a2, (x0)
+            0x18C0352F,  # sc.d a0, a2, (x0)
+            0x1000352F,  # lr.d a0, (x0)
+        ]
+    )
+    async def test_rvy_reserved_sc_trap(dut: Any, bad: int) -> None:
+        """An atomic based on x0 traps without marking the ROB head as atomic."""
         cpu = DUTInterface(dut)
         core = dut.device_under_test
         start_clock_low(dut, 10)
         cpu.instruction = NOP_INSTRUCTION
         await ClockCycles(cpu.clock, 3, FallingEdge)
         cpu.reset = 0
-        bad = 0x18C0357B  # sc.y a0, a2, (x0) is reserved in capability mode
+        # x0 is reserved as a base in capability mode.
         words = {0: 0x5600007B if RVY_HYBRID else NOP_INSTRUCTION, 4: bad}
         saw_reserved = False
         for _ in range(1024):
@@ -3102,7 +3109,7 @@ if RVY:
                 assert int(core.csr_file_inst.mtval.value) == bad
                 return
             await FallingEdge(cpu.clock)
-        raise AssertionError("Reserved SC.Y did not trap")
+        raise AssertionError(f"Reserved atomic {bad:#x} did not trap")
 
     @cocotb.test()
     @cocotb.parametrize(case=["second_bne", "second_jalr", "first_bne"])
