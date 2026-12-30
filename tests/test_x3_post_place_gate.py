@@ -162,6 +162,14 @@ def test_calculated_threshold_decides_rounded_boundary(
         {"PATH_CLOCK": "nic_clock_from_mmcm"},
         {"STATE": "Optimized"},
         {"UU": "0.500"},
+        {"UU": "+0.001"},
+        {"UU": "-0.001"},
+        {"UU": "0." + "0" * 400 + "1"},
+        {"UU": "0..0"},
+        {"UU": "++0.000"},
+        {"UU": "+-0.000"},
+        {"UU": "+0."},
+        {"UU": "NaN"},
     ],
 )
 def test_invalid_or_overconstrained_measurement_removes_stale_pass(
@@ -170,7 +178,19 @@ def test_invalid_or_overconstrained_measurement_removes_stale_pass(
     """An invalid or overconstrained run fails and deletes the stale PASS audit."""
     result = run_gate(tmp_path, **override)
     assert result.returncode != 0
+    if "UU" in override:
+        assert "requires zero added CPU setup uncertainty" in result.stderr
     assert not (tmp_path / "post_place_gate.txt").exists()
+
+
+@pytest.mark.parametrize("value", ("+0.000", "-0.000"))
+def test_explicit_signed_zero_uncertainty(tmp_path: Path, value: str) -> None:
+    """Either sign on zero produces the same audit field."""
+    result = run_gate(tmp_path, UU=value)
+    assert result.returncode == 0, result.stderr
+    audit = (tmp_path / "post_place_gate.txt").read_text()
+    assert "STATUS=PASS" in audit
+    assert "USER_SETUP_UNCERTAINTY_NS=0.000" in audit
 
 
 def test_divided_clock_and_explicit_zero_uncertainty(tmp_path: Path) -> None:
