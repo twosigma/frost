@@ -1191,12 +1191,21 @@ proc run_hw_axi {names} {
         if {[dict exists $::env(TEST_RESPONSES) $name]} {
             set response [dict get $::env(TEST_RESPONSES) $name]
         }
+        if {$response eq "MISSING"} {
+            # A core whose properties have other names.
+            dict set ::core_status $::master($name) STATUS.OTHER unknown
+            continue
+        }
         set property [expr {$read ? "STATUS.RRESP" : "STATUS.BRESP"}]
         dict set ::core_status $::master($name) $property $response
         if {$response ne "OKAY" && $::env(TEST_RUN_RAISES) eq "1"} {
             error "AXI transaction error condition"
         }
     }
+}
+proc list_property {object} {
+    if {![dict exists $::shown_status $object]} {return {}}
+    return [dict keys [dict get $::shown_status $object]]
 }
 proc refresh_hw_axi {axi} {
     if {[dict exists $::core_status $axi]} {
@@ -1528,14 +1537,13 @@ def test_tcl_loader_probes_for_a_tag_table(
 
 
 @pytest.mark.parametrize("run_raises", [False, True])
-@pytest.mark.parametrize("tag_table", ["0", "1"])
 def test_tcl_loader_goes_on_after_another_probe_failure(
-    tmp_path: Path, tag_table: str, run_raises: bool
+    tmp_path: Path, run_raises: bool
 ) -> None:
     """Only a design with a tag table answers DECERR: another error warns."""
     result = _run_tcl_loader(
         tmp_path,
-        tag_table=tag_table,
+        tag_table="0",
         responses={"tagprobe": "SLVERR"},
         run_raises=run_raises,
     )
@@ -1568,7 +1576,33 @@ def test_tcl_capability_loads_check_every_ddr_write(
     else:
         assert result.returncode == 1
         assert f"DDR write refused: response '{response}'" in result.stderr
+        assert "(transfer ddrwr0). STATUS: " in result.stderr
         assert released not in _completed_writes(result.stdout)
+
+
+@pytest.mark.parametrize(
+    "name, response, said",
+    (
+        ("tagprobe", "MISSING", "no STATUS.RRESP on ddr. STATUS: STATUS.OTHER=unknown"),
+        ("tagprobe", "SLVERR", "'SLVERR' from ddr. STATUS: STATUS.RRESP=SLVERR"),
+        ("ddrwr0", "MISSING", "no STATUS.BRESP on ddr (transfer ddrwr0). STATUS:"),
+    ),
+    ids=["probe-missing", "probe-error", "write-missing"],
+)
+def test_tcl_capability_loads_stop_without_an_answer(
+    tmp_path: Path, name: str, response: str, said: str
+) -> None:
+    """A capability load it cannot check stops and names the STATUS properties."""
+    result = _run_tcl_loader(
+        tmp_path,
+        ddr_image="00000013\n" * 3,
+        tag_table="1",
+        responses={name: response},
+    )
+    assert result.returncode == 1
+    assert said in result.stderr
+    released = ("bram", COMMAND_WORD, [RELEASE_KEY])
+    assert released not in _completed_writes(result.stdout)
 
 
 @pytest.mark.parametrize(

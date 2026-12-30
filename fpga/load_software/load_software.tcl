@@ -205,16 +205,18 @@ if {$tag_table ne "" && $board_name ne ""} {
     if {$ddr_axi ne ""} {
         create_hw_axi_txn tagprobe [get_hw_axis $ddr_axi] \
             -type read -address [format 0x%08x $tag_offset] -len 1
-        set failure [frost_run_ddr_txns $ddr_axi tagprobe STATUS.RRESP response]
+        set failure [frost_run_ddr_txns $ddr_axi tagprobe STATUS.RRESP]
         delete_hw_axi_txn [get_hw_axi_txns tagprobe]
         if {[regexp -nocase {decerr} $failure]} {
             if {!$tag_table} {
                 error "The programmed design has a capability tag table, and this image was not built for it: load with --rvy-hybrid, or a purecap build on a purecap-only design"
             }
+        } elseif {$tag_table && $failure eq ""} {
+            error "The programmed design has no capability tag table, and this image was built for one: load with --no-rvy-hybrid and without FROST_PURECAP=1"
+        } elseif {$tag_table} {
+            error "Cannot check the programmed design: $failure. STATUS: [frost_axi_status $ddr_axi]"
         } elseif {$failure ne ""} {
             puts "WARNING: could not read DDR offset [format 0x%08x $tag_offset]: $failure"
-        } elseif {$tag_table && $response ne ""} {
-            error "The programmed design has no capability tag table, and this image was built for one: load with --no-rvy-hybrid and without FROST_PURECAP=1"
         }
     }
 }
