@@ -482,7 +482,28 @@ module coherence_sc_wa_general_formal #(
 `endif
 
   logic read_seen_q, zero_seen_q, dma_wr_seen_q, err_seen_q, multi_ep_seen_q;
-  logic lr_amo_seen_q, maint_seen_q, full_line_hint_seen_q, bp_seen_q;
+  logic lr_amo_seen_q, maint_seen_q, full_line_hint_seen_q;
+
+  // Remember only stalls during the current SC and invalidations
+  // accepted from the DMA write that is still in progress at GrantM.
+  coh_p_t probe;
+  assign probe = home_p;
+  wire dma_probe = dma_phase_q == DmaWaitG && dma_d_q.opcode == coherence_pkg::DMAWrite &&
+      l1d_p_valid && l1d_p_ready && probe.addr == dma_d_q.addr &&
+      probe.requester == 2'd2 && probe.opcode == coherence_pkg::ProbeInvalidate;
+  wire stalled = (mem_req_valid && !i_mem_req_ready) || (o_read_valid && !i_read_ready) ||
+      (dma_g_hit && !dma_g_ready) || (dma_u_hit && !dma_u_ready);
+  logic sc_stall_q, dma_probe_q;
+  always_ff @(posedge i_clk) begin
+    if (rst || (!sc_fire && !(atomic_q && atomic_sc_q))) begin
+      sc_stall_q  <= 1'b0;
+      dma_probe_q <= 1'b0;
+    end else begin
+      sc_stall_q  <= stalled || (!sc_fire && sc_stall_q);
+      dma_probe_q <= dma_probe || (!sc_fire && dma_phase_q != DmaIdle && dma_probe_q);
+    end
+  end
+
   always_ff @(posedge i_clk) begin
     if (rst) begin
       read_seen_q <= 1'b0;
@@ -493,16 +514,12 @@ module coherence_sc_wa_general_formal #(
       lr_amo_seen_q <= 1'b0;
       maint_seen_q <= 1'b0;
       full_line_hint_seen_q <= 1'b0;
-      bp_seen_q <= 1'b0;
     end else begin
       if (read_valid) read_seen_q <= 1'b1;
       if (read_valid && (read_kind != 2'd0)) lr_amo_seen_q <= 1'b1;
       if (do_write_zero) zero_seen_q <= 1'b1;
       if (maint_valid) maint_seen_q <= 1'b1;
       if (ordinary_store_ok && (write_more || next_same)) full_line_hint_seen_q <= 1'b1;
-      if ((mem_req_valid && !i_mem_req_ready) || (o_read_valid && !i_read_ready) ||
-          (dma_g_hit && !dma_g_ready) || (dma_u_hit && !dma_u_ready))
-        bp_seen_q <= 1'b1;
       if (dma_d_valid && dma_d_ready && dma_d_q.opcode == coherence_pkg::DMAWrite)
         dma_wr_seen_q <= 1'b1;
       if (mem_resp_valid && i_mem_resp_error) err_seen_q <= 1'b1;
@@ -520,13 +537,14 @@ module coherence_sc_wa_general_formal #(
       c_gen_sc_grantm : cover (sc_ep0_grantm);
       c_gen_multi_ep_read_zero : cover (multi_ep_seen_q && read_seen_q && zero_seen_q);
       c_gen_sc_dma_write_probe :
-      cover (sc_ep0_grantm && dma_phase_q != DmaIdle && dma_d_q.opcode == coherence_pkg::DMAWrite);
+      cover (sc_ep0_grantm && atomic_q && atomic_sc_q && dma_probe_q &&
+             dma_phase_q != DmaIdle && dma_d_q.opcode == coherence_pkg::DMAWrite);
       c_gen_sc_with_mem_error : cover (sc_ep0_grantm && err_seen_q && dma_wr_seen_q);
       c_gen_sc_with_lr_amo : cover (sc_ep0_grantm && lr_amo_seen_q);
       c_gen_sc_with_maint : cover (sc_ep0_grantm && maint_seen_q);
       c_gen_multi_ep_full_line_hints :
       cover (multi_ep_seen_q && full_line_hint_seen_q && !o_pending_store);
-      c_gen_sc_with_backpressure : cover (sc_ep0_grantm && bp_seen_q);
+      c_gen_sc_with_backpressure : cover (sc_ep0_grantm && atomic_q && atomic_sc_q && sc_stall_q);
     end
   end
 endmodule
