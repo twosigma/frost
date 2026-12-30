@@ -17,6 +17,8 @@
 import importlib
 import json
 import math
+import re
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
@@ -546,19 +548,76 @@ def ric3_task_names(root: Path) -> set[str]:
     return tasks
 
 
+def format_ric3_not_run(tasks: Sequence[str]) -> str:
+    """Format the log note naming excluded rIC3 tasks."""
+    if not tasks:
+        return ""
+    return (
+        f"Not run ({len(tasks)} task(s), {RIC3_UNAVAILABLE_REASON}): {', '.join(tasks)}"
+    )
+
+
+def _eval_k_expression(expression: str, node: str) -> bool:
+    """Evaluate a pytest -k boolean expression against node without importing pytest."""
+    tokens = re.findall(r"\(|\)|[^\s()]+", expression)
+    pos = 0
+    haystack = node.casefold()
+
+    def parse_or() -> bool:
+        nonlocal pos
+        val = parse_and()
+        while pos < len(tokens) and tokens[pos] == "or":
+            pos += 1
+            right = parse_and()
+            val = val or right
+        return val
+
+    def parse_and() -> bool:
+        nonlocal pos
+        val = parse_not()
+        while pos < len(tokens) and tokens[pos] == "and":
+            pos += 1
+            right = parse_not()
+            val = val and right
+        return val
+
+    def parse_not() -> bool:
+        nonlocal pos
+        if pos < len(tokens) and tokens[pos] == "not":
+            pos += 1
+            return not parse_not()
+        return parse_primary()
+
+    def parse_primary() -> bool:
+        nonlocal pos
+        if pos >= len(tokens):
+            raise ValueError(f"Unexpected end of expression: {expression!r}")
+        tok = tokens[pos]
+        pos += 1
+        if tok == "(":
+            val = parse_or()
+            if pos >= len(tokens) or tokens[pos] != ")":
+                raise ValueError(f"Unclosed '(' in expression: {expression!r}")
+            pos += 1
+            return val
+        if tok in (")", "and", "or", "not"):
+            raise ValueError(f"Unexpected token {tok!r} in expression: {expression!r}")
+        return tok.casefold() in haystack
+
+    result = parse_or()
+    if pos != len(tokens):
+        raise ValueError(f"Unexpected trailing token {tokens[pos]!r} in {expression!r}")
+    return result
+
+
 def ric3_not_run_for_expression(expression: str) -> list[str]:
     """Return sorted RIC3_UNAVAILABLE_TASKS whose test node matches expression."""
-    from _pytest.mark.expression import Expression
-
     if not expression.strip():
         return []
-    selector = Expression.compile(expression)
     matched = []
     for name in sorted(RIC3_UNAVAILABLE_TASKS):
         node = f"tests/test_run_formal.py::TestFormalVerification::test_formal[{name}]"
-        if selector.evaluate(
-            lambda word, /, **kw: not kw and word.casefold() in node.casefold()
-        ):
+        if _eval_k_expression(expression, node):
             matched.append(name)
     return matched
 
@@ -590,7 +649,16 @@ def shard_rosters(shards: list[dict[str, Any]], nodes: Sequence[str]) -> dict[st
 
 
 if __name__ == "__main__":
-    from ci_matrix import workflow_jobs
+    if len(sys.argv) == 3 and sys.argv[1] == "ric3-not-run":
+        note = format_ric3_not_run(ric3_not_run_for_expression(sys.argv[2]))
+        if note:
+            print(note)
+    elif len(sys.argv) == 1:
+        from ci_matrix import workflow_jobs
 
-    rows = workflow_jobs()["test-formal"]["strategy"]["matrix"]["include"]
-    print(json.dumps(shard_rosters(rows, list(load_formal_budgets()["measurements"]))))
+        rows = workflow_jobs()["test-formal"]["strategy"]["matrix"]["include"]
+        print(
+            json.dumps(shard_rosters(rows, list(load_formal_budgets()["measurements"])))
+        )
+    else:
+        raise SystemExit("Usage: ci_formal.py [ric3-not-run <expression>]")

@@ -3940,6 +3940,12 @@ jobs:
               with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as fh:
                   fh.write(f"\n{note}\n")
           PY
+          else
+            note=$(python3 tests/ci_formal.py ric3-not-run "$PYTEST_FILTER")
+            if [ -n "$note" ]; then
+              printf '%s\n' "$note" >&2
+              printf '\n%s\n' "$note" >> "$GITHUB_STEP_SUMMARY"
+            fi
           fi
           python3 tests/ci_reuse.py summary --report "$FROST_REUSE_REPORT" \
             --title "Formal tasks ($SHARD)" >> "$GITHUB_STEP_SUMMARY"
