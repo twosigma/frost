@@ -1459,6 +1459,65 @@ def _verilator_stub_args(tmp_path: Path) -> list[str]:
     return [f"VERILATOR_BIN_DIR={stub_dir}"]
 
 
+@pytest.fixture(scope="module")
+def cocotb_paths() -> Iterator[Path | None]:
+    """Answer repeated installation queries from this module's cocotb tools.
+
+    Makefile.sim discovers Python via cocotb-config, then invokes the same
+    interpreter for each path. The dry runs vary the compiler and RTL options
+    but share the installation. Forward every other command unchanged.
+    """
+    config = shutil.which("cocotb-config")
+    if config is None:
+        yield None
+        return
+
+    def query(*args: str) -> str:
+        return subprocess.check_output(args, text=True, timeout=15)
+
+    python = query(config, "--python-bin").strip()
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        interpreter = root / "query-python"
+        cases = []
+        for flag in (
+            "--python-bin",
+            "--makefiles",
+            "--share",
+            "--lib-dir",
+            "--libpython",
+            "--pygpi-entry-point",
+        ):
+            value = query(python, "-m", "cocotb_tools.config", flag)
+            cases.append(f"  {flag}) printf %s {shlex.quote(value)}; exit ;;")
+        interpreter.write_text(
+            "#!/bin/sh\n"
+            'if [ "$#" = 3 ] && [ "$1" = -m ] && [ "$2" = cocotb_tools.config ]; then\n'
+            '  case "$3" in\n' + "\n".join(cases) + "\n  esac\nfi\n"
+            f'exec {shlex.quote(python)} "$@"\n'
+        )
+        interpreter.chmod(0o755)
+        command = root / "cocotb-config"
+        command.write_text(
+            "#!/bin/sh\n"
+            'if [ "$#" = 1 ]; then\n'
+            '  case "$1" in\n'
+            f"  --python-bin) printf '%s\\n' {shlex.quote(str(interpreter))}; exit ;;\n"
+            f"  --makefiles) printf %s {shlex.quote(query(config, '--makefiles'))}; exit ;;\n"
+            "  esac\nfi\n"
+            f'exec {shlex.quote(config)} "$@"\n'
+        )
+        command.chmod(0o755)
+        yield root
+
+
+@pytest.fixture
+def make_paths(cocotb_paths: Path | None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Use the shared installation paths only for the selected dry runs."""
+    if cocotb_paths is not None:
+        monkeypatch.setenv("PATH", str(cocotb_paths), prepend=os.pathsep)
+
+
 def _make_dry_run(
     tmp_path: Path, env_overrides: dict[str, str], *goals: str, top: str = "frost"
 ) -> subprocess.CompletedProcess[str]:
@@ -1578,6 +1637,27 @@ def _path_without_clang(directory: Path) -> str:
     return os.pathsep.join(entries)
 
 
+def test_shared_cocotb_paths(
+    tmp_path: Path, cocotb_paths: Path | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The shared tools must reproduce the real build and pass other calls through."""
+    if cocotb_paths is None:
+        assert shutil.which("cocotb-config") is None
+        return
+    original = _makefile_compile_command(tmp_path, {})
+    monkeypatch.setenv("PATH", str(cocotb_paths), prepend=os.pathsep)
+    python = subprocess.check_output(
+        ["cocotb-config", "--python-bin"], text=True, timeout=15
+    ).strip()
+    assert Path(python).parent == cocotb_paths
+    assert (
+        subprocess.check_output([python, "-c", "print(40 + 2)"], text=True, timeout=15)
+        == "42\n"
+    )
+    assert _makefile_compile_command(tmp_path, {}) == original
+
+
+@pytest.mark.usefixtures("make_paths")
 @pytest.mark.parametrize("top", ["cdb_arbiter", "frost"])
 def test_makefile_and_model_settings_select_the_same_compiler(
     tmp_path: Path, top: str
@@ -1662,6 +1742,7 @@ def test_makefile_and_model_settings_select_the_same_compiler(
     assert command == _makefile_compile_command(tmp_path, env, top=top)
 
 
+@pytest.mark.usefixtures("make_paths")
 def test_makefile_names_the_language_of_c_sources_for_clang(tmp_path: Path) -> None:
     """Clang is told that the SoftFloat wrapper is C++; GCC needs no option."""
     if shutil.which("cocotb-config") is None:
@@ -1680,6 +1761,7 @@ def test_makefile_names_the_language_of_c_sources_for_clang(tmp_path: Path) -> N
     assert "-xc++" not in plain["verilator"]
 
 
+@pytest.mark.usefixtures("make_paths")
 def test_makefile_rejects_an_unusable_compiler(tmp_path: Path) -> None:
     """Invalid names, relative paths, quotes, or failing probes stop before verilation."""
     if shutil.which("cocotb-config") is None:
@@ -1996,6 +2078,7 @@ def test_native_bundle_cache_key_isolates_native_compiler(tmp_path: Path) -> Non
         ("cdb_arbiter", {"FROST_COVERAGE": "1"}, False, False),
     ],
 )
+@pytest.mark.usefixtures("make_paths")
 def test_visibility_and_threads_agree_in_every_build_mode(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -2039,6 +2122,7 @@ def test_visibility_and_threads_agree_in_every_build_mode(
 
 
 @pytest.mark.parametrize("top", ["cdb_arbiter", "axil_checker", "frost"])
+@pytest.mark.usefixtures("make_paths")
 def test_makefile_assertions_match_model_settings(tmp_path: Path, top: str) -> None:
     """An explicit registry --assert must reuse the default assertion build."""
     if shutil.which("cocotb-config") is None:
@@ -2060,6 +2144,7 @@ def test_makefile_assertions_match_model_settings(tmp_path: Path, top: str) -> N
         ("--no-assert --assert", "--no-assert"),
     ),
 )
+@pytest.mark.usefixtures("make_paths")
 def test_cached_model_checks_effective_assertion_mode(
     tmp_path: Path, requested: str, trailing: str
 ) -> None:
@@ -2156,6 +2241,7 @@ def knob_command(
     return command
 
 
+@pytest.mark.usefixtures("make_paths")
 def test_makefile_build_variables_cover_every_verilator_build_knob(
     knob_command: Callable[[_KnobEnv], dict],
 ) -> None:
@@ -2209,6 +2295,7 @@ def test_makefile_build_variables_cover_every_verilator_build_knob(
         "SIM_FAST_MAINT",
     ),
 )
+@pytest.mark.usefixtures("make_paths")
 def test_missing_build_variable_fails_makefile_consistency_check(
     knob_command: Callable[[_KnobEnv], dict],
     monkeypatch: pytest.MonkeyPatch,
@@ -3328,6 +3415,7 @@ def test_verilator_cache_inputs_covers_makefile_special_tree_references() -> Non
     assert "asic/sram/frost_sram_1w1r.sv" in sram_inputs
 
 
+@pytest.mark.usefixtures("make_paths")
 def test_default_flag_canonicalization_preserves_precedence(tmp_path: Path) -> None:
     """Redundant frost defaults canonicalize safely without breaking override order."""
     base = models.settings("frost", {"FROST_RANDOM_START": "1"})
@@ -4971,6 +5059,7 @@ def test_host_and_image_validate_the_same_slots(
         )
 
 
+@pytest.mark.usefixtures("make_paths")
 def test_push_cocotb_recipes_round_trip(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
