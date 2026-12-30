@@ -11021,12 +11021,15 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "backing_btb": CocotbRunConfig(
         python_test_module="cocotb_tests.if_stage.branch_prediction.test_backing_btb",
         hdl_toplevel_module="backing_btb",
-        description="Backing BTB training, slot positions, replacement, and reset",
+        description="Backing BTB training, slot positions, fetch window, replacement and reset",
     ),
     "backing_btb_four_way": CocotbRunConfig(
         python_test_module="cocotb_tests.if_stage.branch_prediction.test_backing_btb",
         hdl_toplevel_module="backing_btb",
-        description="Backing BTB with four ways",
+        description=(
+            "Backing BTB with four ways, including fetch window fields and wrap "
+            "suppression"
+        ),
         verilator_extra_args=("-GWAYS=4",),
     ),
     "fetch_dir_4b": CocotbRunConfig(
