@@ -807,20 +807,21 @@ module vec_int_exec #(
     end
   end
 
-  // The byte address is the element number scaled by SEW, modulo one
-  // register. Select the upper parts only at naturally aligned offsets.
+  // DIV_SNAP masks out elements past the end of this register. For each
+  // byte position only one element per supported width can start there.
   logic [  Bytes-1:0] div_byte_sel;
-  logic [Bytes/2-1:0] div_half_sel;
-  logic [Bytes/4-1:0] div_word_sel;
-  logic [Bytes/8-1:0] div_double_sel;
+  // Keep the width enables separate so the first pick need only drive
+  // the low bytes directly. Each upper piece has its own select.
+  (* keep = "true" *)logic [Bytes/2-1:0] div_half_sel;
+  (* keep = "true" *)logic [Bytes/4-1:0] div_word_sel;
+  (* keep = "true" *)logic [Bytes/8-1:0] div_double_sel;
   always_comb begin
-    div_byte_sel = '0;
     for (int i = 0; i < Bytes; i++) begin
       unique case (sew_q)
         2'd0: div_byte_sel[i] = div_pick[i];
-        2'd1: div_byte_sel[(2*i)%Bytes] |= div_pick[i];
-        2'd2: div_byte_sel[(4*i)%Bytes] |= div_pick[i];
-        default: div_byte_sel[(8*i)%Bytes] |= div_pick[i];
+        2'd1: div_byte_sel[i] = i % 2 == 0 && div_pick[i/2];
+        2'd2: div_byte_sel[i] = i % 4 == 0 && div_pick[i/4];
+        default: div_byte_sel[i] = i % 8 == 0 && div_pick[i/8];
       endcase
     end
     for (int i = 0; i < Bytes / 2; i++) div_half_sel[i] = sew_q != 0 && div_byte_sel[2*i];
@@ -2706,6 +2707,9 @@ module vec_int_exec #(
       if (state >= DIV_ADDR && state <= DIV_WRITE)
         assert (divide_op)
         else $error("vec_int_exec: non-divide op in DIV_* state");
+      if (state == DIV_RUN)
+        assert ((div_pending_mask_q >> (Bytes >> sew_q)) == '0)
+        else $error("vec_int_exec: pending divide element exceeds register");
       if (state != DIV_RUN)
         assert (!div_launch_valid_q && (div_lane_busy_q == '0) && (div_lane_done_q == '0))
         else $error("vec_int_exec: divider pool active outside DIV_RUN");
