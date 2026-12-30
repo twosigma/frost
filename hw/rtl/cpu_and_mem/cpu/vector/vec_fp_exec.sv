@@ -2175,8 +2175,8 @@ module vec_fp_exec #(
   if (Rolling) begin : g_snapshot
     for (genvar r = 0; r < 3; r++) begin : g_bank
       assign due_q[r] = slice_due_q[r][0];
-      (* keep = "true" *) wire bank_word_update = pre_q || roll_restart ||
-          (roll_cross_arm && stream_step);
+      (* keep = "true" *) wire bank_word_update;
+      assign bank_word_update = pre_q || roll_restart || (roll_cross_arm && stream_step);
       for (genvar b = 0; b < VLEN / 32; b++) begin : g_slice
         // Resolve the word check alongside the physical route and rows.
         // Each copy drives just one 32-bit snapshot enable.
@@ -2451,9 +2451,8 @@ module vec_fp_exec #(
   // one cycle ahead so state decode stays off the barrel shifters and each lane
   // has a local clock-enable net.
   wire next_roll_single = (LANES == 4) && ((pre_q ? last_pair : last_pair_q) == '0);
-  wire stream_src_rdata_d = !i_rst &&
-      ((local_next == SNAP) || (local_next == CAPTURE) ||
-       (Rolling && next_in_stream && roll_d && next_roll_single));
+  wire stream_src_rdata_d = local_next == SNAP || local_next == CAPTURE ||
+      (Rolling && next_in_stream && roll_d && next_roll_single);
   wire next_stream_q = accept_instruction ? incoming_stream : stream_q;
   wire next_first_snapshot_q = accept_instruction ?
       (incoming_stream && i_vstart == 0 && i_vl != 0) : first_snapshot_q;
@@ -2462,7 +2461,7 @@ module vec_fp_exec #(
   (* keep = "true", dont_touch = "true" *) logic [LANES-1:0] stream_in_stream_q;
   (* keep = "true", dont_touch = "true" *) logic [LANES-1:0] stream_op_en;
   always_ff @(posedge i_clk) begin
-    stream_src_rdata_q <= {LANES{stream_src_rdata_d}};
+    stream_src_rdata_q <= {LANES{!i_rst && stream_src_rdata_d}};
     stream_nonstream_en_q <= {LANES{!i_rst && next_stream_q &&
         ((local_next == SNAP && next_first_snapshot_q) ||
          local_next == CAPTURE || next_extract)}};
