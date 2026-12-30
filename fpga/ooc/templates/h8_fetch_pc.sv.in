@@ -43,6 +43,9 @@ module h8_fetch_pc (
     input logic [1:0] i_pd_q_cond_branch,
     output logic [1:0] o_tage_base_taken,
     input logic i_fetch_translation_active,
+`ifdef OOC_RVY_HYBRID
+    input logic i_rvy_int_mode,
+`endif
     input logic i_fetch_priv_u,
     input logic [riscv_pkg::AsidBits-1:0] i_fetch_asid,
     input logic i_tlb_invalidate,
@@ -149,6 +152,9 @@ module h8_fetch_pc (
   logic [1:0] o_tage_base_taken_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic [1:0] o_tage_base_taken_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_fetch_translation_active_q;
+`ifdef OOC_RVY_HYBRID
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_rvy_int_mode_q;
+`endif
   (* dont_touch = "true", shreg_extract = "no" *) logic i_fetch_priv_u_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::AsidBits-1:0] i_fetch_asid_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_tlb_invalidate_q;
@@ -286,6 +292,9 @@ module h8_fetch_pc (
     i_pd_q_cond_branch_q <= i_pd_q_cond_branch;
     o_tage_base_taken_q <= o_tage_base_taken_d;
     i_fetch_translation_active_q <= i_fetch_translation_active;
+`ifdef OOC_RVY_HYBRID
+    i_rvy_int_mode_q <= i_rvy_int_mode;
+`endif
     i_fetch_priv_u_q <= i_fetch_priv_u;
     i_fetch_asid_q <= i_fetch_asid;
     i_tlb_invalidate_q <= i_tlb_invalidate;
@@ -572,6 +581,9 @@ module h8_fetch_pc (
       .i_instr_high(instruction_high),
       .i_instr_window_high(instruction_window_high),
       .i_instr_sideband(instruction_sideband),
+`ifdef OOC_RVY_HYBRID
+      .i_rvy_int_mode(i_rvy_int_mode_q),
+`endif
       .i_instr_pc_metadata(instruction_pc_metadata),
       .i_instr_pc_metadata_by_provider_parity(fetch_pc_metadata_by_provider_parity),
       .i_pc_pairability_by_provider_parity(fetch_pc_pairability_by_provider_parity),

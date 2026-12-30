@@ -65,7 +65,7 @@ def test_primary_shells(receiver):
             overrides += len(inst["parameters"])
             instances += 1
     assert (ports, instances) == (
-        1134
+        1166
         + 4 * int(f.has_keys)
         + int(f.has_vector_events)
         + 3 * int(f.has_uncached_pbmt),
@@ -1053,6 +1053,10 @@ def test_flow_accepts_option_defines(tmp_path, options):
         (6, {}, ["FROST_VECTOR_ZVVM_STATE=1"], "floating-point options"),
         (6, {"bf16": 1}, ["FROST_VECTOR_ZVFBFMIN=1"], "floating-point options"),
         (4, {"rolling": 1}, ["FROST_VEC_FP_ROLLING=1"], "h6 option on other top"),
+        (2, {"rvy": 0}, ["FROST_RVY=1"], "rvy option"),
+        (2, {"rvy": 1}, [], "rvy option"),
+        (2, {"rvy": 2}, ["FROST_RVY=1"], "rvy option"),
+        (2, {"rvy": 1}, ["FROST_RVY=1"], "OOC_RVY"),
     ],
 )
 def test_flow_rejects_option_defines(tmp_path, h, options, macros, reason):
@@ -1061,6 +1065,21 @@ def test_flow_rejects_option_defines(tmp_path, h, options, macros, reason):
     with pytest.raises(subprocess.CalledProcessError) as stopped:
         check_projection(tmp_path, h, options, defines)
     assert reason in stopped.value.stderr
+
+
+@pytest.mark.parametrize("rvy", [0, 1, 2])
+def test_rvy_shells_and_flow(receiver, tmp_path, rvy):
+    """Render every shell with RVY off, purecap and hybrid, and check flow rules."""
+    f, modules = receiver
+    for h in range(1, 10):
+        c = Case(h, rvy=rvy)
+        mf.render(c, f, modules)
+    for beat in (32, 64):
+        mf.render(Case(4, beat=beat, rvy=rvy), f, modules)
+    cfg = check_projection(tmp_path, 2, {"rvy": rvy}, Case(2, rvy=rvy).flags(ALL)[0])
+    assert int(cfg["rvy"]) == rvy
+    cfg_h6 = check_projection(tmp_path, 6, {"rvy": rvy}, Case(6, rvy=rvy).flags(ALL)[0])
+    assert int(cfg_h6["rvy"]) == rvy
 
 
 @pytest.mark.parametrize(

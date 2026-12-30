@@ -163,6 +163,14 @@ experiments, selected recovery and subsequent landing deltas distinct.
   requested option takes effect in the executor. `--controls` does not cross
   these options, but it can be combined with them. A stage records an option
   only when the case requests it, so earlier stages stay valid.
+* `--rvy 0|1|2` selects the capability build on supporting sources: 0 leaves
+  `FROST_RVY` undefined (the default when omitted, keeping prior scalar
+  projections and port counts unchanged), 1 defines `FROST_RVY=1`, and 2 also
+  defines `FROST_RVY_HYBRID=1`. When enabled, h2–h5 and h9 expose the
+  capability data and tag-clear ports under `OOC_RVY`, h6 and h8 expose the
+  hybrid inputs under `OOC_RVY_HYBRID`, and package-sized debug, register and
+  coherence ports widen with the build. When omitted or 0, those new
+  unconditional module ports are tied off or left open at the shell boundary.
 * `interfaces.lock` binds normalized declarations, packages, includes,
   list order and the templates. Use `headers` to inspect a new receiver.
   Normalization treats comments as whitespace and preserves comment markers
