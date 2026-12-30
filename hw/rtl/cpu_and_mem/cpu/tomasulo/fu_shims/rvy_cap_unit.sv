@@ -40,7 +40,8 @@
  *                registered in stage A
  *   stage A      the bounds encode (ysetbounds), the subset test, the
  *                permissions and the result mux; written to the result FIFO
- *   FIFO output  the result's derived fields (yderive of its metadata; zero
+ *   FIFO output  expansion of YAMASK's exponent into its mask, the
+ *                result's derived fields (yderive of its metadata; zero
  *                for an integer result), and the tag cleared if a set-bounds
  *                or build result fails integrity. The DIV adapter registers it.
  * Flush handling, the 4-entry result FIFO and its credit-based busy follow
@@ -235,8 +236,9 @@ module rvy_cap_unit (
       riscv_pkg::YEQ:
       res_addr = XLEN'({a_c1.ctag, a_c1.meta, a_c1.addr} == {a_c2.ctag, a_c2.meta, a_c2.addr});
       riscv_pkg::YSS: res_addr = XLEN'((a_c1.ctag == a_c2.ctag) && subset);
-      // [0, rs1) encoded: base 0 was selected at issue
-      riscv_pkg::YAMASK: res_addr = riscv_pkg::yamask(sb);
+      // [0, rs1) encoded with base 0. Carry only the rounded exponent
+      // across the queue so the mask shift follows the memory read.
+      riscv_pkg::YAMASK: res_addr = XLEN'({sb.ie, sb.e});
       riscv_pkg::YPERMC: begin
         res_addr = a_c1.addr;
         res_meta = pc.meta;
@@ -291,7 +293,7 @@ module rvy_cap_unit (
   // Result FIFO (4 entries, FF control with LUTRAM payload), as the MUL path
   // ---------------------------------------------------------------------------
   localparam int unsigned FifoDepth = 4;
-  localparam int unsigned PayW = 1 + 64 + XLEN + 1;  // {clr_mal, tag, meta, addr}
+  localparam int unsigned PayW = 2 + 64 + XLEN + 1;  // {mask, clr_mal, tag, meta, addr}
   logic [TagW-1:0] fifo_tag[FifoDepth];
   logic [FifoDepth-1:0] fifo_valid;
   logic [FifoDepth-1:0] fifo_flushed;
@@ -310,7 +312,7 @@ module rvy_cap_unit (
       .i_clk,
       .i_write_enable (fifo_push),
       .i_write_address(fifo_wr_ptr),
-      .i_write_data   ({res_clr_mal, res_tag, res_meta, res_addr}),
+      .i_write_data   ({a_op == riscv_pkg::YAMASK, res_clr_mal, res_tag, res_meta, res_addr}),
       .i_read_address (fifo_rd_ptr),
       .o_read_data    (fifo_rd)
   );
@@ -358,13 +360,16 @@ module rvy_cap_unit (
   // FIFO head: the result's derived fields follow from its metadata (an
   // integer result, metadata 0, gets drv_x = 0); YBNDS*/YBLD results failing
   // integrity lose their tag here.
-  riscv_pkg::ydrv_t            out_drv;
-  logic                        out_clr_mal;
-  logic                        out_tag;
-  logic             [    63:0] out_meta;
-  logic             [XLEN-1:0] out_addr;
+  riscv_pkg::ydrv_t out_drv;
+  logic out_clr_mal, out_mask;
+  riscv_pkg::ysetb_t            out_sb;
+  logic                         out_tag;
+  logic              [    63:0] out_meta;
+  logic              [XLEN-1:0] out_addr;
   always_comb begin
-    {out_clr_mal, out_tag, out_meta, out_addr} = fifo_rd;
+    {out_mask, out_clr_mal, out_tag, out_meta, out_addr} = fifo_rd;
+    out_sb = '0;
+    {out_sb.ie, out_sb.e} = out_addr[6:0];
     out_drv = riscv_pkg::yderive(out_meta);
     o_fu_complete.tag = fifo_tag[fifo_rd_ptr];
     o_fu_complete.valid = (fifo_count != '0) && !fifo_flushed[fifo_rd_ptr];
@@ -372,7 +377,7 @@ module rvy_cap_unit (
       out_drv ^ riscv_pkg::YDrvZero,
       out_tag && !(out_clr_mal && out_drv.malformed),
       out_meta,
-      out_addr
+      out_mask ? riscv_pkg::yamask(out_sb) : out_addr
     });
     o_fu_complete.exception = 1'b0;
     o_fu_complete.exc_cause = riscv_pkg::exc_cause_t'('0);
