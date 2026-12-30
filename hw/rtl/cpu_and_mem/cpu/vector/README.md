@@ -604,8 +604,10 @@ the early stream handoff.
 
 For `vnclip[u]`, ports 0 and 2 read adjacent wide source registers at
 all widths with full-register beats. With four lanes at VLEN 512,
-port 0 supplies a whole wide register per beat. Ascending reads consume
-each source before a low-part overlapping destination can overwrite it. Shift stages preserve the guard bit and
+port 0 supplies a whole wide register per beat. The executor captures
+the source width at issue and uses it throughout the shift pipeline.
+Ascending reads consume each source before a low-part overlapping
+destination can overwrite it. Shift stages preserve the guard bit and
 accumulate discarded low bits for all four `vxrm` modes. `vsmul` reuses the
 packed multiply lanes. With eight lanes its results enter the MAC
 forwarding history and its useful beats count as multiply beats. With

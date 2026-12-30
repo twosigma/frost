@@ -254,7 +254,11 @@ module vec_int_exec #(
   assign mask_unit_op = mask_scan || iota || id_op;
   assign wide_reduce = (f3 == 0) && ((f6 == 6'h30) || (f6 == 6'h31));
   assign reduce_op = ((f3 == 2) && (f6 < 8)) || wide_reduce;
-  assign narrow = iv && (f6[5:1] == 5'b10111);  // vnclip[u]
+  // Narrow clips read elements twice the destination width.
+  function automatic logic is_clip(input logic [31:0] op);
+    is_clip = (op[14:12] == 0 || op[14:12] == 3 || op[14:12] == 4) && op[31:27] == 5'b10111;
+  endfunction
+  assign narrow = is_clip(insn_q);
   assign extend_op = (f3 == 2) && (f6 == 6'h12);
   assign carry_op = iv && (f6 >= 6'h10) && (f6 <= 6'h13);
   assign carry_mask = carry_op && f6[0];
@@ -690,9 +694,10 @@ module vec_int_exec #(
   // every vl up to VLMAX this equals last_beat == 0, and it keeps the
   // decrement, shift and group comparison out of the issue, VRF enable and
   // state paths.
+  wire at_beat_limit = rd_beat_q == rd_last_q;
   assign rd_last = (state == PRE) ?
       (reduce_op ? red_single_beat : (wide_mul ? wmul_single_beat : mul_single_beat)) :
-      (rd_beat_q == rd_last_q);
+      at_beat_limit;
   assign o_final_read = (rd_mul || rd_red) && rd_last;
   // PRE cannot hand off, nor can a paused final multiply beat. Use the
   // registered beat limit directly to keep PRE bound tests off issue paths.
@@ -1341,13 +1346,16 @@ module vec_int_exec #(
   // Replicate the shift amount per source byte. A barrel step may cross a
   // byte boundary only inside the same element. Carry the last discarded bit
   // and the OR of all earlier discarded bits beside each element.
-  logic [1:0] fx_aw;
+  logic [1:0] fx_aw_q;
   logic [6*FxBytes-1:0] fx_amt_q, fx_amt_mid_q;
   wire [FxSource-1:0] fx_shift[7];
   wire [FxBytes-1:0] fx_guard[7], fx_sticky[7];
   logic [FxWidth-1:0] fx_b;
-  assign fx_b  = beat_b;
-  assign fx_aw = sew_q + 2'(narrow);
+  assign fx_b = beat_b;
+  // The shifter uses the source width for every step of this instruction.
+  always_ff @(posedge i_clk) begin
+    if (accept) fx_aw_q <= i_sew + 2'(is_clip(i_insn));
+  end
   always_ff @(posedge i_clk) begin
     fx_src_q <= fx_src;
     fx_amt_mid_q <= fx_amt_q;
@@ -1376,8 +1384,8 @@ module vec_int_exec #(
     for (genvar j = 0; j < FxBytes; j += Count) begin : gen_chunk
       localparam int unsigned Base = 8 * j;
       localparam int unsigned Next = (Base + Chunk) % FxSource;
-      wire take = (s < 3) ? fx_amt_q[6*j+s] : (fx_amt_mid_q[6*j+s] && fx_aw > 2'(s - 3));
-      wire boundary = ((j + Count) & ((1 << fx_aw) - 1)) == 0;
+      wire take = (s < 3) ? fx_amt_q[6*j+s] : (fx_amt_mid_q[6*j+s] && fx_aw_q > 2'(s - 3));
+      wire boundary = ((j + Count) & ((1 << fx_aw_q) - 1)) == 0;
       wire [Chunk-1:0] part = fx_shift[s][Base+:Chunk];
       wire [Step-1:0] fill = boundary ? {Step{f6[0] && part[Chunk-1]}} : fx_shift[s][Next+:Step];
       assign shifted[Base+:Chunk] = take ? Chunk'({fill, part} >> Step) : part;
@@ -2122,10 +2130,11 @@ module vec_int_exec #(
             if (grp_mul_op) begin
               if (!body) state <= IDLE;
               else if (offset_start) state <= GM_LAUNCH;
-              else if (!i_pair_grant) state <= o_final_read ? GM_WAIT : GM_LAUNCH;
+              else if (!i_pair_grant)
+                state <= (wide_mul ? wmul_single_beat : mul_single_beat) ? GM_WAIT : GM_LAUNCH;
             end else if (reduce_op) begin
               if (!body) state <= IDLE;
-              else if (!red_stall) state <= rd_last ? GR_WAIT : GR_FEED;
+              else if (!red_stall) state <= red_single_beat ? GR_WAIT : GR_FEED;
             end else if (fx_op) begin
               state <= body ? FX_FEED : IDLE;
             end else if (slide_op) begin
@@ -2233,11 +2242,11 @@ module vec_int_exec #(
               end
             end
           end
-          FX_FEED: if (rd_last) state <= FX_WAIT;
+          FX_FEED: if (at_beat_limit) state <= FX_WAIT;
           FX_WAIT: if (fx_valid_q && fx_last_q) state <= IDLE;
-          GM_LAUNCH: if (rd_mul && rd_last) state <= GM_WAIT;
+          GM_LAUNCH: if (!i_pair_grant && at_beat_limit) state <= GM_WAIT;
           GM_WAIT: if (final_read_q[MulStages+1]) state <= IDLE;
-          GR_FEED: if (rd_last) state <= GR_WAIT;
+          GR_FEED: if (at_beat_limit) state <= GR_WAIT;
           GR_WAIT: if (final_read_q[{1'b0, red_stages_q}+4'd1]) state <= IDLE;
           PRE_RD: state <= SNAP;
           SNAP: state <= mask_logic ? ML_WRITE : MS_FEED;
@@ -2650,6 +2659,9 @@ module vec_int_exec #(
       if (state == SNAP)
         assert (mask_logic || mask_unit_op)
         else $error("vec_int_exec: unexpected mask snapshot");
+      if (state == FX_FEED || state == FX_WAIT)
+        assert (fx_aw_q == sew_q + 2'(narrow))
+        else $error("vec_int_exec: wrong fixed-point source width");
       assert (state == IDLE || !(fx_op && grp_mul_op))
       else $error("vec_int_exec: overlapping fixed and product owners");
       assert (!fx_valid_q || (state == FX_WAIT || state == FX_FEED))
