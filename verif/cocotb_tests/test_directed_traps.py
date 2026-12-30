@@ -286,6 +286,7 @@ async def test_paired_fp_flags_before_illegal_instruction(dut: Any) -> None:
 
     trace.marker(1, _MTVEC >> 8)
     trace.emit(I_ALU["slli"][0](1, 1, 8), 1, _MTVEC)
+    trace.pointers(30, {1: _MTVEC})
     trace.emit(CSRS["csrrw"](0, CSRAddress.MTVEC, 1))
     # +0, 1, signaling NaN, 3, least subnormal and greatest finite.
     inputs = (0, 0x3F800000, 0x7F800001, 0x40400000, 1, 0x7F7FFFFF)
