@@ -38,7 +38,7 @@ module vec_fixed_packed_formal #(
   logic [31:0] saved;
   logic [ 1:0] saved_rm;
   (* keep *)wire  [31:0] word;
-  (* keep *) wire [1:0] rm, size;
+  (* keep *) wire [1:0] rm, size, src_size;
   assign size = 2'($clog2(W / 8));
   assign word = age == 0 ? instruction : saved;
   assign rm   = age == 0 ? rounding : saved_rm;
@@ -48,6 +48,7 @@ module vec_fixed_packed_formal #(
   wire frac = op == 39;
   wire scale = op == 42 || op == 43;
   wire clip = op == 46 || op == 47;
+  assign src_size = size + 2'(clip);
   wire supported = average ? form == 2 || form == 6 :
       (op inside {32,33,34,35} || frac || scale || (clip && W < 64)) &&
       (form == 0 || form == 4 || (form == 3 && (op == 32 || op == 33 || scale || clip)));
