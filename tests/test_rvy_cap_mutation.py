@@ -52,6 +52,8 @@ LQ = Path("hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv")
 LQ_PARKED_PROOF = ROOT / "formal/lq_parked_fault.sby"
 TAGCTL = Path("hw/rtl/lib/cache/frost_tag_controller.sv")
 TAGCTL_PROOF = ROOT / "formal/frost_tag_controller.sby"
+FABRIC_DRAIN_HARNESS = Path("formal/rvy_fabric_drain.sv")
+FABRIC_DRAIN_PROOF = ROOT / "formal/rvy_fabric_drain.sby"
 
 
 def expect_failure(
@@ -756,4 +758,18 @@ def test_rvy_tagctl_release_rejects_mutation(tmp_path: Path) -> None:
         "  assign release_ready = busy_q & seen_q & done_q;",
         "  assign release_ready = (busy_q & seen_q & done_q) & ~(SlotCount'(1) << 1);",
         "p_bounded_response",
+    )
+
+
+@pytest.mark.formal
+def test_rvy_fabric_drain_rejects_missing_fetch_reply(tmp_path: Path) -> None:
+    """Suppressing boot-fetch R replies must break the bus-restart bound."""
+    expect_failure(
+        tmp_path,
+        FABRIC_DRAIN_PROOF,
+        "bmc",
+        FABRIC_DRAIN_HARNESS,
+        "    owed_q[4:3], owed_q[2] && (alias_write_q || alias_q == None || alias_q == Answer), owed_q[1:0]",
+        "    2'b00, owed_q[2] && (alias_write_q || alias_q == None || alias_q == Answer), owed_q[1:0]",
+        "p_restarts",
     )

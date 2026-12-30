@@ -3782,10 +3782,13 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "rvy_fabric_drain.sby",
-        "RVY bus port restart: the boot fetch is accepted a bounded time after every "
-        "CPU reset, also when an access to the uncached alias that is still owed from "
-        "before it needs a line fill, and nothing but that drain leaves before the "
-        "low RAM's tags are cleared",
+        "RVY bus port restart: with independent fair readiness on all five AXI "
+        "channels (at most two stalled cycles in a row per channel), the new boot "
+        "fetch receives its reply (o_fetch_resp_valid) within 56 cycles of every "
+        "CPU reset (checked to depth 72), including when reset arrives between the "
+        "AW and W beats of an uncached alias store needing a line fill, and nothing "
+        "but that drain leaves before the low RAM's tags are cleared; unbounded "
+        "restart beyond depth 72 is not proved",
         tasks=("bmc", "cover", "mutant_cover"),
     ),
     FormalTarget(
