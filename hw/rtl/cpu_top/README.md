@@ -104,7 +104,8 @@ snapshots of multibit inputs.
   (the defaults), the local resets in the tile, hart and cluster memory
   assert and release two rising edges after changes on `i_rst`. With
   `RESET_LEAVES=0`, the reset copies feed those loads directly and the
-  delay is one edge.
+  delay is one edge. The DDR tag controller, when present, resets on
+  the same edge as the home, memory links and fabric.
 - With `RESET_NEXT=1`, connect `i_rst_next` to the value that `i_rst`
   will take at the next rising edge. The reset leaves or copies load
   `i_rst_next` directly so the local resets track `i_rst` in either

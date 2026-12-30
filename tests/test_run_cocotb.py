@@ -625,7 +625,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.integration.test_platform_dma_reset",
             hdl_toplevel_module="platform_top",
             description=(
-                f"Boot SRAM fence ordering and core reset at coherent DMA read and write completion with {mode} clocks"
+                f"Boot SRAM fence ordering and aligned core and RVY tag resets at coherent DMA read and write completion with {mode} clocks"
                 + (" and DDR-only reset between clock edges" if period_ps else "")
                 + (" using the hardware cache initialization walk" if not fast else "")
             ),
@@ -10491,7 +10491,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GSIM_FAST_MAINT=1",
         ),
         description=(
-            "Production frost_cluster_memory fast D path, late write data across "
+            "Production frost_cluster_memory reset alignment, fast D path, late write data across "
             "hart/DMA/line-client transitions, alias drain, DMA at fatal stop, G/U routing, "
             "four-source C arbitration and payloads, "
             "prefetcher training, split Device writes with delayed responses, a refused write-back's fatal stop, and streaming DMA progress under rotating way-zero hits"

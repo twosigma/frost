@@ -1445,7 +1445,9 @@ G/C/U, full identities, streaming hints and reset at response presentation.
 They check stop before the first stalled edge, hold a stalled D through
 stop and keep its queued successor off D. When two write releases compete
 with a read during stop, the tests check the order, data and error bit of
-all three responses. `frost_cluster_memory` checks that the ingress and
+all three responses. `frost_cluster_memory` pulses reset for one edge and
+checks the home, links, fabric and RVY tag controller together. It also
+checks that the ingress and
 home accept the same selected read or write on the first stop edge. It
 also checks for exactly one response when stop follows a read grant or
 coincides with a write release, then verifies ID reuse after reset. The
