@@ -185,12 +185,14 @@ module vec_int_exec #(
     logic [4:0] vd;
     logic [LaneBits-1:0] lane;
   } write_tag_t;
-  write_tag_t first_tag, s2_tag, wb;
+  write_tag_t first_tag, s1_tag, s2_tag, wb;
   logic [$bits(first_tag)-1:0] gm_tag_q[MulStages];
   logic [WideWidth-1:0] wide_addend_q[MulStages];
   logic [MulActW-1:0] act_q;
   logic [MulActW-1:0] be_q[1:MulStages-1];
   logic [BypDepth-1:0] byp_valid_q;
+  logic [BypDepth-2:0] byp_match_q;
+  logic wb_match_q, wb_late_z_match_q, s2_late_z_en_q, s2_wide_mac_en_q;
   logic [4:0] byp_vd_q[BypDepth];
   logic [Bytes-1:0] byp_be_q[BypDepth];
   logic [VLEN-1:0] byp_data_q[BypDepth];
@@ -1110,19 +1112,28 @@ module vec_int_exec #(
   logic [Bytes-1:0] perm_wbe_d;
   logic ga_src_valid_d, ga_wb_v, ga_wb_act, ga_wb_last;
 
-  logic cp_m1_q, cp_sel, cp_full, cp_last;
-  // Share the four partial reads. Keep the last mask selection
-  // for the byte enables separate from the wide data mux.
-  (* keep = "true" *)logic [3:0] cp_mask_bits;
-  (* keep = "true", dont_touch = "true" *)logic [1:0] cp_mask_quarter;
-  (* keep = "true" *) logic cp_mask_data, cp_mask_off;
+  logic cp_m1_q, cp_sel_q, cp_r1_last_q, cp_last_q;
+  // Replicate the predecoded compress select per 64-bit lane so v0 lookup
+  // stays off the wide writeback and staging-buffer muxes.
+  (* keep = "true", dont_touch = "true" *) logic [Lanes-1:0] cp_sel_lane_q;
+  logic cp_r1_m1, cp_r1_m0, cp_r1_sel;
+  logic cp_sel, cp_full, cp_last;
   logic [Bytes-1:0] cp_next_be;
   logic perm_wb_fire;
 
-  // Look up vs1 as the index moves to execute. On the snapshot
-  // edge the new mask is still on the read port.
+  assign cp_r1_m1  = cp_cap_q ? i_rdata[1][perm_r1_idx_q] : mask1_q[perm_r1_idx_q];
+  assign cp_r1_m0  = cp_cap_q ? i_rdata[3][perm_r1_idx_q] : mask0_q[perm_r1_idx_q];
+  assign cp_r1_sel = cp_r1_m1 && (insn_q[25] || cp_r1_m0);
+
+  // Look up vs1, v0 and the final-element flag as the index moves to execute.
+  // On the snapshot edge the new masks are still on the read ports.
   always_ff @(posedge i_clk) begin
-    if (cp_r1_v_q) cp_m1_q <= cp_cap_q ? i_rdata[1][perm_r1_idx_q] : mask1_q[perm_r1_idx_q];
+    if (cp_r1_v_q) begin
+      cp_m1_q       <= cp_r1_m1;
+      cp_sel_q      <= cp_r1_sel;
+      cp_sel_lane_q <= {Lanes{cp_r1_sel}};
+      cp_last_q     <= cp_r1_last_q;
+    end
   end
 
   // The count addresses the destination register. Rotate the byte
@@ -1259,16 +1270,10 @@ module vec_int_exec #(
         Lanes{perm_broadcast(i_rdata[0], perm_ex_idx_q[ByteBits-1:0], sew_q, 1'b1, 1'b1)}};
     sl_rep_word = {Lanes{replicate64(scalar_q, sew_q)}};
 
-    cp_mask_quarter = perm_ex_idx_q[MaskBits-1-:2];
-    for (int q = 0; q < 4; q++) begin
-      cp_mask_bits[q] = mask0_q[{2'(q), perm_ex_idx_q[MaskBits-3:0]}];
-    end
-    cp_mask_data = cp_mask_bits[cp_mask_quarter];
-    cp_mask_off = !cp_mask_bits[cp_mask_quarter];
-    cp_sel = cp_m1_q && (insn_q[25] || cp_mask_data);
-    cp_next_be = cp_be_q | ((cp_m1_q && (insn_q[25] || !cp_mask_off)) ? cp_elem_be_q : '0);
+    cp_sel = cp_sel_q;
+    cp_next_be = cp_be_q | (cp_sel_q ? cp_elem_be_q : '0);
     cp_full = cp_m1_q && cp_elem_be_q[Bytes-1];
-    cp_last = perm_ex_idx_q == vl_m1[MaskBits-1:0];
+    cp_last = cp_last_q;
 
     perm_wb_fire = ((state == SLIDE_RUN) && sl_s1_v_q) ||
         ((state == GATHER_RUN) && !ga_done_q &&
@@ -1285,7 +1290,8 @@ module vec_int_exec #(
         perm_wdata_d[8*b+:8] = sl_s1_ins_q[b] ? sl_rep_word[8*b+:8] :
             (sl_s1_zero_q[b] ? 8'd0 : sl_s2_shifted[8*b+:8]);
       end else if (state == COMP_RUN) begin
-        perm_wdata_d[8*b+:8] = (cp_sel && cp_elem_be_q[b]) ? cp_rep_word[8*b+:8] : cp_buf_q[8*b+:8];
+        perm_wdata_d[8*b+:8] = (cp_sel_lane_q[b>>3] && cp_elem_be_q[b]) ?
+            cp_rep_word[8*b+:8] : cp_buf_q[8*b+:8];
       end else begin
         perm_wdata_d[8*b+:8] = ga_rep_word[8*b+:8];
       end
@@ -1733,6 +1739,7 @@ module vec_int_exec #(
   assign fx_sat = fx_clamp;
 
   assign first_tag = gm_tag_q[0];
+  assign s1_tag = gm_tag_q[MulStages-3];
   assign s2_tag = gm_tag_q[MulStages-2];
   // Form only the enables for this beat. Expand the element activity bits one
   // stage later and select the destination slice at writeback. Keep the byte
@@ -1756,16 +1763,15 @@ module vec_int_exec #(
     int unsigned reg_b;
     reg_b = 0;
     wide_addend_next = wide_addend_q[MulStages-2];
-    // Reset clears gm_valid_q at the same edge that samples this data.
-    if (gm_valid_q[MulStages-2] && s2_tag.wide && s2_tag.mac) begin
+    // Reset clears s2_wide_mac_en_q at the same edge that samples this data.
+    if (s2_wide_mac_en_q) begin
       for (int unsigned b = 0; b < WideBytes; b++) begin
         reg_b = (WideDestBeatsPerReg == 1) ? b : (s2_tag.lane[0] ? (WideBytes + b) : b);
         for (int k = BypDepth - 2; k >= 0; k--) begin
-          if (byp_valid_q[k] && (byp_vd_q[k] == s2_tag.vd) && byp_be_q[k][reg_b])
+          if (byp_match_q[k] && byp_be_q[k][reg_b])
             wide_addend_next[8*b+:8] = byp_data_q[k][8*reg_b+:8];
         end
-        if (gm_valid_q[MulStages-1] && (wb.vd == s2_tag.vd) && gm_wbe_next[reg_b])
-          wide_addend_next[8*b+:8] = gm_wdata_next[8*reg_b+:8];
+        if (wb_match_q && gm_wbe_next[reg_b]) wide_addend_next[8*b+:8] = gm_wdata_next[8*reg_b+:8];
       end
     end
   end
@@ -1778,18 +1784,17 @@ module vec_int_exec #(
     reg_b         = 0;
     mul_late_z_en = '0;
     mul_late_z    = '0;
-    if (gm_valid_q[MulStages-2] && !s2_tag.wide && !s2_tag.swap_ac) begin
+    if (s2_late_z_en_q) begin
       for (int l = 0; l < MulLanes; l++) begin
         for (int i = 0; i < 8; i++) begin
           reg_b = ((MulBeatsPerReg == 1) ? 0 : (s2_tag.lane[0] ? MulActW : 0)) + 8 * l + i;
           for (int k = BypDepth - 2; k >= 0; k--) begin
-            if (byp_valid_q[k] && (byp_vd_q[k] == s2_tag.vd) && byp_be_q[k][reg_b]) begin
+            if (byp_match_q[k] && byp_be_q[k][reg_b]) begin
               mul_late_z_en[l][i]   = 1'b1;
               mul_late_z[l][8*i+:8] = byp_data_q[k][8*reg_b+:8];
             end
           end
-          if (gm_valid_q[MulStages-1] && !(wb.wide && wb.mac) && (wb.vd == s2_tag.vd) &&
-              gm_wbe_next[reg_b]) begin
+          if (wb_late_z_match_q && gm_wbe_next[reg_b]) begin
             mul_late_z_en[l][i] = 1'b1;
             mul_late_z[l][8*i+:8] = direct_wide[l] ? mul_wide_beat[8*(8*l+i)+:8] :
                 mul_lane_result[l][8*i+:8];
@@ -2047,6 +2052,11 @@ module vec_int_exec #(
       red_read_q <= '0;
       gm_valid_q <= '0;
       byp_valid_q <= '0;
+      byp_match_q <= '0;
+      wb_match_q <= 1'b0;
+      wb_late_z_match_q <= 1'b0;
+      s2_late_z_en_q <= 1'b0;
+      s2_wide_mac_en_q <= 1'b0;
       red_last_sr_q <= '0;
       final_read_q <= '0;
       mul_rem_q <= '0;
@@ -2056,6 +2066,15 @@ module vec_int_exec #(
       red_read_q <= {red_read_q[0], rd_red};
       gm_valid_q <= {gm_valid_q[MulStages-2:0], gm_read_q[1]};
       byp_valid_q <= {byp_valid_q[BypDepth-2:0], gm_valid_q[MulStages-1]};
+      byp_match_q[0] <= gm_valid_q[MulStages-1] && (wb.vd == s1_tag.vd);
+      for (int k = 1; k < BypDepth - 1; k++) begin
+        byp_match_q[k] <= byp_valid_q[k-1] && (byp_vd_q[k-1] == s1_tag.vd);
+      end
+      wb_match_q <= gm_valid_q[MulStages-2] && (s2_tag.vd == s1_tag.vd);
+      wb_late_z_match_q <= gm_valid_q[MulStages-2] && !(s2_tag.wide && s2_tag.mac) &&
+          (s2_tag.vd == s1_tag.vd);
+      s2_late_z_en_q <= gm_valid_q[MulStages-3] && !s1_tag.wide && !s1_tag.swap_ac;
+      s2_wide_mac_en_q <= gm_valid_q[MulStages-3] && s1_tag.wide && s1_tag.mac;
       red_last_sr_q <= {1'b0, red_last_sr_q[RedStages-1:1]};
       if (red_read_q[1] && ex_q.last) red_last_sr_q[ex_red_stages-3'd1] <= 1'b1;
       final_read_q <= accept ? '0 : {final_read_q[MulStages:0], o_final_read};
@@ -2609,6 +2628,7 @@ module vec_int_exec #(
       COMP_RUN: begin
         if (cp_iss_q) begin
           perm_r1_idx_q <= perm_idx_q;
+          cp_r1_last_q  <= (perm_idx_q == vl_m1[MaskBits-1:0]);
           if (perm_idx_q != vl_m1[MaskBits-1:0]) begin
             perm_idx_q <= perm_next_idx;
             raddr_q[0] <= vs2 + 5'(((16'(perm_next_idx)) << sew_q) >> ByteBits);
@@ -2626,7 +2646,7 @@ module vec_int_exec #(
             cp_be_q <= '0;
           end else begin
             for (int b = 0; b < Bytes; b++) begin
-              if (cp_sel && cp_elem_be_q[b]) cp_buf_q[8*b+:8] <= cp_rep_word[8*b+:8];
+              if (cp_sel_lane_q[b>>3] && cp_elem_be_q[b]) cp_buf_q[8*b+:8] <= cp_rep_word[8*b+:8];
             end
             cp_be_q <= cp_next_be;
           end
