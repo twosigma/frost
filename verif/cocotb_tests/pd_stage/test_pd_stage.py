@@ -2679,6 +2679,42 @@ async def test_slot2_indirect_target_across_pc_region_boundary(dut: Any) -> None
 
 
 @cocotb.test(skip=not RVY)
+async def test_pcc_top_at_either_parcel(dut: Any) -> None:
+    """Only parcels through the last byte below PCC.top may execute."""
+    await _setup_test(dut)
+    # Cross a carry boundary with either length of the first instruction.
+    pc = 0x1_FFFE
+    base = pc - 14
+    for first_bytes in (2, 4):
+        for second_bytes in (2, 4):
+            starts = (pc, pc + first_bytes)
+            lengths = (first_bytes, second_bytes)
+            for slot, (start, size) in enumerate(zip(starts, lengths, strict=True)):
+                packet = _packet(start, NOP_INSTR)
+                if size == 2:
+                    packet.update(raw_parcel=0x0001, sel_compressed=True)  # C.NOP
+                _drive_if_packet(dut, packet, slot2=bool(slot))
+
+            # Slide the exclusive top across both instructions. In
+            # particular, room for one parcel permits C.NOP but refuses
+            # a native NOP whose second parcel would cross the bound.
+            for top in range(pc, pc + first_bytes + second_bytes + 1):
+                dut.i_rvy_pcc_chk.value = (top << (XLEN + 3)) | (base << 3) | 0b100
+                await _advance_cycle(dut)
+                for slot, check in enumerate(
+                    (dut.o_rvy_fetch_cheri, dut.o_rvy_fetch_cheri_2)
+                ):
+                    packet_out = _read_pd_packet(dut, slot2=bool(slot))
+                    assert not packet_out["inject_nop"]
+                    assert packet_out["program_counter"] == starts[slot]
+                    assert bool(check.value) == (starts[slot] + lengths[slot] > top), (
+                        slot,
+                        lengths,
+                        hex(top),
+                    )
+
+
+@cocotb.test(skip=not RVY)
 async def test_slot2_indirect_target_uses_its_own_pc_region(dut: Any) -> None:
     """A slot-2 JALR can target its own region after the two slots straddle it."""
     await _check_slot2_indirect_target(dut, stay_in_region=True)

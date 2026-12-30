@@ -11505,6 +11505,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="pd_stage",
         description="Instruction predecode, target and fall-through pairs, illegal flags, spanning redirects, "
         "backing and ITTAGE call links in both slots for native and compressed code, "
+        "finite PCC bounds in both slots with RVY, "
         "with COLD_RETURN=0",
         verilator_extra_args=("-GCOLD_RETURN=0",),
     ),

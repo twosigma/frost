@@ -486,6 +486,9 @@ module cpu_tb #(
   cpu_ooo device_under_test (
       .o_pc(cpu_o_pc),
       .o_fetch_split_hint(),
+`ifdef FROST_RVY
+      .o_fetch_pa0_cached(),
+`endif
       .i_coherent_store_pending(1'b0),
       .i_coherent_store_ready(1'b1),
       .i_coherent_twin_push(1'b0),

@@ -4213,6 +4213,12 @@ FORMAL_TARGETS = [
         tasks=("prove", "prove_forward", "prove_probe_launch", "rvy_prove"),
     ),
     FormalTarget(
+        "rvy_fetch_check.sby",
+        "RVY partner fetch checks match the direct PCC check after either first "
+        "instruction length and on predicted targets, including stalls and flushes",
+        tasks=("prove", "cover", "hybrid_prove", "hybrid_cover"),
+    ),
+    FormalTarget(
         "rvy_inf_equiv.sby",
         "RVY infinite bounds: the capability CSRs' E == 52 test equals base 0 and "
         "top at least 2^64 for every capability passing integrity",
