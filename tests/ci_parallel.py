@@ -788,6 +788,23 @@ def run_pytest_parallel(
             if memory_budget_bytes is not None:
                 extra_report["memory_budget_bytes"] = memory_budget_bytes
                 extra_report["max_scheduled_bytes"] = max_scheduled_bytes
+            if mode == "formal":
+                from ci_formal import RIC3_UNAVAILABLE_REASON, ric3_not_run_for_expression
+
+                selector_expr = record_selection or ""
+                if not selector_expr and "-k" in pytest_args:
+                    k_idx = pytest_args.index("-k")
+                    if k_idx + 1 < len(pytest_args):
+                        selector_expr = pytest_args[k_idx + 1]
+                ric3_not_run = ric3_not_run_for_expression(selector_expr)
+                if ric3_not_run:
+                    print(
+                        f"Not run ({len(ric3_not_run)} task(s), "
+                        f"{RIC3_UNAVAILABLE_REASON}): {', '.join(ric3_not_run)}",
+                        flush=True,
+                    )
+                    extra_report["ric3_not_run"] = ric3_not_run
+                    extra_report["ric3_not_run_count"] = len(ric3_not_run)
             _write_report(
                 report_json,
                 mode,

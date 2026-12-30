@@ -493,6 +493,78 @@ def check_formal_shard_budgets(
     assert not errors, "Formal CI budget violations:\n" + "\n".join(errors)
 
 
+RIC3_UNAVAILABLE_REASON = (
+    "requires rIC3 through sby's AIGER path, not installed in the project image"
+)
+# Formal tasks excluded from the required CI selection (moved to
+# LOCAL_FORMAL_TARGETS or local_tasks in tests/test_run_formal.py) because
+# the project image does not carry rIC3. Run them where rIC3 is on PATH with
+# python3 tests/test_run_formal.py --target <stem>.
+RIC3_UNAVAILABLE_TASKS: dict[str, str] = {
+    name: RIC3_UNAVAILABLE_REASON
+    for name in (
+        "frost_tag_controller_open_tagctl_open_e2e_prove",
+        "frost_tag_controller_open_tagctl_open_fair_e2e_prove",
+        "frost_tag_controller_open_tagctl_open_full_prove",
+        "frost_tag_controller_open_tagctl_open_joint_prove",
+        "frost_tag_controller_open_tagctl_open_r16_prove",
+        "frost_tag_controller_open_tagctl_open_r32_prove",
+        "frost_tag_controller_open_tagctl_open_r64_prove",
+        "frost_tag_controller_open_tagctl_open_r8_e2e_prove",
+        "frost_tag_controller_open_tagctl_open_r8_prove",
+        "frost_tag_controller_open_tagctl_open_wide_e2e_prove",
+        "frost_tag_controller_open_tagctl_open_wide_prove",
+        "rvy_sail_ref_sail_bounds_kind_prove",
+        "rvy_sail_ref_sail_cu_g3_bmc",
+        "rvy_sail_ref_sail_cu_g3_prove",
+        "rvy_sail_ref_sail_perms_kind_prove",
+        "rvy_sail_ref_sail_setbounds_kind_prove",
+        "rvy_sail_ref_sail_subset_kind_prove",
+        "rvy_sail_ref_hybrid_sail_bounds_kind_prove",
+        "rvy_sail_ref_hybrid_sail_cu_g3_bmc",
+        "rvy_sail_ref_hybrid_sail_cu_g3_prove",
+        "rvy_sail_ref_hybrid_sail_cu_g6_bmc",
+        "rvy_sail_ref_hybrid_sail_cu_g6_prove",
+        "rvy_sail_ref_hybrid_sail_perms_kind_prove",
+        "rvy_sail_ref_hybrid_sail_setbounds_kind_prove",
+        "rvy_sail_ref_hybrid_sail_subset_kind_prove",
+    )
+}
+
+
+def ric3_task_names(root: Path) -> set[str]:
+    """Return ``<stem>_<task>`` for every formal task whose engine is aiger rIC3."""
+    import sby_config
+
+    tasks: set[str] = set()
+    for sby_path in sorted((root / "formal").glob("*.sby")):
+        source = sby_config.source(sby_path)
+        for task in source.tasks:
+            engines = source.task(task).engines
+            if any(tuple(engine[:2]) == ("aiger", "rIC3") for engine in engines):
+                tasks.add(f"{sby_path.stem}_{task}")
+    return tasks
+
+
+def ric3_not_run_for_expression(expression: str) -> list[str]:
+    """Return sorted RIC3_UNAVAILABLE_TASKS whose test node matches expression."""
+    from _pytest.mark.expression import Expression
+
+    if not expression.strip():
+        return []
+    selector = Expression.compile(expression)
+    matched = []
+    for name in sorted(RIC3_UNAVAILABLE_TASKS):
+        node = (
+            f"tests/test_run_formal.py::TestFormalVerification::test_formal[{name}]"
+        )
+        if selector.evaluate(
+            lambda word, /, **kw: not kw and word.casefold() in node.casefold()
+        ):
+            matched.append(name)
+    return matched
+
+
 def shard_rosters(shards: list[dict[str, Any]], nodes: Sequence[str]) -> dict[str, str]:
     """Bind each host shortcut to the independently budgeted formal node IDs."""
     from _pytest.mark.expression import Expression

@@ -1,24 +1,27 @@
 [tasks]
-bmc
-cover
+bmc is_bmc
+cover is_cover
+rvy_hybrid_bmc is_bmc rvy_hybrid
+rvy_hybrid_cover is_cover rvy_hybrid
 
 [options]
 # The registry allowances and CI shards use recorded budget measurements.
 # See formal/README.md for the budgeting rules. Frame 12 includes the
 # first hit after a partial update, a cut, an external write and a refill.
-bmc: mode bmc
-bmc: depth 13
-bmc: timeout 900
-bmc: aigsmt boolector
-cover: mode cover
-cover: depth 13
-cover: timeout 300
+is_bmc: mode bmc
+is_bmc: depth 13
+is_bmc: timeout 900
+is_bmc: aigsmt boolector
+is_cover: mode cover
+is_cover: depth 13
+is_cover: timeout 300
 
 [engines]
-bmc: abc bmc3
-cover: smtbmc boolector
+is_bmc: abc bmc3
+is_cover: smtbmc boolector
 
 [script]
+rvy_hybrid: verilog_defines -D FROST_RVY=1 -D FROST_RVY_HYBRID=1
 read -formal -sv riscv_pkg.sv
 read -formal -sv sdp_dist_ram.sv
 read -sv coherent_l0_flags.sv
@@ -27,12 +30,12 @@ read -formal -sv lq_l0_store_update_formal.sv
 hierarchy -top lq_l0_store_update_formal
 script free_undefined.ys
 prep -top lq_l0_store_update_formal
-~cover: chformal -cover -remove
-cover: chformal -assert -remove
-bmc: select -assert-count 30 t:$check r:FLAVOR=assert %i
-bmc: select -assert-none t:$check r:FLAVOR=cover %i
-cover: select -assert-count 27 t:$check r:FLAVOR=cover %i
-cover: select -assert-none t:$check r:FLAVOR=assert %i
+~is_cover: chformal -cover -remove
+is_cover: chformal -assert -remove
+is_bmc: select -assert-count 30 t:$check r:FLAVOR=assert %i
+is_bmc: select -assert-none t:$check r:FLAVOR=cover %i
+is_cover: select -assert-count 27 t:$check r:FLAVOR=cover %i
+is_cover: select -assert-none t:$check r:FLAVOR=assert %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

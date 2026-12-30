@@ -1,6 +1,0 @@
-{
-  "tests/test_run_formal.py::TestFormalVerification::test_formal[frost_tag_controller_open_tagctl_open_fair_e2e_prove]": {
-    "seconds": 889.16,
-    "source": "local-rvy-formal"
-  }
-}

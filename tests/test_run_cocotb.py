@@ -3320,6 +3320,20 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         extra_env=(("COCOTB_MAX_CYCLES", "3000000"),),
         verilator_extra_args=("--assert", "-GL2_LINE_BYTES=32"),
     ),
+    "rvy_inva_jump": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="rvy_inva_jump",
+        nic_mac_clocks=False,
+        description=(
+            "RVY hybrid: jumps, branches, returns and bounds ends at addresses "
+            "outside Sv39 canonical range"
+        ),
+        include_in_pytest=False,
+        rerun_after_reset=False,
+        extra_env=(("COCOTB_MAX_CYCLES", "3000000"), ("FROST_PURECAP", "0")),
+        verilator_extra_args=("--assert",),
+    ),
     "svpbmt_cmo_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
