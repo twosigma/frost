@@ -7673,7 +7673,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="coherence_store_buffer",
         description=(
             "Ordered combining records, byte and word masks, bounded contributors, "
-            "delayed credit for scattered stores after a miss, full-depth streams and reset"
+            "delayed credit for scattered stores after a miss, full-depth streams, "
+            "RVY tag changes during promotion and reset"
         ),
     ),
     "coherence_read_stream": CocotbRunConfig(
@@ -8630,7 +8631,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="coherence_home",
         description=(
             "Independent completions, parallel way reads, dispatch-cycle lookup "
-            "offers, dirty recalls across hashed collisions, way pins, victim locks, "
+            "offers, dirty recalls across hashed collisions, RVY victim tags, way pins, victim locks, "
             "same-sector PutM retries and data order behind a stalled acknowledgement, "
             "prefetches under four-slot write-back pressure, grants forwarded from "
             "fills, CMO ordering between DMA readers, streaming placement under "

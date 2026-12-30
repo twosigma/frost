@@ -1572,6 +1572,9 @@ an all-ready control. The suffix selects one memory link stage instead of zero.
 
 The Cocotb runner accepts `L1D_STORE_RECORDS` overrides of 2, 4 or 8 for the
 cluster fixture. The store ring wraps at the width of its binary index.
+With RVY, `coherence_store_buffer` changes a younger record's tag as a pop
+promotes it. It checks the new tag, the bytes forwarded to the head and
+the same bytes after the staged write reaches RAM.
 
 `coherence_home_completions`, `coherence_home`, `coherence_home_rowread`, `coherence_home_equal`,
 `coherence_cluster` and `coherent_cut` check the one-hart S/M controller, inclusion, pending writes, atomic bridges
@@ -1581,6 +1584,9 @@ current data on waiter reentry, sweep fills, puts and dirty probe updates
 across parallel way reads of a set, verify that `DMAWrite` and Zicbom lookups
 skip parallel way reads with `FAST_TAG_LAUNCH` off and on, and run back-to-back
 hit lookups across and within a set.
+With RVY, the home checks that a dirty reply replaces the tags of its
+own sector, that the other sector retains its array tags and that a
+stalled victim write holds its tags together with its bytes.
 A standalone home case writes two different images of one dirty sector
 in separate PutM slots. It checks that the second slot cannot update
 the array until the first acknowledgement transfers, then reads back
