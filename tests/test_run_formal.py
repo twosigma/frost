@@ -4233,6 +4233,12 @@ FORMAL_TARGETS = [
         tasks=("bmc", "cover", "hybrid_bmc", "hybrid_cover"),
     ),
     FormalTarget(
+        "rvy_mem_bounds.sby",
+        "RVY memory bounds requests follow src1 through issue, stalls and refills. "
+        "The full reference bounds agree for all packed authorities",
+        tasks=("prove", "cover", "hybrid_prove", "hybrid_cover"),
+    ),
+    FormalTarget(
         "rvy_pcc.sby",
         "RVY PCC: it changes only at a trap, xRET, Debug Mode or committing capability "
         "JALR install, each install writes what the Sail writes, the head's JALR side "

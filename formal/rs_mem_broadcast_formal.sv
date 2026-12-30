@@ -105,6 +105,7 @@ module rs_mem_broadcast_formal #(
         .o_issue_2_staged(),
         .o_issue_writes_cdb_hint_2(),
 `ifdef FROST_RVY
+        .o_mem_bounds_pending(),
         .o_issue_shift_amount(),
 `endif
         .o_issue_shift_amount_2(),

@@ -5190,7 +5190,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "rs_reserve_one": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.reservation_station.test_reserve_one",
         hdl_toplevel_module="reservation_station",
-        description="MEM_RS capacity after two-wide dispatch with a one-row reserve",
+        description=(
+            "MEM_RS capacity with a one-row reserve and the RVY range check "
+            "request for resident and bypassed authorities"
+        ),
         unit_shard="f",
         # Match u_mem_rs with early load wakeup, changing just the reserve.
         verilator_extra_args=(

@@ -174,6 +174,14 @@ values captured when it issued. A few registers keep the issue-only load:
 and the copies of the stage-2 ROB tag used by the branch side RAM and by
 `o_branch_predicate_tag`.
 
+In capability builds MEM_RS registers `o_mem_bounds_pending` with src1,
+including on a bypass from either CDB or ALU lane. It is set for tagged,
+unsealed, well-formed authorities with finite bounds. It follows the
+same hold and refill as the operand. The wrapper uses it to decide
+whether to wait for the range comparison. Hybrid integer mode uses
+the DDC decision instead. This output requires indexed repair without
+forward wakeup or primary effective operand capture.
+
 The contract for readers: every stage-2 payload output other than
 `o_issue_is_jalr` (and `o_issue.op` on the station built with
 `DIVIDE_ISSUE_GATE`) may change in any cycle in which stage 2 holds no

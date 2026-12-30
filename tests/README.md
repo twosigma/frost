@@ -2732,7 +2732,7 @@ them by name with `./scripts/frost.py cocotb <target>`.
 | --- | --- |
 | `tomasulo_issue_default` | FP buffer entry and simultaneous refill with done repair off, both registered CDB lanes, and forwarding blocked under FP backpressure |
 | `tomasulo_issue_split` | A faulting LD retains its VA across FENCE tag reuse, and a load held by SC completion keeps its LQ look-ahead |
-| `rs_reserve_one` | Two-wide MEM dispatch with `DISPATCH_STATUS_RESERVE=1` reports full after the last pair and accepts one store after one row frees |
+| `rs_reserve_one` | Two-wide MEM dispatch with `DISPATCH_STATUS_RESERVE=1` reports full after the last pair and accepts one store after one row frees. In RVY builds the range check request stays with resident and bypassed src1 through a stall |
 
 By default, `frost` builds expose top-level ports and the internal signals in
 `hw/sim/frost_cocotb_visibility.vlt`, pass Verilator's `-fico-change-detect`
