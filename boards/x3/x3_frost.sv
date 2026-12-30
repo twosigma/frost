@@ -245,6 +245,9 @@ module x3_frost #(
     if (riscv_pkg::DdrAxiAddrBits != X3DdrAxiAddrBits)
       $fatal(1, "x3_frost: CPU DDR aperture must match the 1 GiB X3 AXI map");
   end
+`ifdef FROST_RVY
+  logic ddr_load_enable, ddr_load_busy;
+`endif
   logic ddr_axi_awvalid, ddr_axi_awready, ddr_axi_wvalid, ddr_axi_wready;
   logic ddr_axi_bvalid, ddr_axi_bready, ddr_axi_arvalid, ddr_axi_arready;
   logic ddr_axi_rvalid, ddr_axi_rready, ddr_axi_wlast, ddr_axi_rlast;
@@ -442,6 +445,10 @@ module x3_frost #(
       .sys_reset(!controller_hold_q[15]),
       .ui_reset(ddr_ui_reset),
       .cpu_aresetn(cpu_side_aresetn),
+`ifdef FROST_RVY
+      .load_enable(ddr_load_enable),
+      .load_busy(ddr_load_busy),
+`endif
       .jtag_aresetn(jtag_aresetn_synchronizer[1]),
       .mem_ok(mem_ok),
       .S00_AXI_awvalid(s00_awvalid),
@@ -539,6 +546,10 @@ module x3_frost #(
       .i_clk_div4(divided_clock_by_4),
       .i_rst_n(frost_rst_n),
       // The SmartConnect's CPU-side reset.
+`ifdef FROST_RVY
+      .o_ddr_load_enable(ddr_load_enable),
+      .i_ddr_load_busy(ddr_load_busy),
+`endif
       .i_ddr_axi_rst_n(cpu_side_aresetn),
       .o_uart_tx,
       .i_uart_rx,

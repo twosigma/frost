@@ -395,7 +395,9 @@ otherwise expect the matching `--vlen` on vector-width applications and
 `.bit` file with the programmer's `--bitstream` option. Target selection and
 hardware-server options are described in the [FPGA guide](../../fpga/README.md).
 
-Software loading uses separate JTAG AXI masters for BRAM and DDR. The loader
+Software loading uses separate JTAG AXI masters for BRAM and DDR.
+With RVY the [DDR interlock](../README.md) permits image access only
+during the reset hold and only below offset `0x7F000000`. The loader
 puts the CPU in reset, transfers the DDR image and then the BRAM image, and
 releases the CPU with its last write. A load interrupted between those two
 writes leaves the CPU in reset, even after a press of SW5, until another load

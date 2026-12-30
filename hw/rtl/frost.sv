@@ -275,6 +275,10 @@ module frost #(
     // Core-domain synchronous active-high reset for external board blocks
     // sharing i_clk.
     output logic o_soc_rst,
+`ifdef FROST_RVY
+    // The board image loader waits for pre-reset AXI responses to drain.
+    output logic o_cpu_axi_idle,
+`endif
 
     // Optional external AXI4 DMA slave ports (EXT_DMA_PORTS > 0). Flat
     // per-port vectors: port p occupies [p*W +: W].
@@ -485,6 +489,10 @@ module frost #(
     if (ASYNC_CPU_CLOCK) $fatal(1, "RVFI fixture requires ASYNC_CPU_CLOCK=0");
   end
   `define FROST_PLATFORM_MODULE frost_rvfi_platform
+`ifdef FROST_RVY
+  // TestRIG has no board handover.
+  assign o_cpu_axi_idle = 1'b0;
+`endif
 `else
   `define FROST_PLATFORM_MODULE platform_top
 `endif
@@ -687,6 +695,11 @@ module frost #(
       .i_ddr_status,
       // Core-domain reset and optional external plug-in ports
       .o_soc_rst,
+`ifdef FROST_RVY
+`ifndef FROST_RVFI_PLATFORM
+      .o_cpu_axi_idle,
+`endif
+`endif
       .i_ext_dma_awvalid,
       .o_ext_dma_awready,
       .i_ext_dma_awid,

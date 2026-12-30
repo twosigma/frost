@@ -9634,7 +9634,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="bram_ownership_harness",
         description=(
             "JTAG writes to low BRAM wait for a CPU store held behind a stalled DDR "
-            "write address, write data or both"
+            "write address, write data or both, and with RVY for the last write response"
         ),
         required_cases=(
             *(f"test_store_lands_before_loader_writes/stall={n}" for n in range(5)),

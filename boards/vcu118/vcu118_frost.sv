@@ -158,6 +158,9 @@ module vcu118_frost #(
   assign frost_rst_n = release_q[19];
 
   // 2. DDR AXI Wires between FROST Subsystem and DDR4 Controller
+`ifdef FROST_RVY
+  logic ddr_load_enable, ddr_load_busy;
+`endif
   logic ddr_axi_rst_n;
   logic ddr_axi_awvalid, ddr_axi_awready;
   logic [4:0] ddr_axi_awid;
@@ -322,6 +325,10 @@ module vcu118_frost #(
       .o_uart_tx(o_uart_tx),
       .i_uart_rx(i_uart_rx),
 
+`ifdef FROST_RVY
+      .o_ddr_load_enable(ddr_load_enable),
+      .i_ddr_load_busy  (ddr_load_busy),
+`endif
       .i_ddr_axi_rst_n  (ddr_axi_rst_n),
       .o_ddr_axi_awvalid(ddr_axi_awvalid),
       .i_ddr_axi_awready(ddr_axi_awready),
@@ -454,6 +461,9 @@ module vcu118_frost #(
   // DDR subsystem integration: tie off if in BRAM-only mode, or instantiate ddr_subsys
   generate
     if ((USE_BEHAVIORAL_DDR != 0) || (ENABLE_CACHED_TIER == 0)) begin : gen_tieoff_ddr
+`ifdef FROST_RVY
+      assign ddr_load_busy = 1'b0;
+`endif
       assign mem_ok                = 1'b1;
       assign ddr_init_done         = 1'b1;
       assign init_busy             = 1'b0;
@@ -518,6 +528,10 @@ module vcu118_frost #(
           .default_250mhz_clk_clk_n(default_250mhz_clk_clk_n),
           .sys_reset               (cpu_reset || !cpu_clock_locked),
           .cpu_aresetn             (cpu_side_aresetn),
+`ifdef FROST_RVY
+          .load_enable             (ddr_load_enable),
+          .load_busy               (ddr_load_busy),
+`endif
           .jtag_aresetn            (jtag_aresetn_synchronizer[1]),
           .mem_ok                  (mem_ok),
 

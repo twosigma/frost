@@ -28,7 +28,10 @@
 #
 # build_step.tcl creates the design; x3_frost.sv instantiates its wrapper.
 
+source [file join [file dirname [info script]] ddr_guard.tcl]
+
 proc create_x3_ddr_bd {} {
+  set guard_jtag [expr {[info exists ::env(FROST_RVY)] && $::env(FROST_RVY) eq "1"}]
   if {[info exists ::env(FROST_CPU_BASE_CLK_HZ)] && $::env(FROST_CPU_BASE_CLK_HZ) ne ""} {
     error "FROST_CPU_BASE_CLK_HZ is no longer supported; X3 uses 322265625 Hz"
   }
@@ -141,7 +144,9 @@ proc create_x3_ddr_bd {} {
 
   # Interface connections.
   connect_bd_intf_net [get_bd_intf_ports S00_AXI] [get_bd_intf_pins ddr_smc/S00_AXI]
-  connect_bd_intf_net [get_bd_intf_pins jtag_axi_ddr/M_AXI] [get_bd_intf_pins ddr_smc/S01_AXI]
+  if {!$guard_jtag} {
+    connect_bd_intf_net [get_bd_intf_pins jtag_axi_ddr/M_AXI] [get_bd_intf_pins ddr_smc/S01_AXI]
+  }
   connect_bd_intf_net [get_bd_intf_ports ECC_AXI] [get_bd_intf_pins ddr_smc/S02_AXI]
   connect_bd_intf_net [get_bd_intf_pins ddr_smc/M00_AXI] [get_bd_intf_pins ddr4_0/C0_DDR4_S_AXI]
   # Mandatory ECC management, for the JTAG master and the ECC reader.
@@ -177,12 +182,16 @@ proc create_x3_ddr_bd {} {
   assign_bd_address -offset 0x00000000 -range 0x40000000 \
       -target_address_space [get_bd_addr_spaces S00_AXI] \
       [get_bd_addr_segs ddr4_0/C0_DDR4_MEMORY_MAP/C0_DDR4_ADDRESS_BLOCK] -force
-  assign_bd_address -offset 0x00000000 -range 0x40000000 \
-      -target_address_space [get_bd_addr_spaces jtag_axi_ddr/Data] \
-      [get_bd_addr_segs ddr4_0/C0_DDR4_MEMORY_MAP/C0_DDR4_ADDRESS_BLOCK] -force
-  assign_bd_address -offset 0x40000000 -range 0x00008000 \
-      -target_address_space [get_bd_addr_spaces jtag_axi_ddr/Data] \
-      [get_bd_addr_segs ddr4_0/C0_DDR4_MEMORY_MAP_CTRL/C0_REG] -force
+  if {$guard_jtag} {
+    connect_ddr_guard 30
+  } else {
+    assign_bd_address -offset 0x00000000 -range 0x40000000 \
+        -target_address_space [get_bd_addr_spaces jtag_axi_ddr/Data] \
+        [get_bd_addr_segs ddr4_0/C0_DDR4_MEMORY_MAP/C0_DDR4_ADDRESS_BLOCK] -force
+    assign_bd_address -offset 0x40000000 -range 0x00008000 \
+        -target_address_space [get_bd_addr_spaces jtag_axi_ddr/Data] \
+        [get_bd_addr_segs ddr4_0/C0_DDR4_MEMORY_MAP_CTRL/C0_REG] -force
+  }
   assign_bd_address -offset 0x40000000 -range 0x00008000 \
       -target_address_space [get_bd_addr_spaces ECC_AXI] \
       [get_bd_addr_segs ddr4_0/C0_DDR4_MEMORY_MAP_CTRL/C0_REG] -force

@@ -74,6 +74,12 @@ module xilinx_frost_subsystem #(
     output logic o_uart_tx,  // UART transmit for debug console
     input  logic i_uart_rx,  // UART receive for debug console input
 
+`ifdef FROST_RVY
+    // DDR loader on the same CPU/4 clock as the BRAM loader.
+    output logic o_ddr_load_enable,
+    input  logic i_ddr_load_busy,
+`endif
+
     // DDR AXI master driven by the cache-hierarchy bridge: single-beat bursts
     // of one L2 line each, 512 bits wide with 64-byte lines, 5-bit
     // transaction ids, addresses relative to the cached region base.
@@ -170,12 +176,22 @@ module xilinx_frost_subsystem #(
   logic [ 3:0] instruction_memory_program_write_enable;
   logic [17:0] instruction_memory_address;
   logic [31:0] instruction_memory_write_data;
+`ifdef FROST_RVY
+  logic cpu_axi_idle;
+`endif
   xilinx_bram_loader bram_loader (
       .i_clk,
       .i_clk_div4,
       .i_rst_n,
       .i_core_rst(o_ecc_consumer_rst),
+`ifdef FROST_RVY
+      .i_ddr_write_waiting(!cpu_axi_idle || o_ddr_axi_arvalid ||
+                           o_ddr_axi_awvalid || o_ddr_axi_wvalid),
+      .o_ddr_load_enable,
+      .i_ddr_load_busy,
+`else
       .i_ddr_write_waiting(o_ddr_axi_awvalid || o_ddr_axi_wvalid),
+`endif
       .o_programming_rst_n(programming_reset_n),
       .o_image_load_rst_n(image_load_reset_n),
       .o_mem_en(instruction_memory_program_enable),
@@ -358,6 +374,9 @@ module xilinx_frost_subsystem #(
       .i_spi_miso(i_spi_miso),
       .i_ddr_status(i_ddr_status),
       .o_soc_rst(o_ecc_consumer_rst),
+`ifdef FROST_RVY
+      .o_cpu_axi_idle(cpu_axi_idle),
+`endif
       .o_ext_dma_awready(),
       .o_ext_dma_wready(),
       .o_ext_dma_bvalid(),

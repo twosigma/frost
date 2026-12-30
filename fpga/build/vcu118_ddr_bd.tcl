@@ -21,7 +21,10 @@
 set ::vcu118_vector_clock_path [file join [file dirname [file normalize [info script]]] \
     .. common vcu118_vector_cpu_clock_hz.txt]
 
+source [file join [file dirname [info script]] ddr_guard.tcl]
+
 proc create_vcu118_ddr_bd {} {
+  set guard_jtag [expr {[info exists ::env(FROST_RVY)] && $::env(FROST_RVY) eq "1"}]
   global vcu118_vector_clock_path
   create_bd_design "ddr_subsys"
 
@@ -127,7 +130,9 @@ proc create_vcu118_ddr_bd {} {
   ] $smc
 
   connect_bd_intf_net [get_bd_intf_ports S00_AXI] [get_bd_intf_pins ddr_smc/S00_AXI]
-  connect_bd_intf_net [get_bd_intf_pins jtag_axi_ddr/M_AXI] [get_bd_intf_pins ddr_smc/S01_AXI]
+  if {!$guard_jtag} {
+    connect_bd_intf_net [get_bd_intf_pins jtag_axi_ddr/M_AXI] [get_bd_intf_pins ddr_smc/S01_AXI]
+  }
   connect_bd_intf_net [get_bd_intf_pins ddr_smc/M00_AXI] [get_bd_intf_pins ddr4_0/C0_DDR4_S_AXI]
   connect_bd_intf_net [get_bd_intf_pins ddr_smc/M01_AXI] [get_bd_intf_pins ddr4_0/C0_DDR4_S_AXI_CTRL]
   connect_bd_intf_net [get_bd_intf_ports default_250mhz_clk] [get_bd_intf_pins ddr4_0/C0_SYS_CLK]
@@ -149,12 +154,16 @@ proc create_vcu118_ddr_bd {} {
   assign_bd_address -offset 0x00000000 -range 0x80000000 \
       -target_address_space [get_bd_addr_spaces S00_AXI] \
       [get_bd_addr_segs ddr4_0/C0_DDR4_MEMORY_MAP/C0_DDR4_ADDRESS_BLOCK] -force
-  assign_bd_address -offset 0x00000000 -range 0x80000000 \
-      -target_address_space [get_bd_addr_spaces jtag_axi_ddr/Data] \
-      [get_bd_addr_segs ddr4_0/C0_DDR4_MEMORY_MAP/C0_DDR4_ADDRESS_BLOCK] -force
-  assign_bd_address -offset 0x80000000 -range 0x00008000 \
-      -target_address_space [get_bd_addr_spaces jtag_axi_ddr/Data] \
-      [get_bd_addr_segs ddr4_0/C0_DDR4_MEMORY_MAP_CTRL/C0_REG] -force
+  if {$guard_jtag} {
+    connect_ddr_guard 31
+  } else {
+    assign_bd_address -offset 0x00000000 -range 0x80000000 \
+        -target_address_space [get_bd_addr_spaces jtag_axi_ddr/Data] \
+        [get_bd_addr_segs ddr4_0/C0_DDR4_MEMORY_MAP/C0_DDR4_ADDRESS_BLOCK] -force
+    assign_bd_address -offset 0x80000000 -range 0x00008000 \
+        -target_address_space [get_bd_addr_spaces jtag_axi_ddr/Data] \
+        [get_bd_addr_segs ddr4_0/C0_DDR4_MEMORY_MAP_CTRL/C0_REG] -force
+  }
   exclude_bd_addr_seg -target_address_space [get_bd_addr_spaces S00_AXI] \
       [get_bd_addr_segs ddr4_0/C0_DDR4_MEMORY_MAP_CTRL/C0_REG]
 

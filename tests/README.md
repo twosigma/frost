@@ -8034,19 +8034,24 @@ reset arrival during a full or single-channel write directly behind the release
 key and verify that the CPU remains held until a fresh release key. In addition,
 `tests/test_image_load_hold.py` runs an unbounded SBY ABC PDR proof
 (`test_hold_survives_reset_skew_proof`) across every skewed reset arrival order
-within one CPU/4 clock. It proves that the hold survives, and that an
+within one CPU/4 clock. Without RVY it proves that the hold survives and that an
 uninterrupted key with no new write offered ends it exactly two CPU/4 edges
 after the key's OKAY response. Only a write offer can restore the hold after
 release. The proof rejects design logic outside the reset synchronizer
 and startup timer that reads an unskewed reset at any of its three stages.
 Planted-fault negative controls
 (`test_hold_proof_catches_planted_faults`) check the proof itself.
+`test_ddr_image_interlock` exercises the RVY loader and DDR guard at both
+board capacities. It checks refused bursts, status access, a stalled CPU
+response, and a release command while the DDR address channels stall.
 `bram_ownership` connects the loader, at its default quiet time, to `soc_top`
 and the CPU's AXI master. It holds a CPU store to low BRAM behind a cache
 writeback whose DDR address, data or both stall for 4,500 or 9,000 CPU clocks,
 then writes the same row over JTAG. The store must land first, the JTAG data
 must remain, and a second image load must wait again. The hold command must be
-answered only after such a store has landed. With a DDR that never accepts,
+answered only after such a store has landed. With RVY it also waits for
+the outstanding write response after address and data acceptance.
+With a DDR that never accepts,
 nothing is written. The BRAM controller's model uses the generated core's order.
 Both boards require 20 good CPU clocks after the last sampled calibration
 drop. X3 also checks at least 16 overlapping CPU/4 reset edges, including
