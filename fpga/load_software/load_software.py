@@ -24,6 +24,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -1577,6 +1578,44 @@ def validate_prebuilt_app(
     }
 
 
+_STOP_SIGNALS = (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM)
+
+
+def run_vivado(command: list[str]) -> None:
+    """Run Vivado in a dedicated process group and clean up the group before reaping its leader."""
+    stops = {s for s in _STOP_SIGNALS if signal.getsignal(s) != signal.SIG_IGN}
+    old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, stops | {signal.SIGCHLD})
+    # Leave previously blocked stop signals pending for the caller.
+    stops -= old_mask
+    # An ignored SIGCHLD would reap the leader before killpg.
+    old_chld = signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    stopped: Any = None
+    try:
+        process = subprocess.Popen(
+            command,
+            start_new_session=True,
+            preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_SETMASK, old_mask),
+        )
+        try:
+            # Keep the leader waitable to reserve the group ID until SIGKILL.
+            options = os.WEXITED | os.WNOWAIT | os.WNOHANG
+            while not stopped and not os.waitid(os.P_PID, process.pid, options):
+                event = signal.sigwaitinfo(stops | {signal.SIGCHLD})
+                if event.si_signo != signal.SIGCHLD:
+                    stopped = event
+        finally:
+            os.killpg(process.pid, signal.SIGKILL)
+            returncode = process.wait()
+        if stopped:
+            # Deliver the stop after cleaning up the Vivado group.
+            signal.raise_signal(stopped.si_signo)
+    finally:
+        signal.signal(signal.SIGCHLD, old_chld)
+        signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+    if returncode:
+        raise subprocess.CalledProcessError(returncode, command)
+
+
 def main() -> None:
     """Build the application and load its images over JTAG."""
     parser = argparse.ArgumentParser(
@@ -2395,7 +2434,7 @@ def main() -> None:
         # design recorded without capabilities loads as on any such design.
         "1" if tag_table else "" if recorded_rvy is False else "0",
     ]
-    subprocess.run(vivado_command, check=True)
+    run_vivado(vivado_command)
 
 
 if __name__ == "__main__":

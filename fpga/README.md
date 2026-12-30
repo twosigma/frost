@@ -770,11 +770,15 @@ workload, and Linux check.
 
 For each UART application and CoreMark-PRO workload, the loader must exit
 successfully within the timeout. Only UART output after the loader prints
-the `FROST_LOAD_COMPLETE` line counts. An exit code of zero before the
-deadline without that line returns `LOAD_FAIL` immediately. Loader failures
-and timeouts show the captured loader output. The summary shows the
+the `FROST_LOAD_COMPLETE` line counts. A zero loader exit before the
+deadline without that line returns `LOAD_FAIL`. Loader failures and
+timeouts show the captured loader output. The summary shows the
 `loader_exit` code. A negative code identifies the signal that terminated
-the loader.
+the loader. The software loader sends `SIGKILL` to Vivado's programming
+process group before reaping its leader. Hardware servers in a separate
+group can outlive the loader. An operation already in progress in the
+kernel or hardware server may still complete. The boot soak waits for
+loader cleanup before reporting Ctrl-C, including repeated interrupts.
 
 Set `FROST_CPU_CLK_HZ` to the build's CPU frequency when overriding the
 board default. The CoreMark-PRO stage checks the total score against the

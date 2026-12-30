@@ -36,11 +36,13 @@ Usage:
 import argparse
 import os
 import re
+import signal
 import subprocess
 import sys
 import termios
 import time
 from pathlib import Path
+from types import FrameType
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "fpga" / "common"))
@@ -127,7 +129,24 @@ def run_load(board: str, vivado_path: str) -> int:
     ]
     if vivado_path:
         cmd += ["--vivado-path", vivado_path]
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    interrupted = False
+
+    def note_interrupt(signum: int, frame: FrameType | None) -> None:
+        nonlocal interrupted
+        interrupted = True
+
+    # A foreground Ctrl-C reaches the loader as well. Wait for loader cleanup
+    # before reporting the interrupt.
+    previous = signal.getsignal(signal.SIGINT)
+    if previous is not signal.SIG_IGN:
+        signal.signal(signal.SIGINT, note_interrupt)
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True)
+    finally:
+        if previous is not signal.SIG_IGN:
+            signal.signal(signal.SIGINT, previous)
+    if interrupted:
+        raise KeyboardInterrupt
     if result.returncode != 0:
         sys.stdout.write(result.stdout[-2000:])
         sys.stdout.write(result.stderr[-2000:])
