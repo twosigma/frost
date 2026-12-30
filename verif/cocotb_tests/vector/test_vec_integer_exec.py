@@ -2078,10 +2078,13 @@ async def perm_slide_gather_compress_pipe(dut: Any) -> None:
                         if start >= vl
                         else ((mpat >> start) & ((1 << (vl - start)) - 1)).bit_count()
                     )
-                    exp_writes = (sel_count + epr - 1) // epr if sel_count else 0
-                    assert len(writes) == exp_writes, (
-                        f"compress write count sew={sew} lm={lm} vl={vl} start={start} "
-                        f"sel={sel_count}: got {len(writes)} exp {exp_writes}"
+                    expected = []
+                    for first in range(0, sel_count, epr):
+                        nbytes = min(epr, sel_count - first) * (sew // 8)
+                        expected.append((vd + first // epr, (1 << nbytes) - 1))
+                    assert writes == expected, (
+                        f"compress writes sew={sew} lm={lm} vl={vl} start={start} "
+                        f"sel={sel_count}: got {writes} exp {expected}"
                     )
                     if start >= vl:
                         assert cyc == 2
