@@ -1,6 +1,6 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_rvy_hybrid_translated_cover]": {
-    "seconds": 269.0,
+    "seconds": 205.0,
     "source": "local-rvy-vector-head"
   }
 }
