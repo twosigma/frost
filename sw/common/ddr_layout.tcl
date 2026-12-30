@@ -35,18 +35,10 @@ proc frost_ddr_data_bytes {ddr_bytes} {
     return [expr {$ddr_bytes - $ddr_bytes / (8 * $granule)}]
 }
 
-# Run the DDR transactions of a get_hw_axi_txns pattern on the JTAG-AXI master
-# axi, refresh the master, and return a dict describing the execution and the
-# refreshed status property:
-#   failed    - 1 when run_hw_axi raised an error, else 0
-#   message   - the run_hw_axi error text when failed, else ""
+# Refresh a JTAG-AXI master and read one status property, returning a dict with:
 #   refreshed - 1 when get_hw_axis and refresh_hw_axi succeeded, else 0
 #   response  - the refreshed property value, or "" if absent or unreadable
-# Vivado keeps the last response of each direction on the master's hw_axi
-# object, not on the transactions: STATUS.BRESP for writes and STATUS.RRESP
-# for reads, as of refresh_hw_axi.
-proc frost_run_ddr_txn_status {axi pattern property} {
-    set failed [catch {run_hw_axi [get_hw_axi_txns $pattern]} message]
+proc frost_read_axi_status_property {axi property} {
     set refreshed 0
     set response ""
     if {![catch {
@@ -56,11 +48,33 @@ proc frost_run_ddr_txn_status {axi pattern property} {
     }]} {
         catch {set response [get_property $property $master]}
     }
+    return [dict create refreshed $refreshed response $response]
+}
+
+# Run the DDR transactions of a get_hw_axi_txns pattern on the JTAG-AXI master
+# axi, refreshing the master immediately before and after so callers can tell a
+# freshly recorded refusal from a retained status after an aborted run.
+# Returns a dict with:
+#   before_refreshed - 1 when the pre-run refresh succeeded, else 0
+#   before_response  - the pre-run property value, or "" if absent/unreadable
+#   failed           - 1 when run_hw_axi raised an error, else 0
+#   message          - the run_hw_axi error text when failed, else ""
+#   refreshed        - 1 when the post-run refresh succeeded, else 0
+#   response         - the post-run property value, or "" if absent/unreadable
+# Vivado keeps the last response of each direction on the master's hw_axi
+# object, not on the transactions: STATUS.BRESP for writes and STATUS.RRESP
+# for reads, as of refresh_hw_axi.
+proc frost_run_ddr_txn_status {axi pattern property} {
+    set before [frost_read_axi_status_property $axi $property]
+    set failed [catch {run_hw_axi [get_hw_axi_txns $pattern]} message]
+    set after [frost_read_axi_status_property $axi $property]
     return [dict create \
+        before_refreshed [dict get $before refreshed] \
+        before_response [dict get $before response] \
         failed $failed \
         message [expr {$failed ? $message : ""}] \
-        refreshed $refreshed \
-        response $response]
+        refreshed [dict get $after refreshed] \
+        response [dict get $after response]]
 }
 
 # Format why a DDR transaction status dict is not a clean OKAY, or return ""
