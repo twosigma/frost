@@ -243,7 +243,7 @@ module rvy_pcc #(
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       chk_pend_q <= 1'b0;
-      chk_q      <= riscv_pkg::ypcc_chk('0, riscv_pkg::YPccRoot);
+      chk_q      <= riscv_pkg::YPccRootChk;
     end else begin
       chk_pend_q <= i_trap_install || i_debug_install || i_mret || i_sret || i_dret;
       if (jalr_install) chk_q <= jalr_chk;

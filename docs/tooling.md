@@ -158,6 +158,8 @@ and branches excluded by `YOSYS`.
 
 Native Yosys also drops the array dimension of a variable declared with a
 packed struct type, so an array of records holds plain vectors.
+Fill a local struct and return it as a whole because native Yosys rejects
+member selects on the implicit return value of a function.
 An out-of-range bit-select on a four-state vector reads
 `X`, and native Yosys and slang can elaborate different logic around it. Give
 every encoded index a defined value, as the vector memory unit does by padding

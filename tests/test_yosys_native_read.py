@@ -37,6 +37,11 @@ _OPERATED_CAST = re.compile(
     rf"(?P<operator>~[&|^]|\^~|[~!\-&|^])\s*(?P<size>{_ATOM}|{_PAREN_EXPR})\s*'\s*\("
 )
 _OPERAND_START = re.compile(r"(?:\A|[=(:,?&|^+*/%{\[<>!-]|\breturn)\s*\Z")
+_INDEX = r"\[(?:[^\[\]]|\[[^\[\]]*\])*\]"
+_FUNCTION_NAME = re.compile(
+    rf"(?:{_INDEX}|\{{[^}}]*\}}|[^\[{{(;])*?"
+    r"(?<![\w$])(?P<name>[A-Za-z_][\w$]*)\s*(?=[(;])"
+)
 _BUILTIN_TYPES = frozenset(
     "bit logic reg byte shortint int longint integer time signed unsigned "
     "real shortreal realtime string".split()
@@ -199,3 +204,49 @@ def test_native_yosys_preserves_indexed_vector_storage() -> None:
         path = VECTOR / f"{module}.sv"
         arrays = _packed_entry_arrays((ROOT / path).read_text())
         assert not arrays, (path, arrays)
+
+
+def _function_result_members(text: str) -> list[str]:
+    """Find member selects on the implicit result inside a function body."""
+    members = []
+    for before_end in re.split(r"\bendfunction\b", _strip(text))[:-1]:
+        # The last function declaration belongs to this endfunction, even
+        # if the preceding region contains a prototype.
+        definitions = re.split(r"\bfunction\b", before_end)
+        if len(definitions) < 2:
+            continue
+        definition = definitions[-1]
+        header = _FUNCTION_NAME.match(definition)
+        if header is None:
+            continue
+        name = header["name"]
+        body = definition[header.end() :].partition(";")[2]
+        for match in re.finditer(
+            rf"(?<![\w$]){re.escape(name)}(?:\s*{_INDEX})*\s*\.\s*({_IDENT})", body
+        ):
+            if not body[: match.start()].rstrip().endswith((".", "::")):
+                members.append(f"{name}.{match[1]}")
+    return members
+
+
+def test_native_yosys_function_result_has_no_member_selects() -> None:
+    """Reject implicit return member accesses and allow packed index selects."""
+    source = """
+        typedef struct packed { logic valid; } entry_t;
+        function automatic entry_t pack_value(input logic valid);
+            entry_t result;
+            result.valid = valid;
+            pack_value = result;
+        endfunction
+        function automatic logic [3:0] flags(input logic valid);
+            flags[3:1] = '0;
+            flags[0] = valid;
+        endfunction
+    """
+    assert not _function_result_members(source)
+    planted = source.replace("result.valid", "pack_value /* implicit result */ .valid")
+    assert _function_result_members(planted) == ["pack_value.valid"]
+    for path in (ROOT / RTL).rglob("*"):
+        if path.suffix in {".sv", ".svh", ".v", ".vh"}:
+            members = _function_result_members(path.read_text(encoding="utf-8"))
+            assert not members, (path.relative_to(ROOT), members)
