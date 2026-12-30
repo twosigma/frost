@@ -68,7 +68,8 @@ and checks half writes at carry and a high/low/high retry. Both `soc_axil` and
 each edge of its first bytes and checks which bytes reach the UART. The
 standalone `hang_triage` test checks every byte of two reports with UART
 stalls, including the saved timer and PC fields, the live histogram and
-the delay before a second snapshot. The
+the delay before a second snapshot. One case retires the last second-slot
+instruction on the same edge as a console write. The
 `axi_register_slice` and `axil_register_slice` benches check full-rate
 streaming, stalls and reset clearing across all five channels, and
 `soc_ext_plugins` and `soc_ext_axil_bram` exercise `EXT_DMA_PORTS`,

@@ -9020,7 +9020,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.debug.test_hang_triage",
         hdl_toplevel_module="hang_triage",
         description=(
-            "Complete hang reports across UART stalls, repeat timing, CPU output "
+            "Complete hang reports with second-slot retirement during UART activity, "
+            "stalls, repeat timing, CPU output "
             "priority and immediate reset"
         ),
         verilator_extra_args=("-GQUIET_CYCLES=40", "-GREEMIT_CYCLES=100"),
