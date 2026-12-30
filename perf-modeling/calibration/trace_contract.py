@@ -39,12 +39,12 @@ def read_trace(path: Path) -> list[dict[str, Any]]:
     """Read a JSONL trace and check it against the trace contract.
 
     Return the records in order. Raise ValueError for invalid JSON, a
-    missing common or per-event field, an unknown event, a decreasing
-    cycle, an AXI request that is not a 64-byte line, or a first record
-    that is not the meta event.
+    missing common or per-event field, an unknown event, a non-integer,
+    negative or decreasing cycle, an AXI request that is not a 64-byte line,
+    or a first record that is not the meta event.
     """
     events: list[dict[str, Any]] = []
-    previous_cycle = -1
+    previous_cycle = 0
     for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         if not line.strip():
             continue
@@ -57,8 +57,11 @@ def read_trace(path: Path) -> list[dict[str, Any]]:
         missing = {"cycle", "event", "source"} - event.keys()
         if missing:
             raise ValueError(f"line {number}: missing common fields {sorted(missing)}")
-        if not isinstance(event["cycle"], int) or event["cycle"] < previous_cycle:
-            raise ValueError(f"line {number}: cycle must be a nondecreasing integer")
+        cycle = event["cycle"]
+        if type(cycle) is not int or cycle < previous_cycle:
+            raise ValueError(
+                f"line {number}: cycle must be a nonnegative, nondecreasing integer"
+            )
         if event["event"] not in EVENT_FIELDS:
             raise ValueError(f"line {number}: unsupported event {event['event']!r}")
         missing = EVENT_FIELDS[event["event"]] - event.keys()
@@ -70,7 +73,7 @@ def read_trace(path: Path) -> list[dict[str, Any]]:
             raise ValueError(
                 f"line {number}: AXI calibration requires 64-byte line requests"
             )
-        previous_cycle = event["cycle"]
+        previous_cycle = cycle
         events.append(event)
     if not events or events[0]["event"] != "meta":
         raise ValueError("first nonblank record must be a meta event")

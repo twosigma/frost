@@ -96,7 +96,7 @@ perf-modeling/
 │   ├── frost_perf_probe.sv      # Simulation-only Verilog event monitor mapping RTL handshakes to JSONL
 │   └── vector_memory_probe.sv   # Vector line client and home monitor for native simulation
 ├── tests/
-│   └── test_trace_contract.py   # Automated unit tests for trace validation and ID roundtripping
+│   └── test_trace_contract.py   # Trace contract validation tests
 ├── traces/                      # Curated benchmark execution traces (head slices for rapid regression tests)
 │   ├── coremark_head5k.jsonl
 │   ├── tomasulo_perf_head5k.jsonl
@@ -627,8 +627,9 @@ The replay does not execute wrong-path instructions or model their cache
 pollution. It starts with empty pipeline and data-cache state at the window
 boundary.
 
-Calibration covers CoreMark in block RAM only. Use RTL simulation to size,
-rank or approve hardware changes. A replay difference cannot establish the
+Calibration covers CoreMark in block RAM only. The IPC and cycle-error
+examples here use the original scalar replay capture. Use RTL simulation to
+size, rank or approve hardware changes. A replay difference cannot establish the
 gain of a hardware change. In one test of this approach, replay predicted
 about three times the measured gain. A 5% increase in RTL cycles would
 move the IPC error from +0.69% to +5.72%. A 5% decrease would move it to

@@ -65,6 +65,25 @@ class TraceContractTest(unittest.TestCase):
         self.assertEqual(data["cycles_observed"], 8)
         self.assertEqual(data["retired_uops"], 2)
 
+    def test_rejects_non_integer_or_negative_cycles(self):
+        """Boolean and negative stamps are invalid even at the first record."""
+        for cycle in (True, False, -1):
+            with self.subTest(cycle=cycle):
+                trace = self.write(
+                    [
+                        {
+                            "cycle": cycle,
+                            "event": "meta",
+                            "source": "tb",
+                            "rtl_commit": "abc",
+                            "clock_domain": "cpu",
+                            "memory_configuration": "behavioral",
+                        }
+                    ]
+                )
+                with self.assertRaisesRegex(ValueError, "line 1: cycle"):
+                    read_trace(trace)
+
     def test_rejects_non_line_axi_transfer(self):
         """An AXI request that is not a 64-byte line is rejected."""
         trace = self.write(
