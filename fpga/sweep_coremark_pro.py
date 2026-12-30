@@ -553,8 +553,11 @@ def submission_metadata(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError("CoreMark-PRO must match the pinned submodule")
     # A VCU118 image's record gives its clock. Without one, a submission runs
     # the loader's design (FROST_LINUX_RVY_HYBRID, else the default), which on
-    # VCU118 has the vector unit when it is the RVY hybrid design.
+    # VCU118 has the vector unit when it is the RVY hybrid design or when
+    # --loader-extra=--vector is passed (--official accepts only that extra).
     setting = os.environ.get("FROST_LINUX_RVY_HYBRID", "").strip()
+    if setting not in ("", "0", "1"):
+        raise ValueError("FROST_LINUX_RVY_HYBRID must be 0 or 1")
     rvy_hybrid = setting == "1" if setting else DEFAULT_RVY
     image = read_bitstream_sidecar(args.image) if args.board == "vcu118" else None
     clock, _ = board_clock_freq(

@@ -183,7 +183,7 @@ ifneq ($(words $(FROST_DDR_CAPACITY_LOG2_BYTES)),1)
 $(error select one FROST_DDR_CAPACITY_LOG2_BYTES value)
 endif
 ifeq ($(filter 30 31 32 33 34 35 36 37,$(FROST_DDR_CAPACITY_LOG2_BYTES)),)
-$(error FROST_DDR_CAPACITY_LOG2_BYTES must be 30..37)
+$(error $(frost_ddr_capacity_error))
 endif
 ifneq ($(shell test $(FROST_DDR_USABLE_LOG2_BYTES) -le $(FROST_DDR_CAPACITY_LOG2_BYTES) || echo overflow),)
 $(error usable DDR exceeds FROST_DDR_CAPACITY_LOG2_BYTES)

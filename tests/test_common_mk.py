@@ -1051,6 +1051,35 @@ def test_rvy_link_bound_on_the_whole_2g_bank() -> None:
     ) == ["0x7f000000"]
 
 
+@pytest.mark.parametrize("app", ("hello_world", "c_ext_test", "coremark_pro"))
+@pytest.mark.parametrize("rvy_args", ((), RVY_ARGS), ids=("off", "hybrid"))
+def test_unsupported_512m_ddr_capacity_is_refused(
+    app: str, rvy_args: tuple[str, ...]
+) -> None:
+    """common.mk and frost_default_window_bytes refuse 512 MiB with one message."""
+    result = subprocess.run(
+        [
+            "make",
+            "--no-print-directory",
+            "--eval",
+            'print-flags: ; @echo "$(LDFLAGS) $(LINK_FLAGS)"',
+            "print-flags",
+            *rvy_args,
+            "FROST_DDR_CAPACITY_LOG2_BYTES=29",
+        ],
+        cwd=REPO_ROOT / "sw/apps" / app,
+        env=_clean_make_env(),
+        capture_output=True,
+        text=True,
+        timeout=TEST_PROCESS_TIMEOUT_S,
+    )
+    assert result.returncode != 0
+    assert (
+        "FROST_DDR_CAPACITY_LOG2_BYTES must be 30..37 (1..128 GiB; 512 MiB is unsupported)"
+        in result.stderr
+    )
+
+
 @pytest.mark.skipif(
     shutil.which("riscv64-linux-gcc") is None, reason="needs the RISC-V toolchain"
 )
