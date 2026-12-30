@@ -166,8 +166,8 @@ module store_queue #(
     // holds: an entry does not drain while an older live vector memory
     // instruction overlaps it or has an unknown range (vec_hold_rows)
     input riscv_pkg::vmt_view_t i_vmt = '0,
-    // Payload capture may remain valid for a faulted store. sq_addr_valid alone
-    // exposes the address, so a hidden write is harmless and simplifies timing.
+    // An unresolved entry can take a payload before the bounds check or on
+    // a fault. Only sq_addr_valid makes its address visible.
     input logic i_addr_update_capture_valid,
 
     // =========================================================================

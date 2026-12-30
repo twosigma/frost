@@ -4197,6 +4197,7 @@ FORMAL_TARGETS = [
         "RVY memory authority: the bounds check follows bare issue or translation, "
         "agrees with the range and block rules and is discarded on a kill. "
         "Bare and translated addresses obey the capability memory map. "
+        "A pending bare store can write a hidden payload without completing. "
         "An access refused at MEM_RS issue raises its fault, "
         "never completes, sets no store-queue valid, parks in the load queue as a "
         "fault and reaches the data MMU with its check (statements from both modules)",
