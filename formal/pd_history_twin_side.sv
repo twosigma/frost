@@ -28,6 +28,16 @@ module pd_history_twin_side #(
     output pd_history_twin_pkg::state_t state
 );
   logic [1:0] cond_branch, jalr, itt_eligible, cf, pred_taken;
+`ifndef PREDICTOR_TWIN_REFERENCE
+  // Match the core's class mask on the registered PD packet. The
+  // frozen comparison runs with RVY disabled, so both slots are
+  // permitted. The RVY fetch proof checks the verdicts themselves.
+  logic rvy_fetch_cheri, rvy_fetch_cheri_2;
+  logic [1:0] pd_q_permitted;
+  assign pd_q_permitted = ~{
+    riscv_pkg::RVY && rvy_fetch_cheri_2, riscv_pkg::RVY && rvy_fetch_cheri
+  };
+`endif
   logic [1:0] jump;
   logic pd_redirect_taken, pd_redirect_slot2;
   logic [riscv_pkg::XLEN-1:0] pd_redirect_target, pd_redirect_ras_link, pd_backing_refresh_pc;
@@ -90,6 +100,8 @@ module pd_history_twin_side #(
       .o_pred_taken(pred_taken)
 `else
       .i_jump_predict_ok(1'b1),
+      .o_rvy_fetch_cheri(rvy_fetch_cheri),
+      .o_rvy_fetch_cheri_2(rvy_fetch_cheri_2),
       .o_cond_branch(),
       .o_jalr(),
       .o_itt_eligible(),
@@ -170,11 +182,11 @@ module pd_history_twin_side #(
       .i_pd_pred_taken(pred_taken),
       .i_itt_slot_valid(i.tage_slot_valid & itt_eligible),
 `else
-      .i_pd_q_cond_branch(cond_branch),
-      .i_pd_q_jalr(jalr),
-      .i_pd_q_cf(cf),
+      .i_pd_q_cond_branch(cond_branch & pd_q_permitted),
+      .i_pd_q_jalr(jalr & pd_q_permitted),
+      .i_pd_q_cf(cf & pd_q_permitted),
       .i_pd_q_pred_taken(pred_taken),
-      .i_pd_q_itt_eligible(itt_eligible),
+      .i_pd_q_itt_eligible(itt_eligible & pd_q_permitted),
       .o_lookup_dir_fold(o.lookup_dir_fold),
 `endif
       .i_hist_push(i.hist_push),
@@ -301,10 +313,10 @@ module pd_history_twin_side #(
     );
   end
 `else
-  assign state.accepted_cond = history.pd_accept_q ? cond_branch : '0;
-  assign state.accepted_jalr = history.pd_accept_q ? jalr : '0;
+  assign state.accepted_cond = history.pd_accept_q ? (cond_branch & pd_q_permitted) : '0;
+  assign state.accepted_jalr = history.pd_accept_q ? (jalr & pd_q_permitted) : '0;
   assign state.accepted_itt_valid = state.accepted_jalr & history.pd_itt_valid;
-  assign state.accepted_cf = history.pd_accept_q ? cf : '0;
+  assign state.accepted_cf = history.pd_accept_q ? (cf & pd_q_permitted) : '0;
   assign state.accepted_taken = state.accepted_cf & pred_taken;
   assign state.spec_fold = history.dir_fold_q;
   assign state.retired_fold = history.retired_dir_fold_q;

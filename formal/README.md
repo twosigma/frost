@@ -2972,6 +2972,11 @@ the staged harness source after the proof. In `pd_history_twin`, the reference
 receives the selected path PC for slot 2 and a bubble on either branch
 direction change. The candidate receives the sequential wire PC and must
 select the full target and suppress a wrong-path instruction itself.
+The candidate applies the core's per-slot PCC permission mask to the
+registered control-flow classes before history accepts them. The frozen
+comparison runs without RVY, so this mask permits both slots. The RVY
+fetch proof checks the packet verdict and the directed trap tests check
+history ownership with one or both instructions refused.
 
 The cold-return tasks of `pd_history_twin` set `COLD_RETURN` in the candidate.
 The reference leaves a return that neither BTB predicts to execute, so one

@@ -15104,11 +15104,23 @@ def test_predictor_twins_use_the_core_connections() -> None:
     twin = source(root / "formal/pd_history_twin_side.sv")
     core_pd, core_hist = body(core, "pd_stage_inst"), body(core, "u_tage_history")
     twin_pd, twin_hist = body(twin, "pd"), body(twin, "history")
-    for field in ("cond_branch", "jalr", "itt_eligible", "cf", "pred_taken"):
-        for pd, history in ((core_pd, core_hist), (twin_pd, twin_hist)):
-            assert pin(pd, "o_q_" + field) == pin(history, "i_pd_q_" + field), field
+    for text, pd, history in ((core, core_pd, core_hist), (twin, twin_pd, twin_hist)):
+        # Both slots lose their control-flow classes on a PCC refusal.
+        # The prediction itself is unchanged, including on an empty slot.
+        first = pin(pd, "o_rvy_fetch_cheri")
+        second = pin(pd, "o_rvy_fetch_cheri_2")
+        assert first != second and first and second
+        assert expr(text, "pd_q_permitted") == (
+            f"~{{riscv_pkg::RVY&&{second},riscv_pkg::RVY&&{first}}}"
+        )
+        for field in ("cond_branch", "jalr", "itt_eligible", "cf"):
+            assert pin(history, "i_pd_q_" + field) == (
+                pin(pd, "o_q_" + field) + "&pd_q_permitted"
+            ), field
+        assert pin(history, "i_pd_q_pred_taken") == pin(pd, "o_q_pred_taken")
 
     core_if = body(core, "if_stage_inst")
+    assert pin(core_if, "i_pd_q_cond_branch") == pin(core_hist, "i_pd_q_cond_branch")
     table = body(fetch, "u_tage_predictor")
     for output, input_name in (
         ("o_lookup_dir_fold", "i_tage_hist_fold"),
