@@ -771,10 +771,60 @@ module vec_int_exec #(
   logic [Bytes-1:0] div_grp_mask, div_snap_pending, div_wb_elem_be;
   logic [VLEN-1:0] div_cur_v0, div_wb_rep;
   logic div_pend_valid, div_avail_any, div_issue_fire, div_wb_valid, div_run_done;
-  logic [ByteBits-1:0] div_pend_elem, div_pend_boff, div_wb_elem, div_wb_boff;
+  logic [ByteBits-1:0] div_pend_elem, div_wb_elem, div_wb_boff;
   logic [DivLaneBits-1:0] div_avail_lane, div_wb_lane;
   logic [63:0] div_raw_a, div_raw_b, div_ext_a, div_ext_b, div_wb_res;
   logic [2:0] div_g_next;
+
+  // Each group picks its first live element while the earlier groups
+  // report whether they are empty. Only the destination needs a binary
+  // index. Both operands use the same one-hot selection.
+  localparam int unsigned DivGroups = Bytes / 4;
+  (* keep = "true" *) logic [DivGroups-1:0] div_group_live;
+  (* keep = "true" *) logic [Bytes-1:0] div_pick;
+  for (genvar g = 0; g < DivGroups; g++) begin : gen_div_pick
+    wire [3:0] pending = div_pending_mask_q[4*g+:4];
+    wire eligible = (div_group_live & DivGroups'((1 << g) - 1)) == '0;
+    assign div_group_live[g] = |pending;
+    for (genvar i = 0; i < 4; i++) begin : gen_slot
+      assign div_pick[4*g+i] = eligible && pending[i] && !(|(pending & 4'((1 << i) - 1)));
+    end
+  end
+
+  // The byte address is the element number scaled by SEW, modulo one
+  // register. Select the upper parts only at naturally aligned offsets.
+  logic [  Bytes-1:0] div_byte_sel;
+  logic [Bytes/2-1:0] div_half_sel;
+  logic [Bytes/4-1:0] div_word_sel;
+  logic [Bytes/8-1:0] div_double_sel;
+  always_comb begin
+    div_byte_sel = '0;
+    for (int i = 0; i < Bytes; i++) begin
+      unique case (sew_q)
+        2'd0: div_byte_sel[i] = div_pick[i];
+        2'd1: div_byte_sel[(2*i)%Bytes] |= div_pick[i];
+        2'd2: div_byte_sel[(4*i)%Bytes] |= div_pick[i];
+        default: div_byte_sel[(8*i)%Bytes] |= div_pick[i];
+      endcase
+    end
+    for (int i = 0; i < Bytes / 2; i++) div_half_sel[i] = sew_q != 0 && div_byte_sel[2*i];
+    for (int i = 0; i < Bytes / 4; i++) div_word_sel[i] = sew_q[1] && div_byte_sel[4*i];
+    for (int i = 0; i < Bytes / 8; i++) div_double_sel[i] = sew_q == 3 && div_byte_sel[8*i];
+  end
+
+  function automatic logic [63:0] div_operand(input logic [VLEN-1:0] data);
+    div_operand = '0;
+    for (int i = 0; i < Bytes; i++) div_operand[7:0] |= {8{div_byte_sel[i]}} & data[8*i+:8];
+    for (int i = 0; i < Bytes / 2; i++) begin
+      div_operand[15:8] |= {8{div_half_sel[i]}} & data[16*i+8+:8];
+    end
+    for (int i = 0; i < Bytes / 4; i++) begin
+      div_operand[31:16] |= {16{div_word_sel[i]}} & data[32*i+16+:16];
+    end
+    for (int i = 0; i < Bytes / 8; i++) begin
+      div_operand[63:32] |= {32{div_double_sel[i]}} & data[64*i+32+:32];
+    end
+  endfunction
 
   always_comb begin
     unique case (sew_q)
@@ -813,8 +863,8 @@ module vec_int_exec #(
 
     div_pend_valid = |div_pending_mask_q;
     div_pend_elem  = '0;
-    for (int i = Bytes - 1; i >= 0; i--) begin
-      if (div_pending_mask_q[i]) div_pend_elem = ByteBits'(i);
+    for (int i = 0; i < Bytes; i++) begin
+      div_pend_elem |= {ByteBits{div_pick[i]}} & ByteBits'(i);
     end
     for (int k = 0; k < DivLanes; k++) begin
       div_lane_avail[k] = !div_lane_busy_q[k] && !div_lane_done_q[k] &&
@@ -827,9 +877,8 @@ module vec_int_exec #(
     end
     div_issue_fire = (state == DIV_RUN) && div_pend_valid && div_avail_any;
 
-    div_pend_boff = ByteBits'(div_pend_elem << sew_q);
-    div_raw_a = extract_elem64(regs_q[0], div_pend_boff, sew_q);
-    div_raw_b = use_scalar ? cut(scalar_q, sew_q) : extract_elem64(regs_q[1], div_pend_boff, sew_q);
+    div_raw_a = div_operand(regs_q[0]);
+    div_raw_b = use_scalar ? cut(scalar_q, sew_q) : div_operand(regs_q[1]);
     div_ext_a = f6[0] ? sext(div_raw_a, sew_q) : div_raw_a;
     div_ext_b = f6[0] ? sext(div_raw_b, sew_q) : div_raw_b;
 
@@ -2229,7 +2278,7 @@ module vec_int_exec #(
               else if (div_wb_valid && (div_wb_lane == DivLaneBits'(k))) div_lane_done_q[k] <= 1'b0;
             end
             div_launch_valid_q <= div_issue_fire;
-            if (div_issue_fire) div_pending_mask_q[div_pend_elem] <= 1'b0;
+            if (div_issue_fire) div_pending_mask_q <= div_pending_mask_q & ~div_pick;
             if (div_run_done) begin
               we_q  <= 1'b1;
               state <= DIV_WRITE;
