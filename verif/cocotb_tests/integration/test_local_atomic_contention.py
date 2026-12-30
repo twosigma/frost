@@ -885,7 +885,11 @@ async def local_sc_slot_contention_completes_invalidating_probe(dut: Any) -> Non
                 body += [load(13 + idx, 8, 0, 3) for idx in range(faults)]
             else:
                 add_x12 = (8 << 20) | (5 << 15) | (12 << 7) | 0x33
-                body += [add_x12] + pointers(12) + [store(7, 12, 1, 3) for _ in range(faults)]
+                body += (
+                    [add_x12]
+                    + pointers(12)
+                    + [store(7, 12, 1, 3) for _ in range(faults)]
+                )
 
             # Keep the trap program's fall-through store out of contention.
             trap_program(s, body + [enc_fence()])

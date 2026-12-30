@@ -789,7 +789,10 @@ def run_pytest_parallel(
                 extra_report["memory_budget_bytes"] = memory_budget_bytes
                 extra_report["max_scheduled_bytes"] = max_scheduled_bytes
             if mode == "formal":
-                from ci_formal import RIC3_UNAVAILABLE_REASON, ric3_not_run_for_expression
+                from ci_formal import (
+                    RIC3_UNAVAILABLE_REASON,
+                    ric3_not_run_for_expression,
+                )
 
                 selector_expr = record_selection or ""
                 if not selector_expr and "-k" in pytest_args:

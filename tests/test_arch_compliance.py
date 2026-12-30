@@ -2678,6 +2678,39 @@ def test_vector_profile_result_images(vector_oracle: Any, width: int) -> None:
             broken[16 + record_words * index + word] ^= 1
             with pytest.raises(AssertionError, match=f"{name}: got"):
                 vector_oracle.verify(broken, width)
+
+
+@pytest.mark.parametrize(
+    ("rvy", "hybrid", "want_misa"),
+    (
+        (False, False, 0x800000000034112F),
+        (True, True, 0x800000000134112F),
+        (True, False, 0x800000000134112B),
+    ),
+)
+def test_vector_profile_misa_rvy_modes(
+    vector_oracle: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    rvy: bool,
+    hybrid: bool,
+    want_misa: int,
+) -> None:
+    """Expect Y on RVY builds and clear C only in the purecap-only build."""
+    width = 256
+    expected = vector_oracle.expected_results(width)
+    fields = [
+        want_misa,
+        width // 8,
+        *(width // sew for sew in vector_oracle.SEWS),
+        12,
+        16,
+    ]
+    words = [word for value in fields for word in (value & 0xFFFFFFFF, value >> 32)]
+    for result in expected.values():
+        words.extend((result >> shift) & 0xFFFFFFFF for shift in range(0, 256, 32))
+    monkeypatch.setattr(vector_oracle, "RVY", rvy)
+    monkeypatch.setattr(vector_oracle, "RVY_HYBRID", hybrid)
+    assert f"misa={want_misa:#018x}" in vector_oracle.verify(words, width)
     with pytest.raises(AssertionError, match="signature size"):
         vector_oracle.verify(words[:-1], width)
     for offset in (0, 2, 4, 6, 8, 10, 12, 14):

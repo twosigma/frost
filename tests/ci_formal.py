@@ -555,9 +555,7 @@ def ric3_not_run_for_expression(expression: str) -> list[str]:
     selector = Expression.compile(expression)
     matched = []
     for name in sorted(RIC3_UNAVAILABLE_TASKS):
-        node = (
-            f"tests/test_run_formal.py::TestFormalVerification::test_formal[{name}]"
-        )
+        node = f"tests/test_run_formal.py::TestFormalVerification::test_formal[{name}]"
         if selector.evaluate(
             lambda word, /, **kw: not kw and word.casefold() in node.casefold()
         ):

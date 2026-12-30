@@ -1088,8 +1088,9 @@ final endpoint passes.
 | `FROST_GTY_RX_EQ` | `LPM` | NIC transceiver receive equalizer (`LPM` or `DFE`, case-sensitive; unset or empty selects `LPM`). Persisted in netlist metadata and enforced on resume, fork, sweep, report promotion, and FPGA image handoff (also selectable via `--gty-rx-eq`). |
 
 Promoted reports and checkpoints always use zero added uncertainty. Only
-full-rate reference X3 builds in the default directory update the utilization
-table in the root README. The build passes the just-completed stage to the
+full-rate reference X3 builds (`CPU_CLK_DIV` 1; with RVY X3 defaults to 2,
+about 161.13 MHz for the CPU and 40.28 MHz for CPU/4) in the default directory
+update the utilization table in the root README. The build passes the just-completed stage to the
 summary script. When run directly,
 `./fpga/build/extract_timing_and_util_summary.py` uses the last completed
 stage recorded in `completed_reports.json`. This includes optimization after
