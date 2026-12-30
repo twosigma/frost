@@ -1543,79 +1543,79 @@
     {
       "target": "vec_head_rvy",
       "task": "prove",
-      "seconds": 139,
+      "seconds": 133,
       "source": "local-rvy-vector-head"
     },
     {
       "target": "vec_head_rvy",
       "task": "prove_v256",
-      "seconds": 188,
+      "seconds": 178,
       "source": "local-rvy-vector-head"
     },
     {
       "target": "vec_head_rvy",
       "task": "prove_v512",
-      "seconds": 301,
+      "seconds": 229,
       "source": "local-rvy-vector-head"
     },
     {
       "target": "vec_head_rvy",
       "task": "cover",
-      "seconds": 191,
+      "seconds": 130,
       "source": "local-rvy-vector-head"
     },
     {
       "target": "vec_head_rvy",
       "task": "tile_cover",
-      "seconds": 327,
+      "seconds": 289,
       "source": "local-rvy-vector-head"
     },
     {
       "target": "vec_head_rvy",
       "task": "translated_cover",
-      "seconds": 214,
+      "seconds": 254,
       "source": "local-rvy-vector-head"
     },
     {
       "target": "vec_head_rvy",
       "task": "fault_cover",
-      "seconds": 42,
+      "seconds": 40,
       "source": "local-rvy-vector-head"
     },
     {
       "target": "vec_head_rvy",
       "task": "hybrid_prove",
-      "seconds": 152,
+      "seconds": 128,
       "source": "local-rvy-vector-head"
     },
     {
       "target": "vec_head_rvy",
       "task": "hybrid_prove_v256",
-      "seconds": 177,
+      "seconds": 206,
       "source": "local-rvy-vector-head"
     },
     {
       "target": "vec_head_rvy",
       "task": "hybrid_prove_v512",
-      "seconds": 232,
+      "seconds": 329,
       "source": "local-rvy-vector-head"
     },
     {
       "target": "vec_head_rvy",
       "task": "hybrid_cover",
-      "seconds": 203,
+      "seconds": 207,
       "source": "local-rvy-vector-head"
     },
     {
       "target": "vec_head_rvy",
       "task": "hybrid_translated_cover",
-      "seconds": 269,
+      "seconds": 205,
       "source": "local-rvy-vector-head"
     },
     {
       "target": "vec_head_rvy",
       "task": "hybrid_fault_cover",
-      "seconds": 49,
+      "seconds": 41,
       "source": "local-rvy-vector-head"
     },
     {
@@ -1627,7 +1627,7 @@
     {
       "target": "vec_head_rvy",
       "task": "hybrid_run_hold_prove",
-      "seconds": 9,
+      "seconds": 7,
       "source": "local-rvy-vector-head"
     }
   ],

@@ -1,6 +1,6 @@
 {
   "tests/test_rvy_vec_head_mutation.py::test_vec_head_rvy_proof_rejects_mutation[permission]": {
-    "seconds": 8.0,
+    "seconds": 9.0,
     "source": "local-rvy-vector-head"
   }
 }
