@@ -1,0 +1,155 @@
+# Copyright (c) 2026 John Goodacre.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Offline digest and input-verification tests for formal/sailref."""
+
+import importlib.util
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from types import ModuleType
+
+ROOT = Path(__file__).resolve().parents[1]
+SAILREF = ROOT / "formal/sailref"
+
+
+def load_check_sailref() -> ModuleType:
+    """Load formal/sailref/check_sailref.py."""
+    spec = importlib.util.spec_from_file_location(
+        "check_sailref", SAILREF / "check_sailref.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _make_stub_env(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
+    """Copy sailref, create a matching stand-in model directory and stub Sail."""
+    sailref_copy = tmp_path / "sailref"
+    shutil.copytree(SAILREF, sailref_copy)
+    model_dir = tmp_path / "model"
+    mod = load_check_sailref()
+    for rel in [*mod.parse_gen_srcs(sailref_copy), mod.CLAUSE_SOURCE]:
+        target = model_dir / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(f"// stand-in {rel}\n", encoding="utf-8")
+
+    sail_prefix = tmp_path / "sail"
+    (sail_prefix / "bin").mkdir(parents=True)
+    (sail_prefix / "share/sail/lib/sv").mkdir(parents=True)
+    invoked = tmp_path / "sail_invoked.log"
+    stub_sail = sail_prefix / "bin/sail"
+    stub_sail.write_text(
+        f"#!/bin/sh\necho invoked >> '{invoked}'\nexit 1\n", encoding="utf-8"
+    )
+    stub_sail.chmod(0o755)
+    return sailref_copy, model_dir, sail_prefix, invoked
+
+
+def test_committed_sailref_manifest_verifies_offline() -> None:
+    """Every local input and committed generated file matches sailref_manifest.json."""
+    mod = load_check_sailref()
+    assert mod.verify_offline(SAILREF, SAILREF / "sailref_manifest.json") == []
+
+
+def test_offline_check_rejects_edited_generated_output(tmp_path: Path) -> None:
+    """A one-byte change in a committed generated file fails the offline check."""
+    sailref_copy = tmp_path / "sailref"
+    shutil.copytree(SAILREF, sailref_copy)
+    gen = sailref_copy / "generated/rvy_ref_g4.sv"
+    gen.write_text(gen.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    mod = load_check_sailref()
+    errors = mod.verify_offline(sailref_copy, sailref_copy / "sailref_manifest.json")
+    assert any("generated[rvy_ref_g4.sv]" in err for err in errors), errors
+
+
+def test_make_sailref_rejects_unrecorded_model_sources(tmp_path: Path) -> None:
+    """The committed manifest blocks generation until helper digests are recorded."""
+    sailref_copy, model_dir, sail_prefix, invoked = _make_stub_env(tmp_path)
+    res = subprocess.run(
+        [
+            "bash",
+            str(sailref_copy / "make_sailref.sh"),
+            str(sail_prefix),
+            str(model_dir),
+        ],
+        env={**os.environ, "SAIL_GROUPS": "g1"},
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode != 0
+    assert "model_sources[core/range_util.sail]: unrecorded digest" in res.stderr
+    assert not invoked.exists()
+
+
+def test_make_sailref_rejects_one_helper_and_config_substitution(
+    tmp_path: Path,
+) -> None:
+    """Changing one helper or either config stops generation before Sail runs."""
+    sailref_copy, model_dir, sail_prefix, invoked = _make_stub_env(tmp_path)
+    manifest = sailref_copy / "sailref_manifest.json"
+    mod = load_check_sailref()
+    mod.stamp_manifest(sailref_copy, manifest, model_dir)
+    # Match rvy_entry.sail's recorded clause digest to the stamped stand-in so
+    # only the helper mismatch triggers below.
+    entry = sailref_copy / "rvy_entry.sail"
+    entry_text = entry.read_text(encoding="utf-8")
+    old_clause_hash = mod.parse_entry_header(entry)[1][f"model/{mod.CLAUSE_SOURCE}"]
+    new_clause_hash = mod.sha256_file(model_dir / mod.CLAUSE_SOURCE)
+    entry.write_text(
+        entry_text.replace(old_clause_hash, new_clause_hash), encoding="utf-8"
+    )
+    mod.stamp_manifest(sailref_copy, manifest, model_dir)
+
+    # One-helper substitution with clause file, template and entry header intact.
+    helper = model_dir / "core/range_util.sail"
+    original_helper = helper.read_text(encoding="utf-8")
+    helper.write_text("// substituted bounds helper\n", encoding="utf-8")
+    res = subprocess.run(
+        [
+            "bash",
+            str(sailref_copy / "make_sailref.sh"),
+            str(sail_prefix),
+            str(model_dir),
+        ],
+        env={**os.environ, "SAIL_GROUPS": "g1"},
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode != 0
+    assert "model_sources[core/range_util.sail]" in res.stderr
+    assert not invoked.exists()
+
+    # Restore helper, tamper hybrid config JSON.
+    helper.write_text(original_helper, encoding="utf-8")
+    hybrid_cfg = sailref_copy / "rv64_rvy_hybrid.json"
+    hybrid_cfg.write_text(
+        hybrid_cfg.read_text(encoding="utf-8") + "\n", encoding="utf-8"
+    )
+    res = subprocess.run(
+        [
+            "bash",
+            str(sailref_copy / "make_sailref.sh"),
+            str(sail_prefix),
+            str(model_dir),
+        ],
+        env={**os.environ, "SAIL_GROUPS": "g1"},
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode != 0
+    assert "rv64_rvy_hybrid.json" in res.stderr
+    assert not invoked.exists()
