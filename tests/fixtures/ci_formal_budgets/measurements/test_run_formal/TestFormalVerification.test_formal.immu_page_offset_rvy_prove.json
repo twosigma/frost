@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[immu_page_offset_rvy_prove]": {
     "seconds": 7.73,
-    "source": "local-immu-rvy-page-offset"
+    "source": "local-immu-rvy-page-offset",
+    "memory_peak_bytes": 265953280,
+    "memory_source": "local-immu-rvy-page-offset"
   }
 }
