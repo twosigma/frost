@@ -1785,15 +1785,17 @@ module store_queue #(
     end
 `ifndef SYNTHESIS
 `ifndef FORMAL
+    // A registered reset may arrive after the first rising edge. Before
+    // it reaches the queue, the write outputs have no defined owner.
     // SY and a successful SC.Y each issue one doubleword-sized write
     // covering the whole aligned granule. SC.Y requires cached memory.
     always_ff @(posedge i_clk) begin
-      if (i_rst_n && o_mem_write_en && o_mem_write_cap) begin
+      if (reset_seen_q && i_rst_n && o_mem_write_en && o_mem_write_cap) begin
         p_rvy_cap_store_shape :
         assert (o_mem_write_addr[3:0] == '0 && o_mem_write_byte_en == '1 &&
                 o_mem_write_size == riscv_pkg::MEM_SIZE_DOUBLE && !o_mem_write_is_mmio);
       end
-      if (i_rst_n && o_mem_write_en) begin
+      if (reset_seen_q && i_rst_n && o_mem_write_en) begin
         p_rvy_scalar_store_no_tag : assert (o_mem_write_cap || !o_mem_write_ctag);
       end
     end
