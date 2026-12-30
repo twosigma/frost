@@ -6768,6 +6768,10 @@ Packed words retain the full entry width and depth when indexed. The reader
 can collapse an array of packed structs into a single entry and treat a
 field write as an assignment to an implicit one-bit wire.
 
+The `synthesis` test `test_vec_clmul_lane_lut_budget` maps the isolated
+carry-less multiplier with `synth_xilinx`. Its LUT budget allows mapping
+variation around the nine small partial products and their XOR trees.
+
 Two `synthesis` tests check area in the vector integer lane.
 `test_vec_int_lane_result_mux` limits the number of full-width choices
 after Yosys merges identical result arms. `test_vec_int_lane_lut_budget`

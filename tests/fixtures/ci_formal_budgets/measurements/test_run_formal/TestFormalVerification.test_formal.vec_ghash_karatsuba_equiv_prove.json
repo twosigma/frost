@@ -1,8 +1,19 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_ghash_karatsuba_equiv_prove]": {
-    "seconds": 160.063,
-    "source": "local-fp-area-induction",
-    "memory_peak_bytes": 374793831,
-    "memory_source": "ci-51040281951"
+    "seconds": 195.755,
+    "source": "local-split-products",
+    "memory_peak_bytes": 438063104,
+    "memory_source": "local-split-products-upper-bound",
+    "observations": [
+      {
+        "seconds": 160.063,
+        "source": "local-fp-area-induction"
+      },
+      {
+        "seconds": 195.755,
+        "source": "local-split-products",
+        "memory_peak_bytes": 438063104
+      }
+    ]
   }
 }

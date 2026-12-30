@@ -1447,8 +1447,36 @@ def _evaluate_module(
         text=True,
         timeout=120,
     )
-    assert result.returncode == 0, (result.stdout + result.stderr)[-3000:]
+    # A failed selection can print thousands of cell names after the count.
+    if result.returncode:
+        log = result.stdout + result.stderr
+        error = log.rfind("ERROR:")
+        raise AssertionError(log[error : error + 3000] if error >= 0 else log[-3000:])
     return result.stdout
+
+
+def _mapped_budget(top: str, cell: str, limit: int) -> list[str]:
+    """Map a standalone module and require a nonempty, bounded cell selection."""
+    return [
+        f"synth_xilinx -family xcup -flatten -noiopad -noclkbuf -top {top}",
+        "check -assert",
+        f"select -assert-any {top}/t:{cell}*",
+        f"select -assert-max {limit} {top}/t:{cell}*",
+    ]
+
+
+@pytest.mark.synthesis
+def test_vec_clmul_lane_lut_budget() -> None:
+    """Leave mapping headroom while catching a return to full byte rows."""
+    vector = "hw/rtl/cpu_and_mem/cpu/vector"
+    _evaluate_module(
+        "read_verilog",
+        "vec_clmul_lane",
+        [f"{vector}/vec_clmul_lane.sv"],
+        {},
+        [],
+        _mapped_budget("vec_clmul_lane", "LUT", 2050),
+    )
 
 
 def _check_vec_int_lane(commands: Sequence[str]) -> None:
@@ -1481,14 +1509,7 @@ def test_vec_int_lane_result_mux() -> None:
 @pytest.mark.synthesis
 def test_vec_int_lane_lut_budget() -> None:
     """Allow mapping variation while catching a second full shift barrel."""
-    _check_vec_int_lane(
-        [
-            "synth_xilinx -family xcup -flatten -noiopad -noclkbuf -top vec_int_lane",
-            "check -assert",
-            "select -assert-any vec_int_lane/t:LUT*",
-            "select -assert-max 2500 vec_int_lane/t:LUT*",
-        ]
-    )
+    _check_vec_int_lane(_mapped_budget("vec_int_lane", "LUT", 2500))
 
 
 @pytest.mark.synthesis

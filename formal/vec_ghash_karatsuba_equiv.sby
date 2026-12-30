@@ -17,8 +17,13 @@ prove: read_slang --single-unit --top vec_ghash_karatsuba_equiv_formal -DSYNTHES
 cover: read_slang --single-unit --top vec_ghash_karatsuba_equiv_formal -GCOVER_MODE=1 -DSYNTHESIS vec_clmul_lane.sv vec_ghash_shared.sv vec_ghash_group.sv gold_vec_clmul_lane.sv gold_vec_ghash_group.sv vec_ghash_karatsuba_equiv_formal.sv
 hierarchy -top vec_ghash_karatsuba_equiv_formal
 script free_undefined.ys
-# The unrestricted standalone lanes prove the product contract. The
-# group receives four fresh arbitrary schoolbook terms on each edge.
+# The uncut byte_lane and split_lane prove the two partial product maps.
+# Drive just the standalone comparator pair at the inputs to its partial
+# registers with every possible pair of maps over fresh quarter products.
+prove: select -assert-count 4 w:gold.part w:dut.part w:g_rows.byte_terms w:g_rows.split_terms
+prove: connect -nomap -set gold.part g_rows.byte_terms
+prove: connect -nomap -set dut.part g_rows.split_terms
+# The group receives four fresh arbitrary schoolbook terms on each edge.
 prove: connect -nomap -set original.p_ll ll
 prove: connect -nomap -set original.p_lh lh
 prove: connect -nomap -set original.p_hl hl

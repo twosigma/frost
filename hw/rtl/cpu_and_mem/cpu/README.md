@@ -2319,7 +2319,9 @@ takes any input byte or zero, for the gathers, slides and compress that the
 sequencer turns into byte indices, and a rotator for slides by whole bytes and
 the alignment of unit-stride data to and from memory.
 `vec_clmul_lane` is one 64-bit carry-less multiply lane for `vclmul` and
-`vclmulh`. Each registered byte product uses 71 bits before alignment.
+`vclmulh`. Two Karatsuba splits reduce the work to nine 16-bit carry-less
+products. The lane registers these products together, then combines them
+with shifted XORs to return the full product and the selected half.
 `vec_ghash_shared` combines three lanes with Karatsuba multiplication and
 folds the 256-bit product modulo the GCM polynomial for `vghsh.vv` and
 `vgmul.vv`. Raw carry operations reuse the low and middle lanes (`u_ll` and

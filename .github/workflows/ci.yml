@@ -2317,20 +2317,6 @@ jobs:
               or test_formal[coherence_store_boundary_bmc_sc]
               or test_formal[coherence_store_home_cover_pressure]
               or test_formal[coherent_hart_cache_production_bmc_bits3]
-          - shard: Coherence system 1
-            memory_index: 12
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              test_formal[axi_coherent_
-              or test_formal[coherence_array_coh_array4_bmc]
-              or test_formal[coherence_array_coh_array4_port_cover]
-              or test_formal[coherence_array_coh_array4_snapshot_cover]
-              or test_formal[coherence_array_coh_array4_uram_
-              or test_formal[coherence_array_coh_array_
-              or test_formal[coherence_store_boundary_bmc_probe_kept_other_value]
-              or test_formal[coherence_sc_wa_sc_wa_general_bmc]
           - shard: Vector and floating-point 3
             memory_index: 31
             workers: 2
@@ -2375,6 +2361,20 @@ jobs:
               or test_formal[tomasulo_wrapper_cover_alu_
               or test_formal[fp_forward_wake_slot2_program_cover]
               or test_formal[vec_crypto_bypass_v256_nondest_cover]
+          - shard: Coherence system 1
+            memory_index: 12
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              test_formal[axi_coherent_
+              or test_formal[coherence_array_coh_array4_bmc]
+              or test_formal[coherence_array_coh_array4_port_cover]
+              or test_formal[coherence_array_coh_array4_snapshot_cover]
+              or test_formal[coherence_array_coh_array4_uram_
+              or test_formal[coherence_array_coh_array_
+              or test_formal[coherence_store_boundary_bmc_probe_kept_other_value]
+              or test_formal[coherence_sc_wa_sc_wa_general_bmc]
           - shard: Core and vector serial 8
             memory_index: 74
             workers: 2
