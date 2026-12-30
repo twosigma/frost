@@ -32,6 +32,10 @@ names its checkout, --llvm the install prefix of an LLVM that replaces the GNU
 tools, and --isa and --abi what to compile for. --no-frost-patch builds such a
 source without linux/opensbi_frost.patch, for a port it does not apply to. The
 RVY purecap firmware is built this way (sw/uboot/purecap.mk).
+
+--rvy-hybrid builds the integer firmware of the Zyhybrid design: it adds
+linux/opensbi_frost_rvy_hybrid.patch, which leaves a misaligned vector access
+of a capability-checked program (menvcfg.Y) to S-mode instead of emulating it.
 """
 
 import argparse
@@ -53,6 +57,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 OPENSBI_DIR = REPO_ROOT / "linux" / "opensbi"
 FROST_DEFCONFIG = REPO_ROOT / "linux" / "opensbi_frost_defconfig"
 FROST_PATCH = REPO_ROOT / "linux" / "opensbi_frost.patch"
+HYBRID_PATCH = REPO_ROOT / "linux" / "opensbi_frost_rvy_hybrid.patch"
 LIBFDT_ASSUME_MASK = 0x7  # ASSUME_VALID_DTB | ASSUME_VALID_INPUT | ASSUME_LATEST
 
 FW_TEXT_START = 0x8000_0000
@@ -304,9 +309,15 @@ def checked_output_directory(path: Path) -> Path:
     if absolute.is_symlink():
         sys.exit(f"opensbi_build.py: refusing symlink output path: {path}")
     absolute = absolute.resolve()
+    inputs = (
+        OPENSBI_DIR,
+        FROST_DEFCONFIG,
+        FROST_PATCH,
+        HYBRID_PATCH,
+        Path(__file__),
+    )
     if absolute.is_relative_to(OPENSBI_DIR.resolve()) or any(
-        source.resolve().is_relative_to(absolute)
-        for source in (OPENSBI_DIR, FROST_DEFCONFIG, FROST_PATCH, Path(__file__))
+        source.resolve().is_relative_to(absolute) for source in inputs
     ):
         sys.exit(
             f"opensbi_build.py: output directory overlaps build inputs: {absolute}"
@@ -345,7 +356,10 @@ def remove_output_directory(out_dir: Path) -> None:
 
 
 def stage_source(
-    source_dir: Path, patch: bytes, environment: Mapping[str, str]
+    source_dir: Path,
+    patch: bytes,
+    environment: Mapping[str, str],
+    names: str = FROST_PATCH.name,
 ) -> None:
     """Apply the firmware fixes to a private copy of the pinned sources."""
     shutil.copytree(
@@ -371,7 +385,7 @@ def stage_source(
     )
     if result.returncode:
         sys.exit(
-            f"opensbi_build.py: cannot apply {FROST_PATCH.name}\n"
+            f"opensbi_build.py: cannot apply {names}\n"
             + result.stdout.decode(errors="replace")
         )
 
@@ -385,6 +399,7 @@ def build(
     isa: str | None = None,
     abi: str | None = None,
     frost_patch: bool = True,
+    rvy_hybrid: bool = False,
 ) -> Path:
     """Reuse matching firmware, or build fw_jump in an empty output directory."""
     if not (OPENSBI_DIR / "Makefile").exists():
@@ -399,7 +414,11 @@ def build(
         fcntl.flock(lock, fcntl.LOCK_EX)
         environment = build_environment()
         source = source_identity(environment)
-        patch = FROST_PATCH.read_bytes() if frost_patch else b""
+        patches = [FROST_PATCH] if frost_patch else []
+        if rvy_hybrid:
+            patches.append(HYBRID_PATCH)
+        patch = b"".join(path.read_bytes() for path in patches)
+        names = " and ".join(path.name for path in patches)
         inputs = (
             build_inputs(cross, environment, source, patch, llvm, isa, abi)
             if source
@@ -424,7 +443,7 @@ def build(
             tempfile.TemporaryFile(mode="w+t") as log,
         ):
             source_dir = Path(stage) / "opensbi"
-            stage_source(source_dir, patch, environment)
+            stage_source(source_dir, patch, environment, names)
             remove_output_directory(out_dir)
             out_dir.mkdir()
             cmd = [
@@ -511,7 +530,15 @@ def main() -> int:
         help=f"build the source without {FROST_PATCH.name}, for a port it does "
         "not apply to",
     )
+    parser.add_argument(
+        "--rvy-hybrid",
+        action="store_true",
+        help="the integer firmware of the Zyhybrid design: also apply "
+        f"{HYBRID_PATCH.name}",
+    )
     args = parser.parse_args()
+    if args.rvy_hybrid and args.no_frost_patch:
+        parser.error("--rvy-hybrid builds on linux/opensbi_frost.patch")
     if args.source is not None:
         global OPENSBI_DIR
         OPENSBI_DIR = args.source.absolute()
@@ -526,6 +553,7 @@ def main() -> int:
         args.isa,
         args.abi,
         not args.no_frost_patch,
+        args.rvy_hybrid,
     )
     print(f"opensbi_build.py: {fw_bin} ({fw_bin.stat().st_size} bytes)")
     return 0

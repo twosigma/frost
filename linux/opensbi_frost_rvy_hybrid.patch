@@ -1,0 +1,58 @@
+Zyhybrid builds only (opensbi_build.py --rvy-hybrid), after
+opensbi_frost.patch.
+
+A misaligned vector load or store that traps to M-mode is emulated, element
+by element, with the authority of the firmware. On the Zyhybrid design a
+program with menvcfg.Y is checked against its ddc or the capability in its
+base register, which this integer firmware cannot apply. The hart has
+checked only the element that trapped, so such a trap goes to S-mode, as in
+the RVY build of the firmware (sw/uboot/patches-purecap-opensbi). A scalar
+misaligned access is emulated as before: the hart has checked all its bytes.
+
+--- a/lib/sbi/sbi_trap_ldst.c
++++ b/lib/sbi/sbi_trap_ldst.c
+@@ -473,6 +473,22 @@
+ 	return 0;
+ }
+
++/* menvcfg.Y: S-mode and U-mode may use capabilities */
++#define FROST_ENVCFG_Y			(_UL(1) << 9)
++
++/*
++ * With menvcfg.Y a program's vector access is checked against its ddc or a
++ * capability, and only the hart has that authority. It has checked the
++ * element that trapped and none after it, while the emulator would do every
++ * remaining element with the authority of the firmware. Leave such a trap
++ * to the supervisor, as the RVY build of the firmware does.
++ */
++static bool sbi_vector_trap_is_supervisors(const struct sbi_trap_regs *regs)
++{
++	return sbi_mstatus_prev_mode(regs->mstatus) != PRV_M &&
++	       (csr_read(CSR_MENVCFG) & FROST_ENVCFG_Y);
++}
++
+ static int sbi_misaligned_ld_emulator(ulong insn, int rlen, ulong addr,
+ 				      union sbi_ldst_data *out_val,
+ 				      struct sbi_trap_context *tcntx)
+@@ -483,7 +499,9 @@
+
+ 	if (!rlen) {
+ 		if (IS_VECTOR_LOAD_STORE(insn))
+-			return sbi_misaligned_v_ld_emulator(insn, tcntx);
++			return sbi_vector_trap_is_supervisors(regs) ?
++				sbi_trap_redirect(regs, orig_trap) :
++				sbi_misaligned_v_ld_emulator(insn, tcntx);
+ 		else
+ 			/* Unrecognized instruction. Can't emulate it. */
+ 			return sbi_trap_redirect(regs, orig_trap);
+@@ -515,7 +533,9 @@
+
+ 	if (!wlen) {
+ 		if (IS_VECTOR_LOAD_STORE(insn))
+-			return sbi_misaligned_v_st_emulator(insn, tcntx);
++			return sbi_vector_trap_is_supervisors(regs) ?
++				sbi_trap_redirect(regs, orig_trap) :
++				sbi_misaligned_v_st_emulator(insn, tcntx);
+ 		else
+ 			/* Unrecognized instruction. Can't emulate it. */
+ 			return sbi_trap_redirect(regs, orig_trap);

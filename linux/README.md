@@ -87,6 +87,18 @@ and `vtype`, including on a redirected fault. OpenSBI does not emulate
 misaligned tile elements in low BRAM or device space and can report an
 illegal instruction for these accesses.
 
+The hart does misaligned vector accesses to cached DDR itself, with the
+engine disabled as well. A vector element or segment field reaches the
+firmware's emulation only if it is misaligned in uncached memory: low BRAM,
+a device window, or a page that maps one of them. The firmware of the
+Zyhybrid design (`opensbi_build.py --rvy-hybrid`, which
+[`sw/uboot`](../sw/uboot/Makefile) passes unless `RVY_HYBRID=0`) also applies
+[opensbi_frost_rvy_hybrid.patch](opensbi_frost_rvy_hybrid.patch): with
+`menvcfg.Y` set, such a trap from S-mode or U-mode goes to S-mode instead of
+being emulated, because the program's capabilities limit the access and the
+emulator runs with the authority of the firmware. No FROST boot stage sets
+`menvcfg.Y`; without it the firmware emulates the access as before.
+
 ## Memory map
 
 The boards and simulation share the main address ranges. VCU118 also has

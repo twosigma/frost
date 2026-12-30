@@ -124,7 +124,7 @@ firmware: all dtb
 	$(MAKE) -C ../apps/bootrom RISCV_PREFIX="$(CROSS_COMPILE)"$(if $(VCU118_CLK_ARG), $(VCU118_CLK_ARG))
 	$(MAKE) -C ../apps/fsbl RISCV_PREFIX="$(CROSS_COMPILE)"$(if $(VCU118_CLK_ARG), $(VCU118_CLK_ARG))
 	python3 ../../linux/opensbi_build.py --out "$(BUILD_DIR)/opensbi" \
-	  --cross "$(CROSS_COMPILE)" --jobs $(JOBS)
+	  --cross "$(CROSS_COMPILE)" --jobs $(JOBS)$(if $(filter 1,$(RVY_HYBRID)), --rvy-hybrid)
 
 
 ifeq ($(RVY_HYBRID),1)
