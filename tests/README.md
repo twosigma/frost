@@ -10629,9 +10629,9 @@ A third program reads both ends of a full int4 tile with
 
 `vec_matrix_exec_v128`, `_v256` and `_v512` check int4, int8 and
 int16 against the integer reference. Every int4 shape and signedness
-runs with the first and last aligned accumulator group. The VLEN 128
-and 256 `vec_matrix_engine`
-and `vec_matrix_unit` configurations cover shared register ports, head
+runs with the first and last aligned accumulator group. The
+`vec_matrix_engine` cases at all three widths cover shared register
+ports. The VLEN 128 and 256 `vec_matrix_unit` configurations check head
 legality, format capture and dependencies on the last accumulator register.
 The memory ordering case compares loads and stores around matrix issue
 with an in-order register and memory model. It also checks that a disjoint
@@ -10666,6 +10666,10 @@ and after retirement, then read every accumulator register.
 
 `vec_matrix_bf16_pair` checks the round-to-odd pair sum. The
 `vec_matrix_bf16_{exec,engine,unit}_v{128,256}` checks cover BF16 alone.
+Run `vec_matrix_engine_v512`, `vec_matrix_bf16_engine_v512` and
+`vec_matrix_dual_engine_v512` from the CLI for integer, BF16 and
+combined builds. Each checks a full 16-column product with disjoint
+m8 sources at v0 and v8 and the accumulator at v16.
 The `dual` unit and engine cases use the default build. CI checks the
 combined executor and unit at all three widths, the engine at 128 and
 256 and the disabled engine at 256. The BF16 formal selection includes

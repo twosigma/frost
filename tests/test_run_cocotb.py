@@ -5478,7 +5478,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             required_cases=("vec_engine_matrix_integration",),
             include_in_pytest=False,
         )
-        for vlen in (128, 256)
+        for vlen in (128, 256, 512)
     },
     "vec_matrix_engine_off_v256": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_matrix_engine",
@@ -5588,21 +5588,25 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             required_cases=("vec_engine_matrix_integration",),
             include_in_pytest=False,
         )
-        for vlen in (128, 256)
+        for vlen in (128, 256, 512)
     },
     **{
         f"vec_matrix_dual_engine_v{vlen}": CocotbRunConfig(
             python_test_module="cocotb_tests.vector.test_vec_matrix_engine",
             hdl_toplevel_module="vec_engine",
-            description=f"Zvvm dual INT+BF16 matrix multiply interleaved in vec_engine at VLEN {vlen}",
+            description=(
+                f"Zvvm dual INT+BF16 matrix multiply interleaved in vec_engine at VLEN {vlen}"
+                + (" (CLI-only)" if vlen == 512 else "")
+            ),
             verilator_extra_args=(
                 "--assert",
                 f"-GVLEN={vlen}",
             ),
             required_cases=("vec_engine_matrix_integration",),
-            unit_shard="e",
+            include_in_pytest=vlen != 512,
+            unit_shard="e" if vlen != 512 else None,
         )
-        for vlen in (128, 256)
+        for vlen in (128, 256, 512)
     },
     **{
         f"vec_matrix_bf16_unit_v{vlen}": CocotbRunConfig(
