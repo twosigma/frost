@@ -222,7 +222,8 @@ a final checkpoint. Divided-clock builds skip the root README utilization update
 Loading and hardware regression assume the design's default clock: half rate
 for the default RVY design and full rate with `--no-rvy-hybrid`. For another
 divider, set `FROST_CPU_CLK_HZ` to the actual clock; this also sets the clock in
-the Linux device tree and turns off the full-rate benchmark score gates.
+the Linux device tree. Benchmark scores are compared only where a baseline
+matches the board and clocks; BRAM CoreMark scores compare across CPU clocks.
 [CoreMark® comparisons](#coremark-results) for DDR workloads use the configured
 CPU clock and the DDR clock specified by the board design. Set `actual_hz` in
 Hz from the selected build configuration before running the examples below (or
@@ -263,15 +264,15 @@ VCU118 includes the vector unit by default, while with `--no-rvy` it leaves the
 unit off unless `--vector` is given. The build enables it (`VLEN=256`,
 `VECTOR=1`, `VECTOR_ADVERTISE=1`), places
 `gen_vector_unit.u_vec_unit` in its own SLR1 pblock (`pblock_vec_slr1`, via
-`boards/vcu118/constr/vcu118_vector.xdc`), selects the 100 MHz CPU clock in
-the MMCM, DDR block design, and boot ROM, and
+`boards/vcu118/constr/vcu118_vector.xdc`), selects its CPU clock (125 MHz by
+default with RVY, 100 MHz without it) in the MMCM, DDR block design, and boot
+ROM, and
 runs `AggressiveExplore` first-pass routing followed by up to three
 `AggressiveExplore` physical-optimization passes after routing. Load
 software and run regressions against that FPGA image with `--vector` (and
-`--vlen 128` or `512` when built at a non-default width). For `--no-rvy-hybrid`,
-the VCU118 flash tools support all three vector widths and the scalar
-configuration; RVY hybrid flash builds provide default device trees for scalar
-and VLEN 256.
+`--vlen 128` or `512` when built at a non-default width). The VCU118 flash tools
+support the scalar configuration and all three vector widths, with default
+device trees for the RVY hybrid design and for the design without RVY.
 See the [VCU118 guide](../boards/vcu118/README.md).
 
 For X3, `--normal-fetch-lines 256` retains the default 8 KiB instruction cache for Normal memory. `--normal-fetch-lines 512` selects 16 KiB without changing the DDR L1I capacity. The capacity is recorded with the synthesized checkpoint; resumed builds must request the same value. Simulation exposes the corresponding `NORMAL_FETCH_LINES` top-level parameter.
@@ -402,15 +403,16 @@ are the integer builds, the same as without RVY; capability code turns
 Capability Pointer Mode on. The vector unit checks each memory access against
 its authorising capability.
 
-The RVY design does not yet close timing at the boards' rated clocks, so its
-default clock is slower:
+The RVY design does not yet close timing at the boards' rated clocks, so it has
+default clocks of its own:
 
 | Board | Default (RVY hybrid) | `--no-rvy` |
 |---|---|---|
 | X3 | 161.1 MHz, vector (`--cpu-clock-div 2`) | 322.3 MHz, vector |
 | VCU118 | 125 MHz, vector; 100 MHz with `--no-vector` | 200 MHz, scalar; 100 MHz with `--vector` |
 
-`--no-rvy` alone restores the design without RVY and all its defaults. The
+`--no-rvy` alone builds the design without RVY with its own default clocks and
+synthesis generics. The
 VCU118's `--cpu-clock-hz` takes 100, 125, 150 or 162.5 MHz for an RVY build with
 the vector unit, and 100 or 200 MHz for a scalar build. With RVY and the vector
 unit the VCU118 build also applies
@@ -442,15 +444,15 @@ differ from it. A recorded purecap-only design (RVY without Zyhybrid) takes
 purecap programs only: set `FROST_PURECAP=1` and `FROST_RVY_LLVM`. The loader
 refuses Linux, OpenSBI and integer images on it. Without metadata, as on the X3,
 they expect the default image: pass `--no-rvy-hybrid` for one built with
-`--no-rvy`, and set `FROST_CPU_CLK_HZ` for a clock other than the design's
-default. `ddr_walk` covers all of DDR and needs an image without RVY. For a
+`--no-rvy`, `--no-vector` for a scalar VCU118 one, and set `FROST_CPU_CLK_HZ`
+for a clock other than the design's default. `ddr_walk` covers all of DDR and needs an image without RVY. For a
 capability design the loader's image checks also require every load segment,
 zero fill included, and the heap to end below the tag table. The VCU118 flash
 tools require a capability design's device tree, one that names `y` or
 `zyhybrid`, to end its memory below the tag table, and the programmer checks
 the tree's extensions against the configuration's metadata.
-The benchmark scores of an RVY image are reported without comparison, as the
-baselines are of the rated clocks.
+A benchmark score is compared where a baseline matches the board and clocks
+(BRAM CoreMark scores compare across CPU clocks) and reported otherwise.
 
 A build resumed from an X3 checkpoint must select the checkpoint's design; on the
 VCU118 it takes the design from the checkpoint. An RVY build, or one at a clock
@@ -869,7 +871,7 @@ The regression stage checks ECC enable, status, and the correctable error
 count after application traffic. Use `--clear` to report, clear the status
 and count, and read them again. With the NFS and image overrides unset,
 `linux_boot_soak.py` repeatedly boots the Buildroot test image on X3 and
-scalar VCU118.
+VCU118, in the loader's default configuration.
 
 ### DDR walk
 
@@ -1113,7 +1115,7 @@ routing closes timing, the fork writes `final.dcp` and a bitstream even with
 
 `--debug-ila` adds a Vivado ILA on fetch, translation, commit, and trap
 signals, and writes a probes file beside the bitstream. Combine it with
-`--cpu-clock-div 2` for a faster build.
+`--cpu-clock-div 2` (already the X3 default with RVY) for a faster build.
 With this option, image generation requires the fetch debug core in the
 final checkpoint.
 

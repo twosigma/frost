@@ -1473,7 +1473,7 @@ if {$step eq "synth"} {
         puts "CPU clock divider $cpu_clk_div (generic CPU_CLK_DIV)"
     }
     # build.py --cpu-clock-hz exports FROST_VCU118_CPU_CLK_HZ for a VCU118 CPU
-    # clock below the build's rated one and leaves it unset otherwise; the
+    # clock other than the build's rated one and leaves it unset otherwise; the
     # board top takes it as CPU_CLK_HZ, which sets the MMCM and the UART and
     # timer rates. Without it the vector build sets its own CPU_CLK_HZ below,
     # the only one it has without RVY.

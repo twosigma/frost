@@ -4730,9 +4730,9 @@ def _main() -> int:
                 or recorded != board_clock_freq(board, {}, vector=vcu118_vector)[0]
             ):
                 os.environ[CPU_CLK_ENV] = str(recorded)
-    # The loader takes the design from this variable. Scores are compared only at
-    # the rated clock of the design without RVY, so the RVY design's own clock is
-    # passed on as an override of it.
+    # The loader takes the design from this variable. The score judges read the
+    # CPU clock from FROST_CPU_CLK_HZ, so the RVY design's own clock is passed on
+    # in it.
     if args.rvy_hybrid is None:
         args.rvy_hybrid = DEFAULT_RVY
     os.environ["FROST_LINUX_RVY_HYBRID"] = "1" if args.rvy_hybrid else "0"

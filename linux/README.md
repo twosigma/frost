@@ -244,10 +244,10 @@ is the supervisor component of RVA23S64's Sha aggregate. H and
 Sha are not advertised. See the [state-enable CSR masks](../hw/rtl/cpu_and_mem/cpu/README.md#state-enable-csrs).
 
 Default scalar configurations advertise `Zfbfmin` in both `riscv,isa` and
-`riscv,isa-extensions`. The X3 device tree and the opt-in VCU118 vector device
-tree (100 MHz CPU and timebase, selected by `--vector` on
-`frost_boot_image.py` and `load_software.py`, and
-`boards/vcu118/dts/frost_vcu118_vector.dts`) advertise V with Zvbb, Zvbc,
+`riscv,isa-extensions`. The X3 device tree and the VCU118 vector device tree
+(the loader's default, selected by `--vector` on `frost_boot_image.py` and
+`load_software.py`; `boards/vcu118/dts/frost_vcu118_vector.dts` is the one of
+the design without RVY, 100 MHz CPU and timebase) advertise V with Zvbb, Zvbc,
 Zvdot4a8i, Zve32f, Zve32x, Zve64d, Zve64f, Zve64x, Zvfbfmin, Zvfbfwma, Zvfh,
 Zvfhmin, Zvkb, Zvkg, Zvkn, Zvknc, Zvkned, Zvkng, Zvknha, Zvknhb, Zvkt, `zvqdotq`,
 and the `Zvl*b` length guarantees up to the build's `VLEN`. The vector trees
@@ -284,10 +284,14 @@ as `gcm_base(ctr-aes-lib,ghash-lib)` through `tcrypt mode=35`),
 [`crypto_selftest.py`](crypto_selftest.py) checks the expected `/proc/crypto`
 self-test set for the running kernel release (supporting both Linux 6.12's
 `arch/riscv/crypto` modules and Linux 7.3's `lib/crypto` drivers). Without
-`--vector` the VCU118 device tree describes the scalar configuration. For the
-RVY hybrid design, `--rvy-hybrid` adds its extensions, and the memory must end
-below the capability tag table; `load_software.py` does both by default. With
-`--dtb`, `--rvy-hybrid` requires a tree that names `y` and `zyhybrid`, and
+`--vector` the packer's VCU118 device tree describes the scalar configuration.
+For the RVY hybrid design, `--rvy-hybrid` adds its extensions, and the memory
+must end below the capability tag table. `load_software.py` takes the design
+from the programmed image's record; without one it takes the hybrid design with
+the vector unit, at 125 MHz, and `--no-rvy-hybrid --vector` selects the vector
+build without RVY, at 100 MHz.
+
+With `--dtb`, `--rvy-hybrid` requires a tree that names `y` and `zyhybrid`, and
 `--rvy-purecap` (the purecap-only design, for which the packer writes no tree)
 one that names `y` without `zyhybrid`; both hold the memory below the table.
 Without either the tree may name neither.

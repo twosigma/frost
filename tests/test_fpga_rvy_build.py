@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""An RVY bitstream takes the purecap BRAM program, any other the integer one.
+"""A purecap-only bitstream takes the purecap BRAM program, others the integer one.
 
 VCU118 scalar and RVY vector designs can select an MMCM setting with
 --cpu-clock-hz. The vector design without RVY has one fixed clock.
