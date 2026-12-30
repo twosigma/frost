@@ -46,7 +46,12 @@ module h6_vector_execute #(
     input logic i_int_take_armed,
     output logic o_rf_read_en,
     output logic [4:0] o_rf_read_addr,
-    input logic [riscv_pkg::XLEN-1:0] i_rf_read_data,
+    input logic [riscv_pkg::ValW-1:0] i_rf_read_data,
+`ifdef OOC_RVY_HYBRID
+    input logic i_rvy_int_mode,
+    input logic [$bits(riscv_pkg::yacc_t)-1:0] i_rvy_ddc_acc,
+    input logic i_rvy_ddc_settling,
+`endif
     input logic i_translate,
     input logic i_eff_priv_u,
     input logic i_sum,
@@ -158,7 +163,12 @@ module h6_vector_execute #(
   (* dont_touch = "true", shreg_extract = "no" *) logic o_rf_read_en_q;
   logic [4:0] o_rf_read_addr_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic [4:0] o_rf_read_addr_q;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::XLEN-1:0] i_rf_read_data_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::ValW-1:0] i_rf_read_data_q;
+`ifdef OOC_RVY_HYBRID
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_rvy_int_mode_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(riscv_pkg::yacc_t)-1:0] i_rvy_ddc_acc_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_rvy_ddc_settling_q;
+`endif
   (* dont_touch = "true", shreg_extract = "no" *) logic i_translate_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_eff_priv_u_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_sum_q;
@@ -302,6 +312,11 @@ module h6_vector_execute #(
     o_rf_read_en_q <= o_rf_read_en_d;
     o_rf_read_addr_q <= o_rf_read_addr_d;
     i_rf_read_data_q <= i_rf_read_data;
+`ifdef OOC_RVY_HYBRID
+    i_rvy_int_mode_q <= i_rvy_int_mode;
+    i_rvy_ddc_acc_q <= i_rvy_ddc_acc;
+    i_rvy_ddc_settling_q <= i_rvy_ddc_settling;
+`endif
     i_translate_q <= i_translate;
     i_eff_priv_u_q <= i_eff_priv_u;
     i_sum_q <= i_sum;
@@ -463,6 +478,11 @@ module h6_vector_execute #(
       .o_rf_read_en(o_rf_read_en_d),
       .o_rf_read_addr(o_rf_read_addr_d),
       .i_rf_read_data(i_rf_read_data_q),
+`ifdef OOC_RVY_HYBRID
+      .i_rvy_int_mode(i_rvy_int_mode_q),
+      .i_rvy_ddc_acc(i_rvy_ddc_acc_q),
+      .i_rvy_ddc_settling(i_rvy_ddc_settling_q),
+`endif
       .i_translate(i_translate_q),
       .i_eff_priv_u(i_eff_priv_u_q),
       .i_sum(i_sum_q),

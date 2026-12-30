@@ -14,9 +14,9 @@ module h3_memory #(
     input logic i_dbg_haltreq,
     input logic i_dbg_go,
     input logic [31:0] i_dbg_go_addr,
-    input logic [63:0] i_dbg_data,
+    input logic [riscv_pkg::DbgDataW-1:0] i_dbg_data,
     output logic o_dbg_data_we,
-    output logic [63:0] o_dbg_data_wdata,
+    output logic [riscv_pkg::DbgDataW-1:0] o_dbg_data_wdata,
     output logic o_debug_mode,
     output logic o_dbg_parked,
     output logic o_dbg_cmd_err,
@@ -39,38 +39,38 @@ module h3_memory #(
     input logic [$bits(cache_perf_pkg::cache_perf_events_t)-1:0] i_cache_perf_events,
     output logic o_coherent_d_valid,
     input logic i_coherent_d_ready,
-    output logic [riscv_pkg::PhysAddrBits+311:0] o_coherent_d,
+    output logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChDBits-1:0] o_coherent_d,
     input logic i_coherent_p_valid,
     output logic o_coherent_p_ready,
-    input logic [riscv_pkg::PhysAddrBits+29:0] i_coherent_p,
+    input logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChPBits-1:0] i_coherent_p,
     output logic o_coherent_r_valid,
     input logic i_coherent_r_ready,
-    output logic [riscv_pkg::PhysAddrBits+274:0] o_coherent_r,
+    output logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChRBits-1:0] o_coherent_r,
     output logic o_coherent_w_valid,
     input logic i_coherent_w_ready,
-    output logic [riscv_pkg::PhysAddrBits+259:0] o_coherent_w,
+    output logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChWBits-1:0] o_coherent_w,
     input logic i_coherent_wa_valid,
     output logic o_coherent_wa_ready,
-    input logic [riscv_pkg::PhysAddrBits+10:0] i_coherent_wa,
+    input logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChWaBits-1:0] i_coherent_wa,
     input logic i_coherent_g_valid,
     output logic o_coherent_g_ready,
-    input logic [riscv_pkg::PhysAddrBits+274:0] i_coherent_g,
+    input logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChGBits-1:0] i_coherent_g,
     output logic o_coherent_c_valid,
     input logic i_coherent_c_ready,
-    output logic [riscv_pkg::PhysAddrBits+17:0] o_coherent_c,
+    output logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChCBits-1:0] o_coherent_c,
     input logic i_coherent_u_valid,
     output logic o_coherent_u_ready,
-    input logic [riscv_pkg::PhysAddrBits+14:0] i_coherent_u,
+    input logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChUBits-1:0] i_coherent_u,
     output logic o_line_d_valid,
     input logic i_line_d_ready,
-    output logic [riscv_pkg::PhysAddrBits+311:0] o_line_d,
+    output logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChDBits-1:0] o_line_d,
     input logic i_line_g_valid,
-    input logic [riscv_pkg::PhysAddrBits+274:0] i_line_g,
+    input logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChGBits-1:0] i_line_g,
     output logic o_line_c_valid,
     input logic i_line_c_ready,
-    output logic [riscv_pkg::PhysAddrBits+17:0] o_line_c,
+    output logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChCBits-1:0] o_line_c,
     input logic i_line_u_valid,
-    input logic [riscv_pkg::PhysAddrBits+14:0] i_line_u,
+    input logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChUBits-1:0] i_line_u,
     output logic o_data_req_valid,
     input logic i_data_req_ready,
     output logic o_data_req_write,
@@ -84,6 +84,10 @@ module h3_memory #(
     input logic [64*8-1:0] i_data_resp_data,
     input logic [1:0] i_data_resp_status,
     input logic i_data_resp_ok,
+`ifdef OOC_RVY
+    output logic [64/16-1:0] o_data_req_wctag,
+    input logic [64/16-1:0] i_data_resp_ctag,
+`endif
     output logic o_fetch_req_valid,
     input logic i_fetch_req_ready,
     output logic [riscv_pkg::PhysAddrBits-1:0] o_fetch_req_addr,
@@ -105,11 +109,11 @@ module h3_memory #(
   (* dont_touch = "true", shreg_extract = "no" *) logic i_dbg_haltreq_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_dbg_go_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic [31:0] i_dbg_go_addr_q;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [63:0] i_dbg_data_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::DbgDataW-1:0] i_dbg_data_q;
   logic o_dbg_data_we_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_dbg_data_we_q;
-  logic [63:0] o_dbg_data_wdata_d;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [63:0] o_dbg_data_wdata_q;
+  logic [riscv_pkg::DbgDataW-1:0] o_dbg_data_wdata_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::DbgDataW-1:0] o_dbg_data_wdata_q;
   logic o_debug_mode_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_debug_mode_q;
   logic o_dbg_parked_d;
@@ -150,53 +154,53 @@ module h3_memory #(
   logic o_coherent_d_valid_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_coherent_d_valid_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_coherent_d_ready_q;
-  logic [riscv_pkg::PhysAddrBits+311:0] o_coherent_d_d;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+311:0] o_coherent_d_q;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChDBits-1:0] o_coherent_d_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChDBits-1:0] o_coherent_d_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_coherent_p_valid_q;
   logic o_coherent_p_ready_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_coherent_p_ready_q;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+29:0] i_coherent_p_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChPBits-1:0] i_coherent_p_q;
   logic o_coherent_r_valid_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_coherent_r_valid_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_coherent_r_ready_q;
-  logic [riscv_pkg::PhysAddrBits+274:0] o_coherent_r_d;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+274:0] o_coherent_r_q;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChRBits-1:0] o_coherent_r_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChRBits-1:0] o_coherent_r_q;
   logic o_coherent_w_valid_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_coherent_w_valid_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_coherent_w_ready_q;
-  logic [riscv_pkg::PhysAddrBits+259:0] o_coherent_w_d;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+259:0] o_coherent_w_q;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChWBits-1:0] o_coherent_w_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChWBits-1:0] o_coherent_w_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_coherent_wa_valid_q;
   logic o_coherent_wa_ready_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_coherent_wa_ready_q;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+10:0] i_coherent_wa_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChWaBits-1:0] i_coherent_wa_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_coherent_g_valid_q;
   logic o_coherent_g_ready_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_coherent_g_ready_q;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+274:0] i_coherent_g_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChGBits-1:0] i_coherent_g_q;
   logic o_coherent_c_valid_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_coherent_c_valid_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_coherent_c_ready_q;
-  logic [riscv_pkg::PhysAddrBits+17:0] o_coherent_c_d;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+17:0] o_coherent_c_q;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChCBits-1:0] o_coherent_c_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChCBits-1:0] o_coherent_c_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_coherent_u_valid_q;
   logic o_coherent_u_ready_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_coherent_u_ready_q;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+14:0] i_coherent_u_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChUBits-1:0] i_coherent_u_q;
   logic o_line_d_valid_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_line_d_valid_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_line_d_ready_q;
-  logic [riscv_pkg::PhysAddrBits+311:0] o_line_d_d;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+311:0] o_line_d_q;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChDBits-1:0] o_line_d_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChDBits-1:0] o_line_d_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_line_g_valid_q;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+274:0] i_line_g_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChGBits-1:0] i_line_g_q;
   logic o_line_c_valid_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_line_c_valid_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_line_c_ready_q;
-  logic [riscv_pkg::PhysAddrBits+17:0] o_line_c_d;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+17:0] o_line_c_q;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChCBits-1:0] o_line_c_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChCBits-1:0] o_line_c_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_line_u_valid_q;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+14:0] i_line_u_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChUBits-1:0] i_line_u_q;
   logic o_data_req_valid_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_data_req_valid_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_data_req_ready_q;
@@ -218,6 +222,11 @@ module h3_memory #(
   (* dont_touch = "true", shreg_extract = "no" *) logic [64*8-1:0] i_data_resp_data_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic [1:0] i_data_resp_status_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_data_resp_ok_q;
+`ifdef OOC_RVY
+  logic [64/16-1:0] o_data_req_wctag_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [64/16-1:0] o_data_req_wctag_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [64/16-1:0] i_data_resp_ctag_q;
+`endif
   logic o_fetch_req_valid_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_fetch_req_valid_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_fetch_req_ready_q;
@@ -312,6 +321,10 @@ module h3_memory #(
     i_data_resp_data_q <= i_data_resp_data;
     i_data_resp_status_q <= i_data_resp_status;
     i_data_resp_ok_q <= i_data_resp_ok;
+`ifdef OOC_RVY
+    o_data_req_wctag_q <= o_data_req_wctag_d;
+    i_data_resp_ctag_q <= i_data_resp_ctag;
+`endif
     o_fetch_req_valid_q <= o_fetch_req_valid_d;
     i_fetch_req_ready_q <= i_fetch_req_ready;
     o_fetch_req_addr_q <= o_fetch_req_addr_d;
@@ -365,6 +378,9 @@ module h3_memory #(
   assign o_data_req_prot = o_data_req_prot_q;
   assign o_data_req_wdata = o_data_req_wdata_q;
   assign o_data_req_wstrb = o_data_req_wstrb_q;
+`ifdef OOC_RVY
+  assign o_data_req_wctag = o_data_req_wctag_q;
+`endif
   assign o_fetch_req_valid = o_fetch_req_valid_q;
   assign o_fetch_req_addr = o_fetch_req_addr_q;
   assign o_fetch_req_id = o_fetch_req_id_q;
@@ -484,6 +500,13 @@ module h3_memory #(
       .i_data_resp_data(i_data_resp_data_q),
       .i_data_resp_status(i_data_resp_status_q),
       .i_data_resp_ok(i_data_resp_ok_q),
+`ifdef OOC_RVY
+      .o_data_req_wctag(o_data_req_wctag_d),
+      .i_data_resp_ctag(i_data_resp_ctag_q),
+`else
+      .o_data_req_wctag(),
+      .i_data_resp_ctag('0),
+`endif
       .o_fetch_req_valid(o_fetch_req_valid_d),
       .i_fetch_req_ready(i_fetch_req_ready_q),
       .o_fetch_req_addr(o_fetch_req_addr_d),

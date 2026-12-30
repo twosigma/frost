@@ -27,11 +27,21 @@ module h9_l1d (
     input logic i_sq_mem_write_is_mmio,
     input logic i_sq_mem_write_buffered,
     input logic i_sq_mem_write_is_cached,
+`ifdef OOC_RVY
+    input logic i_sq_mem_write_cap,
+    input logic [riscv_pkg::XLEN-1:0] i_sq_mem_write_hi,
+    input logic i_sq_mem_write_ctag,
+`endif
     input logic i_amo_mem_write_en,
     input logic [riscv_pkg::XLEN-1:0] i_amo_mem_write_addr,
     input logic [riscv_pkg::MemDataBits-1:0] i_amo_mem_write_data,
     input logic i_amo_mem_write_is_dword,
     input logic i_amo_mem_write_is_cached,
+`ifdef OOC_RVY
+    input logic i_amo_mem_write_cap,
+    input logic [riscv_pkg::XLEN-1:0] i_amo_mem_write_hi,
+    input logic i_amo_mem_write_ctag,
+`endif
     input logic i_lq_mem_read_en,
     input logic [riscv_pkg::XLEN-1:0] i_lq_mem_read_addr,
     input logic i_lq_mem_addr_valid,
@@ -40,6 +50,9 @@ module h9_l1d (
     input riscv_pkg::mem_size_e i_lq_mem_read_size,
 `ifdef OOC_HAS_UNCACHED_PBMT
     input logic i_lq_mem_read_is_mmio,
+`endif
+`ifdef OOC_RVY
+    input logic i_lq_mem_read_cap,
 `endif
     input logic i_sq_committed_empty,
     input logic [riscv_pkg::MemDataBits-1:0] i_data_mem_rd_data,
@@ -50,6 +63,14 @@ module h9_l1d (
     input logic i_uncached_read_valid,
     output logic o_uncached_read_ready,
     input logic [riscv_pkg::MemDataBits-1:0] i_uncached_read_data,
+`ifdef OOC_RVY
+    input logic [riscv_pkg::XLEN-1:0] i_uncached_read_hi,
+    input logic i_uncached_read_ctag,
+    output logic o_uncached_read_cap,
+    output logic o_uncached_write_cap,
+    output logic [riscv_pkg::XLEN-1:0] o_uncached_write_hi,
+    output logic o_uncached_write_ctag,
+`endif
     input logic [1:0] i_uncached_read_status,
     output logic [riscv_pkg::MemStrbBits-1:0] o_uncached_write_byte_en,
     output riscv_pkg::mem_size_e o_uncached_write_size,
@@ -79,6 +100,10 @@ module h9_l1d (
     output logic o_device_request_pending,
     input logic i_device_start_hold,
     output logic [riscv_pkg::MemDataBits-1:0] o_lq_mem_read_data,
+`ifdef OOC_RVY
+    output logic [riscv_pkg::XLEN-1:0] o_lq_mem_read_hi,
+    output logic o_lq_mem_read_ctag,
+`endif
     output logic o_lq_mem_read_valid,
     output logic o_lq_mem_read_error,
     output logic o_lq_mem_read_is_cached,
@@ -119,28 +144,28 @@ module h9_l1d (
     output logic o_cut_release,
     output logic [8-1:0] o_d_valid,
     input logic [8-1:0] i_d_ready,
-    output logic [8-1:0][riscv_pkg::PhysAddrBits+311:0] o_d,
+    output logic [8-1:0][riscv_pkg::PhysAddrBits+coherence_pkg::ChDBits-1:0] o_d,
     input logic i_p_valid,
     output logic o_p_ready,
-    input logic [riscv_pkg::PhysAddrBits+29:0] i_p,
+    input logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChPBits-1:0] i_p,
     output logic o_r_valid,
     input logic i_r_ready,
-    output logic [riscv_pkg::PhysAddrBits+274:0] o_r,
+    output logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChRBits-1:0] o_r,
     output logic o_w_valid,
     input logic i_w_ready,
-    output logic [riscv_pkg::PhysAddrBits+259:0] o_w,
+    output logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChWBits-1:0] o_w,
     input logic i_wa_valid,
     output logic o_wa_ready,
-    input logic [riscv_pkg::PhysAddrBits+10:0] i_wa,
+    input logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChWaBits-1:0] i_wa,
     input logic i_g_valid,
     output logic o_g_ready,
-    input logic [riscv_pkg::PhysAddrBits+274:0] i_g,
+    input logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChGBits-1:0] i_g,
     output logic [8-1:0] o_c_valid,
     input logic [8-1:0] i_c_ready,
-    output logic [8-1:0][riscv_pkg::PhysAddrBits+17:0] o_c,
+    output logic [8-1:0][riscv_pkg::PhysAddrBits+coherence_pkg::ChCBits-1:0] o_c,
     input logic i_u_valid,
     output logic o_u_ready,
-    input logic [riscv_pkg::PhysAddrBits+14:0] i_u,
+    input logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChUBits-1:0] i_u,
     output logic [$bits(cache_perf_pkg::cache_instance_perf_events_t)-1:0] o_perf_events,
     output logic o_fatal,
     output logic [riscv_pkg::PhysAddrBits-1:0] o_fatal_addr
@@ -167,11 +192,21 @@ module h9_l1d (
   (* dont_touch = "true", shreg_extract = "no" *) logic i_sq_mem_write_is_mmio_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_sq_mem_write_buffered_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_sq_mem_write_is_cached_q;
+`ifdef OOC_RVY
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_sq_mem_write_cap_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::XLEN-1:0] i_sq_mem_write_hi_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_sq_mem_write_ctag_q;
+`endif
   (* dont_touch = "true", shreg_extract = "no" *) logic i_amo_mem_write_en_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::XLEN-1:0] i_amo_mem_write_addr_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::MemDataBits-1:0] i_amo_mem_write_data_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_amo_mem_write_is_dword_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_amo_mem_write_is_cached_q;
+`ifdef OOC_RVY
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_amo_mem_write_cap_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::XLEN-1:0] i_amo_mem_write_hi_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_amo_mem_write_ctag_q;
+`endif
   (* dont_touch = "true", shreg_extract = "no" *) logic i_lq_mem_read_en_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::XLEN-1:0] i_lq_mem_read_addr_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_lq_mem_addr_valid_q;
@@ -180,6 +215,9 @@ module h9_l1d (
   (* dont_touch = "true", shreg_extract = "no" *) riscv_pkg::mem_size_e i_lq_mem_read_size_q;
 `ifdef OOC_HAS_UNCACHED_PBMT
   (* dont_touch = "true", shreg_extract = "no" *) logic i_lq_mem_read_is_mmio_q;
+`endif
+`ifdef OOC_RVY
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_lq_mem_read_cap_q;
 `endif
   (* dont_touch = "true", shreg_extract = "no" *) logic i_sq_committed_empty_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::MemDataBits-1:0] i_data_mem_rd_data_q;
@@ -194,6 +232,18 @@ module h9_l1d (
   logic o_uncached_read_ready_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_uncached_read_ready_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::MemDataBits-1:0] i_uncached_read_data_q;
+`ifdef OOC_RVY
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::XLEN-1:0] i_uncached_read_hi_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_uncached_read_ctag_q;
+  logic o_uncached_read_cap_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_uncached_read_cap_q;
+  logic o_uncached_write_cap_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_uncached_write_cap_q;
+  logic [riscv_pkg::XLEN-1:0] o_uncached_write_hi_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::XLEN-1:0] o_uncached_write_hi_q;
+  logic o_uncached_write_ctag_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_uncached_write_ctag_q;
+`endif
   (* dont_touch = "true", shreg_extract = "no" *) logic [1:0] i_uncached_read_status_q;
   logic [riscv_pkg::MemStrbBits-1:0] o_uncached_write_byte_en_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::MemStrbBits-1:0] o_uncached_write_byte_en_q;
@@ -245,6 +295,12 @@ module h9_l1d (
   (* dont_touch = "true", shreg_extract = "no" *) logic i_device_start_hold_q;
   logic [riscv_pkg::MemDataBits-1:0] o_lq_mem_read_data_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::MemDataBits-1:0] o_lq_mem_read_data_q;
+`ifdef OOC_RVY
+  logic [riscv_pkg::XLEN-1:0] o_lq_mem_read_hi_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::XLEN-1:0] o_lq_mem_read_hi_q;
+  logic o_lq_mem_read_ctag_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_lq_mem_read_ctag_q;
+`endif
   logic o_lq_mem_read_valid_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_lq_mem_read_valid_q;
   logic o_lq_mem_read_error_d;
@@ -311,39 +367,39 @@ module h9_l1d (
   logic [8-1:0] o_d_valid_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic [8-1:0] o_d_valid_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic [8-1:0] i_d_ready_q;
-  logic [8-1:0][riscv_pkg::PhysAddrBits+311:0] o_d_d;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [8-1:0][riscv_pkg::PhysAddrBits+311:0] o_d_q;
+  logic [8-1:0][riscv_pkg::PhysAddrBits+coherence_pkg::ChDBits-1:0] o_d_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [8-1:0][riscv_pkg::PhysAddrBits+coherence_pkg::ChDBits-1:0] o_d_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_p_valid_q;
   logic o_p_ready_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_p_ready_q;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+29:0] i_p_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChPBits-1:0] i_p_q;
   logic o_r_valid_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_r_valid_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_r_ready_q;
-  logic [riscv_pkg::PhysAddrBits+274:0] o_r_d;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+274:0] o_r_q;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChRBits-1:0] o_r_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChRBits-1:0] o_r_q;
   logic o_w_valid_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_w_valid_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_w_ready_q;
-  logic [riscv_pkg::PhysAddrBits+259:0] o_w_d;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+259:0] o_w_q;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChWBits-1:0] o_w_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChWBits-1:0] o_w_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_wa_valid_q;
   logic o_wa_ready_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_wa_ready_q;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+10:0] i_wa_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChWaBits-1:0] i_wa_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_g_valid_q;
   logic o_g_ready_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_g_ready_q;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+274:0] i_g_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChGBits-1:0] i_g_q;
   logic [8-1:0] o_c_valid_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic [8-1:0] o_c_valid_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic [8-1:0] i_c_ready_q;
-  logic [8-1:0][riscv_pkg::PhysAddrBits+17:0] o_c_d;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [8-1:0][riscv_pkg::PhysAddrBits+17:0] o_c_q;
+  logic [8-1:0][riscv_pkg::PhysAddrBits+coherence_pkg::ChCBits-1:0] o_c_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [8-1:0][riscv_pkg::PhysAddrBits+coherence_pkg::ChCBits-1:0] o_c_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_u_valid_q;
   logic o_u_ready_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_u_ready_q;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+14:0] i_u_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChUBits-1:0] i_u_q;
   logic [$bits(cache_perf_pkg::cache_instance_perf_events_t)-1:0] o_perf_events_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic [$bits(cache_perf_pkg::cache_instance_perf_events_t)-1:0] o_perf_events_q;
   logic o_fatal_d;
@@ -372,11 +428,21 @@ module h9_l1d (
     i_sq_mem_write_is_mmio_q <= i_sq_mem_write_is_mmio;
     i_sq_mem_write_buffered_q <= i_sq_mem_write_buffered;
     i_sq_mem_write_is_cached_q <= i_sq_mem_write_is_cached;
+`ifdef OOC_RVY
+    i_sq_mem_write_cap_q <= i_sq_mem_write_cap;
+    i_sq_mem_write_hi_q <= i_sq_mem_write_hi;
+    i_sq_mem_write_ctag_q <= i_sq_mem_write_ctag;
+`endif
     i_amo_mem_write_en_q <= i_amo_mem_write_en;
     i_amo_mem_write_addr_q <= i_amo_mem_write_addr;
     i_amo_mem_write_data_q <= i_amo_mem_write_data;
     i_amo_mem_write_is_dword_q <= i_amo_mem_write_is_dword;
     i_amo_mem_write_is_cached_q <= i_amo_mem_write_is_cached;
+`ifdef OOC_RVY
+    i_amo_mem_write_cap_q <= i_amo_mem_write_cap;
+    i_amo_mem_write_hi_q <= i_amo_mem_write_hi;
+    i_amo_mem_write_ctag_q <= i_amo_mem_write_ctag;
+`endif
     i_lq_mem_read_en_q <= i_lq_mem_read_en;
     i_lq_mem_read_addr_q <= i_lq_mem_read_addr;
     i_lq_mem_addr_valid_q <= i_lq_mem_addr_valid;
@@ -385,6 +451,9 @@ module h9_l1d (
     i_lq_mem_read_size_q <= i_lq_mem_read_size;
 `ifdef OOC_HAS_UNCACHED_PBMT
     i_lq_mem_read_is_mmio_q <= i_lq_mem_read_is_mmio;
+`endif
+`ifdef OOC_RVY
+    i_lq_mem_read_cap_q <= i_lq_mem_read_cap;
 `endif
     i_sq_committed_empty_q <= i_sq_committed_empty;
     i_data_mem_rd_data_q <= i_data_mem_rd_data;
@@ -395,6 +464,14 @@ module h9_l1d (
     i_uncached_read_valid_q <= i_uncached_read_valid;
     o_uncached_read_ready_q <= o_uncached_read_ready_d;
     i_uncached_read_data_q <= i_uncached_read_data;
+`ifdef OOC_RVY
+    i_uncached_read_hi_q <= i_uncached_read_hi;
+    i_uncached_read_ctag_q <= i_uncached_read_ctag;
+    o_uncached_read_cap_q <= o_uncached_read_cap_d;
+    o_uncached_write_cap_q <= o_uncached_write_cap_d;
+    o_uncached_write_hi_q <= o_uncached_write_hi_d;
+    o_uncached_write_ctag_q <= o_uncached_write_ctag_d;
+`endif
     i_uncached_read_status_q <= i_uncached_read_status;
     o_uncached_write_byte_en_q <= o_uncached_write_byte_en_d;
     o_uncached_write_size_q <= o_uncached_write_size_d;
@@ -424,6 +501,10 @@ module h9_l1d (
     o_device_request_pending_q <= o_device_request_pending_d;
     i_device_start_hold_q <= i_device_start_hold;
     o_lq_mem_read_data_q <= o_lq_mem_read_data_d;
+`ifdef OOC_RVY
+    o_lq_mem_read_hi_q <= o_lq_mem_read_hi_d;
+    o_lq_mem_read_ctag_q <= o_lq_mem_read_ctag_d;
+`endif
     o_lq_mem_read_valid_q <= o_lq_mem_read_valid_d;
     o_lq_mem_read_error_q <= o_lq_mem_read_error_d;
     o_lq_mem_read_is_cached_q <= o_lq_mem_read_is_cached_d;
@@ -499,6 +580,12 @@ module h9_l1d (
   assign o_uncached_write_byte_en = o_uncached_write_byte_en_q;
   assign o_uncached_write_size = o_uncached_write_size_q;
   assign o_uncached_write_buffered = o_uncached_write_buffered_q;
+`ifdef OOC_RVY
+  assign o_uncached_read_cap = o_uncached_read_cap_q;
+  assign o_uncached_write_cap = o_uncached_write_cap_q;
+  assign o_uncached_write_hi = o_uncached_write_hi_q;
+  assign o_uncached_write_ctag = o_uncached_write_ctag_q;
+`endif
   assign o_data_mem_wr_data = o_data_mem_wr_data_q;
   assign o_data_mem_per_byte_wr_en = o_data_mem_per_byte_wr_en_q;
   assign o_data_mem_bram_byte_wr_en = o_data_mem_bram_byte_wr_en_q;
@@ -520,6 +607,10 @@ module h9_l1d (
 `endif
   assign o_device_request_pending = o_device_request_pending_q;
   assign o_lq_mem_read_data = o_lq_mem_read_data_q;
+`ifdef OOC_RVY
+  assign o_lq_mem_read_hi = o_lq_mem_read_hi_q;
+  assign o_lq_mem_read_ctag = o_lq_mem_read_ctag_q;
+`endif
   assign o_lq_mem_read_valid = o_lq_mem_read_valid_q;
   assign o_lq_mem_read_error = o_lq_mem_read_error_q;
   assign o_lq_mem_read_is_cached = o_lq_mem_read_is_cached_q;
@@ -564,6 +655,8 @@ module h9_l1d (
   logic [riscv_pkg::XLEN-1:0] data_mem_addr;
   logic [riscv_pkg::MemStrbBits-1:0] cached_byte_wr_en;
   logic [riscv_pkg::MemDataBits-1:0] cached_wr_data, cached_read_data;
+  logic [riscv_pkg::XLEN-1:0] cached_wr_hi, cached_read_hi;
+  logic cached_wr_cap, cached_wr_ctag, cached_read_ctag;
   logic cached_read_enable, cached_read_valid, cached_read_error, router_cached_read_ready;
   logic [riscv_pkg::CachedLoadSlotBits-1:0] cached_read_launch_id, cached_read_id;
   logic cached_write_done, cached_write_inflight;
@@ -611,11 +704,29 @@ module h9_l1d (
       .i_sq_mem_write_is_mmio(i_sq_mem_write_is_mmio_q),
       .i_sq_mem_write_buffered(i_sq_mem_write_buffered_q),
       .i_sq_mem_write_is_cached(i_sq_mem_write_is_cached_q),
+`ifdef OOC_RVY
+      .i_sq_mem_write_cap(i_sq_mem_write_cap_q),
+      .i_sq_mem_write_hi(i_sq_mem_write_hi_q),
+      .i_sq_mem_write_ctag(i_sq_mem_write_ctag_q),
+`else
+      .i_sq_mem_write_cap(1'b0),
+      .i_sq_mem_write_hi('0),
+      .i_sq_mem_write_ctag(1'b0),
+`endif
       .i_amo_mem_write_en(i_amo_mem_write_en_q),
       .i_amo_mem_write_addr(i_amo_mem_write_addr_q),
       .i_amo_mem_write_data(i_amo_mem_write_data_q),
       .i_amo_mem_write_is_dword(i_amo_mem_write_is_dword_q),
       .i_amo_mem_write_is_cached(i_amo_mem_write_is_cached_q),
+`ifdef OOC_RVY
+      .i_amo_mem_write_cap(i_amo_mem_write_cap_q),
+      .i_amo_mem_write_hi(i_amo_mem_write_hi_q),
+      .i_amo_mem_write_ctag(i_amo_mem_write_ctag_q),
+`else
+      .i_amo_mem_write_cap(1'b0),
+      .i_amo_mem_write_hi('0),
+      .i_amo_mem_write_ctag(1'b0),
+`endif
       .i_lq_mem_read_en(i_lq_mem_read_en_q),
       .i_lq_mem_read_addr(i_lq_mem_read_addr_q),
       .i_lq_mem_addr_valid(i_lq_mem_addr_valid_q),
@@ -625,9 +736,16 @@ module h9_l1d (
 `ifdef OOC_HAS_UNCACHED_PBMT
       .i_lq_mem_read_is_mmio(i_lq_mem_read_is_mmio_q),
 `endif
+`ifdef OOC_RVY
+      .i_lq_mem_read_cap(i_lq_mem_read_cap_q),
+`else
+      .i_lq_mem_read_cap(1'b0),
+`endif
       .i_sq_committed_empty(i_sq_committed_empty_q),
       .i_data_mem_rd_data(i_data_mem_rd_data_q),
       .i_cached_read_data(cached_read_data),
+      .i_cached_read_hi(cached_read_hi),
+      .i_cached_read_ctag(cached_read_ctag),
       .i_cached_read_id(cached_read_id),
       .i_cached_read_valid(cached_read_valid),
       .i_cached_read_error(cached_read_error),
@@ -641,6 +759,21 @@ module h9_l1d (
       .i_uncached_read_valid(i_uncached_read_valid_q),
       .o_uncached_read_ready(o_uncached_read_ready_d),
       .i_uncached_read_data(i_uncached_read_data_q),
+`ifdef OOC_RVY
+      .i_uncached_read_hi(i_uncached_read_hi_q),
+      .i_uncached_read_ctag(i_uncached_read_ctag_q),
+      .o_uncached_read_cap(o_uncached_read_cap_d),
+      .o_uncached_write_cap(o_uncached_write_cap_d),
+      .o_uncached_write_hi(o_uncached_write_hi_d),
+      .o_uncached_write_ctag(o_uncached_write_ctag_d),
+`else
+      .i_uncached_read_hi('0),
+      .i_uncached_read_ctag(1'b0),
+      .o_uncached_read_cap(),
+      .o_uncached_write_cap(),
+      .o_uncached_write_hi(),
+      .o_uncached_write_ctag(),
+`endif
       .i_uncached_read_status(i_uncached_read_status_q),
       .o_uncached_write_byte_en(o_uncached_write_byte_en_d),
       .o_uncached_write_size(o_uncached_write_size_d),
@@ -656,6 +789,9 @@ module h9_l1d (
       .o_data_mem_read_enable(o_data_mem_read_enable_d),
       .o_data_mem_cached_byte_wr_en(cached_byte_wr_en),
       .o_data_mem_cached_wr_data(cached_wr_data),
+      .o_data_mem_cached_wr_cap(cached_wr_cap),
+      .o_data_mem_cached_wr_hi(cached_wr_hi),
+      .o_data_mem_cached_wr_ctag(cached_wr_ctag),
       .o_data_mem_cached_read_enable(cached_read_enable),
       .o_data_mem_cached_read_sel(),
       .o_data_mem_cached_read_if_sel(),
@@ -679,6 +815,13 @@ module h9_l1d (
       .o_device_request_pending(o_device_request_pending_d),
       .i_device_start_hold(i_device_start_hold_q),
       .o_lq_mem_read_data(o_lq_mem_read_data_d),
+`ifdef OOC_RVY
+      .o_lq_mem_read_hi(o_lq_mem_read_hi_d),
+      .o_lq_mem_read_ctag(o_lq_mem_read_ctag_d),
+`else
+      .o_lq_mem_read_hi(),
+      .o_lq_mem_read_ctag(),
+`endif
       .o_lq_mem_read_valid(o_lq_mem_read_valid_d),
       .o_lq_mem_read_error(o_lq_mem_read_error_d),
       .o_lq_mem_read_is_cached(o_lq_mem_read_is_cached_d),
@@ -713,9 +856,14 @@ module h9_l1d (
       .i_read_ready(router_cached_read_ready),
       .o_read_id(cached_read_id),
       .o_read_data(cached_read_data),
+      .o_read_hi(cached_read_hi),
+      .o_read_ctag(cached_read_ctag),
       .o_read_error(cached_read_error),
       .i_write_mask(cached_byte_wr_en),
       .i_write_data(cached_wr_data),
+      .i_write_cap(cached_wr_cap),
+      .i_write_hi(cached_wr_hi),
+      .i_write_ctag(cached_wr_ctag),
       .i_write_atomic(coherent_write_atomic),
       .i_write_sc(coherent_write_sc),
       .i_write_zero(coherent_write_zero),
