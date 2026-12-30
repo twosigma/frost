@@ -263,7 +263,7 @@ class Case:
             (self.h == 6 and f.has_vector_events, "HAS_VECTOR_EVENTS"),
             (self.h == 9 and self.overlap == 0, "SERIAL_WRITE"),
             (self.h in (2, 5, 6, 9) and f.has_uncached_pbmt, "HAS_UNCACHED_PBMT"),
-            (self.h in (2, 3, 4, 5, 9) and self.rvy in (1, 2), "RVY"),
+            (self.h in (1, 2, 3, 4, 5, 7, 8, 9) and self.rvy in (1, 2), "RVY"),
             (self.h in (6, 8) and self.rvy == 2, "RVY_HYBRID"),
         ):
             if enabled:

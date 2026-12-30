@@ -167,7 +167,10 @@ experiments, selected recovery and subsequent landing deltas distinct.
   `FROST_RVY` undefined (the default when omitted, keeping prior scalar
   projections and port counts unchanged), 1 defines `FROST_RVY=1`, and 2 also
   defines `FROST_RVY_HYBRID=1`. When enabled, h2–h5 and h9 expose the
-  capability data and tag-clear ports under `OOC_RVY`, h6 and h8 expose the
+  capability data and tag-clear ports under `OOC_RVY` (while `h1`, `h2`, `h5`
+  and `h7` leave `o_pa0_cached`, `o_fetch_pa0_cached` and `o_cpu_axi_idle`
+  open, and `h8` drives `fetch_pa0_is_cached` from `o_fetch_pa0_cached`, under
+  `OOC_RVY`), h6 and h8 expose the
   hybrid inputs under `OOC_RVY_HYBRID`, and package-sized debug, register and
   coherence ports widen with the build. When omitted or 0, those new
   unconditional module ports are tied off or left open at the shell boundary.

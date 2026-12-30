@@ -427,6 +427,9 @@ module h1_fetch #(
       .i_pc(pc_q),
       .i_pc_page_cross(pc_page_cross_q),
       .o_pa0(fetch_pa0),
+`ifdef OOC_RVY
+      .o_pa0_cached(),
+`endif
       .o_pa1(fetch_pa1),
       .o_pa_valid(o_pa_valid_d),
       .o_split_hint(fetch_split_hint),
