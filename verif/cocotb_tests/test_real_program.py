@@ -3294,9 +3294,9 @@ class NicEchoPeer:
     """Drive the NIC wire for nic_echo and check returned frames.
 
     Send continuous 10GBASE-R idles and frames on the RX MAC clock with one
-    scrambler state per run. Decode raw TX on its MAC clock using net10g's
-    software receiver, restarting after each valid gap; PCS TX runs
-    continuously outside reset.
+    scrambler state across all program boots. Start the TX collector when the
+    initial system reset is released and restart its decoder at each raw-valid
+    gap.
 
     The plan matches sw/apps/nic_echo/main.c: intact frames must echo,
     oversize frames truncate without echo, and foreign frames are filtered.
@@ -3310,7 +3310,7 @@ class NicEchoPeer:
     IDLE = (0x0707070707070707, 0xFF)
 
     def __init__(self, dut: Any, uart_monitor: "UartMonitor") -> None:
-        """Start the wire in both directions; the plan waits for the app."""
+        """Start sending RX idles and defer the traffic plan until the app is ready."""
         from collections import deque
 
         from net10g.test_codec import encode_reference
@@ -3333,10 +3333,10 @@ class NicEchoPeer:
         self._count = 0
         self._receiver = WireReceiver()
         self._streaming = False
+        self._collector: Any = None
         self._driver: Any = None
         dut.i_nic_rx_signal_ok.value = 1
         cocotb.start_soon(self._feed())
-        cocotb.start_soon(self._collect())
 
     def _frame(self, da: bytes, length: int) -> bytes:
         body = bytes(self.rng.getrandbits(8) for _ in range(length - 12))
@@ -3403,6 +3403,11 @@ class NicEchoPeer:
                     self._receiver.frames = []
             else:
                 self._streaming = False
+
+    def start_collect(self) -> None:
+        """Start checking raw TX once the first cold reset has reached the MAC."""
+        if self._collector is None:
+            self._collector = cocotb.start_soon(self._collect())
 
     def start_run(self) -> None:
         """Arm the plan for one program run (the app announces readiness)."""
@@ -6970,6 +6975,8 @@ async def test_real_program(dut: Any) -> None:
         if cmo_watch is not None:
             cmo_watch.clear()
         dut.i_rst_n.value = 1
+        if run_number == 1 and nic_peer is not None:
+            nic_peer.start_collect()
         if run_number == 1 and ecc_driver is not None:
             cocotb.start_soon(ecc_driver.run())
 
