@@ -412,4 +412,4 @@ def test_rvy_llvm_skipped_build_count_is_pinned() -> None:
     assert programs is not None
     assert len(programs) == 25, f"PURECAP_PROGRAMS grew to {len(programs)}"
     assert skip_reasons == ["FROST_RVY_LLVM is not set"]
-    assert sum(len(sources) for sources in RVY_DIRECTED_PROGRAMS.values()) == 144
+    assert sum(len(sources) for sources in RVY_DIRECTED_PROGRAMS.values()) == 147

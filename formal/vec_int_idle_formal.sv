@@ -41,6 +41,9 @@ module vec_int_idle_formal #(
     input logic [2:0] red_stages_cur,
     input logic o_finishing,
     input logic o_stream_ready,
+    input logic stream_last_q,
+    input logic [6:0] rd_beat_q,
+    input logic [6:0] rd_last_q,
     input logic idle,
     input logic prepare,
     input logic product_feed,
@@ -135,7 +138,12 @@ module vec_int_idle_formal #(
       c_early : cover (single_q[0] && o_finishing && sew_q == 3);
       if (stepping) p_stepping : assert (drained && final_read_q == '0);
       if (prepare) p_prepare : assert (final_read_q == '0 && (drained || starts_stream));
-      if (product_feed || reduction_feed) p_feed : assert (final_read_q == '0);
+      if (product_feed || reduction_feed) begin
+        p_feed : assert (final_read_q == '0);
+        // The handoff flag describes the current read even when a
+        // paired read pauses a multiply on its last beat.
+        p_stream_last : assert (stream_last_q == (rd_beat_q == rd_last_q));
+      end
       // PRE captures the stage count. It must still describe the
       // instruction when a long feed reaches its last read.
       if (reduction_feed || reduction_wait) p_stages : assert (red_stages_q == expected_stages);
@@ -180,6 +188,9 @@ bind vec_int_exec vec_int_idle_formal #(
     .red_stages_cur,
     .o_finishing,
     .o_stream_ready,
+    .stream_last_q,
+    .rd_beat_q,
+    .rd_last_q,
     .idle(state == IDLE),
     .prepare(state == PRE),
     .product_feed(state == GM_LAUNCH),

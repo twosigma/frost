@@ -8,6 +8,11 @@
       {
         "seconds": 1.32,
         "source": "local-sby-additions"
+      },
+      {
+        "seconds": 2.307,
+        "source": "local-response-contracts",
+        "memory_peak_bytes": 3528974336
       }
     ]
   }

@@ -1,5 +1,6 @@
 [tasks]
 bmc bmc_mode
+rvy_bmc bmc_mode rvy
 cover cover_mode
 bmc_cover cover_mode
 bmc_trusted bmc_mode trusted
@@ -9,7 +10,9 @@ bmc_trusted_cover cover_mode trusted
 [options]
 bmc_mode: mode bmc
 bmc_mode: aigsmt boolector
-bmc_mode: depth 14
+bmc: depth 14
+bmc_trusted: depth 14
+rvy_bmc: depth 9
 cover_mode: mode cover
 cover: depth 20
 cover_trusted: depth 20
@@ -21,6 +24,9 @@ bmc_mode: abc bmc3
 cover_mode: smtbmc boolector
 
 [script]
+# The same queue with capability stores and loads. Check the full-width
+# payload on forwarding and the block invalidation on write launch.
+rvy: verilog_defines -D FROST_RVY=1
 read -formal -sv riscv_pkg.sv vec_hold_rows.sv
 read -sv sdp_dist_ram.sv
 read -formal -sv sq_forwarding_unit.sv
@@ -31,7 +37,8 @@ trusted: chparam -set TRUST_DISPATCH_VALID 1 -set CACHE_NORMAL_MEMORY 1 -set PRE
 hierarchy -top store_queue
 script free_undefined.ys
 prep -top store_queue
-select -assert-count 141 t:$check r:FLAVOR=assert %i
+~rvy: select -assert-count 141 t:$check r:FLAVOR=assert %i
+rvy: select -assert-count 144 t:$check r:FLAVOR=assert %i
 select -assert-count 31 t:$check r:FLAVOR=cover %i
 bmc_mode: memory_map -keepdc
 bmc_mode: opt -keepdc

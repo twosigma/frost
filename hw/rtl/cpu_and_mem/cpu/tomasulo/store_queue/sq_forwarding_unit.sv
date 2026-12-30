@@ -523,12 +523,19 @@ module sq_forwarding_unit #(
   // reaches a load from a scalar store, and no scalar load takes a granule.
   if (riscv_pkg::RVY) begin : gen_rvy_cap_check
     logic load_cap_q, winner_cap_q;
+`ifdef FORMAL
+    wire check_reset_seen = 1'b1;
+`else
+    // The registered forwarding decision is arbitrary before reset.
+    logic check_reset_seen = 1'b0;
+    always_ff @(posedge i_clk) if (!i_rst_n) check_reset_seen <= 1'b1;
+`endif
     always_ff @(posedge i_clk) begin
       if (i_sq_check_capture_valid) begin
         load_cap_q   <= i_sq_check_cap;
         winner_cap_q <= sq_is_cap[fwd_match_idx];
       end
-      if (i_rst_n && o_sq_forward.can_forward) begin
+      if (check_reset_seen && i_rst_n && o_sq_forward.can_forward) begin
         p_cap_forward_pairs_like_widths : assert (load_cap_q == winner_cap_q);
       end
     end

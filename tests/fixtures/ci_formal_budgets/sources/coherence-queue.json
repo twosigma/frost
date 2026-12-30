@@ -1,0 +1,5 @@
+{
+  "coherence-queue": {
+    "description": "Elapsed wall seconds of complete FormalRunner calls in the project image. The CI command runner used three workers. Each parallel task records its observed maximum overlap. Container peaks are cumulative upper bounds."
+  }
+}

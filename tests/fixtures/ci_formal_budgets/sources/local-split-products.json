@@ -1,0 +1,5 @@
+{
+  "local-split-products": {
+    "description": "Elapsed time for each complete registered pytest invocation in the pinned frost image. The cover and proof ran sequentially in one four-CPU container. Memory is the container high-water mark in bytes. The proof did not exceed the peak set by the cover, so its memory figure is an upper bound."
+  }
+}

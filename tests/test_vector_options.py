@@ -241,6 +241,8 @@ def test_memory_proof_boundaries(rows: list[vector.Case]) -> None:
             "vec_head_admission:overlap_bmc",
             "vec_head_prepare:prepare_bmc",
             "vec_head_stride_span:span_sv39_bmc",
+            "vec_head_rvy:prove_v256",
+            "vec_head_rvy:hybrid_prove_v256",
             "vec_sector:prove_control_stride",
         ],
         "vec_unit": [

@@ -15,19 +15,24 @@ smtbmc boolector
 # The debug module built with FROST_RVY=1: the capability tag it offers the
 # hart through ddata is never set on a value failing the integrity check, on
 # a value that is not a capability subset of the debug root, or while the
-# running command's transfer carries no tag (a 32-, 64- or 128-bit Access
-# Register), and a 32- or 64-bit transfer offers zero metadata. The
-# tag matches the subset check one cycle after a data write, with no
-# reset assumption. A write suppresses the previous check immediately.
+# running command's a0 transfer carries no tag (a 32-, 64- or 128-bit Access
+# Register), and a 32- or 64-bit transfer offers zero metadata. A ddata write
+# pulse releases the a0 view so subsequent program-buffer accesses see full
+# capabilities; for a 64- or 128-bit untagged register write with postexec,
+# command accept schedules csrrw x0, ddata, x0 in a1 and sets view_write_ack_q
+# so that pulse releases the view without altering data0..data10; idle state
+# also holds the full view. The tag matches the subset check one cycle after
+# a data write, with no reset assumption. A write suppresses the previous
+# check immediately.
 read_slang --top debug_module --single-unit -DFORMAL -DSYNTHESIS -DFROST_RVY=1 riscv_pkg.sv debug_dirty_next.sv debug_module.sv
 hierarchy -top debug_module
 script free_undefined.ys
 prep -top debug_module -flatten
 # RVY: each task's assert and cover counts after its script.
-cover: select -assert-count 6 t:$check r:FLAVOR=assert %i
-cover: select -assert-count 2 t:$check r:FLAVOR=cover %i
-prove: select -assert-count 6 t:$check r:FLAVOR=assert %i
-prove: select -assert-count 2 t:$check r:FLAVOR=cover %i
+cover: select -assert-count 11 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 4 t:$check r:FLAVOR=cover %i
+prove: select -assert-count 11 t:$check r:FLAVOR=assert %i
+prove: select -assert-count 4 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

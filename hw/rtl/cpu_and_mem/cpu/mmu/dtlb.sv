@@ -1039,7 +1039,7 @@ module dtlb #(
     for (genvar e = 0; e < NUM_ENTRIES; e++) begin : gen_verdict
       wire tag_mem = leaf_atomic_page[0][e] && !e_ppn_hi_nonzero[e];
       wire priv_ok = e_u[e] ? (i_perm_priv_u || i_perm_sum) : !i_perm_priv_u;
-      assign refused[e] = priv_ok && (riscv_pkg::ypte_store_refused(e_rvy[e], i_yrge, tag_mem) ||
+      assign refused[e] = priv_ok && (riscv_pkg::ypte_store_refused(e_rvy[e], i_yrge) ||
           (e_w[e] && riscv_pkg::ypte_store_not_dirty(e_rvy[e], i_yrge, tag_mem)));
       assign stale[e] = riscv_pkg::ypte_load_stale(
           e_rvy[e], e_u[e], i_yrge, tag_mem, i_uyrg, i_syrg

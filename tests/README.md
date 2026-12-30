@@ -1237,9 +1237,11 @@ With RVY enabled, `directed_traps` resets the core as a register write or jump
 retires and checks the restored register tags and PCC. It checks that a
 refused instruction fetch cannot select an atomic, a jump or the paired
 copy/load path, and that SC.Y, SC.D and LR.D with the reserved base x0 trap
-with no atomic flags at the ROB head. A refused branch or jump beside a
-permitted instruction must not add a branch-history entry or train fetch, also
-when a younger branch redirects before the fault retires. A loop ends in a
+with no atomic flags at the ROB head. A refused branch or jump must not add
+a branch-history entry or train fetch, including when a younger branch
+redirects before the fault retires. The test covers first-slot JAL and JALR
+and checks that a permitted branch still owns one entry and trains fetch
+beside a refused ADDI. A loop ends in a
 compressed jump just below the PCC's exclusive top. The test requires a
 predicted pair and checks that the second slot uses the in-bounds target at 16
 even though the sequential PC is 48.
@@ -2730,7 +2732,7 @@ them by name with `./scripts/frost.py cocotb <target>`.
 | --- | --- |
 | `tomasulo_issue_default` | FP buffer entry and simultaneous refill with done repair off, both registered CDB lanes, and forwarding blocked under FP backpressure |
 | `tomasulo_issue_split` | A faulting LD retains its VA across FENCE tag reuse, and a load held by SC completion keeps its LQ look-ahead |
-| `rs_reserve_one` | Two-wide MEM dispatch with `DISPATCH_STATUS_RESERVE=1` reports full after the last pair and accepts one store after one row frees |
+| `rs_reserve_one` | Two-wide MEM dispatch with `DISPATCH_STATUS_RESERVE=1` reports full after the last pair and accepts one store after one row frees. In RVY builds the range check request stays with resident and bypassed src1 through a stall |
 
 By default, `frost` builds expose top-level ports and the internal signals in
 `hw/sim/frost_cocotb_visibility.vlt`, pass Verilator's `-fico-change-detect`
@@ -2836,7 +2838,7 @@ Unit Tests F runs `if_stage_btb_512`. Unit Tests I runs
 | `if_stage_halfword_key` | Runs the `if_stage` cases with `TAGE_HALFWORD_KEY=1`, where each halfword of a word has its own tagged entries. |
 | `if_stage_cold_return` | Runs the `if_stage` cases with `COLD_RETURN=1`, where the bench trains each jump with a recovery. Over 100 visits to one return, only the first needs a PD redirect. Each visit commits a correct return. Its fast-BTB counter stays weakly taken and the backing BTB gets no entry. An install keeps the counter of an entry that predicts taken and writes any other entry weakly taken. A return or JAL targeting another 4 GiB region gets no entry and removes the one at its index. The conflicting branch sits one fast-BTB table span away from the return PC. Promoted JAL installs write weakly taken, leave the backing BTB untouched, and push the RAS only for calls without marking them as returns. |
 | `if_stage_slot2_bimodal` | Runs the `if_stage` cases with `SLOT2_BIMODAL=1`. Slot 2's bimodal bit follows the counter of its own halfword while the window's other three counters predict the opposite, on the empty-queue bypass and from the queue. |
-| `pd_stage` | Checks spanning taken branches and fall-through overrides across address wrap. A held slot-2 backing prediction checks the target, refresh PC and return address for both predecessor sizes, with a plain jump as the no-push control. The entry clears `COLD_RETURN`, so no return without a BTB prediction redirects. Every combination of fast, tagged and bimodal predictions for a slot-2 branch gives the expected final direction and redirect, in both sizes and both offset signs. In this build the bimodal bit changes nothing. |
+| `pd_stage` | With RVY, moves the PCC upper bound one byte at a time across both slots at both instruction lengths. Checks spanning taken branches and fall-through overrides across address wrap. A held slot-2 backing prediction checks the target, refresh PC and return address for both predecessor sizes, with a plain jump as the no-push control. The entry clears `COLD_RETURN`, so no return without a BTB prediction redirects. Every combination of fast, tagged and bimodal predictions for a slot-2 branch gives the expected final direction and redirect, in both sizes and both offset signs. In this build the bimodal bit changes nothing. |
 | `pd_stage_cold_return` | Runs the `pd_stage` cases with `COLD_RETURN=1`. A return without a BTB prediction goes to the top of slot 1's stack snapshot from either slot, in both sizes and as a coroutine swap. An empty stack, a fast prediction, a backing entry of the other size, disabled jump predictions, a bubble and a fetch fault each block it. A stall holds the redirect until it is used once, and a flush withdraws it, also during the stall. |
 | `pd_stage_slot2_bimodal` | Runs the `pd_stage` cases with `SLOT2_BIMODAL=1`. A slot-2 branch without a tag hit or a taken fast prediction redirects to its target when its bimodal bit is set, and a tagged not-taken direction overrides the bit. A bubble, a fetch fault, another instruction or an older slot-1 redirect blocks it. A stall holds the redirect until it is used once, and a flush withdraws it, also during the stall. |
 
@@ -6817,6 +6819,33 @@ structs or unions in the vector issue queue, FP executor and FP sum pipeline.
 Packed words retain the full entry width and depth when indexed. The reader
 can collapse an array of packed structs into a single entry and treat a
 field write as an assignment to an implicit one-bit wire.
+
+The `synthesis` test `test_vec_clmul_lane_lut_budget` maps the isolated
+carry-less multiplier with `synth_xilinx`. Its LUT budget allows mapping
+variation around the nine small partial products and their XOR trees.
+
+`test_vec_sha2_group_lut_budget` maps the direct-input SHA-2 group and
+bounds the cost of the round and message schedule logic. Short sums
+can stop at the first or second carry-save stage.
+
+`test_vec_div_lane_carry4_budget` limits the mapped carry chains in
+the radix-4 divider. The first two trial adders also prepare the
+power-of-two mask and the triple divisor.
+
+Two `synthesis` tests check area in the vector integer lane.
+`test_vec_int_lane_result_mux` limits the number of full-width choices
+after Yosys merges identical result arms. `test_vec_int_lane_lut_budget`
+maps the isolated lane with `synth_xilinx` and checks that the LUT count
+stays within the budget for one shared shifter.
+
+`test_vec_fp_sum_flat_words` checks the packed dimension of the sum
+queue that Vivado needs for RAM inference. At both FP lane counts,
+`test_vec_fp_sum_beat_ram` checks that Yosys sees a single memory
+marked for distributed RAM with a whole-beat asynchronous read and
+a synchronous write.
+
+The multiply lane check `test_vec_mul_lane_byte_dsps` verifies that the
+DSP inference attribute reaches every byte product.
 
 `test_vec_engine_byte_enables` and `test_axi_bridge_read_ids`, also marked
 `synthesis`, evaluate two selects of the design whose index is computed from

@@ -127,13 +127,38 @@ module rob_occupancy_formal (
     end
   end
 
-  // prove_requests only: the registered flags cover the internal ones, and an
-  // accepted request is exactly a request.
+  // With dispatch's request rules a retired tag stays free on the next
+  // cycle. The registered full flags do not credit same-edge retirement.
+  // This leaves time for commit to clear the coherence observation and
+  // for its last replay mask to arrive before the new owner is live.
+  logic [Depth-1:0] retired_tags_q, previous_tags_q;
+  logic full_pair_q, pair_due_q;
+  always_ff @(posedge i_clk) begin
+    if (!i_rst_n) begin
+      retired_tags_q <= '0;
+      full_pair_q <= 1'b0;
+      pair_due_q <= 1'b0;
+    end else begin
+      retired_tags_q <= ({Depth{i_retire}} & i_head_mask) |
+          ({Depth{i_retire_2}} & i_head_next_mask);
+      full_pair_q <= &i_live && i_retire && i_retire_2;
+      pair_due_q <= full_pair_q && !flush;
+    end
+    previous_tags_q <= retired_tags_q;
+  end
+
+  // prove_requests only: the registered flags cover the internal ones,
+  // accepted requests match the inputs and respect the reuse delay.
   always_comb begin
     if (started) begin
       i_status_covers : assert (!i_full || i_status_full);
       i_status_covers_2 : assert (!i_full_for_2 || i_status_full_for_2);
-      if (i_rst_n) p_accepted : assert (i_accept == i_request && i_accept_2 == i_request_2);
+      if (i_rst_n) begin
+        p_accepted : assert (i_accept == i_request && i_accept_2 == i_request_2);
+        p_reuse_delay :
+        assert (!(i_accept && retired_tags_q[i_alloc_tag]) &&
+                !(i_accept_2 && retired_tags_q[i_alloc_tag_2]));
+      end
     end
   end
 
@@ -153,6 +178,10 @@ module rob_occupancy_formal (
     if (started && i_rst_n) begin
       c_room_used : cover (watch_live && behind_q == CountWidth'(Depth - 1) && &i_live);
       c_reused : cover (retired_q && watch_live && &i_live);
+      // Both tags can be allocated two cycles after retiring together.
+      c_pair_reused :
+      cover (pair_due_q && i_accept && i_accept_2 &&
+             previous_tags_q[i_alloc_tag] && previous_tags_q[i_alloc_tag_2]);
     end
   end
 endmodule

@@ -29,6 +29,18 @@ svyrg_order: Svyrg faults against page faults
   PASS: sy tagged, YW = 0, user page from S, SUM = 1: tval
   PASS: U: sy tagged, YW = 0, supervisor page: cause
   PASS: U: sy tagged, YW = 0, supervisor page: tval
+  PASS: sy tagged, device, YW = W = 0: cause
+  PASS: sy tagged, device, YW = W = 0: tval
+  PASS: sy tagged, device, YW = W = 0: mepc
+  PASS: sc.y tagged, device, YW = 0: cause
+  PASS: sc.y tagged, device, YW = 0: tval
+  PASS: sc.y tagged, device, YW = 0: mepc
+  PASS: amoswap.y tagged, IO, YW = 0: cause
+  PASS: amoswap.y tagged, IO, YW = 0: tval
+  PASS: amoswap.y tagged, IO, YW = 0: mepc
+  PASS: sy tagged, unmapped PA, YW = 0: cause
+  PASS: sy tagged, unmapped PA, YW = 0: tval
+  PASS: sy tagged, unmapped PA, YW = 0: mepc
   PASS: ly, YRG stale (control): cause
   PASS: ly, YRG stale (control): tval
   PASS: ly, YRG stale (control): mepc

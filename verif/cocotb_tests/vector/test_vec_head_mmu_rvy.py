@@ -19,6 +19,9 @@ the first that its authority refuses: rs1's capability, or ddc in Integer
 Pointer Mode. The bench turns every descriptor and uncached beat back into
 element byte addresses and requires exactly those of the elements ahead of the
 refused one (a segment as a whole), then the fault or the trim the model names.
+A tile load or store walks its elements line by line (models.zvvm_ref.TileWalk);
+vstart and the mask count them in that order, and a descriptor names their
+places in the register group.
 """
 
 from collections import Counter
@@ -33,9 +36,15 @@ from cocotb.triggers import Timer
 from cocotb_tests.cpu_structs import PTW_RESP_FIELDS
 from cocotb_tests.vector.test_vec_head_mmu import FU_COMPLETE_FIELDS
 from cocotb_tests.vector.memory_ports import edge, put
-from cocotb_tests.vector.vector_options import vector_option
+from cocotb_tests.vector.vector_options import matrix_profile, vector_option
 from config import RVY, RVY_HYBRID
 from models.rvy_cap_model import AP_LO, AP_R, AP_W, CT_BIT, ROOT_META, decode, pack
+from models.zvvm_ref import (
+    TileWalk,
+    frost_lambda,
+    tile_linear_span_eligible,
+    tile_word,
+)
 from utils.packed_structs import pack_struct, unpack_struct
 
 MASK64 = (1 << 64) - 1
@@ -44,7 +53,7 @@ ACCESS_LOAD, ACCESS_STORE = 5, 7  # load and store access faults
 PM_MODES = {0: 0, 7: 2, 16: 3}  # PMLEN: senvcfg.PMM
 DDR = 0x8000_0000
 LOW_RAM = 0x2_0000
-PTR = 10  # the base register of every case; x11 holds the stride
+PTR = 10  # the base register of every case; x11 holds the stride or leading dimension
 
 
 @dataclass(frozen=True)
@@ -99,7 +108,7 @@ def bounded(address: int, a: Authority) -> int | None:
 class Case:
     """One instruction, its operands, its authority and its environment."""
 
-    form: str  # unit, whole, mask, strided, indexed, ff
+    form: str  # unit, whole, mask, strided, indexed, ff, tile
     authority: Authority
     base: int = DDR
     store: bool = False
@@ -117,6 +126,8 @@ class Case:
     prepare: str = ""  # "", "drain" or "admit"
     invalidate: bool = False
     pmlen: int = 0  # pointer masking, in Integer Pointer Mode only
+    transpose: bool = False  # a tile whose lines hold elements `leading` apart
+    leading: int = 0  # a tile's leading dimension in elements; 0: the natural one
 
     def masked(self, va: int) -> int:
         """Apply the ignore transformation to one address."""
@@ -130,6 +141,10 @@ class Case:
 
     def insn(self) -> int:
         """Encode the instruction with data v8, base x10, stride x11, index v16."""
+        if self.form == "tile":
+            unmasked = int(self.mask is None)
+            rs2 = 11 if self.leading else 0
+            return tile_word(self.store, self.transpose, 0, unmasked, rs2, PTR, 8)
         width = (0, 5, 6, 7)
         mop, umop, w = {
             "unit": (0, 0, width[self.eew]),
@@ -163,9 +178,22 @@ class Expected:
     spans: int = 0  # descriptors of retired spans that run() saw
 
 
+def tile_elements(c: Case, vlen: int) -> list[tuple[int, int]]:
+    """List a tile's elements in order: place in the register group and address."""
+    walk = TileWalk(
+        vlen, 8 << c.eew, 1 << c.vlmul, not c.transpose, c.base, c.leading & MASK64
+    )
+    out = []
+    for _ in range(c.vl):
+        out.append((walk.reg_elem(), walk.addr))
+        walk.advance()
+    return out
+
+
 def model(c: Case, vlen: int) -> Expected:
     """Perform the instruction element by element."""
     size = 1 << c.eew
+    tile = tile_elements(c, vlen) if c.form == "tile" else []
     fields = 1 if c.form == "whole" else c.nf
     evl = {"whole": c.nf * vlen // 8 // size, "mask": (c.vl + 7) // 8}.get(c.form, c.vl)
     out = Expected()
@@ -176,6 +204,8 @@ def model(c: Case, vlen: int) -> Expected:
             va = c.base + c.indices[i]
         elif c.form == "strided":
             va = c.base + i * c.stride
+        elif c.form == "tile":
+            va = tile[i][1]
         else:
             va = c.base + i * size * fields
         va &= MASK64
@@ -198,7 +228,8 @@ def model(c: Case, vlen: int) -> Expected:
                 out.fault = (i, parts[at][0] & MASK64)
                 out.refused_field = at
             break
-        out.accesses += [(i, f, first) for f, (first, _) in enumerate(parts)]
+        place = tile[i][0] if c.form == "tile" else i
+        out.accesses += [(place, f, first) for f, (first, _) in enumerate(parts)]
     return out
 
 
@@ -232,7 +263,8 @@ async def run(dut: Any, c: Case) -> Expected:
         # The base register is an address: its capability must not matter.
         base_value = pack(c.base, 0, False)
     assert base_value is not None, c
-    regs = {PTR: base_value, 11: pack(c.stride & MASK64, 0, False)}
+    step = c.leading if c.form == "tile" else c.stride
+    regs = {PTR: base_value, 11: pack(step & MASK64, 0, False)}
     vregs = {0: (1 << vlen) - 1 if c.mask is None else c.mask}
     if c.form == "indexed":
         image = b"".join(v.to_bytes(1 << c.ieew, "little") for v in c.indices)
@@ -295,6 +327,8 @@ async def run(dut: Any, c: Case) -> Expected:
     await edge(dut)
     put(dut, rst=0)
     seen: list[tuple[int, int, int]] = []
+    # A span's descriptor lists a tile's elements by their register places.
+    order = want.accesses
     allowed_pages = {first >> 12 & (1 << 27) - 1 for _, _, first in want.accesses} | {
         first + size - 1 >> 12 & (1 << 27) - 1 for _, _, first in want.accesses
     }
@@ -347,7 +381,12 @@ async def run(dut: Any, c: Case) -> Expected:
             vpn = int(dut.o_walk_vpn.value)
             assert vpn in allowed_pages, f"walk of page {vpn:#x} without a check: {c}"
             walk = (cycle + 2, vpn)
-        if int(dut.o_vmt_range_valid.value) and c.form in ("unit", "whole", "mask"):
+        if int(dut.o_vmt_range_valid.value) and c.form in (
+            "unit",
+            "whole",
+            "mask",
+            "tile",
+        ):
             assert want.fault is None, f"a refused span published its range: {c}"
         if int(dut.o_desc_valid.value):
             assert int(dut.o_desc_is_store.value) == c.store
@@ -371,6 +410,7 @@ async def run(dut: Any, c: Case) -> Expected:
                 seen.append((i, which, ppn << 12 | at & 0xFFF))
             if int(dut.o_desc_free_vmt_on_done.value):
                 want.spans += 1
+                order = sorted(want.accesses)
             else:
                 vmu_done_at = cycle + 2
         if int(dut.o_unc_req_valid.value):
@@ -388,11 +428,7 @@ async def run(dut: Any, c: Case) -> Expected:
                 )
             )
             beat_at = cycle + 2
-        assert seen == [(i, f, a) for i, f, a in want.accesses][: len(seen)], (
-            c,
-            seen,
-            want,
-        )
+        assert seen == order[: len(seen)], (c, seen, want)
         packet = unpack_struct(FU_COMPLETE_FIELDS, int(dut.o_vhead_complete.value))
         if packet["valid"] and completion is None:
             completion = cycle
@@ -418,7 +454,7 @@ async def run(dut: Any, c: Case) -> Expected:
             )
             if want.trim is not None:
                 assert int(dut.o_vl_trim.value) == want.trim, (c, want)
-            assert seen == want.accesses, (c, seen, want)
+            assert seen == order, (c, seen, want)
         if commit_at is not None and cycle > commit_at + 1:
             break
         if refused_at is not None and cycle > refused_at + 6:
@@ -430,6 +466,62 @@ async def run(dut: Any, c: Case) -> Expected:
 
 
 FORMS = ("unit", "whole", "mask", "strided", "indexed", "ff")
+
+# Tiles as SEW, LMUL, transposed, lines and leading dimension: SEW and LMUL as
+# in vtype, no lines meaning every line, leading dimension 0 the natural one.
+# The first four cover one gapless range, the others leave gaps, overlap or
+# reach the last register of a group.
+TILES = (
+    (0, 0, False, 2, 0),
+    (3, 0, False, 0, 0),
+    (2, 0, True, 3, 5),
+    (2, 1, True, 0, 0),
+    (0, 1, False, 3, 11),
+    (1, 0, False, 2, 5),
+    (1, 2, True, 2, 0),
+    (2, 3, False, 2, 9),
+    (3, 1, True, 2, 7),
+    (3, 2, False, 2, 1),
+)
+
+
+def tile_shape(vlen: int, sew: int, lmul: int) -> tuple[int, int]:
+    """Return the elements of a line and the most lines of a tile."""
+    lam = frost_lambda(8 << sew)
+    return lam << lmul, (vlen >> 3 >> sew) // lam
+
+
+def tile(vlen: int, shape: tuple[int, int, bool, int, int], base: int) -> Case:
+    """Make a tile load of one shape with an authority over all of memory."""
+    sew, lmul, transpose, lines, leading = shape
+    line, most = tile_shape(vlen, sew, lmul)
+    lines = min(lines or most, most)
+    return Case(
+        "tile",
+        Authority(0, 1 << 64),
+        base=base,
+        eew=sew,
+        vlmul=lmul,
+        vl=lines * line,
+        transpose=transpose,
+        leading=leading,
+    )
+
+
+def tile_is_span(c: Case, vlen: int) -> bool:
+    """Say whether a prepared, unmasked tile from element 0 is one byte range."""
+    line, most = tile_shape(vlen, c.eew, c.vlmul)
+    leading = c.leading or (most if c.transpose else line)
+    lam = frost_lambda(8 << c.eew)
+    return tile_linear_span_eligible(
+        not c.transpose, lam, 1 << c.vlmul, leading, c.vl // line, most
+    )
+
+
+def extent(c: Case, vlen: int) -> tuple[int, int]:
+    """Return the first byte of a tile and the byte after its last."""
+    addresses = [a for _, a in tile_elements(c, vlen)]
+    return min(addresses), max(addresses) + (1 << c.eew)
 
 
 @cocotb.test(skip=not RVY)
@@ -748,6 +840,288 @@ async def test_pointer_masking(dut: Any) -> None:
                             want = await run(dut, replace(c, authority=a))
                             assert want.fault is not None and not want.accesses
                             assert want.unmapped or a != infinite
+
+
+@cocotb.test(skip=not RVY)
+async def test_tile_bounds(dut: Any) -> None:
+    """A tile may end at the bound; one element beyond it is refused."""
+    vlen = len(dut.i_vrf_read_data)
+    if not matrix_profile(vlen).tile:
+        return
+    for int_mode in (False, True) if RVY_HYBRID else (False,):
+        for shape in TILES:
+            for store in (False, True):
+                for region in (DDR + 0x40, DDR + 0xFF0, LOW_RAM):
+                    c = tile(vlen, shape, region)
+                    c = replace(c, store=store, int_mode=int_mode)
+                    size = 1 << c.eew
+                    low, high = extent(c, vlen)
+                    exact = Authority(low, high)
+                    want = await run(dut, replace(c, authority=exact))
+                    assert want.fault is None and len(want.accesses) == c.vl
+                    # Without the last element's last byte, then without the element.
+                    for top in (high - 1, high - size):
+                        short = replace(c, authority=Authority(low, top))
+                        want = await run(dut, short)
+                        assert want.fault == (c.vl - 1, high - size), (short, want)
+                    above = replace(c, authority=Authority(low + 1, high))
+                    assert (await run(dut, above)).fault == (0, low)
+                    # Refused whatever the address is.
+                    for bad in (
+                        replace(exact, tag=False),
+                        replace(exact, sealed=True),
+                        replace(exact, write=False)
+                        if store
+                        else replace(exact, read=False),
+                    ):
+                        want = await run(dut, replace(c, authority=bad))
+                        assert want.fault == (0, region) and not want.accesses
+                    other = (
+                        replace(exact, read=False)
+                        if store
+                        else replace(exact, write=False)
+                    )
+                    assert (await run(dut, replace(c, authority=other))).fault is None
+
+
+@cocotb.test(skip=not RVY)
+async def test_tile_spans(dut: Any) -> None:
+    """A gapless tile is one checked range; refused, it starts again by element."""
+    vlen = len(dut.i_vrf_read_data)
+    if not matrix_profile(vlen).tile:
+        return
+    spans = 0
+    modes = (False, True) if RVY_HYBRID else (False,)
+    for int_mode, translate, prepare in product(
+        modes, (False, True), ("drain", "admit")
+    ):
+        for shape in TILES:
+            for base in (DDR + 0x80, DDR + 0xFF8):
+                c = tile(vlen, shape, base)
+                c = replace(
+                    c,
+                    store=prepare == "admit",
+                    int_mode=int_mode,
+                    translate=translate,
+                    prepare=prepare,
+                )
+                size = 1 << c.eew
+                low, high = extent(c, vlen)
+                want = await run(dut, replace(c, authority=Authority(low, high)))
+                assert want.fault is None, (c, want)
+                assert want.spans == int(tile_is_span(c, vlen)), (c, want)
+                spans += want.spans
+                for top in (high - 1, low + size, low + size - 1):
+                    short = replace(c, authority=Authority(low, top))
+                    want = await run(dut, short)
+                    assert want.fault is not None and not want.spans, (short, want)
+    assert spans >= 4 * 2 * 4 * len(modes), spans
+
+
+@cocotb.test(skip=not RVY)
+async def test_tile_pages(dut: Any) -> None:
+    """The check of a tile that crosses a page precedes each page's walk."""
+    vlen = len(dut.i_vrf_read_data)
+    if not matrix_profile(vlen).tile:
+        return
+    page = DDR + 0x1000
+    for shape in TILES:
+        for store in (False, True):
+            for prepare in ("", "drain"):
+                # The page starts at the second element, or inside it.
+                size = 1 << shape[0]
+                for back in sorted({size, 2 * size - 1}):
+                    c = tile(vlen, shape, page - back)
+                    c = replace(c, store=store, translate=True, prepare=prepare)
+                    low, high = extent(c, vlen)
+                    assert low < page < high
+                    for invalidate in (False, True):
+                        c = replace(c, invalidate=invalidate and not prepare)
+                        good = replace(c, authority=Authority(low, high))
+                        assert (await run(dut, good)).fault is None
+                        for top in (page - 1, page, page + 1, page + size, high - 1):
+                            a = Authority(low, top)
+                            want = await run(dut, replace(c, authority=a))
+                            assert (want.fault is None) == (top >= high)
+                    bad = Authority(low, high, tag=False)
+                    want = await run(dut, replace(c, authority=bad))
+                    assert want.fault == (0, low) and not want.accesses
+
+
+@cocotb.test(skip=not RVY)
+async def test_tile_restart(dut: Any) -> None:
+    """A tile resumes at the refused element and checks none ahead of vstart."""
+    vlen = len(dut.i_vrf_read_data)
+    if not matrix_profile(vlen).tile:
+        return
+    for int_mode in (False, True) if RVY_HYBRID else (False,):
+        for shape in TILES:
+            for store in (False, True):
+                c = tile(vlen, shape, DDR + 0x7C0)
+                c = replace(c, store=store, int_mode=int_mode)
+                size = 1 << c.eew
+                low, high = extent(c, vlen)
+                line = tile_shape(vlen, c.eew, c.vlmul)[0]
+                addresses = [a for _, a in tile_elements(c, vlen)]
+                for stop in sorted({1, line - 1, line, line + 1, c.vl - 1} - {0}):
+                    if stop >= c.vl:
+                        continue
+                    # Allow the elements ahead of `stop`, and mask off any of
+                    # them that a gap or an overlap puts beyond it.
+                    top = addresses[stop] + size - 1
+                    narrow = Authority(low, top)
+                    ahead = sum(
+                        1 << i for i in range(stop) if addresses[i] + size <= top
+                    )
+                    mask = ahead | (1 << c.vl) - (1 << stop)
+                    first = replace(c, authority=narrow, mask=mask)
+                    want = await run(dut, first)
+                    assert want.fault == (stop, addresses[stop]), (first, want)
+                    assert len(want.accesses) == ahead.bit_count()
+                    # The same bounds refuse it again, with no access.
+                    want = await run(dut, replace(first, vstart=stop))
+                    assert want.fault == (stop, addresses[stop])
+                    assert not want.accesses
+                    # Bounds of the remaining elements alone finish the tile.
+                    rest = addresses[stop:]
+                    wide = Authority(min(rest), max(rest) + size)
+                    last = replace(c, authority=wide, vstart=stop)
+                    if not int_mode and bounded(c.base, wide) is None:
+                        last = replace(last, authority=Authority(low, high))
+                    want = await run(dut, last)
+                    assert want.fault is None and len(want.accesses) == len(rest)
+                # Nothing is checked when no element is active.
+                none = Authority(low, high, tag=False)
+                for idle in (
+                    replace(c, authority=none, mask=0),
+                    replace(c, authority=none, mask=1, vstart=1),
+                    replace(c, authority=none, vl=0),
+                ):
+                    want = await run(dut, idle)
+                    assert want.fault is None and not want.accesses
+
+
+@cocotb.test(skip=not RVY_HYBRID)
+async def test_tile_integer_pointer(dut: Any) -> None:
+    """In Integer Pointer Mode ddc's bounds hold for a tile at an integer address."""
+    vlen = len(dut.i_vrf_read_data)
+    if not matrix_profile(vlen).tile:
+        return
+    for pmlen, prepare, translate in product(
+        (0, 7, 16), ("", "drain", "admit"), (False, True)
+    ):
+        end = 1 << (64 - pmlen)
+        ignored = 0xA5C3 << 48 & ~(end - 1) & MASK64
+        for shape in TILES:
+            store = shape[1] == 0 or prepare == "admit"
+            region = DDR + 0x3F0
+            c = tile(vlen, shape, region)
+            size = 1 << c.eew
+            low, high = extent(c, vlen)
+            c = replace(
+                c,
+                base=ignored | region,
+                # Another ignored part for each line.
+                leading=c.leading + (end >> c.eew if pmlen and c.leading else 0),
+                store=store,
+                int_mode=True,
+                prepare=prepare,
+                translate=translate,
+                pmlen=pmlen,
+            )
+            want = await run(dut, replace(c, authority=Authority(low, high)))
+            assert want.fault is None and len(want.accesses) == c.vl
+            want = await run(dut, replace(c, authority=Authority(low, high - 1)))
+            assert want.fault == (c.vl - 1, high - size), (c, want)
+            want = await run(dut, replace(c, authority=Authority(low + 1, high)))
+            assert want.fault == (0, low), (c, want)
+            if pmlen:
+                # ddc around the pointer as it is, ignored bits and all.
+                around = Authority(ignored | low, ignored | high)
+                want = await run(dut, replace(c, authority=around))
+                assert want.fault == (0, low), (c, want)
+                # At the end of the masked space there is no memory.
+                for a in (Authority(0, end), Authority(0, 1 << 64)):
+                    last = replace(
+                        c, base=ignored | end - 1, translate=False, authority=a
+                    )
+                    want = await run(dut, last)
+                    assert want.fault is not None and not want.accesses
+
+
+@cocotb.test(skip=not RVY)
+async def test_tile_random(dut: Any) -> None:
+    """Compare random tiles, masks, restarts and authorities with the model."""
+    vlen = len(dut.i_vrf_read_data)
+    if not matrix_profile(vlen).tile:
+        return
+    rng = random.Random(20261229)
+    tally: Counter[str] = Counter()
+    while tally["cases"] < 700:
+        sew, lmul = rng.randrange(4), rng.randrange(4)
+        transpose = rng.random() < 0.5
+        line, most = tile_shape(vlen, sew, lmul)
+        lines = rng.randint(1, max(1, min(most, 48 // line)))
+        natural = most if transpose else line
+        leading = rng.choice(
+            (0, 0, natural, natural + rng.randrange(1, 12), rng.randrange(1, 9))
+        )
+        if rng.random() < 0.1:
+            leading = MASK64 + 1 - natural  # each line below the one before it
+        regions = (DDR + 0x4400, DDR + 0x5FC0, LOW_RAM + 0x2400, LOW_RAM + 0x1F80)
+        prepare = ("", "drain", "admit")
+        if rng.random() < 0.4:
+            # Without gaps, prepared and in cached memory: one span if allowed.
+            sew, lmul, transpose, lines, leading = rng.choice(TILES[:4])
+            regions, prepare = regions[:2], prepare[1:]
+        region = rng.choice(regions)
+        aligned = region < DDR
+        base = region + (rng.randrange(8) * 8 if aligned else rng.randrange(64))
+        c = tile(vlen, (sew, lmul, transpose, lines, leading), base)
+        size = 1 << sew
+        c = replace(
+            c,
+            store=rng.random() < 0.5,
+            vstart=rng.choice((0, 0, 0, rng.randrange(c.vl))),
+            mask=rng.getrandbits(vlen) if rng.random() < 0.3 else None,
+            translate=rng.random() < 0.5 and not aligned,
+            int_mode=RVY_HYBRID and rng.random() < 0.5,
+            prepare=rng.choice(prepare),
+        )
+        free = model(c, vlen)
+        a = c.authority
+        if free.accesses and rng.random() < 0.95:
+            low = min(v for _, _, v in free.accesses)
+            high = max(v for _, _, v in free.accesses) + size
+            pick = rng.choice(free.accesses)[2] + rng.choice((0, 1, size, size - 1))
+            lo, hi = rng.choice(
+                ((low, high), (low, high), (low, pick), (pick, high), (low + 1, high))
+            )
+            a = Authority(lo, max(lo, hi))
+        if rng.random() < 0.05:
+            a = replace(a, **{rng.choice(("tag", "read", "write")): False})
+        if not c.int_mode and bounded(c.base, a) is None:
+            continue
+        c = replace(c, authority=a)
+        if c.int_mode and rng.random() < 0.5:
+            pmlen = rng.choice((7, 16))
+            ignored = rng.getrandbits(pmlen) << (64 - pmlen)
+            c = replace(c, pmlen=pmlen, base=c.base | ignored)
+        want = await run(dut, c)
+        tally["cases"] += 1
+        tally["fault" if want.fault else "done"] += 1
+        tally["late fault"] += bool(want.fault and want.accesses)
+        tally["span"] += want.spans
+        tally["masked"] += bool(c.pmlen)
+        tally["integer"] += c.int_mode
+        tally["restart"] += bool(c.vstart and want.accesses)
+        tally["pages"] += len({v >> 12 for _, _, v in want.accesses}) > 1
+    dut._log.info("random tiles: %s", dict(sorted(tally.items())))
+    for kind in ("done", "fault"):
+        assert tally[kind] >= 150, tally
+    for kind in ("late fault", "span", "restart", "pages"):
+        assert tally[kind] >= 25, tally
+    assert not RVY_HYBRID or min(tally["masked"], tally["integer"]) >= 100, tally
 
 
 @cocotb.test(skip=not RVY)

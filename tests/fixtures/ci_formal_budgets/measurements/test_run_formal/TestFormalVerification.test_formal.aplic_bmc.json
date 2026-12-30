@@ -1,8 +1,16 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[aplic_bmc]": {
-    "seconds": 31.99,
-    "source": "ci-46807564232",
-    "memory_peak_bytes": 957183181,
-    "memory_source": "local-solo-container-peaks"
+    "seconds": 37.462,
+    "source": "local-response-contracts",
+    "memory_peak_bytes": 3528974336,
+    "memory_source": "local-response-contracts",
+    "observations": [
+      {
+        "seconds": 31.99,
+        "source": "ci-46807564232",
+        "memory_peak_bytes": 957183181,
+        "memory_source": "local-solo-container-peaks"
+      }
+    ]
   }
 }

@@ -14,6 +14,8 @@
 
 """Check the advertised vector length and crypto results from one BRAM image."""
 
+from config import RVY
+
 from .test_vec_aes_group import model as aes
 from .test_vec_clmul_lane import clmul
 from .test_vec_ghash_group import zvkg
@@ -108,8 +110,9 @@ def verify(words: list[int], vlen: int, *, perf_counters: bool = False) -> str:
     misa, vlenb, *capacities = data[:6]
     traps, bodies = data[6:8]
     # Both profiles require RV64, the advertised vector unit, S and U.
-    # Only builds with the custom profiling CSRs should set X.
-    letters = "IMAFDCBSUV" + ("X" if perf_counters else "")
+    # Only builds with the custom profiling CSRs should set X, and only RVY
+    # builds, which run this program in integer pointer mode, set Y.
+    letters = "IMAFDCBSUV" + ("X" if perf_counters else "") + ("Y" if RVY else "")
     want_misa = (2 << 62) | sum(1 << (ord(c) - ord("A")) for c in letters)
     assert misa == want_misa, f"misa: got {misa:#018x}, expected {want_misa:#018x}"
     for bits in MINIMA:

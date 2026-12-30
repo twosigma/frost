@@ -2195,6 +2195,9 @@ module tomasulo_wrapper #(
   logic store_addr_pma_ok;
   logic store_addr_misaligned;
   logic mem_rs_issue_staged;
+`ifdef FROST_RVY
+  logic mem_rs_bounds_pending;
+`endif
   logic mem_rs_issue_is_sc;
   (* keep = "true" *) logic mem_rs_issue_atomic_pma;
   logic mem_rs_issue_is_cmo;
@@ -2837,11 +2840,13 @@ module tomasulo_wrapper #(
   // A held stage 2 keeps both operands and the LQ's direct match current.
   // Gate the common ready so that issue, LQ forwarding and translation all
   // consume the same checked packet.
-  logic mem_auth_wait;
-`ifndef FROST_RVY
-  assign mem_auth_wait = 1'b0;
+`ifdef FROST_RVY
+  logic mem_auth_wait, mem_rs_ready_without_auth;
+  assign mem_rs_fu_ready_base = mem_rs_ready_without_auth && !mem_auth_wait;
+  assign mem_rs_ready_without_auth = i_mem_rs_fu_ready &&
+`else
+  assign mem_rs_fu_ready_base = i_mem_rs_fu_ready &&
 `endif
-  assign mem_rs_fu_ready_base = i_mem_rs_fu_ready && !mem_auth_wait &&
                                 !sc_valid_issue_q &&
                                 !mem_adapter_result_pending &&
                                 !i_backend_recovery_hold &&
@@ -3625,6 +3630,7 @@ module tomasulo_wrapper #(
       .o_issue_writes_cdb_hint_2(int_rs_issue_writes_cdb_hint_2),
 `ifdef FROST_RVY
       .o_issue_shift_amount(int_rs_issue_shift_amount),
+      .o_mem_bounds_pending(),
 `endif
       .o_issue_shift_amount_2(int_rs_issue_shift_amount_2),
       .o_next_issue_valid(),
@@ -3803,6 +3809,7 @@ module tomasulo_wrapper #(
       .o_issue_writes_cdb_hint_2(),
 `ifdef FROST_RVY
       .o_issue_shift_amount(),
+      .o_mem_bounds_pending(),
 `endif
       .o_issue_shift_amount_2(),
       .o_next_issue_valid(),
@@ -4356,6 +4363,7 @@ module tomasulo_wrapper #(
       .o_issue_writes_cdb_hint_2(),
 `ifdef FROST_RVY
       .o_issue_shift_amount(),
+      .o_mem_bounds_pending(mem_rs_bounds_pending),
 `endif
       .o_issue_shift_amount_2(),
       .o_next_issue_valid(mem_rs_next_issue_valid),
@@ -4691,6 +4699,7 @@ module tomasulo_wrapper #(
       .o_issue_writes_cdb_hint_2  (),
 `ifdef FROST_RVY
       .o_issue_shift_amount     (),
+      .o_mem_bounds_pending     (),
 `endif
       .o_issue_shift_amount_2     (),
       .o_next_issue_valid         (),
@@ -5893,7 +5902,8 @@ module tomasulo_wrapper #(
     assign need_read = mem_rs_issue_is_cbo ? o_mem_rs_issue.op != riscv_pkg::CBO_ZERO :
         mem_access_needs_read;
     always_comb begin
-      check_bounds = cap_valid && !cap_infinite;
+      // MEM_RS registers the check request with its src1 operand.
+      check_bounds = mem_rs_bounds_pending;
       permitted = cap_valid && (!need_read || mem_authority_cap.meta[riscv_pkg::YMetaApLo+2]) &&
           (!mem_access_needs_write || mem_authority_cap.meta[riscv_pkg::YMetaApLo+1]);
 `ifdef FROST_RVY_HYBRID
@@ -5905,8 +5915,8 @@ module tomasulo_wrapper #(
 `endif
     end
 
-    // A queue entry is allocated as usual. Its address update, data and
-    // completion wait together for a finite-bounds check. Without
+    // Allocate the queue entry as usual. Wait for the finite-bounds
+    // check before issuing an update or completing the access. Without
     // translation, stage 2 holds the packet, including through stalls.
     // Under translation the MMU takes ownership of the check on issue.
     // A covering flush cancels the packet and its answer in either case.
@@ -6018,6 +6028,8 @@ module tomasulo_wrapper #(
           mem_range_pending;
       check_failed_q <= mem_iss_cheri_fault;
       check_expected_q <= !(mem_iss_auth_ok && mem_iss_offset_ok);
+      if (sc_check_armed && i_rst_n && mem_rs_issue_staged)
+        p_mem_bounds_match : assert (mem_rs_bounds_pending == (cap_valid && !cap_infinite));
       if (sc_check_armed && i_rst_n && check_translation_q)
         p_translation_answer_exact :
         assert ((check_failed_q || mem_range_denied) == check_expected_q);
@@ -6533,9 +6545,21 @@ module tomasulo_wrapper #(
   // invalid even if early prefill set address-valid; flush invalidates killed
   // entries, so neither can drain. Under translation, raw S2 drives capture
   // while dmmu_store_ok controls visibility.
+`ifdef FROST_RVY
+  // For a bare store, leave the authority check off the wide payload
+  // enables. A held packet can refresh an unresolved entry a cycle early.
+  // Only an accepted store sets data-valid. That edge writes the data
+  // and any address the early pipeline has yet to supply.
+  logic sq_bare_capture;
+  assign sq_bare_capture = mem_rs_issue_staged && mem_rs_ready_without_auth &&
+      o_mem_rs_issue.mem_needs_sq;
+  assign sq_addr_update_capture_valid = i_translation_active ?
+      dmmu_out_sq_capture_valid : sq_bare_capture;
+`else
   assign sq_addr_update_capture_valid = i_translation_active ?
       dmmu_out_sq_capture_valid :
       (o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq);
+`endif
 
   // Data update: store data from src2_value (the MMU sideband's delayed
   // copy when translation is active). A scalar or FP store writes a memory

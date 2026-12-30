@@ -5204,7 +5204,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "rs_reserve_one": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.reservation_station.test_reserve_one",
         hdl_toplevel_module="reservation_station",
-        description="MEM_RS capacity after two-wide dispatch with a one-row reserve",
+        description=(
+            "MEM_RS capacity with a one-row reserve and the RVY range check "
+            "request for resident and bypassed authorities"
+        ),
         unit_shard="f",
         # Match u_mem_rs with early load wakeup, changing just the reserve.
         verilator_extra_args=(
@@ -5440,7 +5443,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "store_queue": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.store_queue.test_store_queue",
         hdl_toplevel_module="store_queue",
-        description="Store-queue allocation, rejection at capacity and refill with "
+        description="Store-queue cold reset, allocation, rejection at capacity and refill with "
         "byte and capability granule checks, concurrent address updates, forwarded lanes, "
         "tag reuse, pipelined committed writes, drain, recovery, "
         "and scalar/Zicbom ordering against vector memory across Svpbmt aliases",
@@ -6649,7 +6652,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "RVY: the vector head's capability check of every form against a model: "
                 "refusal at the first, a middle and the last element, inactive elements, "
                 "whole segments and their first refused field, sector groups, prepared "
-                f"spans, translation and reuse, and ddc in Integer Pointer Mode, at VLEN {vlen}"
+                "spans, translation and reuse, tiles that end at the bound, cross a page, "
+                "resume at vstart or run as one span, and ddc in Integer Pointer Mode, "
+                f"at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
             include_in_pytest=False,
@@ -9953,11 +9958,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="cpu_top",
         description=(
             "Zyhybrid, VLEN 256: a strided access that runs past ddc's bounds with "
-            "a timer interrupt between its elements, and in Debug Mode"
+            "a timer interrupt between its elements, and in Debug Mode; tile loads "
+            "and stores that run past them, with the memory, registers and "
+            "capability tags they leave"
         ),
         required_cases=(
             "interrupt_between_elements_then_capability_fault",
             "capability_fault_in_debug_mode",
+            "tile_capability_fault_and_tags",
         ),
         verilator_extra_args=(
             "--assert",
@@ -11385,8 +11393,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.test_dmmu",
         hdl_toplevel_module="dmmu",
         description=(
-            "Sv39 at 4 GiB DDR with RVY gigapages, pending bounds checks and "
-            "local RAM access faults before stale read generations"
+            "Sv39 at 4 GiB DDR with RVY gigapages, pending bounds checks, "
+            "page write permission before device faults and local RAM access "
+            "faults before stale read generations"
         ),
         include_in_pytest=False,
         extra_env=(("FROST_DDR_CAPACITY_LOG2_BYTES", "32"),),
@@ -11513,6 +11522,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="pd_stage",
         description="Instruction predecode, target and fall-through pairs, illegal flags, spanning redirects, "
         "backing and ITTAGE call links in both slots for native and compressed code, "
+        "finite PCC bounds in both slots with RVY, "
         "with COLD_RETURN=0",
         verilator_extra_args=("-GCOLD_RETURN=0",),
     ),
@@ -12704,6 +12714,7 @@ RVY_DIRECTED_PROGRAMS: dict[str, tuple[str, ...]] = {
         "tests/vector/vec_prep.S",
         "tests/vector/vec_reuse.S",
         "tests/vector/vec_sweep.S",
+        "tests/vector/vec_tile.S",
     ),
     "hybridcap": (
         "tests/purecap/asr.S",
@@ -12746,6 +12757,7 @@ RVY_DIRECTED_PROGRAMS: dict[str, tuple[str, ...]] = {
         "tests/vector/vec_prep.S",
         "tests/vector/vec_reuse.S",
         "tests/vector/vec_sweep.S",
+        "tests/vector/vec_tile.S",
     ),
     "hybrid": (
         "tests/hybrid/h_cap_traps.S",
@@ -12793,6 +12805,7 @@ RVY_DIRECTED_PROGRAMS: dict[str, tuple[str, ...]] = {
         "tests/vector/h_vec_pm.S",
         "tests/vector/h_vec_pm_end.S",
         "tests/vector/h_vec_seg.S",
+        "tests/vector/h_vec_tile.S",
     ),
     "rvy0": (
         "tests/csr/csr_envcfg_y.S",

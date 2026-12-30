@@ -41,9 +41,21 @@
         "memory_source": "local-vec-int-reduction-drain",
         "seconds": 25.256,
         "source": "local-vector-packed-fixed"
+      },
+      {
+        "memory_peak_bytes": 9350340608,
+        "memory_source": "local-vector-carry-extension",
+        "seconds": 29.158967,
+        "source": "local-vector-carry-extension"
+      },
+      {
+        "memory_peak_bytes": 345399296,
+        "memory_source": "local-vector-handoff-flag",
+        "seconds": 24.593,
+        "source": "local-vector-handoff-flag"
       }
     ],
-    "seconds": 29.158967,
-    "source": "local-vector-carry-extension"
+    "seconds": 91,
+    "source": "local-vec-options-duration"
   }
 }

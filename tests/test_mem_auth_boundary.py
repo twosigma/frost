@@ -49,6 +49,8 @@ def test_harness_copies_every_gate() -> None:
     """The harness copies each gate of the issue boundary, in order."""
     names = [name for name, _ in _copies()]
     assert names == [
+        "issue_ready",
+        "bare_capture",
         "store_misalign_issue_legacy",
         "store_issue_untranslated_without_pma",
         "complete_without_pma",

@@ -414,8 +414,10 @@ A refused miss suppresses the walk immediately and resolves on the next
 cycle if no translation result was ready. A covering flush discards the
 packet and its check.
 
-While the decision is pending a store can have an early address but
-cannot publish data, forward, complete or commit. A load cannot launch.
+A bare store waiting only for the bounds check can write the address
+and data of an unresolved entry. The write leaves both valid bits
+unchanged. The store may have an early address but cannot publish
+data, forward, complete or commit. A load cannot launch until checked.
 A refusal parks a fault in the load queue or takes the store fault path.
 It takes precedence over alignment, page and physical access faults.
 

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rvy_fetch_check_cover]": {
+    "seconds": 1.68,
+    "source": "local-rvy-fetch-check"
+  }
+}

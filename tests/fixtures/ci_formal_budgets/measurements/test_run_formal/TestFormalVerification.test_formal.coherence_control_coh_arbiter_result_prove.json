@@ -1,8 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_control_coh_arbiter_result_prove]": {
-    "seconds": 3.0,
-    "source": "recorded-local",
+    "seconds": 3.506,
+    "source": "local-response-contracts",
     "memory_peak_bytes": 8163173991,
-    "memory_source": "ci-50453837634"
+    "memory_source": "ci-50453837634",
+    "observations": [
+      {
+        "seconds": 3.0,
+        "source": "recorded-local"
+      }
+    ]
   }
 }

@@ -1,0 +1,5 @@
+{
+  "local-vector-handoff-flag": {
+    "description": "Full integer idle tasks run serially in the frost image with YOSYS_MAX_THREADS=1. Elapsed seconds include test_run_formal.py for the source tasks and pytest for the 512-bit replays. Each memory observation records the container cgroup v2 peak in bytes at completion, including earlier tasks in the same container."
+  }
+}

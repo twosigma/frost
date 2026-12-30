@@ -87,9 +87,11 @@ own result writes through the serial write port.
 The executor reserves the write when it captures the first beat. Each
 beat carries two or four source positions in index order. The last beat releases
 the source registers. The sum result itself is never forwarded.
+The source queue stores each beat as one packed word in distributed RAM.
+The head read is asynchronous, so the unit can select the next lane in
+the same cycle. An arriving beat bypasses the array when the queue is empty.
 
 For `vfredosum` and `vfwredosum`, the unit skips inactive elements.
-A beat that finds the queue empty goes straight to the operand register.
 With active elements waiting, same-width additions start three clocks
 apart for FP16 or four for FP32 and FP64, including across register
 boundaries. An empty beat can delay the next launch. A widening addition
@@ -379,11 +381,12 @@ A load becomes a span when all of these hold:
 it does a unit-stride load, when it is unmasked, has one field, a nonzero `vl`
 and a zero `vstart`. It cannot wait for the stride, which is not known before
 `rs2` has been read. It registers the first and last byte address during decode
-and compares the stride later. A strided load that fails a condition waits for
-the backend to drain and then runs element by element or sector by sector, as
-with `0`. An empty load has no run: it publishes two invalid segments and no
-descriptor, as with `0`. A load whose page turns out to be uncached falls back
-to its run after the translation.
+and compares the stride later. With `FROST_RVY` the last address follows one
+cycle later, while the capability is decoded. A strided load that fails a
+condition waits for the backend to drain and then runs element by element or
+sector by sector, as with `0`. An empty load has no run: it publishes two
+invalid segments and no descriptor, as with `0`. A load whose page turns out to
+be uncached falls back to its run after the translation.
 
 A span needs one translation and no search for active elements. It records
 its sectors in the vector memory table and retires before its data arrive. A
@@ -602,8 +605,10 @@ the early stream handoff.
 
 For `vnclip[u]`, ports 0 and 2 read adjacent wide source registers at
 all widths with full-register beats. With four lanes at VLEN 512,
-port 0 supplies a whole wide register per beat. Ascending reads consume
-each source before a low-part overlapping destination can overwrite it. Shift stages preserve the guard bit and
+port 0 supplies a whole wide register per beat. The executor captures
+the source width at issue and uses it throughout the shift pipeline.
+Ascending reads consume each source before a low-part overlapping
+destination can overwrite it. Shift stages preserve the guard bit and
 accumulate discarded low bits for all four `vxrm` modes. `vsmul` reuses the
 packed multiply lanes. With eight lanes its results enter the MAC
 forwarding history and its useful beats count as multiply beats. With
@@ -653,6 +658,9 @@ It also measures ordinary multiply, reduction and slide controls.
 The default writes one destination register per beat for ordinary
 multiplies, MACs, packed dots and widening products. Widening consumes
 half as many source bits as the destination width.
+Each lane shares eight signed byte multipliers between SEW 8 operations
+and packed dots. The RTL requests DSPs for these products to save LUTs.
+The dot reduction still reads the second product stage.
 
 | VLEN | MUL_LANES | Destination bits per beat | 128-bit widening results per beat | Reduction bits per beat |
 | --- | --- | --- | --- | --- |
@@ -693,17 +701,22 @@ indexed element once from port zero and broadcast one full `VLEN`-bit
 register per cycle. Vector gathers (`vrgather.vv`, `vrgatherei16.vv`)
 pipeline index extraction and source reads at one element per cycle.
 The short path uses a saved `vs2` register at `LMUL <= 1`. The longer
-path reads the indexed register. Each path formats its own repeated
-element before the mode selects the output word. Slides and gathers
-keep operand-independent latency. A slide delivers its destination
-group to the mask lookup in the extract stage. A scalar gather initializes the same group
-register before the first write and steps it at each nonfinal write slot,
-including a fully masked slot. Both operations use the registered index
-directly to select mask bytes.
+path reads the indexed register. Each path selects a 64-bit lane in
+parallel with decoding the element position within it. The gather mode
+and index validity enable just the selected element for broadcast.
+Slides and gathers keep operand-independent latency. A slide delivers
+its destination group to the mask lookup in the extract stage. A scalar
+gather initializes the same group register before the first write and
+steps it at each nonfinal write slot, including a fully masked slot.
+Both operations use the registered index directly to select mask bytes.
 
 `vcompress.vm` captures `vs1` once and scans one `vs2`
 element per cycle into a `VLEN`-bit staging buffer, flushing each full or final
-partial destination register with exact non-zero byte enables.
+partial destination register with exact non-zero byte enables. The selection
+bit travels with the source index. The first lookup uses the incoming mask
+and later lookups use the snapshot. A rotating byte mask tracks the next
+slot, while the selection count supplies the destination register number.
+
 The VRF output register holds the incoming word while the executor holds
 the current word. The first beat uses that incoming word directly. A
 widening MAC fetches the next old destination at the halfway point of the
@@ -720,8 +733,11 @@ Packed dots accept an element restart and use the MAC reservations below.
 The vector issue queue records source and destination groups and stream
 eligibility at insertion. A registered check on the waiting head lets a
 nonempty stream starting at zero follow another such stream on the same
-edge as the older instruction's last read. Explicit sources, including
-the reduction seed and `v0` when masked, must be clear of earlier writes.
+edge as the older instruction's last read. The integer executor records
+whether the next product or reduction beat is the last one. When a paired
+read pauses a multiply, the address and last-beat flag both hold.
+Explicit sources, including the reduction seed and `v0` when masked,
+must be clear of earlier writes.
 When an instruction needs its old destination, that input must also be
 clear, except for in-place late-`z` MACs (`vmacc`, `vnmsac`, `vdot4*`, and
 `vwmacc*`; never `vmadd`/`vnmsub` or non-MAC widening products). The Stage-5
@@ -1009,6 +1025,14 @@ still transfer 32-byte sectors.
   masked-off bytes remain undisturbed. Stride-8 span and sector shortcuts are
   disabled for tiles. With tile transfers disabled, all tile registers and
   their `always_ff` are omitted via `gen_zvvm_tile`.
+- With `FROST_RVY`, the capability in `rs1` (`ddc` in Integer Pointer Mode)
+  authorizes the bytes a tile accesses, not the gaps between its lines. A
+  linear span is compared with the bounds as one range before translation; a
+  refused span restarts through `HM_TILE_RESTART`. In the element walk each
+  active element is compared alone, ahead of its translation and of any reused
+  one, so the elements before a refused element complete, and the CHERI fault
+  reports that element's index in `vstart` and its address in `xtval`. No
+  access is made for it or for a later element.
 
 ### Integer matrix multiply-accumulate
 
@@ -1487,7 +1511,14 @@ with the same six-cycle lane latency.
 
 `vec_div_lane` implements radix-4 restoring division with leading-zero
 quotient-length skipping and early exits over the 64-bit extended operand
-interface driven by a four-lane pool in `vec_int_exec`:
+interface driven by a four-lane pool in `vec_int_exec`.
+
+The pool snapshots active elements into a pending mask. Groups of four
+find their first pending element in parallel. The lowest nonempty group
+supplies a one-hot selection for both operands. A launch clears that bit
+and records the binary index for writeback. When all lanes are occupied,
+the selection waits with the pending mask. Masked elements take no
+launch slots.
 
 - Divide by zero, `|a| < |b|`, `|b| == 1` (including `INT_MIN / -1` at every
   SEW), and `|a| == |b|` finish in two cycles (`ST_PREP`).

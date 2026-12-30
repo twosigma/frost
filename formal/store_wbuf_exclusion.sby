@@ -1,17 +1,20 @@
 [tasks]
-prove
-cover
+prove prove_mode
+cover cover_mode
+rvy_hybrid_prove prove_mode rvy
+rvy_hybrid_cover cover_mode rvy
 
 [options]
-prove: mode prove
-prove: depth 2
-cover: mode cover
-cover: depth 5
+prove_mode: mode prove
+prove_mode: depth 2
+cover_mode: mode cover
+cover_mode: depth 5
 
 [engines]
 smtbmc boolector
 
 [script]
+rvy: verilog_defines -D FROST_RVY=1 -D FROST_RVY_HYBRID=1
 read -sv riscv_pkg.sv
 read -formal -D WBUF_EXCLUSION_PROOF -sv store_wbuf.sv
 hierarchy -top store_wbuf
@@ -20,7 +23,8 @@ prep -top store_wbuf
 select -assert-none t:$assume
 select -assert-none t:$check r:FLAVOR=assume %i
 select -assert-count 4 t:$check r:FLAVOR=assert %i
-select -assert-count 4 t:$check r:FLAVOR=cover %i
+~rvy: select -assert-count 4 t:$check r:FLAVOR=cover %i
+rvy: select -assert-count 6 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

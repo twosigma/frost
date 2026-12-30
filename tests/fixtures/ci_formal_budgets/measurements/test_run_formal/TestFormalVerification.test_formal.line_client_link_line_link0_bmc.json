@@ -3,6 +3,14 @@
     "seconds": 1469.0,
     "source": "ci-46749865194",
     "memory_peak_bytes": 506875495,
-    "memory_source": "ci-50307577876"
+    "memory_source": "ci-50307577876",
+    "observations": [
+      {
+        "seconds": 244.476,
+        "source": "coherence-queue",
+        "parallel_workers": 3,
+        "memory_peak_bytes": 5468184576
+      }
+    ]
   }
 }
