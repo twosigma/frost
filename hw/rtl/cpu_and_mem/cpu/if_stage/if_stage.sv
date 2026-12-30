@@ -1657,11 +1657,10 @@ module if_stage #(
   // Zyhybrid: instruction memory holds the capability-mode table's fields
   // (riscv_pkg::imem_make_sideband). In Integer Pointer Mode the 16-bit
   // encodings are the RV64C ones (riscv-priv-integration.adoc, "16-bit RVY
-  // instructions available"; Zcd included), so each compressed halfword is
-  // expanded again from the raw parcel by the reference decoder with the
-  // RV64C table, and its fields are taken from that expansion as
-  // imem_make_sideband takes them from its own (rvc_predecode_equiv checks
-  // the two expansions equal, and the fields theirs). A native halfword's
+  // instructions available", including Zcd). Convert the stored expansion
+  // directly so the raw parcel need only drive the queue and jump checks.
+  // rvc_predecode_equiv compares the result to the RV64C decoder for
+  // every compressed parcel, including illegal ones. A native halfword's
   // fields do not depend on the mode. The mode changes only at a flush,
   // which empties the fetch path, and is the PCC's already in the cycle
   // after it (cpu_ooo checks it), so every parcel is expanded in the mode it
@@ -1674,12 +1673,12 @@ module if_stage #(
     logic [31:0] expanded;
     logic illegal;
     logic int_table;
-    rvc_decompressor int_decompressor (
-        .i_instr_compressed(hw_raw[h]),
-        .o_instr_expanded(expanded),
-        .o_is_compressed(),
-        .o_illegal(illegal),
-        .i_int_mode(1'b1)
+    rvc_integer_expansion int_decompressor (
+        .i_cap({
+          hw_rvc_extra_cap[h][22:15], hw_rvc_b24_20_cap[h], hw_rvc_rs1_rest_cap[h][2:1],
+          hw_rvc_src_hot_cap[h], hw_rvc_rs1_rest_cap[h][0], hw_rvc_extra_cap[h][14:0]
+        }),
+        .o_integer({illegal, expanded})
     );
     assign int_table = i_rvy_int_mode && (hw_raw[h][1:0] != 2'b11);
     // rs1 (bits [19:15]) split as the sideband holds it: bits [2:1] and the

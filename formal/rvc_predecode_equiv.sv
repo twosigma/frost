@@ -53,6 +53,28 @@ module rvc_predecode_equiv;
   assign source_fields = riscv_pkg::imem_rvc_source_fields(parcel, rd_is_x2);
   logic [riscv_pkg::ImemSidebandWidth-1:0] paired_sideband;
   assign paired_sideband = riscv_pkg::imem_make_sideband({parcel, parcel});
+`ifdef FROST_RVY_HYBRID
+  // Apply the IF conversion to the actual stored fields. They include
+  // the split source register, separate from the rest of the expansion.
+  wire [22:0] extra = paired_sideband[riscv_pkg::ImemSbRvcExtraLoLsb+:23];
+  wire [ 2:0] rest = paired_sideband[riscv_pkg::ImemSbRvcRs1RestLoLsb+:3];
+  wire [32:0] integer_expansion;
+  rvc_integer_expansion convert (
+      .i_cap({
+        extra[22:15],
+        paired_sideband[riscv_pkg::ImemSbRvcBits24To20LoLsb+:5],
+        rest[2:1],
+        paired_sideband[riscv_pkg::ImemSbRvcSourceHotLoLsb+:2],
+        rest[0],
+        extra[14:0]
+      }),
+      .o_integer(integer_expansion)
+  );
+  always_comb begin
+    if (int_mode && parcel[1:0] != 2'b11)
+      p_integer_expansion : assert (integer_expansion == {illegal, expanded});
+  end
+`endif
   // Either half of a fetch word can supply slot 2. An RV64C direct jump
   // expands to JAL x0 and cannot carry the illegal bit that suppresses
   // checkpoint allocation. Check the provider independently of the CPU.
