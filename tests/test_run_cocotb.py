@@ -5427,7 +5427,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.tomasulo.store_queue.test_store_queue",
         hdl_toplevel_module="store_queue",
         description="Store-queue allocation, rejection at capacity and refill with "
-        "byte checks, concurrent address updates, forwarding, "
+        "byte and capability granule checks, concurrent address updates, forwarding, "
         "tag reuse, pipelined committed writes, drain, recovery, "
         "and scalar/Zicbom ordering against vector memory across Svpbmt aliases",
     ),

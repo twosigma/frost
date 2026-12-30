@@ -37,11 +37,17 @@ owner. The advance check uses the live slots sampled at the prior edge.
 The write buffer names the beats of the stores that have left the queue
 (see [Loads](#write-buffer)).
 
-The scan in [`sq_forwarding_unit.sv`](sq_forwarding_unit.sv) works at
-dword granularity, following the
-[data-tier bus contract](../../../../README.md#data-tier-bus-contract): two
-accesses conflict when they fall in the same aligned dword and their byte
-masks intersect.
+The scan in [`sq_forwarding_unit.sv`](sq_forwarding_unit.sv) follows the
+[data-tier bus contract](../../../../README.md#data-tier-bus-contract).
+Two scalar accesses conflict when they fall in the same aligned dword
+and their byte masks intersect.
+
+With RVY the scan compares the block address once per entry and uses the
+low six bits to determine overlap within it. If either access transfers a
+capability, both dwords of its 16-byte granule conflict. Only a capability
+store can forward a capability load, including the stored tag. A scalar
+store to either half makes the capability load wait for memory. A scalar
+load also waits behind a capability store.
 
 | Outcome | When | The load then |
 |---------|------|---------------|
@@ -154,7 +160,7 @@ per-entry decisions have been reduced. Uncached
 completion includes the last-beat decision before address classification;
 every cached launch completes its entry. These are the same launch and
 completion conditions with no added state or cycles.
-Every store is a single 64-bit beat: sub-dword data is replicated across the
+A scalar store uses one 64-bit beat. Sub-dword data is replicated across the
 beat and the byte strobe selects the lanes. A `cbo.zero` entry keeps `rs1`
 as its address. A cached block launches one write at the naturally aligned
 block base with zero data, every strobe set and `o_coherent_write_zero`.
