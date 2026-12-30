@@ -226,6 +226,33 @@ for ax in ("aw", "ar"):
 
 EXCLUSIVE = [
     Case(
+        "younger_exclusive_replaces_pending_read",
+        "",
+        [
+            EX,
+            EX | dict(araddr=8),
+            R | dict(rresp=1),
+            R | dict(rresp=2),
+            EX_WRITE,
+            B,
+        ],
+        UNPAIRED,
+    ),
+    Case(
+        "other_pending_reads_keep_exclusive_pair",
+        "",
+        [
+            EX,
+            AR | dict(araddr=8),
+            EX | dict(arid=1, araddr=16),
+            R | dict(rresp=1),
+            EX_WRITE,
+            B | dict(bresp=1),
+            R,
+            R | dict(rid=1),
+        ],
+    ),
+    Case(
         "paired_exokay",
         "",
         [
