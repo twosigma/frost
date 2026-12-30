@@ -4240,7 +4240,8 @@ FORMAL_TARGETS = [
         "Vector head with RVY: nothing leaves for memory or translation that the "
         "authorising capability does not allow, on every path, tiles and stride spans "
         "included, and for every active element; a refused element or segment raises "
-        "exactly its CHERI fault and uses no translation",
+        "exactly its CHERI fault and uses no translation, and a head mismatch holds "
+        "a started run in the capability check's states",
         tasks=(
             "prove",
             "prove_v256",
@@ -4255,6 +4256,8 @@ FORMAL_TARGETS = [
             "hybrid_cover",
             "hybrid_translated_cover",
             "hybrid_fault_cover",
+            "run_hold_prove",
+            "hybrid_run_hold_prove",
         ),
     ),
     FormalTarget(
@@ -11976,6 +11979,10 @@ SBY_TASKS = [
     ("hybrid_prove", "RVY: prove the capability check in the Zyhybrid build"),
     ("hybrid_prove_v256", "RVY: prove the Zyhybrid build's vector check at VLEN 256"),
     ("hybrid_prove_v512", "RVY: prove the Zyhybrid build's vector check at VLEN 512"),
+    (
+        "hybrid_run_hold_prove",
+        "RVY: a head mismatch holds a started run in the Zyhybrid build's states",
+    ),
     ("tile_cover", "RVY: reach tiles and strided loads as one span, taken and refused"),
     ("translated_cover", "RVY: reach reused translations, taken and refused"),
     (

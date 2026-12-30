@@ -1617,6 +1617,18 @@
       "task": "hybrid_fault_cover",
       "seconds": 49,
       "source": "local-rvy-vector-head"
+    },
+    {
+      "target": "vec_head_rvy",
+      "task": "run_hold_prove",
+      "seconds": 7,
+      "source": "local-rvy-vector-head"
+    },
+    {
+      "target": "vec_head_rvy",
+      "task": "hybrid_run_hold_prove",
+      "seconds": 9,
+      "source": "local-rvy-vector-head"
     }
   ],
   "mutations": [

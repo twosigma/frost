@@ -4450,6 +4450,9 @@ module vec_head_mmu #(
   //      beat's address is mapped NC or IO, in either page of a segment.
   function automatic logic f_is_run_hold_state(input hm_state_e st);
     case (st)
+`ifdef FROST_RVY
+      HM_RVY_FIELD_ADDR, HM_RVY_FIELD_CHECK, HM_RVY_FIELD_NEXT: f_is_run_hold_state = 1'b1;
+`endif
       HM_RUN_SEEK, HM_RUN_IDX, HM_RUN_IDX_CAP, HM_RUN_IDX_ADD,
       HM_RUN_ADDR, HM_RUN_SPLIT,
       HM_CHECK_P0, HM_WALK_REQ_P0, HM_WALK_EVAL_P0,
@@ -4473,6 +4476,17 @@ module vec_head_mmu #(
     endcase
   endfunction
 
+  // RVY: the capability check of a whole range and the search for a segment's
+  // refused field have states of their own.
+  logic f_state_rvy_span, f_state_rvy_field;
+`ifdef FROST_RVY
+  assign f_state_rvy_span = (state_q == HM_RVY_SPAN);
+  assign f_state_rvy_field = (state_q == HM_RVY_FIELD_ADDR) ||
+      (state_q == HM_RVY_FIELD_CHECK) || (state_q == HM_RVY_FIELD_NEXT);
+`else
+  assign f_state_rvy_span  = 1'b0;
+  assign f_state_rvy_field = 1'b0;
+`endif
   logic f_state_nonrun_only;
   logic f_state_run_pre_addr;
   logic f_state_run_post_addr;
@@ -4485,7 +4499,7 @@ module vec_head_mmu #(
   assign f_walk_ppn0 = walk_pa[0][12+:riscv_pkg::VmtPpnBits];
   assign f_walk_ppn1 = walk_pa[1][12+:riscv_pkg::VmtPpnBits];
   always_comb begin
-    f_state_nonrun_only =
+    f_state_nonrun_only = f_state_rvy_span ||
         (state_q == HM_SPAN1_ADD) || (state_q == HM_SPAN2) ||
         (state_q == HM_P1_SPAN0) || (state_q == HM_P1_SPAN1) ||
         (state_q == HM_P1_SPAN1_ADD) || (state_q == HM_P1_SPAN1_TVAL) ||
@@ -4510,7 +4524,8 @@ module vec_head_mmu #(
     // verilog_format: off
     // Only an unpublished span can take the tile retry. The registered
     // span flag survives a successful handoff until the next idle cycle.
-    f_private_span = (state_q == HM_SPAN0) || (state_q == HM_SPAN1) ||
+    f_private_span = f_state_rvy_span || f_state_rvy_field ||
+        (state_q == HM_SPAN0) || (state_q == HM_SPAN1) ||
         (state_q == HM_SPAN1_ADD) || (state_q == HM_SPAN2) ||
         (state_q == HM_P1_SPAN0) || (state_q == HM_P1_SPAN1) ||
         (state_q == HM_P1_SPAN1_ADD) || (state_q == HM_P1_SPAN1_TVAL) ||
