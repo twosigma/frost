@@ -45,6 +45,26 @@ from models.bf16_ref import (  # noqa: E402
 del sys.path[:2]
 
 
+@pytest.mark.parametrize(
+    ("row", "vector", "want"),
+    (
+        ("100", False, ("zfbfmin",)),
+        ("010", True, ("zvfbfmin",)),
+        ("111", True, ("zfbfmin", "zvfbfmin", "zvfbfwma")),
+    ),
+)
+def test_bf16_short_extension_list(
+    row: str, vector: bool, want: tuple[str, ...]
+) -> None:
+    """Publish BF16 even when the list lacks half precision and AIA."""
+    profile = Profile(row, vector=vector, half=False)
+    base = ("i", "m", "a", "f", "d", "c") + (("v",) if vector else ())
+    assert profile.device_tree(base) == (*base, *want)
+    stale = ("zfbfmin", "zvfbfmin", "zvfbfwma")
+    assert profile.device_tree((*base, *stale)) == (*base, *want)
+    assert profile.device_tree((*base, "smaia")) == (*base, *want, "smaia")
+
+
 def test_directed_bits_and_flags() -> None:
     """Include the independent tininess, cancellation and signed borrow witnesses."""
     for a, b, c, rm, expected, flags in MAC_CASES:
