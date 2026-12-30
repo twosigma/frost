@@ -74,6 +74,7 @@ EXTERNAL = {1: 0x0123_4567_89AB_CDEF, 2: 0x0F1E_2D3C_4B5A_6978, 3: 0x1F00}
 STATION = {
     "LOAD": RS_MEM,
     "STORE": RS_MEM,
+    "YTAGR": RS_MUL,
     "MUL": RS_MUL,
     "MULH": RS_MUL,
     "MULHSU": RS_MUL,
@@ -136,6 +137,8 @@ def evaluate(program: dict[str, Op], label: str) -> int:
 
     a = value(op.src1)
     b = op.imm if op.imm is not None else value(op.src2)
+    if op.name == "YTAGR":
+        return int(cap.tag_of(a))
     if op.name == "YMV":
         return a
     if op.name in ("YADD", "YADDRW", "YSH2ADD"):
@@ -357,7 +360,7 @@ if RVY:
 
     @cocotb.test()
     async def test_two_dependent_capability_chains(dut: Any) -> None:
-        """Cross checked values and tags between the two integer issue ports."""
+        """Cross checked values between ALU ports and read both tags via MUL_RS."""
         iface, _ = await setup_test(dut)
         # E=0 and bounds [0x80000100, 0x80001000). Replacing the address
         # with 0x1f00 loses the tag. The other chain stays in the root.
@@ -375,6 +378,8 @@ if RVY:
                 "d": Op("YADD", "p", 0, imm=17),
                 "e": Op("YMV", "d", 0),
                 "f": Op("YMV", "c", 0),
+                "g": Op("YTAGR", "e", 0),
+                "h": Op("YTAGR", "f", 0),
             }
             issues, results, _ = await run_program(iface, dut, program, releases={3: 1})
             first = single_issues(issues)
@@ -382,6 +387,8 @@ if RVY:
             for offset, pair in ((0, "pq"), (2, "cd"), (3, "ef")):
                 for port, label in enumerate(pair):
                     assert first[label] == (start + offset, f"int{port}"), first
+            assert first["g"] == (start + 4, "mul"), first
+            assert first["h"] == (start + 5, "mul"), first
             assert set(results) == computed(program)
             assert cap.tag_of(results["e"]) != crossed
             assert cap.tag_of(results["f"]) == crossed

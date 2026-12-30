@@ -418,8 +418,9 @@ whenever `INT_B2B_WAKEUP=1`; see [dual issue](#dual-issue-int_rs)).
   their load on every ready cycle, including idle ones. MEM_RS and MUL_RS read
   their copy on `i_b2b_lane_valid` and `i_b2b_lane_tag` (`B2B_EXTERNAL_LANES`).
 - MEM_RS and MUL_RS store the ALU result in the stage-2 operand register that
-  otherwise holds the resident or repair value, with no CDB bypass mask, so
-  the operand mux after stage 2 is unchanged. MEM_RS's pre-issue look-ahead
+  otherwise holds the resident or repair value. With RVY, MUL_RS also
+  selects the CDB value before this register so MULW and the vector
+  length calculation see the final operand directly. MEM_RS's pre-issue look-ahead
   counts the lanes in every candidate ready vector, so the load queue's match
   still names the entry that issues.
 
@@ -564,7 +565,7 @@ station does:
 | `ISSUE_CDB_TAG_SHADOW` | 0 | 1 on INT | A second src1/src2 tag bank used only by the same-cycle bypass; equal to the main tags for every valid entry |
 | `ISSUE_CDB_META_ANCHORS` | 0 | 1 on INT and MUL | The issue compares use separate valid and tag inputs (`i_issue_cdb_*`). Both stations can merge early load tags into the registered lanes. INT can also wake on an early multiply product |
 | `ISSUE_CDB_TAG_BANKS` | 1 | 4 on INT | With `ISSUE_CDB_META_ANCHORS`, entry e's issue compares read copy `e * ISSUE_CDB_TAG_BANKS / DEPTH` of the issue tags (`i_issue_cdb_tag_bank`, `i_issue_cdb_2_tag_bank`), so each copy serves one contiguous group of entries, an equal share when `ISSUE_CDB_TAG_BANKS` divides `DEPTH`; each `i_issue_cdb_tag_bank` copy must equal `i_issue_cdb_tag` and each `i_issue_cdb_2_tag_bank` copy `i_issue_cdb_2_tag` (simulation asserts both). 1 uses the single tags |
-| `CAPTURE_PRIMARY_EFFECTIVE_OPERANDS` | 0 | 1 on INT | Port 0 registers final src1/src2 values at issue instead of muxing CDB values after stage 2; requires `HAS_SRC3=0` |
+| `CAPTURE_PRIMARY_EFFECTIVE_OPERANDS` | 0 | 1 on INT and, with RVY, MUL | Port 0 registers final src1/src2 values at issue instead of muxing CDB values after stage 2; requires `HAS_SRC3=0` |
 | `BRANCH_PREDICATE_TAG_ANCHOR` | 0 | 1 on INT | A copy of the stage-2 ROB tag drives `o_branch_predicate_tag` for branch resolution's checkpoint and age compares; off, the output is the stage-2 tag |
 
 ## Verification
