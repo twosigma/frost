@@ -21,11 +21,9 @@ output separately for each reset.
 
     compare_console.py [--profile P] expected/purecap/jumps.console jumps.console[.xz]
 
-Exit status: 0 when the console equals the reference, 1 when it differs
-(missing lines, extra lines, extra boots, wrong banner or wrong verdict), and
-2 when the reference is incomplete or invalid (including interior verdicts)
-or the input cannot be compared cleanly (empty file, interior verdict, or
-simulator log messages present).
+Exit status 0 means the console matches the reference. Exit status 1 means
+it differs. Exit status 2 means a file cannot be compared, including when a
+verdict appears before its final line.
 """
 
 import argparse
