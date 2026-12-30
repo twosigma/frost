@@ -147,8 +147,6 @@ firmware: all dtb
 
 
 ifeq ($(RVY_HYBRID),1)
-# The clock is in the source's name only, so the tree is compiled every time.
-.PHONY: $(VCU118_DTB)
 $(VCU118_DTS): $(wildcard ../../boards/vcu118/dts/*)
 	mkdir -p "$(BUILD_DIR)"
 	python3 ../../boards/vcu118/dts/gen_device_tree.py --variant $(HYBRID_VARIANT) \
@@ -156,7 +154,8 @@ $(VCU118_DTS): $(wildcard ../../boards/vcu118/dts/*)
 endif
 
 dtb: $(VCU118_DTB)
-# The profile and ISA switches can change between invocations.
+# The clock (in the hybrid source's name only), the profile and ISA switches
+# can change between invocations, so the tree is compiled every time.
 .PHONY: $(VCU118_DTB)
 ifeq ($(VECTOR),1)
 # The vector trees are for VLEN 256 and the default vector settings;
