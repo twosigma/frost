@@ -1546,7 +1546,11 @@ Sail lacks AIA. S and U probes check FCSR access with the machine enables clear.
 
 FROST starts in M with FS Initial, VS Off, MIE and MPRV clear, and
 `mcause` zero for every reset source. The `misa` CSR accepts writes and
-keeps its build-time value. Both counter-enable registers reset
+keeps its build-time value. With RVY, `misa.Y` reads one. A purecap hart
+clears `misa.C` because the RV64D compressed floating-point transfers
+(Zcd) are replaced by capability transfers. Zca and 16-bit instruction
+alignment remain available. Zyhybrid retains `misa.C` because it provides
+Zcd in Integer Pointer Mode. Both counter-enable registers reset
 to `0x7ff`, `mcountinhibit` to zero and `stimecmp` to all ones.
 
 | Field | FROST readback |

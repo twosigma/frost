@@ -40,6 +40,12 @@ MPERF_DATAH = 0xFC1
 MPERF_COUNT = 0xFC2
 MASK32 = (1 << 32) - 1
 L1D_MISS_SUM = 119  # cache counter 13
+# RV64D needs Zcd to advertise C. Only the purecap build lacks Zcd.
+MISA = (
+    0x8000_0000_0194_112B
+    if RVY and not RVY_HYBRID
+    else 0x8000_0000_0094_112F | (int(RVY) << 24)
+)
 
 
 class PerfHistory:
@@ -1372,7 +1378,7 @@ async def test_rv64_csr_reset_image(dut: Any) -> None:
         0x10A: (1 << 9) if RVY and not RVY_HYBRID else 0,
         0x14D: (1 << 64) - 1,
         0x300: (10 << 32) | (1 << 13),  # SXL, UXL, FS Initial
-        0x301: 0x8000_0000_0094_112F | (int(RVY) << 24),
+        0x301: MISA,
         0x306: 0x7FF,
         0x30A: (1 << 9) if RVY and not RVY_HYBRID else 0,
         0x7B0: 0x4000_0013,  # xdebugver, mprven, prv
@@ -1463,7 +1469,7 @@ async def test_rv64_csr_warl_fields(dut: Any) -> None:
     pmm_present = not RVY or RVY_HYBRID
     for value in (0, ones):
         await s.access(0x301, value, 1)
-        assert await s.access(0x301) == 0x8000_0000_0094_112F | (int(RVY) << 24)
+        assert await s.access(0x301) == MISA
     for field in (3, 2, 1, 0):
         # Interrupt vectors keep BASE and bit 0 of MODE.
         for address in (0x305, 0x105):
