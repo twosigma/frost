@@ -22,6 +22,7 @@ of each change, so even an unexpected successful access is observable.
 from collections import Counter
 from collections.abc import Iterator, Mapping
 
+from config import RVY
 from cocotb_tests.imsic.imsic_model import (
     EIDELIVERY,
     EIE0,
@@ -46,9 +47,16 @@ X3_ARGS = (
     "-DFROST_WIDE_DDR_TEST",
 )
 SE = 1 << 63
-MSTATEEN0 = 0xDC00_0000_0000_0000
+TIDC = 1 << 3
+MSTATEEN0_BASE = 0xDC00_0000_0000_0000
+MSTATEEN0 = MSTATEEN0_BASE | (TIDC if RVY else 0)
 # Extension, body name and ordered architectural observations.
 Record = tuple[str, str, dict[str, int]]
+
+
+def _mstateen0_mask(*, rvy: bool) -> int:
+    """Return the writable mstateen0 mask (adding TIDC bit 3 under RVY)."""
+    return MSTATEEN0_BASE | (TIDC if rvy else 0)
 
 
 def check_profile(app: str | None, env: Mapping[str, str]) -> None:
@@ -80,7 +88,8 @@ def _probe(
     }
 
 
-def _machine_gates() -> Iterator[Record]:
+def _machine_gates(*, rvy: bool = RVY) -> Iterator[Record]:
+    mstateen0 = _mstateen0_mask(rvy=rvy)
     # The required bit numbers are independent of the program's CSR masks.
     probes = (
         # Name, CSR, required enables, attempted value, old value, denied/allowed state.
@@ -100,9 +109,9 @@ def _machine_gates() -> Iterator[Record]:
         ("S", "IMSIC", 1 << 58),
         ("S", "CSRIND+AIA", 0x18 << 56),
         ("S", "CSRIND+IMSIC", 0x14 << 56),
-        ("S", "all", MSTATEEN0),
+        ("S", "all", mstateen0),
         ("S", "revoked", 0),
-        ("U", "all", MSTATEEN0),
+        ("U", "all", mstateen0),
     ):
         user = mode == "U"
         for name, csr, required, source, previous, after in probes:
@@ -115,7 +124,9 @@ def _machine_gates() -> Iterator[Record]:
     yield "Smstateen", "odd EIP", {**_probe(0x151, False, MASK64, 0), "siselect": 0x81}
 
 
-def _nested_gates() -> Iterator[Record]:
+def _nested_gates(*, rvy: bool = RVY) -> Iterator[Record]:
+    mstateen0 = _mstateen0_mask(rvy=rvy)
+    sstateen0_all = TIDC if rvy else 0
     for setting, pattern in (
         ("off", 0),
         ("SE0", 1),
@@ -127,15 +138,16 @@ def _nested_gates() -> Iterator[Record]:
     ):
         for n in range(4):
             enabled = bool(pattern & (1 << n))
-            mask = MSTATEEN0 if n == 0 else SE
+            mask = mstateen0 if n == 0 else SE
             value = mask if pattern == 15 else SE if enabled else 0
+            sstateen = sstateen0_all if (n == 0 and pattern == 15) else 0
             yield (
                 "Ssstateen",
                 f"{setting} S sstateen{n}",
                 {
                     "mstateen": value,
                     **_probe(0x10C + n, enabled, MASK64, 0),
-                    "sstateen": 0,
+                    "sstateen": sstateen,
                 },
             )
             if pattern == 15:
@@ -144,7 +156,7 @@ def _nested_gates() -> Iterator[Record]:
                     f"U sstateen{n}",
                     {
                         **_probe(0x10C + n, False, MASK64, 0, user=True),
-                        "sstateen": 0,
+                        "sstateen": sstateen,
                     },
                 )
                 for mode in ("S", "U"):
@@ -216,7 +228,7 @@ def _delivery(supervisor: bool) -> Iterator[Record]:
         yield extension, name, fields
 
 
-def records() -> Iterator[Record]:
+def records(*, rvy: bool = RVY) -> Iterator[Record]:
     """Yield all expected bodies and the uncounted profile and exit checks."""
     yield (
         "",
@@ -229,8 +241,8 @@ def records() -> Iterator[Record]:
             **{f"mstateen{i} reset": 0 for i in range(4)},
         },
     )
-    yield from _machine_gates()
-    yield from _nested_gates()
+    yield from _machine_gates(rvy=rvy)
+    yield from _nested_gates(rvy=rvy)
     yield from _delivery(False)
     yield "", "delegation", {"mideleg": 1 << 9}
     yield from _delivery(True)
@@ -267,14 +279,14 @@ DWORDS = sum(len(fields) for _, _, fields in records())
 SIGNATURE_WORDS = 2 * (DWORDS + 1)
 
 
-def check_signature(words: list[int]) -> dict[str, int]:
+def check_signature(words: list[int], *, rvy: bool = RVY) -> dict[str, int]:
     """Check the length-prefixed BRAM signature and report completed body counts."""
     assert len(words) == SIGNATURE_WORDS, f"Wrong signature size {len(words)} words"
     values = [lo | (hi << 32) for lo, hi in zip(words[::2], words[1::2], strict=True)]
     assert values[0] == DWORDS, f"Program wrote {values[0]} dwords, expected {DWORDS}"
     counts: Counter[str] = Counter()
     index = 1
-    for extension, name, fields in records():
+    for extension, name, fields in records(rvy=rvy):
         for field, expected in fields.items():
             actual = values[index]
             assert actual == expected, (

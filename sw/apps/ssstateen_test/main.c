@@ -107,7 +107,7 @@ __attribute__((naked)) static void fp_access(void)
 #define CSRIND (1ul << 60)
 #define AIA (1ul << 59)
 #define IMSIC (1ul << 58)
-#define MASK (SE | ENV | CSRIND | AIA | IMSIC)
+#define MASK (SE | ENV | CSRIND | AIA | IMSIC | TIDC)
 
 #define WARL(reg, mask)                                                                            \
     do {                                                                                           \
@@ -142,6 +142,7 @@ static void enable(unsigned long value)
 
 int main(void)
 {
+    const unsigned long TIDC = (csr_read(misa) & (1ul << 24)) ? 8ul : 0ul;
     csr_write(mie, 0ul);
     csr_write(mtvec, (unsigned long) handler);
     csr_write(medeleg, 0ul);
@@ -151,6 +152,11 @@ int main(void)
     WARL(0x30e, SE);
     WARL(0x30f, SE);
     WARL(0x10c, 0ul);
+    if (TIDC) {
+        csr_write(0x30c, TIDC);
+        WARL(0x10c, TIDC);
+        csr_write(0x30c, 0ul);
+    }
     WARL(0x10d, 0ul);
     WARL(0x10e, 0ul);
     WARL(0x10f, 0ul);
@@ -177,8 +183,12 @@ int main(void)
                 enable(enabled ? ~0ul : 0ul);
                 probe(supervisors[i], modes[mode], mode == 2 || (mode == 1 && !enabled) ? 9 : 0);
                 if (mode == 0 || (mode == 1 && enabled))
-                    for (unsigned int n = 0; n < 7; n++)
-                        check("zero-only S state", values[n], 0);
+                    for (unsigned int n = 0; n < 7; n++) {
+                        unsigned long want =
+                            (i == 0 && enabled && (n == 2 || n == 3 || n == 5 || n == 6)) ? TIDC
+                                                                                          : 0ul;
+                        check("S stateen value", values[n], want);
+                    }
             }
             for (unsigned int i = 0; i < sizeof(absent) / sizeof(absent[0]); i++)
                 probe(absent[i], modes[mode], 9);
