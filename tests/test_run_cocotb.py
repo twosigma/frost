@@ -11784,7 +11784,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="cpu_tb",
         description=(
             "Precise trap records, cycle-by-cycle IMSIC and interrupt entry and priority, "
-            "WFI wake and resume, delegation changes and MRET redirects in cpu_tb"
+            "WFI wake and resume, delegation changes, MRET redirects and purecap "
+            "memory fault priority in cpu_tb"
         ),
     ),
     "cpu_cdb_progress": CocotbRunConfig(
