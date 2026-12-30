@@ -179,6 +179,10 @@ def variant_extension_lines(
 ) -> list[list[str]]:
     """Apply a variant's additions and removals, keeping the base's line breaks.
 
+    An addition follows the name it is anchored to, except that a single letter
+    follows the last single letter of that line, so the riscv,isa letters stay
+    in canonical order ("y" comes after "v").
+
     svyrg overrides SVYRG_RTL_MERGED; it has an effect on RVY variants only.
     """
     additions = list(variant.add)
@@ -192,7 +196,10 @@ def variant_extension_lines(
         line = next((line for line in lines if after in line), None)
         if line is None:
             raise DescriptionError(f"{name} follows {after}, which is not listed")
-        line.insert(line.index(after) + 1, name)
+        position = line.index(after) + 1
+        if len(name) == 1:
+            position = max(i for i, other in enumerate(line) if len(other) == 1) + 1
+        line.insert(position, name)
         listed.add(name)
     for name in variant.remove:
         line = next((line for line in lines if name in line), None)

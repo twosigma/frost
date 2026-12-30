@@ -132,6 +132,16 @@ def test_hybrid_vector_tree_adds_the_vector_build_s_extensions() -> None:
     assert len(re.findall(r"(?:timebase|clock)-frequency = <125000000>;", clocked)) == 5
 
 
+def test_single_letters_are_in_canonical_order() -> None:
+    """The letters of every riscv,isa keep the standard order, "y" after "v"."""
+    generator = _generator()
+    for name in generator.VARIANTS:
+        isa, extensions = generator.advertised(name)
+        letters = isa.removeprefix("rv64").split("_")[0]
+        assert list(letters) == sorted(letters, key="imafdqlcbkjtpvhy".index), name
+        assert [e for e in extensions if len(e) == 1] == list(letters), name
+
+
 @pytest.mark.skipif(shutil.which("dtc") is None, reason="dtc is not installed")
 @pytest.mark.parametrize("clock", (125_000_000, 162_500_000))
 def test_hybrid_vector_tree_compiles(clock: int, tmp_path: Path) -> None:
