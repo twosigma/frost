@@ -408,18 +408,46 @@ module axi_coherent_bridge #(
   assign w_step_last = (w_beat_q + 8'd1) == w_len_q;
 
   // B: the head entry answers once its beats are in and its lines answered.
+  // Register the valid verdict one clock ahead so o_axi_bvalid comes straight
+  // from a flop instead of a table lookup.
+  logic b_valid_q;
   logic b_ready_head;
   assign b_ready_head = (wbt_count_q != '0) && wbt_done_q[wbt_head_q] &&
       (wbt_out_q[wbt_head_q] == '0);
-  assign o_axi_bvalid = b_ready_head;
+  assign o_axi_bvalid = b_valid_q;
   assign o_axi_bid = wbt_id_q[wbt_head_q];
   assign o_axi_bresp = (wbt_code_q[wbt_head_q] != RespOkay) ? wbt_code_q[wbt_head_q] :
       (wbt_err_q[wbt_head_q] ? RespSlvErr : RespOkay);
   logic b_fire;
   assign b_fire = o_axi_bvalid && i_axi_bready;
 
+  logic [WRITE_BURSTS-1:0] wbt_done_n;
+  logic [OutBits-1:0] wbt_out_n[WRITE_BURSTS];
+  logic [WbtCountBits-1:0] wbt_count_n_hold, wbt_count_n_pop;
+  logic [WbtBits-1:0] wbt_head_pop;
+  logic b_ready_next_hold, b_ready_next_pop, b_ready_next;
+  always_comb begin
+    wbt_done_n = wbt_done_q;
+    if (aw_q_valid) wbt_done_n[wbt_tail_q] = 1'b0;
+    if (w_burst_end) wbt_done_n[w_idx_q] = 1'b1;
+    for (int k = 0; k < int'(WRITE_BURSTS); k++) begin
+      wbt_out_n[k] = wbt_out_q[k] +
+          OutBits'(w_seal_any && (w_idx_q == WbtBits'(k))) -
+          OutBits'(resp_write && (w_id_burst_q[resp_sub] == WbtBits'(k)));
+    end
+  end
+  assign wbt_count_n_hold = wbt_count_q + WbtCountBits'(aw_q_valid);
+  assign wbt_count_n_pop = wbt_count_q + WbtCountBits'(aw_q_valid) - WbtCountBits'(1);
+  assign wbt_head_pop = wbt_head_q + 1'b1;
+  assign b_ready_next_hold = (wbt_count_n_hold != '0) && wbt_done_n[wbt_head_q] &&
+      (wbt_out_n[wbt_head_q] == '0);
+  assign b_ready_next_pop = (wbt_count_n_pop != '0) && wbt_done_n[wbt_head_pop] &&
+      (wbt_out_n[wbt_head_pop] == '0);
+  assign b_ready_next = b_fire ? b_ready_next_pop : b_ready_next_hold;
+
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
+      b_valid_q    <= 1'b0;
       aw_q_valid   <= 1'b0;
       wbt_count_q  <= '0;
       wbt_head_q   <= '0;
@@ -508,11 +536,8 @@ module axi_coherent_bridge #(
         w_id_busy_q[resp_sub] <= 1'b0;
         if (i_line_resp_error) wbt_err_q[w_id_burst_q[resp_sub]] <= 1'b1;
       end
-      for (int k = 0; k < int'(WRITE_BURSTS); k++) begin
-        wbt_out_q[k] <= wbt_out_q[k] +
-            OutBits'(w_seal_any && (w_idx_q == WbtBits'(k))) -
-            OutBits'(resp_write && (w_id_burst_q[resp_sub] == WbtBits'(k)));
-      end
+      for (int k = 0; k < int'(WRITE_BURSTS); k++) wbt_out_q[k] <= wbt_out_n[k];
+      b_valid_q <= b_ready_next;
     end
   end
 
@@ -653,10 +678,13 @@ module axi_coherent_bridge #(
   );
 `endif
 
+  // Register the R valid verdict one clock ahead so o_axi_rvalid comes
+  // straight from a flop instead of segment and buffer-valid lookups.
+  logic r_valid_q;
   logic r_beat_ready;
   assign r_beat_ready = (rbt_count_q != '0) && (seg_count_q != '0) &&
       (r_seg_err || rbuf_valid_q[r_seg_sub]);
-  assign o_axi_rvalid = r_beat_ready;
+  assign o_axi_rvalid = r_valid_q;
   assign o_axi_rid = r_id_q;
   assign o_axi_rlast = r_last_q;
   always_comb begin
@@ -668,10 +696,42 @@ module axi_coherent_bridge #(
     else o_axi_rresp = rbuf_rdata[LineBits] ? RespSlvErr : RespOkay;
   end
   logic r_fire, r_seg_done, r_burst_done;
+  logic r_seg_done_if1, r_burst_done_if1, seg_push;
   assign r_fire = o_axi_rvalid && i_axi_rready;
   // An error burst's single segment covers all of its beats.
-  assign r_seg_done = r_fire && (r_err_q ? r_last_q : r_seg_end_q);
-  assign r_burst_done = r_fire && r_last_q;
+  assign r_seg_done_if1 = r_err_q ? r_last_q : r_seg_end_q;
+  assign r_burst_done_if1 = r_last_q;
+  assign r_seg_done = r_fire && r_seg_done_if1;
+  assign r_burst_done = r_fire && r_burst_done_if1;
+  assign seg_push = i_advance && (i_err_q || i_issue);
+
+  logic [RbtCountBits-1:0] rbt_count_n0, rbt_count_n1;
+  logic [SegCountBits-1:0] seg_count_n0, seg_count_n1;
+  logic [SegBits-1:0] sh_n1;
+  logic [SubIdBits-1:0] seg_sub_n0, seg_sub_n1;
+  logic seg_err_n0, seg_err_n1;
+  logic [NumSubIds-1:0] rbuf_v_n0, rbuf_v_n1;
+  logic r_ready_next_hold, r_ready_next_fire, r_ready_next;
+  assign rbt_count_n0 = rbt_count_q + RbtCountBits'(ar_q_valid);
+  assign rbt_count_n1 = rbt_count_q + RbtCountBits'(ar_q_valid) - RbtCountBits'(r_burst_done_if1);
+  assign seg_count_n0 = seg_count_q + SegCountBits'(seg_push);
+  assign seg_count_n1 = seg_count_q + SegCountBits'(seg_push) - SegCountBits'(r_seg_done_if1);
+  assign sh_n1        = r_seg_done_if1 ? (seg_head_q + 1'b1) : seg_head_q;
+  assign seg_sub_n0   = (seg_push && seg_tail_q == seg_head_q) ? r_new_sub : seg_sub_q[seg_head_q];
+  assign seg_err_n0   = (seg_push && seg_tail_q == seg_head_q) ? i_err_q : seg_err_q[seg_head_q];
+  assign seg_sub_n1   = (seg_push && seg_tail_q == sh_n1) ? r_new_sub : seg_sub_q[sh_n1];
+  assign seg_err_n1   = (seg_push && seg_tail_q == sh_n1) ? i_err_q : seg_err_q[sh_n1];
+  always_comb begin
+    rbuf_v_n0 = rbuf_valid_q;
+    if (resp_read) rbuf_v_n0[resp_sub] = 1'b1;
+    rbuf_v_n1 = rbuf_v_n0;
+    if (r_seg_done_if1 && !r_seg_err) rbuf_v_n1[r_seg_sub] = 1'b0;
+  end
+  assign r_ready_next_hold = (rbt_count_n0 != '0) && (seg_count_n0 != '0) &&
+      (seg_err_n0 || rbuf_v_n0[seg_sub_n0]);
+  assign r_ready_next_fire = (rbt_count_n1 != '0) && (seg_count_n1 != '0) &&
+      (seg_err_n1 || rbuf_v_n1[seg_sub_n1]);
+  assign r_ready_next = r_fire ? r_ready_next_fire : r_ready_next_hold;
 
   logic r_load, r_load_from_ar;
   logic [RbtBits-1:0] r_next_idx;
@@ -699,6 +759,7 @@ module axi_coherent_bridge #(
 
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
+      r_valid_q     <= 1'b0;
       ar_q_valid    <= 1'b0;
       rbt_count_q   <= '0;
       rbt_head_q    <= '0;
@@ -794,6 +855,7 @@ module axi_coherent_bridge #(
         r_id_busy_q[r_seg_sub]  <= 1'b0;
         rbuf_valid_q[r_seg_sub] <= 1'b0;
       end
+      r_valid_q <= r_ready_next;
 
       // The R path.
       if (r_load) begin
@@ -1451,7 +1513,7 @@ module axi_coherent_bridge #(
             f_seg_data_q, f_seg_strb_q
         )));
       end
-      h_w_due : assert (wreq_valid_q == f_due_q);
+      h_w_due : assert ((wreq_valid_q == f_due_q) && (b_valid_q == b_ready_head));
       if (f_due_q) begin
         h_w_due_in_region :
         assert ((65'({f_due_line_q, {OffsetBits{1'b0}}}) >= 65'(REGION_BASE)) &&
@@ -1487,7 +1549,9 @@ module axi_coherent_bridge #(
         )));
       end
       // Read bursts and the R path.
-      h_r_count : assert (32'(f_ar_count) == 32'(rbt_count_q) + 32'(ar_q_valid));
+      h_r_count :
+      assert ((32'(f_ar_count) == 32'(rbt_count_q) + 32'(ar_q_valid)) &&
+              (r_valid_q == r_beat_ready));
       if ((f_ar_count != '0) && (f_ar_code[f_ar_head] == RespOkay)) begin
         h_r_beat_closed :
         assert ((f_r_beat <= f_ar_len[f_ar_head]) && (f_rb_addr == f_beat_addr(
