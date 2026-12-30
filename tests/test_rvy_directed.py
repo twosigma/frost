@@ -459,6 +459,70 @@ def test_runner_validates_reference_and_drops_it_for_custom_flags(
     with pytest.raises(ValueError, match="stale build_flags"):
         _VR.validate_record(suite_flags, "purecap", "tests/purecap/capmem.S")
 
+    # A missing ruled console still fails on both custom-flag paths.
+    ruled_repo = tmp_path / "ruled_repo"
+    ruled_suite = ruled_repo / "sw/apps/rvy_directed"
+    shutil.copytree(SUITE, ruled_suite)
+    (ruled_suite / "expected/ruled/h_vec_seg.console").unlink()
+    ruled_runner = CocotbRunner.for_test("rvy_directed_hybrid_h_vec_seg")
+    ruled_runner.repository_root_directory = ruled_repo
+    monkeypatch.setenv(
+        "FROST_VERILATOR_EXTRA_ARGS",
+        "+define+FROST_RVY=1 +define+FROST_RVY_HYBRID=1 -GVECTOR=1 -GVLEN=256 -GVECTOR_ADVERTISE=1",
+    )
+    for var, val in (
+        ("RVY_DIRECTED_ASFLAGS", "-Wa,-defsym,X=1"),
+        ("EXTRA_CFLAGS", "-DX=1"),
+    ):
+        monkeypatch.setenv(var, val)
+        with pytest.raises(
+            ValueError,
+            match="missing required ruled console sw/apps/rvy_directed/expected/ruled/h_vec_seg.console",
+        ):
+            ruled_runner.setup_environment()
+        monkeypatch.delenv(var, raising=False)
+
+
+def test_registry_loads_with_only_software_registry_in_sw(tmp_path: Path) -> None:
+    """Loading test_run_cocotb needs only sw/apps/software_registry.py under sw/."""
+    import subprocess
+
+    fake = tmp_path / "repo"
+    fake.mkdir()
+    for entry in ROOT.iterdir():
+        if entry.name == "sw":
+            continue
+        if entry.name == "tests":
+            shutil.copytree(
+                entry,
+                fake / "tests",
+                ignore=shutil.ignore_patterns("__pycache__", "sim_build*"),
+            )
+        else:
+            (fake / entry.name).symlink_to(entry)
+    sw_apps = fake / "sw/apps"
+    sw_apps.mkdir(parents=True)
+    shutil.copy2(
+        ROOT / "sw/apps/software_registry.py", sw_apps / "software_registry.py"
+    )
+    res = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys; sys.path.insert(0, 'tests'); "
+                "import test_run_cocotb as rc; "
+                "assert 'validate_references' not in sys.modules; "
+                "ds = [k for k in rc.TEST_REGISTRY if k.startswith('rvy_directed_')]; "
+                "assert len(ds) == 147"
+            ),
+        ],
+        cwd=fake,
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 0, res.stderr
+
 
 def test_captured_check_for_failures_ignores_only_accepted_transcript(
     monkeypatch: pytest.MonkeyPatch,
@@ -633,6 +697,7 @@ def test_rvy_directed_design_profile_accepts_repo_spellings(
         (("--threads",), "--threads"),
         (("--threads", "0"), "--threads"),
         (("--threads", "00"), "--threads"),
+        (("--threads", "\u0662"), "--threads"),
         (("--threads", "abc"), "--threads"),
         (("--threads", "-f"), "--threads"),
         (("--threads=2",), "--threads=2"),
@@ -647,7 +712,13 @@ def test_rvy_directed_design_profile_refuses_unusual_options(
     """Unusual tokens, files, includes, undefines and expansions fail naming them."""
     with pytest.raises(ValueError) as exc_info:
         rvy_directed_design_profile(args)
-    assert bad_token in str(exc_info.value)
+    msg = str(exc_info.value)
+    assert bad_token in msg
+    if bad_token == "--threads":
+        assert (
+            "Accept --threads followed by a positive decimal count written with digits 0 through 9."
+            in msg
+        )
 
 
 @pytest.mark.parametrize(
