@@ -3560,8 +3560,13 @@ module reservation_station #(
   assign o_issue_is_jalr = stage2_is_jalr;
 `ifdef FROST_RVY
   assign prepare_next[0] = issue_fire && needs_address(pl_op_bits);
-  always_ff @(posedge i_clk) begin
-    prepare_addr <= i_rst_n && prepare_next[0];
+  if (TRACK_INT_WRITEBACK_HINT) begin : gen_prepare_addr
+    always_ff @(posedge i_clk) begin
+      prepare_addr <= i_rst_n && prepare_next[0];
+    end
+  end else begin : gen_no_prepare_addr
+    // Non-integer stations have no preparation cycle, even before reset.
+    assign prepare_addr = 1'b0;
   end
   assign o_issue_staged = stage2_valid && !prepare_addr;
   assign o_issue_2_staged = stage2b_valid && !prepare_addr_2;
@@ -5181,14 +5186,72 @@ module reservation_station #(
   logic [ValW-1:0] indexed_src2_write_data[DEPTH];
   (* keep = "true" *) logic [5:0] indexed_src3_write_sel[DEPTH];
   logic [ValW-1:0] indexed_src3_write_data[DEPTH];
+`ifdef FROST_RVY
+  logic [DEPTH-1:0] indexed_src1_enable, indexed_src2_enable;
+`endif
   for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_indexed_value_write
+`ifdef FROST_RVY
+    if (ALLOC_INDEXED_REPAIR && BROADCAST_FREE_SOURCE_VALUES) begin : gen_prefill_enable
+      // Every free row takes one of the two dispatch values. A live
+      // row writes on deferred delivery or a hit on a waiting source.
+      // Decide whether to write in parallel with which data wins.
+      assign indexed_src1_enable[entry] = !rs_valid[entry] || src1_cdb_pend[entry] ||
+          (!rs_src1_ready[entry] &&
+           ((i_cdb.valid && rs_src1_tag[entry] == i_cdb.tag) ||
+            (i_cdb_2.valid && rs_src1_tag[entry] == i_cdb_2.tag) ||
+            (repair_slot1_target_q[entry] && i_repair_valid_1) ||
+            (repair_slot2_target_q[entry] && i_repair_valid_4)));
+      assign indexed_src2_enable[entry] = !rs_valid[entry] || src2_cdb_pend[entry] ||
+          (!rs_src2_ready[entry] &&
+           ((i_cdb.valid && rs_src2_tag[entry] == i_cdb.tag) ||
+            (i_cdb_2.valid && rs_src2_tag[entry] == i_cdb_2.tag) ||
+            (repair_slot1_target_q[entry] && i_repair_valid_2) ||
+            (repair_slot2_target_q[entry] && i_repair_valid_5)));
+`ifndef SYNTHESIS
+      always_ff @(posedge i_clk) begin
+        if (reset_seen_q && i_rst_n) begin
+          p_prefill_enable1 :
+          assert (indexed_src1_enable[entry] == (|indexed_src1_write_sel[entry]));
+          p_prefill_enable2 :
+          assert (indexed_src2_enable[entry] == (|indexed_src2_write_sel[entry]));
+        end
+      end
+`endif
+    end else begin : gen_selected_enable
+      assign indexed_src1_enable[entry] = |indexed_src1_write_sel[entry];
+      assign indexed_src2_enable[entry] = |indexed_src2_write_sel[entry];
+    end
+`endif
     if (ALLOC_INDEXED_REPAIR) begin : gen_enabled
+`ifdef FROST_RVY
+      if (BROADCAST_FREE_SOURCE_VALUES && SPECULATIVE_DATA_WRITES) begin : gen_prefill_masks
+        // Check available space before slot 1 intent selects the row.
+        // Keep the full-for-two check even for the index-zero fallback.
+        (* keep = "true" *) wire alone;
+        (* keep = "true" *) wire paired;
+        assign alone = !full && none_free_below[entry];
+        assign paired = !full_for_2 && one_free_below[entry];
+        wire second = i_intent_1 ? paired : alone;
+        assign indexed_dispatch1_write[entry] = !rs_valid[entry] && !second;
+        assign indexed_dispatch2_write[entry] = !rs_valid[entry] && second;
+`ifndef SYNTHESIS
+        always_ff @(posedge i_clk) begin
+          if (reset_seen_q && i_rst_n) begin
+            p_prefill_mask : assert (second == alloc_sel_2[entry]);
+          end
+        end
+`endif
+      end else begin : gen_dispatch_masks
+`endif
       assign indexed_dispatch1_write[entry] = BROADCAST_FREE_SOURCE_VALUES ?
         (!rs_valid[entry] && !alloc_sel_2[entry]) :
         (data_write_1_en && free_idx == EntryIndexWidth'(entry));
       assign indexed_dispatch2_write[entry] = BROADCAST_FREE_SOURCE_VALUES ?
         (!rs_valid[entry] && alloc_sel_2[entry]) :
         (data_write_2_en && alloc_idx_2 == EntryIndexWidth'(entry));
+`ifdef FROST_RVY
+      end
+`endif
 `ifndef FROST_XILINX_PRIMS
       assign indexed_src1_write_sel[entry] = indexed_write_select(
           indexed_dispatch1_write[entry],
@@ -5250,18 +5313,6 @@ module reservation_station #(
         wire live1 = i_cdb_2.valid && tag == i_cdb_2.tag;
         (* keep = "true" *) wire resident_wait;
         assign resident_wait = rs_valid[entry] && !ready;
-        (* keep = "true" *) wire resident_live;
-        assign resident_live = resident_wait && (live0 || live1);
-        (* keep = "true" *) wire dispatch1_possible;
-        assign dispatch1_possible = !pending && !resident_live &&
-            !indexed_dispatch2_write[entry] && indexed_dispatch1_write[entry];
-        (* keep = "true" *) wire dispatch2_possible;
-        assign dispatch2_possible = !pending && !resident_live &&
-            indexed_dispatch2_write[entry];
-        (* keep = "true" *) wire repair1_blocks;
-        assign repair1_blocks = resident_wait && repair_slot1_target_q[entry];
-        (* keep = "true" *) wire repair2_blocks;
-        assign repair2_blocks = resident_wait && repair_slot2_target_q[entry];
         (* keep = "true" *) wire repair1_possible;
         assign repair1_possible = !pending && resident_wait &&
             !live0 && !live1 && repair_slot1_target_q[entry];
@@ -5294,6 +5345,26 @@ module reservation_station #(
           assign tag = rs_src3_tag[entry];
           assign indexed_src3_write_sel[entry] = selected;
         end
+`ifdef FROST_RVY
+        if (BROADCAST_FREE_SOURCE_VALUES) begin : gen_prefill
+          // The dispatch masks already exclude occupied rows, the
+          // only rows that can take a live broadcast or a repair.
+          assign selected[0] = !pending && indexed_dispatch1_write[entry];
+          assign selected[1] = !pending && indexed_dispatch2_write[entry];
+        end else begin : gen_indexed
+`endif
+        (* keep = "true" *) wire resident_live;
+        assign resident_live = resident_wait && (live0 || live1);
+        (* keep = "true" *) wire dispatch1_possible;
+        assign dispatch1_possible = !pending && !resident_live &&
+            !indexed_dispatch2_write[entry] && indexed_dispatch1_write[entry];
+        (* keep = "true" *) wire dispatch2_possible;
+        assign dispatch2_possible = !pending && !resident_live &&
+            indexed_dispatch2_write[entry];
+        (* keep = "true" *) wire repair1_blocks;
+        assign repair1_blocks = resident_wait && repair_slot1_target_q[entry];
+        (* keep = "true" *) wire repair2_blocks;
+        assign repair2_blocks = resident_wait && repair_slot2_target_q[entry];
         (* dont_touch = "true" *) LUT5 #(.INIT(32'h002a2a2a)) u_dispatch1 (
             .I0(dispatch1_possible), .I1(repair1_blocks), .I2(repair1),
             .I3(repair2_blocks), .I4(repair2), .O(selected[0])
@@ -5302,6 +5373,9 @@ module reservation_station #(
             .I0(dispatch2_possible), .I1(repair1_blocks), .I2(repair1),
             .I3(repair2_blocks), .I4(repair2), .O(selected[1])
         );
+`ifdef FROST_RVY
+        end
+`endif
         assign selected[2] = !pending && resident_wait && live0;
         assign selected[3] = !pending && resident_wait && !live0 && live1;
         (* dont_touch = "true" *) LUT3 #(.INIT(8'hea)) u_repair1 (
@@ -5480,8 +5554,13 @@ module reservation_station #(
     // deferred delivery last.
     for (int i = 0; i < DEPTH; i++) begin
       if (ALLOC_INDEXED_REPAIR) begin
+`ifdef FROST_RVY
+        if (indexed_src1_enable[i]) rs_src1_value[i] <= indexed_src1_write_data[i];
+        if (indexed_src2_enable[i]) rs_src2_value[i] <= indexed_src2_write_data[i];
+`else
         if (|indexed_src1_write_sel[i]) rs_src1_value[i] <= indexed_src1_write_data[i];
         if (|indexed_src2_write_sel[i]) rs_src2_value[i] <= indexed_src2_write_data[i];
+`endif
         if (HAS_SRC3 && (|indexed_src3_write_sel[i]))
           rs_src3_value[i] <= indexed_src3_write_data[i];
       end else begin
@@ -6840,7 +6919,11 @@ module reservation_station #(
     always_comb begin
       if (i_rst_n) begin
         assert ($onehot0(indexed_src1_write_sel[entry]));
+`ifdef FROST_RVY
+        assert (indexed_src1_enable[entry] == reference_src1[ValW]);
+`else
         assert ((|indexed_src1_write_sel[entry]) == reference_src1[ValW]);
+`endif
         if (reference_src1[ValW])
           assert (indexed_src1_write_data[entry] == reference_src1[ValW-1:0]);
       end
@@ -6870,7 +6953,11 @@ module reservation_station #(
     always_comb begin
       if (i_rst_n) begin
         assert ($onehot0(indexed_src2_write_sel[entry]));
+`ifdef FROST_RVY
+        assert (indexed_src2_enable[entry] == reference_src2[ValW]);
+`else
         assert ((|indexed_src2_write_sel[entry]) == reference_src2[ValW]);
+`endif
         if (reference_src2[ValW])
           assert (indexed_src2_write_data[entry] == reference_src2[ValW-1:0]);
       end

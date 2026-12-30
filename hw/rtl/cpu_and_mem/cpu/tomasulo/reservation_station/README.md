@@ -185,7 +185,14 @@ For indexed operand repair, the Xilinx implementation prepares resident,
 CDB and pending-delivery priority before applying the two ROB repair-valid
 inputs in the final write-select LUTs. Deferred CDB delivery still takes
 priority, followed by resident CDB, resident repair and dispatch writes.
-The generic write selection and the operand capture cycle are unchanged.
+In a capability build with free-entry broadcast, the two dispatch masks
+already exclude occupied entries. Both possible slot 2 targets are
+checked for space before slot 1 intent arrives. Only pending delivery
+can override a prefill. For the first two operands, a free entry writes
+every cycle.
+An occupied entry writes for pending delivery or a match on a waiting
+operand. This lets the register enable settle independently of which
+value wins. The operand capture cycle is unchanged.
 
 ### Progress under low-index reuse
 
