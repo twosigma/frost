@@ -2,6 +2,7 @@
 prove
 prove_forward forward
 prove_probe_launch probe_launch
+rvy_prove rvy forward probe_launch
 
 [options]
 mode prove
@@ -17,19 +18,23 @@ smtbmc boolector
 # p_parked_fault_completes_with_exception). The same checks run in
 # coherent_cpu.sby's local proofs; here they are alone, the design read with
 # SYNTHESIS so that its own exactness checks are left out and a mutant must
-# be reported by these two.
+# be reported by these two. With RVY also check that the fault consumes
+# its staged entry exactly when permitted, including during a store drain.
+rvy: verilog_defines -D FROST_RVY=1
 read -sv -D SYNTHESIS riscv_pkg.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv
 read -sv -D SYNTHESIS load_unit.sv lq_l0_cache.sv coherent_l0_flags.sv lq_issue_selector.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv
 read -sv -D SYNTHESIS coherent_lq_address_store.sv
 read -formal -sv -D SYNTHESIS -D COHERENT_LQ_PARKED_PROOF load_queue.sv
 forward: chparam -set ENABLE_SQ_FORWARD_FAST_PATH 1 load_queue
 probe_launch: chparam -set PROBE_LAUNCH 1 load_queue
+rvy: chparam -set CACHE_NORMAL_MEMORY 1 -set STORE_STRB_PMA_CHECKED 1 load_queue
 hierarchy -top load_queue
 script free_undefined.ys
 prep -flatten -top load_queue
-# Only the two parked-fault checks stay: every other assertion is removed.
+# Keep the parked-fault checks and, with RVY, the exact release decisions.
 delete t:$check r:FLAVOR=assert %i n:*p_parked_fault* %d
-select -assert-count 2 t:$check r:FLAVOR=assert %i
+~rvy: select -assert-count 2 t:$check r:FLAVOR=assert %i
+rvy: select -assert-count 7 t:$check r:FLAVOR=assert %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

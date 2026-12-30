@@ -4205,8 +4205,9 @@ FORMAL_TARGETS = [
     FormalTarget(
         "lq_parked_fault.sby",
         "Load queue: a staged access with a parked fault (a translation fault or an "
-        "RVY authority refusal) reads nothing and completes only with its exception",
-        tasks=("prove", "prove_forward", "prove_probe_launch"),
+        "RVY authority refusal) reads nothing and completes only with its exception. "
+        "Check the RVY release and replacement decisions during a store drain",
+        tasks=("prove", "prove_forward", "prove_probe_launch", "rvy_prove"),
     ),
     FormalTarget(
         "rvy_inf_equiv.sby",

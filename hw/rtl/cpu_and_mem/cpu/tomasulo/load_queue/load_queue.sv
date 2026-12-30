@@ -2609,11 +2609,31 @@ module load_queue #(
 
     // Keep probing. Only phase 2 may consume a complete forward or
     // unmasked L0 hit. The unmodified sector hold still vetoes every read.
+`ifdef FROST_RVY
+    // The atomic write acknowledgement depends on the store drain.
+    // Check every other reason for blocking a local result in parallel.
+    (* keep = "true" *) wire local_before_amo;
+    assign local_before_amo = ordinary_q && !i_coherent_atomic_live && sq_check_is_cached_region &&
+        !coherent_staged_misaligned && !sector_only && !coherent_address_fault &&
+        !i_coh_admit_pulse && !(|i_coh_block_valid) && !i_coh_inval_valid &&
+        !vec_inval && !sc_inval_q && !(i_cache_invalidate_valid && i_cache_invalidate_block);
+    assign coherent_park_hold = coherent_sector_hold && (!local_before_amo || amo_cache_inv);
+`ifdef COHERENT_LQ_PARKED_PROOF
+    wire local_ok = ordinary_q && !i_coherent_atomic_live && sq_check_is_cached_region &&
+        !coherent_staged_misaligned && !sector_only && !coherent_address_fault &&
+        !i_coh_admit_pulse && !(|i_coh_block_valid) && !i_coh_inval_valid &&
+        !l0_inval2_valid && !(i_cache_invalidate_valid && i_cache_invalidate_block);
+    always_comb
+      p_parked_fault_sector_exact :
+      assert (coherent_park_hold == (coherent_sector_hold && !local_ok));
+`endif
+`else
     wire local_ok = ordinary_q && !i_coherent_atomic_live && sq_check_is_cached_region &&
         !coherent_staged_misaligned && !sector_only && !coherent_address_fault &&
         !i_coh_admit_pulse && !(|i_coh_block_valid) && !i_coh_inval_valid &&
         !l0_inval2_valid && !(i_cache_invalidate_valid && i_cache_invalidate_block);
     assign coherent_park_hold = coherent_sector_hold && !local_ok;
+`endif
 `ifndef SYNTHESIS
 `ifndef FORMAL
     always @(posedge i_clk) if (sim_reset_seen_q && i_rst_n && sq_check_entry_valid &&
@@ -2943,10 +2963,25 @@ module load_queue #(
         .o_fault_take(coherent_fault_take),
         .o_fault_clear(coherent_fault_clear)
     );
+`ifdef FROST_RVY
+    // A fault never uses the local store shortcut. The result bus
+    // already checks the unrelaxed sector hold and all other permissions.
+    // Reuse that decision so a drain cannot delay a fault's release.
+    wire fault_take = sq_check_gate_early && issue_mem_found && misalign_bypass_fire;
+`ifdef COHERENT_LQ_PARKED_PROOF
+    always_comb
+      p_parked_fault_take_exact :
+      assert (fault_take == (coherent_fault_take && !resp_bypass_ok && !coh_launch_hold_q));
+`endif
+`endif
     for (genvar copy_index = 0; copy_index < 4; copy_index++) begin : gen_take
       lq_capture_select u_select (
           .i_code(coherent_take_code[copy_index]),
+`ifdef FROST_RVY
+          .i_fault(fault_take),
+`else
           .i_fault(coherent_fault_take && !resp_bypass_ok && !coh_launch_hold_q),
+`endif
           .i_hit(cache_lookup_hit),
           .i_hold(coh_launch_hold_q),
           .i_replace(coherent_stage_replace),
@@ -2955,7 +2990,11 @@ module load_queue #(
     end
     lq_capture_select u_clear (
         .i_code(coherent_clear_code),
+`ifdef FROST_RVY
+        .i_fault(misalign_bypass_fire),
+`else
         .i_fault(coherent_fault_clear && !resp_bypass_ok && !coh_launch_hold_q),
+`endif
         .i_hit(cache_lookup_hit),
         .i_hold(coh_launch_hold_q),
         .i_replace(1'b0),
@@ -4876,6 +4915,30 @@ module load_queue #(
     wire stage_clear = coherent_stage_clear;
     wire probe = coherent_probe_ok && !coherent_local_hold && !i_flush_all && !i_flush_en &&
         !drop_mem_response_pending;
+`ifdef FROST_RVY
+    // Form both phase choices before the clear arrives. A replacement
+    // starts in phase two only if its own exclusion check succeeded.
+    (* keep = "true" *) wire pending_live, phase_live, phase_advance;
+    assign pending_live = sq_check_pending && !sq_check_flushed;
+    assign phase_live = sq_check_phase2 && !sq_check_flushed;
+    assign phase_advance = !sq_check_flushed && ((sq_check_pending && i_sq_empty) || probe);
+    assign sq_check_pending_next = take || (pending_live && !stage_clear);
+    assign sq_check_no_older_store_next = take ? sq_capture_clear :
+        sq_check_no_older_store_q && !sq_check_flushed;
+    assign sq_check_phase2_next = take ? sq_capture_clear :
+        phase_live || (phase_advance && !stage_clear);
+`ifdef COHERENT_LQ_PARKED_PROOF
+    always_comb begin
+      p_parked_fault_pending_exact :
+      assert (sq_check_pending_next ==
+          (take || (sq_check_pending && !sq_check_flushed && !stage_clear)));
+      p_parked_fault_phase_exact :
+      assert (sq_check_phase2_next == (take ? sq_capture_clear :
+          !sq_check_flushed && (sq_check_phase2 ||
+          (!stage_clear && ((sq_check_pending && i_sq_empty) || probe)))));
+    end
+`endif
+`else
     (* keep = "true" *) logic pending_hold, no_older_hold, phase2_hold;
     assign pending_hold = sq_check_pending && !sq_check_flushed && !stage_clear;
     assign no_older_hold = sq_check_no_older_store_q && !sq_check_flushed;
@@ -4885,6 +4948,7 @@ module load_queue #(
     assign sq_check_pending_next = take || pending_hold;
     assign sq_check_no_older_store_next = take ? sq_capture_clear : no_older_hold;
     assign sq_check_phase2_next = take ? sq_capture_clear : phase2_hold;
+`endif
     for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_inflight
       lq_inflight_select u_select (
           .i_current(sq_check_in_flight_mask[entry]),
@@ -8576,6 +8640,11 @@ module load_queue #(
   logic f_parked_past = 1'b0;
   always_ff @(posedge i_clk) begin
     f_parked_past <= 1'b1;
+`ifdef FROST_RVY
+    p_parked_fault_clear_exact :
+    assert (misalign_bypass_fire ==
+            (coherent_fault_clear && !resp_bypass_ok && !coh_launch_hold_q));
+`endif
     // A staged access whose address carries a parked fault (a translation
     // fault, or with RVY its authority's refusal) reads nothing while it is
     // staged: no launch, no probe launch, no L0 hit, no store forward, no

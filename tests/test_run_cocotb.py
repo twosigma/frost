@@ -5339,7 +5339,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="load_queue",
         description=(
             "Load-queue forwarding for every integer size, lane and extension, "
-            "and coincident RVY replies with different load permissions"
+            "coincident RVY replies with different load permissions, and a refused load "
+            "waiting for a store to drain"
         ),
         verilator_extra_args=("-GENABLE_SQ_FORWARD_FAST_PATH=1",),
         extra_env=(("FROST_TEST_SQ_FORWARD_FAST_PATH", "1"),),
