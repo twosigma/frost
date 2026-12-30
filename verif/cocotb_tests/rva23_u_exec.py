@@ -203,7 +203,8 @@ def memory(t: Trial) -> bytes:
             put(at, int.from_bytes(INITIAL[64 + at : 72 + at], "little") + 1)
     if i == 16 or (i == 19 and p < 4):
         put(0, 0, 64)
-    if i == 17 and p in (7, 8):
+    # Every permitted cbo.inval executes as cbo.flush, including CBIE=11 (17/9).
+    if i == 17 and p >= 7:
         put(0, 51)
         put(32, 52)
     if i == 20:
