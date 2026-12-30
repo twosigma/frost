@@ -109,7 +109,8 @@ endif
 PACK_ARGS += --vlen $(FROST_LINUX_VLEN)
 endif
 # FROST_LINUX_RVY_HYBRID=1 names the extensions of the RVY hybrid bitstream
-# (build.py --rvy --rvy-hybrid), and requires them of FROST_LINUX_DTB.
+# (build.py --rvy --rvy-hybrid), requires them of FROST_LINUX_DTB and builds
+# OpenSBI with that design's patch.
 # FROST_LINUX_MEM_SIZE must then end below the capability tag table, the top
 # 1/128 of DDR: at most 2130706432 on the VCU118 and 1065353216 on the X3.
 # load_software.py sets both.
@@ -234,7 +235,8 @@ $(BR2_INITRD): $(FROST_STRESS_SRC) $(BR2_OVERLAY)
 FORCE_OPENSBI:
 
 $(FW_JUMP): $(BR2_INITRD) FORCE_OPENSBI
-	python3 "$(FROST_ROOT)/linux/opensbi_build.py" --out "$(IMAGES)/opensbi" $(MODULE_CROSS)
+	python3 "$(FROST_ROOT)/linux/opensbi_build.py" --out "$(IMAGES)/opensbi" $(MODULE_CROSS) \
+	    $(if $(filter 1,$(FROST_LINUX_RVY_HYBRID)),--rvy-hybrid)
 	@for ext in bin elf; do \
 	  src="$(IMAGES)/opensbi/platform/generic/firmware/fw_jump.$$ext"; \
 	  dst="$(IMAGES)/fw_jump.$$ext"; \

@@ -68,7 +68,8 @@ $(CONFIG_STAMP): FORCE_CONFIG
 	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
 
 $(FW_BIN): FORCE_OPENSBI
-	python3 $(FROST_ROOT)/linux/opensbi_build.py --out $(OPENSBI_OUT)
+	python3 $(FROST_ROOT)/linux/opensbi_build.py --out $(OPENSBI_OUT) \
+	    $(if $(filter 1,$(FROST_LINUX_RVY_HYBRID)),--rvy-hybrid)
 
 payload.elf: $(wildcard $(FROST_ROOT)/fpga/common/zvvm.py $(FROST_ROOT)/sw/apps/vec_common/vec_vtype.h) start.S $(OPENSBI_SMOKE_PAYLOAD_SRC) link.ld ../../lib/include/aplic.h $(CONFIG_STAMP)
 	@matrix=$$(python3 $(FROST_ROOT)/fpga/common/zvvm.py --state $(FROST_LINUX_VECTOR) $(or $(FROST_LINUX_VLEN),256)) && \

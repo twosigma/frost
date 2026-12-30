@@ -4519,6 +4519,25 @@ def test_linux_boot_make_rebuilds_firmware_after_an_opensbi_change(
         before = firmware.stat().st_mtime_ns
 
 
+@pytest.mark.parametrize("hybrid", ("0", "1"))
+def test_linux_boot_make_builds_the_firmware_of_the_named_design(
+    tmp_path: Path, hybrid: str
+) -> None:
+    """FROST_LINUX_RVY_HYBRID=1 reaches the OpenSBI build as --rvy-hybrid."""
+    app = _linux_boot_tree(tmp_path)
+    firmware = tmp_path / "linux" / "build-mmu" / "images" / "fw_jump.bin"
+    result = subprocess.run(
+        ["make", "--no-print-directory", "-n", "-C", str(app), str(firmware)],
+        env=_linux_boot_env(app, FROST_LINUX_RVY_HYBRID=hybrid),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "opensbi_build.py" in result.stdout
+    assert ("--rvy-hybrid" in result.stdout.split()) == (hybrid == "1")
+
+
 def test_linux_boot_make_reuses_packed_images_when_firmware_matches(
     tmp_path: Path,
 ) -> None:
