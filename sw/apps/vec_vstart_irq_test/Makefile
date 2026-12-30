@@ -12,8 +12,8 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-# Directed test: M-mode and S-mode interrupts mid-access on strided, indexed,
-# segment and fault-only-first vector loads and stores, checking vstart,
-# prestart non-rewriting, bounded latency, resumption, and fault agreement.
+# M-mode and S-mode interrupts during strided, indexed and segment vector
+# loads and stores, plus fault-only-first loads. Check vstart, prestart
+# preservation, bounded latency, resumption and fault agreement.
 SRC_C := ../../lib/src/uart.c main.c
 include ../../common/common.mk

@@ -65,7 +65,7 @@ def test_primary_shells(receiver):
             overrides += len(inst["parameters"])
             instances += 1
     assert (ports, instances) == (
-        1134
+        1166
         + 4 * int(f.has_keys)
         + int(f.has_vector_events)
         + 3 * int(f.has_uncached_pbmt),
@@ -843,6 +843,49 @@ if {![file exists COMPLETE] || [file exists DISCOVERED]} {error marker}
     ]
 
 
+def test_vrf_write_enables(tmp_path):
+    """Match combined write pins exactly and split enables by RAM."""
+    run_tcl(
+        tmp_path,
+        r"""
+source $here/queries.tcl
+source $here/vrf.tcl
+proc get_cells {flag pins} {
+    if {$flag ne "-of_objects"} {error $flag}
+    return [lsort -unique [lmap p $pins {file dirname $p}]]
+}
+proc get_property {key objects} {
+    switch $key {
+        NAME {return $objects}
+        REF_NAME {return RAMB36E2}
+        REF_PIN_NAME {
+            if {[llength $objects] == 1} {return [file tail [lindex $objects 0]]}
+            return [lmap p $objects {file tail $p}]
+        }
+        default {error $key}
+    }
+}
+set scope {vrf/gen_w\[0\][./]}
+set a {vrf/gen_w[0].mem_reg_1_0}
+set b {vrf/gen_w[0].mem_reg_1_1}
+set both [list $a/ENBWREN $b/ENBWREN]
+set bytes [list $a/WEBWE\[0\] $a/WEBWE\[1\] $b/WEBWE\[0\]]
+set oq::bindings [dict create wr $both strobe $bytes read $a/ENARDEN]
+set wr [oq::ramPins wr $scope we]
+set be [oq::ramPins strobe $scope be]
+oq::vrfByteUnion split $wr $be
+oq::vrfByteUnion combined $be [lreverse $be]
+foreach {key role} {read we wr be} {
+    if {![catch {oq::ramPins $key $scope $role}]} {error "$key accepted as $role"}
+}
+foreach {en pins} [list $wr [lrange $be 0 1] [lrange $wr 0 0] $be \
+        $be [lrange $be 1 end] $wr [list $a/WEA $b/WEA] [concat $wr $be] $be] {
+    if {![catch {oq::vrfByteUnion bad $en $pins}]} {error "accepted $en / $pins"}
+}
+""",
+    )
+
+
 def test_ram_ports_and_clocks(tmp_path):
     """Resolve actual primitive ports and preserve programming and runtime clocks."""
     output = run_tcl(
@@ -1053,6 +1096,10 @@ def test_flow_accepts_option_defines(tmp_path, options):
         (6, {}, ["FROST_VECTOR_ZVVM_STATE=1"], "floating-point options"),
         (6, {"bf16": 1}, ["FROST_VECTOR_ZVFBFMIN=1"], "floating-point options"),
         (4, {"rolling": 1}, ["FROST_VEC_FP_ROLLING=1"], "h6 option on other top"),
+        (2, {"rvy": 0}, ["FROST_RVY=1"], "rvy option"),
+        (2, {"rvy": 1}, [], "rvy option"),
+        (2, {"rvy": 2}, ["FROST_RVY=1"], "rvy option"),
+        (2, {"rvy": 1}, ["FROST_RVY=1"], "OOC_RVY"),
     ],
 )
 def test_flow_rejects_option_defines(tmp_path, h, options, macros, reason):
@@ -1061,6 +1108,21 @@ def test_flow_rejects_option_defines(tmp_path, h, options, macros, reason):
     with pytest.raises(subprocess.CalledProcessError) as stopped:
         check_projection(tmp_path, h, options, defines)
     assert reason in stopped.value.stderr
+
+
+@pytest.mark.parametrize("rvy", [0, 1, 2])
+def test_rvy_shells_and_flow(receiver, tmp_path, rvy):
+    """Render every shell with RVY off, purecap and hybrid, and check flow rules."""
+    f, modules = receiver
+    for h in range(1, 10):
+        c = Case(h, rvy=rvy)
+        mf.render(c, f, modules)
+    for beat in (32, 64):
+        mf.render(Case(4, beat=beat, rvy=rvy), f, modules)
+    cfg = check_projection(tmp_path, 2, {"rvy": rvy}, Case(2, rvy=rvy).flags(ALL)[0])
+    assert int(cfg["rvy"]) == rvy
+    cfg_h6 = check_projection(tmp_path, 6, {"rvy": rvy}, Case(6, rvy=rvy).flags(ALL)[0])
+    assert int(cfg_h6["rvy"]) == rvy
 
 
 @pytest.mark.parametrize(

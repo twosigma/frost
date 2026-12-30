@@ -1,8 +1,22 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[zkt_scalar_mul_direct_prove]": {
-    "seconds": 9.278,
-    "source": "local-scalar-regression-elapsed",
+    "seconds": 18.543,
+    "source": "local-scalar-shared-ports",
     "memory_peak_bytes": 376537498,
-    "memory_source": "ci-50307577876"
+    "memory_source": "ci-50307577876",
+    "observations": [
+      {
+        "seconds": 9.278,
+        "source": "local-scalar-regression-elapsed",
+        "memory_peak_bytes": 376537498,
+        "memory_source": "ci-50307577876"
+      },
+      {
+        "seconds": 18.543,
+        "source": "local-scalar-shared-ports",
+        "memory_peak_bytes": 359227392,
+        "memory_source": "local-scalar-shared-ports"
+      }
+    ]
   }
 }

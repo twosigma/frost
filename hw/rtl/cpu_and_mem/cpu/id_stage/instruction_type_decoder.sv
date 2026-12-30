@@ -68,8 +68,8 @@ module instruction_type_decoder #(
   };  // CSR address in bits [31:20]
   assign o_csr_imm = i_instruction.source_reg_1;  // Unsigned 5-bit CSR immediate
 
-  // RVY: the capability atomics LR.Y, SC.Y and AMOSWAP.Y (OPC_RVY_A, funct3
-  // 011) are AMO instructions, with the same funct5 codes.
+  // RVY: this is the raw class for LR.Y, SC.Y and AMOSWAP.Y. ID removes
+  // all three atomic flags for illegal encodings in this opcode space.
   assign o_is_amo_instruction = (i_instruction.opcode == riscv_pkg::OPC_AMO) ||
       (riscv_pkg::RVY && (i_instruction.opcode == riscv_pkg::OPC_RVY_A) &&
        (i_instruction.funct3 == 3'b011));

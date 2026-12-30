@@ -194,6 +194,32 @@ module sq_forwarding_unit #(
   assign fwd_load_byte_mask = gen_byte_en(i_sq_check_addr[2:0], i_sq_check_size);
   assign fwd_load_age       = {1'b0, i_sq_check_rob_tag} - {1'b0, rob_head_tag_q};
 
+`ifdef FROST_RVY
+  // Scalar, capability and block accesses share one block comparison.
+  // Compare three address bits per group. A cache-management probe can
+  // translate a PBMT alias to its physical block. Only the alias bit can
+  // change, so check it beside the other groups.
+  localparam int unsigned BlockGroups = (XLEN - 6 + 2) / 3;
+  localparam int unsigned AliasBit = riscv_pkg::PbmtAliasBit;
+  logic [DEPTH-1:0] block_match;
+  for (genvar e = 0; e < DEPTH; e++) begin : gen_block_match
+    wire [XLEN-1:0] probe = e < DEPTH / 4 ? i_sq_check_addr :
+        e < DEPTH / 2 ? i_sq_check_addr_b : e < (3 * DEPTH) / 4 ? i_sq_check_addr_c :
+        i_sq_check_addr_d;
+    wire [XLEN-1:0] entry = sq_address_flat[e*XLEN+:XLEN];
+    wire [XLEN-1:0] different = (entry ^ probe) & ~riscv_pkg::PbmtAliasOffset;
+    wire clear_alias = sq_is_zero[e] && sq_is_cmo[e] && riscv_pkg::pma_pbmt_alias_ok(probe);
+    wire alias_match = entry[AliasBit] == (probe[AliasBit] && !clear_alias);
+    (* keep = "true" *) logic [BlockGroups-1:0] equal_group;
+    for (genvar c = 0; c < BlockGroups; c++) begin : gen_group
+      localparam int unsigned Lo   = 6 + 3 * c;
+      localparam int unsigned Bits = (XLEN - Lo < 3) ? XLEN - Lo : 3;
+      assign equal_group[c] = ~|different[Lo+:Bits];
+    end
+    assign block_match[e] = (&equal_group) && alias_match;
+  end
+`endif
+
   // Block 1: qualify entries by ROB-tag age. Committed stores always count
   // as older than the probing load.
   //
@@ -213,7 +239,11 @@ module sq_forwarding_unit #(
   // scalar store between a capability store and a capability load blocks
   // the forward.
   always_comb begin
+`ifdef FROST_RVY
+    logic overlap;
+`else
     logic same_dword;
+`endif
     logic older_store;
     logic store_committed;
     logic [riscv_pkg::MemStrbBits-1:0] store_byte_mask;
@@ -223,11 +253,19 @@ module sq_forwarding_unit #(
     riscv_pkg::mem_size_e entry_size;
     // Each quarter uses an identical registered address copy for fanout.
     logic [XLEN-1:0] sq_check_addr_for_entry;
+`ifdef FROST_RVY
+    logic same_granule, wide;
+`else
     logic [DwordAddrWidth-1:0] sq_check_dword_for_entry;
     logic [XLEN-1:0] block_probe_addr;
+`endif
 
     for (int unsigned i = 0; i < DEPTH; i++) begin
+`ifdef FROST_RVY
+      overlap = 1'b0;
+`else
       same_dword = 1'b0;
+`endif
       older_store = 1'b0;
       store_committed = 1'b0;
       store_byte_mask = '0;
@@ -244,11 +282,16 @@ module sq_forwarding_unit #(
       end else begin
         sq_check_addr_for_entry = i_sq_check_addr_d;
       end
+`ifdef FROST_RVY
+      same_granule = entry_address[5:4] == sq_check_addr_for_entry[5:4];
+      wide = sq_is_cap[i] || i_sq_check_cap;
+`else
       sq_check_dword_for_entry = sq_check_addr_for_entry[XLEN-1:3];
       // A CMO entry carries the real DDR address. A younger load via the
       // translated NC or IO window refers to the same physical block.
       block_probe_addr = sq_is_cmo[i] && riscv_pkg::pma_pbmt_alias_ok(sq_check_addr_for_entry) ?
           riscv_pkg::pbmt_alias_real(sq_check_addr_for_entry) : sq_check_addr_for_entry;
+`endif
       fwd_entry_age[i] = {1'b0, entry_rob_tag} - {1'b0, rob_head_tag_q};
 `ifdef FORMAL
       // Program-order rank for winner selection: ring distance from the SQ
@@ -278,16 +321,14 @@ module sq_forwarding_unit #(
         // the Zicbom request to complete. Cached loads also wait for a
         // matching L1D record to install.
         if (sq_addr_valid[i]) begin
-          same_dword = sq_is_zero[i] ?
-              block_addr_eq(entry_address[XLEN-1:3], block_probe_addr[XLEN-1:3]) :
-              dword_addr_eq(entry_address[XLEN-1:3], sq_check_dword_for_entry);
+`ifdef FROST_RVY
           store_byte_mask = sq_is_zero[i] ? '1 : gen_byte_en(entry_address[2:0], entry_size);
-
-          // RVY: the capability-width overlap (see above), written in place so
-          // that nothing of it exists without RVY.
-          if ((riscv_pkg::RVY && !sq_is_zero[i] && (sq_is_cap[i] || i_sq_check_cap)) ?
-              (entry_address[XLEN-1:4] == sq_check_addr_for_entry[XLEN-1:4]) :
-              (same_dword && (|(store_byte_mask & load_byte_mask)))) begin
+          // The low bits decide how much of the matching block overlaps.
+          // A capability on either side covers both dwords of its granule.
+          overlap = block_match[i] && (sq_is_zero[i] ? (|load_byte_mask) :
+              same_granule && (wide || ((entry_address[3] == sq_check_addr_for_entry[3]) &&
+                                        (|(store_byte_mask & load_byte_mask)))));
+          if (overlap) begin
             fwd_conflict_mask[i] = 1'b1;
 
             // Forward only from non-MMIO, non-SC stores with valid data whose
@@ -295,12 +336,31 @@ module sq_forwarding_unit #(
             // fail and write nothing, so its data must never reach a younger
             // load.
             if (sq_data_valid[i] && !sq_is_mmio[i] && !sq_is_sc[i] && !sq_is_zero[i] &&
-                ((riscv_pkg::RVY && (sq_is_cap[i] || i_sq_check_cap)) ?
+                (wide ?
                  (sq_is_cap[i] && i_sq_check_cap) :
                  ((store_byte_mask & load_byte_mask) == load_byte_mask))) begin
               fwd_can_forward_mask[i] = 1'b1;
             end
           end
+`else
+          same_dword = sq_is_zero[i] ?
+              block_addr_eq(entry_address[XLEN-1:3], block_probe_addr[XLEN-1:3]) :
+              dword_addr_eq(entry_address[XLEN-1:3], sq_check_dword_for_entry);
+          store_byte_mask = sq_is_zero[i] ? '1 : gen_byte_en(entry_address[2:0], entry_size);
+
+          if (same_dword && (|(store_byte_mask & load_byte_mask))) begin
+            fwd_conflict_mask[i] = 1'b1;
+
+            // Forward only from non-MMIO, non-SC stores with valid data whose
+            // lanes cover every lane the load reads. A store-conditional can
+            // fail and write nothing, so its data must never reach a younger
+            // load.
+            if (sq_data_valid[i] && !sq_is_mmio[i] && !sq_is_sc[i] && !sq_is_zero[i] &&
+                ((store_byte_mask & load_byte_mask) == load_byte_mask)) begin
+              fwd_can_forward_mask[i] = 1'b1;
+            end
+          end
+`endif
         end
       end
     end

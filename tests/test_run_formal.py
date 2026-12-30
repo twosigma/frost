@@ -419,6 +419,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("wfi_commit_guard", "step_issue_prove"): 120,
     ("cdb_live_value_restore", "prove"): 90,
     ("cdb_live_value_restore", "cover"): 90,
+    ("cdb_live_value_restore", "valw_prove"): 90,
     ("fp_pipe_lzc", "prove"): 90,
     ("fp_pipe_lzc", "cover"): 90,
     ("issue_lane_tag_bit", "prove"): 90,
@@ -817,14 +818,14 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("zkt_scalar", "alu_cover"): 120,
     ("zkt_scalar", "alu_hint_prove"): 120,
     ("zkt_scalar", "alu_hint_cover"): 120,
-    ("zkt_scalar", "mul_prove"): 180,
-    ("zkt_scalar", "mul_cover"): 300,
+    ("zkt_scalar", "mul_prove"): 420,
+    ("zkt_scalar", "mul_cover"): 420,
     ("zkt_scalar", "mul_direct_prove"): 120,
     ("zkt_scalar", "mul_direct_cover"): 120,
-    ("zkt_scalar", "mul_full_prove"): 180,
-    ("zkt_scalar", "mul_full_cover"): 300,
+    ("zkt_scalar", "mul_full_prove"): 360,
+    ("zkt_scalar", "mul_full_cover"): 360,
     ("zkt_scalar", "mul_direct_full_prove"): 120,
-    ("zkt_scalar", "mul_direct_full_cover"): 120,
+    ("zkt_scalar", "mul_direct_full_cover"): 180,
     ("zkt_products", "prove"): 60,
     ("zkt_products", "cover"): 60,
     ("zkt_products", "prove_cl2"): 60,
@@ -835,7 +836,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("zvkt_exec", "int128_cover"): 1440,
     ("zvkt_exec", "int256_prove"): 480,
     ("zvkt_exec", "int256_cover"): 2760,
-    ("zvkt_exec", "int512_prove"): 2340,
+    ("zvkt_exec", "int512_prove"): 2640,
     ("zvkt_exec", "int512_cover"): 4200,
     ("zvkt_exec", "crypto128_prove"): 180,
     ("zvkt_exec", "crypto128_cover"): 600,
@@ -853,10 +854,10 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("zvkt_exec", "slide512_cover"): 600,
     ("zvkt_group", "group128_prove"): 600,
     ("zvkt_group", "group128_cover"): 600,
-    ("zvkt_group", "group256_prove"): 660,
+    ("zvkt_group", "group256_prove"): 900,
     ("zvkt_group", "group256_lanes2_prove"): 660,
     ("zvkt_group", "group256_cover"): 840,
-    ("zvkt_group", "group512_prove"): 1320,
+    ("zvkt_group", "group512_prove"): 2220,
     ("zvkt_group", "group512_lanes2_prove"): 960,
     ("zvkt_group", "group512_cover"): 1200,
     ("rs_int_equiv", "prove"): 1800,
@@ -2119,7 +2120,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "zkt_scalar.sby",
-        "Scalar ALU and multiply shims with CDB adapters compare busy, pending, completion and direct product tag previews with independent operands",
+        "Scalar ALU and multiply shims with CDB adapters compare busy, pending, completion and direct product tag previews. Products leave divider and configuration ports idle with vectors disabled and at VLEN 128, 256 and 512",
         tasks=(
             "alu_prove",
             "alu_cover",
@@ -2147,7 +2148,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "zvkt_exec.sby",
-        "Vector integer, crypto and FP slide-one executors compare completion, read rows, enabled destinations, integer reservations and forwarding, stream handoffs, FP dependency masks and write byte enables for equal predicates at VLEN 128, 256 and 512",
+        "Vector integer, crypto and FP slide-one executors compare completion, read rows, enabled destinations, integer reservations and forwarding, stream handoffs, FP dependency masks, write byte enables and performance events for equal predicates at VLEN 128, 256 and 512",
         tasks=(
             "int128_prove",
             "int128_cover",
@@ -2172,7 +2173,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "zvkt_group.sby",
-        "Vector group issue, dependency tracking, register addresses and completion ignore scalar and register-file data at all vector lengths. Write byte enables agree for equal execution predicates",
+        "Vector group issue, dependency tracking, register addresses and completion ignore scalar and register-file data at all vector lengths. Write byte enables and performance events agree for equal execution predicates",
         tasks=(
             "group128_prove",
             "group128_cover",
@@ -2466,8 +2467,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "cdb_live_value_restore.sby",
-        "Both CDB lanes restore live ALU results or preserve tree data at five widths",
-        tasks=("prove", "cover"),
+        "Both CDB lanes restore live ALU results or preserve tree data through RVY ValW",
+        tasks=("prove", "cover", "valw_prove"),
     ),
     FormalTarget(
         "fp_pipe_lzc.sby",
@@ -2548,12 +2549,13 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "coherent_rs_payload.sby",
-        "Coherent second-issue payload equals two-write banked storage.",
+        "Coherent second-issue payload equals two-write banked storage through RVY ValW.",
         tasks=(
             "coh_rs_payload4_prove",
             "coh_rs_payload8_prove",
             "coh_rs_payload16_prove",
             "coh_rs_payload_wide_prove",
+            "valw_prove",
         ),
     ),
     FormalTarget(
@@ -3551,7 +3553,7 @@ FORMAL_TARGETS = [
         "absorption-cycle matching, pending coverage, delayed in-order completions, "
         "SQ cursor priority and the L1D credit contract; the load verdict and L0 fill veto "
         "from any state; with RVY, the capability lanes keep each granule's tag and "
-        "forward whole capabilities",
+        "forward whole capabilities, and each buffered byte and mask follows the strobes",
         tasks=(
             "bmc",
             "bmc_deep",
@@ -4194,9 +4196,12 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "mem_auth_boundary.sby",
-        "RVY memory authority: an access refused at MEM_RS issue raises its fault, "
+        "RVY memory authority: the bounds check follows bare issue or translation, "
+        "agrees with the range and block rules and is discarded on a kill. "
+        "Bare and translated addresses obey the capability memory map. "
+        "An access refused at MEM_RS issue raises its fault, "
         "never completes, sets no store-queue valid, parks in the load queue as a "
-        "fault and reaches the data MMU refused (the wrapper's own statements)",
+        "fault and reaches the data MMU with its check (statements from both modules)",
         tasks=("bmc", "cover"),
     ),
     FormalTarget(
@@ -4255,7 +4260,11 @@ FORMAL_TARGETS = [
         "MMU with RVY: the capability field of the PTE in the walker (reserved "
         "bits by YRGE, leaf payload, the marked A=0 refusal), in the data TLB and "
         "the second-level TLB, and the data MMU's leaf result (causes 35 and 36, "
-        "the tag clear) equal to the order of the translation algorithm",
+        "the tag clear) follow the translation order through misalignment, and "
+        "the physical map is checked before a stale read generation. A clean "
+        "capability atomic always reaches cached memory. The physical and "
+        "virtual addresses in S2 belong to the same operation. A refusal "
+        "blocks the walk and S2 clears tags exactly as the selected leaf requires",
         tasks=(
             "ptw_bmc",
             "ptw_cover",
@@ -4763,7 +4772,7 @@ FORMAL_TARGETS = [
     FormalTarget(
         "vec_vrf_read_arbiter.sby",
         "Shared VRF read ownership, retention equivalence, retired-store priority, equal-address "
-        "reads across all five ports and watched-byte capture at every supported vector length",
+        "reads within and across cycles on all five ports and watched-byte capture at each VLEN",
         tasks=(
             "port4_control_prove",
             "port4_bmc_v128",
@@ -5201,12 +5210,14 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "rob_link_value_ram.sby",
-        "Shared ROB link RAM matches reference reads under single-branch allocation",
+        "Shared ROB link RAM matches reference reads under single-branch allocation "
+        "including RVY link and CDB values",
         tasks=(
             "prove_bin",
             "prove_oh",
             "prove_narrow_bin",
             "prove_narrow_oh",
+            "valw_prove",
             "bmc_free_bin",
             "bmc_free_oh",
             "bmc_free_small_bin",
@@ -9830,6 +9841,7 @@ SBY_TASKS = [
     ("coh_rs_payload8_prove", "Coherent payload storage equality at eight entries."),
     ("coh_rs_payload16_prove", "Coherent payload storage equality at sixteen entries."),
     ("coh_rs_payload_wide_prove", "Coherent payload storage equality at 125 bits."),
+    ("valw_prove", "Prove storage equality with full 154-bit RVY register values."),
     (
         "coh_rs_control_prove",
         "Coherent allocation masks and issue, immediate, shift and count controls with three sources.",
@@ -11032,7 +11044,7 @@ SBY_TASKS = [
     ("vscalar_younger_cover", "Younger vector LQ/SQ and VMT boundary reachability."),
     (
         "port4_control_prove",
-        "Shared VRF grants, unrestricted recurrence equivalence and all ten equal-address read pairs.",
+        "Shared VRF grants, recurrence equivalence and equal reads within and across cycles.",
     ),
     ("port4_bmc_v128", "Shared VRF read grant and synchronous capture bmc_v128."),
     (
@@ -11584,7 +11596,10 @@ SBY_TASKS = [
     ("cover", "Search for reachable cover scenarios"),
     ("scan_bmc", "Check the write buffer's load verdict and fill veto from any state"),
     ("scan_cover", "Reach the write buffer's load verdict and fill veto scenarios"),
-    ("rvy_scan_bmc", "One-edge load verdict and fill veto with FROST_RVY=1"),
+    (
+        "rvy_scan_bmc",
+        "One-edge byte update, load verdict and fill veto with FROST_RVY=1",
+    ),
     ("rvy_scan_cover", "Load verdict and fill veto cases with FROST_RVY=1"),
     (
         "load_lanes_cover",
@@ -11745,7 +11760,7 @@ SBY_TASKS = [
     ),
     (
         "prove_port1_amo",
-        "Unbounded exclusivity of load-queue port-1 AMO writes against L0 hits and SQ forwards",
+        "Load-queue port 1 excludes L0 hits and SQ forwards throughout an active AMO write",
     ),
     (
         "cover_port1_amo",
@@ -11918,11 +11933,11 @@ SBY_TASKS = [
     ),
     (
         "dmmu_capture_prove",
-        "RVY: data MMU packets, bypass and look-ahead with capability ops",
+        "RVY: data MMU packets, pending bounds, bypass and look-ahead with capability ops",
     ),
     (
         "dmmu_capture_cover",
-        "RVY: reach causes 36 and 35 and a tag clear at the S2 packet",
+        "RVY: reach causes 36 and 35, tag clear, skid refusal and a killed bounds answer",
     ),
     ("prove_rvy", "Unbounded checks of the build with FROST_RVY=1"),
     ("cover_rvy", "Cover checking of the build with FROST_RVY=1"),
@@ -13154,7 +13169,7 @@ SBY_TASKS = [
     ),
     (
         "zvvm_bf16_exec_v256_m2_bmc",
-        "Zvvm BF16 matrix NaN no-early-exit and late 0*inf equivalence at VLEN 256 (mode 2)",
+        "Zvvm BF16 matrix NaN propagation, late 0*inf and aliased m4 signaling NaN at VLEN 256 (mode 2)",
     ),
     (
         "zvvm_bf16_exec_v256_m3_lm0_bmc",
@@ -13170,7 +13185,7 @@ SBY_TASKS = [
     ),
     (
         "zvvm_bf16_exec_v256_cover",
-        "Zvvm BF16 matrix sequencer reachability at VLEN 256",
+        "Zvvm BF16 matrix sequencer reachability including shared operands at LMUL=4, vl=12 and VLEN 256",
     ),
     (
         "zvvm_bf16_dual_bmc",
@@ -16593,7 +16608,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "tage_start_cover",
         ],
         "tomasulo_wrapper_commit_bus": ["bmc", "cover", "cover_translation"],
-        "cdb_live_value_restore": ["prove", "cover"],
+        "cdb_live_value_restore": ["prove", "cover", "valw_prove"],
         "fp_pipe_lzc": ["prove", "cover"],
         "issue_lane_tag_bit": ["prove", "cover"],
         "decode_targets": ["prove", "cover"],
@@ -23651,6 +23666,29 @@ def test_coherence_sc_wa_overlap_wrapper_guard_allows_starred_comments() -> None
     _check_sc_wa_overlap_cover_wrapper_port_only(text.replace("endmodule", comments))
 
 
+def test_coherence_array_bounded_profiles() -> None:
+    """Keep the array depths, property counts and solver for every BMC."""
+    root = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    cases = sby_config.resolved(root / "coherence_array.sby")
+    for name, depth, covers in (
+        ("coh_array_bmc", "32", 7),
+        ("coh_array_uram_bmc", "32", 7),
+        ("coh_array4_bmc", "24", 7),
+        ("coh_array4_uram_bmc", "32", 7),
+        ("coh_array_port_bmc", "32", 13),
+        ("coh_array4_port_bmc", "24", 13),
+    ):
+        config = cases[name]
+        assert config.options["mode"] == "bmc"
+        assert config.options["depth"] == depth
+        sections = config.sections(root)
+        assert sections["[engines]"] == ["abc dc2; bmc3 -g"]
+        script = sections["[script]"]
+        assert "select -assert-count 22 t:$check r:FLAVOR=assert %i" in script
+        assert f"select -assert-count {covers} t:$check r:FLAVOR=cover %i" in script
+        assert not any(line.startswith(("cutpoint ", "chformal ")) for line in script)
+
+
 def test_connected_memory_collection() -> None:
     """Collect complete memories after opening undefined values and before pruning."""
     assert dont_care_safe(["memory_collect"])
@@ -23702,6 +23740,23 @@ def test_coherence_l1d_arbitration_and_progress() -> None:
     assert [line for line in burst if line.startswith("chformal ")] == [
         "chformal -cover -remove"
     ]
+    assert proof[-6:] == [
+        "opt_clean -purge",
+        "opt -keepdc",
+        "setundef -undriven -anyseq",
+        "setundef -anyseq",
+        "opt_clean",
+        "check -assert",
+    ]
+    for script in (proof, local["cover"].sections(root)["[script]"]):
+        assert any("L1D_REPLY_OPPORTUNITIES" in line for line in script)
+    assert not any("L1D_REPLY_OPPORTUNITIES" in line for line in burst)
+    harness = (root / "coherence_l1d_progress_formal.sv").read_text()
+    checks = (root / "coherence_l1d_arbitration.svh").read_text()
+    for channel in ("g", "u", "wa"):
+        stalled = f"!rst && {channel}_valid && !{channel}_ready"
+        assert f"{channel}_held_q <= {stalled};" in harness
+        assert f"assert (!{channel}_valid || {channel}_ready);" in checks
 
 
 def test_coherence_l1d_filter_overlap_memory_passes() -> None:

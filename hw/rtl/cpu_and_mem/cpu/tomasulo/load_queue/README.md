@@ -3,11 +3,12 @@
 The load queue (LQ) tracks every load, LR and AMO from dispatch until its
 result leaves for the CDB. It has eight entries (`riscv_pkg::LqDepth`) and two
 allocation ports, one per dispatch slot. For each load it decides when the
-load may read memory and where the data comes from: an older store still in
-the store queue (SQ), a configurable L0 cache that answers in the same cycle, or
-the data-memory router (uncached Normal memory, NC memory, devices and
-the cached hierarchy). Ordinary loads issue out of order. NC and IO loads,
-device loads, LRs and AMOs wait for the head of the reorder buffer (ROB). The LQ also holds the LR reservation, runs each AMO's
+load may read memory and where the data comes from: an older store in the
+store queue (SQ) or post-commit write buffer, a configurable L0 cache that
+answers in the same cycle, or the data-memory router (uncached Normal memory,
+NC memory, devices and the cached hierarchy). Ordinary loads issue out of
+order. NC and IO loads, device loads, LRs and AMOs wait for the head of the
+reorder buffer (ROB). The LQ also holds the LR reservation, runs each AMO's
 read-modify-write, and reports loads to the DMA coherence logic.
 
 An entry's life: allocate at dispatch, receive its address, check the SQ,
@@ -38,7 +39,7 @@ extracts and sign-extends bytes, halfwords and words from a 64-bit beat.
 | `MEM_RESPONSE_ERRORS` | 0; 1 in the SoC | Capture memory read and AMO-write bus errors into `cdb_stage` so the ROB raises an access fault |
 | `CACHE_UNCACHED_DATA` | 1; 0 in the SoC | Allow L0 caching of uncached local-BRAM reads; with 0, uncached AXI reads bypass the L0 |
 | `CACHED_TIER_EN` | 1 | With the tier absent, reject reads to the cached region and its Svpbmt alias before forwarding or launch |
-| `CACHED_BASE`, `CACHED_SIZE_BYTES` | `0x8000_0000`, 1 GiB | Cached (DDR) region |
+| `CACHED_BASE`, `CACHED_SIZE_BYTES` | `riscv_pkg::DdrBase`, `riscv_pkg::DdrCapacityBytes` | Cached (DDR) region |
 | `REGISTERED_SECTOR_MATCH` | 0; 1 in the core | Register each entry's same-sector matches against coherent L1D holders and store pushes (described below) |
 | `STORE_STRB_PMA_CHECKED` | 0; 1 in `tomasulo_wrapper` | The producer gates `i_cache_store_strb` (the wrapper passes a write-through or plain cached store's byte enables, see [Cached stores](#cached-stores)); 0 applies the write-through PMA check here |
 | `PROBE_LAUNCH` | 0; 1 in the core when `CACHED_TIER_EN` is set | An ordinary cached load reads memory in its probe cycle ([Launch during the probe](#launch-during-the-probe)) |
@@ -415,9 +416,10 @@ point, and so younger than the load.
 
 With `PROBE_LAUNCH=1`, an ordinary load to the cached tier that misses the L0
 launches its read in the cycle it probes the SQ, one cycle before the
-verdict. Device loads, LRs, AMOs, misaligned or faulting loads and loads
-outside the cached tier launch only after the verdict. Whether the staged
-load may launch this way (`probe_launch_ok`) is formed from the already-registered
+verdict. Device loads, LRs, AMOs, misaligned loads and loads outside the
+cached tier do not launch during the probe. Faulting loads complete without
+a memory request. Whether the staged load may launch this way
+(`probe_launch_ok`) is formed from the already-registered
 stage class, so the probe cycle's launch adds only the probe's own live terms
 beside the phase-2 launch, and the L0 hit meets the memory port last.
 The launch takes a cached slot marked `cs_spec` for the next cycle, the
@@ -658,20 +660,21 @@ The L0 index is hashed: index bits [2:0] are address bits [5:3] XOR the three
 lowest tag bits (physical address bits [14:12] at 512 entries); the upper
 index bits stay address bits [11:6]. A dword moves only within its 64-byte
 block, so block and line groups, bank selects and contiguous data map as with
-an unhashed index, while one
-page offset in up to eight pages takes eight entries instead of one: dependent
-loads that walk the same offset across pages, or one 64-byte line per page,
-hit the L0 instead of falling to the L1D. Each address register that reaches
-the L0 (the staged load, each cached slot and the fast snapshot, the AMO
-write) has a three-bit register beside it with the hashed bits. The SQ
-registers them with a direct write address and the write buffer registers
-them with a drain address. The L0 lookup, fill and store paths take those
-registered bits.
+an unhashed index. At 512 entries, the same offset in pages with distinct
+low three physical page-number bits maps to separate entries. This lets the
+same-offset and one-line-per-page walks keep those entries in L0. Each address
+register that reaches the L0 (the staged load, each cached slot and the fast
+snapshot, the AMO write) has a three-bit register beside it with the hashed
+bits. The SQ
+derives its bits from the registered direct-write address. The write buffer
+registers its bits with the drain address. The L0 uses those inputs for
+lookup, fill and store updates.
 
 The hash has one known limit. A walk whose stride is one page plus one dword
-(for example a column of a matrix padded to 513 dwords per row) puts every
-node of up to eight pages on one entry, where address bits [11:3] would keep
-them apart: in simulation such a dependent-load chain of 2 to 16 nodes over
+(for example a column of a matrix padded to 513 dwords per row) can map
+consecutive nodes to one entry, depending on the starting address. The
+unhashed index would keep those nodes apart. In simulation such a
+dependent-load chain of 2 to 16 nodes over
 eight page colours takes 7.01 cycles per load with the hash and 3.01 with the
 unhashed index (8.01 and 4.01 under Sv39). The same-offset and line-per-page
 walks the hash serves go the other way, from 7.01 to 3.01 (8.01 to 4.01 under
@@ -1063,10 +1066,10 @@ A load that faults (misaligned when `i_trap_misaligned_accesses` is set,
 outside the physical memory map, an AMO or LR to the device quadrant, or with
 a fault the data MMU parked on the entry) never reaches memory. It completes
 from the staging register with its cause (a store/AMO cause for an AMO) and
-the faulting address, which becomes the trap value. A parked fault comes
-first, and the data MMU ranks misalignment and page faults above access
-faults; without translation, the access fault (cause 5, or 7 for an AMO)
-outranks misalignment.
+the faulting address, which becomes the trap value. A parked fault takes
+priority. The data MMU checks page permissions before physical access
+permissions. In Bare and translated accesses alike, an access
+fault (cause 5, or 7 for an AMO) takes priority over misalignment.
 
 With `MEM_RESPONSE_ERRORS=1`, a failed R response completes its matching load
 with cause 5, or cause 7 for an AMO. It neither installs L0 data, establishes
@@ -1084,7 +1087,7 @@ bits, ROB tag, size, and a 4-bit AMO operation code (encoding the nine AMO
 operations one-to-one). The code is written one cycle after allocation, always
 before the AMO can launch (checked in simulation). The address and the AMO
 `rs2` operand are in LUTRAM, read only after `lq_addr_valid` is set; the
-address CAM matches ROB tags, not addresses. Results are in one 64-bit LUTRAM
+address CAM matches ROB tags, not addresses. Results are in one `ValW`-bit LUTRAM
 with two write ports (memory responses on port 0; L0 hits, forwarded values
 and AMO completions on port 1), so a response for one load and a hit for the
 next can land in the same cycle. A dword load stores the whole beat, other
@@ -1092,14 +1095,28 @@ loads the value `load_unit` extracted and sign- or zero-extended (FLH/FLW
 their raw halfword/word). FLH and FLW results are NaN-boxed at every CDB
 path, including store forwarding and the L0 and memory response bypasses.
 
+With RVY, a capability load takes the full granule and stored tag from
+memory or a forwarding store. Each source applies its own load authority
+before the result can bypass or enter the RAM. AMOSWAP.Y retains that
+register value until its write completes. An active AMO owns the second
+RAM port throughout the wait. The wide result and address are selected
+in advance, and only the acknowledgement enables the write. On that
+edge AMOSWAP.Y invalidates the whole L0 block to cover both dwords.
+The block decoder uses the swap address while the store tag RAM
+continues to read the SQ address.
+
+Applying the load rules at the two sources keeps the register format
+identical on the immediate and queued paths without delaying a scalar
+load. Address faults and bus errors carry scalar values.
+
 ## Performance counters
 
-The LQ drives `o_l0_hit`, `o_l0_fill`, `o_mem_outstanding` (a memory response
-is owed), and mutually exclusive diagnostics about the load at the ROB head.
-The wrapper's counters split the ROB's `head_wait_mem_load` cycles with them:
-a response owed, address pending, SQ disambiguation, bus blocked (with finer
-causes below it), waiting for the CDB, and already out of the LQ. See the
-[counter reference](../../cpu_ooo/perf/README.md).
+The LQ drives `o_l0_hit`, `o_l0_fill`, `o_mem_outstanding` (a live fast
+request or an occupied cached slot), and diagnostics about the load at the
+ROB head. The wrapper's counters split the ROB's `head_wait_mem_load` cycles
+into a request in flight, address pending, SQ disambiguation, bus blocked
+(with finer causes below it), waiting for the CDB, and already out of the LQ.
+See the [counter reference](../../cpu_ooo/perf/README.md).
 
 ## Verification
 
@@ -1119,10 +1136,10 @@ and ROB-tag reuse against slow, reordered DDR responses.
 The `coherent_cpu_faults` interrupt sweeps count AXI read handshakes while
 moving an interrupt one cycle at a time across scalar IO and NC loads.
 They check that IO reads occur once and NC memory reads replay when
-interrupted before retirement. The queue's formal handoff check restricts
-MMIO to the ROB head on both ordinary and probe launches. ABC BMC3 checks
-12 frames with CaDiCaL for the standard and probe configurations and
-Glucose for the two core partitions.
+interrupted before retirement. The formal handoff check restricts MMIO
+to the ROB head, and the probe excludes MMIO. ABC BMC3 checks 12 frames
+with CaDiCaL for the default, probe, and core-configuration queue tasks,
+and with Glucose for the split AMO tasks.
 
 `tomasulo_coherence`, `data_mem_request_router` and the other wrapper and
 router tests check connected handshakes. Simulation assertions check cached-slot

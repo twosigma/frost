@@ -2,14 +2,26 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[zvkt_exec_crypto256_prove]": {
     "seconds": 28.048,
     "source": "local-vector-forwarding-cpu",
-    "memory_peak_bytes": 391708672,
-    "memory_source": "local-vector-forwarding-cpu",
+    "memory_peak_bytes": 523870208,
+    "memory_source": "local-vector-event-checks",
     "observations": [
       {
         "seconds": 11,
         "source": "recorded-local",
         "memory_peak_bytes": 1857956250,
         "memory_source": "ci-50453837634"
+      },
+      {
+        "seconds": 28.048,
+        "source": "local-vector-forwarding-cpu",
+        "memory_peak_bytes": 391708672,
+        "memory_source": "local-vector-forwarding-cpu"
+      },
+      {
+        "seconds": 14.131,
+        "source": "local-vector-event-checks",
+        "memory_peak_bytes": 523870208,
+        "memory_source": "local-vector-event-checks"
       }
     ]
   }

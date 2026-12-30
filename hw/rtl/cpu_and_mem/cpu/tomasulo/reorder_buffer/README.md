@@ -424,10 +424,11 @@ fall-through PC.
 
 When a DMA write invalidates a line, the wrapper's
 [coherence port](../tomasulo_wrapper/coherence/lq_coherence_port.sv) flags
-every in-flight load that has already read it (`i_replay_set_mask`). A
-flagged entry becomes exceptional with cause `ExcMemReplay`, and at the head
-the trap unit restarts the load at its own PC, with no CSR or privilege
-change. Otherwise a younger load that read the line before the DMA write
+matching live cached-load observations (`i_replay_set_mask`). An observation
+can come from an issued read that still awaits its response, an L0 hit or
+store forwarding. A flagged entry becomes exceptional with cause
+`ExcMemReplay`, and at the head the trap unit restarts the load at its own PC,
+with no CSR or privilege change. Otherwise a younger load that read the line before the DMA write
 could retire after an older load that read it afterward. The flag is set
 only on a valid entry with no stored exception, and clears on allocation,
 retirement, flush, or an exceptional completion.

@@ -1,9 +1,11 @@
 [tasks]
 prove
 cover
+valw_prove rvy
 
 [options]
 prove: mode prove
+rvy: mode prove
 cover: mode cover
 depth 2
 timeout 90
@@ -12,6 +14,7 @@ timeout 90
 smtbmc boolector
 
 [script]
+rvy: verilog_defines -D FROST_RVY=1
 read -sv riscv_pkg.sv cdb_arbiter.sv
 read -formal -sv cdb_live_value_restore_formal.sv
 hierarchy -check -top cdb_live_value_restore_formal

@@ -85,6 +85,8 @@ class Bench:
         dut.i_clk.value = dut.i_clk_div4.value = dut.i_rst_n.value = 0
         dut.i_ddr_awready.value = dut.i_ddr_wready.value = 1
         self.bridge.send_aw.value = self.bridge.send_w.value = 0
+        if RVY:
+            dut.i_stall_b.value = 0
         dut.loader.axi_to_bram_controller.early_strobe.value = 1
         await self.step(16)
         dut.i_rst_n.value = 1
@@ -224,11 +226,22 @@ async def test_hold_command_waits_for_stores(dut: Any) -> None:
     await b.step(STALL)
     assert int(dut.o_soc_rst.value) and not b.port_b
     assert int(b.bridge.responses.value) == responses, "answered before the store"
+    if RVY:
+        dut.i_stall_b.value = 1
     dut.i_ddr_awready.value = 1
+    if RVY:
+        # Address and data have left the port. The old write can still
+        # reach DDR until the transport consumes its response.
+        await b.step(STALL)
+        assert not int(dut.o_ddr_load_enable.value)
+        assert int(b.bridge.responses.value) == responses
+        dut.i_stall_b.value = 0
     await b.until(
         lambda: int(b.bridge.responses.value) > responses, "hold response", 1400
     )
     assert [address & ~7 for _, address in b.port_b] == [0x6000]
+    if RVY:
+        assert int(dut.o_ddr_load_enable.value)
     await b.jtag(0x6000, 0x5555_5555)
     await b.step(40)
     assert [address for _, address in b.port_a] == [0x6000]

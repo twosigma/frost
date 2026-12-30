@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherent_rs_payload_valw_prove]": {
+    "seconds": 65.62,
+    "source": "local-rvy-value-storage",
+    "memory_peak_bytes": 277766144,
+    "memory_source": "local-rvy-value-storage"
+  }
+}

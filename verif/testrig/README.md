@@ -206,8 +206,8 @@ the SoC with its own DDR model timing (`FROST_DDR_MODEL_SEED`, see
 | `--vector-length` | 20 | Operation groups per generated vector trace |
 | `--vector-source-widths` | off | Add the directed integer, FP and memory source-width traces to `--vector` |
 | `--vector-directed` | off | Add the directed vector CSR, scalar-result, fractional LMUL, FP, cached DDR and uncached region memory traces to `--vector` |
-| `--vector-segments` | off | Replay the five seeded generated segment traces from `verif/testrig/vector_segments.py` plus `verif/testrig/vector_segment.S` (sets `--vlen` to 128 when omitted) |
-| `--vector-ext` | off | Replay the directed RVA23 vector extension traces (sets `--vlen` to 128 when omitted) |
+| `--vector-segments` | off | Replay the five seeded generated segment traces from `verif/testrig/vector_segments.py` plus `verif/testrig/vector_segment.S` |
+| `--vector-ext` | off | Replay the directed RVA23 vector extension traces |
 | `--vlen` | 256 with `--production-pma`, otherwise 128 with `--vector` / `--vector-segments` / `--vector-ext` | Build FROST with the vector unit at this vector length (128, 256 or 512) and configure Sail to match. Set it for vector replays with `--trace` or `--trace-dir` unless `--production-pma` supplies the width. |
 | `--seed` | random (fixed for `--vector-segments`) | Seed for `--atomics`, `--zcb`, `--fp-ext`, `--mmu`, `--cmo`, `--svinval`, `--crypto`, `--vector` and `--vector-segments`; the runner prints the one it used |
 | `--test-length` | 200 | Template generator's `-L` setting. For `--zcb` it counts cases after setup. For `--mmu` and `--cmo` it sets a minimum instruction count. |
@@ -240,8 +240,8 @@ Cacheable data requests and page-table walks use the coherent hart cache and
 shared home. Uncached data accesses pass through `cpu_uncached_adapter`: low
 BRAM and device-quadrant accesses resolve locally, and Svpbmt NC/IO DDR alias
 accesses enter the shared home through the DMA interconnect as single-beat
-coherent AXI transfers at the real DDR address, matching `soc_top`. FENCE.I drains committed stores, waits for instruction-copy
-writes, and invalidates L1I. Refills obtain dirty L1D data through home probes.
+coherent AXI transfers at the real DDR address, matching `soc_top`. FENCE.I
+drains committed stores, waits for instruction-copy writes, and invalidates L1I.
 Cached LR/SC and AMO operations use
 the CPU's protected atomic interface. The home serves the DMA ingress and
 the vector unit's hart line client through its probe and completion channels.
@@ -296,6 +296,9 @@ store or CSR completion, including cycles that retire filler. The
 capacity boundary, missing store completion, excessive capacity requests,
 misaligned-access engine retirements, cross-page store reporting, second-part
 faults, and pre-commit uncached stores with Svpbmt alias-bit stripping.
+The bench also checks that filler completions cannot overwrite requested
+records, that mixed-width redirects start on an instruction boundary and
+that malformed event sequences set the expected sticky error flags.
 
 The build differs from the production core in these ways, all for
 simulation only:
@@ -343,7 +346,7 @@ different implementation choice:
 |---------|-------|
 | Extensions | RV64IMAFDC, B, Zfa, Zfh, Zfhmin, Zfbfmin, Zcb, Zcmop, Zihintntl, Zimop, Zicond, Zbc, Zbkb, Zbkc, Zbkx, Zkt, Zihintpause, Zicntr, Zihpm, Zic64b, Ziccif, Zicclsm, Zicboz, Zicbom, Zicbop, Zawrs, S, U, Sv39, Svade, Svinval, Svnapot, Svpbmt, Ssnpm, Svvptc, Sstc, Sscofpmf, Sscounterenw, Sstvala, Sstvecd; `misa` read-only. The comparison builds omit the custom profiling counters (`PERF_COUNTERS=0`), so `misa.X` is clear on both sides. |
 | Memory regions | The development harness PMA map: low BRAM, MMIO, APLIC, IMSIC, and configurable DDR (1 GiB default), the only region page-table walks read |
-| Physical addresses | 64 bits wide, so an untranslated access beyond the memory map faults with its full address in `mtval` |
+| Physical addresses | Sail uses a 64-bit physical address setting. The Bare-mode FROST trace checks that an access beyond the configured memory map preserves the high address bits in `mtval`. |
 | Misaligned accesses | Sv39 checks translation and permissions before PMA. Bare mode starts with PMA. Both checks take priority over scalar misalignment, including for atomics and builds with `MISALIGNED_HW=0`. The assist handles plain loads and stores to cached DDR (`Zicclsm` in `sail_frost.json`). Permitted misaligned accesses to low BRAM and device windows trap. Atomics bypass `ma_engine`. |
 | `mtval` | The faulting instruction's bits for illegal instructions (Sstvala) |
 | `mstatus.FS` | Dirty when an FP instruction raises a flag, even one already set |
@@ -686,9 +689,9 @@ directed segment trace `vector_segment.S` runs with `--vector-segments`):
 | [`vector_indexed.S`](vector_indexed.S) | Aligned cached-DDR unordered and ordered indexed loads/stores (`8..64`-bit indices), cross-width EMUL, duplicate-index ordering, in-place gathers, page crossings, and scalar store readbacks |
 | [`vector_segment.S`](vector_segment.S) | Runs in `--vector-segments`: aligned cached-DDR unit-stride (`vlseg`/`vsseg`) and strided (`vlsseg`/`vssseg`) segment transfers for `nf = 2..8` across `e8..e64`, masked/unmasked, page crossings, and scalar store readbacks |
 | [`vector_fof.S`](vector_fof.S) | Aligned `vle{8,16,32,64}ff.v` loads at the `0xC0000000` cached-DDR upper boundary: later-element `vl` trimming, masked fault preservation, and element-0 traps |
-| [`vector_vstart_resume.S`](vector_vstart_resume.S) | Nonzero-`vstart` resumption across strided, indexed (including in-place `vd == vs2`), segment, and fault-only-first loads and stores: prestart preservation, `vstart >= vl`, fault-only-first trimming at `i > vstart` and `i == vstart`, fault-triggered resumption, and scalar store readbacks |
+| [`vector_vstart_resume.S`](vector_vstart_resume.S) | Nonzero-`vstart` resumption across strided, indexed (including in-place `vd == vs2`), and segment loads and stores, plus fault-only-first loads. Checks cover prestart preservation, `vstart >= vl`, fault-only-first trimming at `i > vstart` and `i == vstart`, fault-triggered resumption, and scalar store readbacks |
 | [`vector_uncached.S`](vector_uncached.S) | Uncached vector loads and stores across low BRAM, MMIO, APLIC, and IMSIC windows (unit-stride `e8..e64`, masked, mask `vlm`/`vsm`, whole-register under `vill`, strided, ordered and unordered indexed, mixed DDR/BRAM/MMIO/APLIC gather, unit-stride and strided segments, fault-only-first trimming at `0x40000` and `0x40031000`, alignment and unmapped PMA faults, partial element-1 `vstart` traps, nonzero-`vstart` resume, and scalar store readbacks) |
-| [`vector_scalar_nc_io_order.S`](vector_scalar_nc_io_order.S) | Retired cached vector stores followed immediately by scalar NC/IO loads and stores, without an intervening fence or CSR write, with scalar and vector-store value readbacks. Sv39 NC/IO mappings use the fixture's device shadow RAM; the fixed BRAM write path does not support scalar NC/IO stores. The fixture does not model DDR alias transport, which the LQ/SQ boundary tests cover |
+| [`vector_scalar_nc_io_order.S`](vector_scalar_nc_io_order.S) | Retired cached vector stores followed immediately by scalar NC/IO loads and stores, without an intervening fence or CSR write, with scalar and vector-store value readbacks. This trace's Sv39 NC/IO mappings use the fixture's device shadow RAM. The separate [`svpbmt_nc_io_order.S`](traces/svpbmt_nc_io_order.S) trace exercises DDR aliases and low BRAM |
 | [`vector_page_reuse.S`](vector_page_reuse.S) | Aligned translated strided, indexed and segment vector loads whose element runs reuse earlier page translations, with scalar lane readbacks: one page, two-field segments crossing and sharing pages, two pages alternating, a third indexed segment whose first page replaces the entry its second page reads, an invalid PTE made valid by a store without a fence and retried from `vstart`, a store trapping after write permission is removed, a user-mode load of a supervisor page after supervisor ones, elements alternating with an NC page, and loads faulting on a noncanonical second or first page whose 27-bit page number an earlier segment or element translated |
 | [`vector_posted_order.S`](vector_posted_order.S) | Retired cached vector memory operations that the memory unit may overlap, each followed at once by the next without a fence: a load of the bytes a store just wrote, into another register; a store over the bytes a load just read; two stores with different byte masks in one sector; a cached store followed by an uncached vector load and store; a cached store before a fence; and a cached store followed by an AMO and an LR/SC pair on its bytes. Every stored word is read back and every loaded word is stored again and read back |
 | [`vector_prepare_pte_order.S`](vector_prepare_pte_order.S) | A cached vector store makes an invalid Sv39 leaf valid immediately before a translated vector load, without a fence or CSR write; complete PTE, dependent/independent arithmetic, and cached-to-uncached fallback values have scalar readbacks |
@@ -761,14 +764,14 @@ The `--vector-ext` option replays eight directed RVA23 vector extension traces:
 
 | Trace | Extension and coverage |
 |-------|------------------------|
-| [`vector_zvfhmin.S`](vector_zvfhmin.S) | Both Zvfhmin FP16/FP32 conversions (`vfwcvt.f.f.v`, `vfncvt.f.f.w`) and all 6 base-V `SEW = 16` int16/FP32 conversions across all five `frm` modes, subnormals, overflow, NaNs, scalar `Zfhmin` NaN-boxing, and traps |
+| [`vector_zvfhmin.S`](vector_zvfhmin.S) | Both Zvfhmin FP16/FP32 conversions (`vfwcvt.f.f.v`, `vfncvt.f.f.w`) and all 6 base-V `SEW = 16` int16/FP32 conversions. Covers all five `frm` modes for `vfncvt.f.f.w`, plus subnormals, overflow, NaNs, scalar `Zfhmin` NaN-boxing, and traps |
 | [`vector_zvbb.S`](vector_zvbb.S) | All 16 Zvbb/Zvkb mnemonics (17 encoding slots: `vandn`, `vbrev8`, `vrev8`, `vbrev`, `vclz`, `vctz`, `vcpop.v`, `vrol`, `vror`, `vwsll`) across `e8..e64`, shift/rotate masking, `imm[5] = 1`, overlaps, and traps |
 | [`vector_zvbc_zvkned_zvkg.S`](vector_zvbc_zvkned_zvkg.S) | All 4 Zvbc (`vclmul`/`vclmulh`), 11 Zvkned AES-128/256, and 2 Zvkg GHASH encodings, FIPS-197 and NIST GCM vectors, `vstart = 4 < vl = 8` group restarts, and `OP-VE`/EGW traps |
 | [`vector_zvknhb.S`](vector_zvknhb.S) | All 3 Zvknhb SHA-2 encodings (`vsha2ms.vv`, `vsha2cl.vv`, `vsha2ch.vv`) for SHA-256 (`SEW = 32`) and SHA-512 (`SEW = 64`), FIPS-180-4 vectors, `vstart = 4` restarts, and EGW/overlap traps |
 | [`vector_zvfh_arith_fma.S`](vector_zvfh_arith_fma.S) | 29 Zvfh `SEW = 16` modes: 13 arithmetic/div/sqrt/rec7/rsqrt7 encodings and all 16 single-width FMA encodings across all five `frm` modes, FP16 subnormals, canonical NaN, `fflags`, masks, and traps |
 | [`vector_zvfh_cmp_misc_red.S`](vector_zvfh_cmp_misc_red.S) | 33 Zvfh `SEW = 16` modes: 17 min/max/sgnj/class/merge/move/slide1, 10 comparison, and 6 reduction encodings across all 10 `vfclass.v` classes, NaN-boxing, `frm` modes, and traps |
-| [`vector_zvfh_widen.S`](vector_zvfh_widen.S) | All 18 Zvfh FP16-to-FP32 widening add/sub/mul/FMA modes across all five `frm` modes, subnormals, NaN-boxing, masks, overlaps, and traps |
-| [`vector_zvfh_cvt.S`](vector_zvfh_cvt.S) | 19 Zvfh conversion modes: 13 at `SEW = 16` (including `vfncvt.rod.f.f.w`) and all 6 `SEW = 8` int8/FP16 modes across all five `frm` modes, round-to-odd, saturation, masks, and traps |
+| [`vector_zvfh_widen.S`](vector_zvfh_widen.S) | All 18 Zvfh FP16-to-FP32 widening add/sub/mul/FMA modes, with all five `frm` modes for operations that round, plus subnormals, NaN-boxing, masks, overlaps, and traps |
+| [`vector_zvfh_cvt.S`](vector_zvfh_cvt.S) | 19 Zvfh conversion modes, with 13 at `SEW = 16` (including `vfncvt.rod.f.f.w`) and all 6 `SEW = 8` int8/FP16 modes. Covers all five `frm` modes for conversions that use dynamic rounding, plus round-to-odd, saturation, masks, and traps |
 
 On main pushes and pull requests labelled `run-ci`, CI runs three vector
 TestRIG shards (`core`, `segment` and `ext`) at each of VLEN 128, 256 and 512,
@@ -801,8 +804,9 @@ and `segment` retire all 627 base-V machine encodings. The `ext` shard runs
 `vector_zvknhb.S`, `vector_zvfh_arith_fma.S`, `vector_zvfh_cmp_misc_red.S`,
 `vector_zvfh_widen.S` and `vector_zvfh_cvt.S`, with `Zvfhmin`, `Zvfh`,
 `Zvbb`, `Zvbc`, `Zvkg`, `Zvkned`, `Zvknha`, `Zvknhb` and `Zvkt` enabled in
-`sail_frost_vlen*.json`). In CI, each vector TestRIG job has an 80-minute
-limit: the `core` shard allows 55 minutes for replay and 50 minutes for VLEN
+`sail_frost_vlen*.json`). The [CI workflow](../../.github/workflows/ci.yml)
+sets the vector TestRIG job timeout. The `core` shard allows 55 minutes for
+replay and 50 minutes for VLEN
 128 result controls, the `segment` shard allows 30 minutes for replay and 15
 minutes for result controls, and the `ext` shard allows 16 minutes for replay
 and 11 minutes for result controls. Both
@@ -888,8 +892,9 @@ tests from [`mmu.py`](mmu.py), and `--cmo N` replays N tests from
 
 Each MMU test builds two Sv39 page-table hierarchies in cached DDR with 4 KiB
 pages, 2 MiB megapages, 1 GiB gigapages, global leaves, non-leaf global
-pointers, negative canonical upper-half virtual addresses, mapped device pages,
-faulting PTEs (`V=0`, `A=0`, `D=0`, `U=1` under `SUM=0`/`1`, `X`-only under
+pointers, negative canonical upper-half virtual addresses and mapped device
+pages. Across tests, the generator exercises faulting PTEs
+(`V=0`, `A=0`, `D=0`, `U=1` under `SUM=0`/`1`, `X`-only under
 `MXR=0`/`1`, reserved `W=1,R=0` and bit-54 PTEs, misaligned superpages,
 non-leaf `D/A/U`, non-leaf pointers outside cached DDR, and unmapped or
 out-of-range leaf PPNs), non-canonical virtual addresses, and the `mstatus.TVM`
@@ -902,8 +907,8 @@ the generator varies the fence forms (`(x0, x0)`, `(va, x0)`, `(x0, asid)`
 and `(va, asid)`) and can switch roots and wrap the 32-entry superpage side
 array. An Svvptc strand retries the access before issuing a fence.
 
-Each CMO test includes setup, Bare and translated CMO strands, and Zawrs
-and Sstvala fault strands. The generator varies `menvcfg` and `senvcfg`
+Each CMO test includes setup, Bare and translated CMO strands, and draws
+from the Zawrs and Sstvala fault catalog. The generator varies `menvcfg` and `senvcfg`
 settings, including reserved `CBIE` legalization. Its strands sample
 `cbo.clean`, `cbo.flush`, `cbo.inval` and prefetch hints with stores to
 cached DDR, low BRAM and the device window. They also sample `wfi`,
@@ -964,7 +969,7 @@ CI's TestRIG jobs replays all of them before its random run.
 | [`envcfg_fiom.S`](traces/envcfg_fiom.S) | `menvcfg.FIOM`, `senvcfg.FIOM` and both CBZE bits are writable |
 | [`fence_r0.S`](traces/fence_r0.S) | `fence r,0` retires |
 | [`fp_csr_fs.S`](traces/fp_csr_fs.S) | Pure reads of `fflags`, `frm` and `fcsr` preserve Initial and Clean FS, and writes set FS to Dirty even when the value is unchanged |
-| [`hpm_counters.S`](traces/hpm_counters.S) | Writable machine counter 3, zero-only machine counter/selector 31, and user alias 11 (M-mode zero read and write trap; S- and U-mode accesses also trap) |
+| [`hpm_counters.S`](traces/hpm_counters.S) | Writable machine counter 3, zero-only machine counter/selector 31, and user alias 11 (M-mode zero read and write trap) |
 | [`imsic_window_load.S`](traces/imsic_window_load.S) | An aligned doubleword load in the IMSIC window reaches the TestRIG device RAM without an access fault |
 | [`instret_nops.S`](traces/instret_nops.S) | NOP and C.NOP count in `minstret` |
 | [`lr_reserved_rs2.S`](traces/lr_reserved_rs2.S) | Reserved `LR.W`/`LR.D` encodings with nonzero `rs2` trap as illegal without creating a reservation; legal `rs2 = 0` forms still pair with `SC` |
@@ -982,7 +987,7 @@ CI's TestRIG jobs replays all of them before its random run.
 | [`svnapot_leaf.S`](traces/svnapot_leaf.S) | A 64 KiB NAPOT leaf (N, PPN[3:0] = 1000) translates two of its pages with PPN[3:0] = VA[15:12]; N with another PPN[3:0], in a 2 MiB leaf or in a pointer is a page fault |
 | [`ssu64xl_uxl.S`](traces/ssu64xl_uxl.S) | `mstatus.UXL`/`SXL` and `sstatus.UXL` read 2 and keep 2 when written with 3, 0 and 1 (UXLEN is 64) |
 | [`ssnpm_pmm.S`](traces/ssnpm_pmm.S) | `senvcfg.PMM` WARL (01 keeps the old value); with MPRV and MPP = U, tagged loads, stores and AMOs under Bare (PMLEN 16 and 7) and Sv39, masked faults with the transformed `mtval`, and no masking with MXR set or PMM = 00 |
-| [`sstvala_illegal.S`](traces/sstvala_illegal.S) | Illegal 32-bit and 16-bit instructions write their instruction bits to `mtval` and `stval` |
+| [`sstvala_illegal.S`](traces/sstvala_illegal.S) | Illegal 32-bit and 16-bit instructions write their instruction bits to `mtval` |
 | [`va_alias_store_load.S`](traces/va_alias_store_load.S) | Stores through one VA and loads through another mapping the same physical page across distinct page colors, delayed-data and delayed-address stores, mixed widths, cross-line and cross-page misaligned accesses, negative canonical VAs, 4 KiB/2 MiB aliases, cross-ASID switches, low BRAM, and S/U transitions |
 | [`zawrs_ops.S`](traces/zawrs_ops.S) | `wrs.sto` and `wrs.nto` retire in M, S, and U modes and preserve an active `LR.D` reservation |
 | [`zcb_zimop_zcmop_ntl.S`](traces/zcb_zimop_zcmop_ntl.S) | Zcb, Zcmop, Zimop, and Zihintntl encodings in M-mode compared with Sail, plus reserved neighboring encodings that stay illegal |

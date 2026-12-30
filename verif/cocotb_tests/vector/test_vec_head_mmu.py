@@ -25,7 +25,7 @@ from cocotb.triggers import Timer
 
 from cocotb_tests.cpu_structs import PTW_RESP_FIELDS
 from cocotb_tests.rvy_pointers import rvy_pointer_operand
-from cocotb_tests.vector.test_vec_vmu import edge, put
+from cocotb_tests.vector.memory_ports import edge, put
 from cocotb_tests.vector.vector_options import vector_option
 from config import RVY_HYBRID, VAL_W, pma_cached_limit
 from utils.packed_structs import pack_struct, unpack_struct
@@ -2583,6 +2583,47 @@ async def test_uncached_faults_svpbmt_and_irq(dut: Any) -> None:
     assert [d["first"] for d in res_mix["cached_descs"]] == [0, 1]
     assert res_mix["unc_beats"] == []
     assert res_mix["exc"] == (4, 0x400FFE, 1, 2), res_mix["exc"]
+
+    # Alignment rejects the whole segment before the first transfer.
+    # Check the segment base even when the crossing field comes later.
+    # Only an access fault on the alias reports the second page here.
+    cached, bram = {"ppn": 0x83000}, {"ppn": 0x00018}
+    for st, opcode in enumerate((0x07, 0x27)):
+        for log, fields, crossing, offset, start in (
+            (1, 8, 7, 1, 1),
+            (2, 2, 1, 2, 0),
+            (2, 3, 0, 3, 0),
+            (3, 4, 2, 5, 1),
+        ):
+            insn = (
+                ((fields - 1) << 29)
+                | (1 << 25)
+                | (10 << 15)
+                | ((4 + log) << 12)
+                | (8 << 7)
+                | opcode
+            )
+            field = 0x401000 - offset
+            segment = field - (crossing << log)
+            for page0, page1, cause, tval in (
+                (cached, bram, 4 + 2 * st, segment),
+                (bram, cached, 4 + 2 * st, segment),
+                (cached, alias_map[0x400], 5 + 2 * st, 0x401000),
+            ):
+                split = await _uncached_case(
+                    dut,
+                    insn=insn,
+                    base=segment - ((start * fields) << log),
+                    vl=start + 1,
+                    vstart=start,
+                    eew_log2=log,
+                    store=st,
+                    translate=1,
+                    page_map={0x400: page0, 0x401: page1},
+                )
+                assert not split["cached_descs"] and not split["unc_beats"]
+                assert not split["vrf_writes"]
+                assert split["exc"] == (cause, tval, 1, start), split["exc"]
 
     # 5. Bus error on uncached element 1: precise load/store access fault, no VRF write;
     #    and FoF trims vl=1 without trapping.

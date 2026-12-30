@@ -112,7 +112,6 @@ support capabilities from the start.
   performance work, cleanup, CI and closure at the target clock—is complete.
   Whether to proceed, and in what form, is
   [decided at that checkpoint](#second-hart).
-- Three-wide superscalar issue.
 - Major restructuring of the caches, MMU or load-store path.
 
 ## RVA23 profile and the vector extension
@@ -455,8 +454,7 @@ passing CRCs for both official seed sets. Record the compiler flags, the
    formally verified.
 6. Queue capacity where counters show pressure. Revisit larger INT RS, ROB
    and load-queue sizes or a second memory port where those resources limit
-   workloads. Consider a third lane after RVY integration, and only if
-   front-end and memory work leave issue width as the limit.
+   workloads.
 7. Dispatch at a nearly full reorder buffer. When a two-instruction bundle is
    present and only one reorder-buffer entry is free, neither dispatch slot
    fires, because the bundle needs two entries. Letting the older instruction
@@ -761,7 +759,5 @@ exercises.
   board or bridge board with an HDMI output.
 - Routing the ASIC flow in CI again, through a hierarchical flow: large
   blocks hardened separately and placed as macros.
-- A redesign three or four instructions wide, after RVY integration, sized
-  first with a performance model
 - The hypervisor (H) extension
 - Complete scalar Zkn and Zks with Zknh, Zkne, Zknd, Zksh and Zksed.

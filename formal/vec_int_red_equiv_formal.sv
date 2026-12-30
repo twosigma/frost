@@ -56,7 +56,10 @@
 module vec_int_red_equiv_formal #(
     parameter int VLEN = 128,
     parameter int SIDE = 1,  // 0=gold prove, 1=dut prove, 2=joint cover
-    parameter bit COVER_MODE = 0
+    parameter bit COVER_MODE = 0,
+    // Match vec_int_exec.MUL_LANES independently of the reduction width.
+    localparam int unsigned MulLanes = (VLEN == 512) ? vec_pkg::MulLanes512 : VLEN / 64,
+    localparam int unsigned WideMulLanes = MulLanes / 2
 ) (
     input logic i_clk,
     input logic i_rst,
@@ -78,29 +81,33 @@ module vec_int_red_equiv_formal #(
     input logic [63:0] arb_b,
     input logic [63:0] arb_c,
     input logic [191:0] dead_mul_g,
-    input logic [191:0] dead_mul_d,
-    input logic [575:0] dead_mul_extra_d,
+    input logic [MulLanes-1:0][63:0] dead_mul_d,
+    input logic [MulLanes-1:0][127:0] dead_mul_wide_d,
+    input logic [MulLanes-1:0][63:0] dead_scaled_d,
+    input logic [MulLanes-1:0][7:0] dead_overflow_d,
     input logic [63:0] dead_mask_g,
     input logic [63:0] dead_mask_d,
     input logic [64:0] dead_fix_g,
+    input logic [MulLanes*64-1:0] dead_fx_result_d,
+    input logic [MulLanes*8-1:0] dead_fx_sat_d,
+    input logic [MulLanes*8-1:0] dead_fx_be_d,
     input logic [63:0] dead_div_g,
-    input logic [63:0] dead_div_d,
-    input logic [191:0] dead_div_extra_d,
+    input logic [3:0][63:0] dead_div_d,
     input logic [63:0] dead_ml_g,
     input logic [63:0] dead_ml_d,
     input logic [127:0] dead_bc_g,
-    input logic [((VLEN/64>=4)?4 : (VLEN/64))*64-1:0] dead_beat_a_d,
-    input logic [((VLEN/64>=4)?4 : (VLEN/64))*64-1:0] dead_beat_b_d,
-    input logic [((VLEN/64>=4)?4 : (VLEN/64))*64-1:0] dead_beat_c_d,
+    input logic [MulLanes-1:0][63:0] dead_beat_a_d,
+    input logic [MulLanes-1:0][63:0] dead_beat_b_d,
+    input logic [MulLanes-1:0][63:0] dead_beat_c_d,
     input logic [127:0] dead_wadd_g,
-    input logic [(((VLEN/64>=4)?2 : 1)*128)-1:0] dead_wadd_d,
+    input logic [WideMulLanes*128-1:0] dead_wadd_d,
     input logic [VLEN-1:0] dead_gmwdata_g,
     input logic [VLEN-1:0] dead_gmwdata_d,
     input logic [VLEN/8-1:0] dead_gmwbe_g,
     input logic [VLEN/8-1:0] dead_gmwbe_d,
     input logic [63:0] dead_misc_g,
-    input logic [((VLEN/64>=4)?4 : (VLEN/64))*8-1:0] dead_mul_act_d,
-    input logic [((VLEN/64>=4)?4 : (VLEN/64))*8-1:0] dead_beat_be_d
+    input logic [MulLanes*8-1:0] dead_mul_act_d,
+    input logic [MulLanes*8-1:0] dead_beat_be_d
 );
 
   localparam int Bytes = VLEN / 8;
@@ -698,6 +705,8 @@ module vec_int_red_equiv_formal #(
             assert (int_age_q == 2'd2 && gold_ex_beat_q <= gold.rd_last_q);
             assert (gold_raddr_d2_q[0] == red_vs2_exp_q + 5'(gold_ex_beat_q >> LaneBits));
             assert (gold_raddr_d2_q[1] == red_vs1_exp_q && gold_raddr_d2_q[3] == 5'd0);
+            assert (gold.u_red.i_word == g_in_word && gold.u_red.i_act == g_in_act8);
+            if (gold.ex_q.first) assert (gold.u_red.i_init == vrf_seed_q);
             assert (gold.ex_q.first == (gold_ex_beat_q == 7'd0));
             assert (gold.ex_q.last == (gold_ex_beat_q == gold.rd_last_q));
             assert (gold.ex_q.lane == gold_ex_beat_q[LaneBits-1:0]);
@@ -1048,19 +1057,21 @@ module vec_int_red_equiv_formal #(
       end
     endfunction
 
+    logic [RedLanes-1:0][63:0] w64;
     logic [RedLanes-1:0][7:0] d_in_lane_act8;
+    logic [RedActW-1:0] d_in_act;
     logic [15:0] d_in_se_act;
     logic [15:0][63:0] d_in_se_val;
     always_comb begin
       logic sgn, b0_a, b1_a;
       logic [9:0] b0_10, b1_10, r10;
-      logic [RedLanes-1:0][63:0] w64;
       sgn = ref_red_signed(red_op_exp_q);
       b0_a = 1'b0;
       b1_a = 1'b0;
       b0_10 = 10'd0;
       b1_10 = 10'd0;
       r10 = 10'd0;
+      d_in_act = '0;
       d_in_se_act = 16'd0;
       d_in_se_val = '0;
       for (int l = 0; l < RedLanes; l++) begin
@@ -1072,6 +1083,7 @@ module vec_int_red_equiv_formal #(
         else w64[l] = ref_lane_word64(b64, vrf_src_q);
         d_in_lane_act8[l] =
             ref_lane_act8(b64, red_sew_q, red_vl_q, red_vstart_q, red_insn_q[25], vrf_mask_q);
+        d_in_act |= RedActW'(d_in_lane_act8[l]) << ((8 * l) >> red_sew_q);
       end
       if (RedLanes == 2) begin
         case (red_sew_q)
@@ -1600,6 +1612,11 @@ module vec_int_red_equiv_formal #(
             assert (int_age_q == 2'd2 && dut_ex_beat_q <= dut.rd_last_q);
             assert (dut_raddr_d2_q[0] == red_vs2_exp_q + 5'(dut_ex_beat_q >> RedRegShift));
             assert (dut_raddr_d2_q[1] == red_vs1_exp_q && dut_raddr_d2_q[3] == 5'd0);
+            // Check every word at the reducer pin, including masked bytes.
+            // At VLEN 512 the high half comes from the saved even return.
+            if (VLEN == 512) assert (dut.red_upper == dut_ex_beat_q[0]);
+            assert (dut.u_red.i_word == w64 && dut.u_red.i_act == d_in_act);
+            if (dut.ex_q.first) assert (dut.u_red.i_init == vrf_seed_q);
             assert (dut.ex_q.first == (dut_ex_beat_q == 7'd0));
             assert (dut.ex_q.last == (dut_ex_beat_q == dut.rd_last_q));
             assert (dut.ex_q.lane == ((RedRegShift == 0) ? '0 : LaneBits'(dut_ex_beat_q[0])));

@@ -20,7 +20,8 @@ smtbmc boolector
 [script]
 # The RVY capability CSRs, built with FROST_RVY=1: every capability CSR stays
 # well formed from reset, null capabilities reset with the bounds of zero
-# metadata, an odd write to mepc, sepc or dpc clears the capability tag,
+# metadata, a save applies the exact PCC address change on the entry
+# edge and each untouched EPC retains its checked tag, an odd write to mepc, sepc or dpc clears the capability tag,
 # mtvec and stvec never hold a tagged sealed capability or one whose largest
 # vector is unrepresentable, and drootc reads the Infinite capability. The
 # hybrid tasks build it with Zyhybrid (FROST_RVY_HYBRID=1), where in Integer
@@ -37,13 +38,13 @@ hierarchy -top rvy_csr_caps
 script free_undefined.ys
 prep -top rvy_csr_caps -flatten
 # RVY: each task's assert and cover counts after its script.
-bmc: select -assert-count 28 t:$check r:FLAVOR=assert %i
+bmc: select -assert-count 32 t:$check r:FLAVOR=assert %i
 bmc: select -assert-count 4 t:$check r:FLAVOR=cover %i
-cover: select -assert-count 28 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 32 t:$check r:FLAVOR=assert %i
 cover: select -assert-count 4 t:$check r:FLAVOR=cover %i
-hybrid_bmc: select -assert-count 40 t:$check r:FLAVOR=assert %i
+hybrid_bmc: select -assert-count 44 t:$check r:FLAVOR=assert %i
 hybrid_bmc: select -assert-count 4 t:$check r:FLAVOR=cover %i
-hybrid_cover: select -assert-count 40 t:$check r:FLAVOR=assert %i
+hybrid_cover: select -assert-count 44 t:$check r:FLAVOR=assert %i
 hybrid_cover: select -assert-count 4 t:$check r:FLAVOR=cover %i
 
 [files]

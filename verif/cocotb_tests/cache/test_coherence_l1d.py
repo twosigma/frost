@@ -2452,6 +2452,43 @@ async def drain_stores(b: Private) -> None:
 
 
 @cocotb.test(skip=not RVY)
+async def buffered_hit_reuses_way_with_new_tag(dut: Any) -> None:
+    """Alternate A/B/A stores and require the last tag to follow the promoted bytes."""
+    b = Private(dut)
+    await b.reset()
+    a, other = 0x80000000, 0x80000020
+    for addr in (a, other):
+        await store(b, addr, 1)
+        await getm(b, addr, 0)
+
+    for tag in (1, 0):
+        # Grant a fresh launch credit for each store. B supplies the
+        # opposite tag to the one needed by the following hit on A.
+        for addr, cap, value, ctag in (
+            (a, 0, 0x11, 0),
+            (other, 1, 0x22, 1 - tag),
+            (a, 1, 0x33, tag),
+        ):
+            assert b.get("o_store_ready")
+            await b.tick()
+            await b.set(
+                i_address=addr,
+                i_write_data=value,
+                i_write_mask=255,
+                i_write_hi=value + 1,
+                i_write_cap=cap,
+                i_write_ctag=ctag,
+            )
+        await b.tick()
+        await b.set(i_write_mask=0, i_write_cap=0, i_write_ctag=0)
+        await b.wait("store_reuse_q")
+        assert b.get("pending_addr_q") == a and b.get("pending_ctag_q") == tag
+        await drain_stores(b)
+        assert await load_granule(b, a) == (0x33, 0x34, tag)
+        assert await load_granule(b, other) == (0x22, 0x23, 1 - tag)
+
+
+@cocotb.test(skip=not RVY)
 async def capability_read_returns_other_dword_and_tag(dut: Any) -> None:
     """Read a granule's other dword and tag; a scalar write clears the tag."""
     b = Private(dut)

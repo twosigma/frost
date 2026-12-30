@@ -1760,9 +1760,11 @@ module soc_top #(
   // accepts nothing else between them. A store's first cycle clears the tag
   // and its second sets it, when the request carries a set tag and writes all
   // 16 bytes and nothing else wrote the granule between the two (the store's
-  // pair rule). A load reads the tag with its second dword, so the tag is
-  // never paired with a half from another write. A Debug-Mode store's second
-  // cycle waits for the mirror of its first.
+  // pair rule). A load requests its tag with the second dword. Both port
+  // requests are registered together, preserving their order and collisions.
+  // The tag follows the high dword by one cycle and reaches the response
+  // register on the edge that can first raise VALID. A Debug-Mode store's
+  // second cycle waits for the mirror of its first.
   //
   // The data BRAM's programming port (the JTAG loader and the debug slice
   // writer, on i_clk_div4) never carries a tag. Its write enables and address
@@ -1816,6 +1818,21 @@ module soc_top #(
     assign bram_tags_first = staged_bram_store && local_cap && cap_whole;
     assign bram_tags_set = cap_store_second && local_wtag && cap_whole;
     assign bram_tags_read = cap_beat1 && !local_write;
+
+    // Keep local bus acceptance out of the tag RAM arbitration. Capture
+    // both writers and the load on the data RAM edge, before checking
+    // granule conflicts. The post-reset sweep discards any old request.
+    logic tag_write_q, tag_first_q, tag_set_q, tag_read_q, prog_clear_q;
+    logic [MemByteAddrWidth-1:4] tag_granule_q, prog_granule_q;
+    always_ff @(posedge i_clk) begin
+      tag_write_q    <= |data_memory_bram_byte_write_enable;
+      tag_first_q    <= bram_tags_first;
+      tag_set_q      <= bram_tags_set;
+      tag_read_q     <= bram_tags_read;
+      tag_granule_q  <= data_memory_address[MemByteAddrWidth-1:4];
+      prog_clear_q   <= |instr_mem_dword_we;
+      prog_granule_q <= prog_port_addr[MemByteAddrWidth-1:4];
+    end
     always_ff @(posedge i_clk) begin
       if (soc_axi_rst) begin
         cap_second_q <= 1'b0;
@@ -1823,7 +1840,7 @@ module soc_top #(
       end else begin
         if (local_fire && local_cap && local_ok) cap_second_q <= 1'b1;
         else if (cap_beat1) cap_second_q <= 1'b0;
-        cap_rtag_cycle_q <= bram_tags_read;
+        cap_rtag_cycle_q <= tag_read_q;
       end
       if (local_valid && local_ready) begin
         local_wdata_hi <= local_req_wdata_hi;
@@ -1839,22 +1856,22 @@ module soc_top #(
     ) bram_tags (
         .i_clk,
         .i_rst(soc_cpu_rst),
-        .i_x_write(|data_memory_bram_byte_write_enable),
-        .i_x_first(bram_tags_first),
-        .i_x_set(bram_tags_set),
-        .i_x_read(bram_tags_read),
-        .i_x_granule(data_memory_address[MemByteAddrWidth-1:4]),
+        .i_x_write(tag_write_q),
+        .i_x_first(tag_first_q),
+        .i_x_set(tag_set_q),
+        .i_x_read(tag_read_q),
+        .i_x_granule(tag_granule_q),
         .o_x_rtag(bram_tags_rtag),
-        .i_y_clear(|instr_mem_dword_we),
-        .i_y_granule(prog_port_addr[MemByteAddrWidth-1:4]),
+        .i_y_clear(prog_clear_q),
+        .i_y_granule(prog_granule_q),
         .i_clear_req(bram_tags_clear_req),
         .o_clear_done(bram_tags_clear_done),
         .o_sweeping(bram_tags_sweeping)
     );
 `ifndef SYNTHESIS
     // The window's tag rules at the RAM itself (memory part, rules K3 and
-    // K7). The left sides are the data BRAM's own port pins, so a writer
-    // added in front of either port is covered or fails here.
+    // K7). Compare the registered tag requests with the previous edge of
+    // the data RAM pins so a new writer on either port is covered here.
     logic tags_reset_seen_q = 1'b0;
     always_ff @(posedge i_clk) if (soc_axi_rst) tags_reset_seen_q <= 1'b1;
     always @(posedge i_clk) begin
@@ -1863,25 +1880,31 @@ module soc_top #(
         // write of that granule, and sets the tag only as the second cycle
         // of a whole capability store.
         p_k3_cpu_port_write_seen :
-        assert ((|data_memory.i_port_b_byte_write_enable) == bram_tags.i_x_write);
-        if (|data_memory.i_port_b_byte_write_enable)
+        assert ($past(|data_memory.i_port_b_byte_write_enable) == bram_tags.i_x_write);
+        if (bram_tags.i_x_write || bram_tags.i_x_read)
           p_k3_cpu_port_granule :
-          assert (data_memory.i_port_b_byte_address[MemByteAddrWidth-1:4] == bram_tags.i_x_granule);
+          assert ($past(
+              data_memory.i_port_b_byte_address[MemByteAddrWidth-1:4]
+          ) == bram_tags.i_x_granule);
         if (bram_tags.i_x_set)
           p_k3_set_is_capability_store :
-          assert (bram_tags.i_x_write && cap_store_second && local_wtag &&
-                  (&data_memory.i_port_b_byte_write_enable));
+          assert (bram_tags.i_x_write && $past(
+              cap_store_second && local_wtag && (&data_memory.i_port_b_byte_write_enable)
+          ));
         if (bram_tags.i_x_first)
           p_k3_first_is_capability_store :
-          assert (bram_tags.i_x_write && local_cap && !cap_second_q &&
-                  (&data_memory.i_port_b_byte_write_enable));
+          assert (bram_tags.i_x_write && $past(
+              local_cap && !cap_second_q && (&data_memory.i_port_b_byte_write_enable)
+          ));
         // K3: a write of any byte through the programming port is held on
         // the clearing port with its granule.
         p_k3_prog_port_write_seen :
-        assert ((|data_memory.i_port_a_byte_write_enable) == bram_tags.i_y_clear);
-        if (|data_memory.i_port_a_byte_write_enable)
+        assert ($past(|data_memory.i_port_a_byte_write_enable) == bram_tags.i_y_clear);
+        if (bram_tags.i_y_clear)
           p_k3_prog_port_granule :
-          assert (data_memory.i_port_a_byte_address[MemByteAddrWidth-1:4] == bram_tags.i_y_granule);
+          assert ($past(
+              data_memory.i_port_a_byte_address[MemByteAddrWidth-1:4]
+          ) == bram_tags.i_y_granule);
         // K7: nothing is accepted between the two cycles of a capability
         // access, and the second cycle is the same granule's other dword.
         if (cap_second_q) begin
@@ -2097,6 +2120,9 @@ AxilPorts
     localparam int unsigned DmaWriteDepth = 4;
 `endif
     localparam int unsigned DmaPorts = BaseDmaPorts + EXT_DMA_PORTS;
+    // Only the tag controller can use the reserved tail of physical DDR.
+    localparam longint unsigned DmaApertureBytes = riscv_pkg::RvyTagTable ?
+        riscv_pkg::PmaCachedLimit - riscv_pkg::DdrBase : CACHED_SIZE_BYTES;
     localparam int unsigned DmaAxiAddrBits = 64;
     localparam int unsigned DmaAxiDataBits = 8 * L1LineBytes;
     localparam int unsigned DmaStrbBits = DmaAxiDataBits / 8;
@@ -2164,7 +2190,7 @@ AxilPorts
         .ADDR_WIDTH(riscv_pkg::PhysAddrBits),
         .LINE_BYTES(L1LineBytes),
         .APERTURE_BASE(64'(CACHED_BASE)),
-        .APERTURE_BYTES(CACHED_SIZE_BYTES),
+        .APERTURE_BYTES(DmaApertureBytes),
         .TICK_DEFAULT(CLK_FREQ_HZ / 1_000_000),
         .RX_FIFO_DEPTH(NicRxFifoDepth),
         .DMA_AXI_ADDR_BITS(DmaAxiAddrBits),
@@ -2373,7 +2399,7 @@ AxilPorts
         .LINE_BYTES(L1LineBytes),
         .ID_BITS(2),
         .APERTURE_BASE(64'(CACHED_BASE)),
-        .APERTURE_BYTES(CACHED_SIZE_BYTES),
+        .APERTURE_BYTES(DmaApertureBytes),
         .DMA_AXI_ADDR_BITS(DmaAxiAddrBits),
         .DMA_AXI_ID_BITS(DmaUpIdBits)
     ) dma_engine (
@@ -2466,7 +2492,7 @@ AxilPorts
           .ADDR_WIDTH(riscv_pkg::PhysAddrBits),
           .LINE_BYTES(L1LineBytes),
           .APERTURE_BASE(64'(CACHED_BASE)),
-          .APERTURE_BYTES(CACHED_SIZE_BYTES),
+          .APERTURE_BYTES(DmaApertureBytes),
           .TICK_DEFAULT(CLK_FREQ_HZ / 1_000_000),
           .RX_FIFO_DEPTH(NicRxFifoDepth),
           .DMA_AXI_ADDR_BITS(DmaAxiAddrBits),
@@ -3145,7 +3171,7 @@ AxilPorts
         .WRITE_BURSTS(8),
         .READ_BURSTS(8),
         .REGION_BASE(64'(CACHED_BASE)),
-        .REGION_BYTES(CACHED_SIZE_BYTES)
+        .REGION_BYTES(DmaApertureBytes)
     ) dma_bridge (
         .i_clk(core_clk),
         .i_rst(ASYNC_CPU_CLOCK ? o_cpu_rst : rst_core),

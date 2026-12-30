@@ -109,9 +109,10 @@ module rvy_slot2_class #(
       .o_is_ras_return(),
       .o_is_ras_call()
   );
-  // The flags of slot 2 that branch_pair_block tests, as ID registers them: an
-  // illegal instruction, which traps, loses the classifier's flags but keeps
-  // the type decoder's (reserved C.JR x0, 0x8002, is no jump to dispatch).
+  // Check a superset of the flags seen by branch_pair_block. Keep the
+  // type decoder's raw AMO class even for a reserved or disabled capability
+  // atomic that ID masks. An illegal parcel loses the classifier's flags
+  // (reserved C.JR x0, 0x8002, is no jump to dispatch).
   wire illegal = decoder_illegal || (compressed && rvc_illegal);
   wire serial = csr || amo || mret || sret || dret || wfi || (!illegal && (fence || fence_i));
   wire control = !illegal && branch_or_jump;

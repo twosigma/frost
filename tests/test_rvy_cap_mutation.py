@@ -540,14 +540,14 @@ def test_access_rel_proof_rejects_mutation(
         ),
         # A refused store completed at issue.
         (
-            "!mem_rs_issue_is_sc &&\n      !(riscv_pkg::RVY && mem_iss_refused) &&",
+            "!mem_rs_issue_is_sc &&\n      !(riscv_pkg::RVY && mem_iss_refused_without_pma) &&",
             "!mem_rs_issue_is_sc &&",
             "p_refused_store_never_completes",
         ),
         # A refused store given its store-queue address and data.
         (
             "assign store_update_without_pma = o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq &&\n"
-            "      !(riscv_pkg::RVY && mem_iss_refused) &&",
+            "      !(riscv_pkg::RVY && mem_iss_refused_without_pma) &&",
             "assign store_update_without_pma = o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq &&",
             "p_refused_store_no_sq_valid",
         ),
@@ -559,9 +559,8 @@ def test_access_rel_proof_rejects_mutation(
         ),
         # A translated store resolved clean whatever the MMU's fault.
         (
-            "(dmmu_out_fault == riscv_pkg::DFAULT_NONE) &&\n"
-            "      !(riscv_pkg::RVY && dmmu_out_cap_pma_fault);",
-            "!(riscv_pkg::RVY && dmmu_out_cap_pma_fault);",
+            "(dmmu_out_fault == riscv_pkg::DFAULT_NONE);",
+            "1'b1;",
             "p_refused_translated_store_not_ok",
         ),
     ),
@@ -611,6 +610,22 @@ def test_dmmu_refusal_proof_rejects_mutation(
         original,
         mutated,
         assertion,
+    )
+
+
+@pytest.mark.formal
+@pytest.mark.parametrize("source", ("tlb", "s1c", "walk"))
+def test_dmmu_generation_order_rejects_mutation(tmp_path: Path, source: str) -> None:
+    """Let a stale read hide the physical refusal on one source at a time."""
+    check = f"cap_region_denied({source}_pa, cap_cached_only)"
+    expect_failure(
+        tmp_path,
+        MMU_RVY_PROOF,
+        "dmmu_leaf_bmc",
+        DMMU,
+        f"{check};",
+        f"{check} && !{source}_y_load;",
+        f"p_rvy_{source}_leaf_order",
     )
 
 

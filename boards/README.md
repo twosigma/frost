@@ -34,6 +34,7 @@ data and instruction miss streams.
 |--------|------|
 | `xilinx_frost_subsystem.sv` | CPU and BRAM, BSCAN debug, combined CPU reset |
 | `xilinx_bram_loader.sv` | JTAG writes to low BRAM, startup timer and image-load reset |
+| `xilinx_ddr_guard.v` | RVY admission and error responses for the DDR JTAG master |
 | `x3/x3_frost.sv` | Board clocks, DDR and NIC integration, reset sequencing |
 | `x3/x3_ddr_init.sv` | Initializes the exposed DDR region with valid ECC |
 | `x3/x3_ecc_reader.sv` | Polls the DDR4 controller's ECC registers for FROST's memory error unit |
@@ -182,12 +183,29 @@ stops before writing anything. Otherwise:
 5. It repeats the hold command, writes the first word of the BRAM image, and
    writes the release key to the command word.
 
+With RVY, the DDR JTAG port accepts data reads and writes only after the
+BRAM loader has held the CPU in reset and drained the CPU AXI port.
+The release command closes admission and holds the CPU until accepted
+DDR reads and writes have returned their last response. Reset clears the
+caches and logical capability tags. Image data uses aligned 32-bit INCR
+bursts of 1 to 256 words within a single 4 KiB page. The exclusive offset
+limit is `0x3F800000` on X3 and `0x7F000000` on VCU118. The top 1/128 of
+DDR holds the tags. The power-up initializer zeros this area through S00.
+JTAG cannot read or write it, even during an image load.
+
+The separate 32 KiB ECC window starts at offset `0x40000000` on X3 and
+`0x80000000` on VCU118. With RVY it permits reads and single-word writes
+to ECC_STATUS and CE_CNT even while the CPU runs. Fault injection writes
+are refused. A refused write consumes all its data and returns DECERR.
+A refused read returns DECERR and zero data for each requested beat.
+
 The BRAM window is 512 KiB, and the low BRAM is its lower half. A write to the
 upper half, or to any higher address that the 32-bit BRAM master can send, never
 reaches memory. Any write puts the CPU in reset, whatever its address and byte
 enables. Only the release key, written to `0x7FFFC` with all four byte enables,
 ends that reset once the loader accepts the key's OKAY response and two
-following CPU/4 edges complete with no new write offered. An error response
+following CPU/4 edges complete with no new write offered and, with RVY,
+no DDR image response outstanding. An error response
 keeps the hold active. Any later write keeps the CPU in reset or puts it back
 there until the key is written again. The reset has no
 timeout, and a board reset does not end it. A board reset that reaches the
@@ -228,7 +246,9 @@ The CPU and the BRAM loader share the BRAM. The first write offered over JTAG
 puts the CPU in reset, then waits for the CPU clock domain to hand the BRAM
 over. A CPU store already on the bus can be stuck behind a DDR write, so the
 handover needs the CPU in reset and no DDR write address or data waiting, both
-for 1,024 CPU clocks in a row. While the DDR accepts nothing, the load waits.
+for 1,024 CPU clocks in a row. With RVY, the CPU AXI master must also
+be idle throughout that interval, including the drain of all reads and
+write responses. While the DDR accepts nothing, the load waits.
 Each image load needs a new handover. After it, one write passes at a time.
 
 The synchronized board reset clears a 16-bit startup timer and holds the
@@ -345,12 +365,12 @@ A non-Xilinx FPGA would need a different subsystem, because
 
 `frost` exposes three compile-time integration parameters (all zero by default,
 which `xilinx_frost_subsystem` keeps for X3 and VCU118) together with the
-core-domain synchronous reset output `o_soc_rst`:
+SoC-domain synchronous reset output `o_soc_rst`:
 
 - `EXT_DMA_PORTS` (with `EXT_DMA_ID_BITS`) appends coherent 256-bit AXI4 DMA
   slave ports to `dma_interconnect`, each isolated by an `axi_register_slice`.
 - `EXTERNAL_MAC=1` omits the internal `nic_mac_10g` block and exports the
-  primary `nic_engine`'s core-clock 64-bit AXI4-Stream TX/RX and MAC sideband
+  primary `nic_engine`'s SoC-clock 64-bit AXI4-Stream TX/RX and MAC sideband
   ports so a board wrapper can attach a different MAC.
 - `EXT_AXIL_WINDOW=1` exposes a 16 KiB 64-bit AXI4-Lite master window at
   `0x4002_4000`-`0x4002_7FFF` behind an `axil_register_slice` in both cached

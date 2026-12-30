@@ -251,6 +251,56 @@ def test_control_partition_assertion_union(
         }
 
 
+def test_scalar_csr_bmc_keeps_assumption_check() -> None:
+    """The PMM run must check satisfiability on the same scalar CSR model."""
+    from test_run_formal import FORMAL_TARGETS
+
+    target = next(t for t in FORMAL_TARGETS if t.name == "csr_file")
+    assert {"bmc", "pm_mode_bmc"} <= set(target.tasks)
+    proof = ROOT / "formal/csr_file.sby"
+    source = sby_config.source(proof)
+    safety = source.task("bmc")
+    pmm = source.task("pm_mode_bmc")
+    assert safety.files == pmm.files
+    assert safety.files == {
+        "riscv_pkg.sv": "../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv",
+        "rvy_csr_caps.sv": "../hw/rtl/cpu_and_mem/cpu/csr/rvy_csr_caps.sv",
+        "csr_file.sv": "../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv",
+        "free_undefined.ys": "free_undefined.ys",
+    }
+    assert pmm.options == {"mode": "bmc", "depth": "20"}
+    assert {k: v for k, v in safety.options.items() if k != "timeout"} == {
+        **pmm.options,
+        "aigsmt": "boolector",
+    }
+    assert safety.engines == [["abc", "bmc3", "-c"]]
+    assert pmm.engines == [["smtbmc", "boolector"]]
+
+    # Only the assertions may be filtered after preparing the shared model.
+    def commands(cfg: sby_config.TaskConfig) -> list[str]:
+        parsed = cfg.parsed(proof.parent, expand_opening=False)
+        return [" ".join(cmd.args) for cmd in parsed]
+
+    setup = [
+        "read -formal -sv riscv_pkg.sv",
+        "read -formal -sv rvy_csr_caps.sv csr_file.sv",
+        "hierarchy -top csr_file",
+        "script free_undefined.ys",
+        "prep -top csr_file",
+    ]
+    assert commands(safety) == [
+        *setup,
+        "select -assert-count 186 t:$check r:FLAVOR=assert %i",
+        "select -assert-count 31 t:$check r:FLAVOR=cover %i",
+    ]
+    assert commands(pmm) == [
+        *setup,
+        "chformal -assert -remove t:$check r:FLAVOR=assert %i "
+        "c:p_pm_mode_exact c:p_pm_mode_not_reserved c:p_pmm_not_reserved %u %u %d",
+        "select -assert-count 3 t:$check r:FLAVOR=assert %i",
+    ]
+
+
 def test_vector_csr_assertion_union(tmp_path: Path) -> None:
     """Compare the complete vector CSR model and check cells across both proofs."""
     proof = ROOT / "formal/csr_file.sby"

@@ -33,14 +33,14 @@
  * it.
  *
  * Three cycles, one result per cycle:
- *   issue cycle  the operands, behind MUL_RS's CDB bypass mux, and the
- *                selection of base and length; registered in stage P
- *   stage P      the bounds decode of cs1 and cs2 (ybounds), the requested
- *                top (base + length) and the length's exponent (ysb_e);
- *                registered in stage A
- *   stage A      the bounds encode (ysetbounds), the subset test, the
- *                permissions and the result mux; written to the result FIFO
- *   FIFO output  the result's derived fields (yderive of its metadata; zero
+ *   issue cycle  select base and length, form the requested top and
+ *                the length's exponent (ysb_e), register in stage P
+ *   stage P      decode both input bounds (ybounds) and encode the
+ *                requested bounds (ysetbounds), register in stage A
+ *   stage A      the subset and permission tests, tag and result
+ *                selection, written to the result FIFO
+ *   FIFO output  expansion of YAMASK's exponent into its mask, the
+ *                result's derived fields (yderive of its metadata; zero
  *                for an integer result), and the tag cleared if a set-bounds
  *                or build result fails integrity. The DIV adapter registers it.
  * Flush handling, the 4-entry result FIFO and its credit-based busy follow
@@ -96,9 +96,9 @@ module rvy_cap_unit (
   // ---------------------------------------------------------------------------
   // Stage P registers: the operands as issued
   // ---------------------------------------------------------------------------
-  // TIMING: MUL_RS's issue value comes through its CDB bypass mux; the bounds
-  // reconstruction (ybounds) behind it did not fit the issue cycle, so the
-  // operands are registered first and decoded in stage P.
+  // MUL_RS now captures the selected operands before issue. Form
+  // the requested bounds here so their encode and the input bounds
+  // decodes can run in parallel, ahead of the result selection.
   logic                            p_valid;
   logic                            p_flushed;
   logic                 [TagW-1:0] p_tag;
@@ -107,6 +107,8 @@ module rvy_cap_unit (
   riscv_pkg::yval_t                p_c2;
   logic                 [XLEN-1:0] p_base;
   logic                 [XLEN-1:0] p_len;
+  logic                 [  XLEN:0] p_top;
+  logic                 [     5:0] p_e;
 
   always_ff @(posedge i_clk) begin
     if (!i_rst_n) begin
@@ -130,11 +132,13 @@ module rvy_cap_unit (
       p_c2   <= c2_in;
       p_base <= base_in;
       p_len  <= len_in;
+      p_top  <= {1'b0, base_in} + {1'b0, len_in};
+      p_e    <= riscv_pkg::ysb_e(len_in);
     end
   end
 
   // ---------------------------------------------------------------------------
-  // Stage A registers (stage P: the bounds decodes, top and exponent)
+  // Stage A registers (stage P computes both decodes and the new encoding)
   // ---------------------------------------------------------------------------
   logic                            a_valid;
   logic                            a_flushed;
@@ -145,9 +149,8 @@ module rvy_cap_unit (
   riscv_pkg::ybounds_t             a_b1;
   riscv_pkg::ybounds_t             a_b2;
   logic                 [XLEN-1:0] a_base;
-  logic                 [XLEN-1:0] a_len;
   logic                 [  XLEN:0] a_top;
-  logic                 [     5:0] a_e;
+  riscv_pkg::ysetb_t               sb;
   always_ff @(posedge i_clk) begin
     if (!i_rst_n) begin
       a_valid   <= 1'b0;
@@ -171,9 +174,8 @@ module rvy_cap_unit (
       a_b1   <= riscv_pkg::ybounds(p_c1.addr, p_c1.meta, riscv_pkg::ydrv(p_c1));
       a_b2   <= riscv_pkg::ybounds(p_c2.addr, p_c2.meta, riscv_pkg::ydrv(p_c2));
       a_base <= p_base;
-      a_len  <= p_len;
-      a_top  <= {1'b0, p_base} + {1'b0, p_len};
-      a_e    <= riscv_pkg::ysb_e(p_len);
+      a_top  <= p_top;
+      sb     <= riscv_pkg::ysetbounds(p_base, p_len, p_top, p_e);
     end
   end
   // ---------------------------------------------------------------------------
@@ -190,7 +192,6 @@ module rvy_cap_unit (
   logic                          sealed1;
   logic                          sealed2;
   logic                          subset;
-  riscv_pkg::ysetb_t             sb;
   riscv_pkg::ypermc_t            pc;
   logic               [  XLEN:0] len65;
   logic                          in_bounds;
@@ -210,7 +211,6 @@ module rvy_cap_unit (
     sealed2 = a_c2.meta[CT];
     rs2v = a_c2.addr;  // the integer rs2 of YPERMC, YHIW and YMODEW
     subset = riscv_pkg::ysubset_dec(a_b2, a_c2.meta, a_b1, a_c1.meta);
-    sb = riscv_pkg::ysetbounds(a_base, a_len, a_top, a_e);
     pc = riscv_pkg::ypermc_insn(a_c1.meta, mal1, rs2v);
 `ifdef FROST_RVY_HYBRID
     mw = riscv_pkg::ymodew(a_c1.meta, a_c1.ctag, mal1, rs2v[0]);
@@ -235,8 +235,9 @@ module rvy_cap_unit (
       riscv_pkg::YEQ:
       res_addr = XLEN'({a_c1.ctag, a_c1.meta, a_c1.addr} == {a_c2.ctag, a_c2.meta, a_c2.addr});
       riscv_pkg::YSS: res_addr = XLEN'((a_c1.ctag == a_c2.ctag) && subset);
-      // [0, rs1) encoded: base 0 was selected at issue
-      riscv_pkg::YAMASK: res_addr = riscv_pkg::yamask(sb);
+      // [0, rs1) encoded with base 0. Carry only the rounded exponent
+      // across the queue so the mask shift follows the memory read.
+      riscv_pkg::YAMASK: res_addr = XLEN'({sb.ie, sb.e});
       riscv_pkg::YPERMC: begin
         res_addr = a_c1.addr;
         res_meta = pc.meta;
@@ -291,7 +292,7 @@ module rvy_cap_unit (
   // Result FIFO (4 entries, FF control with LUTRAM payload), as the MUL path
   // ---------------------------------------------------------------------------
   localparam int unsigned FifoDepth = 4;
-  localparam int unsigned PayW = 1 + 64 + XLEN + 1;  // {clr_mal, tag, meta, addr}
+  localparam int unsigned PayW = 2 + 64 + XLEN + 1;  // {mask, clr_mal, tag, meta, addr}
   logic [TagW-1:0] fifo_tag[FifoDepth];
   logic [FifoDepth-1:0] fifo_valid;
   logic [FifoDepth-1:0] fifo_flushed;
@@ -310,7 +311,7 @@ module rvy_cap_unit (
       .i_clk,
       .i_write_enable (fifo_push),
       .i_write_address(fifo_wr_ptr),
-      .i_write_data   ({res_clr_mal, res_tag, res_meta, res_addr}),
+      .i_write_data   ({a_op == riscv_pkg::YAMASK, res_clr_mal, res_tag, res_meta, res_addr}),
       .i_read_address (fifo_rd_ptr),
       .o_read_data    (fifo_rd)
   );
@@ -358,13 +359,16 @@ module rvy_cap_unit (
   // FIFO head: the result's derived fields follow from its metadata (an
   // integer result, metadata 0, gets drv_x = 0); YBNDS*/YBLD results failing
   // integrity lose their tag here.
-  riscv_pkg::ydrv_t            out_drv;
-  logic                        out_clr_mal;
-  logic                        out_tag;
-  logic             [    63:0] out_meta;
-  logic             [XLEN-1:0] out_addr;
+  riscv_pkg::ydrv_t out_drv;
+  logic out_clr_mal, out_mask;
+  riscv_pkg::ysetb_t            out_sb;
+  logic                         out_tag;
+  logic              [    63:0] out_meta;
+  logic              [XLEN-1:0] out_addr;
   always_comb begin
-    {out_clr_mal, out_tag, out_meta, out_addr} = fifo_rd;
+    {out_mask, out_clr_mal, out_tag, out_meta, out_addr} = fifo_rd;
+    out_sb = '0;
+    {out_sb.ie, out_sb.e} = out_addr[6:0];
     out_drv = riscv_pkg::yderive(out_meta);
     o_fu_complete.tag = fifo_tag[fifo_rd_ptr];
     o_fu_complete.valid = (fifo_count != '0) && !fifo_flushed[fifo_rd_ptr];
@@ -372,7 +376,7 @@ module rvy_cap_unit (
       out_drv ^ riscv_pkg::YDrvZero,
       out_tag && !(out_clr_mal && out_drv.malformed),
       out_meta,
-      out_addr
+      out_mask ? riscv_pkg::yamask(out_sb) : out_addr
     });
     o_fu_complete.exception = 1'b0;
     o_fu_complete.exc_cause = riscv_pkg::exc_cause_t'('0);

@@ -142,7 +142,9 @@ async def test_vec_mask_unit_random(dut: Any) -> None:
     await FallingEdge(dut.i_clk)
     dut.i_rst.value = 0
 
-    feed = []  # (first, op, sew, a, b, act, result, scalar)
+    # Logical operations ignore i_act even when every bit is inactive.
+    # (first, op, sew, a, b, act, result, scalar)
+    feed = [(True, "XNOR", 0, 0, 0, 0, M64, 0)]
     names = list(OPS)
     for i in range(1500):
         op = names[i % len(names)] if i < 4 * len(names) else rng.choice(names)

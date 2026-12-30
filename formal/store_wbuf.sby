@@ -8,7 +8,7 @@ scan_cover loads
 # properties (gen_f_rvy_tag).
 rvy_bmc rvy
 rvy_cover rvy
-# RVY: the load verdict and the fill veto over the granule.
+# RVY: byte updates, load verdict and fill veto over the granule.
 rvy_scan_bmc rvy_loads
 rvy_scan_cover rvy_loads
 
@@ -60,7 +60,7 @@ loads: select -assert-none t:$check r:FLAVOR=assume %i
 loads: select -assert-count 5 t:$check r:FLAVOR=cover %i
 rvy: select -assert-count 27 t:$check r:FLAVOR=assert %i
 rvy: select -assert-count 14 t:$check r:FLAVOR=cover %i
-rvy_loads: select -assert-count 7 t:$check r:FLAVOR=assert %i
+rvy_loads: select -assert-count 8 t:$check r:FLAVOR=assert %i
 rvy_loads: select -assert-count 3 t:$check r:FLAVOR=assume %i
 rvy_loads: select -assert-count 7 t:$check r:FLAVOR=cover %i
 

@@ -104,6 +104,23 @@ proc validate_case_projection {fields approval} {
         set value [dict get $cfg $key]
         if {$h < 2 || $h > 7 || $value ni {0 1}} {error "unsupported $key"}
     }
+    set rvy [expr {[dict exists $cfg rvy] ? [dict get $cfg rvy] : 0}]
+    if {$rvy ni {0 1 2}} {error "unsupported rvy"}
+    set defs [rows defines]
+    set want_rvy [expr {$rvy in {1 2}}]
+    set want_hybrid [expr {$rvy == 2}]
+    if {[llength [lsearch -all -regexp $defs {^FROST_RVY(=|$)}]] != $want_rvy ||
+        ($want_rvy && [lsearch -exact $defs FROST_RVY=1] < 0)} {
+        error "rvy option"
+    }
+    if {[llength [lsearch -all -regexp $defs {^FROST_RVY_HYBRID(=|$)}]] != $want_hybrid ||
+        ($want_hybrid && [lsearch -exact $defs FROST_RVY_HYBRID=1] < 0)} {
+        error "rvy option"
+    }
+    if {[llength [lsearch -all -exact $defs OOC_RVY]] !=
+        ($want_rvy && $h in {2 3 4 5 9})} {error "OOC_RVY"}
+    if {[llength [lsearch -all -exact $defs OOC_RVY_HYBRID]] !=
+        ($want_hybrid && $h in {6 8})} {error "OOC_RVY_HYBRID"}
     return $cfg
 }
 

@@ -452,6 +452,225 @@ def test_vcu118_final_coverage_warnings(tmp_path: Path, case: str) -> None:
         assert "Incomplete bus-skew report" in output
 
 
+# The final checkpoint model handles named cells and treats each D pin as
+# its net. Supply multi-bit first stages and independent launch pins for X3.
+X3_EVENTS = (0, 1, 2, 3, 4, 5, 8, 9, 10, 15)
+X3_CROSSINGS = [
+    f"nic_mac/u_cdc/{fifo}/{pointer}"
+    for fifo in ("u_tx_fifo", "u_rx_fifo", "u_tx_csum_fifo")
+    for pointer in ("sync_rptr", "sync_wptr")
+] + [f"nic_mac/u_cdc/g_events[{i}].u_count/sync_gray" for i in X3_EVENTS]
+
+X3_SKEW_PINS = r"""
+proc unexpected_selector {} {puts "UNEXPECTED_SELECTOR"}
+proc get_cells {args} {
+    if {[lindex $args end] eq ""} {return {}}
+    return [unknown get_cells {*}$args]
+}
+proc get_pins {args} {
+    if {[lindex $args 0] eq "-leaf"} {
+        if {$::env(CASE) eq "no_drivers"} {return {}}
+        return [lmap pin [lindex $args end] {dict get $::launches $pin}]
+    }
+    if {[regexp {^NAME =~ "\*(\S+)/stage_q_reg\[0\]\*/D"$} \
+            [string trim [lindex $args end]] -> bus]} {
+        if {$::env(CASE) eq "no_stages" || ![dict exists $::captures $bus]} {return {}}
+        return [dict get $::captures $bus]
+    }
+    return [unknown get_pins {*}$args]
+}
+"""
+
+
+def _x3_skew_entry(bus: str, case: str) -> tuple[str, str]:
+    """Build the live pin map before narrowing either report selector."""
+    parent, sync = bus.rsplit("/", 1)
+    stem = "src" if sync == "sync_gray" else sync.removeprefix("sync_")
+    width = {"u_tx_fifo": 10, "u_rx_fifo": 14, "u_tx_csum_fifo": 6}.get(
+        parent.rsplit("/", 1)[1], 8
+    )
+    drivers = [f"{parent}/{stem}_gray_q_reg[{bit}]" for bit in range(width)]
+    if stem != "src":
+        drivers[-1] = f"{parent}/{stem}_bin_q_reg[{width - 1}]"
+    stages = [f"{bus}/stage_q_reg[0][{bit}]" for bit in range(width)]
+    if bus.endswith("u_tx_fifo/sync_wptr") and case in ("replica", "missing_replica"):
+        stages.append(stages[1] + "_rep")
+        drivers.append(drivers[1])
+    model = "".join(
+        f"dict lappend captures {{{bus}}} {{{stage}/D}}\n"
+        f"dict set launches {{{stage}/D}} {{{driver}/Q}}\n"
+        for stage, driver in zip(stages, drivers, strict=True)
+    )
+
+    def cells(names: list[str]) -> str:
+        return "[get_cells [list " + " ".join(f"{{{name}}}" for name in names) + "]]"
+
+    pins = f'[get_pins -hierarchical -filter {{NAME =~ "*{bus}/stage_q_reg[0]*/D"}}]'
+    source = (
+        "[get_cells -of_objects [get_pins -leaf -filter {DIRECTION == OUT} "
+        f"-of_objects [get_nets -of_objects {pins}]]]"
+    )
+    dest = f"[get_cells -of_objects {pins}]"
+    count = f"Endpoints: {len(stages)}\n"
+    if bus.endswith("u_tx_fifo/sync_rptr"):
+        if case == "wrong_driver":
+            drivers[-1] = f"{parent}/wptr_bin_q_reg[9]"
+        if case == "combined":
+            source = f"[list {source} {cells(drivers[2:])}]"
+        elif case == "empty_source":
+            source = "[get_cells [list]]"
+        elif case == "unreadable":
+            source = "[get_cells [unexpected_selector]]"
+        else:
+            source = cells(drivers)
+    elif bus.endswith("u_tx_fifo/sync_wptr"):
+        if case == "swapped":
+            source = source.replace("sync_wptr", "sync_rptr")
+        if case in ("one_bit", "split", "partial_first"):
+            stages = stages[:1]
+        elif case == "rest":
+            stages = stages[1:]
+        elif case == "repeated":
+            stages[-1] = stages[0]
+        elif case == "missing_replica":
+            stages.pop()
+        elif case == "short_count":
+            count = "Endpoints: 9\n"
+        elif case == "missing_count":
+            count = ""
+        if case == "combined":
+            dest = f"[list {dest} {cells(stages[3:6])}]"
+        elif case in ("nested", "nested_gap"):
+            tail = stages[5:] if case == "nested" else stages[6:]
+            dest = f"[list {cells(stages[:5])} [list {cells(tail)}]]"
+        elif case == "bare_list":
+            dest = "[list " + " ".join(f"{{{name}}}" for name in stages) + "]"
+        elif case == "bad_member":
+            dest = f"[list {dest} [unexpected_selector]]"
+        elif case == "quoted":
+            dest = f'[get_cells "{" ".join(stages)}"]'
+        elif case == "limit_first":
+            return model, f"set_bus_skew 3 -from {source} -to {dest}\n{count}"
+        elif case in ("wrapped", "wrapped_gap"):
+            names = stages if case == "wrapped" else stages[:-1]
+            dest = cells(names).replace("} {", "}\n  {")
+            return model, f"set_bus_skew -to {dest} \\\n  -from {source} 3.000\n{count}"
+        else:
+            dest = cells(stages[::-1])
+    elif bus.endswith("g_events[10].u_count/sync_gray") and case == "partial_event":
+        dest = cells(stages[:-1])
+    return model, f"set_bus_skew -from {source} -to {dest} 3.000\n{count}"
+
+
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    (
+        ("one_bit", "sync_wptr/stage_q_reg[0][1]"),
+        ("repeated", "sync_wptr/stage_q_reg[0][9]"),
+        ("wrong_driver", "u_tx_fifo/rptr_bin_q_reg[9]"),
+        ("swapped", "u_tx_fifo/wptr_gray_q_reg[0]"),
+        ("partial_event", "sync_gray/stage_q_reg[0][7]"),
+        ("missing_replica", "sync_wptr/stage_q_reg[0][1]_rep"),
+        ("no_stages", "no first stage in the netlist"),
+        ("no_drivers", "no driver cells in the netlist"),
+        ("empty_source", "u_tx_fifo/rptr_gray_q_reg[0]"),
+        ("unreadable", "unreadable cell list"),
+        ("short_count", "9 of 10 endpoints"),
+        ("missing_count", "u_tx_fifo/sync_wptr"),
+        ("split", "sync_wptr/stage_q_reg[0][0]"),
+        ("nested_gap", "sync_wptr/stage_q_reg[0][5]"),
+        ("wrapped_gap", "sync_wptr/stage_q_reg[0][9]"),
+        ("bare_list", "unreadable cell list"),
+        ("bad_member", "unreadable cell list"),
+        ("combined", ""),
+        ("nested", ""),
+        ("wrapped", ""),
+        ("quoted", ""),
+        ("limit_first", ""),
+        ("partial_first", ""),
+        ("replica", ""),
+        ("passing", ""),
+    ),
+)
+def test_x3_final_skew_membership(tmp_path: Path, case: str, expected: str) -> None:
+    """All IDs pass independently of which cells each constraint includes."""
+    output = _run_final_step(tmp_path, "x3", case)
+    assert "bus_skew_legal=1" in output
+    assert "UNEXPECTED_SELECTOR" not in output
+    assert "WARNING: VCU118" not in output
+    if expected:
+        assert "RESULT failed=1 image=0 reason=Missing bus-skew coverage" in output
+        assert expected in output
+    else:
+        assert "RESULT failed=0 image=1" in output
+
+
+def test_x3_ooc_normalized_skew(tmp_path: Path) -> None:
+    """Feed the OOC audit mixed live hierarchies and explicit cell lists."""
+    buses = [
+        bus.replace("].u_count", "]/u_count") if i % 2 else bus
+        for i, bus in enumerate(X3_CROSSINGS)
+    ]
+    pins = "".join(_x3_skew_entry(bus, "passing")[0] for bus in buses)
+    audit = r"""
+cd $::env(WORK)
+source $::env(CHECKS)
+source $::env(OOC)/queries.tcl
+source $::env(OOC)/gray.tcl
+proc rows {path} {
+    set f [open $path r]
+    try {return [lrange [split [read $f] "\n"] 0 end-1]} finally {close $f}
+}
+proc get_nets {args} {return [lindex $args end]}
+proc get_cells {args} {
+    set names [lindex $args end]
+    if {[lindex $args 0] ne "-of_objects"} {return $names}
+    return [lmap pin $names {file dirname $pin}]
+}
+set groups [open skew_groups.tsv w]
+set report [open skew.rpt w]
+set id 0
+dict for {bus pins} $captures {
+    set src {}
+    set dst {}
+    foreach pin $pins {
+        lappend oq::grayPins $pin
+        set driver [file dirname [dict get $launches $pin]]
+        puts $groups [join [list $bus [llength $dst] tx sys $driver $pin 3 3] "\t"]
+        lappend src $driver
+        lappend dst [file dirname $pin]
+    }
+    puts $report "Id: [incr id]"
+    puts $report [format {set_bus_skew -from [get_cells [list %s]] -to [get_cells [list %s]] 3.000} $src $dst]
+    puts $report "Endpoints: [llength $pins]"
+    puts $report $::env(RESULT_LINE)
+}
+close $groups
+close $report
+oq::auditSkew
+# The OOC destination check alone cannot catch a missing driver.
+set original [rows skew.rpt]
+set missing {nic_mac/u_cdc/g_events[1]/u_count/src_gray_q_reg[1]}
+set f [open skew.rpt w]
+foreach line $original {
+    puts $f [string map [list $missing other] $line]
+}
+close $f
+if {![catch {oq::auditSkew} reason] || [string first "no skew constraint on $missing" $reason] < 0} {
+    error "Expected the missing live driver in the coverage failure: $reason"
+}
+"""
+    run_tcl(
+        tmp_path,
+        pins + X3_SKEW_PINS + audit,
+        WORK=str(tmp_path),
+        CASE="ooc",
+        RESULT_LINE=BUS_SKEW_REPORT.splitlines()[-1],
+        CHECKS=str(SCRIPT.with_name("timing_checks.tcl")),
+        OOC=str(SCRIPT.parents[1] / "ooc"),
+    )
+
+
 def _run_final_step(
     tmp_path: Path, board: str, case: str, *, divider: int = 1, tck_period: float = 50.0
 ) -> str:
@@ -460,13 +679,8 @@ def _run_final_step(
         report = report.replace("Slack (MET) : 2.300", "Slack (VIOLATED) : 0.000")
     elif case == "incomplete":
         report = report[: report.index("Id: 2")]
-    events = (0, 1, 2, 3, 4, 5, 8, 9, 10, 15)
     if board == "x3":
-        crossings = [
-            f"/{fifo}/{pointer}"
-            for fifo in ("u_tx_fifo", "u_rx_fifo", "u_tx_csum_fifo")
-            for pointer in ("sync_rptr", "sync_wptr")
-        ] + [f"/g_events[{i}].u_count/sync_gray" for i in events]
+        crossings = X3_CROSSINGS
         # Model the checkpoint's rounded CPU period independently of the
         # divider requested at export.
         actual = divider
@@ -474,7 +688,9 @@ def _run_final_step(
             actual = 2 if divider == 1 else 1
         period = ("3.103", "6.206", "9.308", "12.411")[actual - 1]
     else:
-        crossings = [f"nic_mac/u_cdc/g_events[{i}].u_count/sync_gray" for i in events]
+        crossings = [
+            f"nic_mac/u_cdc/g_events[{i}].u_count/sync_gray" for i in X3_EVENTS
+        ]
         crossings += [
             f"nic_1g_mac/u_cdc/g_events[{i}].u_count/sync_gray"
             for i in (0, 1, 2, 4, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20)
@@ -491,20 +707,35 @@ def _run_final_step(
             "slow_clock": "9.999",
             "vector_slow_clock": "7.999",
         }.get(case, "5.000")
+    pin_maps = []
+    entries = {}
     for i, dest in enumerate(crossings, 3):
         if case in ("omitted", "coverage_gaps") and i == 4:
             continue
+        if board == "x3":
+            pins, entry = _x3_skew_entry(dest, case)
+            pin_maps.append(pins)
+        else:
+            entry = (
+                f"set_bus_skew -from [get_cells {{{dest}/gray_reg[0]}}] "
+                f"-to [get_cells {{{dest}/stage_q_reg[0][0]}}] 3.000\nEndpoints: 1\n"
+            )
+        entries[i] = entry
+    if case in ("split", "partial_first"):
+        followup = "rest" if case == "split" else "passing"
+        _, second = _x3_skew_entry(crossings[1], followup)
+        entries[len(crossings) + 3] = second
+    for i, entry in entries.items():
         report = report.replace(
             "2. Bus Skew", f"{i} 10 source destination\n2. Bus Skew"
         )
-        report += (
-            f"Id: {i}\nset_bus_skew -from [get_cells {{{dest}/gray_reg[0]}}] "
-            f"-to [get_cells {{{dest}/stage_q_reg[0][0]}}] 3.000\nEndpoints: 1\n"
-        )
+        report += f"Id: {i}\n{entry}"
         report += BUS_SKEW_REPORT.splitlines()[-1] + "\n"
     fixture = tmp_path / "skew_fixture.rpt"
     fixture.write_text(report)
     model = (Path(__file__).with_name("fixtures") / "final_checkpoint.tcl").read_text()
+    if board == "x3":
+        model = "".join(pin_maps) + X3_SKEW_PINS + model
     output = run_tcl(
         tmp_path,
         model,

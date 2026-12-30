@@ -42,6 +42,8 @@ from subprocess_workers import INNER_WORKERS_ENV, bounded_subprocess_workers
         ("0", " 2 ", 8, 4, 2),
         ("bad", None, 8, 4, 4),
         ("²", "2", 8, 4, 2),
+        ("٢", "3", 8, 4, 3),
+        (None, "٢", 8, 4, 4),
         (None, "²", 2, 4, 2),
         ("3", None, 8, 0, 1),
         (None, "3", 8, 0, 1),
@@ -291,6 +293,38 @@ def test_plan_work_units_slots_sharding_and_batching(tmp_path: Path) -> None:
     assert all(u.slots == 1 for u in saturated)
     assert len([u for u in saturated if u.files == ("tests/test_big_plain.py",)]) == 1
     assert len([u for u in saturated if u.files == ("tests/test_run_formal.py",)]) >= 2
+
+
+@pytest.mark.parametrize("workers", [4, 5, 6])
+def test_zvvm_shards_bound_selected_elaborations(workers: int) -> None:
+    """Balance costly flag vectors, even in an interleaved or filtered selection."""
+    path = "tests/test_zvvm.py"
+    guard = f"{path}::test_cpu_ooo_zvvm_elaboration_guards"
+    # An ordinary round-robin split would assign all guards to even shards.
+    mixed = [
+        node
+        for i in range(32)
+        for node in (f"{guard}[flags{i}-True-]", f"{path}::test_other[{i}]")
+    ]
+    extra = [f"tests/test_extra_{i}.py::test_ok" for i in range(4 * workers)]
+    for nodes in (mixed + extra, mixed[::2][:9]):
+        units = ci_fast_python.plan_work_units(nodes, workers)
+        assert Counter(node for u in units for node in u.nodes) == Counter(nodes)
+        shards = [u for u in units if path in u.files]
+        assert len(shards) == (8 if extra[0] in nodes else 3)
+        for shard in shards:
+            assert shard.files == (path,) and shard.shard_only and shard.slots == 1
+            assert 1 <= sum(n.startswith(guard) for n in shard.nodes) <= 4
+
+    for threshold in (0, len(mixed) + 1):
+        (whole,) = ci_fast_python.plan_work_units(
+            mixed, workers, shard_threshold=threshold
+        )
+        assert not whole.shard_only and whole.nodes == tuple(mixed)
+    (serial,) = ci_fast_python.plan_work_units(mixed, 1)
+    assert serial.slots == 1 and serial.nodes == tuple(mixed)
+    (small,) = ci_fast_python.plan_work_units(mixed[:8], workers)
+    assert small.slots == 4 and not small.shard_only
 
 
 def test_runner_executes_all_nodes_isolates_tmp_and_forwards_env(

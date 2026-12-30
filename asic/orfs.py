@@ -1106,8 +1106,11 @@ class Build:
 def _save_summary(directory: Path, summary: str) -> None:
     """Publish the summary only after the entire report has been written."""
     temporary = directory / "summary.md.tmp"
-    temporary.write_text(summary)
-    temporary.replace(directory / "summary.md")
+    try:
+        temporary.write_text(summary)
+        temporary.replace(directory / "summary.md")
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _run_build(

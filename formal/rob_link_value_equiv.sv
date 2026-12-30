@@ -31,7 +31,11 @@
  */
 module rob_link_value_equiv #(
     parameter int unsigned ADDR_WIDTH             = 5,
+`ifdef FROST_RVY
+    parameter int unsigned DATA_WIDTH             = riscv_pkg::ValW,
+`else
     parameter int unsigned DATA_WIDTH             = 64,
+`endif
     parameter int unsigned LINK_WIDTH             = DATA_WIDTH,
     parameter bit          ONEHOT_READ            = 1'b0,
     parameter bit          WATCH_READ             = 1'b1,

@@ -262,8 +262,8 @@ def test_filelist_and_lock(tmp_path):
     f, _, records = mf.check_lock(ROOT, mf.HERE / "interfaces.lock")
     for h, count in (
         (1, 5),
-        (2, 222 + f.has_filter),
-        (7, 313 + f.has_reset_hold + f.has_filter),
+        (2, 222 + f.has_filter + 6 * f.has_rvy),
+        (7, 313 + f.has_reset_hold + f.has_filter + 7 * f.has_rvy),
     ):
         src, inc, files = mf.filelist(ROOT, h)
         assert len(src) == len(set(src)) == count
@@ -1507,3 +1507,28 @@ def test_nonvector_cut_rejects_matrix_option(h):
     """Reject matrix settings on cuts without vector state."""
     with pytest.raises(ValueError, match="zvvm_tile"):
         Case(h, zvvm_tile=1).flags(EVERY)
+
+
+@pytest.mark.parametrize("rvy", [0, 1, 2])
+def test_rvy_option_defines_and_projections(tmp_path, rvy):
+    """RVY modes pass explicit defines and keep default scalar bytes unchanged."""
+    for h in (2, 4, 6, 8, 9):
+        c = Case(h, rvy=rvy)
+        defs, _ = c.flags(EVERY)
+        assert ("FROST_RVY=1" in defs) == (rvy in (1, 2))
+        assert ("FROST_RVY_HYBRID=1" in defs) == (rvy == 2)
+        assert ("OOC_RVY" in defs) == (rvy in (1, 2) and h in (2, 4, 9))
+        assert ("OOC_RVY_HYBRID" in defs) == (rvy == 2 and h in (6, 8))
+        assert not any(d == "FROST_RVY=0" or d == "FROST_RVY_HYBRID=0" for d in defs)
+    with pytest.raises(ValueError, match="unsupported rvy=2"):
+        Case(2, rvy=2).flags(replace(EVERY, has_rvy=True, has_rvy_hybrid=False))
+    with pytest.raises(ValueError, match="unsupported rvy=1"):
+        Case(2, rvy=1).flags(replace(EVERY, has_rvy=False, has_rvy_hybrid=False))
+    with pytest.raises(ValueError, match="unsupported rvy=3"):
+        Case(2, rvy=3).flags(EVERY)
+    case = staged_case(tmp_path, Case(2, rvy=rvy))
+    approval = mf.freeze(tmp_path, case, "discover")
+    assert mf.inventory(tmp_path, approval)[0] == case
+    scalars = dict(line.split() for line in (tmp_path / "variant").open())
+    assert int(scalars["rvy"]) == rvy
+    assert not scalars.keys() & {"has_rvy", "has_rvy_hybrid"}

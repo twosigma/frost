@@ -46,8 +46,9 @@
 
   mstatus.MPRV makes data accesses use MPP. MPP and dcsr.prv fold reserved
   2'b10 to U. FS resets to Initial and becomes Dirty on FP state writes;
-  SD is set while FS or VS is Dirty. Fixed misa reports RV64 IMAFDC+B+S+U,
-  plus X for the custom profiling counters and V when advertised.
+  SD is set while FS or VS is Dirty. Fixed misa reports RV64 IMAFD+B+S+U,
+  plus C when Zcd is available, Y with RVY, X for the custom profiling
+  counters and V when advertised.
 
   VECTOR=1 adds the vector state: mstatus.VS and its sstatus view, vstart,
   vxsat, vxrm, vcsr, and the read-only vl, vtype and vlenb. VS resets to Off,
@@ -1002,12 +1003,14 @@ module csr_file #(
   // mvien is read-only zero; Smstateen controls S-mode file access.
   assign o_stopei_illegal = o_stateen_blocked[0];
 
-  // RV64 IMAFDC + B + S + U, with independent V and X bits. The custom
+  // RV64 IMAFD + B + S + U, with independent V and X bits. The custom
   // mperf* extension is present only when the profiling state is built.
   // The zero-only CSR stubs and standard HPM counters do not set X.
-  // With RVY the base ISA is RVY, and misa.Y (bit 24) reads one.
+  // RV64 with D can advertise C only with Zcd. RVY uses those encodings
+  // for capability transfers. Zyhybrid restores Zcd in Integer Pointer Mode.
   localparam logic [XLEN-1:0] MisaValue =
-      XLEN'(64'h8000_0000_0014_112F) | (XLEN'(VECTOR && VECTOR_ADVERTISE) << 21) |
+      XLEN'(64'h8000_0000_0014_112B) | (XLEN'(!riscv_pkg::RVY || riscv_pkg::RVYHybrid) << 2) |
+      (XLEN'(VECTOR && VECTOR_ADVERTISE) << 21) |
       (XLEN'(PerfCountersPresent) << 23) | (XLEN'(riscv_pkg::RVY) << 24);
 
   // Output CSRs for trap unit
@@ -3741,12 +3744,12 @@ module csr_file #(
                 (o_mmu_pm_mode == riscv_pkg::EnvcfgPmmOff));
       end
       if (riscv_pkg::RVY) begin
-        // misa is read-only and its Y bit (24) is one: a read returns the
-        // RV64 IMAFDC + B + S + U value with Y, V when it is advertised and X
-        // with the profiling counters, whatever was written.
+        // Writes cannot change Y or the C bit selected by the build.
+        // V follows advertisement and X follows the profiling counters.
         if (i_csr_read_enable && (i_csr_address == riscv_pkg::CsrMisa))
           p_rvy_misa_y :
-          assert (o_csr_read_data_comb == (64'h8000_0000_0114_112F |
+          assert (o_csr_read_data_comb == ((riscv_pkg::RVYHybrid ?
+                                           64'h8000_0000_0114_112F : 64'h8000_0000_0114_112B) |
                                            (64'(VECTOR && VECTOR_ADVERTISE) << 21) |
                                            (64'(PerfCountersPresent) << 23)));
         // A CSR that is not a capability reads with zero metadata and no

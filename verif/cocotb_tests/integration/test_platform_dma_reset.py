@@ -28,7 +28,7 @@ from cocotb_tests.bram_programmer import program_bram_image
 from cocotb_tests.cache_init_monitor import CacheInitMonitor
 from cocotb_tests.rvy_pointers import rvy_pointer_instructions
 from cocotb_tests.test_real_program import generate_divided_clock, prepare_program_start
-from config import RVY
+from config import RVY, RVY_TAG_TABLE
 from encoders.instruction_encode import enc_b, enc_i, enc_i_load, enc_j, enc_lui, enc_s
 
 
@@ -48,6 +48,9 @@ def _check_reset_leaves(dut: Any) -> None:
     ):
         leaves = module.rst_leaf
         assert int(leaves.value) == ((1 << len(leaves)) - 1 if reset else 0), leaves
+    if RVY_TAG_TABLE:
+        controller = cpu.cluster_memory.gen_tag_controller.tag_controller
+        assert int(controller.i_rst.value) == reset
     if CPU_PERIOD_PS:
         assert int(dut.soc.gen_cached_tier.dma_bridge.i_rst.value) == reset
 

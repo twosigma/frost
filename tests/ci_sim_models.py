@@ -85,11 +85,14 @@ CACHE_NATIVE_RUNNER_FILES = (
     "tests/native_result.py",
 )
 CACHE_NATIVE_BUILD_FILES = ("verif/ddr_timing.py",)
+# ci_sim_reuse adds these roots only to the generated-vector build and its
+# consumers. The shared cache validator imports rvv_simulator.
+RVV_SUITE_FILES = ("tests/test_riscv_vector_tests.py", "tests/rvv_sum_operands.py")
+RVV_RUNNER = RVV_SUITE_FILES[0]
 CACHE_RVV_BUILD_FILES = (
     "tests/rvv_simulator.py",
-    "tests/rvv_sum_operands.py",
     "tests/suite_guard.py",
-    "tests/test_riscv_vector_tests.py",
+    *RVV_SUITE_FILES,
 )
 # Exported for ci_sim_reuse.py (whole-tree static inputs for simulation reuse).
 CACHE_FULL_TREES = ("hw", "asic/sram")
@@ -904,7 +907,7 @@ def build_bundle(models: list[dict], output: Path) -> None:
             subprocess.run(
                 [
                     sys.executable,
-                    str(TESTS / "test_riscv_vector_tests.py"),
+                    str(ROOT / RVV_RUNNER),
                     "--rtl",
                     "--simulator",
                     "native",

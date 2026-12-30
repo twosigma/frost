@@ -65,10 +65,17 @@
       "parts": [
         {
           "name": "memory and ordering",
+          "local_measurements": {
+            "vec_order_test_v256": {
+              "description": "Clean model build and two BRAM boots with full toggle coverage, four compile jobs, one simulation thread and seed order-256-bram-2 for startup and DDR service. The startup sweep is budgeted separately.",
+              "seconds": 6434.267,
+              "memory_peak_bytes": 6769623040
+            }
+          },
           "overhead_seconds": 2150,
           "case_seconds": {
             "vec_state_test": 680,
-            "vec_order_test_v256": 1141,
+            "vec_order_test_v256": 6435,
             "vec_mem_test_v256": 1485,
             "vec_ff_test_v256": 476,
             "vec_ptw_bus_error_test_v256": 180,
@@ -447,7 +454,7 @@
       ]
     },
     "Unit Tests D": {
-      "observed_seconds": 2889,
+      "observed_seconds": 2891,
       "old_timeout_minutes": 360,
       "source_runs": [
         51719284497

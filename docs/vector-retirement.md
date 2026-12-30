@@ -13,7 +13,8 @@ VIQ-consumer classification.
 
 An allocation fault clears the queue-consumer flag (`head_uses_viq_q`) and
 keeps the completion path active. FP scalar-operand arithmetic
-(`VARITH_F`) captures its scalar through FP_RS and completes on CDB slot 4.
+(`VARITH_F`) captures its scalar through FP_RS and completes on CDB slot 6 through the
+fast scalar FP path.
 Of the `RS_NONE` arithmetic and scalar-result classes, crypto element
 groups (`VARITH_C`) and matrix products (`VARITH_M`) retain head service.
 Integer or FP scalar results

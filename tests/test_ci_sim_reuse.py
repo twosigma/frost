@@ -39,6 +39,7 @@ import traceback
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -233,12 +234,89 @@ def template(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return root
 
 
+@pytest.fixture(scope="module")
+def template_keys(template: Path) -> reuse.KeyMaker:
+    """Keep the small repository's scans of the runner host modules."""
+    return maker(template)
+
+
 @pytest.fixture
-def repository(template: Path, tmp_path: Path) -> Path:
+def share_module_scans(
+    template_keys: reuse.KeyMaker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Seed the per-checkout scans only for identical copies of the host code.
+
+    Imports and path literals resolve against tracked names. Registry lookups
+    can select all registered names. Each job reads its own working tree and
+    computes its own closure, keys and evidence.
+    """
+    source = template_keys.checkout
+    modules = {f"tests/{name}" for name in MODULES}
+    scan = reuse.Checkout.references
+    lookups = reuse.KeyMaker.used_tests
+
+    def matches(checkout: reuse.Checkout, path: str) -> bool:
+        return (
+            path in modules
+            and checkout.entries.keys() == source.entries.keys()
+            and checkout.text(path) == source.text(path)
+        )
+
+    def references(
+        checkout: reuse.Checkout, path: str, *, imports_only: bool = False
+    ) -> set[str]:
+        if (
+            not imports_only
+            and path not in checkout._references
+            and matches(checkout, path)
+        ):
+            checkout._references[path] = scan(source, path).copy()
+        return scan(checkout, path, imports_only=imports_only)
+
+    def used_tests(keys: reuse.KeyMaker, path: str) -> set[str]:
+        if (
+            path not in keys._uses
+            and keys.registry.keys() == template_keys.registry.keys()
+            and matches(keys.checkout, path)
+        ):
+            keys._uses[path] = lookups(template_keys, path).copy()
+        return lookups(keys, path)
+
+    monkeypatch.setattr(reuse.Checkout, "references", references)
+    monkeypatch.setattr(reuse.KeyMaker, "used_tests", used_tests)
+
+
+@pytest.fixture
+def repository(template: Path, tmp_path: Path, share_module_scans: None) -> Path:
     """Return a copy of the small repository."""
     root = tmp_path / "checkout"
     shutil.copytree(template, root)
     return root
+
+
+def test_template_module_scans(repository: Path) -> None:
+    """A copy shares parsing but observes edits and newly tracked imports."""
+    path = "tests/ci_sim_reuse.py"
+    first = maker(repository)
+    refs = first.checkout.references(path)
+    assert "scripts/frost.py" in refs
+    assert not first.used_tests(path)
+    second = maker(repository)
+    with patch.object(ast, "parse", wraps=ast.parse) as parse:
+        assert second.checkout.references(path) == refs
+        assert not second.used_tests(path)
+        parse.assert_not_called()
+    assert "scripts/frost.py" not in second.checkout.references(path, imports_only=True)
+
+    # A working tree edit can leave both the file times and HEAD unchanged.
+    original = (repository / path).read_text()
+    keep_times(repository / path, "import helper\nTEST_REGISTRY['cpu']\n")
+    changed = maker(repository)
+    assert changed.checkout.references(path) == {"tests/helper.py"}
+    assert changed.used_tests(path) == {"cpu"}
+    keep_times(repository / path, original)
+    edit(repository, "tests/json.py", "")
+    assert "tests/json.py" in maker(repository).checkout.references(path)
 
 
 def test_import_only_closure_follows_relative_imports(repository: Path) -> None:
@@ -332,8 +410,10 @@ def seen(root: Path) -> set[str]:
         ("sw/apps/hello/added.c", ""),
         ("sw/apps/shared/rules.mk", "all: hello\n"),  # named by hello's Makefile
         ("tests/Makefile", "all: cpu\n"),
+        ("tests/ci_sim_reuse.py", "VALUE = 1\n"),
         ("tests/ci_sim_models.py", "VALUE = 1\n"),  # builds the simulators
         ("tests/fixtures/added.json", "{}\n"),
+        ("tests/other_allowlist.txt", "entry 1\n"),
         (".github/actions/sim-models/action.yml", "runs: {using: node}\n"),
         # The bench, what it imports and what the workflow runs.
         ("verif/cocotb_tests/test_cpu.py", "import helper, json\n"),
@@ -360,6 +440,53 @@ def test_key_changes_with_each_input_file(
 
 
 @pytest.mark.parametrize(
+    "name", ["cocotb_clock_allowlist.txt", "combinational_reset_allowlist.txt"]
+)
+def test_only_allowlist_readers_see_edits(repository: Path, name: str) -> None:
+    """The host checks own these data files. An explicit reader needs the bytes."""
+    path = f"tests/{name}"
+    original = key(repository)
+    edit(repository, path, "entry 1\n")
+    assert key(repository) == original
+    assert path not in seen(repository)
+    edit(repository, path + ".bak", "other data\n")
+    assert key(repository) != original
+    edit(
+        repository,
+        "tests/helper.py",
+        "from pathlib import Path\n"
+        f"data = Path(__file__).with_name({name!r}).read_text()\n",
+    )
+    assert path in seen(repository)
+    reader = key(repository)
+    edit(repository, path, "entry 2\n")
+    assert key(repository) != reader
+
+
+@pytest.mark.parametrize("schema", [3, 4])
+def test_simulation_key_migration(monkeypatch: pytest.MonkeyPatch, schema: int) -> None:
+    """Old pass and evidence keys must differ even with the same file set."""
+    key = reuse.files_key("values", {})
+    prefixes = [reuse.prefix("k", kind) for kind in ("pass", "evidence")]
+    monkeypatch.setattr(reuse, "SCHEMA", schema)
+    assert reuse.files_key("values", {}) != key
+    for kind, prefix in zip(("pass", "evidence"), prefixes, strict=True):
+        assert reuse.prefix("k", kind) != prefix
+
+
+def test_shell_step_can_read_allowlist(repository: Path) -> None:
+    """A shell command can name the same file as a Python helper."""
+    path = "tests/cocotb_clock_allowlist.txt"
+    action = ".github/actions/sim-models/action.yml"
+    edit(repository, path, "entry 1\n")
+    edit(repository, action, f"runs: {{steps: [{{run: cat /workspace/{path}}}]}}\n")
+    assert path in seen(repository)
+    reader = key(repository)
+    edit(repository, path, "entry 2\n")
+    assert key(repository) != reader
+
+
+@pytest.mark.parametrize(
     "path",
     [
         "README.md",
@@ -372,6 +499,8 @@ def test_key_changes_with_each_input_file(
         "asic/orfs.py",
         "boards/x3/build.tcl",
         "sw/apps/other/main.c",
+        "tests/cocotb_clock_allowlist.txt",
+        "tests/combinational_reset_allowlist.txt",
         "tests/fixtures/ci_yosys_budgets.json",
         "tests/formal_define_inputs.json",
         ".github/actions/proofs/action.yml",
@@ -685,12 +814,13 @@ def test_key_holds_every_field_of_a_registry_entry(repository: Path) -> None:
 
 
 def test_key_is_independent_of_the_checkout_path(
-    repository: Path, tmp_path: Path
+    template: Path, tmp_path: Path
 ) -> None:
     """The runner host and the image have the checkout in different places."""
+    # Discover every dependency independently in both locations.
     other = tmp_path / "another/place"
-    shutil.copytree(repository, other)
-    assert key(other) == key(repository)
+    shutil.copytree(template, other)
+    assert key(other) == key(template)
 
 
 def test_key_holds_every_bench_of_an_entry(repository: Path) -> None:
@@ -1304,7 +1434,7 @@ def main_template(template: Path, tmp_path_factory: pytest.TempPathFactory) -> P
 
 
 @pytest.fixture
-def main(main_template: Path, tmp_path: Path) -> Path:
+def main(main_template: Path, tmp_path: Path, share_module_scans: None) -> Path:
     """Return the small repository at a commit that picks no canary."""
     root = tmp_path / "checkout"
     shutil.copytree(main_template, root)
@@ -1752,6 +1882,7 @@ ORIGIN = {"run_url": "https://example.invalid", "commit": "1" * 40, "ref": "main
         lambda state: (state / "record.json").write_text("{}"),
         change_record(extra=1),
         change_record(schema=1),
+        change_record(schema=3),
         change_record(test="test-verilator/bram/Other"),
         change_record(key="0" * 64),
         change_record(entry="other"),
@@ -2205,17 +2336,107 @@ def test_actions_without_a_key(main: Path, cache: Cache) -> None:
     assert not unknown.start("bram/Unknown") and unknown.failed
 
 
-def test_builder_sees_a_part_of_every_job(main: Path, cache: Cache) -> None:
-    """The keys then hold everything that can change a shared simulator."""
+def test_hosted_builder_needs_models(
+    main: Path, cache: Cache, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A missing batch on CI must stop the build before pruning the checkout."""
+    job = Job(main, cache, run=1)
+    monkeypatch.setattr(reuse, "ROOT", job.root)
+    monkeypatch.setenv("GITHUB_JOB", reuse.BUILDER)
+    monkeypatch.delenv("MODELS", raising=False)
+    with pytest.raises(reuse.ReuseKeyError, match="no model batch"):
+        reuse.main(["prune", "--plan", json.dumps(job.plan)])
+    assert (job.root / "verif/cocotb_tests/test_cpu.py").is_file()
+
+
+@pytest.mark.parametrize("kind", ["config", "native", "vlen", "standalone"])
+def test_builder_only_sees_its_inputs(main: Path, cache: Cache, kind: str) -> None:
+    """Prune before cache lookup, keeping the suite for its own builds."""
+    for path in reuse.RVV_SUITE_FILES:
+        edit(main, path, "VALUE = 1\n")
     job = Job(main, cache, run=1)
     checkout = reuse.Checkout(main)
     builder = set(checkout.files(job.plan["jobs"][reuse.BUILDER]))
     assert {"hw/rtl/cpu.sv", "tests/ci_sim_models.py"} <= builder < seen(main)
+    assert builder.isdisjoint(reuse.RVV_SUITE_FILES)
     command = [sys.executable, "tests/ci_sim_reuse.py", "prune", "--plan"]
     command.append(json.dumps(job.plan))
-    subprocess.run(command, cwd=job.root, env=job.environment, check=True)
+    env = dict(job.environment)
+    if kind == "standalone":
+        env.pop("GITHUB_JOB", None)
+        env.pop("MODELS", None)
+    else:
+        env["GITHUB_JOB"] = reuse.BUILDER
+        env["MODELS"] = json.dumps(
+            [{"key": "cpu", kind: 128 if kind == "vlen" else {}}]
+        )
+    subprocess.run(command, cwd=job.root, env=env, check=True)
     kept = {p for p in checkout.entries if (job.root / p).is_file()}
+    if kind in {"vlen", "standalone"}:
+        builder.update(reuse.RVV_SUITE_FILES)
     assert kept == builder - {SUBMODULE}
+
+
+@pytest.mark.parametrize(
+    "path", ["tests/test_riscv_vector_tests.py", "tests/rvv_sum_operands.py"]
+)
+def test_only_generated_vector_readers_need_the_suite(
+    repository: Path, path: str
+) -> None:
+    """The shared builder's table does not make other models load the suite."""
+    edit(repository, path, "VALUE = 1\n")
+    ordinary = key(repository)
+    assert path not in seen(repository)
+    edit(repository, path, "VALUE = 2\n")
+    assert key(repository) == ordinary
+    edit(repository, "tests/helper.py", f"import {Path(path).stem}\n")
+    assert path in seen(repository)
+    reader = key(repository)
+    edit(repository, path, "VALUE = 3\n")
+    assert key(repository) != reader
+
+
+def test_vector_suite_changes_invalidate_generated_jobs(
+    push: tuple[reuse.KeyMaker, list[reuse.SimulationJob]],
+) -> None:
+    """Each suite script affects both the row and its campaign seed."""
+    keys, jobs = push
+    job = next(job for job in jobs if job.job == "test-rvv")
+    entry = keys.plan(job)
+    files = keys.selected(job)[1]["files"]
+    for path in reuse.RVV_SUITE_FILES:
+        changed = {**files, path: "100644 " + reuse.blob(b"changed")}
+        assert reuse.files_key(entry["values"], changed) != entry["key"]
+        common = keys.values(job, keys.selected(job)[0])
+        assert reuse.files_key(common, changed) != entry["campaign"]
+
+
+def test_another_builder_reference_still_counts(repository: Path) -> None:
+    """Only the explicit declaration of generated-vector files is special."""
+    path = "tests/test_riscv_vector_tests.py"
+    edit(repository, path, "VALUE = 1\n")
+    builder = "tests/ci_sim_models.py"
+    text = (repository / builder).read_text()
+    edit(repository, builder, text + f"\nANOTHER = {path!r}\n")
+    assert path in seen(repository)
+    reader = key(repository)
+    edit(repository, path, "VALUE = 2\n")
+    assert key(repository) != reader
+
+
+@pytest.mark.parametrize(
+    "models",
+    [
+        [],
+        [{"key": "unknown"}],
+        [{"key": "both", "vlen": 128, "config": {}}],
+        [{"key": "cpu", "config": {}}, {"key": "rvv", "vlen": 128}],
+    ],
+)
+def test_bad_builder_batches_are_refused(models: list[dict[str, Any]]) -> None:
+    """Unplanned combinations must not expose files outside a consumer's key."""
+    with pytest.raises(reuse.ReuseKeyError):
+        reuse.builder_view({"roots": []}, models)
 
 
 def test_canary_picks_one_job_in_twenty() -> None:
@@ -2542,6 +2763,9 @@ def test_keys_hold_all_shared_inputs(
     """All RTL, build files and submodule commits enter each key of a push."""
     keys, jobs = push
     entries = keys.checkout.entries
+    builder = keys.checkout.files(keys.view(reuse.BUILDER))
+    assert reuse.HOST_ALLOWLISTS <= entries.keys()
+    assert reuse.HOST_ALLOWLISTS.isdisjoint(builder)
     shared = {
         path
         for path, entry in entries.items()
@@ -2554,14 +2778,24 @@ def test_keys_hold_all_shared_inputs(
     }
     shared |= {"Dockerfile", "pyproject.toml", "scripts/frost.py", "tests/Makefile"}
     shared |= {reuse.RUNNER, *CACHE_BUILD_FILES}
-    shared |= {"tests/rvv_simulator.py", "tests/test_riscv_vector_tests.py"}
+    shared.add("tests/rvv_simulator.py")
+    rvv = reuse.builder_view(keys.view(reuse.BUILDER), [{"key": "rvv", "vlen": 128}])
+    vector_builder = keys.checkout.files(rvv)
+    suite = set(reuse.RVV_SUITE_FILES)
+    assert suite.isdisjoint(builder)
+    assert suite <= vector_builder.keys()
     assert len(shared) > 100 and shared <= entries.keys()
     for job in jobs:
         tests, view = keys.selected(job)
         files = view["files"]
         assert shared <= files.keys(), job.name
+        assert reuse.HOST_ALLOWLISTS.isdisjoint(files), job.name
         if job.job == "test-rvv":
             assert set(CACHE_RVV_BUILD_FILES) <= files.keys(), job.name
+            assert vector_builder.keys() <= files.keys(), job.name
+        else:
+            assert suite.isdisjoint(files), job.name
+            assert builder.keys() <= files.keys(), job.name
         names = {*job.applications, *reuse.JOBS[job.job]}
         programs = tuple(f"sw/apps/{name}/" for name in names)
         assert files.keys() >= {
@@ -2781,6 +3015,74 @@ def test_code_loads_in_the_reduced_checkout(
     for command in commands:
         result = run_in(tmp_path, *command)
         assert result.returncode == 0, result.stdout[-2000:] + result.stderr
+
+
+@pytest.mark.parametrize(
+    "suite,library,readers",
+    [
+        (
+            "vector.test_vec_integer_exec",
+            "vector.integer_reference",
+            (
+                "vector.integer_stream",
+                "vector.test_vec_engine_split",
+                "vector.test_vec_fixed_lane",
+            ),
+        ),
+        (
+            "vector.test_vec_vmu",
+            "vector.memory_ports",
+            ("vector.test_vec_head_mmu",),
+        ),
+        (
+            "test_dmmu",
+            "mmu.dmmu_driver",
+            ("mmu.test_pa56", "tomasulo.tomasulo_wrapper.test_store_buffer"),
+        ),
+    ],
+)
+def test_bench_helpers_do_not_load_another_suite(
+    push: tuple[reuse.KeyMaker, list[reuse.SimulationJob]],
+    tmp_path: Path,
+    suite: str,
+    library: str,
+    readers: tuple[str, ...],
+) -> None:
+    """A helper edit affects every reader. A test edit affects its own rows."""
+    keys, jobs = push
+
+    def path(name: str) -> str:
+        return reuse.bench_file(f".{name}")
+
+    owner = path(suite)
+    helper = path(library)
+    imports = {path(name) for name in readers}
+    shared = set()
+    owners = 0
+    for job in jobs:
+        view = keys.selected(job)[1]
+        files = view["files"]
+        direct = {reuse.bench_file(name) for name in view["benches"]}
+        used = imports.intersection(files)
+        assert (owner in files) == (owner in direct), job.name
+        assert (helper in files) == bool(owner in direct or used), job.name
+        if owner in direct:
+            owners += 1
+        elif used:
+            shared.update(used)
+        else:
+            continue
+        entry = keys.plan(job)
+        for source in {helper, owner}.intersection(files):
+            changed = {**files, source: "100644 " + reuse.blob(b"changed")}
+            assert reuse.files_key(entry["values"], changed) != entry["key"]
+    assert owners and shared == imports
+
+    keep(keys.checkout.closure(imports), tmp_path)
+    assert not (tmp_path / owner).exists()
+    command = "\n".join(f"import cocotb_tests.{name}" for name in readers)
+    result = run_in(tmp_path, sys.executable, "-c", command)
+    assert result.returncode == 0, result.stderr
 
 
 def test_builder_code_loads_in_the_reduced_checkout(
@@ -3098,7 +3400,10 @@ def test_builder_keeps_only_the_keyed_files() -> None:
     """It does so before it reads the checkout for the model cache."""
     checkout, prune, *steps = CI_JOBS[reuse.BUILDER]["steps"]
     assert checkout["uses"].startswith("actions/checkout@") and "if" not in prune
-    assert prune["env"] == {"PLAN": "${{ needs.build-docker.outputs.sim_keys }}"}
+    assert prune["env"] == {
+        "PLAN": "${{ needs.build-docker.outputs.sim_keys }}",
+        "MODELS": "${{ toJSON(matrix.models) }}",
+    }
     assert prune["run"] == 'python3 tests/ci_sim_reuse.py prune --plan "$PLAN"'
     assert any("cache-key" in step.get("run", "") for step in steps)
 
@@ -3543,7 +3848,7 @@ def test_ambiguous_or_errored_github_responses_force_simulation(
         "schema": reuse.SCHEMA,
         "test": NAME,
         "key": "k",
-        "entry": "sim-pass-v3-k-1-1",
+        "entry": f"{reuse.prefix('k')}1-1",
         "attempt": 201,
         "origin": {
             "run_url": "https://example.invalid/1",

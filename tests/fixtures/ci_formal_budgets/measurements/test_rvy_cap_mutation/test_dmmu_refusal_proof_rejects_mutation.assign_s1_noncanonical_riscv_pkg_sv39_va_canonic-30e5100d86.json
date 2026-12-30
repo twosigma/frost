@@ -1,6 +1,16 @@
 {
   "tests/test_rvy_cap_mutation.py::test_dmmu_refusal_proof_rejects_mutation[assign s1_noncanonical = !riscv_pkg::sv39_va_canonical(s1_q.va) || s1_cheri_q;-assign s1_noncanonical = !riscv_pkg::sv39_va_canonical(s1_q.va);-p_rvy_refused]": {
-    "seconds": 2.35,
-    "source": "local-rvy-formal"
+    "seconds": 2.522,
+    "source": "local-rvy-memory-order",
+    "observations": [
+      {
+        "seconds": 2.35,
+        "source": "local-rvy-formal"
+      },
+      {
+        "seconds": 2.522,
+        "source": "local-rvy-memory-order"
+      }
+    ]
   }
 }

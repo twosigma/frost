@@ -34,6 +34,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import Timer
 from cocotb_tests.byte_coverage import Cases
 from config import MASK32, MASK64, MASK_XLEN, RVY
+from models import rvy_cap_model as cap
 
 from ..capacity import capacity_offers, check_capacity
 from .lq_interface import CACHED_BASE, LQInterface
@@ -487,6 +488,98 @@ async def test_capability_load_waits_for_its_sector(dut: Any) -> None:
         req = await wait_for_mem_request(dut_if, max_cycles=12, quiet_cdb=True)
         assert req["en"] and req["addr"] == base
         assert dut.o_mem_read_cap.value
+
+
+@cocotb.test(skip=not (RVY and SQ_FORWARD_FAST_PATH))
+async def test_capability_simultaneous_results(dut: Any) -> None:
+    """A memory bypass and queued forward each apply their own load authority."""
+    port, _ = await setup(dut)
+    addr = CACHED_BASE + 0x1000
+    high = cap.ROOT_META
+    # Without LM or LG, an unsealed result loses W, LM, LG and G. Losing
+    # W also removes SL. Without C, only the tag is cleared.
+    removed = sum(
+        1 << (cap.AP_LO + bit) for bit in (cap.AP_W, cap.AP_LM, cap.AP_LG, cap.AP_SL)
+    )
+    reduced = high & ~(removed | (1 << cap.G_BIT))
+    for memory_reduces in (True, False):
+        await port.reset_dut()
+        port.drive_rob_head_tag(1)
+        port.drive_sq_all_older_known(True)
+        port.drive_sq_empty(False)
+        port.clear_result_accepted()
+        slot = -1
+        for tag in (1, 2):
+            dut.i_alloc_cap.value = 1
+            port.drive_alloc(tag, size=MEM_SIZE_DOUBLE)
+            await port.step()
+            port.clear_alloc()
+            dut.i_alloc_cap.value = 0
+            reduces = (tag == 1) == memory_reduces
+            dut.i_addr_update_yauth.value = 0b1000 if reduces else 0
+            port.drive_addr_update(tag, addr + tag * 64)
+            await port.step()
+            port.clear_addr_update()
+            dut.i_addr_update_yauth.value = 0b1111
+            if tag == 1:
+                request = await wait_for_mem_request(
+                    port, max_cycles=12, quiet_cdb=True
+                )
+                assert request["en"] and request["addr"] == addr + 64
+                slot = int(request["id"])
+                await port.step()
+                await step_past_probe_verdict(port, addr + 64)
+        mem_low = 0x1234
+        fwd_low = 0xFEDC
+        port.drive_sq_forward(True, True, (1 << 128) | (high << 64) | fwd_low)
+        probe_slot = None
+        for _ in range(10):
+            await Timer(1, unit="ps")
+            if int(dut.sq_do_forward.value):
+                break
+            probe = port.read_mem_request()
+            if probe["en"]:
+                assert (
+                    PROBE_LAUNCH and probe_slot is None and probe["addr"] == addr + 128
+                )
+                probe_slot = int(probe["id"])
+                assert probe_slot != slot
+            await port.step()
+        else:
+            raise TimeoutError("second load did not take its forwarded capability")
+        assert (probe_slot is not None) == PROBE_LAUNCH
+        port.drive_mem_response(mem_low, cached=True, slot=slot)
+        dut.i_mem_read_ctag.value = 1
+        dut.i_mem_read_hi.value = high
+        await Timer(1, unit="ps")
+        assert int(dut.lq_data_we.value) == 3
+        await port.step()
+        port.clear_sq_forward()
+        port.clear_mem_response()
+        dut.i_mem_read_ctag.value = 0
+        dut.i_mem_read_hi.value = 0
+        if probe_slot is not None:
+            # A cached read can start alongside the SQ probe. Forwarding
+            # cancels that read. A late reply must leave both results intact.
+            port.drive_mem_response(MASK64, cached=True, slot=probe_slot)
+            dut.i_mem_read_hi.value = MASK64
+            dut.i_mem_read_ctag.value = 1
+            await Timer(1, unit="ps")
+            assert not int(dut.lq_data_we.value)
+            await port.step()
+            port.clear_mem_response()
+            dut.i_mem_read_hi.value = 0
+            dut.i_mem_read_ctag.value = 0
+        for tag, low in ((1, mem_low), (2, fwd_low)):
+            reduces = (tag == 1) == memory_reduces
+            expected = cap.pack(low, reduced if reduces else high, reduces)
+            for _ in range(2):
+                result = port.read_fu_complete()
+                assert result.valid and not result.exception and result.tag == tag
+                assert result.value == expected, (tag, hex(result.value), hex(expected))
+                await port.step()
+            await port.accept_fu_complete()
+        assert not port.read_fu_complete().valid
 
 
 async def check_disjoint_reply(

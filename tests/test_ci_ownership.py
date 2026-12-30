@@ -121,6 +121,11 @@ LOCAL_GROUPS = {
             for bench in ("engine", "unit", "bf16_exec", "bf16_engine", "bf16_unit")
             for width in (128, 256)
         ),
+        "vec_matrix_engine_v512",
+        "vec_matrix_bf16_engine_v512",
+    ],
+    "Combined matrix engine at VLEN 512 needs a separate build": [
+        "vec_matrix_dual_engine_v512",
     ],
     "Cross-tier fetch variants need separate cold builds and fault qualification": [
         "cpu_top_fetch_dirty_span",

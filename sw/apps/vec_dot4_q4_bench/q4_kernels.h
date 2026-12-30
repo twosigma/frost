@@ -29,8 +29,8 @@
  *
  * For dot4_32, dot4_split and dot4_stream, vy holds Q8_0 blocks with an
  * FP16 scale and 32 signed bytes. Align vy to two bytes. For mv4_512
- * and mv4_stream_512, align vy to four bytes and store the signed
- * bytes for all blocks, then their FP16 scales.
+ * and mv4_stream_512, align vy to eight bytes for the 64-bit bias
+ * loads. Store the signed bytes for all blocks, then their FP16 scales.
  *
  * Each block of a 32-row tile uses 512 weight bytes and 32 FP16 row
  * scales. In the usual layout vx stores the weight bytes of one tile,
@@ -43,7 +43,9 @@
  *   bits 3:0   column 4 * p + i, with 8 added
  *   bits 7:4   column 16 + 4 * p + i, in two's complement
  *
- * bs and nr belong to ggml's kernel interface. The kernels ignore them.
+ * bs and nr belong to ggml's kernel interface. For dot4_pair and
+ * dot4_group, bs counts FP32 words between the outputs for successive
+ * inputs. Single-input kernels ignore both arguments.
  */
 
 #ifndef Q4_KERNELS_H
@@ -58,6 +60,7 @@
 #define Q4_PANEL_BYTES 128
 #define Q4_WEIGHT_BYTES 512
 #define Q4_ACTIVATION_BYTES 34
+#define Q4_WIDE_ACTIVATION_ALIGN 8
 
 /* Weights and row scales of one block in one tile. */
 #define Q4_TILE_BLOCK_BYTES (Q4_WEIGHT_BYTES + Q4_TILE * 2)
@@ -75,7 +78,21 @@ q4_gemv_fn mv4_512;
 
 /* Load the next tile during the last block. Use the stream layout for
  * every nc, including one tile. dot4_stream uses the configured VEC_VLEN
- * (default 256). mv4_stream_512 requires VLEN 512 and word-aligned vy. */
+ * (default 256). mv4_stream_512 requires VLEN 512 and 8-byte alignment of vy. */
 q4_gemv_fn dot4_stream, mv4_stream_512;
+
+/* Four inputs and one 32-row tile. Use the ordinary tile layout for vx.
+ * For each block, vy holds the four FP16 activation scales followed
+ * by eight groups of four 32-bit words. Each group holds four consecutive
+ * samples from each input in input order. Align vy to four bytes.
+ * Pass nr = 4, nc = 32 and bs >= 32. Output i starts at s + i * bs.
+ * Selects its register grouping at run time for VLEN 256 and 512. */
+q4_gemv_fn dot4_group;
+
+/* Two consecutive conventional Q8_0 inputs, each n / 32 blocks long.
+ * Use the original tile layout for vx. Align vy to two bytes. Pass nr = 2,
+ * n <= 768 and bs >= nc. The second output starts at s + bs. Uses a
+ * 1,632-byte workspace on the stack and requires VLEN 256 or 512. */
+q4_gemv_fn dot4_pair;
 
 #endif /* Q4_KERNELS_H */

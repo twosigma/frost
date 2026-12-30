@@ -253,14 +253,9 @@ static volatile unsigned long *const root = (volatile unsigned long *) PT_ROOT;
 static volatile unsigned long *const l1 = (volatile unsigned long *) PT_L1;
 static volatile unsigned long *const l0 = (volatile unsigned long *) PT_L0;
 
-/* CBIE keeps reading back 11 (3), or 01 (1) on an RVY design configured for
- * it, while every permitted cbo.inval flushes. */
+/* CBIE keeps reading back 11 (3), while every permitted cbo.inval flushes. */
 #ifndef EXPECT_CBIE
-#ifdef FROST_RVY_DESIGN
-#define EXPECT_CBIE 1
-#else
 #define EXPECT_CBIE 3
-#endif
 #endif
 
 int main(void)

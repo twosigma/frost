@@ -81,6 +81,11 @@ class Bench:
             "ruser",
         )
         result = {name: int(getattr(dut, "o_axi_" + name).value) for name in names}
+        if not SPLIT_CLOCK:
+            # Sample the actual data RAM pins before the edge, including
+            # the fast path that can write on request acceptance.
+            x_write = bool(dut.data_memory.i_port_b_byte_write_enable.value)
+            y_clear = bool(dut.data_memory.i_port_a_byte_write_enable.value)
         self.clock.value = 1
         if self.cycle % 4 == 0:
             dut.i_clk_div4.value = 1
@@ -88,6 +93,10 @@ class Bench:
             dut.i_clk_div4.value = 0
         self.cycle += 1
         await Timer(5, unit="ns")
+        if not SPLIT_CLOCK:
+            tags = dut.gen_bram_window_tags.bram_tags
+            assert bool(tags.i_x_write.value) == x_write
+            assert bool(tags.i_y_clear.value) == y_clear
         return result
 
     async def reset(self, *, soc_ns: int | None = None) -> None:
@@ -235,6 +244,56 @@ class Bench:
         value, user = await self.read(addr, 4)
         assert user & ~(1 << granule) == 0, "a tag on another granule's lane"
         return value, user >> granule
+
+
+@cocotb.test(skip=not RVY)
+async def queued_read_follows_tag_change(dut: Any) -> None:
+    """Queue a read after W, then stall the response with its new tag and bytes."""
+    b = Bench(dut)
+    await b.reset()
+    for size, data, expected_tag in ((4, CAP, 1), (0, 0x42, 0)):
+        for _ in range(100):
+            if (await b.step(axi_awvalid=1, axi_awaddr=BASE, axi_awsize=size))[
+                "awready"
+            ]:
+                break
+        else:
+            raise AssertionError("AW timed out")
+        for _ in range(100):
+            s = await b.step(
+                axi_awvalid=0,
+                axi_wvalid=1,
+                axi_wdata=data,
+                axi_wstrb=(1 << (1 << size)) - 1,
+                axi_wuser=1,
+            )
+            if s["wready"]:
+                break
+        else:
+            raise AssertionError("W timed out")
+        address = response = False
+        for _ in range(100):
+            s = await b.step(
+                axi_wvalid=0,
+                axi_bready=1,
+                axi_arvalid=int(not address),
+                axi_araddr=BASE,
+                axi_arsize=4,
+            )
+            address |= bool(s["arready"])
+            if s["bvalid"]:
+                assert s["bresp"] == 0
+                response = True
+            if address and response and s["rvalid"]:
+                break
+        else:
+            raise AssertionError("queued read or write response timed out")
+        expected = CAP if size == 4 else (CAP & ~255) | data
+        for ready in (0, 0, 1):
+            s = await b.step(axi_arvalid=0, axi_rready=ready)
+            assert s["rvalid"] and not s["rresp"]
+            assert (s["rdata"] & MASK128, s["ruser"]) == (expected, expected_tag)
+        await b.step(axi_rready=0)
 
 
 @cocotb.test(skip=not RVY)

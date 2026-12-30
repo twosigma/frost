@@ -14,12 +14,11 @@
 
 // Cache-block operations: the authority of CBO.CLEAN, CBO.FLUSH, CBO.INVAL
 // and CBO.ZERO over their 64-byte block (one byte in bounds for clean and
-// flush, every byte for inval, also when CSR state executes it as a flush,
-// and for zero; R and W, or W for zero), cause 34 with cs1's address,
+// flush, every byte for inval and zero, R and W, or W for zero),
+// cause 34 with cs1's address,
 // CBO.ZERO clearing the tags of its block in DDR and low RAM, clean, flush
 // and the invalidate of a clean line keeping a capability, cbo.inval of a
-// dirty line writing it back (RVY builds execute cbo.inval as cbo.flush, so
-// a write of 11 to menvcfg.CBIE or senvcfg.CBIE reads back 01), base x0
+// dirty line writing it back, CBIE readback in both CSRs, base x0
 // (reserved), and the ASR permission cbo.inval needs.
 #include "rvy_test.h"
 
@@ -298,19 +297,18 @@ s_done:
     li      t0, ENVCFG_CBIE_FLUSH | ENVCFG_CBCFE | ENVCFG_CBZE
     csrc    CSR_MENVCFG, t0
 
-    // CBIE is WARL: with cbo.inval always a flush, a write of 11 (invalidate)
-    // stores 01 (flush), in menvcfg and in senvcfg.
+    // Both CSRs retain 11 even though every permitted cbo.inval flushes.
     li      t0, ENVCFG_CBIE_MASK
     csrs    CSR_MENVCFG, t0
     csrr    a4, CSR_MENVCFG
     and     a4, a4, t0
-    CHECK_EQ "menvcfg.CBIE: a write of 11 reads back 01", a4, ENVCFG_CBIE_FLUSH
+    CHECK_EQ "menvcfg.CBIE: a write of 11 reads back 11", a4, ENVCFG_CBIE_MASK
     li      t0, ENVCFG_CBIE_MASK
     csrc    CSR_MENVCFG, t0
     csrs    CSR_SENVCFG, t0
     csrr    a4, CSR_SENVCFG
     and     a4, a4, t0
-    CHECK_EQ "senvcfg.CBIE: a write of 11 reads back 01", a4, ENVCFG_CBIE_FLUSH
+    CHECK_EQ "senvcfg.CBIE: a write of 11 reads back 11", a4, ENVCFG_CBIE_MASK
     li      t0, ENVCFG_CBIE_MASK
     csrc    CSR_SENVCFG, t0
     CHECK_EQ "traps taken", s11, 28

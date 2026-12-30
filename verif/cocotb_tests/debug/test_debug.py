@@ -133,11 +133,13 @@ CSR_STVAL = 0x143
 def _expected_misa() -> int:
     """Return the ISA register value selected by the simulation build.
 
-    RV64 IMAFDC + B + S + U, V (bit 21) when the build advertises it, X (bit
-    23) with the profiling counters, and Y (bit 24) with RVY.
+    RV64 IMAFD + B + S + U, V (bit 21) when the build advertises it, X
+    (bit 23) with the profiling counters, and Y (bit 24) with RVY. Purecap
+    excludes Zcd and clears C (bit 2). Zyhybrid retains the RV64C table.
     """
     return (
-        0x8000_0000_0014_112F
+        0x8000_0000_0014_112B
+        | (int(not RVY or RVY_HYBRID) << 2)
         | (int(os.environ.get("FROST_EXPECT_MISA_V", "0")) << 21)
         | (int(os.environ.get("FROST_EXPECT_MISA_X", "0")) << 23)
         | (int(RVY) << 24)

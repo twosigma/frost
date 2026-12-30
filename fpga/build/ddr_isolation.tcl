@@ -140,11 +140,22 @@ namespace eval frost_ddr {
     set controls [require catchers [get_pins -of_objects [concat $raw $shifts] \
         -filter {REF_PIN_NAME == CLR || REF_PIN_NAME == PRE}] 5]
     set clk [require clock [get_clocks -of_objects [get_pins -of_objects $raw -filter {REF_PIN_NAME == C}]] 1]
-    if {$board eq "x3"} {
+    if {$board eq "x3" || ([info exists ::env(FROST_RVY)] && $::env(FROST_RVY) eq "1")} {
       set div [require div4 [get_clocks -of_objects [get_nets divided_clock_by_4]] 1]
       set hold [require holds [get_cells -hierarchical -filter {
           NAME =~ "ddr_hold_q_reg[*]" && ASYNC_REG}] 16]
-      paths $div [get_pins -of_objects $hold -filter {REF_PIN_NAME == CLR}] $routed
+      set clears [require clears [get_pins -of_objects $hold -filter {REF_PIN_NAME == CLR}] 16]
+      if {$board eq "x3"} {
+        paths $div $clears $routed
+      } elseif {$stage eq "link"} {
+        # The button, lock and UI reset reach only the asynchronous clears.
+        # Keep the shifts, fabric release and every downstream clear timed.
+        set ui [require ui_reset [get_pins gen_real_ddr.ddr_subsystem/ddr_subsys_i/ui_reset] 1]
+        set lock [require LOCKED [get_pins u_clock_gen/u_mmcm/LOCKED] 1]
+        set_false_path -through $ui -to $clears
+        set_false_path -from [get_ports cpu_reset] -to $clears
+        set_false_path -through $lock -to $clears
+      }
       set shift [get_pins -of_objects $hold -filter {REF_PIN_NAME == D && NAME !~ "*ddr_hold_q_reg[0]/D"}]
       paths $div [require hold_shifts $shift 15] $routed
       # Synchronous release from cpu_side_aresetn. Keep recovery and removal.

@@ -19,9 +19,10 @@
 // decode and integrity check of rvy_cap_reference, for every address, every
 // metadata word and both tag values. There are no assumptions.
 module rvy_bounds_equiv (
-    input logic [63:0] addr,
-    input logic [63:0] meta,
-    input logic        tag
+    input logic             [63:0] addr,
+    input logic             [63:0] meta,
+    input logic                    tag,
+    input riscv_pkg::ydrv_t        fields
 );
   rvy_cap_reference::ref_bounds_t ref_b;
   assign ref_b = rvy_cap_reference::ref_decode(addr, meta);
@@ -36,6 +37,30 @@ module rvy_bounds_equiv (
   assign b = riscv_pkg::ybounds(v.addr, v.meta, d);
   assign v_int = riscv_pkg::ymake(addr, 64'd0, 1'b0);
   assign d_root = riscv_pkg::yderive(riscv_pkg::YRootMeta);
+
+  // Check both speculative corrections before selection and integrity
+  // masking, even for arbitrary stored fields. Shift down, adjust the
+  // prefix and shift back to provide a reference for the masked adders.
+  riscv_pkg::ycand_t candidates;
+  logic [6:0] shift;
+  logic [64:0] high, bottom, limit, b0, b1, t0, t1;
+  always_comb begin
+    candidates = riscv_pkg::ybounds_cand(addr, meta, fields);
+    shift = 7'(fields.e) + 7'd14;
+    high = {1'b0, addr} >> shift;
+    bottom = 65'({meta[13:3], meta[26] ? meta[2:0] : 3'b0}) << fields.e;
+    limit = 65'({fields.t_msb, meta[25:17], meta[26] ? meta[16:14] : 3'b0}) << fields.e;
+    b0 = ((high + 65'(fields.b_hi)) << shift) | bottom;
+    b1 = ((high - 65'(!fields.b_hi)) << shift) | bottom;
+    t0 = ((high + 65'(fields.t_hi)) << shift) | limit;
+    t1 = ((high - 65'(!fields.t_hi)) << shift) | limit;
+    if (fields.e < 51) begin
+      if ((t0[64:63] - {1'b0, b0[63]}) > 2'b01) t0[64] = !t0[64];
+      if ((t1[64:63] - {1'b0, b1[63]}) > 2'b01) t1[64] = !t1[64];
+    end
+    p_candidates :
+    assert (candidates == {t0, t1, b0[63:0], b1[63:0], (14'(addr >> fields.e) < fields.r)});
+  end
 
   always_comb begin
     // The value holds its architectural fields unchanged, and its width is

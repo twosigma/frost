@@ -101,7 +101,8 @@ dual_bmc: select -assert-none t:$check r:FLAVOR=assume %i
 select -assert-min 2 t:$check r:FLAVOR=assert %i
 dsp_cover: select -assert-min 4 t:$check r:FLAVOR=cover %i
 lane_cover: select -assert-min 4 t:$check r:FLAVOR=cover %i
-exec_cover: select -assert-min 4 t:$check r:FLAVOR=cover %i
+exec_cover: select -assert-min 9 t:$check r:FLAVOR=cover %i
+exec_v256_all: select -assert-min 10 t:$check r:FLAVOR=cover %i
 dual_cover: select -assert-min 4 t:$check r:FLAVOR=cover %i
 
 [files]

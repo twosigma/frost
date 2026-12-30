@@ -20,6 +20,19 @@
 #include <stddef.h>
 #include <stdint.h>
 typedef void (*bench_fn)(void);
+#ifdef VPERF_STABLE_LAYOUT
+/* The m8 word-loop comparison covers one line in 8-byte steps. */
+#define COPY_PLACEMENTS 8
+extern const bench_fn copy_word_placements[COPY_PLACEMENTS];
+extern const bench_fn copy_m8_placements[COPY_PLACEMENTS];
+void bench_copy_pair(const char *name,
+                     const bench_fn *scalar,
+                     const bench_fn *vector,
+                     void *output,
+                     size_t bytes,
+                     float tolerance);
+#endif
+
 void bench_pair(const char *name,
                 bench_fn scalar,
                 bench_fn vector,

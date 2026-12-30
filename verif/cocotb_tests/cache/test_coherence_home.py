@@ -69,6 +69,8 @@ class Home:
         self.conflict_stride = self.line << (2 * self.set_bits + self.way_bits)
         self.cycle = 0
         self.memory: dict[int, int] = {}
+        self.memory_tags: dict[int, int] = {}
+        self.pending_tags: dict[int, int] = {}
         self.generation = 0
         self.mem = MemoryPort(dut, self.line)
         self.requests: dict[int, Demand] = {}
@@ -79,6 +81,7 @@ class Home:
         self.put_images: dict[int, tuple[int, int]] = {}
         self.failed_puts: set[int] = set()
         self.private: dict[int, tuple[int, int]] = {}
+        self.private_tags: dict[int, int] = {}
         self.home_current: set[int] = set()
         self.frozen: dict[int, tuple[int, int]] = {}
         self.accepted_puts: set[int] = set()
@@ -245,9 +248,12 @@ class Home:
         self.dma_done.clear()
         self.coherent.clear()
         self.memory.clear()
+        self.memory_tags.clear()
+        self.pending_tags.clear()
         self.responses.clear()
         self.mem.live.clear()
         self.private.clear()
+        self.private_tags.clear()
         self.frozen.clear()
         self.put_keys.clear()
         self.put_images.clear()
@@ -279,6 +285,9 @@ class Home:
                 i_mem_resp_valid=int(memory is not None),
                 i_mem_resp_id=memory[1] if memory else 0,
                 i_mem_resp_data=memory[2] if memory else 0,
+                i_mem_resp_ctag=self.memory_tags.get(memory[4], 0)
+                if memory and not memory[5]
+                else 0,
                 i_mem_resp_error=memory[3] if memory else 0,
                 i_r_valid=int(reply is not None),
                 i_r=reply[1] if reply else 0,
@@ -400,7 +409,7 @@ class Home:
                     (1, epoch),
                     (1, int(sc_valid)),
                     (1, int(address in self.probe_errors)),
-                    (CTAG_BITS, 0),
+                    (CTAG_BITS, self.private_tags.get(address, 0) if dirty else 0),
                 )
                 self.replies.append((self.cycle + 1 + self.probe_delay, response))
             if self.get("o_wa_valid") and self.get("i_wa_ready"):
@@ -429,6 +438,7 @@ class Home:
                     self.memory.get(address, self.initial(address)),
                 )
                 if request.write:
+                    self.pending_tags[request.ident] = self.get("o_mem_req_ctag")
                     expected_line = sum(
                         self.value(address + i) << (8 * i)
                         for i in range(0, self.line, 32)
@@ -449,6 +459,10 @@ class Home:
             if memory:
                 self.responses.remove(memory)
                 self.mem.complete(self.get, self.cycle, self.memory, bool(memory[3]))
+                if memory[5]:
+                    tags = self.pending_tags.pop(memory[1])
+                    if not memory[3]:
+                        self.memory_tags[memory[4]] = tags
             accepted_read = (
                 self.get("o_mem_req_valid")
                 and self.get("i_mem_req_ready")
@@ -812,6 +826,10 @@ async def home_overwrite_while_victim_write_unaccepted(dut: Any) -> None:
     await b.reset()
     assert b.get("array_init_done")
     x = 0x80000080
+    if RVY:
+        # The DMA write clears the low sector's tags. The high sector
+        # retains its fill tags even when a new line replaces this way.
+        b.memory_tags[x] = 0b1011
     y = x + b.conflict_stride
     assert b.set_index(x) == b.set_index(y)
     original = b.memory[x] = int.from_bytes(bytes(range(64)), "little")
@@ -819,6 +837,8 @@ async def home_overwrite_while_victim_write_unaccepted(dut: Any) -> None:
     low = int.from_bytes(bytes(range(128, 160)), "little")
     high = b.expected(x + 32)
     image = low | (high << 256)
+    # The bank appends one byte per granule. Only granule three stays tagged.
+    stored = image | (1 << (8 * (b.line + 3)) if RVY else 0)
     full = (1 << 64) - 1
     edges: dict[str, int] = {}
     row = dut.array.gen_banked.gen_bank[0].data_bank.gen_ultra_storage.memory[
@@ -895,6 +915,8 @@ async def home_overwrite_while_victim_write_unaccepted(dut: Any) -> None:
         if write:
             assert b.get("o_mem_req_id") == 16 + wb and b.get("o_mem_req_addr") == x
             assert b.get("o_mem_req_data") == image and b.get("o_mem_req_mask") == full
+            if RVY:
+                assert b.get("o_mem_req_ctag") == 0b1000
             if ready:
                 record("write")
             elif "held" not in edges:
@@ -937,11 +959,13 @@ async def home_overwrite_while_victim_write_unaccepted(dut: Any) -> None:
                 )
                 record("overwrite")
             else:
-                assert int(row.value) == image
+                assert int(row.value) == stored
         if b.get("wb_frozen_q"):
             assert b.get("wb_frozen_q") == b.get("wb_valid_q") == 1 << wb
             assert int(dut.wb_addr_q[wb].value) == x
             assert int(dut.wb_data_q[wb].value) == image
+            if RVY:
+                assert (b.get("wb_ctag_q") >> (4 * wb)) & 0xF == 0b1000
             if "freeze" not in edges:
                 record("freeze")
         if "freeze" in edges and "B" not in edges:
@@ -1310,13 +1334,18 @@ async def masked_dma_writes_preserve_dirty_and_sibling_bytes(dut: Any) -> None:
 
 @cocotb.test()
 async def recall_all_sectors_and_keep_victim_lock(dut: Any) -> None:
-    """Check all-sector recall and refetch ordering through B."""
+    """Check dirty reply tags beside clean array tags and refetch ordering through B."""
     b = Home(dut)
     await b.reset()
     addresses = [0x80000000 + n * b.conflict_stride for n in range(9)]
+    sibling_tags = 0b1000 if b.line == 64 else 0
     for index, address in enumerate(addresses[:4]):
+        if RVY:
+            b.memory_tags[address] = sibling_tags | 1
         grant = await b.start(1, address)
         b.set_modified(address, 0xBEEF0000 + index)
+        if RVY:
+            b.private_tags[address] = index
         if b.line == 64:
             b.private[address + 32] = (2, b.expected(address + 32))
         await b.finish(grant, written=True)
@@ -1330,6 +1359,8 @@ async def recall_all_sectors_and_keep_victim_lock(dut: Any) -> None:
             assert address + 32 in recalled
     for index, address in enumerate(addresses[:4]):
         assert await b.read(address, 7) == 0xBEEF0000 + index
+        if RVY:
+            assert b.memory_tags[address] == sibling_tags | index
     for index, (_, write, address) in enumerate(b.transactions):
         if write:
             start = b.transactions[index][0]
@@ -1617,7 +1648,12 @@ async def same_sector_put_waits_for_held_ack(dut: Any) -> None:
         await b.set(
             i_w_valid=1,
             i_w=pack(
-                (1, 0), (1, slot), (1, 0), (b.p, address), (256, data), (1, 0),
+                (1, 0),
+                (1, slot),
+                (1, 0),
+                (b.p, address),
+                (256, data),
+                (1, 0),
                 (CTAG_BITS, 0),
             ),
         )

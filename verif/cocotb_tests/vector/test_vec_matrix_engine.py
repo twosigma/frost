@@ -19,6 +19,7 @@ vector integer ALU and multi-cycle vec_int_exec ops across all four
 (FROST_VECTOR_ZVVM_INT, FROST_VECTOR_ZVVM_BF16) build combinations, including
 FP32 rounding modes (i_frm), exact/inexact fflags pulse checking, and
 unsupported-instruction traps when a datapath is disabled.
+At VLEN 512, exercise full 16-column tiles with two disjoint m8 inputs.
 """
 
 import os
@@ -226,14 +227,18 @@ async def vec_engine_matrix_integration(dut: Any) -> None:
 
     if zvvm_int:
         # Run interleaved integer matrix + vadd + vmul ops.
+        # C occupies v0 through v(m_rows-1) even for a single column.
+        a_m8 = max(8, m_rows)
         sequence = [
             ("vqmmacc.vv", 4, 0, 1, m_rows, 0, 0, m_rows, m_rows + 1),
             ("vwmmacc.vv", 2, 1, 2, m_rows - 1, 1, m_rows, 0, 2),
             ("v8wmmacc.vv", 8, 2, 4, m_rows, 2, 0, m_rows, m_rows),
-            ("vqmmacc.vv", 4, 3, 8, 1, 3, 0, 8, 16),
+            ("vqmmacc.vv", 4, 3, 8, 1, 3, 0, a_m8, a_m8 + 8),
             ("v8wmmacc.vv", 8, 0, 1, 0, 0, 0, m_rows, m_rows + 1),
             ("vwmmacc.vv", 2, 1, 2, 3, 3, 16, 0, 2),
         ]
+        if vlen == 512:
+            sequence.append(("vqmmacc.vv", 4, 3, 8, m_rows, 0, 16, 0, 8))
         for idx, (op, w, lmul_code, lmul, n_cols, altfmt, vd, vs1, vs2) in enumerate(
             sequence
         ):
@@ -355,6 +360,8 @@ async def vec_engine_matrix_integration(dut: Any) -> None:
             (0, 1, 0, RMM, 0, m_rows, m_rows + 1),
             (0, 1, m_rows, RMM, 0, m_rows, m_rows + 1),
         ]
+        if vlen == 512:
+            bf16_seq.append((3, 8, m_rows, RNE, 16, 0, 8))
         for idx, (lmul_code, lmul, n_cols, frm, vd, vs1, vs2) in enumerate(bf16_seq):
             vl = n_cols * lmul
             assert not matrix_dispatch_illegal(vlen, 0, 2, lmul_code, vd, vs1, vs2, 0)

@@ -217,6 +217,14 @@
             0,
             1
           ]
+        },
+        "rvy": {
+          "enum": [
+            null,
+            0,
+            1,
+            2
+          ]
         }
       },
       "required": [
@@ -289,6 +297,12 @@
           "type": "boolean"
         },
         "has_zvvm": {
+          "type": "boolean"
+        },
+        "has_rvy": {
+          "type": "boolean"
+        },
+        "has_rvy_hybrid": {
           "type": "boolean"
         }
       },

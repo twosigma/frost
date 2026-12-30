@@ -181,7 +181,10 @@ module rvy_pcc #(
         jalr_rd_q.meta, jalr_rd_q.drv, jalr_rd_q.ctag, jalr_rd_q.addr, i_jalr_target
     );
     jalr_chk = riscv_pkg::ypcc_chk(i_jalr_target, jalr_pcc);
-    if (i_fetch_translation_active && !jalr_chk.infinite &&
+    // For a well-formed target E == CAP_MAX_E iff bounds are infinite
+    // (rvy_inf_equiv). A malformed target already lost the tag. This
+    // keeps the bounds adders out of the tag and permission checks.
+    if (i_fetch_translation_active && (jalr_rd_q.drv.e != 6'(riscv_pkg::YMaxE)) &&
         !riscv_pkg::sv39_va_canonical(i_jalr_target)) begin
       jalr_pcc.ctag = 1'b0;
       jalr_chk.ok   = 1'b0;
@@ -250,7 +253,13 @@ module rvy_pcc #(
 
   assign o_pcc           = pcc_q;
   assign o_pcc_addr      = addr_q;
-  assign o_chk           = chk_q;
+  // Reduce the registered endpoints in parallel with the parcel address
+  // comparisons. Neither reduction has to settle at the install edge.
+  always_comb begin
+    o_chk = chk_q;
+    o_chk.infinite = (chk_q.base == '0) && chk_q.top[XLEN];
+    o_chk.wrap_ok = (chk_q.base == '0) && (|chk_q.top[XLEN:1]);
+  end
 `ifdef FROST_RVY_HYBRID
   assign o_save_pcc = jalr_install ? jalr_pcc : modesw_install ? modesw_pcc : pcc_q;
 `else
@@ -302,8 +311,7 @@ module rvy_pcc #(
               !(pcc_q.ctag && pcc_q.drv.malformed));
       if (!chk_pend_q) begin
         p_chk_matches_pcc :
-        assert ((chk_q.top == riscv_pkg::ypcc_chk(addr_q, pcc_q).top) &&
-                (chk_q.base == riscv_pkg::ypcc_chk(addr_q, pcc_q).base));
+        assert (o_chk == riscv_pkg::ypcc_chk(addr_q, pcc_q));
         p_chk_ok_needs_tag : assert (!chk_q.ok || pcc_q.ctag);
       end
 `ifndef FROST_RVY_HYBRID
@@ -450,8 +458,11 @@ module rvy_pcc #(
         // target.
         p_jalr_installs_target :
         `RVY_PCC_LEMMA ((pcc_q.meta == $past(jalr_rd_q.meta)) && (addr_q == $past(i_jalr_target)) &&
-                        (!pcc_q.ctag ||
+                        (pcc_q.ctag ==
                          ($past(jalr_rd_q.ctag) && !pcc_q.meta[riscv_pkg::YMetaCT] &&
+                          !pcc_q.drv.malformed &&
+                          (!$past(i_fetch_translation_active) || chk_q.infinite ||
+                           riscv_pkg::sv39_va_canonical(addr_q)) &&
                           riscv_pkg::yrep_set($past(jalr_rd_q.addr), $past(i_jalr_target),
                                               pcc_q.drv))));
       end
@@ -465,7 +476,7 @@ module rvy_pcc #(
                         (chk_q.infinite == riscv_pkg::ypcc_chk(addr_q, pcc_q).infinite));
         p_chk_ok_is_pcc :
         `RVY_PCC_LEMMA (chk_q.ok == (pcc_q.ctag && riscv_pkg::ypcc_chk(addr_q, pcc_q).ok));
-        p_chk_is_pcc_decode : `RVY_PCC_LEMMA (chk_q == riscv_pkg::ypcc_chk(addr_q, pcc_q));
+        p_chk_is_pcc_decode : `RVY_PCC_LEMMA (o_chk == riscv_pkg::ypcc_chk(addr_q, pcc_q));
       end
 `ifdef FROST_RVY_HYBRID
       // YMODESW keeps the address and the derived fields and, for an

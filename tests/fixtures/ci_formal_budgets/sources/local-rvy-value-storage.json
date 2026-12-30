@@ -1,0 +1,5 @@
+{
+  "local-rvy-value-storage": {
+    "description": "Maximum serial pytest call durations for the three 154-bit value storage proofs in the pinned frost image with four build jobs and no reuse markers. The container memory.peak after each individual invocation bounds that task's memory use. The order was CDB, coherent payload, then ROB."
+  }
+}

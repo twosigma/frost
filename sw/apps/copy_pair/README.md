@@ -49,7 +49,7 @@ interpretation; retain the result and repeat with a longer transfer.
 save/restore and return overhead before applying the 0.5% handler duty limit;
 the body measurement alone cannot establish that limit. Any refused start
 invalidates the periodic schedule. Transfer errors stop the program.
-Each periodic window additionally prints
+A successful periodic window also prints
 `CAPTURE_DUTY kernel=<name> method=deadline_resume_v1 interrupts=<n> cycles=<c> clock_ok=1`.
 This firmware observation covers the timer deadline through a checkpoint in
 the interrupted kernel after return. It includes pending entry (and store-queue

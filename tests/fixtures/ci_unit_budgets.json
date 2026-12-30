@@ -679,7 +679,7 @@
     "vec_matrix_exec_v512": 30,
     "vec_matrix_dual_exec_v512": 14,
     "vec_matrix_dual_unit_v512": 519,
-    "cpu_top_operand_timing": 454,
+    "cpu_top_operand_timing": 455,
     "cpu_axi_master_tag_clear": 7,
     "frost_tag_controller": 20,
     "frost_tag_controller_1g": 25,
@@ -3996,7 +3996,7 @@
     "Unit Tests A": 2434,
     "Unit Tests B": 7017,
     "Unit Tests C": 2562,
-    "Unit Tests D": 2889,
+    "Unit Tests D": 2891,
     "Unit Tests E": 3692,
     "Unit Tests F": 6660,
     "Unit Tests G": 2422,
@@ -7095,10 +7095,10 @@
     "allowance_multiplier": 2.2
   },
   "cpu_top_operand_timing": {
-    "description": "Cold local VLEN 256 build and simulation with four compile jobs. Use the larger of 2.2 times the elapsed cost and the hosted cpu_top_vec_ff_irq cost plus 2.2 times the simulation cost. Reserve at least the memory of that matching model. Keep the higher original allowance after remeasuring with instruction-path checks.",
-    "wall_seconds": 203.427,
-    "simulation_seconds": 57.93,
-    "memory_peak_bytes": 2890104832,
+    "description": "Cold local VLEN 256 build and simulation with four compile jobs. Use the larger of 2.2 times the elapsed cost and the hosted cpu_top_vec_ff_irq cost plus 2.2 times the simulation cost. Reserve at least the memory of that matching model. The latest run includes instruction paths and vector performance events.",
+    "wall_seconds": 197.244,
+    "simulation_seconds": 58.55,
+    "memory_peak_bytes": 2818920448,
     "instruction_path_check": {
       "wall_seconds": 157.984,
       "simulation_seconds": 41.75,

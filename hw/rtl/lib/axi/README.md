@@ -125,8 +125,8 @@ Writes use line ids `{0, n}` and reads `{1, n}`, n below
 line response; a read id until its segment's last R beat, so every line
 response has a place in the read buffer. A write takes the lowest free id. A
 read takes the first free id after the last read's, so a retired read id is
-reused last: the coherent ingress answers a read at its grant and holds its
-id until the home's release. Writes take the line port first,
+reused last. The coherent ingress registers read responses after accepting
+their grants and holds each ID until both response and release. Writes take the line port first,
 and a read waits for at most `STARVATION_LIMIT` write grants. The choice is
 held while the presented request waits, as the ingress requires.
 
@@ -225,7 +225,10 @@ the system bench's runtime control. Synthesis and formal omit the checks.
   FROST warns on every accepted exclusive and rejects EXOKAY. A standalone
   checker with `SUPPORT_EXCLUSIVE=1` permits EXOKAY on exclusive reads and
   their paired writes with matching attributes, only if the read returned EXOKAY.
-  It also rejects mixed OKAY and EXOKAY responses in one read burst.
+  A younger exclusive read with the same ID replaces the pending pair,
+  even if the younger read then fails. An ordinary read or an exclusive
+  read with a different ID preserves it. The checker also rejects mixed
+  OKAY and EXOKAY responses in one read burst.
 * W follows AW order. A first AW offer suffices to check WLAST and WSTRB,
   including a stalled W. Earlier W transfers retain their LAST and strobes
   until their addresses arrive. Empty and partial strobes are legal.
@@ -248,7 +251,8 @@ The DMA source monitor checks that an accepted line command produces its
 address and all W beats independently of READY and accepts returned R beats
 without another command. These progress checks use FROST's known source
 availability. Silence on an arbitrary external port cannot establish intent.
-On both edges the AXI4 monitor compares wrapper pins with channel outputs.
+The AXI4 register-slice monitor compares wrapper pins with channel outputs
+on both clock edges.
 
 The bridge monitor checks the stronger local order across IDs in each
 direction, line addresses, strobed bytes, error mapping, B after all written
@@ -273,7 +277,7 @@ In a shared system the hart can change memory independently.
 | `platform_ext_dma_b_visibility` | At the real L2, B after the last Release for a four-beat write, immediate strobe-merged readback, and propagation of a final-line error |
 | `axi_mux` | Three masters sharing id values against a slave interleaving read beats, exact downstream addresses, prefixed IDs, granted W beats and byte maps, early and late write data, and reset with simultaneous AW, W and AR offers followed by a fresh W owner. Directed tests check W before AW with a competing writer, sustained full rate and READY isolation on all five channels. |
 | `axi_register_slice`, `axil_register_slice` | Full-rate streaming, random upstream/downstream stalls, full-skid backpressure, synchronous reset cancellation and individual input perturbations with all five channels empty and full |
-| `soc_ext_plugins` | `soc_top` cached build with `EXT_DMA_PORTS=2` (`EXT_DMA_ID_BITS=4`), `EXTERNAL_MAC=1`, `EXT_AXIL_WINDOW=1` and `ENABLE_1G_ETH=1`: packed two-port external DMA bursts (matching IDs across ports) contending with the internal DMA engine, write and read DECERR out-of-aperture responses, external MAC AXI4-Stream TX/RX loopback, independent one-hot TX-ready and RX-ready isolation, APLIC source 2 wired-OR sharing with the 1G NIC, and external AXI4-Lite reads/writes/SLVERR and reset cancellation of a stalled external read with one zero doubleword response |
+| `soc_ext_plugins` | `soc_top` cached build with `EXT_DMA_PORTS=2` (`EXT_DMA_ID_BITS=4`), `EXTERNAL_MAC=1`, `EXT_AXIL_WINDOW=1` and `ENABLE_1G_ETH=1`: packed two-port external DMA bursts (matching IDs across ports) contending with the internal DMA engine, write and read DECERR out-of-aperture responses, DMA copies and NIC rings crossing the upper limit, external MAC AXI4-Stream TX/RX loopback, independent one-hot TX-ready and RX-ready isolation, APLIC source 2 wired-OR sharing with the 1G NIC, and external AXI4-Lite reads/writes/SLVERR and reset cancellation of a stalled external read with one zero doubleword response |
 | `soc_ext_axil_bram` | `soc_top` BRAM-only build (`ENABLE_CACHED_TIER=0`, `EXT_AXIL_WINDOW=1`), filtered to `ext_axil_window`: external 16 KiB AXI4-Lite reads and writes across all four pages, SLVERR propagation, and core reset after external read acceptance with one zero doubleword response |
 | `axil_reg_bridge` | 32-bit and wide 64-bit register mapping across all strobes, AW/W skew, aligned 64-bit reads, concurrent read/write serialization, uninterrupted response offers through stalls, reset abandonment on each channel and bounded read service under sustained writes |
 | `axi_checker` | Cold-start history, causal stalls on all five channels, leading W bursts, narrow lanes, 256 beats, queue turnover, interleaved IDs and exclusive pairing |
@@ -338,7 +342,7 @@ strobe and data mapping.
 
 `frost`, `platform_top` and `soc_top` expose three compile-time integration
 hooks (all zero by default, so standard builds instantiate zero extra logic)
-along with `o_soc_rst`, the core-domain synchronous active-high reset on
+along with `o_soc_rst`, the SoC-domain synchronous active-high reset on
 `i_clk`. Board-level blocks that attach to any of these ports run on `i_clk`
 and reset with `o_soc_rst` (or cross from their own clock through `axi_cdc`
 or a dual-clock FIFO before reaching these ports).
@@ -365,8 +369,11 @@ accelerator, to `dma_interconnect`.
   attaches an `axi_checker` to each external port.
 - Burst and coherence rules: FIXED, INCR and WRAP bursts follow AXI4 rules
   (see `axi_coherent_bridge` above). Legal bursts starting inside
-  `[CACHED_BASE, CACHED_BASE + CACHED_SIZE_BYTES)` execute coherently through
-  the L2 home, probing L1D without software cache maintenance. Out-of-range
+  `[CACHED_BASE, CACHED_BASE + DmaApertureBytes)` execute coherently through
+  the L2 home, probing L1D without software cache maintenance. The aperture
+  covers DDR up to the internal RVY tag table, or all DDR when there is
+  no table. Both NICs and the test engine check the entire transfer
+  against that limit before issuing a request. Out-of-range
   bursts return DECERR; illegal bursts (over-wide AxSIZE, invalid WRAP length
   or alignment, INCR crossing a 4 KiB boundary) return SLVERR.
 - Cache allocation hints: `AWCACHE[3] = 0` or `ARCACHE[2] = 0` marks a burst
@@ -381,7 +388,7 @@ accelerator, to `dma_interconnect`.
 ### 2. External Ethernet MAC (`EXTERNAL_MAC`)
 
 Set `EXTERNAL_MAC = 1` (requires `ENABLE_CACHED_TIER = 1`) to omit the
-internal `nic_mac_10g` block and export the primary `nic_engine`'s core-clock
+internal `nic_mac_10g` block and export the primary `nic_engine`'s SoC-clock
 MAC boundary on `o_ext_mac_*` and `i_ext_mac_*`. The engine keeps its MMIO
 register window at `0x4003_0000`, descriptor rings, coherent DMA master and
 APLIC source 4 interrupt unchanged.
@@ -395,11 +402,10 @@ APLIC source 4 interrupt unchanged.
   MAC must discard without sending on the wire. `o_ext_mac_tx_csum[14:0]`
   carries the per-frame checksum request (`{offset_div2[6:0], start_div2[6:0],
   enable}`) valid on the first beat of each TX frame.
-- Reset and status sideband: `o_ext_mac_rst` is the core reset,
-  `o_ext_mac_soft_rst` is the four-cycle core-domain reset pulse emitted after
-  DMA drain completes on `CTRL.RESET` or core reset, and
-  `o_ext_mac_restart` is a one-cycle pulse requesting a MAC-domain reset
-  generation. The external MAC returns `i_ext_mac_ready[1:0]` (`{rx_ready,
+- `o_ext_mac_rst` is the NIC's SoC-domain reset. After DMA drain for
+  `CTRL.RESET` or subsystem reset, `o_ext_mac_soft_rst` pulses for four
+  SoC clock cycles. `o_ext_mac_restart` is a one-cycle pulse requesting a
+  MAC-domain reset generation. The external MAC returns `i_ext_mac_ready[1:0]` (`{rx_ready,
   tx_ready}`: bit 0 is TX ready, bit 1 is RX ready), `i_ext_mac_link[7:0]`
   (mapped to `LINK[7:0]`; bit 0 also drives `o_nic_rx_block_lock`), and
   `i_ext_mac_raw_loopback_en`.

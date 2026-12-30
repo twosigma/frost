@@ -22,9 +22,9 @@ module h4_cache #(
     input logic i_dbg_haltreq,
     input logic i_dbg_go,
     input logic [31:0] i_dbg_go_addr,
-    input logic [63:0] i_dbg_data,
+    input logic [riscv_pkg::DbgDataW-1:0] i_dbg_data,
     output logic o_dbg_data_we,
-    output logic [63:0] o_dbg_data_wdata,
+    output logic [riscv_pkg::DbgDataW-1:0] o_dbg_data_wdata,
     output logic o_debug_mode,
     output logic o_dbg_parked,
     output logic o_dbg_cmd_err,
@@ -62,18 +62,18 @@ module h4_cache #(
     output logic [2:0] o_axi_awprot,
     output logic [3:0] o_axi_awqos,
     output logic [3:0] o_axi_awregion,
-    output logic [1-1:0] o_axi_awuser,
+    output logic [(riscv_pkg::RVY ? BEAT / 16 : 1)-1:0] o_axi_awuser,
     output logic o_axi_wvalid,
     input logic i_axi_wready,
     output logic [BEAT*8-1:0] o_axi_wdata,
     output logic [BEAT-1:0] o_axi_wstrb,
     output logic o_axi_wlast,
-    output logic [1-1:0] o_axi_wuser,
+    output logic [(riscv_pkg::RVY ? BEAT / 16 : 1)-1:0] o_axi_wuser,
     input logic i_axi_bvalid,
     output logic o_axi_bready,
     input logic [6-1:0] i_axi_bid,
     input logic [1:0] i_axi_bresp,
-    input logic [1-1:0] i_axi_buser,
+    input logic [(riscv_pkg::RVY ? BEAT / 16 : 1)-1:0] i_axi_buser,
     output logic o_axi_arvalid,
     input logic i_axi_arready,
     output logic [6-1:0] o_axi_arid,
@@ -86,14 +86,18 @@ module h4_cache #(
     output logic [2:0] o_axi_arprot,
     output logic [3:0] o_axi_arqos,
     output logic [3:0] o_axi_arregion,
-    output logic [1-1:0] o_axi_aruser,
+    output logic [(riscv_pkg::RVY ? BEAT / 16 : 1)-1:0] o_axi_aruser,
     input logic i_axi_rvalid,
     output logic o_axi_rready,
     input logic [6-1:0] i_axi_rid,
     input logic [BEAT*8-1:0] i_axi_rdata,
     input logic [1:0] i_axi_rresp,
     input logic i_axi_rlast,
-    input logic [1-1:0] i_axi_ruser
+`ifdef OOC_RVY
+    output logic o_tag_clear_req,
+    input logic i_tag_clear_done,
+`endif
+    input logic [(riscv_pkg::RVY ? BEAT / 16 : 1)-1:0] i_axi_ruser
 );
 
   (* dont_touch = "true", shreg_extract = "no" *) logic i_rst_q;
@@ -109,11 +113,11 @@ module h4_cache #(
   (* dont_touch = "true", shreg_extract = "no" *) logic i_dbg_haltreq_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_dbg_go_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic [31:0] i_dbg_go_addr_q;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [63:0] i_dbg_data_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::DbgDataW-1:0] i_dbg_data_q;
   logic o_dbg_data_we_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_dbg_data_we_q;
-  logic [63:0] o_dbg_data_wdata_d;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [63:0] o_dbg_data_wdata_q;
+  logic [riscv_pkg::DbgDataW-1:0] o_dbg_data_wdata_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::DbgDataW-1:0] o_dbg_data_wdata_q;
   logic o_debug_mode_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_debug_mode_q;
   logic o_dbg_parked_d;
@@ -180,8 +184,8 @@ module h4_cache #(
   (* dont_touch = "true", shreg_extract = "no" *) logic [3:0] o_axi_awqos_q;
   logic [3:0] o_axi_awregion_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic [3:0] o_axi_awregion_q;
-  logic [1-1:0] o_axi_awuser_d;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [1-1:0] o_axi_awuser_q;
+  logic [(riscv_pkg::RVY ? BEAT / 16 : 1)-1:0] o_axi_awuser_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [(riscv_pkg::RVY ? BEAT / 16 : 1)-1:0] o_axi_awuser_q;
   logic o_axi_wvalid_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_axi_wvalid_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_axi_wready_q;
@@ -191,14 +195,14 @@ module h4_cache #(
   (* dont_touch = "true", shreg_extract = "no" *) logic [BEAT-1:0] o_axi_wstrb_q;
   logic o_axi_wlast_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_axi_wlast_q;
-  logic [1-1:0] o_axi_wuser_d;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [1-1:0] o_axi_wuser_q;
+  logic [(riscv_pkg::RVY ? BEAT / 16 : 1)-1:0] o_axi_wuser_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [(riscv_pkg::RVY ? BEAT / 16 : 1)-1:0] o_axi_wuser_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_axi_bvalid_q;
   logic o_axi_bready_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_axi_bready_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic [6-1:0] i_axi_bid_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic [1:0] i_axi_bresp_q;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [1-1:0] i_axi_buser_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [(riscv_pkg::RVY ? BEAT / 16 : 1)-1:0] i_axi_buser_q;
   logic o_axi_arvalid_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_axi_arvalid_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_axi_arready_q;
@@ -222,8 +226,8 @@ module h4_cache #(
   (* dont_touch = "true", shreg_extract = "no" *) logic [3:0] o_axi_arqos_q;
   logic [3:0] o_axi_arregion_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic [3:0] o_axi_arregion_q;
-  logic [1-1:0] o_axi_aruser_d;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [1-1:0] o_axi_aruser_q;
+  logic [(riscv_pkg::RVY ? BEAT / 16 : 1)-1:0] o_axi_aruser_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [(riscv_pkg::RVY ? BEAT / 16 : 1)-1:0] o_axi_aruser_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_axi_rvalid_q;
   logic o_axi_rready_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_axi_rready_q;
@@ -231,7 +235,12 @@ module h4_cache #(
   (* dont_touch = "true", shreg_extract = "no" *) logic [BEAT*8-1:0] i_axi_rdata_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic [1:0] i_axi_rresp_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_axi_rlast_q;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [1-1:0] i_axi_ruser_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [(riscv_pkg::RVY ? BEAT / 16 : 1)-1:0] i_axi_ruser_q;
+`ifdef OOC_RVY
+  logic o_tag_clear_req_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_tag_clear_req_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_tag_clear_done_q;
+`endif
 
   always_ff @(posedge i_clk) begin
     i_rst_q <= i_rst;
@@ -319,6 +328,10 @@ module h4_cache #(
     i_axi_rresp_q <= i_axi_rresp;
     i_axi_rlast_q <= i_axi_rlast;
     i_axi_ruser_q <= i_axi_ruser;
+`ifdef OOC_RVY
+    o_tag_clear_req_q <= o_tag_clear_req_d;
+    i_tag_clear_done_q <= i_tag_clear_done;
+`endif
   end
 
   assign o_dbg_data_we = o_dbg_data_we_q;
@@ -371,6 +384,9 @@ module h4_cache #(
   assign o_axi_arqos = o_axi_arqos_q;
   assign o_axi_arregion = o_axi_arregion_q;
   assign o_axi_aruser = o_axi_aruser_q;
+`ifdef OOC_RVY
+  assign o_tag_clear_req = o_tag_clear_req_q;
+`endif
   assign o_axi_rready = o_axi_rready_q;
 
   cpu_top #(
@@ -413,7 +429,7 @@ module h4_cache #(
       .MISALIGNED_HW(1'b1),
       .ENABLE_COHERENCE(1'b1),
       .AXI_ID_BITS(6),
-      .AXI_USER_BITS(1),
+      .AXI_USER_BITS(riscv_pkg::RVY ? BEAT / 16 : 1),
       .AXI_MEMORY_PROT(3'b011),
       .MEMORY_LINK_STAGES(0)
   ) cpu (
@@ -504,7 +520,14 @@ module h4_cache #(
       .i_axi_rdata(i_axi_rdata_q),
       .i_axi_rresp(i_axi_rresp_q),
       .i_axi_rlast(i_axi_rlast_q),
-      .i_axi_ruser(i_axi_ruser_q)
+      .i_axi_ruser(i_axi_ruser_q),
+`ifdef OOC_RVY
+      .o_tag_clear_req(o_tag_clear_req_d),
+      .i_tag_clear_done(i_tag_clear_done_q)
+`else
+      .o_tag_clear_req(),
+      .i_tag_clear_done(1'b0)
+`endif
   );
 
 endmodule

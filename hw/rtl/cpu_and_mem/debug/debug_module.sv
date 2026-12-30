@@ -87,6 +87,8 @@
  *                              and a capability subset of the debug root
  *                              (drootc, the Infinite capability): a debugger
  *                              cannot forge a capability outside the root.
+ * The tag is withheld for one cycle after a data write. Command sync and
+ * the serialization of hart CSR accesses cover this cycle.
  * data4..data9 are the argument words Access Register does not use; they are
  * plain read/write words. Only data0 and data1 have autoexecdata bits.
  * Without RVY datacount is 2 and 0x06-0x0e read zero.
@@ -754,34 +756,76 @@ module debug_module #(
     end
     assign data_hi_rdata = sel_data_hi ? data_hi_q[addr[3:0]-4'd4] : '0;
 
-    // The capability the hart reads from ddata. A tag is offered only on a
-    // well-formed value that is a capability subset of the debug root.
-    logic [riscv_pkg::YValW-1:0] view_val;  // a riscv_pkg::yval_t
-    logic [MetaW-1:0] view_meta;
-    logic view_ctag;
-    assign view_meta = view_scalar_q ? '0 : {data_hi_q[3], data_hi_q[2]};
-    assign view_val = riscv_pkg::ymake({data1_q, data0_q}, view_meta, 1'b0);
+    // The root grants every permission and starts at zero. Only integrity
+    // and top <= 2^XLEN can reject the raw value. Capture the mantissas and
+    // the carry and borrow into bit 63 of the corrected address prefix.
+    logic [MetaW-1:0] raw_meta, view_meta;
+    logic [XLEN-1:0] raw_addr, prefix_mask;
+    riscv_pkg::ydrv_t drv, drv_q;
+    logic [13:0] mid_q, t_q;
+    logic ones_q, zero_q, checked_q, data_write;
+    assign raw_addr = {data1_q, data0_q};
+    assign raw_meta = {data_hi_q[3], data_hi_q[2]};
+    assign view_meta = view_scalar_q ? '0 : raw_meta;
+    assign drv = riscv_pkg::yderive(raw_meta);
+    assign prefix_mask = ~(XLEN'(0)) << (7'(drv.e) + 7'(riscv_pkg::YMW));
+    assign data_write = i_data_we || (dmi_write && !cmd_busy &&
+        (addr == AddrData0 || addr == AddrData1 || sel_data_hi));
+    always_ff @(posedge i_clk) begin
+      if (i_rst || dm_clear) checked_q <= 1'b0;
+      else checked_q <= !data_write;
+      drv_q <= drv;
+      mid_q <= 14'(raw_addr >> drv.e);
+      t_q <= {drv.t_msb, raw_meta[25:17], raw_meta[riscv_pkg::YMetaEF] ? raw_meta[16:14] : 3'b0};
+      ones_q <= (~raw_addr[62:0] & prefix_mask[62:0]) == '0;
+      zero_q <= (raw_addr[62:0] & prefix_mask[62:0]) == '0;
+    end
+
+    // For E < 50 the correction adds one to the prefix when the
+    // mantissa is below R and the address is not, or subtracts one in
+    // the opposite case. The top MSB correction yields B[63] & !T[63].
+    // In that case the adjacent prefixes straddle zero, so T is above
+    // the root exactly when the top mantissa is nonzero. For E >= 50
+    // the mantissas themselves supply the high bits.
+    logic a_hi, carry_in, b63, t63, above_root, view_ctag;
+    assign a_hi = mid_q < drv_q.r;
+    assign carry_in = a_hi ? zero_q : ones_q;
+    assign b63 = raw_addr[63] ^ (carry_in && (a_hi != drv_q.b_hi));
+    assign t63 = raw_addr[63] ^ (carry_in && (a_hi != drv_q.t_hi));
+    always_comb begin
+      case (drv_q.e)
+        6'd52: above_root = t_q[12] && (|t_q[11:0]);
+        6'd51: above_root = t_q[13] && (|t_q[12:0]);
+        6'd50: above_root = raw_meta[13] && !t_q[13] && (|t_q[12:0]);
+        default: above_root = b63 && !t63 && (|t_q);
+      endcase
+    end
+    // A writer invalidates the check of the previous value. The first
+    // command GO and the next serialized CSR read both follow this edge.
     assign view_ctag = view_tagged_q && !view_scalar_q && data_hi_q[10][0] &&
-        !riscv_pkg::ymalformed(view_meta) &&
-        riscv_pkg::ysubset(view_val, riscv_pkg::YRootVal);
-    assign o_data = {view_ctag, view_meta, data1_q, data0_q};
+        checked_q && !drv_q.malformed && !above_root;
+    assign o_data = {view_ctag, view_meta, raw_addr};
 
 `ifdef FORMAL
-    // No tag the debugger supplies reaches the hart on a malformed value, on
-    // a value outside the debug root, or in a view that carries no tag.
-    always_comb begin
-      if (o_data[XLEN+MetaW]) begin
-        p_debug_tag_well_formed : assert (!riscv_pkg::ymalformed(o_data[XLEN+:MetaW]));
-        p_debug_tag_root_subset :
-        assert (riscv_pkg::ysubset(
-            riscv_pkg::ymake(o_data[XLEN-1:0], o_data[XLEN+:MetaW], 1'b1), riscv_pkg::YRootVal
-        ));
+    logic f_past_valid = 1'b0;
+    logic reference_tag;
+    assign reference_tag = view_tagged_q && !view_scalar_q && data_hi_q[10][0] &&
+        riscv_pkg::ysubset(riscv_pkg::ymake(raw_addr, view_meta, 1'b0), riscv_pkg::YRootVal);
+    always_ff @(posedge i_clk) f_past_valid <= 1'b1;
+    always_ff @(posedge i_clk) begin
+      if (f_past_valid) begin
+        p_debug_tag_exact :
+        assert (view_ctag == (reference_tag && !$past(i_rst || dm_clear || data_write)));
+        if (view_ctag) begin
+          p_debug_tag_well_formed : assert (!riscv_pkg::ymalformed(view_meta));
+          p_debug_tag_root_subset : assert (reference_tag);
+        end
+        if (!view_tagged_q) p_debug_untagged_view : assert (!o_data[XLEN+MetaW]);
+        if (view_scalar_q) p_debug_scalar_view : assert (o_data[XLEN+:MetaW+1] == '0);
+        c_debug_tag_offered : cover (view_ctag);
+        c_debug_tag_refused :
+        cover (checked_q && view_tagged_q && !view_scalar_q && data_hi_q[10][0] && !view_ctag);
       end
-      if (!view_tagged_q) p_debug_untagged_view : assert (!o_data[XLEN+MetaW]);
-      if (view_scalar_q) p_debug_scalar_view : assert (o_data[XLEN+:MetaW+1] == '0);
-      c_debug_tag_offered : cover (o_data[XLEN+MetaW]);
-      c_debug_tag_refused :
-      cover (view_tagged_q && !view_scalar_q && data_hi_q[10][0] && !o_data[XLEN+MetaW]);
     end
 `endif
   end else begin : gen_no_rvy_data

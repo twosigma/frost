@@ -2110,6 +2110,56 @@ foreach key [array names config] {puts "SET $key $config($key)"}
                     assert prop in failure.stderr and obj in failure.stderr
 
 
+@pytest.mark.parametrize(("board", "bits"), (("x3", 30), ("vcu118", 31)))
+def test_ddr_jtag_guard(tmp_path: Path, board: str, bits: int) -> None:
+    """RVY routes only JTAG through the loader interlock, with an independent response path."""
+    harness = tmp_path / "ddr_guard.tcl"
+    harness.write_text(
+        _DDR_BD_STUBS
+        + r"""
+proc add_files {args} {if {![file exists [lindex $args end]]} {error "missing RTL"}}
+proc create_bd_cell {args} {puts "CELL $args"; return [lindex $args end]}
+proc connect_bd_intf_net {a b} {puts "NET $a $b"}
+proc connect_bd_net {args} {puts "WIRE $args"}
+proc assign_bd_address {args} {puts "MAP $args"}
+set board [lindex $argv 0]
+source fpga/build/${board}_ddr_bd.tcl
+create_${board}_ddr_bd
+foreach key [array names config] {puts "SET $key $config($key)"}
+"""
+    )
+    result = subprocess.run(
+        ["tclsh", str(harness), board],
+        cwd=REPO_ROOT,
+        env={
+            **os.environ,
+            "FROST_CPU_CLK_DIV": "1",
+            "FROST_VECTOR": "0",
+            "FROST_RVY": "1",
+        },
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.splitlines()
+    assert "NET jtag_axi_ddr/M_AXI ddr_smc/S01_AXI" not in lines
+    assert "CELL -type module -reference xilinx_ddr_guard ddr_guard" in lines
+    assert f"SET ddr_guard,CONFIG.DDR_BITS {bits}" in lines
+    assert "NET jtag_axi_ddr/M_AXI ddr_guard/S_AXI" in lines
+    assert "NET ddr_guard/M_AXI ddr_smc/S01_AXI" in lines
+    assert "NET S00_AXI ddr_smc/S00_AXI" in lines
+    assert "WIRE ddr4_0/c0_ddr4_ui_clk_sync_rst rst_inv/Op1 ui_reset" in lines
+    assert "WIRE rst_inv/Res ddr4_0/c0_ddr4_aresetn" in lines
+    assert "SET ui_reset,CONFIG.POLARITY ACTIVE_HIGH" in lines
+    if board == "x3":
+        assert "NET ECC_AXI ddr_smc/S02_AXI" in lines
+    for name in ("load_enable", "load_busy", "jtag_clk", "jtag_aresetn"):
+        assert f"WIRE {name} ddr_guard/{name}" in lines
+    assert any("jtag_axi_ddr/Data ddr_guard/S_AXI" in line for line in lines)
+    assert sum("ddr_guard/M_AXI ddr4_0/" in line for line in lines) == 2
+
+
 def test_x3_ddr_ui_reset_wiring(tmp_path: Path) -> None:
     """Trace the reset of the controller's AXI ports out to the board wrapper."""
     harness = tmp_path / "ddr_reset.tcl"
@@ -4964,7 +5014,9 @@ def test_vcu118_button_exception_selects_the_cleared_registers() -> None:
     ]
     registers = {name.removesuffix("_reg*/CLR") for name in selected}
     assert registers <= cleared.keys()
-    # The button and the clock's lock drive this clear without a register.
+    # Without RVY, the button and clock lock drive this clear directly.
+    # RVY clears the calibration samples on the synchronized release path.
+    assert cleared["mem_ok_synchronizer"] == "cpu_clock_locked"
     assert "assign cpu_side_aresetn = cpu_clock_locked && !cpu_reset;" in top
     assert {
         register for register, clear in cleared.items() if clear == "cpu_side_aresetn"
@@ -11040,9 +11092,17 @@ proc get_clocks {option pin} {
     return [dict get {raw/C cpu divided_clock_by_4 div4} $pin]
 }
 proc get_ports {port} {return $port}
-proc set_false_path {args} {}
+proc set_false_path {kind source to pins} {
+    if {$::env(FROST_RVY) && $::board eq "vcu118"} {
+        if {$to ne "-to" || [llength $pins] != 16 || ![string match h0/CLR [lindex $pins 0]]} {
+            error "Incorrect hold exception $pins"
+        }
+        lappend ::async $source
+    }
+}
 proc get_pins {args} {
     if {$args eq "u_clock_gen/u_mmcm/LOCKED"} {return $args}
+    if {$args eq "gen_real_ddr.ddr_subsystem/ddr_subsys_i/ui_reset"} {return ui_reset}
     set cells [lindex $args end-2]
     switch -- [lindex $args end] {
         {REF_PIN_NAME =~ "o_controls[*]"} {return {gate0 gate1 gate2 gate3 gate4}}
@@ -11123,10 +11183,15 @@ proc get_timing_paths {args} {
     }
     return [lmap pin $sinks {timing_path $pin}]
 }
-foreach board {x3 vcu118} {
+foreach {board ::env(FROST_RVY)} {x3 0 vcu118 0 vcu118 1} {
+    set async {}
     foreach stage {link opt final} {
         array unset checked
         frost_ddr::check $board $stage
+        if {$::env(FROST_RVY) && ([lsort $async] ne {cpu_reset u_clock_gen/u_mmcm/LOCKED ui_reset} ||
+            [llength $checked(div4,max)] != 15 || [llength $checked(cpu,min)] == 0)} {
+            error "Incomplete VCU118 reset checks"
+        }
         foreach {source sinks} [list \
             raw s0/D s0 s1/D s1 {dist0/D dist1/D} dist0 {a/D b/D c/D} dist1 $enables
         ] {

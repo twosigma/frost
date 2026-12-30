@@ -223,7 +223,9 @@ module frost_cluster_memory #(
   localparam int unsigned RstLeafLinkDownReq = RstLeafCompletions + 1;
   localparam int unsigned RstLeafLinkDownResp = RstLeafLinkDownReq + 1;
   localparam int unsigned RstLeafFabric = RstLeafLinkDownResp + 1;
-  localparam int unsigned RstLeafCount = RstLeafFabric + 1;
+  localparam bit HasTagController = riscv_pkg::RVY && !EXTERNAL_TAGS && ENABLE_CACHED_TIER != 0;
+  localparam int unsigned RstLeafTags = RstLeafFabric + 1;
+  localparam int unsigned RstLeafCount = RstLeafTags + (HasTagController ? 1 : 0);
   logic [RstLeafCount-1:0] rst_leaf;
   if (RESET_LEAVES) begin : g_rst_leaves
     /* verilator lint_off PROCASSINIT */
@@ -669,7 +671,7 @@ module frost_cluster_memory #(
   // home's memory port. Without RVY the port is wired straight through.
   // In the external setup (EXTERNAL_TAGS) there is no controller and the
   // tags pass with the data.
-  if (riscv_pkg::RVY && !EXTERNAL_TAGS && ENABLE_CACHED_TIER != 0) begin : gen_tag_controller
+  if (HasTagController) begin : gen_tag_controller
     // Below the controller the links carry data only.
     assign link_req_ctag = '0;
     logic tag_fatal;
@@ -684,7 +686,7 @@ module frost_cluster_memory #(
         .HOME_WRITE_IDS(L2_NUM_WB)
     ) tag_controller (
         .i_clk,
-        .i_rst,
+        .i_rst(rst_leaf[RstLeafTags]),
         .i_fatal_stop(i_fatal_error),
         .i_home_req_valid(down_req_valid),
         .o_home_req_ready(down_req_ready),
@@ -735,7 +737,7 @@ module frost_cluster_memory #(
         line_taken = 1'b1;
     end
     always_ff @(posedge i_clk) begin
-      if (i_rst) line_busy_q <= '0;
+      if (rst_leaf[RstLeafTags]) line_busy_q <= '0;
       else begin
         if (down_req_valid && down_req_ready) begin
           line_busy_q[down_req_id] <= 1'b1;

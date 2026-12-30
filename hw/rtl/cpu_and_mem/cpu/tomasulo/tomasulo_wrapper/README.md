@@ -59,7 +59,7 @@ adapter wiring.
 | `MUL_B2B_WAKEUP` | 1 | With `INT_B2B_WAKEUP` and the FP admission guard open, MUL_RS wakes from INT_RS's stage-2 registers: a multiply can issue in the cycle after the ALU operations it reads |
 | `MEM_RS_FP_STORE_SCOPE` | 1 (`riscv_pkg::MemRsFpStoreScope`) | 1: FP work closes the admission guard only while MEM_RS holds at least two operations and one of them is an FP store. 0: any two operations close it |
 | `MEM_RS_FP_COOLDOWN_SHORT` | 0 (`riscv_pkg::MemRsFpCooldownShort`) | 1: the admission guard reopens after 4 consecutive cycles without the overlap that closes it. 0: after 16 |
-| `CL_PRODUCT_WAKEUP` | 0; 1 in `cpu_ooo` | With `EARLY_LOAD_WAKEUP`, INT_RS can wake a consumer of any completing multiply a cycle before the product's registered broadcast whenever lane 1 is idle ([early multiply products](#early-carry-less-products)) |
+| `CL_PRODUCT_WAKEUP` | 0; 1 in `cpu_ooo` | With `EARLY_LOAD_WAKEUP`, INT_RS can wake a consumer of any completing multiply a cycle before the product's registered broadcast when [lane 1 is idle, no load result is staged, and the FP admission guard is open](#early-carry-less-products) |
 | `PREPARE_LOAD_WHILE_BUSY` | 1 (`riscv_pkg::PrepareLoadWhileBusy`) | LQ: stage a load while the memory port is busy; the wrapper may separately permit unrelated L0 hits during buffered Normal stores and older Normal reads |
 | `LQ_PROBE_LAUNCH` | 0; 1 in `cpu_ooo` when `CACHED_TIER_EN` is set | LQ `PROBE_LAUNCH`: an ordinary cached load reads memory during its store-queue probe ([load queue](../load_queue/README.md#launch-during-the-probe)) |
 | `CACHE_NORMAL_MEMORY` | 0 | FROST enables the optional Normal read-cache/write-through policy outside the pages occupied by the debug slice |
@@ -70,7 +70,7 @@ adapter wiring.
 | `L0_STORE_DEFER` | 0 | Deferred LQ L0 store write (load queue README, L0 cache); FROST sets it with Normal read caching |
 | `ENABLE_L0_CACHED_STORE_UPDATE` | 1 (`riscv_pkg::NormalL0CachedStoreUpdate`) | With `CACHE_NORMAL_MEMORY`, a plain cached store (not SC, `cbo.zero`, NC or IO) updates a matching L0 dword or allocates a full one at its router write, except during a coherent cut hold; see the [load queue](../load_queue/README.md#cached-stores). 0 clears the dword |
 | `CACHED_TIER_EN` | 1 | Pass the hart's cached-tier availability to the load queue for its DDR access check |
-| `CACHED_BASE`, `CACHED_SIZE_BYTES` | `0x8000_0000`, `0x4000_0000` | Cached (DDR) region, for LQ and SQ tier tagging |
+| `CACHED_BASE`, `CACHED_SIZE_BYTES` | `riscv_pkg::DdrBase`, `riscv_pkg::DdrCapacityBytes` | Cached (DDR) region, for LQ and SQ tier tagging |
 | `PERF_COUNTERS` | 1 | 0 leaves out `tomasulo_perf_counters`; `o_perf_counter_data` then reads zero |
 | `VECTOR` | 0 | 1 enables vector CSR legality at ROB allocation while `mstatus.VS` is not Off, runs `vsetvli`/`vsetivli`/`vsetvl` in `int_muldiv_shim` through `u_vcfg_adapter` on CDB slot 5, exports `o_vcfg_commit` and `o_vcfg_in_flight`, and passes `VECTOR` to `load_queue` for vector low-BRAM store invalidations (`i_vec_inval_*`) |
 | `VLEN` | 256 | Vector register width in bits (128, 256, or 512), passed to `int_muldiv_shim` for `vec_cfg_unit` when `VECTOR=1` |
@@ -397,6 +397,41 @@ equal the early packet fields when translation is inactive and zero when it is
 active. The wrapper combines each copy with the translation-qualified MMU
 result.
 The MMU virtual address and its two-cycle packet delay use the original fields.
+
+## Memory authority with RVY
+
+The queues allocate at dispatch. Before an address update, MEM_RS checks
+the base capability or, in Integer Pointer Mode, the default data capability.
+Invalid authorities and the root take the direct path. For finite bounds
+the wrapper registers the bounds and the first and last byte addresses.
+
+Without translation, stage 2 holds the operands for one cycle. Another
+stall can overlap that cycle. With translation, the data MMU takes the
+operation at once. A pending check suppresses the one-cycle issue bypass.
+The answer arrives alongside the S1 lookup or follows the packet into
+the skid register behind an older miss. Hits can still issue every cycle.
+A refused miss suppresses the walk immediately and resolves on the next
+cycle if no translation result was ready. A covering flush discards the
+packet and its check.
+
+While the decision is pending a store can have an early address but
+cannot publish data, forward, complete or commit. A load cannot launch.
+A refusal parks a fault in the load queue or takes the store fault path.
+It takes precedence over alignment, page and physical access faults.
+
+A bare capability access uses the same physical map check as an
+ordinary store. On the standard map, the base address also selects
+the memory region in parallel. A signed offset cannot cross the gap
+between regions. Atomics require DDR, and no capability access can
+use a device.
+
+A capability-width load or store always uses S1 under translation.
+The data MMU checks the physical region on the DTLB hit, S1 cache hit
+or walk result. An atomic needs cached memory. LY and SY may also use
+local RAM on platforms that store tags there. A store page rule takes
+priority over a physical access fault, which takes priority over a
+stale read generation. S2 reports the original virtual address for
+each fault.
 
 ## Store-conditional resolution
 

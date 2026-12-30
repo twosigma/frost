@@ -228,7 +228,7 @@ vector length and check active instruction retirements.
 ## Running Tests
 
 ```bash
-./scripts/frost.py cocotb --list-tests                                      # every target
+./scripts/frost.py cocotb --list-tests                                      # every registered target
 ./scripts/frost.py cocotb directed_traps                                    # one target
 ./scripts/frost.py cocotb directed_atomics --testcase test_directed_lr_sc   # one test function
 ./scripts/frost.py cocotb hello_world                                       # an application, from BRAM
@@ -238,7 +238,8 @@ FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb hello_world           # th
 `TEST_REGISTRY` in `tests/test_run_cocotb.py` defines the targets. Always use
 the wrapper, which cleans `tests/` and runs the pinned image. Running `make`
 in `tests/` with no arguments runs the `directed_traps` suite. Pass a quoted
-regex to `--testcase`. The runner appends `$` and sets `COCOTB_TEST_FILTER`.
+regex to `--testcase`. The runner anchors the regex at the end and sets
+`COCOTB_TEST_FILTER`.
 Targets with a fixed filter or seed reject conflicting selections. At least
 one matching test must execute. The
 [environment table](../tests/README.md#environment-and-output) lists the
@@ -365,11 +366,11 @@ their own coroutines.
 Verilator's evaluation of the model takes most of the simulation time.
 cocotb's own clocks deposit their edges, and Verilator applies a deposit only
 after the evaluation that opens the time step, so every clock edge would cost
-an evaluation that changes nothing. `start_clocks` writes the core clock's and
-the NIC clocks' edges without delay instead, which lets that evaluation take
-the edge. Applications that never use the NIC run without its MAC clocks, as
-on a board with no link clock, and fail if they access the NIC's registers
-(`hold_nic_without_mac_clocks`). The architecture, riscv-tests ISA and
+an evaluation that changes nothing. After the first rising edge of each
+clock, `start_clocks` writes the core and NIC clock edges without delay so
+the first evaluation can take the edge. Selected applications hold the MAC clocks low to model operation without
+a link clock. `hold_nic_without_mac_clocks` fails if they access the NIC's
+registers. The architecture, riscv-tests ISA and
 benchmark, and riscv-torture runners select this mode by default.
 `FROST_NIC_MAC_CLOCKS=1` starts the MAC clocks for a comparison run.
 The debug and BRAM-reload benches start their

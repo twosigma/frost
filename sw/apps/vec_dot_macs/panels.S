@@ -18,7 +18,9 @@
 // There is no tail. a3 addresses weight panels followed by FP16 scales.
 // See q4_kernels.h for the tile and stream layouts.
 // The aligned input words at a4 are interleaved by input row, followed
-// by all FP16 input scales, also interleaved. Both arrays use 34 bytes
+// by all FP16 input scales, also interleaved. For dot4_group, each
+// block instead starts with the four scales. It takes nr == 4 and an
+// output stride of bs >= 32 floats. Both layouts use 34 bytes
 // per Q8 block. Q4 weights use 18 bytes per block.
     .text
 
@@ -63,6 +65,7 @@
     .endif
     .endm
 
+// The Q4 matrix-vector paths require an 8-byte aligned input at a5.
 // The unsigned low nibbles have an 8 offset. Seed the dot with
 // -8 * sum(x[0..15]). Flip the sign bit to make each byte nonnegative,
 // sum in four 16-bit lanes, then sum those lanes and remove 16 * 128.
@@ -222,12 +225,12 @@
     mv512 mv4_stream_512, 4, 1
     .popsection
 
-    .macro issue n, w, p
-    lw      t0, 4*\n*\p(a5)
+    .macro issue n, w, p, header=0
+    lw      t0, \header+4*\n*\p(a5)
     .if \n == 4
-    lw      t1, 4*\n*\p+4(a5)
-    lw      t2, 4*\n*\p+8(a5)
-    lw      t3, 4*\n*\p+12(a5)
+    lw      t1, \header+4*\n*\p+4(a5)
+    lw      t2, \header+4*\n*\p+8(a5)
+    lw      t3, \header+4*\n*\p+12(a5)
     .endif
     dot     8, \w, t0
     .if \n == 4
@@ -291,6 +294,70 @@ mv8_256:
     ret
     .size mv8_256, .-mv8_256
 
+// Four inputs share the weight loads. In each half a word at the same
+// column in the four inputs updates v8, v10, v12 and v14. The scales
+// and header size distinguish the two activation layouts.
+    .macro first_dots bits, scales, header
+    vmv.v.i v8, 0
+    flh     ft0, 0(\scales)
+    flh     ft1, 2(\scales)
+    flh     ft2, 4(\scales)
+    flh     ft3, 6(\scales)
+    .if \bits == 4
+    vsetvli t0, zero, e8, m8, ta, ma
+    vand.vi v24, v16, 15
+    vsra.vi v16, v16, 4
+    vadd.vi v24, v24, -8
+    .endif
+    vsetvli t0, zero, e32, m2, ta, ma
+    .if \bits == 4
+    issue   4, 16, 4, \header
+    issue   4, 18, 5, \header
+    issue   4, 20, 6, \header
+    issue   4, 22, 7, \header
+    .else
+    issue   4, 16, 0, \header
+    issue   4, 18, 1, \header
+    issue   4, 20, 2, \header
+    issue   4, 22, 3, \header
+    .endif
+    .endm
+
+    .macro last_dots bits, header
+    vsetvli zero, zero, e32, m2, ta, ma
+    .if \bits == 4
+    issue   4, 24, 0, \header
+    issue   4, 26, 1, \header
+    issue   4, 28, 2, \header
+    issue   4, 30, 3, \header
+    .else
+    issue   4, 24, 4, \header
+    issue   4, 26, 5, \header
+    issue   4, 28, 6, \header
+    issue   4, 30, 7, \header
+    .endif
+    .endm
+
+    .macro four_scales
+    vsetvli zero, zero, e16, m1, ta, ma
+    vfwmul.vf v24, v16, ft0
+    vfwmul.vf v26, v16, ft1
+    vfwmul.vf v28, v16, ft2
+    vfwmul.vf v30, v16, ft3
+    .endm
+
+    .macro four_sums
+    vsetvli t0, zero, e32, m2, ta, ma
+    vfcvt.f.x.v v8, v8
+    vfcvt.f.x.v v10, v10
+    vfcvt.f.x.v v12, v12
+    vfcvt.f.x.v v14, v14
+    vfmacc.vv v0, v8, v24
+    vfmacc.vv v2, v10, v26
+    vfmacc.vv v4, v12, v28
+    vfmacc.vv v6, v14, v30
+    .endm
+
 // Four activation rows, 16 outputs per tile at VLEN 256 and 32 at 512.
 // a2 = outputs per tile, t4 = bytes in eight registers. v0..7 hold FP
 // results and v8..15 hold four integer sums. After the first 16 dots,
@@ -323,53 +390,16 @@ mv8_256:
     .else
     vsetvli t0, zero, e32, m8, ta, ma
     .endif
-    vmv.v.i v8, 0
-    flh     ft0, 0(t5)
-    flh     ft1, 2(t5)
-    flh     ft2, 4(t5)
-    flh     ft3, 6(t5)
-    .if \bits == 4
-    vsetvli t0, zero, e8, m8, ta, ma
-    vand.vi v24, v16, 15
-    vsra.vi v16, v16, 4
-    vadd.vi v24, v24, -8
-    .endif
-    vsetvli t0, zero, e32, m2, ta, ma
-    .if \bits == 4
-    issue   4, 16, 4
-    issue   4, 18, 5
-    issue   4, 20, 6
-    issue   4, 22, 7
-    .else
-    issue   4, 16, 0
-    issue   4, 18, 1
-    issue   4, 20, 2
-    issue   4, 22, 3
-    .endif
+    first_dots \bits, t5, 0
     addi    a7, a7, -1
     vsetvli zero, zero, e16, m1, ta, ma
     vle16.v v16, (t6)
     slli    t0, a2, 1
     add     t6, t6, t0
-    vsetvli zero, zero, e32, m2, ta, ma
-    .if \bits == 4
-    issue   4, 24, 0
-    issue   4, 26, 1
-    issue   4, 28, 2
-    issue   4, 30, 3
-    .else
-    issue   4, 24, 4
-    issue   4, 26, 5
-    issue   4, 28, 6
-    issue   4, 30, 7
-    .endif
+    last_dots \bits, 0
     addi    a5, a5, 128
     addi    t5, t5, 8
-    vsetvli zero, zero, e16, m1, ta, ma
-    vfwmul.vf v24, v16, ft0
-    vfwmul.vf v26, v16, ft1
-    vfwmul.vf v28, v16, ft2
-    vfwmul.vf v30, v16, ft3
+    four_scales
     vsetvli t0, zero, e32, m8, ta, ma
     beqz    a7, .Lfinish\@
     vle32.v v16, (a3)
@@ -384,15 +414,7 @@ mv8_256:
     bnez    a7, .Lnext\@
     j       .Lstore\@
 .Lwide\@:
-    vsetvli t0, zero, e32, m2, ta, ma
-    vfcvt.f.x.v v8, v8
-    vfcvt.f.x.v v10, v10
-    vfcvt.f.x.v v12, v12
-    vfcvt.f.x.v v14, v14
-    vfmacc.vv v0, v8, v24
-    vfmacc.vv v2, v10, v26
-    vfmacc.vv v4, v12, v28
-    vfmacc.vv v6, v14, v30
+    four_sums
     bnez    a7, .Lnext\@
 .Lstore\@:
     vsetvli t0, zero, e32, m2, ta, ma
@@ -415,3 +437,87 @@ mv8_256:
 
     mm mm4, 4
     mm mm8, 8
+
+// dot4_group keeps the same 32-row weight order at either width.
+// At VLEN 256, load half of each 128-byte panel in two passes. At
+// VLEN 512, eight registers hold all four panels of a block.
+    .macro read_panels wide
+    .if \wide
+    vsetvli t0, zero, e32, m8, ta, ma
+    vle32.v v16, (t4)
+    addi    t4, t4, 512
+    .else
+    vsetvli t0, zero, e32, m2, ta, ma
+    .irp w, 16, 18, 20, 22
+    vle32.v v\w, (t4)
+    addi    t4, t4, 128
+    .endr
+    .endif
+    .endm
+
+    .macro group wide
+    li      a6, 2-\wide
+.Lpanel\@:
+    mv      t4, a3
+    slli    t5, a0, 4
+    add     t5, t5, a3
+    .if !\wide
+    li      t0, 2
+    beq     a6, t0, .Lfirst\@
+    addi    t4, t4, 64
+    addi    t5, t5, 32
+.Lfirst\@:
+    .endif
+    mv      a5, a4
+    srli    a7, a0, 5
+    read_panels \wide
+    vsetvli t0, zero, e32, m8, ta, ma
+    vmv.v.i v0, 0
+.Lblock\@:
+    vsetvli t0, zero, e32, m8, ta, ma
+    first_dots 4, a5, 8
+    addi    a7, a7, -1
+    vsetvli zero, zero, e16, m1, ta, ma
+    vle16.v v16, (t5)
+    addi    t5, t5, 64
+    last_dots 4, 8
+    addi    a5, a5, 136
+    four_scales
+    beqz    a7, .Lfinish\@
+    read_panels \wide
+.Lfinish\@:
+    .if \wide
+    four_sums
+    .else
+    vsetvli t0, zero, e32, m8, ta, ma
+    vfcvt.f.x.v v8, v8
+    vfmacc.vv v0, v8, v24
+    .endif
+    bnez    a7, .Lblock\@
+    vsetvli t0, zero, e32, m2, ta, ma
+    mv      t1, a1
+    .irp d, 0, 2, 4, 6
+    vse32.v v\d, (t1)
+    add     t1, t1, a2
+    .endr
+    .if !\wide
+    addi    a1, a1, 64
+    addi    a6, a6, -1
+    bnez    a6, .Lpanel\@
+    .endif
+    ret
+    .endm
+
+    .section .text.dot4_group, "ax", @progbits
+    .p2align 5
+    .globl dot4_group
+    .type dot4_group, @function
+dot4_group:
+    slli    a2, a2, 2
+    csrr    t0, vlenb
+    li      t1, 64
+    beq     t0, t1, .Lwide_group
+    group   0
+.Lwide_group:
+    group   1
+    .size dot4_group, .-dot4_group

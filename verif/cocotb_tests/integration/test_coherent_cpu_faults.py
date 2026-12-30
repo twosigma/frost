@@ -30,7 +30,7 @@ from cocotb_tests.integration.test_cpu_top import (
 )
 from cocotb_tests.cache.l2_index import l2_alias, l2_set
 from cocotb_tests.cache.test_coherence_home import CTAG_BITS, unpack
-from config import RVY_HYBRID
+from config import RVY, RVY_HYBRID
 
 # PBMTE. In the hybrid RVY build menvcfg.Y (bit 9) also has to be set for the
 # instructions of ``pointers`` to be legal in S mode.
@@ -885,6 +885,68 @@ async def atomic_latency_controls(dut: Any) -> None:
             d_guard,
             s.cycle,
         )
+
+
+@cocotb.test(skip=not RVY)
+async def tagged_store_reuses_way(dut: Any) -> None:
+    """Alternate A/B/A stores in both tag directions and read back A's tag."""
+    s = MemorySystem(dut, boot=0x8000_0000, coherence=True)
+    cache = dut.hart.gen_coherent_tier.hart_cache.l1d
+    address = 0x8001_0000
+    fence = 0x0330000F  # fence rw, rw
+    sd_a = store(0, 4, 0, 3)  # sd x0, 0(x4)
+    sd_b = store(0, 4, 32, 3)  # sd x0, 32(x4)
+    sy_a = (store(8, 4, 0, 2) & ~0x7F) | 0x7B  # sy x8, 0(x4)
+    sy_b = (store(8, 4, 32, 2) & ~0x7F) | 0x7B  # sy x8, 32(x4)
+    ly_a = (load(5, 4, 0, 1) & ~0x7F) | 0x7B  # ly x5, 0(x4)
+    ytagr_7 = (0x7A << 25) | (4 << 20) | (5 << 15) | (7 << 7) | 0x7B  # ytagr x7, x5
+    ytagr_9 = (0x7A << 25) | (4 << 20) | (5 << 15) | (9 << 7) | 0x7B  # ytagr x9, x5
+    slli_7 = (1 << 20) | (7 << 15) | (1 << 12) | (7 << 7) | 0x13  # slli x7, x7, 1
+    or_7_9 = (9 << 20) | (7 << 15) | (6 << 12) | (7 << 7) | 0x33  # or x7, x7, x9
+    # Put a tagged capability in x8: hybrid resets in integer pointer mode
+    # where AUIPC is untagged, so read ddc; purecap copies x4 via YMV.
+    load_cap = (
+        [csr(8, 0, 0x03F, 2)]
+        if RVY_HYBRID
+        else [(0b0000011 << 25) | (4 << 15) | (8 << 7) | 0x7B]
+    )
+    body = literal(4, address) + [0x400000B7] + pointers(1, 4) + load_cap
+    body += [sd_a, sd_b, fence]
+    # Place both 8-instruction bursts in L2 set 1 (0x40..0x7F mod 128) so
+    # instruction fetches never evict the data sectors in L2 set 0. Two loads
+    # immediately ahead of Burst 1 hold commit long enough for all five stores
+    # to queue and drain together, matching ly_a/ytagr_7 ahead of Burst 2.
+    while (len(body) * 4) % 128 != 56:
+        body.append(addi(0, 0, 0))
+    body += [load(6, 4, 0, 3), load(6, 4, 32, 3)]
+    # Burst 1 (0 -> 1): B writes tag 0, then tagged SY to A reuses A's way.
+    body += [sd_a, sd_b, sy_a, sd_b, sy_a, fence, ly_a, ytagr_7]
+    # Burst 2 (1 -> 0): B writes tag 1, then scalar SD to A reuses A's way.
+    body += [sy_a, sy_b, sd_a, sy_b, sd_a, fence, ly_a, ytagr_9]
+    body += [slli_7, or_7_9, store(7, 1, 0x28, 3), 0x0000006F]
+    s.program(body)
+    await s.reset()
+    await s.start_with_memory()
+    reused: list[tuple[int, int, int, int]] = []
+
+    def observe() -> None:
+        if cache.store_reuse_q.value:
+            reused.append(
+                (
+                    int(cache.pending_addr_q.value),
+                    int(cache.pending_mask_q.value),
+                    int(cache.image_ctag_q.value),
+                    int(cache.pending_ctag_q.value),
+                )
+            )
+
+    s.before_edge = observe
+    result = await s.until_write(s.device_base + 0x28)
+    assert (address, 0xFFFF, 0, 1) in reused, reused
+    assert (address, 0xFF, 1, 0) in reused, reused
+    assert result == 2, (
+        f"expected (tag_after_sy=1, tag_after_sd=0) -> 2, got {result:#x}"
+    )
 
 
 @cocotb.test()

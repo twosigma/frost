@@ -661,8 +661,11 @@ async def back_to_back_hits_have_no_bubble(dut: Any) -> None:
 
 
 @cocotb.test()
-async def speculative_preread_hits_in_one_cycle_and_handles_mismatch(dut: Any) -> None:
-    """Verify speculative pre-read 1-cycle hits, same-cycle miss launch, and fallbacks."""
+@cocotb.parametrize(stall_walk=[False, True])
+async def speculative_preread_hits_in_one_cycle_and_handles_mismatch(
+    dut: Any, stall_walk: bool
+) -> None:
+    """Check pre-read hits, miss launch, walker backpressure and fallbacks."""
     b = Bench(dut, latency=2)
     await b.reset()
     b.set_asid(5)
@@ -715,11 +718,28 @@ async def speculative_preread_hits_in_one_cycle_and_handles_mismatch(dut: Any) -
     d.i_spec_valid.value = 0
     d.i_req_valid.value = 1
     d.i_req_vpn.value = 0x203
+    if stall_walk:
+        d.i_ptw_req_ready.value = 0
     await Timer(1, unit="ns")
+    assert int(d.o_req_ready.value) == 1
     assert int(d.o_ptw_req_valid.value) == 1
     assert int(d.o_ptw_req_vpn.value) == 0x203
     await b.tick()
     d.i_req_valid.value = 0
+    if stall_walk:
+        # Change the live input after acceptance. The forwarded miss must
+        # keep its original VPN through another stall and the handshake.
+        d.i_req_vpn.value = 0x201
+        for ready in (0, 1):
+            d.i_ptw_req_ready.value = ready
+            await Timer(1, unit="ns")
+            assert int(d.o_req_ready.value) == 0
+            assert int(d.o_resp_valid.value) == 0
+            assert int(d.o_ptw_req_valid.value) == 1
+            assert int(d.o_ptw_req_vpn.value) == 0x203
+            await b.tick()
+    assert int(d.o_ptw_req_valid.value) == 0
+    assert b.walks[walks_before:] == [(5, 0x203)]
     for _ in range(10):
         if int(d.o_resp_valid.value):
             got_vpn, entry = unpack_resp(int(d.o_resp.value))

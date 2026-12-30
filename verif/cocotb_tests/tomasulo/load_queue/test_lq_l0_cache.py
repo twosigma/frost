@@ -29,6 +29,7 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
+from config import RVY
 
 
 def l0_index(address: int, depth: int) -> int:
@@ -54,17 +55,14 @@ WIDE = os.environ.get("FROST_TEST_L0_WIDE") == "1"
 DEFER = os.environ.get("FROST_TEST_L0_DEFER") == "1"
 
 
-@cocotb.test()
-async def test_capacity_and_coherence(dut: Any) -> None:
-    """Fill and read back every index, clear each DMA line, then run random traffic."""
-    depth = int(os.environ["FROST_TEST_L0_DEPTH"])
-    rng = random.Random(0xCA_C4E)
-    Clock(dut.i_clk, 10, unit="ns").start()
-    entries: dict[int, tuple[int, int]] = {}
-    # STORE_DEFER: the registered verdict (kind, index, dword, data, strobe).
-    pending: list[tuple[str, int, int, int, int] | None] = [None]
+def clear_inputs(dut: Any) -> None:
+    """Set inactive addresses and strobes before the reset edge."""
     dut.i_rst_n.value = 0
+    if RVY:
+        dut.i_swap_block.value = 0
+        dut.i_swap_addr.value = 0
     for name in (
+        "i_lookup_cap",
         "i_query_line_addr",
         "i_lookup_index_lo",
         "i_fill_index_lo",
@@ -91,6 +89,18 @@ async def test_capacity_and_coherence(dut: Any) -> None:
         "i_flush_all",
     ):
         getattr(dut, name).value = 0
+
+
+@cocotb.test()
+async def test_capacity_and_coherence(dut: Any) -> None:
+    """Fill and read back every index, clear each DMA line, then run random traffic."""
+    depth = int(os.environ["FROST_TEST_L0_DEPTH"])
+    rng = random.Random(0xCA_C4E)
+    Clock(dut.i_clk, 10, unit="ns").start()
+    entries: dict[int, tuple[int, int]] = {}
+    # STORE_DEFER: the registered verdict (kind, index, dword, data, strobe).
+    pending: list[tuple[str, int, int, int, int] | None] = [None]
+    clear_inputs(dut)
     await RisingEdge(dut.i_clk)
     await FallingEdge(dut.i_clk)
     dut.i_rst_n.value = 1
@@ -430,6 +440,7 @@ async def test_fill_collision_priorities(dut: Any) -> None:
         dut.i_clk.value = 1
         await Timer(5, unit="ns")
 
+    clear_inputs(dut)
     await step(
         rst_n=0,
         lookup_addr=0,
@@ -540,9 +551,7 @@ async def test_cbo_zero_block_invalidates_aliases_and_fills(dut: Any) -> None:
         await settle(clk=1)
         await settle(clk=0)
 
-    for signal in dut:
-        if signal._name.startswith("i_"):
-            signal.value = 0
+    clear_inputs(dut)
     await tick(rst_n=0)
     await tick(rst_n=1)
     base = 0x80000000
@@ -588,3 +597,46 @@ async def test_cbo_zero_block_invalidates_aliases_and_fills(dut: Any) -> None:
             await settle(lookup_addr=base)
             assert int(dut.o_lookup_hit.value), "The neighboring block must survive"
             assert int(dut.o_lookup_data.value) == 1
+
+    if RVY:
+        # An AMOSWAP.Y completion presents the swap address on port two.
+        # The SQ port has a different, inactive address. Neither a fill
+        # nor a deferred dword write may survive in the cleared block.
+        for pending in (False, True) if DEFER else (False,):
+            for lane in range(8):
+                await tick(
+                    fill_valid=1,
+                    fill_write=1,
+                    fill_addr=block + lane * 8,
+                    fill_data=0x100 + lane,
+                )
+            if pending:
+                await tick(
+                    fill_valid=0,
+                    fill_write=0,
+                    invalidate_valid=1,
+                    invalidate_addr=block + 8,
+                    store_strb=255,
+                    store_data=0x1234,
+                )
+            await tick(
+                invalidate_valid=0,
+                invalidate_addr=base,
+                store_strb=0,
+                invalidate2_valid=1,
+                invalidate2_addr=block,
+                swap_block=1,
+                swap_addr=block,
+                fill_valid=1,
+                fill_write=1,
+                fill_addr=block + 8,
+                fill_data=0xBAD,
+            )
+            await tick(fill_valid=0, fill_write=0, invalidate2_valid=0, swap_block=0)
+            for lane in range(8):
+                await settle(lookup_addr=block + lane * 8)
+                assert not int(dut.o_lookup_hit.value), (pending, lane)
+            if depth > 8:
+                await settle(lookup_addr=base)
+                assert int(dut.o_lookup_hit.value)
+                assert int(dut.o_lookup_data.value) == 1

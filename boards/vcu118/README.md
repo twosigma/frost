@@ -265,9 +265,13 @@ controller and discards the contents of the mapped 2 GiB. The wrapper asserts
 the reset inputs for the subsystem, initializer, JTAG DDR loader, SmartConnect
 and DDR transport even if both clocks stop. The core samples reset on CPU
 clock edges.
-Loss of lock also clears the calibration-ready synchronizer. The transport
-releases when the clock is locked and SW5 is released. The initializer
-leaves reset after three CPU clock edges. Once synchronized calibration
+Loss of lock also clears the calibration-ready synchronizer. Without RVY the
+transport releases when the clock is locked and SW5 is released. With RVY
+the controller's UI reset also resets the transport, SmartConnect, both
+masters, initializer and calibration synchronizer. It leaves the controller's
+own reset input independent. After all reset sources clear, the transport
+waits for 16 CPU/4 edges and three CPU edges. The initializer leaves reset
+three CPU clock edges after the transport. Once synchronized calibration
 is ready, it starts at offset zero and writes a full 64-byte word of zeros
 to every address in the region to establish its ECC bits.
 
@@ -279,7 +283,7 @@ wrapper releases the subsystem reset input after 20 consecutive CPU clocks
 with initialization complete and synchronized calibration high. Each bad
 sample restarts the full interval and cancels a pending DDR JTAG release.
 The loader leaves reset two CPU/4 edges after the subsystem input rises.
-It then stays live until SW5 or loss of clock lock resets SmartConnect.
+It then stays live until SmartConnect resets.
 Core release also waits for the subsystem synchronizer, the 65,536-cycle
 CPU/4 startup delay and any BRAM load to finish.
 
@@ -287,9 +291,10 @@ Loss of calibration alone holds the core in reset. It preserves the
 completed sweep and leaves the transport, write mux and any released
 DDR JTAG loader running so accepted requests can drain. Recalibration
 then releases the core without clearing memory again. The DDR port must
-retain accepted work while SmartConnect is live. Losing a scrub response
-during a controller-only reset can stall initialization until SW5 is
-pressed or clock lock is lost.
+retain accepted work while SmartConnect is live. With RVY a UI reset
+restarts the full sweep, including the tag table. Without RVY a lost scrub
+response during a controller-only reset can stall initialization until
+SW5 is pressed or clock lock is lost.
 The controller provides ECC, but this wrapper does not forward its error
 telemetry to the CPU memory error unit.
 
@@ -349,9 +354,9 @@ checks for aliasing by flushing and rereading address probes. For each of
 OpenSBI, the device tree and U-Boot, the FSBL validates the flash header,
 copies the payload into DDR and checks the CRC-32 over the loaded bytes. A
 CRC mismatch halts the FSBL before handoff and leaves the payload in DDR.
-With this flash boot path, Linux `reboot` requests SYSRESET, re-enters the
-surviving BRAM ROM and reloads these stages before U-Boot follows its boot
-command; `poweroff` halts with power still applied.
+With this flash boot path, Linux `reboot` requests SYSRESET. The surviving
+BRAM ROM reloads these stages and U-Boot returns to the `frost=>` prompt.
+`poweroff` halts with power still applied.
 
 ## Build and load
 
@@ -395,7 +400,9 @@ otherwise expect the matching `--vlen` on vector-width applications and
 `.bit` file with the programmer's `--bitstream` option. Target selection and
 hardware-server options are described in the [FPGA guide](../../fpga/README.md).
 
-Software loading uses separate JTAG AXI masters for BRAM and DDR. The loader
+Software loading uses separate JTAG AXI masters for BRAM and DDR.
+With RVY the [DDR interlock](../README.md) permits image access only
+during the reset hold and only below offset `0x7F000000`. The loader
 puts the CPU in reset, transfers the DDR image and then the BRAM image, and
 releases the CPU with its last write. A load interrupted between those two
 writes leaves the CPU in reset, even after a press of SW5, until another load
@@ -440,7 +447,8 @@ checksums. The ROM loads the FSBL at reset; the FSBL enters OpenSBI, which
 starts U-Boot in supervisor mode. No JTAG software load is needed for this
 path. The FSBL is a flash stage, not a standalone JTAG application.
 
-Rebuild the ROM, FSBL and U-Boot together for the selected clock. The
+Build the ROM, FSBL and device tree for the selected clock. U-Boot reads
+the SPI clock frequency from the device tree. The
 STARTUPE3 clock and MISO routes cross between SLR2 and SLR1. To allow
 28.6 ns for that round trip and two CPU cycles for synchronization, the
 boot stages limit SCK to 12.5 MHz at 200 MHz (divider 8) or about

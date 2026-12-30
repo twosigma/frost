@@ -29,16 +29,28 @@ import os
 from typing import Any
 
 import cocotb
-from cocotb.clock import Clock
-from cocotb.triggers import RisingEdge, Timer
-from cocotb_tests.cpu_structs import PTW_RESP_FIELDS, TLB_FLUSH_FIELDS
+from cocotb.triggers import Timer
+from cocotb_tests.cpu_structs import TLB_FLUSH_FIELDS
+from cocotb_tests.mmu.dmmu_driver import (
+    ACCESS,
+    MISALIGN,
+    NONE,
+    PAGE,
+    XLEN_MASK,
+    Leaf,
+    Op,
+    _cycle,
+    _drive_address,
+    _install,
+    _issue,
+    _response,
+    _setup,
+)
 from config import RVY, RVY_TAG_TABLE, pma_cached_limit
-from utils.packed_structs import assert_port_width, pack_struct
+from utils.packed_structs import pack_struct
 
 
-NONE, MISALIGN, PAGE, ACCESS = range(4)
 VPN_MASK = (1 << 27) - 1
-XLEN_MASK = (1 << 64) - 1
 FLUSH_ALL = pack_struct(TLB_FLUSH_FIELDS, {"en": 1})
 DDR_CAPACITY_LOG2_BYTES = int(os.environ.get("FROST_DDR_CAPACITY_LOG2_BYTES", "30"))
 # The end of cached memory: the top of DDR, or an RVY build's tag table.
@@ -55,63 +67,6 @@ GIGA = 1 << 30
 # table (the top 1/128 of DDR) leaves clear when DDR is larger than 1 GiB. With
 # 1 GiB of DDR and a tag table no gigapage of DDR is clear of it (None).
 GIGA_CLEAR_PPN = 0x80000 if 0x8000_0000 + GIGA <= DDR_LIMIT else None
-
-
-@dataclass(frozen=True)
-class Leaf:
-    """Walk response payload, including refused walks."""
-
-    vpn: int
-    ppn: int = 0x80000
-    level: int = 0
-    r: int = 1
-    w: int = 1
-    x: int = 0
-    u: int = 0
-    d: int = 1
-    g: int = 0
-    fault: int = NONE
-    pbmt: int = 0  # Svpbmt field: 0 PMA, 1 NC, 2 IO
-
-    def packed(self) -> int:
-        """Pack the leaf as a riscv_pkg::ptw_resp_t."""
-        return pack_struct(
-            PTW_RESP_FIELDS,
-            {
-                "pbmt": self.pbmt,
-                "fault_kind": self.fault,
-                "vpn": self.vpn,
-                "ppn": self.ppn,
-                "level": self.level,
-                "perm_r": self.r,
-                "perm_w": self.w,
-                "perm_x": self.x,
-                "perm_u": self.u,
-                "perm_d": self.d,
-                "perm_g": self.g,
-            },
-        )
-
-
-@dataclass(frozen=True)
-class Op:
-    """One issued memory operation and its permission controls."""
-
-    va: int = 0x0040_0120
-    tag: int = 3
-    size: int = 3
-    needs_sq: int = 0
-    store: int = 0
-    is_sc: int = 0
-    is_cmo: int = 0
-    atomic: int = 0
-    data: int = 0xFEDC_BA98_7654_3210
-    amo_rs2: int = 0x1234_5678_9ABC_DEF0
-    priv_u: int = 0
-    sum_: int = 0
-    mxr: int = 0
-    trap_misaligned: int = 1
-    offset: int = 0
 
 
 def _alias_ok(pa: int) -> bool:
@@ -162,63 +117,6 @@ def _expected(op: Op, leaf: Leaf) -> tuple[int, int, int]:
     return pa, NONE, int(device)
 
 
-async def _cycle(dut: Any) -> None:
-    await RisingEdge(dut.i_clk)
-    await Timer(1, unit="ns")
-
-
-async def _setup(dut: Any) -> None:
-    assert_port_width(dut.i_walk_resp, PTW_RESP_FIELDS)
-    assert_port_width(dut.i_tlb_flush, TLB_FLUSH_FIELDS)
-    Clock(dut.i_clk, 10, unit="ns").start()
-    for name in (
-        "i_rst_n",
-        "i_sum",
-        "i_mxr",
-        "i_eff_priv_u",
-        "i_tlb_invalidate",
-        "i_tlb_flush",
-        "i_asid",
-        "i_flush_all",
-        "i_flush_en",
-        "i_flush_tag",
-        "i_head_tag",
-        "i_iss_valid",
-        "i_iss_rob_tag",
-        "i_iss_base",
-        "i_iss_offset",
-        "i_iss_size",
-        "i_iss_needs_sq",
-        "i_iss_store_perms",
-        "i_iss_is_sc",
-        "i_iss_is_cmo",
-        "i_iss_atomic",
-        "i_iss_store_data",
-        "i_iss_amo_rs2",
-        "i_early_valid",
-        "i_early_va",
-        "i_early2_valid",
-        "i_early2_va",
-        "i_walk_resp_valid",
-        "i_walk_resp",
-        # RVY ports (riscv-cheri pte.rvy); present and unused without RVY.
-        "i_walk_resp_rvy",
-        "i_iss_y_cap",
-        "i_iss_y_store_tag",
-        "i_iss_y_load_c",
-        "i_yrge",
-        "i_uyrg",
-        "i_syrg",
-    ):
-        getattr(dut, name).value = 0
-    dut.i_active.value = 1
-    dut.i_trap_misaligned.value = 1
-    dut.i_walk_req_ready.value = 1
-    await _cycle(dut)
-    await _cycle(dut)
-    dut.i_rst_n.value = 1
-
-
 async def _clear(dut: Any) -> None:
     dut.i_iss_valid.value = 0
     dut.i_walk_resp_valid.value = 0
@@ -229,40 +127,6 @@ async def _clear(dut: Any) -> None:
     dut.i_flush_all.value = 0
     dut.i_tlb_invalidate.value = 0
     dut.i_tlb_flush.value = 0
-
-
-def _response(dut: Any, leaf: Leaf) -> None:
-    dut.i_walk_resp_valid.value = 1
-    dut.i_walk_resp.value = leaf.packed()
-
-
-async def _install(dut: Any, leaf: Leaf) -> None:
-    _response(dut, leaf)
-    await _cycle(dut)
-    dut.i_walk_resp_valid.value = 0
-
-
-def _drive_address(dut: Any, op: Op) -> None:
-    dut.i_iss_base.value = (op.va - op.offset) & XLEN_MASK
-    dut.i_iss_offset.value = op.offset & XLEN_MASK
-
-
-def _issue(dut: Any, op: Op) -> None:
-    dut.i_iss_valid.value = 1
-    _drive_address(dut, op)
-    dut.i_iss_rob_tag.value = op.tag
-    dut.i_iss_size.value = op.size
-    dut.i_iss_needs_sq.value = op.needs_sq
-    dut.i_iss_store_perms.value = op.store
-    dut.i_iss_is_sc.value = op.is_sc
-    dut.i_iss_is_cmo.value = op.is_cmo
-    dut.i_iss_atomic.value = op.atomic
-    dut.i_iss_store_data.value = op.data
-    dut.i_iss_amo_rs2.value = op.amo_rs2
-    dut.i_eff_priv_u.value = op.priv_u
-    dut.i_sum.value = op.sum_
-    dut.i_mxr.value = op.mxr
-    dut.i_trap_misaligned.value = op.trap_misaligned
 
 
 def _present_payload(dut: Any, op: Op) -> None:
@@ -1894,6 +1758,77 @@ if RVY:
         assert int(dut.o_iss_out_sq_capture_valid.value) == op.needs_sq, op
 
     @cocotb.test()
+    async def test_rvy_range_owner(dut: Any) -> None:
+        """A pending answer belongs to the last issue through hits, skid and kill."""
+        await _setup(dut)
+        leaf = Leaf(vpn=0x400, ppn=0x80000)
+        denied = Op(va=0x400018, tag=2, needs_sq=1, store=1)
+        allowed = Op(va=0x400020, tag=3)
+        await _install(dut, leaf)
+
+        # A clean hit every cycle. Only the first packet's range is bad.
+        _issue(dut, denied)
+        dut.i_iss_range_pending.value = 1
+        await _cycle(dut)
+        assert not int(dut.o_iss_out_valid.value)
+        _issue(dut, allowed)
+        dut.i_range_denied.value = 1
+        await _cycle(dut)
+        _check_refused(dut, denied)
+        assert int(dut.o_iss_out_range_denied.value)
+        dut.i_iss_valid.value = 0
+        dut.i_iss_range_pending.value = 0
+        dut.i_range_denied.value = 0
+        await _cycle(dut)
+        _check(dut, allowed, leaf)
+        assert not int(dut.o_iss_out_cheri.value)
+        await _cycle(dut)
+
+        # Hold the first miss for several cycles. The refusal reaches
+        # the skid while S1 waits for the older operation's walk.
+        miss = Op(va=0x500010, tag=1)
+        other = Leaf(vpn=0x500, ppn=0x80001)
+        _issue(dut, miss)
+        await _cycle(dut)
+        assert int(dut.o_walk_req_valid.value)
+        _issue(dut, denied)
+        dut.i_iss_range_pending.value = 1
+        await _cycle(dut)
+        dut.i_iss_valid.value = 0
+        dut.i_iss_range_pending.value = 0
+        dut.i_range_denied.value = 1
+        await _cycle(dut)
+        dut.i_range_denied.value = 0
+        assert int(dut.o_stall.value)
+        await _install(dut, other)
+        _check(dut, miss, other)
+        assert not int(dut.o_iss_out_cheri.value)
+        await _cycle(dut)
+        _check_refused(dut, denied)
+        assert int(dut.o_iss_out_range_denied.value)
+        await _cycle(dut)
+
+        # Kill a refused miss precisely on the answer and reuse its tag.
+        _issue(dut, Op(va=0x600010, tag=allowed.tag))
+        dut.i_iss_range_pending.value = 1
+        await _cycle(dut)
+        dut.i_iss_valid.value = 0
+        dut.i_iss_range_pending.value = 0
+        dut.i_range_denied.value = 1
+        dut.i_flush_en.value = 1
+        dut.i_flush_tag.value = allowed.tag - 1
+        await Timer(1, unit="ns")
+        assert not int(dut.o_walk_req_valid.value)
+        await _cycle(dut)
+        assert not int(dut.o_iss_out_valid.value)
+        dut.i_flush_en.value = 0
+        dut.i_range_denied.value = 0
+        _issue(dut, allowed)
+        await _cycle(dut)
+        _check(dut, allowed, leaf)
+        assert not int(dut.o_iss_out_cheri.value)
+
+    @cocotb.test()
     async def test_rvy_refused_op_faults_with_its_address(dut: Any) -> None:
         """A refused op takes no bypass, DTLB verdict or walk, and is flagged."""
         await _setup(dut)
@@ -2022,7 +1957,7 @@ def _y_expected(
     if leaf.fault:
         return va, ACCESS, 0, Y_NONE, 0
     mapped = tag_mem or (device and not op.atomic and not y.cap)
-    if not mapped:
+    if not mapped or (y.cap and op.atomic and pa < 0x8000_0000):
         return va, ACCESS, 0, Y_NONE, 0
     # Lowest: a stale capability read generation.
     if load_c and y.yrge and tag_mem and rvy & YR:
@@ -2087,7 +2022,15 @@ _Y_OPS = {
 
 
 async def _y_run(
-    dut: Any, op: Op, y: YOp, leaf: Leaf, rvy: int, a0: int, via_walk: bool
+    dut: Any,
+    op: Op,
+    y: YOp,
+    leaf: Leaf,
+    rvy: int,
+    a0: int,
+    via_walk: bool,
+    *,
+    evict: bool = False,
 ) -> tuple[int, int, int]:
     """Resolve one op against one leaf; return (fault, CHERI cause, clear)."""
     leaf = replace(leaf, vpn=(op.va >> 12) & VPN_MASK)
@@ -2098,6 +2041,10 @@ async def _y_run(
     dut.i_walk_resp_rvy.value = (a0 << 4) | rvy
     if not via_walk:
         await _install(dut, leaf)
+        if evict:
+            # Replace every DTLB entry while keeping this S1 cache set.
+            for i in range(16):
+                await _install(dut, Leaf(vpn=0x610 + i, ppn=0x83000 + i))
     _issue(dut, op)
     await _cycle(dut)
     dut.i_iss_valid.value = 0
@@ -2229,6 +2176,40 @@ if RVY:
             Y_NONE,
             1,
         )
+        _y_drive(dut, YOp())
+        dut.i_walk_resp_rvy.value = 0
+
+    @cocotb.test()
+    async def test_rvy_low_ram_atomic_fault_order(dut: Any) -> None:
+        """An access fault on local RAM precedes a stale read generation."""
+        await _setup(dut)
+        bram = Leaf(vpn=0, ppn=0x10)
+        for via_walk, evict in ((False, False), (False, True), (True, False)):
+            for name in ("LR.Y", "AMOSWAP.Y untagged", "AMOSWAP.Y tagged", "LY"):
+                op, y = _Y_OPS[name]
+                for stale in (True, False):
+                    field = YR | YW | YD | (YRG if stale else 0)
+                    result = await _y_run(
+                        dut,
+                        op,
+                        replace(y, yrge=1),
+                        bram,
+                        field,
+                        0,
+                        via_walk,
+                        evict=evict,
+                    )
+                    if op.atomic:
+                        assert result == (ACCESS, Y_NONE, 0)
+                    elif stale:
+                        assert result == (PAGE, Y_LOAD, 0)
+                    else:
+                        assert result == (NONE, Y_NONE, 0)
+            # A store-side page rule still has priority over physical faults.
+            op, y = _Y_OPS["AMOSWAP.Y tagged"]
+            assert await _y_run(
+                dut, op, replace(y, yrge=1), bram, YR | YRG, 0, via_walk, evict=evict
+            ) == (PAGE, Y_STORE, 0)
         _y_drive(dut, YOp())
         dut.i_walk_resp_rvy.value = 0
 

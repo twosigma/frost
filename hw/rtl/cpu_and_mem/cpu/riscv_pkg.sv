@@ -2300,9 +2300,9 @@ package riscv_pkg;
 
   // RVY: the physical addresses a capability-width access (LY, SY) may use.
   // Every other address is an access fault for it, cause 5 for a load and 7
-  // for a store. This is the one place that decides it: the untranslated
-  // check at MEM_RS issue and the check of a translated address, both in
-  // tomasulo_wrapper, call it. It is cached main memory, where the L1D holds
+  // for a store. The wrapper checks the bare address at MEM_RS issue.
+  // The data MMU checks each translated leaf against this map before
+  // checking the read generation. It is cached main memory, where the L1D holds
   // a tag for every 16-byte granule, and the low block RAM where that has a
   // 16-byte access and a tag store (low_ram_caps): FROST's SoC, through the
   // uncached adapter. The one-cycle local port of cpu_tb and of the RVFI
@@ -2323,8 +2323,8 @@ package riscv_pkg;
   // SY. The coherent L1D serves every atomic and keeps a tag
   // for each granule it holds. Anywhere else the access is an access fault,
   // cause 5 for LR.Y and 7 for SC.Y and AMOSWAP.Y, the causes this core
-  // gives an integer atomic outside pma_atomic_ok. Its two callers are
-  // beside pma_cap_ok's in tomasulo_wrapper.
+  // gives an integer atomic outside pma_atomic_ok. The wrapper checks
+  // bare addresses and the data MMU checks translated addresses.
   function automatic logic pma_cap_atomic_ok(input logic [XLEN-1:0] addr);
     pma_cap_atomic_ok = pma_cached_ok(addr);
   endfunction
@@ -3814,27 +3814,35 @@ package riscv_pkg;
     logic ef;
     logic [YMW-1:0] b, t, a_mid;
     logic a_hi;
-    logic [6:0] sh;
-    logic [XLEN:0] a_top, inc, b_bits, t_bits;
+    logic [5:0] sh;
+    logic [XLEN:0] prefix_mask, prefix, next_prefix, prev_prefix, b_bits, t_bits;
     logic [XLEN:0] base0, base1, top0, top1;
-    logic big;
     ef = meta[YMetaEF];
     b = {meta[13:3], ef ? meta[2:0] : 3'b000};
     t = {d.t_msb, meta[25:17], ef ? meta[16:14] : 3'b000};
     a_mid = YMW'(addr >> d.e);
     a_hi = (a_mid < d.r);
-    sh = 7'(d.e) + 7'(YMW);
-    a_top = ({1'b0, addr} >> sh) << sh;
-    inc = (XLEN + 1)'(1) << sh;
-    b_bits = (XLEN + 1)'(b) << d.e;
-    t_bits = (XLEN + 1)'(t) << d.e;
-    base0 = (a_top + (d.b_hi ? inc : '0)) | b_bits;
-    base1 = (a_top - (d.b_hi ? '0 : inc)) | b_bits;
-    top0 = (a_top + (d.t_hi ? inc : '0)) | t_bits;
-    top1 = (a_top - (d.t_hi ? '0 : inc)) | t_bits;
-    big = (d.e < 6'(YMaxE - 1));
-    if (big && ((top0[XLEN:XLEN-1] - {1'b0, base0[XLEN-1]}) > 2'b01)) top0[XLEN] = !top0[XLEN];
-    if (big && ((top1[XLEN:XLEN-1] - {1'b0, base1[XLEN-1]}) > 2'b01)) top1[XLEN] = !top1[XLEN];
+    sh = d.e;
+    // The correction moves only the prefix above the mantissa. Set
+    // every lower bit for the carry into the next prefix, or clear
+    // them for the borrow from the previous one. Both bounds share
+    // these three prefixes, including wrap in XLEN+1 bits.
+    prefix_mask = (~((XLEN + 1)'(0)) << YMW) << sh;
+    prefix = {1'b0, addr} & prefix_mask;
+    next_prefix = ({1'b0, addr} | ~prefix_mask) + 1'b1;
+    prev_prefix = (prefix - 1'b1) & prefix_mask;
+    b_bits = (XLEN + 1)'(b) << sh;
+    t_bits = (XLEN + 1)'(t) << sh;
+    base0 = (d.b_hi ? next_prefix : prefix) | b_bits;
+    base1 = (d.b_hi ? prefix : prev_prefix) | b_bits;
+    top0 = (d.t_hi ? next_prefix : prefix) | t_bits;
+    top1 = (d.t_hi ? prefix : prev_prefix) | t_bits;
+    // Flipping bit 64 on a negative two-bit difference cancels its
+    // original value, leaving just the borrow from bit 63.
+    if (d.e < 6'(YMaxE - 1)) begin
+      top0[XLEN] = base0[XLEN-1] && !top0[XLEN-1];
+      top1[XLEN] = base1[XLEN-1] && !top1[XLEN-1];
+    end
     ybounds_cand = {top0, top1, XLEN'(base0), XLEN'(base1), a_hi};
   endfunction
   // The selected bounds; a malformed capability decodes to base 0, top 0
@@ -3875,7 +3883,7 @@ package riscv_pkg;
     x_mid = YMW'(a >> d.e) - d.r;
     i_mid = YMW'(inc >> d.e);
     s = {1'b0, x_mid} + {1'b0, i_mid} + (YMW + 1)'(carries[d.e]);
-    hi_mask = ~XLEN'(0) << (7'(d.e) + 7'(YMW));
+    hi_mask = ~(XLEN'(0)) << (7'(d.e) + 7'(YMW));
     hi = inc & hi_mask;
     yrep_inc = !d.malformed && ((d.e >= 6'd50) || (s[YMW] ? (hi == hi_mask) : (hi == '0)));
   endfunction
@@ -3895,13 +3903,13 @@ package riscv_pkg;
     logic [YMW-1:0] x_mid, i_mid;
     logic [YMW:0] s0, s1;
     logic in0, in1;
-    lo_mask = ~(~(YMaxE - 3)'(0) << d.e);
+    lo_mask = ~(~((YMaxE - 3)'(0)) << d.e);
     carry_e = ((a[YMaxE-4:0] & lo_mask) > (~inc[YMaxE-4:0] & lo_mask));
     x_mid = YMW'(a >> d.e) - d.r;
     i_mid = YMW'(inc >> d.e);
     s0 = {1'b0, x_mid} + {1'b0, i_mid};
     s1 = s0 + (YMW + 1)'(1);
-    hi_mask = ~XLEN'(0) << (7'(d.e) + 7'(YMW));
+    hi_mask = ~(XLEN'(0)) << (7'(d.e) + 7'(YMW));
     hi = inc & hi_mask;
     in0 = s0[YMW] ? (hi == hi_mask) : (hi == '0);
     in1 = s1[YMW] ? (hi == hi_mask) : (hi == '0);
@@ -3915,7 +3923,7 @@ package riscv_pkg;
     logic [XLEN-1:0] hi_mask, p, x, z;
     a_hi = (YMW'(a >> d.e) < d.r);
     b_hi = (YMW'(b >> d.e) < d.r);
-    hi_mask = ~XLEN'(0) << (7'(d.e) + 7'(YMW));
+    hi_mask = ~(XLEN'(0)) << (7'(d.e) + 7'(YMW));
     p = XLEN'(1) << (7'(d.e) + 7'(YMW));
     x = a & hi_mask;
     z = b & hi_mask;
@@ -3954,32 +3962,37 @@ package riscv_pkg;
   function automatic ysetb_t ysetbounds(input logic [XLEN-1:0] base, input logic [XLEN-1:0] len,
                                         input logic [XLEN:0] top, input logic [5:0] e);
     logic ie;
-    logic [6:0] sh;
     logic [XLEN:0] mask;
     logic [11:0] b12, t12;
     logic lost_b, lost_t, lost_b1, lost_t1;
-    logic [10:0] t_ie, len_ie, t_ie1;
+    logic [10:0] t_ie, delta, t_ie1;
+    logic grow;
     logic [5:0] e_f, ie_f;
     logic [13:0] bb, tb;
     logic exact;
     ie = (e != 6'd0) || len[12];
-    sh = 7'(e) + 7'd3;
-    mask = ~(~(XLEN + 1)'(0) << sh);
-    b12 = 12'({1'b0, base} >> sh);
-    t12 = 12'(top >> sh);
+    // With an internal exponent three bits always lie below the
+    // mantissa. Remove them before the variable shift.
+    mask = ~((~((XLEN + 1)'(0)) << 3) << e);
+    b12 = 12'(base[XLEN-1:3] >> e);
+    t12 = 12'(top[XLEN:3] >> e);
     lost_b = |({1'b0, base} & mask);
     lost_t = |(top & mask);
     t_ie = t12[10:0] + 11'(lost_t);
-    len_ie = t_ie - b12[10:0];
+    // Rounding adds lost_t to the unrounded length. Only a carry
+    // through its low ten bits changes bit 10. Compute both rounded
+    // tops in parallel, including the discarded bit on growth.
+    delta = t12[10:0] - b12[10:0];
+    grow = delta[10] ^ (lost_t && (&delta[9:0]));
     lost_b1 = lost_b | b12[0];
-    lost_t1 = lost_t | t_ie[0];
+    lost_t1 = lost_t | t12[0];
     t_ie1 = t12[11:1] + 11'(lost_t1);
     if (!ie) begin
       bb = base[13:0];
       tb = top[13:0];
       exact = 1'b1;
       e_f = 6'd0;
-    end else if (len_ie[10]) begin
+    end else if (grow) begin
       // Rounding grew the length past the mantissa: one exponent higher.
       bb = {b12[11:1], 3'b000};
       tb = {t_ie1, 3'b000};
@@ -3991,7 +4004,8 @@ package riscv_pkg;
       exact = !(lost_b || lost_t);
       e_f = e;
     end
-    ie_f = 6'(YMaxE) - e_f;
+    // Select the encoded exponent alongside the mantissas.
+    ie_f = grow ? (6'(YMaxE - 1) - e) : (6'(YMaxE) - e);
     ysetbounds = {
       !ie, tb[11:3], ie ? ie_f[5:3] : tb[2:0], bb[13:3], ie ? ie_f[2:0] : bb[2:0], exact, ie, e_f
     };
@@ -3999,7 +4013,7 @@ package riscv_pkg;
 
   // YAMASK's result from the encode of [0, len).
   function automatic logic [XLEN-1:0] yamask(input ysetb_t sb);
-    yamask = sb.ie ? (~XLEN'(0) << (7'(sb.e) + 7'd3)) : ~XLEN'(0);
+    yamask = sb.ie ? (~(XLEN'(0)) << (7'(sb.e) + 7'd3)) : ~(XLEN'(0));
   endfunction
 
   // The permission bit field of YPERMR and YPERMC (acperm_bit_field with
@@ -4459,10 +4473,10 @@ package riscv_pkg;
   endfunction
 `endif
 
-  // The same checks, data range and cache block, in the form the access
-  // issuing from MEM_RS takes:
-  // the authority is the base register and the effective address is its
-  // address plus a 12-bit signed offset. yaccess_rel_ok equals
+  // Reference for the staged MEM_RS data range and cache block checks
+  // in capability pointer mode. The authority is the base register and
+  // the effective address is its address plus a 12-bit signed offset.
+  // yaccess_rel_ok equals
   // yaccess_range_ok (is_block clear) or yaccess_block_ok (is_block set) of
   // yaccess_decode(authority) at authority.addr + offset, for every input
   // (formal/rvy_access_equiv.sby, tasks rel_*; formal/mem_auth_miter).

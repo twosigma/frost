@@ -93,10 +93,11 @@ the right line on every stable poll.
 Each UE must give a precise cause-5 fault on the labelled load with the
 requested address in mtval. The memory error unit must record one read
 SLVERR (AXI_ERR bits 2 through 0 equal 4) and retain the five-bit response ID in
-bits 12 through 8 with all higher bits zero. Successful reads have no AXI error record. The CPU
-checks their data. The script records the UE latch and both capture halves
-before clearing UE through JTAG. It allows at least three polls for the
-reader to observe UE low. See [PG150 error reporting](https://docs.amd.com/r/en-US/pg150-ultrascale-memory-ip/AXI4-Lite-Slave-Control/Status-Register-Interface-Block).
+bits 12 through 8 with all higher bits zero. Successful reads leave the AXI
+error record unchanged. The CPU checks their data. The script records the UE
+latch and both capture halves before clearing UE through JTAG. It allows
+at least three polls for the reader to observe UE low. See
+[PG150 error reporting](https://docs.amd.com/r/en-US/pg150-ultrascale-memory-ip/AXI4-Lite-Slave-Control/Status-Register-Interface-Block).
 
 The [reference pairs](x3_ecc_checks.tcl) cover both groups, both bank
 bits, column and row carries, a high-half row bit and the final line.

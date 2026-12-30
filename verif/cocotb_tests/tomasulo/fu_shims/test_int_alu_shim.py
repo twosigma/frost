@@ -14,7 +14,8 @@
 
 """Integer ALU shim tests.
 
-The ALU is combinational, so results need no polling loop.
+Address changes get one preparation cycle before issue. All results are
+sampled in the issue cycle.
 """
 
 import random
@@ -22,6 +23,7 @@ from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
+from cocotb.triggers import Timer
 
 from .fp_shim_interface import _parse_instr_op_enum
 from .int_alu_shim_interface import IntAluShimInterface
@@ -1047,17 +1049,26 @@ if RVY:
         imm: int | None = None,
     ) -> int:
         """Issue one operation and return its whole result."""
-        iface.drive_issue(
-            valid=True,
-            rob_tag=7,
-            op=_op(name),
-            src1_value=src1,
-            src2_value=src2,
-            imm=imm or 0,
-            use_imm=imm is not None,
-        )
-        await iface.step()
+
+        def drive(valid: bool) -> None:
+            iface.drive_issue(
+                valid=valid,
+                rob_tag=7,
+                op=_op(name),
+                src1_value=src1,
+                src2_value=src2,
+                imm=imm or 0,
+                use_imm=imm is not None,
+            )
+
+        if name.startswith(("YADD", "YSH")):
+            drive(False)
+            await iface.step()
+            assert not iface.read_fu_complete()["valid"]
+        drive(True)
+        await Timer(1, unit="ps")
         result = iface.read_fu_complete()
+        await iface.step()
         iface.clear_issue()
         assert result["valid"] is True and result["tag"] == 7
         assert result["exception"] is False

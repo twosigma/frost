@@ -5,21 +5,21 @@ cover
 [options]
 bmc: mode bmc
 cover: mode cover
-depth 1
+depth 3
 
 [engines]
 smtbmc boolector
 
 [script]
 # RVY (FROST_RVY=1): an access its authority refuses at MEM_RS issue enters the
-# memory pipeline only as a fault (mem_auth_boundary.sv). Combinational: depth 1
-# covers every input.
+# memory pipeline only as a fault (mem_auth_boundary.sv). Three steps check one transition
+# from arbitrary state and both sides of the issue gates.
 read_slang --top mem_auth_boundary --single-unit -DFORMAL -DFROST_RVY=1 riscv_pkg.sv mem_auth_boundary.sv
 hierarchy -top mem_auth_boundary
 script free_undefined.ys
 prep -top mem_auth_boundary
-select -assert-count 6 t:$check r:FLAVOR=assert %i
-select -assert-count 2 t:$check r:FLAVOR=cover %i
+select -assert-count 15 t:$check r:FLAVOR=assert %i
+select -assert-count 5 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

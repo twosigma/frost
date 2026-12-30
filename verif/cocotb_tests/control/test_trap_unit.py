@@ -60,6 +60,8 @@ def _drive_defaults(dut: Any) -> None:
     dut.i_lcof_pending.value = 0
     dut.i_exception_valid.value = 0
     dut.i_exception_cause.value = 0
+    if RVY:
+        dut.i_exception_pcc_fault.value = 0
     dut.i_exception_tval.value = 0
     dut.i_exception_tval_pm_mode.value = 0
     dut.i_exception_tval_virt.value = 0
@@ -299,10 +301,15 @@ async def _check_timer_at_withdrawal(
 
     # Register a head exception on the arming edge, so it competes with
     # the timer exactly when the higher-priority external level falls.
-    exception = contender == "exception"
+    exception = contender in ("exception", "pcc")
     dut.i_exception_cause.value = (
         2 if supervisor else 8
     )  # Illegal instruction or U ECALL.
+    if contender == "pcc":
+        dut.i_exception_cause.value = 12
+        dut.i_exception_tval.value = 0x3002
+        dut.i_exception_pcc_fault.value = 1
+        dut.i_medeleg.value = 1 << 32
     pending.value = 0b110
     for cycle in range(2):
         dut.i_exception_valid.value = int(exception and cycle == 1)
@@ -396,6 +403,39 @@ async def test_vectored_entry_after_simultaneous_withdrawals(dut: Any) -> None:
             assert int(dut.o_trap_entry_target.value) == base + 4 * cause
             assert int(dut.o_trap_target.value) == base + 4 * cause
             await RisingEdge(dut.i_clk)
+
+
+@cocotb.test()
+async def test_retry_after_last_source_withdraws(dut: Any) -> None:
+    """When the retry set empties, only a previously sampled level can win."""
+    start_clock_low(dut, 10)
+    for supervisor in (False, True):
+        await _reset(dut)
+        dut.i_priv.value = PRIV_U
+        dut.i_mie.value = sum(1 << i for i in (11, 3, 7, 9, 1, 5))
+        dut.i_mideleg_s.value = 0b111 if supervisor else 0
+        dut.i_mtvec.value = 0x103D
+        dut.i_stvec.value = 0x503D
+        pending = dut.i_s_pending if supervisor else dut.i_interrupts
+
+        # Arm with external and software pending. Dropping external leaves
+        # software in the retry set while the timer is sampled. Next drop
+        # software and restore external on the very same edge.
+        for levels in (0b101, 0b101, 0b011, 0b110):
+            pending.value = levels
+            await FallingEdge(dut.i_clk)
+            _check_retry_hold(dut)
+            await RisingEdge(dut.i_clk)
+
+        # Both levels are still pending. Only the timer survived the sample.
+        await FallingEdge(dut.i_clk)
+        cause, base = (5, 0x503C) if supervisor else (7, 0x103C)
+        assert dut.o_trap_taken.value
+        assert int(dut.o_trap_save_s.value) == supervisor
+        assert int(dut.o_trap_save_m.value) == (not supervisor)
+        assert int(dut.o_trap_cause.value) == (1 << 63) | cause
+        assert int(dut.o_trap_target.value) == base + 4 * cause
+        await RisingEdge(dut.i_clk)
 
 
 @cocotb.test()
@@ -1533,6 +1573,36 @@ if RVY:
     async def test_device_read_shield_does_not_defer_exceptions(dut: Any) -> None:
         """An illegal-instruction exception takes with the device shield active."""
         await _check_head_shield_exception(dut, "device_read", 2)
+
+    @cocotb.test()
+    async def test_pending_pcc_exception_loses_to_interrupt(dut: Any) -> None:
+        """The armed machine timer wins over a registered delegated PCC exception."""
+        await _check_timer_at_withdrawal(dut, supervisor=False, contender="pcc")
+
+    @cocotb.test()
+    async def test_pcc_fault_follows_registered_exception(dut: Any) -> None:
+        """Override fetch faults alone and delegate by the final cause."""
+        start_clock_low(dut, 10)
+        for raw in (1, 12, 2, 4, 13, 33):
+            for fault in (False, True):
+                await _reset(dut)
+                dut.i_priv.value = PRIV_U
+                dut.i_medeleg.value = 1 << 32
+                dut.i_exception_valid.value = 1
+                dut.i_exception_cause.value = raw
+                dut.i_exception_pcc_fault.value = fault
+                dut.i_exception_tval.value = 0x3002
+                await RisingEdge(dut.i_clk)
+                dut.i_exception_valid.value = 0
+                dut.i_exception_pcc_fault.value = not fault
+                dut.i_exception_tval.value = 0xDEAD
+                await Timer(1, unit="ns")
+                override = fault and raw in (1, 12)
+                assert dut.o_trap_taken.value
+                assert int(dut.o_trap_to_s.value) == int(override)
+                assert int(dut.o_trap_cause.value) == (32 if override else raw)
+                assert int(dut.o_trap_value.value) == (0 if override else 0x3002)
+                assert int(dut.o_trap_pc.value) == 0x3000
 
     @cocotb.test()
     async def test_rvy_cheri_causes_delegate_by_their_own_medeleg_bit(dut: Any) -> None:

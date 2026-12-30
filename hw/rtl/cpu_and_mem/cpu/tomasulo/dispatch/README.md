@@ -101,8 +101,10 @@ flags from ID select, and becomes an RS operand:
   producer tag, including done repair on channels 1 and 4. This also works
   if the load overwrites `rs`. The ADDI still allocates, renames, executes
   and retires normally. ADDIW can sign-extend and never qualifies.
-- `add rd,x0,rs` ahead of the same LD needs no select here. With `cpu_ooo`'s
-  `MOV_LOAD_STEER` (on by default), `i_rs1_addr_2` already names `rs`, so the
+- Both shortcuts require integer pointer mode. A load in capability
+  pointer mode waits for the move's untagged result in `rd`.
+- `add rd,x0,rs` ahead of the same LD needs no select here. When ID steers
+  the pair with `MOV_LOAD_STEER`, `i_rs1_addr_2` already names `rs`, so the
   LD takes `rs`'s ordinary lookup and channel 4 repairs the producer that
   channel 2 repairs for the move. If `rs` is `rd` the intra-bundle check still
   matches, and the LD waits for the move.
@@ -121,8 +123,8 @@ needs an LQ or SQ entry (`needs_lq`, `needs_sq`, from the operand classifier).
 An illegal instruction, an FS=Off FP load or store among them, or a fetch fault
 needs neither, whatever its bytes decode as: it goes to INT_RS to raise its
 exception, so it never waits for a full queue. The external `i_hold` input
-(driven by early back-end recovery and the misaligned-access engine) blocks
-firing too. `o_status` gives each slot-1 resource its own flag, plus
+blocks firing during early back-end recovery, a misaligned-access engine
+hold, or interrupt qualification after a CSR write. `o_status` gives each slot-1 resource its own flag, plus
 `slot2_block_*` flags for cycles where slot 2 alone holds the bundle, so the
 [counter aggregator](../../cpu_ooo/perf/perf_counter_aggregator.sv) can count
 those causes directly. The external hold has no flag of its own.

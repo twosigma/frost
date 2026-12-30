@@ -12,12 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The issue-boundary harness proves tomasulo_wrapper's own statements.
+"""The issue-boundary harness proves the statements from the wrapper and data MMU.
 
-formal/mem_auth_boundary.sv copies, between COPY markers, the wrapper's
+formal/mem_auth_boundary.sv copies, between COPY markers, the RTL
 statements that keep a refused access out of the memory pipeline; each copy
-must appear verbatim (up to white space) in the wrapper, so the proof is of the
-RTL and a changed gate in the wrapper fails here until the harness follows it.
+must appear verbatim (up to white space) in the source, so the proof is of the
+RTL and a changed gate fails here until the harness follows it.
 """
 
 import re
@@ -28,6 +28,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 HARNESS = ROOT / "formal/mem_auth_boundary.sv"
 WRAPPER = ROOT / "hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv"
+DMMU = ROOT / "hw/rtl/cpu_and_mem/cpu/mmu/dmmu.sv"
 
 
 def _copies() -> list[tuple[str, str]]:
@@ -55,12 +56,26 @@ def test_harness_copies_every_gate() -> None:
         "store_update_without_pma",
         "lq_fault_kind",
         "dmmu_i_iss_cheri",
+        "dmmu_i_iss_range",
         "dmmu_store_ok",
+        "cap_infinite",
+        "pending",
+        "wait_for_decode",
+        "endpoints",
+        "capture_addresses",
+        "capture_bounds",
+        "range_ok",
+        "check_span",
+        "initial_refusal",
+        "bare_cap_region_ok",
+        "bare_refusal",
+        "cap_region_denied",
     ]
 
 
 @pytest.mark.parametrize(("name", "body"), _copies())
 def test_harness_copy_matches_wrapper(name: str, body: str) -> None:
-    """Each copy appears verbatim, up to white space, in the wrapper."""
-    wrapper = " ".join(WRAPPER.read_text(encoding="utf-8").split())
-    assert body in wrapper, f"{name}: the harness copy differs from tomasulo_wrapper.sv"
+    """Each copy appears verbatim, up to white space, in its source."""
+    src = DMMU if name == "cap_region_denied" else WRAPPER
+    rtl = " ".join(src.read_text(encoding="utf-8").split())
+    assert body in rtl, f"{name}: the harness copy differs from {src.name}"

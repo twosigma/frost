@@ -32,7 +32,7 @@ from cocotb.triggers import Timer
 
 from cocotb_tests.cpu_structs import PTW_RESP_FIELDS
 from cocotb_tests.vector.test_vec_head_mmu import FU_COMPLETE_FIELDS
-from cocotb_tests.vector.test_vec_vmu import edge, put
+from cocotb_tests.vector.memory_ports import edge, put
 from cocotb_tests.vector.vector_options import vector_option
 from config import RVY, RVY_HYBRID
 from models.rvy_cap_model import AP_LO, AP_R, AP_W, CT_BIT, ROOT_META, decode, pack

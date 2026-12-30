@@ -2413,6 +2413,9 @@ module frost_rvfi_platform #(
   // Keep packed DMA port arrays at module scope so Yosys read_verilog
   // resolves the width of each port select in the cached-tier generate.
   localparam int unsigned DmaPorts = 3;
+  // Only the tag controller can use the reserved tail of physical DDR.
+  localparam longint unsigned DmaApertureBytes = riscv_pkg::RvyTagTable ?
+      riscv_pkg::PmaCachedLimit - riscv_pkg::DdrBase : CACHED_SIZE_BYTES;
   localparam int unsigned DmaAxiAddrBits = 64;
   localparam int unsigned DmaAxiDataBits = 8 * L1LineBytes;
   localparam int unsigned DmaUpIdBits = 3;
@@ -2867,7 +2870,7 @@ module frost_rvfi_platform #(
         .ADDR_WIDTH(riscv_pkg::PhysAddrBits),
         .LINE_BYTES(L1LineBytes),
         .APERTURE_BASE(64'(CACHED_BASE)),
-        .APERTURE_BYTES(CACHED_SIZE_BYTES),
+        .APERTURE_BYTES(DmaApertureBytes),
         .TICK_DEFAULT(CLK_FREQ_HZ / 1_000_000),
         .RAW_LOOPBACK(RAW_LOOPBACK),
         .DMA_AXI_ADDR_BITS(DmaAxiAddrBits),
@@ -2954,7 +2957,7 @@ module frost_rvfi_platform #(
         .LINE_BYTES(L1LineBytes),
         .ID_BITS(2),
         .APERTURE_BASE(64'(CACHED_BASE)),
-        .APERTURE_BYTES(CACHED_SIZE_BYTES),
+        .APERTURE_BYTES(DmaApertureBytes),
         .DMA_AXI_ADDR_BITS(DmaAxiAddrBits),
         .DMA_AXI_ID_BITS(DmaUpIdBits)
     ) dma_engine (
@@ -3166,7 +3169,7 @@ module frost_rvfi_platform #(
         .LINE_ADDR_WIDTH(riscv_pkg::PhysAddrBits),
         .LINE_ID_BITS(DmaLineIdBits),
         .REGION_BASE(64'(CACHED_BASE)),
-        .REGION_BYTES(CACHED_SIZE_BYTES)
+        .REGION_BYTES(DmaApertureBytes)
     ) dma_bridge (
         .i_clk(i_clk),
         .i_rst(rst_core),

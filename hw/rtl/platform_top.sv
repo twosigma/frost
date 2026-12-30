@@ -295,6 +295,10 @@ module platform_top #(
     // Core-domain synchronous active-high reset for external board blocks
     // sharing i_clk.
     output logic o_soc_rst,
+`ifdef FROST_RVY
+    // The board image loader waits for pre-reset AXI responses to drain.
+    output logic o_cpu_axi_idle,
+`endif
 
     // Optional external AXI4 DMA slave ports (EXT_DMA_PORTS > 0). Flat
     // per-port vectors: port p occupies [p*W +: W].
@@ -571,7 +575,11 @@ module platform_top #(
       .o_debug_commit_valid(debug_commit_valid),
       .o_fatal_error(fatal_error),
       .o_fatal_addr(fatal_addr),
+`ifdef FROST_RVY
+      .o_axi_idle(o_cpu_axi_idle),
+`else
       .o_axi_idle(),
+`endif
       .i_coherent_req_valid(coherent_req_valid),
       .o_coherent_req_ready(coherent_req_ready),
       .i_coherent_req_write(coherent_req_write),

@@ -37,11 +37,17 @@ owner. The advance check uses the live slots sampled at the prior edge.
 The write buffer names the beats of the stores that have left the queue
 (see [Loads](#write-buffer)).
 
-The scan in [`sq_forwarding_unit.sv`](sq_forwarding_unit.sv) works at
-dword granularity, following the
-[data-tier bus contract](../../../../README.md#data-tier-bus-contract): two
-accesses conflict when they fall in the same aligned dword and their byte
-masks intersect.
+The scan in [`sq_forwarding_unit.sv`](sq_forwarding_unit.sv) follows the
+[data-tier bus contract](../../../../README.md#data-tier-bus-contract).
+Two scalar accesses conflict when they fall in the same aligned dword
+and their byte masks intersect.
+
+With RVY the scan compares the block address once per entry and uses the
+low six bits to determine overlap within it. If either access transfers a
+capability, both dwords of its 16-byte granule conflict. Only a capability
+store can forward a capability load, including the stored tag. A scalar
+store to either half makes the capability load wait for memory. A scalar
+load also waits behind a capability store.
 
 | Outcome | When | The load then |
 |---------|------|---------------|
@@ -151,10 +157,10 @@ A precise uncommitted entry is uncached and cannot use buffered overlap, so
 its permission does not pass through the overlapping launch checks. Shared
 ROB-head permission and shield checks qualify the precise arm after its
 per-entry decisions have been reduced. Uncached
-completion includes the last-beat decision before address classification;
-every cached launch completes its entry. These are the same launch and
-completion conditions with no added state or cycles.
-Every store is a single 64-bit beat: sub-dword data is replicated across the
+completion includes the last-beat decision before address classification.
+A cached launch advances the drain cursor. Its acknowledgement frees the SQ
+entry.
+A scalar store uses one 64-bit beat. Sub-dword data is replicated across the
 beat and the byte strobe selects the lanes. A `cbo.zero` entry keeps `rs1`
 as its address. A cached block launches one write at the naturally aligned
 block base with zero data, every strobe set and `o_coherent_write_zero`.
@@ -289,7 +295,9 @@ Only buffered intervals use the following absorption and drain rules.
   (a zero entry: one 64-byte block). A plain store merges into the youngest
   entry when that entry is of the same sector, unsealed and not a zero entry;
   otherwise it allocates at the tail. Byte masks keep the latest value of
-  each byte.
+  each byte. With RVY, each dword prepares its data and strobes beside
+  the sector match. A capability writes both halves of one granule.
+  Allocation replaces the masks. Merging updates just the selected bytes.
 - **Drain.** The oldest unsent entry writes one dword per cycle (the 64-bit
   beat and strobe of the data-tier bus) under the L1D's store credit, with at
   most two writes outstanding; a zero entry writes its block alone, with
@@ -310,7 +318,8 @@ Only buffered intervals use the following absorption and drain rules.
   buffer, or an uncached store, SC or Zicbom waiting at the SQ cursor forces
   even an open youngest entry to drain when the port allows it. Each drain
   carries its own registered L0 index bits and write-through permission.
-  The SQ registers those fields for direct writes.
+  For direct writes, the SQ registers the write-through permission and
+  derives the index bits from the registered address.
 - **Pass-through.** SC, MMIO, uncached and Svpbmt NC/IO writes go straight to
   the router. The buffer's valid entries join the L1D's store records in the
   SQ's `i_coherent_store_pending`, so those writes launch only with the buffer
@@ -428,6 +437,8 @@ and permits the oldest outstanding beat to complete after any delay. It
 excludes pass-through writes. Its `scan_bmc` task compares the load verdict, the
 forwarded bytes and `o_fill_veto` with a byte-by-byte walk of the entries over
 one edge from any buffer state, and `scan_cover` reaches five scenarios.
+With RVY, `rvy_scan_bmc` checks the forwarded tag and the data and mask
+of an arbitrary byte after allocation, merging or no write.
 `formal/tomasulo_wbuf_fill.sby` runs the real LQ, L0 and buffer in the wrapper
 and proves by induction that a cached read launched beside a buffered byte of
 its dword never fills the L0, even after the entry is freed.

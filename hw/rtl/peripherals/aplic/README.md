@@ -9,10 +9,10 @@ external interrupt (SEIP). With MSI support enabled, either domain can instead
 forward interrupts as 32-bit writes to the harts' IMSIC interrupt files.
 Software sees two separate controllers, one per domain, as OpenSBI and Linux
 expect from a device tree with one `riscv,aplic` node per domain. The SoC
-enables MSI support with five sources and one IDC per configured hart in each domain. Both
-domains reset to direct mode; firmware selects MSI delivery for Linux. The
-machine domain is at `0x4400_0000` and the supervisor domain at
-`0x4400_8000`.
+enables MSI support with five sources and one IDC per configured hart in each
+domain. Both domains reset to direct mode. Linux selects MSI delivery for the
+supervisor domain from its device tree. The machine domain is at `0x4400_0000`
+and the supervisor domain at `0x4400_8000`.
 
 ## Parameters
 
@@ -97,10 +97,10 @@ control regions. Every register is 32 bits wide.
 | `0x3004` + 4(i-1) | `target[i]` | Hart index in bits 31:18; IPRIO in bits 7:0 in direct mode, EIID in bits 10:0 in MSI mode |
 | `0x4000` + 32h | IDC of hart index h | The five registers below |
 
-A write naming a source that is not active in the domain, by a bit or by
-number, has no effect on that source. Bits and registers of sources that do not
-exist, such as bit 0 of `setip[0]`, read zero. Every other offset in a region
-reads zero and ignores writes.
+Pending and enable writes, by bit or by source number, affect only sources
+active in the domain. Bits and registers of nonexistent sources, such as bit
+0 of `setip[0]`, read zero. Reserved offsets in a region read zero and
+ignore writes.
 
 Each interrupt delivery control (IDC) structure has these registers:
 
@@ -318,8 +318,8 @@ and `S_BASE_ADDR = 0x48100000`, so the four APLIC reset parameters are
 Hart 1 uses base + `0x1000` in each region.
 
 OpenSBI programs these registers only when the root APLIC node has
-`msi-parent`. It skips the writes when L is set, and Linux never programs
-the root registers. Locking the addresses at reset therefore also supports
+`msi-parent`. It skips the writes when L is set. Supervisor-mode Linux leaves
+the root address registers alone. Locking the addresses at reset also supports
 a root domain in direct mode with a supervisor domain in MSI mode. The
 module's default reset parameters remain zero for standalone use; the SoC
 must supply the locked values above.

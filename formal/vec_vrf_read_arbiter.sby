@@ -34,7 +34,7 @@ copies: chparam -set CHECK_COPIES 1 vec_vrf_read_arbiter_formal
 hierarchy -top vec_vrf_read_arbiter_formal
 script free_undefined.ys
 prep -top vec_vrf_read_arbiter_formal
-copies: select -assert-count 14 t:$check r:FLAVOR=assert %i
+copies: select -assert-count 15 t:$check r:FLAVOR=assert %i
 control: select -assert-count 3 t:$check r:FLAVOR=cover %i
 bmc: select -assert-count 4 t:$check r:FLAVOR=assert %i
 cover: select -assert-count 7 t:$check r:FLAVOR=cover %i

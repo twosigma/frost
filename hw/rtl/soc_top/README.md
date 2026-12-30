@@ -26,6 +26,14 @@ or none. Any enable writes the whole instruction word. The data copy updates
 only the enabled bytes, so a partial write can leave the copies different.
 The JTAG loader, boot path and debug slice writer use whole-word writes.
 Debug stores use the slice writer to mirror data into instruction memory.
+
+With RVY the data BRAM window keeps one capability tag per 16 bytes.
+The tag store samples both RAM ports together, then arbitrates the
+registered requests. A same-granule programming write wins over a CPU
+write or read. A capability load requests its tag with the second dword
+and waits for the tag before presenting the response. RUSER carries it
+on the addressed granule's lane. A CPU reset sweeps the tags clear.
+
 The SoC instantiates the instruction memory in data-only mode.
 The CPU performs fetch predecode after the AXI response. Normal CPU
 stores do not silently rewrite the separate instruction copy.
@@ -307,7 +315,7 @@ Setting `EXT_DMA_PORTS` above zero appends external 256-bit AXI4 DMA slave
 ports (with `EXT_DMA_ID_BITS`-wide IDs) to `axi_mux`, each behind an
 `axi_register_slice` on `i_clk` and `o_soc_rst`. Setting `EXTERNAL_MAC=1`
 omits the internal `nic_mac_10g` block and exports the primary `nic_engine`'s
-core-clock 64-bit AXI4-Stream TX/RX and MAC sideband ports to the SoC
+SoC-clock 64-bit AXI4-Stream TX/RX and MAC sideband ports to the SoC
 boundary.
 `axi_mux` joins the masters, round-robin per burst, and
 `axi_coherent_bridge` turns their bursts into line requests on `cpu_top`'s
