@@ -10092,7 +10092,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="l2tlb",
         description=(
             "Second-level TLB: ASID and global entries, superpages, every SFENCE.VMA "
-            "form, 512-page and 32-superpage residency, a random run against a reference and high-PPN endpoint retries"
+            "form, 512-page and 32-superpage residency, speculative miss backpressure, "
+            "a random run against a reference and high-PPN endpoint retries"
         ),
     ),
     "soc_vcu118": CocotbRunConfig(
