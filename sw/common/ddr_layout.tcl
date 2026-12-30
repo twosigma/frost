@@ -41,14 +41,19 @@ proc frost_ddr_data_bytes {ddr_bytes} {
 # master's hw_axi object, not on the transactions: STATUS.BRESP for writes and
 # STATUS.RRESP for reads, as of refresh_hw_axi. A caller that queues several
 # transactions queues them at ascending addresses, so that a queue which reaches
-# refused memory also ends there.
-proc frost_run_ddr_txns {axi pattern property} {
+# refused memory also ends there. response_var, when given, is set to the
+# response that was read, or to "" when the master reports none.
+proc frost_run_ddr_txns {axi pattern property {response_var ""}} {
     set failed [catch {run_hw_axi [get_hw_axi_txns $pattern]} message]
     set response ""
     catch {
         set master [get_hw_axis $axi]
         refresh_hw_axi $master
         set response [get_property $property $master]
+    }
+    if {$response_var ne ""} {
+        upvar 1 $response_var seen
+        set seen $response
     }
     if {$response eq ""} {
         puts "WARNING: $axi reports no $property, so no response was checked"
