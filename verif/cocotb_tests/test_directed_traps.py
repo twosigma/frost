@@ -3081,13 +3081,23 @@ if RVY:
         cpu.reset = 0
         bad = 0x18C0357B  # sc.y a0, a2, (x0) is reserved in capability mode
         words = {0: 0x5600007B if RVY_HYBRID else NOP_INSTRUCTION, 4: bad}
+        saw_reserved = False
         for _ in range(1024):
             cpu.instruction = words.get(int(dut.o_pc.value), NOP_INSTRUCTION)
-            if core.head_valid.value:
+            # YMODESW discards the integer-mode copy, where x0 is a legal
+            # base. Check the refetched instruction in capability mode.
+            if (
+                core.head_valid.value
+                and core.rob_trap_pc.value == 4
+                and not core.flush_all.value
+            ):
+                assert not core.rvy_int_mode.value
                 assert not core.rob_head_is_amo.value
                 assert not core.trap_amo_shield.value
                 assert not core.rob_head_mem_atomic.value
+                saw_reserved = True
             if core.csr_file_inst.mcause.value == 2:
+                assert saw_reserved
                 assert int(core.csr_file_inst.mepc.value) & MASK_XLEN == 4
                 assert int(core.csr_file_inst.mtval.value) == bad
                 return
