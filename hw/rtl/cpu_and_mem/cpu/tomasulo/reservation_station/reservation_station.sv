@@ -682,6 +682,7 @@ module reservation_station #(
   // It presents a one-shot valid when fu_ready is high; branch words may
   // come from the tag-indexed side RAM.
 
+`ifdef FROST_RVY
   // INT_RS keeps an address-changing operation resident for one extra
   // edge. The shim samples the address then checks representability.
   // Treat that edge as backpressure on just this port. The payload,
@@ -691,13 +692,13 @@ module reservation_station #(
   wire fu_ready_2 = i_fu_ready_2 && !prepare_addr_2;
 
   function automatic logic needs_address(input logic [riscv_pkg::InstrOpWidth-1:0] op);
-`ifdef FROST_RVY
     needs_address = TRACK_INT_WRITEBACK_HINT && riscv_pkg::rvy_is_alu_op(op) &&
         (op != riscv_pkg::YMV);
-`else
-    needs_address = 1'b0;
-`endif
   endfunction
+`else
+  wire fu_ready = i_fu_ready;
+  wire fu_ready_2 = i_fu_ready_2;
+`endif
 
   logic stage2_valid;
   logic [ReorderBufferTagWidth-1:0] stage2_rob_tag;
@@ -2040,10 +2041,12 @@ module reservation_station #(
   localparam bit Port1HintIsPresence = PREPARE_ISSUE_CONTROLS && DUAL_ISSUE &&
       TRACK_INT_WRITEBACK_HINT && B2B_WAKEUP && !B2B_EXTERNAL_LANES;
 
+`ifdef FROST_RVY
   // A resident producer can wake a consumer only once its checked
   // result is available. Apply the same mask to local and exported
   // copies, including those for the memory and multiply stations.
   wire [1:0] result_ready = {~prepare_addr_2, ~prepare_addr};
+`endif
   localparam int unsigned B2bCopies = ISSUE_CDB_TAG_BANKS + B2B_LANE_EXPORTS;
   (* keep = "true", equivalent_register_removal = "no" *)
   logic [B2bCopies-1:0] b2b_valid_bank_0, b2b_valid_bank_1;
@@ -2053,6 +2056,7 @@ module reservation_station #(
   logic [B2bCopies-1:0] b2b_admitted_bank_0, b2b_admitted_bank_1;
   for (genvar c = 0; c < (B2B_LANE_EXPORTS > 0 ? B2B_LANE_EXPORTS : 1); c++) begin : gen_b2b_export
     if (c < B2B_LANE_EXPORTS) begin : gen_copy
+`ifdef FROST_RVY
       assign o_b2b_lane_valid[c] = result_ready & {
         b2b_valid_bank_1[ISSUE_CDB_TAG_BANKS+c], b2b_valid_bank_0[ISSUE_CDB_TAG_BANKS+c]
       };
@@ -2060,6 +2064,15 @@ module reservation_station #(
         b2b_admitted_bank_1[ISSUE_CDB_TAG_BANKS+c],
         b2b_admitted_bank_0[ISSUE_CDB_TAG_BANKS+c]
       };
+`else
+      assign o_b2b_lane_valid[c] = {
+        b2b_valid_bank_1[ISSUE_CDB_TAG_BANKS+c], b2b_valid_bank_0[ISSUE_CDB_TAG_BANKS+c]
+      };
+      assign o_b2b_lane_admitted[c] = {
+        b2b_admitted_bank_1[ISSUE_CDB_TAG_BANKS+c],
+        b2b_admitted_bank_0[ISSUE_CDB_TAG_BANKS+c]
+      };
+`endif
       assign o_b2b_lane_tag[c] = {
         b2b_tag_bank_1[ISSUE_CDB_TAG_BANKS+c], b2b_tag_bank_0[ISSUE_CDB_TAG_BANKS+c]
       };
@@ -2146,10 +2159,17 @@ module reservation_station #(
     assign b2b_admitted_bank_0 = b2b_valid_bank_0 & {B2bCopies{i_b2b_allow}};
     assign b2b_admitted_bank_1 = b2b_valid_bank_1 & {B2bCopies{i_b2b_allow}};
   end
+`ifdef FROST_RVY
   wire [ISSUE_CDB_TAG_BANKS-1:0] b2b_match_valid_0 =
       b2b_admitted_bank_0[ISSUE_CDB_TAG_BANKS-1:0] & {ISSUE_CDB_TAG_BANKS{result_ready[0]}};
   wire [ISSUE_CDB_TAG_BANKS-1:0] b2b_match_valid_1 =
       b2b_admitted_bank_1[ISSUE_CDB_TAG_BANKS-1:0] & {ISSUE_CDB_TAG_BANKS{result_ready[1]}};
+`else
+  wire [ISSUE_CDB_TAG_BANKS-1:0] b2b_match_valid_0 =
+      b2b_admitted_bank_0[ISSUE_CDB_TAG_BANKS-1:0];
+  wire [ISSUE_CDB_TAG_BANKS-1:0] b2b_match_valid_1 =
+      b2b_admitted_bank_1[ISSUE_CDB_TAG_BANKS-1:0];
+`endif
   (* keep = "true" *) logic [DEPTH-1:0] src1_b2b_0, src1_b2b_1, src2_b2b_0, src2_b2b_1;
   (* keep = "true" *) logic [DEPTH-1:0] src1_b2b_or_ready, src2_b2b_or_ready;
   for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_b2b_match
@@ -3514,11 +3534,16 @@ module reservation_station #(
   assign o_issue.is_jal = stage2_is_jal;
   assign o_issue.is_jalr = stage2_is_jalr;
   assign o_issue_is_jalr = stage2_is_jalr;
+`ifdef FROST_RVY
   always_ff @(posedge i_clk) begin
     prepare_addr <= i_rst_n && issue_fire && needs_address(pl_op_bits);
   end
   assign o_issue_staged = stage2_valid && !prepare_addr;
   assign o_issue_2_staged = stage2b_valid && !prepare_addr_2;
+`else
+  assign o_issue_staged = stage2_valid;
+  assign o_issue_2_staged = stage2b_valid;
+`endif
   assign o_issue.branch_op = stage2_branch_op;
 
   assign o_issue_writes_cdb_hint = stage2_writes_cdb_hint;
@@ -4243,9 +4268,11 @@ module reservation_station #(
         assign b2b_tag_bank_1 = '0;
       end
 
+`ifdef FROST_RVY
       always_ff @(posedge i_clk) begin
         prepare_addr_2 <= i_rst_n && issue_fire_2 && needs_address(pl2_op_bits);
       end
+`endif
 
       // Stage2b payload: no reset, loads on every cycle with fu_ready_2,
       // read only while stage2b_valid is set (as for stage2 above).
@@ -4658,7 +4685,9 @@ module reservation_station #(
       assign issue_fire_2 = 1'b0;
       assign coherent_issue2_clear_mask = '0;
       assign stage2b_valid = 1'b0;
+`ifdef FROST_RVY
       assign prepare_addr_2 = 1'b0;
+`endif
       assign stage2b_head_query_match = 1'b0;
       assign o_issue_2 = '0;
       assign o_issue_writes_cdb_hint_2 = 1'b0;
