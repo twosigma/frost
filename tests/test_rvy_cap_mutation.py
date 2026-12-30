@@ -155,8 +155,8 @@ def test_bounds_proof_rejects_mutation(
         # The exponent not raised when rounding grows the length.
         (
             "setb",
-            "e_f = e + 6'd1;",
-            "e_f = e;",
+            "ie_f = grow ? (6'(YMaxE - 1) - e) : (6'(YMaxE) - e);",
+            "ie_f = 6'(YMaxE) - e;",
             "p_bounds_field",
         ),
         # A strict top comparison in the subset test.
