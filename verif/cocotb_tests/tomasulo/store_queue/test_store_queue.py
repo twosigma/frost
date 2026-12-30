@@ -4089,3 +4089,85 @@ if RVY:
         write_req, cap, high, tag, block = await commit_and_observe(dut_if, model, 7)
         assert write_req.data == WIDE_VALUE & MASK_XLEN
         assert (cap, high, tag, block) == (0, 0, 0, 0)
+
+    @cocotb.test()
+    async def test_partial_flush_cap_slot_reuse_clears_upper_half(dut: Any) -> None:
+        """Reusing a flushed capability store slot never leaks its upper half or tag."""
+        dut_if, model = await setup(dut)
+        dut_if.drive_rob_head_tag(2)
+        granule = 0x2080
+        # Keep an older survivor at tag 2 so each flush is partial.
+        await alloc_addr_data(
+            dut_if,
+            model,
+            rob_tag=2,
+            address=0x1000,
+            data=0x1111,
+            size=MEM_SIZE_DOUBLE,
+        )
+        # Allocate and populate a tagged capability store with a nonzero upper half.
+        await alloc_capability_store(dut_if, model, 3, granule, CAP_GRANULE)
+        fwd = await probe(dut_if, granule, 9, MEM_SIZE_DOUBLE, cap=True)
+        assert fwd.match and fwd.can_forward
+        assert fwd.data & ((1 << 129) - 1) == CAP_GRANULE
+
+        # Flush tag 3 and reuse its slot for a scalar doubleword store.
+        dut_if.drive_partial_flush(2)
+        model.partial_flush(2, 2)
+        await dut_if.step()
+        dut_if.clear_partial_flush()
+        model.recover_tail()
+        await dut_if.step()
+        await alloc_addr_data(
+            dut_if,
+            model,
+            rob_tag=3,
+            address=granule,
+            data=WIDE_VALUE,
+            size=MEM_SIZE_DOUBLE,
+        )
+        fwd = await probe(dut_if, granule, 9, MEM_SIZE_DOUBLE, cap=False)
+        assert fwd.match and fwd.can_forward
+        assert fwd.data & MASK_XLEN == WIDE_VALUE & MASK_XLEN
+        fwd = await probe(dut_if, granule, 9, MEM_SIZE_DOUBLE, cap=True)
+        assert fwd.match and not fwd.can_forward
+
+        # Commit survivor and reused scalar slot; no upper half or tag may drain.
+        write_req, cap, high, tag, block = await commit_and_observe(dut_if, model, 2)
+        assert write_req.addr == 0x1000 and (cap, high, tag, block) == (0, 0, 0, 0)
+        write_req, cap, high, tag, block = await commit_and_observe(dut_if, model, 3)
+        assert write_req.addr == granule and write_req.data == WIDE_VALUE & MASK_XLEN
+        assert (cap, high, tag, block) == (0, 0, 0, 0)
+
+        # Repeat with a capability store whose upper half and tag are both zero.
+        dut_if.drive_rob_head_tag(4)
+        await alloc_addr_data(
+            dut_if,
+            model,
+            rob_tag=4,
+            address=0x1040,
+            data=0x2222,
+            size=MEM_SIZE_DOUBLE,
+        )
+        await alloc_capability_store(dut_if, model, 5, granule, CAP_GRANULE)
+        fwd = await probe(dut_if, granule, 9, MEM_SIZE_DOUBLE, cap=True)
+        assert fwd.match and fwd.can_forward
+        assert fwd.data & ((1 << 129) - 1) == CAP_GRANULE
+
+        dut_if.drive_partial_flush(4)
+        model.partial_flush(4, 4)
+        await dut_if.step()
+        dut_if.clear_partial_flush()
+        model.recover_tail()
+        await dut_if.step()
+        low_only = 0x0000_0000_8020_0080
+        await alloc_capability_store(dut_if, model, 5, granule, low_only)
+        fwd = await probe(dut_if, granule, 9, MEM_SIZE_DOUBLE, cap=True)
+        assert fwd.match and fwd.can_forward
+        assert fwd.data & ((1 << 129) - 1) == low_only
+
+        write_req, cap, high, tag, block = await commit_and_observe(dut_if, model, 4)
+        assert write_req.addr == 0x1040 and (cap, high, tag, block) == (0, 0, 0, 0)
+        write_req, cap, high, tag, block = await commit_and_observe(dut_if, model, 5)
+        assert write_req.addr == granule and write_req.data == low_only
+        assert (cap, high, tag, block) == (1, 0, 0, 1)
