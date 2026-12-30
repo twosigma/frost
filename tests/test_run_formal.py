@@ -11749,7 +11749,7 @@ SBY_TASKS = [
     ),
     (
         "prove_port1_amo",
-        "Unbounded exclusivity of load-queue port-1 AMO writes against L0 hits and SQ forwards",
+        "Load-queue port 1 excludes L0 hits and SQ forwards throughout an active AMO write",
     ),
     (
         "cover_port1_amo",

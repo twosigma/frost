@@ -1095,9 +1095,12 @@ path, including store forwarding and the L0 and memory response bypasses.
 With RVY, a capability load takes the full granule and stored tag from
 memory or a forwarding store. Each source applies its own load authority
 before the result can bypass or enter the RAM. AMOSWAP.Y retains that
-register value until its write completes. On that edge it invalidates the
-whole L0 block to cover both dwords. The block decoder uses the swap
-address while the store tag RAM continues to read the SQ address.
+register value until its write completes. An active AMO owns the second
+RAM port throughout the wait. The wide result and address are selected
+in advance, and only the acknowledgement enables the write. On that
+edge AMOSWAP.Y invalidates the whole L0 block to cover both dwords.
+The block decoder uses the swap address while the store tag RAM
+continues to read the SQ address.
 
 Applying the load rules at the two sources keeps the register format
 identical on the immediate and queued paths without delaying a scalar

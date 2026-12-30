@@ -11545,7 +11545,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Tomasulo integration with contended SC and FP results, single-bus dispatch, "
             "mixed products, head bypass on both result lanes, dispatch repair, "
             "MEM and FP issue, dual retirement and RVY authority checks through "
-            "stalls, translation, flushes and same-address replay"
+            "stalls, translation, flushes, same-address replay and delayed AMOSWAP.Y replies"
         ),
         # --assert compiles the wrapper's immediate assertions (the CDB value
         # checks among them); without it Verilator drops them.

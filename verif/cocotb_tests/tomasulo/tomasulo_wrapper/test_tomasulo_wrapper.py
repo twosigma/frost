@@ -10483,6 +10483,13 @@ if RVY:
             assert int(dut.o_amo_mem_write_cap.value) == 1, name
             assert int(dut.o_amo_mem_write_hi.value) == meta, name
             assert int(dut.o_amo_mem_write_ctag.value) == stored, name
+            # The wide result is selected while the memory port waits.
+            # It must stay invisible until the write is acknowledged.
+            for _ in range(3):
+                await dut_if.step()
+                assert dut_if.read_amo_mem_write() == write, name
+                assert not int(dut.u_lq.lq_data_valid.value), name
+                assert not any(lane.valid for lane in _read_cdb_lanes(dut)), name
             dut_if.drive_amo_mem_write_done()
             cdb = await wait_for_cdb(dut_if)
             dut_if.clear_amo_mem_write_done()

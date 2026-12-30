@@ -3921,11 +3921,11 @@ module load_queue #(
 
   // Apply the L0 hit after the other write permissions. Reset clears every
   // valid bit, so a write in a reset cycle reaches no live entry.
-  // AMO write completion is mutually exclusive with L0 hits and SQ forwards
-  // (head AMO serialization blocks younger loads), so select port-1's address
-  // and data on amo_data_wr_fire directly rather than gating them on the late
-  // cache_hit_fast_path/sq_do_forward cones.
+  // The head AMO excludes both L0 hits and SQ forwards throughout its
+  // write. With RVY, preselect the wide result and address as soon as
+  // the write is active. Only the enable needs the acknowledgement.
   wire amo_data_wr_fire = (amo_state == AMO_WRITE_ACTIVE) && i_amo_mem_write_done;
+  wire amo_port_select = riscv_pkg::RVY ? (amo_state == AMO_WRITE_ACTIVE) : amo_data_wr_fire;
   (* keep = "true" *) wire ram_hit_write_eligible;
   assign ram_hit_write_eligible = cache_hit_eligible;
   (* keep = "true" *) wire ram_non_hit_write;
@@ -3939,17 +3939,17 @@ module load_queue #(
         ValW'(i_mem_read_data) : ValW'(lu_data_out);
 
     lq_data_we[1] = ram_non_hit_write || (ram_hit_write_eligible && cache_lookup_hit);
-    lq_data_wr_addr[1] = amo_data_wr_fire ? amo_entry_idx : sq_check_idx;
+    lq_data_wr_addr[1] = amo_port_select ? amo_entry_idx : sq_check_idx;
     // AMOSWAP.Y keeps the filtered read result until the write finishes.
-    lq_data_wd[1] = amo_data_wr_fire ?
+    lq_data_wd[1] = amo_port_select ?
         ((riscv_pkg::RVY && amo_is_cap_q) ? amo_cap_old_value : ValW'(amo_old_value)) :
         ram_sq_payload;
   end
 `ifndef SYNTHESIS
 `ifndef FORMAL
   assert property (@(posedge i_clk) disable iff (!reset_seen_q || !i_rst_n)
-      !(amo_data_wr_fire && (cache_hit_fast_path || sq_do_forward)))
-  else $error("LQ: AMO write completion collided with L0 hit or SQ forward on port 1");
+      !((amo_state == AMO_WRITE_ACTIVE) && (cache_hit_fast_path || sq_do_forward)))
+  else $error("LQ: active AMO write coincided with L0 hit or SQ forward on port 1");
 `endif
 `endif
 
@@ -8429,7 +8429,7 @@ module load_queue #(
   always_comb begin
     if (i_rst_n) begin
       p_amo_port1_exclusive :
-      assert (!(amo_data_wr_fire && (cache_hit_fast_path || sq_do_forward)));
+      assert (!((amo_state == AMO_WRITE_ACTIVE) && (cache_hit_fast_path || sq_do_forward)));
       p_amo_port1_rob_invariants : assert (f_port1_rob_invariants);
       p_amo_port1_dep_invariants : assert (f_port1_dep_invariants);
       p_amo_port1_stage_invariants : assert (f_port1_stage_invariants);
