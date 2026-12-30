@@ -19,6 +19,9 @@
 
 #include "csr.h"
 #include "mmio.h"
+#ifdef __CHERI_PURE_CAPABILITY__
+#include "ptr_asm.h"
+#endif
 #include <stdint.h>
 
 /**
@@ -200,11 +203,17 @@ static inline void set_trap_handler(void (*handler)(void))
 }
 
 /**
- * Read mtvec, including its low two MODE bits.
+ * Read mtvec, including its low two MODE bits. In a purecap build the value is
+ * the whole capability; write it back with csr_write_ptr(), as csr_write()
+ * writes only an address.
  */
 static inline uintptr_t get_trap_handler(void)
 {
+#ifdef __CHERI_PURE_CAPABILITY__
+    return (uintptr_t) csr_read_ptr(mtvec);
+#else
     return csr_read(mtvec);
+#endif
 }
 
 /* ========================================================================== */

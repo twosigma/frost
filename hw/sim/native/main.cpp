@@ -324,6 +324,35 @@ FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_axil_rresp)
 #undef FROST_DEFINE_OPTIONAL_PORT_CLEAR
 #undef FROST_DEFINE_OPTIONAL_PORT_SET
 
+#ifdef FROST_NATIVE_SPI_FLASH
+// The flash sits on frost.sv's SPI pins. A minimal synthetic harness may lack
+// them, and then --spi-flash is refused.
+template <typename T, typename = void> struct HasSpiPins : std::false_type {};
+template <typename T>
+struct HasSpiPins<T,
+                  std::void_t<decltype(std::declval<T &>().i_spi_miso),
+                              decltype(std::declval<T &>().o_spi_cs_n),
+                              decltype(std::declval<T &>().o_spi_sck),
+                              decltype(std::declval<T &>().o_spi_mosi)>> : std::true_type {};
+
+template <typename T> void start_spi_flash(T &top)
+{
+    if constexpr (HasSpiPins<T>::value) {
+        top.i_spi_miso = 1;
+        set_opt_i_ddr_status(top, 3, 0);
+    }
+}
+
+template <typename T> void step_spi_flash(T &top, SpiFlashPeer &flash)
+{
+    if constexpr (HasSpiPins<T>::value) {
+        top.i_spi_miso = flash.step(top.o_spi_cs_n, top.o_spi_sck, top.o_spi_mosi);
+    } else {
+        (void) flash;
+    }
+}
+#endif
+
 // Drive optional top-level ports that exist on frost.sv (but not necessarily on
 // minimal synthetic test harnesses) so RANDOM_START=1 builds never sample random
 // values on idle ECC, BSCAN, SPI, DDR-AXI, or optional external interface inputs.
@@ -1452,6 +1481,10 @@ try {
     // The boot lane's flash, read before any working-directory change.
     std::unique_ptr<SpiFlashPeer> spi_flash;
     if (!spi_flash_path.empty()) {
+        if (!HasSpiPins<Vtop>::value) {
+            std::cerr << "Error: this top has no SPI pins for --spi-flash\n";
+            return 2;
+        }
         std::ifstream in(spi_flash_path, std::ios::binary);
         if (!in) {
             std::cerr << "Error: cannot read --spi-flash file " << spi_flash_path << "\n";
@@ -1579,8 +1612,7 @@ try {
     // flash the boot stages run, and they wait for the DDR controller's
     // calibrated and scrubbed bits (the port default of i_ddr_status).
     if (spi_flash) {
-        top->i_spi_miso = 1;
-        top->i_ddr_status = 3;
+        start_spi_flash(*top);
     }
 #endif
     root->frost__DOT__reset_synchronizer_shift_register = 7;
@@ -1935,7 +1967,7 @@ try {
         }
 #ifdef FROST_NATIVE_SPI_FLASH
         if (spi_flash) {
-            top->i_spi_miso = spi_flash->step(top->o_spi_cs_n, top->o_spi_sck, top->o_spi_mosi);
+            step_spi_flash(*top, *spi_flash);
         }
 #endif
 
