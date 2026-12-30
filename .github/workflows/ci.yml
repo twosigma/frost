@@ -4559,8 +4559,8 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  # Build demo/Dockerfile as documented in README.md and run the quick
-  # demonstration, the unfiltered two-program run (--raw), and a
+  # Build demo/Dockerfile as documented in hw/sim/native/README.md and run
+  # the quick demonstration, the unfiltered two-program run (--raw), and a
   # single-application invocation.
   test-demo-image:
     name: Demo Docker Image (build and run)

@@ -548,6 +548,46 @@ def test_readme_utilization_uses_xcux35_and_plain_formatting() -> None:
     assert "\u2014" not in section
 
 
+@pytest.mark.parametrize("missing", ["", "START", "END", "both", "guide"])
+def test_utilization_table_is_written_to_the_fpga_guide(
+    tmp_path: Path, missing: str
+) -> None:
+    """Replace only the marked section, and change nothing if a marker is missing."""
+    start = timing_util_summary.README_UTIL_START
+    end = timing_util_summary.README_UTIL_END
+    # The published guide has one section for the writer to replace.
+    published = (REPO_ROOT / "fpga/README.md").read_text()
+    assert published.count(start) == published.count(end) == 1
+    assert published.index(start) < published.index(end)
+    before = "# FPGA\n\n## Supported FPGA Boards\n\n| Board |\n| --- |\n| X3 |\n\n"
+    after = "\n\n## Next\n"
+    text = f"{before}{start}\nold\n{end}{after}"
+    if missing in ("START", "both"):
+        text = text.replace(start, "")
+    if missing in ("END", "both"):
+        text = text.replace(end, "")
+    guide = tmp_path / "fpga/README.md"
+    guide.parent.mkdir()
+    front_page = tmp_path / "README.md"
+    front_page.write_text(f"{start}\nfront\n{end}\n")
+    if missing != "guide":
+        guide.write_text(text)
+    utilization = {"x3": {"stage": "final", "luts_used": 42, "luts_available": 100}}
+    written = timing_util_summary.update_readme_utilization(
+        tmp_path / "fpga/build", utilization
+    )
+    assert written is (missing == "")
+    assert front_page.read_text() == f"{start}\nfront\n{end}\n"
+    if missing == "guide":
+        assert not guide.exists()
+    elif missing:
+        assert guide.read_text() == text
+    else:
+        section = timing_util_summary.format_readme_utilization_section(utilization)
+        assert "| CLB LUTs | 42 | 100 |" in section
+        assert guide.read_text() == before + section + after
+
+
 def test_x3_place_provenance_records_manual_bloat_targets() -> None:
     """Provenance lists every manual cell-bloat pattern that matched cells."""
     log = (

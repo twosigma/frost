@@ -8,8 +8,8 @@ The later sections give the detail.
 ## Current state
 
 FROST is a single-hart, two-wide out-of-order RV64GCB core with Sv39 virtual
-memory. See the [ISA extensions](README.md#supported-risc-v-extensions)
-and [profile strings](README.md#profile-strings). The
+memory. See the [ISA extensions](hw/rtl/README.md#supported-risc-v-extensions)
+and [profile strings](verif/README.md#profile-strings). The
 [FPGA build guide](fpga/README.md#vector-and-floating-point-switches) lists
 the scalar and vector configurations and their default switches.
 The [matrix guide](hw/rtl/cpu_and_mem/cpu/vector/README.md#integrated-matrix-extension-switches-and-vtype-state)
@@ -34,7 +34,7 @@ and reuses passing simulation and proof results whose inputs are unchanged.
   [Linux performance](#linux-performance) list candidates.
 - Close the X3 design at its target clock. See
   [X3 closure at the target clock](#x3-closure-at-the-target-clock).
-- Qualify the [profile strings](README.md#profile-strings) on the X3, as
+- Qualify the [profile strings](verif/README.md#profile-strings) on the X3, as
   described under
   [RVA23 profile and the vector extension](#rva23-profile-and-the-vector-extension).
 
@@ -94,7 +94,7 @@ What remains:
   configurations.
 
 Software for the hybrid build is expected to use the
-[profile strings](README.md#profile-strings) with `_zyhybrid_zylg` appended,
+[profile strings](verif/README.md#profile-strings) with `_zyhybrid_zylg` appended,
 and `-mabi=lp64d` for integer pointers or `-mabi=l64pc128d` for pure
 capabilities. This combined `-march` spelling is provisional until a named
 CHERI toolchain accepts the full strings with both ABIs. GCC 16 and Clang 23
@@ -117,7 +117,7 @@ support capabilities from the start.
 
 ## RVA23 profile and the vector extension
 
-Qualify the [profile strings](README.md#profile-strings) on the X3 with default
+Qualify the [profile strings](verif/README.md#profile-strings) on the X3 with default
 feature switches: RVA23U64 for user mode, and RVB23S64 with the vector and
 other options for supervisor mode. The supervisor target covers the non-H
 requirements of RVA23S64. Full RVA23S64 also requires `henvcfg.PMM` for

@@ -4036,8 +4036,8 @@ Behavior:
     selection reports to match. Keep these files with the checkpoints.
     A zero-probe selection requires FROST_PLACE_QUICK_ROUTE_COUNT=0 on resume.
   * X3 includes the vector unit unless --no-vector omits it. A resume must give the
-    same choice as the checkpoint, and such a build does not update the README
-    utilization table.
+    same choice as the checkpoint, and such a build does not update the
+    utilization table in fpga/README.md.
   * With --vector --vlen 512, FROST_VEC_MUL_LANES selects 4 or 8 integer
     multiply lanes. The default of 8 writes one register per beat.
   * Use 0 or 1 for the vector and floating-point synthesis switches.
@@ -4057,13 +4057,13 @@ Behavior:
     Synthesis stops if the Vivado fileset defines a switch differently.
     A resume must set the same values as the checkpoint. A value that this RTL
     does not read is refused. A build with a non-default value does not update
-    the README utilization table.
+    the utilization table in fpga/README.md.
   * FROST_GTY_RX_EQ (or --gty-rx-eq) selects the NIC transceiver receive
     equalizer on boards with GTY IP: LPM (default, including unset/empty) or
     DFE (case-sensitive). The resolved mode is recorded in netlist_config.json
     or vcu118_netlist_config.json and verified before resume, fork, sweep,
     report promotion, and bitstream generation. A DFE X3 build does not update
-    the README utilization table.
+    the utilization table in fpga/README.md.
   * X3 ignores --place-directive, --route-directive, and --second-route-directive.
     Use --directives for placement and --route-directives for both route stages.
     Router sweeps prefer passing setup, hold and pulse width before WNS/TNS.
@@ -4076,7 +4076,8 @@ Behavior:
   * With --cpu-clock-div greater than 1, placement and routing each default to
     one RuntimeOptimized run. Explicit sweep options override those defaults.
     Divided-clock builds skip the full-rate congestion screen and default to
-    no quick-route probes. They do not update the README utilization table.
+    no quick-route probes. They do not update the utilization table in
+    fpga/README.md.
 
 Examples:
   ./build.py x3                                    # Full build, tuned defaults
@@ -4114,8 +4115,8 @@ Examples:
     parser.add_argument(
         "--build-dir",
         type=Path,
-        help="Build directory (default: fpga/build/<board>); custom directories skip "
-        "README updates",
+        help="Build directory (default: fpga/build/<board>); custom directories do "
+        "not update the utilization table in fpga/README.md",
     )
     parser.add_argument(
         "--snapshot-physopt-from",
@@ -5079,7 +5080,7 @@ Examples:
             update_readme_utilization(script_dir, all_util)
     else:
         print(
-            "\nREADME utilization table not updated: it tracks only full-rate "
+            "\nfpga/README.md utilization table not updated: it tracks only full-rate "
             "builds in the default build directory whose netlist_config.json "
             "records the reference configuration."
         )

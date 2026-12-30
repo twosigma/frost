@@ -40,14 +40,14 @@ class _Label:
 
 
 ENVIRONMENTS = {
-    "bram": _Label("Bare metal, on-chip memory", "on bare metal with on-chip memory"),
+    "bram": _Label("Bare metal, on-chip memory", "on bare metal from on-chip memory"),
     "ddr": _Label(
-        "Bare metal, DDR with the MMU off", "on bare metal with DDR and the MMU off"
+        "Bare metal, DDR with the MMU off", "on bare metal from DDR with the MMU off"
     ),
     "sv39": _Label(
-        "Bare metal, DDR with the MMU on", "on bare metal with DDR and the MMU on"
+        "Bare metal, DDR with the MMU on", "on bare metal from DDR with the MMU on"
     ),
-    "linux": _Label("Debian Linux", "on Debian with cached DDR"),
+    "linux": _Label("Debian Linux", "on Debian Linux"),
 }
 MODES = {
     "pgo": _Label(
@@ -461,29 +461,38 @@ class Record:
         )
 
     def table(self, *, summary: bool = False) -> str:
-        """Render the scores alone or both data sets, sorting before rounding."""
+        """Render a grid of the scores or a ranked list of both data sets."""
         self.check_complete()
-        if summary:
-            lines = [
-                "| CoreMark/MHz | Where it runs | How it is compiled |",
-                "| ---: | --- | --- |",
-            ]
-        else:
-            lines = [
-                "| Where it runs | How it is compiled | CoreMark/MHz | Validation iterations/s/MHz |",
-                "| --- | --- | ---: | ---: |",
-            ]
         scores = {(m.variant, m.dataset): m.coremark_per_mhz for m in self.measurements}
-        for row in self.ranked():
-            variant = row.variant
-            place, mode = variant.split("-", 1)
-            label = f"{ENVIRONMENTS[place].table} | {MODES[mode].table}"
-            performance = scores[variant, "performance"]
-            if summary:
-                lines.append(f"| {performance:.2f} | {label} |")
-            else:
-                validation = scores[variant, "validation"]
-                lines.append(f"| {label} | {performance:.2f} | {validation:.2f} |")
+        ranked = [m.variant.split("-", 1) for m in self.ranked()]
+        if summary:
+            # Rows and columns follow their best scores, so the leader comes first.
+            places = list(dict.fromkeys(place for place, _ in ranked))
+            modes = list(dict.fromkeys(mode for _, mode in ranked))
+            rows = [["CoreMark/MHz", *(MODES[mode].table for mode in modes)]]
+            rows.append(["---", *("---:" for _ in modes)])
+            for place in places:
+                cells = (
+                    scores.get((f"{place}-{mode}", "performance")) for mode in modes
+                )
+                rows.append(
+                    [
+                        ENVIRONMENTS[place].table,
+                        *("-" if cell is None else f"{cell:.2f}" for cell in cells),
+                    ]
+                )
+            return "\n".join(f"| {' | '.join(row)} |" for row in rows)
+        lines = [
+            "| Where it runs | How it is compiled | CoreMark/MHz | Validation iterations/s/MHz |",
+            "| --- | --- | ---: | ---: |",
+        ]
+        for place, mode in ranked:
+            performance = scores[f"{place}-{mode}", "performance"]
+            validation = scores[f"{place}-{mode}", "validation"]
+            lines.append(
+                f"| {ENVIRONMENTS[place].table} | {MODES[mode].table} | "
+                f"{performance:.2f} | {validation:.2f} |"
+            )
         return "\n".join(lines)
 
     def compare(

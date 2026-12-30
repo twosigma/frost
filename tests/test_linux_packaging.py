@@ -3041,7 +3041,7 @@ def test_advertised_isa_lists_agree() -> None:
     """Board DTs agree with the packer, and docs match the advertised ISAs.
 
     X3 and the opt-in VCU118 vector build also advertise V, its Zve and Zvl
-    subsets, and the implemented Zv extensions. The README's V row matches
+    subsets, and the implemented Zv extensions. The RTL guide's V row matches
     the highest Zvl*b entries, the loader and build width lists for VCU118,
     and the VCU118 build default. The CPU guide pairs each width with its
     register size and highest Zvl*b. Also check that the predecode Python
@@ -3163,9 +3163,10 @@ def test_advertised_isa_lists_agree() -> None:
         )
     ]
 
-    readme = (REPO_ROOT / "README.md").read_text()
-    ext_section = readme.split("### Supported RISC-V Extensions\n", 1)[1].split(
-        "\n### Microarchitecture", 1
+    readme = (REPO_ROOT / "hw/rtl/README.md").read_text()
+    assert readme.count("## Supported RISC-V Extensions\n") == 1
+    ext_section = readme.split("## Supported RISC-V Extensions\n", 1)[1].split(
+        "\n## ", 1
     )[0]
     readme_exts: set[str] = set()
     for match in re.finditer(
