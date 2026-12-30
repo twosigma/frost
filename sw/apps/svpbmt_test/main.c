@@ -38,7 +38,8 @@
  * been refilled (a second-level TLB hit) behave the same. A 2 MiB IO superpage
  * over DDR is covered too. U-mode NC/IO data accesses check the U permission
  * and return through ECALL. NC/IO 1 GiB leaves check loads, stores and TLB hits
- * at two offsets above the 2 MiB boundary. NC low-BRAM loads bypass caches and forwarding;
+ * at two offsets above the 2 MiB boundary; on an RVY design such a leaf that
+ * reaches the capability tag table is refused. NC low-BRAM loads bypass caches and forwarding;
  * NC low-BRAM stores are buffered. The alias itself
  * is outside the PMA map: untranslated accesses and PMA leaves there fault.
  * After PBMTE is cleared and sfence.vma executes, the same NC page faults.
@@ -427,12 +428,37 @@ static unsigned long user_pair(unsigned long va, unsigned long value)
     return a2;
 }
 
+#ifdef FROST_RVY_TAG_TABLE
+/* The walk refuses an NC or IO leaf whose range reaches the capability tag
+ * table, so every access through such a leaf faults. */
+static int gigapage_refused(unsigned long base)
+{
+    int ok = 1;
+    for (unsigned long pbmt = PBMT_NC; pbmt <= PBMT_IO; pbmt++) {
+        root[1] = PTE_PPN(base) | RWAD | PTE_PBMT(pbmt);
+        sfence_all();
+        unsigned long va = 0x40000000ul + 0x01107018ul;
+        access_s(K_LD, va, 0);
+        ok &= expect_trap("1g table load", K_LD, CAUSE_LOAD_ACCESS, va);
+        access_s(K_SD, va, 7);
+        ok &= expect_trap("1g table store", K_SD, CAUSE_STORE_ACCESS, va);
+    }
+    root[1] = 0;
+    sfence_all();
+    return ok;
+}
+#endif
+
 /* NC and IO 1 GiB leaves over the GiB of DDR at base. The two offsets differ
  * above the 2 MiB boundary. Both must splice VPN[1:0] into the real DDR frame
  * before its alias bit is added. */
 static int gigapage_pairs(unsigned long base)
 {
     int ok = 1;
+#ifdef FROST_RVY_TAG_TABLE
+    if (base + (1ul << 30) > FROST_DDR_DATA_END)
+        return gigapage_refused(base);
+#endif
     static const unsigned long offsets[] = {0x01107018ul, 0x03107018ul};
     for (unsigned long pbmt = PBMT_NC; pbmt <= PBMT_IO; pbmt++) {
         root[1] = PTE_PPN(base) | RWAD | PTE_PBMT(pbmt);
