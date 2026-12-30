@@ -12984,7 +12984,7 @@ _RVY_DIRECTED_DDEFINE_RE = re.compile(r"^-D[A-Za-z_][A-Za-z0-9_]*(?:=.*)?$")
 _RVY_DIRECTED_PARAM_RE = re.compile(
     r"^-G[A-Za-z_][A-Za-z0-9_]*=(?:(?:\d+)?'[sS]?[bBoOdDhH][0-9a-fA-F_]+|[0-9a-zA-Z_]+)$"
 )
-_RVY_DIRECTED_THREADS_RE = re.compile(r"^[1-9]\d*$")
+_RVY_DIRECTED_THREADS_RE = re.compile(r"^\d+$")
 
 
 def _validate_rvy_directed_args(
@@ -13016,22 +13016,16 @@ def _validate_rvy_directed_args(
                 "FROST_VERILATOR_EXTRA_ARGS"
             )
         if token == "--threads":
-            if i + 1 >= len(tokens) or not _RVY_DIRECTED_THREADS_RE.match(
-                tokens[i + 1]
+            if (
+                i + 1 >= len(tokens)
+                or not _RVY_DIRECTED_THREADS_RE.match(tokens[i + 1])
+                or int(tokens[i + 1]) <= 0
             ):
                 raise ValueError(
                     f"{source_name}: --threads requires a positive integer on RVY "
                     "directed lanes"
                 )
             i += 2
-            continue
-        if token.startswith("--threads="):
-            if not _RVY_DIRECTED_THREADS_RE.match(token.split("=", 1)[1]):
-                raise ValueError(
-                    f"{source_name}: '{token}' requires a positive integer on RVY "
-                    "directed lanes"
-                )
-            i += 1
             continue
         if _RVY_DIRECTED_PLUSDEFINE_RE.match(token) or _RVY_DIRECTED_DDEFINE_RE.match(
             token
@@ -13118,33 +13112,34 @@ def check_rvy_directed_profile(
     return actual_hw
 
 
-def rvy_directed_manifest_ruled_consoles(
-    suite_root: Path | None = None,
-) -> dict[str, frozenset[str]]:
-    """Return {source: profiles} requiring expected/ruled/<program>.console."""
-    root = suite_root or (REPOSITORY_ROOT / "sw/apps/rvy_directed")
-    module_dir = REPOSITORY_ROOT / "sw/apps/rvy_directed"
-    sys.path.insert(0, str(module_dir))
-    try:
-        import validate_references  # type: ignore[import-not-found]
+# Ruled consoles declared by CONSOLE / CONSOLE=<profiles> in
+# sw/apps/rvy_directed/tests/MANIFEST. Kept here so loading TEST_REGISTRY
+# reads no file under sw/; tests/test_rvy_directed.py checks equality with
+# MANIFEST.
+RVY_DIRECTED_RULED_CONSOLES: dict[str, frozenset[str]] = {
+    "tests/csr/csr_pmm.S": frozenset({"hybrid", "rvy0"}),
+    "tests/hybrid/h_pm_ddc.S": frozenset({"hybrid"}),
+    "tests/hybrid/h_pm_end.S": frozenset({"hybrid"}),
+    "tests/hybrid/h_pm_modesw.S": frozenset({"hybrid"}),
+    "tests/purecap/capatomic_lowram.S": frozenset({"hybridcap", "purecap"}),
+    "tests/purecap/devcap.S": frozenset({"hybridcap", "purecap"}),
+    "tests/vector/h_vec_misaligned.S": frozenset({"hybrid"}),
+    "tests/vector/h_vec_pm.S": frozenset({"hybrid"}),
+    "tests/vector/h_vec_pm_end.S": frozenset({"hybrid"}),
+    "tests/vector/h_vec_seg.S": frozenset({"hybrid"}),
+    "tests/vector/vec_seg.S": frozenset({"hybridcap", "purecap"}),
+}
 
-        ruled_consoles = validate_references.parse_manifest(root)[2]
-    finally:
-        sys.path.pop(0)
-    return {source: frozenset(profiles) for source, profiles in ruled_consoles.items()}
 
-
-def rvy_directed_ruled_console(
-    source: str, profile: str | None = None, *, suite_root: Path | None = None
-) -> str | None:
+def rvy_directed_ruled_console(source: str, profile: str | None = None) -> str | None:
     """Return FROST's ruled console path declared in MANIFEST, if any.
 
     A RULED program whose ruling declares CONSOLE (or CONSOLE=<profiles>) in
     sw/apps/rvy_directed/tests/MANIFEST requires expected/ruled/<program>.console.
-    This returns that path from the manifest declaration without falling back
-    to None when the file is missing on disk.
+    This returns that path from RVY_DIRECTED_RULED_CONSOLES without checking
+    the filesystem or falling back to None when the file is missing on disk.
     """
-    profiles = rvy_directed_manifest_ruled_consoles(suite_root).get(source)
+    profiles = RVY_DIRECTED_RULED_CONSOLES.get(source)
     if not profiles:
         return None
     if profile is not None and profile not in profiles:
@@ -13174,11 +13169,9 @@ def _strip_accepted_transcript(output: str, expected: list[str]) -> str:
     return "".join(kept)
 
 
-def rvy_directed_expected_console(
-    profile: str, source: str, *, suite_root: Path | None = None
-) -> str:
+def rvy_directed_expected_console(profile: str, source: str) -> str:
     """Return the console path a directed lane checks on every boot."""
-    ruled = rvy_directed_ruled_console(source, profile, suite_root=suite_root)
+    ruled = rvy_directed_ruled_console(source, profile)
     if ruled is not None:
         return ruled
     return f"sw/apps/rvy_directed/expected/{profile}/{Path(source).stem}.console"
