@@ -41,8 +41,8 @@ at 100 MHz. `--no-rvy` builds the design without RVY: scalar at 200 MHz, or with
 the vector unit; without RVY the vector build's clock is fixed. The loader takes
 the clock from the image's metadata. For an image without metadata, at another
 clock than its default, set `FROST_CPU_CLK_HZ`. The purecap firmware is built with
-`FPGA_CPU_CLK_FREQ`, which also sets the device tree's clocks
-(`dts/gen_device_tree.py --cpu-clock-hz`).
+`FPGA_CPU_CLK_FREQ`, which defaults to `build.py`'s clock for the design and also
+sets the device tree's clocks (`dts/gen_device_tree.py --cpu-clock-hz`).
 The DDR controller uses its independent reference input. The optional GTY
 CPU clock wrapper is outside the active board file list.
 The networking build generates the GTY and SGMII PCS/PMA cores.
@@ -420,17 +420,18 @@ python3 fpga/load_software/load_software.py vcu118 linux_boot
 
 The default RVY hybrid bitstream runs the same kernel and firmware as the design
 without RVY. For it the loader names that build's extensions in the device tree
-and ends Linux's memory, and that of the test programs, below the capability tag
-table.
+and clips Linux's memory below the capability tag table. Programs and their
+heaps must stay below the table too, as the repository's links keep them.
 
 The purecap OpenSBI and U-Boot run on that bitstream as well when they are built
 with `make -C sw/uboot firmware FROST_PURECAP=1 FROST_PURECAP_HYBRID=1`. U-Boot
 then starts an integer kernel with `booti`, in integer pointer mode. The packer's
 `--extra FILE@ADDRESS` preloads a kernel and an initramfs beside U-Boot, and
 `sw/uboot/configs/frost_purecap_linux.config` builds a U-Boot that starts them.
-For a bitstream with the vector unit add `VECTOR=1`, and `FPGA_CPU_CLK_FREQ` for a
-clock other than 162.5 MHz: the device tree then names V as `linux_boot --vector`
-does.
+For a bitstream with the vector unit add `VECTOR=1`, which makes the device tree
+name V as `linux_boot --vector` does; `FPGA_CPU_CLK_FREQ` names a clock other
+than the one `build.py` takes for that design (125 MHz, or 100 MHz without
+`VECTOR=1`).
 
 Use the serial console to interact with Linux. U-Boot provides an interactive
 console, SPI flash commands and network loading through the Ethernet NICs.
@@ -476,8 +477,8 @@ The U-Boot build fetches its pinned v2026.10 source revision into
 `sw/uboot/build/source`. OpenSBI uses the repository's FROST configuration.
 By default the firmware is for the default bitstream: `bootrom` and `fsbl` are
 built for its 125 MHz clock and `dts/gen_device_tree.py` writes the hybrid
-design's device tree (scalar or default VLEN 256). `VECTOR=0` is for the scalar
-hybrid design, and `FPGA_CPU_CLK_FREQ` for another clock.
+design's device tree (scalar, or vector at `VLEN` 128, 256 or 512). `VECTOR=0`
+is for the scalar hybrid design, and `FPGA_CPU_CLK_FREQ` for another clock.
 
 For the design without RVY, pass `RVY_HYBRID=0` (and `--no-rvy-hybrid` to the
 packer). The scalar device tree is compiled from `dts/frost_vcu118.dts`. For
@@ -492,9 +493,10 @@ python3 fpga/flash/make_flash_image.py --no-rvy-hybrid --vector --vlen 512 --out
 The non-RVY vector build uses `dts/frost_vcu118_vector.dts` and sets both ISA
 properties for the selected length. It writes `frost_vector.dtb` at 256,
 `frost_vector_v128.dtb` at 128 and `frost_vector_v512.dtb` at 512 in
-`boards/vcu118/`. For the RVY hybrid flash build (`RVY_HYBRID=1`), only scalar
-and VLEN 256 have generated flash device trees (`frost_hybrid.dtb` and
-`frost_hybrid_vector.dtb`).
+`boards/vcu118/`. The RVY hybrid flash build (`RVY_HYBRID=1`) writes
+`frost_hybrid.dtb` for the scalar design and `frost_hybrid_vector.dtb`
+(`_v128` and `_v512` at those lengths) for the vector design; the packer picks
+the tree by `--vlen`.
 
 Component overrides on the packer are `--fsbl`, `--opensbi`, `--dtb`, and
 `--uboot`.

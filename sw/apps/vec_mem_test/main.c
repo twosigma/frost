@@ -1651,6 +1651,7 @@ static void test_speculation_misaligned_and_irqs(void)
                          :
                          : "a0", "memory");
         setvl(~0ul, 0x01ul); /* e8, m2 */
+
         /* vmv.x.s feeds misaligned address! A vector register carries no
          * capability, so the purecap build gives buf that address. */
 #ifdef __CHERI_PURE_CAPABILITY__

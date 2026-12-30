@@ -4205,10 +4205,18 @@ def test_vcu118_software_takes_the_recorded_clock(
     clock: int,
 ) -> None:
     """The image's clock is used without FROST_CPU_CLK_HZ, and no other is accepted."""
-    _write_vcu118_image(vcu118_project / "fpga/build/vcu118/work", width, clock)
+    # Only an RVY vector build has a faster clock than the 100 MHz one.
+    _write_vcu118_image(
+        vcu118_project / "fpga/build/vcu118/work",
+        width,
+        clock,
+        hybrid=bool(width) and clock > loader.VCU118_VECTOR_CLOCK_FREQ,
+    )
     (vcu118_project / "sw/apps/hello_world").mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(loader, "PROJECT_ROOT", vcu118_project)
     monkeypatch.delenv("EXTRA_CFLAGS", raising=False)
+    # Unset, the loader takes the design from the record.
+    monkeypatch.delenv("FROST_LINUX_RVY_HYBRID", raising=False)
     monkeypatch.setattr(loader, "validate_prebuilt_app", lambda *a, **k: {})
     clocks: list[int] = []
 
@@ -4237,6 +4245,53 @@ def test_vcu118_software_takes_the_recorded_clock(
     assert clocks == [clock, clock]
 
 
+@pytest.mark.parametrize(
+    "option, hybrid, clock",
+    (("--no-rvy-hybrid", False, 100_000_000), ("--no-vector", True, 200_000_000)),
+)
+def test_vcu118_scalar_build_reads_the_boards_record_first(
+    vcu118_project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    option: str,
+    hybrid: bool,
+    clock: int,
+) -> None:
+    """A scalar program for a connected board takes the recorded design's clock."""
+    image = _write_vcu118_image(
+        vcu118_project / "fpga/build/vcu118/work", 0, clock, hybrid=hybrid
+    )
+    vcu118_meta = load_module("vcu118_metadata_test", "fpga/common/vcu118_metadata.py")
+    device = loader.Vcu118Target(vcu118_project, TARGET)
+    device.record(image, vcu118_meta.read_bitstream_sidecar(image))
+    (vcu118_project / "sw/apps/hello_world").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(loader, "PROJECT_ROOT", vcu118_project)
+    monkeypatch.setattr(loader, "validate_prebuilt_app", lambda *a, **k: {})
+    monkeypatch.setattr(loader, "select_target", lambda *a, **k: TARGET)
+    for name in ("EXTRA_CFLAGS", "FROST_CPU_CLK_HZ", "FROST_LINUX_RVY_HYBRID"):
+        monkeypatch.delenv(name, raising=False)
+    clocks: list[int] = []
+
+    class CompileReachedError(Exception):
+        pass
+
+    def compile_app(_app: str, _dir: Path, clock_freq: int, *_: Any, **__: Any) -> bool:
+        clocks.append(clock_freq)
+        raise CompileReachedError
+
+    monkeypatch.setattr(loader, "compile_app_for_board", compile_app)
+    monkeypatch.setattr(sys, "argv", ["load", "vcu118", "hello_world", option])
+    with pytest.raises(CompileReachedError):
+        loader.main()
+    assert clocks == [clock]
+
+
+def test_vcu118_vector_record_without_rvy_takes_one_clock(tmp_path: Path) -> None:
+    """Only an RVY vector build records a faster clock than the non-RVY one."""
+    with pytest.raises(ValueError, match="invalid cpu_clock_hz"):
+        _write_vcu118_image(tmp_path, 256, 125_000_000)
+    _write_vcu118_image(tmp_path, 256, 125_000_000, hybrid=True)
+
+
 @pytest.mark.parametrize("app", ("hello_world", "linux_boot"))
 @pytest.mark.parametrize("option", (None, "--rvy-hybrid", "--no-rvy-hybrid"))
 @pytest.mark.parametrize("hybrid", (False, True))
@@ -4250,7 +4305,8 @@ def test_vcu118_software_takes_the_recorded_rvy_design(
 ) -> None:
     """Programs are built for the image's RVY design, and no other is accepted."""
     work = vcu118_project / "fpga/build/vcu118/work"
-    _write_vcu118_image(work, 256, 125_000_000, hybrid=hybrid)
+    clock = 125_000_000 if hybrid else loader.VCU118_VECTOR_CLOCK_FREQ
+    _write_vcu118_image(work, 256, clock, hybrid=hybrid)
     (vcu118_project / "sw/apps/hello_world").mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(loader, "PROJECT_ROOT", vcu118_project)
     monkeypatch.setattr(loader, "validate_prebuilt_app", lambda *a, **k: {})

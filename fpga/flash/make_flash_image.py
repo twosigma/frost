@@ -95,7 +95,12 @@ VECTOR_DTB_FILES = {
 }
 VECTOR_DTB_FILE = VECTOR_DTB_FILES[VCU118_DEFAULT_VECTOR_VLEN]
 HYBRID_DTB_FILE = "boards/vcu118/frost_hybrid.dtb"
-HYBRID_VECTOR_DTB_FILE = "boards/vcu118/frost_hybrid_vector.dtb"
+HYBRID_VECTOR_DTB_FILES = {
+    128: "boards/vcu118/frost_hybrid_vector_v128.dtb",
+    256: "boards/vcu118/frost_hybrid_vector.dtb",
+    512: "boards/vcu118/frost_hybrid_vector_v512.dtb",
+}
+HYBRID_VECTOR_DTB_FILE = HYBRID_VECTOR_DTB_FILES[VCU118_DEFAULT_VECTOR_VLEN]
 
 
 def make_header(load_addr: int, entry_addr: int, payload_len: int, crc32: int) -> bytes:
@@ -139,16 +144,8 @@ def build_flash_image(
         name = str(part["name"])
         default_file = str(part["default_file"])
         if name == "DTB" and vector:
-            if rvy_hybrid:
-                if effective_vlen != VCU118_DEFAULT_VECTOR_VLEN and "DTB" not in (
-                    components or {}
-                ):
-                    raise ValueError(
-                        f"--vlen {effective_vlen} requires --dtb with --rvy-hybrid"
-                    )
-                default_file = HYBRID_VECTOR_DTB_FILE
-            else:
-                default_file = VECTOR_DTB_FILES[effective_vlen]
+            files = HYBRID_VECTOR_DTB_FILES if rvy_hybrid else VECTOR_DTB_FILES
+            default_file = files[effective_vlen]
         elif name == "DTB" and rvy_hybrid:
             default_file = HYBRID_DTB_FILE
         source = (components or {}).get(name, repo_root / default_file)

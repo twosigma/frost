@@ -392,7 +392,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.purecap and not args.hybrid:
         # The packer writes the integer tree for this board; pack the images
         # again with the purecap build's extensions in it.
-        run([*pack, "--dtb", str(purecap_device_tree(out / "frost.dts", out))])
+        tree = purecap_device_tree(out / "frost.dts", out)
+        run([*pack, "--rvy-purecap", "--dtb", str(tree)])
         write_purecap_shim(out, rvy_llvm(args.llvm))
     run([sys.executable, str(DWORD_MEM), str(out / "sw.mem"), str(out / "sw64.mem")])
     for name in ("frost.dtb", "sw.mem", "sw_ddr.mem"):

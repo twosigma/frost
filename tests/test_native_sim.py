@@ -4628,9 +4628,9 @@ def test_uboot_boot_purecap_tree_advertises_the_purecap_build(tmp_path: Path) ->
     for names in listed.values():
         assert {"y", "zylg", "zca", "svyrg"} <= names
         assert not names & {"c", "ssnpm"}
-    # The second packing checks the tree as it checks any supplied one.
-    size = packer.validate_platform_dtb(
-        blob,
+    # The second packing checks the tree as it checks any supplied one, for the
+    # purecap-only design; the other two designs refuse it.
+    checks = dict(
         board="vcu118",
         vector=False,
         vlen=256,
@@ -4638,7 +4638,12 @@ def test_uboot_boot_purecap_tree_advertises_the_purecap_build(tmp_path: Path) ->
         mem_limit=0x400_0000,
         source="purecap tree",
     )
+    size = packer.validate_platform_dtb(blob, rvy_purecap=True, **checks)
     assert size == 0x400_0000
+    with pytest.raises(ValueError, match="not those of a design without RVY"):
+        packer.validate_platform_dtb(blob, **checks)
+    with pytest.raises(ValueError, match="not those of the RVY hybrid design"):
+        packer.validate_platform_dtb(blob, rvy_hybrid=True, **checks)
 
 
 @pytest.mark.parametrize("design", [["--purecap"], ["--hybrid"]])

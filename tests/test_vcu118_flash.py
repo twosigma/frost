@@ -1084,6 +1084,44 @@ def test_default_firmware_is_for_the_hybrid_design(
     assert output in dry.stdout
 
 
+@pytest.mark.parametrize("vlen", (128, 256, 512))
+def test_flash_image_takes_the_hybrid_vector_tree_of_the_vlen(
+    tmp_path: Path, vlen: int
+) -> None:
+    """A hybrid vector image packs sw/uboot's tree for its vector length."""
+    name = "frost_hybrid_vector" + (f"_v{vlen}" if vlen != 256 else "") + ".dtb"
+    assert packer.HYBRID_VECTOR_DTB_FILES[vlen] == f"boards/vcu118/{name}"
+    fake_repo = tmp_path / "repo"
+    for part in packer.PARTITIONS:
+        target = fake_repo / str(part["default_file"])
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"X" * 64)
+    boot_image = load_module(
+        "frost_boot_image_flash_hybrid_vlen_test",
+        "linux/buildroot-external/board/frost/frost_boot_image.py",
+    )
+    dts = boot_image.gen_dts(
+        clk_hz=125_000_000,
+        initrd_range=None,
+        bootargs="",
+        model="flash",
+        mem_size=boot_image.RVY_MEM_LIMITS["vcu118"],
+        board="vcu118",
+        vector=True,
+        vlen=vlen,
+        rvy_hybrid=True,
+    )
+    tree = boot_image.compile_dtb(dts, tmp_path, "dtc")
+    (fake_repo / packer.HYBRID_VECTOR_DTB_FILES[vlen]).write_bytes(tree)
+    out = tmp_path / "flash.bin"
+    packer.build_flash_image(fake_repo, out, vector=True, vlen=vlen, rvy_hybrid=True)
+    meta = load_module("vcu118_meta_hybrid_vlen_test", "fpga/common/vcu118_metadata.py")
+    assert meta.extract_dtb_from_flash_image(out) == tree
+    programmer._check_flash_boot_vlen(
+        out, expected_vector=True, expected_vlen=vlen, expected_rvy_hybrid=True
+    )
+
+
 def test_flash_tools_check_the_rvy_design(tmp_path: Path) -> None:
     """A flash image needs the device tree of the design it is packed for."""
     fake_repo = tmp_path / "repo"

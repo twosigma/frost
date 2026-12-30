@@ -648,7 +648,21 @@ def test_submission_metadata_needs_the_pinned_clean_checkout(
     with pytest.raises(ValueError, match="selected checkout"):
         sweep.submission_metadata(args)
     monkeypatch.setattr(sweep, "REPO_DEFAULT", repo)
+    monkeypatch.delenv("FROST_CPU_CLK_HZ", raising=False)
     assert sweep.submission_metadata(args)["contexts"] == 1
+    # The clock is the default design's, unless a VCU118 image's record gives it.
+    from fpga.common.vcu118_metadata import write_vcu118_bitstream_metadata
+
+    assert sweep.submission_metadata(args)["clock_hz"] == 161_132_812
+    args.board = "vcu118"
+    assert sweep.submission_metadata(args)["clock_hz"] == 125_000_000
+    args.image = tmp_path / "vcu118_frost.bit"
+    args.image.write_bytes(b"recorded")
+    write_vcu118_bitstream_metadata(
+        args.image, vector=True, vlen=256, cpu_clock_hz=100_000_000
+    )
+    assert sweep.submission_metadata(args)["clock_hz"] == 100_000_000
+    args.board, args.image = "x3", image
     (suite / "source.c").write_text("int second;\n")
     with pytest.raises(ValueError, match="clean"):
         sweep.submission_metadata(args)

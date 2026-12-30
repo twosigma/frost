@@ -297,7 +297,7 @@ BOARD_CONFIG = {
     },
 }
 
-# Opt-in VCU118 vector build (build.py vcu118 --vector).
+# The VCU118 vector build (build.py's RVY default, or vcu118 --vector).
 VCU118_VECTOR_CLOCK_FREQ = VCU118_VECTOR_CLK_HZ
 
 # A divided-clock bitstream (build.py --cpu-clock-div) runs the CPU below the
@@ -352,12 +352,16 @@ def board_clock_freq(
     vector: bool = False,
     recorded: int | None = None,
     rvy_hybrid: bool = False,
+    rvy: bool | None = None,
 ) -> tuple[int, bool]:
     """Return the board's CPU clock in Hz and whether FROST_CPU_CLK_HZ set it.
 
     ``recorded`` is the clock in the bitstream's metadata, when that is known:
     it is the design's, and a different FROST_CPU_CLK_HZ is refused.
-    ``rvy_hybrid`` selects build.py's slower default clock for that design.
+    ``rvy_hybrid`` selects build.py's default clock for that design.
+    ``rvy`` False says the design has no capabilities, so that a VCU118 vector
+    build has its one clock; None leaves that open, as for a design without a
+    record.
     """
     vcu118_vector = board == "vcu118" and bool(vector)
     if recorded:
@@ -393,6 +397,12 @@ def board_clock_freq(
             f"clock of {recorded} Hz; unset it"
         )
     if board == "vcu118":
+        without_rvy = rvy is False and not rvy_hybrid
+        if vector and without_rvy and override != VCU118_VECTOR_CLOCK_FREQ:
+            raise ValueError(
+                "VCU118 vector builds without RVY use a fixed CPU clock of "
+                f"{VCU118_VECTOR_CLOCK_FREQ} Hz; unset {CPU_CLK_ENV}"
+            )
         if vector and override not in VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES:
             raise ValueError(
                 f"VCU118 vector builds use a fixed CPU clock of {rated} Hz; unset "
@@ -1997,16 +2007,6 @@ def main() -> None:
         selected_target = choose_target()
         meta_vlen = check_vcu118_image(selected_target)
 
-    # Settled here: a record read later only checks it.
-    if args.rvy_hybrid is None:
-        args.rvy_hybrid = DEFAULT_RVY
-    rvy_hybrid = args.rvy_hybrid
-    if rvy_hybrid and args.software_app in {"ddr_walk", "x3_ecc_capture_order"}:
-        parser.error(
-            f"{args.software_app} covers all of DDR, and the RVY design's capability "
-            "tag table is there; it needs an image built with --no-rvy"
-        )
-
     # The firmware payloads use the recorded vector length in their device tree.
     linux_vlen: int | None = None
     if args.software_app == "linux_boot":
@@ -2093,13 +2093,35 @@ def main() -> None:
     except (OSError, ValueError) as error:
         parser.error(str(error))
 
+    # The record of the programmed image gives its design and clock, so a
+    # scalar build for a connected board reads it before either is settled.
+    if args.board == "vcu118" and not (
+        vcu118_vector or args.build_only or args.skip_build
+    ):
+        selected_target = choose_target()
+        check_vcu118_image(selected_target)
+
+    # Settled here: a record read later only checks it.
+    if args.rvy_hybrid is None:
+        args.rvy_hybrid = DEFAULT_RVY
+    rvy_hybrid = args.rvy_hybrid
+    if rvy_hybrid and args.software_app in {"ddr_walk", "x3_ecc_capture_order"}:
+        parser.error(
+            f"{args.software_app} covers all of DDR, and the RVY design's capability "
+            "tag table is there; it needs an image built with --no-rvy"
+        )
+
     board_config = BOARD_CONFIG[args.board]
+    # A record names the design; without one, FROST_PURECAP=1 builds say it.
+    purecap_env = os.environ.get("FROST_PURECAP", "").strip() == "1"
+    has_rvy = rvy_hybrid or (purecap_env if purecap_only is None else purecap_only)
     try:
         clock_freq, clock_overridden = board_clock_freq(
             args.board,
             vector=vcu118_vector,
             recorded=recorded_clock,
             rvy_hybrid=rvy_hybrid,
+            rvy=has_rvy,
         )
         rated_clock, _ = board_clock_freq(
             args.board, {}, vector=vcu118_vector, rvy_hybrid=rvy_hybrid
@@ -2183,13 +2205,6 @@ def main() -> None:
             parser.error(str(error))
         if not args.skip_build and os.environ.get("FROST_LINUX_PREBUILT") != "1":
             _linux_boot_preflight()
-
-    # Scalar prebuilt checks can complete before discovery.
-    if args.board == "vcu118" and not (
-        vcu118_vector or args.build_only or args.skip_build
-    ):
-        selected_target = choose_target()
-        check_vcu118_image(selected_target)
 
     # Compile before loading so both images match the selected board.
     if not args.skip_build:

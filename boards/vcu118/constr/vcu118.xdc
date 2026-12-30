@@ -505,8 +505,6 @@ set_max_delay -datapath_only 3.0 -from $pcs_clk -to [filter $gmii_levels {
 set_false_path -to [filter $gmii_levels {NAME =~ "*/u_phy_status_sync/stage_q_reg[0][2]/D"}]
 set_max_delay -datapath_only 3.0 -from $div4_clk -to [get_pins -hierarchical -filter {
     NAME =~ "u_eth1g/u_loop_125_sync/stage_q_reg[0][*]/D"}]
-# The PCS samples its static loopback control from the CPU/4 domain.
-set_max_delay -datapath_only 3.0 -from [get_cells {u_eth1g/u_ctrl_div4_sync/stage_q_reg[1][*]}] -to $pcs_clk
 
 # cdc_mailbox holds the payload until acknowledgment. Bound the complete
 # bundle within one fast period, before sync_request permits capture.

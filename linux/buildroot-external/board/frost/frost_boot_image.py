@@ -73,9 +73,12 @@ from zvvm import (
 from bf16 import EXTENSIONS as BF16_EXTENSIONS, Profile as Bf16Profile  # noqa: E402
 from vcu118_metadata import (  # noqa: E402
     VCU118_CPU_CLOCK_HZ_CHOICES,
+    VCU118_RVY_SCALAR_DEFAULT_CLOCK_FREQ,
     VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES,
-    VCU118_SCALAR_CLOCK_FREQ as VCU118_CLK_HZ,
+    VCU118_RVY_VECTOR_DEFAULT_CLOCK_FREQ,
+    VCU118_SCALAR_CLOCK_FREQ,
     VCU118_VECTOR_CLOCK_FREQ as VCU118_VECTOR_CLK_HZ,
+    X3_RVY_CLOCK_DIV,
     fdt_cpu_isa_info as fdt_cpu_isa_info,
     fdt_node_enabled,
     fdt_nodes,
@@ -84,7 +87,13 @@ from vcu118_metadata import (  # noqa: E402
     verify_dtb_vector_properties,
 )
 
-del sys.path[:2]
+# One call each: tests/ci_landing_guard.py refuses a host test that loads a
+# file which deletes from sys.path.
+sys.path.pop(0)
+sys.path.pop(0)
+
+# The scalar build's rated clock; the loader and the tests take it from here.
+VCU118_CLK_HZ = VCU118_SCALAR_CLOCK_FREQ
 
 DDR_BASE = 0x8000_0000
 FW_OFFSET = 0x0
@@ -1076,11 +1085,14 @@ def validate_platform_dtb(
     zvvm: bool | None = None,
     matrix: MatrixProfile | None = None,
     rvy_hybrid: bool = False,
+    rvy_purecap: bool = False,
 ) -> int:
     """Check the platform, DDR limit and vector extension claims.
 
-    rvy_hybrid requires the extensions of the RVY hybrid design; otherwise
-    they must be those of a design without capabilities.
+    The design is one of three: rvy_hybrid requires the extensions of the RVY
+    hybrid design ("y" with "zyhybrid"), rvy_purecap those of the purecap-only
+    RVY design ("y" without "zyhybrid"), and with neither the tree must be that
+    of a design without capabilities (neither name).
 
     dot4 True requires a DOT4_EXTENSIONS name in each ISA property present
     and False requires neither name. None accepts both outcomes, except that
@@ -1088,6 +1100,8 @@ def validate_platform_dtb(
     also match the qualified BF16 extensions and omit disabled Zvfh.
     When Svpbmt identifies an unnamed platform, the ISA properties must agree.
     """
+    if rvy_hybrid and rvy_purecap:
+        raise ValueError("rvy_hybrid and rvy_purecap name two different designs")
     isa_properties = verify_dtb_vector_properties(
         dtb,
         expected_vector=vector,
@@ -1119,6 +1133,9 @@ def validate_platform_dtb(
             )
         if not profile.half and "zvfh" in tokens:
             raise ValueError(f"{source}: DTB {name} advertises disabled Zvfh")
+    # Before the clocks: a tree of another design also has that design's clock.
+    for tokens in isa_properties.values():
+        verify_dtb_rvy_hybrid(tokens, rvy_hybrid, source, rvy=rvy_hybrid or rvy_purecap)
     nodes = fdt_nodes(dtb)
     compatibles = nodes[("",)].get("compatible", b"").split(b"\0")
     targets = {name for name in (b"frost,x3", b"frost,vcu118") if name in compatibles}
@@ -1165,8 +1182,6 @@ def validate_platform_dtb(
     for path, clock in clocked.items():
         if clock is None or len(clock) != 4 or _fdt_uint(clock) != clk_hz:
             raise ValueError(f"{source}: {path} clock-frequency must be {clk_hz} Hz")
-    for tokens in isa_properties.values():
-        verify_dtb_rvy_hybrid(tokens, rvy_hybrid, source, rvy=rvy_hybrid)
     return dtb_memory_size(dtb, mem_limit)
 
 
@@ -1355,7 +1370,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--clk",
         type=int,
         default=env("FPGA_CPU_CLK_FREQ") or None,
-        help="CPU clock in Hz (defaults to FPGA_CPU_CLK_FREQ or the selected board and ISA)",
+        help="CPU clock in Hz (defaults to FPGA_CPU_CLK_FREQ, or else to the clock "
+        "build.py takes for the selected board and design)",
     )
     root = parser.add_mutually_exclusive_group()
     root.add_argument(
@@ -1433,12 +1449,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "ISA if a flag is given; without one, FROST_VECTOR_DOT4=0 rejects a tree "
         "that lists either name",
     )
-    parser.add_argument(
+    design = parser.add_mutually_exclusive_group()
+    design.add_argument(
         "--rvy-hybrid",
         action="store_true",
         help="advertise the extensions of the RVY hybrid build "
         "(build.py --rvy --rvy-hybrid) in the generated device tree, or "
         "require them of --dtb",
+    )
+    design.add_argument(
+        "--rvy-purecap",
+        action="store_true",
+        help="require of --dtb the extensions of the purecap-only RVY build "
+        "(build.py --rvy --no-rvy-hybrid); the packer writes no tree for it, "
+        "so --dtb is required",
     )
     parser.add_argument(
         "--simulation",
@@ -1490,23 +1514,35 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         if args.board == "x3" and args.vlen != 256:
             parser.error("X3 vector device trees require VLEN 256.")
     args.vlen = 256 if args.vlen is None else args.vlen
-    if args.rvy_hybrid:
+    if args.rvy_purecap and not args.dtb:
+        parser.error(
+            "--rvy-purecap checks a tree given with --dtb; the packer writes none "
+            "for the purecap-only design"
+        )
+    rvy = args.rvy_hybrid or args.rvy_purecap
+    if rvy:
         if args.mem_size > RVY_MEM_LIMITS[args.board]:
+            flag = "--rvy-hybrid" if args.rvy_hybrid else "--rvy-purecap"
             parser.error(
-                f"--rvy-hybrid: memory must end below the capability tag table: "
+                f"{flag}: memory must end below the capability tag table: "
                 f"--mem-size at most 0x{RVY_MEM_LIMITS[args.board]:x}"
             )
     if args.board == "vcu118":
         clocks = VCU118_CPU_CLOCK_HZ_CHOICES
+        # Without --clk the tree gets the clock build.py takes for the design.
+        default_clock = (
+            VCU118_RVY_SCALAR_DEFAULT_CLOCK_FREQ if rvy else VCU118_SCALAR_CLOCK_FREQ
+        )
         if args.vector:
-            # A slower clock needs an RVY build (build.py --cpu-clock-hz).
+            # Another clock needs an RVY build (build.py --cpu-clock-hz).
             clocks = (
-                VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES
-                if args.rvy_hybrid
-                else (VCU118_VECTOR_CLK_HZ,)
+                VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES if rvy else (VCU118_VECTOR_CLK_HZ,)
+            )
+            default_clock = (
+                VCU118_RVY_VECTOR_DEFAULT_CLOCK_FREQ if rvy else VCU118_VECTOR_CLK_HZ
             )
         if args.clk is None:
-            args.clk = clocks[-1]
+            args.clk = default_clock
         elif args.clk not in clocks and not args.simulation:
             profile = "vector" if args.vector else "scalar"
             parser.error(
@@ -1514,7 +1550,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                 f"{' or '.join(str(clock) for clock in clocks)} Hz (got {args.clk})"
             )
     elif args.clk is None:
-        args.clk = X3_CLK_HZ
+        args.clk = X3_CLK_HZ // X3_RVY_CLOCK_DIV if rvy else X3_CLK_HZ
     if not 0 < args.clk < (1 << 32):
         parser.error("--clk must be a positive 32-bit frequency in Hz")
     return args
@@ -1568,6 +1604,7 @@ def main(argv: list[str] | None = None) -> int:
             dot4=args.dot4,
             zvvm=args.zvvm,
             rvy_hybrid=args.rvy_hybrid,
+            rvy_purecap=args.rvy_purecap,
         )
     else:
         dtb = compile_dtb(

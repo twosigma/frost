@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""An RVY bitstream takes the purecap BRAM program, any other the integer one.
+"""A purecap-only bitstream takes the purecap BRAM program, others the integer one.
 
 VCU118 scalar and RVY vector designs can select an MMCM setting with
 --cpu-clock-hz. The vector design without RVY has one fixed clock.
@@ -706,6 +706,14 @@ proc unknown {cmd args} {
         get_bd_addr_spaces - get_bd_addr_segs {return [lindex $args end]}
         set_property - connect_bd_net - connect_bd_intf_net - assign_bd_address -
         exclude_bd_addr_seg - validate_bd_design - save_bd_design {return}
+        add_files {
+            # Only the DDR guard of a design with RVY is added to the project.
+            if {$args eq [list -norecurse [lindex $::argv 1]]} {
+                puts "ADDED [lindex $args end]"
+                return
+            }
+            error "Unexpected command $cmd $args"
+        }
         default {error "Unexpected command $cmd $args"}
     }
 }
@@ -740,7 +748,7 @@ def test_vcu118_block_design_takes_the_selected_cpu_clock(
     clock_env: str | None,
     expected: int | str,
 ) -> None:
-    """The CPU and JTAG clocks follow the override, allowed with vector only for RVY."""
+    """The clocks follow the override, and only an RVY design adds the DDR guard."""
     harness = tmp_path / "bd.tcl"
     harness.write_text(_BD_HARNESS)
     env = {
@@ -760,8 +768,10 @@ def test_vcu118_block_design_takes_the_selected_cpu_clock(
         env["FROST_VECTOR"] = vector
     if clock_env is not None:
         env["FROST_VCU118_CPU_CLK_HZ"] = clock_env
+    guard = REPO_ROOT / "boards/xilinx_ddr_guard.v"
     result = subprocess.run(
-        ["tclsh", str(harness), str(REPO_ROOT / "fpga/build/vcu118_ddr_bd.tcl")],
+        ["tclsh", str(harness), str(REPO_ROOT / "fpga/build/vcu118_ddr_bd.tcl")]
+        + [str(guard)],
         env=env,
         text=True,
         capture_output=True,
@@ -774,6 +784,8 @@ def test_vcu118_block_design_takes_the_selected_cpu_clock(
     assert result.returncode == 0, result.stderr
     assert f"CLOCK cpu_clk {expected}\n" in result.stdout
     assert f"CLOCK jtag_clk {expected // 4}\n" in result.stdout
+    added = [line for line in result.stdout.splitlines() if line.startswith("ADDED ")]
+    assert added == ([f"ADDED {guard}"] if rvy == "1" else [])
 
 
 def _load_loader() -> Any:
@@ -826,6 +838,32 @@ def test_loader_takes_the_scalar_and_vector_clocks(
     else:
         with pytest.raises(ValueError, match="fixed CPU clock"):
             loader.board_clock_freq("vcu118", environment, vector=vector)
+
+
+def test_loader_keeps_the_vector_clock_without_rvy(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A VCU118 vector build without RVY has its one clock, however it is named."""
+    loader = _load_loader()
+    environment = {"FROST_CPU_CLK_HZ": "125000000"}
+    with pytest.raises(ValueError, match="without RVY use a fixed CPU clock"):
+        loader.board_clock_freq("vcu118", environment, vector=True, rvy=False)
+    for design in ({"rvy": True}, {"rvy_hybrid": True}, {}):
+        assert loader.board_clock_freq(
+            "vcu118", environment, vector=True, **design
+        ) == (125_000_000, True)
+    monkeypatch.setattr(
+        loader, "select_target", lambda *a, **k: pytest.fail("cable touched")
+    )
+    monkeypatch.setattr(loader, "read_vcu118_bitstream_metadata", lambda _root: None)
+    for name in ("EXTRA_CFLAGS", "FROST_PURECAP", "FROST_LINUX_RVY_HYBRID"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("FROST_CPU_CLK_HZ", "125000000")
+    argv = ["load", "vcu118", "hello_world", "--no-rvy-hybrid", "--vector"]
+    monkeypatch.setattr(sys, "argv", [*argv, "--build-only"])
+    with pytest.raises(SystemExit):
+        loader.main()
+    assert "without RVY use a fixed CPU clock" in capsys.readouterr().err
 
 
 # The programs that this repository ports to purecap code: the boot stages and

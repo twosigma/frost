@@ -291,6 +291,10 @@ def test_record_requires_valid_evidence(tmp_path: Path) -> None:
 def _design_without_rvy(monkeypatch: pytest.MonkeyPatch) -> None:
     """Run the tool for the design without RVY, whose rated clocks scores use."""
     monkeypatch.setattr(hw, "DEFAULT_RVY", False)
+    # main() exports these for the loader it runs; put them back afterwards.
+    for name in ("FROST_LINUX_RVY_HYBRID", hw.CPU_CLK_ENV):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
 
 
 @pytest.fixture

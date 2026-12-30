@@ -71,7 +71,6 @@ def _check_flash_boot_vlen(
     verify_dtb_below_tag_table(dtb_blob, isa, "vcu118", f"flash boot image {boot}")
 
 
-
 def main() -> None:
     """Validate inputs, prepare configuration data, then select the exact cable."""
     parser = argparse.ArgumentParser(description=__doc__)
