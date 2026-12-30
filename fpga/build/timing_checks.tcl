@@ -135,20 +135,23 @@ proc require_final_clocks {board} {
     }
 }
 
-# Safely evaluate a Vivado selector from report_bus_skew without Tcl eval.
-proc resolve_skew_selector {expr} {
-    set expr [string trim $expr]
-    if {![regexp {^\[(.+)\]$} $expr -> inner]} {
-        return -code error "not a bracketed query"
-    }
+# Split report text without evaluating Tcl substitutions. Keep a quoted
+# list of cell names together as one argument for X3.
+proc skew_words {inner quotes} {
     set tokens {}
     set cur ""
     set brace 0
     set bracket 0
+    set quoted 0
     set len [string length $inner]
     for {set i 0} {$i < $len} {incr i} {
         set ch [string index $inner $i]
-        if {$ch eq "\{"} {
+        if {$quotes && !$brace && !$bracket && $ch eq "\""} {
+            set quoted [expr {!$quoted}]
+            append cur $ch
+        } elseif {$quoted} {
+            append cur $ch
+        } elseif {$ch eq "\{"} {
             incr brace
             append cur $ch
         } elseif {$ch eq "\}"} {
@@ -171,10 +174,35 @@ proc resolve_skew_selector {expr} {
             append cur $ch
         }
     }
-    if {$brace != 0 || $bracket != 0} {return -code error "unbalanced selector"}
+    if {$brace || $bracket || $quoted} {return -code error "unbalanced selector"}
     if {$cur ne ""} {lappend tokens $cur}
+    return $tokens
+}
+
+# Safely resolve a Vivado selector from report_bus_skew without Tcl eval.
+proc resolve_skew_selector {expr {scope nested}} {
+    if {$scope eq "vcu118" && ![regexp {^\[get_cells .+\]$} $expr]} {
+        return -code error "expected a cell query"
+    }
+    set expr [string trim $expr]
+    if {![regexp {^\[(.+)\]$} $expr -> inner]} {
+        return -code error "not a bracketed query"
+    }
+    set tokens [skew_words $inner [expr {$scope eq "x3"}]]
     if {![llength $tokens]} {return -code error "empty selector"}
     set cmd [lindex $tokens 0]
+    # A list of cell queries combines their results. A list inside get_cells
+    # is an argument of names and must retain its original grouping.
+    if {$scope eq "x3" && $cmd eq "list"} {
+        set cells {}
+        foreach part [lrange $tokens 1 end] {
+            lappend cells {*}[resolve_skew_selector $part x3]
+        }
+        return $cells
+    }
+    if {$scope eq "x3" && ($cmd ne "get_cells" || [llength $tokens] < 2)} {
+        return -code error "expected a cell query"
+    }
     if {$cmd ni {get_cells get_pins get_nets list}} {
         return -code error "disallowed query command $cmd"
     }
@@ -212,8 +240,7 @@ proc skew_shortfall {board crossing from to endpoints} {
     if {![llength $sinks]} {return "no destination cells in the netlist"}
     foreach {selector cells} [list $from $sources $to $sinks] {
         # Read the report's get_cells query without running arbitrary Tcl commands.
-        if {![regexp {^\[get_cells .+\]$} $selector] ||
-            [catch {resolve_skew_selector $selector} members]} {
+        if {[catch {resolve_skew_selector $selector $board} members]} {
             return "unreadable cell list $selector"
         }
         foreach cell $cells {
@@ -221,6 +248,21 @@ proc skew_shortfall {board crossing from to endpoints} {
         }
     }
     return ""
+}
+
+# Accept either option order and a leading or trailing numeric limit.
+proc x3_skew_fields {statement} {
+    set fields [skew_words $statement 1]
+    if {[llength $fields] != 6} {return {}}
+    if {[string index [lindex $fields 1] 0] eq "-"} {
+        lassign $fields cmd a first b second limit
+    } else {
+        lassign $fields cmd limit a first b second
+    }
+    if {![regexp {^[0-9]+([.][0-9]+)?$} $limit]} {return {}}
+    if {$a eq "-from" && $b eq "-to"} {return [list $first $second $limit]}
+    if {$a eq "-to" && $b eq "-from"} {return [list $second $first $limit]}
+    return {}
 }
 
 # Require each board crossing by destination, independently of Vivado's IDs.
@@ -248,15 +290,18 @@ proc require_skew_coverage {board path} {
     try {
         set current ""
         set entry {}
+        set statement ""
         set shortfalls {}
         while {[gets $fh line] >= 0} {
             if {[regexp {^Id:\s+([0-9]+)\s*$} $line -> id]} {
                 set current $id
                 set entry {}
+                set statement ""
             }
             if {[string match "Slack *" $line]} {
                 set current ""
                 set entry {}
+                set statement ""
             }
             if {[llength $entry] && [regexp {^\s*Endpoints:\s+([0-9]+)\s*$} $line -> endpoints]} {
                 lassign $entry crossing from to
@@ -269,13 +314,33 @@ proc require_skew_coverage {board path} {
                     dict set shortfalls $crossing $missing
                 }
             }
-            if {![regexp {^set_bus_skew .* -to (.+) ([0-9]+[.][0-9]+)$} $line -> dest limit]} {continue}
+            if {$board eq "x3"} {
+                # Join wrapped selectors only within this ID, before its
+                # endpoint count. Never borrow a later entry's evidence.
+                if {[regexp {^set_bus_skew\s} $line]} {
+                    set statement $line
+                } elseif {$statement eq "" || [regexp {^\s*(Requirement|Endpoints):} $line]} {
+                    set statement ""
+                    continue
+                } else {
+                    append statement " " [string trim $line]
+                }
+                if {[string index $statement end] eq "\\"} {
+                    set statement [string range $statement 0 end-1]
+                    continue
+                }
+                if {[catch {x3_skew_fields $statement} fields] || ![llength $fields]} {continue}
+                set statement ""
+                lassign $fields from dest limit
+            } elseif {![regexp {^set_bus_skew .* -to (.+) ([0-9]+[.][0-9]+)$} $line -> dest limit]} {
+                continue
+            }
             foreach crossing $required {
                 if {[string first [format {%s/stage_q_reg[0]} $crossing] $dest] < 0} {continue}
                 if {$current eq ""} {error "Unassociated bus-skew constraint for $crossing"}
                 set current ""
                 if {$limit <= 0 || $limit > 3.0} {error "Invalid skew limit on $crossing"}
-                if {[regexp {^set_bus_skew -from (.+) -to } $line -> from]} {
+                if {$board eq "x3" || [regexp {^set_bus_skew -from (.+) -to } $line -> from]} {
                     set entry [list $crossing $from $dest]
                 }
                 break
