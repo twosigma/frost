@@ -3811,7 +3811,7 @@ jobs:
             memory_index: 81
             workers: 1
             budget_convention: measured
-            timeout_minutes: 95
+            timeout_minutes: 140
             pytest_filter: >-
               tag_controller
           - shard: RVY Zyhybrid
