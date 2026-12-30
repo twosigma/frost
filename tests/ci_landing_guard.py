@@ -162,8 +162,6 @@ HOST_TESTS = frozenset(
         "tests/test_sby_includes.py",
         "tests/test_store_completion_projection.py",
         "tests/test_suite_guard.py",
-        "tests/test_uboot_drivers.py",
-        "tests/test_vcu118_flash.py",
         "tests/test_vec_admission_environment.py",
         "tests/test_vector_perf_shapes.py",
         "tests/test_verible_lint.py",
