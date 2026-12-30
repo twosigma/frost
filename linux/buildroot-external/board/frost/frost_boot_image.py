@@ -78,7 +78,6 @@ from vcu118_metadata import (  # noqa: E402
     VCU118_RVY_VECTOR_DEFAULT_CLOCK_FREQ,
     VCU118_SCALAR_CLOCK_FREQ,
     VCU118_VECTOR_CLOCK_FREQ as VCU118_VECTOR_CLK_HZ,
-    X3_RVY_CLOCK_DIV,
     fdt_cpu_isa_info as fdt_cpu_isa_info,
     fdt_node_enabled,
     fdt_nodes,
@@ -1550,7 +1549,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                 f"{' or '.join(str(clock) for clock in clocks)} Hz (got {args.clk})"
             )
     elif args.clk is None:
-        args.clk = X3_CLK_HZ // X3_RVY_CLOCK_DIV if rvy else X3_CLK_HZ
+        args.clk = X3_CLK_HZ
     if not 0 < args.clk < (1 << 32):
         parser.error("--clk must be a positive 32-bit frequency in Hz")
     return args

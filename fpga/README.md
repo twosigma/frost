@@ -224,9 +224,8 @@ Ethernet keep their own clocks. By default the build uses one
 A second route can run if optimization after the first route fails to produce
 a final checkpoint. Divided-clock builds skip the root README utilization update.
 
-Loading and hardware regression assume the design's default clock: half rate
-for the default RVY design and full rate with `--no-rvy-hybrid`. For another
-divider, set `FROST_CPU_CLK_HZ` to the actual clock; this also sets the clock in
+Loading and hardware regression assume the full-rate clock on X3. For a divided
+build, set `FROST_CPU_CLK_HZ` to the actual clock; this also sets the clock in
 the Linux device tree. Benchmark scores are compared only where a baseline
 matches the board and clocks; BRAM CoreMark scores compare across CPU clocks.
 [CoreMark® comparisons](#coremark-results) for DDR workloads use the configured
@@ -408,12 +407,12 @@ are the integer builds, the same as without RVY; capability code turns
 Capability Pointer Mode on. The vector unit checks each memory access against
 its authorising capability.
 
-The RVY design does not yet close timing at the boards' rated clocks, so it has
-default clocks of its own:
+On the VCU118, the RVY design does not yet close timing at the rated clocks, so
+it has default clocks of its own; the X3 keeps its default divider (1):
 
 | Board | Default (RVY hybrid) | `--no-rvy` |
 |---|---|---|
-| X3 | 161.1 MHz, vector (`--cpu-clock-div 2`) | 322.3 MHz, vector |
+| X3 | 322.3 MHz, vector | 322.3 MHz, vector |
 | VCU118 | 125 MHz, vector; 100 MHz with `--no-vector` | 200 MHz, scalar; 100 MHz with `--vector` |
 
 `--no-rvy` alone builds the design without RVY with its own default clocks and
@@ -1094,9 +1093,8 @@ final endpoint passes.
 | `FROST_GTY_RX_EQ` | `LPM` | NIC transceiver receive equalizer (`LPM` or `DFE`, case-sensitive; unset or empty selects `LPM`). Persisted in netlist metadata and enforced on resume, fork, sweep, report promotion, and FPGA image handoff (also selectable via `--gty-rx-eq`). |
 
 Promoted reports and checkpoints always use zero added uncertainty. Only
-full-rate reference X3 builds (`CPU_CLK_DIV` 1; with RVY X3 defaults to 2,
-about 161.13 MHz for the CPU and 40.28 MHz for CPU/4) in the default directory
-update the utilization table in the root README. The build passes the just-completed stage to the
+full-rate reference X3 builds in the default directory update the utilization
+table in the root README. The build passes the just-completed stage to the
 summary script. When run directly,
 `./fpga/build/extract_timing_and_util_summary.py` uses the last completed
 stage recorded in `completed_reports.json`. This includes optimization after
@@ -1125,7 +1123,7 @@ routing closes timing, the fork writes `final.dcp` and a bitstream even with
 
 `--debug-ila` adds a Vivado ILA on fetch, translation, commit, and trap
 signals, and writes a probes file beside the bitstream. Combine it with
-`--cpu-clock-div 2` (already the X3 default with RVY) for a faster build.
+`--cpu-clock-div 2` for a faster build.
 With this option, image generation requires the fetch debug core in the
 final checkpoint.
 

@@ -87,7 +87,7 @@ def test_submission_clock_follows_the_design(
         return
     clock = sweep.submission_metadata(args)["clock_hz"]
     base = int(loader.BOARD_CONFIG["x3"]["clock_freq"])
-    assert clock == (base if setting == "0" else base // loader.X3_RVY_CLOCK_DIV)
+    assert clock == base
 
 
 def test_x3_zip_timeout_honors_workload_floor() -> None:
@@ -688,7 +688,7 @@ def test_submission_metadata_needs_the_pinned_clean_checkout(
     # The clock is the default design's, unless a VCU118 image's record gives it.
     from fpga.common.vcu118_metadata import write_vcu118_bitstream_metadata
 
-    assert sweep.submission_metadata(args)["clock_hz"] == 161_132_812
+    assert sweep.submission_metadata(args)["clock_hz"] == 322_265_625
     args.board = "vcu118"
     assert sweep.submission_metadata(args)["clock_hz"] == 125_000_000
     args.image = tmp_path / "vcu118_frost.bit"

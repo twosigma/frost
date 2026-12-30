@@ -4441,7 +4441,7 @@ def test_vcu118_software_takes_the_recorded_rvy_design(
         ("vcu118", ["--no-vector"], True, False, 100_000_000),
         ("vcu118", ["--no-rvy-hybrid"], False, False, 200_000_000),
         ("vcu118", ["--no-rvy-hybrid", "--vector"], False, True, 100_000_000),
-        ("x3", [], True, False, 322_265_625 // 2),
+        ("x3", [], True, False, 322_265_625),
         ("x3", ["--no-rvy-hybrid"], False, False, 322_265_625),
     ),
 )
@@ -4471,6 +4471,18 @@ def test_loader_defaults_to_the_default_design(
     monkeypatch.setattr(sys, "argv", argv)
     loader.main()
     assert builds == [(clock, hybrid, vector)]
+
+
+@pytest.mark.parametrize("rvy, hybrid", ((True, True), (True, False), (False, False)))
+def test_x3_loader_keeps_the_same_clock_with_and_without_rvy(
+    rvy: bool, hybrid: bool
+) -> None:
+    """The X3 rated clock does not change for RVY hybrid, purecap, or plain."""
+    expected = int(loader.BOARD_CONFIG["x3"]["clock_freq"])
+    assert loader.board_clock_freq("x3", {}, rvy=rvy, rvy_hybrid=hybrid) == (
+        expected,
+        False,
+    )
 
 
 def test_hybrid_design_refuses_the_whole_ddr_walk(
