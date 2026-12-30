@@ -4577,6 +4577,11 @@ Case-local input seeds make a case identical in the combined reference sweep
 and in an independently built piece. `test_string_shards_preserve_every_case`
 runs both forms on Spike and requires an exact partition without duplicates.
 
+Full-buffer equality checks compare aligned scalar words followed by any
+remaining bytes. The combined Spike run flips each byte in turn at all three
+buffer lengths and checks the boundary of each region. These checks run
+outside the measured sections and leave their case and check counts intact.
+
 The `VT_QUICK` grid covers all seven memset values, every memmove displacement
 at lengths 63, 64 and 65, and every prefix length, alignment, early match and
 mismatch through 80. Ordinary buffers stay in BRAM; page-crossing and page-end
@@ -10099,8 +10104,10 @@ The Cocotb and formal matrices each admit up to 20 jobs, ordered longest
 first by measured or estimated hosted duration.
 `tests/fixtures/ci_hosted_job_seconds.json` records successful hosted Cocotb
 durations, using the rounded-up median when several runs are sampled.
-The three BRAM fetch jobs, BRAM Vector programs, Vector strings and Unit
-Tests F, G, H, I and J use projected durations until measured separately.
+The vector string jobs use measured durations for ordering and keep their
+separate execution allowances for packing. The three BRAM fetch jobs,
+BRAM Vector programs and Unit Tests F, G, H, I and J use projected durations
+until measured separately.
 Formal jobs use the memory-aware task plan plus 600 seconds of setup,
 rounded up to whole seconds. The `estimated` entries record each plan.
 Equal estimates follow increasing `memory_index`.
