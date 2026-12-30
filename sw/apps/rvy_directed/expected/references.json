@@ -1273,19 +1273,19 @@
       "instruction_count": null,
       "model_rev": null,
       "profile": "hybridcap",
-      "provenance": "reference_model",
+      "provenance": "source_derived",
       "reference": {
         "banner": "capmem: LY SY, tag clearing, authorisation faults",
-        "checks": 116,
-        "lines": 118,
+        "checks": 117,
+        "lines": 119,
         "path": "expected/hybridcap/capmem.console",
-        "provenance": "reference_model",
-        "sha256": "d821f212c05f55878f4da8510ea1d8642d949aa99f8d6d725eab85ab02613821",
+        "provenance": "source_derived",
+        "sha256": "a8638d039234a508f182bc0ede16e40710a4a4ba9d8c1d48a30993d86aa079ec",
         "verdict": "<<PASS>>"
       },
       "ruled_console": null,
       "source": "tests/purecap/capmem.S",
-      "source_sha256": "e29ad584b67ac7a3e2099eb2cf8f162b5c05e9f09709a21d83d9a8113eb5782a",
+      "source_sha256": "dec47e6b85770ee59c45d8d6bfccdc8eff9c542f062442b6153ca1aabee63263",
       "vlen": null
     },
     "hybridcap:tests/purecap/copypair.S": {
@@ -2401,19 +2401,19 @@
       "instruction_count": null,
       "model_rev": null,
       "profile": "purecap",
-      "provenance": "reference_model",
+      "provenance": "source_derived",
       "reference": {
         "banner": "capmem: LY SY, tag clearing, authorisation faults",
-        "checks": 116,
-        "lines": 118,
+        "checks": 117,
+        "lines": 119,
         "path": "expected/purecap/capmem.console",
-        "provenance": "reference_model",
-        "sha256": "d821f212c05f55878f4da8510ea1d8642d949aa99f8d6d725eab85ab02613821",
+        "provenance": "source_derived",
+        "sha256": "a8638d039234a508f182bc0ede16e40710a4a4ba9d8c1d48a30993d86aa079ec",
         "verdict": "<<PASS>>"
       },
       "ruled_console": null,
       "source": "tests/purecap/capmem.S",
-      "source_sha256": "e29ad584b67ac7a3e2099eb2cf8f162b5c05e9f09709a21d83d9a8113eb5782a",
+      "source_sha256": "dec47e6b85770ee59c45d8d6bfccdc8eff9c542f062442b6153ca1aabee63263",
       "vlen": null
     },
     "purecap:tests/purecap/capsoak.S": {
