@@ -4006,7 +4006,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "vec_int_idle.sby",
-        "The integer executor drains its write tags before handoff and stays idle until issue. "
+        "The integer executor drains its tags before idle and stays idle until issue. "
+        "The handoff flag identifies the final product or reduction beat. "
         "The last reduction read schedules a write even across a stream handoff",
         tasks=("prove", "cover", "v128_prove", "v512_prove"),
     ),

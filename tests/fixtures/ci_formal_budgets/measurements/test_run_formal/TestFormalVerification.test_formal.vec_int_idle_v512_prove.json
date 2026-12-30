@@ -26,6 +26,12 @@
         "source": "local-vector-packed-512",
         "memory_peak_bytes": 835362816,
         "memory_source": "local-vector-packed-512"
+      },
+      {
+        "memory_peak_bytes": 662847488,
+        "memory_source": "local-vector-handoff-flag",
+        "seconds": 28.163,
+        "source": "local-vector-handoff-flag"
       }
     ],
     "seconds": 44.778,

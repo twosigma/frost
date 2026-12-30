@@ -29,6 +29,12 @@
         "memory_source": "local-vector-carry-extension",
         "seconds": 56.345121,
         "source": "local-vector-carry-extension"
+      },
+      {
+        "memory_peak_bytes": 662847488,
+        "memory_source": "local-vector-handoff-flag",
+        "seconds": 28.628,
+        "source": "local-vector-handoff-flag"
       }
     ],
     "seconds": 60.863,
