@@ -294,19 +294,22 @@ module aplic #(
   end
 
   // Claims: a performed read of IDC c's claimi word.
-  logic [  NumIdcs-1:0] claim;
+  logic [NumIdcs-1:0] claim, claim_addr;
+  (* keep = "true" *)logic [NUM_SOURCES:1] claim_target;
   logic [NUM_SOURCES:1] claim_clr;  // the source a claim reports
   always_comb begin
-    claim_clr = '0;
+    claim_target = '0;
     for (int c = 0; c < NumIdcs; c++) begin
-      claim[c] = !dom_dm_q[c/NUM_HARTS] && i_rd_capture && in_region(i_rd_offset[21:16]) &&
+      claim_addr[c] = !dom_dm_q[c/NUM_HARTS] && in_region(i_rd_offset[21:16]) &&
           (i_rd_offset[15] == 1'(c / NUM_HARTS)) && i_rd_offset[14] &&
           (i_rd_offset[13:5] == 9'(c % NUM_HARTS)) && (i_rd_offset[4:2] == ClaimiWord);
+      claim[c] = i_rd_capture && claim_addr[c];
       for (int s = 1; s <= NUM_SOURCES; s++) begin
-        if (claim[c] && (top_id[c] == 10'(s))) claim_clr[s] = 1'b1;
+        if (claim_addr[c] && (top_id[c] == 10'(s))) claim_target[s] = 1'b1;
       end
     end
   end
+  assign claim_clr = {NUM_SOURCES{i_rd_capture}} & claim_target;
 
   // Next source configuration. cfg_clear marks a write that leaves the source
   // inactive, or moves it between domains: its pending and enable bits clear.
@@ -466,20 +469,26 @@ module aplic #(
     end
   end
 
+  // A claim can discard only a retained pending bit. Resolve all writes,
+  // edges and level overrides independently of the read capture pulse.
+  (* keep = "true" *) logic [NUM_SOURCES:1] ip_set, ip_retain;
   logic [NUM_SOURCES:1] ip_d;
   always_comb begin
     for (int s = 1; s <= NUM_SOURCES; s++) begin
-      if (latched[s])
-        ip_d[s] = (ip_q[s] && !(wr_clr_ip[s] && wr_active[s]) && !claim_clr[s] && !msi_clear[s]) ||
-            (wr_set_ip[s] && wr_active[s]) || edge_rise[s];
-      else ip_d[s] = rect[s];
-      if (sm_q[s][2] && sm_q[s][1] && dom_dm_q[deleg_q[s]] && !rect[s]) ip_d[s] = 1'b0;
-      if (cfg_clear[s]) ip_d[s] = 1'b0;
-      if (cfg_raise[s]) ip_d[s] = 1'b1;
-      if (level_d[s] && !dom_dm_d[deleg_d[s]]) ip_d[s] = rect_d[s];
-      if (level_d[s] && dom_dm_d[deleg_d[s]] && !rect_d[s]) ip_d[s] = 1'b0;
+      ip_set[s] = latched[s] ? (wr_set_ip[s] && wr_active[s]) || edge_rise[s] : rect[s];
+      ip_retain[s] = latched[s] && ip_q[s] && !(wr_clr_ip[s] && wr_active[s]) && !msi_clear[s];
+      if (cfg_clear[s] || (sm_q[s][2] && sm_q[s][1] && dom_dm_q[deleg_q[s]] && !rect[s])) begin
+        ip_set[s] = 1'b0;
+        ip_retain[s] = 1'b0;
+      end
+      if (cfg_raise[s]) ip_set[s] = 1'b1;
+      if (level_d[s] && (!dom_dm_d[deleg_d[s]] || !rect_d[s])) begin
+        ip_set[s] = rect_d[s];
+        ip_retain[s] = 1'b0;
+      end
     end
   end
+  assign ip_d = ip_set | (ip_retain & ~claim_clr);
 
   always_ff @(posedge i_clk) begin
     if (i_rst) begin

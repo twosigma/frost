@@ -197,7 +197,9 @@ level-sensitive source stays pending until its wire drops. If it is zero, it
 clears `iforce`. A `claimi` read without `i_rd_capture` has no side effect. The
 claim's value and its side effect come from the same state, because `topi` is
 combinational; when a claim and a register write arrive in the same cycle, the
-claim takes effect first. The interrupt lines are registered.
+claim takes effect first. Read capture can discard a retained pending bit.
+It cannot suppress a simultaneous set or override the level in force
+after a configuration write. The interrupt lines are registered.
 
 `target` holds `clog2(NUM_HARTS)` bits of hart index; a hart index with no IDC
 receives nothing. `IPRIO` keeps `IPRIOLEN` bits, and a write of zero sets 1.
