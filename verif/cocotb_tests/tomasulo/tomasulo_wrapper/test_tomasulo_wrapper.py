@@ -11094,8 +11094,10 @@ if RVY_HYBRID:
 
     @cocotb.test()
     async def test_rvy_integer_ddc_wait(dut: Any) -> None:
-        """Keep a pending masked store hidden through acceptance, refusal or flush."""
+        """Hide pending masked stores and reuse a flushed slot for a halfword."""
         bus, _ = await setup_test(dut)
+        writes: list[dict] = []
+        cocotb.start_soon(_watch_sq(bus, writes))
         for finite, offset, refused, kill in (
             (False, 32, False, False),
             (True, 28, False, False),
@@ -11104,6 +11106,7 @@ if RVY_HYBRID:
             (True, 30, True, True),
         ):
             await bus.reset_dut()
+            writes.clear()
             bus.set_commit_hold(True)
             bus.set_fu_ready(RS_MEM, True)
             base, top = (0x8000_1000, 0x8000_1020) if finite else (0, 1 << 64)
@@ -11138,6 +11141,7 @@ if RVY_HYBRID:
             )
             await bus.step()
             bus.clear_rs_dispatch()
+            slot = None
             waited = 0
             for _ in range(8):
                 await Timer(1, unit="ps")
@@ -11147,6 +11151,7 @@ if RVY_HYBRID:
                     waited += 1
                     assert int(dut.sq_addr_update_capture_valid.value)
                     assert int(dut.u_sq.sq_data_we.value)
+                    slot = int(dut.u_sq.sq_data_wr_idx.value)
                     assert not int(dut.u_sq.sq_data_valid.value)
                     assert not bus.read_sq_mem_write()["en"]
                 await bus.step()
@@ -11169,3 +11174,36 @@ if RVY_HYBRID:
                     assert not bus.read_sq_mem_write()["en"]
                     assert not any(lane.valid for lane in _read_cdb_lanes(dut))
                     await bus.step()
+
+                # No reset. Reuse the hidden word's slot at the last legal
+                # halfword. Check both reads of the entire row, including the
+                # unstrobed bytes, before allowing the replacement to drain.
+                assert slot is not None
+                copies = (dut.u_sq.u_sq_data_fwd, dut.u_sq.u_sq_data_drain)
+                for copy in copies:
+                    assert int(copy.ram[slot].value) == 0xBAD0_F00D
+                replacement = await bus.dispatch(make_store_req(pc=0x1004))
+                await present_store_via_mem_rs(
+                    bus,
+                    tag=replacement,
+                    base_addr=0xFFFF_0000_8000_1000,
+                    store_data=0xCAFE,
+                    imm=30,
+                    op=OP_SH,
+                    mem_size=1,
+                )
+                assert not int(dut.mem_iss_cheri_fault.value)
+                assert int(dut.u_sq.sq_data_wr_idx.value) == slot
+                assert not int(dut.u_sq.sq_data_valid.value)
+                await bus.step()
+                assert int(dut.u_sq.sq_data_valid.value) == 1 << slot
+                for copy in copies:
+                    assert int(copy.ram[slot].value) == 0xCAFE
+                assert not (int(dut.u_sq.sq_is_cap.value) & (1 << slot))
+                assert not writes
+                bus.set_commit_hold(False)
+                await _complete_sq_write(bus, writes)
+                assert len(writes) == 1
+                assert writes[0]["addr"] == base + 30
+                assert writes[0]["byte_en"] == 0xC0
+                assert writes[0]["data"] == 0xCAFE_CAFE_CAFE_CAFE
