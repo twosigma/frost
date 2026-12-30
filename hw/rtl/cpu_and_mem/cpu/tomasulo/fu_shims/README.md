@@ -60,20 +60,23 @@ The RS sends conditional branches and JALR only to port 0, so only
 and the branch itself resolves in `cpu_ooo`'s `branch_resolution` wrapper
 around `branch_jump_unit`. JALR does complete here with its link address. ID
 precomputes that address, AUIPC's result, and the fetch-fault `xtval`, and
-dispatch places them in the immediate word, so neither the shim nor the ALU
-needs the PC. JAL never reaches an RS; the ROB writes its link value at
-allocation.
+dispatch places them in the immediate word. In capability builds AUIPC
+uses the dispatched capability in rs1 and JALR takes its link from rs2.
+The ALU receives their low bits at its U-immediate and link inputs,
+respectively. JAL completes in the ROB at allocation.
 
 The shim also completes ECALL, EBREAK, illegal instructions, and fetch faults
 as exceptions, and sends a CSR instruction's write operand to the CDB; the CSR
 itself is read and written at commit. The CSR operand and the fetch-fault
 `xtval` reach the CDB value through the ALU's `i_side_result` input, which
-the ALU ORs into its early result bus; no ALU result group selects those
-operations, so the value is exact without a mux after the ALU.
+the ALU ORs into its early result bus. RVY moves and address changes use
+the same input for the address. No ALU group selects these operations.
+Metadata, derived fields and tag are selected in parallel. Integer results
+can go directly from the ALU to the bypass network.
 
-`u_alu2_shim` sets `USE_SHIFT_AMOUNT_HINT`: the RS precomputes the shift
-amount for port 1, and the ALU uses it instead of selecting one itself. The
-hint must equal the amount the ALU would have selected.
+`u_alu2_shim` sets `USE_SHIFT_AMOUNT_HINT`, as does `u_alu_shim` in
+capability builds. The station supplies the shift amount with the
+operands. It must equal the amount the ALU would have selected.
 
 ## int_muldiv_shim
 

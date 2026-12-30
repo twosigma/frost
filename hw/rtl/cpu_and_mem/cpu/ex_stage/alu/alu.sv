@@ -27,9 +27,9 @@
  *
  * Each result group is zero unless selected. OR the groups with i_side_result,
  * which the caller must drive to zero for grouped operations. Ungrouped
- * operations return i_side_result: int_alu_shim supplies CSR write operands
- * and fetch-fault values here. Premerge shallow groups for timing, and keep
- * the hierarchy to preserve this grouping.
+ * operations return i_side_result. The shim supplies CSR write operands,
+ * fetch-fault values and RVY move or arithmetic addresses here. Merge the
+ * shallow groups first and preserve that grouping across the hierarchy.
  */
 
 (* keep_hierarchy = "yes" *)
