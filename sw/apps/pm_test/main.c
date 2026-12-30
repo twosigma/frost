@@ -1314,13 +1314,8 @@ static void vector_init(void)
 #ifndef FROST_DDR_CAPACITY_LOG2_BYTES
 #define FROST_DDR_CAPACITY_LOG2_BYTES 30
 #endif
-#ifdef FROST_RVY_TAG_TABLE
-#define PM_DDR_END                                                                                 \
-    (0x80000000ul + (1ul << FROST_DDR_CAPACITY_LOG2_BYTES) -                                       \
-     (1ul << (FROST_DDR_CAPACITY_LOG2_BYTES - 7)))
-#else
-#define PM_DDR_END (0x80000000ul + (1ul << FROST_DDR_CAPACITY_LOG2_BYTES))
-#endif
+#include "../../common/ddr_layout.h"
+#define PM_DDR_END FROST_DDR_DATA_END
 
 /* Delegated vector faults: stval is the transformed address, like mtval. Bare
  * only, so the S handler and its data need no translation. */

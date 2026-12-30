@@ -36,8 +36,9 @@
 #ifndef FROST_DDR_CAPACITY_LOG2_BYTES
 #define FROST_DDR_CAPACITY_LOG2_BYTES 30
 #endif
-#define DDR_LIMIT (0x80000000ul + (1ul << FROST_DDR_CAPACITY_LOG2_BYTES))
-#define DDR_LAST_WORD (DDR_LIMIT - 8ul)
+#include "../../common/ddr_layout.h"
+
+#define DDR_LAST_WORD (FROST_DDR_DATA_END - 8ul)
 
 static void uart_putc(char c)
 {
@@ -248,7 +249,7 @@ static void build_tables(void)
     root_a[1] = PTE_PPN(0x0ul) | PTE_V;
     root_a[2] = PTE_PPN(0x80000000ul) | PTE_V | PTE_R | PTE_W | PTE_A | PTE_D;
     root_a[3] = PTE_PPN(0x40000000ul) | PTE_V | PTE_R | PTE_W | PTE_A | PTE_D;
-    root_a[4] = PTE_PPN(DDR_LIMIT) | PTE_V;
+    root_a[4] = PTE_PPN(FROST_DDR_RAW_END) | PTE_V;
 
     /* L1 A: [2] -> L0 A (the VA_4K window); [16] -> 2 MiB leaf; [17] ->
      * misaligned 2 MiB leaf (its PPN low bits are nonzero); [18] -> 2 MiB
@@ -266,23 +267,23 @@ static void build_tables(void)
 
     /* L0 A permission flavors: VA_4K(n) -> FRAME(n). */
     l0_a[0] = PTE_PPN(FRAME(0)) | PTE_V | PTE_R | PTE_W | PTE_A | PTE_D;
-    l0_a[1] = PTE_PPN(FRAME(1)) | PTE_V | PTE_R | PTE_A;                         /* R-only */
-    l0_a[2] = PTE_PPN(FRAME(2)) | PTE_V | PTE_R | PTE_W | PTE_A;                 /* D=0 */
-    l0_a[3] = PTE_PPN(FRAME(3)) | PTE_V | PTE_R | PTE_W | PTE_U | PTE_A | PTE_D; /* U */
-    l0_a[4] = PTE_PPN(FRAME(4)) | PTE_V | PTE_X | PTE_A;                         /* X-only */
-    l0_a[5] = PTE_PPN(FRAME(5)) | PTE_V | PTE_R | PTE_W | PTE_D;                 /* A=0 */
-    l0_a[6] = 0;                                                                 /* V=0 */
-    l0_a[7] = PTE_PPN(FRAME(7)) | PTE_V | PTE_W | PTE_A | PTE_D;                 /* W&!R */
-    l0_a[8] = PTE_PPN(FRAME(8)) | (1ul << 60) | PTE_V | PTE_R | PTE_A;           /* rsvd */
-    l0_a[9] = PTE_PPN(DDR_LIMIT) | PTE_V | PTE_R | PTE_W | PTE_A | PTE_D;        /* beyond DDR */
-    l0_a[10] = PTE_PPN(PT_L0_A) | PTE_V;                                         /* nonleaf */
-    l0_a[11] = PTE_PPN(0x40000000ul) | PTE_V | PTE_R | PTE_W | PTE_A | PTE_D;    /* device */
-    l0_a[12] = PTE_PPN(FRAME(12)) | PTE_V | PTE_R | PTE_W | PTE_A | PTE_D;       /* K rewrite */
-    l0_a[13] = PTE_PPN(FRAME(13)) | PTE_V | PTE_R | PTE_W | PTE_A | PTE_D;       /* LR/SC ok */
-    l0_a[14] = PTE_PPN(0x40100000ul) | PTE_V | PTE_R | PTE_W | PTE_A | PTE_D;    /* unserved */
-    l0_a[16] = PTE_PPN(0x40101000ul) | PTE_V | PTE_R | PTE_A;                    /* R-only hole */
+    l0_a[1] = PTE_PPN(FRAME(1)) | PTE_V | PTE_R | PTE_A;                          /* R-only */
+    l0_a[2] = PTE_PPN(FRAME(2)) | PTE_V | PTE_R | PTE_W | PTE_A;                  /* D=0 */
+    l0_a[3] = PTE_PPN(FRAME(3)) | PTE_V | PTE_R | PTE_W | PTE_U | PTE_A | PTE_D;  /* U */
+    l0_a[4] = PTE_PPN(FRAME(4)) | PTE_V | PTE_X | PTE_A;                          /* X-only */
+    l0_a[5] = PTE_PPN(FRAME(5)) | PTE_V | PTE_R | PTE_W | PTE_D;                  /* A=0 */
+    l0_a[6] = 0;                                                                  /* V=0 */
+    l0_a[7] = PTE_PPN(FRAME(7)) | PTE_V | PTE_W | PTE_A | PTE_D;                  /* W&!R */
+    l0_a[8] = PTE_PPN(FRAME(8)) | (1ul << 60) | PTE_V | PTE_R | PTE_A;            /* rsvd */
+    l0_a[9] = PTE_PPN(FROST_DDR_RAW_END) | PTE_V | PTE_R | PTE_W | PTE_A | PTE_D; /* beyond DDR */
+    l0_a[10] = PTE_PPN(PT_L0_A) | PTE_V;                                          /* nonleaf */
+    l0_a[11] = PTE_PPN(0x40000000ul) | PTE_V | PTE_R | PTE_W | PTE_A | PTE_D;     /* device */
+    l0_a[12] = PTE_PPN(FRAME(12)) | PTE_V | PTE_R | PTE_W | PTE_A | PTE_D;        /* K rewrite */
+    l0_a[13] = PTE_PPN(FRAME(13)) | PTE_V | PTE_R | PTE_W | PTE_A | PTE_D;        /* LR/SC ok */
+    l0_a[14] = PTE_PPN(0x40100000ul) | PTE_V | PTE_R | PTE_W | PTE_A | PTE_D;     /* unserved */
+    l0_a[16] = PTE_PPN(0x40101000ul) | PTE_V | PTE_R | PTE_A;                     /* R-only hole */
 #if FROST_DDR_CAPACITY_LOG2_BYTES >= 32
-    l0_a[15] = PTE_PPN(DDR_LIMIT - 4096ul) | PTE_V | PTE_R | PTE_W | PTE_A | PTE_D;
+    l0_a[15] = PTE_PPN(FROST_DDR_DATA_END - 4096ul) | PTE_V | PTE_R | PTE_W | PTE_A | PTE_D;
 #endif
 
     /* Root B: same VA_4K(0) window backed by FRAME(14) (satp-switch). */

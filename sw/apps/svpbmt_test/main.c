@@ -44,7 +44,8 @@
  * After PBMTE is cleared and sfence.vma executes, the same NC page faults.
  *
  * A 2 GiB DDR build (FROST_DDR_CAPACITY_LOG2_BYTES 31) runs a shorter
- * program: NC and IO pages of each size at both ends of the DDR window, the
+ * program: NC and IO pages of each size at both ends of the DDR window (the
+ * top end below the capability tag table of an RVY design), the
  * refused leaves that name the alias window or the addresses below it, and
  * device mappings. It prints failing checks and a count of the passing ones,
  * since a line per check would take most of its run time.
@@ -62,6 +63,7 @@
 #ifndef FROST_DDR_CAPACITY_LOG2_BYTES
 #define FROST_DDR_CAPACITY_LOG2_BYTES 30
 #endif
+#include "../../common/ddr_layout.h"
 #ifndef SVPBMT_USER_SUPERPAGES_ONLY
 #define SVPBMT_USER_SUPERPAGES_ONLY 0
 #endif
@@ -604,12 +606,12 @@ static int alias_outside_map(void)
 
 /* A 2 GiB DDR window ends at 4 GiB, so its uncached alias is at bit 32 and the
  * physical width is 33. NC and IO leaves of each size reach both ends of the
- * window and stay coherent with the cacheable views. Device mappings keep their
+ * window's usable memory and stay coherent with the cacheable views. Device mappings keep their
  * ordinary register path with either NC or IO; MSIP is safe with MIE clear. */
 static int two_gib_map(void)
 {
-    const unsigned long top = 0x100000000ul - 0x2000ul;        /* the last two DDR pages */
-    const unsigned long top_mega = 0x100000000ul - 0x200000ul; /* the last 2 MiB leaf */
+    const unsigned long top = FROST_DDR_DATA_END - 0x2000ul;        /* the last two DDR pages */
+    const unsigned long top_mega = FROST_DDR_DATA_END - 0x200000ul; /* the last 2 MiB leaf */
     int ok = 1;
     count_passes = 1;
     passes = 0;
@@ -642,7 +644,7 @@ static int two_gib_map(void)
     ok &= coherent_pair(
         "2g top-io", VA_4K(PG_TOP + 1), (volatile uint64_t *) (top + 0x1000ul), 0x2605ul);
     /* The last dword of DDR, through cached, IO 4 KiB and NC 2 MiB views. */
-    volatile unsigned long *last = (volatile unsigned long *) 0xFFFFFFF8ul;
+    volatile unsigned long *last = (volatile unsigned long *) (FROST_DDR_DATA_END - 8ul);
     unsigned long last_va = VA_4K(PG_TOP + 1) + 0xFF8;
     *last = 0x2606ul;
     __asm__ volatile("fence iorw, iorw" ::: "memory");

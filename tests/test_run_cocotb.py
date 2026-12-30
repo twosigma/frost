@@ -958,12 +958,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             app_name="pa_width_test",
             nic_mac_clocks=False,
             description=(
-                f"Bare CPU last-line data, low alias and code at {1 << (bits - 30)} GiB"
-                + (
-                    " with a first-invalid-address load fault"
-                    if 31 <= bits <= 35
-                    else ""
-                )
+                f"Bare CPU last usable line, low alias and code at {1 << (bits - 30)} GiB"
+                + (" with a raw DDR end load fault" if 31 <= bits <= 35 else "")
             ),
             include_in_pytest=False,
             extra_env=(
@@ -988,7 +984,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             app_name="pa_vm_fetch_test",
             nic_mac_clocks=False,
             description=(
-                f"Sv39 fetch of distinct low and final-page code at {1 << (bits - 30)} GiB"
+                f"Sv39 fetch of distinct low and last usable page code at {1 << (bits - 30)} GiB"
             ),
             include_in_pytest=False,
             extra_env=(("EXTRA_CFLAGS", f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}"),),
@@ -1007,7 +1003,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             app_name="pa_dma_test",
             nic_mac_clocks=False,
             description=(
-                f"Full-top coherent DMA at the {1 << (bits - 30)} GiB DDR aperture edge"
+                f"Full-top coherent DMA at the {1 << (bits - 30)} GiB DDR data edge"
             ),
             include_in_pytest=False,
             extra_env=(("EXTRA_CFLAGS", f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}"),),
@@ -3573,7 +3569,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             app_name="vm_test",
             nic_mac_clocks=False,
             description=(
-                f"Sv39 final-word access and DDR-end walker fault at {1 << (bits - 30)} GiB"
+                f"Sv39 last usable word and raw DDR-end walker fault at {1 << (bits - 30)} GiB"
             ),
             required_cases=("test_real_program",),
             include_in_pytest=False,
@@ -12368,7 +12364,10 @@ for _name, _size in (
         python_test_module="cocotb_tests.test_fetch_prefetch_physical_limit",
         required_cases=(_name,),
         app_name="fetch_prefetch_physical_limit_carry",
-        description=f"Bare prefetch and Sv39 demand across 4 GiB with {_size[0]} GiB DDR",
+        description=(
+            f"Bare prefetch and Sv39 demand across 4 GiB with {_size[0]} GiB DDR"
+            + (" (not for an RVY design)" if _size == "2g" else "")
+        ),
         rerun_after_reset=False,
         extra_env=(
             *_base_config.extra_env,

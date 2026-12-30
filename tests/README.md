@@ -8590,14 +8590,17 @@ crossing transfers, overflow and addresses above the port width.
 Each job uploads a `pa-results-<capacity>-<index>`
 report with the outcome and wall time of each exact name.
 
-The bare program checks data and atomics in the final cache line, a distinct
-low DDR word, and a load access fault with the full address at the exclusive
-end. The Sv39 program uses one virtual address with two physical mappings and
-requires distinct markers from the low page and the final physical page. The
-DMA program checks every word in the last cache line and verifies rejection at
-the exclusive end and at an invalid address that aliases a low address. The
-NIC program checks both halves of the RX and TX ring bases, verifies rejection
-of out-of-width writes, and changes RX while checking that TX retains its base.
+The bare program checks data and atomics in the last usable cache line, a
+distinct low DDR word, and a load access fault with the full address at the raw
+DDR end. The Sv39 program uses one virtual address with two physical mappings
+and requires distinct markers from the low page and the last usable page. The
+DMA program checks every word in the last usable cache line and verifies
+rejection at the raw DDR end and at an invalid address that aliases a low
+address. The NIC program checks both halves of the RX and TX ring bases,
+verifies rejection of out-of-width writes, and changes RX while checking that
+TX retains its base. On a design with the capability tag table the usable
+memory ends below the table, at the top of DDR
+([ddr_layout.h](../sw/common/ddr_layout.h)).
 
 For 2 GiB starting at `0x80000000`, the exclusive end is `0x100000000`.
 Use the exact registry keys to run the 2 GiB cases locally.

@@ -977,8 +977,7 @@ RVY_ARGS = ("FROST_RVY=1", "FROST_RVY_HYBRID=1")
         # A 2 GiB bank's default 1 GiB window lies below its table; the whole
         # bank does not.
         ((*RVY_ARGS, "FROST_DDR_CAPACITY_LOG2_BYTES=31"), ["0x40000000"], []),
-        ((*RVY_ARGS, "FROST_SIM_DDR_BYTES=67108864"),)
-        + (["0x4000000"], ["67108864"]),
+        ((*RVY_ARGS, "FROST_SIM_DDR_BYTES=67108864"),) + (["0x4000000"], ["67108864"]),
         (("FROST_SIM_DDR_BYTES=67108864",), ["0x4000000"], ["67108864"]),
     ],
     ids=["off", "hybrid", "purecap", "external-tags", "2g", "short-model", "off-model"],
@@ -1046,3 +1045,116 @@ def test_rvy_program_past_the_tag_table_does_not_link(tmp_path: Path) -> None:
         ).stdout
         [heap_end] = re.findall(r"^(\w+) . _heap_end$", symbols, re.MULTILINE)
         assert int(heap_end, 16) == (0xBF800000 if args else 0xC0000000)
+
+
+TAG_TABLE_FLAGS = ("-DFROST_RVY_TAG_TABLE=1", "-DFROST_TAG_GRANULE_BYTES=16")
+
+
+@pytest.mark.parametrize(
+    ("bits", "tag_table", "data_end"),
+    [
+        (30, False, 0xC0000000),
+        (30, True, 0xBF800000),
+        (31, False, 0x100000000),
+        (31, True, 0xFF000000),
+        (37, True, 0x2040000000),
+    ],
+)
+def test_ddr_layout_header(bits: int, tag_table: bool, data_end: int) -> None:
+    """ddr_layout.h ends data below the tag table and keeps the bank's raw end."""
+    unit = f"""
+#define FROST_DDR_CAPACITY_LOG2_BYTES {bits}
+#include "sw/common/ddr_layout.h"
+_Static_assert(FROST_DDR_DATA_END == {data_end:#x}ul, "data end");
+_Static_assert(FROST_DDR_RAW_END == {0x80000000 + (1 << bits):#x}ul, "raw end");
+"""
+    flags = TAG_TABLE_FLAGS if tag_table else ()
+    result = subprocess.run(
+        ["cc", "-fsyntax-only", "-xc", *flags, "-"],
+        cwd=REPO_ROOT,
+        input=unit,
+        capture_output=True,
+        text=True,
+        timeout=TEST_PROCESS_TIMEOUT_S,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    ("app", "source", "bits", "probes"),
+    [
+        (
+            "pa_dma_test",
+            "main.c",
+            31,
+            ("- 0x3000ul", "- 0x2000ul", "- 0x1000ul", "- 8u * sizeof(uint64_t)"),
+        ),
+        ("pa_nic_mmio_test", "main.c", 31, ("- 0x3000ul", "- 0x2000ul")),
+        (
+            "pa_nic_packet_test",
+            "main.c",
+            31,
+            ("- 0x20000ul", "- 0x1f000ul", "- 0x10000ul", "- 0x8000ul"),
+        ),
+        ("pa_vm_fetch_test", "main.c", 31, ("- 4096ul",)),
+        ("pa_width_test", "pa_width_test.c", 31, ("- 64ul", "- 128ul")),
+        ("vm_test", "main.c", 32, ("- 4096ul", "- 8ul")),
+        ("svpbmt_test", "main.c", 31, ("- 0x2000ul", "- 0x200000ul", "- 8ul")),
+        ("pm_test", "main.c", 31, (";",)),
+        ("vec_ldst", "main.c", 31, (";", "- 3 * 8 - 4")),
+    ],
+)
+def test_memory_end_probes_use_the_data_end(
+    app: str, source: str, bits: int, probes: tuple[str, ...]
+) -> None:
+    """Each program that reaches for the end of memory takes it from the header."""
+    # Mark the data end after the header is included; the program's own include
+    # of the header then adds nothing.
+    unit = f"""
+#define FROST_DDR_CAPACITY_LOG2_BYTES {bits}
+#include "../../common/ddr_layout.h"
+#undef FROST_DDR_DATA_END
+#define FROST_DDR_DATA_END usable_end
+#include "{source}"
+"""
+    include = ("-I../../lib/include", "-I../vec_common", "-I.")
+    result = subprocess.run(
+        ["cc", "-E", "-P", "-xc", *include, *TAG_TABLE_FLAGS, "-"],
+        cwd=REPO_ROOT / "sw/apps" / app,
+        input=unit,
+        capture_output=True,
+        text=True,
+        timeout=TEST_PROCESS_TIMEOUT_S,
+    )
+    assert result.returncode == 0, result.stderr
+    body = " ".join(result.stdout.split())
+    for probe in probes:
+        assert re.search(rf"usable_end\)? ?{re.escape(probe)}", body), probe
+
+
+@pytest.mark.parametrize(("bits", "refused"), [(30, True), (31, True), (32, False)])
+def test_physical_limit_carry_needs_its_page_outside_the_tag_table(
+    bits: int, refused: bool
+) -> None:
+    """The carry probe builds only where its page of DDR is not the tag table."""
+    app = REPO_ROOT / "sw/apps/fetch_prefetch_physical_limit_carry"
+    for flags in ((), TAG_TABLE_FLAGS):
+        result = subprocess.run(
+            [
+                "cc",
+                "-E",
+                "-I../../lib/include",
+                *flags,
+                f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}",
+                "main.c",
+            ],
+            cwd=app,
+            capture_output=True,
+            text=True,
+            timeout=TEST_PROCESS_TIMEOUT_S,
+        )
+        if flags and refused:
+            assert result.returncode != 0
+            assert "capability tag table" in result.stderr
+        else:
+            assert result.returncode == 0, result.stderr
