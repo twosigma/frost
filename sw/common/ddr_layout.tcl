@@ -36,22 +36,45 @@ proc frost_ddr_data_bytes {ddr_bytes} {
 }
 
 # Run the DDR transactions of a get_hw_axi_txns pattern on the JTAG-AXI master
-# axi, and return "" only when run_hw_axi succeeded and the response read back
-# is OKAY, else what was wrong. An RVY design answers DECERR to an access it
-# refuses. Vivado keeps the last response of each direction on the master's
-# hw_axi object, not on the transactions: STATUS.BRESP for writes and
-# STATUS.RRESP for reads, as of refresh_hw_axi. A caller that queues several
-# transactions queues them at ascending addresses, so that a queue which reaches
-# refused memory also ends there.
-proc frost_run_ddr_txns {axi pattern property} {
+# axi, refresh the master, and return a dict describing the execution and the
+# refreshed status property:
+#   failed    - 1 when run_hw_axi raised an error, else 0
+#   message   - the run_hw_axi error text when failed, else ""
+#   refreshed - 1 when get_hw_axis and refresh_hw_axi succeeded, else 0
+#   response  - the refreshed property value, or "" if absent or unreadable
+# Vivado keeps the last response of each direction on the master's hw_axi
+# object, not on the transactions: STATUS.BRESP for writes and STATUS.RRESP
+# for reads, as of refresh_hw_axi.
+proc frost_run_ddr_txn_status {axi pattern property} {
     set failed [catch {run_hw_axi [get_hw_axi_txns $pattern]} message]
+    set refreshed 0
     set response ""
-    catch {
+    if {![catch {
         set master [get_hw_axis $axi]
         refresh_hw_axi $master
-        set response [get_property $property $master]
+        set refreshed 1
+    }]} {
+        catch {set response [get_property $property $master]}
     }
+    return [dict create \
+        failed $failed \
+        message [expr {$failed ? $message : ""}] \
+        refreshed $refreshed \
+        response $response]
+}
+
+# Format why a DDR transaction status dict is not a clean OKAY, or return ""
+# when run_hw_axi and refresh_hw_axi succeeded and the refreshed property is
+# OKAY.
+proc frost_format_ddr_txn_failure {axi property status} {
+    set failed [dict get $status failed]
+    set message [dict get $status message]
+    set refreshed [dict get $status refreshed]
+    set response [dict get $status response]
     set run [expr {$failed ? ": $message" : ""}]
+    if {!$refreshed} {
+        return "could not refresh $axi$run"
+    }
     if {$response eq ""} {
         return "no $property on $axi$run"
     }
@@ -59,6 +82,16 @@ proc frost_run_ddr_txns {axi pattern property} {
         return "response '$response' from $axi$run"
     }
     return [expr {$failed ? $message : ""}]
+}
+
+# Run the DDR transactions of a get_hw_axi_txns pattern on the JTAG-AXI master
+# axi, and return "" only when run_hw_axi succeeded and the response read back
+# is OKAY, else what was wrong. An RVY design answers DECERR to an access it
+# refuses. A caller that queues several transactions queues them at ascending
+# addresses, so that a queue which reaches refused memory also ends there.
+proc frost_run_ddr_txns {axi pattern property} {
+    set status [frost_run_ddr_txn_status $axi $pattern $property]
+    return [frost_format_ddr_txn_failure $axi $property $status]
 }
 
 # The STATUS.* properties of a JTAG-AXI master, for a message that says what
