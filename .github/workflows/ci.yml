@@ -3915,11 +3915,23 @@ jobs:
             python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json
           from pathlib import Path
-          tasks = json.loads(Path("formal-queue.json").read_text())["tasks"]
+          queue = json.loads(Path("formal-queue.json").read_text())
+          tasks = queue["tasks"]
           if not tasks or any(task["outcome"] not in ("passed", "skipped") for task in tasks):
               raise SystemExit("Missing or unsuccessful formal queue results")
           fresh = any(task["outcome"] == "passed" for task in tasks)
           print("fresh=" + str(fresh).lower())
+          ric3_not_run = queue.get("ric3_not_run", [])
+          if ric3_not_run:
+              import os
+              note = (
+                  f"Not run ({len(ric3_not_run)} task(s), requires rIC3 through "
+                  f"sby's AIGER path, not installed in the project image): "
+                  f"{', '.join(ric3_not_run)}"
+              )
+              print(note, file=__import__("sys").stderr)
+              with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as fh:
+                  fh.write(f"\n{note}\n")
           PY
           fi
           python3 tests/ci_reuse.py summary --report "$FROST_REUSE_REPORT" \

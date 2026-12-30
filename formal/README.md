@@ -2816,6 +2816,35 @@ reject assumptions and initial values with `select -assert-none` (matching both
 `t:$assume` and `t:$check r:FLAVOR=assume %i`), so a proof cannot pass with
 its properties compiled out or reclassified as assumptions.
 
+### Tasks requiring `rIC3`
+
+The 25 formal tasks below use `aiger rIC3`, which the project container image
+does not install. They are listed once in `tests/ci_formal.py`
+(`RIC3_UNAVAILABLE_TASKS`) and kept in `LOCAL_FORMAL_TARGETS` or `local_tasks`
+in `tests/test_run_formal.py`, outside the required `test-formal` CI selection.
+Each affected shard logs its excluded tasks as not run. Where `rIC3` is on
+`PATH`, run them explicitly by target:
+
+```bash
+python3 tests/test_run_formal.py --target frost_tag_controller_open
+python3 tests/test_run_formal.py --target rvy_sail_ref
+python3 tests/test_run_formal.py --target rvy_sail_ref_hybrid
+```
+
+- `frost_tag_controller_open` (11 tasks): `tagctl_open_e2e_prove`,
+  `tagctl_open_fair_e2e_prove`, `tagctl_open_full_prove`,
+  `tagctl_open_joint_prove`, `tagctl_open_r8_prove`,
+  `tagctl_open_r8_e2e_prove`, `tagctl_open_r16_prove`, `tagctl_open_r32_prove`,
+  `tagctl_open_r64_prove`, `tagctl_open_wide_prove`,
+  `tagctl_open_wide_e2e_prove`.
+- `rvy_sail_ref` (6 tasks): `sail_bounds_kind_prove`, `sail_perms_kind_prove`,
+  `sail_setbounds_kind_prove`, `sail_subset_kind_prove`, `sail_cu_g3_bmc`,
+  `sail_cu_g3_prove`.
+- `rvy_sail_ref_hybrid` (8 tasks): `sail_bounds_kind_prove`,
+  `sail_perms_kind_prove`, `sail_setbounds_kind_prove`,
+  `sail_subset_kind_prove`, `sail_cu_g3_bmc`, `sail_cu_g3_prove`,
+  `sail_cu_g6_bmc`, `sail_cu_g6_prove`.
+
 ### Primitive twins
 
 The grouped operand-selection models leave 150 unconstrained cells in each

@@ -1629,6 +1629,24 @@ class FormalTarget:
 LOCAL_FORMAL_TARGETS.extend(
     [
         FormalTarget(
+            "frost_tag_controller_open.sby",
+            "RVY tag controller under rIC3: the end-to-end read check and the progress "
+            "bounds without a bound, and the safety set at the shipped tag-line width",
+            tasks=(
+                "tagctl_open_e2e_prove",
+                "tagctl_open_fair_e2e_prove",
+                "tagctl_open_joint_prove",
+                "tagctl_open_wide_prove",
+                "tagctl_open_wide_e2e_prove",
+                "tagctl_open_r8_prove",
+                "tagctl_open_r8_e2e_prove",
+                "tagctl_open_r16_prove",
+                "tagctl_open_r32_prove",
+                "tagctl_open_r64_prove",
+                "tagctl_open_full_prove",
+            ),
+        ),
+        FormalTarget(
             "vec_fp_roll_lanes.sby",
             "FP lane acceptance, latency and ordered returns",
             tasks=(
@@ -3812,24 +3830,6 @@ FORMAL_TARGETS = [
         ),
     ),
     FormalTarget(
-        "frost_tag_controller_open.sby",
-        "RVY tag controller under rIC3: the end-to-end read check and the progress "
-        "bounds without a bound, and the safety set at the shipped tag-line width",
-        tasks=(
-            "tagctl_open_e2e_prove",
-            "tagctl_open_fair_e2e_prove",
-            "tagctl_open_joint_prove",
-            "tagctl_open_wide_prove",
-            "tagctl_open_wide_e2e_prove",
-            "tagctl_open_r8_prove",
-            "tagctl_open_r8_e2e_prove",
-            "tagctl_open_r16_prove",
-            "tagctl_open_r32_prove",
-            "tagctl_open_r64_prove",
-            "tagctl_open_full_prove",
-        ),
-    ),
-    FormalTarget(
         "bram_window_tags.sby",
         "RVY tags of the uncached BRAM window: a row returns the last tag written, "
         "a clear wins its row and a sweep precedes done",
@@ -4108,16 +4108,18 @@ FORMAL_TARGETS = [
         "RVY capability helpers and the capability unit equal SystemVerilog "
         "generated from the Sail model, for every input",
         tasks=(
-            "sail_bounds_kind_prove",
             "sail_bounds_smt_prove",
-            "sail_perms_kind_prove",
             "sail_perms_smt_prove",
-            "sail_setbounds_kind_prove",
             "sail_setbounds_smt_prove",
+            "sail_cu_g3_cover",
+        ),
+        local_tasks=(
+            "sail_bounds_kind_prove",
+            "sail_perms_kind_prove",
+            "sail_setbounds_kind_prove",
             "sail_subset_kind_prove",
             "sail_cu_g3_bmc",
             "sail_cu_g3_prove",
-            "sail_cu_g3_cover",
         ),
     ),
     FormalTarget(
@@ -4126,19 +4128,21 @@ FORMAL_TARGETS = [
         "YMODER included, equal SystemVerilog generated from the Sail model with "
         "Zyhybrid",
         tasks=(
-            "sail_bounds_kind_prove",
             "sail_bounds_smt_prove",
-            "sail_perms_kind_prove",
             "sail_perms_smt_prove",
-            "sail_setbounds_kind_prove",
             "sail_setbounds_smt_prove",
+            "sail_cu_g3_cover",
+            "sail_cu_g6_cover",
+        ),
+        local_tasks=(
+            "sail_bounds_kind_prove",
+            "sail_perms_kind_prove",
+            "sail_setbounds_kind_prove",
             "sail_subset_kind_prove",
             "sail_cu_g3_bmc",
             "sail_cu_g3_prove",
-            "sail_cu_g3_cover",
             "sail_cu_g6_bmc",
             "sail_cu_g6_prove",
-            "sail_cu_g6_cover",
         ),
     ),
     FormalTarget(

@@ -1,6 +1,0 @@
-{
-  "tests/test_run_formal.py::TestFormalVerification::test_formal[frost_tag_controller_open_tagctl_open_r32_prove]": {
-    "seconds": 175.08,
-    "source": "local-rvy-formal"
-  }
-}
