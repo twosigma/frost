@@ -4205,7 +4205,13 @@ def test_vcu118_software_takes_the_recorded_clock(
     clock: int,
 ) -> None:
     """The image's clock is used without FROST_CPU_CLK_HZ, and no other is accepted."""
-    _write_vcu118_image(vcu118_project / "fpga/build/vcu118/work", width, clock)
+    # Only an RVY vector build has a faster clock than the 100 MHz one.
+    _write_vcu118_image(
+        vcu118_project / "fpga/build/vcu118/work",
+        width,
+        clock,
+        hybrid=bool(width) and clock > loader.VCU118_VECTOR_CLOCK_FREQ,
+    )
     (vcu118_project / "sw/apps/hello_world").mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(loader, "PROJECT_ROOT", vcu118_project)
     monkeypatch.delenv("EXTRA_CFLAGS", raising=False)
@@ -4237,6 +4243,13 @@ def test_vcu118_software_takes_the_recorded_clock(
     assert clocks == [clock, clock]
 
 
+def test_vcu118_vector_record_without_rvy_takes_one_clock(tmp_path: Path) -> None:
+    """Only an RVY vector build records a faster clock than the non-RVY one."""
+    with pytest.raises(ValueError, match="invalid cpu_clock_hz"):
+        _write_vcu118_image(tmp_path, 256, 125_000_000)
+    _write_vcu118_image(tmp_path, 256, 125_000_000, hybrid=True)
+
+
 @pytest.mark.parametrize("app", ("hello_world", "linux_boot"))
 @pytest.mark.parametrize("option", (None, "--rvy-hybrid", "--no-rvy-hybrid"))
 @pytest.mark.parametrize("hybrid", (False, True))
@@ -4250,7 +4263,8 @@ def test_vcu118_software_takes_the_recorded_rvy_design(
 ) -> None:
     """Programs are built for the image's RVY design, and no other is accepted."""
     work = vcu118_project / "fpga/build/vcu118/work"
-    _write_vcu118_image(work, 256, 125_000_000, hybrid=hybrid)
+    clock = 125_000_000 if hybrid else loader.VCU118_VECTOR_CLOCK_FREQ
+    _write_vcu118_image(work, 256, clock, hybrid=hybrid)
     (vcu118_project / "sw/apps/hello_world").mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(loader, "PROJECT_ROOT", vcu118_project)
     monkeypatch.setattr(loader, "validate_prebuilt_app", lambda *a, **k: {})

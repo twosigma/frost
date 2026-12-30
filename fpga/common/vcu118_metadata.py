@@ -157,9 +157,14 @@ def validate_vcu118_metadata(
                 f"VCU118 vector_fp_lanes must be in {allowed} for VLEN {vlen}"
             )
     clock = data.get("cpu_clock_hz")
-    clocks = (
-        VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES if vector else VCU118_CPU_CLOCK_HZ_CHOICES
-    )
+    clocks: tuple[int, ...]
+    if not vector:
+        clocks = VCU118_CPU_CLOCK_HZ_CHOICES
+    elif data.get("rvy", False):
+        clocks = VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES
+    else:
+        # Without RVY the vector build's CPU clock is fixed.
+        clocks = (VCU118_VECTOR_CLOCK_FREQ,)
     if type(clock) is not int or clock not in clocks:
         raise ValueError(f"VCU118 metadata has invalid cpu_clock_hz {clock!r}")
     if schema == VCU118_NETLIST_SCHEMA or "misaligned_hw" in data:

@@ -840,6 +840,32 @@ def test_loader_takes_the_scalar_and_vector_clocks(
             loader.board_clock_freq("vcu118", environment, vector=vector)
 
 
+def test_loader_keeps_the_vector_clock_without_rvy(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A VCU118 vector build without RVY has its one clock, however it is named."""
+    loader = _load_loader()
+    environment = {"FROST_CPU_CLK_HZ": "125000000"}
+    with pytest.raises(ValueError, match="without RVY use a fixed CPU clock"):
+        loader.board_clock_freq("vcu118", environment, vector=True, rvy=False)
+    for design in ({"rvy": True}, {"rvy_hybrid": True}, {}):
+        assert loader.board_clock_freq(
+            "vcu118", environment, vector=True, **design
+        ) == (125_000_000, True)
+    monkeypatch.setattr(
+        loader, "select_target", lambda *a, **k: pytest.fail("cable touched")
+    )
+    monkeypatch.setattr(loader, "read_vcu118_bitstream_metadata", lambda _root: None)
+    for name in ("EXTRA_CFLAGS", "FROST_PURECAP", "FROST_LINUX_RVY_HYBRID"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("FROST_CPU_CLK_HZ", "125000000")
+    argv = ["load", "vcu118", "hello_world", "--no-rvy-hybrid", "--vector"]
+    monkeypatch.setattr(sys, "argv", [*argv, "--build-only"])
+    with pytest.raises(SystemExit):
+        loader.main()
+    assert "without RVY use a fixed CPU clock" in capsys.readouterr().err
+
+
 # The programs that this repository ports to purecap code: the boot stages and
 # the test programs. A later change to one of them can break that build alone.
 PURECAP_PROGRAMS = (
