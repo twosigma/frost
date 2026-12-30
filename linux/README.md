@@ -285,7 +285,9 @@ self-test set for the running kernel release (supporting both Linux 6.12's
 `arch/riscv/crypto` modules and Linux 7.3's `lib/crypto` drivers). Without
 `--vector` the VCU118 device tree describes the scalar configuration. For the
 RVY hybrid design, `--rvy-hybrid` adds its extensions, and the memory must end
-below the capability tag table; `load_software.py` does both by default.
+below the capability tag table; `load_software.py` does both by default. With
+`--dtb`, `--rvy-hybrid` requires a tree that names `y` and `zyhybrid`; without
+it the tree may name neither.
 
 The draft `Zvdot4a8i` extension (formerly `Zvqdotq`) defines the packed byte dot
 products. Its `vdot4a*` mnemonics share the earlier `vqdot*` encodings.
