@@ -100,7 +100,7 @@ HEAD_MUTATIONS: dict[str, Mutation] = {
             "`ifdef",
             "!walk_reissue_q && !reuse_clear;",
         ),
-        "p_reuse_page0|p_fault_ahead|p_reuse_allowed",
+        "p_fault_ahead",
         False,
     ),
     # A refused element's hit counts as a use of the translation.
