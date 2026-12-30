@@ -3814,27 +3814,35 @@ package riscv_pkg;
     logic ef;
     logic [YMW-1:0] b, t, a_mid;
     logic a_hi;
-    logic [6:0] sh;
-    logic [XLEN:0] a_top, inc, b_bits, t_bits;
+    logic [5:0] sh;
+    logic [XLEN:0] prefix_mask, prefix, next_prefix, prev_prefix, b_bits, t_bits;
     logic [XLEN:0] base0, base1, top0, top1;
-    logic big;
     ef = meta[YMetaEF];
     b = {meta[13:3], ef ? meta[2:0] : 3'b000};
     t = {d.t_msb, meta[25:17], ef ? meta[16:14] : 3'b000};
     a_mid = YMW'(addr >> d.e);
     a_hi = (a_mid < d.r);
-    sh = 7'(d.e) + 7'(YMW);
-    a_top = ({1'b0, addr} >> sh) << sh;
-    inc = (XLEN + 1)'(1) << sh;
-    b_bits = (XLEN + 1)'(b) << d.e;
-    t_bits = (XLEN + 1)'(t) << d.e;
-    base0 = (a_top + (d.b_hi ? inc : '0)) | b_bits;
-    base1 = (a_top - (d.b_hi ? '0 : inc)) | b_bits;
-    top0 = (a_top + (d.t_hi ? inc : '0)) | t_bits;
-    top1 = (a_top - (d.t_hi ? '0 : inc)) | t_bits;
-    big = (d.e < 6'(YMaxE - 1));
-    if (big && ((top0[XLEN:XLEN-1] - {1'b0, base0[XLEN-1]}) > 2'b01)) top0[XLEN] = !top0[XLEN];
-    if (big && ((top1[XLEN:XLEN-1] - {1'b0, base1[XLEN-1]}) > 2'b01)) top1[XLEN] = !top1[XLEN];
+    sh = d.e;
+    // The correction moves only the prefix above the mantissa. Set
+    // every lower bit for the carry into the next prefix, or clear
+    // them for the borrow from the previous one. Both bounds share
+    // these three prefixes, including wrap in XLEN+1 bits.
+    prefix_mask = (~(XLEN + 1)'(0) << YMW) << sh;
+    prefix = {1'b0, addr} & prefix_mask;
+    next_prefix = ({1'b0, addr} | ~prefix_mask) + 1'b1;
+    prev_prefix = (prefix - 1'b1) & prefix_mask;
+    b_bits = (XLEN + 1)'(b) << sh;
+    t_bits = (XLEN + 1)'(t) << sh;
+    base0 = (d.b_hi ? next_prefix : prefix) | b_bits;
+    base1 = (d.b_hi ? prefix : prev_prefix) | b_bits;
+    top0 = (d.t_hi ? next_prefix : prefix) | t_bits;
+    top1 = (d.t_hi ? prefix : prev_prefix) | t_bits;
+    // Flipping bit 64 on a negative two-bit difference cancels its
+    // original value, leaving just the borrow from bit 63.
+    if (d.e < 6'(YMaxE - 1)) begin
+      top0[XLEN] = base0[XLEN-1] && !top0[XLEN-1];
+      top1[XLEN] = base1[XLEN-1] && !top1[XLEN-1];
+    end
     ybounds_cand = {top0, top1, XLEN'(base0), XLEN'(base1), a_hi};
   endfunction
   // The selected bounds; a malformed capability decodes to base 0, top 0
