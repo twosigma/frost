@@ -32,6 +32,7 @@ from typing import Any
 
 import pytest
 
+import ci_formal
 import ci_parallel
 import ci_parallel_worker
 import ci_reuse
@@ -193,6 +194,8 @@ def test_formal_queue_records_its_own_collection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Record the live selection and discard it after collection errors."""
+    words = ci_formal._ALLOWED_WORKFLOW_WORDS | {"test_selected"}
+    monkeypatch.setattr(ci_formal, "_ALLOWED_WORKFLOW_WORDS", words)
     reuse = tmp_path / "reuse"
     monkeypatch.setenv("FROST_REUSE_DIR", str(reuse))
     monkeypatch.setenv("FROST_REUSE_TOOLS_ID", "image-for-formal-selection-test")
