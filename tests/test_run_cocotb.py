@@ -5454,7 +5454,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="Post-commit write buffer byte reuse, merging, overlapping and delayed "
         "drains, aged drain under load pressure, SQ cursor priority, forwarding, the beat "
         "sets for the load queue's exclusion check and per-byte order against a byte model, "
-        "including overlapping hot beats through refill",
+        "including overlapping hot beats through refill. "
+        "A stalled L1D exercises the ordinary store stream's drain deadline.",
         verilator_extra_args=("--assert",),
     ),
     "store_queue_axi": CocotbRunConfig(
@@ -12649,15 +12650,19 @@ for _name, _config in tuple(TEST_REGISTRY.items()):
 # of tests/MANIFEST and each build profile, purecap on a build with
 # FROST_RVY=1, rvy0 on a build without RVY, and hybridcap (purecap programs
 # built for the hybrid design) and hybrid on the Zyhybrid build
-# (FROST_RVY=1 and FROST_RVY_HYBRID=1). A lane does not choose the build;
-# like every other lane it runs on the one FROST_VERILATOR_EXTRA_ARGS
-# selects (+define+FROST_RVY=1 for purecap). Each
-# program prints one line per check and <<PASS>> or <<FAIL>>;
-# sw/apps/rvy_directed/compare_console.py compares a lane's log with the
-# reference model's console. The programs are assembled by the RVY LLVM
-# (FROST_RVY_LLVM), which CI does not have, so
-# the lanes are run by name only. tests/test_rvy_directed.py keeps these
-# lists equal to the manifest.
+# (FROST_RVY=1 and FROST_RVY_HYBRID=1). Before compiling or running, each lane
+# requires FROST_VERILATOR_EXTRA_ARGS to select the matching hardware build
+# (check_rvy_directed_profile). Each program prints one line per check and
+# <<PASS>> or <<FAIL>>. Default builds compare each boot's UART output
+# from its banner through the first verdict against the selected reference.
+# Builds with nonempty custom firmware flags use the program's verdict.
+# FROST_EXPECTED_CONSOLE selects the ruled console when declared in
+# tests/MANIFEST, otherwise expected/<profile>/<program>.console.
+# sw/apps/rvy_directed/compare_console.py compares one captured UART
+# transcript; the live lane checks UART output separately for each reset.
+# The programs are assembled by the RVY LLVM (FROST_RVY_LLVM), which CI does
+# not have, so the lanes are run by name only. tests/test_rvy_directed.py
+# keeps these lists equal to the manifest and checks expected/references.json.
 RVY_DIRECTED_PROGRAMS: dict[str, tuple[str, ...]] = {
     "purecap": (
         "tests/purecap/asr.S",
@@ -12906,15 +12911,277 @@ def rvy_directed_vector_args(source: str) -> tuple[str, ...]:
 RVY_DIRECTED_VECTOR_ENV = (("COCOTB_MAX_CYCLES", "2000000"),)
 
 
-def rvy_directed_ruled_console(source: str) -> str | None:
-    """Return FROST's console under a ruling (from the checkout's top), if any.
+RVY_DIRECTED_HARDWARE_PROFILE: dict[str, str] = {
+    "rvy0": "rvy0",
+    "purecap": "purecap",
+    "hybrid": "hybrid",
+    "hybridcap": "hybrid",
+}
 
-    A RULED program whose ruling changes what FROST prints has its console
-    in expected/ruled/<program>.console; its lanes pass only on that console
-    (FROST_EXPECTED_CONSOLE), not on the program's marker.
+# Only the RVY define spellings and plain flags used by this repository's
+# workflows, Makefiles and docs are accepted on directed lanes. Every other
+# token (including expansions, file options, includes and undefines) is
+# refused before building.
+RVY_DIRECTED_ALLOWED_RVY_TOKENS: frozenset[str] = frozenset(
+    {
+        "+define+FROST_RVY=1",
+        "-DFROST_RVY=1",
+        "+define+FROST_RVY_HYBRID=1",
+        "-DFROST_RVY_HYBRID=1",
+        "+define+FROST_RVY_EXTERNAL_TAGS=0",
+        "+define+FROST_RVY_EXTERNAL_TAGS=1",
+        "-DFROST_RVY_EXTERNAL_TAGS=0",
+        "-DFROST_RVY_EXTERNAL_TAGS=1",
+    }
+)
+RVY_DIRECTED_ALLOWED_FLAGS: frozenset[str] = frozenset(
+    {
+        "--assert",
+        "--timing",
+        "--no-public-flat-rw",
+        "-fico-change-detect",
+        "-fno-split",
+        "-Wno-UNOPTFLAT",
+        "-Wno-MODDUP",
+        "-Wno-UNOPTTHREADS",
+        "-Wno-fatal",
+    }
+)
+RVY_DIRECTED_CHECKED_ARG_ENV_VARS: tuple[str, ...] = (
+    "FROST_VERILATOR_EXTRA_ARGS",
+    "EXTRA_ARGS",
+    "COMPILE_ARGS",
+    "SIM_ARGS",
+    "PLUSARGS",
+    "COCOTB_PLUSARGS",
+    "BUILD_ARGS",
+    "FROST_DDR_TIMING_ARGS",
+    "FROST_DDR_PROFILE_ARGS",
+)
+RVY_DIRECTED_MAKE_OVERRIDE_VARS: tuple[str, ...] = (
+    "MAKEFLAGS",
+    "MFLAGS",
+    "GNUMAKEFLAGS",
+    "MAKEOVERRIDES",
+)
+RVY_DIRECTED_FORBIDDEN_ENV_VARS: tuple[str, ...] = (
+    "FROST_CPU_CONFIG",
+    "FROST_PURECAP",
+    "PROFILE",
+    "TEST",
+    "ARCH",
+    "ABI",
+    "PDEF",
+    "ASFLAGS",
+    "CFLAGS",
+    "LDFLAGS",
+    "MEM_CONFIG",
+)
+_RVY_DIRECTED_PLUSDEFINE_RE = re.compile(
+    r"^\+define\+[A-Za-z_][A-Za-z0-9_]*(?:=[^+\s]*)?$"
+)
+_RVY_DIRECTED_DDEFINE_RE = re.compile(r"^-D[A-Za-z_][A-Za-z0-9_]*(?:=.*)?$")
+_RVY_DIRECTED_PARAM_RE = re.compile(
+    r"^-G[A-Za-z_][A-Za-z0-9_]*=(?:(?:\d+)?'[sS]?[bBoOdDhH][0-9a-fA-F_]+|[0-9a-zA-Z_]+)$"
+)
+_RVY_DIRECTED_THREADS_RE = re.compile(r"^[1-9]\d*$")
+
+
+def _validate_rvy_directed_args(
+    source_name: str, raw_args: str | Iterable[str]
+) -> list[str]:
+    """Validate simulator arguments for a directed lane using the repo tokenizer."""
+    if isinstance(raw_args, str):
+        if "$" in raw_args or "`" in raw_args:
+            raise ValueError(
+                f"{source_name}: shell/Make expansion is refused on RVY directed lanes; "
+                "pass explicit +define+, -D or -G arguments in FROST_VERILATOR_EXTRA_ARGS"
+            )
+        tokens = tokenize_zvvm_args(raw_args)
+    else:
+        tokens = list(raw_args)
+        for token in tokens:
+            if "$" in token or "`" in token:
+                raise ValueError(
+                    f"{source_name}: expansion character in '{token}' is refused; "
+                    "pass explicit +define+, -D or -G arguments in FROST_VERILATOR_EXTRA_ARGS"
+                )
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        if "FROST_CPU_CONFIG" in token:
+            raise ValueError(
+                f"{source_name}: macro FROST_CPU_CONFIG ('{token}') is refused on RVY "
+                "directed lanes; remove it and pass explicit defines in "
+                "FROST_VERILATOR_EXTRA_ARGS"
+            )
+        if token == "--threads":
+            if i + 1 >= len(tokens) or not _RVY_DIRECTED_THREADS_RE.match(
+                tokens[i + 1]
+            ):
+                raise ValueError(
+                    f"{source_name}: --threads requires a positive integer on RVY "
+                    "directed lanes"
+                )
+            i += 2
+            continue
+        if token.startswith("--threads="):
+            if not _RVY_DIRECTED_THREADS_RE.match(token.split("=", 1)[1]):
+                raise ValueError(
+                    f"{source_name}: '{token}' requires a positive integer on RVY "
+                    "directed lanes"
+                )
+            i += 1
+            continue
+        if _RVY_DIRECTED_PLUSDEFINE_RE.match(token) or _RVY_DIRECTED_DDEFINE_RE.match(
+            token
+        ):
+            if "FROST_RVY" in token:
+                if source_name != "FROST_VERILATOR_EXTRA_ARGS":
+                    raise ValueError(
+                        f"{source_name}: '{token}' is refused on RVY directed lanes; "
+                        "pass RVY defines in FROST_VERILATOR_EXTRA_ARGS instead"
+                    )
+                if token not in RVY_DIRECTED_ALLOWED_RVY_TOKENS:
+                    raise ValueError(
+                        f"{source_name}: unsupported FROST_RVY option '{token}'; "
+                        "use +define+FROST_RVY=1, +define+FROST_RVY_HYBRID=1 or "
+                        "+define+FROST_RVY_EXTERNAL_TAGS=0|1 (or -D equivalents)"
+                    )
+            i += 1
+            continue
+        if _RVY_DIRECTED_PARAM_RE.match(token) or token in RVY_DIRECTED_ALLOWED_FLAGS:
+            i += 1
+            continue
+        raise ValueError(
+            f"{source_name}: unsupported option '{token}' for RVY directed lane; "
+            "use only +define+, -D, -G or documented flags in FROST_VERILATOR_EXTRA_ARGS"
+        )
+    return tokens
+
+
+def _check_rvy_directed_env(env: Mapping[str, str]) -> None:
+    """Refuse header, Make and Makefile-profile indirections on directed lanes."""
+    for name in RVY_DIRECTED_FORBIDDEN_ENV_VARS:
+        if env.get(name, "").strip():
+            if name == "FROST_CPU_CONFIG":
+                raise ValueError(
+                    f"{name}: refused on RVY directed lanes; remove it and pass "
+                    "explicit defines in FROST_VERILATOR_EXTRA_ARGS"
+                )
+            raise ValueError(
+                f"{name}: refused on RVY directed lanes; select the matching "
+                "registered rvy_directed_* lane instead"
+            )
+    for name in RVY_DIRECTED_MAKE_OVERRIDE_VARS:
+        value = env.get(name, "")
+        if any(ch in value for ch in ("=", "$", "`")):
+            raise ValueError(
+                f"{name}: variable assignments and expansions are refused on RVY "
+                "directed lanes; select the registered lane and pass explicit "
+                "FROST_VERILATOR_EXTRA_ARGS instead"
+            )
+    for name in RVY_DIRECTED_CHECKED_ARG_ENV_VARS:
+        raw = env.get(name, "")
+        if raw.strip():
+            _validate_rvy_directed_args(name, raw)
+
+
+def rvy_directed_design_profile(
+    verilator_args: str | Iterable[str], env: Mapping[str, str] | None = None
+) -> str:
+    """Return the hardware profile for a directed lane, refusing unsafe inputs."""
+    if env is not None:
+        _check_rvy_directed_env(env)
+    tokens = _validate_rvy_directed_args("FROST_VERILATOR_EXTRA_ARGS", verilator_args)
+    return rvy_design_profile(tokens)
+
+
+def check_rvy_directed_profile(
+    program_profile: str,
+    verilator_args: str | Iterable[str],
+    env: Mapping[str, str] | None = None,
+) -> str:
+    """Require a directed program profile to match the simulated hardware build."""
+    expected_hw = RVY_DIRECTED_HARDWARE_PROFILE.get(program_profile)
+    if expected_hw is None:
+        raise ValueError(
+            f"unknown RVY directed program profile '{program_profile}'; "
+            f"expected one of {', '.join(RVY_DIRECTED_HARDWARE_PROFILE)}"
+        )
+    actual_hw = rvy_directed_design_profile(verilator_args, env=env)
+    if actual_hw != expected_hw:
+        raise ValueError(
+            f"RVY directed profile '{program_profile}' requires hardware build "
+            f"'{expected_hw}', got '{actual_hw}'"
+        )
+    return actual_hw
+
+
+def rvy_directed_manifest_ruled_consoles(
+    suite_root: Path | None = None,
+) -> dict[str, frozenset[str]]:
+    """Return {source: profiles} requiring expected/ruled/<program>.console."""
+    root = suite_root or (REPOSITORY_ROOT / "sw/apps/rvy_directed")
+    module_dir = REPOSITORY_ROOT / "sw/apps/rvy_directed"
+    sys.path.insert(0, str(module_dir))
+    try:
+        import validate_references  # type: ignore[import-not-found]
+
+        ruled_consoles = validate_references.parse_manifest(root)[2]
+    finally:
+        sys.path.pop(0)
+    return {source: frozenset(profiles) for source, profiles in ruled_consoles.items()}
+
+
+def rvy_directed_ruled_console(
+    source: str, profile: str | None = None, *, suite_root: Path | None = None
+) -> str | None:
+    """Return FROST's ruled console path declared in MANIFEST, if any.
+
+    A RULED program whose ruling declares CONSOLE (or CONSOLE=<profiles>) in
+    sw/apps/rvy_directed/tests/MANIFEST requires expected/ruled/<program>.console.
+    This returns that path from the manifest declaration without falling back
+    to None when the file is missing on disk.
     """
-    console = f"sw/apps/rvy_directed/expected/ruled/{Path(source).stem}.console"
-    return console if (REPOSITORY_ROOT / console).is_file() else None
+    profiles = rvy_directed_manifest_ruled_consoles(suite_root).get(source)
+    if not profiles:
+        return None
+    if profile is not None and profile not in profiles:
+        return None
+    return f"sw/apps/rvy_directed/expected/ruled/{Path(source).stem}.console"
+
+
+def _strip_accepted_transcript(output: str, expected: list[str]) -> str:
+    """Remove exact occurrences of an accepted console transcript, keeping any tail."""
+    lines = output.splitlines(keepends=True)
+    kept: list[str] = []
+    span = len(expected)
+    i = 0
+    while i < len(lines):
+        if (
+            i + span <= len(lines)
+            and all(lines[i + k].rstrip("\r\n") == expected[k] for k in range(span - 1))
+            and lines[i + span - 1].startswith(expected[-1])
+        ):
+            tail = lines[i + span - 1][len(expected[-1]) :]
+            if tail:
+                kept.append(tail)
+            i += span
+            continue
+        kept.append(lines[i])
+        i += 1
+    return "".join(kept)
+
+
+def rvy_directed_expected_console(
+    profile: str, source: str, *, suite_root: Path | None = None
+) -> str:
+    """Return the console path a directed lane checks on every boot."""
+    ruled = rvy_directed_ruled_console(source, profile, suite_root=suite_root)
+    if ruled is not None:
+        return ruled
+    return f"sw/apps/rvy_directed/expected/{profile}/{Path(source).stem}.console"
 
 
 for _profile, _sources in RVY_DIRECTED_PROGRAMS.items():
@@ -12922,7 +13189,7 @@ for _profile, _sources in RVY_DIRECTED_PROGRAMS.items():
         _tag_lane = (
             RVY_DIRECTED_TAG_LANES.get(_source) if _profile == "purecap" else None
         )
-        _ruled_console = rvy_directed_ruled_console(_source)
+        _expected_console = rvy_directed_expected_console(_profile, _source)
         TEST_REGISTRY[rvy_directed_lane(_profile, _source)] = CocotbRunConfig(
             python_test_module="cocotb_tests.test_real_program",
             hdl_toplevel_module="frost",
@@ -12942,13 +13209,9 @@ for _profile, _sources in RVY_DIRECTED_PROGRAMS.items():
             extra_env=(
                 ("RVY_DIRECTED_TEST", _source),
                 ("RVY_DIRECTED_PROFILE", _profile),
+                ("FROST_EXPECTED_CONSOLE", _expected_console),
                 *(() if _tag_lane is None else _tag_lane.extra_env),
                 *(RVY_DIRECTED_VECTOR_ENV if rvy_directed_vector_args(_source) else ()),
-                *(
-                    ()
-                    if _ruled_console is None
-                    else (("FROST_EXPECTED_CONSOLE", _ruled_console),)
-                ),
                 # The refusal must come from the data MMU's S1 cache, and
                 # nothing may leave the core (mmu/cap_device_watch.py).
                 *(
@@ -13898,6 +14161,8 @@ class CocotbRunner:
     def _verilator_extra_args_string(self) -> str:
         """Canonicalize numeric pins for Make while preserving other tokens."""
         arguments = self._raw_arguments()
+        if self.app_name == "rvy_directed":
+            rvy_directed_design_profile(arguments, env=os.environ)
         numeric = {"VECTOR", "VLEN", "VECTOR_ADVERTISE", "PERF_COUNTERS"}
         if self.app_name == "uart_echo":
             numeric.update(("CLK_FREQ_HZ", "SIM_TIMER_SPEEDUP"))
@@ -13942,6 +14207,17 @@ class CocotbRunner:
             config["FROST_SIM_SCOPE"] = env["FROST_SIM_SCOPE"]
         return " ".join(f"{key}={value}" for key, value in sorted(config.items()))
 
+    def _effective_rvy_profile(self) -> str:
+        """Return the RVY hardware profile, using strict parsing for directed lanes."""
+        if self.app_name == "rvy_directed":
+            return rvy_directed_design_profile(self._raw_arguments(), env=os.environ)
+        return rvy_design_profile(
+            (
+                *self.verilator_extra_args,
+                *os.environ.get("FROST_VERILATOR_EXTRA_ARGS", "").split(),
+            )
+        )
+
     def _purecap_app_build(self) -> bool:
         """Return whether the lane's program is built as RVY purecap code.
 
@@ -13952,12 +14228,7 @@ class CocotbRunner:
         override = os.environ.get("FROST_PURECAP", "").strip()
         if override:
             return override == "1"
-        return rvy_design_enabled(
-            (
-                *self.verilator_extra_args,
-                *os.environ.get("FROST_VERILATOR_EXTRA_ARGS", "").split(),
-            )
-        )
+        return self._effective_rvy_profile() != "rvy0"
 
     def _hybrid_app_build(self) -> bool:
         """Return whether the lane's design is the Zyhybrid one (rvy_design_profile).
@@ -13965,20 +14236,66 @@ class CocotbRunner:
         Its purecap program enters capability pointer mode first
         (FROST_PURECAP_HYBRID=1).
         """
-        return (
-            rvy_design_profile(
-                (
-                    *self.verilator_extra_args,
-                    *os.environ.get("FROST_VERILATOR_EXTRA_ARGS", "").split(),
+        return self._effective_rvy_profile() == "hybrid"
+
+    def _resolve_rvy_directed_console(
+        self, hw_profile: str, *, announce: bool = True
+    ) -> str | None:
+        """Validate and return the lane's expected console, or None for custom flags."""
+        extra_env = dict(self.extra_env)
+        program_profile = extra_env.get(
+            "RVY_DIRECTED_PROFILE", os.environ.get("RVY_DIRECTED_PROFILE", "")
+        )
+        source = extra_env.get(
+            "RVY_DIRECTED_TEST", os.environ.get("RVY_DIRECTED_TEST", "")
+        )
+        custom = [
+            name
+            for name in ("RVY_DIRECTED_ASFLAGS", "EXTRA_CFLAGS")
+            if os.environ.get(name, "").strip()
+        ]
+        if custom:
+            if announce:
+                print(
+                    f"rvy_directed: custom build flags ({', '.join(custom)}); "
+                    f"running {source} ({program_profile}) without FROST_EXPECTED_CONSOLE",
+                    flush=True,
+                )
+            return None
+        suite = self.repository_root_directory / "sw/apps/rvy_directed"
+        sys.path.insert(0, str(suite))
+        try:
+            import validate_references
+
+            return str(
+                validate_references.validate_record(
+                    suite,
+                    program_profile,
+                    source,
+                    expected_hw_profile=hw_profile,
+                    expected_console_path=extra_env.get("FROST_EXPECTED_CONSOLE"),
                 )
             )
-            == "hybrid"
+        finally:
+            sys.path.pop(0)
+
+    def _check_rvy_directed_build(self) -> None:
+        """Reject a directed program run against the wrong hardware or reference."""
+        if self.app_name != "rvy_directed":
+            return
+        program_profile = dict(self.extra_env).get(
+            "RVY_DIRECTED_PROFILE", os.environ.get("RVY_DIRECTED_PROFILE", "")
         )
+        hw_profile = check_rvy_directed_profile(
+            program_profile, self._raw_arguments(), env=os.environ
+        )
+        self._resolve_rvy_directed_console(hw_profile, announce=False)
 
     def _compile_app(self) -> bool:
         """Compile the app; return True on success or when no app is configured."""
         if not self.app_name:
             return True
+        self._check_rvy_directed_build()
         purecap = self._purecap_app_build()
         if purecap:
             print(f"FROST_RVY=1: building {self.app_name} as RVY purecap code")
@@ -14309,6 +14626,18 @@ class CocotbRunner:
 
         environment_variables["SIM"] = "verilator"
         environment_variables["ROOT"] = str(self.repository_root_directory)
+        if self.app_name == "rvy_directed":
+            program_profile = dict(self.extra_env).get(
+                "RVY_DIRECTED_PROFILE", os.environ.get("RVY_DIRECTED_PROFILE", "")
+            )
+            hw_profile = check_rvy_directed_profile(
+                program_profile, self._raw_arguments(), env=os.environ
+            )
+            expected_console = self._resolve_rvy_directed_console(hw_profile)
+            if expected_console is None:
+                environment_variables.pop("FROST_EXPECTED_CONSOLE", None)
+            else:
+                environment_variables["FROST_EXPECTED_CONSOLE"] = expected_console
         environment_variables.setdefault("VERILATOR_NUMA_STRATEGY", "none")
         environment_variables["FROST_SELECTIVE_VISIBILITY"] = (
             "1"
@@ -14401,6 +14730,17 @@ class CocotbRunner:
         # Verilator arguments like -GMEM_RESPONSE_ERRORS=1 are ordinary text.
         output = f"{simulation_result.stdout or ''}\n{simulation_result.stderr or ''}"
         output = re.sub(r"\x1b\[[0-9;]*m", "", output)
+        stray_verdict = False
+        if self.app_name == "rvy_directed":
+            expected_path = self._resolve_rvy_directed_console(
+                self._effective_rvy_profile(), announce=False
+            )
+            if expected_path is not None:
+                ref_file = self.repository_root_directory / expected_path
+                output = _strip_accepted_transcript(
+                    output, ref_file.read_text(encoding="utf-8").splitlines()
+                )
+                stray_verdict = "<<PASS>>" in output or "<<FAIL>>" in output
         diagnostic = re.search(
             r"^\s*(?:[\d.]+\s*(?:fs|ps|ns|us|ms|s)\s+)?(?:ERROR[:\s]|CRITICAL\s|%Error\b|"
             r"AssertionError\b|Test Failed:|\*\* TEST FAILED \*\*|FAIL:|FAILED\b|failed:)",
@@ -14413,7 +14753,7 @@ class CocotbRunner:
             output,
             re.MULTILINE,
         )
-        return diagnostic is not None or summary is not None
+        return diagnostic is not None or summary is not None or stray_verdict
 
     def _get_sim_build_dir(self, env: Mapping[str, str] | None = None) -> Path:
         """Return sim_build directory, honoring SIM_BUILD if set."""
@@ -14753,6 +15093,7 @@ class CocotbRunner:
         self, check: bool = True, capture_output: bool = True
     ) -> subprocess.CompletedProcess[str]:
         """Run the cocotb simulation under the entry's environment overrides."""
+        self._check_rvy_directed_build()
         if self.app_name and not self.skip_app_compile:
             compiled = (
                 self._compile_app_isolated()

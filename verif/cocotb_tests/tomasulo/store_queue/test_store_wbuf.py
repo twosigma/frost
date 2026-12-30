@@ -397,204 +397,217 @@ async def run_stream(
         )
 
     width = fwd_width(dut)
-    while True:
-        await FallingEdge(dut.i_clk)
-        cycle += 1
-        fwd = int(dut.o_forward.value)
-        if check_prev is not None:
-            addr, size, match, can, data = check_prev
-            assert fwd >> width == 2 * match + can, (
-                cycle,
-                hex(addr),
-                size,
-                match,
-                can,
-                hex(fwd),
-            )
-            if can:
-                stats["fwd"] += 1
-                assert fwd >> (8 * (addr & 7)) & ((1 << (8 << size)) - 1) == data
+    try:
+        while True:
+            await FallingEdge(dut.i_clk)
+            cycle += 1
+            fwd = int(dut.o_forward.value)
+            if check_prev is not None:
+                addr, size, match, can, data = check_prev
+                assert fwd >> width == 2 * match + can, (
+                    cycle,
+                    hex(addr),
+                    size,
+                    match,
+                    can,
+                    hex(fwd),
+                )
+                if can:
+                    stats["fwd"] += 1
+                    assert fwd >> (8 * (addr & 7)) & ((1 << (8 << size)) - 1) == data
+                else:
+                    stats["wait" if match else "none"] += 1
             else:
-                stats["wait" if match else "none"] += 1
-        else:
-            assert fwd >> width == 0
-        check_prev = None
-        sq_write, next_write = next_write, None
-        absorb = sq_write if sq_write and not sq_write.serial else None
-        serial = sq_write if sq_write and sq_write.serial else None
-        probe_wait = False
-        do_check = rng.random() < 0.7
-        dut.i_check_capture_valid.value = int(do_check)
-        if do_check:
-            size = rng.randrange(4)
-            off = rng.randrange(8) & ~((1 << size) - 1)
-            addr = BASE + (rng.randrange(span) & ~7) + off
-            # Keep the coalescing benchmark's uniform load distribution.
-            if max_delay > 1 and absorb and traffic.randrange(4) == 0:
-                addr, size = (
-                    (absorb.addr + 56 if absorb.zero else absorb.addr),
-                    absorb.size,
-                )
-            dut.i_check_addr.value = addr
-            dut.i_check_size.value = size
-            staged = addr
-            match, can, data, probe_wait = m.probe(addr, size, absorb, stats)
-            check_prev = (addr, size, match, can, data)
-            # Memory holds the bytes of a load that finds no match, and with
-            # the veto low it holds the whole beat an L0 fill would install.
-            veto = m.fill_veto(addr, absorb)
-            word = addr & ~7
-            for a in range(word, word + 8):
-                if veto and (match or not addr <= a < addr + (1 << size)):
-                    continue
-                assert m.latest.get(a) == m.mem.get(a)
-                assert not any(
-                    w.owner
-                    and (
-                        w.packet.addr <= a < w.packet.addr + 64
-                        if w.packet.zero
-                        else w.packet.addr == word
-                        and w.packet.byte_en >> (a - word) & 1
+                assert fwd >> width == 0
+            check_prev = None
+            sq_write, next_write = next_write, None
+            absorb = sq_write if sq_write and not sq_write.serial else None
+            serial = sq_write if sq_write and sq_write.serial else None
+            probe_wait = False
+            do_check = rng.random() < 0.7
+            dut.i_check_capture_valid.value = int(do_check)
+            if do_check:
+                size = rng.randrange(4)
+                off = rng.randrange(8) & ~((1 << size) - 1)
+                addr = BASE + (rng.randrange(span) & ~7) + off
+                # Keep the coalescing benchmark's uniform load distribution.
+                if max_delay > 1 and absorb and traffic.randrange(4) == 0:
+                    addr, size = (
+                        (absorb.addr + 56 if absorb.zero else absorb.addr),
+                        absorb.size,
                     )
-                    for w in writes
-                )
+                dut.i_check_addr.value = addr
+                dut.i_check_size.value = size
+                staged = addr
+                match, can, data, probe_wait = m.probe(addr, size, absorb, stats)
+                check_prev = (addr, size, match, can, data)
+                # Memory holds the bytes of a load that finds no match, and with
+                # the veto low it holds the whole beat an L0 fill would install.
+                veto = m.fill_veto(addr, absorb)
+                word = addr & ~7
+                for a in range(word, word + 8):
+                    if veto and (match or not addr <= a < addr + (1 << size)):
+                        continue
+                    assert m.latest.get(a) == m.mem.get(a)
+                    assert not any(
+                        w.owner
+                        and (
+                            w.packet.addr <= a < w.packet.addr + 64
+                            if w.packet.zero
+                            else w.packet.addr == word
+                            and w.packet.byte_en >> (a - word) & 1
+                        )
+                        for w in writes
+                    )
 
-        dut.i_sq_write_en.value = int(sq_write is not None)
-        if sq_write:
-            for key, val in sq_write._asdict().items():
-                getattr(dut, "i_sq_write_" + key).value = int(val)
-            sq_out += 1
-            stats["pass" if serial else "absorbed"] += 1
-        done = writes[0] if writes and writes[0].due <= cycle else None
-        error = bool(done and done.error)
-        dut.i_write_done.value = int(done is not None)
-        dut.i_write_error.value = int(error)
-        dut.i_sq_waits_drain.value = int(waiting_pass is not None)
-        ready = rng.random() < p_ready
-        dut.i_l1d_store_ready.value = int(ready)
-        l1dp = bool(pend_l1d)
-        dut.i_l1d_store_pending.value = int(l1dp)
-        pend_l1d = max(0, pend_l1d - 1)
-        blocked = rng.random() < p_blocked
-        dut.i_lq_launch_blocked.value = int(blocked)
-        await Timer(1, unit="ns")
+            dut.i_sq_write_en.value = int(sq_write is not None)
+            if sq_write:
+                for key, val in sq_write._asdict().items():
+                    getattr(dut, "i_sq_write_" + key).value = int(val)
+                sq_out += 1
+                stats["pass" if serial else "absorbed"] += 1
+            done = writes[0] if writes and writes[0].due <= cycle else None
+            error = bool(done and done.error)
+            dut.i_write_done.value = int(done is not None)
+            dut.i_write_error.value = int(error)
+            dut.i_sq_waits_drain.value = int(waiting_pass is not None)
+            ready = rng.random() < p_ready
+            dut.i_l1d_store_ready.value = int(ready)
+            l1dp = bool(pend_l1d)
+            dut.i_l1d_store_pending.value = int(l1dp)
+            pend_l1d = max(0, pend_l1d - 1)
+            blocked = rng.random() < p_blocked
+            dut.i_lq_launch_blocked.value = int(blocked)
+            await Timer(1, unit="ns")
 
-        empty = not m.entries
-        pending = l1dp or not empty
-        credit = len(m.entries) + int(absorb is not None) < 4
-        assert int(dut.o_count.value) == len(m.entries), cycle
-        assert int(dut.o_empty.value) == empty
-        assert int(dut.o_sq_store_pending.value) == pending
-        assert int(dut.o_sq_store_ready.value) == credit
-        # The stage can hold its load for many cycles before it launches, so
-        # the veto must follow the buffer with and without a capture.
-        if staged is not None:
-            veto = m.fill_veto(staged, absorb)
-            assert int(dut.o_fill_veto.value) == veto, (cycle, hex(staged))
-            stats["veto_held"] += int(veto and not do_check)
-        assert int(dut.o_sq_write_done.value) == (
-            absorb_done or bool(done and done.owner is None)
-        )
-        assert int(dut.o_sq_write_error.value) == error
-        shown = (int(dut.o_exclude_present_a.value), int(dut.o_exclude_present_b.value))
-        assert shown == sets, (cycle, shown, sets)
-        assert bool(dut.o_exclude_block.value) == exclude_veto, cycle
-        # While the veto is low, both sets hold the beat of every buffered byte
-        # except the last cycle's write, which the SQ still names.
-        sets = m.excluded()
-        missing = any(now & ~old for now, old in zip(sets, shown))
-        hidden = any(now & ~(old | sq) for now, old, sq in zip(sets, shown, queued))
-        assert exclude_veto or not hidden, (cycle, shown, sets)
-        stats["queue_needed"] += missing and not exclude_veto
-        stats["exclusion"] += bool(m.entries) and not exclude_veto
-        exclude_veto = any(e.zero for e in m.entries)
-        queued = (0, 0)
-        if absorb is not None:
-            queued = beat_sets(range(64) if absorb.zero else [absorb.addr >> 3])
-        if absorb_done or (done and done.owner is None):
-            assert sq_out > 0
-            sq_out -= 1
-        absorb_done = absorb is not None
-        assert int(dut.o_drain_write.value) == (m.launch is not None)
-        assert int(dut.o_write_en.value) == bool(m.launch or serial)
-        owner = None
-        last = False
-        expected = serial
-        if m.launch:
-            assert prev_ready and not serial and len(writes) < 2
-            expected, owner, last = m.launch
-            assert int(dut.o_next_same.value) == (not last)
-            if writes:
-                assert writes[0].owner and not (expected.zero or writes[0].packet.zero)
-                stats["two"] += 1
-            stats["drains"] += 1
-            pend_l1d = max(pend_l1d, rng.randrange(1, 6))
-        elif serial:
-            assert empty and not writes
-            stats["sc" if serial.sc else "mmio" if serial.is_mmio else "uncached"] += 1
-        if expected:
-            actual = Write._make(
-                int(getattr(dut, "o_write_" + k).value) for k in Write._fields
+            empty = not m.entries
+            pending = l1dp or not empty
+            credit = len(m.entries) + int(absorb is not None) < 4
+            assert int(dut.o_count.value) == len(m.entries), cycle
+            assert int(dut.o_empty.value) == empty
+            assert int(dut.o_sq_store_pending.value) == pending
+            assert int(dut.o_sq_store_ready.value) == credit
+            # The stage can hold its load for many cycles before it launches, so
+            # the veto must follow the buffer with and without a capture.
+            if staged is not None:
+                veto = m.fill_veto(staged, absorb)
+                assert int(dut.o_fill_veto.value) == veto, (cycle, hex(staged))
+                stats["veto_held"] += int(veto and not do_check)
+            assert int(dut.o_sq_write_done.value) == (
+                absorb_done or bool(done and done.owner is None)
             )
-            active = sum(255 << (8 * i) for i in range(8) if expected.byte_en >> i & 1)
-            if owner:
-                actual = actual._replace(data=actual.data & active)
-            assert actual == expected, (cycle, actual, expected)
-            fail = bool(serial and not serial.sc and traffic.randrange(4) == 0)
-            stats["errors"] += int(fail)
-            due = cycle + delay_rng.randint(1, max_delay)
-            writes.append(PendingWrite(due, actual, owner, last, fail))
-            if not fail:
-                actual.apply(m.mem)
-        if absorb or (serial and not writes[-1].error):
-            assert sq_write
-            sq_write.apply(m.latest)
-        m.step(
-            sq_write,
-            ready,
-            blocked,
-            probe_wait or waiting_pass is not None,
-            writes,
-            done,
-        )
-        if done:
-            writes.popleft()
-        prev_ready = int(ready)
+            assert int(dut.o_sq_write_error.value) == error
+            shown = (
+                int(dut.o_exclude_present_a.value),
+                int(dut.o_exclude_present_b.value),
+            )
+            assert shown == sets, (cycle, shown, sets)
+            assert bool(dut.o_exclude_block.value) == exclude_veto, cycle
+            # While the veto is low, both sets hold the beat of every buffered byte
+            # except the last cycle's write, which the SQ still names.
+            sets = m.excluded()
+            missing = any(now & ~old for now, old in zip(sets, shown))
+            hidden = any(now & ~(old | sq) for now, old, sq in zip(sets, shown, queued))
+            assert exclude_veto or not hidden, (cycle, shown, sets)
+            stats["queue_needed"] += missing and not exclude_veto
+            stats["exclusion"] += bool(m.entries) and not exclude_veto
+            exclude_veto = any(e.zero for e in m.entries)
+            queued = (0, 0)
+            if absorb is not None:
+                queued = beat_sets(range(64) if absorb.zero else [absorb.addr >> 3])
+            if absorb_done or (done and done.owner is None):
+                assert sq_out > 0
+                sq_out -= 1
+            absorb_done = absorb is not None
+            assert int(dut.o_drain_write.value) == (m.launch is not None)
+            assert int(dut.o_write_en.value) == bool(m.launch or serial)
+            owner = None
+            last = False
+            expected = serial
+            if m.launch:
+                assert prev_ready and not serial and len(writes) < 2
+                expected, owner, last = m.launch
+                assert int(dut.o_next_same.value) == (not last)
+                if writes:
+                    assert writes[0].owner and not (
+                        expected.zero or writes[0].packet.zero
+                    )
+                    stats["two"] += 1
+                stats["drains"] += 1
+                pend_l1d = max(pend_l1d, rng.randrange(1, 6))
+            elif serial:
+                assert empty and not writes
+                stats[
+                    "sc" if serial.sc else "mmio" if serial.is_mmio else "uncached"
+                ] += 1
+            if expected:
+                actual = Write._make(
+                    int(getattr(dut, "o_write_" + k).value) for k in Write._fields
+                )
+                active = sum(
+                    255 << (8 * i) for i in range(8) if expected.byte_en >> i & 1
+                )
+                if owner:
+                    actual = actual._replace(data=actual.data & active)
+                assert actual == expected, (cycle, actual, expected)
+                fail = bool(serial and not serial.sc and traffic.randrange(4) == 0)
+                stats["errors"] += int(fail)
+                due = cycle + delay_rng.randint(1, max_delay)
+                writes.append(PendingWrite(due, actual, owner, last, fail))
+                if not fail:
+                    actual.apply(m.mem)
+            if absorb or (serial and not writes[-1].error):
+                assert sq_write
+                sq_write.apply(m.latest)
+            m.step(
+                sq_write,
+                ready,
+                blocked,
+                probe_wait or waiting_pass is not None,
+                writes,
+                done,
+            )
+            if done:
+                writes.popleft()
+            prev_ready = int(ready)
 
-        # ---- the SQ's launch decision for the next cycle ----
-        if pause[0]:
-            pause[0] -= 1
-        elif rng.random() < p_pause:
-            pause[0] = rng.randrange(5, 40)
-        if (
-            waiting_pass is None
-            and issued < n_stores
-            and not pause[0]
-            and rng.random() < p_store
-        ):
-            st = make_store()
-            if st.serial:
-                waiting_pass = st
-            elif credit and (not writes or writes[0].owner is not None):
-                next_write = st
+            # ---- the SQ's launch decision for the next cycle ----
+            if pause[0]:
+                pause[0] -= 1
+            elif rng.random() < p_pause:
+                pause[0] = rng.randrange(5, 40)
+            if (
+                waiting_pass is None
+                and issued < n_stores
+                and not pause[0]
+                and rng.random() < p_store
+            ):
+                st = make_store()
+                if st.serial:
+                    waiting_pass = st
+                elif credit and (not writes or writes[0].owner is not None):
+                    next_write = st
+                    issued += 1
+            if waiting_pass and sq_out == 0 and sq_write is None and not pending:
+                next_write = waiting_pass
+                waiting_pass = None
                 issued += 1
-        if waiting_pass and sq_out == 0 and sq_write is None and not pending:
-            next_write = waiting_pass
-            waiting_pass = None
-            issued += 1
 
-        if (
-            issued >= n_stores
-            and empty
-            and sq_out == 0
-            and next_write is None
-            and not writes
-        ):
-            idle_cycles += 1
-            if idle_cycles > 4:
-                break
-
-    clock.stop()
+            if (
+                issued >= n_stores
+                and empty
+                and sq_out == 0
+                and next_write is None
+                and not writes
+            ):
+                idle_cycles += 1
+                if idle_cycles > 4:
+                    break
+            assert cycle < 200 * n_stores + 2000, (
+                f"buffer did not drain at cycle {cycle}"
+            )
+    finally:
+        clock.stop()
     assert m.mem == m.latest and not m.launch
     for a, v in m.latest.items():
         assert m.mem.get(a) == v, (
@@ -805,6 +818,17 @@ async def test_waiting_cursor_and_late_done(dut: Any) -> None:
     await FallingEdge(dut.i_clk)
     assert int(dut.o_forward.value) >> fwd_width(dut) == 0
     assert not dut.o_sq_write_done.value and not dut.o_write_en.value
+
+
+@cocotb.test(timeout_time=30, timeout_unit="us")
+async def test_run_stream_deadline(dut: Any) -> None:
+    """run_stream fails at cycle 200 * n_stores + 2000 when L1D never gives credit."""
+    try:
+        await run_stream(dut, 1, 1, 64, 1.0, 0.0, 0.0, 0.0, 0.0)
+    except AssertionError as exc:
+        assert str(exc).splitlines()[0] == "buffer did not drain at cycle 2200", exc
+        return
+    raise AssertionError("run_stream returned without hitting its drain deadline")
 
 
 @cocotb.test()

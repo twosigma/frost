@@ -14,6 +14,12 @@
 set -u
 SAIL=$1; MODEL=$2; CONFIG=$3; OUT=$4; shift 4
 HERE=$(cd "$(dirname "$0")" && pwd)
+MANIFEST=${SAILREF_MANIFEST:-"$HERE/sailref_manifest.json"}
+if [ "${SAILREF_SKIP_INPUT_CHECK:-0}" -eq 0 ]; then
+  python3 -I "$HERE/check_sailref.py" verify-inputs \
+    --sailref-dir "$HERE" --manifest "$MANIFEST" --model "$MODEL" \
+    --config "$CONFIG" || exit 1
+fi
 VARIANTS=${*:-nounion}
 SRCS="prelude/prelude.sail prelude/errors.sail core/xlen.sail core/flen.sail core/vlen.sail
  cheri/cheri_prelude.sail cheri/cheri_types.sail cheri/cheri_prelude_64.sail cheri/cheri_prelude_128.sail

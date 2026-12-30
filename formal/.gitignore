@@ -17,3 +17,6 @@
 
 # Companion SBY configurations awaiting a measured budget or trace review.
 !investigations/
+
+# Reference model extraction and generated SystemVerilog inputs.
+!sailref/

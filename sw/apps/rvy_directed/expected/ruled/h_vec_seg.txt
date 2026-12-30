@@ -6,13 +6,16 @@ Ruling: a vector segment access checks every field of a segment against its
 authority before it accesses any field of it (expected/ruled/vec_seg.txt). In
 integer pointer mode the authority is ddc.
 
-The reference model has loaded or stored the fields ahead of the failing one,
-so expected/hybrid/h_vec_seg.console shows PASS for the two checks marked
-[FIELDS]. FROST leaves them alone and must print:
+The two checks marked [FIELDS] compare every byte against that rule, so
+FROST must keep all fields of segment 3 and the unchanged tail behind it
+equal to VEC_OLD (0xee) and print:
 
-  FAIL: [FIELDS] vlseg2e32.v, segment 3 field 1 out: data got=000000000000000c exp=0000000000000040
-  FAIL: [FIELDS] vsseg2e32.v, segment 3 field 1 out: memory got=0000000000000018 exp=0000000000000040
+  PASS: [FIELDS] vlseg2e32.v, segment 3 field 1 out: data
+  PASS: [FIELDS] vsseg2e32.v, segment 3 field 1 out: memory
 
-and <<FAIL>>. FROST's whole console under the ruling is
+and <<PASS>>. The 64-byte store comparison detects a changed byte at offset
+28 or anywhere else within that region. The reference model updates the
+earlier field of segment 3, so expected/hybrid/h_vec_seg.console fails both
+[FIELDS] checks at 0x0c and 0x18 and ends in <<FAIL>>. FROST's whole console under the ruling is
 expected/ruled/h_vec_seg.console; the lane passes only when its console
 equals that file. The cause, the trap value and vstart are the model's.
