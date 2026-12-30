@@ -50,6 +50,7 @@ from config import RVY, RVY_HYBRID
 from models.rvy_cap_model import ROOT_META as _ROOT_META
 
 from cocotb_tests.debug.jtag_dtm import (
+    CMDERR_EXCEPTION,
     CMDERR_NOT_SUPPORTED,
     CSR_DCSR,
     CSR_DDC,
@@ -64,11 +65,13 @@ from cocotb_tests.debug.jtag_dtm import (
     DCSR_CAUSE_SHIFT,
     DCSR_CAUSE_STEP,
     DCSR_STEP,
+    DM_ABSTRACTAUTO,
     DM_DATA0,
     DM_DATA2,
     DM_DATA3,
     DM_DATA10,
     DM_HARTINFO,
+    DM_PROGBUF0,
     DMCONTROL_DMACTIVE,
     DMCONTROL_HALTREQ,
     DMCONTROL_NDMRESET,
@@ -77,6 +80,7 @@ from cocotb_tests.debug.jtag_dtm import (
     DMSTATUS_ALLRUNNING,
     FROST_IDCODE,
     GPR_REGNO_BASE,
+    INSN_EBREAK,
     INSN_YMODESWI,
     INSN_YMODESWY,
     DebugModule,
@@ -380,6 +384,155 @@ if RVY:
         )
         assert reset_dpc[1:] == (ROOT_META, 1), f"dpc {reset_dpc}"
         assert dpc[1] == PROGRAM_PCC_META
+
+    async def _set_ddata(dm: DebugModule, addr: int, meta: int, tag: int) -> None:
+        for idx, word in enumerate(
+            (addr & 0xFFFF_FFFF, addr >> 32, meta & 0xFFFF_FFFF, meta >> 32)
+        ):
+            await dm.dtm.write(DM_DATA0 + idx, word)
+        await dm.dtm.write(DM_DATA10, tag & 1)
+
+    async def _get_ddata(dm: DebugModule) -> tuple[int, int, int]:
+        words = [await dm.dtm.read(DM_DATA0 + idx) for idx in range(4)]
+        tag = (await dm.dtm.read(DM_DATA10)) & 1
+        return (words[0] | (words[1] << 32), words[2] | (words[3] << 32), tag)
+
+    async def _check_postexec_full_ddata(dm: DebugModule) -> None:
+        """Exercise transfer=1 + postexec=1 for aarsize 2/3/4, faults, and autoexec."""
+        s2 = 18
+        saved_s2 = await dm.read_cap_gpr(s2)
+        try:
+            await dm.write_cap_gpr(s2, ADDR_B, NO_ASR_META, 1)
+            # write=1, postexec=1 (aarsize 3 and 4): a0 writes narrowed/untagged
+            # value to S0; progbuf reads full capability from ddata into S1, then
+            # writes full capability from s2 back into ddata.
+            await dm.write_progbuf([csrr(S1, 0x7B4), csrw(0x7B4, s2), INSN_EBREAK])
+            for aarsize, exp_s0 in (
+                (3, (ADDR_A, 0, 0)),
+                (4, (ADDR_A, ROOT_META, 0)),
+            ):
+                await dm.write_gpr(S0, 0)
+                await dm.write_gpr(S1, 0)
+                await _set_ddata(dm, ADDR_A, ROOT_META, 1)
+                cmd = (
+                    (aarsize << 20)
+                    | (1 << 18)
+                    | (1 << 17)
+                    | (1 << 16)
+                    | (GPR_REGNO_BASE + S0)
+                )
+                await dm.command(cmd)
+                assert await _get_ddata(dm) == (ADDR_B, NO_ASR_META, 1), (
+                    f"write=1 aarsize={aarsize} ddata"
+                )
+                assert await dm.read_cap_gpr(S0) == exp_s0, (
+                    f"write=1 aarsize={aarsize} s0"
+                )
+                assert await dm.read_cap_gpr(S1) == (ADDR_A, ROOT_META, 1), (
+                    f"write=1 aarsize={aarsize} s1"
+                )
+
+            # write=0, postexec=1 (aarsize 2, 3, and 4): a0 copies S0 into ddata
+            # in the narrowed/untagged view; progbuf reads that result into S1,
+            # then writes full capability from s2 into ddata.
+            before_hi = 0x1122_3344
+            narrow_addr = (before_hi << 32) | (ADDR_A & 0xFFFF_FFFF)
+            for aarsize, exp_s1 in (
+                (2, (narrow_addr, 0, 0)),
+                (3, (ADDR_A, 0, 0)),
+                (4, (ADDR_A, ROOT_META, 0)),
+            ):
+                await dm.write_cap_gpr(S0, ADDR_A, ROOT_META, 1)
+                await dm.write_gpr(S1, 0)
+                await _set_ddata(dm, (before_hi << 32) | 0x5566_7788, NO_ASR_META, 1)
+                cmd = (aarsize << 20) | (1 << 18) | (1 << 17) | (GPR_REGNO_BASE + S0)
+                await dm.command(cmd)
+                assert await _get_ddata(dm) == (ADDR_B, NO_ASR_META, 1), (
+                    f"write=0 aarsize={aarsize} ddata"
+                )
+                assert await dm.read_cap_gpr(S1) == exp_s1, (
+                    f"write=0 aarsize={aarsize} s1"
+                )
+
+            # Faulting postexec after aarsize=3, write=1: S1 still receives the
+            # full capability before the illegal instruction traps with cmderr=3.
+            await dm.write_gpr(S0, 0)
+            await dm.write_gpr(S1, 0)
+            await _set_ddata(dm, ADDR_A, ROOT_META, 1)
+            await dm.write_progbuf([csrr(S1, 0x7B4), 0x0000_0000])
+            cmd = (3 << 20) | (1 << 18) | (1 << 17) | (1 << 16) | (GPR_REGNO_BASE + S0)
+            await dm.command(cmd, expect=CMDERR_EXCEPTION)
+            await dm.clear_cmderr()
+            assert await _get_ddata(dm) == (ADDR_A, ROOT_META, 1)
+            assert await dm.read_cap_gpr(S0) == (ADDR_A, 0, 0)
+            assert await dm.read_cap_gpr(S1) == (ADDR_A, ROOT_META, 1)
+
+            # Autoexec on data0 with aarsize=3, write=1, postexec=1.
+            # Keep command_q primed (no DM_COMMAND writes before the trigger).
+            await dm.write_progbuf([csrr(S1, 0x7B4), csrw(0x7B4, s2), INSN_EBREAK])
+            await _set_ddata(dm, ADDR_A, ROOT_META, 1)
+            await dm.command(cmd)  # prime command_q
+            addr_auto = ADDR_A + 0x100
+            await _set_ddata(dm, addr_auto & ~0xFFFF_FFFF, ROOT_META, 1)
+            await dm.dtm.write(DM_ABSTRACTAUTO, 1)
+            await dm.dtm.write(DM_DATA0, addr_auto & 0xFFFF_FFFF)
+            await dm.wait_command()
+            await dm.dtm.write(DM_ABSTRACTAUTO, 0)
+            assert await dm.cmderr() == 0
+            assert await _get_ddata(dm) == (ADDR_B, NO_ASR_META, 1)
+            assert await dm.read_cap_gpr(S0) == (addr_auto, 0, 0)
+            assert await dm.read_cap_gpr(S1) == (addr_auto, ROOT_META, 1)
+
+            # Autoexec on progbuf0 with aarsize=3, write=0, postexec=1.
+            read_cmd = (3 << 20) | (1 << 18) | (1 << 17) | (GPR_REGNO_BASE + S0)
+            await dm.write_cap_gpr(S0, addr_auto, ROOT_META, 1)
+            await dm.write_progbuf([csrr(S1, 0x7B4), csrw(0x7B4, s2), INSN_EBREAK])
+            await dm.command(read_cmd)  # prime command_q
+            await _set_ddata(dm, 0, 0, 0)
+            await dm.dtm.write(DM_ABSTRACTAUTO, 1 << 16)
+            await dm.dtm.write(DM_PROGBUF0, csrr(S1, 0x7B4))
+            await dm.wait_command()
+            await dm.dtm.write(DM_ABSTRACTAUTO, 0)
+            assert await dm.cmderr() == 0
+            assert await _get_ddata(dm) == (ADDR_B, NO_ASR_META, 1)
+            assert await dm.read_cap_gpr(S1) == (addr_auto, 0, 0)
+        finally:
+            await dm.dtm.write(DM_ABSTRACTAUTO, 0)
+            await dm.write_cap_gpr(s2, *saved_s2)
+
+    @cocotb.test()
+    @takes_last_edge
+    async def test_debug_rvy_postexec_full_ddata(dut: Any) -> None:
+        """Full-hart JTAG check: transfer=1 + postexec=1 moves full capabilities in progbuf."""
+        start_clocks((dut.i_clk,), CLK_PERIOD_NS * 1000)
+        start_cpu_clock(dut)
+        cocotb.start_soon(generate_divided_clock(dut))
+        log = cocotb.log
+
+        jtag = JtagDriver(dut, half_period=4)
+        await _reset(dut)
+        await jtag.reset()
+        dtm = Dtm(jtag, idle_cycles=0)
+        dtm.trace = os.environ.get("FROST_DMI_TRACE") == "1"
+        assert await dtm.idcode() == FROST_IDCODE
+        dm = DebugModule(dtm, log)
+        await dm.activate()
+        # Halt out of ndmreset so this check does not depend on the BRAM program.
+        await dm.dtm.write(
+            DM_DMCONTROL, DMCONTROL_DMACTIVE | DMCONTROL_HALTREQ | DMCONTROL_NDMRESET
+        )
+        await dm.dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE | DMCONTROL_HALTREQ)
+        await dm.wait_status(DMSTATUS_ALLHALTED)
+        await dm.dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE)
+        await dm.ack_havereset()
+
+        # Check in the reset Debug Mode pointer mode (Capability Pointer Mode on
+        # purecap, Integer Pointer Mode on hybrid), then also in Capability
+        # Pointer Mode on hybrid.
+        await _check_postexec_full_ddata(dm)
+        if RVY_HYBRID:
+            await dm.exec_progbuf([INSN_YMODESWY])
+            await _check_postexec_full_ddata(dm)
 
 else:
 

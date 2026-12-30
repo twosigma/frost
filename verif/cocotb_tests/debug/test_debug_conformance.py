@@ -64,6 +64,7 @@ from cocotb_tests.debug.jtag_dtm import (
     INSN_FENCE,
     INSN_FENCE_I,
     INSN_NOP,
+    INSN_YMODESWY,
     DebugModule,
     Dtm,
     JtagDriver,
@@ -73,7 +74,7 @@ from cocotb_tests.debug.jtag_dtm import (
     store,
 )
 from cocotb_tests.test_real_program import cpu_clock, start_cpu_clock
-from config import RVY
+from config import RVY, RVY_HYBRID
 from encoders.instruction_encode import Opcode, UType, enc_b, enc_j
 
 BOOT_ADDR = 0x1000
@@ -198,6 +199,20 @@ async def test_narrow_read_preserves_data1(dut: Any) -> None:
     )
     assert lo == 0x5566_7788
     assert hi == 0xDEAD_BEEF
+
+
+if RVY:
+
+    @cocotb.test()
+    async def test_rvy_postexec_full_ddata(dut: Any) -> None:
+        """With RVY, transfer=1 + postexec=1 moves full capabilities in progbuf."""
+        from cocotb_tests.debug.test_debug_rvy import _check_postexec_full_ddata
+
+        dm = await _start(dut)
+        await _check_postexec_full_ddata(dm)
+        if RVY_HYBRID:
+            await dm.exec_progbuf([INSN_YMODESWY])
+            await _check_postexec_full_ddata(dm)
 
 
 async def _start_countdown(dm: DebugModule) -> None:
