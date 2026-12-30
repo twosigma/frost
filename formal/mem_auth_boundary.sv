@@ -28,9 +28,9 @@
 //  * a_mem_rs_issue_valid: u_mem_rs drives o_mem_rs_issue.valid from
 //    stage2_valid (mem_rs_issue_staged) and mem_rs_fu_ready_base
 //    (checked by formal/reservation_station.sby).
-//  * a_mem_rs_bounds_pending: u_mem_rs registers o_mem_bounds_pending in
-//    stage 2 from cap_valid && !cap_infinite (proved by
-//    formal/rvy_mem_bounds.sby).
+//  * a_mem_rs_bounds_pending: The boundary assumes the bounds request matches
+//    src1. The station proof establishes this after the first payload load. A
+//    staged packet after reset satisfies that condition.
 //  * Operand hold while !mem_rs_fu_ready_base is not composed here with
 //    u_mem_rs: when decoded_q rises on a bare finite-bounds check, u_mem_rs
 //    holds the issuing operands across the wait cycle so the registered

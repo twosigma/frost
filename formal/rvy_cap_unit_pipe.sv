@@ -16,14 +16,13 @@
 
 // Pipeline, ownership, flush and tagged-result proof for rvy_cap_unit.
 //
-// Unlike rvy_cap_unit_sail_formal (which repeats one fixed YPERMR/YMODER
-// operation), every cycle here may issue a distinct capability operation with
-// arbitrary operands and ROB tag, under arbitrary backpressure (!i_accepted),
-// full flushes and partial flushes. A reference pipeline and 4-entry FIFO track
-// every issued operation's validity, flush state and ROB tag, while one
-// symbolically chosen operation is evaluated against riscv_pkg's capability
-// helpers (proved against Sail in rvy_sail_ref / rvy_bounds_equiv /
-// rvy_cap_equiv) and checked bit-for-bit at completion, including its tag bit.
+// CI proves the three SMT helper groups and covers repeated fixed YPERMR and
+// hybrid YMODER. The subset proof and unit BMC and proofs are local. Pipeline
+// BMC checks eight frames with consistent derived bits, malformed or E=0/52
+// operands and lengths below 8192 for YBNDSW, YBNDSRW and YAMASK. The covers
+// record a hold and distinct completions, or a younger kill and a watched
+// completion. History can span a flush, so adjacency and survival of the same
+// pair require the directed bench.
 module rvy_cap_unit_pipe (
     input logic i_clk,
     input logic i_rst_n,
