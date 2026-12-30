@@ -315,6 +315,48 @@ module vec_int_exec #(
     endcase
   endfunction
 
+  // A gather supplies a byte offset. Compress supplies an element index
+  // that wraps at a register boundary. Select one 64-bit lane while
+  // decoding the position and width within that lane.
+  function automatic logic [63:0] perm_broadcast(
+      input logic [VLEN-1:0] data, input logic [ByteBits-1:0] pos, input logic [1:0] w,
+      input logic by_element, input logic valid);
+    logic [Lanes-1:0][63:0] lanes;
+    logic [LaneBits-1:0] group;
+    logic [63:0] lane;
+    logic [1:0] idx16;
+    logic idx32;
+    logic [7:0] e8;
+    logic [15:0] e16;
+    logic [31:0] e32;
+    lanes = data;
+    group = pos[ByteBits-1:3];
+    if (by_element) begin
+      unique case (w)
+        2'd0:    group = pos[ByteBits-1:3];
+        2'd1:    group = pos[ByteBits-2:2];
+        2'd2:    group = pos[ByteBits-3:1];
+        default: group = pos[ByteBits-4:0];
+      endcase
+    end
+    lane = lanes[group];
+    idx16 = by_element ? pos[1:0] : pos[2:1];
+    idx32 = by_element ? pos[0] : pos[2];
+    e8 = '0;
+    e16 = '0;
+    e32 = '0;
+    for (int i = 0; i < 8; i++) begin
+      e8 |= {8{valid && w == 2'd0 && pos[2:0] == 3'(i)}} & lane[8*i+:8];
+    end
+    for (int i = 0; i < 4; i++) begin
+      e16 |= {16{valid && w == 2'd1 && idx16 == 2'(i)}} & lane[16*i+:16];
+    end
+    for (int i = 0; i < 2; i++) begin
+      e32 |= {32{valid && w == 2'd2 && idx32 == 1'(i)}} & lane[32*i+:32];
+    end
+    perm_broadcast = {8{e8}} | {4{e16}} | {2{e32}} | ({64{valid && w == 2'd3}} & lane);
+  endfunction
+
   function automatic logic [Bytes-1:0] perm_byte_en(input logic [ByteBits-1:0] boff,
                                                     input logic [1:0] w);
     for (int b = 0; b < Bytes; b++) begin
@@ -1060,7 +1102,7 @@ module vec_int_exec #(
 
   logic [MaskBits-1:0] perm_next_idx, ga_wb_idx;
   logic [MaskBits+2:0] ga_wb_dbyte, cp_out_dbyte;
-  logic [63:0] ga_ex_val, ga_src_elem, cp_src_elem;
+  logic [63:0] ga_ex_val, ga_src_elem;
   logic [63:0] ga_short_word, ga_long_word, ga_word;
   logic [VLEN-1:0] ga_rep_word, cp_rep_word, sl_rep_word, perm_wdata_d;
   logic [ByteBits-1:0] ga_src_byte_d;
@@ -1203,20 +1245,18 @@ module vec_int_exec #(
     cp_out_dbyte = (MaskBits + 3)'(out_idx_q[MaskBits-1:0]) << sew_q;
     ga_elem_be = perm_byte_en(ga_wb_dbyte[ByteBits-1:0], sew_q);
 
-    // Each operation formats its source independently. The state selects
-    // complete bytes after lane selection, element extraction and replication.
-    // Scalar gather always captures port zero. G3 uses the saved
-    // register and G5 uses the later port read. Select the completed
-    // broadcast so neither mode bit gates the source or its index.
+    // The scalar gather captures port zero. G3 uses the saved register,
+    // and G5 uses the later read. The mode and index validity qualify
+    // each local element select independently of lane selection.
     ga_src_elem = extract_elem64(i_rdata[0], ga_sc_byte_q, sew_q);
-    cp_src_elem = extract_elem64(i_rdata[0], ByteBits'(perm_ex_idx_q << sew_q), sew_q);
-    ga_short_word = replicate64(extract_elem64(regs_q[0], ga_g3_byte_q, sew_q), sew_q);
-    ga_long_word = replicate64(extract_elem64(i_rdata[0], ga_g5_byte_q, sew_q), sew_q);
-    ga_word = ({64{ga_sc_q}} & replicate64(a_q, sew_q)) |
-        ({64{!ga_sc_q && ga_single_q && ga_g3_valid_q}} & ga_short_word) |
-        ({64{!ga_sc_q && !ga_single_q && ga_g5_valid_q}} & ga_long_word);
+    ga_short_word = perm_broadcast(regs_q[0], ga_g3_byte_q, sew_q, 1'b0,
+                                   !ga_sc_q && ga_single_q && ga_g3_valid_q);
+    ga_long_word = perm_broadcast(i_rdata[0], ga_g5_byte_q, sew_q, 1'b0,
+                                  !ga_sc_q && !ga_single_q && ga_g5_valid_q);
+    ga_word = ({64{ga_sc_q}} & replicate64(a_q, sew_q)) | ga_short_word | ga_long_word;
     ga_rep_word = {Lanes{ga_word}};
-    cp_rep_word = {Lanes{replicate64(cp_src_elem, sew_q)}};
+    cp_rep_word = {
+        Lanes{perm_broadcast(i_rdata[0], perm_ex_idx_q[ByteBits-1:0], sew_q, 1'b1, 1'b1)}};
     sl_rep_word = {Lanes{replicate64(scalar_q, sew_q)}};
 
     cp_mask_quarter = perm_ex_idx_q[MaskBits-1-:2];
@@ -2763,6 +2803,14 @@ module vec_int_exec #(
         else $error("vec_int_exec: compress selection out of step");
         assert (cp_elem_be_q == perm_byte_en(cp_out_dbyte[ByteBits-1:0], sew_q))
         else $error("vec_int_exec: compress byte enables out of step");
+      end
+      if (state == GATHER_RUN) begin
+        if (ga_sc_q || !ga_single_q || !ga_g3_valid_q)
+          assert (ga_short_word == '0)
+          else $error("vec_int_exec: disabled short gather contributed data");
+        if (ga_sc_q || ga_single_q || !ga_g5_valid_q)
+          assert (ga_long_word == '0)
+          else $error("vec_int_exec: disabled long gather contributed data");
       end
       // A final permute write can be visible after the state returns to IDLE.
       p_perm_write_mask :

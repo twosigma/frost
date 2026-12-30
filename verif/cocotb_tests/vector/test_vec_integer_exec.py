@@ -1755,6 +1755,11 @@ async def perm_slide_gather_compress_pipe(dut: Any) -> None:
 
         field = (scalar & 0x1F) if f3 == 3 else vs1
         eff_scalar = field if f3 == 3 else (scalar & ((1 << 64) - 1))
+        gather_dests: list[int] | None = None
+        if name in {"rgather", "rgatherei16"} and f3 == 0:
+            gather_dests = [
+                i for i in range(start, vl) if vm or (model.regs[0] >> i) & 1
+            ]
         execute(
             model,
             name,
@@ -1797,12 +1802,27 @@ async def perm_slide_gather_compress_pipe(dut: Any) -> None:
                 waddr = int(dut.aux_waddr.value)
                 wbe = int(dut.aux_wbe.value)
                 assert wbe != 0, f"zero byte enable write: {ctx}"
+                if gather_dests is not None:
+                    assert len(writes) < len(gather_dests), ctx
+                    dest = gather_dests[len(writes)]
+                    group, slot = divmod(dest, vlen // sew)
+                    elem_bytes = sew // 8
+                    enables = ((1 << elem_bytes) - 1) << (slot * elem_bytes)
+                    assert (waddr, wbe) == (vd + group, enables), (ctx, dest)
+                    # Both gather paths broadcast the element across the bus.
+                    # Check the full payload before the VRF applies byte enables.
+                    elem = model.elem(vd, dest, sew)
+                    broadcast = elem * (full // ((1 << sew) - 1))
+                    assert int(dut.aux_wdata.value) == broadcast, (ctx, dest)
                 writes.append((waddr, wbe))
             if int(dut.o_idle.value):
                 break
             await FallingEdge(dut.i_clk)
         else:
             raise AssertionError(f"timeout: {ctx}")
+
+        if gather_dests is not None:
+            assert len(writes) == len(gather_dests), ctx
 
         regs_to_check = (
             range(32)

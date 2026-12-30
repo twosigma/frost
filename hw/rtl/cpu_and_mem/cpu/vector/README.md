@@ -700,13 +700,14 @@ indexed element once from port zero and broadcast one full `VLEN`-bit
 register per cycle. Vector gathers (`vrgather.vv`, `vrgatherei16.vv`)
 pipeline index extraction and source reads at one element per cycle.
 The short path uses a saved `vs2` register at `LMUL <= 1`. The longer
-path reads the indexed register. Each path formats its own repeated
-element before the mode selects the output word. Slides and gathers
-keep operand-independent latency. A slide delivers its destination
-group to the mask lookup in the extract stage. A scalar gather initializes the same group
-register before the first write and steps it at each nonfinal write slot,
-including a fully masked slot. Both operations use the registered index
-directly to select mask bytes.
+path reads the indexed register. Each path selects a 64-bit lane in
+parallel with decoding the element position within it. The gather mode
+and index validity enable just the selected element for broadcast.
+Slides and gathers keep operand-independent latency. A slide delivers
+its destination group to the mask lookup in the extract stage. A scalar
+gather initializes the same group register before the first write and
+steps it at each nonfinal write slot, including a fully masked slot.
+Both operations use the registered index directly to select mask bytes.
 
 `vcompress.vm` captures `vs1` once and scans one `vs2`
 element per cycle into a `VLEN`-bit staging buffer, flushing each full or final
