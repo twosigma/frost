@@ -8559,8 +8559,15 @@ module cpu_ooo #(
         completion_owner_rs[u_tomasulo.u_fp_rs.rs_rob_tag[r]] = 1'b1;
     if (u_tomasulo.u_fp_rs.stage2_valid)
       completion_owner_rs[u_tomasulo.u_fp_rs.stage2_rob_tag] = 1'b1;
+`ifdef FROST_RVY
+    // Both ALU ports own their resident packets during address preparation.
+    // The adapter only sees the result once the tag can be checked.
+    if (u_tomasulo.u_int_rs.stage2b_valid)
+      completion_owner_rs[u_tomasulo.u_int_rs.gen_issue2.stage2b_rob_tag] = 1'b1;
+`else
     if (u_tomasulo.int_rs_issue_2_staged)
       completion_owner_rs[u_tomasulo.int_rs_issue_2_raw.rob_tag] = 1'b1;
+`endif
     if (u_tomasulo.fp_dispatch_pending_valid)
       completion_owner_rs[u_tomasulo.fp_dispatch_pending.rob_tag] = 1'b1;
   end

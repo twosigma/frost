@@ -2690,6 +2690,76 @@ def rvy_value(addr: int, meta: int = 0, tag: int = 0) -> int:
 if RVY:
 
     @cocotb.test()
+    async def test_directed_rvy_dependent_results(dut: Any) -> None:
+        """Wake both integer ports from one divide and cross their tagged results."""
+        from encoders.op_tables import CSRS, R_ALU
+
+        def yrr(funct7: int, rd: int, rs1: int, rs2: int) -> int:
+            return (funct7 << 25) | (rs2 << 20) | (rs1 << 15) | (rd << 7) | 0x7B
+
+        config = TestConfig()
+        interface = DUTInterface(dut)
+        interface.instruction = NOP_INSTRUCTION
+        start_clock_low(dut, config.clock_period_ns)
+        await interface.reset_dut(config.reset_cycles)
+        nops = [NOP_INSTRUCTION] * (4 * PIPELINE_DEPTH)
+        if RVY_HYBRID:
+            # Enter Capability Pointer Mode before reading mtvec whole.
+            await feed_instructions(interface, [0x5600007B, *nops])
+        addi = I_ALU["addi"][0]
+        await feed_instructions(
+            interface,
+            [
+                CSRS["csrrs"](5, 0x305, 0),  # mtvec resets to the root at zero
+                addi(1, 0, -1),
+                addi(2, 0, 3),
+                addi(3, 0, 256),
+                addi(12, 0, 1),  # Both tag reads must change the destination.
+                addi(13, 0, 0),
+                yrr(0x1B, 6, 5, 3),  # ybndsw y6, y5, x3: [0, 256)
+                *nops,
+            ],
+        )
+        # The quotient is representable only in y5. Capture both consumers
+        # before the divide completes, then cross their results through
+        # YSH2ADD and YADDI and read the tags in the capability unit.
+        program = [
+            R_ALU["divu"][0](7, 1, 2),
+            yrr(3, 8, 5, 7),  # yadd y8, y5, x7
+            yrr(0x0B, 9, 6, 7),  # yaddrw y9, y6, x7
+            yrr(0x0D, 10, 2, 9),  # ysh2add y10, x2, y9
+            (17 << 20) | (8 << 15) | (4 << 12) | (11 << 7) | 0x7B,  # yaddi
+            yrr(0x7A, 12, 10, 4),  # ytagr x12, y10
+            yrr(0x7A, 13, 11, 4),  # ytagr x13, y11
+        ]
+        station = dut.device_under_test.u_tomasulo.u_int_rs
+        words = iter(program)
+        both = False
+        for _ in range(EVENT_WAIT_BUDGET_CYCLES):
+            await FallingEdge(interface.clock)
+            if interface.is_ready():
+                interface.instruction = next(words, NOP_INSTRUCTION)
+            both |= bool(station.prepare_addr.value and station.prepare_addr_2.value)
+            if interface.read_register_value(13) == 1:
+                break
+        assert both, "the two address checks never overlapped"
+        quotient = MASK_XLEN // 3
+        bounded = (ROOT_META & ~0x7FF_FFFF) | (1 << 26) | (256 << 14)
+        for reg, expected in enumerate(
+            (
+                rvy_pack(quotient),
+                rvy_pack(quotient, bounded, False),
+                rvy_pack(quotient + 12, bounded, False),
+                rvy_pack(quotient + 17),
+                0,
+                1,
+            ),
+            start=8,
+        ):
+            actual = interface.read_register_value(reg)
+            assert actual == expected, (reg, hex(actual), hex(expected))
+
+    @cocotb.test()
     async def test_directed_rvy_capability_csrs(dut: Any) -> None:
         """CSR instructions read and write capability CSRs whole.
 
