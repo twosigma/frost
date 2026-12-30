@@ -4622,6 +4622,14 @@ seconds in a loaded run.
 
 ### ROB, CSRs, traps, and recovery
 
+With profiling counters enabled, `csr_file:bmc` passes all 186 prepared
+assertions to ABC BMC3 with CaDiCaL for frames 0 through 19. The hosted
+`csr_file:pm_mode_bmc` runs SMTBMC with Boolector on the same prepared
+model for the same 20 frames. It checks that the assumptions are
+satisfiable at each step and selects just the three pointer-masking
+assertions for its safety queries. Run both tasks to include that
+satisfiability check.
+
 The vector CSR safety tasks use `PERF_COUNTERS=0`, `VECTOR=1` and `VLEN=256`.
 `csr_file:vector_rmw_prove` proves `p_csr_local_rmw_matches_generic` and
 `p_mtvec_local_rmw_matches_generic` with unbounded ABC PDR.

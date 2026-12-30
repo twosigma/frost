@@ -1,0 +1,5 @@
+{
+  "local-scalar-csr-safety": {
+    "description": "Local project image (sha256:a02697a10cea69edee047b2b28bdd356b6427398a8924e79a9a2b6a5f4636f78), 2026-12-29, 4 CPUs and 16 GiB, up to 4 simultaneous tasks. Complete FormalRunner wall time for csr_file.sby bmc with abc bmc3 -c and the previous timeout. Only the time allowance changes after measurement. The container peak includes overlapping trials and is rounded up with a 10% margin."
+  }
+}
