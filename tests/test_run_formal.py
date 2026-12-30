@@ -10143,7 +10143,7 @@ SBY_TASKS = [
     ),
     (
         "coh_arbiter_result_prove",
-        "Eight-port held, idle pass-through arbitration.",
+        "Check the eight-port selection, packet and rotation on direct and held transfers.",
     ),
     (
         "coh_if_pair_cover",

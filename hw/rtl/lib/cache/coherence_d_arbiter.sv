@@ -191,6 +191,30 @@ module coherence_d_arbiter #(
     if (i_valid[(int'(next_q)+offset)%PORTS]) f_pick = PortBits'((int'(next_q) + offset) % PORTS);
     if (!i_rst && next_q < PORTS) assert (pick == f_pick);
   end
+`ifdef COHERENCE_ARBITER_PROOF
+  // Score every presentation, including a transfer directly from an
+  // idle arbiter. Use the circular scan, independent of the group logic.
+  wire [PortBits-1:0] f_source = selected_q ? selected_port_q : f_pick;
+  wire f_valid = selected_q || (BYPASS_IDLE && |i_valid);
+  wire [PORTS-1:0] f_selection = f_valid ? PORTS'(1) << f_source : '0;
+  wire f_capture = !selected_q && (|i_valid) && (!BYPASS_IDLE || !i_ready);
+  wire [PortBits-1:0] f_next = f_valid && i_ready ?
+      PortBits'((int'(f_source) + 1) % PORTS) : next_q;
+  always_ff @(posedge i_clk) begin
+    if (f_past_valid && !i_rst) begin
+      p_selected_source :
+      assert (o_selected == f_selection && o_valid == f_valid &&
+              o_ready == (i_ready ? f_selection : '0));
+      if (f_valid)
+        p_offered_packet : assert (i_valid[f_source] && o_payload == i_payload[f_source]);
+      p_next_winner : assert (next_q == ($past(i_rst) ? '0 : $past(f_next)));
+      if ($past(!i_rst && f_capture))
+        p_stalled_owner :
+        assert (selected_q && selected_port_q == $past(f_pick));
+        else p_owner_lifetime : assert (selected_q == $past(!i_rst && selected_q && !i_ready));
+    end
+  end
+`endif
   for (genvar port_idx = 0; port_idx < PORTS; port_idx++) begin : gen_hold_contract
     wire [WIDTH-1:0] payload = i_payload[port_idx];
     wire stalled = i_valid[port_idx] && !o_ready[port_idx];
