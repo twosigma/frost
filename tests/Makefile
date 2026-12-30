@@ -1197,7 +1197,8 @@ DDR_RUNTIME_PATTERNS := $(foreach arg,$(FROST_DDR_TIMING_ARGS),$(firstword $(sub
 COCOTB_PLUSARGS += $(patsubst -G%,+%,$(FROST_DDR_TIMING_ARGS))
 endif
 FROST_VERILATOR_EXTRA_ARGS ?=
-include $(dir $(lastword $(MAKEFILE_LIST)))../hw/sim/rvy_options.mk
+TESTS_DIR := $(dir $(lastword $(MAKEFILE_LIST)))
+include $(TESTS_DIR)../hw/sim/rvy_options.mk
 
 ifneq ($(strip $(FROST_VERILATOR_EXTRA_ARGS)),)
 	EXTRA_ARGS += $(filter-out $(DDR_RUNTIME_PATTERNS),$(FROST_VERILATOR_EXTRA_ARGS))
@@ -1241,7 +1242,7 @@ CUSTOM_COMPILE_DEPS += $(addprefix $(FROST_SIM_IMPORT)/,manifest.json Vtop Vtop_
 endif
 
 include $(shell cocotb-config --makefiles)/Makefile.sim
-include $(ROOT)/tests/cocotb_test_filter.mk
+include $(TESTS_DIR)cocotb_test_filter.mk
 
 # Only the generated submake can use the image objects. On rollback, let
 # the helper discard any prior copies before invoking the original rules.
