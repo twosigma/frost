@@ -4729,12 +4729,12 @@ package riscv_pkg;
     logic load_clear;  // clean, and a capability loaded through the page loses its tag
   } ypte_verdict_t;
 
-  // Step 7 of the translation algorithm: the page refuses a capability store
-  // whose stored tag is set.
-  function automatic logic ypte_store_refused(input logic [PteRvyBits-1:0] rvy, input logic yrge,
-                                              input logic tag_mem);
+  // Step 7 checks permission to store a set tag on every page, including
+  // mappings whose physical target cannot hold tags. Only the later dirty
+  // check depends on tag storage.
+  function automatic logic ypte_store_refused(input logic [PteRvyBits-1:0] rvy, input logic yrge);
     begin
-      ypte_store_refused = (RVYSvyrg && yrge) ? (tag_mem && !rvy[YPteYw]) : !rvy[YPteY];
+      ypte_store_refused = (RVYSvyrg && yrge) ? !rvy[YPteYw] : !rvy[YPteY];
     end
   endfunction
   // Step 10 without hardware dirty updates: capability dirty tracking refuses
@@ -4784,7 +4784,8 @@ package riscv_pkg;
       v.load_clear = 1'b0;
       if (!(u ? (priv_u || sum) : !priv_u)) begin
         v.fault = YFkPage;
-      end else if (y_store_tag && ypte_store_refused(rvy, yrge, tag_mem)) begin
+      end else if (y_store_tag && !rvy[(RVYSvyrg && yrge) ? YPteYw : YPteY]) begin
+        // Select the required bit independently of the hardware helper.
         v.fault   = YFkPage;
         v.y_fault = YPfStore;
       end else if (store ? !w : !(r || (mxr && x))) begin

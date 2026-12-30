@@ -11938,7 +11938,7 @@ SBY_TASKS = [
     ("l2tlb_cover", "RVY: reach 4 KiB and superpage hits with a capability field"),
     (
         "dmmu_leaf_bmc",
-        "RVY: the data MMU's leaf result equals the order of the translation algorithm",
+        "RVY: leaf fault order including page write permission on device mappings",
     ),
     (
         "dmmu_capture_prove",
