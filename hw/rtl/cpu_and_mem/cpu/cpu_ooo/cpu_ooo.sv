@@ -1654,6 +1654,17 @@ module cpu_ooo #(
   // Same-edge step_armed_q copy for the ROB commit-width gate, for fanout.
   (* keep = "true", equivalent_register_removal = "no" *)logic step_armed_rob_q;
 
+  // The tracker and copy/load match need only the combined verdict. ID
+  // also needs the original translation fault to preserve parcel priority.
+  logic pd_fetch_fault, pd_fetch_fault_2;
+  assign pd_fetch_fault = from_pd_to_id.fetch_fault || (riscv_pkg::RVY && rvy_fetch_cheri);
+  assign pd_fetch_fault_2 = from_pd_to_id_2.fetch_fault || (riscv_pkg::RVY && rvy_fetch_cheri_2);
+  riscv_pkg::from_pd_to_id_t tracked_pd;
+  always_comb begin
+    tracked_pd = from_pd_to_id;
+    tracked_pd.fetch_fault = pd_fetch_fault;
+  end
+
   frontend_validity_tracker frontend_validity_tracker_inst (
       .i_clk,
       .i_rst(rst_leaf[RstLeafFrontendValidity]),
@@ -1661,7 +1672,7 @@ module cpu_ooo #(
       .i_from_if_to_pd(from_if_to_pd),
       .i_if_has_control_flow(if_slot1_has_control_flow),
       .i_if_is_indirect(if_slot1_is_indirect),
-      .i_from_pd_to_id(from_pd_to_id),
+      .i_from_pd_to_id(tracked_pd),
       .i_from_id_to_ex(decoded_packet),
       .i_from_id_to_ex_2(decoded_packet_2),
       .i_post_flush_holdoff_q(post_flush_holdoff_q),
@@ -1688,8 +1699,8 @@ module cpu_ooo #(
   // with the bundle. RAT and writeback bypass data must stay live at dispatch.
   logic copy_ld_go, copy_ld_q;
   assign copy_ld_go = decoded_packet_next_go.is_real && decoded_packet_next_go_2.is_real &&
-      !from_pd_to_id.illegal_instruction && !from_pd_to_id.fetch_fault &&
-      !from_pd_to_id_2.illegal_instruction && !from_pd_to_id_2.fetch_fault &&
+      !from_pd_to_id.illegal_instruction && !pd_fetch_fault &&
+      !from_pd_to_id_2.illegal_instruction && !pd_fetch_fault_2 &&
       from_pd_to_id.instruction.opcode == riscv_pkg::OPC_OP_IMM &&
       from_pd_to_id.instruction.funct3 == 3'b000 &&
       {from_pd_to_id.instruction.funct7, from_pd_to_id.instruction.source_reg_2} == '0 &&
@@ -1723,8 +1734,8 @@ module cpu_ooo #(
     if (MOV_LOAD_STEER) begin : gen_mov_load_steer
       logic steer_go;
       assign steer_go = decoded_packet_next_go.is_real && decoded_packet_next_go_2.is_real &&
-          !from_pd_to_id.illegal_instruction && !from_pd_to_id.fetch_fault &&
-          !from_pd_to_id_2.illegal_instruction && !from_pd_to_id_2.fetch_fault &&
+          !from_pd_to_id.illegal_instruction && !pd_fetch_fault &&
+          !from_pd_to_id_2.illegal_instruction && !pd_fetch_fault_2 &&
           from_pd_to_id.instruction.opcode == riscv_pkg::OPC_OP &&
           from_pd_to_id.instruction.funct3 == 3'b000 &&
           from_pd_to_id.instruction.funct7 == '0 &&

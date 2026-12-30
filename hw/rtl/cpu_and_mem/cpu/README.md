@@ -195,7 +195,8 @@ arrival before retirement. Empty and partial bypass still add no fetch cycle.
 
 PD resets or clears packet validity (`inject_nop`) at the register. Its payload
 loads on an unstalled edge and otherwise holds. In both slots ID substitutes
-a NOP for bubbles and fetch faults. A fetch fault keeps `is_real`, its PC
+a NOP for bubbles and fetch faults, including a refusal by the program
+counter capability (PCC). A fetch fault keeps `is_real`, its PC
 and its fault qualifiers, so dispatch selects the fault operation without
 letting the fetched bytes set the ROB's AMO interrupt shield.
 

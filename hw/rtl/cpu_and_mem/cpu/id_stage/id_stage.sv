@@ -155,7 +155,8 @@ module id_stage #(
   // classes such as AMO and shield the ROB head from interrupts. Decode it
   // like a NOP while keeping the fault and its PC for dispatch.
   logic decode_nop;
-  assign decode_nop = i_from_pd_to_id.inject_nop || i_from_pd_to_id.fetch_fault;
+  assign decode_nop = i_from_pd_to_id.inject_nop || i_from_pd_to_id.fetch_fault ||
+      (riscv_pkg::RVY && i_rvy_fetch_cheri);
   assign instruction = decode_nop ? riscv_pkg::NOP : i_from_pd_to_id.instruction;
   // Sstvala: the raw instruction bits, xtval for an illegal-instruction
   // exception: a compressed instruction's 16-bit parcel zero-extended, or the
@@ -204,8 +205,7 @@ module id_stage #(
   // second halfword. cpu_ooo turns the cause into 32 at commit
   // (riscv_pkg::ypcc_commit_cheri), whose trap value is zero.
   if (riscv_pkg::RVY) begin : gen_rvy_fetch_fault
-    assign is_fetch_fault = !i_from_pd_to_id.inject_nop &&
-                            (i_from_pd_to_id.fetch_fault || i_rvy_fetch_cheri);
+    assign is_fetch_fault = !i_from_pd_to_id.inject_nop && decode_nop;
     assign is_fetch_fault_page = i_from_pd_to_id.fetch_fault && i_from_pd_to_id.fetch_fault_page;
     assign is_fetch_fault_hi = i_from_pd_to_id.fetch_fault ? i_from_pd_to_id.fetch_fault_hi :
                                                              i_rvy_fetch_cheri;
@@ -800,7 +800,8 @@ module id_stage #(
   logic                            btb_correct_non_jalr_precomputed_2;
   logic                 [XLEN-1:0] pc_relative_precomputed_2;
   logic decode_nop_2;
-  assign decode_nop_2 = i_from_pd_to_id_2.inject_nop || i_from_pd_to_id_2.fetch_fault;
+  assign decode_nop_2 = i_from_pd_to_id_2.inject_nop || i_from_pd_to_id_2.fetch_fault ||
+      (riscv_pkg::RVY && i_rvy_fetch_cheri_2);
   assign instruction_2 = decode_nop_2 ? riscv_pkg::NOP : i_from_pd_to_id_2.instruction;
   // Sstvala raw instruction bits (see slot 1).
   logic [31:0] insn_bits_2;
@@ -837,8 +838,7 @@ module id_stage #(
   logic is_fetch_fault_hi_2;
   // RVY: as slot 1 (gen_rvy_fetch_fault).
   if (riscv_pkg::RVY) begin : gen_rvy_fetch_fault_2
-    assign is_fetch_fault_2 = !i_from_pd_to_id_2.inject_nop &&
-                              (i_from_pd_to_id_2.fetch_fault || i_rvy_fetch_cheri_2);
+    assign is_fetch_fault_2 = !i_from_pd_to_id_2.inject_nop && decode_nop_2;
     assign is_fetch_fault_page_2 = i_from_pd_to_id_2.fetch_fault &&
                                    i_from_pd_to_id_2.fetch_fault_page;
     assign is_fetch_fault_hi_2 = i_from_pd_to_id_2.fetch_fault ?

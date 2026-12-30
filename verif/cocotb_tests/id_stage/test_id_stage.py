@@ -2410,6 +2410,37 @@ if RVY:
         return _read_id_packet(dut, slot2=slot2)
 
     @cocotb.test()
+    async def test_rvy_refused_fetch_classes(dut: Any) -> None:
+        """A PCC refusal leaves only a real fault packet, whatever the bytes."""
+        await _setup_test(dut)
+        for slot2 in (False, True):
+            for word in (0x0072A32F, 0x18C5B57B, 0x30011073, 0x10200073, 0x00353027, 0):
+                _clear_inputs(dut)
+                _drive_pd_packet(
+                    dut, {"program_counter": BASE_PC, "instruction": word}, slot2=slot2
+                )
+                refusal = dut.i_rvy_fetch_cheri_2 if slot2 else dut.i_rvy_fetch_cheri
+                refusal.value = 1
+                await _advance_cycle(dut)
+                fault = _read_id_packet(dut, slot2=slot2)
+                assert fault["is_real"] and fault["is_fetch_fault"]
+                assert fault["instruction"] == NOP_INSTR
+                assert fault["instruction_operation"] == ADDI
+                for field in (
+                    "is_illegal_instruction",
+                    "is_amo_instruction",
+                    "is_lr",
+                    "is_sc",
+                    "is_csr_instruction",
+                    "is_sret",
+                    "is_fp_store",
+                    "is_fp_instruction",
+                    "needs_lq",
+                    "needs_sq",
+                ):
+                    assert not fault[field], (hex(word), slot2, field)
+
+    @cocotb.test()
     async def test_rvy_capability_operations_decode(dut: Any) -> None:
         """Each implemented encoding gives its operation, station and operands."""
         await _setup_test(dut)

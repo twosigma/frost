@@ -3021,3 +3021,50 @@ if RVY:
                 return
             await FallingEdge(cpu.clock)
         raise AssertionError("YTAGR did not write x6")
+
+    @cocotb.test()
+    @cocotb.parametrize(case=["amo", "copy_ld", "jalr"])
+    async def test_rvy_refused_fetch(dut: Any, case: str) -> None:
+        """Bytes at PCC.top cannot select an atomic, a load bypass or a jump."""
+        from cocotb_tests.cpu_structs import ID_TO_EX_FIELDS
+        from utils.packed_structs import unpack_struct
+
+        cpu = DUTInterface(dut)
+        core = dut.device_under_test
+        start_clock_low(dut, 10)
+        cpu.instruction = NOP_INSTRUCTION
+        await ClockCycles(cpu.clock, 3, FallingEdge)
+        cpu.reset = 0
+        top = 20 if case == "copy_ld" else 16
+        words = _bounded_jump(top)
+        if case == "jalr":
+            words[16] = 0x00030067  # jalr x0, 0(x6)
+        elif case == "amo":
+            words[16] = 0x0072A32F  # amoadd.w x6, x7, (x5)
+        else:
+            words[16] = 0x00030293  # addi x5, x6, 0
+            words[20] = 0x0002B383  # ld x7, 0(x5)
+        seen = False
+        for _ in range(1024):
+            cpu.instruction = words.get(int(dut.o_pc.value), NOP_INSTRUCTION)
+            if core.rvy_fetch_cheri.value and core.dbg_pd_pc.value == top:
+                assert not core.frontend_validity_tracker_inst.pd_has_control_flow.value
+            slot = core.from_id_to_ex if top == 16 else core.from_id_to_ex_2
+            packet = unpack_struct(ID_TO_EX_FIELDS, int(slot.value))
+            if packet["program_counter"] == top and packet["is_fetch_fault"]:
+                seen = True
+                if top == 20:
+                    first = unpack_struct(
+                        ID_TO_EX_FIELDS, int(core.from_id_to_ex.value)
+                    )
+                    assert first["is_real"] and first["program_counter"] == 16
+                    assert not core.dispatch_copy_ld.value
+                assert not packet["is_amo_instruction"]
+                assert packet["instruction"] == NOP_INSTRUCTION
+            if seen:
+                assert not core.trap_amo_shield.value
+            if core.csr_file_inst.mcause.value == 32:
+                assert seen and int(core.csr_file_inst.mepc.value) & MASK_XLEN == top
+                return
+            await FallingEdge(cpu.clock)
+        raise AssertionError(f"No instruction capability fault at {top:#x}")
