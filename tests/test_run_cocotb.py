@@ -14258,7 +14258,7 @@ class CocotbRunner:
         suite = self.repository_root_directory / "sw/apps/rvy_directed"
         sys.path.insert(0, str(suite))
         try:
-            import validate_references
+            import validate_references  # type: ignore[import-not-found]
 
             return str(
                 validate_references.validate_record(
