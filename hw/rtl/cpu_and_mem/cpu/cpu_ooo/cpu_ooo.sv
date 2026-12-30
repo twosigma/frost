@@ -1392,7 +1392,7 @@ module cpu_ooo #(
       .EXTRA_READ_PORT(MISALIGNED_HW || VECTOR)
   ) ooo_register_files_inst (
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafCommitActions]),
       .i_port0_int_we  (port0_int_we),
       .i_port0_int_addr(port0_int_addr),
       .i_port0_int_data(port0_int_data),
@@ -1561,7 +1561,7 @@ module cpu_ooo #(
     logic cbo_inval_asr_denied;
     assign cbo_inval_asr_denied = !rvy_arch_pcc.meta[riscv_pkg::YMetaAsr] && !csr_debug_mode;
     always_ff @(posedge i_clk) begin
-      if (i_rst) id_cbo_inval_asr_q <= 1'b0;
+      if (rst_self) id_cbo_inval_asr_q <= 1'b0;
       else id_cbo_inval_asr_q <= cbo_inval_asr_denied;
     end
   end else begin : gen_no_rvy_cbo_inval_asr
@@ -1588,7 +1588,7 @@ module cpu_ooo #(
   // (csr_file), registered like the privilege. rvy_pcc registers the pointer
   // mode from the same enable, so ID sees both change in the same cycle.
   always_ff @(posedge i_clk) begin
-    if (i_rst) id_rvy_y_enabled_q <= 1'b1;
+    if (rst_self) id_rvy_y_enabled_q <= 1'b1;
     else id_rvy_y_enabled_q <= csr_rvy_y_enabled;
   end
 `endif
@@ -4545,7 +4545,7 @@ module cpu_ooo #(
   // (tomasulo_wrapper).
   if (riscv_pkg::RVY) begin : gen_rvy_int_write_checks
     always_ff @(posedge i_clk) begin
-      if (reset_seen_q && !i_rst) begin
+      if (reset_seen_q && !rst_self) begin
         if (port0_int_we) begin
           p_port0_int_write_is_wellformed : assert (riscv_pkg::val_is_wellformed(port0_int_data));
         end
@@ -5788,7 +5788,7 @@ module cpu_ooo #(
     logic [riscv_pkg::ValW-1:0] head_value_q1, head_value_q2;
     logic state_event_q1, fetch_translation_q1;
     always_ff @(posedge i_clk) begin
-      armed_q <= i_rst ? 2'd0 : {armed_q[0], 1'b1};
+      armed_q <= rst_self ? 2'd0 : {armed_q[0], 1'b1};
       head_addr_q1 <= rob_rvy_head_csr_addr;
       head_addr_q2 <= head_addr_q1;
       head_op_q1 <= rob_head_mem_funct3;
@@ -5797,7 +5797,7 @@ module cpu_ooo #(
       head_value_q2 <= head_value_q1;
       state_event_q1 <= csr_commit_fire || trap_save_m || trap_save_s || trap_enter_d;
       fetch_translation_q1 <= csr_fetch_translation_active;
-      if (reset_seen_q && !i_rst) begin
+      if (reset_seen_q && !rst_self) begin
         p_rvy_save_is_take : assert (!(trap_save_m || trap_save_s || trap_enter_d) || trap_taken);
         if (csr_commit_fire) begin
           p_rvy_csr_commit_after_reset : assert (armed_q == 2'b11);
@@ -5879,7 +5879,7 @@ module cpu_ooo #(
   if (riscv_pkg::RVY) begin : gen_rvy_pcc
     rvy_pcc u_rvy_pcc (
         .i_clk,
-        .i_rst,
+        .i_rst(rst_leaf[RstLeafFlushController]),
         .i_jalr_wr(rvy_jalr_wr),
         .i_jalr_wr_tag(branch_update.tag),
         .i_jalr_wr_change(rvy_jalr_change),
@@ -5955,7 +5955,7 @@ module cpu_ooo #(
           (mispredict_recovery_pending && rob_commit.valid && rob_commit.is_jalr) ||
           rvy_modesw_commit;
       rvy_pcc_flushing_q2 <= rvy_pcc_flushing_q;
-      if (reset_seen_q && !i_rst && !$past(i_rst)) begin
+      if (reset_seen_q && !rst_self && !$past(rst_self)) begin
         p_rvy_pcc_changes_at_flush :
         assert ((rvy_arch_pcc == rvy_pcc_prev_q) || rvy_pcc_flushing_q);
         p_rvy_int_mode_changes_at_flush :
@@ -5984,7 +5984,7 @@ module cpu_ooo #(
       rvy_int_mode_prev_q <= rvy_int_mode;
       rvy_pcc_flushing_q <= trap_taken || xret_taken ||
           (mispredict_recovery_pending && rob_commit.valid && rob_commit.is_jalr);
-      if (reset_seen_q && !i_rst && !$past(i_rst)) begin
+      if (reset_seen_q && !rst_self && !$past(rst_self)) begin
         p_rvy_pcc_changes_at_flush :
         assert ((rvy_arch_pcc == rvy_pcc_prev_q) || rvy_pcc_flushing_q);
         p_rvy_int_mode_changes_at_flush :
@@ -6232,9 +6232,9 @@ module cpu_ooo #(
   if (riscv_pkg::RVY) begin : gen_rvy_cbo_inval_asr_check
     logic jalr_install_q = 1'b0;
     always_ff @(posedge i_clk) begin
-      jalr_install_q <= !i_rst && mispredict_recovery_pending && rob_commit.valid &&
+      jalr_install_q <= !rst_self && mispredict_recovery_pending && rob_commit.valid &&
           rob_commit.is_jalr;
-      if (reset_seen_q && fs_off_checks_armed && !i_rst &&
+      if (reset_seen_q && fs_off_checks_armed && !rst_self &&
           ((!rvy_arch_pcc.meta[riscv_pkg::YMetaAsr] && !csr_debug_mode) != id_cbo_inval_asr_q))
         p_cbo_inval_asr_gate_change_flushes_decode : assert (flush_all || jalr_install_q);
     end
@@ -6245,9 +6245,9 @@ module cpu_ooo #(
   // flushes the front end.
   logic rvy_mode_install_q = 1'b0;
   always_ff @(posedge i_clk) begin
-    rvy_mode_install_q <= !i_rst && ((mispredict_recovery_pending && rob_commit.valid &&
+    rvy_mode_install_q <= !rst_self && ((mispredict_recovery_pending && rob_commit.valid &&
                                       rob_commit.is_jalr) || rvy_modesw_commit);
-    if (reset_seen_q && fs_off_checks_armed && !i_rst &&
+    if (reset_seen_q && fs_off_checks_armed && !rst_self &&
         (((!csr_rvy_y_enabled ||
            riscv_pkg::ymoder(rvy_arch_pcc.meta, rvy_arch_pcc.drv.malformed)) != rvy_int_mode) ||
          (csr_rvy_y_enabled != id_rvy_y_enabled_q)))

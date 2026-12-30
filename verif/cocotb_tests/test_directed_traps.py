@@ -22,6 +22,13 @@ privilege levels, including delegated interrupts in S-mode.
 The Sstc tests race a timer compare write against HPM counter overflow.
 
 Usage: ``./scripts/frost.py cocotb directed_traps``.
+
+The RVY warm reset cases use the core's reset parameters. To exercise the
+four settings, append the following to FROST_VERILATOR_EXTRA_ARGS with L
+and A each set to 0 or 1 alongside +define+FROST_RVY=1:
+
+    +define+TEST_RESET_LEAVES=L +define+TEST_RESET_ASYNC_SET=A
+    ../verif/cocotb_tests/cpu_ooo/cpu_reset_leaves.sv
 """
 
 import os
@@ -2936,3 +2943,81 @@ if RVY:
             await RisingEdge(dut_if.clock)
         assert int(csr.mcause.value) == 1, "not an instruction access fault"
         assert int(csr.mepc.value) & MASK_XLEN == table, hex(int(csr.mepc.value))
+
+    def _bounded_jump(top: int) -> dict[int, int]:
+        """Install a PCC with the given exclusive top and jump to 0x10."""
+        return {
+            0: 0x5600007B if RVY_HYBRID else NOP_INSTRUCTION,  # ymodeswy
+            4: 0x00000297,  # auipc x5, 0
+            8: 0xE002D2FB | ((top - 4) << 20),  # ybndswi x5, x5, top-4
+            12: 0x00C28067,  # jalr x0, 12(x5)
+        }
+
+    @cocotb.test()
+    @cocotb.parametrize(retiring_pc=[4, 12])
+    async def test_rvy_warm_reset(dut: Any, retiring_pc: int) -> None:
+        """Reset on a retiring tagged write or a jump that installs a finite PCC."""
+        from cocotb.triggers import Timer
+
+        cpu = DUTInterface(dut)
+        core = dut.device_under_test
+        start_clock_low(dut, 10)
+        cpu.instruction = NOP_INSTRUCTION
+        await ClockCycles(cpu.clock, 3, FallingEdge)
+        cpu.reset = 0
+        root = int(core.rvy_arch_pcc.value)
+        assert int(core.rvy_pcc_chk.value) & 0b111 == 0b111
+        leaves = bool(core.RESET_LEAVES.value)
+        async_set = bool(core.RESET_ASYNC_SET.value)
+        cocotb.log.info("RESET_LEAVES=%d RESET_ASYNC_SET=%d", leaves, async_set)
+        words = _bounded_jump(0x20)
+        for _ in range(1024):
+            cpu.instruction = words.get(int(dut.o_pc.value), NOP_INSTRUCTION)
+            if (
+                core.dbg_commit_valid.value and core.dbg_commit_pc.value == retiring_pc
+            ) or (
+                core.dbg_commit_2_valid.value
+                and core.dbg_commit_2_pc.value == retiring_pc
+            ):
+                break
+            await FallingEdge(cpu.clock)
+        else:
+            raise AssertionError(f"No retirement at {retiring_pc:#x}")
+
+        cpu.reset = 1
+        await FallingEdge(cpu.clock)
+        cpu.reset = 0
+        cpu.instruction = NOP_INSTRUCTION
+        await FallingEdge(cpu.clock)
+        written = core.ooo_register_files_inst.gen_rvy_reset_null.written_q
+        assert int(written.value) == 0
+        assert int(core.rvy_arch_pcc.value) == root
+        assert int(core.rvy_pcc_addr.value) == 0
+        assert int(core.rvy_pcc_chk.value) & 0b111 == 0b111
+        assert not core.id_cbo_inval_asr_q.value
+        if RVY_HYBRID:
+            assert core.id_rvy_y_enabled_q.value and core.rvy_int_mode.value
+        # A pulse entirely between clock edges must also clear live state
+        # when the leaves have asynchronous set.
+        if leaves and async_set:
+            for _ in range(1024):
+                cpu.instruction = words.get(int(dut.o_pc.value), NOP_INSTRUCTION)
+                if core.rvy_pcc_addr.value == 16:
+                    break
+                await FallingEdge(cpu.clock)
+            assert int(written.value) & (1 << 5)
+            assert int(core.rvy_arch_pcc.value) != root
+            cpu.reset = 1
+            await Timer(2, unit="ns")
+            cpu.reset = 0
+            await FallingEdge(cpu.clock)
+            assert int(written.value) == 0
+            assert int(core.rvy_arch_pcc.value) == root
+        # YTAGR x6,x5 must observe NULL through the register file.
+        for _ in range(1024):
+            cpu.instruction = 0xF442837B
+            if core.port0_int_we.value and core.port0_int_addr.value == 6:
+                assert int(core.port0_int_data.value) == 0
+                return
+            await FallingEdge(cpu.clock)
+        raise AssertionError("YTAGR did not write x6")
