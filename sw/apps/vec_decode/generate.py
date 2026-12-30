@@ -51,7 +51,7 @@ def main() -> None:
     # These inputs are exactly representable at both storage widths.
     k, v = [[rng.randint(-137, 142) / 128.0 for _ in range(128 * 48)] for _ in range(2)]
     emit("query", q)
-    for mode in range(3):
+    for mode in range(4):
         ctype = "float" if mode == 2 else "_Float16"
         emit(f"k{mode}", k, ctype, 288)
         emit(f"v{mode}", v, ctype, 288)
@@ -65,8 +65,8 @@ def main() -> None:
             p = list(map(fp16, p))
         ref = [sum(p[i] * v[i * 48 + j] for i in range(128)) for j in range(48)]
         emit(f"ref{mode}", ref)
-    print("const struct head_case inputs[3] = {")
-    for mode in range(3):
+    print("const struct head_case inputs[4] = {")
+    for mode in range(4):
         print(f"{{k{mode}, v{mode}, query, ref{mode}}},")
     print("};")
     print(
