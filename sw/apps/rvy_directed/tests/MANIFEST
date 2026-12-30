@@ -28,12 +28,13 @@
 # from the reference model; expected/ruled/<program>.txt states the ruling,
 # and expected/<profile>/ holds the reference model's result unchanged.
 # CONSOLE declares that expected/ruled/<program>.console is required for all
-# listed profiles, or CONSOLE=<profiles> for the named profiles only. Every
-# lane sets FROST_EXPECTED_CONSOLE to that ruled console when it applies and
-# to expected/<profile>/<program>.console otherwise.
+# listed profiles, or CONSOLE=<profiles> for the named profiles only. Default
+# builds compare each boot's UART output from its banner through the first
+# verdict against the selected reference. Builds with nonempty custom firmware
+# flags use the program's verdict.
 # expected/references.json binds each entry's inputs, configuration, checks,
-# verdict and console digest. compare_console.py compares one clean console
-# file with its reference; multi-boot simulator logs belong to the live lane.
+# verdict and console digest. compare_console.py compares one captured UART
+# transcript; the live lane checks UART output separately for each reset.
 tests/purecap/asr.S                  purecap,hybridcap
 tests/purecap/capatomic.S            purecap,hybridcap
 tests/purecap/capatomic_lowram.S     purecap,hybridcap  RULED  CONSOLE

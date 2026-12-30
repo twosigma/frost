@@ -12634,11 +12634,13 @@ for _name, _config in tuple(TEST_REGISTRY.items()):
 # (FROST_RVY=1 and FROST_RVY_HYBRID=1). Before compiling or running, each lane
 # requires FROST_VERILATOR_EXTRA_ARGS to select the matching hardware build
 # (check_rvy_directed_profile). Each program prints one line per check and
-# <<PASS>> or <<FAIL>>; every lane checks every boot against its saved
-# console (FROST_EXPECTED_CONSOLE, ruled when declared in tests/MANIFEST,
-# otherwise expected/<profile>/<program>.console), and
-# sw/apps/rvy_directed/compare_console.py compares one clean console file
-# against its reference; multi-boot simulator logs stay with the live lane.
+# <<PASS>> or <<FAIL>>. Default builds compare each boot's UART output
+# from its banner through the first verdict against the selected reference.
+# Builds with nonempty custom firmware flags use the program's verdict.
+# FROST_EXPECTED_CONSOLE selects the ruled console when declared in
+# tests/MANIFEST, otherwise expected/<profile>/<program>.console.
+# sw/apps/rvy_directed/compare_console.py compares one captured UART
+# transcript; the live lane checks UART output separately for each reset.
 # The programs are assembled by the RVY LLVM (FROST_RVY_LLVM), which CI does
 # not have, so the lanes are run by name only. tests/test_rvy_directed.py
 # keeps these lists equal to the manifest and checks expected/references.json.
@@ -13073,18 +13075,15 @@ def rvy_directed_manifest_ruled_consoles(
 ) -> dict[str, frozenset[str]]:
     """Return {source: profiles} requiring expected/ruled/<program>.console."""
     root = suite_root or (REPOSITORY_ROOT / "sw/apps/rvy_directed")
-    ruled: dict[str, frozenset[str]] = {}
-    for line in (root / "tests/MANIFEST").read_text(encoding="utf-8").splitlines():
-        fields = line.split()
-        if not fields or fields[0].startswith("#"):
-            continue
-        if len(fields) < 3 or fields[2] != "RULED":
-            continue
-        if len(fields) == 4 and fields[3] == "CONSOLE":
-            ruled[fields[0]] = frozenset(fields[1].split(","))
-        elif len(fields) == 4 and fields[3].startswith("CONSOLE="):
-            ruled[fields[0]] = frozenset(fields[3].split("=", 1)[1].split(","))
-    return ruled
+    module_dir = REPOSITORY_ROOT / "sw/apps/rvy_directed"
+    sys.path.insert(0, str(module_dir))
+    try:
+        import validate_references  # type: ignore[import-not-found]
+
+        ruled_consoles = validate_references.parse_manifest(root)[2]
+    finally:
+        sys.path.pop(0)
+    return {source: frozenset(profiles) for source, profiles in ruled_consoles.items()}
 
 
 def rvy_directed_ruled_console(

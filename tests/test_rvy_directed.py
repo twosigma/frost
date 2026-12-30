@@ -67,7 +67,6 @@ _VR = _load_validate_references()
 parse_manifest = _VR.parse_manifest
 console_summary = _VR.console_summary
 expected_vlen = _VR.expected_vlen
-build_reference_records = _VR.build_records
 validate_reference_records = _VR.validate_all
 
 

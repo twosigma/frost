@@ -3533,8 +3533,9 @@ def uart_failure_texts() -> tuple[str, ...]:
 def expected_console() -> list[str] | None:
     """Return the lines of FROST_EXPECTED_CONSOLE, or None when it is unset.
 
-    Directed RVY lanes compare each boot's UART output against the selected
-    profile console or declared ruling.
+    Default builds compare each boot's UART output from its banner through the
+    first verdict against the selected reference. Builds with nonempty custom
+    firmware flags use the program's verdict.
     """
     name = os.environ.get("FROST_EXPECTED_CONSOLE", "")
     if not name:
