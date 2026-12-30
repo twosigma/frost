@@ -1,16 +1,6 @@
 {
-  "tests/test_rvy_cap_mutation.py::test_mem_auth_boundary_rejects_mutation[(dmmu_out_fault == riscv_pkg::DFAULT_NONE);-1'b1;-p_refused_translated_store_not_ok]": {
-    "seconds": 0.619,
-    "source": "local-rvy-memory-order",
-    "observations": [
-      {
-        "seconds": 0.27,
-        "source": "local-rvy-formal"
-      },
-      {
-        "seconds": 0.619,
-        "source": "local-rvy-memory-order"
-      }
-    ]
+  "tests/test_rvy_cap_mutation.py::test_mem_auth_boundary_rejects_mutation[dmmu_store_ok]": {
+    "seconds": 2.13,
+    "source": "local-rvy-checks"
   }
 }

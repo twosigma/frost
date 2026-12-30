@@ -4197,14 +4197,24 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "mem_auth_boundary.sby",
-        "RVY memory authority: the bounds check follows bare issue or translation, "
-        "agrees with the range and block rules and is discarded on a kill. "
-        "Bare and translated addresses obey the capability memory map. "
-        "A pending bare store can write a hidden payload without completing. "
-        "An access refused at MEM_RS issue raises its fault, "
-        "never completes, sets no store-queue valid, parks in the load queue as a "
-        "fault and reaches the data MMU with its check (statements from both modules)",
-        tasks=("bmc", "cover"),
+        "RVY memory authority on tomasulo_wrapper (purecap and Zyhybrid, 1/2/128 GiB DDR): "
+        "the bounds check follows bare issue or translation, agrees with the range and block "
+        "rules (including DDC and pointer masking on Zyhybrid), and is discarded on a kill; "
+        "bare and translated addresses obey the capability memory map; a pending bare store "
+        "may capture hidden payload without setting store-queue valid, load-queue valid or "
+        "store completion; a refused access raises its fault, never completes, leaves both "
+        "store-queue update valids low, parks in the load queue as a fault and reaches the "
+        "data MMU marked refused. Assumes u_mem_rs holds stage-2 operands across "
+        "!mem_rs_fu_ready_base (checked in test_tomasulo_wrapper.py) and relies on the data "
+        "MMU's proved fault guarantee under translation",
+        tasks=(
+            "bmc",
+            "cover",
+            "bmc_ddr31",
+            "bmc_ddr37",
+            "hybrid_bmc",
+            "hybrid_cover",
+        ),
     ),
     FormalTarget(
         "lq_parked_fault.sby",

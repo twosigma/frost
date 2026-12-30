@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_mem_auth_boundary_rejects_mutation[pending_store_hidden]": {
+    "seconds": 2.19,
+    "source": "local-rvy-checks"
+  }
+}

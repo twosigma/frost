@@ -44,8 +44,8 @@ PCC_PROOF = ROOT / "formal/rvy_pcc.sby"
 INF_HARNESS = Path("formal/rvy_inf_equiv.sv")
 INF_PROOF = ROOT / "formal/rvy_inf_equiv.sby"
 ACCESS_PROOF = ROOT / "formal/rvy_access_equiv.sby"
-BOUNDARY_HARNESS = Path("formal/mem_auth_boundary.sv")
 BOUNDARY_PROOF = ROOT / "formal/mem_auth_boundary.sby"
+WRAPPER = Path("hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv")
 DMMU = Path("hw/rtl/cpu_and_mem/cpu/mmu/dmmu.sv")
 MMU_RVY_PROOF = ROOT / "formal/mmu_rvy.sby"
 LQ = Path("hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv")
@@ -548,48 +548,108 @@ def test_access_rel_proof_rejects_mutation(
 
 @pytest.mark.formal
 @pytest.mark.parametrize(
-    ("original", "mutated", "assertion"),
+    ("task", "original", "mutated", "assertion"),
     (
-        # A refused store left out of the store fault strobe.
-        (
+        pytest.param(
+            "bmc",
             "(riscv_pkg::RVY && !i_translation_active &&\n"
             "       o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq && mem_iss_refused) ||",
             "1'b0 ||",
             "p_refused_store_faults",
+            id="store_fault",
         ),
-        # A refused store completed at issue.
-        (
+        pytest.param(
+            "bmc",
             "!mem_rs_issue_is_sc &&\n      !(riscv_pkg::RVY && mem_iss_refused_without_pma) &&",
             "!mem_rs_issue_is_sc &&",
             "p_refused_store_never_completes",
+            id="store_complete",
         ),
-        # A refused store given its store-queue address and data.
-        (
-            "assign store_update_without_pma = o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq &&\n"
-            "      !(riscv_pkg::RVY && mem_iss_refused_without_pma) &&",
-            "assign store_update_without_pma = o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq &&",
-            "p_refused_store_no_sq_valid",
+        pytest.param(
+            "bmc",
+            "      sq_addr_update.valid   = store_update_without_pma && store_addr_pma_ok;",
+            "      sq_addr_update.valid   = o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq && store_addr_pma_ok;",
+            "p_refused_store_no_sq_addr_valid",
+            id="sq_addr_bare",
         ),
-        # A refused load given a clean load-queue address.
-        (
-            "lq_addr_update.fault_kind = (riscv_pkg::RVY && mem_iss_refused) ?",
-            "lq_addr_update.fault_kind = (1'b0) ?",
+        pytest.param(
+            "bmc",
+            "      sq_data_update.valid = store_update_without_pma && store_addr_pma_ok;",
+            "      sq_data_update.valid = o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq && store_addr_pma_ok;",
+            "p_refused_store_no_sq_data_valid",
+            id="sq_data_bare",
+        ),
+        pytest.param(
+            "bmc",
+            "      sq_addr_update.valid   = dmmu_store_ok;",
+            "      sq_addr_update.valid   = dmmu_out_valid && dmmu_out_needs_sq;",
+            "p_refused_translated_store_no_sq_addr_valid",
+            id="sq_addr_translated",
+        ),
+        pytest.param(
+            "bmc",
+            "      sq_data_update.valid   = dmmu_store_ok;",
+            "      sq_data_update.valid   = dmmu_out_valid && dmmu_out_needs_sq;",
+            "p_refused_translated_store_no_sq_data_valid",
+            id="sq_data_translated",
+        ),
+        pytest.param(
+            "bmc",
+            "    lq_addr_update.fault_kind = (riscv_pkg::RVY && mem_iss_refused) ?",
+            "    lq_addr_update.fault_kind = (1'b0) ?",
             "p_refused_load_parks",
+            id="lq_bare",
         ),
-        # A translated store resolved clean whatever the MMU's fault.
-        (
+        pytest.param(
+            "bmc",
+            "      lq_addr_update_final.fault_kind = dmmu_out_fault;",
+            "      lq_addr_update_final.fault_kind = riscv_pkg::DFAULT_NONE;",
+            "p_refused_translated_load_parks",
+            id="lq_translated",
+        ),
+        pytest.param(
+            "bmc",
             "(dmmu_out_fault == riscv_pkg::DFAULT_NONE);",
             "1'b1;",
             "p_refused_translated_store_not_ok",
+            id="dmmu_store_ok",
+        ),
+        pytest.param(
+            "bmc",
+            "      sq_data_update.valid = store_update_without_pma && store_addr_pma_ok;",
+            "      sq_data_update.valid = sq_bare_capture && store_addr_pma_ok;",
+            "p_pending_store_hidden",
+            id="pending_store_hidden",
+        ),
+        pytest.param(
+            "hybrid_bmc",
+            "      first_q <= riscv_pkg::pm_check_addr(first, i_translation_active, mode);",
+            "      first_q <= first;",
+            "p_answer_exact",
+            id="hybrid_pmm_check",
+        ),
+        pytest.param(
+            "hybrid_bmc",
+            "      sq_data_update.valid = store_update_without_pma && store_addr_pma_ok;",
+            "      sq_data_update.valid = o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq && store_addr_pma_ok;",
+            "p_refused_store_no_sq_data_valid",
+            id="hybrid_sq_data_bare",
         ),
     ),
 )
 def test_mem_auth_boundary_rejects_mutation(
-    tmp_path: Path, original: str, mutated: str, assertion: str
+    tmp_path: Path, task: str, original: str, mutated: str, assertion: str
 ) -> None:
-    """The issue-boundary proof reports a refused access let into the queues."""
+    """The issue-boundary proof reports a refused or pending access reaching any queue output."""
     expect_failure(
-        tmp_path, BOUNDARY_PROOF, "bmc", BOUNDARY_HARNESS, original, mutated, assertion
+        tmp_path,
+        BOUNDARY_PROOF,
+        task,
+        WRAPPER,
+        original,
+        mutated,
+        assertion,
+        isolate=True,
     )
 
 

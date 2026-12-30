@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[mem_auth_boundary_bmc_ddr37]": {
+    "seconds": 5.48,
+    "source": "local-rvy-checks"
+  }
+}

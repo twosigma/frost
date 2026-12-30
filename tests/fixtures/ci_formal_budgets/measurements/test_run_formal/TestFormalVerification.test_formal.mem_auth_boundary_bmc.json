@@ -1,6 +1,6 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[mem_auth_boundary_bmc]": {
-    "seconds": 0.44,
-    "source": "local-rvy-formal"
+    "seconds": 7.96,
+    "source": "local-rvy-checks"
   }
 }
