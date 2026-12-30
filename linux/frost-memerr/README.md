@@ -119,6 +119,8 @@ Reload the module to change it. Removal masks the unit and disables its
 Linux IRQ before cancelling work, so a pending interrupt cannot queue a
 scrub after cancellation. Removal counts a saved CE awaiting the next
 interrupt as a skipped request and leaves the hardware status pending.
+The device's sysfs attributes have already been removed when this count
+is updated.
 
 The device's sysfs directory,
 `/sys/bus/platform/drivers/frost_memerr/40021000.memory-controller/`, holds
