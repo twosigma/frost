@@ -54,6 +54,8 @@ TAGCTL = Path("hw/rtl/lib/cache/frost_tag_controller.sv")
 TAGCTL_PROOF = ROOT / "formal/frost_tag_controller.sby"
 FABRIC_DRAIN_HARNESS = Path("formal/rvy_fabric_drain.sv")
 FABRIC_DRAIN_PROOF = ROOT / "formal/rvy_fabric_drain.sby"
+CAP_UNIT = Path("hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/rvy_cap_unit.sv")
+CAP_UNIT_PIPE_PROOF = ROOT / "formal/rvy_cap_unit_pipe.sby"
 
 
 def expect_failure(
@@ -772,4 +774,37 @@ def test_rvy_fabric_drain_rejects_missing_fetch_reply(tmp_path: Path) -> None:
         "    owed_q[4:3], owed_q[2] && (alias_write_q || alias_q == None || alias_q == Answer), owed_q[1:0]",
         "    2'b00, owed_q[2] && (alias_write_q || alias_q == None || alias_q == Answer), owed_q[1:0]",
         "p_restarts",
+    )
+
+
+@pytest.mark.formal
+@pytest.mark.parametrize(
+    ("original", "mutated", "assertion"),
+    (
+        pytest.param(
+            "      out_tag && !(out_clr_mal && out_drv.malformed),",
+            "      1'b0,",
+            "p_watched_value_exact",
+            id="clear_out_tag",
+        ),
+        pytest.param(
+            "    o_fu_complete.tag = fifo_tag[fifo_rd_ptr];",
+            "    o_fu_complete.tag = '0;",
+            "p_tag_exact",
+            id="zero_rob_tag",
+        ),
+    ),
+)
+def test_rvy_cap_unit_pipe_rejects_mutation(
+    tmp_path: Path, original: str, mutated: str, assertion: str
+) -> None:
+    """The capability-unit pipeline proof reports a lost output tag or wrong ROB owner."""
+    expect_failure(
+        tmp_path,
+        CAP_UNIT_PIPE_PROOF,
+        "bmc",
+        CAP_UNIT,
+        original,
+        mutated,
+        assertion,
     )

@@ -4112,8 +4112,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "rvy_sail_ref.sby",
-        "RVY capability helpers and the capability unit equal SystemVerilog "
-        "generated from the Sail model, for every input",
+        "Sail checks selected helpers and the values of repeated YPERMR operations on "
+        "fixed operands",
         tasks=(
             "sail_bounds_kind_prove",
             "sail_bounds_smt_prove",
@@ -4129,9 +4129,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "rvy_sail_ref_hybrid.sby",
-        "In the Zyhybrid build, the RVY capability helpers and the capability unit, "
-        "YMODER included, equal SystemVerilog generated from the Sail model with "
-        "Zyhybrid",
+        "Sail checks selected helpers and the values of repeated YPERMR operations on "
+        "fixed operands, plus YMODER on hybrid",
         tasks=(
             "sail_bounds_kind_prove",
             "sail_bounds_smt_prove",
@@ -4147,6 +4146,17 @@ FORMAL_TARGETS = [
             "sail_cu_g6_prove",
             "sail_cu_g6_cover",
         ),
+    ),
+    FormalTarget(
+        "rvy_cap_unit_pipe.sby",
+        "RVY capability unit (purecap and Zyhybrid): distinct consecutive operations, "
+        "ROB tag ownership, held completions, full and partial flushes, busy credits "
+        "and exact tagged outputs (c_tagged) through the real rvy_cap_unit pipeline "
+        "and result FIFO, checked to depth 8 against riscv_pkg helpers for exponent "
+        "0, infinite and malformed operands (lengths below 8192); arbitrary exponents "
+        "are proved in rvy_bounds_equiv and rvy_cap_equiv, and unbounded depth is not "
+        "proved here",
+        tasks=("bmc", "cover", "hybrid_bmc", "hybrid_cover"),
     ),
     FormalTarget(
         "rvy_cap_equiv.sby",
@@ -10803,16 +10813,22 @@ SBY_TASKS = [
     ("sail_subset_kind_prove", "RVY: the subset test and YBLD equal generated Sail."),
     (
         "sail_cu_g3_bmc",
-        "RVY: YPERMR through the capability unit equals generated Sail.",
+        "RVY: repeated YPERMR on fixed operands through the capability unit equals Sail.",
     ),
-    ("sail_cu_g3_prove", "RVY: the same through the capability unit, unbounded."),
-    ("sail_cu_g3_cover", "RVY: the capability unit harness reaches a completion."),
+    (
+        "sail_cu_g3_prove",
+        "RVY: repeated YPERMR on fixed operands through the capability unit, unbounded.",
+    ),
+    ("sail_cu_g3_cover", "RVY: the repeated-YPERMR harness reaches a completion."),
     (
         "sail_cu_g6_bmc",
-        "Zyhybrid: YMODER through the capability unit equals generated Sail.",
+        "Zyhybrid: repeated YMODER on fixed operands through the capability unit equals Sail.",
     ),
-    ("sail_cu_g6_prove", "Zyhybrid: the same through the capability unit, unbounded."),
-    ("sail_cu_g6_cover", "Zyhybrid: the YMODER harness reaches a completion."),
+    (
+        "sail_cu_g6_prove",
+        "Zyhybrid: repeated YMODER on fixed operands through the capability unit, unbounded.",
+    ),
+    ("sail_cu_g6_cover", "Zyhybrid: the repeated-YMODER harness reaches a completion."),
     ("bram_tags_prove", "RVY: BRAM window tag rows, unbounded."),
     ("bram_tags_bmc", "RVY: BRAM window tag rows, bounded."),
     (

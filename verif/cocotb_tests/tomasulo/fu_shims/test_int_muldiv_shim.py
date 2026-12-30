@@ -2435,3 +2435,148 @@ if RVY:
             await FallingEdge(iface.clock)
             assert not iface.read_div_fu_complete()["valid"]
         assert not iface.read_busy()
+
+    @cocotb.test()
+    async def test_rvy_distinct_held_ownership_and_flush(dut: Any) -> None:
+        """Hold distinct consecutive cap ops, verify tags/bounds/values, then squash only the younger."""
+        iface = await setup(dut)
+        root = _cap.pack(0x8000_0000)
+        no_w = await _cap_op(iface, "YPERMC", root, _MASK64 ^ _cap.PERM_W)
+        assert _cap.tag_of(no_w)
+        p_with_w = _cap.perms_word(_cap.meta_of(root))
+        p_no_w = _cap.perms_word(_cap.meta_of(no_w))
+        assert p_with_w != p_no_w
+
+        # 1. Back-to-back distinct YPERMR (with and without W) while holding the first completion.
+        iface.drive_issue(
+            valid=True, rob_tag=5, op=_op("YPERMR"), src1_value=root, src2_value=0
+        )
+        await RisingEdge(iface.clock)
+        iface.drive_issue(
+            valid=True, rob_tag=6, op=_op("YPERMR"), src1_value=no_w, src2_value=0
+        )
+        await RisingEdge(iface.clock)
+        iface.clear_issue()
+        for _ in range(8):
+            await FallingEdge(iface.clock)
+            if iface.read_div_fu_complete()["valid"]:
+                break
+            await RisingEdge(iface.clock)
+        # Hold the first result for two extra cycles before accepting.
+        for _ in range(2):
+            res = iface.read_div_fu_complete()
+            assert res["valid"] and res["tag"] == 5 and int(res["value"]) == p_with_w
+            assert not res["exception"]
+            await RisingEdge(iface.clock)
+            await FallingEdge(iface.clock)
+        iface.drive_div_accepted()
+        await RisingEdge(iface.clock)
+        iface.clear_div_accepted()
+        res2 = await wait_for_div_complete(iface)
+        assert res2["tag"] == 6 and int(res2["value"]) == p_no_w
+        assert not res2["exception"]
+
+        # 2. Back-to-back exact YBNDSW lengths 16 and 32 while holding the first tagged result.
+        iface.drive_issue(
+            valid=True, rob_tag=10, op=_op("YBNDSW"), src1_value=root, src2_value=16
+        )
+        await RisingEdge(iface.clock)
+        iface.drive_issue(
+            valid=True, rob_tag=11, op=_op("YBNDSW"), src1_value=root, src2_value=32
+        )
+        await RisingEdge(iface.clock)
+        iface.clear_issue()
+        for _ in range(8):
+            await FallingEdge(iface.clock)
+            if iface.read_div_fu_complete()["valid"]:
+                break
+            await RisingEdge(iface.clock)
+        res_b16 = iface.read_div_fu_complete()
+        assert res_b16["valid"] and res_b16["tag"] == 10
+        v16 = int(res_b16["value"])
+        _check_wellformed("YBNDSW16", v16)
+        assert _cap.tag_of(v16), "YBNDSW(16) lost its tag"
+        d16 = _cap.decode(_cap.addr_of(v16), _cap.meta_of(v16))
+        assert (d16.base, d16.top) == (0x8000_0000, 0x8000_0010)
+        await RisingEdge(iface.clock)
+        iface.drive_div_accepted()
+        await RisingEdge(iface.clock)
+        iface.clear_div_accepted()
+        res_b32 = await wait_for_div_complete(iface)
+        assert res_b32["tag"] == 11
+        v32 = int(res_b32["value"])
+        _check_wellformed("YBNDSW32", v32)
+        assert _cap.tag_of(v32), "YBNDSW(32) lost its tag"
+        d32 = _cap.decode(_cap.addr_of(v32), _cap.meta_of(v32))
+        assert (d32.base, d32.top) == (0x8000_0000, 0x8000_0020)
+
+        # 3. Hold an older exact YBNDSW while issuing a younger one, then squash just the younger.
+        iface.drive_issue(
+            valid=True, rob_tag=12, op=_op("YBNDSW"), src1_value=root, src2_value=16
+        )
+        await RisingEdge(iface.clock)
+        iface.drive_issue(
+            valid=True, rob_tag=13, op=_op("YBNDSW"), src1_value=root, src2_value=32
+        )
+        await RisingEdge(iface.clock)
+        iface.clear_issue()
+        iface.drive_partial_flush(flush_tag=12, head_tag=10)
+        await RisingEdge(iface.clock)
+        iface.clear_partial_flush()
+        kept = await wait_for_div_complete(iface)
+        assert kept["tag"] == 12 and int(kept["value"]) == v16
+        for _ in range(8):
+            await FallingEdge(iface.clock)
+            assert not iface.read_div_fu_complete()["valid"]
+            await RisingEdge(iface.clock)
+
+        # 4. Full flush drops in-flight capability operations cleanly.
+        iface.drive_issue(
+            valid=True, rob_tag=14, op=_op("YBNDSW"), src1_value=root, src2_value=16
+        )
+        await RisingEdge(iface.clock)
+        iface.clear_issue()
+        iface.drive_flush()
+        await RisingEdge(iface.clock)
+        iface.clear_flush()
+        for _ in range(8):
+            await FallingEdge(iface.clock)
+            assert not iface.read_div_fu_complete()["valid"]
+            await RisingEdge(iface.clock)
+        assert not iface.read_busy()
+
+        # 5. On Zyhybrid, check distinct back-to-back YMODEW / YMODER with held completion.
+        if RVY_HYBRID:
+            cap_m1 = await _cap_op(iface, "YMODEW", root, 1)
+            cap_m0 = await _cap_op(iface, "YMODEW", root, 0)
+            assert _cap.tag_of(cap_m1) and _cap.tag_of(cap_m0)
+            iface.drive_issue(
+                valid=True,
+                rob_tag=20,
+                op=_op("YMODER"),
+                src1_value=cap_m1,
+                src2_value=0,
+            )
+            await RisingEdge(iface.clock)
+            iface.drive_issue(
+                valid=True,
+                rob_tag=21,
+                op=_op("YMODER"),
+                src1_value=cap_m0,
+                src2_value=0,
+            )
+            await RisingEdge(iface.clock)
+            iface.clear_issue()
+            for _ in range(8):
+                await FallingEdge(iface.clock)
+                if iface.read_div_fu_complete()["valid"]:
+                    break
+                await RisingEdge(iface.clock)
+            hm1 = iface.read_div_fu_complete()
+            assert hm1["valid"] and hm1["tag"] == 20 and int(hm1["value"]) == 1
+            await RisingEdge(iface.clock)
+            iface.drive_div_accepted()
+            await RisingEdge(iface.clock)
+            iface.clear_div_accepted()
+            hm0 = await wait_for_div_complete(iface)
+            assert hm0["tag"] == 21 and int(hm0["value"]) == 0
