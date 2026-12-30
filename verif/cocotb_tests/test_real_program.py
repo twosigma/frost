@@ -856,7 +856,8 @@ class UartMonitor:
                 if uart_data is not None:
                     char = chr(uart_data)
                     self.output_buffer += char
-                    print(char, end="", flush=True)
+                    if not os.environ.get("FROST_EXPECTED_CONSOLE"):
+                        print(char, end="", flush=True)
 
     def cpu_bytes(self) -> bytes:
         """Invert chr(byte) one for one, independent of stdout encoding and logs."""
@@ -3537,8 +3538,8 @@ def expected_console() -> list[str] | None:
     """Return the lines of FROST_EXPECTED_CONSOLE, or None when it is unset.
 
     Default builds compare each boot's UART output from its banner through the
-    first verdict against the selected reference. Builds with nonempty custom
-    firmware flags use the program's verdict.
+    verdict drain and check it again after the remaining monitors finish.
+    Builds with nonempty custom firmware flags use the program's verdict.
     """
     name = os.environ.get("FROST_EXPECTED_CONSOLE", "")
     if not name:
@@ -3558,7 +3559,9 @@ def console_differences(output: str, expected: list[str]) -> list[str]:
     The run is the output from the first line equal to the expected first
     line; empty when the two are equal.
     """
-    lines = output.splitlines()
+    lines = (
+        output.replace("\r\n", "\n").replace("\r", "\n").removesuffix("\n").split("\n")
+    )
     start = lines.index(expected[0]) if expected[0] in lines else len(lines)
     return list(
         difflib.unified_diff(expected, lines[start:], "expected", "run", lineterm="")
@@ -6405,10 +6408,6 @@ async def run_until_complete(
                     f"console differs from {os.environ['FROST_EXPECTED_CONSOLE']}"
                 )
             else:
-                cocotb.log.info(
-                    f"Run {run_number} PASSED: console equals "
-                    f"{os.environ['FROST_EXPECTED_CONSOLE']} ({len(expected_lines)} lines)"
-                )
                 test_passed = True
             break
 
@@ -6541,9 +6540,16 @@ async def run_until_complete(
             for _ in range(UART_DRAIN_CYCLES):
                 await clock_edge
         output = uart_monitor.get_output()
-        # An expected console has already decided the verdict.
+        # An expected console has already decided the verdict up to the break;
+        # reject extra UART text or a late marker emitted during the drain.
         if expected_lines is not None:
-            pass
+            console_diff = console_differences(output.rstrip("\r\n"), expected_lines)
+            if console_diff:
+                failure_reason = (
+                    f"console differs from {os.environ['FROST_EXPECTED_CONSOLE']}"
+                )
+            else:
+                print(output.rstrip("\r\n"), flush=True)
         elif FAIL_MARKER in output:
             failure_reason = "program printed <<FAIL>> marker"
         elif fatal_line is None and success_marker:
@@ -7327,10 +7333,25 @@ async def test_real_program(dut: Any) -> None:
         if cap_device_watch is not None:
             cap_device_watch.verify(cocotb.log, run_number)
         # Serial TX can keep the monitor running beyond the marker drain.
-        # An expected console may hold <<FAIL>>; run_until_complete compared it.
-        assert expected_console() is not None or not uart_monitor.contains(
-            FAIL_MARKER
-        ), f"Run {run_number} failed: program printed <<FAIL>> marker"
+        # Re-check an expected console (which may hold <<FAIL>>) so trailing
+        # text or a late marker cannot slip past the earlier check.
+        expected_lines = expected_console()
+        if expected_lines is not None:
+            console_diff = console_differences(
+                uart_monitor.get_output().rstrip("\r\n"), expected_lines
+            )
+            assert not console_diff, (
+                f"Run {run_number} failed: console differs from "
+                f"{os.environ['FROST_EXPECTED_CONSOLE']}:\n" + "\n".join(console_diff)
+            )
+            cocotb.log.info(
+                f"Run {run_number} PASSED: console equals "
+                f"{os.environ['FROST_EXPECTED_CONSOLE']} ({len(expected_lines)} lines)"
+            )
+        else:
+            assert not uart_monitor.contains(FAIL_MARKER), (
+                f"Run {run_number} failed: program printed <<FAIL>> marker"
+            )
         if result_file:
             uart_runs.append(uart_monitor.get_output())
         completed_runs += 1

@@ -1050,6 +1050,72 @@ def test_rvy_ci_shards_fit_their_limits(job: str) -> None:
     assert set(measured) == set(steps), f"update {RVY_CI_JOBS[job][0].name}"
 
 
+def test_expected_console_rejects_trailing_uart_after_drain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """run_until_complete rejects extra UART text or markers printed in the drain."""
+    import asyncio
+    from unittest.mock import MagicMock
+
+    verif_dir = str(ROOT / "verif")
+    sys.path.insert(0, verif_dir)
+    try:
+        from cocotb_tests import test_real_program as bench
+    finally:
+        sys.path.remove(verif_dir)
+
+    expected = tmp_path / "demo.console"
+    expected.write_text("demo: banner\n<<PASS>>\n", encoding="utf-8")
+    monkeypatch.setenv("FROST_EXPECTED_CONSOLE", str(expected))
+    monkeypatch.setattr(bench, "UART_DRAIN_CYCLES", 1)
+    log = MagicMock()
+    monkeypatch.setattr(bench.cocotb, "log", log, raising=False)
+    monkeypatch.setattr(bench, "cpu_clock", lambda _dut: object())
+
+    dut = MagicMock()
+    cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
+    cpu.rst_self.value = cpu.trap_taken.value = cpu.mret_taken.value = 0
+    cpu.u_tomasulo.u_rob.serial_state.value = 0
+
+    for suffix, should_fail in (
+        ("\r\n", False),
+        ("extra", True),
+        ("\r\n<<FAIL>>", True),
+        ("\v", True),
+        ("\r\n<<PASS>>", True),
+    ):
+        log.info.reset_mock()
+        uart = bench.UartMonitor(dut)
+        uart.output_buffer = "demo: banner\r\n<<PASS>>"
+
+        calls = 0
+
+        class FakeEdge:
+            def __await__(self, s: str = suffix) -> Any:
+                nonlocal calls
+                calls += 1
+                if calls == 2:
+                    uart.output_buffer += s
+                return iter(())
+
+        monkeypatch.setattr(bench, "RisingEdge", lambda _sig, cls=FakeEdge: cls())
+        if should_fail:
+            with pytest.raises(AssertionError, match="console differs"):
+                asyncio.run(
+                    bench.run_until_complete(
+                        dut, uart, bench.PASS_MARKER, None, True, 1, 1
+                    )
+                )
+            assert not any(
+                "PASSED: console equals" in str(call)
+                for call in log.info.call_args_list
+            )
+        else:
+            asyncio.run(
+                bench.run_until_complete(dut, uart, bench.PASS_MARKER, None, True, 1, 1)
+            )
+
+
 def test_rvy_llvm_skipped_build_count_is_pinned() -> None:
     """Pin the tests skipped in CI while FROST_RVY_LLVM is absent from the image."""
     import ast

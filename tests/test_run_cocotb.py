@@ -12654,8 +12654,9 @@ for _name, _config in tuple(TEST_REGISTRY.items()):
 # requires FROST_VERILATOR_EXTRA_ARGS to select the matching hardware build
 # (check_rvy_directed_profile). Each program prints one line per check and
 # <<PASS>> or <<FAIL>>. Default builds compare each boot's UART output
-# from its banner through the first verdict against the selected reference.
-# Builds with nonempty custom firmware flags use the program's verdict.
+# from its banner through the verdict drain and check it again after the
+# remaining monitors finish. Builds with nonempty custom firmware flags use
+# the program's verdict.
 # FROST_EXPECTED_CONSOLE selects the ruled console when declared in
 # tests/MANIFEST, otherwise expected/<profile>/<program>.console.
 # sw/apps/rvy_directed/compare_console.py compares one captured UART
