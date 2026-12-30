@@ -207,9 +207,23 @@ async def drain_pipelined_writes(
 # ============================================================================
 @cocotb.test()
 async def test_reset_state(dut: Any) -> None:
-    """Empty after reset, no valid outputs."""
+    """Ignore arbitrary write outputs before the first reset and then start empty."""
+    if RVY:
+        # The registered reset in the core can start deasserted. Sample
+        # the simulator's initial write outputs before reset reaches us.
+        for signal in dut:
+            if signal._name.startswith("i_"):
+                signal.value = 0
+        dut.i_rst_n.value = 1
+        await Timer(1, unit="ns")
+        dut.i_clk.value = 1
+        await Timer(1, unit="ns")
+        dut.i_clk.value = 0
+        await Timer(1, unit="ns")
     dut_if, _ = await setup(dut)
     await Timer(1, unit="ns")
+    if RVY:
+        assert dut.reset_seen_q.value
 
     assert dut_if.empty, "SQ should be empty after reset"
     assert not dut_if.full, "SQ should not be full after reset"

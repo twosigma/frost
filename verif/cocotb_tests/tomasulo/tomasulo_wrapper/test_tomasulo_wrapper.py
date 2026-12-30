@@ -11094,12 +11094,14 @@ if RVY_HYBRID:
 
     @cocotb.test()
     async def test_rvy_integer_ddc_wait(dut: Any) -> None:
-        """The root DDC keeps direct issue. A finite DDC checks both masked ends."""
+        """Keep a pending masked store hidden through acceptance, refusal or flush."""
         bus, _ = await setup_test(dut)
-        for finite, offset, refused in (
-            (False, 32, False),
-            (True, 28, False),
-            (True, 30, True),
+        for finite, offset, refused, kill in (
+            (False, 32, False, False),
+            (True, 28, False, False),
+            (True, 30, True, False),
+            (True, 28, False, True),
+            (True, 30, True, True),
         ):
             await bus.reset_dut()
             bus.set_commit_hold(True)
@@ -11141,11 +11143,29 @@ if RVY_HYBRID:
                 await Timer(1, unit="ps")
                 if bus.read_rs_issue_for(RS_MEM)["valid"]:
                     break
-                waited += int(dut.mem_auth_wait.value)
+                if int(dut.mem_auth_wait.value):
+                    waited += 1
+                    assert int(dut.sq_addr_update_capture_valid.value)
+                    assert int(dut.u_sq.sq_data_we.value)
+                    assert not int(dut.u_sq.sq_data_valid.value)
+                    assert not bus.read_sq_mem_write()["en"]
                 await bus.step()
             else:
                 raise TimeoutError("integer store did not issue")
+            assert not int(dut.u_sq.sq_addr_valid.value)
+            assert not int(dut.u_sq.sq_data_valid.value)
             assert waited == int(finite)
             assert bool(dut.mem_iss_cheri_fault.value) == refused
+            if kill:
+                bus.drive_flush_all()
             await bus.step()
-            assert bool(dut.u_sq.sq_data_valid.value) != refused
+            bus.clear_flush_all()
+            visible = not (kill or refused)
+            assert bool(dut.u_sq.sq_data_valid.value) == visible
+            assert bool(dut.u_sq.sq_addr_valid.value) == visible
+            if kill:
+                for _ in range(6):
+                    await Timer(1, unit="ps")
+                    assert not bus.read_sq_mem_write()["en"]
+                    assert not any(lane.valid for lane in _read_cdb_lanes(dut))
+                    await bus.step()

@@ -49,7 +49,7 @@ module mem_auth_boundary (
     input logic check_bounds,
     input logic permitted,
     input logic mem_iss_offset_ok,
-    input logic f_ready,
+    input logic mem_rs_ready_without_auth,
     input logic [riscv_pkg::XLEN-1:0] f_pa,
     input logic f_cap_atomic,
     input logic f_low_ram_caps,
@@ -60,7 +60,7 @@ module mem_auth_boundary (
     input logic [63:0] f_base,
     input logic [64:0] f_top,
     input riscv_pkg::yval_t mem_authority_cap,
-    input riscv_pkg::rs_issue_t o_mem_rs_issue,
+    input riscv_pkg::rs_issue_t f_issue,
     input logic i_translation_active,
     input logic i_trap_misaligned_accesses,
     input logic store_pma_issue,
@@ -73,6 +73,21 @@ module mem_auth_boundary (
     input logic dmmu_out_cheri,
     input logic f_complete_rest
 );
+  // reservation_station drives o_issue.valid from stage2_valid (also
+  // o_issue_staged) and i_fu_ready. All other fields are arbitrary.
+  logic mem_rs_fu_ready_base, mem_auth_wait, sq_bare_capture;
+  riscv_pkg::rs_issue_t o_mem_rs_issue;
+  always_comb begin
+    o_mem_rs_issue = f_issue;
+    o_mem_rs_issue.valid = mem_rs_issue_staged && mem_rs_fu_ready_base;
+  end
+  // COPY BEGIN issue_ready
+  assign mem_rs_fu_ready_base = mem_rs_ready_without_auth && !mem_auth_wait;
+  // COPY END
+  // COPY BEGIN bare_capture
+  assign sq_bare_capture = mem_rs_issue_staged && mem_rs_ready_without_auth &&
+      o_mem_rs_issue.mem_needs_sq;
+  // COPY END
   logic mem_iss_refused, mem_iss_refused_without_pma, mem_iss_cap_fault;
   logic store_misalign_issue_legacy, store_issue_untranslated_without_pma;
   logic store_update_without_pma, dmmu_store_ok, dmmu_store_fault;
@@ -149,8 +164,7 @@ module mem_auth_boundary (
       p_infinite_direct : assert (f_decoded.infinite);
   end
 
-  logic pending, decoded_q, mem_auth_wait, mem_rs_fu_ready_base;
-  assign mem_rs_fu_ready_base = f_ready && !mem_auth_wait;
+  logic pending, decoded_q;
   // COPY BEGIN pending
   assign pending = mem_rs_issue_staged &&
         (o_mem_rs_issue.mem_needs_lq || o_mem_rs_issue.mem_needs_sq) && check_bounds;
@@ -324,6 +338,16 @@ module mem_auth_boundary (
   assign f_dmmu_contract = !dmmu_out_cheri || (dmmu_out_fault != riscv_pkg::DFAULT_NONE);
 
   always_comb begin
+    if (!i_translation_active) begin
+      p_store_capture :
+      assert (sq_bare_capture == (o_mem_rs_issue.mem_needs_sq &&
+              (o_mem_rs_issue.valid || (mem_auth_wait && mem_rs_ready_without_auth))));
+      if (mem_auth_wait) begin
+        p_pending_issues_nothing : assert (!o_mem_rs_issue.valid);
+        p_pending_store_hidden : assert (!store_update_without_pma && !o_complete);
+        c_provisional_store : cover (sq_bare_capture && store_addr_pma_ok && !killed);
+      end
+    end
     if (!i_translation_active && o_mem_rs_issue.valid && mem_iss_refused) begin
       if (o_mem_rs_issue.mem_needs_sq) begin
         p_refused_store_faults : assert (store_misalign_issue_legacy);
