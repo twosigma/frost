@@ -33,24 +33,33 @@ module coherence_home_grant_formal #(
     input logic i_rst,
     input logic i_stop,
     input logic i_d_valid,
-    input logic [343:0] i_d,
+    input logic [32+coherence_pkg::ChDBits-1:0] i_d,
     input logic i_p_ready,
     input logic i_r_valid,
-    input logic [306:0] i_r,
+    input logic [32+coherence_pkg::ChRBits-1:0] i_r,
     input logic i_w_valid,
-    input logic [291:0] i_w,
+    input logic [32+coherence_pkg::ChWBits-1:0] i_w,
     input logic i_wa_ready,
     input logic i_g_ready,
     input logic i_c_valid,
-    input logic [49:0] i_c,
+    input logic [32+coherence_pkg::ChCBits-1:0] i_c,
     input logic i_u_ready,
     input logic i_mem_ready,
     input logic i_mem_valid,
     input logic [4:0] i_mem_id,
     input logic i_mem_error,
     input logic [LINE_BYTES*8-1:0] i_mem_data
+`ifdef FROST_RVY
+    , input logic [LINE_BYTES/16-1:0] i_mem_ctag = '0
+`endif
 );
   `FROST_COHERENCE_TYPES(32)
+  logic [LINE_BYTES/16-1:0] home_mem_req_ctag, home_mem_resp_ctag;
+`ifdef FROST_RVY
+  assign home_mem_resp_ctag = (i_mem_error || i_mem_id[4]) ? '0 : i_mem_ctag;
+`else
+  assign home_mem_resp_ctag = '0;
+`endif
   coherence_home #(
       .NUM_WB(2),
       .COMPLETIONS(3),
@@ -110,6 +119,8 @@ module coherence_home_grant_formal #(
       .i_mem_resp_id(i_mem_id),
       .i_mem_resp_data(i_mem_data),
       .i_mem_resp_error(i_mem_error),
+      .o_mem_req_ctag(home_mem_req_ctag),
+      .i_mem_resp_ctag(home_mem_resp_ctag),
       .o_perf_events(),
       .o_write_perf_events(),
       .o_fatal(),
@@ -209,6 +220,20 @@ module coherence_home_grant_formal #(
         c_contract_zero : cover (granting_request.opcode == coherence_pkg::GetMZero);
       end
     end
+`ifdef FROST_RVY
+  logic rvy_home_past_q = 1'b0;
+  always_ff @(posedge i_clk) begin
+    rvy_home_past_q <= 1'b1;
+    if (!i_rst) begin
+      if (!home.o_mem_req_write)
+        p_rvy_mem_read_ctag_zero : assert (home_mem_req_ctag == '0);
+      if (rvy_home_past_q && !$past(i_rst) && $past(home.o_mem_req_valid && !i_mem_ready))
+        p_rvy_mem_req_ctag_stable : assert (home_mem_req_ctag == $past(home_mem_req_ctag));
+      if (home.o_g_valid && grant_packet.q.src == 2'd2)
+        p_rvy_dma_grant_ctag_zero : assert (`FROST_COH_CTAG_OF(grant_packet) == 2'b00);
+    end
+  end
+`endif
 `ifdef HOME_SERIAL_PROOF
   `include "coherence_home_serial_properties.svh"
 `endif

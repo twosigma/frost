@@ -764,6 +764,20 @@ def test_rvy_tagctl_release_rejects_mutation(tmp_path: Path) -> None:
 
 
 @pytest.mark.formal
+def test_rvy_tagctl_spurious_error_rejects_mutation(tmp_path: Path) -> None:
+    """Inventing an error on a good read must break the response-error check."""
+    expect_failure(
+        tmp_path,
+        TAGCTL_PROOF,
+        "tagctl_bmc",
+        TAGCTL,
+        "        rerr_q[resp_slot] <= i_mem_resp_error;",
+        "        rerr_q[resp_slot] <= i_mem_resp_error || (resp_slot == '0);",
+        "p_resp_data_passes",
+    )
+
+
+@pytest.mark.formal
 def test_rvy_fabric_drain_rejects_missing_fetch_reply(tmp_path: Path) -> None:
     """Suppressing boot-fetch R replies must break the bus-restart bound."""
     expect_failure(

@@ -67,6 +67,12 @@ module coherence_l1d_home_formal (
     input logic i_mem_resp_error,
     input logic [511:0] i_mem_resp_data,
     input logic i_fatal_stop
+`ifdef FROST_RVY
+    , input logic i_rvy_write_cap = 1'b0
+    , input logic [63:0] i_rvy_write_hi = '0
+    , input logic i_rvy_write_ctag = 1'b0
+    , input logic [3:0] i_rvy_mem_resp_ctag = '0
+`endif
 );
   localparam int AddrWidth = 32, AddrBits = 32, LineBytes = 64, L1dMisses = 8;
   // The L1D's production store ring: eight ordered records.
@@ -79,21 +85,33 @@ module coherence_l1d_home_formal (
   wire fatal = i_fatal_stop || hart_fatal || home_fatal;
   wire hart_active = !rst && !fatal;
   logic [L1dMisses-1:0] l1d_d_valid, l1d_d_ready, l1d_c_valid, l1d_c_ready;
-  logic [L1dMisses-1:0][AddrWidth+311:0] l1d_d;
-  logic [L1dMisses-1:0][ AddrWidth+17:0] l1d_c;
+  logic [L1dMisses-1:0][AddrWidth+coherence_pkg::ChDBits-1:0] l1d_d;
+  logic [L1dMisses-1:0][AddrWidth+coherence_pkg::ChCBits-1:0] l1d_c;
   logic l1d_p_valid, l1d_p_ready, l1d_r_valid, l1d_r_ready;
   logic l1d_w_valid, l1d_w_ready, l1d_wa_valid, l1d_wa_ready;
   logic l1d_g_valid, l1d_g_ready, l1d_u_valid, l1d_u_ready;
-  logic [ AddrWidth+29:0] home_p;
-  logic [AddrWidth+274:0] l1d_r;
-  logic [AddrWidth+259:0] l1d_w;
-  logic [ AddrWidth+10:0] home_wa;
+  logic [AddrWidth+coherence_pkg::ChPBits-1:0] home_p;
+  logic [AddrWidth+coherence_pkg::ChRBits-1:0] l1d_r;
+  logic [AddrWidth+coherence_pkg::ChWBits-1:0] l1d_w;
+  logic [AddrWidth+coherence_pkg::ChWaBits-1:0] home_wa;
   logic home_d_valid, home_d_ready, home_c_valid, home_c_ready;
   logic home_g_valid, home_g_ready, home_u_valid, home_u_ready;
-  logic [AddrWidth+311:0] home_d;
-  logic [AddrWidth+17:0] home_c;
+  logic [AddrWidth+coherence_pkg::ChDBits-1:0] home_d;
+  logic [AddrWidth+coherence_pkg::ChCBits-1:0] home_c;
   coh_g_t home_g;
   coh_u_t home_u;
+  logic hart_read_valid, hart_read_ctag, hart_read_error;
+  logic [2:0] hart_read_id;
+  logic [63:0] hart_read_data, hart_read_hi;
+`ifdef FROST_RVY
+  wire rvy_write_cap = i_rvy_write_cap && (i_write_mask == 8'hff) && (i_address[3:0] == 4'd0);
+  wire [63:0] rvy_write_hi = i_rvy_write_hi;
+  wire rvy_write_ctag = i_rvy_write_ctag;
+`else
+  wire rvy_write_cap = 1'b0;
+  wire [63:0] rvy_write_hi = 64'd0;
+  wire rvy_write_ctag = 1'b0;
+`endif
 
   // Single-slot legal DMA agent (source 2) issuing both DMARead and DMAWrite.
   typedef enum logic [2:0] {
@@ -177,13 +195,18 @@ module coherence_l1d_home_formal (
       .i_read_size(i_read_size),
       .i_read_tag(i_read_tag),
       .i_address(i_address),
-      .o_read_valid(),
+      .o_read_valid(hart_read_valid),
       .i_read_ready(i_read_ready),
-      .o_read_id(),
-      .o_read_data(),
-      .o_read_error(),
+      .o_read_id(hart_read_id),
+      .o_read_data(hart_read_data),
+      .o_read_hi(hart_read_hi),
+      .o_read_ctag(hart_read_ctag),
+      .o_read_error(hart_read_error),
       .i_write_mask(i_write_mask),
       .i_write_data(i_write_data),
+      .i_write_cap(rvy_write_cap),
+      .i_write_hi(rvy_write_hi),
+      .i_write_ctag(rvy_write_ctag),
       .i_write_atomic(i_write_atomic),
       .i_write_sc(i_write_sc),
       .i_write_zero(i_write_zero),
@@ -264,7 +287,7 @@ module coherence_l1d_home_formal (
   assign home_u_ready = home_u.q.src == 2'd2 ? dma_u_ready : l1d_u_ready;
 
   coherence_d_arbiter #(
-      .WIDTH(AddrWidth + 312),
+      .WIDTH(AddrWidth + coherence_pkg::ChDBits),
       .PORTS(L1dMisses + 1)
   ) d_arbiter (
       .i_clk(i_clk),
@@ -279,7 +302,7 @@ module coherence_l1d_home_formal (
       .o_payload(home_d)
   );
   coherence_d_arbiter #(
-      .WIDTH(AddrWidth + 18),
+      .WIDTH(AddrWidth + coherence_pkg::ChCBits),
       .PORTS(L1dMisses + 1),
       .HOLD_VALID(1)
   ) c_arbiter (
@@ -350,6 +373,9 @@ module coherence_l1d_home_formal (
       .i_mem_id(mem_resp_id),
       .i_mem_error(i_mem_resp_error),
       .i_mem_data(i_mem_resp_data)
+`ifdef FROST_RVY
+      , .i_mem_ctag(i_rvy_mem_resp_ctag)
+`endif
   );
   assign home_d_ready = foundation.home.o_d_ready;
   assign l1d_p_valid = foundation.home.o_p_valid;
@@ -366,6 +392,7 @@ module coherence_l1d_home_formal (
   assign mem_req_valid = foundation.home.o_mem_req_valid;
   assign mem_req_write = foundation.home.o_mem_req_write;
   assign mem_req_id = foundation.home.o_mem_req_id;
+  wire [3:0] mem_req_ctag = foundation.home_mem_req_ctag;
   assign home_fatal = foundation.home.o_fatal;
   `include "coherence_l1d_home_properties.svh"
 endmodule

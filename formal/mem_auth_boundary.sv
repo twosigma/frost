@@ -28,6 +28,9 @@
 //  * a_mem_rs_issue_valid: u_mem_rs drives o_mem_rs_issue.valid from
 //    stage2_valid (mem_rs_issue_staged) and mem_rs_fu_ready_base
 //    (checked by formal/reservation_station.sby).
+//  * a_mem_rs_bounds_pending: u_mem_rs registers o_mem_bounds_pending in
+//    stage 2 from cap_valid && !cap_infinite (proved by
+//    formal/rvy_mem_bounds.sby).
 //  * Operand hold while !mem_rs_fu_ready_base is not composed here with
 //    u_mem_rs: when decoded_q rises on a bare finite-bounds check, u_mem_rs
 //    holds the issuing operands across the wait cycle so the registered
@@ -107,10 +110,14 @@ module mem_auth_boundary #(
 `endif
   );
 
-  // reservation_station drives o_issue.valid from stage2_valid and i_fu_ready.
+  // reservation_station drives o_issue.valid from stage2_valid and i_fu_ready,
+  // and registers o_mem_bounds_pending with src1 (proved in rvy_mem_bounds.sby).
   always_comb begin
     a_mem_rs_issue_valid :
     assume (dut.o_mem_rs_issue.valid == (dut.mem_rs_issue_staged && dut.mem_rs_fu_ready_base));
+    a_mem_rs_bounds_pending :
+    assume (dut.mem_rs_bounds_pending ==
+        (dut.gen_rvy_mem_auth.cap_valid && !dut.gen_rvy_mem_auth.cap_infinite));
   end
 
   // The direct path recognizes infinite bounds without assuming that the
@@ -278,7 +285,8 @@ module mem_auth_boundary #(
       p_store_capture :
       assert (
           (dut.sq_addr_update_capture_valid == (dut.o_mem_rs_issue.mem_needs_sq &&
-              (dut.o_mem_rs_issue.valid || (dut.mem_auth_wait && dut.mem_rs_ready_without_auth)))) &&
+              (dut.o_mem_rs_issue.valid ||
+               (dut.mem_auth_wait && dut.mem_rs_ready_without_auth)))) &&
           (dut.sq_data_update_capture_valid == dut.sq_addr_update_capture_valid)
       );
       if (dut.mem_auth_wait) begin

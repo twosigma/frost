@@ -34,7 +34,7 @@ cutpoint -blackbox
 setattr -unset keep
 setundef -undriven -anyseq
 prep -top mem_auth_boundary -flatten
-select -assert-count 1 t:$check r:FLAVOR=assume %i
+select -assert-count 2 t:$check r:FLAVOR=assume %i
 select -assert-count 24 t:$check r:FLAVOR=assert %i
 purecap: select -assert-count 7 t:$check r:FLAVOR=cover %i
 hybrid: select -assert-count 9 t:$check r:FLAVOR=cover %i

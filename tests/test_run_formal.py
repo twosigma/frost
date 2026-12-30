@@ -4229,8 +4229,9 @@ FORMAL_TARGETS = [
         "may capture hidden payload without setting store-queue valid, load-queue valid or "
         "store completion; a refused access raises its fault, never completes, leaves both "
         "store-queue update valids low, parks in the load queue as a fault and reaches the "
-        "data MMU marked refused. Assumes u_mem_rs holds stage-2 operands across "
-        "!mem_rs_fu_ready_base (checked in test_tomasulo_wrapper.py) and relies on the data "
+        "data MMU marked refused. Assumes u_mem_rs's registered o_mem_bounds_pending "
+        "(proved in rvy_mem_bounds) and that u_mem_rs holds stage-2 operands across "
+        "!mem_rs_fu_ready_base (checked in test_tomasulo_wrapper.py), and relies on the data "
         "MMU's proved fault guarantee under translation",
         tasks=(
             "bmc",

@@ -19,6 +19,7 @@
 `define SYNTHESIS
 `include "cache_perf_pkg.sv"
 `include "coherence_pkg.sv"
+`include "cache_tag_merge.sv"
 `include "coherence_read_stream.sv"
 `include "coherence_put_endpoint.sv"
 `include "coherence_read_owners.sv"

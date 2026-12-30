@@ -752,7 +752,7 @@ module frost_tag_controller #(
   // tag by the order of acceptance: clear at reset, then the tag of the
   // last write-back of the line.
   logic [SlotCount-1:0] f_home_pending_q, f_bad_q, f_exp_valid_q, f_exp_q;
-  logic [SlotCount-1:0] f_resp_bit_q, f_resp_err_q;
+  logic [SlotCount-1:0] f_resp_bit_q, f_resp_err_q, f_tag_err_q;
   logic f_tag_q;
   // The memory path: ids outstanding; tag lines written since reset; the
   // watched tag line's contents; the tag lines of the outstanding write and
@@ -838,6 +838,8 @@ module frost_tag_controller #(
     if (i_rst) begin
       f_home_pending_q <= '0;
       f_exp_valid_q <= '0;
+      f_resp_err_q <= '0;
+      f_tag_err_q <= '0;
       f_tag_q <= 1'b0;
       f_mem_pending_q <= '0;
       f_written_q <= 1'b0;
@@ -865,6 +867,8 @@ module frost_tag_controller #(
       if (home_accept) begin
         f_home_pending_q[f_req_slot] <= 1'b1;
         f_bad_q[f_req_slot] <= req_bad;
+        f_resp_err_q[f_req_slot] <= 1'b0;
+        f_tag_err_q[f_req_slot] <= 1'b0;
         if (!req_bad && req_line == f_line) begin
           if (i_home_req_write) begin
             f_tag_q <= i_home_req_ctag[f_g];
@@ -896,6 +900,11 @@ module frost_tag_controller #(
           f_resp_err_q[f_mem_resp_slot] <= i_mem_resp_error;
         end
       end
+      if ((state_q == StDecide && (i_fatal_stop || o_fatal)) ||
+          (state_q == StFetch &&
+           ((resp_fetch && i_mem_resp_error) ||
+            (!resp_fetch && (i_fatal_stop || o_fatal) && !fetch_sent_q && !hold_own_q))))
+        f_tag_err_q[cur_slot_q] <= 1'b1;
       if (fin && !fin_err && cur_write_q && cur_line_q == f_line) f_app_q <= cur_wtag_q[f_g];
     end
     // The RAMs keep their contents through a reset; so do their mirrors.
@@ -988,10 +997,13 @@ module frost_tag_controller #(
     // tag set.
     f_ok_no_tag = !(o_home_resp_valid && (o_home_resp_error || o_home_resp_id[ID_BITS-1])) ||
         (o_home_resp_ctag == '0);
-    // The response passes the memory path's data and error.
-    f_ok_data = !(o_home_resp_valid && !f_bad_q[f_resp_slot]) ||
-        ((o_home_resp_id[ID_BITS-1] || o_home_resp_data[f_bit] == f_resp_bit_q[f_resp_slot]) &&
-         (!f_resp_err_q[f_resp_slot] || o_home_resp_error));
+    // The response passes the memory path's data and reports an error if and
+    // only if the request was refused or hit a real memory or tag-engine error.
+    f_ok_data = !o_home_resp_valid ||
+        ((o_home_resp_error ==
+          (f_bad_q[f_resp_slot] || f_resp_err_q[f_resp_slot] || f_tag_err_q[f_resp_slot])) &&
+         (f_bad_q[f_resp_slot] || o_home_resp_id[ID_BITS-1] ||
+          o_home_resp_data[f_bit] == f_resp_bit_q[f_resp_slot]));
     // (c) The root bitmap never says all clear for a tag line that holds a
     // set tag.
     f_ok_root = !(ready_q && f_app_q) || (f_root_known_q && f_root_q);
@@ -1034,9 +1046,9 @@ module frost_tag_controller #(
   // three cycles, and home requests for two arbitrary memory lines only, the
   // watched one and f_other.
   localparam logic [1:0] FTrFifo = 2'd0;
-  localparam logic [1:0] FTrEng = 2'd1;
-  localparam logic [1:0] FTrRel = 2'd2;
-  localparam logic [1:0] FTrOut = 2'd3;
+  localparam logic [1:0] FTrEng  = 2'd1;
+  localparam logic [1:0] FTrRel  = 2'd2;
+  localparam logic [1:0] FTrOut  = 2'd3;
   logic [7:0] f_fetch_age_q, f_evict_age_q;
 `ifdef F_TAGCTL_FAIR
 `ifndef F_TAGCTL_JOINT

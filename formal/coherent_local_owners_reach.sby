@@ -43,6 +43,7 @@ check -assert
 ../hw/rtl/lib/ram/sdp_packed_tag_uram.sv
 ../hw/rtl/lib/ram/sdp_ram_byte_en.sv
 ../hw/rtl/lib/cache/coherence_pkg.sv
+../hw/rtl/lib/cache/cache_tag_merge.sv
 ../hw/rtl/lib/cache/coherence_types.svh
 ../hw/rtl/lib/cache/coherence_home_array.sv
 ../hw/rtl/lib/cache/coherence_home_engine.sv

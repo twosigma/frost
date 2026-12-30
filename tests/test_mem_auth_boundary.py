@@ -158,6 +158,11 @@ def test_harness_copies_dmmu_region_rule() -> None:
         ("reservation_station", "u_mem_rs", ".o_issue(mem_rs_issue_raw)"),
         ("reservation_station", "u_mem_rs", ".i_fu_ready(mem_rs_fu_ready)"),
         ("reservation_station", "u_mem_rs", ".o_issue_staged(mem_rs_issue_staged)"),
+        (
+            "reservation_station",
+            "u_mem_rs",
+            ".o_mem_bounds_pending(mem_rs_bounds_pending)",
+        ),
     ),
 )
 def test_wrapper_binds_checked_outputs_to_consumers(

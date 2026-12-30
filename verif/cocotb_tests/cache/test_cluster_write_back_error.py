@@ -34,6 +34,7 @@ from cocotb_tests.cache.test_frost_cluster_memory import (
     GET_S,
     ClusterMemoryBench,
 )
+from config import RVY
 
 LINE = 0x8000_4000
 # A line of another set, not read before.
@@ -55,8 +56,39 @@ class WriteBackBench(ClusterMemoryBench):
         """Choose whether the fatal error comes back as i_fatal_error."""
         super().__init__(dut)
         self.stop = stop
-        self.tagged = hasattr(dut, "gen_tag_controller")
+        external_tags = bool(int(dut.EXTERNAL_TAGS.value))
+        cached_tier = bool(int(dut.ENABLE_CACHED_TIER.value))
+        self.tagged = bool(RVY) and not external_tags and cached_tier
+        if self.tagged:
+            assert hasattr(dut, "gen_tag_controller"), (
+                "internal-tag RVY configuration is missing gen_tag_controller"
+            )
         self.evictions = 0
+
+    def stored_line_tags(self, address: int) -> int:
+        """Read the capability tags currently held in the tag controller cache."""
+        controller = self.dut.gen_tag_controller.tag_controller
+        ddr_base = int(controller.DDR_BASE.value)
+        off_bits = int(controller.OffBits.value)
+        pos_bits = int(controller.PosBits.value)
+        set_bits = int(controller.SetBits.value)
+        ctag_bits = int(controller.CtagBits.value)
+        tag_bits = int(controller.TagBits.value)
+        granules = int(controller.Granules.value)
+        line_idx = (address - ddr_base) >> off_bits
+        tag_line = line_idx >> pos_bits
+        pos = line_idx & ((1 << pos_bits) - 1)
+        cache_set = tag_line & ((1 << set_bits) - 1)
+        cache_ctag = tag_line >> set_bits
+        entry = int(controller.cache_ram.ram[cache_set].value)
+        valid = (entry >> (tag_bits + ctag_bits + 1)) & 1
+        dirty = (entry >> (tag_bits + ctag_bits)) & 1
+        ctag = (entry >> tag_bits) & ((1 << ctag_bits) - 1)
+        assert valid == 1 and dirty == 1 and ctag == cache_ctag, (
+            f"tag cache set {cache_set} for {address:#x} holds "
+            f"valid={valid} dirty={dirty} ctag={ctag:#x} (expected {cache_ctag:#x})"
+        )
+        return (entry >> (pos * granules)) & ((1 << granules) - 1)
 
     def c_packet(self, grant: tuple[int, ...], written: bool = False) -> int:
         """Report the write of every GrantM."""
@@ -205,6 +237,8 @@ async def refused_write_back_never_pairs_old_bytes_with_new_tags(
     await b.evict()
     await b.tick(40)
     assert b.memory[LINE] & SECTOR_MASK == OLD_BYTES
+    if b.tagged:
+        assert b.stored_line_tags(LINE) & 0b11 == OLD_TAGS
     grant = await b.request(GET_S, LINE, 0)
     assert (grant[4], grant[6]) == (OLD_BYTES, old_tags)
 
@@ -212,15 +246,34 @@ async def refused_write_back_never_pairs_old_bytes_with_new_tags(
     await b.request(GET_M, LINE, 0)
     await b.put(LINE, NEW_BYTES, NEW_TAGS)
     b.axi_writes.clear()
+    b.axi_write_payloads.clear()
     b.refused_writes.add(LINE)
     b.axi_write_delay = HELD
     sent = await b.evict()
+    line_writes = [
+        (wdata, wstrb)
+        for cycle, address, wdata, wstrb in b.axi_write_payloads
+        if cycle == sent and address == LINE
+    ]
+    assert line_writes, f"no refused AXI write payload recorded for {LINE:#x}"
+    wdata, wstrb = line_writes[-1]
+    assert wstrb == (1 << b.line) - 1, f"unexpected write strobes {wstrb:#x}"
+    assert (wdata & SECTOR_MASK) == NEW_BYTES, (
+        f"refused write-back carried {wdata & SECTOR_MASK:#x}, expected NEW_BYTES"
+    )
     assert b.memory[LINE] & SECTOR_MASK == OLD_BYTES
     assert not b.get("o_cache_fatal")
     if b.tagged:
         # The hazard is real: the controller already holds the new tags.
         controller = dut.gen_tag_controller.tag_controller
         assert int(controller.fifo_count_q.value) == 0
+        # StIdle is encoded as 1 (StSweep is 0).
+        assert int(controller.state_q.value) == 1
+        actual_tags = b.stored_line_tags(LINE) & 0b11
+        assert actual_tags == NEW_TAGS, (
+            f"tag controller holds {actual_tags:#04b} for {LINE:#x}, "
+            f"expected {NEW_TAGS:#04b} before releasing SLVERR"
+        )
 
     problems: list[str] = []
     b.image[LINE] = None
