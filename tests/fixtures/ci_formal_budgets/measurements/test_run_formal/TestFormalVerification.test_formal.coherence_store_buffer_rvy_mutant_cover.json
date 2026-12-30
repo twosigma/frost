@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_buffer_rvy_mutant_cover]": {
+    "seconds": 2.9,
+    "source": "local-rvy-formal"
+  }
+}

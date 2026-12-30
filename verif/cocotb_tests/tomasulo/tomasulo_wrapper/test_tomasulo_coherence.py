@@ -43,6 +43,7 @@ from cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_wrapper import (
     sext_word_to_xlen,
     wait_for_cdb,
     wait_for_commit,
+    ybase,
 )
 from cocotb_tests.tomasulo.tomasulo_wrapper.tomasulo_interface import (
     Atomic,
@@ -64,7 +65,7 @@ def _mem_rs(tag: int, op: int, addr: int, value: int = 0) -> dict[str, Any]:
         rob_tag=tag,
         op=op,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src2_value=value,
         src3_ready=True,
@@ -670,7 +671,8 @@ async def test_flushed_forward_is_not_observed(dut: Any) -> None:
             if issue["valid"]:
                 assert issue["rob_tag"] == tag_sw and issue["op"] == OP_SW
                 assert (
-                    issue["src1_value"] == WORD and issue["src2_value"] == 0x3333_4444
+                    issue["src1_value"] == ybase(WORD)
+                    and issue["src2_value"] == 0x3333_4444
                 )
                 break
             await dut_if.step()

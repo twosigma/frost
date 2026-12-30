@@ -22,6 +22,11 @@ from cocotb_tests.cache.test_coherence_endpoints import pack
 from cocotb_tests.cache.test_coherence_home import unpack
 from cocotb_tests.cache.test_coherence_l1d_stream import StreamPrivate
 
+from config import RVY
+
+# RVY capability tags at the end of the D, R, W and G payloads.
+CTAG_BITS = 2 if RVY else 0
+
 
 class DirtyStream(StreamPrivate):
     """Record a hint checked before its sector becomes a frozen writeback."""
@@ -62,6 +67,7 @@ class DirtyStream(StreamPrivate):
                 (self.p, request[2]),
                 (256, data),
                 (1, error),
+                (CTAG_BITS, 0),
             ),
         )
         await self.wait("o_g_ready")
@@ -96,7 +102,7 @@ class DirtyStream(StreamPrivate):
         await self.release(1)
         await self.wait("o_w_valid")
         assert self.checked_before_freeze
-        put = unpack(self.get("o_w"), (1, 1, 1, self.p, 256, 1))
+        put = unpack(self.get("o_w"), (1, 1, 1, self.p, 256, 1, CTAG_BITS))
         assert put[3] == 0x80000060 and put[4] & ((1 << 64) - 1) == 0xDEADBEEF
         await self.tick(60)
         assert not any(r[2] == 0x80000060 and r[0] == 0 for _, r in self.requests)
@@ -126,7 +132,9 @@ async def frozen_sector_excludes_hint_through_absorption(dut: Any) -> None:
     await b.tick()
     await b.set(i_p_valid=0)
     await b.wait("o_r_valid")
-    reply = unpack(b.get("o_r"), (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1))
+    reply = unpack(
+        b.get("o_r"), (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1, CTAG_BITS)
+    )
     assert reply[7] and reply[9]
     assert reply[8] & ((1 << 64) - 1) == 0xDEADBEEF
     await b.tick(20)
@@ -167,7 +175,7 @@ async def dirty_writeback_error_remains_fatal(dut: Any) -> None:
     assert b.get("ld_prefetch_q") >> b.requests[hint][0] & 1
     await b.grant(hint)
     await b.wait("o_w_valid")
-    put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1))
+    put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1, CTAG_BITS))
     await b.set(i_w_ready=1)
     await b.tick()
     await b.set(
@@ -401,6 +409,7 @@ async def full_store_overlaps_both_dirty_victims(
             (b.p, replacement),
             (256, 0),
             (1, 0),
+            (CTAG_BITS, 0),
         ),
     )
     await b.wait("o_g_ready")

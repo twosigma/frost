@@ -42,6 +42,12 @@
  * window it changes nothing. The instruction side can also keep a no-alias
  * NC/IO leaf with its original PPN; PBMT refuses fetch after permission checks.
  *
+ * RVY. A data-side entry (DATA_VERDICTS) also keeps the leaf's capability
+ * field, PTE bits 58:55, and returns it raw on a hit (o_rvy). Each entry
+ * checks its field against the live status bits alongside the primary VPN
+ * match. Only the winning verdicts reach the data MMU. The instruction
+ * side keeps no capability field.
+ *
  * Lookups are combinational. Walks install on misses using the echoed VPN;
  * installs do not remove overlapping entries. Software that changes mappings
  * without SFENCE.VMA can observe prior translations, as the privileged spec
@@ -74,6 +80,8 @@ module dtlb #(
     // an ACCESS NC/IO leaf, whose permissions take priority over its PMA fault.
     input logic                 i_install_valid,
     input riscv_pkg::ptw_resp_t i_install,
+    // RVY: the installed leaf's capability field (PTE bits 58:55).
+    input logic [riscv_pkg::PteRvyBits-1:0] i_install_rvy = '0,
 
     // Combinational lookup ports.
     input logic [NUM_PORTS-1:0][riscv_pkg::Sv39VpnBits-1:0] i_lookup_vpn,
@@ -91,6 +99,19 @@ module dtlb #(
     output logic [NUM_PORTS-1:0][1:0] o_level,
     // The hit entry's PBMT field (zero on a miss).
     output logic [NUM_PORTS-1:0][1:0] o_pbmt,
+    // RVY: the hit entry's capability field. Zero on a miss, without RVY, and
+    // with DATA_VERDICTS disabled (the instruction side keeps no field).
+    output logic [NUM_PORTS-1:0][riscv_pkg::PteRvyBits-1:0] o_rvy,
+`ifdef FROST_RVY
+    // Data port zero resolves the issuing instruction. The other ports
+    // probe scalar stores. The caller supplies the operation qualifiers.
+    input logic i_yrge = 1'b0,
+    input logic i_uyrg = 1'b0,
+    input logic i_syrg = 1'b0,
+    output logic o_y_store_refused,
+    output logic o_y_load_stale,
+    output logic o_y_load_clear,
+`endif
     // Effective device page, including NC/IO mappings of memory and the uncached alias.
     output logic [NUM_PORTS-1:0] o_device_page,
     // Data permissions: stores require W and D; loads require R or X with
@@ -317,7 +338,11 @@ module dtlb #(
         leaf_next_ppn[p][e] = next_ppn;
         // NC or IO over low BRAM (memory without an alias): a device page
         // without AMOs. Over DDR the alias PPN already decodes as a device.
-        leaf_device_page[p][e] = DATA_VERDICTS && (e_alias[e] ||
+        // With an RVY tag table the looked-up page decides; the walk refuses
+        // an NC or IO leaf that reaches the table, so it agrees with e_alias.
+        leaf_device_page[p][e] = DATA_VERDICTS && ((riscv_pkg::RvyTagTable ?
+            (e_unc[e] && riscv_pkg::pma_pbmt_alias_ok(riscv_pkg::XLEN'({ppn, 12'h000}))) :
+            e_alias[e]) ||
             riscv_pkg::pma_device_ok(riscv_pkg::XLEN'({ppn, 12'h000})) ||
             (e_unc[e] && riscv_pkg::pma_atomic_ok(riscv_pkg::XLEN'({ppn, 12'h000}))));
         leaf_permissions[p][e] = DATA_VERDICTS &&
@@ -535,7 +560,7 @@ module dtlb #(
     assign first_pa = install_pa & ~offset_mask;
     assign last_pa = install_pa | offset_mask;
     assign install_whole_leaf =
-        !(splits_region(first_pa, last_pa, riscv_pkg::DdrBase, riscv_pkg::DdrLimit) ||
+        !(splits_region(first_pa, last_pa, riscv_pkg::DdrBase, riscv_pkg::PmaCachedLimit) ||
           splits_region(first_pa, last_pa, riscv_pkg::PmaUncachedBase,
                         riscv_pkg::PmaUncachedLimit) ||
           splits_region(first_pa, last_pa, riscv_pkg::PmaDevice0Base, riscv_pkg::PmaDevice0Limit) ||
@@ -648,7 +673,10 @@ module dtlb #(
           // Svpbmt: NC or IO over the alias or over memory without an alias
           // (low BRAM) is a device page without AMOs, and never fetchable.
           ref_device_page = DATA_VERDICTS &&
-              (riscv_pkg::pma_device_ok(riscv_pkg::XLEN'({ref_ppn, 12'h000})) || e_alias[e] ||
+              (riscv_pkg::pma_device_ok(riscv_pkg::XLEN'({ref_ppn, 12'h000})) ||
+               (riscv_pkg::RvyTagTable ?
+                (e_unc[e] && riscv_pkg::pma_pbmt_alias_ok(riscv_pkg::XLEN'({ref_ppn, 12'h000}))) :
+                e_alias[e]) ||
                (e_unc[e] && riscv_pkg::pma_memory_ok(riscv_pkg::XLEN'({ref_ppn, 12'h000}))));
           ref_ppn_hi_nonzero = e_ppn_hi_nonzero[e];
           {ref_r, ref_w, ref_x, ref_u, ref_d} = {e_r[e], e_w[e], e_x[e], e_u[e], e_d[e]};
@@ -742,7 +770,7 @@ module dtlb #(
   logic f_whole_leaf, f_priv_ok, f_valid, f_hit, f_perm_ok, f_clean;
   logic f_uniform_pma;
   assign f_uniform_pma =
-      !(f_region_cut(f_level, f_base_pa, riscv_pkg::DdrBase, riscv_pkg::DdrLimit) ||
+      !(f_region_cut(f_level, f_base_pa, riscv_pkg::DdrBase, riscv_pkg::PmaCachedLimit) ||
       f_region_cut(f_level, f_base_pa, riscv_pkg::PmaUncachedBase, riscv_pkg::PmaUncachedLimit) ||
       f_region_cut(f_level, f_base_pa, riscv_pkg::PmaDevice0Base, riscv_pkg::PmaDevice0Limit) ||
       f_region_cut(f_level, f_base_pa, riscv_pkg::PmaDevice1Base, riscv_pkg::PmaDevice1Limit) ||
@@ -985,5 +1013,85 @@ module dtlb #(
     end
   end
 `endif
+
+  // ---------------------------------------------------------------------------
+  // RVY: the capability field of each data-side entry
+  // ---------------------------------------------------------------------------
+  // Written with the entry and selected with the hit, like the permissions.
+  if (riscv_pkg::RVY && DATA_VERDICTS) begin : gen_rvy
+    logic [riscv_pkg::PteRvyBits-1:0] e_rvy[NUM_ENTRIES];
+    always_ff @(posedge i_clk) begin
+      if (i_rst_n && !i_flush.en && i_install_valid) e_rvy[repl_ptr_q] <= i_install_rvy;
+    end
+    always_comb begin
+      for (int p = 0; p < NUM_PORTS; p++) begin
+        o_rvy[p] = '0;
+        for (int e = 0; e < NUM_ENTRIES; e++) begin
+          o_rvy[p] |= {riscv_pkg::PteRvyBits{lowest_match[p][e]}} & e_rvy[e];
+        end
+      end
+    end
+`ifdef FROST_RVY
+    // Keep each page's U/W, PMA class and capability field together. In
+    // particular a write of a set tag can fail after the U check but
+    // before W, and dirty tracking can refuse it only if W was set.
+    (* keep = "true" *) logic [NUM_ENTRIES-1:0] refused, stale, clear_tag;
+    for (genvar e = 0; e < NUM_ENTRIES; e++) begin : gen_verdict
+      wire tag_mem = leaf_atomic_page[0][e] && !e_ppn_hi_nonzero[e];
+      wire priv_ok = e_u[e] ? (i_perm_priv_u || i_perm_sum) : !i_perm_priv_u;
+      assign refused[e] = priv_ok && (riscv_pkg::ypte_store_refused(e_rvy[e], i_yrge) ||
+          (e_w[e] && riscv_pkg::ypte_store_not_dirty(e_rvy[e], i_yrge, tag_mem)));
+      assign stale[e] = riscv_pkg::ypte_load_stale(
+          e_rvy[e], e_u[e], i_yrge, tag_mem, i_uyrg, i_syrg
+      );
+      assign clear_tag[e] = riscv_pkg::ypte_load_clear(e_rvy[e], i_yrge, tag_mem);
+    end
+    assign o_y_store_refused = |(lowest_match[0] & refused);
+    assign o_y_load_stale = |(lowest_match[0] & stale);
+    assign o_y_load_clear = |(lowest_match[0] & clear_tag);
+`endif
+`ifndef SYNTHESIS
+    // Reference: the field of the lowest matching entry.
+    for (genvar gp = 0; gp < NUM_PORTS; gp++) begin : gen_reference
+      logic [riscv_pkg::PteRvyBits-1:0] ref_rvy;
+      always_comb begin
+        ref_rvy = '0;
+        for (int e = NUM_ENTRIES - 1; e >= 0; e--) if (match[gp][e]) ref_rvy = e_rvy[e];
+      end
+      always_ff @(posedge i_clk) begin
+`ifdef FORMAL
+        if (1'b1) begin
+`else
+        if (lookup_reset_seen_q) begin
+`endif
+          // Leave this generated assertion unnamed for Yosys's frontend.
+          assert (o_rvy[gp] == ref_rvy);
+        end
+      end
+    end
+`endif
+`ifdef FORMAL
+    // The watched slot keeps the field it was installed with.
+    logic [riscv_pkg::PteRvyBits-1:0] f_watch_rvy;
+    always_ff @(posedge i_clk) begin
+      if (i_rst_n && !i_flush.en && i_install_valid && (repl_ptr_q == f_slot))
+        f_watch_rvy <= i_install_rvy;
+      if (f_past_valid && i_rst_n) begin
+        if (f_watch_live) p_watch_rvy : assert (e_rvy[f_slot] == f_watch_rvy);
+        c_rvy_hit :
+        cover (f_watch_live && o_hit[0] && lowest_match[0][f_slot] &&
+               f_masked_match(i_lookup_vpn[0]) && (o_rvy[0] == 4'b1000) &&
+               (f_watch_rvy == 4'b1000));
+      end
+    end
+`endif
+  end else begin : gen_no_rvy
+    assign o_rvy = '0;
+`ifdef FROST_RVY
+    assign o_y_store_refused = 1'b0;
+    assign o_y_load_stale = 1'b0;
+    assign o_y_load_clear = 1'b0;
+`endif
+  end
 
 endmodule : dtlb

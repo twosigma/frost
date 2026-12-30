@@ -23,7 +23,22 @@ module cpu_memory_fabric #(
     parameter int unsigned FETCH_BYTES = 8,
     parameter int unsigned ID_BITS = 6,
     parameter int unsigned USER_BITS = 1,
-    parameter logic [2:0] MEMORY_PROT = 3'b011
+    parameter logic [2:0] MEMORY_PROT = 3'b011,
+    // RVY: the cache client's lines carry one capability tag for each 16
+    // bytes, on the low DATA_BYTES/16 bits of WUSER and RUSER. The uncached
+    // data and fetch clients carry none: their writes clear the tags of the
+    // granules they write and their reads return none. 0 builds none of this.
+    parameter bit RVY = 1'b0,
+    // RVY: the uncached data client makes capability-width accesses, one
+    // aligned 16-byte request each, whose tag travels on the WUSER or RUSER
+    // bit of its granule's lane. Its other writes still carry no tag and its
+    // other reads return none. Independent of RVY above, which is the cache
+    // client's; 0 builds none of this. USER_BITS must cover the tag bits.
+    parameter bit DATA_CTAG = 1'b0,
+    // RVY: the master's tag-clear handshake after a CPU reset (cpu_axi_master
+    // TAG_CLEAR), which holds every client's requests until it completes.
+    parameter bit TAG_CLEAR = 1'b0,
+    localparam int unsigned Granules = DATA_BYTES >= 16 ? DATA_BYTES / 16 : 1
 ) (
     input logic i_clk,
     input logic i_rst,
@@ -36,10 +51,15 @@ module cpu_memory_fabric #(
     input logic [DATA_BYTES*8-1:0] i_cache_wdata,
     input logic [DATA_BYTES-1:0] i_cache_wstrb,
     input logic [4:0] i_cache_id,
+    // RVY: the tags of a written line, bit g for the granule at byte 16g.
+    input logic [Granules-1:0] i_cache_wctag = '0,
     output logic o_cache_resp_valid,
     output logic [4:0] o_cache_resp_id,
     output logic [DATA_BYTES*8-1:0] o_cache_resp_data,
     output logic o_cache_resp_error,
+    // RVY: the tags of a read line; zero with an error and with a write's
+    // response.
+    output logic [Granules-1:0] o_cache_resp_ctag,
     input logic i_data_valid,
     output logic o_data_ready,
     input logic i_data_write,
@@ -54,6 +74,12 @@ module cpu_memory_fabric #(
     output logic [1:0] o_data_resp_status,
     // o_data_resp_valid with an OKAY status.
     output logic o_data_resp_ok,
+    // RVY (DATA_CTAG): the tag lanes of a capability-width write, and those
+    // of an OKAY read with o_data_resp_data.
+    input logic [Granules-1:0] i_data_wctag = '0,
+    output logic [Granules-1:0] o_data_resp_ctag,
+    output logic o_tag_clear_req,
+    input logic i_tag_clear_done = 1'b0,
     input logic i_fetch_valid,
     output logic o_fetch_ready,
     input logic [ADDR_WIDTH-1:0] i_fetch_addr,
@@ -152,6 +178,8 @@ module cpu_memory_fabric #(
   // fills and writebacks, but not for local fetches queued behind the alias.
   wire drain_home = o_alias_drain && !(|stale_ids[31:0]) && queued_id < ID_BITS'(32);
   logic resp_valid;
+  // RVY: the queued request's tags and the response's (zero when off).
+  logic [Granules-1:0] queued_wctag, resp_ctag;
   logic [DATA_BYTES*8-1:0] resp_data;
   logic [1:0] resp_status;
   logic [$clog2(DATA_BYTES)-4:0] fetch_dword_q[2];
@@ -242,6 +270,15 @@ module cpu_memory_fabric #(
 `endif
       p_cache_selected_exact : assert (cache_selected == (selected == 0));
     end
+  if (TAG_CLEAR) begin : gen_drain_check
+    // A drain request can leave before the low RAM's tags are cleared, so it
+    // must be for main memory.
+    always @(posedge i_clk)
+      if (reset_seen_q && axi_reset_seen_q && !i_rst && !i_axi_rst && pending_q && drain_home)
+        p_drain_is_main_memory :
+        assert (64'(queued_addr) >= riscv_pkg::DdrBase &&
+                64'(queued_addr) - riscv_pkg::DdrBase < riscv_pkg::DdrCapacityBytes);
+  end
 `endif
   assign o_data_ready  = req_ready && selected == 1;
   assign o_fetch_ready = req_ready && selected == 2;
@@ -271,6 +308,32 @@ module cpu_memory_fabric #(
   assign o_cache_resp_id = resp_id[4:0];
   assign o_cache_resp_data = resp_data;
   assign o_cache_resp_error = resp_status[1];
+  if (RVY && !DATA_CTAG) begin : gen_ctag
+    // Only the cache client's request carries tags into the queue register;
+    // the master applies the same rule by ID and gates the response's tags
+    // to an OKAY read of a cache ID.
+    always_ff @(posedge i_clk) begin
+      if (req_valid && req_ready) queued_wctag <= selected == 0 ? i_cache_wctag : '0;
+    end
+    assign o_cache_resp_ctag = resp_ctag;
+    assign o_data_resp_ctag  = '0;
+  end else if (DATA_CTAG) begin : gen_data_ctag
+    // The data client's request carries its tag lanes too, and the cache
+    // client's only with RVY. The master gates the response's tags to an
+    // OKAY read of a cache ID or of the data client's; each client is shown
+    // only its own.
+    always_ff @(posedge i_clk) begin
+      if (req_valid && req_ready)
+        queued_wctag <= selected == 1 ? i_data_wctag :
+            (RVY && selected == 0) ? i_cache_wctag : '0;
+    end
+    assign o_cache_resp_ctag = (RVY && resp_id < ID_BITS'(32)) ? resp_ctag : '0;
+    assign o_data_resp_ctag  = resp_id == ID_BITS'(32) ? resp_ctag : '0;
+  end else begin : gen_no_ctag
+    assign queued_wctag = '0;
+    assign o_cache_resp_ctag = '0;
+    assign o_data_resp_ctag = '0;
+  end
   // The master decodes the data client's ID before its response select.
   logic data_resp_valid;
   assign o_data_resp_valid  = data_resp_valid;
@@ -319,7 +382,10 @@ module cpu_memory_fabric #(
       .DATA_BYTES(DATA_BYTES),
       .ID_BITS(ID_BITS),
       .USER_BITS(USER_BITS),
-      .FLAG_RESP_ID(32)
+      .FLAG_RESP_ID(32),
+      .RVY(RVY || DATA_CTAG),
+      .CTAG_IDS(DATA_CTAG ? 33 : 32),
+      .TAG_CLEAR(TAG_CLEAR)
   ) master (
       .i_clk,
       .i_rst,
@@ -336,12 +402,16 @@ module cpu_memory_fabric #(
       .i_req_wdata(queued_data),
       .i_req_wstrb(queued_strb),
       .i_req_id(queued_id),
+      .i_req_wctag(queued_wctag),
       .o_resp_valid(resp_valid),
       .i_resp_ready(1'b1),
       .o_resp_write(resp_write),
       .o_resp_id(resp_id),
       .o_resp_rdata(resp_data),
       .o_resp_status(resp_status),
+      .o_resp_ctag(resp_ctag),
+      .o_tag_clear_req,
+      .i_tag_clear_done,
       .o_resp_valid_id(data_resp_valid),
       .o_resp_ok_id(data_resp_ok),
       .o_read_resp_valid(read_resp_valid),

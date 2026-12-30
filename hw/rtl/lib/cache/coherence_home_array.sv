@@ -33,6 +33,10 @@ module coherence_home_array #(
     parameter int unsigned DATA_READ_LATENCY = ULTRA ? 6 : 2,
     parameter int unsigned DATA_WRITE_LATENCY = ULTRA ? 2 : 1,
     parameter int unsigned SIM_FAST_MAINT = 0,
+    // RVY: each row holds a capability tag for each 16-byte granule beside
+    // its data. 0 builds no tag storage and leaves the tag ports unused.
+    parameter bit RVY = 1'b0,
+    localparam int unsigned Granules = LINE_BYTES / 16,
     localparam int unsigned OffsetBits = $clog2(LINE_BYTES),
     localparam int unsigned Sets = CACHE_BYTES / (LINE_BYTES * WAYS),
     localparam int unsigned SetBits = $clog2(Sets),
@@ -90,6 +94,8 @@ module coherence_home_array #(
     // while o_read_valid is set, else zero.
     output logic [(1 << TOKEN_BITS)-1:0] o_read_valid_onehot,
     output logic [8*LINE_BYTES-1:0] o_read_data,
+    // RVY: the tags of the row in o_read_data.
+    output logic [Granules-1:0] o_read_ctag,
     input logic i_update_valid,
     output logic o_update_ready,
     input logic [ADDR_WIDTH-1:0] i_update_addr,
@@ -101,6 +107,11 @@ module coherence_home_array #(
     input logic i_update_has_data,
     input logic [LINE_BYTES-1:0] i_update_mask,
     input logic [8*LINE_BYTES-1:0] i_update_data,
+    // RVY. A granule's tag is written with i_update_ctag exactly when the
+    // update writes any of the granule's sixteen bytes, so a masked update
+    // applies the clearing rule without reading the row and leaves the tags
+    // of a sibling sector. An update that writes no byte leaves every tag.
+    input logic [Granules-1:0] i_update_ctag = '0,
     input logic [TOKEN_BITS-1:0] i_update_token,
     output logic o_updated,
 `ifdef COHERENCE_HOME_CONTROL
@@ -435,17 +446,44 @@ module coherence_home_array #(
   assign o_read_valid_onehot = read_valid_onehot_q;
   assign o_updated = write_valid_q[DATA_WRITE_LATENCY];
   assign o_updated_token = write_token_q[DATA_WRITE_LATENCY];
+  // A data row is the line and, with RVY, one byte for each granule above
+  // it, whose bit 0 is the granule's tag and whose byte enable is the OR of
+  // the granule's data byte enables.
+  localparam int unsigned BankBytes = LINE_BYTES + (RVY ? Granules : 0);
+  logic [8*BankBytes-1:0] bank_wdata;
+  logic [BankBytes-1:0] bank_wmask;
+  if (RVY) begin : gen_ctag_write
+    logic [Granules-1:0] touched, unused_merged;
+    cache_tag_merge #(
+        .LINE_BYTES(LINE_BYTES)
+    ) ctag_enable (
+        .i_old('0),
+        .i_wtag(i_update_ctag),
+        .i_wstrb(i_update_mask),
+        .o_touched(touched),
+        .o_merged(unused_merged)
+    );
+    assign bank_wdata[8*LINE_BYTES-1:0] = i_update_data;
+    assign bank_wmask = {touched, i_update_mask};
+    for (genvar granule = 0; granule < Granules; granule++) begin : gen_granule
+      assign bank_wdata[8*(LINE_BYTES+granule)+:8] = {7'b0, i_update_ctag[granule]};
+    end
+  end else begin : gen_no_ctag_write
+    assign bank_wdata = i_update_data;
+    assign bank_wmask = i_update_mask;
+    assign o_read_ctag = '0;
+  end
   if (SpecRead) begin : gen_banked
     // One bank per way, each a set deep. A row read reads its way's bank; a
     // parallel read reads every bank at its set, and no row read shares its
     // cycle, so the read address selects on a register.
-    logic [8*LINE_BYTES-1:0] bank_rdata[WAYS];
+    logic [8*BankBytes-1:0] bank_rdata[WAYS];
     // The bank that the stage loading o_read_data next reads, one-hot.
     logic [WAYS-1:0] load_ways_q;
     logic [WayBits-1:0] load_way_next;
     for (genvar way = 0; way < WAYS; way++) begin : gen_bank
       sdp_ram_byte_en #(
-          .DATA_WIDTH(8 * LINE_BYTES),
+          .DATA_WIDTH(8 * BankBytes),
           .ADDR_WIDTH(SetBits),
           .READ_LATENCY(DATA_READ_LATENCY),
           .WRITE_LATENCY(DATA_WRITE_LATENCY),
@@ -460,8 +498,8 @@ module coherence_home_array #(
 `endif
           .i_clk,
           .i_waddr(write_set),
-          .i_wdata(i_update_data),
-          .i_wbyte_en(i_update_mask & {LINE_BYTES{update_fire && i_update_way == WayBits'(way)}}),
+          .i_wdata(bank_wdata),
+          .i_wbyte_en(bank_wmask & {BankBytes{update_fire && i_update_way == WayBits'(way)}}),
           .i_re(spec_fire || (read_fire && i_read_way == WayBits'(way))),
           .i_raddr(spec_cycle ? tag_raddr : read_set),
           .o_rdata(bank_rdata[way])
@@ -475,14 +513,29 @@ module coherence_home_array #(
     always_comb begin
       load_data = '0;
       for (int way = 0; way < WAYS; way++)
-      load_data |= {8 * LINE_BYTES{load_ways_q[way]}} & bank_rdata[way];
+      load_data |= {8 * LINE_BYTES{load_ways_q[way]}} & bank_rdata[way][8*LINE_BYTES-1:0];
+    end
+    if (RVY) begin : gen_ctag_read
+      // The tags select and register with the row they belong to.
+      logic [Granules-1:0] load_ctag;
+      // Loop indices in the named block (no unnamed scope): the build without
+      // RVY keeps its scope numbering.
+      always_comb begin : load_ctag_select
+        int way, granule;
+        load_ctag = '0;
+        for (way = 0; way < WAYS; way++)
+        for (granule = 0; granule < Granules; granule++)
+        load_ctag[granule] |= load_ways_q[way] & bank_rdata[way][8*(LINE_BYTES+granule)];
+      end
+      always_ff @(posedge i_clk) if (read_valid_q[DATA_READ_LATENCY-1]) o_read_ctag <= load_ctag;
     end
 `ifdef HOME_CAPTURE_LOCAL_PROOF
     // At the capture edge, the stage carries its resolved way or takes the
     // way from Reply on that edge. Index the bank directly.
     wire [WayBits-1:0] f_capture_bank = read_open_q[DATA_READ_LATENCY-1] ? o_resp_way :
         read_way_q[DATA_READ_LATENCY-1];
-    assign f_capture_read_source = int'(f_capture_bank) < WAYS ? bank_rdata[f_capture_bank] : '0;
+    assign f_capture_read_source = int'(f_capture_bank) < WAYS ?
+        bank_rdata[f_capture_bank][8*LINE_BYTES-1:0] : '0;
 `endif
     always_ff @(posedge i_clk) begin
       for (int way = 0; way < WAYS; way++) load_ways_q[way] <= load_way_next == WayBits'(way);
@@ -490,9 +543,9 @@ module coherence_home_array #(
     end
   end else begin : gen_single
     // One array of {way, set} rows, read one row at a time.
-    logic [8*LINE_BYTES-1:0] data_rdata;
+    logic [8*BankBytes-1:0] data_rdata;
     sdp_ram_byte_en #(
-        .DATA_WIDTH(8 * LINE_BYTES),
+        .DATA_WIDTH(8 * BankBytes),
         .ADDR_WIDTH(RowBits),
         .READ_LATENCY(DATA_READ_LATENCY),
         .WRITE_LATENCY(DATA_WRITE_LATENCY),
@@ -507,15 +560,27 @@ module coherence_home_array #(
 `endif
         .i_clk,
         .i_waddr(write_row),
-        .i_wdata(i_update_data),
-        .i_wbyte_en(i_update_mask & {LINE_BYTES{update_fire}}),
+        .i_wdata(bank_wdata),
+        .i_wbyte_en(bank_wmask & {BankBytes{update_fire}}),
         .i_re(read_fire),
         .i_raddr(read_row),
         .o_rdata(data_rdata)
     );
-    always_ff @(posedge i_clk) if (read_valid_q[DATA_READ_LATENCY-1]) o_read_data <= data_rdata;
+    always_ff @(posedge i_clk)
+      if (read_valid_q[DATA_READ_LATENCY-1]) o_read_data <= data_rdata[8*LINE_BYTES-1:0];
+    if (RVY) begin : gen_ctag_read
+      // The loop index is in the named block (no unnamed scope): the build
+      // without RVY keeps its scope numbering.
+      always_ff @(posedge i_clk) begin : read_ctag_capture
+        int granule;
+        if (read_valid_q[DATA_READ_LATENCY-1]) begin
+          for (granule = 0; granule < Granules; granule++)
+          o_read_ctag[granule] <= data_rdata[8*(LINE_BYTES+granule)];
+        end
+      end
+    end
 `ifdef HOME_CAPTURE_LOCAL_PROOF
-    assign f_capture_read_source = data_rdata;
+    assign f_capture_read_source = data_rdata[8*LINE_BYTES-1:0];
 `endif
   end
   always_ff @(posedge i_clk) begin
@@ -757,6 +822,53 @@ module coherence_home_array #(
   logic [$clog2(ServiceBound+1)-1:0] f_read_wait_q, f_write_wait_q;
   localparam int unsigned TagServiceBound = TAG_READ_LATENCY + 4;
   logic [$clog2(TagServiceBound+1)-1:0] f_tag_wait_q;
+  // RVY. The watched byte's granule of the watched row holds the tag of the
+  // last update that wrote any byte of the granule: an update of a sibling
+  // sector or of the tag entry alone leaves it. A row read and a kept
+  // parallel read return that tag with the row. F_CTAG_MUTANT turns the
+  // check into a cover of its violation, for a task that replaces the merge
+  // primitive with a broken one.
+  if (RVY) begin : gen_f_ctag
+    wire [OffsetBits-5:0] f_granule = f_byte[OffsetBits-1:4];
+    logic f_ctag_known_q = 1'b0;
+    logic f_ctag_value_q, f_sibling_q;
+    logic [DATA_READ_LATENCY:0] f_ctag_check_q;
+    logic [DATA_READ_LATENCY:0] f_ctag_expected_q;
+    always_ff @(posedge i_clk) begin
+      if (i_rst) begin
+        f_ctag_known_q <= 1'b0;
+        f_ctag_check_q <= '0;
+        f_sibling_q <= 1'b0;
+      end else begin
+        if (update_fire && write_row == f_row && |i_update_mask[16*f_granule+:16]) begin
+          f_ctag_known_q <= 1'b1;
+          f_ctag_value_q <= i_update_ctag[f_granule];
+          f_sibling_q <= 1'b0;
+        end else if (update_fire && write_row == f_row && |i_update_mask && f_ctag_known_q) begin
+          f_sibling_q <= 1'b1;
+        end
+        f_ctag_check_q[0] <= f_ctag_known_q &&
+            ((read_fire && read_row == f_row) || (spec_fire && tag_raddr == f_set));
+        f_ctag_expected_q[0] <= f_ctag_value_q;
+        for (int stage = 1; stage <= DATA_READ_LATENCY; stage++) begin
+          f_ctag_check_q[stage] <= f_ctag_check_q[stage-1] && !(f_open_q[stage-1] && resolve &&
+              !(i_resp_keep && o_resp_way == f_way));
+          f_ctag_expected_q[stage] <= f_ctag_expected_q[stage-1];
+        end
+        if (f_ctag_check_q[DATA_READ_LATENCY] && !f_open_q[DATA_READ_LATENCY]) begin
+`ifdef F_CTAG_MUTANT
+          p_ctag_value :
+          cover (o_read_ctag[f_granule] != f_ctag_expected_q[DATA_READ_LATENCY]);
+`else
+          p_ctag_value :
+          assert (o_read_ctag[f_granule] == f_ctag_expected_q[DATA_READ_LATENCY]);
+`endif
+          c_ctag_set : cover (o_read_ctag[f_granule]);
+          c_ctag_sibling_stable : cover (f_sibling_q && f_ctag_expected_q[DATA_READ_LATENCY]);
+        end
+      end
+    end
+  end
   always_ff @(posedge i_clk) begin
     f_past_valid <= 1'b1;
     if (!f_past_valid) assume (i_rst);

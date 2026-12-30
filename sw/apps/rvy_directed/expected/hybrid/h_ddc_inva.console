@@ -1,0 +1,31 @@
+h_ddc_inva: ddc with an invalid address
+  PASS: ddc, whole write, invalid address: tag
+  PASS: ddc, whole write, invalid address: address
+  PASS: ddc, whole write, invalid address: base
+  PASS: ddc, whole write, invalid address: length
+  PASS: ddc, whole write, invalid address: as written
+  PASS: ddc, whole write in capability mode, invalid address: tag
+  PASS: ddc, whole write in capability mode, invalid address: address
+  PASS: ddc, whole write in capability mode, invalid address: base
+  PASS: ddc, whole write in capability mode, invalid address: length
+  PASS: ddc, whole write, valid address: tag
+  PASS: ddc, whole write, valid address: address
+  PASS: ddc, whole write, valid address: base
+  PASS: ddc, whole write, valid address: length
+  PASS: ddc, whole write, invalid address, infinite bounds: as written
+  PASS: ddc, address write, invalid address: tag
+  PASS: ddc, address write, invalid address: address
+  PASS: ddc, address write, invalid address: base
+  PASS: ddc, address write, invalid address: length
+  PASS: ddc sealed, address write, invalid address: tag
+  PASS: ddc sealed, address write, invalid address: address
+  PASS: ddc, address write, not representable: tag
+  PASS: ddc, address write, not representable: address
+  PASS: stvec, whole write, invalid address: tag
+  PASS: stvec, whole write, invalid address: address
+  PASS: stvec, whole write, valid address: tag
+  PASS: sepc, whole write, invalid address: tag
+  PASS: sepc, whole write, invalid address: address
+  PASS: sepc, whole write, valid address: tag
+  PASS: traps taken
+<<PASS>>

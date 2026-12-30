@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_access_rel_proof_rejects_mutation[qt = ((azero && ct_n) ? 7'd2 : 7'd0)-qt = ((azero && ct_n) ? 7'd1 : 7'd0)-rel_data_bmc]": {
+    "seconds": 0.87,
+    "source": "local-rvy-formal"
+  }
+}

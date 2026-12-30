@@ -1,0 +1,36 @@
+h_vec_modesw: mode switches between vector accesses
+  PASS: vlenb
+  PASS: capability mode, null ddc: no trap
+  PASS: capability mode, null ddc: data
+  PASS: integer pointer mode, null ddc: cause
+  PASS: integer pointer mode, null ddc: tval
+  PASS: integer pointer mode, null ddc: vstart
+  PASS: integer pointer mode, null ddc: data
+  PASS: integer pointer mode, untagged rs1: no trap
+  PASS: integer pointer mode, untagged rs1: data
+  PASS: capability mode, untagged cs1: cause
+  PASS: capability mode, untagged cs1: tval
+  PASS: capability mode, untagged cs1: vstart
+  PASS: capability mode, untagged cs1: data
+  PASS: capability mode behind divides, untagged cs1: cause
+  PASS: capability mode behind divides, untagged cs1: tval
+  PASS: capability mode behind divides, untagged cs1: vstart
+  PASS: capability mode behind divides, untagged cs1: data
+  PASS: integer pointer mode behind divides, untagged rs1: no trap
+  PASS: integer pointer mode behind divides, untagged rs1: data
+  PASS: integer pointer mode behind a capability-mode load, null ddc: cause
+  PASS: integer pointer mode behind a capability-mode load, null ddc: tval
+  PASS: integer pointer mode behind a capability-mode load, null ddc: vstart
+  PASS: integer pointer mode behind a capability-mode load, null ddc: data
+  PASS: ddc made narrow just before: cause
+  PASS: ddc made narrow just before: tval
+  PASS: ddc made narrow just before: vstart
+  PASS: restarted in capability mode: no trap
+  PASS: restarted in capability mode: data
+  PASS: ddc made whole just before: no trap
+  PASS: ddc made whole just before: data
+  PASS: x0, integer pointer mode: no trap
+  PASS: x0, capability mode: cause
+  PASS: x0, capability mode: mepc
+  PASS: sixteen rounds: accesses that went wrong
+<<PASS>>

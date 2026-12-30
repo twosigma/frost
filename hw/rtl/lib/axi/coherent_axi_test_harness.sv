@@ -72,30 +72,30 @@ module coherent_axi_test_harness #(
     output logic                    o_axi_rlast,
 
     // Line port (master) into the coherent ingress.
-    output logic                         o_line_req_valid,
-    output logic                         i_line_req_ready,
-    output logic                         o_line_req_write,
-    output logic [  LINE_ADDR_WIDTH-1:0] o_line_req_addr,
-    output logic [     8*LINE_BYTES-1:0] o_line_req_wdata,
-    output logic [       LINE_BYTES-1:0] o_line_req_wstrb,
-    output logic [     LINE_ID_BITS-1:0] o_line_req_id,
-    output logic                         o_line_req_non_alloc,
-    output logic                         i_line_resp_valid,
-    output logic [     LINE_ID_BITS-1:0] i_line_resp_id,
-    output logic [     8*LINE_BYTES-1:0] i_line_resp_rdata,
-    output logic                         i_line_resp_error,
-    output logic                         o_d_valid,
-    input  logic                         i_d_ready,
-    output logic [LINE_ADDR_WIDTH+311:0] o_d,
-    input  logic                         i_g_valid,
-    output logic                         o_g_ready,
-    input  logic [LINE_ADDR_WIDTH+274:0] i_g,
-    output logic                         o_c_valid,
-    input  logic                         i_c_ready,
-    output logic [ LINE_ADDR_WIDTH+17:0] o_c,
-    input  logic                         i_u_valid,
-    output logic                         o_u_ready,
-    input  logic [ LINE_ADDR_WIDTH+14:0] i_u
+    output logic                                              o_line_req_valid,
+    output logic                                              i_line_req_ready,
+    output logic                                              o_line_req_write,
+    output logic [                       LINE_ADDR_WIDTH-1:0] o_line_req_addr,
+    output logic [                          8*LINE_BYTES-1:0] o_line_req_wdata,
+    output logic [                            LINE_BYTES-1:0] o_line_req_wstrb,
+    output logic [                          LINE_ID_BITS-1:0] o_line_req_id,
+    output logic                                              o_line_req_non_alloc,
+    output logic                                              i_line_resp_valid,
+    output logic [                          LINE_ID_BITS-1:0] i_line_resp_id,
+    output logic [                          8*LINE_BYTES-1:0] i_line_resp_rdata,
+    output logic                                              i_line_resp_error,
+    output logic                                              o_d_valid,
+    input  logic                                              i_d_ready,
+    output logic [LINE_ADDR_WIDTH+coherence_pkg::ChDBits-1:0] o_d,
+    input  logic                                              i_g_valid,
+    output logic                                              o_g_ready,
+    input  logic [LINE_ADDR_WIDTH+coherence_pkg::ChGBits-1:0] i_g,
+    output logic                                              o_c_valid,
+    input  logic                                              i_c_ready,
+    output logic [LINE_ADDR_WIDTH+coherence_pkg::ChCBits-1:0] o_c,
+    input  logic                                              i_u_valid,
+    output logic                                              o_u_ready,
+    input  logic [LINE_ADDR_WIDTH+coherence_pkg::ChUBits-1:0] i_u
 );
   logic [3:0] response_id;
   assign i_line_resp_id = response_id[LINE_ID_BITS-1:0];
@@ -144,6 +144,8 @@ module coherent_axi_test_harness #(
       .o_c(o_c),
       .i_u_valid(i_u_valid),
       .o_u_ready(o_u_ready),
-      .i_u(i_u)
+      .i_u(i_u),
+      // RVY: the AXI bridge moves data only, so a response tag has no reader.
+      .o_resp_ctag()
   );
 endmodule

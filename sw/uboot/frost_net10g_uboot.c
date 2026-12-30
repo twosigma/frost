@@ -296,7 +296,13 @@ static int frost_net10g_recv(struct udevice *dev, int flags, uchar **packetp)
 
 	frost_sync();
 	u32 len = status & 0xFFFF;
+#ifdef __CHERI_PURE_CAPABILITY__
+	/* The descriptor holds an address; the pointer comes from the buffer pool. */
+	*packetp = priv->rx_buffers +
+		   (priv->rx_ring[slot].word0 - (u32)(uintptr_t)priv->rx_buffers);
+#else
 	*packetp = (uchar *)(uintptr_t)priv->rx_ring[slot].word0;
+#endif
 
 	if (!len || len > PKT_BUF_SZ ||
 	    (status & (NET10G_DESC_TRUNC | NET10G_DESC_ERR | NET10G_DESC_ABORT))) {
@@ -325,7 +331,13 @@ static int frost_net10g_probe(struct udevice *dev)
 	if (addr == FDT_ADDR_T_NONE)
 		return -EINVAL;
 
+#ifdef __CHERI_PURE_CAPABILITY__
+	priv->base = dev_remap_addr(dev);
+	if (!priv->base)
+		return -EINVAL;
+#else
 	priv->base = (void __iomem *)(uintptr_t)addr;
+#endif
 	if (readl(priv->base + NET10G_ID) != NET10G_ID_VALUE)
 		return -ENODEV;
 

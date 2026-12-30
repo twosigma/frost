@@ -44,22 +44,36 @@ module coherence_dma_ingress #(
     input logic [31:0] i_req_mask,
     input logic [3:0] i_req_id,
     input logic i_req_non_alloc = 1'b0,
+    // RVY: the capability tags a write supplies, bit g for the granule at
+    // bytes 16g to 16g+15 of the sector. The home stores a 1 only for a
+    // granule whose sixteen bytes this write wholly writes; any other written
+    // granule takes tag 0. A 1 is a capability store, and the home checks no
+    // permission: the supplier is trusted to give 1 only for a granule it
+    // read tagged with load-capability permission on its source and is
+    // storing with store-capability permission on its destination, which
+    // must have the CHERI Tag PMA. A data-only master (FROST's DMA engines,
+    // the NIC and the hart line clients) ties this to 0. Ignored for a read.
+    input logic [1:0] i_req_wctag = '0,
     output logic o_resp_valid,
     output logic [255:0] o_resp_data,
+    // RVY: a read's tags, with o_resp_data. Zero unless the home returns tags
+    // to DMA and line-client reads (coherence_home DMA_READ_TAGS), and zero
+    // with o_resp_error.
+    output logic [1:0] o_resp_ctag,
     output logic [3:0] o_resp_id,
     output logic o_resp_error,
     output logic o_d_valid,
     input logic i_d_ready,
-    output logic [ADDR_WIDTH+311:0] o_d,
+    output logic [ADDR_WIDTH+coherence_pkg::ChDBits-1:0] o_d,
     input logic i_g_valid,
     output logic o_g_ready,
-    input logic [ADDR_WIDTH+274:0] i_g,
+    input logic [ADDR_WIDTH+coherence_pkg::ChGBits-1:0] i_g,
     output logic o_c_valid,
     input logic i_c_ready,
-    output logic [ADDR_WIDTH+17:0] o_c,
+    output logic [ADDR_WIDTH+coherence_pkg::ChCBits-1:0] o_c,
     input logic i_u_valid,
     output logic o_u_ready,
-    input logic [ADDR_WIDTH+14:0] i_u
+    input logic [ADDR_WIDTH+coherence_pkg::ChUBits-1:0] i_u
 );
 `ifndef SYNTHESIS
   // Registers power up arbitrary and the reset can reach this module a few
@@ -89,8 +103,9 @@ module coherence_dma_ingress #(
     initial $fatal(1, "coherence_dma_ingress: SLOTS must be a power of two, 2 to 16");
   end
   phase_t phase_q[SLOTS];
-  logic [ADDR_WIDTH+311:0] packet_q[SLOTS];
+  logic [ADDR_WIDTH+coherence_pkg::ChDBits-1:0] packet_q[SLOTS];
   logic [255:0] data_q[SLOTS];
+  logic [1:0] ctag_q[SLOTS];
   logic [5:0] tid_q[SLOTS];
   logic [SLOTS-1:0] error_q;
   // The slot's response is in the response register or has been sent.
@@ -102,7 +117,7 @@ module coherence_dma_ingress #(
   logic d_stalled_q;
   logic available;
   logic [SLOTS-1:0] grant_match, release_match, c_valid, c_ready;
-  logic [SLOTS-1:0][ADDR_WIDTH+17:0] completions;
+  logic [SLOTS-1:0][ADDR_WIDTH+coherence_pkg::ChCBits-1:0] completions;
   coh_d_t incoming, demand;
   coh_g_t grant_in;
   coh_u_t release_in;
@@ -133,6 +148,7 @@ module coherence_dma_ingress #(
     incoming.mask = i_req_mask;
     incoming.non_alloc = i_req_non_alloc;
     incoming.wdata = i_req_data;
+    `FROST_COH_RVY_ONLY(incoming.ctag = i_req_write ? i_req_wctag : 2'b00;)
     available = 1'b0;
     free_slot = '0;
     for (int slot = SLOTS - 1; slot >= 0; slot--) begin
@@ -261,7 +277,7 @@ module coherence_dma_ingress #(
   assign pulse_free = o_resp_valid && phase_q[response_slot_q] == Respond;
   // A slot offering C stays in HaveGrant until its C is accepted.
   coherence_d_arbiter #(
-      .WIDTH(ADDR_WIDTH + 18),
+      .WIDTH(ADDR_WIDTH + coherence_pkg::ChCBits),
       .PORTS(SLOTS),
       .HOLD_VALID(1)
   ) completion_arbiter (
@@ -346,6 +362,31 @@ module coherence_dma_ingress #(
         if (head_slot[slot] && accept_demand) phase_q[slot] <= Sent;
       end
     end
+  end
+  // RVY: each slot keeps its grant's tags beside its data (zero with an
+  // error), and the response presents the picked slot's.
+  if (coherence_pkg::Rvy) begin : gen_resp_ctag
+    logic [1:0] pick_ctag;
+    // Loop indices in named blocks (no unnamed scope): the build without RVY
+    // keeps its scope numbering.
+    always_comb begin : pick_ctag_select
+      int slot;
+      pick_ctag = '0;
+      for (slot = 0; slot < SLOTS; slot++)
+      if (release_pick ? release_due[slot] : early_first[slot]) pick_ctag |= ctag_q[slot];
+    end
+    always_ff @(posedge i_clk) begin : grant_ctag_capture
+      int slot;
+      if (i_rst) o_resp_ctag <= '0;
+      else begin
+        o_resp_ctag <= pick_ctag;
+        for (slot = 0; slot < SLOTS; slot++)
+        if (i_g_valid && grant_match[slot])
+          ctag_q[slot] <= grant_in.error ? 2'b00 : `FROST_COH_CTAG_OF(grant_in);
+      end
+    end
+  end else begin : gen_no_resp_ctag
+    assign o_resp_ctag = '0;
   end
 `ifndef SYNTHESIS
   always_ff @(posedge i_clk) begin

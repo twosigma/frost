@@ -69,16 +69,16 @@ module coherence_prefetch_agent #(
     // Requester ports toward the home (source 3).
     output logic o_d_valid,
     input logic i_d_ready,
-    output logic [ADDR_WIDTH+311:0] o_d,
+    output logic [ADDR_WIDTH+coherence_pkg::ChDBits-1:0] o_d,
     input logic i_g_valid,
     output logic o_g_ready,
-    input logic [ADDR_WIDTH+274:0] i_g,
+    input logic [ADDR_WIDTH+coherence_pkg::ChGBits-1:0] i_g,
     output logic o_c_valid,
     input logic i_c_ready,
-    output logic [ADDR_WIDTH+17:0] o_c,
+    output logic [ADDR_WIDTH+coherence_pkg::ChCBits-1:0] o_c,
     input logic i_u_valid,
     output logic o_u_ready,
-    input logic [ADDR_WIDTH+14:0] i_u
+    input logic [ADDR_WIDTH+coherence_pkg::ChUBits-1:0] i_u
 );
   `FROST_COHERENCE_TYPES(ADDR_WIDTH)
   localparam int unsigned Slots = 4;
@@ -159,9 +159,9 @@ module coherence_prefetch_agent #(
   logic [Slots-1:0] ep_request_valid, ep_request_ready, ep_d_valid, ep_d_ready, ep_g_ready;
   logic [Slots-1:0] ep_grant_valid, ep_c_valid, ep_c_ready, ep_u_ready, ep_live;
   logic [Slots-1:0] data_match, if_match;
-  logic [Slots-1:0][ADDR_WIDTH+311:0] ep_d;
-  logic [Slots-1:0][ADDR_WIDTH+274:0] ep_grant;
-  logic [Slots-1:0][ADDR_WIDTH+17:0] ep_c;
+  logic [Slots-1:0][ADDR_WIDTH+coherence_pkg::ChDBits-1:0] ep_d;
+  logic [Slots-1:0][ADDR_WIDTH+coherence_pkg::ChGBits-1:0] ep_grant;
+  logic [Slots-1:0][ADDR_WIDTH+coherence_pkg::ChCBits-1:0] ep_c;
   logic [Slots-1:0][LineBits-1:0] live_line;
 
   // The instruction table, or its idle tie-offs.
@@ -358,7 +358,7 @@ module coherence_prefetch_agent #(
   end
 
   coherence_d_arbiter #(
-      .WIDTH(ADDR_WIDTH + 312),
+      .WIDTH(ADDR_WIDTH + coherence_pkg::ChDBits),
       .PORTS(Slots)
   ) demands (
       .i_clk,
@@ -373,7 +373,7 @@ module coherence_prefetch_agent #(
   );
   // Each endpoint holds its C offer until acceptance.
   coherence_d_arbiter #(
-      .WIDTH(ADDR_WIDTH + 18),
+      .WIDTH(ADDR_WIDTH + coherence_pkg::ChCBits),
       .PORTS(Slots),
       .HOLD_VALID(1)
   ) completions (
@@ -488,16 +488,16 @@ module coherence_prefetch_agent #(
       assert (!shared_line);
       for (int s = 0; s < Slots; s++) begin
         if (f_owned_q[s]) begin
-          assert (ep_d[s][ADDR_WIDTH+299+:9] == {2'd3, 2'd3, 4'(s), 1'b0});
-          assert (ep_d[s][ADDR_WIDTH+308+:4] == coherence_pkg::Prefetch);
-          assert (!ep_d[s][257]);
+          assert (ep_d[s][coherence_pkg::CtagBits+ADDR_WIDTH+299+:9] == {2'd3, 2'd3, 4'(s), 1'b0});
+          assert (ep_d[s][coherence_pkg::CtagBits+ADDR_WIDTH+308+:4] == coherence_pkg::Prefetch);
+          assert (!ep_d[s][coherence_pkg::CtagBits+257]);
           assert (f_addr_q[s][$clog2(L2_LINE_BYTES)-1:0] == '0);
           assert (f_d_q[s] == (f_phase[s] >= 2));
           assert (f_g_q[s] == (f_phase[s] >= 3));
           assert (f_c_q[s] == (f_phase[s] == 6));
           if (f_g_q[s]) begin
-            assert (ep_grant[s][0] == f_error_q[s]);
-            assert (ep_grant[s][ADDR_WIDTH+257+:6] == f_tid_q[s]);
+            assert (ep_grant[s][coherence_pkg::CtagBits] == f_error_q[s]);
+            assert (ep_grant[s][coherence_pkg::CtagBits+ADDR_WIDTH+257+:6] == f_tid_q[s]);
           end
         end
         if (ep_c_valid[s]) begin
@@ -515,7 +515,7 @@ module coherence_prefetch_agent #(
           f_c_q[s] <= 1'b0;
           f_addr_q[s] <= DataLanes[s] ? pf_req_addr : if_req_addr;
         end
-        if (f_owned_q[s]) assert (ep_d[s][299+:ADDR_WIDTH] == f_addr_q[s]);
+        if (f_owned_q[s]) assert (ep_d[s][coherence_pkg::CtagBits+299+:ADDR_WIDTH] == f_addr_q[s]);
         if (f_d_fire && f_d.q.id == 4'(s)) begin
           assert (f_owned_q[s] && !f_d_q[s]);
           assert (f_d.q == {2'd3, 2'd3, 4'(s), 1'b0});

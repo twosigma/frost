@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[cache_tag_merge_mutant_cover]": {
+    "seconds": 0.47,
+    "source": "local-rvy-formal"
+  }
+}

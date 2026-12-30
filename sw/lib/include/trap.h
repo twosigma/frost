@@ -19,6 +19,9 @@
 
 #include "csr.h"
 #include "mmio.h"
+#ifdef __CHERI_PURE_CAPABILITY__
+#include "ptr_asm.h"
+#endif
 #include <stdint.h>
 
 /**
@@ -187,15 +190,30 @@ static inline __attribute__((always_inline)) void disable_external_interrupt(voi
  */
 static inline void set_trap_handler(void (*handler)(void))
 {
+#ifdef __CHERI_PURE_CAPABILITY__
+    /* A purecap function pointer is a sealed entry capability, and a trap
+     * loads mtvec into PCC as it is: write an unsealed capability for the
+     * handler's address, derived from the running code's own PCC. */
+    void *vec = __builtin_cheri_address_set(__builtin_cheri_program_counter_get(),
+                                            __builtin_cheri_address_get(handler));
+    __asm__ volatile("csrw mtvec, %0" : : "C"(vec) :);
+#else
     csr_write(mtvec, (uintptr_t) handler);
+#endif
 }
 
 /**
- * Read mtvec, including its low two MODE bits.
+ * Read mtvec, including its low two MODE bits. In a purecap build the value is
+ * the whole capability; write it back with csr_write_ptr(), as csr_write()
+ * writes only an address.
  */
 static inline uintptr_t get_trap_handler(void)
 {
+#ifdef __CHERI_PURE_CAPABILITY__
+    return (uintptr_t) csr_read_ptr(mtvec);
+#else
     return csr_read(mtvec);
+#endif
 }
 
 /* ========================================================================== */

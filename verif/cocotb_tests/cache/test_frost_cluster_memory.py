@@ -25,7 +25,13 @@ from cocotb_tests.axi.write_responses import WriteEdge, check_single_write
 from cocotb_tests.cache.test_coherence_endpoints import pack
 from cocotb_tests.cache.coherence_oracle import Demand, unpack
 
+from config import RVY
+
+# RVY capability tags at the end of the D, R, W and G payloads.
+CTAG_BITS = 2 if RVY else 0
+
 GET_S = 0
+GET_M = 1
 DMA_READ = 7
 DMA_WRITE = 8
 GRANT_S = 0
@@ -58,13 +64,18 @@ class ClusterMemoryBench:
         self.probe_delay = 1
         self.memory: dict[int, int] = {}
         self.requests: dict[int, Demand] = {}
-        self.image: dict[int, int] = {}
+        # A sector's expected bytes; None leaves them unchecked.
+        self.image: dict[int, int | None] = {}
         self.dma_live: dict[int, tuple[int, int | None]] = {}
         self.axi_reads: list[tuple[int, int]] = []
         self.axi_writes: list[tuple[int, int]] = []
+        self.axi_write_payloads: list[tuple[int, int, int, int]] = []
         self.write_trace: list[WriteEdge] = []
         self._r_queue: list[tuple[int, int, int]] = []
-        self._b_queue: list[tuple[int, int]] = []
+        self._b_queue: list[tuple[int, int, int]] = []
+        # Lines whose writes the memory refuses, keeping its bytes, with SLVERR.
+        self.refused_writes: set[int] = set()
+        self.fatal_expected = False
         self._aw_pending: deque[tuple[int, int]] = deque()
         self._w_pending: deque[tuple[int, int]] = deque()
         self._r_replies: list[tuple[int, int]] = []
@@ -133,6 +144,7 @@ class ClusterMemoryBench:
             (1, 0),
             (1, 0),
             (256, wdata),
+            (CTAG_BITS, 0),
         )
         return q, pkt
 
@@ -158,6 +170,7 @@ class ClusterMemoryBench:
             (1, 0),
             (1, 0),
             (256, wdata),
+            (CTAG_BITS, 0),
         )
         return q, pkt
 
@@ -208,7 +221,7 @@ class ClusterMemoryBench:
             if self.get(f"i_{client}_c_valid") and self.get(f"o_{client}_c_ready"):
                 c = unpack(self.get(f"i_{client}_c"), (9, 6, self.p, 2, 1))
                 req = self.requests[c[0]]
-                req.complete(c, req.opcode == DMA_WRITE)
+                req.complete(c, req.opcode in (GET_M, DMA_WRITE))
             for channel in ("g", "u"):
                 if not self.get(f"o_{client}_{channel}_valid"):
                     continue
@@ -216,7 +229,7 @@ class ClusterMemoryBench:
                     continue
                 packet = self.get(f"o_{client}_{channel}")
                 if channel == "g":
-                    grant = unpack(packet, (3, 9, 6, self.p, 256, 1))
+                    grant = unpack(packet, (3, 9, 6, self.p, 256, 1, CTAG_BITS))
                     op = self.requests[grant[1]]
                     assert op.q >> 5 == (3 if client == "line" else 0)
                     op.check_grant(grant, self.line)
@@ -238,17 +251,18 @@ class ClusterMemoryBench:
             if updated is not None:
                 self.image[address] = updated
             else:
-                assert self.get("o_coherent_resp_rdata") == self.image.get(
-                    address, self.expected_sector(address)
-                )
+                expected = self.image.get(address, self.expected_sector(address))
+                assert expected in (None, self.get("o_coherent_resp_rdata"))
         if self.get("i_coherent_req_valid") and self.get("o_coherent_req_ready"):
             rid = self.get("i_coherent_req_id")
             addr = self.get("i_coherent_req_addr")
             assert rid not in self.dma_live
             updated = None
             if self.get("i_coherent_req_write"):
+                current = self.image.get(addr, self.expected_sector(addr))
+                assert current is not None
                 updated = merge_sector(
-                    self.image.get(addr, self.expected_sector(addr)),
+                    current,
                     self.get("i_coherent_req_wdata"),
                     self.get("i_coherent_req_wstrb"),
                 )
@@ -288,6 +302,15 @@ class ClusterMemoryBench:
             if int(self.tier.home.array_init_done.value):
                 break
         assert int(self.tier.home.array_init_done.value)
+        # RVY: the tag controller below the home sweeps its tag state after a
+        # reset and accepts no home request until the sweep ends.
+        if hasattr(self.dut, "gen_tag_controller"):
+            controller = self.dut.gen_tag_controller.tag_controller
+            for _ in range(4096):
+                if int(controller.ready_q.value):
+                    break
+                await self.tick()
+            assert int(controller.ready_q.value)
 
     def queue_read(self, arid: int, araddr: int) -> None:
         """Schedule the reply to an accepted read in flat memory."""
@@ -311,7 +334,7 @@ class ClusterMemoryBench:
                 i_axi_rlast=int(r_item is not None),
                 i_axi_bvalid=int(b_item is not None),
                 i_axi_bid=b_item[1] if b_item else 0,
-                i_axi_bresp=0,
+                i_axi_bresp=b_item[2] if b_item else 0,
                 i_coherent_r_valid=int(reply is not None),
                 i_coherent_r=reply[1] if reply else 0,
                 i_coherent_c_valid=int(hart_c is not None),
@@ -368,9 +391,14 @@ class ClusterMemoryBench:
                         cur = (cur & ~(0xFF << shift)) | (
                             (wdata >> shift & 0xFF) << shift
                         )
-                self.memory[awaddr] = cur
+                refused = awaddr in self.refused_writes
+                if not refused:
+                    self.memory[awaddr] = cur
                 self.axi_writes.append((self.cycle, awaddr))
-                self._b_queue.append((self.cycle + self.axi_write_delay, awid))
+                self.axi_write_payloads.append((self.cycle, awaddr, wdata, wstrb))
+                self._b_queue.append(
+                    (self.cycle + self.axi_write_delay, awid, 2 if refused else 0)
+                )
 
             if self.get("o_coherent_p_valid") and self.get("i_coherent_p_ready"):
                 p_fields = unpack(
@@ -392,11 +420,14 @@ class ClusterMemoryBench:
                     (1, 0),
                     (1, 0),
                     (1, 0),
+                    (CTAG_BITS, 0),
                 )
                 self._r_replies.append((self.cycle + self.probe_delay, resp))
 
             if self.get("o_coherent_g_valid") and self.get("i_coherent_g_ready"):
-                grant = unpack(self.get("o_coherent_g"), (3, 9, 6, self.p, 256, 1))
+                grant = unpack(
+                    self.get("o_coherent_g"), (3, 9, 6, self.p, 256, 1, CTAG_BITS)
+                )
                 self.hart_grants.append(grant)
                 if self.auto_complete_hart:
                     self._hart_c_queue.append(self.c_packet(grant))
@@ -409,7 +440,9 @@ class ClusterMemoryBench:
                 # The line client's G and U and the DMA response have no ready,
                 # and their valids are arbitrary until the first reset edge.
                 if self.get("o_line_g_valid"):
-                    grant = unpack(self.get("o_line_g"), (3, 9, 6, self.p, 256, 1))
+                    grant = unpack(
+                        self.get("o_line_g"), (3, 9, 6, self.p, 256, 1, CTAG_BITS)
+                    )
                     self.line_grants.append(grant)
                     if self.auto_complete_line:
                         self._line_c_queue.append(
@@ -434,7 +467,7 @@ class ClusterMemoryBench:
                 ):
                     pkt = unpack(
                         int(self.tier.home_fast_d.value),
-                        (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256),
+                        (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS),
                     )
                     self.fast_admits.append((self.cycle, pkt[0], pkt[2]))
                 if int(self.tier.home_d_valid.value) and int(
@@ -442,13 +475,13 @@ class ClusterMemoryBench:
                 ):
                     pkt = unpack(
                         int(self.tier.home_d.value),
-                        (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256),
+                        (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS),
                     )
                     self.d_admits.append((self.cycle, pkt[0], pkt[2]))
                 if int(self.tier.pf_d_valid.value) and int(self.tier.pf_d_ready.value):
                     pkt = unpack(
                         int(self.tier.pf_d.value),
-                        (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256),
+                        (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS),
                     )
                     self.pf_offers.append((self.cycle, pkt[2]))
                 if self.get("i_coherent_d_valid") and self.get("o_coherent_d_ready"):
@@ -456,7 +489,7 @@ class ClusterMemoryBench:
 
             await self.set(i_clk=1)
             await self.set(i_clk=0)
-            assert not self.get("o_cache_fatal")
+            assert self.fatal_expected or not self.get("o_cache_fatal")
             self.cycle += 1
 
     async def hart_gets(
@@ -511,7 +544,10 @@ class ClusterMemoryBench:
         else:
             raise AssertionError("DMA read timed out waiting for ready")
         await self.set(i_coherent_req_valid=0)
-        for _ in range(400):
+        # RVY: a read issued straight after a reset also waits for the tag
+        # controller's sweep.
+        limit = 400 + (4096 if hasattr(self.dut, "gen_tag_controller") else 0)
+        for _ in range(limit):
             if self.dma_responses:
                 rid, rdata, err = self.dma_responses.popleft()
                 assert rid == req_id and err == 0
@@ -526,6 +562,28 @@ class ClusterMemoryBench:
                 return
             await self.tick()
         raise AssertionError("L2 fills did not return to idle")
+
+
+@cocotb.test()
+async def reset_phase(dut: Any) -> None:
+    """Check one warm reset edge at the home, tag controller and fabric."""
+    b = ClusterMemoryBench(dut)
+    await b.reset()
+    tags = getattr(dut, "gen_tag_controller", None)
+    pulses = 0
+    for request in (1, 0, 0):
+        await b.set(i_clk=0, i_rst=request)
+        reset = int(dut.memory_fabric.i_rst.value)
+        pulses += reset
+        assert int(b.tier.home.rst_leaf.value) & 1 == reset
+        assert int(dut.link_down_req.i_rst.value) == reset
+        assert int(dut.link_down_resp.i_rst.value) == reset
+        if tags is not None:
+            assert int(tags.tag_controller.i_rst.value) == reset
+        await b.tick()
+        if tags is not None and reset:
+            assert not tags.tag_controller.o_ready.value and not tags.line_busy_q.value
+    assert pulses == 1
 
 
 async def _reuse_dma_id(dut: Any, addr: int, req_id: int, data: int) -> None:
@@ -577,7 +635,7 @@ async def _fatal_ingress(dut: Any, stop: str, write: bool) -> None:
     op = DMA_WRITE if write else DMA_READ
     edges: dict[str, int] = {}
     tid = arid = -1
-    d_widths = (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256)
+    d_widths = (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS)
 
     def record(event: str) -> None:
         assert event not in edges, (event, edges)
@@ -598,7 +656,7 @@ async def _fatal_ingress(dut: Any, stop: str, write: bool) -> None:
             packet = unpack(int(dma.o_d.value), d_widths)
             assert packet[:3] == (op, q, addr)
             assert packet[5] == (full if write else 0)
-            assert packet[-1] == (data if write else 0)
+            assert packet[9] == (data if write else 0)
             if int(dma.i_d_ready.value):
                 record("DMA D")
         if int(tier.home_d_valid.value):
@@ -622,7 +680,7 @@ async def _fatal_ingress(dut: Any, stop: str, write: bool) -> None:
         if b.get("i_coherent_r_valid") and b.get("o_coherent_r_ready"):
             record("R")
         if int(dma.i_g_valid.value) and int(dma.o_g_ready.value):
-            grant = unpack(int(dma.i_g.value), (3, 9, 6, b.p, 256, 1))
+            grant = unpack(int(dma.i_g.value), (3, 9, 6, b.p, 256, 1, CTAG_BITS))
             assert grant[0] == (GRANT_ACK if write else GRANT_DATA)
             assert grant[1:4] == (q, tid, addr) and not grant[5]
             assert write or grant[4] == b.expected_sector(addr)

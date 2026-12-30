@@ -20,7 +20,7 @@ import cocotb
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
 
 from cocotb_tests.axi.axi_models import AxiSlaveMemory
-from cocotb_tests.integration.test_ddr_dma_reset import _alias_program
+from cocotb_tests.integration.test_ddr_dma_reset import _alias_program, map_alias
 from cocotb_tests.integration.test_memory_cdc_late_alias_core_reset import (
     BYTE,
     MARKER,
@@ -29,6 +29,7 @@ from cocotb_tests.integration.test_memory_cdc_late_alias_core_reset import (
     _store_program,
 )
 from cocotb_tests.integration.test_platform_dma_reset import _start_dma
+from config import RVY
 from encoders.instruction_encode import enc_i_load
 
 
@@ -71,8 +72,7 @@ async def _wait_for_alias_acceptance(
     ram.max_latency = 1
     ram.mem.update({n: b for n, b in enumerate(cold_line)})
     # Sv39 root entry 1 maps VA 0x4000_0000 to TARGET with PBMT=NC.
-    leaf = (1 << 61) | ((TARGET >> 12) << 10) | 0xC7
-    ram.mem.update({0x1008 + n: b for n, b in enumerate(leaf.to_bytes(8, "little"))})
+    map_alias(ram, TARGET)
 
     master = dut.cpu.cluster_memory.memory_fabric.master
     for _ in range(LIMIT):
@@ -628,3 +628,127 @@ async def store_late_alias_core_reset(dut: Any) -> None:
 async def store_multi_cycle_reset_at_acceptance(dut: Any, reset_cycles: int) -> None:
     """Two- and twenty-cycle resets abort the store and keep stale ID 32 draining."""
     await _run_store_case(dut, "edge0", reset_cycles=reset_cycles)
+
+
+@cocotb.test(timeout_time=400, timeout_unit="us")
+@cocotb.parametrize(
+    write=[False, True], reset_cycles=[1, 2, 20], reset_again=[False, True]
+)
+async def queued_alias_across_reset(
+    dut: Any, write: bool, reset_cycles: int, reset_again: bool
+) -> None:
+    """Start an alias access after the CPU reset that it was queued across.
+
+    The home was reset, so the access needs a line fill through the same bus
+    master that still owes its answer. With reset_again a second reset meets
+    that fill. The boot must follow in every case. An RVY build also clears
+    the low RAM's tags before the boot: tags that the old epoch leaves there
+    after the reset must be gone when the first new request may leave.
+    """
+    image = _store_program() if write else _alias_dword_program()
+    ram = await _start_dma(dut, dut.i_clk, image=image, reset_ddr=True)
+    ram.ready_bias = 1.0
+    ram.max_latency = 1
+    data = bytes((BYTE, NEIGHBOR)) if write else WORD64.to_bytes(8, "little")
+    ram.mem.update(dict(enumerate(data)))
+    map_alias(ram, TARGET)
+    soc = dut.soc
+    fabric = dut.cpu.cluster_memory.memory_fabric
+    master = fabric.master
+    tags = soc.gen_bram_window_tags.bram_tags if RVY else None
+
+    async def pulse() -> None:
+        dut.i_rst.value = 1
+        for _ in range(reset_cycles):
+            await RisingEdge(dut.i_clk)
+        await Timer(1, unit="ps")
+        dut.i_rst.value = 0
+        for _ in range(8):
+            await RisingEdge(dut.i_clk)
+            await Timer(1, unit="ps")
+            if not int(soc.rst_core.value) and not int(dut.cpu_rst.value):
+                return
+        raise AssertionError("The reset did not end")
+
+    for _ in range(LIMIT):
+        await FallingEdge(dut.i_clk)
+        if (
+            int(master.i_req_valid.value)
+            and int(master.o_req_ready.value)
+            and int(master.i_req_addr.value) == ALIAS
+        ):
+            break
+    else:
+        raise AssertionError("The alias access did not reach the bus master")
+    assert int(master.i_req_id.value) == 32
+    assert int(master.i_req_write.value) == write
+    await RisingEdge(dut.i_clk)
+    await Timer(1, unit="ps")
+    # Keep the access queued in the SoC until the reset has ended.
+    soc.bus_slave.local_busy_q.value = 1
+    await pulse()
+    assert int(master.stale_q.value) == 1 << 32
+    if tags is not None:
+        for _ in range(LIMIT):
+            if not int(tags.o_sweeping.value):
+                break
+            await RisingEdge(dut.i_clk)
+            await Timer(1, unit="ps")
+        full = (1 << len(tags.tags[0])) - 1
+        for row in range(1 << len(tags.sweep_q)):
+            tags.tags[row].value = full
+    if reset_again:
+        ram.ready_bias = 0.0
+    soc.bus_slave.local_busy_q.value = 0
+
+    if reset_again:
+        for _ in range(LIMIT):
+            await RisingEdge(dut.i_clk)
+            await Timer(1, unit="ps")
+            if int(master.pending_q.value) & 0xFFFF_FFFF:
+                break
+        else:
+            raise AssertionError("The drained access did not ask for its line")
+        assert int(master.stale_q.value) == 1 << 32
+        await pulse()
+        stale = int(master.stale_q.value)
+        assert stale & 0xFFFF_FFFF, f"the fill is not owed: {stale:#x}"
+        ram.ready_bias = 1.0
+
+    cleared = live = False
+    for _ in range(4 * LIMIT):
+        await FallingEdge(dut.i_clk)
+        stale = int(master.stale_q.value)
+        if tags is not None:
+            if stale:
+                assert not int(master.o_tag_clear_req.value)
+            if not cleared and int(master.tags_cleared_q.value):
+                cleared = True
+                left = [
+                    row
+                    for row in range(1 << len(tags.sweep_q))
+                    if int(tags.tags[row].value)
+                ]
+                assert not left, f"tags of the old epoch in rows {left[:8]}"
+        if live and int(fabric.o_data_resp_valid.value):
+            break
+        if (
+            not stale
+            and int(dut.axi_arvalid.value)
+            and int(dut.axi_arready.value)
+            and int(dut.axi_araddr.value) == ALIAS
+        ):
+            live = True
+    else:
+        raise AssertionError(
+            f"No live alias read after the reset: stale={stale:#x}, DDR reads={ram.reads}"
+        )
+    assert int(fabric.o_data_resp_ok.value) and not ram.violations
+    value = int(fabric.o_data_resp_data.value)
+    if write:
+        # The second reset may cancel the store, but not half of it.
+        stored = {STORED, BYTE} if reset_again else {STORED}
+        assert value & 0xFFFF in {NEIGHBOR << 8 | byte for byte in stored}, hex(value)
+    else:
+        assert value & ((1 << 64) - 1) == WORD64
+    assert cleared or tags is None

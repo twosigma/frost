@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_csr_caps_proof_rejects_mutation[wr_keep_tag = s1_cap.ctag && !s1_cap.meta[riscv_pkg::YMetaCT] &&-wr_keep_tag = s1_cap.ctag &&-tvec_never_sealed]": {
+    "seconds": 3.93,
+    "source": "local-rvy-formal"
+  }
+}

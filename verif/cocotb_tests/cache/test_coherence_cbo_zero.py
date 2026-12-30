@@ -28,7 +28,7 @@ from cocotb.triggers import First, RisingEdge
 from cocotb_tests.cache.sector_race import RaceCluster
 
 from cocotb_tests.cache.test_coherence_cluster import Cluster
-from cocotb_tests.cache.test_coherence_home import unpack
+from cocotb_tests.cache.test_coherence_home import CTAG_BITS, unpack
 
 BLOCK = 64
 PATTERN = 0x1122334455667788
@@ -314,7 +314,9 @@ async def cbo_zero_with_dma_traffic_on_both_sectors(dut: Any) -> None:
 async def _expect_store_request(b: ZeroCluster, addr: int, *, zero: bool) -> None:
     """Check the home admission on either D port and record its cycle."""
     await b.wait("home_d_taken")
-    opcode, q, address, _ = unpack(b.get("home_d_taken_d"), (4, 9, b.p, 299))
+    opcode, q, address, _ = unpack(
+        b.get("home_d_taken_d"), (4, 9, b.p, 299 + CTAG_BITS)
+    )
     assert opcode == (10 if zero else 1) and address == addr
     b.dut._log.info(
         "cycle %d %s %#x q=%#x", b.cycle, "GetMZero" if zero else "GetM", addr, q
@@ -345,7 +347,9 @@ async def _zero_behind_miss(b: ZeroCluster, block: int) -> int:
     await b.cbo_zero(block)
     await _expect_store_request(b, block, zero=True)
     await b.wait("g_valid", limit=50)
-    opcode, _, tid, addr, _, error = unpack(b.get("grant"), (3, 9, 6, b.p, 256, 1))
+    opcode, _, tid, addr, _, error, _ = unpack(
+        b.get("grant"), (3, 9, 6, b.p, 256, 1, CTAG_BITS)
+    )
     assert opcode == (6 if b.line == BLOCK else 2)
     assert addr == block and not error and b.get("g_ready")
     b.dut._log.info("cycle %d zero grant %#x tid=%d", b.cycle, block, tid)
@@ -362,7 +366,7 @@ async def cbo_zero_upper_read_after_writeback(dut: Any) -> None:
     block = 0x80000000
     await _zero_behind_miss(b, block)
     await b.wait("w_valid")
-    put = unpack(b.get("put"), (1, 1, 1, b.p, 256, 1))
+    put = unpack(b.get("put"), (1, 1, 1, b.p, 256, 1, CTAG_BITS))
     assert put[3:5] == (block + 32, PATTERN)
     await b.wait("w_ready")
     assert b.get("w_valid")
@@ -386,7 +390,7 @@ async def cbo_zero_queued_upper_read(dut: Any) -> None:
     # that acquisition so the DMA read must still see all 32 bytes zero.
     if b.line == 32:
         await b.wait("w_valid")
-        put = unpack(b.get("put"), (1, 1, 1, b.p, 256, 1))
+        put = unpack(b.get("put"), (1, 1, 1, b.p, 256, 1, CTAG_BITS))
         assert put[3:5] == (upper, PATTERN)
         await b.wait("w_ready")
         assert b.get("w_valid")
@@ -414,7 +418,9 @@ async def cbo_zero_queued_upper_read(dut: Any) -> None:
             preds = int(slots.predecessors_q[dma_mask.bit_length() - 1].value)
             ordered |= preds == 1 << tid
         if b.get("home_d_taken"):
-            op, _, addr, _ = unpack(b.get("home_d_taken_d"), (4, 9, b.p, 299))
+            op, _, addr, _ = unpack(
+                b.get("home_d_taken_d"), (4, 9, b.p, 299 + CTAG_BITS)
+            )
             assert op == 7 and addr == upper and not dma_mask
             dma_mask = 1 << int(slots.main_free_index.value)
             if b.line == BLOCK:
@@ -423,7 +429,7 @@ async def cbo_zero_queued_upper_read(dut: Any) -> None:
                 "cycle %d queued DMA read %#x behind tid=%d", b.cycle, upper, tid
             )
         if b.get("w_valid") and b.get("w_ready"):
-            put = unpack(b.get("put"), (1, 1, 1, b.p, 256, 1))
+            put = unpack(b.get("put"), (1, 1, 1, b.p, 256, 1, CTAG_BITS))
             if put[3] == upper:
                 assert put[4] == PATTERN
                 assert b.line == BLOCK and dma_mask and not put_taken

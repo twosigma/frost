@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Check primary opcodes and port-1 shift amounts in the dual-issue RS.
+"""Check primary opcodes and registered shift amounts in the dual-issue RS.
 
 Barrel shifts and rotates use imm[5:0] for immediate forms and the final
 src2_value[5:0] for register forms.
@@ -23,6 +23,8 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import Timer
+
+from config import RVY
 
 from .rs_interface import RSInterface, unpack_rs_issue
 from ..fu_shims.fp_shim_interface import _parse_instr_op_enum
@@ -117,6 +119,27 @@ async def test_every_barrel_amount_and_operation(dut: Any) -> None:
             assert packet["imm"] == 63 - amount
             expected = 63 - amount if name in IMMEDIATE_OPS else amount
             assert int(dut.o_issue_shift_amount_2.value) == expected, (name, amount)
+            if RVY:
+                await iface.reset_dut()
+                iface.drive_dispatch(
+                    rob_tag=3,
+                    op=OPS[name],
+                    src1_ready=True,
+                    src2_ready=True,
+                    src2_value=amount,
+                    imm=63 - amount,
+                    use_imm=bool(amount & 1),
+                )
+                await iface.step()
+                iface.clear_dispatch()
+                dut.i_fu_ready.value = 1
+                await iface.step()
+                packet = unpack_rs_issue(int(dut.o_issue.value))
+                assert packet["valid"] and packet["rob_tag"] == 3
+                assert int(dut.o_issue_shift_amount.value) == expected, (name, amount)
+                dut.i_fu_ready.value = 0
+                await iface.step()
+                assert int(dut.o_issue_shift_amount.value) == expected, (name, amount)
 
 
 @cocotb.test()

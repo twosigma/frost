@@ -12,6 +12,8 @@ coh_completions_partition2_cover covers partition2 base
 coh_completions_fast_cover covers plain fast base
 coh_completions_fast_late_cover covers plain fast late base
 coh_if_pair_cover covers if_pair plain
+coh_completions_rvy_prove proof plain base rvy
+coh_completions_rvy_cover covers plain base rvy
 
 [options]
 proof: mode prove
@@ -34,6 +36,7 @@ proof: abc pdr
 covers: smtbmc boolector
 
 [script]
+rvy: verilog_defines -D FROST_RVY=1
 read -formal -sv coherence_seat_select.sv coherence_work_select.sv
 read -sv coherence_pkg.sv coherence_home_endpoint.sv coherence_d_arbiter.sv
 ~pairs: read -formal -sv coherence_home_completions.sv
@@ -76,6 +79,11 @@ coh_completions_fast_late_cover: select -assert-count 197 t:$check r:FLAVOR=asse
 fast: select -assert-count 11 t:$check r:FLAVOR=cover %i
 coh_completions_fast_partition_prove: select -assert-count 196 t:$check r:FLAVOR=assert %i
 if_pair: select -assert-count 4 t:$check r:FLAVOR=cover %i
+# RVY: each task's assert and cover counts after its script.
+coh_completions_rvy_cover: select -assert-count 190 t:$check r:FLAVOR=assert %i
+coh_completions_rvy_cover: select -assert-count 9 t:$check r:FLAVOR=cover %i
+coh_completions_rvy_prove: select -assert-count 190 t:$check r:FLAVOR=assert %i
+coh_completions_rvy_prove: select -assert-count 9 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/lib/cache/coherence_l2_index.svh

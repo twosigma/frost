@@ -31,13 +31,31 @@ module instr_decoder #(
     parameter int unsigned VLEN = 256
 ) (
     input  riscv_pkg::instr_t    i_instr,
-    // cbo.inval executes as cbo.flush (CBIE = 01 at a less privileged level,
-    // see csr_file), so it decodes as CBO_FLUSH.
+    // csr_file selects CBO_FLUSH for every permitted cbo.inval, including
+    // when CBIE reads 11.
     input  logic                 i_cbo_inval_flush = 1'b0,
+`ifdef FROST_RVY_HYBRID
+    // Zyhybrid: the pointer mode (1 for Integer Pointer Mode) and the
+    // effective Y enable (riscv-priv-integration.adoc, "Y Enable"), which
+    // change only at a flush.
+    input  logic                 i_rvy_int_mode = 1'b0,
+    input  logic                 i_rvy_y_enabled = 1'b1,
+`endif
     output riscv_pkg::instr_op_e o_instr_op,
     output logic                 o_illegal
 );
   localparam logic [2:0] ZvvmEnabled = riscv_pkg::zvvm_datapaths(VECTOR, VLEN);
+
+  // The pointer mode and the Y enable; constant in the builds without
+  // Zyhybrid, which are always in Capability Pointer Mode with RVY.
+  logic rvy_int_mode, rvy_y_enabled;
+`ifdef FROST_RVY_HYBRID
+  assign rvy_int_mode  = i_rvy_int_mode;
+  assign rvy_y_enabled = i_rvy_y_enabled;
+`else
+  assign rvy_int_mode  = 1'b0;
+  assign rvy_y_enabled = 1'b1;
+`endif
 
   // The enabled tile forms use mew 1 and take priority over ordinary
   // vector memory decode. The following VLOAD and VSTORE forms use a
@@ -461,6 +479,18 @@ module instr_decoder #(
           5'b11100: o_instr_op = riscv_pkg::AMOMAXU;
           default: o_illegal = 1'b1;
         endcase
+      // RVY: Zabhlrsc. funct3=000 (.B) and 001 (.H) define LR and SC only
+      // (riscv-cheri a-st-ext.adoc: required with RVY and Zalrsc); the Zabha
+      // byte and halfword AMOs stay illegal. Without RVY the arm does not
+      // exist.
+      else if (riscv_pkg::RVY && (i_instr.funct3 == 3'b000 || i_instr.funct3 == 3'b001))
+        unique case (i_instr.funct7[6:2])  // funct5
+          5'b00010:
+          if (i_instr.source_reg_2 == 5'b0) o_instr_op = riscv_pkg::LR;
+          else o_illegal = 1'b1;
+          5'b00011: o_instr_op = riscv_pkg::SC;
+          default: o_illegal = 1'b1;
+        endcase
       else o_illegal = 1'b1;
 
       // =========================================================================
@@ -774,11 +804,151 @@ module instr_decoder #(
         default: o_illegal = 1'b1;
       endcase
 
+`ifdef FROST_RVY
+      // RVY capability operations (riscv-cheri, "RVY instruction encodings"),
+      // with Zylg. Every encoding of this opcode that is not listed is
+      // illegal: Zyseal's YUNSEALT and Zybndsrdw's YBNDSRDW, which are not
+      // implemented, and the Zyhybrid forms (YMODEW and YMODESW at funct7
+      // 0101011, YMODER at funct5 00110) unless the build is the hybrid one.
+      // With Zyhybrid the opcode is RVY's only while the Y enable is set;
+      // otherwise it is custom-3 again, which FROST leaves illegal.
+      riscv_pkg::OPC_RVY_A:
+      if (!rvy_y_enabled) o_illegal = 1'b1;
+      else begin
+        unique case (i_instr.funct3)
+          3'b000:
+          unique case (i_instr.funct7)
+            // funct7[2:0] names the capability operands: rs2, rs1, rd.
+            7'b0000001: o_instr_op = riscv_pkg::YHIW;
+            // YADD with rs2 = x0 is YMV.
+            7'b0000011:
+            o_instr_op = (i_instr.source_reg_2 == 5'd0) ? riscv_pkg::YMV : riscv_pkg::YADD;
+            7'b0001011: o_instr_op = riscv_pkg::YADDRW;
+            7'b0010011: o_instr_op = riscv_pkg::YPERMC;
+            7'b0011011: o_instr_op = riscv_pkg::YBNDSW;
+            7'b0100011: o_instr_op = riscv_pkg::YBNDSRW;
+            7'b0000101: o_instr_op = riscv_pkg::YSH1ADD;
+            7'b0001101: o_instr_op = riscv_pkg::YSH2ADD;
+            7'b0010101: o_instr_op = riscv_pkg::YSH3ADD;
+            7'b0011101: o_instr_op = riscv_pkg::YSH4ADD;
+            7'b0100101: o_instr_op = riscv_pkg::YSH1ADD_UW;
+            7'b0101101: o_instr_op = riscv_pkg::YSH2ADD_UW;
+            7'b0110101: o_instr_op = riscv_pkg::YSH3ADD_UW;
+            7'b0111101: o_instr_op = riscv_pkg::YSH4ADD_UW;
+            7'b0000110: o_instr_op = riscv_pkg::YEQ;
+            7'b0001110: o_instr_op = riscv_pkg::YSS;
+            7'b0000111: o_instr_op = riscv_pkg::YUNSEALS;
+            7'b0001111: o_instr_op = riscv_pkg::YBLD;
+            // YSEALE defines rs1 as 0.
+            7'b0010111:
+            if (i_instr.source_reg_1 == 5'd0) o_instr_op = riscv_pkg::YSEALE;
+            else o_illegal = 1'b1;
+`ifdef FROST_RVY_HYBRID
+            // Zyhybrid's YMODEW defines rd as not x0: with rd = x0 the funct7
+            // holds YMODESW, which changes the PCC's pointer mode and is
+            // decoded as FENCE.I: it retires alone with a full flush and a
+            // refetch at the next instruction, so the mode changes only at a
+            // flush (cpu_ooo installs the new mode from the committed
+            // instruction's bits, riscv_pkg::rvy_insn_is_ymodesw).
+            7'b0101011:
+            if (i_instr.dest_reg != 5'd0) o_instr_op = riscv_pkg::YMODEW;
+            else if (riscv_pkg::rvy_insn_is_ymodesw(i_instr)) o_instr_op = riscv_pkg::FENCE_I;
+            else o_illegal = 1'b1;
+`endif
+            // One-operand forms: bits 24:20 select the operation.
+            7'b1111000:
+            if (i_instr.source_reg_2 == 5'd0) o_instr_op = riscv_pkg::YAMASK;
+            else o_illegal = 1'b1;
+            7'b1111010:
+            unique case (i_instr.source_reg_2)
+              5'b00000: o_instr_op = riscv_pkg::YBASER;
+              5'b00001: o_instr_op = riscv_pkg::YPERMR;
+              5'b00010: o_instr_op = riscv_pkg::YTOPR;
+              5'b00011: o_instr_op = riscv_pkg::YLENR;
+              5'b00100: o_instr_op = riscv_pkg::YTAGR;
+              5'b00101: o_instr_op = riscv_pkg::YTYPER;
+              5'b00111: o_instr_op = riscv_pkg::YHIR;
+`ifdef FROST_RVY_HYBRID
+              5'b00110: o_instr_op = riscv_pkg::YMODER;
+`endif
+              default:  o_illegal = 1'b1;
+            endcase
+            default: o_illegal = 1'b1;
+          endcase
+          // LY (I-type) and SY (S-type): the capability load and store are
+          // the LOAD and STORE operations at capability width, which dispatch
+          // marks from this opcode and funct3 (riscv_pkg::rvy_is_cap_mem).
+          3'b001: o_instr_op = riscv_pkg::LOAD;
+          3'b010: o_instr_op = riscv_pkg::STORE;
+          // LR.Y, SC.Y and AMOSWAP.Y (R-type, funct5 in bits 31:27, aq and rl
+          // in bits 26:25): the LR, SC and AMOSWAP operations at capability
+          // width, marked as LY and SY are. LR.Y's rs2 field is 0.
+          3'b011:
+          unique case (i_instr.funct7[6:2])
+            5'b00010:
+            if (i_instr.source_reg_2 == 5'd0) o_instr_op = riscv_pkg::LR;
+            else o_illegal = 1'b1;
+            5'b00011: o_instr_op = riscv_pkg::SC;
+            5'b00001: o_instr_op = riscv_pkg::AMOSWAP;
+            default: o_illegal = 1'b1;
+          endcase
+          // YADDI and YBNDSWI are YADD and YBNDSW with an immediate, which
+          // dispatch selects by funct3.
+          3'b100: o_instr_op = riscv_pkg::YADD;
+          // YBNDSWI: bits 31:29 are 111 and bits 28:20 the 9-bit immediate.
+          3'b101:
+          if (i_instr.funct7[6:4] == 3'b111) o_instr_op = riscv_pkg::YBNDSW;
+          else o_illegal = 1'b1;
+          default: o_illegal = 1'b1;
+        endcase
+      end
+`endif
+
       default: begin
         o_instr_op = riscv_pkg::ADDI;
         o_illegal  = 1'b1;
       end
     endcase
+
+    // RVY: a memory access is authorised by the capability in its base
+    // register, and x0 holds the NULL capability, so every load, store and
+    // atomic encoding with rs1 = x0 is reserved (riscv-cheri, "Capability
+    // Checks"; the Sail's valid_mem_base_reg) and decoded as illegal, LY, SY
+    // and the capability atomics included. The vector loads and stores share
+    // the FP opcodes. The cache-block operations (MISC-MEM funct3 010:
+    // CBO.CLEAN, CBO.FLUSH, CBO.INVAL and CBO.ZERO) are authorised the same
+    // way; prefetch is a hint on OP-IMM and stays a no-op. In Integer Pointer
+    // Mode the authority is ddc and rs1 = x0 is an address of zero, so the
+    // encodings are legal there.
+    if (riscv_pkg::RVY && !rvy_int_mode && (i_instr.source_reg_1 == 5'd0) &&
+        ((i_instr.opcode == riscv_pkg::OPC_LOAD) || (i_instr.opcode == riscv_pkg::OPC_STORE) ||
+         (i_instr.opcode == riscv_pkg::OPC_LOAD_FP) ||
+         (i_instr.opcode == riscv_pkg::OPC_STORE_FP) ||
+         (i_instr.opcode == riscv_pkg::OPC_AMO) ||
+         ((i_instr.opcode == riscv_pkg::OPC_MISC_MEM) && (i_instr.funct3 == 3'b010)) ||
+        // LY, SY, LR.Y, SC.Y and AMOSWAP.Y (the test of
+        // riscv_pkg::rvy_is_cap_mem, written out: a function call here would
+        // exist without RVY).
+        ((i_instr.opcode == riscv_pkg::OPC_RVY_A) &&
+          ((i_instr.funct3 == 3'b001) || (i_instr.funct3 == 3'b010) ||
+           (i_instr.funct3 == 3'b011))))) begin
+      o_illegal = 1'b1;
+    end
+
+    // Zyhybrid: with the Y enable clear, the CSRs RVY adds do not exist
+    // (riscv-priv-integration.adoc, "Y Enable"), so a CSR instruction naming
+    // one is illegal: the thread identifier capabilities and the debug root
+    // capability with its selector, and ddc.
+    if (riscv_pkg::RVYHybrid && !rvy_y_enabled && (i_instr.opcode == riscv_pkg::OPC_CSR) &&
+        (i_instr.funct3[1:0] != 2'b00) &&
+        (({i_instr.funct7, i_instr.source_reg_2} == riscv_pkg::CsrDdc) ||
+         ({i_instr.funct7, i_instr.source_reg_2} == riscv_pkg::CsrMtidc) ||
+         ({i_instr.funct7, i_instr.source_reg_2} == riscv_pkg::CsrStidc) ||
+         ({i_instr.funct7, i_instr.source_reg_2} == riscv_pkg::CsrUtidc) ||
+         ({i_instr.funct7, i_instr.source_reg_2} == riscv_pkg::CsrDrootcsel) ||
+         ({i_instr.funct7, i_instr.source_reg_2} == riscv_pkg::CsrDrootc))) begin
+      o_illegal = 1'b1;
+    end
 
     // Reserved rounding mode check: rm=101 and rm=110 are reserved per RISC-V spec.
     // FP instructions that use funct3 as sub-operation (FSGNJ, FMIN/FMAX, FEQ/FLT/FLE,

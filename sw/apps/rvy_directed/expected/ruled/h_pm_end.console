@@ -1,0 +1,150 @@
+h_pm_end: the end of the masked space, and Sv39
+  PASS: Bare, 2^57: ld, last doubleword: cause
+  PASS: Bare, 2^57: ld, last doubleword: tval
+  PASS: Bare, 2^57: ld, last doubleword: mepc
+  PASS: Bare, 2^57: sd, last doubleword: cause
+  PASS: Bare, 2^57: sd, last doubleword: tval
+  PASS: Bare, 2^57: sd, last doubleword: mepc
+  PASS: Bare, 2^57: ld, past the end, ddc to the end: cause
+  PASS: Bare, 2^57: ld, past the end, ddc to the end: tval
+  PASS: Bare, 2^57: ld, past the end, ddc to the end: mepc
+  PASS: Bare, 2^57: ld, past the end, ddc past the end: cause
+  PASS: Bare, 2^57: ld, past the end, ddc past the end: tval
+  PASS: Bare, 2^57: ld, past the end, ddc past the end: mepc
+  PASS: Bare, 2^57: sd, past the end, ddc past the end: cause
+  PASS: Bare, 2^57: sd, past the end, ddc past the end: tval
+  PASS: Bare, 2^57: sd, past the end, ddc past the end: mepc
+  PASS: Bare, 2^57: sh, past the end, ddc past the end: cause
+  PASS: Bare, 2^57: sh, past the end, ddc past the end: tval
+  PASS: Bare, 2^57: sh, past the end, ddc past the end: mepc
+  PASS: Bare, 2^57: ld, past the end, infinite ddc: cause
+  PASS: Bare, 2^57: ld, past the end, infinite ddc: tval
+  PASS: Bare, 2^57: ld, past the end, infinite ddc: mepc
+  PASS: Bare, 2^57: lw, up to the end: cause
+  PASS: Bare, 2^57: lw, up to the end: tval
+  PASS: Bare, 2^57: lw, up to the end: mepc
+  PASS: Bare, 2^57: cbo.zero, last block: cause
+  PASS: Bare, 2^57: cbo.zero, last block: tval
+  PASS: Bare, 2^57: cbo.zero, last block: mepc
+  PASS: Bare, 2^57: ld, offset over the end: no trap
+  PASS: Bare, 2^57: ld, offset over the end: data
+  PASS: Bare, 2^57: ld, offset over the end, out of bounds: cause
+  PASS: Bare, 2^57: ld, offset over the end, out of bounds: tval
+  PASS: Bare, 2^57: ld, offset over the end, out of bounds: mepc
+  PASS: Bare, 2^57: ld, offset below 0: cause
+  PASS: Bare, 2^57: ld, offset below 0: tval
+  PASS: Bare, 2^57: ld, offset below 0: mepc
+  PASS: Bare, 2^57: ld, offset below 0, ddc around -8: cause
+  PASS: Bare, 2^57: ld, offset below 0, ddc around -8: tval
+  PASS: Bare, 2^57: ld, offset below 0, ddc around -8: mepc
+  PASS: Bare, 2^48: ld, last doubleword: cause
+  PASS: Bare, 2^48: ld, last doubleword: tval
+  PASS: Bare, 2^48: ld, last doubleword: mepc
+  PASS: Bare, 2^48: sd, last doubleword: cause
+  PASS: Bare, 2^48: sd, last doubleword: tval
+  PASS: Bare, 2^48: sd, last doubleword: mepc
+  PASS: Bare, 2^48: ld, past the end, ddc to the end: cause
+  PASS: Bare, 2^48: ld, past the end, ddc to the end: tval
+  PASS: Bare, 2^48: ld, past the end, ddc to the end: mepc
+  PASS: Bare, 2^48: ld, past the end, ddc past the end: cause
+  PASS: Bare, 2^48: ld, past the end, ddc past the end: tval
+  PASS: Bare, 2^48: ld, past the end, ddc past the end: mepc
+  PASS: Bare, 2^48: sd, past the end, ddc past the end: cause
+  PASS: Bare, 2^48: sd, past the end, ddc past the end: tval
+  PASS: Bare, 2^48: sd, past the end, ddc past the end: mepc
+  PASS: Bare, 2^48: sh, past the end, ddc past the end: cause
+  PASS: Bare, 2^48: sh, past the end, ddc past the end: tval
+  PASS: Bare, 2^48: sh, past the end, ddc past the end: mepc
+  PASS: Bare, 2^48: ld, past the end, infinite ddc: cause
+  PASS: Bare, 2^48: ld, past the end, infinite ddc: tval
+  PASS: Bare, 2^48: ld, past the end, infinite ddc: mepc
+  PASS: Bare, 2^48: lw, up to the end: cause
+  PASS: Bare, 2^48: lw, up to the end: tval
+  PASS: Bare, 2^48: lw, up to the end: mepc
+  PASS: Bare, 2^48: cbo.zero, last block: cause
+  PASS: Bare, 2^48: cbo.zero, last block: tval
+  PASS: Bare, 2^48: cbo.zero, last block: mepc
+  PASS: Bare, 2^48: ld, offset over the end: no trap
+  PASS: Bare, 2^48: ld, offset over the end: data
+  PASS: Bare, 2^48: ld, offset over the end, out of bounds: cause
+  PASS: Bare, 2^48: ld, offset over the end, out of bounds: tval
+  PASS: Bare, 2^48: ld, offset over the end, out of bounds: mepc
+  PASS: Bare, 2^48: ld, offset below 0: cause
+  PASS: Bare, 2^48: ld, offset below 0: tval
+  PASS: Bare, 2^48: ld, offset below 0: mepc
+  PASS: Bare, 2^48: ld, offset below 0, ddc around -8: cause
+  PASS: Bare, 2^48: ld, offset below 0, ddc around -8: tval
+  PASS: Bare, 2^48: ld, offset below 0, ddc around -8: mepc
+  PASS: Sv39, PMLEN 7: ld, low half: no trap
+  PASS: Sv39, PMLEN 7: ld, low half: data
+  PASS: Sv39, PMLEN 7: ld, low half, last byte out: cause
+  PASS: Sv39, PMLEN 7: ld, low half, last byte out: tval
+  PASS: Sv39, PMLEN 7: ld, low half, last byte out: mepc
+  PASS: Sv39, PMLEN 7: ld, upper half: no trap
+  PASS: Sv39, PMLEN 7: ld, upper half: data
+  PASS: Sv39, PMLEN 7: ld, upper half, last byte out: cause
+  PASS: Sv39, PMLEN 7: ld, upper half, last byte out: tval
+  PASS: Sv39, PMLEN 7: ld, upper half, last byte out: mepc
+  PASS: Sv39, PMLEN 7: sd, upper half: no trap
+  PASS: Sv39, PMLEN 7: sd, upper half: memory
+  PASS: Sv39, PMLEN 7: sd, upper half, last byte out: cause
+  PASS: Sv39, PMLEN 7: sd, upper half, last byte out: tval
+  PASS: Sv39, PMLEN 7: sd, upper half, last byte out: mepc
+  PASS: Sv39, PMLEN 7: amoadd.w, upper half, out: cause
+  PASS: Sv39, PMLEN 7: amoadd.w, upper half, out: tval
+  PASS: Sv39, PMLEN 7: amoadd.w, upper half, out: mepc
+  PASS: Sv39, PMLEN 7: ld, upper half, ddc around the low half: cause
+  PASS: Sv39, PMLEN 7: ld, upper half, ddc around the low half: tval
+  PASS: Sv39, PMLEN 7: ld, upper half, ddc around the low half: mepc
+  PASS: Sv39, PMLEN 7: ld, not canonical, infinite ddc: cause
+  PASS: Sv39, PMLEN 7: ld, not canonical, infinite ddc: tval
+  PASS: Sv39, PMLEN 7: ld, not canonical, infinite ddc: mepc
+  PASS: Sv39, PMLEN 7: sd, not canonical, infinite ddc: cause
+  PASS: Sv39, PMLEN 7: sd, not canonical, infinite ddc: tval
+  PASS: Sv39, PMLEN 7: sd, not canonical, infinite ddc: mepc
+  PASS: Sv39, PMLEN 7: ld, not canonical, ddc around it: cause
+  PASS: Sv39, PMLEN 7: ld, not canonical, ddc around it: tval
+  PASS: Sv39, PMLEN 7: ld, not canonical, ddc around it: mepc
+  PASS: Sv39, PMLEN 7: ld, offset over the end: cause
+  PASS: Sv39, PMLEN 7: ld, offset over the end: tval
+  PASS: Sv39, PMLEN 7: ld, offset over the end: mepc
+  PASS: Sv39, PMLEN 7: ld, across the end, finite ddc: cause
+  PASS: Sv39, PMLEN 7: ld, across the end, finite ddc: tval
+  PASS: Sv39, PMLEN 7: ld, across the end, finite ddc: mepc
+  PASS: Sv39, PMLEN 16: ld, low half: no trap
+  PASS: Sv39, PMLEN 16: ld, low half: data
+  PASS: Sv39, PMLEN 16: ld, low half, last byte out: cause
+  PASS: Sv39, PMLEN 16: ld, low half, last byte out: tval
+  PASS: Sv39, PMLEN 16: ld, low half, last byte out: mepc
+  PASS: Sv39, PMLEN 16: ld, upper half: no trap
+  PASS: Sv39, PMLEN 16: ld, upper half: data
+  PASS: Sv39, PMLEN 16: ld, upper half, last byte out: cause
+  PASS: Sv39, PMLEN 16: ld, upper half, last byte out: tval
+  PASS: Sv39, PMLEN 16: ld, upper half, last byte out: mepc
+  PASS: Sv39, PMLEN 16: sd, upper half: no trap
+  PASS: Sv39, PMLEN 16: sd, upper half: memory
+  PASS: Sv39, PMLEN 16: sd, upper half, last byte out: cause
+  PASS: Sv39, PMLEN 16: sd, upper half, last byte out: tval
+  PASS: Sv39, PMLEN 16: sd, upper half, last byte out: mepc
+  PASS: Sv39, PMLEN 16: amoadd.w, upper half, out: cause
+  PASS: Sv39, PMLEN 16: amoadd.w, upper half, out: tval
+  PASS: Sv39, PMLEN 16: amoadd.w, upper half, out: mepc
+  PASS: Sv39, PMLEN 16: ld, upper half, ddc around the low half: cause
+  PASS: Sv39, PMLEN 16: ld, upper half, ddc around the low half: tval
+  PASS: Sv39, PMLEN 16: ld, upper half, ddc around the low half: mepc
+  PASS: Sv39, PMLEN 16: ld, not canonical, infinite ddc: cause
+  PASS: Sv39, PMLEN 16: ld, not canonical, infinite ddc: tval
+  PASS: Sv39, PMLEN 16: ld, not canonical, infinite ddc: mepc
+  PASS: Sv39, PMLEN 16: sd, not canonical, infinite ddc: cause
+  PASS: Sv39, PMLEN 16: sd, not canonical, infinite ddc: tval
+  PASS: Sv39, PMLEN 16: sd, not canonical, infinite ddc: mepc
+  PASS: Sv39, PMLEN 16: ld, not canonical, ddc around it: cause
+  PASS: Sv39, PMLEN 16: ld, not canonical, ddc around it: tval
+  PASS: Sv39, PMLEN 16: ld, not canonical, ddc around it: mepc
+  PASS: Sv39, PMLEN 16: ld, offset over the end: cause
+  PASS: Sv39, PMLEN 16: ld, offset over the end: tval
+  PASS: Sv39, PMLEN 16: ld, offset over the end: mepc
+  PASS: Sv39, PMLEN 16: ld, across the end, finite ddc: cause
+  PASS: Sv39, PMLEN 16: ld, across the end, finite ddc: tval
+  PASS: Sv39, PMLEN 16: ld, across the end, finite ddc: mepc
+<<PASS>>

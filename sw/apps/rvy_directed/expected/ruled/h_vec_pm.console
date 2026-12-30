@@ -1,0 +1,157 @@
+h_vec_pm: vector accesses through tagged pointers
+  PASS: vlenb
+  PASS: PMLEN 7: vle64.v, exact bounds: no trap
+  PASS: PMLEN 7: vle64.v, exact bounds: vstart
+  PASS: PMLEN 7: vle64.v, exact bounds: data
+  PASS: PMLEN 7: vle64.v, element 3 out: cause
+  PASS: PMLEN 7: vle64.v, element 3 out: tval
+  PASS: PMLEN 7: vle64.v, element 3 out: mepc
+  PASS: PMLEN 7: vle64.v, element 3 out: vstart
+  PASS: PMLEN 7: vle64.v, element 3 out: data
+  PASS: PMLEN 7: vl1re64.v, element 3 out: cause
+  PASS: PMLEN 7: vl1re64.v, element 3 out: tval
+  PASS: PMLEN 7: vl1re64.v, element 3 out: mepc
+  PASS: PMLEN 7: vl1re64.v, element 3 out: vstart
+  PASS: PMLEN 7: vlse64.v, a tag per element: no trap
+  PASS: PMLEN 7: vlse64.v, a tag per element: vstart
+  PASS: PMLEN 7: vlse64.v, a tag per element: data
+  PASS: PMLEN 7: vlse64.v, element 3 out: cause
+  PASS: PMLEN 7: vlse64.v, element 3 out: tval
+  PASS: PMLEN 7: vlse64.v, element 3 out: mepc
+  PASS: PMLEN 7: vlse64.v, element 3 out: vstart
+  PASS: PMLEN 7: vluxei64.v, a tag per element: no trap
+  PASS: PMLEN 7: vluxei64.v, a tag per element: vstart
+  PASS: PMLEN 7: vluxei64.v, a tag per element: data
+  PASS: PMLEN 7: vluxei64.v, element 3 out: cause
+  PASS: PMLEN 7: vluxei64.v, element 3 out: tval
+  PASS: PMLEN 7: vluxei64.v, element 3 out: mepc
+  PASS: PMLEN 7: vluxei64.v, element 3 out: vstart
+  PASS: PMLEN 7: vluxei64.v from x0, element 3 out: cause
+  PASS: PMLEN 7: vluxei64.v from x0, element 3 out: tval
+  PASS: PMLEN 7: vluxei64.v from x0, element 3 out: mepc
+  PASS: PMLEN 7: vluxei64.v from x0, element 3 out: vstart
+  PASS: PMLEN 7: vlseg2e64.v, segment 1 field 1 out: cause
+  PASS: PMLEN 7: vlseg2e64.v, segment 1 field 1 out: tval
+  PASS: PMLEN 7: vlseg2e64.v, segment 1 field 1 out: mepc
+  PASS: PMLEN 7: vlseg2e64.v, segment 1 field 1 out: vstart
+  PASS: PMLEN 7: vlseg2e64.v, exact bounds: no trap
+  PASS: PMLEN 7: vlseg2e64.v, exact bounds: vstart
+  PASS: PMLEN 7: vlseg2e64.v, exact bounds: field 1
+  PASS: PMLEN 7: vle64ff.v, element 3 out: no trap
+  PASS: PMLEN 7: vle64ff.v, element 3 out: vstart
+  PASS: PMLEN 7: vle64ff.v, element 3 out: vl
+  PASS: PMLEN 7: vle64.v, element 3 out and masked off: no trap
+  PASS: PMLEN 7: vle64.v, element 3 out and masked off: vstart
+  PASS: PMLEN 7: vse64.v, element 3 out: cause
+  PASS: PMLEN 7: vse64.v, element 3 out: tval
+  PASS: PMLEN 7: vse64.v, element 3 out: mepc
+  PASS: PMLEN 7: vse64.v, element 3 out: vstart
+  PASS: PMLEN 7: vse64.v, element 3 out: memory
+  PASS: PMLEN 7: vsse64.v, element 3 out: cause
+  PASS: PMLEN 7: vsse64.v, element 3 out: tval
+  PASS: PMLEN 7: vsse64.v, element 3 out: mepc
+  PASS: PMLEN 7: vsse64.v, element 3 out: vstart
+  PASS: PMLEN 7: vsseg2e64.v, segment 1 field 1 out: cause
+  PASS: PMLEN 7: vsseg2e64.v, segment 1 field 1 out: tval
+  PASS: PMLEN 7: vsseg2e64.v, segment 1 field 1 out: mepc
+  PASS: PMLEN 7: vsseg2e64.v, segment 1 field 1 out: vstart
+  PASS: PMLEN 7: vse64.v, exact bounds: no trap
+  PASS: PMLEN 7: vse64.v, exact bounds: vstart
+  PASS: PMLEN 7: vse64.v, exact bounds: memory
+  PASS: PMLEN 7: low RAM: vle32.v, element 5 out: cause
+  PASS: PMLEN 7: low RAM: vle32.v, element 5 out: tval
+  PASS: PMLEN 7: low RAM: vle32.v, element 5 out: mepc
+  PASS: PMLEN 7: low RAM: vle32.v, element 5 out: vstart
+  PASS: PMLEN 7: low RAM: vse32.v, element 5 out: cause
+  PASS: PMLEN 7: low RAM: vse32.v, element 5 out: tval
+  PASS: PMLEN 7: low RAM: vse32.v, element 5 out: mepc
+  PASS: PMLEN 7: low RAM: vse32.v, element 5 out: vstart
+  PASS: PMLEN 7: vle64.v, ddc around the tagged address: cause
+  PASS: PMLEN 7: vle64.v, ddc around the tagged address: tval
+  PASS: PMLEN 7: vle64.v, ddc around the tagged address: mepc
+  PASS: PMLEN 7: vle64.v, ddc around the tagged address: vstart
+  PASS: PMLEN 7: vle64.v, masking off: cause
+  PASS: PMLEN 7: vle64.v, masking off: tval
+  PASS: PMLEN 7: vle64.v, masking off: mepc
+  PASS: PMLEN 7: vle64.v, masking off: vstart
+  PASS: PMLEN 7: capability mode, tagged: cause
+  PASS: PMLEN 7: capability mode, tagged: tval
+  PASS: PMLEN 7: capability mode, tagged: mepc
+  PASS: PMLEN 16: vle64.v, exact bounds: no trap
+  PASS: PMLEN 16: vle64.v, exact bounds: vstart
+  PASS: PMLEN 16: vle64.v, exact bounds: data
+  PASS: PMLEN 16: vle64.v, element 3 out: cause
+  PASS: PMLEN 16: vle64.v, element 3 out: tval
+  PASS: PMLEN 16: vle64.v, element 3 out: mepc
+  PASS: PMLEN 16: vle64.v, element 3 out: vstart
+  PASS: PMLEN 16: vle64.v, element 3 out: data
+  PASS: PMLEN 16: vl1re64.v, element 3 out: cause
+  PASS: PMLEN 16: vl1re64.v, element 3 out: tval
+  PASS: PMLEN 16: vl1re64.v, element 3 out: mepc
+  PASS: PMLEN 16: vl1re64.v, element 3 out: vstart
+  PASS: PMLEN 16: vlse64.v, a tag per element: no trap
+  PASS: PMLEN 16: vlse64.v, a tag per element: vstart
+  PASS: PMLEN 16: vlse64.v, a tag per element: data
+  PASS: PMLEN 16: vlse64.v, element 3 out: cause
+  PASS: PMLEN 16: vlse64.v, element 3 out: tval
+  PASS: PMLEN 16: vlse64.v, element 3 out: mepc
+  PASS: PMLEN 16: vlse64.v, element 3 out: vstart
+  PASS: PMLEN 16: vluxei64.v, a tag per element: no trap
+  PASS: PMLEN 16: vluxei64.v, a tag per element: vstart
+  PASS: PMLEN 16: vluxei64.v, a tag per element: data
+  PASS: PMLEN 16: vluxei64.v, element 3 out: cause
+  PASS: PMLEN 16: vluxei64.v, element 3 out: tval
+  PASS: PMLEN 16: vluxei64.v, element 3 out: mepc
+  PASS: PMLEN 16: vluxei64.v, element 3 out: vstart
+  PASS: PMLEN 16: vluxei64.v from x0, element 3 out: cause
+  PASS: PMLEN 16: vluxei64.v from x0, element 3 out: tval
+  PASS: PMLEN 16: vluxei64.v from x0, element 3 out: mepc
+  PASS: PMLEN 16: vluxei64.v from x0, element 3 out: vstart
+  PASS: PMLEN 16: vlseg2e64.v, segment 1 field 1 out: cause
+  PASS: PMLEN 16: vlseg2e64.v, segment 1 field 1 out: tval
+  PASS: PMLEN 16: vlseg2e64.v, segment 1 field 1 out: mepc
+  PASS: PMLEN 16: vlseg2e64.v, segment 1 field 1 out: vstart
+  PASS: PMLEN 16: vlseg2e64.v, exact bounds: no trap
+  PASS: PMLEN 16: vlseg2e64.v, exact bounds: vstart
+  PASS: PMLEN 16: vlseg2e64.v, exact bounds: field 1
+  PASS: PMLEN 16: vle64ff.v, element 3 out: no trap
+  PASS: PMLEN 16: vle64ff.v, element 3 out: vstart
+  PASS: PMLEN 16: vle64ff.v, element 3 out: vl
+  PASS: PMLEN 16: vle64.v, element 3 out and masked off: no trap
+  PASS: PMLEN 16: vle64.v, element 3 out and masked off: vstart
+  PASS: PMLEN 16: vse64.v, element 3 out: cause
+  PASS: PMLEN 16: vse64.v, element 3 out: tval
+  PASS: PMLEN 16: vse64.v, element 3 out: mepc
+  PASS: PMLEN 16: vse64.v, element 3 out: vstart
+  PASS: PMLEN 16: vse64.v, element 3 out: memory
+  PASS: PMLEN 16: vsse64.v, element 3 out: cause
+  PASS: PMLEN 16: vsse64.v, element 3 out: tval
+  PASS: PMLEN 16: vsse64.v, element 3 out: mepc
+  PASS: PMLEN 16: vsse64.v, element 3 out: vstart
+  PASS: PMLEN 16: vsseg2e64.v, segment 1 field 1 out: cause
+  PASS: PMLEN 16: vsseg2e64.v, segment 1 field 1 out: tval
+  PASS: PMLEN 16: vsseg2e64.v, segment 1 field 1 out: mepc
+  PASS: PMLEN 16: vsseg2e64.v, segment 1 field 1 out: vstart
+  PASS: PMLEN 16: vse64.v, exact bounds: no trap
+  PASS: PMLEN 16: vse64.v, exact bounds: vstart
+  PASS: PMLEN 16: vse64.v, exact bounds: memory
+  PASS: PMLEN 16: low RAM: vle32.v, element 5 out: cause
+  PASS: PMLEN 16: low RAM: vle32.v, element 5 out: tval
+  PASS: PMLEN 16: low RAM: vle32.v, element 5 out: mepc
+  PASS: PMLEN 16: low RAM: vle32.v, element 5 out: vstart
+  PASS: PMLEN 16: low RAM: vse32.v, element 5 out: cause
+  PASS: PMLEN 16: low RAM: vse32.v, element 5 out: tval
+  PASS: PMLEN 16: low RAM: vse32.v, element 5 out: mepc
+  PASS: PMLEN 16: low RAM: vse32.v, element 5 out: vstart
+  PASS: PMLEN 16: vle64.v, ddc around the tagged address: cause
+  PASS: PMLEN 16: vle64.v, ddc around the tagged address: tval
+  PASS: PMLEN 16: vle64.v, ddc around the tagged address: mepc
+  PASS: PMLEN 16: vle64.v, ddc around the tagged address: vstart
+  PASS: PMLEN 16: vle64.v, masking off: cause
+  PASS: PMLEN 16: vle64.v, masking off: tval
+  PASS: PMLEN 16: vle64.v, masking off: mepc
+  PASS: PMLEN 16: vle64.v, masking off: vstart
+  PASS: PMLEN 16: capability mode, tagged: cause
+  PASS: PMLEN 16: capability mode, tagged: tval
+  PASS: PMLEN 16: capability mode, tagged: mepc
+<<PASS>>

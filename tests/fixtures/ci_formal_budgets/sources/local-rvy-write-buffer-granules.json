@@ -1,0 +1,5 @@
+{
+  "local-rvy-write-buffer-granules": {
+    "description": "Completed runs of the write buffer's RVY proofs after the granule form of its load check, in the pinned frost image on 2026-12-24 on a host shared with other simulations; wall seconds, the scan tasks rounded up."
+  }
+}

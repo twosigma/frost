@@ -1,0 +1,151 @@
+// Copyright (c) 2026 John Goodacre.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Entry functions for a SystemVerilog reference generated from the CHERI
+// Alliance Sail model. Each entry function is one module of the generated
+// file. This is the template of rvy_entry.sail: extract_clauses.py replaces
+// the two marker lines below with text taken from the model, and the rest is
+// copied unchanged.
+//
+//   rvy_clause_<NAME>  the body of the model's `execute(NAME(...))` clause,
+//                      verbatim except that each register read Y(r)/X(r) is
+//                      the argument rvy_y_r/rvy_x_r, the one register write
+//                      Y(rd)/X(rd) = e is `let rvy_rd = e`, and the closing
+//                      RETIRE_SUCCESS is rvy_rd (extract_clauses.py refuses
+//                      any clause that does more than this)
+//   rvy_ref_c_<name>   one entry per clause, capability operands as
+//                      {tag, metadata, address} through bitsToCap
+//   rvy_ref_g<n>       the groups the proofs use (below): hand-written
+//                      wrappers that only call clause functions and the
+//                      model's helpers and gather the results
+//
+// The helpers (bitsToCap, getCapBoundsBits, setCapBounds, setCapAddrChecked,
+// capIsSubset, the permission functions) are the model's own files, compiled
+// before this one.
+
+struct RvyCapOut = {
+  tag  : bool,
+  meta : xlenbits,
+  addr : xlenbits,
+}
+
+function rvy_out(c : Capability) -> RvyCapOut =
+  struct { tag = c.tag, meta = capToMetadataBits(c), addr = c.address }
+
+@RVY_CLAUSES@
+
+@RVY_CLAUSE_ENTRIES@
+
+// Group 1: integrity, bounds decode, YBASER, YTOPR, YLENR.
+struct RvyG1 = {
+  malformed    : bool,
+  bounds_valid : bool,
+  base         : xlenbits,
+  top          : CapLenBits,
+  ybaser       : xlenbits,
+  ytopr        : xlenbits,
+  ylenr        : xlenbits,
+}
+
+RVY_ATTR_G1
+function rvy_ref_g1(meta1 : xlenbits, addr1 : xlenbits) -> RvyG1 = {
+  let rs1_cap = bitsToCap(true, meta1 @ addr1);
+  let (bv, base, top) : (bool, xlenbits, CapLenBits) = match getCapBoundsBits(rs1_cap) {
+    Some(b, t) => (true, b, t),
+    None()     => (false, zeros(), zeros())
+  };
+  struct {
+    malformed = capIsMalformed(rs1_cap), bounds_valid = bv, base = base, top = top,
+    ybaser = rvy_clause_YBASER(rs1_cap),
+    ytopr  = rvy_clause_YTOPR(rs1_cap),
+    ylenr  = rvy_clause_YLENR(rs1_cap)
+  }
+}
+
+// Group 2: YADD and YADDRW.
+struct RvyG2 = {
+  yadd   : RvyCapOut,
+  yaddrw : RvyCapOut,
+}
+
+RVY_ATTR_G2
+function rvy_ref_g2(tag1 : bool, meta1 : xlenbits, addr1 : xlenbits, rs2_val : xlenbits) -> RvyG2 = {
+  let rs1_cap = bitsToCap(tag1, meta1 @ addr1);
+  struct {
+    yadd   = rvy_out(rvy_clause_YADD(rs1_cap, rs2_val)),
+    yaddrw = rvy_out(rvy_clause_YADDRW(rs1_cap, rs2_val))
+  }
+}
+
+// Group 3: YPERMR and YPERMC. Sail 0.19.1 has not been seen to finish
+// generating this one (YPERMC's permission re-encoding); gen_sailref.sh
+// leaves it out unless asked.
+struct RvyG3 = {
+  ypermr : xlenbits,
+  ypermc : RvyCapOut,
+}
+
+RVY_ATTR_G3
+function rvy_ref_g3(tag1 : bool, meta1 : xlenbits, addr1 : xlenbits, rs2_val : xlenbits) -> RvyG3 = {
+  let rs1_cap = bitsToCap(tag1, meta1 @ addr1);
+  struct {
+    ypermr = rvy_clause_YPERMR(rs1_cap),
+    ypermc = rvy_out(rvy_clause_YPERMC(rs1_cap, rs2_val))
+  }
+}
+
+// Group 3a: YPERMR alone.
+RVY_ATTR_G3
+function rvy_ref_g3a(tag1 : bool, meta1 : xlenbits, addr1 : xlenbits) -> xlenbits =
+  rvy_clause_YPERMR(bitsToCap(tag1, meta1 @ addr1))
+
+// Group 4: YBNDSW, YBNDSRW and YAMASK.
+struct RvyG4 = {
+  ybndsw  : RvyCapOut,
+  ybndsrw : RvyCapOut,
+  yamask  : xlenbits,
+}
+
+RVY_ATTR_G4
+function rvy_ref_g4(tag1 : bool, meta1 : xlenbits, addr1 : xlenbits, length : xlenbits) -> RvyG4 = {
+  let rs1_cap = bitsToCap(tag1, meta1 @ addr1);
+  struct {
+    ybndsw  = rvy_out(rvy_clause_YBNDSW(rs1_cap, length)),
+    ybndsrw = rvy_out(rvy_clause_YBNDSRW(rs1_cap, length)),
+    yamask  = rvy_clause_YAMASK(length)
+  }
+}
+
+// Group 5: YSS and YBLD.
+struct RvyG5 = {
+  yss  : xlenbits,
+  ybld : RvyCapOut,
+}
+
+RVY_ATTR_G5
+function rvy_ref_g5(tag1 : bool, meta1 : xlenbits, addr1 : xlenbits,
+                    tag2 : bool, meta2 : xlenbits, addr2 : xlenbits) -> RvyG5 = {
+  let rs1_cap = bitsToCap(tag1, meta1 @ addr1);
+  let rs2_cap = bitsToCap(tag2, meta2 @ addr2);
+  struct {
+    yss  = rvy_clause_YSS(rs1_cap, rs2_cap),
+    ybld = rvy_out(rvy_clause_YBLD(rs1_cap, rs2_cap))
+  }
+}
+
+// Group 6: the Zyhybrid mode read, YMODER. (The generator runs out of
+// memory on YMODEW's clause, as it does not finish on YPERMC's.)
+RVY_ATTR_G6
+function rvy_ref_g6(tag1 : bool, meta1 : xlenbits, addr1 : xlenbits) -> xlenbits =
+  rvy_clause_YMODER(bitsToCap(tag1, meta1 @ addr1))

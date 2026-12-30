@@ -27,7 +27,7 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import Timer
-from config import MASK_XLEN
+from config import MASK_VAL, MASK_XLEN, RVY, RVY_HYBRID
 
 from ..capacity import Offer, capacity_offers, check_capacity
 from .rs_interface import RSInterface, MASK_TAG, unpack_rs_issue
@@ -63,15 +63,27 @@ def _parse_op_value(name: str) -> int:
     if not m:
         raise RuntimeError("Could not find instr_op_e")
     val = 0
+    built = {"`ifdef FROST_RVY": RVY, "`ifdef FROST_RVY_HYBRID": RVY_HYBRID}
+    skipped: list[bool] = []
     for line in m.group(1).splitlines():
         line = re.sub(r"//.*", "", line).strip().rstrip(",")
         if not line:
             continue
+        # The capability operations are members of an RVY build only,
+        # Zyhybrid's of the hybrid build only.
+        if line in built:
+            skipped.append(not built[line])
+            continue
+        if line == "`endif" and skipped:
+            skipped.pop()
+            continue
+        if any(skipped):
+            continue
         em = re.fullmatch(
-            r"([A-Z_][A-Z0-9_]*)\s*=\s*(?:\d*'[bBdDhHoO])?([0-9a-fA-F_]+)", line
+            r"([A-Z_][A-Z0-9_]*)\s*=\s*(?:\d*'s?[bBdDhHoO])?([0-9a-fA-F_]+)", line
         )
         if em:
-            bm = re.search(r"'([bBdDhHoO])", line)
+            bm = re.search(r"'s?([bBdDhHoO])", line)
             base = {"b": 2, "d": 10, "h": 16, "o": 8}[bm.group(1).lower()] if bm else 10
             val = int(em.group(2).replace("_", ""), base)
             if em.group(1) == name:
@@ -2688,3 +2700,37 @@ async def test_low_entry_reuse_under_dual_issue(dut: Any, recycle: bool) -> None
     # Delivery follows selection by one stage. With no tag reuse the
     # other 31 instructions can win at most 15 complete issue pairs.
     assert waited == (stop + 2 if recycle else MASK_TAG // 2 + 1)
+
+
+# ============================================================================
+# RVY: a carrier moves every bit of a value, not only the low 64
+# ============================================================================
+WIDE_VALUE = (
+    (0x1_5A5A_A5A5_0F0F_F0F0_3C3C_C3C3 << 64) | 0x0123_4567_89AB_CDEF
+) & MASK_VAL
+
+if RVY:
+
+    @cocotb.test()
+    async def test_wide_operands_dispatch_to_issue(dut: Any) -> None:
+        """Operands ready at dispatch issue with every bit they arrived with."""
+        dut_if, _ = await setup_test(dut)
+        dut_if.drive_dispatch(
+            rob_tag=2,
+            op=OP_ADD,
+            src1_ready=True,
+            src1_value=WIDE_VALUE,
+            src2_ready=True,
+            src2_value=WIDE_VALUE ^ MASK_VAL,
+            src3_ready=True,
+        )
+        await dut_if.step()
+        dut_if.clear_dispatch()
+        dut_if.set_fu_ready(True)
+        await dut_if.step()
+        issue = dut_if.read_issue()
+        assert issue["valid"]
+        assert issue["src1_value"] == WIDE_VALUE, f"got {issue['src1_value']:#x}"
+        assert issue["src2_value"] == WIDE_VALUE ^ MASK_VAL, (
+            f"got {issue['src2_value']:#x}"
+        )

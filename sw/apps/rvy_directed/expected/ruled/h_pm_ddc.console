@@ -1,0 +1,180 @@
+h_pm_ddc: tagged pointers under a restricted ddc
+  PASS: Bare, PMLEN 7: ld, exact bounds: no trap
+  PASS: Bare, PMLEN 7: ld: data
+  PASS: Bare, PMLEN 7: ld, last byte out: cause
+  PASS: Bare, PMLEN 7: ld, last byte out: tval
+  PASS: Bare, PMLEN 7: ld, last byte out: mepc
+  PASS: Bare, PMLEN 7: lbu, first byte out: cause
+  PASS: Bare, PMLEN 7: lbu, first byte out: tval
+  PASS: Bare, PMLEN 7: lbu, first byte out: mepc
+  PASS: Bare, PMLEN 7: lbu, below: cause
+  PASS: Bare, PMLEN 7: lbu, below: tval
+  PASS: Bare, PMLEN 7: lbu, below: mepc
+  PASS: Bare, PMLEN 7: ld, misaligned, last byte out: cause
+  PASS: Bare, PMLEN 7: ld, misaligned, last byte out: tval
+  PASS: Bare, PMLEN 7: ld, misaligned, last byte out: mepc
+  PASS: Bare, PMLEN 7: ld, misaligned: no trap
+  PASS: Bare, PMLEN 7: ld, misaligned: data
+  PASS: Bare, PMLEN 7: sd, exact bounds: no trap
+  PASS: Bare, PMLEN 7: sd: memory
+  PASS: Bare, PMLEN 7: sd, last byte out: cause
+  PASS: Bare, PMLEN 7: sd, last byte out: tval
+  PASS: Bare, PMLEN 7: sd, last byte out: mepc
+  PASS: Bare, PMLEN 7: sd, last byte out: memory
+  PASS: Bare, PMLEN 7: fld, exact bounds: no trap
+  PASS: Bare, PMLEN 7: fld: data
+  PASS: Bare, PMLEN 7: fld, last byte out: cause
+  PASS: Bare, PMLEN 7: fld, last byte out: tval
+  PASS: Bare, PMLEN 7: fld, last byte out: mepc
+  PASS: Bare, PMLEN 7: fsd, last byte out: cause
+  PASS: Bare, PMLEN 7: fsd, last byte out: tval
+  PASS: Bare, PMLEN 7: fsd, last byte out: mepc
+  PASS: Bare, PMLEN 7: fsd, exact bounds: no trap
+  PASS: Bare, PMLEN 7: fsd: memory
+  PASS: Bare, PMLEN 7: amoadd.d, exact bounds: no trap
+  PASS: Bare, PMLEN 7: amoadd.d: old value
+  PASS: Bare, PMLEN 7: amoadd.d: memory
+  PASS: Bare, PMLEN 7: amoadd.d, last byte out: cause
+  PASS: Bare, PMLEN 7: amoadd.d, last byte out: tval
+  PASS: Bare, PMLEN 7: amoadd.d, last byte out: mepc
+  PASS: Bare, PMLEN 7: lr.d, last byte out: cause
+  PASS: Bare, PMLEN 7: lr.d, last byte out: tval
+  PASS: Bare, PMLEN 7: lr.d, last byte out: mepc
+  PASS: Bare, PMLEN 7: sc.d, last byte out: cause
+  PASS: Bare, PMLEN 7: sc.d, last byte out: tval
+  PASS: Bare, PMLEN 7: sc.d, last byte out: mepc
+  PASS: Bare, PMLEN 7: lr.d and sc.d: no trap
+  PASS: Bare, PMLEN 7: sc.d succeeds
+  PASS: Bare, PMLEN 7: sy, exact bounds: no trap
+  PASS: Bare, PMLEN 7: ly, exact bounds: no trap
+  PASS: Bare, PMLEN 7: ly: the capability stored
+  PASS: Bare, PMLEN 7: ly, last byte out: cause
+  PASS: Bare, PMLEN 7: ly, last byte out: tval
+  PASS: Bare, PMLEN 7: ly, last byte out: mepc
+  PASS: Bare, PMLEN 7: sy, last byte out: cause
+  PASS: Bare, PMLEN 7: sy, last byte out: tval
+  PASS: Bare, PMLEN 7: sy, last byte out: mepc
+  PASS: Bare, PMLEN 7: cbo.zero, whole block: no trap
+  PASS: Bare, PMLEN 7: cbo.zero: memory
+  PASS: Bare, PMLEN 7: cbo.zero, last byte out: cause
+  PASS: Bare, PMLEN 7: cbo.zero, last byte out: tval
+  PASS: Bare, PMLEN 7: cbo.zero, last byte out: mepc
+  PASS: Bare, PMLEN 7: cbo.inval, last byte out: cause
+  PASS: Bare, PMLEN 7: cbo.inval, last byte out: tval
+  PASS: Bare, PMLEN 7: cbo.inval, last byte out: mepc
+  PASS: Bare, PMLEN 7: cbo.clean, one byte in: no trap
+  PASS: Bare, PMLEN 7: cbo.flush, the next block: cause
+  PASS: Bare, PMLEN 7: cbo.flush, the next block: tval
+  PASS: Bare, PMLEN 7: cbo.flush, the next block: mepc
+  PASS: Bare, PMLEN 7: ld, ddc around the tagged address: cause
+  PASS: Bare, PMLEN 7: ld, ddc around the tagged address: tval
+  PASS: Bare, PMLEN 7: ld, ddc around the tagged address: mepc
+  PASS: Bare, PMLEN 7: sd, ddc around the tagged address: cause
+  PASS: Bare, PMLEN 7: sd, ddc around the tagged address: tval
+  PASS: Bare, PMLEN 7: sd, ddc around the tagged address: mepc
+  PASS: Bare, PMLEN 7: ld, masking off, ddc around the tagged address: cause
+  PASS: Bare, PMLEN 7: ld, masking off, ddc around the tagged address: tval
+  PASS: Bare, PMLEN 7: ld, masking off, ddc around the tagged address: mepc
+  PASS: Bare, PMLEN 7: ld, masking off, ddc around the memory: cause
+  PASS: Bare, PMLEN 7: ld, masking off, ddc around the memory: tval
+  PASS: Bare, PMLEN 7: ld, masking off, ddc around the memory: mepc
+  PASS: Bare, PMLEN 7: ld, MXR set: cause
+  PASS: Bare, PMLEN 7: ld, MXR set: tval
+  PASS: Bare, PMLEN 7: ld, MXR set: mepc
+  PASS: Bare, PMLEN 7: ld, effective privilege M: cause
+  PASS: Bare, PMLEN 7: ld, effective privilege M: tval
+  PASS: Bare, PMLEN 16: ld, exact bounds: no trap
+  PASS: Bare, PMLEN 16: ld: data
+  PASS: Bare, PMLEN 16: ld, last byte out: cause
+  PASS: Bare, PMLEN 16: ld, last byte out: tval
+  PASS: Bare, PMLEN 16: ld, last byte out: mepc
+  PASS: Bare, PMLEN 16: lbu, first byte out: cause
+  PASS: Bare, PMLEN 16: lbu, first byte out: tval
+  PASS: Bare, PMLEN 16: lbu, first byte out: mepc
+  PASS: Bare, PMLEN 16: lbu, below: cause
+  PASS: Bare, PMLEN 16: lbu, below: tval
+  PASS: Bare, PMLEN 16: lbu, below: mepc
+  PASS: Bare, PMLEN 16: ld, misaligned, last byte out: cause
+  PASS: Bare, PMLEN 16: ld, misaligned, last byte out: tval
+  PASS: Bare, PMLEN 16: ld, misaligned, last byte out: mepc
+  PASS: Bare, PMLEN 16: ld, misaligned: no trap
+  PASS: Bare, PMLEN 16: ld, misaligned: data
+  PASS: Bare, PMLEN 16: sd, exact bounds: no trap
+  PASS: Bare, PMLEN 16: sd: memory
+  PASS: Bare, PMLEN 16: sd, last byte out: cause
+  PASS: Bare, PMLEN 16: sd, last byte out: tval
+  PASS: Bare, PMLEN 16: sd, last byte out: mepc
+  PASS: Bare, PMLEN 16: sd, last byte out: memory
+  PASS: Bare, PMLEN 16: fld, exact bounds: no trap
+  PASS: Bare, PMLEN 16: fld: data
+  PASS: Bare, PMLEN 16: fld, last byte out: cause
+  PASS: Bare, PMLEN 16: fld, last byte out: tval
+  PASS: Bare, PMLEN 16: fld, last byte out: mepc
+  PASS: Bare, PMLEN 16: fsd, last byte out: cause
+  PASS: Bare, PMLEN 16: fsd, last byte out: tval
+  PASS: Bare, PMLEN 16: fsd, last byte out: mepc
+  PASS: Bare, PMLEN 16: fsd, exact bounds: no trap
+  PASS: Bare, PMLEN 16: fsd: memory
+  PASS: Bare, PMLEN 16: amoadd.d, exact bounds: no trap
+  PASS: Bare, PMLEN 16: amoadd.d: old value
+  PASS: Bare, PMLEN 16: amoadd.d: memory
+  PASS: Bare, PMLEN 16: amoadd.d, last byte out: cause
+  PASS: Bare, PMLEN 16: amoadd.d, last byte out: tval
+  PASS: Bare, PMLEN 16: amoadd.d, last byte out: mepc
+  PASS: Bare, PMLEN 16: lr.d, last byte out: cause
+  PASS: Bare, PMLEN 16: lr.d, last byte out: tval
+  PASS: Bare, PMLEN 16: lr.d, last byte out: mepc
+  PASS: Bare, PMLEN 16: sc.d, last byte out: cause
+  PASS: Bare, PMLEN 16: sc.d, last byte out: tval
+  PASS: Bare, PMLEN 16: sc.d, last byte out: mepc
+  PASS: Bare, PMLEN 16: lr.d and sc.d: no trap
+  PASS: Bare, PMLEN 16: sc.d succeeds
+  PASS: Bare, PMLEN 16: sy, exact bounds: no trap
+  PASS: Bare, PMLEN 16: ly, exact bounds: no trap
+  PASS: Bare, PMLEN 16: ly: the capability stored
+  PASS: Bare, PMLEN 16: ly, last byte out: cause
+  PASS: Bare, PMLEN 16: ly, last byte out: tval
+  PASS: Bare, PMLEN 16: ly, last byte out: mepc
+  PASS: Bare, PMLEN 16: sy, last byte out: cause
+  PASS: Bare, PMLEN 16: sy, last byte out: tval
+  PASS: Bare, PMLEN 16: sy, last byte out: mepc
+  PASS: Bare, PMLEN 16: cbo.zero, whole block: no trap
+  PASS: Bare, PMLEN 16: cbo.zero: memory
+  PASS: Bare, PMLEN 16: cbo.zero, last byte out: cause
+  PASS: Bare, PMLEN 16: cbo.zero, last byte out: tval
+  PASS: Bare, PMLEN 16: cbo.zero, last byte out: mepc
+  PASS: Bare, PMLEN 16: cbo.inval, last byte out: cause
+  PASS: Bare, PMLEN 16: cbo.inval, last byte out: tval
+  PASS: Bare, PMLEN 16: cbo.inval, last byte out: mepc
+  PASS: Bare, PMLEN 16: cbo.clean, one byte in: no trap
+  PASS: Bare, PMLEN 16: cbo.flush, the next block: cause
+  PASS: Bare, PMLEN 16: cbo.flush, the next block: tval
+  PASS: Bare, PMLEN 16: cbo.flush, the next block: mepc
+  PASS: Bare, PMLEN 16: ld, ddc around the tagged address: cause
+  PASS: Bare, PMLEN 16: ld, ddc around the tagged address: tval
+  PASS: Bare, PMLEN 16: ld, ddc around the tagged address: mepc
+  PASS: Bare, PMLEN 16: sd, ddc around the tagged address: cause
+  PASS: Bare, PMLEN 16: sd, ddc around the tagged address: tval
+  PASS: Bare, PMLEN 16: sd, ddc around the tagged address: mepc
+  PASS: Bare, PMLEN 16: ld, masking off, ddc around the tagged address: cause
+  PASS: Bare, PMLEN 16: ld, masking off, ddc around the tagged address: tval
+  PASS: Bare, PMLEN 16: ld, masking off, ddc around the tagged address: mepc
+  PASS: Bare, PMLEN 16: ld, masking off, ddc around the memory: cause
+  PASS: Bare, PMLEN 16: ld, masking off, ddc around the memory: tval
+  PASS: Bare, PMLEN 16: ld, masking off, ddc around the memory: mepc
+  PASS: Bare, PMLEN 16: ld, MXR set: cause
+  PASS: Bare, PMLEN 16: ld, MXR set: tval
+  PASS: Bare, PMLEN 16: ld, MXR set: mepc
+  PASS: Bare, PMLEN 16: ld, effective privilege M: cause
+  PASS: Bare, PMLEN 16: ld, effective privilege M: tval
+  PASS: Bare, PMLEN 7: ld, bit 50 set: cause
+  PASS: Bare, PMLEN 7: ld, bit 50 set: tval
+  PASS: Bare, PMLEN 7: ld, bit 50 set: mepc
+  PASS: Bare, PMLEN 7: ld, bit 50 set, infinite ddc: cause
+  PASS: Bare, PMLEN 7: ld, bit 50 set, infinite ddc: tval
+  PASS: Bare, PMLEN 7: ld, bit 50 set, infinite ddc: mepc
+  PASS: U: ld in bounds
+  PASS: U: ld in bounds: data
+  PASS: U: ld out of bounds: cause
+  PASS: U: ld out of bounds: tval
+<<PASS>>

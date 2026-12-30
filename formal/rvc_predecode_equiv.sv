@@ -16,16 +16,35 @@
 
 // The fill-time RV64C expansion (with Zcb and Zcmop) must equal the
 // independent reference decoder for every 16-bit parcel, including reserved
-// and native encodings.
+// and native encodings. With FROST_RVY=1 both are the RV64Y capability-mode
+// expansion, and the capability opcode is told from c.ebreak's by bit 3.
+// With FROST_RVY_HYBRID=1 the reference decoder also runs in Integer Pointer
+// Mode, with the RV64C table, from which IF takes a parcel's fields in that
+// mode (if_stage's gen_rvc_int_table): there the fill-time functions, which
+// have the capability-mode table, are not compared, and c.ebreak is told
+// the same way.
 module rvc_predecode_equiv;
   (* anyconst *) logic [15:0] parcel;
   logic [31:0] expanded;
   logic illegal;
+  logic cap_table;
+`ifdef FROST_RVY_HYBRID
+  (* anyconst *) logic int_mode;
+  assign cap_table = !int_mode;
+  rvc_decompressor dut (
+      .i_instr_compressed(parcel),
+      .o_instr_expanded(expanded),
+      .o_illegal(illegal),
+      .i_int_mode(int_mode)
+  );
+`else
+  assign cap_table = 1'b1;
   rvc_decompressor dut (
       .i_instr_compressed(parcel),
       .o_instr_expanded(expanded),
       .o_illegal(illegal)
   );
+`endif
   // The stored source fields equal the expansion's: bits [24:20], rs1 and
   // rs2[1], for every compressed parcel including reserved ones.
   logic rd_is_x2;
@@ -34,6 +53,28 @@ module rvc_predecode_equiv;
   assign source_fields = riscv_pkg::imem_rvc_source_fields(parcel, rd_is_x2);
   logic [riscv_pkg::ImemSidebandWidth-1:0] paired_sideband;
   assign paired_sideband = riscv_pkg::imem_make_sideband({parcel, parcel});
+`ifdef FROST_RVY_HYBRID
+  // Apply the IF conversion to the actual stored fields. They include
+  // the split source register, separate from the rest of the expansion.
+  wire [22:0] extra = paired_sideband[riscv_pkg::ImemSbRvcExtraLoLsb+:23];
+  wire [ 2:0] rest = paired_sideband[riscv_pkg::ImemSbRvcRs1RestLoLsb+:3];
+  wire [32:0] integer_expansion;
+  rvc_integer_expansion convert (
+      .i_cap({
+        extra[22:15],
+        paired_sideband[riscv_pkg::ImemSbRvcBits24To20LoLsb+:5],
+        rest[2:1],
+        paired_sideband[riscv_pkg::ImemSbRvcSourceHotLoLsb+:2],
+        rest[0],
+        extra[14:0]
+      }),
+      .o_integer(integer_expansion)
+  );
+  always_comb begin
+    if (int_mode && parcel[1:0] != 2'b11)
+      p_integer_expansion : assert (integer_expansion == {illegal, expanded});
+  end
+`endif
   // Either half of a fetch word can supply slot 2. An RV64C direct jump
   // expands to JAL x0 and cannot carry the illegal bit that suppresses
   // checkpoint allocation. Check the provider independently of the CPU.
@@ -71,11 +112,14 @@ module rvc_predecode_equiv;
       assert (!extra_lo[22] && extra_lo[11:7] == 0);
     if (sideband[riscv_pkg::ImemSbIsCompressedHi] && extra_hi[6:0] == riscv_pkg::OPC_JAL)
       assert (!extra_hi[22] && extra_hi[11:7] == 0);
-    assert (riscv_pkg::imem_rvc_expand(parcel) == {illegal, expanded});
+    if (cap_table) assert (riscv_pkg::imem_rvc_expand(parcel) == {illegal, expanded});
     if (parcel[1:0] != 2'b11) begin
-      assert (riscv_pkg::imem_rvc_bits24_20(parcel, rd_is_x2) == expanded[24:20]);
-      assert (source_fields == {expanded[21], expanded[19:15]});
-      assert ((expanded[6] && expanded[4]) == (parcel == 16'h9002));
+      if (cap_table) begin
+        assert (riscv_pkg::imem_rvc_bits24_20(parcel, rd_is_x2) == expanded[24:20]);
+        assert (source_fields == {expanded[21], expanded[19:15]});
+      end
+      assert ((expanded[6] && expanded[4] && !(riscv_pkg::RVY && expanded[3])) ==
+              (parcel == 16'h9002));
     end
     if (parcel[6:0] == 7'h73) begin
       assert (paired_sideband[riscv_pkg::ImemSbNativeSerializeLo] == (parcel[14:12] != 3'b100));

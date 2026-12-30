@@ -35,11 +35,16 @@ sys.path.insert(
     0, str(Path(__file__).resolve().parents[2] / "linux/buildroot-external/board/frost")
 )
 # These standalone tools live on the two paths added above at runtime.
-from frost_boot_image import DDR_BASE, dtb_memory_size  # type: ignore[import-not-found]  # noqa: E402
+from frost_boot_image import (  # type: ignore[import-not-found]  # noqa: E402
+    DDR_BASE,
+    dtb_memory_size,
+    verify_dtb_below_tag_table,
+)
 from zvvm import Profile as MatrixProfile, publication_policy  # type: ignore[import-not-found]  # noqa: E402
 from vcu118_metadata import (  # type: ignore[import-not-found]  # noqa: E402
     VCU118_DEFAULT_VECTOR_VLEN,
     VCU118_VECTOR_VLENS,
+    verify_dtb_rvy_hybrid,
     verify_dtb_vector_config,
 )
 
@@ -88,6 +93,14 @@ VECTOR_DTB_FILES = {
     256: "boards/vcu118/frost_vector.dtb",
     512: "boards/vcu118/frost_vector_v512.dtb",
 }
+VECTOR_DTB_FILE = VECTOR_DTB_FILES[VCU118_DEFAULT_VECTOR_VLEN]
+HYBRID_DTB_FILE = "boards/vcu118/frost_hybrid.dtb"
+HYBRID_VECTOR_DTB_FILES = {
+    128: "boards/vcu118/frost_hybrid_vector_v128.dtb",
+    256: "boards/vcu118/frost_hybrid_vector.dtb",
+    512: "boards/vcu118/frost_hybrid_vector_v512.dtb",
+}
+HYBRID_VECTOR_DTB_FILE = HYBRID_VECTOR_DTB_FILES[VCU118_DEFAULT_VECTOR_VLEN]
 
 
 def make_header(load_addr: int, entry_addr: int, payload_len: int, crc32: int) -> bytes:
@@ -113,8 +126,14 @@ def build_flash_image(
     vector: bool = False,
     vlen: int | None = None,
     zvvm: bool | None = None,
+    rvy_hybrid: bool | None = None,
 ) -> None:
-    """Pack validated payloads into four nonoverlapping flash partitions."""
+    """Pack validated payloads into four nonoverlapping flash partitions.
+
+    ``rvy_hybrid`` selects and requires the RVY hybrid design's device tree
+    (True) or that of a design without it (False); None accepts either. A tree
+    of a design with RVY must end its memory below the capability tag table.
+    """
     if vlen is not None and not vector:
         raise ValueError("--vlen requires --vector")
     if vlen is not None and vlen not in VCU118_VECTOR_VLENS:
@@ -123,11 +142,12 @@ def build_flash_image(
     image = bytearray(b"\xff" * 0x400000)
     for part in PARTITIONS:
         name = str(part["name"])
-        default_file = (
-            VECTOR_DTB_FILES[effective_vlen]
-            if name == "DTB" and vector
-            else str(part["default_file"])
-        )
+        default_file = str(part["default_file"])
+        if name == "DTB" and vector:
+            files = HYBRID_VECTOR_DTB_FILES if rvy_hybrid else VECTOR_DTB_FILES
+            default_file = files[effective_vlen]
+        elif name == "DTB" and rvy_hybrid:
+            default_file = HYBRID_DTB_FILE
         source = (components or {}).get(name, repo_root / default_file)
         payload = source.read_bytes()
         capacity = {"FSBL": 0x13C00, "DTB": DTB_CAPACITY}.get(name, STAGE_CAPACITY)
@@ -141,7 +161,7 @@ def build_flash_image(
             memory = dtb_memory_size(payload, 2 << 30)
             if int(part["load_addr"]) + capacity > DDR_BASE + memory:
                 raise ValueError("DTB: memory bank does not cover the flash DTB slot")
-            verify_dtb_vector_config(
+            isa = verify_dtb_vector_config(
                 payload,
                 expected_vector=vector,
                 expected_vlen=effective_vlen,
@@ -151,6 +171,9 @@ def build_flash_image(
                 ),
                 zvvm_policy=publication_policy(os.environ, zvvm),
             )
+            if rvy_hybrid is not None:
+                verify_dtb_rvy_hybrid(isa, rvy_hybrid, str(source))
+            verify_dtb_below_tag_table(payload, isa, "vcu118", str(source))
         header = make_header(
             int(part["load_addr"]),
             int(part["entry_addr"]),
@@ -178,8 +201,16 @@ def main() -> None:
     )
     parser.add_argument(
         "--vector",
-        action="store_true",
-        help="Use the VCU118 vector DTB for the selected VLEN when --dtb is omitted",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Use the VCU118 vector DTB for the selected VLEN when --dtb is omitted "
+        "(default: on, but off with --no-rvy-hybrid)",
+    )
+    parser.add_argument(
+        "--rvy-hybrid",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Pack for the RVY hybrid design, build.py's default; --no-rvy-hybrid packs for an image built with --no-rvy",
     )
     parser.add_argument(
         "--vlen",
@@ -188,6 +219,10 @@ def main() -> None:
         help="Vector register length in bits (default: 256 with --vector)",
     )
     args = parser.parse_args()
+    if args.vector is None:
+        args.vector = args.rvy_hybrid
+    if args.vlen is not None and not args.vector:
+        parser.error("--vlen requires --vector")
     components = {
         name: path
         for name, path in (
@@ -206,6 +241,7 @@ def main() -> None:
             vector=args.vector,
             vlen=args.vlen,
             zvvm=args.zvvm,
+            rvy_hybrid=args.rvy_hybrid,
         )
     except (ValueError, OSError) as error:
         parser.error(str(error))

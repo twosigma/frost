@@ -31,7 +31,7 @@
 #error DDR aperture must be one of 1..128 GiB
 #endif
 
-#define DDR_END (0x80000000ul + (1ul << FROST_DDR_CAPACITY_LOG2_BYTES))
+#include "../../common/ddr_layout.h"
 
 static uint64_t base_readback(uint32_t offset)
 {
@@ -40,8 +40,8 @@ static uint64_t base_readback(uint32_t offset)
 
 int main(void)
 {
-    const uint64_t rx = DDR_END - 0x3000ul;
-    const uint64_t tx = DDR_END - 0x2000ul;
+    const uint64_t rx = FROST_DDR_DATA_END - 0x3000ul;
+    const uint64_t tx = FROST_DDR_DATA_END - 0x2000ul;
     int failures = 0;
     unsigned wait;
 
@@ -103,7 +103,7 @@ int main(void)
         }
         if (!failures)
             uart_printf("PA NIC end=%lx rejected=%lx rx=%lx tx=%lx updated rx=%lx\n",
-                        DDR_END,
+                        FROST_DDR_DATA_END,
                         outside_port,
                         got_rx,
                         got_tx,

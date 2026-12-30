@@ -47,6 +47,11 @@ from cocotb_tests.cache.test_coherence_cluster_fill_cycle import take_response
 from cocotb_tests.cache.test_coherence_endpoints import pack
 from cocotb_tests.cache.test_coherence_home import unpack
 
+from config import RVY
+
+# RVY capability tags at the end of the D, R, W and G payloads.
+CTAG_BITS = 2 if RVY else 0
+
 MASK64 = (1 << 64) - 1
 
 
@@ -80,11 +85,13 @@ class FullCluster(ZeroCluster):
                 )
                 for ep in range(len(self.dut.hart_d_valid)):
                     if accepted >> ep & 1:
-                        width = self.p + 312
+                        width = self.p + 312 + CTAG_BITS
                         bits = (int(self.dut.hart_d.value) >> (width * ep)) & (
                             (1 << width) - 1
                         )
-                        fields = unpack(bits, (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256))
+                        fields = unpack(
+                            bits, (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS)
+                        )
                         self.requests.append(
                             (self.cycle, ep, fields[0], fields[2], fields[5])
                         )
@@ -893,7 +900,9 @@ class FlushOrderCluster(FullCluster):
                     self.cut_releases.append(self.cycle)
                 if self.get("home_d_taken"):
                     bits = int(self.dut.home_d_taken_d.value)
-                    fields = unpack(bits, (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256))
+                    fields = unpack(
+                        bits, (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS)
+                    )
                     self.home_demands.append(
                         (self.cycle, fields[0], fields[1], fields[2])
                     )
@@ -906,11 +915,11 @@ class FlushOrderCluster(FullCluster):
                 if self.get("r_valid") and self.get("r_ready"):
                     r = unpack(
                         self.get("reply"),
-                        (2, 6, 1, 1, self.p, 2, 1, 1, 256, 1, 1, 1, 1, 1),
+                        (2, 6, 1, 1, self.p, 2, 1, 1, 256, 1, 1, 1, 1, 1, CTAG_BITS),
                     )
                     self.replies.append((self.cycle, r[0], r[1], r[4], r[7], r[13]))
                 if self.get("g_valid") and self.get("g_ready"):
-                    g = unpack(self.get("grant"), (3, 9, 6, self.p, 256, 1))
+                    g = unpack(self.get("grant"), (3, 9, 6, self.p, 256, 1, CTAG_BITS))
                     self.grants.append((self.cycle, g[0], g[1], g[2], g[3]))
                 if self.get("u_valid") and self.get("u_ready"):
                     u = unpack(self.get("release_message"), (9, 6, self.p))
@@ -1283,13 +1292,14 @@ class ZeroCArbCluster(FullCluster):
             (1, 0),
             (1, 0),
             (256, 0),
+            (CTAG_BITS, 0),
         )
         await self.set(i_agent_valid=1, i_agent_d=request, i_agent_g_ready=1)
         await self.wait("o_agent_ready")
         await self.tick()
         await self.set(i_agent_valid=0)
         await self.wait("o_agent_g_valid")
-        grant = unpack(self.get("o_agent_g"), (3, 9, 6, self.p, 256, 1))
+        grant = unpack(self.get("o_agent_g"), (3, 9, 6, self.p, 256, 1, CTAG_BITS))
         assert grant[1] == q and grant[3] == address and not grant[5]
         await self.tick()
         await self.set(i_agent_g_ready=0, i_agent_u_ready=1)
@@ -1319,13 +1329,15 @@ class ZeroCArbCluster(FullCluster):
                     else:
                         self.c0_stall_cycles.append(self.cycle)
                 if int(hart.o_w_valid.value) and int(hart.i_w_ready.value):
-                    put = unpack(int(hart.o_w.value), (1, 1, 1, self.p, 256, 1))
+                    put = unpack(
+                        int(hart.o_w.value), (1, 1, 1, self.p, 256, 1, CTAG_BITS)
+                    )
                     self.puts.append((self.cycle, put[3]))
                 if int(hart.i_wa_valid.value) and int(hart.o_wa_ready.value):
                     ack = unpack(int(hart.i_wa.value), (1, 1, 1, self.p, 1, 6, 1))
                     self.was.append((self.cycle, ack[3]))
                 if self.get("g_valid") and self.get("g_ready"):
-                    g = unpack(self.get("grant"), (3, 9, 6, self.p, 256, 1))
+                    g = unpack(self.get("grant"), (3, 9, 6, self.p, 256, 1, CTAG_BITS))
                     self.grants.append((self.cycle, g[0], g[1], g[2], g[3]))
                 if self.get("o_read_valid") and self.get("i_read_ready"):
                     self.read_results.append(

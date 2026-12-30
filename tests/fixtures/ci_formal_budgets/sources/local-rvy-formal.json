@@ -1,0 +1,5 @@
+{
+  "local-rvy-formal": {
+    "description": "Successful pytest call durations of the RVY formal tasks and of the RVY capability mutation cases, run as two serial pytest processes in the pinned frost image on 2026-12-11, in one eight-CPU container with no reuse markers. The tasks whose engine is aiger rIC3 ran with rIC3 1.4.1 on the path; the image does not carry it, so CI skips them."
+  }
+}

@@ -53,6 +53,7 @@ from .test_tomasulo_wrapper import (
     RS_MEM,
     RS_MUL,
     make_int_req,
+    ybase,
 )
 from .tomasulo_interface import TomasuloInterface
 
@@ -529,7 +530,7 @@ def drive_load(iface: Any, tag: int, address: int) -> None:
         mem_size=3,
         mem_signed=False,
         src1_ready=True,
-        src1_value=address,
+        src1_value=ybase(address),
         src2_ready=True,
         src3_ready=True,
         use_imm=True,

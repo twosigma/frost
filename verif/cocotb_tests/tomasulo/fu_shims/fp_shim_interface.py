@@ -19,7 +19,17 @@ from pathlib import Path
 from typing import Any
 
 from cocotb.triggers import FallingEdge, RisingEdge
-from config import FLEN, INSTR_OP_WIDTH, MASK32, MASK_XLEN, XLEN
+from config import (
+    FLEN,
+    INSTR_OP_WIDTH,
+    MASK32,
+    MASK_VAL,
+    MASK_XLEN,
+    RVY,
+    RVY_HYBRID,
+    VAL_W,
+    XLEN,
+)
 
 # =============================================================================
 # Width constants from riscv_pkg
@@ -49,7 +59,7 @@ FP_FLAGS_WIDTH = 5
 CHECKPOINT_ID_WIDTH = 4
 
 # fu_complete_t total width
-FU_COMPLETE_WIDTH = FP_FLAGS_WIDTH + EXC_CAUSE_WIDTH + 1 + FLEN + ROB_TAG_WIDTH + 1
+FU_COMPLETE_WIDTH = FP_FLAGS_WIDTH + EXC_CAUSE_WIDTH + 1 + VAL_W + ROB_TAG_WIDTH + 1
 
 # NaN-boxing mask: upper 32 bits all-ones for single-precision in FLEN=64
 NAN_BOX_MASK = 0xFFFF_FFFF_0000_0000
@@ -110,7 +120,7 @@ def pack_rs_issue(
     mem_size(2) | mem_needs_sq(1) | mem_needs_lq(1) | is_fp_mem(1) |
     is_compressed(1) | predicted_target_ok(1) | predicted_target(XLEN) |
     predicted_taken(1) | rm(3) | jalr_imm(12) | use_imm(1) | imm(XLEN) |
-    src3_value(FLEN) | src2_value(FLEN) | src1_value(FLEN) |
+    src3_value(VAL_W) | src2_value(VAL_W) | src1_value(VAL_W) |
     op(INSTR_OP_WIDTH) | rob_tag(5) | valid(1)
     """
     val = 0
@@ -166,12 +176,12 @@ def pack_rs_issue(
     bit += 1
     val |= (imm & MASK_XLEN) << bit
     bit += XLEN
-    val |= (src3_value & MASK64) << bit
-    bit += FLEN
-    val |= (src2_value & MASK64) << bit
-    bit += FLEN
-    val |= (src1_value & MASK64) << bit
-    bit += FLEN
+    val |= (src3_value & MASK_VAL) << bit
+    bit += VAL_W
+    val |= (src2_value & MASK_VAL) << bit
+    bit += VAL_W
+    val |= (src1_value & MASK_VAL) << bit
+    bit += VAL_W
     val |= (op & MASK_OP) << bit
     bit += OP_WIDTH
     val |= (rob_tag & MASK_TAG) << bit
@@ -196,8 +206,8 @@ def unpack_fu_complete(raw: int) -> dict:
     bit += EXC_CAUSE_WIDTH
     exception = bool((raw >> bit) & 1)
     bit += 1
-    value = (raw >> bit) & MASK64
-    bit += FLEN
+    value = (raw >> bit) & MASK_VAL
+    bit += VAL_W
     tag = (raw >> bit) & MASK_TAG
     bit += ROB_TAG_WIDTH
     valid = bool((raw >> bit) & 1)
@@ -254,23 +264,35 @@ def _parse_instr_op_enum() -> dict[str, int]:
     body = m.group(1)
     result: dict[str, int] = {}
     next_val = 0
+    built = {"`ifdef FROST_RVY": RVY, "`ifdef FROST_RVY_HYBRID": RVY_HYBRID}
+    skipped: list[bool] = []
     for line in body.splitlines():
         line = re.sub(r"//.*", "", line)  # strip comments
         line = re.sub(r"/\*.*?\*/", "", line)  # strip inline /* */
         line = line.strip().rstrip(",")
         if not line:
             continue
+        # The capability operations are members of an RVY build only,
+        # Zyhybrid's of the hybrid build only.
+        if line in built:
+            skipped.append(not built[line])
+            continue
+        if line == "`endif" and skipped:
+            skipped.pop()
+            continue
+        if any(skipped):
+            continue
         # NAME = VALUE  (explicit assignment)
         # Supports: plain decimal (5), sized (8'd5, 32'hFF), unsized ('hFF),
         # octal (8'o17), binary (4'b1010), with optional _ separators.
         em = re.fullmatch(
-            r"([A-Z_][A-Z0-9_]*)\s*=\s*(?:\d*'[bBdDhHoO])?([0-9a-fA-F_]+)",
+            r"([A-Z_][A-Z0-9_]*)\s*=\s*(?:\d*'s?[bBdDhHoO])?([0-9a-fA-F_]+)",
             line,
         )
         if em:
             digits = em.group(2).replace("_", "")
             base = 10
-            bm = re.search(r"'([bBdDhHoO])", line)
+            bm = re.search(r"'s?([bBdDhHoO])", line)
             if bm:
                 base = {"b": 2, "d": 10, "h": 16, "o": 8}[bm.group(1).lower()]
             try:

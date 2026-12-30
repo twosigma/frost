@@ -21,6 +21,11 @@ import cocotb
 from cocotb_tests.cache.test_coherence_endpoints import Bench, pack
 from cocotb_tests.cache.test_coherence_home import unpack
 
+from config import RVY
+
+# RVY capability tags at the end of the D, R, W and G payloads.
+CTAG_BITS = 2 if RVY else 0
+
 
 class Completions(Bench):
     """Drive admissions, execution results and delayed requesters."""
@@ -28,7 +33,7 @@ class Completions(Bench):
     def __init__(self, dut: Any) -> None:
         """Record the interface geometry."""
         self.dut = dut
-        self.p = len(dut.i_d) - 312
+        self.p = len(dut.i_d) - 312 - CTAG_BITS
         self.images: dict[int, int] = {}
         self.buffers: dict[int, int] = {}
 
@@ -80,6 +85,7 @@ class Completions(Bench):
             (1, 0),
             (1, 0),
             (256, 0),
+            (CTAG_BITS, 0),
         )
 
     async def admit(self, q: int, address: int, op: int = 0) -> None:
@@ -92,7 +98,9 @@ class Completions(Bench):
     async def dispatch(self) -> tuple[int, int, int]:
         """Reserve a result credit for one eligible request."""
         await self.wait("o_work_valid")
-        fields = unpack(self.get("o_work"), (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256))
+        fields = unpack(
+            self.get("o_work"), (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS)
+        )
         item = (fields[1], self.get("o_work_tid"), fields[2])
         self.buffers[item[1]] = self.get("o_work_buffer")
         await self.set(i_work_ready=1)
@@ -104,7 +112,15 @@ class Completions(Bench):
         """Transfer an execution image into its reserved result credit."""
         q, tid, address = item
         self.images[self.buffers[tid]] = data
-        packet = pack((3, 0), (9, q), (6, tid), (self.p, address), (256, data), (1, 0))
+        packet = pack(
+            (3, 0),
+            (9, q),
+            (6, tid),
+            (self.p, address),
+            (256, data),
+            (1, 0),
+            (CTAG_BITS, 0),
+        )
         await self.set(i_result_valid=1, i_result=packet)
         await self.wait("o_result_ready")
         await self.tick()
@@ -113,7 +129,7 @@ class Completions(Bench):
     async def grant(self, item: tuple[int, int, int], data: int) -> None:
         """Consume the addressed immutable result."""
         await self.wait("o_g_valid")
-        fields = unpack(self.get("o_g"), (3, 9, 6, self.p, 256, 1))
+        fields = unpack(self.get("o_g"), (3, 9, 6, self.p, 256, 1, CTAG_BITS))
         assert fields[1:4] == item and fields[4] == data
         await self.set(i_g_ready=1)
         await self.tick()
@@ -226,6 +242,7 @@ async def single_cycle_reset_with_every_channel_offered(dut: Any) -> None:
             (b.p, running[2]),
             (256, 3),
             (1, 0),
+            (CTAG_BITS, 0),
         ),
     )
     await b.tick()
@@ -321,7 +338,7 @@ async def simultaneous_work_grant_and_retry_use_distinct_credits(dut: Any) -> No
         await b.result(granted, 0xA123)
         await b.wait("o_g_valid")
         await b.wait("o_work_valid")
-        fields = unpack(b.get("o_work"), (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256))
+        fields = unpack(b.get("o_work"), (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS))
         allocated = (fields[1], b.get("o_work_tid"), fields[2])
         b.buffers[allocated[1]] = b.get("o_work_buffer")
         credits = [b.buffers[item[1]] for item in (granted, retried, allocated)]
@@ -329,7 +346,7 @@ async def simultaneous_work_grant_and_retry_use_distinct_credits(dut: Any) -> No
         before = b.get("buffer_live_q")
         assert before & (1 << credits[0]) and before & (1 << credits[1])
         assert not before & (1 << credits[2])
-        assert unpack(b.get("o_g"), (3, 9, 6, b.p, 256, 1))[1:4] == granted
+        assert unpack(b.get("o_g"), (3, 9, 6, b.p, 256, 1, CTAG_BITS))[1:4] == granted
         await b.set(
             i_work_ready=1, i_g_ready=1, i_retry_valid=1, i_retry_tid=retried[1]
         )
@@ -460,7 +477,13 @@ async def idle_grant_captures_result_edge(dut: Any) -> None:
         data = int.from_bytes(bytes((i * 37) & 255 for i in range(32)), "little")
         b.images[b.buffers[item[1]]] = data
         packet = pack(
-            (3, opcode), (9, q), (6, item[1]), (b.p, address), (256, data), (1, error)
+            (3, opcode),
+            (9, q),
+            (6, item[1]),
+            (b.p, address),
+            (256, data),
+            (1, error),
+            (CTAG_BITS, 0),
         )
         await b.set(i_result_valid=1, i_result=packet)
         await b.wait("o_result_ready")
@@ -468,7 +491,7 @@ async def idle_grant_captures_result_edge(dut: Any) -> None:
         await b.set(i_result_valid=0, i_result=0)
         assert b.get("o_g_valid"), "idle G selection missed the result capture edge"
         held = b.get("o_g")
-        fields = unpack(held, (3, 9, 6, b.p, 256, 1))
+        fields = unpack(held, (3, 9, 6, b.p, 256, 1, CTAG_BITS))
         assert fields == (
             opcode,
             q,
@@ -476,6 +499,7 @@ async def idle_grant_captures_result_edge(dut: Any) -> None:
             address,
             0 if error or opcode == 4 else data,
             error,
+            0,
         )
         for _ in range(16):
             assert b.get("o_g_valid") and b.get("o_g") == held
@@ -661,12 +685,24 @@ async def forwarded_primary_takes_the_forward_buffer_beside_engine_results(
     b.images[forward] = 0xF0F0
     b.images[b.buffers[other[1]]] = 0x0F0F
     packet = pack(
-        (3, 0), (9, other[0]), (6, other[1]), (b.p, other[2]), (256, 0x0F0F), (1, 0)
+        (3, 0),
+        (9, other[0]),
+        (6, other[1]),
+        (b.p, other[2]),
+        (256, 0x0F0F),
+        (1, 0),
+        (CTAG_BITS, 0),
     )
     await b.set(i_result_valid=1, i_result=packet)
     assert b.get("o_forward_ready") and b.get("o_result_ready")
     forward_packet = pack(
-        (3, 2), (9, primary[0]), (6, primary[1]), (b.p, primary[2]), (256, 0), (1, 0)
+        (3, 2),
+        (9, primary[0]),
+        (6, primary[1]),
+        (b.p, primary[2]),
+        (256, 0),
+        (1, 0),
+        (CTAG_BITS, 0),
     )
     await b.set(
         i_forward_valid=1,
@@ -687,13 +723,13 @@ async def forwarded_primary_takes_the_forward_buffer_beside_engine_results(
     grants = {}
     for _ in range(2):
         await b.wait("o_g_valid")
-        fields = unpack(b.get("o_g"), (3, 9, 6, b.p, 256, 1))
+        fields = unpack(b.get("o_g"), (3, 9, 6, b.p, 256, 1, CTAG_BITS))
         grants[fields[1]] = fields
         await b.set(i_g_ready=1)
         await b.tick()
         await b.set(i_g_ready=0)
-    assert grants[primary[0]] == (2, primary[0], primary[1], address, 0xF0F0, 0)
-    assert grants[other[0]] == (0, other[0], other[1], address + 64, 0x0F0F, 0)
+    assert grants[primary[0]] == (2, primary[0], primary[1], address, 0xF0F0, 0, 0)
+    assert grants[other[0]] == (0, other[0], other[1], address + 64, 0x0F0F, 0, 0)
     assert b.get("o_forward_ready")
     # The GetM's Done reports its write.
     q, tid, address = primary

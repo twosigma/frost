@@ -151,6 +151,42 @@ def test_firmware_checks_inputs_on_every_make(
         previous_mtime = firmware.stat().st_mtime_ns
 
 
+@pytest.mark.parametrize("hybrid", ("", "0", "1"))
+def test_firmware_is_built_for_the_design_the_image_names(
+    tmp_path: Path, hybrid: str
+) -> None:
+    """FROST_LINUX_RVY_HYBRID=1 reaches the OpenSBI build as well as the packer."""
+    root = Path(__file__).resolve().parents[1]
+    firmware = tmp_path / "out" / "firmware.bin"
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("FROST_", "MAKE", "MFLAGS"))
+    }
+    result = subprocess.run(
+        [
+            "make",
+            "--no-print-directory",
+            "-n",
+            "-f",
+            str(root / "sw/apps/opensbi_smoke/Makefile"),
+            f"FROST_ROOT={tmp_path}",
+            f"OPENSBI_OUT={tmp_path / 'out'}",
+            f"FW_BIN={firmware}",
+            f"FROST_LINUX_RVY_HYBRID={hybrid}",
+            str(firmware),
+        ],
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "opensbi_build.py" in result.stdout
+    assert ("--rvy-hybrid" in result.stdout.split()) == (hybrid == "1")
+
+
 def test_image_repacks_when_the_dot4_switch_changes(tmp_path: Path) -> None:
     """A changed FROST_VECTOR_DOT4 repacks the device tree; the same one reuses it."""
     root = Path(__file__).resolve().parents[1]

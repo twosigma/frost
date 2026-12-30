@@ -31,11 +31,13 @@ module l2tlb_flow #(
     input logic [VpnBits-1:0] i_spec_vpn,
     input logic i_ptw_req_ready,
     input logic i_ptw_resp_valid,
-    input riscv_pkg::ptw_resp_t i_ptw_resp
+    input riscv_pkg::ptw_resp_t i_ptw_resp,
+    input riscv_pkg::ptw_rvy_t i_ptw_resp_rvy
 );
   logic o_req_ready, o_resp_valid, o_ptw_req_valid;
   logic [VpnBits-1:0] o_ptw_req_vpn;
   riscv_pkg::ptw_resp_t o_resp;
+  riscv_pkg::ptw_rvy_t o_resp_rvy;
 
   l2tlb #(
       .SETS(2),
@@ -45,6 +47,30 @@ module l2tlb_flow #(
       .*
   );
   l2tlb_walk_history history (.*);
+`ifdef FROST_RVY
+  // When built with RVY, check at the wrapper boundary that a walker
+  // pass-through carries i_ptw_resp_rvy unchanged and a cached hit never
+  // raises leaf_a0 (l2tlb's internal p_resp_data and p_rvy_resp check the
+  // stored capability field bit-for-bit against the watched shadow).
+  logic f_rvy_started = 1'b0;
+  logic f_walk_pending_q = 1'b0;
+  wire  f_walk_send = o_ptw_req_valid && i_ptw_req_ready;
+  wire  f_walk_pass = f_walk_pending_q && i_ptw_resp_valid;
+  always_ff @(posedge i_clk) begin
+    f_rvy_started <= 1'b1;
+    if (i_rst) begin
+      f_walk_pending_q <= 1'b0;
+    end else begin
+      f_walk_pending_q <= !i_discard && (f_walk_send || (f_walk_pending_q && !i_ptw_resp_valid));
+      if (f_rvy_started && o_resp_valid) begin
+        if (f_walk_pass)
+          p_flow_rvy_passthrough :
+          assert (o_resp_rvy == i_ptw_resp_rvy);
+          else p_flow_rvy_hit_clean : assert (!o_resp_rvy.leaf_a0);
+      end
+    end
+  end
+`endif
 endmodule : l2tlb_flow
 `endif
 

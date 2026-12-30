@@ -1,0 +1,68 @@
+#    Copyright (c) 2026 John Goodacre.
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+[tasks]
+prove
+bmc
+cover
+mutant_cover
+
+[options]
+prove: mode prove
+prove: depth 2
+bmc: mode bmc
+bmc: depth 72
+bmc: aigsmt boolector
+cover: mode cover
+cover: depth 34
+mutant_cover: mode cover
+mutant_cover: depth 72
+
+[engines]
+bmc: abc bmc3
+~bmc: smtbmc boolector
+
+[script]
+# mutant_cover holds the drain back until the tag clear, which waits for it.
+# prove checks unboundedly that every boot-fetch reply belongs to this
+# epoch's AR34 and R34 and is delivered at most once.
+bmc: read_slang --top rvy_fabric_drain --single-unit --no-synthesis-define -DFORMAL -DFROST_RVY=1 riscv_pkg.sv cpu_axi_master.sv cpu_memory_fabric.sv rvy_fabric_drain.sv
+cover: read_slang --top rvy_fabric_drain --single-unit --no-synthesis-define -DFORMAL -DFROST_RVY=1 riscv_pkg.sv cpu_axi_master.sv cpu_memory_fabric.sv rvy_fabric_drain.sv
+prove: read_slang --top rvy_fabric_drain --single-unit --no-synthesis-define -DFORMAL -DFROST_RVY=1 -DF_DRAIN_OWNERSHIP riscv_pkg.sv cpu_axi_master.sv cpu_memory_fabric.sv rvy_fabric_drain.sv
+mutant_cover: read_slang --top rvy_fabric_drain --single-unit --no-synthesis-define -DFORMAL -DFROST_RVY=1 -DF_DRAIN_MUTANT riscv_pkg.sv cpu_axi_master.sv cpu_memory_fabric.sv rvy_fabric_drain.sv
+hierarchy -top rvy_fabric_drain
+script free_undefined.ys
+prep -top rvy_fabric_drain -flatten
+# The master's own covers name tag payloads, which are zero here.
+delete t:$check r:FLAVOR=cover %i c:*fabric.master* %i
+bmc: chformal -cover -remove
+bmc: opt_clean
+bmc: select -assert-count 22 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 22 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 4 t:$check r:FLAVOR=cover %i
+prove: chformal -assume -remove
+prove: select -assert-count 0 t:$check r:FLAVOR=assume %i
+prove: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_fetch_reply_owned c:p_fetch_ar_once c:p_inv_* %u %u %d
+prove: chformal -cover -remove
+prove: opt_clean
+prove: select -assert-count 24 t:$check r:FLAVOR=assert %i
+mutant_cover: select -assert-count 21 t:$check r:FLAVOR=assert %i
+mutant_cover: select -assert-count 1 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_top/cpu_axi_master.sv
+../hw/rtl/cpu_top/cpu_memory_fabric.sv
+rvy_fabric_drain.sv
+free_undefined.ys

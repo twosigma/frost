@@ -1,0 +1,53 @@
+#    Copyright (c) 2026 John Goodacre.
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+[tasks]
+bmc
+vector_bmc
+rvy_bmc
+rvy_hybrid_bmc
+
+[options]
+mode bmc
+depth 1
+
+[engines]
+smtbmc boolector
+
+[script]
+# bmc is the default build, vector_bmc the one with the vector unit, rvy_bmc the
+# build with FROST_RVY=1 and rvy_hybrid_bmc the Zyhybrid build
+# (FROST_RVY_HYBRID=1), in either pointer mode and with the Y enable on or off.
+bmc: read -sv riscv_pkg.sv rvc_decompressor.sv instr_decoder.sv instr_operand_classifier.sv instruction_type_decoder.sv
+bmc: read -formal -sv rvy_slot2_class.sv
+vector_bmc: read -sv riscv_pkg.sv rvc_decompressor.sv instr_decoder.sv instr_operand_classifier.sv instruction_type_decoder.sv
+vector_bmc: read -formal -sv rvy_slot2_class.sv
+rvy_bmc: read -sv -D FROST_RVY=1 riscv_pkg.sv rvc_decompressor.sv instr_decoder.sv instr_operand_classifier.sv instruction_type_decoder.sv
+rvy_bmc: read -formal -sv -D FROST_RVY=1 rvy_slot2_class.sv
+rvy_hybrid_bmc: read -sv -D FROST_RVY=1 -D FROST_RVY_HYBRID=1 riscv_pkg.sv rvc_decompressor.sv instr_decoder.sv instr_operand_classifier.sv instruction_type_decoder.sv
+rvy_hybrid_bmc: read -formal -sv -D FROST_RVY=1 -D FROST_RVY_HYBRID=1 rvy_slot2_class.sv
+vector_bmc: chparam -set VECTOR 1 rvy_slot2_class
+hierarchy -top rvy_slot2_class
+script free_undefined.ys
+prep -top rvy_slot2_class
+select -assert-count 6 t:$check r:FLAVOR=assert %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/if_stage/c_extension/rvc_decompressor.sv
+../hw/rtl/cpu_and_mem/cpu/id_stage/instr_decoder.sv
+../hw/rtl/cpu_and_mem/cpu/id_stage/instr_operand_classifier.sv
+../hw/rtl/cpu_and_mem/cpu/id_stage/instruction_type_decoder.sv
+rvy_slot2_class.sv
+free_undefined.ys

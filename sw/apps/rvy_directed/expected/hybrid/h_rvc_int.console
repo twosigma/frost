@@ -1,0 +1,23 @@
+h_rvc_int: mode-dependent 16-bit moves, sp adds and jumps
+  PASS: integer pointer mode: c.mv is an integer move (no tag)
+  PASS: integer pointer mode: c.mv value
+  PASS: integer pointer mode: c.mv result has no metadata
+  PASS: capability mode: c.mv is ymv
+  PASS: integer pointer mode: c.addi16sp result has no tag
+  PASS: integer pointer mode: c.addi16sp value
+  PASS: integer pointer mode: c.addi4spn result has no tag
+  PASS: integer pointer mode: c.addi4spn value
+  PASS: capability mode: c.addi16sp keeps the tag
+  PASS: capability mode: c.addi16sp value
+  PASS: capability mode: c.addi4spn result is tagged
+  PASS: capability mode: c.addi4spn value
+  PASS: integer pointer mode: c.jalr link has no tag
+  PASS: integer pointer mode: c.jalr link is pc+2
+  PASS: capability mode: c.jalr link is tagged
+  PASS: capability mode: c.jalr link is a sentry
+  PASS: capability mode: c.jalr link is pc+2
+  PASS: integer pointer mode: c.jr through an integer: no trap
+  PASS: integer pointer mode: c.jr jumped
+  PASS: capability mode: c.jr through an integer: cause
+  PASS: capability mode: c.jr through an integer: tval
+<<PASS>>

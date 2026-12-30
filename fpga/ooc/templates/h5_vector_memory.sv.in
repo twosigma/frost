@@ -112,6 +112,11 @@ module h5_vector_memory #(
     output logic o_data_mem_read_enable,
     output logic [riscv_pkg::MemStrbBits-1:0] o_data_mem_cached_byte_wr_en,
     output logic [riscv_pkg::MemDataBits-1:0] o_data_mem_cached_wr_data,
+`ifdef OOC_RVY
+    output logic o_data_mem_cached_wr_cap,
+    output logic [riscv_pkg::XLEN-1:0] o_data_mem_cached_wr_hi,
+    output logic o_data_mem_cached_wr_ctag,
+`endif
     output logic o_data_mem_cached_read_enable,
     output logic o_data_mem_cached_read_sel,
     output logic o_data_mem_cached_read_if_sel,
@@ -119,6 +124,10 @@ module h5_vector_memory #(
     output logic [riscv_pkg::CachedLoadSlotBits-1:0] o_data_mem_cached_read_id,
     output logic o_data_mem_cached_read_no_merge,
     input logic [riscv_pkg::MemDataBits-1:0] i_cached_read_data,
+`ifdef OOC_RVY
+    input logic [riscv_pkg::XLEN-1:0] i_cached_read_hi,
+    input logic i_cached_read_ctag,
+`endif
     input logic [riscv_pkg::CachedLoadSlotBits-1:0] i_cached_read_id,
     input logic i_cached_read_valid,
     input logic i_cached_read_error,
@@ -133,6 +142,14 @@ module h5_vector_memory #(
     input logic i_uncached_read_valid,
     output logic o_uncached_read_ready,
     input logic [riscv_pkg::MemDataBits-1:0] i_uncached_read_data,
+`ifdef OOC_RVY
+    input logic [riscv_pkg::XLEN-1:0] i_uncached_read_hi,
+    input logic i_uncached_read_ctag,
+    output logic o_uncached_read_cap,
+    output logic o_uncached_write_cap,
+    output logic [riscv_pkg::XLEN-1:0] o_uncached_write_hi,
+    output logic o_uncached_write_ctag,
+`endif
     input logic [1:0] i_uncached_read_status,
     output logic [riscv_pkg::MemStrbBits-1:0] o_uncached_write_byte_en,
     output riscv_pkg::mem_size_e o_uncached_write_size,
@@ -174,9 +191,9 @@ module h5_vector_memory #(
     input logic i_dbg_haltreq,
     input logic i_dbg_go,
     input logic [31:0] i_dbg_go_addr,
-    input logic [63:0] i_dbg_data,
+    input logic [riscv_pkg::DbgDataW-1:0] i_dbg_data,
     output logic o_dbg_data_we,
-    output logic [63:0] o_dbg_data_wdata,
+    output logic [riscv_pkg::DbgDataW-1:0] o_dbg_data_wdata,
     output logic o_debug_mode,
     output logic o_dbg_parked,
     output logic o_dbg_cmd_err,
@@ -202,28 +219,28 @@ module h5_vector_memory #(
     output logic o_cm_coherent_resp_error,
     input logic i_cm_coherent_d_valid,
     output logic o_cm_coherent_d_ready,
-    input logic [riscv_pkg::PhysAddrBits+311:0] i_cm_coherent_d,
+    input logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChDBits-1:0] i_cm_coherent_d,
     output logic o_cm_coherent_p_valid,
     input logic i_cm_coherent_p_ready,
-    output logic [riscv_pkg::PhysAddrBits+29:0] o_cm_coherent_p,
+    output logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChPBits-1:0] o_cm_coherent_p,
     input logic i_cm_coherent_r_valid,
     output logic o_cm_coherent_r_ready,
-    input logic [riscv_pkg::PhysAddrBits+274:0] i_cm_coherent_r,
+    input logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChRBits-1:0] i_cm_coherent_r,
     input logic i_cm_coherent_w_valid,
     output logic o_cm_coherent_w_ready,
-    input logic [riscv_pkg::PhysAddrBits+259:0] i_cm_coherent_w,
+    input logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChWBits-1:0] i_cm_coherent_w,
     output logic o_cm_coherent_wa_valid,
     input logic i_cm_coherent_wa_ready,
-    output logic [riscv_pkg::PhysAddrBits+10:0] o_cm_coherent_wa,
+    output logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChWaBits-1:0] o_cm_coherent_wa,
     output logic o_cm_coherent_g_valid,
     input logic i_cm_coherent_g_ready,
-    output logic [riscv_pkg::PhysAddrBits+274:0] o_cm_coherent_g,
+    output logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChGBits-1:0] o_cm_coherent_g,
     input logic i_cm_coherent_c_valid,
     output logic o_cm_coherent_c_ready,
-    input logic [riscv_pkg::PhysAddrBits+17:0] i_cm_coherent_c,
+    input logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChCBits-1:0] i_cm_coherent_c,
     output logic o_cm_coherent_u_valid,
     input logic i_cm_coherent_u_ready,
-    output logic [riscv_pkg::PhysAddrBits+14:0] o_cm_coherent_u,
+    output logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChUBits-1:0] o_cm_coherent_u,
     input logic i_cm_data_req_valid,
     output logic o_cm_data_req_ready,
     input logic i_cm_data_req_write,
@@ -237,6 +254,12 @@ module h5_vector_memory #(
     output logic [64*8-1:0] o_cm_data_resp_data,
     output logic [1:0] o_cm_data_resp_status,
     output logic o_cm_data_resp_ok,
+`ifdef OOC_RVY
+    input logic [64/16-1:0] i_cm_data_req_wctag,
+    output logic [64/16-1:0] o_cm_data_resp_ctag,
+    output logic o_cm_tag_clear_req,
+    input logic i_cm_tag_clear_done,
+`endif
     input logic i_cm_fetch_req_valid,
     output logic o_cm_fetch_req_ready,
     input logic [riscv_pkg::PhysAddrBits-1:0] i_cm_fetch_req_addr,
@@ -262,18 +285,18 @@ module h5_vector_memory #(
     output logic [2:0] o_cm_axi_awprot,
     output logic [3:0] o_cm_axi_awqos,
     output logic [3:0] o_cm_axi_awregion,
-    output logic [1-1:0] o_cm_axi_awuser,
+    output logic [(riscv_pkg::RVY ? 4 : 1)-1:0] o_cm_axi_awuser,
     output logic o_cm_axi_wvalid,
     input logic i_cm_axi_wready,
     output logic [64*8-1:0] o_cm_axi_wdata,
     output logic [64-1:0] o_cm_axi_wstrb,
     output logic o_cm_axi_wlast,
-    output logic [1-1:0] o_cm_axi_wuser,
+    output logic [(riscv_pkg::RVY ? 4 : 1)-1:0] o_cm_axi_wuser,
     input logic i_cm_axi_bvalid,
     output logic o_cm_axi_bready,
     input logic [6-1:0] i_cm_axi_bid,
     input logic [1:0] i_cm_axi_bresp,
-    input logic [1-1:0] i_cm_axi_buser,
+    input logic [(riscv_pkg::RVY ? 4 : 1)-1:0] i_cm_axi_buser,
     output logic o_cm_axi_arvalid,
     input logic i_cm_axi_arready,
     output logic [6-1:0] o_cm_axi_arid,
@@ -286,14 +309,14 @@ module h5_vector_memory #(
     output logic [2:0] o_cm_axi_arprot,
     output logic [3:0] o_cm_axi_arqos,
     output logic [3:0] o_cm_axi_arregion,
-    output logic [1-1:0] o_cm_axi_aruser,
+    output logic [(riscv_pkg::RVY ? 4 : 1)-1:0] o_cm_axi_aruser,
     input logic i_cm_axi_rvalid,
     output logic o_cm_axi_rready,
     input logic [6-1:0] i_cm_axi_rid,
     input logic [64*8-1:0] i_cm_axi_rdata,
     input logic [1:0] i_cm_axi_rresp,
     input logic i_cm_axi_rlast,
-    input logic [1-1:0] i_cm_axi_ruser
+    input logic [(riscv_pkg::RVY ? 4 : 1)-1:0] i_cm_axi_ruser
 );
 
   (* dont_touch = "true", shreg_extract = "no" *) logic i_coherent_store_pending_q;
@@ -454,6 +477,14 @@ module h5_vector_memory #(
   (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::MemStrbBits-1:0] o_data_mem_cached_byte_wr_en_q;
   logic [riscv_pkg::MemDataBits-1:0] o_data_mem_cached_wr_data_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::MemDataBits-1:0] o_data_mem_cached_wr_data_q;
+`ifdef OOC_RVY
+  logic o_data_mem_cached_wr_cap_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_data_mem_cached_wr_cap_q;
+  logic [riscv_pkg::XLEN-1:0] o_data_mem_cached_wr_hi_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::XLEN-1:0] o_data_mem_cached_wr_hi_q;
+  logic o_data_mem_cached_wr_ctag_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_data_mem_cached_wr_ctag_q;
+`endif
   logic o_data_mem_cached_read_enable_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_data_mem_cached_read_enable_q;
   logic o_data_mem_cached_read_sel_d;
@@ -467,6 +498,10 @@ module h5_vector_memory #(
   logic o_data_mem_cached_read_no_merge_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_data_mem_cached_read_no_merge_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::MemDataBits-1:0] i_cached_read_data_q;
+`ifdef OOC_RVY
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::XLEN-1:0] i_cached_read_hi_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_cached_read_ctag_q;
+`endif
   (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::CachedLoadSlotBits-1:0] i_cached_read_id_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_cached_read_valid_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_cached_read_error_q;
@@ -487,6 +522,18 @@ module h5_vector_memory #(
   logic o_uncached_read_ready_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_uncached_read_ready_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::MemDataBits-1:0] i_uncached_read_data_q;
+`ifdef OOC_RVY
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::XLEN-1:0] i_uncached_read_hi_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_uncached_read_ctag_q;
+  logic o_uncached_read_cap_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_uncached_read_cap_q;
+  logic o_uncached_write_cap_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_uncached_write_cap_q;
+  logic [riscv_pkg::XLEN-1:0] o_uncached_write_hi_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::XLEN-1:0] o_uncached_write_hi_q;
+  logic o_uncached_write_ctag_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_uncached_write_ctag_q;
+`endif
   (* dont_touch = "true", shreg_extract = "no" *) logic [1:0] i_uncached_read_status_q;
   logic [riscv_pkg::MemStrbBits-1:0] o_uncached_write_byte_en_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::MemStrbBits-1:0] o_uncached_write_byte_en_q;
@@ -548,11 +595,11 @@ module h5_vector_memory #(
   (* dont_touch = "true", shreg_extract = "no" *) logic i_dbg_haltreq_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_dbg_go_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic [31:0] i_dbg_go_addr_q;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [63:0] i_dbg_data_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::DbgDataW-1:0] i_dbg_data_q;
   logic o_dbg_data_we_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_dbg_data_we_q;
-  logic [63:0] o_dbg_data_wdata_d;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [63:0] o_dbg_data_wdata_q;
+  logic [riscv_pkg::DbgDataW-1:0] o_dbg_data_wdata_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::DbgDataW-1:0] o_dbg_data_wdata_q;
   logic o_debug_mode_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_debug_mode_q;
   logic o_dbg_parked_d;
@@ -593,39 +640,39 @@ module h5_vector_memory #(
   (* dont_touch = "true", shreg_extract = "no" *) logic i_cm_coherent_d_valid_q;
   logic o_cm_coherent_d_ready_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_cm_coherent_d_ready_q;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+311:0] i_cm_coherent_d_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChDBits-1:0] i_cm_coherent_d_q;
   logic o_cm_coherent_p_valid_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_cm_coherent_p_valid_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_cm_coherent_p_ready_q;
-  logic [riscv_pkg::PhysAddrBits+29:0] o_cm_coherent_p_d;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+29:0] o_cm_coherent_p_q;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChPBits-1:0] o_cm_coherent_p_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChPBits-1:0] o_cm_coherent_p_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_cm_coherent_r_valid_q;
   logic o_cm_coherent_r_ready_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_cm_coherent_r_ready_q;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+274:0] i_cm_coherent_r_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChRBits-1:0] i_cm_coherent_r_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_cm_coherent_w_valid_q;
   logic o_cm_coherent_w_ready_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_cm_coherent_w_ready_q;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+259:0] i_cm_coherent_w_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChWBits-1:0] i_cm_coherent_w_q;
   logic o_cm_coherent_wa_valid_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_cm_coherent_wa_valid_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_cm_coherent_wa_ready_q;
-  logic [riscv_pkg::PhysAddrBits+10:0] o_cm_coherent_wa_d;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+10:0] o_cm_coherent_wa_q;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChWaBits-1:0] o_cm_coherent_wa_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChWaBits-1:0] o_cm_coherent_wa_q;
   logic o_cm_coherent_g_valid_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_cm_coherent_g_valid_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_cm_coherent_g_ready_q;
-  logic [riscv_pkg::PhysAddrBits+274:0] o_cm_coherent_g_d;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+274:0] o_cm_coherent_g_q;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChGBits-1:0] o_cm_coherent_g_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChGBits-1:0] o_cm_coherent_g_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_cm_coherent_c_valid_q;
   logic o_cm_coherent_c_ready_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_cm_coherent_c_ready_q;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+17:0] i_cm_coherent_c_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChCBits-1:0] i_cm_coherent_c_q;
   logic o_cm_coherent_u_valid_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_cm_coherent_u_valid_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_cm_coherent_u_ready_q;
-  logic [riscv_pkg::PhysAddrBits+14:0] o_cm_coherent_u_d;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+14:0] o_cm_coherent_u_q;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChUBits-1:0] o_cm_coherent_u_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChUBits-1:0] o_cm_coherent_u_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_cm_data_req_valid_q;
   logic o_cm_data_req_ready_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_cm_data_req_ready_q;
@@ -644,6 +691,14 @@ module h5_vector_memory #(
   (* dont_touch = "true", shreg_extract = "no" *) logic [1:0] o_cm_data_resp_status_q;
   logic o_cm_data_resp_ok_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_cm_data_resp_ok_q;
+`ifdef OOC_RVY
+  (* dont_touch = "true", shreg_extract = "no" *) logic [64/16-1:0] i_cm_data_req_wctag_q;
+  logic [64/16-1:0] o_cm_data_resp_ctag_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [64/16-1:0] o_cm_data_resp_ctag_q;
+  logic o_cm_tag_clear_req_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic o_cm_tag_clear_req_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic i_cm_tag_clear_done_q;
+`endif
   (* dont_touch = "true", shreg_extract = "no" *) logic i_cm_fetch_req_valid_q;
   logic o_cm_fetch_req_ready_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_cm_fetch_req_ready_q;
@@ -690,8 +745,8 @@ module h5_vector_memory #(
   (* dont_touch = "true", shreg_extract = "no" *) logic [3:0] o_cm_axi_awqos_q;
   logic [3:0] o_cm_axi_awregion_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic [3:0] o_cm_axi_awregion_q;
-  logic [1-1:0] o_cm_axi_awuser_d;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [1-1:0] o_cm_axi_awuser_q;
+  logic [(riscv_pkg::RVY ? 4 : 1)-1:0] o_cm_axi_awuser_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [(riscv_pkg::RVY ? 4 : 1)-1:0] o_cm_axi_awuser_q;
   logic o_cm_axi_wvalid_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_cm_axi_wvalid_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_cm_axi_wready_q;
@@ -701,14 +756,14 @@ module h5_vector_memory #(
   (* dont_touch = "true", shreg_extract = "no" *) logic [64-1:0] o_cm_axi_wstrb_q;
   logic o_cm_axi_wlast_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_cm_axi_wlast_q;
-  logic [1-1:0] o_cm_axi_wuser_d;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [1-1:0] o_cm_axi_wuser_q;
+  logic [(riscv_pkg::RVY ? 4 : 1)-1:0] o_cm_axi_wuser_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [(riscv_pkg::RVY ? 4 : 1)-1:0] o_cm_axi_wuser_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_cm_axi_bvalid_q;
   logic o_cm_axi_bready_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_cm_axi_bready_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic [6-1:0] i_cm_axi_bid_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic [1:0] i_cm_axi_bresp_q;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [1-1:0] i_cm_axi_buser_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [(riscv_pkg::RVY ? 4 : 1)-1:0] i_cm_axi_buser_q;
   logic o_cm_axi_arvalid_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_cm_axi_arvalid_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_cm_axi_arready_q;
@@ -732,8 +787,8 @@ module h5_vector_memory #(
   (* dont_touch = "true", shreg_extract = "no" *) logic [3:0] o_cm_axi_arqos_q;
   logic [3:0] o_cm_axi_arregion_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic [3:0] o_cm_axi_arregion_q;
-  logic [1-1:0] o_cm_axi_aruser_d;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [1-1:0] o_cm_axi_aruser_q;
+  logic [(riscv_pkg::RVY ? 4 : 1)-1:0] o_cm_axi_aruser_d;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [(riscv_pkg::RVY ? 4 : 1)-1:0] o_cm_axi_aruser_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_cm_axi_rvalid_q;
   logic o_cm_axi_rready_d;
   (* dont_touch = "true", shreg_extract = "no" *) logic o_cm_axi_rready_q;
@@ -741,7 +796,7 @@ module h5_vector_memory #(
   (* dont_touch = "true", shreg_extract = "no" *) logic [64*8-1:0] i_cm_axi_rdata_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic [1:0] i_cm_axi_rresp_q;
   (* dont_touch = "true", shreg_extract = "no" *) logic i_cm_axi_rlast_q;
-  (* dont_touch = "true", shreg_extract = "no" *) logic [1-1:0] i_cm_axi_ruser_q;
+  (* dont_touch = "true", shreg_extract = "no" *) logic [(riscv_pkg::RVY ? 4 : 1)-1:0] i_cm_axi_ruser_q;
 
   logic line_req_valid;
   logic line_req_ready;
@@ -756,14 +811,14 @@ module h5_vector_memory #(
   logic line_resp_error;
   logic line_d_valid;
   logic line_d_ready;
-  logic [riscv_pkg::PhysAddrBits+311:0] line_d;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChDBits-1:0] line_d;
   logic line_g_valid;
-  logic [riscv_pkg::PhysAddrBits+274:0] line_g;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChGBits-1:0] line_g;
   logic line_c_valid;
   logic line_c_ready;
-  logic [riscv_pkg::PhysAddrBits+17:0] line_c;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChCBits-1:0] line_c;
   logic line_u_valid;
-  logic [riscv_pkg::PhysAddrBits+14:0] line_u;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChUBits-1:0] line_u;
 
   always_ff @(posedge i_clk) begin
     i_coherent_store_pending_q <= i_coherent_store_pending;
@@ -871,6 +926,11 @@ module h5_vector_memory #(
     o_data_mem_read_enable_q <= o_data_mem_read_enable_d;
     o_data_mem_cached_byte_wr_en_q <= o_data_mem_cached_byte_wr_en_d;
     o_data_mem_cached_wr_data_q <= o_data_mem_cached_wr_data_d;
+`ifdef OOC_RVY
+    o_data_mem_cached_wr_cap_q <= o_data_mem_cached_wr_cap_d;
+    o_data_mem_cached_wr_hi_q <= o_data_mem_cached_wr_hi_d;
+    o_data_mem_cached_wr_ctag_q <= o_data_mem_cached_wr_ctag_d;
+`endif
     o_data_mem_cached_read_enable_q <= o_data_mem_cached_read_enable_d;
     o_data_mem_cached_read_sel_q <= o_data_mem_cached_read_sel_d;
     o_data_mem_cached_read_if_sel_q <= o_data_mem_cached_read_if_sel_d;
@@ -878,6 +938,10 @@ module h5_vector_memory #(
     o_data_mem_cached_read_id_q <= o_data_mem_cached_read_id_d;
     o_data_mem_cached_read_no_merge_q <= o_data_mem_cached_read_no_merge_d;
     i_cached_read_data_q <= i_cached_read_data;
+`ifdef OOC_RVY
+    i_cached_read_hi_q <= i_cached_read_hi;
+    i_cached_read_ctag_q <= i_cached_read_ctag;
+`endif
     i_cached_read_id_q <= i_cached_read_id;
     i_cached_read_valid_q <= i_cached_read_valid;
     i_cached_read_error_q <= i_cached_read_error;
@@ -892,6 +956,14 @@ module h5_vector_memory #(
     i_uncached_read_valid_q <= i_uncached_read_valid;
     o_uncached_read_ready_q <= o_uncached_read_ready_d;
     i_uncached_read_data_q <= i_uncached_read_data;
+`ifdef OOC_RVY
+    i_uncached_read_hi_q <= i_uncached_read_hi;
+    i_uncached_read_ctag_q <= i_uncached_read_ctag;
+    o_uncached_read_cap_q <= o_uncached_read_cap_d;
+    o_uncached_write_cap_q <= o_uncached_write_cap_d;
+    o_uncached_write_hi_q <= o_uncached_write_hi_d;
+    o_uncached_write_ctag_q <= o_uncached_write_ctag_d;
+`endif
     i_uncached_read_status_q <= i_uncached_read_status;
     o_uncached_write_byte_en_q <= o_uncached_write_byte_en_d;
     o_uncached_write_size_q <= o_uncached_write_size_d;
@@ -996,6 +1068,12 @@ module h5_vector_memory #(
     o_cm_data_resp_data_q <= o_cm_data_resp_data_d;
     o_cm_data_resp_status_q <= o_cm_data_resp_status_d;
     o_cm_data_resp_ok_q <= o_cm_data_resp_ok_d;
+`ifdef OOC_RVY
+    i_cm_data_req_wctag_q <= i_cm_data_req_wctag;
+    o_cm_data_resp_ctag_q <= o_cm_data_resp_ctag_d;
+    o_cm_tag_clear_req_q <= o_cm_tag_clear_req_d;
+    i_cm_tag_clear_done_q <= i_cm_tag_clear_done;
+`endif
     i_cm_fetch_req_valid_q <= i_cm_fetch_req_valid;
     o_cm_fetch_req_ready_q <= o_cm_fetch_req_ready_d;
     i_cm_fetch_req_addr_q <= i_cm_fetch_req_addr;
@@ -1108,6 +1186,11 @@ module h5_vector_memory #(
   assign o_data_mem_read_enable = o_data_mem_read_enable_q;
   assign o_data_mem_cached_byte_wr_en = o_data_mem_cached_byte_wr_en_q;
   assign o_data_mem_cached_wr_data = o_data_mem_cached_wr_data_q;
+`ifdef OOC_RVY
+  assign o_data_mem_cached_wr_cap = o_data_mem_cached_wr_cap_q;
+  assign o_data_mem_cached_wr_hi = o_data_mem_cached_wr_hi_q;
+  assign o_data_mem_cached_wr_ctag = o_data_mem_cached_wr_ctag_q;
+`endif
   assign o_data_mem_cached_read_enable = o_data_mem_cached_read_enable_q;
   assign o_data_mem_cached_read_sel = o_data_mem_cached_read_sel_q;
   assign o_data_mem_cached_read_if_sel = o_data_mem_cached_read_if_sel_q;
@@ -1123,6 +1206,12 @@ module h5_vector_memory #(
   assign o_uncached_write_byte_en = o_uncached_write_byte_en_q;
   assign o_uncached_write_size = o_uncached_write_size_q;
   assign o_uncached_write_buffered = o_uncached_write_buffered_q;
+`ifdef OOC_RVY
+  assign o_uncached_read_cap = o_uncached_read_cap_q;
+  assign o_uncached_write_cap = o_uncached_write_cap_q;
+  assign o_uncached_write_hi = o_uncached_write_hi_q;
+  assign o_uncached_write_ctag = o_uncached_write_ctag_q;
+`endif
 `ifdef OOC_HAS_UNCACHED_PBMT
   assign o_uncached_write_pbmt = o_uncached_write_pbmt_q;
 `endif
@@ -1175,6 +1264,10 @@ module h5_vector_memory #(
   assign o_cm_data_resp_data = o_cm_data_resp_data_q;
   assign o_cm_data_resp_status = o_cm_data_resp_status_q;
   assign o_cm_data_resp_ok = o_cm_data_resp_ok_q;
+`ifdef OOC_RVY
+  assign o_cm_data_resp_ctag = o_cm_data_resp_ctag_q;
+  assign o_cm_tag_clear_req = o_cm_tag_clear_req_q;
+`endif
   assign o_cm_fetch_req_ready = o_cm_fetch_req_ready_q;
   assign o_cm_fetch_resp_valid = o_cm_fetch_resp_valid_q;
   assign o_cm_fetch_resp_id = o_cm_fetch_resp_id_q;
@@ -1292,6 +1385,9 @@ module h5_vector_memory #(
       .i_fatal_stop(i_fatal_stop_q),
       .o_pc(o_pc_d),
       .o_fetch_pa0(o_fetch_pa0_d),
+`ifdef OOC_RVY
+      .o_fetch_pa0_cached(),
+`endif
       .o_fetch_pa1(o_fetch_pa1_d),
       .o_fetch_split_hint(o_fetch_split_hint_d),
       .o_fetch_pa_valid(o_fetch_pa_valid_d),
@@ -1371,6 +1467,15 @@ module h5_vector_memory #(
       .o_data_mem_read_enable(o_data_mem_read_enable_d),
       .o_data_mem_cached_byte_wr_en(o_data_mem_cached_byte_wr_en_d),
       .o_data_mem_cached_wr_data(o_data_mem_cached_wr_data_d),
+`ifdef OOC_RVY
+      .o_data_mem_cached_wr_cap(o_data_mem_cached_wr_cap_d),
+      .o_data_mem_cached_wr_hi(o_data_mem_cached_wr_hi_d),
+      .o_data_mem_cached_wr_ctag(o_data_mem_cached_wr_ctag_d),
+`else
+      .o_data_mem_cached_wr_cap(),
+      .o_data_mem_cached_wr_hi(),
+      .o_data_mem_cached_wr_ctag(),
+`endif
       .o_data_mem_cached_read_enable(o_data_mem_cached_read_enable_d),
       .o_data_mem_cached_read_sel(o_data_mem_cached_read_sel_d),
       .o_data_mem_cached_read_if_sel(o_data_mem_cached_read_if_sel_d),
@@ -1378,6 +1483,13 @@ module h5_vector_memory #(
       .o_data_mem_cached_read_id(o_data_mem_cached_read_id_d),
       .o_data_mem_cached_read_no_merge(o_data_mem_cached_read_no_merge_d),
       .i_cached_read_data(i_cached_read_data_q),
+`ifdef OOC_RVY
+      .i_cached_read_hi(i_cached_read_hi_q),
+      .i_cached_read_ctag(i_cached_read_ctag_q),
+`else
+      .i_cached_read_hi('0),
+      .i_cached_read_ctag(1'b0),
+`endif
       .i_cached_read_id(i_cached_read_id_q),
       .i_cached_read_valid(i_cached_read_valid_q),
       .i_cached_read_error(i_cached_read_error_q),
@@ -1392,6 +1504,21 @@ module h5_vector_memory #(
       .i_uncached_read_valid(i_uncached_read_valid_q),
       .o_uncached_read_ready(o_uncached_read_ready_d),
       .i_uncached_read_data(i_uncached_read_data_q),
+`ifdef OOC_RVY
+      .i_uncached_read_hi(i_uncached_read_hi_q),
+      .i_uncached_read_ctag(i_uncached_read_ctag_q),
+      .o_uncached_read_cap(o_uncached_read_cap_d),
+      .o_uncached_write_cap(o_uncached_write_cap_d),
+      .o_uncached_write_hi(o_uncached_write_hi_d),
+      .o_uncached_write_ctag(o_uncached_write_ctag_d),
+`else
+      .i_uncached_read_hi('0),
+      .i_uncached_read_ctag(1'b0),
+      .o_uncached_read_cap(),
+      .o_uncached_write_cap(),
+      .o_uncached_write_hi(),
+      .o_uncached_write_ctag(),
+`endif
       .i_uncached_read_status(i_uncached_read_status_q),
       .o_uncached_write_byte_en(o_uncached_write_byte_en_d),
       .o_uncached_write_size(o_uncached_write_size_d),
@@ -1466,8 +1593,10 @@ module h5_vector_memory #(
       .i_req_mask(line_req_mask),
       .i_req_id(line_req_id),
       .i_req_non_alloc(1'b0),
+      .i_req_wctag(2'b00),
       .o_resp_valid(line_resp_valid),
       .o_resp_data(line_resp_data),
+      .o_resp_ctag(),
       .o_resp_id(line_resp_id),
       .o_resp_error(line_resp_error),
       .o_d_valid(line_d_valid),
@@ -1505,7 +1634,7 @@ module h5_vector_memory #(
       .PERF_COUNTERS(0),
       .ENABLE_COHERENCE(1'b1),
       .AXI_ID_BITS(6),
-      .AXI_USER_BITS(1),
+      .AXI_USER_BITS(riscv_pkg::RVY ? 4 : 1),
       .AXI_MEMORY_PROT(3'b011),
       .MEMORY_LINK_STAGES(0),
       .FETCH_BYTES(32)
@@ -1573,6 +1702,17 @@ module h5_vector_memory #(
       .o_data_resp_data(o_cm_data_resp_data_d),
       .o_data_resp_status(o_cm_data_resp_status_d),
       .o_data_resp_ok(o_cm_data_resp_ok_d),
+`ifdef OOC_RVY
+      .i_data_req_wctag(i_cm_data_req_wctag_q),
+      .o_data_resp_ctag(o_cm_data_resp_ctag_d),
+      .o_tag_clear_req(o_cm_tag_clear_req_d),
+      .i_tag_clear_done(i_cm_tag_clear_done_q),
+`else
+      .i_data_req_wctag('0),
+      .o_data_resp_ctag(),
+      .o_tag_clear_req(),
+      .i_tag_clear_done(1'b0),
+`endif
       .i_fetch_req_valid(i_cm_fetch_req_valid_q),
       .o_fetch_req_ready(o_cm_fetch_req_ready_d),
       .i_fetch_req_addr(i_cm_fetch_req_addr_q),

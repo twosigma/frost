@@ -31,7 +31,7 @@ oracle = importlib.import_module("cocotb_tests.cache.coherence_oracle")
 def test_wrong_dma_grant(field: int, bad: int) -> None:
     """Data zero cannot make an Ack, swapped ID, wrong line or error acceptable."""
     op = oracle.Demand(7, 10, 32, 0, 5, 0, 0)
-    g = [3, 10, 6, 32, 0, 0]
+    g = [3, 10, 6, 32, 0, 0, 0]
     op.check_grant(tuple(g), 64)
     g[field] = bad
     with pytest.raises(AssertionError):
@@ -41,7 +41,7 @@ def test_wrong_dma_grant(field: int, bad: int) -> None:
 def test_completion_and_release_have_one_owner() -> None:
     """Check a grant tid independently from q through both return channels."""
     op = oracle.Demand(8, 10, 32, 0, 5, 1, 5)
-    op.check_grant((4, 10, 6, 32, 0, 0), 64)
+    op.check_grant((4, 10, 6, 32, 0, 0, 0), 64)
     op.tid = 6
     with pytest.raises(AssertionError):
         op.complete((10, 5, 32, 0, 0), False)
@@ -164,6 +164,39 @@ def test_store_observer_checks_staged_and_stored_bytes() -> None:
         queue.observe(ports.__getitem__, 32, buffer)
     buffer.gen_data_byte[8].data_ram[1].value = 0xCC
     queue.observe(ports.__getitem__, 32, buffer)
+
+
+@pytest.mark.parametrize("offset", [0, 16])
+def test_store_observer_checks_both_capability_halves(
+    monkeypatch: pytest.MonkeyPatch, offset: int
+) -> None:
+    """A pending capability supplies distinct low and high words before the RAM write."""
+    monkeypatch.setattr(oracle, "RVY", True)
+    queue = oracle.StoreQueue()
+    data = int.from_bytes(bytes(range(1, 17)), "little")
+    mask = (1 << 16) - 1
+    assert not queue.push(offset, data, mask)
+    ports = {
+        "store_head_index": 0,
+        "store_count": 1,
+        "store_valid": 1,
+        "store_addr": 0,
+        "store_contributors": 1,
+        "store_sealed": 0,
+        "store_head_mask": mask << offset,
+        "store_head_data": data << (8 * offset),
+    }
+    buffer = SimpleNamespace(
+        data_we_q=SimpleNamespace(value=mask << offset),
+        data_write_idx_q=SimpleNamespace(value=0),
+        data_write_q=SimpleNamespace(value=data),
+        mask_ram=[SimpleNamespace(value=mask << offset)],
+    )
+    queue.observe(ports.__getitem__, 32, buffer)
+    for bit in (0, 64, 127):
+        buffer.data_write_q.value = data ^ (1 << bit)
+        with pytest.raises(AssertionError):
+            queue.observe(ports.__getitem__, 32, buffer)
 
 
 def test_cluster_ignores_live_outputs_during_reset() -> None:

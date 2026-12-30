@@ -13,7 +13,7 @@ timeout 90
 smtbmc boolector
 
 [script]
-read -sv -D SYNTHESIS riscv_pkg.sv soc_top.sv
+read -sv -D SYNTHESIS riscv_pkg.sv bram_window_tags.sv soc_top.sv
 read -formal -sv mmio_read_pins.sv
 hierarchy -top mmio_read_side
 script free_undefined.ys
@@ -26,7 +26,7 @@ design -stash portable
 design -reset
 
 read_verilog -formal +/xilinx/cells_sim.v
-read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv soc_top.sv
+read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv bram_window_tags.sv soc_top.sv
 read -formal -sv mmio_read_pins.sv
 design -copy-from portable -as mmio_read_portable mmio_read_side
 hierarchy -top mmio_read_pins
@@ -70,6 +70,7 @@ prove: chformal -cover -remove
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/soc_top/bram_window_tags.sv
 ../hw/rtl/soc_top/soc_top.sv
 mmio_read_pins.sv
 free_undefined.ys

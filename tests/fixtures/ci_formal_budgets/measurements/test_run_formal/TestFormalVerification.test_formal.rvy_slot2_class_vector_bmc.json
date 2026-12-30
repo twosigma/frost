@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rvy_slot2_class_vector_bmc]": {
+    "seconds": 0.5,
+    "source": "local-rvy-formal"
+  }
+}

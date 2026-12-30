@@ -22,6 +22,11 @@ from cocotb_tests.cache.test_coherence_endpoints import pack
 from cocotb_tests.cache.test_coherence_home import unpack
 from cocotb_tests.cache.test_coherence_l1d import Private, getm, local_atomic, store
 
+from config import RVY
+
+# RVY capability tags at the end of the D, R, W and G payloads.
+CTAG_BITS = 2 if RVY else 0
+
 
 @cocotb.test()
 async def local_atomic_finishes_with_uninstalled_load_grant(dut: Any) -> None:
@@ -48,8 +53,9 @@ async def local_atomic_finishes_with_uninstalled_load_grant(dut: Any) -> None:
         assert demand_mask and not demand_mask & 1
         endpoint = demand_mask.bit_length() - 1
         demand = unpack(
-            (b.get("o_d") >> (endpoint * (b.p + 312))) & ((1 << (b.p + 312)) - 1),
-            (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256),
+            (b.get("o_d") >> (endpoint * (b.p + 312 + CTAG_BITS)))
+            & ((1 << (b.p + 312 + CTAG_BITS)) - 1),
+            (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS),
         )
         await b.set(i_d_ready=demand_mask)
         await b.tick()
@@ -61,6 +67,7 @@ async def local_atomic_finishes_with_uninstalled_load_grant(dut: Any) -> None:
             (b.p, other),
             (256, 0x1122334455667788),
             (1, 0),
+            (CTAG_BITS, 0),
         )
         updated = old + 1
         actual = await local_atomic(

@@ -21,10 +21,24 @@ from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge, Timer
 from cocotb_tests.clock_start import start_clock_low
 from cocotb_tests.cpu_structs import PTW_RESP_FIELDS
+from cocotb_tests.rvy_pointers import rvy_pointer_operand
 from cocotb_tests.vector.vector_options import vector_option
+from config import RVY, RVY_HYBRID
 from utils.packed_structs import pack_struct
 
+INTEGER_POINTER_INPUTS: dict[str, int] = {}
+if RVY_HYBRID:
+    from .test_vec_head_mmu_rvy import Authority, ddc_view
+
+    INTEGER_POINTER_INPUTS = {
+        "i_rvy_int_mode": 1,
+        "i_rvy_ddc_acc": ddc_view(Authority(0, 1 << 64)),
+    }
+
 IDLE, WAIT, DECODE = 0, 1, 2
+# Where HM_DECODE sends a span whose addresses it registers: HM_SPAN2, or, with
+# RVY, the capability check ahead of it (HM_RVY_SPAN).
+SPAN_ADDRESSED = 49 if RVY else 6
 CHECK_P0, WALK_WAIT_P0, CHECK_P1, WALK_WAIT_P1 = 11, 13, 14, 16
 PARTIAL_ARM, PARTIAL_SETTLE, PARTIAL_RUN = 17, 18, 19
 FAULT_ARM, FAULT_SETTLE, CDB_FAULT, WAIT_TRAP = 20, 21, 22, 23
@@ -55,6 +69,8 @@ class Bench:
         dut = self.dut
         await FallingEdge(dut.i_clk)
         for name, value in values.items():
+            if name == "i_rf_read_data":
+                value = rvy_pointer_operand(value)
             getattr(dut, name).value = value
         await Timer(1, unit="ns")
         observed = {
@@ -134,6 +150,8 @@ class Bench:
             i_unc_resp_valid=0,
             i_unc_resp_error=0,
         )
+        if RVY_HYBRID:
+            values.update(i_rvy_int_mode=0, i_rvy_ddc_acc=0, i_rvy_ddc_settling=0)
         await self.tick(**values)
         await self.tick(i_rst=1)
         await self.tick(i_rst=0)
@@ -918,7 +936,8 @@ async def test_optional_mask_read_and_grant(dut: Any) -> None:
     assert int(dut.active_mask_q.value) == 5
 
 
-PREPARED = 49
+# The four states of the RVY capability check stand before HM_PREPARED.
+PREPARED = 53 if RVY else 49
 WALK_REQ_P0, WALK_REQ_P1 = 12, 15
 WALK_EVAL_P0, WALK_EVAL_P1 = 47, 48
 
@@ -961,14 +980,22 @@ async def test_restarted_trim_loses_head_before_publication(dut: Any) -> None:
     """Drop an unstarted fault-only-first trim when the head goes away."""
     start_clock_low(dut, 10)
     b = Bench(dut)
-    # vle32ff.v v8, (x0). A nonzero register port value must be ignored.
-    insn = (1 << 25) | (0x10 << 20) | (6 << 12) | (8 << 7) | 0x07
+    # Test the zero-page walk. With x0, the nonzero register-port value
+    # must be ignored. Capability-only mode supplies a tagged x1 at address 0.
+    rs1 = 1 if RVY and not RVY_HYBRID else 0
+    insn = (1 << 25) | (0x10 << 20) | (rs1 << 15) | (6 << 12) | (8 << 7) | 0x07
+    operands = {"i_rf_read_data": 0} if rs1 else INTEGER_POINTER_INPUTS
     for before, target in ((WALK_WAIT_P0, RUN_TRIM), (RUN_TRIM, RUN_TRIM_SETTLE)):
         await b.reset(fault=True, insn=insn, vl=3, vtype=0x10, vstart=1)
-        for _ in range(40):
-            if int(dut.state_q.value) == WALK_REQ_P0:
+        for cycle in range(40):
+            state = int(dut.state_q.value)
+            if state == WALK_REQ_P0:
                 break
-            no_publication(await b.tick())
+            no_publication(await b.tick(**operands))
+        else:
+            raise AssertionError(
+                f"no restarted element walk by cycle {cycle}: {state=}"
+            )
         assert int(dut.o_walk_vpn.value) == 0
         assert (await b.tick())["o_walk_req_valid"]
         assert int(dut.state_q.value) == WALK_WAIT_P0
@@ -1420,7 +1447,8 @@ async def test_cached_decode_admission_and_cancellation(dut: Any) -> None:
         # Reuse the decoded shape with x0 as the new base. The scalar
         # port still carries the previous cached address.
         insn = 0x02006407 if change == "x0" else 0x0200E407
-        await b.tick(i_flush_en=1, i_head_insn=insn)
+        mode = INTEGER_POINTER_INPUTS if change == "x0" else {}
+        await b.tick(i_flush_en=1, i_head_insn=insn, **mode)
         assert int(dut.state_q.value) == IDLE
         await b.tick(i_flush_en=0)
         assert int(dut.state_q.value) == WAIT
@@ -1453,7 +1481,8 @@ async def test_cached_decode_admission_and_cancellation(dut: Any) -> None:
             assert int(dut.state_q.value) == DECODE
             assert int(dut.use_cached_decode.value)
             sample = await b.tick()
-            assert int(dut.state_q.value) == 6  # HM_SPAN2: addresses already registered
+            # The addresses are already registered.
+            assert int(dut.state_q.value) == SPAN_ADDRESSED
             no_prepared_effect(sample, dut)
             for _ in range(20):
                 sample = await b.tick()
@@ -1465,6 +1494,17 @@ async def test_cached_decode_admission_and_cancellation(dut: Any) -> None:
             if change == "x0":
                 assert int(dut.va_first_q.value) == 0
                 assert int(dut.prepared_resume_q.value) == RUN_SEEK
+                if RVY and not RVY_HYBRID:
+                    for _ in range(40):
+                        assert not int(dut.o_unc_req_valid.value)
+                        await b.tick(i_vec_idle=1, i_unc_port_ready=1)
+                        if int(dut.state_q.value) == FAULT_ARM:
+                            break
+                    else:
+                        raise AssertionError("x0 did not raise a capability load fault")
+                    assert int(dut.fault_cause_q.value) == 17
+                    assert int(dut.fault_tval_q.value) == 0
+                    continue
                 for _ in range(40):
                     no_publication(await b.tick(i_vec_idle=1, i_unc_port_ready=1))
                     if int(dut.o_unc_req_valid.value):
@@ -1512,13 +1552,13 @@ async def test_ordinary_span_control_interval(dut: Any) -> None:
             if state == WAIT and seen_wait is None:
                 seen_wait = cycle
             if (
-                state in (5, 6) and seen_span is None
+                state in (5, SPAN_ADDRESSED) and seen_span is None
             ):  # address formation or its registered result
                 seen_span = cycle
             if state == DECODE and tag == 6:
                 assert int(dut.use_cached_decode.value)
                 assert int(dut.o_rf_read_addr.value) == 7
-            if state == 6 and seen_addresses is None:
+            if state == SPAN_ADDRESSED and seen_addresses is None:
                 assert int(dut.va_first_q.value) == base
                 seen_addresses = cycle
             if seen_wait is not None:
@@ -1532,7 +1572,9 @@ async def test_ordinary_span_control_interval(dut: Any) -> None:
                 address_cycles = seen_addresses - seen_wait
                 control_cycles = cycle - seen_wait + 1
                 assert address_cycles <= (3 if tag == 4 else 2), states
-                assert control_cycles <= (8 if tag == 4 else 7), states
+                # RVY decodes the capability and checks the span in two cycles.
+                check = 2 if RVY else 0
+                assert control_cycles <= (8 if tag == 4 else 7) + check, states
                 dut._log.info(
                     "Ordinary span tag=%d admission=%d addresses=%d control=%d states=%s",
                     tag,

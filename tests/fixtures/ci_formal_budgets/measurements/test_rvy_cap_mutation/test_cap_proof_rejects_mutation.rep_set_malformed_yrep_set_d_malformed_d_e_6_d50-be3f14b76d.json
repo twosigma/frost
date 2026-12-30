@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_cap_proof_rejects_mutation[rep_set_malformed-yrep_set = !d.malformed && ((d.e >= 6'd50) || same);-yrep_set = ((d.e >= 6'd50) || same);-p_malformed_not_representable]": {
+    "seconds": 0.38,
+    "source": "local-rvy-formal"
+  }
+}

@@ -88,6 +88,18 @@ def _load_hw_regression() -> ModuleType:
 
 hw = _load_hw_regression()
 
+
+@pytest.fixture(autouse=True)
+def _design_without_rvy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run the tools for the design without RVY where a test names no design."""
+    monkeypatch.setattr(hw, "DEFAULT_RVY", False)
+    monkeypatch.setattr(load_software, "DEFAULT_RVY", False)
+    # main() writes these.
+    for name in ("FROST_LINUX_RVY_HYBRID", "FROST_CPU_CLK_HZ"):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+
+
 # The site the transcript below comes from, in the docs' example addresses.
 NFSROOT = "192.0.2.1:/srv/nfs/debian"
 BOARD_IP = "192.0.2.2::192.0.2.1:255.255.255.0:frost:eth0:off"
@@ -2965,7 +2977,9 @@ def test_stage_dispatch_without_coremark_uses_selected_board(
         seen[stage] = {}
         return {"stage": stage, "status": "PASS", "elapsed": 0.0, "note": ""}
 
-    monkeypatch.setattr(hw, "run_sweep_stage", lambda *args: finish(hw.SWEEP_STAGE))
+    monkeypatch.setattr(
+        hw, "run_sweep_stage", lambda *args, **kwargs: finish(hw.SWEEP_STAGE)
+    )
     monkeypatch.setattr(
         hw, "run_ecc_stage", lambda *args, **kwargs: finish(hw.ECC_STAGE)
     )
@@ -7882,3 +7896,92 @@ def test_matrix_case_coverage(key: str, bad: str) -> None:
     assert hw.isa_probe_verdict(ok, ISA_RUN_ID, "present", 32, 0)[0]
     corrupted = re.sub(rf"(case=zvvm .*?{key}=)\d+", rf"\g<1>{bad}", ok)
     assert hw.isa_probe_verdict(corrupted, ISA_RUN_ID, "present", 32, 7)[0]
+
+
+@pytest.mark.parametrize("purecap_only", [False, True], ids=["plain", "purecap-only"])
+def test_recorded_scalar_design_needs_no_design_options(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    purecap_only: bool,
+) -> None:
+    """The record decides the vector default, and a purecap-only design refuses."""
+    monkeypatch.setattr(hw, "DEFAULT_RVY", True)
+    monkeypatch.delenv("FROST_PURECAP", raising=False)
+    fake_repo = tmp_path / "repo"
+    (fake_repo / "fpga/build/vcu118/work").mkdir(parents=True)
+    spec = importlib.util.spec_from_file_location(
+        "vcu118_meta_record_test", REPO_ROOT / "fpga/common/vcu118_metadata.py"
+    )
+    assert spec is not None and spec.loader is not None
+    vcu118_meta = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(vcu118_meta)
+    bit = fake_repo / "fpga/build/vcu118/work/vcu118_frost.bit"
+    bit.write_bytes(b"bit")
+    vcu118_meta.write_vcu118_bitstream_metadata(
+        bit,
+        vector=False,
+        vlen=0,
+        cpu_clock_hz=100_000_000 if purecap_only else 200_000_000,
+        rvy=purecap_only,
+    )
+    stages: list[str] = []
+
+    def fake_uart(*args: Any, **_kwargs: Any) -> dict[str, Any]:
+        stages.append(args[3].app)
+        return {"stage": args[3].app, "status": "PASS", "elapsed": 0.1, "note": "ok"}
+
+    monkeypatch.setattr(hw, "serial_holders", lambda _serial: [])
+    monkeypatch.setattr(hw, "configure_serial", lambda _serial: 99)
+    monkeypatch.setattr(hw.os, "close", lambda _fd: None)
+    monkeypatch.setattr(hw, "run_uart_stage", fake_uart)
+    argv = ["runner", "--repo", str(fake_repo), "--board", "vcu118", "hello_world"]
+    monkeypatch.setattr(hw.sys, "argv", argv)
+    if purecap_only:
+        with pytest.raises(SystemExit):
+            hw.main()
+        assert "purecap-only RVY design" in capsys.readouterr().err
+        assert not stages
+    else:
+        assert hw.main() == 0
+        assert stages == ["hello_world"]
+
+
+@pytest.mark.parametrize(
+    "board, options, expected_env",
+    [
+        ("x3", [], None),
+        ("x3", ["--no-rvy-hybrid"], None),
+        ("vcu118", [], "125000000"),
+        ("vcu118", ["--no-vector"], "100000000"),
+    ],
+    ids=["x3-hybrid", "x3-plain", "vcu118-hybrid-vec", "vcu118-hybrid-scalar"],
+)
+def test_rvy_regression_sets_clock_env_only_for_vcu118(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    board: str,
+    options: list[str],
+    expected_env: str | None,
+) -> None:
+    """Only VCU118 RVY overrides FROST_CPU_CLK_HZ; X3 leaves it unset."""
+    monkeypatch.setattr(hw, "DEFAULT_RVY", True)
+    monkeypatch.delenv(hw.CPU_CLK_ENV, raising=False)
+    monkeypatch.delenv("FROST_LINUX_RVY_HYBRID", raising=False)
+    fake_repo = tmp_path / "repo"
+    fake_repo.mkdir()
+    observed: list[str | None] = []
+
+    def fake_uart(*args: Any, **_kwargs: Any) -> dict[str, Any]:
+        observed.append(hw.os.environ.get(hw.CPU_CLK_ENV))
+        return {"stage": args[3].app, "status": "PASS", "elapsed": 0.1, "note": "ok"}
+
+    monkeypatch.setattr(hw, "serial_holders", lambda _serial: [])
+    monkeypatch.setattr(hw, "configure_serial", lambda _serial: 99)
+    monkeypatch.setattr(hw.os, "close", lambda _fd: None)
+    monkeypatch.setattr(hw, "run_uart_stage", fake_uart)
+    argv = ["runner", "--repo", str(fake_repo), "--board", board, *options]
+    argv.append("hello_world")
+    monkeypatch.setattr(hw.sys, "argv", argv)
+    assert hw.main() == 0
+    assert observed == [expected_env]

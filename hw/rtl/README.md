@@ -492,6 +492,19 @@ by writing ones.
 Debugger memory accesses run through the program buffer. There is no
 system bus access.
 
+With RVY the integer registers hold capabilities. Abstract register access
+then also takes the 128 bits of a register (`aarsize` 4, data0-data3) and the
+whole capability with its tag (`aarsize` 7, the tag in bit 0 of data10);
+`datacount` is 11. A 64- or 128-bit GPR write clears the destination tag. A
+32-bit transfer is read-only. Register reads replace only the selected
+argument words and size 7 also returns the tag. During postexec, csrr reads
+the whole ddata view and csrrw can replace it. The hart sees data10 bit 0
+only for a well-formed subset of drootc. A capability CSR such as `dpc` is
+reached through a temporary register and `csrrw` in the program buffer. A
+debugger's memory accesses are ordinary loads and stores in the program
+buffer, checked against the capability in their base register, which the
+debugger derives from `drootc`.
+
 After activation the Debug Module holds the first `haltreq` until the slice
 writer has made the park loop (`jal x0, 0` at `0x17c00`) visible to fetch.
 In an active module the reset bit reads back as written. If a first halt is
@@ -721,7 +734,7 @@ The main parameters; `frost.sv` documents the rest.
 | `frost.sv` | `SIM_TIMER_SPEEDUP` | `1` | `mtime` increment per cycle (simulation) |
 | `frost.sv` | `CACHED_BASE` | `32'h8000_0000` | Cached-region base address |
 | `riscv_pkg.sv` | `FROST_DDR_CAPACITY_LOG2_BYTES` | `30` | Compile-time DDR aperture size as log2 bytes; 30–37 selects 1–128 GiB and derives the physical and AXI-offset widths |
-| `frost.sv` | `CACHED_SIZE_BYTES` | `riscv_pkg::DdrCapacityBytes` | Cached-region aperture; keep equal to the package setting so PMA, caches, DMA and AXI agree |
+| `frost.sv` | `CACHED_SIZE_BYTES` | `riscv_pkg::DdrCapacityBytes` | Physical DDR capacity including tag storage; must equal `riscv_pkg::DdrCapacityBytes`. PMA and DMA exclude the internal RVY tag table |
 | `frost.sv` | `ENABLE_CACHED_TIER` | `0` | 1 builds the cache hierarchy; simulation sets it with `-G`, and boards with a DDR controller pass 1 |
 | `frost.sv` | `L1_CACHE_BYTES` / `L1I_CACHE_BYTES` / `L2_CACHE_BYTES` | `128 KiB` / `16 KiB` / `2 MiB` | L1D, L1I, and L2 sizes |
 | `frost.sv` | `L2_NUM_MSHR` | `8` | L2 home fills, up to 16. The minimum is one plus the L1D's borrowed store limit. Prefetch leaves `L2_NUM_MSHR / 4` fills for demand misses, rounded down. |

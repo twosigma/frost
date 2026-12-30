@@ -129,16 +129,16 @@ module coherence_cluster_test_harness #(
     output logic o_cmo_done,
     input logic i_agent_valid,
     output logic o_agent_ready,
-    input logic [ADDR_WIDTH+311:0] i_agent_d,
+    input logic [ADDR_WIDTH+coherence_pkg::ChDBits-1:0] i_agent_d,
     output logic o_agent_g_valid,
     input logic i_agent_g_ready,
-    output logic [ADDR_WIDTH+274:0] o_agent_g,
+    output logic [ADDR_WIDTH+coherence_pkg::ChGBits-1:0] o_agent_g,
     input logic i_agent_c_valid,
     output logic o_agent_c_ready,
-    input logic [ADDR_WIDTH+17:0] i_agent_c,
+    input logic [ADDR_WIDTH+coherence_pkg::ChCBits-1:0] i_agent_c,
     output logic o_agent_u_valid,
     input logic i_agent_u_ready,
-    output logic [ADDR_WIDTH+14:0] o_agent_u,
+    output logic [ADDR_WIDTH+coherence_pkg::ChUBits-1:0] o_agent_u,
     output logic o_mem_req_valid,
     input logic i_mem_req_ready,
     output logic o_mem_req_write,
@@ -186,8 +186,8 @@ module coherence_cluster_test_harness #(
 );
   `FROST_COHERENCE_TYPES(ADDR_WIDTH)
   coh_d_t home_d;
-  logic [L1D_MISSES-1:0][ADDR_WIDTH+311:0] hart_d;
-  logic [L1D_MISSES-1:0][ADDR_WIDTH+17:0] hart_c;
+  logic [L1D_MISSES-1:0][ADDR_WIDTH+coherence_pkg::ChDBits-1:0] hart_d;
+  logic [L1D_MISSES-1:0][ADDR_WIDTH+coherence_pkg::ChCBits-1:0] hart_c;
   coh_p_t probe;
   coh_r_t reply;
   coh_w_t put;
@@ -216,8 +216,8 @@ module coherence_cluster_test_harness #(
   logic l1d_p_valid, l1d_p_ready, l1d_r_valid, l1d_r_ready, l1d_w_valid, l1d_w_ready;
   logic l1d_wa_valid, l1d_wa_ready, l1d_g_valid, l1d_g_ready, l1d_u_valid, l1d_u_ready;
   logic [L1D_MISSES-1:0] l1d_d_valid, l1d_d_ready, l1d_c_valid, l1d_c_ready;
-  logic [L1D_MISSES-1:0][ADDR_WIDTH+311:0] l1d_d;
-  logic [L1D_MISSES-1:0][ ADDR_WIDTH+17:0] l1d_c;
+  logic [L1D_MISSES-1:0][ADDR_WIDTH+coherence_pkg::ChDBits-1:0] l1d_d;
+  logic [L1D_MISSES-1:0][ADDR_WIDTH+coherence_pkg::ChCBits-1:0] l1d_c;
   logic hart_fatal, home_fatal;
   logic [1:0] accepted_puts_q;
   // The line client's channels: line_* on its side, home_line_* on the home's.
@@ -234,8 +234,8 @@ module coherence_cluster_test_harness #(
   wire release_line = release_message.q.src == 0 && release_message.q.port_class == 3 &&
       int'(release_message.q.id) < coherence_pkg::HartLineIds;
   logic cmo_d_valid, cmo_d_ready, cmo_g_ready, cmo_c_valid, cmo_c_ready, cmo_u_ready;
-  logic [ADDR_WIDTH+311:0] cmo_d;
-  logic [ADDR_WIDTH+17:0] cmo_c;
+  logic [ADDR_WIDTH+coherence_pkg::ChDBits-1:0] cmo_d;
+  logic [ADDR_WIDTH+coherence_pkg::ChCBits-1:0] cmo_c;
   wire grant_cmo = grant.q.src == 0 && grant.q.port_class == 3 &&
       int'(grant.q.id) == coherence_pkg::CmoId;
   wire release_cmo = release_message.q.src == 0 && release_message.q.port_class == 3 &&
@@ -419,7 +419,11 @@ module coherence_cluster_test_harness #(
       .o_probe_filter_events(),
       .o_perf_events(o_l1d_perf),
       .o_fatal(hart_fatal),
-      .o_fatal_addr(hart_fatal_addr)
+      .o_fatal_addr(hart_fatal_addr),
+      // RVY: the harness answers 64-bit reads; the capability read's upper half and
+      // tag have no reader here.
+      .o_read_hi(),
+      .o_read_ctag()
   );
   if (LINK_STAGES == 0) begin : gen_direct
     // The L1D's endpoints meet the home's arbiters directly.
@@ -475,10 +479,10 @@ module coherence_cluster_test_harness #(
     // port at index 0 and nothing at the others.
     logic d_valid, d_ready, c_valid, c_ready, link_d_valid, link_c_valid;
     logic link_g_valid, link_u_valid, link_wa_valid;
-    logic [ADDR_WIDTH+311:0] d_payload, linked_d;
-    logic [ADDR_WIDTH+17:0] c_payload, linked_c;
+    logic [ADDR_WIDTH+coherence_pkg::ChDBits-1:0] d_payload, linked_d;
+    logic [ADDR_WIDTH+coherence_pkg::ChCBits-1:0] c_payload, linked_c;
     coherence_d_arbiter #(
-        .WIDTH(ADDR_WIDTH + 312),
+        .WIDTH(ADDR_WIDTH + coherence_pkg::ChDBits),
         .PORTS(L1D_MISSES)
     ) l1d_demands (
         .i_clk,
@@ -492,7 +496,7 @@ module coherence_cluster_test_harness #(
         .o_payload(d_payload)
     );
     coherence_d_arbiter #(
-        .WIDTH(ADDR_WIDTH + 18),
+        .WIDTH(ADDR_WIDTH + coherence_pkg::ChCBits),
         .PORTS(L1D_MISSES),
         .HOLD_VALID(1)
     ) l1d_completions (
@@ -507,7 +511,7 @@ module coherence_cluster_test_harness #(
         .o_payload(c_payload)
     );
     coherence_link #(
-        .WIDTH (ADDR_WIDTH + 312),
+        .WIDTH (ADDR_WIDTH + coherence_pkg::ChDBits),
         .STAGES(LINK_STAGES),
         .KIND  (1)
     ) link_d (
@@ -522,7 +526,7 @@ module coherence_cluster_test_harness #(
         .o_payload(linked_d)
     );
     coherence_link #(
-        .WIDTH (ADDR_WIDTH + 18),
+        .WIDTH (ADDR_WIDTH + coherence_pkg::ChCBits),
         .STAGES(LINK_STAGES),
         .KIND  (1)
     ) link_c (
@@ -547,7 +551,7 @@ module coherence_cluster_test_harness #(
       hart_c[0] = linked_c;
     end
     coherence_link #(
-        .WIDTH(ADDR_WIDTH + 30),
+        .WIDTH(ADDR_WIDTH + coherence_pkg::ChPBits),
         .STAGES(LINK_STAGES),
         .KIND(1),
         .CREDITS(1)
@@ -563,7 +567,7 @@ module coherence_cluster_test_harness #(
         .o_payload(l1d_probe)
     );
     coherence_link #(
-        .WIDTH (ADDR_WIDTH + 275),
+        .WIDTH (ADDR_WIDTH + coherence_pkg::ChRBits),
         .STAGES(LINK_STAGES),
         .KIND  (0)
     ) link_r (
@@ -580,7 +584,7 @@ module coherence_cluster_test_harness #(
     logic write_ingress_ready;
     assign l1d_w_ready = write_ingress_ready && !i_hold_write;
     coherence_link #(
-        .WIDTH (ADDR_WIDTH + 260),
+        .WIDTH (ADDR_WIDTH + coherence_pkg::ChWBits),
         .STAGES(LINK_STAGES),
         .KIND  (2)
     ) link_w (
@@ -597,7 +601,7 @@ module coherence_cluster_test_harness #(
     // The holds stall the home's side; the links' L1D side takes every
     // message they present.
     coherence_link #(
-        .WIDTH (ADDR_WIDTH + 11),
+        .WIDTH (ADDR_WIDTH + coherence_pkg::ChWaBits),
         .STAGES(LINK_STAGES),
         .KIND  (0)
     ) link_wa (
@@ -614,7 +618,7 @@ module coherence_cluster_test_harness #(
     assign l1d_wa_valid = link_wa_valid;
     assign wa_ready = 1'b1;
     coherence_link #(
-        .WIDTH (ADDR_WIDTH + 275),
+        .WIDTH (ADDR_WIDTH + coherence_pkg::ChGBits),
         .STAGES(LINK_STAGES),
         .KIND  (0)
     ) link_g (
@@ -631,7 +635,7 @@ module coherence_cluster_test_harness #(
     assign l1d_g_valid  = link_g_valid;
     assign hart_g_ready = 1'b1;
     coherence_link #(
-        .WIDTH (ADDR_WIDTH + 15),
+        .WIDTH (ADDR_WIDTH + coherence_pkg::ChUBits),
         .STAGES(LINK_STAGES),
         .KIND  (0)
     ) link_u (
@@ -681,10 +685,12 @@ module coherence_cluster_test_harness #(
       .o_c(line_c),
       .i_u_valid(line_u_valid),
       .o_u_ready(line_u_ready),
-      .i_u(line_u)
+      .i_u(line_u),
+      // RVY: no test reads the line client's response tags.
+      .o_resp_ctag()
   );
   coherence_link #(
-      .WIDTH (ADDR_WIDTH + 312),
+      .WIDTH (ADDR_WIDTH + coherence_pkg::ChDBits),
       .STAGES(LINK_STAGES),
       .KIND  (1)
   ) link_line_d (
@@ -699,7 +705,7 @@ module coherence_cluster_test_harness #(
       .o_payload(home_line_d)
   );
   coherence_link #(
-      .WIDTH (ADDR_WIDTH + 18),
+      .WIDTH (ADDR_WIDTH + coherence_pkg::ChCBits),
       .STAGES(LINK_STAGES),
       .KIND  (1)
   ) link_line_c (
@@ -714,7 +720,7 @@ module coherence_cluster_test_harness #(
       .o_payload(home_line_c)
   );
   coherence_link #(
-      .WIDTH (ADDR_WIDTH + 275),
+      .WIDTH (ADDR_WIDTH + coherence_pkg::ChGBits),
       .STAGES(LINK_STAGES),
       .KIND  (0)
   ) link_line_g (
@@ -729,7 +735,7 @@ module coherence_cluster_test_harness #(
       .o_payload(line_g)
   );
   coherence_link #(
-      .WIDTH (ADDR_WIDTH + 15),
+      .WIDTH (ADDR_WIDTH + coherence_pkg::ChUBits),
       .STAGES(LINK_STAGES),
       .KIND  (0)
   ) link_line_u (
@@ -788,7 +794,7 @@ module coherence_cluster_test_harness #(
   logic hart_fast_valid, hart_fast_ready;
   coh_d_t hart_fast;
   coherence_d_arbiter #(
-      .WIDTH(ADDR_WIDTH + 312),
+      .WIDTH(ADDR_WIDTH + coherence_pkg::ChDBits),
       .PORTS(L1D_MISSES + 1),
       .BYPASS_IDLE(1)
   ) hart_arbiter (
@@ -872,7 +878,7 @@ module coherence_cluster_test_harness #(
   assign u_ready = release_message.q.src >= 2 ? i_agent_u_ready :
       release_line || (release_cmo ? cmo_u_ready : hart_u_ready && !i_hold_release);
   coherence_d_arbiter #(
-      .WIDTH(ADDR_WIDTH + 18),
+      .WIDTH(ADDR_WIDTH + coherence_pkg::ChCBits),
       .PORTS(L1D_MISSES + 3),
       .HOLD_VALID(1)
   ) completions (
@@ -942,6 +948,7 @@ module coherence_cluster_test_harness #(
       .o_mem_req_data(o_mem_req_data),
       .o_mem_req_mask(o_mem_req_mask),
       .o_mem_req_id(o_mem_req_id),
+      .o_mem_req_ctag(),
       .i_mem_resp_valid(i_mem_resp_valid),
       .i_mem_resp_id(i_mem_resp_id),
       .i_mem_resp_data(i_mem_resp_data),

@@ -1,0 +1,29 @@
+vec_device: vector accesses to device registers
+  PASS: vlenb
+vec
+  PASS: vsse8.v, stride 0, to the data register: no trap
+  PASS: vsse8.v, stride 0, to the data register: vstart
+>
+  PASS: vsoxei8.v, element 2 out of bounds: cause
+  PASS: vsoxei8.v, element 2 out of bounds: tval
+  PASS: vsoxei8.v, element 2 out of bounds: mepc
+  PASS: vsoxei8.v, element 2 out of bounds: vstart
+  PASS: vsse8.v, no W: cause
+  PASS: vsse8.v, no W: tval
+  PASS: vsse8.v, no W: mepc
+  PASS: vsse8.v, no W: vstart
+  PASS: vse8.v, no tag: cause
+  PASS: vse8.v, no tag: tval
+  PASS: vse8.v, no tag: mepc
+  PASS: vse8.v, no tag: vstart
+  PASS: vle8.v of the status register: no trap
+  PASS: vle8.v of the status register: vstart
+  PASS: vle8.v of the status register: ready
+  PASS: vle8.v, element 1 out of bounds: cause
+  PASS: vle8.v, element 1 out of bounds: tval
+  PASS: vle8.v, element 1 out of bounds: mepc
+  PASS: vle8.v, element 1 out of bounds: vstart
+  PASS: vle8ff.v, element 1 out of bounds: no trap
+  PASS: vle8ff.v, element 1 out of bounds: vstart
+  PASS: vle8ff.v, element 1 out of bounds: vl
+<<PASS>>

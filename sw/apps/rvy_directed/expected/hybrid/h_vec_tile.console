@@ -1,0 +1,66 @@
+h_vec_tile: integer-pointer-mode tile accesses under ddc
+  PASS: vlenb
+  PASS: vmtl.v, exact bounds: no trap
+  PASS: vmtl.v, exact bounds: vstart
+  PASS: vmtl.v, exact bounds: data
+  PASS: vmtl.v, element 7 out: cause
+  PASS: vmtl.v, element 7 out: tval
+  PASS: vmtl.v, element 7 out: mepc
+  PASS: vmtl.v, element 7 out: vstart
+  PASS: vmtl.v, element 7 out: data
+  PASS: vmtl.v, the first line out: cause
+  PASS: vmtl.v, the first line out: tval
+  PASS: vmtl.v, the first line out: mepc
+  PASS: vmtl.v, the first line out: vstart
+  PASS: vmtl.v, the first line out and ahead of vstart: no trap
+  PASS: vmtl.v, the first line out and ahead of vstart: vstart
+  PASS: vmtl.v, no gaps, exact bounds: no trap
+  PASS: vmtl.v, no gaps, exact bounds: vstart
+  PASS: vmtl.v, no gaps, exact bounds: data
+  PASS: vmtl.v, no gaps, element 3 one byte out: cause
+  PASS: vmtl.v, no gaps, element 3 one byte out: tval
+  PASS: vmtl.v, no gaps, element 3 one byte out: mepc
+  PASS: vmtl.v, no gaps, element 3 one byte out: vstart
+  PASS: vmtl.v, line 1 on the next page, exact bounds: no trap
+  PASS: vmtl.v, line 1 on the next page, exact bounds: vstart
+  PASS: vmtl.v, line 1 on the next page, exact bounds: data
+  PASS: vmtl.v, line 1 on the next page and out: cause
+  PASS: vmtl.v, line 1 on the next page and out: tval
+  PASS: vmtl.v, line 1 on the next page and out: mepc
+  PASS: vmtl.v, line 1 on the next page and out: vstart
+  PASS: vmts.v, element 5 out: cause
+  PASS: vmts.v, element 5 out: tval
+  PASS: vmts.v, element 5 out: mepc
+  PASS: vmts.v, element 5 out: vstart
+  PASS: vmts.v, element 5 out: memory
+  PASS: vmts.v, element 5 out, from element 5: cause
+  PASS: vmts.v, element 5 out, from element 5: tval
+  PASS: vmts.v, element 5 out, from element 5: mepc
+  PASS: vmts.v, element 5 out, from element 5: vstart
+  PASS: vmts.v, resumed at element 5: no trap
+  PASS: vmts.v, resumed at element 5: vstart
+  PASS: vmts.v, resumed at element 5: memory
+  PASS: capabilities stored
+  PASS: vmts.v over capabilities, element 2 out: cause
+  PASS: vmts.v over capabilities, element 2 out: tval
+  PASS: vmts.v over capabilities, element 2 out: mepc
+  PASS: vmts.v over capabilities, element 2 out: vstart
+  PASS: vmts.v over capabilities, element 2 out: tags
+  PASS: vmtl.v, rs1 a narrow capability without R: no trap
+  PASS: vmtl.v, rs1 a narrow capability without R: vstart
+  PASS: vmtl.v, rs1 the root, ddc narrow: cause
+  PASS: vmtl.v, rs1 the root, ddc narrow: tval
+  PASS: vmtl.v, rs1 the root, ddc narrow: mepc
+  PASS: vmtl.v, rs1 the root, ddc narrow: vstart
+  PASS: vmts.v, rs1 the root, null ddc: cause
+  PASS: vmts.v, rs1 the root, null ddc: tval
+  PASS: vmts.v, rs1 the root, null ddc: mepc
+  PASS: vmts.v, rs1 the root, null ddc: vstart
+  PASS: vmts.v, ddc without W: cause
+  PASS: vmts.v, ddc without W: tval
+  PASS: vmts.v, ddc without W: mepc
+  PASS: vmts.v, ddc without W: vstart
+  PASS: vmtl.v from x0: no trap
+  PASS: vmtl.v from x0: vstart
+  PASS: vmtl.v from x0: data
+<<PASS>>

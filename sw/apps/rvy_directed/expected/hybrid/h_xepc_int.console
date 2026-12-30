@@ -1,0 +1,29 @@
+h_xepc_int: integer-pointer-mode writes to mepc and sepc
+  PASS: mepc: integer read is the address
+  PASS: mepc: even integer write keeps the tag
+  PASS: mepc: even integer write keeps the metadata
+  PASS: mepc: address bit 1 keeps the tag
+  PASS: mepc: odd integer write stores the even address
+  PASS: mepc: odd integer write keeps the tag
+  PASS: mepc: odd integer write keeps the metadata
+  PASS: mepc: integer-pointer-mode csrrsi of bit 0 keeps the tag
+  PASS: mepc: integer-pointer-mode csrrsi of bit 0 stores the even address
+  PASS: mepc: capability-mode csrrsi of bit 0 clears the tag
+  PASS: mepc: odd capability write clears the tag
+  PASS: sepc: integer read is the address
+  PASS: sepc: even integer write keeps the tag
+  PASS: sepc: even integer write keeps the metadata
+  PASS: sepc: address bit 1 keeps the tag
+  PASS: sepc: odd integer write stores the even address
+  PASS: sepc: odd integer write keeps the tag
+  PASS: sepc: odd integer write keeps the metadata
+  PASS: sepc: integer-pointer-mode csrrsi of bit 0 keeps the tag
+  PASS: sepc: integer-pointer-mode csrrsi of bit 0 stores the even address
+  PASS: sepc: capability-mode csrrsi of bit 0 clears the tag
+  PASS: sepc: odd capability write clears the tag
+  PASS: mret after an odd integer write: no trap
+  PASS: mret after an odd integer write: arrived
+  PASS: mret after an odd capability write: cause
+  PASS: mret after an odd capability write: tval
+  PASS: mret after an odd capability write: mepc
+<<PASS>>

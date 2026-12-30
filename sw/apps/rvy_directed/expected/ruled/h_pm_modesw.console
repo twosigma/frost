@@ -1,0 +1,53 @@
+h_pm_modesw: pointer mode switches with pointer masking on
+  PASS: PMLEN 7: integer pointer mode, tagged: no trap
+  PASS: PMLEN 7: integer pointer mode, tagged: data
+  PASS: PMLEN 7: capability mode, tagged: cause
+  PASS: PMLEN 7: capability mode, tagged: tval
+  PASS: PMLEN 7: capability mode, tagged: mepc
+  PASS: PMLEN 7: capability mode, tagged store: cause
+  PASS: PMLEN 7: capability mode, tagged store: tval
+  PASS: PMLEN 7: a narrow capability loses its tag at the tagged address
+  PASS: PMLEN 7: capability mode, narrow, tagged: cause
+  PASS: PMLEN 7: capability mode, narrow, tagged: tval
+  PASS: PMLEN 7: capability mode, exact authority: no trap
+  PASS: PMLEN 7: capability mode, exact authority: data
+  PASS: PMLEN 7: capability store, integer load: no trap
+  PASS: PMLEN 7: capability store, integer load: data
+  PASS: PMLEN 7: integer store, capability load: no trap
+  PASS: PMLEN 7: integer store, capability load: data
+  PASS: PMLEN 7: integer store, tagged capability store: cause
+  PASS: PMLEN 7: integer store, tagged capability store: tval
+  PASS: PMLEN 7: sixteen rounds: errors
+  PASS: PMLEN 7: PMM just set: data
+  PASS: PMLEN 7: PMM just cleared: cause
+  PASS: PMLEN 7: PMM just cleared: tval
+  PASS: PMLEN 7: PMM just cleared: mepc
+  PASS: PMLEN 16: integer pointer mode, tagged: no trap
+  PASS: PMLEN 16: integer pointer mode, tagged: data
+  PASS: PMLEN 16: capability mode, tagged: cause
+  PASS: PMLEN 16: capability mode, tagged: tval
+  PASS: PMLEN 16: capability mode, tagged: mepc
+  PASS: PMLEN 16: capability mode, tagged store: cause
+  PASS: PMLEN 16: capability mode, tagged store: tval
+  PASS: PMLEN 16: a narrow capability loses its tag at the tagged address
+  PASS: PMLEN 16: capability mode, narrow, tagged: cause
+  PASS: PMLEN 16: capability mode, narrow, tagged: tval
+  PASS: PMLEN 16: capability mode, exact authority: no trap
+  PASS: PMLEN 16: capability mode, exact authority: data
+  PASS: PMLEN 16: capability store, integer load: no trap
+  PASS: PMLEN 16: capability store, integer load: data
+  PASS: PMLEN 16: integer store, capability load: no trap
+  PASS: PMLEN 16: integer store, capability load: data
+  PASS: PMLEN 16: integer store, tagged capability store: cause
+  PASS: PMLEN 16: integer store, tagged capability store: tval
+  PASS: PMLEN 16: sixteen rounds: errors
+  PASS: PMLEN 16: PMM just set: data
+  PASS: PMLEN 16: PMM just cleared: cause
+  PASS: PMLEN 16: PMM just cleared: tval
+  PASS: PMLEN 16: PMM just cleared: mepc
+  PASS: PMM read in capability mode
+  PASS: U: integer pointer mode, tagged: data
+  PASS: U: capability mode: data
+  PASS: U: capability mode, tagged: cause
+  PASS: U: capability mode, tagged: tval
+<<PASS>>

@@ -37,9 +37,23 @@ from cocotb_tests.integration.memory_order import (
 )
 from encoders.instruction_encode import enc_amoadd_w
 
+from cocotb_tests.rvy_pointers import rvy_pointer_instructions
+from config import RVY_TAG_TABLE
+
 
 NORMAL_CACHE = os.environ.get("FROST_TEST_NORMAL_CACHE") == "1"
 DATA = 0x80000000
+# System.step takes an AR, AW or W on every fifth, seventh or third cycle since
+# reset, so the three patterns together repeat after 105 cycles. A wait of a
+# multiple of this (start_with_memory) leaves the program's first access as far
+# from the next ready cycle as it was without the wait.
+READY_PHASE = 5 * 7 * 3
+# With RVY's tag table a main memory reply reaches the home two cycles later:
+# frost_tag_controller registers it in its request's slot (seen_q) and then
+# registers the answer with the tags (o_home_resp_valid). A test that wants a
+# reply in the core on a given cycle gives the bus reply that much earlier. It
+# is an input of the schedule only; the cycles that the tests check stay.
+TAG_TABLE_LATENCY = 2 if RVY_TAG_TABLE else 0
 MTVEC = 0x1400
 STVEC = 0x1600
 M_SEED = (5, 0x110, 0x220)
@@ -47,6 +61,20 @@ S_SEED = (6, 0x330, 0x440)
 Trap = tuple[int, int, int]
 WRITE_RESPONSE_DELAY = 43
 BRAM_END = 0x40000  # end of the low BRAM data window
+
+
+def pointers(*registers: int) -> list[int]:
+    """Make the addresses in registers pointers with RVY (x31 is scratch).
+
+    FROST's RVY build resets in capability mode with PCC and mtvec holding the
+    Infinite capability. The base of every load, store, LR, SC and AMO, the
+    target of a JALR and a value written whole to mtvec, mepc or dpc must then
+    be a tagged capability, while LUI, ADDI and the shifts give untagged integers
+    (riscv-cheri, "Changes to Existing RISC-V Base ISA Instructions"). The
+    sequence derives each pointer from PCC. Without RVY it is empty, so the
+    instruction streams are those of the integer build.
+    """
+    return rvy_pointer_instructions(31, registers)
 
 
 def addi(rd: int, rs: int, imm: int) -> int:
@@ -101,6 +129,7 @@ class System:
         self.aw: deque[tuple[int, int, int, int]] = deque()
         self.w: deque[tuple[int, int]] = deque()
         self.reads: list[tuple[int, int, int, int]] = []
+        self.hold_reads = False
         self.replies: list[tuple[int, int, int, int]] = []
         self.r: tuple[int, int, int, int] | None = None
         self.b: tuple[int, int, int, int] | None = None
@@ -179,6 +208,37 @@ class System:
         self.dut.i_rst.value = 0
         self.dut.i_axi_rst.value = 0
 
+    def memory_served(self) -> bool:
+        """Return whether main memory takes requests.
+
+        With RVY's tag table that is once every tag is clear. A build that
+        keeps the tags outside has no tag controller to wait for.
+        """
+        if not RVY_TAG_TABLE:
+            return True
+        controller = self.dut.cluster_memory.gen_tag_controller.tag_controller
+        return bool(int(controller.o_ready.value))
+
+    async def start_with_memory(self) -> None:
+        """Hold the program's first bus read until main memory is served.
+
+        The tag controller clears every capability tag after a CPU reset and
+        takes no request before that. A directed schedule that bounds the time
+        of a DDR access, or its order with an uncached one, starts after it.
+        The bus takes nothing meanwhile and goes on in the same phase of its
+        ready patterns, so the program runs as it would without the wait.
+        Without the tag table this returns at once.
+        """
+        if self.memory_served():
+            return
+        assert not self.reads
+        first, waited = self.cycle, self.ar_waited
+        self.hold_reads = True
+        while not self.memory_served() or (self.cycle - first) % READY_PHASE:
+            await self.step()
+        self.hold_reads = False
+        self.ar_waited = waited
+
     async def step(self, reset: bool = False) -> None:
         """Advance one clock edge and sample the interface."""
         d = self.dut
@@ -192,6 +252,8 @@ class System:
             )
         if self.ar_stalls is not None:
             d.i_axi_arready.value = int(not reset and self.ar_waited == self.ar_stalls)
+        if self.hold_reads:
+            d.i_axi_arready.value = 0
         if self.r is None:
             due = [r for r in self.reads if r[0] <= self.cycle]
             if due:
@@ -392,6 +454,7 @@ class TrapBench(System):
         """Boot from reset with the first-save monitor already active."""
         self.program(self.setup + body)
         await self.reset()
+        await self.start_with_memory()
         self.reset_cycle = self.cycle
         self.before_edge = self.observe
         return self.boot + 4 * len(self.setup)
@@ -512,8 +575,9 @@ async def boot_cache_narrow_mmio_fence_and_inactive_coherence(dut: Any) -> None:
     """Check boot cache narrow mmio fence and inactive coherence."""
     s = System(dut)
     s.program(
-        [
-            0x400000B7,
+        [0x400000B7]
+        + pointers(1)
+        + [
             addi(2, 0, 0x5A),
             store(2, 1, 0, 0),
             0x0FF0000F,
@@ -522,6 +586,9 @@ async def boot_cache_narrow_mmio_fence_and_inactive_coherence(dut: Any) -> None:
             0x80000237,
             (32 << 20) | (4 << 15) | (1 << 12) | (4 << 7) | 0x13,
             (32 << 20) | (4 << 15) | (5 << 12) | (4 << 7) | 0x13,
+        ]
+        + pointers(4)
+        + [
             load(5, 4, 0, 3),
             store(5, 1, 0x18, 3),
             addi(6, 0, 1),
@@ -561,12 +628,29 @@ async def boot_cache_narrow_mmio_fence_and_inactive_coherence(dut: Any) -> None:
     )
 
 
+def trap_setup() -> list[int]:
+    """Return trap_program's setup: mtvec and the MMIO base in x1.
+
+    With RVY the handler address and the MMIO base in x1 are made pointers
+    (x31 is the scratch root), so mtvec and the reporting stores are
+    authorised; without RVY the setup is the plain four instructions.
+    """
+    setup = [0x00000517, addi(10, 10, 0x100)] + rvy_pointer_instructions(31, (10,))
+    return setup + [csr(0, 10, 0x305), 0x400000B7] + rvy_pointer_instructions(31, (1,))
+
+
 def trap_program(
     s: System, body: list[int], *, trap_prefix: tuple[int, ...] = ()
 ) -> int:
-    """Set mtvec and run optional handler instructions before reporting the trap CSRs."""
-    setup = [0x00000517, addi(10, 10, 0x100), csr(0, 10, 0x305), 0x400000B7]
-    s.program(setup + body + [addi(2, 0, 0xEE), store(2, 1, 8, 0), 0x0000006F])
+    """Set mtvec and run optional handler instructions before reporting the trap CSRs.
+
+    The setup is trap_setup(); the body follows it and its address is
+    returned.
+    """
+    setup = trap_setup()
+    tail = [addi(2, 0, 0xEE), store(2, 1, 8, 0), 0x0000006F]
+    assert 4 * (len(setup) + len(body) + len(tail)) <= 0x100, "program overlaps handler"
+    s.program(setup + body + tail)
     s.program(
         [
             *trap_prefix,
@@ -588,10 +672,12 @@ async def misaligned_accesses_trap_before_mtvec_is_installed(dut: Any) -> None:
     """Reset mtvec=0 must not permit a misaligned load/store onto AXI."""
     for instruction, cause in ((load(3, 1, 1, 3), 4), (store(3, 1, 1, 3), 6)):
         s = System(dut)
-        s.program([addi(1, 0, 0x58), instruction, 0x0000006F])
+        setup = [addi(1, 0, 0x58)] + pointers(1)
+        s.program(setup + [instruction, 0x0000006F])
         s.program(
-            [
-                0x400000B7,
+            [0x400000B7]
+            + pointers(1)
+            + [
                 csr(7, 0, 0x342, 2),
                 store(7, 1, 0x10, 3),
                 csr(8, 0, 0x341, 2),
@@ -606,7 +692,7 @@ async def misaligned_accesses_trap_before_mtvec_is_installed(dut: Any) -> None:
         await s.until_write(0x40000020)
         values = {addr: value for _, addr, value in s.effects}
         assert values[0x40000010] == cause
-        assert values[0x40000018] == s.boot + 4
+        assert values[0x40000018] == s.boot + 4 * len(setup)
         assert values[0x40000020] == 0x59
         assert not any(addr == 0x59 for _, _, addr, *_ in s.transactions)
 
@@ -762,9 +848,8 @@ async def cached_read_error_reaches_the_pipeline(dut: Any, status: int) -> None:
         0x80000237,
         (32 << 20) | (4 << 15) | (1 << 12) | (4 << 7) | 0x13,
         (32 << 20) | (4 << 15) | (5 << 12) | (4 << 7) | 0x13,
-        load(5, 4, 0, 3),
-    ]
-    fault_pc = trap_program(s, body) + 12
+    ] + pointers(4)
+    fault_pc = trap_program(s, body + [load(5, 4, 0, 3)]) + 4 * len(body)
     s.error_reads.add(0x80000000)
     await s.reset()
     errors = watch_errors(s, status)
@@ -785,7 +870,10 @@ async def instruction_bus_error_is_instruction_access_fault(
     s = System(dut)
     # Jump to another uncached block, after mtvec and the reporting base exist.
     target = s.boot + 0x200
-    trap_program(s, [0x00000617, addi(12, 12, 0x1F0), (12 << 15) | 0x67])
+    offset = target - (s.boot + 4 * len(trap_setup()))
+    trap_program(
+        s, [0x00000617, addi(12, 12, offset)] + pointers(12) + [(12 << 15) | 0x67]
+    )
     s.error_reads.add(target)
     await s.reset()
     errors = watch_errors(s, status)
@@ -1060,10 +1148,11 @@ async def interrupt_waits_for_device_store_response(dut: Any) -> None:
 async def reset_mid_read(dut: Any, reset_cycles: int) -> None:
     """Reset with an old-epoch read in flight; check the drain and the new boot."""
     s = System(dut)
-    s.program([0x400000B7, load(3, 1, 4, 4), 0x0000006F])
+    s.program([0x400000B7] + pointers(1) + [load(3, 1, 4, 4), 0x0000006F])
     s.program(
-        [
-            0x400000B7,
+        [0x400000B7]
+        + pointers(1)
+        + [
             addi(3, 0, 0x42),
             store(3, 1, 0x10, 0),
             addi(2, 0, 0x77),
@@ -1112,6 +1201,9 @@ async def buffered_store_refill_error_stops_retirement(dut: Any) -> None:
             0x80000237,
             (32 << 20) | (4 << 15) | (1 << 12) | (4 << 7) | 0x13,
             (32 << 20) | (4 << 15) | (5 << 12) | (4 << 7) | 0x13,
+        ]
+        + pointers(1, 4)
+        + [
             store(0, 4, 0, 3),
             0x0FF0000F,
             addi(2, 0, 1),
@@ -1207,7 +1299,8 @@ async def uncached_byte_lanes_and_retained_memory_after_reset(dut: Any) -> None:
         s.memory = memory
         for n in range(8):
             memory[0x6000 + n] = (pattern >> (8 * n)) & 255
-        code = [0x400000B7, 0x00005237, 0x000062B7, load(2, 5, 0, 3)]
+        code = [0x400000B7, 0x00005237, 0x000062B7] + pointers(1, 4, 5)
+        code += [load(2, 5, 0, 3)]
         expected = {}
         expected_accesses = []
         report_offset = 0x100
@@ -1532,6 +1625,7 @@ async def _private_trial(
         setup += [store(7, 10, offset, 3) for offset in stores]
     s.program(setup + [_jal_x0(loop.lr - start - 4 * len(setup))], start)
     await s.reset()
+    await s.start_with_memory()
     ar, read, b = delays
     t = Trace(s, read)
     loop.attach(t)
@@ -1670,7 +1764,7 @@ async def _private_progress(dut: Any) -> None:
         # Offset the independent setup read to put its reply on the same
         # cycle as the older cold DDR response. An early load miss can
         # beat the instruction fetch to DDR, moving the reply earlier.
-        for align in range(6, 16):
+        for align in range(6 + TAG_TABLE_LATENCY, 16 + TAG_TABLE_LATENCY):
             overlap, _ = await _private_trial(
                 dut, addr, 2, "short", ORDERS[0], True, (0, 0, 0), align
             )
@@ -1762,7 +1856,7 @@ async def pd_redirect_vs_older_recovery_progress(dut: Any, case: str) -> None:
         target,
     )
     s.program([enc_b(0, 0, 0, entry - evict)], evict)
-    s.read_latency[0x80000040] = _PD_DELAYS[case]
+    s.read_latency[0x80000040] = _PD_DELAYS[case] - TAG_TABLE_LATENCY
     # BEQ redirects early. For commit recovery, a slow load holds the ROB head
     # while a younger cold JAL redirects to site - 8 during the older BEQ's
     # resolution window, suppressing early recovery for the BEQ so it recovers
@@ -1799,6 +1893,7 @@ async def pd_redirect_vs_older_recovery_progress(dut: Any, case: str) -> None:
         expected += list(range(good, good + 24, 4))
 
     await s.reset()
+    await s.start_with_memory()
     pc = front.pc_controller_inst
     pd = cpu.pd_stage_inst
     dut.i_disable_branch_prediction.value = 1

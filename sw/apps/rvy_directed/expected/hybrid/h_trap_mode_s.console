@@ -1,0 +1,21 @@
+h_trap_mode_s: pointer mode across S trap entry and SRET
+  PASS: S int code, int handler: handler mode
+  PASS: S int code, int handler: saved P
+  PASS: S int code, int handler: resumed in integer pointer mode
+  PASS: S cap code, int handler: handler mode
+  PASS: S cap code, int handler: saved P
+  PASS: S cap code, int handler: resumed in capability mode
+  PASS: S int code, cap handler: handler mode
+  PASS: S int code, cap handler: saved P
+  PASS: S int code, cap handler: resumed in integer pointer mode
+  PASS: S cap code, cap handler: handler mode
+  PASS: S cap code, cap handler: saved P
+  PASS: S cap code, cap handler: resumed in capability mode
+  PASS: sret to a capability-mode sepc: U in capability mode
+  PASS: U cap code, cap handler: handler mode
+  PASS: U cap code, cap handler: saved P
+  PASS: U cap code: resumed in capability mode
+  PASS: U int code: resumed in integer pointer mode
+  PASS: U int code: saved P
+  PASS: back in M
+<<PASS>>

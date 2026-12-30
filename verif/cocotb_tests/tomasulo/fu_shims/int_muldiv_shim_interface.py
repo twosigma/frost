@@ -121,6 +121,8 @@ class IntMulDivShimInterface:
         op: int,
         src1_value: int,
         src2_value: int,
+        imm: int = 0,
+        use_imm: bool = False,
     ) -> None:
         """Pack and drive an rs_issue_t onto i_rs_issue."""
         packed = pack_rs_issue(
@@ -129,6 +131,8 @@ class IntMulDivShimInterface:
             op=op,
             src1_value=src1_value,
             src2_value=src2_value,
+            imm=imm,
+            use_imm=use_imm,
         )
         self.dut.i_rs_issue.value = packed
 

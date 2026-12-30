@@ -1,0 +1,61 @@
+From 3968017a50b41d98cfb30150f001aa480761b968 Mon Sep 17 00:00:00 2001
+From: John Goodacre <220166060+goodacre-manchester@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 22:19:03 +0000
+Subject: [PATCH] lib: sbi_trap_ldst: do not emulate vector accesses with RVY
+
+A misaligned vector load or store that traps to M-mode is emulated. The
+emulator does the element that trapped and every element after it, and
+builds the capability for each one from the infinite capability of the
+firmware. It reads neither the ddc nor the capability in rs1 that the
+program gave as its authority. A hart that checks the elements in order
+has checked none after the one that trapped, so the firmware can read or
+write memory for a program that its capabilities do not allow. The
+access fault handlers reach the same emulator for a vector instruction.
+
+On RVY builds, redirect both traps to S-mode for every vector load and
+store, with the trap value and vstart the hart gave them. No element is
+done on the way. The supervisor decides what to do; Linux sends SIGBUS
+to a user program for a misaligned vector access. Scalar misaligned
+accesses are emulated as before: the hart has checked all their bytes.
+Nothing changes for a build without RVY.
+---
+ lib/sbi/sbi_trap_ldst.c | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/lib/sbi/sbi_trap_ldst.c b/lib/sbi/sbi_trap_ldst.c
+index 89108cc8..a87ce97a 100644
+--- a/lib/sbi/sbi_trap_ldst.c
++++ b/lib/sbi/sbi_trap_ldst.c
+@@ -162,8 +162,17 @@ static int sbi_trap_emulate_load(struct sbi_trap_context *tcntx,
+ 		shift = 8 * (sizeof(ulong) - len);
+ 		insn = RVC_RS2S(insn) << SH_RD;
+ 	} else if (IS_VECTOR_LOAD_STORE(insn)) {
++#if defined(__riscv_y)
++		/*
++		 * The emulator would do every remaining element with the
++		 * authority of the firmware. The hart has checked none after
++		 * the one that trapped, so leave the trap to the supervisor.
++		 */
++		return sbi_trap_redirect(regs, orig_trap);
++#else
+ 		vector = 1;
+ 		emu = sbi_misaligned_v_ld_emulator;
++#endif
+ 	} else {
+ 		return sbi_trap_redirect(regs, orig_trap);
+ 	}
+@@ -287,7 +296,12 @@ static int sbi_trap_emulate_store(struct sbi_trap_context *tcntx,
+ 		len		= 2;
+ 		val.data_ulong = GET_RS2S(insn, regs);
+ 	} else if (IS_VECTOR_LOAD_STORE(insn)) {
++#if defined(__riscv_y)
++		/* As for a vector load. */
++		return sbi_trap_redirect(regs, orig_trap);
++#else
+ 		emu = sbi_misaligned_v_st_emulator;
++#endif
+ 	} else {
+ 		return sbi_trap_redirect(regs, orig_trap);
+ 	}
+--
+2.43.0

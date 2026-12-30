@@ -721,6 +721,7 @@ async def spec_trial(dut: Any, j: int, k: int, m: int, delay: int | None) -> Spe
         s.memory[FLAG] = 1
     s.hold_read = QUIET
     await s.start(body)
+    await s.start_with_memory()
     await s.wait_for(lambda: s.held_read is not None)
     await settle(s)
     s.release()

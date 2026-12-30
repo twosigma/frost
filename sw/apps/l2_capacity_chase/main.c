@@ -12,6 +12,9 @@
 #include "csr.h"
 #include "uart.h"
 #include <stdint.h>
+#ifdef __CHERI_PURE_CAPABILITY__
+#include "purecap.h"
+#endif
 
 #define LINE 64u
 #define MIB (1u << 20)
@@ -51,6 +54,54 @@ static inline void drain_stores(void)
 #endif
 }
 
+#ifdef __CHERI_PURE_CAPABILITY__
+/* RVY purecap build: each line holds a capability to the next line, so the
+ * walk is a chain of capability loads; the integer build's lines hold
+ * addresses. The same cycle, checks and timed walk otherwise. */
+#define CHASE_STRIDE (LINE / sizeof(void *))
+
+/* Link the lines of the working set into one random cycle (Sattolo). */
+static void build_cycle(void *volatile *ws, volatile uint32_t *perm, uint32_t lines)
+{
+    for (uint32_t i = 0; i < lines; i++)
+        perm[i] = i;
+    for (uint32_t i = lines - 1u; i > 0u; i--) {
+        uint32_t j = rng() % i;
+        uint32_t t = perm[i];
+        perm[i] = perm[j];
+        perm[j] = t;
+    }
+    for (uint32_t i = 0; i < lines; i++) {
+        uint32_t from = perm[i];
+        uint32_t to = perm[(i + 1u == lines) ? 0u : i + 1u];
+        ws[(uint64_t) from * CHASE_STRIDE] = (void *) &ws[(uint64_t) to * CHASE_STRIDE];
+    }
+}
+
+__attribute__((noinline)) static void *walk(void *p, uint32_t hops)
+{
+    for (uint32_t i = 0; i < hops; i++)
+        p = *(void *volatile *) p;
+    return p;
+}
+
+static int validate_cycle(void *start, uint32_t lines)
+{
+    void *p = start;
+    uint64_t base = __builtin_cheri_address_get(start);
+    uint64_t bytes = (uint64_t) lines * LINE;
+    for (uint32_t i = 0; i < lines; i++) {
+        uint64_t a = __builtin_cheri_address_get(p);
+        if (!__builtin_cheri_tag_get(p) || a < base || a - base >= bytes || (a - base) % LINE != 0)
+            return 0;
+        p = *(void *volatile *) p;
+        if (p == start && i + 1u != lines)
+            return 0;
+    }
+    return lines != 0 && p == start;
+}
+
+#else
 /* Link the lines of the working set into one random cycle (Sattolo). */
 static void build_cycle(volatile uint64_t *ws, volatile uint32_t *perm, uint32_t lines)
 {
@@ -92,6 +143,7 @@ static int validate_cycle(uint64_t start, uint32_t lines)
     }
     return lines != 0 && p == start;
 }
+#endif
 
 int main(void)
 {
@@ -106,18 +158,30 @@ int main(void)
             failures++;
             continue;
         }
+#ifdef __CHERI_PURE_CAPABILITY__
+        void *volatile *ws = frost_ptr(WS_BASE, (size_t) lines * LINE);
+        build_cycle(ws, frost_ptr(PERM_BASE, (size_t) lines * sizeof(uint32_t)), lines);
+        /* Order setup stores before both walks. */
+        drain_stores();
+        void *start_p = (void *) ws;
+#else
         volatile uint64_t *ws = (volatile uint64_t *) WS_BASE;
         build_cycle(ws, (volatile uint32_t *) PERM_BASE, lines);
         /* Order setup stores before both walks. */
         drain_stores();
         uint64_t start_p = (uint64_t) (uintptr_t) ws;
+#endif
         if (!validate_cycle(start_p, lines)) {
             uart_printf("ERROR: invalid working-set cycle\n");
             failures++;
             continue;
         }
         uint64_t t0 = rdcycle64();
+#ifdef __CHERI_PURE_CAPABILITY__
+        void *p = walk(start_p, lines); /* timed: one full cycle */
+#else
         uint64_t p = walk(start_p, lines); /* timed: one full cycle */
+#endif
         uint64_t cycles = rdcycle64() - t0;
         if (p != start_p) {
             uart_printf("ERROR: the walk did not close its cycle\n");

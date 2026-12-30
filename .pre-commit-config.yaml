@@ -72,7 +72,8 @@ repos:
         # verif/smp/model/ hold host C++ programs: the demonstration image's
         # and the coherence protocol model. The wrapper's FROST software flags
         # also differ from those of the formal runner's Yosys plugin, which the
-        # fast tests build with yosys-config.
+        # fast tests build with yosys-config. RVY purecap code needs the RVY
+        # LLVM's clang (FROST_RVY_LLVM).
         exclude: |
           (?x)^(
             demo/.*|
@@ -87,6 +88,9 @@ repos:
             linux/buildroot-external/package/.*/src/.*|
             linux/frost-net10g/.*|
             linux/frost-memerr/.*|
+            sw/lib/include/purecap\.h|
+            sw/apps/cap_test/cap_test\.c|
+            sw/apps/rvy_directed/.*|
             sw/uboot/.*
           )$
 
@@ -102,6 +106,7 @@ repos:
         exclude: |
           (?x)^(
             hw/third_party/.*|
+            formal/sailref/generated/.*|
             asic/sram/macros/.*
           )$
 
@@ -113,6 +118,7 @@ repos:
         args: [--rules_config_search]
         exclude: |
           (?x)^(
+            formal/sailref/generated/.*|
             asic/sram/macros/.*
           )$
 
@@ -141,6 +147,15 @@ repos:
             verif/cocotb_tests/cache/test_(dma_test_engine|frost_cache)_wide\.py|
             perf-modeling/(frost_perf_model|board_workloads|calibration/trace_contract|tools/run_calibration|tools/board_calibration|tests/test_trace_contract)\.py|
             tests/test_pa_bridge_mutation\.py|
+            tests/test_rvy_(cap|vec_head)_mutation\.py|
+            tests/test_rvy_options\.py|
+            verif/cocotb_tests/vector/test_vec_(head_mmu_rvy|capability_traps)\.py|
+            tests/test_mem_auth_boundary\.py|
+            tests/test_rvy_directed\.py|
+            tests/test_sailref\.py|
+            tests/test_(fpga_rvy_build|device_tree_variants)\.py|
+            boards/vcu118/dts/gen_device_tree\.py|
+            verif/models/rvy_cap_model\.py|
             verif/testrig/compressed_mops\.py|
             verif/testrig/fp_ext\.py|
             tests/test_slang_frontend\.py|
@@ -156,6 +171,14 @@ repos:
             verif/cocotb_tests/mmu/test_(ptw_walk_cache|l2tlb)\.py|
             verif/cocotb_tests/ex_stage/test_fp_fma_pipe\.py|
             fpga/flash/(make_flash_image|program_flash)\.py|
+            formal/sailref/(check_sailref|extract_clauses|fix_globals|merge_hybrid|prune_sailref)\.py|
+            hw/sim/native/(flash_boot|uboot_boot)\.py|
+            sw/apps/rvy_directed/(compare_console|validate_references)\.py|
+            verif/cocotb_tests/axi/test_soc_bram_tags\.py|
+            verif/cocotb_tests/cache/(frost_tag_model|test_cluster_write_back_error|tag_controller_watch|test_frost_tag_controller)\.py|
+            verif/cocotb_tests/mmu/cap_device_watch\.py|
+            verif/cocotb_tests/debug/test_debug_rvy\.py|
+            verif/cocotb_tests/spi_flash_model\.py|
             verif/cocotb_tests/tomasulo/store_queue/test_store_wbuf\.py
           )$
         args:
@@ -172,6 +195,7 @@ repos:
             sw/apps/riscv_tests/riscv_test\.h|
             sw/apps/riscv_tests/env_v/.*|
             sw/apps/pa_width_test/pa_width_test\.c|
+            sw/apps/rvy_directed/tests/purecap/capsoak(_sv39)?\.c|
             sw/apps/pa_vm_fetch_test/main\.c|
             sw/apps/pa_dma_test/main\.c|
             sw/apps/pa_nic_mmio_test/main\.c|
@@ -206,7 +230,12 @@ repos:
             sw/apps/(bootrom/bootrom|fsbl/fsbl)\.c|
             linux/frost-net10g/.*|
             linux/frost-memerr/.*|
-            sw/uboot/.*
+            sw/uboot/.*|
+            hw/sim/native/spi_flash_peer\.h|
+            sw/apps/cap_test/cap_test\.c|
+            sw/apps/rvy_directed/(rvy_test|tests/purecap/svyrg)\.h|
+            sw/lib/include/(pointer|ptr_asm|purecap)\.h|
+            sw/lib/src/purecap\.c
           )$
         args:
           - --license-filepath=.license-header.txt
@@ -220,6 +249,10 @@ repos:
             hw/third_party/.*|
             tests/test_(ddr_width_config|ptw_high_addr)\.sv|
             formal/pointer_masking\.sv|
+            formal/rvy_(cap_reference|bounds_equiv|cap_equiv|inf_equiv|access_equiv|slot2_class|fabric_drain)\.sv|
+            formal/mem_auth_boundary\.sv|
+            formal/vec_head_rvy\.svh|
+            hw/rtl/cpu_and_mem/cpu/(cpu_ooo/rvy/rvy_pcc|csr/rvy_csr_caps|tomasulo/fu_shims/rvy_cap_unit)\.sv|
             formal/rs_payload_twin_formal\.sv|
             formal/gold_fp_div_unit\.sv|
             formal/gold_fp_fma_pipe\.sv|
@@ -234,7 +267,15 @@ repos:
             hw/rtl/peripherals/nic/nic_pause_(rx|tx)\.sv|
             perf-modeling/rtl/frost_perf_probe\.sv|
             asic/sram/macros/.*|
-            hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_wbuf\.sv
+            formal/(cache_tag_merge_formal|cache_tag_merge_mutant|frost_tag_decide_mutant|frost_tag_ram_formal)\.sv|
+            formal/rvy_(cap_unit_sail_formal|sail_(bounds|perms|setbounds|subset)_miter|tag_table_pma)\.sv|
+            formal/sailref/rvy_sail_prims\.sv|
+            formal/sailref/generated/.*\.sv|
+            asic/sram/macros/.*|
+            hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_wbuf\.sv|
+            hw/rtl/cpu_and_mem/cpu/csr/rvy_csr_caps\.sv|
+            hw/rtl/lib/cache/(cache_tag_merge|frost_tag_controller|frost_tag_decide)\.sv|
+            hw/rtl/soc_top/bram_window_tags\.sv
           )$
         args:
           - --license-filepath=.license-header.txt
@@ -243,7 +284,7 @@ repos:
       - id: insert-license
         name: insert-license (Tcl/Makefile/Shell)
         files: (\.tcl$|Makefile$|\.mk$|\.sh$)
-        exclude: ^(linux/frost-(net10g|memerr)/|sw/apps/pa_(width|vm_fetch|dma|nic_mmio|nic_packet)_test/Makefile$|sw/apps/sum_toggle_test/Makefile$|sw/apps/nic_(rate|sg_loopback)/Makefile$|sw/apps/l2_capacity_chase/Makefile$|sw/apps/(fencei_bench|fencei_jit_bench|smc_predict_test|smc_stale_test|smc_torture|sscofpmf_test|cbo_zero_test|cbo_zero_bench|cbo_zero_pages|store_fill_bench|full_line_test|cbo_mgmt_test|sstvala_test|sysreset_test|l1i_set_test)/Makefile$|sw/apps/(zicbop_test|zawrs_test|zihpm_test|ddr_hpm_refill_test)/Makefile$|sw/apps/(sum_toggle_test|asid_test)/Makefile$|sw/apps/irq_take_latency/Makefile$|sw/apps/(svpbmt_test|svpbmt_cmo_test|pm_test|svnapot_test)/Makefile$|sw/apps/(bootrom|fsbl)/Makefile$|sw/apps/fplat_probe/Makefile$|sw/apps/node_reuse_test/Makefile$|sw/apps/(alulat_probe|ldlat_probe)/Makefile$|sw/apps/fetch_align_probe/Makefile$|sw/apps/(fefuzz|mispen_probe|pd_itt_slot2)/Makefile$|sw/apps/hpm_perf_event_test/Makefile$|sw/uboot/Makefile$)
+        exclude: ^(linux/frost-(net10g|memerr)/|sw/apps/pa_(width|vm_fetch|dma|nic_mmio|nic_packet)_test/Makefile$|sw/apps/sum_toggle_test/Makefile$|sw/apps/nic_(rate|sg_loopback)/Makefile$|sw/apps/l2_capacity_chase/Makefile$|sw/apps/(fencei_bench|fencei_jit_bench|smc_predict_test|smc_stale_test|smc_torture|sscofpmf_test|cbo_zero_test|cbo_zero_bench|cbo_zero_pages|store_fill_bench|full_line_test|cbo_mgmt_test|sstvala_test|sysreset_test|l1i_set_test)/Makefile$|sw/apps/(zicbop_test|zawrs_test|zihpm_test|ddr_hpm_refill_test)/Makefile$|sw/apps/(sum_toggle_test|asid_test)/Makefile$|sw/apps/irq_take_latency/Makefile$|sw/apps/(svpbmt_test|svpbmt_cmo_test|pm_test|svnapot_test)/Makefile$|sw/apps/(bootrom|fsbl)/Makefile$|sw/apps/fplat_probe/Makefile$|sw/apps/node_reuse_test/Makefile$|sw/apps/(alulat_probe|ldlat_probe)/Makefile$|sw/apps/fetch_align_probe/Makefile$|sw/apps/(fefuzz|mispen_probe|pd_itt_slot2)/Makefile$|sw/apps/hpm_perf_event_test/Makefile$|hw/sim/rvy_options\.mk$|sw/uboot/Makefile$|sw/uboot/purecap\.mk$|formal/sailref/(fix_sailref|gen_sailref|make_sailref)\.sh$|sw/apps/(cap_test|fsbl_standin_opensbi|fsbl_standin_uboot|rvy_directed|rvy_hybrid_stress)/Makefile$|sw/common/(purecap|standalone_asm_purecap)\.mk$)
         args:
           - --license-filepath=.license-header.txt
           - --comment-style=#
@@ -251,7 +292,10 @@ repos:
   # General file checks. Preserve tests/fixtures/*.log byte for byte so parser
   # tests see the board's carriage returns, terminal escapes, and trailing
   # spaces. Other fixtures still pass through both fixers. The SRAM macros'
-  # views in asic/sram/macros stay as asic/openram.py writes them.
+  # views in asic/sram/macros stay as asic/openram.py writes them, and the
+  # Sail reference in formal/sailref/generated as make_sailref.sh writes it
+  # (also exempt from Verible and the licence header: its files carry their
+  # own BSD-2-Clause provenance header).
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
     hooks:
@@ -269,6 +313,7 @@ repos:
             sw/FreeRTOS-Kernel/.*|
             sw/apps/coremark/coremark/.*|
             tests/fixtures/.*\.log|
+            formal/sailref/generated/.*|
             asic/sram/macros/.*
           )$
       - id: check-yaml

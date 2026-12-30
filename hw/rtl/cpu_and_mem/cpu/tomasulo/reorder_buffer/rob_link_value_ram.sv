@@ -29,10 +29,11 @@
  *
  * Allocation slot s writes code (i_alloc_branch[s] ? CodeLink : CodeZero) at
  * i_alloc_address[s] through the same one-cycle LVT staging, drain order and
- * staged override as mwp_dist_ram. The link bank writes in the allocation
- * cycle when either slot is an enabled branch. Its single port takes slot 1's
- * address and link when slot 1 carries a branch, enabled or not, and slot 2's
- * otherwise, so the late allocation enables reach only the write enable.
+ * staged override as mwp_dist_ram. Allocation selects slot 1's address and
+ * link when slot 1 carries a branch, enabled or not, and slot 2's otherwise.
+ * Without capabilities the link bank writes on the allocation edge. With
+ * capabilities a pending write forwards the entire link until that write
+ * drains to RAM alongside the corresponding LVT update.
  *
  * A slot-2 link write requires slot 1's branch flag clear even when slot
  * 1 is disabled. A non-branch in slot 2 uses CodeZero and needs no link.
@@ -98,16 +99,43 @@ module rob_link_value_ram #(
   assign link_write_address = i_alloc_branch[0] ? i_alloc_address[0] : i_alloc_address[1];
   assign link_write_data = i_alloc_branch[0] ? i_alloc_link[0] : i_alloc_link[1];
 
+`ifdef FROST_RVY
+  // Capture the address and data unconditionally. Only one bit needs
+  // the late acceptance signal. Before the RAM write, a matching read
+  // sees the pending link, including its metadata and tag. A new write
+  // to the same row replaces the forwarded value at the drain edge.
+  logic pending = 1'b0;
+  logic [ADDR_WIDTH-1:0] pending_address;
+  logic [LINK_WIDTH-1:0] pending_data;
+  logic [LINK_WIDTH-1:0] bank_data;
+  always_ff @(posedge i_clk) begin
+    pending <= link_write_enable;
+    pending_address <= link_write_address;
+    pending_data <= link_write_data;
+  end
+
+  assign link_read_data = (pending && pending_address == i_read_address) ?
+      pending_data : bank_data;
+`endif
+
   sdp_dist_ram #(
       .ADDR_WIDTH(ADDR_WIDTH),
       .DATA_WIDTH(LINK_WIDTH)
   ) u_link_bank (
       .i_clk,
+`ifdef FROST_RVY
+      .i_write_enable (pending),
+      .i_write_address(pending_address),
+      .i_read_address (i_read_address),
+      .i_write_data   (pending_data),
+      .o_read_data    (bank_data)
+`else
       .i_write_enable (link_write_enable),
       .i_write_address(link_write_address),
       .i_read_address (i_read_address),
       .i_write_data   (link_write_data),
       .o_read_data    (link_read_data)
+`endif
   );
 
   logic [1:0][DATA_WIDTH-1:0] cdb_read_data;

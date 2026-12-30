@@ -1,0 +1,53 @@
+h_pm_modesw: pointer mode switches with pointer masking on
+  FAIL: PMLEN 7: integer pointer mode, tagged: no trap got=0000000000000005 exp=ffffffffffffffff
+  FAIL: PMLEN 7: integer pointer mode, tagged: data got=0000000000000000 exp=0000000000001234
+  PASS: PMLEN 7: capability mode, tagged: cause
+  PASS: PMLEN 7: capability mode, tagged: tval
+  PASS: PMLEN 7: capability mode, tagged: mepc
+  PASS: PMLEN 7: capability mode, tagged store: cause
+  PASS: PMLEN 7: capability mode, tagged store: tval
+  PASS: PMLEN 7: a narrow capability loses its tag at the tagged address
+  PASS: PMLEN 7: capability mode, narrow, tagged: cause
+  PASS: PMLEN 7: capability mode, narrow, tagged: tval
+  PASS: PMLEN 7: capability mode, exact authority: no trap
+  PASS: PMLEN 7: capability mode, exact authority: data
+  FAIL: PMLEN 7: capability store, integer load: no trap got=0000000000000021 exp=ffffffffffffffff
+  FAIL: PMLEN 7: capability store, integer load: data got=0000000000000000 exp=0000000000004321
+  FAIL: PMLEN 7: integer store, capability load: no trap got=0000000000000022 exp=ffffffffffffffff
+  FAIL: PMLEN 7: integer store, capability load: data got=0000000000000000 exp=0000000000005678
+  FAIL: PMLEN 7: integer store, tagged capability store: cause got=0000000000000022 exp=0000000000000007
+  PASS: PMLEN 7: integer store, tagged capability store: tval
+  FAIL: PMLEN 7: sixteen rounds: errors got=000000000000002e exp=0000000000000000
+  FAIL: PMLEN 7: PMM just set: data got=0000000000000000 exp=0000000000009999
+  FAIL: PMLEN 7: PMM just cleared: cause got=0000000000000022 exp=0000000000000021
+  PASS: PMLEN 7: PMM just cleared: tval
+  FAIL: PMLEN 7: PMM just cleared: mepc got=0000000000000524 exp=0000000000000530
+  FAIL: PMLEN 16: integer pointer mode, tagged: no trap got=0000000000000005 exp=ffffffffffffffff
+  FAIL: PMLEN 16: integer pointer mode, tagged: data got=0000000000000000 exp=0000000000001234
+  PASS: PMLEN 16: capability mode, tagged: cause
+  PASS: PMLEN 16: capability mode, tagged: tval
+  PASS: PMLEN 16: capability mode, tagged: mepc
+  PASS: PMLEN 16: capability mode, tagged store: cause
+  PASS: PMLEN 16: capability mode, tagged store: tval
+  PASS: PMLEN 16: a narrow capability loses its tag at the tagged address
+  PASS: PMLEN 16: capability mode, narrow, tagged: cause
+  PASS: PMLEN 16: capability mode, narrow, tagged: tval
+  PASS: PMLEN 16: capability mode, exact authority: no trap
+  PASS: PMLEN 16: capability mode, exact authority: data
+  FAIL: PMLEN 16: capability store, integer load: no trap got=0000000000000021 exp=ffffffffffffffff
+  FAIL: PMLEN 16: capability store, integer load: data got=0000000000000000 exp=0000000000004321
+  FAIL: PMLEN 16: integer store, capability load: no trap got=0000000000000022 exp=ffffffffffffffff
+  FAIL: PMLEN 16: integer store, capability load: data got=0000000000000000 exp=0000000000005678
+  FAIL: PMLEN 16: integer store, tagged capability store: cause got=0000000000000022 exp=0000000000000007
+  PASS: PMLEN 16: integer store, tagged capability store: tval
+  FAIL: PMLEN 16: sixteen rounds: errors got=000000000000002e exp=0000000000000000
+  FAIL: PMLEN 16: PMM just set: data got=0000000000000000 exp=0000000000009999
+  FAIL: PMLEN 16: PMM just cleared: cause got=0000000000000022 exp=0000000000000021
+  PASS: PMLEN 16: PMM just cleared: tval
+  FAIL: PMLEN 16: PMM just cleared: mepc got=0000000000000a7c exp=0000000000000a88
+  FAIL: PMM read in capability mode got=0000000000000000 exp=0000000200000000
+  FAIL: U: integer pointer mode, tagged: data got=0000000000000000 exp=0000000000002468
+  FAIL: U: capability mode: data got=0000000000000000 exp=0000000000002468
+  PASS: U: capability mode, tagged: cause
+  PASS: U: capability mode, tagged: tval
+<<FAIL>>

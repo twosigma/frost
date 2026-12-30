@@ -1,0 +1,28 @@
+[tasks]
+bmc
+hybrid_bmc
+
+[options]
+mode bmc
+depth 1
+
+[engines]
+smtbmc boolector
+
+[script]
+# hybrid_bmc builds it with Zyhybrid (FROST_RVY_HYBRID=1), where P is a
+# permission bit that needs X.
+bmc: read_slang --top rvy_bounds_equiv --single-unit -DFORMAL -DFROST_RVY=1 riscv_pkg.sv rvy_cap_reference.sv rvy_bounds_equiv.sv
+hybrid_bmc: read_slang --top rvy_bounds_equiv --single-unit -DFORMAL -DFROST_RVY=1 -DFROST_RVY_HYBRID=1 riscv_pkg.sv rvy_cap_reference.sv rvy_bounds_equiv.sv
+hierarchy -top rvy_bounds_equiv
+script free_undefined.ys
+prep -top rvy_bounds_equiv
+# RVY: each task's assert and cover counts after its script.
+bmc: select -assert-count 20 t:$check r:FLAVOR=assert %i
+hybrid_bmc: select -assert-count 20 t:$check r:FLAVOR=assert %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+rvy_cap_reference.sv
+rvy_bounds_equiv.sv
+free_undefined.ys

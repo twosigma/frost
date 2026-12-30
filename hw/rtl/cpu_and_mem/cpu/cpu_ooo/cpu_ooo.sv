@@ -31,9 +31,10 @@
 `ifndef FROST_FAST_BTB_INDEX_BITS
 `define FROST_FAST_BTB_INDEX_BITS 8
 `endif
-// -DFROST_MOV_LOAD_STEER=0 clears MOV_LOAD_STEER in the same way.
+// -DFROST_MOV_LOAD_STEER=0 disables move/load steering. Only builds
+// with integer pointer mode can use this shortcut.
 `ifndef FROST_MOV_LOAD_STEER
-`define FROST_MOV_LOAD_STEER 1
+`define FROST_MOV_LOAD_STEER (!riscv_pkg::RVY || riscv_pkg::RVYHybrid)
 `endif
 module cpu_ooo #(
     // Build this module's reset leaves (the reset-leaf block below); 0 keeps one reset net.
@@ -45,6 +46,12 @@ module cpu_ooo #(
     parameter bit CMO_HOME = 1'b0,
     parameter int unsigned XLEN = riscv_pkg::XLEN,
     parameter bit VARIABLE_UNCACHED = 1'b0,
+    // RVY: the uncached port carries a capability-width access of the low
+    // block RAM, 16 bytes and a tag (frost_hart's uncached adapter and the
+    // SoC's tag store). 0 where the low RAM behind the port has no 16-byte
+    // path or tag store: a capability access of it is then an access fault
+    // Follows VARIABLE_UNCACHED unless set.
+    parameter bit LOW_RAM_CAPS = VARIABLE_UNCACHED,
     // MMIO register window base, by default the PMA's (riscv_pkg).
     parameter int unsigned MMIO_ADDR = riscv_pkg::MmioWindowAddr,
     // Cached tier: loads and stores to [CACHED_BASE, CACHED_BASE +
@@ -156,6 +163,9 @@ module cpu_ooo #(
     // its physical side (see if_stage / mmu/immu).
     output logic [XLEN-1:0] o_pc,
     output logic [riscv_pkg::PhysAddrBits-1:0] o_fetch_pa0,  // PA of the window's word 0
+`ifdef FROST_RVY
+    output logic o_fetch_pa0_cached,
+`endif
     output logic [riscv_pkg::PhysAddrBits-1:0] o_fetch_pa1,  // PA of the next word
     output logic o_fetch_split_hint,  // early provider split, meaningful with PA valid
     output logic o_fetch_pa_valid,  // always with translation off; Sv39: o_pc's result is visible
@@ -278,6 +288,11 @@ module cpu_ooo #(
     // Cached write data is the SQ drain value or the AMO result on its single
     // launch cycle. Cached AMOs run at the ROB head.
     output logic [riscv_pkg::MemDataBits-1:0] o_data_mem_cached_wr_data,
+    // RVY: the cached write is a capability store of the 16-byte granule at
+    // its address, with its high dword and its tag (data_mem_request_router).
+    output logic o_data_mem_cached_wr_cap,
+    output logic [riscv_pkg::XLEN-1:0] o_data_mem_cached_wr_hi,
+    output logic o_data_mem_cached_wr_ctag,
     output logic o_data_mem_cached_read_enable,
     // The cached read enable split on its late term, the live LQ launch:
     // enable == (sel ? if_sel : if_clear), with early cofactors.
@@ -292,6 +307,9 @@ module cpu_ooo #(
     // of its own.
     output logic o_data_mem_cached_read_no_merge,
     input logic [riscv_pkg::MemDataBits-1:0] i_cached_read_data,
+    // RVY, with i_cached_read_data: the granule's other dword and its tag.
+    input logic [riscv_pkg::XLEN-1:0] i_cached_read_hi = '0,
+    input logic i_cached_read_ctag = 1'b0,
     input logic [riscv_pkg::CachedLoadSlotBits-1:0] i_cached_read_id,
     input logic i_cached_read_valid,
     input logic i_cached_read_error = 1'b0,
@@ -309,6 +327,13 @@ module cpu_ooo #(
     input logic i_uncached_read_valid = 1'b0,
     output logic o_uncached_read_ready,
     input logic [riscv_pkg::MemDataBits-1:0] i_uncached_read_data = '0,
+    // RVY: the capability-width uncached access (data_mem_request_router).
+    input logic [riscv_pkg::XLEN-1:0] i_uncached_read_hi = '0,
+    input logic i_uncached_read_ctag = 1'b0,
+    output logic o_uncached_read_cap,
+    output logic o_uncached_write_cap,
+    output logic [riscv_pkg::XLEN-1:0] o_uncached_write_hi,
+    output logic o_uncached_write_ctag,
     input logic [1:0] i_uncached_read_status = 2'b00,
     output logic [riscv_pkg::MemStrbBits-1:0] o_uncached_write_byte_en,
     output riscv_pkg::mem_size_e o_uncached_write_size,
@@ -366,9 +391,11 @@ module cpu_ooo #(
     input  logic        i_dbg_haltreq,          // dmcontrol.haltreq
     input  logic        i_dbg_go,               // redirect a parked hart to i_dbg_go_addr
     input  logic [31:0] i_dbg_go_addr,
-    input  logic [63:0] i_dbg_data,             // data0/data1 as the ddata CSR
+    // The debug module's data registers as the ddata CSR: data0/data1, and
+    // with RVY the metadata words and the capability tag above them.
+    input  logic [riscv_pkg::DbgDataW-1:0] i_dbg_data,
     output logic        o_dbg_data_we,
-    output logic [63:0] o_dbg_data_wdata,
+    output logic [riscv_pkg::DbgDataW-1:0] o_dbg_data_wdata,
     output logic        o_debug_mode,           // hart is in Debug Mode (halted)
     output logic        o_dbg_parked,           // ...and sits in the park loop (no command running)
     output logic        o_dbg_cmd_err,          // the last command ended in an exception
@@ -647,6 +674,37 @@ module cpu_ooo #(
   // instruction MMU's walker port, muxed onto the shared ptw with the data
   // MMU's port (declared with the CSR wiring below).
   logic csr_fetch_translation_active, csr_fetch_priv_u;
+  // RVY: the PCC without its address, an address its bounds decode at, its
+  // fetch-check operands, the PCC a trap taken now saves, the pointer mode,
+  // and the code-pointer CSRs the PCC is installed from (see gen_rvy_pcc).
+  // Without RVY they are constants that nothing reads.
+  riscv_pkg::ypcc_t rvy_arch_pcc;
+  logic [XLEN-1:0] rvy_pcc_addr;
+  riscv_pkg::ypcc_chk_t rvy_pcc_chk;
+  riscv_pkg::ypcc_t rvy_save_pcc;
+  logic [XLEN-1:0] rvy_save_pcc_addr;
+  logic rvy_int_mode;
+`ifdef FROST_RVY_HYBRID
+  // Zyhybrid: the effective Y enable (csr_file) and its registered copy for
+  // ID, and the registered commit of a YMODESW with the mode it names.
+  logic csr_rvy_y_enabled, id_rvy_y_enabled_q;
+  logic rvy_modesw_commit, rvy_modesw_int;
+  // ddc decoded for the integer-pointer-mode data access check (csr_file).
+  riscv_pkg::yacc_t rvy_ddc_acc;
+  riscv_pkg::yauth_t rvy_ddc_yauth;
+  logic rvy_ddc_settling;
+  // drootc's P bit (csr_file): the mode Debug Mode runs in.
+  logic rvy_drootc_int;
+  // The pointer mode of what fetch returns (rvy_pcc), which selects the
+  // 16-bit expansion table in IF.
+  logic rvy_fetch_int_mode;
+`endif
+  logic [riscv_pkg::YPccW-1:0] rvy_mtvec_cap, rvy_stvec_cap, rvy_mepc_cap, rvy_sepc_cap;
+  logic [riscv_pkg::YPccW-1:0] rvy_dpc_cap;
+  // RVY: pd_stage's registered PCC fetch-check verdict per slot, for ID, and
+  // the bits above XLEN of a JAL or JALR link, for the ROB.
+  logic rvy_fetch_cheri, rvy_fetch_cheri_2;
+  logic [riscv_pkg::YValW-1:riscv_pkg::XLEN] rvy_link_hi;
   logic iwalk_req_valid, iwalk_req_ready;
   logic [riscv_pkg::Sv39VpnBits-1:0] iwalk_vpn;
   logic iwalk_resp_valid;
@@ -980,7 +1038,7 @@ module cpu_ooo #(
   logic [XLEN-1:0] csr_mstatus, csr_mie, csr_mepc;
   logic [XLEN-1:0] csr_stvec, csr_sepc;
   logic csr_sstatus_sie_direct;
-  logic [15:0] csr_medeleg;
+  logic [riscv_pkg::MedelegW-1:0] csr_medeleg;
   logic [2:0] csr_mideleg_s;
   logic [2:0] csr_s_pending;
   logic [riscv_pkg::CounterMaskBits-1:0] csr_scounteren;
@@ -988,6 +1046,7 @@ module cpu_ooo #(
   logic csr_lcof_pending, csr_mideleg_lcof;
   logic csr_stimecmp_blocked;
   logic [7:0] csr_stateen_blocked;
+  logic [1:0] csr_rvy_tidc_blocked;
   logic csr_mireg_illegal, csr_sireg_illegal, csr_stopei_illegal;
   logic csr_sret_illegal, csr_sfence_illegal, csr_wfi_illegal, csr_priv_is_u;
   // Registered translation-invalidate pulse from csr_file: every satp access,
@@ -1005,6 +1064,8 @@ module cpu_ooo #(
   // Registered translation state from csr_file, and the data MMU's walker
   // port between the wrapper and the ptw below.
   logic csr_translation_active, csr_mmu_sum, csr_mmu_mxr, csr_mmu_eff_priv_u;
+  // RVY (Svyrg): mstatus.YRGE, UYRG and SYRG, registered with them.
+  logic csr_mmu_yrge, csr_mmu_uyrg, csr_mmu_syrg;
   riscv_pkg::pm_mode_t csr_mmu_pm_mode;
   logic [43:0] csr_satp_root_ppn;
   logic csr_menvcfg_pbmte;
@@ -1024,6 +1085,9 @@ module cpu_ooo #(
   logic [riscv_pkg::Sv39VpnBits-1:0] walk_vpn;
   logic walk_resp_valid;
   riscv_pkg::ptw_resp_t walk_resp;
+  // RVY: the capability field and A=0 mark of walk_resp, beside it. Only the
+  // data MMU reads them.
+  riscv_pkg::ptw_rvy_t walk_resp_rvy;
   logic mret_start_is_sret;
   logic mret_start_is_dret;
   // Debug Mode state exports and the single-step engine.
@@ -1047,6 +1111,13 @@ module cpu_ooo #(
   logic [1:0] pd_q_itt_eligible;
   logic [1:0] pd_q_cf;
   logic [1:0] pd_q_pred_taken;
+  // ID drops the class of an instruction whose PCC check failed. The branch
+  // history and fetch training must drop it too: dispatch would never consume
+  // its history entry, and later branches would read the wrong one.
+  logic [1:0] pd_q_permitted;
+  assign pd_q_permitted = ~{
+    riscv_pkg::RVY && rvy_fetch_cheri_2, riscv_pkg::RVY && rvy_fetch_cheri
+  };
   logic tage_pd_accept;
   logic [1:0] if_tage_base_taken;
   logic [riscv_pkg::TageDirHistBits-1:0] tage_dir_hist;
@@ -1072,6 +1143,9 @@ module cpu_ooo #(
       .i_instr_high,
       .i_instr_window_high,
       .i_instr_sideband,
+`ifdef FROST_RVY_HYBRID
+      .i_rvy_int_mode(rvy_fetch_int_mode),
+`endif
       .i_instr_pc_metadata,
       .i_instr_pc_metadata_by_provider_parity,
       .i_pc_pairability_by_provider_parity,
@@ -1099,6 +1173,9 @@ module cpu_ooo #(
       .o_f1_owner_wait,
       .o_fetch_need_word1,
       .o_fetch_pa0,
+`ifdef FROST_RVY
+      .o_fetch_pa0_cached,
+`endif
       .o_fetch_pa1,
       .o_fetch_pa_valid,
       .o_fetch_split_hint,
@@ -1157,7 +1234,7 @@ module cpu_ooo #(
       .i_pd_backing_refresh_pc(pd_backing_refresh_pc),
       .i_pd_accept(tage_pd_accept),
       .i_pd_redirect_slot2(pd_redirect_slot2),
-      .i_pd_q_cond_branch(pd_q_cond_branch),
+      .i_pd_q_cond_branch(pd_q_cond_branch & pd_q_permitted),
       .o_tage_base_taken(if_tage_base_taken),
       .o_pc,
       .o_from_if_to_pd(from_if_to_pd),
@@ -1217,8 +1294,15 @@ module cpu_ooo #(
       .i_pipeline_ctrl(pipeline_ctrl),
       .i_from_if_to_pd(from_if_to_pd),
       .o_from_pd_to_id(from_pd_to_id),
+`ifdef FROST_RVY_HYBRID
+      .i_rvy_int_mode(rvy_int_mode),
+`endif
       .i_from_if_to_pd_2(from_if_to_pd_2),
       .o_from_pd_to_id_2(from_pd_to_id_2),
+      .i_rvy_pcc_chk(rvy_pcc_chk),
+      .i_rvy_fetch_translation_active(riscv_pkg::RVY && csr_fetch_translation_active),
+      .o_rvy_fetch_cheri(rvy_fetch_cheri),
+      .o_rvy_fetch_cheri_2(rvy_fetch_cheri_2),
       .i_backing_hit(if_backing_hit & {2{pd_jump_predict_ok}}),
       .i_backing_compressed(if_backing_compressed),
       .i_backing_return(if_backing_return),
@@ -1259,10 +1343,10 @@ module cpu_ooo #(
   // FP data width, also used below by the commit-side write-port packing.
   localparam int unsigned FpW = riscv_pkg::FpWidth;
 
-  logic [              XLEN-1:0] int_rf_dispatch_rs1_data;
-  logic [              XLEN-1:0] int_rf_dispatch_rs2_data;
-  logic [              XLEN-1:0] int_rf_dispatch_rs1_data_2;
-  logic [              XLEN-1:0] int_rf_dispatch_rs2_data_2;
+  logic [   riscv_pkg::ValW-1:0] int_rf_dispatch_rs1_data;
+  logic [   riscv_pkg::ValW-1:0] int_rf_dispatch_rs2_data;
+  logic [   riscv_pkg::ValW-1:0] int_rf_dispatch_rs1_data_2;
+  logic [   riscv_pkg::ValW-1:0] int_rf_dispatch_rs2_data_2;
   logic [               FpW-1:0] fp_rf_dispatch_rs1_data;
   logic [               FpW-1:0] fp_rf_dispatch_rs2_data;
   logic [               FpW-1:0] fp_rf_dispatch_rs3_data;
@@ -1286,20 +1370,23 @@ module cpu_ooo #(
   logic                          vec_rf_read_en;
   logic [                   4:0] vec_rf_read_addr;
   logic [                   4:0] extra_rf_read_addr;
-  logic [              XLEN-1:0] ma_extra_int_read_data;
+  logic [   riscv_pkg::ValW-1:0] ma_extra_int_read_data;
+  // RVY only: that register has not been written since reset and reads as
+  // NULL (ooo_register_files). Without RVY it has no driver.
+  logic                          ma_extra_int_read_null;
   logic [riscv_pkg::FpWidth-1:0] ma_extra_fp_read_data;
 
   // Regfile write ports (driven by commit_actions, consumed by
   // ooo_register_files) and retire status.
   logic                          port0_int_we;
   logic [                   4:0] port0_int_addr;
-  logic [              XLEN-1:0] port0_int_data;
+  logic [   riscv_pkg::ValW-1:0] port0_int_data;
   logic                          port0_fp_we;
   logic [                   4:0] port0_fp_addr;
   logic [               FpW-1:0] port0_fp_data;
   logic                          port1_int_we;
   logic [                   4:0] port1_int_addr;
-  logic [              XLEN-1:0] port1_int_data;
+  logic [   riscv_pkg::ValW-1:0] port1_int_data;
   logic                          port1_fp_we;
   logic [                   4:0] port1_fp_addr;
   logic [               FpW-1:0] port1_fp_data;
@@ -1314,6 +1401,7 @@ module cpu_ooo #(
       .EXTRA_READ_PORT(MISALIGNED_HW || VECTOR)
   ) ooo_register_files_inst (
       .i_clk,
+      .i_rst(rst_leaf[RstLeafCommitActions]),
       .i_port0_int_we  (port0_int_we),
       .i_port0_int_addr(port0_int_addr),
       .i_port0_int_data(port0_int_data),
@@ -1347,6 +1435,7 @@ module cpu_ooo #(
       .o_fp_rf_dispatch_rs3_data_2(fp_rf_dispatch_rs3_data_2),
       .i_extra_read_addr(extra_rf_read_addr),
       .o_extra_int_read_data(ma_extra_int_read_data),
+      .o_extra_int_read_null(ma_extra_int_read_null),
       .o_extra_fp_read_data(ma_extra_fp_read_data)
   );
 
@@ -1469,6 +1558,24 @@ module cpu_ooo #(
       id_cbo_inval_flush_q   <= csr_cbo_inval_flush;
     end
   end
+  // RVY: cbo.inval always executes as a flush but still needs ASR in PCC
+  // outside Debug Mode (riscv-cheri insns/cbo.inval.adoc). Without ASR
+  // the instruction is illegal, as with CBIE = 00, so it takes no
+  // store-queue entry and no memory fault can replace its cause. Registered
+  // the same way: the PCC changes at a trap or xRET (a full flush) or at the
+  // commit of a JALR that installs it, whose recovery flushes the front end;
+  // Debug Mode changes only at entry or exit (a full flush).
+  logic id_cbo_inval_asr_q;
+  if (riscv_pkg::RVY) begin : gen_rvy_cbo_inval_asr
+    logic cbo_inval_asr_denied;
+    assign cbo_inval_asr_denied = !rvy_arch_pcc.meta[riscv_pkg::YMetaAsr] && !csr_debug_mode;
+    always_ff @(posedge i_clk) begin
+      if (rst_self) id_cbo_inval_asr_q <= 1'b0;
+      else id_cbo_inval_asr_q <= cbo_inval_asr_denied;
+    end
+  end else begin : gen_no_rvy_cbo_inval_asr
+    assign id_cbo_inval_asr_q = 1'b0;
+  end
   // Zawrs: wrs.nto is illegal below M while mstatus.TW is set. TW changes only
   // through an mstatus write (translation class), the privilege only on a trap
   // or xRET; each is a full flush.
@@ -1485,6 +1592,15 @@ module cpu_ooo #(
     if (rst_self) id_priv_is_u_q <= 1'b0;
     else id_priv_is_u_q <= csr_priv_is_u;
   end
+`ifdef FROST_RVY_HYBRID
+  // Zyhybrid: the Y enable changes only with the privilege or Debug Mode
+  // (csr_file), registered like the privilege. rvy_pcc registers the pointer
+  // mode from the same enable, so ID sees both change in the same cycle.
+  always_ff @(posedge i_clk) begin
+    if (rst_self) id_rvy_y_enabled_q <= 1'b1;
+    else id_rvy_y_enabled_q <= csr_rvy_y_enabled;
+  end
+`endif
 
   id_stage #(
       .VLEN(VLEN),
@@ -1494,6 +1610,8 @@ module cpu_ooo #(
       .i_clk,
       .i_pipeline_ctrl(pipeline_ctrl),
       .i_from_pd_to_id(from_pd_to_id),
+      .i_rvy_fetch_cheri(rvy_fetch_cheri),
+      .i_rvy_fetch_cheri_2(rvy_fetch_cheri_2),
       .i_pd_redirect(pd_redirect),
       .i_pd_redirect_taken(pd_redirect_taken),
       .i_pd_redirect_target(pd_redirect_target),
@@ -1503,8 +1621,12 @@ module cpu_ooo #(
       .i_cbo_zero_illegal(id_cbo_zero_illegal_q),
       .i_wrs_nto_illegal(id_wrs_nto_illegal_q),
       .i_priv_is_u(id_priv_is_u_q),
+`ifdef FROST_RVY_HYBRID
+      .i_rvy_int_mode(rvy_int_mode),
+      .i_rvy_y_enabled(id_rvy_y_enabled_q),
+`endif
       .i_cbo_cf_illegal(id_cbo_cf_illegal_q),
-      .i_cbo_inval_illegal(id_cbo_inval_illegal_q),
+      .i_cbo_inval_illegal(id_cbo_inval_illegal_q || id_cbo_inval_asr_q),
       .i_cbo_inval_flush(id_cbo_inval_flush_q),
       .o_from_id_to_ex(decoded_packet),
       .o_from_id_to_ex_next(decoded_packet_next),
@@ -1541,6 +1663,17 @@ module cpu_ooo #(
   // Same-edge step_armed_q copy for the ROB commit-width gate, for fanout.
   (* keep = "true", equivalent_register_removal = "no" *)logic step_armed_rob_q;
 
+  // The tracker and copy/load match need only the combined verdict. ID
+  // also needs the original translation fault to preserve parcel priority.
+  logic pd_fetch_fault, pd_fetch_fault_2;
+  assign pd_fetch_fault = from_pd_to_id.fetch_fault || (riscv_pkg::RVY && rvy_fetch_cheri);
+  assign pd_fetch_fault_2 = from_pd_to_id_2.fetch_fault || (riscv_pkg::RVY && rvy_fetch_cheri_2);
+  riscv_pkg::from_pd_to_id_t tracked_pd;
+  always_comb begin
+    tracked_pd = from_pd_to_id;
+    tracked_pd.fetch_fault = pd_fetch_fault;
+  end
+
   frontend_validity_tracker frontend_validity_tracker_inst (
       .i_clk,
       .i_rst(rst_leaf[RstLeafFrontendValidity]),
@@ -1548,7 +1681,7 @@ module cpu_ooo #(
       .i_from_if_to_pd(from_if_to_pd),
       .i_if_has_control_flow(if_slot1_has_control_flow),
       .i_if_is_indirect(if_slot1_is_indirect),
-      .i_from_pd_to_id(from_pd_to_id),
+      .i_from_pd_to_id(tracked_pd),
       .i_from_id_to_ex(decoded_packet),
       .i_from_id_to_ex_2(decoded_packet_2),
       .i_post_flush_holdoff_q(post_flush_holdoff_q),
@@ -1575,8 +1708,8 @@ module cpu_ooo #(
   // with the bundle. RAT and writeback bypass data must stay live at dispatch.
   logic copy_ld_go, copy_ld_q;
   assign copy_ld_go = decoded_packet_next_go.is_real && decoded_packet_next_go_2.is_real &&
-      !from_pd_to_id.illegal_instruction && !from_pd_to_id.fetch_fault &&
-      !from_pd_to_id_2.illegal_instruction && !from_pd_to_id_2.fetch_fault &&
+      !from_pd_to_id.illegal_instruction && !pd_fetch_fault &&
+      !from_pd_to_id_2.illegal_instruction && !pd_fetch_fault_2 &&
       from_pd_to_id.instruction.opcode == riscv_pkg::OPC_OP_IMM &&
       from_pd_to_id.instruction.funct3 == 3'b000 &&
       {from_pd_to_id.instruction.funct7, from_pd_to_id.instruction.source_reg_2} == '0 &&
@@ -1591,6 +1724,11 @@ module cpu_ooo #(
     else if (!pipeline_ctrl.stall) copy_ld_q <= copy_ld_go;
   end
 
+  // Purecap has no integer pointer mode in which to use the shortcut.
+  if (riscv_pkg::RVY && !riscv_pkg::RVYHybrid && MOV_LOAD_STEER) begin : gen_no_purecap_steer
+    $fatal(1, "cpu_ooo (purecap only): FROST_RVY=1 cannot be built with MOV_LOAD_STEER=1");
+  end
+
   // MOV_LOAD_STEER also matches ADD rd,x0,rs / LD rt,offset(rd), under the
   // same qualification, and carries the LD's read index rather than a select:
   // copy_ld means slot 1's rs1, which is x0 here. ID's own rs1 is the index
@@ -1602,9 +1740,13 @@ module cpu_ooo #(
   generate
     if (MOV_LOAD_STEER) begin : gen_mov_load_steer
       logic steer_go;
-      assign steer_go = decoded_packet_next_go.is_real && decoded_packet_next_go_2.is_real &&
-          !from_pd_to_id.illegal_instruction && !from_pd_to_id.fetch_fault &&
-          !from_pd_to_id_2.illegal_instruction && !from_pd_to_id_2.fetch_fault &&
+      // Integer-mode LD uses DDC and the move preserves the address.
+      // In capability mode the move clears the tag, so LD must read rd.
+      // A mode change flushes the packet and its registered index together.
+      assign steer_go = (!riscv_pkg::RVY || rvy_int_mode) &&
+          decoded_packet_next_go.is_real && decoded_packet_next_go_2.is_real &&
+          !from_pd_to_id.illegal_instruction && !pd_fetch_fault &&
+          !from_pd_to_id_2.illegal_instruction && !pd_fetch_fault_2 &&
           from_pd_to_id.instruction.opcode == riscv_pkg::OPC_OP &&
           from_pd_to_id.instruction.funct3 == 3'b000 &&
           from_pd_to_id.instruction.funct7 == '0 &&
@@ -1999,19 +2141,22 @@ module cpu_ooo #(
               queue_s2_vec_next, queue_vlc_next, queue_ctrl_next_2, queue_ctrl_next} =
           slice_out_next;
       if (MOV_LOAD_STEER) begin : gen_base2_shadow
-        // The queue splits its shadow evenly between the late stall copies.
-        // Each quarter contains 44 original bits. Put two index bits in
-        // the first group and one in each other group to keep their selects.
-        function automatic logic [180:0] with_base2(input logic [175:0] bits,
+        // Keep each control bit on the same late stall copy. The four
+        // groups gain 2/1/1/1 index bits at width 176 and 1/2/1/1 at 178.
+        localparam int unsigned Q1 = (SliceWidth + 3) / 4;
+        localparam int unsigned Q2 = (SliceWidth + 1) / 2;
+        localparam int unsigned Q3 = (3 * SliceWidth + 3) / 4;
+        localparam int unsigned First = (ShadowWidth + 3) / 4 - Q1;
+        function automatic logic [ShadowWidth-1:0] with_base2(input logic [SliceWidth-1:0] bits,
                                                     input logic [4:0] base2);
           with_base2 = {
-            base2[4], bits[175:132], base2[3], bits[131:88], base2[2], bits[87:44], base2[1:0],
-            bits[43:0]
+            base2[4], bits[SliceWidth-1:Q3], base2[3], bits[Q3-1:Q2],
+            base2[2:First], bits[Q2-1:Q1], base2[First-1:0], bits[Q1-1:0]
           };
         endfunction
         initial begin
-          if (SliceWidth != 176 || riscv_pkg::FetchPaHoldCopies != 4)
-            $fatal(1, "cpu_ooo: MOV_LOAD_STEER places its index for a 176-bit slice and 4 copies");
+          if (SliceWidth != (riscv_pkg::RVY ? 178 : 176) || riscv_pkg::FetchPaHoldCopies != 4)
+            $fatal(1, "cpu_ooo: unexpected MOV_LOAD_STEER control width or stall copies");
         end
         // As for copy_ld_hold, a stalled ID must supply zero in reset.
         wire [4:0] base2_hold = pipeline_ctrl.reset ? 5'd0 : base2_q;
@@ -2020,12 +2165,12 @@ module cpu_ooo #(
         assign shadow_next_go = with_base2(slice_next_go, base2_go);
         assign shadow_next_hold = with_base2(slice_next_hold, base2_hold);
         // The same layout, read back.
-        assign {dispatch_base2[4], slice_out[175:132], dispatch_base2[3], slice_out[131:88],
-                dispatch_base2[2], slice_out[87:44], dispatch_base2[1:0], slice_out[43:0]} =
-            shadow_out;
-        assign {queue_base2_next[4], slice_out_next[175:132], queue_base2_next[3],
-                slice_out_next[131:88], queue_base2_next[2], slice_out_next[87:44],
-                queue_base2_next[1:0], slice_out_next[43:0]} = shadow_out_next;
+        assign {dispatch_base2[4], slice_out[SliceWidth-1:Q3], dispatch_base2[3],
+                slice_out[Q3-1:Q2], dispatch_base2[2:First], slice_out[Q2-1:Q1],
+                dispatch_base2[First-1:0], slice_out[Q1-1:0]} = shadow_out;
+        assign {queue_base2_next[4], slice_out_next[SliceWidth-1:Q3], queue_base2_next[3],
+                slice_out_next[Q3-1:Q2], queue_base2_next[2:First], slice_out_next[Q2-1:Q1],
+                queue_base2_next[First-1:0], slice_out_next[Q1-1:0]} = shadow_out_next;
       end else begin : gen_no_base2_shadow
         assign shadow = slice;
         assign shadow_next = slice_next;
@@ -2849,6 +2994,9 @@ module cpu_ooo #(
   logic [XLEN-1:0] rob_head_retired_next_pc;
   logic [XLEN-1:0] rob_head_next_retired_next_pc;
   riscv_pkg::exc_cause_t rob_trap_cause;
+`ifdef FROST_RVY
+  logic rob_pcc_fault;
+`endif
   riscv_pkg::exc_cause_t rob_trap_cause_remapped;
   logic [1:0] csr_priv;  // current privilege from csr_file (PrivM/PrivS/PrivU)
   // mcounteren CY/TM/IR/HPM3..10 from csr_file (S/U-mode counter gate)
@@ -2857,6 +3005,9 @@ module cpu_ooo #(
   // or the remapped synchronous exception cause.
   logic [XLEN-1:0] trap_cause_internal;
   logic [XLEN-1:0] rob_trap_value;
+  // RVY: the ROB head's CSR address and value, for csr_file's capability CSRs.
+  logic [11:0] rob_rvy_head_csr_addr;
+  logic [riscv_pkg::ValW-1:0] rob_rvy_head_value;
   logic [31:0] rob_trap_insn;
   // The head's exception is a bus-response access fault, and its virtual
   // address (tomasulo_wrapper).
@@ -2881,6 +3032,9 @@ module cpu_ooo #(
   logic sq_mem_write_is_mmio, sq_mem_write_buffered;
   // Registered SQ tier flag routes cached stores away from BRAM.
   logic sq_mem_write_is_cached;
+  // RVY capability width between the queues and the router.
+  logic sq_mem_write_cap, sq_mem_write_ctag, lq_mem_read_cap, lq_mem_read_ctag;
+  logic [riscv_pkg::XLEN-1:0] sq_mem_write_hi, lq_mem_read_hi;
   logic sq_mem_write_done;
   logic sq_mem_write_error;
   riscv_pkg::mem_size_e sq_mem_write_size;
@@ -2919,6 +3073,9 @@ module cpu_ooo #(
   logic [riscv_pkg::MemDataBits-1:0] amo_mem_write_data;
   logic amo_mem_write_is_dword;
   logic amo_mem_write_is_cached;
+  // RVY: an AMOSWAP.Y's write is capability-width (load_queue).
+  logic amo_mem_write_cap, amo_mem_write_ctag;
+  logic [riscv_pkg::XLEN-1:0] amo_mem_write_hi;
   logic amo_mem_write_done;
   logic amo_mem_write_error;
   // Reduction of o_data_mem_bram_byte_wr_en for the local store snoop.
@@ -3017,7 +3174,7 @@ module cpu_ooo #(
   logic [2:0] frm_csr;
 
   // CSR read data
-  logic [XLEN-1:0] csr_read_data;  // registered (1-cycle latency)
+  logic [riscv_pkg::ValW-1:0] csr_read_data;  // registered (1-cycle latency)
   logic [XLEN-1:0] csr_mtvec;
   logic csr_mtvec_traps_misaligned;  // |mtvec[XLEN-1:2], registered in csr_file
 
@@ -3102,6 +3259,7 @@ module cpu_ooo #(
       .NORMAL_MEMORY_WRITER(NORMAL_MEMORY_WRITER),
       .CMO_HOME(CMO_HOME),
       .MEM_RESPONSE_ERRORS(VARIABLE_UNCACHED),
+      .LOW_RAM_CAPS(LOW_RAM_CAPS),
       .SPLIT_RS_DISPATCH(1'b1),
       .ENABLE_DISPATCH_DONE_REPAIR(1'b1),
       // u_dispatch never fires a slot-2 branch behind a slot-1 branch
@@ -3202,6 +3360,15 @@ module cpu_ooo #(
       .i_stateen_blocked(csr_stateen_blocked),
       .i_sireg_illegal(csr_sireg_illegal),
       .i_stopei_illegal(csr_stopei_illegal),
+      .i_rvy_asr_denied(riscv_pkg::RVY && !rvy_arch_pcc.meta[riscv_pkg::YMetaAsr]),
+      .i_rvy_tidc_blocked(csr_rvy_tidc_blocked),
+      .i_rvy_link_hi(rvy_link_hi),
+`ifdef FROST_RVY_HYBRID
+      .i_rvy_int_mode(rvy_int_mode),
+      .i_rvy_ddc_acc(rvy_ddc_acc),
+      .i_rvy_ddc_yauth(rvy_ddc_yauth),
+      .i_rvy_ddc_settling(rvy_ddc_settling),
+`endif
       .i_sret_illegal(csr_sret_illegal),
       .i_sfence_illegal(csr_sfence_illegal),
       .i_wfi_illegal(csr_wfi_illegal),
@@ -3281,6 +3448,8 @@ module cpu_ooo #(
       .o_head_next_retired_next_pc(rob_head_next_retired_next_pc),
       .o_trap_cause(rob_trap_cause),
       .o_trap_value(rob_trap_value),
+      .o_rvy_head_csr_addr(rob_rvy_head_csr_addr),
+      .o_rvy_head_value(rob_rvy_head_value),
       .o_trap_insn(rob_trap_insn),
       .o_head_bus_fault(rob_head_bus_fault),
       .o_head_bus_fault_va(rob_head_bus_fault_va),
@@ -3368,6 +3537,10 @@ module cpu_ooo #(
       .o_walk_hold(walk_hold),
       .i_walk_resp_valid(walk_resp_valid),
       .i_walk_resp(walk_resp),
+      .i_walk_resp_rvy(walk_resp_rvy),
+      .i_mmu_yrge(csr_mmu_yrge),
+      .i_mmu_uyrg(csr_mmu_uyrg),
+      .i_mmu_syrg(csr_mmu_syrg),
       .o_rob_full(rob_full),
       .o_rob_full_for_2(rob_full_for_2),
       .o_rob_empty(rob_empty),
@@ -3542,6 +3715,9 @@ module cpu_ooo #(
       .o_sq_mem_write_size(sq_mem_write_size),
       .o_sq_mem_write_is_mmio(sq_mem_write_is_mmio),
       .o_sq_mem_write_is_cached(sq_mem_write_is_cached),
+      .o_sq_mem_write_cap(sq_mem_write_cap),
+      .o_sq_mem_write_hi(sq_mem_write_hi),
+      .o_sq_mem_write_ctag(sq_mem_write_ctag),
       .i_sq_mem_write_done(sq_mem_write_done),
       .i_sq_mem_write_error(sq_mem_write_error),
       .o_uncached_store_pending(uncached_store_pending),
@@ -3552,10 +3728,13 @@ module cpu_ooo #(
       .o_lq_mem_addr_valid(lq_mem_addr_valid),
       .o_lq_mem_read_addr(lq_mem_read_addr),
       .o_lq_mem_read_size(lq_mem_read_size),
+      .o_lq_mem_read_cap(lq_mem_read_cap),
       .o_lq_mem_read_id(lq_mem_read_launch_id),
       .o_lq_mem_read_no_merge(lq_mem_read_no_merge),
       .o_lq_mem_read_is_mmio(lq_mem_read_is_mmio),
       .i_lq_mem_read_data(lq_mem_read_data),
+      .i_lq_mem_read_hi(lq_mem_read_hi),
+      .i_lq_mem_read_ctag(lq_mem_read_ctag),
       .i_lq_mem_read_valid(lq_mem_read_valid),
       .i_lq_mem_read_error(lq_mem_read_error),
       .i_lq_mem_read_is_cached(lq_mem_read_is_cached),
@@ -3577,6 +3756,9 @@ module cpu_ooo #(
       .o_amo_mem_write_data(amo_mem_write_data),
       .o_amo_mem_write_is_dword(amo_mem_write_is_dword),
       .o_amo_mem_write_is_cached(amo_mem_write_is_cached),
+      .o_amo_mem_write_cap(amo_mem_write_cap),
+      .o_amo_mem_write_hi(amo_mem_write_hi),
+      .o_amo_mem_write_ctag(amo_mem_write_ctag),
       .i_amo_mem_write_done(amo_mem_write_done),
       .i_amo_mem_write_error(amo_mem_write_error),
 
@@ -3697,7 +3879,7 @@ module cpu_ooo #(
   // The same check for slot 2's read index, at each of its readers. The move
   // is recognized from the decoded operation, not the encoding compared above.
   logic dispatch_steers_base2;
-  assign dispatch_steers_base2 = MOV_LOAD_STEER &&
+  assign dispatch_steers_base2 = MOV_LOAD_STEER && (!riscv_pkg::RVY || rvy_int_mode) &&
       from_id_to_ex.is_real && from_id_to_ex_2.is_real &&
       !from_id_to_ex.is_fetch_fault && !from_id_to_ex.is_illegal_instruction &&
       !from_id_to_ex_2.is_fetch_fault && !from_id_to_ex_2.is_illegal_instruction &&
@@ -3741,12 +3923,18 @@ module cpu_ooo #(
       .i_vec_restart_forbidden(dispatch_vec_restart_forbidden),
       .i_vec_vstart_nonzero(vec_vstart_nonzero),
       .i_slot2_is_vector(dispatch_slot2_is_vector),
-      .i_copy_ld(dispatch_copy_ld),
+      // RVY: in capability mode the copy is an integer without a tag, which
+      // authorises nothing, so its LD must take the copy and not the source.
+      // In integer pointer mode ddc authorises the LD at the same address. Both
+      // instructions dispatch in the mode that the LD is issued in.
+      .i_copy_ld(dispatch_copy_ld && (!riscv_pkg::RVY || rvy_int_mode)),
       .i_branch_pair_block(dispatch_branch_pair_block),
       .i_clk,
       .i_rst_n(~rst_leaf[RstLeafDispatch]),
 
       .i_from_id_to_ex(from_id_to_ex),
+      .i_rvy_pcc(rvy_arch_pcc),
+      .i_rvy_int_mode(rvy_int_mode),
       // Preflush candidate: dispatch applies the recovery kill itself,
       // through i_flush below.
       .i_valid(id_valid_preflush),
@@ -3916,6 +4104,11 @@ module cpu_ooo #(
   logic            is_jalr_issue;
   logic            branch_taken_resolved;
   logic [XLEN-1:0] branch_target_resolved;
+  // The update early recovery takes (with RVY, without a JALR that changes
+  // the PCC), and a resolving JALR's target capability for rvy_pcc.
+  riscv_pkg::reorder_buffer_branch_update_t branch_update_early;
+  logic rvy_jalr_wr, rvy_jalr_change;
+  riscv_pkg::yval_t rvy_jalr_cap;
   // Every branch holds a checkpoint, so this is the resolving branch's own.
   assign branch_resolved_checkpoint_id = rs_issue_int.checkpoint_id;
 
@@ -3942,7 +4135,16 @@ module cpu_ooo #(
       .i_fence_i_flush(fence_i_flush),
       .i_checkpoint_in_use(checkpoint_in_use),
       .i_checkpoint_owner_tag(checkpoint_owner_tag),
+      .i_rvy_pcc(rvy_arch_pcc),
+      .i_rvy_pcc_addr(rvy_pcc_addr),
+`ifdef FROST_RVY_HYBRID
+      .i_rvy_int_mode(rvy_int_mode),
+`endif
       .o_branch_update(branch_update),
+      .o_branch_update_early(branch_update_early),
+      .o_rvy_jalr_wr(rvy_jalr_wr),
+      .o_rvy_jalr_change(rvy_jalr_change),
+      .o_rvy_jalr_cap(rvy_jalr_cap),
       .o_branch_resolved_correct(branch_resolved_correct),
       .o_is_jalr_issue(is_jalr_issue),
       .o_branch_taken_resolved(branch_taken_resolved),
@@ -4198,7 +4400,7 @@ module cpu_ooo #(
       .i_clk,
       .i_rst(rst_leaf[RstLeafEarlyRecovery]),
       .i_fatal_stop,
-      .i_branch_update(branch_update),
+      .i_branch_update(riscv_pkg::RVY ? branch_update_early : branch_update),
       .i_rs_issue_int(rs_issue_int),
       .i_is_jalr_issue(is_jalr_issue),
       .i_branch_taken_resolved(branch_taken_resolved),
@@ -4357,6 +4559,26 @@ module cpu_ooo #(
 `ifndef SYNTHESIS
   // The bypass qualifiers must track the architectural write enables
   // cycle-for-cycle outside reset/full-flush cycles.
+  // What an integer register write may hold with RVY: a well-formed value,
+  // whose derived fields are those of its metadata. A scalar, zero above
+  // XLEN, is one. A set tag does not imply integrity: a
+  // capability load keeps the tag of a malformed capability it reads, and
+  // the value's derived fields carry the malformed flag, so every use of it
+  // faults. Capability producers are checked where they broadcast
+  // (tomasulo_wrapper).
+  if (riscv_pkg::RVY) begin : gen_rvy_int_write_checks
+    always_ff @(posedge i_clk) begin
+      if (reset_seen_q && !rst_self) begin
+        if (port0_int_we) begin
+          p_port0_int_write_is_wellformed : assert (riscv_pkg::val_is_wellformed(port0_int_data));
+        end
+        if (port1_int_we) begin
+          p_port1_int_write_is_wellformed : assert (riscv_pkg::val_is_wellformed(port1_int_data));
+        end
+      end
+    end
+  end
+
   always_ff @(posedge i_clk) begin
     if (reset_seen_q && !rst_self && !flush_all) begin
       assert (bypass_p0_int_we_q == (port0_int_we && |port0_int_addr))
@@ -4416,10 +4638,10 @@ module cpu_ooo #(
   assign dbg_interrupt_resume_pc = interrupt_resume_pc;
   assign dbg_port0_int_we = port0_int_we;
   assign dbg_port0_int_addr = port0_int_addr;
-  assign dbg_port0_int_data = port0_int_data;
+  assign dbg_port0_int_data = port0_int_data[XLEN-1:0];
   assign dbg_port1_int_we = port1_int_we;
   assign dbg_port1_int_addr = port1_int_addr;
-  assign dbg_port1_int_data = port1_int_data;
+  assign dbg_port1_int_data = port1_int_data[XLEN-1:0];
   assign dbg_commit_dest_valid = rob_commit_comb.dest_valid;
   assign dbg_commit_dest_rf = rob_commit_comb.dest_rf;
   assign dbg_commit_dest_reg = rob_commit_comb.dest_reg;
@@ -4634,10 +4856,10 @@ module cpu_ooo #(
       .i_tage_lookup_hist(tage_packet_hist),
       .i_itt_slot_lookup(itt_slot_lookup),
       .i_itt_slot_lookup_2(itt_slot_lookup_2),
-      .i_pd_q_cond_branch(pd_q_cond_branch),
-      .i_pd_q_jalr(pd_q_jalr),
-      .i_pd_q_itt_eligible(pd_q_itt_eligible),
-      .i_pd_q_cf(pd_q_cf),
+      .i_pd_q_cond_branch(pd_q_cond_branch & pd_q_permitted),
+      .i_pd_q_jalr(pd_q_jalr & pd_q_permitted),
+      .i_pd_q_itt_eligible(pd_q_itt_eligible & pd_q_permitted),
+      .i_pd_q_cf(pd_q_cf & pd_q_permitted),
       .i_pd_q_pred_taken(pd_q_pred_taken),
       .o_lookup_dir_hist(tage_dir_hist),
       .o_lookup_dir_fold(tage_dir_fold),
@@ -4878,6 +5100,9 @@ module cpu_ooo #(
   logic router_cached_read_ready;
   logic router_uncached_read_enable;
   riscv_pkg::mem_size_e router_uncached_read_size;
+`ifdef FROST_RVY
+  logic router_uncached_read_cap;
+`endif
   logic router_uncached_read_ready;
   logic [riscv_pkg::MemStrbBits-1:0] router_uncached_write_byte_en;
   riscv_pkg::mem_size_e router_uncached_write_size;
@@ -4927,11 +5152,17 @@ module cpu_ooo #(
       .i_sq_mem_write_size(sq_mem_write_size),
       .i_sq_mem_write_is_mmio(sq_mem_write_is_mmio),
       .i_sq_mem_write_is_cached(sq_mem_write_is_cached),
+      .i_sq_mem_write_cap(sq_mem_write_cap),
+      .i_sq_mem_write_hi(sq_mem_write_hi),
+      .i_sq_mem_write_ctag(sq_mem_write_ctag),
       .i_amo_mem_write_en(amo_mem_write_en),
       .i_amo_mem_write_addr(amo_mem_write_addr),
       .i_amo_mem_write_data(amo_mem_write_data),
       .i_amo_mem_write_is_dword(amo_mem_write_is_dword),
       .i_amo_mem_write_is_cached(amo_mem_write_is_cached),
+      .i_amo_mem_write_cap(amo_mem_write_cap),
+      .i_amo_mem_write_hi(amo_mem_write_hi),
+      .i_amo_mem_write_ctag(amo_mem_write_ctag),
       .i_lq_mem_read_en(lq_mem_read_en),
       .i_lq_mem_read_addr(lq_mem_read_addr),
       .i_lq_mem_addr_valid(lq_mem_addr_valid),
@@ -4939,9 +5170,12 @@ module cpu_ooo #(
       .i_lq_mem_read_no_merge(lq_mem_read_no_merge),
       .i_lq_mem_read_size(lq_mem_read_size),
       .i_lq_mem_read_is_mmio(lq_mem_read_is_mmio),
+      .i_lq_mem_read_cap(lq_mem_read_cap),
       .i_sq_committed_empty(sq_committed_empty),
       .i_data_mem_rd_data(i_data_mem_rd_data),
       .i_cached_read_data(i_cached_read_data),
+      .i_cached_read_hi(i_cached_read_hi),
+      .i_cached_read_ctag(i_cached_read_ctag),
       .i_cached_read_id(i_cached_read_id),
       .i_cached_read_valid(i_cached_read_valid),
       .i_cached_read_error(i_cached_read_error),
@@ -4955,6 +5189,16 @@ module cpu_ooo #(
       .i_uncached_read_valid(router_i_uncached_read_valid),
       .o_uncached_read_ready(router_uncached_read_ready),
       .i_uncached_read_data,
+      .i_uncached_read_hi,
+      .i_uncached_read_ctag,
+`ifdef FROST_RVY
+      .o_uncached_read_cap(router_uncached_read_cap),
+`else
+      .o_uncached_read_cap,
+`endif
+      .o_uncached_write_cap,
+      .o_uncached_write_hi,
+      .o_uncached_write_ctag,
       .i_uncached_read_status,
       .o_uncached_write_byte_en(router_uncached_write_byte_en),
       .o_uncached_write_size(router_uncached_write_size),
@@ -4970,6 +5214,9 @@ module cpu_ooo #(
       .o_data_mem_read_enable(router_data_mem_read_enable),
       .o_data_mem_cached_byte_wr_en(o_data_mem_cached_byte_wr_en),
       .o_data_mem_cached_wr_data(o_data_mem_cached_wr_data),
+      .o_data_mem_cached_wr_cap(o_data_mem_cached_wr_cap),
+      .o_data_mem_cached_wr_hi(o_data_mem_cached_wr_hi),
+      .o_data_mem_cached_wr_ctag(o_data_mem_cached_wr_ctag),
       .o_data_mem_cached_read_enable(o_data_mem_cached_read_enable),
       .o_data_mem_cached_read_sel(o_data_mem_cached_read_sel),
       .o_data_mem_cached_read_if_sel(o_data_mem_cached_read_if_sel),
@@ -4991,6 +5238,8 @@ module cpu_ooo #(
       .o_device_request_pending(lq_device_request_pending),
       .i_device_start_hold(device_start_hold),
       .o_lq_mem_read_data(lq_mem_read_data),
+      .o_lq_mem_read_hi(lq_mem_read_hi),
+      .o_lq_mem_read_ctag(lq_mem_read_ctag),
       .o_lq_mem_read_valid(lq_mem_read_valid),
       .o_lq_mem_read_error(lq_mem_read_error),
       .o_lq_mem_read_is_cached(lq_mem_read_is_cached),
@@ -5142,6 +5391,11 @@ module cpu_ooo #(
         (VARIABLE_UNCACHED && vec_unc_read_launch);
     assign o_uncached_read_size = vec_unc_read_launch ?
         vec_unc_req_size : router_uncached_read_size;
+`ifdef FROST_RVY
+    // The router presents the width of the load queue's next access while the
+    // vector beat holds the port; the beat is never capability-width.
+    assign o_uncached_read_cap = router_uncached_read_cap && !vec_unc_launch;
+`endif
     assign o_uncached_read_ready = router_uncached_read_ready ||
         (VARIABLE_UNCACHED && vec_unc_read_active_q);
     assign o_uncached_write_byte_en = (VARIABLE_UNCACHED && vec_unc_write_launch) ?
@@ -5181,6 +5435,10 @@ module cpu_ooo #(
         else $error("cpu_ooo: vector uncached beat overlapped scalar memory request");
         assert (!(vec_unc_read_active_q || vec_unc_write_active_q))
         else $error("cpu_ooo: vector uncached beat overlapped active vector beat");
+`ifdef FROST_RVY
+        assert (!o_uncached_read_cap && !o_uncached_write_cap && !o_uncached_write_ctag)
+        else $error("cpu_ooo: vector uncached beat carried a capability width or tag");
+`endif
         if (vec_unc_read_launch) begin
           assert (VARIABLE_UNCACHED ?
                   (i_uncached_read_request_ready && !i_uncached_write_inflight) :
@@ -5219,6 +5477,9 @@ module cpu_ooo #(
     assign o_cached_read_ready = router_cached_read_ready;
     assign o_uncached_read_enable = router_uncached_read_enable;
     assign o_uncached_read_size = router_uncached_read_size;
+`ifdef FROST_RVY
+    assign o_uncached_read_cap = router_uncached_read_cap;
+`endif
     assign o_uncached_read_ready = router_uncached_read_ready;
     assign o_uncached_write_byte_en = router_uncached_write_byte_en;
     assign o_uncached_write_size = router_uncached_write_size;
@@ -5312,7 +5573,9 @@ module cpu_ooo #(
   // transformed address (riscv_pkg "Pointer masking"); the mode and
   // translation state are those the access used: both change only at
   // serializing points, and none lies between an access and its trap.
-  // riscv_pkg::exception_tval selects the value for each cause.
+  // Select by the raw cause so the PC bounds check is independent
+  // of both the trap value mux and the misaligned engine's address.
+  // trap_unit applies the PCC override to the registered exception.
   logic [XLEN-1:0] csr_trap_value;
   assign csr_trap_value = riscv_pkg::exception_tval(
       rob_trap_cause,
@@ -5326,8 +5589,8 @@ module cpu_ooo #(
   );
   // The trap unit registers the value before the pointer-masking transform,
   // with the mode the transform uses, and applies the transform after its
-  // register; the result is csr_trap_value. A misaligned-engine fault's value
-  // is final.
+  // register. This gives csr_trap_value before a possible PCC override.
+  // A misaligned-engine fault's value is final.
   logic [XLEN-1:0] trap_exception_tval;
   riscv_pkg::pm_mode_t trap_exception_tval_pm_mode;
   assign trap_exception_tval = ma_fault_pending_q ? ma_fault_tval_q : riscv_pkg::exception_tval(
@@ -5344,6 +5607,66 @@ module cpu_ooo #(
       riscv_pkg::exception_tval_pm_mode(
       rob_trap_cause, csr_mmu_pm_mode
   );
+
+`ifndef SYNTHESIS
+  // RVY: the trap value and cause rules of the CHERI faults, checked once at
+  // the start of simulation: the faulting address for a CHERI load or
+  // store/AMO access fault, zero for a CHERI instruction access fault, the
+  // instruction bits for an illegal instruction, and the architectural cause
+  // numbers of the internal codes.
+  if (riscv_pkg::RVY) begin : gen_rvy_trap_value_rule
+    localparam logic [XLEN-1:0] Pc = 64'h0000_0000_8000_1000;
+    localparam logic [XLEN-1:0] Va = 64'h0000_0000_9000_2345;
+    localparam logic [31:0] Insn = 32'h3000_2573;
+    function automatic logic [XLEN-1:0] tval_of(input riscv_pkg::exc_cause_t cause);
+      tval_of = riscv_pkg::exception_tval(
+          cause, Pc, Va, 1'b0, '0, Insn, riscv_pkg::EnvcfgPmmOff, 1'b0
+      );
+    endfunction
+    initial begin
+      p_tval_cheri_load : assert (tval_of(riscv_pkg::ExcCodeCheriLoadFault) == Va);
+      p_tval_cheri_store : assert (tval_of(riscv_pkg::ExcCodeCheriStoreFault) == Va);
+      p_tval_cheri_pte_load : assert (tval_of(riscv_pkg::ExcCodeCheriPteLoadFault) == Va);
+      p_tval_cheri_pte_store : assert (tval_of(riscv_pkg::ExcCodeCheriPteStoreFault) == Va);
+      p_tval_cheri_instr : assert (tval_of(riscv_pkg::ExcCodeCheriInstrFault) == '0);
+      p_tval_illegal :
+      assert (tval_of(riscv_pkg::ExcIllegalInstr[riscv_pkg::ExcCauseWidth-1:0]) == XLEN'(Insn));
+      p_cause_cheri :
+      assert ((riscv_pkg::exc_cause_arch(
+          riscv_pkg::ExcCodeCheriInstrFault
+      ) == riscv_pkg::ExcCheriInstrFault) && (riscv_pkg::exc_cause_arch(
+          riscv_pkg::ExcCodeCheriLoadFault
+      ) == riscv_pkg::ExcCheriLoadFault) && (riscv_pkg::exc_cause_arch(
+          riscv_pkg::ExcCodeCheriStoreFault
+      ) == riscv_pkg::ExcCheriStoreFault) && (riscv_pkg::exc_cause_arch(
+          riscv_pkg::ExcCodeCheriPteLoadFault
+      ) == riscv_pkg::ExcCheriPteLoadFault) && (riscv_pkg::exc_cause_arch(
+          riscv_pkg::ExcCodeCheriPteStoreFault
+      ) == riscv_pkg::ExcCheriPteStoreFault));
+      p_cause_other :
+      assert ((riscv_pkg::exc_cause_arch(
+          riscv_pkg::ExcMemReplay[riscv_pkg::ExcCauseWidth-1:0]
+      ) == riscv_pkg::ExcMemReplay) && (riscv_pkg::exc_cause_arch(
+          riscv_pkg::ExcStorePageFault[riscv_pkg::ExcCauseWidth-1:0]
+      ) == riscv_pkg::ExcStorePageFault));
+    end
+  end
+`endif
+
+  // RVY: the front end turns an instruction whose fetch the PCC check
+  // faults into a fetch-fault pseudo-op with cause 1 (pd_stage, id_stage).
+  // An instruction access or page fault at the head becomes the CHERI
+  // instruction access fault (cause 32, trap value zero) when the PCC check
+  // decides it, in the Sail's fetch order (riscv_pkg::ypcc_commit_cheri).
+  // The PCC is the one the instruction was fetched under, since it changes
+  // only at a commit that discards every younger instruction. A trap value
+  // of pc + 2 marks a fault on the second halfword.
+`ifdef FROST_RVY
+  assign rob_pcc_fault = riscv_pkg::ypcc_commit_cheri(
+      riscv_pkg::ypcc_fetch_fault(rvy_pcc_chk, rob_trap_pc, csr_fetch_translation_active),
+      rob_trap_value[1] ^ rob_trap_pc[1]
+  );
+`endif
 
   // Remap the shim's ExcEcallMmode at commit: U=8, S=9, M=11. trap_unit
   // arbitrates this cause with interrupts before csr_file writes xcause.
@@ -5471,8 +5794,48 @@ module cpu_ooo #(
 `endif
 
 `ifndef SYNTHESIS
+  // RVY: rvy_csr_caps decides a capability CSR write from the ROB head two
+  // cycles before the commit, and from the CSR state one cycle before
+  // to keep the write off the commit path. Its contract, at every CSR
+  // commit: the head then was this CSR with the same address, op and value,
+  // and the previous cycle wrote no CSR state (no CSR commit, no save, no
+  // Debug entry; fetch translation unchanged). Saves come only with a take,
+  // whose flush suppresses the next cycle's commit.
+  if (riscv_pkg::RVY) begin : gen_rvy_csr_head_contract
+    logic [1:0] armed_q = '0;
+    logic [11:0] head_addr_q1, head_addr_q2;
+    logic [2:0] head_op_q1, head_op_q2;
+    logic [riscv_pkg::ValW-1:0] head_value_q1, head_value_q2;
+    logic state_event_q1, fetch_translation_q1;
+    always_ff @(posedge i_clk) begin
+      armed_q <= rst_self ? 2'd0 : {armed_q[0], 1'b1};
+      head_addr_q1 <= rob_rvy_head_csr_addr;
+      head_addr_q2 <= head_addr_q1;
+      head_op_q1 <= rob_head_mem_funct3;
+      head_op_q2 <= head_op_q1;
+      head_value_q1 <= rob_rvy_head_value;
+      head_value_q2 <= head_value_q1;
+      state_event_q1 <= csr_commit_fire || trap_save_m || trap_save_s || trap_enter_d;
+      fetch_translation_q1 <= csr_fetch_translation_active;
+      if (reset_seen_q && !rst_self) begin
+        p_rvy_save_is_take : assert (!(trap_save_m || trap_save_s || trap_enter_d) || trap_taken);
+        if (csr_commit_fire) begin
+          p_rvy_csr_commit_after_reset : assert (armed_q == 2'b11);
+          p_rvy_csr_head_two_before :
+          assert ((head_addr_q2 == rob_commit.csr_addr) && (head_op_q2 == rob_commit.csr_op) &&
+                  (head_value_q2 == rob_commit.value));
+          p_rvy_csr_state_stable :
+          assert (!state_event_q1 && (fetch_translation_q1 == csr_fetch_translation_active));
+        end
+      end
+    end
+  end
+`endif
+
+`ifndef SYNTHESIS
 `ifndef FORMAL
   // Store allocation and memory issue must use the current pointer mode.
+  // With Zyhybrid only Integer Pointer Mode masks.
   // RS stage 2 can present a packet during full flush; its consumers discard it.
   always_ff @(posedge i_clk) begin
     if (reset_seen_q && !rst_self && !flush_all &&
@@ -5481,7 +5844,8 @@ module cpu_ooo #(
       p_memory_pointer_mode_current :
       assert (csr_mmu_pm_mode ==
           (((csr_file_inst.mstatus_mprv ? csr_file_inst.mstatus_mpp : csr_priv) ==
-             riscv_pkg::PrivU && !csr_file_inst.mstatus_mxr) ?
+             riscv_pkg::PrivU && !csr_file_inst.mstatus_mxr &&
+             (!riscv_pkg::RVYHybrid || rvy_int_mode)) ?
             csr_file_inst.senvcfg_pmm : riscv_pkg::EnvcfgPmmOff));
     end
     // The trap unit's untransformed value and mode give the transformed one.
@@ -5525,6 +5889,146 @@ module cpu_ooo #(
     hpm_l2_prefetch_miss_q <= i_cache_perf_events.hierarchy.l2.fill_prefetch;
   end
 
+  // RVY: the PCC (rvy_pcc). It resets to the Infinite capability and is
+  // installed by trap entry, xRET, Debug Mode entry and redirects, and by a
+  // capability JALR that changes it, which recovers at commit
+  // (branch_resolution). A trap saves it to mepc, sepc or dpc; its
+  // system-register permission gates privileged CSR accesses and MRET/SRET
+  // (reorder_buffer); the front end checks fetches against it; dispatch and
+  // the ROB build link and AUIPC results from it.
+  if (riscv_pkg::RVY) begin : gen_rvy_pcc
+    rvy_pcc u_rvy_pcc (
+        .i_clk,
+        .i_rst(rst_leaf[RstLeafFlushController]),
+        .i_jalr_wr(rvy_jalr_wr),
+        .i_jalr_wr_tag(branch_update.tag),
+        .i_jalr_wr_change(rvy_jalr_change),
+        .i_jalr_wr_cap(rvy_jalr_cap),
+        .i_head_tag(head_tag),
+        // The registered commit of a mispredicted JALR whose recovery is the
+        // commit-time one (mispredict_recovery_pending is that recovery).
+        .i_jalr_commit(mispredict_recovery_pending && rob_commit.valid && rob_commit.is_jalr),
+        .i_jalr_target(rob_commit.redirect_pc),
+        .i_fetch_translation_active(csr_fetch_translation_active),
+        .i_trap_install(trap_save_m || trap_save_s),
+        .i_trap_to_s(trap_to_s),
+        .i_debug_install(trap_enter_d || dbg_go_taken || dbg_park_entry),
+        .i_trap_target(trap_target),
+        .i_mret(mret_taken),
+        .i_sret(sret_taken),
+        .i_dret(dret_taken),
+        .i_xret_target(trap_target),
+        .i_mtvec_cap(riscv_pkg::ypcc_t'(rvy_mtvec_cap)),
+        .i_stvec_cap(riscv_pkg::ypcc_t'(rvy_stvec_cap)),
+        .i_mepc_cap(riscv_pkg::ypcc_t'(rvy_mepc_cap)),
+        .i_sepc_cap(riscv_pkg::ypcc_t'(rvy_sepc_cap)),
+        .i_dpc_cap(riscv_pkg::ypcc_t'(rvy_dpc_cap)),
+`ifdef FROST_RVY_HYBRID
+        .i_modesw_commit(rvy_modesw_commit),
+        .i_modesw_int(rvy_modesw_int),
+        .i_y_enabled(csr_rvy_y_enabled),
+        .i_debug_int(rvy_drootc_int),
+`endif
+        .o_pcc(rvy_arch_pcc),
+        .o_pcc_addr(rvy_pcc_addr),
+        .o_chk(rvy_pcc_chk),
+        .o_save_pcc(rvy_save_pcc),
+        .o_save_pcc_addr(rvy_save_pcc_addr),
+        .o_int_mode(rvy_int_mode)
+`ifdef FROST_RVY_HYBRID
+        ,
+        .o_fetch_int_mode(rvy_fetch_int_mode)
+`endif
+    );
+    assign rvy_link_hi = rvy_int_mode ? '0 : riscv_pkg::ylink_hi(rvy_arch_pcc);
+`ifdef FROST_RVY_HYBRID
+    // A committing YMODESW: decoded as FENCE.I, it retires alone at the
+    // head, so the head's instruction bits in its retirement cycle are its
+    // own; registered, they meet its registered commit. Its full flush
+    // (fence_i_flush) comes in the same cycle, so the commit bus's qualified
+    // valid is low then: is_fence_i alone marks the registered commit of a
+    // FENCE.I-class instruction (tomasulo_wrapper checks it against
+    // fence_i_flush).
+    logic [31:0] rvy_commit_insn_q;
+    always_ff @(posedge i_clk) rvy_commit_insn_q <= rob_trap_insn;
+    assign rvy_modesw_commit = rob_commit.is_fence_i &&
+        riscv_pkg::rvy_insn_is_ymodesw(rvy_commit_insn_q);
+    assign rvy_modesw_int = rvy_commit_insn_q[20];
+`endif
+
+`ifndef SYNTHESIS
+    // The PCC changes only at a commit that discards every younger
+    // instruction: trap entry and xRET (a full flush follows,
+    // full_flush_side_effect_kill) or a JALR's commit-time recovery
+    // (mispredict_recovery_pending flushes everything after the head). The
+    // pointer mode, a function of the PCC, therefore changes only there too.
+`ifdef FROST_RVY_HYBRID
+    // With Zyhybrid a YMODESW's commit (a FENCE.I's full flush) also installs
+    // the PCC, and the pointer mode, registered, changes in the cycle after
+    // the PCC or the Y enable, which changes only at a trap or xRET.
+    riscv_pkg::ypcc_t rvy_pcc_prev_q;
+    logic rvy_pcc_flushing_q, rvy_pcc_flushing_q2, rvy_int_mode_prev_q;
+    always_ff @(posedge i_clk) begin
+      rvy_pcc_prev_q <= rvy_arch_pcc;
+      rvy_int_mode_prev_q <= rvy_int_mode;
+      rvy_pcc_flushing_q <= trap_taken || xret_taken ||
+          (mispredict_recovery_pending && rob_commit.valid && rob_commit.is_jalr) ||
+          rvy_modesw_commit;
+      rvy_pcc_flushing_q2 <= rvy_pcc_flushing_q;
+      if (reset_seen_q && !rst_self && !$past(rst_self)) begin
+        p_rvy_pcc_changes_at_flush :
+        assert ((rvy_arch_pcc == rvy_pcc_prev_q) || rvy_pcc_flushing_q);
+        p_rvy_int_mode_changes_at_flush :
+        assert ((rvy_int_mode == rvy_int_mode_prev_q) || rvy_pcc_flushing_q2);
+        // A YMODESW's registered commit carries its FENCE.I flush.
+        if (rvy_modesw_commit) p_rvy_modesw_flushes : assert (fence_i_flush);
+        // IF expands 16-bit parcels in the mode of the installed PCC, which
+        // changes only in the cycle after a flushing install, when the
+        // fetch path holds nothing older.
+        p_rvy_fetch_int_mode_changes_at_flush :
+        assert ((rvy_fetch_int_mode == $past(rvy_fetch_int_mode)) || rvy_pcc_flushing_q);
+        // Dispatch never admits these behind a branch (branch_pair_block), so
+        // the fetch predecode must not offer them there, a YMODESW included:
+        // the bundle would wait for good.
+        p_rvy_branch_partner_can_pair :
+        assert (!(from_id_to_ex.is_branch_or_jump && from_id_to_ex_2.is_real &&
+                  (from_id_to_ex_2.is_branch_or_jump || from_id_to_ex_2.is_csr_instruction ||
+                   from_id_to_ex_2.is_fence || from_id_to_ex_2.is_fence_i ||
+                   from_id_to_ex_2.is_amo_instruction || from_id_to_ex_2.is_mret ||
+                   from_id_to_ex_2.is_wfi)));
+`else
+    riscv_pkg::ypcc_t rvy_pcc_prev_q;
+    logic rvy_pcc_flushing_q, rvy_int_mode_prev_q;
+    always_ff @(posedge i_clk) begin
+      rvy_pcc_prev_q <= rvy_arch_pcc;
+      rvy_int_mode_prev_q <= rvy_int_mode;
+      rvy_pcc_flushing_q <= trap_taken || xret_taken ||
+          (mispredict_recovery_pending && rob_commit.valid && rob_commit.is_jalr);
+      if (reset_seen_q && !rst_self && !$past(rst_self)) begin
+        p_rvy_pcc_changes_at_flush :
+        assert ((rvy_arch_pcc == rvy_pcc_prev_q) || rvy_pcc_flushing_q);
+        p_rvy_int_mode_changes_at_flush :
+        assert ((rvy_int_mode == rvy_int_mode_prev_q) || rvy_pcc_flushing_q);
+`endif
+        // The commit-time recovery belongs to the registered commit, and the
+        // side RAM entry rvy_pcc read a cycle earlier at head_tag is its own.
+        p_rvy_recovery_is_commit :
+        assert (!mispredict_recovery_pending ||
+                (rob_commit.valid && rob_commit.misprediction &&
+                 (rob_commit.tag == $past(head_tag))));
+      end
+    end
+`endif
+  end else begin : gen_no_rvy_pcc
+    assign rvy_arch_pcc = riscv_pkg::YPccRoot;
+    assign rvy_pcc_addr = '0;
+    assign rvy_pcc_chk = '0;
+    assign rvy_save_pcc = riscv_pkg::YPccRoot;
+    assign rvy_save_pcc_addr = '0;
+    assign rvy_int_mode = 1'b0;
+    assign rvy_link_hi = '0;
+  end
+
   csr_file #(
       .XLEN(XLEN),
       .COMMIT_EXCLUDES_CONTROL_TAKE(1'b1),
@@ -5540,6 +6044,11 @@ module cpu_ooo #(
       .i_csr_address(rob_commit.csr_addr),
       .i_csr_op(rob_commit.csr_op),
       .i_csr_write_data(csr_write_data_from_commit),
+      .i_csr_write_yval(rob_commit.value),
+      .i_rvy_head_csr_address(rob_rvy_head_csr_addr),
+      // Tied off without RVY, so the ROB head's op keeps its pre-RVY loads.
+      .i_rvy_head_csr_op(riscv_pkg::RVY ? rob_head_mem_funct3 : 3'b000),
+      .i_rvy_head_csr_yval(rob_rvy_head_value),
       .i_csr_write_enable(csr_commit_fire),
       .o_csr_read_data(csr_read_data),
       .o_csr_read_data_comb(),
@@ -5583,6 +6092,24 @@ module cpu_ooo #(
       .i_trap_cause(trap_cause_internal),
       // xtval from the trap unit's registered capture (zero for interrupts).
       .i_trap_value(trap_value_internal),
+      .i_rvy_pcc(rvy_save_pcc),
+      .i_rvy_pcc_addr(rvy_save_pcc_addr),
+      .o_rvy_mtvec_cap(rvy_mtvec_cap),
+      .o_rvy_stvec_cap(rvy_stvec_cap),
+      .o_rvy_mepc_cap(rvy_mepc_cap),
+      .o_rvy_sepc_cap(rvy_sepc_cap),
+      .o_rvy_dpc_cap(rvy_dpc_cap),
+`ifdef FROST_RVY_HYBRID
+      .o_rvy_y_enabled(csr_rvy_y_enabled),
+      .i_rvy_int_mode(rvy_int_mode),
+      .i_rvy_int_mode_next(rvy_fetch_int_mode),
+      .o_rvy_ddc_acc(rvy_ddc_acc),
+      .o_rvy_ddc_yauth(rvy_ddc_yauth),
+      .o_rvy_ddc_settling(rvy_ddc_settling),
+      .i_rvy_modesw_commit(rvy_modesw_commit),
+      .i_rvy_modesw_int(rvy_modesw_int),
+      .o_rvy_drootc_int(rvy_drootc_int),
+`endif
       .i_mret_taken(mret_taken),
       .i_sret_taken(sret_taken),
       .o_mstatus(csr_mstatus),
@@ -5606,6 +6133,7 @@ module cpu_ooo #(
       .o_stimecmp_blocked(csr_stimecmp_blocked),
       .o_mireg_illegal(csr_mireg_illegal),
       .o_stateen_blocked(csr_stateen_blocked),
+      .o_rvy_tidc_blocked(csr_rvy_tidc_blocked),
       .o_sireg_illegal(csr_sireg_illegal),
       .o_stopei_illegal(csr_stopei_illegal),
       .o_m_iselect(imsic_select[0]),
@@ -5634,6 +6162,9 @@ module cpu_ooo #(
       .o_mmu_sum(csr_mmu_sum),
       .o_mmu_mxr(csr_mmu_mxr),
       .o_mmu_eff_priv_u(csr_mmu_eff_priv_u),
+      .o_mmu_yrge(csr_mmu_yrge),
+      .o_mmu_uyrg(csr_mmu_uyrg),
+      .o_mmu_syrg(csr_mmu_syrg),
       .o_mmu_pm_mode(csr_mmu_pm_mode),
       .o_fetch_translation_active(csr_fetch_translation_active),
       .o_fetch_priv_u(csr_fetch_priv_u),
@@ -5715,6 +6246,34 @@ module cpu_ooo #(
       p_priv_is_u_gate_change_flushes_decode : assert (flush_all);
     end
   end
+  // RVY: the cbo.inval ASR gate changes only under a full flush or one cycle
+  // after the commit of a JALR that installs the PCC, whose recovery flushes
+  // the front end.
+  if (riscv_pkg::RVY) begin : gen_rvy_cbo_inval_asr_check
+    logic jalr_install_q = 1'b0;
+    always_ff @(posedge i_clk) begin
+      jalr_install_q <= !rst_self && mispredict_recovery_pending && rob_commit.valid &&
+          rob_commit.is_jalr;
+      if (reset_seen_q && fs_off_checks_armed && !rst_self &&
+          ((!rvy_arch_pcc.meta[riscv_pkg::YMetaAsr] && !csr_debug_mode) != id_cbo_inval_asr_q))
+        p_cbo_inval_asr_gate_change_flushes_decode : assert (flush_all || jalr_install_q);
+    end
+  end
+`ifdef FROST_RVY_HYBRID
+  // Zyhybrid: ID's pointer mode and Y enable change only under a full flush
+  // or in the cycle after a JALR or YMODESW installs the PCC, whose commit
+  // flushes the front end.
+  logic rvy_mode_install_q = 1'b0;
+  always_ff @(posedge i_clk) begin
+    rvy_mode_install_q <= !rst_self && ((mispredict_recovery_pending && rob_commit.valid &&
+                                      rob_commit.is_jalr) || rvy_modesw_commit);
+    if (reset_seen_q && fs_off_checks_armed && !rst_self &&
+        (((!csr_rvy_y_enabled ||
+           riscv_pkg::ymoder(rvy_arch_pcc.meta, rvy_arch_pcc.drv.malformed)) != rvy_int_mode) ||
+         (csr_rvy_y_enabled != id_rvy_y_enabled_q)))
+      p_rvy_mode_gate_change_flushes_decode : assert (flush_all || rvy_mode_install_q);
+  end
+`endif
 `endif
 
   // ===========================================================================
@@ -5800,6 +6359,9 @@ module cpu_ooo #(
   logic l2_ptw_req_valid, l2_ptw_req_ready, l2_ptw_resp_valid;
   logic [riscv_pkg::Sv39VpnBits-1:0] l2_ptw_req_vpn;
   riscv_pkg::ptw_resp_t l2_ptw_resp;
+  // RVY: the walker's own capability field and A=0 mark (walk_resp_rvy is
+  // what the requesters see, after the second-level TLB).
+  riscv_pkg::ptw_rvy_t l2_ptw_resp_rvy;
   if (L2TLB_SETS > 0) begin : g_l2tlb
     l2tlb #(
         .SETS(L2TLB_SETS)
@@ -5816,11 +6378,13 @@ module cpu_ooo #(
         .i_spec_vpn(l2_spec_vpn),
         .o_resp_valid(ptw_resp_valid),
         .o_resp(walk_resp),
+        .o_resp_rvy(walk_resp_rvy),
         .o_ptw_req_valid(l2_ptw_req_valid),
         .i_ptw_req_ready(l2_ptw_req_ready),
         .o_ptw_req_vpn(l2_ptw_req_vpn),
         .i_ptw_resp_valid(l2_ptw_resp_valid),
-        .i_ptw_resp(l2_ptw_resp)
+        .i_ptw_resp(l2_ptw_resp),
+        .i_ptw_resp_rvy(l2_ptw_resp_rvy)
     );
   end else begin : g_no_l2tlb
     assign l2_ptw_req_valid = ptw_req_valid;
@@ -5828,6 +6392,7 @@ module cpu_ooo #(
     assign l2_ptw_req_vpn   = ptw_req_vpn;
     assign ptw_resp_valid   = l2_ptw_resp_valid;
     assign walk_resp        = l2_ptw_resp;
+    assign walk_resp_rvy    = l2_ptw_resp_rvy;
   end
 
   ptw #(
@@ -5838,6 +6403,7 @@ module cpu_ooo #(
       .i_rst(rst_leaf[RstLeafPtw]),
       .i_root_ppn(csr_satp_root_ppn),
       .i_pbmte(csr_menvcfg_pbmte),
+      .i_yrge(csr_mmu_yrge),
       .i_req_valid(l2_ptw_req_valid),
       .o_req_ready(l2_ptw_req_ready),
       .i_req_vpn(l2_ptw_req_vpn),
@@ -5845,6 +6411,7 @@ module cpu_ooo #(
       .o_busy(ptw_busy),
       .o_resp_valid(l2_ptw_resp_valid),
       .o_resp(l2_ptw_resp),
+      .o_resp_rvy(l2_ptw_resp_rvy),
       .o_line_req_valid(o_walk_line_req_valid),
       .i_line_req_ready(i_walk_line_req_ready),
       .o_line_req_addr(o_walk_line_req_addr),
@@ -5962,7 +6529,9 @@ module cpu_ooo #(
         .o_rf_read_addr(ma_rf_read_addr),
         // The integer file's RAM does not hold x0 at zero; readers substitute it.
         .i_rf_read_data(ma_rf_read_fp ? ma_extra_fp_read_data[XLEN-1:0] :
-                        (ma_rf_read_addr == 5'd0) ? '0 : ma_extra_int_read_data),
+                        ((ma_rf_read_addr == 5'd0) ||
+                         (riscv_pkg::RVY && ma_extra_int_read_null)) ? '0 :
+                        ma_extra_int_read_data[XLEN-1:0]),
         .o_wb_valid(ma_wb_valid),
         .o_wb_fp(ma_wb_fp),
         .o_wb_rd(ma_wb_rd),
@@ -6708,11 +7277,15 @@ module cpu_ooo #(
         p_rob_branch_update_targets_branch :
         assert (rob_shadow_needs_update_q[rob_chk_update.tag] &&
                 !rob_shadow_updated_q[rob_chk_update.tag]);
+        // With RVY a JALR that changes the PCC is also reported as
+        // mispredicted, so that it recovers at commit and installs the PCC
+        // there (branch_resolution, gen_rvy_jalr).
         p_rob_branch_update_matches_prediction :
         assert (rob_chk_update.mispredicted ==
                 ((rob_chk_update.taken != rob_shadow_pred_taken_q[rob_chk_update.tag]) ||
                  (rob_chk_update.taken &&
-                  (rob_chk_update.target != rob_shadow_pred_target_q[rob_chk_update.tag]))));
+                  (rob_chk_update.target != rob_shadow_pred_target_q[rob_chk_update.tag])) ||
+                 (riscv_pkg::RVY && rvy_jalr_change)));
       end
       if (!rob_chk_flush_all) begin
         p_rob_branch_completed_by_update :
@@ -7105,11 +7678,18 @@ module cpu_ooo #(
       // An engine fault is the misaligned instruction's exception; the ROB
       // holds nothing then.
       .i_exception_valid(coherent_exception_valid || ma_fault_pending_q),
+      // With RVY exc_cause_arch gives a CHERI cause its architectural
+      // number (32 to 36) and zero-extends every other cause.
       .i_exception_cause(ma_fault_pending_q ? {{(XLEN - $bits(
           ma_fault_cause_q
-      )) {1'b0}}, ma_fault_cause_q} : {{(XLEN - $bits(
+      )) {1'b0}}, ma_fault_cause_q} : riscv_pkg::RVY ? riscv_pkg::exc_cause_arch(
+          rob_trap_cause_remapped
+      ) : {{(XLEN - $bits(
           rob_trap_cause_remapped
       )) {1'b0}}, rob_trap_cause_remapped}),
+`ifdef FROST_RVY
+      .i_exception_pcc_fault(!ma_fault_pending_q && rob_pcc_fault),
+`endif
       .i_exception_tval(trap_exception_tval),
       .i_exception_tval_pm_mode(trap_exception_tval_pm_mode),
       .i_exception_tval_virt(csr_translation_active),
@@ -7589,7 +8169,14 @@ module cpu_ooo #(
         .i_int_take_armed(int_take_armed),
         .o_rf_read_en(vec_rf_read_en),
         .o_rf_read_addr(vec_rf_read_addr),
-        .i_rf_read_data((vec_rf_read_addr == 5'd0) ? '0 : ma_extra_int_read_data),
+        .i_rf_read_data(((vec_rf_read_addr == 5'd0) ||
+                         (riscv_pkg::RVY && ma_extra_int_read_null)) ? '0 :
+                        ma_extra_int_read_data),
+`ifdef FROST_RVY_HYBRID
+        .i_rvy_int_mode(rvy_int_mode),
+        .i_rvy_ddc_acc(rvy_ddc_acc),
+        .i_rvy_ddc_settling(rvy_ddc_settling),
+`endif
         .i_translate(csr_translation_active),
         .i_eff_priv_u(csr_mmu_eff_priv_u),
         .i_sum(csr_mmu_sum),
@@ -7966,6 +8553,7 @@ module cpu_ooo #(
   completion_owner_mask_t completion_owner_mem, completion_owner_vec, completion_owner_mx;
   completion_owner_mask_t completion_owner_edge, completion_owner_flush;
   completion_owner_mask_t completion_owner_step_drain;
+  completion_owner_mask_t completion_owner_cap;
   completion_owner_mask_t completion_owner_all, completion_owner_missing;
 
   function automatic completion_owner_mask_t completion_packet_owner(
@@ -7996,8 +8584,15 @@ module cpu_ooo #(
         completion_owner_rs[u_tomasulo.u_fp_rs.rs_rob_tag[r]] = 1'b1;
     if (u_tomasulo.u_fp_rs.stage2_valid)
       completion_owner_rs[u_tomasulo.u_fp_rs.stage2_rob_tag] = 1'b1;
+`ifdef FROST_RVY
+    // Both ALU ports own their resident packets during address preparation.
+    // The adapter only sees the result once the tag can be checked.
+    if (u_tomasulo.u_int_rs.stage2b_valid)
+      completion_owner_rs[u_tomasulo.u_int_rs.gen_issue2.stage2b_rob_tag] = 1'b1;
+`else
     if (u_tomasulo.int_rs_issue_2_staged)
       completion_owner_rs[u_tomasulo.int_rs_issue_2_raw.rob_tag] = 1'b1;
+`endif
     if (u_tomasulo.fp_dispatch_pending_valid)
       completion_owner_rs[u_tomasulo.fp_dispatch_pending.rob_tag] = 1'b1;
   end
@@ -8115,6 +8710,29 @@ module cpu_ooo #(
     assign completion_owner_mx = '0;
   end
 
+`ifdef FROST_RVY
+  if (riscv_pkg::RVY) begin : gen_completion_owner_cap
+    // The capability unit behind the divider's completion port holds an
+    // operation from stage P through its result FIFO, as the MUL tracker does.
+    // The FIFO head it presents is also div_shim_out.
+    always_comb begin
+      completion_owner_cap = '0;
+      if (u_tomasulo.u_muldiv_shim.gen_cap_unit.u_cap_unit.p_valid &&
+          !u_tomasulo.u_muldiv_shim.gen_cap_unit.u_cap_unit.p_flushed)
+        completion_owner_cap[u_tomasulo.u_muldiv_shim.gen_cap_unit.u_cap_unit.p_tag] = 1'b1;
+      if (u_tomasulo.u_muldiv_shim.gen_cap_unit.u_cap_unit.a_valid &&
+          !u_tomasulo.u_muldiv_shim.gen_cap_unit.u_cap_unit.a_flushed)
+        completion_owner_cap[u_tomasulo.u_muldiv_shim.gen_cap_unit.u_cap_unit.a_tag] = 1'b1;
+      for (int q = 0; q < u_tomasulo.u_muldiv_shim.gen_cap_unit.u_cap_unit.FifoDepth; q++)
+        if (u_tomasulo.u_muldiv_shim.gen_cap_unit.u_cap_unit.fifo_valid[q] &&
+            !u_tomasulo.u_muldiv_shim.gen_cap_unit.u_cap_unit.fifo_flushed[q])
+          completion_owner_cap[u_tomasulo.u_muldiv_shim.gen_cap_unit.u_cap_unit.fifo_tag[q]] = 1'b1;
+    end
+  end
+`else
+  assign completion_owner_cap = '0;
+`endif
+
   always_comb begin
     completion_owner_edge = '0;
     if (u_tomasulo.u_rob.i_cdb_write.valid)
@@ -8141,7 +8759,7 @@ module cpu_ooo #(
       {riscv_pkg::ReorderBufferDepth{step_done_q && trap_mret_commit_hold_q}};
   assign completion_owner_all = completion_owner_rs | completion_owner_fu |
       completion_owner_mem | completion_owner_vec | completion_owner_edge | completion_owner_flush |
-      completion_owner_step_drain;
+      completion_owner_step_drain | completion_owner_cap;
   assign completion_owner_missing = u_tomasulo.u_rob.rob_valid &
       ~u_tomasulo.u_rob.rob_done & ~completion_owner_all;
 

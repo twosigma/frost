@@ -51,6 +51,10 @@ module pd_stage #(
     input riscv_pkg::pipeline_ctrl_t i_pipeline_ctrl,
     input riscv_pkg::from_if_to_pd_t i_from_if_to_pd,
     output riscv_pkg::from_pd_to_id_t o_from_pd_to_id,
+`ifdef FROST_RVY_HYBRID
+    // Zyhybrid: Integer Pointer Mode, for the reference expansions below.
+    input logic i_rvy_int_mode = 1'b0,
+`endif
     // Slot 2 arrives expanded in effective_instr, with decomp_illegal and
     // sel_nop. PD extracts its source fields and carries invalidation in
     // inject_nop. A backing jump, a cold return, a tagged (or, with
@@ -58,6 +62,14 @@ module pd_stage #(
     // redirect for slot 2.
     input riscv_pkg::from_if_to_pd_t i_from_if_to_pd_2,
     output riscv_pkg::from_pd_to_id_t o_from_pd_to_id_2,
+    // RVY: the PCC's fetch-check operands and whether fetch translation is
+    // active. Each verdict accompanies o_from_pd_to_id[_2] when the PCC
+    // check decides the instruction's fetch fault (cause 32). ID makes such an
+    // instruction a fetch-fault pseudo-op. Zero without RVY.
+    input riscv_pkg::ypcc_chk_t i_rvy_pcc_chk = '0,
+    input logic i_rvy_fetch_translation_active = 1'b0,
+    output logic o_rvy_fetch_cheri,
+    output logic o_rvy_fetch_cheri_2,
     // IF's backing BTB result for each slot (index 0 is slot 1): a hit, the
     // entry's size and return type, and target bits [PhysAddrBits-1:1].
     input logic [1:0] i_backing_hit,
@@ -151,6 +163,10 @@ module pd_stage #(
       .o_instr_expanded(decompressed_instr),
       .o_is_compressed(),
       .o_illegal(decomp_illegal_reference)
+`ifdef FROST_RVY_HYBRID
+      ,
+      .i_int_mode(i_rvy_int_mode)
+`endif
   );
   assign instruction_non_nop = pd_sel_compressed ? decompressed_instr :
                                                    i_from_if_to_pd.effective_instr;
@@ -206,12 +222,15 @@ module pd_stage #(
   // parcel whose expansion sets bits 6 and 4 (OPC_CSR). Keep the older trap and
   // discard its younger slot at the same PD edge, before either can steer or
   // allocate history.
+  // RVY: the capability forms expand to OPC_RVY_A, which sets bits 6 and 4
+  // too and does not trap here, so c.ebreak is also told by bit 3 clear.
   logic pd_slot1_illegal_rvc, pd_slot1_traps_rvc, pd_older_illegal, pd_slot2_nop;
   logic pd_slot2_predictable;
   assign pd_slot1_illegal_rvc = pd_sel_compressed && decomp_illegal;
   assign pd_slot1_traps_rvc = pd_sel_compressed &&
       (decomp_illegal ||
-       (i_from_if_to_pd.rvc_extra_predecoded[6] && i_from_if_to_pd.rvc_extra_predecoded[4]));
+       (i_from_if_to_pd.rvc_extra_predecoded[6] && i_from_if_to_pd.rvc_extra_predecoded[4] &&
+        !(riscv_pkg::RVY && i_from_if_to_pd.rvc_extra_predecoded[3])));
   assign pd_older_illegal = pd_slot1_traps_rvc && !i_from_if_to_pd.sel_nop &&
                             !i_from_if_to_pd.fetch_fault;
   assign pd_slot2_predictable = !pd_older_illegal && !i_from_if_to_pd_2.decomp_illegal;
@@ -255,6 +274,10 @@ module pd_stage #(
       .o_instr_expanded(decompressed_instr_2),
       .o_is_compressed(),
       .o_illegal(decomp_illegal_reference_2)
+`ifdef FROST_RVY_HYBRID
+      ,
+      .i_int_mode(i_rvy_int_mode)
+`endif
   );
 
   // Check that predecoded fields and early source registers match the
@@ -1309,6 +1332,28 @@ module pd_stage #(
   assign pd_hist_backing_next = pd_cold_pre[0] ||
       (pd_jump_raw_next[0] && i_backing_hit[0] &&
        (i_backing_compressed[0] == pd_sel_compressed) && !pd_fast_taken[0]);
+`ifdef FROST_RVY
+  // History needs the backing target even when the second slot is
+  // selected. Capture the first slot's match independently of the late
+  // fetch response and fast prediction. A flush during a stall drops
+  // that match but retains the packet, including its validity.
+  logic hist_slot1_live_q, hist_slot1_match_q;
+  wire hist_slot1_cold = COLD_RETURN && i_jump_predict_ok && pd_ras_valid &&
+      pd_jalr_raw_next[0] && !pd_itt_eligible_raw_next[0] && !i_backing_hit[0];
+  wire hist_slot1_hit = pd_jump_raw_next[0] && i_backing_hit[0] &&
+      (i_backing_compressed[0] == pd_sel_compressed);
+  always_ff @(posedge i_clk) begin
+    if (i_pipeline_ctrl.reset) hist_slot1_live_q <= 1'b0;
+    else if (!i_pipeline_ctrl.stall)
+      hist_slot1_live_q <= !i_pipeline_ctrl.flush && !pd_redirect_r && pd_hist_live[0];
+    if (i_pipeline_ctrl.reset || i_pipeline_ctrl.flush) hist_slot1_match_q <= 1'b0;
+    else if (!i_pipeline_ctrl.stall) hist_slot1_match_q <= hist_slot1_hit || hist_slot1_cold;
+  end
+  assign pd_hist_backing_slot1 = hist_slot1_live_q && hist_slot1_match_q &&
+      !o_from_pd_to_id.btb_predicted_taken;
+  assign o_q_cf[0] = (pd_cond_branch_raw_r[0] || pd_jump_raw_r[0]) && hist_slot1_live_q;
+  assign o_q_cf[1] = (pd_cond_branch_raw_r[1] || pd_jump_raw_r[1]) && pd_reg_live[1];
+`else
   always_ff @(posedge i_clk) begin
     if (i_pipeline_ctrl.reset || i_pipeline_ctrl.flush) pd_hist_backing_slot1 <= 1'b0;
     else if (!i_pipeline_ctrl.stall)
@@ -1318,9 +1363,24 @@ module pd_stage #(
       o_q_cf <= (pd_cond_branch_raw_next | pd_jump_raw_next) & pd_hist_live &
           {2{!i_pipeline_ctrl.flush && !pd_redirect_r}};
   end
+`endif
 
 `ifndef SYNTHESIS
 `ifndef FORMAL
+`ifdef FROST_RVY
+  // Independent input-side reference for the registered-packet logic.
+  logic hist_backing_ref_q;
+  logic [1:0] hist_cf_ref_q;
+  always_ff @(posedge i_clk) begin
+    if (i_pipeline_ctrl.reset || i_pipeline_ctrl.flush) hist_backing_ref_q <= 1'b0;
+    else if (!i_pipeline_ctrl.stall)
+      hist_backing_ref_q <= !pd_redirect_r && pd_hist_live[0] && pd_hist_backing_next;
+    if (i_pipeline_ctrl.reset) hist_cf_ref_q <= '0;
+    else if (!i_pipeline_ctrl.stall)
+      hist_cf_ref_q <= (pd_cond_branch_raw_next | pd_jump_raw_next) & pd_hist_live &
+          {2{!i_pipeline_ctrl.flush && !pd_redirect_r}};
+  end
+`endif
   // Compare against the accepted packet, including stalled flushes.
   always @(posedge i_clk) begin
     if (pd_reset_seen_q && !i_pipeline_ctrl.reset && !$isunknown(
@@ -1333,10 +1393,15 @@ module pd_stage #(
               pd_jump_raw_r
             }
         )) begin
+`ifdef FROST_RVY
+      p_history_packet_owner : assert (pd_hist_backing_slot1 == hist_backing_ref_q);
+      p_history_packet_class : assert (o_q_cf == hist_cf_ref_q);
+`else
       p_history_packet_owner :
       assert (pd_hist_backing_slot1 == (pd_bc_cand_r[0] && pd_reg_live[0]));
       p_history_packet_class :
       assert (o_q_cf == ((pd_cond_branch_raw_r | pd_jump_raw_r) & pd_reg_live));
+`endif
     end
   end
 `endif
@@ -1993,6 +2058,20 @@ module pd_stage #(
   // Pipeline Register: PD to ID
   // ===========================================================================
 
+`ifdef FROST_RVY
+  // Slot 1's prediction chooses both the address and the direction
+  // check for its partner. Capture the two alternatives with that
+  // prediction. Neither depends on the late taken signal.
+  logic [XLEN-1:0] partner_seq_pc_q;
+  logic partner_nop_taken_q, partner_nop_fall_q;
+  wire partner_invalid = i_pipeline_ctrl.flush || pd_redirect_r || i_from_if_to_pd_2.sel_nop ||
+      (pd_slot1_traps_rvc && !i_from_if_to_pd.fetch_fault);
+  assign o_from_pd_to_id_2.inject_nop = o_from_pd_to_id.btb_predicted_taken ?
+      partner_nop_taken_q : partner_nop_fall_q;
+  assign o_from_pd_to_id_2.program_counter = o_from_pd_to_id.btb_predicted_taken ?
+      o_from_pd_to_id.btb_predicted_target : partner_seq_pc_q;
+`endif
+
   // inject_nop is the packet validity control. Payload has no reset or
   // invalidation: both slots load on advance and hold across a stall. ID
   // substitutes NOP and qualifies status with inject_nop; PD's registered
@@ -2000,12 +2079,22 @@ module pd_stage #(
   always_ff @(posedge i_clk) begin
     if (i_pipeline_ctrl.reset) begin
       o_from_pd_to_id.inject_nop <= 1'b1;
+`ifdef FROST_RVY
+      partner_nop_taken_q <= 1'b1;
+      partner_nop_fall_q <= 1'b1;
+`else
       o_from_pd_to_id_2.inject_nop <= 1'b1;
+`endif
     end else if (!i_pipeline_ctrl.stall) begin
       o_from_pd_to_id.inject_nop <= i_pipeline_ctrl.flush || pd_redirect_r ||
                                     i_from_if_to_pd.sel_nop;
+`ifdef FROST_RVY
+      partner_nop_taken_q <= partner_invalid || pd_not_taken_candidate;
+      partner_nop_fall_q <= partner_invalid || pd_taken_candidate;
+`else
       o_from_pd_to_id_2.inject_nop <= i_pipeline_ctrl.flush || pd_redirect_r ||
                                       pd_slot2_nop;
+`endif
     end
     if (!i_pipeline_ctrl.stall) begin
       o_from_pd_to_id.instruction <= instruction_non_nop_predecoded_rs2;
@@ -2036,8 +2125,12 @@ module pd_stage #(
       o_from_pd_to_id_2.source_reg_2_early <= source_reg_2_2;
       // A live partner after a fast taken transfer is the first
       // instruction at that target. The IF slot-2 PC stays sequential.
+`ifdef FROST_RVY
+      partner_seq_pc_q <= i_from_if_to_pd_2.program_counter;
+`else
       o_from_pd_to_id_2.program_counter <= i_from_if_to_pd.btb_predicted_taken ?
           i_from_if_to_pd.btb_predicted_target : i_from_if_to_pd_2.program_counter;
+`endif
       o_from_pd_to_id_2.btb_predicted_target <= i_from_if_to_pd_2.btb_predicted_target;
       o_from_pd_to_id_2.ras_checkpoint_tos <= i_from_if_to_pd_2.ras_checkpoint_tos;
       o_from_pd_to_id_2.ras_checkpoint_valid_count <= i_from_if_to_pd_2.ras_checkpoint_valid_count;
@@ -2045,6 +2138,165 @@ module pd_stage #(
       o_from_pd_to_id_2.bp_dir_idx <= i_from_if_to_pd_2.bp_dir_idx;
       o_from_pd_to_id_2.raw_parcel <= i_from_if_to_pd_2.raw_parcel;
     end
+  end
+
+  // ===========================================================================
+  // RVY: PCC fetch check
+  // ===========================================================================
+  // Each slot's instruction is checked against the PCC (riscv_pkg::
+  // ypcc_fetch_fault). A bubble in either slot suppresses its fault.
+  // The PCC stays constant while an instruction is in flight.
+  // PD's own prediction and redirect logic still treats such an instruction
+  // as a live one; any redirect it makes is discarded by the trap.
+  if (riscv_pkg::RVY) begin : gen_rvy_fetch_check
+    logic cheri_1, cheri_1_q;
+    logic after_short_q, after_long_q, target_q;
+
+    // IF supplies the first PC before it has selected the sequential
+    // partner. Test both possible instruction lengths from that PC.
+    // Subtract once per bound, independently of either instruction.
+    function automatic logic [1:0] sequential_fault(input riscv_pkg::ypcc_chk_t c,
+                                                   input logic [63:0] pc,
+                                                   input logic translated,
+                                                   input logic [2:0] step);
+      logic [64:0] gap;
+      logic [65:0] room;
+      logic [3:0] start_low, end_low;
+      logic wrap, last, lo_ok, hi_ok, check_va;
+      gap = {1'b0, c.base} - {1'b0, pc};
+      room = {1'b0, c.top} - {2'b00, pc};
+      start_low = {1'b0, pc[2:0]} + {1'b0, step};
+      end_low = start_low + 4'd2;
+      // A partner starting after address wrap is in the first four
+      // bytes. One starting in the last two uses the saved high-parcel
+      // verdict. The low parcel itself still needs room up to 2^64.
+      wrap = (&pc[63:3]) && start_low[3];
+      last = (&pc[63:3]) && (&start_low[2:1]);
+      lo_ok = wrap ? (c.base <= 64'(start_low[2:0]) && c.top >= 65'(end_low[2:0])) :
+          ((gap[64] || gap <= 65'(step)) && !room[65] && room >= (66'(step) + 66'd2));
+      hi_ok = last ? c.wrap_ok :
+          (wrap ? (c.top >= 65'(start_low[2:0]) + 65'd4) :
+           (!room[65] && room >= (66'(step) + 66'd4)));
+      // Only a carry into bit 38 can change Sv39 canonicality. Then
+      // the old prefix must be -2 or -1, including wrap to zero.
+      check_va = translated && !c.infinite;
+      if (check_va) begin
+        lo_ok &= ((&pc[37:3]) && start_low[3]) ?
+            (&pc[63:39]) : riscv_pkg::sv39_va_canonical(pc);
+        hi_ok &= ((&pc[37:3]) && end_low[3]) ?
+            (&pc[63:39]) : riscv_pkg::sv39_va_canonical(pc);
+      end
+      sequential_fault = {!(c.ok && lo_ok), !hi_ok};
+    endfunction
+
+    function automatic logic partner_cheri(input logic [1:0] faults);
+      partner_cheri = riscv_pkg::ypcc_fetch_cheri(faults, i_from_if_to_pd_2.fetch_fault,
+          i_from_if_to_pd_2.fetch_fault_hi, pd_sel_compressed_2);
+    endfunction
+
+    assign cheri_1 = riscv_pkg::ypcc_fetch_cheri(
+        riscv_pkg::ypcc_fetch_fault(
+            i_rvy_pcc_chk, i_from_if_to_pd.program_counter, i_rvy_fetch_translation_active
+        ),
+        i_from_if_to_pd.fetch_fault,
+        i_from_if_to_pd.fetch_fault_hi,
+        pd_sel_compressed
+    );
+    // IF's sequential PC is always the first PC plus two or four,
+    // even on the predicted target path. Register each complete
+    // decision so the history and ID masks only select one of them.
+    always_ff @(posedge i_clk) begin
+      if (i_pipeline_ctrl.reset) cheri_1_q <= 1'b0;
+      else if (!i_pipeline_ctrl.stall)
+        cheri_1_q <= !(i_pipeline_ctrl.flush || pd_redirect_r) && !i_from_if_to_pd.sel_nop &&
+            cheri_1;
+      if (!i_pipeline_ctrl.stall) begin
+        after_short_q <= partner_cheri(sequential_fault(
+            i_rvy_pcc_chk, i_from_if_to_pd.program_counter, i_rvy_fetch_translation_active, 3'd2));
+        after_long_q <= partner_cheri(sequential_fault(
+            i_rvy_pcc_chk, i_from_if_to_pd.program_counter, i_rvy_fetch_translation_active, 3'd4));
+        target_q <= partner_cheri(riscv_pkg::ypcc_fetch_fault(
+            i_rvy_pcc_chk, i_from_if_to_pd.btb_predicted_target, i_rvy_fetch_translation_active));
+      end
+    end
+    assign o_rvy_fetch_cheri = cheri_1_q;
+    assign o_rvy_fetch_cheri_2 = !o_from_pd_to_id_2.inject_nop &&
+        (o_from_pd_to_id.btb_predicted_taken ? target_q :
+         (o_from_pd_to_id.is_compressed ? after_short_q : after_long_q));
+
+`ifdef RVY_FETCH_CHECK_PROOF
+    // Check both candidate PCs even when neither is selected. Include
+    // arbitrary bounds, odd addresses, address wrap and translation.
+    wire [63:0] first_pc = i_from_if_to_pd.program_counter;
+    wire [1:0] short_ref = riscv_pkg::ypcc_fetch_fault(
+        i_rvy_pcc_chk, first_pc + 64'd2, i_rvy_fetch_translation_active);
+    wire [1:0] long_ref = riscv_pkg::ypcc_fetch_fault(
+        i_rvy_pcc_chk, first_pc + 64'd4, i_rvy_fetch_translation_active);
+    always_comb begin
+      p_short :
+      assert (sequential_fault(i_rvy_pcc_chk, first_pc, i_rvy_fetch_translation_active, 3'd2) ==
+              short_ref);
+      p_long :
+      assert (sequential_fault(i_rvy_pcc_chk, first_pc, i_rvy_fetch_translation_active, 3'd4) ==
+              long_ref);
+    end
+
+    // Reconstruct the sequential PC from the first parcel, as IF does.
+    // The simulation check below also compares with IF's actual PC.
+    wire [63:0] selected_pc = i_from_if_to_pd.btb_predicted_taken ?
+        i_from_if_to_pd.btb_predicted_target : first_pc + (pd_sel_compressed ? 64'd2 : 64'd4);
+    wire [1:0] selected_fault = riscv_pkg::ypcc_fetch_fault(
+        i_rvy_pcc_chk, selected_pc, i_rvy_fetch_translation_active);
+    logic seen_reset = 1'b0;
+    logic fault_ref;
+    always_ff @(posedge i_clk) begin
+      if (i_pipeline_ctrl.reset) begin
+        seen_reset <= 1'b1;
+        fault_ref  <= 1'b0;
+      end else if (!i_pipeline_ctrl.stall) begin
+        fault_ref <= !(i_pipeline_ctrl.flush || pd_redirect_r || pd_slot2_nop) &&
+            riscv_pkg::ypcc_fetch_cheri(selected_fault, i_from_if_to_pd_2.fetch_fault,
+                i_from_if_to_pd_2.fetch_fault_hi, pd_sel_compressed_2);
+      end
+      if (seen_reset) begin
+        p_selected : assert (o_rvy_fetch_cheri_2 == fault_ref);
+        p_history_live : assert (hist_slot1_live_q == pd_reg_live[0]);
+        p_history_owner : assert (pd_hist_backing_slot1 == pd_bc_redirect_r);
+        c_history_cold : cover (pd_hist_backing_slot1 && pd_cold_cand_r[0]);
+        c_history_flush : cover (pd_hist_backing_slot1 && pd_backing_cand_r[0] &&
+                                 i_pipeline_ctrl.stall && i_pipeline_ctrl.flush);
+        c_short : cover (fault_ref && !o_from_pd_to_id.btb_predicted_taken &&
+                         o_from_pd_to_id.is_compressed && o_q_cf[1]);
+        c_long : cover (fault_ref && !o_from_pd_to_id.btb_predicted_taken &&
+                        !o_from_pd_to_id.is_compressed && o_q_cond_branch[1]);
+        c_target : cover (!o_from_pd_to_id_2.inject_nop && !fault_ref &&
+                          o_from_pd_to_id.btb_predicted_taken && o_q_cf[0]);
+        c_hold : cover (fault_ref && i_pipeline_ctrl.stall && i_pipeline_ctrl.flush);
+        c_keep : cover (fault_ref && o_q_cf == 2'b01 && !o_rvy_fetch_cheri);
+      end
+    end
+`endif
+
+`ifndef SYNTHESIS
+    // A single check of the selected PC must agree even across a stall
+    // that changes the live prediction, translation or PCC inputs.
+    logic partner_fault_q;
+    always_ff @(posedge i_clk) begin
+      if (i_pipeline_ctrl.reset) partner_fault_q <= 1'b0;
+      else if (!i_pipeline_ctrl.stall)
+        partner_fault_q <= !(i_pipeline_ctrl.flush || pd_redirect_r || pd_slot2_nop) &&
+            riscv_pkg::ypcc_fetch_cheri(riscv_pkg::ypcc_fetch_fault(
+                i_rvy_pcc_chk, i_from_if_to_pd.btb_predicted_taken ?
+                i_from_if_to_pd.btb_predicted_target : i_from_if_to_pd_2.program_counter,
+                i_rvy_fetch_translation_active), i_from_if_to_pd_2.fetch_fault,
+                i_from_if_to_pd_2.fetch_fault_hi, pd_sel_compressed_2);
+      if (pd_reset_seen_q && !i_pipeline_ctrl.reset)
+        p_partner_fetch_order : assert (o_rvy_fetch_cheri_2 == partner_fault_q);
+    end
+`endif
+  end else begin : gen_no_rvy_fetch_check
+    assign o_rvy_fetch_cheri   = 1'b0;
+    assign o_rvy_fetch_cheri_2 = 1'b0;
   end
 
 `ifdef FROST_DEBUG_FETCH_ILA

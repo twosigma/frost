@@ -55,6 +55,15 @@ module coherence_home #(
     // on registered eligibility (coherence_home_completions FAST_D). It needs
     // D_DATA_LATE.
     parameter bit FAST_D = 1'b0,
+    // RVY: lines carry one capability tag for each 16-byte granule. The
+    // memory port then moves a line's tags beside its data. It must equal
+    // coherence_pkg::Rvy, which sizes the channel payloads.
+    parameter bit RVY = coherence_pkg::Rvy,
+    // RVY: a data grant to a DMA requester (source 2) or to a hart's line
+    // client (class 3) carries the line's tags. 0, the default and FROST's
+    // setting, gives them tag 0, as for fetch and page-table walk grants,
+    // which never carry a tag.
+    parameter bit DMA_READ_TAGS = 1'b0,
     localparam int unsigned WayBits = WAYS > 1 ? $clog2(WAYS) : 1,
     localparam int unsigned WbBits = NUM_WB > 1 ? $clog2(NUM_WB) : 1
 ) (
@@ -63,34 +72,34 @@ module coherence_home #(
     input logic i_fatal_stop,
     input logic i_d_valid,
     output logic o_d_ready,
-    input logic [ADDR_WIDTH+311:0] i_d,
+    input logic [ADDR_WIDTH+coherence_pkg::ChDBits-1:0] i_d,
     // The fast D port (FAST_D): o_fast_ready reads registers only, and a
     // request presented while it is set is admitted. Tie i_fast_valid low
     // without FAST_D.
     input logic i_fast_valid,
     output logic o_fast_ready,
-    input logic [ADDR_WIDTH+311:0] i_fast_d,
+    input logic [ADDR_WIDTH+coherence_pkg::ChDBits-1:0] i_fast_d,
     output logic o_p_valid,
     input logic i_p_ready,
-    output logic [ADDR_WIDTH+29:0] o_p,
+    output logic [ADDR_WIDTH+coherence_pkg::ChPBits-1:0] o_p,
     input logic i_r_valid,
     output logic o_r_ready,
-    input logic [ADDR_WIDTH+274:0] i_r,
+    input logic [ADDR_WIDTH+coherence_pkg::ChRBits-1:0] i_r,
     input logic i_w_valid,
     output logic o_w_ready,
-    input logic [ADDR_WIDTH+259:0] i_w,
+    input logic [ADDR_WIDTH+coherence_pkg::ChWBits-1:0] i_w,
     output logic o_wa_valid,
     input logic i_wa_ready,
-    output logic [ADDR_WIDTH+10:0] o_wa,
+    output logic [ADDR_WIDTH+coherence_pkg::ChWaBits-1:0] o_wa,
     output logic o_g_valid,
     input logic i_g_ready,
-    output logic [ADDR_WIDTH+274:0] o_g,
+    output logic [ADDR_WIDTH+coherence_pkg::ChGBits-1:0] o_g,
     input logic i_c_valid,
     output logic o_c_ready,
-    input logic [ADDR_WIDTH+17:0] i_c,
+    input logic [ADDR_WIDTH+coherence_pkg::ChCBits-1:0] i_c,
     output logic o_u_valid,
     input logic i_u_ready,
-    output logic [ADDR_WIDTH+14:0] o_u,
+    output logic [ADDR_WIDTH+coherence_pkg::ChUBits-1:0] o_u,
     // Registered advice for loading new predictions. The previous cycle
     // had more than PREFETCH_RESERVE free fills and, in a multi-slot home,
     // at least two free write-back slots.
@@ -112,6 +121,16 @@ module coherence_home #(
     input logic [4:0] i_mem_resp_id,
     input logic [8*LINE_BYTES-1:0] i_mem_resp_data,
     input logic i_mem_resp_error,
+    // RVY: the tags of a line at the memory port, bit g for the granule at
+    // bytes 16g to 16g+15 of the line. o_mem_req_ctag accompanies a
+    // write-back (o_mem_req_valid with o_mem_req_write) and is stable with
+    // the request's data until i_mem_req_ready; the clearing rule has been
+    // applied above this port, so the tags are simply those of the written
+    // line. i_mem_resp_ctag accompanies a fill's response (i_mem_resp_valid
+    // for a read id) in its one cycle, and must be zero with
+    // i_mem_resp_error and with a write's response.
+    output logic [LINE_BYTES/16-1:0] o_mem_req_ctag,
+    input logic [LINE_BYTES/16-1:0] i_mem_resp_ctag = '0,
     output cache_perf_pkg::cache_instance_perf_events_t o_perf_events,
     output cache_perf_pkg::cache_write_perf_events_t o_write_perf_events,
     output logic o_fatal,
@@ -169,6 +188,9 @@ module coherence_home #(
 `endif
 `endif
   `FROST_COHERENCE_TYPES(ADDR_WIDTH)
+  if (RVY != coherence_pkg::Rvy) begin : gen_rvy_mismatch
+    initial $fatal(1, "coherence_home: RVY must equal FROST_RVY");
+  end
   localparam int unsigned OffsetBits = $clog2(LINE_BYTES);
   localparam int unsigned Sets = CACHE_BYTES / (LINE_BYTES * WAYS);
   localparam int unsigned SetBits = $clog2(Sets);
@@ -184,7 +206,10 @@ module coherence_home #(
   localparam int unsigned TokenBits = $clog2(Clients);
   localparam int unsigned TagPacketBits = TokenBits + ADDR_WIDTH;
   localparam int unsigned ReadPacketBits = TagPacketBits + WayBits;
-  localparam int unsigned UpdatePacketBits = ReadPacketBits + 4 + 9 * LINE_BYTES;
+  // RVY: the tags of a line, one per 16-byte granule.
+  localparam int unsigned LineTags = LINE_BYTES / 16;
+  localparam int unsigned UpdatePacketBits = ReadPacketBits + 4 + 9 * LINE_BYTES +
+      (coherence_pkg::Rvy ? LineTags : 0);
   localparam int unsigned TagBits = ADDR_WIDTH - SetBits - OffsetBits;
   localparam logic [5:0] FillTid = 6'(coherence_pkg::fill_base(1));
   localparam logic [5:0] PutTid = 6'(coherence_pkg::put_base(1, FILLS));
@@ -206,6 +231,9 @@ module coherence_home #(
     logic has_data;  // |mask, formed before the update arbiter registers it
     logic [LINE_BYTES-1:0] mask;
     logic [8*LINE_BYTES-1:0] data;
+    // RVY: the line's tags; the array writes a granule's tag exactly when
+    // mask writes a byte of it.
+    `FROST_COH_RVY_ONLY(logic [LINE_BYTES/16-1:0] ctag;)
   } update_packet_t;
   typedef enum logic [3:0] {
     FillFree,
@@ -271,7 +299,7 @@ module coherence_home #(
   logic [RESULTS:0] image_select;
   logic [255:0] image_data;
   logic [COMPLETIONS-1:0] waiting, park, wake, wake_error;
-  logic [COMPLETIONS-1:0][ADDR_WIDTH+311:0] waiting_request;
+  logic [COMPLETIONS-1:0][ADDR_WIDTH+coherence_pkg::ChDBits-1:0] waiting_request;
   logic [COMPLETIONS-1:0][ADDR_WIDTH-1:0] waiting_addr;
   logic [COMPLETIONS-1:0][3:0] waiting_opcode;
   logic retry_valid, retry_park, pin_valid;
@@ -296,7 +324,7 @@ module coherence_home #(
   logic work_counted;
   logic [RESULTS-1:0][WayBits-1:0] engine_way;
   logic [RESULTS-1:0][255:0] engine_image;
-  logic [RESULTS-1:0][ADDR_WIDTH+274:0] engine_result_payload;
+  logic [RESULTS-1:0][ADDR_WIDTH+coherence_pkg::ChGBits-1:0] engine_result_payload;
   logic [RESULTS-1:0][LINE_BYTES-1:0] engine_update_mask;
   logic [RESULTS-1:0][8*LINE_BYTES-1:0] engine_update_data;
   logic [Clients-1:0] tag_valid, tag_ready, read_valid, read_ready;
@@ -310,8 +338,8 @@ module coherence_home #(
   logic [Clients-1:0][TagPacketBits-1:0] tag_payload;
   logic [Clients-1:0][ReadPacketBits-1:0] read_payload;
   logic [Clients-1:0][UpdatePacketBits-1:0] update_payload;
-  logic [Clients-1:0][ADDR_WIDTH+29:0] probe_payload;
-  logic [Clients-1:0][ADDR_WIDTH+10:0] ack_payload;
+  logic [Clients-1:0][ADDR_WIDTH+coherence_pkg::ChPBits-1:0] probe_payload;
+  logic [Clients-1:0][ADDR_WIDTH+coherence_pkg::ChWaBits-1:0] ack_payload;
   tag_packet_t tag_request;
   read_packet_t row_request;
   update_packet_t update_request;
@@ -319,7 +347,7 @@ module coherence_home #(
   logic update_request_valid, update_request_ready;
   logic probe_out_valid, ack_out_valid, result_valid, result_ready;
   logic [RESULTS-1:0] result_selected, result_match;
-  logic [ADDR_WIDTH+274:0] result_bits;
+  logic [ADDR_WIDTH+coherence_pkg::ChGBits-1:0] result_bits;
   logic result_take;
   logic [ADDR_WIDTH+29:0] probe_out;
   logic [ADDR_WIDTH+10:0] ack_out;
@@ -359,6 +387,18 @@ module coherence_home #(
   // an engine's data valid is one flop.
   logic [(1<<TokenBits)-1:0] array_data_valid_onehot;
   logic [8*LINE_BYTES-1:0] array_data;
+  // RVY tag state, unused without RVY: the row's tags, each engine's update
+  // tags and image sector tags, the grant image's tags, each fill's image
+  // tags, the forward buffer's tags, each write-back slot's tags and the
+  // memory request's tags.
+  logic [LineTags-1:0] array_ctag;
+  logic [RESULTS-1:0][LineTags-1:0] engine_update_ctag;
+  logic [RESULTS-1:0][1:0] engine_image_ctag;
+  logic [1:0] image_ctag, forward_ctag, forward_ctag_q;
+  logic [FILLS-1:0][LineTags-1:0] fill_ctag_q;
+  logic [NUM_WB-1:0][LineTags-1:0] wb_ctag_q, wb_held_ctag_q;
+  logic [1:0] wb_reply_ctag_q;
+  logic [LineTags-1:0] memory_ctag_out;
   logic decision_engine, decision_put;
   (* keep = "true" *) logic decision_blocked, victim_blocked;
   logic hit_pre, decision_hit, decision_join, decision_retry;
@@ -465,9 +505,9 @@ module coherence_home #(
   coh_g_t forward_result;
   logic [255:0] forward_data, forward_data_q;
   logic [FILLS-1:0] fill_wake;
-  logic [FILLS-1:0][ADDR_WIDTH+29:0] fill_probe;
+  logic [FILLS-1:0][ADDR_WIDTH+coherence_pkg::ChPBits-1:0] fill_probe;
   // Held packets are stored as plain vectors and read through typed views.
-  logic [ADDR_WIDTH+10:0] fill_ack_q[FILLS];
+  logic [ADDR_WIDTH+coherence_pkg::ChWaBits-1:0] fill_ack_q[FILLS];
   logic [NUM_WB-1:0] wb_valid_q, wb_frozen_q, wb_sent_q;
   logic [ADDR_WIDTH-1:0] wb_addr_q[NUM_WB];
   // The latest reply and its destination complete the current image.
@@ -477,7 +517,7 @@ module coherence_home #(
   logic [NUM_WB-1:0][LINE_BYTES/32-1:0] wb_take_reply_q;
   logic [8*LINE_BYTES-1:0] wb_held_q[NUM_WB];
   logic [8*LINE_BYTES-1:0] wb_data_q[NUM_WB];
-  logic [ADDR_WIDTH+259:0] put_q[Puts];
+  logic [ADDR_WIDTH+coherence_pkg::ChWBits-1:0] put_q[Puts];
   logic [Puts-1:0] put_maintenance;
   logic [Puts-1:0][ADDR_WIDTH-1:0] put_addr;
   logic [Puts-1:0][WayBits-1:0] put_way_q;
@@ -603,6 +643,18 @@ module coherence_home #(
     for (int engine = 0; engine < RESULTS; engine++)
     image_data |= {256{image_select[engine]}} & engine_image[engine];
   end
+  if (RVY) begin : gen_image_ctag
+    // Loop index in the named block (no unnamed scope): the build without RVY
+    // keeps its scope numbering.
+    always_comb begin : image_ctag_select
+      int engine;
+      image_ctag = {2{image_select[RESULTS]}} & forward_ctag_q;
+      for (engine = 0; engine < RESULTS; engine++)
+      image_ctag |= {2{image_select[engine]}} & engine_image_ctag[engine];
+    end
+  end else begin : gen_no_image_ctag
+    assign image_ctag = '0;
+  end
   coherence_home_completions #(
       .ADDR_WIDTH(ADDR_WIDTH),
       .LINE_BYTES(LINE_BYTES),
@@ -614,7 +666,8 @@ module coherence_home #(
       .FAST_TAG_LAUNCH(FAST_TAG_LAUNCH),
       .D_DATA_LATE(D_DATA_LATE),
       .FAST_D(FAST_D),
-      .RESULT_BY_ENGINE(1'b1)
+      .RESULT_BY_ENGINE(1'b1),
+      .DMA_READ_TAGS(DMA_READ_TAGS)
   ) completions (
       .i_clk,
       .i_rst(rst_leaf[RstLeafCompletions]),
@@ -653,6 +706,7 @@ module coherence_home #(
       .o_image_index(image_index),
       .o_image_select(image_select),
       .i_image_data(image_data),
+      .i_image_ctag(image_ctag),
       .i_forward_valid(forward_valid),
       .o_forward_ready(forward_ready),
       .i_forward_slots(forward_slots),
@@ -720,7 +774,8 @@ module coherence_home #(
     coherence_home_engine #(
         .ADDR_WIDTH(ADDR_WIDTH),
         .LINE_BYTES(LINE_BYTES),
-        .WAYS(WAYS)
+        .WAYS(WAYS),
+        .RVY(RVY)
     ) service (
         .i_clk,
         .i_rst(rst_leaf[RstLeafService + engine]),
@@ -751,6 +806,7 @@ module coherence_home #(
         .o_way(engine_way[engine]),
         .i_data_valid(array_data_valid_onehot[engine]),
         .i_data(array_data),
+        .i_data_ctag(array_ctag),
         .o_p_valid(probe_valid[engine]),
         .i_p_ready(probe_ready[engine]),
         .o_p(probe_payload[engine]),
@@ -764,11 +820,13 @@ module coherence_home #(
         .i_update_ready(update_ready[engine]),
         .o_update_mask(engine_update_mask[engine]),
         .o_update_data(engine_update_data[engine]),
+        .o_update_ctag(engine_update_ctag[engine]),
         .i_updated(array_updated && array_updated_token == TokenBits'(engine)),
         .o_result_valid(engine_result[engine]),
         .i_result_ready(engine_result_ready[engine]),
         .o_result(engine_result_payload[engine]),
         .o_image(engine_image[engine]),
+        .o_image_ctag(engine_image_ctag[engine]),
 `ifdef COHERENCE_HOME_CONTROL
         .o_tag_owner(f_tag_owner[engine]),
         .o_unpinned_owner(f_engine_unpinned[engine]),
@@ -838,6 +896,9 @@ module coherence_home #(
       |engine_update_mask[engine],
       engine_update_mask[engine],
       engine_update_data[engine]
+`ifdef FROST_RVY
+      , engine_update_ctag[engine]
+`endif
     };
   end
   // Every offering engine's result is taken on its offer cycle: the
@@ -865,7 +926,8 @@ module coherence_home #(
   always_comb begin
     result_bits = '0;
     for (int engine = 0; engine < int'(RESULTS); engine++)
-    result_bits |= {(ADDR_WIDTH + 275) {result_selected[engine]}} & engine_result_payload[engine];
+    result_bits |= {(ADDR_WIDTH + coherence_pkg::ChGBits) {result_selected[engine]}} &
+        engine_result_payload[engine];
   end
   assign result = coh_g_t'(result_bits);
   coherence_d_arbiter #(
@@ -926,7 +988,7 @@ module coherence_home #(
       .o_payload(update_request)
   );
   coherence_d_arbiter #(
-      .WIDTH(ADDR_WIDTH + 30),
+      .WIDTH(ADDR_WIDTH + coherence_pkg::ChPBits),
       .PORTS(Clients),
       .HOLD_VALID(1)
   ) probe_arbiter (
@@ -944,7 +1006,7 @@ module coherence_home #(
       .o_payload(probe_out)
   );
   coherence_d_arbiter #(
-      .WIDTH(ADDR_WIDTH + 11),
+      .WIDTH(ADDR_WIDTH + coherence_pkg::ChWaBits),
       .PORTS(Clients),
       .HOLD_VALID(1)
   ) ack_arbiter (
@@ -1042,7 +1104,8 @@ module coherence_home #(
       .WAYS(WAYS),
       .TOKEN_BITS(TokenBits),
       .ULTRA(ULTRA),
-      .SIM_FAST_MAINT(SIM_FAST_MAINT)
+      .SIM_FAST_MAINT(SIM_FAST_MAINT),
+      .RVY(RVY)
   ) array (
       .i_clk,
       .i_rst(rst_leaf[RstLeafArray]),
@@ -1079,6 +1142,7 @@ module coherence_home #(
       .o_read_token(array_data_token),
       .o_read_valid_onehot(array_data_valid_onehot),
       .o_read_data(array_data),
+      .o_read_ctag(array_ctag),
       .i_update_valid(update_request_valid && run),
       .o_update_ready(update_request_ready),
       .i_update_addr(update_request.addr),
@@ -1088,6 +1152,7 @@ module coherence_home #(
       .i_update_has_data(update_request.has_data),
       .i_update_mask(update_request.mask),
       .i_update_data(update_request.data),
+      .i_update_ctag(`FROST_COH_FIELD_OF(update_request, ctag)),
       .i_update_token(update_request.token),
       .o_updated(array_updated),
 `ifdef COHERENCE_HOME_CONTROL
@@ -1689,9 +1754,12 @@ module coherence_home #(
     localparam int unsigned Client = RESULTS + FILLS + put;
     coh_w_t  packet;
     coh_wa_t ack;
+    // RVY: a PutM replaces its sector's tags with the put's.
+    logic [LineTags-1:0] put_ctag;
     assign packet = put_q[put];
     assign put_maintenance[put] = packet.maintenance;
     wire upper = LINE_BYTES == 64 && packet.addr[5];
+    assign put_ctag = LineTags'(`FROST_COH_CTAG_OF(packet)) << (upper ? 2 : 0);
     assign put_addr[put] = packet.addr;
     assign tag_valid[Client] = run && put_phase_q[put] == PutLookup;
     assign tag_payload[Client] = {TokenBits'(Client), put_addr[put]};
@@ -1709,6 +1777,9 @@ module coherence_home #(
       1'b1,
       LINE_BYTES'(32'hffff_ffff) << (upper ? 32 : 0),
       (8 * LINE_BYTES)'(packet.data) << (upper ? 256 : 0)
+`ifdef FROST_RVY
+      , put_ctag
+`endif
     };
     assign ack_valid[Client] = run && put_phase_q[put] == PutAck;
     assign ack_payload[Client] = ack;
@@ -1843,6 +1914,16 @@ module coherence_home #(
     assign image_next = zero_clear_q[fill] ? '0 : image_take ? i_mem_resp_data : fill_image_q[fill];
 `endif
     always_ff @(posedge i_clk) if (!rst_self) fill_image_q[fill] <= image_next;
+    // RVY: the image's tags follow its bytes: the response's tags (zero with
+    // an error), or zero for a zero fill.
+    if (RVY) begin : gen_fill_ctag
+      always_ff @(posedge i_clk)
+        if (!rst_self)
+          fill_ctag_q[fill] <= zero_clear_q[fill] ? '0 :
+              image_take ? i_mem_resp_ctag : fill_ctag_q[fill];
+    end else begin : gen_no_fill_ctag
+      assign fill_ctag_q[fill] = '0;
+    end
 `ifdef HOME_SEAT_NEXT_LOCAL_PROOF
     // The image's reference next state: the response, then the registered
     // zero clear, held through reset.
@@ -2081,6 +2162,9 @@ module coherence_home #(
       fill_install_q,
       {LINE_BYTES{fill_install_q}},
       fill_image_q[fill] & {(8 * LINE_BYTES) {fill_install_q}}
+`ifdef FROST_RVY
+      , fill_ctag_q[fill] & {LineTags{fill_install_q}}
+`endif
     };
     // A successful fill wakes its waiters once, on the first cycle after the
     // array accepts its install update. Seat admission is closed from then
@@ -2360,6 +2444,23 @@ module coherence_home #(
     else if (forward_accept) forward_later_q <= forward_after(forward_pick);
   end
 
+  if (RVY) begin : gen_forward_ctag
+    // Loop index in the named block (no unnamed scope): the build without RVY
+    // keeps its scope numbering.
+    always_comb begin : forward_ctag_select
+      int fill;
+      forward_ctag = '0;
+      for (fill = 0; fill < FILLS; fill++)
+      if (forward_pick[fill])
+        forward_ctag |= 2'(fill_ctag_q[fill] >>
+            (LINE_BYTES == 64 && fill_primary_upper_q[fill] ? 2 : 0));
+    end
+    always_ff @(posedge i_clk) if (forward_accept) forward_ctag_q <= forward_ctag;
+  end else begin : gen_no_forward_ctag
+    assign forward_ctag   = '0;
+    assign forward_ctag_q = '0;
+  end
+
   for (genvar fill = 0; fill < FILLS; fill++) begin : gen_fill_memory
     assign memory_valid[fill]   = run && fill_phase_q[fill] != FillFree && !fill_sent_q[fill];
     assign memory_payload[fill] = {1'b0, fill_addr_q[fill], {(8 * LINE_BYTES) {1'b0}}, 5'(fill)};
@@ -2429,6 +2530,16 @@ module coherence_home #(
   always_ff @(posedge i_clk) begin
     if (!memory_out_valid) memory_out <= memory_payload[memory_pick];
   end
+  // RVY: the request's tags load with its payload: a write-back's slot tags,
+  // zero for a fill's read.
+  if (RVY) begin : gen_memory_ctag
+    always_ff @(posedge i_clk)
+      if (!memory_out_valid)
+        memory_ctag_out <= int'(memory_pick) >= FILLS ?
+            wb_held_ctag_q[int'(memory_pick) - FILLS] : '0;
+  end else begin : gen_no_memory_ctag
+    assign memory_ctag_out = '0;
+  end
 `ifdef HOME_CAPTURE_LOCAL_PROOF
   // The memory packet agrees with a register loaded only on admission.
   // Reset may recur at any point; comparison starts after its first edge.
@@ -2461,6 +2572,11 @@ module coherence_home #(
       wb_reply_run_q <= run;
       wb_take_reply_q <= wb_take_reply;
     end
+  end
+  if (RVY) begin : gen_wb_reply_ctag
+    always_ff @(posedge i_clk) if (!rst_self) wb_reply_ctag_q <= `FROST_COH_CTAG_OF(reply);
+  end else begin : gen_no_wb_reply_ctag
+    assign wb_reply_ctag_q = '0;
   end
   for (genvar wb = 0; wb < NUM_WB; wb++) begin : gen_wb_capture
     for (genvar sector = 0; sector < LINE_BYTES / 32; sector++) begin : gen_sector
@@ -2513,11 +2629,26 @@ module coherence_home #(
           run && wb_take_reply[wb][sector] ? reply.data :
           run && wb_take_array[wb][sector] ? array_data[sector*256+:256] : f_image;
 `endif
+      // A pending dirty reply overrides the held tags of exactly the
+      // sector it supplies. The frozen memory packet uses the held copy.
+      if (RVY) begin : gen_wb_ctag
+        always_ff @(posedge i_clk) begin
+          if (!rst_self)
+            wb_held_ctag_q[wb][2*sector+:2] <= take_array ? array_ctag[2*sector+:2] :
+                wb_ctag_q[wb][2*sector+:2];
+        end
+        assign wb_ctag_q[wb][2*sector+:2] = wb_reply_run_q && wb_take_reply_q[wb][sector] ?
+            wb_reply_ctag_q : wb_held_ctag_q[wb][2*sector+:2];
+      end else begin : gen_no_wb_ctag
+        assign wb_held_ctag_q[wb][2*sector+:2] = '0;
+        assign wb_ctag_q[wb][2*sector+:2] = '0;
+      end
     end
   end
   // The AXI bridge can keep running through a CPU reset.
   assign o_mem_req_valid = memory_out_valid && !rst_self;
   assign {o_mem_req_write, o_mem_req_addr, o_mem_req_data, o_mem_req_id} = memory_out;
+  assign o_mem_req_ctag = memory_ctag_out & {LineTags{o_mem_req_write}};
   assign o_mem_req_mask = {LINE_BYTES{o_mem_req_write}};
   always_ff @(posedge i_clk) begin
     if (rst_self) begin

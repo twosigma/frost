@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rvy_access_equiv_access_cbo_bmc]": {
+    "seconds": 37.48,
+    "source": "local-rvy-formal"
+  }
+}

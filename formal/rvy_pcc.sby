@@ -1,0 +1,52 @@
+[tasks]
+bmc
+cover
+hybrid_bmc hybrid
+hybrid_cover hybrid
+
+[options]
+bmc: mode bmc
+bmc: depth 8
+cover: mode cover
+cover: depth 8
+hybrid_bmc: mode bmc
+hybrid_bmc: depth 8
+hybrid_cover: mode cover
+hybrid_cover: depth 8
+
+[engines]
+smtbmc boolector
+
+[script]
+# The RVY PCC (rvy_pcc), built with FROST_RVY=1 and an 8-entry ROB tag
+# space: the PCC changes only at an install, each install writes what the
+# Sail's trap entry, xRET and capability JALR write (xRET unseals, a JALR
+# target keeps its tag only when unsealed and representable), the head's
+# side RAM entry is the last one written for its tag, the PCC stays well
+# formed with fetch-check operands matching it (from the cycle after a trap,
+# Debug Mode or xRET install, decoded from the installed registers), a trap
+# in a JALR's install cycle saves the JALR's PCC, and the core stays in
+# Capability Pointer Mode. The hybrid tasks build it with Zyhybrid
+# (FROST_RVY_HYBRID=1): a committing YMODESW also installs, setting P alone,
+# the pointer mode is the PCC's while the Y enable is set and Integer
+# Pointer Mode otherwise, a cycle later, and Debug Mode's root takes P from
+# drootc.
+~hybrid: read_slang --top rvy_pcc --single-unit -DFORMAL -DFROST_RVY=1 -GTAG_W=3 riscv_pkg.sv rvy_pcc.sv
+hybrid: read_slang --top rvy_pcc --single-unit -DFORMAL -DFROST_RVY=1 -DFROST_RVY_HYBRID=1 -GTAG_W=3 riscv_pkg.sv rvy_pcc.sv
+hierarchy -top rvy_pcc
+script free_undefined.ys
+prep -top rvy_pcc -flatten
+# RVY: each task's assert and cover counts after its script.
+bmc: select -assert-count 13 t:$check r:FLAVOR=assert %i
+bmc: select -assert-count 4 t:$check r:FLAVOR=cover %i
+cover: select -assert-count 13 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 4 t:$check r:FLAVOR=cover %i
+hybrid_bmc: select -assert-count 15 t:$check r:FLAVOR=assert %i
+hybrid_bmc: select -assert-count 6 t:$check r:FLAVOR=cover %i
+hybrid_cover: select -assert-count 15 t:$check r:FLAVOR=assert %i
+hybrid_cover: select -assert-count 6 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/cpu_ooo/rvy/rvy_pcc.sv
+free_undefined.ys

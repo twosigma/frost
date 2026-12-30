@@ -3,15 +3,20 @@
 # Ssnpm pointer masking: the base-register transform at MEM_RS issue gives
 # every address consumer the ignore transformation's result (Sv39 canonical
 # check, Bare PMA decodes, xtval), and senvcfg.PMM's WARL legalization.
-# Combinational, so one BMC step covers every input.
+# Combinational, so one BMC step covers every input. The hybrid tasks add the
+# ddc check of an Integer Pointer Mode access under masking.
 [tasks]
 bmc
 bmc_ddr31
 bmc_ddr36
 bmc_ddr37
+hybrid_bmc hybrid
+hybrid_cover hybrid
 
 [options]
-mode bmc
+~hybrid: mode bmc
+hybrid_bmc: mode bmc
+hybrid_cover: mode cover
 depth 1
 
 [engines]
@@ -21,13 +26,16 @@ smtbmc boolector
 bmc_ddr31: verilog_defines -D FROST_DDR_CAPACITY_LOG2_BYTES=31
 bmc_ddr36: verilog_defines -D FROST_DDR_CAPACITY_LOG2_BYTES=36
 bmc_ddr37: verilog_defines -D FROST_DDR_CAPACITY_LOG2_BYTES=37
-read -formal -sv riscv_pkg.sv
-read -formal -sv ma_pkg.sv
-read -formal -sv pointer_masking.sv
+~hybrid: read -formal -sv riscv_pkg.sv
+~hybrid: read -formal -sv ma_pkg.sv
+~hybrid: read -formal -sv pointer_masking.sv
+hybrid: read_slang --top pointer_masking --single-unit -DFORMAL -DFROST_RVY=1 -DFROST_RVY_HYBRID=1 riscv_pkg.sv ma_pkg.sv pointer_masking.sv
 hierarchy -top pointer_masking
 script free_undefined.ys
 prep -top pointer_masking
-select -assert-count 18 t:$check r:FLAVOR=assert %i
+~hybrid: select -assert-count 18 t:$check r:FLAVOR=assert %i
+hybrid: select -assert-count 28 t:$check r:FLAVOR=assert %i
+hybrid: select -assert-count 11 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

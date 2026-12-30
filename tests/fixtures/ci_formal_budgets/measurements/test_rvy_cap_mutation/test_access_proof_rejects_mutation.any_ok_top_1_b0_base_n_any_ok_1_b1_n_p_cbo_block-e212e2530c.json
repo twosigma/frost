@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_access_proof_rejects_mutation[any_ok = (top > {1'b0, base}) &&\\n-any_ok = 1'b1 &&\\n-p_cbo_block]": {
+    "seconds": 0.49,
+    "source": "local-rvy-formal"
+  }
+}

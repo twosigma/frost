@@ -25,6 +25,11 @@ from cocotb_tests.cache.test_coherence_home import unpack
 from cocotb_tests.cpu_structs import PTW_RESP_FIELDS
 from utils.packed_structs import assert_port_width, unpack_struct
 
+from config import RVY
+
+# RVY capability tags at the end of the D, R, W and G payloads.
+CTAG_BITS = 2 if RVY else 0
+
 
 class Readers:
     """Track reader responses separately from coherent identity ownership."""
@@ -79,11 +84,11 @@ class Readers:
             if s["line_ready"]:
                 self.reserve(2, self.pte_reads.popleft(), self.get("line_id"))
         if s["d_valid"]:
-            d = unpack(s["d"], (4, 9, 32, 5, 3, 32, 1, 1, 1, 256))
+            d = unpack(s["d"], (4, 9, 32, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS))
             q = d[1]
             assert q in self.slots and q not in self.live, ("unowned D", d)
             addr, ident, mshr = self.slots[q]
-            assert d == (5 if mshr >= 0 else 6, q, addr, 0, 0, 0, 0, 0, 0, 0), d
+            assert d == (5 if mshr >= 0 else 6, q, addr, 0, 0, 0, 0, 0, 0, 0, 0), d
             if self.get("i_d_ready"):
                 used = {r["tid"] for r in self.live.values()}
                 while self.next_tid in used:
@@ -166,7 +171,7 @@ class Readers:
                 self.if_ids.append(s["if_id"])
             self.accept_readers(s)
             if self.get("i_g_valid") and s["g_ready"]:
-                g = unpack(self.get("i_g"), (3, 9, 6, 32, 256, 1))
+                g = unpack(self.get("i_g"), (3, 9, 6, 32, 256, 1, CTAG_BITS))
                 record = self.live[g[1]]
                 assert not record["granted"] and record["addr"] == g[3]
                 assert (g[0], g[2], g[4]) == (3, record["tid"], record["data"])
@@ -260,7 +265,13 @@ class Readers:
         tid = record["tid"]
         data = record["data"]
         g = pack(
-            (3, 3), (9, q), (6, tid), (32, record["addr"]), (256, data), (1, error)
+            (3, 3),
+            (9, q),
+            (6, tid),
+            (32, record["addr"]),
+            (256, data),
+            (1, error),
+            (CTAG_BITS, 0),
         )
         s = await self.step(g_valid=1, g=g)
         assert s["g_ready"]
@@ -431,11 +442,13 @@ async def two_refills_fence_and_reversed_completion(dut: Any) -> None:
     await b.wait(lambda _: len(b.demands) == 2)
     assert set(b.live) == {0x20, 0x22} and not b.responses
     for q, addr in ((0x24, 0x80000000), (0x40, 0x80000000)):
-        g = pack((3, 0), (9, q), (6, 0), (32, addr), (256, 0), (1, 0))
+        g = pack((3, 0), (9, q), (6, 0), (32, addr), (256, 0), (1, 0), (CTAG_BITS, 0))
         assert not (await b.step(g_valid=1, g=g))["g_ready"]
     # Readiness matches the waiting q independently of the G address.
     for q in (0x20, 0x22):
-        g = pack((3, 0), (9, q), (6, 0), (32, 0x80000080), (256, 0), (1, 0))
+        g = pack(
+            (3, 0), (9, q), (6, 0), (32, 0x80000080), (256, 0), (1, 0), (CTAG_BITS, 0)
+        )
         assert (await b.step(g_valid=0, g=g))["g_ready"]
     await b.step(g_valid=0)
     await b.step(fence=1)
@@ -542,7 +555,15 @@ async def walk_errors_discard_and_retry_with_release_held(dut: Any) -> None:
                 # Each read takes an idle walker slot.
                 q = b.demands[-1][1]
                 assert q in (0x40, 0x42)
-                g = pack((3, 0), (9, q), (6, 0), (32, 0x80000080), (256, 0), (1, 0))
+                g = pack(
+                    (3, 0),
+                    (9, q),
+                    (6, 0),
+                    (32, 0x80000080),
+                    (256, 0),
+                    (1, 0),
+                    (CTAG_BITS, 0),
+                )
                 assert (await b.step(g_valid=0, g=g))["g_ready"]
                 if level == depth:
                     await b.step(discard=int(discarded))

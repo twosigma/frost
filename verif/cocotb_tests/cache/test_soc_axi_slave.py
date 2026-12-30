@@ -14,6 +14,7 @@
 
 """Check AXI decoder READY paths, channel ownership, narrow lanes and completion."""
 
+import os
 import random
 from itertools import permutations
 from typing import Any
@@ -22,6 +23,9 @@ import cocotb
 from cocotb.triggers import Timer
 
 from cocotb_tests.axi.axi_models import check_ready_path
+
+# The lane with capability tags (soc_axi_slave RVY=1).
+TAGS = os.environ.get("FROST_AXI_SLAVE_TAGS") == "1"
 
 
 class Bench:
@@ -68,6 +72,7 @@ class Bench:
         names += [
             prefix + field for prefix, fields in groups.items() for field in fields
         ]
+        names += ["local_wdata_hi", "local_wstrb_hi", "local_wtag", "ddr_axi_wuser"]
         s = {name: int(getattr(self.dut, "o_" + name).value) for name in names}
         # CPU and local offers sampled just before a synchronous reset edge
         # are discarded on that edge, even when the receiver is stalled.
@@ -644,3 +649,105 @@ async def next_w_during_stalled_ddr_aw(dut: Any) -> None:
     assert not s["local_error"] and not s["ddr_axi_wvalid"]
     s = await b.step(axi_awvalid=0, local_resp_valid=1, axi_bready=1)
     assert s["axi_bvalid"] and s["axi_bid"] == 33 and b.local_count == 1
+
+
+def _check_tagged(dut: Any) -> None:
+    """Check that the build has the capability window and tagged DDR lines."""
+    assert int(dut.RVY.value) == 1 and int(dut.LOCAL_CAP_BYTES.value) != 0
+
+
+_BEAT = int.from_bytes(bytes(range(64)), "little")
+_NEXT_BEAT = _BEAT ^ ((1 << 512) - 1)
+
+
+@cocotb.test(skip=not TAGS)
+@cocotb.parametrize(granule=range(4), tag=[0, 1])
+async def held_capability_write_keeps_its_beat(
+    dut: Any, granule: int, tag: int
+) -> None:
+    """Hold a capability write's W beat while the raw W channel offers another.
+
+    The write's two dwords, all sixteen strobes and its tag are the held
+    beat's. The next beat, a byte write with the opposite tag, follows it.
+    """
+    _check_tagged(dut)
+    b = Bench(dut)
+    await b.reset()
+    address = 0x1000 + 16 * granule
+    users = tag << granule
+    # W comes first and waits in the skid for its address.
+    s = await b.step(
+        axi_wvalid=1,
+        axi_wdata=_BEAT,
+        axi_wstrb=0xFFFF << (16 * granule),
+        axi_wuser=users,
+    )
+    assert s["axi_wready"] and not s["local_valid"]
+    s = await b.step(
+        axi_wdata=_NEXT_BEAT,
+        axi_wstrb=1 << (16 * granule),
+        axi_wuser=users ^ 15,
+        axi_awvalid=1,
+        axi_awid=32,
+        axi_awaddr=address,
+        axi_awsize=4,
+    )
+    assert s["axi_awready"]
+    for ready in (0, 0, 1):
+        s = await b.step(axi_awvalid=0, local_ready=ready)
+        assert not s["axi_wready"]
+        assert s["local_valid"] and s["local_write"] and not s["local_error"]
+        assert (s["local_addr"], s["local_size"]) == (address, 4)
+        held = _BEAT >> (128 * granule) & ((1 << 128) - 1)
+        assert s["local_wdata_hi"] << 64 | s["local_wdata"] == held
+        assert s["local_wstrb_hi"] << 8 | s["local_wstrb"] == 0xFFFF
+        assert s["local_wtag"] == tag
+    # The next beat enters the skid and goes with its own address.
+    await b.step(local_ready=0, local_resp_valid=1, axi_bready=1)
+    await b.step(local_resp_valid=0, axi_wvalid=0, axi_wdata=0, axi_wstrb=0)
+    s = await b.step(axi_awvalid=1, axi_awsize=0, axi_wuser=0, local_ready=1)
+    assert s["local_valid"] and s["local_write"] and not s["local_error"]
+    assert s["local_wdata"] == _NEXT_BEAT >> (128 * granule) & ((1 << 64) - 1)
+    assert (s["local_wstrb"], s["local_wstrb_hi"]) == (1, 0)
+    assert b.local_count == 2
+
+
+@cocotb.test(skip=not TAGS)
+async def held_ddr_line_keeps_its_tags(dut: Any) -> None:
+    """Hold a DDR line's W beat while the raw W channel offers the next line."""
+    _check_tagged(dut)
+    b = Bench(dut)
+    await b.reset()
+    full = (1 << 64) - 1
+    for tags in range(16):
+        s = await b.step(
+            axi_awvalid=1,
+            axi_awid=7,
+            axi_awaddr=0x80001000,
+            axi_awsize=6,
+            axi_wvalid=1,
+            axi_wdata=_BEAT,
+            axi_wstrb=full,
+            axi_wuser=tags,
+            ddr_axi_awready=0,
+            ddr_axi_wready=0,
+        )
+        assert s["axi_awready"] and s["axi_wready"]
+        for ready in (0, 0, 1):
+            s = await b.step(
+                axi_awvalid=0,
+                axi_wdata=_NEXT_BEAT,
+                axi_wuser=tags ^ 15,
+                ddr_axi_wready=ready,
+            )
+            assert s["ddr_axi_wvalid"] and not s["axi_wready"]
+            assert s["ddr_axi_wdata"] == _BEAT and s["ddr_axi_wuser"] == tags
+        # The next line is taken now, and its tags go with its own address.
+        s = await b.step(ddr_axi_awready=1, ddr_axi_wready=0)
+        assert s["axi_wready"] and s["ddr_axi_awvalid"] and not s["ddr_axi_wvalid"]
+        await b.step(
+            axi_awvalid=1, axi_wvalid=0, axi_wdata=0, axi_wuser=0, ddr_axi_awready=0
+        )
+        s = await b.step(axi_awvalid=0, ddr_axi_awready=1, ddr_axi_wready=1)
+        assert s["ddr_axi_wvalid"] and s["ddr_axi_wdata"] == _NEXT_BEAT
+        assert s["ddr_axi_wuser"] == tags ^ 15

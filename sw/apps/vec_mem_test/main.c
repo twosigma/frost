@@ -35,11 +35,18 @@
  *     at the end of low BRAM.
  *   - Speculative wrong-path squashes, misaligned scalar interleaving, and
  *     CLINT timer interrupts with register snapshots during vector traffic.
+ *
+ * The test also builds as RVY pure-capability code: ptr_asm.h has the
+ * spellings that differ, and pointer.h makes each pointer the test names by
+ * address (the DDR regions, the page tables, the virtual addresses of part 6,
+ * the bad pointers). Every expected value is the integer build's.
  */
 
 #include <stdint.h>
 
 #include "csr.h"
+#include "pointer.h"
+#include "ptr_asm.h"
 #include "trap.h"
 #include "uart.h"
 
@@ -94,9 +101,35 @@
 #define CBO_FLUSH_ASM(reg) ".insn i 0x0F, 2, x0, " reg ", 2\n"
 #define CBO_ZERO_ASM(reg) ".insn i 0x0F, 2, x0, " reg ", 4\n"
 
+#ifdef __CHERI_PURE_CAPABILITY__
+/* A capability is not a constant: main() makes these, REGION_BYTES each. */
+#define REGION_BYTES 0x4000ul
+static volatile uint8_t *buf;
+static uint8_t *ref;
+static volatile uint8_t *vrf_io;
+#else
 static volatile uint8_t *const buf = (volatile uint8_t *) DDR_BUF;
 static uint8_t *const ref = (uint8_t *) DDR_REF;
 static volatile uint8_t *const vrf_io = (volatile uint8_t *) DDR_VRF;
+#endif
+
+/* Assembly operands and instructions that differ between the builds:
+ *   ADDR_OPERAND(a, len)  an address the statement uses as a base register
+ *                         (the purecap build makes a pointer to len bytes)
+ *   PTR_ADD_ASM           add an integer register to a pointer register
+ *   MMIO_PTR(reg, tmp)    make the address in reg a pointer, from the root
+ *                         (frost_purecap_root; PCC cannot write); the
+ *                         integer build needs nothing */
+#ifdef __CHERI_PURE_CAPABILITY__
+#define ADDR_OPERAND(a, len) "C"(frost_ptr((a), (len)))
+#define PTR_ADD_ASM "yadd"
+#define MMIO_PTR(reg, tmp)                                                                         \
+    "lgy " tmp ", frost_purecap_root\nly " tmp ", 0(" tmp ")\nyaddrw " reg ", " tmp ", " reg "\n"
+#else
+#define ADDR_OPERAND(a, len) "r"(a)
+#define PTR_ADD_ASM "add"
+#define MMIO_PTR(reg, tmp) ""
+#endif
 
 static int g_ok = 1;
 static int g_checks;
@@ -168,16 +201,16 @@ static void __attribute__((used, noreturn)) unexpected_trap_c(void)
 __attribute__((naked, aligned(4))) static void bounce_handler(void)
 {
     __asm__ volatile("csrr  t0, mcause\n"
-                     "la    t1, g_cause\n"
+                     "PTR_LA_DATA t1, g_cause\n"
                      "sd    t0, 0(t1)\n"
                      "csrr  t0, mepc\n"
-                     "la    t1, g_epc\n"
+                     "PTR_LA_DATA t1, g_epc\n"
                      "sd    t0, 0(t1)\n"
                      "csrr  t0, mtval\n"
-                     "la    t1, g_tval\n"
+                     "PTR_LA_DATA t1, g_tval\n"
                      "sd    t0, 0(t1)\n"
                      "csrr  t0, 0x008\n"
-                     "la    t1, g_vstart_trap\n"
+                     "PTR_LA_DATA t1, g_vstart_trap\n"
                      "sd    t0, 0(t1)\n"
                      "csrrw t0, mscratch, zero\n"
                      "beqz  t0, unexpected_trap_c\n"
@@ -188,22 +221,22 @@ __attribute__((naked, aligned(4))) static void bounce_handler(void)
 /* Whole-register helpers to seed/dump v8..v15, v0, and v24..v31 via DDR_VRF. */
 static void load_v8_group(const volatile uint8_t *src)
 {
-    __asm__ volatile(".insn r 0x07, 0, 0x71, x8, %0, x8" : : "r"(src) : "memory");
+    __asm__ volatile(".insn r 0x07, 0, 0x71, x8, %0, x8" : : PTR_ASM_REG(src) : "memory");
 }
 
 static void store_v8_group(volatile uint8_t *dst)
 {
-    __asm__ volatile(".insn r 0x27, 0, 0x71, x8, %0, x8" : : "r"(dst) : "memory");
+    __asm__ volatile(".insn r 0x27, 0, 0x71, x8, %0, x8" : : PTR_ASM_REG(dst) : "memory");
 }
 
 static void load_v0(const volatile uint8_t *src)
 {
-    __asm__ volatile(".insn r 0x07, 0, 0x01, x0, %0, x8" : : "r"(src) : "memory");
+    __asm__ volatile(".insn r 0x07, 0, 0x01, x0, %0, x8" : : PTR_ASM_REG(src) : "memory");
 }
 
 static void store_v0(volatile uint8_t *dst)
 {
-    __asm__ volatile(".insn r 0x27, 0, 0x01, x0, %0, x8" : : "r"(dst) : "memory");
+    __asm__ volatile(".insn r 0x27, 0, 0x01, x0, %0, x8" : : PTR_ASM_REG(dst) : "memory");
 }
 
 static uint64_t seed_word_for(uint8_t fill_byte, unsigned long w)
@@ -248,31 +281,31 @@ static void vle_v8(const volatile void *p, int width, int vm)
     if (vm) {
         switch (width) {
             case 0:
-                __asm__ volatile(".insn r 0x07, 0, 0x01, x8, %0, x0" : : "r"(p) : "memory");
+                __asm__ volatile(".insn r 0x07, 0, 0x01, x8, %0, x0" : : PTR_ASM_REG(p) : "memory");
                 break;
             case 5:
-                __asm__ volatile(".insn r 0x07, 5, 0x01, x8, %0, x0" : : "r"(p) : "memory");
+                __asm__ volatile(".insn r 0x07, 5, 0x01, x8, %0, x0" : : PTR_ASM_REG(p) : "memory");
                 break;
             case 6:
-                __asm__ volatile(".insn r 0x07, 6, 0x01, x8, %0, x0" : : "r"(p) : "memory");
+                __asm__ volatile(".insn r 0x07, 6, 0x01, x8, %0, x0" : : PTR_ASM_REG(p) : "memory");
                 break;
             default:
-                __asm__ volatile(".insn r 0x07, 7, 0x01, x8, %0, x0" : : "r"(p) : "memory");
+                __asm__ volatile(".insn r 0x07, 7, 0x01, x8, %0, x0" : : PTR_ASM_REG(p) : "memory");
                 break;
         }
     } else {
         switch (width) {
             case 0:
-                __asm__ volatile(".insn r 0x07, 0, 0x00, x8, %0, x0" : : "r"(p) : "memory");
+                __asm__ volatile(".insn r 0x07, 0, 0x00, x8, %0, x0" : : PTR_ASM_REG(p) : "memory");
                 break;
             case 5:
-                __asm__ volatile(".insn r 0x07, 5, 0x00, x8, %0, x0" : : "r"(p) : "memory");
+                __asm__ volatile(".insn r 0x07, 5, 0x00, x8, %0, x0" : : PTR_ASM_REG(p) : "memory");
                 break;
             case 6:
-                __asm__ volatile(".insn r 0x07, 6, 0x00, x8, %0, x0" : : "r"(p) : "memory");
+                __asm__ volatile(".insn r 0x07, 6, 0x00, x8, %0, x0" : : PTR_ASM_REG(p) : "memory");
                 break;
             default:
-                __asm__ volatile(".insn r 0x07, 7, 0x00, x8, %0, x0" : : "r"(p) : "memory");
+                __asm__ volatile(".insn r 0x07, 7, 0x00, x8, %0, x0" : : PTR_ASM_REG(p) : "memory");
                 break;
         }
     }
@@ -283,31 +316,31 @@ static void vse_v8(volatile void *p, int width, int vm)
     if (vm) {
         switch (width) {
             case 0:
-                __asm__ volatile(".insn r 0x27, 0, 0x01, x8, %0, x0" : : "r"(p) : "memory");
+                __asm__ volatile(".insn r 0x27, 0, 0x01, x8, %0, x0" : : PTR_ASM_REG(p) : "memory");
                 break;
             case 5:
-                __asm__ volatile(".insn r 0x27, 5, 0x01, x8, %0, x0" : : "r"(p) : "memory");
+                __asm__ volatile(".insn r 0x27, 5, 0x01, x8, %0, x0" : : PTR_ASM_REG(p) : "memory");
                 break;
             case 6:
-                __asm__ volatile(".insn r 0x27, 6, 0x01, x8, %0, x0" : : "r"(p) : "memory");
+                __asm__ volatile(".insn r 0x27, 6, 0x01, x8, %0, x0" : : PTR_ASM_REG(p) : "memory");
                 break;
             default:
-                __asm__ volatile(".insn r 0x27, 7, 0x01, x8, %0, x0" : : "r"(p) : "memory");
+                __asm__ volatile(".insn r 0x27, 7, 0x01, x8, %0, x0" : : PTR_ASM_REG(p) : "memory");
                 break;
         }
     } else {
         switch (width) {
             case 0:
-                __asm__ volatile(".insn r 0x27, 0, 0x00, x8, %0, x0" : : "r"(p) : "memory");
+                __asm__ volatile(".insn r 0x27, 0, 0x00, x8, %0, x0" : : PTR_ASM_REG(p) : "memory");
                 break;
             case 5:
-                __asm__ volatile(".insn r 0x27, 5, 0x00, x8, %0, x0" : : "r"(p) : "memory");
+                __asm__ volatile(".insn r 0x27, 5, 0x00, x8, %0, x0" : : PTR_ASM_REG(p) : "memory");
                 break;
             case 6:
-                __asm__ volatile(".insn r 0x27, 6, 0x00, x8, %0, x0" : : "r"(p) : "memory");
+                __asm__ volatile(".insn r 0x27, 6, 0x00, x8, %0, x0" : : PTR_ASM_REG(p) : "memory");
                 break;
             default:
-                __asm__ volatile(".insn r 0x27, 7, 0x00, x8, %0, x0" : : "r"(p) : "memory");
+                __asm__ volatile(".insn r 0x27, 7, 0x00, x8, %0, x0" : : PTR_ASM_REG(p) : "memory");
                 break;
         }
     }
@@ -422,11 +455,20 @@ static void test_unit_stride_geometry(void)
             vrf_io[256 + i] = (uint8_t) (0x10u + i);
         }
         load_v0(vrf_io);
-        __asm__ volatile(".insn r 0x07, 0, 0x01, x31, %0, x8" : : "r"(vrf_io + 256) : "memory");
+        __asm__ volatile(".insn r 0x07, 0, 0x01, x31, %0, x8"
+                         :
+                         : PTR_ASM_REG(vrf_io + 256)
+                         : "memory");
         setvl(~0ul, 0x00ul); /* e8, m1 */
-        __asm__ volatile(".insn r 0x07, 0, 0x01, x31, %0, x0" : : "r"(buf + 0x57) : "memory");
+        __asm__ volatile(".insn r 0x07, 0, 0x01, x31, %0, x0"
+                         :
+                         : PTR_ASM_REG(buf + 0x57)
+                         : "memory");
         store_v0(vrf_io + 512);
-        __asm__ volatile(".insn r 0x27, 0, 0x01, x31, %0, x8" : : "r"(vrf_io + 768) : "memory");
+        __asm__ volatile(".insn r 0x27, 0, 0x01, x31, %0, x8"
+                         :
+                         : PTR_ASM_REG(vrf_io + 768)
+                         : "memory");
         for (unsigned long i = 0; i < g_vlenb; i++) {
             check(vrf_io[512 + i] == (uint8_t) (0xE0u + i),
                   "v31 load does not wrap to v0",
@@ -447,13 +489,13 @@ static void test_unit_stride_geometry(void)
         setvl(~0ul, 0x03ul); /* e8, m8 */
         __asm__ volatile("csrr %0, minstret\n ld x0, 0(%2)\n csrr %1, minstret"
                          : "=&r"(c0), "=&r"(c1)
-                         : "r"(buf)
+                         : PTR_ASM_REG(buf)
                          : "memory");
         __asm__ volatile("csrr %0, minstret\n"
                          ".insn r 0x07, 0, 0x01, x8, %2, x0\n"
                          "csrr %1, minstret"
                          : "=&r"(c2), "=&r"(c3)
-                         : "r"(buf + 7)
+                         : PTR_ASM_REG(buf + 7)
                          : "memory");
         check((c3 - c2) == (c1 - c0), "vle8 m8 minstret", 0, c3 - c2, c1 - c0);
     }
@@ -523,9 +565,9 @@ static void test_whole_reg_and_mask(void)
 
     /* vl1re8, vl2re16, vl4re32, vl8re64 + vs1r, vs2r, vs4r, vs8r across page boundary */
     seed_v8_group(0x5Au);
-    __asm__ volatile(".insn r 0x07, 0, 0x01, x8, %0, x8" : : "r"(buf + 0xff9) : "memory");
-    __asm__ volatile(".insn r 0x07, 5, 0x11, x10, %0, x8" : : "r"(buf + 0x113) : "memory");
-    __asm__ volatile(".insn r 0x07, 6, 0x31, x12, %0, x8" : : "r"(buf + 0xfe4) : "memory");
+    __asm__ volatile(".insn r 0x07, 0, 0x01, x8, %0, x8" : : PTR_ASM_REG(buf + 0xff9) : "memory");
+    __asm__ volatile(".insn r 0x07, 5, 0x11, x10, %0, x8" : : PTR_ASM_REG(buf + 0x113) : "memory");
+    __asm__ volatile(".insn r 0x07, 6, 0x31, x12, %0, x8" : : PTR_ASM_REG(buf + 0xfe4) : "memory");
     store_v8_group(dump);
     for (unsigned long i = 0; i < g_vlenb; i++)
         check(dump[i] == ref[0xff9 + i], "vl1re8 under vill", i, dump[i], ref[0xff9 + i]);
@@ -545,7 +587,7 @@ static void test_whole_reg_and_mask(void)
     /* Whole-register load with vstart > 0 at EEW=16 (vl2re16.v skips vstart * 2 bytes). */
     seed_v8_group(0xC3u);
     wr_vstart(3);
-    __asm__ volatile(".insn r 0x07, 5, 0x11, x8, %0, x8" : : "r"(buf + 0x205) : "memory");
+    __asm__ volatile(".insn r 0x07, 5, 0x11, x8, %0, x8" : : PTR_ASM_REG(buf + 0x205) : "memory");
     check(rd_vstart() == 0, "vl2re16 clears vstart", 0, rd_vstart(), 0);
     store_v8_group(dump);
     for (unsigned long i = 0; i < 2u * g_vlenb; i++) {
@@ -554,7 +596,7 @@ static void test_whole_reg_and_mask(void)
     }
 
     /* Whole-register stores vs1r, vs2r, vs4r, vs8r across unaligned offsets. */
-    __asm__ volatile(".insn r 0x27, 0, 0x31, x12, %0, x8" : : "r"(buf + 0x1fd7) : "memory");
+    __asm__ volatile(".insn r 0x27, 0, 0x31, x12, %0, x8" : : PTR_ASM_REG(buf + 0x1fd7) : "memory");
     for (unsigned long i = 0; i < 4u * g_vlenb; i++)
         ref[0x1fd7 + i] = dump[4u * g_vlenb + i];
     for (unsigned long i = 0x1fd0; i < 0x1fd7 + 4u * g_vlenb + 8u; i++) {
@@ -573,7 +615,10 @@ static void test_whole_reg_and_mask(void)
         seed_v8_group(0x7Eu);
         if (k == 1)
             wr_vstart(1); /* vlm.v indexes bytes: skip byte 0 */
-        __asm__ volatile(".insn r 0x07, 0, 0x01, x8, %0, x11" : : "r"(buf + 0x311 + k) : "memory");
+        __asm__ volatile(".insn r 0x07, 0, 0x01, x8, %0, x11"
+                         :
+                         : PTR_ASM_REG(buf + 0x311 + k)
+                         : "memory");
         check(rd_vstart() == 0, "vlm clears vstart", k, rd_vstart(), 0);
         store_v8_group(dump);
         unsigned long start_b = (k == 1) ? 1ul : 0ul;
@@ -585,7 +630,10 @@ static void test_whole_reg_and_mask(void)
         /* vsm.v back to memory */
         setvl(vls[k], 0x03ul);
         unsigned long moff = 0x1603ul + k * 97ul;
-        __asm__ volatile(".insn r 0x27, 0, 0x01, x8, %0, x11" : : "r"(buf + moff) : "memory");
+        __asm__ volatile(".insn r 0x27, 0, 0x01, x8, %0, x11"
+                         :
+                         : PTR_ASM_REG(buf + moff)
+                         : "memory");
         for (unsigned long b = 0; b < evl; b++)
             ref[moff + b] = dump[b];
         for (unsigned long b = 0; b < g_vlenb + 8u; b++)
@@ -666,7 +714,7 @@ static void test_mask_vstart_and_vs(void)
     g_checks++;
 
     /* Zero-active accesses on unmapped/non-canonical pointer must NOT fault! */
-    const volatile void *bad_ptr = (const volatile void *) 0xDEAD000000000000ul;
+    const volatile void *bad_ptr = frost_ptr(0xDEAD000000000000ul, 64);
     g_cause = ~0ul;
 
     /* (a) vl == 0: VLOAD dirties VS; VSTORE with vstart==0 keeps VS Clean. */
@@ -728,12 +776,12 @@ static void test_mask_vstart_and_vs(void)
         g_epc = g_vstart_trap = ~0ul;                                                              \
         g_cause = ~0ul;                                                                            \
         g_tval = ~0ul;                                                                             \
-        __asm__ volatile("la t0, 2f\n csrw mscratch, t0\n"                                         \
-                         "la %0, 1f\n"                                                             \
+        __asm__ volatile("PTR_LA t0, 2f\n csrw mscratch, t0\n"                                     \
+                         "PTR_LA %0, 1f\n"                                                         \
                          "1:\n" asm_body "\n"                                                      \
                          "2:\n csrw mscratch, zero\n"                                              \
                          : "=&r"(exp_epc__)                                                        \
-                         : "r"(ptr)                                                                \
+                         : PTR_ASM_REG(ptr)                                                        \
                          : "t0", "t1", "memory");                                                  \
         if (g_cause != ~0ul)                                                                       \
             check(g_epc == exp_epc__, "trap instruction", g_cause, g_epc, exp_epc__);              \
@@ -742,8 +790,8 @@ static void test_mask_vstart_and_vs(void)
 
 static void expect_illegal(const char *what, unsigned long epc)
 {
-    uint32_t lo = *(const uint16_t *) epc;
-    uint32_t hi = *(const uint16_t *) (epc + 2ul);
+    uint32_t lo = *(const uint16_t *) frost_ptr(epc, 2);
+    uint32_t hi = *(const uint16_t *) frost_ptr(epc + 2ul, 2);
     uint32_t insn = lo | (hi << 16);
     check(g_cause == CAUSE_ILLEGAL && g_epc == epc && g_tval == (unsigned long) insn,
           what,
@@ -839,7 +887,7 @@ static void test_ordering(void)
                          "sb %5, 127(%0)\n"
                          ".insn r 0x07, 0, 0x01, x8, %0, x0\n"
                          :
-                         : "r"(d), "r"(s0), "r"(s1), "r"(s2), "r"(s3), "r"(s4)
+                         : PTR_ASM_REG(d), "r"(s0), "r"(s1), "r"(s2), "r"(s3), "r"(s4)
                          : "memory");
         for (int b = 0; b < 8; b++) {
             ref[base + b] = (uint8_t) (s0 >> (8 * b));
@@ -876,7 +924,7 @@ static void test_ordering(void)
                          "sd %1, 96(%0)\n"
                          ".insn r 0x27, 0, 0x01, x8, %0, x0\n"
                          :
-                         : "r"(d), "r"(old_val)
+                         : PTR_ASM_REG(d), "r"(old_val)
                          : "memory");
         for (unsigned long i = 0; i < 8u * g_vlenb; i++) {
             ref[base + i] = vrf_io[i];
@@ -898,7 +946,7 @@ static void test_ordering(void)
                          "sd %1, 40(%0)\n"
                          "sd %1, 88(%0)\n"
                          :
-                         : "r"(d), "r"(new_val)
+                         : PTR_ASM_REG(d), "r"(new_val)
                          : "memory");
         store_v8_group(dump);
         for (unsigned long i = 0; i < 8u * g_vlenb; i++) {
@@ -932,11 +980,10 @@ static void test_ordering(void)
         unsigned long last_dw = 8u * g_vlenb - 8u;
         __asm__ volatile(".insn r 0x27, 0, 0x01, x8, %2, x0\n"
                          "ld %0, 0(%2)\n"
-                         "sd %4, 16(%2)\n"
-                         "add t0, %2, %3\n"
+                         "sd %4, 16(%2)\n" PTR_ADD_ASM " t0, %2, %3\n"
                          "ld %1, 0(t0)\n"
                          : "=&r"(ld0), "=&r"(ld_last)
-                         : "r"(p), "r"(last_dw), "r"(overwrite)
+                         : PTR_ASM_REG(p), "r"(last_dw), "r"(overwrite)
                          : "t0", "memory");
         for (unsigned long i = 0; i < 8u * g_vlenb; i++)
             ref[base + i] = vrf_io[i];
@@ -964,6 +1011,21 @@ static void test_ordering(void)
             vrf_io[i] = (uint8_t) (0x63u + i);
         load_v8_group(vrf_io);
         setvl(~0ul, 0x03ul);
+#ifdef __CHERI_PURE_CAPABILITY__
+        /* A named register variable cannot hold a capability, so each
+         * statement moves its pointers to a0 and a1 itself. */
+        volatile uint8_t *blk0 = buf + cbase;
+        volatile uint8_t *blk1 = buf + cbase + 64;
+        uint64_t after_cmo, zero_check;
+        __asm__ volatile("ymv a0, %2\n ymv a1, %3\n"
+                         ".insn r 0x27, 0, 0x01, x8, a0, x0\n" CBO_CLEAN_ASM("a0")
+                             CBO_FLUSH_ASM("a0") CBO_INVAL_ASM("a0")
+                                 CBO_ZERO_ASM("a1") "ld %0, 8(a0)\n"
+                                                    "ld %1, 8(a1)\n"
+                         : "=&r"(after_cmo), "=&r"(zero_check)
+                         : "C"(blk0), "C"(blk1)
+                         : "a0", "a1", "memory");
+#else
         register volatile uint8_t *a0 __asm__("a0") = buf + cbase;
         register volatile uint8_t *a1 __asm__("a1") = buf + cbase + 64;
         uint64_t after_cmo, zero_check;
@@ -974,6 +1036,7 @@ static void test_ordering(void)
                          : "=&r"(after_cmo), "=&r"(zero_check)
                          : "r"(a0), "r"(a1)
                          : "memory");
+#endif
         uint64_t want_cmo = 0;
         for (int b = 0; b < 8; b++)
             want_cmo |= (uint64_t) vrf_io[8 + b] << (8 * b);
@@ -982,11 +1045,20 @@ static void test_ordering(void)
 
         /* vle8.v immediately followed by cbo.zero sees pre-zero data, then cbo.zero->vle8 sees 0 */
         setvl(~0ul, 0x00ul); /* e8, m1 */
+#ifdef __CHERI_PURE_CAPABILITY__
+        __asm__ volatile("ymv a0, %0\n"
+                         ".insn r 0x07, 0, 0x01, x8, a0, x0\n" CBO_ZERO_ASM(
+                             "a0") ".insn r 0x07, 0, 0x01, x9, a0, x0\n"
+                         :
+                         : "C"(blk0)
+                         : "a0", "memory");
+#else
         __asm__ volatile(".insn r 0x07, 0, 0x01, x8, a0, x0\n" CBO_ZERO_ASM(
                              "a0") ".insn r 0x07, 0, 0x01, x9, a0, x0\n"
                          :
                          : "r"(a0)
                          : "memory");
+#endif
         store_v8_group(dump);
         for (unsigned long i = 0; i < g_vlenb; i++) {
             check(dump[i] == vrf_io[i], "vle8 before cbo.zero", i, dump[i], vrf_io[i]);
@@ -1011,7 +1083,7 @@ static void test_ordering(void)
                          "lr.d %0, (%2)\n"
                          "sc.d %1, %3, (%2)\n"
                          : "=&r"(lr_val), "=&r"(sc_res)
-                         : "r"(lp), "r"(0x123456789ABCDEF0ull)
+                         : PTR_ASM_REG(lp), "r"(0x123456789ABCDEF0ull)
                          : "memory");
         uint64_t want_lr = 0;
         for (int b = 0; b < 8; b++)
@@ -1040,16 +1112,16 @@ static void s_vle32_v8(unsigned long va, int masked)
     g_cause = ~0ul;
     g_tval = ~0ul;
     if (masked) {
-        __asm__ volatile("la t0, 1f\n csrw mscratch, t0\n" MPRV_S_ON
+        __asm__ volatile("PTR_LA t0, 1f\n csrw mscratch, t0\n" MPRV_S_ON
                          ".insn r 0x07, 6, 0x00, x8, %0, x0\n" MPRV_OFF
                          :
-                         : "r"(va)
+                         : ADDR_OPERAND(va, 64)
                          : "t0", "t1", "memory");
     } else {
-        __asm__ volatile("la t0, 1f\n csrw mscratch, t0\n" MPRV_S_ON
+        __asm__ volatile("PTR_LA t0, 1f\n csrw mscratch, t0\n" MPRV_S_ON
                          ".insn r 0x07, 6, 0x01, x8, %0, x0\n" MPRV_OFF
                          :
-                         : "r"(va)
+                         : ADDR_OPERAND(va, 64)
                          : "t0", "t1", "memory");
     }
 }
@@ -1058,10 +1130,10 @@ static void u_vle32_v8(unsigned long va)
 {
     g_cause = ~0ul;
     g_tval = ~0ul;
-    __asm__ volatile("la t0, 1f\n csrw mscratch, t0\n" MPRV_U_ON
+    __asm__ volatile("PTR_LA t0, 1f\n csrw mscratch, t0\n" MPRV_U_ON
                      ".insn r 0x07, 6, 0x01, x8, %0, x0\n" MPRV_OFF
                      :
-                     : "r"(va)
+                     : ADDR_OPERAND(va, 64)
                      : "t0", "t1", "memory");
 }
 
@@ -1069,10 +1141,10 @@ static void s_vse32_v8(unsigned long va)
 {
     g_cause = ~0ul;
     g_tval = ~0ul;
-    __asm__ volatile("la t0, 1f\n csrw mscratch, t0\n" MPRV_S_ON
+    __asm__ volatile("PTR_LA t0, 1f\n csrw mscratch, t0\n" MPRV_S_ON
                      ".insn r 0x27, 6, 0x01, x8, %0, x0\n" MPRV_OFF
                      :
-                     : "r"(va)
+                     : ADDR_OPERAND(va, 64)
                      : "t0", "t1", "memory");
 }
 
@@ -1139,7 +1211,7 @@ static void test_pma_and_sv39(void)
         for (unsigned long i = 0; i < g_vlenb; i++)
             dump[i] = 0xcc;
         uint64_t before = rdmtime();
-        RUN_TRAP_INSN(".insn r 0x07, 6, 0x01, x8, %1, x0", (void *) 0x40000010ul);
+        RUN_TRAP_INSN(".insn r 0x07, 6, 0x01, x8, %1, x0", frost_ptr(0x40000010ul, 16));
         uint64_t after = rdmtime();
         store_v8_group(dump);
         uint64_t loaded = *(volatile uint64_t *) dump;
@@ -1155,7 +1227,7 @@ static void test_pma_and_sv39(void)
                   dump[i],
                   seed_byte_for(0xb7, i));
         check(g_cause == ~0ul, "MMIO MTIME vle32 succeeds", 0, g_cause, ~0ul);
-        RUN_TRAP_INSN(".insn r 0x07, 6, 0x01, x8, %1, x0", (void *) 0x40000012ul);
+        RUN_TRAP_INSN(".insn r 0x07, 6, 0x01, x8, %1, x0", frost_ptr(0x40000012ul, 16));
         check(g_cause == CAUSE_LOAD_MISALIGN && g_tval == 0x40000012ul && g_vstart_trap == 0,
               "MMIO misaligned vle32 raises cause 4",
               g_tval,
@@ -1172,20 +1244,20 @@ static void test_pma_and_sv39(void)
         /* Unmapped physical addresses past low BRAM and MMIO raise access faults (5/7). */
         setvl(4, 0x10ul);
         wr_vstart(2);
-        RUN_TRAP_INSN(".insn r 0x07, 6, 0x01, x8, %1, x0", (void *) 0x00040000ul);
+        RUN_TRAP_INSN(".insn r 0x07, 6, 0x01, x8, %1, x0", frost_ptr(0x00040000ul, 16));
         check(g_cause == CAUSE_LOAD_ACCESS && g_tval == 0x00040008ul && g_vstart_trap == 2ul,
               "unmapped PA vle32 access fault + vstart=2",
               g_tval,
               g_cause,
               CAUSE_LOAD_ACCESS);
         wr_vstart(0);
-        RUN_TRAP_INSN(".insn r 0x27, 6, 0x01, x8, %1, x0", (void *) 0x00040000ul);
+        RUN_TRAP_INSN(".insn r 0x27, 6, 0x01, x8, %1, x0", frost_ptr(0x00040000ul, 16));
         check(g_cause == CAUSE_STORE_ACCESS && g_tval == 0x00040000ul,
               "unmapped PA vse32 access fault",
               g_tval,
               g_cause,
               CAUSE_STORE_ACCESS);
-        RUN_TRAP_INSN(".insn r 0x07, 6, 0x01, x8, %1, x0", (void *) 0x40040000ul);
+        RUN_TRAP_INSN(".insn r 0x07, 6, 0x01, x8, %1, x0", frost_ptr(0x40040000ul, 16));
         check(g_cause == CAUSE_LOAD_ACCESS && g_tval == 0x40040000ul,
               "unmapped device-gap vle32 access fault",
               g_tval,
@@ -1195,10 +1267,10 @@ static void test_pma_and_sv39(void)
     }
 
     /* 6b. Sv39 page tables */
-    volatile unsigned long *root = (volatile unsigned long *) PT_ROOT;
-    volatile unsigned long *l1 = (volatile unsigned long *) PT_L1;
-    volatile unsigned long *l0 = (volatile unsigned long *) PT_L0;
-    volatile uint8_t *frames = (volatile uint8_t *) FRAMES;
+    volatile unsigned long *root = frost_ptr(PT_ROOT, 4096);
+    volatile unsigned long *l1 = frost_ptr(PT_L1, 4096);
+    volatile unsigned long *l0 = frost_ptr(PT_L0, 4096);
+    volatile uint8_t *frames = frost_ptr(FRAMES, 6u * 4096u);
     for (int i = 0; i < 512; i++) {
         root[i] = 0;
         l1[i] = 0;
@@ -1243,15 +1315,22 @@ static void test_pma_and_sv39(void)
               dump[b],
               frame_pat(4096u - 10u + b));
 
-    /* Non-canonical VA in Sv39 -> Load Page Fault with mtval = first_active_va */
+    /* Non-canonical VA in Sv39 -> Load Page Fault with mtval = first_active_va.
+     * The pointer of the purecap build has finite bounds, which cannot be
+     * decoded for an invalid address: a CHERI load fault instead. */
+#ifdef __CHERI_PURE_CAPABILITY__
+    const unsigned long invalid_va_cause = 33ul;
+#else
+    const unsigned long invalid_va_cause = CAUSE_LOAD_PAGE;
+#endif
     setvl(4, 0x10ul);
     wr_vstart(1);
     s_vle32_v8(0x0000004000000000ul, 0);
-    check(g_cause == CAUSE_LOAD_PAGE && g_tval == 0x0000004000000004ul && g_vstart_trap == 1ul,
-          "Sv39 non-canonical vle32 page fault",
+    check(g_cause == invalid_va_cause && g_tval == 0x0000004000000004ul && g_vstart_trap == 1ul,
+          "Sv39 non-canonical vle32 fault",
           g_tval,
           g_cause,
-          CAUSE_LOAD_PAGE);
+          invalid_va_cause);
     wr_vstart(0);
 
     /* Out-of-range leaf PPN (Page 6) -> Load/Store ACCESS fault (5/7), not page fault! */
@@ -1500,7 +1579,7 @@ static void test_speculation_misaligned_and_irqs(void)
     g_tval = ~0ul;
     setvl(~0ul, 0x03ul);
     volatile uint64_t *flag = (volatile uint64_t *) (buf + 0x100);
-    const volatile void *bad = (const volatile void *) 0xDEAD000000000000ul;
+    const volatile void *bad = frost_ptr(0xDEAD000000000000ul, 64);
     for (int iter = 0; iter < 20; iter++) {
         *flag =
             (iter % 5 == 4) ? 1ull : 0ull; /* train not-taken, then take over wrong-path VMEMs */
@@ -1524,7 +1603,7 @@ static void test_speculation_misaligned_and_irqs(void)
                          "4:\n"
                          "fence rw, rw\n"
                          :
-                         : "r"(flag), "r"(bad)
+                         : PTR_ASM_REG(flag), PTR_ASM_REG(bad)
                          : "t0", "memory");
     }
     /* Also run explicit load-delayed taken branch over 4 speculative VMEMs (like vec_state_test) */
@@ -1539,7 +1618,7 @@ static void test_speculation_misaligned_and_irqs(void)
                          "2:\n"
                          "fence rw, rw\n"
                          :
-                         : "r"(flag), "r"(bad)
+                         : PTR_ASM_REG(flag), PTR_ASM_REG(bad)
                          : "t0", "memory");
     }
     *(uint64_t *) (ref + 0x100) = 1ull;
@@ -1556,10 +1635,13 @@ static void test_speculation_misaligned_and_irqs(void)
         uint64_t mis_addr_val = (uint64_t) (uintptr_t) (buf + mbase + 3u);
         *(volatile uint64_t *) (vrf_io + 512) = mis_addr_val;
         load_v8_group(vrf_io);
-        __asm__ volatile(".insn r 0x07, 0, 0x01, x12, %0, x8" : : "r"(vrf_io + 512) : "memory");
+        __asm__ volatile(".insn r 0x07, 0, 0x01, x12, %0, x8"
+                         :
+                         : PTR_ASM_REG(vrf_io + 512)
+                         : "memory");
         setvl(~0ul, 0x18ul); /* e64, m1 for vmv.x.s */
         uint64_t elem0, mis_ld;
-        uintptr_t vmv_ptr;
+        unsigned long vmv_ptr;
         __asm__ volatile(".word " S(OPV(
             0x10, 1, 8, 0, 2, 10)) "\n"
                                    "mv %0, a0\n"
@@ -1569,14 +1651,21 @@ static void test_speculation_misaligned_and_irqs(void)
                          :
                          : "a0", "memory");
         setvl(~0ul, 0x01ul); /* e8, m2 */
+
+        /* vmv.x.s feeds misaligned address! A vector register carries no
+         * capability, so the purecap build gives buf that address. */
+#ifdef __CHERI_PURE_CAPABILITY__
+        volatile uint8_t *mp = __builtin_cheri_address_set(buf, vmv_ptr);
+#else
         volatile uint8_t *mp = (volatile uint8_t *) vmv_ptr;
+#endif
         uint64_t mis_st = elem0 ^ 0x0102030405060708ull;
         __asm__ volatile(".insn r 0x27, 0, 0x01, x8, %1, x0\n"
                          "sd %2, 5(%1)\n"
                          "ld %0, 1(%1)\n"
                          ".insn r 0x07, 0, 0x01, x10, %1, x0\n"
                          : "=&r"(mis_ld)
-                         : "r"(mp), "r"(mis_st)
+                         : PTR_ASM_REG(mp), "r"(mis_st)
                          : "memory");
         check(vmv_ptr == mis_addr_val, "vmv.x.s base", below, vmv_ptr, mis_addr_val);
         uint64_t want_st = 0x0102030405060708ull;
@@ -1623,14 +1712,14 @@ static void test_speculation_misaligned_and_irqs(void)
         __asm__ volatile("1: .insn r 0x07, 0, 0x01, x8, %1, x0\n"
                          ".word " S(OPV(0x00, 1, 8, 3, 3, 8)) "\n"
                                                               ".insn r 0x27, 0, 0x01, x8, %2, x0\n"
-                                                              "lla %0, 1b"
+                                                              "PTR_LA %0, 1b"
                          : "=r"(pc)
-                         : "r"(sp), "r"(dp)
+                         : PTR_ASM_REG(sp), PTR_ASM_REG(dp)
                          : "memory");
         for (unsigned long b = 0; b < 8u * g_vlenb; b++)
             ref[dst_off + b] = (uint8_t) (ref[src_off + b] + 3u);
         uint32_t got_w, want_w = 0;
-        __asm__ volatile("lwu %0, 3(%1)" : "=r"(got_w) : "r"(dp) : "memory");
+        __asm__ volatile("lwu %0, 3(%1)" : "=r"(got_w) : PTR_ASM_REG(dp) : "memory");
         for (int b = 0; b < 4; b++)
             want_w |= (uint32_t) ref[dst_off + 3u + b] << (8 * b);
         stop_timer();
@@ -1737,9 +1826,17 @@ static void check_bare_segment_fault(const char *what,
     wr_vstart(0);
 }
 
+/* A base address whose accesses may reach the BRAM hole or, with a 32-bit
+ * index, DDR: the purecap build bounds it by the whole 4 GiB from 0. */
+#ifdef __CHERI_PURE_CAPABILITY__
+#define BARE_ADDRESS(a) ((char *) frost_ptr(0, 1ul << 32) + (a))
+#else
+#define BARE_ADDRESS(a) (a)
+#endif
+
 static void test_bare_address_edges(void)
 {
-    volatile uint32_t *const zero_stride_addr = (volatile uint32_t *) 0x3cul;
+    volatile uint32_t *const zero_stride_addr = (volatile uint32_t *) frost_ptr(0x3cul, 4);
     const uint32_t zero_stride_value = 0x376eb209u;
     uint32_t saved_word = *zero_stride_addr;
     *zero_stride_addr = zero_stride_value;
@@ -1756,36 +1853,42 @@ static void test_bare_address_edges(void)
     *zero_stride_addr = saved_word;
 
     /* Give 0x180 a different value from the sign-extended address 0x80. */
-    volatile uint64_t *const index8_addr = (volatile uint64_t *) 0x180ul;
+    volatile uint64_t *const index8_addr = (volatile uint64_t *) frost_ptr(0x180ul, 8);
     uint64_t saved_index8 = *index8_addr;
-    uint64_t expected = ~*(const volatile uint64_t *) 0x80ul;
+    uint64_t expected = ~*(const volatile uint64_t *) frost_ptr(0x80ul, 8);
     *index8_addr = expected;
     seed_bare_index(0, 0x80, expected);
-    unsigned long epc = RUN_TRAP_INSN(".insn r 0x07, 0, 0x03, x8, %1, x4", 0x100ul);
+    unsigned long epc = RUN_TRAP_INSN(".insn r 0x07, 0, 0x03, x8, %1, x4", BARE_ADDRESS(0x100ul));
     check_bare_index("Bare vluxei8 zero-extends 0x80", epc, expected);
     *index8_addr = saved_index8;
 
-    expected = *(const volatile uint64_t *) 0x8100ul;
+    expected = *(const volatile uint64_t *) frost_ptr(0x8100ul, 8);
     seed_bare_index(1, 0x8000, expected);
-    epc = RUN_TRAP_INSN(".insn r 0x07, 5, 0x03, x8, %1, x4", 0x100ul);
+    epc = RUN_TRAP_INSN(".insn r 0x07, 5, 0x03, x8, %1, x4", BARE_ADDRESS(0x100ul));
     check_bare_index("Bare vluxei16 zero-extends 0x8000", epc, expected);
 
     /* This address may be in the DDR program image. Use its scalar value. */
-    expected = *(const volatile uint64_t *) 0x80000100ul;
+    expected = *(const volatile uint64_t *) frost_ptr(0x80000100ul, 8);
     seed_bare_index(2, 0x80000000ul, expected);
-    epc = RUN_TRAP_INSN(".insn r 0x07, 6, 0x07, x8, %1, x4", 0x100ul);
+    epc = RUN_TRAP_INSN(".insn r 0x07, 6, 0x07, x8, %1, x4", BARE_ADDRESS(0x100ul));
     check_bare_index("Bare vloxei32 zero-extends 0x80000000", epc, expected);
 
-    setvl(1, 2ul << 3);                                                  /* e32, m1 */
-    epc = RUN_TRAP_INSN(".insn r 0x07, 6, 0x31, x8, %1, x0", 0x3fff8ul); /* vlseg4e32 */
+    setvl(1, 2ul << 3); /* e32, m1 */
+    epc =
+        RUN_TRAP_INSN(".insn r 0x07, 6, 0x31, x8, %1, x0", BARE_ADDRESS(0x3fff8ul)); /* vlseg4e32 */
     check_bare_segment_fault(
         "Bare vlseg4e32 crosses the BRAM hole", epc, CAUSE_LOAD_ACCESS, 0x40000ul);
-    epc = RUN_TRAP_INSN(".insn r 0x07, 6, 0x31, x8, %1, x0", 0x3fffaul);
+    epc = RUN_TRAP_INSN(".insn r 0x07, 6, 0x31, x8, %1, x0", BARE_ADDRESS(0x3fffaul));
     check_bare_segment_fault("Bare vlseg4e32 is misaligned", epc, CAUSE_LOAD_MISALIGN, 0x3fffaul);
 }
 
 int main(void)
 {
+#ifdef __CHERI_PURE_CAPABILITY__
+    buf = frost_ptr(DDR_BUF, REGION_BYTES);
+    ref = frost_ptr(DDR_REF, REGION_BYTES);
+    vrf_io = frost_ptr(DDR_VRF, REGION_BYTES);
+#endif
     csr_write(mscratch, 0);
     set_trap_handler(&bounce_handler);
     set_vs(VS_INITIAL);

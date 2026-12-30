@@ -12,7 +12,11 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Sv39 with a 1 GiB DDR window ending exactly at 2**56."""
+"""Sv39 with a 1 GiB DDR window ending exactly at 2**56.
+
+The last page is the last one software can use: with RVY's tag table, which
+takes the top of the window, the page below the table.
+"""
 
 from typing import Any
 
@@ -20,9 +24,10 @@ import cocotb
 from cocotb_tests.if_stage import test_immu as fetch
 from cocotb_tests.mmu import dmmu_driver as data
 from cocotb_tests.mmu import test_ptw_walk_cache as ptw
+from config import RVY_TAG_TABLE_BYTES
 
 
-LAST_PPN = (1 << 44) - 1
+LAST_PPN = (1 << 44) - 1 - (RVY_TAG_TABLE_BYTES >> 12)
 LAST_PAGE = LAST_PPN << 12
 
 

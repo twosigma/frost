@@ -37,11 +37,22 @@ owner. The advance check uses the live slots sampled at the prior edge.
 The write buffer names the beats of the stores that have left the queue
 (see [Loads](#write-buffer)).
 
-The scan in [`sq_forwarding_unit.sv`](sq_forwarding_unit.sv) works at
-dword granularity, following the
-[data-tier bus contract](../../../../README.md#data-tier-bus-contract): two
-accesses conflict when they fall in the same aligned dword and their byte
-masks intersect.
+The scan in [`sq_forwarding_unit.sv`](sq_forwarding_unit.sv) follows the
+[data-tier bus contract](../../../../README.md#data-tier-bus-contract).
+Two scalar accesses conflict when they fall in the same aligned dword
+and their byte masks intersect.
+
+With RVY the scan compares the block address once per entry and uses the
+low six bits to determine overlap within it. If either access transfers a
+capability, both dwords of its 16-byte granule conflict. Only a capability
+store can forward a capability load, including the stored tag. A scalar
+store to either half makes the capability load wait for memory. A scalar
+load also waits behind a capability store.
+
+Scalar loads take their bytes from the shifted low dword. A capability
+store is aligned to a granule. The forwarding unit takes its high dword
+and tag directly from the same RAM row alongside the aligned low dword.
+The winning store and the permission to forward are the same for both.
 
 | Outcome | When | The load then |
 |---------|------|---------------|
@@ -115,9 +126,12 @@ entry, MEM_RS issue wins, followed by early slot 1 and early slot 2. Only a
 valid packet from the selected source makes the address visible. With translation on,
 an early address is captured only together with a successful translation.
 
-A payload can be written before its valid bit is set when a pre-kill DMMU
-capture fires. Forwarding and the drain read a payload only after its valid bit
-is set.
+A pre-kill DMMU result or a bare store waiting for its RVY bounds check
+can write a payload before its valid bit is set. This capture takes the
+same priority as issue over a simultaneous early address for the same
+entry. It cannot set a valid bit. Acceptance writes any unresolved
+payload again and sets its valid bit. Forwarding and the drain read a
+payload only after its valid bit is set.
 
 ## Draining to memory
 
@@ -154,10 +168,15 @@ per-entry decisions have been reduced. Uncached
 completion includes the last-beat decision before address classification.
 A cached launch advances the drain cursor. Its acknowledgement frees the SQ
 entry.
-A plain store uses one 64-bit beat: sub-dword data is replicated across the
-beat and the byte strobe selects the lanes. A `cbo.zero` entry keeps `rs1`
-as its address. A cached block launches one write at the naturally aligned
-block base with zero data, every strobe set and `o_coherent_write_zero`.
+A scalar store uses one 64-bit beat. Sub-dword data is replicated across the
+beat and the byte strobe selects the lanes. With RVY, an SY or successful
+SC.Y writes both dwords and the tag of one aligned granule. It invalidates
+the whole L0 block so the high dword cannot retain stale data. The L1D
+zero-write flag stays clear.
+
+A `cbo.zero` entry keeps `rs1` as its address. A cached block launches one
+write at the naturally aligned block base with zero data, every strobe set
+and `o_coherent_write_zero`.
 With the write buffer, its acknowledgement frees the SQ entry before the
 buffer sends the block write to the L1D. Without the buffer, the L1D
 acknowledges the SQ once it allocates the upper sector record. At the actual
@@ -289,7 +308,9 @@ Only buffered intervals use the following absorption and drain rules.
   (a zero entry: one 64-byte block). A plain store merges into the youngest
   entry when that entry is of the same sector, unsealed and not a zero entry;
   otherwise it allocates at the tail. Byte masks keep the latest value of
-  each byte.
+  each byte. With RVY, each dword prepares its data and strobes beside
+  the sector match. A capability writes both halves of one granule.
+  Allocation replaces the masks. Merging updates just the selected bytes.
 - **Drain.** The oldest unsent entry writes one dword per cycle (the 64-bit
   beat and strobe of the data-tier bus) under the L1D's store credit, with at
   most two writes outstanding; a zero entry writes its block alone, with
@@ -344,6 +365,15 @@ Only buffered intervals use the following absorption and drain rules.
   absorption, so a load's own sets name the store until the buffer's sets do.
   In every other cycle with a low veto, a beat missing from either set is not
   buffered. A beat leaves the sets one cycle after its entry frees.
+- **RVY capability lanes.** With RVY each entry also holds a capability lane
+  and a tag for each 16-byte granule of its sector. An absorbed capability
+  store fills both dwords of its granule and sets the lane with the tag to
+  store; a scalar store merged into the granule clears the lane, so the
+  granule drains as plain dwords and the L1D clears its tag. A granule with
+  its lane set drains as one capability write (both dwords and the tag, the
+  shape of the SQ's own capability store) and pulses a block invalidation.
+  A capability load conflicts with any entry holding a byte of its granule
+  and forwards only from a set lane; a scalar load forwards bytes as above.
 
 Store order is program order between entries. Within one sector entry, the
 dwords drain back to back with `o_coherent_next_same`, normally into one L1D
@@ -420,14 +450,21 @@ and permits the oldest outstanding beat to complete after any delay. It
 excludes pass-through writes. Its `scan_bmc` task compares the load verdict, the
 forwarded bytes and `o_fill_veto` with a byte-by-byte walk of the entries over
 one edge from any buffer state, and `scan_cover` reaches five scenarios.
+With RVY, `rvy_scan_bmc` checks the forwarded tag and the data and mask
+of an arbitrary byte after allocation, merging or no write.
 `formal/tomasulo_wbuf_fill.sby` runs the real LQ, L0 and buffer in the wrapper
 and proves by induction that a cached read launched beside a buffered byte of
 its dword never fills the L0, even after the entry is freed.
 `formal/store_wbuf_exclusion.sby` proves by unbounded induction, with no
 assumption on any input, that both beat sets or the veto name every buffered
 dword that a load reads from, except for a write absorbed in the last
-cycle. There it models the store's SQ slot, which
-`formal/lq_sq_commit_window.sby` checks with the real queue.
+cycle. There it models the store's SQ slot.
+`formal/lq_sq_commit_window.sby` checks the plain store case with the
+real queue. The hybrid exclusion tasks count both beats of an absorbed
+capability store and cover a read of its high beat before the sets name
+it. They also check a capability load with buffered data in the upper
+beat alone. Such a load always probes. The real SQ blocks every key for
+a capability store.
 The `tomasulo_wrapper_wbuf` bench checks forwarding, loads beside a buffered
 word and drain ordering with the real SQ, LQ and ROB, including pass-through
 SC and MMIO stores, and loads that arrive in each cycle around a store's move
@@ -437,12 +474,15 @@ The `store_queue` cocotb target covers two-wide allocation, updates,
 forwarding, pipelined drain, flushes, and SC discard. Inline formal properties
 check live-count consistency, write prerequisites, in-flight bounds,
 forwarding (including an independent capture-time payload reference around
-`u_sq_data_fwd`), and that committed stores survive a partial flush; `sq_forwarding_unit`
-proves the standalone forwarding unit by four-step induction at eight and
-sixteen entries (`prove` and `prove_cpu`), runs a bounded six-step `cover` at
-sixteen, and proves `tree_equiv` by three-step induction between the
-synthesized fixed-priority newest pick and the linear formal selector at the
-core's `SqDepth`.
+`u_sq_data_fwd`), and that committed stores survive a partial flush.
+The nine-cycle `store_queue:rvy_bmc` task checks the unshifted upper bits
+from the selected row and the block invalidation for capability writes.
+The `sq_forwarding_unit` target proves the forwarding rule by four-step
+induction at eight and sixteen entries (`prove` and `prove_cpu`) and runs
+a six-step `cover` at sixteen. With RVY, `rvy_prove` and `rvy_cover` check
+the capability forwarding rule at eight entries. The `tree_equiv` task
+uses three-step induction to compare the fixed-priority newest pick with
+the linear formal selector at the core's `SqDepth`.
 
 See the [test runner](../../../../../../tests/README.md) for commands and the
 [formal guide](../../../../../../formal/README.md) for proof scope and assumptions.

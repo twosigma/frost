@@ -446,11 +446,11 @@ module sc_pending_unit #(
       sc_fu_complete.valid = sc_fire_now;
       sc_fu_complete.tag = coherent_selected_q ? coherent_tag_q : head_tag;
       sc_fu_complete.value = {
-        {(riscv_pkg::FLEN - 1) {1'b0}}, ~(coherent_selected_q ? i_coherent_success : sc_success)
+        {(riscv_pkg::ValW - 1) {1'b0}}, ~(coherent_selected_q ? i_coherent_success : sc_success)
       };
       if (coherent_selected_q && i_coherent_error) begin
         o_sc_value_zero = coherent_vaddr_q == '0;
-        sc_fu_complete.value = riscv_pkg::FLEN'(coherent_vaddr_q);
+        sc_fu_complete.value = riscv_pkg::ValW'(coherent_vaddr_q);
         sc_fu_complete.exception = 1'b1;
         sc_fu_complete.exc_cause = riscv_pkg::exc_cause_t'(riscv_pkg::ExcStoreAccessFault);
       end
@@ -562,7 +562,10 @@ module sc_pending_unit #(
     for (int i = 0; i < ScTableDepth; i++) begin
       if (sct_payload_alloc && sct_free_oh[i]) begin
         sct_tag[i] <= o_mem_rs_issue.rob_tag;
-        sct_size[i] <= (o_mem_rs_issue.mem_size == riscv_pkg::MEM_SIZE_DOUBLE) ? 3'd3 : 3'd2;
+        // RVY adds Zabhlrsc's byte and halfword SCs: the size is the
+        // access size, as the LR's reservation records it.
+        sct_size[i] <= riscv_pkg::RVY ? 3'(o_mem_rs_issue.mem_size) :
+            (o_mem_rs_issue.mem_size == riscv_pkg::MEM_SIZE_DOUBLE) ? 3'd3 : 3'd2;
       end
     end
   end
@@ -630,7 +633,7 @@ module sc_pending_unit #(
         assert (sc_fu_complete.tag == coherent_tag_q);
         if (i_coherent_error) begin
           assert (sc_fu_complete.exception);
-          assert (sc_fu_complete.value == riscv_pkg::FLEN'(coherent_vaddr_q));
+          assert (sc_fu_complete.value == riscv_pkg::ValW'(coherent_vaddr_q));
         end
         assert (i_coherent_result_valid && o_coherent_result_ready);
       end

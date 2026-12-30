@@ -30,6 +30,10 @@ from cocotb_tests.cache.coherence_oracle import (
     StoreQueue,
     unpack,
 )
+from config import RVY
+
+# RVY capability tags at the end of the D, R, W and G payloads.
+CTAG_BITS = 2 if RVY else 0
 
 BASE = 0x80000000
 SHARED_SECTORS = 8
@@ -867,6 +871,7 @@ class ClusterStress:
                 (1, dma.non_alloc),
                 (1, 0),
                 (256, dma.data),
+                (CTAG_BITS, 0),
             )
             await self.set(i_agent_valid=1, i_agent_d=request)
             if self.get("o_agent_ready"):
@@ -885,7 +890,9 @@ class ClusterStress:
         elif dma.phase == 1:
             await self.set(i_agent_valid=0)
             if self.get("o_agent_g_valid"):
-                grant = unpack(self.get("o_agent_g"), (3, 9, 6, self.p, 256, 1))
+                grant = unpack(
+                    self.get("o_agent_g"), (3, 9, 6, self.p, 256, 1, CTAG_BITS)
+                )
                 if grant[1] != q or grant[5]:
                     self.fail(f"bad DMA grant {grant}")
                 await self.set(i_agent_g_ready=1)

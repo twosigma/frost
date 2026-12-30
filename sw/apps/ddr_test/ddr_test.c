@@ -18,10 +18,15 @@
  * Cached-DDR tier test. Low-BRAM code accesses the 1 GiB region at 0x8000_0000
  * through volatile absolute pointers, checking address routing and the
  * write-back hierarchy.
+ *
+ * The test also builds as RVY pure-capability code. There a pointer is a
+ * capability, so the region's pointer is derived through pointer.h rather
+ * than cast from its address.
  */
 
 #include <stdint.h>
 
+#include "pointer.h"
 #include "uart.h"
 
 #define CACHED_BASE 0x80000000u
@@ -37,7 +42,11 @@
 #define OFF_MID_B (OFF_LOW + 0x00400000u / 4u) /* 4 MiB past OFF_LOW (beyond L2) */
 #define OFF_TOP ((TEST_WINDOW - 16u) / 4u)     /* near the window top */
 
+#ifdef __CHERI_PURE_CAPABILITY__
+#define ddr ((volatile uint32_t *) frost_ptr(CACHED_BASE, TEST_WINDOW))
+#else
 static volatile uint32_t *const ddr = (volatile uint32_t *) CACHED_BASE;
+#endif
 
 /* Preloaded through sw_ddr.mem in simulation or sw_ddr.txt over JTAG. This
  * checks linker placement, image delivery, and cache fill from initialized DDR.
@@ -135,6 +144,18 @@ static int check_strobes(void)
         uart_printf("BYTE, HALF and DWORD strobes OK\n");
     return errors;
 }
+
+/* insn (an amo*.w) on the word p points to, with old receiving the word's old
+ * value. In a purecap build the word is an "A" operand, a memory operand whose
+ * address is in a register, so the compiler chooses a capability register for
+ * it; the integer build passes the address in an integer register. */
+#ifdef __CHERI_PURE_CAPABILITY__
+#define DDR_AMO(insn, old, p, value)                                                               \
+    __asm__ volatile(insn " %0, %2, %1" : "=r"(old), "+A"(*(p)) : "r"(value) : "memory")
+#else
+#define DDR_AMO(insn, old, p, value)                                                               \
+    __asm__ volatile(insn " %0, %2, (%1)" : "=r"(old) : "r"(p), "r"(value) : "memory")
+#endif
 
 int main(void)
 {
@@ -281,10 +302,7 @@ int main(void)
 
         /* amoswap.w: seed 0xAAAA0001, swap in 0x5555BEEF. */
         *p = 0xAAAA0001u;
-        __asm__ volatile("amoswap.w %0, %2, (%1)"
-                         : "=r"(old)
-                         : "r"(p), "r"(0x5555BEEFu)
-                         : "memory");
+        DDR_AMO("amoswap.w", old, p, 0x5555BEEFu);
         if (old != 0xAAAA0001u || *p != 0x5555BEEFu) {
             uart_printf(
                 "AMOSWAP old=0x%08lx mem=0x%08lx FAIL\n", (unsigned long) old, (unsigned long) *p);
@@ -294,7 +312,7 @@ int main(void)
 
         /* amoadd.w: seed 0x00000010, add 0x00000025 -> 0x00000035. */
         *p = 0x00000010u;
-        __asm__ volatile("amoadd.w %0, %2, (%1)" : "=r"(old) : "r"(p), "r"(0x00000025u) : "memory");
+        DDR_AMO("amoadd.w", old, p, 0x00000025u);
         if (old != 0x00000010u || *p != 0x00000035u) {
             uart_printf(
                 "AMOADD old=0x%08lx mem=0x%08lx FAIL\n", (unsigned long) old, (unsigned long) *p);
@@ -304,7 +322,7 @@ int main(void)
 
         /* amoor.w: seed 0x0F0F0000, or 0x00F000F0 -> 0x0FFF00F0. */
         *p = 0x0F0F0000u;
-        __asm__ volatile("amoor.w %0, %2, (%1)" : "=r"(old) : "r"(p), "r"(0x00F000F0u) : "memory");
+        DDR_AMO("amoor.w", old, p, 0x00F000F0u);
         if (old != 0x0F0F0000u || *p != 0x0FFF00F0u) {
             uart_printf(
                 "AMOOR old=0x%08lx mem=0x%08lx FAIL\n", (unsigned long) old, (unsigned long) *p);
@@ -316,7 +334,7 @@ int main(void)
          * cache/DDR rather than being forwarded store-to-load.
          * Seed 0xFFFFFFFF, and 0x12345678 -> 0x12345678. */
         *p = 0xFFFFFFFFu;
-        __asm__ volatile("amoand.w %0, %2, (%1)" : "=r"(old) : "r"(p), "r"(0x12345678u) : "memory");
+        DDR_AMO("amoand.w", old, p, 0x12345678u);
         {
             uint32_t reread = ddr[amo_off];
             if (old != 0xFFFFFFFFu || reread != 0x12345678u) {

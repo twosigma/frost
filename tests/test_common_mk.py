@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import stat
@@ -938,3 +939,324 @@ def test_common_mk_bram_text_preserves_previous_image_on_converter_error(
     assert failed.returncode != 0, failed.stdout + failed.stderr
     assert not list(target.iterdir())
     assert _orphan_temps(app, target.name) == []
+
+
+def _link_bounds(app: str, *args: str) -> list[str]:
+    """Return the __frost_ddr_usable_bytes values an app's link would get."""
+    result = subprocess.run(
+        [
+            "make",
+            "--no-print-directory",
+            "--eval",
+            'print-flags: ; @echo "$(LDFLAGS) $(LINK_FLAGS)"',
+            "print-flags",
+            *args,
+        ],
+        cwd=REPO_ROOT / "sw/apps" / app,
+        env=_clean_make_env(),
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=TEST_PROCESS_TIMEOUT_S,
+    )
+    return re.findall(r"__frost_ddr_usable_bytes=(\w+)", result.stdout)
+
+
+# One program of each build: common.mk, standalone_asm.mk and coremark_pro.
+RVY_ARGS = ("FROST_RVY=1", "FROST_RVY_HYBRID=1")
+
+
+@pytest.mark.parametrize(
+    ("args", "common", "other"),
+    [
+        ((), ["0x40000000"], []),
+        (RVY_ARGS, ["0x3f800000"], ["0x3f800000"]),
+        (("FROST_RVY=1", "FROST_PURECAP=1", "FROST_RVY_LLVM=/none"),)
+        + (["0x3f800000"], ["0x3f800000"]),
+        ((*RVY_ARGS, "FROST_RVY_EXTERNAL_TAGS=1"), ["0x40000000"], []),
+        # A 2 GiB bank's default 1 GiB window lies below its table; the whole
+        # bank does not.
+        ((*RVY_ARGS, "FROST_DDR_CAPACITY_LOG2_BYTES=31"),)
+        + (["0x40000000"], ["0x40000000"]),
+        (
+            (
+                *RVY_ARGS,
+                "FROST_DDR_CAPACITY_LOG2_BYTES=31",
+                "FROST_SIM_DDR_BYTES=2147483648",
+            ),
+            ["0x40000000"],
+            ["0x7f000000"],
+        ),
+        ((*RVY_ARGS, "FROST_SIM_DDR_BYTES=67108864"),) + (["0x4000000"], ["67108864"]),
+        (("FROST_SIM_DDR_BYTES=67108864",), ["0x4000000"], ["67108864"]),
+    ],
+    ids=[
+        "off",
+        "hybrid",
+        "purecap",
+        "external-tags",
+        "2g",
+        "2g-model",
+        "short-model",
+        "off-model",
+    ],
+)
+def test_rvy_links_end_below_the_tag_table(
+    args: tuple[str, ...], common: list[str], other: list[str]
+) -> None:
+    """Every bare-metal link window ends below an RVY design's tag table."""
+    assert _link_bounds("hello_world", *args) == common
+    if "FROST_PURECAP=1" not in args:
+        # The assembly and CoreMark-PRO builds keep a simulation's size as it
+        # was given, and without one the linker script's own window.
+        bounds = _link_bounds("c_ext_test", *args)
+        assert [int(v, 0) for v in bounds] == [int(v, 0) for v in other]
+        bounds = _link_bounds("coremark_pro", *args)
+        assert [int(v, 0) for v in bounds] == [int(v, 0) for v in other]
+
+
+@pytest.mark.parametrize("hybrid", ("", "0", "1", "2"))
+def test_purecap_assembly_names_the_hybrid_design(hybrid: str) -> None:
+    """FROST_PURECAP_HYBRID=1 defines the assembler symbol of the same name."""
+    command = ["make", "--no-print-directory"]
+    command += ["--eval", 'print-as: ; @echo "$(AS)"', "print-as"]
+    command += ["FROST_PURECAP=1", "FROST_RVY_LLVM=/none"]
+    if hybrid:
+        command.append(f"FROST_PURECAP_HYBRID={hybrid}")
+    result = subprocess.run(
+        command,
+        cwd=REPO_ROOT / "sw/apps/rv64_amo_test",
+        env=_clean_make_env(),
+        capture_output=True,
+        text=True,
+        timeout=TEST_PROCESS_TIMEOUT_S,
+    )
+    if hybrid == "2":
+        assert result.returncode != 0
+        assert "FROST_PURECAP_HYBRID must be 0 or 1" in result.stderr
+        return
+    assert result.returncode == 0, result.stdout + result.stderr
+    flags = result.stdout.split()
+    assert "-Wa,--defsym,FROST_PURECAP=1" in flags
+    assert ("-Wa,--defsym,FROST_PURECAP_HYBRID=1" in flags) == (hybrid == "1")
+
+
+def test_rvy_link_bound_on_the_whole_2g_bank() -> None:
+    """Linking all 2 GiB of an RVY board stops at the table's 16 MiB."""
+    assert _link_bounds(
+        "hello_world",
+        *RVY_ARGS,
+        "FROST_DDR_CAPACITY_LOG2_BYTES=31",
+        "FROST_DDR_USABLE_LOG2_BYTES=31",
+    ) == ["0x7f000000"]
+
+
+@pytest.mark.parametrize("app", ("hello_world", "c_ext_test", "coremark_pro"))
+@pytest.mark.parametrize("rvy_args", ((), RVY_ARGS), ids=("off", "hybrid"))
+def test_unsupported_512m_ddr_capacity_is_refused(
+    app: str, rvy_args: tuple[str, ...]
+) -> None:
+    """common.mk and frost_default_window_bytes refuse 512 MiB with one message."""
+    result = subprocess.run(
+        [
+            "make",
+            "--no-print-directory",
+            "--eval",
+            'print-flags: ; @echo "$(LDFLAGS) $(LINK_FLAGS)"',
+            "print-flags",
+            *rvy_args,
+            "FROST_DDR_CAPACITY_LOG2_BYTES=29",
+        ],
+        cwd=REPO_ROOT / "sw/apps" / app,
+        env=_clean_make_env(),
+        capture_output=True,
+        text=True,
+        timeout=TEST_PROCESS_TIMEOUT_S,
+    )
+    assert result.returncode != 0
+    assert (
+        "FROST_DDR_CAPACITY_LOG2_BYTES must be 30..37 (1..128 GiB; 512 MiB is unsupported)"
+        in result.stderr
+    )
+
+
+@pytest.mark.skipif(
+    shutil.which("riscv64-linux-gcc") is None, reason="needs the RISC-V toolchain"
+)
+def test_rvy_program_past_the_tag_table_does_not_link(tmp_path: Path) -> None:
+    """A DDR object that reaches the table fails the link; below it, it fits."""
+    app = _make_fixture_app(tmp_path)
+    source = (
+        'char big[SIZE] __attribute__((section(".ddr_bss")));\n'
+        "int main(void) { return big[0]; }\n"
+    )
+    (app / "main.c").write_text(source, encoding="utf-8")
+    for size, args, fits in (
+        ("0x3F900000", (), True),
+        ("0x3F900000", RVY_ARGS, False),
+        ("0x3F700000", RVY_ARGS, True),
+    ):
+        # The program runs from DDR: low-BRAM code cannot address this far.
+        result = _run_make(
+            app,
+            "sw.elf",
+            "MEM_CONFIG=ddr",
+            f"EXTRA_CFLAGS=-DSIZE={size}",
+            *args,
+            env=_clean_make_env(),
+        )
+        assert (result.returncode == 0) is fits, result.stdout + result.stderr
+        if not fits:
+            assert "DDR" in result.stderr and "overflow" in result.stderr
+            continue
+        symbols = subprocess.run(
+            ["riscv64-linux-nm", "sw.elf"],
+            cwd=app,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=TEST_PROCESS_TIMEOUT_S,
+        ).stdout
+        [heap_end] = re.findall(r"^(\w+) . _heap_end$", symbols, re.MULTILINE)
+        assert int(heap_end, 16) == (0xBF800000 if args else 0xC0000000)
+
+
+TAG_TABLE_FLAGS = ("-DFROST_RVY_TAG_TABLE=1", "-DFROST_TAG_GRANULE_BYTES=16")
+
+
+@pytest.mark.parametrize(
+    ("bits", "tag_table", "data_end"),
+    [
+        (30, False, 0xC0000000),
+        (30, True, 0xBF800000),
+        (31, False, 0x100000000),
+        (31, True, 0xFF000000),
+        (37, True, 0x2040000000),
+    ],
+)
+def test_ddr_layout_header(bits: int, tag_table: bool, data_end: int) -> None:
+    """ddr_layout.h ends data below the tag table and keeps the bank's raw end."""
+    unit = f"""
+#define FROST_DDR_CAPACITY_LOG2_BYTES {bits}
+#include "sw/common/ddr_layout.h"
+_Static_assert(FROST_DDR_DATA_END == {data_end:#x}ul, "data end");
+_Static_assert(FROST_DDR_RAW_END == {0x80000000 + (1 << bits):#x}ul, "raw end");
+"""
+    flags = TAG_TABLE_FLAGS if tag_table else ()
+    result = subprocess.run(
+        ["cc", "-fsyntax-only", "-xc", *flags, "-"],
+        cwd=REPO_ROOT,
+        input=unit,
+        capture_output=True,
+        text=True,
+        timeout=TEST_PROCESS_TIMEOUT_S,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    ("app", "source", "bits", "probes"),
+    [
+        (
+            "pa_dma_test",
+            "main.c",
+            31,
+            ("- 0x3000ul", "- 0x2000ul", "- 0x1000ul", "- 8u * sizeof(uint64_t)"),
+        ),
+        ("pa_nic_mmio_test", "main.c", 31, ("- 0x3000ul", "- 0x2000ul")),
+        (
+            "pa_nic_packet_test",
+            "main.c",
+            31,
+            ("- 0x20000ul", "- 0x1f000ul", "- 0x10000ul", "- 0x8000ul"),
+        ),
+        ("pa_vm_fetch_test", "main.c", 31, ("- 4096ul",)),
+        ("pa_width_test", "pa_width_test.c", 31, ("- 64ul", "- 128ul")),
+        ("vm_test", "main.c", 32, ("- 4096ul", "- 8ul")),
+        ("svpbmt_test", "main.c", 31, ("- 0x2000ul", "- 0x200000ul", "- 8ul")),
+        ("pm_test", "main.c", 31, (";",)),
+        ("vec_ldst", "main.c", 31, (";", "- 3 * 8 - 4")),
+    ],
+)
+def test_memory_end_probes_use_the_data_end(
+    app: str, source: str, bits: int, probes: tuple[str, ...]
+) -> None:
+    """Each program that reaches for the end of memory takes it from the header."""
+    # Mark the data end after the header is included; the program's own include
+    # of the header then adds nothing.
+    unit = f"""
+#define FROST_DDR_CAPACITY_LOG2_BYTES {bits}
+#include "../../common/ddr_layout.h"
+#undef FROST_DDR_DATA_END
+#define FROST_DDR_DATA_END usable_end
+#include "{source}"
+"""
+    include = ("-I../../lib/include", "-I../vec_common", "-I.")
+    result = subprocess.run(
+        ["cc", "-E", "-P", "-xc", *include, *TAG_TABLE_FLAGS, "-"],
+        cwd=REPO_ROOT / "sw/apps" / app,
+        input=unit,
+        capture_output=True,
+        text=True,
+        timeout=TEST_PROCESS_TIMEOUT_S,
+    )
+    assert result.returncode == 0, result.stderr
+    body = " ".join(result.stdout.split())
+    for probe in probes:
+        assert re.search(rf"usable_end\)? ?{re.escape(probe)}", body), probe
+
+
+@pytest.mark.parametrize(("bits", "refused"), [(30, True), (31, True), (32, False)])
+def test_physical_limit_carry_needs_its_page_outside_the_tag_table(
+    bits: int, refused: bool
+) -> None:
+    """The carry probe builds only where its page of DDR is not the tag table."""
+    app = REPO_ROOT / "sw/apps/fetch_prefetch_physical_limit_carry"
+    for flags in ((), TAG_TABLE_FLAGS):
+        result = subprocess.run(
+            [
+                "cc",
+                "-E",
+                "-I../../lib/include",
+                *flags,
+                f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}",
+                "main.c",
+            ],
+            cwd=app,
+            capture_output=True,
+            text=True,
+            timeout=TEST_PROCESS_TIMEOUT_S,
+        )
+        if flags and refused:
+            assert result.returncode != 0
+            assert "capability tag table" in result.stderr
+        else:
+            assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    ("app", "defines", "refused"),
+    [
+        ("ddr_walk", (), False),
+        ("ddr_walk", TAG_TABLE_FLAGS, True),
+        ("ddr_walk", (*TAG_TABLE_FLAGS, "-DDDR_WALK_SIM"), False),
+        ("x3_ecc_capture_order", (), False),
+        ("x3_ecc_capture_order", TAG_TABLE_FLAGS, True),
+    ],
+)
+def test_whole_ddr_diagnostics_refuse_a_tag_table(
+    app: str, defines: tuple[str, ...], refused: bool
+) -> None:
+    """Diagnostics that reach the last line of DDR do not build over a tag table."""
+    result = subprocess.run(
+        ["cc", "-E", "-I../../lib/include", *defines, "main.c"],
+        cwd=REPO_ROOT / "sw/apps" / app,
+        capture_output=True,
+        text=True,
+        timeout=TEST_PROCESS_TIMEOUT_S,
+    )
+    if refused:
+        assert result.returncode != 0
+        assert "without RVY" in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr

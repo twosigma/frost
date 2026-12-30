@@ -18,6 +18,7 @@ from typing import Any
 import cocotb
 from cocotb.triggers import FallingEdge
 from cocotb_tests.predecode import test_fetch_provider as provider_base
+from config import pma_cached_limit
 from cocotb_tests.predecode.test_fetch_provider import (
     DDR_BASE,
     LINE_BYTES,
@@ -363,16 +364,21 @@ async def invalidate_discards_late_fill_and_forces_refetch(dut: Any) -> None:
 
 @cocotb.test()
 async def prefetch_stops_at_configured_executable_limit(dut: Any) -> None:
-    """Contiguous translation cannot authorize a read beyond the PMA region."""
+    """Contiguous translation cannot authorize a read beyond the PMA region.
+
+    The region ends at the top of the 1 GiB of DDR, or with RVY at the base of
+    the tag table that takes its top 1/128.
+    """
     await _setup(dut)
     log: list[int] = []
     cocotb.start_soon(_line_slave(dut, 5, log))
-    pc = 0xBFFFFFE0
+    limit = pma_cached_limit(30)
+    pc = limit - 0x20
     await redirect(dut, pc)
     await _wait_window(dut, pc)
     for _ in range(30):
         await FallingEdge(dut.i_clk)
-    assert log and all(DDR_BASE <= address < 0xC0000000 for address in log)
+    assert log and all(DDR_BASE <= address < limit for address in log)
 
 
 @cocotb.test()

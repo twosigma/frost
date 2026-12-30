@@ -56,6 +56,15 @@ else
 $(error MEM_CONFIG must be one of: bram, ddr (got '$(MEM_CONFIG)'))
 endif
 
+# Optional RVY purecap build with the RVY LLVM; the default is the integer
+# build above.
+FROST_PURECAP ?= 0
+ifeq ($(FROST_PURECAP),1)
+include $(dir $(lastword $(MAKEFILE_LIST)))standalone_asm_purecap.mk
+else ifneq ($(FROST_PURECAP),0)
+$(error FROST_PURECAP must be 0 or 1)
+endif
+
 EXECUTABLE_ELF_FILE  := sw.elf
 VERILOG_HEX_FILE     := sw.mem
 DWORD_HEX_FILE       := sw64.mem
@@ -73,8 +82,11 @@ ASM_FLAGS       := -march=$(ARCH) -mabi=$(ABI)
 # The boot stub compiles through $(CC) (which preprocesses).
 BOOT_CFLAGS     := -march=$(ARCH) -mabi=$(ABI) -nostdlib -nostartfiles -static -fno-pie -no-pie -fno-stack-protector
 LINK_FLAGS      := -m $(FROST_LD_EMULATION) -T $(LINKER_SCRIPT)
-ifneq ($(strip $(FROST_SIM_DDR_BYTES)),)
-LINK_FLAGS += --defsym=__frost_ddr_usable_bytes=$(FROST_SIM_DDR_BYTES)
+# The simulation's DDR backing, and below the capability tag table of an RVY
+# design (ddr_layout.mk); unset keeps the script's 1 GiB window.
+FROST_ASM_DDR_BYTES := $(call frost_default_window_bytes,$(FROST_SIM_DDR_BYTES))
+ifneq ($(FROST_ASM_DDR_BYTES),)
+LINK_FLAGS += --defsym=__frost_ddr_usable_bytes=$(FROST_ASM_DDR_BYTES)
 endif
 BUILD_MAKEFILES := $(MAKEFILE_LIST)
 

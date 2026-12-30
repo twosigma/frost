@@ -20,6 +20,12 @@
 FPGA_CPU_CLK_FREQ ?= 200000000
 
 OPT_LEVEL     := -O2
+# The RVY purecap FSBL is built for size, as the boot ROM is: the boot ROM
+# reads the FSBL from SPI flash at about 180 cycles a byte, which costs more
+# than the slower code saves.
+ifeq ($(FROST_PURECAP),1)
+OPT_LEVEL     := -Os
+endif
 UNROLL_LOOPS  :=
 LINKER_SCRIPT := link.ld
 SRC_C         := ../../lib/src/uart.c fsbl.c

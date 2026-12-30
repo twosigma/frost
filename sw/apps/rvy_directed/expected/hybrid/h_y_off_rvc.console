@@ -1,0 +1,11 @@
+h_y_off_rvc: 16-bit decode in S-mode with menvcfg.Y = 0 and PCC.P = 0
+  PASS: S: slot 001..00 executes
+  PASS: S: c.fld left a3 alone
+  PASS: S: slot 001..00 was c.fld
+  PASS: S: slot 101..00 executes
+  PASS: S: slot 101..00 was c.fsd
+  PASS: S: c.fsd cleared the tag
+  PASS: S: c.mv moved the integer
+  PASS: S: c.mv result has no tag
+  PASS: S: c.addi a3, 0 is a hint
+<<PASS>>

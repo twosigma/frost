@@ -77,6 +77,11 @@ streaming, stalls and reset clearing across all five channels, and
 address handshakes before reset, one OKAY response with all eight bytes zero,
 and a successful readback after reset.
 
+With RVY, `soc_bram_tags` checks the registered requests from both data
+RAM ports. It queues a same-granule read behind a capability store and a
+byte overwrite, then stalls each response to check the tag and bytes
+together. `soc_bram_tags_split_clock` checks the sweep across clock domains.
+
 `soc_vcu118` checks both NIC windows, flash transfers and executable SRAM.
 It drives all five interrupt sources through the SoC, including each input
 to shared source 2 and a stalled DDR error. It checks direct claims in the
@@ -1228,6 +1233,19 @@ with a serializing `mscratch` read to force stalled fetches and require MTIP
 injection during backpressure. The next
 unretired PC, including NOPs, determines the exact interrupt `mepc`.
 
+With RVY enabled, `directed_traps` resets the core as a register write or jump
+retires and checks the restored register tags and PCC. It checks that a
+refused instruction fetch cannot select an atomic, a jump or the paired
+copy/load path, and that SC.Y, SC.D and LR.D with the reserved base x0 trap
+with no atomic flags at the ROB head. A refused branch or jump must not add
+a branch-history entry or train fetch, including when a younger branch
+redirects before the fault retires. The test covers first-slot JAL and JALR
+and checks that a permitted branch still owns one entry and trains fetch
+beside a refused ADDI. A loop ends in a
+compressed jump just below the PCC's exclusive top. The test requires a
+predicted pair and checks that the second slot uses the in-bounds target at 16
+even though the sequential PC is 48.
+
 | Branch prediction test | What it checks |
 |---|---|
 | `ittage_predictor` | Indirect target allocation, provider confidence, usefulness across a target replacement, lookup capture and convergence of independently initialized table copies. |
@@ -1452,7 +1470,9 @@ G/C/U, full identities, streaming hints and reset at response presentation.
 They check stop before the first stalled edge, hold a stalled D through
 stop and keep its queued successor off D. When two write releases compete
 with a read during stop, the tests check the order, data and error bit of
-all three responses. `frost_cluster_memory` checks that the ingress and
+all three responses. `frost_cluster_memory` pulses reset for one edge and
+checks the home, links, fabric and RVY tag controller together. It also
+checks that the ingress and
 home accept the same selected read or write on the first stop edge. It
 also checks for exactly one response when stop follows a read grant or
 coincides with a write release, then verifies ID reuse after reset. The
@@ -1577,6 +1597,9 @@ an all-ready control. The suffix selects one memory link stage instead of zero.
 
 The Cocotb runner accepts `L1D_STORE_RECORDS` overrides of 2, 4 or 8 for the
 cluster fixture. The store ring wraps at the width of its binary index.
+With RVY, `coherence_store_buffer` changes a younger record's tag as a pop
+promotes it. It checks the new tag, the bytes forwarded to the head and
+the same bytes after the staged write reaches RAM.
 
 `coherence_home_completions`, `coherence_home`, `coherence_home_rowread`, `coherence_home_equal`,
 `coherence_cluster` and `coherent_cut` check the one-hart S/M controller, inclusion, pending writes, atomic bridges
@@ -1586,6 +1609,9 @@ current data on waiter reentry, sweep fills, puts and dirty probe updates
 across parallel way reads of a set, verify that `DMAWrite` and Zicbom lookups
 skip parallel way reads with `FAST_TAG_LAUNCH` off and on, and run back-to-back
 hit lookups across and within a set.
+With RVY, the home checks that a dirty reply replaces the tags of its
+own sector, that the other sector retains its array tags and that a
+stalled victim write holds its tags together with its bytes.
 A standalone home case writes two different images of one dirty sector
 in separate PutM slots. It checks that the second slot cannot update
 the array until the first acknowledgement transfers, then reads back
@@ -1818,6 +1844,8 @@ runs the ingress and the hart together during WFI. The two tests allow
 4,096 and 6,144 cycles respectively and check one correct external
 response per request.
 
+With RVY, `coherence_l1d` alternates stores to two Modified sectors and
+checks both tag transitions when a store reuses the way of an earlier hit.
 `coherence_l1d` checks that a row hit with seven peers produces eight hits
 even when the CPU reuses each read ID immediately after its response.
 `coherence_l1d_stream_3`, `coherence_l1d_stream_4` and `coherence_l1d_stream_8`
@@ -1864,6 +1892,8 @@ It also checks all `mtopi`/`stopi` delegation partitions, Zicsr interrupt
 aliases across `stimecmp` sign boundaries and external SEIP, nested M/S
 privilege stacks across traps and returns, fixed-counter vs HPM inhibit
 masking, and mixed M/S/U HPM overflow histories against reference sums.
+The `misa` checks cover C at reset and after writes. A purecap-only
+build keeps Zca and clears C. The hybrid and ordinary builds retain C.
 
 `pmu_accounting` also runs the
 [compressed indirect-jump checks](../verif/cocotb_tests/integration/test_cpu_top_pred_fence.py)
@@ -2115,6 +2145,11 @@ the `addi` instructions that replace them each retire once, even with a
 delayed instruction fill and a slice write overlapping the rewrite. It also
 runs an indirect jump from the program buffer until ITTAGE hits on it, and
 checks that no ITTAGE or backing-BTB hit reaches PD in Debug Mode.
+`debug_rvy_test` is for an RVY build (`FROST_VERILATOR_EXTRA_ARGS=+define+FROST_RVY=1`).
+It halts the hart and, by abstract commands over JTAG, reads and writes an
+integer register as a capability (128 bits, and 128 bits with the capability
+tag), `dpc`, `dscratch0`, `drootc` and `mscratch`, checking address, metadata
+and tag. Without RVY it has nothing to check.
 The debug-module unit bench checks stalled slice requests and overlapping
 program-buffer writes. The reservation-station unit checks capacity after
 second-port issue, dual issue, simultaneous dispatch and issue, and flush.
@@ -2122,6 +2157,10 @@ Its randomized flush test compares issued tags and operands with the model,
 including the last staged packet.
 
 The `coherent_cpu_faults` bench injects SC refill errors after clean replacement.
+With RVY, `tagged_store_reuses_way` checks the old and pending tags on reuse
+and the tag read after each burst (scalar B then tagged SY to A, and tagged SY
+to B then scalar SD to A), verifying the next registered tag on each reuse and
+reporting each LY/YTAGR result separately.
 Its `pbmt_io_interrupt_sweep` maps a byte register with Sv39 PBMT=IO over
 physical MMIO, the DDR alias and low BRAM. For each mapping it raises MSIP
 on every cycle from 20 cycles before the uninterrupted AXI read handshake
@@ -2445,7 +2484,7 @@ neighbor and the signed old value. LWU provides an unsigned control.
 drains can await delayed completions. In every cycle it compares the beat
 sets and the veto for the load queue's exclusion check with its model. Its two
 merge-rate benchmarks keep next-cycle acknowledgements for comparable drain
-counts.
+counts. A stalled L1D exercises the ordinary store stream's drain deadline.
 `tomasulo_wrapper_wbuf` enables the post-commit buffer, deferred L0 store
 writes and probe-cycle launches. It checks load forwarding and retries
 with stale probe data, then holds a drain response across fences, atomics,
@@ -2537,8 +2576,11 @@ Unit Tests I also runs `cpu_top_mov_load_steer`, which builds `cpu_top` with
 `MOV_LOAD_STEER` on. It checks which `mv` and `ld` pairs read the move's source
 as the load's base, in 32-bit and compressed form, and every value they retire.
 Eleven other pairs each fail one condition of the match, and their second
-instruction must keep its own base register. Three programs run once as a
-steered pair and once with a NOP splitting the pair. In the first, the load
+instruction must keep its own base register. A pair repeated across
+`fence.i` must steer both times. A hybrid build switches to capability
+pointer mode before the second pair. That LD must fault on the untagged
+base written by the move. Three programs run once as a steered pair
+and once with a NOP splitting the pair. In the first, the load
 takes the bytes of an `sd` held in the write buffer. In the second, a younger
 `sb` replaces one of those bytes, and the load waits while the `sb` is in the
 store queue, in every cycle of the hand-over to the buffer, and until the buffer
@@ -2690,7 +2732,7 @@ them by name with `./scripts/frost.py cocotb <target>`.
 | --- | --- |
 | `tomasulo_issue_default` | FP buffer entry and simultaneous refill with done repair off, both registered CDB lanes, and forwarding blocked under FP backpressure |
 | `tomasulo_issue_split` | A faulting LD retains its VA across FENCE tag reuse, and a load held by SC completion keeps its LQ look-ahead |
-| `rs_reserve_one` | Two-wide MEM dispatch with `DISPATCH_STATUS_RESERVE=1` reports full after the last pair and accepts one store after one row frees |
+| `rs_reserve_one` | Two-wide MEM dispatch with `DISPATCH_STATUS_RESERVE=1` reports full after the last pair and accepts one store after one row frees. In RVY builds the range check request stays with resident and bypassed src1 through a stall |
 
 By default, `frost` builds expose top-level ports and the internal signals in
 `hw/sim/frost_cocotb_visibility.vlt`, pass Verilator's `-fico-change-detect`
@@ -2796,7 +2838,7 @@ Unit Tests F runs `if_stage_btb_512`. Unit Tests I runs
 | `if_stage_halfword_key` | Runs the `if_stage` cases with `TAGE_HALFWORD_KEY=1`, where each halfword of a word has its own tagged entries. |
 | `if_stage_cold_return` | Runs the `if_stage` cases with `COLD_RETURN=1`, where the bench trains each jump with a recovery. Over 100 visits to one return, only the first needs a PD redirect. Each visit commits a correct return. Its fast-BTB counter stays weakly taken and the backing BTB gets no entry. An install keeps the counter of an entry that predicts taken and writes any other entry weakly taken. A return or JAL targeting another 4 GiB region gets no entry and removes the one at its index. The conflicting branch sits one fast-BTB table span away from the return PC. Promoted JAL installs write weakly taken, leave the backing BTB untouched, and push the RAS only for calls without marking them as returns. |
 | `if_stage_slot2_bimodal` | Runs the `if_stage` cases with `SLOT2_BIMODAL=1`. Slot 2's bimodal bit follows the counter of its own halfword while the window's other three counters predict the opposite, on the empty-queue bypass and from the queue. |
-| `pd_stage` | Checks spanning taken branches and fall-through overrides across address wrap. A held slot-2 backing prediction checks the target, refresh PC and return address for both predecessor sizes, with a plain jump as the no-push control. The entry clears `COLD_RETURN`, so no return without a BTB prediction redirects. Every combination of fast, tagged and bimodal predictions for a slot-2 branch gives the expected final direction and redirect, in both sizes and both offset signs. In this build the bimodal bit changes nothing. |
+| `pd_stage` | With RVY, moves the PCC upper bound one byte at a time across both slots at both instruction lengths. Checks spanning taken branches and fall-through overrides across address wrap. A held slot-2 backing prediction checks the target, refresh PC and return address for both predecessor sizes, with a plain jump as the no-push control. The entry clears `COLD_RETURN`, so no return without a BTB prediction redirects. Every combination of fast, tagged and bimodal predictions for a slot-2 branch gives the expected final direction and redirect, in both sizes and both offset signs. In this build the bimodal bit changes nothing. |
 | `pd_stage_cold_return` | Runs the `pd_stage` cases with `COLD_RETURN=1`. A return without a BTB prediction goes to the top of slot 1's stack snapshot from either slot, in both sizes and as a coroutine swap. An empty stack, a fast prediction, a backing entry of the other size, disabled jump predictions, a bubble and a fetch fault each block it. A stall holds the redirect until it is used once, and a flush withdraws it, also during the stall. |
 | `pd_stage_slot2_bimodal` | Runs the `pd_stage` cases with `SLOT2_BIMODAL=1`. A slot-2 branch without a tag hit or a taken fast prediction redirects to its target when its bimodal bit is set, and a tagged not-taken direction overrides the bit. A bubble, a fetch fault, another instruction or an older slot-1 redirect blocks it. A stall holds the redirect until it is used once, and a flush withdraws it, also during the stall. |
 
@@ -3287,8 +3329,10 @@ or a fatal stop on the same clock. Colliding reads and writes across
 `data0`, `data1` and `progbuf0..7` while busy latch `cmderr=1`, ignore
 later `command` writes until W1C clear, and re-run only the original
 command via `abstractauto`; with `transfer` clear, `write`, `aarsize`
-and `regno` are ignored, while 128-bit register transfers report
-`cmderr=2`.
+and `regno` are ignored, while 128-bit register transfers without RVY
+report `cmderr=2`. On an RVY build the bench checks the eleven data registers,
+the capability-wide transfer sizes, and the tag and metadata the module presents
+to the hart for each kind of command.
 A running hart ignores a resume request and queues nothing for the
 next halt. In a write that keeps the module active, `resumereq` without
 `haltreq` clears `resumeack` even on the edge that observes an earlier
@@ -3422,11 +3466,14 @@ same page waiting for its own walk, and a clean leaf read for it resolves
 that operation. A store arriving with the refusal follows the replacement
 load through translation. After DTLB eviction and an S1 refill, both early
 store ports must distinguish that NC or IO mapping from plain BRAM.
+In an RVY build with the tag table (the top 1/128 of DDR), the gigapage
+cases need a gigapage of DDR clear of the table, which 1 GiB of DDR does not
+have: `dmmu_rvy_4g` runs them at 4 GiB, and a gigapage that covers the table
+must fault on the table's pages and never take the one-cycle bypass.
 The [data-MMU driver](../verif/cocotb_tests/mmu/dmmu_driver.py) also supplies
 the last-page bench with issue and walk helpers and the store-buffer bench
 with its leaf type. Those benches can load the driver without collecting
 the data-MMU tests or loading their memory-map reference.
-
 `ptw_leaf_change` builds `cpu_top` with `PTW` and small L1/L2 caches and checks
 Sv39 wrong-path page walks whose leaf PTE is overwritten by `sd` and
 invalidated by a targeted `sfence.vma va, asid` before an architectural
@@ -3814,7 +3861,12 @@ and parameter expansion. Include its cold allowance in the job budget.
 Check discovery with `./scripts/frost.py cocotb --list-tests`, then run
 `./scripts/frost.py cocotb new_feature`. If a `frost`-toplevel bench reads or
 drives an internal RTL signal, list it in `hw/sim/frost_cocotb_visibility.vlt`
-and run `pytest tests/test_frost_signal_visibility.py`. A bench that forces
+and run `pytest tests/test_frost_signal_visibility.py`. Put rules used by
+ordinary programs and shared helpers in the first block. The guarded
+`FROST_RVY` block adds the signals used only by the tag controller and
+capability device monitors. In each block, sort by module and variable
+within the writable rules and then within the read-only rules.
+A bench that forces
 `FROST_FULL_VISIBILITY=1` in every registration needs no selective rules for its
 own file; the same check still validates its RTL paths and imported helpers.
 An RTL change that gives a package both functions and constants adds a
@@ -7582,6 +7634,9 @@ against `load_queue:prove_port1_amo`: dropping `older_amo_block_d` from
 induction rejection) and clearing the allocation-time `older_amo_dep_d` rebuild.
 Each negative control has a 180-second subprocess limit. The positive
 `prove_port1_amo` proof has a 360-second limit.
+`test_rvy_cap_mutation.py` does the same for the RVY capability proofs: each
+case changes one expression of a capability helper or of the operand classifier
+and requires the proof that covers it to fail at the assertion named.
 `test_coherence_l1d_path_mutations.py` plants two bugs in a private copy of
 `coherence_l1d.sv`. Each stage that proves the L1D hit-path read-slot facts,
 and each stage that assumes them, must fail `p_route_path_request` with a
@@ -8086,7 +8141,10 @@ The board peer permits only ECC_ON_OFF before core release.
 
 The board reset benches use the physical tops with clock and DDR peers and a
 four-word sweep. `vcu118_ddr_init_reset` interrupts split writes with SW5
-and lock loss and sweeps calibration bounces around the release threshold
+and lock loss. It interrupts a pending CPU read and JTAG write, then the
+replacement sweep, with UI reset on RVY or SW5 otherwise. With RVY it
+checks the 16 CPU/4 edges and three CPU edges before transport release.
+It sweeps calibration bounces around the release threshold
 at all four CPU/4 phases. It stalls either half of a DDR JTAG write through
 calibration loss and checks completion without a new write. It also checks
 all four LED outputs across heartbeat
@@ -8127,19 +8185,24 @@ reset arrival during a full or single-channel write directly behind the release
 key and verify that the CPU remains held until a fresh release key. In addition,
 `tests/test_image_load_hold.py` runs an unbounded SBY ABC PDR proof
 (`test_hold_survives_reset_skew_proof`) across every skewed reset arrival order
-within one CPU/4 clock. It proves that the hold survives, and that an
+within one CPU/4 clock. Without RVY it proves that the hold survives and that an
 uninterrupted key with no new write offered ends it exactly two CPU/4 edges
 after the key's OKAY response. Only a write offer can restore the hold after
 release. The proof rejects design logic outside the reset synchronizer
 and startup timer that reads an unskewed reset at any of its three stages.
 Planted-fault negative controls
 (`test_hold_proof_catches_planted_faults`) check the proof itself.
+`test_ddr_image_interlock` exercises the RVY loader and DDR guard at both
+board capacities. It checks refused bursts, status access, a stalled CPU
+response, and a release command while the DDR address channels stall.
 `bram_ownership` connects the loader, at its default quiet time, to `soc_top`
 and the CPU's AXI master. It holds a CPU store to low BRAM behind a cache
 writeback whose DDR address, data or both stall for 4,500 or 9,000 CPU clocks,
 then writes the same row over JTAG. The store must land first, the JTAG data
 must remain, and a second image load must wait again. The hold command must be
-answered only after such a store has landed. With a DDR that never accepts,
+answered only after such a store has landed. With RVY it also waits for
+the outstanding write response after address and data acceptance.
+With a DDR that never accepts,
 nothing is written. The BRAM controller's model uses the generated core's order.
 Both boards require 20 good CPU clocks after the last sampled calibration
 drop. X3 also checks at least 16 overlapping CPU/4 reset edges, including
@@ -8691,14 +8754,17 @@ crossing transfers, overflow and addresses above the port width.
 Each job uploads a `pa-results-<capacity>-<index>`
 report with the outcome and wall time of each exact name.
 
-The bare program checks data and atomics in the final cache line, a distinct
-low DDR word, and a load access fault with the full address at the exclusive
-end. The Sv39 program uses one virtual address with two physical mappings and
-requires distinct markers from the low page and the final physical page. The
-DMA program checks every word in the last cache line and verifies rejection at
-the exclusive end and at an invalid address that aliases a low address. The
-NIC program checks both halves of the RX and TX ring bases, verifies rejection
-of out-of-width writes, and changes RX while checking that TX retains its base.
+The bare program checks data and atomics in the last usable cache line, a
+distinct low DDR word, and a load access fault with the full address at the raw
+DDR end. The Sv39 program uses one virtual address with two physical mappings
+and requires distinct markers from the low page and the last usable page. The
+DMA program checks every word in the last usable cache line and verifies
+rejection at the raw DDR end and at an invalid address that aliases a low
+address. The NIC program checks both halves of the RX and TX ring bases,
+verifies rejection of out-of-width writes, and changes RX while checking that
+TX retains its base. On a design with the capability tag table the usable
+memory ends below the table, at the top of DDR
+([ddr_layout.h](../sw/common/ddr_layout.h)).
 
 For 2 GiB starting at `0x80000000`, the exclusive end is `0x100000000`.
 Use the exact registry keys to run the 2 GiB cases locally.
@@ -8722,6 +8788,7 @@ initramfs validation logic with fixtures.
 | Zicboz applications | Basic and eviction configurations have separate BRAM/DDR shards. The pages benchmark runs in `Memory and cache benchmarks`. The two 4 MiB cache configurations select their own BRAM or DDR program layout in one additional shard. The clearing benchmark has its own shard |
 | Cocotb unit benches (ten jobs with up to 4 workers and an 11.5 GB cap each, split by the `cocotb_unit_a` through `cocotb_unit_j` marks and sized by their [measured budgets](#unit-bench-shard-budgets)), DDR probes, fetch fuzzers, programs on the SRAM macros, OpenSBI smoke and reset, cache counters over OpenOCD | BRAM only: tier-independent or fixed-layout runs |
 | Physical address apertures | Software boundary, fetch, translation, DMA, and NIC checks at 1, 64, and 128 GiB (multi-test shards run up to four cases in parallel via `tests/ci_parallel.py`); generic synthesis at 128 GiB, with the Yosys jobs covering the 1 GiB default |
+| RVY builds | `test-rvy` enables `FROST_RVY=1`. `test-rvy-hybrid` also enables `FROST_RVY_HYBRID=1`. Each has two shards. The first runs Verilator lint with internal and external tags and runs unit benches. The second runs vector benches. `tests/test_rvy_directed.py` checks the lane lists and limits against `fixtures/ci_rvy_budgets.json` and `fixtures/ci_rvy_hybrid_budgets.json`. |
 | Architecture compliance | BRAM and DDR both include CMO's Zicboz `cbo.zero`. Zifencei, b15, Sv39 and FLI.H run in DDR. F and D share three BRAM shards. Manual `arch_ddr` adds [three DDR shards](#test_arch_compliancepy) for all 26 long or BRAM-overflowing F/D files. Only I B C in BRAM collects coverage. |
 | riscv-tests | Physical mode in BRAM and DDR (including `rv64mzicbo`), user-level Sv39 tests in DDR, and benchmarks in both (ordered longest-first with `mm` first); each job runs a group of suites or benchmarks on one Verilator build; a fast check compares the workflow's suites with the runner's supported suites |
 | Torture | All 20 source and golden signature pairs in BRAM, DDR, and paged DDR |
@@ -8732,7 +8799,7 @@ initramfs validation logic with fixtures.
 | Ethernet | Standalone MAC/PCS simulation and portable synthesis |
 | Frontend equivalence | Both Yosys readers on changed synthesis module variants, their descendants and integration ancestors; a scheduled complete pass covers generic, PA-width, Xilinx, ASIC SRAM and vector views. Selected modules share up to 128 measured shards (up to 256 when many variants are unmeasured) with one to four workers each. Ordinary runs share six runner slots, weekly runs have two, and all phases stay within the combined eight-runner limit |
 | Tooling | Lint, fast Python tests (which include the ASIC flow's macro mapping and placement checks) and synthesis; the Xilinx target's partitions run in two synthesis jobs and the other synthesis tests in a third; the generic target and each Xilinx partition [reuse](#reusing-formal-and-synthesis-results) earlier passes |
-| Formal verification | Jobs group independent tasks by area and appear longest first by estimated duration. The 69 jobs use 56 two-worker, 6 three-worker and 7 one-worker queues. `tests/ci_parallel.py formal` applies a 12.0 GB concurrent memory budget. Parallel jobs require a recorded peak for every task. Tasks without a peak or above 12.0 GB run alone. The 360-minute cap includes the 2.2x job margin. See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
+| Formal verification | Jobs group independent tasks by area and appear longest first by estimated duration. The 73 jobs use 56 two-worker, 6 three-worker and 11 one-worker queues. `tests/ci_parallel.py formal` applies a 12.0 GB concurrent memory budget. Parallel jobs require a recorded peak for every task. Tasks without a peak or above 12.0 GB run alone. The 360-minute cap includes the 2.2x job margin. See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
 | ASIC flow | [OpenROAD](../asic/README.md) synthesis and floorplanning on Nangate45, with OpenRAM's SRAM macros, in a separate workflow started after `CI` completes on `main` (unless cancelled), which a newer run on `main` does not cancel; the rest of the flow, to GDS, runs with `./asic/orfs.py run` outside CI |
 | Linux | Firmware and root filesystem build, extracted kernel banner check, and three QEMU boots that each require ordered `frost_sigprobe` results and completion before stress, SUPM and login. The 3 GiB boot checks Linux memory use above 4 GiB |
 | Coverage | One job merges coverage from 48 jobs into a report |
@@ -9246,8 +9313,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The ten jobs run 630 benches, with 77 in A, 24 in B, 16 in C, 69 in D, 48 in E,
-121 in F, 93 in G, 132 in H, 48 in I and two in J. Hosted Clang CI run
+The ten jobs run 635 benches, with 77 in A, 24 in B, 16 in C, 69 in D, 48 in E,
+126 in F, 93 in G, 132 in H, 48 in I and two in J. Hosted Clang CI run
 [51719284497](https://github.com/twosigma/frost/actions/runs/51719284497)
 (`a4bb297f5`, three workers, full line/branch/cover-point/toggle coverage,
 random start) measured all 591 benches in Unit Tests A through I (589 passing;
@@ -9275,7 +9342,7 @@ shard checks require each unit bench to appear once.
 | Unit Tests C | 4 | 16 | 2,562 | Includes `coherent_cpu_faults`, `bf16_scalar_boxes` |
 | Unit Tests D | 4 | 69 | 2,891 | Includes `cpu_top_operand_timing`, `cpu_top_vec_ff_irq` and `cpu_top_writethrough` |
 | Unit Tests E | 4 | 48 | 3,692 | Includes `dmmu_pa56`, tile and matrix tests at all three widths |
-| Unit Tests F | 4 | 121 | 6,660 | Both dispatch operand modes and conservative budgets for `coherent_zero_c0*` |
+| Unit Tests F | 4 | 126 | 6,660 | Both dispatch operand modes and conservative budgets for `coherent_zero_c0*` |
 | Unit Tests G | 4 | 93 | 2,422 | Scalar benches including `platform_dma_reset_async` and `memory_cdc_late_alias_core_reset` sharing a build |
 | Unit Tests H | 4 | 132 | 3,595 | Four VLEN 512 FP checks plus `rs_age_branch_b2b`, `cpu_top_vector_store_routes`, `l0_cached_store_vector`, `vec_bf16_mac`, `vec_bf16_widths` |
 | Unit Tests I | 4 | 48 | 2,925 | Includes `x3_wave1_combo`, `cpu_top_debug_vector`, `l0_cached_store_aliases` |

@@ -140,6 +140,12 @@ ifeq ($(filter 30 31 32 33 34 35 36 37,$(FROST_DDR_USABLE_LOG2_BYTES)),)
 $(error FROST_DDR_USABLE_LOG2_BYTES must be 30..37)
 endif
 FROST_DDR_USABLE_BYTES := $(shell printf '0x%x' $$((1 << $(FROST_DDR_USABLE_LOG2_BYTES))))
+# A link window of the whole DDR bank of an RVY design ends below the design's
+# capability tag table (ddr_layout.mk). A smaller window, such as the default
+# one on a 2 GiB bank, lies below it already.
+ifeq ($(FROST_TAG_TABLE)-$(or $(strip $(FROST_DDR_CAPACITY_LOG2_BYTES)),$(FROST_DDR_USABLE_LOG2_BYTES)),1-$(FROST_DDR_USABLE_LOG2_BYTES))
+FROST_DDR_USABLE_BYTES := $(shell printf '0x%x' $$(( $(call frost_ddr_data_bytes,$(FROST_DDR_USABLE_BYTES)) )))
+endif
 ifneq ($(strip $(FROST_SIM_DDR_BYTES)),)
 # compile_app.py supplies a validated model size independent of the PMA aperture.
 FROST_DDR_USABLE_BYTES := $(shell printf '0x%x' $$(( $(FROST_SIM_DDR_BYTES) < $(FROST_DDR_USABLE_BYTES) ? $(FROST_SIM_DDR_BYTES) : $(FROST_DDR_USABLE_BYTES) )))
@@ -177,7 +183,7 @@ ifneq ($(words $(FROST_DDR_CAPACITY_LOG2_BYTES)),1)
 $(error select one FROST_DDR_CAPACITY_LOG2_BYTES value)
 endif
 ifeq ($(filter 30 31 32 33 34 35 36 37,$(FROST_DDR_CAPACITY_LOG2_BYTES)),)
-$(error FROST_DDR_CAPACITY_LOG2_BYTES must be 30..37)
+$(error $(frost_ddr_capacity_error))
 endif
 ifneq ($(shell test $(FROST_DDR_USABLE_LOG2_BYTES) -le $(FROST_DDR_CAPACITY_LOG2_BYTES) || echo overflow),)
 $(error usable DDR exceeds FROST_DDR_CAPACITY_LOG2_BYTES)
@@ -203,6 +209,15 @@ ASSEMBLY_STARTUP_FILE := ../../common/crt0.S
 
 # App Makefiles may add assembly sources here before including common.mk.
 EXTRA_ASM_SRC ?=
+
+# Optional RVY purecap build with the RVY LLVM; the default is the integer
+# build above.
+FROST_PURECAP ?= 0
+ifeq ($(FROST_PURECAP),1)
+include $(dir $(lastword $(MAKEFILE_LIST)))purecap.mk
+else ifneq ($(FROST_PURECAP),0)
+$(error FROST_PURECAP must be 0 or 1)
+endif
 
 # Output file names
 EXECUTABLE_ELF_FILE     := sw.elf  # ELF executable; DWARF with FROST_DEBUG=1
@@ -247,6 +262,38 @@ IMEM_SCALAR_INIT_FILES := \
 	$(IMEM_EVEN_PAIRABLE_NATIVE_HI_FILE) $(IMEM_ODD_PAIRABLE_NATIVE_HI_FILE) \
 	$(IMEM_EVEN_SLOT2_START_VALID_LO_FILE) $(IMEM_ODD_SLOT2_START_VALID_LO_FILE)
 IMEM_INIT_SCRIPT        := ../../common/generate_imem_predecode_init.py
+# The predecode images follow the design they initialise: an RVY design
+# expands 16-bit instructions in RV64Y capability mode, any other in RV64C.
+# FROST_RVY=1, which fpga/build/build.py exports for an RVY bitstream, selects
+# the RV64Y images; this is the one place the generator is told. Such images
+# are of purecap code only, but for a Zyhybrid design (FROST_RVY_HYBRID=1 as
+# well, build.py --rvy-hybrid): its instruction memory also holds RV64Y
+# fields, which it expands again in Integer Pointer Mode, the mode it leaves
+# reset in, so it takes integer code with these images. They also mark its
+# mode switch as an instruction that does not pair (--rvy-hybrid).
+IMEM_INIT_RVY_FLAG :=
+ifeq ($(FROST_RVY),1)
+ifneq ($(FROST_PURECAP),1)
+ifneq ($(FROST_RVY_HYBRID),1)
+$(error FROST_RVY=1 writes the memory images of an RVY design, which runs purecap code only: set FROST_PURECAP=1)
+endif
+endif
+IMEM_INIT_RVY_FLAG := --rvy
+endif
+ifeq ($(FROST_RVY)-$(FROST_RVY_HYBRID),1-1)
+IMEM_INIT_RVY_FLAG += --rvy-hybrid
+endif
+# FROST_RVY_DESIGN tells an integer program that it runs on an RVY design, where
+# some CSR fields differ and cbo.inval always executes as cbo.flush.
+ifeq ($(FROST_RVY),1)
+CFLAGS += -DFROST_RVY_DESIGN=1
+endif
+# An RVY design's capability tag table takes the top of DDR, where an access
+# faults (ddr_layout.mk). A program that reaches for the end of memory, past its
+# link window too, finds the table's size through these.
+ifeq ($(FROST_TAG_TABLE),1)
+CFLAGS += -DFROST_RVY_TAG_TABLE=1 -DFROST_TAG_GRANULE_BYTES=$(FROST_TAG_GRANULE_BYTES)
+endif
 # Build bookkeeping. The .bin and .o suffixes match .gitignore patterns, so
 # these files stay out of git status.
 BUILD_CONFIG_FILE       := .frost-build-config.bin
@@ -264,7 +311,7 @@ endif
 
 # Rewrite the build-config stamp only when this string changes. Its mtime
 # triggers a rebuild, including when returning to a previous configuration.
-EFFECTIVE_BUILD_CONFIG = MEM_CONFIG=$(MEM_CONFIG)|FROST_DEBUG=$(FROST_DEBUG)|FPGA_CPU_CLK_FREQ=$(strip $(FPGA_CPU_CLK_FREQ))|FROST_DEBUG_FLAGS=$(FROST_DEBUG_FLAGS)|CC=$(CC)|OBJCOPY=$(OBJCOPY)|OBJDUMP=$(OBJDUMP)|CFLAGS=$(CFLAGS)|LDFLAGS=$(LDFLAGS)|APP_TUNE_FLAGS=$(APP_TUNE_FLAGS)|LINKER_SCRIPT=$(LINKER_SCRIPT)|DDR_BOOT_STUB=$(DDR_BOOT_STUB)|ASSEMBLY_STARTUP_FILE=$(ASSEMBLY_STARTUP_FILE)|EXTRA_ASM_SRC=$(EXTRA_ASM_SRC)|SRC_C=$(SRC_C)|DDR_SPLIT_SECTIONS=$(DDR_SPLIT_SECTIONS)
+EFFECTIVE_BUILD_CONFIG = MEM_CONFIG=$(MEM_CONFIG)|FROST_DEBUG=$(FROST_DEBUG)|FPGA_CPU_CLK_FREQ=$(strip $(FPGA_CPU_CLK_FREQ))|FROST_DEBUG_FLAGS=$(FROST_DEBUG_FLAGS)|CC=$(CC)|OBJCOPY=$(OBJCOPY)|OBJDUMP=$(OBJDUMP)|CFLAGS=$(CFLAGS)|LDFLAGS=$(LDFLAGS)|APP_TUNE_FLAGS=$(APP_TUNE_FLAGS)|LINKER_SCRIPT=$(LINKER_SCRIPT)|DDR_BOOT_STUB=$(DDR_BOOT_STUB)|ASSEMBLY_STARTUP_FILE=$(ASSEMBLY_STARTUP_FILE)|EXTRA_ASM_SRC=$(EXTRA_ASM_SRC)|SRC_C=$(SRC_C)|DDR_SPLIT_SECTIONS=$(DDR_SPLIT_SECTIONS)|IMEM_INIT_RVY_FLAG=$(IMEM_INIT_RVY_FLAG)
 
 # Quote a single-line make value; CFLAGS contains literal single quotes.
 shell_quote = '$(subst ','"'"',$(1))'
@@ -302,6 +349,16 @@ $(BUILD_CONFIG_FILE): FORCE
 	fi; \
 	tmp=''
 
+# The assembly sources are assembled to named objects before the link. An
+# assembly source has no .file directive, so the linker names its local symbols
+# after its object file; left to the link command, that is the compiler's
+# temporary file, whose name differs in every build, and sw.elf with it. The
+# compiler writes the directive for C itself. The objects go beside the ELF, so
+# a build with another output directory leaves this one alone.
+ASM_SRC = $(DDR_BOOT_STUB) $(ASSEMBLY_STARTUP_FILE) $(EXTRA_ASM_SRC)
+ASM_OBJ_DIR = $(dir $(EXECUTABLE_ELF_FILE))
+ASM_OBJ = $(patsubst %,$(ASM_OBJ_DIR).frost-%.o,$(basename $(notdir $(ASM_SRC))))
+
 # Link sources into the ELF; MAKEFILE_LIST makes build-logic changes relink it.
 # Linking straight from source leaves no per-object .d files, so the recipe
 # first writes an equivalent dependency fragment: -MM skips system headers, and
@@ -324,7 +381,11 @@ $(EXECUTABLE_ELF_FILE): $(SRC_C) $(DDR_BOOT_STUB) $(ASSEMBLY_STARTUP_FILE) $(EXT
 	    mv -f -- "$$tmp" $(call shell_quote,$(DEPENDENCY_FILE)); \
 	fi; \
 	tmp=''
-	$(CC) $(CFLAGS) $(DDR_BOOT_STUB) $(ASSEMBLY_STARTUP_FILE) $(EXTRA_ASM_SRC) $(SRC_C) $(LDFLAGS) $(APP_TUNE_FLAGS) $(FROST_DEBUG_FLAGS) -o $@
+	set -e; for source in $(ASM_SRC); do \
+	    object="$(ASM_OBJ_DIR).frost-$$(basename "$${source%.*}").o"; \
+	    $(CC) $(CFLAGS) $(APP_TUNE_FLAGS) $(FROST_DEBUG_FLAGS) -c "$$source" -o "$$object"; \
+	done
+	$(CC) $(CFLAGS) $(ASM_OBJ) $(SRC_C) $(LDFLAGS) $(APP_TUNE_FLAGS) $(FROST_DEBUG_FLAGS) -o $@
 
 $(DISASSEMBLY_FILE): $(EXECUTABLE_ELF_FILE)
 	$(OBJDUMP) -d $< > $@
@@ -427,7 +488,7 @@ $(IMEM_EVEN_FRONTEND_HOT_INIT_FILE) $(IMEM_ODD_FRONTEND_HOT_INIT_FILE) \
 $(IMEM_EVEN_SIDEBAND_FILE) $(IMEM_ODD_SIDEBAND_FILE) \
 $(IMEM_EVEN_COMPRESSED_FILE) $(IMEM_ODD_COMPRESSED_FILE) \
 $(IMEM_SCALAR_INIT_FILES): $(VERILOG_HEX_FILE) $(IMEM_INIT_SCRIPT)
-	python3 $(IMEM_INIT_SCRIPT) $(VERILOG_HEX_FILE) \
+	python3 $(IMEM_INIT_SCRIPT) $(VERILOG_HEX_FILE) $(IMEM_INIT_RVY_FLAG) \
 		--depth-words 32768 \
 		--image-words 65536 \
 		--even-cold $(IMEM_EVEN_COLD_INIT_FILE) \
@@ -461,7 +522,7 @@ size: $(EXECUTABLE_ELF_FILE)
 # IMEM_OBSOLETE_INIT_IMAGE_NAMES in fpga/build/build.py.
 clean:
 	$(RM) $(EXECUTABLE_ELF_FILE) $(VERILOG_HEX_FILE) $(DWORD_HEX_FILE) $(RAW_BINARY_FILE) $(VIVADO_BRAM_FILE) $(DDR_HEX_FILE) \
-	      $(DDR_TXT_FILE) $(DDR_BINARY_FILE) $(DISASSEMBLY_FILE) $(BUILD_CONFIG_FILE) $(DEPENDENCY_FILE) \
+	      $(DDR_TXT_FILE) $(DDR_BINARY_FILE) $(DISASSEMBLY_FILE) $(BUILD_CONFIG_FILE) $(DEPENDENCY_FILE) $(wildcard $(ASM_OBJ_DIR).frost-*.o) \
 	      $(IMEM_EVEN_COLD_INIT_FILE) $(IMEM_ODD_COLD_INIT_FILE) \
 	      $(IMEM_EVEN_FRONTEND_HOT_INIT_FILE) $(IMEM_ODD_FRONTEND_HOT_INIT_FILE) \
 	      $(IMEM_EVEN_SIDEBAND_FILE) $(IMEM_ODD_SIDEBAND_FILE) \

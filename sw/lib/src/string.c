@@ -55,6 +55,24 @@ static inline void frost_memory_write_fence(void) {}
  * word path. */
 void *memset(void *dst, int c, size_t n)
 {
+#ifdef __CHERI_PURE_CAPABILITY__
+    /* A pointer-sized word is a capability, not a bit pattern: fill in 64-bit
+     * words. Integer stores also clear the tags of what they cover. */
+    if ((((size_t) (uintptr_t) dst | n) & (sizeof(uint64_t) - 1)) == 0) {
+        uint64_t word = (unsigned char) c;
+        word |= word << 8;
+        word |= word << 16;
+        word |= word << 32;
+        uint64_t *d = (uint64_t *) dst;
+        uint64_t *end = (uint64_t *) ((char *) dst + n);
+        while (d < end)
+            *d++ = word;
+    } else {
+        unsigned char *p = (unsigned char *) dst;
+        while (n--)
+            *p++ = (unsigned char) c;
+    }
+#else
     unsigned char *p = (unsigned char *) dst;
     while (n != 0 && ((uintptr_t) p & (sizeof(uintptr_t) - 1)) != 0) {
         *p++ = (unsigned char) c;
@@ -76,10 +94,77 @@ void *memset(void *dst, int c, size_t n)
     }
     while (n--)
         *p++ = (unsigned char) c;
+#endif
     frost_memory_write_fence();
     return dst;
 }
 
+#ifdef __CHERI_PURE_CAPABILITY__
+/* Capabilities sit at 16-byte alignment and must be copied whole to keep their
+ * tags. When source and destination are aligned alike, copy the 16-byte-aligned
+ * middle in capability words and the ends in bytes; otherwise no capability
+ * can be copied intact and bytes do. */
+static void copy_forward(unsigned char *d, const unsigned char *s, size_t n)
+{
+    size_t d_addr = (size_t) (uintptr_t) d;
+    size_t s_addr = (size_t) (uintptr_t) s;
+    if (((d_addr ^ s_addr) & (sizeof(uintptr_t) - 1)) == 0 && n >= sizeof(uintptr_t)) {
+        size_t head = (0 - d_addr) & (sizeof(uintptr_t) - 1);
+        n -= head;
+        while (head--)
+            *d++ = *s++;
+        uintptr_t *dw = (uintptr_t *) (void *) d;
+        const uintptr_t *sw = (const uintptr_t *) (const void *) s;
+        for (; n >= sizeof(uintptr_t); n -= sizeof(uintptr_t))
+            *dw++ = *sw++;
+        d = (unsigned char *) dw;
+        s = (const unsigned char *) sw;
+    }
+    while (n--)
+        *d++ = *s++;
+}
+
+/* d and s point one past the end. */
+static void copy_backward(unsigned char *d, const unsigned char *s, size_t n)
+{
+    size_t d_addr = (size_t) (uintptr_t) d;
+    size_t s_addr = (size_t) (uintptr_t) s;
+    if (((d_addr ^ s_addr) & (sizeof(uintptr_t) - 1)) == 0 && n >= sizeof(uintptr_t)) {
+        size_t tail = d_addr & (sizeof(uintptr_t) - 1);
+        n -= tail;
+        while (tail--)
+            *--d = *--s;
+        uintptr_t *dw = (uintptr_t *) (void *) d;
+        const uintptr_t *sw = (const uintptr_t *) (const void *) s;
+        for (; n >= sizeof(uintptr_t); n -= sizeof(uintptr_t))
+            *--dw = *--sw;
+        d = (unsigned char *) dw;
+        s = (const unsigned char *) sw;
+    }
+    while (n--)
+        *--d = *--s;
+}
+
+void *memcpy(void *dst, const void *src, size_t n)
+{
+    copy_forward(dst, src, n);
+    frost_memory_write_fence();
+    return dst;
+}
+
+void *memmove(void *dst, const void *src, size_t n)
+{
+    unsigned char *d = dst;
+    const unsigned char *s = src;
+
+    if (d < s)
+        copy_forward(d, s, n);
+    else if (d > s)
+        copy_backward(d + n, s + n, n);
+    frost_memory_write_fence();
+    return dst;
+}
+#else
 /* Copy memory from source to destination.
  * When source and destination are congruent modulo the word size, copy head
  * bytes up to the first word boundary, then machine words in 8-word unrolled
@@ -145,6 +230,7 @@ void *memmove(void *dst, const void *src, size_t n)
     frost_memory_write_fence();
     return dst;
 }
+#endif /* __CHERI_PURE_CAPABILITY__ */
 
 /* Compare two memory regions byte-by-byte
  * Returns: 0 if equal, <0 if s1 < s2, >0 if s1 > s2

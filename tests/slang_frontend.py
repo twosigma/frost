@@ -308,6 +308,28 @@ def x3_board_cases(root: Path = ROOT) -> list[SlangCase]:
     ]
 
 
+def rvy_board_cases(root: Path = ROOT) -> list[SlangCase]:
+    """Return the X3 FROST instances of the RVY builds, vector unit included.
+
+    The RVY build defines FROST_RVY=1; the Zyhybrid build (build.py
+    --rvy-hybrid) defines FROST_RVY_HYBRID=1 as well.
+    """
+    x3 = vector_cases(root)[0]
+    return [
+        replace(
+            x3,
+            name=f"synthesis/xilinx/{variant}-x3/frost",
+            units=tuple(
+                replace(unit, options=(*unit.options, *defines)) for unit in x3.units
+            ),
+        )
+        for variant, defines in (
+            ("rvy", ("-DFROST_RVY=1",)),
+            ("rvy-hybrid", ("-DFROST_RVY=1", "-DFROST_RVY_HYBRID=1")),
+        )
+    ]
+
+
 # Additional simulation roots alongside the complete CPU/platform views.
 SIMULATION_MODULES = (
     "misprediction_flush_controller",
@@ -360,7 +382,8 @@ def formal_cases(
     settings. Replay final-top chparam settings only. Secondary-module
     rewrites, deletes, renames, cutpoints, and solver commands are not replayed.
     Replay explicit typed blackboxes. Deleted child types use their real
-    interfaces as blackboxes. For focused audits, readers_of restricts the
+    interfaces as blackboxes, and so does an RTL module copied in from a
+    stashed design under its own name. For focused audits, readers_of restricts the
     scan to SBY files staging at least one of the given source basenames.
     """
     formal = root / "formal"
@@ -514,6 +537,20 @@ def formal_cases(
                             parameters[words[-1]][words[i + 1]] = words[i + 2]
                 elif words[0] in ("prep", "hierarchy") and "-top" in words:
                     top = words[words.index("-top") + 1]
+                elif words[:2] == ["design", "-copy-from"] and "-as" in words:
+                    # An RTL module copied in under its own name from a
+                    # stashed design was read in that design's view (an
+                    # earlier segment). Where this view does not read its
+                    # source, it is a typed black box, as a deleted child is.
+                    module = words[words.index("-as") + 1]
+                    if (
+                        module == words[-1]
+                        and len(list((root / "hw/rtl").rglob(module + ".sv"))) == 1
+                        and not any(
+                            Path(s).stem == module for u in units for s in u.sources
+                        )
+                    ):
+                        abstracts.add(module)
                 elif words[0] == "delete":
                     abstracts.update(
                         w[2:].lstrip("*")
@@ -670,7 +707,21 @@ def run_case(case: SlangCase, yosys: str = "yosys") -> SlangResult:
                 end = source.index(";", start) + 1
                 interface = temp / (module + ".sv")
                 interface.write_text(source[start:end] + "\nendmodule\n")
-                options.append(str(interface))
+                if not case.tasks:
+                    options.append(str(interface))
+                    continue
+                # A proof's read sets are separate units, each with its own
+                # defines. The interface takes this view's defines, so ports
+                # under `ifdef are those the view's instances connect.
+                defines = dict.fromkeys(
+                    option
+                    for unit in case.units
+                    for option in unit.options
+                    if option.startswith("-D")
+                )
+                path = temp / (module + ".f")
+                path.write_text(shlex.join((*defines, str(interface))) + "\n")
+                options += ["-C", str(path)]
         command_file = temp / "options.f"
         command_file.write_text(shlex.join(options) + "\n")
         script = "read_slang -f " + str(command_file)
@@ -767,7 +818,7 @@ def check(
     if top is not None:
         cases = profile_top_cases(top)
     else:
-        cases = top_cases() + vector_cases() + x3_board_cases()
+        cases = top_cases() + vector_cases() + x3_board_cases() + rvy_board_cases()
         cases += simulation_module_cases() + formal_cases()
         cases += [
             replace(c, name=c.name.replace("synthesis/", "lower/"), ast_only=False)

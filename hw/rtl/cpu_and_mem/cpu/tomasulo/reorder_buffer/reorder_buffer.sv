@@ -211,6 +211,12 @@ module reorder_buffer #(
     // zero-extended), stored at allocation. cpu_ooo writes them to mtval or
     // stval for an illegal-instruction exception, whatever raised it.
     output logic [31:0] o_trap_insn,
+    // RVY: the head entry's CSR address and whole value, read every cycle.
+    // While a CSR waits at the head (from o_csr_start to its retirement) they
+    // are the committing CSR's, and rvy_csr_caps decides its capability write
+    // from them before commit. Zero without RVY.
+    output logic [11:0] o_rvy_head_csr_addr,
+    output logic [riscv_pkg::ValW-1:0] o_rvy_head_value,
     input logic i_trap_taken,  // Trap unit has taken the trap
 
     // xRET coordination. o_mret_start covers MRET, SRET, and DRET;
@@ -253,6 +259,21 @@ module reorder_buffer #(
     // legal only in Debug Mode. The allocation legality check samples this
     // registered bit; it changes only through a flushing trap or DRET.
     input logic i_debug_mode,
+    // RVY: the PCC lacks the system-register permission (ASR). The
+    // allocation legality check samples it for privileged CSR accesses, MRET
+    // and SRET. Every change of the PCC flushes the younger entries, so the
+    // sample remains exact for every surviving entry.
+    input logic i_rvy_asr_denied = 1'b0,
+    // RVY: Smstateen blocks an access to stidc ([0]) or utidc ([1]) at the
+    // current privilege (csr_file: mstateen0.TIDC below M, and sstateen0.TIDC
+    // too for utidc in U-mode). Only a CSR write changes either, and CSRs
+    // serialize, so the sample remains exact.
+    input logic [1:0] i_rvy_tidc_blocked = '0,
+    // RVY: the bits above XLEN of the link a JAL or JALR writes (the PCC
+    // sealed as a sentry, riscv_pkg::ylink_hi; zero in Integral Pointer
+    // Mode). Stored with the link at allocation, where a JAL's result is
+    // written; as above, it is exact for every surviving entry.
+    input logic [riscv_pkg::YValW-1:riscv_pkg::XLEN] i_rvy_link_hi = '0,
 
     // mcounteren counter-enable bits from csr_file ([0]=CY/cycle, [1]=TM/time,
     // [2]=IR/instret, [3..10]=HPM3..HPM10).
@@ -347,17 +368,17 @@ module reorder_buffer #(
     // =========================================================================
     // Channels 1-3: slot-1 sources. Channels 4-6: slot-2 sources.
     input  logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_1,
-    output logic [                 riscv_pkg::FLEN-1:0] o_bypass_value_1,
+    output logic [                 riscv_pkg::ValW-1:0] o_bypass_value_1,
     input  logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_2,
-    output logic [                 riscv_pkg::FLEN-1:0] o_bypass_value_2,
+    output logic [                 riscv_pkg::ValW-1:0] o_bypass_value_2,
     input  logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_3,
-    output logic [                 riscv_pkg::FLEN-1:0] o_bypass_value_3,
+    output logic [                 riscv_pkg::ValW-1:0] o_bypass_value_3,
     input  logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_4,
-    output logic [                 riscv_pkg::FLEN-1:0] o_bypass_value_4,
+    output logic [                 riscv_pkg::ValW-1:0] o_bypass_value_4,
     input  logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_5,
-    output logic [                 riscv_pkg::FLEN-1:0] o_bypass_value_5,
+    output logic [                 riscv_pkg::ValW-1:0] o_bypass_value_5,
     input  logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_6,
-    output logic [                 riscv_pkg::FLEN-1:0] o_bypass_value_6
+    output logic [                 riscv_pkg::ValW-1:0] o_bypass_value_6
 );
 
 `ifndef SYNTHESIS
@@ -372,7 +393,10 @@ module reorder_buffer #(
   localparam int unsigned ReorderBufferCountWidth = ReorderBufferTagWidth + 1;
   localparam int unsigned CheckpointIdWidth = riscv_pkg::CheckpointIdWidth;
   localparam int unsigned XLEN = riscv_pkg::XLEN;
-  localparam int unsigned FLEN = riscv_pkg::FLEN;
+  localparam int unsigned ValW = riscv_pkg::ValW;
+  // Width of the link an allocation writes to the value banks: XLEN, or the
+  // whole capability with RVY.
+  localparam int unsigned AllocValueW = riscv_pkg::RVY ? ValW : XLEN;
   localparam int unsigned ExcCauseWidth = riscv_pkg::ExcCauseWidth;
   localparam int unsigned FpFlagsWidth = 5;  // $bits(riscv_pkg::fp_flags_t): nv,dz,of,uf,nx
   localparam int unsigned RegAddrWidth = riscv_pkg::RegAddrWidth;
@@ -453,6 +477,19 @@ module reorder_buffer #(
     csr_is_uhpm_zero = (addr[11:5] == 7'b1100_000) && (addr[4:0] >= 5'd11);
   endfunction
 
+  // RVY CSRs: the thread identifier capabilities and the debug root
+  // capability with its selector. They exist only with RVY (the caller
+  // tests riscv_pkg::RVY).
+  function automatic logic csr_is_rvy(input logic [11:0] addr);
+    csr_is_rvy = (addr == riscv_pkg::CsrMtidc) || (addr == riscv_pkg::CsrStidc) ||
+        (addr == riscv_pkg::CsrUtidc) || (addr == riscv_pkg::CsrDrootcsel) ||
+        (addr == riscv_pkg::CsrDrootc);
+`ifdef FROST_RVY_HYBRID
+    // Zyhybrid adds ddc and, in Debug Mode, dddc.
+    csr_is_rvy = csr_is_rvy || (addr == riscv_pkg::CsrDdc) || (addr == riscv_pkg::CsrDddc);
+`endif
+  endfunction
+
   // Privileged ISA 1.13 reserves accesses outside the CSR map. FROST
   // raises illegal-instruction at every privilege for those accesses.
   // OpenSBI probes optional CSRs by catching that trap, so reading
@@ -514,7 +551,9 @@ module reorder_buffer #(
       riscv_pkg::CsrMperfSel, riscv_pkg::CsrMperfCtl, riscv_pkg::CsrMperfData,
       riscv_pkg::CsrMperfDataH, riscv_pkg::CsrMperfCount:
       csr_addr_exists = 1'b1;
-      default: csr_addr_exists = csr_is_mhpm(addr) || csr_is_uhpm_zero(addr) || csr_is_vector(addr);
+      default:
+      csr_addr_exists = csr_is_mhpm(addr) || csr_is_uhpm_zero(addr) || csr_is_vector(addr) ||
+          (riscv_pkg::RVY && csr_is_rvy(addr));
     endcase
   endfunction
 
@@ -528,6 +567,19 @@ module reorder_buffer #(
         (addr == riscv_pkg::CsrVxrm) || (addr == riscv_pkg::CsrVcsr) ||
         (addr == riscv_pkg::CsrVl) || (addr == riscv_pkg::CsrVtype) ||
         (addr == riscv_pkg::CsrVlenb));
+  endfunction
+
+  // RVY (the caller tests riscv_pkg::RVY): an instruction that needs the
+  // system-register permission of the PCC
+  // (riscv-cheri riscv-unpriv-integration.adoc, "ASR-permission"): an access
+  // to a privileged CSR or a write to a thread identifier CSR, MRET and SRET.
+  // DRET needs none, and Debug Mode grants the permission. Without it the
+  // instruction is illegal, like one lacking privilege; it has no effect, so
+  // a refused mtopei or stopei access claims no interrupt.
+  function automatic logic rvy_asr_fault(input riscv_pkg::reorder_buffer_alloc_req_t req);
+    rvy_asr_fault = i_rvy_asr_denied && !i_debug_mode &&
+        ((req.is_csr && riscv_pkg::rvy_csr_needs_asr(req.csr_addr, req.csr_write_intent)) ||
+         ((req.is_mret || req.is_sret) && !req.is_dret));
   endfunction
 
   function automatic logic csr_static_illegal(input logic is_csr, input logic [11:0] addr,
@@ -588,7 +640,11 @@ module reorder_buffer #(
           csr_static_illegal(req.is_csr, req.csr_addr, req.csr_write_intent) ||
           (fs_gated_op(req.is_fp_instruction, req.is_csr, req.csr_addr) && i_mstatus_fs_off) ||
           (req.is_csr && csr_is_vector(req.csr_addr) && i_mstatus_vs_off) ||
-          (req.fp_dyn_rm && (i_frm > riscv_pkg::FRM_RMM));
+          (req.fp_dyn_rm && (i_frm > riscv_pkg::FRM_RMM)) ||
+          (riscv_pkg::RVY && rvy_asr_fault(req)) ||
+          (riscv_pkg::RVY && req.is_csr &&
+           (((req.csr_addr == riscv_pkg::CsrStidc) && i_rvy_tidc_blocked[0]) ||
+            ((req.csr_addr == riscv_pkg::CsrUtidc) && i_rvy_tidc_blocked[1])));
     end
   endfunction
 
@@ -700,7 +756,7 @@ module reorder_buffer #(
   logic head_dest_rf;
   logic [RegAddrWidth-1:0] head_dest_reg;  // from RAM
   logic head_dest_valid;
-  logic [FLEN-1:0] head_value;  // from RAM
+  logic [ValW-1:0] head_value;  // from RAM
   logic head_is_store;
   logic head_is_fp_store;
   logic head_is_branch;
@@ -747,7 +803,7 @@ module reorder_buffer #(
   logic head_next_dest_rf;
   logic [RegAddrWidth-1:0] head_next_dest_reg;
   logic head_next_dest_valid;
-  logic [FLEN-1:0] head_next_value;
+  logic [ValW-1:0] head_next_value;
   logic head_next_is_store;
   logic head_next_is_fp_store;
   logic head_next_is_branch;
@@ -1029,9 +1085,9 @@ module reorder_buffer #(
 
   // Forward value and FP flags from CDB, with lane 0 priority. Plain stores
   // do not write these fields.
-  logic [FLEN-1:0] head_value_eff;
+  logic [ValW-1:0] head_value_eff;
   riscv_pkg::fp_flags_t head_fp_flags_eff;
-  logic [FLEN-1:0] head_next_value_eff;
+  logic [ValW-1:0] head_next_value_eff;
   riscv_pkg::fp_flags_t head_next_fp_flags_eff;
   assign head_value_eff = head_cdb_bypass_l1 ? i_cdb_write.value :
       head_cdb_bypass_l2 ? i_cdb_write_2.value : head_value;
@@ -1136,17 +1192,36 @@ module reorder_buffer #(
       riscv_pkg::exc_cause_t'(riscv_pkg::ExcIllegalInstr) : '0;
 
   // Allocation data for fields whose value depends on the instruction type.
-  logic [FLEN-1:0] alloc_value_data;
-  logic [FLEN-1:0] alloc_value_data_2;
-  always_comb begin
-    // Store each branch or jump link (pc + 2 or pc + 4) at allocation.
-    if (i_alloc_req.is_branch) alloc_value_data = {{(FLEN - XLEN) {1'b0}}, i_alloc_req.link_addr};
-    else alloc_value_data = '0;
-  end
-  always_comb begin
-    if (i_alloc_req_2.is_branch)
-      alloc_value_data_2 = {{(FLEN - XLEN) {1'b0}}, i_alloc_req_2.link_addr};
-    else alloc_value_data_2 = '0;
+  logic [ValW-1:0] alloc_value_data;
+  logic [ValW-1:0] alloc_value_data_2;
+  // The link value of each slot as the value banks store it with RVY: the
+  // whole link capability (i_rvy_link_hi above the fall-through address).
+  // Without RVY it has no driver and the banks take link_addr itself.
+  logic [AllocValueW-1:0] alloc_link_value, alloc_link_value_2;
+  if (riscv_pkg::RVY) begin : gen_rvy_alloc_link
+    assign alloc_link_value   = AllocValueW'({i_rvy_link_hi, i_alloc_req.link_addr});
+    assign alloc_link_value_2 = AllocValueW'({i_rvy_link_hi, i_alloc_req_2.link_addr});
+    always_comb begin
+      // Store each branch or jump link at allocation.
+      if (i_alloc_req.is_branch) alloc_value_data = alloc_link_value;
+      else alloc_value_data = '0;
+    end
+    always_comb begin
+      if (i_alloc_req_2.is_branch) alloc_value_data_2 = alloc_link_value_2;
+      else alloc_value_data_2 = '0;
+    end
+  end else begin : gen_alloc_link
+    always_comb begin
+      // Store each branch or jump link (pc + 2 or pc + 4) at allocation.
+      if (i_alloc_req.is_branch)
+        alloc_value_data = {{(ValW - XLEN) {1'b0}}, i_alloc_req.link_addr};
+      else alloc_value_data = '0;
+    end
+    always_comb begin
+      if (i_alloc_req_2.is_branch)
+        alloc_value_data_2 = {{(ValW - XLEN) {1'b0}}, i_alloc_req_2.link_addr};
+      else alloc_value_data_2 = '0;
+    end
   end
 
   logic [XLEN-1:0] alloc_branch_target_data;
@@ -1442,7 +1517,7 @@ module reorder_buffer #(
   // Value ports 0 and 1 allocate; ports 2 and 3 take CDB lanes 0 and 1.
   // Read replicas serve head, head+1 and six dispatch-repair channels.
   // Allocation banks store zero-extended XLEN links, saving upper bits when
-  // FLEN > XLEN.
+  // ValW > XLEN.
   //
   // Allocation writes bank data immediately and stages the LVT update one
   // cycle. Staged read overrides expose the value at alloc+1, when a JAL
@@ -1453,11 +1528,11 @@ module reorder_buffer #(
   if (!SharedLinkBank) begin : g_value_lvt
     mwp_dist_ram_ohread #(
         .ADDR_WIDTH            (ReorderBufferTagWidth),
-        .DATA_WIDTH            (FLEN),
+        .DATA_WIDTH            (ValW),
         .NUM_WRITE_PORTS       (4),
         .NUM_STAGED_LVT_PORTS  (2),
         .NUM_NARROW_WRITE_PORTS(2),
-        .NARROW_DATA_WIDTH     (XLEN)
+        .NARROW_DATA_WIDTH     (AllocValueW)
     ) u_rob_value_head (
 `ifndef SYNTHESIS
 `ifndef FORMAL
@@ -1478,11 +1553,11 @@ module reorder_buffer #(
     // Widen-commit replica: head+1 read port for value.
     mwp_dist_ram_ohread #(
         .ADDR_WIDTH            (ReorderBufferTagWidth),
-        .DATA_WIDTH            (FLEN),
+        .DATA_WIDTH            (ValW),
         .NUM_WRITE_PORTS       (4),
         .NUM_STAGED_LVT_PORTS  (2),
         .NUM_NARROW_WRITE_PORTS(2),
-        .NARROW_DATA_WIDTH     (XLEN)
+        .NARROW_DATA_WIDTH     (AllocValueW)
     ) u_rob_value_head_next (
 `ifndef SYNTHESIS
 `ifndef FORMAL
@@ -1503,11 +1578,11 @@ module reorder_buffer #(
     // Dispatch bypass value read ports (same write data as above, different read addresses)
     mwp_dist_ram #(
         .ADDR_WIDTH            (ReorderBufferTagWidth),
-        .DATA_WIDTH            (FLEN),
+        .DATA_WIDTH            (ValW),
         .NUM_WRITE_PORTS       (4),
         .NUM_STAGED_LVT_PORTS  (2),
         .NUM_NARROW_WRITE_PORTS(2),
-        .NARROW_DATA_WIDTH     (XLEN)
+        .NARROW_DATA_WIDTH     (AllocValueW)
     ) u_rob_value_bypass_1 (
         .i_clk,
         .i_write_enable({cdb_ram_wr_en_2, cdb_ram_wr_en, alloc_en_2, alloc_en}),
@@ -1521,11 +1596,11 @@ module reorder_buffer #(
 
     mwp_dist_ram #(
         .ADDR_WIDTH            (ReorderBufferTagWidth),
-        .DATA_WIDTH            (FLEN),
+        .DATA_WIDTH            (ValW),
         .NUM_WRITE_PORTS       (4),
         .NUM_STAGED_LVT_PORTS  (2),
         .NUM_NARROW_WRITE_PORTS(2),
-        .NARROW_DATA_WIDTH     (XLEN)
+        .NARROW_DATA_WIDTH     (AllocValueW)
     ) u_rob_value_bypass_2 (
         .i_clk,
         .i_write_enable({cdb_ram_wr_en_2, cdb_ram_wr_en, alloc_en_2, alloc_en}),
@@ -1539,11 +1614,11 @@ module reorder_buffer #(
 
     mwp_dist_ram #(
         .ADDR_WIDTH            (ReorderBufferTagWidth),
-        .DATA_WIDTH            (FLEN),
+        .DATA_WIDTH            (ValW),
         .NUM_WRITE_PORTS       (4),
         .NUM_STAGED_LVT_PORTS  (2),
         .NUM_NARROW_WRITE_PORTS(2),
-        .NARROW_DATA_WIDTH     (XLEN)
+        .NARROW_DATA_WIDTH     (AllocValueW)
     ) u_rob_value_bypass_3 (
         .i_clk,
         .i_write_enable({cdb_ram_wr_en_2, cdb_ram_wr_en, alloc_en_2, alloc_en}),
@@ -1558,11 +1633,11 @@ module reorder_buffer #(
     // Slot-2 done-repair bypass read ports.
     mwp_dist_ram #(
         .ADDR_WIDTH            (ReorderBufferTagWidth),
-        .DATA_WIDTH            (FLEN),
+        .DATA_WIDTH            (ValW),
         .NUM_WRITE_PORTS       (4),
         .NUM_STAGED_LVT_PORTS  (2),
         .NUM_NARROW_WRITE_PORTS(2),
-        .NARROW_DATA_WIDTH     (XLEN)
+        .NARROW_DATA_WIDTH     (AllocValueW)
     ) u_rob_value_bypass_4 (
         .i_clk,
         .i_write_enable({cdb_ram_wr_en_2, cdb_ram_wr_en, alloc_en_2, alloc_en}),
@@ -1576,11 +1651,11 @@ module reorder_buffer #(
 
     mwp_dist_ram #(
         .ADDR_WIDTH            (ReorderBufferTagWidth),
-        .DATA_WIDTH            (FLEN),
+        .DATA_WIDTH            (ValW),
         .NUM_WRITE_PORTS       (4),
         .NUM_STAGED_LVT_PORTS  (2),
         .NUM_NARROW_WRITE_PORTS(2),
-        .NARROW_DATA_WIDTH     (XLEN)
+        .NARROW_DATA_WIDTH     (AllocValueW)
     ) u_rob_value_bypass_5 (
         .i_clk,
         .i_write_enable({cdb_ram_wr_en_2, cdb_ram_wr_en, alloc_en_2, alloc_en}),
@@ -1594,11 +1669,11 @@ module reorder_buffer #(
 
     mwp_dist_ram #(
         .ADDR_WIDTH            (ReorderBufferTagWidth),
-        .DATA_WIDTH            (FLEN),
+        .DATA_WIDTH            (ValW),
         .NUM_WRITE_PORTS       (4),
         .NUM_STAGED_LVT_PORTS  (2),
         .NUM_NARROW_WRITE_PORTS(2),
-        .NARROW_DATA_WIDTH     (XLEN)
+        .NARROW_DATA_WIDTH     (AllocValueW)
     ) u_rob_value_bypass_6 (
         .i_clk,
         .i_write_enable({cdb_ram_wr_en_2, cdb_ram_wr_en, alloc_en_2, alloc_en}),
@@ -1615,8 +1690,8 @@ module reorder_buffer #(
     // follows slot 1's branch flag. A non-branch partner only updates the LVT.
     rob_link_value_ram #(
         .ADDR_WIDTH (ReorderBufferTagWidth),
-        .DATA_WIDTH (FLEN),
-        .LINK_WIDTH (XLEN),
+        .DATA_WIDTH (ValW),
+        .LINK_WIDTH (AllocValueW),
         .ONEHOT_READ(1'b1)
     ) u_rob_value_head (
 `ifndef SYNTHESIS
@@ -1628,7 +1703,9 @@ module reorder_buffer #(
         .i_alloc_enable ({alloc_en_2, alloc_en}),
         .i_alloc_address({tail_idx_2, tail_idx}),
         .i_alloc_branch ({i_alloc_req_2.is_branch, i_alloc_req.is_branch}),
-        .i_alloc_link   ({i_alloc_req_2.link_addr, i_alloc_req.link_addr}),
+        .i_alloc_link   (riscv_pkg::RVY ? {alloc_link_value_2, alloc_link_value} :
+                         {AllocValueW'(i_alloc_req_2.link_addr),
+                          AllocValueW'(i_alloc_req.link_addr)}),
         .i_cdb_enable   ({cdb_ram_wr_en_2, cdb_ram_wr_en}),
         .i_cdb_address  ({i_cdb_write_2.tag, i_cdb_write.tag}),
         .i_cdb_data     ({i_cdb_write_2.value, i_cdb_write.value}),
@@ -1640,8 +1717,8 @@ module reorder_buffer #(
     // Widen-commit replica: head+1 read port for value.
     rob_link_value_ram #(
         .ADDR_WIDTH (ReorderBufferTagWidth),
-        .DATA_WIDTH (FLEN),
-        .LINK_WIDTH (XLEN),
+        .DATA_WIDTH (ValW),
+        .LINK_WIDTH (AllocValueW),
         .ONEHOT_READ(1'b1)
     ) u_rob_value_head_next (
 `ifndef SYNTHESIS
@@ -1653,7 +1730,9 @@ module reorder_buffer #(
         .i_alloc_enable ({alloc_en_2, alloc_en}),
         .i_alloc_address({tail_idx_2, tail_idx}),
         .i_alloc_branch ({i_alloc_req_2.is_branch, i_alloc_req.is_branch}),
-        .i_alloc_link   ({i_alloc_req_2.link_addr, i_alloc_req.link_addr}),
+        .i_alloc_link   (riscv_pkg::RVY ? {alloc_link_value_2, alloc_link_value} :
+                         {AllocValueW'(i_alloc_req_2.link_addr),
+                          AllocValueW'(i_alloc_req.link_addr)}),
         .i_cdb_enable   ({cdb_ram_wr_en_2, cdb_ram_wr_en}),
         .i_cdb_address  ({i_cdb_write_2.tag, i_cdb_write.tag}),
         .i_cdb_data     ({i_cdb_write_2.value, i_cdb_write.value}),
@@ -1665,8 +1744,8 @@ module reorder_buffer #(
     // Dispatch bypass value read ports (same write data as above, different read addresses)
     rob_link_value_ram #(
         .ADDR_WIDTH (ReorderBufferTagWidth),
-        .DATA_WIDTH (FLEN),
-        .LINK_WIDTH (XLEN),
+        .DATA_WIDTH (ValW),
+        .LINK_WIDTH (AllocValueW),
         .ONEHOT_READ(1'b0)
     ) u_rob_value_bypass_1 (
 `ifndef SYNTHESIS
@@ -1678,7 +1757,9 @@ module reorder_buffer #(
         .i_alloc_enable ({alloc_en_2, alloc_en}),
         .i_alloc_address({tail_idx_2, tail_idx}),
         .i_alloc_branch ({i_alloc_req_2.is_branch, i_alloc_req.is_branch}),
-        .i_alloc_link   ({i_alloc_req_2.link_addr, i_alloc_req.link_addr}),
+        .i_alloc_link   (riscv_pkg::RVY ? {alloc_link_value_2, alloc_link_value} :
+                         {AllocValueW'(i_alloc_req_2.link_addr),
+                          AllocValueW'(i_alloc_req.link_addr)}),
         .i_cdb_enable   ({cdb_ram_wr_en_2, cdb_ram_wr_en}),
         .i_cdb_address  ({i_cdb_write_2.tag, i_cdb_write.tag}),
         .i_cdb_data     ({i_cdb_write_2.value, i_cdb_write.value}),
@@ -1689,8 +1770,8 @@ module reorder_buffer #(
 
     rob_link_value_ram #(
         .ADDR_WIDTH (ReorderBufferTagWidth),
-        .DATA_WIDTH (FLEN),
-        .LINK_WIDTH (XLEN),
+        .DATA_WIDTH (ValW),
+        .LINK_WIDTH (AllocValueW),
         .ONEHOT_READ(1'b0)
     ) u_rob_value_bypass_2 (
 `ifndef SYNTHESIS
@@ -1702,7 +1783,9 @@ module reorder_buffer #(
         .i_alloc_enable ({alloc_en_2, alloc_en}),
         .i_alloc_address({tail_idx_2, tail_idx}),
         .i_alloc_branch ({i_alloc_req_2.is_branch, i_alloc_req.is_branch}),
-        .i_alloc_link   ({i_alloc_req_2.link_addr, i_alloc_req.link_addr}),
+        .i_alloc_link   (riscv_pkg::RVY ? {alloc_link_value_2, alloc_link_value} :
+                         {AllocValueW'(i_alloc_req_2.link_addr),
+                          AllocValueW'(i_alloc_req.link_addr)}),
         .i_cdb_enable   ({cdb_ram_wr_en_2, cdb_ram_wr_en}),
         .i_cdb_address  ({i_cdb_write_2.tag, i_cdb_write.tag}),
         .i_cdb_data     ({i_cdb_write_2.value, i_cdb_write.value}),
@@ -1713,8 +1796,8 @@ module reorder_buffer #(
 
     rob_link_value_ram #(
         .ADDR_WIDTH (ReorderBufferTagWidth),
-        .DATA_WIDTH (FLEN),
-        .LINK_WIDTH (XLEN),
+        .DATA_WIDTH (ValW),
+        .LINK_WIDTH (AllocValueW),
         .ONEHOT_READ(1'b0)
     ) u_rob_value_bypass_3 (
 `ifndef SYNTHESIS
@@ -1726,7 +1809,9 @@ module reorder_buffer #(
         .i_alloc_enable ({alloc_en_2, alloc_en}),
         .i_alloc_address({tail_idx_2, tail_idx}),
         .i_alloc_branch ({i_alloc_req_2.is_branch, i_alloc_req.is_branch}),
-        .i_alloc_link   ({i_alloc_req_2.link_addr, i_alloc_req.link_addr}),
+        .i_alloc_link   (riscv_pkg::RVY ? {alloc_link_value_2, alloc_link_value} :
+                         {AllocValueW'(i_alloc_req_2.link_addr),
+                          AllocValueW'(i_alloc_req.link_addr)}),
         .i_cdb_enable   ({cdb_ram_wr_en_2, cdb_ram_wr_en}),
         .i_cdb_address  ({i_cdb_write_2.tag, i_cdb_write.tag}),
         .i_cdb_data     ({i_cdb_write_2.value, i_cdb_write.value}),
@@ -1738,8 +1823,8 @@ module reorder_buffer #(
     // Slot-2 done-repair bypass read ports.
     rob_link_value_ram #(
         .ADDR_WIDTH (ReorderBufferTagWidth),
-        .DATA_WIDTH (FLEN),
-        .LINK_WIDTH (XLEN),
+        .DATA_WIDTH (ValW),
+        .LINK_WIDTH (AllocValueW),
         .ONEHOT_READ(1'b0)
     ) u_rob_value_bypass_4 (
 `ifndef SYNTHESIS
@@ -1751,7 +1836,9 @@ module reorder_buffer #(
         .i_alloc_enable ({alloc_en_2, alloc_en}),
         .i_alloc_address({tail_idx_2, tail_idx}),
         .i_alloc_branch ({i_alloc_req_2.is_branch, i_alloc_req.is_branch}),
-        .i_alloc_link   ({i_alloc_req_2.link_addr, i_alloc_req.link_addr}),
+        .i_alloc_link   (riscv_pkg::RVY ? {alloc_link_value_2, alloc_link_value} :
+                         {AllocValueW'(i_alloc_req_2.link_addr),
+                          AllocValueW'(i_alloc_req.link_addr)}),
         .i_cdb_enable   ({cdb_ram_wr_en_2, cdb_ram_wr_en}),
         .i_cdb_address  ({i_cdb_write_2.tag, i_cdb_write.tag}),
         .i_cdb_data     ({i_cdb_write_2.value, i_cdb_write.value}),
@@ -1762,8 +1849,8 @@ module reorder_buffer #(
 
     rob_link_value_ram #(
         .ADDR_WIDTH (ReorderBufferTagWidth),
-        .DATA_WIDTH (FLEN),
-        .LINK_WIDTH (XLEN),
+        .DATA_WIDTH (ValW),
+        .LINK_WIDTH (AllocValueW),
         .ONEHOT_READ(1'b0)
     ) u_rob_value_bypass_5 (
 `ifndef SYNTHESIS
@@ -1775,7 +1862,9 @@ module reorder_buffer #(
         .i_alloc_enable ({alloc_en_2, alloc_en}),
         .i_alloc_address({tail_idx_2, tail_idx}),
         .i_alloc_branch ({i_alloc_req_2.is_branch, i_alloc_req.is_branch}),
-        .i_alloc_link   ({i_alloc_req_2.link_addr, i_alloc_req.link_addr}),
+        .i_alloc_link   (riscv_pkg::RVY ? {alloc_link_value_2, alloc_link_value} :
+                         {AllocValueW'(i_alloc_req_2.link_addr),
+                          AllocValueW'(i_alloc_req.link_addr)}),
         .i_cdb_enable   ({cdb_ram_wr_en_2, cdb_ram_wr_en}),
         .i_cdb_address  ({i_cdb_write_2.tag, i_cdb_write.tag}),
         .i_cdb_data     ({i_cdb_write_2.value, i_cdb_write.value}),
@@ -1786,8 +1875,8 @@ module reorder_buffer #(
 
     rob_link_value_ram #(
         .ADDR_WIDTH (ReorderBufferTagWidth),
-        .DATA_WIDTH (FLEN),
-        .LINK_WIDTH (XLEN),
+        .DATA_WIDTH (ValW),
+        .LINK_WIDTH (AllocValueW),
         .ONEHOT_READ(1'b0)
     ) u_rob_value_bypass_6 (
 `ifndef SYNTHESIS
@@ -1799,7 +1888,9 @@ module reorder_buffer #(
         .i_alloc_enable ({alloc_en_2, alloc_en}),
         .i_alloc_address({tail_idx_2, tail_idx}),
         .i_alloc_branch ({i_alloc_req_2.is_branch, i_alloc_req.is_branch}),
-        .i_alloc_link   ({i_alloc_req_2.link_addr, i_alloc_req.link_addr}),
+        .i_alloc_link   (riscv_pkg::RVY ? {alloc_link_value_2, alloc_link_value} :
+                         {AllocValueW'(i_alloc_req_2.link_addr),
+                          AllocValueW'(i_alloc_req.link_addr)}),
         .i_cdb_enable   ({cdb_ram_wr_en_2, cdb_ram_wr_en}),
         .i_cdb_address  ({i_cdb_write_2.tag, i_cdb_write.tag}),
         .i_cdb_data     ({i_cdb_write_2.value, i_cdb_write.value}),
@@ -2686,6 +2777,8 @@ module reorder_buffer #(
       riscv_pkg::ExcMemReplay[riscv_pkg::ExcCauseWidth-1:0] : head_exc_cause;
   assign o_trap_value = head_value[XLEN-1:0];
   assign o_trap_insn = head_insn_bits;
+  assign o_rvy_head_csr_addr = riscv_pkg::RVY ? head_csr_addr : '0;
+  assign o_rvy_head_value = riscv_pkg::RVY ? head_value : '0;
 
   // These match commit-packet write enables on a raw fire. Slot 2 needs no
   // CSR or exception exclusion here because its retirement gate applies them.
@@ -4163,6 +4256,22 @@ module reorder_buffer #(
         assert ($past(serial_state) == riscv_pkg::SERIAL_IDLE && $past(head_is_csr));
       end
 
+`ifdef ROB_CSR_HEAD_PROOF
+      // A CSR retires from a serializer state entered at an earlier start,
+      // so in the cycle before it retires (its start, or a later cycle of
+      // that state) it was already the head with the address, op and value
+      // it retires with (rvy_csr_caps decides the capability write from that
+      // cycle's head read). Checked by reorder_buffer.sby only.
+      if (o_commit_comb.valid && o_commit_comb.is_csr && !o_commit_comb.exception) begin
+        p_csr_retire_head_stable :
+        assert (($past(o_csr_start) || ($past(serial_state) != riscv_pkg::SERIAL_IDLE)) &&
+                $past(head_idx) == head_idx &&
+                $past(head_csr_addr) == o_commit_comb.csr_addr &&
+                $past(head_csr_op) == o_commit_comb.csr_op &&
+                $past(head_value) == o_commit_comb.value);
+      end
+`endif
+
       // o_mret_start rises only in IDLE or MRET_EXEC, with a ready xRET at the
       // head and committed stores drained.
       if ($past(o_mret_start)) begin
@@ -4468,7 +4577,11 @@ end
   //  - a branch update reaches only a conditional branch or JALR, once, and
   //    one without its misprediction flag resolves to the predicted next PC
   //    (p_rob_branch_update_targets_branch,
-  //    p_rob_branch_update_matches_prediction);
+  //    p_rob_branch_update_matches_prediction). With RVY the flag is also set
+  //    on a JALR that changes the PCC, whose target may be the predicted one;
+  //    the assumption constrains only an update without the flag, so it holds
+  //    unchanged, and the commit-time recovery such a JALR takes goes to its
+  //    resolved next PC as any other;
   //  - no CDB write without an exception, and no store completion, reaches a
   //    conditional branch or JALR until the cycle after its branch update
   //    (p_rob_branch_completed_by_update). The head+1 CDB bypass does not

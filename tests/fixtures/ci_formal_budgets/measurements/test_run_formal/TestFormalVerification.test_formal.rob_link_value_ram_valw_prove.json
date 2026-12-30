@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rob_link_value_ram_valw_prove]": {
+    "seconds": 160.24,
+    "source": "local-rvy-link-reads",
+    "memory_peak_bytes": 385712128,
+    "memory_source": "local-rvy-link-reads"
+  }
+}

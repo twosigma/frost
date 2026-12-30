@@ -14,7 +14,9 @@
 
 """Check patched OpenSBI handlers and exercise firmware reuse with stand-in tools."""
 
+import hashlib
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -96,6 +98,12 @@ def builder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     monkeypatch.setattr(helper, "OPENSBI_DIR", source)
     monkeypatch.setattr(helper, "FROST_DEFCONFIG", config)
     monkeypatch.setattr(helper, "FROST_PATCH", patch)
+    hybrid = tmp_path / "hybrid.patch"
+    hybrid.write_text(
+        "--- a/platform.c\n+++ b/platform.c\n@@ -1 +1 @@\n"
+        "-after patch\n+after patch hybrid\n"
+    )
+    monkeypatch.setattr(helper, "HYBRID_PATCH", hybrid)
     script = tmp_path / "builder.py"
     script.write_bytes((ROOT / "linux/opensbi_build.py").read_bytes())
     helper.__file__ = str(script)
@@ -217,6 +225,170 @@ def test_misaligned_vector_emulators(tmp_path: Path) -> None:
         timeout=30,
     )
     subprocess.run([probe], check=True, timeout=10)
+
+
+def _added_function(patch: Path, signature: str) -> str:
+    """Return the function a patch adds that begins with ``signature``."""
+    added = [
+        line[1:]
+        for line in patch.read_text().splitlines()
+        if line.startswith("+") and not line.startswith("+++")
+    ]
+    start = next(i for i, line in enumerate(added) if line.startswith(signature))
+    return "\n".join(added[start : added.index("}", start) + 1])
+
+
+@pytest.mark.parametrize(
+    "port_patch,signature",
+    [
+        ("0004-", "static void syscon_cache_ranges("),
+        ("0005-", "static bool pmu_hw_event_matches("),
+    ],
+)
+def test_capability_port_carries_the_integer_fixes(
+    port_patch: str, signature: str
+) -> None:
+    """The capability firmware selects reset ranges and PMU events the same way."""
+    patches = ROOT / "sw/uboot/patches-purecap-opensbi"
+    (port,) = patches.glob(f"{port_patch}*.patch")
+    integer = ROOT / "linux/opensbi_frost.patch"
+    assert _added_function(port, signature) == _added_function(integer, signature)
+
+
+HYBRID_HARNESS = r"""
+#include <assert.h>
+#include <stdbool.h>
+typedef unsigned long ulong;
+#define _UL(x) x##UL
+#define PRV_U 0UL
+#define PRV_S 1UL
+#define PRV_M 3UL
+#define SBI_EFAIL (-4)
+#define sbi_mstatus_prev_mode(mstatus) (((mstatus) >> 11) & 3UL)
+#define CSR_MENVCFG 0x30a
+static ulong menvcfg;
+#define csr_read(csr) (assert((csr) == CSR_MENVCFG), menvcfg)
+#define IS_VECTOR_LOAD_STORE(insn) ((insn) == 1)
+struct sbi_trap_regs { ulong mstatus; };
+struct sbi_trap_info { ulong cause, tval; };
+struct sbi_trap_context { struct sbi_trap_info trap; struct sbi_trap_regs regs; };
+union sbi_ldst_data { unsigned char data_bytes[8]; ulong data_ulong; };
+static int redirected, emulated, scalar;
+static int sbi_trap_redirect(struct sbi_trap_regs *regs,
+			     const struct sbi_trap_info *trap)
+{
+	(void)regs, (void)trap;
+	redirected++;
+	return 0;
+}
+static int sbi_misaligned_v_ld_emulator(ulong insn, struct sbi_trap_context *t)
+{
+	(void)insn, (void)t;
+	return ++emulated;
+}
+static int sbi_misaligned_v_st_emulator(ulong insn, struct sbi_trap_context *t)
+{
+	(void)insn, (void)t;
+	return ++emulated;
+}
+static void sbi_load_loop(unsigned char *bytes, ulong addr, int len,
+			  struct sbi_trap_info *trap)
+{
+	(void)bytes, (void)addr, (void)len;
+	trap->cause = 0;
+	scalar++;
+}
+#define sbi_store_loop sbi_load_loop
+#define sbi_misaligned_tinst_fixup(orig, trap) ((void)0)
+#include "emulators.h"
+
+/* Run one trap from mode; the wide argument is 0 for a vector instruction. */
+static void trap(ulong mode, ulong env, int len)
+{
+	struct sbi_trap_context t = { { 4, 0x100 }, { mode << 11 } };
+	union sbi_ldst_data data = { { 0 } };
+	menvcfg = env;
+	redirected = emulated = scalar = 0;
+	sbi_misaligned_ld_emulator(1, len, 0x100, &data, &t);
+	sbi_misaligned_st_emulator(1, len, 0x100, data, &t);
+}
+
+int main(void)
+{
+	const ulong y = 1UL << 9, cbze = 1UL << 7;
+	trap(PRV_S, y, 0);
+	assert(redirected == 2 && !emulated);
+	trap(PRV_U, y | cbze, 0);
+	assert(redirected == 2 && !emulated);
+	trap(PRV_M, y, 0);
+	assert(!redirected && emulated == 2);
+	trap(PRV_S, cbze, 0);
+	assert(!redirected && emulated == 2);
+	trap(PRV_U, y, 8);
+	assert(!redirected && !emulated && scalar == 2);
+	return 0;
+}
+"""
+
+
+def test_hybrid_vector_traps_of_capability_checked_programs(tmp_path: Path) -> None:
+    """With menvcfg.Y a vector access from S or U mode is redirected, not emulated."""
+    helper = _load_builder()
+    if not (helper.OPENSBI_DIR / "Makefile").is_file():
+        pytest.skip("OpenSBI submodule is not checked out")
+    source = tmp_path / "opensbi"
+    patch = helper.FROST_PATCH.read_bytes() + helper.HYBRID_PATCH.read_bytes()
+    helper.stage_source(source, patch, helper.build_environment())
+    code = (source / "lib/sbi/sbi_trap_ldst.c").read_text()
+    load = code.index("/* menvcfg.Y")
+    store = code.index("static int sbi_misaligned_st_emulator")
+    (tmp_path / "emulators.h").write_text(
+        code[load : code.index("int sbi_misaligned_load_handler")]
+        + code[store : code.index("int sbi_misaligned_store_handler")]
+    )
+    fixture = tmp_path / "hybrid.c"
+    fixture.write_text(HYBRID_HARNESS)
+    probe = tmp_path / "hybrid"
+    subprocess.run(
+        ["cc", "-std=gnu11", "-Wall", "-Werror", fixture, "-o", probe],
+        check=True,
+        timeout=30,
+    )
+    subprocess.run([probe], check=True, timeout=10)
+
+
+def test_rvy_hybrid_adds_its_patch(
+    builder: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """--rvy-hybrid applies its patch after the FROST one and stamps both."""
+    out = tmp_path / "out"
+    builder.build(out, "riscv64-linux-", 1)
+    plain = json.loads((out / ".frost-build.json").read_text())["inputs"]["patch"]
+    command = ["opensbi_build.py", "--out", str(out), "--jobs", "1", "--rvy-hybrid"]
+    command += ["--cross", "riscv64-linux-"]
+    monkeypatch.setattr(sys, "argv", command)
+    assert builder.main() == 0
+    hybrid = json.loads((out / ".frost-build.json").read_text())["inputs"]["patch"]
+    both = builder.FROST_PATCH.read_bytes() + builder.HYBRID_PATCH.read_bytes()
+    assert plain == hashlib.sha256(builder.FROST_PATCH.read_bytes()).hexdigest()
+    assert hybrid == hashlib.sha256(both).hexdigest()
+    assert builder.main() == 0
+    assert (tmp_path / "make-calls").read_text().splitlines() == ["make", "make"]
+
+
+def test_rvy_hybrid_needs_the_frost_patch(
+    builder: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A port built without the FROST patch takes no hybrid patch either."""
+    command = ["opensbi_build.py", "--out", str(tmp_path / "out")]
+    command += ["--rvy-hybrid", "--no-frost-patch"]
+    monkeypatch.setattr(sys, "argv", command)
+    with pytest.raises(SystemExit):
+        builder.main()
+    assert "builds on linux/opensbi_frost.patch" in capsys.readouterr().err
 
 
 def test_unchanged_inputs_reuse_firmware(builder: ModuleType, tmp_path: Path) -> None:
@@ -703,3 +875,101 @@ def test_empty_output_argument_is_refused(
         builder.main()
     assert result.value.code == 2
     assert "output directory must not be empty" in capsys.readouterr().err
+
+
+def test_default_arguments_are_the_gnu_firmware_build(builder: ModuleType) -> None:
+    """Without the port options make gets exactly the GNU firmware arguments."""
+    assert builder.make_arguments("riscv64-linux-", "v1.9") == [
+        "PLATFORM=generic",
+        "CROSS_COMPILE=riscv64-linux-",
+        "PLATFORM_RISCV_XLEN=64",
+        "PLATFORM_RISCV_ISA=rv64imafdc_zicsr_zifencei",
+        "PLATFORM_RISCV_ABI=lp64d",
+        "FW_TEXT_START=0x80000000",
+        "FW_JUMP_OFFSET=0x200000",
+        "FW_JUMP_FDT_OFFSET=",
+        "FW_PAYLOAD=n",
+        "FW_DYNAMIC=n",
+        f"PLATFORM_DEFCONFIG={builder.FROST_DEFCONFIG.name}",
+        "platform-cflags-y=-DFDT_ASSUME_MASK=0x7",
+        "OPENSBI_VERSION_GIT=v1.9",
+        "REPRODUCIBLE=y",
+    ]
+
+
+def test_llvm_build_of_another_source(
+    builder: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """--source, --llvm, --isa and --abi build a port with LLVM and stamp it."""
+    llvm = tmp_path / "llvm"
+    (llvm / "bin").mkdir(parents=True)
+    for name in ("clang", "ld.lld", "llvm-ar", "llvm-objcopy"):
+        tool = llvm / "bin" / name
+        tool.write_text(f"#!/bin/sh\nprintf 'test {name} version 1\\n'\n")
+        tool.chmod(0o755)
+    arguments = builder.make_arguments("unused-", "", str(llvm), "rv64ymac", "l64pc128")
+    assert f"LLVM={llvm}/bin/" in arguments
+    assert "PLATFORM_RISCV_ISA=rv64ymac" in arguments
+    assert "PLATFORM_RISCV_ABI=l64pc128" in arguments
+    assert not any(argument.startswith("CROSS_COMPILE=") for argument in arguments)
+
+    out = tmp_path / "out"
+    command = ["opensbi_build.py", "--out", str(out), "--jobs", "1"]
+    port = ["--source", str(builder.OPENSBI_DIR), "--llvm", str(llvm)]
+    port += ["--isa", "rv64ymac", "--abi", "l64pc128"]
+    monkeypatch.setattr(sys, "argv", command + port)
+    assert builder.main() == 0
+    stamp = json.loads((out / ".frost-build.json").read_text())
+
+    def without_version(values: list[str]) -> list[str]:
+        return [v for v in values if not v.startswith("OPENSBI_VERSION_GIT=")]
+
+    assert without_version(stamp["inputs"]["arguments"]) == without_version(arguments)
+    assert set(stamp["inputs"]["toolchain"]) == {
+        f"{llvm}/bin/{name}" for name in ("clang", "ld.lld", "llvm-ar", "llvm-objcopy")
+    }
+    # The same options again reuse the firmware; the GNU build does not.
+    assert builder.main() == 0
+    assert (tmp_path / "make-calls").read_text().splitlines() == ["make"]
+    monkeypatch.setattr(sys, "argv", command)
+    assert builder.main() == 0
+    assert (tmp_path / "make-calls").read_text().splitlines() == ["make", "make"]
+
+
+def test_port_without_the_frost_patch(
+    builder: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """--no-frost-patch builds the source as it is and stamps the empty patch."""
+    tools = tmp_path / "unpatched-tools"
+    tools.mkdir()
+    make = tools / "make"
+    make.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "from pathlib import Path\n"
+        "out = Path(next(a[2:] for a in sys.argv if a.startswith('O=')))\n"
+        "assert Path('platform.c').read_text() == 'before patch\\n'\n"
+        "firmware = out / 'platform/generic/firmware'\n"
+        "firmware.mkdir(parents=True)\n"
+        "for ext in ('bin', 'elf'):\n"
+        "    (firmware / ('fw_jump.' + ext)).write_text('firmware')\n"
+    )
+    make.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tools) + os.pathsep + os.environ["PATH"])
+    out = tmp_path / "out"
+    command = ["opensbi_build.py", "--out", str(out), "--jobs", "1"]
+    command += ["--source", str(builder.OPENSBI_DIR), "--no-frost-patch"]
+    monkeypatch.setattr(sys, "argv", command)
+    assert builder.main() == 0
+    stamp = json.loads((out / ".frost-build.json").read_text())
+    assert stamp["inputs"]["patch"] == hashlib.sha256(b"").hexdigest()
+
+
+def test_missing_source_is_refused(
+    builder: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """--source must name an OpenSBI checkout."""
+    arguments = ["--out", str(tmp_path / "out"), "--source", str(tmp_path / "none")]
+    monkeypatch.setattr(sys, "argv", ["opensbi_build.py", *arguments])
+    with pytest.raises(SystemExit, match="no OpenSBI source"):
+        builder.main()

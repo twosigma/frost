@@ -1,0 +1,32 @@
+From f96710886419ef493184bbd9456415c8733d6392 Mon Sep 17 00:00:00 2001
+From: John Goodacre <220166060+goodacre-manchester@users.noreply.github.com>
+Date: Thu, 19 Nov 2026 09:46:28 +0000
+Subject: [PATCH 5/5] riscv: relocate the trap vector once
+
+After relocation start.S points the trap vector at the relocated
+trap_entry. The CHERI branch builds a capability for the relocated
+address and then adds the relocation offset to it a second time, so
+xtvec ends up one offset beyond U-Boot and the first trap after
+relocation is a fetch fault at an address that holds no code. The
+non-CHERI branch lost its only addition and keeps the vector in the
+image U-Boot has just moved away from.
+
+Add the offset once in each branch.
+---
+ arch/riscv/cpu/start.S | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/arch/riscv/cpu/start.S b/arch/riscv/cpu/start.S
+index 83661ad42..cfe11253a 100644
+--- a/arch/riscv/cpu/start.S
++++ b/arch/riscv/cpu/start.S
+@@ -559,6 +559,7 @@ fix_rela_dyn:
+ 	yaddrw	t0, s6, t1
+ 	li t1,	~CHERI_PERM_EXECUTABLE
+ 	ypermc	t0, t0, t1
++#else /* !__CHERI__ */
+ 	add	t0, t0, t6
+ #endif /* !__CHERI__ */
+ 	csrw	MODE_PREFIX(tvec), t0
+--
+2.43.0

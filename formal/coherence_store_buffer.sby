@@ -3,12 +3,21 @@ prove
 cover
 store_saturation_cover saturation reached
 store_saturation_bmc saturation bounded
+rvy_prove rvy
+rvy_cover rvy
+rvy_mutant_cover rvy mutant
 
 [options]
 prove: mode prove
 cover: mode cover
 prove: depth 4
 cover: depth 16
+rvy_prove: mode prove
+rvy_prove: depth 4
+rvy_cover: mode cover
+rvy_cover: depth 16
+rvy_mutant_cover: mode cover
+rvy_mutant_cover: depth 16
 reached: mode cover
 bounded: mode bmc
 saturation: depth 48
@@ -18,7 +27,11 @@ timeout 2400
 smtbmc boolector
 
 [script]
+mutant: verilog_defines -D F_CTAG_MUTANT
+~mutant: read -formal -sv cache_tag_merge.sv
+mutant: read -formal -sv cache_tag_merge_mutant.sv
 read -formal -sv coherence_store_buffer.sv
+rvy: chparam -set RVY 1 coherence_store_buffer
 ~saturation: chparam -set ADDR_WIDTH 8 -set TAG_BITS 2 -set EP_BITS 2 coherence_store_buffer
 ~saturation: hierarchy -top coherence_store_buffer
 ~saturation: script free_undefined.ys
@@ -28,12 +41,23 @@ saturation: hierarchy -top coherence_store_saturation_formal
 saturation: script free_undefined.ys
 saturation: prep -flatten -top coherence_store_saturation_formal
 saturation: chformal -cover -remove c:*dut*
-~saturation: select -assert-count 130 t:$check r:FLAVOR=assert %i
-~saturation: select -assert-count 7 t:$check r:FLAVOR=cover %i
+prove: select -assert-count 130 t:$check r:FLAVOR=assert %i
+prove: select -assert-count 7 t:$check r:FLAVOR=cover %i
+cover: select -assert-count 130 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 7 t:$check r:FLAVOR=cover %i
+# RVY: the capability tag checks add properties; the mutant drops some.
+rvy_prove: select -assert-count 154 t:$check r:FLAVOR=assert %i
+rvy_prove: select -assert-count 10 t:$check r:FLAVOR=cover %i
+rvy_cover: select -assert-count 154 t:$check r:FLAVOR=assert %i
+rvy_cover: select -assert-count 10 t:$check r:FLAVOR=cover %i
+rvy_mutant_cover: select -assert-count 138 t:$check r:FLAVOR=assert %i
+rvy_mutant_cover: select -assert-count 18 t:$check r:FLAVOR=cover %i
 saturation: select -assert-count 142 t:$check r:FLAVOR=assert %i
 saturation: select -assert-count 1 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/lib/cache/coherence_store_buffer.sv
+../hw/rtl/lib/cache/cache_tag_merge.sv
+cache_tag_merge_mutant.sv
 coherence_store_saturation_formal.sv
 free_undefined.ys

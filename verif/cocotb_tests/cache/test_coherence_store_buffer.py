@@ -21,6 +21,8 @@ from typing import Any
 import cocotb
 from cocotb.triggers import Timer
 
+from config import RVY
+
 # Past this many records a scattered write waits while the head misses.
 SHALLOW_RECORDS = 4
 # Cycles without a head miss before scattered writes may use every record.
@@ -502,3 +504,165 @@ async def reset_discards_miss_and_pending_twin(dut: Any) -> None:
         await b.step(0x1000 * (i + 1), 100 + i)
     assert len(b.records) == b.capacity and not b.credit
     await b.drain()
+
+
+if RVY:
+
+    @cocotb.test()
+    @cocotb.parametrize(set_tag=(False, True))
+    async def tag_change_on_promotion(dut: Any, set_tag: bool) -> None:
+        """Merge into the younger record as the old head retires."""
+        b = Buffer(dut)
+        await b.reset()
+        base = 0x8000_0000
+        dut.i_push.value = 1
+        dut.i_addr.value = base
+        dut.i_mask.value = 0xFF
+        await b.clock()
+        # The younger record has independent tags and four distinct dwords.
+        dut.i_seal.value = 1
+        dut.i_seal_index.value = 0
+        dut.i_cap.value = dut.i_ctag.value = 1
+        dut.i_addr.value = base + 64
+        dut.i_data.value, dut.i_data_hi.value = 0x11, 0x22
+        await b.clock()
+        dut.i_seal.value = 0
+        dut.i_addr.value = base + 80
+        dut.i_ctag.value = int(not set_tag)
+        dut.i_data.value, dut.i_data_hi.value = 0x33, 0x44
+        await b.clock()
+        assert b.get("o_count") == 2 and b.get("o_next") == 2
+        assert b.get("o_ctag") == (1 if set_tag else 3) << 2
+
+        # On the pop edge, either replace the upper capability or clear
+        # its tag with one byte of the most significant dword.
+        dut.i_pop.value = 1
+        dut.i_addr.value = base + (80 if set_tag else 88)
+        dut.i_cap.value = int(set_tag)
+        dut.i_ctag.value = 1
+        dut.i_data.value, dut.i_data_hi.value = 0xABCD, 0x5678
+        dut.i_mask.value = 0x02
+        await Timer(1, unit="ns")
+        assert b.get("o_combined")
+        await b.clock()
+        dut.i_push.value = dut.i_pop.value = 0
+        low, high = (0xABCD, 0x5678) if set_tag else (0x33, 0xAB44)
+        expected = 0x11 | (0x22 << 64) | (low << 128) | (high << 192)
+        # Check both immediate head forwarding and the committed RAM image.
+        for _ in range(2):
+            assert b.get("o_head") == 1 and b.get("o_count") == 1
+            assert b.get("o_ctag") == (3 if set_tag else 1) << 2
+            assert b.get("o_head_mask") == 0xFFFF_FFFF
+            assert b.get("o_head_data") == expected
+            await b.clock()
+
+    @cocotb.test()
+    async def records_hold_capability_tags_by_the_clearing_rule(dut: Any) -> None:
+        """Merge capability and scalar writes into records and check their tags.
+
+        A reference keeps, for each record, the bytes, mask and one tag for
+        each 16-byte granule: a capability store sets its granule's tag from
+        its tag input, any other write to a byte of a granule clears it, and
+        a write elsewhere leaves it. A cbo.zero record and its twin hold none.
+        """
+        rng = random.Random(0x5C7A)
+
+        async def step(**values: int) -> None:
+            for name, value in values.items():
+                getattr(dut, name).value = value
+            dut.i_clk.value = 0
+            await Timer(1, unit="ns")
+            dut.i_clk.value = 1
+            await Timer(1, unit="ns")
+            dut.i_clk.value = 0
+            await Timer(1, unit="ns")
+
+        def get(name: str) -> int:
+            return int(getattr(dut, name).value)
+
+        for signal in dut:
+            if signal._name.startswith("i_"):
+                signal.value = 0
+        await step(i_rst=1)
+        await step(i_rst=0)
+        base = 0x8000_0000
+        records = len(dut.o_valid)
+        seen = {"set": 0, "cleared": 0, "kept": 0}
+        slot = 0
+        for record in range(40):
+            sector = base + 64 * record
+            data = bytearray(32)
+            mask = 0
+            ctag = 0
+            for _ in range(rng.randrange(1, 12)):
+                assert get("o_ready")
+                before = ctag
+                if rng.randrange(2):
+                    granule = rng.randrange(2)
+                    low, high, tag = (
+                        rng.getrandbits(64),
+                        rng.getrandbits(64),
+                        rng.randrange(4) != 0,
+                    )
+                    await step(
+                        i_push=1,
+                        i_addr=sector + 16 * granule,
+                        i_data=low,
+                        i_data_hi=high,
+                        i_mask=0xFF,
+                        i_cap=1,
+                        i_ctag=int(tag),
+                    )
+                    data[16 * granule : 16 * granule + 16] = (
+                        low | (high << 64)
+                    ).to_bytes(16, "little")
+                    mask |= 0xFFFF << (16 * granule)
+                    ctag = (ctag & ~(1 << granule)) | (int(tag) << granule)
+                    seen["set"] += int(tag)
+                else:
+                    dword = rng.randrange(4)
+                    value, strobes = rng.getrandbits(64), rng.randrange(1, 256)
+                    await step(
+                        i_push=1,
+                        i_addr=sector + 8 * dword,
+                        i_data=value,
+                        i_data_hi=rng.getrandbits(64),
+                        i_mask=strobes,
+                        i_cap=0,
+                        i_ctag=1,
+                    )
+                    for byte in range(8):
+                        if strobes & (1 << byte):
+                            data[8 * dword + byte] = (value >> (8 * byte)) & 255
+                    mask |= strobes << (8 * dword)
+                    ctag &= ~(1 << (dword // 2))
+                    seen["cleared"] += int(before != ctag)
+                    seen["kept"] += int(before == ctag and before != 0)
+                await step(i_push=0, i_cap=0, i_ctag=0)
+                # The record is the only one held, so it is the head.
+                assert get("o_head") == slot
+                assert (get("o_ctag") >> (2 * slot)) & 3 == ctag
+                assert get("o_head_mask") == mask
+                stored = get("o_head_data")
+                for byte in range(32):
+                    if mask & (1 << byte):
+                        assert (stored >> (8 * byte)) & 255 == data[byte]
+                # A set tag has every byte of its granule masked.
+                for granule in range(2):
+                    if ctag & (1 << granule):
+                        assert (mask >> (16 * granule)) & 0xFFFF == 0xFFFF
+            await step(i_seal=1, i_seal_index=slot)
+            await step(i_seal=0, i_pop=1)
+            await step(i_pop=0)
+            slot = (slot + 1) % records
+        assert seen["set"] > 20 and seen["cleared"] > 10 and seen["kept"] > 10
+        # A cbo.zero record and its twin hold no tag, whatever i_ctag is.
+        await step(i_push=1, i_addr=base, i_zero=1, i_ctag=1, i_cap=0)
+        await step(i_push=0, i_zero=0, i_ctag=0)
+        await step()
+        assert get("o_zero") == get("o_valid") != 0
+        assert (
+            get("o_ctag")
+            & sum(3 << (2 * s) for s in range(records) if (get("o_valid") >> s) & 1)
+            == 0
+        )

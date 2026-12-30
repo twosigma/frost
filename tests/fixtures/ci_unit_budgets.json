@@ -679,7 +679,12 @@
     "vec_matrix_exec_v512": 30,
     "vec_matrix_dual_exec_v512": 14,
     "vec_matrix_dual_unit_v512": 519,
-    "cpu_top_operand_timing": 455
+    "cpu_top_operand_timing": 455,
+    "cpu_axi_master_tag_clear": 7,
+    "frost_tag_controller": 20,
+    "frost_tag_controller_1g": 25,
+    "frost_tag_controller_2g": 27,
+    "frost_tag_controller_reduced": 16
   },
   "hosted_parallel_measurements": {
     "run": 51719284497,
@@ -3878,6 +3883,18 @@
         "cpu_top_strict_map": 5.31,
         "cpu_top_boundary": 4.95
       }
+    },
+    {
+      "commit": "a795c992dc14",
+      "description": "RVY unit benches built with FROST_RVY=1 in the project image, wall-clock seconds of the lane including its Verilator build; planned seconds include a 2.2x allowance.",
+      "measured_seconds": {
+        "frost_tag_controller": 9,
+        "frost_tag_controller_reduced": 7,
+        "frost_tag_controller_1g": 11,
+        "frost_tag_controller_2g": 12,
+        "cpu_axi_master_tag_clear": 3
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "hosted_measurements": [
@@ -6914,6 +6931,10 @@
     },
     "lq_coherence_port": {
       "bytes": 1400000000,
+      "source": "assumed"
+    },
+    "frost_tag_controller": {
+      "bytes": 1500000000,
       "source": "assumed"
     }
   },

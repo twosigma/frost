@@ -34,7 +34,12 @@ from ci_required import GROUPS, NEGATIVE_PROBES
 from ci_sim_plan import config_for, plan, registry_tests
 from ci_verilator import job_matrix
 from test_axi_checker_negative import SUITES as AXI_MONITOR_SUITES
-from test_run_cocotb import TEST_REGISTRY, CocotbRunner
+from test_run_cocotb import (
+    RVY_DIRECTED_PROGRAMS,
+    TEST_REGISTRY,
+    CocotbRunner,
+    rvy_directed_lane,
+)
 from test_testrig import DEFAULT_DDR_CAPACITY_LOG2_BYTES, simulator_config
 
 
@@ -74,7 +79,7 @@ LOCAL_GROUPS = {
     "Standalone mixed-format vector divide and square root bench": [
         "vec_fdivsqrt_multi",
     ],
-    "Stride-8 vector loads as one span, an option that is off by default": [
+    "Stride-8 vector loads as one span (default on in vec_pkg::StrideSpan)": [
         f"vec_{unit}_stride_span_v{width}"
         for unit in ("head_mmu", "vmu")
         for width in (128, 256, 512)
@@ -129,6 +134,9 @@ LOCAL_GROUPS = {
     "Full-visibility fetch builds need separate memory and time measurements for each aperture": [
         "fetch_prefetch_physical_limit_carry",
         "fetch_prefetch_physical_limit_carry_4g",
+    ],
+    "Flash programming and bad-image recovery need full cold boot timings": [
+        "flash_boot_fsbl",
     ],
     "Isolated SRAM write order checks for shared and independent clocks": [
         "vcu118_boot_sram",
@@ -310,6 +318,34 @@ LOCAL_GROUPS = {
     ],
     "The pointer-masking program needs a separate VLEN 256 build to run its vector accesses": [
         "pm_test_v256",
+    ],
+    "RVY debug abstract access, whose program the RVY LLVM builds": ["debug_rvy_test"],
+    "RVY gigapage translation, run by the RVY build jobs": ["dmmu_rvy_4g"],
+    "RVY capability-width memory paths, run by the RVY build jobs": [
+        "soc_axi_slave_rvy",
+        "soc_bram_tags",
+        "soc_bram_tags_split_clock",
+        "tomasulo_wrapper_low_ram_caps",
+    ],
+    "RVY vector head capability check, run by the RVY build jobs at VLEN 128, 256 and 512": [
+        f"vec_head_mmu_rvy_v{vlen}" for vlen in (128, 256, 512)
+    ],
+    "RVY vector head check with stride-8 spans, run by the RVY build jobs at VLEN 128, 256 and 512": [
+        f"vec_head_mmu_rvy_stride_span_v{vlen}" for vlen in (128, 256, 512)
+    ],
+    "RVY hybrid invalid Sv39 jump and bounds-end program, run by the hybrid RVY build job": [
+        "rvy_inva_jump",
+    ],
+    "RVY L1D way-reuse tag check, run by the hybrid RVY build job": [
+        "rvy_tagged_reuse",
+    ],
+    "RVY vector capability faults beside interrupts and in Debug Mode, run by the hybrid RVY build job": [
+        "cpu_top_vec_capability_traps"
+    ],
+    "RVY directed programs, which the RVY LLVM assembles": [
+        rvy_directed_lane(profile, source)
+        for profile, sources in RVY_DIRECTED_PROGRAMS.items()
+        for source in sources
     ],
 }
 LOCAL_ONLY = {key: reason for reason, keys in LOCAL_GROUPS.items() for key in keys}
@@ -762,6 +798,7 @@ def test_cache_sequence_owners(toggle: bool) -> None:
             (
                 "vector_read_l2_prefetch_training_and_age_rearm",
                 "vector_prefetch_ddr_top_aperture_clamp",
+                "vector_prefetch_stream_ends_with_cached_memory",
                 "combo_prefetch_dma_l0store_write_overlap_race",
             ),
         ),

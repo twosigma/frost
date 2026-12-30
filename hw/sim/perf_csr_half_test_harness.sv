@@ -92,7 +92,10 @@ module perf_csr_half_test_harness #(
   riscv_pkg::reorder_buffer_alloc_req_t allocation;
   cache_perf_pkg::cache_perf_events_t cache_events;
   logic commit_valid;
-  logic [63:0] read_data[3], read_comb[3];
+  logic [63:0] read_comb[3];
+  // The registered read value: with RVY a capability-wide value, whose
+  // address half is compared (the profiling CSRs are not capabilities).
+  logic [riscv_pkg::ValW-1:0] read_data[3];
   logic [7:0] selectors[3];
   logic captures[3], previous[3];
   logic [31:0] counter_count;
@@ -114,7 +117,7 @@ module perf_csr_half_test_harness #(
     raw_commit.exception = i_raw_exception;
     raw_commit.csr_addr = i_raw_address;
     raw_commit.csr_op = i_raw_op;
-    raw_commit.value = i_raw_value;
+    raw_commit.value = riscv_pkg::ValW'(i_raw_value);
     raw_commit.dest_reg = i_raw_rd;
     raw_commit.dest_valid = |i_raw_rd;
     allocation = '0;
@@ -125,9 +128,9 @@ module perf_csr_half_test_harness #(
   end
   assign o_read_enable = commit_valid && commit_q.is_csr && !commit_q.exception;
   assign o_commit_address = commit_q.csr_addr;
-  assign o_reference = read_data[0];
-  assign o_candidate = read_data[1];
-  assign o_vector = read_data[2];
+  assign o_reference = read_data[0][63:0];
+  assign o_candidate = read_data[1][63:0];
+  assign o_vector = read_data[2][63:0];
   assign o_reference_comb = read_comb[0];
   assign o_candidate_comb = read_comb[1];
   assign o_selector = selectors[0];
@@ -161,6 +164,8 @@ module perf_csr_half_test_harness #(
   // Match the wrapper's registered commit qualification. A nonzero CSR
   // destination exercises the real one-cycle writeback from the vector file.
   riscv_pkg::reorder_buffer_commit_t qualified;
+  logic [riscv_pkg::ValW-1:0] rd_value;
+  assign o_rd_value = rd_value[63:0];
   always_comb begin
     qualified = commit_q;
     qualified.valid = commit_valid;
@@ -171,11 +176,11 @@ module perf_csr_half_test_harness #(
       .i_rob_commit(qualified),
       .i_rob_commit_2('0),
       .i_rob_commit_valid(commit_valid),
-      .i_csr_read_data(o_vector),
+      .i_csr_read_data(read_data[2]),
       .i_retired_without_commit(1'b0),
       .o_port0_int_we(o_rd_we),
       .o_port0_int_addr(o_rd),
-      .o_port0_int_data(o_rd_value),
+      .o_port0_int_data(rd_value),
       .o_port0_fp_we(),
       .o_port0_fp_addr(),
       .o_port0_fp_data(),
@@ -245,7 +250,7 @@ module perf_csr_half_test_harness #(
         .i_csr_read_enable(o_read_enable),
         .i_csr_address(commit_q.csr_addr),
         .i_csr_op(commit_q.csr_op),
-        .i_csr_write_data(commit_q.value),
+        .i_csr_write_data(commit_q.value[riscv_pkg::XLEN-1:0]),
         .i_csr_write_enable(o_read_enable),
         .o_csr_read_data(read_data[k]),
         .o_csr_read_data_comb(read_comb[k]),
@@ -285,6 +290,19 @@ module perf_csr_half_test_harness #(
         .o_stopei_illegal(),
         .o_stateen_blocked(),
         .o_mstatus_vs_off(),
+        .o_rvy_tidc_blocked(),
+        .o_rvy_mtvec_cap(),
+        .o_rvy_stvec_cap(),
+        .o_rvy_mepc_cap(),
+        .o_rvy_sepc_cap(),
+        .o_rvy_dpc_cap(),
+`ifdef FROST_RVY_HYBRID
+        .o_rvy_y_enabled(),
+        .o_rvy_ddc_acc(),
+        .o_rvy_ddc_yauth(),
+        .o_rvy_ddc_settling(),
+        .o_rvy_drootc_int(),
+`endif
         .i_trap_taken(i_trap),
         .i_trap_to_s(i_trap_to_s),
         .i_trap_pc(i_trap_pc),
@@ -341,6 +359,9 @@ module perf_csr_half_test_harness #(
         .o_mmu_sum(),
         .o_mmu_mxr(),
         .o_mmu_eff_priv_u(),
+        .o_mmu_yrge(),
+        .o_mmu_uyrg(),
+        .o_mmu_syrg(),
         .o_mmu_pm_mode(),
         .o_fetch_translation_active(),
         .o_fetch_priv_u(),

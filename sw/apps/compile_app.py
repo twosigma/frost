@@ -59,6 +59,19 @@ APP_TIMEOUTS_SECONDS: dict[str, tuple[int, int]] = {
 }
 
 
+# RVY purecap builds (FROST_PURECAP=1, sw/common/purecap.mk) need the RVY LLVM.
+# FROST_RVY_LLVM names its install prefix.
+RVY_LLVM_VARIABLE = "FROST_RVY_LLVM"
+
+
+def rvy_llvm_prefix(repository_root: Path) -> str | None:
+    """Return the RVY LLVM install prefix, or None when there is no compiler."""
+    candidate = os.environ.get(RVY_LLVM_VARIABLE, "")
+    if candidate and os.access(Path(candidate) / "bin" / "clang", os.X_OK):
+        return candidate
+    return None
+
+
 def get_apps_directory() -> Path:
     """Return the sw/apps path."""
     return Path(__file__).parent
@@ -96,6 +109,8 @@ def compile_app(
     opensbi_vector: bool = False,
     matrix_switches: dict[str, str] | None = None,
     native: bool = False,
+    purecap: bool = False,
+    hybrid: bool = False,
 ) -> bool:
     """Compile an application for simulation.
 
@@ -111,6 +126,11 @@ def compile_app(
         opensbi_vector: Build the smoke payload and DT for the simulator's misa.V.
         matrix_switches: Resolved hardware options for the image and device tree.
         native: Take vector parameters and matrix switches from the native model.
+        purecap: Build RVY purecap code with the RVY LLVM (FROST_PURECAP=1)
+            instead of the default integer build.
+        hybrid: With ``purecap``, build for the Zyhybrid design
+            (FROST_PURECAP_HYBRID=1): the start-up code enters capability
+            pointer mode first.
 
     Returns:
         Whether compilation succeeded.
@@ -155,6 +175,24 @@ def compile_app(
             sys.path.pop(0)
     if "RISCV_PREFIX" not in env:
         env["RISCV_PREFIX"] = default_riscv_prefix(apps_dir.parents[1])
+
+    # FROST_PURECAP=1 in the environment selects the purecap build as well.
+    if purecap or env.get("FROST_PURECAP") == "1":
+        llvm_prefix = rvy_llvm_prefix(apps_dir.parents[1])
+        if llvm_prefix is None:
+            print(
+                f"Error: the purecap build of {app_name} needs the RVY LLVM: set "
+                f"{RVY_LLVM_VARIABLE} to its install prefix",
+                file=sys.stderr,
+            )
+            return False
+        env["FROST_PURECAP"] = "1"
+        env[RVY_LLVM_VARIABLE] = llvm_prefix
+        # The image is still converted by GNU objcopy (purecap.mk); use the
+        # integer toolchain's.
+        env.setdefault("FROST_PURECAP_OBJCOPY", f"{env['RISCV_PREFIX']}objcopy")
+        if hybrid:
+            env["FROST_PURECAP_HYBRID"] = "1"
 
     if app_name in APP_SIM_SETTINGS:
         for key, value in APP_SIM_SETTINGS[app_name].items():
@@ -215,6 +253,24 @@ def compile_app(
             if opensbi_vector:
                 env["FROST_LINUX_VECTOR"] = "1"
                 env["FROST_LINUX_VLEN"] = "256"  # Fixed by the X3 device tree.
+        # The tree names the design that is simulated, never one exported for
+        # load_software.py, and a hybrid design's memory ends below its
+        # capability tag table.
+        rvy_hybrid = hybrid or (
+            env.get("FROST_RVY") == "1" and env.get("FROST_RVY_HYBRID") == "1"
+        )
+        env.pop("FROST_LINUX_RVY_HYBRID", None)
+        if rvy_hybrid:
+            env["FROST_LINUX_RVY_HYBRID"] = "1"
+            sys.path.insert(0, str(apps_dir.parent / "common"))
+            try:
+                ddr_layout = import_module("ddr_layout")
+            finally:
+                sys.path.pop(0)
+            capacity_bits = memory.get("sparse_capacity_bits", 30)
+            model_bytes = min(
+                model_bytes, ddr_layout.ddr_data_bytes(1 << capacity_bits)
+            )
         if env.get("DDR_MODEL_BYTES") or "sparse_capacity_bits" in memory:
             env[LINUX_MEM_SIZE_VAR] = str(model_bytes)
 
@@ -227,7 +283,7 @@ def compile_app(
         try:
             packer = import_module("frost_boot_image")
             dtb = packer.read_prebuilt_dtb(app_dir / "sw_ddr.mem", model_bytes)
-            packer.verify_dtb_vector_properties(
+            isa = packer.verify_dtb_vector_properties(
                 dtb,
                 expected_vector=True,
                 expected_vlen=256,
@@ -235,6 +291,11 @@ def compile_app(
                 matrix=packer.MatrixProfile.from_env(env),
                 zvvm_policy=packer.publication_policy(env),
             )
+            rvy_hybrid = env.get("FROST_LINUX_RVY_HYBRID") == "1"
+            for tokens in isa.values():
+                packer.verify_dtb_rvy_hybrid(
+                    tokens, rvy_hybrid, "prebuilt linux_boot", rvy=rvy_hybrid
+                )
         except (OSError, ValueError) as error:
             print(f"Error: {error}", file=sys.stderr)
             return False
@@ -338,6 +399,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--native", action="store_true", help="Match the native Verilator model"
     )
+    parser.add_argument(
+        "--purecap",
+        action="store_true",
+        help="Build RVY purecap code with the RVY LLVM (FROST_PURECAP=1)",
+    )
     args = parser.parse_args(argv)
 
     success = compile_app(
@@ -346,6 +412,7 @@ def main(argv: list[str] | None = None) -> int:
         mem_config=args.mem_config,
         clean_first=True,
         native=args.native,
+        purecap=args.purecap,
     )
     return 0 if success else 1
 

@@ -720,8 +720,15 @@ def test_formal_upload_uses_queue_outcomes(
         json.dumps({"tasks": [{"outcome": outcome} for outcome in outcomes]})
     )
     output = tmp_path / "output"
-    command = summary["run"].replace(
-        "tests/ci_reuse.py", str(Path(__file__).with_name("ci_reuse.py").resolve())
+    command = (
+        summary["run"]
+        .replace(
+            "tests/ci_reuse.py", str(Path(__file__).with_name("ci_reuse.py").resolve())
+        )
+        .replace(
+            "tests/ci_formal.py",
+            str(Path(__file__).with_name("ci_formal.py").resolve()),
+        )
     )
     status = subprocess.run(
         ["bash", "-ec", command],

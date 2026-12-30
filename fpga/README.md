@@ -110,6 +110,16 @@ images beyond the window and stops if the word count changes during the
 transfer. The DDR helper limits each burst to
 256 words or the smaller requested limit and splits it at 4 KiB boundaries.
 
+A design with a [capability tag table](#rvy-design) refuses every JTAG access
+to it. When a DDR JTAG-AXI master is present, the loader probes the first word
+of the tag table unless a plain image is loading onto a design recorded without
+capabilities. It stops if the design does not fit the image: a refusal for a
+plain image, or an answer for a capability image. On an unrecorded board another
+failure of that read only warns; for a capability image it stops and lists the
+master's STATUS properties. A capability image must end below the table, is
+written only while the CPU is held, and stops if a write batch fails or cannot
+be checked.
+
 | Option | Behavior |
 |--------|----------|
 | `--ddr` | Build an eligible application to run from cached DDR. `bootrom` runs from BRAM to keep the reset entry fixed. `ddr_test`, `ddr_walk` and `x3_ecc_capture_order` run from BRAM to preserve their DDR test regions. The loader runs `irq_take_hold_test` from BRAM. |
@@ -119,7 +129,8 @@ transfer. The DDR helper limits each burst to
 | `--expected-build-config-sha256 HASH` | With `--skip-build`, require the configuration hash reported by `--build-only` for a single-ELF application |
 | `--vlen BITS` | Override `VEC_VLEN` for vector-width applications (`128`, `256`, or `512`; `vec_state_test` also accepts `0` for scalar). With `linux_boot` on a VCU118 `--vector` image built with `build.py --vlen`, names Zvl32b up to Zvl<BITS>b in the device tree |
 | `--vec-advertise` / `--no-vec-advertise` | Override `VEC_ADVERTISE` (`1` or `0`) for `vec_state_test` |
-| `--vector` / `--no-vector` | Select the VCU118 vector or scalar configuration. Vector mode selects the 100 MHz CPU clock, enables the vector-unit applications (except `vec_bf16_test`, which the Python loader selects on X3 only), defaults `VEC_ADVERTISE` to `1`, and advertises V and the implemented Zv extensions in the generated Linux device tree. For X3 the loader always uses the vector configuration and has no option for an image built with `build.py x3 --no-vector`. |
+| `--rvy-hybrid` / `--no-rvy-hybrid` | Whether the image has the [RVY hybrid design](#rvy-design), `build.py`'s default. The default is the recorded VCU118 image's setting, else on |
+| `--vector` / `--no-vector` | Select the VCU118 vector or scalar configuration (default: vector, but scalar with `--no-rvy-hybrid`). Vector mode selects the vector CPU clock (125 MHz default for RVY hybrid; 100 MHz with `--no-rvy-hybrid`), enables the vector-unit applications (except `vec_bf16_test`, which the Python loader selects on X3 only), defaults `VEC_ADVERTISE` to `1`, and advertises V and the implemented Zv extensions in the generated Linux device tree. For X3 the loader always uses the vector configuration and has no option for an image built with `build.py x3 --no-vector`. |
 
 `--debug` and `--skip-build` apply to single-ELF applications. With
 `--build-only`, composite applications `linux_boot` and `opensbi_smoke`
@@ -170,8 +181,11 @@ definitions in an inherited `EXTRA_CFLAGS` environment variable are rejected.
 Use a clean checkout with the pinned CoreMark-PRO submodule initialized.
 Program the board first. Supply the file that matches the loaded image and
 its source revision (defaults to `HEAD`). The sweep hashes the file. It
-cannot verify which image is running. Check that the board configuration,
-including `FROST_CPU_CLK_HZ` if set, matches that image.
+cannot verify which image is running. Check that the board configuration
+matches that image. It takes the clock from a VCU118 image's metadata file
+where there is one, and otherwise the clock of the design it loads for: set
+`FROST_LINUX_RVY_HYBRID=0` for an image built with `--no-rvy`, and
+`FROST_CPU_CLK_HZ` for an image at another clock.
 
 ```bash
 ./fpga/sweep_coremark_pro.py --board x3 --official ~/private/run1 \
@@ -210,16 +224,17 @@ Ethernet keep their own clocks. By default the build uses one
 A second route can run if optimization after the first route fails to produce
 a final checkpoint. Divided-clock builds skip the root README utilization update.
 
-Loading and hardware regression assume the full-rate clock. For a divided
-build, set `FROST_CPU_CLK_HZ` to the actual clock. This also sets the clock
-in the Linux device tree. [CoreMark® comparisons](#coremark-results) for
-DDR workloads use the configured CPU clock and the DDR clock specified by
-the board design. Set `actual_hz` in Hz from the selected build configuration
-before running the examples below (or replace the parameter expansion with
-that integer value).
+Loading and hardware regression assume the full-rate clock on X3. For a divided
+build, set `FROST_CPU_CLK_HZ` to the actual clock; this also sets the clock in
+the Linux device tree. Benchmark scores are compared only where a baseline
+matches the board and clocks; BRAM CoreMark scores compare across CPU clocks.
+[CoreMark® comparisons](#coremark-results) for DDR workloads use the configured
+CPU clock and the DDR clock specified by the board design. Set `actual_hz` in
+Hz from the selected build configuration before running the examples below (or
+replace the parameter expansion with that integer value).
 
 ```bash
-./fpga/build/build.py x3 --cpu-clock-div 2
+./fpga/build/build.py x3 --cpu-clock-div 4
 ./fpga/program_bitstream/program_bitstream.py x3
 FROST_CPU_CLK_HZ="${actual_hz:?Set actual_hz from the selected configuration}" ./fpga/load_software/load_software.py x3 hello_world
 FROST_CPU_CLK_HZ="${actual_hz:?Set actual_hz from the selected configuration}" ./fpga/hw_regression.py --board x3 hello_world itlb_test
@@ -249,16 +264,19 @@ and defaults for each target.
 When the Linux device tree gives no vector length, the ISA probe can take
 it from the VCU118 image selection or the board's vector parameter binding.
 
-VCU118 leaves the vector unit off by default; `./fpga/build/build.py vcu118 --vector`
-enables it (`VLEN=256`, `VECTOR=1`, `VECTOR_ADVERTISE=1`), places
+VCU118 includes the vector unit by default, while with `--no-rvy` it leaves the
+unit off unless `--vector` is given. The build enables it (`VLEN=256`,
+`VECTOR=1`, `VECTOR_ADVERTISE=1`), places
 `gen_vector_unit.u_vec_unit` in its own SLR1 pblock (`pblock_vec_slr1`, via
-`boards/vcu118/constr/vcu118_vector.xdc`), selects the 100 MHz CPU clock in
-the MMCM, DDR block design, and boot ROM, and
+`boards/vcu118/constr/vcu118_vector.xdc`), selects its CPU clock (125 MHz by
+default with RVY, 100 MHz without it) in the MMCM, DDR block design, and boot
+ROM, and
 runs `AggressiveExplore` first-pass routing followed by up to three
 `AggressiveExplore` physical-optimization passes after routing. Load
 software and run regressions against that FPGA image with `--vector` (and
-`--vlen 128` or `512` when built at a non-default width). The VCU118 flash
-tools also support all three vector widths and the scalar configuration.
+`--vlen 128` or `512` when built at a non-default width). The VCU118 flash tools
+support the scalar configuration and all three vector widths, with default
+device trees for the RVY hybrid design and for the design without RVY.
 See the [VCU118 guide](../boards/vcu118/README.md).
 
 For X3, `--normal-fetch-lines 256` retains the default 8 KiB instruction cache for Normal memory. `--normal-fetch-lines 512` selects 16 KiB without changing the DDR L1I capacity. The capacity is recorded with the synthesized checkpoint; resumed builds must request the same value. Simulation exposes the corresponding `NORMAL_FETCH_LINES` top-level parameter.
@@ -378,6 +396,71 @@ nonzero stage count and the split. See the
 [link protocol](../hw/rtl/cpu_top/README.md#hart-and-cluster-memory-links). The
 split has been checked on netlist models only. Vivado has not yet run on this
 layout.
+
+
+## RVY design
+
+By default `build.py` builds the RVY (CHERI capability) design with Zyhybrid and
+the vector unit: synthesis defines `FROST_RVY=1` and `FROST_RVY_HYBRID=1`. The
+hart leaves reset in Integer Pointer Mode, so its programs, firmware and Linux
+are the integer builds, the same as without RVY; capability code turns
+Capability Pointer Mode on. The vector unit checks each memory access against
+its authorising capability.
+
+The X3 defaults to CPU clock divider 1 with or without RVY. The VCU118 selects
+its default clock from the RVY and vector settings.
+
+| Board | Default (RVY hybrid) | `--no-rvy` |
+|---|---|---|
+| X3 | 322.3 MHz, vector | 322.3 MHz, vector |
+| VCU118 | 125 MHz, vector; 100 MHz with `--no-vector` | 200 MHz, scalar; 100 MHz with `--vector` |
+
+`--no-rvy` alone builds the design without RVY with its own default clocks and
+synthesis generics. The
+VCU118's `--cpu-clock-hz` takes 100, 125, 150 or 162.5 MHz for an RVY build with
+the vector unit, and 100 or 200 MHz for a scalar build. With RVY and the vector
+unit the VCU118 build also applies
+`boards/vcu118/constr/vcu118_rvy_vector.xdc`, which lets the SoC peripherals,
+except the 10G MAC, leave SLR2 to make room there for the capability logic.
+
+`--no-rvy-hybrid` builds the purecap-only design, which runs purecap code only.
+The program that initialises its BRAM (the boot ROM on the VCU118, `hello_world`
+on the X3) is the purecap build, which needs the RVY LLVM (`FROST_RVY_LLVM`).
+Design and program are paired by the build: `--bram-program integer|purecap`
+states the program explicitly and the wrong pairing is refused, as is a
+`FROST_RVY`, `FROST_RVY_HYBRID` or `FROST_PURECAP` in the environment that
+disagrees with the command line. All are fixed at synthesis.
+
+The predecode images of the instruction memory are written for the design:
+`common.mk` passes `--rvy` to `generate_imem_predecode_init.py`, so 16-bit
+instructions are expanded in RV64Y capability mode, and the hybrid design's core
+expands them again in Integer Pointer Mode.
+
+The capability tag table takes the top 1/128 of DDR, where every access faults.
+For the hybrid design, `load_software.py` ends the programs' and Linux's memory
+below it and names the design's extensions in Linux's device tree; a supplied or
+prebuilt device tree must name them too, and one of a design without RVY must
+not. A prebuilt program must have been built for the design: its build stamp
+tells integer from purecap code, and whether an integer program was built for an
+RVY design. The VCU118 image's metadata records RVY, the vector length and the
+clock; the loader and `hw_regression.py` follow it, and refuse options that
+differ from it. A recorded purecap-only design (RVY without Zyhybrid) takes
+purecap programs only: set `FROST_PURECAP=1` and `FROST_RVY_LLVM`. The loader
+refuses Linux, OpenSBI and integer images on it. Without metadata, as on the X3,
+they expect the default image: pass `--no-rvy-hybrid` for one built with
+`--no-rvy`, `--no-vector` for a scalar VCU118 one, and set `FROST_CPU_CLK_HZ`
+for a clock other than the design's default. `ddr_walk` covers all of DDR and needs an image without RVY. For a
+capability design the loader's image checks also require every load segment,
+zero fill included, and the heap to end below the tag table. The VCU118 flash
+tools require a capability design's device tree, one that names `y` or
+`zyhybrid`, to end its memory below the tag table, and the programmer checks
+the tree's extensions against the configuration's metadata.
+A benchmark score is compared where a baseline matches the board and clocks
+(BRAM CoreMark scores compare across CPU clocks) and reported otherwise.
+
+A build resumed from an X3 checkpoint must select the checkpoint's design; on the
+VCU118 it takes the design from the checkpoint. An RVY build, or one at a clock
+other than the rated one, does not update the utilization table in the root README.
 
 ## Profiling counters
 
@@ -640,7 +723,8 @@ when the image has integer or BF16 matrix arithmetic. Each runs as a
 bare-metal program and checks its own answers. To run just these stages
 on an X3 with the default extensions, use
 `./fpga/hw_regression.py --board x3 vec_tile_lsu_test vec_matrix_test`.
-For VCU118, pass `--board vcu118 --vector`. Recorded width and matrix
+For VCU118, pass `--board vcu118 --vector`, which a recorded image's
+configuration makes the default. Recorded width and matrix
 options select the tests for that image. An explicit request for an
 unavailable stage fails before loading the program. The tile test uses
 cached DDR, page tables and uncached BRAM even when the program boots
@@ -649,8 +733,8 @@ from BRAM.
 On X3, `vec_crypto_exec_test` uses cached DDR for its vector operands.
 To place the program in cached DDR as well, select the stage with
 `./fpga/hw_regression.py --board x3 --loader-extra=--ddr vec_crypto_exec_test`.
-`vec_state_test` is registered for both X3 and VCU118. Pass `--vector` with
-`--board vcu118` for a VCU118 vector image. The runner adds vector-unit
+`vec_state_test` is registered for both X3 and VCU118. For a VCU118 vector
+image without RVY, pass `--no-rvy-hybrid --vector` with `--board vcu118`. The runner adds vector-unit
 stages, except `vec_bf16_test`, which only X3 takes, and uses the vector
 build's CPU clock. The default list includes `vec_dot4_q4_bench`, which runs
 at VLEN 256 and 512. On a 128-bit build, name the stages to run, for example
@@ -795,7 +879,7 @@ The regression stage checks ECC enable, status, and the correctable error
 count after application traffic. Use `--clear` to report, clear the status
 and count, and read them again. With the NFS and image overrides unset,
 `linux_boot_soak.py` repeatedly boots the Buildroot test image on X3 and
-scalar VCU118.
+VCU118, in the loader's default configuration.
 
 ### DDR walk
 
@@ -806,12 +890,16 @@ in place. On VCU118 let flash boot finish first. Use the matching
 `--vector` setting on a vector VCU118.
 
 ```bash
-./fpga/hw_regression.py --board x3 ddr_walk ddr_ecc
-./fpga/hw_regression.py --board vcu118 ddr_walk ddr_ecc
+./fpga/hw_regression.py --board x3 --no-rvy-hybrid ddr_walk ddr_ecc
+./fpga/hw_regression.py --board vcu118 --no-rvy-hybrid ddr_walk ddr_ecc
 ```
 
 Code, stack and data stay in BRAM, and the loader writes no DDR for this
 application. It stops unless cell name or protocol identify both masters.
+The walk and its `--check-walk` readback need an image built with `--no-rvy`:
+they reach the last line of DDR, where a design with a capability tag table
+keeps the table and refuses both. `hw_regression.py` needs `--no-rvy-hybrid`
+for X3 and unrecorded VCU118 images of that build.
 On X3 the program reads every byte of all 16,777,216 initialized lines
 before its first DDR store. It then walks a one and a zero through all
 512 positions on each of twelve lines spanning the two bank groups,

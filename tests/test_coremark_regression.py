@@ -287,6 +287,16 @@ def test_record_requires_valid_evidence(tmp_path: Path) -> None:
             cm.Record.read(partial)
 
 
+@pytest.fixture(autouse=True)
+def _design_without_rvy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run the tool for the design without RVY, whose rated clocks scores use."""
+    monkeypatch.setattr(hw, "DEFAULT_RVY", False)
+    # main() exports these for the loader it runs; put them back afterwards.
+    for name in ("FROST_LINUX_RVY_HYBRID", hw.CPU_CLK_ENV):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+
+
 @pytest.fixture
 def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """Feed the CLI checked build stamps, UART reports and a single login."""

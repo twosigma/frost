@@ -111,9 +111,10 @@ module trap_unit #(
     input logic i_sstatus_sie_direct,
 
     // Delegation state. i_mideleg_s packs {SEI, STI, SSI}; i_medeleg indexes
-    // by the synchronous cause code (bits 15:0).
-    input logic [ 2:0] i_mideleg_s,
-    input logic [15:0] i_medeleg,
+    // by the synchronous cause code (bits 15:0; with RVY also the CHERI
+    // causes 32 to 36).
+    input logic [2:0] i_mideleg_s,
+    input logic [riscv_pkg::MedelegW-1:0] i_medeleg,
 
     // Current privilege mode. An interrupt targeting mode x is taken whenever
     // running below x regardless of x's global enable, and never when running
@@ -132,6 +133,11 @@ module trap_unit #(
     // Exception inputs from ROB commit/trap arbitration
     input logic i_exception_valid,
     input logic [XLEN-1:0] i_exception_cause,
+`ifdef FROST_RVY
+    // The parcel check wins over an instruction access or page fault.
+    // Other causes, including engine faults, keep their cause and value.
+    input logic i_exception_pcc_fault = 1'b0,
+`endif
     // The trap value before the pointer-masking transform, and the
     // transform's mode (Off when none applies) and translation state. Latched
     // with the exception; o_trap_value applies riscv_pkg::pm_tval to them.
@@ -440,18 +446,28 @@ module trap_unit #(
   // Register ROB-head exceptions for timing, adding one cycle to trap entry.
   logic            exception_pending;
   logic [XLEN-1:0] exception_cause_q;
+`ifdef FROST_RVY
+  // Capture the PCC decision with the same enable as the raw exception.
+  // Only the final cause and value need the selection. A fetch fault
+  // cannot be a replay, breakpoint or misaligned-access assist.
+  wire pcc_fault = i_exception_pcc_fault &&
+      (i_exception_cause == riscv_pkg::ExcInstrAccessFault ||
+       i_exception_cause == riscv_pkg::ExcInstrPageFault);
+  logic pcc_fault_q;
+  wire [XLEN-1:0] exception_cause = pcc_fault_q ? riscv_pkg::ExcCheriInstrFault : exception_cause_q;
+`endif
   logic [XLEN-1:0] exception_tval_q;
   // The pointer-masking transform of the trap value (a pm_mode_t mode and
   // the translation state) applies after the register, so the ROB head's
   // value reaches it through the cause select alone.
-  logic [     1:0] exception_tval_pm_mode_q;
-  logic            exception_tval_virt_q;
+  logic [1:0] exception_tval_pm_mode_q;
+  logic exception_tval_virt_q;
   logic [XLEN-1:0] exception_pc_q;
   // Register the replay and breakpoint classes with the exception, for
   // timing: the take steering then needs no full-width cause compare.
-  logic            exception_replay_q;
-  logic            exception_ebreak_q;
-  logic            exception_assist_q;
+  logic exception_replay_q;
+  logic exception_ebreak_q;
+  logic exception_assist_q;
   logic [XLEN-1:0] exception_next_pc_q;
 
   always_ff @(posedge i_clk) begin
@@ -467,6 +483,9 @@ module trap_unit #(
     end else if (i_exception_valid) begin
       exception_pending <= 1'b1;
       exception_cause_q <= i_exception_cause;
+`ifdef FROST_RVY
+      pcc_fault_q <= pcc_fault;
+`endif
       exception_tval_q <= i_exception_tval;
       exception_tval_pm_mode_q <= i_exception_tval_pm_mode;
       exception_tval_virt_q <= i_exception_tval_virt;
@@ -679,7 +698,19 @@ module trap_unit #(
   assign exception_assist = exception_pending && exception_assist_q;
   assign exception_in_debug = exception_pending && i_debug_mode && !exception_replay &&
       !exception_assist;
+  // The medeleg bit of the registered cause. Without RVY every cause that
+  // reaches here is below 16 and its low four bits index medeleg. With RVY
+  // the index is six bits, so the CHERI causes 32 to 36 select their own
+  // bits, and a cause medeleg has no bit for is not delegated.
+`ifdef FROST_RVY
+  localparam int unsigned MedelegIdxW = $clog2(riscv_pkg::MedelegW);
+  assign exception_to_s = (i_priv != riscv_pkg::PrivM) &&
+      i_medeleg[exception_cause[MedelegIdxW-1:0]] &&
+      (exception_cause[XLEN-1:MedelegIdxW] == '0) &&
+      (exception_cause[MedelegIdxW-1:0] < MedelegIdxW'(riscv_pkg::MedelegW)) &&
+`else
   assign exception_to_s = (i_priv != riscv_pkg::PrivM) && i_medeleg[exception_cause_q[3:0]] &&
+`endif
       !exception_ebreak_to_d && !exception_replay && !exception_assist;
 
   // All three interrupt classes select the interrupt PC and zero trap
@@ -751,7 +782,14 @@ module trap_unit #(
   assign o_trap_enter_d = trap_taken_prev ? enter_d_on_exception : trap_enter_d_raw;
   assign o_assist_start = trap_taken_prev ? assist_on_exception : assist_start_raw;
   assign o_dbg_go_taken = take_trap_d && i_debug_mode;
+`ifdef FROST_RVY
+  // Debug Mode masks both architectural interrupt classes, including
+  // their retries. Only a debug request can supersede a park exception.
+  // Keep the live interrupt arbitration out of the PCC selection.
+  assign o_dbg_park_entry = base_take_gate && exception_in_debug && !d_int_take_ready;
+`else
   assign o_dbg_park_entry = exception_take && exception_in_debug;
+`endif
   assign o_dbg_park_exception = o_dbg_park_entry && !exception_ebreak_q;
   // dcsr.cause: haltreq beats step (spec priority); an ebreak entry is 1.
   assign o_dbg_cause = d_int_take_ready ? (i_dbg_haltreq ? riscv_pkg::DcsrCauseHaltreq :
@@ -889,13 +927,21 @@ module trap_unit #(
       o_trap_value = '0;
       o_trap_pc = i_interrupt_pc;
     end else begin
+`ifdef FROST_RVY
+      o_trap_value = pcc_fault_q ? '0 : exception_value;
+`else
       o_trap_value = exception_value;
+`endif
       o_trap_pc = exception_pc_q;
     end
     if (d_int_take_ready) o_trap_cause = '0;  // o_dbg_cause carries dcsr.cause.
     else if (m_int_take_ready) o_trap_cause = m_int_cause;
     else if (s_int_take_ready) o_trap_cause = s_int_cause;
+`ifdef FROST_RVY
+    else o_trap_cause = exception_cause;
+`else
     else o_trap_cause = exception_cause_q;
+`endif
   end
 
   // ===========================================================================
@@ -939,6 +985,9 @@ module trap_unit #(
                                              (!d_int_take_ready && !m_int_take_ready &&
                                               !s_int_take_ready && exception_enters_d))));
     p_assist_start_plain : assert (o_assist_start == (exception_take && exception_assist));
+`ifdef FROST_RVY
+    p_debug_park_plain : assert (o_dbg_park_entry == (exception_take && exception_in_debug));
+`endif
   end
 
   // The exception's trap value applies the pointer-masking transform after
@@ -948,11 +997,19 @@ module trap_unit #(
   // After reset no exception can be taken before the first latch, and the
   // unreset value registers hold no defined value in either form.
   logic [XLEN-1:0] f_tval_reference_q;
+`ifdef FROST_RVY
+  logic [XLEN-1:0] f_cause_reference_q;
+`endif
   logic f_tval_latched_q;
   initial f_tval_latched_q = 1'b0;
   always @(posedge i_clk) begin
     if (!i_rst && !o_trap_taken && !trap_taken_prev && i_exception_valid) begin
+`ifdef FROST_RVY
+      f_cause_reference_q <= pcc_fault ? riscv_pkg::ExcCheriInstrFault : i_exception_cause;
+      f_tval_reference_q <= pcc_fault ? '0 : riscv_pkg::pm_tval(
+`else
       f_tval_reference_q <= riscv_pkg::pm_tval(
+`endif
           i_exception_tval, i_exception_tval_pm_mode, i_exception_tval_virt
       );
       f_tval_latched_q <= 1'b1;
@@ -961,9 +1018,14 @@ module trap_unit #(
   always_comb begin
     if (f_tval_latched_q) begin
       p_trap_value_registers_match_reference :
+`ifdef FROST_RVY
+      assert (exception_cause == f_cause_reference_q &&
+              (pcc_fault_q ? '0 : exception_value) == f_tval_reference_q);
+`else
       assert (riscv_pkg::pm_tval(
           exception_tval_q, exception_tval_pm_mode_q, exception_tval_virt_q
       ) == f_tval_reference_q);
+`endif
       p_trap_value_matches_reference :
       assert (o_trap_value == ((d_int_take_ready || m_int_take_ready || s_int_take_ready) ?
                                '0 : f_tval_reference_q));
@@ -1215,7 +1277,11 @@ module trap_unit #(
       // The registered breakpoint class matches the held exception cause.
       if (exception_pending) begin
         p_ebreak_class_matches_cause :
+`ifdef FROST_RVY
+        assert (exception_ebreak_q == (exception_cause == riscv_pkg::ExcBreakpoint));
+`else
         assert (exception_ebreak_q == (exception_cause_q == riscv_pkg::ExcBreakpoint));
+`endif
       end
       // The selection must name the first source of the registered set. Use an explicit
       // priority chain independent of first_source and the cause decoder.

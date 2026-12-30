@@ -224,6 +224,12 @@ _Static_assert(offsetof(tomasulo_profile_snapshot_t, cache_counters_addr) == 20U
                "unbound profile snapshot uses the word before the counters");
 _Static_assert(sizeof(tomasulo_profile_snapshot_t) == 872U,
                "unbound profile snapshot must be 872 bytes");
+#elif defined(__CHERI_PURE_CAPABILITY__)
+/* The array's address is a capability here: 16 bytes, aligned to 16. */
+_Static_assert(offsetof(tomasulo_profile_snapshot_t, cache_counters_addr) == 880U,
+               "bound profile snapshot stores the capability after the counters");
+_Static_assert(sizeof(tomasulo_profile_snapshot_t) == 896U,
+               "bound profile snapshot must be 896 bytes");
 #else
 _Static_assert(offsetof(tomasulo_profile_snapshot_t, cache_counters_addr) == 872U,
                "bound profile snapshot stores the pointer after the counters");

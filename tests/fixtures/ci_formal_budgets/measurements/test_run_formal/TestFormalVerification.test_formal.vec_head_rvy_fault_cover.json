@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_rvy_fault_cover]": {
+    "seconds": 40.0,
+    "source": "local-rvy-vector-head"
+  }
+}

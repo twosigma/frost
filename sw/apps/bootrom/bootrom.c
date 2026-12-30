@@ -28,16 +28,17 @@
  */
 
 #include "flash_boot.h"
+#include "pointer.h"
 #include "uart.h"
 #include <stdint.h>
 
 /* VCU118 Boot & SPI Flash Controller MMIO registers (soc_top.sv) */
-#define BOOT_SPI_CTRL_REG (*(volatile uint32_t *) 0x40023000UL)
-#define BOOT_SYS_STATUS_REG (*(volatile uint32_t *) 0x40023004UL)
-#define BOOT_SPI_XFER_BYTE_REG (*(volatile uint32_t *) 0x40023008UL)
-#define BOOT_SPI_XFER_WORD_REG (*(volatile uint32_t *) 0x4002300CUL)
-#define BOOT_SRAM_ADDR_REG (*(volatile uint32_t *) 0x40023010UL)
-#define BOOT_SRAM_DATA_REG (*(volatile uint32_t *) 0x40023014UL)
+#define BOOT_SPI_CTRL_REG (*(volatile uint32_t *) frost_mmio(0x40023000UL, 4))
+#define BOOT_SYS_STATUS_REG (*(volatile uint32_t *) frost_mmio(0x40023004UL, 4))
+#define BOOT_SPI_XFER_BYTE_REG (*(volatile uint32_t *) frost_mmio(0x40023008UL, 4))
+#define BOOT_SPI_XFER_WORD_REG (*(volatile uint32_t *) frost_mmio(0x4002300CUL, 4))
+#define BOOT_SRAM_ADDR_REG (*(volatile uint32_t *) frost_mmio(0x40023010UL, 4))
+#define BOOT_SRAM_DATA_REG (*(volatile uint32_t *) frost_mmio(0x40023014UL, 4))
 
 #define SPI_CTRL_CS_N (1u << 0)
 #define SPI_CTRL_CLK_DIV(d) (((uint32_t) (d) & 0xFFu) << 8)
@@ -50,7 +51,7 @@
 #define SYS_STATUS_SIG_FROST 0x46520000u /* "FR" */
 
 /* NS16550 Line Status Register for TX drain before handoff */
-#define NS16550_LSR_REG (*(volatile uint32_t *) 0x40001014UL)
+#define NS16550_LSR_REG (*(volatile uint32_t *) frost_mmio(0x40001014UL, 4))
 #define NS16550_LSR_TEMT (1u << 6)
 
 /* SPI NOR Flash layout & commands */
@@ -141,7 +142,7 @@ static void spi_flash_read_bytes(uint32_t flash_offset, void *dst, uint32_t len)
 static void spi_flash_load_sram(uint32_t flash_offset, uint32_t sram_addr, uint32_t len_bytes)
 {
     uint32_t num_words = (len_bytes + 3u) / 4u;
-    volatile uint32_t *sram_ptr = (volatile uint32_t *) (uintptr_t) sram_addr;
+    volatile uint32_t *sram_ptr = (volatile uint32_t *) frost_ptr(sram_addr, num_words * 4u);
 
     while (BOOT_SYS_STATUS_REG & SYS_STATUS_SRAM_BUSY) {
     }
@@ -235,7 +236,7 @@ int main(void)
 
     spi_flash_load_sram(FLASH_FSBL_OFFSET + (uint32_t) sizeof(hdr), hdr.load_addr, hdr.length);
 
-    uint32_t calc_crc = crc32_ieee((const void *) (uintptr_t) hdr.load_addr, hdr.length);
+    uint32_t calc_crc = crc32_ieee(frost_ptr(hdr.load_addr, hdr.length), hdr.length);
     if (calc_crc != hdr.crc32) {
         uart_printf(
             "[BOOTROM] FSBL CRC-32 mismatch! expected=0x%08x actual=0x%08x\n", hdr.crc32, calc_crc);
@@ -252,7 +253,7 @@ int main(void)
     __asm__ volatile("fence rw, rw" ::: "memory");
     __asm__ volatile("fence.i" ::: "memory");
 
-    void (*fsbl_entry)(void) = (void (*)(void))(uintptr_t) hdr.entry_addr;
+    void (*fsbl_entry)(void) = (void (*)(void)) frost_code_ptr(hdr.entry_addr);
     fsbl_entry();
 
     boot_halt("FSBL returned unexpectedly");

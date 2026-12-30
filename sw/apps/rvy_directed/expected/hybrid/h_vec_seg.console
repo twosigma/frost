@@ -1,0 +1,16 @@
+h_vec_seg: integer-pointer-mode segment accesses under ddc
+  PASS: vlenb
+  PASS: vlseg2e32.v, segment 3 field 1 out: cause
+  PASS: vlseg2e32.v, segment 3 field 1 out: tval
+  PASS: vlseg2e32.v, segment 3 field 1 out: vstart
+  FAIL: [FIELDS] vlseg2e32.v, segment 3 field 1 out: data got=000000000000000c exp=0000000000000040
+  PASS: vsseg2e32.v, segment 3 field 1 out: cause
+  PASS: vsseg2e32.v, segment 3 field 1 out: tval
+  PASS: vsseg2e32.v, segment 3 field 1 out: vstart
+  FAIL: [FIELDS] vsseg2e32.v, segment 3 field 1 out: memory got=0000000000000018 exp=0000000000000040
+  PASS: vlseg2e32.v from x0: cause
+  PASS: vlseg2e32.v from x0: tval
+  PASS: vlseg2e32.v from x0: vstart
+  PASS: vlseg2e32.v, exact bounds: no trap
+  PASS: vlseg2e32.v, exact bounds: data
+<<FAIL>>

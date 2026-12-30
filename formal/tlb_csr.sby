@@ -13,7 +13,7 @@ timeout 600
 smtbmc boolector
 
 [script]
-read_slang --top csr_file --single-unit -DSYNTHESIS -GCOMMIT_EXCLUDES_CONTROL_TAKE=1 -GUsePerfCsrHalf=1 -GPERF_COUNTERS=0 -GVECTOR=1 -GVLEN=256 riscv_pkg.sv csr_file.sv tlb_csr_formal.sv
+read_slang --top csr_file --single-unit -DSYNTHESIS -GCOMMIT_EXCLUDES_CONTROL_TAKE=1 -GUsePerfCsrHalf=1 -GPERF_COUNTERS=0 -GVECTOR=1 -GVLEN=256 riscv_pkg.sv rvy_csr_caps.sv csr_file.sv tlb_csr_formal.sv
 hierarchy -top csr_file
 script free_undefined.ys
 delete -output w:*
@@ -26,6 +26,7 @@ select -assert-count 8 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/csr/rvy_csr_caps.sv
 ../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv
 tlb_csr_formal.sv
 free_undefined.ys

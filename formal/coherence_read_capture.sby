@@ -1,6 +1,11 @@
 [tasks]
 coh_read_capture_prove capture l1d
 coh_read_capture_stream_prove capture stream l1d
+# RVY: a read slot's other dword and capability tag are captured with its
+# data, from the same source (the L1D's gen_cap_capture). The same proof as
+# the data's, with every register free, for both checks together.
+coh_read_cap_capture_prove capy l1d rvy
+coh_read_cap_capture_stream_prove capy stream l1d rvy
 coh_idle_select_prove idle l1d
 coh_idle_select_stream_prove idle stream l1d
 coh_idle_phase_prove phasereg l1d
@@ -16,6 +21,7 @@ coh_array_reply4_uram_prove reply four uram
 mode prove
 depth 6
 capture: depth 1
+capy: depth 1
 idle: depth 1
 # An accepted read Lookup can set direct_shadow_q in LookupWait.
 # An early GetS sets direct_sent_q until the active controller samples
@@ -40,7 +46,9 @@ timeout 180
 smtbmc boolector
 
 [script]
+rvy: verilog_defines -D FROST_RVY=1
 read -sv cache_perf_pkg.sv coherence_pkg.sv
+rvy: read -sv cache_tag_merge.sv
 read -sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_stream.sv coherence_store_buffer.sv coherence_read_payload.sv
 read -sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv
 read -formal -sv -D ARRAY_REPLY_PROOF coherence_array.sv
@@ -58,6 +66,9 @@ flatten
 opt_expr -keepdc -noclkinv
 capture: select -assert-count 1 c:*p_read_capture_exact t:$check %i r:FLAVOR=assert %i
 capture: chformal -assert -remove t:$check r:FLAVOR=assert %i c:*p_read_capture_exact %d
+capy: select -assert-count 1 c:*p_read_capture_exact t:$check %i r:FLAVOR=assert %i
+capy: select -assert-count 1 c:*p_read_cap_capture_exact t:$check %i r:FLAVOR=assert %i
+capy: chformal -assert -remove t:$check r:FLAVOR=assert %i c:*p_read_capture_exact c:*p_read_cap_capture_exact %u %d
 idle: select -assert-count 1 c:p_idle_select_exact t:$check %i r:FLAVOR=assert %i
 idle: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_idle_select_exact %d
 phasereg: select -assert-count 1 c:p_idle_phase_taken t:$check %i r:FLAVOR=assert %i
@@ -73,6 +84,9 @@ memory_map
 capture: cutpoint t:$dff t:$dffe t:$adff t:$adffe t:$sdff t:$sdffe t:$ff
 capture: select -assert-none t:*ff* t:*FF* t:*latch*
 capture: setattr -unset init w:*
+capy: cutpoint t:$dff t:$dffe t:$adff t:$adffe t:$sdff t:$sdffe t:$ff
+capy: select -assert-none t:*ff* t:*FF* t:*latch*
+capy: setattr -unset init w:*
 idle: cutpoint t:$dff t:$dffe t:$adff t:$adffe t:$sdff t:$sdffe t:$ff
 idle: select -assert-none t:*ff* t:*FF* t:*latch*
 idle: setattr -unset init w:*
@@ -84,6 +98,7 @@ async2sync
 setundef -anyseq
 chformal -lower
 capture: select -assert-count 1 t:$assert
+capy: select -assert-count 2 t:$assert
 idle: select -assert-count 1 t:$assert
 phasereg: select -assert-count 2 t:$assert
 kind: select -assert-count 1 t:$assert
@@ -111,4 +126,5 @@ select -assert-none t:$assume
 ../hw/rtl/lib/cache/coherence_read_payload.sv
 ../hw/rtl/lib/cache/cache_perf_pkg.sv
 ../hw/rtl/lib/cache/coherence_store_buffer.sv
+../hw/rtl/lib/cache/cache_tag_merge.sv
 free_undefined.ys

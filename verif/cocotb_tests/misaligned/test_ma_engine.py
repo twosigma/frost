@@ -31,12 +31,15 @@ from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
 from cocotb_tests.byte_coverage import Cases
 from cocotb_tests.cpu_structs import PTW_RESP_FIELDS
+from config import pma_cached_limit
 from utils.packed_structs import assert_port_width, pack_struct
 
 SECTOR = 32
 MASK64 = (1 << 64) - 1
 DDR_BASE = 0x8000_0000
-DDR_LIMIT = 0xC000_0000
+# The end of cached memory: the top of the 1 GiB of DDR, or with RVY the base
+# of the tag table in its top 1/128 (riscv_pkg::PmaCachedLimit).
+DDR_LIMIT = pma_cached_limit(30)
 BRAM_LIMIT = 0x4_0000
 
 # Exception causes.

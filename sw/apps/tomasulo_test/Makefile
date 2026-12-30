@@ -14,5 +14,7 @@
 
 # Tomasulo correctness test: RAW/WAR/WAW hazards, out-of-order execution and
 # register renaming.
+# Its RVY purecap build needs F and D (test 11).
+FROST_PURECAP_FP := 1
 SRC_C   := ../../lib/src/uart.c tomasulo_test.c
 include ../../common/common.mk

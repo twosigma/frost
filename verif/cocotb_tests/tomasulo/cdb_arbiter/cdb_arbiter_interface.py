@@ -16,7 +16,7 @@
 
 from typing import Any
 from cocotb.triggers import RisingEdge, FallingEdge
-from config import FLEN
+from config import FLEN, MASK_VAL, VAL_W, check_port_width
 
 from .cdb_arbiter_model import CdbBroadcast, FuComplete, FU_ALU, FU_ALU2, NUM_FUS
 
@@ -30,13 +30,13 @@ MASK_TAG = (1 << ROB_TAG_WIDTH) - 1
 MASK64 = (1 << FLEN) - 1
 
 # fu_complete_t layout, listed from the LSB (SV declares the fields MSB first):
-# fp_flags(5) | exc_cause(5) | exception(1) | value(64) | tag(5) | valid(1)
-# Total: 81 bits
-FU_COMPLETE_WIDTH = FP_FLAGS_WIDTH + EXC_CAUSE_WIDTH + 1 + FLEN + ROB_TAG_WIDTH + 1
+# fp_flags(5) | exc_cause(5) | exception(1) | value(VAL_W) | tag(5) | valid(1)
+# Total: 17 + VAL_W bits
+FU_COMPLETE_WIDTH = FP_FLAGS_WIDTH + EXC_CAUSE_WIDTH + 1 + VAL_W + ROB_TAG_WIDTH + 1
 
 # cdb_broadcast_t layout, listed from the LSB (SV declares the fields MSB first):
-# fu_type(3) | fp_flags(5) | exc_cause(5) | exception(1) | value(64) | tag(5) | valid(1)
-# Total: 84 bits
+# fu_type(3) | fp_flags(5) | exc_cause(5) | exception(1) | value(VAL_W) | tag(5) | valid(1)
+# Total: 20 + VAL_W bits
 
 
 def pack_fu_complete(req: FuComplete) -> int:
@@ -50,8 +50,8 @@ def pack_fu_complete(req: FuComplete) -> int:
     bit += EXC_CAUSE_WIDTH
     val |= (1 if req.exception else 0) << bit
     bit += 1
-    val |= (req.value & MASK64) << bit
-    bit += FLEN
+    val |= (req.value & MASK_VAL) << bit
+    bit += VAL_W
     val |= (req.tag & MASK_TAG) << bit
     bit += ROB_TAG_WIDTH
     val |= (1 if req.valid else 0) << bit
@@ -71,8 +71,8 @@ def unpack_cdb_broadcast(raw: int) -> CdbBroadcast:
     bit += EXC_CAUSE_WIDTH
     exception = bool((raw >> bit) & 1)
     bit += 1
-    value = (raw >> bit) & MASK64
-    bit += FLEN
+    value = (raw >> bit) & MASK_VAL
+    bit += VAL_W
     tag = (raw >> bit) & MASK_TAG
     bit += ROB_TAG_WIDTH
     valid = bool((raw >> bit) & 1)
@@ -94,6 +94,7 @@ class CdbArbiterInterface:
     def __init__(self, dut: Any) -> None:
         """Initialize interface with DUT handle."""
         self.dut = dut
+        check_port_width(dut.o_cdb, FU_COMPLETE_WIDTH + FU_TYPE_WIDTH, "o_cdb")
 
     @property
     def clock(self) -> Any:
@@ -173,8 +174,8 @@ class CdbArbiterInterface:
         else:
             raise ValueError(f"FU {fu_index} has no split ALU value source")
 
-        effective_value &= MASK64
-        inactive_value = (~effective_value) & MASK64
+        effective_value &= MASK_VAL
+        inactive_value = (~effective_value) & MASK_VAL
         getattr(self.dut, f"i_{prefix}_value_is_live").value = int(value_is_live)
         getattr(self.dut, f"i_{prefix}_live_value").value = (
             effective_value if value_is_live else inactive_value

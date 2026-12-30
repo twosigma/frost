@@ -1,0 +1,13 @@
+csr_medeleg: medeleg and mideleg WARL masks
+  PASS: misa.Y matches the build
+  PASS: medeleg resets to 0
+  PASS: medeleg all-ones readback
+  PASS: medeleg clears
+  PASS: medeleg bit 32
+  PASS: medeleg bit 33
+  PASS: medeleg bit 34
+  PASS: medeleg bit 35
+  PASS: medeleg bit 36
+  PASS: medeleg bits 31, 37 and 63 read zero
+  PASS: mideleg all-ones readback
+<<PASS>>

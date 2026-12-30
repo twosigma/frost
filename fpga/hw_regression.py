@@ -119,6 +119,7 @@ from sweep_coremark_pro import (  # noqa: E402
 )
 import zvvm  # noqa: E402
 from vcu118_metadata import (  # noqa: E402
+    DEFAULT_RVY,
     VCU118_VECTOR_CLOCK_FREQ,
     fdt_cpu_isa_info,
     read_vcu118_bitstream_metadata,
@@ -4526,9 +4527,22 @@ def _main() -> int:
         action=argparse.BooleanOptionalAction,
         default=None,
         help=(
-            f"Target an opt-in VCU118 vector build ({VCU118_VECTOR_CLOCK_FREQ} Hz CPU clock, "
-            "vector stages enabled, --vector forwarded to load_software.py; "
-            "default: on for x3, off for vcu118)"
+            f"The image has the vector unit ({VCU118_VECTOR_CLOCK_FREQ} Hz CPU clock "
+            "with --no-rvy-hybrid, vector stages enabled, --vector forwarded to "
+            "load_software.py; default: the recorded VCU118 image's setting, else "
+            "on, but off for vcu118 with --no-rvy-hybrid)"
+        ),
+    )
+    parser.add_argument(
+        "--rvy-hybrid",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=(
+            "The image has the RVY hybrid design, build.py's default, and runs at "
+            "that design's default clock unless the image's metadata or "
+            f"{CPU_CLK_ENV} says otherwise (default: the recorded VCU118 image's "
+            "setting, else on). Pass --no-rvy-hybrid for an image built with "
+            "--no-rvy"
         ),
     )
     parser.add_argument(
@@ -4561,6 +4575,24 @@ def _main() -> int:
         parser.error(
             "pass --vector/--no-vector directly so the loader and judge use the same clock"
         )
+    if _loader_extra_has_option(args.loader_extra, ("--rvy-hybrid", "--no-rvy-hybrid")):
+        parser.error(
+            "pass --rvy-hybrid/--no-rvy-hybrid directly so the loader and judge use "
+            "the same clock"
+        )
+    # The recorded image's design is the default; without a record it is
+    # build.py's.
+    vcu118_meta: dict[str, Any] | None = None
+    if board == "vcu118":
+        try:
+            vcu118_meta = read_vcu118_bitstream_metadata(args.repo)
+        except ValueError as error:
+            parser.error(str(error))
+    if args.vector is None and board == "vcu118":
+        if vcu118_meta is not None:
+            args.vector = bool(vcu118_meta["vector"])
+        else:
+            args.vector = DEFAULT_RVY if args.rvy_hybrid is None else args.rvy_hybrid
     vcu118_vector = board == "vcu118" and bool(args.vector)
 
     if args.vlen == 0 and args.vec_advertise:
@@ -4644,13 +4676,29 @@ def _main() -> int:
             parser.error(
                 f"--vlen 0 cannot run vector-unit stages: {', '.join(vector_only)}"
             )
-    vcu118_meta: dict[str, Any] | None = None
     if board == "vcu118":
-        try:
-            vcu118_meta = read_vcu118_bitstream_metadata(args.repo)
-        except ValueError as error:
-            parser.error(str(error))
         if vcu118_meta is not None:
+            recorded_hybrid = bool(vcu118_meta.get("rvy_hybrid", False))
+            if (
+                vcu118_meta.get("rvy", False)
+                and not recorded_hybrid
+                and os.environ.get("FROST_PURECAP", "").strip() != "1"
+            ):
+                parser.error(
+                    "recorded VCU118 bitstream is the purecap-only RVY design, which "
+                    "runs purecap code only: set FROST_PURECAP=1 and FROST_RVY_LLVM, "
+                    "and select stages that build purecap"
+                )
+            if args.rvy_hybrid not in (None, recorded_hybrid):
+                parser.error(
+                    "recorded VCU118 bitstream is "
+                    + (
+                        "an RVY hybrid build; pass --rvy-hybrid"
+                        if recorded_hybrid
+                        else "not an RVY hybrid build; pass --no-rvy-hybrid"
+                    )
+                )
+            args.rvy_hybrid = recorded_hybrid
             if vcu118_meta["vector"] and not vcu118_vector:
                 parser.error(
                     f"recorded VCU118 bitstream is a vector build "
@@ -4658,7 +4706,8 @@ def _main() -> int:
                 )
             if not vcu118_meta["vector"] and vcu118_vector:
                 parser.error(
-                    "recorded VCU118 bitstream is scalar (not built with --vector)"
+                    "recorded VCU118 bitstream is scalar (not built with --vector); "
+                    "pass --no-vector"
                 )
             if (
                 vcu118_meta["vector"]
@@ -4670,6 +4719,31 @@ def _main() -> int:
                     f"--vlen {args.vlen} does not match recorded VCU118 bitstream "
                     f"VLEN {vcu118_meta['vlen']}"
                 )
+            # The stages and the loader they run take the design's clock.
+            recorded = int(vcu118_meta["cpu_clock_hz"])
+            try:
+                board_clock_freq(board, vector=vcu118_vector, recorded=recorded)
+            except ValueError as error:
+                parser.error(str(error))
+            if (
+                args.rvy_hybrid
+                or recorded != board_clock_freq(board, {}, vector=vcu118_vector)[0]
+            ):
+                os.environ[CPU_CLK_ENV] = str(recorded)
+    # The loader takes the design from this variable. The score judges read the
+    # CPU clock from FROST_CPU_CLK_HZ, so the VCU118 RVY design's own clock is
+    # passed on in it.
+    if args.rvy_hybrid is None:
+        args.rvy_hybrid = DEFAULT_RVY
+    os.environ["FROST_LINUX_RVY_HYBRID"] = "1" if args.rvy_hybrid else "0"
+    if (
+        args.rvy_hybrid
+        and board == "vcu118"
+        and not os.environ.get(CPU_CLK_ENV, "").strip()
+    ):
+        os.environ[CPU_CLK_ENV] = str(
+            board_clock_freq(board, {}, vector=vcu118_vector, rvy_hybrid=True)[0]
+        )
     if MATRIX_TEST_APPS.intersection(selected):
         try:
             unavailable = unavailable_matrix_tests(args.vlen, vcu118_meta)
@@ -4722,7 +4796,14 @@ def _main() -> int:
                 )
         try:
             baseline = cm.Record.read(args.coremark_baseline or args.repo / cm.BASELINE)
-            hz, _ = board_clock_freq(board, vector=args.vector)
+            has_rvy = bool(args.rvy_hybrid) or (
+                bool(vcu118_meta["rvy"])
+                if vcu118_meta is not None and "rvy" in vcu118_meta
+                else os.environ.get("FROST_PURECAP", "").strip() == "1"
+            )
+            hz, _ = board_clock_freq(
+                board, vector=args.vector, rvy_hybrid=args.rvy_hybrid, rvy=has_rvy
+            )
             vector = board == "x3" or vcu118_vector
             ddr_mhz = cm.ddr_clock_mhz(board)
             coremark_iterations(board, hz)

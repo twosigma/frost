@@ -32,6 +32,8 @@ from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge, Timer
 
 from cocotb_tests.axi.axi_models import bus_rng
+from cocotb_tests.clock_start import start_clock_low
+from config import RVY
 
 CLOCK_PERIOD_NS = 10
 # The bridge's width below the L2: one 64-byte line per beat (the registry
@@ -375,6 +377,9 @@ async def _start(dut: Any) -> tuple[_AxiSlave, _ResponseLog]:
     dut.i_req_wstrb.value = 0
     dut.i_req_id.value = 0
     dut.i_req_cache.value = 3
+    if RVY:
+        dut.i_req_wctag.value = 0
+        dut.i_axi_ruser.value = 0
     assert int(dut.LINE_BYTES.value) == LINE_BYTES, (
         "build the bridge with LINE_BYTES=64"
     )
@@ -774,3 +779,129 @@ async def axi_reset_cancels_due_responses(dut: Any) -> None:
     await log.drain()
     assert not slave.violations and not log.responses
     assert not slave.b_done and not slave.r_done
+
+
+if RVY:
+
+    @cocotb.test()
+    async def line_tags_go_out_on_wuser_and_return_only_without_error(dut: Any) -> None:
+        """Carry a line's tags to WUSER and back from RUSER, zero on an error.
+
+        A tagged slave memory answers the bridge directly. Written tags
+        register with the W beat and hold against a changing request input.
+        A read returns the tags of its line; a read answered with SLVERR or
+        DECERR returns zero although RUSER is driven, and a write response
+        returns zero.
+        """
+        start_clock_low(dut, CLOCK_PERIOD_NS, i_rst=1, i_axi_rst=1)
+        granules = LINE_BYTES // 16
+        all_tags = (1 << granules) - 1
+        for name in (
+            "req_valid",
+            "req_write",
+            "req_addr",
+            "req_wdata",
+            "req_wstrb",
+            "req_id",
+            "req_wctag",
+            "axi_awready",
+            "axi_wready",
+            "axi_arready",
+            "axi_bvalid",
+            "axi_bid",
+            "axi_bresp",
+            "axi_rvalid",
+            "axi_rid",
+            "axi_rdata",
+            "axi_rresp",
+            "axi_ruser",
+        ):
+            getattr(dut, "i_" + name).value = 0
+        dut.i_req_cache.value = 3
+        dut.i_axi_rlast.value = 1
+        dut.i_rst.value = 1
+        dut.i_axi_rst.value = 1
+        await _cycles(dut, RESET_CYCLES)
+        dut.i_rst.value = 0
+        dut.i_axi_rst.value = 0
+        # This test injects error responses.
+        dut.axi_error_check.value = 0
+        await _cycles(dut, 2)
+
+        async def response() -> tuple[int, int, int, int]:
+            for _ in range(RESP_TIMEOUT_CYCLES):
+                await FallingEdge(dut.i_clk)
+                if int(dut.o_resp_valid.value):
+                    return (
+                        int(dut.o_resp_id.value),
+                        int(dut.o_resp_rdata.value),
+                        int(dut.o_resp_error.value),
+                        int(dut.o_resp_ctag.value),
+                    )
+            raise AssertionError("no line response")
+
+        async def request(
+            write: bool, addr: int, ident: int, data: int, tags: int
+        ) -> None:
+            await FallingEdge(dut.i_clk)
+            dut.i_req_valid.value = 1
+            dut.i_req_write.value = int(write)
+            dut.i_req_addr.value = addr
+            dut.i_req_wdata.value = data
+            dut.i_req_wstrb.value = FULL_STRB if write else 0
+            dut.i_req_id.value = ident
+            dut.i_req_wctag.value = tags
+            await Timer(1, unit="ns")
+            assert int(dut.o_req_ready.value)
+            await FallingEdge(dut.i_clk)
+            dut.i_req_valid.value = 0
+            # The request's tags are captured: the input may change.
+            dut.i_req_wctag.value = tags ^ all_tags
+
+        memory: dict[int, tuple[int, int]] = {}
+        for turn in range(16):
+            addr = BASE_ADDR + LINE_BYTES * turn
+            tags = (turn * 7 + 3) & all_tags
+            data = _pattern(turn)
+            await request(True, addr, turn % 8, data, tags)
+            # Hold W for two cycles: the beat and its tags stay.
+            for _ in range(2):
+                await FallingEdge(dut.i_clk)
+                assert int(dut.o_axi_wvalid.value) and int(dut.o_axi_awvalid.value)
+                assert int(dut.o_axi_wdata.value) == data
+                assert int(dut.o_axi_wuser.value) == tags
+            memory[int(dut.o_axi_awaddr.value)] = (data, int(dut.o_axi_wuser.value))
+            dut.i_axi_awready.value = 1
+            dut.i_axi_wready.value = 1
+            await FallingEdge(dut.i_clk)
+            dut.i_axi_awready.value = 0
+            dut.i_axi_wready.value = 0
+            dut.i_axi_bvalid.value = 1
+            dut.i_axi_bid.value = turn % 8
+            dut.i_axi_bresp.value = 0
+            dut.i_axi_ruser.value = all_tags
+            ident, _, error, ctag = await response()
+            dut.i_axi_bvalid.value = 0
+            dut.i_axi_ruser.value = 0
+            assert (ident, error, ctag) == (turn % 8, 0, 0)
+        for turn in range(16):
+            addr = BASE_ADDR + LINE_BYTES * turn
+            status = (0, 0, 2, 3)[turn % 4]
+            await request(False, addr, turn % 8, 0, all_tags)
+            await FallingEdge(dut.i_clk)
+            assert int(dut.o_axi_arvalid.value)
+            data, tags = memory[int(dut.o_axi_araddr.value)]
+            dut.i_axi_arready.value = 1
+            await FallingEdge(dut.i_clk)
+            dut.i_axi_arready.value = 0
+            dut.i_axi_rvalid.value = 1
+            dut.i_axi_rid.value = turn % 8
+            dut.i_axi_rdata.value = data
+            dut.i_axi_rresp.value = status
+            dut.i_axi_ruser.value = tags
+            ident, rdata, error, ctag = await response()
+            dut.i_axi_rvalid.value = 0
+            dut.i_axi_ruser.value = 0
+            assert (ident, rdata, error) == (turn % 8, data, status >> 1)
+            assert ctag == (tags if status == 0 else 0), (turn, status, tags)
+        assert any(tags for _, tags in memory.values())

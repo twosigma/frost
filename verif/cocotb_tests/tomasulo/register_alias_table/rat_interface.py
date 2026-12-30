@@ -32,7 +32,7 @@ lookups use only RAT validity. This synthetic ROB often leaves tags live.
 
 from typing import Any
 from cocotb.triggers import RisingEdge, FallingEdge
-from config import MASK_XLEN
+from config import MASK_VAL, MASK_XLEN, VAL_W, check_port_width
 
 from .rat_model import (
     ALL_ROB_ENTRIES_VALID,
@@ -48,18 +48,18 @@ from .rat_model import (
 # =============================================================================
 # Struct Bit Field Definitions
 # =============================================================================
-# rat_lookup_t (70 bits, MSB-first):
-#   [69]    renamed
-#   [68:64]  tag (5 bits)
-#   [63:0]   value (64 bits)
-RAT_LOOKUP_WIDTH = 70
+# rat_lookup_t (VAL_W + 6 bits, MSB-first):
+#   renamed
+#   tag (5 bits)
+#   value (VAL_W bits; the tests use the low 64)
+RAT_LOOKUP_WIDTH = VAL_W + 6
 
 
 def unpack_rat_lookup(val: int) -> LookupResult:
     """Unpack rat_lookup_t packed struct into LookupResult."""
-    value = val & MASK64
-    tag = (val >> 64) & MASK_TAG
-    renamed = bool((val >> 69) & 1)
+    value = val & MASK_VAL
+    tag = (val >> VAL_W) & MASK_TAG
+    renamed = bool((val >> (VAL_W + 5)) & 1)
     return LookupResult(renamed=renamed, tag=tag, value=value)
 
 
@@ -69,6 +69,7 @@ class RATInterface:
     def __init__(self, dut: Any):
         """Initialize interface with DUT handle."""
         self.dut = dut
+        check_port_width(dut.o_int_src1, RAT_LOOKUP_WIDTH, "o_int_src1")
         self._shadow_rat = RATModel()
         self._rob_tag_refcounts = [0] * (MASK_TAG + 1)
         self._rob_head_tag = 0

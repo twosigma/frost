@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_rvy_tagctl_spurious_error_rejects_mutation": {
+    "seconds": 4.23,
+    "source": "local-rvy-checks"
+  }
+}

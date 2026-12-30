@@ -18,6 +18,9 @@
 
 #include "Vtop.h"
 #include "Vtop___024root.h"
+#ifdef FROST_NATIVE_SPI_FLASH
+#include "spi_flash_peer.h"
+#endif
 #include "verilated.h"
 #ifdef FROST_NATIVE_SAVABLE
 #include "checkpoint_build.h"
@@ -39,6 +42,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <sstream>
@@ -182,6 +186,10 @@ void print_usage(const char *prog)
         << "  --stats <path>        Write core activity counters to <path> (see README.md)\n"
         << "  --stats-interval <N>  Cycles between --stats lines (default: 10000)\n"
         << "  --regions <path>      With --stats: also count one region of the run (README.md)\n"
+#ifdef FROST_NATIVE_SPI_FLASH
+        << "  --spi-flash <file>    Serve <file> (make_flash_image.py output) on the SPI pins\n"
+        << "                        from 0x04000000, and report DDR calibrated and scrubbed\n"
+#endif
         << "  -h, --help            Show this help message\n\n"
         << "Plusargs:\n"
         << "  +verilator+rand+reset+<0|1|2>  Verilator initial-value mode (RANDOM_START=1 defaults "
@@ -315,6 +323,35 @@ FROST_DEFINE_OPTIONAL_PORT_CLEAR(i_ext_axil_rresp)
 
 #undef FROST_DEFINE_OPTIONAL_PORT_CLEAR
 #undef FROST_DEFINE_OPTIONAL_PORT_SET
+
+#ifdef FROST_NATIVE_SPI_FLASH
+// The flash sits on frost.sv's SPI pins. A minimal synthetic harness may lack
+// them, and then --spi-flash is refused.
+template <typename T, typename = void> struct HasSpiPins : std::false_type {};
+template <typename T>
+struct HasSpiPins<T,
+                  std::void_t<decltype(std::declval<T &>().i_spi_miso),
+                              decltype(std::declval<T &>().o_spi_cs_n),
+                              decltype(std::declval<T &>().o_spi_sck),
+                              decltype(std::declval<T &>().o_spi_mosi)>> : std::true_type {};
+
+template <typename T> void start_spi_flash(T &top)
+{
+    if constexpr (HasSpiPins<T>::value) {
+        top.i_spi_miso = 1;
+        set_opt_i_ddr_status(top, 3, 0);
+    }
+}
+
+template <typename T> void step_spi_flash(T &top, SpiFlashPeer &flash)
+{
+    if constexpr (HasSpiPins<T>::value) {
+        top.i_spi_miso = flash.step(top.o_spi_cs_n, top.o_spi_sck, top.o_spi_mosi);
+    } else {
+        (void) flash;
+    }
+}
+#endif
 
 // Drive optional top-level ports that exist on frost.sv (but not necessarily on
 // minimal synthetic test harnesses) so RANDOM_START=1 builds never sample random
@@ -1204,6 +1241,9 @@ try {
     fs::path save_path;
     uint64_t save_at_cycle = 0;
     fs::path restore_path;
+#ifdef FROST_NATIVE_SPI_FLASH
+    fs::path spi_flash_path;
+#endif
     bool arm_assertions_after_reset = true;
     bool numa_assign = false;
     bool quiet_summary = false;
@@ -1308,6 +1348,10 @@ try {
                 std::cerr << "Error: --stats-interval must be a positive integer\n";
                 return 2;
             }
+#ifdef FROST_NATIVE_SPI_FLASH
+        } else if (arg == "--spi-flash") {
+            spi_flash_path = require_value("--spi-flash");
+#endif
         } else if (!arg.empty() && arg[0] == '+') {
             if (arg == "+verilator+noassert") {
                 arm_assertions_after_reset = false;
@@ -1433,6 +1477,27 @@ try {
 #endif
 #endif
 
+#ifdef FROST_NATIVE_SPI_FLASH
+    // The boot lane's flash, read before any working-directory change.
+    std::unique_ptr<SpiFlashPeer> spi_flash;
+    if (!spi_flash_path.empty()) {
+        if (!HasSpiPins<Vtop>::value) {
+            std::cerr << "Error: this top has no SPI pins for --spi-flash\n";
+            return 2;
+        }
+        std::ifstream in(spi_flash_path, std::ios::binary);
+        if (!in) {
+            std::cerr << "Error: cannot read --spi-flash file " << spi_flash_path << "\n";
+            return 2;
+        }
+        std::vector<uint8_t> image((std::istreambuf_iterator<char>(in)),
+                                   std::istreambuf_iterator<char>());
+        std::cerr << "[spi-flash] " << spi_flash_path << ": " << image.size()
+                  << " bytes at 0x04000000\n";
+        spi_flash = std::make_unique<SpiFlashPeer>(std::move(image));
+    }
+#endif
+
     StagingGuard staging;
     std::string staging_error;
     if (!setup_image_staging(
@@ -1542,6 +1607,14 @@ try {
     top->i_nic_1g_tx_clk_ok = 0;
     top->i_nic_1g_rx_clk_ok = 0;
     init_optional_frost_inputs(*top);
+#ifdef FROST_NATIVE_SPI_FLASH
+    // A Verilated top's inputs start at 0, not at their port defaults. With a
+    // flash the boot stages run, and they wait for the DDR controller's
+    // calibrated and scrubbed bits (the port default of i_ddr_status).
+    if (spi_flash) {
+        start_spi_flash(*top);
+    }
+#endif
     root->frost__DOT__reset_synchronizer_shift_register = 7;
     root->frost__DOT__reset_synchronized = 1;
     root->frost__DOT__reset_div4_synchronizer_shift_register = 7;
@@ -1819,6 +1892,11 @@ try {
             region_prev_pc1 = stat_head_pc;
             region_prev_pc2 = stat_head_next_pc;
 
+#ifdef FROST_NATIVE_SPI_FLASH
+            if (spi_flash) {
+                step_spi_flash(*top, *spi_flash);
+            }
+#endif
             drive_to_edge(kFallingEdge + edge * kPeriod, false);
             if (ctx->gotError()) {
                 smoke_failed = true;
@@ -2194,6 +2272,11 @@ try {
                 region_prev_pc2 = stat_head_next_pc;
             }
 
+#ifdef FROST_NATIVE_SPI_FLASH
+            if (spi_flash) {
+                step_spi_flash(*top, *spi_flash);
+            }
+#endif
             ctx->time(kFallingEdge + global_edge * kPeriod);
             top->i_clk = 0;
             top->eval();

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[int_muldiv_shim_prove_rvy]": {
+    "seconds": 3.67,
+    "source": "local-rvy-formal"
+  }
+}

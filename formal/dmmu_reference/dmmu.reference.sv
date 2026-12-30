@@ -46,7 +46,10 @@ module dmmu (
     input logic i_active,
     input logic i_sum,
     input logic i_mxr,
-    input logic i_eff_priv_u, // effective data privilege == U
+    input logic i_eff_priv_u,   // effective data privilege == U
+    input logic i_yrge = 1'b0,
+    input logic i_uyrg = 1'b0,
+    input logic i_syrg = 1'b0,
 
     // Misaligned accesses trap only while this is set (mtvec's base is
     // nonzero). The LQ and wrapper alignment checks use the same input.
@@ -83,6 +86,10 @@ module dmmu (
     input logic i_iss_atomic,  // AMO, LR or SC: checked against the atomic PMA map
     input logic [riscv_pkg::XLEN-1:0] i_iss_store_data,
     input logic [riscv_pkg::XLEN-1:0] i_iss_amo_rs2,
+    input logic i_iss_cheri = 1'b0,
+    input logic i_iss_y_cap = 1'b0,
+    input logic i_iss_y_store_tag = 1'b0,
+    input logic i_iss_y_load_c = 1'b0,
 
     // Issue port out: one pulse per resolved op, from the S2 registers.
     output logic o_iss_out_valid,
@@ -101,6 +108,9 @@ module dmmu (
     output logic o_iss_out_is_cmo,
     output logic [riscv_pkg::XLEN-1:0] o_iss_out_store_data,
     output logic [riscv_pkg::XLEN-1:0] o_iss_out_amo_rs2,
+    output logic o_iss_out_cheri,
+    output riscv_pkg::ypte_fault_e o_iss_out_y_fault,
+    output logic o_iss_out_y_load_clear,
 
     // LQ look-ahead: the surviving S1 tag, or the live issue tag.
     output logic [riscv_pkg::ReorderBufferTagWidth-1:0] o_pre_rob_tag,
@@ -129,7 +139,8 @@ module dmmu (
     // implies it, so the walk port may select o_walk_vpn from it alone.
     output logic o_walk_hold,
     input logic i_walk_resp_valid,
-    input riscv_pkg::ptw_resp_t i_walk_resp
+    input riscv_pkg::ptw_resp_t i_walk_resp,
+    input riscv_pkg::ptw_rvy_t i_walk_resp_rvy = '0
 );
 
   localparam int unsigned Entries = 16;
@@ -966,6 +977,11 @@ module dmmu (
   assign o_iss_out_addr = s2_pa_q ? riscv_pkg::XLEN'({s2_ppn_q, s2_va_q[11:0]}) : s2_va_q;
   assign o_iss_out_is_mmio = s2_is_mmio_q;
   assign o_iss_out_fault = s2_fault_q;
+  // RVY: the refusal output of the live dmmu, which is constant without RVY.
+  assign o_iss_out_cheri = 1'b0;
+  // RVY: the Y fault and tag-clear outputs of the live dmmu, constant without RVY.
+  assign o_iss_out_y_fault = riscv_pkg::YPTE_FAULT_NONE;
+  assign o_iss_out_y_load_clear = 1'b0;
   assign o_iss_out_needs_sq = s2_needs_sq_q;
   assign o_iss_out_is_sc = s2_is_sc_q;
   assign o_iss_out_is_cmo = s2_is_cmo_q;

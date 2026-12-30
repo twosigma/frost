@@ -1,0 +1,78 @@
+csrcap: capability CSRs, envcfg.Y, PMM, no Zyhybrid
+  PASS: mscratch: holds a capability
+  PASS: mscratch: csrrw returns the old capability
+  PASS: mscratch: csrrw wrote the new capability
+  PASS: mscratch: csrrs keeps the tag
+  PASS: mscratch: csrrs address
+  PASS: mscratch: csrrc restores the capability
+  PASS: mscratch: csrrwi to an unrepresentable address: tag clear
+  PASS: mscratch: csrrwi address
+  PASS: mscratch: csrrwi keeps the metadata
+  PASS: mscratch: sealed stored whole
+  PASS: mscratch: csrrsi on a sealed capability: tag clear
+  PASS: sscratch: holds a capability
+  PASS: sscratch: csrrw returns the old capability
+  PASS: sscratch: csrrw wrote the new capability
+  PASS: sscratch: csrrs keeps the tag
+  PASS: sscratch: csrrs address
+  PASS: sscratch: csrrc restores the capability
+  PASS: sscratch: csrrwi to an unrepresentable address: tag clear
+  PASS: sscratch: csrrwi address
+  PASS: sscratch: csrrwi keeps the metadata
+  PASS: sscratch: sealed stored whole
+  PASS: sscratch: csrrsi on a sealed capability: tag clear
+  PASS: mtidc: holds a capability
+  PASS: mtidc: csrrw returns the old capability
+  PASS: mtidc: csrrw wrote the new capability
+  PASS: mtidc: csrrs keeps the tag
+  PASS: mtidc: csrrs address
+  PASS: mtidc: csrrc restores the capability
+  PASS: mtidc: csrrwi to an unrepresentable address: tag clear
+  PASS: mtidc: csrrwi address
+  PASS: mtidc: csrrwi keeps the metadata
+  PASS: mtidc: sealed stored whole
+  PASS: mtidc: csrrsi on a sealed capability: tag clear
+  PASS: stidc: holds a capability
+  PASS: stidc: csrrw returns the old capability
+  PASS: stidc: csrrw wrote the new capability
+  PASS: stidc: csrrs keeps the tag
+  PASS: stidc: csrrs address
+  PASS: stidc: csrrc restores the capability
+  PASS: stidc: csrrwi to an unrepresentable address: tag clear
+  PASS: stidc: csrrwi address
+  PASS: stidc: csrrwi keeps the metadata
+  PASS: stidc: sealed stored whole
+  PASS: stidc: csrrsi on a sealed capability: tag clear
+  PASS: utidc: holds a capability
+  PASS: utidc: csrrw returns the old capability
+  PASS: utidc: csrrw wrote the new capability
+  PASS: utidc: csrrs keeps the tag
+  PASS: utidc: csrrs address
+  PASS: utidc: csrrc restores the capability
+  PASS: utidc: csrrwi to an unrepresentable address: tag clear
+  PASS: utidc: csrrwi address
+  PASS: utidc: csrrwi keeps the metadata
+  PASS: utidc: sealed stored whole
+  PASS: utidc: csrrsi on a sealed capability: tag clear
+  PASS: misa.Y
+  PASS: menvcfg.Y reads one
+  PASS: menvcfg.Y cannot be cleared
+  PASS: menvcfg after writing 0
+  PASS: senvcfg.Y reads one
+  PASS: senvcfg after writing 0
+  PASS: senvcfg.PMM = 11 reads zero
+  PASS: senvcfg.PMM = 10 reads zero
+  PASS: menvcfg.PMM reads zero
+  PASS: csrr ddc: cause
+  PASS: csrr ddc: tval
+  PASS: csrw ddc: cause
+  PASS: ymodeswy: cause
+  PASS: ymodeswy: tval
+  PASS: ymodeswi: cause
+  PASS: ymodeswi: tval
+  PASS: ymoder: cause
+  PASS: ymodew: cause
+  PASS: reserved two-operand funct5: cause
+  PASS: yseale with a non-zero rs1 field: cause
+  PASS: yamask with a non-zero funct5: cause
+<<PASS>>

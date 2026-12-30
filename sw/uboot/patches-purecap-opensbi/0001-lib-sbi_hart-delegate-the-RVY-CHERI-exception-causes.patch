@@ -1,0 +1,63 @@
+From 123e15aab825a60fc44de37cbe539337a599eb62 Mon Sep 17 00:00:00 2001
+From: John Goodacre <220166060+goodacre-manchester@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 20:58:18 +0000
+Subject: [PATCH] lib: sbi_hart: delegate the RVY CHERI exception causes to
+ S-mode
+
+The CHERI cause is delegated only for the older Zcheripurecap dialect
+(cause 28). For RVY the causes are 32 to 36 and none is delegated, so
+every capability fault taken in S-mode or U-mode traps to M-mode first
+and reaches the supervisor only through the redirect of unhandled traps.
+
+Define the five RVY causes and add them to medeleg on RV64. They do not
+fit the 1U the other causes are shifted by, so shift an unsigned long.
+A hart that does not implement a cause keeps its medeleg bit at zero.
+Nothing changes for a build without RVY.
+---
+ include/sbi/riscv_encoding.h |  8 ++++++++
+ lib/sbi/sbi_hart.c           | 11 +++++++++++
+ 2 files changed, 19 insertions(+)
+
+diff --git a/include/sbi/riscv_encoding.h b/include/sbi/riscv_encoding.h
+index eb5f980..637387b 100644
+--- a/include/sbi/riscv_encoding.h
++++ b/include/sbi/riscv_encoding.h
+@@ -907,6 +907,14 @@
+ #if defined(__riscv_zcheripurecap)
+ #define CAUSE_CHERI_FAULT		0x1C
+ #endif
++#if defined(__riscv_y)
++/* RVY v0.9.10 exception causes */
++#define CAUSE_CHERI_FETCH_ACCESS	0x20
++#define CAUSE_CHERI_LOAD_ACCESS		0x21
++#define CAUSE_CHERI_STORE_ACCESS	0x22
++#define CAUSE_CHERI_LOAD_CAP_FAULT	0x23
++#define CAUSE_CHERI_STORE_PAGE_FAULT	0x24
++#endif
+
+ /* Common defines for all smstateen */
+ #define SMSTATEEN_MAX_COUNT		4
+diff --git a/lib/sbi/sbi_hart.c b/lib/sbi/sbi_hart.c
+index a259975..45ede92 100644
+--- a/lib/sbi/sbi_hart.c
++++ b/lib/sbi/sbi_hart.c
+@@ -254,6 +254,17 @@ static int delegate_traps(struct sbi_scratch *scratch)
+ #if defined(__riscv_zcheripurecap)
+ 	exceptions |= 1U << CAUSE_CHERI_FAULT;
+ #endif
++#if defined(__riscv_y) && __riscv_xlen == 64
++	/*
++	 * RVY: the CHERI causes are 32 to 36, above the width of the 1U the
++	 * other causes are shifted by. On RV32 they would be in medelegh.
++	 */
++	exceptions |= (1UL << CAUSE_CHERI_FETCH_ACCESS) |
++		      (1UL << CAUSE_CHERI_LOAD_ACCESS) |
++		      (1UL << CAUSE_CHERI_STORE_ACCESS) |
++		      (1UL << CAUSE_CHERI_LOAD_CAP_FAULT) |
++		      (1UL << CAUSE_CHERI_STORE_PAGE_FAULT);
++#endif
+
+ 	csr_write(CSR_MIDELEG, interrupts);
+ 	csr_write(CSR_MEDELEG, exceptions);
+--
+2.43.0

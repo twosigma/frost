@@ -115,7 +115,13 @@ module vec_unit #(
     // the f-register scalar of an OPFVF instruction at the head
     output logic                                                 o_rf_read_en,
     output logic                    [                       4:0] o_rf_read_addr,
-    input  logic                    [                  XLEN-1:0] i_rf_read_data,
+    input  logic                    [       riscv_pkg::ValW-1:0] i_rf_read_data,
+`ifdef FROST_RVY_HYBRID
+    // Zyhybrid: the pointer mode and ddc's decode for the memory head's check
+    input  logic                                                 i_rvy_int_mode = 1'b0,
+    input  riscv_pkg::yacc_t                                     i_rvy_ddc_acc = '0,
+    input  logic                                                 i_rvy_ddc_settling = 1'b0,
+`endif
     // Data-translation state & walker port
     input  logic                                                 i_translate,
     input  logic                                                 i_eff_priv_u,
@@ -1629,7 +1635,7 @@ module vec_unit #(
     vtox_only_complete           = '0;
     vtox_only_complete.valid     = (xs == X_OUT);
     vtox_only_complete.tag       = vtox_tag_q;
-    vtox_only_complete.value     = riscv_pkg::FLEN'(xres_q);
+    vtox_only_complete.value     = riscv_pkg::ValW'(xres_q);
     vtox_only_complete.exception = group_bounds_fault_q;
     vtox_only_complete.exc_cause = riscv_pkg::exc_cause_t'(2);
   end
@@ -1921,7 +1927,7 @@ module vec_unit #(
     ov_complete       = '0;
     ov_complete.valid = (ov_state_q == OV_OUT) && !flush_spec_d1_q && !i_flush_en;
     ov_complete.tag   = ov_tag_q;
-    ov_complete.value = riscv_pkg::FLEN'(ov_res_q);
+    ov_complete.value = riscv_pkg::ValW'(ov_res_q);
   end
 
   // --------------------------------------------------------------------------
@@ -1994,6 +2000,11 @@ module vec_unit #(
       .o_rf_read_en             (hmmu_rf_read_en),
       .o_rf_read_addr           (hmmu_rf_read_addr),
       .i_rf_read_data           (i_rf_read_data),
+`ifdef FROST_RVY_HYBRID
+      .i_rvy_int_mode           (i_rvy_int_mode),
+      .i_rvy_ddc_acc            (i_rvy_ddc_acc),
+      .i_rvy_ddc_settling       (i_rvy_ddc_settling),
+`endif
       .o_vrf_read_req           (vhead_vrf_read_req),
       .i_vrf_read_grant         (port4_grant[1]),
       .o_vrf_read_en            (vhead_vrf_read_en),

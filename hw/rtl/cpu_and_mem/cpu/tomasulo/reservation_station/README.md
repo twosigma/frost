@@ -9,7 +9,7 @@ waiting operands from both lanes of the common data bus (CDB), and issues the
 selected ready entry through a stage-2 register. The integer station has a
 second issue port for a second ALU. The integer, memory and multiply stations
 also wake operands from both of the integer station's stage-2 registers, so an
-operation can issue in the cycle after the ALU operation it depends on.
+operation can issue as soon as the ALU result is ready.
 The wrapper defers this early wakeup while FP work is active and at least
 two memory-station rows are occupied, one of them by an FP store, with a
 16-cycle reopening delay. Clearing its `MEM_RS_FP_STORE_SCOPE` parameter drops
@@ -150,24 +150,39 @@ alongside the registered admission guard.
 An entry issues when it is ready, `i_fu_ready` is high, and the stage-2
 register is empty or being emptied this cycle. At the clock edge the entry
 moves into stage 2 and its slot frees; the functional unit sees it on
-`o_issue` in the next cycle, with `o_issue.valid = stage2_valid && i_fu_ready`.
-If `i_fu_ready` drops, stage 2 holds the packet. `o_issue_is_jalr` repeats
-`o_issue.is_jalr` outside the packet, for logic that computes `i_fu_ready`
-from what stage 2 holds, and `o_issue_staged` (`o_issue_2_staged` for port
-1) gives the stage-2 valid bit alone, for logic that applies `i_fu_ready`
-last.
+`o_issue` in the next cycle. For an RVY address change, stage 2 holds
+the packet for an extra cycle while the shim forms the new address.
+During that cycle the port cannot refill or wake any local or external
+consumer. The other port remains independent. Ordinary integer operations
+and YMV need no preparation. INT_RS stores the need for that extra cycle
+in each row at dispatch. Both ports select it alongside the opcode so
+the decision to wake a consumer does not wait for opcode decode.
+
+`o_issue_staged` (`o_issue_2_staged` on port 1) means a packet is present
+and has finished any preparation. The station asserts `o_issue.valid`
+when both `o_issue_staged` and `i_fu_ready` are high. `o_issue_is_jalr`
+repeats `o_issue.is_jalr` outside the packet for logic that computes
+`i_fu_ready` from what stage 2 holds.
 
 The stage-2 valid bits (`stage2_valid`, and `stage2b_valid` for port 1) set on
 an issue and clear on reset, on a flush that covers the packet, and when the
 functional unit accepts the packet without a refill. The payload registers
 behind them have no reset and load on every cycle with `i_fu_ready`
-(`i_fu_ready_2` for port 1), not only on an issue. While a packet is held
-(`i_fu_ready` low) they do not change, so a valid packet always carries the
+(`i_fu_ready_2` for port 1) outside preparation. While a packet is held
+they do not change, so a valid packet always carries the
 values captured when it issued. A few registers keep the issue-only load:
 `stage2_is_jalr` (`o_issue_is_jalr`), `stage2_op` on the station built with
 `DIVIDE_ISSUE_GATE` (see [Divide gate](#divide-gate-mul_rs)), `stage2_is_sc`,
 and the copies of the stage-2 ROB tag used by the branch side RAM and by
 `o_branch_predicate_tag`.
+
+In capability builds MEM_RS registers `o_mem_bounds_pending` with src1,
+including on a bypass from either CDB or ALU lane. It is set for tagged,
+unsealed, well-formed authorities with finite bounds. It follows the
+same hold and refill as the operand. The wrapper uses it to decide
+whether to wait for the range comparison. Hybrid integer mode uses
+the DDC decision instead. This output requires indexed repair without
+forward wakeup or primary effective operand capture.
 
 The contract for readers: every stage-2 payload output other than
 `o_issue_is_jalr` (and `o_issue.op` on the station built with
@@ -180,7 +195,18 @@ For indexed operand repair, the Xilinx implementation prepares resident,
 CDB and pending-delivery priority before applying the two ROB repair-valid
 inputs in the final write-select LUTs. Deferred CDB delivery still takes
 priority, followed by resident CDB, resident repair and dispatch writes.
-The generic write selection and the operand capture cycle are unchanged.
+In a capability build with free-entry broadcast, the two dispatch masks
+already exclude occupied entries. Both possible slot 2 targets are
+checked for space before slot 1 intent arrives. Only pending delivery
+can override a prefill. For the first two operands, a free entry writes
+every cycle.
+In the capability builds of INT_RS, MUL_RS and MEM_RS, a waiting
+operand writes every cycle. Without a matching delivery the masked data
+bus writes zero, including a clear capability tag. Only a qualified
+delivery sets ready. An issue on the wakeup edge takes the forwarded
+value. An uncached store response still prevents an early load from
+overriding a live broadcast or repair. The payload register enable
+does not depend on that response. The operand capture cycle is unchanged.
 
 ### Progress under low-index reuse
 
@@ -348,7 +374,10 @@ flip-flops. Port 1 also registers a six-bit shift amount, `o_issue_shift_amount_
 the immediate's low six bits for an immediate shift, otherwise the low six bits
 of the final src2 value (including any post-select back-to-back ALU result when
 `B2B_PORT1=1`), decoded by `riscv_pkg::projected_shift_controls` as in the ALU.
-ALU2 shifts by this amount; port 0's ALU derives its own.
+ALU2 shifts by this amount. In capability builds INT_RS also captures
+`o_issue_shift_amount` from port 0's selected immediate or final src2 on
+the same edge as its operands. Both ports keep their amounts on stalls.
+Without capabilities port 0's ALU derives its own amount.
 
 ## Back-to-back wakeup
 
@@ -368,7 +397,9 @@ than two MEM_RS rows occupied, no FP store in them when the scope is on, or the 
 any held stage-2 packet), pipeline, engine, and result adapters all idle.
 Reset starts with admission enabled. With `B2B_REGISTER_ADMISSION=1`, INT_RS
 registers a separate admitted-valid copy using `i_b2b_allow_next` and the
-producer validity for that edge. Held packets are qualified again every
+producer validity for that edge. With capabilities the copy excludes
+the preparation cycle of an address-changing instruction. The raw export
+is masked for that same cycle. Held packets are qualified again every
 cycle, including guard closure and reopening. MEM_RS and MUL_RS read the
 admitted copies on `i_b2b_lane_admitted`; raw lane exports stay available.
 The wrapper supplies the same next guard to these copies and its reference
@@ -413,8 +444,9 @@ whenever `INT_B2B_WAKEUP=1`; see [dual issue](#dual-issue-int_rs)).
   their load on every ready cycle, including idle ones. MEM_RS and MUL_RS read
   their copy on `i_b2b_lane_valid` and `i_b2b_lane_tag` (`B2B_EXTERNAL_LANES`).
 - MEM_RS and MUL_RS store the ALU result in the stage-2 operand register that
-  otherwise holds the resident or repair value, with no CDB bypass mask, so
-  the operand mux after stage 2 is unchanged. MEM_RS's pre-issue look-ahead
+  otherwise holds the resident or repair value. With RVY, MUL_RS also
+  selects the CDB value before this register so MULW and the vector
+  length calculation see the final operand directly. MEM_RS's pre-issue look-ahead
   counts the lanes in every candidate ready vector, so the load queue's match
   still names the entry that issues.
 
@@ -430,11 +462,19 @@ read once at issue live in payload storage with one write port per
 dispatch slot: the operation, immediate, JALR offset, rounding mode,
 prediction bits, memory-op flags, CSR address and immediate, checkpoint ID,
 compressed flag, and a branch-class predecode. Port 0 uses distributed RAM
-except for the INT station's opcode, which uses a two-write register bank
-read by the primary winner's one-hot mask. The INT station stores port 1's
-payload in a two-write register bank. The issue winner's
-one-hot mask selects its row. Write port index 1, corresponding to dispatch
-slot 2, wins a same-row write collision.
+except for the INT station's opcode, which uses a register bank
+read by the primary winner's one-hot mask. The INT station reads port 1's
+register bank with its own one-hot winner. Without capabilities, both
+register banks write on dispatch and slot 2 wins a same-row collision.
+
+With capabilities the INT station shares port 1's opcode field with
+port 0. Each free row captures a packet and its address preparation bit
+on every edge. The first free row takes slot 1 when it targets INT.
+All other free rows take slot 2. When slot 2 is alone it also takes
+the first free row. Accepted slots have space and distinct rows. Only acceptance
+makes a row valid, and occupied rows hold through stalls and flushes.
+Port 0's other fields still write on dispatch.
+
 Stations with `PREPARE_ISSUE_CONTROLS=0` read port 1's payload from a
 separate distributed-RAM copy.
 INT_RS splits port 0's RAM fields into groups of four entries that follow the
@@ -559,7 +599,7 @@ station does:
 | `ISSUE_CDB_TAG_SHADOW` | 0 | 1 on INT | A second src1/src2 tag bank used only by the same-cycle bypass; equal to the main tags for every valid entry |
 | `ISSUE_CDB_META_ANCHORS` | 0 | 1 on INT and MUL | The issue compares use separate valid and tag inputs (`i_issue_cdb_*`). Both stations can merge early load tags into the registered lanes. INT can also wake on an early multiply product |
 | `ISSUE_CDB_TAG_BANKS` | 1 | Up to 4 on INT, limited by `INT_RS_DEPTH` | With `ISSUE_CDB_META_ANCHORS`, entry e's issue compares read copy `e * ISSUE_CDB_TAG_BANKS / DEPTH` of the issue tags (`i_issue_cdb_tag_bank`, `i_issue_cdb_2_tag_bank`), so each copy serves one contiguous group of entries, an equal share when `ISSUE_CDB_TAG_BANKS` divides `DEPTH`; each `i_issue_cdb_tag_bank` copy must equal `i_issue_cdb_tag` and each `i_issue_cdb_2_tag_bank` copy `i_issue_cdb_2_tag` (simulation asserts both). 1 uses the single tags |
-| `CAPTURE_PRIMARY_EFFECTIVE_OPERANDS` | 0 | 1 on INT | Port 0 registers final src1/src2 values at issue instead of muxing CDB values after stage 2; requires `HAS_SRC3=0` |
+| `CAPTURE_PRIMARY_EFFECTIVE_OPERANDS` | 0 | 1 on INT and, with RVY, MUL | Port 0 registers final src1/src2 values at issue instead of muxing CDB values after stage 2; requires `HAS_SRC3=0` |
 | `BRANCH_PREDICATE_TAG_ANCHOR` | 0 | 1 on INT | A copy of the stage-2 ROB tag drives `o_branch_predicate_tag` for branch resolution's checkpoint and age compares; off, the output is the stage-2 tag |
 
 ## Verification

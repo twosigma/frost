@@ -1,0 +1,117 @@
+[tasks]
+ptw_bmc ptw
+ptw_cover ptw
+tlb_bmc tlb
+tlb_cover tlb
+l2tlb_bmc l2tlb
+l2tlb_cover l2tlb
+dmmu_leaf_bmc dmmu_leaf_bmc
+dmmu_capture_prove dmmu_capture
+dmmu_capture_cover dmmu_capture
+
+[options]
+ptw_bmc: mode bmc
+ptw_bmc: depth 24
+ptw_cover: mode cover
+ptw_cover: depth 64
+tlb_bmc: mode bmc
+tlb_bmc: depth 10
+tlb_cover: mode cover
+tlb_cover: depth 20
+l2tlb_bmc: mode bmc
+l2tlb_bmc: depth 13
+l2tlb_cover: mode cover
+l2tlb_cover: depth 14
+dmmu_leaf_bmc: mode bmc
+dmmu_leaf_bmc: depth 1
+dmmu_capture_prove: mode prove
+dmmu_capture_prove: depth 8
+dmmu_capture_cover: mode cover
+dmmu_capture_cover: depth 8
+
+[engines]
+smtbmc boolector
+
+[script]
+# The MMU built with FROST_RVY=1 (riscv-cheri PTE capability field). Each task reads its
+# module as the RVY-off file of the same name reads it (ptw.sby, tlb.sby,
+# l2tlb.sby, dmmu_mmio.sby, dmmu_capture.sby), so every property of those
+# tasks is checked on this build too, with the RVY ones:
+#   ptw: the capability field of the PTE (bits 58:55) is reserved in a
+#     non-leaf, and bits 57:55 in a leaf unless the walk started with YRGE
+#     set; a leaf payload carries the leaf's field; the A=0 refusal of a
+#     valid, aligned leaf is marked and carries that leaf's payload.
+#   tlb: a data TLB entry keeps the field it was installed with and a hit
+#     returns the lowest matching entry's.
+#   l2tlb: a hit in either array returns the stored field with the stored
+#     permissions, and a pass-through returns the walker's side signal.
+#   dmmu_leaf_bmc: for every op, leaf and CSR state, the data MMU's leaf result
+#     (fault, CHERI cause, tag clear) on a DTLB hit, S1 cache hit or walk
+#     response equals riscv_pkg::ypte_leaf_verdict. The reference checks Y
+#     or YW independently on every mapping. An atomic outside cached
+#     memory faults before a stale read generation. Misalignment suppresses
+#     a tag clear only on a clean leaf.
+#     A CHERI cause is a page fault with the VA. An op that is
+#     not marked as a capability access meets no capability rule.
+#   dmmu_capture: the registered packets, bypass and look-ahead of
+#     dmmu_capture.sby with capability ops present. The final bounds
+#     decision gates the walk and the registered clear agrees with the
+#     selected leaf after fault priority.
+ptw: read -formal -sv -D FROST_RVY=1 riscv_pkg.sv
+ptw: read -formal -sv -D FROST_RVY=1 ptw.sv
+ptw: chparam -set PWC_L1_ENTRIES 2 -set PWC_ROOT_ENTRIES 2 ptw
+ptw: hierarchy -top ptw
+ptw: script free_undefined.ys
+ptw: prep -top ptw
+tlb: read -formal -sv -D FROST_RVY=1 riscv_pkg.sv
+tlb: read -formal -sv -D FROST_RVY=1 dtlb.sv
+tlb: hierarchy -top dtlb
+tlb: script free_undefined.ys
+tlb: prep -top dtlb
+l2tlb: read -formal -sv -D FROST_RVY=1 riscv_pkg.sv
+l2tlb: read -formal -sv -D FROST_RVY=1 l2tlb.sv
+l2tlb: chparam -set SETS 2 -set WAYS 2 -set SP_ENTRIES 2 l2tlb
+l2tlb: hierarchy -top l2tlb
+l2tlb: script free_undefined.ys
+l2tlb: prep -top l2tlb
+dmmu_leaf_bmc: read -sv -D FROST_RVY=1 riscv_pkg.sv dtlb.sv
+dmmu_leaf_bmc: read -formal -D FROST_RVY=1 -D SYNTHESIS -D DMMU_MMIO_LOCAL_PROOF -sv dmmu.sv
+dmmu_leaf_bmc: hierarchy -top dmmu
+dmmu_leaf_bmc: script free_undefined.ys
+dmmu_leaf_bmc: prep -top dmmu
+dmmu_leaf_bmc: select -assert-none t:$assume a:init
+dmmu_leaf_bmc: select -assert-none t:$check r:FLAVOR=assume %i
+dmmu_capture: read -sv -D FROST_RVY=1 riscv_pkg.sv
+dmmu_capture: read_verilog -formal -D FROST_RVY=1 -D SYNTHESIS -D DMMU_CAPTURE_LOCAL_PROOF -sv dmmu.sv
+dmmu_capture: delete t:dtlb
+dmmu_capture: hierarchy -top dmmu
+dmmu_capture: script free_undefined.ys
+dmmu_capture: setundef -undriven -anyseq
+dmmu_capture: opt
+dmmu_capture: prep -top dmmu
+# RVY: each task's assert and cover counts after its script.
+dmmu_capture_cover: select -assert-count 29 t:$check r:FLAVOR=assert %i
+dmmu_capture_cover: select -assert-count 11 t:$check r:FLAVOR=cover %i
+dmmu_capture_prove: select -assert-count 29 t:$check r:FLAVOR=assert %i
+dmmu_capture_prove: select -assert-count 11 t:$check r:FLAVOR=cover %i
+dmmu_leaf_bmc: select -assert-count 23 t:$check r:FLAVOR=assert %i
+l2tlb_bmc: select -assert-count 14 t:$check r:FLAVOR=assert %i
+l2tlb_bmc: select -assert-count 24 t:$check r:FLAVOR=cover %i
+l2tlb_cover: select -assert-count 14 t:$check r:FLAVOR=assert %i
+l2tlb_cover: select -assert-count 24 t:$check r:FLAVOR=cover %i
+ptw_bmc: select -assert-count 48 t:$check r:FLAVOR=assert %i
+ptw_bmc: select -assert-count 24 t:$check r:FLAVOR=cover %i
+ptw_cover: select -assert-count 48 t:$check r:FLAVOR=assert %i
+ptw_cover: select -assert-count 24 t:$check r:FLAVOR=cover %i
+tlb_bmc: select -assert-count 29 t:$check r:FLAVOR=assert %i
+tlb_bmc: select -assert-count 11 t:$check r:FLAVOR=cover %i
+tlb_cover: select -assert-count 29 t:$check r:FLAVOR=assert %i
+tlb_cover: select -assert-count 11 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/mmu/ptw.sv
+../hw/rtl/cpu_and_mem/cpu/mmu/dtlb.sv
+../hw/rtl/cpu_and_mem/cpu/mmu/l2tlb.sv
+../hw/rtl/cpu_and_mem/cpu/mmu/dmmu.sv
+free_undefined.ys

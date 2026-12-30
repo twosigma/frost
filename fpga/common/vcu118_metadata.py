@@ -35,9 +35,32 @@ except ImportError:
 VCU118_VECTOR_VLENS = (128, 256, 512)
 VCU118_DEFAULT_VECTOR_VLEN = 256
 VCU118_SCALAR_CLOCK_FREQ = 200_000_000
+# The clocks of a scalar build (build.py --cpu-clock-hz): the rated one and the
+# slower MMCM setting.
+VCU118_CPU_CLOCK_HZ_CHOICES = (100_000_000, VCU118_SCALAR_CLOCK_FREQ)
 VCU118_VECTOR_CLOCK_FREQ = int(
     Path(__file__).resolve().with_name("vcu118_vector_cpu_clock_hz.txt").read_text()
 )
+# The clocks of an RVY build with the vector unit: the vector build's own and
+# the supported MMCM settings up to 162.5 MHz. Without RVY the vector build
+# uses VCU118_VECTOR_CLOCK_FREQ only.
+VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES = tuple(
+    sorted(
+        {
+            100_000_000,
+            125_000_000,
+            150_000_000,
+            162_500_000,
+            VCU118_VECTOR_CLOCK_FREQ,
+        }
+    )
+)
+# Whether build.py builds the RVY hybrid design, and the software tools expect
+# it, unless the command line or an image's metadata says otherwise.
+DEFAULT_RVY = True
+# Default VCU118 RVY CPU clocks for the vector and scalar builds.
+VCU118_RVY_VECTOR_DEFAULT_CLOCK_FREQ = 125_000_000
+VCU118_RVY_SCALAR_DEFAULT_CLOCK_FREQ = 100_000_000
 # Register stages on the cluster-memory links. The SLR1 cluster-memory floorplan
 # needs one register on each side of the SLR boundary.
 VCU118_MEMORY_LINK_STAGES = (0, 1, 2, 3)
@@ -131,8 +154,15 @@ def validate_vcu118_metadata(
                 f"VCU118 vector_fp_lanes must be in {allowed} for VLEN {vlen}"
             )
     clock = data.get("cpu_clock_hz")
-    expected_clock = VCU118_VECTOR_CLOCK_FREQ if vector else VCU118_SCALAR_CLOCK_FREQ
-    if type(clock) is not int or clock != expected_clock:
+    clocks: tuple[int, ...]
+    if not vector:
+        clocks = VCU118_CPU_CLOCK_HZ_CHOICES
+    elif data.get("rvy", False):
+        clocks = VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES
+    else:
+        # Without RVY the vector build's CPU clock is fixed.
+        clocks = (VCU118_VECTOR_CLOCK_FREQ,)
+    if type(clock) is not int or clock not in clocks:
         raise ValueError(f"VCU118 metadata has invalid cpu_clock_hz {clock!r}")
     if schema == VCU118_NETLIST_SCHEMA or "misaligned_hw" in data:
         if not isinstance(data.get("misaligned_hw"), bool):
@@ -148,6 +178,12 @@ def validate_vcu118_metadata(
             raise ValueError(
                 "VCU118 ddr_capacity_log2_bytes must be an integer in 30..37"
             )
+    # Records without these fields are of designs without RVY.
+    for name in ("rvy", "rvy_hybrid"):
+        if not isinstance(data.get(name, False), bool):
+            raise ValueError(f"VCU118 {name} must be a boolean")
+    if data.get("rvy_hybrid", False) and not data.get("rvy", False):
+        raise ValueError("VCU118 rvy_hybrid needs rvy")
     # Records without these fields have direct links and the SLR2 floorplan.
     stages = data.get("memory_link_stages", 0)
     if type(stages) is not int or stages not in VCU118_MEMORY_LINK_STAGES:
@@ -204,6 +240,8 @@ def write_vcu118_netlist_config(
     split_cluster_slr1: bool = False,
     fp_switches: Mapping[str, int] | None = None,
     gty_rx_eq: str = "LPM",
+    rvy: bool = False,
+    rvy_hybrid: bool = False,
 ) -> Path:
     """Persist the VCU118 synthesis settings used to qualify later stages."""
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -226,12 +264,18 @@ def write_vcu118_netlist_config(
         payload["split_cluster_slr1"] = True
     if fp_switches is not None:
         payload["fp_switches"] = dict(fp_switches)
+    payload |= _rvy_fields(rvy, rvy_hybrid)
     record = validate_vcu118_metadata(
         payload, expected_schemas=(VCU118_NETLIST_SCHEMA,)
     )
     path = work_dir / VCU118_NETLIST_CONFIG_NAME
     path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     return path
+
+
+def _rvy_fields(rvy: bool, rvy_hybrid: bool) -> dict[str, bool]:
+    """Return a record's RVY fields; a design without RVY has none."""
+    return {"rvy": True, "rvy_hybrid": rvy_hybrid} if rvy or rvy_hybrid else {}
 
 
 def write_vcu118_bitstream_metadata(
@@ -243,6 +287,8 @@ def write_vcu118_bitstream_metadata(
     vector_fp_lanes: int = 2,
     gty_rx_eq: str | None = None,
     fp_switches: Mapping[str, int] | None = None,
+    rvy: bool = False,
+    rvy_hybrid: bool = False,
 ) -> Path:
     """Write ``<bitstream>.json`` beside a generated VCU118 bitstream."""
     digest = file_sha256(bitstream)
@@ -258,6 +304,7 @@ def write_vcu118_bitstream_metadata(
             "vector_fp_lanes": vector_fp_lanes if vector else 0,
             "cpu_clock_hz": cpu_clock_hz,
             **({"gty_rx_eq": gty_rx_eq} if gty_rx_eq is not None else {}),
+            **_rvy_fields(rvy, rvy_hybrid),
         },
         expected_schemas=(VCU118_BITSTREAM_SCHEMA,),
     )
@@ -386,6 +433,9 @@ def _record_board_bitstream_state(state_path: Path, bitstream: Path) -> Path:
                     else {}
                 ),
                 "cpu_clock_hz": metadata.get("cpu_clock_hz"),
+                **_rvy_fields(
+                    metadata.get("rvy", False), metadata.get("rvy_hybrid", False)
+                ),
             },
             expected_schemas=(VCU118_BITSTREAM_SCHEMA,),
         )
@@ -721,6 +771,25 @@ def verify_dtb_vector_config(
         zvvm_policy=zvvm_policy,
     )
     return {token for tokens in properties.values() for token in tokens}
+
+
+def verify_dtb_rvy_hybrid(
+    isa: set[str], expected: bool, source: str, *, rvy: bool | None = None
+) -> None:
+    """Check that a DTB's extensions are those of a build with or without RVY.
+
+    ``expected`` is whether the build is the RVY hybrid design. ``rvy`` is
+    whether it has capabilities at all: the purecap-only design advertises "y"
+    without "zyhybrid". None leaves "y" unchecked.
+    """
+    if expected:
+        design = "the RVY hybrid design"
+    elif rvy:
+        design = "the purecap-only RVY design"
+    else:
+        design = "a design without RVY"
+    if ("zyhybrid" in isa) != expected or (rvy is not None and ("y" in isa) != rvy):
+        raise ValueError(f"{source}: DTB extensions are not those of {design}")
 
 
 def extract_dtb_from_flash_image(flash_image: Path) -> bytes:

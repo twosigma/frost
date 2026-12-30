@@ -150,9 +150,16 @@ static int frost_spi_of_to_plat(struct udevice *bus)
 {
 	struct frost_spi_plat *plat = dev_get_plat(bus);
 
+#ifdef __CHERI_PURE_CAPABILITY__
+	/* A register pointer must be a capability, which a cast cannot make. */
+	plat->regs = dev_remap_addr(bus);
+	if (!plat->regs)
+		return -EINVAL;
+#else
 	plat->regs = (void __iomem *)(uintptr_t)dev_read_addr(bus);
 	if (plat->regs == (void __iomem *)FDT_ADDR_T_NONE)
 		return -EINVAL;
+#endif
 
 	return 0;
 }

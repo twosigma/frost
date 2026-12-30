@@ -1,0 +1,104 @@
+From 93227a19598e2a2912819f6e332f89a58a181388 Mon Sep 17 00:00:00 2001
+From: John Goodacre <220166060+goodacre-manchester@users.noreply.github.com>
+Date: Thu, 19 Nov 2026 09:10:38 +0000
+Subject: [PATCH 1/5] riscv: cheri: make Zyhybrid optional for RVY builds
+
+An RVY hart need not implement Zyhybrid. Such a hart has capability
+pointer mode only, and the mode switch (YMODESWY) and the mode query and
+set instructions (YMODER, YMODEW) are not defined for it.
+
+Add RISCV_ISA_ZYHYBRID, default y, which puts zyhybrid in -march as
+before. With it off, _start does not execute YMODESWY, and
+cheri_execution_mode_get() reports capability pointer mode without
+executing YMODER, so printing a capability with %#p (every register of
+a trap dump) no longer needs the extension.
+---
+ arch/riscv/Kconfig             | 11 +++++++++++
+ arch/riscv/Makefile            |  7 +++++--
+ arch/riscv/cpu/start.S         |  2 ++
+ arch/riscv/include/asm/cheri.h |  4 ++--
+ 4 files changed, 20 insertions(+), 4 deletions(-)
+
+diff --git a/arch/riscv/Kconfig b/arch/riscv/Kconfig
+index f6fb65b1b..94ed49d02 100644
+--- a/arch/riscv/Kconfig
++++ b/arch/riscv/Kconfig
+@@ -293,6 +293,17 @@ config RISCV_ISA_ZBB
+ menu "RVY extension options"
+ 	depends on ARCH_RV64Y
+
++config RISCV_ISA_ZYHYBRID
++	bool "The hart has the Zyhybrid extension (integer pointer mode)"
++	depends on ARCH_RV64Y || ARCH_RV32Y
++	default y
++	help
++	  Say Y if the hart implements Zyhybrid and may enter U-Boot in integer
++	  pointer mode. U-Boot then switches to capability pointer mode at its
++	  entry point. Say N for a hart that only has capability pointer mode:
++	  the mode switch and mode query instructions do not exist there, and
++	  U-Boot is built without them.
++
+ config RISCV_Y_PRE_CAP_RELOCS_INIT
+ 	bool "RVY ABI pre __cap_relocs initialization (experimental)"
+ 	depends on ARCH_RV64Y
+diff --git a/arch/riscv/Makefile b/arch/riscv/Makefile
+index 995359423..96a464864 100644
+--- a/arch/riscv/Makefile
++++ b/arch/riscv/Makefile
+@@ -14,12 +14,15 @@ endif
+ ifeq ($(CONFIG_ARCH_RV64Y),y)
+ 	ARCH_BASE = rv64ym
+ 	ABI_BASE = l64pc128
+-	ARCH_CHERI = _zyhybrid_zylg
++	ARCH_CHERI = _zylg
+ endif
+ ifeq ($(CONFIG_ARCH_RV32Y),y)
+ 	ARCH_BASE = rv32ym
+ 	ABI_BASE = il32pc64
+-	ARCH_CHERI = _zyhybrid_zylg
++	ARCH_CHERI = _zylg
++endif
++ifeq ($(CONFIG_RISCV_ISA_ZYHYBRID),y)
++	ARCH_CHERI := _zyhybrid$(ARCH_CHERI)
+ endif
+ # GCC starts to recognize "Zaamo" and "Zalrsc" from version 15, which is quite
+ # recent. We don't bother checking the exact compiler version, but pass "A"
+diff --git a/arch/riscv/cpu/start.S b/arch/riscv/cpu/start.S
+index d34014a9d..83661ad42 100644
+--- a/arch/riscv/cpu/start.S
++++ b/arch/riscv/cpu/start.S
+@@ -43,8 +43,10 @@ _start:
+ #endif
+
+ #ifdef __CHERI__
++#ifdef __riscv_zyhybrid
+ 	/* Run u-boot in Capability pointer mode */
+ 	ymodeswy
++#endif
+ 	auipc s6, 0	/* s6 -> Use pcc as the Infinite Capability */
+ 	yaddrw	s6, s6, zero
+ #endif /* __CHERI__ */
+diff --git a/arch/riscv/include/asm/cheri.h b/arch/riscv/include/asm/cheri.h
+index 298fdf574..dcf4a1530 100644
+--- a/arch/riscv/include/asm/cheri.h
++++ b/arch/riscv/include/asm/cheri.h
+@@ -64,7 +64,7 @@ enum cheri_execution_mode {
+ static inline enum cheri_execution_mode cheri_execution_mode_get(const void *cap)
+ {
+ 	enum cheri_execution_mode mode = RISCV_CHERI_CAP_PTR_EXE_MODE;
+-#ifdef __CHERI__
++#ifdef __riscv_zyhybrid
+ 	__asm__ __volatile__("ymoder %0, %1\n" : "+r" (mode) : "C" (cap));
+ #endif
+ 	return mode;
+@@ -72,7 +72,7 @@ static inline enum cheri_execution_mode cheri_execution_mode_get(const void *cap
+
+ static inline void *cheri_execution_mode_set(const void *cap, enum cheri_execution_mode mode)
+ {
+-#ifdef __CHERI__
++#ifdef __riscv_zyhybrid
+ 	__asm__ __volatile__("ymodew %0, %0, %1\n" : "+C" (cap) : "r" (mode));
+ #endif
+ 	return (void *)cap;
+--
+2.43.0

@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[mem_auth_boundary_bmc_ddr37]": {
+    "seconds": 8.86,
+    "source": "local-rvy-checks",
+    "memory_peak_bytes": 169918464,
+    "memory_source": "local-rvy-checks"
+  }
+}

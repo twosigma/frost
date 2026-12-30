@@ -108,6 +108,25 @@ def test_x3_board_view_reads_the_scalar_build() -> None:
     assert "-generic VECTOR=0 -generic VECTOR_ADVERTISE=0" in tcl
 
 
+def test_rvy_board_view_is_the_x3_view_with_rvy() -> None:
+    """The X3 RVY views differ from the X3 vector view only in their defines.
+
+    The RVY view adds FROST_RVY=1; the Zyhybrid view adds FROST_RVY_HYBRID=1.
+    """
+    (x3,) = (c for c in slang.vector_cases() if c.name.endswith("vector-x3/frost"))
+    rvy, hybrid = slang.rvy_board_cases()
+    assert rvy.name == "synthesis/xilinx/rvy-x3/frost"
+    assert hybrid.name == "synthesis/xilinx/rvy-hybrid-x3/frost"
+    assert rvy.units[0].options == (*x3.units[0].options, "-DFROST_RVY=1")
+    assert hybrid.units[0].options == (
+        *x3.units[0].options,
+        "-DFROST_RVY=1",
+        "-DFROST_RVY_HYBRID=1",
+    )
+    for case in (rvy, hybrid):
+        assert case.parameters == x3.parameters
+
+
 def test_formal_read_sets_preserve_task_defines_and_parameters(tmp_path: Path) -> None:
     """Task tags and per-read implicit defines retain the proof source view."""
     formal = tmp_path / "formal"
@@ -152,6 +171,35 @@ def test_formal_design_reset_splits_views(tmp_path: Path) -> None:
     assert gate.parameters == ()
     assert "-DMACRO" not in gold.units[0].options
     assert "-DMACRO" in gate.units[0].options
+
+
+def test_formal_copied_in_module_is_a_typed_black_box(tmp_path: Path) -> None:
+    """An RTL module copied from a stashed design is not read again in the next view."""
+    formal = tmp_path / "formal"
+    rtl = tmp_path / "hw/rtl"
+    formal.mkdir()
+    rtl.mkdir(parents=True)
+    for name in ("pkg.sv", "child.sv", "dut.sv"):
+        (rtl / name).touch()
+    (formal / "copy.sby").write_text(
+        "[tasks]\nbmc\n[script]\n"
+        "read_slang --top child --single-unit pkg.sv child.sv\n"
+        "design -stash kept\ndesign -reset\n"
+        "read -formal -sv pkg.sv\nread -formal -sv dut.sv\n"
+        "design -copy-from kept -as child child\n"
+        "design -copy-from kept -as renamed child\nprep -top dut\n"
+        "[files]\n../hw/rtl/pkg.sv\n../hw/rtl/child.sv\n../hw/rtl/dut.sv\n"
+    )
+    child, dut = slang.formal_cases(tmp_path)
+    assert (child.name, dut.name) == ("formal/copy/bmc/1", "formal/copy/bmc/2")
+    assert (child.top, child.abstracts) == ("child", ())
+    # The copy under another name is left to the view's own sources.
+    assert (dut.top, dut.abstracts) == ("dut", ("child",))
+    assert [Path(s).name for u in child.units for s in u.sources] == [
+        "pkg.sv",
+        "child.sv",
+    ]
+    assert [Path(s).name for u in dut.units for s in u.sources] == ["pkg.sv", "dut.sv"]
 
 
 def test_formal_read_slang_extracts_top_and_defines(tmp_path: Path) -> None:

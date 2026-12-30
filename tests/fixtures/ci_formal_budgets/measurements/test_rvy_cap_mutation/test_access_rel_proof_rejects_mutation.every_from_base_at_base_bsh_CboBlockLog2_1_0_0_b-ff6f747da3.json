@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_access_rel_proof_rejects_mutation[every  = from_base && (!at_base || (bsh[CboBlockLog2-1:0] == '0)) && below_top;-every  = from_base && below_top;-rel_cbo_bmc]": {
+    "seconds": 0.64,
+    "source": "local-rvy-formal"
+  }
+}

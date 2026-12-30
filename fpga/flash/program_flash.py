@@ -21,6 +21,13 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "common"))
+sys.path.insert(
+    1, str(Path(__file__).resolve().parents[2] / "linux/buildroot-external/board/frost")
+)
+# These standalone tools live on the two paths added above at runtime.
+from frost_boot_image import (  # type: ignore[import-not-found]  # noqa: E402
+    verify_dtb_below_tag_table,
+)
 from hw_target import add_target_args, select_target, validate_target_args
 from zvvm import Profile as MatrixProfile, recorded_switches
 from vcu118_metadata import (
@@ -28,8 +35,40 @@ from vcu118_metadata import (
     VCU118_VECTOR_VLENS,
     extract_dtb_from_flash_image,
     read_bitstream_sidecar,
+    verify_dtb_rvy_hybrid,
     verify_dtb_vector_config,
 )
+
+
+def _check_flash_boot_vlen(
+    boot: Path,
+    *,
+    expected_vector: bool | None = None,
+    expected_vlen: int | None = None,
+    expected_rvy_hybrid: bool | None = None,
+    expected_rvy: bool | None = None,
+    matrix: MatrixProfile | None = None,
+) -> None:
+    """Verify the packed DTB's vector config and, when known, the RVY design.
+
+    A tree of a design with RVY must end its memory below the capability tag
+    table.
+    """
+    dtb_blob = extract_dtb_from_flash_image(boot)
+    isa = verify_dtb_vector_config(
+        dtb_blob,
+        expected_vector=expected_vector,
+        expected_vlen=expected_vlen
+        if expected_vlen is not None
+        else VCU118_DEFAULT_VECTOR_VLEN,
+        source=f"flash boot image {boot}",
+        matrix=matrix,
+    )
+    if expected_rvy_hybrid is not None:
+        verify_dtb_rvy_hybrid(
+            isa, expected_rvy_hybrid, f"flash boot image {boot}", rvy=expected_rvy
+        )
+    verify_dtb_below_tag_table(dtb_blob, isa, "vcu118", f"flash boot image {boot}")
 
 
 def main() -> None:
@@ -93,11 +132,18 @@ def main() -> None:
         )
     try:
         switches = recorded_switches(bit_meta) if bit_meta is not None else {}
-        verify_dtb_vector_config(
-            extract_dtb_from_flash_image(boot),
+        _check_flash_boot_vlen(
+            boot,
             expected_vector=expected_vector,
             expected_vlen=expected_vlen,
-            source=f"flash boot image {boot}",
+            expected_rvy_hybrid=(
+                bool(bit_meta.get("rvy_hybrid", False))
+                if bit_meta is not None
+                else None
+            ),
+            expected_rvy=(
+                bool(bit_meta.get("rvy", False)) if bit_meta is not None else None
+            ),
             matrix=MatrixProfile.from_env(
                 switches, bool(expected_vector), expected_vlen or 256
             )

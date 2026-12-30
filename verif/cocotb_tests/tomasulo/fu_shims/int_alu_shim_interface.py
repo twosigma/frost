@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Interface for the combinational ALU shim, which has no flush ports."""
+"""Interface for the integer ALU shim. The station owns flush and hold state."""
 
 from typing import Any
 

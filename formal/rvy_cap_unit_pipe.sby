@@ -1,0 +1,52 @@
+#    Copyright (c) 2026 John Goodacre.
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+[tasks]
+bmc purecap
+cover purecap
+hybrid_bmc hybrid
+hybrid_cover hybrid
+
+[options]
+bmc: mode bmc
+bmc: aigsmt boolector
+hybrid_bmc: mode bmc
+hybrid_bmc: aigsmt boolector
+cover: mode cover
+hybrid_cover: mode cover
+depth 8
+
+[engines]
+bmc: abc bmc3
+hybrid_bmc: abc bmc3
+cover: smtbmc boolector
+hybrid_cover: smtbmc boolector
+
+[script]
+purecap: read_slang --top rvy_cap_unit_pipe --single-unit -DFORMAL -DFROST_RVY=1 riscv_pkg.sv sdp_dist_ram.sv rvy_cap_unit.sv rvy_cap_unit_pipe.sv
+hybrid: read_slang --top rvy_cap_unit_pipe --single-unit -DFORMAL -DFROST_RVY=1 -DFROST_RVY_HYBRID=1 riscv_pkg.sv sdp_dist_ram.sv rvy_cap_unit.sv rvy_cap_unit_pipe.sv
+hierarchy -top rvy_cap_unit_pipe
+script free_undefined.ys
+prep -top rvy_cap_unit_pipe -flatten
+memory_map -keepdc
+select -assert-count 5 t:$check r:FLAVOR=assert %i
+purecap: select -assert-count 4 t:$check r:FLAVOR=cover %i
+hybrid: select -assert-count 5 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/lib/ram/sdp_dist_ram.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/rvy_cap_unit.sv
+rvy_cap_unit_pipe.sv
+free_undefined.ys

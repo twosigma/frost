@@ -23,6 +23,7 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import Timer
+from config import RVY
 
 from .dispatch_interface import (
     DispatchInterface,
@@ -3010,3 +3011,51 @@ async def test_extension_unused_sources_are_ready(dut: Any) -> None:
             for n, ready in enumerate(expected, 1):
                 if not ready:
                     assert packet[f"src{n}_tag"] == 17, (name, slot2, n)
+
+
+# =============================================================================
+# RVY: LY and SY are LOAD and STORE at capability width
+# =============================================================================
+OPC_RVY_A = 0b1111011
+
+
+@cocotb.test(skip=not RVY)
+async def test_rvy_capability_width_mark(dut: Any) -> None:
+    """LY and SY are doubleword accesses marked in the rm field; LD and SD are not."""
+    dut_if = await _setup(dut)
+    cases = (
+        ("LY", LOAD, OPC_RVY_A, 0b001, 1),
+        ("SY", STORE, OPC_RVY_A, 0b010, 1),
+        ("LH", LOAD, OPC_LOAD, 0b001, 0),
+        ("LD", LOAD, OPC_LOAD, 0b011, 0),
+        ("SD", STORE, OPC_STORE, 0b011, 0),
+    )
+    for name, op, opcode, funct3, cap in cases:
+        size = MEM_SIZE_HALF if name == "LH" else MEM_SIZE_DOUBLE
+        instr = _make_instr(dest_reg=5, opcode=opcode, funct3=funct3, source_reg_1=3)
+        # Slot 1. The rounding-mode bits ID takes from funct3 are not the mark.
+        dut_if.drive_instruction(
+            valid=True, rs1_addr=3, instruction_operation=op, instruction=instr, fp_rm=1
+        )
+        await dut_if.step()
+        rs = dut_if.read_rs_dispatch()
+        assert rs["rs_type"] == RS_MEM, name
+        assert rs["mem_size"] == size, f"{name}: mem_size {rs['mem_size']}"
+        assert rs["rm"] == cap, f"{name}: rm {rs['rm']}"
+        # Slot 2, beside an integer operation in slot 1.
+        dut_if.drive_rob_alloc_resp(alloc_ready=1, alloc_tag=2, full=0)
+        dut_if.drive_rob_alloc_resp_2(alloc_ready=1, alloc_tag=3, full=0)
+        dut_if.drive_instruction(
+            valid=True,
+            instruction_operation=SLT,
+            instruction=_make_instr(dest_reg=2, opcode=OPC_OP, funct3=0b010),
+        )
+        dut_if.drive_instruction_2(
+            valid=True, rs1_addr=3, instruction_operation=op, instruction=instr, fp_rm=1
+        )
+        await dut_if.step()
+        rs2 = dut_if.read_mem_rs_dispatch_2()
+        assert rs2["valid"] == 1, name
+        assert rs2["mem_size"] == size, f"slot 2 {name}: mem_size {rs2['mem_size']}"
+        assert rs2["rm"] == cap, f"slot 2 {name}: rm {rs2['rm']}"
+        dut_if.drive_instruction_2(valid=False)

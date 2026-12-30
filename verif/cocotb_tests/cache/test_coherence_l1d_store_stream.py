@@ -27,6 +27,10 @@ from cocotb_tests.cache.test_coherence_l1d import (
     put_ack,
     store,
 )
+from config import RVY
+
+# RVY capability tags at the end of the D, R, W and G payloads.
+CTAG_BITS = 2 if RVY else 0
 
 
 @dataclass
@@ -75,10 +79,12 @@ class Stream(Private):
             self.combined += combined
             for ep in range(len(self.dut.o_d_valid)):
                 if (self.get("o_d_valid") & self.get("i_d_ready")) & (1 << ep):
-                    d = (self.get("o_d") >> (ep * (self.p + 312))) & (
-                        (1 << (self.p + 312)) - 1
+                    d = (self.get("o_d") >> (ep * (self.p + 312 + CTAG_BITS))) & (
+                        (1 << (self.p + 312 + CTAG_BITS)) - 1
                     )
-                    demand = unpack(d, (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256))
+                    demand = unpack(
+                        d, (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS)
+                    )
                     assert demand[1] == ep << 1 and ep not in self.active
                     used = {a.tid for a in self.active.values()}
                     while self.next_tid in used:
@@ -151,6 +157,7 @@ class Stream(Private):
                 (self.p, address),
                 (256, data),
                 (1, error),
+                (CTAG_BITS, 0),
             ),
         )
         await self.wait("o_g_ready")
@@ -427,7 +434,9 @@ async def queued_bytes_are_excluded_from_probe_replies(dut: Any) -> None:
     await b.tick()
     await b.set(i_p_valid=0)
     await b.wait("o_r_valid")
-    reply = unpack(b.get("o_r"), (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1))
+    reply = unpack(
+        b.get("o_r"), (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1, CTAG_BITS)
+    )
     assert reply[0] == 0 and reply[7] == 0
     await b.set(i_r_ready=1)
     await b.tick()
@@ -1009,7 +1018,7 @@ async def fill_write_back_slots(b: Stream) -> list[tuple]:
     puts = []
     for _ in range(2):
         await b.wait("o_w_valid")
-        puts.append(unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1)))
+        puts.append(unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1, CTAG_BITS)))
         await b.set(i_w_ready=1)
         await b.tick()
         await b.set(i_w_ready=0)
@@ -1059,7 +1068,7 @@ async def complete_head(b: Stream, data: int) -> None:
     # The installation evicts a sector of set 0; acknowledge its put.
     for _ in range(200):
         if b.get("o_w_valid"):
-            put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1))
+            put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1, CTAG_BITS))
             await b.set(i_w_ready=1)
             await b.tick()
             await b.set(i_w_ready=0)
@@ -1110,7 +1119,7 @@ async def credit_blocked_head_store_acquires_before_lookahead(dut: Any) -> None:
     await b.grant(younger)
     # The head's installation evicts a third dirty sector.
     await b.wait("o_w_valid")
-    put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1))
+    put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1, CTAG_BITS))
     await b.set(i_w_ready=1)
     await b.tick()
     await b.set(i_w_ready=0, i_wa_valid=1, i_wa=put_ack(b, put, False))
@@ -1165,7 +1174,9 @@ async def probe_during_credit_wait(dut: Any, coincident: bool) -> None:
     await b.tick()
     await b.set(i_p_valid=0)
     await b.wait("o_r_valid")
-    reply = unpack(b.get("o_r"), (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1))
+    reply = unpack(
+        b.get("o_r"), (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1, CTAG_BITS)
+    )
     assert reply[4] == resident and reply[7] == 1 and reply[8] == 0x1005
     await b.set(i_r_ready=1)
     await b.tick()
@@ -1319,7 +1330,7 @@ async def head_store_leaves_a_free_slot_to_a_waiting_load_grant(dut: Any) -> Non
         await b.grant(address)
         await b.release(address)
     await b.wait("o_w_valid")
-    put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1))
+    put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1, CTAG_BITS))
     await b.set(i_w_ready=1)
     await b.tick()
     await b.set(i_w_ready=0)

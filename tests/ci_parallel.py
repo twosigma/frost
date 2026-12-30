@@ -788,6 +788,19 @@ def run_pytest_parallel(
             if memory_budget_bytes is not None:
                 extra_report["memory_budget_bytes"] = memory_budget_bytes
                 extra_report["max_scheduled_bytes"] = max_scheduled_bytes
+            if mode == "formal":
+                from ci_formal import format_ric3_not_run, ric3_not_run_for_expression
+
+                selector_expr: str | None = record_selection
+                if selector_expr is None and "-k" in pytest_args:
+                    k_idx = pytest_args.index("-k")
+                    if k_idx + 1 < len(pytest_args):
+                        selector_expr = pytest_args[k_idx + 1]
+                ric3_not_run = ric3_not_run_for_expression(selector_expr)
+                if ric3_not_run:
+                    print(format_ric3_not_run(ric3_not_run), flush=True)
+                    extra_report["ric3_not_run"] = ric3_not_run
+                    extra_report["ric3_not_run_count"] = len(ric3_not_run)
             _write_report(
                 report_json,
                 mode,

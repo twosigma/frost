@@ -195,7 +195,8 @@ arrival before retirement. Empty and partial bypass still add no fetch cycle.
 
 PD resets or clears packet validity (`inject_nop`) at the register. Its payload
 loads on an unstalled edge and otherwise holds. In both slots ID substitutes
-a NOP for bubbles and fetch faults. A fetch fault keeps `is_real`, its PC
+a NOP for bubbles and fetch faults, including a refusal by the program
+counter capability (PCC). A fetch fault keeps `is_real`, its PC
 and its fault qualifiers, so dispatch selects the fault operation without
 letting the fetched bytes set the ROB's AMO interrupt shield.
 
@@ -942,17 +943,23 @@ FROST traps on the reserved SLLIW, SRLIW and SRAIW encodings with `imm[5]` set.
 Compressed HINTs execute as their base instruction expansions. In particular,
 `C.NTL` expands to `ADD x0, x0, rs2` and leaves a live LR reservation intact.
 
-`id_stage/instr_decoder.sv` maps each instruction to an eight-bit
-`riscv_pkg::instr_op_e` value, while `id_stage/instr_operand_classifier.sv`
+`id_stage/instr_decoder.sv` maps each instruction to an eight-bit (nine-bit
+in an RVY build) `riscv_pkg::instr_op_e` value, while `id_stage/instr_operand_classifier.sv`
 extracts its reservation station, register-operand flags and serialization
 flags directly from the 32-bit instruction word in parallel. Explicit anchors
-in `instr_op_e` (`ROL = 8'd76` and `ADDIW = 8'd170`) hold `ROL..RORI` and
+in `instr_op_e` (`ROL = 76` and `ADDIW = 170`) hold `ROL..RORI` and
 `SLLIW..RORIW` at the ordinals `riscv_pkg::projected_shift_controls` decodes by
 bit position, while `SLL..SRAI` precede any folded member. New members are
 appended after the last member so an insertion or deletion never disturbs the
 shift ordinals (an insertion among the word shifts or a deletion ahead of
 `SRAI` compiles and is caught only by `alu.sv`'s simulation assertions and the
 `alu_shift_hint` formal check).
+
+In both slots of an RVY build ID clears the atomic, LR and SC classes for
+any illegal encoding in the ordinary or capability atomic space (including
+reserved encodings, `x0` as a capability base and capability atomics with Y
+disabled). They trap as illegal instructions without marking the ROB head
+as atomic.
 
 Operations use one `instr_op_e` value per operation across widths and CSR
 source forms when width, sign or CSR operation travels in fields already
@@ -991,6 +998,11 @@ Under Sv39, `FETCH_PAGE_KEYS=2` keeps a primary window and a saved
 window. Both compare the full virtual page and share a privilege and ASID.
 The saved window supplies a page only when its PMA tier matches that of the
 primary window's word 0, so a move to the other tier takes a capture.
+With capabilities, the hart uses this registered primary tier for
+translated word 0 while the IMMU selects the physical page. It decodes
+the presented physical address in Bare mode or when the cached region
+ends partway through a page. The tier is valid even on a miss. The
+translation and fault checks still determine whether the fetch can proceed.
 A hit takes the live page offset without a bubble. A window crossing a
 4 KiB boundary also requires the exact starting PC, including the parcel
 offset. A miss takes one capture cycle and can need another for the next-page
@@ -1506,6 +1518,10 @@ define the following fields. All eight registers reset to zero.
 | `mstateen3` | `0x30F` | `0x8000000000000000` | SE3 (63): `sstateen3` |
 | `sstateen0`–`sstateen3` | `0x10C`–`0x10F` | `0` | No implemented user state requires these enables |
 
+With RVY, bit 3 (TIDC) of `mstateen0` and `sstateen0` is also writable.
+Below M, `stidc` and `utidc` need `mstateen0`.TIDC, and `utidc` in U-mode
+also needs `sstateen0`.TIDC, which reads zero while `mstateen0`.TIDC is zero.
+
 All other bits are read-only zero. In state-enable register 0, C (0) has
 no custom state accessible below M: profiling CSRs require M and `ddata`
 requires Debug Mode. FCSR (1) reads zero because `misa.F=1`; F/D use FS,
@@ -1542,7 +1558,11 @@ Sail lacks AIA. S and U probes check FCSR access with the machine enables clear.
 
 FROST starts in M with FS Initial, VS Off, MIE and MPRV clear, and
 `mcause` zero for every reset source. The `misa` CSR accepts writes and
-keeps its build-time value. Both counter-enable registers reset
+keeps its build-time value. With RVY, `misa.Y` reads one. A purecap hart
+clears `misa.C` because the RV64D compressed floating-point transfers
+(Zcd) are replaced by capability transfers. Zca and 16-bit instruction
+alignment remain available. Zyhybrid retains `misa.C` because it provides
+Zcd in Integer Pointer Mode. Both counter-enable registers reset
 to `0x7ff`, `mcountinhibit` to zero and `stimecmp` to all ones.
 
 | Field | FROST readback |
@@ -1619,6 +1639,18 @@ transform (sign extension under Sv39, zero extension under Bare) to each
 vector element address after the element-address addition, and to the first
 and last byte of a span, before translation; a vector memory
 fault's xtval is the transformed address.
+
+An RVY build without Zyhybrid has no pointer masking: `senvcfg.PMM` is
+read-only zero. With Zyhybrid PMM is implemented as without RVY and applies to
+accesses made in Integer Pointer Mode; Capability Pointer Mode ignores it.
+`csr_file` registers the masking mode off for Capability Pointer Mode, together
+with the pointer mode itself, which changes only at a full flush. The `ddc`
+check, address validity included, is made on the transformed address, and a
+CHERI load or store fault reports it, as the riscv-cheri draft proposes (its
+pointer-masking text is not ratified). Without translation the masked address
+space ends at 2^57 or 2^48 bytes; an access that runs past that end is within
+infinite bounds only, as one that runs past 2^64 is without masking. The vector
+head checks each field of a segment on its own there.
 
 ## Vector state
 
@@ -1848,6 +1880,23 @@ zero-`vstart` spans derive the first and last element directly from `vl`,
 skipping the two mask-search states while retaining registered address sums
 and page checks. Empty spans still perform no memory access.
 Whole-register loads and stores use `evl = NFIELDS * VLEN / EEW` even with `vill`. FROST makes no memory access for an otherwise valid transfer with the reserved `vstart >= evl`.
+
+With RVY the head checks every active element's bytes against the authorising
+capability, `rs1`'s or, in Integer Pointer Mode, `ddc`, before translating or
+accessing them. It decodes the capability once per instruction into registered
+bounds. A span is checked whole, by its first and last active byte, in
+`HM_RVY_SPAN`; a refused span runs as elements, so those ahead of the first
+refused one are performed. An element, or a whole segment, is checked in
+`HM_RUN_SPLIT`, and the rest of a grouped sector separately in `HM_CHECK_P0`,
+where an element whose group is refused goes alone. The refused element raises
+a CHERI load or store access fault (cause 33 or 34) with `vstart` naming it and
+`xtval` its address, ahead of alignment and page faults; a fault-only-first
+load trims `vl` instead above element 0. Nothing of a refused segment is
+performed, and `xtval` is its first refused field's address. Elements masked
+off, ahead of `vstart` or past `vl` are not checked. A vector store clears the
+tag of each 16-byte granule it writes a byte of, and vector registers hold no
+tags. The check adds two cycles to an ordinary unmasked span whose endpoints
+the head registers at decode, one to other spans and none to an element.
 
 A completed preparation waits in `HM_PREPARED` when the backend is busy;
 an already-ready result bypasses that holding state. The head retains the last
@@ -2796,6 +2845,8 @@ an RS row or issue register, the FP dispatch buffer, a live FU pipeline or
 result adapter, an addressed load queue, address-translation stage, addressed
 pending SC, precise uncached store or memory completion stage, vector
 extraction allocation, pending or active state, or a vector head-service flag.
+With RVY, the capability unit's two stages and its result FIFO are owners
+too.
 Both registered CDB lanes, direct store completion and branch resolution
 count on the edge that writes done. The exact ROB flush-clear predicate
 also counts, so a partial flush does not excuse a surviving older entry.

@@ -24,8 +24,11 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.handle import Immediate
 from cocotb.triggers import RisingEdge, FallingEdge, ReadOnly, Timer
-from config import MASK32, MASK_XLEN, XLEN
+from config import MASK32, MASK_XLEN, RVY, RVY_HYBRID, VAL_W, XLEN, pma_cached_limit
+from models import rvy_cap_model
 from models.fp_model import fmadd_d
+from cocotb_tests.cpu_structs import PTW_RESP_FIELDS
+from utils.packed_structs import pack_struct
 
 from .tomasulo_interface import (
     TomasuloInterface,
@@ -70,7 +73,9 @@ NUM_CHECKPOINTS = 12
 DDR_CAPACITY_LOG2_BYTES = int(os.environ.get("FROST_DDR_CAPACITY_LOG2_BYTES", "30"))
 if not 30 <= DDR_CAPACITY_LOG2_BYTES <= 37:
     raise ValueError("FROST_DDR_CAPACITY_LOG2_BYTES must select 1–128 GiB")
-DDR_LIMIT = 0x8000_0000 + (1 << DDR_CAPACITY_LOG2_BYTES)
+# The end of the memory a store may use (riscv_pkg::PmaCachedLimit): the top of
+# DDR, or the base of the tag table when an RVY build has one.
+DDR_LIMIT = pma_cached_limit(DDR_CAPACITY_LOG2_BYTES)
 
 # The radix-16 divider uses three setup cycles and up to XLEN/4 recurrence
 # cycles. The timeout includes a margin for issue, the DIV adapter and CDB.
@@ -109,23 +114,35 @@ def _parse_instr_op_enum() -> dict[str, int]:
     body = m.group(1)
     result: dict[str, int] = {}
     next_val = 0
+    built = {"`ifdef FROST_RVY": RVY, "`ifdef FROST_RVY_HYBRID": RVY_HYBRID}
+    skipped: list[bool] = []
     for line in body.splitlines():
         line = re.sub(r"//.*", "", line)  # strip comments
         line = re.sub(r"/\*.*?\*/", "", line)  # strip inline /* */
         line = line.strip().rstrip(",")
         if not line:
             continue
+        # The capability operations are members of an RVY build only,
+        # Zyhybrid's of the hybrid build only.
+        if line in built:
+            skipped.append(not built[line])
+            continue
+        if line == "`endif" and skipped:
+            skipped.pop()
+            continue
+        if any(skipped):
+            continue
         # NAME = VALUE  (explicit assignment)
         # Supports: plain decimal (5), sized (8'd5, 32'hFF), unsized ('hFF),
         # octal (8'o17), binary (4'b1010), with optional _ separators.
         em = re.fullmatch(
-            r"([A-Z_][A-Z0-9_]*)\s*=\s*(?:\d*'[bBdDhHoO])?([0-9a-fA-F_]+)",
+            r"([A-Z_][A-Z0-9_]*)\s*=\s*(?:\d*'s?[bBdDhHoO])?([0-9a-fA-F_]+)",
             line,
         )
         if em:
             digits = em.group(2).replace("_", "")
             base = 10
-            bm = re.search(r"'([bBdDhHoO])", line)
+            bm = re.search(r"'s?([bBdDhHoO])", line)
             if bm:
                 base = {"b": 2, "d": 10, "h": 16, "o": 8}[bm.group(1).lower()]
             try:
@@ -200,6 +217,21 @@ FP_ENGINE_MAX_CYCLES = 200
 # =============================================================================
 # Helpers
 # =============================================================================
+
+
+def ybase(addr: int) -> int:
+    """Return a memory op's base-register value for the address ``addr``.
+
+    With RVY every load, store, LR, SC and AMO reads the whole capability in
+    its base register and that capability authorises the access (riscv-cheri,
+    "Changes to Load/Stores"); an untagged base takes the CHERI load or store
+    fault. Tests that exercise the access itself give it the root capability
+    at ``addr``, whose authority admits every address. Without RVY the base
+    register is the integer address.
+    """
+    if RVY:
+        return rvy_cap_model.pack(addr & MASK_XLEN)
+    return addr
 
 
 def make_int_req(
@@ -278,12 +310,37 @@ def sext_word_to_xlen(word: int) -> int:
     return word
 
 
+def initialize_rvy_inputs(dut: Any) -> None:
+    """Default the extra wrapper inputs before an integer or capability test."""
+    if RVY:
+        for pin in (
+            "i_rvy_asr_denied",
+            "i_rvy_tidc_blocked",
+            "i_rvy_link_hi",
+            "i_walk_resp_rvy",
+            "i_mmu_yrge",
+            "i_mmu_uyrg",
+            "i_lq_mem_read_hi",
+            "i_lq_mem_read_ctag",
+        ):
+            getattr(dut, pin).value = 0
+    if RVY_HYBRID:
+        for pin in (
+            "i_rvy_int_mode",
+            "i_rvy_ddc_acc",
+            "i_rvy_ddc_yauth",
+            "i_rvy_ddc_settling",
+        ):
+            getattr(dut, pin).value = 0
+
+
 async def setup_test(dut: Any) -> tuple[TomasuloInterface, TomasuloModel]:
     """Initialize clock, interface, model and reset DUT."""
     clock = Clock(dut.i_clk, 10, unit="ns")
     clock.start()
     dut_if = TomasuloInterface(dut)
     model = TomasuloModel()
+    initialize_rvy_inputs(dut)
     await dut_if.reset_dut()
     return dut_if, model
 
@@ -745,7 +802,11 @@ async def present_store_via_mem_rs(
     mem_size: int = 2,
     max_cycles: int = 6,
 ) -> dict:
-    """Dispatch a store and return while its MEM_RS issue pulse is live."""
+    """Dispatch a store and return while its MEM_RS issue pulse is live.
+
+    ``base_addr`` is the base register's value as given: an integer address
+    goes through ``ybase`` first when the store is to be authorised.
+    """
     dut_if.drive_rs_dispatch(
         rs_type=RS_MEM,
         rob_tag=tag,
@@ -782,11 +843,11 @@ async def issue_sw_via_mem_rs(
     imm: int = 0,
     max_cycles: int = 6,
 ) -> dict:
-    """Dispatch an SW, capture its MEM_RS issue, and consume the pulse."""
+    """Dispatch an SW at an authorised integer base and consume its issue pulse."""
     issue = await present_store_via_mem_rs(
         dut_if,
         tag=tag,
-        base_addr=base_addr,
+        base_addr=ybase(base_addr),
         store_data=store_data,
         imm=imm,
         max_cycles=max_cycles,
@@ -878,11 +939,11 @@ async def test_store_page_carry_pma_and_alignment_exact(dut: Any) -> None:
         issue = await present_store_via_mem_rs(
             dut_if,
             tag=tag,
-            base_addr=base,
+            base_addr=ybase(base),
             store_data=0xA5A5_0000 | tag,
             imm=imm,
         )
-        assert issue["src1_value"] == base, name
+        assert issue["src1_value"] == ybase(base), name
         assert issue["imm"] == (imm & MASK_XLEN), name
         assert int(dut.sq_effective_addr.value) == effective, name
         assert bool(dut.store_addr_pma_ok.value) == expected_ok, name
@@ -912,7 +973,7 @@ async def test_store_page_carry_pma_and_alignment_exact(dut: Any) -> None:
         await present_store_via_mem_rs(
             dut_if,
             tag=offset,
-            base_addr=base,
+            base_addr=ybase(base),
             store_data=0x5A5A_0000 | offset,
             imm=imm,
             op=op,
@@ -934,7 +995,7 @@ async def test_store_page_carry_pma_and_alignment_exact(dut: Any) -> None:
     await present_store_via_mem_rs(
         dut_if,
         tag=priority_tag,
-        base_addr=priority_base,
+        base_addr=ybase(priority_base),
         store_data=0xDEAD_BEEF,
         imm=priority_imm,
     )
@@ -974,7 +1035,7 @@ async def test_sc_to_device_quadrant_faults_at_issue(dut: Any) -> None:
         dut_if.set_fu_ready(RS_MEM, True)
         dut.i_trap_misaligned_accesses.value = 1
         await present_store_via_mem_rs(
-            dut_if, tag=tag, base_addr=addr, store_data=0x5A, op=op
+            dut_if, tag=tag, base_addr=ybase(addr), store_data=0x5A, op=op
         )
         assert bool(dut.store_pma_issue.value) == expected_fault, name
         assert bool(dut.store_misalign_issue.value) == expected_fault, name
@@ -4068,7 +4129,7 @@ async def dispatch_sq_wait_load(dut_if: TomasuloInterface, addr: int, rd: int) -
         rob_tag=tag,
         op=OP_LW,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src3_ready=True,
         use_imm=True,
@@ -4218,10 +4279,14 @@ async def test_sq_wait_perf_delayed(dut: Any) -> None:
         assert dut.u_lq.sq_check_phase2.value
         unknown_cycles += 1
         if cycle == 4:
-            dut_if.drive_cdb_broadcast(tag=producer, value=0x2000)
+            # RVY: the store's base is a capability, which the FP lanes do
+            # not carry, so the producer completes on the divider's slot.
+            dut_if.drive_fu_complete(
+                FU_DIV if RVY else FU_FP_ADD, tag=producer, value=ybase(0x2000)
+            )
         addr_known_at_capture = bool(int(dut.u_sq.sq_addr_valid.value))
         await dut_if.step()
-        dut_if.clear_cdb_broadcast()
+        dut_if.clear_fu_complete(FU_DIV if RVY else FU_FP_ADD)
     else:
         raise TimeoutError("load did not launch after the store address resolved")
     assert unknown_cycles >= 5
@@ -4271,7 +4336,7 @@ async def _check_lq_word_extension(dut: Any, *, signed: bool) -> None:
         rob_tag=tag,
         op=OP_LW,
         src1_ready=True,
-        src1_value=base_addr,
+        src1_value=ybase(base_addr),
         src2_ready=True,
         src3_ready=True,
         imm=imm,
@@ -4284,7 +4349,7 @@ async def _check_lq_word_extension(dut: Any, *, signed: bool) -> None:
         rob_tag=tag,
         op=OP_LW,
         src1_ready=True,
-        src1_value=base_addr,
+        src1_value=ybase(base_addr),
         src2_ready=True,
         src3_ready=True,
         imm=imm,
@@ -4353,7 +4418,7 @@ async def test_held_load_and_immediate_refill(dut: Any) -> None:
             rob_tag=tag,
             op=OP_LW,
             src1_ready=True,
-            src1_value=0x8000_1000 + 64 * tag,
+            src1_value=ybase(0x8000_1000 + 64 * tag),
             src2_ready=True,
             src3_ready=True,
             use_imm=True,
@@ -4409,7 +4474,7 @@ async def test_lq_load_after_store_drain_through_wrapper(dut: Any) -> None:
         rob_tag=tag_sw,
         op=OP_SW,
         src1_ready=True,
-        src1_value=base_addr,
+        src1_value=ybase(base_addr),
         src2_ready=True,
         src2_value=store_data,
         src3_ready=True,
@@ -4423,7 +4488,7 @@ async def test_lq_load_after_store_drain_through_wrapper(dut: Any) -> None:
         rob_tag=tag_sw,
         op=OP_SW,
         src1_ready=True,
-        src1_value=base_addr,
+        src1_value=ybase(base_addr),
         src2_ready=True,
         src2_value=store_data,
         src3_ready=True,
@@ -4478,7 +4543,7 @@ async def test_lq_load_after_store_drain_through_wrapper(dut: Any) -> None:
         rob_tag=tag_lw,
         op=OP_LW,
         src1_ready=True,
-        src1_value=base_addr,
+        src1_value=ybase(base_addr),
         src2_ready=True,
         src3_ready=True,
         imm=imm,
@@ -4491,7 +4556,7 @@ async def test_lq_load_after_store_drain_through_wrapper(dut: Any) -> None:
         rob_tag=tag_lw,
         op=OP_LW,
         src1_ready=True,
-        src1_value=base_addr,
+        src1_value=ybase(base_addr),
         src2_ready=True,
         src3_ready=True,
         imm=imm,
@@ -4662,7 +4727,7 @@ async def test_sq_commit_scan_flush_race_capture_then_kill(dut: Any) -> None:
         rob_tag=tag_s1,
         op=OP_SW,
         src1_ready=True,
-        src1_value=addr_x,
+        src1_value=ybase(addr_x),
         src2_ready=False,
         src2_tag=tag_p2,
         src3_ready=True,
@@ -4698,7 +4763,7 @@ async def test_sq_commit_scan_flush_race_capture_then_kill(dut: Any) -> None:
         rob_tag=tag_l,
         op=OP_LW,
         src1_ready=True,
-        src1_value=addr_x,
+        src1_value=ybase(addr_x),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -4725,8 +4790,8 @@ async def test_sq_commit_scan_flush_race_capture_then_kill(dut: Any) -> None:
     await dut_if.step()
     await dut_if.step()
     fwd = int(dut.sq_forward.value)
-    assert (fwd >> 65) & 1, "camped probe should capture match=1"
-    assert not ((fwd >> 64) & 1), "camped probe must not be forwardable yet"
+    assert (fwd >> (VAL_W + 1)) & 1, "camped probe should capture match=1"
+    assert not ((fwd >> VAL_W) & 1), "camped probe must not be forwardable yet"
     assert int(dut.sq_all_older_addrs_known.value) == 1
 
     # ---------------------------------------------------------------------
@@ -4738,7 +4803,7 @@ async def test_sq_commit_scan_flush_race_capture_then_kill(dut: Any) -> None:
     await dut_if.step()
     assert int(dut.u_lq.sq_check_phase2.value) == 1, "phase2 must hold under bus-busy"
     fwd = int(dut.sq_forward.value)
-    assert not ((fwd >> 65) & 1) and not ((fwd >> 64) & 1), (
+    assert not ((fwd >> (VAL_W + 1)) & 1) and not ((fwd >> VAL_W) & 1), (
         "captures must be suppressed (and self-cleared) under bus-busy"
     )
 
@@ -4769,7 +4834,7 @@ async def test_sq_commit_scan_flush_race_capture_then_kill(dut: Any) -> None:
     assert int(dut.u_lq.sq_check_phase2.value) == 1
     assert int(dut.u_lq.sq_check_pending.value) == 1
     fwd = int(dut.sq_forward.value)
-    assert not ((fwd >> 65) & 1), "captures must still be suppressed pre-race"
+    assert not ((fwd >> (VAL_W + 1)) & 1), "captures must still be suppressed pre-race"
     assert not ((int(dut.u_sq.sq_committed.value) >> s1_slot) & 1)
 
     # ---------------------------------------------------------------------
@@ -4826,7 +4891,7 @@ async def test_sq_commit_scan_flush_race_capture_then_kill(dut: Any) -> None:
     dut_if.clear_flush_all()
 
     fwd = int(dut.sq_forward.value)
-    assert (fwd >> 65) & 1 and (fwd >> 64) & 1, (
+    assert (fwd >> (VAL_W + 1)) & 1 and (fwd >> VAL_W) & 1, (
         "poisoned capture must be LATCHED at E+1 (proves the window was hit)"
     )
     assert (fwd & 0xFFFF_FFFF) == data_stale, (
@@ -4842,7 +4907,7 @@ async def test_sq_commit_scan_flush_race_capture_then_kill(dut: Any) -> None:
 
     await dut_if.step()
     fwd = int(dut.sq_forward.value)
-    assert not ((fwd >> 65) & 1) and not ((fwd >> 64) & 1), (
+    assert not ((fwd >> (VAL_W + 1)) & 1) and not ((fwd >> VAL_W) & 1), (
         "poison must self-clear after exactly one cycle (capture-then-kill)"
     )
 
@@ -4885,7 +4950,7 @@ async def test_sq_commit_scan_flush_race_capture_then_kill(dut: Any) -> None:
         rob_tag=tag_nl,
         op=OP_LW,
         src1_ready=True,
-        src1_value=addr_x,
+        src1_value=ybase(addr_x),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -4966,7 +5031,7 @@ async def test_lq_flush_all_clears_lq(dut: Any) -> None:
         rob_tag=tag,
         op=OP_LW,
         src1_ready=True,
-        src1_value=0x1000,
+        src1_value=ybase(0x1000),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -4979,7 +5044,7 @@ async def test_lq_flush_all_clears_lq(dut: Any) -> None:
         rob_tag=tag,
         op=OP_LW,
         src1_ready=True,
-        src1_value=0x1000,
+        src1_value=ybase(0x1000),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -5026,7 +5091,7 @@ async def test_lq_cdb_arbitration(dut: Any) -> None:
         rob_tag=tag_lw,
         op=OP_LW,
         src1_ready=True,
-        src1_value=0x1000,
+        src1_value=ybase(0x1000),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -5039,7 +5104,7 @@ async def test_lq_cdb_arbitration(dut: Any) -> None:
         rob_tag=tag_lw,
         op=OP_LW,
         src1_ready=True,
-        src1_value=0x1000,
+        src1_value=ybase(0x1000),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -5711,7 +5776,7 @@ async def test_lr_sc_success_flow(dut: Any) -> None:
         rob_tag=tag_lr,
         op=OP_LR_W,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -5724,7 +5789,7 @@ async def test_lr_sc_success_flow(dut: Any) -> None:
         rob_tag=tag_lr,
         op=OP_LR_W,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -5787,7 +5852,7 @@ async def test_lr_sc_success_flow(dut: Any) -> None:
         rob_tag=tag_sc,
         op=OP_SC_W,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src2_value=store_data,
         src3_ready=True,
@@ -5807,7 +5872,7 @@ async def test_lr_sc_success_flow(dut: Any) -> None:
         rob_tag=tag_sc,
         op=OP_SC_W,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src2_value=store_data,
         src3_ready=True,
@@ -5865,7 +5930,7 @@ async def test_lr_sc_failure_flow(dut: Any) -> None:
         rob_tag=tag_lr,
         op=OP_LR_W,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -5878,7 +5943,7 @@ async def test_lr_sc_failure_flow(dut: Any) -> None:
         rob_tag=tag_lr,
         op=OP_LR_W,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -5929,7 +5994,7 @@ async def test_lr_sc_failure_flow(dut: Any) -> None:
         rob_tag=tag_sw,
         op=OP_SW,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src2_value=0x1111_2222,
         src3_ready=True,
@@ -5943,7 +6008,7 @@ async def test_lr_sc_failure_flow(dut: Any) -> None:
         rob_tag=tag_sw,
         op=OP_SW,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src2_value=0x1111_2222,
         src3_ready=True,
@@ -5987,7 +6052,7 @@ async def test_lr_sc_failure_flow(dut: Any) -> None:
         rob_tag=tag_sc,
         op=OP_SC_W,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src2_value=0,
         src3_ready=True,
@@ -6072,7 +6137,7 @@ async def test_mmio_load_integration(dut: Any) -> None:
         rob_tag=tag_mmio,
         op=OP_LW,
         src1_ready=True,
-        src1_value=mmio_addr,
+        src1_value=ybase(mmio_addr),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -6085,7 +6150,7 @@ async def test_mmio_load_integration(dut: Any) -> None:
         rob_tag=tag_mmio,
         op=OP_LW,
         src1_ready=True,
-        src1_value=mmio_addr,
+        src1_value=ybase(mmio_addr),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -6188,7 +6253,7 @@ async def test_sc_pending_does_not_block_older_load(dut: Any) -> None:
         rob_tag=tag_lr,
         op=OP_LR_W,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -6201,7 +6266,7 @@ async def test_sc_pending_does_not_block_older_load(dut: Any) -> None:
         rob_tag=tag_lr,
         op=OP_LR_W,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -6298,7 +6363,7 @@ async def test_sc_pending_does_not_block_older_load(dut: Any) -> None:
         rob_tag=tag_sc,
         op=OP_SC_W,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src2_value=0xCAFE,
         src3_ready=True,
@@ -6368,7 +6433,7 @@ async def test_partial_flush_preserves_older_sc_pending(dut: Any) -> None:
         rob_tag=tag_lr,
         op=OP_LR_W,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -6381,7 +6446,7 @@ async def test_partial_flush_preserves_older_sc_pending(dut: Any) -> None:
         rob_tag=tag_lr,
         op=OP_LR_W,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -6440,7 +6505,7 @@ async def test_partial_flush_preserves_older_sc_pending(dut: Any) -> None:
         rob_tag=tag_sc,
         op=OP_SC_W,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src2_value=0xAAAA,
         src3_ready=True,
@@ -6508,7 +6573,7 @@ async def test_partial_flush_clears_younger_sc_pending(dut: Any) -> None:
         rob_tag=tag_lr,
         op=OP_LR_W,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -6521,7 +6586,7 @@ async def test_partial_flush_clears_younger_sc_pending(dut: Any) -> None:
         rob_tag=tag_lr,
         op=OP_LR_W,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -6578,7 +6643,7 @@ async def test_partial_flush_clears_younger_sc_pending(dut: Any) -> None:
         rob_tag=tag_sc,
         op=OP_SC_W,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src2_value=0xBBBB,
         src3_ready=True,
@@ -6656,7 +6721,7 @@ async def test_sc_table_holds_a_full_store_queue_of_scs(dut: Any) -> None:
             rob_tag=tag_sc,
             op=OP_SC_W,
             src1_ready=True,
-            src1_value=sc_addr,
+            src1_value=ybase(sc_addr),
             src2_ready=True,
             src2_value=i,
             src3_ready=True,
@@ -6746,7 +6811,7 @@ async def test_mmio_store_integration(dut: Any) -> None:
         rob_tag=tag_sw,
         op=OP_SW,
         src1_ready=True,
-        src1_value=mmio_addr,
+        src1_value=ybase(mmio_addr),
         src2_ready=True,
         src2_value=store_data,
         src3_ready=True,
@@ -6760,7 +6825,7 @@ async def test_mmio_store_integration(dut: Any) -> None:
         rob_tag=tag_sw,
         op=OP_SW,
         src1_ready=True,
-        src1_value=mmio_addr,
+        src1_value=ybase(mmio_addr),
         src2_ready=True,
         src2_value=store_data,
         src3_ready=True,
@@ -6900,7 +6965,7 @@ async def _amo_beat(
         rob_tag=tag,
         op=op,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src2_value=rs2_val,
         src3_ready=True,
@@ -6914,7 +6979,7 @@ async def _amo_beat(
         rob_tag=tag,
         op=op,
         src1_ready=True,
-        src1_value=addr,
+        src1_value=ybase(addr),
         src2_ready=True,
         src2_value=rs2_val,
         src3_ready=True,
@@ -7012,7 +7077,7 @@ async def _amo_beat(
             rob_tag=t,
             op=OP_LW,
             src1_ready=True,
-            src1_value=address,
+            src1_value=ybase(address),
             src2_ready=True,
             src3_ready=True,
             imm=0,
@@ -7772,7 +7837,7 @@ async def test_mem_single_delivery_misalign_collision(dut: Any) -> None:
             rob_tag=load_tag,
             op=OP_LW,
             src1_ready=True,
-            src1_value=0x1000,
+            src1_value=ybase(0x1000),
             src2_ready=True,
             src3_ready=True,
             imm=0x10,
@@ -8258,7 +8323,7 @@ async def _exercise_translated_store_kill_capture(
         src1_ready=True,
         # Sv39 bit 38 is zero while bit 39 is one: resolve immediately as a
         # noncanonical translated-store fault without a PTW response.
-        src1_value=1 << 39,
+        src1_value=ybase(1 << 39),
         src2_ready=True,
         src2_value=0x5A17_C0DE,
         src3_ready=True,
@@ -8367,7 +8432,7 @@ async def test_sc_fire_yields_to_colliding_store_fault(dut: Any) -> None:
             rob_tag=tag_lr,
             op=OP_LR_W,
             src1_ready=True,
-            src1_value=addr,
+            src1_value=ybase(addr),
             src2_ready=True,
             src3_ready=True,
             imm=0,
@@ -8407,7 +8472,7 @@ async def test_sc_fire_yields_to_colliding_store_fault(dut: Any) -> None:
             rob_tag=tag_sc,
             op=OP_SC_W,
             src1_ready=True,
-            src1_value=addr,
+            src1_value=ybase(addr),
             src2_ready=True,
             src2_value=0xAABB_CCDD,
             src3_ready=True,
@@ -8546,7 +8611,7 @@ async def test_sc_completion_release_under_cdb_contention(dut: Any) -> None:
             rob_tag=tag_lr,
             op=OP_LR_W,
             src1_ready=True,
-            src1_value=addr,
+            src1_value=ybase(addr),
             src2_ready=True,
             src3_ready=True,
             imm=0,
@@ -8588,7 +8653,7 @@ async def test_sc_completion_release_under_cdb_contention(dut: Any) -> None:
             rob_tag=tag_sc,
             op=OP_SC_W,
             src1_ready=True,
-            src1_value=addr,
+            src1_value=ybase(addr),
             src2_ready=True,
             src2_value=0xAABB_CCDD,
             src3_ready=True,
@@ -8791,7 +8856,7 @@ async def test_older_store_fault_survives_flush_of_held_younger_fault(dut: Any) 
                     rob_tag=younger_tag,
                     op=OP_SW,
                     src1_ready=True,
-                    src1_value=0x2000,
+                    src1_value=ybase(0x2000),
                     src2_ready=True,
                     src2_value=0x2222,
                     src3_ready=True,
@@ -8972,7 +9037,7 @@ async def test_mmio_stores_do_not_starve_older_ready_load(dut: Any) -> None:
         rob_tag=tag_s0,
         op=OP_SW,
         src1_ready=True,
-        src1_value=mmio_addr,
+        src1_value=ybase(mmio_addr),
         src2_ready=True,
         src2_value=0x11,
         src3_ready=True,
@@ -8992,7 +9057,7 @@ async def test_mmio_stores_do_not_starve_older_ready_load(dut: Any) -> None:
         rob_tag=tag_s1,
         op=OP_SW,
         src1_ready=True,
-        src1_value=mmio_addr,
+        src1_value=ybase(mmio_addr),
         src2_ready=True,
         src2_value=0x22,
         src3_ready=True,
@@ -9035,7 +9100,7 @@ async def test_mmio_stores_do_not_starve_older_ready_load(dut: Any) -> None:
         rob_tag=tag_l_hole,
         op=OP_LW,
         src1_ready=True,
-        src1_value=0x1000,
+        src1_value=ybase(0x1000),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -9103,7 +9168,7 @@ async def test_mmio_stores_do_not_starve_older_ready_load(dut: Any) -> None:
         rob_tag=tag_l_staged,
         op=OP_LW,
         src1_ready=True,
-        src1_value=0x3000,
+        src1_value=ybase(0x3000),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -9131,7 +9196,7 @@ async def test_mmio_stores_do_not_starve_older_ready_load(dut: Any) -> None:
             rob_tag=tag_fill,
             op=OP_LW,
             src1_ready=True,
-            src1_value=0x3100 + 0x100 * idx,
+            src1_value=ybase(0x3100 + 0x100 * idx),
             src2_ready=True,
             src3_ready=True,
             imm=0,
@@ -9152,7 +9217,7 @@ async def test_mmio_stores_do_not_starve_older_ready_load(dut: Any) -> None:
         rob_tag=tag_l_ring,
         op=OP_LW,
         src1_ready=True,
-        src1_value=0x4000,
+        src1_value=ybase(0x4000),
         src2_ready=True,
         src3_ready=True,
         imm=0,
@@ -9190,9 +9255,12 @@ async def test_mmio_stores_do_not_starve_older_ready_load(dut: Any) -> None:
 
     # Wake tag_p_old so the older load (slot 2) resolves its address (0x2000)
     # while the back-to-back MMIO stores are draining.
-    dut_if.drive_fu_complete(FU_FP_ADD, tag=tag_p_old, value=0x2000)
+    # With RVY the base is a capability, which only a unit that produces
+    # capabilities may broadcast (the CDB's scalar-value check): the ALU.
+    wake_fu = FU_ALU if RVY else FU_FP_ADD
+    dut_if.drive_fu_complete(wake_fu, tag=tag_p_old, value=ybase(0x2000))
     await dut_if.step()
-    dut_if.clear_fu_complete(FU_FP_ADD)
+    dut_if.clear_fu_complete(wake_fu)
 
     # The older load must evict tag_l_staged from sq_check and launch its read
     # at 0x2000 without waiting to reach the ROB head. Drain both MMIO writes
@@ -9255,7 +9323,7 @@ async def test_sc_behind_load_returns(dut: Any) -> None:
                 rob_tag=loads[cycle - 1] if cycle else sc,
                 op=OP_LW if cycle else OP_SC_W,
                 src1_ready=True,
-                src1_value=0x8000_0000 + 64 * cycle if cycle else 0x1000,
+                src1_value=ybase(0x8000_0000 + 64 * cycle if cycle else 0x1000),
                 src2_ready=True,
                 src2_value=0xCAFE,
                 src3_ready=True,
@@ -9733,3 +9801,1409 @@ async def test_mixed_products_with_both_integer_adapters_blocked(
         commit = await wait_for_commit(iface)
         assert (commit["tag"], commit["value"]) == (tag, expected[tag])
     assert iface.rob_empty
+
+
+# ============================================================================
+# RVY: a capability reaches an INT_RS operand whole by every route
+# ============================================================================
+if RVY:
+
+    @cocotb.test()
+    async def test_rvy_capability_operand_survives_cdb_wakeup(dut: Any) -> None:
+        """An INT_RS operand woken from the CDB keeps its metadata and tag.
+
+        The capability unit completes on the divider's slot. The operand must
+        issue with the same value whether it was ready at dispatch or arrived
+        on a registered CDB lane.
+        """
+        dut_if, _ = await setup_test(dut)
+        cap = rvy_cap_model.pack(0x8000_1230)
+        assert rvy_cap_model.tag_of(cap) and cap >> 64 != 0
+        fu_div = 2
+
+        # Route 1: ready at dispatch.
+        tag = await dut_if.dispatch(make_int_req(pc=0x1000, rd=5))
+        dut_if.drive_rs_dispatch(
+            rob_tag=tag,
+            op=0,
+            src1_ready=True,
+            src1_value=cap,
+            src2_ready=True,
+            src2_value=0,
+            src3_ready=True,
+        )
+        await dut_if.step()
+        dut_if.clear_rs_dispatch()
+        dut_if.set_rs_fu_ready(True)
+        ready_issue = None
+        for _ in range(5):
+            await Timer(1, unit="ps")
+            issue = dut_if.read_rs_issue()
+            if issue["valid"] and issue["rob_tag"] == tag:
+                ready_issue = issue
+                break
+            await dut_if.step()
+        assert ready_issue is not None, "the ready operand did not issue"
+        assert ready_issue["src1_value"] == cap, f"got {ready_issue['src1_value']:#x}"
+        dut_if.set_rs_fu_ready(False)
+        await dut_if.step()
+
+        # Route 2: waiting on a producer that completes on the divider's slot.
+        producer = await dut_if.dispatch(make_int_req(pc=0x1004, rd=6))
+        consumer = await dut_if.dispatch(make_int_req(pc=0x1008, rd=7))
+        dut_if.drive_rs_dispatch(
+            rob_tag=consumer,
+            op=0,
+            src1_ready=False,
+            src1_tag=producer,
+            src2_ready=True,
+            src2_value=0,
+            src3_ready=True,
+        )
+        await dut_if.step()
+        dut_if.clear_rs_dispatch()
+        dut_if.set_commit_hold(True)
+        dut_if.drive_fu_complete(fu_div, tag=producer, value=cap)
+        await dut_if.step()
+        dut_if.clear_fu_complete(fu_div)
+        dut_if.set_rs_fu_ready(True)
+        woken_issue = None
+        for _ in range(6):
+            await Timer(1, unit="ps")
+            issue = dut_if.read_rs_issue()
+            if issue["valid"] and issue["rob_tag"] == consumer:
+                woken_issue = issue
+                break
+            await dut_if.step()
+        assert woken_issue is not None, "the woken operand did not issue"
+        assert woken_issue["src1_value"] == cap, f"got {woken_issue['src1_value']:#x}"
+
+
+# ============================================================================
+# RVY: every data access is authorised by the capability in its base register
+# ============================================================================
+if RVY:
+    _Y_W, _Y_R, _Y_LM, _Y_LG, _Y_SL = 46, 47, 50, 51, 52
+    _Y_ROOT = rvy_cap_model.ROOT_META
+    # Root without W (and SL, which needs W) and without R (and LM, LG, which
+    # need R): both pass integrity, so only the permission refuses.
+    _Y_NO_W = _Y_ROOT & ~((1 << _Y_W) | (1 << _Y_SL))
+    _Y_NO_R = _Y_ROOT & ~((1 << _Y_R) | (1 << _Y_LM) | (1 << _Y_LG))
+    # Exact bounds [0x8000_1000, 0x8000_1020) at address 0x8000_1000.
+    _Y_BOUNDED = _Y_ROOT | (1 << 26) | (0x200 << 3) | (0x004 << 17)
+    _CHERI_LOAD, _CHERI_STORE = 17, 18  # riscv_pkg::ExcCodeCheri*Fault
+
+    def _rvy_access_ok(
+        addr: int, meta: int, tag: bool, eff: int, nbytes: int, read: bool, write: bool
+    ) -> bool:
+        """Apply riscv_pkg::yaccess_ok without translation, from the model."""
+        d = rvy_cap_model.decode(addr, meta)
+        infinite = d.base == 0 and d.top >= 1 << 64
+        in_range = not d.malformed and eff >= d.base and eff + nbytes <= d.top
+        return (
+            tag
+            and not (meta >> 27) & 1
+            and not d.malformed
+            and (not read or bool((meta >> _Y_R) & 1))
+            and (not write or bool((meta >> _Y_W) & 1))
+            and (infinite or in_range)
+        )
+
+    @cocotb.test()
+    async def test_rvy_store_authority(dut: Any) -> None:
+        """A store its base capability refuses takes the CHERI store fault.
+
+        The refusal is decided at MEM_RS issue over every byte of the store,
+        withholds the store's issue as a PMA fault does, and completes with
+        internal cause 18 and the effective address.
+        """
+        dut_if, _model = await setup_test(dut)
+        base = 0x8000_1000
+        for meta in (_Y_NO_W, _Y_NO_R, _Y_BOUNDED):
+            assert not rvy_cap_model.decode(base, meta).malformed
+        bounds = rvy_cap_model.decode(base, _Y_BOUNDED)
+        assert (bounds.base, bounds.top) == (0x8000_1000, 0x8000_1020)
+        cases = [
+            # name, metadata, tag, immediate, log2(bytes)
+            ("root", _Y_ROOT, True, 0, 2),
+            ("untagged", _Y_ROOT, False, 0, 2),
+            ("null", 0, False, 0, 2),
+            ("sealed", _Y_ROOT | (1 << 27), True, 0, 2),
+            ("reserved-bit", _Y_ROOT | (1 << 53), True, 0, 2),
+            ("no-write", _Y_NO_W, True, 0, 2),
+            ("no-read-still-stores", _Y_NO_R, True, 0, 2),
+            ("bounded-first-byte", _Y_BOUNDED, True, 0, 0),
+            ("bounded-last-dword", _Y_BOUNDED, True, 0x18, 3),
+            ("bounded-last-byte", _Y_BOUNDED, True, 0x1F, 0),
+            ("bounded-one-past", _Y_BOUNDED, True, 0x20, 0),
+            ("bounded-dword-crosses-top", _Y_BOUNDED, True, 0x1C, 3),
+            ("bounded-word-crosses-top", _Y_BOUNDED, True, 0x1E, 2),
+            ("bounded-half-crosses-top", _Y_BOUNDED, True, 0x1F, 1),
+            ("bounded-below-base", _Y_BOUNDED, True, -1, 0),
+            ("bounded-dword-below-base", _Y_BOUNDED, True, -8, 3),
+        ]
+        refused = 0
+        for tag, (name, meta, ctag, imm, size) in enumerate(cases):
+            await dut_if.reset_dut()
+            dut_if.set_fu_ready(RS_MEM, True)
+            dut.i_trap_misaligned_accesses.value = 0
+            cap = rvy_cap_model.pack(base, meta, ctag)
+            eff = (base + imm) & MASK_XLEN
+            ok = _rvy_access_ok(base, meta, ctag, eff, 1 << size, False, True)
+            issue = await present_store_via_mem_rs(
+                dut_if,
+                tag=tag,
+                base_addr=cap,
+                store_data=0xC0DE_0000 | tag,
+                imm=imm,
+                op=OP_SD,
+                mem_size=size,
+            )
+            assert issue["src1_value"] == cap, name
+            assert int(dut.sq_effective_addr.value) == eff, name
+            assert bool(dut.mem_iss_cheri_fault.value) != ok, name
+            assert bool(dut.store_misalign_issue.value) != ok, name
+            assert bool(dut.store_issue_fire.value) == ok, name
+            if not ok:
+                refused += 1
+                await dut_if.step()
+                cdb = dut_if.read_cdb_output()
+                if not cdb.valid:
+                    cdb = await wait_for_cdb(dut_if)
+                assert cdb.tag == tag and cdb.exception, name
+                assert cdb.exc_cause == _CHERI_STORE, name
+                assert cdb.value == eff, name
+        assert refused == 11, refused
+
+    _CBO_BLOCK = 64
+    _Y_CBO_INVAL_MARK = 1 << 1  # riscv_pkg::YMemCboInvalRmBit
+
+    def _rvy_cbo_ok(addr: int, meta: int, tag: bool, op: str, mark: bool) -> bool:
+        """Apply riscv_pkg::yaccess_block_ok without translation, from the model.
+
+        The block is the 64 bytes containing addr. Every operation needs W and
+        all but CBO.ZERO need R; CBO.ZERO, CBO.INVAL and a cbo.inval executed as
+        a flush (the mark) need every byte in bounds, the others one byte.
+        """
+        d = rvy_cap_model.decode(addr, meta)
+        block = addr & ~(_CBO_BLOCK - 1)
+        end = block + _CBO_BLOCK
+        infinite = not d.malformed and d.base == 0 and d.top >= 1 << 64
+        if op in ("CBO_ZERO", "CBO_INVAL") or mark:
+            bounds_ok = block >= d.base and end <= d.top
+        else:
+            bounds_ok = d.top > d.base and block < d.top and end > d.base
+        return (
+            tag
+            and not (meta >> 27) & 1
+            and not d.malformed
+            and (op == "CBO_ZERO" or bool((meta >> _Y_R) & 1))
+            and bool((meta >> _Y_W) & 1)
+            and (infinite or bounds_ok)
+        )
+
+    @cocotb.test()
+    async def test_rvy_cbo_authority(dut: Any) -> None:
+        """A cache-block operation its base capability refuses is the CHERI store fault.
+
+        The check covers the 64-byte block containing cs1's address: one byte in
+        bounds for CBO.CLEAN and CBO.FLUSH, every byte for CBO.INVAL, CBO.ZERO
+        and a cbo.inval executed as a flush (dispatch's mark on CBO_FLUSH); R
+        and W, or W alone for CBO.ZERO. A refused operation is withheld from the
+        store queue and completes with internal cause 18 and cs1's address.
+        """
+        dut_if, _model = await setup_test(dut)
+        ops = (
+            ("CBO_CLEAN", False),
+            ("CBO_FLUSH", False),
+            ("CBO_INVAL", False),
+            ("CBO_FLUSH", True),
+            ("CBO_ZERO", False),
+        )
+        subjects = [
+            # name, metadata, tag, address
+            ("root", _Y_ROOT, True, 0x8000_1010),
+            ("untagged", _Y_ROOT, False, 0x8000_1010),
+            ("sealed", _Y_ROOT | (1 << 27), True, 0x8000_1010),
+            ("no-write", _Y_NO_W, True, 0x8000_1010),
+            ("no-read", _Y_NO_R, True, 0x8000_1010),
+            ("bounded-part-of-block", _Y_BOUNDED, True, 0x8000_1010),
+            ("bounded-block-above", _Y_BOUNDED, True, 0x8000_1040),
+            ("bounded-block-below", _Y_BOUNDED, True, 0x8000_0FFF),
+        ]
+        tag = 0
+        refused = 0
+        verdicts = set()
+        for name, meta, ctag, addr in subjects:
+            if meta == _Y_BOUNDED:
+                decoded = rvy_cap_model.decode(addr, meta)
+                assert (decoded.base, decoded.top) == (0x8000_1000, 0x8000_1020), name
+            for op, mark in ops:
+                where = f"{name} {op}{' (inval as flush)' if mark else ''}"
+                ok = _rvy_cbo_ok(addr, meta, ctag, op, mark)
+                verdicts.add((op, mark, ok))
+                await dut_if.reset_dut()
+                dut_if.set_fu_ready(RS_MEM, True)
+                dut.i_trap_misaligned_accesses.value = 0
+                dut_if.drive_rs_dispatch(
+                    rs_type=RS_MEM,
+                    rob_tag=tag,
+                    op=_INSTR_OPS[op],
+                    src1_ready=True,
+                    src1_value=rvy_cap_model.pack(addr, meta, ctag),
+                    src2_ready=True,
+                    src2_value=0,
+                    src3_ready=True,
+                    imm=0,
+                    use_imm=True,
+                    mem_needs_sq=True,
+                    mem_size=3,
+                    mem_signed=False,
+                    rm=_Y_CBO_INVAL_MARK if mark else 0,
+                )
+                await dut_if.step()
+                dut_if.clear_rs_dispatch()
+                for _ in range(6):
+                    await Timer(1, unit="ps")
+                    issue = dut_if.read_rs_issue_for(RS_MEM)
+                    if issue["valid"] and issue["rob_tag"] == tag:
+                        break
+                    await dut_if.step()
+                else:
+                    raise TimeoutError(f"{where}: did not issue from MEM_RS")
+                assert int(dut.sq_effective_addr.value) == addr, where
+                assert bool(dut.mem_iss_cheri_fault.value) != ok, where
+                if not ok:
+                    refused += 1
+                    assert bool(dut.store_misalign_issue.value), where
+                    assert not bool(dut.store_issue_fire.value), where
+                    await dut_if.step()
+                    cdb = dut_if.read_cdb_output()
+                    if not cdb.valid:
+                        cdb = await wait_for_cdb(dut_if)
+                    assert cdb.tag == tag and cdb.exception, where
+                    assert cdb.exc_cause == _CHERI_STORE, where
+                    assert cdb.value == addr, where
+                tag = (tag + 1) % 8
+        # Each operation is seen both allowed and refused.
+        for op, mark in ops:
+            assert {(op, mark, True), (op, mark, False)} <= verdicts, (op, mark)
+        assert refused == 32, refused
+
+    @cocotb.test()
+    async def test_rvy_store_authority_outranks_pma_and_alignment(dut: Any) -> None:
+        """A refused store out of the PMA map and misaligned is the CHERI fault."""
+        dut_if, _model = await setup_test(dut)
+        await dut_if.reset_dut()
+        dut_if.set_fu_ready(RS_MEM, True)
+        dut.i_trap_misaligned_accesses.value = 1
+        base = 0x0003_FFFF
+        cap = rvy_cap_model.pack(base, _Y_ROOT, False)
+        await present_store_via_mem_rs(
+            dut_if, tag=9, base_addr=cap, store_data=0xDEAD_BEEF, imm=2
+        )
+        assert bool(dut.store_pma_issue.value)
+        assert bool(dut.store_addr_misaligned.value)
+        assert bool(dut.mem_iss_cheri_fault.value)
+        await dut_if.step()
+        cdb = dut_if.read_cdb_output()
+        if not cdb.valid:
+            cdb = await wait_for_cdb(dut_if)
+        assert cdb.tag == 9 and cdb.exception
+        assert cdb.exc_cause == _CHERI_STORE
+        assert cdb.value == base + 2
+
+    @cocotb.test()
+    async def test_rvy_load_authority(dut: Any) -> None:
+        """A load its base capability refuses takes the CHERI load fault.
+
+        The refused load never asks memory for its address and completes with
+        internal cause 17 and the effective address; a load without W on its
+        authority is not refused.
+        """
+        dut_if, _model = await setup_test(dut)
+        base = 0x8000_1000
+        cases = [
+            ("untagged", _Y_ROOT, False, 0, False),
+            ("no-read", _Y_NO_R, True, 0, False),
+            ("sealed", _Y_ROOT | (1 << 27), True, 0, False),
+            ("bounded-word-crosses-top", _Y_BOUNDED, True, 0x1E, False),
+            ("no-write-still-loads", _Y_NO_W, True, 0, True),
+            ("bounded-last-word", _Y_BOUNDED, True, 0x1C, True),
+        ]
+        for name, meta, ctag, imm, expected_ok in cases:
+            await dut_if.reset_dut()
+            dut_if.set_fu_ready(RS_MEM, True)
+            dut.i_trap_misaligned_accesses.value = 0
+            eff = base + imm
+            assert (
+                _rvy_access_ok(base, meta, ctag, eff, 4, True, False) == expected_ok
+            ), name
+            tag = await dut_if.dispatch(make_int_req(pc=0xB004, rd=9))
+            dut_if.drive_rs_dispatch(
+                rs_type=RS_MEM,
+                rob_tag=tag,
+                op=OP_LW,
+                src1_ready=True,
+                src1_value=rvy_cap_model.pack(base, meta, ctag),
+                src2_ready=True,
+                src3_ready=True,
+                imm=imm,
+                use_imm=True,
+                mem_size=2,
+                mem_signed=False,
+            )
+            await dut_if.step()
+            dut_if.clear_rs_dispatch()
+            launched = False
+            cdb = None
+            for _ in range(12):
+                await Timer(1, unit="ps")
+                request = dut_if.read_lq_mem_request()
+                if request["en"]:
+                    launched = True
+                    assert request["addr"] >> 3 == eff >> 3, name
+                    break
+                seen = dut_if.read_cdb_output()
+                if seen.valid and seen.tag == tag:
+                    cdb = seen
+                    break
+                await dut_if.step()
+            assert launched == expected_ok, name
+            if not expected_ok:
+                assert cdb is not None and cdb.exception, name
+                assert cdb.exc_cause == _CHERI_LOAD, name
+                assert cdb.value == eff, name
+
+    # ------------------------------------------------------------------------
+    # LY and SY: the LOAD and STORE operations at capability width, marked in
+    # the station's rounding-mode field (riscv_pkg::YMemCapRmBit)
+    # ------------------------------------------------------------------------
+    _Y_C, _Y_G = 45, 43
+    _Y_NO_C = _Y_ROOT & ~((1 << _Y_C) | (1 << _Y_LM) | (1 << _Y_LG) | (1 << _Y_SL))
+    _Y_NO_SL = _Y_ROOT & ~(1 << _Y_SL)
+    _LOAD_ACCESS, _STORE_ACCESS = 5, 7
+
+    async def _capability_load(
+        dut: Any, dut_if: TomasuloInterface, base: int, meta: int, imm: int
+    ) -> tuple[bool, Any, int]:
+        """Dispatch an LY; return whether it launched, its CDB result and its tag."""
+        await dut_if.reset_dut()
+        dut_if.set_fu_ready(RS_MEM, True)
+        dut.i_trap_misaligned_accesses.value = 0
+        dut.i_lq_mem_read_hi.value = 0
+        dut.i_lq_mem_read_ctag.value = 0
+        tag = await dut_if.dispatch(make_int_req(pc=0xB004, rd=9))
+        dut_if.drive_rs_dispatch(
+            rs_type=RS_MEM,
+            rob_tag=tag,
+            op=OP_LW,
+            src1_ready=True,
+            src1_value=rvy_cap_model.pack(base, meta, True),
+            src2_ready=True,
+            src3_ready=True,
+            imm=imm,
+            use_imm=True,
+            mem_size=3,
+            mem_signed=False,
+            rm=1,
+        )
+        await dut_if.step()
+        dut_if.clear_rs_dispatch()
+        for _ in range(12):
+            await Timer(1, unit="ps")
+            request = dut_if.read_lq_mem_request()
+            if request["en"]:
+                assert request["addr"] == (base + imm) & MASK_XLEN
+                return True, None, tag
+            seen = dut_if.read_cdb_output()
+            if seen.valid and seen.tag == tag:
+                return False, seen, tag
+            await dut_if.step()
+        raise TimeoutError("the capability load neither launched nor completed")
+
+    @cocotb.test()
+    async def test_rvy_capability_load(dut: Any) -> None:
+        """An LY returns the granule and tag from memory under its authority's rules."""
+        dut_if, _model = await setup_test(dut)
+        base = 0x8000_1000
+        low, high = 0x0000_0000_8020_0040, rvy_cap_model.ROOT_META | (1 << 27)
+        # (authority, tag in memory, tag expected in the register)
+        cases = [(_Y_ROOT, 1, True), (_Y_ROOT, 0, False), (_Y_NO_C, 1, False)]
+        for meta, mem_tag, expected_tag in cases:
+            launched, _cdb, tag = await _capability_load(dut, dut_if, base, meta, 0)
+            assert launched
+            assert int(dut.o_lq_mem_read_cap.value) == 1
+            await dut_if.step()
+            dut.i_lq_mem_read_hi.value = high
+            dut.i_lq_mem_read_ctag.value = mem_tag
+            dut_if.drive_lq_mem_response(low, dword=True)
+            await dut_if.step()
+            dut_if.clear_lq_mem_response()
+            dut.i_lq_mem_read_hi.value = 0
+            dut.i_lq_mem_read_ctag.value = 0
+            cdb = dut_if.read_cdb_output()
+            if not (cdb.valid and cdb.tag == tag):
+                cdb = await wait_for_cdb(dut_if)
+            assert cdb.tag == tag and not cdb.exception
+            # The sealed capability keeps its metadata whatever the authority.
+            assert cdb.value == rvy_cap_model.pack(low, high, expected_tag), (
+                f"authority {meta:#x} tag {mem_tag}: got {cdb.value:#x}"
+            )
+
+    @cocotb.test()
+    async def test_rvy_capability_load_faults(dut: Any) -> None:
+        """An LY checks 16 bytes, must be aligned, and must be in cached memory."""
+        dut_if, _model = await setup_test(dut)
+        cases = [
+            # 16 bytes do not fit the last 8 of [base, base + 0x20).
+            ("bounds over 16 bytes", 0x8000_1000, _Y_BOUNDED, 0x18, _CHERI_LOAD),
+            ("misaligned", 0x8000_1000, _Y_ROOT, 8, _LOAD_ACCESS),
+            # The authority's refusal outranks the alignment fault.
+            ("misaligned and refused", 0x8000_1000, _Y_NO_R, 8, _CHERI_LOAD),
+            ("low RAM", 0x0002_0000, _Y_ROOT, 0, _LOAD_ACCESS),
+            ("device window", 0x4000_0000, _Y_ROOT, 0, _LOAD_ACCESS),
+            ("carry to device", 0x3FFF_FFF0, _Y_ROOT, 16, _LOAD_ACCESS),
+            ("below DDR", 0x8000_0000, _Y_ROOT, -16, _LOAD_ACCESS),
+            ("high alias", 0x1000_8000_0000, _Y_ROOT, 0, _LOAD_ACCESS),
+        ]
+        for name, base, meta, imm, cause in cases:
+            launched, cdb, _tag = await _capability_load(dut, dut_if, base, meta, imm)
+            assert not launched, name
+            assert cdb.exception and cdb.exc_cause == cause, f"{name}: {cdb.exc_cause}"
+            assert cdb.value == base + imm, name
+
+    @cocotb.test()
+    async def test_rvy_capability_store(dut: Any) -> None:
+        """An SY stores the tag its authority allows, or faults before the queue."""
+        dut_if, _model = await setup_test(dut)
+        base = 0x8000_1000
+        global_meta = rvy_cap_model.ROOT_META
+        local_meta = rvy_cap_model.ROOT_META & ~(1 << _Y_G)
+        cases = [
+            # name, base, authority, imm, stored metadata, stored tag, tag out, cause
+            ("tagged", base, _Y_ROOT, 0, global_meta, True, 1, None),
+            ("untagged", base, _Y_ROOT, 0, global_meta, False, 0, None),
+            ("no C", base, _Y_NO_C, 0, global_meta, True, 0, None),
+            ("no SL, global", base, _Y_NO_SL, 0, global_meta, True, 1, None),
+            ("no SL, local", base, _Y_NO_SL, 0, local_meta, True, 0, None),
+            ("SL, local", base, _Y_ROOT, 0, local_meta, True, 1, None),
+            ("bounds over 16 bytes", base, _Y_BOUNDED, 0x18, global_meta, True, 1, 18),
+            ("misaligned", base, _Y_ROOT, 8, global_meta, True, 1, _STORE_ACCESS),
+            ("misaligned and refused", base, _Y_NO_W, 8, global_meta, True, 0, 18),
+            ("low RAM", 0x2_0000, _Y_ROOT, 0, global_meta, True, 1, _STORE_ACCESS),
+            ("device", 0x4000_0000, _Y_ROOT, 0, global_meta, True, 1, _STORE_ACCESS),
+            (
+                "carry to device",
+                0x3FFF_FFF0,
+                _Y_ROOT,
+                16,
+                global_meta,
+                True,
+                1,
+                _STORE_ACCESS,
+            ),
+            ("carry to DDR", 0x7FFF_F810, _Y_ROOT, 2032, global_meta, True, 1, None),
+            (
+                "borrow from DDR",
+                0x8000_07F0,
+                _Y_ROOT,
+                -2048,
+                global_meta,
+                True,
+                1,
+                _STORE_ACCESS,
+            ),
+            (
+                "high alias",
+                0x1000_8000_0000,
+                _Y_ROOT,
+                0,
+                global_meta,
+                True,
+                1,
+                _STORE_ACCESS,
+            ),
+        ]
+        for tag, case in enumerate(cases):
+            name, addr, auth, imm, meta, ctag, tag_out, cause = case
+            await dut_if.reset_dut()
+            dut_if.set_fu_ready(RS_MEM, True)
+            dut.i_trap_misaligned_accesses.value = 0
+            value = rvy_cap_model.pack(0x8030_0000, meta, ctag)
+            dut_if.drive_rs_dispatch(
+                rs_type=RS_MEM,
+                rob_tag=tag,
+                op=OP_SD,
+                src1_ready=True,
+                src1_value=rvy_cap_model.pack(addr, auth, True),
+                src2_ready=True,
+                src2_value=value,
+                src3_ready=True,
+                imm=imm,
+                use_imm=True,
+                mem_needs_sq=True,
+                mem_size=3,
+                mem_signed=False,
+                rm=1,
+            )
+            await dut_if.step()
+            dut_if.clear_rs_dispatch()
+            for _ in range(6):
+                await Timer(1, unit="ps")
+                issue = dut_if.read_rs_issue_for(RS_MEM)
+                if issue["valid"] and issue["rob_tag"] == tag:
+                    break
+                await dut_if.step()
+            else:
+                raise TimeoutError(name)
+            eff = addr + imm
+            assert int(dut.sq_effective_addr.value) == eff, name
+            assert int(dut.mem_iss_is_cap.value) == 1, name
+            assert bool(dut.store_issue_fire.value) == (cause is None), name
+            assert bool(dut.store_misalign_issue.value) == (cause is not None), name
+            if cause is None:
+                # The queue takes the granule as memory holds it, with the
+                # tag the authority allows.
+                update = int(dut.sq_data_update.value)
+                granule = update & ((1 << 129) - 1)
+                assert granule == (tag_out << 128) | (meta << 64) | 0x8030_0000, name
+            else:
+                await dut_if.step()
+                cdb = dut_if.read_cdb_output()
+                if not cdb.valid:
+                    cdb = await wait_for_cdb(dut_if)
+                assert cdb.tag == tag and cdb.exception, name
+                assert cdb.exc_cause == cause, f"{name}: {cdb.exc_cause}"
+                assert cdb.value == eff, name
+
+    # ------------------------------------------------------------------------
+    # LR.Y, SC.Y and AMOSWAP.Y: the LR, SC and AMOSWAP operations at capability
+    # width, with the same mark. They may use cached main memory only
+    # (riscv_pkg::pma_cap_atomic_ok).
+    # ------------------------------------------------------------------------
+    _Y_NO_R_W = _Y_ROOT & ~(
+        (1 << _Y_W) | (1 << _Y_SL) | (1 << _Y_R) | (1 << _Y_LM) | (1 << _Y_LG)
+    )
+
+    async def _capability_lq_atomic(
+        dut: Any,
+        dut_if: TomasuloInterface,
+        op: int,
+        base: int,
+        meta: int,
+        src2: int = 0,
+    ) -> tuple[bool, Any, int]:
+        """Dispatch an LR.Y or AMOSWAP.Y; return launched, its fault and its tag."""
+        await dut_if.reset_dut()
+        dut_if.set_fu_ready(RS_MEM, True)
+        dut.i_trap_misaligned_accesses.value = 0
+        dut.i_lq_mem_read_hi.value = 0
+        dut.i_lq_mem_read_ctag.value = 0
+        is_lr = op == OP_LR_W
+        req = AllocationRequest(
+            pc=0xB100, dest_reg=9, dest_valid=True, is_lr=is_lr, is_amo=not is_lr
+        )
+        tag = await dut_if.dispatch(req)
+        dut_if.drive_rs_dispatch(
+            rs_type=RS_MEM,
+            rob_tag=tag,
+            op=op,
+            src1_ready=True,
+            src1_value=rvy_cap_model.pack(base, meta, True),
+            src2_ready=True,
+            src2_value=src2,
+            src3_ready=True,
+            imm=0,
+            use_imm=True,
+            mem_size=3,
+            mem_signed=False,
+            rm=1,
+        )
+        await dut_if.step()
+        dut_if.clear_rs_dispatch()
+        for _ in range(30):
+            await Timer(1, unit="ps")
+            request = dut_if.read_lq_mem_request()
+            if request["en"]:
+                assert request["addr"] == base
+                assert int(dut.o_lq_mem_read_cap.value) == 1
+                return True, None, tag
+            seen = dut_if.read_cdb_output()
+            if seen.valid and seen.tag == tag:
+                return False, seen, tag
+            await dut_if.step()
+        raise TimeoutError("the capability atomic neither launched nor completed")
+
+    async def _respond_granule(
+        dut: Any, dut_if: TomasuloInterface, low: int, high: int, tag: int, cycles: int
+    ) -> None:
+        """Answer the launched read with one granule, {tag, high, low}."""
+        await dut_if.step()
+        dut.i_lq_mem_read_hi.value = high
+        dut.i_lq_mem_read_ctag.value = tag
+        dut_if.drive_lq_mem_response(low, dword=True)
+        for _ in range(cycles):
+            await dut_if.step()
+        dut_if.clear_lq_mem_response()
+        dut.i_lq_mem_read_hi.value = 0
+        dut.i_lq_mem_read_ctag.value = 0
+
+    @cocotb.test()
+    async def test_rvy_lr_y(dut: Any) -> None:
+        """LR.Y returns the granule and tag under its authority's load rules."""
+        dut_if, _model = await setup_test(dut)
+        base = 0x8000_1000
+        low, high = 0x0000_0000_8020_0040, rvy_cap_model.ROOT_META
+        # (authority, tag in memory, tag expected in the register)
+        for meta, mem_tag, expected_tag in [
+            (_Y_ROOT, 1, True),
+            (_Y_ROOT, 0, False),
+            (_Y_NO_C, 1, False),
+        ]:
+            launched, _cdb, tag = await _capability_lq_atomic(
+                dut, dut_if, OP_LR_W, base, meta
+            )
+            assert launched
+            await _respond_granule(dut, dut_if, low, high, mem_tag, 1)
+            cdb = dut_if.read_cdb_output()
+            if not (cdb.valid and cdb.tag == tag):
+                cdb = await wait_for_cdb(dut_if)
+            assert cdb.tag == tag and not cdb.exception
+            got = cdb.value
+            assert rvy_cap_model.addr_of(got) == low
+            assert rvy_cap_model.tag_of(got) == expected_tag, (
+                f"authority {meta:#x} tag {mem_tag}: got {got:#x}"
+            )
+            if meta == _Y_ROOT:
+                assert got == rvy_cap_model.pack(low, high, expected_tag)
+            # The reservation is the granule's address at doubleword size.
+            assert int(dut.u_lq.reservation_valid.value) == 1
+            assert int(dut.u_lq.reservation_addr.value) == base
+            assert int(dut.u_lq.reservation_size.value) == 3
+
+    @cocotb.test()
+    async def test_rvy_amoswap_y(dut: Any) -> None:
+        """AMOSWAP.Y writes cs2's granule and tag and returns the old granule."""
+        dut_if, _model = await setup_test(dut)
+        base = 0x8000_1000
+        old_low, old_high = 0x0000_0000_8020_0040, rvy_cap_model.ROOT_META
+        global_meta = rvy_cap_model.ROOT_META
+        local_meta = rvy_cap_model.ROOT_META & ~(1 << _Y_G)
+        cases = [
+            # name, authority, cs2 metadata, cs2 tag, stored tag, loaded tag
+            ("tagged", _Y_ROOT, global_meta, True, 1, True),
+            ("untagged cs2", _Y_ROOT, global_meta, False, 0, True),
+            ("no C", _Y_NO_C, global_meta, True, 0, False),
+            ("no SL, local", _Y_NO_SL, local_meta, True, 0, True),
+            ("no SL, global", _Y_NO_SL, global_meta, True, 1, True),
+        ]
+        for name, auth, meta, ctag, stored, loaded in cases:
+            cs2 = rvy_cap_model.pack(0x8030_0000, meta, ctag)
+            launched, _cdb, tag = await _capability_lq_atomic(
+                dut, dut_if, OP_AMOSWAP_W, base, auth, src2=cs2
+            )
+            assert launched, name
+            await _respond_granule(dut, dut_if, old_low, old_high, 1, 2)
+            write = None
+            for _ in range(6):
+                write = dut_if.read_amo_mem_write()
+                if write["en"]:
+                    break
+                await dut_if.step()
+            assert write is not None and write["en"], name
+            assert write["addr"] == base, name
+            assert write["data"] == 0x8030_0000, name
+            assert int(dut.o_amo_mem_write_cap.value) == 1, name
+            assert int(dut.o_amo_mem_write_hi.value) == meta, name
+            assert int(dut.o_amo_mem_write_ctag.value) == stored, name
+            # The wide result is selected while the memory port waits.
+            # It must stay invisible until the write is acknowledged.
+            for _ in range(3):
+                await dut_if.step()
+                assert dut_if.read_amo_mem_write() == write, name
+                assert not int(dut.u_lq.lq_data_valid.value), name
+                assert not any(lane.valid for lane in _read_cdb_lanes(dut)), name
+            dut_if.drive_amo_mem_write_done()
+            cdb = await wait_for_cdb(dut_if)
+            dut_if.clear_amo_mem_write_done()
+            assert cdb.tag == tag and not cdb.exception, name
+            assert rvy_cap_model.addr_of(cdb.value) == old_low, name
+            assert rvy_cap_model.tag_of(cdb.value) == loaded, name
+            if loaded:
+                assert cdb.value == rvy_cap_model.pack(old_low, old_high, True), name
+
+    @cocotb.test()
+    async def test_rvy_capability_atomic_faults(dut: Any) -> None:
+        """Capability atomics check 16 bytes, alignment and cached memory."""
+        dut_if, _model = await setup_test(dut)
+        ddr, low_ram = 0x8000_1000, 0x0002_0000
+        cases = [
+            # name, operation, base, authority, cause
+            ("lr.y in low RAM", OP_LR_W, low_ram, _Y_ROOT, _LOAD_ACCESS),
+            ("lr.y misaligned", OP_LR_W, ddr + 8, _Y_ROOT, _LOAD_ACCESS),
+            ("lr.y in a device window", OP_LR_W, 0x4000_0000, _Y_ROOT, _LOAD_ACCESS),
+            ("lr.y without R", OP_LR_W, ddr, _Y_NO_R, _CHERI_LOAD),
+            ("lr.y without R, misaligned", OP_LR_W, ddr + 8, _Y_NO_R, _CHERI_LOAD),
+            ("amoswap.y in low RAM", OP_AMOSWAP_W, low_ram, _Y_ROOT, _STORE_ACCESS),
+            ("amoswap.y misaligned", OP_AMOSWAP_W, ddr + 8, _Y_ROOT, _STORE_ACCESS),
+            ("amoswap.y without W", OP_AMOSWAP_W, ddr, _Y_NO_W, _CHERI_STORE),
+            ("amoswap.y without R", OP_AMOSWAP_W, ddr, _Y_NO_R, _CHERI_STORE),
+        ]
+        for name, op, base, meta, cause in cases:
+            launched, cdb, _tag = await _capability_lq_atomic(
+                dut, dut_if, op, base, meta
+            )
+            assert not launched, name
+            assert cdb.exception and cdb.exc_cause == cause, f"{name}: {cdb.exc_cause}"
+            assert cdb.value == base, name
+
+    @cocotb.test()
+    async def test_rvy_sc_y(dut: Any) -> None:
+        """SC.Y takes the granule and stored tag into its queue entry, or faults."""
+        dut_if, _model = await setup_test(dut)
+        base = 0x8000_1000
+        global_meta = rvy_cap_model.ROOT_META
+        cases = [
+            # name, base, authority, stored tag out, cause
+            ("tagged", base, _Y_ROOT, 1, None),
+            ("no C", base, _Y_NO_C, 0, None),
+            ("in low RAM", 0x2_0000, _Y_ROOT, 1, _STORE_ACCESS),
+            ("misaligned", base + 8, _Y_ROOT, 1, _STORE_ACCESS),
+            ("without W", base, _Y_NO_W, 0, 18),
+        ]
+        for tag, (name, addr, auth, tag_out, cause) in enumerate(cases):
+            await dut_if.reset_dut()
+            dut_if.set_fu_ready(RS_MEM, True)
+            dut.i_trap_misaligned_accesses.value = 0
+            dut_if.drive_rs_dispatch(
+                rs_type=RS_MEM,
+                rob_tag=tag,
+                op=OP_SC_W,
+                src1_ready=True,
+                src1_value=rvy_cap_model.pack(addr, auth, True),
+                src2_ready=True,
+                src2_value=rvy_cap_model.pack(0x8030_0000, global_meta, True),
+                src3_ready=True,
+                imm=0,
+                use_imm=True,
+                mem_needs_sq=True,
+                mem_size=3,
+                mem_signed=False,
+                rm=1,
+            )
+            await dut_if.step()
+            dut_if.clear_rs_dispatch()
+            for _ in range(6):
+                await Timer(1, unit="ps")
+                issue = dut_if.read_rs_issue_for(RS_MEM)
+                if issue["valid"] and issue["rob_tag"] == tag:
+                    break
+                await dut_if.step()
+            else:
+                raise TimeoutError(name)
+            assert int(dut.mem_iss_is_cap.value) == 1, name
+            assert bool(dut.store_misalign_issue.value) == (cause is not None), name
+            if cause is None:
+                update = int(dut.sq_data_update.value)
+                granule = update & ((1 << 129) - 1)
+                assert (
+                    granule == (tag_out << 128) | (global_meta << 64) | 0x8030_0000
+                ), name
+                # The page rules see the tag the SC.Y would store.
+                assert int(dut.mem_iss_y_store_tag.value) == tag_out, name
+            else:
+                await dut_if.step()
+                cdb = dut_if.read_cdb_output()
+                if not cdb.valid:
+                    cdb = await wait_for_cdb(dut_if)
+                assert cdb.tag == tag and cdb.exception, name
+                assert cdb.exc_cause == cause, f"{name}: {cdb.exc_cause}"
+                assert cdb.value == addr, name
+
+    @cocotb.test()
+    async def test_rvy_amoswap_y_page_bits(dut: Any) -> None:
+        """AMOSWAP.Y gives the page rules both its stored tag and its load C."""
+        dut_if, _model = await setup_test(dut)
+        await dut_if.reset_dut()
+        dut_if.set_fu_ready(RS_MEM, True)
+        tag = await dut_if.dispatch(
+            AllocationRequest(pc=0xB200, dest_reg=9, dest_valid=True, is_amo=True)
+        )
+        dut_if.drive_rs_dispatch(
+            rs_type=RS_MEM,
+            rob_tag=tag,
+            op=OP_AMOSWAP_W,
+            src1_ready=True,
+            src1_value=rvy_cap_model.pack(0x8000_1000, _Y_ROOT, True),
+            src2_ready=True,
+            src2_value=rvy_cap_model.pack(0x8030_0000, rvy_cap_model.ROOT_META, True),
+            src3_ready=True,
+            imm=0,
+            use_imm=True,
+            mem_size=3,
+            mem_signed=False,
+            rm=1,
+        )
+        await dut_if.step()
+        dut_if.clear_rs_dispatch()
+        for _ in range(6):
+            await Timer(1, unit="ps")
+            issue = dut_if.read_rs_issue_for(RS_MEM)
+            if issue["valid"] and issue["rob_tag"] == tag:
+                break
+            await dut_if.step()
+        else:
+            raise TimeoutError("AMOSWAP.Y did not issue")
+        assert int(dut.mem_iss_y_cap.value) == 1
+        assert int(dut.mem_iss_y_store_tag.value) == 1
+        assert int(dut.mem_iss_y_load_c.value) == 1
+
+    # ------------------------------------------------------------------------
+    # A capability load keeps the tag of a tagged capability
+    # with malformed metadata; the register value carries the malformed flag
+    # in its derived fields, and every access it authorises faults.
+    # ------------------------------------------------------------------------
+    @cocotb.test()
+    async def test_rvy_malformed_capability_load_keeps_tag(dut: Any) -> None:
+        """LY and LR.Y keep a malformed capability's tag; using it faults.
+
+        The test bench is memory: it answers each load with a tagged
+        capability whose metadata fails integrity (a reserved bit set), which
+        no store of this hart can create. The register value must equal the
+        model's packing of it, tag set and malformed flag set, and the CDB
+        well-formedness check (derived fields equal those of the metadata)
+        must hold. A load and a store through it take the CHERI faults.
+        """
+        dut_if, _model = await setup_test(dut)
+        base = 0x8000_1000
+        low = 0x0000_0000_8020_0040
+        malformed_meta = rvy_cap_model.ROOT_META | (1 << 53)
+        assert rvy_cap_model.decode(low, malformed_meta).malformed
+        expected = rvy_cap_model.pack(low, malformed_meta, True)
+        assert rvy_cap_model.tag_of(expected)
+        assert (expected >> 129) & 1 != (rvy_cap_model.pack(0, 0, False) >> 129) & 1
+        values = []
+        # LY.
+        launched, _cdb, tag = await _capability_load(dut, dut_if, base, _Y_ROOT, 0)
+        assert launched
+        await dut_if.step()
+        dut.i_lq_mem_read_hi.value = malformed_meta
+        dut.i_lq_mem_read_ctag.value = 1
+        dut_if.drive_lq_mem_response(low, dword=True)
+        await dut_if.step()
+        dut_if.clear_lq_mem_response()
+        dut.i_lq_mem_read_hi.value = 0
+        dut.i_lq_mem_read_ctag.value = 0
+        cdb = dut_if.read_cdb_output()
+        if not (cdb.valid and cdb.tag == tag):
+            cdb = await wait_for_cdb(dut_if)
+        assert cdb.tag == tag and not cdb.exception
+        values.append(("ly", cdb.value))
+        # The wrapper's CDB value checks watch the registered broadcast, one
+        # edge after o_cdb, and only out of reset: take that edge before the
+        # next case resets the wrapper.
+        await dut_if.step()
+        # LR.Y.
+        launched, _cdb, tag = await _capability_lq_atomic(
+            dut, dut_if, OP_LR_W, base, _Y_ROOT
+        )
+        assert launched
+        await _respond_granule(dut, dut_if, low, malformed_meta, 1, 1)
+        cdb = dut_if.read_cdb_output()
+        if not (cdb.valid and cdb.tag == tag):
+            cdb = await wait_for_cdb(dut_if)
+        assert cdb.tag == tag and not cdb.exception
+        values.append(("lr.y", cdb.value))
+        await dut_if.step()
+        for name, value in values:
+            assert value == expected, f"{name}: got {value:#x}, expected {expected:#x}"
+        # Every access through it faults: a load, and a store.
+        value = values[0][1]
+        await dut_if.reset_dut()
+        dut_if.set_fu_ready(RS_MEM, True)
+        dut.i_trap_misaligned_accesses.value = 0
+        tag = await dut_if.dispatch(make_int_req(pc=0xB004, rd=9))
+        dut_if.drive_rs_dispatch(
+            rs_type=RS_MEM,
+            rob_tag=tag,
+            op=OP_LW,
+            src1_ready=True,
+            src1_value=value,
+            src2_ready=True,
+            src3_ready=True,
+            imm=0,
+            use_imm=True,
+            mem_size=2,
+            mem_signed=False,
+        )
+        await dut_if.step()
+        dut_if.clear_rs_dispatch()
+        hit: CdbBroadcast | None = None
+        for _ in range(12):
+            await Timer(1, unit="ps")
+            assert not dut_if.read_lq_mem_request()["en"], "load through it launched"
+            seen = dut_if.read_cdb_output()
+            if seen.valid and seen.tag == tag:
+                hit = seen
+                break
+            await dut_if.step()
+        assert hit is not None and hit.exception and hit.exc_cause == _CHERI_LOAD
+        assert hit.value == low
+        await dut_if.reset_dut()
+        dut_if.set_fu_ready(RS_MEM, True)
+        issue = await present_store_via_mem_rs(
+            dut_if,
+            tag=3,
+            base_addr=value,
+            store_data=0x1234,
+            imm=0,
+            op=OP_SD,
+            mem_size=3,
+        )
+        assert issue["src1_value"] == value
+        assert bool(dut.mem_iss_cheri_fault.value)
+        await dut_if.step()
+        cdb = dut_if.read_cdb_output()
+        if not cdb.valid:
+            cdb = await wait_for_cdb(dut_if)
+        assert cdb.tag == 3 and cdb.exception and cdb.exc_cause == _CHERI_STORE
+
+    async def _step_legal_probe(
+        bus: TomasuloInterface, load: int, addr: int, previous: int | None
+    ) -> int | None:
+        """Only the legal load can probe. Return other data after its verdict."""
+        req = bus.read_lq_mem_request()
+        if req["en"]:
+            assert bus.dut.u_lq.probe_launch_fire.value
+            assert req["tag"] == load and req["addr"] == addr
+        await bus.step()
+        bus.clear_lq_mem_response()
+        if previous is not None:
+            bus.drive_lq_mem_response(
+                0x1234_5678, cached=True, dword=True, slot=previous
+            )
+        return req["id"] if req["en"] else None
+
+    @cocotb.test()
+    async def test_rvy_forwarded_granule(dut: Any) -> None:
+        """An uncommitted SY forwards the granule under the LY's load rules."""
+        bus, _ = await setup_test(dut)
+        addr = 0x8000_1020
+        value = rvy_cap_model.pack(0x8000_5078, _Y_ROOT, True)
+        for auth, tag_out in ((_Y_ROOT, True), (_Y_NO_C, False)):
+            await bus.reset_dut()
+            bus.set_commit_hold(True)
+            bus.set_fu_ready(RS_MEM, True)
+            store = await bus.dispatch(make_store_req())
+            load = await bus.dispatch(make_int_req(pc=0x1004))
+            for op, tag, meta in ((OP_SD, store, _Y_ROOT), (OP_LW, load, auth)):
+                bus.drive_rs_dispatch(
+                    rs_type=RS_MEM,
+                    rob_tag=tag,
+                    op=op,
+                    src1_ready=True,
+                    src1_value=rvy_cap_model.pack(addr, meta, True),
+                    src2_ready=True,
+                    src2_value=value,
+                    src3_ready=True,
+                    mem_needs_sq=op == OP_SD,
+                    mem_size=3,
+                    mem_signed=False,
+                    use_imm=True,
+                    rm=1,
+                )
+                await bus.step()
+                bus.clear_rs_dispatch()
+            probe = None
+            replies = []
+            for _ in range(16):
+                await Timer(1, unit="ps")
+                assert not bus.read_sq_mem_write()["en"]
+                for lane in _read_cdb_lanes(dut):
+                    if lane.valid:
+                        replies.append((lane.tag, lane.exception, lane.value))
+                probe = await _step_legal_probe(bus, load, addr, probe)
+            expected = rvy_cap_model.pack(0x8000_5078, _Y_ROOT, tag_out)
+            assert replies == [(load, False, expected)]
+
+    @cocotb.test()
+    async def test_rvy_refusal_replay(dut: Any) -> None:
+        """Kill a refused load on its answer and replay it beside a same-address store."""
+        bus, _ = await setup_test(dut)
+        addr = 0x8000_1020
+        for store_first in (False, True):
+            await bus.reset_dut()
+            bus.set_commit_hold(True)
+            bus.set_fu_ready(RS_MEM, True)
+            for kill in (True, False):
+                # Allocate in age order. Resolve the store first in both cases
+                # so that its data is ready when the refused load probes.
+                if store_first:
+                    store = await bus.dispatch(make_store_req())
+                    load = await bus.dispatch(make_int_req(pc=0x1004))
+                else:
+                    load = await bus.dispatch(make_int_req())
+                    store = await bus.dispatch(make_store_req(pc=0x1004))
+                await issue_sw_via_mem_rs(bus, store, addr, 0xBAD0_F00D)
+                assert int(dut.u_sq.sq_data_valid.value)
+                bus.drive_rs_dispatch(
+                    rs_type=RS_MEM,
+                    rob_tag=load,
+                    op=OP_LW,
+                    src1_ready=True,
+                    src1_value=rvy_cap_model.pack(addr, _Y_BOUNDED, True),
+                    src2_ready=True,
+                    src3_ready=True,
+                    mem_size=2,
+                    mem_signed=False,
+                    use_imm=True,
+                )
+                await bus.step()
+                bus.clear_rs_dispatch()
+                waited = 0
+                for _ in range(10):
+                    await Timer(1, unit="ps")
+                    assert not bus.read_lq_mem_request()["en"]
+                    assert not any(lane.valid for lane in _read_cdb_lanes(dut))
+                    if bus.read_rs_issue_for(RS_MEM)["valid"]:
+                        break
+                    waited += int(dut.mem_auth_wait.value)
+                    await bus.step()
+                else:
+                    raise TimeoutError("refused load did not issue")
+                assert waited == 1
+                assert int(dut.mem_iss_cheri_fault.value)
+                if kill:
+                    bus.drive_flush_all()
+                await bus.step()
+                bus.clear_flush_all()
+                replies = []
+                for _ in range(12):
+                    await Timer(1, unit="ps")
+                    assert not bus.read_lq_mem_request()["en"]
+                    assert not bus.read_sq_mem_write()["en"]
+                    for seen in _read_cdb_lanes(dut):
+                        if seen.valid:
+                            replies.append(
+                                (seen.tag, seen.exception, seen.exc_cause, seen.value)
+                            )
+                    await bus.step()
+                assert replies == ([] if kill else [(load, True, _CHERI_LOAD, addr)])
+
+    @cocotb.test()
+    async def test_rvy_refused_store_blocks_forward(dut: Any) -> None:
+        """An older refused store cannot feed a same-address load before squash."""
+        bus, _ = await setup_test(dut)
+        addr = 0x8000_1020
+        bus.set_commit_hold(True)
+        bus.set_fu_ready(RS_MEM, True)
+        store = await bus.dispatch(make_store_req())
+        load = await bus.dispatch(make_int_req(pc=0x1004))
+        await present_store_via_mem_rs(
+            bus, store, rvy_cap_model.pack(addr, _Y_BOUNDED, True), 0xBAD0_F00D
+        )
+        assert int(dut.mem_iss_cheri_fault.value)
+        bus.drive_rs_dispatch(
+            rs_type=RS_MEM,
+            rob_tag=load,
+            op=OP_LW,
+            src1_ready=True,
+            src1_value=ybase(addr),
+            src2_ready=True,
+            src3_ready=True,
+            mem_size=2,
+            mem_signed=False,
+            use_imm=True,
+        )
+        await bus.step()
+        bus.clear_rs_dispatch()
+        probe = None
+        replies = []
+        load_issued = False
+        for _ in range(16):
+            await Timer(1, unit="ps")
+            issue = bus.read_rs_issue_for(RS_MEM)
+            load_issued |= bool(issue["valid"] and issue["rob_tag"] == load)
+            assert not int(dut.u_sq.sq_data_valid.value)
+            assert not ((int(dut.sq_forward.value) >> VAL_W) & 1)
+            assert not bus.read_sq_mem_write()["en"]
+            for seen in _read_cdb_lanes(dut):
+                if seen.valid:
+                    replies.append(
+                        (seen.tag, seen.exception, seen.exc_cause, seen.value)
+                    )
+            probe = await _step_legal_probe(bus, load, addr, probe)
+        assert load_issued
+        assert replies == [(store, True, _CHERI_STORE, addr)]
+
+    @cocotb.test()
+    async def test_rvy_refused_translation(dut: Any) -> None:
+        """A bounds fault takes precedence over a walk and over misalignment."""
+        bus, _ = await setup_test(dut)
+        for is_store, cap in (
+            (True, True),
+            (False, True),
+            (True, False),
+            (False, False),
+        ):
+            await bus.reset_dut()
+            dut.i_translation_active.value = 1
+            dut.i_trap_misaligned_accesses.value = 1
+            bus.set_commit_hold(True)
+            bus.set_fu_ready(RS_MEM, True)
+            addr = 0x8000_101F
+            tag = await bus.dispatch(make_store_req() if is_store else make_int_req())
+            bus.drive_rs_dispatch(
+                rs_type=RS_MEM,
+                rob_tag=tag,
+                op=OP_SW if is_store else OP_LW,
+                src1_ready=True,
+                src1_value=rvy_cap_model.pack(addr, _Y_BOUNDED, True),
+                src2_ready=True,
+                src2_value=0xBAD0_F00D,
+                src3_ready=True,
+                mem_needs_sq=is_store,
+                mem_size=3 if cap else 2,
+                rm=int(cap),
+                mem_signed=False,
+                use_imm=True,
+            )
+            await bus.step()
+            bus.clear_rs_dispatch()
+            replies = []
+            pending = False
+            for _ in range(18):
+                await Timer(1, unit="ps")
+                assert not int(dut.mem_auth_wait.value)
+                if int(dut.dmmu_iss_valid.value):
+                    assert int(dut.mem_range_pending.value)
+                    assert bool(dut.mem_iss_cap_fault.value) == cap
+                    pending = True
+                assert not int(dut.o_walk_req_valid.value)
+                assert not int(dut.u_sq.sq_data_valid.value)
+                assert not bus.read_lq_mem_request()["en"]
+                assert not bus.read_sq_mem_write()["en"]
+                for seen in _read_cdb_lanes(dut):
+                    if seen.valid:
+                        replies.append(
+                            (seen.tag, seen.exception, seen.exc_cause, seen.value)
+                        )
+                await bus.step()
+            assert pending
+            cause = _CHERI_STORE if is_store else _CHERI_LOAD
+            assert replies == [(tag, True, cause, addr)]
+
+    @cocotb.test()
+    async def test_rvy_translated_cap_region(dut: Any) -> None:
+        """A store page fault, a local RAM refusal and a stale read retain the VA."""
+        bus, _ = await setup_test(dut)
+        va = 0x4000_1020
+        # The wrapper's default local RAM has no tags. With Y clear, a
+        # tagged store first takes CHERI Store/AMO Page Fault (CDB code 20).
+        # A stale read generation (CDB code 19) comes after a local
+        # RAM access fault. The same generation on DDR takes code 19.
+        for store, ppn, field, cause in (
+            (True, 0x10, 0, 20),
+            (True, 0x10, 8, _STORE_ACCESS),
+            (False, 0x10, 8, _LOAD_ACCESS),
+            (False, 0x10, 15, _LOAD_ACCESS),
+            (False, 0x80000, 15, 19),
+            (False, 0x80000, 0, None),
+            (False, 0x80000, 8, None),
+        ):
+            await bus.reset_dut()
+            bus.set_commit_hold(True)
+            bus.set_fu_ready(RS_MEM, True)
+            dut.i_translation_active.value = 1
+            dut.i_mmu_yrge.value = int(field == 15)
+            dut.i_mmu_syrg.value = 0
+            dut.i_walk_req_ready.value = 1
+            tag = await bus.dispatch(make_store_req() if store else make_int_req())
+            bus.drive_rs_dispatch(
+                rs_type=RS_MEM,
+                rob_tag=tag,
+                op=OP_SD if store else OP_LW,
+                src1_ready=True,
+                src1_value=ybase(va),
+                src2_ready=True,
+                src2_value=ybase(0xABCD),
+                src3_ready=True,
+                mem_needs_sq=store,
+                mem_size=3,
+                mem_signed=False,
+                use_imm=True,
+                rm=1,
+            )
+            await bus.step()
+            bus.clear_rs_dispatch()
+            for _ in range(10):
+                await Timer(1, unit="ps")
+                if int(dut.o_walk_req_valid.value):
+                    break
+                await bus.step()
+            else:
+                raise TimeoutError("no translation request")
+            assert int(dut.o_walk_vpn.value) == va >> 12
+            await bus.step()
+            dut.i_walk_resp.value = pack_struct(
+                PTW_RESP_FIELDS,
+                {"vpn": va >> 12, "ppn": ppn, "perm_r": 1, "perm_w": 1, "perm_d": 1},
+            )
+            dut.i_walk_resp_rvy.value = field
+            dut.i_walk_resp_valid.value = 1
+            await bus.step()
+            dut.i_walk_resp_valid.value = 0
+            dut.i_walk_resp_rvy.value = 0
+            requested = False
+            for _ in range(18):
+                await Timer(1, unit="ps")
+                assert not bus.read_sq_mem_write()["en"]
+                assert not int(dut.u_sq.sq_data_valid.value)
+                bus.clear_lq_mem_response()
+                request = bus.read_lq_mem_request()
+                if request["en"]:
+                    assert not requested and cause is None
+                    assert request["addr"] == (ppn << 12) + (va & 0xFFF)
+                    requested = True
+                    await bus.step()
+                    dut.i_lq_mem_read_ctag.value = 1
+                    dut.i_lq_mem_read_hi.value = _Y_ROOT
+                    bus.drive_lq_mem_response(0xABCD, dword=True)
+                else:
+                    replies = [c for c in _read_cdb_lanes(dut) if c.valid]
+                    if replies:
+                        (reply,) = replies
+                        assert reply.tag == tag and reply.exception == (
+                            cause is not None
+                        )
+                        if cause is None:
+                            assert requested
+                            assert reply.value == rvy_cap_model.pack(
+                                0xABCD, _Y_ROOT, bool(field)
+                            )
+                        else:
+                            assert (reply.exc_cause, reply.value) == (cause, va)
+                        break
+                await bus.step()
+            else:
+                raise TimeoutError("no translated capability result")
+
+
+if RVY_HYBRID:
+
+    @cocotb.test()
+    async def test_rvy_integer_ddc_wait(dut: Any) -> None:
+        """Hide pending masked stores and reuse a flushed slot for a halfword."""
+        bus, _ = await setup_test(dut)
+        writes: list[dict] = []
+        cocotb.start_soon(_watch_sq(bus, writes))
+        for finite, offset, refused, kill in (
+            (False, 32, False, False),
+            (True, 28, False, False),
+            (True, 30, True, False),
+            (True, 28, False, True),
+            (True, 30, True, True),
+        ):
+            await bus.reset_dut()
+            writes.clear()
+            bus.set_commit_hold(True)
+            bus.set_fu_ready(RS_MEM, True)
+            base, top = (0x8000_1000, 0x8000_1020) if finite else (0, 1 << 64)
+            # yacc_t with two identical candidates, a_hi clear and both R and W.
+            ddc = top
+            for field, width in (
+                (base, 64),
+                (top, 65),
+                (top, 65),
+                (base, 64),
+                (base, 64),
+            ):
+                ddc = (ddc << width) | field
+            dut.i_rvy_ddc_acc.value = (ddc << 5) | 0b01110 | int(not finite)
+            dut.i_rvy_int_mode.value = 1
+            dut.i_mmu_pm_mode.value = 3
+            tag = await bus.dispatch(make_store_req())
+            bus.drive_rs_dispatch(
+                rs_type=RS_MEM,
+                rob_tag=tag,
+                op=OP_SW,
+                src1_ready=True,
+                src1_value=0xFFFF_0000_8000_1000,
+                src2_ready=True,
+                src2_value=0xBAD0_F00D,
+                src3_ready=True,
+                imm=offset,
+                mem_needs_sq=True,
+                mem_size=2,
+                mem_signed=False,
+                use_imm=True,
+            )
+            await bus.step()
+            bus.clear_rs_dispatch()
+            slot = None
+            waited = 0
+            for _ in range(8):
+                await Timer(1, unit="ps")
+                if bus.read_rs_issue_for(RS_MEM)["valid"]:
+                    break
+                if int(dut.mem_auth_wait.value):
+                    waited += 1
+                    assert int(dut.sq_addr_update_capture_valid.value)
+                    assert int(dut.u_sq.sq_data_we.value)
+                    slot = int(dut.u_sq.sq_data_wr_idx.value)
+                    assert not int(dut.u_sq.sq_data_valid.value)
+                    assert not bus.read_sq_mem_write()["en"]
+                await bus.step()
+            else:
+                raise TimeoutError("integer store did not issue")
+            assert not int(dut.u_sq.sq_addr_valid.value)
+            assert not int(dut.u_sq.sq_data_valid.value)
+            assert waited == int(finite)
+            assert bool(dut.mem_iss_cheri_fault.value) == refused
+            if kill:
+                bus.drive_flush_all()
+            await bus.step()
+            bus.clear_flush_all()
+            visible = not (kill or refused)
+            assert bool(dut.u_sq.sq_data_valid.value) == visible
+            assert bool(dut.u_sq.sq_addr_valid.value) == visible
+            if kill:
+                for _ in range(6):
+                    await Timer(1, unit="ps")
+                    assert not bus.read_sq_mem_write()["en"]
+                    assert not any(lane.valid for lane in _read_cdb_lanes(dut))
+                    await bus.step()
+
+                # No reset. Reuse the hidden word's slot at the last legal
+                # halfword. Check both reads of the entire row, including the
+                # unstrobed bytes, before allowing the replacement to drain.
+                assert slot is not None
+                copies = (dut.u_sq.u_sq_data_fwd, dut.u_sq.u_sq_data_drain)
+                for copy in copies:
+                    assert int(copy.ram[slot].value) == 0xBAD0_F00D
+                replacement = await bus.dispatch(make_store_req(pc=0x1004))
+                await present_store_via_mem_rs(
+                    bus,
+                    tag=replacement,
+                    base_addr=0xFFFF_0000_8000_1000,
+                    store_data=0xCAFE,
+                    imm=30,
+                    op=OP_SH,
+                    mem_size=1,
+                )
+                assert not int(dut.mem_iss_cheri_fault.value)
+                assert int(dut.u_sq.sq_data_wr_idx.value) == slot
+                assert not int(dut.u_sq.sq_data_valid.value)
+                await bus.step()
+                assert int(dut.u_sq.sq_data_valid.value) == 1 << slot
+                for copy in copies:
+                    assert int(copy.ram[slot].value) == 0xCAFE
+                assert not (int(dut.u_sq.sq_is_cap.value) & (1 << slot))
+                assert not writes
+                bus.set_commit_hold(False)
+                await _complete_sq_write(bus, writes)
+                assert len(writes) == 1
+                assert writes[0]["addr"] == base + 30
+                assert writes[0]["byte_en"] == 0xC0
+                assert writes[0]["data"] == 0xCAFE_CAFE_CAFE_CAFE

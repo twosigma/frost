@@ -46,9 +46,14 @@ module coherence_l1d #(
     input logic i_read_ready,
     output logic [2:0] o_read_id,
     output logic [63:0] o_read_data,
+    output logic [63:0] o_read_hi,
+    output logic o_read_ctag,
     output logic o_read_error,
     input logic [7:0] i_write_mask,
     input logic [63:0] i_write_data,
+    input logic i_write_cap,
+    input logic [63:0] i_write_hi,
+    input logic i_write_ctag,
     input logic i_write_atomic,
     input logic i_write_sc,
     // The hart-cache harness drives no cbo.zero writes and no full-line
@@ -99,28 +104,28 @@ module coherence_l1d #(
     output logic o_cut_release,
     output logic [MISSES-1:0] o_d_valid,
     input logic [MISSES-1:0] i_d_ready,
-    output logic [MISSES-1:0][ADDR_WIDTH+311:0] o_d,
+    output logic [MISSES-1:0][ADDR_WIDTH+coherence_pkg::ChDBits-1:0] o_d,
     input logic i_p_valid,
     output logic o_p_ready,
-    input logic [ADDR_WIDTH+29:0] i_p,
+    input logic [ADDR_WIDTH+coherence_pkg::ChPBits-1:0] i_p,
     output logic o_r_valid,
     input logic i_r_ready,
-    output logic [ADDR_WIDTH+274:0] o_r,
+    output logic [ADDR_WIDTH+coherence_pkg::ChRBits-1:0] o_r,
     output logic o_w_valid,
     input logic i_w_ready,
-    output logic [ADDR_WIDTH+259:0] o_w,
+    output logic [ADDR_WIDTH+coherence_pkg::ChWBits-1:0] o_w,
     input logic i_wa_valid,
     output logic o_wa_ready,
-    input logic [ADDR_WIDTH+10:0] i_wa,
+    input logic [ADDR_WIDTH+coherence_pkg::ChWaBits-1:0] i_wa,
     input logic i_g_valid,
     output logic o_g_ready,
-    input logic [ADDR_WIDTH+274:0] i_g,
+    input logic [ADDR_WIDTH+coherence_pkg::ChGBits-1:0] i_g,
     output logic [MISSES-1:0] o_c_valid,
     input logic [MISSES-1:0] i_c_ready,
-    output logic [MISSES-1:0][ADDR_WIDTH+17:0] o_c,
+    output logic [MISSES-1:0][ADDR_WIDTH+coherence_pkg::ChCBits-1:0] o_c,
     input logic i_u_valid,
     output logic o_u_ready,
-    input logic [ADDR_WIDTH+14:0] i_u,
+    input logic [ADDR_WIDTH+coherence_pkg::ChUBits-1:0] i_u,
 `ifdef COH_MAINT_OWNED
     input logic [63:0] i_maint_first,
     i_maint_final,
@@ -270,6 +275,8 @@ module coherence_l1d #(
   assign o_read_valid = 0;
   assign o_read_id = 0;
   assign o_read_data = 0;
+  assign o_read_hi = 0;
+  assign o_read_ctag = 0;
   assign o_read_error = 0;
   assign o_sc_ready = 0;
   assign o_sc_result_valid = 0;

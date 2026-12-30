@@ -41,6 +41,8 @@ from cocotb.clock import Clock
 from cocotb.handle import Immediate
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge, Timer
 
+from config import RVY, RVY_HYBRID
+
 PORT_A_PERIOD_NS = 40
 PORT_B_PERIOD_NS = 10
 WORD_COUNT = 16
@@ -126,13 +128,28 @@ def _expected_compressed_control(parcel: int) -> bool:
 
 
 def _expected_native_serialize(parcel: int) -> bool:
-    """SYSTEM funct3=100 is pairable; other SYSTEM, MISC-MEM and AMO are not."""
+    """SYSTEM funct3=100 is pairable; other SYSTEM, MISC-MEM and AMO are not.
+
+    In an RVY build the capability atomics (OPC_RVY_A, funct3 011) are AMOs, and
+    in a Zyhybrid build YMODESW (funct3 000, rd x0) is a FENCE.I.
+    """
     opcode = parcel & 0x7F
     funct3 = (parcel >> 12) & 0x7
-    return (opcode == _GENERATOR.OPC_CSR and funct3 != 0b100) or opcode in {
-        _GENERATOR.OPC_MISC_MEM,
-        _GENERATOR.OPC_AMO,
-    }
+    # From the build's own defines, not the generator's.
+    rvy_serialize = (
+        RVY
+        and opcode == 0x7B
+        and (funct3 == 0b011 or (RVY_HYBRID and parcel & 0x7F80 == 0))
+    )
+    return (
+        (opcode == _GENERATOR.OPC_CSR and funct3 != 0b100)
+        or opcode
+        in {
+            _GENERATOR.OPC_MISC_MEM,
+            _GENERATOR.OPC_AMO,
+        }
+        or rvy_serialize
+    )
 
 
 def _expected_allows_slot2_after_hi(word: int) -> int:

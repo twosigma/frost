@@ -456,7 +456,13 @@ def normalized_case(case, staged):
     capabilities = case.get("capabilities") if isinstance(case, dict) else None
     if not isinstance(capabilities, dict):
         return case
-    older = asdict(Features()).keys() - {"has_deep_ras", "has_ddr31_alias", "has_zvvm"}
+    older = asdict(Features()).keys() - {
+        "has_deep_ras",
+        "has_ddr31_alias",
+        "has_zvvm",
+        "has_rvy",
+        "has_rvy_hybrid",
+    }
     options = {"has_rolling", "has_dot_pair", "has_bf16"}
     if capabilities.keys() | options == older:
         require(
@@ -606,6 +612,10 @@ def capabilities(root):
         has_ddr31_alias=has_ddr31_alias(files[NARROW[0]]),
         has_zvvm=reads(NARROW[0], *MATRIX_OPTIONS)
         and "zvvm_datapaths" in bare(files[NARROW[0]]),
+        has_rvy=bool(re.search(r"`ifdef\s+FROST_RVY\b", bare(files[NARROW[0]]))),
+        has_rvy_hybrid=bool(
+            re.search(r"`ifdef\s+FROST_RVY_HYBRID\b", bare(files[NARROW[0]]))
+        ),
     )
     for owner in ("platform_top", "cpu_top", "frost_cluster_memory"):
         require(param(owner, "L2_VECTOR_PREFETCH_INFLIGHT") == f.has_vector, owner)
@@ -737,6 +747,42 @@ def expected_counts(c, f):
         input_bits, output_bits = DDR31_ADDRESS_BITS[c.h]
         bi += input_bits
         bo += output_bits
+    if c.rvy in (1, 2):
+        if c.h == 2:
+            ni += 4
+            no += 7
+            bi += 195
+            bo += 198
+        elif c.h == 3:
+            ni += 1
+            no += 1
+            bi += 73
+            bo += 77
+        elif c.h == 4:
+            user_delta = c.beat // 16 - 1
+            ni += 1
+            no += 1
+            bi += 66 + 2 * user_delta
+            bo += 66 + 3 * user_delta
+        elif c.h == 5:
+            ni += 6
+            no += 9
+            bi += 212
+            bo += 214
+        elif c.h == 6:
+            bi += 90
+            bo += 90
+            if c.rvy == 2:
+                ni += 3
+                bi += 394
+        elif c.h == 8 and c.rvy == 2:
+            ni += 1
+            bi += 1
+        elif c.h == 9:
+            ni += 9
+            no += 6
+            bi += 200
+            bo += 152
     return ni, no, bi - 192 * c.strict - 256 * (c.beat == 32), bo - 288 * (c.beat == 32)
 
 
@@ -882,12 +928,15 @@ def associations(c, f, modules, text, defines):
         )
     require(
         sum(len(v["ports"]) for v in result.values())
-        == (0, 122, 192, 92, 88, 339, 100, 201, 219, 184)[c.h]
+        == (0, 122, 203, 94, 90, 356, 100, 201, 219, 209)[c.h]
         + (2 if f.has_keys and c.h in (2, 5) else 0)
         + (1 if f.has_filter and c.h == 9 else 0)
         + (1 if f.has_vector_events and c.h == 6 else 0)
         + (1 if f.has_uncached_pbmt and c.h in (2, 5, 6) else 0)
-        + (2 if f.has_uncached_pbmt and c.h == 9 else 0),
+        + (2 if f.has_uncached_pbmt and c.h == 9 else 0)
+        + (1 if c.rvy in (1, 2) and c.h in (1, 2, 5, 7, 8) else 0)
+        + (3 if c.rvy == 2 and c.h == 6 else 0)
+        + (1 if c.rvy == 2 and c.h == 8 else 0),
         "direct ports",
     )
     return result
@@ -1157,6 +1206,9 @@ def glue(root, c, text, defines):
     for target in HART_ASSIGNS:
         pattern = rf"\bassign\s+{re.escape(target)}\s*=[^;]*;"
         found = [re.findall(pattern, body) for body in (hart, view)]
+        if target == "fetch_pa0_is_cached" and "FROST_RVY=1" in defines:
+            match(len(found[0]) == len(found[1]) == 0, target)
+            continue
         match(
             len(found[0]) == len(found[1]) == 1
             and statements(found[0][0]) == statements(found[1][0]),
@@ -1232,6 +1284,10 @@ def owner_checks(c, f, plan):
         checks[c.top]["+".join(f"$bits({n})" for n in names)] = total
     if f.has_pairing:
         checks[c.top]["riscv_pkg::PairBranchFallthrough"] = int(c.pairing != 0)
+    if c.rvy is not None:
+        checks[c.top]["riscv_pkg::RVY"] = int(c.rvy in (1, 2))
+        if f.has_rvy_hybrid:
+            checks[c.top]["riscv_pkg::RvyHybridDefined"] = int(c.rvy == 2)
     if c.h not in (6, 9) and f.has_keys:
         checks["immu"] = dict(
             FETCH_PAGE_KEYS=eff["keys"], TwoKeys=int(eff["keys"] == 2)
@@ -1530,13 +1586,15 @@ def projections(case, action):
     )
     # Earlier sealed stages can lack these fields. The alias is used for the
     # count check and the native runner consumes the existing scalar fields.
-    later = dict.fromkeys(ALL_OPTIONS)
+    later = dict.fromkeys((*ALL_OPTIONS, "rvy"))
     later.update(
         has_rolling=False,
         has_dot_pair=False,
         has_bf16=False,
         has_ddr31_alias=False,
         has_zvvm=False,
+        has_rvy=False,
+        has_rvy_hybrid=False,
     )
     require(
         asdict(c) | asdict(f) == later | case["shape"] | case["capabilities"],
@@ -1573,9 +1631,9 @@ def projections(case, action):
     for name in ("has_vector_events", "has_uncached_pbmt"):
         if not values[name]:
             del values[name]
-    # For the same reason, name a vector option only when the case requests it.
+    # For the same reason, name a vector or RVY option only when requested.
     for name in later:
-        if name not in ALL_OPTIONS or values[name] is None:
+        if name not in (*ALL_OPTIONS, "rvy") or values[name] is None:
             del values[name]
     scalars = [
         f"{k} {int(v) if type(v) is bool else 'default' if v is None else v}"

@@ -35,6 +35,7 @@ from cocotb_tests.debug.jtag_dtm import (
     ABSTRACTCS_BUSY,
     ABSTRACTCS_CMDERR_MASK,
     CMDERR_EXCEPTION,
+    CMDERR_NONE,
     CMDERR_NOT_SUPPORTED,
     CSR_DPC,
     CSR_DSCRATCH0,
@@ -90,6 +91,7 @@ from cocotb_tests.debug.jtag_dtm import (
     store,
 )
 from cocotb_tests.sim_assertions import simulation_assertions_enabled
+from config import RVY, RVY_HYBRID
 from cocotb_tests.test_real_program import (
     CLK_PERIOD_NS,
     RESET_CYCLES,
@@ -129,11 +131,18 @@ CSR_STVAL = 0x143
 
 
 def _expected_misa() -> int:
-    """Return the ISA register value selected by the simulation build."""
+    """Return the ISA register value selected by the simulation build.
+
+    RV64 IMAFD + B + S + U, V (bit 21) when the build advertises it, X
+    (bit 23) with the profiling counters, and Y (bit 24) with RVY. Purecap
+    excludes Zcd and clears C (bit 2). Zyhybrid retains the RV64C table.
+    """
     return (
-        0x8000_0000_0014_112F
+        0x8000_0000_0014_112B
+        | (int(not RVY or RVY_HYBRID) << 2)
         | (int(os.environ.get("FROST_EXPECT_MISA_V", "0")) << 21)
         | (int(os.environ.get("FROST_EXPECT_MISA_X", "0")) << 23)
+        | (int(RVY) << 24)
     )
 
 
@@ -425,7 +434,8 @@ async def test_debug(dut: Any) -> None:
     )
     assert (await dtm.read(DM_SBCS)) == 0
     cs = await dm.abstractcs()
-    assert (cs >> 24) & 0x1F == 8 and cs & 0xF == 2, f"abstractcs {cs:#x}"
+    data_count = 11 if RVY else 2  # RVY: data2 to data10 move capabilities.
+    assert (cs >> 24) & 0x1F == 8 and cs & 0xF == data_count, f"abstractcs {cs:#x}"
     status = await dm.dmstatus()
     assert (
         status & 0xF == 2
@@ -468,7 +478,8 @@ async def test_debug(dut: Any) -> None:
     await dm.clear_cmderr()
     await dm.command(
         dm.access_register(0x1000 + 5, write=False, size=128),
-        expect=CMDERR_NOT_SUPPORTED,
+        # RVY: a 128-bit access moves the whole capability.
+        expect=CMDERR_NONE if RVY else CMDERR_NOT_SUPPORTED,
     )
     await dm.clear_cmderr()
     await dm.command(
@@ -535,7 +546,8 @@ async def test_debug(dut: Any) -> None:
     if os.environ.get("MISALIGNED_HW", "1") != "0":
         await _misaligned_steps(dm, patch_addr, dpc)
 
-    await _pointer_mask_steps(dm, patch_addr, dpc)
+    if not RVY or RVY_HYBRID:  # The purecap-only build has no pointer masking.
+        await _pointer_mask_steps(dm, patch_addr, dpc)
 
     # ---- A progbuf exception: unmapped address -> cmderr 3 -------------------
     await dm.read_mem(0xDEAD_0000_0000, 8, expect=CMDERR_EXCEPTION)

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_completions_coh_completions_rvy_cover]": {
+    "seconds": 12.68,
+    "source": "local-rvy-formal"
+  }
+}

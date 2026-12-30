@@ -20,7 +20,15 @@ from cocotb.triggers import FallingEdge, RisingEdge
 
 from .lq_model import FuComplete, MEM_SIZE_WORD
 from ..fu_shims.fp_shim_interface import _parse_instr_op_enum
-from config import FLEN, INSTR_OP_WIDTH, MASK64, MASK_XLEN, XLEN
+from config import (
+    INSTR_OP_WIDTH,
+    MASK64,
+    MASK_VAL,
+    MASK_XLEN,
+    VAL_W,
+    XLEN,
+    check_port_width,
+)
 
 # Default base shared with the wrapper fixture.
 CACHED_BASE = 0x8000_0000
@@ -79,10 +87,10 @@ AMOMAXU_D = AMOMAXU
 # = 137 bits at RV64 (fault_kind: riscv_pkg::data_fault_kind_e)
 
 # sq_forward_result_t:
-# match(1) | can_forward(1) | data(64) = 66 bits
+# match(1) | can_forward(1) | data(VAL_W)
 
 # fu_complete_t:
-# valid(1) | tag(5) | value(64) | exception(1) | exc_cause(5) | fp_flags(5) = 81 bits
+# valid(1) | tag(5) | value(VAL_W) | exception(1) | exc_cause(5) | fp_flags(5)
 
 
 def pack_lq_alloc(
@@ -159,8 +167,8 @@ def pack_sq_forward(
     """Pack sq_forward_result_t into bit vector."""
     val = 0
     bit = 0
-    val |= (data & MASK64) << bit
-    bit += FLEN
+    val |= (data & MASK_VAL) << bit
+    bit += VAL_W
     val |= (1 if can_forward else 0) << bit
     bit += 1
     val |= (1 if match else 0) << bit
@@ -176,8 +184,8 @@ def unpack_fu_complete(raw: int) -> FuComplete:
     bit += 5
     exception = bool((raw >> bit) & 1)
     bit += 1
-    value = (raw >> bit) & MASK64
-    bit += FLEN
+    value = (raw >> bit) & MASK_VAL
+    bit += VAL_W
     tag = (raw >> bit) & MASK_TAG
     bit += ROB_TAG_WIDTH
     valid = bool((raw >> bit) & 1)
@@ -197,6 +205,7 @@ class LQInterface:
     def __init__(self, dut: Any) -> None:
         """Initialize interface with DUT handle."""
         self.dut = dut
+        check_port_width(dut.i_sq_forward, VAL_W + 2, "i_sq_forward")
 
     @property
     def clock(self) -> Any:
@@ -232,6 +241,13 @@ class LQInterface:
         self.dut.i_sq_all_older_addrs_known.value = 0
         self.dut.i_sq_forward.value = 0
         self.dut.i_mem_read_data.value = 0
+        # RVY capability loads: none unless a test says otherwise.
+        self.dut.i_alloc_cap.value = 0
+        self.dut.i_alloc_cap_2.value = 0
+        self.dut.i_cache_invalidate_cap.value = 0
+        self.dut.i_addr_update_yauth.value = 0
+        self.dut.i_mem_read_hi.value = 0
+        self.dut.i_mem_read_ctag.value = 0
         self.dut.i_mem_read_valid.value = 0
         self.dut.i_mem_read_error.value = 0
         self.dut.i_mem_read_is_cached.value = 0

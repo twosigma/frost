@@ -31,6 +31,7 @@ from cocotb_tests.integration.test_cpu_top import (
     load,
     store,
     trap_program,
+    trap_setup,
 )
 from utils.packed_structs import assert_port_width, unpack_struct
 
@@ -287,8 +288,9 @@ async def faulted_jalr_does_not_count_as_indirect_jump(dut: Any) -> None:
     boundary = s.boot + 0x40
     pc = boundary - 2
     # C.NOPs fill the first block up to the low half of jalr x0, 0(x8).
-    body = trap_program(s, [0x0001_0001] * 11 + [0x0067_0001])
-    assert body + 4 * 12 == boundary
+    fill = 0x40 // 4 - 1 - len(trap_setup())
+    body = trap_program(s, [0x0001_0001] * fill + [0x0067_0001])
+    assert body + 4 * (fill + 1) == boundary
     s.error_reads.add(boundary)
     await s.reset()
     dut.i_disable_branch_prediction.value = 1

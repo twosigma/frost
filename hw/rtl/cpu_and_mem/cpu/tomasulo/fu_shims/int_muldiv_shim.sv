@@ -67,6 +67,12 @@
  * so no result is ever dropped. The same registered result is presented as
  * the side record of its ROB tag (o_vcfg_record). A flush covering the held
  * operation kills it, as it kills a divide.
+ *
+ * With riscv_pkg::RVY, the capability inspection and manipulation operations
+ * go to the capability unit (rvy_cap_unit), a three-cycle pipeline with its
+ * own result FIFO. Its results leave through the divider's completion port
+ * (slot 2) whenever the divider is not presenting one, and its occupancy
+ * joins o_fu_busy. Without RVY none of this is elaborated.
  */
 module int_muldiv_shim #(
     parameter bit SHORT_WORD_OPS = 1'b1,
@@ -437,7 +443,7 @@ module int_muldiv_shim #(
       o_mul_fu_complete = '0;
       o_mul_fu_complete.valid = mul_completing;
       o_mul_fu_complete.tag = mul_trk_tag[MulPipeDepth-1];
-      o_mul_fu_complete.value = mul_fifo_value_wr_data;
+      o_mul_fu_complete.value = riscv_pkg::ValW'(mul_fifo_value_wr_data);
     end
   end else begin : gen_buffered_mul
     // ---------------------------------------------------------------------------
@@ -535,7 +541,7 @@ module int_muldiv_shim #(
       o_mul_fu_complete.tag = mul_fifo_tag[mul_fifo_rd_ptr];
       if (mul_fifo_count != '0 && !mul_fifo_flushed[mul_fifo_rd_ptr]) begin
         o_mul_fu_complete.valid     = 1'b1;
-        o_mul_fu_complete.value     = mul_fifo_value_rd;
+        o_mul_fu_complete.value     = riscv_pkg::ValW'(mul_fifo_value_rd);
         o_mul_fu_complete.exception = 1'b0;
         o_mul_fu_complete.exc_cause = riscv_pkg::exc_cause_t'('0);
         o_mul_fu_complete.fp_flags  = riscv_pkg::fp_flags_t'('0);
@@ -612,7 +618,10 @@ module int_muldiv_shim #(
       .i_rst      (~i_rst_n),
       .i_start    (div_start),
       .i_kill     (div_kill),
-      .i_accept   (i_div_accepted),
+      // With RVY the completion port is shared with the capability unit
+      // (below), and an acceptance takes the divider's result only while the
+      // divider presents one.
+      .i_accept   (riscv_pkg::RVY ? (i_div_accepted && div_done) : i_div_accepted),
       .i_is_signed(div_is_signed),
       .i_is_word  (div_is_w),
       .i_is_rem   (div_is_rem),
@@ -626,13 +635,44 @@ module int_muldiv_shim #(
   // The divider holds its result until the adapter takes it (i_div_accepted).
   // Tag and value are not qualified with valid: the DIV adapter registers its
   // output and captures its input only with valid.
+  //
+  // With RVY the capability unit (below) shares this completion port. The
+  // divider's result goes first; an acceptance while the divider presents
+  // none takes the unit's result.
+  riscv_pkg::fu_complete_t cu_complete;  // driven only with RVY
+  logic cu_busy;  // driven only with RVY
   always_comb begin
     o_div_fu_complete.valid     = div_done;
     o_div_fu_complete.tag       = div_tag_q;
-    o_div_fu_complete.value     = riscv_pkg::FLEN'(div_result);
+    o_div_fu_complete.value     = riscv_pkg::ValW'(div_result);
     o_div_fu_complete.exception = 1'b0;
     o_div_fu_complete.exc_cause = riscv_pkg::exc_cause_t'('0);
     o_div_fu_complete.fp_flags  = riscv_pkg::fp_flags_t'('0);
+    if (riscv_pkg::RVY && !div_done) o_div_fu_complete = cu_complete;
+  end
+
+  // ---------------------------------------------------------------------------
+  // Capability unit (RVY only)
+  // ---------------------------------------------------------------------------
+  // Without RVY nothing here exists: cu_complete and cu_busy have no driver,
+  // and every use of them is under a constant riscv_pkg::RVY test, so the
+  // default build is upstream's logic.
+  if (riscv_pkg::RVY) begin : gen_cap_unit
+    logic is_cu;
+    assign is_cu = riscv_pkg::rvy_is_cu_op(i_rs_issue.op);
+    rvy_cap_unit u_cap_unit (
+        .i_clk,
+        .i_rst_n,
+        .i_rs_issue,
+        .i_issue_valid(is_cu && i_rs_issue.valid && !cu_busy),
+        .o_fu_complete(cu_complete),
+        .i_accepted   (i_div_accepted && !div_done),
+        .o_busy       (cu_busy),
+        .i_flush,
+        .i_flush_en,
+        .i_flush_tag,
+        .i_rob_head_tag
+    );
   end
 
   // A divide never raises o_fu_busy: MUL_RS keeps divides back while
@@ -720,7 +760,7 @@ module int_muldiv_shim #(
       o_vcfg_record.vl = held_vl_q;
       o_vcfg_fu_complete.valid = held_valid_q;
       o_vcfg_fu_complete.tag = held_tag_q;
-      o_vcfg_fu_complete.value = riscv_pkg::FLEN'(held_vl_q);
+      o_vcfg_fu_complete.value = riscv_pkg::ValW'(held_vl_q);
       o_vcfg_fu_complete.exception = 1'b0;
       o_vcfg_fu_complete.exc_cause = riscv_pkg::exc_cause_t'('0);
       o_vcfg_fu_complete.fp_flags = riscv_pkg::fp_flags_t'('0);
@@ -748,7 +788,8 @@ module int_muldiv_shim #(
   end
 
   assign o_div_busy = !div_idle || vcfg_busy;
-  assign o_fu_busy  = mul_busy;
+  // With RVY the capability unit's occupancy also holds MUL_RS issue.
+  assign o_fu_busy  = mul_busy || (riscv_pkg::RVY && cu_busy);
 
 `ifndef SYNTHESIS
 `ifndef FORMAL
@@ -795,6 +836,17 @@ module int_muldiv_shim #(
                i_rs_issue.rob_tag);
 `endif
       end
+      // RVY: MUL_RS holds issue while o_fu_busy is set, which includes the
+      // capability unit's occupancy; an operation issued to a busy unit
+      // would be lost.
+      if (riscv_pkg::RVY && riscv_pkg::rvy_is_cu_op(i_rs_issue.op) && i_rs_issue.valid && cu_busy)
+`ifdef FROST_SIM_ASSERTIONS
+        assert (1'b0) else
+`endif
+        $error(
+            "int_muldiv_shim: capability operation of tag %0d issued while the unit is busy",
+            i_rs_issue.rob_tag
+        );
     end
   end
 `endif
@@ -1055,11 +1107,15 @@ module int_muldiv_shim #(
       // of the divide that started last, and a squashed divide never completes.
       // A held vector configuration also blocks issue on this port.
       p_div_busy : assert (o_div_busy == (!div_idle || o_vcfg_record.valid));
-      assert (!o_div_fu_complete.valid || o_div_busy);
+      // With RVY the completion port also carries the capability unit's results.
+      assert (!o_div_fu_complete.valid || o_div_busy || (riscv_pkg::RVY && cu_complete.valid));
       if ($past(i_rst_n) && $past(div_kill)) assert (div_idle);
       if (!div_idle) assert (div_tag_q == f_started_tag);
       if (f_watch_dead_q && !div_idle) assert (div_tag_q != f_watch_tag);
-      if (f_watch_dead_q && o_div_fu_complete.valid) assert (o_div_fu_complete.tag != f_watch_tag);
+      // A divide's completion (with RVY the port also carries the capability
+      // unit's, whose tags this watch does not follow).
+      if (f_watch_dead_q && o_div_fu_complete.valid && !(riscv_pkg::RVY && !div_done))
+        assert (o_div_fu_complete.tag != f_watch_tag);
 `else
       // Each surviving completion must select the matching multiplier's result.
       assert (f_full_mul[MulPipeDepth-1] == multiplier_valid_output);
@@ -1084,19 +1140,22 @@ module int_muldiv_shim #(
           assert (o_mul_fu_complete.tag == f_full_tag[MulPipeDepth-1]);
           case (f_full_rsel[MulPipeDepth-1])
             MUL_SEL_HIGH:
-            assert (o_mul_fu_complete.value == riscv_pkg::FLEN'(mul_product[2*MulXlen-1:MulXlen]));
+            assert (o_mul_fu_complete.value == riscv_pkg::ValW'(mul_product[2*MulXlen-1:MulXlen]));
             MUL_SEL_SEXT_W:
-            assert (o_mul_fu_complete.value == riscv_pkg::FLEN'($signed(mul_product[31:0])));
-            default: assert (o_mul_fu_complete.value == riscv_pkg::FLEN'(mul_product[MulXlen-1:0]));
+            // The carrier holds the sign-extended word zero-extended to ValW.
+            assert (o_mul_fu_complete.value == riscv_pkg::ValW'(
+                $unsigned(riscv_pkg::FLEN'($signed(mul_product[31:0])))));
+            default: assert (o_mul_fu_complete.value == riscv_pkg::ValW'(mul_product[MulXlen-1:0]));
           endcase
         end
         if (f_word_live[WordMulDepth-1]) begin
           assert (o_mul_fu_complete.tag == f_word_tag[WordMulDepth-1]);
-          assert (o_mul_fu_complete.value == riscv_pkg::FLEN'($signed(word_mul_product[31:0])));
+          assert (o_mul_fu_complete.value == riscv_pkg::ValW'(
+              $unsigned(riscv_pkg::FLEN'($signed(word_mul_product[31:0])))));
         end
         if (f_cl_live[ClMulDepth-1]) begin
           assert (o_mul_fu_complete.tag == f_cl_tag[ClMulDepth-1]);
-          assert (o_mul_fu_complete.value == riscv_pkg::FLEN'(cl_result));
+          assert (o_mul_fu_complete.value == riscv_pkg::ValW'(cl_result));
         end
         if (o_mul_fu_complete.valid)
           assert (!o_mul_fu_complete.exception && o_mul_fu_complete.fp_flags == '0);

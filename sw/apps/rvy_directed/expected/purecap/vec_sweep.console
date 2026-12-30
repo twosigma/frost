@@ -1,0 +1,11 @@
+vec_sweep: every top of the bounds
+  PASS: vlenb
+  PASS: vle8.v: tops that go wrong
+  PASS: vle32.v: tops that go wrong
+  PASS: vlse8.v, stride 3: tops that go wrong
+  PASS: vlse32.v, stride 8: tops that go wrong
+  PASS: vlse64.v, stride 8: tops that go wrong
+  PASS: vle8ff.v: tops that go wrong
+  PASS: vle16ff.v: tops that go wrong
+  PASS: vle64ff.v: tops that go wrong
+<<PASS>>

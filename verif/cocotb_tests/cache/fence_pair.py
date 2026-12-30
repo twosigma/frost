@@ -17,7 +17,7 @@
 from collections import deque
 from typing import Any
 
-from cocotb_tests.cache.test_coherence_endpoints import pack
+from cocotb_tests.cache.test_coherence_endpoints import CTAG_BITS, pack
 from cocotb_tests.cache.test_coherence_home import unpack
 
 # UPPER and Z select private set 1. Bit 6 XOR bit 9 puts X and Z
@@ -72,7 +72,7 @@ class PairTrace:
         self.log = dut._log
         self.cache = cache
         self.home = home
-        self.p = len(home.i_d) - 312
+        self.p = len(home.i_d) - 312 - CTAG_BITS
         self.reader = reader
         self.dma_q = pack((2, 2), (2, 3), (4, ident), (1, 0))
         self.cycle = 0
@@ -151,7 +151,7 @@ class PairTrace:
 
     def _admit(self, bits: int, port: str) -> None:
         """Use the accepted header on either home D port, before late write data."""
-        op, q, addr, _ = unpack(bits, (4, 9, self.p, 299))
+        op, q, addr, _ = unpack(bits, (4, 9, self.p, 299 + CTAG_BITS))
         tid = val(self.home.completions.main_free_index)
         if op == DMA_READ:
             assert self.reader and "agent" in self.events and "X G" in self.events
@@ -185,7 +185,9 @@ class PairTrace:
         if val(h.i_fast_valid) and val(h.o_fast_ready):
             self._admit(val(h.i_fast_d), "fast")
         if val(h.o_g_valid) and val(h.i_g_ready):
-            op, q, tid, addr, data, error = unpack(val(h.o_g), (3, 9, 6, p, 256, 1))
+            op, q, tid, addr, data, error, _ = unpack(
+                val(h.o_g), (3, 9, 6, p, 256, 1, CTAG_BITS)
+            )
             name = self._transfer("G", (q, tid, addr))
             assert not error
             if name == "reader":
@@ -209,8 +211,8 @@ class PairTrace:
             self.event("P", f"op={op} tid={tid} addr={addr:#x}")
             assert self.reader and "X U" in self.events and addr == UPPER
         if val(h.i_r_valid) and val(h.o_r_ready):
-            op, tid, _, _, addr, _, valid, data, flags = unpack(
-                val(h.i_r), (2, 6, 1, 1, p, 3, 1, 256, 5)
+            op, tid, _, _, addr, _, valid, data, flags, _ = unpack(
+                val(h.i_r), (2, 6, 1, 1, p, 3, 1, 256, 5, CTAG_BITS)
             )
             assert tid == self.requests["reader"][1]
             self.event("R", f"op={op} tid={tid} addr={addr:#x}")
@@ -231,7 +233,7 @@ class PairTrace:
             assert val(h.i_w_valid) and val(h.i_w) == self.held_w, "held W changed"
         self.held_w = val(h.i_w) if val(h.i_w_valid) and not val(h.o_w_ready) else None
         if val(h.i_w_valid) and val(h.o_w_ready):
-            put = unpack(val(h.i_w), (1, 1, 1, self.p, 256, 1))
+            put = unpack(val(h.i_w), (1, 1, 1, self.p, 256, 1, CTAG_BITS))
             addr, data = put[3:5]
             assert addr in (UPPER, Z) and addr not in self.puts
             want = ((backing(addr & -64) >> 256) & ~MASK64) | (
@@ -273,7 +275,7 @@ class PairTrace:
             self.stores += 1
         accepted = val(c.ep_request_valid) & val(c.ep_request_ready)
         if accepted:
-            op, q, addr, _ = unpack(val(c.acquisition), (4, 9, self.p, 299))
+            op, q, addr, _ = unpack(val(c.acquisition), (4, 9, self.p, 299 + CTAG_BITS))
             assert accepted == 1 << (q >> 1) and q not in self.local
             self.local[q] = (op, q, addr)
             self.log.info(

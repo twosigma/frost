@@ -22,9 +22,30 @@ from cocotb.handle import Immediate
 from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge, Timer
 
 from cocotb_tests.axi.axi_models import AxiSlaveMemory
-from cocotb_tests.axi.test_soc_ext_plugins import DDR_BASE, PackedExtDmaDriver
+from cocotb_tests.axi.test_soc_ext_plugins import (
+    DDR_BASE,
+    PackedExtDmaDriver,
+    clock_edges,
+)
 from cocotb_tests.integration.test_platform_dma_reset import _start_dma
+from cocotb_tests.rvy_pointers import rvy_pointer_instructions
+from config import RVY_TAG_TABLE
 from encoders.instruction_encode import enc_i, enc_i_load, enc_j, enc_lui, enc_s
+
+
+async def _memory_served(dut: Any) -> None:
+    """Wait until RVY's tag controller has cleared every tag after a reset.
+
+    It takes no DDR request before that. Without the tag table return at once.
+    """
+    if not RVY_TAG_TABLE:
+        return
+    controller = dut.cpu.cluster_memory.gen_tag_controller.tag_controller
+    for _ in range(1 << 16):
+        if int(controller.o_ready.value):
+            return
+        await FallingEdge(dut.i_clk)
+    raise AssertionError("The tag controller did not finish clearing the tags")
 
 
 async def _boot(
@@ -74,6 +95,7 @@ async def _boot(
         await FallingEdge(dut.i_clk)
         if not (int(dut.o_soc_rst.value) or int(dut.cpu_rst.value)):
             dut._log.info("SoC and CPU resets released in %d SoC cycles", cycle)
+            await _memory_served(dut)
             return ram
     raise AssertionError(
         f"SoC or CPU reset still asserted after {max_reset_cycles} cycles"
@@ -185,14 +207,19 @@ async def _wait_for_ddr_owner(dut: Any, *, write: bool) -> None:
     busy = bridge.w_id_busy_q if write else bridge.r_id_busy_q
     ingress = dut.cpu.cluster_memory.gen_coherent_tier.gen_dma_ingress.ingress
     master = dut.cpu.cluster_memory.memory_fabric.master
-    for _ in range(400):
-        if (
+
+    def owned() -> bool:
+        return bool(
             int(busy.value)
             and int(ingress.occupied_q.value)
             and int(master.pending_q.value)
-        ):
+        )
+
+    if owned():
+        return
+    async for _ in clock_edges(dut, 400, FallingEdge):
+        if owned():
             return
-        await FallingEdge(dut.i_clk)
     raise AssertionError("Accepted external DMA request did not reach the DDR master")
 
 
@@ -315,8 +342,7 @@ async def test_ext_dma_read_ddr_reset(dut: Any, accepted: bool) -> None:
     await FallingEdge(dut.i_clk)
     ram.stall.add("r" if accepted else "ar")
     _offer_read(dma, 2)
-    for _ in range(400):
-        await RisingEdge(dut.i_clk)
+    async for _ in clock_edges(dut, 400):
         if int(dut.o_ext_dma_arready.value) & 1:
             break
     else:
@@ -397,14 +423,15 @@ async def test_ext_dma_e1_offer_ddr_reset(dut: Any) -> None:
 def _window_program(write: bool) -> list[int]:
     # Load from the external window and report the byte through UART.
     # The write case first stores 0x5a at offset 8 and loads it back.
+    # With RVY the bases are made pointers from PCC (x29 is scratch).
     base, value, uart = 5, 6, 7
-    words = [enc_lui(base, 0x40024)]
+    words = [enc_lui(base, 0x40024), enc_lui(uart, 0x40000)]
+    words.extend(rvy_pointer_instructions(29, (base, uart)))
     if write:
         words.extend((enc_i(0x5A, 0, 0, value), enc_s(value, base, 3, 8)))
     words.extend(
         (
             enc_i_load(8 if write else 0, base, 3, value),
-            enc_lui(uart, 0x40000),
             enc_s(value, uart, 0, 0),
             enc_j(0, 0),
         )
@@ -495,8 +522,7 @@ async def _window_reset(dut: Any, *, write: bool) -> None:
     slave = WindowSlave(dut, write)
     task = cocotb.start_soon(slave.run())
     try:
-        for _ in range(1500):
-            await FallingEdge(dut.i_clk)
+        async for _ in clock_edges(dut, 1500, FallingEdge):
             if slave.accepted and int(dut.soc.local_state_q.value) == 5:
                 break
         else:
@@ -507,8 +533,7 @@ async def _window_reset(dut: Any, *, write: bool) -> None:
         slave.before_pulse = False
         edges = await _ddr_pulse(dut)
         uart = None
-        for _ in range(2500):
-            await RisingEdge(dut.i_clk)
+        async for _ in clock_edges(dut, 2500):
             if int(dut.o_uart_wr_en.value):
                 uart = int(dut.o_uart_wr_data.value)
                 break

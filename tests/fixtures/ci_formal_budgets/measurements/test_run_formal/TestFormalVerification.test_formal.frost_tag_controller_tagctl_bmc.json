@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[frost_tag_controller_tagctl_bmc]": {
+    "seconds": 393.79,
+    "source": "local-rvy-checks"
+  }
+}

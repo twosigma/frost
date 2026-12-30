@@ -57,12 +57,20 @@ VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),coherence_array)
 COMPILE_ARGS := \
         -f $(ROOT)/hw/rtl/lib/ram/ram.f \
+        $(ROOT)/hw/rtl/lib/cache/cache_tag_merge.sv \
         $(ROOT)/hw/rtl/lib/cache/coherence_array.sv
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),coherence_home_array)
 COMPILE_ARGS := -I$(ROOT)/hw/rtl/lib/cache \
         -f $(ROOT)/hw/rtl/lib/ram/ram.f \
+        $(ROOT)/hw/rtl/lib/cache/cache_tag_merge.sv \
         $(ROOT)/hw/rtl/lib/cache/coherence_home_array.sv
+VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),frost_tag_controller)
+COMPILE_ARGS := \
+        -f $(ROOT)/hw/rtl/lib/ram/ram.f \
+        $(ROOT)/hw/rtl/lib/cache/frost_tag_decide.sv \
+        $(ROOT)/hw/rtl/lib/cache/frost_tag_controller.sv
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),coherence_l1d)
 COMPILE_ARGS := \
@@ -310,6 +318,7 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/cpu_ooo/perf/perf_counter_aggregator.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/cpu_ooo/commit/commit_actions.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/commit_bus/commit_bus_pipeline.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/csr/rvy_csr_caps.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv \
         $(ROOT)/hw/sim/perf_csr_half_test_harness.sv
 VERILOG_SOURCES :=
@@ -744,6 +753,7 @@ COMPILE_ARGS := \
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),axi_behavioral_memory)
 COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/lib/cache/cache_tag_merge.sv \
         $(ROOT)/hw/sim/axi_behavioral_memory.sv
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),x3_ddr_init)
@@ -1187,9 +1197,30 @@ DDR_RUNTIME_PATTERNS := $(foreach arg,$(FROST_DDR_TIMING_ARGS),$(firstword $(sub
 COCOTB_PLUSARGS += $(patsubst -G%,+%,$(FROST_DDR_TIMING_ARGS))
 endif
 FROST_VERILATOR_EXTRA_ARGS ?=
+TESTS_DIR := $(dir $(lastword $(MAKEFILE_LIST)))
+include $(TESTS_DIR)../hw/sim/rvy_options.mk
 
 ifneq ($(strip $(FROST_VERILATOR_EXTRA_ARGS)),)
 	EXTRA_ARGS += $(filter-out $(DDR_RUNTIME_PATTERNS),$(FROST_VERILATOR_EXTRA_ARGS))
+endif
+
+# The coherent cache modules take RVY as a parameter from the level that
+# instantiates them (cpu_top passes riscv_pkg::RVY). A bench whose top module
+# is one of them has no such level, so an RVY build sets the parameter here.
+# The memory-boundary modules (the external tag setup) take it the same way,
+# and the AXI master and the fabric then need a user bit per 16 bytes.
+RVY_PARAMETER_TOPLEVELS := coherence_array coherence_home_array coherence_store_buffer \
+	cpu_axi_master cpu_memory_fabric line_port_axi_bridge axi_behavioral_memory
+ifneq ($(filter $(TOPLEVEL),$(RVY_PARAMETER_TOPLEVELS)),)
+ifneq ($(filter +define+FROST_RVY=1 -DFROST_RVY=1,$(FROST_VERILATOR_EXTRA_ARGS)),)
+	EXTRA_ARGS += -GRVY=1
+ifeq ($(TOPLEVEL),cpu_axi_master)
+	EXTRA_ARGS += -GUSER_BITS=4 -GCTAG_IDS=32
+endif
+ifeq ($(TOPLEVEL),cpu_memory_fabric)
+	EXTRA_ARGS += -GUSER_BITS=4
+endif
+endif
 endif
 
 # The ROB bench drives i_cdb_write without allocation-to-completion latency.
@@ -1211,7 +1242,7 @@ CUSTOM_COMPILE_DEPS += $(addprefix $(FROST_SIM_IMPORT)/,manifest.json Vtop Vtop_
 endif
 
 include $(shell cocotb-config --makefiles)/Makefile.sim
-include $(ROOT)/tests/cocotb_test_filter.mk
+include $(TESTS_DIR)cocotb_test_filter.mk
 
 # Only the generated submake can use the image objects. On rollback, let
 # the helper discard any prior copies before invoking the original rules.

@@ -33,10 +33,11 @@ import pytest
 from cocotb.clock import Clock
 from cocotb.triggers import Timer
 from cocotb_tests.byte_coverage import Cases
-from config import MASK32, MASK64, MASK_XLEN
+from config import MASK32, MASK64, MASK_XLEN, RVY
+from models import rvy_cap_model as cap
 
 from ..capacity import capacity_offers, check_capacity
-from .lq_interface import CACHED_BASE, LQInterface
+from .lq_interface import CACHED_BASE, LQInterface, pack_lq_addr_update
 from .lq_model import (
     LQModel,
     CACHED_SLOTS,
@@ -456,6 +457,183 @@ async def test_buffered_word_hazards(dut: Any) -> None:
             dut.i_coherent_block_valid.value = 1
             req = await wait_for_mem_request(dut_if, max_cycles=12, quiet_cdb=True)
             assert req["en"] and req["addr"] == base + offset
+
+
+@cocotb.test(skip=not RVY)
+async def test_capability_load_waits_for_its_sector(dut: Any) -> None:
+    """Hold a capability load for a buffered store to any word of its sector."""
+    dut_if, _ = await setup(dut)
+    base = CACHED_BASE + 0x240
+    for word in range(8):
+        await dut_if.reset_dut()
+        dut.i_coherent_block_addr.value = base << (6 * 64)
+        dut.i_coherent_block_valid.value = 1 << 6
+        dut.i_coherent_block_word_mask.value = 1 << (6 * 8 + word)
+        dut_if.drive_rob_head_tag(1)
+        dut_if.drive_sq_all_older_known(True)
+        dut_if.drive_sq_forward(match=False, can_forward=False)
+        dut.i_alloc_cap.value = 1
+        dut_if.drive_alloc(1, size=MEM_SIZE_DOUBLE)
+        await dut_if.step()
+        dut_if.clear_alloc()
+        dut.i_alloc_cap.value = 0
+        dut_if.drive_addr_update(1, base)
+        await dut_if.step()
+        dut_if.clear_addr_update()
+        for _ in range(8):
+            await Timer(1, unit="ns")
+            assert not dut_if.read_mem_request()["en"], word
+            await dut_if.step()
+        dut.i_coherent_block_valid.value = 0
+        req = await wait_for_mem_request(dut_if, max_cycles=12, quiet_cdb=True)
+        assert req["en"] and req["addr"] == base
+        assert dut.o_mem_read_cap.value
+
+
+@cocotb.test(skip=not RVY)
+async def test_refused_load_waits_for_store_drain(dut: Any) -> None:
+    """A sector conflict holds an access fault even when the SQ offers data."""
+    port, _ = await setup(dut)
+    addr = CACHED_BASE + 0x800
+    for wide in (False, True):
+        await port.reset_dut()
+        port.drive_rob_head_tag(2)
+        port.drive_sq_empty(False)
+        port.drive_sq_all_older_known(True)
+        port.drive_sq_forward(match=True, can_forward=True, data=0xABCD)
+        port.drive_cache_invalidate(addr)
+        dut.i_cache_store_strb.value = 0xFF
+        dut.i_coherent_store_push_addr.value = addr
+        dut.i_coherent_store_push.value = 1
+        dut.i_alloc_cap.value = int(wide)
+        port.drive_alloc(2, size=MEM_SIZE_DOUBLE)
+        await port.step()
+        port.clear_alloc()
+        port.clear_cache_invalidate()
+        dut.i_cache_store_strb.value = 0
+        dut.i_coherent_store_push.value = 0
+        dut.i_alloc_cap.value = 0
+        dut.i_coherent_block_valid.value = 1
+        dut.i_coherent_block_addr.value = addr
+        dut.i_coherent_block_word_mask.value = 3
+        # The wrapper parks an authority refusal as an access fault.
+        dut.i_addr_update.value = pack_lq_addr_update(True, 2, addr, fault_kind=3)
+        await port.step()
+        port.clear_addr_update()
+        for _ in range(6):
+            await Timer(1, unit="ns")
+            assert not port.read_mem_request()["en"]
+            assert not port.read_fu_complete().valid
+            await port.step()
+        dut.i_coherent_block_valid.value = 0
+        for _ in range(12):
+            await Timer(1, unit="ns")
+            assert not port.read_mem_request()["en"]
+            result = port.read_fu_complete()
+            if result.valid:
+                break
+            await port.step()
+        else:
+            raise TimeoutError(
+                "The refused load did not report its fault after the drain"
+            )
+        assert result.exception and result.tag == 2
+        assert result.value == addr and result.exc_cause == 5
+        await accept_fu_complete(port)
+        await port.step()
+        assert port.empty and not port.read_fu_complete().valid
+
+
+@cocotb.test(skip=not (RVY and SQ_FORWARD_FAST_PATH))
+async def test_capability_simultaneous_results(dut: Any) -> None:
+    """A memory bypass and queued forward each apply their own load authority."""
+    port, _ = await setup(dut)
+    addr = CACHED_BASE + 0x1000
+    high = cap.ROOT_META
+    # Without LM or LG, an unsealed result loses W, LM, LG and G. Losing
+    # W also removes SL. Without C, only the tag is cleared.
+    removed = sum(
+        1 << (cap.AP_LO + bit) for bit in (cap.AP_W, cap.AP_LM, cap.AP_LG, cap.AP_SL)
+    )
+    reduced = high & ~(removed | (1 << cap.G_BIT))
+    for memory_reduces in (True, False):
+        await port.reset_dut()
+        port.drive_rob_head_tag(1)
+        port.drive_sq_all_older_known(True)
+        port.drive_sq_empty(False)
+        port.clear_result_accepted()
+        slot = -1
+        for tag in (1, 2):
+            dut.i_alloc_cap.value = 1
+            port.drive_alloc(tag, size=MEM_SIZE_DOUBLE)
+            await port.step()
+            port.clear_alloc()
+            dut.i_alloc_cap.value = 0
+            reduces = (tag == 1) == memory_reduces
+            dut.i_addr_update_yauth.value = 0b1000 if reduces else 0
+            port.drive_addr_update(tag, addr + tag * 64)
+            await port.step()
+            port.clear_addr_update()
+            dut.i_addr_update_yauth.value = 0b1111
+            if tag == 1:
+                request = await wait_for_mem_request(
+                    port, max_cycles=12, quiet_cdb=True
+                )
+                assert request["en"] and request["addr"] == addr + 64
+                slot = int(request["id"])
+                await port.step()
+                await step_past_probe_verdict(port, addr + 64)
+        mem_low = 0x1234
+        fwd_low = 0xFEDC
+        port.drive_sq_forward(True, True, (1 << 128) | (high << 64) | fwd_low)
+        probe_slot = None
+        for _ in range(10):
+            await Timer(1, unit="ps")
+            if int(dut.sq_do_forward.value):
+                break
+            probe = port.read_mem_request()
+            if probe["en"]:
+                assert (
+                    PROBE_LAUNCH and probe_slot is None and probe["addr"] == addr + 128
+                )
+                probe_slot = int(probe["id"])
+                assert probe_slot != slot
+            await port.step()
+        else:
+            raise TimeoutError("second load did not take its forwarded capability")
+        assert (probe_slot is not None) == PROBE_LAUNCH
+        port.drive_mem_response(mem_low, cached=True, slot=slot)
+        dut.i_mem_read_ctag.value = 1
+        dut.i_mem_read_hi.value = high
+        await Timer(1, unit="ps")
+        assert int(dut.lq_data_we.value) == 3
+        await port.step()
+        port.clear_sq_forward()
+        port.clear_mem_response()
+        dut.i_mem_read_ctag.value = 0
+        dut.i_mem_read_hi.value = 0
+        if probe_slot is not None:
+            # A cached read can start alongside the SQ probe. Forwarding
+            # cancels that read. A late reply must leave both results intact.
+            port.drive_mem_response(MASK64, cached=True, slot=probe_slot)
+            dut.i_mem_read_hi.value = MASK64
+            dut.i_mem_read_ctag.value = 1
+            await Timer(1, unit="ps")
+            assert not int(dut.lq_data_we.value)
+            await port.step()
+            port.clear_mem_response()
+            dut.i_mem_read_hi.value = 0
+            dut.i_mem_read_ctag.value = 0
+        for tag, low in ((1, mem_low), (2, fwd_low)):
+            reduces = (tag == 1) == memory_reduces
+            expected = cap.pack(low, reduced if reduces else high, reduces)
+            for _ in range(2):
+                result = port.read_fu_complete()
+                assert result.valid and not result.exception and result.tag == tag
+                assert result.value == expected, (tag, hex(result.value), hex(expected))
+                await port.step()
+            await port.accept_fu_complete()
+        assert not port.read_fu_complete().valid
 
 
 async def check_disjoint_reply(
@@ -6139,6 +6317,32 @@ async def test_probe_launch_clean_verdict_keeps_read(dut: Any) -> None:
     await accept_fu_complete(dut_if)
     await expect_no_completion(dut_if, 6)
     assert dut_if.empty
+
+
+@cocotb.test(skip=not (PROBE_LAUNCH and RVY))
+@cocotb.parametrize(cap=[False, True])
+async def test_probe_launch_after_a_block_store(dut: Any, cap: bool) -> None:
+    """Hold probe launches for a cbo.zero's twin; a capability store has none."""
+    dut_if, _ = await setup(dut)
+    dut_if.drive_sq_all_older_known(True)
+    dut_if.drive_sq_forward(match=False, can_forward=False)
+    block = CACHED_BASE + 0x7000
+    # The write to the block's lower sector enters the L1D's store buffer.
+    dut.i_cache_invalidate_valid.value = 1
+    dut.i_cache_invalidate_addr.value = block
+    dut.i_cache_invalidate_block.value = 1
+    dut.i_cache_invalidate_cap.value = int(cap)
+    dut.i_coherent_store_push.value = 1
+    dut.i_coherent_store_push_addr.value = block
+    await dut_if.step()
+    dut.i_cache_invalidate_valid.value = 0
+    dut.i_cache_invalidate_block.value = 0
+    dut.i_cache_invalidate_cap.value = 0
+    dut.i_coherent_store_push.value = 0
+    for _ in range(20):
+        await dut_if.step()
+    await stage_probed_dword_load(dut_if, rob_tag=5)
+    assert dut_if.read_mem_request()["en"] == cap
 
 
 @cocotb.test(skip=not PROBE_LAUNCH)

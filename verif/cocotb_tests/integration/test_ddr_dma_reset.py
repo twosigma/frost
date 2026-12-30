@@ -22,10 +22,12 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
 
+from cocotb_tests.rvy_pointers import rvy_pointer_instructions
 from cocotb_tests.integration.test_platform_dma_reset import (
     _check_restarted_copy,
     _start_dma,
 )
+from config import RVY_TAG_TABLE
 from encoders.instruction_encode import (
     enc_csr,
     enc_i,
@@ -62,8 +64,27 @@ def _alias_setup(va: int, mask: int) -> list[int]:
         enc_lui(tmp, 0x21),
         enc_i(-2048, tmp, 0, tmp),
         enc_lui(va, 0x40000),
+        *rvy_pointer_instructions(29, (va,)),  # RVY: x29 is scratch
         enc_csr(0x300, tmp, 2, 0),  # MPP=S, MPRV=1
     ]
+
+
+def map_alias(ram: Any, target: int) -> None:
+    """Write the page table that maps VA 0x40000000 to target as NC.
+
+    It is one Sv39 root leaf. With RVY's tag table, whose memory at the top of
+    DDR has no uncached alias, a leaf over all of DDR is refused, so the root
+    entry points back to the root page, whose first entry then maps 2 MiB. The
+    walk still reads one line of DDR.
+    """
+    leaf = (1 << 61) | ((target >> 12) << 10) | 0xC7
+    entries = {0x1008: leaf}
+    if RVY_TAG_TABLE:
+        entries = {0x1008: (0x80001 << 10) | 1, 0x1000: leaf}
+    for offset, entry in entries.items():
+        ram.mem.update(
+            {offset + n: b for n, b in enumerate(entry.to_bytes(8, "little"))}
+        )
 
 
 def _alias_program() -> list[tuple[int, int]]:
@@ -395,10 +416,7 @@ async def alias_reset(dut: Any, channel: str) -> None:
     ram = await _start_dma(
         dut, dut.i_clk, clock=p.clock, image=_alias_program(), reset_ddr=True
     )
-    leaf = (1 << 61) | ((0x80000000 >> 12) << 10) | 0xC7
-    ram.mem.update(
-        {0x1008 + n: byte for n, byte in enumerate(leaf.to_bytes(8, "little"))}
-    )
+    map_alias(ram, 0x80000000)
     for _ in range(6000):
         await FallingEdge(dut.i_clk)
         await Timer(1, unit="ps")

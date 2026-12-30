@@ -45,7 +45,7 @@ from cocotb_tests.ex_stage.test_divider import (
     reference,
 )
 from cocotb_tests.pipeline_timing import check_valid, pulse_train
-from config import XLEN
+from config import RVY, RVY_HYBRID, XLEN
 
 from .fp_shim_interface import _parse_instr_op_enum
 from .int_muldiv_shim_interface import (
@@ -55,7 +55,7 @@ from .int_muldiv_shim_interface import (
     mul_low_latency,
     word_multiply_latency,
 )
-from models import alu_model
+from models import alu_model, rvy_cap_model
 
 CLOCK_PERIOD_NS = 10
 
@@ -2079,3 +2079,504 @@ async def test_exceptional_completion_races(dut: Any) -> None:
         memo_hits,
     )
     bins.finish()
+
+
+# ============================================================================
+# RVY: the capability unit behind MUL_RS, completing on the divider's port
+# ============================================================================
+if RVY:
+    _cap = rvy_cap_model
+    _MASK64 = (1 << 64) - 1
+    _next_tag = [0]
+
+    async def _cap_op(
+        iface: IntMulDivShimInterface,
+        name: str,
+        src1: int = 0,
+        src2: int = 0,
+        imm: int | None = None,
+    ) -> int:
+        """Issue one capability-unit operation and return its whole result."""
+        _next_tag[0] = (_next_tag[0] + 1) % 32
+        tag = _next_tag[0]
+        iface.drive_issue(
+            valid=True,
+            rob_tag=tag,
+            op=_op(name),
+            src1_value=src1,
+            src2_value=src2,
+            imm=imm or 0,
+            use_imm=imm is not None,
+        )
+        await RisingEdge(iface.clock)
+        iface.clear_issue()
+        result = await wait_for_div_complete(iface)
+        assert result["tag"] == tag, f"{name}: tag {result['tag']} != {tag}"
+        assert not result["exception"], f"{name} raised an exception"
+        return int(result["value"])
+
+    def _check_wellformed(name: str, value: int) -> None:
+        """Check that a result carries the derived fields of its own metadata."""
+        expect = _cap.pack(_cap.addr_of(value), _cap.meta_of(value), _cap.tag_of(value))
+        assert value == expect, f"{name}: derived fields {value:#x} != {expect:#x}"
+
+    @cocotb.test()
+    async def test_rvy_yhir_reads_metadata(dut: Any) -> None:
+        """YHIR returns the metadata bits unchanged, as an integer, for any capability."""
+        iface = await setup(dut)
+        sealed = _cap.ROOT_META | (1 << _cap.CT_BIT)
+        patterns = (
+            _cap.ROOT_META,
+            0,
+            sealed,
+            # Reserved bits and the reserved P bit set: fails integrity.
+            0x0FE0_17FF_F000_0000,
+            _cap.ROOT_META | (1 << _cap.P_BIT),
+            _cap.P_INVALID_META,
+            # An exponent-0 capability (EF = 1) with T and B low bits in TE/BE.
+            (_cap.ROOT_META & ~0x7FF_FFFF)
+            | (1 << 26)
+            | (0x155 << 17)
+            | (0x5 << 14)
+            | 0x2AA,
+            # Negative exponent: malformed bounds.
+            (_cap.ROOT_META & ~0x7FF_FFFF) | (0x7 << 14) | 0x7,
+            _MASK64,
+        )
+        for meta in patterns:
+            for tag in (False, True):
+                value = await _cap_op(iface, "YHIR", _cap.pack(0x8000_1234, meta, tag))
+                assert value == meta, f"YHIR({meta:#x}) = {value:#x}"
+        # YHIW writes exactly what YHIR reads back, and never a tag.
+        for meta in patterns:
+            written = await _cap_op(
+                iface, "YHIW", _cap.pack(0x4000, _cap.ROOT_META), meta
+            )
+            assert written == _cap.pack(0x4000, meta, False), f"YHIW {written:#x}"
+            assert await _cap_op(iface, "YHIR", written) == meta
+
+    @cocotb.test()
+    async def test_rvy_inspection(dut: Any) -> None:
+        """The read operations report the reference decode of their operand."""
+        iface = await setup(dut)
+        rng = random.Random(cocotb.RANDOM_SEED)
+        root = _cap.pack(0x1_2345_6000)
+        caps = [root, 0, _cap.pack(0x99, 0, False)]
+        # Capabilities derived by the unit itself, at several sizes.
+        for length in (1, 0x40, 0x1000, 0x1_2340, 1 << 33, (1 << 50) + 0x1000):
+            caps.append(await _cap_op(iface, "YBNDSRW", root, length))
+        # Arbitrary metadata: most fail integrity and decode to zero.
+        for _ in range(24):
+            caps.append(
+                _cap.pack(
+                    rng.getrandbits(64), rng.getrandbits(64), bool(rng.getrandbits(1))
+                )
+            )
+        for cap in caps:
+            addr, meta = _cap.addr_of(cap), _cap.meta_of(cap)
+            d = _cap.decode(addr, meta)
+            length = d.top - d.base
+            assert await _cap_op(iface, "YBASER", cap) == d.base
+            assert await _cap_op(iface, "YTOPR", cap) == min(d.top, _MASK64)
+            assert await _cap_op(iface, "YLENR", cap) == min(length, _MASK64)
+            assert await _cap_op(iface, "YPERMR", cap) == _cap.perms_word(meta)
+            assert await _cap_op(iface, "YTAGR", cap) == int(_cap.tag_of(cap))
+            assert await _cap_op(iface, "YTYPER", cap) == (meta >> _cap.CT_BIT) & 1
+            assert await _cap_op(iface, "YEQ", cap, cap) == 1
+            assert await _cap_op(iface, "YEQ", cap, cap ^ (1 << 128)) == 0
+
+    @cocotb.test()
+    async def test_rvy_set_bounds(dut: Any) -> None:
+        """Set-bounds results decode to the request, exactly or rounded outwards."""
+        iface = await setup(dut)
+        root = _cap.pack(0x8000_0010)
+        for name, base, length, imm in (
+            ("YBNDSW", 0x8000_0010, 0x100, None),
+            ("YBNDSW", 0x8000_0000, 0x10_0000, None),
+            ("YBNDSRW", 0x8000_0010, 0x12_3457, None),
+            ("YBNDSW", 0x8000_0010, 0x1000, 0x1000),
+            ("YBNDSW", 0x8000_0010, 0x7F, 0x7F),
+        ):
+            src = _cap.pack(base)
+            value = await _cap_op(iface, name, src, length, imm)
+            _check_wellformed(name, value)
+            d = _cap.decode(_cap.addr_of(value), _cap.meta_of(value))
+            assert _cap.tag_of(value), f"{name} lost its tag"
+            assert d.base <= base and d.top >= base + length
+            if name != "YBNDSRW":
+                assert (d.base, d.top) == (base, base + length)
+        # A length that needs rounding: the exact form clears the tag.
+        inexact = await _cap_op(iface, "YBNDSW", root, 0x12_3457)
+        assert not _cap.tag_of(inexact)
+        # Narrowing is monotonic: a request outside the source's bounds fails.
+        small = await _cap_op(iface, "YBNDSW", root, 0x100)
+        assert _cap.tag_of(small)
+        assert not _cap.tag_of(await _cap_op(iface, "YBNDSW", small, 0x101))
+        # An untagged or sealed source never yields a tag.
+        assert not _cap.tag_of(await _cap_op(iface, "YBNDSW", root ^ (1 << 128), 0x100))
+        sealed = await _cap_op(iface, "YSEALE", 0, root)
+        assert _cap.tag_of(sealed) and await _cap_op(iface, "YTYPER", sealed) == 1
+        assert not _cap.tag_of(await _cap_op(iface, "YBNDSW", sealed, 0x100))
+        # YAMASK of a length is the alignment its rounded bounds need.
+        # Exactly representable maximum length for each alignment and
+        # the first length that rounds up to the next alignment.
+        for shift in range(3, 55):
+            last = 1023 << shift
+            for length, bits in ((last, shift), (last + 1, shift + 1)):
+                mask = await _cap_op(iface, "YAMASK", length)
+                assert mask == (_MASK64 << bits) & _MASK64, (length, mask)
+        assert await _cap_op(iface, "YAMASK", 4095) == _MASK64
+        assert await _cap_op(iface, "YAMASK", 4096) == _MASK64 ^ 7
+        mask = await _cap_op(iface, "YAMASK", 0x12_3457)
+        rounded = await _cap_op(iface, "YBNDSRW", _cap.pack(0x8000_0000), 0x12_3457)
+        d = _cap.decode(_cap.addr_of(rounded), _cap.meta_of(rounded))
+        assert d.base & ~mask & _MASK64 == 0 and (d.top - d.base) & ~mask & _MASK64 == 0
+
+    @cocotb.test()
+    async def test_rvy_permissions_and_sealing(dut: Any) -> None:
+        """YPERMC, YSEALE, YUNSEALS, YBLD and YSS follow their tag rules."""
+        iface = await setup(dut)
+        root = _cap.pack(0x2000)
+        # Clearing W also clears SL, which depends on it; the tag stays.
+        no_w = await _cap_op(iface, "YPERMC", root, 1 << _cap.PERM_W)
+        _check_wellformed("YPERMC", no_w)
+        assert _cap.tag_of(no_w)
+        perms = await _cap_op(iface, "YPERMR", no_w)
+        assert perms == _cap.perms_word(_cap.ROOT_META) & ~(
+            (1 << _cap.PERM_W) | (1 << _cap.PERM_SL)
+        )
+        # A source failing integrity: no tag, no permissions, and G cleared.
+        bad_meta = _cap.ROOT_META | (1 << 30)
+        bad = await _cap_op(iface, "YPERMC", _cap.pack(0x2000, bad_meta), 0)
+        assert not _cap.tag_of(bad)
+        assert (_cap.meta_of(bad) >> _cap.G_BIT) & 1 == 0, "G survived a malformed cs1"
+        assert (_cap.meta_of(bad) >> _cap.AP_LO) & 0xFF == 0
+        assert (_cap.meta_of(bad) >> 60) == 0
+        # P alone makes a capability fail integrity: the reserved bit, or with
+        # Zyhybrid P without X.
+        with_p = _cap.pack(0x2000, _cap.P_INVALID_META)
+        assert not _cap.tag_of(await _cap_op(iface, "YPERMC", with_p, 0))
+        assert await _cap_op(iface, "YPERMR", with_p) == _cap.PERM_ONES
+        # Sealing; a sealed capability keeps its tag through YPERMC only if no
+        # permission changes (G may).
+        sealed = await _cap_op(iface, "YSEALE", 0, no_w)
+        assert _cap.tag_of(sealed)
+        assert not _cap.tag_of(await _cap_op(iface, "YSEALE", 0, sealed))
+        assert _cap.tag_of(await _cap_op(iface, "YPERMC", sealed, 1 << _cap.PERM_G))
+        assert not _cap.tag_of(await _cap_op(iface, "YPERMC", sealed, 1 << _cap.PERM_R))
+        # Unsealing needs an unsealed superset authority.
+        unsealed = await _cap_op(iface, "YUNSEALS", root, sealed)
+        assert unsealed == no_w
+        assert not _cap.tag_of(await _cap_op(iface, "YUNSEALS", no_w, root | 0))
+        small = await _cap_op(iface, "YBNDSW", no_w, 0x40)
+        assert not _cap.tag_of(await _cap_op(iface, "YUNSEALS", small, sealed))
+        # Subset and build.
+        assert await _cap_op(iface, "YSS", root, small) == 1
+        assert await _cap_op(iface, "YSS", small, root) == 0
+        assert await _cap_op(iface, "YSS", root, small ^ (1 << 128)) == 0
+        rebuilt = await _cap_op(iface, "YBLD", root, small ^ (1 << 128))
+        assert rebuilt == small
+        assert not _cap.tag_of(await _cap_op(iface, "YBLD", small, root ^ (1 << 128)))
+        # YBLD never grants a tag to a capability failing integrity.
+        forged = _cap.pack(0x2000, _cap.P_INVALID_META, False)
+        assert not _cap.tag_of(await _cap_op(iface, "YBLD", root, forged))
+
+    if RVY_HYBRID:
+
+        @cocotb.test()
+        async def test_rvy_ypermc_keeps_the_pointer_mode_with_x(dut: Any) -> None:
+            """With Zyhybrid, YPERMC keeps P while X stays and clears it with X."""
+            iface = await setup(dut)
+            root = _cap.pack(0x2000)
+            assert (_cap.meta_of(root) >> _cap.P_BIT) & 1, (
+                "the root is not in integer pointer mode"
+            )
+            no_w = await _cap_op(iface, "YPERMC", root, 1 << _cap.PERM_W)
+            _check_wellformed("YPERMC", no_w)
+            assert _cap.tag_of(no_w) and (_cap.meta_of(no_w) >> _cap.P_BIT) & 1
+            no_x = await _cap_op(iface, "YPERMC", root, 1 << _cap.PERM_X)
+            _check_wellformed("YPERMC", no_x)
+            assert _cap.tag_of(no_x)
+            assert (_cap.meta_of(no_x) >> _cap.P_BIT) & 1 == 0, "P survived X"
+            assert (_cap.meta_of(no_x) >> (_cap.AP_LO + _cap.AP_ASR)) & 1 == 0
+            # A capability in capability mode stays there.
+            cap_mode = _cap.pack(0x2000, _cap.ROOT_META & ~(1 << _cap.P_BIT))
+            kept = await _cap_op(iface, "YPERMC", cap_mode, 1 << _cap.PERM_W)
+            assert _cap.tag_of(kept) and (_cap.meta_of(kept) >> _cap.P_BIT) & 1 == 0
+            # P without X fails integrity, so YPERMC clears it with the tag.
+            bad = await _cap_op(
+                iface, "YPERMC", _cap.pack(0x2000, _cap.P_INVALID_META), 0
+            )
+            assert not _cap.tag_of(bad) and (_cap.meta_of(bad) >> _cap.P_BIT) & 1 == 0
+
+        @cocotb.test()
+        async def test_rvy_ymoder_and_ymodew(dut: Any) -> None:
+            """YMODER reads and YMODEW writes the pointer mode as the model does."""
+            iface = await setup(dut)
+            rng = random.Random(cocotb.RANDOM_SEED)
+            root = _cap.pack(0x8000_1000)
+            cap_mode = _cap.pack(0x8000_1000, _cap.ROOT_META & ~(1 << _cap.P_BIT))
+            no_x = await _cap_op(iface, "YPERMC", root, 1 << _cap.PERM_X)
+            sealed = await _cap_op(iface, "YSEALE", 0, root)
+            caps = [
+                root,
+                cap_mode,
+                root ^ (1 << 128),
+                no_x,
+                sealed,
+                _cap.pack(0x2000, _cap.P_INVALID_META),
+                _cap.pack(0x2000, _cap.ROOT_META | (1 << 30)),
+                0,
+            ]
+            for _ in range(16):
+                caps.append(
+                    _cap.pack(
+                        rng.getrandbits(64),
+                        rng.getrandbits(64),
+                        bool(rng.getrandbits(1)),
+                    )
+                )
+            for cap in caps:
+                meta = _cap.meta_of(cap)
+                mode = await _cap_op(iface, "YMODER", cap)
+                assert mode == _cap.ymoder(meta), f"YMODER({cap:#x}) = {mode}"
+                for rs2 in (0, 1, 2, _MASK64):
+                    written = await _cap_op(iface, "YMODEW", cap, rs2)
+                    _check_wellformed("YMODEW", written)
+                    expect = _cap.ymodew(cap, rs2)
+                    assert written == expect, (
+                        f"YMODEW({cap:#x}, {rs2:#x}) = {written:#x}, not {expect:#x}"
+                    )
+            # The root switches to capability mode and back, keeping its tag.
+            to_cap = await _cap_op(iface, "YMODEW", root, 0)
+            assert _cap.tag_of(to_cap) and await _cap_op(iface, "YMODER", to_cap) == 0
+            back = await _cap_op(iface, "YMODEW", to_cap, 1)
+            assert back == root
+            # No X: the mode cannot be set, and the tag stays.
+            assert await _cap_op(iface, "YMODEW", no_x, 1) == no_x
+            # Sealed: the tag is cleared and P is unchanged.
+            assert await _cap_op(iface, "YMODEW", sealed, 0) == sealed ^ (1 << 128)
+
+    @cocotb.test()
+    async def test_rvy_shares_divider_port(dut: Any) -> None:
+        """A divide and capability operations complete on one port, each with its tag."""
+        iface = await setup(dut)
+        iface.drive_issue(
+            valid=True, rob_tag=3, op=_op("DIVU"), src1_value=1000, src2_value=7
+        )
+        await RisingEdge(iface.clock)
+        iface.drive_issue(
+            valid=True,
+            rob_tag=4,
+            op=_op("YTAGR"),
+            src1_value=_cap.pack(0x10),
+            src2_value=0,
+        )
+        await RisingEdge(iface.clock)
+        iface.clear_issue()
+        seen = {}
+        for _ in range(2):
+            result = await wait_for_div_complete(iface)
+            seen[result["tag"]] = int(result["value"])
+        assert seen == {3: 1000 // 7, 4: 1}, seen
+
+    @cocotb.test()
+    async def test_rvy_mask_fifo_across_wrap(dut: Any) -> None:
+        """Hold a mask, keep an ordinary result and kill a later mask across tag wrap."""
+        iface = await setup(dut)
+        for tag, op, src in (
+            (31, "YAMASK", 8192),
+            (0, "YHIR", _cap.pack(0x1234)),
+            (1, "YAMASK", 4096),
+        ):
+            iface.drive_issue(
+                valid=True, rob_tag=tag, op=_op(op), src1_value=src, src2_value=0
+            )
+            await RisingEdge(iface.clock)
+            iface.clear_issue()
+            await FallingEdge(iface.clock)
+            assert iface.read_div_fu_complete()["valid"] == (tag == 1)
+        for _ in range(3):
+            result = iface.read_div_fu_complete()
+            assert result["tag"] == 31 and result["value"] == _MASK64 ^ 15
+            await RisingEdge(iface.clock)
+            await FallingEdge(iface.clock)
+        iface.drive_partial_flush(flush_tag=0, head_tag=31)
+        await RisingEdge(iface.clock)
+        iface.clear_partial_flush()
+        for tag, value in ((31, _MASK64 ^ 15), (0, _cap.ROOT_META)):
+            await FallingEdge(iface.clock)
+            result = iface.read_div_fu_complete()
+            assert result["valid"] and (result["tag"], result["value"]) == (tag, value)
+            iface.drive_div_accepted()
+            await RisingEdge(iface.clock)
+            iface.clear_div_accepted()
+        for _ in range(4):
+            await FallingEdge(iface.clock)
+            assert not iface.read_div_fu_complete()["valid"]
+
+    @cocotb.test()
+    async def test_rvy_partial_flush_drops_result(dut: Any) -> None:
+        """A capability operation younger than a partial flush never completes."""
+        iface = await setup(dut)
+        iface.drive_issue(
+            valid=True,
+            rob_tag=9,
+            op=_op("YTAGR"),
+            src1_value=_cap.pack(0x10),
+            src2_value=0,
+        )
+        await RisingEdge(iface.clock)
+        iface.clear_issue()
+        iface.drive_partial_flush(flush_tag=5, head_tag=2)
+        await RisingEdge(iface.clock)
+        iface.clear_partial_flush()
+        for _ in range(12):
+            await FallingEdge(iface.clock)
+            assert not iface.read_div_fu_complete()["valid"]
+        assert not iface.read_busy()
+
+    @cocotb.test()
+    async def test_rvy_distinct_held_ownership_and_flush(dut: Any) -> None:
+        """Hold distinct consecutive cap ops, verify tags/bounds/values, then squash only the younger."""
+        iface = await setup(dut)
+        root = _cap.pack(0x8000_0000)
+        no_w = await _cap_op(iface, "YPERMC", root, _MASK64 ^ _cap.PERM_W)
+        assert _cap.tag_of(no_w)
+        p_with_w = _cap.perms_word(_cap.meta_of(root))
+        p_no_w = _cap.perms_word(_cap.meta_of(no_w))
+        assert p_with_w != p_no_w
+
+        # 1. Back-to-back distinct YPERMR (with and without W) while holding the first completion.
+        iface.drive_issue(
+            valid=True, rob_tag=5, op=_op("YPERMR"), src1_value=root, src2_value=0
+        )
+        await RisingEdge(iface.clock)
+        iface.drive_issue(
+            valid=True, rob_tag=6, op=_op("YPERMR"), src1_value=no_w, src2_value=0
+        )
+        await RisingEdge(iface.clock)
+        iface.clear_issue()
+        for _ in range(8):
+            await FallingEdge(iface.clock)
+            if iface.read_div_fu_complete()["valid"]:
+                break
+            await RisingEdge(iface.clock)
+        # Hold the first result for two extra cycles before accepting.
+        for _ in range(2):
+            res = iface.read_div_fu_complete()
+            assert res["valid"] and res["tag"] == 5 and int(res["value"]) == p_with_w
+            assert not res["exception"]
+            await RisingEdge(iface.clock)
+            await FallingEdge(iface.clock)
+        iface.drive_div_accepted()
+        await RisingEdge(iface.clock)
+        iface.clear_div_accepted()
+        res2 = await wait_for_div_complete(iface)
+        assert res2["tag"] == 6 and int(res2["value"]) == p_no_w
+        assert not res2["exception"]
+
+        # 2. Back-to-back exact YBNDSW lengths 16 and 32 while holding the first tagged result.
+        iface.drive_issue(
+            valid=True, rob_tag=10, op=_op("YBNDSW"), src1_value=root, src2_value=16
+        )
+        await RisingEdge(iface.clock)
+        iface.drive_issue(
+            valid=True, rob_tag=11, op=_op("YBNDSW"), src1_value=root, src2_value=32
+        )
+        await RisingEdge(iface.clock)
+        iface.clear_issue()
+        for _ in range(8):
+            await FallingEdge(iface.clock)
+            if iface.read_div_fu_complete()["valid"]:
+                break
+            await RisingEdge(iface.clock)
+        res_b16 = iface.read_div_fu_complete()
+        assert res_b16["valid"] and res_b16["tag"] == 10
+        v16 = int(res_b16["value"])
+        _check_wellformed("YBNDSW16", v16)
+        assert _cap.tag_of(v16), "YBNDSW(16) lost its tag"
+        d16 = _cap.decode(_cap.addr_of(v16), _cap.meta_of(v16))
+        assert (d16.base, d16.top) == (0x8000_0000, 0x8000_0010)
+        await RisingEdge(iface.clock)
+        iface.drive_div_accepted()
+        await RisingEdge(iface.clock)
+        iface.clear_div_accepted()
+        res_b32 = await wait_for_div_complete(iface)
+        assert res_b32["tag"] == 11
+        v32 = int(res_b32["value"])
+        _check_wellformed("YBNDSW32", v32)
+        assert _cap.tag_of(v32), "YBNDSW(32) lost its tag"
+        d32 = _cap.decode(_cap.addr_of(v32), _cap.meta_of(v32))
+        assert (d32.base, d32.top) == (0x8000_0000, 0x8000_0020)
+
+        # 3. Hold an older exact YBNDSW while issuing a younger one, then squash just the younger.
+        iface.drive_issue(
+            valid=True, rob_tag=12, op=_op("YBNDSW"), src1_value=root, src2_value=16
+        )
+        await RisingEdge(iface.clock)
+        iface.drive_issue(
+            valid=True, rob_tag=13, op=_op("YBNDSW"), src1_value=root, src2_value=32
+        )
+        await RisingEdge(iface.clock)
+        iface.clear_issue()
+        iface.drive_partial_flush(flush_tag=12, head_tag=10)
+        await RisingEdge(iface.clock)
+        iface.clear_partial_flush()
+        kept = await wait_for_div_complete(iface)
+        assert kept["tag"] == 12 and int(kept["value"]) == v16
+        for _ in range(8):
+            await FallingEdge(iface.clock)
+            assert not iface.read_div_fu_complete()["valid"]
+            await RisingEdge(iface.clock)
+
+        # 4. Full flush drops in-flight capability operations cleanly.
+        iface.drive_issue(
+            valid=True, rob_tag=14, op=_op("YBNDSW"), src1_value=root, src2_value=16
+        )
+        await RisingEdge(iface.clock)
+        iface.clear_issue()
+        iface.drive_flush()
+        await RisingEdge(iface.clock)
+        iface.clear_flush()
+        for _ in range(8):
+            await FallingEdge(iface.clock)
+            assert not iface.read_div_fu_complete()["valid"]
+            await RisingEdge(iface.clock)
+        assert not iface.read_busy()
+
+        # 5. On Zyhybrid, check distinct back-to-back YMODEW / YMODER with held completion.
+        if RVY_HYBRID:
+            cap_m1 = await _cap_op(iface, "YMODEW", root, 1)
+            cap_m0 = await _cap_op(iface, "YMODEW", root, 0)
+            assert _cap.tag_of(cap_m1) and _cap.tag_of(cap_m0)
+            iface.drive_issue(
+                valid=True,
+                rob_tag=20,
+                op=_op("YMODER"),
+                src1_value=cap_m1,
+                src2_value=0,
+            )
+            await RisingEdge(iface.clock)
+            iface.drive_issue(
+                valid=True,
+                rob_tag=21,
+                op=_op("YMODER"),
+                src1_value=cap_m0,
+                src2_value=0,
+            )
+            await RisingEdge(iface.clock)
+            iface.clear_issue()
+            for _ in range(8):
+                await FallingEdge(iface.clock)
+                if iface.read_div_fu_complete()["valid"]:
+                    break
+                await RisingEdge(iface.clock)
+            hm1 = iface.read_div_fu_complete()
+            assert hm1["valid"] and hm1["tag"] == 20 and int(hm1["value"]) == 1
+            await RisingEdge(iface.clock)
+            iface.drive_div_accepted()
+            await RisingEdge(iface.clock)
+            iface.clear_div_accepted()
+            hm0 = await wait_for_div_complete(iface)
+            assert hm0["tag"] == 21 and int(hm0["value"]) == 0

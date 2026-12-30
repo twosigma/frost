@@ -1,0 +1,8 @@
+csr_pmm: senvcfg.PMM
+  PASS: PMM resets to 00
+  PASS: PMM = 01 (reserved) keeps 00
+  PASS: [FROST] PMM = 10 reads back
+  PASS: [FROST] PMM = 01 keeps 10
+  PASS: [FROST] PMM = 11 reads back
+  PASS: PMM = 00
+<<PASS>>

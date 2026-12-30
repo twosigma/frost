@@ -28,6 +28,16 @@
  * PTE update, and so is a store to a leaf with D=0, which the data MMU checks
  * at lookup. Nothing in the fabric writes PTEs.
  *
+ * RVY (riscv-cheri, pte.rvy). PTE bits 58:55 are the capability field. It is
+ * reserved in a non-leaf PTE, and bits 57:55 are reserved in a leaf while
+ * mstatus.YRGE, sampled when the walk starts, is clear. A leaf payload goes
+ * out with its field on o_resp_rvy. The translation algorithm tests pte.u and
+ * the capability store rules before the A bit, so the A=0 refusal of an
+ * otherwise valid, aligned leaf goes out as DFAULT_PAGE marked leaf_a0, with
+ * that leaf's payload, and the data MMU applies those tests first. Without
+ * RVY bits 58:55 are reserved, o_resp_rvy is zero and an A=0 refusal carries
+ * no payload.
+ *
  * Walk faults, in the order they are found:
  *   - a PTE address outside the cached-DDR window => DFAULT_ACCESS, which
  *     the requester turns into the access fault of the original access type.
@@ -37,7 +47,7 @@
  *   - reserved bits, V=0, W&!R, a non-leaf with D, A, or U set, a non-leaf
  *     at level 0, a misaligned superpage, or A=0 => DFAULT_PAGE. Reserved
  *     bits are bit 63 (N, Svnapot) outside a level-0 leaf with PPN[3:0] =
- *     1000, bits 60:54, PBMT (62:61) in a non-leaf,
+ *     1000, bits 60:54 (with RVY: see below), PBMT (62:61) in a non-leaf,
  *     PBMT = 3 in a leaf, and a nonzero PBMT in a leaf while menvcfg.PBMTE,
  *     sampled when the walk starts, is clear (Svpbmt).
  *   - an NC or IO leaf overlapping any cached DDR with no uncached alias, the
@@ -106,6 +116,9 @@ module ptw #(
     // menvcfg.PBMTE, sampled with the root at walk start. Software executes
     // sfence.vma after changing it, which discards the walk in flight.
     input  logic                              i_pbmte = 1'b0,
+    // RVY: mstatus.YRGE (Svyrg), sampled with the root at walk start. A change
+    // of it discards the walk in flight.
+    input  logic                              i_yrge = 1'b0,
     // Walk request. Ready is a level: the FSM is idle and no discard is
     // arriving. The walker loads the request payload on every idle edge, so a
     // requester may change or withdraw a request that has not fired.
@@ -122,6 +135,8 @@ module ptw #(
     // One-cycle response pulse.
     output logic                                               o_resp_valid,
     output riscv_pkg::ptw_resp_t                               o_resp,
+    // RVY: the leaf's capability field and the A=0 mark, valid with o_resp.
+    output riscv_pkg::ptw_rvy_t                                o_resp_rvy,
     // Line port (master, read-only): to the hierarchy's wup port.
     output logic                                               o_line_req_valid,
     input  logic                                               i_line_req_ready,
@@ -234,10 +249,24 @@ module ptw #(
   // clear (Svpbmt then behaves as if absent, its bits reserved).
   logic [1:0] pte_pbmt;
   assign pte_pbmt = pte[riscv_pkg::PtePbmtLsb+:2];
+  // RVY: of bits 58:55, the whole field is reserved in a non-leaf, and bits
+  // 57:55 in a leaf unless this walk started with YRGE set.
+  logic yrge_q;  // mstatus.YRGE for this walk; zero without RVY
+  logic [riscv_pkg::PteRvyBits-1:0] pte_rvy;
+  assign pte_rvy = pte[riscv_pkg::PteRvyLsb+:riscv_pkg::PteRvyBits];
+  // The preprocessor keeps the RVY-off expression as it was.
   logic pte_reserved_bad;
+`ifdef FROST_RVY
+  assign pte_reserved_bad = (pte[riscv_pkg::PteNapotBit] && !pte_napot_ok) ||
+      (|pte[60:59]) || pte[54] ||
+      (!pte_is_leaf ? (|pte_rvy) : (!yrge_q && (|pte_rvy[riscv_pkg::YPteYw:riscv_pkg::YPteYr]))) ||
+      ((pte_pbmt != riscv_pkg::PbmtPma) &&
+       (!pte_is_leaf || !pbmte_q || (pte_pbmt == riscv_pkg::PbmtReserved)));
+`else
   assign pte_reserved_bad = (pte[riscv_pkg::PteNapotBit] && !pte_napot_ok) || (|pte[60:54]) ||
       ((pte_pbmt != riscv_pkg::PbmtPma) &&
        (!pte_is_leaf || !pbmte_q || (pte_pbmt == riscv_pkg::PbmtReserved)));
+`endif
   // V=0, the reserved W&!R encoding, or a non-leaf with D, A, or U set. The
   // privileged spec reserves those three bits in a non-leaf PTE, and a walk
   // that finds a reserved bit set raises a page fault.
@@ -503,6 +532,22 @@ module ptw #(
             end else if (pte_is_leaf) begin
               if (superpage_misaligned || !pte_a) begin
                 resp_q.fault_kind <= riscv_pkg::DFAULT_PAGE;
+`ifdef FROST_RVY
+                // RVY: an A=0 leaf (leaf_a0, below) keeps its payload for the
+                // tests that come before the A test. Preprocessed out without
+                // RVY, so that build is unchanged.
+                if (!superpage_misaligned) begin
+                  resp_q.pbmt <= pte_pbmt;
+                  resp_q.ppn <= riscv_pkg::pbmt_leaf_ppn(leaf_ppn, pte_pbmt);
+                  resp_q.level <= level_q;
+                  resp_q.perm_r <= pte_r;
+                  resp_q.perm_w <= pte_w;
+                  resp_q.perm_x <= pte_x;
+                  resp_q.perm_u <= pte_u;
+                  resp_q.perm_d <= pte_d;
+                  resp_q.perm_g <= g_acc_q || pte[riscv_pkg::PteFlagG];
+                end
+`endif
               end else begin
                 // Keep permissions on a refused NC or IO leaf: a page-permission
                 // fault has priority over its physical-access refusal.
@@ -542,6 +587,28 @@ module ptw #(
       endcase
     end
   end
+  // RVY: the response's capability field, registered beside resp_q. A leaf
+  // payload carries the leaf's field; leaf_a0 marks the A=0 refusal that
+  // carries one. Every other response has neither.
+  if (riscv_pkg::RVY) begin : gen_rvy_resp
+    riscv_pkg::ptw_rvy_t resp_rvy_q;
+    always_ff @(posedge i_clk) begin
+      if (state_q == PTW_IDLE) yrge_q <= i_yrge;
+      if ((state_q == PTW_ISSUE) || (state_q == PTW_WAIT)) resp_rvy_q <= '0;
+      if (state_q == PTW_DECODE) begin
+        resp_rvy_q <= '0;
+        if (!pte_reserved_bad && !pte_invalid && pte_is_leaf && !superpage_misaligned) begin
+          resp_rvy_q.rvy <= pte_rvy;
+          resp_rvy_q.leaf_a0 <= !pte_a;
+        end
+      end
+    end
+    assign o_resp_rvy = resp_rvy_q;
+  end else begin : gen_no_rvy_resp
+    assign yrge_q = 1'b0;
+    assign o_resp_rvy = '0;
+  end
+
 `ifndef SYNTHESIS
   // Check the registered valid against its state-derived reference, including
   // a cycle in which a live discard coincides with a legal final request fire.
@@ -593,10 +660,12 @@ module ptw #(
   // Request bookkeeping: the accepted VPN, and the last PTE read and its level.
   logic [riscv_pkg::Sv39VpnBits-1:0] f_req_vpn;
   logic f_pbmte;  // menvcfg.PBMTE when the walk was accepted
+  logic f_yrge;  // mstatus.YRGE when the walk was accepted (RVY)
   always_ff @(posedge i_clk) begin
     if (i_req_valid && o_req_ready) begin
       f_req_vpn <= i_req_vpn;
       f_pbmte   <= i_pbmte;
+      f_yrge    <= i_yrge;
     end
   end
   logic [63:0] f_pte;
@@ -621,6 +690,7 @@ module ptw #(
   logic [63:0] f_g_base, f_g_bytes;
   // Svnapot: a valid NAPOT leaf, and the PPN the walk answers for a leaf.
   logic f_g_napot;
+  logic f_g_rvy_reserved;
   logic [riscv_pkg::PtePpnBits-1:0] f_g_ppn;
   always_comb begin
     f_g_leaf = f_pte[1] || f_pte[3];
@@ -632,7 +702,12 @@ module ptw #(
     // ppn[0][3:0] = 1000; every other N = 1 encoding is reserved. The
     // translation of such a leaf takes ppn[0][3:0] from vpn[0][3:0].
     f_g_napot = f_pte[63] && f_g_leaf && (f_level == 2'd0) && (f_pte[13:10] == 4'b1000);
-    f_g_reserved = (f_pte[63] && !f_g_napot) || (|f_pte[60:54]) || f_g_pbmt_reserved;
+    // RVY: bits 58:55 are the capability field: reserved in a non-leaf, and
+    // bits 57:55 reserved in a leaf unless the walk started with YRGE set.
+    f_g_rvy_reserved = !riscv_pkg::RVY ? (|f_pte[58:55]) :
+        (!f_g_leaf ? (|f_pte[58:55]) : (!f_yrge && (|f_pte[57:55])));
+    f_g_reserved = (f_pte[63] && !f_g_napot) || (|f_pte[60:59]) || f_pte[54] ||
+        f_g_rvy_reserved || f_g_pbmt_reserved;
     f_g_ppn = f_g_napot ? {f_pte[53:14], f_req_vpn[3:0]} : f_pte[53:10];
     // Check interval overlap independently using the exclusive leaf end.
     f_g_base = {8'b0, f_g_ppn, 12'h000};
@@ -640,8 +715,13 @@ module ptw #(
     f_g_pbmt_ddr = riscv_pkg::pma_cached_ok(f_g_base);
     f_g_pbmt_refused = (f_g_pbmt != 2'd0) && (f_g_base < riscv_pkg::PbmtFaultLimit) &&
         (f_g_base + f_g_bytes > riscv_pkg::PbmtAliasCoverLimit);
-    // The window decode does not depend on PbmtFaultLimit.
-    f_g_pbmt_window = (f_g_pbmt != 2'd0) && riscv_pkg::pma_pbmt_alias_ok(f_g_base);
+    // The window decode does not depend on PbmtFaultLimit. It leaves out the
+    // addresses that an alias of an RVY build's tag table would have.
+    f_g_pbmt_window = (f_g_pbmt != 2'd0) && (riscv_pkg::pma_pbmt_alias_ok(f_g_base) ||
+        (riscv_pkg::RvyTagTable && riscv_pkg::PbmtAliasEnabled &&
+         riscv_pkg::DdrCapacityLog2Bytes <= 30 &&
+         f_g_base >= riscv_pkg::PmaCachedLimit + riscv_pkg::PbmtAliasOffset &&
+         f_g_base < riscv_pkg::DdrLimit + riscv_pkg::PbmtAliasOffset));
     // D (7), A (6), and U (4) are reserved in a non-leaf PTE.
     f_g_invalid = !f_pte[0] || (!f_pte[1] && f_pte[2]) ||
                   (!f_g_leaf && (f_pte[7] || f_pte[6] || f_pte[4]));
@@ -723,7 +803,41 @@ module ptw #(
           assert (f_pte_seen && (f_g_reserved || f_g_invalid ||
                                  (f_g_leaf && (f_g_misaligned || f_g_a0)) ||
                                  (!f_g_leaf && (f_level == 2'd0))));
-          p_page_pbmt_zero : assert (o_resp.pbmt == 2'd0);
+          // RVY: only the A=0 refusal of a valid, aligned leaf carries a payload.
+          if (!o_resp_rvy.leaf_a0) p_page_pbmt_zero : assert (o_resp.pbmt == 2'd0);
+        end
+        if (riscv_pkg::RVY) begin
+          // A leaf payload carries the leaf's capability field, which has no
+          // reserved bit set; every other response carries none.
+          if ((o_resp.fault_kind == riscv_pkg::DFAULT_NONE) || o_resp_rvy.leaf_a0 ||
+              ((o_resp.fault_kind == riscv_pkg::DFAULT_ACCESS) && f_pte_seen &&
+               ($past(state_q) == PTW_DECODE))) begin
+            p_rvy_field : assert (o_resp_rvy.rvy == f_pte[58:55]);
+            p_rvy_field_legal : assert (f_yrge || (o_resp_rvy.rvy[2:0] == 3'd0));
+          end else begin
+            p_rvy_field_zero : assert (o_resp_rvy.rvy == '0);
+          end
+          // leaf_a0 exactly on the A=0 refusal of an otherwise valid, aligned
+          // leaf, with that leaf's payload.
+          p_rvy_leaf_a0_exact :
+          assert (o_resp_rvy.leaf_a0 ==
+                  ((o_resp.fault_kind == riscv_pkg::DFAULT_PAGE) && f_pte_seen &&
+                   ($past(state_q) == PTW_DECODE) && !f_g_reserved && !f_g_invalid && f_g_leaf &&
+                   !f_g_misaligned && f_g_a0));
+          if (o_resp_rvy.leaf_a0) begin
+            p_rvy_leaf_a0_payload :
+            assert (o_resp.pbmt == f_g_pbmt && o_resp.level == f_level &&
+                    o_resp.ppn == riscv_pkg::pbmt_leaf_ppn(f_g_ppn, f_g_pbmt) &&
+                    o_resp.perm_r == f_pte[1] && o_resp.perm_w == f_pte[2] &&
+                    o_resp.perm_x == f_pte[3] && o_resp.perm_u == f_pte[4] &&
+                    o_resp.perm_d == f_pte[7]);
+          end
+          // A set Y bit alone never refuses a leaf.
+          c_rvy_leaf_y :
+          cover (o_resp.fault_kind == riscv_pkg::DFAULT_NONE && o_resp_rvy.rvy == 4'b1000);
+          c_rvy_leaf_svyrg :
+          cover (o_resp.fault_kind == riscv_pkg::DFAULT_NONE && o_resp_rvy.rvy == 4'b0111);
+          c_rvy_leaf_a0 : cover (o_resp_rvy.leaf_a0 && !o_resp_rvy.rvy[3]);
         end
         // An access fault comes from a refused PTE address (no PTE was read
         // for it) or from NC or IO over DDR without an alias or over the window
@@ -734,9 +848,13 @@ module ptw #(
           p_access_pbmt_reason :
           assert (!f_g_reserved && !f_g_invalid && f_g_leaf && !f_g_misaligned && !f_g_a0 &&
                   f_g_pbmt_refused);
-          // The leaf payload, with the PPN after any NAPOT substitution.
+          // The leaf payload, with the PPN after any NAPOT substitution. RVY:
+          // a superpage that starts in DDR with an alias and reaches the tag
+          // table, which has none, is refused with its first page's alias.
           p_access_pbmt_payload :
-          assert (o_resp.pbmt == f_g_pbmt && o_resp.ppn == f_g_ppn &&
+          assert (o_resp.pbmt == f_g_pbmt &&
+                  o_resp.ppn == (riscv_pkg::RVY ? riscv_pkg::pbmt_leaf_ppn(f_g_ppn, f_g_pbmt) :
+                                 f_g_ppn) &&
                   o_resp.level == f_level && o_resp.perm_r == f_pte[1] &&
                   o_resp.perm_w == f_pte[2] && o_resp.perm_x == f_pte[3] &&
                   o_resp.perm_u == f_pte[4] && o_resp.perm_d == f_pte[7]);

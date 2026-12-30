@@ -22,6 +22,11 @@ from cocotb.triggers import Timer
 from cocotb_tests.cache.test_coherence_endpoints import pack
 from cocotb_tests.cache.test_coherence_home import unpack
 
+from config import RVY
+
+# RVY capability tags at the end of the D, R, W and G payloads.
+CTAG_BITS = 2 if RVY else 0
+
 
 class Private:
     """Step the private cache without coupling probe and grant receivers."""
@@ -126,6 +131,9 @@ class Private:
 
     async def reset(self) -> None:
         """Clear ownership and finish tag initialization."""
+        if RVY:
+            for pin in ("i_write_cap", "i_write_hi", "i_write_ctag"):
+                getattr(self.dut, pin).value = 0
         for name in (
             "i_clk",
             "i_rst",
@@ -197,7 +205,7 @@ async def held_probe_reply_defers_grant_application(dut: Any) -> None:
         await b.tick()
         await b.set(i_read_valid=0, i_write_mask=0)
         await b.wait("o_d_valid")
-        demand = unpack(b.get("o_d"), (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256))
+        demand = unpack(b.get("o_d"), (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS))
         await b.set(i_d_ready=1)
         await b.tick()
         await b.set(i_d_ready=0)
@@ -223,6 +231,7 @@ async def held_probe_reply_defers_grant_application(dut: Any) -> None:
             (b.p, address),
             (256, 0x12345678),
             (1, int(not store)),
+            (CTAG_BITS, 0),
         )
         await b.set(i_g_valid=1, i_g=grant)
         await b.wait("o_g_ready")
@@ -284,14 +293,20 @@ async def probe_reply_waits_for_cut_and_preserves_dirty_bytes(dut: Any) -> None:
     await b.tick()
     await b.set(i_write_mask=0)
     await b.wait("o_d_valid")
-    demand = unpack(b.get("o_d"), (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256))
+    demand = unpack(b.get("o_d"), (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS))
     await b.set(i_d_ready=1)
     await b.tick()
     await b.set(
         i_d_ready=0,
         i_g_valid=1,
         i_g=pack(
-            (3, 2), (9, demand[1]), (6, 0), (b.p, address), (256, pattern), (1, 0)
+            (3, 2),
+            (9, demand[1]),
+            (6, 0),
+            (b.p, address),
+            (256, pattern),
+            (1, 0),
+            (CTAG_BITS, 0),
         ),
     )
     await b.wait("o_g_ready")
@@ -350,8 +365,8 @@ async def probe_reply_waits_for_cut_and_preserves_dirty_bytes(dut: Any) -> None:
             await b.set(i_cut_inval_done=1)
         await b.wait("o_r_valid")
         held = b.get("o_r")
-        reply = unpack(held, (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1))
-        assert reply[1] == tid and reply[4] == address and not reply[-1]
+        reply = unpack(held, (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1, CTAG_BITS))
+        assert reply[1] == tid and reply[4] == address and not reply[13]
         assert (reply[0], reply[5], reply[7]) == (data_valid, state, data_valid)
         if data_valid:
             assert reply[8] == expected
@@ -401,7 +416,7 @@ async def continuous_probes_yield_to_ready_local_work(dut: Any) -> None:
             await b.tick()
             await b.set(i_read_valid=0, i_write_mask=0)
         await b.wait("o_d_valid")
-        demand = unpack(b.get("o_d"), (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256))
+        demand = unpack(b.get("o_d"), (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS))
         await b.set(i_d_ready=1)
         await b.tick()
         await b.set(i_d_ready=0, i_r_ready=1)
@@ -426,9 +441,10 @@ async def continuous_probes_yield_to_ready_local_work(dut: Any) -> None:
                 await b.set(i_p_valid=0)
                 await b.wait("o_r_valid")
                 fields = unpack(
-                    b.get("o_r"), (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1)
+                    b.get("o_r"),
+                    (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1, CTAG_BITS),
                 )
-                assert not fields[-1]
+                assert not fields[13]
                 if opcode == 2:
                     assert fields[0] == 2 and fields[12]
                 await b.tick()
@@ -476,6 +492,7 @@ async def continuous_probes_yield_to_ready_local_work(dut: Any) -> None:
                 (b.p, address),
                 (256, 0xAABBCCDD),
                 (1, 0),
+                (CTAG_BITS, 0),
             ),
         )
         await b.wait("o_g_ready")
@@ -577,7 +594,7 @@ async def check_sc_samples_after_capture(dut: Any) -> None:
         await b.tick()
         await b.set(i_sc_valid=0)
         await b.wait("o_d_valid")
-        demand = unpack(b.get("o_d"), (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256))
+        demand = unpack(b.get("o_d"), (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS))
         await b.set(i_d_ready=1)
         await b.tick()
         await b.set(
@@ -603,8 +620,8 @@ async def check_sc_samples_after_capture(dut: Any) -> None:
         await b.set(i_reservation_valid=before)
         await b.wait("o_r_valid")
         held = b.get("o_r")
-        fields = unpack(held, (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1))
-        assert fields[0] == 2 and fields[12] == sampled and not fields[-1]
+        fields = unpack(held, (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1, CTAG_BITS))
+        assert fields[0] == 2 and fields[12] == sampled and not fields[13]
         for _ in range(12):
             assert b.get("o_r_valid") and b.get("o_r") == held
             await b.tick()
@@ -644,14 +661,20 @@ async def continuous_probes_allow_read_acquisition(dut: Any) -> None:
     else:
         raise AssertionError("read acquisition starved behind probes")
     assert 1 <= replies <= 3
-    demand = unpack(b.get("o_d"), (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256))
+    demand = unpack(b.get("o_d"), (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS))
     await b.set(i_d_ready=1)
     await b.tick()
     await b.set(
         i_d_ready=0,
         i_g_valid=1,
         i_g=pack(
-            (3, 1), (9, demand[1]), (6, 0), (b.p, address), (256, 0x12345678), (1, 0)
+            (3, 1),
+            (9, demand[1]),
+            (6, 0),
+            (b.p, address),
+            (256, 0x12345678),
+            (1, 0),
+            (CTAG_BITS, 0),
         ),
     )
     await b.wait("o_g_ready")
@@ -677,7 +700,7 @@ async def store(b: Private, address: int, data: int, mask: int = 255) -> None:
 async def getm(b: Private, address: int, data: int, error: bool = False) -> None:
     """Supply the oldest store's grant and retain its identity through release."""
     await b.wait("o_d_valid")
-    demand = unpack(b.get("o_d"), (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256))
+    demand = unpack(b.get("o_d"), (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS))
     assert demand[0] == 1 and demand[2] == address
     await b.set(i_d_ready=1)
     await b.tick()
@@ -685,7 +708,13 @@ async def getm(b: Private, address: int, data: int, error: bool = False) -> None
         i_d_ready=0,
         i_g_valid=1,
         i_g=pack(
-            (3, 2), (9, demand[1]), (6, 0), (b.p, address), (256, data), (1, error)
+            (3, 2),
+            (9, demand[1]),
+            (6, 0),
+            (b.p, address),
+            (256, data),
+            (1, error),
+            (CTAG_BITS, 0),
         ),
     )
     await b.wait("o_g_ready")
@@ -736,8 +765,8 @@ async def probe_reply(
     if latency is not None:
         assert b.cycles - capture == latency, (b.cycles - capture, latency)
     held = b.get("o_r")
-    reply = unpack(held, (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1))
-    assert reply[1:5] == (1, 0, 0, address) and not reply[-1]
+    reply = unpack(held, (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1, CTAG_BITS))
+    assert reply[1:5] == (1, 0, 0, address) and not reply[13]
     for _ in range(8):
         assert not b.get("o_p_ready") and not b.get("store_pop")
         await b.tick()
@@ -871,7 +900,7 @@ async def snapshot_credit_follows_the_replaced_way(dut: Any) -> None:
                 victim = address
                 if has_put:
                     assert victim == stale
-                    put = unpack(frozen, (1, 1, 1, b.p, 256, 1))
+                    put = unpack(frozen, (1, 1, 1, b.p, 256, 1, CTAG_BITS))
                     assert (put[3], put[4]) == (victim, images[victim])
                     await b.set(i_wa_valid=1, i_wa=put_ack(b, put, True))
                     await b.wait("o_wa_ready")
@@ -1088,7 +1117,7 @@ async def frozen_writeback_blocks_buffered_tail_until_ack(dut: Any) -> None:
             await getm(b, address, 0)
         await b.wait("o_w_valid")
         frozen = b.get("o_w")
-        put = unpack(frozen, (1, 1, 1, b.p, 256, 1))
+        put = unpack(frozen, (1, 1, 1, b.p, 256, 1, CTAG_BITS))
         victim = put[3]
         assert put[4] == images[victim]
         resident = base + 4 * 128
@@ -1099,7 +1128,9 @@ async def frozen_writeback_blocks_buffered_tail_until_ack(dut: Any) -> None:
         before = b.installed
         if absorbed:
             assert await collect_modified(b, victim) == images[victim]
-            reply = unpack(b.get("o_r"), (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1))
+            reply = unpack(
+                b.get("o_r"), (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1, CTAG_BITS)
+            )
             assert reply[9] and reply[10] == put[1]
         else:
             await b.set(i_w_ready=1)
@@ -1129,6 +1160,7 @@ async def frozen_writeback_blocks_buffered_tail_until_ack(dut: Any) -> None:
         assert not b.get("o_fatal")
 
 
+@cocotb.test()
 @cocotb.parametrize(absorbed=[False, True])
 async def reserved_store_credit_survives_maintenance_offer(
     dut: Any, absorbed: bool
@@ -1154,7 +1186,7 @@ async def reserved_store_credit_survives_maintenance_offer(
     await b.set(i_write_mask=0)
     assert b.get("o_write_done") and b.get("o_pending_store")
     await b.wait("o_w_valid")
-    put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1))
+    put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1, CTAG_BITS))
     assert put[3] == base and put[4] == 0x1122 | (0x3344 << 64)
     assert put[5] and not b.get("o_maint_done")
     if absorbed:
@@ -1364,7 +1396,9 @@ async def local_atomic(
         await b.tick()
         await b.set(i_p_valid=0)
         await b.wait("o_r_valid")
-        reply = unpack(b.get("o_r"), (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1))
+        reply = unpack(
+            b.get("o_r"), (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1, CTAG_BITS)
+        )
         if probe_opcode == 2:
             assert reply[0] == 2 and not reply[7]
         else:
@@ -1532,7 +1566,7 @@ async def local_write_survives_dirty_eviction(dut: Any) -> None:
                 if not b.get("o_w_valid"):
                     continue
                 frozen = b.get("o_w")
-                put = unpack(frozen, (1, 1, 1, b.p, 256, 1))
+                put = unpack(frozen, (1, 1, 1, b.p, 256, 1, CTAG_BITS))
                 victim = put[3]
                 assert put[4] == images[victim]
                 absorb_this = absorbed and victim == address
@@ -1591,12 +1625,14 @@ async def absorbed_ack_during_idle_selection_keeps_puts_moving(dut: Any) -> None
         await getm(b, address, 0)
     assert b.get("wb_valid") == 3
     await b.wait("o_w_valid")
-    first = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1))
+    first = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1, CTAG_BITS))
     assert first[1] == 0 and b.get("wb_select_q") == 0
     # A probe absorbs the unselected slot 1.
     second = (0, 1, 0, (b.get("wb_addr") >> b.p) & ((1 << b.p) - 1))
     await collect_modified(b, second[3])
-    reply = unpack(b.get("o_r"), (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1))
+    reply = unpack(
+        b.get("o_r"), (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1, CTAG_BITS)
+    )
     assert reply[9] and reply[10] == 1 and reply[11] == 0
     # W0 is accepted on one edge. On the next, the idle selector picks slot 1
     # from its pre-edge valid while slot 1's absorbed acknowledgement cancels it.
@@ -1616,7 +1652,7 @@ async def absorbed_ack_during_idle_selection_keeps_puts_moving(dut: Any) -> None
     dirty = next(address for address in lines if address not in (first[3], second[3]))
     await b.set(i_maint_valid=1, i_maint_line=1, i_maint_address=dirty)
     await b.wait("o_w_valid")
-    put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1))
+    put = unpack(b.get("o_w"), (1, 1, 1, b.p, 256, 1, CTAG_BITS))
     assert put[1] == 0 and put[3] == dirty and put[5]
     await b.set(i_w_ready=1)
     await b.tick()
@@ -1647,7 +1683,7 @@ async def waiting_load_blocks_when_same_sector_store_allocates(dut: Any) -> None
     # Hold sector_b at the store-buffer head with endpoint 0 waiting on GrantM.
     await store(b, sector_b, 0x5555)
     await b.wait("o_d_valid")
-    demand_b = unpack(b.get("o_d"), (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256))
+    demand_b = unpack(b.get("o_d"), (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS))
     assert demand_b[0] == 1 and demand_b[2] == sector_b
     await b.set(i_d_ready=1)
     await b.tick()
@@ -1702,7 +1738,15 @@ async def waiting_load_blocks_when_same_sector_store_allocates(dut: Any) -> None
     # Complete sector_b so sector_a installs locally, then verify new_data.
     await b.set(
         i_g_valid=1,
-        i_g=pack((3, 2), (9, demand_b[1]), (6, 0), (b.p, sector_b), (256, 0), (1, 0)),
+        i_g=pack(
+            (3, 2),
+            (9, demand_b[1]),
+            (6, 0),
+            (b.p, sector_b),
+            (256, 0),
+            (1, 0),
+            (CTAG_BITS, 0),
+        ),
     )
     await b.wait("o_g_ready")
     await b.tick()
@@ -1744,7 +1788,7 @@ async def write_stage_load_blocks_on_valid_store_record(dut: Any) -> None:
     # Hold sector_b at the head and queue sector_a behind it in a valid record.
     await store(b, sector_b, 0x5555)
     await b.wait("o_d_valid")
-    demand_b = unpack(b.get("o_d"), (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256))
+    demand_b = unpack(b.get("o_d"), (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS))
     assert demand_b[0] == 1 and demand_b[2] == sector_b
     await b.set(i_d_ready=1)
     await b.tick()
@@ -1774,7 +1818,15 @@ async def write_stage_load_blocks_on_valid_store_record(dut: Any) -> None:
     # Complete sector_b so sector_a installs locally, then verify new_data.
     await b.set(
         i_g_valid=1,
-        i_g=pack((3, 2), (9, demand_b[1]), (6, 0), (b.p, sector_b), (256, 0), (1, 0)),
+        i_g=pack(
+            (3, 2),
+            (9, demand_b[1]),
+            (6, 0),
+            (b.p, sector_b),
+            (256, 0),
+            (1, 0),
+            (CTAG_BITS, 0),
+        ),
     )
     await b.wait("o_g_ready")
     await b.tick()
@@ -2026,7 +2078,7 @@ async def miss_burst_restores_early_shadow_lookup_beside_store_miss(dut: Any) ->
             raise AssertionError(f"timed out waiting for {name} on {cold:#x}")
 
         await wait_sig("o_d_valid")
-        demand_s = unpack(b.get("o_d"), (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256))
+        demand_s = unpack(b.get("o_d"), (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS))
         assert demand_s[0] == 0 and demand_s[2] == cold
         await b.set(i_d_ready=1)
         await step()
@@ -2040,6 +2092,7 @@ async def miss_burst_restores_early_shadow_lookup_beside_store_miss(dut: Any) ->
                 (b.p, cold),
                 (256, tag_base),
                 (1, 0),
+                (CTAG_BITS, 0),
             ),
         )
         await wait_sig("o_g_ready")
@@ -2252,14 +2305,22 @@ async def _lookup_pressure(dut: Any, depth: int, phase: int | None) -> int:
         credit = bool(b.get("o_store_ready"))
         await b.tick()
     assert waited >= 0 and not live
-    demand = unpack(b.get("o_d"), (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256))
+    demand = unpack(b.get("o_d"), (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS))
     assert demand[0] == 0 and demand[2] == cold
     await b.set(i_read_valid=0, i_write_mask=0, i_d_ready=1)
     await b.tick()
     await b.set(
         i_d_ready=0,
         i_g_valid=1,
-        i_g=pack((3, 1), (9, demand[1]), (6, 0), (b.p, cold), (256, 0xC01D), (1, 0)),
+        i_g=pack(
+            (3, 1),
+            (9, demand[1]),
+            (6, 0),
+            (b.p, cold),
+            (256, 0xC01D),
+            (1, 0),
+            (CTAG_BITS, 0),
+        ),
     )
     await b.wait("o_g_ready")
     await b.tick()
@@ -2344,3 +2405,239 @@ async def test_eight_ready_replies_under_hits(dut: Any) -> None:
         await b.tick()
     assert sorted(returned[:8]) == sorted(returned[8:]) == list(range(8))
     assert not b.get("o_read_valid") and not b.get("rd_valid_q")
+
+
+async def load_granule(b: Private, address: int) -> tuple[int, int, int]:
+    """Read one dword and return it with the granule's other dword and tag."""
+    await b.set(
+        i_read_valid=1, i_read_id=1, i_read_kind=0, i_read_size=3, i_address=address
+    )
+    await b.tick()
+    await b.set(i_read_valid=0)
+    await b.wait("o_read_valid")
+    result = (b.get("o_read_data"), b.get("o_read_hi"), b.get("o_read_ctag"))
+    assert not b.get("o_read_error")
+    await b.set(i_read_ready=1)
+    await b.tick()
+    await b.set(i_read_ready=0)
+    return result
+
+
+async def store_capability(
+    b: Private, address: int, low: int, high: int, tag: int
+) -> None:
+    """Write one aligned 16-byte granule with its tag."""
+    await b.wait("o_store_ready")
+    await b.tick()
+    await b.set(
+        i_address=address,
+        i_write_mask=255,
+        i_write_data=low,
+        i_write_cap=1,
+        i_write_hi=high,
+        i_write_ctag=tag,
+    )
+    await b.tick()
+    await b.set(i_write_mask=0, i_write_cap=0, i_write_hi=0, i_write_ctag=0)
+    assert b.get("o_write_done")
+
+
+async def drain_stores(b: Private) -> None:
+    """Wait until every buffered store is installed."""
+    for _ in range(400):
+        if not b.get("o_pending_store"):
+            return
+        await b.tick()
+    raise AssertionError("buffered stores did not drain")
+
+
+@cocotb.test(skip=not RVY)
+async def buffered_hit_reuses_way_with_new_tag(dut: Any) -> None:
+    """Alternate A/B/A stores and require the last tag to follow the promoted bytes."""
+    b = Private(dut)
+    await b.reset()
+    a, other = 0x80000000, 0x80000020
+    for addr in (a, other):
+        await store(b, addr, 1)
+        await getm(b, addr, 0)
+
+    for tag in (1, 0):
+        # Grant a fresh launch credit for each store. B supplies the
+        # opposite tag to the one needed by the following hit on A.
+        for addr, cap, value, ctag in (
+            (a, 0, 0x11, 0),
+            (other, 1, 0x22, 1 - tag),
+            (a, 1, 0x33, tag),
+        ):
+            assert b.get("o_store_ready")
+            await b.tick()
+            await b.set(
+                i_address=addr,
+                i_write_data=value,
+                i_write_mask=255,
+                i_write_hi=value + 1,
+                i_write_cap=cap,
+                i_write_ctag=ctag,
+            )
+        await b.tick()
+        await b.set(i_write_mask=0, i_write_cap=0, i_write_ctag=0)
+        await b.wait("store_reuse_q")
+        assert b.get("pending_addr_q") == a and b.get("pending_ctag_q") == tag
+        await drain_stores(b)
+        assert await load_granule(b, a) == (0x33, 0x34, tag)
+        assert await load_granule(b, other) == (0x22, 0x23, 1 - tag)
+
+
+@cocotb.test(skip=not RVY)
+async def capability_read_returns_other_dword_and_tag(dut: Any) -> None:
+    """Read a granule's other dword and tag; a scalar write clears the tag."""
+    b = Private(dut)
+    await b.reset()
+    for name in ("i_write_cap", "i_write_hi", "i_write_ctag"):
+        getattr(dut, name).value = 0
+    base = 0x80000000
+    pattern = int.from_bytes(bytes(range(32)), "little")
+    low0, high0 = 0x1111222233334444, 0x5555666677778888
+    low1, high1 = 0x9999AAAABBBBCCCC, 0xDDDDEEEEFFFF0001
+    # The first capability store acquires the sector; the second hits it.
+    await store_capability(b, base, low0, high0, 1)
+    await getm(b, base, pattern)
+    await store_capability(b, base + 16, low1, high1, 1)
+    await drain_stores(b)
+    # Each dword of a granule answers with the other dword and the tag.
+    assert await load_granule(b, base) == (low0, high0, 1)
+    assert await load_granule(b, base + 8) == (high0, low0, 1)
+    assert await load_granule(b, base + 16) == (low1, high1, 1)
+    assert await load_granule(b, base + 24) == (high1, low1, 1)
+    # One scalar byte in the low dword clears that granule's tag only.
+    await store(b, base, 0xA5, 1)
+    await drain_stores(b)
+    changed = (low0 & ~0xFF) | 0xA5
+    assert await load_granule(b, base) == (changed, high0, 0)
+    assert await load_granule(b, base + 16) == (low1, high1, 1)
+    # One scalar byte in the high dword clears the other granule's tag.
+    await store(b, base + 24, 0x5A << 56, 128)
+    await drain_stores(b)
+    changed_high = (high1 & ~(0xFF << 56)) | (0x5A << 56)
+    assert await load_granule(b, base + 16) == (low1, changed_high, 0)
+    # A capability store with tag 0 over a tagged granule leaves it untagged;
+    # one with tag 1 over an untagged granule tags it.
+    await store_capability(b, base, low1, high1, 1)
+    await store_capability(b, base + 16, low0, high0, 0)
+    await drain_stores(b)
+    assert await load_granule(b, base) == (low1, high1, 1)
+    assert await load_granule(b, base + 16) == (low0, high0, 0)
+    assert not b.get("o_fatal")
+
+
+@cocotb.test(skip=not RVY)
+async def capability_atomic_writes_granule_and_tag(dut: Any) -> None:
+    """Check that a capability atomic writes both dwords and the tag in one local merge.
+
+    AMOSWAP.Y and SC.Y present their write with i_write_cap: the granule's
+    low dword, its high dword and the tag. Any other atomic's write clears
+    the tag of the granule it writes and leaves the rest of it.
+    """
+    b = Private(dut)
+    await b.reset()
+    for name in ("i_write_cap", "i_write_hi", "i_write_ctag"):
+        getattr(dut, name).value = 0
+    base = 0x80000000
+    pattern = int.from_bytes(bytes(range(32)), "little")
+    low0, high0 = 0x1111222233334444, 0x5555666677778888
+    low1, high1 = 0x9999AAAABBBBCCCC, 0xDDDDEEEEFFFF0001
+    low2, high2 = 0x0123456789ABCDEF, 0x0F1E2D3C4B5A6978
+    await store_capability(b, base, low0, high0, 1)
+    await getm(b, base, pattern)
+    await store_capability(b, base + 16, low1, high1, 0)
+    await drain_stores(b)
+    # AMOSWAP.Y on the untagged upper granule writes a tagged capability.
+    await b.set(i_write_cap=1, i_write_hi=high2, i_write_ctag=1)
+    await local_atomic(b, base + 16, low1, low2, probe_stage=None)
+    await b.set(i_write_cap=0, i_write_hi=0, i_write_ctag=0)
+    assert await load_granule(b, base + 16) == (low2, high2, 1)
+    assert await load_granule(b, base + 24) == (high2, low2, 1)
+    assert await load_granule(b, base) == (low0, high0, 1)
+    # SC.Y with its reservation writes an untagged capability over the
+    # tagged lower granule; the upper granule keeps its tag.
+    await b.set(i_write_cap=1, i_write_hi=high1, i_write_ctag=0)
+    await local_atomic(b, base, low0, low1, sc=True, probe_stage=None)
+    await b.set(i_write_cap=0, i_write_hi=0, i_write_ctag=0)
+    assert await load_granule(b, base) == (low1, high1, 0)
+    assert await load_granule(b, base + 16) == (low2, high2, 1)
+    # A tagged SC.Y over it tags it again.
+    await b.set(i_write_cap=1, i_write_hi=high0, i_write_ctag=1)
+    await local_atomic(b, base, low1, low0, sc=True, probe_stage=None)
+    await b.set(i_write_cap=0, i_write_hi=0, i_write_ctag=0)
+    assert await load_granule(b, base) == (low0, high0, 1)
+    # An integer AMO on the upper granule's low dword clears its tag and
+    # leaves its high dword.
+    await local_atomic(b, base + 16, low2, 0x77, probe_stage=None)
+    assert await load_granule(b, base + 16) == (0x77, high2, 0)
+    assert await load_granule(b, base) == (low0, high0, 1)
+    assert not b.get("o_fatal")
+
+
+@cocotb.test(skip=not RVY)
+async def read_grant_delivers_the_line_tags(dut: Any) -> None:
+    """Check that a load that misses returns the tag its grant carries for its granule."""
+    b = Private(dut)
+    await b.reset()
+    address = 0x80000040
+    line = int.from_bytes(bytes(range(64, 96)), "little")
+    await b.set(
+        i_read_valid=1,
+        i_read_id=2,
+        i_read_kind=0,
+        i_read_size=3,
+        i_address=address + 16,
+    )
+    await b.tick()
+    await b.set(i_read_valid=0)
+    await b.wait("o_d_valid")
+    demand = unpack(b.get("o_d"), (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS))
+    await b.set(i_d_ready=1)
+    await b.tick()
+    # The grant tags the upper granule of the sector only.
+    await b.set(
+        i_d_ready=0,
+        i_g_valid=1,
+        i_g=pack(
+            (3, 1),
+            (9, demand[1]),
+            (6, 0),
+            (b.p, address),
+            (256, line),
+            (1, 0),
+            (CTAG_BITS, 2),
+        ),
+    )
+    await b.wait("o_g_ready")
+    await b.tick()
+    await b.set(i_g_valid=0)
+    await b.wait("o_read_valid")
+    mask = (1 << 64) - 1
+    assert b.get("o_read_data") == (line >> 128) & mask
+    assert b.get("o_read_hi") == (line >> 192) & mask
+    assert b.get("o_read_ctag") == 1
+    await b.set(i_read_ready=1)
+    await b.tick()
+    await b.set(i_read_ready=0)
+    await b.wait("o_c_valid")
+    await b.set(i_c_ready=1)
+    await b.tick()
+    await b.set(
+        i_c_ready=0, i_u_valid=1, i_u=pack((9, demand[1]), (6, 0), (b.p, address))
+    )
+    await b.wait("o_u_ready")
+    await b.tick()
+    await b.set(i_u_valid=0)
+    await b.tick(4)
+    # The installed line answers from the array with the same tags.
+    assert await load_granule(b, address) == (line & mask, (line >> 64) & mask, 0)
+    assert await load_granule(b, address + 24) == (
+        (line >> 192) & mask,
+        (line >> 128) & mask,
+        1,
+    )
+    assert not b.get("o_fatal")

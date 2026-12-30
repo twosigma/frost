@@ -87,9 +87,9 @@ module frost_hart #(
     input logic i_dbg_haltreq,
     input logic i_dbg_go,
     input logic [31:0] i_dbg_go_addr,
-    input logic [63:0] i_dbg_data,
+    input logic [riscv_pkg::DbgDataW-1:0] i_dbg_data,
     output logic o_dbg_data_we,
-    output logic [63:0] o_dbg_data_wdata,
+    output logic [riscv_pkg::DbgDataW-1:0] o_dbg_data_wdata,
     output logic o_debug_mode,
     output logic o_dbg_parked,
     output logic o_dbg_cmd_err,
@@ -120,41 +120,41 @@ module frost_hart #(
 
     output logic o_coherent_d_valid,
     input logic i_coherent_d_ready,
-    output logic [riscv_pkg::PhysAddrBits+311:0] o_coherent_d,
+    output logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChDBits-1:0] o_coherent_d,
     input logic i_coherent_p_valid,
     output logic o_coherent_p_ready,
-    input logic [riscv_pkg::PhysAddrBits+29:0] i_coherent_p,
+    input logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChPBits-1:0] i_coherent_p,
     output logic o_coherent_r_valid,
     input logic i_coherent_r_ready,
-    output logic [riscv_pkg::PhysAddrBits+274:0] o_coherent_r,
+    output logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChRBits-1:0] o_coherent_r,
     output logic o_coherent_w_valid,
     input logic i_coherent_w_ready,
-    output logic [riscv_pkg::PhysAddrBits+259:0] o_coherent_w,
+    output logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChWBits-1:0] o_coherent_w,
     input logic i_coherent_wa_valid,
     output logic o_coherent_wa_ready,
-    input logic [riscv_pkg::PhysAddrBits+10:0] i_coherent_wa,
+    input logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChWaBits-1:0] i_coherent_wa,
     input logic i_coherent_g_valid,
     output logic o_coherent_g_ready,
-    input logic [riscv_pkg::PhysAddrBits+274:0] i_coherent_g,
+    input logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChGBits-1:0] i_coherent_g,
     output logic o_coherent_c_valid,
     input logic i_coherent_c_ready,
-    output logic [riscv_pkg::PhysAddrBits+17:0] o_coherent_c,
+    output logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChCBits-1:0] o_coherent_c,
     input logic i_coherent_u_valid,
     output logic o_coherent_u_ready,
-    input logic [riscv_pkg::PhysAddrBits+14:0] i_coherent_u,
+    input logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChUBits-1:0] i_coherent_u,
 
     // The line client's channels: D and C hold until accepted; G and U are
     // always taken.
     output logic o_line_d_valid,
     input logic i_line_d_ready,
-    output logic [riscv_pkg::PhysAddrBits+311:0] o_line_d,
+    output logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChDBits-1:0] o_line_d,
     input logic i_line_g_valid,
-    input logic [riscv_pkg::PhysAddrBits+274:0] i_line_g,
+    input logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChGBits-1:0] i_line_g,
     output logic o_line_c_valid,
     input logic i_line_c_ready,
-    output logic [riscv_pkg::PhysAddrBits+17:0] o_line_c,
+    output logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChCBits-1:0] o_line_c,
     input logic i_line_u_valid,
-    input logic [riscv_pkg::PhysAddrBits+14:0] i_line_u,
+    input logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChUBits-1:0] i_line_u,
 
     // Uncached and Device data, from the uncached adapter.
     output logic o_data_req_valid,
@@ -170,6 +170,9 @@ module frost_hart #(
     input logic [DATA_BYTES*8-1:0] i_data_resp_data,
     input logic [1:0] i_data_resp_status,
     input logic i_data_resp_ok,
+    // RVY: the tag lanes of a capability-width uncached access.
+    output logic [DATA_BYTES/16-1:0] o_data_req_wctag,
+    input logic [DATA_BYTES/16-1:0] i_data_resp_ctag = '0,
 
     // Uncached instruction fetch, from the uncached fetch provider.
     output logic o_fetch_req_valid,
@@ -242,7 +245,9 @@ module frost_hart #(
   logic instruction_served_prev_word_valid_high;
   logic [riscv_pkg::PhysAddrBits-1:0] fetch_pa0, fetch_pa1;
   logic fetch_pa0_is_cached;
+`ifndef FROST_RVY
   assign fetch_pa0_is_cached = riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(fetch_pa0));
+`endif
   logic fetch_pa_valid, fetch_split_hint;
   logic fetch_fault0, fetch_fault0_page, fetch_fault1, fetch_fault1_page;
   logic fetch_line_after_ok, fetch_redirect, fetch_cached_retarget, fetch_xret_retarget;
@@ -292,6 +297,10 @@ module frost_hart #(
   logic data_memory_cached_read_no_merge;
   logic [riscv_pkg::MemDataBits-1:0] data_memory_cached_read_data, data_memory_cached_write_data;
   logic data_memory_cached_read_valid, data_memory_cached_read_ready;
+  // RVY: the capability store's mark, high dword and tag to the L1D, and
+  // the L1D's other dword and tag with a read.
+  logic data_memory_cached_write_cap, data_memory_cached_write_ctag, data_memory_cached_read_ctag;
+  logic [63:0] data_memory_cached_write_hi, data_memory_cached_read_hi;
   logic data_memory_cached_write_done, data_memory_cached_write_inflight;
 
   logic [riscv_pkg::XLEN-1:0] cpu_pc_xlen, cpu_data_mem_addr_xlen, cpu_uncached_addr_xlen;
@@ -392,6 +401,17 @@ module frost_hart #(
     end
   end
 `endif
+
+  // RVY: the capability-width uncached access, between the core and the
+  // uncached adapter. With the read or write handoff
+  // of the access: that it is capability-width, a store's upper dword and
+  // the tag to store; with the read response: the upper dword and the tag.
+  // The address is 16-byte aligned and inside the low block RAM: the core
+  // faults every other uncached capability-width access before it reaches
+  // here (the device windows refuse it).
+  logic uncached_read_cap, uncached_write_cap, uncached_write_tag;
+  logic [63:0] uncached_write_hi, uncached_read_hi;
+  logic uncached_read_tag;
 
   // Zicbom requests from the store queue to the hart cache's requester.
   logic cmo_valid, cmo_ready, cmo_done;
@@ -499,6 +519,9 @@ module frost_hart #(
       .o_f1_owner_wait(f1_owner_wait),
       .o_fetch_need_word1(fetch_need_word1),
       .o_fetch_pa0(fetch_pa0),
+`ifdef FROST_RVY
+      .o_fetch_pa0_cached(fetch_pa0_is_cached),
+`endif
       .o_fetch_pa1(fetch_pa1),
       .o_fetch_pa_valid(fetch_pa_valid),
       .o_fetch_split_hint(fetch_split_hint),
@@ -543,6 +566,9 @@ module frost_hart #(
       // Cached tier ports (high-address region).
       .o_data_mem_cached_byte_wr_en(data_memory_cached_byte_write_enable),
       .o_data_mem_cached_wr_data(data_memory_cached_write_data),
+      .o_data_mem_cached_wr_cap(data_memory_cached_write_cap),
+      .o_data_mem_cached_wr_hi(data_memory_cached_write_hi),
+      .o_data_mem_cached_wr_ctag(data_memory_cached_write_ctag),
       .o_data_mem_cached_read_enable(data_memory_cached_read_enable),
       .o_data_mem_cached_read_sel(data_memory_cached_read_sel),
       .o_data_mem_cached_read_if_sel(data_memory_cached_read_if_sel),
@@ -550,6 +576,8 @@ module frost_hart #(
       .o_data_mem_cached_read_id(data_memory_cached_read_id),
       .o_data_mem_cached_read_no_merge(data_memory_cached_read_no_merge),
       .i_cached_read_data(data_memory_cached_read_data),
+      .i_cached_read_hi(data_memory_cached_read_hi),
+      .i_cached_read_ctag(data_memory_cached_read_ctag),
       .i_cached_read_id(data_memory_cached_resp_id),
       .i_cached_read_valid(data_memory_cached_read_valid),
       .i_cached_read_error(data_memory_cached_read_error),
@@ -565,6 +593,12 @@ module frost_hart #(
       .o_uncached_read_ready(uncached_read_ready),
       .i_uncached_read_data(uncached_read_data),
       .i_uncached_read_status(uncached_read_status),
+      .i_uncached_read_hi(uncached_read_hi),
+      .i_uncached_read_ctag(uncached_read_tag),
+      .o_uncached_read_cap(uncached_read_cap),
+      .o_uncached_write_cap(uncached_write_cap),
+      .o_uncached_write_hi(uncached_write_hi),
+      .o_uncached_write_ctag(uncached_write_tag),
       .o_uncached_write_byte_en(uncached_write_strb),
       .o_uncached_write_size(uncached_write_size),
       .o_uncached_write_buffered(uncached_write_buffered),
@@ -882,9 +916,17 @@ module frost_hart #(
         .i_read_ready(data_memory_cached_read_ready),
         .o_read_id(data_memory_cached_resp_id),
         .o_read_data(data_memory_cached_read_data),
+        // RVY: a read returns its granule's other dword and tag, and a
+        // capability store (SY) writes its granule with its tag; every
+        // other cached store is a data store and clears the tags it covers.
+        .o_read_hi(data_memory_cached_read_hi),
+        .o_read_ctag(data_memory_cached_read_ctag),
         .o_read_error(data_memory_cached_read_error),
         .i_write_mask(data_memory_cached_byte_write_enable),
         .i_write_data(data_memory_cached_write_data),
+        .i_write_cap(data_memory_cached_write_cap),
+        .i_write_hi(data_memory_cached_write_hi),
+        .i_write_ctag(data_memory_cached_write_ctag),
         .i_write_atomic(coherent_write_atomic),
         .i_write_sc(coherent_write_sc),
         .i_write_zero(coherent_write_zero),
@@ -1006,6 +1048,8 @@ module frost_hart #(
     assign data_memory_cached_read_valid = 1'b0;
     assign data_memory_cached_read_error = 1'b0;
     assign data_memory_cached_read_data = '0;
+    assign data_memory_cached_read_hi = '0;
+    assign data_memory_cached_read_ctag = 1'b0;
     assign data_memory_cached_write_inflight = 1'b0;
     logic unused_cached_read;
     assign unused_cached_read = ^{
@@ -1056,6 +1100,9 @@ module frost_hart #(
         .i_req_mask(line_req_wstrb),
         .i_req_id(line_req_id),
         .i_req_non_alloc(1'b0),
+        // RVY: misaligned and vector stores are data stores; every granule
+        // they write takes tag 0.
+        .i_req_wctag(2'b00),
         .o_resp_valid(line_resp_valid),
         .o_resp_data(line_resp_rdata),
         .o_resp_id(line_resp_id),
@@ -1071,7 +1118,10 @@ module frost_hart #(
         .o_c(o_line_c),
         .i_u_valid(i_line_u_valid),
         .o_u_ready(line_u_ready),
-        .i_u(i_line_u)
+        .i_u(i_line_u),
+        // RVY: this client carries vector and misaligned accesses, which are data only,
+        // so a response tag has no reader.
+        .o_resp_ctag()
     );
   end else begin : gen_no_line_client
     assign line_req_ready = 1'b0;
@@ -1194,13 +1244,27 @@ module frost_hart #(
       .i_resp_valid(i_data_resp_valid),
       .i_resp_rdata(i_data_resp_data),
       .i_resp_status(i_data_resp_status),
-      .i_resp_ok(i_data_resp_ok)
+      .i_resp_ok(i_data_resp_ok),
+      .i_read_cap(uncached_read_cap),
+      .o_read_hi(uncached_read_hi),
+      .o_read_tag(uncached_read_tag),
+      .i_write_cap(uncached_write_cap),
+      .i_write_hi(uncached_write_hi),
+      .i_write_tag(uncached_write_tag),
+      .o_req_wctag(o_data_req_wctag),
+      .i_resp_ctag(i_data_resp_ctag)
   );
 `ifndef SYNTHESIS
   always @(posedge i_clk) begin
     if (check_reset_seen_q && rst_self)
       assert (!i_boot_addr[0])
       else $error("frost_hart: boot address must be halfword aligned");
+`ifdef FROST_RVY
+    if (check_reset_seen_q && !i_rst) begin
+      p_live_fetch_tier :
+      assert (fetch_pa0_is_cached == riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(fetch_pa0)));
+    end
+`endif
     if (check_reset_seen_q && !i_rst && fetch_pa_valid) begin
       p_split_hint_exact : assert (fetch_split_hint == (^provider_sel));
     end

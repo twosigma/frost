@@ -16,17 +16,19 @@
 
 // A lane's two grants select the live producers. A held or injected result
 // must come through the tree, even when both live values are changing.
-module cdb_live_value_restore_formal (
-    input logic [ 1:0] i_select_alu,
-    input logic [ 1:0] i_select_alu2,
-    input logic [64:0] i_alu,
-    input logic [64:0] i_alu2,
-    input logic [64:0] i_tree0,
-    input logic [64:0] i_tree1
+module cdb_live_value_restore_formal #(
+    localparam int unsigned MaxWidth = riscv_pkg::RVY ? riscv_pkg::ValW : 65
+) (
+    input logic [1:0] i_select_alu,
+    input logic [1:0] i_select_alu2,
+    input logic [MaxWidth-1:0] i_alu,
+    input logic [MaxWidth-1:0] i_alu2,
+    input logic [MaxWidth-1:0] i_tree0,
+    input logic [MaxWidth-1:0] i_tree1
 );
   for (genvar lane = 0; lane < 2; lane++) begin : gen_lane
-    wire  [64:0] tree = lane == 0 ? i_tree0 : i_tree1;
-    logic [64:0] expected;
+    wire  [MaxWidth-1:0] tree = lane == 0 ? i_tree0 : i_tree1;
+    logic [MaxWidth-1:0] expected;
     always_comb begin
       case ({
         i_select_alu2[lane], i_select_alu[lane]
@@ -38,7 +40,7 @@ module cdb_live_value_restore_formal (
     end
     for (genvar size = 0; size < 5; size++) begin : gen_size
       localparam int unsigned Width = size == 0 ? 1 : size == 1 ? 7 : size == 2 ? 32 :
-          size == 3 ? riscv_pkg::FLEN : 65;
+          size == 3 ? riscv_pkg::FLEN : MaxWidth;
       logic [Width-1:0] value;
       cdb_live_value_restore #(
           .WIDTH(Width)
@@ -54,9 +56,10 @@ module cdb_live_value_restore_formal (
     end
   end
 
-  wire distinct_words = i_alu == 65'h1_a5a5_a5a5_a5a5_a5a5 &&
-      i_alu2 == 65'h0_5a5a_5a5a_5a5a_5a5a &&
-      i_tree0 == 65'h0_f00f_f00f_f00f_f00f && i_tree1 == 65'h1_0ff0_0ff0_0ff0_0ff0;
+  wire distinct_words = i_alu == MaxWidth'(65'h1_a5a5_a5a5_a5a5_a5a5) &&
+      i_alu2 == MaxWidth'(65'h0_5a5a_5a5a_5a5a_5a5a) &&
+      i_tree0 == MaxWidth'(65'h0_f00f_f00f_f00f_f00f) &&
+      i_tree1 == MaxWidth'(65'h1_0ff0_0ff0_0ff0_0ff0);
   always_comb begin
     cover (distinct_words && i_select_alu == 0 && i_select_alu2 == 0);
     cover (distinct_words && i_select_alu == 1 && i_select_alu2 == 2);

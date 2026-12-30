@@ -44,7 +44,7 @@ wire recovering = i_flush_en || i_flush_all;
 logic [2:0] wrap;
 logic [3*XLEN-1:0] prior_payload;
 logic [15:0] watching_sum;
-logic [FLEN-1:0] sum_x[16], sum_y[16];
+logic [ValW-1:0] sum_x[16], sum_y[16];
 logic [4:0] sum_tag[16];
 wire sum_issue = issue_fire && watching_sum[issue_idx];
 logic blocked_intent;

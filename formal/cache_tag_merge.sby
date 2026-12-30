@@ -1,0 +1,37 @@
+[tasks]
+bmc
+bmc64
+bmc16
+mutant_cover
+
+[options]
+bmc: mode bmc
+bmc64: mode bmc
+bmc16: mode bmc
+mutant_cover: mode cover
+depth 1
+
+[engines]
+smtbmc boolector
+
+[script]
+mutant_cover: read -define MUTANT
+read -formal -sv cache_tag_merge.sv
+read -formal -sv cache_tag_merge_formal.sv
+bmc: chparam -set LINE_BYTES 32 cache_tag_merge_formal
+bmc64: chparam -set LINE_BYTES 64 cache_tag_merge_formal
+bmc16: chparam -set LINE_BYTES 16 cache_tag_merge_formal
+mutant_cover: chparam -set LINE_BYTES 32 cache_tag_merge_formal
+hierarchy -top cache_tag_merge_formal
+script free_undefined.ys
+prep -top cache_tag_merge_formal
+# RVY: each task's assert and cover counts after its script.
+bmc: select -assert-count 4 t:$check r:FLAVOR=assert %i
+bmc16: select -assert-count 4 t:$check r:FLAVOR=assert %i
+bmc64: select -assert-count 4 t:$check r:FLAVOR=assert %i
+mutant_cover: select -assert-count 2 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/lib/cache/cache_tag_merge.sv
+cache_tag_merge_formal.sv
+free_undefined.ys

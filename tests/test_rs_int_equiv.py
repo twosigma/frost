@@ -44,10 +44,38 @@ def test_rs_int_equiv_compares_every_output() -> None:
         / "hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/reservation_station.sv"
     ).read_text()
     header = rtl.split("\n);", 1)[0]
-    outputs = set(re.findall(r"\bo_\w+", re.sub(r"//[^\n]*", "", header)))
+    header = re.sub(r"//[^\n]*", "", header)
+    # The frozen reference is the option-off station. Every output
+    # present in that build still needs its original paired assertion.
+    common = re.sub(r"`ifdef FROST_RVY\b.*?`endif", "", header, flags=re.S)
+    outputs = set(re.findall(r"\bo_\w+", common))
     harness = (ROOT / "formal/rs_int_equiv_harness.sv").read_text()
     compared = set(re.findall(r"p_(o_\w+)\s*:\s*assert \(g_\1 == c_\1\)", harness))
     assert outputs == compared
+
+    # Each additional output is checked against the same-cycle packet
+    # on its own station. Check that both proof profiles enable the
+    # comparison, including the one with hybrid register semantics.
+    extra = set(re.findall(r"\bo_\w+", header)) - outputs
+    checked = set()
+    for target in ("rvy_rs_shift", "rvy_mem_bounds"):
+        define = target.upper() + "_PROOF"
+        block = rtl.split("`ifdef " + define, 1)[1].split("`endif", 1)[0]
+        assertions = re.findall(
+            r"p_(o_\w+)\s*:\s*assert\s*\(\1\s*==\s*(.*?)\);", block, re.S
+        )
+        assert len(assertions) == 1
+        name, expected = assertions[0]
+        assert "o_issue." in expected and name not in expected
+        checked.add(name)
+        proof = sby_config.source(ROOT / f"formal/{target}.sby")
+        for task in ("prove", "hybrid_prove"):
+            commands = proof.task(task).commands(ROOT / "formal")
+            (read,) = [cmd for cmd in commands if cmd[0] == "read_slang"]
+            assert "reservation_station.sv" in read
+            assert "-D" + define in read and "-DFROST_RVY=1" in read
+            assert ("-DFROST_RVY_HYBRID=1" in read) == (task == "hybrid_prove")
+    assert extra == checked
 
 
 def test_rs_int_equiv_configuration_and_commands() -> None:

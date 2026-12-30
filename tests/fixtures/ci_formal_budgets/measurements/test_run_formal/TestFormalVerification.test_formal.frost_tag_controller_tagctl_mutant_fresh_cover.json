@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[frost_tag_controller_tagctl_mutant_fresh_cover]": {
+    "seconds": 200.91,
+    "source": "local-rvy-formal"
+  }
+}

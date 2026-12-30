@@ -23,6 +23,7 @@
 
 #include "csr.h"
 #include "mmio.h"
+#include "ptr_asm.h"
 #include "trap.h"
 #include "uart.h"
 
@@ -60,7 +61,10 @@ static inline __attribute__((always_inline)) void record_timer_event(unsigned lo
     /* Whole-register stores honor vstart. Save every byte before mret,
      * restoring the interrupted index after the snapshot. */
     csr_write(vstart, 0);
-    __asm__ volatile(".insn r 0x27, 0, 0x71, x8, %0, x8" : : "r"(timer_event.snapshot) : "memory");
+    __asm__ volatile(".insn r 0x27, 0, 0x71, x8, %0, x8"
+                     :
+                     : PTR_ASM_REG(timer_event.snapshot)
+                     : "memory");
     csr_write(vstart, start);
 }
 

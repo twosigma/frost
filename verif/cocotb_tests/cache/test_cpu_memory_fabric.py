@@ -18,6 +18,8 @@ from typing import Any
 
 import cocotb
 from cocotb.triggers import Timer
+
+from config import RVY
 from cocotb.handle import Immediate
 
 
@@ -63,6 +65,8 @@ class Bench:
             "axi_rready",
             "axi_bready",
         ]
+        if RVY:
+            names += ["cache_resp_ctag", "axi_wuser"]
         channel_fields = {
             "ar": ("id", "addr", "size", "cache", "prot"),
             "aw": ("id", "addr", "size", "cache", "prot"),
@@ -689,3 +693,119 @@ async def reset_cancels_buffered_fetch_lane_before_reuse(dut: Any) -> None:
     assert s["fetch_resp_valid"] and s["fetch_resp_id"] == 0
     assert s["fetch_resp_data"] == 0x5678 and not s["fetch_resp_error"]
     assert (await b.step())["idle"]
+
+
+if RVY:
+
+    @cocotb.test()
+    async def only_cache_lines_carry_tags_through_the_fabric(dut: Any) -> None:
+        """Send tags out with cache writes and back with OKAY cache reads only.
+
+        The cache client's write tags reach WUSER although the tag input
+        changes after acceptance. The uncached data client's write drives
+        WUSER zero. A cache read returns its RUSER with an OKAY response and
+        zero with an error; data and fetch reads and write responses return
+        none.
+        """
+        b = Bench(dut)
+        await b.reset()
+        full = (1 << 64) - 1
+
+        async def issue(client: str, **fields: int) -> None:
+            inputs = {client + "_" + name: value for name, value in fields.items()}
+            inputs[client + "_valid"] = 1
+            for _ in range(40):
+                s = await b.step(**inputs)
+                if s[client + "_ready"]:
+                    await b.step(**{client + "_valid": 0})
+                    return
+            raise AssertionError(client + " request was not accepted")
+
+        async def w_beat() -> dict[str, int]:
+            for _ in range(40):
+                s = await b.step(axi_awready=1, axi_wready=1)
+                if s["axi_wvalid"]:
+                    await b.step(axi_awready=0, axi_wready=0)
+                    return s
+            raise AssertionError("no W beat")
+
+        async def reply(**fields: int) -> dict[str, int]:
+            """Present one R or B beat and return the cycle that publishes it."""
+            kind = "r" if "rid" in fields else "b"
+            inputs = {"axi_" + name: value for name, value in fields.items()}
+            inputs["axi_" + kind + "valid"] = 1
+            for _ in range(40):
+                s = await b.step(**inputs)
+                if s["axi_" + kind + "ready"]:
+                    break
+            for _ in range(8):
+                s = await b.step(**{"axi_" + kind + "valid": 0})
+                if (
+                    s["cache_resp_valid"]
+                    or s["data_resp_valid"]
+                    or s["fetch_resp_valid"]
+                ):
+                    s["ctag"] = s["cache_resp_ctag"]
+                    return s
+            raise AssertionError("no response published")
+
+        # Writes: the cache's tags go out, the data client's never do.
+        for ident, tags in ((5, 0b1011), (9, 0b0100), (31, 0b1111)):
+            dut.i_cache_wctag.value = tags
+            await issue(
+                "cache",
+                write=1,
+                addr=0x8000_0000 + 64 * ident,
+                id=ident,
+                wdata=ident,
+                wstrb=full,
+            )
+            dut.i_cache_wctag.value = tags ^ 15
+            s = await w_beat()
+            assert s["axi_wdata"] == ident and s["axi_wuser"] == tags
+            s = await reply(bid=ident, bresp=0)
+            assert s["cache_resp_valid"] and s["cache_resp_id"] == ident
+            assert s["ctag"] == 0
+        dut.i_cache_wctag.value = 15
+        await issue(
+            "data",
+            write=1,
+            addr=0x4000_0010,
+            size=3,
+            cache=0,
+            prot=3,
+            wdata=0x77 << 128,
+            wstrb=0xFF << 16,
+        )
+        s = await w_beat()
+        assert s["axi_wstrb"] == 0xFF << 16 and s["axi_wuser"] == 0
+        s = await reply(bid=32, bresp=0)
+        assert s["data_resp_valid"] and s["ctag"] == 0
+
+        # Reads: RUSER reaches the cache only with OKAY.
+        for ident, status, tags in (
+            (3, 0, 0b0101),
+            (4, 2, 0b1111),
+            (7, 0, 0b1000),
+            (8, 3, 0b0011),
+            (30, 0, 0b1111),
+        ):
+            await issue("cache", write=0, addr=0x8000_0000 + 64 * ident, id=ident)
+            await b.step(axi_arready=1)
+            await b.step(axi_arready=0)
+            s = await reply(rid=ident, rdata=ident, rresp=status, ruser=tags)
+            assert s["cache_resp_valid"] and s["cache_resp_id"] == ident
+            assert s["cache_resp_error"] == (status >> 1)
+            assert s["ctag"] == (tags if status == 0 else 0), (ident, status)
+        await issue("data", write=0, addr=0x4000_0020, size=3, cache=0, prot=3)
+        await b.step(axi_arready=1)
+        await b.step(axi_arready=0)
+        s = await reply(rid=32, rdata=0x1234, rresp=0, ruser=15)
+        assert s["data_resp_valid"] and not s["cache_resp_valid"] and s["ctag"] == 0
+        await issue("fetch", addr=0x1200, id=0)
+        await b.step(axi_arready=1)
+        await b.step(axi_arready=0)
+        s = await reply(rid=34, rdata=0x5678, rresp=0, ruser=15)
+        assert s["fetch_resp_valid"] and not s["cache_resp_valid"] and s["ctag"] == 0
+        await b.step(axi_ruser=0)
+        assert (await b.step())["idle"]

@@ -34,6 +34,11 @@ With STRICT_KERNEL_RWX, Linux reserves through the next
 the layout for payloads up to 14 MiB. The DTB slot and initramfs must fit inside
 --mem-size (default 64 MiB). One Layout supplies every output address.
 
+--dtb-address places the DTB at a given address instead of D, for a payload
+that keeps data of its own at +16 MiB: U-Boot's pre-console buffer is at
+0x8100_0000 (CONFIG_PRE_CON_BUF_ADDR), so a U-Boot image takes the board FSBL's
+0x8220_0000.
+
 Outputs in --out:
   sw.{mem,txt}      Low-BRAM shim
   sw_ddr.{mem,txt}  Sparse readmemh image and dense JTAG word stream
@@ -47,16 +52,19 @@ FROST_VECTOR_DOT4=0 is given.
 """
 
 import argparse
+import importlib.util
 import os
 import re
 import struct
 import subprocess
 import sys
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "fpga/common"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "sw/common"))
+sys.path.insert(1, str(Path(__file__).resolve().parents[4] / "fpga/common"))
+from ddr_layout import ddr_data_bytes  # noqa: E402
 from zvvm import (
     EXTENSIONS as ZVVM_EXTENSIONS,
     Profile as MatrixProfile,
@@ -64,16 +72,27 @@ from zvvm import (
 )  # noqa: E402
 from bf16 import EXTENSIONS as BF16_EXTENSIONS, Profile as Bf16Profile  # noqa: E402
 from vcu118_metadata import (  # noqa: E402
-    VCU118_SCALAR_CLOCK_FREQ as VCU118_CLK_HZ,
+    VCU118_CPU_CLOCK_HZ_CHOICES,
+    VCU118_RVY_SCALAR_DEFAULT_CLOCK_FREQ,
+    VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES,
+    VCU118_RVY_VECTOR_DEFAULT_CLOCK_FREQ,
+    VCU118_SCALAR_CLOCK_FREQ,
     VCU118_VECTOR_CLOCK_FREQ as VCU118_VECTOR_CLK_HZ,
     fdt_cpu_isa_info as fdt_cpu_isa_info,
     fdt_node_enabled,
     fdt_nodes,
+    verify_dtb_rvy_hybrid,
     verify_dtb_vector_config as verify_dtb_vector_config,
     verify_dtb_vector_properties,
 )
 
+# One call each: tests/ci_landing_guard.py refuses a host test that loads a
+# file which deletes from sys.path.
 sys.path.pop(0)
+sys.path.pop(0)
+
+# The scalar build's rated clock; the loader and the tests take it from here.
+VCU118_CLK_HZ = VCU118_SCALAR_CLOCK_FREQ
 
 DDR_BASE = 0x8000_0000
 FW_OFFSET = 0x0
@@ -97,6 +116,10 @@ FW_MAX_BYTES = 0x10_0000
 # OpenSBI's fdt fixups each open the tree with +1 KiB of headroom; keep the
 # slot roomy beyond that.
 DTB_GROWTH_BYTES = 0x2000
+
+# Each board's DDR (2 GiB, 1 GiB) less the capability tag table of an RVY
+# build, where every access faults (sw/common/ddr_layout.mk).
+RVY_MEM_LIMITS = {"vcu118": ddr_data_bytes(2 << 30), "x3": ddr_data_bytes(1 << 30)}
 
 LINUX_IMAGE_MAGIC = b"RISCV\x00\x00\x00"  # header offset 0x30
 LINUX_IMAGE_SIZE_OFFSET = 0x10  # u64 image_size (text + bss)
@@ -180,7 +203,11 @@ def dot4_built(environ: Mapping[str, str]) -> bool:
 
 
 def dts_isa_properties(
-    vector: bool, vlen: int, dot4: bool | None = None, zvvm: bool | None = None
+    vector: bool,
+    vlen: int,
+    dot4: bool | None = None,
+    zvvm: bool | None = None,
+    rvy_hybrid: bool = False,
 ) -> str:
     """Render both ISA properties for the same hardware profile."""
     if dot4 and not vector:
@@ -201,8 +228,14 @@ def dts_isa_properties(
     extensions = Bf16Profile.from_env(os.environ, vector, vlen=vlen).device_tree(
         extensions
     )
-    base = 7 if vector else 6
-    isa = "rv64" + "".join(extensions[:base]) + "_" + "_".join(extensions[base:])
+    if rvy_hybrid:
+        extensions = rvy_hybrid_extensions(extensions)
+        letters = "".join(ext for ext in extensions[1:] if len(ext) == 1)
+        names = [ext for ext in extensions if len(ext) > 1]
+        isa = "_".join([ISA_BASE + letters, *names])
+    else:
+        base = 7 if vector else 6
+        isa = "rv64" + "".join(extensions[:base]) + "_" + "_".join(extensions[base:])
     extension_list = ",\n\t\t\t\t".join(
         ", ".join(f'"{ext}"' for ext in extensions[i : i + 6])
         for i in range(0, len(extensions), 6)
@@ -311,13 +344,16 @@ def payload_footprint(payload: bytes) -> int:
     return image_size
 
 
-def plan_layout(footprint: int) -> Layout:
+def plan_layout(footprint: int, dtb_offset: int | None = None) -> Layout:
     """Place the DTB at the first PMD boundary at or above the payload and DTB_MIN_OFFSET.
 
-    The initramfs follows the DTB slot, clear of Linux's PMD-rounded reservation.
+    dtb_offset (from --dtb-address) places it there instead; check_layout
+    still requires it above the payload. The initramfs follows the DTB slot,
+    clear of Linux's PMD-rounded reservation.
     """
-    lowest = max(DTB_MIN_OFFSET, PAYLOAD_OFFSET + footprint)
-    dtb_offset = (lowest + PMD_BYTES - 1) // PMD_BYTES * PMD_BYTES
+    if dtb_offset is None:
+        lowest = max(DTB_MIN_OFFSET, PAYLOAD_OFFSET + footprint)
+        dtb_offset = (lowest + PMD_BYTES - 1) // PMD_BYTES * PMD_BYTES
     return Layout(footprint, dtb_offset, dtb_offset + DTB_SLOT_BYTES)
 
 
@@ -375,6 +411,82 @@ def memory_size(text: str) -> int:
     return size
 
 
+def dtb_address(text: str) -> int:
+    """Return a DTB address: 8-byte aligned, above the payload slot, in DDR.
+
+    The --dtb-address argument type. check_layout then requires the DTB to sit
+    above the payload's footprint and inside --mem-size.
+    """
+    try:
+        address = int(text, 0)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not an address") from None
+    if (
+        address % 8
+        or address <= DDR_BASE + PAYLOAD_OFFSET
+        or address >= DDR_BASE + CACHED_REGION_BYTES
+    ):
+        raise argparse.ArgumentTypeError(
+            f"{text} is not an 8-byte aligned address above the payload slot at "
+            f"0x{DDR_BASE + PAYLOAD_OFFSET:x}"
+        )
+    return address
+
+
+def rvy_hybrid_extensions(
+    extensions: Sequence[str] = ISA_EXTENSIONS,
+) -> tuple[str, ...]:
+    """Return the extensions of a board's hybrid build, base extensions first.
+
+    ``extensions`` are those of the integer build with the same vector unit or
+    without one. boards/vcu118/dts/gen_device_tree.py describes how the hybrid
+    build differs from the integer one.
+    """
+    path = Path(__file__).resolve().parents[4] / "boards/vcu118/dts/gen_device_tree.py"
+    spec = importlib.util.spec_from_file_location("gen_device_tree", path)
+    if spec is None or spec.loader is None:
+        raise ValueError(f"{path} is missing")
+    trees = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = trees
+    spec.loader.exec_module(trees)
+    (hybrid,) = trees.variant_extension_lines(
+        [list(extensions)], trees.VARIANTS["hybrid-linux"]
+    )
+    return tuple(hybrid)
+
+
+def extra_image(text: str) -> tuple[Path, int]:
+    """Parse the --extra argument, FILE@ADDRESS with a word-aligned DDR address."""
+    name, separator, address_text = text.rpartition("@")
+    try:
+        address = int(address_text, 0)
+    except ValueError:
+        address = -1
+    if not separator or not name or address < DDR_BASE or address % 4:
+        raise argparse.ArgumentTypeError(
+            f"{text!r} is not FILE@ADDRESS with a word-aligned DDR address"
+        )
+    return Path(name), address - DDR_BASE
+
+
+def check_extras(
+    layout: Layout, extras: list[tuple[int, bytes]], initrd: bytes | None, mem_size: int
+) -> None:
+    """Check the --extra images lie above the other images, apart, in memory."""
+    end = layout.dtb_offset + DTB_SLOT_BYTES
+    if initrd is not None:
+        end = layout.initrd_offset + len(initrd)
+    for offset, data in extras:
+        if offset < end:
+            raise ValueError(
+                f"--extra image at 0x{DDR_BASE + offset:08x} overlaps the images "
+                f"below it, which end at 0x{DDR_BASE + end:08x}"
+            )
+        end = offset + len(data)
+    if extras and end > mem_size:
+        raise ValueError(f"--extra images overrun the 0x{mem_size:x} memory node")
+
+
 def gen_dts(
     *,
     clk_hz: int,
@@ -388,6 +500,7 @@ def gen_dts(
     vlen: int = 256,
     dot4: bool | None = None,
     zvvm: bool | None = None,
+    rvy_hybrid: bool = False,
 ) -> str:
     """Return the FROST device tree source for the OpenSBI + Sv39 boot.
 
@@ -397,7 +510,8 @@ def gen_dts(
     vlen is the vector register length, which bounds the Zvl*b names.
     dot4 selects the DOT4_EXTENSIONS names; None lists them with V unless
     FROST_VECTOR_DOT4=0. The zvvm option selects all or no matrix names.
-    With neither override the tree follows the hardware switches.
+    With neither override the tree follows the hardware switches. rvy_hybrid
+    names the extensions of the RVY hybrid build.
     """
     has_vector = (board == "x3") if vector is None else vector
     if vlen not in (128, 256, 512):
@@ -406,7 +520,9 @@ def gen_dts(
         raise ValueError("--vlen requires a vector device tree (--vector)")
     if board == "x3" and vlen != 256:
         raise ValueError("X3 vector device trees require VLEN 256.")
-    isa_properties = dts_isa_properties(has_vector, vlen, dot4, zvvm)
+    isa_properties = dts_isa_properties(
+        has_vector, vlen, dot4, zvvm, rvy_hybrid=rvy_hybrid
+    )
     chosen = [f'\t\tstdout-path = "/soc@0/serial@{UART_BASE:x}:{UART_BAUD}n8";']
     if bootargs:
         chosen.append(f'\t\tbootargs = "{bootargs}";')
@@ -719,6 +835,25 @@ def dtb_memory_size(dtb: bytes, limit: int) -> int:
     return size
 
 
+def verify_dtb_below_tag_table(
+    dtb: bytes, isa: set[str], board: str, source: str
+) -> None:
+    """Refuse a capability design's tree whose memory reaches the tag table.
+
+    ``isa`` holds the tree's extensions: a tree naming "y" or "zyhybrid" is for
+    a design with RVY, which keeps its capability tags at the top of DDR.
+    """
+    if not isa & {"y", "zyhybrid"}:
+        return
+    try:
+        dtb_memory_size(dtb, RVY_MEM_LIMITS[board])
+    except ValueError as error:
+        raise ValueError(
+            f"{source}: a design with RVY keeps its capability tags at the top "
+            f"of DDR: {error}"
+        ) from error
+
+
 def check_prebuilt_memory(path: Path, dtb: bytes, limit: int) -> int:
     """Check the preloaded words and initrd and return the usable DDR size."""
     size = dtb_memory_size(dtb, limit)
@@ -948,8 +1083,15 @@ def validate_platform_dtb(
     dot4: bool | None = None,
     zvvm: bool | None = None,
     matrix: MatrixProfile | None = None,
+    rvy_hybrid: bool = False,
+    rvy_purecap: bool = False,
 ) -> int:
     """Check the platform, DDR limit and vector extension claims.
+
+    The design is one of three: rvy_hybrid requires the extensions of the RVY
+    hybrid design ("y" with "zyhybrid"), rvy_purecap those of the purecap-only
+    RVY design ("y" without "zyhybrid"), and with neither the tree must be that
+    of a design without capabilities (neither name).
 
     dot4 True requires a DOT4_EXTENSIONS name in each ISA property present
     and False requires neither name. None accepts both outcomes, except that
@@ -957,6 +1099,8 @@ def validate_platform_dtb(
     also match the qualified BF16 extensions and omit disabled Zvfh.
     When Svpbmt identifies an unnamed platform, the ISA properties must agree.
     """
+    if rvy_hybrid and rvy_purecap:
+        raise ValueError("rvy_hybrid and rvy_purecap name two different designs")
     isa_properties = verify_dtb_vector_properties(
         dtb,
         expected_vector=vector,
@@ -988,6 +1132,9 @@ def validate_platform_dtb(
             )
         if not profile.half and "zvfh" in tokens:
             raise ValueError(f"{source}: DTB {name} advertises disabled Zvfh")
+    # Before the clocks: a tree of another design also has that design's clock.
+    for tokens in isa_properties.values():
+        verify_dtb_rvy_hybrid(tokens, rvy_hybrid, source, rvy=rvy_hybrid or rvy_purecap)
     nodes = fdt_nodes(dtb)
     compatibles = nodes[("",)].get("compatible", b"").split(b"\0")
     targets = {name for name in (b"frost,x3", b"frost,vcu118") if name in compatibles}
@@ -1165,6 +1312,7 @@ def write_images(
     payload: bytes,
     dtb: bytes,
     initrd: bytes | None,
+    extras: Sequence[tuple[int, bytes]] = (),
 ) -> int:
     """Write sw.{mem,txt} and sw_ddr.{mem,txt}; return the dense word count."""
     sw = to_words(shim)
@@ -1175,6 +1323,7 @@ def write_images(
                (layout.dtb_offset, to_words(dtb))]  # fmt: skip
     if initrd is not None:
         regions.append((layout.initrd_offset, to_words(initrd)))
+    regions.extend((offset, to_words(data)) for offset, data in extras)
 
     with (out_dir / "sw_ddr.mem").open("w") as f:
         for offset, words in regions:
@@ -1220,7 +1369,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--clk",
         type=int,
         default=env("FPGA_CPU_CLK_FREQ") or None,
-        help="CPU clock in Hz (defaults to FPGA_CPU_CLK_FREQ or the selected board and ISA)",
+        help="CPU clock in Hz (defaults to FPGA_CPU_CLK_FREQ, or else to the clock "
+        "build.py takes for the selected board and design)",
     )
     root = parser.add_mutually_exclusive_group()
     root.add_argument(
@@ -1249,6 +1399,21 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=MEM_SIZE,
         help="bytes of memory to advertise at the DDR base, a multiple of 2 MiB "
         f"(default: 0x{MEM_SIZE:x}, the simulation DDR model's size)",
+    )
+    parser.add_argument(
+        "--dtb-address",
+        type=dtb_address,
+        help="place the DTB here instead of the first 2 MiB boundary at or above "
+        f"+0x{DTB_MIN_OFFSET:x} and the payload (a U-Boot payload takes 0x82200000)",
+    )
+    parser.add_argument(
+        "--extra",
+        type=extra_image,
+        action="append",
+        default=[],
+        metavar="FILE@ADDRESS",
+        help="preload one more image, above all the others (repeatable): a kernel "
+        "and an initramfs for a U-Boot payload to start",
     )
     parser.add_argument("--board", choices=("x3", "vcu118"), default="x3")
     parser.add_argument(
@@ -1282,6 +1447,26 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "(default: on unless FROST_VECTOR_DOT4=0). With --dtb, check the supplied "
         "ISA if a flag is given; without one, FROST_VECTOR_DOT4=0 rejects a tree "
         "that lists either name",
+    )
+    design = parser.add_mutually_exclusive_group()
+    design.add_argument(
+        "--rvy-hybrid",
+        action="store_true",
+        help="advertise the extensions of the RVY hybrid build "
+        "(build.py --rvy --rvy-hybrid) in the generated device tree, or "
+        "require them of --dtb",
+    )
+    design.add_argument(
+        "--rvy-purecap",
+        action="store_true",
+        help="require of --dtb the extensions of the purecap-only RVY build "
+        "(build.py --rvy --no-rvy-hybrid); the packer writes no tree for it, "
+        "so --dtb is required",
+    )
+    parser.add_argument(
+        "--simulation",
+        action="store_true",
+        help="accept a --clk that no bitstream of the board has",
     )
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument(
@@ -1328,14 +1513,41 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         if args.board == "x3" and args.vlen != 256:
             parser.error("X3 vector device trees require VLEN 256.")
     args.vlen = 256 if args.vlen is None else args.vlen
+    if args.rvy_purecap and not args.dtb:
+        parser.error(
+            "--rvy-purecap checks a tree given with --dtb; the packer writes none "
+            "for the purecap-only design"
+        )
+    rvy = args.rvy_hybrid or args.rvy_purecap
+    if rvy:
+        if args.mem_size > RVY_MEM_LIMITS[args.board]:
+            flag = "--rvy-hybrid" if args.rvy_hybrid else "--rvy-purecap"
+            parser.error(
+                f"{flag}: memory must end below the capability tag table: "
+                f"--mem-size at most 0x{RVY_MEM_LIMITS[args.board]:x}"
+            )
     if args.board == "vcu118":
-        clock = VCU118_VECTOR_CLK_HZ if args.vector else VCU118_CLK_HZ
-        if args.clk is not None and args.clk != clock:
+        clocks = VCU118_CPU_CLOCK_HZ_CHOICES
+        # Without --clk the tree gets the clock build.py takes for the design.
+        default_clock = (
+            VCU118_RVY_SCALAR_DEFAULT_CLOCK_FREQ if rvy else VCU118_SCALAR_CLOCK_FREQ
+        )
+        if args.vector:
+            # Another clock needs an RVY build (build.py --cpu-clock-hz).
+            clocks = (
+                VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES if rvy else (VCU118_VECTOR_CLK_HZ,)
+            )
+            default_clock = (
+                VCU118_RVY_VECTOR_DEFAULT_CLOCK_FREQ if rvy else VCU118_VECTOR_CLK_HZ
+            )
+        if args.clk is None:
+            args.clk = default_clock
+        elif args.clk not in clocks and not args.simulation:
             profile = "vector" if args.vector else "scalar"
             parser.error(
-                f"VCU118 {profile} requires a CPU clock of {clock} Hz (got {args.clk})"
+                f"VCU118 {profile} requires a CPU clock of "
+                f"{' or '.join(str(clock) for clock in clocks)} Hz (got {args.clk})"
             )
-        args.clk = clock
     elif args.clk is None:
         args.clk = X3_CLK_HZ
     if not 0 < args.clk < (1 << 32):
@@ -1367,7 +1579,10 @@ def main(argv: list[str] | None = None) -> int:
         raise ValueError(
             "firmware footprint must include the binary and fit below the payload"
         )
-    layout = plan_layout(footprint)
+    layout = plan_layout(
+        footprint,
+        None if args.dtb_address is None else args.dtb_address - DDR_BASE,
+    )
     mem_size = args.mem_size
     initrd_range = None
     if initrd is not None:
@@ -1387,6 +1602,8 @@ def main(argv: list[str] | None = None) -> int:
             source=args.dtb,
             dot4=args.dot4,
             zvvm=args.zvvm,
+            rvy_hybrid=args.rvy_hybrid,
+            rvy_purecap=args.rvy_purecap,
         )
     else:
         dtb = compile_dtb(
@@ -1402,13 +1619,18 @@ def main(argv: list[str] | None = None) -> int:
                 vlen=args.vlen,
                 dot4=args.dot4,
                 zvvm=args.zvvm,
+                rvy_hybrid=args.rvy_hybrid,
             ),
             out_dir,
             args.dtc,
         )
     check_layout(layout, firmware, dtb, initrd, mem_size)
+    extras = sorted((offset, path.read_bytes()) for path, offset in args.extra)
+    check_extras(layout, extras, initrd, mem_size)
     shim = build_shim(out_dir, layout, args.cross, args.shim_march, args.shim_mabi)
-    dense_words = write_images(out_dir, layout, shim, firmware, payload, dtb, initrd)
+    dense_words = write_images(
+        out_dir, layout, shim, firmware, payload, dtb, initrd, extras
+    )
     if args.dtb and Path(args.dtb).resolve() != (out_dir / "frost.dtb").resolve():
         (out_dir / "frost.dtb").write_bytes(dtb)
 
@@ -1421,6 +1643,10 @@ def main(argv: list[str] | None = None) -> int:
             f"; initrd {len(initrd)} B @ 0x{initrd_range[0]:08x} (end 0x{initrd_range[1]:08x})"
             if initrd is not None and initrd_range is not None
             else ""
+        )
+        + "".join(
+            f"; extra {len(data)} B @ 0x{DDR_BASE + offset:08x}"
+            for offset, data in extras
         )
     )
     print(

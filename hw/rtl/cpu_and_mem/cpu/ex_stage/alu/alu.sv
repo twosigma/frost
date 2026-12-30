@@ -27,9 +27,9 @@
  *
  * Each result group is zero unless selected. OR the groups with i_side_result,
  * which the caller must drive to zero for grouped operations. Ungrouped
- * operations return i_side_result: int_alu_shim supplies CSR write operands
- * and fetch-fault values here. Premerge shallow groups for timing, and keep
- * the hierarchy to preserve this grouping.
+ * operations return i_side_result. The shim supplies CSR write operands,
+ * fetch-fault values and RVY move or arithmetic addresses here. Merge the
+ * shallow groups first and preserve that grouping across the hierarchy.
  */
 
 (* keep_hierarchy = "yes" *)
@@ -154,7 +154,7 @@ module alu #(
 
   // Only shift and rotate operations consume these projected controls; values
   // for other operations are unused. Assertions tie them to the enum encoding.
-  // The RS uses the same function for the INT port-1 shift-amount hint.
+  // The RS uses the same function for each INT shift-amount hint.
   logic [6:0] shift_controls;
   assign shift_controls = riscv_pkg::projected_shift_controls(i_instruction_operation);
   assign shift_uses_immediate = shift_controls[0];
@@ -549,11 +549,25 @@ module alu #(
   localparam logic [6:0] ControlsROLW  = riscv_pkg::projected_shift_controls(riscv_pkg::ROLW);
   localparam logic [6:0] ControlsRORW  = riscv_pkg::projected_shift_controls(riscv_pkg::RORW);
   localparam logic [6:0] ControlsRORIW = riscv_pkg::projected_shift_controls(riscv_pkg::RORIW);
+  // The projection reads the operation's low 8 bits. An RVY build's
+  // operation has a ninth, which is zero for every shift and rotate.
+  localparam logic [riscv_pkg::InstrOpWidth-1:0] OpLow8Max = 255;
+  localparam bit ShiftOpsFit8 = (riscv_pkg::InstrOpWidth == 8) || (
+      riscv_pkg::RVY && (riscv_pkg::InstrOpWidth == 9) &&
+      (riscv_pkg::SLL <= OpLow8Max) && (riscv_pkg::SRL <= OpLow8Max) &&
+      (riscv_pkg::SRA <= OpLow8Max) && (riscv_pkg::SLLI <= OpLow8Max) &&
+      (riscv_pkg::SRLI <= OpLow8Max) && (riscv_pkg::SRAI <= OpLow8Max) &&
+      (riscv_pkg::ROL <= OpLow8Max) && (riscv_pkg::ROR <= OpLow8Max) &&
+      (riscv_pkg::RORI <= OpLow8Max) && (riscv_pkg::SLLW <= OpLow8Max) &&
+      (riscv_pkg::SRLW <= OpLow8Max) && (riscv_pkg::SRAW <= OpLow8Max) &&
+      (riscv_pkg::SLLIW <= OpLow8Max) && (riscv_pkg::SRLIW <= OpLow8Max) &&
+      (riscv_pkg::SRAIW <= OpLow8Max) && (riscv_pkg::ROLW <= OpLow8Max) &&
+      (riscv_pkg::RORW <= OpLow8Max) && (riscv_pkg::RORIW <= OpLow8Max));
   always_comb begin
 `ifdef FROST_SIM_ASSERTIONS
-    if (!(riscv_pkg::InstrOpWidth == 8)) $fatal(1, "alu: invalid static configuration");
+    if (!ShiftOpsFit8) $fatal(1, "alu: invalid static configuration");
 `else
-    assert (riscv_pkg::InstrOpWidth == 8);
+    assert (ShiftOpsFit8);
 `endif
 `ifdef FROST_SIM_ASSERTIONS
     if (!({ControlsSLL[5:4], ControlsSLL[0]} == 3'b000))

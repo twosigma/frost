@@ -27,12 +27,22 @@
  * The UART helpers are inline here rather than taken from lib/src/uart.c, so
  * that a fault in the library cannot mask or cause a failure on the CSR path
  * under test.
+ *
+ * The test also builds as RVY pure-capability code. There a pointer is a
+ * capability, so the UART pointer is derived through pointer.h rather than
+ * cast from its address.
  */
 
 #include <stdint.h>
 
+#include "pointer.h"
+
 #define UART_BASE 0x40000000
+#ifdef __CHERI_PURE_CAPABILITY__
+#define uart ((volatile uint8_t *) frost_mmio(UART_BASE, 1))
+#else
 volatile uint8_t *uart = (volatile uint8_t *) UART_BASE;
+#endif
 
 static inline void uart_putc(char c)
 {

@@ -3,12 +3,20 @@ prove safety
 prove_cpu safety cpu
 cover cpu
 tree_equiv
+# RVY: the same specification with capability stores and loads free, and the
+# capability forwarding rule (gen_rvy_cap_rule in the harness).
+rvy_prove rvy
+rvy_cover rvy
 
 [options]
 safety: mode prove
 safety: depth 4
 cover: mode cover
 cover: depth 6
+rvy_prove: mode prove
+rvy_prove: depth 4
+rvy_cover: mode cover
+rvy_cover: depth 6
 tree_equiv: mode prove
 tree_equiv: depth 3
 
@@ -16,6 +24,7 @@ tree_equiv: depth 3
 smtbmc boolector
 
 [script]
+rvy: verilog_defines -D FROST_RVY=1
 ~tree_equiv: read -formal -sv riscv_pkg.sv sq_forwarding_unit.sv sq_forwarding_unit_formal.sv
 # Check the same ring specification at eight entries and at the core's
 # sixteen. Each slot contributes one write-once RAM assumption.
@@ -26,8 +35,15 @@ cpu: chparam -set DEPTH 16 sq_forwarding_unit_formal
 ~tree_equiv: prep -top sq_forwarding_unit_formal
 prove: select -assert-count 13 t:$check r:FLAVOR=assume %i
 cpu: select -assert-count 21 t:$check r:FLAVOR=assume %i
-~tree_equiv: select -assert-count 10 t:$check r:FLAVOR=assert %i
-~tree_equiv: select -assert-count 13 t:$check r:FLAVOR=cover %i
+prove: select -assert-count 10 t:$check r:FLAVOR=assert %i
+prove: select -assert-count 13 t:$check r:FLAVOR=cover %i
+cpu: select -assert-count 10 t:$check r:FLAVOR=assert %i
+cpu: select -assert-count 13 t:$check r:FLAVOR=cover %i
+# RVY: the capability forwarding rule adds properties.
+rvy_prove: select -assert-count 15 t:$check r:FLAVOR=assert %i
+rvy_prove: select -assert-count 16 t:$check r:FLAVOR=cover %i
+rvy_cover: select -assert-count 15 t:$check r:FLAVOR=assert %i
+rvy_cover: select -assert-count 16 t:$check r:FLAVOR=cover %i
 
 tree_equiv: read_slang --top sq_forwarding_unit --single-unit -DSYNTHESIS riscv_pkg.sv sq_forwarding_unit.sv
 tree_equiv: hierarchy -check -top sq_forwarding_unit

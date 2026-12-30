@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rvy_tag_table_pma_bmc_no_rvy_2g]": {
+    "seconds": 0.66,
+    "source": "local-rvy-formal"
+  }
+}

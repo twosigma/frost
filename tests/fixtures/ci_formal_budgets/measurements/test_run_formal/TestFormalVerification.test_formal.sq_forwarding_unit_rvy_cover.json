@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[sq_forwarding_unit_rvy_cover]": {
+    "seconds": 3.62,
+    "source": "local-rvy-formal"
+  }
+}

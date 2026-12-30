@@ -845,14 +845,18 @@ module frost_rvfi_platform #(
   // Cached write data is the draining SQ store or, on an AMO launch, the
   // AMO's new value. It bypasses the BRAM write-data mux for timing.
   logic [riscv_pkg::MemDataBits-1:0] data_memory_cached_write_data;
-  logic                              mmio_read_pulse;
-  logic                              mmio_fifo0_read_pulse;
-  logic                              mmio_fifo1_read_pulse;
+  // RVY: the capability store's mark, high dword and tag to the L1D, and the
+  // L1D's other dword and tag with a read (as in frost_hart).
+  logic data_memory_cached_write_cap, data_memory_cached_write_ctag, data_memory_cached_read_ctag;
+  logic [63:0] data_memory_cached_write_hi, data_memory_cached_read_hi;
+  logic        mmio_read_pulse;
+  logic        mmio_fifo0_read_pulse;
+  logic        mmio_fifo1_read_pulse;
 
   // Timer registers (CLINT-style)
-  logic [                      63:0] mtime;  // Machine time counter
-  logic [                      63:0] mtimecmp;  // Machine timer compare register
-  logic                              msip;  // Machine software interrupt pending
+  logic [63:0] mtime;  // Machine time counter
+  logic [63:0] mtimecmp;  // Machine timer compare register
+  logic        msip;  // Machine software interrupt pending
 
   // ns16550a UART face register file (8-bit). DLAB = ns_lcr[7].
   logic [7:0] ns_dll, ns_dlm, ns_ier, ns_lcr, ns_mcr, ns_scr;
@@ -1029,7 +1033,7 @@ module frost_rvfi_platform #(
   // Hart interface (cpu_ooo <-> debug module).
   logic dbg_haltreq, dbg_go, dbg_data_we, dbg_debug_mode, dbg_parked, dbg_cmd_err, dbg_go_taken;
   logic [31:0] dbg_go_addr;
-  logic [63:0] dbg_data, dbg_data_wdata;
+  logic [riscv_pkg::DbgDataW-1:0] dbg_data, dbg_data_wdata;
 
   logic instruction_word1_ready;
   logic fetch_need_word1;
@@ -1037,6 +1041,9 @@ module frost_rvfi_platform #(
   cpu_ooo #(
       .CMO_HOME(ENABLE_CACHED_TIER != 0),
       .VARIABLE_UNCACHED(1'b1),
+      // RVY: this platform's block RAM has no 16-byte path or tag store, so
+      // a capability access of it faults.
+      .LOW_RAM_CAPS(1'b0),
       .MMIO_ADDR(MmioAddr),
       .CACHED_BASE(64'(CACHED_BASE)),
       .CACHED_SIZE_BYTES(CACHED_SIZE_BYTES),
@@ -1111,6 +1118,11 @@ module frost_rvfi_platform #(
       .i_uncached_write_done(uncached_write_done),
       .i_uncached_write_status(uncached_write_status),
       .i_uncached_write_inflight(uncached_write_inflight),
+      // RVY: this platform's uncached path has no capability-width access.
+      .o_uncached_read_cap(),
+      .o_uncached_write_cap(),
+      .o_uncached_write_hi(),
+      .o_uncached_write_ctag(),
       // The misaligned-access engine and vector unit share the hart line-client port.
       .o_ma_line_req_valid(line_req_valid),
       .i_ma_line_req_ready(line_req_ready),
@@ -1161,6 +1173,9 @@ module frost_rvfi_platform #(
       .o_f1_owner_wait(),
       .o_fetch_need_word1(fetch_need_word1),
       .o_fetch_pa0(fetch_pa0),
+`ifdef FROST_RVY
+      .o_fetch_pa0_cached(),
+`endif
       .o_fetch_pa1(fetch_pa1),
       .o_fetch_pa_valid(fetch_pa_valid),
       .o_fetch_split_hint(fetch_split_hint),
@@ -1192,6 +1207,9 @@ module frost_rvfi_platform #(
       // Cached tier ports (high-address region).
       .o_data_mem_cached_byte_wr_en(data_memory_cached_byte_write_enable),
       .o_data_mem_cached_wr_data(data_memory_cached_write_data),
+      .o_data_mem_cached_wr_cap(data_memory_cached_write_cap),
+      .o_data_mem_cached_wr_hi(data_memory_cached_write_hi),
+      .o_data_mem_cached_wr_ctag(data_memory_cached_write_ctag),
       .o_data_mem_cached_read_enable(data_memory_cached_read_enable),
       .o_data_mem_cached_read_sel(data_memory_cached_read_sel),
       .o_data_mem_cached_read_if_sel(data_memory_cached_read_if_sel),
@@ -1199,6 +1217,8 @@ module frost_rvfi_platform #(
       .o_data_mem_cached_read_id(data_memory_cached_read_id),
       .o_data_mem_cached_read_no_merge(data_memory_cached_read_no_merge),
       .i_cached_read_data(data_memory_cached_read_data),
+      .i_cached_read_hi(data_memory_cached_read_hi),
+      .i_cached_read_ctag(data_memory_cached_read_ctag),
       .i_cached_read_id(data_memory_cached_resp_id),
       .i_cached_read_valid(data_memory_cached_read_valid),
       .i_cached_read_error(data_memory_cached_read_error),
@@ -2107,7 +2127,7 @@ module frost_rvfi_platform #(
       .i_trap_target(cpu_inst.trap_entry_target),
       .i_priv(cpu_inst.csr_priv),
       .i_csr_wb_pending(cpu_inst.commit_actions_inst.csr_wb_pending),
-      .i_csr_wb_data(cpu_inst.commit_actions_inst.csr_read_data),
+      .i_csr_wb_data(cpu_inst.commit_actions_inst.csr_read_data[riscv_pkg::XLEN-1:0]),
       .i_sq_commit_valid(cpu_inst.u_tomasulo.sq_commit_valid),
       .i_sq_commit_valid_2(cpu_inst.u_tomasulo.sq_commit_valid_2),
       .i_sq_write_en(cpu_inst.sq_mem_write_en),
@@ -2288,6 +2308,8 @@ module frost_rvfi_platform #(
       .i_read_resp_ready(uncached_read_ready),
       .o_read_data(uncached_read_data),
       .o_read_status(uncached_read_status),
+      .o_read_hi(),
+      .o_read_tag(),
       .i_write_enable((|uncached_write_strb) && !cache_fatal && !uncached_fatal),
       .o_write_ready(),
       .i_write_addr(uncached_memory_address),
@@ -2311,6 +2333,7 @@ module frost_rvfi_platform #(
       .o_req_prot(unc_req_prot),
       .o_req_wdata(unc_req_wdata),
       .o_req_wstrb(unc_req_wstrb),
+      .o_req_wctag(),
       .i_resp_valid(unc_resp_valid),
       .i_resp_rdata(unc_resp_rdata),
       .i_resp_status(unc_resp_status),
@@ -2393,6 +2416,9 @@ module frost_rvfi_platform #(
   // Keep packed DMA port arrays at module scope so Yosys read_verilog
   // resolves the width of each port select in the cached-tier generate.
   localparam int unsigned DmaPorts = 3;
+  // Only the tag controller can use the reserved tail of physical DDR.
+  localparam longint unsigned DmaApertureBytes = riscv_pkg::RvyTagTable ?
+      riscv_pkg::PmaCachedLimit - riscv_pkg::DdrBase : CACHED_SIZE_BYTES;
   localparam int unsigned DmaAxiAddrBits = 64;
   localparam int unsigned DmaAxiDataBits = 8 * L1LineBytes;
   localparam int unsigned DmaUpIdBits = 3;
@@ -2450,6 +2476,11 @@ module frost_rvfi_platform #(
     logic [riscv_pkg::PhysAddrBits-1:0] down_req_addr;
     logic [L2_LINE_BYTES*8-1:0] down_req_wdata;
     logic [L2_LINE_BYTES-1:0] down_req_wstrb;
+    // RVY: the capability tags of a line written to and read from DDR, bit g
+    // for the granule at byte 16g. The home drives and takes them through its
+    // o_mem_req_ctag and i_mem_resp_ctag ports; this platform has no tag
+    // controller, so the behavioral DDR stores them (the external setup).
+    logic [L2_LINE_BYTES/16-1:0] down_req_wctag, down_resp_ctag;
     logic [DdrAxiIdBits-1:0] down_req_id;
     logic down_resp_valid, down_resp_error;
     logic [DdrAxiIdBits-1:0] down_resp_id;
@@ -2497,10 +2528,15 @@ module frost_rvfi_platform #(
         .o_read_valid(data_memory_cached_read_valid),
         .i_read_ready(data_memory_cached_read_ready),
         .o_read_id(data_memory_cached_resp_id),
+        .o_read_hi(data_memory_cached_read_hi),
+        .o_read_ctag(data_memory_cached_read_ctag),
         .o_read_data(data_memory_cached_read_data),
         .o_read_error(data_memory_cached_read_error),
         .i_write_mask(data_memory_cached_byte_write_enable),
         .i_write_data(data_memory_cached_write_data),
+        .i_write_cap(data_memory_cached_write_cap),
+        .i_write_hi(data_memory_cached_write_hi),
+        .i_write_ctag(data_memory_cached_write_ctag),
         .i_write_atomic(coherent_write_atomic),
         .i_write_sc(coherent_write_sc),
         .i_write_zero(coherent_write_zero),
@@ -2675,6 +2711,7 @@ module frost_rvfi_platform #(
         .i_req_non_alloc(1'b0),
         .o_resp_valid(line_resp_valid),
         .o_resp_data(line_resp_rdata),
+        .o_resp_ctag(),
         .o_resp_id(line_resp_id),
         .o_resp_error(line_resp_error),
         .o_d_valid(line_d_valid),
@@ -2737,7 +2774,7 @@ module frost_rvfi_platform #(
     assign hart_g = grant;
     assign g_ready = grant_dma ? dma_g_ready : grant_hart && (grant_line || hart_g_ready);
     coherence_d_arbiter #(
-        .WIDTH(riscv_pkg::PhysAddrBits + 18),
+        .WIDTH(riscv_pkg::PhysAddrBits + coherence_pkg::ChCBits),
         .PORTS(3),
         .HOLD_VALID(1)
     ) completions (
@@ -2820,6 +2857,8 @@ module frost_rvfi_platform #(
         .o_mem_req_data(down_req_wdata),
         .o_mem_req_mask(down_req_wstrb),
         .o_mem_req_id(down_req_id),
+        .o_mem_req_ctag(down_req_wctag),
+        .i_mem_resp_ctag(down_resp_ctag),
         .i_mem_resp_valid(down_resp_valid),
         .i_mem_resp_id(down_resp_id),
         .i_mem_resp_data(down_resp_rdata),
@@ -2834,7 +2873,7 @@ module frost_rvfi_platform #(
         .ADDR_WIDTH(riscv_pkg::PhysAddrBits),
         .LINE_BYTES(L1LineBytes),
         .APERTURE_BASE(64'(CACHED_BASE)),
-        .APERTURE_BYTES(CACHED_SIZE_BYTES),
+        .APERTURE_BYTES(DmaApertureBytes),
         .TICK_DEFAULT(CLK_FREQ_HZ / 1_000_000),
         .RAW_LOOPBACK(RAW_LOOPBACK),
         .DMA_AXI_ADDR_BITS(DmaAxiAddrBits),
@@ -2921,7 +2960,7 @@ module frost_rvfi_platform #(
         .LINE_BYTES(L1LineBytes),
         .ID_BITS(2),
         .APERTURE_BASE(64'(CACHED_BASE)),
-        .APERTURE_BYTES(CACHED_SIZE_BYTES),
+        .APERTURE_BYTES(DmaApertureBytes),
         .DMA_AXI_ADDR_BITS(DmaAxiAddrBits),
         .DMA_AXI_ID_BITS(DmaUpIdBits)
     ) dma_engine (
@@ -3133,7 +3172,7 @@ module frost_rvfi_platform #(
         .LINE_ADDR_WIDTH(riscv_pkg::PhysAddrBits),
         .LINE_ID_BITS(DmaLineIdBits),
         .REGION_BASE(64'(CACHED_BASE)),
-        .REGION_BYTES(CACHED_SIZE_BYTES)
+        .REGION_BYTES(DmaApertureBytes)
     ) dma_bridge (
         .i_clk(i_clk),
         .i_rst(rst_core),
@@ -3297,6 +3336,8 @@ module frost_rvfi_platform #(
     logic [L2_LINE_BYTES*8-1:0] axi_wdata, axi_rdata;
     logic [L2_LINE_BYTES-1:0] axi_wstrb;
     logic [DdrAxiIdBits-1:0] axi_awid, axi_arid, axi_bid, axi_rid;
+    // RVY: the capability tags of a DDR line beside its data (zero when off).
+    logic [L2_LINE_BYTES/16-1:0] axi_wuser, axi_ruser;
 
     // The AXI slave's reset: the behavioral memory resets with the CPU, the
     // board's interconnect with its own reset.
@@ -3309,7 +3350,8 @@ module frost_rvfi_platform #(
         .LINE_BYTES(L2_LINE_BYTES),
         .ID_BITS(DdrAxiIdBits),
         .AXI_ID_BITS(DdrAxiIdBits),
-        .BASE_ADDR(riscv_pkg::PhysAddrBits'(CACHED_BASE))
+        .BASE_ADDR(riscv_pkg::PhysAddrBits'(CACHED_BASE)),
+        .RVY(riscv_pkg::RVY)
     ) ddr_bridge (
         .i_clk(i_clk),
         .i_rst(cpu_cache_rst),
@@ -3361,7 +3403,11 @@ module frost_rvfi_platform #(
         .o_rd_err_id(ddr_rd_err_id),
         .o_wr_err_valid(ddr_wr_err_valid),
         .o_wr_err_resp(ddr_wr_err_resp),
-        .o_wr_err_id(ddr_wr_err_id)
+        .o_wr_err_id(ddr_wr_err_id),
+        .i_req_wctag(down_req_wctag),
+        .o_resp_ctag(down_resp_ctag),
+        .o_axi_wuser(axi_wuser),
+        .i_axi_ruser(axi_ruser)
     );
 
     if (USE_BEHAVIORAL_DDR != 0) begin : gen_behavioral_ddr
@@ -3377,7 +3423,8 @@ module frost_rvfi_platform #(
           .LATENCY_JITTER(DDR_MODEL_LATENCY_JITTER),
           .REORDER(DDR_MODEL_REORDER),
           .USE_INIT_FILE(1'b1),
-          .INIT_FILE("sw_ddr.mem")
+          .INIT_FILE("sw_ddr.mem"),
+          .RVY(riscv_pkg::RVY)
       ) ddr_model (
           .i_clk(i_clk),
           .i_rst(rst_core),
@@ -3404,7 +3451,9 @@ module frost_rvfi_platform #(
           .o_axi_rid(axi_rid),
           .o_axi_rdata(axi_rdata),
           .o_axi_rresp(axi_rresp),
-          .o_axi_rlast(axi_rlast)
+          .o_axi_rlast(axi_rlast),
+          .i_axi_wuser(axi_wuser),
+          .o_axi_ruser(axi_ruser)
       );
       assign o_ddr_axi_awvalid = 1'b0;
       assign o_ddr_axi_awid    = '0;
@@ -3439,6 +3488,8 @@ module frost_rvfi_platform #(
       assign o_ddr_axi_wdata = axi_wdata;
       assign o_ddr_axi_wstrb = axi_wstrb;
       assign o_ddr_axi_wlast = axi_wlast;
+      // The board's DDR port has no tag sideband: tags are not stored there.
+      assign axi_ruser = '0;
       assign axi_bvalid = i_ddr_axi_bvalid;
       assign o_ddr_axi_bready = axi_bready;
       assign axi_bid = i_ddr_axi_bid;
@@ -3545,6 +3596,8 @@ module frost_rvfi_platform #(
       end
     end
     assign data_memory_cached_read_data = '0;
+    assign data_memory_cached_read_hi = '0;
+    assign data_memory_cached_read_ctag = 1'b0;
     assign data_memory_cached_write_inflight = 1'b0;
     assign o_ddr_axi_awvalid = 1'b0;
     assign o_ddr_axi_awid    = '0;

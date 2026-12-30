@@ -29,6 +29,9 @@ from utils.packed_structs import (
     unpack_struct as _unpack_struct,
 )
 
+from config import RVY
+from models.rvy_cap_model import ROOT_META
+
 
 ROB_TAG_WIDTH = 5
 CHECKPOINT_ID_WIDTH = 4
@@ -94,6 +97,26 @@ def _read_branch_update(dut: Any) -> dict[str, Any]:
     return _unpack_struct(BRANCH_UPDATE_FIELDS, int(dut.o_branch_update.value))
 
 
+def _read_branch_update_early(dut: Any) -> dict[str, Any]:
+    """Read and unpack the update early recovery takes."""
+    return _unpack_struct(BRANCH_UPDATE_FIELDS, int(dut.o_branch_update_early.value))
+
+
+# RVY: the Infinite capability's metadata (riscv_pkg::YRootMeta, P set in the
+# hybrid build). The bench leaves i_rvy_pcc at its default, the Infinite
+# capability installed at 0.
+Y_ROOT_META = ROOT_META
+Y_META_CT = 27
+# riscv_pkg::YPccRoot as {meta, derived fields (YDrvZero), capability tag}.
+Y_DRV_ZERO = (52 << 19) | (0b01 << 17) | (0x3000 << 3) | (1 << 2) | (1 << 1)
+Y_PCC_ROOT = (Y_ROOT_META << 26) | (Y_DRV_ZERO << 1) | 1
+
+
+def _root_cap(address: int, meta: int = Y_ROOT_META, tag: bool = True) -> int:
+    """Return a capability value (riscv_pkg::yval_t) with the root's derived fields."""
+    return (int(tag) << 128) | (meta << 64) | address
+
+
 def _pack_checkpoint_owner_tags(owner_tags: Mapping[int, int]) -> int:
     """Pack checkpoint ROB tags for a packed [NumCheckpoints-1:0][tag] port."""
     packed = 0
@@ -131,6 +154,11 @@ async def _setup_test(dut: Any) -> None:
     """Initialize combinational inputs."""
     dut.i_check_enable.value = Immediate(0)
     _clear_inputs(dut)
+    if RVY:
+        # A port default does not apply at the top level: drive the PCC, the
+        # Infinite capability, and the address its bounds decode at.
+        dut.i_rvy_pcc.value = Immediate(Y_PCC_ROOT)
+        dut.i_rvy_pcc_addr.value = Immediate(0)
     await _settle(dut)
     dut.i_check_enable.value = 1
     await _settle(dut)
@@ -152,6 +180,10 @@ def _drive_issue(dut: Any, fields: Mapping[str, int | bool]) -> None:
         "predicted_target_ok": True,
     }
     issue.update(fields)
+    # RVY: a JALR source given as an address is the root at that address, so
+    # it leaves the PCC as it is (see _root_cap for other sources).
+    if RVY and int(issue["op"]) == OP_JALR and int(issue["src1_value"]) < (1 << 64):
+        issue["src1_value"] = _root_cap(int(issue["src1_value"]))
     # Derive the pre-decoded branch-class fields from op unless the caller set
     # them. The DUT consumes these fields, not op.
     derived = _BRANCH_CLASS_BY_OP.get(
@@ -600,7 +632,9 @@ async def test_jalr_negative_offset_resolves_through_jalr_imm(dut: Any) -> None:
         {
             "rob_tag": 16,
             "op": OP_JALR,
-            "src1_value": 0x80000025,
+            # RVY: an odd sum is a PCC change (riscv_pkg::yjalr_pcc_same), so
+            # the source is even there; the target is the same.
+            "src1_value": 0x80000024 if RVY else 0x80000025,
             "jalr_imm": 0xFF0,  # -16
             "imm": 0x80000104,  # Link address; the target uses jalr_imm
             "predicted_taken": True,
@@ -673,3 +707,114 @@ async def test_jalr_side_ram_row_agrees_with_the_packet(dut: Any) -> None:
     assert update["valid"]
     assert not update["mispredicted"]
     assert dut.o_branch_resolved_correct.value
+
+
+@cocotb.test(skip=not RVY)
+async def test_rvy_jalr_changing_pcc_recovers_at_commit(dut: Any) -> None:
+    """Check that a JALR whose target capability is not the PCC recovers at commit.
+
+    A correctly predicted JALR of that kind is a misprediction for the ROB, not
+    for early recovery, and rvy_pcc gets it.
+    """
+    await _setup_test(dut)
+
+    # An untagged target: the PCC would lose its tag.
+    _drive_issue(
+        dut,
+        {
+            "rob_tag": 7,
+            "op": OP_JALR,
+            "src1_value": _root_cap(0x80000011, tag=False),
+            "jalr_imm": 0x13,
+            "imm": 0x80000004,
+            "predicted_taken": True,
+            "predicted_target": 0x80000024,
+        },
+    )
+    await _settle(dut)
+    update = _read_branch_update(dut)
+    early = _read_branch_update_early(dut)
+    assert update["valid"] and update["mispredicted"]
+    assert early["valid"] and not early["mispredicted"]
+    assert not dut.o_branch_resolved_correct.value
+    assert dut.o_rvy_jalr_wr.value and dut.o_rvy_jalr_change.value
+
+
+@cocotb.test(skip=not RVY)
+async def test_rvy_jalr_through_root_sentry_unseals_and_keeps_pcc(dut: Any) -> None:
+    """Check that a sentry of the root with offset 0 unseals to the PCC itself.
+
+    The PCC does not change, and a target misprediction still recovers early.
+    """
+    await _setup_test(dut)
+
+    _drive_issue(
+        dut,
+        {
+            "rob_tag": 8,
+            "op": OP_JALR,
+            "src1_value": _root_cap(0x80000020, meta=Y_ROOT_META | (1 << Y_META_CT)),
+            "jalr_imm": 0,
+            "imm": 0x80000004,
+            "predicted_taken": True,
+            "predicted_target": 0x80000040,
+        },
+    )
+    await _settle(dut)
+    update = _read_branch_update(dut)
+    early = _read_branch_update_early(dut)
+    assert update["mispredicted"] and early["mispredicted"]
+    assert dut.o_rvy_jalr_wr.value and not dut.o_rvy_jalr_change.value
+    cap = int(dut.o_rvy_jalr_cap.value)
+    assert not (cap >> (64 + Y_META_CT)) & 1, "the sentry is unsealed"
+
+
+@cocotb.test(skip=not RVY)
+async def test_rvy_sealed_target_with_offset_changes_pcc(dut: Any) -> None:
+    """A sentry with a nonzero offset stays sealed, so it changes the PCC."""
+    await _setup_test(dut)
+
+    _drive_issue(
+        dut,
+        {
+            "rob_tag": 6,
+            "op": OP_JALR,
+            "src1_value": _root_cap(0x80000020, meta=Y_ROOT_META | (1 << Y_META_CT)),
+            "jalr_imm": 4,
+            "imm": 0x80000004,
+            "predicted_taken": True,
+            "predicted_target": 0x80000024,
+        },
+    )
+    await _settle(dut)
+    assert _read_branch_update(dut)["mispredicted"]
+    assert not _read_branch_update_early(dut)["mispredicted"]
+    assert dut.o_rvy_jalr_change.value
+
+
+@cocotb.test(skip=not RVY)
+async def test_rvy_jalr_odd_sum_recovers_at_commit(dut: Any) -> None:
+    """Check that a JALR whose unaligned sum is cleared recovers at commit.
+
+    Clearing the sum to the target is treated as changing the PCC, so the JALR
+    recovers at commit even with its target predicted.
+    """
+    await _setup_test(dut)
+
+    _drive_issue(
+        dut,
+        {
+            "rob_tag": 17,
+            "op": OP_JALR,
+            "src1_value": 0x80000025,
+            "jalr_imm": 0xFF0,
+            "imm": 0x80000104,
+            "predicted_taken": True,
+            "predicted_target": 0x80000014,
+        },
+    )
+    await _settle(dut)
+    assert int(dut.o_branch_target_resolved.value) == 0x80000014
+    assert _read_branch_update(dut)["mispredicted"]
+    assert not _read_branch_update_early(dut)["mispredicted"]
+    assert dut.o_rvy_jalr_change.value

@@ -876,6 +876,11 @@ def run_fast_python_parallel(
             for k in ("passed", "failed", "error", "skipped", "xfailed", "xpassed")
             if outcome_counts[k]
         ]
+        skip_reasons = Counter(
+            str(r.get("skip_reason") or "no reason recorded")
+            for r in all_records
+            if r["outcome"] == "skipped"
+        )
         if missing:
             summary_parts.append(f"{len(missing)} missing")
         if extra:
@@ -885,6 +890,8 @@ def run_fast_python_parallel(
             f"(collected={len(nodes)})",
             flush=True,
         )
+        for reason, count in sorted(skip_reasons.items()):
+            print(f"Skipped {count} test(s): {reason}", flush=True)
 
         if report_json:
             payload = {
@@ -894,6 +901,7 @@ def run_fast_python_parallel(
                 "unit_sum_seconds": round(unit_sum_s, 3),
                 "collected": len(nodes),
                 "counts": dict(outcome_counts),
+                "skip_reasons": dict(sorted(skip_reasons.items())),
                 "missing": missing,
                 "extra": extra,
                 "units": [
@@ -998,16 +1006,27 @@ class _FastPythonResultRecorder:
             float(entry["seconds"]) + float(getattr(report, "duration", 0.0)), 6
         )
         wasxfail = getattr(report, "wasxfail", None) is not None
+        skip_reason = ""
+        if report.skipped and not wasxfail:
+            longrepr = getattr(report, "longrepr", None)
+            if isinstance(longrepr, tuple) and len(longrepr) >= 3:
+                skip_reason = str(longrepr[2]).removeprefix("Skipped: ").strip()
+            elif longrepr:
+                skip_reason = str(longrepr).removeprefix("Skipped: ").strip()
         if report.when == "setup":
             if report.failed:
                 entry["outcome"] = "error"
             elif report.skipped:
                 entry["outcome"] = "xfailed" if wasxfail else "skipped"
+                if skip_reason:
+                    entry["skip_reason"] = skip_reason
         elif report.when == "call":
             if report.failed:
                 entry["outcome"] = "failed"
             elif report.skipped:
                 entry["outcome"] = "xfailed" if wasxfail else "skipped"
+                if skip_reason:
+                    entry["skip_reason"] = skip_reason
             elif report.passed and wasxfail:
                 entry["outcome"] = "xpassed"
         elif report.when == "teardown":

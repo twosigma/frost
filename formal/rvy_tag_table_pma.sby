@@ -1,0 +1,59 @@
+#    Copyright (c) 2026 John Goodacre.
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+# The PMA map of main memory with and without an RVY tag table: cached memory
+# ends at the table, nothing passes a PMA check inside it, and the Svpbmt
+# alias and the store-issue page decoder follow the same limit. The rvy_table
+# tasks build RVY with the tag controller (1 GiB and 2 GiB), rvy_ext builds
+# RVY with external tags, and no_rvy builds without RVY; those have no table.
+# Combinational, so one BMC step covers every input.
+[tasks]
+bmc_rvy_table_1g rvy table
+bmc_rvy_table_2g rvy table gib2
+bmc_rvy_ext_1g rvy ext
+bmc_no_rvy_1g
+bmc_no_rvy_2g gib2
+
+[options]
+mode bmc
+depth 1
+
+[engines]
+smtbmc boolector
+
+[script]
+rvy: verilog_defines -D FROST_RVY=1
+table: verilog_defines -D RVY_TAG_TABLE_EXPECTED
+ext: verilog_defines -D FROST_RVY_EXTERNAL_TAGS=1
+gib2: verilog_defines -D FROST_DDR_CAPACITY_LOG2_BYTES=31
+read -formal -sv riscv_pkg.sv
+read -sv -D SYNTHESIS sdp_dist_ram.sv tomasulo_wrapper.sv
+read -formal -sv rvy_tag_table_pma.sv
+hierarchy -top rvy_tag_table_pma
+script free_undefined.ys
+prep -top rvy_tag_table_pma
+select -assert-none t:$assume
+# RVY: each task's assert and cover counts after its script.
+bmc_no_rvy_1g: select -assert-count 15 t:$check r:FLAVOR=assert %i
+bmc_no_rvy_2g: select -assert-count 15 t:$check r:FLAVOR=assert %i
+bmc_rvy_ext_1g: select -assert-count 15 t:$check r:FLAVOR=assert %i
+bmc_rvy_table_1g: select -assert-count 15 t:$check r:FLAVOR=assert %i
+bmc_rvy_table_2g: select -assert-count 15 t:$check r:FLAVOR=assert %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/lib/ram/sdp_dist_ram.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv
+rvy_tag_table_pma.sv
+free_undefined.ys

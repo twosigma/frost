@@ -35,10 +35,17 @@
  * Each case checks the cause, xepc and xtval; a delegated case checks scause,
  * sepc and stval, then that the S handler's ECALL reaches M. The test never
  * writes the failed line, so no case finds it in a cache.
+ *
+ * The test also builds as RVY pure-capability code: ptr_asm.h has the
+ * spellings that differ, and pointer.h makes the pointers. There each case's
+ * address reaches its body as a capability: eight bytes of data at the
+ * address for an access, the code at the address for a fetch.
  */
 
 #include <stdint.h>
 
+#include "pointer.h"
+#include "ptr_asm.h"
 #include "trap.h"
 #include "uart.h"
 
@@ -85,13 +92,13 @@ static int g_cases;
 __attribute__((naked, aligned(4))) static void m_handler(void)
 {
     __asm__ volatile("csrr t0, mcause\n"
-                     "la   t1, g_mcause\n"
+                     "PTR_LA_DATA t1, g_mcause\n"
                      "sd   t0, 0(t1)\n"
                      "csrr t0, mtval\n"
-                     "la   t1, g_mtval\n"
+                     "PTR_LA_DATA t1, g_mtval\n"
                      "sd   t0, 0(t1)\n"
                      "csrr t0, mepc\n"
-                     "la   t1, g_mepc\n"
+                     "PTR_LA_DATA t1, g_mepc\n"
                      "sd   t0, 0(t1)\n"
                      "csrr t0, mscratch\n"
                      "csrw mepc, t0\n"
@@ -100,28 +107,38 @@ __attribute__((naked, aligned(4))) static void m_handler(void)
                      "mret\n");
 }
 
+/* The S handler's pointer to a variable in t1 (t6 is free). It runs under Sv39
+ * too, where the pages give no capability-load permission, so in the purecap
+ * build it does not load the variable's capability from the capability table:
+ * the address is PCC-relative (the handler's own mapping, as the integer
+ * build's la) and the authority is the root, which main leaves in sscratch
+ * (PCC has no write permission). */
+#ifdef __CHERI_PURE_CAPABILITY__
+#define S_VAR_PTR(sym) "csrr t6, sscratch\nlly t1, " sym "\nyaddrw t1, t6, t1\n"
+#else
+#define S_VAR_PTR(sym) "PTR_LA_DATA t1, " sym "\n"
+#endif
+
 /* S handler for delegated traps: record scause/stval/sepc, then ecall to M. */
 __attribute__((naked, aligned(4))) static void s_handler(void)
 {
-    __asm__ volatile("csrr t0, scause\n"
-                     "la   t1, g_scause\n"
-                     "sd   t0, 0(t1)\n"
-                     "csrr t0, stval\n"
-                     "la   t1, g_stval\n"
-                     "sd   t0, 0(t1)\n"
-                     "csrr t0, sepc\n"
-                     "la   t1, g_sepc\n"
-                     "sd   t0, 0(t1)\n"
-                     "ecall\n"
-                     "j .\n");
+    __asm__ volatile("csrr t0, scause\n" S_VAR_PTR(
+        "g_scause") "sd   t0, 0(t1)\n"
+                    "csrr t0, stval\n" S_VAR_PTR("g_stval") "sd   t0, 0(t1)\n"
+                                                            "csrr t0, sepc\n" S_VAR_PTR(
+                                                                "g_sepc") "sd   t0, 0(t1)\n"
+                                                                          "ecall\n"
+                                                                          "j .\n");
 }
 
 /* Each body's first instruction is the case, with its address in a0; a body
- * that does not trap reaches its ecall. */
+ * that does not trap reaches its ecall. Each label has a type and a size,
+ * which the purecap linker wants of a symbol whose address is taken. */
 #define BODY(name, insn)                                                                           \
     extern char name[];                                                                            \
     __asm__(".text\n.balign 4\n.global " #name "\n" #name ":\n.option push\n.option norvc\n" insn  \
-            "\nlui t6, 0xfffff\necall\nj .\n.option pop\n");
+            "\nlui t6, 0xfffff\necall\nj .\n.option pop\n"                                         \
+            ".type " #name ", @function\n.size " #name ", . - " #name "\n");
 
 BODY(b_ld, "ld t6, 0(a0)")
 BODY(b_lw, "lw t6, 0(a0)")
@@ -135,9 +152,27 @@ BODY(b_amoor_d, "amoor.d t6, t5, (a0)")
 BODY(b_jr, "jr a0")
 
 /* Run pc in mode with a0 = arg and t5 = 1, back in M at the label. */
-static void run_at(unsigned long mpp, const void *pc, unsigned long arg)
+static void run_at(unsigned long mpp, const void *pc, void *arg)
 {
-    register unsigned long a0 __asm__("a0") = arg;
+#ifdef __CHERI_PURE_CAPABILITY__
+    /* A named register variable cannot hold a capability, so the statement
+     * moves the argument to a0 itself. */
+    __asm__ volatile("PTR_LA t0, 1f\n"
+                     "csrw mscratch, t0\n"
+                     "li   t0, 0x1800\n"
+                     "csrc mstatus, t0\n"
+                     "slli t0, %1, 11\n"
+                     "csrs mstatus, t0\n"
+                     "csrw mepc, %2\n"
+                     "ymv  a0, %0\n"
+                     "li   t5, 1\n"
+                     "mret\n"
+                     "1:\n"
+                     :
+                     : "C"(arg), "r"(mpp), "C"(frost_code_here(pc))
+                     : "t0", "t1", "t5", "t6", "a0", "memory");
+#else
+    register unsigned long a0 __asm__("a0") = (unsigned long) arg;
     __asm__ volatile("la   t0, 1f\n"
                      "csrw mscratch, t0\n"
                      "li   t0, 0x1800\n"
@@ -151,6 +186,7 @@ static void run_at(unsigned long mpp, const void *pc, unsigned long arg)
                      : "+r"(a0)
                      : "r"(mpp), "r"((unsigned long) pc)
                      : "t0", "t1", "t5", "t6", "memory");
+#endif
 }
 
 static const char *const mode_name[4] = {"U", "S", "?", "M"};
@@ -159,7 +195,7 @@ static const char *const mode_name[4] = {"U", "S", "?", "M"};
 static int expect(const char *name,
                   unsigned long mode,
                   const void *pc,
-                  unsigned long arg,
+                  void *arg,
                   unsigned long cause,
                   unsigned long tval,
                   unsigned long epc,
@@ -210,19 +246,20 @@ static int data_case(const char *name,
                      unsigned long tval,
                      int delegated)
 {
-    return expect(name, mode, body, va, cause, tval, (unsigned long) body, delegated);
+    return expect(name, mode, body, frost_ptr(va, 8), cause, tval, (unsigned long) body, delegated);
 }
 
 /* A fetch at target in mode, reached by jr. */
 static int fetch_case(
     const char *name, unsigned long mode, unsigned long target, unsigned long tval, int delegated)
 {
-    return expect(name, mode, b_jr, target, CAUSE_FETCH_ACCESS, tval, target, delegated);
+    return expect(
+        name, mode, b_jr, frost_code_ptr(target), CAUSE_FETCH_ACCESS, tval, target, delegated);
 }
 
 static void map_root(unsigned long root, unsigned long leaf)
 {
-    volatile unsigned long *pte = (volatile unsigned long *) root;
+    volatile unsigned long *pte = frost_ptr(root, 4096);
     for (int i = 0; i < 512; i++)
         pte[i] = 0;
     pte[0] = ((0 * GIGA) >> 2) | leaf;
@@ -250,12 +287,15 @@ int main(void)
 
     uart_puts("\r\n=== Sstvala bus-fault test ===\r\n");
     set_trap_handler(&m_handler);
-    csr_write(stvec, (unsigned long) &s_handler);
+#ifdef __CHERI_PURE_CAPABILITY__
+    csr_write_ptr(sscratch, frost_purecap_root); /* the S handler's authority */
+#endif
+    csr_write_ptr(stvec, frost_code_here(&s_handler));
     csr_write(medeleg, 0);
     csr_write(satp, 0);
 
     /* A native addi whose upper halfword starts the failed line. */
-    *(volatile uint16_t *) (ERR - 2) = 0x0013;
+    *(volatile uint16_t *) frost_ptr(ERR - 2, 2) = 0x0013;
     __asm__ volatile("fence.i" ::: "memory");
 
     /* BODY emits a 4-byte load and LUI before ECALL. Only a build with
@@ -263,7 +303,7 @@ int main(void)
     ok &= expect("misaligned probe",
                  MODE_M,
                  b_lw,
-                 PROBE_LINE + 1,
+                 frost_ptr(PROBE_LINE + 1, 8),
                  engine ? CAUSE_ECALL_M : EXC_LOAD_MISALIGN,
                  engine ? 0 : PROBE_LINE + 1,
                  (unsigned long) b_lw + (engine ? 8 : 0),
@@ -323,7 +363,7 @@ int main(void)
      * and SUM lets it record the trap through the user pages. */
     use_root(ROOT_U);
     csr_set(mstatus, MSTATUS_SUM);
-    csr_write(stvec, (unsigned long) &s_handler + ALIAS);
+    csr_write_ptr(stvec, frost_code_ptr((unsigned long) &s_handler + ALIAS));
     ok &= data_case("sv39 lbu", MODE_U, b_lbu, VA_ERR + 0x05, CAUSE_LOAD_ACCESS, VA_ERR + 0x05, 0);
     ok &= data_case(
         "sv39 amoswap.w", MODE_U, b_amoswap_w, VA_ERR + 0x20, CAUSE_STORE_ACCESS, VA_ERR + 0x20, 0);
@@ -343,7 +383,7 @@ int main(void)
                         VA_ERR + 0x1E,
                         1);
     csr_write(medeleg, 0);
-    csr_write(stvec, (unsigned long) &s_handler);
+    csr_write_ptr(stvec, frost_code_here(&s_handler));
     csr_clear(mstatus, MSTATUS_SUM);
     use_root(0);
 

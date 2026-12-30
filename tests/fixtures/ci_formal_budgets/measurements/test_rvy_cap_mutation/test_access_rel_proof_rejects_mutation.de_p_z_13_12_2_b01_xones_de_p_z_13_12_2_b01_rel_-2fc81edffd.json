@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_access_rel_proof_rejects_mutation[de_p = (z[13:12] == 2'b01) && xones;-de_p = (z[13:12] == 2'b01);-rel_data_bmc]": {
+    "seconds": 0.66,
+    "source": "local-rvy-formal"
+  }
+}

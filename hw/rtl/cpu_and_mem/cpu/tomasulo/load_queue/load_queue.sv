@@ -108,6 +108,11 @@ module load_queue #(
     input  riscv_pkg::lq_alloc_req_t i_alloc,
     // Slot 2 may allocate alone; each slot has its own mem_needs_lq.
     input  riscv_pkg::lq_alloc_req_t i_alloc_2,
+    // RVY: the slot's allocation is a capability load (LY), LR.Y or
+    // AMOSWAP.Y. The entry is a doubleword load, LR or AMOSWAP at the
+    // granule's address in every other respect.
+    input  logic                     i_alloc_cap = 1'b0,
+    input  logic                     i_alloc_cap_2 = 1'b0,
     output logic                     o_full,
     // Asserted when fewer than two entries fit; dispatch gates slot 2 separately.
     output logic                     o_full_for_2,
@@ -124,6 +129,12 @@ module load_queue #(
     // Only a translated IO leaf sets this bit. Physical devices are decoded
     // by address in the router. NC still uses i_addr_update.is_mmio.
     input logic i_addr_update_pbmt_io = 1'b0,
+    // RVY, with i_addr_update: the load rules of the capability that
+    // authorises a capability load (used only by an LY, LR.Y or AMOSWAP.Y
+    // entry), and an AMOSWAP.Y's {tag to store, high dword} of cs2 beside
+    // its low dword in amo_rs2 (used only by an AMOSWAP.Y entry).
+    input riscv_pkg::yauth_t i_addr_update_yauth = '0,
+    input logic [riscv_pkg::XLEN:0] i_addr_update_store_hi_tag = '0,
     // The vector memory table (idle: every entry dead), for range-ordering
     // holds: an entry does not issue while an older live vector memory
     // instruction overlaps it or has an unknown range (vec_hold_rows)
@@ -167,6 +178,9 @@ module load_queue #(
     output logic [riscv_pkg::XLEN-1:0] o_sq_check_addr_d,
     output logic [riscv_pkg::ReorderBufferTagWidth-1:0] o_sq_check_rob_tag,
     output riscv_pkg::mem_size_e o_sq_check_size,
+    // RVY: the probing load is a capability load: it reads the whole 16-byte
+    // granule at o_sq_check_addr.
+    output logic o_sq_check_cap,
     input logic i_sq_all_older_addrs_known,
     input riscv_pkg::sq_forward_result_t i_sq_forward,
 
@@ -177,6 +191,8 @@ module load_queue #(
     output logic                                                     o_mem_addr_valid,
     output logic                 [              riscv_pkg::XLEN-1:0] o_mem_read_addr,
     output riscv_pkg::mem_size_e                                     o_mem_read_size,
+    // RVY: the launching load is a capability load.
+    output logic                                                     o_mem_read_cap,
     // Cached-tier slot of the launching load (don't-care for the fast tier):
     // up to riscv_pkg::CachedLoadSlots cached loads are in flight at once and
     // their responses come back tagged with it.
@@ -191,6 +207,11 @@ module load_queue #(
     // bits above bit 2 (hw/rtl/README.md, "Data-tier bus contract");
     // consumers extract by addr[2:0].
     input  logic                 [       riscv_pkg::MemDataBits-1:0] i_mem_read_data,
+    // RVY, with i_mem_read_data: the other dword of the read dword's 16-byte
+    // granule and the granule's capability tag. Read only for an LY entry,
+    // whose address is the granule's.
+    input  logic                 [              riscv_pkg::XLEN-1:0] i_mem_read_hi = '0,
+    input  logic                                                     i_mem_read_ctag = 1'b0,
     input  logic                                                     i_mem_read_valid,
     input  logic                                                     i_mem_read_error = 1'b0,
     // Response tracker: a tagged cached slot or the single fast-tier request.
@@ -286,6 +307,13 @@ module load_queue #(
     // Cached-tier flag captured and gated with o_amo_mem_write_addr for router
     // timing. PMA excludes device AMOs, so it selects cached memory or BRAM.
     output logic                              o_amo_mem_write_is_cached,
+    // RVY, with the AMO write: it is an AMOSWAP.Y's, one write of the aligned
+    // 16-byte granule: o_amo_mem_write_data's dword is its low dword,
+    // o_amo_mem_write_hi its high dword and o_amo_mem_write_ctag the tag to
+    // store. Zero without RVY and for every other AMO.
+    output logic                              o_amo_mem_write_cap,
+    output logic [       riscv_pkg::XLEN-1:0] o_amo_mem_write_hi,
+    output logic                              o_amo_mem_write_ctag,
     input  logic                              i_amo_mem_write_done,
     input  logic                              i_amo_mem_write_error = 1'b0,
 
@@ -314,6 +342,9 @@ module load_queue #(
     // With i_cache_invalidate_valid: a cached cbo.zero, which writes the whole
     // 64-byte block at the address.
     input logic i_cache_invalidate_block = 1'b0,
+    // RVY, with i_cache_invalidate_block: the write is a capability store,
+    // which pulses the block but has no twin record as a cbo.zero has.
+    input logic i_cache_invalidate_cap = 1'b0,
     input logic [63:0] i_cache_store_data = '0,
     input logic [7:0] i_cache_store_strb = '0,
     input logic i_l0_hit_allowed = 1'b0,
@@ -422,7 +453,7 @@ module load_queue #(
     l0_index_lo = dword ^ tag_lo;
   endfunction
   localparam int unsigned XLEN = riscv_pkg::XLEN;
-  localparam int unsigned FLEN = riscv_pkg::FLEN;
+  localparam int unsigned ValW = riscv_pkg::ValW;
   localparam int unsigned IdxWidth = $clog2(DEPTH);
   localparam int unsigned PtrWidth = IdxWidth + 1;
   localparam int unsigned CountWidth = $clog2(DEPTH + 1);
@@ -554,6 +585,21 @@ module load_queue #(
   // fast snapshot.
   logic mem_read_en, fast_capture;
   logic [DEPTH-1:0] lq_is_fp;
+  // RVY capability loads (driven in gen_rvy_cap; zero without RVY): the
+  // staged or responding entry is an LY. The two sources supply register
+  // values with the load permissions already applied.
+  logic staged_is_cap, issued_is_cap;
+  // RVY: the entry is an LY, LR.Y or AMOSWAP.Y, from its allocation.
+  logic [DEPTH-1:0] lq_is_cap;
+  // RVY: staged_is_cap from a register beside the staging registers.
+  logic sq_check_is_cap_q;
+  logic [ValW-1:0] resp_cap_value, fwd_cap_value;
+  // RVY capability atomics (gen_rvy_cap; zero without RVY): the AMO in the
+  // write machine is an AMOSWAP.Y, its register result, and the write
+  // pulse that also invalidates the L0 copy of the granule's high dword.
+  logic amo_is_cap_q;
+  logic [ValW-1:0] amo_cap_old_value;
+  logic amo_cap_cache_inv;
   logic [DEPTH-1:0] lq_addr_valid;
   logic [DEPTH-1:0] lq_sign_ext;
   logic [DEPTH-1:0] lq_is_mmio;
@@ -686,29 +732,30 @@ module load_queue #(
   logic       [    XLEN-1:0]               amo_write_value;
 
   // ===========================================================================
-  // lq_data LUTRAM: FLEN-wide single-beat payloads
+  // lq_data LUTRAM: ValW-wide single-beat payloads
   // ===========================================================================
   // lq_data payload is only read at issue_cdb_idx (CDB broadcast).
   // Writes come from two independent sources that can overlap:
   //   Port 0 (mem resp): memory response (dedicated)
   //   Port 1 (local):    cache hit / SQ forward / AMO write completion
-  // Value semantics: DOUBLE loads store the full aligned beat; every other
-  // load stores its extracted-int result (or, for FLW, the addressed raw
-  // word) zero-extended into FLEN. NaN-boxing happens at CDB broadcast.
+  // Capability loads store the register value. Scalar DOUBLE loads store
+  // the full aligned beat. Other loads store the extracted integer (or,
+  // for FLW, the addressed raw word) zero-extended into ValW. NaN-boxing
+  // happens at CDB broadcast.
 
   // Forward declaration (used as LUTRAM read address)
   logic       [IdxWidth-1:0]               issue_cdb_idx;
 
-  logic       [    FLEN-1:0]               lq_data_rd;  // LUTRAM async read at issue_cdb_idx
+  logic       [    ValW-1:0]               lq_data_rd;  // LUTRAM async read at issue_cdb_idx
 
   // Write port signals
   logic       [         1:0]               lq_data_we;
   logic       [         1:0][IdxWidth-1:0] lq_data_wr_addr;
-  logic       [         1:0][    FLEN-1:0] lq_data_wd;
+  logic       [         1:0][    ValW-1:0] lq_data_wd;
 
   mwp_dist_ram #(
       .ADDR_WIDTH(IdxWidth),
-      .DATA_WIDTH(FLEN),
+      .DATA_WIDTH(ValW),
       .NUM_WRITE_PORTS(2)
   ) u_lq_data (
       .i_clk,
@@ -2138,7 +2185,10 @@ module load_queue #(
   // The size comparison stays out of the per-holder logic. Both checks
   // use live masks so a store combine can still block the load.
   (* keep = "true" *) wire sector_only;
-  assign sector_only = sq_check_is_lr_q || sq_check_is_amo_q || sq_check_is_mmio_q;
+  // RVY: a capability load reads its whole 16-byte granule and its tag, so
+  // any buffered store in its sector holds it, as for LR and AMO.
+  assign sector_only = sq_check_is_lr_q || sq_check_is_amo_q || sq_check_is_mmio_q ||
+      (riscv_pkg::RVY && sq_check_is_cap_q);
   wire use_pair = sq_check_size_q == riscv_pkg::MEM_SIZE_DOUBLE;
   (* keep = "true" *) wire misaligned_hold_lo;
   assign misaligned_hold_lo = coherent_staged_misaligned && |i_coherent_block_valid[3:0];
@@ -2311,6 +2361,7 @@ module load_queue #(
             sq_check_addr_q[XLEN-1:5] == i_coherent_block_addr[h][XLEN-1:5]) begin
           reference_fill_conflict = 1'b1;
           reference_sector_hold |= sq_check_is_lr_q || sq_check_is_amo_q || sq_check_is_mmio_q ||
+              (riscv_pkg::RVY && staged_is_cap) ||
               i_coherent_block_word_mask[h][sq_check_addr_q[4:2]] ||
               (sq_check_size_q == riscv_pkg::MEM_SIZE_DOUBLE &&
                i_coherent_block_word_mask[h][{sq_check_addr_q[4:3], 1'b1}]);
@@ -2558,11 +2609,31 @@ module load_queue #(
 
     // Keep probing. Only phase 2 may consume a complete forward or
     // unmasked L0 hit. The unmodified sector hold still vetoes every read.
+`ifdef FROST_RVY
+    // The atomic write acknowledgement depends on the store drain.
+    // Check every other reason for blocking a local result in parallel.
+    (* keep = "true" *) wire local_before_amo;
+    assign local_before_amo = ordinary_q && !i_coherent_atomic_live && sq_check_is_cached_region &&
+        !coherent_staged_misaligned && !sector_only && !coherent_address_fault &&
+        !i_coh_admit_pulse && !(|i_coh_block_valid) && !i_coh_inval_valid &&
+        !vec_inval && !sc_inval_q && !(i_cache_invalidate_valid && i_cache_invalidate_block);
+    assign coherent_park_hold = coherent_sector_hold && (!local_before_amo || amo_cache_inv);
+`ifdef COHERENT_LQ_PARKED_PROOF
+    wire local_ok = ordinary_q && !i_coherent_atomic_live && sq_check_is_cached_region &&
+        !coherent_staged_misaligned && !sector_only && !coherent_address_fault &&
+        !i_coh_admit_pulse && !(|i_coh_block_valid) && !i_coh_inval_valid &&
+        !l0_inval2_valid && !(i_cache_invalidate_valid && i_cache_invalidate_block);
+    always_comb
+      p_parked_fault_sector_exact :
+      assert (coherent_park_hold == (coherent_sector_hold && !local_ok));
+`endif
+`else
     wire local_ok = ordinary_q && !i_coherent_atomic_live && sq_check_is_cached_region &&
         !coherent_staged_misaligned && !sector_only && !coherent_address_fault &&
         !i_coh_admit_pulse && !(|i_coh_block_valid) && !i_coh_inval_valid &&
         !l0_inval2_valid && !(i_cache_invalidate_valid && i_cache_invalidate_block);
     assign coherent_park_hold = coherent_sector_hold && !local_ok;
+`endif
 `ifndef SYNTHESIS
 `ifndef FORMAL
     always @(posedge i_clk) if (sim_reset_seen_q && i_rst_n && sq_check_entry_valid &&
@@ -2816,14 +2887,41 @@ module load_queue #(
       (i_addr_update.valid ? replace_with_update : replace_without_update);
   wire coherent_stage_replace;
   // Replacement takes the head age when a head entry is a candidate and the
-  // scan winner's age groups otherwise, for the drain state and address-update
-  // case that hold. Those selects are early and the age groups late, so each
-  // case's enable is formed first and meets its groups in one kept term, and
-  // the four terms and the head term meet in one more: the groups pass two
-  // gates before the final take instead of four.
+  // scan winner's age groups otherwise. Each drain state has a choice
+  // with the new address and one without it. Keep the age groups within
+  // two gates of the capture decision in the eight-entry queue.
   if (1'b1) begin : gen_coherent_replace_gate
     (* keep = "true" *) wire replace_allowed;
     assign replace_allowed = sq_check_pending && sq_check_gate_early;
+`ifdef FROST_RVY
+    // The authority check can hold the address update. Choose head or
+    // scan for each case first, so the update selects only the final
+    // result. Three groups, the head test, head age and drain state fit
+    // in one LUT per case.
+    (* keep = "true" *) wire [1:0] with_update, without_update;
+    for (genvar drained = 0; drained < 2; drained++) begin : gen_drained
+      assign with_update[drained] = (i_sq_committed_empty == 1'(drained)) &&
+          (coherent_head_found[drained] ? staged_younger_than_head :
+           |coherent_merged_older[drained]);
+      assign without_update[drained] = (i_sq_committed_empty == 1'(drained)) &&
+          (coherent_head_stored_found[drained] ? staged_younger_than_head :
+           |coherent_stored_older[drained]);
+    end
+    (* keep = "true" *) wire stage_replace;
+    assign stage_replace = replace_allowed &&
+        (i_addr_update.valid ? (|with_update) : (|without_update));
+`ifdef COHERENT_LQ_PARKED_PROOF
+    // Compare against the selector's choice for the live drain state.
+    wire head = i_addr_update.valid ? coherent_head_found[i_sq_committed_empty] :
+        coherent_head_stored_found[i_sq_committed_empty];
+    wire older = i_addr_update.valid ? |coherent_merged_older[i_sq_committed_empty] :
+        |coherent_stored_older[i_sq_committed_empty];
+    always_comb
+      p_parked_fault_replace_exact :
+      assert (stage_replace == (sq_check_pending && sq_check_gate_early &&
+          (head ? staged_younger_than_head : older)));
+`endif
+`else
     (* keep = "true" *) wire [1:0] scan_with_en, scan_without_en;
     (* keep = "true" *) wire [1:0] scan_with_term, scan_without_term;
     (* keep = "true" *) wire head_term;
@@ -2843,6 +2941,7 @@ module load_queue #(
     (* keep = "true" *) wire stage_replace;
     assign stage_replace =
         (|scan_with_term) || (|scan_without_term) || head_term;
+`endif
     assign coherent_stage_replace = stage_replace;
   end
   wire [3:0] coherent_pending = {sq_check_pending_copy, sq_check_pending};
@@ -2892,10 +2991,25 @@ module load_queue #(
         .o_fault_take(coherent_fault_take),
         .o_fault_clear(coherent_fault_clear)
     );
+`ifdef FROST_RVY
+    // A fault never uses the local store shortcut. The result bus
+    // already checks the unrelaxed sector hold and all other permissions.
+    // Reuse that decision so a drain cannot delay a fault's release.
+    wire fault_take = sq_check_gate_early && issue_mem_found && misalign_bypass_fire;
+`ifdef COHERENT_LQ_PARKED_PROOF
+    always_comb
+      p_parked_fault_take_exact :
+      assert (fault_take == (coherent_fault_take && !resp_bypass_ok && !coh_launch_hold_q));
+`endif
+`endif
     for (genvar copy_index = 0; copy_index < 4; copy_index++) begin : gen_take
       lq_capture_select u_select (
           .i_code(coherent_take_code[copy_index]),
+`ifdef FROST_RVY
+          .i_fault(fault_take),
+`else
           .i_fault(coherent_fault_take && !resp_bypass_ok && !coh_launch_hold_q),
+`endif
           .i_hit(cache_lookup_hit),
           .i_hold(coh_launch_hold_q),
           .i_replace(coherent_stage_replace),
@@ -2904,7 +3018,11 @@ module load_queue #(
     end
     lq_capture_select u_clear (
         .i_code(coherent_clear_code),
+`ifdef FROST_RVY
+        .i_fault(misalign_bypass_fire),
+`else
         .i_fault(coherent_fault_clear && !resp_bypass_ok && !coh_launch_hold_q),
+`endif
         .i_hit(cache_lookup_hit),
         .i_hold(coh_launch_hold_q),
         .i_replace(1'b0),
@@ -3375,7 +3493,13 @@ module load_queue #(
       .i_fill_addr (cache_fill_addr),
       .i_fill_data (cache_fill_data),
 
-      // SQ launches and head-serialized invalidations use separate ports.
+      // AMOSWAP.Y clears the whole block to cover both dwords. Only
+      // the block decoder needs its address. Keep the store tag RAM
+      // addressed by the SQ even while an AMO is completing.
+`ifdef FROST_RVY
+      .i_swap_block(amo_cap_cache_inv),
+      .i_swap_addr(amo_write_addr_q),
+`endif
 `endif
       .i_invalidate_valid(i_cache_invalidate_valid),
       .i_invalidate_addr(cache_invalidate_addr),
@@ -3395,6 +3519,9 @@ module load_queue #(
       .i_lookup_invalidate_valid(i_cache_invalidate_valid),
       .i_lookup_invalidate_addr (cache_invalidate_addr),
       .i_lookup_invalidate_block(i_cache_invalidate_block),
+      // RVY: a capability load never hits (the hit is used in several
+      // places; it is refused once, here).
+      .i_lookup_cap(staged_is_cap),
 
       // A second BRAM port bypasses the store and DMA snoops. Clear L0
       // while the fence owns the ROB head, after all older reads and
@@ -3415,10 +3542,8 @@ module load_queue #(
       // Registered index bits [2:0] beside each address.
       .i_lookup_index_lo(sq_check_l0_lo_q),
       .i_fill_index_lo(issued_l0_lo),
-      .i_invalidate_index_lo(L0_STORE_INDEX_IN ? i_cache_invalidate_index_lo :
-                                                 l0_index_lo(
-          cache_invalidate_addr[5:3], cache_invalidate_addr[(3+L0IndexWidth)+:3]
-      )),
+      .i_invalidate_index_lo(L0_STORE_INDEX_IN ? i_cache_invalidate_index_lo : l0_index_lo(
+          cache_invalidate_addr[5:3], cache_invalidate_addr[(3+L0IndexWidth)+:3])),
       .i_invalidate2_index_lo(l0_inval2_index_lo)
   );
 
@@ -3516,6 +3641,7 @@ module load_queue #(
     logic twin_wait_q;
     logic [XLEN-1:6] twin_block_q;
     wire zero_push = i_cache_invalidate_valid && i_cache_invalidate_block &&
+        !(riscv_pkg::RVY && i_cache_invalidate_cap) &&
         i_coherent_store_push && !i_coherent_store_push_addr[5] &&
         i_coherent_store_push_addr[XLEN-1:6] == cache_invalidate_addr[XLEN-1:6];
     wire twin_push = i_coherent_store_push && i_coherent_store_push_addr[5] &&
@@ -3835,7 +3961,7 @@ module load_queue #(
       .i_is_load_halfword       (lu_cache_is_half),
       .i_is_load_unsigned       (lu_cache_is_unsigned),
       .i_data_memory_address    (sq_check_addr_q),
-      .i_data_memory_read_data  (i_sq_forward.data),
+      .i_data_memory_read_data  (i_sq_forward.data[riscv_pkg::MemDataBits-1:0]),
       .o_data_loaded_from_memory(lu_fwd_out)
   );
 
@@ -3847,7 +3973,7 @@ module load_queue #(
   // Keep response acceptance and SQ age/issue guards on the write enables,
   // rather than using them to zero every address and data bit while idle.
   logic ram_cache_payload_select;
-  logic [FLEN-1:0] ram_sq_payload;
+  logic [ValW-1:0] ram_sq_payload;
   // sq_head_amo_clear implies sq_check_is_amo_q, which excludes both
   // cache and forward writes. Its ROB-head comparison is not a data select.
   assign ram_cache_payload_select = ENABLE_L0_FAST_PATH &&
@@ -3855,17 +3981,20 @@ module load_queue #(
       (sq_no_older_store || (i_sq_all_older_addrs_known && !i_sq_forward.match));
   assign ram_sq_payload = ram_cache_payload_select ?
       ((sq_check_size_q == riscv_pkg::MEM_SIZE_DOUBLE) ?
-       cache_lookup_data : FLEN'(lu_cache_out)) :
+       ValW'(cache_lookup_data) : ValW'(lu_cache_out)) :
+      (riscv_pkg::RVY && staged_is_cap) ? fwd_cap_value :
       ((sq_check_size_q == riscv_pkg::MEM_SIZE_DOUBLE) ?
-       i_sq_forward.data : FLEN'(lu_fwd_out));
+       ValW'(i_sq_forward.data[riscv_pkg::MemDataBits-1:0]) : ValW'(lu_fwd_out));
 
   // Apply the L0 hit after the other write permissions. Reset clears every
   // valid bit, so a write in a reset cycle reaches no live entry.
-  // AMO write completion is mutually exclusive with L0 hits and SQ forwards
-  // (head AMO serialization blocks younger loads), so select port-1's address
-  // and data on amo_data_wr_fire directly rather than gating them on the late
-  // cache_hit_fast_path/sq_do_forward cones.
+  // The head AMO excludes both L0 hits and SQ forwards throughout its
+  // write. With RVY, preselect the wide result and address as soon as
+  // the write is active. Only the enable needs the acknowledgement.
   wire amo_data_wr_fire = (amo_state == AMO_WRITE_ACTIVE) && i_amo_mem_write_done;
+`ifdef FROST_RVY
+  wire amo_port_select = amo_state == AMO_WRITE_ACTIVE;
+`endif
   (* keep = "true" *) wire ram_hit_write_eligible;
   assign ram_hit_write_eligible = cache_hit_eligible;
   (* keep = "true" *) wire ram_non_hit_write;
@@ -3874,25 +4003,40 @@ module load_queue #(
   always_comb begin
     lq_data_we[0] = !i_flush_all && accept_mem_response && !issued_is_amo;
     lq_data_wr_addr[0] = issued_idx;
-    lq_data_wd[0] = (riscv_pkg::mem_size_e'(issued_size) == riscv_pkg::MEM_SIZE_DOUBLE) ?
-        i_mem_read_data : FLEN'(lu_data_out);
+    lq_data_wd[0] = (riscv_pkg::RVY && issued_is_cap) ? resp_cap_value :
+        (riscv_pkg::mem_size_e'(issued_size) == riscv_pkg::MEM_SIZE_DOUBLE) ?
+        ValW'(i_mem_read_data) : ValW'(lu_data_out);
 
     lq_data_we[1] = ram_non_hit_write || (ram_hit_write_eligible && cache_lookup_hit);
+`ifdef FROST_RVY
+    lq_data_wr_addr[1] = amo_port_select ? amo_entry_idx : sq_check_idx;
+    // AMOSWAP.Y keeps the filtered read result until the write finishes.
+    lq_data_wd[1] = amo_port_select ?
+        (amo_is_cap_q ? amo_cap_old_value : ValW'(amo_old_value)) :
+        ram_sq_payload;
+`else
     lq_data_wr_addr[1] = amo_data_wr_fire ? amo_entry_idx : sq_check_idx;
-    lq_data_wd[1] = amo_data_wr_fire ? FLEN'(amo_old_value) : ram_sq_payload;
+    lq_data_wd[1] = amo_data_wr_fire ? ValW'(amo_old_value) : ram_sq_payload;
+`endif
   end
 `ifndef SYNTHESIS
 `ifndef FORMAL
+`ifdef FROST_RVY
+  assert property (@(posedge i_clk) disable iff (!reset_seen_q || !i_rst_n)
+      !((amo_state == AMO_WRITE_ACTIVE) && (cache_hit_fast_path || sq_do_forward)))
+  else $error("LQ: active AMO write coincided with L0 hit or SQ forward on port 1");
+`else
   assert property (@(posedge i_clk) disable iff (!reset_seen_q || !i_rst_n)
       !(amo_data_wr_fire && (cache_hit_fast_path || sq_do_forward)))
   else $error("LQ: AMO write completion collided with L0 hit or SQ forward on port 1");
+`endif
 `endif
 `endif
 
 `ifdef F_LQ_RAM_PAYLOAD_PROOF
   logic [1:0] f_ram_we;
   logic [1:0][IdxWidth-1:0] f_ram_addr;
-  logic [1:0][FLEN-1:0] f_ram_data;
+  logic [1:0][ValW-1:0] f_ram_data;
   always_comb begin
     f_ram_we   = '0;
     f_ram_addr = '0;
@@ -3908,12 +4052,12 @@ module load_queue #(
       end else if (riscv_pkg::mem_size_e'(issued_size) == riscv_pkg::MEM_SIZE_DOUBLE) begin
         // FLD/RV64 LD: the full aligned beat in one write
         f_ram_we[0]   = 1'b1;
-        f_ram_data[0] = i_mem_read_data;
+        f_ram_data[0] = ValW'(i_mem_read_data);
       end else begin
         // LR / FLW / INT: extracted result (FLW's word arm is its addressed
-        // raw word), zero-extended into FLEN
+        // raw word), zero-extended into ValW
         f_ram_we[0]   = 1'b1;
-        f_ram_data[0] = FLEN'(lu_data_out);
+        f_ram_data[0] = ValW'(lu_data_out);
       end
     end
 
@@ -3927,21 +4071,21 @@ module load_queue #(
       if (amo_state == AMO_WRITE_ACTIVE && i_amo_mem_write_done) begin
         f_ram_we[1]   = 1'b1;
         f_ram_addr[1] = amo_entry_idx;
-        f_ram_data[1] = FLEN'(amo_old_value);
+        f_ram_data[1] = ValW'(amo_old_value);
       end else if (cache_hit_fast_path) begin
         f_ram_we[1] = 1'b1;
         f_ram_addr[1] = sq_check_idx;
         // FLD takes the full cached dword line; FLW/INT extract from it
         // (FLW's word arm is its addressed raw word).
         f_ram_data[1]      = (sq_check_size_q == riscv_pkg::MEM_SIZE_DOUBLE)
-            ? cache_lookup_data : FLEN'(lu_cache_out);
+            ? ValW'(cache_lookup_data) : ValW'(lu_cache_out);
       end else if (sq_do_forward) begin
         f_ram_we[1] = 1'b1;
         f_ram_addr[1] = sq_check_idx;
         // FLD takes the forwarded dword image raw; FLW/INT extract their
         // addressed word/half/byte from the image beat.
         f_ram_data[1]      = (sq_check_size_q == riscv_pkg::MEM_SIZE_DOUBLE)
-            ? i_sq_forward.data : FLEN'(lu_fwd_out);
+            ? ValW'(i_sq_forward.data[riscv_pkg::MemDataBits-1:0]) : ValW'(lu_fwd_out);
       end
     end
   end
@@ -4170,17 +4314,17 @@ module load_queue #(
       // The value stays zero; see o_fu_complete_bus_error.
       issue_cdb_result.value = '0;
     end else if (riscv_pkg::mem_size_e'(lq_size_issue_cdb_rd) == riscv_pkg::MEM_SIZE_DOUBLE) begin
-      // FLD/RV64 LD: raw 64-bit beat from the LUTRAM
+      // FLD/RV64 LD: the beat from the LUTRAM, written zero-extended to ValW
       issue_cdb_result.value = lq_data_rd;
     end else if (lq_is_fp[issue_cdb_idx]) begin
       // FLW: NaN-box the stored 32-bit word; FLH: the stored halfword
-      issue_cdb_result.value = {
+      issue_cdb_result.value = ValW'({
         32'hFFFF_FFFF,
         fp_box_upper16(lq_size_issue_cdb_rd, lq_data_rd[31:16]),
         lq_data_rd[15:0]
-      };
+      });
     end else begin
-      // INT load: stored value is already zero-extended into FLEN
+      // INT load: stored value is already zero-extended into ValW
       issue_cdb_result.value = lq_data_rd;
     end
   end
@@ -4213,9 +4357,9 @@ module load_queue #(
   logic bypass_fire;
   logic [IdxWidth-1:0] bypass_idx;
   logic [ReorderBufferTagWidth-1:0] bypass_tag;
-  logic [FLEN-1:0] bypass_value;
-  logic [FLEN-1:0] resp_bypass_value;
-  logic [FLEN-1:0] cache_hit_bypass_value;
+  logic [ValW-1:0] bypass_value;
+  logic [ValW-1:0] resp_bypass_value;
+  logic [ValW-1:0] cache_hit_bypass_value;
 
   // A bypass cannot fire during a partial flush. Its response predicate
   // therefore does not need the age-dependent issued_entry_flushed term,
@@ -4292,48 +4436,54 @@ module load_queue #(
   always_comb begin
     if (riscv_pkg::mem_size_e'(issued_size) == riscv_pkg::MEM_SIZE_DOUBLE) begin
       // LD / FLD / LR.D: preserve all 64 response bits, including FP payloads.
-      resp_bypass_value = i_mem_read_data;
+      // RVY: an LY takes the whole granule and its tag.
+      resp_bypass_value = (riscv_pkg::RVY && issued_is_cap) ? resp_cap_value :
+          ValW'(i_mem_read_data);
     end else if (issued_is_fp) begin
       // FLW: NaN-box the addressed raw word (lu_data_out's word arm); FLH:
       // the addressed halfword
-      resp_bypass_value = {
+      resp_bypass_value = ValW'({
         32'hFFFF_FFFF, fp_box_upper16(issued_size, lu_data_out[31:16]), lu_data_out[15:0]
-      };
+      });
     end else begin
       // INT / LR: load_unit already selected the lane and extension
-      resp_bypass_value = FLEN'(lu_data_out);
+      resp_bypass_value = ValW'(lu_data_out);
     end
   end
 
   always_comb begin
     if (sq_check_size_q == riscv_pkg::MEM_SIZE_DOUBLE) begin
       // FLD from L0: the full cached dword line
-      cache_hit_bypass_value = cache_lookup_data;
+      cache_hit_bypass_value = ValW'(cache_lookup_data);
     end else if (sq_check_is_fp_q) begin
       // FLW/FLH from L0: NaN-box the addressed word or half of the cached beat
-      cache_hit_bypass_value = {
+      cache_hit_bypass_value = ValW'({
         32'hFFFF_FFFF, fp_box_upper16(sq_check_size_q, lu_cache_out[31:16]), lu_cache_out[15:0]
-      };
+      });
     end else begin
       // INT from L0: cache-path load_unit already did byte/half extract
-      cache_hit_bypass_value = FLEN'(lu_cache_out);
+      cache_hit_bypass_value = ValW'(lu_cache_out);
     end
   end
 
   // Forward-bypass payload: mirrors the forward write-port formatting.
-  logic [FLEN-1:0] fwd_bypass_value;
+  logic [ValW-1:0] fwd_bypass_value;
   always_comb begin
     if (sq_check_size_q == riscv_pkg::MEM_SIZE_DOUBLE) begin
-      // FLD from FSD: full 64-bit image straight from the SQ
-      fwd_bypass_value = i_sq_forward.data;
+      // FLD from FSD, LD from SD: the 64-bit memory image from the SQ. The
+      // forwarded word is ValW wide; a scalar load takes the memory width.
+      // RVY: an LY forwards only from an SY of its granule and takes the
+      // granule and its stored tag.
+      fwd_bypass_value = (riscv_pkg::RVY && staged_is_cap) ? fwd_cap_value :
+          ValW'(i_sq_forward.data[riscv_pkg::MemDataBits-1:0]);
     end else if (sq_check_is_fp_q) begin
       // FLW/FLH: NaN-box the addressed word or half of the forwarded image
-      fwd_bypass_value = {
+      fwd_bypass_value = ValW'({
         32'hFFFF_FFFF, fp_box_upper16(sq_check_size_q, lu_fwd_out[31:16]), lu_fwd_out[15:0]
-      };
+      });
     end else begin
       // INT: fwd-path load_unit already did byte/half extract + extension
-      fwd_bypass_value = FLEN'(lu_fwd_out);
+      fwd_bypass_value = ValW'(lu_fwd_out);
     end
   end
 
@@ -4360,25 +4510,25 @@ module load_queue #(
   // sq_do_forward is fully qualified at its own assign and disjoint from
   // cache_hit_fast_path, so it distinguishes the two sq_check-sourced arms.
   assign bypass_value =
-      misalign_bypass_data_sel ? {{(FLEN - XLEN) {1'b0}}, sq_check_addr_q} :
+      misalign_bypass_data_sel ? {{(ValW - XLEN) {1'b0}}, sq_check_addr_q} :
       resp_bypass_data_sel ? resp_bypass_value :
       sq_do_forward ? fwd_bypass_value :
       cache_hit_bypass_value;
 
   // Prepare the independent fault/cache arm before selecting late response
   // and forwarding data. Preserve priority: issue > response > fault > forward/cache.
-  (* keep = "true" *) logic [FLEN-1:0] cdb_value_other;
+  (* keep = "true" *) logic [ValW-1:0] cdb_value_other;
   (* keep = "true" *) logic cdb_value_select_response;
   (* keep = "true" *) logic cdb_value_select_forward;
-  logic [FLEN-1:0] cdb_value_next;
+  logic [ValW-1:0] cdb_value_next;
   assign cdb_value_other = issue_cdb_found ? issue_cdb_result.value :
-      coherent_address_fault ? {{(FLEN - XLEN) {1'b0}}, sq_check_addr_q} :
+      coherent_address_fault ? {{(ValW - XLEN) {1'b0}}, sq_check_addr_q} :
       cache_hit_bypass_value;
   assign cdb_value_select_response = !issue_cdb_found && resp_bypass_data_sel;
   assign cdb_value_select_forward = !issue_cdb_found &&
       !coherent_address_fault && coherent_forward_ok;
 `ifdef FROST_XILINX_PRIMS
-  for (genvar value_bit = 0; value_bit < FLEN; value_bit++) begin : gen_cdb_value
+  for (genvar value_bit = 0; value_bit < ValW; value_bit++) begin : gen_cdb_value
     (* dont_touch = "true" *) LUT5 #(
         .INIT(32'hf0f0ccaa)
     ) u_select (
@@ -4402,7 +4552,7 @@ module load_queue #(
         p_coherent_cdb_value_exact : assert (cdb_value_next ==
             (issue_cdb_found ? issue_cdb_result.value :
              (!resp_bypass_data_sel && sq_check_misaligned) ?
-             {{(FLEN - XLEN) {1'b0}}, sq_check_addr_q} :
+             {{(ValW - XLEN) {1'b0}}, sq_check_addr_q} :
              resp_bypass_data_sel ? resp_bypass_value :
              sq_do_forward ? fwd_bypass_value : cache_hit_bypass_value));
         if (!issue_cdb_found) begin
@@ -4425,10 +4575,9 @@ module load_queue #(
   // Independent little-endian reference for every aligned integer load.
   // Shift the beat first, then extend the selected low field. Check both
   // bypass values and the corresponding RAM write payloads.
-  function automatic logic [FLEN-1:0] f_int_load(input logic [63:0] beat,
-                                                input logic [2:0] offset,
-                                                input riscv_pkg::mem_size_e size,
-                                                input logic sign_ext);
+  function automatic logic [riscv_pkg::FLEN-1:0] f_int_load(
+      input logic [63:0] beat, input logic [2:0] offset, input riscv_pkg::mem_size_e size,
+      input logic sign_ext);
     logic [63:0] lane;
     lane = beat >> {offset, 3'b000};
     case (size)
@@ -4439,9 +4588,9 @@ module load_queue #(
     endcase
   endfunction
 
-  wire [FLEN-1:0] f_hit_value = f_int_load(cache_lookup_data, sq_check_addr_q[2:0],
-                                         sq_check_size_q, sq_check_sign_ext_q);
-  wire [FLEN-1:0] f_read_value = f_int_load(i_mem_read_data, issued_addr[2:0],
+  wire [riscv_pkg::FLEN-1:0] f_hit_value = f_int_load(
+      cache_lookup_data, sq_check_addr_q[2:0], sq_check_size_q, sq_check_sign_ext_q);
+  wire [riscv_pkg::FLEN-1:0] f_read_value = f_int_load(i_mem_read_data, issued_addr[2:0],
       riscv_pkg::mem_size_e'(issued_size), issued_sign_ext);
   always_comb begin
     if (!sq_check_is_fp_q && !is_load_misaligned(sq_check_size_q, sq_check_addr_q))
@@ -4714,7 +4863,10 @@ module load_queue #(
     // Prepare the beat exclusions one edge early. Qualify each pre-match
     // alongside the key lookup, without waiting for the issue winner. The
     // two size bits encode log2(bytes), giving masks 000, 001, 011 and 111.
-    wire [DEPTH-1:0] plain_load = ~(lq_is_fp | lq_is_amo | lq_is_lr);
+    // RVY: a capability load reads its whole granule, two keys, so it is
+    // no plain load and always probes.
+    wire [DEPTH-1:0] plain_load = ~(lq_is_fp | lq_is_amo | lq_is_lr |
+                                    (riscv_pkg::RVY ? lq_is_cap : '0));
     logic [DEPTH-1:0] aligned_match;
     for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_aligned_match
       wire [MemSizeWidth-1:0] size = lq_size[entry];
@@ -4742,19 +4894,29 @@ module load_queue #(
         .i_wbuf_block,
         .o_wbuf_clear(wbuf_clear)
     );
+    // Both queues and the buffer use physical addresses. Sv39 preserves every
+    // key bit [8:3], so aliases of a beat always match both groups.
+    wire cached_load = CACHED_TIER_EN && coherent_update_class[0] &&
+        riscv_pkg::pma_cached_ok(i_addr_update.address);
+`ifdef FROST_RVY
+    // A refusal can arrive after the beat and region checks. Prepare
+    // those together, then qualify both capture and storage with the
+    // final fault result. A refused address never earns an exclusion.
+    (* keep = "true" *) wire beat_prechecked;
+    assign beat_prechecked = sq_exclude_clear && wbuf_clear && !i_addr_update.is_mmio &&
+        (coherent_update_class[3] || cached_load);
+    wire update_clear = beat_prechecked && i_addr_update.fault_kind == riscv_pkg::DFAULT_NONE;
+`else
     // Alignment is part of the pre-match. Keep the beat's miss in the SQ and
     // in the write buffer and the fault check in parallel with the late PMA
     // and MMIO classification.
     (* keep = "true" *) wire beat_prechecked;
     assign beat_prechecked = sq_exclude_clear && wbuf_clear &&
         i_addr_update.fault_kind == riscv_pkg::DFAULT_NONE;
-    // Both queues and the buffer use physical addresses. Sv39 preserves every
-    // key bit [8:3], so aliases of a beat always match both groups.
-    wire cached_load = CACHED_TIER_EN && coherent_update_class[0] &&
-        riscv_pkg::pma_cached_ok(i_addr_update.address);
     (* keep = "true" *) wire update_clear;
     assign update_clear = beat_prechecked && !i_addr_update.is_mmio &&
         (coherent_update_class[3] || cached_load);
+`endif
 
     // A negative stays true for the life of this load. No later dispatch
     // creates an older store. An older store that enters the write buffer
@@ -4776,6 +4938,19 @@ module load_queue #(
     (* keep = "true" *) wire stored_candidates_clear;
     assign stored_candidates_clear = !(|(stored_waiting & ~stored_clear_q));
     assign sq_exclude_hit = stored_candidates_clear && (!i_addr_update.valid || update_clear);
+`ifdef FROST_RVY
+`ifdef COHERENT_LQ_PARKED_PROOF
+    // Check both the value saved for a later pick and the live choice.
+    wire blocked = i_addr_update.fault_kind != riscv_pkg::DFAULT_NONE ||
+        i_addr_update.is_mmio || !(coherent_update_class[3] || cached_load) ||
+        !sq_exclude_clear || !wbuf_clear;
+    always_comb
+      p_parked_fault_exclusion_exact :
+      assert (update_clear == !blocked &&
+          sq_exclude_hit == !(|(stored_waiting & ~stored_clear_q) ||
+              (i_addr_update.valid && blocked)));
+`endif
+`endif
   end else begin : gen_no_sq_exclusion
     assign sq_exclude_hit = 1'b0;
     assign stored_clear_q = '0;
@@ -4791,6 +4966,30 @@ module load_queue #(
     wire stage_clear = coherent_stage_clear;
     wire probe = coherent_probe_ok && !coherent_local_hold && !i_flush_all && !i_flush_en &&
         !drop_mem_response_pending;
+`ifdef FROST_RVY
+    // Form both phase choices before the clear arrives. A replacement
+    // starts in phase two only if its own exclusion check succeeded.
+    (* keep = "true" *) wire pending_live, phase_live, phase_advance;
+    assign pending_live = sq_check_pending && !sq_check_flushed;
+    assign phase_live = sq_check_phase2 && !sq_check_flushed;
+    assign phase_advance = !sq_check_flushed && ((sq_check_pending && i_sq_empty) || probe);
+    assign sq_check_pending_next = take || (pending_live && !stage_clear);
+    assign sq_check_no_older_store_next = take ? sq_capture_clear :
+        sq_check_no_older_store_q && !sq_check_flushed;
+    assign sq_check_phase2_next = take ? sq_capture_clear :
+        phase_live || (phase_advance && !stage_clear);
+`ifdef COHERENT_LQ_PARKED_PROOF
+    always_comb begin
+      p_parked_fault_pending_exact :
+      assert (sq_check_pending_next ==
+          (take || (sq_check_pending && !sq_check_flushed && !stage_clear)));
+      p_parked_fault_phase_exact :
+      assert (sq_check_phase2_next == (take ? sq_capture_clear :
+          !sq_check_flushed && (sq_check_phase2 ||
+          (!stage_clear && ((sq_check_pending && i_sq_empty) || probe)))));
+    end
+`endif
+`else
     (* keep = "true" *) logic pending_hold, no_older_hold, phase2_hold;
     assign pending_hold = sq_check_pending && !sq_check_flushed && !stage_clear;
     assign no_older_hold = sq_check_no_older_store_q && !sq_check_flushed;
@@ -4800,6 +4999,7 @@ module load_queue #(
     assign sq_check_pending_next = take || pending_hold;
     assign sq_check_no_older_store_next = take ? sq_capture_clear : no_older_hold;
     assign sq_check_phase2_next = take ? sq_capture_clear : phase2_hold;
+`endif
     for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_inflight
       lq_inflight_select u_select (
           .i_current(sq_check_in_flight_mask[entry]),
@@ -5395,6 +5595,146 @@ module load_queue #(
         lq_is_amo[i]   <= slot1_alloc_oh[i] ? i_alloc.is_amo : i_alloc_2.is_amo;
       end
     end
+  end
+
+  // -----------------------------------------------------------------
+  // RVY capability loads (LY)
+  // -----------------------------------------------------------------
+  // An LY entry is a doubleword load of its granule's low dword with one
+  // more bit, lq_is_cap. Its value is the granule as memory holds it,
+  // {tag, high dword, low dword}, from the two sources a capability load
+  // has: the memory response (resp_cap_value) and a forwarded capability
+  // store (fwd_cap_value). It never takes an L0 hit: the L0 cache holds
+  // single dwords and refuses its lookup (i_lookup_cap).
+  // Apply the load rules from the address update at each source, before
+  // either bypass or RAM write. The sources can coincide for different
+  // entries, so each uses its own authority. The CDB picker sees complete
+  // register values. A fault bypass carries only the address, and a bus
+  // error returns the same scalar zero as for an ordinary load.
+  if (riscv_pkg::RVY) begin : gen_rvy_cap
+    riscv_pkg::yauth_t lq_yauth[DEPTH];
+    for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_entry
+      always_ff @(posedge i_clk) begin
+        if (alloc_oh[entry])
+          lq_is_cap[entry] <= slot1_alloc_oh[entry] ? i_alloc_cap : i_alloc_cap_2;
+      end
+    end
+    always_ff @(posedge i_clk) begin
+      if (lq_addr_update_we) lq_yauth[lq_addr_update_idx] <= i_addr_update_yauth;
+    end
+    assign staged_is_cap = lq_is_cap[sq_check_idx];
+    always_ff @(posedge i_clk)
+      if (sq_check_payload_en) sq_check_is_cap_q <= lq_is_cap[issue_mem_idx];
+    // The staged load is the one that probes the store queue and launches.
+    assign o_sq_check_cap = staged_is_cap;
+    assign o_mem_read_cap = staged_is_cap;
+    assign issued_is_cap = lq_is_cap[issued_idx];
+    assign resp_cap_value = ValW'(riscv_pkg::yload_value(
+        {i_mem_read_ctag, i_mem_read_hi, i_mem_read_data}, lq_yauth[issued_idx]
+    ));
+    assign fwd_cap_value = ValW'(riscv_pkg::yload_value(
+        i_sq_forward.data[riscv_pkg::YMemW-1:0], lq_yauth[sq_check_idx]
+    ));
+
+    // LR.Y is an LR entry with lq_is_cap: it reads its granule as an LY does
+    // (the response's other dword and tag, at lq_data_wd[0]) and reserves the
+    // granule's address with the doubleword size, so the SC.Y that pairs
+    // with it, an SC entry at the same address, matches it in the L1D.
+    //
+    // AMOSWAP.Y is an AMOSWAP entry with lq_is_cap. With its address update
+    // it keeps cs2's {tag to store, high dword} (cs2's low dword is its
+    // amo_rs2); the tag was decided at issue, so a page's loaded-tag clear,
+    // which reaches only the load rules, leaves it alone. When its read
+    // returns, the machine takes the granule it read, {tag, high dword, low
+    // dword}, as its result and writes cs2's granule back as one atomic write
+    // of 16 bytes with the tag (o_amo_mem_write_cap). Its completion
+    // invalidates the L0 copy of the granule's high dword too
+    // (amo_cap_cache_inv).
+    logic [XLEN:0] lq_store_hi_tag[DEPTH];
+    logic [XLEN:0] amo_store_hi_tag_q;
+    logic [riscv_pkg::YValW-1:XLEN] amo_old_hi_q;
+    always_ff @(posedge i_clk) begin
+      if (lq_addr_update_we) lq_store_hi_tag[lq_addr_update_idx] <= i_addr_update_store_hi_tag;
+      if (amo_response_capture) begin
+        amo_is_cap_q <= issued_is_cap;
+        amo_old_hi_q <= resp_cap_value[riscv_pkg::YValW-1:XLEN];
+        amo_store_hi_tag_q <= lq_store_hi_tag[issued_idx];
+      end
+    end
+    assign amo_cap_old_value = ValW'({amo_old_hi_q, amo_old_value});
+    assign amo_cap_cache_inv = amo_cache_inv && amo_is_cap_q;
+    assign o_amo_mem_write_cap = (amo_state == AMO_WRITE_ACTIVE) && amo_is_cap_q;
+    assign o_amo_mem_write_hi = o_amo_mem_write_cap ? amo_store_hi_tag_q[XLEN-1:0] : '0;
+    assign o_amo_mem_write_ctag = o_amo_mem_write_cap && amo_store_hi_tag_q[XLEN];
+`ifndef SYNTHESIS
+`ifndef FORMAL
+    // Mirror the raw granule until capture and apply the load rules at
+    // that point as a check on both the stored and bypassed results.
+    typedef logic [riscv_pkg::YMemW-1:0] granule_t;
+    granule_t raw_result[DEPTH];
+    wire [IdxWidth-1:0] capture_idx = issue_cdb_found ? issue_cdb_idx : bypass_idx;
+    wire capture_exception =
+        issue_cdb_found ? issue_cdb_result.exception : misalign_bypass_data_sel;
+    wire granule_t response_raw = {i_mem_read_ctag, i_mem_read_hi, i_mem_read_data};
+    wire granule_t forward_raw = i_sq_forward.data[riscv_pkg::YMemW-1:0];
+    wire granule_t capture_raw = issue_cdb_found ? raw_result[issue_cdb_idx] :
+        resp_bypass_data_sel ? response_raw : forward_raw;
+    always_ff @(posedge i_clk) begin
+      if (accept_mem_response && issued_is_cap) raw_result[issued_idx] <= response_raw;
+      if (sq_do_forward && staged_is_cap) raw_result[sq_check_idx] <= forward_raw;
+      if (sim_reset_seen_q && i_rst_n && (issue_cdb_fire || bypass_fire)) begin
+        if (lq_is_cap[capture_idx] && !capture_exception) begin
+          p_cap_load_result :
+          assert (cdb_value_next == riscv_pkg::yload_value(capture_raw, lq_yauth[capture_idx]));
+        end else begin
+          p_rvy_scalar_load_value : assert (riscv_pkg::val_is_scalar(cdb_value_next));
+        end
+      end
+    end
+
+    // A capability load (LY, LR.Y, the read of an AMOSWAP.Y) is a
+    // doubleword access at a 16-byte boundary, and its result is never an
+    // L0 hit. The only capability AMO is AMOSWAP.Y, a swap of the whole
+    // granule in cached memory. The L1D lets a load pass a buffered store to
+    // other words, judged for the load's eight bytes alone, so a capability
+    // load reads cached memory only with no buffered store in its sector.
+    logic [7:0] cap_sector_store;
+    for (genvar h = 0; h < 8; h++) begin : gen_cap_sector_store
+      assign cap_sector_store[h] = i_coherent_block_valid[h] &&
+          i_coherent_block_addr[h][XLEN-1:5] == launch_mem_issue_addr[XLEN-1:5];
+    end
+    always_ff @(posedge i_clk) begin
+      if (i_rst_n && mem_read_en && staged_is_cap) begin
+        p_rvy_cap_load_shape :
+        assert (launch_mem_issue_size == riscv_pkg::MEM_SIZE_DOUBLE &&
+                launch_mem_issue_addr[3:0] == '0);
+      end
+      if (i_rst_n && mem_read_en && staged_is_cap && launching_is_cached)
+        p_rvy_cap_load_no_buffered_store : assert (cap_sector_store == '0);
+      if (i_rst_n && cache_hit_fast_path) p_rvy_cap_load_no_l0_hit : assert (!staged_is_cap);
+      if (i_rst_n && o_amo_mem_write_cap) begin
+        p_rvy_cap_amo_shape :
+        assert (amo_is_d_q && !amo_is_minmax_q && (amo_kind_q == AMO_KIND_SWAP) &&
+                (amo_write_addr_q[3:0] == '0) && amo_write_is_cached_q);
+      end
+    end
+`endif
+`endif
+  end else begin : gen_no_rvy_cap
+    assign lq_is_cap = '0;
+    assign staged_is_cap = 1'b0;
+    assign sq_check_is_cap_q = 1'b0;
+    assign o_sq_check_cap = 1'b0;
+    assign o_mem_read_cap = 1'b0;
+    assign issued_is_cap = 1'b0;
+    assign resp_cap_value = '0;
+    assign fwd_cap_value = '0;
+    assign amo_is_cap_q = 1'b0;
+    assign amo_cap_old_value = '0;
+    assign amo_cap_cache_inv = 1'b0;
+    assign o_amo_mem_write_cap = 1'b0;
+    assign o_amo_mem_write_hi = '0;
+    assign o_amo_mem_write_ctag = 1'b0;
   end
 
   // -----------------------------------------------------------------
@@ -8217,7 +8557,7 @@ module load_queue #(
   always_comb begin
     if (i_rst_n) begin
       p_amo_port1_exclusive :
-      assert (!(amo_data_wr_fire && (cache_hit_fast_path || sq_do_forward)));
+      assert (!((amo_state == AMO_WRITE_ACTIVE) && (cache_hit_fast_path || sq_do_forward)));
       p_amo_port1_rob_invariants : assert (f_port1_rob_invariants);
       p_amo_port1_dep_invariants : assert (f_port1_dep_invariants);
       p_amo_port1_stage_invariants : assert (f_port1_stage_invariants);
@@ -8343,6 +8683,34 @@ module load_queue #(
   cover_cached_response_held :
   cover property (@(posedge i_clk) disable iff (!reset_seen_q || !i_rst_n) i_cached_resp_held);
 `endif
+`endif
+
+`ifdef COHERENT_LQ_PARKED_PROOF
+  // Checked alone (formal/lq_parked_fault.sby), without the design's own
+  // exactness checks.
+  logic f_parked_past = 1'b0;
+  always_ff @(posedge i_clk) begin
+    f_parked_past <= 1'b1;
+`ifdef FROST_RVY
+    p_parked_fault_clear_exact :
+    assert (misalign_bypass_fire ==
+            (coherent_fault_clear && !resp_bypass_ok && !coh_launch_hold_q));
+`endif
+    // A staged access whose address carries a parked fault (a translation
+    // fault, or with RVY its authority's refusal) reads nothing while it is
+    // staged: no launch, no probe launch, no L0 hit, no store forward, no
+    // atomic arm. It completes only with its exception, so no value of it
+    // reaches a dependent.
+    if (sq_check_entry_valid &&
+        (riscv_pkg::data_fault_kind_e'(sq_check_fault_kind_q) != riscv_pkg::DFAULT_NONE))
+      p_parked_fault_reads_nothing : assert (
+          !mem_read_en && !cache_hit_fast_path && !sq_do_forward && !o_coherent_arm_valid);
+    // (A full flush discards the capture.)
+    if (f_parked_past && $past(
+            i_rst_n && misalign_bypass_fire && !i_flush_all &&
+            (riscv_pkg::data_fault_kind_e'(sq_check_fault_kind_q) != riscv_pkg::DFAULT_NONE)))
+      p_parked_fault_completes_with_exception : assert (cdb_stage_data.exception);
+  end
 `endif
 
 `ifdef COHERENT_LQ_LOCAL_PROOF

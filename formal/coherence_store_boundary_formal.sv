@@ -156,13 +156,13 @@ module coherence_store_boundary_formal #(
   logic [7:0][AddrWidth-1:0] l1_block_addr;
   logic [7:0] l1_block_valid;
   logic [7:0][7:0] l1_block_word_mask;
-  logic [Misses-1:0][AddrWidth+17:0] l1_c;
+  logic [Misses-1:0][AddrWidth+coherence_pkg::ChCBits-1:0] l1_c;
   logic [Misses-1:0] l1_c_valid;
   logic [AddrWidth-1:0] l1_cut_address;
   logic [AddrWidth-1:0] l1_cut_capture_address;
   logic l1_cut_hold;
   logic l1_cut_inval_valid;
-  logic [Misses-1:0][AddrWidth+311:0] l1_d;
+  logic [Misses-1:0][AddrWidth+coherence_pkg::ChDBits-1:0] l1_d;
   logic [Misses-1:0] l1_d_valid;
   logic l1_fatal;
   logic l1_g_ready;
@@ -790,7 +790,8 @@ module coherence_store_boundary_formal #(
       end
     end
   end else begin : gen_parallel_home
-    logic [Misses*(AddrWidth+312)-1:0] requests;
+    localparam int unsigned DWidth = AddrWidth + coherence_pkg::ChDBits;
+    logic [Misses*DWidth-1:0] requests;
     coh_d_t release_request, first_request;
     (* anyseq *) logic [1:0] grant_choice, release_choice;
     logic [1:0] grant_index, release_index;
@@ -799,7 +800,7 @@ module coherence_store_boundary_formal #(
     assign home_g_valid = grant_index < Misses && home_live[grant_index] &&
         !home_granted[grant_index] && permit_g;
     assign home_u_valid = release_index < Misses && home_complete[release_index] && permit_u;
-    assign first_request = requests[0+:(AddrWidth+312)];
+    assign first_request = requests[0+:DWidth];
     assign reverse_store_grant = home_g_valid && l1_g_ready && grant_index != 0 &&
         demand_q.opcode == coherence_pkg::GetM && home_live[0] && !home_granted[0] &&
         first_request.opcode == coherence_pkg::GetM && first_request.addr == address0[31:0];
@@ -817,9 +818,8 @@ module coherence_store_boundary_formal #(
       demand_q = '0;
       release_request = '0;
       for (int ep = 0; ep < Misses; ep++) begin
-        if (grant_index == 2'(ep)) demand_q = requests[ep*(AddrWidth+312)+:(AddrWidth+312)];
-        if (release_index == 2'(ep))
-          release_request = requests[ep*(AddrWidth+312)+:(AddrWidth+312)];
+        if (grant_index == 2'(ep)) demand_q = requests[ep*DWidth+:DWidth];
+        if (release_index == 2'(ep)) release_request = requests[ep*DWidth+:DWidth];
       end
       grant = '0;
       grant.q = demand_q.q;
@@ -835,20 +835,20 @@ module coherence_store_boundary_formal #(
     for (genvar ep = 0; ep < Misses; ep++) begin : gen_request
       coh_d_t request;
       coh_c_t completion;
-      assign request = requests[ep*(AddrWidth+312)+:(AddrWidth+312)];
+      assign request = requests[ep*DWidth+:DWidth];
       assign completion = l1_c[ep];
       always_ff @(posedge i_clk) begin
         if (rst) begin
           home_live[ep] <= 0;
           home_granted[ep] <= 0;
           home_complete[ep] <= 0;
-          requests[ep*(AddrWidth+312)+:(AddrWidth+312)] <= '0;
+          requests[ep*DWidth+:DWidth] <= '0;
         end else begin
           if (l1_d_valid[ep] && home_d_ready[ep]) begin
             home_live[ep] <= 1;
             home_granted[ep] <= 0;
             home_complete[ep] <= 0;
-            requests[ep*(AddrWidth+312)+:(AddrWidth+312)] <= l1_d[ep];
+            requests[ep*DWidth+:DWidth] <= l1_d[ep];
           end
           if (home_g_valid && l1_g_ready && grant_index == ep) home_granted[ep] <= 1;
           if (l1_c_valid[ep] && permit_c) begin
@@ -1370,9 +1370,9 @@ module coherence_store_boundary_formal #(
   logic l1_cut_admit_valid;
   logic l1_cut_release;
   logic l1_r_valid;
-  logic [AddrWidth+274:0] l1_r;
+  logic [AddrWidth+coherence_pkg::ChRBits-1:0] l1_r;
   logic l1_w_valid;
-  logic [AddrWidth+259:0] l1_w;
+  logic [AddrWidth+coherence_pkg::ChWBits-1:0] l1_w;
   logic l1_wa_ready;
   cache_perf_pkg::cache_instance_perf_events_t l1_perf_events;
   logic [AddrWidth-1:0] l1_fatal_addr;

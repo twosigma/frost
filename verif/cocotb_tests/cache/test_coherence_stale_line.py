@@ -51,6 +51,11 @@ from cocotb_tests.cache.test_coherence_cbo_zero import BLOCK, ZeroCluster
 from cocotb_tests.cache.test_coherence_endpoints import pack
 from cocotb_tests.cache.test_coherence_home import unpack
 
+from config import RVY
+
+# RVY capability tags at the end of the D, R, W and G payloads.
+CTAG_BITS = 2 if RVY else 0
+
 NODE = 256
 MASK64 = (1 << 64) - 1
 
@@ -78,18 +83,22 @@ class FullCluster(ZeroCluster):
                     self.dones += 1
                 if self.get("o_agent_g_valid"):
                     self.agent_grants.append(
-                        unpack(self.get("o_agent_g"), (3, 9, 6, self.p, 256, 1))
+                        unpack(
+                            self.get("o_agent_g"), (3, 9, 6, self.p, 256, 1, CTAG_BITS)
+                        )
                     )
                 accepted = int(self.dut.hart_d_valid.value) & int(
                     self.dut.hart_d_ready.value
                 )
                 for ep in range(len(self.dut.hart_d_valid)):
                     if accepted >> ep & 1:
-                        width = self.p + 312
+                        width = self.p + 312 + CTAG_BITS
                         bits = (int(self.dut.hart_d.value) >> (width * ep)) & (
                             (1 << width) - 1
                         )
-                        fields = unpack(bits, (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256))
+                        fields = unpack(
+                            bits, (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS)
+                        )
                         for owner, (block, cycle) in self.open_zeros.items():
                             assert fields[2] != block + 32, (
                                 f"request op={fields[0]} ep={ep} at cycle {self.cycle} "
@@ -199,6 +208,7 @@ class NodeCluster(FullCluster):
                 (1, 0),
                 (1, 0),
                 (256, data if kind == 1 else 0),
+                (CTAG_BITS, 0),
             )
             await self.set(i_agent_valid=1, i_agent_d=request)
             self.agent_state = 2 if self.get("o_agent_ready") else 1
@@ -209,7 +219,9 @@ class NodeCluster(FullCluster):
         elif state == 2:
             await self.set(i_agent_valid=0)
             if self.get("o_agent_g_valid"):
-                self.agent_grant = unpack(self.get("o_agent_g"), (3, 9, 6, p, 256, 1))
+                self.agent_grant = unpack(
+                    self.get("o_agent_g"), (3, 9, 6, p, 256, 1, CTAG_BITS)
+                )
                 await self.set(i_agent_g_ready=int(self.agent_op[0] != 2))
                 self.agent_state = 3
         elif state == 3:
@@ -277,7 +289,7 @@ class NodeCluster(FullCluster):
             return address & -64 == block
 
         if int(d.g_valid.value) and int(d.g_ready.value):
-            g = unpack(int(d.grant.value), (3, 9, 6, p, 256, 1))
+            g = unpack(int(d.grant.value), (3, 9, 6, p, 256, 1, CTAG_BITS))
             if mine(g[3]):
                 log(
                     "TR %d G op=%d q=%#x addr=%#x data=%#x",
@@ -288,7 +300,7 @@ class NodeCluster(FullCluster):
                     g[4],
                 )
         if int(d.w_valid.value) and int(d.w_ready.value):
-            w = unpack(int(d.put.value), (1, 1, 1, p, 256, 1))
+            w = unpack(int(d.put.value), (1, 1, 1, p, 256, 1, CTAG_BITS))
             if mine(w[3]):
                 log("TR %d W put=%d addr=%#x data=%#x", self.cycle, w[1], w[3], w[4])
         if int(d.p_valid.value) and int(d.p_ready.value):
@@ -296,7 +308,10 @@ class NodeCluster(FullCluster):
             if mine(pr[3]):
                 log("TR %d P op=%d addr=%#x", self.cycle, pr[0], pr[3])
         if int(d.r_valid.value) and int(d.r_ready.value):
-            r = unpack(int(d.reply.value), (2, 6, 1, 1, p, 2, 1, 1, 256, 1, 1, 1, 1, 1))
+            r = unpack(
+                int(d.reply.value),
+                (2, 6, 1, 1, p, 2, 1, 1, 256, 1, 1, 1, 1, 1, CTAG_BITS),
+            )
             if mine(r[4]):
                 log(
                     "TR %d R op=%d addr=%#x state=%d dv=%d data=%#x",
@@ -324,9 +339,9 @@ class NodeCluster(FullCluster):
         accepted = int(d.hart_d_valid.value) & int(d.hart_d_ready.value)
         for ep in range(len(d.hart_d_valid)):
             if accepted >> ep & 1:
-                width = p + 312
+                width = p + 312 + CTAG_BITS
                 bits = (int(d.hart_d.value) >> (width * ep)) & ((1 << width) - 1)
-                f = unpack(bits, (4, 9, p, 5, 3, 32, 1, 1, 1, 256))
+                f = unpack(bits, (4, 9, p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS))
                 if mine(f[2]):
                     log(
                         "TR %d D ep=%d op=%d addr=%#x mask=%#x",
@@ -1306,13 +1321,14 @@ async def zero_pending_twin_lookahead_beside_stream(dut: Any) -> None:
             (1, 0),
             (1, 0),
             (256, 0),
+            (CTAG_BITS, 0),
         )
         await c.set(i_agent_valid=1, i_agent_d=agent_req)
         await c.wait("o_agent_ready")
         await c.tick()
         await c.set(i_agent_valid=0)
         await c.wait("o_agent_g_valid")
-        ag = unpack(c.get("o_agent_g"), (3, 9, 6, c.p, 256, 1))
+        ag = unpack(c.get("o_agent_g"), (3, 9, 6, c.p, 256, 1, CTAG_BITS))
         await c.tick()
         await c.set(
             i_agent_c_valid=1,
@@ -1360,6 +1376,7 @@ async def zero_pending_twin_lookahead_beside_stream(dut: Any) -> None:
         (1, 0),
         (1, 0),
         (256, 0),
+        (CTAG_BITS, 0),
     )
     await c.set(i_agent_valid=1, i_agent_d=pf_req)
     await c.wait("o_agent_ready")
@@ -1552,13 +1569,14 @@ async def dropped_load_retry_during_pending_twin(dut: Any) -> None:
             (1, 0),
             (1, 0),
             (256, 0),
+            (CTAG_BITS, 0),
         )
         await c.set(i_agent_valid=1, i_agent_d=agent_req)
         await c.wait("o_agent_ready")
         await c.tick()
         await c.set(i_agent_valid=0)
         await c.wait("o_agent_g_valid")
-        ag = unpack(c.get("o_agent_g"), (3, 9, 6, c.p, 256, 1))
+        ag = unpack(c.get("o_agent_g"), (3, 9, 6, c.p, 256, 1, CTAG_BITS))
         await c.tick()
         await c.set(
             i_agent_c_valid=1,

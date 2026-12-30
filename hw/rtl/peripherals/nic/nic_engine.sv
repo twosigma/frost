@@ -649,7 +649,12 @@ module nic_engine #(
       .o_rd_err_id   (),
       .o_wr_err_valid(),
       .o_wr_err_resp (),
-      .o_wr_err_id   ()
+      .o_wr_err_id   (),
+      // RVY: NIC DMA is data only: its writes carry zero tags, and the DMA AXI port has
+      // no user signal, so the response tags and WUSER have no reader.
+      .i_req_wctag   ('0),
+      .o_resp_ctag   (),
+      .o_axi_wuser   ()
   );
   assign o_dma_axi_awid   = DMA_AXI_ID_BITS'(dma_axi_awid);
   assign o_dma_axi_arid   = DMA_AXI_ID_BITS'(dma_axi_arid);

@@ -1,0 +1,26 @@
+h_y_off_u: menvcfg.Y, senvcfg.Y and the effective enable
+  PASS: menvcfg.Y resets to 0
+  PASS: senvcfg.Y resets to 0
+  PASS: senvcfg.Y can be set
+  PASS: menvcfg.Y is independent
+  PASS: mY=0 sY=1: S ytagr illegal
+  PASS: mY=0 sY=1: S ddc illegal
+  PASS: mY=0 sY=1: U ytagr illegal
+  PASS: mY=0 sY=1: U ddc illegal
+  PASS: menvcfg.Y can be set
+  PASS: senvcfg.Y can be cleared
+  PASS: mY=1 sY=0: S ytagr legal
+  PASS: mY=1 sY=0: S ddc legal
+  PASS: mY=1 sY=0: U ytagr illegal
+  PASS: mY=1 sY=0: U ddc illegal
+  PASS: mY=1 sY=1: U ytagr legal
+  PASS: mY=1 sY=1: U ddc legal
+  PASS: mY=1 sY=1: U read ddc whole
+  PASS: S cleared senvcfg.Y: S still enabled
+  PASS: S cleared senvcfg.Y: reads 0
+  PASS: after S cleared senvcfg.Y: U ytagr illegal
+  PASS: M with menvcfg.Y = 0: RVY instructions and ddc: no trap
+  PASS: U, Y = 0: addi cleared the tag
+  PASS: U, Y = 0: addi result
+  PASS: U, Y = 0: mv cleared the tag
+<<PASS>>

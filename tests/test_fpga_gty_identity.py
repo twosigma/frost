@@ -66,6 +66,12 @@ timing_util_summary = _build_helpers.timing_util_summary
 
 
 @pytest.fixture(autouse=True)
+def _design_without_rvy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run the build for the design without RVY where a test names no design."""
+    monkeypatch.setattr(fpga_build, "DEFAULT_RVY", False)
+
+
+@pytest.fixture(autouse=True)
 def _clean_build_env() -> Iterator[None]:
     """Keep FP/GTY/board environment switches isolated from sibling test modules."""
     names = (

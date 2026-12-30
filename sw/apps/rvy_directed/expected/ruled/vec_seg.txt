@@ -1,0 +1,23 @@
+Copyright (c) 2026 John Goodacre.
+
+vec_seg (purecap, hybridcap): ruled expectation for FROST
+
+Ruling: a vector segment access checks every field of a segment against its
+authority before it accesses any field of it.
+
+The specification does not say how much of a segment is performed when one of
+its fields fails the capability check, and the vector extension leaves a
+partly performed segment to the implementation. On FROST nothing of the
+segment that fails is loaded or stored: a destination register keeps what it
+held, and memory keeps its data and its tag.
+
+The twelve FIELDS checks verify the expected register groups, the checked
+64-byte store regions, and the two field/tag checks for segment 1 of
+vsseg2e64.v. The reference model updates permitted fields in the refused
+segment, so these checks differ and the model prints FAIL. FROST's whole
+console under the ruling is expected/ruled/vec_seg.console; the lanes pass
+only when their console equals that file.
+
+Unchanged on FROST (must still pass): the cause, the trap value (the first
+byte of the first field that fails), mepc, vstart (the segment's index), the
+new vl of a fault-only-first load, and every segment before the failing one.

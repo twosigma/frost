@@ -18,6 +18,7 @@
 import argparse
 import asyncio
 import hashlib
+import importlib
 import json
 import math
 import os
@@ -4558,3 +4559,131 @@ def test_region_splits_the_branches_of_a_pair_that_straddles_a_skipped_range(
     straddle = region_runner(0x2C, 0x34, skips=((0x34, 0x38),))
     assert (straddle["region_cycles"], straddle["region_instructions"]) == (4, 1)
     assert straddle["region_branches"] == 1
+
+
+def _load_boot_runner(name: str) -> Any:
+    """Import hw/sim/native/NAME.py as a module."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(name, NATIVE_DIR / f"{name}.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("name", ["flash_boot", "uboot_boot"])
+def test_boot_runners_build_the_design_of_each_profile(name: str) -> None:
+    """The boot runners' designs: integer, purecap, and Zyhybrid.
+
+    --hybrid adds both RVY defines, so the integer chain runs unchanged on the
+    hybrid design. uboot_boot.py also takes it with --purecap, for the purecap
+    OpenSBI and U-Boot built for the same design, and gives both capability
+    designs the sparse DDR model that holds the tag table, which flash_boot.py
+    builds for every design.
+    """
+    runner = _load_boot_runner(name)
+
+    def defines(purecap: bool, hybrid: bool) -> list[str]:
+        design = runner.design_defines(purecap, hybrid)
+        return list(design) if isinstance(design, tuple) else design.split()
+
+    integer = defines(False, False)
+    assert not any("FROST_RVY" in word for word in integer)
+    ddr = (
+        ["-DFROST_WIDE_DDR_TEST", "-DFROST_DDR_CAPACITY_LOG2_BYTES=31"]
+        if name == "uboot_boot"
+        else []
+    )
+    assert defines(True, False) == integer + ["+define+FROST_RVY=1"] + ddr
+    assert (
+        defines(False, True)
+        == integer
+        + [
+            "+define+FROST_RVY=1",
+            "+define+FROST_RVY_HYBRID=1",
+        ]
+        + ddr
+    )
+    source = (NATIVE_DIR / f"{name}.py").read_text(encoding="utf-8")
+    exclusive = "builds = parser.add_mutually_exclusive_group()" in source
+    assert exclusive == (name == "flash_boot")
+    if name == "uboot_boot":
+        assert defines(True, True) == defines(False, True)
+
+
+@pytest.mark.skipif(shutil.which("dtc") is None, reason="dtc is not installed")
+def test_uboot_boot_purecap_tree_advertises_the_purecap_build(tmp_path: Path) -> None:
+    """A purecap run packs the board's tree with the purecap extensions."""
+    runner = _load_boot_runner("uboot_boot")
+    packer: Any = runner.load_packer()
+    packed = tmp_path / "frost.dts"
+    packed.write_text(
+        packer.gen_dts(
+            clk_hz=runner.SIM_CLK_HZ,
+            initrd_range=None,
+            bootargs="",
+            model="boot lane",
+            mem_size=0x400_0000,
+            board="vcu118",
+            vector=False,
+        )
+    )
+    blob = runner.purecap_device_tree(packed, tmp_path).read_bytes()
+    listed = packer.verify_dtb_vector_properties(
+        blob, expected_vector=False, expected_vlen=256, source="purecap tree"
+    )
+    for names in listed.values():
+        assert {"y", "zylg", "zca", "svyrg"} <= names
+        assert not names & {"c", "ssnpm"}
+    # The second packing checks the tree as it checks any supplied one, for the
+    # purecap-only design; the other two designs refuse it.
+    checks = dict(
+        board="vcu118",
+        vector=False,
+        vlen=256,
+        clk_hz=runner.SIM_CLK_HZ,
+        mem_limit=0x400_0000,
+        source="purecap tree",
+    )
+    size = packer.validate_platform_dtb(blob, rvy_purecap=True, **checks)
+    assert size == 0x400_0000
+    with pytest.raises(ValueError, match="not those of a design without RVY"):
+        packer.validate_platform_dtb(blob, **checks)
+    with pytest.raises(ValueError, match="not those of the RVY hybrid design"):
+        packer.validate_platform_dtb(blob, rvy_hybrid=True, **checks)
+
+
+@pytest.mark.parametrize("design", [["--purecap"], ["--hybrid"]])
+def test_uboot_boot_keeps_capability_memory_below_the_tag_table(
+    design: list[str], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The tree's memory of a capability design ends below the tag table."""
+    runner = _load_boot_runner("uboot_boot")
+    argv = ["--firmware", "f", "--payload", "p", "--out", str(tmp_path / "out")]
+    with pytest.raises(SystemExit):
+        runner.main([*argv, *design, "--ddr-bytes", "0x80000000"])
+    assert "tag table" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.skipif(shutil.which("dtc") is None, reason="dtc is not installed")
+def test_flash_boot_packs_its_stand_in_images(tmp_path: Path) -> None:
+    """The flash image packer accepts the stand-in tree of flash_boot.py."""
+    runner = _load_boot_runner("flash_boot")
+    sys.path.insert(0, str(runner.FLASH_TOOLS))
+    try:
+        packer: Any = importlib.import_module("make_flash_image")
+    finally:
+        sys.path.remove(str(runner.FLASH_TOOLS))
+    tree = tmp_path / "standin.dtb"
+    subprocess.run(
+        ["dtc", "-I", "dts", "-O", "dtb", "-o", str(tree), str(runner.DEVICE_TREE)],
+        check=True,
+    )
+    program = tmp_path / "sw.bin"
+    program.write_bytes(bytes(64))
+    components = {name: program for name in runner.PROGRAMS} | {"DTB": tree}
+    image = tmp_path / "spi_flash.bin"
+    packer.build_flash_image(REPO_ROOT, image, components)
+    assert tree.read_bytes() in image.read_bytes()

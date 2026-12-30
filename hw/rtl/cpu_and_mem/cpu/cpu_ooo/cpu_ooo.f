@@ -61,6 +61,9 @@ $(ROOT)/hw/rtl/cpu_and_mem/cpu/cpu_ooo/branch_recovery/misprediction_flush_contr
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/cpu_ooo/branch_recovery/ras_flush_checkpoint.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/cpu_ooo/branch_recovery/tage_history.sv
 
+# RVY program counter capability state (instantiated only with FROST_RVY)
+$(ROOT)/hw/rtl/cpu_and_mem/cpu/cpu_ooo/rvy/rvy_pcc.sv
+
 # OOO CPU top-level integration
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/cpu_ooo/memory_if/coherent_atomic_guard.sv
 $(ROOT)/hw/rtl/cpu_and_mem/cpu/cpu_ooo/cpu_ooo.sv

@@ -21,8 +21,8 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
-
 from cocotb_tests.clock_start import start_clock_low
+from config import RVY
 
 
 MSTATUS_MIE = 1 << 3
@@ -60,6 +60,8 @@ def _drive_defaults(dut: Any) -> None:
     dut.i_lcof_pending.value = 0
     dut.i_exception_valid.value = 0
     dut.i_exception_cause.value = 0
+    if RVY:
+        dut.i_exception_pcc_fault.value = 0
     dut.i_exception_tval.value = 0
     dut.i_exception_tval_pm_mode.value = 0
     dut.i_exception_tval_virt.value = 0
@@ -299,10 +301,15 @@ async def _check_timer_at_withdrawal(
 
     # Register a head exception on the arming edge, so it competes with
     # the timer exactly when the higher-priority external level falls.
-    exception = contender == "exception"
+    exception = contender in ("exception", "pcc")
     dut.i_exception_cause.value = (
         2 if supervisor else 8
     )  # Illegal instruction or U ECALL.
+    if contender == "pcc":
+        dut.i_exception_cause.value = 12
+        dut.i_exception_tval.value = 0x3002
+        dut.i_exception_pcc_fault.value = 1
+        dut.i_medeleg.value = 1 << 32
     pending.value = 0b110
     for cycle in range(2):
         dut.i_exception_valid.value = int(exception and cycle == 1)
@@ -603,10 +610,14 @@ async def test_device_read_shield_defers_interrupt_until_released(dut: Any) -> N
 @cocotb.parametrize(shield=["device_read", "amo"])
 async def test_head_shield_does_not_defer_exceptions(dut: Any, shield: str) -> None:
     """A synchronous access fault takes while either head shield is active."""
+    cause = 5 if shield == "device_read" else 7  # load or store/AMO access fault
+    await _check_head_shield_exception(dut, shield, cause)
+
+
+async def _check_head_shield_exception(dut: Any, shield: str, cause: int) -> None:
     Clock(dut.i_clk, 10, unit="ns").start()
     await _reset(dut)
 
-    cause = 5 if shield == "device_read" else 7  # load or store/AMO access fault
     getattr(dut, f"i_{shield}_at_head").value = 1
     dut.i_exception_valid.value = 1
     dut.i_exception_cause.value = cause
@@ -1554,3 +1565,82 @@ async def test_data_fault_at_interrupt_boundary(dut: Any) -> None:
             assert _xret_taken(dut) == [int(not supervisor), int(supervisor), 0], case
             assert int(dut.o_trap_target.value) == pc, case
             await RisingEdge(dut.i_clk)
+
+
+if RVY:
+
+    @cocotb.test()
+    async def test_device_read_shield_does_not_defer_exceptions(dut: Any) -> None:
+        """An illegal-instruction exception takes with the device shield active."""
+        await _check_head_shield_exception(dut, "device_read", 2)
+
+    @cocotb.test()
+    async def test_pending_pcc_exception_loses_to_interrupt(dut: Any) -> None:
+        """The armed machine timer wins over a registered delegated PCC exception."""
+        await _check_timer_at_withdrawal(dut, supervisor=False, contender="pcc")
+
+    @cocotb.test()
+    async def test_pcc_fault_follows_registered_exception(dut: Any) -> None:
+        """Override fetch faults alone and delegate by the final cause."""
+        start_clock_low(dut, 10)
+        for raw in (1, 12, 2, 4, 13, 33):
+            for fault in (False, True):
+                await _reset(dut)
+                dut.i_priv.value = PRIV_U
+                dut.i_medeleg.value = 1 << 32
+                dut.i_exception_valid.value = 1
+                dut.i_exception_cause.value = raw
+                dut.i_exception_pcc_fault.value = fault
+                dut.i_exception_tval.value = 0x3002
+                await RisingEdge(dut.i_clk)
+                dut.i_exception_valid.value = 0
+                dut.i_exception_pcc_fault.value = not fault
+                dut.i_exception_tval.value = 0xDEAD
+                await Timer(1, unit="ns")
+                override = fault and raw in (1, 12)
+                assert dut.o_trap_taken.value
+                assert int(dut.o_trap_to_s.value) == int(override)
+                assert int(dut.o_trap_cause.value) == (32 if override else raw)
+                assert int(dut.o_trap_value.value) == (0 if override else 0x3002)
+                assert int(dut.o_trap_pc.value) == 0x3000
+
+    @cocotb.test()
+    async def test_rvy_cheri_causes_delegate_by_their_own_medeleg_bit(dut: Any) -> None:
+        """Causes 32 to 36 delegate by medeleg bits 32 to 36, never by a low alias."""
+        start_clock_low(dut, 10)
+        for cause in range(32, 37):
+            for medeleg, to_s in (
+                (0, False),
+                (1 << cause, True),
+                # Every other bit set, including the low-bit aliases 0 to 4.
+                (((1 << 37) - 1) & ~(1 << cause), False),
+            ):
+                await _reset(dut)
+                dut.i_priv.value = PRIV_U
+                dut.i_medeleg.value = medeleg
+                dut.i_exception_cause.value = cause
+                dut.i_exception_valid.value = 1
+                await RisingEdge(dut.i_clk)
+                dut.i_exception_valid.value = 0
+                await Timer(1, unit="ns")
+                assert int(dut.o_trap_taken.value) == 1, cause
+                assert int(dut.o_trap_to_s.value) == int(to_s), (cause, hex(medeleg))
+                assert int(dut.o_trap_cause.value) == cause
+                assert int(dut.o_trap_target.value) == (0x5000 if to_s else 0x1000)
+
+    @cocotb.test()
+    async def test_rvy_cheri_causes_from_m_never_delegate(dut: Any) -> None:
+        """A CHERI exception taken in M mode stays in M mode."""
+        start_clock_low(dut, 10)
+        for cause in range(32, 37):
+            await _reset(dut)
+            dut.i_priv.value = PRIV_M
+            dut.i_medeleg.value = (1 << 37) - 1
+            dut.i_exception_cause.value = cause
+            dut.i_exception_valid.value = 1
+            await RisingEdge(dut.i_clk)
+            dut.i_exception_valid.value = 0
+            await Timer(1, unit="ns")
+            assert int(dut.o_trap_taken.value) == 1, cause
+            assert int(dut.o_trap_to_s.value) == 0, cause
+            assert int(dut.o_trap_cause.value) == cause

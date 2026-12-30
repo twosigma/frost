@@ -52,6 +52,8 @@ hw/rtl/lib/cache/coherence_home.sv: rst_leaf
 hw/rtl/lib/cache/coherence_home_array.sv: plru_we
 hw/rtl/lib/cache/coherence_home_array.sv: tag_we[way]
 hw/rtl/lib/cache/coherence_l1d_page_filter.sv: shadow_init
+hw/rtl/lib/cache/frost_tag_controller.sv: o_home_req_ready
+hw/rtl/lib/cache/frost_tag_controller.sv: o_mem_req_valid
 hw/rtl/lib/cache/line_port_axi_bridge.sv: if (i_axi_rst)
 hw/rtl/lib/cache/line_port_axi_bridge.sv: if (i_rst)
 hw/rtl/lib/cache/line_port_axi_bridge.sv: o_axi_arvalid
@@ -90,6 +92,7 @@ hw/rtl/soc_top/soc_axi_slave.sv: o_ddr_axi_bready
 hw/rtl/soc_top/soc_axi_slave.sv: o_ddr_axi_rready
 # Gate DDR WVALID for a receiver not reset by the same signal.
 hw/rtl/soc_top/soc_axi_slave.sv: o_ddr_axi_wvalid
+hw/rtl/soc_top/soc_top.sv: bram_tags_clear_pending
 hw/rtl/soc_top/soc_top.sv: dma_bridge.i_rst
 hw/rtl/soc_top/soc_top.sv: fabric_reset_request
 hw/rtl/soc_top/soc_top.sv: imsic_write

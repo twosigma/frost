@@ -59,6 +59,12 @@ module dispatch #(
     // Instruction Input (from ID stage pipeline register)
     // =========================================================================
     input riscv_pkg::from_id_to_ex_t       i_from_id_to_ex,
+    // RVY: the PCC and the pointer mode. The PCC is installed only by a
+    // commit that discards every younger instruction (rvy_pcc), so this is
+    // the PCC both slots were fetched under. Without Zyhybrid the mode is
+    // Capability Pointer Mode (0).
+    input riscv_pkg::ypcc_t                i_rvy_pcc = riscv_pkg::YPccRoot,
+    input logic                            i_rvy_int_mode = 1'b0,
     // The vtype in effect at slot 1's place in program order ({vill, vtype}),
     // for vector arithmetic legality; cpu_ooo holds vector arithmetic while
     // it is unknown
@@ -150,10 +156,10 @@ module dispatch #(
     // Bypassed integer register-file reads at i_rs1_addr/i_rs2_addr (slot 1)
     // and i_rs1_addr_2/i_rs2_addr_2 (slot 2): the RAT lookups' value source.
     // Used only with RAW_INT_RF_VALUES.
-    input logic [riscv_pkg::XLEN-1:0] i_int_rf_rs1_data,
-    input logic [riscv_pkg::XLEN-1:0] i_int_rf_rs2_data,
-    input logic [riscv_pkg::XLEN-1:0] i_int_rf_rs1_data_2,
-    input logic [riscv_pkg::XLEN-1:0] i_int_rf_rs2_data_2,
+    input logic [riscv_pkg::ValW-1:0] i_int_rf_rs1_data,
+    input logic [riscv_pkg::ValW-1:0] i_int_rf_rs2_data,
+    input logic [riscv_pkg::ValW-1:0] i_int_rf_rs1_data_2,
+    input logic [riscv_pkg::ValW-1:0] i_int_rf_rs2_data_2,
 
     // =========================================================================
     // RAT Rename (to tomasulo_wrapper: writes the dest mapping)
@@ -352,6 +358,26 @@ module dispatch #(
   assign is_call_flag     = i_from_id_to_ex.is_ras_call;
   assign is_return_flag   = i_from_id_to_ex.is_ras_return;
 
+  // RVY: the instruction is LY or SY, for each slot (0 without RVY); and
+  // the instruction is a cbo.inval encoding, which CSR state may have
+  // decoded as CBO_FLUSH but whose authority check is still CBO.INVAL's.
+  logic mem_is_cap, mem_is_cap_2, mem_is_cbo_inval, mem_is_cbo_inval_2;
+  if (riscv_pkg::RVY) begin : gen_rvy_mem_cap
+    assign mem_is_cap = riscv_pkg::rvy_is_cap_mem(
+        i_from_id_to_ex.instruction.opcode, i_from_id_to_ex.instruction.funct3
+    );
+    assign mem_is_cap_2 = riscv_pkg::rvy_is_cap_mem(
+        i_from_id_to_ex_2.instruction.opcode, i_from_id_to_ex_2.instruction.funct3
+    );
+    assign mem_is_cbo_inval = riscv_pkg::rvy_insn_is_cbo_inval(i_from_id_to_ex.insn_bits);
+    assign mem_is_cbo_inval_2 = riscv_pkg::rvy_insn_is_cbo_inval(i_from_id_to_ex_2.insn_bits);
+  end else begin : gen_no_rvy_mem_cap
+    assign mem_is_cap   = 1'b0;
+    assign mem_is_cap_2 = 1'b0;
+    assign mem_is_cbo_inval   = 1'b0;
+    assign mem_is_cbo_inval_2 = 1'b0;
+  end
+
   // Memory operation size and sign
   riscv_pkg::mem_size_e mem_size;
   logic                 mem_signed;
@@ -378,6 +404,10 @@ module dispatch #(
         mem_size_defaulted = 1'b1;
       end
     endcase
+
+    // RVY: LY and SY move a 16-byte granule. The queues hold the access as
+    // the doubleword at its address with the capability mark beside it.
+    if (riscv_pkg::RVY && mem_is_cap) mem_size = riscv_pkg::MEM_SIZE_DOUBLE;
 
     // LB, LH, LW and LR.W sign-extend; LBU, LHU, LWU and FP loads do not.
     // LR uses OPC_AMO, so is_load_instruction alone would miss LR.W.
@@ -485,6 +515,23 @@ module dispatch #(
         imm     = '0;
       end
     endcase
+
+`ifdef FROST_RVY
+    // RVY immediates: YADDI's I-type increment, and the length YBNDSWI's
+    // 9-bit immediate encodes. Each shares its register form's operation and is told
+    // apart by funct3. Without RVY neither is decoded and this does not exist.
+    if (riscv_pkg::RVY && (op == riscv_pkg::YADD) &&
+        (i_from_id_to_ex.instruction.funct3 == 3'b100)) begin
+      use_imm = 1'b1;
+      imm     = i_from_id_to_ex.immediate_i_type;
+    end
+    if (riscv_pkg::RVY && (op == riscv_pkg::YBNDSW) &&
+        (i_from_id_to_ex.instruction.funct3 == 3'b101)) begin
+      use_imm = 1'b1;
+      imm = riscv_pkg::ybndswi_len({i_from_id_to_ex.instruction.funct7[3:0],
+                                    i_from_id_to_ex.instruction.source_reg_2});
+    end
+`endif
   end
 
   // Predicted branch info
@@ -526,6 +573,42 @@ module dispatch #(
                                                riscv_pkg::FETCH_FAULT) :
       i_from_id_to_ex_2.is_illegal_instruction ? riscv_pkg::ILLEGAL :
                                                i_from_id_to_ex_2.instruction_operation;
+
+  // RVY results built from the PCC, per slot (AUIPC_capmode, JAL_capmode and
+  // JALR_capmode in the Sail): AUIPC's capability, and the link a JALR
+  // writes, the PCC sealed as a sentry at the fall-through address. In
+  // Integral Pointer Mode both are the integer results. A JAL's link is
+  // written by the ROB at allocation (reorder_buffer's i_rvy_link_hi).
+  logic [riscv_pkg::ValW-1:0] rvy_auipc_value, rvy_auipc_value_2;
+  logic [riscv_pkg::ValW-1:0] rvy_link_value, rvy_link_value_2;
+  if (riscv_pkg::RVY) begin : gen_rvy_pcc_results
+    assign rvy_auipc_value = i_rvy_int_mode ?
+        riscv_pkg::ValW'(i_from_id_to_ex.pc_relative_precomputed) :
+        riscv_pkg::ValW'(riscv_pkg::yauipc_result(
+        i_rvy_pcc,
+        i_from_id_to_ex.program_counter,
+        i_from_id_to_ex.immediate_u_type,
+        i_from_id_to_ex.pc_relative_precomputed
+    ));
+    assign rvy_auipc_value_2 = i_rvy_int_mode ?
+        riscv_pkg::ValW'(i_from_id_to_ex_2.pc_relative_precomputed) :
+        riscv_pkg::ValW'(riscv_pkg::yauipc_result(
+        i_rvy_pcc,
+        i_from_id_to_ex_2.program_counter,
+        i_from_id_to_ex_2.immediate_u_type,
+        i_from_id_to_ex_2.pc_relative_precomputed
+    ));
+    assign rvy_link_value = i_rvy_int_mode ? riscv_pkg::ValW'(i_from_id_to_ex.link_address) :
+        riscv_pkg::ValW'({riscv_pkg::ylink_hi(i_rvy_pcc), i_from_id_to_ex.link_address});
+    assign rvy_link_value_2 = i_rvy_int_mode ?
+        riscv_pkg::ValW'(i_from_id_to_ex_2.link_address) :
+        riscv_pkg::ValW'({riscv_pkg::ylink_hi(i_rvy_pcc), i_from_id_to_ex_2.link_address});
+  end else begin : gen_no_rvy_pcc_results
+    assign rvy_auipc_value   = '0;
+    assign rvy_auipc_value_2 = '0;
+    assign rvy_link_value    = '0;
+    assign rvy_link_value_2  = '0;
+  end
 
   riscv_pkg::rs_type_e rs_type_2;
   assign rs_type_2 = riscv_pkg::rs_type_e'(i_from_id_to_ex_2.rs_type);
@@ -603,6 +686,8 @@ module dispatch #(
         mem_size_2_defaulted = 1'b1;
       end
     endcase
+
+    if (riscv_pkg::RVY && mem_is_cap_2) mem_size_2 = riscv_pkg::MEM_SIZE_DOUBLE;
 
     // Includes is_lr for LR.W's sign extension; see slot 1's mem_signed.
     mem_signed_2 = (i_from_id_to_ex_2.is_load_instruction || i_from_id_to_ex_2.is_lr) &&
@@ -688,6 +773,21 @@ module dispatch #(
         imm_2     = '0;
       end
     endcase
+
+`ifdef FROST_RVY
+    // RVY immediates (see slot 1).
+    if (riscv_pkg::RVY && (op_2 == riscv_pkg::YADD) &&
+        (i_from_id_to_ex_2.instruction.funct3 == 3'b100)) begin
+      use_imm_2 = 1'b1;
+      imm_2     = i_from_id_to_ex_2.immediate_i_type;
+    end
+    if (riscv_pkg::RVY && (op_2 == riscv_pkg::YBNDSW) &&
+        (i_from_id_to_ex_2.instruction.funct3 == 3'b101)) begin
+      use_imm_2 = 1'b1;
+      imm_2 = riscv_pkg::ybndswi_len({i_from_id_to_ex_2.instruction.funct7[3:0],
+                                      i_from_id_to_ex_2.instruction.source_reg_2});
+    end
+`endif
   end
 
   // Slot-2 predicted branch info.
@@ -1227,23 +1327,23 @@ module dispatch #(
 
   logic                                        int_src1_ready;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] int_src1_tag;
-  logic [                 riscv_pkg::FLEN-1:0] int_src1_value;
+  logic [                 riscv_pkg::ValW-1:0] int_src1_value;
 
   logic                                        int_src2_ready;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] int_src2_tag;
-  logic [                 riscv_pkg::FLEN-1:0] int_src2_value;
+  logic [                 riscv_pkg::ValW-1:0] int_src2_value;
 
   logic                                        fp_src1_ready;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] fp_src1_tag;
-  logic [                 riscv_pkg::FLEN-1:0] fp_src1_value;
+  logic [                 riscv_pkg::ValW-1:0] fp_src1_value;
 
   logic                                        fp_src2_ready;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] fp_src2_tag;
-  logic [                 riscv_pkg::FLEN-1:0] fp_src2_value;
+  logic [                 riscv_pkg::ValW-1:0] fp_src2_value;
 
   logic                                        fp_src3_ready;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] fp_src3_tag;
-  logic [                 riscv_pkg::FLEN-1:0] fp_src3_value;
+  logic [                 riscv_pkg::ValW-1:0] fp_src3_value;
 
   logic                                        bypass_valid_1_next;
   logic                                        bypass_valid_2_next;
@@ -1547,19 +1647,19 @@ module dispatch #(
   // Resolved slot-2 operands for the per-RS packet builders.
   logic                                        int_src1_2_ready;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] int_src1_2_tag;
-  logic [                 riscv_pkg::FLEN-1:0] int_src1_2_value;
+  logic [                 riscv_pkg::ValW-1:0] int_src1_2_value;
   logic                                        int_src2_2_ready;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] int_src2_2_tag;
-  logic [                 riscv_pkg::FLEN-1:0] int_src2_2_value;
+  logic [                 riscv_pkg::ValW-1:0] int_src2_2_value;
   logic                                        fp_src1_2_ready;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] fp_src1_2_tag;
-  logic [                 riscv_pkg::FLEN-1:0] fp_src1_2_value;
+  logic [                 riscv_pkg::ValW-1:0] fp_src1_2_value;
   logic                                        fp_src2_2_ready;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] fp_src2_2_tag;
-  logic [                 riscv_pkg::FLEN-1:0] fp_src2_2_value;
+  logic [                 riscv_pkg::ValW-1:0] fp_src2_2_value;
   logic                                        fp_src3_2_ready;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] fp_src3_2_tag;
-  logic [                 riscv_pkg::FLEN-1:0] fp_src3_2_value;
+  logic [                 riscv_pkg::ValW-1:0] fp_src3_2_value;
 
   always_comb begin
     int_src1_2_ready = !int_src1_2_eff.renamed;
@@ -1585,16 +1685,13 @@ module dispatch #(
   // Each INT packet value is masked by source use, the x0 check, and, in
   // slot 2, the absence of a RAW waiting for slot 1's result. A paired LD
   // takes slot 1's bypassed RF read under the same select as its RAT tag.
-  logic [riscv_pkg::FLEN-1:0] int_src1_read, int_src2_read;
-  logic [riscv_pkg::FLEN-1:0] int_src1_2_read, int_src2_2_read;
-  assign int_src1_read = RAW_INT_RF_VALUES ?
-      {{(riscv_pkg::FLEN - riscv_pkg::XLEN) {1'b0}}, i_int_rf_rs1_data} : i_int_src1.value;
-  assign int_src2_read = RAW_INT_RF_VALUES ?
-      {{(riscv_pkg::FLEN - riscv_pkg::XLEN) {1'b0}}, i_int_rf_rs2_data} : i_int_src2.value;
-  assign int_src1_2_read = i_copy_ld ? int_src1_read : RAW_INT_RF_VALUES ?
-      {{(riscv_pkg::FLEN - riscv_pkg::XLEN) {1'b0}}, i_int_rf_rs1_data_2} : i_int_src1_2.value;
-  assign int_src2_2_read = RAW_INT_RF_VALUES ?
-      {{(riscv_pkg::FLEN - riscv_pkg::XLEN) {1'b0}}, i_int_rf_rs2_data_2} : i_int_src2_2.value;
+  logic [riscv_pkg::ValW-1:0] int_src1_read, int_src2_read;
+  logic [riscv_pkg::ValW-1:0] int_src1_2_read, int_src2_2_read;
+  assign int_src1_read   = RAW_INT_RF_VALUES ? i_int_rf_rs1_data : i_int_src1.value;
+  assign int_src2_read   = RAW_INT_RF_VALUES ? i_int_rf_rs2_data : i_int_src2.value;
+  assign int_src1_2_read = i_copy_ld ? int_src1_read :
+      RAW_INT_RF_VALUES ? i_int_rf_rs1_data_2 : i_int_src1_2.value;
+  assign int_src2_2_read = RAW_INT_RF_VALUES ? i_int_rf_rs2_data_2 : i_int_src2_2.value;
 
   // Read qualifiers: for slot 2, no wait for slot 1, and with
   // RAW_INT_RF_VALUES a nonzero source register (the lookup value already
@@ -1866,6 +1963,13 @@ module dispatch #(
     rs_dispatch_base.checkpoint_id       = i_checkpoint_alloc_id;
     rs_dispatch_base.is_call             = is_call_flag;
     rs_dispatch_base.is_return           = is_return_flag;
+
+    // RVY: a memory operation has no rounding mode; its field carries the
+    // capability-width mark of LY and SY to MEM_RS issue (YMemCapRmBit) and
+    // the mark of a cbo.inval encoding (YMemCboInvalRmBit).
+    if (riscv_pkg::RVY && (rs_type == riscv_pkg::RS_MEM))
+      rs_dispatch_base.rm = (3'(mem_is_cap) << riscv_pkg::YMemCapRmBit) |
+          (3'(mem_is_cbo_inval) << riscv_pkg::YMemCboInvalRmBit);
   end
 
   always_comb begin
@@ -1886,6 +1990,10 @@ module dispatch #(
     o_int_rs_dispatch.src2_tag = int_src2_tag;
     o_int_rs_dispatch.src1_value = int_use1_mask ? int_src1_read : '0;
     o_int_rs_dispatch.src2_value = int_use2_mask ? int_src2_read : '0;
+    // RVY: AUIPC's result rides its unused rs1 operand and a JALR's link its
+    // unused rs2 operand; int_alu_shim passes them through.
+    if (riscv_pkg::RVY && (op == riscv_pkg::AUIPC)) o_int_rs_dispatch.src1_value = rvy_auipc_value;
+    if (riscv_pkg::RVY && (op == riscv_pkg::JALR)) o_int_rs_dispatch.src2_value = rvy_link_value;
     if (uses_int_rs1) o_int_rs_dispatch.src1_ready = int_src1_ready;
     if (uses_int_rs2) o_int_rs_dispatch.src2_ready = int_src2_ready;
 
@@ -2015,6 +2123,11 @@ module dispatch #(
     rs_dispatch_base_2.checkpoint_id       = i_checkpoint_alloc_id;
     rs_dispatch_base_2.is_call             = is_call_flag_2;
     rs_dispatch_base_2.is_return           = is_return_flag_2;
+
+    // RVY: the capability-width and cbo.inval marks, as in slot 1.
+    if (riscv_pkg::RVY && (rs_type_2 == riscv_pkg::RS_MEM))
+      rs_dispatch_base_2.rm = (3'(mem_is_cap_2) << riscv_pkg::YMemCapRmBit) |
+          (3'(mem_is_cbo_inval_2) << riscv_pkg::YMemCboInvalRmBit);
   end
 
   always_comb begin
@@ -2033,6 +2146,10 @@ module dispatch #(
     o_int_rs_dispatch_2.src2_tag = int_src2_2_tag;
     o_int_rs_dispatch_2.src1_value = int_use1_mask_2 ? int_src1_2_read : '0;
     o_int_rs_dispatch_2.src2_value = int_use2_mask_2 ? int_src2_2_read : '0;
+    if (riscv_pkg::RVY && (op_2 == riscv_pkg::AUIPC))
+      o_int_rs_dispatch_2.src1_value = rvy_auipc_value_2;
+    if (riscv_pkg::RVY && (op_2 == riscv_pkg::JALR))
+      o_int_rs_dispatch_2.src2_value = rvy_link_value_2;
     if (uses_int_rs1_2) o_int_rs_dispatch_2.src1_ready = int_src1_2_ready;
     if (uses_int_rs2_2) o_int_rs_dispatch_2.src2_ready = int_src2_2_ready;
 
@@ -2288,9 +2405,13 @@ module dispatch #(
   always_ff @(posedge i_clk) begin
     if (reset_seen_q && i_rst_n) begin
       p_int_rs_src1_value_exact :
-      assert (o_int_rs_dispatch.src1_value == (uses_int_rs1 ? int_src1_value : '0));
+      assert (o_int_rs_dispatch.src1_value ==
+              ((riscv_pkg::RVY && (op == riscv_pkg::AUIPC)) ? rvy_auipc_value :
+               (uses_int_rs1 ? int_src1_value : '0)));
       p_int_rs_src2_value_exact :
-      assert (o_int_rs_dispatch.src2_value == (uses_int_rs2 ? int_src2_value : '0));
+      assert (o_int_rs_dispatch.src2_value ==
+              ((riscv_pkg::RVY && (op == riscv_pkg::JALR)) ? rvy_link_value :
+               (uses_int_rs2 ? int_src2_value : '0)));
       p_mul_rs_src1_value_exact : assert (o_mul_rs_dispatch.src1_value == int_src1_value);
       p_mul_rs_src2_value_exact : assert (o_mul_rs_dispatch.src2_value == int_src2_value);
       p_mem_rs_src1_value_exact :
@@ -2302,9 +2423,13 @@ module dispatch #(
       assert (o_fp_rs_dispatch.src1_value ==
               (uses_fp_rs1_flag ? fp_src1_value : (uses_int_rs1 ? int_src1_value : '0)));
       p_int_rs_src1_value_2_exact :
-      assert (o_int_rs_dispatch_2.src1_value == (uses_int_rs1_2 ? int_src1_2_value : '0));
+      assert (o_int_rs_dispatch_2.src1_value ==
+              ((riscv_pkg::RVY && (op_2 == riscv_pkg::AUIPC)) ? rvy_auipc_value_2 :
+               (uses_int_rs1_2 ? int_src1_2_value : '0)));
       p_int_rs_src2_value_2_exact :
-      assert (o_int_rs_dispatch_2.src2_value == (uses_int_rs2_2 ? int_src2_2_value : '0));
+      assert (o_int_rs_dispatch_2.src2_value ==
+              ((riscv_pkg::RVY && (op_2 == riscv_pkg::JALR)) ? rvy_link_value_2 :
+               (uses_int_rs2_2 ? int_src2_2_value : '0)));
       p_mul_rs_src1_value_2_exact : assert (o_mul_rs_dispatch_2.src1_value == int_src1_2_value);
       p_mul_rs_src2_value_2_exact : assert (o_mul_rs_dispatch_2.src2_value == int_src2_2_value);
       p_mem_rs_src1_value_2_exact :

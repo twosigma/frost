@@ -70,6 +70,7 @@ class IngressBench:
             for addr, data in self.data.items():
                 s.program([data], addr)
             await s.reset()
+            await s.start_with_memory()
             for _ in range(2000):
                 await s.step()
                 if self.dut.hart.cpu_inst.wfi_waiting_q.value:

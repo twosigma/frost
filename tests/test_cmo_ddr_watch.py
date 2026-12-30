@@ -361,7 +361,7 @@ def test_home_grant_requires_completed_ddr_write() -> None:
         watch.home_write(LINE, ALL - 1, data)
     watch.home_write(LINE, ALL, data)
     watch.pair(7, OFFSET, data, ALL, 3)
-    packet = (4, 4, 1, LINE, 0, 0)
+    packet = (4, 4, 1, LINE, 0, 0, 0)
     with pytest.raises(AssertionError, match="successful B"):
         watch.grant(packet, 4)
     watch.response(7, 0, True, 5)

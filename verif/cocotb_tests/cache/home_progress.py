@@ -18,7 +18,12 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Any
 
-from cocotb_tests.cache.test_coherence_home import FILL_TID_BASE, Home, unpack
+from cocotb_tests.cache.test_coherence_home import (
+    CTAG_BITS,
+    FILL_TID_BASE,
+    Home,
+    unpack,
+)
 
 GET_S, GET_M, DMA_READ, CLEAN_BLOCK = 0, 1, 7, 11
 GRANTS = {GET_S: 0, GET_M: 2, DMA_READ: 3, CLEAN_BLOCK: 4}
@@ -45,7 +50,7 @@ class HomeHistory:
     def __init__(self, home: Any) -> None:
         """Keep the transaction history and all outstanding reply obligations."""
         self.home = home
-        self.p = len(home.i_d) - 312
+        self.p = len(home.i_d) - 312 - CTAG_BITS
         self.history: list[Request] = []
         self.live: dict[int, Request] = {}
         self.probes: dict[int, tuple[int, int]] = {}
@@ -68,8 +73,8 @@ class HomeHistory:
         fast = h.i_fast_valid.value and h.o_fast_ready.value
         if fast or (h.i_d_valid.value and h.o_d_ready.value):
             packet = h.i_fast_d if fast else h.i_d
-            op, q, addr, _, _, _, _, streaming, _, _ = unpack(
-                int(packet.value), (4, 9, p, 5, 3, 32, 1, 1, 1, 256)
+            op, q, addr, _, _, _, _, streaming, _, _, _ = unpack(
+                int(packet.value), (4, 9, p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS)
             )
             if addr == self.miss:
                 assert op == DMA_READ and streaming
@@ -78,7 +83,9 @@ class HomeHistory:
             self.live[tid] = Request(op, q, tid, addr, cycle)
             self.history.append(self.live[tid])
         if h.o_g_valid.value and h.i_g_ready.value:
-            op, q, tid, addr, _, error = unpack(int(h.o_g.value), (3, 9, 6, p, 256, 1))
+            op, q, tid, addr, _, error, _ = unpack(
+                int(h.o_g.value), (3, 9, 6, p, 256, 1, CTAG_BITS)
+            )
             r = self.live[tid]
             assert (q, addr, op, error) == (r.q, r.addr, GRANTS[r.op], 0)
             assert r.grant is None
@@ -103,18 +110,19 @@ class HomeHistory:
             self.probes[tid] = epoch, addr
         if h.i_r_valid.value and h.o_r_ready.value:
             reply = unpack(
-                int(h.i_r.value), (2, 6, 1, 1, p, 2, 1, 1, 256, 1, 1, 1, 1, 1)
+                int(h.i_r.value),
+                (2, 6, 1, 1, p, 2, 1, 1, 256, 1, 1, 1, 1, 1, CTAG_BITS),
             )
             op, tid, epoch, hart, addr = reply[:5]
-            absorbed, slot, put_epoch, _, error = reply[9:]
+            absorbed, slot, put_epoch, _, error = reply[9:14]
             assert not hart and not error and op in (0, 1)
             assert self.probes.pop(tid) == (epoch, addr)
             if absorbed:
                 assert slot not in self.puts
                 self.puts[slot] = put_epoch, addr, 1, tid
         if h.i_w_valid.value and h.o_w_ready.value:
-            hart, slot, epoch, addr, _, _ = unpack(
-                int(h.i_w.value), (1, 1, 1, p, 256, 1)
+            hart, slot, epoch, addr, _, _, _ = unpack(
+                int(h.i_w.value), (1, 1, 1, p, 256, 1, CTAG_BITS)
             )
             assert not hart and slot not in self.puts
             self.puts[slot] = epoch, addr, 0, FILL_TID_BASE + len(h.fill_live_q) + slot

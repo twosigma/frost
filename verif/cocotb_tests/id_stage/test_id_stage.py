@@ -20,7 +20,7 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
-from config import MASK_XLEN, XLEN
+from config import MASK_XLEN, RVY, RVY_HYBRID, XLEN
 
 
 from ..tomasulo.fu_shims.fp_shim_interface import _parse_instr_op_enum
@@ -259,6 +259,13 @@ def _clear_inputs(dut: Any) -> None:
     dut.i_cbo_inval_flush.value = 0
     dut.i_wrs_nto_illegal.value = 0
     dut.i_priv_is_u.value = 0
+    if RVY:
+        dut.i_rvy_fetch_cheri.value = 0
+        dut.i_rvy_fetch_cheri_2.value = 0
+    if RVY_HYBRID:
+        # Capability Pointer Mode with the Y enable set: the purecap decode.
+        dut.i_rvy_int_mode.value = 0
+        dut.i_rvy_y_enabled.value = 1
 
 
 async def _setup_test(dut: Any) -> None:
@@ -2156,12 +2163,18 @@ async def test_scalar_encodings_and_neighbors(dut: Any) -> None:
 
     await _setup_test(dut)
     dut.i_mstatus_vs_off.value = 1
+    if RVY_HYBRID:
+        # Spike's scalar table describes the integer instruction set.
+        dut.i_rvy_int_mode.value = 1
+        dut.i_rvy_y_enabled.value = 0
     cases = scalar_cases()
+    assert len(set(cases.values()) - {None}) == 215
+    if RVY:
+        cases = {word: _rvy_scalar_neighbor(word, op) for word, op in cases.items()}
     await _check_encodings(dut, cases)
     # Revisit the accepted words. FS affects both directions of an
     # integer/FP transfer as well as loads, stores and arithmetic.
     accepted = {word: op for word, op in cases.items() if op is not None}
-    assert len(set(accepted.values())) == 215
     dut.i_mstatus_fs_off.value = 1
     await _check_encodings(
         dut,
@@ -2214,3 +2227,502 @@ async def _check_encodings(dut: Any, cases: dict[int, str | None]) -> None:
                     "needs_sq",
                 ):
                     assert not packet[flag], (where, flag)
+
+
+# ============================================================================
+# Without RVY the byte and halfword LR/SC (Zabhlrsc) are not decoded.
+# ============================================================================
+if not RVY:
+
+    @cocotb.test()
+    async def test_zabhlrsc_illegal_without_rvy(dut: Any) -> None:
+        """LR.B, LR.H, SC.B and SC.H are illegal in the build without RVY."""
+        await _setup_test(dut)
+        for word in (0x1005852F, 0x1005952F, 0x18C5852F, 0x18C5952F):
+            _clear_inputs(dut)
+            _drive_pd_packet(dut, {"program_counter": BASE_PC, "instruction": word})
+            await _advance_cycle(dut)
+            packet = _read_id_packet(dut)
+            assert packet["is_illegal_instruction"] is True, f"{word:#010x}"
+
+
+# ============================================================================
+# RVY: capability operation decode
+# ============================================================================
+if RVY:
+    RS_MUL = 1
+
+    # (assembly, encoding, operation, station, reads rs1, reads rs2). The
+    # encodings of the first group are the RVY assembler's (llvm-mc, riscv64,
+    # +y, ABI l64pc128); a0 is x10, a1 x11, a2 x12.
+    _RVY_ASSEMBLED = (
+        ("ymv a0, a1", 0x0605857B, "YMV", RS_INT, True, False),
+        ("yadd a0, a1, a2", 0x06C5857B, "YADD", RS_INT, True, True),
+        ("yaddi a0, a1, -5", 0xFFB5C57B, "YADD", RS_INT, True, False),
+        ("yaddrw a0, a1, a2", 0x16C5857B, "YADDRW", RS_INT, True, True),
+        ("ypermc a0, a1, a2", 0x26C5857B, "YPERMC", RS_MUL, True, True),
+        ("yhiw a0, a1, a2", 0x02C5857B, "YHIW", RS_MUL, True, True),
+        ("ybndsw a0, a1, a2", 0x36C5857B, "YBNDSW", RS_MUL, True, True),
+        ("ybndsrw a0, a1, a2", 0x46C5857B, "YBNDSRW", RS_MUL, True, True),
+        ("ybndswi a0, a1, 37", 0xE255D57B, "YBNDSW", RS_MUL, True, False),
+        ("yeq a0, a1, a2", 0x0CC5857B, "YEQ", RS_MUL, True, True),
+        ("yss a0, a1, a2", 0x1CC5857B, "YSS", RS_MUL, True, True),
+        ("yunseals a0, a1, a2", 0x0EC5857B, "YUNSEALS", RS_MUL, True, True),
+        ("ybld a0, a1, a2", 0x1EC5857B, "YBLD", RS_MUL, True, True),
+        ("yseale a0, a2", 0x2EC0057B, "YSEALE", RS_MUL, False, True),
+        ("ybaser a0, a1", 0xF405857B, "YBASER", RS_MUL, True, False),
+        ("ypermr a0, a1", 0xF415857B, "YPERMR", RS_MUL, True, False),
+        ("ytopr a0, a1", 0xF425857B, "YTOPR", RS_MUL, True, False),
+        ("ylenr a0, a1", 0xF435857B, "YLENR", RS_MUL, True, False),
+        ("ytagr a0, a1", 0xF445857B, "YTAGR", RS_MUL, True, False),
+        ("ytyper a0, a1", 0xF455857B, "YTYPER", RS_MUL, True, False),
+        ("yamask a0, a1", 0xF005857B, "YAMASK", RS_MUL, True, False),
+        ("yhir a0, a1", 0xF475857B, "YHIR", RS_MUL, True, False),
+    )
+    # Zyhybrid's mode read and write, decoded only by the hybrid build (the
+    # assembler's encodings with +zyhybrid).
+    _RVY_HYBRID_ASSEMBLED = (
+        ("ymoder a0, a1", 0xF465857B, "YMODER", RS_MUL, True, False),
+        ("ymodew a0, a1, a2", 0x56C5857B, "YMODEW", RS_MUL, True, True),
+    )
+
+    OPC_RVY_A = 0b1111011
+
+    def _rvy_r(funct7: int, rs2: int = 12, rs1: int = 11, rd: int = 10) -> int:
+        return _pack_r(
+            funct7=funct7, rs2=rs2, rs1=rs1, funct3=0, rd=rd, opcode=OPC_RVY_A
+        )
+
+    # The assembler has no mnemonic for these; the funct7 values are those of
+    # the specification's encoding table (rvy_instruction_encodings.py: the
+    # index in bits 6:3, and 101 in bits 2:0 for a capability rs2 and rd).
+    _RVY_SHIFT_ADD = tuple(
+        (f"ysh{n}add{suffix} a0, a1, a2", _rvy_r(funct7), f"YSH{n}ADD{op_suffix}")
+        for funct7, n, suffix, op_suffix in (
+            (0b0000101, 1, "", ""),
+            (0b0001101, 2, "", ""),
+            (0b0010101, 3, "", ""),
+            (0b0011101, 4, "", ""),
+            (0b0100101, 1, ".uw", "_UW"),
+            (0b0101101, 2, ".uw", "_UW"),
+            (0b0110101, 3, ".uw", "_UW"),
+            (0b0111101, 4, ".uw", "_UW"),
+        )
+    )
+
+    def _rvy_scalar_neighbor(word: int, operation: str | None) -> str | None:
+        """Classify scalar sweep words whose base decoding changes with RVY."""
+        opcode, funct3 = word & 127, (word >> 12) & 7
+        rs1, rs2, atomic = (word >> 15) & 31, (word >> 20) & 31, word >> 27
+        memory_base = opcode in (0x03, 0x07, 0x23, 0x27, OPC_AMO) or (
+            opcode == 0x0F and funct3 == 2
+        )
+        cap_memory_base = opcode == OPC_RVY_A and funct3 in (1, 2, 3)
+        if not RVY_HYBRID and rs1 == 0 and (memory_base or cap_memory_base):
+            return None
+        if opcode == OPC_AMO and funct3 in (0, 1):
+            return _rvy_neighbor_atomic(atomic, rs2)
+        # The hybrid sweep runs with Y disabled, so custom-3 stays reserved.
+        if RVY_HYBRID or opcode != OPC_RVY_A:
+            return operation
+        if funct3 == 3:
+            return "AMOSWAP" if atomic == 1 else _rvy_neighbor_atomic(atomic, rs2)
+        if funct3 in (1, 2, 4):
+            return {1: "LOAD", 2: "STORE", 4: "YADD"}[funct3]
+        if funct3 == 5:
+            return "YBNDSW" if word >> 29 == 7 else None
+        if funct3 == 0:
+            # Use the assembler examples and fixed operand fields as masks.
+            for _, example, op, _, reads_rs1, reads_rs2 in _RVY_ASSEMBLED:
+                mask = 0xFE00_707F
+                if not reads_rs1:
+                    mask |= 31 << 15
+                if not reads_rs2:
+                    mask |= 31 << 20
+                if example & mask == word & mask:
+                    return op
+            for _, example, op in _RVY_SHIFT_ADD:
+                if example & 0xFE00_707F == word & 0xFE00_707F:
+                    return op
+        return None
+
+    def _rvy_neighbor_atomic(funct5: int, rs2: int) -> str | None:
+        if funct5 == 2 and rs2 == 0:
+            return "LR"
+        return "SC" if funct5 == 3 else None
+
+    # Zyhybrid's mode switches (the assembler's encodings with +zyhybrid):
+    # the hybrid build decodes them as FENCE.I (cpu_ooo installs the mode at
+    # their commit).
+    _RVY_MODESW = (
+        ("ymodeswy", 0x5600007B),
+        ("ymodeswi", 0x5610007B),
+    )
+
+    # Encodings of the opcode that must not decode. YMODEW's funct7 with
+    # rd = x0 is YMODESW's, whose other fields are fixed.
+    _RVY_ILLEGAL = (
+        *(
+            ()
+            if RVY_HYBRID
+            else (
+                ("ymodew (Zyhybrid)", _rvy_r(0b0101011)),
+                ("ymoder (Zyhybrid)", _rvy_r(0b1111010, rs2=6)),
+                *_RVY_MODESW,
+            )
+        ),
+        ("ymodew to x0", _rvy_r(0b0101011, rd=0)),
+        ("ymodesw with rs2 = 2", _rvy_r(0b0101011, rs2=2, rs1=0, rd=0)),
+        ("ymodesw with rs1 != 0", _rvy_r(0b0101011, rs2=0, rs1=1, rd=0)),
+        ("yunsealt (Zyseal)", _rvy_r(0b0011111)),
+        ("ybndsrdw (Zybndsrdw)", _rvy_r(0b0110011)),
+        ("yseale with rs1 != 0", _rvy_r(0b0010111, rs1=11)),
+        ("yamask with funct5 != 0", _rvy_r(0b1111000, rs2=1)),
+        ("one-operand funct5 8", _rvy_r(0b1111010, rs2=8)),
+        ("unallocated funct7", _rvy_r(0b1000011)),
+        ("ybndswi without 111 in bits 31:29", 0xC255D57B),
+        ("funct3 110", 0x0005E57B),
+        ("funct3 111", 0x0005F57B),
+        # funct3 011 holds LR.Y, SC.Y and AMOSWAP.Y only: no other AMO has a
+        # capability form, and LR.Y's rs2 field is 0.
+        ("funct3 011, funct5 00000 (no amoadd.y)", 0x00C5B57B),
+        ("funct3 011, funct5 11100 (no amomaxu.y)", 0xE0C5B57B),
+        ("lr.y with rs2 != 0", 0x10C5B57B),
+        # A capability load, store or atomic with base x0 is reserved.
+        ("ly a0, 0(x0)", 0x0000157B),
+        ("sy a0, 0(x0)", 0x00A0207B),
+        ("lr.y a0, (x0)", 0x1000357B),
+        ("sc.y a0, a2, (x0)", 0x18C0357B),
+        ("amoswap.y a0, a2, (x0)", 0x08C0357B),
+    )
+
+    async def _decode(
+        dut: Any, word: int, *, slot2: bool, int_mode: int = 0, y_enabled: int = 1
+    ) -> dict[str, int | bool]:
+        _clear_inputs(dut)
+        if RVY_HYBRID:
+            dut.i_rvy_int_mode.value = int_mode
+            dut.i_rvy_y_enabled.value = y_enabled
+        _drive_pd_packet(
+            dut, {"program_counter": BASE_PC, "instruction": word}, slot2=slot2
+        )
+        await _advance_cycle(dut)
+        return _read_id_packet(dut, slot2=slot2)
+
+    @cocotb.test()
+    async def test_rvy_refused_fetch_classes(dut: Any) -> None:
+        """A PCC refusal leaves only a real fault packet, whatever the bytes."""
+        await _setup_test(dut)
+        for slot2 in (False, True):
+            for word in (0x0072A32F, 0x18C5B57B, 0x30011073, 0x10200073, 0x00353027, 0):
+                _clear_inputs(dut)
+                _drive_pd_packet(
+                    dut, {"program_counter": BASE_PC, "instruction": word}, slot2=slot2
+                )
+                refusal = dut.i_rvy_fetch_cheri_2 if slot2 else dut.i_rvy_fetch_cheri
+                refusal.value = 1
+                await _advance_cycle(dut)
+                fault = _read_id_packet(dut, slot2=slot2)
+                assert fault["is_real"] and fault["is_fetch_fault"]
+                assert fault["instruction"] == NOP_INSTR
+                assert fault["instruction_operation"] == ADDI
+                for field in (
+                    "is_illegal_instruction",
+                    "is_amo_instruction",
+                    "is_lr",
+                    "is_sc",
+                    "is_csr_instruction",
+                    "is_sret",
+                    "is_fp_store",
+                    "is_fp_instruction",
+                    "needs_lq",
+                    "needs_sq",
+                ):
+                    assert not fault[field], (hex(word), slot2, field)
+
+    @cocotb.test()
+    async def test_rvy_capability_operations_decode(dut: Any) -> None:
+        """Each implemented encoding gives its operation, station and operands."""
+        await _setup_test(dut)
+        cases = (
+            _RVY_ASSEMBLED
+            + tuple(
+                (asm, word, op, RS_INT, True, True) for asm, word, op in _RVY_SHIFT_ADD
+            )
+            + (_RVY_HYBRID_ASSEMBLED if RVY_HYBRID else ())
+        )
+        for index, (asm, word, op, rs_type, rs1, rs2) in enumerate(cases):
+            packet = await _decode(dut, word, slot2=bool(index & 1))
+            assert packet["is_illegal_instruction"] is False, asm
+            assert packet["instruction_operation"] == _INSTR_OPS[op], asm
+            assert packet["rs_type"] == rs_type, asm
+            assert packet["has_int_dest"] is True, asm
+            assert packet["has_fp_dest"] is False, asm
+            assert packet["uses_int_rs1"] is rs1, asm
+            assert packet["uses_int_rs2"] is rs2, asm
+            assert packet["needs_lq"] is False and packet["needs_sq"] is False, asm
+        # YADD with rs2 = x0 is YMV for every rs1 and rd.
+        packet = await _decode(dut, _rvy_r(0b0000011, rs2=0, rs1=3, rd=4), slot2=False)
+        assert packet["instruction_operation"] == _INSTR_OPS["YMV"]
+
+    @cocotb.test()
+    async def test_rvy_unimplemented_encodings_are_illegal(dut: Any) -> None:
+        """Encodings of other extensions and reserved fields decode as illegal."""
+        await _setup_test(dut)
+        for index, (name, word) in enumerate(_RVY_ILLEGAL):
+            packet = await _decode(dut, word, slot2=bool(index & 1))
+            assert packet["is_illegal_instruction"] is True, name
+            assert packet["has_int_dest"] is False, name
+            assert packet["uses_int_rs1"] is False, name
+            assert packet["uses_int_rs2"] is False, name
+            assert packet["rs_type"] == RS_INT, name
+
+    if RVY_HYBRID:
+
+        @cocotb.test()
+        async def test_rvy_hybrid_modesw_decodes_as_fence_i(dut: Any) -> None:
+            """YMODESW is a FENCE.I: no operands, no result, a full flush."""
+            await _setup_test(dut)
+            for int_mode in (0, 1):
+                for index, (name, word) in enumerate(_RVY_MODESW):
+                    packet = await _decode(
+                        dut, word, slot2=bool(index & 1), int_mode=int_mode
+                    )
+                    where = f"{name} int_mode={int_mode}"
+                    assert packet["is_illegal_instruction"] is False, where
+                    assert packet["instruction_operation"] == _INSTR_OPS["FENCE_I"], (
+                        where
+                    )
+                    assert packet["is_fence_i"] is True, where
+                    assert packet["is_fence"] is False, where
+                    assert packet["rs_type"] == RS_MEM, where
+                    assert packet["has_int_dest"] is False, where
+                    assert packet["uses_int_rs1"] is False, where
+                    assert packet["uses_int_rs2"] is False, where
+
+        # With the Y enable clear the opcode is custom-3 again and the CSRs
+        # RVY adds do not exist: mtidc (0x37F), stidc (0x17F), utidc (0x07F),
+        # drootcsel (0x7BD) and drootc (0x7BE) by csrrs a0, csr, x0.
+        _RVY_ADDED_CSRS = (0x37F, 0x17F, 0x07F, 0x7BD, 0x7BE)
+
+        @cocotb.test()
+        async def test_rvy_hybrid_y_disabled_decode(dut: Any) -> None:
+            """The Y enable gates the opcode and the RVY CSRs, not mscratch."""
+            await _setup_test(dut)
+            words = [w for _, w, *_ in _RVY_ASSEMBLED] + [w for _, w in _RVY_MODESW]
+            for y_enabled in (1, 0):
+                mode = {"int_mode": 1 - y_enabled, "y_enabled": y_enabled}
+                for index, word in enumerate(words):
+                    packet = await _decode(dut, word, slot2=bool(index & 1), **mode)
+                    assert packet["is_illegal_instruction"] is (y_enabled == 0), hex(
+                        word
+                    )
+                for index, csr in enumerate(_RVY_ADDED_CSRS + (0x340,)):
+                    word = (csr << 20) | (0b010 << 12) | (10 << 7) | 0b1110011
+                    packet = await _decode(dut, word, slot2=bool(index & 1), **mode)
+                    illegal = y_enabled == 0 and csr != 0x340
+                    assert packet["is_illegal_instruction"] is illegal, hex(csr)
+
+        # Loads, stores and atomics with base x0, legal in Integer Pointer
+        # Mode only: lw a0, 0(x0); sw a0, 0(x0); ly a0, 0(x0); sy a0, 0(x0);
+        # amoswap.w a0, a2, (x0); cbo.zero (x0).
+        _BASE_X0 = (
+            0x00002503,
+            0x00A02023,
+            0x0000157B,
+            0x00A0207B,
+            0x08C0252F,
+            0x0040200F,
+        )
+
+        @cocotb.test()
+        async def test_rvy_hybrid_base_x0_by_mode(dut: Any) -> None:
+            """rs1 = x0 memory forms are reserved in Capability Pointer Mode only."""
+            await _setup_test(dut)
+            for int_mode in (0, 1):
+                for index, word in enumerate(_BASE_X0):
+                    packet = await _decode(
+                        dut, word, slot2=bool(index & 1), int_mode=int_mode
+                    )
+                    assert packet["is_illegal_instruction"] is (int_mode == 0), (
+                        hex(word),
+                        int_mode,
+                    )
+
+    @cocotb.test()
+    async def test_rvy_capability_load_and_store_decode(dut: Any) -> None:
+        """LY and SY are the LOAD and STORE operations with their own classes."""
+        await _setup_test(dut)
+        for slot2 in (False, True):
+            # ly a0, -16(a1): a load-queue resident with a register result.
+            load = await _decode(dut, 0xFF05957B, slot2=slot2)
+            assert load["is_illegal_instruction"] is False
+            assert load["instruction_operation"] == _INSTR_OPS["LOAD"]
+            assert load["rs_type"] == RS_MEM
+            assert load["has_int_dest"] is True and load["has_fp_dest"] is False
+            assert load["uses_int_rs1"] is True and load["uses_int_rs2"] is False
+            assert load["needs_lq"] is True and load["needs_sq"] is False
+            assert load["is_int_store"] is False
+            assert load["immediate_i_type"] == _sign_extend(-16, 12)
+            # sy a2, 20(a1): a store-queue resident with no result.
+            store = await _decode(dut, 0x00C5AA7B, slot2=slot2)
+            assert store["is_illegal_instruction"] is False
+            assert store["instruction_operation"] == _INSTR_OPS["STORE"]
+            assert store["rs_type"] == RS_MEM
+            assert store["has_int_dest"] is False and store["has_fp_dest"] is False
+            assert store["uses_int_rs1"] is True and store["uses_int_rs2"] is True
+            assert store["needs_lq"] is False and store["needs_sq"] is True
+            assert store["is_int_store"] is True
+            assert store["immediate_s_type"] == 20
+
+    # (assembly, encoding, operation, reads rs2, LR, SC, load queue). The
+    # encodings are the RVY assembler's (llvm-mc, riscv64, +y), with aq and rl
+    # set in the last two.
+    _RVY_ATOMICS = (
+        ("lr.y a0, (a1)", 0x1005B57B, "LR", False, True, False, True),
+        ("sc.y a0, a2, (a1)", 0x18C5B57B, "SC", True, False, True, False),
+        ("amoswap.y a0, a2, (a1)", 0x08C5B57B, "AMOSWAP", True, False, False, True),
+        ("lr.y.aqrl a0, (a1)", 0x1605B57B, "LR", False, True, False, True),
+        (
+            "amoswap.y.aqrl a0, a2, (a1)",
+            0x0EC5B57B,
+            "AMOSWAP",
+            True,
+            False,
+            False,
+            True,
+        ),
+    )
+
+    @cocotb.test()
+    async def test_rvy_capability_atomics_decode(dut: Any) -> None:
+        """LR.Y, SC.Y and AMOSWAP.Y are LR, SC and AMOSWAP with AMO classes."""
+        await _setup_test(dut)
+        for slot2 in (False, True):
+            for asm, word, op, rs2, is_lr, is_sc, lq in _RVY_ATOMICS:
+                packet = await _decode(dut, word, slot2=slot2)
+                assert packet["is_illegal_instruction"] is False, asm
+                assert packet["instruction_operation"] == _INSTR_OPS[op], asm
+                assert packet["rs_type"] == RS_MEM, asm
+                assert packet["has_int_dest"] is True, asm
+                assert packet["has_fp_dest"] is False, asm
+                assert packet["uses_int_rs1"] is True, asm
+                assert packet["uses_int_rs2"] is rs2, asm
+                assert packet["needs_lq"] is lq and packet["needs_sq"] is (not lq), asm
+                assert packet["is_int_store"] is False, asm
+                assert packet["is_amo_instruction"] is True, asm
+                assert packet["is_lr"] is is_lr and packet["is_sc"] is is_sc, asm
+
+    @cocotb.test()
+    async def test_rvy_illegal_atomic_classes(dut: Any) -> None:
+        """Reserved encodings and disabled Y operations have no atomic effects."""
+        await _setup_test(dut)
+        for slot2 in (False, True):
+            cases = [
+                (word, 0, 1) for _, word in _RVY_ILLEGAL if (word & 0x707F) == 0x307B
+            ]
+            if RVY_HYBRID:
+                cases.extend((word, 1, 0) for _, word, *_ in _RVY_ATOMICS)
+            for word, int_mode, enabled in cases:
+                packet = await _decode(
+                    dut, word, slot2=slot2, int_mode=int_mode, y_enabled=enabled
+                )
+                assert packet["is_illegal_instruction"] and packet["rs_type"] == RS_INT
+                for field in (
+                    "is_amo_instruction",
+                    "is_lr",
+                    "is_sc",
+                    "needs_lq",
+                    "needs_sq",
+                ):
+                    assert not packet[field], (hex(word), slot2, field)
+
+    # Zabhlrsc (required with RVY and Zalrsc): LR.B, LR.H, SC.B and SC.H are
+    # the LR and SC operations at byte and halfword size; the Zabha byte and
+    # halfword AMOs stay illegal.
+    _ZABHLRSC = (
+        ("lr.b a0, (a1)", 0x1005852F, "LR", False, True, False, True),
+        ("lr.h a0, (a1)", 0x1005952F, "LR", False, True, False, True),
+        ("sc.b a0, a2, (a1)", 0x18C5852F, "SC", True, False, True, False),
+        ("sc.h a0, a2, (a1)", 0x18C5952F, "SC", True, False, True, False),
+    )
+    _ZABHA_ILLEGAL = (
+        ("amoswap.b a0, a2, (a1)", 0x08C5852F),
+        ("amoadd.h a0, a2, (a1)", 0x00C5952F),
+        ("lr.b with rs2 != 0", 0x1015852F),
+        ("lr.h a0, (x0)", 0x1000152F),
+    )
+
+    @cocotb.test()
+    async def test_rvy_zabhlrsc_decode(dut: Any) -> None:
+        """LR.B, LR.H, SC.B and SC.H decode; byte and halfword AMOs do not."""
+        await _setup_test(dut)
+        for slot2 in (False, True):
+            for asm, word, op, rs2, is_lr, is_sc, lq in _ZABHLRSC:
+                packet = await _decode(dut, word, slot2=slot2)
+                assert packet["is_illegal_instruction"] is False, asm
+                assert packet["instruction_operation"] == _INSTR_OPS[op], asm
+                assert packet["rs_type"] == RS_MEM, asm
+                assert packet["uses_int_rs1"] is True, asm
+                assert packet["uses_int_rs2"] is rs2, asm
+                assert packet["needs_lq"] is lq and packet["needs_sq"] is (not lq), asm
+                assert packet["is_amo_instruction"] is True, asm
+                assert packet["is_lr"] is is_lr and packet["is_sc"] is is_sc, asm
+            for name, word in _ZABHA_ILLEGAL:
+                packet = await _decode(dut, word, slot2=slot2)
+                assert packet["is_illegal_instruction"] is True, name
+
+    # Memory accesses with their base register x0 and with a1 (word, with x0).
+    _RVY_MEM_BASE = (
+        ("lw a0, 0(x0)", 0x00002503),
+        ("sd a2, 8(x0)", 0x00C03423),
+        ("lr.d a0, (x0)", 0x1000352F),
+        ("sc.d a0, a2, (x0)", 0x18C0352F),
+        ("amoswap.w a0, a2, (x0)", 0x08C0252F),
+    )
+    _RVY_FP_MEM_BASE_X0 = (
+        ("fld fa0, 0(x0)", 0x00003507),
+        ("fsw fa2, 0(x0)", 0x00C02027),
+    )
+
+    @cocotb.test()
+    async def test_rvy_memory_access_with_base_x0_is_illegal(dut: Any) -> None:
+        """A load, store or atomic whose base register is x0 is reserved."""
+        await _setup_test(dut)
+        for index, (name, word) in enumerate(_RVY_MEM_BASE):
+            packet = await _decode(dut, word, slot2=bool(index & 1))
+            assert packet["is_illegal_instruction"] is True, name
+            # The same instruction with base a1 is legal.
+            packet = await _decode(dut, word | (11 << 15), slot2=bool(index & 1))
+            assert packet["is_illegal_instruction"] is False, name
+        for index, (name, word) in enumerate(_RVY_FP_MEM_BASE_X0):
+            packet = await _decode(dut, word, slot2=bool(index & 1))
+            assert packet["is_illegal_instruction"] is True, name
+
+    # The cache-block operations with base x0, and the
+    # prefetch hints, which stay legal no-ops with base x0.
+    _RVY_CBO_BASE_X0 = (
+        ("cbo.inval (x0)", 0x0000200F),
+        ("cbo.clean (x0)", 0x0010200F),
+        ("cbo.flush (x0)", 0x0020200F),
+        ("cbo.zero (x0)", 0x0040200F),
+    )
+    _PREFETCH_BASE_X0 = (
+        ("prefetch.i 0(x0)", 0x00006013),
+        ("prefetch.r 0(x0)", 0x00106013),
+        ("prefetch.w 0(x0)", 0x00306013),
+    )
+
+    @cocotb.test()
+    async def test_rvy_cbo_with_base_x0_is_illegal(dut: Any) -> None:
+        """CBO.CLEAN, FLUSH, INVAL and ZERO with base x0 are reserved; prefetch is not."""
+        await _setup_test(dut)
+        for slot2 in (False, True):
+            for name, word in _RVY_CBO_BASE_X0:
+                packet = await _decode(dut, word, slot2=slot2)
+                assert packet["is_illegal_instruction"] is True, name
+                packet = await _decode(dut, word | (11 << 15), slot2=slot2)
+                assert packet["is_illegal_instruction"] is False, name
+            for name, word in _PREFETCH_BASE_X0:
+                packet = await _decode(dut, word, slot2=slot2)
+                assert packet["is_illegal_instruction"] is False, name

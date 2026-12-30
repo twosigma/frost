@@ -50,12 +50,12 @@ int_cfg: read_slang --single-unit --top zvvm_decode_equiv -DSYNTHESIS -DFROST_VE
 tile_cfg: read_slang --single-unit --top zvvm_decode_equiv -DSYNTHESIS -DFROST_VECTOR_ZVVM_STATE=0 -DFROST_VECTOR_ZVVM_TILE=1 -DFROST_VECTOR_ZVVM_INT=0 -DFROST_VECTOR_ZVVM_BF16=0 -GEXPECT_PATHS=1 -GEXPECT_STATE=1 riscv_pkg.sv instr_decoder.sv instr_operand_classifier.sv vec_arith_legality.sv zvvm_decode_equiv.sv
 bf16_cfg: read_slang --single-unit --top zvvm_decode_equiv -DSYNTHESIS -DFROST_VECTOR_ZVVM_STATE=0 -DFROST_VECTOR_ZVVM_TILE=0 -DFROST_VECTOR_ZVVM_INT=0 -DFROST_VECTOR_ZVVM_BF16=1 -GEXPECT_PATHS=4 -GEXPECT_STATE=1 riscv_pkg.sv instr_decoder.sv instr_operand_classifier.sv vec_arith_legality.sv zvvm_decode_equiv.sv
 all_cfg: read_slang --single-unit --top zvvm_decode_equiv -DSYNTHESIS riscv_pkg.sv instr_decoder.sv instr_operand_classifier.sv vec_arith_legality.sv zvvm_decode_equiv.sv
-default_v128: read_slang --single-unit --top zvvm_state_equiv -DSYNTHESIS -GVLEN=128 riscv_pkg.sv vec_cfg_unit.sv vec_vtype_tracker.sv csr_file.sv zvvm_decode_equiv.sv
-state_v128: read_slang --single-unit --top zvvm_state_equiv -DSYNTHESIS -DFROST_VECTOR_ZVVM_STATE=1 -DFROST_VECTOR_ZVVM_TILE=0 -DFROST_VECTOR_ZVVM_INT=0 -DFROST_VECTOR_ZVVM_BF16=0 -GEXPECT_PATHS=0 -GVLEN=128 riscv_pkg.sv vec_cfg_unit.sv vec_vtype_tracker.sv csr_file.sv zvvm_decode_equiv.sv
-default_v256: read_slang --single-unit --top zvvm_state_equiv -DSYNTHESIS -GVLEN=256 riscv_pkg.sv vec_cfg_unit.sv vec_vtype_tracker.sv csr_file.sv zvvm_decode_equiv.sv
-default_v512: read_slang --single-unit --top zvvm_state_equiv -DSYNTHESIS -GVLEN=512 riscv_pkg.sv vec_cfg_unit.sv vec_vtype_tracker.sv csr_file.sv zvvm_decode_equiv.sv
-state_v256: read_slang --single-unit --top zvvm_state_equiv -DSYNTHESIS -DFROST_VECTOR_ZVVM_STATE=1 -DFROST_VECTOR_ZVVM_TILE=0 -DFROST_VECTOR_ZVVM_INT=0 -DFROST_VECTOR_ZVVM_BF16=0 -GEXPECT_PATHS=0 -GVLEN=256 riscv_pkg.sv vec_cfg_unit.sv vec_vtype_tracker.sv csr_file.sv zvvm_decode_equiv.sv
-state_v512: read_slang --single-unit --top zvvm_state_equiv -DSYNTHESIS -DFROST_VECTOR_ZVVM_STATE=1 -DFROST_VECTOR_ZVVM_TILE=0 -DFROST_VECTOR_ZVVM_INT=0 -DFROST_VECTOR_ZVVM_BF16=0 -GEXPECT_PATHS=0 -GVLEN=512 riscv_pkg.sv vec_cfg_unit.sv vec_vtype_tracker.sv csr_file.sv zvvm_decode_equiv.sv
+default_v128: read_slang --single-unit --top zvvm_state_equiv -DSYNTHESIS -GVLEN=128 riscv_pkg.sv vec_cfg_unit.sv vec_vtype_tracker.sv rvy_csr_caps.sv csr_file.sv zvvm_decode_equiv.sv
+state_v128: read_slang --single-unit --top zvvm_state_equiv -DSYNTHESIS -DFROST_VECTOR_ZVVM_STATE=1 -DFROST_VECTOR_ZVVM_TILE=0 -DFROST_VECTOR_ZVVM_INT=0 -DFROST_VECTOR_ZVVM_BF16=0 -GEXPECT_PATHS=0 -GVLEN=128 riscv_pkg.sv vec_cfg_unit.sv vec_vtype_tracker.sv rvy_csr_caps.sv csr_file.sv zvvm_decode_equiv.sv
+default_v256: read_slang --single-unit --top zvvm_state_equiv -DSYNTHESIS -GVLEN=256 riscv_pkg.sv vec_cfg_unit.sv vec_vtype_tracker.sv rvy_csr_caps.sv csr_file.sv zvvm_decode_equiv.sv
+default_v512: read_slang --single-unit --top zvvm_state_equiv -DSYNTHESIS -GVLEN=512 riscv_pkg.sv vec_cfg_unit.sv vec_vtype_tracker.sv rvy_csr_caps.sv csr_file.sv zvvm_decode_equiv.sv
+state_v256: read_slang --single-unit --top zvvm_state_equiv -DSYNTHESIS -DFROST_VECTOR_ZVVM_STATE=1 -DFROST_VECTOR_ZVVM_TILE=0 -DFROST_VECTOR_ZVVM_INT=0 -DFROST_VECTOR_ZVVM_BF16=0 -GEXPECT_PATHS=0 -GVLEN=256 riscv_pkg.sv vec_cfg_unit.sv vec_vtype_tracker.sv rvy_csr_caps.sv csr_file.sv zvvm_decode_equiv.sv
+state_v512: read_slang --single-unit --top zvvm_state_equiv -DSYNTHESIS -DFROST_VECTOR_ZVVM_STATE=1 -DFROST_VECTOR_ZVVM_TILE=0 -DFROST_VECTOR_ZVVM_INT=0 -DFROST_VECTOR_ZVVM_BF16=0 -GEXPECT_PATHS=0 -GVLEN=512 riscv_pkg.sv vec_cfg_unit.sv vec_vtype_tracker.sv rvy_csr_caps.sv csr_file.sv zvvm_decode_equiv.sv
 off_cfg: hierarchy -top zvvm_decode_equiv
 on_cfg: hierarchy -top zvvm_decode_equiv
 tile_cfg: hierarchy -top zvvm_decode_equiv
@@ -94,6 +94,7 @@ state_prove: opt_clean
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_arith_legality.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_cfg_unit.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_vtype_tracker.sv
+../hw/rtl/cpu_and_mem/cpu/csr/rvy_csr_caps.sv
 ../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv
 zvvm_decode_equiv.sv
 initial_state.v

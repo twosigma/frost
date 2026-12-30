@@ -1,0 +1,180 @@
+h_pm_ddc: tagged pointers under a restricted ddc
+  FAIL: Bare, PMLEN 7: ld, exact bounds: no trap got=0000000000000021 exp=ffffffffffffffff
+  FAIL: Bare, PMLEN 7: ld: data got=0000000000000000 exp=1122334455667788
+  PASS: Bare, PMLEN 7: ld, last byte out: cause
+  FAIL: Bare, PMLEN 7: ld, last byte out: tval got=5400000080100008 exp=0000000080100008
+  PASS: Bare, PMLEN 7: ld, last byte out: mepc
+  PASS: Bare, PMLEN 7: lbu, first byte out: cause
+  FAIL: Bare, PMLEN 7: lbu, first byte out: tval got=5400000080100010 exp=0000000080100010
+  PASS: Bare, PMLEN 7: lbu, first byte out: mepc
+  PASS: Bare, PMLEN 7: lbu, below: cause
+  FAIL: Bare, PMLEN 7: lbu, below: tval got=54000000800fffff exp=00000000800fffff
+  PASS: Bare, PMLEN 7: lbu, below: mepc
+  PASS: Bare, PMLEN 7: ld, misaligned, last byte out: cause
+  FAIL: Bare, PMLEN 7: ld, misaligned, last byte out: tval got=5400000080100009 exp=0000000080100009
+  PASS: Bare, PMLEN 7: ld, misaligned, last byte out: mepc
+  FAIL: Bare, PMLEN 7: ld, misaligned: no trap got=0000000000000021 exp=ffffffffffffffff
+  FAIL: Bare, PMLEN 7: ld, misaligned: data got=0000000000000000 exp=8811223344556677
+  FAIL: Bare, PMLEN 7: sd, exact bounds: no trap got=0000000000000022 exp=ffffffffffffffff
+  FAIL: Bare, PMLEN 7: sd: memory got=1122334455667788 exp=0102030405060708
+  PASS: Bare, PMLEN 7: sd, last byte out: cause
+  FAIL: Bare, PMLEN 7: sd, last byte out: tval got=5400000080100008 exp=0000000080100008
+  PASS: Bare, PMLEN 7: sd, last byte out: mepc
+  FAIL: Bare, PMLEN 7: sd, last byte out: memory got=1122334455667788 exp=0102030405060708
+  FAIL: Bare, PMLEN 7: fld, exact bounds: no trap got=0000000000000021 exp=ffffffffffffffff
+  FAIL: Bare, PMLEN 7: fld: data got=0000000000000000 exp=0102030405060708
+  PASS: Bare, PMLEN 7: fld, last byte out: cause
+  FAIL: Bare, PMLEN 7: fld, last byte out: tval got=5400000080100008 exp=0000000080100008
+  PASS: Bare, PMLEN 7: fld, last byte out: mepc
+  PASS: Bare, PMLEN 7: fsd, last byte out: cause
+  FAIL: Bare, PMLEN 7: fsd, last byte out: tval got=5400000080100008 exp=0000000080100008
+  PASS: Bare, PMLEN 7: fsd, last byte out: mepc
+  FAIL: Bare, PMLEN 7: fsd, exact bounds: no trap got=0000000000000022 exp=ffffffffffffffff
+  FAIL: Bare, PMLEN 7: fsd: memory got=1122334455667788 exp=0102030405060708
+  FAIL: Bare, PMLEN 7: amoadd.d, exact bounds: no trap got=0000000000000022 exp=ffffffffffffffff
+  FAIL: Bare, PMLEN 7: amoadd.d: old value got=1122334455667788 exp=0102030405060708
+  FAIL: Bare, PMLEN 7: amoadd.d: memory got=1122334455667787 exp=0102030405060708
+  PASS: Bare, PMLEN 7: amoadd.d, last byte out: cause
+  FAIL: Bare, PMLEN 7: amoadd.d, last byte out: tval got=5400000080100008 exp=0000000080100008
+  PASS: Bare, PMLEN 7: amoadd.d, last byte out: mepc
+  PASS: Bare, PMLEN 7: lr.d, last byte out: cause
+  FAIL: Bare, PMLEN 7: lr.d, last byte out: tval got=5400000080100008 exp=0000000080100008
+  PASS: Bare, PMLEN 7: lr.d, last byte out: mepc
+  PASS: Bare, PMLEN 7: sc.d, last byte out: cause
+  FAIL: Bare, PMLEN 7: sc.d, last byte out: tval got=5400000080100008 exp=0000000080100008
+  PASS: Bare, PMLEN 7: sc.d, last byte out: mepc
+  FAIL: Bare, PMLEN 7: lr.d and sc.d: no trap got=0000000000000021 exp=ffffffffffffffff
+  FAIL: Bare, PMLEN 7: sc.d succeeds got=ffffffffffffffff exp=0000000000000000
+  FAIL: Bare, PMLEN 7: sy, exact bounds: no trap got=0000000000000022 exp=ffffffffffffffff
+  FAIL: Bare, PMLEN 7: ly, exact bounds: no trap got=0000000000000021 exp=ffffffffffffffff
+  FAIL: Bare, PMLEN 7: ly: the capability stored got=0000000000000000 exp=0000000000000001
+  PASS: Bare, PMLEN 7: ly, last byte out: cause
+  FAIL: Bare, PMLEN 7: ly, last byte out: tval got=5400000080100000 exp=0000000080100000
+  PASS: Bare, PMLEN 7: ly, last byte out: mepc
+  PASS: Bare, PMLEN 7: sy, last byte out: cause
+  FAIL: Bare, PMLEN 7: sy, last byte out: tval got=5400000080100000 exp=0000000080100000
+  PASS: Bare, PMLEN 7: sy, last byte out: mepc
+  FAIL: Bare, PMLEN 7: cbo.zero, whole block: no trap got=0000000000000022 exp=ffffffffffffffff
+  FAIL: Bare, PMLEN 7: cbo.zero: memory got=1122334455667788 exp=0000000000000000
+  PASS: Bare, PMLEN 7: cbo.zero, last byte out: cause
+  FAIL: Bare, PMLEN 7: cbo.zero, last byte out: tval got=5400000080100008 exp=0000000080100008
+  PASS: Bare, PMLEN 7: cbo.zero, last byte out: mepc
+  PASS: Bare, PMLEN 7: cbo.inval, last byte out: cause
+  FAIL: Bare, PMLEN 7: cbo.inval, last byte out: tval got=5400000080100008 exp=0000000080100008
+  PASS: Bare, PMLEN 7: cbo.inval, last byte out: mepc
+  FAIL: Bare, PMLEN 7: cbo.clean, one byte in: no trap got=0000000000000022 exp=ffffffffffffffff
+  PASS: Bare, PMLEN 7: cbo.flush, the next block: cause
+  FAIL: Bare, PMLEN 7: cbo.flush, the next block: tval got=5400000080100040 exp=0000000080100040
+  PASS: Bare, PMLEN 7: cbo.flush, the next block: mepc
+  FAIL: Bare, PMLEN 7: ld, ddc around the tagged address: cause got=0000000000000005 exp=0000000000000021
+  FAIL: Bare, PMLEN 7: ld, ddc around the tagged address: tval got=5400000080100000 exp=0000000080100000
+  PASS: Bare, PMLEN 7: ld, ddc around the tagged address: mepc
+  FAIL: Bare, PMLEN 7: sd, ddc around the tagged address: cause got=0000000000000007 exp=0000000000000022
+  FAIL: Bare, PMLEN 7: sd, ddc around the tagged address: tval got=5400000080100000 exp=0000000080100000
+  PASS: Bare, PMLEN 7: sd, ddc around the tagged address: mepc
+  PASS: Bare, PMLEN 7: ld, masking off, ddc around the tagged address: cause
+  PASS: Bare, PMLEN 7: ld, masking off, ddc around the tagged address: tval
+  PASS: Bare, PMLEN 7: ld, masking off, ddc around the tagged address: mepc
+  PASS: Bare, PMLEN 7: ld, masking off, ddc around the memory: cause
+  PASS: Bare, PMLEN 7: ld, masking off, ddc around the memory: tval
+  PASS: Bare, PMLEN 7: ld, masking off, ddc around the memory: mepc
+  PASS: Bare, PMLEN 7: ld, MXR set: cause
+  PASS: Bare, PMLEN 7: ld, MXR set: tval
+  PASS: Bare, PMLEN 7: ld, MXR set: mepc
+  PASS: Bare, PMLEN 7: ld, effective privilege M: cause
+  PASS: Bare, PMLEN 7: ld, effective privilege M: tval
+  FAIL: Bare, PMLEN 16: ld, exact bounds: no trap got=0000000000000021 exp=ffffffffffffffff
+  FAIL: Bare, PMLEN 16: ld: data got=0000000000000000 exp=1122334455667788
+  PASS: Bare, PMLEN 16: ld, last byte out: cause
+  FAIL: Bare, PMLEN 16: ld, last byte out: tval got=a5c3000080100008 exp=0000000080100008
+  PASS: Bare, PMLEN 16: ld, last byte out: mepc
+  PASS: Bare, PMLEN 16: lbu, first byte out: cause
+  FAIL: Bare, PMLEN 16: lbu, first byte out: tval got=a5c3000080100010 exp=0000000080100010
+  PASS: Bare, PMLEN 16: lbu, first byte out: mepc
+  PASS: Bare, PMLEN 16: lbu, below: cause
+  FAIL: Bare, PMLEN 16: lbu, below: tval got=a5c30000800fffff exp=00000000800fffff
+  PASS: Bare, PMLEN 16: lbu, below: mepc
+  PASS: Bare, PMLEN 16: ld, misaligned, last byte out: cause
+  FAIL: Bare, PMLEN 16: ld, misaligned, last byte out: tval got=a5c3000080100009 exp=0000000080100009
+  PASS: Bare, PMLEN 16: ld, misaligned, last byte out: mepc
+  FAIL: Bare, PMLEN 16: ld, misaligned: no trap got=0000000000000021 exp=ffffffffffffffff
+  FAIL: Bare, PMLEN 16: ld, misaligned: data got=0000000000000000 exp=8811223344556677
+  FAIL: Bare, PMLEN 16: sd, exact bounds: no trap got=0000000000000022 exp=ffffffffffffffff
+  FAIL: Bare, PMLEN 16: sd: memory got=1122334455667788 exp=0102030405060708
+  PASS: Bare, PMLEN 16: sd, last byte out: cause
+  FAIL: Bare, PMLEN 16: sd, last byte out: tval got=a5c3000080100008 exp=0000000080100008
+  PASS: Bare, PMLEN 16: sd, last byte out: mepc
+  FAIL: Bare, PMLEN 16: sd, last byte out: memory got=1122334455667788 exp=0102030405060708
+  FAIL: Bare, PMLEN 16: fld, exact bounds: no trap got=0000000000000021 exp=ffffffffffffffff
+  FAIL: Bare, PMLEN 16: fld: data got=0000000000000000 exp=0102030405060708
+  PASS: Bare, PMLEN 16: fld, last byte out: cause
+  FAIL: Bare, PMLEN 16: fld, last byte out: tval got=a5c3000080100008 exp=0000000080100008
+  PASS: Bare, PMLEN 16: fld, last byte out: mepc
+  PASS: Bare, PMLEN 16: fsd, last byte out: cause
+  FAIL: Bare, PMLEN 16: fsd, last byte out: tval got=a5c3000080100008 exp=0000000080100008
+  PASS: Bare, PMLEN 16: fsd, last byte out: mepc
+  FAIL: Bare, PMLEN 16: fsd, exact bounds: no trap got=0000000000000022 exp=ffffffffffffffff
+  FAIL: Bare, PMLEN 16: fsd: memory got=1122334455667788 exp=0102030405060708
+  FAIL: Bare, PMLEN 16: amoadd.d, exact bounds: no trap got=0000000000000022 exp=ffffffffffffffff
+  FAIL: Bare, PMLEN 16: amoadd.d: old value got=1122334455667788 exp=0102030405060708
+  FAIL: Bare, PMLEN 16: amoadd.d: memory got=1122334455667787 exp=0102030405060708
+  PASS: Bare, PMLEN 16: amoadd.d, last byte out: cause
+  FAIL: Bare, PMLEN 16: amoadd.d, last byte out: tval got=a5c3000080100008 exp=0000000080100008
+  PASS: Bare, PMLEN 16: amoadd.d, last byte out: mepc
+  PASS: Bare, PMLEN 16: lr.d, last byte out: cause
+  FAIL: Bare, PMLEN 16: lr.d, last byte out: tval got=a5c3000080100008 exp=0000000080100008
+  PASS: Bare, PMLEN 16: lr.d, last byte out: mepc
+  PASS: Bare, PMLEN 16: sc.d, last byte out: cause
+  FAIL: Bare, PMLEN 16: sc.d, last byte out: tval got=a5c3000080100008 exp=0000000080100008
+  PASS: Bare, PMLEN 16: sc.d, last byte out: mepc
+  FAIL: Bare, PMLEN 16: lr.d and sc.d: no trap got=0000000000000021 exp=ffffffffffffffff
+  FAIL: Bare, PMLEN 16: sc.d succeeds got=ffffffffffffffff exp=0000000000000000
+  FAIL: Bare, PMLEN 16: sy, exact bounds: no trap got=0000000000000022 exp=ffffffffffffffff
+  FAIL: Bare, PMLEN 16: ly, exact bounds: no trap got=0000000000000021 exp=ffffffffffffffff
+  FAIL: Bare, PMLEN 16: ly: the capability stored got=0000000000000000 exp=0000000000000001
+  PASS: Bare, PMLEN 16: ly, last byte out: cause
+  FAIL: Bare, PMLEN 16: ly, last byte out: tval got=a5c3000080100000 exp=0000000080100000
+  PASS: Bare, PMLEN 16: ly, last byte out: mepc
+  PASS: Bare, PMLEN 16: sy, last byte out: cause
+  FAIL: Bare, PMLEN 16: sy, last byte out: tval got=a5c3000080100000 exp=0000000080100000
+  PASS: Bare, PMLEN 16: sy, last byte out: mepc
+  FAIL: Bare, PMLEN 16: cbo.zero, whole block: no trap got=0000000000000022 exp=ffffffffffffffff
+  FAIL: Bare, PMLEN 16: cbo.zero: memory got=1122334455667788 exp=0000000000000000
+  PASS: Bare, PMLEN 16: cbo.zero, last byte out: cause
+  FAIL: Bare, PMLEN 16: cbo.zero, last byte out: tval got=a5c3000080100008 exp=0000000080100008
+  PASS: Bare, PMLEN 16: cbo.zero, last byte out: mepc
+  PASS: Bare, PMLEN 16: cbo.inval, last byte out: cause
+  FAIL: Bare, PMLEN 16: cbo.inval, last byte out: tval got=a5c3000080100008 exp=0000000080100008
+  PASS: Bare, PMLEN 16: cbo.inval, last byte out: mepc
+  FAIL: Bare, PMLEN 16: cbo.clean, one byte in: no trap got=0000000000000022 exp=ffffffffffffffff
+  PASS: Bare, PMLEN 16: cbo.flush, the next block: cause
+  FAIL: Bare, PMLEN 16: cbo.flush, the next block: tval got=a5c3000080100040 exp=0000000080100040
+  PASS: Bare, PMLEN 16: cbo.flush, the next block: mepc
+  FAIL: Bare, PMLEN 16: ld, ddc around the tagged address: cause got=0000000000000005 exp=0000000000000021
+  FAIL: Bare, PMLEN 16: ld, ddc around the tagged address: tval got=a5c3000080100000 exp=0000000080100000
+  PASS: Bare, PMLEN 16: ld, ddc around the tagged address: mepc
+  FAIL: Bare, PMLEN 16: sd, ddc around the tagged address: cause got=0000000000000007 exp=0000000000000022
+  FAIL: Bare, PMLEN 16: sd, ddc around the tagged address: tval got=a5c3000080100000 exp=0000000080100000
+  PASS: Bare, PMLEN 16: sd, ddc around the tagged address: mepc
+  PASS: Bare, PMLEN 16: ld, masking off, ddc around the tagged address: cause
+  PASS: Bare, PMLEN 16: ld, masking off, ddc around the tagged address: tval
+  PASS: Bare, PMLEN 16: ld, masking off, ddc around the tagged address: mepc
+  PASS: Bare, PMLEN 16: ld, masking off, ddc around the memory: cause
+  PASS: Bare, PMLEN 16: ld, masking off, ddc around the memory: tval
+  PASS: Bare, PMLEN 16: ld, masking off, ddc around the memory: mepc
+  PASS: Bare, PMLEN 16: ld, MXR set: cause
+  PASS: Bare, PMLEN 16: ld, MXR set: tval
+  PASS: Bare, PMLEN 16: ld, MXR set: mepc
+  PASS: Bare, PMLEN 16: ld, effective privilege M: cause
+  PASS: Bare, PMLEN 16: ld, effective privilege M: tval
+  PASS: Bare, PMLEN 7: ld, bit 50 set: cause
+  FAIL: Bare, PMLEN 7: ld, bit 50 set: tval got=5404000080100000 exp=0004000080100000
+  PASS: Bare, PMLEN 7: ld, bit 50 set: mepc
+  PASS: Bare, PMLEN 7: ld, bit 50 set, infinite ddc: cause
+  FAIL: Bare, PMLEN 7: ld, bit 50 set, infinite ddc: tval got=5404000080100000 exp=0004000080100000
+  PASS: Bare, PMLEN 7: ld, bit 50 set, infinite ddc: mepc
+  FAIL: U: ld in bounds got=0000000000000021 exp=ffffffffffffffff
+  FAIL: U: ld in bounds: data got=0000000000000000 exp=0000000000005151
+  PASS: U: ld out of bounds: cause
+  FAIL: U: ld out of bounds: tval got=5400000080100010 exp=0000000080100010
+<<FAIL>>

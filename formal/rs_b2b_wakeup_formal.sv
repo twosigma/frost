@@ -40,19 +40,19 @@ module rs_b2b_wakeup_formal #(
     input riscv_pkg::cdb_broadcast_t i_cdb,
     input riscv_pkg::cdb_broadcast_t i_cdb_2,
     input logic [6:1] i_repair_valid,
-    input logic [riscv_pkg::FLEN-1:0] i_repair_value_1,
-    input logic [riscv_pkg::FLEN-1:0] i_repair_value_2,
-    input logic [riscv_pkg::FLEN-1:0] i_repair_value_3,
-    input logic [riscv_pkg::FLEN-1:0] i_repair_value_4,
-    input logic [riscv_pkg::FLEN-1:0] i_repair_value_5,
-    input logic [riscv_pkg::FLEN-1:0] i_repair_value_6,
+    input logic [riscv_pkg::ValW-1:0] i_repair_value_1,
+    input logic [riscv_pkg::ValW-1:0] i_repair_value_2,
+    input logic [riscv_pkg::ValW-1:0] i_repair_value_3,
+    input logic [riscv_pkg::ValW-1:0] i_repair_value_4,
+    input logic [riscv_pkg::ValW-1:0] i_repair_value_5,
+    input logic [riscv_pkg::ValW-1:0] i_repair_value_6,
     input logic i_fu_ready,
     input logic i_fu_ready_2,
     input logic i_divider_busy,
     input logic [1:0] i_lane_valid,
     input logic [1:0][riscv_pkg::ReorderBufferTagWidth-1:0] i_lane_tag,
-    input logic [riscv_pkg::FLEN-1:0] i_word_0,
-    input logic [riscv_pkg::FLEN-1:0] i_word_1,
+    input logic [riscv_pkg::ValW-1:0] i_word_0,
+    input logic [riscv_pkg::ValW-1:0] i_word_1,
     input logic [2:0] i_pre_issue_raw_valid,
     input logic [3*riscv_pkg::ReorderBufferTagWidth-1:0] i_pre_issue_raw_tags,
     input logic i_flush_en,
@@ -64,6 +64,9 @@ module rs_b2b_wakeup_formal #(
 
   riscv_pkg::rs_issue_t issue, issue_2;
   logic hint, hint_2;
+`ifdef FROST_RVY
+  logic [5:0] shift_1;
+`endif
   logic [5:0] shift_2;
   riscv_pkg::fu_complete_t alu_out, alu2_out;
 
@@ -148,6 +151,10 @@ module rs_b2b_wakeup_formal #(
         .i_fu_ready_2(i_fu_ready_2),
         .o_issue_2_staged(),
         .o_issue_writes_cdb_hint_2(hint_2),
+`ifdef FROST_RVY
+        .o_mem_bounds_pending(),
+        .o_issue_shift_amount(shift_1),
+`endif
         .o_issue_shift_amount_2(shift_2),
         .o_next_issue_valid(),
         .o_next_issue_is_sc(),
@@ -174,12 +181,18 @@ module rs_b2b_wakeup_formal #(
         .o_perf_two_ready_one_issued()
     );
 
-    int_alu_shim u_alu (
+    int_alu_shim #(
+        .USE_SHIFT_AMOUNT_HINT(riscv_pkg::RVY)
+    ) u_alu (
         .i_clk(i_clk),
         .i_rst_n(i_rst_n),
         .i_rs_issue(issue),
         .i_issue_writes_cdb_hint(hint),
+`ifdef FROST_RVY
+        .i_shift_amount_hint(shift_1),
+`else
         .i_shift_amount_hint('0),
+`endif
         .o_fu_complete(alu_out),
         .o_fu_busy()
     );
@@ -202,6 +215,7 @@ module rs_b2b_wakeup_formal #(
     reservation_station #(
         .ONEHOT_INDEX_ISSUE(ONEHOT_INDEX_ISSUE),
         .PREPARE_ISSUE_CONTROLS(!Mem),
+        .CAPTURE_PRIMARY_EFFECTIVE_OPERANDS(!Mem && riscv_pkg::RVY),
         .DEPTH(DEPTH),
         .PREISSUE_VALID_COFACTOR(Mem),
         .PREISSUE_RAW_WAKEUP(Mem),
@@ -273,6 +287,10 @@ module rs_b2b_wakeup_formal #(
         .i_fu_ready_2(1'b0),
         .o_issue_2_staged(),
         .o_issue_writes_cdb_hint_2(),
+`ifdef FROST_RVY
+        .o_mem_bounds_pending(),
+        .o_issue_shift_amount(),
+`endif
         .o_issue_shift_amount_2(),
         .o_next_issue_valid(),
         .o_next_issue_is_sc(),

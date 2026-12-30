@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[vec_head_rvy_hybrid_prove]": {
+    "seconds": 128.0,
+    "source": "local-rvy-vector-head"
+  }
+}

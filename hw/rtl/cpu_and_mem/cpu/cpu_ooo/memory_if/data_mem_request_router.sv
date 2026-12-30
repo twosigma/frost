@@ -103,6 +103,14 @@ module data_mem_request_router #(
     input logic i_sq_mem_write_buffered = 1'b0,
     // Registered cached-tier flag for the SQ write (parallels is_mmio).
     input logic i_sq_mem_write_is_cached,
+    // RVY: the SQ write is a capability store (SY) of the 16-byte granule at
+    // its address; i_sq_mem_write_data is the low dword, this the high dword
+    // and the tag to store (store_queue). The cached tier takes them, and
+    // the uncached tier through the uncached adapter; the access faults
+    // before it reaches the queues anywhere else (riscv_pkg::pma_cap_ok).
+    input logic i_sq_mem_write_cap = 1'b0,
+    input logic [riscv_pkg::XLEN-1:0] i_sq_mem_write_hi = '0,
+    input logic i_sq_mem_write_ctag = 1'b0,
 
     // Atomic-unit write request.
     input logic                              i_amo_mem_write_en,
@@ -112,6 +120,14 @@ module data_mem_request_router #(
     // The LQ registers this tier flag with the AMO write address. It must
     // match whenever write enable is high. PMA checks reject device AMOs.
     input logic                              i_amo_mem_write_is_cached,
+    // RVY: the atomic write is an AMOSWAP.Y's, one write of the aligned
+    // 16-byte granule at its address: i_amo_mem_write_data's dword is the
+    // low dword, this the high dword and the tag to store (load_queue). Only
+    // the cached tier takes one: a capability atomic faults before the queues
+    // anywhere else (riscv_pkg::pma_cap_atomic_ok).
+    input logic i_amo_mem_write_cap = 1'b0,
+    input logic [riscv_pkg::XLEN-1:0] i_amo_mem_write_hi = '0,
+    input logic i_amo_mem_write_ctag = 1'b0,
 
     // Load-queue read request. The slot id tags a cached read for the
     // adapter (don't-care for the fast tier).
@@ -126,6 +142,10 @@ module data_mem_request_router #(
     // BRAM. The bit only selects transfer attributes; parking follows the
     // address and the read kind.
     input logic i_lq_mem_read_is_mmio = 1'b0,
+    // RVY: the LQ read is a capability load (LY). The cached tier returns the
+    // other dword and the tag with every read and does not need it; the
+    // uncached tier makes a 16-byte read for it.
+    input logic i_lq_mem_read_cap = 1'b0,
     // Registered SQ status, high only when no committed-but-unwritten store
     // remains. Same-cycle raw commits already clear it pessimistically. Do not
     // pipeline it again, or a stale-high cycle can release a device read.
@@ -137,6 +157,10 @@ module data_mem_request_router #(
     input  logic [       riscv_pkg::MemDataBits-1:0] i_data_mem_rd_data,
     // Cached read completion is held until ready; write done is a pulse.
     input  logic [       riscv_pkg::MemDataBits-1:0] i_cached_read_data,
+    // RVY, with i_cached_read_data: the other dword of the read dword's
+    // 16-byte granule and the granule's capability tag (coherence_l1d).
+    input  logic [              riscv_pkg::XLEN-1:0] i_cached_read_hi = '0,
+    input  logic                                     i_cached_read_ctag = 1'b0,
     input  logic [riscv_pkg::CachedLoadSlotBits-1:0] i_cached_read_id,
     input  logic                                     i_cached_read_valid,
     input  logic                                     i_cached_read_error = 1'b0,
@@ -157,6 +181,16 @@ module data_mem_request_router #(
     input logic i_uncached_read_valid = 1'b0,
     output logic o_uncached_read_ready,
     input logic [riscv_pkg::MemDataBits-1:0] i_uncached_read_data = '0,
+    // RVY, with i_uncached_read_data: the upper dword and the tag of a
+    // capability-width uncached read (zero for every other read).
+    input logic [riscv_pkg::XLEN-1:0] i_uncached_read_hi = '0,
+    input logic i_uncached_read_ctag = 1'b0,
+    // RVY, with o_uncached_read_enable: the read is capability-width. With an
+    // uncached SQ write: it is a capability store, its upper dword and tag.
+    output logic o_uncached_read_cap,
+    output logic o_uncached_write_cap,
+    output logic [riscv_pkg::XLEN-1:0] o_uncached_write_hi,
+    output logic o_uncached_write_ctag,
     input logic [1:0] i_uncached_read_status = 2'b00,
     output logic [riscv_pkg::MemStrbBits-1:0] o_uncached_write_byte_en,
     output riscv_pkg::mem_size_e o_uncached_write_size,
@@ -178,6 +212,11 @@ module data_mem_request_router #(
     // Cached-tier write data: SQ-store drain data, or the AMO new value on the
     // single cycle a cached AMO write is launched to the adapter.
     output logic [       riscv_pkg::MemDataBits-1:0] o_data_mem_cached_wr_data,
+    // RVY, with a cached SQ or AMOSWAP.Y write: capability flag, high dword
+    // and tag. Zero for every other write.
+    output logic                                     o_data_mem_cached_wr_cap,
+    output logic [              riscv_pkg::XLEN-1:0] o_data_mem_cached_wr_hi,
+    output logic                                     o_data_mem_cached_wr_ctag,
     output logic                                     o_data_mem_cached_read_enable,
     // o_data_mem_cached_read_enable as (sel ? if_sel : if_clear), with early
     // cofactors: sel is the live LQ launch.
@@ -212,6 +251,11 @@ module data_mem_request_router #(
     // shield nor arms, and the interrupt's flush cancels it.
     input  logic                                     i_device_start_hold = 1'b0,
     output logic [       riscv_pkg::MemDataBits-1:0] o_lq_mem_read_data,
+    // RVY, with o_lq_mem_read_data: the other dword and the tag of the
+    // response's granule. From the cached tier or the uncached adapter;
+    // zero for a fast-tier response (lq_mem_read_hi, lq_mem_read_ctag below).
+    output logic [              riscv_pkg::XLEN-1:0] o_lq_mem_read_hi,
+    output logic                                     o_lq_mem_read_ctag,
     output logic                                     o_lq_mem_read_valid,
     output logic                                     o_lq_mem_read_error,
     // Source of this cycle's read response: a cached slot (with its id) or
@@ -692,6 +736,70 @@ module data_mem_request_router #(
       (uncached_response ? (i_uncached_read_status != 2'b00) :
                             (i_cached_read_valid && i_cached_read_error));
   assign o_lq_mem_read_id = i_cached_read_id;
+
+  // RVY capability width. The store's high dword and tag go to the cached
+  // tier with the SQ write they belong to, and the response's other dword
+  // and tag come from it; lq_mem_read_hi and lq_mem_read_ctag are the one mux
+  // of the response's sources.
+  logic [riscv_pkg::XLEN-1:0] lq_mem_read_hi;
+  logic lq_mem_read_ctag;
+  if (riscv_pkg::RVY) begin : gen_rvy_cap
+    // An SY's or SC.Y's write from the store queue, or an AMOSWAP.Y's from
+    // the load queue's atomic machine, each with the write it belongs to.
+    logic cached_sq_cap, cached_amo_cap;
+    assign cached_sq_cap = sq_mem_write_en && sq_mem_write_is_cached && i_sq_mem_write_cap;
+    assign cached_amo_cap = amo_cached_write_launch && i_amo_mem_write_cap;
+    assign o_data_mem_cached_wr_cap = cached_sq_cap || cached_amo_cap;
+    assign o_data_mem_cached_wr_hi = cached_amo_cap ? i_amo_mem_write_hi :
+        cached_sq_cap ? i_sq_mem_write_hi : '0;
+    assign o_data_mem_cached_wr_ctag = (cached_sq_cap && i_sq_mem_write_ctag) ||
+        (cached_amo_cap && i_amo_mem_write_ctag);
+    // The uncached tier (the low-RAM window through the uncached adapter):
+    // the held request keeps the load's width as it keeps its size, the
+    // store's upper dword and tag leave with its handoff, and the response
+    // brings the adapter's upper dword and tag. An atomic's write is data
+    // (a capability atomic never reaches this tier).
+    // The one-cycle local port (VARIABLE_UNCACHED = 0) has no 16-byte path.
+    logic lq_mem_request_cap_q, uncached_sq_cap;
+    always_ff @(posedge i_clk) begin
+      if (!lq_mem_request_valid) lq_mem_request_cap_q <= i_lq_mem_read_cap;
+    end
+    assign o_uncached_read_cap = VARIABLE_UNCACHED &&
+        (lq_mem_request_valid ? lq_mem_request_cap_q : i_lq_mem_read_cap);
+    assign uncached_sq_cap = VARIABLE_UNCACHED && sq_mem_write_en && !sq_mem_write_is_cached &&
+        i_sq_mem_write_cap;
+    assign o_uncached_write_cap = uncached_sq_cap;
+    assign o_uncached_write_hi = uncached_sq_cap ? i_sq_mem_write_hi : '0;
+    assign o_uncached_write_ctag = uncached_sq_cap && i_sq_mem_write_ctag;
+    assign lq_mem_read_hi = o_lq_mem_read_is_cached ? i_cached_read_hi :
+        uncached_response ? i_uncached_read_hi : '0;
+    assign lq_mem_read_ctag = o_lq_mem_read_is_cached ? i_cached_read_ctag :
+        uncached_response && i_uncached_read_ctag;
+`ifndef SYNTHESIS
+`ifndef FORMAL
+    // A capability atomic's write is a doubleword-sized write of a cached
+    // granule.
+    always @(posedge i_clk) begin
+      if (reset_seen_q && !i_rst && i_amo_mem_write_en && i_amo_mem_write_cap)
+        p_rvy_cap_amo_cached :
+        assert (i_amo_mem_write_is_cached && i_amo_mem_write_is_dword &&
+                (i_amo_mem_write_addr[3:0] == '0));
+    end
+`endif
+`endif
+  end else begin : gen_no_rvy_cap
+    assign o_data_mem_cached_wr_cap = 1'b0;
+    assign o_data_mem_cached_wr_hi = '0;
+    assign o_data_mem_cached_wr_ctag = 1'b0;
+    assign lq_mem_read_hi = '0;
+    assign lq_mem_read_ctag = 1'b0;
+    assign o_uncached_read_cap = 1'b0;
+    assign o_uncached_write_cap = 1'b0;
+    assign o_uncached_write_hi = '0;
+    assign o_uncached_write_ctag = 1'b0;
+  end
+  assign o_lq_mem_read_hi   = lq_mem_read_hi;
+  assign o_lq_mem_read_ctag = lq_mem_read_ctag;
 
   // Only an accepted held request can cause an MMIO read.
   // The fixed-latency devices are not reset by i_rst.

@@ -1,0 +1,23 @@
+h_rvc_zcd: mode-dependent 16-bit load and store slots
+  PASS: integer pointer mode: slot 001..00 executes: no trap
+  PASS: integer pointer mode: it is c.fld (fa3 loaded)
+  PASS: integer pointer mode: c.fld leaves a3 alone
+  PASS: integer pointer mode: slot 101..00 is c.fsd (fa3 stored)
+  PASS: integer pointer mode: c.fsd cleared the tag
+  PASS: integer pointer mode: slot 001..10 is c.fldsp
+  PASS: integer pointer mode: slot 101..10 is c.fsdsp
+  PASS: integer pointer mode: c.fldsp f0: no trap
+  PASS: integer pointer mode: c.fldsp f0 value
+  PASS: integer pointer mode: c.fld outside ddc: cause
+  PASS: integer pointer mode: c.fld outside ddc: tval
+  PASS: integer pointer mode: c.fsd outside ddc: cause
+  PASS: capability mode: slot 001..00 is c.ly
+  PASS: capability mode: c.ly leaves fa3 alone
+  PASS: capability mode: slot 101..00 is c.sy
+  PASS: capability mode: slot 001..10 is c.lysp
+  PASS: capability mode: slot 101..10 is c.sysp
+  PASS: capability mode: slot 001..10 with rd = 0: cause
+  PASS: capability mode: slot 001..10 with rd = 0: tval
+  PASS: integer pointer mode, FS off: c.fld: cause
+  PASS: capability mode, FS off: c.ly: no trap
+<<PASS>>

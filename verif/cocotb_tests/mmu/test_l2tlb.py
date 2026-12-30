@@ -36,6 +36,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import RisingEdge, Timer
 from cocotb_tests.byte_coverage import Cases
 from cocotb_tests.cpu_structs import PTW_RESP_FIELDS, TLB_FLUSH_FIELDS
+from config import RVY
 from utils.packed_structs import assert_port_width, pack_struct, unpack_struct
 
 SETS = 512
@@ -59,6 +60,10 @@ class Entry:
     level: int = 0
     fault: int = NONE
     pbmt: int = 0  # Svpbmt field: 0 PMA, 1 NC, 2 IO
+    # RVY, beside the response (riscv_pkg::ptw_rvy_t): the leaf's capability
+    # field, PTE bits 58:55, and the mark of an A=0 refusal with a payload.
+    rvy: int = 0
+    a0: int = 0
 
 
 def pack_resp(vpn: int, e: Entry) -> int:
@@ -81,8 +86,8 @@ def pack_resp(vpn: int, e: Entry) -> int:
     )
 
 
-def unpack_resp(resp: int) -> tuple[int, Entry]:
-    """Split a riscv_pkg::ptw_resp_t into (vpn, Entry)."""
+def unpack_resp(resp: int, resp_rvy: int = 0) -> tuple[int, Entry]:
+    """Split a riscv_pkg::ptw_resp_t (and its ptw_rvy_t) into (vpn, Entry)."""
     u = unpack_struct(PTW_RESP_FIELDS, resp)
     return int(u["vpn"]), Entry(
         ppn=int(u["ppn"]),
@@ -95,6 +100,8 @@ def unpack_resp(resp: int) -> tuple[int, Entry]:
         level=int(u["level"]),
         fault=int(u["fault_kind"]),
         pbmt=int(u["pbmt"]),
+        rvy=resp_rvy & 0xF,
+        a0=resp_rvy >> 4,
     )
 
 
@@ -148,6 +155,7 @@ class Bench:
         d.i_ptw_req_ready.value = 1
         d.i_ptw_resp_valid.value = 0
         d.i_ptw_resp.value = 0
+        d.i_ptw_resp_rvy.value = 0
         for _ in range(3):
             await self.tick()
         d.i_rst.value = 0
@@ -193,6 +201,7 @@ class Bench:
                 e = self.lookup_table(asid, vpn)
                 d.i_ptw_resp_valid.value = 1
                 d.i_ptw_resp.value = pack_resp(vpn, e)
+                d.i_ptw_resp_rvy.value = (e.a0 << 4) | e.rvy
                 self._pending = None
                 if self.discard_on_resp:
                     d.i_discard.value = 1
@@ -221,7 +230,9 @@ class Bench:
         d.i_req_vpn.value = 0
         for cycles in range(1, timeout):
             if int(d.o_resp_valid.value):
-                got_vpn, entry = unpack_resp(int(d.o_resp.value))
+                got_vpn, entry = unpack_resp(
+                    int(d.o_resp.value), int(d.o_resp_rvy.value)
+                )
                 assert got_vpn == vpn, f"response vpn 0x{got_vpn:x} != 0x{vpn:x}"
                 await self.tick()
                 return entry, cycles, len(self.walks) > walks_before
@@ -963,3 +974,56 @@ async def test_byte_translation_edges(dut: Any) -> None:
         await lookup(other, changed, False)
         cases.check(key)
     cases.finish(12)
+
+
+if RVY:
+
+    @cocotb.test()
+    async def rvy_hits_keep_the_capability_field(dut: Any) -> None:
+        """RVY: a hit in either array answers with the stored capability field.
+
+        Every value of PTE bits 58:55 is stored with a 4 KiB page and with a
+        superpage and read back by a hit; an A=0 refusal that carries a payload
+        (leaf_a0) passes through and is not stored; a neighbouring page keeps
+        its own field.
+        """
+        b = Bench(dut)
+        await b.reset()
+        b.set_asid(5)
+        for field in range(16):
+            b.table[(5, 0x2200 + field)] = clean(0x80200 + field, rvy=field)
+            b.supers[(5, 1, 0x40 + field)] = Entry(
+                0x80400 + (field << 9), level=1, rvy=field
+            )
+        b.supers[(None, 2, 0x7)] = Entry(0x80000, level=2, g=1, rvy=0b1011)
+        b.table[(5, 0x2300)] = Entry(0x80300, fault=PAGE, rvy=0b1000, a0=1, d=0)
+        probes = [0x2200 + f for f in range(16)]
+        probes += [((0x40 + f) << 9) | 0x12 for f in range(16)] + [(0x7 << 18) | 0x155]
+        for vpn in probes:
+            entry, _, walked = await b.request(vpn)
+            assert walked and entry == b.lookup_table(5, vpn), (hex(vpn), entry)
+        for vpn in probes:
+            entry, _, walked = await b.request(vpn)
+            assert not walked and entry == b.lookup_table(5, vpn), (hex(vpn), entry)
+            assert entry.a0 == 0
+        # The A=0 refusal passes through whole and is walked again each time.
+        for _ in range(2):
+            entry, _, walked = await b.request(0x2300)
+            assert walked and entry == b.table[(5, 0x2300)], entry
+        # Another ASID sees the global superpage's field.
+        b.set_asid(6)
+        entry, _, walked = await b.request((0x7 << 18) | 0x3)
+        assert not walked and entry.rvy == 0b1011 and entry.g == 1
+
+else:
+
+    @cocotb.test()
+    async def no_rvy_capability_field_is_dropped(dut: Any) -> None:
+        """Without RVY the side signal is zero whatever the walker side drives."""
+        b = Bench(dut)
+        await b.reset()
+        b.table[(0, 0x2200)] = clean(0x80200, rvy=0xF, a0=1)
+        for expect_walk in (True, False):
+            entry, _, walked = await b.request(0x2200)
+            assert walked == expect_walk
+            assert entry == clean(0x80200), entry

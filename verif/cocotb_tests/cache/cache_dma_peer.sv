@@ -154,7 +154,7 @@ module cache_dma_peer (
     sc.op = riscv_pkg::SC;
     sc.mem_size = riscv_pkg::MEM_SIZE_DOUBLE;
     sc.rob_tag = i_head_tag;
-    sc.src1_value = i_sc_addr;
+    sc.src1_value = riscv_pkg::ValW'(i_sc_addr);
   end
   sc_pending_unit sc_unit (
       .i_atomic_protected(1'b1),
@@ -277,8 +277,10 @@ module cache_dma_peer (
       .o_sq_check_addr_d(),
       .o_sq_check_rob_tag(),
       .o_sq_check_size(),
+      .o_sq_check_cap(),
       .o_mem_addr_valid(),
       .o_mem_read_size(),
+      .o_mem_read_cap(),
       .o_mem_read_no_merge(),
       .o_mem_read_is_mmio(),
       .o_fu_complete_bus_error(),
@@ -287,6 +289,9 @@ module cache_dma_peer (
       .o_fu_complete_tag_fire(),
       .o_fu_complete_tag_fired(),
       .o_amo_mem_write_is_dword(),
+      .o_amo_mem_write_cap(),
+      .o_amo_mem_write_hi(),
+      .o_amo_mem_write_ctag(),
       .o_amo_mem_write_is_cached(),
       .o_empty(),
       .o_dispatch_empty(),

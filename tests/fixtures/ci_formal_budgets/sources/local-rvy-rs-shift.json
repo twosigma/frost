@@ -1,0 +1,5 @@
+{
+  "local-rvy-rs-shift": {
+    "description": "Successful serial pytest calls for the RVY integer shift, payload and address preparation proofs and covers in the pinned frost image with four CPUs on 2026-12-30."
+  }
+}

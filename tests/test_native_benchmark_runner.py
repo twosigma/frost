@@ -1037,9 +1037,10 @@ def test_ci_sim_plan_native_batching_and_zero_rollback(
         len(sel["local"]) for rows in consumers_on.values() for sel in rows.values()
     )
     # The 512-bit matrix tests add two local executor builds and reuse
-    # the existing 512-bit vector unit model.
+    # the existing 512-bit vector unit model. The tag-clear bench and four tag
+    # controller configurations build locally in both modes.
     assert shared_on == 66
-    assert local_on == 610
+    assert local_on == 615
 
     # All 15 Vector strings shards share one 3-model vector native artifact;
     # CSR ordering DDR uses one 4-thread vector native artifact while BRAM stays cocotb;
@@ -1118,7 +1119,7 @@ def test_ci_sim_plan_native_batching_and_zero_rollback(
             for rows in consumers_off.values()
             for sel in rows.values()
         )
-        == 612
+        == 617
     )
     assert not any("native" in m for bundle in matrix_off for m in bundle["models"])
     assert not any(

@@ -14,7 +14,7 @@
  *    limitations under the License.
  */
 
-/* Execute an Sv39 4 KiB leaf backed by the final physical DDR page. Keep
+/* Execute an Sv39 4 KiB leaf backed by the final usable DDR page. Keep
  * the page tables low, so a failure isolates translation/fetch of the high
  * code address. The sparse DDR model supplies the configured raw capacity;
  * this is not a product DMC or board test. */
@@ -30,8 +30,9 @@
 #error DDR aperture must be one of 1..128 GiB
 #endif
 
+#include "../../common/ddr_layout.h"
+
 #define DDR_BASE 0x80000000ul
-#define DDR_END (DDR_BASE + (1ul << FROST_DDR_CAPACITY_LOG2_BYTES))
 #define PT_ROOT 0x81000000ul
 #define PT_L1 0x81001000ul
 #define PT_L0 0x81002000ul
@@ -96,7 +97,7 @@ int main(void)
     volatile unsigned long *root = (volatile unsigned long *) PT_ROOT;
     volatile unsigned long *l1 = (volatile unsigned long *) PT_L1;
     volatile unsigned long *l0 = (volatile unsigned long *) PT_L0;
-    const unsigned long code_pa[2] = {DDR_BASE + 0x2000ul, DDR_END - 4096ul};
+    const unsigned long code_pa[2] = {DDR_BASE + 0x2000ul, FROST_DDR_DATA_END - 4096ul};
     /* addi a0,x0,0x61 and addi a0,x0,0xb7. Use literal opcodes so the
      * expected trap register value is independent of the instruction word. */
     const uint32_t addi[2] = {0x06100513u, 0x0b700513u};

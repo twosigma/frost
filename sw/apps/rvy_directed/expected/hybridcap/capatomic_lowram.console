@@ -1,0 +1,8 @@
+capatomic_lowram: capability atomics in low RAM [RULED]
+  PASS: lr.y in low RAM: no trap
+  PASS: sc.y in low RAM: no trap
+  PASS: amoswap.y in low RAM: no trap
+  PASS: ly in low RAM: no trap
+  PASS: ly in low RAM: value
+  PASS: lr.d in low RAM: no trap
+<<PASS>>

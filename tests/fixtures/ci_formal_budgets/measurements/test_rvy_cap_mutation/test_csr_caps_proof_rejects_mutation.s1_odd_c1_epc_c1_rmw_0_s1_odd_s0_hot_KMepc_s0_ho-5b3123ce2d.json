@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_csr_caps_proof_rejects_mutation[s1_odd <= c1_epc && c1_rmw[0];-s1_odd <= (s0_hot[KMepc] || s0_hot[KSepc]) && c1_rmw[0];-p_dpc_odd_untagged]": {
+    "seconds": 4.63,
+    "source": "local-rvy-formal"
+  }
+}

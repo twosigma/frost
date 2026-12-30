@@ -1,0 +1,5 @@
+{
+  "local-rvyr-ci-formal": {
+    "description": "Successful single-process sby runs in the pinned frost image (FROST_RVY=1, FROST_RVY_HYBRID=1) for the added RVY hybrid tasks of rvc_predecode, lq_sq_exclusion and lq_l0_store_update."
+  }
+}

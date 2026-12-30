@@ -19,6 +19,7 @@
  * and compare all 64 result bits independently of internal execution order.
  */
 
+#include "ptr_asm.h"
 #include "tomasulo_profile.h"
 #include "uart.h"
 #include <stdint.h>
@@ -331,7 +332,7 @@ static void test_memory_deps(void)
                      "lw   %[lv], 0(%[addr])\n" /* Load (depends on store) */
                      "addi %[fv], %[lv], 1\n"   /* RAW on load: 42 + 1 = 43 */
                      : [lv] "=&r"(load_val), [fv] "=&r"(final_val)
-                     : [addr] "r"(data)
+                     : [addr] PTR_ASM_REG(data)
                      : "t0", "memory");
     TEST("Store-load", load_val, 42);
     TEST("Load-use", final_val, 43);
@@ -345,7 +346,7 @@ static void test_memory_deps(void)
                      "lw   %[v1], 0(%[addr])\n"
                      "lw   %[v2], 4(%[addr])\n"
                      : [v1] "=&r"(v1), [v2] "=&r"(v2)
-                     : [addr] "r"(data)
+                     : [addr] PTR_ASM_REG(data)
                      : "t0", "t1", "memory");
     TEST("Multi-store v1", v1, 100);
     TEST("Multi-store v2", v2, 200);
@@ -358,7 +359,7 @@ static void test_memory_deps(void)
                      "sw   t0, 0(%[addr])\n"    /* Overwrite same address */
                      "lw   %[ov], 0(%[addr])\n" /* Must see 222 */
                      : [ov] "=&r"(overwrite_val)
-                     : [addr] "r"(data)
+                     : [addr] PTR_ASM_REG(data)
                      : "t0", "memory");
     TEST("Store-overwrite-load", overwrite_val, 222);
 
@@ -371,7 +372,7 @@ static void test_memory_deps(void)
                      "sw   t0, 4(%[addr])\n"     /* Store to [1]: 600 */
                      "lw   %[ld2], 4(%[addr])\n" /* Load from [1]: must see 600 */
                      : [ld1] "=&r"(ld1), [ld2] "=&r"(ld2)
-                     : [addr] "r"(data)
+                     : [addr] PTR_ASM_REG(data)
                      : "t0", "memory");
     TEST("Load-store-load ld1", ld1, 500);
     TEST("Load-store-load ld2", ld2, 600);
@@ -386,7 +387,10 @@ static void test_memory_deps(void)
         "sd   %[full], 0(%[addr])\n"
         "ld   %[ld], 0(%[addr])\n"
         : [hi] "=&r"(high), [full] "=&r"(full), [prod] "=&r"(product), [ld] "=&r"(loaded)
-        : [upper] "r"(0x12345678ul), [lower] "r"(0x9ABCDEF0ul), [factor] "r"(3ul), [addr] "r"(&slot)
+        : [upper] "r"(0x12345678ul),
+          [lower] "r"(0x9ABCDEF0ul),
+          [factor] "r"(3ul),
+          [addr] PTR_ASM_REG(&slot)
         : "memory");
     TEST("RV64 slli", high, 0x1234567800000000ul);
     TEST("RV64 add", full, 0x123456789ABCDEF0ul);

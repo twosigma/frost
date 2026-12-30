@@ -39,6 +39,15 @@
   is C.LUI xn, 0; it writes no register and expands to the canonical NOP.
   Zihintntl C.NTL.* are C.ADD x0 hints and need no special case.
 
+  With RVY the build is purecap and this is the RV64Y capability-mode table
+  (riscv-cheri, "Zca"), applied after the RV64C table:
+  the Zcd slots are C.LY, C.SY, C.LYSP and C.SYSP with 16-scaled offsets,
+  C.MV is the capability move C.YMV, C.ADDI4SPN and C.ADDI16SP are YADDI, and
+  the RV64Y-reserved hints (C.ADDI rd != x0 with a zero immediate, C.SLLI
+  rd != x0, C.SRLI and C.SRAI with a zero shift amount) are illegal. The
+  RV64C forms, including Zcd, are the integer-pointer-mode table, which the hybrid
+  build (FROST_RVY_HYBRID) selects in Integer Pointer Mode.
+
   IF and PD use expansions computed on instruction-memory writes by
   riscv_pkg::imem_rvc_expand and the related imem_rvc_* functions. PD
   instantiates this module only in simulation as an independent reference.
@@ -48,6 +57,11 @@ module rvc_decompressor (
     output logic [31:0] o_instr_expanded,
     output logic        o_is_compressed,
     output logic        o_illegal
+`ifdef FROST_RVY_HYBRID
+    // Zyhybrid: Integer Pointer Mode, which takes the RV64C table.
+    ,
+    input  logic        i_int_mode = 1'b0
+`endif
 );
 
   logic [1:0] quadrant;
@@ -71,6 +85,9 @@ module rvc_decompressor (
   localparam logic [6:0] OpcOp = 7'b0110011;
   localparam logic [6:0] OpcOpImm32 = 7'b0011011;
   localparam logic [6:0] OpcOp32 = 7'b0111011;
+`ifdef FROST_RVY
+  localparam logic [6:0] OpcRvyA = 7'b1111011;
+`endif
 
   // ===========================================================================
   // Pre-compute register fields (used across multiple instructions)
@@ -431,6 +448,154 @@ module rvc_decompressor (
       // -----------------------------------------------------------------------
       default: o_instr_expanded = {16'b0, i_instr_compressed};
     endcase
+
+`ifdef FROST_RVY
+    // -------------------------------------------------------------------------
+    // RV64Y capability mode: the forms that differ from RV64C
+    // -------------------------------------------------------------------------
+    // C.LY/C.SY offset[8|7:6|5:4] is in bits [10], [6:5], [12:11]; C.LYSP
+    // offset[9:6|5|4] in bits [5:2], [12], [6]; C.SYSP offset[9:6|5:4] in
+    // bits [10:7], [12:11]. LY is I-type with funct3 001 and SY S-type with
+    // funct3 010 on the capability opcode.
+`ifdef FROST_RVY_HYBRID
+    if (riscv_pkg::ImemRvcCapMode && !i_int_mode) begin
+`else
+    if (riscv_pkg::ImemRvcCapMode) begin
+`endif
+      unique case ({
+        quadrant, funct3
+      })
+        5'b00_000: begin  // C.ADDI4SPN = YADDI rd', sp, nzuimm (zero stays illegal)
+          o_instr_expanded[14:12] = 3'b100;
+          o_instr_expanded[6:0]   = OpcRvyA;
+        end
+        5'b00_001:  // C.LY = LY rd', offset(rs1')
+        o_instr_expanded = {
+          3'b0,
+          i_instr_compressed[10],
+          i_instr_compressed[6:5],
+          i_instr_compressed[12:11],
+          4'b0000,
+          rs1_prime,
+          3'b001,
+          rd_prime,
+          OpcRvyA
+        };
+        5'b00_101:  // C.SY = SY rs2', offset(rs1')
+        o_instr_expanded = {
+          3'b0,
+          i_instr_compressed[10],
+          i_instr_compressed[6:5],
+          i_instr_compressed[12],
+          rs2_prime,
+          rs1_prime,
+          3'b010,
+          i_instr_compressed[11],
+          4'b0000,
+          OpcRvyA
+        };
+        5'b01_000: begin  // C.ADDI rd != x0, imm = 0: reserved
+          if ((rd_full != 5'd0) && (imm_ci == 12'b0)) begin
+            if (riscv_pkg::RvyCAddiZeroIllegal) o_illegal = 1'b1;
+            else o_instr_expanded[11:7] = 5'd0;  // ADDI x0, rd, 0
+          end
+        end
+        5'b01_011: begin  // C.ADDI16SP = YADDI sp, sp, nzimm (zero stays illegal)
+          if (rd_full == 5'd2) begin
+            o_instr_expanded[14:12] = 3'b100;
+            o_instr_expanded[6:0]   = OpcRvyA;
+          end
+        end
+        5'b01_100: begin  // C.SRLI and C.SRAI with shamt = 0: reserved
+          if (!i_instr_compressed[11] && (shamt6 == 6'b0)) o_illegal = 1'b1;
+        end
+        5'b10_000: begin  // C.SLLI rd != x0, shamt = 0: reserved
+          if ((rd_full != 5'd0) && (shamt6 == 6'b0)) o_illegal = 1'b1;
+        end
+        5'b10_001: begin  // C.LYSP = LY rd, offset(sp); rd = x0 reserved
+          o_instr_expanded = {
+            2'b0,
+            i_instr_compressed[5:2],
+            i_instr_compressed[12],
+            i_instr_compressed[6],
+            4'b0000,
+            5'd2,
+            3'b001,
+            rd_full,
+            OpcRvyA
+          };
+          if (rd_full == 5'd0) o_illegal = 1'b1;
+        end
+        5'b10_100: begin  // C.YMV = YMV rd, rs2; rd = x0 stays the C.MV hint
+          if (!i_instr_compressed[12] && (rs2_full != 5'd0) && (rd_full != 5'd0))
+            o_instr_expanded = {7'b0000011, 5'd0, rs2_full, 3'b000, rd_full, OpcRvyA};
+        end
+        5'b10_101:  // C.SYSP = SY rs2, offset(sp)
+        o_instr_expanded = {
+          2'b0,
+          i_instr_compressed[10:7],
+          i_instr_compressed[12],
+          rs2_full,
+          5'd2,
+          3'b010,
+          i_instr_compressed[11],
+          4'b0000,
+          OpcRvyA
+        };
+        default: ;
+      endcase
+    end
+`endif
   end
 
 endmodule : rvc_decompressor
+
+`ifdef FROST_RVY_HYBRID
+// Reconstruct the integer-mode expansion of an already expanded compressed
+// instruction. The stored expansion supplies all operands, even for the Zcd
+// encodings reused for capabilities. No raw parcel bits feed this decoder.
+// Bit 32 is the illegal flag in both tables.
+module rvc_integer_expansion (
+    input  logic [32:0] i_cap,
+    output logic [32:0] o_integer
+);
+  logic [11:0] offset, fp_offset;
+  logic store, stack;
+  always_comb begin
+    store = i_cap[14:12] == 3'b010;
+    // The register-relative forms use x8..x15, the stack forms x2.
+    stack = i_cap[19:15] == 5'd2;
+    offset = store ? {i_cap[31:25], i_cap[11:7]} : i_cap[31:20];
+    // The high capability offset bit moves to bit 3 for doublewords.
+    fp_offset = stack ? {3'b0, offset[8:4], offset[9], 3'b0} :
+                        {4'b0, offset[7:4], offset[8], 3'b0};
+    o_integer = i_cap;
+    if (i_cap[6:0] == riscv_pkg::OPC_RVY_A) begin
+      unique case (i_cap[14:12])
+        3'b000: begin  // C.YMV -> C.MV
+          o_integer[31:0] = {7'b0, i_cap[19:15], 5'b0, 3'b000, i_cap[11:7], riscv_pkg::OPC_OP};
+        end
+        3'b001: begin  // C.LY[SP] -> C.FLD[SP]. f0 is a valid destination.
+          o_integer = {1'b0, fp_offset, i_cap[19:15], 3'b011, i_cap[11:7],
+                       riscv_pkg::OPC_LOAD_FP};
+        end
+        3'b010: begin  // C.SY[SP] -> C.FSD[SP]
+          o_integer[31:0] = {fp_offset[11:5], i_cap[24:15], 3'b011,
+                             fp_offset[4:0], riscv_pkg::OPC_STORE_FP};
+        end
+        3'b100: begin  // C.ADDI4SPN and C.ADDI16SP keep the zero-immediate restriction.
+          o_integer[14:12] = 3'b000;
+          o_integer[6:0] = riscv_pkg::OPC_OP_IMM;
+        end
+        default: ;
+      endcase
+    end else if (i_cap[6:0] == riscv_pkg::OPC_OP_IMM) begin
+      // C.ADDI with immediate zero and the zero shifts are RV64C hints.
+      // Recover C.ADDI's rd from rs1 even when its capability-mode
+      // expansion writes x0. C.LI also uses ADDI but has rs1 = x0.
+      o_integer[32] = 1'b0;
+      if (i_cap[14:12] == 3'b000 && i_cap[19:15] != 0) o_integer[11:7] = i_cap[19:15];
+    end
+  end
+endmodule : rvc_integer_expansion
+`endif

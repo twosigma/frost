@@ -72,15 +72,15 @@ module register_alias_table (
     output riscv_pkg::rat_lookup_t                               o_fp_src3_2,
 
     // Regfile read data - slot 1 (for value passthrough)
-    input logic [riscv_pkg::XLEN-1:0] i_int_regfile_data1,
-    input logic [riscv_pkg::XLEN-1:0] i_int_regfile_data2,
+    input logic [riscv_pkg::ValW-1:0] i_int_regfile_data1,
+    input logic [riscv_pkg::ValW-1:0] i_int_regfile_data2,
     input logic [riscv_pkg::FLEN-1:0] i_fp_regfile_data1,
     input logic [riscv_pkg::FLEN-1:0] i_fp_regfile_data2,
     input logic [riscv_pkg::FLEN-1:0] i_fp_regfile_data3,
 
     // Regfile read data - slot 2 (for value passthrough)
-    input logic [riscv_pkg::XLEN-1:0] i_int_regfile_data1_2,
-    input logic [riscv_pkg::XLEN-1:0] i_int_regfile_data2_2,
+    input logic [riscv_pkg::ValW-1:0] i_int_regfile_data1_2,
+    input logic [riscv_pkg::ValW-1:0] i_int_regfile_data2_2,
     input logic [riscv_pkg::FLEN-1:0] i_fp_regfile_data1_2,
     input logic [riscv_pkg::FLEN-1:0] i_fp_regfile_data2_2,
     input logic [riscv_pkg::FLEN-1:0] i_fp_regfile_data3_2,
@@ -194,7 +194,7 @@ module register_alias_table (
   localparam int unsigned NumCheckpoints = riscv_pkg::NumCheckpoints;  // 12
   localparam int unsigned CheckpointIdWidth = riscv_pkg::CheckpointIdWidth;  // 4
   localparam int unsigned XLEN = riscv_pkg::XLEN;
-  localparam int unsigned FLEN = riscv_pkg::FLEN;
+  localparam int unsigned ValW = riscv_pkg::ValW;
   localparam int unsigned RasPtrBits = riscv_pkg::RasPtrBits;  // 4
 
   // Checkpoint snapshot entry width: valid (1) + alloc generation (1) + tag.
@@ -481,7 +481,7 @@ module register_alias_table (
   end
 
   // INT source 1
-  // rat_lookup_t = {renamed, tag[4:0], value[63:0]}. Tags are meaningful only
+  // rat_lookup_t = {renamed, tag[4:0], value[ValW-1:0]}. Tags are meaningful only
   // when renamed is set; otherwise they may be stale or uninitialized.
   // Readiness/repair-valid must qualify tag comparisons. x0 returns all zero.
   // Renamed means the producer is live in the ROB. For INT and FP, a done
@@ -490,7 +490,7 @@ module register_alias_table (
     o_int_src1.renamed = int_lookup_valid[i_int_src1_addr] &&
                          i_rob_entry_valid[int_lookup_tag[i_int_src1_addr]];
     o_int_src1.tag = int_lookup_tag[i_int_src1_addr];
-    o_int_src1.value = (i_int_src1_addr == '0) ? '0 : {{(FLEN - XLEN) {1'b0}}, i_int_regfile_data1};
+    o_int_src1.value = (i_int_src1_addr == '0) ? '0 : i_int_regfile_data1;
   end
 
   // INT source 2
@@ -498,33 +498,33 @@ module register_alias_table (
     o_int_src2.renamed = int_lookup_valid[i_int_src2_addr] &&
                          i_rob_entry_valid[int_lookup_tag[i_int_src2_addr]];
     o_int_src2.tag = int_lookup_tag[i_int_src2_addr];
-    o_int_src2.value = (i_int_src2_addr == '0) ? '0 : {{(FLEN - XLEN) {1'b0}}, i_int_regfile_data2};
+    o_int_src2.value = (i_int_src2_addr == '0) ? '0 : i_int_regfile_data2;
   end
 
   // FP source 1
   always_comb begin
     if (fp_rat_valid[i_fp_src1_addr] && i_rob_entry_valid[fp_rat_tag[i_fp_src1_addr]]) begin
-      o_fp_src1 = {1'b1, fp_rat_tag[i_fp_src1_addr], i_fp_regfile_data1};
+      o_fp_src1 = {1'b1, fp_rat_tag[i_fp_src1_addr], ValW'(i_fp_regfile_data1)};
     end else begin
-      o_fp_src1 = {1'b0, fp_rat_tag[i_fp_src1_addr], i_fp_regfile_data1};
+      o_fp_src1 = {1'b0, fp_rat_tag[i_fp_src1_addr], ValW'(i_fp_regfile_data1)};
     end
   end
 
   // FP source 2
   always_comb begin
     if (fp_rat_valid[i_fp_src2_addr] && i_rob_entry_valid[fp_rat_tag[i_fp_src2_addr]]) begin
-      o_fp_src2 = {1'b1, fp_rat_tag[i_fp_src2_addr], i_fp_regfile_data2};
+      o_fp_src2 = {1'b1, fp_rat_tag[i_fp_src2_addr], ValW'(i_fp_regfile_data2)};
     end else begin
-      o_fp_src2 = {1'b0, fp_rat_tag[i_fp_src2_addr], i_fp_regfile_data2};
+      o_fp_src2 = {1'b0, fp_rat_tag[i_fp_src2_addr], ValW'(i_fp_regfile_data2)};
     end
   end
 
   // FP source 3 (for FMA)
   always_comb begin
     if (fp_rat_valid[i_fp_src3_addr] && i_rob_entry_valid[fp_rat_tag[i_fp_src3_addr]]) begin
-      o_fp_src3 = {1'b1, fp_rat_tag[i_fp_src3_addr], i_fp_regfile_data3};
+      o_fp_src3 = {1'b1, fp_rat_tag[i_fp_src3_addr], ValW'(i_fp_regfile_data3)};
     end else begin
-      o_fp_src3 = {1'b0, fp_rat_tag[i_fp_src3_addr], i_fp_regfile_data3};
+      o_fp_src3 = {1'b0, fp_rat_tag[i_fp_src3_addr], ValW'(i_fp_regfile_data3)};
     end
   end
 
@@ -538,7 +538,7 @@ module register_alias_table (
                            i_rob_entry_valid[int_lookup_tag[i_int_src1_addr_2]];
     o_int_src1_2.tag = int_lookup_tag[i_int_src1_addr_2];
     o_int_src1_2.value = (i_int_src1_addr_2 == '0) ? '0 :
-        {{(FLEN - XLEN) {1'b0}}, i_int_regfile_data1_2};
+        i_int_regfile_data1_2;
   end
 
   // INT source 2 (slot 2)
@@ -547,33 +547,33 @@ module register_alias_table (
                            i_rob_entry_valid[int_lookup_tag[i_int_src2_addr_2]];
     o_int_src2_2.tag = int_lookup_tag[i_int_src2_addr_2];
     o_int_src2_2.value = (i_int_src2_addr_2 == '0) ? '0 :
-        {{(FLEN - XLEN) {1'b0}}, i_int_regfile_data2_2};
+        i_int_regfile_data2_2;
   end
 
   // FP source 1 (slot 2)
   always_comb begin
     if (fp_rat_valid[i_fp_src1_addr_2] && i_rob_entry_valid[fp_rat_tag[i_fp_src1_addr_2]]) begin
-      o_fp_src1_2 = {1'b1, fp_rat_tag[i_fp_src1_addr_2], i_fp_regfile_data1_2};
+      o_fp_src1_2 = {1'b1, fp_rat_tag[i_fp_src1_addr_2], ValW'(i_fp_regfile_data1_2)};
     end else begin
-      o_fp_src1_2 = {1'b0, fp_rat_tag[i_fp_src1_addr_2], i_fp_regfile_data1_2};
+      o_fp_src1_2 = {1'b0, fp_rat_tag[i_fp_src1_addr_2], ValW'(i_fp_regfile_data1_2)};
     end
   end
 
   // FP source 2 (slot 2)
   always_comb begin
     if (fp_rat_valid[i_fp_src2_addr_2] && i_rob_entry_valid[fp_rat_tag[i_fp_src2_addr_2]]) begin
-      o_fp_src2_2 = {1'b1, fp_rat_tag[i_fp_src2_addr_2], i_fp_regfile_data2_2};
+      o_fp_src2_2 = {1'b1, fp_rat_tag[i_fp_src2_addr_2], ValW'(i_fp_regfile_data2_2)};
     end else begin
-      o_fp_src2_2 = {1'b0, fp_rat_tag[i_fp_src2_addr_2], i_fp_regfile_data2_2};
+      o_fp_src2_2 = {1'b0, fp_rat_tag[i_fp_src2_addr_2], ValW'(i_fp_regfile_data2_2)};
     end
   end
 
   // FP source 3 (slot 2, for FMA)
   always_comb begin
     if (fp_rat_valid[i_fp_src3_addr_2] && i_rob_entry_valid[fp_rat_tag[i_fp_src3_addr_2]]) begin
-      o_fp_src3_2 = {1'b1, fp_rat_tag[i_fp_src3_addr_2], i_fp_regfile_data3_2};
+      o_fp_src3_2 = {1'b1, fp_rat_tag[i_fp_src3_addr_2], ValW'(i_fp_regfile_data3_2)};
     end else begin
-      o_fp_src3_2 = {1'b0, fp_rat_tag[i_fp_src3_addr_2], i_fp_regfile_data3_2};
+      o_fp_src3_2 = {1'b0, fp_rat_tag[i_fp_src3_addr_2], ValW'(i_fp_regfile_data3_2)};
     end
   end
 

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[csr_file_rvy_hybrid_cover]": {
+    "seconds": 13.0,
+    "source": "local-rvy-formal"
+  }
+}

@@ -25,8 +25,8 @@
   delegated SSIP and LCOFIP. medeleg/mideleg use the package WARL masks:
   M-mode ECALL and the machine software, timer and external interrupt classes
   cannot delegate. menvcfg implements FIOM, CBIE, CBCFE, CBZE, PBMTE and STCE;
-  senvcfg, required for S/U support, implements FIOM, CBIE, CBCFE, CBZE and PMM.
-  PMM selects U-mode pointer masking, WARL {00, 10, 11} (o_mmu_pm_mode).
+  senvcfg implements FIOM, CBIE, CBCFE, CBZE and PMM. Both CSRs also expose
+  Y with RVY. PMM selects U-mode pointer masking, WARL {00, 10, 11} (o_mmu_pm_mode).
   FIOM is stored only (see riscv_pkg::EnvcfgFiomBit); CBZE gates cbo.zero
   below M, and CBCFE and CBIE gate cbo.clean/cbo.flush and cbo.inval. CBIE is
   WARL {00, 01, 11}: a write of the reserved 10 stores 00, and 01 and 11 read
@@ -35,17 +35,20 @@
   which accepts Svpbmt PTE encodings only while it is set.
 
   mstateen0 implements SE0 (63), ENVCFG (62), CSRIND (60), AIA (59) and
-  IMSIC (58). mstateen1..3 implement their SE bits (63). All reset to zero;
-  other bits and every sstateen0..3 bit are read-only zero. Each SE bit gates
+  IMSIC (58), and with RVY TIDC (3). mstateen1..3 implement their SE bits
+  (63). All reset to zero; other bits and every sstateen0..3 bit are
+  read-only zero, except sstateen0.TIDC with RVY. Each SE bit gates
   its matching S CSR; ENVCFG gates senvcfg. CSRIND gates siselect/sireg;
   sireg also needs AIA for 0x30..0x3F or IMSIC for 0x70..0xFF. AIA gates
-  stopi and IMSIC gates stopei. Gates apply only below M. FS/VS control
+  stopi and IMSIC gates stopei. TIDC gates stidc and utidc, which in U-mode
+  also need sstateen0.TIDC. Gates apply only below M. FS/VS control
   F/V state. The CPU README lists absent state and the CSR addresses.
 
   mstatus.MPRV makes data accesses use MPP. MPP and dcsr.prv fold reserved
   2'b10 to U. FS resets to Initial and becomes Dirty on FP state writes;
-  SD is set while FS or VS is Dirty. Fixed misa reports RV64 IMAFDC+B+S+U,
-  plus X for the custom profiling counters and V when advertised.
+  SD is set while FS or VS is Dirty. Fixed misa reports RV64 IMAFD+B+S+U,
+  plus C when Zcd is available, Y with RVY, X for the custom profiling
+  counters and V when advertised.
 
   VECTOR=1 adds the vector state: mstatus.VS and its sstatus view, vstart,
   vxsat, vxrm, vcsr, and the read-only vl, vtype and vlenb. VS resets to Off,
@@ -169,8 +172,21 @@ module csr_file #(
     input  logic [    11:0] i_csr_address,        // CSR address
     input  logic [     2:0] i_csr_op,             // funct3; [1:0] = 0 marks a pure read
     input  logic [XLEN-1:0] i_csr_write_data,     // rs1 value or zero-extended immediate
+    // RVY: the whole rs1 value, for a CSRRW of a capability CSR, which
+    // writes the metadata and the capability tag as well. Its address is
+    // i_csr_write_data.
+    input  logic [riscv_pkg::ValW-1:0] i_csr_write_yval = '0,
+    // RVY: the CSR instruction at the ROB head, every cycle (address, op and
+    // whole value). The capability CSRs decide their write from it two
+    // cycles before commit (rvy_csr_caps).
+    input  logic [    11:0] i_rvy_head_csr_address = '0,
+    input  logic [     2:0] i_rvy_head_csr_op = '0,
+    input  logic [riscv_pkg::ValW-1:0] i_rvy_head_csr_yval = '0,
     input  logic            i_csr_write_enable,   // Commit the write (not stalled/flushed)
-    output logic [XLEN-1:0] o_csr_read_data,      // CSR read value (registered, 1-cycle latency)
+    // CSR read value (registered, 1-cycle latency). With RVY a capability
+    // CSR reads as a capability; every other CSR reads with zero metadata
+    // and no capability tag.
+    output logic [riscv_pkg::ValW-1:0] o_csr_read_data,
     output logic [XLEN-1:0] o_csr_read_data_comb, // CSR read value (combinational, same cycle)
 
     // Number of instructions retired this cycle: 0, 1, or 2.
@@ -232,6 +248,8 @@ module csr_file #(
     // Less-privileged state access blocks: [7:4] sstateen3..0,
     // [3] senvcfg, [2] siselect/sireg, [1] AIA, [0] IMSIC.
     output logic [7:0] o_stateen_blocked,
+    // RVY: TIDC access blocks below M: [1] utidc, [0] stidc. Zero without RVY.
+    output logic [1:0] o_rvy_tidc_blocked,
     output logic o_mireg_illegal,
     o_sireg_illegal,
     o_stopei_illegal,
@@ -242,6 +260,40 @@ module csr_file #(
     input logic [XLEN-1:0] i_trap_pc,     // PC to save to mepc, sepc, or dpc
     input logic [XLEN-1:0] i_trap_cause,  // Cause to save to mcause/scause
     input logic [XLEN-1:0] i_trap_value,  // Value to save to mtval/stval
+    // RVY: the PCC of the trapping instruction without its address, and an
+    // address its bounds decode at (the address it was installed with).
+    // mepc, sepc or dpc takes this capability with its address set to
+    // i_trap_pc.
+    input logic [riscv_pkg::YPccW-1:0] i_rvy_pcc = '0,
+    input logic [XLEN-1:0] i_rvy_pcc_addr = '0,
+    // RVY: the code-pointer CSRs without their addresses, which the PCC
+    // takes on trap entry (mtvec, stvec) and xRET (mepc, sepc, dpc). Zero
+    // without RVY.
+    output logic [riscv_pkg::YPccW-1:0] o_rvy_mtvec_cap,
+    output logic [riscv_pkg::YPccW-1:0] o_rvy_stvec_cap,
+    output logic [riscv_pkg::YPccW-1:0] o_rvy_mepc_cap,
+    output logic [riscv_pkg::YPccW-1:0] o_rvy_sepc_cap,
+    output logic [riscv_pkg::YPccW-1:0] o_rvy_dpc_cap,
+`ifdef FROST_RVY_HYBRID
+    // Zyhybrid: the effective Y enable of the current privilege (always set
+    // in M-mode and Debug Mode), and Integer Pointer Mode (rvy_pcc), in which
+    // the capability CSRs RVY widens are accessed at XLEN.
+    output logic o_rvy_y_enabled,
+    input logic i_rvy_int_mode = 1'b0,
+    // The value i_rvy_int_mode takes in the next cycle: pointer masking
+    // applies in Integer Pointer Mode only (o_mmu_pm_mode).
+    input logic i_rvy_int_mode_next = 1'b0,
+    // ddc decoded for the integer-pointer-mode data access check, a cycle after
+    // it changes (rvy_csr_caps), and the cycle in which it settles.
+    output riscv_pkg::yacc_t o_rvy_ddc_acc,
+    output riscv_pkg::yauth_t o_rvy_ddc_yauth,
+    output logic o_rvy_ddc_settling,
+    // Debug Mode: the registered commit of a YMODESW and the mode it names,
+    // and drootc's P bit, the mode Debug Mode runs in from its entry.
+    input logic i_rvy_modesw_commit = 1'b0,
+    input logic i_rvy_modesw_int = 1'b0,
+    output logic o_rvy_drootc_int,
+`endif
 
     // Entry enables from the trap unit, at most one set, built for timing.
     // They equal i_trap_taken && !i_trap_to_d with !i_trap_to_s (M-side save)
@@ -261,10 +313,11 @@ module csr_file #(
     input  logic [ 2:0] i_trap_dbg_cause,
     input  logic        i_dret_taken,      // DRET is being executed
     // ddata (0x7B4): the debug module's data0/data1 pair, forwarded. The
-    // write data is valid while o_dbg_data_we is set.
-    input  logic [63:0] i_dbg_data,
+    // write data is valid while o_dbg_data_we is set. With RVY both carry a
+    // capability: {capability tag, metadata, address}.
+    input  logic [riscv_pkg::DbgDataW-1:0] i_dbg_data,
     output logic        o_dbg_data_we,
-    output logic [63:0] o_dbg_data_wdata,
+    output logic [riscv_pkg::DbgDataW-1:0] o_dbg_data_wdata,
 
     // CSR outputs for trap/interrupt handling
     output logic [XLEN-1:0] o_mstatus,
@@ -284,7 +337,7 @@ module csr_file #(
 
     // Delegation registers for the trap unit's routing decisions.
     // o_mideleg_s packs the supervisor classes as {SEI, STI, SSI}.
-    output logic [15:0] o_medeleg,
+    output logic [riscv_pkg::MedelegW-1:0] o_medeleg,
     output logic [ 2:0] o_mideleg_s,
 
     // Effective supervisor interrupt-pending bits {SEIP, STIP, SSIP}, as mip
@@ -349,12 +402,18 @@ module csr_file #(
     output logic o_mmu_sum,
     output logic o_mmu_mxr,
     output logic o_mmu_eff_priv_u,  // effective data privilege == U
+    // RVY (Svyrg): mstatus.YRGE, UYRG and SYRG, registered with SUM and MXR.
+    // Zero without RVY.
+    output logic o_mmu_yrge,
+    output logic o_mmu_uyrg,
+    output logic o_mmu_syrg,
     // Ssnpm: the pointer-masking mode of data accesses (riscv_pkg "Pointer
     // masking"): senvcfg.PMM at effective data privilege U with mstatus.MXR
     // clear, else off. A senvcfg write forwards its legalized PMM on the
     // commit edge, before a younger store can allocate an early address.
     // The write holds ID until it commits. MXR, MPRV and privilege changes
-    // end in a full flush.
+    // end in a full flush. RVY: off in Capability Pointer Mode; the pointer
+    // mode too changes only at a full flush.
     output riscv_pkg::pm_mode_t o_mmu_pm_mode,
     output logic [riscv_pkg::AsidBits-1:0] o_mmu_asid,  // satp.ASID
     // Fetch uses current privilege; MPRV affects data only. These outputs
@@ -626,6 +685,11 @@ module csr_file #(
   assign o_dpc = dpc;
   logic [XLEN-1:0] mstatus;  // Constructed from the fields above
   logic [XLEN-1:0] sstatus;  // Restricted view of the same fields
+  // RVY (Svyrg): YRGE, SYRG and UYRG at bits 59 to 61 of both views; zero
+  // without RVY. The fields and their writes are with the translation
+  // requests below. Each use is chosen by the preprocessor, so that the build
+  // without RVY keeps its expressions as they were.
+  logic [XLEN-1:0] rvy_xstatus_bits;
   logic [    31:0] mstatus_low;
   // Low-word field map (bit 31 stays 0 here; SD is bit 63, applied below).
   always_comb begin
@@ -648,7 +712,11 @@ module csr_file #(
   // SD (FS or VS Dirty) at 63, SXL/UXL hardwired to 2 (64-bit) at
   // [35:34]/[33:32]; the low word keeps the base field map with bit 31
   // reserved-0.
+`ifdef FROST_RVY
+  assign mstatus = {fs_dirty || vs_dirty, 27'b0, 2'd2, 2'd2, mstatus_low} | rvy_xstatus_bits;
+`else
   assign mstatus = {fs_dirty || vs_dirty, 27'b0, 2'd2, 2'd2, mstatus_low};
+`endif
   // sstatus view: SD, UXL, MXR, SUM, FS, VS, SPP, SPIE, SIE (UBE/XS zero).
   logic [31:0] sstatus_low;
   always_comb begin
@@ -661,7 +729,11 @@ module csr_file #(
     sstatus_low[riscv_pkg::MstatusSumBit] = mstatus_sum;
     sstatus_low[riscv_pkg::MstatusMxrBit] = mstatus_mxr;
   end
+`ifdef FROST_RVY
+  assign sstatus = {fs_dirty || vs_dirty, 29'b0, 2'd2, sstatus_low} | rvy_xstatus_bits;
+`else
   assign sstatus = {fs_dirty || vs_dirty, 29'b0, 2'd2, sstatus_low};
+`endif
   assign o_priv = priv_q;
   assign o_mstatus_fs_off = (mstatus_fs == FsOff);
   assign o_sstatus_sie_direct = mstatus_sie;
@@ -698,7 +770,7 @@ module csr_file #(
   end
 
   // Delegation registers (WARL to the package masks).
-  logic [15:0] medeleg_q;
+  logic [riscv_pkg::MedelegW-1:0] medeleg_q;
   logic mideleg_ssi, mideleg_sti, mideleg_sei, mideleg_lcofi;
   logic [XLEN-1:0] mideleg;
   always_comb begin
@@ -766,18 +838,23 @@ module csr_file #(
   logic [1:0] menvcfg_cbie, senvcfg_cbie;
   logic menvcfg_pbmte;
   logic [1:0] senvcfg_pmm;
+  // The Y bits: read-only one with RVY alone; with Zyhybrid (Smyhybrid and
+  // Ssyhybrid) writable, reset to zero (gen_rvy_hybrid_envcfg_y).
+  logic menvcfg_y, senvcfg_y;
   logic [XLEN-1:0] menvcfg, senvcfg;  // Readback views of the stored fields
   assign menvcfg = (XLEN'(menvcfg_stce) << riscv_pkg::MenvcfgStceBit) |
       (XLEN'(menvcfg_pbmte) << riscv_pkg::MenvcfgPbmteBit) |
       (XLEN'(menvcfg_cbze) << riscv_pkg::EnvcfgCbzeBit) |
       (XLEN'(menvcfg_cbcfe) << riscv_pkg::EnvcfgCbcfeBit) |
       (XLEN'(menvcfg_cbie) << riscv_pkg::EnvcfgCbieLsb) |
-      (XLEN'(menvcfg_fiom) << riscv_pkg::EnvcfgFiomBit);
+      (XLEN'(menvcfg_fiom) << riscv_pkg::EnvcfgFiomBit) |
+      (XLEN'(menvcfg_y) << riscv_pkg::EnvcfgYBit);
   assign senvcfg = (XLEN'(senvcfg_pmm) << riscv_pkg::EnvcfgPmmLsb) |
       (XLEN'(senvcfg_cbze) << riscv_pkg::EnvcfgCbzeBit) |
       (XLEN'(senvcfg_cbcfe) << riscv_pkg::EnvcfgCbcfeBit) |
       (XLEN'(senvcfg_cbie) << riscv_pkg::EnvcfgCbieLsb) |
-      (XLEN'(senvcfg_fiom) << riscv_pkg::EnvcfgFiomBit);
+      (XLEN'(senvcfg_fiom) << riscv_pkg::EnvcfgFiomBit) |
+      (XLEN'(senvcfg_y) << riscv_pkg::EnvcfgYBit);
   // CBIE WARL: the reserved 10 stores 00; 01 and 11 read back as written.
   function automatic logic [1:0] cbie_warl(input logic [1:0] written);
     cbie_warl = (written == 2'b10) ? riscv_pkg::EnvcfgCbieIllegal : written;
@@ -926,12 +1003,15 @@ module csr_file #(
   // mvien is read-only zero; Smstateen controls S-mode file access.
   assign o_stopei_illegal = o_stateen_blocked[0];
 
-  // RV64 IMAFDC + B + S + U, with independent V and X bits. The custom
+  // RV64 IMAFD + B + S + U, with independent V and X bits. The custom
   // mperf* extension is present only when the profiling state is built.
   // The zero-only CSR stubs and standard HPM counters do not set X.
+  // RV64 with D can advertise C only with Zcd. RVY uses those encodings
+  // for capability transfers. Zyhybrid restores Zcd in Integer Pointer Mode.
   localparam logic [XLEN-1:0] MisaValue =
-      XLEN'(64'h8000_0000_0014_112F) | (XLEN'(VECTOR && VECTOR_ADVERTISE) << 21) |
-      (XLEN'(PerfCountersPresent) << 23);
+      XLEN'(64'h8000_0000_0014_112B) | (XLEN'(!riscv_pkg::RVY || riscv_pkg::RVYHybrid) << 2) |
+      (XLEN'(VECTOR && VECTOR_ADVERTISE) << 21) |
+      (XLEN'(PerfCountersPresent) << 23) | (XLEN'(riscv_pkg::RVY) << 24);
 
   // Output CSRs for trap unit
   assign o_mstatus = mstatus;
@@ -1138,13 +1218,39 @@ module csr_file #(
   logic storage_csr_write;
   for (genvar se = 0; se < 4; se++) begin : gen_mstateen
     localparam logic [XLEN-1:0] Mask =
-        se == 0 ? XLEN'(riscv_pkg::Mstateen0Mask) : XLEN'(riscv_pkg::MstateenMask);
+        se == 0 ? XLEN'(riscv_pkg::Mstateen0Mask) |
+            (XLEN'(riscv_pkg::RVY) << riscv_pkg::StateenTidcBit) : XLEN'(riscv_pkg::MstateenMask);
     assign mstateen_new_value[se] = zicsr_rmw(csr_rmw_keep, csr_rmw_set, mstateen[se]);
     always_ff @(posedge i_clk) begin
       if (i_rst) mstateen[se] <= '0;
       else if (storage_csr_write && (i_csr_address == (riscv_pkg::CsrMstateen0 + 12'(se))))
         mstateen[se] <= mstateen_new_value[se] & Mask;
     end
+  end
+  // RVY: mstateen0.TIDC is in the mask above; sstateen0.TIDC, the only
+  // sstateen bit with storage, is here. While mstateen0.TIDC is zero it
+  // reads zero and a write stores zero. Below M, stidc and utidc need
+  // mstateen0.TIDC, and utidc in U-mode also needs sstateen0.TIDC.
+  logic rvy_sstateen0_tidc;
+  if (riscv_pkg::RVY) begin : gen_rvy_tidc_stateen
+    logic sstateen0_tidc_q;
+    logic [XLEN-1:0] sstateen0_new_value;
+    assign sstateen0_new_value = zicsr_rmw(
+        csr_rmw_keep, csr_rmw_set, XLEN'(rvy_sstateen0_tidc) << riscv_pkg::StateenTidcBit);
+    always_ff @(posedge i_clk) begin
+      if (i_rst) sstateen0_tidc_q <= 1'b0;
+      else if (storage_csr_write && (i_csr_address == riscv_pkg::CsrSstateen0))
+        sstateen0_tidc_q <= sstateen0_new_value[riscv_pkg::StateenTidcBit] &&
+            mstateen[0][riscv_pkg::StateenTidcBit];
+    end
+    assign rvy_sstateen0_tidc = sstateen0_tidc_q && mstateen[0][riscv_pkg::StateenTidcBit];
+    assign o_rvy_tidc_blocked[0] = (gate_priv_is_s || gate_priv_is_u) &&
+        !mstateen[0][riscv_pkg::StateenTidcBit];
+    assign o_rvy_tidc_blocked[1] = o_rvy_tidc_blocked[0] ||
+        (gate_priv_is_u && !rvy_sstateen0_tidc);
+  end else begin : gen_no_rvy_tidc_stateen
+    assign rvy_sstateen0_tidc = 1'b0;
+    assign o_rvy_tidc_blocked = '0;
   end
   assign miselect_new = zicsr_rmw(csr_rmw_keep, csr_rmw_set, XLEN'(miselect_q));
   assign siselect_new = zicsr_rmw(csr_rmw_keep, csr_rmw_set, XLEN'(siselect_q));
@@ -1198,6 +1304,37 @@ module csr_file #(
   assign satp_new_value = zicsr_rmw(csr_rmw_keep, csr_rmw_set, satp);
   assign menvcfg_new_value = zicsr_rmw(csr_rmw_keep, csr_rmw_set, menvcfg);
   assign senvcfg_new_value = zicsr_rmw(csr_rmw_keep, csr_rmw_set, senvcfg);
+
+  // Zyhybrid: menvcfg.Y and senvcfg.Y are stored and reset to zero, and
+  // the effective Y enable follows from them (riscv-priv-integration.adoc,
+  // "Y Enable"): M-mode and Debug Mode always, S-mode with menvcfg.Y, U-mode
+  // with both. A write never changes the enable of the privilege it runs
+  // at: menvcfg is written in M-mode and senvcfg in S-mode or above, and
+  // neither bit gates its own writer's privilege. So the enable changes only
+  // with the privilege or Debug Mode, at a trap, an xRET or a Debug Mode
+  // transition, each of which flushes.
+  if (riscv_pkg::RVYHybrid) begin : gen_rvy_hybrid_envcfg_y
+    logic menvcfg_y_q, senvcfg_y_q;
+    always_ff @(posedge i_clk) begin
+      if (i_rst) begin
+        menvcfg_y_q <= 1'b0;
+        senvcfg_y_q <= 1'b0;
+      end else if (storage_csr_write && (i_csr_address == riscv_pkg::CsrMenvcfg)) begin
+        menvcfg_y_q <= menvcfg_new_value[riscv_pkg::EnvcfgYBit];
+      end else if (storage_csr_write && (i_csr_address == riscv_pkg::CsrSenvcfg)) begin
+        senvcfg_y_q <= senvcfg_new_value[riscv_pkg::EnvcfgYBit];
+      end
+    end
+    assign menvcfg_y = menvcfg_y_q;
+    assign senvcfg_y = senvcfg_y_q;
+`ifdef FROST_RVY_HYBRID
+    assign o_rvy_y_enabled = debug_mode_q || (priv_q == riscv_pkg::PrivM) ||
+        (gate_priv_is_s && menvcfg_y_q) || (gate_priv_is_u && menvcfg_y_q && senvcfg_y_q);
+`endif
+  end else begin : gen_rvy_envcfg_y
+    assign menvcfg_y = riscv_pkg::RVY;
+    assign senvcfg_y = riscv_pkg::RVY;
+  end
   assign stimecmp_new_value = zicsr_rmw(csr_rmw_keep, csr_rmw_set, stimecmp);
   assign mperfsel_new_value = zicsr_rmw(csr_rmw_keep, csr_rmw_set, perf_counter_select);
   // mperfctl reads 0, so its base is 0.
@@ -2148,7 +2285,9 @@ module csr_file #(
         riscv_pkg::CsrMepc: mepc <= {mepc_new_value[XLEN-1:1], 1'b0};  // 2-byte aligned for C ext
         riscv_pkg::CsrMcause: mcause <= mcause_new_value;
         riscv_pkg::CsrMtval: mtval <= mtval_new_value;
-        riscv_pkg::CsrMedeleg: medeleg_q <= medeleg_new_value[15:0] & riscv_pkg::MedelegMask[15:0];
+        riscv_pkg::CsrMedeleg:
+        medeleg_q <= medeleg_new_value[riscv_pkg::MedelegW-1:0] &
+            riscv_pkg::MedelegMaskFull[riscv_pkg::MedelegW-1:0];
         riscv_pkg::CsrMideleg: begin
           mideleg_ssi   <= mideleg_new_value[riscv_pkg::MieSsiBit];
           mideleg_sti   <= mideleg_new_value[riscv_pkg::MieStiBit];
@@ -2191,8 +2330,8 @@ module csr_file #(
           end
         end
         // menvcfg implements FIOM, CBIE, CBCFE, CBZE, PBMTE and STCE, senvcfg
-        // FIOM, CBIE, CBCFE, CBZE and PMM (the rest stays WARL-0); stimecmp is the
-        // full 64-bit compare value.
+        // FIOM, CBIE, CBCFE, CBZE and PMM. RVY handles Y separately.
+        // stimecmp holds the full 64-bit compare value.
         riscv_pkg::CsrMenvcfg: begin
           menvcfg_stce  <= menvcfg_new_value[riscv_pkg::MenvcfgStceBit];
           menvcfg_cbze  <= menvcfg_new_value[riscv_pkg::EnvcfgCbzeBit];
@@ -2299,9 +2438,26 @@ module csr_file #(
     end
   end
   // ddata: the write lands in the debug module's data0/data1 storage.
-  assign o_dbg_data_we = i_csr_write_enable && i_csr_read_enable &&
-      (i_csr_address == riscv_pkg::CsrDdata);
-  assign o_dbg_data_wdata = ddata_new_value[63:0];
+  // With RVY ddata moves a capability (riscv_pkg::DbgDataW). A CSRRW with a
+  // register operand writes the whole of rs1: address, metadata and
+  // capability tag. Every other writing form writes the Zicsr result as an
+  // address with zero metadata and no tag. An access that does not write
+  // (the csrrs xN, ddata, x0 of an abstract register write) leaves the debug
+  // module's data registers alone, so that the words above data1 survive it.
+  if (riscv_pkg::RVY) begin : gen_rvy_dbg_data
+    // The capability tag and the metadata of rs1 (riscv_pkg::yval_t: they sit
+    // above the address, in the order ddata carries them).
+    logic [riscv_pkg::YMetaW:0] dbg_write_cap;
+    assign dbg_write_cap = (i_csr_op == riscv_pkg::CSR_RW) ?
+        i_csr_write_yval[XLEN+riscv_pkg::YMetaW:XLEN] : '0;
+    assign o_dbg_data_we = i_csr_write_enable && i_csr_read_enable && csr_write_intent &&
+        (i_csr_address == riscv_pkg::CsrDdata);
+    assign o_dbg_data_wdata = {dbg_write_cap, ddata_new_value[63:0]};
+  end else begin : gen_no_rvy_dbg_data
+    assign o_dbg_data_we = i_csr_write_enable && i_csr_read_enable &&
+        (i_csr_address == riscv_pkg::CsrDdata);
+    assign o_dbg_data_wdata = ddata_new_value[63:0];
+  end
 
   // Invalidate one cycle after every enabled satp access, including pure
   // reads and Bare-to-Bare writes. For mstatus, invalidate on a change to
@@ -2339,11 +2495,18 @@ module csr_file #(
          ((next_mstatus_mprv != mstatus_mprv) ||
           (mstatus_mprv && (next_mstatus_mpp != mstatus_mpp))))));
 
+  // RVY (Svyrg): a write that changes mstatus.YRGE raises both requests, as
+  // an MPRV change does. Zero without RVY.
+  logic rvy_yrge_flush_d;
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       csr_translation_flush_req_q <= 1'b0;
     end else begin
+`ifdef FROST_RVY
+      csr_translation_flush_req_q <= csr_translation_flush_req_d || rvy_yrge_flush_d;
+`else
       csr_translation_flush_req_q <= csr_translation_flush_req_d;
+`endif
     end
   end
   assign o_csr_translation_flush_req = csr_translation_flush_req_q;
@@ -2373,9 +2536,105 @@ module csr_file #(
           (mstatus_mprv && (next_mstatus_mpp != mstatus_mpp))))));
   always_ff @(posedge i_clk) begin
     if (i_rst) csr_tlb_flush_all_req_q <= 1'b0;
+`ifdef FROST_RVY
+    else csr_tlb_flush_all_req_q <= csr_tlb_flush_all_req_d || rvy_yrge_flush_d;
+`else
     else csr_tlb_flush_all_req_q <= csr_tlb_flush_all_req_d;
+`endif
   end
   assign o_csr_tlb_flush_all_req = csr_tlb_flush_all_req_q;
+
+  // RVY: Svyrg's three mstatus fields (riscv-cheri "Svyrg", the mstatus
+  // fields and their reset). YRGE (bit 59) redefines the capability field of the
+  // PTE; SYRG (60) and UYRG (61) are the capability read generations of
+  // supervisor and user pages. All three are read/write, reset to zero, held
+  // once, and read and written through mstatus and sstatus alike. Trap entry
+  // and the returns leave them alone.
+  //
+  // The walker decides the PTE's reserved bits with YRGE, and a cached leaf
+  // holds bits that mean something else under the other value, so a write
+  // that changes YRGE discards the walk in flight and empties every TLB. The
+  // generations are compared live at each lookup, like SUM and MXR, and need
+  // no flush. The ROB drains and flushes after every mstatus or sstatus
+  // write.
+  logic mmu_yrge_q, mmu_uyrg_q, mmu_syrg_q;
+  if (riscv_pkg::RVYSvyrg) begin : gen_rvy_svyrg
+    logic status_yrge_q, status_syrg_q, status_uyrg_q;
+    logic xstatus_write;
+    logic [XLEN-1:0] xstatus_new_value;
+    assign xstatus_write = (i_csr_address == riscv_pkg::CsrMstatus) ||
+        (i_csr_address == riscv_pkg::CsrSstatus);
+    assign xstatus_new_value = (i_csr_address == riscv_pkg::CsrMstatus) ? mstatus_new_value :
+        sstatus_new_value;
+    always_ff @(posedge i_clk) begin
+      if (i_rst) begin
+        status_yrge_q <= 1'b0;
+        status_syrg_q <= 1'b0;
+        status_uyrg_q <= 1'b0;
+        mmu_yrge_q <= 1'b0;
+        mmu_uyrg_q <= 1'b0;
+        mmu_syrg_q <= 1'b0;
+      end else begin
+        if (status_csr_write && xstatus_write) begin
+          status_yrge_q <= xstatus_new_value[riscv_pkg::MstatusYrgeBit];
+          status_syrg_q <= xstatus_new_value[riscv_pkg::MstatusSyrgBit];
+          status_uyrg_q <= xstatus_new_value[riscv_pkg::MstatusUyrgBit];
+        end
+        mmu_yrge_q <= status_yrge_q;
+        mmu_uyrg_q <= status_uyrg_q;
+        mmu_syrg_q <= status_syrg_q;
+      end
+    end
+    always_comb begin
+      rvy_xstatus_bits = '0;
+      rvy_xstatus_bits[riscv_pkg::MstatusYrgeBit] = status_yrge_q;
+      rvy_xstatus_bits[riscv_pkg::MstatusSyrgBit] = status_syrg_q;
+      rvy_xstatus_bits[riscv_pkg::MstatusUyrgBit] = status_uyrg_q;
+    end
+    assign rvy_yrge_flush_d = i_csr_write_enable && i_csr_read_enable && xstatus_write &&
+        (xstatus_new_value[riscv_pkg::MstatusYrgeBit] != status_yrge_q);
+`ifdef FORMAL
+    // formal/csr_file_rvy.sby: both views show the three fields, a write of
+    // either view stores what it wrote, nothing else changes them, and a
+    // YRGE change is followed by both translation requests.
+    logic f_y_past_valid = 1'b0;
+    always_ff @(posedge i_clk) begin
+      f_y_past_valid <= 1'b1;
+      if (f_y_past_valid && !i_rst) begin
+        p_rvy_svyrg_views :
+        assert (mstatus[61:59] == {status_uyrg_q, status_syrg_q, status_yrge_q} &&
+                sstatus[61:59] == mstatus[61:59]);
+        if (!$past(i_rst)) begin
+          if ($past(status_csr_write && xstatus_write)) begin
+            p_rvy_svyrg_write : assert (mstatus[61:59] == $past(xstatus_new_value[61:59]));
+          end else begin
+            p_rvy_svyrg_hold : assert ($stable(mstatus[61:59]));
+          end
+          if (mstatus[59] != $past(mstatus[59])) begin
+            p_rvy_yrge_change_flushes :
+            assert (o_csr_translation_flush_req && o_csr_tlb_flush_all_req);
+          end
+          p_rvy_mmu_copy :
+          assert ({o_mmu_uyrg, o_mmu_syrg, o_mmu_yrge} == $past(mstatus[61:59]));
+          c_rvy_yrge_set : cover (mstatus[59] && !$past(mstatus[59]));
+          c_rvy_generations : cover (mstatus[61:59] == 3'b111);
+          c_rvy_sstatus_write :
+          cover ($past(status_csr_write && (i_csr_address == riscv_pkg::CsrSstatus)) &&
+                 mstatus[60] && !$past(mstatus[60]));
+        end
+      end
+    end
+`endif
+  end else begin : gen_no_rvy_svyrg
+    assign rvy_xstatus_bits = '0;
+    assign rvy_yrge_flush_d = 1'b0;
+    assign mmu_yrge_q = 1'b0;
+    assign mmu_uyrg_q = 1'b0;
+    assign mmu_syrg_q = 1'b0;
+  end
+  assign o_mmu_yrge = mmu_yrge_q;
+  assign o_mmu_uyrg = mmu_uyrg_q;
+  assign o_mmu_syrg = mmu_syrg_q;
 
   // The data-translation state bundle (see the port comment for why its
   // one-cycle delay is safe). Effective data privilege honors MPRV.
@@ -2384,6 +2643,14 @@ module csr_file #(
 
   logic translation_active_q, mmu_sum_q, mmu_mxr_q, mmu_eff_priv_u_q;
   riscv_pkg::pm_mode_t mmu_pm_mode_q;
+  // RVY: Capability Pointer Mode ignores PMM. The mode registered here meets
+  // the pointer mode's own register (rvy_pcc), so the two change together.
+  logic pm_pointer_mode;
+`ifdef FROST_RVY_HYBRID
+  assign pm_pointer_mode = i_rvy_int_mode_next;
+`else
+  assign pm_pointer_mode = 1'b1;
+`endif
   logic [SatpAsidBits-1:0] mmu_asid_q;
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
@@ -2400,7 +2667,7 @@ module csr_file #(
       mmu_eff_priv_u_q <= (eff_data_priv == riscv_pkg::PrivU);
       // Ordinary CSR serialization can release store allocation on this
       // edge. Capture a written PMM together with its architectural field.
-      mmu_pm_mode_q <= ((eff_data_priv == riscv_pkg::PrivU) && !mstatus_mxr) ?
+      mmu_pm_mode_q <= ((eff_data_priv == riscv_pkg::PrivU) && !mstatus_mxr && pm_pointer_mode) ?
           ((storage_csr_write && (i_csr_address == riscv_pkg::CsrSenvcfg)) ?
             riscv_pkg::pmm_warl(
           senvcfg_new_value[riscv_pkg::EnvcfgPmmLsb+:2], senvcfg_pmm
@@ -2752,14 +3019,94 @@ module csr_file #(
     csr_read_data_comb = csr_read_data_comb | vec_read_value;
   end
 
-  logic [XLEN-1:0] csr_read_data_reg;
+  // ==========================================================================
+  // RVY capability CSRs
+  // ==========================================================================
+  // With RVY the code-pointer CSRs (mtvec, stvec, mepc, sepc, dpc) and the
+  // scratch CSRs (mscratch, sscratch, dscratch0, dscratch1) are capabilities.
+  // Their address halves are the XLEN registers above, with upstream's WARL
+  // rules; rvy_csr_caps holds the rest of each (metadata, derived fields and
+  // capability tag), the thread identifier capabilities mtidc, stidc and
+  // utidc, and the read-only debug root drootc with its selector. It also
+  // forms the capability a read of ddata returns from the metadata and tag
+  // the debug module presents. It follows
+  // the write arms of the address registers: a CSR instruction's write, then
+  // the trap entry that saves the PCC to sepc, mepc or dpc.
+  //
+  // rvy_read_value is the value a CSR instruction reads with RVY: a
+  // capability CSR's whole capability and, for every other CSR, the XLEN
+  // value with zero metadata and no capability tag. Without RVY it has no
+  // driver, and each use is under a constant riscv_pkg::RVY test.
+  logic [riscv_pkg::ValW-1:0] rvy_read_value;
+  if (riscv_pkg::RVY) begin : gen_rvy_csrs
+    rvy_csr_caps u_rvy_csr_caps (
+        .i_clk,
+        .i_rst,
+        .i_storage_csr_write(storage_csr_write),
+        .i_debug_csr_write(debug_csr_write),
+        .i_csr_write_intent(csr_write_intent),
+        .i_csr_address,
+        .i_csr_op,
+        .i_csr_write_yval,
+        .i_head_csr_address(i_rvy_head_csr_address),
+        .i_head_csr_op(i_rvy_head_csr_op),
+        .i_head_csr_yval(i_rvy_head_csr_yval),
+        .i_fetch_translation_active(fetch_translation_active_q),
+        .i_mtvec(mtvec),
+        .i_stvec(stvec),
+        .i_mepc(mepc),
+        .i_sepc(sepc),
+        .i_dpc(dpc),
+        .i_mscratch(mscratch),
+        .i_sscratch(sscratch),
+        .i_dscratch0(dscratch0),
+        .i_dscratch1(dscratch1),
+        .i_trap_save_m,
+        .i_trap_save_s,
+        .i_trap_enter_d,
+        .i_trap_pc,
+        .i_pcc(i_rvy_pcc),
+        .i_pcc_addr(i_rvy_pcc_addr),
+        .i_dbg_data_cap(i_dbg_data[riscv_pkg::DbgDataW-1:XLEN]),
+        .i_csr_read_enable,
+        .i_csr_read_addr(csr_read_data_comb |
+                         (XLEN'(i_csr_read_enable && (i_csr_address == riscv_pkg::CsrSstateen0) &&
+                                rvy_sstateen0_tidc) << riscv_pkg::StateenTidcBit)),
+        .o_csr_read_value(rvy_read_value),
+        .o_mtvec_cap(o_rvy_mtvec_cap),
+        .o_stvec_cap(o_rvy_stvec_cap),
+        .o_mepc_cap(o_rvy_mepc_cap),
+        .o_sepc_cap(o_rvy_sepc_cap),
+        .o_dpc_cap(o_rvy_dpc_cap)
+`ifdef FROST_RVY_HYBRID
+        ,
+        .i_int_mode(i_rvy_int_mode),
+        .o_ddc_acc(o_rvy_ddc_acc),
+        .o_ddc_yauth(o_rvy_ddc_yauth),
+        .o_ddc_settling(o_rvy_ddc_settling),
+        .i_debug_mode(debug_mode_q),
+        .i_dret(i_dret_taken),
+        .i_modesw_commit(i_rvy_modesw_commit),
+        .i_modesw_int(i_rvy_modesw_int),
+        .o_drootc_int(o_rvy_drootc_int)
+`endif
+    );
+  end else begin : gen_no_rvy_csrs
+    assign o_rvy_mtvec_cap = '0;
+    assign o_rvy_stvec_cap = '0;
+    assign o_rvy_mepc_cap  = '0;
+    assign o_rvy_sepc_cap  = '0;
+    assign o_rvy_dpc_cap   = '0;
+  end
+
+  logic [riscv_pkg::ValW-1:0] csr_read_data_reg;
 
   always_ff @(posedge i_clk) begin
-    csr_read_data_reg <= csr_read_data_comb;
+    csr_read_data_reg <= riscv_pkg::RVY ? rvy_read_value : riscv_pkg::ValW'(csr_read_data_comb);
   end
 
   assign o_csr_read_data = csr_read_data_reg;
-  assign o_csr_read_data_comb = csr_read_data_comb;
+  assign o_csr_read_data_comb = riscv_pkg::RVY ? rvy_read_value[XLEN-1:0] : csr_read_data_comb;
   assign o_perf_counter_select = perf_counter_select[7:0];
   assign o_perf_cache_previous_select = perf_cache_previous_select;
   assign o_perf_snapshot_capture = PerfCountersPresent && i_csr_write_enable &&
@@ -3039,6 +3386,8 @@ module csr_file #(
           mstatus_mprv ? mstatus_mpp : priv_q
       ) == riscv_pkg::PrivU) && !$past(
           mstatus_mxr
+      ) && $past(
+          pm_pointer_mode
       )) ? senvcfg_pmm : 2'b00));
       p_pm_mode_not_reserved : assert (o_mmu_pm_mode != 2'b01);
       p_pmm_not_reserved : assert (senvcfg_pmm != 2'b01);
@@ -3383,6 +3732,42 @@ module csr_file #(
       // mepc alignment: bit 0 always clear (2-byte aligned for C extension).
       p_mepc_aligned : assert (mepc[0] == 1'b0);
       p_dpc_aligned : assert (dpc[0] == 1'b0);
+      // RVY (formal/csr_file_rvy.sby): menvcfg.Y and senvcfg.Y are read-only
+      // one, and there is no pointer masking, so senvcfg.PMM is read-only
+      // zero and the data path's mode stays off. With Zyhybrid PMM is
+      // implemented (p_pm_mode_exact) and Capability Pointer Mode ignores it.
+      if (riscv_pkg::RVY && !riscv_pkg::RVYHybrid) begin
+        p_rvy_envcfg_y :
+        assert (menvcfg[riscv_pkg::EnvcfgYBit] && senvcfg[riscv_pkg::EnvcfgYBit]);
+        p_rvy_pmm_zero :
+        assert ((senvcfg[riscv_pkg::EnvcfgPmmLsb+:2] == riscv_pkg::EnvcfgPmmOff) &&
+                (o_mmu_pm_mode == riscv_pkg::EnvcfgPmmOff));
+      end
+      if (riscv_pkg::RVY) begin
+        // Writes cannot change Y or the C bit selected by the build.
+        // V follows advertisement and X follows the profiling counters.
+        if (i_csr_read_enable && (i_csr_address == riscv_pkg::CsrMisa))
+          p_rvy_misa_y :
+          assert (o_csr_read_data_comb == ((riscv_pkg::RVYHybrid ?
+                                           64'h8000_0000_0114_112F : 64'h8000_0000_0114_112B) |
+                                           (64'(VECTOR && VECTOR_ADVERTISE) << 21) |
+                                           (64'(PerfCountersPresent) << 23)));
+        // A CSR that is not a capability reads with zero metadata and no
+        // capability tag: the address half is the whole value.
+        if ((i_csr_address != riscv_pkg::CsrMtvec) && (i_csr_address != riscv_pkg::CsrStvec) &&
+            (i_csr_address != riscv_pkg::CsrMepc) && (i_csr_address != riscv_pkg::CsrSepc) &&
+            (i_csr_address != riscv_pkg::CsrMscratch) &&
+            (i_csr_address != riscv_pkg::CsrSscratch) && (i_csr_address != riscv_pkg::CsrDpc) &&
+            (i_csr_address != riscv_pkg::CsrDscratch0) &&
+            (i_csr_address != riscv_pkg::CsrDscratch1) &&
+            (i_csr_address != riscv_pkg::CsrMtidc) && (i_csr_address != riscv_pkg::CsrStidc) &&
+            (i_csr_address != riscv_pkg::CsrUtidc) && (i_csr_address != riscv_pkg::CsrDrootc) &&
+`ifdef FROST_RVY_HYBRID
+            (i_csr_address != riscv_pkg::CsrDdc) && (i_csr_address != riscv_pkg::CsrDddc) &&
+`endif
+            (i_csr_address != riscv_pkg::CsrDdata))
+          p_rvy_scalar_csr_read : assert (riscv_pkg::val_is_scalar(rvy_read_value));
+      end
       p_dcsr_prv_valid : assert (dcsr_prv != 2'b10);
 
       // SD (mstatus top bit) is set while FS or VS is Dirty, and the
@@ -3510,7 +3895,7 @@ module csr_file #(
       p_sie_view_masked : assert ((sie_view & ~mideleg) == '0);
       p_sip_view_masked : assert ((sip_view & ~mideleg) == '0);
       // Delegation registers honor their WARL masks.
-      p_medeleg_warl : assert ((XLEN'(medeleg_q) & ~riscv_pkg::MedelegMask) == '0);
+      p_medeleg_warl : assert ((XLEN'(medeleg_q) & ~riscv_pkg::MedelegMaskFull) == '0);
       p_mideleg_warl : assert ((mideleg & ~riscv_pkg::MidelegMask) == '0);
       // sepc/stvec keep the same alignment invariants as mepc/mtvec.
       p_sepc_aligned : assert (sepc[0] == 1'b0);
@@ -4128,7 +4513,8 @@ module csr_file #(
         riscv_pkg::CsrMcause: f_old_mcause <= csr_new_value;
         riscv_pkg::CsrMtval: f_old_mtval <= csr_new_value;
         riscv_pkg::CsrMedeleg:
-        f_old_medeleg_q <= csr_new_value[15:0] & riscv_pkg::MedelegMask[15:0];
+        f_old_medeleg_q <= csr_new_value[riscv_pkg::MedelegW-1:0] &
+            riscv_pkg::MedelegMaskFull[riscv_pkg::MedelegW-1:0];
         riscv_pkg::CsrMideleg: begin
           f_old_mideleg_ssi   <= csr_new_value[riscv_pkg::MieSsiBit];
           f_old_mideleg_sti   <= csr_new_value[riscv_pkg::MieStiBit];
@@ -4176,8 +4562,8 @@ module csr_file #(
           end
         end
         // menvcfg implements FIOM, CBIE, CBCFE, CBZE, PBMTE and STCE, senvcfg
-        // FIOM, CBIE, CBCFE, CBZE and PMM (the rest stays WARL-0); stimecmp is the
-        // full 64-bit compare value.
+        // FIOM, CBIE, CBCFE, CBZE and PMM. RVY handles Y separately.
+        // stimecmp holds the full 64-bit compare value.
         riscv_pkg::CsrMenvcfg: begin
           f_old_menvcfg_stce  <= csr_new_value[riscv_pkg::MenvcfgStceBit];
           f_old_menvcfg_cbze  <= csr_new_value[riscv_pkg::EnvcfgCbzeBit];

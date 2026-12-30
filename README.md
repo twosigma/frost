@@ -8,9 +8,11 @@ with DDR and the MMU off, using tuned flags and a CoreMark branch profile. Its
 best score on Debian Linux is 6.41.
 
 It implements RV64GCB with machine, supervisor, and user modes and Sv39 virtual
-memory. The X3 configuration adds V with VLEN 256. The VCU118 defaults to
-scalar. Its optional `--vector` build accepts `--vlen` 128, 256, or 512 and
-defaults to 256. The AMD Alveo X3522PV configuration boots Debian 13 with
+memory. The board builds add V with VLEN 256 and the RVY (CHERI) capability
+instructions with Zyhybrid: the hart leaves reset in integer pointer mode,
+where existing software runs unchanged. `--no-rvy` builds without RVY (see the
+[FPGA guide](fpga/README.md#rvy-design)). The VCU118 build accepts `--vlen`
+128, 256, or 512. The AMD Alveo X3522PV configuration boots Debian 13 with
 Debian's unmodified riscv64 kernel, mounting its root filesystem over NFS
 through its own 10 Gigabit Ethernet NIC.
 
@@ -335,7 +337,7 @@ controls how many elements can run together at a given VLEN.
 | **Smaia, Ssaia** | AIA CSRs and machine/supervisor IMSIC files with 63 identities |
 | **Smstateen, Ssstateen** | Machine state-enable controls for supervisor environment, AIA and state-enable CSRs; `sstateen0`-`3` are read-only zero |
 | **Sscofpmf**     | HPM counter overflow (OF, `scountovf`, local counter-overflow interrupt 13) and MINH/SINH/UINH privilege filtering on counters 3..10 |
-| **Ssnpm**        | With MXR clear, `senvcfg.PMM` selects PMLEN 0, 7 or 16 for effective U-mode data accesses, including MPRV with MPP=U. Scalar loads, stores, AMOs, LR/SC, CBOs and vector element accesses replace the top PMLEN address bits by sign extension under Sv39 or zeros under Bare. MXR disables masking. Instruction fetch ignores PMM. |
+| **Ssnpm**        | With MXR clear, `senvcfg.PMM` selects PMLEN 0, 7 or 16 for effective U-mode data accesses, including MPRV with MPP=U. Scalar loads, stores, AMOs, LR/SC, CBOs and vector element accesses replace the top PMLEN address bits by sign extension under Sv39 or zeros under Bare. MXR disables masking. Instruction fetch ignores PMM. In the hybrid RVY build it applies in integer pointer mode only, ahead of the `ddc` check; the purecap RVY build has no pointer masking and `senvcfg.PMM` reads zero. |
 | **Supm**         | U-mode pointer masking supplied by Ssnpm and exposed by the pinned Debian 7.3 Linux kernel (`CONFIG_RISCV_ISA_SUPM`) through `prctl(PR_SET_TAGGED_ADDR_CTRL)` |
 | **Sstvala**      | An illegal-instruction exception writes the faulting instruction's bits to `mtval` or `stval`, a compressed instruction's 16 bits zero-extended; an instruction or data access, misaligned or page fault, a failed bus response included, writes the faulting virtual address |
 | **Ssu64xl**      | UXLEN is 64: `mstatus.UXL` and `sstatus.UXL` read 2 and cannot change |

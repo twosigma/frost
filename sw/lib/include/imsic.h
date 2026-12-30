@@ -19,6 +19,7 @@
 #define IMSIC_H
 
 #include "csr.h"
+#include "pointer.h"
 #include <stdint.h>
 
 #define IMSIC_M_BASE 0x48000000ul
@@ -62,6 +63,6 @@ static inline unsigned long imsic_claim(unsigned int level)
 static inline void imsic_send(unsigned int level, unsigned int hart, uint32_t id)
 {
     uintptr_t base = level ? IMSIC_S_BASE : IMSIC_M_BASE;
-    *(volatile uint32_t *) (base + 0x1000ul * hart) = id;
+    *(volatile uint32_t *) frost_mmio(base + 0x1000ul * hart, 4) = id;
 }
 #endif

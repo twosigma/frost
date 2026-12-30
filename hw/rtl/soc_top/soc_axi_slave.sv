@@ -27,7 +27,20 @@ module soc_axi_slave #(
     parameter longint unsigned DDR_BASE = riscv_pkg::DdrBase,
     parameter longint unsigned DDR_BYTES = riscv_pkg::DdrCapacityBytes,
     parameter bit LOCAL_USER_ENABLE = 1'b0,
-    parameter int unsigned MEM_SIZE_BYTES = 2 ** riscv_pkg::LowBramAddrBits
+    parameter int unsigned MEM_SIZE_BYTES = 2 ** riscv_pkg::LowBramAddrBits,
+    // RVY: the low DATA_BYTES/16 bits of WUSER and RUSER are the capability
+    // tags of a DDR line (bit g for the granule at byte 16g) and pass between
+    // the CPU port and the DDR port. Local transactions carry none. 0 builds
+    // none of this; USER_BITS must cover the tag bits when it is set.
+    parameter bit RVY = 1'b0,
+    // RVY: the local port serves a capability-width access, one aligned
+    // 16-byte beat (AxSIZE 4), to the first LOCAL_CAP_BYTES bytes of the
+    // address space (FROST's low block RAM) and to nowhere else. Its tag is
+    // the WUSER or RUSER bit of the granule's lane. Every other 16-byte local
+    // request stays an error, as all are with 0, which builds none of this;
+    // USER_BITS must cover the tag bits when it is not 0.
+    parameter longint unsigned LOCAL_CAP_BYTES = 0,
+    localparam int unsigned Granules = DATA_BYTES >= 16 ? DATA_BYTES / 16 : 1
 ) (
     input  logic                                 i_clk,
     input  logic                                 i_axi_rst,
@@ -118,7 +131,18 @@ module soc_axi_slave #(
     input  logic [             DATA_BYTES*8-1:0] i_ddr_axi_rdata,
     input  logic [                          1:0] i_ddr_axi_rresp,
     input  logic                                 i_ddr_axi_rlast,
-    output logic [                USER_BITS-1:0] o_local_user
+    output logic [                USER_BITS-1:0] o_local_user,
+    // RVY: a DDR write's tags and a DDR read's tags.
+    output logic [                 Granules-1:0] o_ddr_axi_wuser,
+    input  logic [                 Granules-1:0] i_ddr_axi_ruser = '0,
+    // RVY (LOCAL_CAP_BYTES): the upper dword, its strobes and the tag of a
+    // 16-byte capability write beside o_local_wdata and o_local_wstrb, and
+    // the tag of a 16-byte read beside i_local_resp_rdata, whose low 128
+    // bits are then the granule.
+    output logic [                         63:0] o_local_wdata_hi,
+    output logic [                          7:0] o_local_wstrb_hi,
+    output logic                                 o_local_wtag,
+    input  logic                                 i_local_resp_rtag = 1'b0
 );
   localparam int unsigned OffsetBits = $clog2(DATA_BYTES);
   // CPU and local peers cancel on the shared reset edge and resume after
@@ -148,6 +172,35 @@ module soc_axi_slave #(
       .i_ready(w_ready),
       .o_payload({w_data, w_strb, w_last})
   );
+  // RVY: WUSER, a beat's capability tags, is held with the beat, in a skid
+  // that takes and gives up beats on the same handshakes. Every use of a
+  // beat reads the skids' outputs: the raw W channel may show a later beat.
+  logic [USER_BITS-1:0] w_user;
+  if (RVY || LOCAL_CAP_BYTES != 0) begin : gen_w_user
+    logic w_user_ready, w_user_valid;
+    axi_channel_skid #(
+        .WIDTH(USER_BITS)
+    ) w_user_skid (
+        .i_clk,
+        .i_rst(i_axi_rst),
+        .i_valid(i_axi_wvalid),
+        .o_ready(w_user_ready),
+        .i_payload(i_axi_wuser),
+        .o_valid(w_user_valid),
+        .i_ready(w_ready),
+        .o_payload(w_user)
+    );
+`ifndef SYNTHESIS
+    logic w_reset_seen_q = 1'b0;
+    always @(posedge i_clk) begin
+      if (i_axi_rst) w_reset_seen_q <= 1'b1;
+      if (w_reset_seen_q && !i_axi_rst)
+        p_w_user_with_beat : assert (w_user_valid == w_valid && w_user_ready == o_axi_wready);
+    end
+`endif
+  end else begin : gen_no_w_user
+    assign w_user = '0;
+  end
 
   // Decode the head offer. Keep the local read queue behind this skid so
   // a DDR read can still pass a waiting local read. Unused attributes are
@@ -216,14 +269,29 @@ module soc_axi_slave #(
   assign ar_in.addr = ar_addr;
   assign ar_in.size = ar_size;
   assign ar_in.prot = ar_prot;
-  assign ar_in.bad  = ar_ddr || ar_len != 0 || ar_lock || (ar_size > 3 && !normal_instruction_line);
-  assign local_ar   = ar_valid_q ? ar_head_q : ar_in;
+  // RVY: an aligned 16-byte data access inside the capability window. Each
+  // use is written with CapWindow so that it folds away without one.
+  localparam bit CapWindow = LOCAL_CAP_BYTES != 0;
+  logic cap_ar, cap_aw;
+  if (LOCAL_CAP_BYTES != 0) begin : gen_local_cap_decode
+    assign cap_ar = ar_size == 4 && ar_addr[3:0] == 0 && !ar_prot[2] &&
+        64'(ar_addr) < LOCAL_CAP_BYTES;
+    assign cap_aw = i_axi_awsize == 4 && i_axi_awaddr[3:0] == 0 && !i_axi_awprot[2] &&
+        64'(i_axi_awaddr) < LOCAL_CAP_BYTES;
+  end else begin : gen_no_local_cap_decode
+    assign cap_ar = 1'b0;
+    assign cap_aw = 1'b0;
+  end
+  assign ar_in.bad  = ar_ddr || ar_len != 0 || ar_lock ||
+      (ar_size > 3 && !normal_instruction_line && !(CapWindow && cap_ar));
+  assign local_ar = ar_valid_q ? ar_head_q : ar_in;
   wire [ID_BITS-1:0] local_aw_id = aw_valid_q ? aw_id_q : i_axi_awid;
   wire [ADDR_WIDTH-1:0] local_aw_addr = aw_valid_q ? aw_addr_q : i_axi_awaddr;
   wire [2:0] local_aw_size = aw_valid_q ? aw_size_q : i_axi_awsize;
   wire [2:0] local_aw_prot = aw_valid_q ? aw_prot_q : i_axi_awprot;
+
   wire local_aw_bad = aw_valid_q ? aw_bad_q : (aw_ddr && !aw_ddr_ok) ||
-      i_axi_awlen != 0 || (!aw_ddr && i_axi_awsize > 3) || i_axi_awlock;
+      i_axi_awlen != 0 || (!aw_ddr && i_axi_awsize > 3 && !(CapWindow && cap_aw)) || i_axi_awlock;
   assign can_read = (ar_valid_q || fresh_local_ar) && !local_r_valid_q;
   assign can_write = local_aw_valid && w_valid && !local_b_valid_q;
   // Once presented, a local request keeps its owner through backpressure,
@@ -291,7 +359,50 @@ module soc_axi_slave #(
   assign o_axi_rresp =
       r_local ? (local_r_valid_q ? local_r_status_q : i_local_resp_status) : i_ddr_axi_rresp;
   assign o_axi_rlast = r_local ? 1'b1 : i_ddr_axi_rlast;
-  assign o_axi_ruser = '0;
+  // RVY: the tag of a local 16-byte read, on the lane of its granule.
+  logic [USER_BITS-1:0] local_r_user;
+  if (RVY) begin : gen_ctag
+    // The W beat's tags come from the skid with its data (w_user). The R
+    // beat passes through combinationally with its data, so its tags do
+    // too. A local read returns no tag but that of a capability-width read
+    // of the capability window.
+    assign o_ddr_axi_wuser = w_user[Granules-1:0];
+    assign o_axi_ruser = r_local ? local_r_user : USER_BITS'(i_ddr_axi_ruser);
+  end else begin : gen_no_ctag
+    assign o_ddr_axi_wuser = '0;
+    if (LOCAL_CAP_BYTES != 0) begin : gen_local_ruser
+      assign o_axi_ruser = r_local ? local_r_user : '0;
+    end else begin : gen_no_ruser
+      assign o_axi_ruser = '0;
+    end
+  end
+  if (LOCAL_CAP_BYTES != 0) begin : gen_local_cap
+    // The write's upper dword and tag are those of the granule that holds
+    // the addressed dword; the local side uses them only for a request it
+    // accepts as a capability access. The read's tag is taken with its
+    // data, only from an OKAY response, and buffered with it.
+    logic [USER_BITS-1:0] local_r_user_q;
+    wire [OffsetBits-5:0] aw_granule = local_aw_addr[OffsetBits-1:4];
+    wire [OffsetBits-5:0] r_granule = local_dword_q[OffsetBits-4:1];
+    wire [USER_BITS-1:0] local_reply_user =
+        USER_BITS'(i_local_resp_rtag && i_local_resp_status == 2'b00) << r_granule;
+    assign o_local_wdata_hi = 64'(w_data >> {aw_granule, 7'b1000000});
+    assign o_local_wstrb_hi = 8'(w_strb >> {aw_granule, 4'b1000});
+    assign o_local_wtag = w_user[aw_granule];
+    always_ff @(posedge i_clk)
+      if (!i_axi_rst && local_resp_fire && !local_write_q)
+        local_r_user_q <= local_reply_user;
+    assign local_r_user = local_r_valid_q ? local_r_user_q : local_reply_user;
+  end else begin : gen_no_local_cap
+    assign o_local_wdata_hi = '0;
+    assign o_local_wstrb_hi = '0;
+    assign o_local_wtag = 1'b0;
+    assign local_r_user = '0;
+  end
+  initial begin
+    if (LOCAL_CAP_BYTES != 0 && (DATA_BYTES < 16 || USER_BITS < Granules))
+      $fatal(1, "soc_axi_slave: a capability window needs a tag bit per 16 bytes in USER_BITS");
+  end
   assign o_ddr_axi_rready = !i_axi_rst && active_q && !r_local && i_axi_rready;
   assign o_axi_bvalid = active_q && (b_local ? local_b_available : i_ddr_axi_bvalid);
   assign o_axi_bid =
@@ -334,7 +445,7 @@ module soc_axi_slave #(
         aw_prot_q <= i_axi_awprot;
         aw_ddr_q <= aw_ddr_ok;
         aw_bad_q <= (aw_ddr && !aw_ddr_ok) || i_axi_awlen != 0 ||
-            (!aw_ddr && i_axi_awsize > 3) || i_axi_awlock;
+            (!aw_ddr && i_axi_awsize > 3 && !(CapWindow && cap_aw)) || i_axi_awlock;
       end
       if (o_ddr_axi_awvalid && i_ddr_axi_awready) aw_sent_q <= 1'b1;
       if (o_ddr_axi_wvalid && i_ddr_axi_wready) w_sent_q <= 1'b1;

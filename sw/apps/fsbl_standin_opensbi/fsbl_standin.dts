@@ -1,0 +1,46 @@
+// Copyright (c) 2026 John Goodacre.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Stand-in for the device tree partition of the FSBL test image
+// (hw/sim/native/flash_boot.py): a valid flattened tree of a few hundred bytes. Only
+// its presence at a1 is checked (fsbl_standin_opensbi.S); nothing reads its
+// contents after the packer (fpga/flash/make_flash_image.py), which wants the
+// memory bank and a CPU without V. The bank ends below an RVY build's tag table.
+
+/dts-v1/;
+
+/ {
+	#address-cells = <2>;
+	#size-cells = <2>;
+	compatible = "frost,fsbl-standin";
+	model = "FROST FSBL test image stand-in";
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu@0 {
+			device_type = "cpu";
+			reg = <0>;
+			compatible = "riscv";
+			riscv,isa-base = "rv64i";
+			riscv,isa-extensions = "i", "m", "a", "f", "d", "c";
+		};
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x0 0x80000000 0x0 0x7f000000>;
+	};
+};

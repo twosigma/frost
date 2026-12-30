@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_vec_head_mutation.py::test_vec_head_rvy_proof_rejects_mutation[tile_element_check]": {
+    "seconds": 124.0,
+    "source": "local-rvy-vector-head"
+  }
+}

@@ -22,8 +22,16 @@ privilege levels, including delegated interrupts in S-mode.
 The Sstc tests race a timer compare write against HPM counter overflow.
 
 Usage: ``./scripts/frost.py cocotb directed_traps``.
+
+The RVY warm reset cases use the core's reset parameters. To exercise the
+four settings, append the following to FROST_VERILATOR_EXTRA_ARGS with L
+and A each set to 0 or 1 alongside +define+FROST_RVY=1:
+
+    +define+TEST_RESET_LEAVES=L +define+TEST_RESET_ASYNC_SET=A
+    ../verif/cocotb_tests/cpu_ooo/cpu_reset_leaves.sv
 """
 
+import os
 from dataclasses import dataclass
 from random import Random
 from types import SimpleNamespace
@@ -33,17 +41,32 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge
 
-from config import MASK32, MASK_XLEN, NOP_INSTRUCTION, PIPELINE_DEPTH, XLEN
+from cocotb_tests.clock_start import start_clock_low
+from config import (
+    MASK32,
+    MASK_XLEN,
+    NOP_INSTRUCTION,
+    PIPELINE_DEPTH,
+    RVY,
+    RVY_HYBRID,
+    RVY_TAG_TABLE,
+    XLEN,
+    pma_cached_limit,
+)
 from encoders.op_tables import I_ALU
 from models.memory_model import MemoryModel
+from models.rvy_cap_model import ROOT_META
 from cocotb_tests.test_helpers import DUTInterface, read_port_ram_entry
 from cocotb_tests.test_state import TestState
 from cocotb_tests.test_common import (
     EVENT_WAIT_BUDGET_CYCLES,
     TestConfig,
     execute_nop,
+    feed_instructions,
     wait_for_int_reg_commit,
 )
+from cocotb_tests.rvy_pointers import rvy_pointer_instructions
+from models.rvy_cap_model import pack as rvy_pack
 
 
 # cpu_tb ties i_boot_addr to zero. Retire 32-bit NOPs during reset
@@ -52,6 +75,10 @@ _BOOT_PC = 0
 _PROGRAM_PC = 0x480
 _MTVEC = 0x1000
 _FFLAGS = 0x001
+# RVY purecap leaves reset in Capability Pointer Mode: a code pointer written
+# whole to mtvec or mepc, and a load's base, must be a capability. The hybrid
+# build leaves reset in Integer Pointer Mode, where the addresses serve.
+_CAP_MODE = RVY and not RVY_HYBRID
 
 
 class _ProgramTrace:
@@ -100,7 +127,9 @@ class _ProgramTrace:
         assert pc not in self.words
         self.words[pc] = word
         if rd or fp:
-            self.writes[pc] = (fp, rd, value & MASK_XLEN)
+            # RVY: a capability result is checked whole at the write port.
+            whole = RVY and not fp and value > MASK_XLEN
+            self.writes[pc] = (fp, rd, value if whole else value & MASK_XLEN)
         self.pc += 4
         return pc
 
@@ -108,6 +137,19 @@ class _ProgramTrace:
         """Place a signed 12-bit ADDI marker."""
         assert -2048 <= value < 2048
         return self.emit(I_ALU["addi"][0](rd, 0, value), rd, value)
+
+    def pointers(self, root: int, regs: dict[int, int]) -> None:
+        """RVY purecap: make each register, holding its address, a pointer.
+
+        The sequence of rvy_pointer_instructions; root is overwritten. Nothing
+        is placed in the other builds.
+        """
+        if not _CAP_MODE:
+            return
+        auipc, *yaddrw = rvy_pointer_instructions(root, tuple(regs))
+        self.emit(auipc, root, rvy_pack(self.pc))
+        for word, (reg, addr) in zip(yaddrw, regs.items(), strict=True):
+            self.emit(word, reg, rvy_pack(addr))
 
     def pad(self, count: int) -> None:
         """Unmapped words are NOPs and must still retire in order."""
@@ -142,7 +184,7 @@ class _ProgramTrace:
             # result reaches the write port one cycle later than other data.
             csr = (self.words[pc] & 0x7F) == 0x73
             if not csr:
-                assert int(port.value.value) == expected[2], (pc, expected)
+                assert int(port.value.value) == expected[2] & MASK_XLEN, (pc, expected)
             due = (self.cycle + (2 if csr else 1), slot)
             assert due not in self.pending
             self.pending[due] = expected
@@ -223,6 +265,56 @@ class _ProgramTrace:
         self.redirect(handler)
 
 
+if _CAP_MODE:
+
+    @cocotb.test()
+    async def test_directed_rvy_bounded_memory(dut: Any) -> None:
+        """Bounds take priority over alignment at retirement and preserve mtval."""
+        from encoders.instruction_encode import CSRAddress
+        from encoders.op_tables import CSRS
+
+        config = TestConfig()
+        interface = DUTInterface(dut)
+        start_clock_low(dut, config.clock_period_ns)
+        # Set bounds [0x5000, 0x5020) in a0. Each access starts on the
+        # last byte. The next instruction is a legal byte store there via
+        # the original pointer. Neither instruction may write memory.
+        base = 0x5000
+        meta = ROOT_META | (1 << 26) | 0x1000 | (0x20 << 14)
+        for word, cause in (
+            (0x01F52603, 33),  # lw a2, 31(a0)
+            (0x00B52FA3, 34),  # sw a1, 31(a0)
+            (0x01F5167B, 33),  # ly a2, 31(a0)
+            (0x00B52FFB, 34),  # sy a1, 31(a0)
+        ):
+            trace = _ProgramTrace(interface)
+            await trace.reset(config.reset_cycles)
+            for reg, addr in ((1, _MTVEC), (11, base)):
+                trace.marker(reg, addr >> 8)
+                trace.emit(I_ALU["slli"][0](reg, reg, 8), reg, addr)
+            trace.pointers(30, {1: _MTVEC, 11: base})
+            trace.emit(CSRS["csrrw"](0, CSRAddress.MTVEC, 1))
+            trace.marker(12, 0x235)
+            trace.emit(0xE205D57B, 10, rvy_pack(base, meta))  # ybndswi a0, a1, 32
+            fault = trace.emit(word)
+            trace.emit(0x00B58FA3)  # sb a1, 31(a1)
+            trace.pc = _MTVEC
+            trace.marker(20, 0x127)
+            trace.pad(4)
+            for _ in range(500):
+                await trace.step()
+                if trace.taken:
+                    assert trace.traps == 1 and trace.next_pc == fault
+                    trace.check_trap(cause, base + 31, _MTVEC)
+                if trace.traps and trace.next_pc >= trace.pc:
+                    break
+            else:
+                raise AssertionError(f"no handler retirement for {word:#x}")
+            assert interface.read_register(12) == 0x235
+            assert interface.read_register(20) == 0x127
+            assert not trace.pending and trace.traps == 1
+
+
 @cocotb.test()
 async def test_paired_fp_flags_before_illegal_instruction(dut: Any) -> None:
     """Accrue both slots' flags, exclude a fault and restart after clearing."""
@@ -244,6 +336,7 @@ async def test_paired_fp_flags_before_illegal_instruction(dut: Any) -> None:
 
     trace.marker(1, _MTVEC >> 8)
     trace.emit(I_ALU["slli"][0](1, 1, 8), 1, _MTVEC)
+    trace.pointers(30, {1: _MTVEC})
     trace.emit(CSRS["csrrw"](0, CSRAddress.MTVEC, 1))
     # +0, 1, signaling NaN, 3, least subnormal and greatest finite.
     inputs = (0, 0x3F800000, 0x7F800001, 0x40400000, 1, 0x7F7FFFFF)
@@ -343,6 +436,7 @@ async def _run_fault_program(
         handler = _MTVEC + 0x100 * i
         trace.marker(1, handler >> 8)
         trace.emit(I_ALU["slli"][0](1, 1, 8), 1, handler)
+        trace.pointers(30, {1: handler})
         trace.emit(write(0, CSRAddress.MTVEC, 1))
         trace.marker(5, 0x50 + i)
         trace.emit(write(0, CSRAddress.MCAUSE, 5))
@@ -359,12 +453,13 @@ async def _run_fault_program(
         tval = word if cause == 2 else pc if cause == 3 else 0
         trace.pc = handler
         trace.marker(20, 0x100 + i)
-        trace.emit(read(2, CSRAddress.MEPC, 0), 2, pc)
+        trace.emit(read(2, CSRAddress.MEPC, 0), 2, rvy_pack(pc) if _CAP_MODE else pc)
         trace.emit(read(3, CSRAddress.MCAUSE, 0), 3, cause)
         trace.emit(read(4, CSRAddress.MTVAL, 0), 4, tval)
         if illegal:
             trace.emit(read(6, _FFLAGS, 0), 6, 8)
         trace.emit(I_ALU["addi"][0](7, 2, 4), 7, pc + 4)
+        trace.pointers(30, {7: pc + 4})
         trace.emit(write(0, CSRAddress.MEPC, 7))
         trace.pad(4)
         mret = trace.emit(TRAP_INSTRS["mret"]())
@@ -498,6 +593,9 @@ async def _check_machine_traps(
         await feed(nop)
     await feed(addi(1, 0, 1))
     await feed(I_ALU["slli"][0](1, 1, 12))  # x1 = mtvec = 0x1000
+    # RVY: the whole write to mtvec takes a capability (x30 is the scratch).
+    for word in rvy_pointer_instructions(30, (1,)):
+        await feed(word)
     for index, (name, encoding, cause) in enumerate(cases):
         await feed(CSRS["csrrw"](0, CSRAddress.MTVEC, 1))
         # Exercise both saved MIE states and poison both the cause and its
@@ -628,6 +726,10 @@ async def run_directed_interrupt_trap_test(
     cocotb.log.info("=== Warming up pipeline ===")
     for _ in range(8):
         await execute_nop(dut_if, state)
+
+    # RVY: the whole write to mtvec below takes a capability, so x1 becomes a
+    # pointer to the handler (x4 is the scratch register).
+    await feed_instructions(dut_if, rvy_pointer_instructions(4, (1,)))
 
     # ========================================================================
     # Step 1: Set up mtvec (trap vector base address)
@@ -940,6 +1042,9 @@ async def sweep_mret_interrupt_race(
         await feed(enc_slli(1, 1, 12))  # x1 = mtvec = 0x1000
         await feed(enc_addi(4, 0, 1))
         await feed(enc_slli(4, 4, 13))  # x4 = mepc = 0x2000
+        # RVY: mtvec and mepc take capabilities (x5 is the scratch register).
+        for instr in rvy_pointer_instructions(5, (1, 4)):
+            await feed(instr)
         await feed(enc_addi(2, 0, 0x80))  # x2 = mie.MTIE
         await feed(enc_addi(3, 0, MSTATUS_MIE | MSTATUS_MPIE))  # x3: MPP = U
         for _ in range(4):
@@ -1112,6 +1217,11 @@ CSR_STIMECMP = 0x14D
 CSR_MIDELEG = 0x303
 CSR_MVIP = 0x309
 CSR_MENVCFG = 0x30A
+CSR_MEPC = 0x341
+CSR_MTVEC = 0x305
+# CSRs that hold a code pointer: with RVY a whole write gives them a capability.
+CODE_POINTER_CSRS = (CSR_MTVEC, CSR_STVEC, CSR_MEPC)
+WFI_SCRATCH_REG = 31  # holds the root capability while a pointer is made
 
 
 class WfiBench:
@@ -1176,7 +1286,8 @@ class WfiBench:
         """Write or set CSR bits using scratch register rd, then feed NOPs.
 
         Build value from a signed 12-bit ADDI immediate and SLLI steps of
-        at most 31 bits.
+        at most 31 bits. With RVY the value written to a code-pointer CSR is
+        made a capability first (WFI_SCRATCH_REG is overwritten).
         """
         shift = 0
         while value >> shift > 0x7FF:
@@ -1187,6 +1298,10 @@ class WfiBench:
             step = min(shift, 31)
             await self.feed(self.slli(rd, rd, step))
             shift -= step
+        if int(address) in CODE_POINTER_CSRS:
+            assert op == "w" and rd != WFI_SCRATCH_REG
+            for instr in rvy_pointer_instructions(WFI_SCRATCH_REG, (rd,)):
+                await self.feed(instr)
         encode = self.csrrw if op == "w" else self.csrrs
         await self.feed(encode(0, address, rd))
         for _ in range(4):
@@ -1717,6 +1832,10 @@ async def run_directed_csrsi_enable_mie_test(
     for _ in range(8):
         await execute_nop(dut_if, state)
 
+    # RVY: the whole write to mtvec below takes a capability, so x1 becomes a
+    # pointer to the handler (x4 is the scratch register).
+    await feed_instructions(dut_if, rvy_pointer_instructions(4, (1,)))
+
     # Set up mtvec
     cocotb.log.info("=== Setting up mtvec ===")
     enc_csrrw = CSRS["csrrw"]
@@ -1977,6 +2096,11 @@ async def run_directed_interrupt_commit_race_test(
         trace.emit(I_ALU["slli"][0](1, 1, 12), 1, _MTVEC)
         for reg in range(2, 5):
             trace.marker(reg, before[reg])
+        if _CAP_MODE:
+            # mtvec and the loads' base take capabilities. Every other
+            # register is a marker, so x2 is the scratch and is remade.
+            trace.pointers(2, {1: _MTVEC, 4: mem_base})
+            trace.marker(2, before[2])
         trace.pad(6)
         for reg, csr in enumerate(
             (CSRAddress.MTVEC, CSRAddress.MIE, CSRAddress.MSTATUS), 1
@@ -2603,3 +2727,702 @@ async def test_irq_aliases_before_mret(dut: Any) -> None:
         expected = [old_sie, old_sip, enabled, pending, machine, supervisor]
         observed = [bench.dut_if.read_register(rd) for rd in range(10, 16)]
         assert observed == expected, (tag, observed, expected)
+
+
+# ============================================================================
+# RVY: capability CSRs through the whole core
+# ============================================================================
+RVY_ROOT_META = ROOT_META  # riscv_pkg::YRootMeta, the Infinite capability
+
+
+def rvy_value(addr: int, meta: int = 0, tag: int = 0) -> int:
+    """Return a register value: address, metadata, capability tag.
+
+    The derived fields above the tag are stored XORed with those of zero
+    metadata, and the Infinite capability has the same ones, so they are zero
+    for both forms used here.
+    """
+    return (tag << 128) | (meta << 64) | addr
+
+
+if RVY:
+
+    @cocotb.test()
+    async def test_directed_rvy_dependent_results(dut: Any) -> None:
+        """Wake both integer ports from one divide and cross their tagged results."""
+        from encoders.op_tables import CSRS, R_ALU
+
+        def yrr(funct7: int, rd: int, rs1: int, rs2: int) -> int:
+            return (funct7 << 25) | (rs2 << 20) | (rs1 << 15) | (rd << 7) | 0x7B
+
+        config = TestConfig()
+        interface = DUTInterface(dut)
+        interface.instruction = NOP_INSTRUCTION
+        start_clock_low(dut, config.clock_period_ns)
+        await interface.reset_dut(config.reset_cycles)
+        nops = [NOP_INSTRUCTION] * (4 * PIPELINE_DEPTH)
+        if RVY_HYBRID:
+            # Enter Capability Pointer Mode before reading mtvec whole.
+            await feed_instructions(interface, [0x5600007B, *nops])
+        addi = I_ALU["addi"][0]
+        await feed_instructions(
+            interface,
+            [
+                CSRS["csrrs"](5, 0x305, 0),  # mtvec resets to the root at zero
+                addi(1, 0, -1),
+                addi(2, 0, 3),
+                addi(3, 0, 256),
+                addi(12, 0, 1),  # Both tag reads must change the destination.
+                addi(13, 0, 0),
+                yrr(0x1B, 6, 5, 3),  # ybndsw y6, y5, x3: [0, 256)
+                *nops,
+            ],
+        )
+        # The quotient is representable only in y5. Capture both consumers
+        # before the divide completes, then cross their results through
+        # YSH2ADD and YADDI and read the tags in the capability unit.
+        program = [
+            R_ALU["divu"][0](7, 1, 2),
+            yrr(3, 8, 5, 7),  # yadd y8, y5, x7
+            yrr(0x0B, 9, 6, 7),  # yaddrw y9, y6, x7
+            yrr(0x0D, 10, 2, 9),  # ysh2add y10, x2, y9
+            (17 << 20) | (8 << 15) | (4 << 12) | (11 << 7) | 0x7B,  # yaddi
+            yrr(0x7A, 12, 10, 4),  # ytagr x12, y10
+            yrr(0x7A, 13, 11, 4),  # ytagr x13, y11
+        ]
+        station = dut.device_under_test.u_tomasulo.u_int_rs
+        words = iter(program)
+        both = False
+        for _ in range(EVENT_WAIT_BUDGET_CYCLES):
+            await FallingEdge(interface.clock)
+            if interface.is_ready():
+                interface.instruction = next(words, NOP_INSTRUCTION)
+            both |= bool(station.prepare_addr.value and station.prepare_addr_2.value)
+            if interface.read_register_value(13) == 1:
+                break
+        assert both, "the two address checks never overlapped"
+        quotient = MASK_XLEN // 3
+        bounded = (ROOT_META & ~0x7FF_FFFF) | (1 << 26) | (256 << 14)
+        for reg, expected in enumerate(
+            (
+                rvy_pack(quotient),
+                rvy_pack(quotient, bounded, False),
+                rvy_pack(quotient + 12, bounded, False),
+                rvy_pack(quotient + 17),
+                0,
+                1,
+            ),
+            start=8,
+        ):
+            actual = interface.read_register_value(reg)
+            assert actual == expected, (reg, hex(actual), hex(expected))
+
+    @cocotb.test()
+    async def test_directed_rvy_capability_csrs(dut: Any) -> None:
+        """CSR instructions read and write capability CSRs whole.
+
+        CSRRW with a register writes metadata and tag; the other forms write
+        the address by the address-set rule; an odd write to mepc clears the
+        tag; an integer result has no metadata; menvcfg.Y and senvcfg.Y read
+        one. In the hybrid build the core leaves reset in Integer Pointer
+        Mode, where mtvec reads its address alone; a YMODESW switches to
+        Capability Pointer Mode for the rest, and the Y bits read their
+        reset value, zero.
+        """
+        from encoders.op_tables import CSRS, I_ALU
+
+        config = TestConfig(num_loops=100)
+        dut_if = DUTInterface(dut)
+        dut_if.instruction = 0x00000013
+        start_clock_low(dut, config.clock_period_ns)
+        await dut_if.reset_dut(config.reset_cycles)
+
+        async def issue(instr: int) -> None:
+            await FallingEdge(dut_if.clock)
+            await dut_if.wait_ready()
+            dut_if.instruction = instr
+            await RisingEdge(dut_if.clock)
+
+        async def run(*instrs: int) -> None:
+            for instr in instrs:
+                await issue(instr)
+            # A CSR instruction executes alone at the head of the ROB.
+            for _ in range(4 * PIPELINE_DEPTH):
+                await issue(0x00000013)
+
+        csrrw, csrrs = CSRS["csrrw"], CSRS["csrrs"]
+        csrrwi, csrrsi = CSRS["csrrwi"], CSRS["csrrsi"]
+        addi, _ = I_ALU["addi"]
+        mtvec, mscratch, mepc = 0x305, 0x340, 0x341
+        utidc, stidc, senvcfg, menvcfg = 0x07F, 0x17F, 0x10A, 0x30A
+        root = rvy_value(0, RVY_ROOT_META, 1)
+
+        await run()
+
+        if RVY_HYBRID:
+            # Integer Pointer Mode from reset (the Infinite capability's P):
+            # a widened CSR reads its address alone. ymodeswy then switches
+            # to Capability Pointer Mode.
+            await run(csrrs(5, mtvec, 0))
+            assert dut_if.read_register_value(5) == 0
+            await run(0x5600007B)
+
+        # mtvec resets to the Infinite capability, and a read gives it whole.
+        await run(csrrs(5, mtvec, 0))
+        assert dut_if.read_register_value(5) == root
+
+        # A whole write (CSRRW with a register) keeps metadata and tag.
+        await run(csrrw(0, mscratch, 5), csrrs(6, mscratch, 0))
+        assert dut_if.read_register_value(6) == root
+
+        # An odd write to mepc clears its tag and stores the even address.
+        await run(csrrwi(0, mepc, 1), csrrs(7, mepc, 0))
+        assert dut_if.read_register_value(7) == rvy_value(0, RVY_ROOT_META, 0)
+
+        # A whole write of an even address restores it.
+        await run(csrrw(0, mepc, 5), csrrs(8, mepc, 0))
+        assert dut_if.read_register_value(8) == root
+
+        # An integer result has no metadata, so writing it whole to mtvec
+        # leaves a null capability at that address.
+        await run(addi(9, 0, 0x100), csrrw(0, mtvec, 9), csrrs(10, mtvec, 0))
+        assert dut_if.read_register_value(9) == 0x100
+        assert dut_if.read_register_value(10) == rvy_value(0x100)
+
+        # The set form changes the address only (the address-set rule).
+        await run(csrrsi(0, mscratch, 8), csrrs(11, mscratch, 0))
+        assert dut_if.read_register_value(11) == rvy_value(8, RVY_ROOT_META, 1)
+
+        # Thread identifier capabilities: whole, and address only.
+        await run(csrrw(0, utidc, 5), csrrs(12, utidc, 0))
+        assert dut_if.read_register_value(12) == root
+        await run(csrrsi(0, stidc, 5), csrrs(13, stidc, 0))
+        assert dut_if.read_register_value(13) == rvy_value(5)
+
+        # The Y bit (bit 9) of both environment configuration registers:
+        # read-only one with RVY alone, stored and reset to zero with
+        # Zyhybrid (Smyhybrid, Ssyhybrid).
+        await run(csrrs(14, senvcfg, 0), csrrs(15, menvcfg, 0))
+        y_bit = 0 if RVY_HYBRID else 1 << 9
+        assert dut_if.read_register_value(14) == y_bit
+        assert dut_if.read_register_value(15) == y_bit
+
+        # Integer arithmetic on a capability gives an integer.
+        await run(addi(16, 5, 4))
+        assert dut_if.read_register_value(16) == 4
+
+    @cocotb.test()
+    async def test_directed_rvy_svyrg_status_fields(dut: Any) -> None:
+        """Svyrg's mstatus fields through the whole core (riscv-cheri Svyrg).
+
+        riscv-cheri f24621e3, riscv-priv-integration.adoc: YRGE (bit 59), SYRG
+        (60) and UYRG (61) reside in mstatus and show in sstatus at the same
+        bits. They reset to zero, every value is kept, each view writes the
+        one storage, and bits 58 and 62 stay zero. A write that changes YRGE
+        empties the TLBs and discards the walk in flight; the instructions
+        after it still run.
+        """
+        from encoders.op_tables import CSRS, I_ALU
+
+        config = TestConfig(num_loops=100)
+        dut_if = DUTInterface(dut)
+        dut_if.instruction = 0x00000013
+        start_clock_low(dut, config.clock_period_ns)
+        await dut_if.reset_dut(config.reset_cycles)
+
+        async def issue(instr: int) -> None:
+            await FallingEdge(dut_if.clock)
+            await dut_if.wait_ready()
+            dut_if.instruction = instr
+            await RisingEdge(dut_if.clock)
+
+        async def run(*instrs: int) -> None:
+            for instr in instrs:
+                await issue(instr)
+            for _ in range(4 * PIPELINE_DEPTH):
+                await issue(0x00000013)
+
+        csrrw, csrrs, csrrc = CSRS["csrrw"], CSRS["csrrs"], CSRS["csrrc"]
+        addi, _ = I_ALU["addi"]
+        slli, _ = I_ALU["slli"]
+        mstatus, sstatus = 0x300, 0x100
+        csr = dut.device_under_test.csr_file_inst
+        flushes = 0
+
+        async def count_flushes() -> None:
+            nonlocal flushes
+            while True:
+                await RisingEdge(dut_if.clock)
+                if int(csr.o_csr_tlb_flush_all_req.value):
+                    assert int(csr.o_csr_translation_flush_req.value)
+                    flushes += 1
+
+        cocotb.start_soon(count_flushes())
+
+        async def field(view: int) -> int:
+            """Bits 62:58 of a view, read by a CSR instruction into x7."""
+            await run(csrrs(7, view, 0))
+            return (dut_if.read_register_value(7) >> 58) & 0x1F
+
+        await run()
+        assert await field(mstatus) == 0 and await field(sstatus) == 0
+        # x5 = all five bits 62:58, for clearing; x6 = the value under test.
+        # The SLLI encoder takes shift amounts below 32, as WfiBench.write_csr notes.
+        await run(addi(5, 0, 0x1F), slli(5, 5, 29), slli(5, 5, 29))
+        yrge = 0
+        expected_flushes = 0
+        for view in (mstatus, sstatus):
+            for value in (1, 2, 4, 3, 5, 6, 7, 0, 7, 0):
+                # An mstatus or sstatus write ends in a full flush, and this
+                # bench feeds instructions without refetching, so each write
+                # is the last instruction of its run.
+                await run(addi(6, 0, value), slli(6, 6, 30), slli(6, 6, 29))
+                await run(csrrc(0, view, 5))
+                await run(csrrs(0, view, 6))
+                # The clear changes YRGE when it was set; the set when it is.
+                expected_flushes += yrge + (value & 1)
+                yrge = value & 1
+                for read in (mstatus, sstatus):
+                    got = await field(read)
+                    assert got == value << 1, (hex(view), value, hex(read), got)
+                assert flushes == expected_flushes, (hex(view), value, flushes)
+        # A whole write of bits 62:58 keeps only the three fields.
+        await run(csrrw(0, mstatus, 5))
+        assert await field(mstatus) == 0b01110 and await field(sstatus) == 0b01110
+        await run(csrrw(0, sstatus, 0))
+        assert await field(mstatus) == 0 and await field(sstatus) == 0
+        # The core still executes after the flushes.
+        await run(addi(8, 0, 0x123))
+        assert dut_if.read_register_value(8) == 0x123
+
+    @cocotb.test()
+    async def test_directed_rvy_reset_clears_register_tags(dut: Any) -> None:
+        """A capability left in the register file does not survive a reset.
+
+        The file is a RAM that keeps its contents through a reset. x5 holds a
+        tagged capability there; after the reset YMV copies it and YTAGR reads
+        its tag, and both see NULL.
+        """
+        config = TestConfig(num_loops=100)
+        dut_if = DUTInterface(dut)
+        dut_if.instruction = 0x00000013
+        start_clock_low(dut, config.clock_period_ns)
+        # Deposit into the RAM without marking the register as written.
+        tagged = rvy_value(0x8000_1000, RVY_ROOT_META, 1)
+        dut_if._deposit_regfile_value(
+            dut_if._int_regfile_inst(), dut_if._INT_RF_READ_PORTS, 5, tagged
+        )
+        await dut_if.reset_dut(config.reset_cycles)
+        assert dut_if.read_register_value(5) == tagged, "the RAM lost the deposit"
+
+        async def issue(instr: int) -> None:
+            await FallingEdge(dut_if.clock)
+            await dut_if.wait_ready()
+            dut_if.instruction = instr
+            await RisingEdge(dut_if.clock)
+
+        opc_rvy = 0x7B
+        ymv_x6_x5 = (0b0000011 << 25) | (5 << 15) | (6 << 7) | opc_rvy
+        ytagr_x7_x5 = (
+            (0b1111010 << 25) | (0b00100 << 20) | (5 << 15) | (7 << 7) | opc_rvy
+        )
+        for instr in (0x00000013,) * 8 + (ymv_x6_x5, ytagr_x7_x5) + (0x00000013,) * 24:
+            await issue(instr)
+        assert dut_if.read_register_value(6) == 0, "YMV copied a stale capability"
+        assert dut_if.read_register_value(7) == 0, "YTAGR read a stale tag"
+
+    @cocotb.test(skip=not RVY_TAG_TABLE)
+    async def test_directed_rvy_jump_into_the_tag_table_faults(dut: Any) -> None:
+        """A jump to the tag table, DDR outside cached memory, faults precisely.
+
+        The table fills the top of the DDR window, so the address has the
+        window's prefix. if_stage checks each PC's memory tier against the PMA
+        map (p_rvy_pc_tier).
+        """
+        config = TestConfig(num_loops=100)
+        dut_if = DUTInterface(dut)
+        dut_if.instruction = 0x00000013
+        start_clock_low(dut, config.clock_period_ns)
+        table = pma_cached_limit(
+            int(os.environ.get("FROST_DDR_CAPACITY_LOG2_BYTES", "30"))
+        )
+        # x5 = the table's base as ADDI and SLLI make it, then a pointer to it.
+        shift = (table & -table).bit_length() - 1
+        assert table >> shift < 2048
+        program = (
+            ((table >> shift) << 20) | 0x00000293,
+            (shift << 20) | 0x00029293,
+            *rvy_pointer_instructions(29, (5,)),
+            0x00028067,
+        )
+        await dut_if.reset_dut(config.reset_cycles)
+        csr = dut.device_under_test.csr_file_inst
+        for instr in (0x00000013,) * 8 + program + (0x00000013,) * 48:
+            await FallingEdge(dut_if.clock)
+            await dut_if.wait_ready()
+            dut_if.instruction = instr
+            await RisingEdge(dut_if.clock)
+        assert int(csr.mcause.value) == 1, "not an instruction access fault"
+        assert int(csr.mepc.value) & MASK_XLEN == table, hex(int(csr.mepc.value))
+
+    def _bounded_jump(top: int) -> dict[int, int]:
+        """Install a PCC with the given exclusive top and jump to 0x10."""
+        return {
+            0: 0x5600007B if RVY_HYBRID else NOP_INSTRUCTION,  # ymodeswy
+            4: 0x00000297,  # auipc x5, 0
+            8: 0xE002D2FB | ((top - 4) << 20),  # ybndswi x5, x5, top-4
+            12: 0x00C28067,  # jalr x0, 12(x5)
+        }
+
+    @cocotb.test()
+    @cocotb.parametrize(retiring_pc=[4, 12])
+    async def test_rvy_warm_reset(dut: Any, retiring_pc: int) -> None:
+        """Reset on a retiring tagged write or a jump that installs a finite PCC."""
+        from cocotb.triggers import Timer
+
+        cpu = DUTInterface(dut)
+        core = dut.device_under_test
+        start_clock_low(dut, 10)
+        cpu.instruction = NOP_INSTRUCTION
+        await ClockCycles(cpu.clock, 3, FallingEdge)
+        cpu.reset = 0
+        root = int(core.rvy_arch_pcc.value)
+        assert int(core.rvy_pcc_chk.value) & 0b111 == 0b111
+        leaves = bool(core.RESET_LEAVES.value)
+        async_set = bool(core.RESET_ASYNC_SET.value)
+        cocotb.log.info("RESET_LEAVES=%d RESET_ASYNC_SET=%d", leaves, async_set)
+        words = _bounded_jump(0x20)
+        for _ in range(1024):
+            cpu.instruction = words.get(int(dut.o_pc.value), NOP_INSTRUCTION)
+            if (
+                core.dbg_commit_valid.value and core.dbg_commit_pc.value == retiring_pc
+            ) or (
+                core.dbg_commit_2_valid.value
+                and core.dbg_commit_2_pc.value == retiring_pc
+            ):
+                break
+            await FallingEdge(cpu.clock)
+        else:
+            raise AssertionError(f"No retirement at {retiring_pc:#x}")
+
+        cpu.reset = 1
+        await FallingEdge(cpu.clock)
+        cpu.reset = 0
+        cpu.instruction = NOP_INSTRUCTION
+        await FallingEdge(cpu.clock)
+        written = core.ooo_register_files_inst.gen_rvy_reset_null.written_q
+        assert int(written.value) == 0
+        assert int(core.rvy_arch_pcc.value) == root
+        assert int(core.rvy_pcc_addr.value) == 0
+        assert int(core.rvy_pcc_chk.value) & 0b111 == 0b111
+        assert not core.id_cbo_inval_asr_q.value
+        if RVY_HYBRID:
+            assert core.id_rvy_y_enabled_q.value and core.rvy_int_mode.value
+        # A pulse entirely between clock edges must also clear live state
+        # when the leaves have asynchronous set.
+        if leaves and async_set:
+            for _ in range(1024):
+                cpu.instruction = words.get(int(dut.o_pc.value), NOP_INSTRUCTION)
+                if core.rvy_pcc_addr.value == 16:
+                    break
+                await FallingEdge(cpu.clock)
+            assert int(written.value) & (1 << 5)
+            assert int(core.rvy_arch_pcc.value) != root
+            cpu.reset = 1
+            await Timer(2, unit="ns")
+            cpu.reset = 0
+            await FallingEdge(cpu.clock)
+            assert int(written.value) == 0
+            assert int(core.rvy_arch_pcc.value) == root
+        # YTAGR x6,x5 must observe NULL through the register file.
+        for _ in range(1024):
+            cpu.instruction = 0xF442837B
+            if core.port0_int_we.value and core.port0_int_addr.value == 6:
+                assert int(core.port0_int_data.value) == 0
+                return
+            await FallingEdge(cpu.clock)
+        raise AssertionError("YTAGR did not write x6")
+
+    @cocotb.test()
+    @cocotb.parametrize(case=["amo", "copy_ld", "jalr"])
+    async def test_rvy_refused_fetch(dut: Any, case: str) -> None:
+        """Bytes at PCC.top cannot select an atomic, a load bypass or a jump."""
+        from cocotb_tests.cpu_structs import ID_TO_EX_FIELDS
+        from utils.packed_structs import unpack_struct
+
+        cpu = DUTInterface(dut)
+        core = dut.device_under_test
+        start_clock_low(dut, 10)
+        cpu.instruction = NOP_INSTRUCTION
+        await ClockCycles(cpu.clock, 3, FallingEdge)
+        cpu.reset = 0
+        top = 20 if case == "copy_ld" else 16
+        words = _bounded_jump(top)
+        if case == "jalr":
+            words[16] = 0x00030067  # jalr x0, 0(x6)
+        elif case == "amo":
+            words[16] = 0x0072A32F  # amoadd.w x6, x7, (x5)
+        else:
+            words[16] = 0x00030293  # addi x5, x6, 0
+            words[20] = 0x0002B383  # ld x7, 0(x5)
+        seen = False
+        for _ in range(1024):
+            cpu.instruction = words.get(int(dut.o_pc.value), NOP_INSTRUCTION)
+            if core.rvy_fetch_cheri.value and core.dbg_pd_pc.value == top:
+                assert not core.frontend_validity_tracker_inst.pd_has_control_flow.value
+            slot = core.from_id_to_ex if top == 16 else core.from_id_to_ex_2
+            packet = unpack_struct(ID_TO_EX_FIELDS, int(slot.value))
+            if packet["program_counter"] == top and packet["is_fetch_fault"]:
+                seen = True
+                if top == 20:
+                    first = unpack_struct(
+                        ID_TO_EX_FIELDS, int(core.from_id_to_ex.value)
+                    )
+                    assert first["is_real"] and first["program_counter"] == 16
+                    assert not core.dispatch_copy_ld.value
+                assert not packet["is_amo_instruction"]
+                assert packet["instruction"] == NOP_INSTRUCTION
+            if seen:
+                assert not core.trap_amo_shield.value
+            if core.csr_file_inst.mcause.value == 32:
+                assert seen and int(core.csr_file_inst.mepc.value) & MASK_XLEN == top
+                return
+            await FallingEdge(cpu.clock)
+        raise AssertionError(f"No instruction capability fault at {top:#x}")
+
+    @cocotb.test()
+    @cocotb.parametrize(
+        bad=[
+            0x18C0357B,  # sc.y a0, a2, (x0)
+            0x18C0352F,  # sc.d a0, a2, (x0)
+            0x1000352F,  # lr.d a0, (x0)
+        ]
+    )
+    async def test_rvy_reserved_sc_trap(dut: Any, bad: int) -> None:
+        """An atomic based on x0 traps without marking the ROB head as atomic."""
+        cpu = DUTInterface(dut)
+        core = dut.device_under_test
+        start_clock_low(dut, 10)
+        cpu.instruction = NOP_INSTRUCTION
+        await ClockCycles(cpu.clock, 3, FallingEdge)
+        cpu.reset = 0
+        # x0 is reserved as a base in capability mode.
+        words = {0: 0x5600007B if RVY_HYBRID else NOP_INSTRUCTION, 4: bad}
+        saw_reserved = False
+        for _ in range(1024):
+            cpu.instruction = words.get(int(dut.o_pc.value), NOP_INSTRUCTION)
+            # YMODESW discards the integer-mode copy, where x0 is a legal
+            # base. Check the refetched instruction in capability mode.
+            if (
+                core.head_valid.value
+                and core.rob_trap_pc.value == 4
+                and not core.flush_all.value
+            ):
+                assert not core.rvy_int_mode.value
+                assert not core.rob_head_is_amo.value
+                assert not core.trap_amo_shield.value
+                assert not core.rob_head_mem_atomic.value
+                saw_reserved = True
+            if core.csr_file_inst.mcause.value == 2:
+                assert saw_reserved
+                assert int(core.csr_file_inst.mepc.value) & MASK_XLEN == 4
+                assert int(core.csr_file_inst.mtval.value) == bad
+                return
+            await FallingEdge(cpu.clock)
+        raise AssertionError(f"Reserved atomic {bad:#x} did not trap")
+
+    @cocotb.test()
+    @cocotb.parametrize(
+        case=[
+            "second_bne",
+            "second_jalr",
+            "first_bne",
+            "first_jalr",
+            "first_jal",
+            "first_addi",
+        ]
+    )
+    async def test_rvy_refused_history(dut: Any, case: str) -> None:
+        """Only permitted control flow owns FTQ entries and trains fetch history."""
+        from cocotb_tests.cpu_structs import PD_TO_ID_FIELDS
+        from encoders.instruction_encode import enc_b, enc_i_jalr, enc_j, enc_lui, enc_r
+        from utils.packed_structs import unpack_struct
+
+        cpu = DUTInterface(dut)
+        dut.i_disable_branch_prediction.value = 0
+        core = dut.device_under_test
+        history = core.u_tage_history
+        fetch = core.if_stage_inst
+        start_clock_low(dut, 10)
+        cpu.instruction = NOP_INSTRUCTION
+        await ClockCycles(cpu.clock, 3, FallingEdge)
+        cpu.reset = 0
+        first = case.startswith("first_")
+        permitted_branch = case == "first_addi"
+        refused = 24 if first else 20
+        addi = I_ALU["addi"][0](9, 0, 1)
+        bne = enc_b(0, 0, 1, 8)  # falls through to the next slot
+        jalr = enc_i_jalr(0, 6, 0)
+        peer = bne if permitted_branch else addi
+        if first:
+            # DIV keeps the fault from retiring while younger, in-bounds
+            # control flow recovers. If BEQ at 32 is correctly predicted
+            # taken, the cold JALR at 40 still forces a recovery. Neither
+            # may consume an FTQ entry belonging to PC 24.
+            refused_op = {
+                "first_bne": bne,
+                "first_jalr": jalr,
+                "first_jal": enc_j(0, 8),
+                "first_addi": addi,
+            }[case]
+            words = {
+                0: 0x5600007B if RVY_HYBRID else NOP_INSTRUCTION,
+                4: enc_j(0, 60),
+                24: refused_op,
+                28: peer,
+                32: enc_b(0, 0, 0, 8),  # beq x0, x0, +8
+                40: enc_i_jalr(20, 5, 0),  # jalr x0, 20(x5)
+                48: enc_lui(6, 0x40000),
+                52: I_ALU["addi"][0](7, 0, 3),
+                56: enc_r(1, 7, 6, 4, 8),  # div x8, x6, x7
+                60: enc_j(0, 24 - 60),
+                64: 0x00000297,  # auipc x5, 0
+                68: 0xFDC2C2FB,  # yaddi x5, x5, -36
+                72: 0xE402D2FB,  # ybndswi x5, x5, 64
+                76: enc_i_jalr(20, 5, 0),  # install [28, 92) at PC 48
+            }
+        else:
+            words = _bounded_jump(refused)
+            words[16] = peer
+            words[20] = bne if case == "second_bne" else jalr
+
+        seen = recovered = False
+        for _ in range(1024):
+            cpu.instruction = words.get(int(dut.o_pc.value), NOP_INSTRUCTION)
+            slots = [
+                unpack_struct(PD_TO_ID_FIELDS, int(p.value))
+                for p in (core.from_pd_to_id, core.from_pd_to_id_2)
+            ]
+            faults = [
+                int(core.rvy_fetch_cheri.value),
+                int(core.rvy_fetch_cheri_2.value),
+            ]
+            if (
+                history.pd_accept_q.value
+                and faults[int(not first)]
+                and slots[int(not first)]["program_counter"] == refused
+            ):
+                assert not core.rvy_int_mode.value
+                bad_slot = int(not first)
+                assert not slots[bad_slot]["inject_nop"]
+                assert slots[bad_slot]["instruction"] == words[refused]
+                assert not faults[int(first)]
+                if case not in ("first_jal", "first_jalr"):
+                    assert not slots[int(first)]["inject_nop"]
+                    assert slots[int(first)]["instruction"] == peer
+                # Exercise the live PD class before the permission mask.
+                expected_raw = 1 if first and not permitted_branch else 2
+                assert int(core.pd_q_cf.value) == expected_raw
+                if case == "first_jalr":
+                    assert int(core.pd_q_jalr.value) == 1
+                seen = True
+                # A refused ADDI in slot 1 must leave slot 2's branch,
+                # its single FTQ entry and both training paths intact.
+                for signal in (
+                    history.i_pd_q_cond_branch,
+                    history.i_pd_q_cf,
+                    fetch.i_pd_q_cond_branch,
+                ):
+                    assert int(signal.value) == (2 if permitted_branch else 0), (
+                        f"{case} {signal._name}={signal.value}"
+                    )
+                for signal in (
+                    history.pd_entry_pending,
+                    history.pd_dir_push,
+                    fetch.f0_ghr_train_valid,
+                ):
+                    assert int(signal.value) == int(permitted_branch), (
+                        f"{case} {signal._name}={signal.value}"
+                    )
+                assert not history.i_pd_q_jalr.value
+                assert not history.i_pd_q_itt_eligible.value
+                if permitted_branch:
+                    assert history.pd_branch_slot.value
+                    assert fetch.f0_ghr_train_slot.value
+            if (
+                seen
+                and core.early_mispredict_active.value
+                and int(core.early_mispredict_pc.value) in (32, 40)
+            ):
+                recovered = True
+            if core.csr_file_inst.mcause.value == 32:
+                assert int(core.csr_file_inst.mepc.value) & MASK_XLEN == refused
+                assert seen
+                if first:
+                    assert recovered
+                return
+            await FallingEdge(cpu.clock)
+        raise AssertionError(f"No instruction capability fault at {refused:#x}")
+
+    @cocotb.test()
+    async def test_rvy_taken_pair_pcc(dut: Any) -> None:
+        """Check a queued C.J's partner at its target with fall-through at PCC.top."""
+        from cocotb_tests.cpu_structs import PD_TO_ID_FIELDS
+        from encoders.compressed_encode import enc_c_bnez, enc_c_j
+        from utils.packed_structs import unpack_struct
+
+        cpu = DUTInterface(dut)
+        dut.i_disable_branch_prediction.value = 0
+        core = dut.device_under_test
+        start_clock_low(dut, 10)
+        cpu.instruction = NOP_INSTRUCTION
+        await ClockCycles(cpu.clock, 3, FallingEdge)
+        cpu.reset = 0
+        top = 48
+        words = _bounded_jump(top)
+        # Consecutive conditional branches cannot pair with each other.
+        # They fall through (x8 is NULL), leaving the jump queued long
+        # enough for the predicted target to arrive alongside it.
+        branch = enc_c_bnez(8, 4)
+        words[16] = I_ALU["addi"][0](7, 7, 1)
+        for pc in range(20, top - 4, 4):
+            words[pc] = branch | (branch << 16)
+        words[top - 4] = branch | (enc_c_j(16 - (top - 2)) << 16)
+        first_pair_at = None
+        retired = 0
+        for cycle in range(1024):
+            # A predicted compressed branch can restart at the upper
+            # parcel. cpu_tb requests its containing word at that PC.
+            cpu.instruction = words.get(int(dut.o_pc.value) & ~3, NOP_INSTRUCTION)
+            assert not core.dbg_trap_taken_raw.value, (
+                cycle,
+                retired,
+                int(core.trap_unit_inst.o_trap_pc.value),
+                int(core.trap_unit_inst.o_trap_cause.value),
+            )
+            older = unpack_struct(PD_TO_ID_FIELDS, int(core.from_pd_to_id.value))
+            partner = unpack_struct(PD_TO_ID_FIELDS, int(core.from_pd_to_id_2.value))
+            if (
+                not older["inject_nop"]
+                and older["program_counter"] == top - 2
+                and older["btb_predicted_taken"]
+                and not partner["inject_nop"]
+            ):
+                assert older["btb_predicted_target"] == partner["program_counter"] == 16
+                assert partner["instruction"] == words[16]
+                assert not core.rvy_fetch_cheri_2.value, "PCC permits the target at 16"
+                if first_pair_at is None:
+                    first_pair_at = retired
+
+            for we, addr, data in (
+                (core.port0_int_we, core.port0_int_addr, core.port0_int_data),
+                (core.port1_int_we, core.port1_int_addr, core.port1_int_data),
+            ):
+                if we.value and addr.value == 7:
+                    retired += 1
+                    assert int(data.value) == retired
+            # Allow in-flight iterations to drain past the observed pair.
+            if first_pair_at is not None and retired >= first_pair_at + 4:
+                return
+            await FallingEdge(cpu.clock)
+        raise AssertionError(f"Pair first seen at {first_pair_at}, retired {retired}")

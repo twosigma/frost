@@ -17,6 +17,8 @@
 import importlib
 import json
 import math
+import re
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
@@ -493,6 +495,233 @@ def check_formal_shard_budgets(
     assert not errors, "Formal CI budget violations:\n" + "\n".join(errors)
 
 
+RIC3_UNAVAILABLE_REASON = (
+    "requires rIC3 through sby's AIGER path, not installed in the project image"
+)
+# Formal tasks excluded from the required CI selection (moved to
+# LOCAL_FORMAL_TARGETS or local_tasks in tests/test_run_formal.py) because
+# the project image does not carry rIC3. Run them where rIC3 is on PATH with
+# python3 tests/test_run_formal.py --target <stem>.
+RIC3_UNAVAILABLE_TASKS: dict[str, str] = {
+    name: RIC3_UNAVAILABLE_REASON
+    for name in (
+        "frost_tag_controller_open_tagctl_open_e2e_prove",
+        "frost_tag_controller_open_tagctl_open_fair_e2e_prove",
+        "frost_tag_controller_open_tagctl_open_full_prove",
+        "frost_tag_controller_open_tagctl_open_joint_prove",
+        "frost_tag_controller_open_tagctl_open_r16_prove",
+        "frost_tag_controller_open_tagctl_open_r32_prove",
+        "frost_tag_controller_open_tagctl_open_r64_prove",
+        "frost_tag_controller_open_tagctl_open_r8_e2e_prove",
+        "frost_tag_controller_open_tagctl_open_r8_prove",
+        "frost_tag_controller_open_tagctl_open_wide_e2e_prove",
+        "frost_tag_controller_open_tagctl_open_wide_prove",
+        "rvy_sail_ref_sail_bounds_kind_prove",
+        "rvy_sail_ref_sail_cu_g3_bmc",
+        "rvy_sail_ref_sail_cu_g3_prove",
+        "rvy_sail_ref_sail_perms_kind_prove",
+        "rvy_sail_ref_sail_setbounds_kind_prove",
+        "rvy_sail_ref_sail_subset_kind_prove",
+        "rvy_sail_ref_hybrid_sail_bounds_kind_prove",
+        "rvy_sail_ref_hybrid_sail_cu_g3_bmc",
+        "rvy_sail_ref_hybrid_sail_cu_g3_prove",
+        "rvy_sail_ref_hybrid_sail_cu_g6_bmc",
+        "rvy_sail_ref_hybrid_sail_cu_g6_prove",
+        "rvy_sail_ref_hybrid_sail_perms_kind_prove",
+        "rvy_sail_ref_hybrid_sail_setbounds_kind_prove",
+        "rvy_sail_ref_hybrid_sail_subset_kind_prove",
+    )
+}
+
+
+def ric3_task_names(root: Path) -> set[str]:
+    """Return ``<stem>_<task>`` for every formal task whose engine is aiger rIC3."""
+    import sby_config
+
+    tasks: set[str] = set()
+    for sby_path in sorted((root / "formal").glob("*.sby")):
+        source = sby_config.source(sby_path)
+        for task in source.tasks:
+            engines = source.task(task).engines
+            if any(tuple(engine[:2]) == ("aiger", "rIC3") for engine in engines):
+                tasks.add(f"{sby_path.stem}_{task}")
+    return tasks
+
+
+def format_ric3_not_run(tasks: Sequence[str]) -> str:
+    """Format the log note naming excluded rIC3 tasks."""
+    if not tasks:
+        return ""
+    return (
+        f"Not run ({len(tasks)} task(s), {RIC3_UNAVAILABLE_REASON}): {', '.join(tasks)}"
+    )
+
+
+# Strict ASCII subset of pytest -k: only bracketed test-name prefixes and the
+# exact bare words used by the current workflow filters, plus (), and/or/not.
+_K_TOKEN_RE = re.compile(r"\(|\)|[A-Za-z0-9_\[\]]+")
+_ALLOWED_BRACKET_PREFIXES = (
+    "test_admission_rejects_planted_bug[",
+    "test_formal[",
+    "test_l1d_progress_rejects_planted_bug[",
+    "test_queue_overlap_rejects_planted_bug[",
+    "test_vec_unit_arith_rejects_planted_bug[",
+    "test_vec_vmu_fwd_rejects_planted_bug[",
+    "test_xilinx_partition[",
+)
+_ALLOWED_WORKFLOW_WORDS = frozenset(
+    {
+        "axi_master_tags",
+        "bram_window_tags",
+        "cache_tag_merge",
+        "coh_home_line64",
+        "coherence_",
+        "hybrid",
+        "immu_page_offset",
+        "lq_l0_store_update",
+        "lq_parked_fault",
+        "mem_auth_boundary",
+        "mmu_rvy",
+        "pointer_masking_hybrid",
+        "read_cap_capture",
+        "reorder_buffer_csr_head",
+        "rvy",
+        "rvy_tag_table_pma",
+        "sq_forwarding_unit_rvy",
+        "tag_controller",
+        "test_coherence_l1d_lemma_mutations",
+        "test_coherence_l1d_path_mutations",
+        "test_coherence_l1d_progress_mutations",
+        "test_fp_forward_wake_mutations",
+        "test_lq_port1_amo_mutations",
+        "test_port4_rejects_capture_grant_theft",
+        "test_predictor_mutations",
+        "test_probe_launch_mutations",
+        "test_rvy_cap_mutation",
+        "test_vec_fp_512",
+        "test_vec_fp_mem_overlap_mutations",
+        "test_vec_fp_mem_overlap_rejects_dropped_fp_read_mask",
+        "test_vec_fp_options_mutations",
+        "test_vec_head_mmu_lemma_mutations",
+        "test_vec_head_mmu_reuse_mutations",
+        "test_vec_head_mmu_run_hold_mutations",
+        "test_vec_head_prepare_mutations",
+        "test_vec_mem_admit_mutations",
+        "test_vec_scalar_boundary_mutations",
+        "test_vec_sector_mutations",
+        "test_vec_sector_rejects_response_class_mutation",
+        "test_vec_store_walk_mutations",
+        "test_vec_unit_csr_memory_mutations",
+        "test_vec_unit_prepare_mutations",
+        "test_vec_vmt_mutations",
+        "test_vec_vmt_rejects_dropped_completion",
+        "test_vec_vmu_fwd_mutations",
+        "test_vec_vmu_mutations",
+        "test_vec_vmu_pipe_mutations",
+        "test_vec_vrf_read_arbiter_mutations",
+        "test_xilinx_partition",
+        "ycap",
+    }
+)
+
+
+def _lex_k_expression(expression: str) -> list[str]:
+    """Tokenize the strict filter subset, refusing anything ambiguous."""
+    if not expression or not expression.isascii():
+        raise ValueError(f"invalid filter expression: {expression!r}")
+    if expression.startswith(" ") or expression.endswith(" ") or "  " in expression:
+        raise ValueError(f"invalid spacing in filter expression: {expression!r}")
+    tokens: list[str] = []
+    pos = 0
+    while pos < len(expression):
+        if expression[pos] == " ":
+            pos += 1
+            continue
+        match = _K_TOKEN_RE.match(expression, pos)
+        if match is None:
+            raise ValueError(
+                f"invalid character {expression[pos]!r} in filter: {expression!r}"
+            )
+        tok = match.group(0)
+        if tok not in ("(", ")", "and", "or", "not") and not (
+            tok.startswith(_ALLOWED_BRACKET_PREFIXES) or tok in _ALLOWED_WORKFLOW_WORDS
+        ):
+            raise ValueError(
+                f"Invalid filter word {tok!r} in {expression!r}. Use an allowed "
+                "bracketed selector or verify the word against pytest before adding "
+                "it to _ALLOWED_WORKFLOW_WORDS in tests/ci_formal.py."
+            )
+        tokens.append(tok)
+        pos = match.end()
+    return tokens
+
+
+def _eval_k_tokens(tokens: list[str], node: str, expression: str) -> bool:
+    """Evaluate tokenized strict -k expression against node (ASCII lower())."""
+    pos = 0
+    haystack = node.lower()
+
+    def parse_or() -> bool:
+        nonlocal pos
+        val = parse_and()
+        while pos < len(tokens) and tokens[pos] == "or":
+            pos += 1
+            val = parse_and() or val
+        return val
+
+    def parse_and() -> bool:
+        nonlocal pos
+        val = parse_not()
+        while pos < len(tokens) and tokens[pos] == "and":
+            pos += 1
+            val = parse_not() and val
+        return val
+
+    def parse_not() -> bool:
+        nonlocal pos
+        if pos < len(tokens) and tokens[pos] == "not":
+            pos += 1
+            return not parse_not()
+        return parse_primary()
+
+    def parse_primary() -> bool:
+        nonlocal pos
+        if pos >= len(tokens):
+            raise ValueError(f"incomplete filter expression: {expression!r}")
+        tok = tokens[pos]
+        pos += 1
+        if tok == "(":
+            val = parse_or()
+            if pos >= len(tokens) or tokens[pos] != ")":
+                raise ValueError(f"unclosed '(' in filter: {expression!r}")
+            pos += 1
+            return val
+        if tok in (")", "and", "or", "not"):
+            raise ValueError(f"unexpected token {tok!r} in filter: {expression!r}")
+        return tok.lower() in haystack
+
+    result = parse_or()
+    if pos != len(tokens):
+        raise ValueError(f"unexpected token {tokens[pos]!r} in filter: {expression!r}")
+    return result
+
+
+def ric3_not_run_for_expression(expression: str | None) -> list[str]:
+    """Return sorted excluded tasks matching expression, or all when None."""
+    if expression is None:
+        return sorted(RIC3_UNAVAILABLE_TASKS)
+    tokens = _lex_k_expression(expression)
+    return [
+        name
+        for name in sorted(RIC3_UNAVAILABLE_TASKS)
+        if _eval_k_tokens(
+            tokens,
+            f"tests/test_run_formal.py::TestFormalVerification::test_formal[{name}]",
+            expression,
+        )
+    ]
+
+
 def shard_rosters(shards: list[dict[str, Any]], nodes: Sequence[str]) -> dict[str, str]:
     """Bind each host shortcut to the independently budgeted formal node IDs."""
     from _pytest.mark.expression import Expression
@@ -520,7 +749,20 @@ def shard_rosters(shards: list[dict[str, Any]], nodes: Sequence[str]) -> dict[st
 
 
 if __name__ == "__main__":
-    from ci_matrix import workflow_jobs
+    if len(sys.argv) in (2, 3) and sys.argv[1] == "ric3-not-run":
+        expr = sys.argv[2] if len(sys.argv) == 3 else None
+        try:
+            note = format_ric3_not_run(ric3_not_run_for_expression(expr))
+        except ValueError as exc:
+            raise SystemExit(f"ci_formal: {exc}") from None
+        if note:
+            print(note)
+    elif len(sys.argv) == 1:
+        from ci_matrix import workflow_jobs
 
-    rows = workflow_jobs()["test-formal"]["strategy"]["matrix"]["include"]
-    print(json.dumps(shard_rosters(rows, list(load_formal_budgets()["measurements"]))))
+        rows = workflow_jobs()["test-formal"]["strategy"]["matrix"]["include"]
+        print(
+            json.dumps(shard_rosters(rows, list(load_formal_budgets()["measurements"])))
+        )
+    else:
+        raise SystemExit("Usage: ci_formal.py [ric3-not-run [<expression>]]")

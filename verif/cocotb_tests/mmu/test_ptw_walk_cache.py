@@ -25,16 +25,23 @@ show that the cache removes the upper-level reads of repeated walks.
 The reference applies Svpbmt too: with PBMTE clear any nonzero PBMT field faults; with
 it set, PBMT 3 and a nonzero non-leaf PBMT fault, and an NC or IO leaf over DDR answers
 the uncached alias's PPN (riscv_pkg "Svpbmt": bit 30 for the 1 GiB DDR the
-default build uses) and the field. An NC or IO leaf that names the alias window
+default build uses, bit 32 for 2 GiB) and the field. An NC or IO leaf that names the alias window
 itself is an access fault, answered with the leaf's field, PPN, level and permissions.
 
 And Svnapot: N (bit 63) is legal only in a level-0 leaf with PPN[3:0] = 1000
 (a 64 KiB range), which answers PPN[3:0] = VPN[3:0]; any other PTE with N set
 faults.
+
+With RVY (riscv-cheri pte.rvy) PTE bits 58:55 are the capability field: it is
+reserved in a non-leaf PTE, and bits 57:55 are reserved in a leaf while
+mstatus.YRGE (i_yrge, sampled when the walk starts) is clear. A leaf answer
+carries the field on o_resp_rvy, and the A=0 refusal of an otherwise valid,
+aligned leaf is a page fault marked leaf_a0 that carries the leaf's payload.
 """
 
 from __future__ import annotations
 
+import os
 import random
 from typing import Any
 from collections.abc import Callable
@@ -44,19 +51,26 @@ from cocotb.clock import Clock
 from cocotb.triggers import RisingEdge, Timer
 from cocotb_tests.byte_coverage import Cases
 from cocotb_tests.cpu_structs import PTW_RESP_FIELDS
+from config import pma_cached_limit
+from config import RVY
 from utils.packed_structs import assert_port_width, unpack_struct
 
 DDR_BASE = 0x8000_0000
-DDR_LIMIT = DDR_BASE + (1 << 30)
+# The end of cached memory: the top of DDR, or an RVY build's tag table.
+DDR_CAPACITY_LOG2_BYTES = int(os.environ.get("FROST_DDR_CAPACITY_LOG2_BYTES", "30"))
+assert DDR_CAPACITY_LOG2_BYTES in (30, 31)
+DDR_LIMIT = pma_cached_limit(DDR_CAPACITY_LOG2_BYTES, DDR_BASE)
+# The top of DDR; above DDR_LIMIT, an RVY build's tag table.
+DDR_TOP = DDR_BASE + (1 << DDR_CAPACITY_LOG2_BYTES)
 LINE_BYTES = 32
 DFAULT_NONE, DFAULT_PAGE, DFAULT_ACCESS = 0, 2, 3
 V, R, W, X, U, G, A, D = 1, 2, 4, 8, 16, 32, 64, 128
 ROOT = 0x8010_0000
-# riscv_pkg::PbmtAliasOffset >> 12 for the default 1 GiB DDR (alias bit 30).
-ALIAS_PPN_BIT = 1 << 18
-# The window that holds those aliases. The walker refuses an NC or IO leaf that names it.
-ALIAS_BASE = DDR_BASE | (ALIAS_PPN_BIT << 12)
-ALIAS_LIMIT = ALIAS_BASE + (DDR_LIMIT - DDR_BASE)
+# riscv_pkg::PbmtAliasOffset >> 12: alias bit 30 for 1 GiB of DDR, 32 for 2 GiB.
+ALIAS_PPN_BIT = 1 << ((32 if DDR_CAPACITY_LOG2_BYTES == 31 else 30) - 12)
+# The end of the window that holds those aliases. The walker refuses an NC or IO leaf
+# that names the window or, with 2 GiB, the addresses between DDR and it.
+ALIAS_LIMIT = DDR_TOP + (ALIAS_PPN_BIT << 12)
 PBMT_NC, PBMT_IO, PBMT_RES = 1, 2, 3
 
 
@@ -104,7 +118,9 @@ class Memory:
             data |= self.read(base + 8 * i) << (64 * i)
         return data
 
-    def walk(self, root_ppn: int, vpn: int, pbmte: int = 0) -> dict[str, int]:
+    def walk(
+        self, root_ppn: int, vpn: int, pbmte: int = 0, yrge: int = 0
+    ) -> dict[str, int]:
         """Walk Sv39 page tables with FROST's fault classification."""
         ptr = root_ppn
         glob = 0  # a global bit on any level makes the translation global
@@ -124,9 +140,19 @@ class Memory:
             pbmt_bad = pbmt != 0 and (not leaf or not pbmte or pbmt == PBMT_RES)
             napot = (e >> 63) & 1
             napot_bad = napot and not (leaf and level == 0 and (ppn & 0xF) == 0x8)
+            # RVY: bits 58:55 are the capability field, reserved in a non-leaf,
+            # and bits 57:55 reserved in a leaf unless YRGE is set.
+            rvy = (e >> 55) & 0xF
+            if RVY:
+                bits_60_54_bad = (e >> 59) & 3 or (e >> 54) & 1
+                bits_60_54_bad = bits_60_54_bad or (
+                    rvy if not leaf else (rvy & 7 and not yrge)
+                )
+            else:
+                bits_60_54_bad = (e >> 54) & 0x7F
             if (
                 napot_bad
-                or (e >> 54) & 0x7F
+                or bits_60_54_bad
                 or pbmt_bad
                 or not e & V
                 or (w and not r)
@@ -135,7 +161,7 @@ class Memory:
                 return {"fault": DFAULT_PAGE, "vpn": vpn}
             if leaf:
                 misaligned = ppn & ((1 << (9 * level)) - 1)
-                if misaligned or not e & A:
+                if misaligned or (not e & A and not RVY):
                     return {"fault": DFAULT_PAGE, "vpn": vpn}
                 perms = (r << 4) | (w << 3) | (x << 2) | (((e >> 4) & 1) << 1)
                 perms |= (e >> 7) & 1
@@ -143,17 +169,25 @@ class Memory:
                 if napot:
                     ppn = (ppn & ~0xF) | (vpn & 0xF)
                 fault = DFAULT_NONE
+                # An NC or IO leaf any part of which is DDR without an alias
+                # (an RVY build's tag table) is refused whole.
+                last = ((ppn | ((1 << (9 * level)) - 1)) << 12) | 0xFFF
+                if pbmt and e & A and (ppn << 12) < DDR_TOP and last >= DDR_LIMIT:
+                    return {"fault": DFAULT_ACCESS, "vpn": vpn}
                 if pbmt and DDR_BASE <= (ppn << 12) < DDR_LIMIT:
                     ppn |= ALIAS_PPN_BIT
-                elif pbmt and ALIAS_BASE <= (ppn << 12) < ALIAS_LIMIT:
+                elif pbmt and DDR_TOP <= (ppn << 12) < ALIAS_LIMIT:
                     fault = DFAULT_ACCESS
+                # RVY: an A=0 leaf is a page fault that keeps the leaf's payload.
                 return {
                     "pbmt": pbmt,
-                    "fault": fault,
+                    "fault": fault if e & A else DFAULT_PAGE,
                     "vpn": vpn,
                     "ppn": ppn,
                     "level": level,
                     "perms": perms,
+                    "rvy": rvy if RVY else 0,
+                    "leaf_a0": int(not e & A),
                 }
             if level == 0:
                 return {"fault": DFAULT_PAGE, "vpn": vpn}
@@ -175,6 +209,7 @@ class Bench:
         self.last_walk_cycles = 0
         self.discard_now = False
         self.pbmte = 0
+        self.yrge = 0
         Clock(dut.i_clk, 10, unit="ns").start()
         cocotb.start_soon(self._responder())
 
@@ -184,6 +219,7 @@ class Bench:
         d.i_rst.value = 1
         d.i_root_ppn.value = ROOT >> 12
         d.i_pbmte.value = self.pbmte
+        d.i_yrge.value = self.yrge
         d.i_req_valid.value = 0
         d.i_req_vpn.value = 0
         d.i_discard.value = 0
@@ -272,13 +308,17 @@ class Bench:
             await Timer(1, unit="ns")
             valid = int(d.o_resp_valid.value)
             resp = int(d.o_resp.value)
+            resp_rvy = int(d.o_resp_rvy.value)  # riscv_pkg::ptw_rvy_t {leaf_a0, rvy}
             await RisingEdge(d.i_clk)
             await Timer(1, unit="ns")
             d.i_discard.value = 0
             if valid:
                 assert discard_after is None or cycle < discard_after
                 self.last_walk_cycles = cycle + 1
-                return unpack(resp)
+                got = unpack(resp)
+                got["rvy"] = resp_rvy & 0xF
+                got["leaf_a0"] = resp_rvy >> 4
+                return got
             if discard_after is not None and cycle >= discard_after:
                 if not int(d.o_busy.value):
                     return None
@@ -287,7 +327,10 @@ class Bench:
     def check(self, got: dict[str, int], vpn: int) -> None:
         """Compare a response with the reference walk of current memory."""
         want = self.mem.walk(
-            int(self.dut.i_root_ppn.value), vpn, int(self.dut.i_pbmte.value)
+            int(self.dut.i_root_ppn.value),
+            vpn,
+            int(self.dut.i_pbmte.value),
+            int(self.dut.i_yrge.value),
         )
         assert got["vpn"] == vpn
         assert got["fault"] == want["fault"], (hex(vpn), got, want)
@@ -295,6 +338,23 @@ class Bench:
         if "ppn" in want:
             for key in ("pbmt", "ppn", "level", "perms"):
                 assert got[key] == want[key], (hex(vpn), key, got, want)
+        if not RVY:
+            assert got["rvy"] == 0 and got["leaf_a0"] == 0, (hex(vpn), got)
+            return
+        # RVY: the capability field and the A=0 mark. A no-alias NC/IO leaf
+        # (an access fault that carries its payload) keeps its field too.
+        if want.get("leaf_a0"):
+            for key in ("pbmt", "level", "perms", "rvy"):
+                assert got[key] == want[key], (hex(vpn), key, got, want)
+            assert got["leaf_a0"] == 1, (hex(vpn), got, want)
+        elif want["fault"] == DFAULT_NONE:
+            assert got["rvy"] == want["rvy"] and got["leaf_a0"] == 0, (
+                hex(vpn),
+                got,
+                want,
+            )
+        else:
+            assert got["leaf_a0"] == 0, (hex(vpn), got, want)
 
 
 def table(index: int) -> int:
@@ -596,7 +656,8 @@ async def pbmt_encodings_faults_and_alias(dut: Any) -> None:
 
     With PBMTE clear every nonzero PBMT field is a page fault. With it set, PBMT 3 in a
     leaf and any nonzero PBMT in a pointer are page faults; NC and IO leaves over DDR
-    answer the alias PPN and the field at every level (4 KiB, 2 MiB, 1 GiB);
+    answer the alias PPN and the field at every level (4 KiB, 2 MiB, 1 GiB),
+    except that a leaf reaching an RVY build's tag table is an access fault;
     over memory outside DDR (low BRAM) or a device page they keep their PPN.
     A pointer with PBMT set never fills the walk cache.
     """
@@ -614,7 +675,8 @@ async def pbmt_encodings_faults_and_alias(dut: Any) -> None:
         4: pte(0x00010, flags | X, PBMT_NC),  # low BRAM: no alias
         5: pte(0x40000, flags, PBMT_IO),  # MMIO page: no alias
         6: pte(0x90106, flags, PBMT_NC) | (1 << 63),  # N, PPN[3:0] = 0110: reserved
-        7: pte(0x90107, flags, PBMT_IO) | (1 << 58),  # reserved bit
+        # A reserved bit: 58 is the capability field's Y bit with RVY.
+        7: pte(0x90107, flags, PBMT_IO) | (1 << (59 if RVY else 58)),
     }
     for i, e in leaves.items():
         m.write(table(61) + 8 * i, e)
@@ -649,8 +711,12 @@ async def pbmt_encodings_faults_and_alias(dut: Any) -> None:
             assert nc["ppn"] == 0x90101 | ALIAS_PPN_BIT
             assert io_mega["pbmt"] == PBMT_IO and io_mega["level"] == 1
             assert io_mega["ppn"] == 0x80200 | ALIAS_PPN_BIT
-            assert nc_giga["pbmt"] == PBMT_NC and nc_giga["level"] == 2
-            assert nc_giga["ppn"] == 0x80000 | ALIAS_PPN_BIT
+            if DDR_LIMIT < DDR_BASE + (1 << 30):
+                # The gigapage reaches the tag table, which has no alias.
+                assert nc_giga["fault"] == DFAULT_ACCESS, nc_giga
+            else:
+                assert nc_giga["pbmt"] == PBMT_NC and nc_giga["level"] == 2
+                assert nc_giga["ppn"] == 0x80000 | ALIAS_PPN_BIT
             assert bram["pbmt"] == PBMT_NC and bram["ppn"] == 0x00010
         else:
             for got in (nc, io_mega, nc_giga, bram):
@@ -690,7 +756,11 @@ async def pbmt_leaf_over_ddr_answers_alias_ppn(dut: Any, pbmt: int) -> None:
     vpn = _map_pbmt_leaf(b, 0, 0x80001, pbmt)
     got = await b.walk(vpn)
     b.check(got, vpn)
-    assert (got["fault"], got["pbmt"], got["ppn"]) == (DFAULT_NONE, pbmt, 0xC0001)
+    assert (got["fault"], got["pbmt"], got["ppn"]) == (
+        DFAULT_NONE,
+        pbmt,
+        0x80001 | ALIAS_PPN_BIT,
+    )
 
 
 @cocotb.test()
@@ -700,17 +770,55 @@ async def pbmt_leaf_naming_alias_window_faults(dut: Any, pbmt: int, level: int) 
 
     The window is not part of the physical map: only the walker's relocation of
     a DDR leaf reaches it, so a leaf that names it is an access fault. The answer
-    carries the leaf, because its page permissions take priority. The default map
-    has 1 GiB of DDR, so the window is [0xC0000000, 0x100000000).
+    carries the leaf, because its page permissions take priority. The window
+    is [0xC0000000, 0x100000000) with 1 GiB of DDR and [0x180000000, 0x200000000)
+    with 2 GiB.
     """
     b = Bench(dut, 84)
     b.pbmte = 1
     await b.reset()
-    ppn = (0xC0001, 0xC0200, 0xC0000)[level]
+    ppn = (0x80001, 0x80200, 0x80000)[level] | ALIAS_PPN_BIT
     vpn = _map_pbmt_leaf(b, level, ppn, pbmt)
     got = await b.walk(vpn)
     want = (DFAULT_ACCESS, pbmt, ppn, level)
     assert (got["fault"], got["pbmt"], got["ppn"], got["level"]) == want, got
+    b.check(got, vpn)
+
+
+@cocotb.test()
+@cocotb.parametrize(pbmt=[PBMT_NC, PBMT_IO], page=["first", "last"])
+async def pbmt_leaf_naming_window_top_faults(dut: Any, pbmt: int, page: str) -> None:
+    """Refuse an NC or IO leaf in the window's top 1/128, in the walker itself.
+
+    An RVY build keeps its tag table in the top 1/128 of DDR, which has no alias,
+    so no leaf over DDR is moved there. A leaf that names the first or the last
+    page of it is refused as any other page of the window is.
+    """
+    top_pages = (DDR_TOP - DDR_BASE) >> 19
+    ppn = (ALIAS_LIMIT >> 12) - (top_pages if page == "first" else 1)
+    b = Bench(dut, 85)
+    b.pbmte = 1
+    await b.reset()
+    vpn = _map_pbmt_leaf(b, 0, ppn, pbmt)
+    got = await b.walk(vpn)
+    assert (got["fault"], got["pbmt"], got["ppn"]) == (DFAULT_ACCESS, pbmt, ppn), got
+    b.check(got, vpn)
+
+
+@cocotb.test()
+@cocotb.parametrize(pbmt=[PBMT_NC, PBMT_IO])
+async def pbmt_leaf_just_above_ddr_faults(dut: Any, pbmt: int) -> None:
+    """Refuse an NC or IO leaf at the first page above DDR.
+
+    With 1 GiB of DDR it is the window's first page. With 2 GiB it lies below
+    the window, in physical space that nothing uses.
+    """
+    b = Bench(dut, 86)
+    b.pbmte = 1
+    await b.reset()
+    vpn = _map_pbmt_leaf(b, 0, DDR_TOP >> 12, pbmt)
+    got = await b.walk(vpn)
+    assert (got["fault"], got["ppn"]) == (DFAULT_ACCESS, DDR_TOP >> 12), got
     b.check(got, vpn)
 
 
@@ -934,3 +1042,119 @@ async def test_byte_pte_endpoints(dut: Any) -> None:
     b.check(got, neighbor)
     assert b.reads == before + 2 and got["ppn"] == 0x90001
     napot.finish(16)
+
+
+if RVY:
+
+    @cocotb.test()
+    async def rvy_capability_field_reserved_rules_and_leaf_a0(dut: Any) -> None:
+        """Check the capability field of the PTE in the walker (reserved bits, leaf A=0).
+
+        riscv-cheri f24621e3: riscv-priv-integration.adoc "The pte.rvy Field" (bit 58
+        is Y; bits 57:55 are reserved; the field is reserved in a non-leaf) and
+        cheri-pte-ext.adoc (with sstatus.YRGE set the four bits are YD, YW, YRG, YR).
+        Every one of the sixteen field values is walked as a 4 KiB leaf, a 2 MiB leaf
+        and a pointer, with YRGE clear and set, with A set and clear.
+        """
+        b = Bench(dut, 91)
+        await b.reset()
+        m = b.mem
+        full = V | R | W | U | A | D
+        m.write(ROOT + 8 * 50, pte(table(90) >> 12, V))
+        m.write(table(90), pte(table(91) >> 12, V))
+        for field in range(16):
+            ext = field << 55
+            m.write(table(91) + 8 * field, pte(0x90300 + field, full) | ext)
+            m.write(table(91) + 8 * (16 + field), pte(0x90340 + field, full & ~A) | ext)
+            # 2 MiB leaves, and pointers to a table of valid leaves.
+            m.write(table(90) + 8 * (1 + field), pte(0x80200, full) | ext)
+            m.write(table(90) + 8 * (17 + field), pte(table(92) >> 12, V) | ext)
+        m.write(table(92), pte(0x90400, full))
+        # Bits 60, 59 and 54 stay reserved in a leaf.
+        for n, bit in enumerate((60, 59, 54)):
+            m.write(table(91) + 8 * (40 + n), pte(0x90380 + n, full) | (1 << bit))
+        seen = set()
+        for yrge in (0, 1, 0):
+            dut.i_yrge.value = yrge
+            await b.discard()
+            for field in range(16):
+                legal = yrge or not field & 7
+                leaf = await b.walk((50 << 18) | field)
+                a0 = await b.walk((50 << 18) | (16 + field))
+                mega = await b.walk((50 << 18) | ((1 + field) << 9) | 5)
+                ptr = await b.walk((50 << 18) | ((17 + field) << 9))
+                for got, vpn in (
+                    (leaf, (50 << 18) | field),
+                    (a0, (50 << 18) | (16 + field)),
+                    (mega, (50 << 18) | ((1 + field) << 9) | 5),
+                    (ptr, (50 << 18) | ((17 + field) << 9)),
+                ):
+                    b.check(got, vpn)
+                # Checks that do not rely on the reference.
+                if legal:
+                    assert leaf["fault"] == DFAULT_NONE and leaf["rvy"] == field
+                    assert leaf["ppn"] == 0x90300 + field and leaf["leaf_a0"] == 0
+                    assert mega["fault"] == DFAULT_NONE and mega["rvy"] == field
+                    assert mega["level"] == 1
+                    assert a0["fault"] == DFAULT_PAGE and a0["leaf_a0"] == 1
+                    assert a0["rvy"] == field and a0["ppn"] == 0x90340 + field
+                    # R W X U D G of the A=0 leaf: R, W, U and D set.
+                    assert a0["perms"] == 0b110110
+                else:
+                    for got in (leaf, mega, a0):
+                        assert got["fault"] == DFAULT_PAGE and got["leaf_a0"] == 0
+                        assert got["rvy"] == 0 and got["perms"] == 0 and got["ppn"] == 0
+                # The field is reserved in a pointer, whatever YRGE is.
+                assert (ptr["fault"] == DFAULT_NONE) == (field == 0)
+                assert ptr["leaf_a0"] == 0
+                seen.add((yrge, field, leaf["fault"]))
+            for n in range(3):
+                got = await b.walk((50 << 18) | (40 + n))
+                assert (
+                    got["fault"] == DFAULT_PAGE
+                    and got["leaf_a0"] == 0
+                    and got["rvy"] == 0
+                )
+        assert (0, 0b1000, DFAULT_NONE) in seen and (0, 0b0100, DFAULT_PAGE) in seen
+        assert (1, 0b0111, DFAULT_NONE) in seen and (0, 0b1111, DFAULT_PAGE) in seen
+
+    @cocotb.test()
+    async def rvy_field_with_pbmt_napot_and_misaligned_superpage(dut: Any) -> None:
+        """Check the capability field beside Svpbmt, Svnapot and a misaligned superpage.
+
+        The specification names neither Svpbmt nor Svnapot. This records what the
+        walker does: the field of the PTE read is returned with an NC or IO leaf
+        and with a NAPOT leaf (the one PTE the walked page indexes), and a
+        misaligned superpage is a page fault before the A test, with no payload.
+        """
+        b = Bench(dut, 92)
+        b.pbmte = 1
+        await b.reset()
+        m = b.mem
+        full = V | R | W | A | D
+        y = 1 << 58
+        m.write(ROOT + 8 * 51, pte(table(95) >> 12, V))
+        m.write(table(95), pte(table(96) >> 12, V))
+        m.write(table(96) + 8 * 0, pte(0x90500, full, PBMT_NC) | y)
+        m.write(table(96) + 8 * 1, pte(0x90501, full & ~A, PBMT_IO) | y)
+        # A 64 KiB NAPOT range whose sixteen PTEs differ in Y: odd pages have it.
+        for i in range(16):
+            m.write(
+                table(96) + 8 * (16 + i),
+                pte(0x90608, full) | (1 << 63) | (y if i & 1 else 0),
+            )
+        # A misaligned 2 MiB leaf with A clear.
+        m.write(table(95) + 8 * 3, pte(0x80201, full & ~A) | y)
+        nc = await b.walk((51 << 18) | 0)
+        assert nc["fault"] == DFAULT_NONE and nc["pbmt"] == PBMT_NC and nc["rvy"] == 8
+        io_a0 = await b.walk((51 << 18) | 1)
+        assert io_a0["fault"] == DFAULT_PAGE and io_a0["leaf_a0"] == 1
+        assert io_a0["pbmt"] == PBMT_IO and io_a0["rvy"] == 8
+        assert io_a0["ppn"] == 0x90501 | ALIAS_PPN_BIT
+        for i in range(16):
+            got = await b.walk((51 << 18) | (16 + i))
+            b.check(got, (51 << 18) | (16 + i))
+            assert got["fault"] == DFAULT_NONE and got["ppn"] == 0x90600 + i
+            assert got["rvy"] == (8 if i & 1 else 0), (i, got)
+        bad = await b.walk((51 << 18) | (3 << 9))
+        assert bad["fault"] == DFAULT_PAGE and bad["leaf_a0"] == 0 and bad["perms"] == 0

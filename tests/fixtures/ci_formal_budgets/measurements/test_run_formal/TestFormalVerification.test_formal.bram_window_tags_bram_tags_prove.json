@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[bram_window_tags_bram_tags_prove]": {
+    "seconds": 1.86,
+    "source": "local-rvy-formal"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_home_array_coh_home_array_rvy_uram_byte40_prove]": {
+    "seconds": 5.55,
+    "source": "local-rvy-formal"
+  }
+}

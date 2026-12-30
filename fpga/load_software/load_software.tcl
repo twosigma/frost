@@ -14,8 +14,8 @@
 
 # Load low-BRAM and optional cached-DDR software images over JTAG-AXI.
 
-if {$argc < 3 || $argc > 7} {
-    puts "Usage: vivado -source load_software.tcl -tclargs <project_root> <app_name> <hw_target> \[remote_host\] \[has_ddr\] \[hw_server_url\] \[board_name\]"
+if {$argc < 3 || $argc > 8} {
+    puts "Usage: vivado -source load_software.tcl -tclargs <project_root> <app_name> <hw_target> \[remote_host\] \[has_ddr\] \[hw_server_url\] \[board_name\] \[tag_table\]"
     exit 1
 }
 set project_root [lindex $argv 0]
@@ -37,8 +37,15 @@ if {$has_ddr ne "0" && $has_ddr ne "1"} {
 }
 # The Python loader always supplies the board. Direct Tcl callers can omit it.
 set board_name [lindex $argv 6]
-if {$argc == 7 && $board_name ni {x3 vcu118}} {
+if {$argc >= 7 && $board_name ni {x3 vcu118}} {
     puts stderr "Error: Invalid board '$board_name'. Expected x3 or vcu118"
+    exit 1
+}
+# tag_table: 1 when the image is for a design with the capability tag table,
+# 0 when it is not; direct callers can omit it.
+set tag_table [lindex $argv 7]
+if {$tag_table ni {"" 0 1}} {
+    puts stderr "Error: tag_table must be 0 or 1"
     exit 1
 }
 
@@ -172,6 +179,9 @@ set ddr_axi [lindex $ddr_masters 0]
 if {$preserve_ddr && $ddr_axi eq ""} {
     error "Cannot identify both masters without writing DDR. Found: $master_list"
 }
+if {$tag_table eq "1" && $ddr_axi eq ""} {
+    error "DDR master missing for capability image. Found: $master_list"
+}
 set axi_report "JTAG-AXI masters: BRAM loader = ${bram_axi}"
 if {$ddr_axi ne ""} {
     append axi_report ", DDR loader = ${ddr_axi}"
@@ -181,6 +191,64 @@ puts $axi_report
 set bram_base_address 0x00000000
 if {$load_ddr && $ddr_axi eq ""} {
     error "The software has a DDR image but the DDR-loader JTAG-AXI master is missing. Found: $master_list"
+}
+
+# A capability design keeps its tag table at the top of DDR and refuses every
+# JTAG access there, while a design without one answers OKAY, so a read there
+# tells whether the programmed design has a table. An image built for the other
+# kind is refused before anything is written. For an image without a table,
+# another failure of the read is only reported, and load_software.py asks for no
+# probe when the programmed design is recorded as one without capabilities.
+set ddr_limit ""
+if {$tag_table ne "" && $board_name ne ""} {
+    set tag_offset [frost_ddr_data_bytes [dict get $::frost_board_ddr_bytes $board_name]]
+    if {$tag_table} {
+        set ddr_limit $tag_offset
+    }
+    if {$ddr_axi ne ""} {
+        create_hw_axi_txn tagprobe [get_hw_axis $ddr_axi] \
+            -type read -address [format 0x%08x $tag_offset] -len 1
+        set probe [frost_run_ddr_txn_status $ddr_axi tagprobe STATUS.RRESP]
+        delete_hw_axi_txn [get_hw_axi_txns tagprobe]
+        set probe_before_refreshed [dict get $probe before_refreshed]
+        set probe_before [string trim [dict get $probe before_response]]
+        set probe_failed [dict get $probe failed]
+        set probe_refreshed [dict get $probe refreshed]
+        set probe_response [string trim [dict get $probe response]]
+        set probe_before_okay [expr {
+            $probe_before_refreshed
+            && [regexp -nocase {^(okay|(0b)?0+)$} $probe_before]
+        }]
+        set probe_decerr [expr {
+            $probe_refreshed
+            && [regexp -nocase {^decerr$} $probe_response]
+            && (!$probe_failed || $probe_before_okay)
+        }]
+        set probe_okay [expr {
+            !$probe_failed && $probe_refreshed
+            && [regexp -nocase {^(okay|(0b)?0+)$} $probe_response]
+        }]
+        if {$probe_decerr} {
+            if {!$tag_table} {
+                error "The programmed design has a capability tag table, and this image was not built for it: load with --rvy-hybrid, or a purecap build on a purecap-only design"
+            }
+        } elseif {$probe_okay} {
+            if {$tag_table} {
+                error "The programmed design has no capability tag table, and this image was built for one: load with --no-rvy-hybrid and without FROST_PURECAP=1"
+            }
+        } else {
+            if {$probe_failed && $probe_refreshed && [regexp -nocase {^decerr$} $probe_response] && !$probe_before_okay} {
+                set failure "response '$probe_response' from $ddr_axi was not preceded by OKAY (before: '$probe_before'): [dict get $probe message]"
+            } else {
+                set failure [frost_format_ddr_txn_failure $ddr_axi STATUS.RRESP $probe]
+            }
+            if {$tag_table} {
+                error "Cannot check the programmed design: $failure. STATUS: [frost_axi_status $ddr_axi]"
+            } else {
+                puts "WARNING: could not read DDR offset [format 0x%08x $tag_offset]: $failure"
+            }
+        }
+    }
 }
 
 # Put the CPU in reset before changing memory that the running program uses. An
@@ -197,7 +265,11 @@ puts "Hold command sent and reset entry parked"
 if {$load_ddr} {
     set ddr_word_count [expr {[file size $ddr_text_file] / 9}]
     puts "Loading ~${ddr_word_count} words into DDR via ${ddr_axi} (bursts)..."
-    file2ddr $ddr_text_file $ddr_axi
+    if {$ddr_limit eq ""} {
+        file2ddr $ddr_text_file $ddr_axi
+    } else {
+        file2ddr $ddr_text_file $ddr_axi 256 $ddr_limit
+    }
 }
 
 # Write the low-BRAM image from address zero, all but its first word.

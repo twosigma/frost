@@ -1,0 +1,14 @@
+h_modesw_pair: mode switches behind branches not taken
+  PASS: M, low RAM: ymodeswy
+  PASS: M, low RAM: ymodeswi
+  PASS: M, cached DDR: ymodeswy
+  PASS: M, cached DDR: ymodeswi
+  PASS: S, low RAM: ymodeswy
+  PASS: S, low RAM: ymodeswi
+  PASS: S, cached DDR: ymodeswy
+  PASS: S, cached DDR: ymodeswi
+  PASS: U, low RAM: ymodeswy
+  PASS: U, low RAM: ymodeswi
+  PASS: U, cached DDR: ymodeswy
+  PASS: U, cached DDR: ymodeswi
+<<PASS>>

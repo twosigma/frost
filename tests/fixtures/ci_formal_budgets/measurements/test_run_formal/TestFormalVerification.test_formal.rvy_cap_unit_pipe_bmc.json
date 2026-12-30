@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rvy_cap_unit_pipe_bmc]": {
+    "seconds": 196.5,
+    "source": "local-rvy-checks"
+  }
+}

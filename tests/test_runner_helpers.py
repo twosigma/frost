@@ -2301,3 +2301,112 @@ def test_application_snapshot_leaves_out_documentation(
     snapshot = tmp_path / "work/apps/hello_world"
     assert {path.name for path in snapshot.iterdir()} == {"hello_world.c", "sw.mem"}
     assert runner._get_program_memory_file() == "apps/hello_world/sw.mem"
+
+
+@pytest.mark.parametrize(
+    ("arguments", "enabled"),
+    [
+        ((), False),
+        (("+define+FROST_RVY=1",), True),
+        (("-DFROST_RVY=1",), True),
+        (("-DFROST_ENABLE_FD=0", "+define+A=2+FROST_RVY=1"), True),
+        (("+define+FROST_RVY=0",), False),
+        (("+define+FROST_RVY",), False),
+        (("+define+FROST_RVY=1", "-DFROST_RVY=0"), False),
+        (("+define+FROST_RVY=1+FROST_RVY_HYBRID=1",), True),
+    ],
+)
+def test_rvy_design_enabled_reads_the_define(
+    arguments: tuple[str, ...], enabled: bool
+) -> None:
+    """RVY is on exactly when FROST_RVY is defined as 1."""
+    assert test_run_cocotb.rvy_design_enabled(arguments) is enabled
+
+
+@pytest.mark.parametrize(
+    ("arguments", "profile"),
+    [
+        ((), "rvy0"),
+        (("+define+FROST_RVY=1",), "purecap"),
+        (("+define+FROST_RVY=1", "-DFROST_RVY_HYBRID=1"), "hybrid"),
+        (("-DFROST_RVY_HYBRID=1", "+define+A=2+FROST_RVY=1"), "hybrid"),
+    ],
+)
+def test_rvy_design_profile_reads_both_defines(
+    arguments: tuple[str, ...], profile: str
+) -> None:
+    """FROST_RVY_HYBRID=1 beside FROST_RVY=1 selects the hybrid build."""
+    assert test_run_cocotb.rvy_design_profile(arguments) == profile
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ("+define+FROST_RVY_HYBRID=1",),
+        ("+define+FROST_RVY=1", "+define+FROST_RVY_HYBRID=1", "-DFROST_RVY=0"),
+        ("+define+FROST_RVY=1", "+define+FROST_RVY_HYBRID=0"),
+        ("+define+FROST_RVY=1", "+define+FROST_RVY_HYBRID"),
+    ],
+)
+def test_rvy_design_profile_rejects_what_does_not_build(
+    arguments: tuple[str, ...],
+) -> None:
+    """FROST_RVY_HYBRID without RVY, or not defined as 1, is an error."""
+    with pytest.raises(ValueError):
+        test_run_cocotb.rvy_design_profile(arguments)
+
+
+@pytest.mark.parametrize(
+    ("external_args", "override", "purecap"),
+    [
+        ("", None, False),
+        ("-DFROST_ENABLE_FD=0", None, False),
+        ("+define+FROST_RVY=1", None, True),
+        ("+define+FROST_RVY=1", "0", False),
+        ("", "1", True),
+    ],
+)
+def test_program_is_built_purecap_for_an_rvy_design(
+    monkeypatch: pytest.MonkeyPatch,
+    external_args: str,
+    override: str | None,
+    purecap: bool,
+) -> None:
+    """A lane's program is purecap when the design has RVY, integer otherwise."""
+    monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", external_args)
+    if override is None:
+        monkeypatch.delenv("FROST_PURECAP", raising=False)
+    else:
+        monkeypatch.setenv("FROST_PURECAP", override)
+    runner = test_run_cocotb.CocotbRunner(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="hello_world",
+    )
+    assert runner._purecap_app_build() is purecap
+
+    calls: list[dict[str, object]] = []
+
+    def compile_app(app_name: str, **kwargs: object) -> bool:
+        calls.append({"app_name": app_name, **kwargs})
+        return True
+
+    monkeypatch.syspath_prepend(str(test_run_cocotb.SW_APPS_DIR))
+    compile_app_module = importlib.import_module("compile_app")
+    monkeypatch.setattr(compile_app_module, "compile_app", compile_app)
+    assert runner._compile_app()
+    assert calls[0]["purecap"] is purecap
+
+
+def test_no_lane_compiles_out_or_disables_assertions() -> None:
+    """No lane builds with --no-assert or starts with +verilator+noassert.
+
+    Verilator 5.054 compiles assertions by default (a lane's model is the same
+    with and without --assert), so a lane needs no --assert for its assertions
+    to be checked; --no-assert removes them from the model and +verilator+noassert turns them off at run time.
+    The frost toplevel's start-up +verilator+noassert comes from tests/Makefile,
+    and its bench turns the assertions on after the cold reset.
+    """
+    disabling = {"--no-assert", "-no-assert", "+verilator+noassert"}
+    for name, config in test_run_cocotb.TEST_REGISTRY.items():
+        assert not disabling.intersection(config.verilator_extra_args), name

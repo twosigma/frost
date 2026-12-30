@@ -16,11 +16,11 @@
 
 These handwritten schemas describe packed structs in riscv_pkg.sv. Treat the
 lists as read-only; bench-specific defaults and signal timing stay in each
-interface. XLEN, FLEN, and INSTR_OP_WIDTH come from the verification
+interface. XLEN, VAL_W, and INSTR_OP_WIDTH come from the verification
 configuration; the other widths are written out here.
 """
 
-from config import FLEN, INSTR_OP_WIDTH, XLEN
+from config import INSTR_OP_WIDTH, VAL_W, XLEN
 
 ROB_TAG_WIDTH = 5
 REG_ADDR_WIDTH = 5
@@ -253,7 +253,7 @@ COMMIT_FIELDS = [
     ("dest_rf", 1),
     ("dest_reg", 5),
     ("dest_valid", 1),
-    ("value", FLEN),
+    ("value", VAL_W),
     ("is_store", 1),
     ("is_fp_store", 1),
     ("exception", 1),
@@ -334,9 +334,9 @@ RS_ISSUE_FIELDS = [
     ("valid", 1),
     ("rob_tag", ROB_TAG_WIDTH),
     ("op", INSTR_OP_WIDTH),
-    ("src1_value", FLEN),
-    ("src2_value", FLEN),
-    ("src3_value", FLEN),
+    ("src1_value", VAL_W),
+    ("src2_value", VAL_W),
+    ("src3_value", VAL_W),
     ("imm", XLEN),
     ("use_imm", 1),
     ("jalr_imm", 12),

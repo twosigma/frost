@@ -1,0 +1,29 @@
+h_ddc_fp: integer-pointer-mode FLD FSD FLW FSW under ddc
+  PASS: fld inside: no trap
+  PASS: fld value
+  PASS: fsd last doubleword: no trap
+  PASS: fsd memory
+  PASS: flw inside: no trap
+  PASS: flw value
+  PASS: fsw inside: no trap
+  PASS: fsw memory
+  PASS: fld at the top: cause
+  PASS: fld at the top: tval
+  PASS: fsd at the top: cause
+  PASS: fsd at the top: tval
+  PASS: flw at the top: cause
+  PASS: flw at the top: tval
+  PASS: fsw at the top: cause
+  PASS: fsw at the top: tval
+  PASS: fld straddling the top: cause
+  PASS: fld straddling the top: tval
+  PASS: fld, ddc without R: cause
+  PASS: fld, ddc without R: tval
+  PASS: fsd, ddc without W: cause
+  PASS: fsd, ddc without W: tval
+  PASS: fld, null ddc: cause
+  PASS: fld, null ddc: tval
+  PASS: fsd clears the tag
+  PASS: capability mode: fld and fsd through cs1: no trap
+  PASS: capability mode: fsd memory
+<<PASS>>

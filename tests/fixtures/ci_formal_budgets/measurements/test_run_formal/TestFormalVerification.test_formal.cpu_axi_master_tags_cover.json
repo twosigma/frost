@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[cpu_axi_master_tags_cover]": {
+    "seconds": 0.83,
+    "source": "local-rvy-formal"
+  }
+}

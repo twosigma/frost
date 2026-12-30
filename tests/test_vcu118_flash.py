@@ -62,6 +62,20 @@ def memory_tree(directory: Path, name: str, *, vector: bool = False) -> bytes:
     ).stdout
 
 
+def purecap_tree(mem_size: int = 0x7F000000) -> bytes:
+    """Compile the committed purecap tree, with a memory node of mem_size."""
+    boards = ROOT / "boards/vcu118/dts"
+    text = (boards / "frost_vcu118_purecap.dts").read_text()
+    assert "0x00000000 0x7f000000>" in text
+    return subprocess.run(
+        ["dtc", "-I", "dts", "-O", "dtb"],
+        input=text.replace("0x00000000 0x7f000000>", f"0x0 0x{mem_size:x}>").encode(),
+        capture_output=True,
+        check=True,
+        cwd=boards,
+    ).stdout
+
+
 def components(directory: Path) -> dict[str, Path]:
     """Create distinct payloads, including a valid memory node."""
     paths = {}
@@ -426,7 +440,7 @@ def test_flash_packer_vector_selects_vector_dtb(
     assert out_vector.read_bytes()[dtb_off : dtb_off + len(vector_dtb)] == vector_dtb
     assert out_override.read_bytes()[dtb_off : dtb_off + len(custom_dtb)] == custom_dtb
 
-    captured: list[tuple[dict[str, Path], bool, int | None, bool | None]] = []
+    captured: list[tuple[dict[str, Path], bool, int | None, bool | None, bool]] = []
 
     def capture(
         _root: Path,
@@ -436,18 +450,33 @@ def test_flash_packer_vector_selects_vector_dtb(
         vector: bool,
         vlen: int | None,
         zvvm: bool | None,
+        rvy_hybrid: bool,
     ) -> None:
-        captured.append((comps, vector, vlen, zvvm))
+        captured.append((comps, vector, vlen, zvvm, rvy_hybrid))
 
     monkeypatch.setattr(packer, "build_flash_image", capture)
     argv = ["make_flash_image.py", "-o", str(tmp_path / "cli.bin"), "--vector"]
-    for extra in ([], ["--zvvm"], ["--vlen", "128", "--no-zvvm"]):
+    for extra in (
+        [],
+        ["--zvvm"],
+        ["--no-rvy-hybrid"],
+        ["--no-rvy-hybrid", "--zvvm"],
+        ["--no-rvy-hybrid", "--vlen", "128", "--no-zvvm"],
+    ):
         monkeypatch.setattr(sys, "argv", [*argv, *extra])
         packer.main()
+    monkeypatch.setattr(sys, "argv", argv[:-1])
+    packer.main()
+    monkeypatch.setattr(sys, "argv", [*sys.argv, "--no-rvy-hybrid"])
+    packer.main()
     assert captured == [
-        ({}, True, None, None),
-        ({}, True, None, True),
-        ({}, True, 128, False),
+        ({}, True, None, None, True),
+        ({}, True, None, True, True),
+        ({}, True, None, None, False),
+        ({}, True, None, True, False),
+        ({}, True, 128, False, False),
+        ({}, True, None, None, True),
+        ({}, False, None, None, False),
     ]
 
 
@@ -460,6 +489,7 @@ def test_vector_dtb_rebuilds_for_isa_switches(tmp_path: Path) -> None:
         "-C",
         str(ROOT / "sw/uboot"),
         "dtb",
+        "RVY_HYBRID=0",
         "VECTOR=1",
         "VLEN=512",
         f"VCU118_DTB={dtb}",
@@ -510,6 +540,7 @@ def test_flash_vlen_selection_and_mismatch_refusal(
                 "-C",
                 str(ROOT / "sw/uboot"),
                 "dtb",
+                "RVY_HYBRID=0",
                 *flags,
                 f"VCU118_DTB={dtb}",
             ],
@@ -644,7 +675,7 @@ def test_flash_cli_rejects_invalid_width_options(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Require a supported width and a vector profile for explicit lengths."""
-    command = ["make", "-n", "-B", "-C", str(ROOT / "sw/uboot"), "dtb"]
+    command = ["make", "-n", "-B", "-C", str(ROOT / "sw/uboot"), "dtb", "RVY_HYBRID=0"]
     for options, diagnostic in (
         (["VECTOR=1", "VLEN=64"], "VLEN must be 128, 256 or 512"),
         (["VECTOR=0", "VLEN=128"], "VLEN requires VECTOR=1"),
@@ -664,7 +695,7 @@ def test_flash_cli_rejects_invalid_width_options(
     assert "frost.dtb" in ambient.stdout
 
     for options, diagnostic in (
-        (["--vlen", "256"], "--vlen requires --vector"),
+        (["--no-vector", "--vlen", "256"], "--vlen requires --vector"),
         (["--vector", "--vlen", "64"], "invalid choice"),
     ):
         monkeypatch.setattr(
@@ -962,6 +993,7 @@ def test_dtb_reselects_matrix_groups(tmp_path: Path) -> None:
         "-C",
         str(ROOT / "sw/uboot"),
         "dtb",
+        "RVY_HYBRID=0",
         f"VCU118_DTB={dtb}",
         f"BUILD_DIR={tmp_path / 'build'}",
     ]
@@ -1026,3 +1058,172 @@ def test_matrix_profile_in_image_metadata() -> None:
     del bits["FROST_VECTOR_ZVVM_STATE"]
     with pytest.raises(ValueError, match="four integer"):
         recorded_switches(metadata)
+
+
+@pytest.mark.parametrize(
+    "options, variant, clock, output",
+    (
+        ([], "hybrid-linux-vector", 125_000_000, "frost_hybrid_vector.dtb"),
+        (["VECTOR=0"], "hybrid-linux", 100_000_000, "frost_hybrid.dtb"),
+        (
+            ["FPGA_CPU_CLK_FREQ=150000000"],
+            "hybrid-linux-vector",
+            150_000_000,
+            "frost_hybrid_vector.dtb",
+        ),
+    ),
+)
+def test_default_firmware_is_for_the_hybrid_design(
+    options: list[str], variant: str, clock: int, output: str
+) -> None:
+    """The flash firmware's tree is the default bitstream's, at its clock."""
+    environment = {
+        name: value
+        for name, value in os.environ.items()
+        if name not in ("FPGA_CPU_CLK_FREQ", "FROST_CPU_CLK_HZ", "VLEN")
+    }
+    command = ["make", "-B", "-n", "-C", str(ROOT / "sw/uboot"), "dtb", *options]
+    dry = subprocess.run(
+        command, capture_output=True, text=True, timeout=15, env=environment
+    )
+    assert dry.returncode == 0, dry.stderr
+    assert f"--variant {variant}" in dry.stdout
+    assert f"--cpu-clock-hz {clock}" in dry.stdout
+    assert output in dry.stdout
+
+
+@pytest.mark.parametrize("vlen", (128, 256, 512))
+def test_flash_image_takes_the_hybrid_vector_tree_of_the_vlen(
+    tmp_path: Path, vlen: int
+) -> None:
+    """A hybrid vector image packs sw/uboot's tree for its vector length."""
+    name = "frost_hybrid_vector" + (f"_v{vlen}" if vlen != 256 else "") + ".dtb"
+    assert packer.HYBRID_VECTOR_DTB_FILES[vlen] == f"boards/vcu118/{name}"
+    fake_repo = tmp_path / "repo"
+    for part in packer.PARTITIONS:
+        target = fake_repo / str(part["default_file"])
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"X" * 64)
+    boot_image = load_module(
+        "frost_boot_image_flash_hybrid_vlen_test",
+        "linux/buildroot-external/board/frost/frost_boot_image.py",
+    )
+    dts = boot_image.gen_dts(
+        clk_hz=125_000_000,
+        initrd_range=None,
+        bootargs="",
+        model="flash",
+        mem_size=boot_image.RVY_MEM_LIMITS["vcu118"],
+        board="vcu118",
+        vector=True,
+        vlen=vlen,
+        rvy_hybrid=True,
+    )
+    tree = boot_image.compile_dtb(dts, tmp_path, "dtc")
+    (fake_repo / packer.HYBRID_VECTOR_DTB_FILES[vlen]).write_bytes(tree)
+    out = tmp_path / "flash.bin"
+    packer.build_flash_image(fake_repo, out, vector=True, vlen=vlen, rvy_hybrid=True)
+    meta = load_module("vcu118_meta_hybrid_vlen_test", "fpga/common/vcu118_metadata.py")
+    assert meta.extract_dtb_from_flash_image(out) == tree
+    programmer._check_flash_boot_vlen(
+        out, expected_vector=True, expected_vlen=vlen, expected_rvy_hybrid=True
+    )
+
+
+def test_flash_tools_check_the_rvy_design(tmp_path: Path) -> None:
+    """A flash image needs the device tree of the design it is packed for."""
+    fake_repo = tmp_path / "repo"
+    for part in packer.PARTITIONS:
+        target = fake_repo / str(part["default_file"])
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"X" * 64)
+    boot_image = load_module(
+        "frost_boot_image_flash_rvy_test",
+        "linux/buildroot-external/board/frost/frost_boot_image.py",
+    )
+    for hybrid, name in (
+        (True, packer.HYBRID_VECTOR_DTB_FILE),
+        (False, packer.VECTOR_DTB_FILE),
+    ):
+        dts = boot_image.gen_dts(
+            clk_hz=162_500_000,
+            initrd_range=None,
+            bootargs="",
+            model="flash",
+            mem_size=boot_image.RVY_MEM_LIMITS["vcu118"],
+            board="vcu118",
+            vector=True,
+            rvy_hybrid=hybrid,
+        )
+        work = tmp_path / f"tree-{int(hybrid)}"
+        work.mkdir()
+        (fake_repo / name).write_bytes(boot_image.compile_dtb(dts, work, "dtc"))
+    for hybrid in (True, False):
+        out = tmp_path / f"flash-{int(hybrid)}.bin"
+        packer.build_flash_image(fake_repo, out, vector=True, rvy_hybrid=hybrid)
+        programmer._check_flash_boot_vlen(out, expected_rvy_hybrid=hybrid)
+        with pytest.raises(ValueError, match="DTB extensions are not those of"):
+            programmer._check_flash_boot_vlen(out, expected_rvy_hybrid=not hybrid)
+    wrong = {"DTB": fake_repo / packer.VECTOR_DTB_FILE}
+    with pytest.raises(ValueError, match="not those of the RVY hybrid design"):
+        packer.build_flash_image(
+            fake_repo, tmp_path / "bad.bin", wrong, vector=True, rvy_hybrid=True
+        )
+    # A capability-only design takes its own tree, not a tree without RVY.
+    plain = tmp_path / "flash-0.bin"
+    with pytest.raises(ValueError, match="not those of the purecap-only RVY design"):
+        programmer._check_flash_boot_vlen(
+            plain, expected_rvy_hybrid=False, expected_rvy=True
+        )
+    (tmp_path / "purecap.dtb").write_bytes(purecap_tree())
+    out = tmp_path / "flash-purecap.bin"
+    packer.build_flash_image(
+        fake_repo, out, {"DTB": tmp_path / "purecap.dtb"}, rvy_hybrid=False
+    )
+    programmer._check_flash_boot_vlen(
+        out, expected_vector=False, expected_rvy_hybrid=False, expected_rvy=True
+    )
+
+
+@pytest.mark.parametrize("hybrid", (True, False), ids=("hybrid", "purecap"))
+def test_flash_tools_refuse_memory_in_the_tag_table(
+    tmp_path: Path, hybrid: bool
+) -> None:
+    """A capability design's tree must end its memory below the tag table."""
+    boot_image = load_module(
+        "frost_boot_image_flash_memory_test",
+        "linux/buildroot-external/board/frost/frost_boot_image.py",
+    )
+    paths = components(tmp_path)
+    sizes = {"good": boot_image.RVY_MEM_LIMITS["vcu118"], "whole": 2 << 30}
+    trees = {}
+    for label, size in sizes.items():
+        if not hybrid:
+            trees[label] = purecap_tree(size)
+            continue
+        dts = boot_image.gen_dts(
+            clk_hz=162_500_000,
+            initrd_range=None,
+            bootargs="",
+            model="flash",
+            mem_size=size,
+            board="vcu118",
+            vector=False,
+            rvy_hybrid=True,
+        )
+        (tmp_path / label).mkdir()
+        trees[label] = boot_image.compile_dtb(dts, tmp_path / label, "dtc")
+    out = tmp_path / "flash.bin"
+    paths["DTB"].write_bytes(trees["good"])
+    packer.build_flash_image(tmp_path, out, paths, rvy_hybrid=hybrid)
+    programmer._check_flash_boot_vlen(out, expected_vector=False)
+    paths["DTB"].write_bytes(trees["whole"])
+    with pytest.raises(ValueError, match="keeps its capability tags"):
+        packer.build_flash_image(tmp_path, tmp_path / "bad.bin", paths)
+    # The programmer reads the tree from the packed image.
+    data = bytearray(out.read_bytes())
+    start = 0x200000 + packer.HEADER_SIZE
+    data[start : start + len(trees["whole"])] = trees["whole"]
+    out.write_bytes(data)
+    with pytest.raises(ValueError, match="keeps its capability tags"):
+        programmer._check_flash_boot_vlen(out, expected_vector=False)

@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rvy_fabric_drain_mutant_cover]": {
+    "seconds": 96.63,
+    "source": "local-rvy-checks",
+    "memory_peak_bytes": 928911360,
+    "memory_source": "local-rvy-checks"
+  }
+}

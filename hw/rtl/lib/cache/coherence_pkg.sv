@@ -14,11 +14,29 @@
  *    limitations under the License.
  */
 
+`include "coherence_types.svh"
+
 package coherence_pkg;
   localparam int unsigned QBits = 9;
   localparam int unsigned TidBits = 6;
   localparam int unsigned SectorBytes = 32;
   localparam int unsigned DataBits = 256;
+  // RVY build switch as the channel types see it (coherence_types.svh), and
+  // the capability tags D, R, W and G carry per sector: one per 16-byte
+  // granule with RVY, none without.
+  localparam bit Rvy = (`FROST_RVY_ON != 0);
+  localparam int unsigned CtagBits = Rvy ? SectorBytes / 16 : 0;
+  // Width of each channel payload less its physical address field: a payload
+  // of FROST_COHERENCE_TYPES(P) is P plus these bits wide. Ports, links and
+  // packed payload vectors take their widths from these constants.
+  localparam int unsigned ChDBits = 312 + CtagBits;
+  localparam int unsigned ChPBits = 30;
+  localparam int unsigned ChRBits = 275 + CtagBits;
+  localparam int unsigned ChWBits = 260 + CtagBits;
+  localparam int unsigned ChWaBits = 11;
+  localparam int unsigned ChGBits = 275 + CtagBits;
+  localparam int unsigned ChCBits = 18;
+  localparam int unsigned ChUBits = 15;
   // Prefetch identities: source 3, class 3, IDs 0 to PrefetchIds - 1.
   localparam int unsigned PrefetchIds = 4;
   // Hart line-client identities: a hart's source, class 3, IDs 0 to

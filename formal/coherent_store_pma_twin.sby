@@ -12,8 +12,8 @@ smtbmc boolector
 
 [script]
 # Compare every named point with arbitrary inputs at the 1 GiB and 2 GiB DDR sizes.
-ddr30: read -sv -D SYNTHESIS -D FROST_DDR_CAPACITY_LOG2_BYTES=30 riscv_pkg.sv tomasulo_wrapper.sv
-ddr31: read -sv -D SYNTHESIS -D FROST_DDR_CAPACITY_LOG2_BYTES=31 riscv_pkg.sv tomasulo_wrapper.sv
+ddr30: read -sv -D SYNTHESIS -D FROST_DDR_CAPACITY_LOG2_BYTES=30 riscv_pkg.sv sdp_dist_ram.sv tomasulo_wrapper.sv
+ddr31: read -sv -D SYNTHESIS -D FROST_DDR_CAPACITY_LOG2_BYTES=31 riscv_pkg.sv sdp_dist_ram.sv tomasulo_wrapper.sv
 hierarchy -check -top coherent_store_pma
 script free_undefined.ys
 select -assert-none a:init t:$initstate t:$anyinit
@@ -35,8 +35,8 @@ rename -top gold
 design -stash gold
 design -reset
 read_verilog -formal +/xilinx/cells_sim.v
-ddr30: read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS -D FROST_DDR_CAPACITY_LOG2_BYTES=30 riscv_pkg.sv tomasulo_wrapper.sv
-ddr31: read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS -D FROST_DDR_CAPACITY_LOG2_BYTES=31 riscv_pkg.sv tomasulo_wrapper.sv
+ddr30: read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS -D FROST_DDR_CAPACITY_LOG2_BYTES=30 riscv_pkg.sv sdp_dist_ram.sv tomasulo_wrapper.sv
+ddr31: read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS -D FROST_DDR_CAPACITY_LOG2_BYTES=31 riscv_pkg.sv sdp_dist_ram.sv tomasulo_wrapper.sv
 hierarchy -check -top coherent_store_pma
 script free_undefined.ys
 select -assert-none a:init t:$initstate t:$anyinit
@@ -86,6 +86,7 @@ prep -top prim_twin_done
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/lib/ram/sdp_dist_ram.sv
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv
 prim_twin_done.sv
 free_undefined.ys

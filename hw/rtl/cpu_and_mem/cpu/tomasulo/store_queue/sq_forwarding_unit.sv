@@ -55,6 +55,9 @@ module sq_forwarding_unit #(
     input logic [riscv_pkg::XLEN-1:0] i_sq_check_addr_c,
     input logic [riscv_pkg::XLEN-1:0] i_sq_check_addr_d,
     input riscv_pkg::mem_size_e i_sq_check_size,
+    // RVY: the probing load is a capability load: it reads the 16-byte
+    // granule at its address, tag included.
+    input logic i_sq_check_cap = 1'b0,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_sq_check_rob_tag,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_rob_head_tag,
     // Commit pulses for the same-cycle committed-store guard in Block 1.
@@ -75,6 +78,9 @@ module sq_forwarding_unit #(
     input logic [DEPTH-1:0] sq_data_valid,
     input logic [DEPTH-1:0] sq_is_mmio,
     input logic [DEPTH-1:0] sq_is_sc,
+    // RVY: capability stores. The entry writes the 16-byte granule at its
+    // address and its data word is that granule with the tag to store.
+    input logic [DEPTH-1:0] sq_is_cap = '0,
     // cbo.zero entries: their address names a 64-byte block (see Block 1).
     input logic [DEPTH-1:0] sq_is_zero,
     // Zicbom entries, a subset of sq_is_zero here: a younger load of the
@@ -90,7 +96,7 @@ module sq_forwarding_unit #(
     // (registered winning slot) and returns the raw store payload during the
     // LQ consume cycle.
     output logic [  $clog2(DEPTH)-1:0] o_sq_data_fwd_idx,
-    input  logic [riscv_pkg::FLEN-1:0] i_sq_data_fwd_data,
+    input  logic [riscv_pkg::ValW-1:0] i_sq_data_fwd_data,
 
     output logic o_sq_all_older_addrs_known,
     output riscv_pkg::sq_forward_result_t o_sq_forward
@@ -98,7 +104,7 @@ module sq_forwarding_unit #(
 
   localparam int unsigned ReorderBufferTagWidth = riscv_pkg::ReorderBufferTagWidth;
   localparam int unsigned XLEN = riscv_pkg::XLEN;
-  localparam int unsigned FLEN = riscv_pkg::FLEN;
+  localparam int unsigned ValW = riscv_pkg::ValW;
   localparam int unsigned MemSizeWidth = 2;
   localparam int unsigned DwordAddrWidth = XLEN - 3;
   localparam int unsigned IdxWidth = $clog2(DEPTH);
@@ -188,10 +194,56 @@ module sq_forwarding_unit #(
   assign fwd_load_byte_mask = gen_byte_en(i_sq_check_addr[2:0], i_sq_check_size);
   assign fwd_load_age       = {1'b0, i_sq_check_rob_tag} - {1'b0, rob_head_tag_q};
 
+`ifdef FROST_RVY
+  // Scalar, capability and block accesses share one block comparison.
+  // Compare three address bits per group. A cache-management probe can
+  // translate a PBMT alias to its physical block. Only the alias bit can
+  // change, so check it beside the other groups.
+  localparam int unsigned BlockGroups = (XLEN - 6 + 2) / 3;
+  localparam int unsigned AliasBit = riscv_pkg::PbmtAliasBit;
+  logic [DEPTH-1:0] block_match;
+  for (genvar e = 0; e < DEPTH; e++) begin : gen_block_match
+    wire [XLEN-1:0] probe = e < DEPTH / 4 ? i_sq_check_addr :
+        e < DEPTH / 2 ? i_sq_check_addr_b : e < (3 * DEPTH) / 4 ? i_sq_check_addr_c :
+        i_sq_check_addr_d;
+    wire [XLEN-1:0] entry = sq_address_flat[e*XLEN+:XLEN];
+    wire [XLEN-1:0] different = (entry ^ probe) & ~riscv_pkg::PbmtAliasOffset;
+    wire clear_alias = sq_is_zero[e] && sq_is_cmo[e] && riscv_pkg::pma_pbmt_alias_ok(probe);
+    wire alias_match = entry[AliasBit] == (probe[AliasBit] && !clear_alias);
+    (* keep = "true" *) logic [BlockGroups-1:0] equal_group;
+    for (genvar c = 0; c < BlockGroups; c++) begin : gen_group
+      localparam int unsigned Lo   = 6 + 3 * c;
+      localparam int unsigned Bits = (XLEN - Lo < 3) ? XLEN - Lo : 3;
+      assign equal_group[c] = ~|different[Lo+:Bits];
+    end
+    assign block_match[e] = (&equal_group) && alias_match;
+  end
+`endif
+
   // Block 1: qualify entries by ROB-tag age. Committed stores always count
   // as older than the probing load.
+  //
+  // RVY, capability width. A capability store writes its whole 16-byte
+  // granule and a capability load reads its whole granule and tag, so when
+  // either side is capability-width the overlap test is "same granule"
+  // instead of "same dword and intersecting lanes":
+  //   * a capability store conflicts with every load of either dword of its
+  //     granule, and a capability load with every store into its granule;
+  //   * a capability load forwards only from a capability store (then of the
+  //     same granule, so of all of it: the forwarded word is the granule and
+  //     the tag that store writes). It never forwards from a scalar store,
+  //     which covers part of the granule and writes no tag: it waits for
+  //     that store to reach memory, where the granule's tag is cleared;
+  //   * a scalar load never forwards from a capability store: it waits.
+  // The newest conflicting store is still the only candidate (Block 2), so a
+  // scalar store between a capability store and a capability load blocks
+  // the forward.
   always_comb begin
+`ifdef FROST_RVY
+    logic overlap;
+`else
     logic same_dword;
+`endif
     logic older_store;
     logic store_committed;
     logic [riscv_pkg::MemStrbBits-1:0] store_byte_mask;
@@ -201,11 +253,19 @@ module sq_forwarding_unit #(
     riscv_pkg::mem_size_e entry_size;
     // Each quarter uses an identical registered address copy for fanout.
     logic [XLEN-1:0] sq_check_addr_for_entry;
+`ifdef FROST_RVY
+    logic same_granule, wide;
+`else
     logic [DwordAddrWidth-1:0] sq_check_dword_for_entry;
     logic [XLEN-1:0] block_probe_addr;
+`endif
 
     for (int unsigned i = 0; i < DEPTH; i++) begin
+`ifdef FROST_RVY
+      overlap = 1'b0;
+`else
       same_dword = 1'b0;
+`endif
       older_store = 1'b0;
       store_committed = 1'b0;
       store_byte_mask = '0;
@@ -222,11 +282,16 @@ module sq_forwarding_unit #(
       end else begin
         sq_check_addr_for_entry = i_sq_check_addr_d;
       end
+`ifdef FROST_RVY
+      same_granule = entry_address[5:4] == sq_check_addr_for_entry[5:4];
+      wide = sq_is_cap[i] || i_sq_check_cap;
+`else
       sq_check_dword_for_entry = sq_check_addr_for_entry[XLEN-1:3];
       // A CMO entry carries the real DDR address. A younger load via the
       // translated NC or IO window refers to the same physical block.
       block_probe_addr = sq_is_cmo[i] && riscv_pkg::pma_pbmt_alias_ok(sq_check_addr_for_entry) ?
           riscv_pkg::pbmt_alias_real(sq_check_addr_for_entry) : sq_check_addr_for_entry;
+`endif
       fwd_entry_age[i] = {1'b0, entry_rob_tag} - {1'b0, rob_head_tag_q};
 `ifdef FORMAL
       // Program-order rank for winner selection: ring distance from the SQ
@@ -256,6 +321,28 @@ module sq_forwarding_unit #(
         // the Zicbom request to complete. Cached loads also wait for a
         // matching L1D record to install.
         if (sq_addr_valid[i]) begin
+`ifdef FROST_RVY
+          store_byte_mask = sq_is_zero[i] ? '1 : gen_byte_en(entry_address[2:0], entry_size);
+          // The low bits decide how much of the matching block overlaps.
+          // A capability on either side covers both dwords of its granule.
+          overlap = block_match[i] && (sq_is_zero[i] ? (|load_byte_mask) :
+              same_granule && (wide || ((entry_address[3] == sq_check_addr_for_entry[3]) &&
+                                        (|(store_byte_mask & load_byte_mask)))));
+          if (overlap) begin
+            fwd_conflict_mask[i] = 1'b1;
+
+            // Forward only from non-MMIO, non-SC stores with valid data whose
+            // lanes cover every lane the load reads. A store-conditional can
+            // fail and write nothing, so its data must never reach a younger
+            // load.
+            if (sq_data_valid[i] && !sq_is_mmio[i] && !sq_is_sc[i] && !sq_is_zero[i] &&
+                (wide ?
+                 (sq_is_cap[i] && i_sq_check_cap) :
+                 ((store_byte_mask & load_byte_mask) == load_byte_mask))) begin
+              fwd_can_forward_mask[i] = 1'b1;
+            end
+          end
+`else
           same_dword = sq_is_zero[i] ?
               block_addr_eq(entry_address[XLEN-1:3], block_probe_addr[XLEN-1:3]) :
               dword_addr_eq(entry_address[XLEN-1:3], sq_check_dword_for_entry);
@@ -273,6 +360,7 @@ module sq_forwarding_unit #(
               fwd_can_forward_mask[i] = 1'b1;
             end
           end
+`endif
         end
       end
     end
@@ -403,7 +491,16 @@ module sq_forwarding_unit #(
 
   // Consumers require can_forward. Shift into the store's byte lanes;
   // coverage qualification lets the load read only lanes the store wrote.
+`ifdef FROST_RVY
+  // Only the low dword has byte lanes. The high dword and tag are
+  // consumed only for a capability store forwarding to a capability
+  // load, both aligned to the same granule.
+  assign o_sq_forward.data[ValW-1:XLEN] = i_sq_data_fwd_data[ValW-1:XLEN];
+  assign o_sq_forward.data[XLEN-1:0] = i_sq_data_fwd_data[XLEN-1:0] <<
+      {fwd_winner_store_off_q, 3'b000};
+`else
   assign o_sq_forward.data = i_sq_data_fwd_data << {fwd_winner_store_off_q, 3'b000};
+`endif
 
 `ifdef FORMAL
   // Capture-time forwarding-RAM stability and shifted data equality are
@@ -416,6 +513,31 @@ module sq_forwarding_unit #(
       cover_wrapped_winner :
       cover (i_sq_check_capture_valid && fwd_can_fwd && fwd_match_idx < i_sq_head_idx);
       cover_flush_cycle_capture : cover (i_flush_all && i_sq_check_capture_valid);
+    end
+  end
+`endif
+
+`ifndef SYNTHESIS
+  // RVY: a forward pairs a capability load with a capability store and a
+  // scalar load with a scalar store, never one with the other: no tag
+  // reaches a load from a scalar store, and no scalar load takes a granule.
+  if (riscv_pkg::RVY) begin : gen_rvy_cap_check
+    logic load_cap_q, winner_cap_q;
+`ifdef FORMAL
+    wire check_reset_seen = 1'b1;
+`else
+    // The registered forwarding decision is arbitrary before reset.
+    logic check_reset_seen = 1'b0;
+    always_ff @(posedge i_clk) if (!i_rst_n) check_reset_seen <= 1'b1;
+`endif
+    always_ff @(posedge i_clk) begin
+      if (i_sq_check_capture_valid) begin
+        load_cap_q   <= i_sq_check_cap;
+        winner_cap_q <= sq_is_cap[fwd_match_idx];
+      end
+      if (check_reset_seen && i_rst_n && o_sq_forward.can_forward) begin
+        p_cap_forward_pairs_like_widths : assert (load_cap_q == winner_cap_q);
+      end
     end
   end
 `endif

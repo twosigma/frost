@@ -1,0 +1,16 @@
+h_fetch_int: PCC checks in integer pointer mode
+  PASS: fall off the end of PCC in integer pointer mode: cause
+  PASS: fall off the end of PCC in integer pointer mode: tval
+  PASS: mepc is the first address outside
+  PASS: the instructions in bounds ran
+  PASS: the region ran in integer pointer mode
+  PASS: saved mepc has the narrow bounds
+  PASS: saved mepc has P = 1
+  PASS: integer-pointer-mode jal out of PCC bounds: cause
+  PASS: jal out of bounds: mepc is the target
+  PASS: PCC without X: cause
+  PASS: PCC without X: tval
+  PASS: PCC without X: mepc is the target
+  PASS: integer-pointer-mode jalr out of PCC bounds: cause
+  PASS: jalr out of bounds: mepc is the target
+<<PASS>>

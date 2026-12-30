@@ -24,8 +24,10 @@ import cocotb
 from cocotb.triggers import Timer
 
 from cocotb_tests.cpu_structs import PTW_RESP_FIELDS
+from cocotb_tests.rvy_pointers import rvy_pointer_operand
 from cocotb_tests.vector.memory_ports import edge, put
 from cocotb_tests.vector.vector_options import vector_option
+from config import RVY_HYBRID, VAL_W, pma_cached_limit
 from utils.packed_structs import pack_struct, unpack_struct
 
 _REPO_ROOT = str(Path(__file__).resolve().parents[3])
@@ -58,17 +60,22 @@ def _ddr_capacity_bits() -> int:
 
 
 DDR_BITS = _ddr_capacity_bits()
-DDR_LIMIT = 0x8000_0000 + (1 << DDR_BITS)
+# The tag table occupies the DDR space above the cached limit in an RVY build.
+DDR_LIMIT = pma_cached_limit(DDR_BITS)
 LAST_DDR_PPN = (DDR_LIMIT >> 12) - 1
 # PBMT aliases are above cached DDR. At 2 GiB bit 31 is part of the address.
 ALIAS = 0x8001_0000 | (1 << (32 if DDR_BITS == 31 else DDR_BITS))
 ALIAS_PPN = ALIAS >> 12
 
+HYBRID_INPUTS = (
+    dict(rvy_int_mode=0, rvy_ddc_acc=0, rvy_ddc_settling=0) if RVY_HYBRID else {}
+)
+
 
 FU_COMPLETE_FIELDS = [
     ("valid", 1),
     ("tag", 5),
-    ("value", 64),
+    ("value", VAL_W),
     ("exception", 1),
     ("exc_cause", 5),
     ("fp_flags", 5),
@@ -90,6 +97,7 @@ async def test_translation_and_commit(dut: Any) -> None:
             )
             put(
                 dut,
+                **HYBRID_INPUTS,
                 clk=0,
                 rst=1,
                 head_tag=3,
@@ -110,7 +118,7 @@ async def test_translation_and_commit(dut: Any) -> None:
                 vl=4,
                 vtype=0x10,
                 vstart=0,
-                rf_read_data=0x00400000 + offset,
+                rf_read_data=rvy_pointer_operand(0x00400000 + offset),
                 vrf_read_data=(1 << vlen) - 1,
                 translate=1,
                 eff_priv_u=0,
@@ -425,6 +433,7 @@ async def _strided_case(
         trim, fault = fault[0], None
     put(
         dut,
+        **HYBRID_INPUTS,
         clk=0,
         rst=1,
         head_tag=3,
@@ -552,7 +561,8 @@ async def _strided_case(
         put(dut, vrf_read_data=vregs.get(vrf_pending, 0))
         # The extra read port reads combinationally.
         await Timer(1, unit="ns")
-        put(dut, rf_read_data=regs.get(int(dut.o_rf_read_addr.value), 0))
+        read = regs.get(int(dut.o_rf_read_addr.value), 0)
+        put(dut, rf_read_data=rvy_pointer_operand(read))
         if int(dut.o_vrf_read_en.value):
             vrf_pending = int(dut.o_vrf_read_addr.value)
             if indices is not None and vrf_pending != 0:
@@ -1552,6 +1562,7 @@ async def _uncached_case(
         vregs.update(store_vregs)
     put(
         dut,
+        **HYBRID_INPUTS,
         clk=0,
         rst=int(reset_head),
         head_tag=3,
@@ -1691,7 +1702,8 @@ async def _uncached_case(
         if do_flush:
             irq_flushed = True
         await Timer(1, unit="ns")
-        put(dut, rf_read_data=regs.get(int(dut.o_rf_read_addr.value), 0))
+        read = regs.get(int(dut.o_rf_read_addr.value), 0)
+        put(dut, rf_read_data=rvy_pointer_operand(read))
         if int(dut.o_vrf_read_en.value):
             vrf_pending = int(dut.o_vrf_read_addr.value)
             vrf_reads.append(vrf_pending)
@@ -3655,6 +3667,7 @@ async def _tile_case(
 
     put(
         dut,
+        **HYBRID_INPUTS,
         clk=0,
         rst=1,
         head_tag=3,
@@ -3734,7 +3747,9 @@ async def _tile_case(
     for cycle in range(max_cycles):
         put(
             dut,
-            rf_read_data=regs.get(rf_pending, 0) if rf_pending is not None else 0,
+            rf_read_data=rvy_pointer_operand(regs.get(rf_pending, 0))
+            if rf_pending is not None
+            else 0,
             vrf_read_data=vregs.get(vrf_pending, 0) if vrf_pending is not None else 0,
             walk_resp_valid=0,
             walk_resp=0,

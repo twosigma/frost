@@ -1,0 +1,119 @@
+capmem: LY SY, tag clearing, authorisation faults
+  PASS: ddr: ly returns what sy stored
+  PASS: ddr: low doubleword is the address
+  PASS: ddr: high doubleword is the metadata
+  PASS: low ram: ly returns what sy stored
+  PASS: negative offset
+  PASS: sealed round trip
+  PASS: untagged store over a tagged slot: tag clear
+  PASS: untagged round trip
+  PASS: null round trip
+  PASS: sb at byte 0 clears the tag
+  PASS: sb at byte 0 keeps the other bytes
+  PASS: sb at byte 15 clears the tag
+  PASS: sh at byte 6 clears the tag
+  PASS: sw at byte 12 clears the tag
+  PASS: sd of the same value clears the tag
+  PASS: sd of the same value keeps the bits
+  PASS: sd of the same value keeps the cursor
+  PASS: stores next to the slot keep the tag
+  PASS: low ram: sb clears the tag
+  PASS: integer loads keep the tag
+  PASS: ly without C: tag clear
+  PASS: ly without C: address
+  PASS: ly without C: metadata
+  PASS: sy without C: stored tag clear
+  PASS: sy without C: stored metadata
+  PASS: ly untagged authority: cause
+  PASS: ly untagged authority: tval
+  PASS: ly untagged authority: mepc
+  PASS: sy untagged authority: cause
+  PASS: sy untagged authority: tval
+  PASS: sy untagged authority: mepc
+  PASS: ld untagged authority: cause
+  PASS: ld untagged authority: tval
+  PASS: ld untagged authority: mepc
+  PASS: sd untagged authority: cause
+  PASS: sd untagged authority: tval
+  PASS: sd untagged authority: mepc
+  PASS: ly sealed authority: cause
+  PASS: ly sealed authority: tval
+  PASS: ly sealed authority: mepc
+  PASS: sy sealed authority: cause
+  PASS: sy sealed authority: tval
+  PASS: sy sealed authority: mepc
+  PASS: lbu sealed authority: cause
+  PASS: lbu sealed authority: tval
+  PASS: lbu sealed authority: mepc
+  PASS: ly without R: cause
+  PASS: ly without R: tval
+  PASS: ly without R: mepc
+  PASS: lw without R: cause
+  PASS: lw without R: tval
+  PASS: lw without R: mepc
+  PASS: sy without R: no trap
+  PASS: sy without W: cause
+  PASS: sy without W: tval
+  PASS: sy without W: mepc
+  PASS: sb without W: cause
+  PASS: sb without W: tval
+  PASS: sb without W: mepc
+  PASS: ly without W: no trap
+  PASS: ly malformed authority: cause
+  PASS: ly malformed authority: tval
+  PASS: ly malformed authority: mepc
+  PASS: ly at the top: cause
+  PASS: ly at the top: tval
+  PASS: ly at the top: mepc
+  PASS: sy at the top: cause
+  PASS: sy at the top: tval
+  PASS: sy at the top: mepc
+  PASS: lbu at the top: cause
+  PASS: lbu at the top: tval
+  PASS: lbu at the top: mepc
+  PASS: ly straddling the top: cause
+  PASS: ly straddling the top: tval
+  PASS: ly straddling the top: mepc
+  PASS: sy straddling the top: cause
+  PASS: sy straddling the top: tval
+  PASS: sy straddling the top: mepc
+  PASS: ld straddling the top: cause
+  PASS: ld straddling the top: tval
+  PASS: ld straddling the top: mepc
+  PASS: sd straddling the top: cause
+  PASS: sd straddling the top: tval
+  PASS: sd straddling the top: mepc
+  PASS: lbu below the base: cause
+  PASS: lbu below the base: tval
+  PASS: lbu below the base: mepc
+  PASS: sb below the base: cause
+  PASS: sb below the base: tval
+  PASS: sb below the base: mepc
+  PASS: ly below the base: cause
+  PASS: ly below the base: tval
+  PASS: ly below the base: mepc
+  PASS: ly last slot: no trap
+  PASS: lbu last byte: no trap
+  PASS: ly fault: cause
+  PASS: ly fault: tval
+  PASS: ly fault: mepc
+  PASS: ly fault: rd unchanged
+  PASS: ly misaligned: cause
+  PASS: ly misaligned: tval
+  PASS: ly misaligned: mepc
+  PASS: sy misaligned: cause
+  PASS: sy misaligned: tval
+  PASS: sy misaligned: mepc
+  PASS: ly misaligned without R: capability fault first: cause
+  PASS: ly misaligned without R: capability fault first: tval
+  PASS: ly misaligned without R: capability fault first: mepc
+  PASS: ly a0, 0(x0): cause
+  PASS: ly a0, 0(x0): tval
+  PASS: sy a0, 0(x0): cause
+  PASS: sy a0, 0(x0): tval
+  PASS: ld a0, 0(x0): cause
+  PASS: ld a0, 0(x0): tval
+  PASS: sb a0, 0(x0): cause
+  PASS: sb a0, 0(x0): tval
+  PASS: traps taken
+<<PASS>>

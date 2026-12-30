@@ -118,15 +118,23 @@ proc require_final_clocks {board} {
         if {[llength $cpu_pin] != 1} {error "Expected a single VCU118 CPU clock pin"}
         set cpu [get_clocks -quiet -of_objects $cpu_pin]
         # The reference clock is constrained to 3.333 ns for 300 MHz.
-        # Check the same vector target frequency used for synthesis.
-        set cpu_hz 200000000
-        if {[vcu118_vector_enabled]} {
+        # Check build.py --cpu-clock-hz when set, otherwise the vector target
+        # frequency or the scalar 200 MHz default.
+        set hz [getenv_default FROST_VCU118_CPU_CLK_HZ ""]
+        if {$hz ne ""} {
+            if {![string is integer -strict $hz] || $hz <= 0} {
+                error "Invalid VCU118 CPU clock '$hz'"
+            }
+            set cpu_hz $hz
+        } elseif {[vcu118_vector_enabled]} {
             set path [file join $::timing_checks_dir .. common vcu118_vector_cpu_clock_hz.txt]
             set fh [open $path r]
             try {set cpu_hz [string trim [read $fh]]} finally {close $fh}
             if {![regexp {^[1-9][0-9]*$} $cpu_hz]} {
                 error "Invalid VCU118 vector CPU clock frequency: $cpu_hz"
             }
+        } else {
+            set cpu_hz 200000000
         }
         set expected [expr {3.333 * 300000000 / $cpu_hz}]
     }

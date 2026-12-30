@@ -165,6 +165,7 @@ module cluster_alias_read_tb (
       .i_data_req_wstrb('0),
       .o_data_resp_valid,
       .o_data_resp_data,
+      .o_data_resp_ctag(),
       .o_data_resp_status(),
       .o_data_resp_ok,
       .i_fetch_req_valid,
@@ -223,7 +224,8 @@ module cluster_alias_read_tb (
       .i_axi_rdata(rdata),
       .i_axi_rresp(rresp),
       .i_axi_rlast(rlast),
-      .i_axi_ruser(ruser)
+      .i_axi_ruser(ruser),
+      .o_tag_clear_req()
   );
 
   soc_axi_slave slave (
@@ -237,6 +239,9 @@ module cluster_alias_read_tb (
       .o_local_prot(),
       .o_local_wdata(),
       .o_local_wstrb(),
+      .o_local_wdata_hi(),
+      .o_local_wstrb_hi(),
+      .o_local_wtag(),
       .o_local_error,
       .o_local_fast_bram(),
       .o_local_user(),
@@ -298,6 +303,7 @@ module cluster_alias_read_tb (
       .o_ddr_axi_wvalid(),
       .i_ddr_axi_wready('0),
       .o_ddr_axi_wdata(),
+      .o_ddr_axi_wuser(),
       .o_ddr_axi_wstrb(),
       .o_ddr_axi_wlast(),
       .i_ddr_axi_bvalid('0),

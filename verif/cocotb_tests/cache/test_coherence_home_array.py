@@ -21,6 +21,7 @@ import cocotb
 from cocotb.triggers import Timer
 
 from cocotb_tests.pipeline_timing import check_valid, pulse_train
+from config import RVY
 
 
 class Array:
@@ -32,6 +33,10 @@ class Array:
         self.line = len(dut.i_update_mask)
         self.rows: dict[tuple[int, int], int] = {}
         self.reads: dict[int, int] = {}
+        # One capability tag for each 16-byte granule of a row (RVY builds).
+        self.ctags: dict[tuple[int, int], int] = {}
+        self.read_ctags: dict[int, int] = {}
+        self.tagged_reads = 0
         self.read_done: list[int] = []
         self.updated: list[int] = []
         self.edge = 0
@@ -72,6 +77,9 @@ class Array:
                 assert self.get("o_read_token") == read
                 assert read in self.reads
                 assert self.get("o_read_data") == self.reads.pop(read)
+                ctag = self.read_ctags.pop(read)
+                assert self.get("o_read_ctag") == ctag
+                self.tagged_reads += bool(ctag)
                 self.read_done.append(read)
             update = self.update_due.pop(self.edge, None)
             assert self.get("o_updated") == (update is not None), (self.edge, update)
@@ -100,6 +108,7 @@ class Array:
                 assert token not in self.reads
                 self.reads[token] = self.rows[row]
                 self.read_due[self.edge + self.read_delay] = token
+                self.read_ctags[token] = self.ctags.get(row, 0)
             if wf:
                 self.update_due[self.edge + self.update_delay] = self.get(
                     "i_update_token"
@@ -112,6 +121,14 @@ class Array:
                             self.get("i_update_data") & (255 << (8 * byte))
                         )
                 self.rows[row] = value
+                # A granule with any byte written takes the presented tag.
+                ctag = self.ctags.get(row, 0)
+                for granule in range(self.line // 16):
+                    if (self.get("i_update_mask") >> (16 * granule)) & 0xFFFF:
+                        ctag &= ~(1 << granule)
+                        if RVY:
+                            ctag |= self.get("i_update_ctag") & (1 << granule)
+                self.ctags[row] = ctag
             self.overlap += bool(rf and wf)
             self.edge += 1
             await self.set(i_clk=1)
@@ -128,6 +145,7 @@ class Array:
         self.read_due.clear()
         self.update_due.clear()
         self.reads.clear()
+        self.read_ctags.clear()
         self.read_done.clear()
         self.updated.clear()
         self.tags.clear()
@@ -431,6 +449,7 @@ async def one_reset_cycle_with_an_update_and_a_read_on_its_edge(dut: Any) -> Non
     b.reads.clear()
     b.read_due.clear()
     b.update_due.clear()
+    b.read_ctags.clear()
     for _ in range(64):
         if b.get("o_init_done"):
             break
@@ -596,6 +615,7 @@ async def resp_spec_excludes_final_data_read_stage(dut: Any) -> None:
     assert b.get("o_read_valid") == 0
     b.reads[5] = payload
     b.read_due[b.edge + 1] = 5
+    b.read_ctags[5] = b.ctags.get((0, 0), 0)
     await b.set(i_resp_ready=1, i_resp_keep=1)
     await b.tick()
     await b.set(i_resp_keep=0)
@@ -685,3 +705,57 @@ async def hashed_rows_preserve_tags_data_and_victim_addresses(dut: Any) -> None:
     await b.tick(12)
     assert (await b.lookup(replacement, 11))[1:4] == (1, 1, 0)
     assert not (await b.lookup(colliders[0], 12))[1]
+
+
+if RVY:
+
+    @cocotb.test()
+    async def masked_updates_apply_the_tag_clearing_rule(dut: Any) -> None:
+        """Write tags by byte enable beside reads, and leave untouched granules.
+
+        The scoreboard keeps a tag for each granule of a row: an update gives
+        its tag to every granule it writes a byte of and leaves the others.
+        Updates with single-byte, single-sector and empty masks, with and
+        without the tag set, interleave with reads of both rows.
+        """
+        b = Array(dut)
+        await b.reset()
+        full = (1 << b.line) - 1
+        granules = b.line // 16
+        rows = (0, b.line)
+        for token, address in enumerate(rows):
+            await b.set(i_update_ctag=(1 << granules) - 1)
+            await b.update(address, 0, 0, full, token)
+        await b.tick(12)
+        rng = random.Random(0xC7A6)
+        for turn in range(96):
+            address = rows[turn % 2]
+            kind = turn % 6
+            if kind == 0:
+                mask = 1 << rng.randrange(b.line)
+            elif kind == 1:
+                mask = 0xFFFF_FFFF << (32 * rng.randrange(b.line // 32))
+            elif kind == 2:
+                mask = 0
+            elif kind == 3:
+                mask = 0xFFFF << (16 * rng.randrange(granules))
+            else:
+                mask = rng.getrandbits(b.line)
+            await b.set(i_update_ctag=rng.getrandbits(granules))
+            await b.update(
+                address, 0, rng.getrandbits(8 * b.line), mask, turn % 16, tag=0
+            )
+            await b.set(
+                i_read_valid=1,
+                i_read_addr=rows[(turn + rng.randrange(2)) % 2],
+                i_read_way=0,
+                i_read_token=turn % 16,
+            )
+            await b.wait("o_read_ready")
+            await b.tick()
+            await b.set(i_read_valid=0)
+            await b.tick(10)
+        assert not b.reads and len(b.read_done) == 96
+        # Tagged rows were read back, and both rows ended with known tags.
+        assert b.tagged_reads > 16
+        assert all((address, 0) in b.ctags for address in rows)

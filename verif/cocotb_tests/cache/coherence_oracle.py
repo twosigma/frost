@@ -18,6 +18,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from config import RVY
+
+# RVY capability tags at the end of the D, R, W and G payloads.
+CTAG_BITS = 2 if RVY else 0
+
 
 def unpack(value: int, widths: tuple[int, ...]) -> tuple[int, ...]:
     """Decode fields in their declared order."""
@@ -126,14 +131,14 @@ class Demand:
     @classmethod
     def decode(cls, packet: int, p: int) -> "Demand":
         """Save the operation at D acceptance."""
-        op, q, addr, off, size, mask, _, _, _, data = unpack(
-            packet, (4, 9, p, 5, 3, 32, 1, 1, 1, 256)
+        op, q, addr, off, size, mask, _, _, _, data, _ = unpack(
+            packet, (4, 9, p, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS)
         )
         return cls(op, q, addr, off, size, mask, data)
 
     def check_grant(self, grant: tuple[int, ...], line: int) -> None:
         """Validate all specified fields before learning a tid."""
-        code, q, tid, address, payload, error = grant
+        code, q, tid, address, payload, error, _ = grant
         expected = (
             0,
             2,
@@ -213,7 +218,7 @@ class AgentPort:
                 continue
             ready = get(("o" if incoming else "i") + "_agent" + suffix + "_ready")
             if channel == "g":
-                grant = unpack(bits, (3, 9, 6, self.p, 256, 1))
+                grant = unpack(bits, (3, 9, 6, self.p, 256, 1, CTAG_BITS))
                 op = self.live[grant[1]]
                 op.check_grant(grant, 64)
                 ready |= op.opcode == 9
@@ -292,6 +297,7 @@ class StoreQueue:
             enables = int(buffer.data_we_q.value)
             slot = int(buffer.data_write_idx_q.value) if enables else None
             word = int(buffer.data_write_q.value) if enables else 0
+            word_bytes = 16 if RVY else 8
             for r in self.records:
                 assert addresses >> (p * r.slot) & ((1 << p) - 1) == r.address, r
                 assert int(buffer.mask_ram[r.slot].value) == r.mask, r
@@ -304,7 +310,7 @@ class StoreQueue:
                 while mask:
                     lane = (mask & -mask).bit_length() - 1
                     if r.slot == slot and (enables >> lane) & 1:
-                        byte = (word >> (8 * (lane % 8))) & 255
+                        byte = (word >> (8 * (lane % word_bytes))) & 255
                     else:
                         byte = int(buffer.gen_data_byte[lane].data_ram[r.slot].value)
                     assert byte == (r.data >> (8 * lane)) & 255, (r, lane, byte)

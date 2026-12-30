@@ -295,6 +295,10 @@ module platform_top #(
     // Core-domain synchronous active-high reset for external board blocks
     // sharing i_clk.
     output logic o_soc_rst,
+`ifdef FROST_RVY
+    // The board image loader waits for pre-reset AXI responses to drain.
+    output logic o_cpu_axi_idle,
+`endif
 
     // Optional external AXI4 DMA slave ports (EXT_DMA_PORTS > 0). Flat
     // per-port vectors: port p occupies [p*W +: W].
@@ -403,9 +407,9 @@ module platform_top #(
   logic dbg_haltreq;
   logic dbg_go;
   logic [31:0] dbg_go_addr;
-  logic [63:0] dbg_data;
+  logic [riscv_pkg::DbgDataW-1:0] dbg_data;
   logic dbg_data_we;
-  logic [63:0] dbg_data_wdata;
+  logic [riscv_pkg::DbgDataW-1:0] dbg_data_wdata;
   logic debug_mode;
   logic dbg_parked;
   logic dbg_cmd_err;
@@ -441,18 +445,33 @@ module platform_top #(
   logic [2:0] axi_awprot;
   logic [3:0] axi_awqos;
   logic [3:0] axi_awregion;
-  logic [1-1:0] axi_awuser;
+  // RVY tag setup of FROST's own SoC (cpu_top EXTERNAL_TAGS): the define
+  // FROST_RVY_EXTERNAL_TAGS=1 selects the external setup, in which the
+  // behavioral DDR stores the tags that leave cpu_top on WUSER. The AXI
+  // user width then holds one tag per 16 bytes of a line. Either setup needs
+  // that width: the hart's capability-width access of the low block RAM
+  // carries its tag on the user bit of its granule's lane.
+`ifdef FROST_RVY_EXTERNAL_TAGS
+  localparam bit ExternalTags = riscv_pkg::RVY && (`FROST_RVY_EXTERNAL_TAGS != 0);
+`else
+  localparam bit ExternalTags = 1'b0;
+`endif
+  localparam int unsigned AxiUserBits = riscv_pkg::RVY ? L2_LINE_BYTES / 16 : 1;
+  // RVY: the handshake that clears the low block RAM's capability tags
+  // after a CPU reset, between the CPU's AXI master and the SoC.
+  logic tag_clear_req, tag_clear_done;
+  logic [AxiUserBits-1:0] axi_awuser;
   logic axi_wvalid;
   logic axi_wready;
   logic [L2_LINE_BYTES*8-1:0] axi_wdata;
   logic [L2_LINE_BYTES-1:0] axi_wstrb;
   logic axi_wlast;
-  logic [1-1:0] axi_wuser;
+  logic [AxiUserBits-1:0] axi_wuser;
   logic axi_bvalid;
   logic axi_bready;
   logic [6-1:0] axi_bid;
   logic [1:0] axi_bresp;
-  logic [1-1:0] axi_buser;
+  logic [AxiUserBits-1:0] axi_buser;
   logic axi_arvalid;
   logic axi_arready;
   logic [6-1:0] axi_arid;
@@ -465,14 +484,14 @@ module platform_top #(
   logic [2:0] axi_arprot;
   logic [3:0] axi_arqos;
   logic [3:0] axi_arregion;
-  logic [1-1:0] axi_aruser;
+  logic [AxiUserBits-1:0] axi_aruser;
   logic axi_rvalid;
   logic axi_rready;
   logic [6-1:0] axi_rid;
   logic [L2_LINE_BYTES*8-1:0] axi_rdata;
   logic [1:0] axi_rresp;
   logic axi_rlast;
-  logic [1-1:0] axi_ruser;
+  logic [AxiUserBits-1:0] axi_ruser;
 
   initial begin
     if (!riscv_pkg::PmaUsesFrostMap || 64'(CACHED_BASE) != riscv_pkg::DdrBase ||
@@ -520,7 +539,10 @@ module platform_top #(
       .MEMORY_LINK_STAGES(MEMORY_LINK_STAGES),
       .ENABLE_COHERENCE(ENABLE_CACHED_TIER != 0),
       .RESET_NEXT(1'b1),
-      .RESET_ASYNC(1'b0)
+      .RESET_ASYNC(1'b0),
+      .AXI_USER_BITS(AxiUserBits),
+      .EXTERNAL_TAGS(ExternalTags),
+      .TAG_CLEAR_HANDSHAKE(riscv_pkg::RVY)
   ) cpu (
       .i_clk(cpu_clk),
       .i_rst(cpu_rst),
@@ -553,7 +575,11 @@ module platform_top #(
       .o_debug_commit_valid(debug_commit_valid),
       .o_fatal_error(fatal_error),
       .o_fatal_addr(fatal_addr),
+`ifdef FROST_RVY
+      .o_axi_idle(o_cpu_axi_idle),
+`else
       .o_axi_idle(),
+`endif
       .i_coherent_req_valid(coherent_req_valid),
       .o_coherent_req_ready(coherent_req_ready),
       .i_coherent_req_write(coherent_req_write),
@@ -609,11 +635,15 @@ module platform_top #(
       .i_axi_rdata(axi_rdata),
       .i_axi_rresp(axi_rresp),
       .i_axi_rlast(axi_rlast),
-      .i_axi_ruser(axi_ruser)
+      .i_axi_ruser(axi_ruser),
+      .o_tag_clear_req(tag_clear_req),
+      .i_tag_clear_done(tag_clear_done)
   );
 
   soc_top #(
       .ASYNC_CPU_CLOCK(ASYNC_CPU_CLOCK),
+      .AXI_USER_BITS(AxiUserBits),
+      .EXTERNAL_TAGS(ExternalTags),
       .MEM_SIZE_BYTES(MEM_SIZE_BYTES),
       .SIM_TIMER_SPEEDUP(SIM_TIMER_SPEEDUP),
       .CACHED_BASE(64'(CACHED_BASE)),
@@ -925,6 +955,8 @@ module platform_top #(
       .o_axi_rdata(axi_rdata),
       .o_axi_rresp(axi_rresp),
       .o_axi_rlast(axi_rlast),
-      .o_axi_ruser(axi_ruser)
+      .o_axi_ruser(axi_ruser),
+      .i_tag_clear_req(tag_clear_req),
+      .o_tag_clear_done(tag_clear_done)
   );
 endmodule : platform_top

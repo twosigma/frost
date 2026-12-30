@@ -35,6 +35,9 @@ module coherence_store_buffer #(
     parameter int unsigned ADDR_WIDTH = 32,
     parameter int unsigned TAG_BITS = 7,
     parameter int unsigned EP_BITS = 3,
+    // RVY: records hold a capability tag for each 16-byte granule, and a
+    // write can be a capability store. 0 builds neither.
+    parameter bit RVY = 1'b0,
     localparam int unsigned IndexBits = $clog2(RECORDS),
     localparam int unsigned CountBits = $clog2(RECORDS + 1)
 ) (
@@ -47,6 +50,13 @@ module coherence_store_buffer #(
     // With i_push: a cbo.zero of the 64-byte block at i_addr.
     input logic i_zero = 1'b0,
     input logic [TAG_BITS-1:0] i_tag,
+    // RVY, with i_push: a capability store, one write of the 16-byte granule
+    // at i_addr (aligned to 16). i_data is its low dword, i_data_hi its high
+    // dword and i_ctag its tag. The write covers the whole granule whatever
+    // i_mask and the low address bits are, and i_zero takes precedence.
+    input logic i_cap = 1'b0,
+    input logic [63:0] i_data_hi = '0,
+    input logic i_ctag = 1'b0,
     input logic i_pop,
     input logic i_seal,
     input logic [IndexBits-1:0] i_seal_index,
@@ -82,6 +92,11 @@ module coherence_store_buffer #(
     output logic [31:0] o_head_mask,
     output logic [31:0] o_read_mask,
     output logic [TAG_BITS-1:0] o_head_tag,
+    // RVY: a record's tag for each granule of its sector. A granule's tag is
+    // that of the last write to any of its bytes: set only by a capability
+    // store with its tag set, and then every byte of the granule is masked.
+    // Zero records and zero twins hold no tag.
+    output logic [RECORDS-1:0][1:0] o_ctag,
     output logic [RECORDS-1:0][5:0] o_contributors,
     (* extract_reset = "no", extract_enable = "no" *) output logic [RECORDS-1:0][EP_BITS-1:0] o_ep,
     // A record of a cbo.zero block: every byte zero and masked, sealed.
@@ -125,6 +140,12 @@ module coherence_store_buffer #(
   localparam bit TwinLine = ZERO_LINE || FULL_LINE;
   wire twin_pending = ZERO_LINE && twin_pending_q;
   wire zero_in = ZERO_LINE && i_zero;
+  // A capability store writes the two dwords of its granule, whatever
+  // i_mask and i_addr[3:0] hold. Without RVY the record logic below reads the
+  // scalar mask expression itself, as before RVY, so that build is unchanged.
+  wire cap_in = RVY && i_cap && !zero_in;
+  wire [31:0] in_mask = cap_in ? 32'h0000_FFFF << {i_addr[4], 4'b0000} :
+      32'(i_mask) << {i_addr[4:3], 3'b000};
   wire pair_in = FULL_LINE && i_acquire && i_acquire_pair;
   assign o_zero  = ZERO_LINE ? zero_q : '0;
   assign o_twin  = TwinLine ? twin_q : '0;
@@ -232,7 +253,7 @@ module coherence_store_buffer #(
   assign write_idx = (i_push && merge) ? youngest : next_q;
   wire zero_write_any = i_push && zero_in;
   wire payload_we = i_push || o_twin_alloc;
-  wire [31:0] shifted_mask = 32'(i_mask) << {i_addr[4:3], 3'b000};
+  wire [31:0] shifted_mask = RVY ? in_mask : 32'(i_mask) << {i_addr[4:3], 3'b000};
   wire [31:0] next_mask = (zero_write_any || o_twin_alloc) ? 32'hffff_ffff :
       (i_push && merge) ? (youngest_mask_q | shifted_mask) : shifted_mask;
   wire [SectorBits-1:0] alloc_sector = o_twin_alloc ? twin_addr_q[ADDR_WIDTH-1:5] :
@@ -241,15 +262,19 @@ module coherence_store_buffer #(
   // next_q is invalid so overwriting it on a combine changes no valid record.
   wire addr_alloc_en = (i_push && o_count < CountBits'(RECORDS)) || o_twin_alloc;
 
-  // The mask and word interlocks update on acceptance. Register one dword
-  // with the destination and its byte enables for the data RAM. Both halves
-  // of a zero block write the same zero dword to all four positions.
+  // The mask, word interlocks and granule tags update on acceptance.
+  // Stage the bytes with their destination and enables. A capability
+  // supplies both dwords. A scalar repeats its dword in both positions.
+  localparam int unsigned DataWriteBytes = RVY ? 16 : 8;
   (* max_fanout = 64 *) logic [IndexBits-1:0] data_write_idx_q;
-  logic [63:0] data_write_q;
+  logic [8*DataWriteBytes-1:0] data_write_q;
   logic [31:0] data_we_q;
   always_ff @(posedge i_clk) begin
     data_write_idx_q <= write_idx;
-    data_write_q <= (zero_write_any || o_twin_alloc) ? '0 : i_data;
+    if (RVY)
+      data_write_q <= (zero_write_any || o_twin_alloc) ? '0 :
+          (8 * DataWriteBytes)'({cap_in ? i_data_hi : i_data, i_data});
+    else data_write_q <= (zero_write_any || o_twin_alloc) ? '0 : (8 * DataWriteBytes)'(i_data);
     if (i_rst) data_we_q <= '0;
     else if (zero_write_any || o_twin_alloc) data_we_q <= '1;
     else data_we_q <= i_push ? shifted_mask : '0;
@@ -269,7 +294,7 @@ module coherence_store_buffer #(
 `ifdef FROST_RANDOM_START
     initial for (int row = 0; row < RECORDS; row++) data_ram[row] = 8'($urandom);
 `endif
-    wire [7:0] byte_wdata = data_write_q[8*(b%8)+:8];
+    wire [7:0] byte_wdata = data_write_q[8*(b%DataWriteBytes)+:8];
     always_ff @(posedge i_clk) if (data_we_q[b]) data_ram[data_write_idx_q] <= byte_wdata;
     assign o_head_data[8*b+:8] = (write_at_head && data_we_q[b]) ? byte_wdata : data_ram[o_head];
 `ifdef FORMAL
@@ -430,6 +455,34 @@ module coherence_store_buffer #(
       end
     end
   end
+  if (RVY) begin : gen_ctag
+    // The clearing rule at allocation and at combining: the write's tag for
+    // each granule it touches, the record's tag for the others. A scalar
+    // write presents no tag, so it clears the granules it reaches.
+    wire [1:0] in_ctag = cap_in && i_ctag ? 2'b01 << i_addr[4] : 2'b00;
+    for (genvar slot = 0; slot < RECORDS; slot++) begin : gen_record
+      logic [1:0] ctag_q, merged, unused_touched;
+      cache_tag_merge #(
+          .LINE_BYTES(32)
+      ) ctag_merge (
+          .i_old(merge ? ctag_q : 2'b00),
+          .i_wtag(in_ctag),
+          .i_wstrb(in_mask),
+          .o_touched(unused_touched),
+          .o_merged(merged)
+      );
+      always_ff @(posedge i_clk) begin
+        if (i_rst) ctag_q <= '0;
+        else begin
+          if (i_push && write_idx == IndexBits'(slot)) ctag_q <= zero_in ? 2'b00 : merged;
+          if (o_twin_alloc && next_q == IndexBits'(slot)) ctag_q <= 2'b00;
+        end
+      end
+      assign o_ctag[slot] = ctag_q;
+    end
+  end else begin : gen_no_ctag
+    assign o_ctag = '0;
+  end
 `ifdef FORMAL
   localparam int unsigned MaxOutstanding = RECORDS * 32;
   localparam int unsigned OutBits = $clog2(MaxOutstanding + 1);
@@ -516,6 +569,42 @@ module coherence_store_buffer #(
          o_addr[slot][5] &&
          o_addr[Prev][ADDR_WIDTH-1:6] == o_addr[slot][ADDR_WIDTH-1:6]);
   end
+  // RVY. The watched byte's granule of each record holds the tag of the last
+  // write that reached any byte of the granule, stated here from the write's
+  // address and kind without the merge primitive. A set tag has its whole
+  // granule masked, and a zero record has none. F_CTAG_MUTANT turns the rule
+  // into a cover of its violation, for a task that replaces the primitive.
+  if (RVY) begin : gen_f_ctag
+    wire f_granule = f_byte[4];
+    logic [RECORDS-1:0] f_ctag_q;
+    wire f_touch = cap_in ? i_addr[4] == f_granule : i_addr[4] == f_granule && |i_mask;
+    always_ff @(posedge i_clk) begin
+      if (i_rst) f_ctag_q <= '0;
+      else begin
+        if (i_push) begin
+          if (!merge) f_ctag_q[write_index] <= 1'b0;
+          if (i_zero) f_ctag_q[write_index] <= 1'b0;
+          else if (f_touch) f_ctag_q[write_index] <= cap_in && i_ctag;
+        end
+        if (o_twin_alloc) f_ctag_q[next_q] <= 1'b0;
+        for (int age = 0; age < RECORDS; age++) begin
+          if (o_valid[age]) begin
+`ifdef F_CTAG_MUTANT
+            cover (o_ctag[age][f_granule] != f_ctag_q[age]);
+`else
+            assert (o_ctag[age][f_granule] == f_ctag_q[age]);
+            assert (!o_ctag[age][f_granule] || &mask_ram[age][16*f_granule+:16]);
+`endif
+            if (o_zero[age]) assert (o_ctag[age] == '0);
+          end
+        end
+        c_record_ctag_set : cover (o_valid[o_head] && o_sealed[o_head] && |o_ctag[o_head]);
+        c_record_ctag_cleared :
+        cover (i_push && merge && !cap_in && f_touch && o_ctag[write_index][f_granule]);
+        c_record_ctag_kept : cover (i_push && merge && !f_touch && o_ctag[write_index][f_granule]);
+      end
+    end
+  end
   always_ff @(posedge i_clk) begin
     f_past_valid <= 1'b1;
     if (!f_past_valid) assume (i_rst);
@@ -575,8 +664,12 @@ module coherence_store_buffer #(
         if (i_zero) begin
           f_byte_value_q <= '0;
           f_byte_valid_q <= 1'b1;
-        end else if (i_addr[4:3] == f_byte[4:3] && i_mask[f_byte[2:0]]) begin
+        end else if (cap_in ? {i_addr[4], 1'b0} == f_byte[4:3] :
+                     i_addr[4:3] == f_byte[4:3] && i_mask[f_byte[2:0]]) begin
           f_byte_value_q <= i_data[8*f_byte[2:0]+:8];
+          f_byte_valid_q <= 1'b1;
+        end else if (cap_in && {i_addr[4], 1'b1} == f_byte[4:3]) begin
+          f_byte_value_q <= i_data_hi[8*f_byte[2:0]+:8];
           f_byte_valid_q <= 1'b1;
         end
       end

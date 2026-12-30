@@ -74,14 +74,35 @@ module cpu_top #(
     parameter bit MISALIGNED_HW = 1'b0,
     parameter bit ENABLE_COHERENCE = 1'b0,
     parameter int unsigned AXI_ID_BITS = 6,
-    parameter int unsigned AXI_USER_BITS = 1,
+    // RVY needs a user bit for each 16 bytes of a beat (see EXTERNAL_TAGS).
+    parameter int unsigned AXI_USER_BITS = riscv_pkg::RVY ? L2_LINE_BYTES / 16 : 1,
     parameter logic [2:0] AXI_MEMORY_PROT = 3'b011,
     // Register stages on every channel between the hart and the cluster
     // memory (see cpu_top/README.md). 0 connects them directly.
     parameter int unsigned MEMORY_LINK_STAGES = 0,
     // A second port can update Normal RAM while the hart is running.
     parameter bit NORMAL_MEMORY_WRITER = 1'b0,
-    parameter int unsigned VECTOR_FP_LANES = (VLEN >= 256) ? 4 : 2
+    parameter int unsigned VECTOR_FP_LANES = (VLEN >= 256) ? 4 : 2,
+    // RVY: where the capability tags of main memory are kept. 0 (internal,
+    // the default): a tag controller at the home's memory port keeps
+    // them in a table at the top of main memory, and the AXI port carries
+    // data only. 1 (external): no tag controller; a line's tags leave on the
+    // AXI port as the low L2_LINE_BYTES/16 bits of WUSER, with the write's
+    // data, and return on RUSER with an OKAY read's data, for the SoC's
+    // memory side to store (bit g for the granule at byte 16g of the beat).
+    // AXI_USER_BITS must then hold them. Nothing in this design clears those
+    // stored tags at a reset, so the memory side must clear them before the
+    // CPU leaves reset: a tag it keeps is a valid capability to the software
+    // that runs next. Without RVY it has no effect.
+    parameter bit EXTERNAL_TAGS = 1'b0,
+    // RVY: the SoC behind the AXI port keeps capability tags that a CPU reset
+    // must clear (FROST's low block RAM). 1 builds the handshake that orders
+    // the clear between the bus transactions of the reset epochs: after each
+    // reset, when every response owed from before it has returned,
+    // o_tag_clear_req rises, and no request leaves the port until
+    // i_tag_clear_done answers (four-phase; cpu_axi_master TAG_CLEAR). 0, for
+    // a memory side with nothing to clear, builds none of it.
+    parameter bit TAG_CLEAR_HANDSHAKE = 1'b0
 ) (
     input logic i_clk,
     input logic i_rst,
@@ -102,9 +123,9 @@ module cpu_top #(
     input logic i_dbg_haltreq = 1'b0,
     input logic i_dbg_go = 1'b0,
     input logic [31:0] i_dbg_go_addr = '0,
-    input logic [63:0] i_dbg_data = '0,
+    input logic [riscv_pkg::DbgDataW-1:0] i_dbg_data = '0,
     output logic o_dbg_data_we,
-    output logic [63:0] o_dbg_data_wdata,
+    output logic [riscv_pkg::DbgDataW-1:0] o_dbg_data_wdata,
     output logic o_debug_mode,
     output logic o_dbg_parked,
     output logic o_dbg_cmd_err,
@@ -174,7 +195,10 @@ module cpu_top #(
     input logic [L2_LINE_BYTES*8-1:0] i_axi_rdata,
     input logic [1:0] i_axi_rresp,
     input logic i_axi_rlast,
-    input logic [AXI_USER_BITS-1:0] i_axi_ruser
+    input logic [AXI_USER_BITS-1:0] i_axi_ruser,
+    // RVY (TAG_CLEAR_HANDSHAKE), in the clock domain of the AXI port.
+    output logic o_tag_clear_req,
+    input logic i_tag_clear_done = 1'b0
 );
   // With RESET_NEXT, local reset registers load i_rst_next and track i_rst so the CPU and the SoC DMA bridge
   // discard outstanding transactions together. The children load their own leaves directly in this mode when
@@ -276,11 +300,42 @@ module cpu_top #(
         base_a < base_b + size_b && base_b < base_a + size_a;
   endfunction
 
+  // Zyhybrid is an option of the RVY build, and is on when defined as 1.
+  if (riscv_pkg::RvyHybridDefined && !riscv_pkg::RVY) begin : gen_rvy_hybrid_needs_rvy
+    $fatal(1, "cpu_top: FROST_RVY_HYBRID=1 needs FROST_RVY=1");
+  end
+  if (riscv_pkg::RvyHybridDefine != 1) begin : gen_rvy_hybrid_define_refused
+    $fatal(1, "cpu_top: define FROST_RVY_HYBRID as 1 for Zyhybrid, or leave it undefined");
+  end
+
   initial begin
     if (riscv_pkg::PhysAddrBits > 56)
       $fatal(1, "cpu_top: configured physical address width exceeds the Sv39 PTE format");
     if (L2_LINE_BYTES != 32 && L2_LINE_BYTES != 64)
       $fatal(1, "cpu_top: supported L2/AXI beat sizes are 32 and 64 bytes");
+    // The channel types read FROST_RVY where coherence_types.svh is first
+    // read; a configuration header read later by riscv_pkg must not differ.
+    if (coherence_pkg::Rvy != riscv_pkg::RVY)
+      $fatal(1, "cpu_top: FROST_RVY differs between the coherence channels and riscv_pkg");
+    // RVY is on when FROST_RVY is defined, so a defined 0 would build RVY.
+    if (riscv_pkg::RvyDefine != 1)
+      $fatal(1, "cpu_top: define FROST_RVY as 1 for RVY, or leave it undefined");
+    // The user bits carry a tag per 16 bytes of a beat: a line's tags in the
+    // external setup, and in both setups the tag of the hart's
+    // capability-width uncached access.
+    if (riscv_pkg::RVY && AXI_USER_BITS < L2_LINE_BYTES / 16)
+      $fatal(1, "cpu_top: RVY tags need AXI_USER_BITS >= L2_LINE_BYTES/16");
+    // riscv_pkg ends cached memory at the tag table from the define
+    // FROST_RVY_EXTERNAL_TAGS, and EXTERNAL_TAGS places the tag controller
+    // that owns the table: the two must name the same setup.
+    if (riscv_pkg::RVY && EXTERNAL_TAGS != riscv_pkg::RvyExternalTags)
+      $fatal(1, "cpu_top: EXTERNAL_TAGS must equal FROST_RVY_EXTERNAL_TAGS (0 when undefined)");
+    // The tag table is the top 1/128 of main memory. Cached memory ends at
+    // its base, which the page decodes need on a page boundary, and the tag
+    // controller serves at most 2 GiB.
+    if (riscv_pkg::RvyTagTable &&
+        (riscv_pkg::DdrCapacityLog2Bytes < 19 || riscv_pkg::DdrCapacityLog2Bytes > 31))
+      $fatal(1, "cpu_top: RVY with internal tags needs 512 KiB to 2 GiB of main memory");
     // Each borrowed lookahead store can have a reader seated in its home fill
     // until the head store completes, so the home needs one fill per borrowed
     // store plus one for the head store.
@@ -389,6 +444,8 @@ module cpu_top #(
   logic data_resp_valid;
   logic [1:0] data_resp_status;
   logic data_resp_ok;
+  // RVY: the tag lanes of a capability-width uncached access.
+  logic [L2_LINE_BYTES/16-1:0] data_req_wctag, data_resp_ctag;
   logic low_req_valid, low_req_ready, low_req_id;
   logic [riscv_pkg::PhysAddrBits-1:0] low_req_addr;
   logic low_resp_valid, low_resp_id, low_resp_error;
@@ -450,28 +507,28 @@ module cpu_top #(
 
   logic coherent_d_valid;
   logic coherent_d_ready;
-  logic [riscv_pkg::PhysAddrBits+311:0] coherent_d;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChDBits-1:0] coherent_d;
   logic coherent_p_valid;
   logic coherent_p_ready;
-  logic [riscv_pkg::PhysAddrBits+29:0] coherent_p;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChPBits-1:0] coherent_p;
   logic coherent_r_valid;
   logic coherent_r_ready;
-  logic [riscv_pkg::PhysAddrBits+274:0] coherent_r;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChRBits-1:0] coherent_r;
   logic coherent_w_valid;
   logic coherent_w_ready;
-  logic [riscv_pkg::PhysAddrBits+259:0] coherent_w;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChWBits-1:0] coherent_w;
   logic coherent_wa_valid;
   logic coherent_wa_ready;
-  logic [riscv_pkg::PhysAddrBits+10:0] coherent_wa;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChWaBits-1:0] coherent_wa;
   logic coherent_g_valid;
   logic coherent_g_ready;
-  logic [riscv_pkg::PhysAddrBits+274:0] coherent_g;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChGBits-1:0] coherent_g;
   logic coherent_c_valid;
   logic coherent_c_ready;
-  logic [riscv_pkg::PhysAddrBits+17:0] coherent_c;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChCBits-1:0] coherent_c;
   logic coherent_u_valid;
   logic coherent_u_ready;
-  logic [riscv_pkg::PhysAddrBits+14:0] coherent_u;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChUBits-1:0] coherent_u;
 
 
 
@@ -483,23 +540,24 @@ module cpu_top #(
   logic cm_d_valid, cm_d_ready, cm_p_valid, cm_p_ready, cm_r_valid, cm_r_ready;
   logic cm_w_valid, cm_w_ready, cm_wa_valid, cm_wa_ready, cm_g_valid, cm_g_ready;
   logic cm_c_valid, cm_c_ready, cm_u_valid, cm_u_ready;
-  logic [riscv_pkg::PhysAddrBits+311:0] cm_d;
-  logic [ riscv_pkg::PhysAddrBits+29:0] cm_p;
-  logic [riscv_pkg::PhysAddrBits+274:0] cm_r, cm_g;
-  logic [riscv_pkg::PhysAddrBits+259:0] cm_w;
-  logic [ riscv_pkg::PhysAddrBits+10:0] cm_wa;
-  logic [ riscv_pkg::PhysAddrBits+17:0] cm_c;
-  logic [ riscv_pkg::PhysAddrBits+14:0] cm_u;
+  logic [ riscv_pkg::PhysAddrBits+coherence_pkg::ChDBits-1:0] cm_d;
+  logic [ riscv_pkg::PhysAddrBits+coherence_pkg::ChPBits-1:0] cm_p;
+  logic [ riscv_pkg::PhysAddrBits+coherence_pkg::ChRBits-1:0] cm_r;
+  logic [ riscv_pkg::PhysAddrBits+coherence_pkg::ChGBits-1:0] cm_g;
+  logic [ riscv_pkg::PhysAddrBits+coherence_pkg::ChWBits-1:0] cm_w;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChWaBits-1:0] cm_wa;
+  logic [ riscv_pkg::PhysAddrBits+coherence_pkg::ChCBits-1:0] cm_c;
+  logic [ riscv_pkg::PhysAddrBits+coherence_pkg::ChUBits-1:0] cm_u;
   logic cm_fatal_error, cm_cluster_fatal;
   // The hart's line client: line_* on the hart's side, cm_line_* on the
   // cluster memory's.
   logic line_d_valid, line_d_ready, line_g_valid, line_c_valid, line_c_ready, line_u_valid;
   logic cm_line_d_valid, cm_line_d_ready, cm_line_g_valid, cm_line_g_ready;
   logic cm_line_c_valid, cm_line_c_ready, cm_line_u_valid, cm_line_u_ready;
-  logic [riscv_pkg::PhysAddrBits+311:0] line_d, cm_line_d;
-  logic [riscv_pkg::PhysAddrBits+274:0] line_g, cm_line_g;
-  logic [riscv_pkg::PhysAddrBits+17:0] line_c, cm_line_c;
-  logic [riscv_pkg::PhysAddrBits+14:0] line_u, cm_line_u;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChDBits-1:0] line_d, cm_line_d;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChGBits-1:0] line_g, cm_line_g;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChCBits-1:0] line_c, cm_line_c;
+  logic [riscv_pkg::PhysAddrBits+coherence_pkg::ChUBits-1:0] line_u, cm_line_u;
   logic [riscv_pkg::PhysAddrBits-1:0] cm_cluster_fatal_addr;
   cache_perf_pkg::cache_instance_perf_events_t cm_l2_perf_events;
   cache_perf_pkg::cache_write_perf_events_t cm_l2_write_perf_events;
@@ -517,7 +575,7 @@ module cpu_top #(
   // Hart to home: demands and completions take credits, probe replies are
   // always taken, puts complete only when the home has consumed them.
   coherence_link #(
-      .WIDTH (riscv_pkg::PhysAddrBits + 312),
+      .WIDTH (riscv_pkg::PhysAddrBits + coherence_pkg::ChDBits),
       .STAGES(LinkStages),
       .KIND  (1)
   ) link_d (
@@ -532,7 +590,7 @@ module cpu_top #(
       .o_payload(cm_d)
   );
   coherence_link #(
-      .WIDTH (riscv_pkg::PhysAddrBits + 18),
+      .WIDTH (riscv_pkg::PhysAddrBits + coherence_pkg::ChCBits),
       .STAGES(LinkStages),
       .KIND  (1)
   ) link_c (
@@ -547,7 +605,7 @@ module cpu_top #(
       .o_payload(cm_c)
   );
   coherence_link #(
-      .WIDTH (riscv_pkg::PhysAddrBits + 275),
+      .WIDTH (riscv_pkg::PhysAddrBits + coherence_pkg::ChRBits),
       .STAGES(LinkStages),
       .KIND  (0)
   ) link_r (
@@ -562,7 +620,7 @@ module cpu_top #(
       .o_payload(cm_r)
   );
   coherence_link #(
-      .WIDTH (riscv_pkg::PhysAddrBits + 260),
+      .WIDTH (riscv_pkg::PhysAddrBits + coherence_pkg::ChWBits),
       .STAGES(LinkStages),
       .KIND  (2)
   ) link_w (
@@ -579,7 +637,7 @@ module cpu_top #(
   // Home to hart: probes take one credit (the L1D serves one probe at a
   // time), grants, releases and put acknowledgements are always taken.
   coherence_link #(
-      .WIDTH(riscv_pkg::PhysAddrBits + 30),
+      .WIDTH(riscv_pkg::PhysAddrBits + coherence_pkg::ChPBits),
       .STAGES(LinkStages),
       .KIND(1),
       .CREDITS(1)
@@ -595,7 +653,7 @@ module cpu_top #(
       .o_payload(coherent_p)
   );
   coherence_link #(
-      .WIDTH (riscv_pkg::PhysAddrBits + 275),
+      .WIDTH (riscv_pkg::PhysAddrBits + coherence_pkg::ChGBits),
       .STAGES(LinkStages),
       .KIND  (0)
   ) link_g (
@@ -610,7 +668,7 @@ module cpu_top #(
       .o_payload(coherent_g)
   );
   coherence_link #(
-      .WIDTH (riscv_pkg::PhysAddrBits + 15),
+      .WIDTH (riscv_pkg::PhysAddrBits + coherence_pkg::ChUBits),
       .STAGES(LinkStages),
       .KIND  (0)
   ) link_u (
@@ -627,7 +685,7 @@ module cpu_top #(
   // The line client's demands and completions take credits; its grants and
   // releases are always taken.
   coherence_link #(
-      .WIDTH (riscv_pkg::PhysAddrBits + 312),
+      .WIDTH (riscv_pkg::PhysAddrBits + coherence_pkg::ChDBits),
       .STAGES(LinkStages),
       .KIND  (1)
   ) link_line_d (
@@ -642,7 +700,7 @@ module cpu_top #(
       .o_payload(cm_line_d)
   );
   coherence_link #(
-      .WIDTH (riscv_pkg::PhysAddrBits + 18),
+      .WIDTH (riscv_pkg::PhysAddrBits + coherence_pkg::ChCBits),
       .STAGES(LinkStages),
       .KIND  (1)
   ) link_line_c (
@@ -657,7 +715,7 @@ module cpu_top #(
       .o_payload(cm_line_c)
   );
   coherence_link #(
-      .WIDTH (riscv_pkg::PhysAddrBits + 275),
+      .WIDTH (riscv_pkg::PhysAddrBits + coherence_pkg::ChGBits),
       .STAGES(LinkStages),
       .KIND  (0)
   ) link_line_g (
@@ -672,7 +730,7 @@ module cpu_top #(
       .o_payload(line_g)
   );
   coherence_link #(
-      .WIDTH (riscv_pkg::PhysAddrBits + 15),
+      .WIDTH (riscv_pkg::PhysAddrBits + coherence_pkg::ChUBits),
       .STAGES(LinkStages),
       .KIND  (0)
   ) link_line_u (
@@ -687,7 +745,7 @@ module cpu_top #(
       .o_payload(line_u)
   );
   coherence_link #(
-      .WIDTH (riscv_pkg::PhysAddrBits + 11),
+      .WIDTH (riscv_pkg::PhysAddrBits + coherence_pkg::ChWaBits),
       .STAGES(LinkStages),
       .KIND  (0)
   ) link_wa (
@@ -927,6 +985,8 @@ module cpu_top #(
       .i_data_resp_data(data_resp_data),
       .i_data_resp_status(data_resp_status),
       .i_data_resp_ok(data_resp_ok),
+      .o_data_req_wctag(data_req_wctag),
+      .i_data_resp_ctag(data_resp_ctag),
       .o_fetch_req_valid(low_req_valid),
       .i_fetch_req_ready(low_req_ready),
       .o_fetch_req_addr(low_req_addr),
@@ -959,7 +1019,9 @@ module cpu_top #(
       .AXI_ID_BITS(AXI_ID_BITS),
       .AXI_USER_BITS(AXI_USER_BITS),
       .AXI_MEMORY_PROT(AXI_MEMORY_PROT),
-      .MEMORY_LINK_STAGES(MEMORY_LINK_STAGES)
+      .MEMORY_LINK_STAGES(MEMORY_LINK_STAGES),
+      .EXTERNAL_TAGS(EXTERNAL_TAGS),
+      .TAG_CLEAR_HANDSHAKE(TAG_CLEAR_HANDSHAKE)
   ) cluster_memory (
       .i_coherent_d_valid(cm_d_valid),
       .o_coherent_d_ready(cm_d_ready),
@@ -1024,6 +1086,10 @@ module cpu_top #(
       .o_data_resp_data(data_resp_data),
       .o_data_resp_status(data_resp_status),
       .o_data_resp_ok(data_resp_ok),
+      .i_data_req_wctag(data_req_wctag),
+      .o_data_resp_ctag(data_resp_ctag),
+      .o_tag_clear_req,
+      .i_tag_clear_done,
       .i_fetch_req_valid(low_req_valid),
       .o_fetch_req_ready(low_req_ready),
       .i_fetch_req_addr(low_req_addr),

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_parked_fault_prove_forward]": {
+    "seconds": 14.04,
+    "source": "local-rvy-formal"
+  }
+}

@@ -21,7 +21,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import Timer
 
-from cocotb_tests.cache.test_coherence_endpoints import pack
+from cocotb_tests.cache.test_coherence_endpoints import CTAG_BITS, pack
 from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_interface import unpack_cdb_broadcast
 from cocotb_tests.cache.test_coherence_home import unpack
 from cocotb_tests.tomasulo.tomasulo_wrapper.test_coherent_cut import issue
@@ -33,11 +33,16 @@ from cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_wrapper import (
     _INSTR_OPS,
     make_branch_req,
     make_int_req,
+    ybase,
 )
 from cocotb_tests.tomasulo.tomasulo_wrapper.tomasulo_interface import (
     AllocationRequest,
     TomasuloInterface,
 )
+
+# One endpoint's D payload: the address and coherence_pkg::ChDBits, which
+# carries a capability tag per 16-byte granule with RVY.
+D_BITS = 32 + 312 + CTAG_BITS
 
 
 @dataclass
@@ -212,9 +217,14 @@ class StreamInterface(TomasuloInterface):
             valid = int(d.o_cache_d_valid.value) & int(d.i_cache_d_ready.value)
             for ep in range(len(d.o_cache_d_valid)):
                 if valid >> ep & 1:
-                    bits = (int(d.o_cache_d.value) >> (344 * ep)) & ((1 << 344) - 1)
+                    bits = (int(d.o_cache_d.value) >> (D_BITS * ep)) & (
+                        (1 << D_BITS) - 1
+                    )
                     self.requests.append(
-                        (ep, unpack(bits, (4, 9, 32, 5, 3, 32, 1, 1, 1, 256)))
+                        (
+                            ep,
+                            unpack(bits, (4, 9, 32, 5, 3, 32, 1, 1, 1, 256, CTAG_BITS)),
+                        )
                     )
             self.sample_results()
         await super().step()
@@ -235,7 +245,13 @@ class StreamInterface(TomasuloInterface):
         self.completed.add(index)
         ep, fields = self.requests[index]
         d.i_cache_g.value = pack(
-            (3, 0), (9, fields[1]), (6, index), (32, fields[2]), (256, value), (1, 0)
+            (3, 0),
+            (9, fields[1]),
+            (6, index),
+            (32, fields[2]),
+            (256, value),
+            (1, 0),
+            (CTAG_BITS, 0),
         )
         d.i_cache_g_valid.value = 1
         for _ in range(100):
@@ -467,7 +483,7 @@ async def attached_loads_extract_signed_and_unsigned_values(dut: Any) -> None:
                 rob_tag=tag,
                 op=load_op,
                 src1_ready=True,
-                src1_value=address + offset,
+                src1_value=ybase(address + offset),
                 src2_ready=True,
                 src2_value=0,
                 src3_ready=True,

@@ -27,6 +27,7 @@
 
 #include <stdint.h>
 
+#include "ptr_asm.h"
 #include "trap.h"
 
 /* ---- UART ---- */
@@ -74,16 +75,16 @@ static volatile uint32_t g_s_trap_seen;  /* set by the S handler */
 __attribute__((naked, aligned(4))) static void m_trap_handler(void)
 {
     __asm__ volatile("csrr t0, mcause\n"
-                     "la   t1, g_cause\n" LREG " t2, 0(t1)\n"
+                     "PTR_LA_DATA t1, g_cause\n" LREG " t2, 0(t1)\n"
                      "li   t3, -1\n" /* only the FIRST trap of each case records */
                      "bne  t2, t3, 2f\n" SREG " t0, 0(t1)\n"
                      "csrr t0, mstatus\n"
                      "srli t0, t0, 11\n"
                      "andi t0, t0, 0x3\n" /* mstatus.MPP */
-                     "la   t1, g_from_priv\n"
+                     "PTR_LA_DATA t1, g_from_priv\n"
                      "sw   t0, 0(t1)\n"
                      "2:\n"
-                     "li   t1, 0x4000001C\n" /* MTIMECMP_HI: ack any timer */
+                     "PTR_LI t1, t0, 0x4000001C\n" /* MTIMECMP_HI: ack any timer */
                      "li   t0, -1\n"
                      "sw   t0, 0(t1)\n"
                      "li   t0, 0x222\n" /* drop injected SSIP/STIP/SEIP */
@@ -104,23 +105,23 @@ __attribute__((naked, aligned(4))) static void m_trap_handler(void)
 __attribute__((naked, aligned(4))) static void s_trap_handler(void)
 {
     __asm__ volatile("csrr t0, scause\n"
-                     "la   t1, g_s_cause\n" LREG " t2, 0(t1)\n"
+                     "PTR_LA_DATA t1, g_s_cause\n" LREG " t2, 0(t1)\n"
                      "li   t3, -1\n"
                      "bne  t2, t3, 2f\n" SREG " t0, 0(t1)\n"
                      "csrr t0, sepc\n"
-                     "la   t1, g_s_epc\n" SREG " t0, 0(t1)\n"
+                     "PTR_LA_DATA t1, g_s_epc\n" SREG " t0, 0(t1)\n"
                      "csrr t0, stval\n"
-                     "la   t1, g_s_tval\n" SREG " t0, 0(t1)\n"
+                     "PTR_LA_DATA t1, g_s_tval\n" SREG " t0, 0(t1)\n"
                      "csrr t0, sstatus\n"
                      "srli t0, t0, 8\n"
                      "andi t0, t0, 0x1\n" /* sstatus.SPP */
-                     "la   t1, g_s_spp\n"
+                     "PTR_LA_DATA t1, g_s_spp\n"
                      "sw   t0, 0(t1)\n"
                      "li   t0, 1\n"
-                     "la   t1, g_s_trap_seen\n"
+                     "PTR_LA_DATA t1, g_s_trap_seen\n"
                      "sw   t0, 0(t1)\n"
                      "2:\n"
-                     "la   t1, g_s_resume\n"
+                     "PTR_LA_DATA t1, g_s_resume\n"
                      "lw   t0, 0(t1)\n"
                      "beqz t0, 3f\n"
                      "li   t0, 0x22\n" /* sie.STIE|sie.SSIE: prevent refire */
@@ -137,8 +138,8 @@ static volatile unsigned long
 /* The signal handler saves a0-a7, the interrupted syscall's sepc, and the
  * caller's ra in assembly. */
 static volatile unsigned long g_v_frame[8] __attribute__((used));
-static volatile unsigned long g_v_frame_pc __attribute__((used));
-static volatile unsigned long g_v_frame_ra __attribute__((used));
+static volatile uintptr_t g_v_frame_pc __attribute__((used));
+static volatile uintptr_t g_v_frame_ra __attribute__((used));
 static volatile unsigned long
     g_v_arm_delta; /* V2: stimecmp = time + delta at the sigreturn SRET (0 = off) */
 static volatile unsigned long g_v_irq_epc;   /* V2: sepc of the last S timer interrupt entry */
@@ -165,34 +166,34 @@ __attribute__((naked, aligned(4))) static void s_v_handler(void)
         "csrr t3, scause\n"
         "bgez t3, 5f\n"
         "csrr t3, sepc\n"
-        "la   t1, g_v_irq_epc\n" SREG " t3, 0(t1)\n"
-        "la   t1, u_v_body\n"
+        "PTR_LA_DATA t1, g_v_irq_epc\n" SREG " t3, 0(t1)\n"
+        "PTR_LA t1, u_v_body\n"
         "bltu t3, t1, 4f\n"
-        "la   t1, u_v_done_pc\n"
+        "PTR_LA t1, u_v_done_pc\n"
         "bgtu t3, t1, 4f\n"
         "j    6f\n"
         "4:\n"
-        "la   t1, g_v_irq_bad\n" LREG " t3, 0(t1)\n"
+        "PTR_LA_DATA t1, g_v_irq_bad\n" LREG " t3, 0(t1)\n"
         "addi t3, t3, 1\n" SREG " t3, 0(t1)\n"
         "6:\n"
-        "la   t1, g_v_irq_count\n" LREG " t3, 0(t1)\n"
+        "PTR_LA_DATA t1, g_v_irq_count\n" LREG " t3, 0(t1)\n"
         "addi t3, t3, 1\n" SREG " t3, 0(t1)\n"
         "li   t3, -1\n"
         "csrw 0x14D, t3\n" /* stimecmp: disarm */
         "sret\n"
         "5:\n"
         /* record sepc / a7 / a0 / scause at slot g_v_state */
-        "la   t1, g_v_state\n" LREG " t0, 0(t1)\n"
+        "PTR_LA_DATA t1, g_v_state\n" LREG " t0, 0(t1)\n"
         "slli t2, t0, 3\n"
-        "la   t1, g_v_epc\n"
-        "add  t1, t1, t2\n"
+        "PTR_LA_DATA t1, g_v_epc\n"
+        "PTR_ADD t1, t1, t2\n"
         "csrr t3, sepc\n" SREG " t3, 0(t1)\n"
-        "la   t1, g_v_a7\n"
-        "add  t1, t1, t2\n" SREG " a7, 0(t1)\n"
-        "la   t1, g_v_a0\n"
-        "add  t1, t1, t2\n" SREG " a0, 0(t1)\n"
-        "la   t1, g_v_cause\n"
-        "add  t1, t1, t2\n"
+        "PTR_LA_DATA t1, g_v_a7\n"
+        "PTR_ADD t1, t1, t2\n" SREG " a7, 0(t1)\n"
+        "PTR_LA_DATA t1, g_v_a0\n"
+        "PTR_ADD t1, t1, t2\n" SREG " a0, 0(t1)\n"
+        "PTR_LA_DATA t1, g_v_cause\n"
+        "PTR_ADD t1, t1, t2\n"
         "csrr t3, scause\n" SREG " t3, 0(t1)\n"
         "li   t3, 1\n"
         "beq  t0, t3, 1f\n"
@@ -202,34 +203,34 @@ __attribute__((naked, aligned(4))) static void s_v_handler(void)
         "beq  t0, t3, 3f\n"
         /* state 0: the syscall is interrupted by a signal. Save a0-a7 and
          * the ecall PC, enter the U handler with ra = trampoline. */
-        "la   t1, g_v_frame\n" SREG " a0, 0(t1)\n" SREG " a1, 8(t1)\n" SREG " a2, 16(t1)\n" SREG
-        " a3, 24(t1)\n" SREG " a4, 32(t1)\n" SREG " a5, 40(t1)\n" SREG " a6, 48(t1)\n" SREG
-        " a7, 56(t1)\n"
+        "PTR_LA_DATA t1, g_v_frame\n" SREG " a0, 0(t1)\n" SREG " a1, 8(t1)\n" SREG
+        " a2, 16(t1)\n" SREG " a3, 24(t1)\n" SREG " a4, 32(t1)\n" SREG " a5, 40(t1)\n" SREG
+        " a6, 48(t1)\n" SREG " a7, 56(t1)\n"
         "csrr t3, sepc\n"
-        "la   t1, g_v_frame_pc\n" SREG " t3, 0(t1)\n"
-        "la   t1, g_v_frame_ra\n" SREG " ra, 0(t1)\n"
-        "la   t3, u_v_handler\n"
+        "PTR_LA_DATA t1, g_v_frame_pc\n PTR_STORE t3, 0(t1)\n"
+        "PTR_LA_DATA t1, g_v_frame_ra\n PTR_STORE ra, 0(t1)\n"
+        "PTR_LA t3, u_v_handler\n"
         "csrw sepc, t3\n"
-        "la   ra, u_v_tramp\n"
+        "PTR_LA ra, u_v_tramp\n"
         "li   t3, 1\n"
-        "la   t1, g_v_state\n" SREG " t3, 0(t1)\n"
+        "PTR_LA_DATA t1, g_v_state\n" SREG " t3, 0(t1)\n"
         "sret\n"
         /* state 1: rt_sigreturn from the trampoline. Restore a0-a7 and
          * SRET onto the interrupted ecall (syscall restart). A few loads
          * sit between the sepc write and the SRET, as in the kernel's
          * register-restore epilogue. */
         "1:\n"
-        "la   t1, g_v_frame_pc\n" LREG " t3, 0(t1)\n"
+        "PTR_LA_DATA t1, g_v_frame_pc\n PTR_LOAD t3, 0(t1)\n"
         "csrw sepc, t3\n"
-        "la   t1, g_v_frame_ra\n" LREG " ra, 0(t1)\n"
-        "la   t1, g_v_frame\n" LREG " a0, 0(t1)\n" LREG " a1, 8(t1)\n" LREG " a2, 16(t1)\n" LREG
-        " a3, 24(t1)\n" LREG " a4, 32(t1)\n" LREG " a5, 40(t1)\n" LREG " a6, 48(t1)\n" LREG
-        " a7, 56(t1)\n"
+        "PTR_LA_DATA t1, g_v_frame_ra\n PTR_LOAD ra, 0(t1)\n"
+        "PTR_LA_DATA t1, g_v_frame\n" LREG " a0, 0(t1)\n" LREG " a1, 8(t1)\n" LREG
+        " a2, 16(t1)\n" LREG " a3, 24(t1)\n" LREG " a4, 32(t1)\n" LREG " a5, 40(t1)\n" LREG
+        " a6, 48(t1)\n" LREG " a7, 56(t1)\n"
         "li   t3, 2\n"
-        "la   t1, g_v_state\n" SREG " t3, 0(t1)\n"
+        "PTR_LA_DATA t1, g_v_state\n" SREG " t3, 0(t1)\n"
         /* V2: arm the S timer to fire `delta` cycles from now, around the
          * restarted ecall that the SRET below lands on. */
-        "la   t1, g_v_arm_delta\n" LREG " t3, 0(t1)\n"
+        "PTR_LA_DATA t1, g_v_arm_delta\n" LREG " t3, 0(t1)\n"
         "beqz t3, 7f\n"
         "csrr t1, time\n"
         "add  t3, t3, t1\n"
@@ -240,11 +241,11 @@ __attribute__((naked, aligned(4))) static void s_v_handler(void)
          * after the ecall. */
         "2:\n"
         "csrr t3, sepc\n"
-        "addi t3, t3, 4\n"
+        "PTR_ADDI t3, t3, 4\n"
         "csrw sepc, t3\n"
         "li   a0, 0x5555\n"
         "li   t3, 3\n"
-        "la   t1, g_v_state\n" SREG " t3, 0(t1)\n"
+        "PTR_LA_DATA t1, g_v_state\n" SREG " t3, 0(t1)\n"
         "sret\n"
         /* state 3 (or any later trap): end the case via M (cause 9). */
         "3:\n"
@@ -302,7 +303,7 @@ static unsigned long run_at_priv(void (*fn)(void), unsigned long mpp)
     g_cause = ~0ul;
     g_from_priv = 0xFFFFFFFFu;
     /* A trap in the U-mode signal handler can reach M with ra set to the trampoline. */
-    __asm__ volatile("la   t0, 1f\n"
+    __asm__ volatile("PTR_LA t0, 1f\n"
                      "csrw mscratch, t0\n"
                      "li   t0, 0x1800\n"
                      "csrc mstatus, t0\n" /* MPP = U */
@@ -312,7 +313,7 @@ static unsigned long run_at_priv(void (*fn)(void), unsigned long mpp)
                      "mret\n"
                      "1:\n"
                      :
-                     : "r"(fn), "r"(mpp)
+                     : PTR_ASM_REG(frost_code_here(fn)), "r"(mpp)
                      : "t0",
                        "t1",
                        "t2",
@@ -448,9 +449,9 @@ static volatile unsigned long g_seen_sie;
 __attribute__((naked)) static void b_capture_views(void)
 {
     __asm__ volatile("csrr t0, sstatus\n"
-                     "la   t1, g_seen_sstatus\n" SREG " t0, 0(t1)\n"
+                     "PTR_LA_DATA t1, g_seen_sstatus\n" SREG " t0, 0(t1)\n"
                      "csrr t0, sie\n"
-                     "la   t1, g_seen_sie\n" SREG " t0, 0(t1)\n"
+                     "PTR_LA_DATA t1, g_seen_sie\n" SREG " t0, 0(t1)\n"
                      "ecall\n j .");
 }
 
@@ -463,11 +464,11 @@ __attribute__((naked)) static void b_poke_sie_sip(void)
     __asm__ volatile("li   t0, 0x2\n"
                      "csrs sie, t0\n"
                      "csrr t0, sie\n"
-                     "la   t1, g_seen_sie_after\n" SREG " t0, 0(t1)\n"
+                     "PTR_LA_DATA t1, g_seen_sie_after\n" SREG " t0, 0(t1)\n"
                      "li   t0, 0x2\n"
                      "csrs sip, t0\n"
                      "csrr t0, sip\n"
-                     "la   t1, g_seen_sip_after\n" SREG " t0, 0(t1)\n"
+                     "PTR_LA_DATA t1, g_seen_sip_after\n" SREG " t0, 0(t1)\n"
                      "li   t0, 0x2\n"
                      "csrc sip, t0\n" /* drop the self-injected SSIP again */
                      "csrc sie, t0\n"
@@ -486,7 +487,7 @@ __attribute__((naked)) static void b_poke_sum_mxr(void)
                      "and  t1, t1, t0\n" /* set-phase view of SUM|MXR */
                      "and  t2, t2, t0\n" /* cleared-phase view (want 0) */
                      "or   t1, t1, t2\n"
-                     "la   t3, g_seen_sum_mxr\n" SREG " t1, 0(t3)\n"
+                     "PTR_LA_DATA t3, g_seen_sum_mxr\n" SREG " t1, 0(t3)\n"
                      "ecall\n j .");
 }
 
@@ -513,7 +514,7 @@ static int report(const char *name, unsigned long got, unsigned long want)
     do {                                                                                           \
         unsigned long v_ = 0x5A5Aul;                                                               \
         g_cause = ~0ul;                                                                            \
-        __asm__ volatile("la   t0, 1f\n"                                                           \
+        __asm__ volatile("PTR_LA t0, 1f\n"                                                         \
                          "csrw mscratch, t0\n"                                                     \
                          "li   t1, -1\n" insns "\n"                                                \
                          "1:\n"                                                                    \
@@ -553,13 +554,13 @@ static volatile unsigned long g_trigger_exit_pc;
     "csrr t1, " #mode "cause\n sd t1, 8(a2)\n sd t0, 16(a2)\n"                                     \
     "csrr t1, " #mode "tval\n sd t1, 24(a2)\n"                                                     \
     "li   t1, " #bank "\n sd t1, 32(a2)\n"                                                         \
-    "addi t0, t0, 4\n csrw " #mode "epc, t0\n " #mode "ret\n"                                      \
+    "PTR_ADDI t0, t0, 4\n csrw " #mode "epc, t0\n " #mode "ret\n"                                  \
     "1:\n" exit
 
 __attribute__((naked, aligned(4))) static void m_trigger_handler(void)
 {
-    __asm__ volatile(
-        TRIGGER_TRAP(m, 3, "la t1, g_trigger_exit_pc\n sd t0, 0(t1)\n j m_trap_handler\n"));
+    __asm__ volatile(TRIGGER_TRAP(
+        m, 3, "PTR_LA_DATA t1, g_trigger_exit_pc\n sd t0, 0(t1)\n j m_trap_handler\n"));
 }
 
 __attribute__((naked, aligned(4))) static void s_trigger_handler(void)
@@ -576,9 +577,9 @@ __attribute__((naked, aligned(4))) static void b_trigger_csrs(void)
     /* clang-format off */
     __asm__ volatile(
         "li   a1, -1\n"
-        "la   a2, g_trigger_results\n"
-        "la   a3, trigger_csr_probes\n"
-        "la   a4, 2f\n"
+        "PTR_LA_DATA a2, g_trigger_results\n"
+        "PTR_LA a3, trigger_csr_probes\n"
+        "PTR_LA a4, 2f\n"
         "1: li a0, 0x5a5a\n jr a3\n"
         ".option push\n .option norvc\n .balign 4\n"
         "trigger_csr_probes:\n"
@@ -594,7 +595,7 @@ __attribute__((naked, aligned(4))) static void b_trigger_csrs(void)
         ".endr\n"
         ".option pop\n"
         "2: add a0, a0, zero\n sd a0, 40(a2)\n"
-        "addi a2, a2, 48\n addi a3, a3, 8\n bne a3, a4, 1b\n"
+        "PTR_ADDI a2, a2, 48\n PTR_ADDI a3, a3, 8\n bne a3, a4, 1b\n"
         "trigger_csr_exit: ecall\n j .\n");
     /* clang-format on */
 }
@@ -636,7 +637,7 @@ static int test_absent_trigger_csrs(void)
     int ok = 1;
 
     set_trap_handler(&m_trigger_handler);
-    csr_write(stvec, (unsigned long) &s_trigger_handler);
+    csr_write_ptr(stvec, frost_code_here(&s_trigger_handler));
     for (unsigned deleg = 0; deleg <= 1; deleg++) {
         csr_write(medeleg, deleg << 2);
         for (unsigned p = 0; p < sizeof(privs) / sizeof(privs[0]); p++) {
@@ -665,7 +666,7 @@ static int test_absent_trigger_csrs(void)
         ok &= !failed[i];
     }
     csr_write(medeleg, 0);
-    csr_write(stvec, (unsigned long) &s_trap_handler);
+    csr_write_ptr(stvec, frost_code_here(&s_trap_handler));
     set_trap_handler(&m_trap_handler);
     return ok;
 }
@@ -678,7 +679,7 @@ int main(void)
 
     uart_puts("\r\n=== S-mode privilege test ===\r\n");
     set_trap_handler(&m_trap_handler);
-    csr_write(stvec, (unsigned long) &s_trap_handler);
+    csr_write_ptr(stvec, frost_code_here(&s_trap_handler));
     csr_write(medeleg, 0);
     csr_write(mideleg, 0);
     reset_s_record();
@@ -708,7 +709,7 @@ int main(void)
      * ecall lands in the S handler (scause 8) and ends via M (mcause 9). */
     reset_s_record();
     csr_clear(sstatus, 1u << 8); /* SPP = U */
-    csr_write(sepc, (unsigned long) &b_ecall);
+    csr_write_ptr(sepc, frost_code_here(&b_ecall));
     cause = run_at_priv(&b_sret, PRIV_S);
     all_ok &= report("D sret-to-U-then-delegated-ecall", cause, 9u);
     all_ok &= report("D scause", g_s_cause, 8u);
@@ -730,10 +731,10 @@ int main(void)
             g_v_cause[i] = 0;
         }
         g_v_state = 0;
-        csr_write(stvec, (unsigned long) &s_v_handler);
+        csr_write_ptr(stvec, frost_code_here(&s_v_handler));
         csr_write(medeleg, 1u << 8);
         cause = run_at_priv(&u_v_body, PRIV_U);
-        csr_write(stvec, (unsigned long) &s_trap_handler);
+        csr_write_ptr(stvec, frost_code_here(&s_trap_handler));
         v_ok = (cause == 9u) && (g_v_state == 3) && (g_v_cause[0] == 8u) &&
                (g_v_epc[0] == v_ecall) && (g_v_a7[0] == 0x104ul) && (g_v_cause[1] == 8u) &&
                (g_v_epc[1] == v_tramp) && (g_v_a7[1] == 139ul) && (g_v_cause[2] == 8u) &&
@@ -782,7 +783,7 @@ int main(void)
             csr_write(mideleg, (1u << 8) | (1u << 5));
             csr_set(mie, 1u << 5);        /* sie.STIE (shared storage) */
             csr_set(mcounteren, 1u << 1); /* time readable below M */
-            csr_write(stvec, (unsigned long) &s_v_handler);
+            csr_write_ptr(stvec, frost_code_here(&s_v_handler));
             for (unsigned long d = 1; d <= 48; d++) {
                 int d_ok;
                 for (int i = 0; i < 4; i++) {
@@ -830,7 +831,7 @@ int main(void)
              * injected-STIP cases could not raise it. */
             csr_write_imm(0x30A, menvcfg_old);
             csr_write(mcounteren, mcounteren_old);
-            csr_write(stvec, (unsigned long) &s_trap_handler);
+            csr_write_ptr(stvec, frost_code_here(&s_trap_handler));
             uart_puts(v2_ok ? "[PASS] " : "[FAIL] ");
             uart_puts("V2 sigreturn-restart-with-timer irq-entries=");
             uart_hex(v2_irqs);
@@ -854,7 +855,7 @@ int main(void)
     csr_set(mstatus, 1ul << 22); /* TSR */
     reset_s_record();
     csr_clear(sstatus, 1u << 8);
-    csr_write(sepc, (unsigned long) &b_ecall);
+    csr_write_ptr(sepc, frost_code_here(&b_ecall));
     cause = run_at_priv(&b_sret, PRIV_S);
     all_ok &= report("F tsr-traps-sret", cause, 2u);
     cause = run_at_priv(&b_sret, PRIV_M);
@@ -961,7 +962,7 @@ int main(void)
     csr_set(mie, 1u << 1); /* mie.SSIE */
     g_cause = ~0ul;
     g_from_priv = 0xFFFFFFFFu;
-    __asm__ volatile("la   t0, 1f\n"
+    __asm__ volatile("PTR_LA t0, 1f\n"
                      "csrw mscratch, t0\n"
                      "li   t0, 0x2\n"
                      "csrs mip, t0\n"       /* inject SSIP */
@@ -1099,7 +1100,12 @@ int main(void)
 
     /* S: WARL masks and the MPP reserved-encoding fold. */
     csr_write(medeleg, ~0ul);
+#if defined(__CHERI_PURE_CAPABILITY__) || defined(FROST_RVY_DESIGN)
+    /* RVY also makes the CHERI exception causes 32 to 36 delegable. */
+    all_ok &= report("S medeleg-warl", csr_read(medeleg), 0x1F0000B3FFul);
+#else
     all_ok &= report("S medeleg-warl", csr_read(medeleg), 0xB3FFul);
+#endif
     csr_write(medeleg, 0);
     csr_write(mideleg, ~0ul);
     all_ok &= report("S mideleg-warl", csr_read(mideleg), 0x2222ul);

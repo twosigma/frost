@@ -30,82 +30,82 @@ module coherence_endpoints_test_harness #(
     input logic i_req_error_disposed,
     input logic i_req_request_valid,
     output logic o_req_request_ready,
-    input logic [ADDR_WIDTH+311:0] i_req_request,
+    input logic [ADDR_WIDTH+coherence_pkg::ChDBits-1:0] i_req_request,
     output logic o_req_d_valid,
     input logic i_req_d_ready,
-    output logic [ADDR_WIDTH+311:0] o_req_d,
+    output logic [ADDR_WIDTH+coherence_pkg::ChDBits-1:0] o_req_d,
     input logic i_req_g_valid,
     output logic o_req_g_ready,
-    input logic [ADDR_WIDTH+274:0] i_req_g,
+    input logic [ADDR_WIDTH+coherence_pkg::ChGBits-1:0] i_req_g,
     output logic o_req_grant_valid,
     input logic i_req_grant_ready,
-    output logic [ADDR_WIDTH+274:0] o_req_grant,
+    output logic [ADDR_WIDTH+coherence_pkg::ChGBits-1:0] o_req_grant,
     input logic i_req_done_valid,
     output logic o_req_done_ready,
     input logic [1:0] i_req_done_status,
     input logic i_req_write_done,
     output logic o_req_c_valid,
     input logic i_req_c_ready,
-    output logic [ADDR_WIDTH+17:0] o_req_c,
+    output logic [ADDR_WIDTH+coherence_pkg::ChCBits-1:0] o_req_c,
     input logic i_req_u_valid,
     output logic o_req_u_ready,
-    input logic [ADDR_WIDTH+14:0] i_req_u,
+    input logic [ADDR_WIDTH+coherence_pkg::ChUBits-1:0] i_req_u,
     output logic o_req_live,
     input logic i_ptw_error_disposed,
     input logic i_ptw_request_valid,
     output logic o_ptw_request_ready,
-    input logic [ADDR_WIDTH+311:0] i_ptw_request,
+    input logic [ADDR_WIDTH+coherence_pkg::ChDBits-1:0] i_ptw_request,
     output logic o_ptw_d_valid,
     input logic i_ptw_d_ready,
-    output logic [ADDR_WIDTH+311:0] o_ptw_d,
+    output logic [ADDR_WIDTH+coherence_pkg::ChDBits-1:0] o_ptw_d,
     input logic i_ptw_g_valid,
     output logic o_ptw_g_ready,
-    input logic [ADDR_WIDTH+274:0] i_ptw_g,
+    input logic [ADDR_WIDTH+coherence_pkg::ChGBits-1:0] i_ptw_g,
     output logic o_ptw_grant_valid,
     input logic i_ptw_grant_ready,
-    output logic [ADDR_WIDTH+274:0] o_ptw_grant,
+    output logic [ADDR_WIDTH+coherence_pkg::ChGBits-1:0] o_ptw_grant,
     input logic i_ptw_done_valid,
     output logic o_ptw_done_ready,
     input logic [1:0] i_ptw_done_status,
     input logic i_ptw_write_done,
     output logic o_ptw_c_valid,
     input logic i_ptw_c_ready,
-    output logic [ADDR_WIDTH+17:0] o_ptw_c,
+    output logic [ADDR_WIDTH+coherence_pkg::ChCBits-1:0] o_ptw_c,
     input logic i_ptw_u_valid,
     output logic o_ptw_u_ready,
-    input logic [ADDR_WIDTH+14:0] i_ptw_u,
+    input logic [ADDR_WIDTH+coherence_pkg::ChUBits-1:0] i_ptw_u,
     output logic o_ptw_live,
     input logic i_home_error_disposed,
     input logic i_home_d_valid,
     output logic o_home_d_ready,
-    input logic [ADDR_WIDTH+311:0] i_home_d,
+    input logic [ADDR_WIDTH+coherence_pkg::ChDBits-1:0] i_home_d,
     output logic o_home_work_valid,
-    output logic [ADDR_WIDTH+311:0] o_home_work,
+    output logic [ADDR_WIDTH+coherence_pkg::ChDBits-1:0] o_home_work,
     input logic i_home_result_valid,
     output logic o_home_result_ready,
-    input logic [ADDR_WIDTH+274:0] i_home_result,
+    input logic [ADDR_WIDTH+coherence_pkg::ChGBits-1:0] i_home_result,
     output logic o_home_g_valid,
     input logic i_home_g_ready,
-    output logic [ADDR_WIDTH+274:0] o_home_g,
+    output logic [ADDR_WIDTH+coherence_pkg::ChGBits-1:0] o_home_g,
     input logic i_home_c_valid,
     output logic o_home_c_ready,
-    input logic [ADDR_WIDTH+17:0] i_home_c,
+    input logic [ADDR_WIDTH+coherence_pkg::ChCBits-1:0] i_home_c,
     input logic i_home_absorb_valid,
     output logic o_home_absorb_ready,
-    input logic [ADDR_WIDTH+274:0] i_home_absorb,
+    input logic [ADDR_WIDTH+coherence_pkg::ChRBits-1:0] i_home_absorb,
     input logic i_home_cancel_valid,
-    input logic [ADDR_WIDTH+10:0] i_home_cancel,
+    input logic [ADDR_WIDTH+coherence_pkg::ChWaBits-1:0] i_home_cancel,
     output logic o_home_u_valid,
     input logic i_home_u_ready,
-    output logic [ADDR_WIDTH+14:0] o_home_u,
+    output logic [ADDR_WIDTH+coherence_pkg::ChUBits-1:0] o_home_u,
     output logic o_home_live,
     output logic [3:0] o_home_pending,
     input logic i_put0_freeze_valid,
     output logic o_put0_freeze_ready,
-    input logic [ADDR_WIDTH+259:0] i_put0_freeze,
+    input logic [ADDR_WIDTH+coherence_pkg::ChWBits-1:0] i_put0_freeze,
     output logic o_put0_w_valid,
     input logic i_put0_w_ready,
-    output logic [ADDR_WIDTH+259:0] o_put0_w,
+    output logic [ADDR_WIDTH+coherence_pkg::ChWBits-1:0] o_put0_w,
     input logic i_put0_absorb_valid,
     output logic o_put0_absorb_ready,
     input logic [5:0] i_put0_absorb_tid,
@@ -114,16 +114,16 @@ module coherence_endpoints_test_harness #(
     output logic o_put0_absorbed,
     input logic i_put0_wa_valid,
     output logic o_put0_wa_ready,
-    input logic [ADDR_WIDTH+10:0] i_put0_wa,
+    input logic [ADDR_WIDTH+coherence_pkg::ChWaBits-1:0] i_put0_wa,
     output logic o_put0_cancel_valid,
     output logic o_put0_live,
     output logic o_put0_fatal,
     input logic i_put1_freeze_valid,
     output logic o_put1_freeze_ready,
-    input logic [ADDR_WIDTH+259:0] i_put1_freeze,
+    input logic [ADDR_WIDTH+coherence_pkg::ChWBits-1:0] i_put1_freeze,
     output logic o_put1_w_valid,
     input logic i_put1_w_ready,
-    output logic [ADDR_WIDTH+259:0] o_put1_w,
+    output logic [ADDR_WIDTH+coherence_pkg::ChWBits-1:0] o_put1_w,
     input logic i_put1_absorb_valid,
     output logic o_put1_absorb_ready,
     input logic [5:0] i_put1_absorb_tid,
@@ -132,22 +132,22 @@ module coherence_endpoints_test_harness #(
     output logic o_put1_absorbed,
     input logic i_put1_wa_valid,
     output logic o_put1_wa_ready,
-    input logic [ADDR_WIDTH+10:0] i_put1_wa,
+    input logic [ADDR_WIDTH+coherence_pkg::ChWaBits-1:0] i_put1_wa,
     output logic o_put1_cancel_valid,
     output logic o_put1_live,
     output logic o_put1_fatal,
     input logic i_probe_valid,
     output logic o_probe_ready,
-    input logic [ADDR_WIDTH+30-1:0] i_probe_payload,
+    input logic [ADDR_WIDTH+coherence_pkg::ChPBits-1:0] i_probe_payload,
     output logic o_probe_valid,
     input logic i_probe_ready,
-    output logic [ADDR_WIDTH+30-1:0] o_probe_payload,
+    output logic [ADDR_WIDTH+coherence_pkg::ChPBits-1:0] o_probe_payload,
     input logic i_reply_valid,
     output logic o_reply_ready,
-    input logic [ADDR_WIDTH+275-1:0] i_reply_payload,
+    input logic [ADDR_WIDTH+coherence_pkg::ChRBits-1:0] i_reply_payload,
     output logic o_reply_valid,
     input logic i_reply_ready,
-    output logic [ADDR_WIDTH+275-1:0] o_reply_payload
+    output logic [ADDR_WIDTH+coherence_pkg::ChRBits-1:0] o_reply_payload
 );
   `FROST_COHERENCE_TYPES(ADDR_WIDTH)
   coh_d_t  width_d;
@@ -160,14 +160,14 @@ module coherence_endpoints_test_harness #(
   coh_u_t  width_u;
 `ifdef FORMAL
   initial begin
-    assert ($bits(width_d) == ADDR_WIDTH + 312);
-    assert ($bits(width_p) == ADDR_WIDTH + 30);
-    assert ($bits(width_r) == ADDR_WIDTH + 275);
-    assert ($bits(width_w) == ADDR_WIDTH + 260);
-    assert ($bits(width_wa) == ADDR_WIDTH + 11);
-    assert ($bits(width_g) == ADDR_WIDTH + 275);
-    assert ($bits(width_c) == ADDR_WIDTH + 18);
-    assert ($bits(width_u) == ADDR_WIDTH + 15);
+    assert ($bits(width_d) == ADDR_WIDTH + coherence_pkg::ChDBits);
+    assert ($bits(width_p) == ADDR_WIDTH + coherence_pkg::ChPBits);
+    assert ($bits(width_r) == ADDR_WIDTH + coherence_pkg::ChRBits);
+    assert ($bits(width_w) == ADDR_WIDTH + coherence_pkg::ChWBits);
+    assert ($bits(width_wa) == ADDR_WIDTH + coherence_pkg::ChWaBits);
+    assert ($bits(width_g) == ADDR_WIDTH + coherence_pkg::ChGBits);
+    assert ($bits(width_c) == ADDR_WIDTH + coherence_pkg::ChCBits);
+    assert ($bits(width_u) == ADDR_WIDTH + coherence_pkg::ChUBits);
     assert (coherence_pkg::completion_count(1) == 24);
     assert (coherence_pkg::completion_count(2) == 36);
     assert (coherence_pkg::put_base(2, 4) == 40);
@@ -359,7 +359,7 @@ module coherence_endpoints_test_harness #(
   );
 
   coherence_channel #(
-      .WIDTH(ADDR_WIDTH + 30)
+      .WIDTH(ADDR_WIDTH + coherence_pkg::ChPBits)
   ) u_probe (
       .i_clk(i_clk),
       .i_rst(i_rst),
@@ -372,7 +372,7 @@ module coherence_endpoints_test_harness #(
   );
 
   coherence_channel #(
-      .WIDTH(ADDR_WIDTH + 275)
+      .WIDTH(ADDR_WIDTH + coherence_pkg::ChRBits)
   ) u_reply (
       .i_clk(i_clk),
       .i_rst(i_rst),

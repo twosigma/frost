@@ -20,7 +20,7 @@ from typing import Any
 import cocotb
 
 from cocotb_tests.cache.l2_index import l2_alias, l2_set
-from cocotb_tests.cache.test_coherence_home import unpack
+from cocotb_tests.cache.test_coherence_home import CTAG_BITS, unpack
 from cocotb_tests.integration.lrsc_progress import (
     BASE,
     COLD,
@@ -47,6 +47,7 @@ from cocotb_tests.integration.test_cpu_top import (
     addi,
     csr,
     load,
+    pointers,
     store,
     trap_program,
 )
@@ -78,7 +79,8 @@ async def _stage_sc(
     """Hold retirement until the younger response can compete with SC.
 
     The two AXI reads can arrive in either order. Return the older one
-    to let SC arm and leave the younger one for the SC lookup handshake.
+    to let SC arm. The caller releases the younger response at the
+    arm or lookup handshake, depending on the contention being tested.
     """
     older = address + _BLOCK_OFFSET
     pending: dict[int, tuple[int, int, int]] = {}
@@ -108,12 +110,13 @@ async def sc_retires_with_held_probe_grant_and_control_entry(dut: Any) -> None:
         other = address + 256
         cache = dut.hart.gen_coherent_tier.hart_cache.l1d
         cpu = dut.hart.cpu_inst
-        body = literal(4, address) + literal(5, other)
+        body = literal(4, address) + literal(5, other) + pointers(4, 5)
         body += [addi(7, 0, 11), store(7, 4, 0, 3)]
         body += [addi(2, 0, 8), csr(0, 2, 0x304), csr(0, 2, 0x300)]
         body += local_sc_sequence() + [SPIN]
         trap_program(s, body)
         await s.reset()
+        await s.start_with_memory()
         arm_cycle: int | None = None
         dma_offered = False
         control_offered = False
@@ -214,7 +217,8 @@ async def lrsc_install_vs_done_edge(dut: Any) -> None:
             for delay in DELAYS:
                 s = System(dut)
                 put(s, addr, 8)
-                setup = literal(10, addr) + [addi(11, 0, 9), addi(12, 0, 10)]
+                setup = literal(10, addr) + pointers(10)
+                setup += [addi(11, 0, 9), addi(12, 0, 10)]
                 if local:
                     setup += [addi(7, 0, 8), store(7, 10, 0, 3), 0x0FF0000F]
                 pc = s.boot + 4 * len(setup)
@@ -291,7 +295,8 @@ async def lrsc_install_vs_done_edge(dut: Any) -> None:
 
 def _split_program(s: System, loop: Loop, state: int, train: int | None) -> None:
     """Map adjacent 4 KiB executable leaves and enter S mode with a cold SC page."""
-    setup = literal(10, loop.addr) + literal(11, COLD) + [addi(7, 0, 1)]
+    setup = literal(10, loop.addr) + literal(11, COLD) + pointers(10, 11)
+    setup += [addi(7, 0, 1)]
     if state == 3:
         setup += [addi(8, 0, 8), store(8, 10, 0, loop.size), 0x0FF0000F]
     elif state == 2:
@@ -301,17 +306,11 @@ def _split_program(s: System, loop: Loop, state: int, train: int | None) -> None
         # and redirect to LR. The measured fall-through is still cold.
         setup += [addi(6, 0, train), addi(12, 0, 1 - train)]
         if not train:
-            setup += [addi(11, 11, 128)]
+            setup += [addi(11, 11, 128)] + pointers(11)
         setup += [_jal_x0(loop.branch - s.boot - len(setup) * 4)]
+        stub = [bnez(12, 8), SPIN, addi(12, 0, 0), addi(11, 11, -128)] + pointers(11)
         s.program(
-            [
-                bnez(12, 8),
-                SPIN,
-                addi(12, 0, 0),
-                addi(11, 11, -128),
-                _jal_x0(loop.lr - loop.exit - 20),
-            ],
-            loop.exit + 4,
+            stub + [_jal_x0(loop.lr - loop.exit - 4 - 4 * len(stub))], loop.exit + 4
         )
     else:
         root, middle, leaves = 0x83000000, 0x83001000, 0x83002000
@@ -323,7 +322,8 @@ def _split_program(s: System, loop: Loop, state: int, train: int | None) -> None
             put(s, leaves + ((page >> 12) & 511) * 8, (page >> 2) | 0xCB)
         setup += literal(13, (8 << 60) | (root >> 12)) + [csr(0, 13, 0x180), 0x12000073]
         setup += literal(13, 0x800) + [csr(0, 13, 0x300)]
-        setup += literal(13, loop.lr) + [csr(0, 13, 0x341), 0x30200073]
+        setup += literal(13, loop.lr) + pointers(13)
+        setup += [csr(0, 13, 0x341), 0x30200073]
     s.program(setup)
 
 
@@ -463,18 +463,15 @@ async def _traffic_setup(
     """Keep setup code off the home path and stop at the LR fetch response."""
     s = System(dut)
     loop = Loop(s, sc=s.boot + 0x108)
-    code = literal(10, BASE) + literal(11, COLD)
+    code = literal(10, BASE) + literal(11, COLD) + pointers(10, 11)
     if prefetch:
         # Three successive missing sectors train the L1D stream up to B.
         # Each returns zero. Chain their addresses so the fetch gate is
         # ready by the time the last demand starts the target prefetch.
-        code += [
-            load(12, 10, -96, 3),
-            0x00C506B3,  # add a3,a0,a2
-            load(12, 13, -64, 3),
-            0x00C506B3,
-            load(12, 13, -32, 3),
-        ]
+        # With RVY the YADDRW that makes a3 a pointer reads a3, keeping the chain.
+        add_a3 = [0x00C506B3] + pointers(13)  # add a3,a0,a2
+        code += [load(12, 10, -96, 3)] + add_a3 + [load(12, 13, -64, 3)]
+        code += add_a3 + [load(12, 13, -32, 3)]
     s.program(code + [_jal_x0(loop.lr - s.boot - 4 * len(code))])
     await s.reset()
     t = CoherentTrace(s, delay)
@@ -484,6 +481,9 @@ async def _traffic_setup(
         # Give the target prefetch a valid victim before the stream confirms.
         assert await t.dma(prefetch) == 0
     await gate.ready()
+    # Start the traffic once main memory is served, as it is from reset without RVY.
+    while not s.memory_served():
+        await t.tick(t.start + 65536, "capability tag clear")
     return t, loop, gate
 
 
@@ -867,7 +867,7 @@ async def local_sc_slot_contention_completes_invalidating_probe(dut: Any) -> Non
                 msip_cause if drain else (4 if mode == "load_completion" else 6)
             )
 
-            body = literal(4, address) + literal(5, gate_addr)
+            body = literal(4, address) + literal(5, gate_addr) + pointers(4, 5)
             body += [addi(7, 0, 11), store(7, 4, 0, 3)]
             if drain:
                 body += [addi(2, 0, 8), csr(0, 2, 0x304), csr(0, 2, 0x300)]
@@ -880,15 +880,22 @@ async def local_sc_slot_contention_completes_invalidating_probe(dut: Any) -> Non
                 # Aligned loads outside the memory map supply completions
                 # while the SC owns a cache sector.
                 put(s, gate_addr, 0x200000)
-                body += [load(12, 5, 1, 3)]
+                # YADDRW depends on the held gate read just like the loads.
+                body += pointers(8) + [load(12, 5, 1, 3)]
                 body += [load(13 + idx, 8, 0, 3) for idx in range(faults)]
             else:
                 add_x12 = (8 << 20) | (5 << 15) | (12 << 7) | 0x33
-                body += [add_x12] + [store(7, 12, 1, 3) for _ in range(faults)]
+                body += (
+                    [add_x12]
+                    + pointers(12)
+                    + [store(7, 12, 1, 3) for _ in range(faults)]
+                )
 
             # Keep the trap program's fall-through store out of contention.
             trap_program(s, body + [enc_fence()])
             await s.reset()
+            # The gated read must not go out before the LR has its data.
+            await s.start_with_memory()
 
             gate_read: tuple[int, int, int] | None = None
             gate_held_at_release: bool | None = None
@@ -1007,7 +1014,7 @@ async def local_sc_slot_contention_completes_invalidating_probe(dut: Any) -> Non
                 if int(l1d.o_r_valid.value) and int(l1d.i_r_ready.value):
                     reply = unpack(
                         int(l1d.o_r.value),
-                        (2, 6, 1, 1, addr_bits, 2, 1, 1, 256, 1, 1, 1, 1, 1),
+                        (2, 6, 1, 1, addr_bits, 2, 1, 1, 256, 1, 1, 1, 1, 1, CTAG_BITS),
                     )
                     if (
                         reply[4] == address

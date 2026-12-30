@@ -36,8 +36,11 @@ from cocotb_tests.debug.jtag_dtm import (
     csrr,
     csrw,
 )
+from config import RVY
+from models.rvy_cap_model import ROOT_META as _ROOT_META
 
 DM_DATA0 = 0x04
+DM_DATA_COUNT = 11 if RVY else 2
 DM_DMCONTROL = 0x10
 DM_DMSTATUS = 0x11
 OP_READ, OP_WRITE = 1, 2
@@ -704,16 +707,19 @@ async def test_single_hart_dmi_map(dut: Any) -> None:
     await _setup(dut)
     await _activate_hart(dut)
 
-    # One parked hart, two scratch registers and a single DXLEN-wide CSR
-    # shadowing two data words. The implicit EBREAK is outside the buffer.
+    # One parked hart and two scratch registers. The implicit EBREAK is
+    # outside the buffer, and abstractcs reports the data window size.
     preset = {
         DM_DMCONTROL: 1,
         DM_DMSTATUS: 0x0040_0382,
         0x12: 0x0020_17B4,  # hartinfo
-        DM_ABSTRACTCS: 0x0800_0002,
+        DM_ABSTRACTCS: 0x0800_0000 | DM_DATA_COUNT,
         DM_HALTSUM0: 1,
     }
-    words = (DM_DATA0, DM_DATA0 + 1, *range(DM_PROGBUF0, DM_PROGBUF0 + 8))
+    words = (
+        *range(DM_DATA0, DM_DATA0 + DM_DATA_COUNT),
+        *range(DM_PROGBUF0, DM_PROGBUF0 + 8),
+    )
     implemented = set(preset) | set(words) | {DM_COMMAND, DM_ABSTRACTAUTO}
 
     async def check_map(contents: dict[int, int]) -> None:
@@ -1562,7 +1568,9 @@ async def test_published_instructions(dut: Any) -> None:
     # With transfer clear, write, aarsize and regno do not describe a
     # register operation (§3.6.1.1). Even a 128-bit non-GPR is ignored.
     transfers = [(0, INSN_NOP), (0x0041_FFFF, INSN_NOP)]
-    for command in (0x0042_101F, 0x0043_101F):  # 128-bit read/write of x31
+    # Capability sizes require an integer register and an RVY build.
+    refused = (0x0042_07B1, 0x0073_1020) if RVY else (0x0042_101F, 0x0043_101F)
+    for command in refused:
         await _request(dut, OP_WRITE, DM_COMMAND, command | COMMAND_POSTEXEC)
         assert await _abstractcs(dut) == (0, 2), hex(command)
         assert not dut.o_slice_req_valid.value and not dut.o_go.value
@@ -1575,6 +1583,14 @@ async def test_published_instructions(dut: Any) -> None:
                 (0x0033_1000 + reg, csrr(reg, CSR_DDATA)),  # write 64
             ]
         )
+        if RVY:
+            for size in (4, 7):
+                transfers.extend(
+                    [
+                        ((size << 20) | (0x0002_1000 + reg), csrw(CSR_DDATA, reg)),
+                        ((size << 20) | (0x0003_1000 + reg), csrr(reg, CSR_DDATA)),
+                    ]
+                )
     for command, instruction in transfers:
         for postexec in (0, COMMAND_POSTEXEC):
             await _go_edge(dut, i_slice_all_done=0)
@@ -1583,7 +1599,718 @@ async def test_published_instructions(dut: Any) -> None:
                 0,
             )
             tail = INSN_NOP if postexec else INSN_EBREAK
-            await drain(2, [instruction, tail, tail])
+            aarsize = (command >> 20) & 7
+            write_ack = (
+                RVY
+                and bool(postexec)
+                and bool(command & (1 << 17))
+                and bool(command & (1 << 16))
+                and aarsize != 7
+            )
+            a1 = csrw(CSR_DDATA, 0) if write_ack else tail
+            await drain(2, [instruction, a1, tail])
             assert (await _go_edge(dut, i_slice_all_done=1))[0] == 0
             assert await _go_edge(dut) == (1, DEBUG_ABSTRACT_ADDR)
             await _complete_go(dut, resume=False)
+
+
+# ============================================================================
+# RVY: capability-wide data registers and the views of ddata
+# ============================================================================
+# riscv-cheri debug-integration.adoc, "Abstract Commands". The bench plays the
+# hart: it reads what the module presents as ddata (o_data: capability tag,
+# metadata, address) and writes ddata back (i_data_wdata, same layout).
+
+DM_DATA1, DM_DATA2, DM_DATA3, DM_DATA4, DM_DATA9, DM_DATA10 = 5, 6, 7, 8, 13, 14
+CMDERR_BUSY, CMDERR_NOT_SUPPORTED = 1, 2
+# The Infinite capability's metadata (riscv_pkg::YRootMeta, P set in the
+# hybrid build), the same without the system-register permission, and with a
+# reserved bit set (bit 53), which fails the integrity check.
+ROOT_META = _ROOT_META
+NO_ASR_META = ROOT_META & ~(1 << 49)
+MALFORMED_META = ROOT_META | (1 << 53)
+ADDR = 0x0000_0000_8000_1234
+X8 = 0x1008
+
+
+async def _write(dut: Any, addr: int, data: int) -> None:
+    """One DMI write; the answer's data is the register's value before it."""
+    status, _ = await _request(dut, OP_WRITE, addr, data)
+    assert status == STATUS_OK
+
+
+def _access(
+    aarsize: int, *, write: bool, regno: int = X8, postexec: bool = False
+) -> int:
+    return (
+        (aarsize << 20) | (int(postexec) << 18) | (1 << 17) | (int(write) << 16) | regno
+    )
+
+
+def _pack(addr: int, meta: int, tag: int) -> int:
+    return (tag << 128) | (meta << 64) | addr
+
+
+async def _set_data(dut: Any, addr: int, meta: int, tag_word: int) -> None:
+    for reg, word in (
+        (DM_DATA0, addr & 0xFFFF_FFFF),
+        (DM_DATA1, addr >> 32),
+        (DM_DATA2, meta & 0xFFFF_FFFF),
+        (DM_DATA3, meta >> 32),
+        (DM_DATA10, tag_word),
+    ):
+        await _write(dut, reg, word)
+
+
+async def _get_data(dut: Any) -> tuple[int, int, int]:
+    words = []
+    for reg in (DM_DATA0, DM_DATA1, DM_DATA2, DM_DATA3, DM_DATA10):
+        status, word = await _request(dut, OP_READ, reg)
+        assert status == STATUS_OK
+        words.append(word)
+    return words[0] | (words[1] << 32), words[2] | (words[3] << 32), words[4]
+
+
+async def _cmderr(dut: Any) -> int:
+    status, abstractcs = await _request(dut, OP_READ, DM_ABSTRACTCS)
+    assert status == STATUS_OK
+    assert not (abstractcs >> 12) & 1, "a command is still busy"
+    return (abstractcs >> 8) & 7
+
+
+def _expected_abstract_words(command: int) -> tuple[int, int, int]:
+    """Return the expected (a0, a1, a2) slice words for an accepted command."""
+    transfer = bool(command & (1 << 17))
+    write = bool(command & (1 << 16))
+    postexec = bool(command & (1 << 18))
+    aarsize = (command >> 20) & 7
+    reg = command & 0x1F
+    if transfer:
+        a0 = csrr(reg, CSR_DDATA) if write else csrw(CSR_DDATA, reg)
+    else:
+        a0 = INSN_NOP
+    tail = INSN_NOP if postexec else INSN_EBREAK
+    write_ack = RVY and postexec and transfer and write and aarsize != 7
+    a1 = csrw(CSR_DDATA, 0) if write_ack else tail
+    return a0, a1, tail
+
+
+async def _run_command(dut: Any, command: int, hart_write: int | None = None) -> int:
+    """Run one accepted command to completion; return ddata as the hart saw it.
+
+    With ``hart_write`` the hart writes that value to ddata when the published
+    a0 word is a CSR write to ddata or postexec enters the program buffer.
+    """
+    await _go_edge(dut, i_slice_all_done=0, i_slice_req_ready=0)
+    await _write(dut, DM_COMMAND, command)
+    published = await _drain_slice_words(dut)
+    expected_words = _expected_abstract_words(command)
+    actual_words = (published.get(2), published.get(3), published.get(4))
+    assert actual_words == expected_words, (
+        f"command {command:#x} published a0..a2 {actual_words} != {expected_words}"
+    )
+    await _go_edge(dut, i_slice_all_done=1)
+    for _ in range(4):
+        if (await _go_edge(dut))[0]:
+            break
+    else:
+        raise AssertionError(f"command {command:#x} was not started")
+    seen = int(dut.o_data.value)
+    await _go_edge(dut, i_go_taken=1)
+    await _go_edge(dut, i_go_taken=0, i_parked=0)
+    a0, a1, a2 = published[2], published[3], published[4]
+    if a1 == csrw(CSR_DDATA, 0):
+        await _go_edge(dut, i_data_we=1, i_data_wdata=0)
+        await _go_edge(dut, i_data_we=0)
+    if hart_write is not None:
+        a0_writes_ddata = (a0 & 0xFFF0_7FFF) == csrw(CSR_DDATA, 0)
+        enters_progbuf = (a1 in (INSN_NOP, csrw(CSR_DDATA, 0))) and (a2 == INSN_NOP)
+        assert a0_writes_ddata or enters_progbuf, (
+            f"command {command:#x} published {(a0, a1, a2)} cannot write ddata"
+        )
+        await _go_edge(dut, i_data_we=1, i_data_wdata=hart_write)
+        await _go_edge(dut, i_data_we=0)
+    await _go_edge(dut, i_parked=1)
+    for _ in range(4):
+        await _go_edge(dut)
+    assert await _cmderr(dut) == 0, f"command {command:#x} ended with an error"
+    return seen
+
+
+async def _refused(dut: Any, command: int) -> None:
+    await _write(dut, DM_COMMAND, command)
+    assert await _cmderr(dut) == CMDERR_NOT_SUPPORTED, (
+        f"command {command:#x} was accepted"
+    )
+    await _write(dut, DM_ABSTRACTCS, 7 << 8)
+    assert await _cmderr(dut) == 0
+
+
+async def _drain_slice_words(dut: Any) -> dict[int, int]:
+    """Accept every pending slice write and return {slice_index: word}."""
+    published: dict[int, int] = {}
+    base = 0x17C00 >> 2
+    dut.i_slice_req_ready.value = 1
+    for _ in range(40):
+        assert not int(dut.o_go.value), "GO preceded slice publication"
+        if not int(dut.o_slice_req_valid.value):
+            return published
+        idx = int(dut.o_slice_word_addr.value) - base
+        published[idx] = int(dut.o_slice_data.value)
+        await FallingEdge(dut.i_clk)
+    raise AssertionError("slice words did not drain")
+
+
+if RVY:
+
+    @cocotb.test()
+    async def test_rvy_register_read_preserves_other_data_words(dut: Any) -> None:
+        """A register read updates only its arg0 words and rechecks the composite."""
+        reg_addr = 0x0000_0000_8000_1230
+        before_hi = 0x1122_3344
+        before_addr = (before_hi << 32) | 0x5566_7788
+        narrow_addr = (before_hi << 32) | (reg_addr & 0xFFFF_FFFF)
+        # EF=1, E=0, B=0x3002, T=0x0001: valid at 0xFFFF_FFFF_FFFF_3002, above root
+        # at 0xFFFF_FFFF_FFFF_F002 (which differs in data0 alone).
+        wrap_meta = (
+            (ROOT_META & ~((1 << 27) - 1)) | (1 << 26) | (0x600 << 3) | 2 | (1 << 14)
+        )
+        await _setup(dut)
+        await _activate_hart(dut)
+
+        async def run_read(
+            aarsize: int,
+            *,
+            postexec: bool,
+            hart_val: int,
+        ) -> tuple[int | None, tuple[int, int, int]]:
+            cmd = _access(aarsize, write=False, postexec=postexec)
+            await _go_edge(dut, i_slice_all_done=0, i_slice_req_ready=0)
+            await _write(dut, DM_COMMAND, cmd)
+            published = await _drain_slice_words(dut)
+            assert published[2] == csrw(CSR_DDATA, X8 & 0x1F)
+            assert published[3] == (INSN_NOP if postexec else INSN_EBREAK)
+            assert published[4] == (INSN_NOP if postexec else INSN_EBREAK)
+            await _go_edge(dut, i_slice_all_done=1)
+            for _ in range(4):
+                if (await _go_edge(dut))[0]:
+                    break
+            else:
+                raise AssertionError(f"command {cmd:#x} did not raise GO")
+            await _go_edge(dut, i_go_taken=1)
+            await _go_edge(dut, i_go_taken=0, i_parked=0)
+            # Execute decoded a0: csrw ddata, x8.
+            await _go_edge(dut, i_data_we=1, i_data_wdata=hart_val)
+            await _go_edge(dut, i_data_we=0)
+            progbuf_seen = None
+            if postexec:
+                # One cycle for the staged capability check on the new composite.
+                await _go_edge(dut)
+                progbuf_seen = int(dut.o_data.value)
+            await _go_edge(dut, i_parked=1)
+            for _ in range(4):
+                await _go_edge(dut)
+            assert await _cmderr(dut) == 0
+            return progbuf_seen, await _get_data(dut)
+
+        # Preserve words outside arg0: data1=0x11223344, meta=NO_ASR_META,
+        # data10=1; read x8 with address 0x80001230 at sizes 2, 3, 4 and 7
+        # with either postexec setting.
+        x8_val = _pack(reg_addr, ROOT_META, 1)
+        for postexec in (False, True):
+            for aarsize, exp_dmi in (
+                (2, (narrow_addr, NO_ASR_META, 1)),
+                (3, (reg_addr, NO_ASR_META, 1)),
+                (4, (reg_addr, ROOT_META, 1)),
+                (7, (reg_addr, ROOT_META, 1)),
+            ):
+                await _set_data(dut, before_addr, NO_ASR_META, 1)
+                seen, dmi = await run_read(aarsize, postexec=postexec, hart_val=x8_val)
+                assert dmi == exp_dmi, (
+                    f"postexec={postexec} aarsize={aarsize} dmi={dmi!r} != {exp_dmi!r}"
+                )
+                if postexec:
+                    assert seen == _pack(*exp_dmi), (
+                        f"postexec aarsize={aarsize} o_data={seen:#x}"
+                    )
+
+        # Recheck on malformed and above-root composites: data10 stays 1 over DMI,
+        # while the hart receives tag 0.
+        for aarsize, init_addr, init_meta, reg_val, exp_addr, exp_meta in (
+            (
+                2,
+                before_addr,
+                MALFORMED_META,
+                x8_val,
+                narrow_addr,
+                MALFORMED_META,
+            ),
+            (
+                3,
+                before_addr,
+                MALFORMED_META,
+                x8_val,
+                reg_addr,
+                MALFORMED_META,
+            ),
+            (
+                4,
+                before_addr,
+                NO_ASR_META,
+                _pack(reg_addr, MALFORMED_META, 0),
+                reg_addr,
+                MALFORMED_META,
+            ),
+            (
+                4,
+                before_addr,
+                NO_ASR_META,
+                _pack(reg_addr, ROOT_META | (1 << 17), 0),
+                reg_addr,
+                ROOT_META | (1 << 17),
+            ),
+            (
+                2,
+                0xFFFF_FFFF_FFFF_3002,
+                wrap_meta,
+                _pack(0x0000_0000_FFFF_F002, ROOT_META, 1),
+                0xFFFF_FFFF_FFFF_F002,
+                wrap_meta,
+            ),
+            (
+                3,
+                0x0000_0000_0000_3002,
+                wrap_meta,
+                _pack(0xFFFF_FFFF_FFFF_F002, ROOT_META, 1),
+                0xFFFF_FFFF_FFFF_F002,
+                wrap_meta,
+            ),
+        ):
+            await _set_data(dut, init_addr, init_meta, 1)
+            seen, dmi = await run_read(aarsize, postexec=True, hart_val=reg_val)
+            assert dmi == (exp_addr, exp_meta, 1), f"aarsize={aarsize} dmi={dmi!r}"
+            assert seen == _pack(exp_addr, exp_meta, 0), (
+                f"aarsize={aarsize} composite tag was not suppressed: {seen:#x}"
+            )
+
+    @cocotb.test()
+    async def test_rvy_data_register_map(dut: Any) -> None:
+        """Eleven data registers: datacount is 11 and data2..data10 read and write."""
+        await _setup(dut)
+        await _activate_hart(dut)
+        assert len(dut.o_data) == 129 and len(dut.i_data_wdata) == 129
+        status, abstractcs = await _request(dut, OP_READ, DM_ABSTRACTCS)
+        assert status == STATUS_OK and abstractcs & 0xF == 11, (
+            f"abstractcs {abstractcs:#x}"
+        )
+        assert (abstractcs >> 24) & 0x1F == 8, "progbufsize changed"
+        status, hartinfo = await _request(dut, OP_READ, 0x12)
+        assert status == STATUS_OK and hartinfo == (2 << 20) | (1 << 12) | 0x7B4, (
+            f"hartinfo {hartinfo:#x}"
+        )
+        for reg in range(DM_DATA0, DM_DATA10 + 1):
+            await _write(dut, reg, 0xA5A5_0000 | reg)
+        for reg in range(DM_DATA0, DM_DATA10 + 1):
+            assert await _request(dut, OP_READ, reg) == (STATUS_OK, 0xA5A5_0000 | reg)
+        # 0x0f is data11, which does not exist.
+        await _write(dut, 0x0F, 0xFFFF_FFFF)
+        assert await _request(dut, OP_READ, 0x0F) == (STATUS_OK, 0)
+        # Deactivation clears them.
+        await _write(dut, DM_DMCONTROL, 0)
+        await _write(dut, DM_DMCONTROL, 1)
+        for reg in range(DM_DATA0, DM_DATA10 + 1):
+            assert await _request(dut, OP_READ, reg) == (STATUS_OK, 0)
+
+    @cocotb.test()
+    async def test_rvy_transfer_sizes(dut: Any) -> None:
+        """Capability-wide sizes are accepted for integer registers only."""
+        await _setup(dut)
+        await _activate_hart(dut)
+        for aarsize in (2, 3, 4, 7):
+            await _run_command(dut, _access(aarsize, write=False))
+        for aarsize in (3, 4, 7):
+            await _run_command(dut, _access(aarsize, write=True))
+        await _refused(dut, _access(2, write=True))
+        for aarsize in (0, 1, 5, 6):
+            await _refused(dut, _access(aarsize, write=False))
+            await _refused(dut, _access(aarsize, write=True))
+        for aarsize in (4, 7):
+            await _refused(dut, _access(aarsize, write=False, regno=0x7B1))  # dpc
+            await _refused(dut, _access(aarsize, write=True, regno=0x1020))  # f0
+
+    @cocotb.test()
+    async def test_rvy_ddata_view_follows_the_command(dut: Any) -> None:
+        """What the hart reads from ddata: tag and metadata by transfer size."""
+        await _setup(dut)
+        await _activate_hart(dut)
+        await _set_data(dut, ADDR, ROOT_META, 1)
+        # Full capability access moves all of it.
+        assert await _run_command(dut, _access(7, write=True)) == _pack(
+            ADDR, ROOT_META, 1
+        )
+        # The data registers are as the debugger wrote them after a write.
+        assert await _get_data(dut) == (ADDR, ROOT_META, 1)
+        # A 128-bit write moves the metadata and never a tag.
+        assert await _run_command(dut, _access(4, write=True)) == _pack(
+            ADDR, ROOT_META, 0
+        )
+        # A 64-bit write moves the address alone.
+        assert await _run_command(dut, _access(3, write=True)) == _pack(ADDR, 0, 0)
+        # So does a 64-bit write followed by the program buffer.
+        assert await _run_command(dut, _access(3, write=True, postexec=True)) == _pack(
+            ADDR, 0, 0
+        )
+        # The program buffer alone sees the whole capability.
+        assert await _run_command(dut, 1 << 18) == _pack(ADDR, ROOT_META, 1)
+        assert await _run_command(dut, 0) == _pack(ADDR, ROOT_META, 1)
+        # Only bit 0 of data10 is the tag.
+        await _set_data(dut, ADDR, ROOT_META, 0xFFFF_FFFE)
+        assert await _run_command(dut, _access(7, write=True)) == _pack(
+            ADDR, ROOT_META, 0
+        )
+
+    @cocotb.test()
+    async def test_rvy_tag_needs_a_capability_within_the_root(dut: Any) -> None:
+        """A debugger's tag reaches the hart only on a well-formed subset of the root."""
+        await _setup(dut)
+        await _activate_hart(dut)
+        # E=52 with nonzero T[11:0] is well formed but extends past 2**64.
+        for meta, tag in (
+            (ROOT_META, 1),
+            (NO_ASR_META, 1),
+            (MALFORMED_META, 0),
+            (ROOT_META | (1 << 17), 0),
+        ):
+            await _set_data(dut, ADDR, meta, 1)
+            seen = await _run_command(dut, _access(7, write=True))
+            assert seen == _pack(ADDR, meta, tag), (
+                f"metadata {meta:#x}: ddata {seen:#x}"
+            )
+            seen = await _run_command(dut, 1 << 18)
+            assert seen == _pack(ADDR, meta, tag), (
+                f"metadata {meta:#x}: ddata {seen:#x}"
+            )
+
+    @cocotb.test()
+    async def test_rvy_hart_write_fills_the_data_registers(dut: Any) -> None:
+        """A register read updates only its arg0 words and leaves the rest intact.
+
+        Sizes 2, 3 and 4 replace data0, data0–1 and data0–3 respectively.
+        Size 7 also updates data10. A program-buffer write to ddata replaces
+        all five words with or without a preceding transfer.
+        """
+        other = 0x0123_4567_89AB_CDEF
+        written = _pack(other, NO_ASR_META, 1)
+        before = 0xFEDC_BA98_0000_0000 | ADDR
+        narrow = (before & ~0xFFFF_FFFF) | (other & 0xFFFF_FFFF)
+        await _setup(dut)
+        await _activate_hart(dut)
+        for command, expected, untagged_data10 in (
+            (_access(7, write=False), (other, NO_ASR_META, 1), 0),
+            (_access(4, write=False), (other, NO_ASR_META, 0xFFFF_FFFF), 0xFFFF_FFFF),
+            (_access(3, write=False), (other, ROOT_META, 0xFFFF_FFFF), 0xFFFF_FFFF),
+            (_access(2, write=False), (narrow, ROOT_META, 0xFFFF_FFFF), 0xFFFF_FFFF),
+            (1 << 18, (other, NO_ASR_META, 1), 0),
+        ):
+            await _set_data(dut, before, ROOT_META, 0xFFFF_FFFF)
+            await _write(dut, DM_DATA4, 0x4444_4444)
+            await _write(dut, DM_DATA9, 0x9999_9999)
+            await _run_command(dut, command, hart_write=written)
+            assert await _get_data(dut) == expected, f"command {command:#x}"
+            # An untagged value read whole clears data10; smaller reads leave it alone.
+            await _run_command(dut, command, hart_write=_pack(other, NO_ASR_META, 0))
+            assert (await _get_data(dut))[2] == untagged_data10, f"command {command:#x}"
+            # The argument words no transfer uses are left alone.
+            assert await _request(dut, OP_READ, DM_DATA4) == (STATUS_OK, 0x4444_4444)
+            assert await _request(dut, OP_READ, DM_DATA9) == (STATUS_OK, 0x9999_9999)
+
+    @cocotb.test()
+    async def test_rvy_data_registers_are_busy_during_a_command(dut: Any) -> None:
+        """An access to data2..data10 while a command runs is cmderr 1 and has no effect."""
+        for reg, op in (
+            (DM_DATA2, OP_WRITE),
+            (DM_DATA10, OP_WRITE),
+            (DM_DATA3, OP_READ),
+        ):
+            await _setup(dut)
+            await _activate_hart(dut)
+            await _set_data(dut, ADDR, ROOT_META, 1)
+            await _go_edge(dut, i_slice_all_done=0)
+            await _write(dut, DM_COMMAND, _access(7, write=True))
+            status, _ = await _request(dut, op, reg, 0xDEAD_BEEF)
+            assert status == STATUS_OK
+            await _drain_slice(dut)
+            await _go_edge(dut, i_slice_all_done=1)
+            for _ in range(4):
+                if (await _go_edge(dut))[0]:
+                    break
+            else:
+                raise AssertionError("command did not raise GO")
+            assert int(dut.o_data.value) == _pack(ADDR, ROOT_META, 1)
+            await _go_edge(dut, i_go_taken=1)
+            await _go_edge(dut, i_go_taken=0, i_parked=0)
+            await _go_edge(dut, i_parked=1)
+            for _ in range(4):
+                await _go_edge(dut)
+            status, abstractcs = await _request(dut, OP_READ, DM_ABSTRACTCS)
+            assert (abstractcs >> 8) & 7 == CMDERR_BUSY, f"abstractcs {abstractcs:#x}"
+            assert await _get_data(dut) == (ADDR, ROOT_META, 1)
+
+    @cocotb.test()
+    async def test_rvy_postexec_uses_full_ddata_view(dut: Any) -> None:
+        """The transfer size governs a0 only; postexec reads and writes full ddata."""
+        other = 0x0123_4567_89AB_CDEF
+        cap_val = _pack(other, NO_ASR_META, 1)
+        before = 0xFEDC_BA98_0000_0000 | ADDR
+        narrow = (before & ~0xFFFF_FFFF) | (ADDR & 0xFFFF_FFFF)
+        ack_insn = csrw(CSR_DDATA, 0)
+        await _setup(dut)
+        await _activate_hart(dut)
+
+        async def start_cmd(
+            command: int,
+            *,
+            autoexec_addr: int | None = None,
+            autoexec_data: int | None = None,
+        ) -> tuple[int, dict[int, int]]:
+            await _go_edge(dut, i_slice_all_done=0, i_slice_req_ready=0)
+            if autoexec_addr is None:
+                await _write(dut, DM_COMMAND, command)
+            else:
+                trigger_data = (
+                    ADDR & 0xFFFF_FFFF if autoexec_data is None else autoexec_data
+                )
+                await _write(dut, autoexec_addr, trigger_data)
+            published = await _drain_slice_words(dut)
+            expected_words = _expected_abstract_words(command)
+            actual_words = (published.get(2), published.get(3), published.get(4))
+            assert actual_words == expected_words, (
+                f"command {command:#x} published a0..a2 "
+                f"{actual_words} != {expected_words}"
+            )
+            await _go_edge(dut, i_slice_all_done=1)
+            for _ in range(4):
+                if (await _go_edge(dut))[0]:
+                    break
+            else:
+                raise AssertionError(f"command {command:#x} was not started")
+            seen_a0 = int(dut.o_data.value)
+            await _go_edge(dut, i_go_taken=1)
+            await _go_edge(dut, i_go_taken=0, i_parked=0)
+            return seen_a0, published
+
+        async def exec_published_a0_a1(
+            published: dict[int, int],
+            *,
+            hart_write: int | None = None,
+            stall_a0: bool = False,
+            expect_a0_view: int | None = None,
+        ) -> None:
+            """Model the hart executing the published a0..a2 slice words."""
+            a0 = published[2]
+            a1 = published[3]
+            a2 = published[4]
+            if stall_a0:
+                for _ in range(3):
+                    await _go_edge(dut)
+                    if expect_a0_view is not None:
+                        assert int(dut.o_data.value) == expect_a0_view
+            if (a0 & 0xFFF0_7FFF) == csrw(CSR_DDATA, 0):
+                assert hart_write is not None, f"a0={a0:#x} writes ddata"
+                await _go_edge(dut, i_data_we=1, i_data_wdata=hart_write)
+                await _go_edge(dut, i_data_we=0)
+            elif (a0 & 0xFFFF_F07F) == csrr(0, CSR_DDATA):
+                pass
+            else:
+                raise AssertionError(f"unexpected published a0 word {a0:#x}")
+            if a1 == ack_insn:
+                await _go_edge(dut, i_data_we=1, i_data_wdata=0)
+                await _go_edge(dut, i_data_we=0)
+            elif a1 == INSN_NOP:
+                pass
+            else:
+                raise AssertionError(f"unexpected published a1 word {a1:#x}")
+            assert a2 == INSN_NOP, f"unexpected published a2 word {a2:#x}"
+
+        # Register reads (write=0) with postexec=1: a0 updates only arg0 and
+        # preserves the remaining words, then program-buffer reads and writes
+        # see the full capability view.
+        for aarsize, after_a0 in (
+            (2, (narrow, NO_ASR_META, 1)),
+            (3, (ADDR, NO_ASR_META, 1)),
+            (4, (ADDR, ROOT_META, 1)),
+        ):
+            await _set_data(dut, before, NO_ASR_META, 1)
+            _, published = await start_cmd(_access(aarsize, write=False, postexec=True))
+            await exec_published_a0_a1(
+                published,
+                hart_write=_pack(ADDR, ROOT_META, 1),
+                stall_a0=True,
+            )
+            await _go_edge(dut)  # one cycle for capability check to settle
+            assert int(dut.o_data.value) == _pack(*after_a0), (
+                f"aarsize={aarsize} after a0"
+            )
+            # Program buffer writes a full tagged capability and reads it back.
+            await _go_edge(dut, i_data_we=1, i_data_wdata=cap_val)
+            await _go_edge(dut, i_data_we=0)
+            await _go_edge(dut)  # one cycle for capability check to settle
+            assert int(dut.o_data.value) == cap_val, f"aarsize={aarsize} progbuf read"
+            await _go_edge(dut, i_parked=1)
+            for _ in range(4):
+                await _go_edge(dut)
+            assert await _cmderr(dut) == 0
+            assert await _get_data(dut) == (other, NO_ASR_META, 1), f"aarsize={aarsize}"
+
+        # Register writes (write=1) with postexec=1: a0 reads the narrowed or
+        # untagged view; decoded a1 (csrw ddata, x0) releases the view without
+        # changing data0..data10; then program-buffer reads and writes see full
+        # capabilities.
+        for aarsize, a0_view in (
+            (3, _pack(ADDR, 0, 0)),
+            (4, _pack(ADDR, ROOT_META, 0)),
+        ):
+            await _set_data(dut, ADDR, ROOT_META, 1)
+            seen_a0, published = await start_cmd(
+                _access(aarsize, write=True, postexec=True)
+            )
+            assert seen_a0 == a0_view, f"aarsize={aarsize} a0 view"
+            await exec_published_a0_a1(published, stall_a0=True, expect_a0_view=a0_view)
+            assert int(dut.o_data.value) == _pack(ADDR, ROOT_META, 1), (
+                f"aarsize={aarsize} progbuf read after a1"
+            )
+            # Program buffer writes a full tagged capability.
+            await _go_edge(dut, i_data_we=1, i_data_wdata=cap_val)
+            await _go_edge(dut, i_data_we=0)
+            await _go_edge(dut)
+            assert int(dut.o_data.value) == cap_val, f"aarsize={aarsize} progbuf read2"
+            await _go_edge(dut, i_parked=1)
+            for _ in range(4):
+                await _go_edge(dut)
+            assert await _cmderr(dut) == 0
+            assert await _get_data(dut) == (other, NO_ASR_META, 1), f"aarsize={aarsize}"
+
+        # Faulting postexec run (i_cmd_err=1): cmderr=3 and idle restores full view.
+        await _set_data(dut, ADDR, ROOT_META, 1)
+        seen_a0, published = await start_cmd(_access(3, write=True, postexec=True))
+        assert seen_a0 == _pack(ADDR, 0, 0)
+        await exec_published_a0_a1(published)
+        await _go_edge(dut, i_parked=1, i_cmd_err=1)
+        await _go_edge(dut, i_cmd_err=1)  # CmdCheck samples sticky i_cmd_err
+        for _ in range(3):
+            await _go_edge(dut, i_cmd_err=0)
+        assert await _cmderr(dut) == 3
+        await _write(dut, DM_ABSTRACTCS, 7 << 8)
+        assert await _cmderr(dut) == 0
+        assert await _get_data(dut) == (ADDR, ROOT_META, 1)
+        assert int(dut.o_data.value) == _pack(ADDR, ROOT_META, 1)
+
+        # Core-reset abort before a1 executes: idle restores full view.
+        await _set_data(dut, ADDR, ROOT_META, 1)
+        await _go_edge(dut, i_slice_all_done=0)
+        await _write(dut, DM_COMMAND, _access(3, write=True, postexec=True))
+        await _go_edge(dut, i_core_in_reset=1)
+        await _go_edge(dut, i_core_in_reset=0)
+        await _go_edge(dut)
+        assert await _cmderr(dut) == 4
+        await _write(dut, DM_ABSTRACTCS, 7 << 8)
+        assert int(dut.o_data.value) == _pack(ADDR, ROOT_META, 1)
+
+        # Autoexec via data0 (write=1, aarsize=3, postexec=1).
+        await _set_data(dut, ADDR, ROOT_META, 1)
+        _, published = await start_cmd(_access(3, write=True, postexec=True))
+        await exec_published_a0_a1(published)
+        await _go_edge(dut, i_parked=1)
+        for _ in range(4):
+            await _go_edge(dut)
+        assert await _cmderr(dut) == 0
+        await _write(dut, DM_ABSTRACTAUTO, 0x1)  # autoexecdata[0]
+        seen_a0, published = await start_cmd(
+            _access(3, write=True, postexec=True), autoexec_addr=DM_DATA0
+        )
+        assert seen_a0 == _pack(ADDR, 0, 0)
+        await exec_published_a0_a1(published)
+        assert int(dut.o_data.value) == _pack(ADDR, ROOT_META, 1)
+        await _go_edge(dut, i_data_we=1, i_data_wdata=cap_val)
+        await _go_edge(dut, i_data_we=0, i_parked=1)
+        for _ in range(4):
+            await _go_edge(dut)
+        await _write(dut, DM_ABSTRACTAUTO, 0x0)
+        assert await _cmderr(dut) == 0
+        assert await _get_data(dut) == (other, NO_ASR_META, 1)
+
+        # Autoexec via progbuf0 (write=0, aarsize=3, postexec=1).
+        await _set_data(dut, before, NO_ASR_META, 1)
+        _, published = await start_cmd(_access(3, write=False, postexec=True))
+        await exec_published_a0_a1(published, hart_write=_pack(ADDR, ROOT_META, 1))
+        await _go_edge(dut, i_parked=1)
+        for _ in range(4):
+            await _go_edge(dut)
+        assert await _cmderr(dut) == 0
+        await _write(dut, DM_ABSTRACTAUTO, 1 << 16)  # autoexecprogbuf[0]
+        await _set_data(dut, before, NO_ASR_META, 1)
+        _, published = await start_cmd(
+            _access(3, write=False, postexec=True),
+            autoexec_addr=0x20,
+            autoexec_data=INSN_NOP,
+        )
+        await exec_published_a0_a1(published, hart_write=_pack(ADDR, ROOT_META, 1))
+        await _go_edge(dut)
+        assert int(dut.o_data.value) == _pack(ADDR, NO_ASR_META, 1)
+        await _go_edge(dut, i_data_we=1, i_data_wdata=cap_val)
+        await _go_edge(dut, i_data_we=0, i_parked=1)
+        for _ in range(4):
+            await _go_edge(dut)
+        await _write(dut, DM_ABSTRACTAUTO, 0x0)
+        assert await _cmderr(dut) == 0
+        assert await _get_data(dut) == (other, NO_ASR_META, 1)
+
+        # Autoexec via progbuf0 (write=1, aarsize=4, postexec=1): a1 must
+        # publish the ddata acknowledgement so the program buffer reads and
+        # stores the tag.
+        write4_cmd = _access(4, write=True, postexec=True)
+        await _set_data(dut, ADDR, ROOT_META, 1)
+        _, published = await start_cmd(write4_cmd)
+        await exec_published_a0_a1(published)
+        await _go_edge(dut, i_parked=1)
+        for _ in range(4):
+            await _go_edge(dut)
+        assert await _cmderr(dut) == 0
+        await _write(dut, DM_ABSTRACTAUTO, 1 << 16)  # autoexecprogbuf[0]
+        for init_tag in (1, 0):
+            await _set_data(dut, ADDR, ROOT_META, init_tag)
+            seen_a0, published = await start_cmd(
+                write4_cmd, autoexec_addr=0x20, autoexec_data=INSN_NOP
+            )
+            assert seen_a0 == _pack(ADDR, ROOT_META, 0)
+            await exec_published_a0_a1(published)
+            assert int(dut.o_data.value) == _pack(ADDR, ROOT_META, init_tag)
+            await _go_edge(dut, i_data_we=1, i_data_wdata=cap_val)
+            await _go_edge(dut, i_data_we=0)
+            await _go_edge(dut)
+            assert int(dut.o_data.value) == cap_val
+            await _go_edge(dut, i_parked=1)
+            for _ in range(4):
+                await _go_edge(dut)
+            assert await _cmderr(dut) == 0
+            assert await _get_data(dut) == (other, NO_ASR_META, 1)
+        await _write(dut, DM_ABSTRACTAUTO, 0x0)
+
+else:
+
+    @cocotb.test()
+    async def test_no_rvy_data_registers_above_data1(dut: Any) -> None:
+        """Without RVY: datacount 2, nothing at 0x06..0x0e, no capability size."""
+        await _setup(dut)
+        await _activate_hart(dut)
+        assert len(dut.o_data) == 64 and len(dut.i_data_wdata) == 64
+        status, abstractcs = await _request(dut, OP_READ, DM_ABSTRACTCS)
+        assert status == STATUS_OK and abstractcs & 0xF == 2, (
+            f"abstractcs {abstractcs:#x}"
+        )
+        for reg in range(DM_DATA2, DM_DATA10 + 1):
+            await _write(dut, reg, 0xFFFF_FFFF)
+            assert await _request(dut, OP_READ, reg) == (STATUS_OK, 0)
+        for aarsize in (4, 7):
+            await _refused(dut, _access(aarsize, write=False))
+            await _refused(dut, _access(aarsize, write=True))

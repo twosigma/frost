@@ -1308,13 +1308,22 @@ static void vector_init(void)
     uart_printf("L vector accesses enabled: vlenb=%lu\r\n", g_vlenb);
 }
 
+/* The end of the DDR a program can use: Bare vector accesses fault from here on.
+ * An RVY design keeps its capability tags in the top 1/128 of DDR and gives an
+ * access fault there, so its last page of memory lies below them. */
+#ifndef FROST_DDR_CAPACITY_LOG2_BYTES
+#define FROST_DDR_CAPACITY_LOG2_BYTES 30
+#endif
+#include "../../common/ddr_layout.h"
+#define PM_DDR_END FROST_DDR_DATA_END
+
 /* Delegated vector faults: stval is the transformed address, like mtval. Bare
  * only, so the S handler and its data need no translation. */
 static void vector_delegated(int pmlen, unsigned n)
 {
     const unsigned long t = pmlen == 7 ? 0x3Dul : 0x2BCDul;
     const unsigned half = n / 2;
-    const unsigned long end = 0xC0000000ul;
+    const unsigned long end = PM_DDR_END;
     unsigned long old_stvec = csr_read(stvec);
     csr_write(stvec, (unsigned long) &pm_s_trap_handler);
     csr_write(medeleg, (1ul << CAUSE_LOAD_ACCESS) | (1ul << CAUSE_STORE_ACCESS));
@@ -1362,7 +1371,7 @@ static void vector_delegated(int pmlen, unsigned n)
 /* Section L for one PMLEN and translation mode. Pages 0 and 1 are frames 0
  * and 1, which are contiguous. A readable page 6 is followed by an unmapped
  * page 7, page 10 (read-only) by supervisor-only page 11, and writable
- * page 12 by read-only page 13. Bare has no pages: DDR ends at 0xC0000000. */
+ * page 12 by read-only page 13. Bare has no pages: DDR ends at PM_DDR_END. */
 static void vector_pm(int pmlen, int virt)
 {
     if (g_vlenb == 0)
@@ -1380,10 +1389,10 @@ static void vector_pm(int pmlen, int virt)
     for (int how = H_U; how <= H_MPRV_U; how++) {
         for (int up = 0; up <= (virt ? 1 : 0); up++) {
             const unsigned long v0 = virt ? (up ? VA_UP : VA_LO) : FRAME(0);
-            const unsigned long ld_end = virt ? v0 + 0x7000ul : 0xC0000000ul;
-            const unsigned long ld_end_pa = virt ? FRAME(2) + 0x1000ul : 0xC0000000ul;
-            const unsigned long st_end = virt ? v0 + 0xD000ul : 0xC0000000ul;
-            const unsigned long st_end_pa = virt ? FRAME(5) : 0xC0000000ul;
+            const unsigned long ld_end = virt ? v0 + 0x7000ul : PM_DDR_END;
+            const unsigned long ld_end_pa = virt ? FRAME(2) + 0x1000ul : PM_DDR_END;
+            const unsigned long st_end = virt ? v0 + 0xD000ul : PM_DDR_END;
+            const unsigned long st_end_pa = virt ? FRAME(5) : PM_DDR_END;
             const unsigned long sup_end = v0 + 0xB000ul;
 
             /* Unit stride on one page and across two pages that both translate;

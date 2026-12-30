@@ -121,10 +121,18 @@ fpga/site.env
 
 # VCU118 boot firmware sources and device tree output.
 /sw/uboot/build/
+/sw/uboot/build-purecap/
+/sw/uboot/build-purecap-hybrid/
+/sw/apps/rvy_directed/build/
+/sw/apps/rvy_hybrid_stress/build/
 /boards/vcu118/frost.dtb
 /boards/vcu118/frost_vector.dtb
 /boards/vcu118/frost_vector_v128.dtb
 /boards/vcu118/frost_vector_v512.dtb
+/boards/vcu118/frost_hybrid.dtb
+/boards/vcu118/frost_hybrid_vector.dtb
+/boards/vcu118/frost_hybrid_vector_v128.dtb
+/boards/vcu118/frost_hybrid_vector_v512.dtb
 
 # Formal and synthesis pass markers and reports of CI reuse (tests/ci_reuse.py)
 .ci-reuse/

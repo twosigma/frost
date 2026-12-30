@@ -15,12 +15,15 @@
 """Integration tests for soc_top external DMA, MAC and AXI4-Lite plug-in ports."""
 
 import os
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
 from cocotb.handle import Immediate
 from cocotb.triggers import FallingEdge, ReadWrite, RisingEdge, Timer
+
+from config import RVY, pma_cached_limit
 
 DDR_BASE = 0x8000_0000
 DMA_BASE = 0x4002_0000
@@ -35,6 +38,7 @@ DMA_SRC = 0x08
 DMA_DST = 0x0C
 DMA_LEN = 0x10
 DMA_MODE = 0x14
+DMA_STATUS_ADDR = 0x1C
 
 NIC_ID = 0x000
 NIC_CTRL = 0x004
@@ -61,6 +65,42 @@ NIC_PAUSE_INTERVAL = 0x138
 # External MAC ready bit assignment in nic_engine: i_ext_mac_ready = {rx_ready, tx_ready}.
 MAC_READY_TX = 1 << 0
 MAC_READY_RX = 1 << 1
+
+
+def tag_sweep_active(dut: Any) -> bool:
+    """RVY: whether a reset's tag sweep is holding requests back.
+
+    After a reset soc_top's BRAM window clears its tags and its local bus
+    accepts nothing until that ends; on platform_top the cluster's tag
+    controller also clears every DDR tag and takes no DDR request until then.
+    Always False without RVY.
+    """
+    if not RVY:
+        return False
+    soc = dut.soc if hasattr(dut, "soc") else dut
+    if int(soc.bram_tags_sweeping.value):
+        return True
+    cpu = getattr(dut, "cpu", None)
+    if cpu is not None and hasattr(cpu.cluster_memory, "gen_tag_controller"):
+        controller = cpu.cluster_memory.gen_tag_controller.tag_controller
+        return not int(controller.ready_q.value)
+    return False
+
+
+async def clock_edges(
+    dut: Any, count: int, edge: Callable[[Any], Any] = RisingEdge
+) -> AsyncIterator[None]:
+    """Yield after each clock edge until count edges outside a tag sweep have passed.
+
+    A bench's handshake and response budgets count edges; with RVY the edges
+    a reset's tag sweep takes (tag_sweep_active) are not counted. Without RVY
+    this is count edges.
+    """
+    while count:
+        await edge(dut.i_clk)
+        if not tag_sweep_active(dut):
+            count -= 1
+        yield
 
 
 class CoherentLineMemory:
@@ -211,8 +251,7 @@ class SocCpuBus:
         dut.i_axi_wlast.value = 1
         aw_done = False
         w_done = False
-        for _ in range(80):
-            await RisingEdge(dut.i_clk)
+        async for _ in clock_edges(dut, 80):
             if not aw_done and int(dut.o_axi_awready.value):
                 aw_done = True
             if not w_done and int(dut.o_axi_wready.value):
@@ -227,8 +266,7 @@ class SocCpuBus:
         else:
             raise AssertionError(f"CPU AXI write AW/W timed out at 0x{addr:x}")
         dut.i_axi_bready.value = 1
-        for _ in range(120):
-            await RisingEdge(dut.i_clk)
+        async for _ in clock_edges(dut, 120):
             if int(dut.o_axi_bvalid.value):
                 resp = int(dut.o_axi_bresp.value)
                 assert resp == expect_resp, (
@@ -246,8 +284,7 @@ class SocCpuBus:
         dut.i_axi_arvalid.value = 1
         dut.i_axi_araddr.value = addr
         dut.i_axi_arsize.value = size
-        for _ in range(80):
-            await RisingEdge(dut.i_clk)
+        async for _ in clock_edges(dut, 80):
             if int(dut.o_axi_arready.value):
                 await Timer(1, unit="ns")
                 dut.i_axi_arvalid.value = 0
@@ -255,8 +292,7 @@ class SocCpuBus:
         else:
             raise AssertionError(f"CPU AXI read AR timed out at 0x{addr:x}")
         dut.i_axi_rready.value = 1
-        for _ in range(120):
-            await RisingEdge(dut.i_clk)
+        async for _ in clock_edges(dut, 120):
             if int(dut.o_axi_rvalid.value):
                 resp = int(dut.o_axi_rresp.value)
                 assert resp == expect_resp, (
@@ -352,8 +388,7 @@ class PackedExtDmaDriver:
 
         aw_accepted = False
         beat_idx = 0
-        for _ in range(200):
-            await RisingEdge(self.dut.i_clk)
+        async for _ in clock_edges(self.dut, 200):
             if not aw_accepted and self.get_lane("o_ext_dma_awready", port, 1):
                 aw_accepted = True
             if beat_idx < len(beats) and self.get_lane("o_ext_dma_wready", port, 1):
@@ -381,8 +416,7 @@ class PackedExtDmaDriver:
         if not wait_b:
             return
 
-        for _ in range(240):
-            await RisingEdge(self.dut.i_clk)
+        async for _ in clock_edges(self.dut, 240):
             if self.get_lane("o_ext_dma_bvalid", port, 1) and self.get_lane(
                 "i_ext_dma_bready", port, 1
             ):
@@ -423,8 +457,7 @@ class PackedExtDmaDriver:
         self.set_lane("i_ext_dma_arcache", port, cache)
         self.set_lane("i_ext_dma_rready", port, 1)
 
-        for _ in range(120):
-            await RisingEdge(self.dut.i_clk)
+        async for _ in clock_edges(self.dut, 120):
             if self.get_lane("o_ext_dma_arready", port, 1):
                 await FallingEdge(self.dut.i_clk)
                 self.set_lane("i_ext_dma_arvalid", port, 0)
@@ -436,8 +469,7 @@ class PackedExtDmaDriver:
 
         received = bytearray()
         stalled = False
-        for _ in range(300):
-            await RisingEdge(self.dut.i_clk)
+        async for _ in clock_edges(self.dut, 300):
             if self.get_lane("o_ext_dma_rvalid", port, 1) and self.get_lane(
                 "i_ext_dma_rready", port, 1
             ):
@@ -692,6 +724,90 @@ async def ext_dma_coherent_bursts(dut: Any) -> None:
             assert seen_bids[p] == list(port_ids[p]), (
                 f"port {p}: seen_bids={seen_bids[p]}, expected {list(port_ids[p])}"
             )
+    finally:
+        mem_task.cancel()
+
+
+@cocotb.test()
+async def dma_upper_limit(dut: Any) -> None:
+    """Reject a whole descriptor crossing the data limit, including its legal prefix."""
+    bus = SocCpuBus(dut)
+    await bus.init_and_reset()
+    dma = PackedExtDmaDriver(dut)
+    limit = pma_cached_limit(int(dut.CACHED_SIZE_BYTES.value).bit_length() - 1)
+    last = limit - 32
+    other = limit - 128
+    mem = CoherentLineMemory(dut, base=limit - 4096, size=4096)
+    mem_task = cocotb.start_soon(mem.run())
+    try:
+        pattern = bytes(range(32))
+        await dma.write_burst(0, 1, last, [pattern], [0xFFFF_FFFF])
+        await _start_internal_dma_copy(bus, last, other, 32)
+        await _wait_internal_dma_done(bus)
+        assert mem.read_bytes(other, 32) == pattern
+        mem.requests.clear()
+
+        # Both starts are legal. The second line of either the read or
+        # the write would reach the first reserved byte.
+        for src, dst in ((last, other), (other, last)):
+            await _start_internal_dma_copy(bus, src, dst, 64)
+            assert (await bus.read(DMA_BASE + DMA_CTRL)) & 7 == 4
+            await bus.write(DMA_BASE + DMA_ACK, 1)
+            assert not mem.requests
+
+        # Refuse a bad completion address before starting a legal fill.
+        await bus.write(DMA_BASE + DMA_LEN, 32)
+        await bus.write(DMA_BASE + DMA_MODE, 3)
+        await bus.write(DMA_BASE + DMA_STATUS_ADDR, limit)
+        await bus.write(DMA_BASE + DMA_CTRL, 1)
+        assert (await bus.read(DMA_BASE + DMA_CTRL)) & 7 == 4
+        assert not mem.requests
+
+        # A burst starting below the limit that would cross into the tag
+        # table also crosses a 4 KiB boundary (illegal in AXI4). Pause the
+        # passive AXI protocol monitors across these two malformed bursts so
+        # the bridge itself answers SLVERR on every beat without touching memory.
+        tier = dut.gen_cached_tier
+        base_ports = int(tier.BaseDmaPorts.value)
+        checkers = [
+            tier.gen_ext_dma.gen_port[0].u_ext_check,
+            tier.gen_ext_dma.gen_port[1].u_ext_check,
+            tier.gen_dma_port_check[base_ports].u_check,
+            tier.gen_dma_port_check[base_ports + 1].u_check,
+            tier.u_dma_bridge_check,
+        ]
+        for chk in checkers:
+            chk.reset_seen_q.value = 0
+        try:
+            await dma.write_burst(
+                0, 5, last, [bytes([0xEE] * 32)] * 2, [0xFFFF_FFFF] * 2, expect_resp=2
+            )
+            assert await dma.read_burst(1, 6, last, 2, expect_resp=2) == bytes(64)
+            assert not mem.requests
+        finally:
+            await RisingEdge(dut.i_clk)
+            for chk in checkers:
+                chk.reset_seen_q.value = 1
+
+        # An AXI burst cannot straddle this page boundary. The first burst
+        # on the other side must complete with DECERR on every beat.
+        await dma.write_burst(
+            0, 2, limit, [pattern] * 2, [0xFFFF_FFFF] * 2, expect_resp=3
+        )
+        assert await dma.read_burst(1, 3, limit, 2, expect_resp=3) == bytes(64)
+        assert not mem.requests
+        assert await dma.read_burst(1, 4, last, 1) == pattern
+
+        # Four 16-byte descriptors need two lines. A ring based on the
+        # last line cannot be enabled in either direction on either NIC.
+        dut.i_ext_mac_ready.value = MAC_READY_RX | MAC_READY_TX
+        for nic in (NIC_BASE, NIC_1G_BASE):
+            for base, size in ((NIC_RX_BASE, NIC_RX_SIZE), (NIC_TX_BASE, NIC_TX_SIZE)):
+                await bus.write(nic + base, last)
+                await bus.write(nic + size, 2)
+            await bus.write(nic + NIC_CTRL, 3)
+            assert (await bus.read(nic + NIC_STATUS)) & 0xC0 == 0xC0
+            assert (await bus.read(nic + NIC_CTRL)) & 3 == 0
     finally:
         mem_task.cancel()
 

@@ -14,7 +14,8 @@
 
 """Integer ALU shim tests.
 
-The ALU is combinational, so results need no polling loop.
+Address changes get one preparation cycle before issue. All results are
+sampled in the issue cycle.
 """
 
 import random
@@ -22,11 +23,12 @@ from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
+from cocotb.triggers import Timer
 
 from .fp_shim_interface import _parse_instr_op_enum
 from .int_alu_shim_interface import IntAluShimInterface
-from config import MASK_XLEN
-from models import alu_model
+from config import MASK_XLEN, RVY
+from models import alu_model, rvy_cap_model
 
 CLOCK_PERIOD_NS = 10
 
@@ -216,11 +218,11 @@ async def test_lui(dut: Any) -> None:
 
 
 # ============================================================================
-# AUIPC (PC + upper immediate, precomputed and carried in imm)
+# AUIPC (PC + upper immediate)
 # ============================================================================
 @cocotb.test()
 async def test_auipc(dut: Any) -> None:
-    """AUIPC: the immediate carries PC + imm_u precomputed in ID; the ALU forwards it."""
+    """AUIPC uses the precomputed sum or the entire RVY operand from rs1."""
     iface = await setup(dut)
 
     rob_tag = 6
@@ -229,14 +231,18 @@ async def test_auipc(dut: Any) -> None:
     # ID precomputes the PC-relative value and dispatch places it in imm; the
     # ALU does not read the packet's pc.
     expected = (pc_val + imm_val) & MASK_XLEN
+    # RVY: dispatch builds AUIPC's capability result from the PCC and hands it
+    # over in the unused rs1 operand; the ALU passes it through whole.
+    if RVY:
+        expected = (1 << 128) | (0xF01F_E800_0000_0000 << 64) | expected
 
     iface.drive_issue(
         valid=True,
         rob_tag=rob_tag,
         op=_op("AUIPC"),
-        src1_value=0,
+        src1_value=expected if RVY else 0,
         src2_value=0,
-        imm=expected,
+        imm=0 if RVY else expected,
         pc=0,
     )
     await iface.step()
@@ -254,24 +260,31 @@ async def test_auipc(dut: Any) -> None:
 
 
 # ============================================================================
-# JAL and JALR return the link address carried in imm
+# JAL and JALR return the link address
 # ============================================================================
 @cocotb.test()
 async def test_jal_link(dut: Any) -> None:
-    """JAL/JALR return the pre-computed link address, which dispatch places in imm."""
+    """JALR uses the complete rs2 link in RVY builds. Other links use imm."""
     iface = await setup(dut)
 
     pc_val = 0x0000_0100
     link_addr = (pc_val + 4) & MASK32
 
     for rob_tag, op_name in ((7, "JAL"), (8, "JALR")):
+        # RVY: a JALR's link capability (a sentry made from the PCC) comes from
+        # dispatch in the unused rs2 operand; the ALU passes it through whole.
+        link_value = link_addr
+        if RVY and op_name == "JALR":
+            link_value = (
+                (1 << 128) | ((0xF01F_E800_0000_0000 | (1 << 27)) << 64) | link_addr
+            )
         iface.drive_issue(
             valid=True,
             rob_tag=rob_tag,
             op=_op(op_name),
             src1_value=0x1234,
-            src2_value=0,
-            imm=link_addr,
+            src2_value=link_value if op_name == "JALR" else 0,
+            imm=0 if RVY and op_name == "JALR" else link_addr,
             pc=pc_val,
         )
         await iface.step()
@@ -281,8 +294,8 @@ async def test_jal_link(dut: Any) -> None:
         assert result["tag"] == rob_tag, (
             f"tag mismatch: got {result['tag']}, expected {rob_tag}"
         )
-        assert result["value"] == link_addr, (
-            f"{op_name}: expected 0x{link_addr:08X}, got 0x{result['value']:016X}"
+        assert result["value"] == link_value, (
+            f"{op_name}: expected 0x{link_value:08X}, got 0x{result['value']:016X}"
         )
         assert result["exception"] is False, "unexpected exception"
         iface.clear_issue()
@@ -1020,3 +1033,125 @@ async def test_xperm_random_with_neighbors(dut: Any) -> None:
         expected = models[op_name](src1, src2)
         await _issue_and_check(iface, op_name, src1, src2, expected, case & 0x1F)
     iface.clear_issue()
+
+
+# ============================================================================
+# RVY: capability address arithmetic
+# ============================================================================
+if RVY:
+    _cap = rvy_cap_model
+
+    async def _alu(
+        iface: IntAluShimInterface,
+        name: str,
+        src1: int,
+        src2: int = 0,
+        imm: int | None = None,
+    ) -> int:
+        """Issue one operation and return its whole result."""
+
+        def drive(valid: bool) -> None:
+            iface.drive_issue(
+                valid=valid,
+                rob_tag=7,
+                op=_op(name),
+                src1_value=src1,
+                src2_value=src2,
+                imm=imm or 0,
+                use_imm=imm is not None,
+            )
+
+        if name.startswith(("YADD", "YSH")):
+            drive(False)
+            await iface.step()
+            assert not iface.read_fu_complete()["valid"]
+        drive(True)
+        await Timer(1, unit="ps")
+        result = iface.read_fu_complete()
+        await iface.step()
+        iface.clear_issue()
+        assert result["valid"] is True and result["tag"] == 7
+        assert result["exception"] is False
+        return int(result["value"])
+
+    def _moved(cap: int, new_addr: int) -> int:
+        """Return the reference result of moving cap's address to new_addr."""
+        addr, meta = _cap.addr_of(cap), _cap.meta_of(cap)
+        sealed = bool((meta >> _cap.CT_BIT) & 1)
+        tag = (
+            _cap.tag_of(cap) and not sealed and _cap.representable(addr, new_addr, meta)
+        )
+        return _cap.pack(new_addr, meta, tag)
+
+    @cocotb.test()
+    async def test_rvy_address_arithmetic(dut: Any) -> None:
+        """Every address form moves the address and applies the tag rule."""
+        iface = await setup(dut)
+        rng = random.Random(cocotb.RANDOM_SEED)
+        root = _cap.pack(0x8000_0000)
+        # A small object with exponent-0 bounds built directly: EF = 1,
+        # B = 0x0100 and T = 0x1000, whose top two bits the decode restores.
+        b_field, t_field = 0x0100, 0x1000
+        small_meta = (
+            (_cap.ROOT_META & ~0x7FF_FFFF)
+            | (1 << 26)
+            | (((t_field >> 3) & 0x1FF) << 17)
+            | ((t_field & 7) << 14)
+            | ((b_field >> 3) << 3)
+            | (b_field & 7)
+        )
+        small = _cap.pack(0x8000_0100, small_meta)
+        d = _cap.decode(0x8000_0100, small_meta)
+        assert (d.base, d.top, d.malformed) == (0x8000_0100, 0x8000_1000, False)
+        sealed = _cap.pack(0x8000_0100, small_meta | (1 << _cap.CT_BIT))
+        untagged = small ^ (1 << 128)
+        malformed = _cap.pack(0x8000_0100, small_meta | (1 << 30))
+        integer = 0x1234_5678_9ABC_DEF0
+
+        for cap in (root, small, sealed, untagged, malformed, integer):
+            addr = _cap.addr_of(cap)
+            # YMV copies every bit, sealed or not.
+            assert await _alu(iface, "YMV", cap, integer) == cap
+            deltas = [
+                0,
+                1,
+                0xFFF,
+                0x1000,
+                0x3000,
+                -1,
+                -0x101,
+                1 << 20,
+                1 << 40,
+                -(1 << 62),
+            ]
+            deltas += [rng.getrandbits(64) for _ in range(4)]
+            for delta in deltas:
+                want = _moved(cap, (addr + delta) & MASK_XLEN)
+                got = await _alu(iface, "YADD", cap, delta & MASK_XLEN)
+                assert got == want, f"YADD {cap:#x} + {delta:#x}: {got:#x} != {want:#x}"
+                got = await _alu(iface, "YADDRW", cap, (addr + delta) & MASK_XLEN)
+                assert got == want, f"YADDRW {cap:#x}: {got:#x} != {want:#x}"
+            for imm in (0, 1, 0x7FF, -1, -0x800):
+                want = _moved(cap, (addr + imm) & MASK_XLEN)
+                got = await _alu(iface, "YADD", cap, 0, imm & MASK_XLEN)
+                assert got == want, f"YADDI {cap:#x} {imm}: {got:#x} != {want:#x}"
+            # The shifted forms take the capability from rs2 and the index,
+            # which may itself be a capability, from rs1.
+            for index in (0, 3, 0x1_0000_0005, small, MASK_XLEN):
+                for n in (1, 2, 3, 4):
+                    low = _cap.addr_of(index)
+                    want = _moved(cap, (addr + (low << n)) & MASK_XLEN)
+                    got = await _alu(iface, f"YSH{n}ADD", index, cap)
+                    assert got == want, f"YSH{n}ADD: {got:#x} != {want:#x}"
+                    want = _moved(cap, (addr + ((low & MASK32) << n)) & MASK_XLEN)
+                    got = await _alu(iface, f"YSH{n}ADD_UW", index, cap)
+                    assert got == want, f"YSH{n}ADD_UW: {got:#x} != {want:#x}"
+
+    @cocotb.test()
+    async def test_rvy_integer_result_drops_metadata(dut: Any) -> None:
+        """An integer operation on capability operands returns a scalar."""
+        iface = await setup(dut)
+        cap = _cap.pack(0x8000_0000)
+        assert await _alu(iface, "ADD", cap, cap) == 0x1_0000_0000
+        assert await _alu(iface, "ADDI", cap, 0, 5) == 0x8000_0005
+        assert await _alu(iface, "SH1ADD", cap, cap) == 0x1_8000_0000

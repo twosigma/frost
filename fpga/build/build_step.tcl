@@ -46,6 +46,29 @@ proc check_vector_floorplan {} {
     } elseif {[llength $units]} {
         error "Scalar configuration has a vector hierarchy"
     }
+    if {[rvy_vector_enabled]} {
+        set soc [get_cells -quiet -hierarchical -filter {NAME =~ "u_frost_subsystem/*/cpu_and_memory_subsystem/soc" && !IS_PRIMITIVE}]
+        if {[llength $soc] != 1} {error "Expected one SoC hierarchy, found: $soc"}
+        set mac [get_cells -quiet -hierarchical -filter {NAME =~ "u_frost_subsystem/*/cpu_and_memory_subsystem/soc/*gen_nic_mac_10g.nic_mac" && !IS_PRIMITIVE}]
+        if {[llength $mac] != 1} {error "Expected one 10G MAC hierarchy, found: $mac"}
+        set blocks [get_property NAME [get_pblocks -quiet -of_objects $mac]]
+        if {"pblock_nic_mac" ni $blocks || "pblock_soc_any" in $blocks} {
+            error "Incorrect 10G MAC floorplan for $mac: $blocks"
+        }
+        # With the MAC in its own region, Vivado holds the rest of the SoC cell by
+        # cell and reports no region for the SoC itself.
+        set held [dict create]
+        foreach name [get_property NAME [get_cells -quiet -of_objects [get_pblocks pblock_soc_any]]] {
+            dict set held $name 1
+        }
+        if {![dict exists $held $soc]} {
+            foreach name [get_property NAME [get_cells $soc/*]] {
+                if {$name ne $mac && ![dict exists $held $name]} {
+                    error "Incorrect SoC floorplan: $name is not in pblock_soc_any"
+                }
+            }
+        }
+    }
 }
 
 # build.py --split-cluster-slr1: vcu118_cluster_slr1.xdc places the cluster
@@ -361,15 +384,28 @@ proc cluster_split_event_payload_crosses {cpu} {
     return 0
 }
 
+# Primitives that match the filter and are in none of the named regions. Moving a cell
+# out of a region its parent is in makes Vivado assign the parent's other
+# contents one by one, so the parent itself then has no region to look at.
+proc cells_outside_pblocks {filter pblocks} {
+    foreach pblock $pblocks {append filter " && PBLOCK != $pblock"}
+    return [get_cells -quiet -hierarchical -filter "IS_PRIMITIVE && REF_NAME != GND && REF_NAME != VCC && $filter"]
+}
+
 # Before placement starts, reject registers that vcu118_cluster_slr1.xdc missed
 # and stages that synthesis merged into shift registers.
 proc check_cluster_floorplan {} {
     set cpu [cluster_split_cpu]
-    set blocks [get_pblocks -quiet -of_objects [get_cells $cpu/cluster_memory]]
-    if {"pblock_cluster_slr1" ni $blocks} {error "Incorrect cluster memory floorplan: '$blocks'"}
-    set blocks [get_pblocks -quiet -of_objects [get_cells $cpu/cluster_memory/memory_fabric]]
-    if {"pblock_slr2" ni $blocks || "pblock_cluster_slr1" in $blocks} {
-        error "Incorrect memory fabric floorplan: '$blocks'"
+    set cluster $cpu/cluster_memory
+    # The fabric and its reset leaf stay in SLR2; the links are checked below.
+    set loose [cells_outside_pblocks "NAME =~ $cluster/* && NAME !~ $cluster/memory_fabric/* && NAME !~ $cluster/link_* && NAME !~ $cluster/*rst_leaf_q_reg*" pblock_cluster_slr1]
+    if {[llength $loose]} {
+        error "Incorrect cluster memory floorplan: [llength $loose] cells outside pblock_cluster_slr1, first [lindex $loose 0]"
+    }
+    # A fabric LUT that drives a link register is in the links' SLR2 region.
+    set loose [cells_outside_pblocks "NAME =~ $cluster/memory_fabric/*" {pblock_slr2 pblock_links_slr2}]
+    if {[llength $loose]} {
+        error "Incorrect memory fabric floorplan: [llength $loose] cells outside SLR2, first [lindex $loose 0]"
     }
     set regions [dict create]
     foreach register [get_cells -quiet -hierarchical -filter "(REF_NAME =~ FD* || REF_NAME =~ SRL*) && (NAME =~ $cpu/link_* || NAME =~ $cpu/cluster_memory/link_*)"] {
@@ -428,6 +464,12 @@ proc slr_crossing_nets {} {
     return $crossing
 }
 
+# The SLR of a pin's cell. The pin itself has none when its net stays inside one
+# logic block, as from a LUT to the register beside it.
+proc pin_slr {pin} {
+    return [get_slrs -quiet -of_objects [get_cells [get_property PARENT_CELL $pin]]]
+}
+
 # The next valid or credit-return register of a link can take its data from one
 # LUT, which adds the reset or the probe link's hold. Both the source and every
 # load must be a base stage register or a recognized replica, the source must be
@@ -449,7 +491,7 @@ proc link_receive_lut {cpu link source cell slr} {
         if {[get_property REF_PIN_NAME $load] ne "D" || ![llength $parsed] ||
             [lrange $parsed 0 2] ne $next ||
             ![cluster_split_replica_suffix [lindex $parsed 4]] ||
-            [get_slrs -of_objects $load] ne $slr} {return {}}
+            [pin_slr $load] ne $slr} {return {}}
         lappend registers $sink
     }
     return $registers
@@ -502,7 +544,7 @@ proc check_cluster_crossings {} {
             set source_reference ""
         } else {
             set source [get_property PARENT_CELL $driver]
-            set source_slr [get_slrs -of_objects $driver]
+            set source_slr [pin_slr $driver]
             set source_reference [get_property REF_NAME [get_cells $source]]
         }
         # Global routing carries a clock or a high-fanout reset to every SLR.
@@ -514,7 +556,7 @@ proc check_cluster_crossings {} {
         set loads {}
         set sinks {}
         foreach load [get_pins -quiet -leaf -of_objects $net -filter {DIRECTION == IN}] {
-            set slr [get_slrs -of_objects $load]
+            set slr [pin_slr $load]
             if {$slr ne $source_slr} {
                 lappend loads $load
                 dict set sinks [get_property PARENT_CELL $load] $slr
@@ -786,6 +828,11 @@ proc vcu118_vector_enabled {} {
     return $vector
 }
 
+# build.py --rvy --vector on the VCU118 also takes vcu118_rvy_vector.xdc.
+proc rvy_vector_enabled {} {
+    return [expr {[vcu118_vector_enabled] eq "1" && [getenv_default FROST_RVY 0] eq "1"}]
+}
+
 # build.py --memory-link-stages and --split-cluster-slr1. Every other board
 # builds the links as wires, so a stray setting must not reach its netlist.
 # Every step refuses a combination its board cannot build.
@@ -1048,6 +1095,7 @@ source [file join $script_directory nic_recovery.tcl]
 set rtl_file_list [file join $board_specific_directory ${board_name}_frost.f]
 set constraints_file [file join $board_specific_directory constr/${board_name}.xdc]
 set vector_constraints_file [file join $board_specific_directory constr/${board_name}_vector.xdc]
+set rvy_vector_constraints_file [file join $board_specific_directory constr/${board_name}_rvy_vector.xdc]
 set cluster_constraints_file [file join $board_specific_directory constr/${board_name}_cluster_slr1.xdc]
 if {$argc >= 6} {
     set software_mem_directory [file normalize [lindex $argv 5]]
@@ -1267,6 +1315,59 @@ if {$step eq "synth"} {
             lappend current_verilog_defines $capacity_define
         }
     }
+    # build.py --rvy exports FROST_RVY=1 for the RVY design and leaves it unset
+    # otherwise. The design is RVY whenever the macro is defined, so it is
+    # defined only as 1 and never as 0. The board uses the internal tag setup
+    # (the tag controller), so FROST_RVY_EXTERNAL_TAGS is never defined here.
+    set rvy [getenv_default FROST_RVY 0]
+    if {$rvy ne "0" && $rvy ne "1"} {
+        error "FROST_RVY must be 1 or unset (got '$rvy')"
+    }
+    foreach existing_define $current_verilog_defines {
+        if {[string match FROST_RVY=* $existing_define] || $existing_define eq "FROST_RVY"} {
+            if {$rvy ne "1" || $existing_define ne "FROST_RVY=1"} {
+                error "Vivado already has a conflicting FROST_RVY define"
+            }
+        }
+    }
+    if {$rvy eq "1"} {
+        if {[lsearch -exact $current_verilog_defines FROST_RVY=1] < 0} {
+            lappend current_verilog_defines FROST_RVY=1
+        }
+        puts "RVY design (define FROST_RVY=1)"
+    }
+    # build.py --rvy-hybrid also exports FROST_RVY_HYBRID=1 for the Zyhybrid
+    # design, defined like FROST_RVY: only as 1, and only with FROST_RVY.
+    set rvy_hybrid [getenv_default FROST_RVY_HYBRID 0]
+    if {$rvy_hybrid ne "0" && $rvy_hybrid ne "1"} {
+        error "FROST_RVY_HYBRID must be 1 or unset (got '$rvy_hybrid')"
+    }
+    if {$rvy_hybrid eq "1" && $rvy ne "1"} {
+        error "FROST_RVY_HYBRID=1 needs FROST_RVY=1"
+    }
+    foreach existing_define $current_verilog_defines {
+        if {[string match FROST_RVY_HYBRID=* $existing_define] ||
+            $existing_define eq "FROST_RVY_HYBRID"} {
+            if {$rvy_hybrid ne "1" || $existing_define ne "FROST_RVY_HYBRID=1"} {
+                error "Vivado already has a conflicting FROST_RVY_HYBRID define"
+            }
+        }
+    }
+    if {$rvy_hybrid eq "1"} {
+        if {[lsearch -exact $current_verilog_defines FROST_RVY_HYBRID=1] < 0} {
+            lappend current_verilog_defines FROST_RVY_HYBRID=1
+        }
+        puts "Zyhybrid design (define FROST_RVY_HYBRID=1)"
+    }
+    # A purecap-only design has no integer pointer mode for the shortcut.
+    # No build option sets it, but the fileset may already have it.
+    foreach existing_define $current_verilog_defines {
+        if {$rvy eq "1" && $rvy_hybrid eq "0" &&
+            [regexp {^FROST_MOV_LOAD_STEER($|=)} $existing_define] &&
+            $existing_define ne "FROST_MOV_LOAD_STEER=0"} {
+            error "In a purecap-only build FROST_RVY=1 cannot be built with FROST_MOV_LOAD_STEER=1"
+        }
+    }
     # build.py --debug-ila compiles the fetch ILA mirrors in.
     if {[getenv_default FROST_DEBUG_ILA 0] eq "1" &&
         [lsearch -exact $current_verilog_defines FROST_DEBUG_FETCH_ILA] < 0} {
@@ -1337,6 +1438,7 @@ if {$step eq "synth"} {
     read_xdc $constraints_file
     if {$board_name eq "vcu118" && [vcu118_vector_enabled] eq "1"} {
         read_xdc $vector_constraints_file
+        if {[rvy_vector_enabled]} {read_xdc $rvy_vector_constraints_file}
     }
     set_property top $top_level_module_name [current_fileset]
 
@@ -1370,6 +1472,22 @@ if {$step eq "synth"} {
         lappend synth_args -generic CPU_CLK_DIV=$cpu_clk_div
         puts "CPU clock divider $cpu_clk_div (generic CPU_CLK_DIV)"
     }
+    # build.py --cpu-clock-hz exports FROST_VCU118_CPU_CLK_HZ for a VCU118 CPU
+    # clock other than the build's rated one and leaves it unset otherwise; the
+    # board top takes it as CPU_CLK_HZ, which sets the MMCM and the UART and
+    # timer rates. Without it the vector build sets its own CPU_CLK_HZ below,
+    # the only one it has without RVY.
+    set vcu118_cpu_clk_hz [getenv_default FROST_VCU118_CPU_CLK_HZ ""]
+    if {$vcu118_cpu_clk_hz ne ""} {
+        if {$board_name ne "vcu118" || ![string is integer -strict $vcu118_cpu_clk_hz]} {
+            error "FROST_VCU118_CPU_CLK_HZ is a VCU118 clock in Hz (got '$vcu118_cpu_clk_hz' for $board_name)"
+        }
+        if {[vcu118_vector_enabled] eq "1" && [getenv_default FROST_RVY 0] ne "1"} {
+            error "FROST_VCU118_CPU_CLK_HZ is for the scalar build; the vector build's CPU clock is fixed"
+        }
+        lappend synth_args -generic CPU_CLK_HZ=$vcu118_cpu_clk_hz
+        puts "VCU118 CPU clock $vcu118_cpu_clk_hz Hz (generic CPU_CLK_HZ)"
+    }
     # Profiling counters are a build option: build.py --perf-counters exports
     # FROST_PERF_COUNTERS and the board top takes it as PERF_COUNTERS.
     set perf_counters [getenv_default FROST_PERF_COUNTERS 0]
@@ -1390,10 +1508,14 @@ if {$step eq "synth"} {
             lappend synth_args -generic MISALIGNED_HW=0
         }
         if {[vcu118_vector_enabled] eq "1"} {
-            set clock_file [open [file join $script_directory .. common vcu118_vector_cpu_clock_hz.txt] r]
-            set vector_clock_hz [string trim [read $clock_file]]
-            close $clock_file
-            lappend synth_args -generic CPU_CLK_HZ=$vector_clock_hz -generic VECTOR=1 -generic VECTOR_ADVERTISE=1
+            set vector_clock_hz $vcu118_cpu_clk_hz
+            if {$vector_clock_hz eq ""} {
+                set clock_file [open [file join $script_directory .. common vcu118_vector_cpu_clock_hz.txt] r]
+                set vector_clock_hz [string trim [read $clock_file]]
+                close $clock_file
+                lappend synth_args -generic CPU_CLK_HZ=$vector_clock_hz
+            }
+            lappend synth_args -generic VECTOR=1 -generic VECTOR_ADVERTISE=1
             # build.py --vlen exports FROST_VLEN; the board top's default is 256.
             set vector_vlen [getenv_default FROST_VLEN 256]
             if {$vector_vlen ni {128 256 512}} {
@@ -1491,6 +1613,7 @@ if {$step eq "synth"} {
         read_xdc $constraints_file
         if {[vcu118_vector_enabled] eq "1"} {
             read_xdc $vector_constraints_file
+            if {[rvy_vector_enabled]} {read_xdc $rvy_vector_constraints_file}
         }
         check_vector_floorplan
         if {[cluster_split_enabled $board_name]} {
@@ -1539,6 +1662,7 @@ if {$step eq "synth"} {
         read_xdc $constraints_file
         if {[vcu118_vector_enabled] eq "1"} {
             read_xdc $vector_constraints_file
+            if {[rvy_vector_enabled]} {read_xdc $rvy_vector_constraints_file}
         }
         check_vector_floorplan
         if {[cluster_split_enabled $board_name]} {

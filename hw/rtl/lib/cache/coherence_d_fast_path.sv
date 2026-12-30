@@ -78,7 +78,7 @@ module coherence_d_fast_path #(
     // prefetch partition (coherence_home PREFETCH_SLOTS nonzero), so
     // OTHER_COMPLETIONS neither counts nor gates them.
     parameter bit PREFETCH_PARTITION = 1'b1,
-    localparam int unsigned Width = ADDR_WIDTH + 312
+    localparam int unsigned Width = ADDR_WIDTH + coherence_pkg::ChDBits
 ) (
     input logic i_clk,
     input logic i_rst,

@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_access_rel_proof_rejects_mutation[end64 = (!wrap_p && !wrap_n && amax && dn_p) || (wrap_n && !dn_p && !dn_n);-end64 = (!wrap_p && !wrap_n && amax && dn_p);-rel_data_bmc]": {
+    "seconds": 0.63,
+    "source": "local-rvy-formal"
+  }
+}

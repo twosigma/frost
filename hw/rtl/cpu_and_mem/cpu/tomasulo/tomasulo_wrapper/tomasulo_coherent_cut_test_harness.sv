@@ -201,22 +201,22 @@ module tomasulo_coherent_cut_test_harness #(
     input logic [riscv_pkg::ReorderBufferDepth-1:0] i_rob_entry_epoch,
     input logic i_bypass_valid_1,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_1,
-    output logic [riscv_pkg::FLEN-1:0] o_bypass_value_1,
+    output logic [riscv_pkg::ValW-1:0] o_bypass_value_1,
     input logic i_bypass_valid_2,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_2,
-    output logic [riscv_pkg::FLEN-1:0] o_bypass_value_2,
+    output logic [riscv_pkg::ValW-1:0] o_bypass_value_2,
     input logic i_bypass_valid_3,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_3,
-    output logic [riscv_pkg::FLEN-1:0] o_bypass_value_3,
+    output logic [riscv_pkg::ValW-1:0] o_bypass_value_3,
     input logic i_bypass_valid_4,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_4,
-    output logic [riscv_pkg::FLEN-1:0] o_bypass_value_4,
+    output logic [riscv_pkg::ValW-1:0] o_bypass_value_4,
     input logic i_bypass_valid_5,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_5,
-    output logic [riscv_pkg::FLEN-1:0] o_bypass_value_5,
+    output logic [riscv_pkg::ValW-1:0] o_bypass_value_5,
     input logic i_bypass_valid_6,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_6,
-    output logic [riscv_pkg::FLEN-1:0] o_bypass_value_6,
+    output logic [riscv_pkg::ValW-1:0] o_bypass_value_6,
     input logic [riscv_pkg::RegAddrWidth-1:0] i_int_src1_addr,
     input logic [riscv_pkg::RegAddrWidth-1:0] i_int_src2_addr,
     output riscv_pkg::rat_lookup_t o_int_src1,
@@ -237,13 +237,13 @@ module tomasulo_coherent_cut_test_harness #(
     output riscv_pkg::rat_lookup_t o_fp_src1_2,
     output riscv_pkg::rat_lookup_t o_fp_src2_2,
     output riscv_pkg::rat_lookup_t o_fp_src3_2,
-    input logic [riscv_pkg::XLEN-1:0] i_int_regfile_data1,
-    input logic [riscv_pkg::XLEN-1:0] i_int_regfile_data2,
+    input logic [riscv_pkg::ValW-1:0] i_int_regfile_data1,
+    input logic [riscv_pkg::ValW-1:0] i_int_regfile_data2,
     input logic [riscv_pkg::FLEN-1:0] i_fp_regfile_data1,
     input logic [riscv_pkg::FLEN-1:0] i_fp_regfile_data2,
     input logic [riscv_pkg::FLEN-1:0] i_fp_regfile_data3,
-    input logic [riscv_pkg::XLEN-1:0] i_int_regfile_data1_2,
-    input logic [riscv_pkg::XLEN-1:0] i_int_regfile_data2_2,
+    input logic [riscv_pkg::ValW-1:0] i_int_regfile_data1_2,
+    input logic [riscv_pkg::ValW-1:0] i_int_regfile_data2_2,
     input logic [riscv_pkg::FLEN-1:0] i_fp_regfile_data1_2,
     input logic [riscv_pkg::FLEN-1:0] i_fp_regfile_data2_2,
     input logic [riscv_pkg::FLEN-1:0] i_fp_regfile_data3_2,
@@ -360,10 +360,10 @@ module tomasulo_coherent_cut_test_harness #(
     output logic o_perf_cdb_oversubscribed,
     input logic i_probe_valid,
     output logic o_probe_ready,
-    input logic [61:0] i_probe,
+    input logic [32+coherence_pkg::ChPBits-1:0] i_probe,
     output logic o_reply_valid,
     input logic i_reply_ready,
-    output logic [306:0] o_reply,
+    output logic [32+coherence_pkg::ChRBits-1:0] o_reply,
     input logic i_probe_delay_admit,
     input logic i_probe_delay_inval,
     output logic o_probe_cut_hold,
@@ -377,16 +377,16 @@ module tomasulo_coherent_cut_test_harness #(
     input logic i_cache_read_hold = 1'b0,
     output logic [CACHE_MISSES-1:0] o_cache_d_valid,
     input logic [CACHE_MISSES-1:0] i_cache_d_ready,
-    output logic [CACHE_MISSES-1:0][343:0] o_cache_d,
+    output logic [CACHE_MISSES-1:0][32+coherence_pkg::ChDBits-1:0] o_cache_d,
     input logic i_cache_g_valid,
     output logic o_cache_g_ready,
-    input logic [306:0] i_cache_g,
+    input logic [32+coherence_pkg::ChGBits-1:0] i_cache_g,
     output logic [CACHE_MISSES-1:0] o_cache_c_valid,
     input logic [CACHE_MISSES-1:0] i_cache_c_ready,
-    output logic [CACHE_MISSES-1:0][49:0] o_cache_c,
+    output logic [CACHE_MISSES-1:0][32+coherence_pkg::ChCBits-1:0] o_cache_c,
     input logic i_cache_u_valid,
     output logic o_cache_u_ready,
-    input logic [46:0] i_cache_u,
+    input logic [32+coherence_pkg::ChUBits-1:0] i_cache_u,
     output logic o_cache_pending,
     output logic o_cache_fatal
 );
@@ -431,6 +431,18 @@ module tomasulo_coherent_cut_test_harness #(
   }}};
   assign i_station_backend_recovery_hold = {4{i_backend_recovery_hold}};
 
+  // RVY: the capability-width memory access ports (wrapper .*). This
+  // harness moves 64-bit data only: a load's upper dword and tag read as 0,
+  // and the capability-width flags, a store's or an AMO's upper dword and
+  // its tag have no reader.
+  logic o_lq_mem_read_cap, o_sq_mem_write_cap, o_sq_mem_write_ctag;
+  logic [riscv_pkg::XLEN-1:0] o_sq_mem_write_hi;
+  logic o_amo_mem_write_cap, o_amo_mem_write_ctag;
+  logic [riscv_pkg::XLEN-1:0] o_amo_mem_write_hi;
+  logic [riscv_pkg::XLEN-1:0] i_lq_mem_read_hi;
+  logic i_lq_mem_read_ctag;
+  assign i_lq_mem_read_hi   = '0;
+  assign i_lq_mem_read_ctag = 1'b0;
   tomasulo_wrapper #(
       .CACHE_NORMAL_MEMORY(CACHE_NORMAL_MEMORY),
       .SPLIT_RS_DISPATCH(SPLIT_RS_DISPATCH),
@@ -460,6 +472,17 @@ module tomasulo_coherent_cut_test_harness #(
       .i_atomic_start_hold(1'b0),
       .i_vec_inval_valid(1'b0),
       .i_vec_inval_addr('0),
+      // RVY: Smstateen never blocks stidc or utidc here. Bound here
+      // because the wildcard below needs a like-named signal for every
+      // port left to it, a defaulted one included.
+      .i_rvy_tidc_blocked('0),
+`ifdef FROST_RVY_HYBRID
+      // Capability mode: ddc authorises nothing.
+      .i_rvy_int_mode(1'b0),
+      .i_rvy_ddc_acc('0),
+      .i_rvy_ddc_yauth('0),
+      .i_rvy_ddc_settling(1'b0),
+`endif
       .i_coherent_cut_hold(cut_hold),
       .i_coh_admit_valid(cut_admit && !i_probe_delay_admit),
       .i_coh_admit_slot('0),
@@ -473,6 +496,12 @@ module tomasulo_coherent_cut_test_harness #(
       // configuration commits.
       .i_mstatus_vs_off(1'b1),
       .o_vcfg_commit(),
+      // No PCC in this harness: the system-register permission is never
+      // denied and a link carries no bits above XLEN. Both are bound here
+      // because the wildcard below needs a like-named signal for every port
+      // left to it, a defaulted one included.
+      .i_rvy_asr_denied(1'b0),
+      .i_rvy_link_hi('0),
       // The head memory instruction's fields serve only cpu_ooo's
       // misaligned-access engine.
       .o_head_mem_funct3(),
@@ -484,6 +513,17 @@ module tomasulo_coherent_cut_test_harness #(
       .o_head_mem_fp_store(),
       .o_head_mem_atomic(),
       .o_head_fallthrough_pc(),
+      // RVY: the head's CSR address and value serve only cpu_ooo's
+      // capability CSRs.
+      .o_rvy_head_csr_addr(),
+      .o_rvy_head_value(),
+      // RVY (riscv-cheri pte.rvy): no capability field on the walk responses
+      // and Svyrg off. Bound here because the wildcard below needs a
+      // like-named signal for every port left to it, a defaulted one included.
+      .i_walk_resp_rvy('0),
+      .i_mmu_yrge(1'b0),
+      .i_mmu_uyrg(1'b0),
+      .i_mmu_syrg(1'b0),
       .*
   );
   coherence_l1d #(
@@ -579,6 +619,10 @@ module tomasulo_coherent_cut_test_harness #(
       .o_probe_filter_events(),
       .o_perf_events(),
       .o_fatal(o_cache_fatal),
-      .o_fatal_addr()
+      .o_fatal_addr(),
+      // RVY: the wrapper here reads 64-bit data; a capability read's upper
+      // half and tag have no reader.
+      .o_read_hi(),
+      .o_read_ctag()
   );
 endmodule

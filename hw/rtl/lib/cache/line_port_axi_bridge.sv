@@ -81,7 +81,13 @@ module line_port_axi_bridge #(
     parameter logic [ADDR_WIDTH-1:0] BASE_ADDR = ADDR_WIDTH'(32'h8000_0000),
     // 1: error responses are expected traffic (an I/O master's); no
     // simulation $error for them.
-    parameter bit RESP_ERRORS = 1'b0
+    parameter bit RESP_ERRORS = 1'b0,
+    // RVY: a line carries one capability tag for each 16 bytes beside its
+    // data (the i_req_wctag, o_resp_ctag, o_axi_wuser and i_axi_ruser ports
+    // at the end of the port list). 0 builds none of it, and an instance
+    // that leaves those ports unconnected is unchanged.
+    parameter bit RVY = 1'b0,
+    localparam int unsigned Granules = LINE_BYTES >= 16 ? LINE_BYTES / 16 : 1
 ) (
     input logic i_clk,
     input logic i_rst,
@@ -143,7 +149,16 @@ module line_port_axi_bridge #(
     output logic [AXI_ID_BITS-1:0] o_rd_err_id,
     output logic                   o_wr_err_valid,
     output logic [            1:0] o_wr_err_resp,
-    output logic [AXI_ID_BITS-1:0] o_wr_err_id
+    output logic [AXI_ID_BITS-1:0] o_wr_err_id,
+
+    // RVY. A write request's tags, bit g for the granule at byte 16g of the
+    // line, go out on WUSER with its data. A read response returns the RUSER
+    // of its R beat, or zero when that beat is an error; a write response
+    // returns zero.
+    input  logic [Granules-1:0] i_req_wctag = '0,
+    output logic [Granules-1:0] o_resp_ctag,
+    output logic [Granules-1:0] o_axi_wuser,
+    input  logic [Granules-1:0] i_axi_ruser = '0
 );
 
 `ifndef SYNTHESIS
@@ -313,6 +328,21 @@ module line_port_axi_bridge #(
         b_q_valid <= 1'b0;
       end
     end
+  end
+
+  if (RVY) begin : gen_ctag
+    // The tags register with the W payload and with the R response, under
+    // the same enables as the data they describe.
+    logic [Granules-1:0] w_ctag_q, r_q_ctag;
+    always_ff @(posedge i_clk) begin
+      if (req_fire && i_req_write) w_ctag_q <= i_req_wctag;
+      if (!i_rst && r_accept && r_known) r_q_ctag <= i_axi_rresp[1] ? '0 : i_axi_ruser;
+    end
+    assign o_axi_wuser = w_ctag_q;
+    assign o_resp_ctag = r_q_valid ? r_q_ctag : '0;
+  end else begin : gen_no_ctag
+    assign o_axi_wuser = '0;
+    assign o_resp_ctag = '0;
   end
 
   // ---- Transactions accepted before a reset ----------------------------------

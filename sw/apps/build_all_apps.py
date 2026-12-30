@@ -30,6 +30,11 @@ PARAMETERIZED_APP_SKIP_REASONS = {
     "riscv_torture": "parameterized suite; use tests/test_riscv_torture.py",
 }
 
+# Built only with the RVY LLVM (FROST_RVY_LLVM); the default toolchain cannot.
+PURECAP_APP_SKIP_REASONS = {
+    "cap_test": "RVY purecap only; build with FROST_RVY_LLVM set",
+}
+
 LINUX_BOOT_SKIP_REASON = (
     "first build runs Buildroot and downloads a cross toolchain and Debian's "
     "kernel, a few minutes; pass --include-linux-boot to opt in"
@@ -67,6 +72,7 @@ def main(argv: list[str] | None = None) -> int:
 
     discovered_app_dirs = discover_app_directories(apps_dir)
     skip_reasons = dict(PARAMETERIZED_APP_SKIP_REASONS)
+    skip_reasons.update(PURECAP_APP_SKIP_REASONS)
     if not args.include_linux_boot:
         skip_reasons["linux_boot"] = LINUX_BOOT_SKIP_REASON
 

@@ -34,7 +34,9 @@ module commit_actions #(
     input riscv_pkg::reorder_buffer_commit_t                          i_rob_commit,
     input riscv_pkg::reorder_buffer_commit_t                          i_rob_commit_2,
     input logic                                                       i_rob_commit_valid,
-    input logic                              [              XLEN-1:0] i_csr_read_data,
+    // The value a committing CSR instruction read: with RVY a capability
+    // CSR's whole capability.
+    input logic                              [   riscv_pkg::ValW-1:0] i_csr_read_data,
     // Registered in cpu_ooo: an instruction retired without a ROB commit in
     // the previous cycle.
     input logic                                                       i_retired_without_commit,
@@ -47,13 +49,13 @@ module commit_actions #(
     // Regfile write ports (port 0 = slot 1 + delayed CSR, port 1 = slot 2).
     output logic                          o_port0_int_we,
     output logic [                   4:0] o_port0_int_addr,
-    output logic [              XLEN-1:0] o_port0_int_data,
+    output logic [   riscv_pkg::ValW-1:0] o_port0_int_data,
     output logic                          o_port0_fp_we,
     output logic [                   4:0] o_port0_fp_addr,
     output logic [riscv_pkg::FpWidth-1:0] o_port0_fp_data,
     output logic                          o_port1_int_we,
     output logic [                   4:0] o_port1_int_addr,
-    output logic [              XLEN-1:0] o_port1_int_data,
+    output logic [   riscv_pkg::ValW-1:0] o_port1_int_data,
     output logic                          o_port1_fp_we,
     output logic [                   4:0] o_port1_fp_addr,
     output logic [riscv_pkg::FpWidth-1:0] o_port1_fp_data,
@@ -66,13 +68,14 @@ module commit_actions #(
     output logic [1:0] o_instruction_retired_count
 );
 
-  localparam int unsigned FpW = riscv_pkg::FpWidth;
+  localparam int unsigned FpW  = riscv_pkg::FpWidth;
+  localparam int unsigned ValW = riscv_pkg::ValW;
 
   // Port aliases.
-  riscv_pkg::reorder_buffer_commit_t            rob_commit;
-  riscv_pkg::reorder_buffer_commit_t            rob_commit_2;
-  logic                                         rob_commit_valid;
-  logic                              [XLEN-1:0] csr_read_data;
+  riscv_pkg::reorder_buffer_commit_t                       rob_commit;
+  riscv_pkg::reorder_buffer_commit_t                       rob_commit_2;
+  logic                                                    rob_commit_valid;
+  logic                              [riscv_pkg::ValW-1:0] csr_read_data;
   assign rob_commit       = i_rob_commit;
   assign rob_commit_2     = i_rob_commit_2;
   assign rob_commit_valid = i_rob_commit_valid;
@@ -87,13 +90,13 @@ module commit_actions #(
   // CSR writeback waits one cycle for the CSR file's registered read result.
   logic            port0_int_we;
   logic [     4:0] port0_int_addr;
-  logic [XLEN-1:0] port0_int_data;
+  logic [ValW-1:0] port0_int_data;
   logic            port0_fp_we;
   logic [     4:0] port0_fp_addr;
   logic [ FpW-1:0] port0_fp_data;
   logic            port1_int_we;
   logic [     4:0] port1_int_addr;
-  logic [XLEN-1:0] port1_int_data;
+  logic [ValW-1:0] port1_int_data;
   logic            port1_fp_we;
   logic [     4:0] port1_fp_addr;
   logic [ FpW-1:0] port1_fp_data;
@@ -119,11 +122,11 @@ module commit_actions #(
     port0_int_we = 1'b0;
     port0_int_addr = csr_wb_pending ? csr_wb_dest_reg :
         i_aux_wb_valid ? i_aux_wb_rd : rob_commit.dest_reg;
-    port0_int_data = csr_wb_pending ? csr_read_data :
-        i_aux_wb_valid ? i_aux_wb_data[XLEN-1:0] : rob_commit.value[XLEN-1:0];
+    port0_int_data = csr_wb_pending ? ValW'(csr_read_data) :
+        i_aux_wb_valid ? ValW'(i_aux_wb_data[XLEN-1:0]) : rob_commit.value;
     port0_fp_we = 1'b0;
     port0_fp_addr = i_aux_wb_valid ? i_aux_wb_rd : rob_commit.dest_reg;
-    port0_fp_data = i_aux_wb_valid ? i_aux_wb_data : rob_commit.value;
+    port0_fp_data = i_aux_wb_valid ? i_aux_wb_data : rob_commit.value[FpW-1:0];
 
     if (csr_wb_pending) begin
       port0_int_we = 1'b1;
@@ -146,10 +149,10 @@ module commit_actions #(
   always_comb begin
     port1_int_we   = 1'b0;
     port1_int_addr = rob_commit_2.dest_reg;
-    port1_int_data = rob_commit_2.value[XLEN-1:0];  // unconditional, as port 0
+    port1_int_data = rob_commit_2.value;  // unconditional, as port 0
     port1_fp_we    = 1'b0;
     port1_fp_addr  = rob_commit_2.dest_reg;
-    port1_fp_data  = rob_commit_2.value;
+    port1_fp_data  = rob_commit_2.value[FpW-1:0];
 
     // Slot 2 can never take an exception, be a CSR, or be serial (all
     // excluded by the ROB hazard gate).  Only the INT/FP dest case applies.

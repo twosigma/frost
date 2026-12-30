@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_csr_caps_proof_rejects_mutation[mscratch_cap_q <= riscv_pkg::YPccNull;-mscratch_cap_q <= '0;-p_mscratch_wellformed]": {
+    "seconds": 1.33,
+    "source": "local-rvy-formal"
+  }
+}

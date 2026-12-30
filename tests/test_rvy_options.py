@@ -1,0 +1,148 @@
+# Copyright (c) 2026 John Goodacre.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Check the purecap and hybrid option combinations in the builds and RTL."""
+
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+STEER = "+define+FROST_MOV_LOAD_STEER=1"
+HYBRID = "+define+FROST_RVY_HYBRID=1"
+STEER_MESSAGE = "FROST_RVY=1 cannot be built with FROST_MOV_LOAD_STEER=1"
+
+
+@pytest.mark.parametrize("makefile", ["tests", "hw/sim/native"])
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        ("", ""),
+        ("+define+FROST_RVY=1", ""),
+        (STEER, ""),
+        ("-GVECTOR=1", ""),
+        (f"+define+FROST_RVY=1 {STEER} +define+FROST_MOV_LOAD_STEER=0", ""),
+        (f"+define+FROST_RVY=1 {STEER}", STEER_MESSAGE),
+        (f"+define+FROST_RVY=1 {HYBRID} {STEER}", ""),
+        ("-DFROST_RVY=1 -DFROST_RVY_HYBRID=1 -DFROST_MOV_LOAD_STEER=1", ""),
+        ("-DFROST_RVY=1 -DFROST_MOV_LOAD_STEER=1 -Wno-fatal", STEER_MESSAGE),
+        ("+define+FROST_RVY=1 -GVECTOR=1", ""),
+    ],
+)
+def test_makefiles_refuse_options_with_rvy(
+    makefile: str, arguments: str, message: str
+) -> None:
+    """Stop before Verilator, whose elaboration stop -Wno-fatal would hide."""
+    result = subprocess.run(
+        ["make", "-n", "-C", makefile, "print-rvy-options", "TOPLEVEL=frost"],
+        cwd=REPO_ROOT,
+        # The runner's "make clean" does not set ROOT for this checkout.
+        env={
+            **os.environ,
+            "ROOT": "/nonexistent",
+            "FROST_VERILATOR_EXTRA_ARGS": arguments,
+        },
+        text=True,
+        capture_output=True,
+        timeout=60,
+    )
+    if message:
+        assert result.returncode != 0 and message in result.stderr, result.stderr
+    else:
+        assert "cannot be built" not in result.stderr, result.stderr
+        assert "No rule to make target 'print-rvy-options'" in result.stderr, (
+            result.stderr
+        )
+
+
+@pytest.mark.parametrize(
+    ("defines", "refused"),
+    [
+        (["+define+FROST_RVY=1"], False),
+        ([STEER], False),
+        (["+define+FROST_RVY=1", STEER], True),
+        (["+define+FROST_RVY=1", HYBRID, STEER], False),
+    ],
+    ids=["rvy", "steer", "rvy_steer", "hybrid_steer"],
+)
+def test_design_refuses_mov_load_steer_with_rvy(
+    defines: list[str], refused: bool
+) -> None:
+    """Refuse MOV_LOAD_STEER only on a purecap-only hart.
+
+    A hybrid hart can use the move's source in integer pointer mode,
+    where the authority for the load comes from DDC.
+    """
+    result = subprocess.run(
+        [
+            "verilator",
+            "--lint-only",
+            "-Wno-UNOPTFLAT",
+            "-Wno-MODDUP",
+            "--top-module",
+            "frost",
+            "-f",
+            "hw/rtl/frost.f",
+            *defines,
+        ],
+        cwd=REPO_ROOT,
+        env={**os.environ, "ROOT": str(REPO_ROOT)},
+        text=True,
+        capture_output=True,
+        timeout=600,
+    )
+    output = result.stdout + result.stderr
+    if refused:
+        assert result.returncode != 0, output[-2000:]
+        assert "FROST_RVY=1 cannot be built with MOV_LOAD_STEER=1" in output
+    else:
+        assert result.returncode == 0, output[-2000:]
+
+
+@pytest.mark.parametrize(
+    ("rvy", "hybrid", "present", "refused"),
+    [
+        ("1", "0", "", False),
+        ("0", "0", "FROST_MOV_LOAD_STEER=1", False),
+        ("1", "0", "FROST_MOV_LOAD_STEER=0", False),
+        ("1", "0", "FROST_MOV_LOAD_STEER=1", True),
+        ("1", "0", "FROST_MOV_LOAD_STEER", True),
+        ("1", "1", "FROST_MOV_LOAD_STEER=1", False),
+    ],
+)
+def test_synthesis_refuses_mov_load_steer_with_rvy(
+    rvy: str, hybrid: str, present: str, refused: bool, tmp_path: Path
+) -> None:
+    """Check an existing FROST_MOV_LOAD_STEER define in the Vivado fileset."""
+    tcl = (REPO_ROOT / "fpga/build/build_step.tcl").read_text()
+    start = tcl.index("    set rvy [getenv_default FROST_RVY 0]\n")
+    hybrid_start = tcl.index("    set rvy_hybrid ", start)
+    block = tcl[start : tcl.index("    # build.py --", hybrid_start)]
+    harness = tmp_path / "rvy.tcl"
+    harness.write_text(
+        f"set option(FROST_RVY) {rvy}\n"
+        f"set option(FROST_RVY_HYBRID) {hybrid}\n"
+        "proc getenv_default {name default} {return $::option($name)}\n"
+        f"set current_verilog_defines [list {present}]\n{block}puts accepted\n"
+    )
+    result = subprocess.run(
+        ["tclsh", str(harness)], text=True, capture_output=True, timeout=30
+    )
+    if refused:
+        assert result.returncode != 0 and STEER_MESSAGE in result.stderr
+    else:
+        assert result.returncode == 0 and "accepted" in result.stdout, result.stderr

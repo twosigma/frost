@@ -62,6 +62,15 @@ def default_fp_switches(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _design_without_rvy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run the tools for the design without RVY where a test names no design.
+
+    tests/test_fpga_rvy_build.py checks the default design.
+    """
+    monkeypatch.setattr(fpga_build, "DEFAULT_RVY", False)
+
+
+@pytest.fixture(autouse=True)
 def restore_board_environment() -> Iterator[None]:
     """Keep build.py's board selection from leaking into later application tests."""
     names = ("FROST_DDR_CAPACITY_LOG2_BYTES", "FROST_VECTOR", "FROST_VECTOR_FP_LANES")
@@ -2101,6 +2110,56 @@ foreach key [array names config] {puts "SET $key $config($key)"}
                     assert prop in failure.stderr and obj in failure.stderr
 
 
+@pytest.mark.parametrize(("board", "bits"), (("x3", 30), ("vcu118", 31)))
+def test_ddr_jtag_guard(tmp_path: Path, board: str, bits: int) -> None:
+    """RVY routes only JTAG through the loader interlock, with an independent response path."""
+    harness = tmp_path / "ddr_guard.tcl"
+    harness.write_text(
+        _DDR_BD_STUBS
+        + r"""
+proc add_files {args} {if {![file exists [lindex $args end]]} {error "missing RTL"}}
+proc create_bd_cell {args} {puts "CELL $args"; return [lindex $args end]}
+proc connect_bd_intf_net {a b} {puts "NET $a $b"}
+proc connect_bd_net {args} {puts "WIRE $args"}
+proc assign_bd_address {args} {puts "MAP $args"}
+set board [lindex $argv 0]
+source fpga/build/${board}_ddr_bd.tcl
+create_${board}_ddr_bd
+foreach key [array names config] {puts "SET $key $config($key)"}
+"""
+    )
+    result = subprocess.run(
+        ["tclsh", str(harness), board],
+        cwd=REPO_ROOT,
+        env={
+            **os.environ,
+            "FROST_CPU_CLK_DIV": "1",
+            "FROST_VECTOR": "0",
+            "FROST_RVY": "1",
+        },
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.splitlines()
+    assert "NET jtag_axi_ddr/M_AXI ddr_smc/S01_AXI" not in lines
+    assert "CELL -type module -reference xilinx_ddr_guard ddr_guard" in lines
+    assert f"SET ddr_guard,CONFIG.DDR_BITS {bits}" in lines
+    assert "NET jtag_axi_ddr/M_AXI ddr_guard/S_AXI" in lines
+    assert "NET ddr_guard/M_AXI ddr_smc/S01_AXI" in lines
+    assert "NET S00_AXI ddr_smc/S00_AXI" in lines
+    assert "WIRE ddr4_0/c0_ddr4_ui_clk_sync_rst rst_inv/Op1 ui_reset" in lines
+    assert "WIRE rst_inv/Res ddr4_0/c0_ddr4_aresetn" in lines
+    assert "SET ui_reset,CONFIG.POLARITY ACTIVE_HIGH" in lines
+    if board == "x3":
+        assert "NET ECC_AXI ddr_smc/S02_AXI" in lines
+    for name in ("load_enable", "load_busy", "jtag_clk", "jtag_aresetn"):
+        assert f"WIRE {name} ddr_guard/{name}" in lines
+    assert any("jtag_axi_ddr/Data ddr_guard/S_AXI" in line for line in lines)
+    assert sum("ddr_guard/M_AXI ddr4_0/" in line for line in lines) == 2
+
+
 def test_x3_ddr_ui_reset_wiring(tmp_path: Path) -> None:
     """Trace the reset of the controller's AXI ports out to the board wrapper."""
     harness = tmp_path / "ddr_reset.tcl"
@@ -3414,6 +3473,102 @@ def test_vcu118_vector_selection(
 
 
 @pytest.mark.parametrize(
+    "options, clock, exported",
+    [
+        ([], 200_000_000, None),
+        (["--cpu-clock-hz", "100000000"], 100_000_000, "100000000"),
+        (["--vector"], 100_000_000, None),
+        (["--rvy", "--no-vector"], 100_000_000, "100000000"),
+        (["--rvy", "--vector"], 125_000_000, "125000000"),
+        (
+            ["--rvy", "--no-rvy-hybrid", "--cpu-clock-hz", "162500000"],
+            162_500_000,
+            "162500000",
+        ),
+        (
+            ["--rvy", "--rvy-hybrid", "--vector", "--cpu-clock-hz", "100000000"],
+            100_000_000,
+            None,
+        ),
+    ],
+)
+def test_vcu118_records_the_clock_it_built(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    options: list[str],
+    clock: int,
+    exported: str | None,
+) -> None:
+    """The netlist record, a resume and the bitstream metadata have one clock."""
+    # main() sets the design's variables: have them restored for later tests.
+    for name in ("FROST_RVY", "FROST_RVY_HYBRID", "FROST_PURECAP"):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("FROST_VCU118_CPU_CLK_HZ", "")
+    monkeypatch.setattr(fpga_build, "compile_hello_world", lambda *args, **kwargs: True)
+    monkeypatch.setitem(
+        sys.modules, "extract_timing_and_util_summary", timing_util_summary
+    )
+    steps: list[str] = []
+
+    def run_vivado(command: list[str], work: Path) -> int:
+        step = command[command.index("-tclargs") + 2]
+        steps.append(step)
+        # Synthesis and the final clock check both take the clock from here.
+        assert os.environ.get("FROST_VCU118_CPU_CLK_HZ") == exported
+        if step == "bitstream":
+            _image_reports(work)
+            (work / "vcu118_frost.bit").write_bytes(b"bitstream fixture")
+        else:
+            prefix = fpga_build._TCL_REPORT_PREFIX[step]
+            (work / f"{prefix}.dcp").write_text(prefix)
+            _write_stage_utilization(work, prefix, 42)
+        return 0
+
+    monkeypatch.setattr(fpga_build, "run_vivado_step", run_vivado)
+    base = ["build.py", "vcu118", "--build-dir", str(tmp_path)]
+    monkeypatch.setattr(sys, "argv", [*base, "--stop-after", "synth", *options])
+    fpga_build.main()
+    work = tmp_path / "work"
+    record = json.loads((work / fpga_build.VCU118_NETLIST_CONFIG_NAME).read_text())
+    assert record["cpu_clock_hz"] == clock
+    rvy = "--rvy" in options
+    hybrid = rvy and "--no-rvy-hybrid" not in options
+    assert (record.get("rvy", False), record.get("rvy_hybrid", False)) == (rvy, hybrid)
+
+    # A later start names no clock: it follows the netlist's.
+    for name in ("FROST_RVY", "FROST_RVY_HYBRID", "FROST_PURECAP"):
+        monkeypatch.delenv(name, raising=False)
+    _qualify_chain(work, "vcu118", "post_second_route_physopt", final=True)
+    monkeypatch.setenv("FROST_VCU118_CPU_CLK_HZ", "")
+    monkeypatch.setattr(sys, "argv", [*base, "--start-at", "bitstream"])
+    fpga_build.main()
+    assert steps == ["synth", "bitstream"]
+    metadata = json.loads((work / "vcu118_frost.bit.json").read_text())
+    assert metadata["cpu_clock_hz"] == clock
+    assert (metadata.get("rvy", False), metadata.get("rvy_hybrid", False)) == (
+        rvy,
+        hybrid,
+    )
+
+    # The design is the netlist's as well.
+    design = "--no-rvy" if rvy else "--rvy"
+    monkeypatch.setattr(sys, "argv", [*base, "--start-at", "opt", design])
+    with pytest.raises(SystemExit):
+        fpga_build.main()
+    assert "--rvy or --rvy-hybrid setting conflicts" in capsys.readouterr().err
+
+    other = 200_000_000 if clock == 100_000_000 else 100_000_000
+    monkeypatch.setattr(
+        sys, "argv", [*base, "--start-at", "opt", "--cpu-clock-hz", str(other)]
+    )
+    with pytest.raises(SystemExit):
+        fpga_build.main()
+    assert f"--cpu-clock-hz {other} conflicts" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
     "changes, options, reason",
     [
         ({"vector_fp_lanes": 2}, [], "vector_fp_lanes"),
@@ -3425,7 +3580,8 @@ def test_vcu118_vector_selection(
         ({"ddr_capacity_log2_bytes": 30}, [], "DDR map"),
         ({"ddr_capacity_log2_bytes": 31.0}, [], "ddr_capacity_log2_bytes"),
         ({"ddr_capacity_log2_bytes": None}, [], "ddr_capacity_log2_bytes"),
-        ({"cpu_clock_hz": fpga_build.VCU118_VECTOR_CLOCK_FREQ}, [], "cpu_clock_hz"),
+        ({"cpu_clock_hz": 125_000_000}, [], "cpu_clock_hz"),
+        ({"cpu_clock_hz": 150_000_000}, [], "cpu_clock_hz"),
         ({"misaligned_hw": 1}, [], "misaligned_hw"),
         ({"misaligned_hw": False}, ["--misaligned-hw"], "setting conflicts"),
         ({"vlen": 128}, [], "scalar metadata"),
@@ -3450,6 +3606,10 @@ def test_vcu118_vector_selection(
             "split_cluster_slr1 must be a boolean",
         ),
         ({"split_cluster_slr1": True}, [], "needs memory_link_stages of 2 or more"),
+        ({"rvy": 1}, [], "rvy must be a boolean"),
+        ({"rvy_hybrid": True}, [], "rvy_hybrid needs rvy"),
+        ({"rvy": True}, ["--no-rvy"], "setting conflicts"),
+        ({}, ["--rvy"], "setting conflicts"),
         (
             {},
             [],
@@ -3803,6 +3963,7 @@ set directive AlternateRoutability
 set retiming 0
 set constraints_file boards/{board}/constr/{board}.xdc
 set vector_constraints_file boards/{board}/constr/{board}_vector.xdc
+set rvy_vector_constraints_file boards/{board}/constr/{board}_rvy_vector.xdc
 set read_xdc_files [list]
 proc read_xdc {{path}} {{ lappend ::read_xdc_files $path }}
 {tcl[env_proc:env_end]}
@@ -3956,6 +4117,95 @@ def test_synthesis_vector_generics(
 
 
 @pytest.mark.parametrize(
+    "board,vector,rvy,names",
+    [
+        ("vcu118", "0", None, ["vcu118"]),
+        ("vcu118", "0", "1", ["vcu118"]),
+        ("vcu118", "1", None, ["vcu118", "vcu118_vector"]),
+        ("vcu118", "1", "0", ["vcu118", "vcu118_vector"]),
+        ("vcu118", "1", "1", ["vcu118", "vcu118_vector", "vcu118_rvy_vector"]),
+        ("x3", "1", "1", ["x3"]),
+    ],
+)
+def test_synthesis_loads_the_rvy_vector_floorplan(
+    tmp_path: Path, board: str, vector: str, rvy: str | None, names: list[str]
+) -> None:
+    """Synthesis reads the SoC floorplan last, and only for VCU118 RVY with vector."""
+    options = {"FROST_VECTOR": vector}
+    if rvy is not None:
+        options["FROST_RVY"] = rvy
+    result = _run_synthesis_arguments(tmp_path, board, options)
+    assert result.returncode == 0, result.stderr
+    files = " ".join(f"boards/{board}/constr/{name}.xdc" for name in names)
+    assert f"XDC={files}" in result.stdout.splitlines()
+
+
+@pytest.mark.parametrize("held_by_name", (True, False))
+def test_rvy_vector_floorplan_moves_the_soc(tmp_path: Path, held_by_name: bool) -> None:
+    """The SoC gets every SLR and its 10G MAC SLR2, on the first load and on a reload."""
+    xdc = REPO_ROOT / "boards/vcu118/constr/vcu118_rvy_vector.xdc"
+    # read_xdc skips Tcl control flow, so the file must have none.
+    commands = [
+        line.split()[0]
+        for line in xdc.read_text().splitlines()
+        if line and line[0] not in " #}"
+    ]
+    assert set(commands) <= {
+        "expr",
+        "set",
+        "resize_pblock",
+        "add_cells_to_pblock",
+    }
+    soc = "u_frost_subsystem/frost/cpu_and_memory_subsystem/soc"
+    mac = f"{soc}/gen_cached_tier.gen_nic_mac_10g.nic_mac"
+    members = f"{soc} {soc}/uart {mac}" if held_by_name else ""
+    script = tmp_path / "floorplan.tcl"
+    script.write_text(f"""
+set region(pblock_slr2) [list u_frost_subsystem {members}]
+proc create_pblock {{name}} {{
+    if {{[info exists ::region($name)]}} {{error "$name exists"}}
+    set ::region($name) {{}}
+    return $name
+}}
+proc get_pblocks {{args}} {{
+    set name [lindex $args end]
+    if {{[info exists ::region($name)]}} {{return $name}}
+    if {{"-quiet" ni $args}} {{error "no $name"}}
+}}
+proc resize_pblock {{name option slrs}} {{puts "RESIZE $name $slrs"}}
+proc get_cells {{args}} {{
+    set at [lsearch $args -of_objects]
+    set is_mac [string match *gen_nic_mac_10g* $args]
+    if {{$at < 0}} {{return [expr {{$is_mac ? "{mac}" : "{soc}"}}]}}
+    set pattern [expr {{$is_mac ? "*gen_nic_mac_10g.nic_mac*" : "*/cpu_and_memory_subsystem/soc*"}}]
+    lsearch -all -inline $::region([lindex $args $at+1]) $pattern
+}}
+proc remove_cells_from_pblock {{name cells}} {{
+    if {{![llength $cells]}} {{error "no cells"}}
+    set ::region($name) [lmap c $::region($name) {{expr {{$c in $cells ? [continue] : $c}}}}]
+}}
+proc add_cells_to_pblock {{name cells}} {{
+    foreach c $cells {{if {{$c ni $::region($name)}} {{lappend ::region($name) $c}}}}
+}}
+source {{{xdc}}}
+source {{{xdc}}}
+puts "SLR2 $region(pblock_slr2)"
+puts "ANY $region(pblock_soc_any)"
+puts "MAC $region(pblock_nic_mac)"
+""")
+    result = subprocess.run(
+        ["tclsh", str(script)], capture_output=True, text=True, timeout=10
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        *["RESIZE pblock_soc_any SLR0 SLR1 SLR2", "RESIZE pblock_nic_mac SLR2"] * 2,
+        "SLR2 u_frost_subsystem",
+        f"ANY {soc}",
+        f"MAC {mac}",
+    ]
+
+
+@pytest.mark.parametrize(
     "board,stages,split,arguments,error",
     [
         ("vcu118", "1", "0", ["-generic", "MEMORY_LINK_STAGES=1"], ""),
@@ -4105,6 +4355,9 @@ def cluster_check_procedures(tmp_path_factory: pytest.TempPathFactory) -> Path:
         (3, "registered", "registered=50 receive_lut=13", ""),
         (2, "boundary_registers", "transmit_registers=63 receive_registers=50", ""),
         (2, "merged_payload", "registered=48 receive_lut=13", ""),
+        # A fabric LUT that drives a link register joins the links' region.
+        (2, "fabric_lut_into_link", "registered=50 receive_lut=13", ""),
+        (3, "fabric_lut_into_link", "registered=50 receive_lut=13", ""),
         # Global buffers and the vector unit's own crossings never fail.
         (2, "buffered_reset", "report_only global=1 vector=0", ""),
         (2, "vector", "report_only global=0 vector=2", ""),
@@ -4222,6 +4475,8 @@ def cluster_check_procedures(tmp_path_factory: pytest.TempPathFactory) -> Path:
         # The crossing runs in the link's direction.
         (3, "reverse_valid", "", "link_c has no registered valid crossing"),
         (2, "reversed_events", "", "link_events has no registered payload crossing"),
+        (2, "cluster_cell_outside", "", "1 cells outside pblock_cluster_slr1"),
+        (2, "fabric_cell_outside", "", "1 cells outside SLR2"),
         # A folded event link's payload crosses from the first stage of a lane
         # into the next, on the sending and receiving sides.
         (2, "same_stage_event", "", "link_events needs a registered payload crossing"),
@@ -4759,7 +5014,9 @@ def test_vcu118_button_exception_selects_the_cleared_registers() -> None:
     ]
     registers = {name.removesuffix("_reg*/CLR") for name in selected}
     assert registers <= cleared.keys()
-    # The button and the clock's lock drive this clear without a register.
+    # Without RVY, the button and clock lock drive this clear directly.
+    # RVY clears the calibration samples on the synchronized release path.
+    assert cleared["mem_ok_synchronizer"] == "cpu_clock_locked"
     assert "assign cpu_side_aresetn = cpu_clock_locked && !cpu_reset;" in top
     assert {
         register for register, clear in cleared.items() if clear == "cpu_side_aresetn"
@@ -5750,7 +6007,7 @@ def test_vcu118_default_build_inputs(
         hashlib.sha256(
             (REPO_ROOT / "boards/vcu118/constr/vcu118.xdc").read_bytes()
         ).hexdigest()
-        == "ef2604f01ae26cc5040ae200c80d3351b0e258b3484bd853ca20d5607fdd683d"
+        == "189d5e96cd9b8bdad6b129be2c2e59740e1e1acc6d893836fd1b32cfa9098576"
     )
     assert (
         hashlib.sha256(
@@ -10835,9 +11092,17 @@ proc get_clocks {option pin} {
     return [dict get {raw/C cpu divided_clock_by_4 div4} $pin]
 }
 proc get_ports {port} {return $port}
-proc set_false_path {args} {}
+proc set_false_path {kind source to pins} {
+    if {$::env(FROST_RVY) && $::board eq "vcu118"} {
+        if {$to ne "-to" || [llength $pins] != 16 || ![string match h0/CLR [lindex $pins 0]]} {
+            error "Incorrect hold exception $pins"
+        }
+        lappend ::async $source
+    }
+}
 proc get_pins {args} {
     if {$args eq "u_clock_gen/u_mmcm/LOCKED"} {return $args}
+    if {$args eq "gen_real_ddr.ddr_subsystem/ddr_subsys_i/ui_reset"} {return ui_reset}
     set cells [lindex $args end-2]
     switch -- [lindex $args end] {
         {REF_PIN_NAME =~ "o_controls[*]"} {return {gate0 gate1 gate2 gate3 gate4}}
@@ -10918,10 +11183,15 @@ proc get_timing_paths {args} {
     }
     return [lmap pin $sinks {timing_path $pin}]
 }
-foreach board {x3 vcu118} {
+foreach {board ::env(FROST_RVY)} {x3 0 vcu118 0 vcu118 1} {
+    set async {}
     foreach stage {link opt final} {
         array unset checked
         frost_ddr::check $board $stage
+        if {$::env(FROST_RVY) && ([lsort $async] ne {cpu_reset u_clock_gen/u_mmcm/LOCKED ui_reset} ||
+            [llength $checked(div4,max)] != 15 || [llength $checked(cpu,min)] == 0)} {
+            error "Incomplete VCU118 reset checks"
+        }
         foreach {source sinks} [list \
             raw s0/D s0 s1/D s1 {dist0/D dist1/D} dist0 {a/D b/D c/D} dist1 $enables
         ] {

@@ -30,6 +30,55 @@
 /* basic helpers                                                             */
 /* ------------------------------------------------------------------------- */
 
+#ifdef __CHERI_PURE_CAPABILITY__
+/* RVY purecap build: mmio.h derives a register's capability from the root at
+ * every access, two capability loads and three capability instructions that
+ * the access waits for. Every byte reads the status register and writes the
+ * data register, so their capabilities are derived once and kept.
+ *
+ * With the capabilities kept, uart_putchar's body is larger than the integer
+ * build's. A program built for size (-Os, which defines __OPTIMIZE_SIZE__:
+ * the boot ROM and the FSBL, read from SPI flash at about 180 cycles a byte)
+ * calls it; any other program may inline it at each of uart_printf's call
+ * sites, which prints faster. */
+#ifdef __OPTIMIZE_SIZE__
+#define UART_PUTCHAR_ATTR __attribute__((noinline))
+#else
+#define UART_PUTCHAR_ATTR
+#endif
+static volatile uint8_t *uart_tx_reg;
+static volatile mmio_u32_t *uart_tx_status_reg;
+
+static void uart_tx_regs_derive(void)
+{
+    uart_tx_reg = &UART_TX;
+    uart_tx_status_reg = &UART_TX_STATUS;
+}
+
+UART_PUTCHAR_ATTR void uart_putchar(char c)
+{
+    if (!uart_tx_reg)
+        uart_tx_regs_derive();
+    volatile uint8_t *tx = uart_tx_reg;
+    volatile mmio_u32_t *status = uart_tx_status_reg;
+    /* Send CR before LF for terminals that expect CR+LF line endings */
+    if (c == '\n') {
+        while (!(*status & 1))
+            ;
+        *tx = (uint8_t) '\r';
+    }
+    while (!(*status & 1))
+        ;
+    *tx = (uint8_t) c;
+}
+
+int uart_tx_ready(void)
+{
+    if (!uart_tx_reg)
+        uart_tx_regs_derive();
+    return (*uart_tx_status_reg & 1) != 0;
+}
+#else
 void uart_putchar(char c)
 {
     /* Send CR before LF for terminals that expect CR+LF line endings */
@@ -47,6 +96,7 @@ int uart_tx_ready(void)
 {
     return (UART_TX_STATUS & 1) != 0;
 }
+#endif
 
 void uart_puts(const char *s)
 {

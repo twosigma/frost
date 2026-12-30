@@ -26,6 +26,7 @@ from cocotb_tests.integration.test_cpu_top import (
     System,
     addi,
     load,
+    pointers,
     store,
     trap_program,
 )
@@ -51,7 +52,8 @@ def _put_word(mem: dict[int, int], addr: int, val: int) -> None:
 async def unmapped_device_store_faults_without_an_axi_transaction(dut: Any) -> None:
     """Trap an untranslated store outside configured Device regions before AXI."""
     s = System(dut)
-    fault_pc = trap_program(s, [0x40100237, store(0, 4, 0, 2)]) + 4
+    body = [0x40100237] + pointers(4)
+    fault_pc = trap_program(s, body + [store(0, 4, 0, 2)]) + 4 * len(body)
     await s.reset()
     await s.until_write(0x40000020)
     values = {addr: value for _, addr, value in s.effects}

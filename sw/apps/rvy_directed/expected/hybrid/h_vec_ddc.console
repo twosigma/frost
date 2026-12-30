@@ -1,0 +1,125 @@
+h_vec_ddc: integer-pointer-mode vector accesses under ddc
+  PASS: vlenb
+  PASS: vle64.v, exact bounds: no trap
+  PASS: vle64.v, exact bounds: data
+  PASS: vle64.v, element 3 out: cause
+  PASS: vle64.v, element 3 out: tval
+  PASS: vle64.v, element 3 out: mepc
+  PASS: vle64.v, element 3 out: vstart
+  PASS: vle64.v, element 3 out: data
+  PASS: vlse64.v, element 3 out: cause
+  PASS: vlse64.v, element 3 out: tval
+  PASS: vlse64.v, element 3 out: mepc
+  PASS: vlse64.v, element 3 out: vstart
+  PASS: vluxei64.v, element 3 out: cause
+  PASS: vluxei64.v, element 3 out: tval
+  PASS: vluxei64.v, element 3 out: mepc
+  PASS: vluxei64.v, element 3 out: vstart
+  PASS: vl1re64.v, element 3 out: cause
+  PASS: vl1re64.v, element 3 out: tval
+  PASS: vl1re64.v, element 3 out: mepc
+  PASS: vl1re64.v, element 3 out: vstart
+  PASS: vlseg2e64.v, segment 1 field 1 out: cause
+  PASS: vlseg2e64.v, segment 1 field 1 out: tval
+  PASS: vlseg2e64.v, segment 1 field 1 out: mepc
+  PASS: vlseg2e64.v, segment 1 field 1 out: vstart
+  PASS: vle64ff.v, element 3 out: no trap
+  PASS: vle64ff.v, element 3 out: vl
+  PASS: vlm.v, byte 3 out: cause
+  PASS: vlm.v, byte 3 out: tval
+  PASS: vlm.v, byte 3 out: mepc
+  PASS: vlm.v, byte 3 out: vstart
+  PASS: vse64.v, element 3 out: cause
+  PASS: vse64.v, element 3 out: tval
+  PASS: vse64.v, element 3 out: mepc
+  PASS: vse64.v, element 3 out: vstart
+  PASS: vse64.v, element 3 out: memory
+  PASS: vsse64.v, element 3 out: cause
+  PASS: vsse64.v, element 3 out: tval
+  PASS: vsse64.v, element 3 out: mepc
+  PASS: vsse64.v, element 3 out: vstart
+  PASS: vsoxei64.v, element 3 out: cause
+  PASS: vsoxei64.v, element 3 out: tval
+  PASS: vsoxei64.v, element 3 out: mepc
+  PASS: vsoxei64.v, element 3 out: vstart
+  PASS: vs1r.v, byte 24 out: cause
+  PASS: vs1r.v, byte 24 out: tval
+  PASS: vs1r.v, byte 24 out: mepc
+  PASS: vs1r.v, byte 24 out: vstart
+  PASS: vse64.v, exact bounds: no trap
+  PASS: vse64.v, exact bounds: memory
+  PASS: vle64.v, ddc without R: cause
+  PASS: vle64.v, ddc without R: tval
+  PASS: vle64.v, ddc without R: mepc
+  PASS: vle64.v, ddc without R: vstart
+  PASS: vse64.v, ddc without R: no trap
+  PASS: vse64.v, ddc without W: cause
+  PASS: vse64.v, ddc without W: tval
+  PASS: vse64.v, ddc without W: mepc
+  PASS: vse64.v, ddc without W: vstart
+  PASS: vle64.v, null ddc: cause
+  PASS: vle64.v, null ddc: tval
+  PASS: vle64.v, null ddc: mepc
+  PASS: vle64.v, null ddc: vstart
+  PASS: vse64.v, sealed ddc: cause
+  PASS: vse64.v, sealed ddc: tval
+  PASS: vse64.v, sealed ddc: mepc
+  PASS: vse64.v, sealed ddc: vstart
+  PASS: vle64.v, vl = 0, null ddc: no trap
+  PASS: vse64.v, element 3 out and masked off: no trap
+  PASS: vle64.v, rs1 a narrow capability without R: no trap
+  PASS: vle64.v, rs1 a narrow capability without R: vstart
+  PASS: vle64.v, rs1 the root, ddc narrow: cause
+  PASS: vle64.v, rs1 the root, ddc narrow: tval
+  PASS: vle64.v, rs1 the root, ddc narrow: mepc
+  PASS: vle64.v, rs1 the root, ddc narrow: vstart
+  PASS: vse64.v, rs1 a capability, null ddc: cause
+  PASS: vse64.v, rs1 a capability, null ddc: tval
+  PASS: vse64.v, rs1 a capability, null ddc: mepc
+  PASS: vse64.v, rs1 a capability, null ddc: vstart
+  PASS: vle64.v from x0: no trap
+  PASS: vle64.v from x0: vstart
+  PASS: vle64.v from x0: data
+  PASS: vluxei64.v from x0: no trap
+  PASS: vluxei64.v from x0: vstart
+  PASS: vluxei64.v from x0: data
+  PASS: vlse64.v from x0: no trap
+  PASS: vlse64.v from x0: vstart
+  PASS: vlse64.v from x0: data
+  PASS: vluxei64.v from x0, whole addresses: no trap
+  PASS: vluxei64.v from x0, whole addresses: vstart
+  PASS: vluxei64.v from x0, whole addresses: data
+  PASS: vle64.v from x0, ddc without address 0: cause
+  PASS: vle64.v from x0, ddc without address 0: tval
+  PASS: vle64.v from x0, ddc without address 0: mepc
+  PASS: vle64.v from x0, ddc without address 0: vstart
+  PASS: vse64.v to x0, ddc without address 0: cause
+  PASS: vse64.v to x0, ddc without address 0: tval
+  PASS: vse64.v to x0, ddc without address 0: mepc
+  PASS: vse64.v to x0, ddc without address 0: vstart
+  PASS: vs1r.v to x0, ddc without address 0: cause
+  PASS: vs1r.v to x0, ddc without address 0: tval
+  PASS: vs1r.v to x0, ddc without address 0: mepc
+  PASS: vs1r.v to x0, ddc without address 0: vstart
+  PASS: vlseg2e64.v from x0, ddc without address 0: cause
+  PASS: vlseg2e64.v from x0, ddc without address 0: tval
+  PASS: vlseg2e64.v from x0, ddc without address 0: mepc
+  PASS: vlseg2e64.v from x0, ddc without address 0: vstart
+  PASS: vle64ff.v from x0, ddc without address 0: cause
+  PASS: vle64ff.v from x0, ddc without address 0: tval
+  PASS: vle64ff.v from x0, ddc without address 0: mepc
+  PASS: vle64ff.v from x0, ddc without address 0: vstart
+  PASS: vse8.v: tag
+  PASS: vse8.v: the next granule's tag
+  PASS: vle64.v before the repair: cause
+  PASS: vle64.v restarted, ddc only element 3: no trap
+  PASS: vle64.v restarted: data
+  PASS: low RAM: vle32.v, element 5 out: cause
+  PASS: low RAM: vle32.v, element 5 out: tval
+  PASS: low RAM: vle32.v, element 5 out: mepc
+  PASS: low RAM: vle32.v, element 5 out: vstart
+  PASS: low RAM: vse32.v, element 5 out: cause
+  PASS: low RAM: vse32.v, element 5 out: tval
+  PASS: low RAM: vse32.v, element 5 out: mepc
+  PASS: low RAM: vse32.v, element 5 out: vstart
+<<PASS>>

@@ -22,3 +22,16 @@ FROST_XLEN_PREFIX  := rv64
 FROST_INT_ABI      := lp64
 FROST_FP_ABI       := lp64d
 FROST_LD_EMULATION := elf64lriscv
+
+# The DDR layout of the design a build is for (the capability tag table of an
+# RVY design), shared by common builds, assembler-only builds and suites.
+include $(dir $(lastword $(MAKEFILE_LIST)))ddr_layout.mk
+
+# RVY purecap build (FROST_PURECAP=1, see purecap.mk): RV64Y with M, A and the
+# compressed subset that RV64Y keeps, capability levels (Zylg), no hybrid mode.
+FROST_PURECAP_ARCH := rv64ymac_zicsr_zifencei_zylg
+FROST_PURECAP_ABI  := l64pc128
+# The same with F and D, for programs that use the floating-point registers
+# (FROST_PURECAP_FP=1). RV64Y has no Zcd.
+FROST_PURECAP_FP_ARCH := rv64ymafdc_zicsr_zifencei_zylg
+FROST_PURECAP_FP_ABI  := l64pc128d

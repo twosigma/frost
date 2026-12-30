@@ -127,8 +127,8 @@ DRIFT = {
         "localparam int unsigned Blocks = VLEN / 32;",
     ),
     "region_end": replace(
-        "ov_complete.value = riscv_pkg::FLEN'(ov_res_q);",
-        "ov_complete.value = riscv_pkg::FLEN'(ov_res_q + 64'd1);",
+        "ov_complete.value = riscv_pkg::ValW'(ov_res_q);",
+        "ov_complete.value = riscv_pkg::ValW'(ov_res_q + 64'd1);",
     ),
     "attribute": replace('(* keep = "true" *) logic ov_hazard;', "logic ov_hazard;"),
     "hazard_term": replace(

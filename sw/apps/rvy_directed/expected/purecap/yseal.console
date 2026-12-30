@@ -1,0 +1,52 @@
+yseal: YSEALE YUNSEALS YBLD YSS YEQ
+  PASS: yseale tag
+  PASS: yseale type
+  PASS: yseale address
+  PASS: yseale of a sealed capability: tag clear
+  PASS: yseale of a sealed capability: still sealed
+  PASS: yseale untagged: tag clear
+  PASS: yseale untagged: sealed
+  PASS: yseale malformed: tag clear
+  PASS: jal link is sealed
+  PASS: jal link tag
+  PASS: yunseals by the root: tag
+  PASS: yunseals by the root: unsealed
+  PASS: yunseals gives back the original
+  PASS: yunseals by an equal capability
+  PASS: yunseals of an unsealed capability: tag clear
+  PASS: yunseals by a sealed authority: tag clear
+  PASS: yunseals by a smaller authority: tag clear
+  PASS: yunseals by a smaller authority: unsealed anyway
+  PASS: yunseals by an authority with fewer permissions: tag clear
+  PASS: yunseals by an untagged authority: tag clear
+  PASS: ybld from the root: tag
+  PASS: ybld gives the original
+  PASS: ybld from an equal authority
+  PASS: ybld bounds beyond the authority: tag clear
+  PASS: ybld failed: rs2 bits kept
+  PASS: ybld permissions beyond the authority: tag clear
+  PASS: ybld level above the authority: tag clear
+  PASS: ybld sealed authority: tag clear
+  PASS: ybld untagged authority: tag clear
+  PASS: ybld malformed bits: tag clear
+  PASS: ybld sealed bits: tag
+  PASS: ybld sealed bits: sealed
+  PASS: ybld tagged rs2
+  PASS: yss root contains bounded
+  PASS: yss bounded does not contain root
+  PASS: yss reflexive
+  PASS: yss tags differ
+  PASS: yss both untagged
+  PASS: yss fewer permissions is a subset
+  PASS: yss more permissions is not
+  PASS: yss lower level is a subset
+  PASS: yss higher level is not
+  PASS: yss ignores the address
+  PASS: yss ignores the seal
+  PASS: yss malformed
+  PASS: yeq equal
+  PASS: yeq tags differ
+  PASS: yeq addresses differ
+  PASS: yeq levels differ
+  PASS: yeq null null
+<<PASS>>

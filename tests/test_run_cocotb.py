@@ -162,6 +162,46 @@ class CocotbRunConfig:
     unit_shard: str | None = None
 
 
+def rvy_design_profile(verilator_args: Iterable[str]) -> str:
+    """Return the RVY build profile the Verilator arguments select.
+
+    The profile is rvy0 without RVY, purecap with FROST_RVY defined as 1, and
+    hybrid with FROST_RVY_HYBRID defined as 1 as well (+define+NAME=1 or
+    -DNAME=1); the last definition of each wins, as it does in Verilator.
+    FROST_RVY_HYBRID defined otherwise, or without RVY, does not build
+    (cpu_top stops), so it raises ValueError.
+    """
+    values: dict[str, str] = {}
+    for argument in verilator_args:
+        if argument.startswith("+define+"):
+            definitions = argument.split("+")[2:]
+        elif argument.startswith("-D"):
+            definitions = [argument[2:]]
+        else:
+            continue
+        for definition in definitions:
+            name, _, value = definition.partition("=")
+            if name in ("FROST_RVY", "FROST_RVY_HYBRID"):
+                values[name] = value
+    rvy = values.get("FROST_RVY") == "1"
+    if "FROST_RVY_HYBRID" not in values:
+        return "purecap" if rvy else "rvy0"
+    if values["FROST_RVY_HYBRID"] != "1":
+        raise ValueError("define FROST_RVY_HYBRID as 1, or leave it undefined")
+    if not rvy:
+        raise ValueError("FROST_RVY_HYBRID=1 needs FROST_RVY=1")
+    return "hybrid"
+
+
+def rvy_design_enabled(verilator_args: Iterable[str]) -> bool:
+    """Return whether the Verilator arguments select an RVY build.
+
+    RVY is on exactly when FROST_RVY is defined as 1 (+define+FROST_RVY=1 or
+    -DFROST_RVY=1), purecap or hybrid (rvy_design_profile).
+    """
+    return rvy_design_profile(verilator_args) != "rvy0"
+
+
 # FROST_COVERAGE=1 builds simulations with line and branch coverage and the cover
 # points. FROST_COVERAGE_TOGGLE selects full or control toggle coverage
 # (tests/Makefile). Each run writes its own file, named after the test, to
@@ -585,7 +625,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.integration.test_platform_dma_reset",
             hdl_toplevel_module="platform_top",
             description=(
-                f"Boot SRAM fence ordering and core reset at coherent DMA read and write completion with {mode} clocks"
+                f"Boot SRAM fence ordering and aligned core and RVY tag resets at coherent DMA read and write completion with {mode} clocks"
                 + (" and DDR-only reset between clock edges" if period_ps else "")
                 + (" using the hardware cache initialization walk" if not fast else "")
             ),
@@ -918,12 +958,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             app_name="pa_width_test",
             nic_mac_clocks=False,
             description=(
-                f"Bare CPU last-line data, low alias and code at {1 << (bits - 30)} GiB"
-                + (
-                    " with a first-invalid-address load fault"
-                    if 31 <= bits <= 35
-                    else ""
-                )
+                f"Bare CPU last usable line, low alias and code at {1 << (bits - 30)} GiB"
+                + (" with a raw DDR end load fault" if 31 <= bits <= 35 else "")
             ),
             include_in_pytest=False,
             extra_env=(
@@ -948,7 +984,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             app_name="pa_vm_fetch_test",
             nic_mac_clocks=False,
             description=(
-                f"Sv39 fetch of distinct low and final-page code at {1 << (bits - 30)} GiB"
+                f"Sv39 fetch of distinct low and last usable page code at {1 << (bits - 30)} GiB"
             ),
             include_in_pytest=False,
             extra_env=(("EXTRA_CFLAGS", f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}"),),
@@ -967,7 +1003,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             app_name="pa_dma_test",
             nic_mac_clocks=False,
             description=(
-                f"Full-top coherent DMA at the {1 << (bits - 30)} GiB DDR aperture edge"
+                f"Full-top coherent DMA at the {1 << (bits - 30)} GiB DDR data edge"
             ),
             include_in_pytest=False,
             extra_env=(("EXTRA_CFLAGS", f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}"),),
@@ -2160,6 +2196,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Sstvala: mtval/stval hold the faulting instruction bits for every "
             "illegal-instruction source in M, S and U, delegated and not"
         ),
+        # The integer build ends at 0.42 million cycles a run. The RVY
+        # purecap build prints its 190 result lines at nearly twice the
+        # cycles a byte and had 160 printed at 0.5 million.
+        extra_env=(("COCOTB_MAX_CYCLES", "1000000"),),
     ),
     "sstvala_fault_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -3280,6 +3320,20 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         extra_env=(("COCOTB_MAX_CYCLES", "3000000"),),
         verilator_extra_args=("--assert", "-GL2_LINE_BYTES=32"),
     ),
+    "rvy_inva_jump": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="rvy_inva_jump",
+        nic_mac_clocks=False,
+        description=(
+            "Check noncanonical Sv39 transfers, Bare access faults and fetch "
+            "at capability bounds in the hybrid build."
+        ),
+        include_in_pytest=False,
+        rerun_after_reset=False,
+        extra_env=(("COCOTB_MAX_CYCLES", "3000000"), ("FROST_PURECAP", "0")),
+        verilator_extra_args=("--assert",),
+    ),
     "svpbmt_cmo_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
@@ -3529,7 +3583,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             app_name="vm_test",
             nic_mac_clocks=False,
             description=(
-                f"Sv39 final-word access and DDR-end walker fault at {1 << (bits - 30)} GiB"
+                f"Sv39 last usable word and raw DDR-end walker fault at {1 << (bits - 30)} GiB"
             ),
             required_cases=("test_real_program",),
             include_in_pytest=False,
@@ -3651,6 +3705,21 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "virtual memory, and device ordering"
         ),
         verilator_extra_args=("../verif/cocotb_tests/debug_progbuf.vlt",),
+    ),
+    # RVY builds only (FROST_VERILATOR_EXTRA_ARGS=+define+FROST_RVY=1): without
+    # RVY the module has one test that says so and passes. The bench makes no
+    # memory access and does not depend on the program, which an RVY build
+    # builds as purecap code: hello_world builds that way, debug_target (whose
+    # landmarks the other debug benches need) does not.
+    "debug_rvy_test": CocotbRunConfig(
+        python_test_module="cocotb_tests.debug.test_debug_rvy",
+        hdl_toplevel_module="frost",
+        app_name="hello_world",
+        description=(
+            "RVY: capability-wide abstract access to registers, dpc and capability CSRs"
+        ),
+        include_in_pytest=False,
+        rerun_after_reset=False,
     ),
     "debug_openocd_test": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_debug_openocd",
@@ -5070,7 +5139,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "cocotb_tests.tomasulo.reorder_buffer.test_rob_link_value_ram"
             ),
             hdl_toplevel_module="rob_link_value_ram",
-            description="Shared-link reads across allocation, staged drain and CDB collisions",
+            description="Shared-link reads across row reuse, staged drain and CDB collisions",
             verilator_extra_args=(f"-GONEHOT_READ={onehot}",),
         )
         for name, onehot in (
@@ -5094,7 +5163,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="reorder_buffer",
         description=(
             "Reorder-buffer allocation, ordered retirement on both ports, "
-            "flush survivors and tag reuse"
+            "call links, flush survivors and tag reuse"
         ),
     ),
     "register_alias_table": CocotbRunConfig(
@@ -5135,7 +5204,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "rs_reserve_one": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.reservation_station.test_reserve_one",
         hdl_toplevel_module="reservation_station",
-        description="MEM_RS capacity after two-wide dispatch with a one-row reserve",
+        description=(
+            "MEM_RS capacity with a one-row reserve and the RVY range check "
+            "request for resident and bypassed authorities"
+        ),
         unit_shard="f",
         # Match u_mem_rs with early load wakeup, changing just the reserve.
         verilator_extra_args=(
@@ -5178,7 +5250,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.tomasulo.reservation_station.test_rs_issue2_shamt",
         hdl_toplevel_module="reservation_station",
         description=(
-            "Primary opcodes and second-issue shift amounts stay with their packets "
+            "Primary opcodes and registered shift amounts stay with their packets "
             "through stalls and recovery"
         ),
         verilator_extra_args=(
@@ -5281,7 +5353,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "load_queue_sq_forward": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.load_queue.test_load_queue",
         hdl_toplevel_module="load_queue",
-        description="Load-queue behavior with store-to-load forwarding enabled for every integer size, lane and extension",
+        description=(
+            "Load-queue forwarding for every integer size, lane and extension, "
+            "coincident RVY replies with different load permissions, and a refused load "
+            "waiting for a store to drain"
+        ),
         verilator_extra_args=("-GENABLE_SQ_FORWARD_FAST_PATH=1",),
         extra_env=(("FROST_TEST_SQ_FORWARD_FAST_PATH", "1"),),
     ),
@@ -5320,8 +5396,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         f"lq_l0_cache_{depth}": CocotbRunConfig(
             python_test_module="cocotb_tests.tomasulo.load_queue.test_lq_l0_cache",
             hdl_toplevel_module="lq_l0_cache",
-            description=f"{depth}-entry hashed-index L0 load-cache data, coherence and cbo.zero block "
-            "invalidation",
+            description=f"{depth}-entry hashed L0 load cache, coherence and block invalidation "
+            "by cbo.zero and AMOSWAP.Y",
             verilator_extra_args=(f"-GDEPTH={depth}",),
             extra_env=(("FROST_TEST_L0_DEPTH", str(depth)),),
         )
@@ -5331,7 +5407,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         f"lq_l0_cache_{depth}_defer": CocotbRunConfig(
             python_test_module="cocotb_tests.tomasulo.load_queue.test_lq_l0_cache",
             hdl_toplevel_module="lq_l0_cache",
-            description=f"{depth}-entry hashed L0 load cache with the deferred store write",
+            description=f"{depth}-entry hashed L0 load cache with the deferred store write "
+            "and block invalidation by cbo.zero and AMOSWAP.Y",
             verilator_extra_args=(f"-GDEPTH={depth}", "-GSTORE_DEFER=1"),
             extra_env=(
                 ("FROST_TEST_L0_DEPTH", str(depth)),
@@ -5366,8 +5443,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "store_queue": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.store_queue.test_store_queue",
         hdl_toplevel_module="store_queue",
-        description="Store-queue allocation, rejection at capacity and refill with "
-        "byte checks, concurrent address updates, forwarding, "
+        description="Store-queue cold reset, allocation, rejection at capacity and refill with "
+        "byte and capability granule checks, concurrent address updates, forwarded lanes, "
         "tag reuse, pipelined committed writes, drain, recovery, "
         "and scalar/Zicbom ordering against vector memory across Svpbmt aliases",
     ),
@@ -5377,7 +5454,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="Post-commit write buffer byte reuse, merging, overlapping and delayed "
         "drains, aged drain under load pressure, SQ cursor priority, forwarding, the beat "
         "sets for the load queue's exclusion check and per-byte order against a byte model, "
-        "including overlapping hot beats through refill",
+        "including overlapping hot beats through refill. "
+        "A stalled L1D exercises the ordinary store stream's drain deadline.",
         verilator_extra_args=("--assert",),
     ),
     "store_queue_axi": CocotbRunConfig(
@@ -6565,6 +6643,39 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         )
         for vlen in (128, 256, 512)
     },
+    # RVY builds only (FROST_VERILATOR_EXTRA_ARGS=+define+FROST_RVY=1): the head
+    # checks no capability without it.
+    **{
+        f"vec_head_mmu_rvy_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.vector.test_vec_head_mmu_rvy",
+            hdl_toplevel_module="vec_head_mmu",
+            description=(
+                "RVY: the vector head's capability check of every form against a model: "
+                "refusal at the first, a middle and the last element, inactive elements, "
+                "whole segments and their first refused field, sector groups, prepared "
+                "spans, translation, the frame and rights of a page that a later "
+                "instruction uses again, tiles that end at the bound, cross a page, "
+                "resume at vstart or run as one span, and ddc in Integer Pointer Mode, "
+                f"at VLEN {vlen}"
+            ),
+            verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
+            include_in_pytest=False,
+        )
+        for vlen in (128, 256, 512)
+    },
+    **{
+        f"vec_head_mmu_rvy_stride_span_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.vector.test_vec_head_mmu_rvy",
+            hdl_toplevel_module="vec_head_mmu",
+            description=(
+                "RVY: the vector head's capability check with page-local stride-8 word "
+                f"loads as one span, at VLEN {vlen}"
+            ),
+            verilator_extra_args=("--assert", f"-GVLEN={vlen}", "-GSTRIDE_SPAN=1"),
+            include_in_pytest=False,
+        )
+        for vlen in (128, 256, 512)
+    },
     "vec_vmt": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_vmt",
         hdl_toplevel_module="vec_vmt",
@@ -7386,7 +7497,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "coherent_cpu_faults": CocotbRunConfig(
         python_test_module="cocotb_tests.integration.test_coherent_cpu_faults",
         hdl_toplevel_module="cpu_top",
-        description="Coherent atomic faults, exactly-once IO loads and replayable NC memory "
+        description="Coherent atomic faults, RVY tags on L1D way reuse, exactly-once IO loads and replayable NC memory "
         "loads across interrupts and debug entry, parked-hart DMA service and reset, and the "
         "access fault of a store through an NC leaf that names the DDR alias window.",
         verilator_extra_args=(
@@ -7428,10 +7539,12 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "With MOV_LOAD_STEER, an LD paired behind ADD rd,x0,rs on its base rd "
             "reads rs, native and compressed, and other pairs do not; the steered LD "
             "takes a buffered or queued store's bytes, waits on a younger partial "
-            "store and restarts after a DMA write, and its read index clears in reset"
+            "store and restarts after a DMA write, and its read index clears in reset. "
+            "Hybrid builds also check that steering stops in capability pointer mode"
         ),
         required_cases=(
             "steered_base_and_refusals",
+            "pair_after_flush",
             "write_buffer_forwards_to_steered_load",
             "partial_store_blocks_steered_load",
             "low_store_forwards_to_steered_load",
@@ -7530,6 +7643,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         required_cases=(
             "vector_read_l2_prefetch_training_and_age_rearm",
             "vector_prefetch_ddr_top_aperture_clamp",
+            "vector_prefetch_stream_ends_with_cached_memory",
             "combo_prefetch_dma_l0store_write_overlap_race",
         ),
         verilator_extra_args=(
@@ -7598,7 +7712,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="coherence_store_buffer",
         description=(
             "Ordered combining records, byte and word masks, bounded contributors, "
-            "delayed credit for scattered stores after a miss, full-depth streams and reset"
+            "delayed credit for scattered stores after a miss, full-depth streams, "
+            "RVY tag changes during promotion and reset"
         ),
     ),
     "coherence_read_stream": CocotbRunConfig(
@@ -7770,7 +7885,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.cache.test_coherence_l1d",
         hdl_toplevel_module="coherence_l1d",
         description=(
-            "Buffered stores, masked hits, merged-hit counts across read ID reuse, "
+            "Buffered stores, RVY tag changes on way reuse, masked hits, merged-hit counts across read ID reuse, "
             "fast load bursts beside confidence-gated store-miss deferral and full "
             "resident store buffers, lookup under store pressure, read turns, "
             "grants, probe invalidation during maintenance, queued AMO replies, "
@@ -8419,6 +8534,59 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ("FROST_TEST_ARRAY_WRITE_LATENCY", "5"),
         ),
     ),
+    "frost_tag_controller": CocotbRunConfig(
+        python_test_module="cocotb_tests.cache.test_frost_tag_controller",
+        hdl_toplevel_module="frost_tag_controller",
+        description=(
+            "RVY tag controller against a per-granule tag array: 1 MiB of memory, "
+            "four cache sets"
+        ),
+        unit_shard="f",
+        verilator_extra_args=(
+            "--assert",
+            "-GDDR_LOG2_BYTES=20",
+            "-GCACHE_SETS=4",
+            "-GROOT_WORD_BITS=8",
+        ),
+        extra_env=(("FROST_TEST_TAG_DDR_LOG2", "20"), ("FROST_TEST_TAG_SETS", "4")),
+    ),
+    "frost_tag_controller_reduced": CocotbRunConfig(
+        python_test_module="cocotb_tests.cache.test_frost_tag_controller",
+        hdl_toplevel_module="frost_tag_controller",
+        description=(
+            "RVY tag controller against a per-granule tag array, in the reduced "
+            "geometry of its proofs: four memory lines per tag line"
+        ),
+        unit_shard="f",
+        verilator_extra_args=(
+            "--assert",
+            "-GDDR_LOG2_BYTES=14",
+            "-GLINES_PER_TAG_LINE_LOG2=2",
+            "-GCACHE_SETS=4",
+            "-GROOT_WORD_BITS=8",
+        ),
+        extra_env=(
+            ("FROST_TEST_TAG_DDR_LOG2", "14"),
+            ("FROST_TEST_TAG_SETS", "4"),
+            ("FROST_TEST_TAG_POS_BITS", "2"),
+        ),
+    ),
+    "frost_tag_controller_1g": CocotbRunConfig(
+        python_test_module="cocotb_tests.cache.test_frost_tag_controller",
+        hdl_toplevel_module="frost_tag_controller",
+        description="RVY tag controller against a per-granule tag array: 1 GiB of memory",
+        unit_shard="f",
+        verilator_extra_args=("--assert", "-GDDR_LOG2_BYTES=30"),
+        extra_env=(("FROST_TEST_TAG_DDR_LOG2", "30"),),
+    ),
+    "frost_tag_controller_2g": CocotbRunConfig(
+        python_test_module="cocotb_tests.cache.test_frost_tag_controller",
+        hdl_toplevel_module="frost_tag_controller",
+        description="RVY tag controller against a per-granule tag array: 2 GiB of memory",
+        unit_shard="f",
+        verilator_extra_args=("--assert", "-GDDR_LOG2_BYTES=31"),
+        extra_env=(("FROST_TEST_TAG_DDR_LOG2", "31"),),
+    ),
     "coherence_home_array": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_coherence_home_array",
         hdl_toplevel_module="coherence_home_array",
@@ -8502,7 +8670,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="coherence_home",
         description=(
             "Independent completions, parallel way reads, dispatch-cycle lookup "
-            "offers, dirty recalls across hashed collisions, way pins, victim locks, "
+            "offers, dirty recalls across hashed collisions, RVY victim tags, way pins, victim locks, "
             "same-sector PutM retries and data order behind a stalled acknowledgement, "
             "prefetches under four-slot write-back pressure, grants forwarded from "
             "fills, CMO ordering between DMA readers, streaming placement under "
@@ -9513,7 +9681,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="bram_ownership_harness",
         description=(
             "JTAG writes to low BRAM wait for a CPU store held behind a stalled DDR "
-            "write address, write data or both"
+            "write address, write data or both, and with RVY for the last write response"
         ),
         required_cases=(
             *(f"test_store_lands_before_loader_writes/stall={n}" for n in range(5)),
@@ -9787,6 +9955,35 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         )
         for vlen in (128, 256, 512)
     },
+    "cpu_top_vec_capability_traps": CocotbRunConfig(
+        python_test_module="cocotb_tests.vector.test_vec_capability_traps",
+        hdl_toplevel_module="cpu_top",
+        description=(
+            "Zyhybrid, VLEN 256: a strided access that runs past ddc's bounds with "
+            "a timer interrupt between its elements, and in Debug Mode; tile loads "
+            "and stores that run past them, with the memory, registers and "
+            "capability tags they leave"
+        ),
+        required_cases=(
+            "interrupt_between_elements_then_capability_fault",
+            "capability_fault_in_debug_mode",
+            "tile_capability_fault_and_tags",
+        ),
+        verilator_extra_args=(
+            "--assert",
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-GENABLE_COHERENCE=1",
+            "-GENABLE_CACHED_TIER=1",
+            "-GCACHE_NORMAL_MEMORY=1",
+            "-GSIM_FAST_MAINT=1",
+            "-GL1_CACHE_BYTES=2048",
+            "-GL1I_CACHE_BYTES=2048",
+            "-GL2_CACHE_BYTES=4096",
+            "-GL2_PREFETCH=0",
+        ),
+        include_in_pytest=False,
+    ),
     "cpu_top_debug_vector": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_debug_vector",
         hdl_toplevel_module="cpu_top",
@@ -10100,6 +10297,39 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "a random run against a reference and high-PPN endpoint retries"
         ),
     ),
+    "flash_boot_fsbl": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="bootrom",
+        include_in_pytest=False,
+        rerun_after_reset=False,
+        description=(
+            "Boot lane, flash stage: from reset the boot ROM "
+            "reads the FSBL from a behavioural SPI flash, checks its CRC and "
+            "enters it"
+        ),
+        verilator_extra_args=(
+            # The boot controller exists in the VCU118 configuration only.
+            "-GENABLE_1G_ETH=1",
+            # A short baud divider: both stages wait for the transmitter to
+            # drain before they jump.
+            "-GCLK_FREQ_HZ=2000000",
+        ),
+        extra_env=(
+            ("FROST_SPI_FLASH_STAGES", "fsbl"),
+            (
+                "FROST_UART_SUCCESS_MARKER",
+                "FSBL CRC-32 verified|FROST 2nd-Stage Bootloader",
+            ),
+            ("FROST_UART_FAIL_TEXT", "HALT:"),
+            # The integer chain passes at 0.86 million cycles. The purecap
+            # FSBL is twice the size (9,600 bytes against 4,496), and its
+            # load alone ends at 1.23 million cycles; its byte-wise CRC
+            # then needs about 0.6 million more. 2.2 million cycles fit a
+            # 40-minute lane at 1,000 to 1,250 cycles per second.
+            ("COCOTB_MAX_CYCLES", "2200000"),
+        ),
+    ),
     "soc_vcu118": CocotbRunConfig(
         python_test_module="cocotb_tests.axi.test_soc_vcu118",
         hdl_toplevel_module="soc_top",
@@ -10111,6 +10341,38 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "VCU118 NICs, SPI flash, executable SRAM and all five SoC interrupt "
             "sources in delegated direct and MSI modes"
+        ),
+    ),
+    "soc_bram_tags": CocotbRunConfig(
+        python_test_module="cocotb_tests.axi.test_soc_bram_tags",
+        hdl_toplevel_module="soc_top",
+        description=(
+            "RVY capability tags of the low block RAM, registered writes on both "
+            "ports, queued reads after a tag change, reset and refusal elsewhere"
+        ),
+        # Every case needs RVY; the two RVY jobs run it.
+        include_in_pytest=False,
+        verilator_extra_args=(
+            "-GENABLE_CACHED_TIER=1",
+            "-GUSE_BEHAVIORAL_DDR=0",
+            "--assert",
+        ),
+    ),
+    "soc_bram_tags_split_clock": CocotbRunConfig(
+        python_test_module="cocotb_tests.axi.test_soc_bram_tags",
+        hdl_toplevel_module="soc_top",
+        description="RVY tag clear across resets with separate CPU and SoC clocks: a second "
+        "reset in each phase of the first one's sweep and request",
+        include_in_pytest=False,
+        extra_env=(
+            ("COCOTB_TEST_FILTER", "split_clock_resets_clear_every_tag"),
+            ("FROST_SOC_SPLIT_CLOCK", "1"),
+        ),
+        verilator_extra_args=(
+            "-GASYNC_CPU_CLOCK=1",
+            "-GENABLE_CACHED_TIER=1",
+            "-GUSE_BEHAVIORAL_DDR=0",
+            "--assert",
         ),
     ),
     "soc_axil": CocotbRunConfig(
@@ -10170,7 +10432,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="soc_top",
         description=(
             "Two external AXI4 DMA ports (4-bit IDs) with internal DMA contention and "
-            "low BRAM exclusion, "
+            "low BRAM exclusion, DMA and NIC rejection at the DDR data limit, "
             "exported external MAC AXI4-Stream/ready-bit isolation, APLIC source 2 "
             "sharing with 1G NIC, and external 16 KiB AXI4-Lite window on soc_top "
             "including full-width read cancellation after external acceptance"
@@ -10207,6 +10469,21 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="FROST AXI decode, READY isolation, W before AW, narrow lanes, "
         "DDR reset cancellation, reordered fill and write-back IDs, fill progress, "
         "local read order, throughput, errors and stalls",
+    ),
+    "soc_axi_slave_rvy": CocotbRunConfig(
+        python_test_module="cocotb_tests.cache.test_soc_axi_slave",
+        hdl_toplevel_module="soc_axi_slave",
+        verilator_extra_args=(
+            "--assert",
+            "-GLOCAL_USER_ENABLE=1",
+            "-GRVY=1",
+            "-GUSER_BITS=4",
+            '"-GLOCAL_CAP_BYTES=64\'h40000"',
+        ),
+        extra_env=(("FROST_AXI_SLAVE_TAGS", "1"),),
+        include_in_pytest=False,
+        description="FROST AXI decode with capability tags: a held write beat keeps its "
+        "upper dword, strobes and tags while the next beat is offered",
     ),
     "cpu_memory_fabric": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_cpu_memory_fabric",
@@ -10245,6 +10522,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "frost_cluster_memory": CocotbRunConfig(
         python_test_module=(
             "cocotb_tests.cache.test_frost_cluster_memory,"
+            "cocotb_tests.cache.test_cluster_write_back_error,"
             "cocotb_tests.cache.test_streaming_way_zero"
         ),
         hdl_toplevel_module="frost_cluster_memory",
@@ -10264,10 +10542,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GSIM_FAST_MAINT=1",
         ),
         description=(
-            "Production frost_cluster_memory fast D path, late write data across "
+            "Production frost_cluster_memory reset alignment, fast D path, late write data across "
             "hart/DMA/line-client transitions, alias drain, DMA at fatal stop, G/U routing, "
             "four-source C arbitration and payloads, "
-            "prefetcher training, split Device writes with delayed responses, and streaming DMA progress under rotating way-zero hits"
+            "prefetcher training, split Device writes with delayed responses, a refused write-back's fatal stop, and streaming DMA progress under rotating way-zero hits"
         ),
     ),
     "cpu_axi_master": CocotbRunConfig(
@@ -10277,6 +10555,31 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Unified CPU AXI master with per-request packet matching, independent "
             "backpressure, response errors, ID ownership and reset draining"
+        ),
+    ),
+    "cpu_axi_master_tag_clear": CocotbRunConfig(
+        python_test_module="cocotb_tests.cache.test_cpu_axi_master",
+        hdl_toplevel_module="cpu_axi_master",
+        unit_shard="f",
+        verilator_extra_args=(
+            "--assert",
+            "-GTAG_CLEAR=1",
+            "-GRVY=1",
+            "-GCTAG_IDS=32",
+            "-GUSER_BITS=4",
+        ),
+        extra_env=(
+            (
+                "COCOTB_TEST_FILTER",
+                "(tag_clear_orders_the_reset_epochs|tags_ride_wuser_and_reach_only_an_okay_cache_read"
+                "|a_stalled_tagged_read_keeps_its_tags)$",
+            ),
+            ("FROST_AXI_MASTER_TAG_CLEAR", "1"),
+        ),
+        description=(
+            "CPU AXI master's tag-clear handshake: after a reset the request waits "
+            "for the old epoch's responses and only their drain leaves before done; "
+            "with RVY also the line tags on the user bits"
         ),
     ),
     "cpu_uncached_adapter": CocotbRunConfig(
@@ -10568,7 +10871,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.test_vcu118_ddr_init_reset",
         hdl_toplevel_module="vcu118_frost",
         description=(
-            "VCU118 split writes at reset, ECC rescrub, calibration bounce at the release threshold "
+            "VCU118 split writes at reset, RVY UI reset, ECC rescrub, calibration bounce at the release threshold "
             "and DDR JTAG write drain across calibration loss, reset with stopped clocks and all four LEDs"
         ),
         verilator_extra_args=("-DFROST_DDR_CAPACITY_LOG2_BYTES=31", "--assert"),
@@ -10928,7 +11231,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="perf_csr_half_test_harness",
         description=(
             "RV64 CSR reset values, WARL masks, status views and zero-only counters, "
-            "performance CSR half reads and misa.X, HPM cache selector changes and "
+            "performance CSR half reads, misa.C and misa.X, HPM cache selector changes and "
             "inhibition, Sscofpmf filtering and concurrent writes on overflow, "
             "SRET attribution, privilege masks, "
             "snapshot carries and CSR writeback around retiring FP flags"
@@ -11084,6 +11387,22 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         extra_env=(("FROST_DDR_CAPACITY_LOG2_BYTES", "30"),),
         verilator_extra_args=("-DFROST_DDR_CAPACITY_LOG2_BYTES=30",),
     ),
+    # RVY builds (FROST_VERILATOR_EXTRA_ARGS=+define+FROST_RVY=1): with 1 GiB of
+    # DDR the tag table lies in DDR's only gigapage, so the superpage cases'
+    # gigapage needs more DDR. 4 GiB is the smallest larger DDR with the
+    # Svpbmt alias that the bench's NC and IO cases use (riscv_pkg).
+    "dmmu_rvy_4g": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_dmmu",
+        hdl_toplevel_module="dmmu",
+        description=(
+            "Sv39 at 4 GiB DDR with RVY gigapages, pending bounds checks, "
+            "page write permission before device faults and local RAM access "
+            "faults before stale read generations"
+        ),
+        include_in_pytest=False,
+        extra_env=(("FROST_DDR_CAPACITY_LOG2_BYTES", "32"),),
+        verilator_extra_args=("-DFROST_DDR_CAPACITY_LOG2_BYTES=32",),
+    ),
     "immu": CocotbRunConfig(
         python_test_module="cocotb_tests.if_stage.test_immu",
         hdl_toplevel_module="immu_test_harness",
@@ -11205,6 +11524,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="pd_stage",
         description="Instruction predecode, target and fall-through pairs, illegal flags, spanning redirects, "
         "backing and ITTAGE call links in both slots for native and compressed code, "
+        "finite PCC bounds in both slots with RVY, "
         "with COLD_RETURN=0",
         verilator_extra_args=("-GCOLD_RETURN=0",),
     ),
@@ -11279,9 +11599,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Tomasulo integration with contended SC and FP results, single-bus dispatch, "
             "mixed products, head bypass on both result lanes, dispatch repair, "
-            "MEM and FP issue and dual retirement"
+            "MEM and FP issue, dual retirement and RVY authority checks through "
+            "stalls, translation, flushes, same-address replay, forwarded granules "
+            "and delayed AMOSWAP.Y replies"
         ),
-        verilator_extra_args=("-GENABLE_DISPATCH_DONE_REPAIR=1",),
+        # --assert compiles the wrapper's immediate assertions (the CDB value
+        # checks among them); without it Verilator drops them.
+        verilator_extra_args=("--assert", "-GENABLE_DISPATCH_DONE_REPAIR=1"),
     ),
     "tomasulo_issue_default": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_issue_default",
@@ -11335,6 +11659,21 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GL0_CACHE_DEPTH=512",
             "-GL0_STORE_DEFER=1",
             "-GLQ_PROBE_LAUNCH=1",
+        ),
+    ),
+    "tomasulo_wrapper_low_ram_caps": CocotbRunConfig(
+        python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_low_ram_caps",
+        hdl_toplevel_module="tomasulo_wrapper",
+        description="Capability-width and dword accesses of one low-RAM or DDR granule stay in order",
+        include_in_pytest=False,
+        verilator_extra_args=(
+            "--assert",
+            "-GCACHE_NORMAL_MEMORY=1",
+            "-GMEM_RESPONSE_ERRORS=1",
+            "-GSTORE_WBUF=1",
+            "-GL0_CACHE_DEPTH=512",
+            "-GL0_STORE_DEFER=1",
+            "-GLOW_RAM_CAPS=1",
         ),
     ),
     "tomasulo_wrapper_1g": CocotbRunConfig(
@@ -11501,7 +11840,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="cpu_tb",
         description=(
             "Precise trap records, cycle-by-cycle IMSIC and interrupt entry and priority, "
-            "WFI wake and resume, delegation changes and MRET redirects in cpu_tb"
+            "WFI wake and resume, delegation changes, MRET redirects and purecap "
+            "memory fault priority in cpu_tb, RVY warm reset, PCC fetch checks and "
+            "illegal capability atomics"
         ),
     ),
     "cpu_cdb_progress": CocotbRunConfig(
@@ -11609,6 +11950,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     ),
 }
 
+TEST_REGISTRY["rvy_tagged_reuse"] = replace(
+    TEST_REGISTRY["coherent_cpu_faults"],
+    description="Check L1D reuse tags and CPU readback",
+    extra_env=(("COCOTB_TEST_FILTER", "tagged_store_reuses_way$"),),
+    include_in_pytest=False,
+)
+
 TEST_REGISTRY["debug_conformance_async"] = replace(
     TEST_REGISTRY["debug_conformance"],
     description="JTAG debug conformance with independent CPU and SoC clocks",
@@ -11655,6 +12003,13 @@ TEST_REGISTRY["memory_late_alias_core_reset"] = replace(
         "store_late_alias_core_reset",
         "store_multi_cycle_reset_at_acceptance/reset_cycles=2",
         "store_multi_cycle_reset_at_acceptance/reset_cycles=20",
+        *(
+            f"queued_alias_across_reset/write={write}/reset_cycles={cycles}"
+            f"/reset_again={again}"
+            for write in (False, True)
+            for cycles in (1, 2, 20)
+            for again in (False, True)
+        ),
     ),
 )
 
@@ -12092,7 +12447,10 @@ for _name, _size in (
         python_test_module="cocotb_tests.test_fetch_prefetch_physical_limit",
         required_cases=(_name,),
         app_name="fetch_prefetch_physical_limit_carry",
-        description=f"Bare prefetch and Sv39 demand across 4 GiB with {_size[0]} GiB DDR",
+        description=(
+            f"Bare prefetch and Sv39 demand across 4 GiB with {_size[0]} GiB DDR"
+            + (" (not for an RVY design)" if _size == "2g" else "")
+        ),
         rerun_after_reset=False,
         extra_env=(
             *_base_config.extra_env,
@@ -12294,6 +12652,610 @@ for _name, _config in tuple(TEST_REGISTRY.items()):
                 _config,
                 verilator_extra_args=(*_config.verilator_extra_args, "--assert"),
             )
+
+# The RVY directed programs (sw/apps/rvy_directed): one lane for each program
+# of tests/MANIFEST and each build profile, purecap on a build with
+# FROST_RVY=1, rvy0 on a build without RVY, and hybridcap (purecap programs
+# built for the hybrid design) and hybrid on the Zyhybrid build
+# (FROST_RVY=1 and FROST_RVY_HYBRID=1). Before compiling or running, each lane
+# requires FROST_VERILATOR_EXTRA_ARGS to select the matching hardware build
+# (check_rvy_directed_profile). Each program prints one line per check and
+# <<PASS>> or <<FAIL>>. Default builds compare each boot's UART output
+# from its banner through the verdict drain and check it again after the
+# remaining monitors finish. Builds with nonempty custom firmware flags use
+# the program's verdict.
+# FROST_EXPECTED_CONSOLE selects the ruled console when declared in
+# tests/MANIFEST, otherwise expected/<profile>/<program>.console.
+# sw/apps/rvy_directed/compare_console.py compares one captured UART
+# transcript; the live lane checks UART output separately for each reset.
+# The programs are assembled by the RVY LLVM (FROST_RVY_LLVM), which CI does
+# not have, so the lanes are run by name only. tests/test_rvy_directed.py
+# keeps these lists equal to the manifest and checks expected/references.json.
+RVY_DIRECTED_PROGRAMS: dict[str, tuple[str, ...]] = {
+    "purecap": (
+        "tests/purecap/asr.S",
+        "tests/purecap/capatomic.S",
+        "tests/purecap/capatomic_lowram.S",
+        "tests/purecap/capmem.S",
+        "tests/purecap/copypair.S",
+        "tests/purecap/devcap.S",
+        "tests/purecap/csrcap.S",
+        "tests/purecap/stateen_tidc.S",
+        "tests/purecap/jumps.S",
+        "tests/purecap/pairsoak.S",
+        "tests/purecap/pte.S",
+        "tests/purecap/reset.S",
+        "tests/purecap/rvc.S",
+        "tests/purecap/traps.S",
+        "tests/purecap/tvec.S",
+        "tests/purecap/xepc.S",
+        "tests/purecap/yaddr.S",
+        "tests/purecap/ybounds.S",
+        "tests/purecap/yhi.S",
+        "tests/purecap/yinspect.S",
+        "tests/purecap/ypermc.S",
+        "tests/purecap/yseal.S",
+        "tests/purecap/zylg.S",
+        "tests/csr/csr_envcfg_y.S",
+        "tests/csr/csr_medeleg.S",
+        "tests/csr/csr_pmm.S",
+        "tests/csr/csr_svyrg.S",
+        "tests/purecap/svyrg_store.S",
+        "tests/purecap/svyrg_order.S",
+        "tests/purecap/svyrg_load.S",
+        "tests/purecap/svyrg_base.S",
+        "tests/purecap/tagrt.S",
+        "tests/purecap/tagsoak.S",
+        "tests/purecap/capsoak.S",
+        "tests/purecap/capsoak_sv39.S",
+        "tests/purecap/cbo.S",
+        "tests/purecap/misaligned.S",
+        "tests/vector/vec_unit_v128.S",
+        "tests/vector/vec_unit.S",
+        "tests/vector/vec_whole.S",
+        "tests/vector/vec_stride.S",
+        "tests/vector/vec_index.S",
+        "tests/vector/vec_ff.S",
+        "tests/vector/vec_seg.S",
+        "tests/vector/vec_x0.S",
+        "tests/vector/vec_tags.S",
+        "tests/vector/vec_order.S",
+        "tests/vector/vec_restart.S",
+        "tests/vector/vec_sv39.S",
+        "tests/vector/vec_sv39_va.S",
+        "tests/vector/vec_u.S",
+        "tests/vector/vec_device.S",
+        "tests/vector/vec_prep.S",
+        "tests/vector/vec_reuse.S",
+        "tests/vector/vec_sweep.S",
+        "tests/vector/vec_tile.S",
+    ),
+    "hybridcap": (
+        "tests/purecap/asr.S",
+        "tests/purecap/capatomic.S",
+        "tests/purecap/capatomic_lowram.S",
+        "tests/purecap/capmem.S",
+        "tests/purecap/copypair.S",
+        "tests/purecap/devcap.S",
+        "tests/purecap/jumps.S",
+        "tests/purecap/pairsoak.S",
+        "tests/purecap/pte.S",
+        "tests/purecap/rvc.S",
+        "tests/purecap/traps.S",
+        "tests/purecap/tvec.S",
+        "tests/purecap/xepc.S",
+        "tests/purecap/yaddr.S",
+        "tests/purecap/ybounds.S",
+        "tests/purecap/yhi.S",
+        "tests/purecap/ypermc.S",
+        "tests/purecap/yseal.S",
+        "tests/purecap/zylg.S",
+        "tests/purecap/svyrg_store.S",
+        "tests/purecap/svyrg_order.S",
+        "tests/purecap/svyrg_load.S",
+        "tests/purecap/svyrg_base.S",
+        "tests/vector/vec_unit.S",
+        "tests/vector/vec_whole.S",
+        "tests/vector/vec_stride.S",
+        "tests/vector/vec_index.S",
+        "tests/vector/vec_ff.S",
+        "tests/vector/vec_seg.S",
+        "tests/vector/vec_x0.S",
+        "tests/vector/vec_tags.S",
+        "tests/vector/vec_order.S",
+        "tests/vector/vec_restart.S",
+        "tests/vector/vec_sv39.S",
+        "tests/vector/vec_sv39_va.S",
+        "tests/vector/vec_u.S",
+        "tests/vector/vec_device.S",
+        "tests/vector/vec_prep.S",
+        "tests/vector/vec_reuse.S",
+        "tests/vector/vec_sweep.S",
+        "tests/vector/vec_tile.S",
+    ),
+    "hybrid": (
+        "tests/hybrid/h_cap_traps.S",
+        "tests/hybrid/h_capmode_auth.S",
+        "tests/hybrid/h_copypair.S",
+        "tests/hybrid/h_csr_xlen.S",
+        "tests/hybrid/h_ddc_atomic.S",
+        "tests/hybrid/h_ddc_cap.S",
+        "tests/hybrid/h_ddc_csr.S",
+        "tests/hybrid/h_ddc_fp.S",
+        "tests/hybrid/h_ddc_inva.S",
+        "tests/hybrid/h_ddc_int.S",
+        "tests/hybrid/h_ddc_trap.S",
+        "tests/hybrid/h_ddc_u.S",
+        "tests/hybrid/h_fetch_int.S",
+        "tests/hybrid/h_int_jumps.S",
+        "tests/hybrid/h_int_rvy.S",
+        "tests/hybrid/h_jalr_mode.S",
+        "tests/hybrid/h_modesw.S",
+        "tests/hybrid/h_modesw_pair.S",
+        "tests/hybrid/h_pairsoak.S",
+        "tests/hybrid/h_pm_ddc.S",
+        "tests/hybrid/h_pm_end.S",
+        "tests/hybrid/h_pm_modesw.S",
+        "tests/hybrid/h_pte_int.S",
+        "tests/hybrid/h_reset.S",
+        "tests/hybrid/h_rvc_hints.S",
+        "tests/hybrid/h_rvc_int.S",
+        "tests/hybrid/h_rvc_zcd.S",
+        "tests/hybrid/h_trap_mode.S",
+        "tests/hybrid/h_trap_mode_s.S",
+        "tests/hybrid/h_xepc_int.S",
+        "tests/hybrid/h_y_off_rvc.S",
+        "tests/hybrid/h_y_off_s.S",
+        "tests/hybrid/h_y_off_u.S",
+        "tests/hybrid/h_ymode.S",
+        "tests/csr/csr_envcfg_y.S",
+        "tests/csr/csr_medeleg.S",
+        "tests/csr/csr_pmm.S",
+        "tests/csr/csr_svyrg.S",
+        "tests/hybrid/h_svyrg_int.S",
+        "tests/vector/h_vec_ddc.S",
+        "tests/vector/h_vec_misaligned.S",
+        "tests/vector/h_vec_modesw.S",
+        "tests/vector/h_vec_pm.S",
+        "tests/vector/h_vec_pm_end.S",
+        "tests/vector/h_vec_seg.S",
+        "tests/vector/h_vec_tile.S",
+    ),
+    "rvy0": (
+        "tests/csr/csr_envcfg_y.S",
+        "tests/csr/csr_medeleg.S",
+        "tests/csr/csr_pmm.S",
+        "tests/csr/csr_svyrg.S",
+    ),
+}
+
+
+# The tag round-trip programs move capability tags through main memory and
+# back: every granule they check has been written back from the caches and
+# refilled from DDR. Their lanes shrink the caches (4 KiB L1D, 16 KiB L2) so
+# that the programs' regions, sized for these caches, run in simulation, and
+# watch the tag controller (cocotb_tests/cache/tag_controller_watch.py): on
+# the internal tag setup (FROST_RVY=1, the design's default) a run fails
+# unless the controller fetched, wrote and (tagrt) folded tag lines. Run with
+# FROST_RVY_EXTERNAL_TAGS=1 as well, the watch counts tagged beats at the DDR
+# model instead. tagrt runs twice, with a reset between, and its second run
+# checks that the reset cleared the tags the first left in memory.
+RVY_DIRECTED_TAG_CACHES = ("-GL1_CACHE_BYTES=4096", "-GL2_CACHE_BYTES=16384")
+# The internal tag table sits at the top of DDR, past the dense DDR model, so
+# the tag lanes use the sparse model (FROST_WIDE_DDR_TEST), which holds any
+# address, and the table's write-backs land in it.
+RVY_DIRECTED_TAG_ARGS = (*RVY_DIRECTED_TAG_CACHES, "-DFROST_WIDE_DDR_TEST")
+RVY_DIRECTED_TAG_LANES: dict[str, CocotbRunConfig] = {
+    "tests/purecap/tagrt.S": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        rerun_after_reset=True,
+        verilator_extra_args=RVY_DIRECTED_TAG_ARGS,
+        extra_env=(
+            ("COCOTB_MAX_CYCLES", "3000000"),
+            ("FROST_TAG_CONTROLLER_WATCH", "1"),
+            ("FROST_TAG_CONTROLLER_MIN", "fetched=1,written=1,folded=1"),
+            ("FROST_TAG_EXTERNAL_MIN", "tagged_writes=1,tagged_reads=1"),
+        ),
+    ),
+    "tests/purecap/tagsoak.S": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        rerun_after_reset=False,
+        verilator_extra_args=RVY_DIRECTED_TAG_ARGS,
+        extra_env=(
+            ("COCOTB_MAX_CYCLES", "4000000"),
+            ("FROST_TAG_CONTROLLER_WATCH", "1"),
+            ("FROST_TAG_CONTROLLER_MIN", "fetched=1,written=1"),
+            ("FROST_TAG_EXTERNAL_MIN", "tagged_writes=1,tagged_reads=1"),
+        ),
+    ),
+    # The random-access soaks run against a model in M-mode and under Sv39.
+    # The small caches keep their DDR window's lines on the move. A run counts
+    # only if tags went to memory and came back (a tag line was started and
+    # then answered an access), and if a write-back held back a request for its
+    # own line until memory answered the write: a request that passed it could
+    # pair the line's old bytes with new tags.
+    **{
+        f"tests/purecap/{program}.S": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_real_program",
+            hdl_toplevel_module="frost",
+            rerun_after_reset=False,
+            verilator_extra_args=RVY_DIRECTED_TAG_ARGS,
+            extra_env=(
+                ("COCOTB_MAX_CYCLES", "3000000"),
+                ("FROST_TAG_CONTROLLER_WATCH", "1"),
+                ("FROST_TAG_CONTROLLER_MIN", "new_clear=1,cache_hit=1,held_wb=1"),
+                ("FROST_TAG_EXTERNAL_MIN", "tagged_writes=1,tagged_reads=1"),
+            ),
+        )
+        for program in ("capsoak", "capsoak_sv39")
+    },
+}
+
+
+def rvy_directed_lane(profile: str, source: str) -> str:
+    """Return the lane of a directed program: purecap is the unnamed profile."""
+    program = Path(source).stem
+    if profile == "purecap":
+        return f"rvy_directed_{program}"
+    return f"rvy_directed_{profile}_{program}"
+
+
+def rvy_directed_vector_args(source: str) -> tuple[str, ...]:
+    """Return the design parameters of a vector program's lane.
+
+    The programs of tests/vector run on a design with the vector unit, at VLEN
+    256 or, for a program whose name ends in _v128, 128.
+    """
+    path = Path(source)
+    if path.parent.name != "vector":
+        return ()
+    vlen = 128 if path.stem.endswith("_v128") else 256
+    return ("-GVECTOR=1", f"-GVLEN={vlen}", "-GVECTOR_ADVERTISE=1")
+
+
+# vec_sweep takes about a million cycles, above the bench's default limit.
+RVY_DIRECTED_VECTOR_ENV = (("COCOTB_MAX_CYCLES", "2000000"),)
+
+
+RVY_DIRECTED_HARDWARE_PROFILE: dict[str, str] = {
+    "rvy0": "rvy0",
+    "purecap": "purecap",
+    "hybrid": "hybrid",
+    "hybridcap": "hybrid",
+}
+
+# Only the RVY define spellings and plain flags used by this repository's
+# workflows, Makefiles and docs are accepted on directed lanes. Every other
+# token (including expansions, file options, includes and undefines) is
+# refused before building.
+RVY_DIRECTED_ALLOWED_RVY_TOKENS: frozenset[str] = frozenset(
+    {
+        "+define+FROST_RVY=1",
+        "-DFROST_RVY=1",
+        "+define+FROST_RVY_HYBRID=1",
+        "-DFROST_RVY_HYBRID=1",
+        "+define+FROST_RVY_EXTERNAL_TAGS=0",
+        "+define+FROST_RVY_EXTERNAL_TAGS=1",
+        "-DFROST_RVY_EXTERNAL_TAGS=0",
+        "-DFROST_RVY_EXTERNAL_TAGS=1",
+    }
+)
+RVY_DIRECTED_ALLOWED_FLAGS: frozenset[str] = frozenset(
+    {
+        "--assert",
+        "--timing",
+        "--no-public-flat-rw",
+        "-fico-change-detect",
+        "-fno-split",
+        "-Wno-UNOPTFLAT",
+        "-Wno-MODDUP",
+        "-Wno-UNOPTTHREADS",
+        "-Wno-fatal",
+    }
+)
+RVY_DIRECTED_CHECKED_ARG_ENV_VARS: tuple[str, ...] = (
+    "FROST_VERILATOR_EXTRA_ARGS",
+    "EXTRA_ARGS",
+    "COMPILE_ARGS",
+    "SIM_ARGS",
+    "PLUSARGS",
+    "COCOTB_PLUSARGS",
+    "BUILD_ARGS",
+    "FROST_DDR_TIMING_ARGS",
+    "FROST_DDR_PROFILE_ARGS",
+)
+RVY_DIRECTED_MAKE_OVERRIDE_VARS: tuple[str, ...] = (
+    "MAKEFLAGS",
+    "MFLAGS",
+    "GNUMAKEFLAGS",
+    "MAKEOVERRIDES",
+)
+RVY_DIRECTED_FORBIDDEN_ENV_VARS: tuple[str, ...] = (
+    "FROST_CPU_CONFIG",
+    "FROST_PURECAP",
+    "MAKEFILES",
+    "PROFILE",
+    "TEST",
+    "ARCH",
+    "ABI",
+    "PDEF",
+    "ASFLAGS",
+    "CFLAGS",
+    "LDFLAGS",
+    "MEM_CONFIG",
+)
+_RVY_DIRECTED_PLUSDEFINE_RE = re.compile(
+    r"^\+define\+[A-Za-z_][A-Za-z0-9_]*(?:=[^+\s]*)?$"
+)
+_RVY_DIRECTED_DDEFINE_RE = re.compile(r"^-D[A-Za-z_][A-Za-z0-9_]*(?:=.*)?$")
+_RVY_DIRECTED_PARAM_RE = re.compile(
+    r"^-G[A-Za-z_][A-Za-z0-9_]*=(?:(?:\d+)?'[sS]?[bBoOdDhH][0-9a-fA-F_]+|[0-9a-zA-Z_]+)$"
+)
+# Accept --threads followed by a positive decimal count written with digits 0 through 9.
+_RVY_DIRECTED_THREADS_RE = re.compile(r"[0-9]+")
+
+
+def _validate_rvy_directed_args(
+    source_name: str, raw_args: str | Iterable[str]
+) -> list[str]:
+    """Validate simulator arguments for a directed lane using the repo tokenizer."""
+    if isinstance(raw_args, str):
+        if "$" in raw_args or "`" in raw_args:
+            raise ValueError(
+                f"{source_name}: shell/Make expansion is refused on RVY directed lanes; "
+                "pass explicit +define+, -D or -G arguments in FROST_VERILATOR_EXTRA_ARGS"
+            )
+        tokens = tokenize_zvvm_args(raw_args)
+    else:
+        tokens = list(raw_args)
+        for token in tokens:
+            if "$" in token or "`" in token:
+                raise ValueError(
+                    f"{source_name}: expansion character in '{token}' is refused; "
+                    "pass explicit +define+, -D or -G arguments in FROST_VERILATOR_EXTRA_ARGS"
+                )
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        if "FROST_CPU_CONFIG" in token:
+            raise ValueError(
+                f"{source_name}: macro FROST_CPU_CONFIG ('{token}') is refused on RVY "
+                "directed lanes; remove it and pass explicit defines in "
+                "FROST_VERILATOR_EXTRA_ARGS"
+            )
+        if token == "--threads":
+            if (
+                i + 1 >= len(tokens)
+                or not _RVY_DIRECTED_THREADS_RE.fullmatch(tokens[i + 1])
+                or int(tokens[i + 1]) <= 0
+            ):
+                raise ValueError(
+                    f"{source_name}: Accept --threads followed by a positive decimal "
+                    "count written with digits 0 through 9."
+                )
+            i += 2
+            continue
+        if _RVY_DIRECTED_PLUSDEFINE_RE.match(token) or _RVY_DIRECTED_DDEFINE_RE.match(
+            token
+        ):
+            if "FROST_RVY" in token:
+                if source_name != "FROST_VERILATOR_EXTRA_ARGS":
+                    raise ValueError(
+                        f"{source_name}: '{token}' is refused on RVY directed lanes; "
+                        "pass RVY defines in FROST_VERILATOR_EXTRA_ARGS instead"
+                    )
+                if token not in RVY_DIRECTED_ALLOWED_RVY_TOKENS:
+                    raise ValueError(
+                        f"{source_name}: unsupported FROST_RVY option '{token}'; "
+                        "use +define+FROST_RVY=1, +define+FROST_RVY_HYBRID=1 or "
+                        "+define+FROST_RVY_EXTERNAL_TAGS=0|1 (or -D equivalents)"
+                    )
+            i += 1
+            continue
+        if _RVY_DIRECTED_PARAM_RE.match(token) or token in RVY_DIRECTED_ALLOWED_FLAGS:
+            i += 1
+            continue
+        raise ValueError(
+            f"{source_name}: unsupported option '{token}' for RVY directed lane; "
+            "use only +define+, -D, -G or documented flags in FROST_VERILATOR_EXTRA_ARGS"
+        )
+    return tokens
+
+
+def _check_rvy_directed_env(env: Mapping[str, str]) -> None:
+    """Refuse header, Make and Makefile-profile indirections on directed lanes."""
+    for name in RVY_DIRECTED_FORBIDDEN_ENV_VARS:
+        if env.get(name, "").strip():
+            if name == "FROST_CPU_CONFIG":
+                raise ValueError(
+                    f"{name}: refused on RVY directed lanes; remove it and pass "
+                    "explicit defines in FROST_VERILATOR_EXTRA_ARGS"
+                )
+            raise ValueError(
+                f"{name}: refused on RVY directed lanes; select the matching "
+                "registered rvy_directed_* lane instead"
+            )
+    for name in RVY_DIRECTED_MAKE_OVERRIDE_VARS:
+        value = env.get(name, "")
+        if any(ch in value for ch in ("=", "$", "`")):
+            raise ValueError(
+                f"{name}: variable assignments and expansions are refused on RVY "
+                "directed lanes; select the registered lane and pass explicit "
+                "FROST_VERILATOR_EXTRA_ARGS instead"
+            )
+    for name in RVY_DIRECTED_CHECKED_ARG_ENV_VARS:
+        raw = env.get(name, "")
+        if raw.strip():
+            _validate_rvy_directed_args(name, raw)
+
+
+def rvy_directed_design_profile(
+    verilator_args: str | Iterable[str], env: Mapping[str, str] | None = None
+) -> str:
+    """Return the hardware profile for a directed lane, refusing unsafe inputs."""
+    if env is not None:
+        _check_rvy_directed_env(env)
+    tokens = _validate_rvy_directed_args("FROST_VERILATOR_EXTRA_ARGS", verilator_args)
+    return rvy_design_profile(tokens)
+
+
+def check_rvy_directed_profile(
+    program_profile: str,
+    verilator_args: str | Iterable[str],
+    env: Mapping[str, str] | None = None,
+) -> str:
+    """Require a directed program profile to match the simulated hardware build."""
+    expected_hw = RVY_DIRECTED_HARDWARE_PROFILE.get(program_profile)
+    if expected_hw is None:
+        raise ValueError(
+            f"unknown RVY directed program profile '{program_profile}'; "
+            f"expected one of {', '.join(RVY_DIRECTED_HARDWARE_PROFILE)}"
+        )
+    actual_hw = rvy_directed_design_profile(verilator_args, env=env)
+    if actual_hw != expected_hw:
+        raise ValueError(
+            f"RVY directed profile '{program_profile}' requires hardware build "
+            f"'{expected_hw}', got '{actual_hw}'"
+        )
+    return actual_hw
+
+
+# Ruled consoles declared by CONSOLE / CONSOLE=<profiles> in
+# sw/apps/rvy_directed/tests/MANIFEST. Loading the test registry no longer
+# reads the directed program suite; tests/test_rvy_directed.py checks equality
+# with MANIFEST.
+RVY_DIRECTED_RULED_CONSOLES: dict[str, frozenset[str]] = {
+    "tests/csr/csr_pmm.S": frozenset({"hybrid", "rvy0"}),
+    "tests/hybrid/h_pm_ddc.S": frozenset({"hybrid"}),
+    "tests/hybrid/h_pm_end.S": frozenset({"hybrid"}),
+    "tests/hybrid/h_pm_modesw.S": frozenset({"hybrid"}),
+    "tests/purecap/capatomic_lowram.S": frozenset({"hybridcap", "purecap"}),
+    "tests/purecap/devcap.S": frozenset({"hybridcap", "purecap"}),
+    "tests/vector/h_vec_misaligned.S": frozenset({"hybrid"}),
+    "tests/vector/h_vec_pm.S": frozenset({"hybrid"}),
+    "tests/vector/h_vec_pm_end.S": frozenset({"hybrid"}),
+    "tests/vector/h_vec_seg.S": frozenset({"hybrid"}),
+    "tests/vector/vec_seg.S": frozenset({"hybridcap", "purecap"}),
+}
+
+
+def rvy_directed_ruled_console(source: str, profile: str | None = None) -> str | None:
+    """Return FROST's ruled console path declared in MANIFEST, if any.
+
+    A RULED program whose ruling declares CONSOLE (or CONSOLE=<profiles>) in
+    sw/apps/rvy_directed/tests/MANIFEST requires expected/ruled/<program>.console.
+    This returns that path from RVY_DIRECTED_RULED_CONSOLES without checking
+    the filesystem or falling back to None when the file is missing on disk.
+    """
+    profiles = RVY_DIRECTED_RULED_CONSOLES.get(source)
+    if not profiles:
+        return None
+    if profile is not None and profile not in profiles:
+        return None
+    return f"sw/apps/rvy_directed/expected/ruled/{Path(source).stem}.console"
+
+
+_SIM_INFO_LINE_RE = re.compile(r"^\s*[\d.]+\s*(?:fs|ps|ns|us|ms|s)\s+INFO\s+")
+
+
+def _strip_accepted_transcript(output: str, expected: list[str]) -> str:
+    """Remove exact occurrences of an accepted console transcript, keeping any tail.
+
+    Interleaved simulator INFO lines are kept in place so stray verdicts in
+    them remain visible without breaking recognition of a ruled transcript.
+    """
+    lines = output.splitlines(keepends=True)
+    kept: list[str] = []
+    span = len(expected)
+    i = 0
+    while i < len(lines):
+        first_ok = (
+            (
+                lines[i].startswith(expected[0])
+                if span == 1
+                else lines[i].rstrip("\r\n") == expected[0]
+            )
+            if span
+            else False
+        )
+        if first_ok:
+            interleaved: list[str] = []
+            j = i + 1
+            matched = True
+            for k in range(1, span):
+                while j < len(lines) and _SIM_INFO_LINE_RE.match(lines[j]):
+                    interleaved.append(lines[j])
+                    j += 1
+                if j >= len(lines):
+                    matched = False
+                    break
+                if k < span - 1:
+                    if lines[j].rstrip("\r\n") != expected[k]:
+                        matched = False
+                        break
+                elif not lines[j].startswith(expected[-1]):
+                    matched = False
+                    break
+                j += 1
+            if matched:
+                tail = lines[j - 1][len(expected[-1]) :]
+                kept.extend(interleaved)
+                if tail:
+                    kept.append(tail)
+                i = j
+                continue
+        kept.append(lines[i])
+        i += 1
+    return "".join(kept)
+
+
+def rvy_directed_expected_console(profile: str, source: str) -> str:
+    """Return the console path a directed lane checks on every boot."""
+    ruled = rvy_directed_ruled_console(source, profile)
+    if ruled is not None:
+        return ruled
+    return f"sw/apps/rvy_directed/expected/{profile}/{Path(source).stem}.console"
+
+
+for _profile, _sources in RVY_DIRECTED_PROGRAMS.items():
+    for _source in _sources:
+        _tag_lane = (
+            RVY_DIRECTED_TAG_LANES.get(_source) if _profile == "purecap" else None
+        )
+        _expected_console = rvy_directed_expected_console(_profile, _source)
+        TEST_REGISTRY[rvy_directed_lane(_profile, _source)] = CocotbRunConfig(
+            python_test_module="cocotb_tests.test_real_program",
+            hdl_toplevel_module="frost",
+            app_name="rvy_directed",
+            description=(
+                f"RVY directed program {Path(_source).stem}, {_profile} build "
+                f"profile ({_source})"
+            ),
+            include_in_pytest=False,
+            nic_mac_clocks=False,
+            rerun_after_reset=True
+            if _tag_lane is None
+            else _tag_lane.rerun_after_reset,
+            verilator_extra_args=rvy_directed_vector_args(_source)
+            if _tag_lane is None
+            else _tag_lane.verilator_extra_args,
+            extra_env=(
+                ("RVY_DIRECTED_TEST", _source),
+                ("RVY_DIRECTED_PROFILE", _profile),
+                ("FROST_EXPECTED_CONSOLE", _expected_console),
+                *(() if _tag_lane is None else _tag_lane.extra_env),
+                *(RVY_DIRECTED_VECTOR_ENV if rvy_directed_vector_args(_source) else ()),
+                # The refusal must come from the data MMU's S1 cache, and
+                # nothing may leave the core (mmu/cap_device_watch.py).
+                *(
+                    (("FROST_CAP_DEVICE_WATCH", "1"),)
+                    if Path(_source).stem == "devcap"
+                    else ()
+                ),
+            ),
+        )
 
 # Registry entries that build an app and are collected by pytest. The unit
 # benches have no app_name and are excluded. Entries with the same Verilator
@@ -12863,6 +13825,11 @@ DDR_TIER_EXCLUDE = {
 # =============================================================================
 
 PROGRAM_MEMORY_FILENAMES = ("sw.mem", "sw64.mem", "sw_ddr.mem")
+# Boot stages a lane may put in the bench's SPI flash (FROST_SPI_FLASH_STAGES)
+# with their partition names in fpga/flash/make_flash_image.py, and the packed
+# image's name in the tests directory.
+SPI_FLASH_PROGRAM_STAGES = {"fsbl": "FSBL"}
+SPI_FLASH_IMAGE_FILENAME = "spi_flash.bin"
 
 # The instruction memory's block-RAM images, which an app build writes with
 # GENERATE_IMEM_INIT=1 (sw/common/common.mk). Simulations of the ASIC flow's
@@ -13229,6 +14196,8 @@ class CocotbRunner:
     def _verilator_extra_args_string(self) -> str:
         """Canonicalize numeric pins for Make while preserving other tokens."""
         arguments = self._raw_arguments()
+        if self.app_name == "rvy_directed":
+            rvy_directed_design_profile(arguments, env=os.environ)
         numeric = {"VECTOR", "VLEN", "VECTOR_ADVERTISE", "PERF_COUNTERS"}
         if self.app_name == "uart_echo":
             numeric.update(("CLK_FREQ_HZ", "SIM_TIMER_SPEEDUP"))
@@ -13273,10 +14242,103 @@ class CocotbRunner:
             config["FROST_SIM_SCOPE"] = env["FROST_SIM_SCOPE"]
         return " ".join(f"{key}={value}" for key, value in sorted(config.items()))
 
+    def _effective_rvy_profile(self) -> str:
+        """Return the RVY hardware profile, using strict parsing for directed lanes."""
+        if self.app_name == "rvy_directed":
+            return rvy_directed_design_profile(self._raw_arguments(), env=os.environ)
+        return rvy_design_profile(
+            (
+                *self.verilator_extra_args,
+                *os.environ.get("FROST_VERILATOR_EXTRA_ARGS", "").split(),
+            )
+        )
+
+    def _purecap_app_build(self) -> bool:
+        """Return whether the lane's program is built as RVY purecap code.
+
+        A design built with FROST_RVY=1 runs purecap code only, so its program
+        is built with FROST_PURECAP=1 (sw/common/purecap.mk). FROST_PURECAP in
+        the environment (0 or 1) overrides the choice.
+        """
+        override = os.environ.get("FROST_PURECAP", "").strip()
+        if override:
+            return override == "1"
+        return self._effective_rvy_profile() != "rvy0"
+
+    def _hybrid_app_build(self) -> bool:
+        """Return whether the lane's design is the Zyhybrid one (rvy_design_profile).
+
+        Its purecap program enters capability pointer mode first
+        (FROST_PURECAP_HYBRID=1).
+        """
+        return self._effective_rvy_profile() == "hybrid"
+
+    def _resolve_rvy_directed_console(
+        self, hw_profile: str, *, announce: bool = True
+    ) -> str | None:
+        """Validate and return the lane's expected console, or None for custom flags."""
+        extra_env = dict(self.extra_env)
+        program_profile = extra_env.get(
+            "RVY_DIRECTED_PROFILE", os.environ.get("RVY_DIRECTED_PROFILE", "")
+        )
+        source = extra_env.get(
+            "RVY_DIRECTED_TEST", os.environ.get("RVY_DIRECTED_TEST", "")
+        )
+        ruled_console = rvy_directed_ruled_console(source, program_profile)
+        if ruled_console is not None:
+            ruled_path = self.repository_root_directory / ruled_console
+            if not ruled_path.is_file():
+                raise ValueError(f"missing required ruled console {ruled_console}")
+        custom = [
+            name
+            for name in ("RVY_DIRECTED_ASFLAGS", "EXTRA_CFLAGS")
+            if os.environ.get(name, "").strip()
+        ]
+        if custom:
+            if announce:
+                print(
+                    f"rvy_directed: custom build flags ({', '.join(custom)}); "
+                    f"running {source} ({program_profile}) without FROST_EXPECTED_CONSOLE",
+                    flush=True,
+                )
+            return None
+        suite = self.repository_root_directory / "sw/apps/rvy_directed"
+        sys.path.insert(0, str(suite))
+        try:
+            import validate_references  # type: ignore[import-not-found]
+
+            return str(
+                validate_references.validate_record(
+                    suite,
+                    program_profile,
+                    source,
+                    expected_hw_profile=hw_profile,
+                    expected_console_path=extra_env.get("FROST_EXPECTED_CONSOLE"),
+                )
+            )
+        finally:
+            sys.path.pop(0)
+
+    def _check_rvy_directed_build(self) -> None:
+        """Reject a directed program run against the wrong hardware or reference."""
+        if self.app_name != "rvy_directed":
+            return
+        program_profile = dict(self.extra_env).get(
+            "RVY_DIRECTED_PROFILE", os.environ.get("RVY_DIRECTED_PROFILE", "")
+        )
+        hw_profile = check_rvy_directed_profile(
+            program_profile, self._raw_arguments(), env=os.environ
+        )
+        self._resolve_rvy_directed_console(hw_profile, announce=False)
+
     def _compile_app(self) -> bool:
         """Compile the app; return True on success or when no app is configured."""
         if not self.app_name:
             return True
+        self._check_rvy_directed_build()
+        purecap = self._purecap_app_build()
+        if purecap:
+            print(f"FROST_RVY=1: building {self.app_name} as RVY purecap code")
 
         apps_dir = self.repository_root_directory / "sw" / "apps"
         sys.path.insert(0, str(apps_dir))
@@ -13385,6 +14447,8 @@ class CocotbRunner:
                 opensbi_vector=self.app_name == "opensbi_smoke"
                 and bool(self._expected_misa_v()),
                 matrix_switches=matrix_switches,
+                purecap=purecap,
+                hybrid=purecap and self._hybrid_app_build(),
             )
         finally:
             if previous_cflags is None:
@@ -13470,6 +14534,75 @@ class CocotbRunner:
             finally:
                 fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
+    def _prepare_spi_flash(self) -> bool:
+        """Build and pack a boot lane's SPI flash image; True when none is needed.
+
+        FROST_SPI_FLASH_STAGES names the boot stages the flash holds (fsbl is
+        the one that is a program of this tree). Each is built like the lane's
+        own program, integer or purecap, and fpga/flash/make_flash_image.py
+        packs them into tests/spi_flash.bin, which the bench's flash model
+        serves; a partition of a stage that is not named stays erased. FROST_SPI_FLASH_IMAGE names a ready image instead.
+        """
+        stages = os.environ.get("FROST_SPI_FLASH_STAGES", "").split()
+        if not stages or os.environ.get("FROST_SPI_FLASH_IMAGE"):
+            return True
+        unknown = sorted(set(stages) - set(SPI_FLASH_PROGRAM_STAGES))
+        if unknown:
+            print(
+                f"Error: FROST_SPI_FLASH_STAGES names {', '.join(unknown)}; "
+                f"known stages: {', '.join(SPI_FLASH_PROGRAM_STAGES)}",
+                file=sys.stderr,
+            )
+            return False
+        purecap = self._purecap_app_build()
+        apps_dir = self.repository_root_directory / "sw" / "apps"
+        sys.path.insert(0, str(apps_dir))
+        try:
+            from compile_app import compile_app
+
+            for stage in stages:
+                if not compile_app(
+                    stage,
+                    verbose=True,
+                    mem_config="bram",
+                    clean_first=True,
+                    purecap=purecap,
+                    hybrid=purecap and self._hybrid_app_build(),
+                ):
+                    return False
+        finally:
+            sys.path.pop(0)
+        # The packer's own partition table, headers and checks, for the named
+        # stages only: it otherwise wants all four boot stages, and the others
+        # (OpenSBI, the device tree, U-Boot) are not programs of this lane.
+        # Their partitions stay erased.
+        flash_tools = self.repository_root_directory / "fpga" / "flash"
+        sys.path.insert(0, str(flash_tools))
+        try:
+            import make_flash_image as packer  # type: ignore[import-not-found]
+        finally:
+            sys.path.pop(0)
+        partition_names = {SPI_FLASH_PROGRAM_STAGES[stage] for stage in stages}
+        all_partitions = packer.PARTITIONS
+        packer.PARTITIONS = [
+            part for part in all_partitions if part["name"] in partition_names
+        ]
+        try:
+            packer.build_flash_image(
+                self.repository_root_directory,
+                self.test_directory / SPI_FLASH_IMAGE_FILENAME,
+                {
+                    SPI_FLASH_PROGRAM_STAGES[stage]: apps_dir / stage / "sw.bin"
+                    for stage in stages
+                },
+            )
+        except (ValueError, OSError) as error:
+            print(f"Error: SPI flash image: {error}", file=sys.stderr)
+            return False
+        finally:
+            packer.PARTITIONS = all_partitions
+        return True
+
     def _get_program_memory_file(self) -> str | None:
         """Return the sw.mem path for the current app, or None without an app."""
         if not self.app_name:
@@ -13533,6 +14666,18 @@ class CocotbRunner:
 
         environment_variables["SIM"] = "verilator"
         environment_variables["ROOT"] = str(self.repository_root_directory)
+        if self.app_name == "rvy_directed":
+            program_profile = dict(self.extra_env).get(
+                "RVY_DIRECTED_PROFILE", os.environ.get("RVY_DIRECTED_PROFILE", "")
+            )
+            hw_profile = check_rvy_directed_profile(
+                program_profile, self._raw_arguments(), env=os.environ
+            )
+            expected_console = self._resolve_rvy_directed_console(hw_profile)
+            if expected_console is None:
+                environment_variables.pop("FROST_EXPECTED_CONSOLE", None)
+            else:
+                environment_variables["FROST_EXPECTED_CONSOLE"] = expected_console
         environment_variables.setdefault("VERILATOR_NUMA_STRATEGY", "none")
         environment_variables["FROST_SELECTIVE_VISIBILITY"] = (
             "1"
@@ -13625,6 +14770,22 @@ class CocotbRunner:
         # Verilator arguments like -GMEM_RESPONSE_ERRORS=1 are ordinary text.
         output = f"{simulation_result.stdout or ''}\n{simulation_result.stderr or ''}"
         output = re.sub(r"\x1b\[[0-9;]*m", "", output)
+        stray_verdict = False
+        if self.app_name == "rvy_directed":
+            expected_path = self._resolve_rvy_directed_console(
+                self._effective_rvy_profile(), announce=False
+            )
+            if expected_path is not None:
+                ref_file = self.repository_root_directory / expected_path
+                output = _strip_accepted_transcript(
+                    output, ref_file.read_text(encoding="utf-8").splitlines()
+                )
+                if re.search(
+                    r"(?m)^[ \t]*(?:[0-9.]+[ \t]*(?:fs|ps|ns|us|ms|s)[ \t]+INFO[ \t]+\S+[ \t]+(?:\S+:\d+[ \t]+in[ \t]+\S+[ \t]+)?)?FAIL(?::|[ \t]*\r?$)",
+                    output,
+                ):
+                    return True
+                stray_verdict = "<<PASS>>" in output or "<<FAIL>>" in output
         diagnostic = re.search(
             r"^\s*(?:[\d.]+\s*(?:fs|ps|ns|us|ms|s)\s+)?(?:ERROR[:\s]|CRITICAL\s|%Error\b|"
             r"AssertionError\b|Test Failed:|\*\* TEST FAILED \*\*|FAIL:|FAILED\b|failed:)",
@@ -13637,7 +14798,7 @@ class CocotbRunner:
             output,
             re.MULTILINE,
         )
-        return diagnostic is not None or summary is not None
+        return diagnostic is not None or summary is not None or stray_verdict
 
     def _get_sim_build_dir(self, env: Mapping[str, str] | None = None) -> Path:
         """Return sim_build directory, honoring SIM_BUILD if set."""
@@ -13977,6 +15138,7 @@ class CocotbRunner:
         self, check: bool = True, capture_output: bool = True
     ) -> subprocess.CompletedProcess[str]:
         """Run the cocotb simulation under the entry's environment overrides."""
+        self._check_rvy_directed_build()
         if self.app_name and not self.skip_app_compile:
             compiled = (
                 self._compile_app_isolated()
@@ -13985,6 +15147,8 @@ class CocotbRunner:
             )
             if not compiled:
                 raise RuntimeError(f"Failed to compile application: {self.app_name}")
+        if not self.skip_app_compile and not self._prepare_spi_flash():
+            raise RuntimeError("Failed to build the SPI flash image")
 
         original_dir = os.getcwd()
         self.work_directory.mkdir(parents=True, exist_ok=True)

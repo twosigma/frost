@@ -69,8 +69,8 @@ module sq_early_addr_pipeline (
     input logic i_done_repair_valid_4,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_1,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_4,
-    input logic [riscv_pkg::FLEN-1:0] i_bypass_value_1,
-    input logic [riscv_pkg::FLEN-1:0] i_bypass_value_4,
+    input logic [riscv_pkg::ValW-1:0] i_bypass_value_1,
+    input logic [riscv_pkg::ValW-1:0] i_bypass_value_4,
 
     // Dispatch packets + SQ alloc requests / full status
     input riscv_pkg::rs_dispatch_t i_mem_rs_dispatch,

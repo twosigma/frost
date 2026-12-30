@@ -13,5 +13,7 @@
 #    limitations under the License.
 
 # FPU compliance test.
+# Its RVY purecap build needs F and D.
+FROST_PURECAP_FP := 1
 SRC_C   := ../../lib/src/uart.c fpu_test.c
 include ../../common/common.mk

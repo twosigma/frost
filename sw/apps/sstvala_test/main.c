@@ -34,10 +34,17 @@
  * scause, sepc and stval, then that the S handler's ECALL reaches M (that
  * trap writes mtval, so it cannot show that the delegated trap left mtval
  * alone).
+ *
+ * The test also builds as RVY pure-capability code: ptr_asm.h has the
+ * spellings that differ (code and data addresses become capabilities). That
+ * build leaves out the compressed FP load: RV64Y has no Zcd, and gives the
+ * encoding to a capability load.
  */
 
 #include <stdint.h>
 
+#include "pointer.h"
+#include "ptr_asm.h"
 #include "trap.h"
 #include "uart.h"
 
@@ -62,13 +69,13 @@ static volatile unsigned long g_scause, g_stval, g_sepc;
 __attribute__((naked, aligned(4))) static void m_handler(void)
 {
     __asm__ volatile("csrr t0, mcause\n"
-                     "la   t1, g_mcause\n"
+                     "PTR_LA_DATA t1, g_mcause\n"
                      "sd   t0, 0(t1)\n"
                      "csrr t0, mtval\n"
-                     "la   t1, g_mtval\n"
+                     "PTR_LA_DATA t1, g_mtval\n"
                      "sd   t0, 0(t1)\n"
                      "csrr t0, mepc\n"
-                     "la   t1, g_mepc\n"
+                     "PTR_LA_DATA t1, g_mepc\n"
                      "sd   t0, 0(t1)\n"
                      "csrr t0, mscratch\n"
                      "csrw mepc, t0\n"
@@ -81,13 +88,13 @@ __attribute__((naked, aligned(4))) static void m_handler(void)
 __attribute__((naked, aligned(4))) static void s_handler(void)
 {
     __asm__ volatile("csrr t0, scause\n"
-                     "la   t1, g_scause\n"
+                     "PTR_LA_DATA t1, g_scause\n"
                      "sd   t0, 0(t1)\n"
                      "csrr t0, stval\n"
-                     "la   t1, g_stval\n"
+                     "PTR_LA_DATA t1, g_stval\n"
                      "sd   t0, 0(t1)\n"
                      "csrr t0, sepc\n"
-                     "la   t1, g_sepc\n"
+                     "PTR_LA_DATA t1, g_sepc\n"
                      "sd   t0, 0(t1)\n"
                      "ecall\n"
                      "j .\n");
@@ -95,11 +102,14 @@ __attribute__((naked, aligned(4))) static void s_handler(void)
 
 /* Each body's first instruction is the case; a body that does not trap
  * reaches its ecall. The halfword or word after a compressed case is
- * nonzero, so a leak into tval[31:16] shows. */
+ * nonzero, so a leak into tval[31:16] shows. Each label has a type and a
+ * size, which the purecap linker wants of a symbol whose address is taken. */
+#define BODY_TAIL(name)                                                                            \
+    ".option push\n.option norvc\nlui t6, 0xfffff\necall\nj .\n.option pop\n"                      \
+    ".type " #name ", @function\n.size " #name ", . - " #name "\n"
 #define BODY(name, insn)                                                                           \
     extern char name[];                                                                            \
-    __asm__(".text\n.balign 4\n.global " #name "\n" #name ":\n" insn "\n"                          \
-            ".option push\n.option norvc\nlui t6, 0xfffff\necall\nj .\n.option pop\n");
+    __asm__(".text\n.balign 4\n.global " #name "\n" #name ":\n" insn "\n" BODY_TAIL(name));
 
 /* Reserved native and compressed encodings. custom-0 with every field set. */
 BODY(b_custom0, ".word 0xfedcba8b")
@@ -159,7 +169,7 @@ BODY(b_sfence_w_inval, ".word 0x18000073")
 #define BODY_AT(name, align, skip, insn)                                                           \
     extern char name[];                                                                            \
     __asm__(".text\n.balign " #align "\n.skip " #skip "\n.global " #name "\n" #name ":\n" insn     \
-            "\n.option push\n.option norvc\nlui t6, 0xfffff\necall\nj .\n.option pop\n");
+            "\n" BODY_TAIL(name));
 
 /* The faulting instruction second in its fetch pair: after a native
  * addi t6, x0, 1, and after a c.nop (a compressed case, and a native one
@@ -179,7 +189,7 @@ BODY(b_mispredict, ".word 0x00000463\n.word 0xfedcba8b\n.word 0x0ff027f3")
 
 static void run_mode(unsigned long mpp, const void *body)
 {
-    __asm__ volatile("la   t0, 1f\n"
+    __asm__ volatile("PTR_LA t0, 1f\n"
                      "csrw mscratch, t0\n"
                      "li   t0, 0x1800\n"
                      "csrc mstatus, t0\n"
@@ -190,16 +200,19 @@ static void run_mode(unsigned long mpp, const void *body)
                      "mret\n"
                      "1:\n"
                      :
-                     : "r"(mpp), "r"((unsigned long) body)
+                     : "r"(mpp), PTR_ASM_REG(frost_code_here(body))
                      : "t0", "t1", "t2", "t3", "t6", "a0", "a1", "a5", "s0", "memory");
 }
 
+/* The bodies are assembly labels, which give a pointer no extent: read the
+ * instruction through a pointer made for its address. */
 static unsigned long insn_bits_at(const void *pc)
 {
-    unsigned long lo = *(const volatile uint16_t *) pc;
+    const volatile uint16_t *half = frost_ptr((unsigned long) pc, 4);
+    unsigned long lo = half[0];
     if ((lo & 3u) != 3u)
         return lo;
-    return lo | ((unsigned long) *(const volatile uint16_t *) ((const char *) pc + 2) << 16);
+    return lo | ((unsigned long) half[1] << 16);
 }
 
 static const char *const mode_name[4] = {"U", "S", "?", "M"};
@@ -275,7 +288,7 @@ int main(void)
 
     uart_puts("\r\n=== Sstvala test ===\r\n");
     set_trap_handler(&m_handler);
-    csr_write(stvec, (unsigned long) &s_handler);
+    csr_write_ptr(stvec, frost_code_here(&s_handler));
     csr_write(medeleg, 0);
     csr_write(mcounteren, 0);
     csr_write(menvcfg, 0);
@@ -290,14 +303,19 @@ int main(void)
     /* FP with FS=Off, native and compressed, in M and U. */
     csr_clear(mstatus, MSTATUS_FS);
     ok &= run_case("fadd.d FS=Off", MODE_M, b_fadd, 0);
+#ifndef __CHERI_PURE_CAPABILITY__
     ok &= run_case("c.fld FS=Off", MODE_M, b_c_fld, 0);
+#endif
     ok &= run_case("fadd.d FS=Off", MODE_U, b_fadd, 0);
+#ifndef __CHERI_PURE_CAPABILITY__
     ok &= run_case("c.fld FS=Off", MODE_U, b_c_fld, 0);
+#endif
     csr_set(mstatus, MSTATUS_FS);
-    /* Reserved dynamic rounding mode. */
-    csr_write(frm, 5);
+    /* Reserved dynamic rounding mode. frm by number (0x002): the purecap
+     * build's assembler has no F. */
+    csr_write(0x002, 5);
     ok &= run_case("fadd.d frm=5", MODE_M, b_fadd_dyn, 0);
-    csr_write(frm, 0);
+    csr_write(0x002, 0);
 
     /* M-level CSR and xRETs below M. */
     ok &= run_case("csrr mscratch", MODE_S, b_mscratch, 0);

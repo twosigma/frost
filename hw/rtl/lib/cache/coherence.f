@@ -15,6 +15,7 @@
 # Standalone coherent endpoint library.
 +incdir+$(ROOT)/hw/rtl/lib/cache
 $(ROOT)/hw/rtl/lib/cache/coherence_pkg.sv
+$(ROOT)/hw/rtl/lib/cache/cache_tag_merge.sv
 $(ROOT)/hw/rtl/lib/cache/coherence_channel.sv
 $(ROOT)/hw/rtl/lib/cache/coherence_request_endpoint.sv
 $(ROOT)/hw/rtl/lib/cache/coherence_home_endpoint.sv

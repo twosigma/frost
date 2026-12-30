@@ -1,0 +1,65 @@
+From cab1d984680b8c7c0a54345c5faec2f51fbdf0b4 Mon Sep 17 00:00:00 2001
+From: John Goodacre <220166060+goodacre-manchester@users.noreply.github.com>
+Date: Thu, 19 Nov 2026 09:11:19 +0000
+Subject: [PATCH 3/5] riscv: cheri: optionally enter a go application through
+ the root
+
+The go command enters the application through map_physmem(addr, 0,
+MAP_EXE): unbounded, but without write permission. An application that
+has data, a stack of its own or device registers to drive cannot derive
+a capability for any of them from that.
+
+Add CMD_GO_CHERI_ROOT. When set, do_go_exec() enters the application
+through the root capability at the entry address, which is what bootm
+already does for a kernel. Off by default.
+---
+ arch/riscv/Kconfig    | 11 +++++++++++
+ arch/riscv/lib/boot.c | 11 +++++++++++
+ 2 files changed, 22 insertions(+)
+
+diff --git a/arch/riscv/Kconfig b/arch/riscv/Kconfig
+index 94ed49d02..bde6e89ff 100644
+--- a/arch/riscv/Kconfig
++++ b/arch/riscv/Kconfig
+@@ -304,6 +304,17 @@ config RISCV_ISA_ZYHYBRID
+ 	  the mode switch and mode query instructions do not exist there, and
+ 	  U-Boot is built without them.
+
++config CMD_GO_CHERI_ROOT
++	bool "go enters the application through the root capability"
++	depends on ARCH_RV64Y || ARCH_RV32Y
++	depends on CMD_GO
++	help
++	  By default the go command enters an application through a capability
++	  that has no write permission, so an application with data of its own
++	  must find a writable capability some other way. Say Y to enter the
++	  application through the root capability, as bootm enters a kernel.
++	  The application is then as trusted as U-Boot.
++
+ config RISCV_Y_PRE_CAP_RELOCS_INIT
+ 	bool "RVY ABI pre __cap_relocs initialization (experimental)"
+ 	depends on ARCH_RV64Y
+diff --git a/arch/riscv/lib/boot.c b/arch/riscv/lib/boot.c
+index 38f5c2eb2..e75066c22 100644
+--- a/arch/riscv/lib/boot.c
++++ b/arch/riscv/lib/boot.c
+@@ -35,6 +35,17 @@ unsigned long do_go_exec(ulong (*entry)(int, char * const []),
+
+ 	cleanup_before_linux();
+
++#ifdef CONFIG_CMD_GO_CHERI_ROOT
++	/*
++	 * A bare-metal application has its own startup code, which derives
++	 * every capability it uses (stack, globals, device registers) from the
++	 * PCC it is entered with, as U-Boot itself does. Enter it through the
++	 * root capability, as bootm enters a kernel, instead of the
++	 * execute-only capability the go command made.
++	 */
++	entry = cheri_build_infinite_cap(cheri_address_get(entry));
++#endif
++
+ 	rc = entry(argc, argv);
+
+ #ifdef __CHERI__
+--
+2.43.0

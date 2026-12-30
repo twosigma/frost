@@ -66,6 +66,9 @@ module coherence_home_completions #(
     // i_result_select) is one of the taken results, the one an idle grant
     // register loads directly.
     parameter bit RESULT_BY_ENGINE = 1'b0,
+    // RVY: whether a data grant to a DMA requester or a hart's line client
+    // carries the line's tags (coherence_home's DMA_READ_TAGS).
+    parameter bit DMA_READ_TAGS = 1'b0,
     localparam int unsigned WayBits = WAYS > 1 ? $clog2(WAYS) : 1,
     localparam int unsigned SlotBits = SLOTS > 1 ? $clog2(SLOTS) : 1,
     localparam int unsigned ResultBits = RESULT_SLOTS > 1 ? $clog2(RESULT_SLOTS) : 1,
@@ -77,15 +80,15 @@ module coherence_home_completions #(
     input logic i_fatal_stop,
     input logic i_d_valid,
     output logic o_d_ready,
-    input logic [ADDR_WIDTH+311:0] i_d,
+    input logic [ADDR_WIDTH+coherence_pkg::ChDBits-1:0] i_d,
     // The fast D port (FAST_D). Its write data and mask arrive on i_d's data
     // fields on the cycle after admission, as for i_d (D_DATA_LATE).
     input logic i_fast_valid,
     output logic o_fast_ready,
-    input logic [ADDR_WIDTH+311:0] i_fast_d,
+    input logic [ADDR_WIDTH+coherence_pkg::ChDBits-1:0] i_fast_d,
     output logic o_work_valid,
     input logic i_work_ready,
-    output logic [ADDR_WIDTH+311:0] o_work,
+    output logic [ADDR_WIDTH+coherence_pkg::ChDBits-1:0] o_work,
     output logic [5:0] o_work_tid,
     output logic [ResultBits-1:0] o_work_buffer,
     output logic o_work_error,
@@ -109,7 +112,7 @@ module coherence_home_completions #(
     input logic i_count_valid,
     input logic [5:0] i_count_tid,
     output logic [SLOTS-1:0] o_waiting,
-    output logic [SLOTS-1:0][ADDR_WIDTH+311:0] o_waiting_request,
+    output logic [SLOTS-1:0][ADDR_WIDTH+coherence_pkg::ChDBits-1:0] o_waiting_request,
     input logic [SLOTS-1:0] i_park,
     input logic [SLOTS-1:0] i_wake,
     input logic [SLOTS-1:0] i_wake_error,
@@ -120,6 +123,8 @@ module coherence_home_completions #(
     // One-hot form of o_image_index, all zero when no result awaits G.
     output logic [RESULT_SLOTS:0] o_image_select,
     input logic [255:0] i_image_data,
+    // RVY: the tags of i_image_data's sector.
+    input logic [1:0] i_image_ctag = '0,
     // The primary named by one-hot i_forward_slots takes the forward buffer,
     // a completion pin on i_forward_way, and i_forward together. i_forward
     // supplies G metadata with the slot's q, tid and address. Demand grants
@@ -130,7 +135,7 @@ module coherence_home_completions #(
     output logic o_forward_ready,
     input logic [SLOTS-1:0] i_forward_slots,
     input logic [WayBits-1:0] i_forward_way,
-    input logic [ADDR_WIDTH+274:0] i_forward,
+    input logic [ADDR_WIDTH+coherence_pkg::ChGBits-1:0] i_forward,
     input logic i_retry_valid,
     input logic [5:0] i_retry_tid,
     input logic i_pin_valid,
@@ -153,18 +158,18 @@ module coherence_home_completions #(
     // from the offered result's slot comparison.
     output logic [RESULT_SLOTS-1:0] o_result_match,
     input logic i_result_take,
-    input logic [ADDR_WIDTH+274:0] i_result,
+    input logic [ADDR_WIDTH+coherence_pkg::ChGBits-1:0] i_result,
     // Per engine (RESULT_BY_ENGINE): its result offer, the one-hot choice of
     // the presented result among the offers, and its result.
     input logic [RESULT_SLOTS-1:0] i_engine_offer,
     input logic [RESULT_SLOTS-1:0] i_result_select,
-    input logic [RESULT_SLOTS-1:0][ADDR_WIDTH+274:0] i_engine_result,
+    input logic [RESULT_SLOTS-1:0][ADDR_WIDTH+coherence_pkg::ChGBits-1:0] i_engine_result,
     output logic o_g_valid,
     input logic i_g_ready,
-    output logic [ADDR_WIDTH+274:0] o_g,
+    output logic [ADDR_WIDTH+coherence_pkg::ChGBits-1:0] o_g,
     input logic i_c_valid,
     output logic o_c_ready,
-    input logic [ADDR_WIDTH+17:0] i_c,
+    input logic [ADDR_WIDTH+coherence_pkg::ChCBits-1:0] i_c,
     output logic o_u_valid,
     input logic i_u_ready,
 `ifdef COHERENCE_HOME_CONTROL
@@ -180,9 +185,9 @@ module coherence_home_completions #(
     input logic i_query_held,
     // Each engine's result offer and payload, for the match invariant.
     input logic [RESULT_SLOTS-1:0] i_f_engine_offer,
-    input logic [RESULT_SLOTS-1:0][ADDR_WIDTH+274:0] i_f_engine_result,
+    input logic [RESULT_SLOTS-1:0][ADDR_WIDTH+coherence_pkg::ChGBits-1:0] i_f_engine_result,
 `endif
-    output logic [ADDR_WIDTH+14:0] o_u
+    output logic [ADDR_WIDTH+coherence_pkg::ChUBits-1:0] o_u
 );
 `ifndef SYNTHESIS
   // Registers power up arbitrary and the reset can reach this module a few
@@ -228,8 +233,8 @@ module coherence_home_completions #(
   localparam logic [SLOTS-1:0] PrefetchSlot = ~((SLOTS'(1) << MainSlots) - SLOTS'(1));
   logic [SLOTS-1:0] slot_prefetch;
   logic [ResultBits-1:0] work_buffer_q;
-  logic [SLOTS-1:0][ADDR_WIDTH+311:0] work;
-  logic [SLOTS-1:0][ADDR_WIDTH+14:0] releases;
+  logic [SLOTS-1:0][ADDR_WIDTH+coherence_pkg::ChDBits-1:0] work;
+  logic [SLOTS-1:0][ADDR_WIDTH+coherence_pkg::ChUBits-1:0] releases;
   logic [SLOTS-1:0][8:0] work_identity;
   logic [SLOTS-1:0][ADDR_WIDTH-1:0] work_address;
   // Buffers 0 to RESULT_SLOTS - 1 belong to the engines and hold their
@@ -242,7 +247,7 @@ module coherence_home_completions #(
   logic [WayBits-1:0] way_q[SLOTS];
   logic [Buffers-1:0] buffer_live_q, buffer_live_next;
   // Registers, not a memory: Yosys's wide-port merge fails at this depth.
-  (* mem2reg *) logic [ADDR_WIDTH+274:0] buffer_q[Buffers];
+  (* mem2reg *) logic [ADDR_WIDTH+coherence_pkg::ChGBits-1:0] buffer_q[Buffers];
   logic free_slot, duplicate, free_buffer, incoming_prefetch;
   logic [  SlotBits-1:0] free_slot_index;
   logic [ResultBits-1:0] free_buffer_index;
@@ -325,6 +330,21 @@ module coherence_home_completions #(
   function automatic logic [2:0] grant_opcode(input coh_g_t packet);
     grant_opcode = packet.opcode;
   endfunction
+  function automatic logic grant_error(input coh_g_t packet);
+    grant_error = packet.error;
+  endfunction
+  // RVY: whether a grant may carry the tags of its data. Only a data grant
+  // without an error does, and only to a hart's data class, or with
+  // DMA_READ_TAGS to a DMA requester or a hart's line client. A fetch or
+  // page-table walk grant never does, nor GrantAck or GrantFail.
+  function automatic logic grant_takes_tags(input coh_g_t packet);
+    grant_takes_tags = !packet.error && (packet.opcode == coherence_pkg::GrantS ||
+        packet.opcode == coherence_pkg::GrantE || packet.opcode == coherence_pkg::GrantM ||
+        packet.opcode == coherence_pkg::GrantData ||
+        packet.opcode == coherence_pkg::GrantMZero) &&
+        ((packet.q.src < 2 && packet.q.port_class == 0) ||
+         (DMA_READ_TAGS && (packet.q.src == 2 || packet.q.port_class == 3)));
+  endfunction
   function automatic logic [ADDR_WIDTH+15:0] result_identity(input coh_g_t packet);
     result_identity = {packet.q, packet.tid, packet.addr, packet.error};
   endfunction
@@ -339,8 +359,13 @@ module coherence_home_completions #(
   endfunction
   // A result as its buffer keeps it (no data), and whether its grant
   // carries zero data.
-  function automatic logic [ADDR_WIDTH+274:0] buffered(input coh_g_t packet);
-    buffered = {packet.opcode, packet.q, packet.tid, packet.addr, 256'b0, packet.error};
+  function automatic logic [ADDR_WIDTH+coherence_pkg::ChGBits-1:0] buffered(input coh_g_t packet);
+    buffered = {
+      packet.opcode, packet.q, packet.tid, packet.addr, 256'b0, packet.error
+`ifdef FROST_RVY
+      , 2'b00
+`endif
+    };
   endfunction
   function automatic logic zero_grant(input coh_g_t packet);
     zero_grant = packet.error || packet.opcode == coherence_pkg::GrantAck;
@@ -759,7 +784,7 @@ module coherence_home_completions #(
   // result's buffer.
   logic [SLOTS-1:0] result_take_slot, result_take_error;
   logic [RESULT_SLOTS-1:0] buffer_load, buffer_written;
-  logic [RESULT_SLOTS-1:0][ADDR_WIDTH+274:0] buffer_source;
+  logic [RESULT_SLOTS-1:0][ADDR_WIDTH+coherence_pkg::ChGBits-1:0] buffer_source;
   logic [BufferBits-1:0] result_buffer;
   // A result is accepted this cycle. With RESULT_BY_ENGINE, any engine's
   // offer: every offering engine's match is set (checked below), so the
@@ -1020,7 +1045,8 @@ module coherence_home_completions #(
     grant_payload = '0;
     o_image_index = '0;
     for (int index = 0; index < Buffers; index++) begin
-      grant_payload |= {(ADDR_WIDTH + 275) {o_image_select[index]}} & buffer_q[index];
+      grant_payload |= {(ADDR_WIDTH + coherence_pkg::ChGBits) {o_image_select[index]}} &
+          buffer_q[index];
       if (o_image_select[index]) o_image_index |= BufferBits'(index);
     end
     grant_pick = SlotBits'(grant_payload.tid);
@@ -1030,6 +1056,7 @@ module coherence_home_completions #(
   always_comb begin
     forward_result = i_forward;
     forward_result.data = '0;
+    `FROST_COH_RVY_ONLY(forward_result.ctag = '0;)
   end
 
   for (genvar slot = 0; slot < SLOTS; slot++) begin : gen_endpoint
@@ -1087,7 +1114,7 @@ module coherence_home_completions #(
   end
 
   coherence_d_arbiter #(
-      .WIDTH(ADDR_WIDTH + 15),
+      .WIDTH(ADDR_WIDTH + coherence_pkg::ChUBits),
       .PORTS(SLOTS),
       // A selected endpoint holds SendU until this arbiter accepts U.
       .HOLD_VALID(1)
@@ -1355,6 +1382,9 @@ module coherence_home_completions #(
           grant_q <= grant_found ? grant_payload : result;
           grant_q.data <= grant_found ? (grant_zero ? 256'b0 : i_image_data) :
               (zero_grant(result) ? 256'b0 : result.data);
+          `FROST_COH_RVY_ONLY(grant_q.ctag <= grant_found ?
+              (!grant_zero && grant_takes_tags(grant_payload) ? i_image_ctag : 2'b00) :
+              (grant_takes_tags(result) ? result.ctag : 2'b00);)
         end
         if (accept_grant) begin
           grant_selected_q <= 1'b0;
@@ -1457,6 +1487,9 @@ module coherence_home_completions #(
           grant_q <= grant_found ? grant_payload : result;
           grant_q.data <= grant_found ? (grant_zero ? 256'b0 : i_image_data) :
               (zero_grant(result) ? 256'b0 : result.data);
+          `FROST_COH_RVY_ONLY(grant_q.ctag <= grant_found ?
+              (!grant_zero && grant_takes_tags(grant_payload) ? i_image_ctag : 2'b00) :
+              (grant_takes_tags(result) ? result.ctag : 2'b00);)
         end
         if (accept_grant) begin
           grant_selected_q <= 1'b0;
@@ -1527,7 +1560,9 @@ module coherence_home_completions #(
       for (int slot = 0; slot < SLOTS; slot++) begin
         // A live slot holds the legal request it admitted.
         if (live[slot]) begin
-          assert (coherence_pkg::legal_opcode(work_identity[slot], work[slot][ADDR_WIDTH+311-:4]));
+          assert (coherence_pkg::legal_opcode(
+              work_identity[slot], work[slot][ADDR_WIDTH+coherence_pkg::ChDBits-1-:4]
+          ));
           assert (work_address[slot][4:0] == 0);
         end
         if (PREFETCH_SLOTS != 0 && live[slot])
@@ -1650,10 +1685,18 @@ module coherence_home_completions #(
       for (int index = 0; index < Buffers; index++) begin
         assert (buffer_later_q[index] == (index >= int'(grant_next_q)));
         assert (buffer_ready_q[index] == reference_buffer_ready[index]);
+        // Without FROST_RVY the error flag is the buffered result's bit 0, read
+        // as before RVY so that build is unchanged; with it the tags follow.
         if (buffer_ready_q[index])
+`ifdef FROST_RVY
+          assert (buffer_zero_q[index] == (grant_error(buffer_q[index]) || grant_opcode(
+              buffer_q[index]
+          ) == coherence_pkg::GrantAck));
+`else
           assert (buffer_zero_q[index] == (buffer_q[index][0] || grant_opcode(
               buffer_q[index]
           ) == coherence_pkg::GrantAck));
+`endif
       end
       assert (grant_found == (|result_valid_q));
       if (grant_found) begin
@@ -2311,6 +2354,21 @@ always @(posedge i_clk) if (f_past_valid && !i_rst && !$past(i_rst))
         p_capture_selected_park :
         assert (work_parked_q ==
             (ParkGroups'(f_capture_parked_q[f_capture_slot_q]) << (f_capture_slot_q >> 1)));
+    end
+  end
+`endif
+`ifndef SYNTHESIS
+  // M2 and M3: a grant to instruction fetch or the page-table walker never
+  // carries a tag; nor, without DMA_READ_TAGS, one to a DMA requester or a
+  // hart's line client; nor an errored grant, GrantAck or GrantFail.
+  if (coherence_pkg::Rvy) begin : gen_f_grant_ctag
+    always_ff @(posedge i_clk) begin
+      if (sim_reset_seen_q && !i_rst && o_g_valid) begin
+        p_grant_ctag_gated : assert (`FROST_COH_CTAG_OF(grant_q) == 2'b00 ||
+            grant_takes_tags(grant_q));
+        p_grant_ctag_fetch_walk : assert (`FROST_COH_CTAG_OF(grant_q) == 2'b00 ||
+            !(grant_q.q.port_class == 1 || grant_q.q.port_class == 2));
+      end
     end
   end
 `endif

@@ -19,7 +19,7 @@ from typing import Any
 from cocotb.triggers import FallingEdge, RisingEdge
 
 from .sq_model import ForwardResult, MemWriteReq
-from config import FLEN, MASK_XLEN, XLEN
+from config import FLEN, MASK_VAL, MASK_XLEN, VAL_W, XLEN, check_port_width
 
 # Width constants from riscv_pkg
 ROB_TAG_WIDTH = 5
@@ -27,8 +27,8 @@ ROB_TAG_WIDTH = 5
 MASK_TAG = (1 << ROB_TAG_WIDTH) - 1
 MASK64 = (1 << FLEN) - 1
 
-# sq_forward_result_t, MSB first: match(1) | can_forward(1) | data(64) = 66 bits
-SQ_FORWARD_WIDTH = 66
+# sq_forward_result_t, MSB first: match(1) | can_forward(1) | data(VAL_W)
+SQ_FORWARD_WIDTH = VAL_W + 2
 
 
 def pack_sq_alloc(
@@ -98,8 +98,8 @@ def pack_sq_data_update(
     """Pack sq_data_update_t into bit vector."""
     val = 0
     bit = 0
-    val |= (data & MASK64) << bit
-    bit += FLEN
+    val |= (data & MASK_VAL) << bit
+    bit += VAL_W
     val |= (rob_tag & MASK_TAG) << bit
     bit += ROB_TAG_WIDTH
     val |= (1 if valid else 0) << bit
@@ -109,8 +109,8 @@ def pack_sq_data_update(
 def unpack_sq_forward(raw: int) -> ForwardResult:
     """Unpack sq_forward_result_t bit vector."""
     bit = 0
-    data = (raw >> bit) & MASK64
-    bit += FLEN
+    data = (raw >> bit) & MASK_VAL
+    bit += VAL_W
     can_forward = bool((raw >> bit) & 1)
     bit += 1
     match = bool((raw >> bit) & 1)
@@ -123,6 +123,7 @@ class SQInterface:
     def __init__(self, dut: Any) -> None:
         """Initialize interface with DUT handle."""
         self.dut = dut
+        check_port_width(dut.o_sq_forward, SQ_FORWARD_WIDTH, "o_sq_forward")
 
     @property
     def clock(self) -> Any:
@@ -199,6 +200,11 @@ class SQInterface:
         self.dut.i_flush_after_head_commit.value = 0
         self.dut.i_sc_discard.value = 0
         self.dut.i_sc_discard_rob_tag.value = 0
+        # RVY capability marks: every allocation and probe is scalar unless a
+        # test says otherwise.
+        self.dut.i_alloc_cap.value = 0
+        self.dut.i_alloc_cap_2.value = 0
+        self.dut.i_sq_check_cap.value = 0
 
     # =========================================================================
     # Allocation

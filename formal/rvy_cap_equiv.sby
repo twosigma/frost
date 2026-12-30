@@ -1,0 +1,95 @@
+[tasks]
+perm
+perm_hybrid
+setb
+subset
+ldst
+rep_inc_malformed
+rep_inc_e0_6
+rep_inc_e7_13
+rep_inc_e14_20
+rep_inc_e21_27
+rep_inc_e28_34
+rep_inc_e35_41
+rep_inc_e42_48
+rep_inc_e49_52
+rep_set_malformed
+rep_set_e0_6
+rep_set_e7_13
+rep_set_e14_20
+rep_set_e21_27
+rep_set_e28_34
+rep_set_e35_41
+rep_set_e42_48
+rep_set_e49_52
+
+[options]
+mode bmc
+depth 1
+
+[engines]
+smtbmc boolector
+
+[script]
+# One group of helpers for each task. The Representable Range checks are split
+# by exponent: _malformed (class 53) covers every capability failing integrity,
+# and each _eLO_HI task the capabilities passing it with an exponent in that
+# range.
+perm: read_slang --top rvy_cap_equiv --single-unit -DFORMAL -DFROST_RVY=1 -GGROUP=0 riscv_pkg.sv rvy_cap_reference.sv rvy_cap_equiv.sv
+# perm_hybrid is perm with Zyhybrid (FROST_RVY_HYBRID=1): the P bit in YPERMC,
+# and YMODER and YMODEW.
+perm_hybrid: read_slang --top rvy_cap_equiv --single-unit -DFORMAL -DFROST_RVY=1 -DFROST_RVY_HYBRID=1 -GGROUP=0 riscv_pkg.sv rvy_cap_reference.sv rvy_cap_equiv.sv
+setb: read_slang --top rvy_cap_equiv --single-unit -DFORMAL -DFROST_RVY=1 -GGROUP=1 riscv_pkg.sv rvy_cap_reference.sv rvy_cap_equiv.sv
+subset: read_slang --top rvy_cap_equiv --single-unit -DFORMAL -DFROST_RVY=1 -GGROUP=2 riscv_pkg.sv rvy_cap_reference.sv rvy_cap_equiv.sv
+ldst: read_slang --top rvy_cap_equiv --single-unit -DFORMAL -DFROST_RVY=1 -GGROUP=5 riscv_pkg.sv rvy_cap_reference.sv rvy_cap_equiv.sv
+rep_inc_malformed: read_slang --top rvy_cap_equiv --single-unit -DFORMAL -DFROST_RVY=1 -GGROUP=3 -GEK_LO=53 -GEK_HI=53 riscv_pkg.sv rvy_cap_reference.sv rvy_cap_equiv.sv
+rep_inc_e0_6: read_slang --top rvy_cap_equiv --single-unit -DFORMAL -DFROST_RVY=1 -GGROUP=3 -GEK_LO=0 -GEK_HI=6 riscv_pkg.sv rvy_cap_reference.sv rvy_cap_equiv.sv
+rep_inc_e7_13: read_slang --top rvy_cap_equiv --single-unit -DFORMAL -DFROST_RVY=1 -GGROUP=3 -GEK_LO=7 -GEK_HI=13 riscv_pkg.sv rvy_cap_reference.sv rvy_cap_equiv.sv
+rep_inc_e14_20: read_slang --top rvy_cap_equiv --single-unit -DFORMAL -DFROST_RVY=1 -GGROUP=3 -GEK_LO=14 -GEK_HI=20 riscv_pkg.sv rvy_cap_reference.sv rvy_cap_equiv.sv
+rep_inc_e21_27: read_slang --top rvy_cap_equiv --single-unit -DFORMAL -DFROST_RVY=1 -GGROUP=3 -GEK_LO=21 -GEK_HI=27 riscv_pkg.sv rvy_cap_reference.sv rvy_cap_equiv.sv
+rep_inc_e28_34: read_slang --top rvy_cap_equiv --single-unit -DFORMAL -DFROST_RVY=1 -GGROUP=3 -GEK_LO=28 -GEK_HI=34 riscv_pkg.sv rvy_cap_reference.sv rvy_cap_equiv.sv
+rep_inc_e35_41: read_slang --top rvy_cap_equiv --single-unit -DFORMAL -DFROST_RVY=1 -GGROUP=3 -GEK_LO=35 -GEK_HI=41 riscv_pkg.sv rvy_cap_reference.sv rvy_cap_equiv.sv
+rep_inc_e42_48: read_slang --top rvy_cap_equiv --single-unit -DFORMAL -DFROST_RVY=1 -GGROUP=3 -GEK_LO=42 -GEK_HI=48 riscv_pkg.sv rvy_cap_reference.sv rvy_cap_equiv.sv
+rep_inc_e49_52: read_slang --top rvy_cap_equiv --single-unit -DFORMAL -DFROST_RVY=1 -GGROUP=3 -GEK_LO=49 -GEK_HI=52 riscv_pkg.sv rvy_cap_reference.sv rvy_cap_equiv.sv
+rep_set_malformed: read_slang --top rvy_cap_equiv --single-unit -DFORMAL -DFROST_RVY=1 -GGROUP=4 -GEK_LO=53 -GEK_HI=53 riscv_pkg.sv rvy_cap_reference.sv rvy_cap_equiv.sv
+rep_set_e0_6: read_slang --top rvy_cap_equiv --single-unit -DFORMAL -DFROST_RVY=1 -GGROUP=4 -GEK_LO=0 -GEK_HI=6 riscv_pkg.sv rvy_cap_reference.sv rvy_cap_equiv.sv
+rep_set_e7_13: read_slang --top rvy_cap_equiv --single-unit -DFORMAL -DFROST_RVY=1 -GGROUP=4 -GEK_LO=7 -GEK_HI=13 riscv_pkg.sv rvy_cap_reference.sv rvy_cap_equiv.sv
+rep_set_e14_20: read_slang --top rvy_cap_equiv --single-unit -DFORMAL -DFROST_RVY=1 -GGROUP=4 -GEK_LO=14 -GEK_HI=20 riscv_pkg.sv rvy_cap_reference.sv rvy_cap_equiv.sv
+rep_set_e21_27: read_slang --top rvy_cap_equiv --single-unit -DFORMAL -DFROST_RVY=1 -GGROUP=4 -GEK_LO=21 -GEK_HI=27 riscv_pkg.sv rvy_cap_reference.sv rvy_cap_equiv.sv
+rep_set_e28_34: read_slang --top rvy_cap_equiv --single-unit -DFORMAL -DFROST_RVY=1 -GGROUP=4 -GEK_LO=28 -GEK_HI=34 riscv_pkg.sv rvy_cap_reference.sv rvy_cap_equiv.sv
+rep_set_e35_41: read_slang --top rvy_cap_equiv --single-unit -DFORMAL -DFROST_RVY=1 -GGROUP=4 -GEK_LO=35 -GEK_HI=41 riscv_pkg.sv rvy_cap_reference.sv rvy_cap_equiv.sv
+rep_set_e42_48: read_slang --top rvy_cap_equiv --single-unit -DFORMAL -DFROST_RVY=1 -GGROUP=4 -GEK_LO=42 -GEK_HI=48 riscv_pkg.sv rvy_cap_reference.sv rvy_cap_equiv.sv
+rep_set_e49_52: read_slang --top rvy_cap_equiv --single-unit -DFORMAL -DFROST_RVY=1 -GGROUP=4 -GEK_LO=49 -GEK_HI=52 riscv_pkg.sv rvy_cap_reference.sv rvy_cap_equiv.sv
+hierarchy -top rvy_cap_equiv
+script free_undefined.ys
+prep -top rvy_cap_equiv -flatten
+# RVY: each task's assert and cover counts after its script.
+ldst: select -assert-count 7 t:$check r:FLAVOR=assert %i
+perm: select -assert-count 7 t:$check r:FLAVOR=assert %i
+perm_hybrid: select -assert-count 9 t:$check r:FLAVOR=assert %i
+rep_inc_e0_6: select -assert-count 14 t:$check r:FLAVOR=assert %i
+rep_inc_e14_20: select -assert-count 14 t:$check r:FLAVOR=assert %i
+rep_inc_e21_27: select -assert-count 14 t:$check r:FLAVOR=assert %i
+rep_inc_e28_34: select -assert-count 14 t:$check r:FLAVOR=assert %i
+rep_inc_e35_41: select -assert-count 14 t:$check r:FLAVOR=assert %i
+rep_inc_e42_48: select -assert-count 14 t:$check r:FLAVOR=assert %i
+rep_inc_e49_52: select -assert-count 8 t:$check r:FLAVOR=assert %i
+rep_inc_e7_13: select -assert-count 14 t:$check r:FLAVOR=assert %i
+rep_inc_malformed: select -assert-count 3 t:$check r:FLAVOR=assert %i
+rep_set_e0_6: select -assert-count 14 t:$check r:FLAVOR=assert %i
+rep_set_e14_20: select -assert-count 14 t:$check r:FLAVOR=assert %i
+rep_set_e21_27: select -assert-count 14 t:$check r:FLAVOR=assert %i
+rep_set_e28_34: select -assert-count 14 t:$check r:FLAVOR=assert %i
+rep_set_e35_41: select -assert-count 14 t:$check r:FLAVOR=assert %i
+rep_set_e42_48: select -assert-count 14 t:$check r:FLAVOR=assert %i
+rep_set_e49_52: select -assert-count 5 t:$check r:FLAVOR=assert %i
+rep_set_e7_13: select -assert-count 14 t:$check r:FLAVOR=assert %i
+rep_set_malformed: select -assert-count 1 t:$check r:FLAVOR=assert %i
+setb: select -assert-count 5 t:$check r:FLAVOR=assert %i
+subset: select -assert-count 1 t:$check r:FLAVOR=assert %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+rvy_cap_reference.sv
+rvy_cap_equiv.sv
+free_undefined.ys

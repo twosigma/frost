@@ -68,12 +68,19 @@ module instruction_type_decoder #(
   };  // CSR address in bits [31:20]
   assign o_csr_imm = i_instruction.source_reg_1;  // Unsigned 5-bit CSR immediate
 
-  assign o_is_amo_instruction = i_instruction.opcode == riscv_pkg::OPC_AMO;
+  // RVY: raw class across OPC_AMO and OPC_RVY_A (LR.Y, SC.Y, AMOSWAP.Y).
+  // ID clears all three atomic flags on any illegal atomic encoding.
+  assign o_is_amo_instruction = (i_instruction.opcode == riscv_pkg::OPC_AMO) ||
+      (riscv_pkg::RVY && (i_instruction.opcode == riscv_pkg::OPC_RVY_A) &&
+       (i_instruction.funct3 == 3'b011));
   // LR: funct7[6:2]=00010; SC: funct7[6:2]=00011. Accept both .W (funct3=010)
   // and RV64 .D (011), so neither width routes as an ordinary AMO without
-  // reservation handling.
+  // reservation handling. RVY: the Zabhlrsc .B (000) and .H (001) forms too
+  // (the byte and halfword AMOs are illegal).
   logic amo_width_valid;
-  assign amo_width_valid = (i_instruction.funct3 == 3'b010) || (i_instruction.funct3 == 3'b011);
+  assign amo_width_valid = (i_instruction.funct3 == 3'b010) || (i_instruction.funct3 == 3'b011) ||
+      (riscv_pkg::RVY && (i_instruction.opcode == riscv_pkg::OPC_AMO) &&
+       ((i_instruction.funct3 == 3'b000) || (i_instruction.funct3 == 3'b001)));
   assign o_is_lr = o_is_amo_instruction && amo_width_valid &&
                    (i_instruction.funct7[6:2] == 5'b00010) &&
                    (i_instruction.source_reg_2 == 5'b0);

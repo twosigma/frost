@@ -26,6 +26,9 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge
+from cocotb_tests.clock_start import start_clock_low
+
+from config import RVY
 
 MEM_BYTES = 12 * 1024 * 1024
 LINE_BYTES = 32
@@ -191,6 +194,7 @@ async def _start(dut: Any) -> None:
         "i_axi_wvalid",
         "i_axi_wdata",
         "i_axi_wstrb",
+        "i_axi_wuser",
         "i_axi_bready",
         "i_axi_arvalid",
         "i_axi_arid",
@@ -265,3 +269,117 @@ async def image_and_writes_follow_reset_contract(dut: Any) -> None:
     await _reset(dut)
     for address, data in expected.items():
         await _check_read(dut, address, 0 if mode == "dii" else data)
+
+
+if RVY:
+
+    @cocotb.test()
+    async def tags_follow_the_strobes_and_clear_on_reset(dut: Any) -> None:
+        """Store one tag for each 16 bytes under the strobes, line-relative.
+
+        The reference keeps a tag for each granule: a write gives every
+        granule it writes a byte of the WUSER bit of that granule's place in
+        its line and leaves the others. Whole-line, single-granule,
+        single-byte and empty writes are checked, at the line addresses that
+        the model takes. A reset clears every tag in all storage modes.
+        """
+        mode = os.environ["FROST_AXI_MEMORY_TEST_MODE"]
+        for name in (
+            "i_axi_awvalid",
+            "i_axi_awid",
+            "i_axi_awaddr",
+            "i_axi_awlen",
+            "i_axi_wvalid",
+            "i_axi_wdata",
+            "i_axi_wstrb",
+            "i_axi_wuser",
+            "i_axi_bready",
+            "i_axi_arvalid",
+            "i_axi_arid",
+            "i_axi_araddr",
+            "i_axi_arlen",
+            "i_axi_rready",
+        ):
+            getattr(dut, name).value = 0
+        start_clock_low(dut, 10)
+        await _reset(dut)
+        granules = LINE_BYTES // 16
+        tags: dict[int, int] = {}
+
+        async def read_tags(address: int) -> int:
+            await FallingEdge(dut.i_clk)
+            dut.i_axi_araddr.value = address
+            dut.i_axi_arvalid.value = 1
+            await _wait_high(dut, dut.o_axi_arready)
+            await FallingEdge(dut.i_clk)
+            dut.i_axi_arvalid.value = 0
+            await _wait_high(dut, dut.o_axi_rvalid, response=True)
+            value = int(dut.o_axi_ruser.value)
+            await FallingEdge(dut.i_clk)
+            dut.i_axi_rready.value = 1
+            await RisingEdge(dut.i_clk)
+            await FallingEdge(dut.i_clk)
+            dut.i_axi_rready.value = 0
+            return value
+
+        def expected(address: int) -> int:
+            line = address - address % LINE_BYTES
+            return sum(
+                tags.get(line + 16 * granule, 0) << granule
+                for granule in range(granules)
+            )
+
+        async def write(address: int, strobes: int, user: int) -> None:
+            dut.i_axi_wuser.value = user
+            await _write(dut, address, (address * 0x0101_0101) & FULL_STRB, strobes)
+            dut.i_axi_wuser.value = 0
+            for byte in range(LINE_BYTES):
+                if strobes & (1 << byte):
+                    granule = (address + byte) // 16 * 16
+                    tags[granule] = (user >> ((granule % LINE_BYTES) // 16)) & 1
+
+        async def check(*addresses: int) -> None:
+            for address in addresses:
+                assert await read_tags(address) == expected(address), hex(address)
+
+        base = 4 * LINE_BYTES
+        lines = [base + LINE_BYTES * index for index in range(4)]
+        # Nothing written: no tag, although the dense array holds an image.
+        await check(0, *lines)
+        # Whole lines with every tag pattern.
+        for index, line in enumerate(lines):
+            await write(line, FULL_STRB, index)
+        await check(*lines)
+        assert expected(lines[3]) == 3
+        # One byte of data in the upper granule clears that granule only.
+        await write(lines[3], 1 << 21, 0)
+        assert expected(lines[3]) == 1
+        # No strobe changes nothing, whatever WUSER holds.
+        await write(lines[3], 0, 2)
+        # The lower granule alone, tag set; the upper granule keeps its own.
+        await write(lines[1], 0xFFFF, 3)
+        assert expected(lines[1]) == 1
+        await write(lines[2], 0xFFFF, 0)
+        assert expected(lines[2]) == 2
+        await check(*lines)
+        # The upper granule alone, set and then cleared by a write across both.
+        await write(lines[0], 0xFFFF << 16, 2)
+        assert expected(lines[0]) == 2
+        await check(lines[0], lines[1])
+        await write(lines[0], 0xFFFF << 8, 0)
+        assert expected(lines[0]) == 0
+        await check(*lines)
+        await write(lines[1], FULL_STRB, 3)
+        if mode != "dense":
+            high = (1 << 35) + base
+            await check(high)
+            await write(high, FULL_STRB, 1)
+            await check(high, lines[0])
+        await check(*lines)
+        assert expected(lines[1]) == 3
+        # Every reset of the model clears every tag.
+        await _reset(dut)
+        tags.clear()
+        await check(0, *lines)
+        if mode != "dense":
+            await check((1 << 35) + base)

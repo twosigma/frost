@@ -21,6 +21,7 @@
  * Prints <<PASS>> on success or <<FAIL>> on any mismatch.
  */
 
+#include "ptr_asm.h"
 #include "uart.h"
 #include <stdint.h>
 
@@ -132,7 +133,7 @@ static inline uint64_t fadd_u64(uint64_t a, uint64_t b)
                      "fadd.d ft2, ft0, ft1\n\t"
                      "fsd ft2, 0(%0)\n\t"
                      :
-                     : "r"(&scratch64[0])
+                     : PTR_ASM_REG(&scratch64[0])
                      : "ft0", "ft1", "ft2", "memory");
     return scratch64[0];
 }
@@ -159,7 +160,7 @@ static inline uint64_t fsub_u64(uint64_t a, uint64_t b)
                      "fsub.d ft2, ft0, ft1\n\t"
                      "fsd ft2, 0(%0)\n\t"
                      :
-                     : "r"(&scratch64[0])
+                     : PTR_ASM_REG(&scratch64[0])
                      : "ft0", "ft1", "ft2", "memory");
     return scratch64[0];
 }
@@ -186,7 +187,7 @@ static inline uint64_t fmul_u64(uint64_t a, uint64_t b)
                      "fmul.d ft2, ft0, ft1\n\t"
                      "fsd ft2, 0(%0)\n\t"
                      :
-                     : "r"(&scratch64[0])
+                     : PTR_ASM_REG(&scratch64[0])
                      : "ft0", "ft1", "ft2", "memory");
     return scratch64[0];
 }
@@ -213,7 +214,7 @@ static inline uint64_t fdiv_u64(uint64_t a, uint64_t b)
                      "fdiv.d ft2, ft0, ft1\n\t"
                      "fsd ft2, 0(%0)\n\t"
                      :
-                     : "r"(&scratch64[0])
+                     : PTR_ASM_REG(&scratch64[0])
                      : "ft0", "ft1", "ft2", "memory");
     return scratch64[0];
 }
@@ -237,7 +238,7 @@ static inline uint64_t fsqrt_u64(uint64_t a)
                      "fsqrt.d ft1, ft0\n\t"
                      "fsd ft1, 0(%0)\n\t"
                      :
-                     : "r"(&scratch64[0])
+                     : PTR_ASM_REG(&scratch64[0])
                      : "ft0", "ft1", "memory");
     return scratch64[0];
 }
@@ -266,7 +267,7 @@ static inline uint64_t fmadd_u64(uint64_t a, uint64_t b, uint64_t c)
                      "fmadd.d ft3, ft0, ft1, ft2\n\t"
                      "fsd ft3, 0(%0)\n\t"
                      :
-                     : "r"(&scratch64[0]), "r"(&c)
+                     : PTR_ASM_REG(&scratch64[0]), PTR_ASM_REG(&c)
                      : "ft0", "ft1", "ft2", "ft3", "memory");
     return scratch64[0];
 }
@@ -293,7 +294,7 @@ static inline uint64_t fmin_u64(uint64_t a, uint64_t b)
                      "fmin.d ft2, ft0, ft1\n\t"
                      "fsd ft2, 0(%0)\n\t"
                      :
-                     : "r"(&scratch64[0])
+                     : PTR_ASM_REG(&scratch64[0])
                      : "ft0", "ft1", "ft2", "memory");
     return scratch64[0];
 }
@@ -320,7 +321,7 @@ static inline uint64_t fmax_u64(uint64_t a, uint64_t b)
                      "fmax.d ft2, ft0, ft1\n\t"
                      "fsd ft2, 0(%0)\n\t"
                      :
-                     : "r"(&scratch64[0])
+                     : PTR_ASM_REG(&scratch64[0])
                      : "ft0", "ft1", "ft2", "memory");
     return scratch64[0];
 }
@@ -342,7 +343,7 @@ static inline uint64_t fcvt_d_w(int32_t a)
     __asm__ volatile("fcvt.d.w ft0, %1\n\t"
                      "fsd ft0, 0(%0)\n\t"
                      :
-                     : "r"(&scratch64[0]), "r"(a)
+                     : PTR_ASM_REG(&scratch64[0]), "r"(a)
                      : "ft0", "memory");
     return scratch64[0];
 }
@@ -365,7 +366,7 @@ static inline int64_t fcvt_w_d(uint64_t a)
     __asm__ volatile("fld ft0, 0(%1)\n\t"
                      "fcvt.w.d %0, ft0"
                      : "=r"(result)
-                     : "r"(&scratch64[0])
+                     : PTR_ASM_REG(&scratch64[0])
                      : "ft0");
     return result;
 }
@@ -388,7 +389,7 @@ static inline int64_t fcvt_w_d_rup(uint64_t a)
     __asm__ volatile("fld ft0, 0(%1)\n\t"
                      "fcvt.w.d %0, ft0, rup"
                      : "=r"(result)
-                     : "r"(&scratch64[0])
+                     : PTR_ASM_REG(&scratch64[0])
                      : "ft0");
     return result;
 }
@@ -411,7 +412,7 @@ static inline int64_t fcvt_w_d_rdn(uint64_t a)
     __asm__ volatile("fld ft0, 0(%1)\n\t"
                      "fcvt.w.d %0, ft0, rdn"
                      : "=r"(result)
-                     : "r"(&scratch64[0])
+                     : PTR_ASM_REG(&scratch64[0])
                      : "ft0");
     return result;
 }
@@ -434,7 +435,7 @@ static inline int64_t fcvt_w_d_rtz(uint64_t a)
     __asm__ volatile("fld ft0, 0(%1)\n\t"
                      "fcvt.w.d %0, ft0, rtz"
                      : "=r"(result)
-                     : "r"(&scratch64[0])
+                     : PTR_ASM_REG(&scratch64[0])
                      : "ft0");
     return result;
 }
@@ -457,7 +458,7 @@ static inline int64_t fcvt_w_d_rmm(uint64_t a)
     __asm__ volatile("fld ft0, 0(%1)\n\t"
                      "fcvt.w.d %0, ft0, rmm"
                      : "=r"(result)
-                     : "r"(&scratch64[0])
+                     : PTR_ASM_REG(&scratch64[0])
                      : "ft0");
     return result;
 }
@@ -484,7 +485,7 @@ static inline uint64_t fadd_d_rtz(uint64_t a, uint64_t b)
                      "fadd.d ft2, ft0, ft1, rtz\n\t"
                      "fsd ft2, 0(%0)\n\t"
                      :
-                     : "r"(&scratch64[0])
+                     : PTR_ASM_REG(&scratch64[0])
                      : "ft0", "ft1", "ft2", "memory");
     return scratch64[0];
 }
@@ -511,7 +512,7 @@ static inline uint64_t fadd_d_rup(uint64_t a, uint64_t b)
                      "fadd.d ft2, ft0, ft1, rup\n\t"
                      "fsd ft2, 0(%0)\n\t"
                      :
-                     : "r"(&scratch64[0])
+                     : PTR_ASM_REG(&scratch64[0])
                      : "ft0", "ft1", "ft2", "memory");
     return scratch64[0];
 }
@@ -538,7 +539,7 @@ static inline uint64_t fadd_d_rdn(uint64_t a, uint64_t b)
                      "fadd.d ft2, ft0, ft1, rdn\n\t"
                      "fsd ft2, 0(%0)\n\t"
                      :
-                     : "r"(&scratch64[0])
+                     : PTR_ASM_REG(&scratch64[0])
                      : "ft0", "ft1", "ft2", "memory");
     return scratch64[0];
 }
@@ -552,7 +553,7 @@ static inline uint32_t flw_fsw_roundtrip(uint32_t a)
                      "fence rw, rw\n\t"
                      "lw %0, 4(%1)"
                      : "=r"(result)
-                     : "r"(&scratch[0])
+                     : PTR_ASM_REG(&scratch[0])
                      : "ft0", "memory");
     return result;
 }
@@ -564,7 +565,7 @@ static inline uint64_t fld_fsd_roundtrip(uint64_t a)
                      "fsd ft0, 8(%0)\n\t"
                      "fence rw, rw"
                      :
-                     : "r"(&scratch64[0])
+                     : PTR_ASM_REG(&scratch64[0])
                      : "ft0", "memory");
     return scratch64[1];
 }

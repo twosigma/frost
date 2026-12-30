@@ -19,6 +19,7 @@ from typing import Any
 
 import cocotb
 
+from config import RVY_TAG_TABLE
 from testrig import atomics, cmo
 
 from cocotb_tests.integration.test_coherent_cpu_faults import literal
@@ -27,6 +28,7 @@ from cocotb_tests.integration.test_l0_cached_store_race import FLAG, VALUE
 from cocotb_tests.integration.test_rva23_memory import BOOT, FENCE, Machine
 
 LINE = 64
+PAGE = 4096
 DATA = 0x8200_0000
 COPY = 0x8300_0000
 COLD = 0x8400_0000
@@ -56,6 +58,21 @@ def setup(start: int) -> list[int]:
 def vle(index: int) -> int:
     """Load one line into register pair v[2*index] with vle64.v."""
     return 0x02057007 | (index << 8)  # vle64.v v[2*index], (x10)
+
+
+def vse(register: int) -> int:
+    """Store one line from register pair v[register] to x13 with vse64.v."""
+    return 0x0206F027 | (register << 7)
+
+
+def vmv_v_i(vd: int, imm: int) -> int:
+    """Encode vmv.v.i."""
+    return 0x5E003057 | (imm << 15) | (vd << 7)
+
+
+def vxor_vv(vd: int, vs2: int, vs1: int) -> int:
+    """Encode an unmasked vxor.vv."""
+    return 0x2E000057 | (vs2 << 20) | (vs1 << 15) | (vd << 7)
 
 
 def stream(count: int, first: int = 0) -> list[int]:
@@ -170,7 +187,9 @@ async def vector_prefetch_ddr_top_aperture_clamp(dut: Any) -> None:
     """Require the last eight DDR lines on AXI and forbid a carry into the alias."""
     s = Combo(dut)
     pkg = cocotb.packages.riscv_pkg
-    base, top = int(pkg.DdrBase.value), int(pkg.DdrLimit.value)
+    base, end = int(pkg.DdrBase.value), int(pkg.DdrLimit.value)
+    # An RVY build's tag table takes the end of DDR; its lines are read for tags.
+    top = int(pkg.PmaCachedLimit.value) if RVY_TAG_TABLE else end
     start = top - 8 * LINE
     image = pattern(8)
     s.seed(start, image)
@@ -180,7 +199,7 @@ async def vector_prefetch_ddr_top_aperture_clamp(dut: Any) -> None:
         s.sample()
         if dut.o_axi_arvalid.value and dut.i_axi_arready.value:
             addr = int(dut.o_axi_araddr.value)
-            assert base <= addr < top, f"out-of-aperture AR {addr:#x}"
+            assert base <= addr < end, f"out-of-aperture AR {addr:#x}"
             reads.add(addr)
             s.hits["ar"] += 1
         if dut.i_axi_rvalid.value:
@@ -199,6 +218,64 @@ async def vector_prefetch_ddr_top_aperture_clamp(dut: Any) -> None:
     assert s.requests <= set(range(start, top, LINE)), sorted(s.requests)
     assert s.hits["r"] == s.hits["ar"] and s.hits["b"]
     dut._log.info("DDR top %#x: %s", top, dict(s.hits))
+
+
+@cocotb.test()
+async def vector_prefetch_stream_ends_with_cached_memory(dut: Any) -> None:
+    """Follow a stream that may cross pages up to the last line of cached memory.
+
+    After two page crossings the prefetcher reads ahead into the next page: the
+    stream makes them before its last page but one. The prefetcher must read
+    ahead into the last page and never past it. In an RVY build the tag
+    table follows, and a request for one of its lines stops the machine.
+    """
+    s = Combo(dut)
+    pkg = cocotb.packages.riscv_pkg
+    top = int((pkg.PmaCachedLimit if RVY_TAG_TABLE else pkg.DdrLimit).value)
+    last_page = top - PAGE
+    lines = 3 * PAGE // LINE + 8
+    start = top - lines * LINE
+    image = pattern(lines)
+    s.seed(start, image)
+    demand = 0
+    ahead: set[int] = set()
+
+    def watch() -> None:
+        nonlocal demand
+        s.sample()
+        a = s.agent
+        if a.train_hart.value and a.vector_read.value:
+            demand = max(demand, int(a.i_train_addr.value) & -LINE)
+        if a.pf_req_valid.value and a.pf_req_ready.value:
+            addr = int(a.pf_req_addr.value)
+            assert start <= addr < top, (
+                f"prefetch of {addr:#x}, memory ends at {top:#x}"
+            )
+            if demand < last_page:
+                ahead.add(addr)
+
+    s.watch = watch
+    # x12 ends the stream. v2 accumulates every line, to show each was read.
+    body = setup(start) + literal(12, top) + [vmv_v_i(2, 0)]
+    loop = [vle(0), addi(10, 10, LINE), vxor_vv(2, 2, 0)]
+    loop.append(atomics.branch("bne", 10, 12, -4 * len(loop)).word)
+    # Time for a prefetch past the end to reach the home and memory.
+    idle = literal(14, 400) + [addi(14, 14, -1)]
+    idle.append(atomics.branch("bne", 14, 0, -4).word)
+    await s.start(body + loop + idle + [vse(2)])
+    await s.finish(40000)
+    s.watch = None
+    dut._log.info("cached memory ends at %#x: %s", top, dict(s.hits))
+    assert demand == top - LINE
+    assert any(last_page <= addr < top for addr in ahead), "no read ahead of the page"
+    assert top - LINE in s.requests
+    assert all(start <= addr < top for addr in s.requests), [
+        hex(addr) for addr in sorted(s.requests) if not start <= addr < top
+    ]
+    folded = bytearray(LINE)
+    for offset, byte in enumerate(image):
+        folded[offset % LINE] ^= byte
+    await check_image(s, COPY, bytes(folded))
 
 
 @cocotb.test()

@@ -27,8 +27,10 @@ Usage::
     >>> custom_paths = DUTSignalPaths(regfile_ram_rs1_path="my.path.here")
 """
 
+import os
+import re
 from dataclasses import dataclass
-from typing import Final
+from typing import Any, Final
 
 # ============================================================================
 # Memory Configuration
@@ -94,9 +96,6 @@ SHIFT_AMOUNT_MASK: Final[int] = (1 << SHIFT_AMOUNT_BITS) - 1
 
 SHIFT_AMOUNT_MASK_W: Final[int] = 0x1F
 """Mask for RV64 W-form shift amounts (always 5 bits)."""
-
-INSTR_OP_WIDTH: Final[int] = 8
-"""Packed width of riscv_pkg::instr_op_e (riscv_pkg::InstrOpWidth)."""
 
 # ============================================================================
 # DUT Signal Path Configuration
@@ -170,6 +169,92 @@ MASK_XLEN: Final[int] = (1 << XLEN) - 1
 
 FLEN: Final[int] = 64
 """FP register width (FLEN): 64 for the D extension."""
+
+
+def _verilog_define(name: str, default: int) -> int:
+    """Return the integer a Verilator argument defines for name, or default.
+
+    Reads FROST_VERILATOR_EXTRA_ARGS, the arguments the simulation build
+    receives, so a model sized from the result matches the elaborated RTL.
+    Both +define+NAME=VALUE and -DNAME=VALUE are recognized; the last wins.
+    """
+    value = default
+    for argument in os.environ.get("FROST_VERILATOR_EXTRA_ARGS", "").split():
+        match = re.fullmatch(rf"(?:\+define\+|-D){name}=(\d+)", argument)
+        if match:
+            value = int(match.group(1))
+    return value
+
+
+RVY: Final[bool] = _verilog_define("FROST_RVY", 0) != 0
+"""Whether the build selects RVY (riscv_pkg::RVY); off unless FROST_RVY=1."""
+
+RVY_HYBRID: Final[bool] = RVY and _verilog_define("FROST_RVY_HYBRID", 0) != 0
+"""Whether the build is the hybrid RVY build (riscv_pkg::RVYHybrid).
+
+FROST_RVY_HYBRID=1 beside FROST_RVY=1 adds Zyhybrid, integer pointer mode;
+the design does not build with it alone.
+"""
+
+INSTR_OP_WIDTH: Final[int] = 9 if RVY else 8
+"""Packed width of riscv_pkg::instr_op_e (riscv_pkg::InstrOpWidth).
+
+An RVY build's capability operations need a ninth bit.
+"""
+
+RVY_TAG_TABLE: Final[bool] = RVY and _verilog_define("FROST_RVY_EXTERNAL_TAGS", 0) == 0
+"""Whether main memory holds a tag table (riscv_pkg::RvyTagTable).
+
+An RVY build with the tag controller keeps its capability tags in the top
+1/128 of main memory; FROST_RVY_EXTERNAL_TAGS=1 selects the setup without it.
+"""
+
+RVY_TAG_TABLE_BYTES: Final[int] = (1 << 30) >> 7 if RVY_TAG_TABLE else 0
+"""Size of the tag table at the default DDR capacity, 1 GiB. Cached memory ends
+where it begins (riscv_pkg::PmaCachedLimit)."""
+
+
+def pma_cached_limit(ddr_capacity_log2_bytes: int, base: int = 0x8000_0000) -> int:
+    """Return the end of cached memory as software sees it (riscv_pkg::PmaCachedLimit).
+
+    It is the top of main memory, or the base of the tag table when the build
+    has one: an access at or above it takes an access fault.
+    """
+    size = 1 << ddr_capacity_log2_bytes
+    return base + size - (size >> 7 if RVY_TAG_TABLE else 0)
+
+
+VAL_W: Final[int] = 154 if RVY else FLEN
+"""Register-value carrier width (riscv_pkg::ValW).
+
+The value fields of the CDB, ROB, RAT, reservation-station and store-queue
+structs have this width: FLEN, or the 154-bit capability value with RVY. A
+scalar or FP value occupies the low bits.
+"""
+
+MASK_VAL: Final[int] = (1 << VAL_W) - 1
+"""Mask for a whole register-value carrier field.
+
+Bench packers and unpackers move the whole field, so a test that expects a
+64-bit value fails if the DUT returns anything above bit 63.
+"""
+
+
+def check_port_width(port: Any, expected: int, name: str) -> None:
+    """Fail with one message if a packed DUT port is not the width the bench packs.
+
+    The bench sizes value fields from FROST_RVY in FROST_VERILATOR_EXTRA_ARGS;
+    a build that selects RVY another way (the FROST_CPU_CONFIG header, or a
+    chained +define) elaborates a different width.
+    """
+    actual = len(port)
+    if actual != expected:
+        raise AssertionError(
+            f"{name} is {actual} bits in the DUT but the bench packs {expected}: "
+            f"VAL_W={VAL_W} (RVY={RVY}) does not match the build; set FROST_RVY "
+            "in FROST_VERILATOR_EXTRA_ARGS as +define+FROST_RVY=<n>"
+        )
+
 
 NOP_INSTRUCTION: Final[int] = 0x00000013
 """32-bit NOP encoding (addi x0, x0, 0)."""

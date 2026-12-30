@@ -1,0 +1,31 @@
+h_ymode: YMODER, YMODEW, P under YPERMC
+  PASS: ymoder root: integer pointer mode
+  PASS: ymoder null: 0
+  PASS: ymodew 0 then ymoder
+  PASS: ymodew keeps the tag
+  PASS: ymodew 0: metadata
+  PASS: ymodew 1 gives back the original
+  PASS: ymodew uses bit 0 of rs2 only (even)
+  PASS: ymodew uses bit 0 of rs2 only (odd)
+  PASS: ypermc clearing X clears P
+  PASS: ymoder without X
+  PASS: ymodew without X: unchanged
+  PASS: ypermc keeping X keeps P
+  PASS: ymodew sealed: tag clear
+  PASS: ymodew sealed: mode unchanged
+  PASS: ymoder of a sealed capability
+  PASS: ymodew untagged: mode written
+  PASS: ymodew untagged: no tag
+  PASS: ymodew malformed: bits unchanged
+  PASS: ymoder malformed
+  PASS: P without X: malformed, no permissions
+  PASS: P without X: ymoder 0
+  PASS: ymodew rd=x0: cause
+  PASS: ymodew rd=x0: tval
+  PASS: yeq: modes differ
+  PASS: yss: bounds and permissions equal, modes differ
+  PASS: ybld of a capability-mode value from an integer-pointer-mode root
+  PASS: ybld keeps the mode of rs2
+  PASS: capability-mode link: P = 0
+  PASS: capability-mode link: sealed
+<<PASS>>

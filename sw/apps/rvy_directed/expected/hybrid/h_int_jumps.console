@@ -1,0 +1,17 @@
+h_int_jumps: integer-pointer-mode AUIPC JAL JALR
+  PASS: auipc: no tag
+  PASS: auipc: no metadata
+  PASS: auipc: address
+  PASS: auipc with an immediate
+  PASS: jal link: no tag
+  PASS: jal link: no metadata
+  PASS: jal link: address
+  PASS: jalr link: no tag
+  PASS: jalr link: no metadata
+  PASS: jalr link: address
+  PASS: jalr through a narrow non-executable capability: no trap
+  PASS: jalr through a sealed capability: no trap
+  PASS: PCC metadata unchanged by integer jumps
+  PASS: jalr offset and bit 0
+  PASS: call and return
+<<PASS>>

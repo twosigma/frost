@@ -45,6 +45,7 @@ from cocotb_tests.debug.jtag_dtm import (
 )
 
 from cocotb_tests.test_real_program import fail_on_nic_access
+from config import RVY
 
 
 class Bench:
@@ -93,6 +94,8 @@ class Bench:
         for signal in self.dut:
             if signal._name.startswith("i_"):
                 signal.value = Immediate(int(signal._name in reset_inputs))
+        if RVY:
+            cocotb.start_soon(self.short_sweeps())
         await ReadWrite()
         if self.cpu_period:
             Clock(self.dut.i_clk, self.soc_period, unit="ps").start()
@@ -114,6 +117,19 @@ class Bench:
     def set_debug_mode(self, value: int) -> None:
         """Drive i_debug_mode on the SoC debug interface."""
         self.dut.i_debug_mode.value = value
+
+    async def short_sweeps(self) -> None:
+        """RVY: cut each sweep of the BRAM window's tags to its last row.
+
+        The local bus accepts nothing during the sweep that follows a CPU reset,
+        a row of tags a cycle, which is longer than this bench waits for a
+        handshake or a response. Nothing here stores a tag.
+        """
+        tags = self.dut.gen_bram_window_tags.bram_tags
+        last = (1 << len(tags.sweep_q)) - 1
+        while True:
+            await RisingEdge(tags.sweeping_q)
+            tags.sweep_q.value = last
 
     async def address(
         self,
@@ -1747,6 +1763,9 @@ async def debug_store_aw_before_w_core_reset_async(dut: Any) -> None:
     await _run_debug_store_aw_before_w(dut, pulse_core_reset=True)
 
 
+# The clocks after a core reset in which short_sweeps leaves the bus closed: on
+# independent clocks the sweep starts one clock earlier against that reset.
+SWEEP_EDGES = (2,) if os.environ.get("FROST_SOC_AXIL_CPU_PERIOD_PS") else (3,)
 READ_STROBES = ("o_fifo0_rd_en", "o_fifo1_rd_en", "o_uart_rx_ready")
 WRITE_STROBES = (
     "o_fifo0_wr_en",
@@ -1907,9 +1926,14 @@ async def _reach_edges(
     landed. ``slope`` is the direction that a longer delay moves it. With
     independent clocks the landing varies by an edge, so a near miss keeps
     its delay and idle CPU clocks change the phase. Return the last delay.
+
+    An RVY build closes the local bus for its tag sweep on SWEEP_EDGES, where
+    nothing lands.
     """
     delay = 4
     for edge in edges:
+        if RVY and edge in SWEEP_EDGES:
+            continue
         for retry in range(40):
             for _ in range(retry % 7):
                 await b.step()

@@ -398,6 +398,43 @@ active. The wrapper combines each copy with the translation-qualified MMU
 result.
 The MMU virtual address and its two-cycle packet delay use the original fields.
 
+## Memory authority with RVY
+
+The queues allocate at dispatch. Before an address update, MEM_RS checks
+the base capability or, in Integer Pointer Mode, the default data capability.
+Invalid authorities and the root take the direct path. For finite bounds
+the wrapper registers the bounds and the first and last byte addresses.
+
+Without translation, stage 2 holds the operands for one cycle. Another
+stall can overlap that cycle. With translation, the data MMU takes the
+operation at once. A pending check suppresses the one-cycle issue bypass.
+The answer arrives alongside the S1 lookup or follows the packet into
+the skid register behind an older miss. Hits can still issue every cycle.
+A refused miss suppresses the walk immediately and resolves on the next
+cycle if no translation result was ready. A covering flush discards the
+packet and its check.
+
+A bare store waiting only for the bounds check can write the address
+and data of an unresolved entry. The write leaves both valid bits
+unchanged. The store may have an early address but cannot publish
+data, forward, complete or commit. A load cannot launch until checked.
+A refusal parks a fault in the load queue or takes the store fault path.
+It takes precedence over alignment, page and physical access faults.
+
+A bare capability access uses the same physical map check as an
+ordinary store. On the standard map, the base address also selects
+the memory region in parallel. A signed offset cannot cross the gap
+between regions. Atomics require DDR, and no capability access can
+use a device.
+
+A capability-width load or store always uses S1 under translation.
+The data MMU checks the physical region on the DTLB hit, S1 cache hit
+or walk result. An atomic needs cached memory. LY and SY may also use
+local RAM on platforms that store tags there. A store page rule takes
+priority over a physical access fault, which takes priority over a
+stale read generation. S2 reports the original virtual address for
+each fault.
+
 ## Store-conditional resolution
 
 MEM_RS issues an SC like a store: its address and data go to the SQ. The SC
@@ -534,6 +571,12 @@ have priority. If both lanes are busy, dependents wait for the registered
 load result. The merge requires the LQ result to own the MEM adapter's input,
 with no store fault, SC result, or uncached-store completion ahead of it and
 the adapter idle.
+
+With RVY, MEM_RS takes the lane payloads from this merge and computes
+their valid bits separately. A registered result always keeps its lane.
+Otherwise the first free lane can take a staged load. All eligibility
+checks except the uncached store reply run in parallel with it. The
+reply has final priority over the load on either lane.
 
 INT_RS merges the token into its local CDB copies. Its issue tag inputs are
 registers that make the same lane selection one edge earlier, from the next

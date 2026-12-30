@@ -1,0 +1,18 @@
+h_capmode_auth: capability mode ignores ddc
+  PASS: capability mode with a null ddc: no trap
+  PASS: ld through cs1
+  PASS: sy and ly through cs1
+  PASS: sc.d through cs1
+  PASS: capability mode: outside cs1 although ddc is the root: cause
+  PASS: capability mode: outside cs1: tval
+  PASS: capability mode: integer in rs1: cause
+  PASS: integer pointer mode: integer in rs1: no trap
+  PASS: capability mode: ld a3, 0(x0): cause
+  PASS: capability mode: ld a3, 0(x0): tval
+  PASS: integer pointer mode: ld a3, 0(x0): no trap
+  PASS: capability mode: ly a3, 0(x0): cause
+  PASS: integer pointer mode: ly a3, 0(x0): no trap
+  PASS: capability mode: SL taken from cs1 (absent)
+  PASS: capability mode: SL taken from cs1 (present)
+  PASS: integer pointer mode: SL taken from ddc, not from rs1
+<<PASS>>

@@ -27,6 +27,28 @@ package riscv_pkg;
   // benches, since package payload widths stay 64.
   localparam int unsigned XLEN = 64;
 
+  // The static CPU integration configuration (described with its defaults
+  // further down) is read here, ahead of everything that depends on it: the
+  // instruction-memory predecode below expands 16-bit instructions by FROST_RVY.
+`ifdef FROST_CPU_CONFIG
+  `include `FROST_CPU_CONFIG
+`endif
+  // RVY is on exactly when FROST_RVY is defined, as 1 (coherence_types.svh
+  // derives FROST_RVY_ON with the same text; cpu_top rejects other values).
+`ifdef FROST_RVY
+  `define FROST_RVY_ON 1
+`else
+  `define FROST_RVY_ON 0
+`endif
+  // Zyhybrid, the hybrid build of RVY, is on exactly when FROST_RVY_HYBRID
+  // is defined, as 1, beside FROST_RVY (cpu_top rejects it without RVY and
+  // rejects other values).
+`ifdef FROST_RVY_HYBRID
+  `define FROST_RVY_HYBRID_ON 1
+`else
+  `define FROST_RVY_HYBRID_ON 0
+`endif
+
   // ===========================================================================
   // Section 1: Instruction Opcodes
   // ===========================================================================
@@ -58,7 +80,8 @@ package riscv_pkg;
     OPC_FNMADD    = 7'b1001111,  // FNMADD.S/D/H
     OPC_OP_FP     = 7'b1010011,  // Scalar FP operations (S/D/H)
     OPC_OP_V      = 7'b1010111,  // Vector configuration and element arithmetic
-    OPC_OP_VE     = 7'b1110111   // Vector cryptographic element groups
+    OPC_OP_VE     = 7'b1110111,  // Vector cryptographic element groups
+    OPC_RVY_A     = 7'b1111011   // RVY capability operations (custom-3), with RVY only
   } opc_e;
 
   // Instruction-memory predecode sideband bits, stored per 32-bit word.
@@ -104,6 +127,25 @@ package riscv_pkg;
   localparam int unsigned ImemSbCondBranchHi = 83;
   localparam int unsigned ImemSbSlot2StartNonctrlLo = 84;
   localparam int unsigned ImemSbSlot2StartNonctrlHi = 85;
+
+  // The compressed decode mode of the imem_rvc_* functions: 0 is RV64C, 1 the
+  // RV64Y capability-mode table (riscv-cheri, "Zca"),
+  // which each function applies after its RV64C table. An RVY build is
+  // purecap, so the mode is the constant RVY; a build with an integer pointer
+  // mode would pass it as an argument and keep both expansions.
+  localparam bit ImemRvcCapMode = (`FROST_RVY_ON != 0);
+  // Zyhybrid (RVYHybrid below, for the predecode functions).
+  localparam bit ImemRvyHybrid = ImemRvcCapMode && (`FROST_RVY_HYBRID_ON != 0);
+
+  // RV64Y reserves C.ADDI rd, 0 with rd != x0 ("Zca HINT Encodings") and the
+  // capability-mode expansion makes it illegal. The specification may yet
+  // make it a no-op that keeps rd and its tag: FROST_RVY_C_ADDI_ZERO_NOP
+  // selects that, expanding it to ADDI x0, rd, 0. No effect without RVY.
+`ifdef FROST_RVY_C_ADDI_ZERO_NOP
+  localparam bit RvyCAddiZeroIllegal = 1'b0;
+`else
+  localparam bit RvyCAddiZeroIllegal = 1'b1;
+`endif
 
   // Predecode is word-local: each halfword's fields depend only on that
   // halfword; native classes use its opcode and funct3.
@@ -170,12 +212,22 @@ package riscv_pkg;
   // Native serializing class, which never pairs in a fetch bundle: SYSTEM
   // except funct3=100 (Zimop), MISC-MEM, and AMO. The first parcel contains
   // both the opcode and funct3, including instructions spanning words.
+  // RVY: the capability atomics LR.Y, SC.Y and AMOSWAP.Y (OPC_RVY_A, funct3
+  // 011) are AMOs and take the same class.
+  // Zyhybrid: YMODESW (OPC_RVY_A, funct3 000, rd x0) decodes as FENCE.I and
+  // takes it too: dispatch never admits a FENCE.I behind a branch, so an
+  // offered pair would wait forever. The first parcel does not hold funct7,
+  // so the other operations of that funct3 with rd x0, which write nothing,
+  // do not pair either.
   function automatic logic imem_native_serialize(input logic [15:0] parcel);
     begin
       imem_native_serialize = ((parcel[6:0] == 7'b1110011) &&
                                (parcel[14:12] != 3'b100)) ||
       (parcel[6:0] == 7'b0001111) ||  // OPC_MISC_MEM
-      (parcel[6:0] == 7'b0101111);  // OPC_AMO
+      (parcel[6:0] == 7'b0101111) ||  // OPC_AMO
+      (ImemRvcCapMode && (parcel[6:0] == 7'b1111011) &&  // OPC_RVY_A
+      ((parcel[14:12] == 3'b011) ||
+       (ImemRvyHybrid && (parcel[14:12] == 3'b000) && (parcel[11:7] == 5'd0))));
     end
   endfunction
 
@@ -426,6 +478,16 @@ package riscv_pkg;
           rs2 = 5'd0;
         end
       endcase
+`ifdef FROST_RVY
+      // Capability mode: C.YMV (C.MV with rd != x0) is YMV rd, rs2, whose
+      // rs1 field holds the source. The other capability forms keep rs1 and
+      // rs2[1] of the RV64C forms in their encodings.
+      if (ImemRvcCapMode && (parcel[1:0] == 2'b10) && (parcel[15:12] == 4'b1000) &&
+          (rs2_full != 5'd0) && (rd_full != 5'd0)) begin
+        rs1 = rs2_full;
+        rs2 = 5'd0;
+      end
+`endif
       imem_rvc_source_fields = {rs2[1], rs1};
     end
   endfunction
@@ -489,11 +551,27 @@ package riscv_pkg;
         end
         default: imem_rvc_bits24_20 = 5'd0;
       endcase
+`ifdef FROST_RVY
+      // Capability mode: the 16-scaled offsets of C.LY and C.LYSP, and the
+      // empty rs2 field of C.YMV. C.SY and C.SYSP keep rs2 here, and the two
+      // stack adjustments keep their immediates.
+      if (ImemRvcCapMode) begin
+        unique case ({
+          c[1:0], c[15:13]
+        })
+          5'b00_001: imem_rvc_bits24_20 = {c[11], 4'b0000};
+          5'b10_001: imem_rvc_bits24_20 = {c[6], 4'b0000};
+          5'b10_100: if (!c[12] && (c[6:2] != 5'd0) && (c[11:7] != 5'd0)) imem_rvc_bits24_20 = 5'd0;
+          default: ;
+        endcase
+      end
+`endif
     end
   endfunction
 
   // Full RV64C expansion: {illegal, instruction[31:0]}. Must match
-  // rvc_decompressor, including reserved encodings and hints.
+  // rvc_decompressor, including reserved encodings and hints. In capability
+  // mode (ImemRvcCapMode) it is the RV64Y expansion.
   function automatic logic [32:0] imem_rvc_expand(input logic [15:0] i_instr_compressed);
     logic i_rd_is_x2;
     logic [31:0] o_instr_expanded;
@@ -512,6 +590,9 @@ package riscv_pkg;
     localparam logic [6:0] OpcOp = 7'b0110011;
     localparam logic [6:0] OpcOpImm32 = 7'b0011011;
     localparam logic [6:0] OpcOp32 = 7'b0111011;
+`ifdef FROST_RVY
+    localparam logic [6:0] OpcRvyA = 7'b1111011;
+`endif
     logic [4:0] rd_full, rs1_full, rs2_full;
     logic [4:0] rd_prime, rs1_prime, rs2_prime;
     logic [11:0] imm_addi4spn;
@@ -824,6 +905,101 @@ package riscv_pkg;
         // -----------------------------------------------------------------------
         default: o_instr_expanded = {16'b0, i_instr_compressed};
       endcase
+`ifdef FROST_RVY
+
+      // -------------------------------------------------------------------------
+      // RV64Y capability mode: the forms that differ from RV64C
+      // -------------------------------------------------------------------------
+      // The Zcd encodings are the capability loads and stores, with 16-scaled
+      // offsets: C.LY/C.SY offset[8|7:6|5:4] in bits [10], [6:5], [12:11];
+      // C.LYSP offset[9:6|5|4] in bits [5:2], [12], [6]; C.SYSP
+      // offset[9:6|5:4] in bits [10:7], [12:11]. LY is I-type with funct3 001
+      // and SY S-type with funct3 010 on the capability opcode.
+      if (ImemRvcCapMode) begin
+        unique case ({
+          quadrant, funct3
+        })
+          5'b00_000: begin  // C.ADDI4SPN = YADDI rd', sp, nzuimm (zero stays illegal)
+            o_instr_expanded[14:12] = 3'b100;
+            o_instr_expanded[6:0]   = OpcRvyA;
+          end
+          5'b00_001:  // C.LY = LY rd', offset(rs1')
+          o_instr_expanded = {
+            3'b0,
+            i_instr_compressed[10],
+            i_instr_compressed[6:5],
+            i_instr_compressed[12:11],
+            4'b0000,
+            rs1_prime,
+            3'b001,
+            rd_prime,
+            OpcRvyA
+          };
+          5'b00_101:  // C.SY = SY rs2', offset(rs1')
+          o_instr_expanded = {
+            3'b0,
+            i_instr_compressed[10],
+            i_instr_compressed[6:5],
+            i_instr_compressed[12],
+            rs2_prime,
+            rs1_prime,
+            3'b010,
+            i_instr_compressed[11],
+            4'b0000,
+            OpcRvyA
+          };
+          5'b01_000: begin  // C.ADDI rd != x0, imm = 0: reserved
+            if ((rd_full != 5'd0) && (shamt6 == 6'b0)) begin
+              if (RvyCAddiZeroIllegal) o_illegal = 1'b1;
+              else o_instr_expanded[11:7] = 5'd0;  // ADDI x0, rd, 0
+            end
+          end
+          5'b01_011: begin  // C.ADDI16SP = YADDI sp, sp, nzimm (zero stays illegal)
+            if (i_rd_is_x2) begin
+              o_instr_expanded[14:12] = 3'b100;
+              o_instr_expanded[6:0]   = OpcRvyA;
+            end
+          end
+          5'b01_100: begin  // C.SRLI and C.SRAI with shamt = 0: reserved
+            if (!i_instr_compressed[11] && (shamt6 == 6'b0)) o_illegal = 1'b1;
+          end
+          5'b10_000: begin  // C.SLLI rd != x0, shamt = 0: reserved
+            if ((rd_full != 5'd0) && (shamt6 == 6'b0)) o_illegal = 1'b1;
+          end
+          5'b10_001: begin  // C.LYSP = LY rd, offset(sp); rd = x0 reserved
+            o_instr_expanded = {
+              2'b0,
+              i_instr_compressed[5:2],
+              i_instr_compressed[12],
+              i_instr_compressed[6],
+              4'b0000,
+              5'd2,
+              3'b001,
+              rd_full,
+              OpcRvyA
+            };
+            if (rd_full == 5'd0) o_illegal = 1'b1;
+          end
+          5'b10_100: begin  // C.YMV = YMV rd, rs2; rd = x0 stays the C.MV hint
+            if (!i_instr_compressed[12] && (rs2_full != 5'd0) && (rd_full != 5'd0))
+              o_instr_expanded = {7'b0000011, 5'd0, rs2_full, 3'b000, rd_full, OpcRvyA};
+          end
+          5'b10_101:  // C.SYSP = SY rs2, offset(sp)
+          o_instr_expanded = {
+            2'b0,
+            i_instr_compressed[10:7],
+            i_instr_compressed[12],
+            rs2_full,
+            5'd2,
+            3'b010,
+            i_instr_compressed[11],
+            4'b0000,
+            OpcRvyA
+          };
+          default: ;
+        endcase
+      end
+`endif
       imem_rvc_expand = {o_illegal, o_instr_expanded};
     end
   endfunction
@@ -906,10 +1082,11 @@ package riscv_pkg;
   // Every instruction operation, grouped by extension. The decoder passes one
   // of these to the ALU and the other execution units.
 
-  // Explicit anchors (ROL = 8'd76, ADDIW = 8'd170) hold ROL..RORI and
+  // Explicit anchors (ROL = 76, ADDIW = 170) hold ROL..RORI and
   // SLLIW..RORIW at the ordinals projected_shift_controls decodes by bit
   // position (SLL..SRAI sit ahead of any folded member); alu.sv checks the
-  // table in simulation and formal verification (alu_shift_hint). Append
+  // table in simulation and formal verification (alu_shift_hint). The
+  // anchors are unsized, so they fit the hybrid build's width as well. Append
   // new members after the last member so none of the shift ordinals move.
   // Operations carry one enum member per operation across widths and CSR
   // source forms when width, sign or CSR operation travels in other fields
@@ -918,8 +1095,12 @@ package riscv_pkg;
   // sign injection, rounding and integer conversions (Zfh, and Zfa with Zfh)
   // use the _S members; FpHalfFmtBit tells the two formats apart. The
   // unsigned 8-bit base bounds payload width and keeps values >=128
-  // nonnegative.
+  // nonnegative. The capability operations of an RVY build need a ninth bit.
+`ifdef FROST_RVY
+  localparam int unsigned InstrOpWidth = 9;
+`else
   localparam int unsigned InstrOpWidth = 8;
+`endif
   typedef enum bit [InstrOpWidth-1:0] {
     // base-ISA integer ops
     ADD,
@@ -997,7 +1178,7 @@ package riscv_pkg;
     MINU,
     SEXT_B,
     SEXT_H,
-    // Non-shift operations placed before ROL = 8'd76 to preserve shift ordinals
+    // Non-shift operations placed before ROL = 76 to preserve shift ordinals
     CLZW,                       // Zbb: count leading zeros in word
     CTZW,                       // Zbb: count trailing zeros in word
     CPOPW,                      // Zbb: population count of word
@@ -1008,8 +1189,8 @@ package riscv_pkg;
     REMW,                       // Remainder word signed (sext32 result)
     REMUW,                      // Remainder word unsigned (sext32 result)
     ILLEGAL,                    // Illegal instruction trap marker
-    // Zbb shifts/rotates (pinned at 8'd76..8'd78 for projected_shift_controls)
-    ROL              = 8'd76,
+    // Zbb shifts/rotates (pinned at 76..78 for projected_shift_controls)
+    ROL              = 76,
     ROR,
     RORI,
     ORC_B,
@@ -1118,8 +1299,8 @@ package riscv_pkg;
                                 // INT_RS passes to the ROB for the engine
     VTOX,                       // V: vmv.x.s, vcpop.m, vfirst.m: executed off the ROB head
                                 // once source writes drain; no reservation station
-    // RV64I and B-extension word shifts/ops (pinned at 8'd170 for projected_shift_controls)
-    ADDIW            = 8'd170,  // Add immediate word (sext32 result)
+    // RV64I and B-extension word shifts/ops (pinned at 170 for projected_shift_controls)
+    ADDIW            = 'sd170,  // Add immediate word (sext32 result)
     SLLIW,                      // Shift left logical immediate word
     SRLIW,                      // Shift right logical immediate word
     SRAIW,                      // Shift right arithmetic immediate word
@@ -1189,6 +1370,50 @@ package riscv_pkg;
     XPERM4,                     // Permute nibbles
     XPERM8,                     // Permute bytes
     VARITH_M                    // Zvvm matrix multiply-accumulate
+    // verilog_format: off (it would move the comma onto the directive)
+`ifdef FROST_RVY
+    ,
+    // verilog_format: on
+    // RVY capability operations, members of an RVY build only. Each of
+    // the two groups is contiguous: rvy_is_alu_op and rvy_is_cu_op below
+    // classify an operation by its ordinal, between the group's first and
+    // last member. Add a member inside its group, never between the groups.
+    // Address arithmetic, executed in the integer ALUs (int_alu_shim):
+    YMV,                        // Copy a capability
+    YADD,                       // Add rs2, or an immediate (use_imm), to the address
+    YADDRW,                     // Replace the address with rs2
+    YSH1ADD,                    // Add rs1 << n to the address of cs2
+    YSH2ADD,
+    YSH3ADD,
+    YSH4ADD,
+    YSH1ADD_UW,                 // Add zext(rs1[31:0]) << n to the address of cs2
+    YSH2ADD_UW,
+    YSH3ADD_UW,
+    YSH4ADD_UW,
+    // Inspection and manipulation, executed in the capability unit
+    // (rvy_cap_unit, behind MUL_RS):
+    YBASER,                     // Read the base
+    YPERMR,                     // Read the permissions
+    YTOPR,                      // Read the top, saturated
+    YLENR,                      // Read the length, saturated
+    YTAGR,                      // Read the capability tag
+    YTYPER,                     // Read the capability type
+    YHIR,                       // Read the metadata
+    YEQ,                        // Compare every bit, tags included
+    YSS,                        // Subset test
+    YAMASK,                     // Representable alignment mask of a length
+    YPERMC,                     // Clear permissions
+    YHIW,                       // Write the metadata; clears the tag
+    YBNDSW,                     // Set bounds, exact, by rs2 or an immediate (use_imm)
+    YBNDSRW,                    // Set bounds, rounding
+    YBLD,                       // Build a capability from a superset
+    YSEALE,                     // Seal as a sentry
+`ifdef FROST_RVY_HYBRID
+    YMODER,                     // Zyhybrid: read the pointer mode
+    YMODEW,                     // Zyhybrid: write the pointer mode
+`endif
+    YUNSEALS                    // Unseal with a superset authority
+`endif
   } instr_op_e;
 
   // Instruction bit 26, the high bit of a scalar FP instruction's fmt field
@@ -1196,6 +1421,33 @@ package riscv_pkg;
   // puts these bits in jalr_imm. fp_shim reads this one to select half
   // precision for an operation with an _S member.
   localparam int unsigned FpHalfFmtBit = 6;
+
+  // The ordinal ranges of the two RVY groups, taken from the enum members
+  // here at package scope. The functions below compare against these
+  // constants because some tools do not resolve enum members inside package
+  // functions.
+`ifdef FROST_RVY
+  localparam logic [InstrOpWidth-1:0] YOpAluFirst = YMV;
+  localparam logic [InstrOpWidth-1:0] YOpAluLast  = YSH4ADD_UW;
+  localparam logic [InstrOpWidth-1:0] YOpCuFirst  = YBASER;
+  localparam logic [InstrOpWidth-1:0] YOpCuLast   = YUNSEALS;
+`endif
+
+  function automatic logic rvy_is_alu_op(input logic [InstrOpWidth-1:0] op);
+`ifdef FROST_RVY
+    rvy_is_alu_op = (op >= YOpAluFirst) && (op <= YOpAluLast);
+`else
+    rvy_is_alu_op = 1'b0;
+`endif
+  endfunction
+
+  function automatic logic rvy_is_cu_op(input logic [InstrOpWidth-1:0] op);
+`ifdef FROST_RVY
+    rvy_is_cu_op = (op >= YOpCuFirst) && (op <= YOpCuLast);
+`else
+    rvy_is_cu_op = 1'b0;
+`endif
+  endfunction
 
   // Barrel-shifter controls decoded from operation bits:
   // {full_left, full_rotate, full_arithmetic, word_left, word_rotate,
@@ -1400,6 +1652,47 @@ package riscv_pkg;
   localparam bit [11:0] CsrDscratch0 = 12'h7B2;
   localparam bit [11:0] CsrDscratch1 = 12'h7B3;
   localparam bit [11:0] CsrDdata = 12'h7B4;
+  // RVY CSRs (riscv-cheri CHERI_CSR.csv); they exist only with RVY. The
+  // thread identifier capabilities, one per privilege level:
+  localparam bit [11:0] CsrUtidc = 12'h07F;
+  localparam bit [11:0] CsrStidc = 12'h17F;
+  localparam bit [11:0] CsrMtidc = 12'h37F;
+  // The debug root capability and its selector. They require Debug Mode, as
+  // the other debug CSRs do. Only the Root Executable capability is exposed,
+  // so the selector is read-only zero.
+  localparam bit [11:0] CsrDrootcsel = 12'h7BD;
+  localparam bit [11:0] CsrDrootc = 12'h7BE;
+  // Zyhybrid (riscv-hybrid-integration.adoc, CHERI_CSR.csv): the default
+  // data capability ddc, which authorises data accesses in Integer Pointer
+  // Mode, and dddc, where Debug Mode entry saves it. They exist only in the
+  // hybrid build, ddc at every privilege and dddc in Debug Mode.
+  localparam bit [11:0] CsrDdc = 12'h03F;
+  localparam bit [11:0] CsrDddc = 12'h7BF;
+  // menvcfg.Y and senvcfg.Y (bit 9, riscv-cheri img/menvcfgmodereg.edn and
+  // img/senvcfgreg.edn): RVY is enabled below the CSR's level. Read-only one
+  // with RVY, which has no integer-pointer mode to fall back to; read-only
+  // zero without it.
+  localparam int unsigned EnvcfgYBit = 9;
+  // The TIDC bit (bit 3) of mstateen0 and sstateen0 (riscv-cheri
+  // riscv-priv-integration.adoc, "Smstateen Integration" and "Ssstateen
+  // Integration"): below M, stidc and utidc need mstateen0.TIDC, and in
+  // U-mode utidc also needs sstateen0.TIDC. Writable with RVY; read-only
+  // zero without it.
+  localparam int unsigned StateenTidcBit = 3;
+
+  // Whether a CSR access needs the system-register permission (ASR) of the
+  // PCC, with RVY (riscv-unpriv-integration.adoc, "ASR-permission"): every
+  // access to a privileged CSR, which is one whose address names a privilege
+  // level above U (bits 9:8), and a write to a thread identifier CSR at any
+  // level. Unprivileged CSRs (FP state, vector state, the user counters)
+  // need none. Debug Mode grants the permission (debug-integration.adoc);
+  // the caller applies that.
+  function automatic logic rvy_csr_needs_asr(input logic [11:0] addr, input logic write_intent);
+    unique case (addr)
+      CsrMtidc, CsrStidc, CsrUtidc: rvy_csr_needs_asr = write_intent;
+      default: rvy_csr_needs_asr = (addr[9:8] != 2'b00);
+    endcase
+  endfunction
   // dcsr fields. xdebugver=4 (0.13); stepie/stopcount/stoptime hardwired 0;
   // mprven hardwired 1 (MPRV keeps its M-mode meaning in Debug Mode).
   localparam int unsigned DcsrEbreakMBit = 15;
@@ -1542,6 +1835,15 @@ package riscv_pkg;
   // an external write to its line. trap_unit changes no CSR or privilege
   // state; this custom-use cause is never architecturally visible.
   localparam bit [XLEN-1:0] ExcMemReplay = XLEN'(24);
+  // RVY causes (riscv-cheri attributes.adoc, cheri_excep_cause_*), raised
+  // only with RVY: the CHERI instruction, load and store/AMO access faults of
+  // a failed PCC or authority check, the load capability fault of Svyrg and
+  // the store/AMO page fault of a capability store that its page refuses.
+  localparam bit [XLEN-1:0] ExcCheriInstrFault = XLEN'(32);
+  localparam bit [XLEN-1:0] ExcCheriLoadFault = XLEN'(33);
+  localparam bit [XLEN-1:0] ExcCheriStoreFault = XLEN'(34);
+  localparam bit [XLEN-1:0] ExcCheriPteLoadFault = XLEN'(35);
+  localparam bit [XLEN-1:0] ExcCheriPteStoreFault = XLEN'(36);
 
   // medeleg implemented-bit mask (WARL): causes 0-9, 12, 13, and 15 are
   // delegable. Cause 11 (ecall from M) is read-only zero per the privileged
@@ -1601,9 +1903,7 @@ package riscv_pkg;
   // command line or in FROST_CPU_CONFIG (a quoted include-file path). All
   // users of riscv_pkg in one build share this configuration. FROST's SoC
   // uses the defaults; an independent SoC supplies its own map.
-`ifdef FROST_CPU_CONFIG
-  `include `FROST_CPU_CONFIG
-`endif
+  // FROST_CPU_CONFIG is included at the top of the package.
 `ifndef FROST_DDR_CAPACITY_LOG2_BYTES
   `define FROST_DDR_CAPACITY_LOG2_BYTES 30
 `endif
@@ -1648,6 +1948,22 @@ package riscv_pkg;
   localparam longint unsigned DdrCapacityBytes = 64'(1) << DdrCapacityLog2Bytes;
   localparam int unsigned DdrAxiAddrBits = DdrCapacityLog2Bytes;
   localparam longint unsigned DdrLimit = DdrBase + DdrCapacityBytes;
+  // An RVY build with the tag controller (cpu_top EXTERNAL_TAGS = 0) keeps
+  // the capability tags of main memory in a table in its top 1/128
+  // (frost_tag_controller). The table is not memory to software: cached DDR
+  // ends at the table's base, PmaCachedLimit, and an access to the table
+  // faults as an access above main memory does. Main memory itself, and the
+  // physical address width, still end at DdrLimit. FROST_RVY_EXTERNAL_TAGS=1
+  // selects the external tag setup, which has no table; cpu_top checks its
+  // EXTERNAL_TAGS parameter against it. Without RVY the two limits are equal.
+`ifdef FROST_RVY_EXTERNAL_TAGS
+  localparam bit RvyExternalTags = (`FROST_RVY_ON != 0) && (`FROST_RVY_EXTERNAL_TAGS != 0);
+`else
+  localparam bit RvyExternalTags = 1'b0;
+`endif
+  localparam bit RvyTagTable = (`FROST_RVY_ON != 0) && !RvyExternalTags;
+  localparam longint unsigned RvyTagTableBytes = RvyTagTable ? (DdrCapacityBytes >> 7) : 64'd0;
+  localparam longint unsigned PmaCachedLimit = DdrLimit - RvyTagTableBytes;
   localparam longint unsigned PmaUncachedBase = `FROST_PMA_UNCACHED_BASE;
   localparam longint unsigned PmaUncachedBytes = `FROST_PMA_UNCACHED_BYTES;
   localparam longint unsigned PmaUncachedLimit =
@@ -1722,14 +2038,17 @@ package riscv_pkg;
   localparam int unsigned PbmtAliasBit = (DdrCapacityLog2Bytes <= 30) ? 30 :
       (DdrCapacityLog2Bytes == 31) ? 32 : DdrCapacityLog2Bytes;
   // DDR addresses in [DdrBase, PbmtAliasCoverLimit) have an alias.
+  // An RVY build's tag table (above PmaCachedLimit) has no alias either.
   localparam longint unsigned PbmtAliasCoverLimit = !PbmtAliasEnabled ? DdrBase :
-      (DdrCapacityLog2Bytes <= 31) ? DdrLimit : (64'(1) << DdrCapacityLog2Bytes);
+      (DdrCapacityLog2Bytes <= 31) ? PmaCachedLimit : (64'(1) << DdrCapacityLog2Bytes);
   localparam longint unsigned PbmtAliasOffset = 64'(1) << PbmtAliasBit;
   // An NC or IO leaf may not name any address in
   // [PbmtAliasCoverLimit, PbmtFaultLimit): DDR without an alias and, on maps
   // with an alias, the window and any unused addresses below it (c = 31).
-  localparam longint unsigned PbmtFaultLimit =
-      PbmtAliasEnabled ? PbmtAliasCoverLimit + PbmtAliasOffset : DdrLimit;
+  // The window's top would be the alias of an RVY build's tag table, and is
+  // refused with it.
+  localparam longint unsigned PbmtFaultLimit = !PbmtAliasEnabled ? DdrLimit :
+      ((DdrCapacityLog2Bytes <= 31) ? DdrLimit : PbmtAliasCoverLimit) + PbmtAliasOffset;
 
   // The physical width covers the PMA map and the alias window, which ends at
   // PbmtFaultLimit. At least 32 bits keeps the fixed-width ISA/debug and
@@ -1848,7 +2167,8 @@ package riscv_pkg;
   //   [0x4000_0000, 0x4003_1000)  MMIO registers    loads and stores
   //   [0x4400_0000, 0x4440_0000)  APLIC             loads and stores
   //   [0x4800_0000, 0x4820_0000)  IMSIC             loads and stores
-  //   [DdrBase, DdrLimit)          configured cached DDR
+  //   [DdrBase, PmaCachedLimit)    configured cached DDR (to DdrLimit unless
+  //                                an RVY build keeps its tag table above it)
   // Other addresses fault. Devices support neither AMOs nor reservations
   // (privileged spec AMONone/RsrvNone); AMO/LR/SC faults use causes 7/5/7.
   //
@@ -1890,7 +2210,7 @@ package riscv_pkg;
 
   // Cached DDR, the same for fetch and data.
   function automatic logic pma_cached_ok(input logic [XLEN-1:0] addr);
-    pma_cached_ok = (addr >= XLEN'(DdrBase)) && (addr < XLEN'(DdrLimit));
+    pma_cached_ok = (addr >= XLEN'(DdrBase)) && (addr < XLEN'(PmaCachedLimit));
   endfunction
 
   // A fault needs no second read and its PA may be a placeholder from
@@ -1943,6 +2263,10 @@ package riscv_pkg;
       pma_pbmt_alias_ok = ((addr & XLEN'(~(PbmtAliasOffset - 1))) == XLEN'(PbmtAliasOffset)) &&
           ((addr & XLEN'(PbmtAliasOffset - DdrBase)) != '0);
     end
+    // An RVY build's tag table, at the top of DDR, has no alias.
+    if (RvyTagTable && (DdrCapacityLog2Bytes <= 31) &&
+        (addr >= XLEN'(PbmtAliasCoverLimit + PbmtAliasOffset)))
+      pma_pbmt_alias_ok = 1'b0;
   endfunction
   // The DDR address an alias names.
   function automatic logic [XLEN-1:0] pbmt_alias_real(input logic [XLEN-1:0] addr);
@@ -1974,9 +2298,35 @@ package riscv_pkg;
     pma_store_ok = pma_data_ok(addr);
   endfunction
 
+  // RVY: the physical addresses a capability-width access (LY, SY) may use.
+  // Every other address is an access fault for it, cause 5 for a load and 7
+  // for a store. The wrapper checks the bare address at MEM_RS issue.
+  // The data MMU checks each translated leaf against this map before
+  // checking the read generation. It is cached main memory, where the L1D holds
+  // a tag for every 16-byte granule, and the low block RAM where that has a
+  // 16-byte access and a tag store (low_ram_caps): FROST's SoC, through the
+  // uncached adapter. The one-cycle local port of cpu_tb and of the RVFI
+  // platform has neither, so low RAM refuses the access there. Device
+  // windows always refuse it, whatever the tag.
+  function automatic logic pma_cap_ok(input logic [XLEN-1:0] addr, input logic low_ram_caps);
+    pma_cap_ok = pma_cached_ok(addr) || (low_ram_caps && (PmaUncachedBytes != 0) &&
+                                         ((addr - PmaUncachedBase) <= PmaUncachedBytes - 1));
+  endfunction
+
   // AMO, LR and SC: BRAM and cached DDR only.
   function automatic logic pma_atomic_ok(input logic [XLEN-1:0] addr);
     pma_atomic_ok = pma_memory_ok(addr);
+  endfunction
+
+  // RVY: the physical addresses a capability atomic (LR.Y, SC.Y, AMOSWAP.Y)
+  // may use: cached main memory only, whatever pma_cap_ok admits for LY and
+  // SY. The coherent L1D serves every atomic and keeps a tag
+  // for each granule it holds. Anywhere else the access is an access fault,
+  // cause 5 for LR.Y and 7 for SC.Y and AMOSWAP.Y, the causes this core
+  // gives an integer atomic outside pma_atomic_ok. The wrapper checks
+  // bare addresses and the data MMU checks translated addresses.
+  function automatic logic pma_cap_atomic_ok(input logic [XLEN-1:0] addr);
+    pma_cap_atomic_ok = pma_cached_ok(addr);
   endfunction
 
   // The MMIO window base: the default MMIO_ADDR of cpu_ooo and
@@ -1991,7 +2341,7 @@ package riscv_pkg;
     page_base = {va[XLEN-1:12], 12'b0};
     pma_fetch_next_page_ok = !PmaUsesFrostMap ? pma_fetch_ok(page_base + XLEN'(4096)) :
         (page_base < XLEN'((64'(1) << LowBramCodeAddrBits) - 4096)) || (&va[XLEN-1:12]) ||
-        ((page_base >= XLEN'(DdrBase - 4096)) && (page_base < XLEN'(DdrLimit - 4096)));
+        ((page_base >= XLEN'(DdrBase - 4096)) && (page_base < XLEN'(PmaCachedLimit - 4096)));
   endfunction
 
   // VA-only facts for a fetch window {va, aligned-word-after-va}: whether it
@@ -2034,6 +2384,7 @@ package riscv_pkg;
   // bits [60:54] set anywhere, raise a page fault. PBMT must be zero in a non-leaf
   // PTE, must not be 3 in a leaf, and must be zero in a leaf while
   // menvcfg.PBMTE is clear; each of these raises a page fault too.
+  // With RVY, bits [58:55] are the capability field (PteRvyLsb, below).
   localparam int unsigned PtePpnBits = 44;
   localparam int unsigned PtePbmtLsb = 61;
   localparam int unsigned PteNapotBit = 63;
@@ -2090,8 +2441,16 @@ package riscv_pkg;
 
   // Offer each PMLEN only when every configured physical region lies below
   // 2**(XLEN-PMLEN-2), as required by the equivalence argument above.
-  localparam bit SsnpmPmlen7  = PmaAddressLimit <= (64'(1) << (XLEN - 7 - 2));
-  localparam bit SsnpmPmlen16 = PmaAddressLimit <= (64'(1) << (XLEN - 16 - 2));
+  // An RVY build without Zyhybrid offers neither: every access is made through
+  // a capability, whose address is not masked, so senvcfg.PMM is read-only
+  // zero there (the RVY pointer-masking chapter is experimental and changes
+  // the base capability instructions). With Zyhybrid both are offered as
+  // without RVY, and masking applies in Integer Pointer Mode only: csr_file
+  // holds the mode off in Capability Pointer Mode, whatever PMM holds.
+  localparam bit SsnpmPmlen7  = ((`FROST_RVY_ON == 0) || (`FROST_RVY_HYBRID_ON == 1)) &&
+      (PmaAddressLimit <= (64'(1) << (XLEN - 7 - 2)));
+  localparam bit SsnpmPmlen16 = ((`FROST_RVY_ON == 0) || (`FROST_RVY_HYBRID_ON == 1)) &&
+      (PmaAddressLimit <= (64'(1) << (XLEN - 16 - 2)));
 
   // senvcfg.PMM write legalization: an unsupported value keeps the old one.
   function automatic logic [1:0] pmm_warl(input logic [1:0] written, input logic [1:0] old);
@@ -2157,6 +2516,9 @@ package riscv_pkg;
 
   // On maps with an alias, DDR and alias boundaries are 1 GiB aligned.
   // The base PPN therefore suffices to select the alias for any leaf size.
+  // An RVY build's tag table is the exception to the alignment: the alias
+  // ends at the table, so pbmt_leaf_access_fault refuses an NC or IO leaf
+  // that reaches it, as any DDR without an alias.
   function automatic logic pbmt_ddr_leaf(input logic [PtePpnBits-1:0] ppn);
     // The exclusive limit can be 2**56 even though each PA fits in 56 bits.
     pbmt_ddr_leaf = pma_cached_ok(XLEN'({ppn, 12'h000}));
@@ -3239,6 +3601,1384 @@ package riscv_pkg;
   // Alias for FP register width (FLEN) - uses FpWidth from Section 5
   localparam int unsigned FLEN = FpWidth;  // 64 bits for D extension
 
+  // RVY (CHERI capabilities) is an optional build, off by default: FROST_RVY=1
+  // selects capability-valued integer registers. The static CPU configuration
+  // above supplies the setting.
+  localparam bit RVY = (`FROST_RVY_ON != 0);
+  // FROST_RVY's own value when it is defined, which cpu_top requires to be 1.
+`ifdef FROST_RVY
+  localparam int RvyDefine = `FROST_RVY;
+`else
+  localparam int RvyDefine = 1;
+`endif
+  // Zyhybrid (riscv-hybrid-integration.adoc): FROST_RVY_HYBRID=1 with
+  // FROST_RVY=1 adds integer pointer mode to the RVY build. Hybrid logic is
+  // selected by RVYHybrid, so the purecap build is unchanged by it.
+  // RvyHybridDefined and RvyHybridDefine are for cpu_top's checks.
+  localparam bit RvyHybridDefined = (`FROST_RVY_HYBRID_ON != 0);
+  localparam bit RVYHybrid = RVY && RvyHybridDefined;
+`ifdef FROST_RVY_HYBRID
+  localparam int RvyHybridDefine = `FROST_RVY_HYBRID;
+`else
+  localparam int RvyHybridDefine = 1;
+`endif
+
+  // An RV64Y integer register value: the 64-bit address, the 64 metadata bits
+  // of the in-memory capability format, and the capability tag (ctag, the
+  // specification's name for the validity bit; not a ROB tag). drv_x holds 25
+  // bits decoded from the metadata, kept beside it so that consumers do not
+  // decode again: ydrv_t below itemises them. It is stored XORed with the
+  // decode of zero metadata, so an all-zero value is the NULL capability.
+  localparam int unsigned YDrvW  = 25;
+  localparam int unsigned YMetaW = 64;
+  typedef struct packed {
+    logic [YDrvW-1:0]  drv_x;
+    logic              ctag;
+    logic [YMetaW-1:0] meta;
+    logic [XLEN-1:0]   addr;
+  } yval_t;
+  // $bits(yval_t), written as a sum for tools that do not evaluate $bits of a
+  // struct type in a constant expression.
+  localparam int unsigned YValW = YDrvW + 1 + YMetaW + XLEN;
+
+  // Width of a register value in the rename, issue, completion and commit
+  // paths. Without RVY it is FLEN; with RVY the same paths carry a yval_t,
+  // and a scalar or FP value occupies the low bits with zeros above.
+  localparam int unsigned ValW = RVY ? YValW : FLEN;
+
+  // Width of the debug module's data registers as the hart's ddata CSR reads
+  // and writes them. Without RVY it is {data1, data0}. With RVY ddata moves a
+  // capability: the address in {data1, data0}, the metadata in
+  // {data3, data2} above it, and the capability tag in the top bit.
+  localparam int unsigned DbgDataW = RVY ? (XLEN + YMetaW + 1) : 64;
+
+  // LY and SY, the capability load and store: OPC_RVY_A with funct3 001 and
+  // 010; and the capability atomics LR.Y, SC.Y and AMOSWAP.Y, funct3 011.
+  // They decode to the LOAD, STORE, LR, SC and AMOSWAP operations (the
+  // operation enum is not widened); what tells them from a scalar access is
+  // this test of the instruction, made at dispatch, and from there one bit
+  // beside the access size: bit YMemCapRmBit of the reservation station's
+  // rounding-mode field, which no memory operation uses (dispatch writes the
+  // field for every MEM_RS entry with RVY). Always 0 without RVY.
+  localparam int unsigned YMemCapRmBit = 0;
+  function automatic logic rvy_is_cap_mem(input logic [6:0] opcode, input logic [2:0] funct3);
+    // 7'b1111011 is OPC_RVY_A (a literal: Yosys does not size an enumeration
+    // member inside a package function).
+    rvy_is_cap_mem = RVY && (opcode == 7'b1111011) &&
+        ((funct3 == 3'b001) || (funct3 == 3'b010) || (funct3 == 3'b011));
+  endfunction
+
+  // medeleg with RVY: the CHERI causes 32 to 36 are also delegable
+  // (riscv-priv-integration.adoc, "Machine Trap Delegation Register"), so
+  // the register is 37 bits wide. Without RVY it is the 16 bits of
+  // MedelegMask.
+  localparam int unsigned MedelegW = RVY ? 37 : 16;
+  localparam bit [XLEN-1:0] MedelegMaskFull =
+      MedelegMask | (RVY ? XLEN'(64'h0000_001F_0000_0000) : XLEN'(0));
+
+  // Whether a carried value is a scalar: zero above XLEN. Always true without
+  // RVY. Checks of what a carrier may hold are written with this function.
+  function automatic logic val_is_scalar(input logic [ValW-1:0] v);
+    val_is_scalar = (v == ValW'(v[XLEN-1:0]));
+  endfunction
+
+  // ---------------------------------------------------------------------------
+  // RV64Y capability format and helpers
+  // ---------------------------------------------------------------------------
+  // The functions below implement the RV64Y capability encoding of the
+  // riscv-cheri specification (rvy64-encoding.adoc) with Zylg, and with
+  // Zyhybrid in the hybrid build (RVYHybrid): there the P bit is the pointer
+  // mode, legal only with X, and without it P is reserved. Only RVY logic
+  // calls them.
+  // formal/rvy_bounds_equiv.sby and formal/rvy_cap_equiv.sby prove them equal
+  // to a plain transcription of the specification for every input.
+
+  // Metadata bit positions (rvy64-encoding.adoc, "Capability-Encoding Format").
+  // AP holds C, W, R, X, ASR, LM, LG, SL from bit YMetaApLo upwards; SDP is
+  // bits 63:60. Bits 59:53 and 42:28 are reserved.
+  localparam int unsigned YMetaEF = 26;  // exponent format
+  localparam int unsigned YMetaCT = 27;  // capability type: 1 is sealed
+  localparam int unsigned YMetaG = 43;  // Zylg global flag
+  localparam int unsigned YMetaP = 44;  // Zyhybrid pointer mode; reserved without it
+  localparam int unsigned YMetaApLo = 45;
+  localparam int unsigned YMetaX = YMetaApLo + 3;  // execute permission
+  localparam int unsigned YMetaAsr = YMetaApLo + 4;  // system-register permission
+  localparam int unsigned YMW = 14;  // mantissa width of T and B
+  localparam int unsigned YMaxE = 52;  // CAP_MAX_E
+
+  // The Infinite capability's metadata: every permission, global, unsealed,
+  // bounds covering the address space ("Infinite Capability Encoding"). With
+  // Zyhybrid it has P set: a root granting X is in Integer Pointer Mode
+  // (riscv-hybrid-integration.adoc).
+  localparam logic [YMetaW-1:0] YRootMeta =
+      RVYHybrid ? 64'hF01F_F800_0000_0000 : 64'hF01F_E800_0000_0000;
+
+  // Bounds fields decoded from the metadata alone, kept in yval_t.drv_x:
+  // the exponent E (not meaningful when the capability is malformed), the
+  // reconstituted T[13:12], R = B - 2^12 (the base of the representable
+  // region in the mantissa), whether T and B lie below R, and the integrity
+  // verdict: malformed bounds, a nonzero reserved bit or a reserved
+  // permission combination.
+  typedef struct packed {
+    logic [5:0]     e;
+    logic [1:0]     t_msb;
+    logic [YMW-1:0] r;
+    logic           t_hi;
+    logic           b_hi;
+    logic           malformed;
+  } ydrv_t;
+
+  // Decoded bounds: top is XLEN+1 bits. A malformed capability decodes to
+  // base 0, top 0 and valid 0.
+  typedef struct packed {
+    logic [XLEN:0]   top;
+    logic [XLEN-1:0] base;
+    logic            valid;
+  } ybounds_t;
+
+  // The derived fields of a capability's metadata ("Calculation of
+  // Variables", "Malformed Capability Bounds", and the permission rules of
+  // "Architectural Permissions (AP) Encoding" with Zylg).
+  function automatic ydrv_t yderive(input logic [YMetaW-1:0] meta);
+    logic ef;
+    logic [5:0] ie;
+    logic [11:0] t_lo;
+    logic [YMW-1:0] b, t, r;
+    logic lcout;
+    logic [1:0] t_msb;
+    logic bounds_bad, reserved_bad, perms_bad;
+    logic c, w, rd, x, asr, lm, lg, sl;
+    ef = meta[YMetaEF];
+    ie = {meta[16:14], meta[2:0]};
+    t_lo = {meta[25:17], ef ? meta[16:14] : 3'b000};
+    b = {meta[13:3], ef ? meta[2:0] : 3'b000};
+    lcout = (t_lo < b[11:0]);
+    t_msb = b[13:12] + {1'b0, lcout} + {1'b0, !ef};
+    t = {t_msb, t_lo};
+    r = b - YMW'(14'h1000);
+    // E = CAP_MAX_E - ie: malformed for E = 52 with B != 0, E = 51 with
+    // B[13] set, and E < 0.
+    bounds_bad = !ef && (((ie == 6'd0) && (b != '0)) || ((ie == 6'd1) && b[YMW-1]) ||
+                         (ie > 6'(YMaxE)));
+    reserved_bad = (meta[59:53] != '0) || (meta[42:28] != '0) || (meta[YMetaP] && !RVYHybrid);
+    {sl, lg, lm, asr, x, rd, w, c} = meta[YMetaApLo+:8];
+    // With Zyhybrid, Integer Pointer Mode needs X (Zyhybrid-1).
+    perms_bad = (c && !(rd || w)) || (lm && !(c && rd)) || (asr && !x) ||
+                (lg && !(c && rd)) || (sl && !(c && w)) || (RVYHybrid && meta[YMetaP] && !x);
+    yderive = {
+      ef ? 6'd0 : 6'(YMaxE) - ie, t_msb, r, t < r, b < r, bounds_bad || reserved_bad || perms_bad
+    };
+  endfunction
+
+  // yderive of zero metadata. yval_t.drv_x holds the derived fields XORed with
+  // this constant, so that an all-zero register value is the NULL capability
+  // with correct derived fields and a scalar result needs zeros above XLEN.
+  localparam ydrv_t YDrvZero = {6'd52, 2'b01, 14'h3000, 1'b1, 1'b1, 1'b0};
+
+  function automatic yval_t ymake(input logic [XLEN-1:0] addr, input logic [YMetaW-1:0] meta,
+                                  input logic ctag);
+    ymake = {yderive(meta) ^ YDrvZero, ctag, meta, addr};
+  endfunction
+
+  function automatic ydrv_t ydrv(input yval_t v);
+    ydrv = v.drv_x ^ YDrvZero;
+  endfunction
+
+  // Whether metadata fails the integrity check (yderive's verdict alone).
+  function automatic logic ymalformed(input logic [YMetaW-1:0] meta);
+    ydrv_t d;
+    d = yderive(meta);
+    ymalformed = d.malformed;
+  endfunction
+
+  // The Infinite capability with address 0 and its tag set.
+  localparam yval_t YRootVal = {YDrvW'(0), 1'b1, YRootMeta, XLEN'(0)};
+
+  // Bounds decode from an address, its metadata and the derived fields
+  // ("Format of the Bounds", "Correction Factors", "Top Bound Address MSB
+  // Correction"). Both corrections of each bound are computed beside the
+  // address comparison and selected by it: ybounds_cand gives the two
+  // candidates of each bound and the comparison (a_hi: the bounds are those
+  // of candidate 1), ybounds the selection. A client that compares a bound
+  // with something late can compare it with both candidates and select the
+  // result (yaccess_range_ok, yaccess_block_ok).
+  typedef struct packed {
+    logic [XLEN:0]   top0;
+    logic [XLEN:0]   top1;
+    logic [XLEN-1:0] base0;
+    logic [XLEN-1:0] base1;
+    logic            a_hi;
+  } ycand_t;
+  function automatic ycand_t ybounds_cand(input logic [XLEN-1:0] addr,
+                                          input logic [YMetaW-1:0] meta, input ydrv_t d);
+    logic ef;
+    logic [YMW-1:0] b, t, a_mid;
+    logic a_hi;
+    logic [5:0] sh;
+    logic [XLEN:0] prefix_mask, prefix, next_prefix, prev_prefix, b_bits, t_bits;
+    logic [XLEN:0] base0, base1, top0, top1;
+    ef = meta[YMetaEF];
+    b = {meta[13:3], ef ? meta[2:0] : 3'b000};
+    t = {d.t_msb, meta[25:17], ef ? meta[16:14] : 3'b000};
+    a_mid = YMW'(addr >> d.e);
+    a_hi = (a_mid < d.r);
+    sh = d.e;
+    // The correction moves only the prefix above the mantissa. Set
+    // every lower bit for the carry into the next prefix, or clear
+    // them for the borrow from the previous one. Both bounds share
+    // these three prefixes, including wrap in XLEN+1 bits.
+    prefix_mask = (~((XLEN + 1)'(0)) << YMW) << sh;
+    prefix = {1'b0, addr} & prefix_mask;
+    next_prefix = ({1'b0, addr} | ~prefix_mask) + 1'b1;
+    prev_prefix = (prefix - 1'b1) & prefix_mask;
+    b_bits = (XLEN + 1)'(b) << sh;
+    t_bits = (XLEN + 1)'(t) << sh;
+    base0 = (d.b_hi ? next_prefix : prefix) | b_bits;
+    base1 = (d.b_hi ? prefix : prev_prefix) | b_bits;
+    top0 = (d.t_hi ? next_prefix : prefix) | t_bits;
+    top1 = (d.t_hi ? prefix : prev_prefix) | t_bits;
+    // Flipping bit 64 on a negative two-bit difference cancels its
+    // original value, leaving just the borrow from bit 63.
+    if (d.e < 6'(YMaxE - 1)) begin
+      top0[XLEN] = base0[XLEN-1] && !top0[XLEN-1];
+      top1[XLEN] = base1[XLEN-1] && !top1[XLEN-1];
+    end
+    ybounds_cand = {top0, top1, XLEN'(base0), XLEN'(base1), a_hi};
+  endfunction
+  // The selected bounds; a malformed capability decodes to base 0, top 0
+  // and valid 0.
+  function automatic ybounds_t ybounds_sel(input ycand_t k, input logic malformed);
+    logic [  XLEN:0] top_sel;
+    logic [XLEN-1:0] base_sel;
+    top_sel  = k.a_hi ? k.top1 : k.top0;
+    base_sel = k.a_hi ? k.base1 : k.base0;
+    if (malformed) begin
+      top_sel  = '0;
+      base_sel = '0;
+    end
+    ybounds_sel = {top_sel, base_sel, !malformed};
+  endfunction
+  function automatic ybounds_t ybounds(input logic [XLEN-1:0] addr, input logic [YMetaW-1:0] meta,
+                                       input ydrv_t d);
+    ybounds = ybounds_sel(ybounds_cand(addr, meta, d), d.malformed);
+  endfunction
+
+  // x + y == z without a carry chain (the carries z implies must match).
+  function automatic logic ysum_eq(input logic [XLEN-1:0] x, input logic [XLEN-1:0] y,
+                                   input logic [XLEN-1:0] z);
+    logic [XLEN-1:0] g;
+    g = (x & y) | ((x | y) & ~z);
+    ysum_eq = ((x ^ y ^ z) == {g[XLEN-2:0], 1'b0});
+  endfunction
+
+  // Representable Range check ("Representable Range Check") for an address
+  // increment: whether a + inc, given as sum, decodes to the bounds of a
+  // under the metadata whose derived fields are d. False when malformed.
+  function automatic logic yrep_inc(input logic [XLEN-1:0] a, input logic [XLEN-1:0] inc,
+                                    input logic [XLEN-1:0] sum, input ydrv_t d);
+    logic [XLEN-1:0] carries, hi_mask, hi;
+    logic [YMW-1:0] x_mid, i_mid;
+    logic [YMW:0] s;
+    carries = sum ^ a ^ inc;
+    x_mid = YMW'(a >> d.e) - d.r;
+    i_mid = YMW'(inc >> d.e);
+    s = {1'b0, x_mid} + {1'b0, i_mid} + (YMW + 1)'(carries[d.e]);
+    hi_mask = ~(XLEN'(0)) << (7'(d.e) + 7'(YMW));
+    hi = inc & hi_mask;
+    yrep_inc = !d.malformed && ((d.e >= 6'd50) || (s[YMW] ? (hi == hi_mask) : (hi == '0)));
+  endfunction
+
+  // yrep_inc(a, inc, a + inc, d) from the operands alone, for a check that
+  // must run beside the address adder rather than after it. The one bit of
+  // the sum yrep_inc reads is the carry into bit E, which is whether the
+  // operands' bits below E overflow; that is a comparison of those bits. The
+  // mantissa sum is formed for both values of the carry, which then selects.
+  // Below E = 50, the only exponents where the carry matters, it comes from
+  // bits 48:0.
+  function automatic logic yrep_add(input logic [XLEN-1:0] a, input logic [XLEN-1:0] inc,
+                                    input ydrv_t d);
+    logic [YMaxE-4:0] lo_mask;
+    logic carry_e;
+    logic [XLEN-1:0] hi_mask, hi;
+    logic [YMW-1:0] x_mid, i_mid;
+    logic [YMW:0] s0, s1;
+    logic in0, in1;
+    lo_mask = ~(~((YMaxE - 3)'(0)) << d.e);
+    carry_e = ((a[YMaxE-4:0] & lo_mask) > (~inc[YMaxE-4:0] & lo_mask));
+    x_mid = YMW'(a >> d.e) - d.r;
+    i_mid = YMW'(inc >> d.e);
+    s0 = {1'b0, x_mid} + {1'b0, i_mid};
+    s1 = s0 + (YMW + 1)'(1);
+    hi_mask = ~(XLEN'(0)) << (7'(d.e) + 7'(YMW));
+    hi = inc & hi_mask;
+    in0 = s0[YMW] ? (hi == hi_mask) : (hi == '0);
+    in1 = s1[YMW] ? (hi == hi_mask) : (hi == '0);
+    yrep_add = !d.malformed && ((d.e >= 6'd50) || (carry_e ? in1 : in0));
+  endfunction
+
+  // The same check for replacing address a by address b.
+  function automatic logic yrep_set(input logic [XLEN-1:0] a, input logic [XLEN-1:0] b,
+                                    input ydrv_t d);
+    logic a_hi, b_hi, same;
+    logic [XLEN-1:0] hi_mask, p, x, z;
+    a_hi = (YMW'(a >> d.e) < d.r);
+    b_hi = (YMW'(b >> d.e) < d.r);
+    hi_mask = ~(XLEN'(0)) << (7'(d.e) + 7'(YMW));
+    p = XLEN'(1) << (7'(d.e) + 7'(YMW));
+    x = a & hi_mask;
+    z = b & hi_mask;
+    if (a_hi == b_hi) same = (x == z);
+    else if (b_hi) same = ysum_eq(x, p, z);
+    else same = ysum_eq(z, p, x);
+    yrep_set = !d.malformed && ((d.e >= 6'd50) || same);
+  endfunction
+
+  // YBNDSWI's length from its 9-bit immediate.
+  function automatic logic [XLEN-1:0] ybndswi_len(input logic [8:0] imm);
+    if (imm == 9'd0) ybndswi_len = XLEN'(13'h1000);
+    else if (!imm[8]) ybndswi_len = XLEN'(imm[7:0]);
+    else if (imm[7:5] == 3'b000) ybndswi_len = XLEN'({1'b1, imm[3:0], imm[4], 3'b000});
+    else ybndswi_len = XLEN'({imm[7:0], 4'b0000});
+  endfunction
+
+  // Bounds encode for a requested [base, base + len): metadata bits 26:0
+  // (EF, T, TE, B, BE), whether the encoding is exact, whether it has an
+  // internal exponent, and the exponent chosen.
+  typedef struct packed {
+    logic [26:0] bnd;
+    logic        exact;
+    logic        ie;
+    logic [5:0]  e;
+  } ysetb_t;
+
+  // The exponent that puts the top set bit of len at mantissa bit 12.
+  function automatic logic [5:0] ysb_e(input logic [XLEN-1:0] len);
+    ysb_e = 6'd0;
+    for (int i = 0; i < XLEN - 13; i++) if (len[13+i]) ysb_e = 6'(i + 1);
+  endfunction
+
+  // top is base + len in XLEN+1 bits and e is ysb_e(len); a caller may
+  // register both ahead of the encode.
+  function automatic ysetb_t ysetbounds(input logic [XLEN-1:0] base, input logic [XLEN-1:0] len,
+                                        input logic [XLEN:0] top, input logic [5:0] e);
+    logic ie;
+    logic [XLEN:0] mask;
+    logic [11:0] b12, t12;
+    logic lost_b, lost_t, lost_b1, lost_t1;
+    logic [10:0] t_ie, delta, t_ie1;
+    logic grow;
+    logic [5:0] e_f, ie_f;
+    logic [13:0] bb, tb;
+    logic exact;
+    ie = (e != 6'd0) || len[12];
+    // With an internal exponent three bits always lie below the
+    // mantissa. Remove them before the variable shift.
+    mask = ~((~((XLEN + 1)'(0)) << 3) << e);
+    b12 = 12'(base[XLEN-1:3] >> e);
+    t12 = 12'(top[XLEN:3] >> e);
+    lost_b = |({1'b0, base} & mask);
+    lost_t = |(top & mask);
+    t_ie = t12[10:0] + 11'(lost_t);
+    // Rounding adds lost_t to the unrounded length. Only a carry
+    // through its low ten bits changes bit 10. Compute both rounded
+    // tops in parallel, including the discarded bit on growth.
+    delta = t12[10:0] - b12[10:0];
+    grow = delta[10] ^ (lost_t && (&delta[9:0]));
+    lost_b1 = lost_b | b12[0];
+    lost_t1 = lost_t | t12[0];
+    t_ie1 = t12[11:1] + 11'(lost_t1);
+    if (!ie) begin
+      bb = base[13:0];
+      tb = top[13:0];
+      exact = 1'b1;
+      e_f = 6'd0;
+    end else if (grow) begin
+      // Rounding grew the length past the mantissa: one exponent higher.
+      bb = {b12[11:1], 3'b000};
+      tb = {t_ie1, 3'b000};
+      exact = !(lost_b1 || lost_t1);
+      e_f = e + 6'd1;
+    end else begin
+      bb = {b12[10:0], 3'b000};
+      tb = {t_ie, 3'b000};
+      exact = !(lost_b || lost_t);
+      e_f = e;
+    end
+    // Select the encoded exponent alongside the mantissas.
+    ie_f = grow ? (6'(YMaxE - 1) - e) : (6'(YMaxE) - e);
+    ysetbounds = {
+      !ie, tb[11:3], ie ? ie_f[5:3] : tb[2:0], bb[13:3], ie ? ie_f[2:0] : bb[2:0], exact, ie, e_f
+    };
+  endfunction
+
+  // YAMASK's result from the encode of [0, len).
+  function automatic logic [XLEN-1:0] yamask(input ysetb_t sb);
+    yamask = sb.ie ? (~(XLEN'(0)) << (7'(sb.e) + 7'd3)) : ~(XLEN'(0));
+  endfunction
+
+  // The permission bit field of YPERMR and YPERMC (acperm_bit_field with
+  // Zylg): W, LM, LG, SL, G, C in bits 0 to 5, SDP in 9:6, ASR, X, R in 16 to
+  // 18, and ones in the unallocated bits of 23:0. A capability failing
+  // integrity reports zero in every allocated bit.
+  function automatic logic [XLEN-1:0] yperms_word(input logic [YMetaW-1:0] meta,
+                                                  input logic malformed);
+    logic [XLEN-1:0] w;
+    w = '0;
+    w[23:19] = 5'h1F;
+    w[15:10] = 6'h3F;
+    if (!malformed) begin
+      w[0]   = meta[YMetaApLo+1];
+      w[1]   = meta[YMetaApLo+5];
+      w[2]   = meta[YMetaApLo+6];
+      w[3]   = meta[YMetaApLo+7];
+      w[4]   = meta[YMetaG];
+      w[5]   = meta[YMetaApLo+0];
+      w[9:6] = meta[63:60];
+      w[16]  = meta[YMetaApLo+4];
+      w[17]  = meta[YMetaApLo+3];
+      w[18]  = meta[YMetaApLo+2];
+    end
+    yperms_word = w;
+  endfunction
+
+  // Metadata after clearing the permissions selected by mask m, and whether
+  // AP or SDP changed (G is not subject to the sealed check).
+  typedef struct packed {
+    logic [YMetaW-1:0] meta;
+    logic              changed;
+  } ypermc_t;
+
+  // Permission reduction: clear, then apply the permission rules so that the
+  // result is a legal combination. With Zyhybrid, P survives only while X
+  // does (Zyhybrid-1). A capability failing integrity gets AP = SDP = P = 0
+  // (acperm_32bit.adoc) and G reduced by the mask alone;
+  // ypermc_insn is the YPERMC instruction, this form is what a capability
+  // load applies to the value it loads.
+  function automatic ypermc_t ypermc(input logic [YMetaW-1:0] meta, input logic malformed,
+                                     input logic [XLEN-1:0] m);
+    logic [YMetaW-1:0] n;
+    logic c, w, r, x, asr, lm, lg, sl;
+    n = meta;
+    n[YMetaG] = meta[YMetaG] & !m[4];
+    // Without Zyhybrid P is reserved zero: a well-formed capability has it
+    // clear already.
+    n[YMetaP] = 1'b0;
+    if (malformed) begin
+      n[63:60] = 4'b0;
+      n[YMetaApLo+:8] = 8'b0;
+    end else begin
+      c = meta[YMetaApLo] & !m[5];
+      w = meta[YMetaApLo+1] & !m[0];
+      r = meta[YMetaApLo+2] & !m[18];
+      x = meta[YMetaApLo+3] & !m[17];
+      asr = meta[YMetaApLo+4] & !m[16];
+      lm = meta[YMetaApLo+5] & !m[1];
+      lg = meta[YMetaApLo+6] & !m[2];
+      sl = meta[YMetaApLo+7] & !m[3];
+      c = c & (r | w);
+      lm = lm & c & r;
+      lg = lg & c & r;
+      sl = sl & c & w;
+      asr = asr & x;
+      n[63:60] = meta[63:60] & ~m[9:6];
+      n[YMetaApLo+:8] = {sl, lg, lm, asr, x, r, w, c};
+      if (RVYHybrid) n[YMetaP] = meta[YMetaP] & x;
+    end
+    ypermc = {n, (n[YMetaApLo+:8] != meta[YMetaApLo+:8]) || (n[63:60] != meta[63:60])};
+  endfunction
+
+  // The YPERMC instruction. G is a permission for YPERMC and YPERMR under
+  // Zylg (zylevels1.adoc, "Interaction with YPERMC and YPERMR"), and YPERMR
+  // reports it 0 for a capability failing integrity, so YPERMC of such a
+  // capability also clears G.
+  function automatic ypermc_t ypermc_insn(input logic [YMetaW-1:0] meta, input logic malformed,
+                                          input logic [XLEN-1:0] m);
+    ypermc_t r;
+    r = ypermc(meta, malformed, m);
+    if (malformed) r.meta[YMetaG] = 1'b0;
+    ypermc_insn = r;
+  endfunction
+
+  // Whether capability 2 (decoded bounds b2, metadata m2) is a subset of
+  // capability 1: both pass integrity, bounds within bounds, and no
+  // permission, SDP bit or G that capability 1 lacks. Tags and CT take no part.
+  function automatic logic ysubset_dec(input ybounds_t b2, input logic [YMetaW-1:0] m2,
+                                       input ybounds_t b1, input logic [YMetaW-1:0] m1);
+    logic [XLEN-1:0] p1, p2;
+    p1 = yperms_word(m1, 1'b0);
+    p2 = yperms_word(m2, 1'b0);
+    ysubset_dec = b1.valid && b2.valid && (b2.base >= b1.base) && (b2.top <= b1.top) &&
+                  ((p2 & p1) == p2);
+  endfunction
+
+  function automatic logic ysubset(input yval_t c2, input yval_t c1);
+    ysubset = ysubset_dec(ybounds(c2.addr, c2.meta, ydrv(c2)), c2.meta,
+                          ybounds(c1.addr, c1.meta, ydrv(c1)), c1.meta);
+  endfunction
+
+  // The permissions of a memory authority that decide what a capability load
+  // or store does to the capability it moves: C, LM, LG and SL. All are clear
+  // for an authority failing integrity.
+  typedef struct packed {
+    logic c;
+    logic lm;
+    logic lg;
+    logic sl;
+  } yauth_t;
+
+  function automatic yauth_t yauth_of(input logic [YMetaW-1:0] meta, input logic malformed);
+    yauth_of = {
+      !malformed && meta[YMetaApLo+0],
+      !malformed && meta[YMetaApLo+5],
+      !malformed && meta[YMetaApLo+6],
+      !malformed && meta[YMetaApLo+7]
+    };
+  endfunction
+
+  // Metadata and capability tag of a capability in memory.
+  typedef struct packed {
+    logic [YMetaW-1:0] meta;
+    logic              ctag;
+  } ymt_t;
+
+  // What a capability load returns for the metadata and tag read from memory
+  // (riscv-cheri, C, LM and LG permissions): without C the tag is cleared;
+  // a tagged, unsealed capability loses W and LM without LM; a tagged
+  // capability loses G without LG, and LG too if it is unsealed. The
+  // permissions are reduced as YPERMC reduces them.
+  function automatic ymt_t yload_filter(input logic [YMetaW-1:0] meta, input logic ctag,
+                                        input yauth_t a);
+    logic t;
+    logic sealed;
+    logic [XLEN-1:0] m;
+    ydrv_t d;
+    ypermc_t pc;
+    t = ctag && a.c;
+    sealed = meta[YMetaCT];
+    m = '0;
+    if (t && !sealed && !a.lm) begin
+      m[0] = 1'b1;  // W
+      m[1] = 1'b1;  // LM
+    end
+    if (t && !a.lg) begin
+      m[4] = 1'b1;  // G
+      m[2] = !sealed;  // LG
+    end
+    d = yderive(meta);
+    pc = ypermc(meta, d.malformed, m);
+    yload_filter = {(m != '0) ? pc.meta : meta, t};
+  endfunction
+
+  // The tag a capability store writes: cleared without C on the authority,
+  // and for a capability that is not global unless the authority has SL.
+  function automatic logic ystore_tag(input logic [YMetaW-1:0] meta, input logic ctag,
+                                      input yauth_t a);
+    ystore_tag = ctag && a.c && (a.sl || meta[YMetaG]);
+  endfunction
+
+  // Zyhybrid's YMODER (insns/gcmode_32bit.adoc): the pointer mode of a
+  // capability, 1 for Integer Pointer Mode; 0 if it fails integrity or lacks
+  // X (P without X fails integrity).
+  function automatic logic ymoder(input logic [YMetaW-1:0] meta, input logic malformed);
+    ymoder = !malformed && meta[YMetaX] && meta[YMetaP];
+  endfunction
+
+  // Zyhybrid's YMODEW (insns/scmode_32bit.adoc): the capability loses its tag
+  // if it is sealed or fails integrity; otherwise, if it grants X, P becomes
+  // the mode. The result passes integrity if the capability does.
+  function automatic ymt_t ymodew(input logic [YMetaW-1:0] meta, input logic ctag,
+                                  input logic malformed, input logic mode);
+    logic keep;
+    logic [YMetaW-1:0] m;
+    keep = !meta[YMetaCT] && !malformed;
+    m = meta;
+    if (keep && meta[YMetaX]) m[YMetaP] = mode;
+    ymodew = {m, ctag && keep};
+  endfunction
+
+  // Zyhybrid's YMODESW (insns/modesw_32bit.adoc: ymodeswy, ymodeswi), from
+  // its instruction bits: OPC_RVY_A with funct7 0101011, rd, rs1 and funct3
+  // zero, and bits 24:20 00000 (Capability Pointer Mode) or 00001 (Integer
+  // Pointer Mode), so bit 20 is the mode it selects. With rd = x0 the funct7
+  // is not YMODEW.
+  function automatic logic rvy_insn_is_ymodesw(input logic [31:0] insn);
+    rvy_insn_is_ymodesw = RVYHybrid && (insn[6:0] == 7'b1111011) && (insn[31:25] == 7'b0101011) &&
+        (insn[24:21] == 4'b0000) && (insn[19:7] == 13'b0);
+  endfunction
+
+  // A capability as memory holds it: {tag, high dword, low dword}. The high
+  // dword is the metadata and the low dword the address, so it is the low
+  // YMemW bits of a yval_t.
+  localparam int unsigned YMemW = 1 + YMetaW + XLEN;
+
+  // The register value a capability load (LY) writes: the granule read from
+  // memory with the authorising capability's load rules applied to its
+  // metadata and tag, and the derived fields of the result.
+  function automatic yval_t yload_value(input logic [YMemW-1:0] granule, input yauth_t a);
+    ymt_t f;
+    f = yload_filter(granule[XLEN+:YMetaW], granule[YMemW-1], a);
+    yload_value = ymake(granule[XLEN-1:0], f.meta, f.ctag);
+  endfunction
+
+  // The authority check of a data access (riscv-cheri, "Capability Checks";
+  // the Sail's ext_data_get_addr), in two parts so that a client checking
+  // many ranges against one capability (a vector access) decodes it once.
+  //
+  // yaccess_decode gives what the check needs of the authorising capability:
+  // its bounds, whether it may authorise anything (capability tag set,
+  // unsealed, passing integrity), its R and W permissions, and whether its
+  // bounds are infinite (base 0 and top at least 2^XLEN). It also keeps both
+  // candidates of each bound (cand), so that the range checks compare an
+  // access with each and the decode's selection follows the comparison.
+  typedef struct packed {
+    logic [XLEN:0]   top;
+    logic [XLEN-1:0] base;
+    ycand_t          cand;
+    logic            ok;
+    logic            r;
+    logic            w;
+    logic infinite;
+  } yacc_t;
+
+  // Width of an access length in bytes: a scalar is 1 to 8, a capability 16,
+  // a cache block 64, a vector span up to 512.
+  localparam int unsigned YAccLenW = 12;
+
+  function automatic yacc_t yaccess_decode(input yval_t authority);
+    ydrv_t d;
+    ycand_t k;
+    ybounds_t b;
+    d = ydrv(authority);
+    k = ybounds_cand(authority.addr, authority.meta, d);
+    b = ybounds_sel(k, d.malformed);
+    yaccess_decode.top = b.top;
+    yaccess_decode.base = b.base;
+    yaccess_decode.cand = k;
+    yaccess_decode.ok = authority.ctag && !authority.meta[YMetaCT] && !d.malformed;
+    yaccess_decode.r = authority.meta[YMetaApLo+2];
+    yaccess_decode.w = authority.meta[YMetaApLo+1];
+    // b.base == 0 && b.top[XLEN], with the selection after the tests.
+    yaccess_decode.infinite = !d.malformed &&
+        (k.a_hi ? ((k.base1 == '0) && k.top1[XLEN]) : ((k.base0 == '0) && k.top0[XLEN]));
+  endfunction
+
+  // yaccess_range_ok says whether the decoded authority allows a data access
+  // of `bytes` bytes (at least 1) at effective_addr: R for a read, W for a
+  // write, and every byte in bounds (inCapBounds). The range is compared in
+  // XLEN+1 bits, and every byte must lie below 2^XLEN (the Sail's min(top,
+  // 2^XLEN)), so an access that wraps past the top of the address space is in
+  // bounds only of infinite bounds, which contain every access. Under
+  // translation an access that is not wholly at valid (canonical Sv39)
+  // addresses also fails unless the bounds are infinite ("Invalid Virtual
+  // Address Handling": the bounds cannot be decoded there). An access may end
+  // at the top of the address space: its last byte, 2^XLEN - 1, is valid.
+  function automatic logic yaccess_va_ok(input logic [XLEN-1:0] effective_addr,
+                                         input logic [XLEN:0] end_excl);
+    yaccess_va_ok = sv39_va_canonical(effective_addr) && (end_excl <= {1'b1, {XLEN{1'b0}}}) &&
+        sv39_va_canonical(XLEN'(end_excl - (XLEN + 1)'(1)));
+  endfunction
+  function automatic logic yaccess_range_ok(input yacc_t c, input logic [XLEN-1:0] effective_addr,
+                                            input logic [YAccLenW-1:0] bytes, input logic need_read,
+                                            input logic need_write, input logic translation_active);
+    logic range_ok, in0, in1;
+    logic [XLEN:0] end_excl;
+    end_excl = {1'b0, effective_addr} + (XLEN + 1)'(bytes);
+    // Against each candidate of the bounds, then selected as the decode
+    // selects them (c.base, c.top).
+    in0 = (effective_addr >= c.cand.base0) && (end_excl <= c.cand.top0);
+    in1 = (effective_addr >= c.cand.base1) && (end_excl <= c.cand.top1);
+    range_ok = (c.cand.a_hi ? in1 : in0) && (end_excl <= {1'b1, {XLEN{1'b0}}});
+    yaccess_range_ok = c.ok && (!need_read || c.r) && (!need_write || c.w) &&
+        (c.infinite || (range_ok && (!translation_active || yaccess_va_ok(effective_addr, end_excl))
+        ));
+  endfunction
+
+  // The authority check of a cache-block operation (riscv-cheri
+  // insns/cbo_exceptions.adoc and cbo.zero.adoc; the Sail's ext_data_get_addr
+  // with Cache(CleanFlush), Cache(Inval) or Cache(Zero)): the span is the
+  // whole cache block containing effective_addr. Every operation needs W;
+  // CBO.CLEAN, CBO.FLUSH and CBO.INVAL also need R. With `whole` (CBO.INVAL,
+  // also when CSR state executes it as a flush, and CBO.ZERO) every byte of
+  // the block must be in bounds (inCapBounds); without it (CBO.CLEAN,
+  // CBO.FLUSH) one byte is enough (anyByteInCapBounds: the bounds are not
+  // empty, the block starts below the top and ends above the base).
+  //
+  // The block is aligned, so each test is of its index i (the address above
+  // the block offset) against the bounds' bits at and above the block size,
+  // with the bounds' low bits deciding a tie; no block-end adder:
+  //   every byte: base <= i*B          iff i > base/B, or i == base/B and base % B == 0
+  //               (i+1)*B <= top       iff i < top/B (rounded down)
+  //   one byte:   i*B < top            iff i < top/B, or i == top/B and top % B != 0
+  //               (i+1)*B > base       iff i >= base/B (rounded down)
+  // The block never runs past 2^XLEN (it ends at most at (2^XLEN/B)*B), and
+  // its first and last bytes share every address bit Sv39 validity reads, so
+  // it is at valid addresses exactly when effective_addr is.
+  // The tests are made against each candidate of the bounds and the results
+  // selected as the decode selects the bounds. tomasulo_wrapper checks the
+  // block beside the data access, each with its own comparators.
+  localparam int unsigned CboBlockLog2 = $clog2(CboMgmtBlockBytes);
+  // {every byte, one byte} of the block in [base, top).
+  function automatic logic [1:0] yblock_in(input logic [XLEN:0] top, input logic [XLEN-1:0] base,
+                                           input logic [XLEN-1:0] effective_addr);
+    logic [XLEN-CboBlockLog2:0] idx, top_idx;
+    logic [XLEN-CboBlockLog2-1:0] base_idx;
+    logic below_top, at_top, from_base, at_base, every_ok, any_ok;
+    idx = {1'b0, effective_addr[XLEN-1:CboBlockLog2]};
+    top_idx = top[XLEN:CboBlockLog2];
+    base_idx = base[XLEN-1:CboBlockLog2];
+    below_top = idx < top_idx;
+    at_top = idx == top_idx;
+    from_base = effective_addr[XLEN-1:CboBlockLog2] >= base_idx;
+    at_base = effective_addr[XLEN-1:CboBlockLog2] == base_idx;
+    every_ok = from_base && (!at_base || (base[CboBlockLog2-1:0] == '0)) && below_top;
+    any_ok = (top > {1'b0, base}) &&
+        (below_top || (at_top && (top[CboBlockLog2-1:0] != '0))) && from_base;
+    yblock_in = {every_ok, any_ok};
+  endfunction
+  function automatic logic yaccess_block_ok(input yacc_t c, input logic [XLEN-1:0] effective_addr,
+                                            input logic need_read, input logic whole,
+                                            input logic translation_active);
+    logic [1:0] in0, in1, in_sel;
+    in0 = yblock_in(c.cand.top0, c.cand.base0, effective_addr);
+    in1 = yblock_in(c.cand.top1, c.cand.base1, effective_addr);
+    in_sel = c.cand.a_hi ? in1 : in0;
+    yaccess_block_ok = c.ok && (!need_read || c.r) && c.w &&
+        (c.infinite || ((whole ? in_sel[1] : in_sel[0]) &&
+                   (!translation_active || sv39_va_canonical(effective_addr))));
+  endfunction
+
+  // A cbo.inval, from its instruction bits (MISC-MEM, funct3 010, funct12 0):
+  // the encoding needs ASR in PCC and every byte of its block in bounds even
+  // when CSR state executes it as a flush, which decodes as CBO_FLUSH. The
+  // mark that carries it from dispatch to MEM_RS issue is bit
+  // YMemCboInvalRmBit of the rounding-mode field, beside YMemCapRmBit.
+  localparam int unsigned YMemCboInvalRmBit = 1;
+  function automatic logic rvy_insn_is_cbo_inval(input logic [31:0] insn);
+    rvy_insn_is_cbo_inval = RVY && (insn[6:0] == 7'b0001111) && (insn[14:12] == 3'b010) &&
+        (insn[31:20] == 12'h000);
+  endfunction
+
+  // Both parts, for a client that checks one range.
+  function automatic logic yaccess_ok(input yval_t authority, input logic [XLEN-1:0] effective_addr,
+                                      input logic [YAccLenW-1:0] bytes, input logic need_read,
+                                      input logic need_write, input logic translation_active);
+    yaccess_ok = yaccess_range_ok(yaccess_decode(authority), effective_addr, bytes, need_read,
+                                  need_write, translation_active);
+  endfunction
+
+  // The data check for a client that holds the first and last byte of a range
+  // in registers and checks many of them against one authority (the vector
+  // unit's memory head). yspan_decode keeps what one kind of access needs of
+  // yaccess_decode: the selected bounds, and the static verdict with the
+  // access's permission. yspan_ok compares the two addresses with the bounds
+  // and needs no end adder. A range is shorter than 2^YAccLenW bytes, so it
+  // wraps past 2^XLEN exactly when it starts in the upper half of the address
+  // space and ends in the lower. It equals yaccess_range_ok, and the reference
+  // from the Sail, for every range up to 512 bytes, and a range it passes
+  // passes for each part of it (formal/rvy_access_equiv.sv, p_span_*).
+  typedef struct packed {
+    logic [XLEN:0]   top;
+    logic [XLEN-1:0] base;
+    logic            ok;
+    logic infinite;
+  } yspan_t;
+  function automatic yspan_t yspan_decode(input yacc_t c, input logic is_write);
+    yspan_decode.top = c.top;
+    yspan_decode.base = c.base;
+    yspan_decode.ok = c.ok && (is_write ? c.w : c.r);
+    yspan_decode.infinite = c.infinite;
+  endfunction
+  function automatic logic yspan_ok(input yspan_t s, input logic [XLEN-1:0] first,
+                                    input logic [XLEN-1:0] last, input logic translation_active);
+    logic in_bounds, wraps, valid;
+    wraps = first[XLEN-1] && !last[XLEN-1];
+    in_bounds = (first >= s.base) && ({1'b0, last} < s.top) && !wraps;
+    valid = sv39_va_canonical(first) && sv39_va_canonical(last);
+    yspan_ok = s.ok && (s.infinite || (in_bounds && (!translation_active || valid)));
+  endfunction
+
+`ifdef FROST_RVY_HYBRID
+  // The authority checks of an Integer Pointer Mode access under pointer
+  // masking (Ssnpm). The access checked is the one at the address after the
+  // ignore transformation, pm_tval of the effective address. The riscv-cheri
+  // draft says so (riscv-priv-integration.adoc, "Pointer Masking", proposed
+  // text that is not ratified): the address validity test and the bounds
+  // check against ddc are both done on the transformed address.
+  //
+  // Without translation that address is zero-extended from bit XLEN-PMLEN-1,
+  // so the masked address space ends at 2^57 or 2^48 and the byte after its
+  // last is byte 0. A range that runs past the end is within infinite bounds
+  // only, as one that runs past 2^XLEN is without masking. A range is shorter
+  // than 2^YAccLenW bytes, so it does exactly when it starts in the upper
+  // half of the masked space and ends in the lower. No memory region reaches
+  // the end (SsnpmPmlen7, SsnpmPmlen16), so such an access faults in any case,
+  // and the rule decides only between a CHERI fault and an access fault. A
+  // check of its bytes one by one would differ only for finite bounds that
+  // hold the whole masked space (formal/pointer_masking.sv). Under Sv39 the address is
+  // sign-extended, and the ends of the masked space are not canonical.
+  function automatic logic pm_bare_wraps(input logic [XLEN-1:0] first, input logic [XLEN-1:0] last,
+                                         input logic translation_active, input pm_mode_t mode);
+    pm_bare_wraps = !translation_active &&
+        (((mode == EnvcfgPmmPmlen7) && first[XLEN-8] && !last[XLEN-8]) ||
+         ((mode == EnvcfgPmmPmlen16) && first[XLEN-17] && !last[XLEN-17]));
+  endfunction
+
+  // yspan_ok for a range given by its first and last byte addresses, each
+  // after the transformation.
+  function automatic logic yspan_pm_ok(input yspan_t s, input logic [XLEN-1:0] first,
+                                       input logic [XLEN-1:0] last, input logic translation_active,
+                                       input pm_mode_t mode);
+    yspan_pm_ok = yspan_ok(s, first, last, translation_active) &&
+        (s.infinite || !pm_bare_wraps(first, last, translation_active, mode));
+  endfunction
+
+  // The checks at MEM_RS issue, given the issue address: pm_base_transform of
+  // the base plus the immediate. Under Sv39 it equals the transformed address
+  // when either is canonical, and both are refused by finite bounds when not.
+  // Without translation the transformed address is the issue address with the
+  // masked bits zero (formal/pointer_masking.sv).
+  function automatic logic [XLEN-1:0] pm_check_addr(
+      input logic [XLEN-1:0] issue_addr, input logic translation_active, input pm_mode_t mode);
+    logic clear7, clear16;
+    clear7 = !translation_active && mode[1];
+    clear16 = !translation_active && (mode == EnvcfgPmmPmlen16);
+    pm_check_addr = {
+      issue_addr[XLEN-1:XLEN-7] & ~{7{clear7}},
+      issue_addr[XLEN-8:XLEN-16] & ~{9{clear16}},
+      issue_addr[XLEN-17:0]
+    };
+  endfunction
+  // yaccess_range_ok of an access of 1 to 16 bytes. It runs past the end of
+  // the masked space when every address bit from bit 4 up to the last kept
+  // one is set and the low bits carry out.
+  function automatic logic yaccess_range_pm_ok(
+      input yacc_t c, input logic [XLEN-1:0] issue_addr, input logic [YAccLenW-1:0] bytes,
+      input logic need_read, input logic need_write, input logic translation_active,
+      input pm_mode_t mode);
+    logic wraps;
+    logic [XLEN-1:0] check_addr;
+    check_addr = pm_check_addr(issue_addr, translation_active, mode);
+    wraps = !translation_active && mode[1] && (&issue_addr[XLEN-17:4]) &&
+        ((mode == EnvcfgPmmPmlen16) || (&issue_addr[XLEN-8:XLEN-16])) &&
+        ((6'(issue_addr[3:0]) + bytes[5:0]) > 6'd16);
+    yaccess_range_pm_ok = yaccess_range_ok(c, check_addr, bytes, need_read, need_write,
+                                           translation_active) && (c.infinite || !wraps);
+  endfunction
+  // yaccess_block_ok: an aligned block does not run past the end.
+  function automatic logic yaccess_block_pm_ok(
+      input yacc_t c, input logic [XLEN-1:0] issue_addr, input logic need_read, input logic whole,
+      input logic translation_active, input pm_mode_t mode);
+    yaccess_block_pm_ok = yaccess_block_ok(c, pm_check_addr(issue_addr, translation_active, mode),
+                                           need_read, whole, translation_active);
+  endfunction
+`endif
+
+  // Reference for the staged MEM_RS data range and cache block checks
+  // in capability pointer mode. The authority is the base register and
+  // the effective address is its address plus a 12-bit signed offset.
+  // yaccess_rel_ok equals
+  // yaccess_range_ok (is_block clear) or yaccess_block_ok (is_block set) of
+  // yaccess_decode(authority) at authority.addr + offset, for every input
+  // (formal/rvy_access_equiv.sby, tasks rel_*; formal/mem_auth_miter).
+  //
+  // The bounds are never formed. Below the exponent's window, each bound is
+  // the address's bits above the window, A = addr[63:sh] (sh = E + 14),
+  // moved by a correction c in {-1, 0, +1} (ybounds_cand's choice, by a_hi),
+  // with the mantissa (B or T, shifted by E) below. The access's address and
+  // end move A by d in {-1, 0, +1}: the carry of the low 12 bits plus the
+  // offset, through the address bits [sh-1:12] when they are all ones (up) or
+  // all zeros (down). So each comparison of an address with a bound is a
+  // comparison of d with c, made exact at the edges of the address space by
+  // whether A is zero or all ones (q: a whole 2^(64-sh) gained or lost by a
+  // wrap, the top's bit-64 correction included), and only on a tie a
+  // comparison of the low sh bits of the sum with the shifted mantissa: one
+  // adder and one masked comparator in series, where the decode had a bound
+  // adder and a comparator after the shifts. Every other term is of the
+  // authority and the offset alone and runs beside the adder. With E >= 50
+  // the window reaches bit 64: the bounds are the shifted mantissas, and
+  // the top's bit 64 is a function of the metadata and a_hi.
+  //
+  // The offset is 12 bits: every MEM_RS access has a sign-extended I or S
+  // immediate, or none (the caller refuses anything else).
+  //
+  // yaccess_rel_ok_c is the check with the decode's candidate choice (a_hi)
+  // given; yaccess_rel_ok makes it for both choices and selects by a_hi last,
+  // so the address shift and comparison that decide a_hi run beside the rest.
+  function automatic logic yaccess_rel_ok_c(
+      input yval_t authority, input logic [11:0] offset, input logic [4:0] bytes,
+      input logic need_read, input logic need_write, input logic is_block, input logic block_whole,
+      input logic translation_active, input logic a_hi);
+    ydrv_t d;
+    logic ef, ok, wide, e50, kw1;
+    logic [YMW-1:0] b, t;
+    logic [6:0] sh;
+    logic [XLEN-1:0] addr, mask, ea, s, s1, bsh, tsh, el, nl;
+    logic [XLEN:0] t65;
+    logic [12:0] k, k1;
+    logic [13:0] z, z2;
+    logic xones, xzero, ones62, zero62, a63, amax, azero;
+    logic de_p, de_n, dn_p, dn_n, cb_p, cb_n, ct_p, ct_n, wrap_p, wrap_n;
+    logic bh65, th0w, th0w1, flip, top64, end64, infinite;
+    logic [6:0] de, dn, cb, ct, qe, qb, qt, dEB, dNT, dET, dTB;
+    logic el_ge, nl_le, nl_zero, blk_ge_b, blk_eq_b, blk_lt_t, blk_eq_t;
+    logic ge_base, le_top, end_le, from_base, at_base, below_top, at_top, top_gt_base;
+    logic every, any_b, va_ok;
+    d = ydrv(authority);
+    addr = authority.addr;
+    ef = authority.meta[YMetaEF];
+    b = {authority.meta[13:3], ef ? authority.meta[2:0] : 3'b000};
+    t = {d.t_msb, authority.meta[25:17], ef ? authority.meta[16:14] : 3'b000};
+    ok = authority.ctag && !authority.meta[YMetaCT] && !d.malformed;
+    sh = 7'(d.e) + 7'(YMW);
+    // E >= 50: no address bits above the window (sh >= 64).
+    wide = (d.e >= 6'd50);
+    e50 = (d.e == 6'd50);
+    kw1 = (sh == 7'd63);  // one address bit above the window
+    // The window: bits below sh.
+    for (int i = 0; i < XLEN; i++) mask[i] = (7'(i) < sh);
+    // The authority's address: the bits of the window above the low 12 (all
+    // ones, all zeros), and the bits above the window.
+    xones = &(addr[XLEN-1:12] | ~mask[XLEN-1:12]);
+    xzero = ~|(addr[XLEN-1:12] & mask[XLEN-1:12]);
+    ones62 = &(addr[XLEN-2:0] | mask[XLEN-2:0]);
+    zero62 = ~|(addr[XLEN-2:0] & ~mask[XLEN-2:0]);
+    a63 = addr[XLEN-1];
+    amax = a63 && ones62;
+    azero = !a63 && zero62;
+    // The offset and the access's end: the carries of the low 12 bits.
+    k = {offset[11], offset} + 13'(bytes);
+    k1 = k - 13'd1;
+    z = {2'b00, addr[11:0]} + {{2{offset[11]}}, offset};
+    z2 = {2'b00, addr[11:0]} + {k[12], k};
+    de_p = (z[13:12] == 2'b01) && xones;
+    de_n = z[13] && xzero;
+    dn_p = (z2[13:12] == 2'b01) && xones;
+    dn_n = z2[13] && xzero;
+    // The corrections of the bounds (ybounds_cand, selected by a_hi).
+    cb_p = !a_hi && d.b_hi;
+    cb_n = a_hi && !d.b_hi;
+    ct_p = !a_hi && d.t_hi;
+    ct_n = a_hi && !d.t_hi;
+    de = de_p ? 7'd1 : (de_n ? 7'h7f : 7'd0);
+    dn = dn_p ? 7'd1 : (dn_n ? 7'h7f : 7'd0);
+    cb = cb_p ? 7'd1 : (cb_n ? 7'h7f : 7'd0);
+    ct = ct_p ? 7'd1 : (ct_n ? 7'h7f : 7'd0);
+    // Wraps of A: the access's address past 2^64 or below 0; the base's
+    // high part (64 - sh bits) and the top's (65 - sh bits), with the top's
+    // bit-64 correction (ybounds_cand's flip of top[64]).
+    wrap_p = amax && de_p;
+    wrap_n = azero && de_n;
+    qe = wrap_n ? 7'd1 : (wrap_p ? 7'h7f : 7'd0);
+    qb = (azero && cb_n) ? 7'd1 : ((amax && cb_p) ? 7'h7f : 7'd0);
+    bh65 = cb_p ? (a63 ^ ones62) : (cb_n ? (a63 ^ zero62) : a63);
+    th0w1 = ct_p ? (a63 ^ ones62) : (ct_n ? (a63 ^ zero62) : a63);
+    th0w = (amax && ct_p) || (azero && ct_n);
+    flip = 2'({th0w, th0w1} - {1'b0, bh65}) >= 2'd2;
+    qt = ((azero && ct_n) ? 7'd2 : 7'd0) + (flip ? (th0w ? 7'h7f : 7'd1) : 7'd0);
+    // Each difference of high parts: q times 2^(64-sh), read as 2 or 4
+    // (|d - c| <= 2), plus d - c.
+    dEB = (kw1 ? 7'(qe - qb) << 1 : 7'(qe - qb) << 2) + de - cb;
+    dNT = (kw1 ? 7'(qe - qt) << 1 : 7'(qe - qt) << 2) + dn - ct;
+    dET = (kw1 ? 7'(qe - qt) << 1 : 7'(qe - qt) << 2) + de - ct;
+    dTB = (kw1 ? 7'(qt - qb) << 1 : 7'(qt - qb) << 2) + ct - cb;
+    // The adders, and the comparisons of the window bits with the mantissas.
+    ea = addr + {{(XLEN - 12) {offset[11]}}, offset};
+    s = addr + {{(XLEN - 13) {k[12]}}, k};
+    s1 = addr + {{(XLEN - 13) {k1[12]}}, k1};
+    bsh = XLEN'(b) << d.e;
+    tsh = XLEN'(t) << d.e;
+    t65 = (XLEN + 1)'(t) << d.e;
+    el = ea & mask;
+    nl = s & mask;
+    el_ge = (el >= bsh);
+    nl_le = (nl <= tsh);
+    nl_zero = (nl == '0);
+    blk_ge_b = (el[XLEN-1:CboBlockLog2] >= bsh[XLEN-1:CboBlockLog2]);
+    blk_eq_b = (el[XLEN-1:CboBlockLog2] == bsh[XLEN-1:CboBlockLog2]);
+    blk_lt_t = (el[XLEN-1:CboBlockLog2] < tsh[XLEN-1:CboBlockLog2]);
+    blk_eq_t = (el[XLEN-1:CboBlockLog2] == tsh[XLEN-1:CboBlockLog2]);
+    if (!wide) begin
+      top64 = 1'b0;
+      ge_base = (!dEB[6] && (dEB != '0)) || ((dEB == '0) && el_ge);
+      le_top = dNT[6] || ((dNT == '0) && nl_le);
+      end64 = (!wrap_p && !wrap_n && amax && dn_p) || (wrap_n && !dn_p && !dn_n);
+      from_base = (!dEB[6] && (dEB != '0)) || ((dEB == '0) && blk_ge_b);
+      at_base = (dEB == '0) && blk_eq_b;
+      below_top = dET[6] || ((dET == '0) && blk_lt_t);
+      at_top = (dET == '0) && blk_eq_t;
+      top_gt_base = (!dTB[6] && (dTB != '0)) || ((dTB == '0) && (t > b));
+      infinite = 1'b0;
+    end else begin
+      top64 = e50 ? ((a_hi ^ d.t_hi) ^ (2'({a_hi ^ d.t_hi, t[YMW-1]} - {1'b0, b[YMW-1]}) >= 2'd2)) :
+                    t65[XLEN];
+      end64 = (dn_p && !de_p && !de_n) || (!dn_p && !dn_n && de_n);
+      ge_base = el_ge;
+      le_top = (!end64 && top64) || ((end64 == top64) && nl_le);
+      from_base = blk_ge_b;
+      at_base = blk_eq_b;
+      below_top = top64 || blk_lt_t;
+      at_top = !top64 && blk_eq_t;
+      top_gt_base = top64 || (tsh > bsh);
+      // E = 50 never: T << 50 stops below bit 64.
+      infinite = !d.malformed && (bsh == '0) && t65[XLEN];
+    end
+    end_le = !end64 || nl_zero;
+    va_ok  = sv39_va_canonical(ea) && end_le && sv39_va_canonical(s1);
+    every  = from_base && (!at_base || (bsh[CboBlockLog2-1:0] == '0)) && below_top;
+    any_b  = top_gt_base && (below_top || (at_top && (tsh[CboBlockLog2-1:0] != '0))) && from_base;
+    if (is_block)
+      yaccess_rel_ok_c = ok && (!need_read || authority.meta[YMetaApLo+2]) &&
+          authority.meta[YMetaApLo+1] &&
+          (infinite || ((block_whole ? every : any_b) && (!translation_active || sv39_va_canonical(
+          ea
+      ))));
+    else
+      yaccess_rel_ok_c = ok && (!need_read || authority.meta[YMetaApLo+2]) &&
+          (!need_write || authority.meta[YMetaApLo+1]) &&
+          (infinite || (ge_base && le_top && end_le && (!translation_active || va_ok)));
+  endfunction
+  function automatic logic yaccess_rel_ok(input yval_t authority, input logic [11:0] offset,
+                                          input logic [4:0] bytes, input logic need_read,
+                                          input logic need_write, input logic is_block,
+                                          input logic block_whole, input logic translation_active);
+    ydrv_t d;
+    logic a_hi, ok0, ok1;
+    d = ydrv(authority);
+    // ybounds_cand's choice: the bounds are those of candidate 1.
+    a_hi = (YMW'(authority.addr >> d.e) < d.r);
+    ok0 = yaccess_rel_ok_c(
+        authority,
+        offset,
+        bytes,
+        need_read,
+        need_write,
+        is_block,
+        block_whole,
+        translation_active,
+        1'b0
+    );
+    ok1 = yaccess_rel_ok_c(
+        authority,
+        offset,
+        bytes,
+        need_read,
+        need_write,
+        is_block,
+        block_whole,
+        translation_active,
+        1'b1
+    );
+    yaccess_rel_ok = a_hi ? ok1 : ok0;
+  endfunction
+
+  // ---------------------------------------------------------------------------
+  // The capability field of the Sv39 PTE (riscv-cheri "The pte.rvy Field" and
+  // "Svyrg")
+  // ---------------------------------------------------------------------------
+  // PTE bits 58:55. While mstatus.YRGE is clear only bit 58 (Y) has meaning
+  // and bits 57:55 are reserved; while it is set (Svyrg) the four bits are
+  // YD, YW, YRG and YR. The field is reserved in a non-leaf PTE. Bits 60:59
+  // and 54 stay reserved.
+  localparam int unsigned PteRvyLsb = 55;
+  localparam int unsigned PteRvyBits = 4;
+  localparam int unsigned YPteYr = 0;  // capability readable
+  localparam int unsigned YPteYrg = 1;  // capability read generation
+  localparam int unsigned YPteYw = 2;  // capability writable
+  localparam int unsigned YPteYd = 3;  // capability dirty
+  localparam int unsigned YPteY = 3;  // capability access enable (YRGE clear)
+  // mstatus and sstatus fields of Svyrg.
+  localparam int unsigned MstatusYrgeBit = 59;
+  localparam int unsigned MstatusSyrgBit = 60;
+  localparam int unsigned MstatusUyrgBit = 61;
+  // Svyrg is part of every RVY build. Its logic tests this constant alone, so
+  // a build switch would change only this line.
+  localparam bit RVYSvyrg = RVY;
+
+  // Beside ptw_resp_t on the walk response path, driven only with RVY. rvy is
+  // the leaf's capability field whenever the response carries a leaf payload.
+  // leaf_a0 marks a DFAULT_PAGE response whose only reason is the Svade A = 0
+  // test of an otherwise valid, aligned leaf; the response then carries that
+  // leaf's payload, because the U test and the capability-store tests come
+  // before the A test. Such a response is never installed.
+  typedef struct packed {
+    logic leaf_a0;
+    logic [PteRvyBits-1:0] rvy;
+  } ptw_rvy_t;
+
+  // Which CHERI cause a DFAULT_PAGE result of the data MMU is: the CHERI
+  // Store/AMO Page Fault (36), the CHERI Load Capability Fault (35), or
+  // neither (an ordinary page fault).
+  typedef enum logic [1:0] {
+    YPTE_FAULT_NONE  = 2'd0,
+    YPTE_FAULT_STORE = 2'd1,
+    YPTE_FAULT_LOAD  = 2'd2
+  } ypte_fault_e;
+
+  // The fields hold the encodings of data_fault_kind_e and ypte_fault_e as
+  // plain bits (YFk*, YPf*): Yosys's frontend cannot resolve an enum item
+  // inside a package function that a module in another file calls.
+  localparam bit [1:0] YFkNone   = 2'd0;  // DFAULT_NONE
+  localparam bit [1:0] YFkPage   = 2'd2;  // DFAULT_PAGE
+  localparam bit [1:0] YFkAccess = 2'd3;  // DFAULT_ACCESS
+  localparam bit [1:0] YPfNone   = 2'd0;  // YPTE_FAULT_NONE
+  localparam bit [1:0] YPfStore  = 2'd1;  // YPTE_FAULT_STORE
+  localparam bit [1:0] YPfLoad   = 2'd2;  // YPTE_FAULT_LOAD
+  typedef struct packed {
+    logic [1:0] fault;
+    logic [1:0] y_fault;
+    logic load_clear;  // clean, and a capability loaded through the page loses its tag
+  } ypte_verdict_t;
+
+  // Step 7 checks permission to store a set tag on every page, including
+  // mappings whose physical target cannot hold tags. Only the later dirty
+  // check depends on tag storage.
+  function automatic logic ypte_store_refused(input logic [PteRvyBits-1:0] rvy, input logic yrge);
+    begin
+      ypte_store_refused = (RVYSvyrg && yrge) ? !rvy[YPteYw] : !rvy[YPteY];
+    end
+  endfunction
+  // Step 10 without hardware dirty updates: capability dirty tracking refuses
+  // the same store on a page whose YD is clear.
+  function automatic logic ypte_store_not_dirty(input logic [PteRvyBits-1:0] rvy, input logic yrge,
+                                                input logic tag_mem);
+    begin
+      ypte_store_not_dirty = RVYSvyrg && yrge && tag_mem && !rvy[YPteYd];
+    end
+  endfunction
+  // A capability load through a page of a stale read generation. The
+  // generation compared is UYRG for a user page and SYRG otherwise.
+  function automatic logic ypte_load_stale(input logic [PteRvyBits-1:0] rvy, input logic u,
+                                           input logic yrge, input logic tag_mem, input logic uyrg,
+                                           input logic syrg);
+    begin
+      ypte_load_stale = RVYSvyrg && yrge && tag_mem && rvy[YPteYr] &&
+          (rvy[YPteYrg] != (u ? uyrg : syrg));
+    end
+  endfunction
+  // A capability loaded through the page is written with its tag clear.
+  function automatic logic ypte_load_clear(input logic [PteRvyBits-1:0] rvy, input logic yrge,
+                                           input logic tag_mem);
+    begin
+      ypte_load_clear = (RVYSvyrg && yrge) ? (tag_mem && !rvy[YPteYr] && !rvy[YPteYrg]) :
+          !rvy[YPteY];
+    end
+  endfunction
+
+  // What one leaf PTE decides for one data access, in the order of the
+  // translation algorithm (riscv-cheri, pte.rvy and Svyrg). The leaf is valid
+  // and aligned; a0 says its A bit is clear. tag_mem: the page maps memory
+  // that holds capability tags. pma_ok: every physical-address test passes
+  // for this access. store: the access needs store permission. y_store_tag: a
+  // capability store whose stored tag is set. y_load_c: a capability load
+  // whose authority grants C. y_cap: a capability-width access. The data MMU
+  // forms the same result in a faster shape and is checked against this.
+  function automatic ypte_verdict_t ypte_leaf_verdict(
+      input logic [PteRvyBits-1:0] rvy, input logic r, input logic w, input logic x, input logic u,
+      input logic d, input logic a0, input logic tag_mem, input logic pma_ok, input logic store,
+      input logic y_cap, input logic y_store_tag, input logic y_load_c, input logic priv_u,
+      input logic sum, input logic mxr, input logic yrge, input logic uyrg, input logic syrg);
+    ypte_verdict_t v;
+    begin
+      v.fault = YFkNone;
+      v.y_fault = YPfNone;
+      v.load_clear = 1'b0;
+      if (!(u ? (priv_u || sum) : !priv_u)) begin
+        v.fault = YFkPage;
+      end else if (y_store_tag && !rvy[(RVYSvyrg && yrge) ? YPteYw : YPteY]) begin
+        // Select the required bit independently of the hardware helper.
+        v.fault   = YFkPage;
+        v.y_fault = YPfStore;
+      end else if (store ? !w : !(r || (mxr && x))) begin
+        v.fault = YFkPage;
+      end else if (y_store_tag && ypte_store_not_dirty(rvy, yrge, tag_mem)) begin
+        v.fault   = YFkPage;
+        v.y_fault = YPfStore;
+      end else if (a0 || (store && !d)) begin
+        v.fault = YFkPage;
+      end else if (!pma_ok) begin
+        v.fault = YFkAccess;
+      end else if (y_load_c && ypte_load_stale(rvy, u, yrge, tag_mem, uyrg, syrg)) begin
+        v.fault   = YFkPage;
+        v.y_fault = YPfLoad;
+      end else begin
+        v.load_clear = y_cap && ypte_load_clear(rvy, yrge, tag_mem);
+      end
+      ypte_leaf_verdict = v;
+    end
+  endfunction
+
+  // Whether a carried value is well formed: its derived fields are those of
+  // its metadata. This is the invariant of every register value. A
+  // tagged capability may fail integrity: a capability load keeps
+  // the tag of one it reads from memory ("This instruction can propagate
+  // valid capabilities which fail integrity checks", insns/load_32bit_cap),
+  // and its derived fields then carry the malformed flag, so every use of it
+  // as an authority, a bound or a PCC faults or clears the tag. Every scalar
+  // is well formed. Always true without RVY.
+  function automatic logic val_is_wellformed(input logic [ValW-1:0] v);
+    yval_t y;
+    y = yval_t'(YValW'(v));
+    val_is_wellformed = !RVY || (ydrv(y) == yderive(y.meta));
+  endfunction
+
+  // Whether a carried value's capability tag, if set, implies integrity: the
+  // stronger invariant of the holders that drop the tag of a malformed value
+  // on every write (the capability CSRs, cap_full_write in rvy_csr_caps, and
+  // the PCC). It is not an invariant of register values. Always true
+  // without RVY.
+  function automatic logic val_tag_has_integrity(input logic [ValW-1:0] v);
+    yval_t y;
+    ydrv_t d;
+    y = yval_t'(YValW'(v));
+    d = yderive(y.meta);
+    val_tag_has_integrity = !RVY || !(y.ctag && d.malformed);
+  endfunction
+
+  // The program counter capability without its address, which is the PC:
+  // metadata, its derived fields (not XORed) and the capability tag.
+  typedef struct packed {
+    logic [YMetaW-1:0] meta;
+    ydrv_t             drv;
+    logic              ctag;
+  } ypcc_t;
+  localparam int unsigned YPccW = YMetaW + YDrvW + 1;  // $bits(ypcc_t)
+  localparam ypcc_t YPccRoot = {YRootMeta, YDrvZero, 1'b1};
+  // A null capability in the same form: zero metadata, the derived fields of
+  // zero metadata, no capability tag.
+  localparam ypcc_t YPccNull = {YMetaW'(0), YDrvZero, 1'b0};
+
+  // ---------------------------------------------------------------------------
+  // The live PCC: fetch check, capability jumps, links and AUIPC
+  // ---------------------------------------------------------------------------
+  // rvy_pcc installs a new PCC only at a commit that discards every younger
+  // instruction (a trap, an xRET, Debug Mode entry, or a capability JALR
+  // that redirects at commit). So every instruction in flight was fetched,
+  // decoded and dispatched under the PCC rvy_pcc holds, and the helpers
+  // below read that one PCC.
+
+  // The metadata bits a capability JALR's target capability is compared on
+  // to decide whether it installs a new PCC. Every bit is compared, the
+  // Zyhybrid pointer-mode bit YMetaP among them.
+  localparam logic [YMetaW-1:0] YPccMetaMask = '1;
+
+  // The fetch-check operands of an installed PCC, decoded once from its
+  // address and metadata when it is installed: its bounds, whether it may be
+  // fetched from at all (capability tag set, unsealed, X, not malformed),
+  // whether its bounds are infinite (base 0 and top at least 2^XLEN), and
+  // whether a parcel at address 0 is in bounds (base 0 and top at least 2).
+  typedef struct packed {
+    logic [XLEN:0]   top;
+    logic [XLEN-1:0] base;
+    logic            ok;
+    logic infinite;
+    logic            wrap_ok;
+  } ypcc_chk_t;
+
+  function automatic ypcc_chk_t ypcc_chk(input logic [XLEN-1:0] addr, input ypcc_t p);
+    ybounds_t b;
+    b = ybounds(addr, p.meta, p.drv);
+    ypcc_chk.top = b.top;
+    ypcc_chk.base = b.base;
+    ypcc_chk.ok = p.ctag && !p.meta[YMetaCT] && p.meta[YMetaX] && !p.drv.malformed;
+    ypcc_chk.infinite = (b.base == '0) && b.top[XLEN];
+    ypcc_chk.wrap_ok = (b.base == '0) && (b.top >= (XLEN + 1)'(2));
+  endfunction
+
+  // The PCC check of the instruction at pc (cheri_fetch_addr_check in the
+  // Sail): {first parcel fails, second parcel fails}. The first parcel needs
+  // the PCC to allow fetching and [pc, pc + 2) in bounds; the second needs
+  // only [pc + 2, pc + 4) in bounds, its address taken modulo 2^XLEN. Under
+  // fetch translation a parcel at an invalid (non-canonical Sv39) address
+  // also fails unless the bounds are infinite (riscv-priv-integration.adoc,
+  // "Invalid Virtual Address Handling": the bounds cannot be decoded there,
+  // and a jump or branch to such an address clears the PCC's tag).
+  function automatic logic [1:0] ypcc_fetch_fault(input ypcc_chk_t c, input logic [XLEN-1:0] pc,
+                                                  input logic translation_active);
+    logic [XLEN+1:0] room;
+    logic va_check, lo_ok, hi_ok;
+    room = {1'b0, c.top} - {2'b00, pc};
+    va_check = translation_active && !c.infinite;
+    lo_ok = c.ok && (pc >= c.base) && !room[XLEN+1] && (room[XLEN:1] != '0) &&
+        !(va_check && !sv39_va_canonical(pc));
+    hi_ok = ((&pc[XLEN-1:1]) ? c.wrap_ok : (!room[XLEN+1] && (room[XLEN:2] != '0))) &&
+        !(va_check && !sv39_va_canonical(pc + XLEN'(2)));
+    ypcc_fetch_fault = {!lo_ok, !hi_ok};
+  endfunction
+
+  // Whether the PCC check decides an instruction's fetch fault (cause 32),
+  // given the IF fault (cause 1 or 12) of the same instruction, in the order
+  // the Sail fetches: first parcel's PCC check, its translation, the second
+  // parcel's PCC check (a 32-bit instruction only), its translation.
+  function automatic logic ypcc_fetch_cheri(input logic [1:0] lohi, input logic if_fault,
+                                            input logic if_fault_hi, input logic compressed);
+    ypcc_fetch_cheri = lohi[1] || (!(if_fault && !if_fault_hi) && !compressed && lohi[0]);
+  endfunction
+
+  // The same decision at commit, for an entry that carries cause 1 or 12 with
+  // its trap value: hi is set when that value is pc + 2. The front end marks
+  // an instruction whose fault the PCC check alone raised with an access
+  // fault on its second parcel (value pc + 2), so this needs neither the IF
+  // verdict nor the instruction size (a fault on the second parcel implies
+  // a 32-bit instruction).
+  function automatic logic ypcc_commit_cheri(input logic [1:0] lohi, input logic hi);
+    ypcc_commit_cheri = lohi[1] || (hi && lohi[0]);
+  endfunction
+
+  // A capability JALR's target capability before its address is set
+  // (JALR_capmode in the Sail): a sentry is unsealed when the offset is zero
+  // and the source address even.
+  function automatic logic [YMetaW-1:0] yjalr_meta(input logic [YMetaW-1:0] meta, input logic addr0,
+                                                   input logic imm_zero);
+    yjalr_meta = meta;
+    if (!addr0 && imm_zero) yjalr_meta[YMetaCT] = 1'b0;
+  endfunction
+
+  // Its capability tag once its address is set to target (setCapAddrChecked):
+  // cleared for a sealed or malformed capability and for an unrepresentable
+  // target. The invalid-address rule is applied where the target's bounds are
+  // decoded (rvy_pcc).
+  function automatic logic yjalr_tag(input logic [YMetaW-1:0] meta, input ydrv_t d,
+                                     input logic ctag, input logic [XLEN-1:0] addr,
+                                     input logic [XLEN-1:0] target);
+    yjalr_tag = ctag && !meta[YMetaCT] && !d.malformed && yrep_set(addr, target, d);
+  endfunction
+
+  // Whether a capability JALR leaves the PCC as it is, apart from its
+  // address: both capability tags set, the same metadata under YPccMetaMask,
+  // the source address within the PCC's representable range (so the bounds
+  // decode the same) and the target representable and even. Anything else is
+  // treated as a change, which costs a redirect at commit but is never wrong.
+  // pcc_addr is an address the PCC's bounds decode at.
+  function automatic logic yjalr_pcc_same(input yval_t cs1, input logic [XLEN-1:0] imm,
+                                          input logic [XLEN-1:0] sum, input ypcc_t pcc,
+                                          input logic [XLEN-1:0] pcc_addr);
+    yjalr_pcc_same = cs1.ctag && pcc.ctag &&
+        (((yjalr_meta(cs1.meta, cs1.addr[0], imm == '0) ^ pcc.meta) & YPccMetaMask) == '0) &&
+        yrep_set(pcc_addr, cs1.addr, pcc.drv) && yrep_inc(cs1.addr, imm, sum, pcc.drv) && !sum[0];
+  endfunction
+
+  // The upper part of a link capability (JAL_capmode, JALR_capmode): the PCC
+  // sealed as a sentry, with the fall-through address. The Sail asserts the
+  // fall-through address is representable and the PCC unsealed: an
+  // instruction that passed the fetch check has both, so the PCC's capability
+  // tag is taken as it is.
+  function automatic logic [YValW-1:XLEN] ylink_hi(input ypcc_t pcc);
+    logic [YMetaW-1:0] meta;
+    meta = pcc.meta;
+    meta[YMetaCT] = 1'b1;
+    ylink_hi = {pcc.drv ^ YDrvZero, pcc.ctag, meta};
+  endfunction
+
+  // AUIPC's result (AUIPC_capmode): the PCC with its address set to
+  // pc + offset, the capability tag cleared if that is unrepresentable.
+  function automatic yval_t yauipc_result(input ypcc_t pcc, input logic [XLEN-1:0] pc,
+                                          input logic [XLEN-1:0] offset,
+                                          input logic [XLEN-1:0] target);
+    yauipc_result = {
+      pcc.drv ^ YDrvZero, pcc.ctag && yrep_inc(pc, offset, target, pcc.drv), pcc.meta, target
+    };
+  endfunction
+
   // CDB arbiter input slots
   localparam int unsigned NumFus = 8;
 
@@ -3264,6 +5004,17 @@ package riscv_pkg;
     FU_ALU2   = 3'd7   // Integer ALU pipe 1 (plain ALU ops only; branches stay on pipe 0)
   } fu_type_e;
 
+  // The units whose result can be a capability: the divider slot carries the
+  // RVY capability unit's results, the integer ALUs execute the address
+  // arithmetic, and the memory unit completes capability loads (the load
+  // queue checks that every other load's value is a scalar). Every other
+  // unit broadcasts a scalar.
+  function automatic logic fu_produces_capability(input logic [2:0] fu_type);
+    fu_produces_capability = RVY &&
+        ((fu_type == 3'd2) || (fu_type == 3'd0) || (fu_type == 3'd7) ||  // FU_DIV, FU_ALU, FU_ALU2
+    (fu_type == 3'd3));  // FU_MEM
+  endfunction
+
   // Reservation station type (for dispatch routing)
   typedef enum logic [2:0] {
     RS_INT  = 3'd0,  // INT_RS: Integer ALU ops, branches, CSR
@@ -3283,6 +5034,21 @@ package riscv_pkg;
   localparam int unsigned ExcCauseWidth = 5;
 
   typedef logic [ExcCauseWidth-1:0] exc_cause_t;
+
+  // RVY: the CHERI causes 32 to 36 do not fit exc_cause_t. Inside the core
+  // they travel as 16 to 20, which no other cause uses (like ExcMemReplay,
+  // these codes are never architecturally visible), and exc_cause_arch gives
+  // the architectural cause where cpu_ooo hands it to trap_unit.
+  localparam exc_cause_t ExcCodeCheriInstrFault = 5'd16;  // ExcCheriInstrFault (32)
+  localparam exc_cause_t ExcCodeCheriLoadFault = 5'd17;  // ExcCheriLoadFault (33)
+  localparam exc_cause_t ExcCodeCheriStoreFault = 5'd18;  // ExcCheriStoreFault (34)
+  localparam exc_cause_t ExcCodeCheriPteLoadFault = 5'd19;  // ExcCheriPteLoadFault (35)
+  localparam exc_cause_t ExcCodeCheriPteStoreFault = 5'd20;  // ExcCheriPteStoreFault (36)
+
+  function automatic logic [XLEN-1:0] exc_cause_arch(input exc_cause_t cause);
+    exc_cause_arch = (RVY && (cause[4:3] == 2'b10) && (cause[2:0] <= 3'd4)) ?
+        (ExcCheriInstrFault | XLEN'(cause[2:0])) : XLEN'(cause);
+  endfunction
 
   // xtval of a synchronous exception at the ROB head; cpu_ooo ("xtval for
   // synchronous exceptions") says where each source comes from. A data
@@ -3311,6 +5077,22 @@ package riscv_pkg;
       ExcIllegalInstr[ExcCauseWidth-1:0]: exception_tval = XLEN'(insn);
       default: exception_tval = '0;
     endcase
+    // RVY: a CHERI load or store/AMO access fault, and the CHERI Load
+    // Capability Fault and Store/AMO Page Fault of the page tables (35, 36;
+    // riscv-priv-integration.adoc:305-312), report the virtual
+    // address of the access, parked in the entry's value slot like a page
+    // fault's. A CHERI instruction access fault reports zero (the default
+    // above); xepc has its address. Pointer masking reaches them with
+    // Zyhybrid only.
+`ifdef FROST_RVY_HYBRID
+    if ((cause == ExcCodeCheriLoadFault) || (cause == ExcCodeCheriStoreFault) ||
+        (cause == ExcCodeCheriPteLoadFault) || (cause == ExcCodeCheriPteStoreFault))
+      exception_tval = pm_tval(value, mode, virt);
+`else
+    if (RVY && ((cause == ExcCodeCheriLoadFault) || (cause == ExcCodeCheriStoreFault) ||
+                (cause == ExcCodeCheriPteLoadFault) || (cause == ExcCodeCheriPteStoreFault)))
+      exception_tval = value;
+`endif
   endfunction
 
   // The pointer-masking mode exception_tval applies for a cause, Off for a
@@ -3326,6 +5108,11 @@ package riscv_pkg;
           ExcLoadPageFault[ExcCauseWidth-1:0], ExcStorePageFault[ExcCauseWidth-1:0],
           ExcLoadAccessFault[ExcCauseWidth-1:0], ExcStoreAccessFault[ExcCauseWidth-1:0]:
       exception_tval_pm_mode = mode;
+`ifdef FROST_RVY_HYBRID
+      ExcCodeCheriLoadFault, ExcCodeCheriStoreFault, ExcCodeCheriPteLoadFault,
+          ExcCodeCheriPteStoreFault:
+      exception_tval_pm_mode = mode;
+`endif
       default: exception_tval_pm_mode = EnvcfgPmmOff;
     endcase
   endfunction
@@ -3409,7 +5196,7 @@ package riscv_pkg;
   typedef struct packed {
     logic                             valid;
     logic [ReorderBufferTagWidth-1:0] tag;
-    logic [FLEN-1:0]                  value;      // Result value to write to Reorder Buffer entry
+    logic [ValW-1:0]                  value;      // Result value to write to Reorder Buffer entry
     logic                             exception;
     exc_cause_t                       exc_cause;
     fp_flags_t                        fp_flags;
@@ -3440,7 +5227,7 @@ package riscv_pkg;
     logic dest_rf;  // 0=INT, 1=FP
     logic [RegAddrWidth-1:0] dest_reg;
     logic dest_valid;  // Has destination register to write
-    logic [FLEN-1:0] value;
+    logic [ValW-1:0] value;
     logic is_store;
     logic is_fp_store;
     logic exception;
@@ -3529,7 +5316,7 @@ package riscv_pkg;
   typedef struct packed {
     logic                             renamed;  // Source is renamed (wait for Reorder Buffer tag)
     logic [ReorderBufferTagWidth-1:0] tag;      // Meaningful only if renamed; otherwise unspecified
-    logic [FLEN-1:0]                  value;    // Value from regfile if not renamed
+    logic [ValW-1:0]                  value;    // Value from regfile if not renamed
   } rat_lookup_t;
 
   // ---------------------------------------------------------------------------
@@ -3557,15 +5344,15 @@ package riscv_pkg;
     // Source 1
     logic                             src1_ready;
     logic [ReorderBufferTagWidth-1:0] src1_tag;
-    logic [FLEN-1:0]                  src1_value;
+    logic [ValW-1:0]                  src1_value;
     // Source 2
     logic                             src2_ready;
     logic [ReorderBufferTagWidth-1:0] src2_tag;
-    logic [FLEN-1:0]                  src2_value;
+    logic [ValW-1:0]                  src2_value;
     // Source 3 (FMA only)
     logic                             src3_ready;
     logic [ReorderBufferTagWidth-1:0] src3_tag;
-    logic [FLEN-1:0]                  src3_value;
+    logic [ValW-1:0]                  src3_value;
     // Immediate or precomputed PC value: branch target, AUIPC result,
     // fetch-fault xtval, or JALR link address. JAL's target is also carried
     // here at dispatch, but JAL never enters a station.
@@ -3611,9 +5398,9 @@ package riscv_pkg;
     logic                             valid;
     logic [ReorderBufferTagWidth-1:0] rob_tag;
     instr_op_e                        op;
-    logic [FLEN-1:0]                  src1_value;
-    logic [FLEN-1:0]                  src2_value;
-    logic [FLEN-1:0]                  src3_value;           // For FMA
+    logic [ValW-1:0]                  src1_value;
+    logic [ValW-1:0]                  src2_value;
+    logic [ValW-1:0]                  src3_value;           // For FMA
     logic [XLEN-1:0]                  imm;                  // See rs_dispatch_t.imm
     logic                             use_imm;
     logic [11:0]                      jalr_imm;             // See rs_dispatch_t.jalr_imm
@@ -3717,26 +5504,26 @@ package riscv_pkg;
   typedef struct packed {
     logic                             valid;
     logic [ReorderBufferTagWidth-1:0] rob_tag;
-    logic [FLEN-1:0]                  data;
+    logic [ValW-1:0]                  data;
   } sq_data_update_t;
 
   // Store-to-load forwarding check result
   typedef struct packed {
     logic            match;        // Address match found
     logic            can_forward;  // Size compatible, can forward
-    logic [FLEN-1:0] data;         // Forwarded data
+    logic [ValW-1:0] data;         // Forwarded data
   } sq_forward_result_t;
 
   // ---------------------------------------------------------------------------
   // CDB (Common Data Bus) Structures
   // ---------------------------------------------------------------------------
-  // FLEN-wide CDB to support FP double precision results.
+  // ValW-wide CDB: an integer register value or an FP double precision result.
 
   // CDB broadcast (from functional unit to RS/Reorder Buffer/RAT)
   typedef struct packed {
     logic                             valid;      // Broadcast valid
     logic [ReorderBufferTagWidth-1:0] tag;        // Reorder Buffer tag of producing instruction
-    logic [FLEN-1:0]                  value;      // Result value (FLEN for FP double)
+    logic [ValW-1:0]                  value;      // Result value (see ValW)
     logic                             exception;  // Exception occurred
     exc_cause_t                       exc_cause;  // Exception cause
     fp_flags_t                        fp_flags;   // FP exception flags
@@ -3747,7 +5534,7 @@ package riscv_pkg;
   typedef struct packed {
     logic                             valid;      // FU has result ready
     logic [ReorderBufferTagWidth-1:0] tag;
-    logic [FLEN-1:0]                  value;
+    logic [ValW-1:0]                  value;
     logic                             exception;
     exc_cause_t                       exc_cause;
     fp_flags_t                        fp_flags;
@@ -4289,6 +6076,9 @@ package riscv_pkg;
   // Guarded from synthesis because Yosys cannot resolve enum values inside
   // package functions.  Modules that need these during synthesis must inline
   // equivalent logic using fully-qualified riscv_pkg:: enum references.
+  // These tables do not list the RVY capability operations: the core takes
+  // their station and operands from instr_operand_classifier, and nothing
+  // calls these functions for them.
 `ifndef SYNTHESIS
 
   function automatic rs_type_e get_rs_type(instr_op_e op);

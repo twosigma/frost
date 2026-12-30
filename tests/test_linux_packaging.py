@@ -781,6 +781,10 @@ def test_default_optional_isa(
         "FROST_PMA_DEVICE2_BASE",
         "FROST_PMA_DEVICE2_BYTES",
         "FROST_PMA_LEGACY_DEVICE_STORES",
+        "FROST_RVY",
+        "FROST_RVY_HYBRID",
+        "FROST_RVY_EXTERNAL_TAGS",
+        "FROST_RVY_C_ADDI_ZERO_NOP",
     }
     vector_package = package.parent / "vector/vec_pkg.sv"
     switches = set(
@@ -1897,6 +1901,31 @@ def test_vcu118_vector_device_tree_names_zvl_up_to_vlen(vlen: int) -> None:
 
 
 @pytest.mark.parametrize(
+    "argv, expected",
+    [
+        ([], 200_000_000),
+        (["--clk", "100000000"], 100_000_000),
+        (["--clk", "2000000", "--simulation"], 2_000_000),
+        (["--clk", "2000000"], "100000000 or 200000000 Hz (got 2000000)"),
+        (["--vector", "--clk", "100000000"], 100_000_000),
+        (["--vector", "--clk", "162500000"], "100000000 Hz (got 162500000)"),
+    ],
+)
+def test_packer_vcu118_clock(
+    capsys: pytest.CaptureFixture[str], argv: list[str], expected: int | str
+) -> None:
+    """The packer takes the clocks VCU118 bitstreams have, and any in simulation."""
+    packer = _load_module(SBI_PACKER)
+    command = ["--firmware", "fw", "--payload", "img", "--board", "vcu118", *argv]
+    if isinstance(expected, int):
+        assert packer.parse_args(command).clk == expected
+        return
+    with pytest.raises(SystemExit):
+        packer.parse_args(command)
+    assert expected in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
     "argv,expected_err",
     [
         (["--board", "x3", "--vlen", "512"], "X3 vector device trees require VLEN 256"),
@@ -1924,6 +1953,236 @@ def test_packer_rejects_invalid_vlen_combinations(
         packer.parse_args(["--firmware", "fw", "--payload", "img", *argv])
     assert stopped.value.code == 2
     assert expected_err in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "argv, expected",
+    [
+        (
+            ["--board", "x3", "--rvy-hybrid", "--mem-size", "0x40000000"],
+            "below the capability tag table: --mem-size at most 0x3f800000",
+        ),
+        (
+            ["--board", "vcu118", "--vector", "--clk", "125000000"],
+            "requires a CPU clock of 100000000 Hz",
+        ),
+        (
+            ["--board", "vcu118", "--rvy-hybrid", "--mem-size", "0x80000000"],
+            "below the capability tag table",
+        ),
+        (
+            ["--board", "vcu118", "--rvy-purecap"],
+            "--rvy-purecap checks a tree given with --dtb",
+        ),
+        (
+            ["--rvy-purecap", "--dtb", "t.dtb", "--mem-size", "0x40000000"],
+            "--rvy-purecap: memory must end below the capability tag table: "
+            "--mem-size at most 0x3f800000",
+        ),
+        (["--rvy-hybrid", "--rvy-purecap", "--dtb", "t.dtb"], "not allowed with"),
+        (["--extra", "Image"], "FILE@ADDRESS"),
+        (["--extra", "Image@0x1000"], "FILE@ADDRESS"),
+    ],
+)
+def test_packer_rejects_invalid_hybrid_and_extra_options(
+    capsys: pytest.CaptureFixture[str], argv: list[str], expected: str
+) -> None:
+    """Capability designs bound the memory size; --extra needs a DDR address."""
+    packer = _load_module(SBI_PACKER)
+    command = ["--firmware", "fw", "--payload", "img", *argv]
+    with pytest.raises(SystemExit):
+        packer.parse_args(command)
+    assert expected in capsys.readouterr().err
+
+
+def test_packer_hybrid_tree_matches_the_board_generator() -> None:
+    """--rvy-hybrid advertises what gen_device_tree.py gives the hybrid build."""
+    packer = _load_module(SBI_PACKER)
+    trees = _load_module(REPO_ROOT / "boards/vcu118/dts/gen_device_tree.py")
+    dts = packer.gen_dts(
+        clk_hz=100_000_000,
+        initrd_range=None,
+        bootargs="",
+        model="hybrid",
+        board="vcu118",
+        rvy_hybrid=True,
+    )
+    isa, extensions = trees.advertised("hybrid-linux")
+    assert f'riscv,isa = "{isa}";' in dts
+    assert set(packer.rvy_hybrid_extensions()) == set(extensions)
+    # Integer Pointer Mode has pointer masking.
+    assert "ssnpm" in extensions
+    assert "svpbmt" in extensions and "v" not in extensions
+
+
+def test_packer_hybrid_vector_tree_has_both_extension_sets() -> None:
+    """--rvy-hybrid --vector advertises the vector build's and the hybrid's names."""
+    packer = _load_module(SBI_PACKER)
+    trees = _load_module(REPO_ROOT / "boards/vcu118/dts/gen_device_tree.py")
+    scalar = set(packer.ISA_EXTENSIONS)
+    vector = set(packer.X3_ISA_EXTENSIONS)
+    memory = ["--mem-size", str(packer.RVY_MEM_LIMITS["vcu118"])]
+    command = ["--firmware", "fw", "--payload", "img", "--board", "vcu118"]
+    command += ["--vector", "--rvy-hybrid", *memory]
+    assert packer.parse_args(command).clk == 125_000_000
+    for clock in (100_000_000, 150_000_000, 162_500_000):
+        args = packer.parse_args([*command, "--clk", str(clock)])
+        dts = packer.gen_dts(
+            clk_hz=args.clk,
+            initrd_range=None,
+            bootargs="",
+            model="hybrid vector",
+            board="vcu118",
+            vector=args.vector,
+            rvy_hybrid=args.rvy_hybrid,
+        )
+        listed = re.search(r"riscv,isa-extensions = ([^;]+);", dts)
+        assert listed is not None
+        names = re.findall(r'"([^"]+)"', listed[1])
+        assert len(names) == len(set(names))
+        hybrid = set(packer.rvy_hybrid_extensions())
+        assert set(names) == vector | (hybrid - scalar)
+        # The purecap U-Boot's tree names the same (sw/uboot/purecap.mk).
+        isa, listed_by_board = trees.advertised("hybrid-linux-vector")
+        assert set(names) == set(listed_by_board)
+        assert f'riscv,isa = "{isa}";' in dts
+        # The only pointer-masking extension the hart has is Ssnpm.
+        masking = {"smmpm", "smnpm", "ssnpm", "sspm", "supm"}
+        assert set(names) & masking == hybrid & masking == {"ssnpm"}
+        assert f"timebase-frequency = <{clock}>;" in dts
+
+
+def test_packer_x3_hybrid_tree_adds_the_hybrid_names() -> None:
+    """The X3 hybrid tree has the X3 vector build's names and the hybrid's."""
+    packer = _load_module(SBI_PACKER)
+    limit = packer.RVY_MEM_LIMITS["x3"]
+    command = ["--firmware", "fw", "--payload", "img", "--board", "x3"]
+    command += ["--rvy-hybrid", "--mem-size", str(limit), "--clk", "161132812"]
+    args = packer.parse_args(command)
+    dts = packer.gen_dts(
+        clk_hz=args.clk,
+        initrd_range=None,
+        bootargs="",
+        model="hybrid",
+        mem_size=args.mem_size,
+        board="x3",
+        vector=args.vector,
+        rvy_hybrid=args.rvy_hybrid,
+    )
+    listed = re.search(r"riscv,isa-extensions = ([^;]+);", dts)
+    assert listed is not None
+    names = re.findall(r'"([^"]+)"', listed[1])
+    assert len(names) == len(set(names))
+    added = {"y", "zca", "zcd", "zylg", "zyhybrid", "svyrg"}
+    assert set(names) == set(packer.X3_ISA_EXTENSIONS) | added
+    assert f"0x{limit:08x}>;" in dts
+
+
+@pytest.mark.parametrize(
+    "board, vector, plain, hybrid",
+    (
+        ("vcu118", False, 200_000_000, 100_000_000),
+        ("vcu118", True, 100_000_000, 125_000_000),
+        ("x3", False, 322_265_625, 322_265_625),
+    ),
+)
+def test_packer_default_clock_is_the_one_the_design_is_built_with(
+    board: str, vector: bool, plain: int, hybrid: int
+) -> None:
+    """Without --clk the packer and the loader name the same clock."""
+    packer = _load_module(SBI_PACKER)
+    loader = _load_script("default_clock_loader", LOADER)
+    command = ["--firmware", "fw", "--payload", "img", "--board", board]
+    command += ["--mem-size", str(packer.RVY_MEM_LIMITS[board])]
+    if vector:
+        command.append("--vector")
+    for option, clock in (([], plain), (["--rvy-hybrid"], hybrid)):
+        assert packer.parse_args([*command, *option]).clk == clock
+        assert loader.board_clock_freq(
+            board, {}, vector=vector, rvy_hybrid=bool(option)
+        ) == (clock, False)
+
+
+@pytest.mark.parametrize("board, ddr_bytes", (("vcu118", 2 << 30), ("x3", 1 << 30)))
+def test_packer_memory_limits_end_below_the_tag_table(
+    board: str, ddr_bytes: int
+) -> None:
+    """The tag table holds one bit for each 16 bytes of the board's DDR."""
+    packer = _load_module(SBI_PACKER)
+    assert packer.RVY_MEM_LIMITS[board] == ddr_bytes - ddr_bytes // 128
+
+
+def test_packer_supplied_tree_must_name_the_selected_design(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """--dtb packs the tree of the selected design and refuses the others'."""
+    packer = _load_module(SBI_PACKER)
+    fw = tmp_path / "fw"
+    image = tmp_path / "Image"
+    fw.write_bytes(b"fw")
+    image.write_bytes(_linux_image(packer, 0x400000))
+    monkeypatch.setattr(packer, "write_images", lambda *args: 0)
+
+    def pack(name: str, *args: str) -> Path:
+        out = tmp_path / name
+        command = ["--firmware", str(fw), "--payload", str(image), "--out", str(out)]
+        assert packer.main([*command, *args]) == 0
+        return out / "frost.dtb"
+
+    plain = pack("plain")
+    hybrid = pack("hybrid", "--rvy-hybrid")
+    supplied = pack("hybrid-supplied", "--rvy-hybrid", "--dtb", str(hybrid))
+    assert supplied.read_bytes() == hybrid.read_bytes()
+    assert (
+        pack("plain-supplied", "--dtb", str(plain)).read_bytes() == plain.read_bytes()
+    )
+    with pytest.raises(ValueError, match="not those of the RVY hybrid design"):
+        pack("plain-on-hybrid", "--rvy-hybrid", "--dtb", str(plain))
+    with pytest.raises(ValueError, match="not those of a design without RVY"):
+        pack("hybrid-on-plain", "--dtb", str(hybrid))
+    if shutil.which("dtc") is None:
+        return
+    # The purecap-only design's tree is the board's committed one.
+    boards = REPO_ROOT / "boards/vcu118/dts"
+    purecap = tmp_path / "purecap.dtb"
+    subprocess.run(
+        ["dtc", "-I", "dts", "-O", "dtb", "-o", str(purecap)]
+        + ["frost_vcu118_purecap.dts"],
+        cwd=boards,
+        check=True,
+        capture_output=True,
+    )
+    board = ("--board", "vcu118", "--mem-size", "0x7f000000", "--clk", "200000000")
+    supplied = pack("purecap", *board, "--rvy-purecap", "--dtb", str(purecap))
+    assert supplied.read_bytes() == purecap.read_bytes()
+    with pytest.raises(ValueError, match="not those of a design without RVY"):
+        pack("purecap-on-plain", *board, "--dtb", str(purecap))
+    with pytest.raises(ValueError, match="not those of the RVY hybrid design"):
+        pack("purecap-on-hybrid", *board, "--rvy-hybrid", "--dtb", str(purecap))
+    with pytest.raises(ValueError, match="not those of the purecap-only RVY design"):
+        pack("plain-on-purecap", "--rvy-purecap", "--dtb", str(plain))
+    with pytest.raises(ValueError, match="not those of the purecap-only RVY design"):
+        pack("hybrid-on-purecap", "--rvy-purecap", "--dtb", str(hybrid))
+
+
+def test_packer_places_extra_images(tmp_path: Path) -> None:
+    """--extra images go above the others, checked for overlap and memory."""
+    packer = _load_module(SBI_PACKER)
+    layout = packer.plan_layout(0x1000)
+    base = layout.dtb_offset + packer.DTB_SLOT_BYTES
+    extras = [(base, b"kernel00"), (base + 0x100, b"initrd00")]
+    packer.check_extras(layout, extras, None, packer.MEM_SIZE)
+    words = packer.write_images(
+        tmp_path, layout, b"shim", b"firmware", b"payload0", b"dtb0", None, extras
+    )
+    assert words == (base + 0x108) // 4
+    dense = (tmp_path / "sw_ddr.txt").read_text().split()
+    assert dense[base // 4 : base // 4 + 2] == packer.to_words(b"kernel00")
+    for bad in ([(base - 4, b"kernel00")], [(base, bytes(0x104)), extras[1]]):
+        with pytest.raises(ValueError, match="overlaps"):
+            packer.check_extras(layout, bad, None, packer.MEM_SIZE)
+    with pytest.raises(ValueError, match="overrun"):
+        packer.check_extras(layout, extras, None, base + 0x104)
 
 
 def test_packer_validates_vlen_with_custom_dtb(tmp_path: Path) -> None:
@@ -2113,7 +2372,16 @@ def test_supplied_dtb_must_match_the_selected_platform(
     monkeypatch.delenv("FROST_LINUX_PREBUILT", raising=False)
     monkeypatch.setenv("FROST_LINUX_DTB", str(dtb))
     monkeypatch.setattr(
-        sys, "argv", [str(LOADER), "vcu118", "linux_boot", "--vector", "--build-only"]
+        sys,
+        "argv",
+        [
+            str(LOADER),
+            "vcu118",
+            "linux_boot",
+            "--vector",
+            "--no-rvy-hybrid",
+            "--build-only",
+        ],
     )
     with pytest.raises(SystemExit) as error:
         loader.main()
@@ -2231,7 +2499,16 @@ def test_prebuilt_uses_dtb_at_shim_address(
     monkeypatch.delenv("FROST_CPU_CLK_HZ", raising=False)
     monkeypatch.setenv("FROST_LINUX_PREBUILT", "1")
     monkeypatch.setattr(
-        sys, "argv", [str(LOADER), "vcu118", "linux_boot", "--vector", "--build-only"]
+        sys,
+        "argv",
+        [
+            str(LOADER),
+            "vcu118",
+            "linux_boot",
+            "--vector",
+            "--no-rvy-hybrid",
+            "--build-only",
+        ],
     )
     with pytest.raises(SystemExit) as error:
         loader.main()
@@ -2252,7 +2529,7 @@ def test_prebuilt_uses_dtb_at_shim_address(
 def test_loader_rejects_vector_clock_when_vector_flag_is_omitted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Treat the omitted vector flag as a scalar selection for clock checks."""
+    """Reject a vector-only clock when an omitted vector flag selects scalar."""
     loader = _load_script("clock_check_loader", LOADER)
     monkeypatch.setattr(loader, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(loader, "_linux_boot_preflight", lambda: None)
@@ -2261,9 +2538,11 @@ def test_loader_rejects_vector_clock_when_vector_flag_is_omitted(
         "compile_app_for_board",
         lambda *a, **kw: pytest.fail("unexpected build"),
     )
-    monkeypatch.setenv("FROST_CPU_CLK_HZ", "100000000")
+    monkeypatch.setenv("FROST_CPU_CLK_HZ", "125000000")
     monkeypatch.setattr(
-        sys, "argv", [str(LOADER), "vcu118", "linux_boot", "--build-only"]
+        sys,
+        "argv",
+        [str(LOADER), "vcu118", "linux_boot", "--no-rvy-hybrid", "--build-only"],
     )
     with pytest.raises(SystemExit) as error:
         loader.main()
@@ -3054,6 +3333,77 @@ def test_sbi_packer_places_the_dtb_by_image_size(tmp_path: Path) -> None:
     assert set(gap.split()) == {"00000000"}
 
 
+# U-Boot's pre-console buffer sits at +16 MiB, so the U-Boot boot lane moves the
+# DTB to the board FSBL's address.
+UBOOT_DTB_ADDRESS = 0x8220_0000
+
+
+@pytest.mark.parametrize(
+    "footprint", [0x100, 0x8E4A8, 0xE00001, DEBIAN_KERNEL_FOOTPRINT], ids=hex
+)
+def test_sbi_layout_default_ignores_the_dtb_address_option(footprint: int) -> None:
+    """Without --dtb-address the layout is the floor rule's, for every footprint."""
+    packer = _load_module(SBI_PACKER)
+    args = packer.parse_args(["--firmware", "fw_jump.bin", "--payload", "Image"])
+    assert args.dtb_address is None
+    lowest = max(LOWEST_DTB_OFFSET, packer.PAYLOAD_OFFSET + footprint)
+    dtb_offset = (lowest + PMD_BYTES - 1) // PMD_BYTES * PMD_BYTES
+    expected = (footprint, dtb_offset, dtb_offset + packer.DTB_SLOT_BYTES)
+    assert tuple(packer.plan_layout(footprint)) == expected
+    assert tuple(packer.plan_layout(footprint, None)) == expected
+
+
+def test_sbi_layout_dtb_address_option_moves_the_dtb() -> None:
+    """--dtb-address places the DTB; the initramfs follows; the checks still apply."""
+    packer = _load_module(SBI_PACKER)
+    argv = ["--firmware", "fw_jump.bin", "--payload", "u-boot.bin"]
+    args = packer.parse_args(argv + ["--dtb-address", hex(UBOOT_DTB_ADDRESS)])
+    assert args.dtb_address == UBOOT_DTB_ADDRESS
+    offset = UBOOT_DTB_ADDRESS - packer.DDR_BASE
+    layout = packer.plan_layout(0x8E4A8, offset)
+    assert layout == (0x8E4A8, offset, offset + packer.DTB_SLOT_BYTES)
+    packer.check_layout(layout, b"\0" * 0x100, b"\0" * 0x1000, None)
+    # A DTB inside the payload's footprint is refused.
+    with pytest.raises(ValueError, match="overruns the DTB slot"):
+        packer.check_layout(
+            packer.plan_layout(offset, offset), b"\0" * 0x100, b"\0" * 0x1000, None
+        )
+    for bad in ("0x82200004", "0x80200000", "0x80000000", "dtb"):
+        with pytest.raises(SystemExit):
+            packer.parse_args(argv + ["--dtb-address", bad])
+
+
+def test_sbi_packer_dtb_address_reaches_every_output(tmp_path: Path) -> None:
+    """--dtb-address moves the shim's a1 and the DTB's record in sw_ddr.mem.
+
+    Requires dtc and the image's RISC-V toolchain.
+    """
+    packer = _load_module(SBI_PACKER)
+    firmware = bytes(range(256)) * 16
+    payload = bytes(range(253)) * 300  # a raw S-mode payload
+    (tmp_path / "fw_jump.bin").write_bytes(firmware)
+    (tmp_path / "u-boot.bin").write_bytes(payload)
+    out = tmp_path / "out"
+    argv = [
+        "--firmware",
+        str(tmp_path / "fw_jump.bin"),
+        "--payload",
+        str(tmp_path / "u-boot.bin"),
+        "--out",
+        str(out),
+        "--dtb-address",
+        hex(UBOOT_DTB_ADDRESS),
+    ]
+    assert packer.main(argv) == 0
+    shim = (out / "frost_boot_shim.S").read_text()
+    assert f"    li   a1, 0x{UBOOT_DTB_ADDRESS:08x}\n" in shim
+    records = _ddr_records(out / "sw_ddr.mem")
+    offset = UBOOT_DTB_ADDRESS - packer.DDR_BASE
+    assert list(records) == [packer.FW_OFFSET, packer.PAYLOAD_OFFSET, offset]
+    dtb = (out / "frost.dtb").read_bytes()
+    assert records[offset][: len(dtb)] == dtb
+
+
 STATIC_IP = "192.0.2.2::192.0.2.1:255.255.255.0:frost:eth0:off"
 
 
@@ -3442,7 +3792,8 @@ def test_load_software_packs_firmware_for_the_board_ddr(
     """Firmware builds receive the target's memory capacity."""
     loader = _load_script("linux_packaging_loader", LOADER)
     compile_app_for_board = loader.compile_app_for_board
-    monkeypatch.setattr(sys, "argv", ["load_software.py", board, app, "--build-only"])
+    argv = ["load_software.py", board, app, "--no-rvy-hybrid", "--build-only"]
+    monkeypatch.setattr(sys, "argv", argv)
     monkeypatch.setattr(loader, "_linux_boot_preflight", lambda: None)
     monkeypatch.setattr(
         loader, "select_target", lambda *a, **k: pytest.fail("cable touched")
@@ -3511,6 +3862,38 @@ def test_simulation_never_packs_a_board_memory_size(
     compile_app.compile_app("linux_boot", clean_first=True)
     assert len(environments) == 2  # make clean, make
     assert all(env.get("FROST_LINUX_MEM_SIZE") == model for env in environments)
+
+
+@pytest.mark.parametrize("hybrid", [True, False], ids=["hybrid", "without-rvy"])
+def test_simulation_packs_for_the_simulated_design(
+    monkeypatch: pytest.MonkeyPatch, hybrid: bool
+) -> None:
+    """A hybrid simulation names its design and ends memory below the tag table."""
+    compile_app = _load_script(
+        "linux_packaging_compile_app", APPS / "compile_app.py", APPS
+    )
+    for name in ("FROST_RVY", "FROST_RVY_HYBRID", "FROST_LINUX_RVY_HYBRID"):
+        monkeypatch.delenv(name, raising=False)
+    if hybrid:
+        monkeypatch.setenv("FROST_RVY", "1")
+        monkeypatch.setenv("FROST_RVY_HYBRID", "1")
+    else:
+        # Exported for load_software.py, not this simulation.
+        monkeypatch.setenv("FROST_LINUX_RVY_HYBRID", "1")
+    monkeypatch.setenv("DDR_MODEL_BYTES", str(1 << 30))
+    environments: list[dict[str, str]] = []
+
+    def run(command: list[str], **kwargs: Any) -> Any:
+        environments.append(kwargs["env"])
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(compile_app.subprocess, "run", run)
+    compile_app.compile_app("linux_boot", clean_first=True)
+    assert len(environments) == 2  # make clean, make
+    memory = (1 << 30) - ((1 << 30) // 128 if hybrid else 0)
+    for env in environments:
+        assert env.get("FROST_LINUX_RVY_HYBRID") == ("1" if hybrid else None)
+        assert env.get("FROST_LINUX_MEM_SIZE") == str(memory)
 
 
 def test_kernel_and_initramfs_reach_the_linux_boot_make(
@@ -4134,6 +4517,25 @@ def test_linux_boot_make_rebuilds_firmware_after_an_opensbi_change(
         if check_count == 2:
             assert firmware.stat().st_mtime_ns == before
         before = firmware.stat().st_mtime_ns
+
+
+@pytest.mark.parametrize("hybrid", ("0", "1"))
+def test_linux_boot_make_builds_the_firmware_of_the_named_design(
+    tmp_path: Path, hybrid: str
+) -> None:
+    """FROST_LINUX_RVY_HYBRID=1 reaches the OpenSBI build as --rvy-hybrid."""
+    app = _linux_boot_tree(tmp_path)
+    firmware = tmp_path / "linux" / "build-mmu" / "images" / "fw_jump.bin"
+    result = subprocess.run(
+        ["make", "--no-print-directory", "-n", "-C", str(app), str(firmware)],
+        env=_linux_boot_env(app, FROST_LINUX_RVY_HYBRID=hybrid),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "opensbi_build.py" in result.stdout
+    assert ("--rvy-hybrid" in result.stdout.split()) == (hybrid == "1")
 
 
 def test_linux_boot_make_reuses_packed_images_when_firmware_matches(

@@ -14,10 +14,15 @@
 
 """Compile the U-Boot drivers against a small device-model and MMIO fixture."""
 
+import os
 from pathlib import Path
+import shutil
 import subprocess
+import sys
+from typing import Any
 
-from test_fpga_managed_flows import ROOT
+import pytest
+from test_fpga_managed_flows import ROOT, load_module
 
 STUB = r"""
 #ifndef FROST_UBOOT_TEST_H
@@ -209,8 +214,8 @@ def test_spi_select_speed_mode_and_timeout(tmp_path: Path) -> None:
         f'#include "{ROOT / "sw/lib/include/flash_boot.h"}"\n'
         r"""
 int main(void) {
- const u32 hz[]={100000000,162500000,200000000,240000000,250000000,280000000};
- const u32 min_div[]={6,7,8,9,10,11};
+ const u32 hz[]={100000000,125000000,150000000,162500000,200000000,240000000,250000000,280000000};
+ const u32 min_div[]={6,6,7,7,8,9,10,11};
  for (unsigned i=0; i<sizeof(hz)/sizeof(hz[0]); ++i) {
   assert(flash_spi_min_div(hz[i])==min_div[i]);
   assert(frost_spi_min_div(hz[i])==min_div[i]);
@@ -298,6 +303,7 @@ def test_firmware_forwards_the_compiler(tmp_path: Path) -> None:
             "all",
             "-o",
             "dtb",
+            "RVY_HYBRID=0",
             "CROSS_COMPILE=selected-",
             "MAKE=" + str(capture),
         ],
@@ -309,6 +315,254 @@ def test_firmware_forwards_the_compiler(tmp_path: Path) -> None:
     assert calls[0] == "-C ../apps/bootrom RISCV_PREFIX=selected-"
     assert calls[1] == "-C ../apps/fsbl RISCV_PREFIX=selected-"
     assert "--cross selected-" in calls[2]
+
+
+def _fake_tool(path: Path, log: Path) -> None:
+    """Log a tool's arguments; pass the Makefiles' clock queries to Python."""
+    path.write_text(
+        "#!/bin/sh\n"
+        f'[ "$1" = -B ] && exec "{sys.executable}" "$@"\n'
+        f'printf "%s\\n" "$*" >> "{log}"\n'
+    )
+    path.chmod(0o755)
+
+
+def _uboot_environment(tools: Path) -> dict[str, str]:
+    """Return the environment without settings that choose a firmware build."""
+    chosen = (
+        "BUILD_DIR FPGA_CPU_CLK_FREQ FROST_CPU_CLK_HZ FROST_PURECAP "
+        "FROST_PURECAP_HYBRID FROST_RVY_LLVM MAKEFLAGS MAKEOVERRIDES "
+        "RVY_HYBRID UBOOT_CONFIG_FRAGMENT VECTOR VLEN"
+    ).split()
+    clean = {k: v for k, v in os.environ.items() if k not in chosen}
+    return {**clean, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}
+
+
+@pytest.mark.parametrize("hybrid", ["0", "1"])
+def test_firmware_gives_the_hybrid_design_its_opensbi(
+    hybrid: str, tmp_path: Path
+) -> None:
+    """Only a RVY_HYBRID=1 build takes the hybrid OpenSBI."""
+    work = tmp_path / "sw/uboot"
+    work.mkdir(parents=True)
+    log = tmp_path / "calls"
+    capture = tmp_path / "capture"
+    _fake_tool(capture, log)
+    (tmp_path / "python3").symlink_to(capture)
+    subprocess.run(
+        [
+            "make",
+            "-f",
+            str(ROOT / "sw/uboot/Makefile"),
+            "firmware",
+            "-o",
+            "all",
+            "-o",
+            "dtb",
+            f"RVY_HYBRID={hybrid}",
+            "CROSS_COMPILE=selected-",
+            "MAKE=" + str(capture),
+        ],
+        cwd=work,
+        check=True,
+        env=_uboot_environment(tmp_path),
+    )
+    (opensbi,) = [c for c in log.read_text().splitlines() if "opensbi_build.py" in c]
+    assert ("--rvy-hybrid" in opensbi.split()) == (hybrid == "1")
+
+
+def _rvy_clock(vector: bool) -> int:
+    """Return build.py's default clock of a VCU118 RVY design."""
+    metadata: Any = load_module("uboot_vcu118", "fpga/common/vcu118_metadata.py")
+    if vector:
+        return int(metadata.VCU118_RVY_VECTOR_DEFAULT_CLOCK_FREQ)
+    return int(metadata.VCU118_RVY_SCALAR_DEFAULT_CLOCK_FREQ)
+
+
+@pytest.mark.parametrize(
+    "options,vector,flags",
+    [
+        ((), True, "FROST_RVY=1 FROST_RVY_HYBRID=1"),
+        (("VECTOR=0",), False, "FROST_RVY=1 FROST_RVY_HYBRID=1"),
+        (("FROST_PURECAP=1",), True, "FROST_RVY=1"),
+    ],
+)
+def test_rvy_boot_programs_get_the_design_and_its_clock(
+    options: tuple[str, ...], vector: bool, flags: str, tmp_path: Path
+) -> None:
+    """Boot ROM and FSBL of an RVY design take its flags and build.py's clock."""
+    log = tmp_path / "calls"
+    capture = tmp_path / "capture"
+    _fake_tool(capture, log)
+    subprocess.run(
+        [
+            "make",
+            "-n",
+            "-C",
+            str(ROOT / "sw/uboot"),
+            "firmware",
+            "-o",
+            "all",
+            "-o",
+            "opensbi",
+            "-o",
+            "dtb",
+            f"BUILD_DIR={tmp_path / 'build'}",
+            "FROST_RVY_LLVM=/no-such-llvm",
+            f"MAKE={capture}",
+            *options,
+        ],
+        check=True,
+        env=_uboot_environment(tmp_path),
+        timeout=30,
+    )
+    calls = [c.split() for c in log.read_text().splitlines() if "../apps/" in c]
+    assert [c[1] for c in calls] == ["../apps/bootrom", "../apps/fsbl"]
+    for call in calls:
+        given = [a for a in call if a.startswith("FROST_RVY") and "LLVM" not in a]
+        assert given == flags.split()
+        assert f"FPGA_CPU_CLK_FREQ={_rvy_clock(vector)}" in call
+
+
+@pytest.mark.skipif(shutil.which("dtc") is None, reason="dtc is not installed")
+@pytest.mark.parametrize(
+    "options,variant,vector",
+    [
+        (("FROST_PURECAP_HYBRID=1", "VECTOR=1"), "hybrid-linux-vector", True),
+        (("FROST_PURECAP_HYBRID=1",), "hybrid-linux", False),
+        ((), "purecap", True),
+    ],
+)
+def test_purecap_tree_takes_the_design_clock(
+    options: tuple[str, ...], variant: str, vector: bool, tmp_path: Path
+) -> None:
+    """The purecap firmware's tree defaults to build.py's clock for its design."""
+    made = subprocess.run(
+        [
+            "make",
+            "-C",
+            str(ROOT / "sw/uboot"),
+            "dtb",
+            "FROST_PURECAP=1",
+            "FROST_RVY_LLVM=/no-such-llvm",
+            f"BUILD_DIR={tmp_path / 'build'}",
+            *options,
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=_uboot_environment(tmp_path),
+        timeout=30,
+    )
+    assert f"--variant {variant}" in made.stdout
+    tree = (tmp_path / "build/frost_vcu118_clocked.dts").read_text()
+    assert f"timebase-frequency = <{_rvy_clock(vector)}>;" in tree
+    assert (tmp_path / "build/frost.dtb").stat().st_size > 0
+
+
+@pytest.mark.skipif(shutil.which("dtc") is None, reason="dtc is not installed")
+@pytest.mark.parametrize(
+    "options,vlen",
+    [((), 128), ((), 512), (("FROST_PURECAP=1", "FROST_PURECAP_HYBRID=1"), 128)],
+)
+def test_hybrid_vector_flash_tree_describes_the_build(
+    options: tuple[str, ...], vlen: int, tmp_path: Path
+) -> None:
+    """The hybrid vector tree takes the build's VLEN and vector settings.
+
+    make_flash_image.py checks a flash image's tree with the same function.
+    """
+    settings = {"FROST_VECTOR_ZVVM_BF16": "0"}
+    command = ["make", "-C", str(ROOT / "sw/uboot"), "dtb", "VECTOR=1", f"VLEN={vlen}"]
+    command += [f"BUILD_DIR={tmp_path / 'build'}", *options]
+    if options:
+        blob = tmp_path / "build/frost.dtb"
+        command.append("FROST_RVY_LLVM=/no-such-llvm")
+    else:
+        # The default names follow the non-RVY vector trees'.
+        dry = subprocess.run(
+            [*command, "-n", "-B"],
+            check=True,
+            capture_output=True,
+            text=True,
+            env=_uboot_environment(tmp_path),
+            timeout=30,
+        )
+        assert f"boards/vcu118/frost_hybrid_vector_v{vlen}.dtb" in dry.stdout
+        blob = tmp_path / "vector.dtb"
+        command.append(f"VCU118_DTB={blob}")
+    subprocess.run(
+        command,
+        check=True,
+        capture_output=True,
+        env=_uboot_environment(tmp_path) | settings,
+        timeout=30,
+    )
+    metadata: Any = load_module("uboot_vcu118", "fpga/common/vcu118_metadata.py")
+    extensions = metadata.verify_dtb_vector_config(
+        blob.read_bytes(),
+        expected_vector=True,
+        expected_vlen=vlen,
+        source=str(blob),
+        matrix=metadata.zvvm.Profile.from_env(settings, True, vlen),
+        zvvm_policy=None,
+    )
+    metadata.verify_dtb_rvy_hybrid(extensions, True, str(blob))
+    assert "zvvbf16fp32mm" not in extensions and "zvvmtls" in extensions
+
+
+def test_purecap_uboot_rebuilds_without_a_dropped_fragment(tmp_path: Path) -> None:
+    """Dropping UBOOT_CONFIG_FRAGMENT rebuilds u-boot.bin with the defconfig."""
+    build = tmp_path / "build"
+    source = build / "u-boot-source"
+    for name in ("drivers/net", "drivers/spi", "configs"):
+        (source / name).mkdir(parents=True)
+    for name in ("drivers/net/Makefile", "drivers/spi/Makefile"):
+        (source / name).write_text("")
+    output = build / "u-boot-out"
+    output.mkdir()
+    (output / "u-boot").write_text("elf")
+    (output / "u-boot.bin").write_text("bin")
+    llvm = tmp_path / "llvm/bin"
+    llvm.mkdir(parents=True)
+    (llvm / "llvm-objdump").write_text("#!/bin/sh\n")
+    (llvm / "llvm-objdump").chmod(0o755)
+    log = tmp_path / "calls"
+    capture = tmp_path / "capture"
+    _fake_tool(capture, log)
+    (tmp_path / "python3").symlink_to(capture)
+    (source / ".frost-source").touch()
+    fragment = tmp_path / "go.config"
+    fragment.write_text("CONFIG_AUTOBOOT=y\n")
+
+    def make_uboot(*options: str) -> str:
+        log.write_text("")
+        subprocess.run(
+            [
+                "make",
+                "-C",
+                str(ROOT / "sw/uboot"),
+                str(build / "u-boot.bin"),
+                "FROST_PURECAP=1",
+                f"FROST_RVY_LLVM={tmp_path / 'llvm'}",
+                f"BUILD_DIR={build}",
+                f"MAKE={capture}",
+                *options,
+            ],
+            check=True,
+            env=_uboot_environment(tmp_path),
+            timeout=30,
+        )
+        return log.read_text()
+
+    assert "check_config.py" in make_uboot(f"UBOOT_CONFIG_FRAGMENT={fragment}")
+    assert make_uboot(f"UBOOT_CONFIG_FRAGMENT={fragment}") == ""
+    assert "check_config.py" in make_uboot()
+    defconfig = (build / "frost_defconfig").read_text()
+    assert (
+        defconfig
+        == (ROOT / "sw/uboot/configs/frost_vcu118_purecap_defconfig").read_text()
+    )
 
 
 def test_firmware_vector_selects_vector_clock_and_dtb(tmp_path: Path) -> None:
@@ -333,6 +587,7 @@ def test_firmware_vector_selects_vector_clock_and_dtb(tmp_path: Path) -> None:
             "-o",
             "dtb",
             "VECTOR=1",
+            "RVY_HYBRID=0",
             "CROSS_COMPILE=selected-",
             "MAKE=" + str(capture),
         ],
@@ -365,6 +620,7 @@ def test_firmware_vector_selects_vector_clock_and_dtb(tmp_path: Path) -> None:
                 "-f",
                 str(ROOT / "sw/uboot/Makefile"),
                 "dtb",
+                "RVY_HYBRID=0",
                 *flags,
             ],
             cwd=ROOT / "sw/uboot",

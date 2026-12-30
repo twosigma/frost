@@ -58,6 +58,12 @@
 #define ENVCFG_CBZE (1ul << 7)
 #define MENVCFG_PBMTE (1ul << 62)
 #define SENVCFG_PMM_MASK (3ul << 32)
+/* senvcfg.Y is writable on an RVY design with integer pointer mode. */
+#ifdef FROST_RVY_DESIGN
+#define SENVCFG_RVY_MASK (1ul << 9)
+#else
+#define SENVCFG_RVY_MASK 0ul
+#endif
 
 #define CAUSE_ILLEGAL 2ul
 #define CAUSE_STORE_ACCESS 7ul
@@ -425,7 +431,7 @@ static int atomic_order(void)
     return old == expected && *word == expected + 8;
 }
 
-/* CBIE reads back 11 (3); every permitted cbo.inval executes as flush. */
+/* CBIE reads back 11 (3) even though every permitted cbo.inval flushes. */
 #ifndef EXPECT_CBIE
 #define EXPECT_CBIE 3
 #endif
@@ -496,8 +502,8 @@ int main(void)
                  (ENVCFG_CBCFE | ENVCFG_CBIE_MASK | ENVCFG_CBZE | MENVCFG_PBMTE)) ==
                 (ENVCFG_CBCFE | ENVCFG_CBIE(cbie_max) | ENVCFG_CBZE | MENVCFG_PBMTE);
         csr_write_num(0x10A, ~0ul);
-        c_ok &= csr_read_num(0x10A) ==
-                (ENVCFG_CBCFE | ENVCFG_CBIE(cbie_max) | ENVCFG_CBZE | SENVCFG_PMM_MASK | 1ul);
+        c_ok &= csr_read_num(0x10A) == (ENVCFG_CBCFE | ENVCFG_CBIE(cbie_max) | ENVCFG_CBZE |
+                                        SENVCFG_PMM_MASK | SENVCFG_RVY_MASK | 1ul);
         /* A set or clear of the reserved pattern through csrs/csrc: 01 | 10 = 11. */
         csr_write_num(0x30A, ENVCFG_CBIE(1));
         __asm__ volatile("csrs 0x30A, %0" ::"r"(ENVCFG_CBIE(2)));

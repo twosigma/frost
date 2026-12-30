@@ -1,0 +1,17 @@
+Copyright (c) 2026 John Goodacre.
+
+h_vec_misaligned (hybrid): ruled expectation for FROST
+
+FROST completes a misaligned vector element in cached DDR and raises the
+address-misaligned exception for one in low RAM or a device window (the CPU
+README, "Misaligned accesses"), as it does without RVY. The privileged
+architecture allows either. The capability check of an element comes before
+its alignment, and elements are taken in order, so an in-bounds misaligned
+element in low RAM traps before an element after it is checked.
+
+The reference model is set to complete misaligned accesses anywhere. It
+completes the misaligned element in low RAM and raises the CHERI fault of the
+next one, so expected/hybrid/h_vec_misaligned.console shows FAIL for the
+checks marked [FROST]. FROST passes them. FROST's whole console under the
+ruling is expected/ruled/h_vec_misaligned.console; the lane passes only when
+its console equals that file.

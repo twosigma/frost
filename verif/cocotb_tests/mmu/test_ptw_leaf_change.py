@@ -536,6 +536,12 @@ def classify_window(cycle: int, start: int, end: int) -> str:
     return "after"
 
 
+def _commit_recovery_pc(cpu: Any) -> int:
+    """Return pc of mispredict_commit_q (riscv_pkg::mispredict_commit_capture_t)."""
+    # Below pc: branch_target, branch_taken and the six is_* flags.
+    return int(cpu.mispredict_commit_q.value) >> (64 + 7) & ((1 << 64) - 1)
+
+
 async def run_one_case(
     dut: Any,
     *,
@@ -639,6 +645,12 @@ async def run_one_case(
             trace.early_recovery_cycle is None
             and int(cpu.early_mispredict_active.value)
             and int(cpu.early_mispredict_pc.value) == branch_pc
+        ) or (
+            # The BEQ recovers at commit instead when it resolves during the
+            # recovery of a younger, wrong-path jump.
+            trace.early_recovery_cycle is None
+            and int(cpu.mispredict_recovery_pending.value)
+            and _commit_recovery_pc(cpu) == branch_pc
         ):
             trace.early_recovery_cycle = s.cycle
 
@@ -748,6 +760,7 @@ async def run_one_case(
                 trace.axi_r_resps.append((s.cycle, meta[1]))
 
     await s.reset()
+    await s.start_with_memory()
     dut.i_imem_sync_done.value = 1
     # i_disable_branch_prediction suppresses BTBs/ITTAGE only; force both
     # direction predictors low so random-start tables cannot steer the BEQ.

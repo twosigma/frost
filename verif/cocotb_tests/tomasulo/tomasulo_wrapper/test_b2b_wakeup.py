@@ -33,6 +33,7 @@ from typing import Any
 
 import cocotb
 from cocotb.triggers import Timer
+from config import RVY
 
 from cocotb_tests.directed import CheckedBins, integer_edges
 from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_interface import (
@@ -45,7 +46,7 @@ from cocotb_tests.tomasulo.reorder_buffer.reorder_buffer_model import (
     BranchUpdate,
 )
 
-from models import alu_model
+from models import alu_model, rvy_cap_model as cap
 
 from .test_tomasulo_wrapper import (
     FU_ALU,
@@ -63,6 +64,7 @@ from .test_tomasulo_wrapper import (
     make_int_req,
     make_store_req,
     setup_test,
+    ybase,
 )
 
 OPS = _parse_instr_op_enum()
@@ -72,6 +74,7 @@ EXTERNAL = {1: 0x0123_4567_89AB_CDEF, 2: 0x0F1E_2D3C_4B5A_6978, 3: 0x1F00}
 STATION = {
     "LOAD": RS_MEM,
     "STORE": RS_MEM,
+    "YTAGR": RS_MUL,
     "MUL": RS_MUL,
     "MULH": RS_MUL,
     "MULHSU": RS_MUL,
@@ -134,6 +137,21 @@ def evaluate(program: dict[str, Op], label: str) -> int:
 
     a = value(op.src1)
     b = op.imm if op.imm is not None else value(op.src2)
+    if op.name == "YTAGR":
+        return int(cap.tag_of(a))
+    if op.name == "YMV":
+        return a
+    if op.name in ("YADD", "YADDRW", "YSH2ADD"):
+        base = b if op.name == "YSH2ADD" else a
+        addr, meta = cap.addr_of(base), cap.meta_of(base)
+        delta = (a << 2) if op.name == "YSH2ADD" else b
+        target = (b if op.name == "YADDRW" else addr + delta) & MASK
+        tag = (
+            cap.tag_of(base)
+            and not (meta >> cap.CT_BIT) & 1
+            and cap.representable(addr, target, meta)
+        )
+        return cap.pack(target, meta, tag)
     if op.name in ("ADD", "ADDI"):
         return (a + b) & MASK
     if op.name == "XOR":
@@ -336,6 +354,44 @@ async def test_port0_wakes_from_both_lanes(dut: Any) -> None:
         assert first["c"] == (cycle + 1, "int0"), (crossed, first)
         assert first["d"] == (cycle + 1, "int1"), (crossed, first)
         assert set(results) == computed(program)
+
+
+if RVY:
+
+    @cocotb.test()
+    async def test_two_dependent_capability_chains(dut: Any) -> None:
+        """Cross checked values between ALU ports and read both tags via MUL_RS."""
+        iface, _ = await setup_test(dut)
+        # E=0 and bounds [0x80000100, 0x80001000). Replacing the address
+        # with 0x1f00 loses the tag. The other chain stays in the root.
+        meta = (cap.ROOT_META & ~0x7FF_FFFF) | (1 << 26) | 0x100
+        small = cap.pack(0x8000_0100, meta)
+        root = cap.pack(0x8000_0000)
+        for crossed in (False, True):
+            await iface.reset_dut()
+            keep = Op("YADD", root, -3)
+            lose = Op("YADDRW", small, -3)
+            program = {
+                "p": lose if crossed else keep,
+                "q": keep if crossed else lose,
+                "c": Op("YSH2ADD", 5, "q"),
+                "d": Op("YADD", "p", 0, imm=17),
+                "e": Op("YMV", "d", 0),
+                "f": Op("YMV", "c", 0),
+                "g": Op("YTAGR", "e", 0),
+                "h": Op("YTAGR", "f", 0),
+            }
+            issues, results, _ = await run_program(iface, dut, program, releases={3: 1})
+            first = single_issues(issues)
+            start = first["p"][0]
+            for offset, pair in ((0, "pq"), (2, "cd"), (3, "ef")):
+                for port, label in enumerate(pair):
+                    assert first[label] == (start + offset, f"int{port}"), first
+            assert first["g"] == (start + 4, "mul"), first
+            assert first["h"] == (start + 5, "mul"), first
+            assert set(results) == computed(program)
+            assert cap.tag_of(results["e"]) != crossed
+            assert cap.tag_of(results["f"]) == crossed
 
 
 @cocotb.test()
@@ -802,7 +858,7 @@ async def test_live_integer_wake_at_fp_guard_reopen(dut: Any, late: int) -> None
             op=OPS["STORE_FP"],
             mem_size=3,
             src1_ready=True,
-            src1_value=0x2000 + 8 * tag,
+            src1_value=ybase(0x2000 + 8 * tag),
             src2_ready=tag == ready,
             src2_tag=fp,
             src3_ready=True,
@@ -1142,7 +1198,7 @@ async def replace_squashed_fp_store(iface: Any, dut: Any, gap: int) -> tuple[int
             "LOAD",
             src1_ready=source is None,
             src1_tag=source or 0,
-            src1_value=0 if source is not None else load_base,
+            src1_value=0 if source is not None else ybase(load_base),
             src2_ready=True,
             use_imm=True,
             imm=offset,
@@ -1161,7 +1217,7 @@ async def replace_squashed_fp_store(iface: Any, dut: Any, gap: int) -> tuple[int
             RS_MEM,
             op,
             src1_ready=True,
-            src1_value=store_base,
+            src1_value=ybase(store_base),
             src2_ready=False,
             src2_tag=source,
             use_imm=True,
@@ -1210,7 +1266,7 @@ async def replace_squashed_fp_store(iface: Any, dut: Any, gap: int) -> tuple[int
 
     # The older loads leave rows 0 and 1 to two loads younger than the store.
     iface.set_fu_ready(RS_MEM, True)
-    await complete(release, load_base)
+    await complete(release, ybase(load_base))
     while iface.rs_count_for(RS_MEM) > MEM_ROWS - 2:
         await tick()
     iface.set_fu_ready(RS_MEM, False)
@@ -1415,7 +1471,7 @@ async def test_ready_fp_store_wait_is_bounded_as_guard_reopens(
             "LOAD",
             src1_ready=source is None,
             src1_tag=source or 0,
-            src1_value=load_base if source is None else 0,
+            src1_value=ybase(load_base) if source is None else 0,
             src2_ready=True,
             use_imm=True,
             imm=offset,
@@ -1431,7 +1487,7 @@ async def test_ready_fp_store_wait_is_bounded_as_guard_reopens(
         RS_MEM,
         "STORE_FP",
         src1_ready=True,
-        src1_value=store_base,
+        src1_value=ybase(store_base),
         src2_ready=True,
         src2_value=value,
         use_imm=True,
@@ -1461,18 +1517,18 @@ async def test_ready_fp_store_wait_is_bounded_as_guard_reopens(
         elif iface.lq_full or iface.rs_count_for(RS_MEM) == MEM_ROWS:
             await tick()
         elif is_open and iface.rob_count < ROB_ENTRIES - 1:
-            # Dispatch the ADD, dispatch its load, then use the lane on the
-            # port's ready edge three clocks from here.
-            if cycles % PORT_PERIOD != PORT_PERIOD - 3:
+            # Align the dependent load with a ready edge. YADD holds
+            # the lane for one extra cycle to check representability.
+            if cycles % PORT_PERIOD != PORT_PERIOD - (3 + int(RVY)):
                 await tick()
                 continue
             paired = True
             addition = await enter(
                 make_int_req(rd=5),
                 RS_INT,
-                "ADD",
+                "YADD" if RVY else "ADD",
                 src1_ready=True,
-                src1_value=load_base - row,
+                src1_value=ybase(load_base - row),
                 src2_ready=True,
                 src2_value=row,
             )
@@ -1997,6 +2053,8 @@ async def test_decoupled_jalr_excluded_and_recovery_hold(dut: Any) -> None:
         src1_ready=True,
         src1_value=0x8000,
         src2_ready=True,
+        # With RVY, dispatch supplies the whole link capability in rs2.
+        src2_value=ybase(0x4004) if RVY else 0,
         src3_ready=True,
         imm=0x4004,
         predicted_taken=True,
@@ -2041,7 +2099,7 @@ async def test_decoupled_jalr_excluded_and_recovery_hold(dut: Any) -> None:
             if pkt.valid and pkt.tag in (p0_old, jalr_tag):
                 seen.append((pkt.fu_type, pkt.tag, pkt.value))
         await iface.step()
-    assert seen == [(FU_ALU, p0_old, 0x105), (FU_ALU, jalr_tag, 0x4004)], seen
+    assert seen == [(FU_ALU, p0_old, 0x105), (FU_ALU, jalr_tag, ybase(0x4004))], seen
 
     # Part 2: recovery hold blocks both empty-slot refill and staged pure conditional issue.
     await iface.reset_dut()

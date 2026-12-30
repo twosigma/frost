@@ -88,6 +88,7 @@ async def _run_handoff(
         ]
     )
     await s.reset()
+    await s.start_with_memory()
     cpu = dut.hart.cpu_inst
     router = cpu.data_mem_request_router_inst
     l1d = dut.hart.gen_coherent_tier.hart_cache.l1d

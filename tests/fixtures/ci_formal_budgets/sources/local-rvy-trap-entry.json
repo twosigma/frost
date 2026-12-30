@@ -1,0 +1,5 @@
+{
+  "local-rvy-trap-entry": {
+    "description": "Successful serial pytest calls for the RVY trap entry proofs in the pinned frost image with four CPUs on 2026-12-30."
+  }
+}

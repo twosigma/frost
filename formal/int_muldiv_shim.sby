@@ -31,6 +31,9 @@ cover_direct_mulw2_cl2 control direct mulw2cl2 mulw2_cover short2 cov_dir_mulw2
 prove_vector control vector short2
 cover_vector control vector short2
 
+prove_rvy control rvy cov_buf_word3
+cover_rvy control rvy cov_buf_word3
+
 [options]
 prove: mode prove
 prove: depth 8
@@ -60,6 +63,10 @@ cl2_prove: depth 8
 cl2_align: mode prove
 cl2_cover: mode cover
 cl2_cover: depth 40
+prove_rvy: mode prove
+prove_rvy: depth 8
+cover_rvy: mode cover
+cover_rvy: depth 40
 
 mulw2_prove: mode prove
 mulw2_prove: depth 8
@@ -91,14 +98,21 @@ prove_alignment_direct_fallback: abc pdr
 cl2_prove: smtbmc boolector
 cl2_align: abc pdr
 cl2_cover: smtbmc boolector
+prove_rvy: smtbmc boolector
+cover_rvy: smtbmc boolector
 
 mulw2_prove: smtbmc boolector
 mulw2_align: abc pdr
 mulw2_cover: smtbmc boolector
 
 [script]
-read -formal -sv riscv_pkg.sv
+# The rvy tasks build the shim with FROST_RVY=1, which adds the capability
+# unit behind the divider's completion port (rvy_cap_unit.sv), and check the
+# shim's completion and backpressure properties on that build.
+~rvy: read -formal -sv riscv_pkg.sv
+rvy: read -formal -sv -DFROST_RVY=1 riscv_pkg.sv
 read -sv dsp_tiled_multiplier_unsigned.sv multiplier.sv cl_multiplier.sv divider.sv sdp_dist_ram.sv
+read -sv rvy_cap_unit.sv
 vector: read -sv vec_cfg_unit.sv
 control: read -formal -sv int_muldiv_shim.sv
 alignment: read -formal -D F_MULDIV_ALIGNMENT -sv int_muldiv_shim.sv
@@ -164,4 +178,5 @@ vector: select -assert-count 14 t:$check r:FLAVOR=cover %i
 ../hw/rtl/lib/ram/sdp_dist_ram.sv
 ../hw/rtl/cpu_and_mem/cpu/vector/vec_cfg_unit.sv
 ../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/int_muldiv_shim.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/rvy_cap_unit.sv
 free_undefined.ys

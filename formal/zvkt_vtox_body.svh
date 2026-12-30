@@ -317,7 +317,7 @@
     ov_complete       = '0;
     ov_complete.valid = (ov_state_q == OV_OUT) && !flush_spec_d1_q && !i_flush_en;
     ov_complete.tag   = ov_tag_q;
-    ov_complete.value = riscv_pkg::FLEN'(ov_res_q);
+    ov_complete.value = riscv_pkg::ValW'(ov_res_q);
   end
 
 // verilog_format: on

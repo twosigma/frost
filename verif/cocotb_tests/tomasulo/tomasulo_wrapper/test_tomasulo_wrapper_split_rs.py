@@ -20,7 +20,8 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import Timer
-from config import MASK_XLEN, XLEN
+from config import MASK_XLEN, RVY, XLEN
+from models import rvy_cap_model
 
 from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_interface import (
     pack_fu_complete,
@@ -45,6 +46,7 @@ from cocotb_tests.tomasulo.reorder_buffer.reorder_buffer_model import (
     BranchUpdate,
     CDBWrite,
 )
+from .test_tomasulo_wrapper import initialize_rvy_inputs, ybase
 from .tomasulo_interface import (
     RS_FP,
     RS_INT,
@@ -69,11 +71,32 @@ OP_FMADD_D = instr_op_value("FMADD_D")
 OP_JALR = instr_op_value("JALR")
 
 
+def jalr_link(link: int) -> int:
+    """Return the value a JALR with link address ``link`` writes to rd.
+
+    With RVY the link is the PCC of the next instruction sealed as a sentry
+    (riscv-cheri, JALR). Dispatch builds it (riscv_pkg::ylink_hi) and passes
+    it whole in src2_value, which the ALU shim returns. These tests drive INT_RS directly, so they supply that operand:
+    the link from a PCC holding the Infinite capability, as from reset.
+    Without RVY the ALU returns the link address dispatch puts in imm.
+    """
+    if RVY:
+        meta = rvy_cap_model.ROOT_META | (1 << rvy_cap_model.CT_BIT)
+        return rvy_cap_model.pack(link, meta)
+    return link
+
+
+def jalr_link_operand(link: int) -> dict[str, int]:
+    """Return the INT_RS operand fields that carry a JALR's link with RVY."""
+    return {"src2_value": jalr_link(link)} if RVY else {}
+
+
 async def setup_test(dut: Any) -> TomasuloInterface:
     """Initialize clock, wrapper interface, and reset DUT."""
     clock = Clock(dut.i_clk, 10, unit="ns")
     clock.start()
     dut_if = TomasuloInterface(dut)
+    initialize_rvy_inputs(dut)
     await dut_if.reset_dut()
     return dut_if
 
@@ -734,12 +757,13 @@ async def test_split_sq_local_cdb_lanes_preserve_repair_timing(dut: Any) -> None
         )
 
         low_base = 0x1000 + target_lane * 0x1000
-        base_value = (0x1234_5678 << 32) | low_base
+        base_addr = (0x1234_5678 << 32) | low_base
+        base_value = ybase(base_addr)
         immediate = 0x34 + target_lane * 0x10
         store_data = 0xCAFE_1000 + target_lane
         # The early store-address adders keep the full XLEN width: the
         # address is not masked, and an out-of-map address faults.
-        expected_addr = (base_value + immediate) & MASK_XLEN
+        expected_addr = (base_addr + immediate) & MASK_XLEN
 
         # Production split dispatch allocates both MEM_RS and SQ, but an
         # unready base leaves the SQ address empty while the persistent repair
@@ -767,16 +791,17 @@ async def test_split_sq_local_cdb_lanes_preserve_repair_timing(dut: Any) -> None
         # Hold MEM_RS issue for one cycle so the registered early repair
         # delivers the SQ address independently of MEM_RS issue.
         dut_if.set_fu_ready(RS_MEM, False)
-        dut_if.drive_fu_complete(FU_FP_ADD, tag=producer_tag, value=base_value)
+        producer_fu = FU_DIV if RVY else FU_FP_ADD
+        dut_if.drive_fu_complete(producer_fu, tag=producer_tag, value=base_value)
         if target_lane == 1:
-            # MUL outranks FP_ADD, placing the producer exclusively on lane 1.
+            # MUL outranks the producer, placing it exclusively on lane 1.
             dut_if.drive_fu_complete(FU_MUL, tag=blocker_tag, value=0xB10C_0001)
         await Timer(1, unit="ps")
 
         lanes = read_cdb_lanes(dut)
         assert_cdb_packet(
             lanes[target_lane],
-            fu_type=FU_FP_ADD,
+            fu_type=producer_fu,
             tag=producer_tag,
             value=base_value,
         )
@@ -796,7 +821,7 @@ async def test_split_sq_local_cdb_lanes_preserve_repair_timing(dut: Any) -> None
         # First edge: both CDB copies register and the repair pipeline matches
         # the lane and latches the repaired address into its hold register.
         await dut_if.step()
-        dut_if.clear_fu_complete(FU_FP_ADD)
+        dut_if.clear_fu_complete(producer_fu)
         if target_lane == 1:
             dut_if.clear_fu_complete(FU_MUL)
 
@@ -854,13 +879,15 @@ async def test_split_sq_own_answer_repair_timing(dut: Any) -> None:
     # addresses.
     dut_if.set_fu_ready(RS_MEM, False)
 
-    base_value = (0x0000_0001 << 32) | 0x8000_1000
+    base_addr = (0x0000_0001 << 32) | 0x8000_1000
+    base_value = ybase(base_addr)
     producer_tag = await dut_if.dispatch(
         AllocationRequest(pc=0x6A00, dest_reg=9, dest_valid=True)
     )
-    dut_if.drive_cdb_write(CDBWrite(tag=producer_tag, value=base_value))
+    producer_fu = FU_DIV if RVY else FU_FP_ADD
+    dut_if.drive_fu_complete(producer_fu, tag=producer_tag, value=base_value)
     await dut_if.step()
-    dut_if.clear_cdb_write()
+    dut_if.clear_fu_complete(producer_fu)
     for _ in range(6):
         await Timer(1, unit="ps")
         if dut_if.rob_entry_done(producer_tag):
@@ -876,7 +903,7 @@ async def test_split_sq_own_answer_repair_timing(dut: Any) -> None:
         for index in range(2)
     ]
     immediates = (0x18, 0x7F8)
-    expected = [(base_value + imm) & MASK_XLEN for imm in immediates]
+    expected = [(base_addr + imm) & MASK_XLEN for imm in immediates]
 
     def drive_store(index: int) -> None:
         dut_if.drive_split_rs_dispatch(
@@ -1048,6 +1075,14 @@ async def test_split_fp_held_offer_survives_mem_repair_and_reuse(dut: Any) -> No
         await iface.dispatch(AllocationRequest(dest_reg=i + 1, dest_valid=True))
         for i in range(10)
     ]
+    base_tag = blockers[0]
+    if RVY:
+        # The base's capability returns on an integer lane. The FP blockers
+        # still take the shared arbiter slot while the FP result waits.
+        base_tag = await iface.dispatch(AllocationRequest(dest_reg=11, dest_valid=True))
+        iface.drive_fu_complete(FU_DIV, tag=base_tag, value=ybase(0x2000))
+        await iface.step()
+        iface.clear_fu_complete(FU_DIV)
     fp = [
         await iface.dispatch(
             AllocationRequest(
@@ -1150,8 +1185,8 @@ async def test_split_fp_held_offer_survives_mem_repair_and_reuse(dut: Any) -> No
                 op=instr_op_value("STORE_FP"),
                 mem_size=3,
                 src1_ready=not repair,
-                src1_value=0 if repair else address,
-                src1_tag=blockers[0],
+                src1_value=0 if repair else ybase(address),
+                src1_tag=base_tag,
                 src2_tag=data,
                 src3_ready=True,
                 use_imm=True,
@@ -1161,7 +1196,7 @@ async def test_split_fp_held_offer_survives_mem_repair_and_reuse(dut: Any) -> No
         iface.drive_dispatch_bypass(2, data1)
         iface.drive_dispatch_bypass(5, data2)
         if repair_base:
-            iface.drive_dispatch_bypass(4, blockers[0])
+            iface.drive_dispatch_bypass(4, base_tag)
         return a, b
 
     # Slot one waits on the third FIFO entry. Slot two repairs its base from
@@ -1199,10 +1234,10 @@ async def test_split_fp_held_offer_survives_mem_repair_and_reuse(dut: Any) -> No
         await tick()
     assert issued == wakes == delivered == fp
     assert sorted(stores) == [
-        (a, 0x1000, sums[fp[5]]),
-        (b, 0x2000, sums[held]),
-        (c, 0x4000, sums[fp[4]]),
-        (d, 0x4008, sums[fp[1]]),
+        (a, ybase(0x1000), sums[fp[5]]),
+        (b, ybase(0x2000), sums[held]),
+        (c, ybase(0x4000), sums[fp[4]]),
+        (d, ybase(0x4008), sums[fp[1]]),
     ], stores
     assert iface.rs_empty_for(RS_MEM) and int(pipe.fifo_count.value) == 0
     dut._log.info(
@@ -1579,7 +1614,11 @@ async def run_port0_behind_held_alu_result(
     )
     a_value = (0x0000_1111_0000_0001 + 0x0000_2222_0000_0002) & MASK_XLEN
     b_link = 0x7318
-    b_value = b_link if second_is_jalr else (0x0000_3333_0000_0003 + 0x4) & MASK_XLEN
+    b_value = (
+        jalr_link(b_link)
+        if second_is_jalr
+        else (0x0000_3333_0000_0003 + 0x4) & MASK_XLEN
+    )
     dut_if.set_fu_ready(RS_INT, True)
 
     # A enters INT_RS; port 0 selects it in the next cycle.
@@ -1612,6 +1651,7 @@ async def run_port0_behind_held_alu_result(
             predicted_target_ok=True,
             pc=0x7314,
             link_addr=b_link,
+            **jalr_link_operand(b_link),
         )
     else:
         b_payload.update(op=0, src1_value=0x0000_3333_0000_0003, src2_value=0x4)
@@ -1754,6 +1794,7 @@ async def check_held_jalr_link(
         predicted_target_ok=True,
         pc=jalr_pc,
         link_addr=link,
+        **jalr_link_operand(link),
     )
     await step_and_clear_dispatch(dut_if)
 

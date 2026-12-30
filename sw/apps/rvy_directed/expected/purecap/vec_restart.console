@@ -1,0 +1,127 @@
+vec_restart: vstart restart after a CHERI fault
+  PASS: vlenb
+  PASS: DDR: vle32.v: cause
+  PASS: DDR: vle32.v: tval
+  PASS: DDR: vle32.v: mepc
+  PASS: DDR: vle32.v: vstart
+  PASS: DDR: vle32.v, restarted: no trap
+  PASS: DDR: vle32.v, restarted: vstart
+  PASS: DDR: vle32.v, restarted: data
+  PASS: DDR: vlse32.v: cause
+  PASS: DDR: vlse32.v: tval
+  PASS: DDR: vlse32.v: mepc
+  PASS: DDR: vlse32.v: vstart
+  PASS: DDR: vlse32.v, restarted: no trap
+  PASS: DDR: vlse32.v, restarted: vstart
+  PASS: DDR: vlse32.v, restarted: data
+  PASS: DDR: vluxei32.v: cause
+  PASS: DDR: vluxei32.v: tval
+  PASS: DDR: vluxei32.v: mepc
+  PASS: DDR: vluxei32.v: vstart
+  PASS: DDR: vluxei32.v, restarted: no trap
+  PASS: DDR: vluxei32.v, restarted: vstart
+  PASS: DDR: vluxei32.v, restarted: data
+  PASS: DDR: vl1re32.v: cause
+  PASS: DDR: vl1re32.v: tval
+  PASS: DDR: vl1re32.v: mepc
+  PASS: DDR: vl1re32.v: vstart
+  PASS: DDR: vl1re32.v, restarted: no trap
+  PASS: DDR: vl1re32.v, restarted: vstart
+  PASS: DDR: vl1re32.v, restarted: data
+  PASS: DDR: vse32.v: cause
+  PASS: DDR: vse32.v: tval
+  PASS: DDR: vse32.v: mepc
+  PASS: DDR: vse32.v: vstart
+  PASS: DDR: vse32.v: element 4 is stored
+  PASS: DDR: vse32.v, restarted: no trap
+  PASS: DDR: vse32.v, restarted: vstart
+  PASS: DDR: vse32.v, restarted: memory
+  PASS: DDR: vsoxei32.v, first fault: cause
+  PASS: DDR: vsoxei32.v, first fault: tval
+  PASS: DDR: vsoxei32.v, first fault: mepc
+  PASS: DDR: vsoxei32.v, first fault: vstart
+  PASS: DDR: vsoxei32.v, second fault: cause
+  PASS: DDR: vsoxei32.v, second fault: tval
+  PASS: DDR: vsoxei32.v, second fault: mepc
+  PASS: DDR: vsoxei32.v, second fault: vstart
+  PASS: DDR: vsoxei32.v, restarted twice: no trap
+  PASS: DDR: vsoxei32.v, restarted twice: vstart
+  PASS: DDR: vsoxei32.v, restarted twice: memory
+  PASS: DDR: vlseg2e32.v: cause
+  PASS: DDR: vlseg2e32.v: tval
+  PASS: DDR: vlseg2e32.v: mepc
+  PASS: DDR: vlseg2e32.v: vstart
+  PASS: DDR: vlseg2e32.v, restarted: no trap
+  PASS: DDR: vlseg2e32.v, restarted: vstart
+  PASS: DDR: vlseg2e32.v, restarted: data
+  PASS: DDR: vle32.v, not repaired, first: cause
+  PASS: DDR: vle32.v, not repaired, first: tval
+  PASS: DDR: vle32.v, not repaired, first: mepc
+  PASS: DDR: vle32.v, not repaired, first: vstart
+  PASS: DDR: vle32.v, not repaired, second: cause
+  PASS: DDR: vle32.v, not repaired, second: tval
+  PASS: DDR: vle32.v, not repaired, second: mepc
+  PASS: DDR: vle32.v, not repaired, second: vstart
+  PASS: low RAM: vle32.v: cause
+  PASS: low RAM: vle32.v: tval
+  PASS: low RAM: vle32.v: mepc
+  PASS: low RAM: vle32.v: vstart
+  PASS: low RAM: vle32.v, restarted: no trap
+  PASS: low RAM: vle32.v, restarted: vstart
+  PASS: low RAM: vle32.v, restarted: data
+  PASS: low RAM: vlse32.v: cause
+  PASS: low RAM: vlse32.v: tval
+  PASS: low RAM: vlse32.v: mepc
+  PASS: low RAM: vlse32.v: vstart
+  PASS: low RAM: vlse32.v, restarted: no trap
+  PASS: low RAM: vlse32.v, restarted: vstart
+  PASS: low RAM: vlse32.v, restarted: data
+  PASS: low RAM: vluxei32.v: cause
+  PASS: low RAM: vluxei32.v: tval
+  PASS: low RAM: vluxei32.v: mepc
+  PASS: low RAM: vluxei32.v: vstart
+  PASS: low RAM: vluxei32.v, restarted: no trap
+  PASS: low RAM: vluxei32.v, restarted: vstart
+  PASS: low RAM: vluxei32.v, restarted: data
+  PASS: low RAM: vl1re32.v: cause
+  PASS: low RAM: vl1re32.v: tval
+  PASS: low RAM: vl1re32.v: mepc
+  PASS: low RAM: vl1re32.v: vstart
+  PASS: low RAM: vl1re32.v, restarted: no trap
+  PASS: low RAM: vl1re32.v, restarted: vstart
+  PASS: low RAM: vl1re32.v, restarted: data
+  PASS: low RAM: vse32.v: cause
+  PASS: low RAM: vse32.v: tval
+  PASS: low RAM: vse32.v: mepc
+  PASS: low RAM: vse32.v: vstart
+  PASS: low RAM: vse32.v: element 4 is stored
+  PASS: low RAM: vse32.v, restarted: no trap
+  PASS: low RAM: vse32.v, restarted: vstart
+  PASS: low RAM: vse32.v, restarted: memory
+  PASS: low RAM: vsoxei32.v, first fault: cause
+  PASS: low RAM: vsoxei32.v, first fault: tval
+  PASS: low RAM: vsoxei32.v, first fault: mepc
+  PASS: low RAM: vsoxei32.v, first fault: vstart
+  PASS: low RAM: vsoxei32.v, second fault: cause
+  PASS: low RAM: vsoxei32.v, second fault: tval
+  PASS: low RAM: vsoxei32.v, second fault: mepc
+  PASS: low RAM: vsoxei32.v, second fault: vstart
+  PASS: low RAM: vsoxei32.v, restarted twice: no trap
+  PASS: low RAM: vsoxei32.v, restarted twice: vstart
+  PASS: low RAM: vsoxei32.v, restarted twice: memory
+  PASS: low RAM: vlseg2e32.v: cause
+  PASS: low RAM: vlseg2e32.v: tval
+  PASS: low RAM: vlseg2e32.v: mepc
+  PASS: low RAM: vlseg2e32.v: vstart
+  PASS: low RAM: vlseg2e32.v, restarted: no trap
+  PASS: low RAM: vlseg2e32.v, restarted: vstart
+  PASS: low RAM: vlseg2e32.v, restarted: data
+  PASS: low RAM: vle32.v, not repaired, first: cause
+  PASS: low RAM: vle32.v, not repaired, first: tval
+  PASS: low RAM: vle32.v, not repaired, first: mepc
+  PASS: low RAM: vle32.v, not repaired, first: vstart
+  PASS: low RAM: vle32.v, not repaired, second: cause
+  PASS: low RAM: vle32.v, not repaired, second: tval
+  PASS: low RAM: vle32.v, not repaired, second: mepc
+  PASS: low RAM: vle32.v, not repaired, second: vstart
+<<PASS>>

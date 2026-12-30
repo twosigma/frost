@@ -1,0 +1,150 @@
+h_pm_end: the end of the masked space, and Sv39
+  PASS: Bare, 2^57: ld, last doubleword: cause
+  PASS: Bare, 2^57: ld, last doubleword: tval
+  PASS: Bare, 2^57: ld, last doubleword: mepc
+  PASS: Bare, 2^57: sd, last doubleword: cause
+  PASS: Bare, 2^57: sd, last doubleword: tval
+  PASS: Bare, 2^57: sd, last doubleword: mepc
+  PASS: Bare, 2^57: ld, past the end, ddc to the end: cause
+  PASS: Bare, 2^57: ld, past the end, ddc to the end: tval
+  PASS: Bare, 2^57: ld, past the end, ddc to the end: mepc
+  FAIL: Bare, 2^57: ld, past the end, ddc past the end: cause got=0000000000000005 exp=0000000000000021
+  PASS: Bare, 2^57: ld, past the end, ddc past the end: tval
+  PASS: Bare, 2^57: ld, past the end, ddc past the end: mepc
+  FAIL: Bare, 2^57: sd, past the end, ddc past the end: cause got=0000000000000007 exp=0000000000000022
+  PASS: Bare, 2^57: sd, past the end, ddc past the end: tval
+  PASS: Bare, 2^57: sd, past the end, ddc past the end: mepc
+  FAIL: Bare, 2^57: sh, past the end, ddc past the end: cause got=0000000000000007 exp=0000000000000022
+  PASS: Bare, 2^57: sh, past the end, ddc past the end: tval
+  PASS: Bare, 2^57: sh, past the end, ddc past the end: mepc
+  PASS: Bare, 2^57: ld, past the end, infinite ddc: cause
+  PASS: Bare, 2^57: ld, past the end, infinite ddc: tval
+  PASS: Bare, 2^57: ld, past the end, infinite ddc: mepc
+  PASS: Bare, 2^57: lw, up to the end: cause
+  PASS: Bare, 2^57: lw, up to the end: tval
+  PASS: Bare, 2^57: lw, up to the end: mepc
+  PASS: Bare, 2^57: cbo.zero, last block: cause
+  PASS: Bare, 2^57: cbo.zero, last block: tval
+  PASS: Bare, 2^57: cbo.zero, last block: mepc
+  FAIL: Bare, 2^57: ld, offset over the end: no trap got=0000000000000021 exp=ffffffffffffffff
+  FAIL: Bare, 2^57: ld, offset over the end: data got=0000000000000000 exp=0000229700010113
+  PASS: Bare, 2^57: ld, offset over the end, out of bounds: cause
+  FAIL: Bare, 2^57: ld, offset over the end, out of bounds: tval got=0200000000000010 exp=0000000000000010
+  PASS: Bare, 2^57: ld, offset over the end, out of bounds: mepc
+  PASS: Bare, 2^57: ld, offset below 0: cause
+  PASS: Bare, 2^57: ld, offset below 0: tval
+  PASS: Bare, 2^57: ld, offset below 0: mepc
+  PASS: Bare, 2^57: ld, offset below 0, ddc around -8: cause
+  PASS: Bare, 2^57: ld, offset below 0, ddc around -8: tval
+  PASS: Bare, 2^57: ld, offset below 0, ddc around -8: mepc
+  PASS: Bare, 2^48: ld, last doubleword: cause
+  PASS: Bare, 2^48: ld, last doubleword: tval
+  PASS: Bare, 2^48: ld, last doubleword: mepc
+  PASS: Bare, 2^48: sd, last doubleword: cause
+  PASS: Bare, 2^48: sd, last doubleword: tval
+  PASS: Bare, 2^48: sd, last doubleword: mepc
+  PASS: Bare, 2^48: ld, past the end, ddc to the end: cause
+  PASS: Bare, 2^48: ld, past the end, ddc to the end: tval
+  PASS: Bare, 2^48: ld, past the end, ddc to the end: mepc
+  FAIL: Bare, 2^48: ld, past the end, ddc past the end: cause got=0000000000000005 exp=0000000000000021
+  PASS: Bare, 2^48: ld, past the end, ddc past the end: tval
+  PASS: Bare, 2^48: ld, past the end, ddc past the end: mepc
+  FAIL: Bare, 2^48: sd, past the end, ddc past the end: cause got=0000000000000007 exp=0000000000000022
+  PASS: Bare, 2^48: sd, past the end, ddc past the end: tval
+  PASS: Bare, 2^48: sd, past the end, ddc past the end: mepc
+  FAIL: Bare, 2^48: sh, past the end, ddc past the end: cause got=0000000000000007 exp=0000000000000022
+  PASS: Bare, 2^48: sh, past the end, ddc past the end: tval
+  PASS: Bare, 2^48: sh, past the end, ddc past the end: mepc
+  PASS: Bare, 2^48: ld, past the end, infinite ddc: cause
+  PASS: Bare, 2^48: ld, past the end, infinite ddc: tval
+  PASS: Bare, 2^48: ld, past the end, infinite ddc: mepc
+  PASS: Bare, 2^48: lw, up to the end: cause
+  PASS: Bare, 2^48: lw, up to the end: tval
+  PASS: Bare, 2^48: lw, up to the end: mepc
+  PASS: Bare, 2^48: cbo.zero, last block: cause
+  PASS: Bare, 2^48: cbo.zero, last block: tval
+  PASS: Bare, 2^48: cbo.zero, last block: mepc
+  FAIL: Bare, 2^48: ld, offset over the end: no trap got=0000000000000021 exp=ffffffffffffffff
+  FAIL: Bare, 2^48: ld, offset over the end: data got=0000000000000000 exp=0000229700010113
+  PASS: Bare, 2^48: ld, offset over the end, out of bounds: cause
+  FAIL: Bare, 2^48: ld, offset over the end, out of bounds: tval got=0001000000000010 exp=0000000000000010
+  PASS: Bare, 2^48: ld, offset over the end, out of bounds: mepc
+  PASS: Bare, 2^48: ld, offset below 0: cause
+  PASS: Bare, 2^48: ld, offset below 0: tval
+  PASS: Bare, 2^48: ld, offset below 0: mepc
+  PASS: Bare, 2^48: ld, offset below 0, ddc around -8: cause
+  PASS: Bare, 2^48: ld, offset below 0, ddc around -8: tval
+  PASS: Bare, 2^48: ld, offset below 0, ddc around -8: mepc
+  FAIL: Sv39, PMLEN 7: ld, low half: no trap got=0000000000000021 exp=ffffffffffffffff
+  FAIL: Sv39, PMLEN 7: ld, low half: data got=0000000000000000 exp=1020304050607080
+  PASS: Sv39, PMLEN 7: ld, low half, last byte out: cause
+  FAIL: Sv39, PMLEN 7: ld, low half, last byte out: tval got=5400000080100008 exp=0000000080100008
+  PASS: Sv39, PMLEN 7: ld, low half, last byte out: mepc
+  FAIL: Sv39, PMLEN 7: ld, upper half: no trap got=0000000000000021 exp=ffffffffffffffff
+  FAIL: Sv39, PMLEN 7: ld, upper half: data got=0000000000000000 exp=1020304050607080
+  PASS: Sv39, PMLEN 7: ld, upper half, last byte out: cause
+  FAIL: Sv39, PMLEN 7: ld, upper half, last byte out: tval got=55ffffffc0100008 exp=ffffffffc0100008
+  PASS: Sv39, PMLEN 7: ld, upper half, last byte out: mepc
+  FAIL: Sv39, PMLEN 7: sd, upper half: no trap got=0000000000000022 exp=ffffffffffffffff
+  FAIL: Sv39, PMLEN 7: sd, upper half: memory got=1020304050607080 exp=0000000000000077
+  PASS: Sv39, PMLEN 7: sd, upper half, last byte out: cause
+  FAIL: Sv39, PMLEN 7: sd, upper half, last byte out: tval got=55ffffffc0100008 exp=ffffffffc0100008
+  PASS: Sv39, PMLEN 7: sd, upper half, last byte out: mepc
+  PASS: Sv39, PMLEN 7: amoadd.w, upper half, out: cause
+  FAIL: Sv39, PMLEN 7: amoadd.w, upper half, out: tval got=55ffffffc0100008 exp=ffffffffc0100008
+  PASS: Sv39, PMLEN 7: amoadd.w, upper half, out: mepc
+  PASS: Sv39, PMLEN 7: ld, upper half, ddc around the low half: cause
+  FAIL: Sv39, PMLEN 7: ld, upper half, ddc around the low half: tval got=55ffffffc0100008 exp=ffffffffc0100008
+  PASS: Sv39, PMLEN 7: ld, upper half, ddc around the low half: mepc
+  PASS: Sv39, PMLEN 7: ld, not canonical, infinite ddc: cause
+  FAIL: Sv39, PMLEN 7: ld, not canonical, infinite ddc: tval got=5404000080100000 exp=0004000080100000
+  PASS: Sv39, PMLEN 7: ld, not canonical, infinite ddc: mepc
+  PASS: Sv39, PMLEN 7: sd, not canonical, infinite ddc: cause
+  FAIL: Sv39, PMLEN 7: sd, not canonical, infinite ddc: tval got=5404000080100000 exp=0004000080100000
+  PASS: Sv39, PMLEN 7: sd, not canonical, infinite ddc: mepc
+  PASS: Sv39, PMLEN 7: ld, not canonical, ddc around it: cause
+  FAIL: Sv39, PMLEN 7: ld, not canonical, ddc around it: tval got=5404000080100000 exp=0004000080100000
+  PASS: Sv39, PMLEN 7: ld, not canonical, ddc around it: mepc
+  PASS: Sv39, PMLEN 7: ld, offset over the end: cause
+  FAIL: Sv39, PMLEN 7: ld, offset over the end: tval got=5600000000000008 exp=0000000000000008
+  PASS: Sv39, PMLEN 7: ld, offset over the end: mepc
+  PASS: Sv39, PMLEN 7: ld, across the end, finite ddc: cause
+  FAIL: Sv39, PMLEN 7: ld, across the end, finite ddc: tval got=55fffffffffffffc exp=fffffffffffffffc
+  PASS: Sv39, PMLEN 7: ld, across the end, finite ddc: mepc
+  FAIL: Sv39, PMLEN 16: ld, low half: no trap got=0000000000000021 exp=ffffffffffffffff
+  FAIL: Sv39, PMLEN 16: ld, low half: data got=0000000000000000 exp=1020304050607080
+  PASS: Sv39, PMLEN 16: ld, low half, last byte out: cause
+  FAIL: Sv39, PMLEN 16: ld, low half, last byte out: tval got=25c3000080100008 exp=0000000080100008
+  PASS: Sv39, PMLEN 16: ld, low half, last byte out: mepc
+  FAIL: Sv39, PMLEN 16: ld, upper half: no trap got=0000000000000021 exp=ffffffffffffffff
+  FAIL: Sv39, PMLEN 16: ld, upper half: data got=0000000000000000 exp=1020304050607080
+  PASS: Sv39, PMLEN 16: ld, upper half, last byte out: cause
+  FAIL: Sv39, PMLEN 16: ld, upper half, last byte out: tval got=25c3ffffc0100008 exp=ffffffffc0100008
+  PASS: Sv39, PMLEN 16: ld, upper half, last byte out: mepc
+  FAIL: Sv39, PMLEN 16: sd, upper half: no trap got=0000000000000022 exp=ffffffffffffffff
+  FAIL: Sv39, PMLEN 16: sd, upper half: memory got=1020304050607080 exp=0000000000000077
+  PASS: Sv39, PMLEN 16: sd, upper half, last byte out: cause
+  FAIL: Sv39, PMLEN 16: sd, upper half, last byte out: tval got=25c3ffffc0100008 exp=ffffffffc0100008
+  PASS: Sv39, PMLEN 16: sd, upper half, last byte out: mepc
+  PASS: Sv39, PMLEN 16: amoadd.w, upper half, out: cause
+  FAIL: Sv39, PMLEN 16: amoadd.w, upper half, out: tval got=25c3ffffc0100008 exp=ffffffffc0100008
+  PASS: Sv39, PMLEN 16: amoadd.w, upper half, out: mepc
+  PASS: Sv39, PMLEN 16: ld, upper half, ddc around the low half: cause
+  FAIL: Sv39, PMLEN 16: ld, upper half, ddc around the low half: tval got=25c3ffffc0100008 exp=ffffffffc0100008
+  PASS: Sv39, PMLEN 16: ld, upper half, ddc around the low half: mepc
+  PASS: Sv39, PMLEN 16: ld, not canonical, infinite ddc: cause
+  FAIL: Sv39, PMLEN 16: ld, not canonical, infinite ddc: tval got=25c3200080100000 exp=0000200080100000
+  PASS: Sv39, PMLEN 16: ld, not canonical, infinite ddc: mepc
+  PASS: Sv39, PMLEN 16: sd, not canonical, infinite ddc: cause
+  FAIL: Sv39, PMLEN 16: sd, not canonical, infinite ddc: tval got=25c3200080100000 exp=0000200080100000
+  PASS: Sv39, PMLEN 16: sd, not canonical, infinite ddc: mepc
+  PASS: Sv39, PMLEN 16: ld, not canonical, ddc around it: cause
+  FAIL: Sv39, PMLEN 16: ld, not canonical, ddc around it: tval got=25c3200080100000 exp=0000200080100000
+  PASS: Sv39, PMLEN 16: ld, not canonical, ddc around it: mepc
+  PASS: Sv39, PMLEN 16: ld, offset over the end: cause
+  FAIL: Sv39, PMLEN 16: ld, offset over the end: tval got=25c4000000000008 exp=0000000000000008
+  PASS: Sv39, PMLEN 16: ld, offset over the end: mepc
+  PASS: Sv39, PMLEN 16: ld, across the end, finite ddc: cause
+  FAIL: Sv39, PMLEN 16: ld, across the end, finite ddc: tval got=25c3fffffffffffc exp=fffffffffffffffc
+  PASS: Sv39, PMLEN 16: ld, across the end, finite ddc: mepc
+<<FAIL>>

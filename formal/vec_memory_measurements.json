@@ -1539,6 +1539,96 @@
       "task": "prove",
       "seconds": 324.031,
       "source": "local-formal-cpu"
+    },
+    {
+      "target": "vec_head_rvy",
+      "task": "prove",
+      "seconds": 133,
+      "source": "local-rvy-vector-head"
+    },
+    {
+      "target": "vec_head_rvy",
+      "task": "prove_v256",
+      "seconds": 178,
+      "source": "local-rvy-vector-head"
+    },
+    {
+      "target": "vec_head_rvy",
+      "task": "prove_v512",
+      "seconds": 229,
+      "source": "local-rvy-vector-head"
+    },
+    {
+      "target": "vec_head_rvy",
+      "task": "cover",
+      "seconds": 130,
+      "source": "local-rvy-vector-head"
+    },
+    {
+      "target": "vec_head_rvy",
+      "task": "tile_cover",
+      "seconds": 289,
+      "source": "local-rvy-vector-head"
+    },
+    {
+      "target": "vec_head_rvy",
+      "task": "translated_cover",
+      "seconds": 254,
+      "source": "local-rvy-vector-head"
+    },
+    {
+      "target": "vec_head_rvy",
+      "task": "fault_cover",
+      "seconds": 40,
+      "source": "local-rvy-vector-head"
+    },
+    {
+      "target": "vec_head_rvy",
+      "task": "hybrid_prove",
+      "seconds": 128,
+      "source": "local-rvy-vector-head"
+    },
+    {
+      "target": "vec_head_rvy",
+      "task": "hybrid_prove_v256",
+      "seconds": 206,
+      "source": "local-rvy-vector-head"
+    },
+    {
+      "target": "vec_head_rvy",
+      "task": "hybrid_prove_v512",
+      "seconds": 329,
+      "source": "local-rvy-vector-head"
+    },
+    {
+      "target": "vec_head_rvy",
+      "task": "hybrid_cover",
+      "seconds": 207,
+      "source": "local-rvy-vector-head"
+    },
+    {
+      "target": "vec_head_rvy",
+      "task": "hybrid_translated_cover",
+      "seconds": 205,
+      "source": "local-rvy-vector-head"
+    },
+    {
+      "target": "vec_head_rvy",
+      "task": "hybrid_fault_cover",
+      "seconds": 41,
+      "source": "local-rvy-vector-head"
+    },
+    {
+      "target": "vec_head_rvy",
+      "task": "run_hold_prove",
+      "seconds": 7,
+      "source": "local-rvy-vector-head"
+    },
+    {
+      "target": "vec_head_rvy",
+      "task": "hybrid_run_hold_prove",
+      "seconds": 7,
+      "source": "local-rvy-vector-head"
     }
   ],
   "mutations": [

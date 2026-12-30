@@ -28,6 +28,7 @@ from typing import Any
 
 import cocotb
 from cocotb.triggers import Timer
+from config import RVY, RVY_HYBRID
 
 from cocotb_tests.directed import CheckedBins
 from .csr_state import ADDRESSES, CSR_CASES, FCSR, FFLAGS, FRM, MSCRATCH, CsrState
@@ -39,6 +40,12 @@ MPERF_DATAH = 0xFC1
 MPERF_COUNT = 0xFC2
 MASK32 = (1 << 32) - 1
 L1D_MISS_SUM = 119  # cache counter 13
+# RV64D needs Zcd to advertise C. Only the purecap build lacks Zcd.
+MISA = (
+    0x8000_0000_0194_112B
+    if RVY and not RVY_HYBRID
+    else 0x8000_0000_0094_112F | (int(RVY) << 24)
+)
 
 
 class PerfHistory:
@@ -1126,19 +1133,22 @@ async def test_pbmte_readback_and_rmw(dut: Any) -> None:
     menvcfg, senvcfg = 0x30A, 0x10A
     pbmte = 1 << 62
     cbo = 0xD1
-    assert await s.access(menvcfg) == 0
+    # With RVY both registers also read their Y bit (bit 9): read-only one, or
+    # in the hybrid build a writable bit that is zero from reset.
+    y = (1 << 9) if RVY and not RVY_HYBRID else 0
+    assert await s.access(menvcfg) == y
     await s.access(menvcfg, pbmte | cbo, 1)
-    assert await s.access(menvcfg) == pbmte | cbo
+    assert await s.access(menvcfg) == pbmte | cbo | y
     await s.access(menvcfg, pbmte, 3)
-    assert await s.access(menvcfg) == cbo
+    assert await s.access(menvcfg) == cbo | y
     await s.access(menvcfg, pbmte, 2)
-    assert await s.access(menvcfg) == pbmte | cbo
+    assert await s.access(menvcfg) == pbmte | cbo | y
     await s.access(senvcfg, pbmte | cbo, 1)
-    assert await s.access(senvcfg) == cbo
-    assert await s.access(menvcfg) == pbmte | cbo
+    assert await s.access(senvcfg) == cbo | y
+    assert await s.access(menvcfg) == pbmte | cbo | y
     await s.step(rst=1, raw_valid=0)
     await s.step(rst=0)
-    assert await s.access(menvcfg) == 0
+    assert await s.access(menvcfg) == y
 
 
 @cocotb.test()
@@ -1365,10 +1375,12 @@ async def test_rv64_csr_reset_image(dut: Any) -> None:
         **dict.fromkeys(zeros, 0),
         0x100: (2 << 32) | (1 << 13),  # UXL, FS Initial
         0x106: 0x7FF,
+        0x10A: (1 << 9) if RVY and not RVY_HYBRID else 0,
         0x14D: (1 << 64) - 1,
         0x300: (10 << 32) | (1 << 13),  # SXL, UXL, FS Initial
-        0x301: 0x8000_0000_0094_112F,
+        0x301: MISA,
         0x306: 0x7FF,
+        0x30A: (1 << 9) if RVY and not RVY_HYBRID else 0,
         0x7B0: 0x4000_0013,  # xdebugver, mprven, prv
         MPERF_COUNT: 141,
     }
@@ -1411,14 +1423,14 @@ async def test_rv64_csr_write_masks(dut: Any) -> None:
         0x143: ones,
         0x144: 0,
         0x14D: ones,
-        0x302: 0xB3FF,
+        0x302: 0xB3FF | (0x1F << 32 if RVY else 0),
         0x303: 0x2222,
         0x304: 0x2AAA,
         0x305: ones ^ 2,
         0x306: 0x7FF,
         0x308: 0,
         0x309: 0x222,
-        0x30C: 0xDC << 56,
+        0x30C: (0xDC << 56) | (int(RVY) << 3),  # mstateen0.TIDC
         **dict.fromkeys(range(0x30D, 0x310), 1 << 63),
         0x320: 0x7FD,
         0x340: ones,
@@ -1452,9 +1464,12 @@ async def test_rv64_csr_warl_fields(dut: Any) -> None:
     """Exercise reserved encodings with nonzero prior state and fixed fields."""
     s = await setup(dut)
     ones = (1 << 64) - 1
+    svyrg = (7 << 59) if RVY else 0
+    envcfg_y = (1 << 9) if RVY else 0
+    pmm_present = not RVY or RVY_HYBRID
     for value in (0, ones):
         await s.access(0x301, value, 1)
-        assert await s.access(0x301) == 0x8000_0000_0094_112F
+        assert await s.access(0x301) == MISA
     for field in (3, 2, 1, 0):
         # Interrupt vectors keep BASE and bit 0 of MODE.
         for address in (0x305, 0x105):
@@ -1466,27 +1481,28 @@ async def test_rv64_csr_warl_fields(dut: Any) -> None:
         await s.access(0x7B0, (ones ^ 3) | field, 1)
         assert await s.access(0x7B0) == 0x4000_B014 | prv
         await s.access(0x300, (ones ^ (3 << 11)) | (field << 11), 1)
-        m = (1 << 63) | (10 << 32) | 0x7E61AA | (prv << 11)
+        m = (1 << 63) | svyrg | (10 << 32) | 0x7E61AA | (prv << 11)
         assert await s.access(0x300) == m
         assert int(dut.o_vector.value) == m | (3 << 9)
-        assert await s.access(0x100) == (1 << 63) | (2 << 32) | 0xC6122
+        assert await s.access(0x100) == (1 << 63) | svyrg | (2 << 32) | 0xC6122
         # Clearing sstatus must preserve the M-only bits, including MPRV.
         await s.access(0x100, 0, 1)
         assert await s.access(0x300) == (10 << 32) | 0x720088 | (prv << 11)
         assert int(dut.o_vector.value) == int(dut.o_reference.value)
-        # CBIE=10 stores 00. With both PMLENs implemented, PMM=01
-        # retains the previous PMM independently of all other fields.
+        # CBIE=10 stores 00. PMM=01 retains the previous supported mode.
         for address, fixed in ((0x30A, 3 << 62), (0x10A, 0)):
-            expected = fixed | 0xC1 | ((0 if field == 2 else field) << 4)
+            expected = fixed | envcfg_y | 0xC1 | ((0 if field == 2 else field) << 4)
             await s.access(address, (ones ^ 0x30) | (field << 4), 1)
-            if address == 0x10A:
+            if address == 0x10A and pmm_present:
                 expected |= 3 << 32
             assert await s.access(address) == expected, hex(address)
+    read_only_y = envcfg_y if not RVY_HYBRID else 0
     for pmm in (0, 2, 3):
+        expected = ((pmm if pmm_present else 0) << 32) | read_only_y
         await s.access(0x10A, (pmm << 32) | 0xC1, 1)
-        assert await s.access(0x10A) == (pmm << 32) | 0xC1
+        assert await s.access(0x10A) == expected | 0xC1
         await s.access(0x10A, 1 << 32, 1)
-        assert await s.access(0x10A) == pmm << 32
+        assert await s.access(0x10A) == expected
     for address in (0x350, 0x150):
         for selector in (0, 0x70, 0xFF, 0x100, 0x1FE, 0x1FF, 0x200, 1 << 63):
             await s.access(address, selector, 1)

@@ -1,0 +1,28 @@
+copypair: a load through a copy of its base
+  PASS: addi rd, rs, 0, word 0
+  PASS: addi rd, rs, 0, word 1
+  PASS: addi rd, rs, 0, word 2
+  PASS: addi rd, rs, 0, word 3
+  PASS: add rd, rs, x0, word 0
+  PASS: add rd, rs, x0, word 1
+  PASS: add rd, rs, x0, word 2
+  PASS: add rd, rs, x0, word 3
+  PASS: add rd, x0, rs, word 0
+  PASS: add rd, x0, rs, word 1
+  PASS: add rd, x0, rs, word 2
+  PASS: add rd, x0, rs, word 3
+  PASS: addi rd, rs, 0: tag
+  PASS: addi rd, rs, 0: address
+  PASS: ymv, word 0: no fault
+  PASS: ymv, word 0: value
+  PASS: ymv, word 1: no fault
+  PASS: ymv, word 1: value
+  PASS: yaddi rd, rs, 0, word 0: no fault
+  PASS: yaddi rd, rs, 0, word 0: value
+  PASS: yaddi rd, rs, 0, word 1: no fault
+  PASS: yaddi rd, rs, 0, word 1: value
+  PASS: integer source, word 0
+  PASS: integer source, word 1
+  PASS: integer source, word 2
+  PASS: integer source, word 3
+<<PASS>>

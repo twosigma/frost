@@ -34,8 +34,9 @@ from cocotb_tests.cache.test_cluster_alias import (
     LINE,
     SECTOR,
 )
-from cocotb_tests.integration.test_ddr_dma_reset import _alias_setup
+from cocotb_tests.integration.test_ddr_dma_reset import _alias_setup, map_alias
 from cocotb_tests.integration.test_platform_dma_reset import _start_dma
+from config import RVY
 from encoders.instruction_encode import (
     enc_b,
     enc_csr,
@@ -48,16 +49,22 @@ from encoders.instruction_encode import (
 
 VALUE = 0x87654321ABCDEF71
 PRIME = 0xC0000080
-DELAYS = [2, 4, 6, 8, 10, 12, 14, 16]
+EARLY_DELAYS = [2, 4, 6, 8, 10, 12, 14]
+LATE_DELAYS = [16]
+DELAYS = EARLY_DELAYS + LATE_DELAYS
 
 
 def _program(delay: int) -> list[tuple[int, int]]:
     va, value, mask, counter, base = 5, 6, 7, 8, 9
+    # ADD, or with RVY the YADD that keeps the base a pointer.
+    add_base = enc_r(0, counter, va, 0, base)
+    if RVY:
+        add_base = enc_r(3, counter, va, 0, base) & ~0x7F | 0x7B
     # Prime the translation on another line. The zero result feeds both
     # the cold load address and the chain of adds that times the taken BNE.
     words = _alias_setup(va, mask) + [
         enc_i_load(128, va, 3, counter),
-        enc_r(0, counter, va, 0, base),
+        add_base,
         enc_i_load(32, base, 3, value),
     ]
     words += [enc_i(1, counter, 0, counter)] * delay
@@ -77,7 +84,9 @@ def _program(delay: int) -> list[tuple[int, int]]:
     ]
 
 
-async def _run(dut: Any, delay: int) -> tuple[str, AxiSlaveMemory]:
+async def _run(
+    dut: Any, delay: int, *, fetch_queued_at_fill: bool | None = None
+) -> tuple[str, AxiSlaveMemory]:
     image = _program(delay)
     clk = Clock(dut.i_clk, 10, unit="ns")
     clk_div4 = Clock(dut.i_clk_div4, 40, unit="ns")
@@ -105,11 +114,10 @@ async def _run(dut: Any, delay: int) -> tuple[str, AxiSlaveMemory]:
             image=image,
             reset_ddr=True,
         )
-        leaf = (1 << 61) | ((LINE >> 12) << 10) | 0xC7
-        for offset, word in ((0x1008, leaf), (SECTOR - LINE, VALUE)):
-            ram.mem.update(
-                {offset + n: b for n, b in enumerate(word.to_bytes(8, "little"))}
-            )
+        map_alias(ram, LINE)
+        ram.mem.update(
+            {SECTOR - LINE + n: b for n, b in enumerate(VALUE.to_bytes(8, "little"))}
+        )
         ram.ready_bias = 1.0
         ram.max_latency = 3
 
@@ -159,6 +167,10 @@ async def _run(dut: Any, delay: int) -> tuple[str, AxiSlaveMemory]:
                 if addr == LINE:
                     assert rid < 32 and pending.get(32) == ALIAS
                     assert fill_ar_cycle is None
+                    if fetch_queued_at_fill is not None:
+                        assert (pending.get(35) == FETCH[35]) == fetch_queued_at_fill, (
+                            f"C{cycle} delay={delay} fill AR id={rid} pending={pending}"
+                        )
                     fill_ar_id = rid
                     fill_ar_cycle = cycle
                     dut._log.info(
@@ -312,3 +324,17 @@ async def redirect_alias_orders(dut: Any) -> None:
         f"adjust DELAYS={DELAYS} (dependent-add counts before the taken branch) "
         "so both strict orderings occur"
     )
+
+
+@cocotb.test(skip=not RVY, timeout_time=50, timeout_unit="us")
+@cocotb.parametrize(delay=LATE_DELAYS)
+async def fill_before_second_fetch(dut: Any, delay: int) -> None:
+    """Check the replies when the fill leaves CPU AR before the second fetch."""
+    await _run(dut, delay, fetch_queued_at_fill=False)
+
+
+@cocotb.test(skip=not RVY, timeout_time=50, timeout_unit="us")
+@cocotb.parametrize(delay=EARLY_DELAYS)
+async def second_fetch_before_fill(dut: Any, delay: int) -> None:
+    """Check the replies when both fetches leave CPU AR before the fill."""
+    await _run(dut, delay, fetch_queued_at_fill=True)

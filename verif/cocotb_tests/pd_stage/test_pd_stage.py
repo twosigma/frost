@@ -24,7 +24,7 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
-from config import MASK_XLEN
+from config import MASK_XLEN, RVY, RVY_HYBRID, XLEN
 from cocotb_tests.cpu_structs import (
     IF_TO_PD_FIELDS,
     PD_TARGET_SPLIT,
@@ -46,6 +46,7 @@ INSTRUCTION_SOURCE_FIELDS_MASK = (0x1F << 20) | (0x1F << 15)
 INSTRUCTION_NON_SOURCE_MASK = 0xFFFFFFFF ^ INSTRUCTION_SOURCE_FIELDS_MASK
 OPC_BRANCH = 0b1100011
 OPC_OP_IMM = 0b0010011
+OPC_RVY_A = 0b1111011
 OPC_OP = 0b0110011
 
 BASE_PC = 0x80001000
@@ -59,6 +60,17 @@ def _pack_pipeline_ctrl(fields: Mapping[str, int | bool]) -> int:
 def _pack_if_to_pd(fields: Mapping[str, int | bool]) -> int:
     """Pack a from_if_to_pd_t value."""
     return _pack_struct(IF_TO_PD_FIELDS, fields)
+
+
+def _stack_adjust(addi: int) -> int:
+    """Return the expansion of C.ADDI4SPN or C.ADDI16SP given its RV64C form.
+
+    The RV64C form is an ADDI; with RVY the build expands the same fields to
+    YADDI (funct3 100 on the capability opcode).
+    """
+    if not RVY:
+        return addi
+    return (addi & ~0x707F) | (0b100 << 12) | OPC_RVY_A
 
 
 @cache
@@ -314,6 +326,12 @@ def _clear_inputs(dut: Any) -> None:
     dut.i_itt_hit.value = 0
     dut.i_itt_target.value = 0
     dut.i_jump_predict_ok.value = 1
+    if RVY:
+        # ypcc_chk_t packs top, base and the three fetch verdict bits.
+        dut.i_rvy_pcc_chk.value = (1 << (2 * XLEN + 3)) | 0b111
+        dut.i_rvy_fetch_translation_active.value = 0
+    if RVY_HYBRID:
+        dut.i_rvy_int_mode.value = 0
 
 
 async def _setup_test(dut: Any) -> None:
@@ -444,7 +462,7 @@ async def test_rvc_fields_come_from_predecode_through_packet_lifecycle(
         (0x0185, 0x00118193, False),  # C.ADDI x3, 1
         (0x0189, 0x00218193, False),  # C.ADDI x3, 2
         (0x7181, 0xFFFE01B7, False),  # C.LUI x3, -32
-        (0x7101, 0xE0010113, False),  # C.ADDI16SP -512 (rd == x2)
+        (0x7101, _stack_adjust(0xE0010113), False),  # C.ADDI16SP -512 (rd == x2)
         (0x9002, 0x00100073, False),  # C.EBREAK
         (0x9C41, 0x02840433, False),  # Zcb C.MUL x8, x8, x8
         (0x9C79, 0x00000000, True),  # Reserved Zcb unary selector 110
@@ -508,7 +526,7 @@ async def test_rvc_fields_come_from_predecode_through_packet_lifecycle(
     await _advance_cycle(dut)
     held = _read_pd_packet(dut)
     _drive_pipeline_ctrl(dut, {"stall": True})
-    drive_compressed(0x7101, 0xE0010113)
+    drive_compressed(0x7101, _stack_adjust(0xE0010113))
     await _advance_cycle(dut)
     assert _read_pd_packet(dut) == held
     _drive_pipeline_ctrl(dut, {"stall": True, "flush": True})
@@ -518,7 +536,7 @@ async def test_rvc_fields_come_from_predecode_through_packet_lifecycle(
     _drive_pipeline_ctrl(dut, {"flush": True})
     await _advance_cycle(dut)
     packet = _read_pd_packet(dut)
-    assert packet["instruction"] == 0xE0010113
+    assert packet["instruction"] == _stack_adjust(0xE0010113)
     assert packet["source_reg_2_early"] == 0
     assert packet["inject_nop"] is True
 
@@ -534,7 +552,7 @@ async def test_rvc_fields_come_from_predecode_through_packet_lifecycle(
     await _advance_cycle(dut)
     assert _read_pd_packet(dut)["source_reg_2_early"] == 1
     _drive_pipeline_ctrl(dut, {"reset": True, "stall": True})
-    drive_compressed(0x7101, 0xE0010113)
+    drive_compressed(0x7101, _stack_adjust(0xE0010113))
     await _advance_cycle(dut)
     packet = _read_pd_packet(dut)
     assert packet["instruction"] == 0x00100073
@@ -544,7 +562,7 @@ async def test_rvc_fields_come_from_predecode_through_packet_lifecycle(
     _drive_pipeline_ctrl(dut, {})
     await _advance_cycle(dut)
     packet = _read_pd_packet(dut)
-    assert packet["instruction"] == 0xE0010113
+    assert packet["instruction"] == _stack_adjust(0xE0010113)
     assert packet["source_reg_2_early"] == 0
     assert packet["inject_nop"] is False
 
@@ -590,7 +608,7 @@ async def test_illegal_compressed_flag_ignores_nop_slots(dut: Any) -> None:
     """Illegal compressed status is payload and is ignored on an invalid packet."""
     await _setup_test(dut)
     zero_imm_addi4spn = (1 << 2) | 0b00
-    expanded = _pack_i(imm=0, rs1=2, funct3=0, rd=9, opcode=OPC_OP_IMM)
+    expanded = _stack_adjust(_pack_i(imm=0, rs1=2, funct3=0, rd=9, opcode=OPC_OP_IMM))
 
     _drive_if_packet(
         dut,
@@ -658,7 +676,8 @@ async def test_rvc_illegal_flag_comes_from_predecode_through_packet_lifecycle(
         )
 
     cases = (
-        (0x0004, 0x00010493, True),  # C.ADDI4SPN with reserved zero immediate.
+        # C.ADDI4SPN with reserved zero immediate.
+        (0x0004, _stack_adjust(0x00010493), True),
         (0x0185, 0x00118193, False),  # Legal C.ADDI x3, 1.
         (0x9C79, 0x00000000, True),  # Reserved Zcb unary selector 110.
         (0x9002, 0x00100073, False),  # C.EBREAK remains legal here.
@@ -693,10 +712,10 @@ async def test_rvc_illegal_flag_comes_from_predecode_through_packet_lifecycle(
     assert packet["instruction"] == 0
     assert packet["inject_nop"] is True
     _drive_pipeline_ctrl(dut, {})
-    drive(0x0004, 0x00010493, bubble=True)
+    drive(0x0004, _stack_adjust(0x00010493), bubble=True)
     await _advance_cycle(dut)
     packet = _read_pd_packet(dut)
-    assert packet["instruction"] == 0x00010493
+    assert packet["instruction"] == _stack_adjust(0x00010493)
     assert packet["inject_nop"] is True
 
     drive(0x9C79, 0)
@@ -2656,10 +2675,56 @@ async def test_itt_region_overrides_matching_fast_low_bits(dut: Any) -> None:
 @cocotb.test()
 async def test_slot2_indirect_target_across_pc_region_boundary(dut: Any) -> None:
     """A slot-2 JALR can start in another BTB region and jump back to the first."""
+    await _check_slot2_indirect_target(dut, stay_in_region=False)
+
+
+@cocotb.test(skip=not RVY)
+async def test_pcc_top_at_either_parcel(dut: Any) -> None:
+    """Only parcels through the last byte below PCC.top may execute."""
+    await _setup_test(dut)
+    # Cross a carry boundary with either length of the first instruction.
+    pc = 0x1_FFFE
+    base = pc - 14
+    for first_bytes in (2, 4):
+        for second_bytes in (2, 4):
+            starts = (pc, pc + first_bytes)
+            lengths = (first_bytes, second_bytes)
+            for slot, (start, size) in enumerate(zip(starts, lengths, strict=True)):
+                packet = _packet(start, NOP_INSTR)
+                if size == 2:
+                    packet.update(raw_parcel=0x0001, sel_compressed=True)  # C.NOP
+                _drive_if_packet(dut, packet, slot2=bool(slot))
+
+            # Slide the exclusive top across both instructions. In
+            # particular, room for one parcel permits C.NOP but refuses
+            # a native NOP whose second parcel would cross the bound.
+            for top in range(pc, pc + first_bytes + second_bytes + 1):
+                dut.i_rvy_pcc_chk.value = (top << (XLEN + 3)) | (base << 3) | 0b100
+                await _advance_cycle(dut)
+                for slot, check in enumerate(
+                    (dut.o_rvy_fetch_cheri, dut.o_rvy_fetch_cheri_2)
+                ):
+                    packet_out = _read_pd_packet(dut, slot2=bool(slot))
+                    assert not packet_out["inject_nop"]
+                    assert packet_out["program_counter"] == starts[slot]
+                    assert bool(check.value) == (starts[slot] + lengths[slot] > top), (
+                        slot,
+                        lengths,
+                        hex(top),
+                    )
+
+
+@cocotb.test(skip=not RVY)
+async def test_slot2_indirect_target_uses_its_own_pc_region(dut: Any) -> None:
+    """A slot-2 JALR can target its own region after the two slots straddle it."""
+    await _check_slot2_indirect_target(dut, stay_in_region=True)
+
+
+async def _check_slot2_indirect_target(dut: Any, *, stay_in_region: bool) -> None:
     await _setup_test(dut)
     target_bits = len(dut.i_itt_target) // 2
     region = 1 << (len(dut.i_backing_target) // 2 + 1)
-    low_target = 0x1000
+    expected_target = (region if stay_in_region else 0) + 0x1000
     addi = _pack_i(imm=1, rs1=1, funct3=0, rd=1, opcode=OPC_OP_IMM)
     jalr = _pack_i(imm=0, rs1=12, funct3=0, rd=1, opcode=OPC_JALR)
     for first in (
@@ -2675,10 +2740,10 @@ async def test_slot2_indirect_target_across_pc_region_boundary(dut: Any) -> None
         _drive_if_packet(dut, first)
         _drive_if_packet(dut, _packet(region, jalr), slot2=True)
         dut.i_itt_hit.value = 2
-        dut.i_itt_target.value = (low_target >> 1) << target_bits
+        dut.i_itt_target.value = (expected_target >> 1) << target_bits
         redirect, taken, target, second = await _backing_redirect(dut)
         assert redirect and taken and second
-        assert target == low_target
+        assert target == expected_target
 
 
 @cocotb.test()

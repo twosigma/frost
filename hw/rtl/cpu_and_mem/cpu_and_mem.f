@@ -52,9 +52,12 @@ $(ROOT)/hw/rtl/cpu_top/cpu_memory_fabric.sv
 $(ROOT)/hw/rtl/cpu_top/debug_fetch_barrier.sv
 $(ROOT)/hw/rtl/cpu_top/frost_fetch_owner.sv
 $(ROOT)/hw/rtl/cpu_top/frost_hart.sv
+$(ROOT)/hw/rtl/lib/cache/frost_tag_decide.sv
+$(ROOT)/hw/rtl/lib/cache/frost_tag_controller.sv
 $(ROOT)/hw/rtl/cpu_top/frost_cluster_memory.sv
 $(ROOT)/hw/rtl/cpu_top/cpu_top.sv
 $(ROOT)/hw/rtl/soc_top/soc_axi_slave.sv
 $(ROOT)/hw/rtl/cpu_and_mem/debug/debug_store_mirror_hold.sv
+$(ROOT)/hw/rtl/soc_top/bram_window_tags.sv
 $(ROOT)/hw/rtl/soc_top/soc_top.sv
 $(ROOT)/hw/rtl/platform_top.sv

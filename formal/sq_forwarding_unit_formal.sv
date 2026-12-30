@@ -50,12 +50,17 @@ module sq_forwarding_unit_formal #(
     input logic [(DEPTH*riscv_pkg::ReorderBufferTagWidth)-1:0] sq_rob_tag_flat,
     input logic [(DEPTH*riscv_pkg::XLEN)-1:0] sq_address_flat,
     input logic [(DEPTH*2)-1:0] sq_size_flat,
-    input logic [(DEPTH*riscv_pkg::FLEN)-1:0] sq_data_fwd_flat
+    input logic [(DEPTH*riscv_pkg::ValW)-1:0] sq_data_fwd_flat,
+    // RVY capability width: the probing load is a capability load, and each
+    // entry is a capability store. Free; ignored without RVY.
+    input logic i_sq_check_cap,
+    input logic [DEPTH-1:0] sq_is_cap
 );
 
   localparam int unsigned ReorderBufferTagWidth = riscv_pkg::ReorderBufferTagWidth;
   localparam int unsigned XLEN = riscv_pkg::XLEN;
-  localparam int unsigned FLEN = riscv_pkg::FLEN;
+  // The width of a forwarded word: FLEN, or the carried value's with RVY.
+  localparam int unsigned FLEN = riscv_pkg::ValW;
   localparam int unsigned IdxWidth = $clog2(DEPTH);
 
   logic                          [IdxWidth-1:0] dut_sq_data_fwd_idx;
@@ -77,6 +82,7 @@ module sq_forwarding_unit_formal #(
       .i_sq_check_addr_c         (i_sq_check_addr_c),
       .i_sq_check_addr_d         (i_sq_check_addr_d),
       .i_sq_check_size           (i_sq_check_size),
+      .i_sq_check_cap            (i_sq_check_cap),
       .i_sq_check_rob_tag        (i_sq_check_rob_tag),
       .i_rob_head_tag            (i_rob_head_tag),
       .i_commit_valid            (i_commit_valid),
@@ -89,6 +95,7 @@ module sq_forwarding_unit_formal #(
       .sq_data_valid             (sq_data_valid),
       .sq_is_mmio                (sq_is_mmio),
       .sq_is_sc                  (sq_is_sc),
+      .sq_is_cap                 (sq_is_cap),
       .sq_is_zero                (sq_is_zero),
       .sq_is_cmo                 (sq_is_cmo),
       .sq_committed              (sq_committed),
@@ -173,6 +180,9 @@ module sq_forwarding_unit_formal #(
   logic [         7:0] ref_load_mask_comb;
   logic [IdxWidth-1:0] ref_win_idx;
   logic [         3:0] ref_conflict_count;
+  // RVY: the winner is a capability store, and its granule.
+  logic                ref_win_cap;
+  logic [    XLEN-1:4] ref_win_granule;
 
   always_comb begin
     logic [  ReorderBufferTagWidth:0] load_age;
@@ -184,6 +194,7 @@ module sq_forwarding_unit_formal #(
     logic entry_committed;
     logic entry_older;
     logic addr_match;
+    logic cap_pair, overlap, covers;
     logic [IdxWidth-1:0] slot;
 
     probe_block_addr    = i_sq_check_addr;
@@ -197,6 +208,8 @@ module sq_forwarding_unit_formal #(
     ref_win_size_bits   = '0;
     ref_win_idx         = '0;
     ref_conflict_count  = '0;
+    ref_win_cap         = 1'b0;
+    ref_win_granule     = '0;
 
     ref_load_mask_comb  = ref_byte_mask(2'(i_sq_check_size), i_sq_check_addr[2:0]);
     load_age            = {1'b0, i_sq_check_rob_tag} - {1'b0, ref_rob_head_tag_q};
@@ -212,6 +225,9 @@ module sq_forwarding_unit_formal #(
       entry_age = {1'b0, entry_tag} - {1'b0, ref_rob_head_tag_q};
       addr_match = 1'b0;
       store_mask = '0;
+      cap_pair = 1'b0;
+      overlap = 1'b0;
+      covers = 1'b0;
 
       entry_committed = sq_committed[slot] ||
                         (i_commit_valid && (entry_tag == i_commit_rob_tag)) ||
@@ -232,8 +248,19 @@ module sq_forwarding_unit_formal #(
               (entry_addr[XLEN-1:3] == i_sq_check_addr[XLEN-1:3]);
           store_mask = sq_is_zero[slot] ? 8'hff : ref_byte_mask(entry_size_bits, entry_addr[2:0]);
 
-          if (addr_match && (|(store_mask & ref_load_mask_comb))) begin
+          // RVY: when the store or the load is capability-width the two
+          // overlap exactly when they are in the same 16-byte granule, and
+          // the store covers the load only when both are capability-width.
+          cap_pair = riscv_pkg::RVY && !sq_is_zero[slot] && (sq_is_cap[slot] || i_sq_check_cap);
+          overlap = cap_pair ? (entry_addr[XLEN-1:4] == i_sq_check_addr[XLEN-1:4]) :
+              (addr_match && (|(store_mask & ref_load_mask_comb)));
+          covers = cap_pair ? (sq_is_cap[slot] && i_sq_check_cap) :
+              ((store_mask & ref_load_mask_comb) == ref_load_mask_comb);
+
+          if (overlap) begin
             ref_match          = 1'b1;
+            ref_win_cap        = riscv_pkg::RVY && sq_is_cap[slot];
+            ref_win_granule    = entry_addr[XLEN-1:4];
             ref_conflict_count = ref_conflict_count + 4'd1;
             ref_win_idx        = slot;
             ref_win_store_off  = entry_addr[2:0];
@@ -245,9 +272,14 @@ module sq_forwarding_unit_formal #(
             end
 
             if (sq_data_valid[slot] && !sq_is_mmio[slot] && !sq_is_sc[slot] && !sq_is_zero[slot] &&
-                ((store_mask & ref_load_mask_comb) == ref_load_mask_comb)) begin
+                covers) begin
               ref_can_forward = 1'b1;
               ref_data        = sq_data_fwd_flat[slot*FLEN+:FLEN] << {entry_addr[2:0], 3'b000};
+`ifdef FROST_RVY
+              // Scalar byte lanes stop at the dword boundary. Only an
+              // aligned capability transfer consumes the upper bits.
+              ref_data[FLEN-1:XLEN] = ref_win_raw_data[FLEN-1:XLEN];
+`endif
             end else begin
               ref_can_forward = 1'b0;
               ref_data        = '0;
@@ -301,6 +333,49 @@ module sq_forwarding_unit_formal #(
     if (f_past_valid && i_rst_n && $past(i_rst_n) && !$past(i_sq_check_capture_valid)) begin
       p_idle_probe_clears_outputs :
       assert (!o_sq_all_older_addrs_known && !o_sq_forward.match && !o_sq_forward.can_forward);
+    end
+  end
+
+  // RVY: the capability forwarding rule, stated on the specification's
+  // winner. A capability load is offered data only by a capability store of
+  // its own granule, so the word it takes is that store's whole granule and
+  // stored tag; whenever the youngest overlapping store is a scalar one the
+  // capability load is offered nothing. A scalar load is never offered a
+  // capability store's word.
+  if (riscv_pkg::RVY) begin : gen_rvy_cap_rule
+    logic ref_load_cap_q, ref_win_cap_q, ref_same_granule_q, ref_win_aligned_q;
+    always_ff @(posedge i_clk) begin
+      if (i_sq_check_capture_valid) begin
+        ref_load_cap_q     <= i_sq_check_cap;
+        ref_win_cap_q      <= ref_win_cap;
+        ref_same_granule_q <= ref_win_granule == i_sq_check_addr[XLEN-1:4];
+        ref_win_aligned_q  <= ref_win_store_off == 3'b000;
+      end
+    end
+    always_comb begin
+      if (i_rst_n && o_sq_forward.can_forward) begin
+        p_rvy_cap_load_takes_cap_store : assert (!ref_load_cap_q || ref_win_cap_q);
+        p_rvy_scalar_load_takes_scalar_store : assert (ref_load_cap_q || !ref_win_cap_q);
+        p_rvy_cap_forward_same_granule : assert (!ref_load_cap_q || ref_same_granule_q);
+        // An aligned capability store's word reaches the capability load whole.
+        if (ref_load_cap_q && ref_win_aligned_q) begin
+          p_rvy_cap_forward_whole_granule :
+          assert (o_sq_forward.data[riscv_pkg::YMemW-1:0] ==
+                  ref_win_raw_data_q[riscv_pkg::YMemW-1:0]);
+        end
+      end
+    end
+    always_ff @(posedge i_clk) begin
+      if (f_past_valid && i_rst_n && $past(i_rst_n)) begin
+        c_rvy_cap_forward : cover (o_sq_forward.can_forward && ref_load_cap_q);
+        c_rvy_scalar_store_blocks_cap_load :
+        cover (o_sq_forward.match && !o_sq_forward.can_forward && ref_load_cap_q &&
+               !ref_win_cap_q && $past(
+            i_sq_check_capture_valid && (ref_conflict_count >= 4'd2)
+        ));
+        c_rvy_cap_store_blocks_scalar_load :
+        cover (o_sq_forward.match && !o_sq_forward.can_forward && !ref_load_cap_q && ref_win_cap_q);
+      end
     end
   end
 

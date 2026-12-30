@@ -12,7 +12,7 @@ smtbmc boolector
 
 [script]
 # Compare every named point with arbitrary inputs and paired register state.
-read -sv -D SYNTHESIS riscv_pkg.sv csr_file.sv
+read -sv -D SYNTHESIS riscv_pkg.sv rvy_csr_caps.sv csr_file.sv
 vector: chparam -set VECTOR 1 -set VLEN 256 csr_file
 hierarchy -check -top csr_file
 script free_undefined.ys
@@ -39,7 +39,7 @@ rename -top gold
 design -stash gold
 design -reset
 read_verilog -formal +/xilinx/cells_sim.v
-read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv csr_file.sv
+read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv rvy_csr_caps.sv csr_file.sv
 vector: chparam -set VECTOR 1 -set VLEN 256 csr_file
 hierarchy -check -top csr_file
 script free_undefined.ys
@@ -95,6 +95,7 @@ prep -top prim_twin_done
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/csr/rvy_csr_caps.sv
 ../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv
 prim_twin_done.sv
 free_undefined.ys

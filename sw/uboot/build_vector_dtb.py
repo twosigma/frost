@@ -31,9 +31,14 @@ def main() -> None:
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--vlen", type=int, choices=(128, 256, 512), required=True)
+    parser.add_argument(
+        "--rvy-hybrid",
+        action="store_true",
+        help="list the extensions of the RVY hybrid design's vector build",
+    )
     args = parser.parse_args()
     try:
-        properties = dts_isa_properties(True, args.vlen)
+        properties = dts_isa_properties(True, args.vlen, rvy_hybrid=args.rvy_hybrid)
     except ValueError as error:
         parser.error(str(error))
     dts = args.source.read_text(encoding="utf-8")

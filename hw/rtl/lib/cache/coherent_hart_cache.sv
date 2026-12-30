@@ -52,9 +52,16 @@ module coherent_hart_cache #(
     input logic i_read_ready,
     output logic [2:0] o_read_id,
     output logic [63:0] o_read_data,
+    // RVY: the L1D's capability read and write ports (coherence_l1d) for
+    // LY, SY, LR.Y, SC.Y and AMOSWAP.Y.
+    output logic [63:0] o_read_hi,
+    output logic o_read_ctag,
     output logic o_read_error,
     input logic [7:0] i_write_mask,
     input logic [63:0] i_write_data,
+    input logic i_write_cap = 1'b0,
+    input logic [63:0] i_write_hi = '0,
+    input logic i_write_ctag = 1'b0,
     input logic i_write_atomic,
     input logic i_write_sc,
     // A cbo.zero of the 64-byte block (see coherence_l1d).
@@ -115,28 +122,28 @@ module coherent_hart_cache #(
     output logic o_cmo_done,
     output logic o_d_valid,
     input logic i_d_ready,
-    output logic [ADDR_WIDTH+311:0] o_d,
+    output logic [ADDR_WIDTH+coherence_pkg::ChDBits-1:0] o_d,
     input logic i_p_valid,
     output logic o_p_ready,
-    input logic [ADDR_WIDTH+29:0] i_p,
+    input logic [ADDR_WIDTH+coherence_pkg::ChPBits-1:0] i_p,
     output logic o_r_valid,
     input logic i_r_ready,
-    output logic [ADDR_WIDTH+274:0] o_r,
+    output logic [ADDR_WIDTH+coherence_pkg::ChRBits-1:0] o_r,
     output logic o_w_valid,
     input logic i_w_ready,
-    output logic [ADDR_WIDTH+259:0] o_w,
+    output logic [ADDR_WIDTH+coherence_pkg::ChWBits-1:0] o_w,
     input logic i_wa_valid,
     output logic o_wa_ready,
-    input logic [ADDR_WIDTH+10:0] i_wa,
+    input logic [ADDR_WIDTH+coherence_pkg::ChWaBits-1:0] i_wa,
     input logic i_g_valid,
     output logic o_g_ready,
-    input logic [ADDR_WIDTH+274:0] i_g,
+    input logic [ADDR_WIDTH+coherence_pkg::ChGBits-1:0] i_g,
     output logic o_c_valid,
     input logic i_c_ready,
-    output logic [ADDR_WIDTH+17:0] o_c,
+    output logic [ADDR_WIDTH+coherence_pkg::ChCBits-1:0] o_c,
     input logic i_u_valid,
     output logic o_u_ready,
-    input logic [ADDR_WIDTH+14:0] i_u,
+    input logic [ADDR_WIDTH+coherence_pkg::ChUBits-1:0] i_u,
     input logic i_iup_req_valid,
     output logic o_iup_req_ready,
     input logic [ADDR_WIDTH-1:0] i_iup_req_addr,
@@ -203,9 +210,9 @@ module coherent_hart_cache #(
   logic [Ports-1:0] d_valid, d_ready, c_valid, c_ready;
   logic [3:0] g_ready, u_ready;
   // Per-requester packets are plain vectors, read whole by the arbiters.
-  logic [Ports-1:0][ADDR_WIDTH+311:0] demand;
+  logic [Ports-1:0][ADDR_WIDTH+coherence_pkg::ChDBits-1:0] demand;
   coh_g_t grant;
-  logic [Ports-1:0][ADDR_WIDTH+17:0] completion;
+  logic [Ports-1:0][ADDR_WIDTH+coherence_pkg::ChCBits-1:0] completion;
   coh_u_t release_message;
   logic l1d_fatal, l1i_fatal;
   logic [ADDR_WIDTH-1:0] l1d_fatal_addr, l1i_fatal_addr;
@@ -269,7 +276,7 @@ module coherent_hart_cache #(
   assign o_u_ready = u_ready[release_message.q[6:5]];
   // Each C source holds its offer from SendC or Complete until acceptance.
   coherence_d_arbiter #(
-      .WIDTH(ADDR_WIDTH + 18),
+      .WIDTH(ADDR_WIDTH + coherence_pkg::ChCBits),
       .PORTS(Ports),
       .HOLD_VALID(1)
   ) completions (
@@ -285,7 +292,7 @@ module coherent_hart_cache #(
   );
   // Each D source holds its offer from Demand or SendD until acceptance.
   coherence_d_arbiter #(
-      .WIDTH((ADDR_WIDTH + 312)),
+      .WIDTH((ADDR_WIDTH + coherence_pkg::ChDBits)),
       .PORTS(Ports),
       .HOLD_VALID(1),
       .BYPASS_IDLE(1)
@@ -331,9 +338,14 @@ module coherent_hart_cache #(
       .i_read_ready(i_read_ready),
       .o_read_id(o_read_id),
       .o_read_data(o_read_data),
+      .o_read_hi(o_read_hi),
+      .o_read_ctag(o_read_ctag),
       .o_read_error(o_read_error),
       .i_write_mask(i_write_mask),
       .i_write_data(i_write_data),
+      .i_write_cap(i_write_cap),
+      .i_write_hi(i_write_hi),
+      .i_write_ctag(i_write_ctag),
       .i_write_atomic(i_write_atomic),
       .i_write_sc(i_write_sc),
       .i_write_zero(i_write_zero),

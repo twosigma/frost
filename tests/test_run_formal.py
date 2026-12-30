@@ -419,6 +419,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("wfi_commit_guard", "step_issue_prove"): 120,
     ("cdb_live_value_restore", "prove"): 90,
     ("cdb_live_value_restore", "cover"): 90,
+    ("cdb_live_value_restore", "valw_prove"): 90,
     ("fp_pipe_lzc", "prove"): 90,
     ("fp_pipe_lzc", "cover"): 90,
     ("issue_lane_tag_bit", "prove"): 90,
@@ -476,6 +477,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("lq_capture", "coh_lq_capture8_xilinx_prove"): 120,
     ("lq_capture", "coh_lq_capture_checked_prove"): 120,
     ("lq_capture", "coh_lq_capture_probe_prove"): 120,
+    ("lq_capture", "rvy_prove"): 120,
     ("lq_capture", "coh_lq_capture16_prove"): 360,
     ("lq_capture", "coh_lq_capture_no_forward_prove"): 120,
     ("lq_capture", "coh_lq_capture_no_l0_prove"): 120,
@@ -1167,6 +1169,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_home", "coh_home_control4_ultra_fast_bmc"): 1560,
     ("coherence_home", "coh_home_control4_ultra_fast_prove"): 1800,
     ("coherence_home", "coh_home_control4_ultra_fast_cover"): 2100,
+    ("coherence_home", "coh_home_line64_prove"): 3600,
     ("coherence_home", "coh_home_control_fast_d_bmc"): 3420,
     ("coherence_home", "coh_home_control_ultra_fast_d_bmc"): 1500,
     ("coherence_home", "coh_home_control64_fast_d_bmc"): 3600,
@@ -1193,6 +1196,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("csr_file", "vector_presat_bmc"): 600,
     ("csr_file", "vector_rmw_prove"): 600,
     ("store_wbuf", "bmc_deep"): 15600,
+    ("store_wbuf", "rvy_bmc"): 4860,
     ("store_wbuf_claim", "claim_bmc_d8"): 120,
     ("store_wbuf_claim", "claim_cover_d8"): 90,
     ("vec_hold_reuse", "vhold_sq_bmc_d11"): 360,
@@ -1318,6 +1322,10 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d", "coh_l1d_stream_snapshot_hold_prove"): 300,
     ("coherence_l1d", "coh_l1d_stream_store_prove"): 720,
     ("coherence_l1d", "coh_l1d_stream_data_prove"): 600,
+    ("coherence_array", "coh_array_rvy_port_bmc"): 3300,
+    ("frost_tag_controller_open", "tagctl_open_wide_e2e_prove"): 2640,
+    ("frost_tag_controller_open", "tagctl_open_r8_e2e_prove"): 3360,
+    ("frost_tag_controller_open", "tagctl_open_full_prove"): 2820,
     ("coherence_array_equiv", "coh_array_equiv4_bimodal_bmc"): 1920,
     ("coherence_array_equiv", "coh_array_equiv4_bimodal_promote_bmc"): 2460,
     ("coherence_array_equiv", "coh_array_equiv4_bimodal_promote_cover"): 1800,
@@ -1621,6 +1629,25 @@ class FormalTarget:
 # Store and cache boundaries and packet use. These checks run only with an explicit --target.
 LOCAL_FORMAL_TARGETS.extend(
     [
+        FormalTarget(
+            "frost_tag_controller_open.sby",
+            "RVY tag controller under rIC3: the end-to-end read check and the three-slot "
+            "end-to-end response bound without a bound (fixed-priority fairness at larger "
+            "slot counts is not proved), and the safety set at the shipped tag-line width",
+            tasks=(
+                "tagctl_open_e2e_prove",
+                "tagctl_open_fair_e2e_prove",
+                "tagctl_open_joint_prove",
+                "tagctl_open_wide_prove",
+                "tagctl_open_wide_e2e_prove",
+                "tagctl_open_r8_prove",
+                "tagctl_open_r8_e2e_prove",
+                "tagctl_open_r16_prove",
+                "tagctl_open_r32_prove",
+                "tagctl_open_r64_prove",
+                "tagctl_open_full_prove",
+            ),
+        ),
         FormalTarget(
             "vec_fp_roll_lanes.sby",
             "FP lane acceptance, latency and ordered returns",
@@ -2376,7 +2403,15 @@ FORMAL_TARGETS = [
     FormalTarget(
         "coherence_store_buffer.sby",
         "Eight combining records preserve byte order, bounded contributors, launch credit and acknowledgement.",
-        tasks=("prove", "cover", "store_saturation_bmc", "store_saturation_cover"),
+        tasks=(
+            "prove",
+            "cover",
+            "store_saturation_bmc",
+            "store_saturation_cover",
+            "rvy_prove",
+            "rvy_cover",
+            "rvy_mutant_cover",
+        ),
     ),
     FormalTarget(
         "coherent_hart_cache_production.sby",
@@ -2452,8 +2487,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "cdb_live_value_restore.sby",
-        "Both CDB lanes restore live ALU results or preserve tree data at five widths",
-        tasks=("prove", "cover"),
+        "Both CDB lanes restore live ALU results or preserve tree data through RVY ValW",
+        tasks=("prove", "cover", "valw_prove"),
     ),
     FormalTarget(
         "fp_pipe_lzc.sby",
@@ -2534,12 +2569,13 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "coherent_rs_payload.sby",
-        "Coherent second-issue payload equals two-write banked storage.",
+        "Coherent second-issue payload equals two-write banked storage through RVY ValW.",
         tasks=(
             "coh_rs_payload4_prove",
             "coh_rs_payload8_prove",
             "coh_rs_payload16_prove",
             "coh_rs_payload_wide_prove",
+            "valw_prove",
         ),
     ),
     FormalTarget(
@@ -2629,6 +2665,8 @@ FORMAL_TARGETS = [
         tasks=(
             "coh_read_capture_prove",
             "coh_read_capture_stream_prove",
+            "coh_read_cap_capture_prove",
+            "coh_read_cap_capture_stream_prove",
             "coh_idle_select_prove",
             "coh_idle_select_stream_prove",
             "coh_idle_phase_prove",
@@ -3017,6 +3055,9 @@ FORMAL_TARGETS = [
             "coh_l1d_local_hold_bmc",
             "coh_l1d_local_control_bmc",
             "coh_l1d_local_ways_prove",
+            "coh_l1d_ycap_wtag_prove",
+            "coh_l1d_ycap_local_bmc",
+            "coh_l1d_ycap_local_cover",
             "coh_l1d_cover",
             "coh_l1d_path_cover",
             "coh_l1d_conf1_cover",
@@ -3114,6 +3155,8 @@ FORMAL_TARGETS = [
             "coh_completions_fast_cover",
             "coh_completions_fast_late_cover",
             "coh_if_pair_cover",
+            "coh_completions_rvy_prove",
+            "coh_completions_rvy_cover",
         ),
     ),
     FormalTarget(
@@ -3154,6 +3197,7 @@ FORMAL_TARGETS = [
             "coh_home_control4_ultra_fast_bmc",
             "coh_home_control4_ultra_fast_prove",
             "coh_home_control4_ultra_fast_cover",
+            "coh_home_line64_prove",
             "coh_home_control_fast_d_bmc",
             "coh_home_control_ultra_fast_d_bmc",
             "coh_home_control64_fast_d_bmc",
@@ -3218,6 +3262,10 @@ FORMAL_TARGETS = [
             "coh_home_engine_prove",
             "coh_home_engine64_prove",
             "coh_home_engine_cover",
+            "coh_home_engine_rvy_prove",
+            "coh_home_engine64_rvy_prove",
+            "coh_home_engine_rvy_cover",
+            "coh_home_engine_rvy_mutant_cover",
         ),
     ),
     FormalTarget(
@@ -3235,6 +3283,11 @@ FORMAL_TARGETS = [
             "coh_home_array_uram4_byte31_cover",
             "coh_home_array_uram4_byte32_cover",
             "coh_home_array_uram4_byte63_cover",
+            "coh_home_array_rvy_prove",
+            "coh_home_array_rvy_uram_byte0_prove",
+            "coh_home_array_rvy_uram_byte40_prove",
+            "coh_home_array_rvy_cover",
+            "coh_home_array_rvy_mutant_cover",
         ),
     ),
     FormalTarget(
@@ -3285,6 +3338,9 @@ FORMAL_TARGETS = [
             "coh_array4_port_cover",
             "coh_array4_snapshot_cover",
             "coh_array4_uram_snapshot_cover",
+            "coh_array_rvy_bmc",
+            "coh_array_rvy_uram_bmc",
+            "coh_array_rvy_port_bmc",
         ),
     ),
     FormalTarget(
@@ -3503,8 +3559,9 @@ FORMAL_TARGETS = [
     FormalTarget(
         "store_wbuf_exclusion.sby",
         "The write buffer's beat sets or its veto name every buffered store that "
-        "conflicts with a load and has left the store queue, by unbounded induction",
-        tasks=("prove", "cover"),
+        "conflicts with a load and has left the store queue, by unbounded induction. "
+        "The hybrid tasks check both dwords of capability loads and stores",
+        tasks=("prove", "cover", "rvy_hybrid_prove", "rvy_hybrid_cover"),
     ),
     FormalTarget(
         "store_wbuf_claim.sby",
@@ -3516,8 +3573,19 @@ FORMAL_TARGETS = [
         "Post-commit write buffer: no lost store, per-byte drain order, exact forwarding, "
         "absorption-cycle matching, pending coverage, delayed in-order completions, "
         "SQ cursor priority and the L1D credit contract; the load verdict and L0 fill veto "
-        "from any state",
-        tasks=("bmc", "bmc_deep", "cover", "scan_bmc", "scan_cover"),
+        "from any state; with RVY, the capability lanes keep each granule's tag and "
+        "forward whole capabilities, and each buffered byte and mask follows the strobes",
+        tasks=(
+            "bmc",
+            "bmc_deep",
+            "cover",
+            "scan_bmc",
+            "scan_cover",
+            "rvy_bmc",
+            "rvy_cover",
+            "rvy_scan_bmc",
+            "rvy_scan_cover",
+        ),
     ),
     FormalTarget(
         "sq_next_same.sby",
@@ -3654,12 +3722,14 @@ FORMAL_TARGETS = [
     FormalTarget(
         "lq_capture.sby",
         "Capture choices, clear outputs, completion validity, bypass eligibility, entry release and staged "
-        "next state match the reference for arbitrary current state with checked or unchecked store strobes.",
+        "next state match the reference for arbitrary current state with checked or unchecked store strobes. "
+        "The RVY probe case checks the whole sector for capability loads.",
         tasks=(
             "coh_lq_capture4_prove",
             "coh_lq_capture8_prove",
             "coh_lq_capture_checked_prove",
             "coh_lq_capture_probe_prove",
+            "rvy_prove",
             "coh_lq_capture16_prove",
             "coh_lq_capture_no_forward_prove",
             "coh_lq_capture_no_l0_prove",
@@ -3723,6 +3793,68 @@ FORMAL_TARGETS = [
         tasks=("bmc", "bmc_mshr8"),
     ),
     FormalTarget(
+        "cache_tag_merge.sby",
+        "Per-16-byte capability-tag merging matches the byte-strobe reference",
+        tasks=("bmc", "bmc64", "bmc16", "mutant_cover"),
+    ),
+    FormalTarget(
+        "cpu_axi_master_tags.sby",
+        "RVY external tag boundary: a W beat carries its request's data and tags, a "
+        "response its R beat's, and tags only for an OKAY read of a tag-carrying ID",
+        tasks=("prove", "bmc", "cover", "mutant_cover"),
+    ),
+    FormalTarget(
+        "rvy_fabric_drain.sby",
+        "Within 72 frames, after 56 reset-free cycles the model requires a fetch "
+        "response on ID 0. It uses independent two-cycle stall limits and selects "
+        "any eligible read ID.",
+        tasks=("prove", "bmc", "cover", "mutant_cover"),
+    ),
+    FormalTarget(
+        "frost_tag_controller.sby",
+        "Tiny PDR proves joint safety. Between resets the 153-cycle timer assumes "
+        "immediate readiness and next-cycle memory service on three slots. No "
+        "release bound is proved for larger configurations. CI checks the last tag, "
+        "a data bit and exact error directly by BMC at depths 28, 18 and 16 on "
+        "tiny, full and line64. The unbounded end-to-end tasks require local rIC3.",
+        tasks=(
+            "tagctl_prove",
+            "tagctl_bmc",
+            "tagctl_fair_prove",
+            "tagctl_bound_prove",
+            "tagctl_fair_bmc",
+            "tagctl_full_bmc",
+            "tagctl_line64_bmc",
+            "tagctl_cover",
+            "tagctl_wide_cover",
+            "tagctl_mutant_drop_cover",
+            "tagctl_mutant_keep_cover",
+            "tagctl_mutant_lose_cover",
+            "tagctl_mutant_fold_cover",
+            "tagctl_mutant_miss_cover",
+            "tagctl_mutant_fresh_cover",
+        ),
+    ),
+    FormalTarget(
+        "bram_window_tags.sby",
+        "RVY tags of the uncached BRAM window: a row returns the last tag written, "
+        "a clear wins its row and a sweep precedes done",
+        tasks=("bram_tags_prove", "bram_tags_bmc", "bram_tags_cover"),
+    ),
+    FormalTarget(
+        "rvy_tag_table_pma.sby",
+        "The PMA map with and without an RVY tag table: cached memory ends at the "
+        "table, no PMA check passes inside it, and the Svpbmt alias and the "
+        "store-issue page decoder follow the same limit",
+        tasks=(
+            "bmc_rvy_table_1g",
+            "bmc_rvy_table_2g",
+            "bmc_rvy_ext_1g",
+            "bmc_no_rvy_1g",
+            "bmc_no_rvy_2g",
+        ),
+    ),
+    FormalTarget(
         "cache_way_choice.sby",
         "A completing allocation avoids the owned-way mask, the factored completion "
         "matches its reference, a touched way is not the next victim, and the "
@@ -3763,7 +3895,7 @@ FORMAL_TARGETS = [
         "lq_sq_exclusion.sby",
         "Live SQ dependencies, buffered beats and byte disjointness across Sv39 aliases "
         "and slot reuse",
-        tasks=("prove", "cover"),
+        tasks=("prove", "cover", "rvy_hybrid_prove", "rvy_hybrid_cover"),
     ),
     FormalTarget(
         "lq_sq_commit_window.sby",
@@ -3940,8 +4072,10 @@ FORMAL_TARGETS = [
         "rvc_predecode.sby",
         "RV64C/Zcb/Zcmop expansion and sources match every parcel, MOPs permit pairing, "
         "compressed direct jumps expand to legal JAL x0, and both halves match the "
-        "control, branch and slot-2 start predicates",
-        tasks=("bmc",),
+        "control, branch and slot-2 start predicates; the same for the RV64Y "
+        "capability-mode expansion of an RVY build, and in either pointer mode of a "
+        "Zyhybrid build",
+        tasks=("bmc", "rvy_bmc", "rvy_nop_bmc", "rvy_hybrid_bmc", "rvy_hybrid_nop_bmc"),
     ),
     FormalTarget(
         "dispatch_admission.sby",
@@ -3958,8 +4092,260 @@ FORMAL_TARGETS = [
     FormalTarget(
         "instr_operand_classifier.sby",
         "Direct instruction operand classes match operation decoding and fault "
-        "overrides, without and with the vector floating-point decode",
-        tasks=("bmc", "vector_bmc"),
+        "overrides, without and with the vector floating-point decode, and with "
+        "the RVY capability operations",
+        tasks=("bmc", "vector_bmc", "rvy_bmc", "rvy_hybrid_bmc"),
+    ),
+    FormalTarget(
+        "rvy_slot2_class.sby",
+        "The fetch predecode never offers an instruction that dispatch refuses "
+        "behind a branch, as native or 16-bit code, without and with the vector "
+        "unit, in an RVY build, and in either pointer mode of a Zyhybrid build",
+        tasks=("bmc", "vector_bmc", "rvy_bmc", "rvy_hybrid_bmc"),
+    ),
+    FormalTarget(
+        "rvy_bounds_equiv.sby",
+        "RVY capability value, derived fields and bounds decode equal the "
+        "specification's decode and integrity check for every capability",
+        tasks=("bmc", "hybrid_bmc"),
+    ),
+    FormalTarget(
+        "rvy_sail_ref.sby",
+        "CI proves the three SMT helper groups and covers repeated fixed YPERMR "
+        "and hybrid YMODER. The subset proof and unit BMC and proofs are local.",
+        tasks=(
+            "sail_bounds_smt_prove",
+            "sail_perms_smt_prove",
+            "sail_setbounds_smt_prove",
+            "sail_cu_g3_cover",
+        ),
+        local_tasks=(
+            "sail_bounds_kind_prove",
+            "sail_perms_kind_prove",
+            "sail_setbounds_kind_prove",
+            "sail_subset_kind_prove",
+            "sail_cu_g3_bmc",
+            "sail_cu_g3_prove",
+        ),
+    ),
+    FormalTarget(
+        "rvy_sail_ref_hybrid.sby",
+        "CI proves the three SMT helper groups and covers repeated fixed YPERMR "
+        "and hybrid YMODER. The subset proof and unit BMC and proofs are local.",
+        tasks=(
+            "sail_bounds_smt_prove",
+            "sail_perms_smt_prove",
+            "sail_setbounds_smt_prove",
+            "sail_cu_g3_cover",
+            "sail_cu_g6_cover",
+        ),
+        local_tasks=(
+            "sail_bounds_kind_prove",
+            "sail_perms_kind_prove",
+            "sail_setbounds_kind_prove",
+            "sail_subset_kind_prove",
+            "sail_cu_g3_bmc",
+            "sail_cu_g3_prove",
+            "sail_cu_g6_bmc",
+            "sail_cu_g6_prove",
+        ),
+    ),
+    FormalTarget(
+        "rvy_cap_unit_pipe.sby",
+        "Pipeline BMC checks eight frames with consistent derived bits, malformed "
+        "or E=0/52 operands and lengths below 8192 for YBNDSW, YBNDSRW and YAMASK. "
+        "The covers record a hold and distinct completions, or a younger kill and "
+        "a watched completion.",
+        tasks=("bmc", "cover", "hybrid_bmc", "hybrid_cover"),
+    ),
+    FormalTarget(
+        "rvy_cap_equiv.sby",
+        "RVY permission, bounds-encode, subset, load and store helpers and the "
+        "Representable Range checks equal the specification for every input. "
+        "Representable vector endpoints imply a representable mode-bit address",
+        tasks=(
+            "perm",
+            "perm_hybrid",
+            "setb",
+            "subset",
+            "ldst",
+            "rep_inc_malformed",
+            "rep_inc_e0_6",
+            "rep_inc_e7_13",
+            "rep_inc_e14_20",
+            "rep_inc_e21_27",
+            "rep_inc_e28_34",
+            "rep_inc_e35_41",
+            "rep_inc_e42_48",
+            "rep_inc_e49_52",
+            "rep_set_malformed",
+            "rep_set_e0_6",
+            "rep_set_e7_13",
+            "rep_set_e14_20",
+            "rep_set_e21_27",
+            "rep_set_e28_34",
+            "rep_set_e35_41",
+            "rep_set_e42_48",
+            "rep_set_e49_52",
+        ),
+    ),
+    FormalTarget(
+        "rvy_access_equiv.sby",
+        "RVY data authority: the access check of every 1- to 16-byte data access and "
+        "of every cache-block operation's 64-byte block equals a transcription of "
+        "the Sail's ext_data_get_addr with the specification's invalid-address rule, "
+        "and so does its issue form relative to the authority's address, which also "
+        "equals the decode-then-compare form for every authority value; a range up to "
+        "512 bytes checked by its first and last byte equals it too, and passes for "
+        "each of its parts",
+        tasks=(
+            "access_data_bmc",
+            "access_cbo_bmc",
+            "cover",
+            "rel_data_bmc",
+            "rel_cbo_bmc",
+            "rel_old_data_bmc",
+            "rel_old_cbo_bmc",
+            "rel_cover",
+            "span_range_bmc",
+            "span_part_bmc",
+            "span_cover",
+        ),
+    ),
+    FormalTarget(
+        "mem_auth_boundary.sby",
+        "Depth-3 BMC checks the range verdict, SQ gates, completion, bare store "
+        "fault, LQ fault fields and DMMU refusal in purecap at 1/2/128 GiB and "
+        "hybrid at 1 GiB. The boundary assumes the bounds request matches src1. "
+        "The station proof establishes this after the first payload load. A staged "
+        "packet after reset satisfies that condition.",
+        tasks=(
+            "bmc",
+            "cover",
+            "bmc_ddr31",
+            "bmc_ddr37",
+            "hybrid_bmc",
+            "hybrid_cover",
+        ),
+    ),
+    FormalTarget(
+        "lq_parked_fault.sby",
+        "Load queue: a staged access with a parked fault (a translation fault or an "
+        "RVY authority refusal) reads nothing and completes only with its exception. "
+        "Check the RVY release and replacement decisions during a store drain",
+        tasks=("prove", "prove_forward", "prove_probe_launch", "rvy_prove"),
+    ),
+    FormalTarget(
+        "rvy_fetch_check.sby",
+        "RVY partner fetch checks match the direct PCC check after either first "
+        "instruction length and on predicted targets. History selection matches the "
+        "registered packet through stalls and flushes",
+        tasks=("prove", "cover", "hybrid_prove", "hybrid_cover"),
+    ),
+    FormalTarget(
+        "rvy_inf_equiv.sby",
+        "RVY infinite bounds: the capability CSRs' E == 52 test equals base 0 and "
+        "top at least 2^64 for every capability passing integrity",
+        tasks=("bmc", "cover"),
+    ),
+    FormalTarget(
+        "rvy_csr_caps.sby",
+        "RVY capability CSRs stay well formed from reset, an odd write to mepc, "
+        "sepc or dpc clears the capability tag, the trap vectors hold no sealed or "
+        "unrepresentable capability, and the debug root reads the Infinite capability; "
+        "with Zyhybrid, in Integer Pointer Mode the widened CSRs are accessed at XLEN",
+        tasks=("bmc", "cover", "hybrid_bmc", "hybrid_cover"),
+    ),
+    FormalTarget(
+        "rvy_mem_bounds.sby",
+        "RVY memory bounds requests follow src1 through issue, stalls and refills. "
+        "The full reference bounds agree for all packed authorities",
+        tasks=("prove", "cover", "hybrid_prove", "hybrid_cover"),
+    ),
+    FormalTarget(
+        "rvy_rs_shift.sby",
+        "RVY primary shift amount matches the issued immediate or register "
+        "through bypass, backpressure and refill. Address preparation follows "
+        "the shared opcode on both ports. Free rows accept the correct packet "
+        "and occupied rows retain every payload bit",
+        tasks=("prove", "cover", "hybrid_prove", "hybrid_cover"),
+    ),
+    FormalTarget(
+        "rvy_trap_entry.sby",
+        "RVY debug park agrees with the full trap arbiter in every state. "
+        "Checks both capability modes and all entry enables without assumptions",
+        tasks=("prove", "hybrid_prove"),
+    ),
+    FormalTarget(
+        "rvy_pcc.sby",
+        "RVY PCC: it changes only at a trap, xRET, Debug Mode or committing capability "
+        "JALR install, each install writes what the Sail writes, the head's JALR side "
+        "RAM entry is the last written for its tag, and the PCC stays well formed with "
+        "matching fetch-check operands in Capability Pointer Mode; with Zyhybrid a "
+        "committing YMODESW sets P alone and the mode follows the PCC and Y enable",
+        tasks=("bmc", "cover", "hybrid_bmc", "hybrid_cover"),
+    ),
+    FormalTarget(
+        "csr_file_rvy.sby",
+        "CSR state transitions with RVY: the csr_file properties on the RVY build, "
+        "the read-only Y bits of menvcfg and senvcfg, senvcfg.PMM read-only zero, "
+        "and scalar reads of the CSRs that are not capabilities; with Zyhybrid, "
+        "the stored Y bits and pointer masking in Integer Pointer Mode only",
+        tasks=("bmc", "cover", "hybrid_bmc", "hybrid_cover"),
+    ),
+    FormalTarget(
+        "vec_head_rvy.sby",
+        "Vector head with RVY: nothing leaves for memory or translation that the "
+        "authorising capability does not allow, on every path, tiles and stride spans "
+        "included, and for every active element; a refused element or segment raises "
+        "exactly its CHERI fault and uses no translation, and a head mismatch holds "
+        "a started run in the capability check's states",
+        tasks=(
+            "prove",
+            "prove_v256",
+            "prove_v512",
+            "cover",
+            "tile_cover",
+            "translated_cover",
+            "fault_cover",
+            "hybrid_prove",
+            "hybrid_prove_v256",
+            "hybrid_prove_v512",
+            "hybrid_cover",
+            "hybrid_translated_cover",
+            "hybrid_fault_cover",
+            "run_hold_prove",
+            "hybrid_run_hold_prove",
+        ),
+    ),
+    FormalTarget(
+        "debug_module_rvy.sby",
+        "Debug module with RVY: the capability tag offered to the hart through ddata "
+        "is never set on a malformed value, outside the debug root, or by a transfer "
+        "that carries no tag",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "mmu_rvy.sby",
+        "MMU with RVY: the capability field of the PTE in the walker (reserved "
+        "bits by YRGE, leaf payload, the marked A=0 refusal), in the data TLB and "
+        "the second-level TLB, and the data MMU's leaf result (causes 35 and 36, "
+        "the tag clear) follow the translation order through misalignment, and "
+        "the physical map is checked before a stale read generation. A clean "
+        "capability atomic always reaches cached memory. The physical and "
+        "virtual addresses in S2 belong to the same operation. A refusal "
+        "blocks the walk and S2 clears tags exactly as the selected leaf requires",
+        tasks=(
+            "ptw_bmc",
+            "ptw_cover",
+            "tlb_bmc",
+            "tlb_cover",
+            "l2tlb_bmc",
+            "l2tlb_cover",
+            "dmmu_leaf_bmc",
+            "dmmu_capture_prove",
+            "dmmu_capture_cover",
+        ),
     ),
     FormalTarget(
         "decoded_bundle_queue.sby",
@@ -4511,6 +4897,8 @@ FORMAL_TARGETS = [
             "prove_alignment_direct_cl2",
             "cover_cl2",
             "cover_direct_cl2",
+            "prove_rvy",
+            "cover_rvy",
             "prove_mulw2",
             "prove_alignment_mulw2",
             "prove_direct_mulw2",
@@ -4668,7 +5056,9 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "reorder_buffer.sby",
-        "In-order ROB commit and instruction serialization",
+        "In-order ROB commit and instruction serialization; a retiring CSR was "
+        "the head with the same address, op and value in the cycle before",
+        tasks=("bmc", "cover", "csr_head_bmc"),
     ),
     FormalTarget(
         "rob_retire_successor.sby",
@@ -4788,8 +5178,16 @@ FORMAL_TARGETS = [
         "pointer_masking.sby",
         "Ssnpm: the MEM_RS base transform gives the Sv39 canonical check, the Bare PMA "
         "decodes, xtval and misaligned assist the ignore transformation's result "
-        "across DDR apertures, and senvcfg.PMM is WARL",
-        tasks=("bmc", "bmc_ddr31", "bmc_ddr36", "bmc_ddr37"),
+        "across DDR apertures, and senvcfg.PMM is WARL; with Zyhybrid, the ddc check "
+        "is that of the exact transformed address",
+        tasks=(
+            "bmc",
+            "bmc_ddr31",
+            "bmc_ddr36",
+            "bmc_ddr37",
+            "hybrid_bmc",
+            "hybrid_cover",
+        ),
     ),
     FormalTarget(
         "pm_mode_select.sby",
@@ -4885,12 +5283,14 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "rob_link_value_ram.sby",
-        "Shared ROB link RAM matches reference reads under single-branch allocation",
+        "Shared ROB link RAM matches reference reads under single-branch allocation "
+        "including pending RVY links, tags and CDB values on both read paths",
         tasks=(
             "prove_bin",
             "prove_oh",
             "prove_narrow_bin",
             "prove_narrow_oh",
+            "valw_prove",
             "bmc_free_bin",
             "bmc_free_oh",
             "bmc_free_small_bin",
@@ -5212,9 +5612,10 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "store_queue.sby",
-        "Store-queue capacity, forwarding, and committed-write preservation",
+        "Store-queue capacity, forwarding, capability writes and committed-write preservation",
         tasks=(
             "bmc",
+            "rvy_bmc",
             "cover",
             "bmc_cover",
             "bmc_trusted",
@@ -5242,6 +5643,7 @@ FORMAL_TARGETS = [
         "lq_l0_store_update.sby",
         "Every L0 hit of a cached dword returns its newest value while cached stores "
         "update the L0 before the L1D installs them, across coherent cuts and external writes",
+        tasks=("bmc", "cover", "rvy_hybrid_bmc", "rvy_hybrid_cover"),
     ),
     FormalTarget(
         "backing_btb.sby",
@@ -5452,8 +5854,9 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "immu_page_offset.sby",
-        "Both fetch keys preserve page offsets, context, fault verdicts and crossing windows",
-        tasks=("bmc", "prove", "cover"),
+        "Both fetch keys preserve page offsets, context, fault verdicts and crossing windows. "
+        "In both RVY builds the cached output matches a decode of the physical address",
+        tasks=("bmc", "prove", "cover", "rvy_prove", "hybrid_prove"),
     ),
     FormalTarget(
         "immu_memo.sby",
@@ -6194,7 +6597,7 @@ FORMAL_TARGETS = [
         "sq_forwarding_unit.sby",
         "Store-queue forwarding at eight and sixteen entries: byte merge, CMO/MMIO/SC blocks, "
         "ring-order priority and tree equivalence at the core depth.",
-        tasks=("prove", "prove_cpu", "cover", "tree_equiv"),
+        tasks=("prove", "prove_cpu", "cover", "tree_equiv", "rvy_prove", "rvy_cover"),
     ),
     FormalTarget(
         "axi_cdc.sby",
@@ -8680,6 +9083,18 @@ SBY_TASKS = [
     ),
     ("coh_l1d_local_ways_prove", "Local ownership with multiple ways by induction."),
     (
+        "coh_l1d_ycap_wtag_prove",
+        "RVY: an atomic tags only a granule it writes whole and keeps its row's other tag.",
+    ),
+    (
+        "coh_l1d_ycap_local_bmc",
+        "RVY: a capability atomic's tags in the local image and a later probe.",
+    ),
+    (
+        "coh_l1d_ycap_local_cover",
+        "RVY: a capability atomic merges a tag and a probe returns it.",
+    ),
+    (
         "coh_l1d_local_owned_prove",
         "A failed read stays owned until its ready flag sets, by induction.",
     ),
@@ -9378,6 +9793,16 @@ SBY_TASKS = [
     ("coh_home_engine_prove", "Resident image values and held service payloads."),
     ("coh_home_engine64_prove", "Sector image values in a two-sector resident line."),
     ("coh_home_engine_cover", "Coincident dirty reply/data and failed SC completion."),
+    (
+        "coh_home_engine_rvy_prove",
+        "RVY: a DMA write tags only granules it wholly writes.",
+    ),
+    ("coh_home_engine64_rvy_prove", "RVY: the same in a two-sector resident line."),
+    ("coh_home_engine_rvy_cover", "RVY: a whole-granule DMA write sets its tag."),
+    (
+        "coh_home_engine_rvy_mutant_cover",
+        "RVY: a first-strobe merge tags a partial granule.",
+    ),
     ("coh_dma_ingress_prove", "DMA credits, payloads, and identity conservation."),
     ("coh_dma_ingress_cover", "Full DMA admission and delayed error completion."),
     (
@@ -9493,6 +9918,7 @@ SBY_TASKS = [
     ("coh_rs_payload8_prove", "Coherent payload storage equality at eight entries."),
     ("coh_rs_payload16_prove", "Coherent payload storage equality at sixteen entries."),
     ("coh_rs_payload_wide_prove", "Coherent payload storage equality at 125 bits."),
+    ("valw_prove", "Prove storage equality with full 154-bit RVY register values."),
     (
         "coh_rs_control_prove",
         "Coherent allocation masks and issue, immediate, shift and count controls with three sources.",
@@ -9567,6 +9993,14 @@ SBY_TASKS = [
         "Read data capture for both endpoint-zero install classes.",
     ),
     ("coh_read_capture_stream_prove", "Read data capture with stream endpoints."),
+    (
+        "coh_read_cap_capture_prove",
+        "RVY: read capture of the other dword and capability tag with its data.",
+    ),
+    (
+        "coh_read_cap_capture_stream_prove",
+        "RVY: the same capture with stream endpoints.",
+    ),
     ("coh_idle_select_prove", "Idle phase and operation selection with one endpoint."),
     (
         "coh_idle_select_stream_prove",
@@ -10041,6 +10475,20 @@ SBY_TASKS = [
         "coh_home_array_uram_cover",
         "Four-way UltraRAM ports operate concurrently and reach a kept parallel read.",
     ),
+    ("coh_home_array_rvy_prove", "RVY: L2 ports preserve a watched granule tag."),
+    (
+        "coh_home_array_rvy_uram_byte0_prove",
+        "RVY: UltraRAM L2 keeps the tag of granule 0.",
+    ),
+    (
+        "coh_home_array_rvy_uram_byte40_prove",
+        "RVY: UltraRAM L2 keeps the tag of granule 2.",
+    ),
+    ("coh_home_array_rvy_cover", "RVY: a set L2 tag survives an update of a sibling."),
+    (
+        "coh_home_array_rvy_mutant_cover",
+        "RVY: a broken merge primitive violates the L2 tag.",
+    ),
     (
         "coh_snapshot_versions_bmc",
         "Snapshot bytes across a later M-hit store and DMA write.",
@@ -10058,6 +10506,9 @@ SBY_TASKS = [
     ("coh_array4_port_cover", "Hit-port hits beside lookups and after writes."),
     ("coh_array4_snapshot_cover", "Same-set Modified tags with different home copies."),
     ("coh_array4_uram_snapshot_cover", "Same-set snapshot selection in packed tags."),
+    ("coh_array_rvy_bmc", "RVY: granule tags written by byte enable, block RAM."),
+    ("coh_array_rvy_uram_bmc", "RVY: granule tags written by byte enable, UltraRAM."),
+    ("coh_array_rvy_port_bmc", "RVY: hit-port granule tag and other dword, one way."),
     ("coh_array_equiv_bmc", "Cycle equivalence with the reference array, one way."),
     ("coh_array_equiv_data0_bmc", "One-way response data equivalence in byte lane 0."),
     (
@@ -10152,6 +10603,8 @@ SBY_TASKS = [
         "coh_if_pair_cover",
         "Two IF identities coexist, complete out of order and are reused after U.",
     ),
+    ("coh_completions_rvy_prove", "RVY: fetch, walk and gated grants carry no tag."),
+    ("coh_completions_rvy_cover", "RVY: the completions covers with tags built."),
     (
         "coh_reader_prove",
         "IF response at grant and identity ownership through release.",
@@ -10290,6 +10743,128 @@ SBY_TASKS = [
     ("prove_oh", "Unbounded shared-link memory equivalence with one-hot reads"),
     ("prove_narrow_bin", "Unbounded narrow-link memory equivalence with binary reads"),
     ("prove_narrow_oh", "Unbounded narrow-link memory equivalence with one-hot reads"),
+    ("rvy_prove", "RVY: the target's proof with capability tags built."),
+    ("rvy_cover", "RVY: the target's covers with capability tags built."),
+    ("rvy_mutant_cover", "RVY: a broken merge primitive violates a tag property."),
+    ("tagctl_prove", "RVY: tag controller safety, unbounded."),
+    ("tagctl_bmc", "RVY: tag controller safety, 28 cycles."),
+    (
+        "tagctl_fair_prove",
+        "RVY: safety and engine progress with a fair memory, unbounded.",
+    ),
+    (
+        "tagctl_bound_prove",
+        "RVY: between resets the 153-cycle timer assumes immediate readiness and "
+        "next-cycle memory service on three slots.",
+    ),
+    ("tagctl_fair_bmc", "RVY: progress and response bounds, fair memory, 28 cycles."),
+    ("tagctl_full_bmc", "RVY: tag controller safety, 128 lines per tag line."),
+    ("tagctl_line64_bmc", "RVY: tag controller safety, 64-byte lines."),
+    (
+        "tagctl_cover",
+        "RVY: tags read back from the cache and from memory, cleared and reset.",
+    ),
+    ("tagctl_wide_cover", "RVY: the same covers with eight tag lines."),
+    (
+        "tagctl_mutant_drop_cover",
+        "RVY: a dropped tagged write violates the properties.",
+    ),
+    ("tagctl_mutant_keep_cover", "RVY: a tag kept by a data write violates them."),
+    (
+        "tagctl_mutant_lose_cover",
+        "RVY: a modified tag line lost on eviction violates them.",
+    ),
+    (
+        "tagctl_mutant_fold_cover",
+        "RVY: a tag line folded while it holds a tag violates them.",
+    ),
+    (
+        "tagctl_mutant_miss_cover",
+        "RVY: a read answered clear instead of fetched violates them.",
+    ),
+    (
+        "tagctl_mutant_fresh_cover",
+        "RVY: a tag line started clear, not read back, violates them.",
+    ),
+    ("bmc_rvy_table_1g", "RVY: the PMA map with a tag table, 1 GiB."),
+    ("bmc_rvy_table_2g", "RVY: the PMA map with a tag table, 2 GiB."),
+    ("bmc_rvy_ext_1g", "RVY: the PMA map with external tags, 1 GiB."),
+    ("bmc_no_rvy_1g", "The PMA map without RVY, 1 GiB."),
+    ("bmc_no_rvy_2g", "The PMA map without RVY, 2 GiB."),
+    ("tagctl_open_e2e_prove", "RVY: every tag controller property, unbounded."),
+    (
+        "tagctl_open_fair_e2e_prove",
+        "RVY: the same with the response bounds, fair memory.",
+    ),
+    (
+        "tagctl_open_joint_prove",
+        "RVY: tag controller safety set under rIC3, unbounded.",
+    ),
+    ("tagctl_open_wide_prove", "RVY: the safety set with eight tag lines, unbounded."),
+    (
+        "tagctl_open_wide_e2e_prove",
+        "RVY: every property with eight tag lines, unbounded.",
+    ),
+    ("tagctl_open_r8_prove", "RVY: the safety set at 8 lines per tag line, unbounded."),
+    (
+        "tagctl_open_r8_e2e_prove",
+        "RVY: every property at 8 lines per tag line, unbounded.",
+    ),
+    (
+        "tagctl_open_r16_prove",
+        "RVY: the safety set at 16 lines per tag line, unbounded.",
+    ),
+    (
+        "tagctl_open_r32_prove",
+        "RVY: the safety set at 32 lines per tag line, unbounded.",
+    ),
+    (
+        "tagctl_open_r64_prove",
+        "RVY: the safety set at 64 lines per tag line, unbounded.",
+    ),
+    (
+        "tagctl_open_full_prove",
+        "RVY: the safety set at the shipped 128 lines per tag line.",
+    ),
+    (
+        "sail_bounds_kind_prove",
+        "RVY: integrity and bounds decode equal generated Sail.",
+    ),
+    ("sail_bounds_smt_prove", "RVY: the same with smtbmc."),
+    ("sail_perms_kind_prove", "RVY: the permission word equals generated Sail."),
+    ("sail_perms_smt_prove", "RVY: the same with smtbmc."),
+    (
+        "sail_setbounds_kind_prove",
+        "RVY: bounds setting and YAMASK equal generated Sail.",
+    ),
+    ("sail_setbounds_smt_prove", "RVY: the same with smtbmc."),
+    ("sail_subset_kind_prove", "RVY: the subset test and YBLD equal generated Sail."),
+    (
+        "sail_cu_g3_bmc",
+        "RVY: repeated YPERMR on fixed operands through the capability unit equals Sail.",
+    ),
+    (
+        "sail_cu_g3_prove",
+        "RVY: repeated YPERMR on fixed operands through the capability unit, unbounded.",
+    ),
+    ("sail_cu_g3_cover", "RVY: the repeated-YPERMR harness reaches a completion."),
+    (
+        "sail_cu_g6_bmc",
+        "Zyhybrid: repeated YMODER on fixed operands through the capability unit equals Sail.",
+    ),
+    (
+        "sail_cu_g6_prove",
+        "Zyhybrid: repeated YMODER on fixed operands through the capability unit, unbounded.",
+    ),
+    ("sail_cu_g6_cover", "Zyhybrid: the repeated-YMODER harness reaches a completion."),
+    ("bram_tags_prove", "RVY: BRAM window tag rows, unbounded."),
+    ("bram_tags_bmc", "RVY: BRAM window tag rows, bounded."),
+    (
+        "bram_tags_cover",
+        "RVY: a BRAM window tag set, cleared by the other port and swept.",
+    ),
+    ("bmc64", "Bounded check with 64-byte lines"),
+    ("mutant_cover", "A mutated reference is distinguishable from the design"),
     ("bmc_mshr8", "Bounded check with eight miss-status slots"),
     ("bmc_ways1", "Bounded check of a direct-mapped cache"),
     ("bmc_l1i64", "Four-way choice with 512 sets and 18-bit tags"),
@@ -11109,6 +11684,11 @@ SBY_TASKS = [
     ("scan_bmc", "Check the write buffer's load verdict and fill veto from any state"),
     ("scan_cover", "Reach the write buffer's load verdict and fill veto scenarios"),
     (
+        "rvy_scan_bmc",
+        "One-edge byte update, load verdict and fill veto with FROST_RVY=1",
+    ),
+    ("rvy_scan_cover", "Load verdict and fill veto cases with FROST_RVY=1"),
+    (
         "load_lanes_cover",
         "Reach alternating data and both sign boundaries at each aligned lane",
     ),
@@ -11160,6 +11740,8 @@ SBY_TASKS = [
         "consumer_prove",
         "Check router and load queue response effects for arbitrary idle payloads.",
     ),
+    ("prove_forward", "Prove safety assertions with the store-forward fast path"),
+    ("prove_probe_launch", "Prove safety assertions with the launch during the probe"),
     ("prove_reg", "Vector FP ownership with registered VRF read data"),
     ("cover_reg", "Vector FP reachability with registered VRF read data"),
     (
@@ -11265,7 +11847,7 @@ SBY_TASKS = [
     ),
     (
         "prove_port1_amo",
-        "Unbounded exclusivity of load-queue port-1 AMO writes against L0 hits and SQ forwards",
+        "Load-queue port 1 excludes L0 hits and SQ forwards throughout an active AMO write",
     ),
     (
         "cover_port1_amo",
@@ -11416,6 +11998,177 @@ SBY_TASKS = [
     (
         "vector_presat_bmc",
         "Generate a 20-frame witness satisfying the original vector CSR model",
+    ),
+    ("rvy_bmc", "Bounded model checking of the build with FROST_RVY=1"),
+    (
+        "rvy_hybrid_bmc",
+        "Bounded model checking of the build with FROST_RVY=1 and FROST_RVY_HYBRID=1",
+    ),
+    ("rvy_hybrid_prove", "Unbounded proof with FROST_RVY=1 and FROST_RVY_HYBRID=1"),
+    ("rvy_hybrid_cover", "Cover scenarios with FROST_RVY=1 and FROST_RVY_HYBRID=1"),
+    ("hybrid_bmc", "Bounded model checking of the Zyhybrid build (FROST_RVY_HYBRID=1)"),
+    ("hybrid_cover", "Search for reachable cover scenarios in the Zyhybrid build"),
+    (
+        "rvy_nop_bmc",
+        "Bounded model checking of the FROST_RVY=1 build with C.ADDI rd, 0 a no-op",
+    ),
+    (
+        "rvy_hybrid_nop_bmc",
+        "Bounded model checking of the Zyhybrid build with C.ADDI rd, 0 a no-op",
+    ),
+    ("ptw_bmc", "RVY: the walker's reserved bits, leaf payload and marked A=0 refusal"),
+    ("ptw_cover", "RVY: reach a leaf with Y, with the Svyrg bits, and an A=0 refusal"),
+    ("tlb_bmc", "RVY: a data TLB entry keeps and returns its capability field"),
+    ("tlb_cover", "RVY: reach a hit that returns an installed capability field"),
+    ("l2tlb_bmc", "RVY: second-level TLB hits return the stored capability field"),
+    ("l2tlb_cover", "RVY: reach 4 KiB and superpage hits with a capability field"),
+    (
+        "dmmu_leaf_bmc",
+        "RVY: leaf fault order including page write permission on device mappings",
+    ),
+    (
+        "dmmu_capture_prove",
+        "RVY: data MMU packets, pending bounds, bypass and look-ahead with capability ops",
+    ),
+    (
+        "dmmu_capture_cover",
+        "RVY: reach causes 36 and 35, tag clear, skid refusal and a killed bounds answer",
+    ),
+    ("prove_rvy", "Unbounded checks of the build with FROST_RVY=1"),
+    ("cover_rvy", "Cover checking of the build with FROST_RVY=1"),
+    (
+        "access_data_bmc",
+        "RVY: the data access check equals the Sail's ext_data_get_addr",
+    ),
+    (
+        "access_cbo_bmc",
+        "RVY: the cache-block access check equals the Sail's ext_data_get_addr",
+    ),
+    (
+        "rel_data_bmc",
+        "RVY: the issue-form data access check equals the Sail's ext_data_get_addr",
+    ),
+    (
+        "rel_cbo_bmc",
+        "RVY: the issue-form cache-block check equals the Sail's ext_data_get_addr",
+    ),
+    (
+        "rel_old_data_bmc",
+        "RVY: the issue-form data access check equals the decoded-bounds check",
+    ),
+    (
+        "rel_old_cbo_bmc",
+        "RVY: the issue-form cache-block check equals the decoded-bounds check",
+    ),
+    ("rel_cover", "RVY: reach issue-form accesses carried across the bounds' window"),
+    (
+        "span_range_bmc",
+        "RVY: the check of a range by its first and last byte equals the Sail's",
+    ),
+    ("span_part_bmc", "RVY: a range that passes passes for each of its parts"),
+    ("span_cover", "RVY: reach ranges at each edge of their bounds"),
+    ("prove_v256", "RVY: prove the vector head's capability check at VLEN 256"),
+    ("prove_v512", "RVY: prove the vector head's capability check at VLEN 512"),
+    ("hybrid_prove", "RVY: prove the capability check in the Zyhybrid build"),
+    ("hybrid_prove_v256", "RVY: prove the Zyhybrid build's vector check at VLEN 256"),
+    ("hybrid_prove_v512", "RVY: prove the Zyhybrid build's vector check at VLEN 512"),
+    (
+        "hybrid_run_hold_prove",
+        "RVY: a head mismatch holds a started run in the Zyhybrid build's states",
+    ),
+    ("tile_cover", "RVY: reach tiles and strided loads as one span, taken and refused"),
+    ("translated_cover", "RVY: reach reused translations, taken and refused"),
+    (
+        "hybrid_translated_cover",
+        "RVY: reach reused translations, taken and refused, in the Zyhybrid build",
+    ),
+    ("fault_cover", "RVY: reach vector faults at a later element and a later field"),
+    (
+        "hybrid_fault_cover",
+        "RVY: reach vector faults of masked pointers in the Zyhybrid build",
+    ),
+    ("perm", "RVY permission bit field and permission reduction equal the reference"),
+    (
+        "perm_hybrid",
+        "RVY permissions, YMODER and YMODEW equal the reference in the Zyhybrid build",
+    ),
+    (
+        "setb",
+        "RVY bounds encode, alignment mask and immediate length equal the reference",
+    ),
+    ("subset", "RVY capability subset test equals the reference"),
+    ("ldst", "RVY load filter and stored tag equal the reference"),
+    (
+        "rep_inc_malformed",
+        "RVY Representable Range check for an address increment, capabilities failing integrity",
+    ),
+    (
+        "rep_inc_e0_6",
+        "RVY Representable Range check for an address increment, exponents 0 to 6",
+    ),
+    (
+        "rep_inc_e7_13",
+        "RVY Representable Range check for an address increment, exponents 7 to 13",
+    ),
+    (
+        "rep_inc_e14_20",
+        "RVY Representable Range check for an address increment, exponents 14 to 20",
+    ),
+    (
+        "rep_inc_e21_27",
+        "RVY Representable Range check for an address increment, exponents 21 to 27",
+    ),
+    (
+        "rep_inc_e28_34",
+        "RVY Representable Range check for an address increment, exponents 28 to 34",
+    ),
+    (
+        "rep_inc_e35_41",
+        "RVY Representable Range check for an address increment, exponents 35 to 41",
+    ),
+    (
+        "rep_inc_e42_48",
+        "RVY Representable Range check for an address increment, exponents 42 to 48",
+    ),
+    (
+        "rep_inc_e49_52",
+        "RVY Representable Range check for an address increment, exponents 49 to 52",
+    ),
+    (
+        "rep_set_malformed",
+        "RVY Representable Range check for a new address, capabilities failing integrity",
+    ),
+    (
+        "rep_set_e0_6",
+        "RVY Representable Range check for a new address, exponents 0 to 6",
+    ),
+    (
+        "rep_set_e7_13",
+        "RVY Representable Range check for a new address, exponents 7 to 13",
+    ),
+    (
+        "rep_set_e14_20",
+        "RVY Representable Range check for a new address, exponents 14 to 20",
+    ),
+    (
+        "rep_set_e21_27",
+        "RVY Representable Range check for a new address, exponents 21 to 27",
+    ),
+    (
+        "rep_set_e28_34",
+        "RVY Representable Range check for a new address, exponents 28 to 34",
+    ),
+    (
+        "rep_set_e35_41",
+        "RVY Representable Range check for a new address, exponents 35 to 41",
+    ),
+    (
+        "rep_set_e42_48",
+        "RVY Representable Range check for a new address, exponents 42 to 48",
+    ),
+    (
+        "rep_set_e49_52",
+        "RVY Representable Range check for a new address, exponents 49 to 52",
     ),
     ("vector_cover", "Cover search with the vector state present"),
     (
@@ -11869,6 +12622,10 @@ SBY_TASKS = [
     (
         "coh_home_control4_ultra_fast_prove",
         "Unbounded four-way UltraRAM coherence home control induction with direct tag launch.",
+    ),
+    (
+        "coh_home_line64_prove",
+        "Unbounded four-way UltraRAM home control with 64-byte lines: one request per line.",
     ),
     (
         "coh_home_control4_ultra_fast_cover",
@@ -12568,6 +13325,10 @@ SBY_TASKS = [
         "zvvm_unit_v512_hazard_cover",
         "VLEN 512 unit hazards and BF16 flag reachability from reset in an abstract model",
     ),
+    (
+        "csr_head_bmc",
+        "A retiring CSR was the ROB head in the cycle before (bounded).",
+    ),
 ]
 
 LOCAL_FORMAL_TARGETS.append(
@@ -12863,6 +13624,7 @@ SBY_TASK_MODE_OVERRIDES: dict[str, str] = {
     "l1d_twin_four": "bmc",
     "layout32": "bmc",
     "layout56": "bmc",
+    "ldst": "bmc",
     "lookup_multi_prove": "bmc",
     "lookup_prove": "bmc",
     "lookup_stream_prove": "bmc",
@@ -12872,6 +13634,26 @@ SBY_TASK_MODE_OVERRIDES: dict[str, str] = {
     "p01": "prove",
     "p10": "prove",
     "p11": "prove",
+    "perm": "bmc",
+    "perm_hybrid": "bmc",
+    "rep_inc_e0_6": "bmc",
+    "rep_inc_e14_20": "bmc",
+    "rep_inc_e21_27": "bmc",
+    "rep_inc_e28_34": "bmc",
+    "rep_inc_e35_41": "bmc",
+    "rep_inc_e42_48": "bmc",
+    "rep_inc_e49_52": "bmc",
+    "rep_inc_e7_13": "bmc",
+    "rep_inc_malformed": "bmc",
+    "rep_set_e0_6": "bmc",
+    "rep_set_e14_20": "bmc",
+    "rep_set_e21_27": "bmc",
+    "rep_set_e28_34": "bmc",
+    "rep_set_e35_41": "bmc",
+    "rep_set_e42_48": "bmc",
+    "rep_set_e49_52": "bmc",
+    "rep_set_e7_13": "bmc",
+    "rep_set_malformed": "bmc",
     "request_equiv32": "prove",
     "request_equiv56": "prove",
     "request_equiv_ptw": "prove",
@@ -12880,12 +13662,14 @@ SBY_TASK_MODE_OVERRIDES: dict[str, str] = {
     "request_equiv_wide_slot0": "prove",
     "router_twin": "bmc",
     "rs_twin_indexed": "bmc",
+    "setb": "bmc",
     "size_select": "bmc",
     "size_select_four_way": "bmc",
     "sq_twin": "bmc",
     "sq_twin_cpu": "bmc",
     "store_pma_twin_ddr30": "bmc",
     "store_pma_twin_ddr31": "bmc",
+    "subset": "bmc",
     "tree_equiv": "prove",
     "xilinx32": "bmc",
     "xilinx64": "bmc",
@@ -13607,6 +14391,14 @@ def engine_checking_gaps(
                 position = command.index("-S")
                 del command[position : position + 2]
             flags(command[1:], ABC_CHECKING_FLAGS[command[0]])
+        elif kind == "aiger":
+            # RVY: rIC3 through SBY's AIGER path, in the exact forms
+            # sby_config.ENGINE_FORMS reviews (IC3, its dynamic generalisation
+            # and k-induction, each checking every assertion from frame zero).
+            if tuple(engine) not in sby_config.ENGINE_FORMS:
+                reject(" ".join(engine), "unreviewed rIC3 form")
+            elif cfg.options.get("mode") not in sby_config.ENGINE_FORMS[tuple(engine)]:
+                reject(arguments[0] if arguments else kind, "not allowed in this mode")
         else:
             reject(kind, "unreviewed engine")
     return gaps
@@ -14412,11 +15204,23 @@ def test_predictor_twins_use_the_core_connections() -> None:
     twin = source(root / "formal/pd_history_twin_side.sv")
     core_pd, core_hist = body(core, "pd_stage_inst"), body(core, "u_tage_history")
     twin_pd, twin_hist = body(twin, "pd"), body(twin, "history")
-    for field in ("cond_branch", "jalr", "itt_eligible", "cf", "pred_taken"):
-        for pd, history in ((core_pd, core_hist), (twin_pd, twin_hist)):
-            assert pin(pd, "o_q_" + field) == pin(history, "i_pd_q_" + field), field
+    for text, pd, history in ((core, core_pd, core_hist), (twin, twin_pd, twin_hist)):
+        # Both slots lose their control-flow classes on a PCC refusal.
+        # The prediction itself is unchanged, including on an empty slot.
+        first = pin(pd, "o_rvy_fetch_cheri")
+        second = pin(pd, "o_rvy_fetch_cheri_2")
+        assert first != second and first and second
+        assert expr(text, "pd_q_permitted") == (
+            f"~{{riscv_pkg::RVY&&{second},riscv_pkg::RVY&&{first}}}"
+        )
+        for field in ("cond_branch", "jalr", "itt_eligible", "cf"):
+            assert pin(history, "i_pd_q_" + field) == (
+                pin(pd, "o_q_" + field) + "&pd_q_permitted"
+            ), field
+        assert pin(history, "i_pd_q_pred_taken") == pin(pd, "o_q_pred_taken")
 
     core_if = body(core, "if_stage_inst")
+    assert pin(core_if, "i_pd_q_cond_branch") == pin(core_hist, "i_pd_q_cond_branch")
     table = body(fetch, "u_tage_predictor")
     for output, input_name in (
         ("o_lookup_dir_fold", "i_tage_hist_fold"),
@@ -14460,7 +15264,14 @@ def test_predictor_twins_use_the_core_connections() -> None:
 def test_sq_forwarding_unit_safety_profiles() -> None:
     """Check the same independent ring specification at both queue depths."""
     target = next(t for t in FORMAL_TARGETS if t.name == "sq_forwarding_unit")
-    assert set(target.tasks) == {"prove", "prove_cpu", "cover", "tree_equiv"}
+    assert set(target.tasks) == {
+        "prove",
+        "prove_cpu",
+        "cover",
+        "tree_equiv",
+        "rvy_prove",
+        "rvy_cover",
+    }
     path = Path(__file__).resolve().parents[1] / FORMAL_DIR / target.sby_file
     configs = sby_config.resolved(path)
     full = configs["prove_cpu"].sections(path.parent)
@@ -14948,6 +15759,7 @@ def test_dma_hold_diagnostic() -> None:
         ("vec_head_mmu_pm", "pm_unaligned_fault_bmc", "pm_unaligned_fault_cover", 34),
         ("store_wbuf_responses", "bmc", "cover", 14),
         ("lq_l0_store_update", "bmc", "cover", 13),
+        ("lq_l0_store_update", "rvy_hybrid_bmc", "rvy_hybrid_cover", 13),
     ],
 )
 def test_formal_witness_bound(name: str, check: str, witness: str, depth: int) -> None:
@@ -15654,6 +16466,18 @@ def test_reach_targets_are_local(monkeypatch: pytest.MonkeyPatch) -> None:
     assert local_error.value.code == 2
 
 
+# The model checker of the tasks whose engine is "aiger rIC3". The project
+# image does not carry it yet, so pytest skips those tasks, by name and with
+# this reason, where the command is absent; the command line fails there.
+RIC3_COMMAND = "rIC3"
+
+
+def task_needs_ric3(sby_path: Path, task: str) -> bool:
+    """Return whether a task's engine is rIC3 through sby's AIGER path."""
+    engines = sby_config.source(sby_path).task(task).engines
+    return any(tuple(engine[:2]) == ("aiger", RIC3_COMMAND) for engine in engines)
+
+
 def test_divider_reach_step_lemmas() -> None:
     """Every lemma used with the 30 inline assertions has an independent proof."""
     target = next(t for t in FORMAL_TARGETS if t.name == "divider_reach")
@@ -15839,7 +16663,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "csr_vector_updates": ["prove", "cover"],
         "l2tlb_scan": ["prove", "cover"],
         "trap_unit": ["bmc", "cover", "cover_d20", "prove"],
-        "lq_l0_store_update": ["bmc", "cover"],
+        "lq_l0_store_update": ["bmc", "cover", "rvy_hybrid_bmc", "rvy_hybrid_cover"],
         "data_mem_response_mux": ["generic32", "generic64", "xilinx32", "xilinx64"],
         "vec_sector": [
             f"{prefix}_{mode}"
@@ -15911,7 +16735,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "tage_start_cover",
         ],
         "tomasulo_wrapper_commit_bus": ["bmc", "cover", "cover_translation"],
-        "cdb_live_value_restore": ["prove", "cover"],
+        "cdb_live_value_restore": ["prove", "cover", "valw_prove"],
         "fp_pipe_lzc": ["prove", "cover"],
         "issue_lane_tag_bit": ["prove", "cover"],
         "decode_targets": ["prove", "cover"],
@@ -15945,7 +16769,17 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             for mode in ("prove", "cover")
         ],
         "rob_serializer": ["prove", "cover"],
-        "store_wbuf": ["bmc", "bmc_deep", "cover", "scan_bmc", "scan_cover"],
+        "store_wbuf": [
+            "bmc",
+            "bmc_deep",
+            "cover",
+            "scan_bmc",
+            "scan_cover",
+            "rvy_bmc",
+            "rvy_cover",
+            "rvy_scan_bmc",
+            "rvy_scan_cover",
+        ],
         "rs_mem_broadcast": ["prove", "prove_prims", "cover"],
         "axi_coherent_bridge": [
             "prove_soc",
@@ -16042,6 +16876,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "coh_home_control4_ultra_cover",
             "coh_home_control4_ultra_fast_prove",
             "coh_home_control4_ultra_fast_cover",
+            "coh_home_line64_prove",
         ],
         "coherence_l1d": [
             f"coh_l1d_control_{group}_bmc"
@@ -16610,7 +17445,9 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "coherence_home_engine": (
         "not converted: memory_map and opt without -keepdc; no setundef",
         {
-            "coh_home_engine_prove coh_home_engine64_prove coh_home_engine_cover": [
+            "coh_home_engine_prove coh_home_engine64_prove coh_home_engine_cover "
+            "coh_home_engine_rvy_prove coh_home_engine64_rvy_prove "
+            "coh_home_engine_rvy_cover coh_home_engine_rvy_mutant_cover": [
                 "memory_map",
                 "opt",
             ],
@@ -16633,7 +17470,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "coherence_l1d": (
         "converted in its own commit; its conflict tasks cut every flop, then run opt -full and sat",
         {
-            "coh_l1d_perf_prove coh_l1d_control_ownership_bmc coh_l1d_control_grants_bmc coh_l1d_control_probes_bmc coh_l1d_control_stores_bmc coh_l1d_control_paths_bmc coh_l1d_multi_bmc coh_l1d_multi_hold_bmc coh_l1d_multi_atomic_bmc coh_l1d_multi_atomic_phase_bmc coh_l1d_multi_store_bmc coh_l1d_multi_store_acq_bmc coh_l1d_multi_grant_bmc coh_l1d_multi_grant_ep0_bmc coh_l1d_multi_grant_ep1_bmc coh_l1d_multi_grant_ep1_store_bmc coh_l1d_multi_grant_ep2_bmc coh_l1d_multi_grant_ep3_bmc coh_l1d_multi_acquire_bmc coh_l1d_multi_acquire_prove coh_l1d_multi_prefetch_bmc coh_l1d_multi_prefetch_cover coh_l1d_multi_path_bmc coh_l1d_multi_path_prove coh_l1d_multi_shadow_bmc coh_l1d_multi_insert_bmc coh_l1d_multi_read_bmc coh_l1d_stream_bmc coh_l1d_stream_hold_bmc coh_l1d_stream_free_nostore_bmc coh_l1d_stream_free_nostore_hold_bmc coh_l1d_stream_free_bmc coh_l1d_stream_free_ep_bmc coh_l1d_stream_free_store_bmc coh_l1d_stream_free_store_acq_bmc coh_l1d_stream_free_grant_bmc coh_l1d_stream_free_data_bmc coh_l1d_stream_outlier_prove coh_l1d_stream_owned_prove coh_l1d_stream_snapshot_prove coh_l1d_stream_prove coh_l1d_stream_store_prove coh_l1d_stream_data_prove coh_l1d_stream_cover coh_l1d_snapshot_cover coh_l1d_turn_cover coh_l1d_cover coh_l1d_path_cover coh_l1d_put_select_prove coh_l1d_window_q_prove coh_l1d_data_bmc coh_l1d_data1_bmc coh_l1d_data2_bmc coh_l1d_data3_bmc coh_l1d_store_payload_bmc coh_l1d_store_grant_bmc coh_l1d_store_multi_payload_bmc coh_l1d_store_multi_grant_bmc coh_l1d_multi_data0_bmc coh_l1d_multi_data1_bmc coh_l1d_multi_data2_bmc coh_l1d_multi_data3_bmc coh_l1d_ways_data_bmc coh_l1d_answer_bmc coh_l1d_stream_answer_bmc coh_l1d_stream_answer_cover coh_l1d_local_prove coh_l1d_local_multi_prove coh_l1d_local_owned_prove coh_l1d_local_multi_owned_prove coh_l1d_local_ways_owned_prove coh_l1d_local_sector_prove coh_l1d_local_multi_sector_prove coh_l1d_local_ways_sector_prove coh_l1d_local_cover coh_l1d_local_data_bmc coh_l1d_local_hold_bmc coh_l1d_local_control_bmc coh_l1d_local_ways_prove coh_l1d_buffer_lemma_prove coh_l1d_buffer_lemma_withdraw_prove coh_l1d_buffer_lemma_stream_prove coh_l1d_zero_bmc coh_l1d_zero_stores_bmc coh_l1d_zero_grants_bmc coh_l1d_zero_multi_bmc coh_l1d_zero_payload_bmc coh_l1d_zero_cover coh_l1d_zero_lookahead_cover coh_l1d_zero_stream_hint_bmc coh_l1d_zero_stream_line_bmc coh_l1d_zero_stream_upper_ep0_bmc coh_l1d_zero_stream_upper_ep1_read_bmc coh_l1d_zero_stream_upper_ep1_store_bmc coh_l1d_zero_stream_upper_ep1_lookahead_bmc coh_l1d_zero_stream_upper_ep1_prefetch_bmc coh_l1d_zero_stream_upper_ep1_rest_bmc coh_l1d_zero_stream_upper_ep2_bmc coh_l1d_zero_progress_cover coh_l1d_zero_stream_bmc coh_l1d_zero_request_cover coh_l1d_full_bmc coh_l1d_full_stores_bmc coh_l1d_full_grants_bmc coh_l1d_full_multi_bmc coh_l1d_full_payload_bmc coh_l1d_full_cover coh_l1d_full_lookahead_cover coh_l1d_withdraw_full_bmc coh_l1d_withdraw_full_stores_bmc coh_l1d_withdraw_full_grants_bmc coh_l1d_withdraw_zero_bmc coh_l1d_withdraw_zero_stores_bmc coh_l1d_withdraw_zero_grants_bmc coh_l1d_withdraw_full_payload_bmc coh_l1d_withdraw_zero_payload_bmc coh_l1d_withdraw_full_cover coh_l1d_full_hold_cover coh_l1d_buffer_contract_bmc coh_l1d_stream_owned_cover coh_l1d_stream_prefetch_cover coh_l1d_hint_cover coh_l1d_conf1_stores_bmc coh_l1d_conf1_paths_bmc coh_l1d_conf1_multi_store_bmc coh_l1d_stream_store_limit_prove coh_l1d_stream_borrow_cover coh_l1d_conf1_cover": [
+            "coh_l1d_ycap_wtag_prove coh_l1d_ycap_local_bmc coh_l1d_ycap_local_cover coh_l1d_perf_prove coh_l1d_control_ownership_bmc coh_l1d_control_grants_bmc coh_l1d_control_probes_bmc coh_l1d_control_stores_bmc coh_l1d_control_paths_bmc coh_l1d_multi_bmc coh_l1d_multi_hold_bmc coh_l1d_multi_atomic_bmc coh_l1d_multi_atomic_phase_bmc coh_l1d_multi_store_bmc coh_l1d_multi_store_acq_bmc coh_l1d_multi_grant_bmc coh_l1d_multi_grant_ep0_bmc coh_l1d_multi_grant_ep1_bmc coh_l1d_multi_grant_ep1_store_bmc coh_l1d_multi_grant_ep2_bmc coh_l1d_multi_grant_ep3_bmc coh_l1d_multi_acquire_bmc coh_l1d_multi_acquire_prove coh_l1d_multi_prefetch_bmc coh_l1d_multi_prefetch_cover coh_l1d_multi_path_bmc coh_l1d_multi_path_prove coh_l1d_multi_shadow_bmc coh_l1d_multi_insert_bmc coh_l1d_multi_read_bmc coh_l1d_stream_bmc coh_l1d_stream_hold_bmc coh_l1d_stream_free_nostore_bmc coh_l1d_stream_free_nostore_hold_bmc coh_l1d_stream_free_bmc coh_l1d_stream_free_ep_bmc coh_l1d_stream_free_store_bmc coh_l1d_stream_free_store_acq_bmc coh_l1d_stream_free_grant_bmc coh_l1d_stream_free_data_bmc coh_l1d_stream_outlier_prove coh_l1d_stream_owned_prove coh_l1d_stream_snapshot_prove coh_l1d_stream_prove coh_l1d_stream_store_prove coh_l1d_stream_data_prove coh_l1d_stream_cover coh_l1d_snapshot_cover coh_l1d_turn_cover coh_l1d_cover coh_l1d_path_cover coh_l1d_put_select_prove coh_l1d_window_q_prove coh_l1d_data_bmc coh_l1d_data1_bmc coh_l1d_data2_bmc coh_l1d_data3_bmc coh_l1d_store_payload_bmc coh_l1d_store_grant_bmc coh_l1d_store_multi_payload_bmc coh_l1d_store_multi_grant_bmc coh_l1d_multi_data0_bmc coh_l1d_multi_data1_bmc coh_l1d_multi_data2_bmc coh_l1d_multi_data3_bmc coh_l1d_ways_data_bmc coh_l1d_answer_bmc coh_l1d_stream_answer_bmc coh_l1d_stream_answer_cover coh_l1d_local_prove coh_l1d_local_multi_prove coh_l1d_local_owned_prove coh_l1d_local_multi_owned_prove coh_l1d_local_ways_owned_prove coh_l1d_local_sector_prove coh_l1d_local_multi_sector_prove coh_l1d_local_ways_sector_prove coh_l1d_local_cover coh_l1d_local_data_bmc coh_l1d_local_hold_bmc coh_l1d_local_control_bmc coh_l1d_local_ways_prove coh_l1d_buffer_lemma_prove coh_l1d_buffer_lemma_withdraw_prove coh_l1d_buffer_lemma_stream_prove coh_l1d_zero_bmc coh_l1d_zero_stores_bmc coh_l1d_zero_grants_bmc coh_l1d_zero_multi_bmc coh_l1d_zero_payload_bmc coh_l1d_zero_cover coh_l1d_zero_lookahead_cover coh_l1d_zero_stream_hint_bmc coh_l1d_zero_stream_line_bmc coh_l1d_zero_stream_upper_ep0_bmc coh_l1d_zero_stream_upper_ep1_read_bmc coh_l1d_zero_stream_upper_ep1_store_bmc coh_l1d_zero_stream_upper_ep1_lookahead_bmc coh_l1d_zero_stream_upper_ep1_prefetch_bmc coh_l1d_zero_stream_upper_ep1_rest_bmc coh_l1d_zero_stream_upper_ep2_bmc coh_l1d_zero_progress_cover coh_l1d_zero_stream_bmc coh_l1d_zero_request_cover coh_l1d_full_bmc coh_l1d_full_stores_bmc coh_l1d_full_grants_bmc coh_l1d_full_multi_bmc coh_l1d_full_payload_bmc coh_l1d_full_cover coh_l1d_full_lookahead_cover coh_l1d_withdraw_full_bmc coh_l1d_withdraw_full_stores_bmc coh_l1d_withdraw_full_grants_bmc coh_l1d_withdraw_zero_bmc coh_l1d_withdraw_zero_stores_bmc coh_l1d_withdraw_zero_grants_bmc coh_l1d_withdraw_full_payload_bmc coh_l1d_withdraw_zero_payload_bmc coh_l1d_withdraw_full_cover coh_l1d_full_hold_cover coh_l1d_buffer_contract_bmc coh_l1d_stream_owned_cover coh_l1d_stream_prefetch_cover coh_l1d_hint_cover coh_l1d_conf1_stores_bmc coh_l1d_conf1_paths_bmc coh_l1d_conf1_multi_store_bmc coh_l1d_stream_store_limit_prove coh_l1d_stream_borrow_cover coh_l1d_conf1_cover": [
                 "memory_map",
                 "opt",
                 "opt -fast",
@@ -16682,7 +17519,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "coherence_read_capture": (
         "converted together with coherence_l1d, in its own commit",
         {
-            "coh_read_capture_prove coh_read_capture_stream_prove coh_idle_select_prove coh_idle_select_stream_prove coh_idle_phase_prove coh_idle_phase_stream_prove coh_idle_phase_stream_serial_prove coh_read_kind_prove coh_array_reply_prove coh_array_reply4_prove coh_array_reply_uram_prove coh_array_reply4_uram_prove": [
+            "coh_read_capture_prove coh_read_capture_stream_prove coh_read_cap_capture_prove coh_read_cap_capture_stream_prove coh_idle_select_prove coh_idle_select_stream_prove coh_idle_phase_prove coh_idle_phase_stream_prove coh_idle_phase_stream_serial_prove coh_read_kind_prove coh_array_reply_prove coh_array_reply4_prove coh_array_reply_uram_prove coh_array_reply4_uram_prove": [
                 "memory_map"
             ],
         },
@@ -16857,7 +17694,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "immu_page_offset": (
         "not converted: plain opt after its setundef",
         {
-            "bmc prove": ["opt"],
+            "bmc prove rvy_prove hybrid_prove": ["opt"],
         },
     ),
     "immu_twin": (
@@ -16878,7 +17715,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "lq_capture": (
         "abc -g AND, which reads an undefined bit as 0, after cutpoint has cut every flop",
         {
-            "coh_lq_capture4_prove coh_lq_capture8_prove coh_lq_capture_checked_prove coh_lq_capture_probe_prove coh_lq_capture8_xilinx_prove coh_lq_capture16_prove coh_lq_capture_no_forward_prove coh_lq_capture_no_l0_prove coh_lq_capture_plain_prove": [
+            "coh_lq_capture4_prove coh_lq_capture8_prove coh_lq_capture_checked_prove coh_lq_capture_probe_prove rvy_prove coh_lq_capture8_xilinx_prove coh_lq_capture16_prove coh_lq_capture_no_forward_prove coh_lq_capture_no_l0_prove coh_lq_capture_plain_prove": [
                 'abc -g AND -exe "stdbuf -o0 yosys-abc"'
             ],
         },
@@ -16901,6 +17738,12 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
         "not converted: plain opt after its setundef",
         {
             "sector_copy_prove sector_copy_xilinx_prove": ["opt"],
+        },
+    ),
+    "mmu_rvy": (
+        "not converted: plain opt after its setundef",
+        {
+            "dmmu_capture_prove dmmu_capture_cover": ["opt"],
         },
     ),
     "mwp_dist_ram": (
@@ -17558,6 +18401,20 @@ ID_KILL_EXTRA_CHECKS = (
     "select -assert-count 8 o:o_from_id_to_ex*",
 )
 
+# Free points the RVY port adds, without RVY, to upstream's twin counts. Each
+# entry below keeps upstream's figure and adds one of these, so a change to
+# upstream's figure still fails its check. Traced by listing each form's
+# $anyseq cells against upstream's (same Yosys script, upstream tree):
+# - instr_decoder.sv: the RVY-only o_illegal arms (riscv_pkg::RVY && ...),
+#   which Yosys still elaborates as undefined mux inputs of id_stage's
+#   decoded_illegal and decoded_illegal_2 that the constant RVY condition
+#   never selects; four per decoder slot.
+RVY_ID_DECODE_FREE = 8
+# - dtlb.sv: leaf_device_page's riscv_pkg::pma_pbmt_alias_ok call under
+#   RvyTagTable; without a tag table Yosys still makes the call's argument
+#   and result wires, undriven and unused, in each form.
+RVY_DTLB_ALIAS_FREE = 64
+
 # Each declaration pins both forms, their state cuts and the full point proof.
 TWIN_COMPARISONS = {
     ("decoded_bundle_queue_twin", "dbq_twin"): TwinComparison(
@@ -17651,11 +18508,11 @@ TWIN_COMPARISONS = {
         all_points=235,
         top="coherent_store_pma",
         gold_inputs=(
-            "read -sv -D SYNTHESIS -D FROST_DDR_CAPACITY_LOG2_BYTES=30 riscv_pkg.sv tomasulo_wrapper.sv",
+            "read -sv -D SYNTHESIS -D FROST_DDR_CAPACITY_LOG2_BYTES=30 riscv_pkg.sv sdp_dist_ram.sv tomasulo_wrapper.sv",
         ),
         gate_inputs=(
             "read_verilog -formal +/xilinx/cells_sim.v",
-            "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS -D FROST_DDR_CAPACITY_LOG2_BYTES=30 riscv_pkg.sv tomasulo_wrapper.sv",
+            "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS -D FROST_DDR_CAPACITY_LOG2_BYTES=30 riscv_pkg.sv sdp_dist_ram.sv tomasulo_wrapper.sv",
         ),
         registers=0,
         clock=None,
@@ -17667,11 +18524,11 @@ TWIN_COMPARISONS = {
         all_points=235,
         top="coherent_store_pma",
         gold_inputs=(
-            "read -sv -D SYNTHESIS -D FROST_DDR_CAPACITY_LOG2_BYTES=31 riscv_pkg.sv tomasulo_wrapper.sv",
+            "read -sv -D SYNTHESIS -D FROST_DDR_CAPACITY_LOG2_BYTES=31 riscv_pkg.sv sdp_dist_ram.sv tomasulo_wrapper.sv",
         ),
         gate_inputs=(
             "read_verilog -formal +/xilinx/cells_sim.v",
-            "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS -D FROST_DDR_CAPACITY_LOG2_BYTES=31 riscv_pkg.sv tomasulo_wrapper.sv",
+            "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS -D FROST_DDR_CAPACITY_LOG2_BYTES=31 riscv_pkg.sv sdp_dist_ram.sv tomasulo_wrapper.sv",
         ),
         registers=0,
         clock=None,
@@ -17703,8 +18560,8 @@ TWIN_COMPARISONS = {
         ),
         registers=124,
         clock="i_clk",
-        gold_only_free=1410,
-        gate_only_free=1410,
+        gold_only_free=1410 + RVY_DTLB_ALIAS_FREE,
+        gate_only_free=1410 + RVY_DTLB_ALIAS_FREE,
     ),
     ("immu_twin", "immu_twin_hold"): TwinComparison(
         primitive_points=12,
@@ -17721,8 +18578,8 @@ TWIN_COMPARISONS = {
         ),
         registers=124,
         clock="i_clk",
-        gold_only_free=1410,
-        gate_only_free=1410,
+        gold_only_free=1410 + RVY_DTLB_ALIAS_FREE,
+        gate_only_free=1410 + RVY_DTLB_ALIAS_FREE,
     ),
     ("coherence_home_engine_twin", "home_engine_twin32"): TwinComparison(
         primitive_points=1,
@@ -17832,10 +18689,10 @@ TWIN_COMPARISONS = {
         primitive_points=2,
         all_points=14717,
         top="csr_file",
-        gold_inputs=("read -sv -D SYNTHESIS riscv_pkg.sv csr_file.sv",),
+        gold_inputs=("read -sv -D SYNTHESIS riscv_pkg.sv rvy_csr_caps.sv csr_file.sv",),
         gate_inputs=(
             "read_verilog -formal +/xilinx/cells_sim.v",
-            "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv csr_file.sv",
+            "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv rvy_csr_caps.sv csr_file.sv",
         ),
         registers=116,
         clock="i_clk",
@@ -17849,12 +18706,12 @@ TWIN_COMPARISONS = {
         all_points=14949,
         top="csr_file",
         gold_inputs=(
-            "read -sv -D SYNTHESIS riscv_pkg.sv csr_file.sv",
+            "read -sv -D SYNTHESIS riscv_pkg.sv rvy_csr_caps.sv csr_file.sv",
             "chparam -set VECTOR 1 -set VLEN 256 csr_file",
         ),
         gate_inputs=(
             "read_verilog -formal +/xilinx/cells_sim.v",
-            "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv csr_file.sv",
+            "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv rvy_csr_caps.sv csr_file.sv",
             "chparam -set VECTOR 1 -set VLEN 256 csr_file",
         ),
         registers=134,
@@ -18119,7 +18976,7 @@ TWIN_COMPARISONS = {
         gate_inputs=(ID_KILL_READ, "chparam -set VECTOR 0 id_stage"),
         registers=2,
         clock="i_clk",
-        paired_free=1144,
+        paired_free=1144 + RVY_ID_DECODE_FREE,
         gold_only_free=234,
         gate_only_free=234,
         name_free=True,
@@ -18137,7 +18994,7 @@ TWIN_COMPARISONS = {
         gate_inputs=(ID_KILL_READ, "chparam -set VECTOR 1 id_stage"),
         registers=2,
         clock="i_clk",
-        paired_free=1288,
+        paired_free=1288 + RVY_ID_DECODE_FREE,
         gold_only_free=300,
         gate_only_free=300,
         name_free=True,
@@ -24092,7 +24949,7 @@ def test_rs_payload_twin_assertion_groups(
         "read -sv cdb_arbiter.sv",
         "read -sv fu_cdb_adapter.sv",
         "read -sv int_alu_shim.sv",
-        "read -sv int_muldiv_shim.sv",
+        "read -sv rvy_cap_unit.sv int_muldiv_shim.sv",
         "read -sv load_unit.sv",
         "read -sv coherent_l0_flags.sv",
         "read -sv lq_l0_cache.sv",
@@ -24201,6 +25058,7 @@ def test_rs_payload_twin_assertion_groups(
         "../hw/rtl/cpu_and_mem/cpu/tomasulo/cdb_arbiter/cdb_arbiter.sv",
         "../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_cdb_adapter/fu_cdb_adapter.sv",
         "../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/int_alu_shim.sv",
+        "../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/rvy_cap_unit.sv",
         "../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/int_muldiv_shim.sv",
         "../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_unit.sv",
         "../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_l0_cache.sv",
@@ -24244,7 +25102,7 @@ def test_rs_payload_twin_assertion_groups(
 
     if not source:
         hashes = {
-            "rs_payload_twin.sby": "228fdee3ffabd0dcbbfe4b3152bf53bdc9ec4f669aa493fb97fb9c5acafc8f41",
+            "rs_payload_twin.sby": "f3a58a7f45b14ade8549f0f26b238e79bab604e5dd174e793b0fa47790aff5fe",
             "rs_payload_twin_formal.sv": "e12c0eef096672a117d9d4ad4163299bda9d6be447d8b7d38147c8efff0bf737",
             "free_undefined.ys": "d9383d13eaa8e490ab3671853c1390d92160abbfa19ca0d93fdf40138549e7d6",
         }
@@ -24811,6 +25669,7 @@ def test_zero_safety_models_reject_cover_constraints() -> None:
                 "coherence_read_payload.sv",
                 "cache_perf_pkg.sv",
                 "coherence_store_buffer.sv",
+                "cache_tag_merge.sv",
             )
         ]
         + ["free_undefined.ys"]
@@ -25160,6 +26019,7 @@ def zero_stream_checks(config: dict[str, list[str]]) -> set[tuple[str | int, ...
                 "coherence_read_payload.sv",
                 "cache_perf_pkg.sv",
                 "coherence_store_buffer.sv",
+                "cache_tag_merge.sv",
             )
         ]
         + ["free_undefined.ys"]
@@ -25371,6 +26231,7 @@ def test_full_line_safety_models_pinned() -> None:
                 "coherence_read_payload.sv",
                 "cache_perf_pkg.sv",
                 "coherence_store_buffer.sv",
+                "cache_tag_merge.sv",
             )
         ]
         + ["free_undefined.ys"]
@@ -26279,7 +27140,7 @@ def test_l1d_multi_partitions_complete() -> None:
     assert kept_total == 172
     assert (
         "a:src=*coherence_read_payload.sv:* "
-        "c:$assert$coherence_l1d.sv:8* "
+        "c:$assert$coherence_l1d.sv:8[789]* "
         "c:$assert$coherence_l1d.sv:9* c:$assert$coherence_l1d.sv:10* "
         "c:$assert$coherence_l1d.sv:2*"
     ) in parts["coh_l1d_multi_hold_bmc"][2]
@@ -26295,7 +27156,7 @@ def test_l1d_multi_partitions_complete() -> None:
     assert sorted(named_checks(other[1])) == sorted(kept_named + proved_path_checks)
     assert other[2] == (
         "chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_* %d "
-        "a:src=*coherence_read_payload.sv:* c:$assert$coherence_l1d.sv:8* "
+        "a:src=*coherence_read_payload.sv:* c:$assert$coherence_l1d.sv:8[789]* "
         "c:$assert$coherence_l1d.sv:9* c:$assert$coherence_l1d.sv:10* c:$assert$coherence_l1d.sv:2* "
         "c:$assert$coherence_l1d.sv:5* c:$assert$coherence_l1d.sv:6* %u %u %u %u %u %u %i"
     )
@@ -29915,6 +30776,7 @@ def test_stream_control_and_payload_contracts(task: str, depth: str, read: str) 
         "../hw/rtl/lib/cache/coherence_read_payload.sv",
         "../hw/rtl/lib/cache/cache_perf_pkg.sv",
         "../hw/rtl/lib/cache/coherence_store_buffer.sv",
+        "../hw/rtl/lib/cache/cache_tag_merge.sv",
         "free_undefined.ys",
     ]
 
@@ -33408,6 +34270,13 @@ class TestFormalVerification:
             pytest.fail("sby (SymbiYosys) not installed - required for formal tests")
 
         runner = FormalRunner()
+        if task_needs_ric3(runner.formal_dir / target.sby_file, task_name) and (
+            shutil.which(RIC3_COMMAND) is None
+        ):
+            pytest.skip(
+                f"{RIC3_COMMAND} is not installed: {target.name}:{task_name} "
+                "is proved by rIC3 through sby's AIGER path and was not run"
+            )
         test_id = f"{target.name}_{task_name}"
         # In CI, skip a task that passed before with the same key
         # (tests/README.md, "Reusing formal and synthesis results").

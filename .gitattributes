@@ -32,3 +32,7 @@ linux/opensbi_frost.patch whitespace=-space-before-tab
 
 # Preserve the raw UART line endings used by the Linux console parser tests.
 tests/fixtures/x3_linux_boot_console.log -text whitespace=cr-at-eol
+
+# Pin LF for directed program and Sail reference inputs hashed by digests.
+sw/apps/rvy_directed/** text eol=lf
+formal/sailref/** text eol=lf

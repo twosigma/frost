@@ -178,10 +178,12 @@ staged load's age at its winning masks, in three-entry groups. The winning
 masks are preserved at each group's inputs. Each group uses one LUT6 when
 primitives are enabled. The ROB-head entry's age is compared directly from its
 tag, since at most one entry matches the head. The selector passes each drain
-case's groups and head-candidate flags to the LQ, which forms replacement: the
-pending, gate, drain and address-update selects arrive before the groups, so
-each case's select meets its groups in one kept term, and the four terms and
-the head term meet in one more before the final capture LUTs. Both cases use
+case's groups and head-candidate flags to the LQ. Normally each case's
+enable meets its groups in one kept term and the four terms and the head
+term meet in the next. With RVY the authority check can hold an address
+update. The queue prepares both outcomes of the head and scan choice for
+each drain state, leaving the address update to select the final result.
+Both forms use
 the same ROB-head-relative age order and ROB-head priority. Each entry has a
 precedence mask derived from pairwise comparisons of `lq_entry_age_q`, broken
 by physical index. An eligible entry wins when none of its predecessors is
@@ -390,6 +392,11 @@ and both results subsequently reach the CDB.
 A staged head AMO does not wait for
 younger stores' addresses (`sq_head_amo_clear`), since no store older than it
 exists.
+
+A fault cannot use a local store's permission to bypass a sector hold.
+With RVY, the result bus decision for that fault also controls release
+of the staged load. An atomic write acknowledgement can still block a
+local data result. It does not change the fault decision.
 
 ### Forwarding results captured on a flush cycle
 
@@ -1087,13 +1094,27 @@ bits, ROB tag, size, and a 4-bit AMO operation code (encoding the nine AMO
 operations one-to-one). The code is written one cycle after allocation, always
 before the AMO can launch (checked in simulation). The address and the AMO
 `rs2` operand are in LUTRAM, read only after `lq_addr_valid` is set; the
-address CAM matches ROB tags, not addresses. Results are in one 64-bit LUTRAM
+address CAM matches ROB tags, not addresses. Results are in one `ValW`-bit LUTRAM
 with two write ports (memory responses on port 0; L0 hits, forwarded values
 and AMO completions on port 1), so a response for one load and a hit for the
 next can land in the same cycle. A dword load stores the whole beat, other
 loads the value `load_unit` extracted and sign- or zero-extended (FLH/FLW
 their raw halfword/word). FLH and FLW results are NaN-boxed at every CDB
 path, including store forwarding and the L0 and memory response bypasses.
+
+With RVY, a capability load takes the full granule and stored tag from
+memory or a forwarding store. Each source applies its own load authority
+before the result can bypass or enter the RAM. AMOSWAP.Y retains that
+register value until its write completes. An active AMO owns the second
+RAM port throughout the wait. The wide result and address are selected
+in advance, and only the acknowledgement enables the write. On that
+edge AMOSWAP.Y invalidates the whole L0 block to cover both dwords.
+The block decoder uses the swap address while the store tag RAM
+continues to read the SQ address.
+
+Applying the load rules at the two sources keeps the register format
+identical on the immediate and queued paths without delaying a scalar
+load. Address faults and bus errors carry scalar values.
 
 ## Performance counters
 

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[store_wbuf_rvy_cover]": {
+    "seconds": 10.87,
+    "source": "local-rvy-formal"
+  }
+}

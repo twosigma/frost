@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_pcc_proof_rejects_mutation[source_file1-assign jalr_install = i_jalr_commit && jalr_rd_q.change;-assign jalr_install = i_jalr_commit;-p_changes_only_at_install]": {
+    "seconds": 18.05,
+    "source": "local-rvy-formal"
+  }
+}

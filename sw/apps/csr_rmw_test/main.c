@@ -23,10 +23,14 @@
  * profiling control follows the same new-value semantics. The mperfctl check
  * needs a core built with the profiling counters (PERF_COUNTERS=1). Each
  * check reports over UART, and the run ends with <<PASS>> or <<FAIL>>.
+ *
+ * The test also builds as RVY pure-capability code: the cached load takes its
+ * pointer from pointer.h, as a pointer cannot be cast from an address there.
  */
 
 #include <stdint.h>
 
+#include "pointer.h"
 #include "tomasulo_profile.h"
 
 static int g_ok = 1;
@@ -119,7 +123,7 @@ int main(void)
      * cache bank rather than treating the raw clear mask as a set command.
      */
     csr_write_imm(CSR_MPERFCTL, 1U);
-    (void) *(volatile uint32_t *) 0x80000000u;
+    (void) *(volatile uint32_t *) frost_ptr(0x80000000u, 4);
     csr_write_imm(CSR_MPERFCTL, 1U);
 
     perf_ctl_clear(1U);

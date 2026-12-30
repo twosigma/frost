@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[cdb_live_value_restore_valw_prove]": {
+    "seconds": 6.1,
+    "source": "local-rvy-value-storage",
+    "memory_peak_bytes": 260968448,
+    "memory_source": "local-rvy-value-storage"
+  }
+}

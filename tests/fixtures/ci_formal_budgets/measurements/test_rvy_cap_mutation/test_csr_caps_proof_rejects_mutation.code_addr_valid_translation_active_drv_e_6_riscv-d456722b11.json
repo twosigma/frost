@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_csr_caps_proof_rejects_mutation[code_addr_valid = !translation_active || (drv.e == 6'(riscv_pkg::YMaxE)) ||-code_addr_valid = 1'b1 || (drv.e == 6'(riscv_pkg::YMaxE)) ||-_invalid_va_untagged]": {
+    "seconds": 3.94,
+    "source": "local-rvy-formal"
+  }
+}

@@ -26,10 +26,10 @@ module coherence_put_endpoint #(
     input logic i_epoch,
     input logic i_freeze_valid,
     output logic o_freeze_ready,
-    input logic [ADDR_WIDTH+259:0] i_freeze,
+    input logic [ADDR_WIDTH+coherence_pkg::ChWBits-1:0] i_freeze,
     output logic o_w_valid,
     input logic i_w_ready,
-    output logic [ADDR_WIDTH+259:0] o_w,
+    output logic [ADDR_WIDTH+coherence_pkg::ChWBits-1:0] o_w,
     input logic i_absorb_valid,
     output logic o_absorb_ready,
     // o_absorb_ready without the W-acceptance term, for a consumer that
@@ -41,7 +41,7 @@ module coherence_put_endpoint #(
     output logic o_absorbed,
     input logic i_wa_valid,
     output logic o_wa_ready,
-    input logic [ADDR_WIDTH+10:0] i_wa,
+    input logic [ADDR_WIDTH+coherence_pkg::ChWaBits-1:0] i_wa,
     output logic o_cancel_valid,
     output logic o_live,
     output logic o_fatal

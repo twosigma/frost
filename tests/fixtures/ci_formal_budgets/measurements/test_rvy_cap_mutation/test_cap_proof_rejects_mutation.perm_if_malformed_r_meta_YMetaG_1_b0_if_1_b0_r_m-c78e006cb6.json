@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_cap_proof_rejects_mutation[perm-if (malformed) r.meta[YMetaG] = 1'b0;-if (1'b0) r.meta[YMetaG] = 1'b0;-p_ypermc_meta]": {
+    "seconds": 0.27,
+    "source": "local-rvy-formal"
+  }
+}

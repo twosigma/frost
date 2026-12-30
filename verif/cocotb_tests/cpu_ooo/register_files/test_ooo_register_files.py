@@ -21,6 +21,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import RisingEdge, Timer
 from cocotb_tests.cpu_structs import ID_TO_EX_FIELDS
+from config import MASK_VAL, RVY
 from utils.packed_structs import pack_struct as _pack_struct
 
 
@@ -352,3 +353,46 @@ async def test_fp_register_zero_is_written_and_bypassed(dut: Any) -> None:
     await _commit_writes(dut)
 
     assert _fp_reads(dut) == (0x0102030405060708,) * 6
+
+
+if RVY:
+
+    @cocotb.test()
+    async def test_rvy_reset_reads_null(dut: Any) -> None:
+        """After a reset every integer register reads as NULL until written.
+
+        The register file is a RAM that keeps its contents through a reset;
+        a tagged capability written before the reset must not be read after.
+        """
+        await _setup_test(dut)
+        tagged = ((1 << 128) | (0xF01F_E800_0000_0000 << 64) | 0x8000_1000) & MASK_VAL
+        _drive_int_write(dut, port=0, addr=5, data=tagged)
+        _drive_int_write(dut, port=1, addr=31, data=tagged | 0x10)
+        await _commit_writes(dut)
+        _drive_ex_slot(dut, rs1=5, rs2=31)
+        _drive_ex_slot(dut, rs1=31, rs2=5, slot2=True)
+        await _settle()
+        assert _int_reads(dut) == (tagged, tagged | 0x10, tagged | 0x10, tagged)
+
+        dut.i_rst.value = 1
+        await _advance_cycle(dut)
+        dut.i_rst.value = 0
+        await _settle()
+        assert _int_reads(dut) == (0, 0, 0, 0)
+        await _advance_cycle(dut)
+        assert _int_reads(dut) == (0, 0, 0, 0)
+
+        # A commit after the reset is read back, by the bypass in its cycle
+        # and from the file afterwards; the other register stays NULL.
+        _drive_int_write(dut, port=0, addr=5, data=0x1234)
+        await _settle()
+        assert _int_reads(dut) == (0x1234, 0, 0, 0x1234)
+        await _commit_writes(dut)
+        assert _int_reads(dut) == (0x1234, 0, 0, 0x1234)
+
+        # A second reset returns the written register to NULL as well.
+        dut.i_rst.value = 1
+        await _advance_cycle(dut)
+        dut.i_rst.value = 0
+        await _settle()
+        assert _int_reads(dut) == (0, 0, 0, 0)
