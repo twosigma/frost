@@ -10297,8 +10297,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.axi.test_soc_bram_tags",
         hdl_toplevel_module="soc_top",
         description=(
-            "RVY capability tags of the low block RAM: the 16-byte access, clearing "
-            "by every other write of either RAM port, reset, and refusal elsewhere"
+            "RVY capability tags of the low block RAM, registered writes on both "
+            "ports, queued reads after a tag change, reset and refusal elsewhere"
         ),
         # Every case needs RVY; the two RVY jobs run it.
         include_in_pytest=False,

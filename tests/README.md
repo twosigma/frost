@@ -76,6 +76,11 @@ streaming, stalls and reset clearing across all five channels, and
 address handshakes before reset, one OKAY response with all eight bytes zero,
 and a successful readback after reset.
 
+With RVY, `soc_bram_tags` checks the registered requests from both data
+RAM ports. It queues a same-granule read behind a capability store and a
+byte overwrite, then stalls each response to check the tag and bytes
+together. `soc_bram_tags_split_clock` checks the sweep across clock domains.
+
 `soc_vcu118` checks both NIC windows, flash transfers and executable SRAM.
 It drives all five interrupt sources through the SoC, including each input
 to shared source 2 and a stalled DDR error. It checks direct claims in the
