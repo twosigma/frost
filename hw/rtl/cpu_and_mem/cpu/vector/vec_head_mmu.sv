@@ -137,11 +137,15 @@
       interval, so the verdict holds for each active element. A refused span
       becomes an element run, which finds the first element that fails.
       A strided load that STRIDE_SPAN runs as a span is checked the same way:
-      the words it skips lie between its first and its last element.
+      the words it skips lie between its first and its last element. So is a
+      prepared tile whose elements leave no gap; refused, it starts again from
+      its first element in HM_TILE_RESTART.
     - A run element is checked in HM_RUN_SPLIT, a segment as a whole, and
       HM_CHECK_P0 needs the verdict before translation, the reuse table and
       every access. The rest of a sector group needs its own verdict, made in
-      HM_CHECK_P0; without it the element goes alone.
+      HM_CHECK_P0; without it the element goes alone. A tile's elements are
+      run elements in the order it accesses them, which vstart counts; each
+      has its own verdict, whatever ran before the tile started again.
     - A refused element raises a CHERI load or store fault with vstart naming
       it and xtval its address, ahead of alignment and page faults, or trims
       vl as other faults do. Nothing of a refused segment is accessed; xtval

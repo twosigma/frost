@@ -1005,6 +1005,14 @@ still transfer 32-byte sectors.
   masked-off bytes remain undisturbed. Stride-8 span and sector shortcuts are
   disabled for tiles. With tile transfers disabled, all tile registers and
   their `always_ff` are omitted via `gen_zvvm_tile`.
+- With `FROST_RVY`, the capability in `rs1` (`ddc` in Integer Pointer Mode)
+  authorizes the bytes a tile accesses, not the gaps between its lines. A
+  linear span is compared with the bounds as one range before translation; a
+  refused span restarts through `HM_TILE_RESTART`. In the element walk each
+  active element is compared alone, ahead of its translation and of any reused
+  one, so the elements before a refused element complete, and the CHERI fault
+  reports that element's index in `vstart` and its address in `xtval`. No
+  access is made for it or for a later element.
 
 ### Integer matrix multiply-accumulate
 
