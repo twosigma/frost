@@ -59,10 +59,21 @@ module nic_byte_unpack #(
   localparam int unsigned OffsetBits  = $clog2(LINE_BYTES);
   localparam int unsigned WindowBytes = 2 * LINE_BYTES;
 
+  function automatic logic [3:0] mk_beat_bytes(input logic [15:0] rem);
+    mk_beat_bytes = (rem >= 16'd8) ? 4'd8 : rem[3:0];
+  endfunction
+
   logic active_q;
   logic [2:0] rot_q;
   logic [OffsetBits:0] pos_q;  // next byte's position in the window
   logic [15:0] remaining_q;  // bytes still to deliver
+  logic [3:0] beat_bytes_q;  // min(8, remaining_q)
+  logic rem_nz_q;  // remaining_q != 0
+  logic beat_last_q;  // remaining_q <= 8
+  logic [OffsetBits+1:0] beat_end_q;  // pos_q + beat_bytes_q
+  logic needs_lower_q;  // chunk_base < LINE_BYTES
+  logic needs_upper_q;  // beat_end_q > LINE_BYTES
+  logic crosses_q;  // beat_end_q >= LINE_BYTES
   logic [1:0] have_q;  // window halves present (bit 0 lower, bit 1 upper)
   logic [7:0] win_q[WindowBytes];
 
@@ -70,15 +81,8 @@ module nic_byte_unpack #(
   // chunk; both must be in a half the window holds.
   logic [OffsetBits:0] chunk_base;
   assign chunk_base = {pos_q[OffsetBits:3], 3'b000};
-  logic [3:0] beat_bytes;
-  assign beat_bytes = (remaining_q >= 16'd8) ? 4'd8 : 4'(remaining_q);
-  logic [OffsetBits+1:0] beat_end;  // position after this beat
-  assign beat_end = (OffsetBits + 2)'(pos_q) + (OffsetBits + 2)'(beat_bytes);
-  logic needs_upper, needs_lower;
-  assign needs_lower = (chunk_base < (OffsetBits + 1)'(LINE_BYTES));
-  assign needs_upper = (beat_end > (OffsetBits + 2)'(LINE_BYTES));
   logic present;
-  assign present = (!needs_lower || have_q[0]) && (!needs_upper || have_q[1]);
+  assign present = (!needs_lower_q || have_q[0]) && (!needs_upper_q || have_q[1]);
 
   // Take the next line into the first missing half.
   assign o_line_ready = active_q && !(&have_q);
@@ -93,69 +97,114 @@ module nic_byte_unpack #(
     end
     for (int j = 0; j < 8; j++) o_beat_data[j*8+:8] = pair[int'(rot_q)+j];
   end
-  assign o_beat_valid = active_q && present && (remaining_q != 16'd0);
-  assign o_beat_bytes = beat_bytes;
-  assign o_beat_last  = (remaining_q <= 16'd8);
+  assign o_beat_valid = active_q && present && rem_nz_q;
+  assign o_beat_bytes = beat_bytes_q;
+  assign o_beat_last  = beat_last_q;
   logic beat_fire;
   assign beat_fire = o_beat_valid && i_beat_ready;
-  logic crosses;  // the beat ends in the upper line: the lower line is done
-  assign crosses = (beat_end >= (OffsetBits + 2)'(LINE_BYTES));
 
-  assign o_busy  = active_q;
+  assign o_busy = active_q;
 
-  // The window after this cycle's line fill (a line landing in the upper
-  // half while a crossing beat shifts the window must survive the shift).
-  logic [7:0] win_n  [WindowBytes];
   logic [1:0] have_n;
   always_comb begin
-    win_n  = win_q;
     have_n = have_q;
     if (line_fire) begin
-      if (!have_q[0]) begin
-        for (int b = 0; b < int'(LINE_BYTES); b++) win_n[b] = i_line_data[b*8+:8];
-        have_n[0] = 1'b1;
+      if (!have_q[0]) have_n[0] = 1'b1;
+      else have_n[1] = 1'b1;
+    end
+  end
+
+  logic [OffsetBits:0] pos_start, pos_next;
+  logic [3:0] bb_start, bb_next;
+  logic [15:0] rem_next;
+  logic [OffsetBits+1:0] end_start, end_next;
+  assign pos_start = (OffsetBits + 1)'(i_offset);
+  assign bb_start = mk_beat_bytes(i_len);
+  assign end_start = (OffsetBits + 2)'(pos_start) + (OffsetBits + 2)'(bb_start);
+
+  assign rem_next = remaining_q - 16'(beat_bytes_q);
+  assign bb_next = mk_beat_bytes(rem_next);
+  assign pos_next = beat_last_q ? pos_q :
+      (crosses_q ? (OffsetBits + 1)'(beat_end_q - (OffsetBits + 2)'(LINE_BYTES)) :
+                   (OffsetBits + 1)'(beat_end_q));
+  assign end_next = (OffsetBits + 2)'(pos_next) + (OffsetBits + 2)'(bb_next);
+
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      active_q      <= 1'b0;
+      have_q        <= '0;
+      pos_q         <= '0;
+      remaining_q   <= '0;
+      beat_bytes_q  <= '0;
+      rem_nz_q      <= 1'b0;
+      beat_last_q   <= 1'b1;
+      beat_end_q    <= '0;
+      needs_lower_q <= 1'b1;
+      needs_upper_q <= 1'b0;
+      crosses_q     <= 1'b0;
+    end else begin
+      if (i_flush) begin
+        active_q      <= 1'b0;
+        have_q        <= '0;
+        remaining_q   <= '0;
+        beat_bytes_q  <= '0;
+        rem_nz_q      <= 1'b0;
+        beat_last_q   <= 1'b1;
+        beat_end_q    <= (OffsetBits + 2)'(pos_q);
+        needs_lower_q <= !pos_q[OffsetBits];
+        needs_upper_q <= ((OffsetBits + 2)'(pos_q) > (OffsetBits + 2)'(LINE_BYTES));
+        crosses_q     <= ((OffsetBits + 2)'(pos_q) >= (OffsetBits + 2)'(LINE_BYTES));
+      end else if (i_start) begin
+        active_q      <= 1'b1;
+        pos_q         <= pos_start;
+        remaining_q   <= i_len;
+        beat_bytes_q  <= bb_start;
+        rem_nz_q      <= (i_len != 16'd0);
+        beat_last_q   <= (i_len <= 16'd8);
+        beat_end_q    <= end_start;
+        needs_lower_q <= 1'b1;
+        needs_upper_q <= (end_start > (OffsetBits + 2)'(LINE_BYTES));
+        crosses_q     <= (end_start >= (OffsetBits + 2)'(LINE_BYTES));
+        have_q        <= '0;
+      end else if (beat_fire) begin
+        remaining_q   <= rem_next;
+        beat_bytes_q  <= bb_next;
+        rem_nz_q      <= (rem_next != 16'd0);
+        beat_last_q   <= (rem_next <= 16'd8);
+        beat_end_q    <= end_next;
+        needs_lower_q <= !pos_next[OffsetBits];
+        needs_upper_q <= (end_next > (OffsetBits + 2)'(LINE_BYTES));
+        crosses_q     <= (end_next >= (OffsetBits + 2)'(LINE_BYTES));
+        if (beat_last_q) begin
+          active_q <= 1'b0;
+          have_q   <= '0;
+        end else if (crosses_q) begin
+          have_q <= {1'b0, have_n[1]};
+          pos_q  <= pos_next;
+        end else begin
+          have_q <= have_n;
+          pos_q  <= pos_next;
+        end
       end else begin
-        for (int b = 0; b < int'(LINE_BYTES); b++) win_n[LINE_BYTES+b] = i_line_data[b*8+:8];
-        have_n[1] = 1'b1;
+        have_q <= have_n;
       end
     end
   end
 
+  // Window datapath guarded by have_q: keep i_rst, i_flush and beat geometry
+  // off the upper half, and use registered crosses_q for the lower half shift.
   always_ff @(posedge i_clk) begin
-    if (i_rst) begin
-      active_q    <= 1'b0;
-      have_q      <= '0;
-      pos_q       <= '0;
-      remaining_q <= '0;
-    end else begin
-      if (i_flush) begin
-        active_q    <= 1'b0;
-        have_q      <= '0;
-        remaining_q <= '0;
-      end else if (i_start) begin
-        active_q    <= 1'b1;
-        rot_q       <= i_offset[2:0];
-        pos_q       <= (OffsetBits + 1)'(i_offset);
-        remaining_q <= i_len;
-        have_q      <= '0;
-      end else if (beat_fire) begin
-        remaining_q <= remaining_q - 16'(beat_bytes);
-        if (o_beat_last) begin
-          active_q <= 1'b0;
-          have_q   <= '0;
-        end else if (crosses) begin
-          // Shift the window down a line; the upper half becomes lower.
-          for (int b = 0; b < int'(LINE_BYTES); b++) win_q[b] <= win_n[LINE_BYTES+b];
-          have_q <= {1'b0, have_n[1]};
-          pos_q  <= (OffsetBits + 1)'(beat_end - (OffsetBits + 2)'(LINE_BYTES));
-        end else begin
-          for (int b = 0; b < int'(WindowBytes); b++) win_q[b] <= win_n[b];
-          have_q <= have_n;
-          pos_q  <= (OffsetBits + 1)'(beat_end);
-        end
-      end else begin
-        for (int b = 0; b < int'(WindowBytes); b++) win_q[b] <= win_n[b];
-        have_q <= have_n;
+    if (i_start) rot_q <= i_offset[2:0];
+
+    if (line_fire && have_q[0]) begin
+      for (int b = 0; b < int'(LINE_BYTES); b++) win_q[LINE_BYTES+b] <= i_line_data[b*8+:8];
+    end
+
+    if ((beat_fire && crosses_q) || (line_fire && !have_q[0])) begin
+      for (int b = 0; b < int'(LINE_BYTES); b++) begin
+        win_q[b] <= (beat_fire && crosses_q) ?
+            ((line_fire && have_q[0]) ? i_line_data[b*8+:8] : win_q[LINE_BYTES+b]) :
+            i_line_data[b*8+:8];
       end
     end
   end
