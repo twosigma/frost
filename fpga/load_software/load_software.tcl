@@ -193,8 +193,9 @@ if {$load_ddr && $ddr_axi eq ""} {
 # A capability design keeps its tag table at the top of DDR and refuses every
 # JTAG access there, while a design without one answers OKAY, so a read there
 # tells whether the programmed design has a table. An image built for the other
-# kind is refused before anything is written. Only such a refusal answers
-# DECERR; another failure of the read is reported and the load goes on.
+# kind is refused before anything is written. For an image without a table,
+# another failure of the read is only reported, and load_software.py asks for no
+# probe when the programmed design is recorded as one without capabilities.
 set ddr_limit ""
 if {$tag_table ne "" && $board_name ne ""} {
     set tag_offset [frost_ddr_data_bytes [dict get $::frost_board_ddr_bytes $board_name]]

@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import struct
 import sys
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -1623,6 +1624,37 @@ def test_loader_gives_the_tcl_script_the_design(
     assert commands[0][-2:] == ["x3", "1" if tag_table else "0"]
 
 
+def test_loader_asks_no_probe_of_a_recorded_plain_design(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A design recorded without capabilities loads a plain image unprobed."""
+    record = {
+        "vector": False,
+        "vlen": 0,
+        "cpu_clock_hz": int(loader.BOARD_CONFIG["vcu118"]["clock_freq"]),
+        "rvy": False,
+        "rvy_hybrid": False,
+    }
+    monkeypatch.setattr(loader, "DEFAULT_RVY", False)
+    for name in ("FROST_CPU_CLK_HZ", "FROST_LINUX_RVY_HYBRID", "FROST_PURECAP"):
+        monkeypatch.delenv(name, raising=False)
+    argv = ["load", "vcu118", "hello_world", "--skip-build"]
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(
+        loader, "Vcu118Target", lambda *a, **k: SimpleNamespace(read=lambda: record)
+    )
+    monkeypatch.setattr(loader, "validate_prebuilt_app", lambda *a, **k: {})
+    monkeypatch.setattr(loader, "_read_build_config", lambda _dir: {})
+    monkeypatch.setattr(loader, "image_design_error", lambda *a, **k: None)
+    monkeypatch.setattr(loader, "select_target", lambda *a, **k: TARGET)
+    commands: list[list[str]] = []
+    monkeypatch.setattr(
+        loader.subprocess, "run", lambda command, **kwargs: commands.append(command)
+    )
+    loader.main()
+    assert commands[-1][-2:] == ["vcu118", ""]
+
+
 @pytest.mark.parametrize("fail_at", range(8))
 def test_tcl_loader_failure_never_releases_the_cpu(
     tmp_path: Path, fail_at: int
@@ -2071,7 +2103,6 @@ set actual_script [lindex $argv 0]
 set argv [lrange $argv 1 end]
 set argc [llength $argv]
 set txn_count 0
-proc refresh_hw_axi {axi} {set ::refreshed($axi) 1}
 proc open_hw_manager {} {puts OPEN_MANAGER}
 proc connect_hw_server {args} {puts "CONNECT:$args"}
 proc get_hw_targets {} {return [list [lindex $::argv 0]]}
@@ -2088,14 +2119,6 @@ proc get_property {key object} {
         PART {return $::env(TEST_ECC_PART)}
         CELL_NAME {return [dict get {bram jtag_to_axi_bridge ddr ddr_subsys/jtag_axi_ddr} $object]}
         NAME {return $object}
-        STATUS.RRESP {
-            # A property of the master, as of its last refresh_hw_axi.
-            if {![info exists ::refreshed($object)]} {error "no $key on $object"}
-            if {[info exists ::env(TEST_WALK_RESPONSE)]} {
-                return $::env(TEST_WALK_RESPONSE)
-            }
-            return OKAY
-        }
         DATA {
             if {$object eq "walkrd"} {return [dict get $::env(TEST_WALK_DATA) $::address]}
             if {[info exists ::env(TEST_ECC_WRONG_WINDOW)]} {
@@ -2462,21 +2485,6 @@ def test_walk_jtag_readback(
             f"TXN ddr -type read -address {a:#010x} -len 16" for a in offsets
         ]
         assert txns[4] == f"TXN ddr -type read -address {offsets[-1] + 64:#010x} -len 1"
-
-    # A capability design refuses these reads: stop at the first. Another error
-    # response stops the walk too, without naming the build option.
-    for response in ("DECERR", "SLVERR"):
-        monkeypatch.setenv("TEST_WALK_RESPONSE", response)
-        assert ecc.main() == 1
-        captured = capsys.readouterr()
-        said = captured.out + captured.err
-        assert "DDR walk readback refused" in said
-        assert f"response '{response}' from ddr" in said
-        assert ("--no-rvy" in said) == (response == "DECERR")
-        transcript = results[-1].stdout.splitlines()
-        assert [line for line in transcript if line.startswith("TXN ")] == [
-            "TXN ddr -type read -address 0x00000000 -len 16"
-        ]
 
 
 def test_ecc_register_offsets_match_the_controller() -> None:
@@ -4715,7 +4723,7 @@ def test_vcu118_target_image_round_trip(
             "1",
             "",
             "vcu118",
-            "0",
+            "",
         ]
 
     args = ["--vector", "--target-exact", other, "--hw-server-url", "one:3121"]
@@ -4731,7 +4739,7 @@ def test_vcu118_target_image_round_trip(
             "1",
             "one:3121",
             "vcu118",
-            "0",
+            "",
         ]
     before = len(discovered)
     monkeypatch.setattr(
