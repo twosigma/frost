@@ -17,8 +17,8 @@
 from typing import Any
 
 import cocotb
-from cocotb_tests import test_dmmu as data
 from cocotb_tests.if_stage import test_immu as fetch
+from cocotb_tests.mmu import dmmu_driver as data
 from cocotb_tests.mmu import test_ptw_walk_cache as ptw
 
 
