@@ -143,7 +143,10 @@ module rvy_pcc #(
     logic [XLEN-1:0]              addr;
   } jalr_ent_t;
 
-  jalr_ent_t jalr_ram[2**TagW];
+  // Each row holds a value and its change flag. Use a vector for
+  // the memory so the native Verilog reader keeps the row index on
+  // both ports. Unpack the fields in the read register.
+  logic [riscv_pkg::YValW:0] jalr_ram[2**TagW];
   jalr_ent_t jalr_rd_q;
   always_ff @(posedge i_clk) begin
     if (i_jalr_wr) begin
@@ -163,10 +166,15 @@ module rvy_pcc #(
   assign o_probe_jalr_row = jalr_ram[i_probe_jalr_tag];
 `endif
 
-  riscv_pkg::ypcc_t pcc_q, jalr_pcc, trap_pcc, xret_pcc;
+  riscv_pkg::ypcc_t pcc_q, jalr_pcc, trap_pcc;
+  (* keep = "true" *) riscv_pkg::ypcc_t xret_pcc;
   riscv_pkg::ypcc_chk_t chk_q, jalr_chk;
   logic [XLEN-1:0] addr_q;
   logic jalr_install;
+  (* keep = "true" *) logic entry_install, xret_install;
+  assign entry_install = i_trap_install || i_debug_install;
+  assign xret_install = i_mret || i_sret || i_dret;
+
   // A trap, Debug Mode or xRET install in the last cycle: chk_q is decoded
   // from pcc_q and addr_q in this one.
   logic chk_pend_q;
@@ -216,23 +224,18 @@ module rvy_pcc #(
   assign modesw_install = i_modesw_commit;
 `endif
 
+  // The save output already holds the result of the committing
+  // instruction, including an unchanged PCC. Select an entry or
+  // return over that value. A trap still saves the commit result.
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       pcc_q  <= riscv_pkg::YPccRoot;
       addr_q <= '0;
-    end else if (i_trap_install || i_debug_install) begin
-      pcc_q  <= trap_pcc;
-      addr_q <= i_trap_target;
-    end else if (i_mret || i_sret || i_dret) begin
-      pcc_q  <= xret_pcc;
-      addr_q <= i_xret_target;
-    end else if (jalr_install) begin
-      pcc_q  <= jalr_pcc;
-      addr_q <= i_jalr_target;
-`ifdef FROST_RVY_HYBRID
-    end else if (modesw_install) begin
-      pcc_q <= modesw_pcc;
-`endif
+    end else begin
+      pcc_q <= entry_install ? trap_pcc : xret_install ? xret_pcc : o_save_pcc;
+      if (entry_install) addr_q <= i_trap_target;
+      else if (xret_install) addr_q <= i_xret_target;
+      else if (jalr_install) addr_q <= i_jalr_target;
     end
   end
 
@@ -245,7 +248,7 @@ module rvy_pcc #(
       chk_pend_q <= 1'b0;
       chk_q      <= riscv_pkg::YPccRootChk;
     end else begin
-      chk_pend_q <= i_trap_install || i_debug_install || i_mret || i_sret || i_dret;
+      chk_pend_q <= entry_install || xret_install;
       if (jalr_install) chk_q <= jalr_chk;
       else if (chk_pend_q) chk_q <= riscv_pkg::ypcc_chk(addr_q, pcc_q);
     end

@@ -670,11 +670,18 @@ module trap_unit #(
   // registered masks before checking the live lines so this decision runs
   // alongside the take and retry logic. M priority suppresses an S pick,
   // but a due S sample still holds the boundary while it waits.
-  logic m_blocks_raw, s_blocks_raw, no_irq_raw;
-  assign m_blocks_raw = irq_window && m_window_raw && |(m_sources & (m_sources_q | m_int_sel));
-  assign s_blocks_raw = irq_window && s_window_raw &&
+  //
+  // A live shield vetoes every class together. Decide which sources
+  // block the exception or return before applying that common veto.
+  logic m_blocks, s_blocks;
+  (* keep = "true" *) logic blocks_entry;
+  logic entry_window, allow_exception;
+  assign m_blocks = m_window_raw && |(m_sources & (m_sources_q | m_int_sel));
+  assign s_blocks = s_window_raw &&
       |(s_sources & (s_sources_q | (s_int_sel[6:3] & {4{!m_preempts_s}})));
-  assign no_irq_raw = !d_take_ready_raw && !m_blocks_raw && !s_blocks_raw;
+  assign blocks_entry = d_request || (!i_csr_irq_update && (m_blocks || s_blocks));
+  assign entry_window = !i_amo_at_head && !i_device_read_at_head && !trap_taken_prev;
+  assign allow_exception = !entry_window || !blocks_entry;
 
   // Exception delegation: decided from the registered exception cause (the
   // exception waits at the head with commit held, so priv and medeleg are
@@ -720,8 +727,7 @@ module trap_unit #(
   logic interrupt_request;
   logic interrupt_ready;
   assign interrupt_request = d_request || ((m_request || s_request) && !i_csr_irq_update);
-  assign interrupt_ready = interrupt_request && !i_amo_at_head && !i_device_read_at_head &&
-      !trap_taken_prev;
+  assign interrupt_ready = interrupt_request && entry_window;
   logic base_take_gate, take_gate, trap_requested, take_trap;
   assign base_take_gate = !i_pipeline_stall && i_sq_committed_empty;
   assign take_gate = base_take_gate && !irq_wait;
@@ -733,54 +739,39 @@ module trap_unit #(
   // Only an M retry can block a ready S request when neither debug nor
   // M is ready. Resolve the winners without feeding the combined trap
   // decision back through the pending latches' same-cycle take masks.
-  logic m_wins_raw, s_wins_raw;
-  assign m_wins_raw  = !d_take_ready_raw && m_take_ready_raw;
-  assign s_wins_raw  = !d_take_ready_raw && !m_blocks_raw && s_take_ready_raw;
+  (* keep = "true" *) logic m_wins, s_wins;
+  assign m_wins = base_take_gate && !d_request && !i_csr_irq_update && m_request;
+  assign s_wins = base_take_gate && !d_request && !i_csr_irq_update && !m_blocks && s_request;
   assign take_trap_d = base_take_gate && d_int_take_ready;
-  assign take_trap_m = base_take_gate && !trap_taken_prev && m_wins_raw;
-  assign take_trap_s = base_take_gate && !trap_taken_prev && s_wins_raw;
+  assign take_trap_m = entry_window && m_wins;
+  assign take_trap_s = entry_window && s_wins;
 
-  // Which side's CSRs the entry writes. Interrupt takes steer by the winning
-  // class; an exception steers by delegation.
-  logic trap_to_s;
-  assign trap_to_s = take_trap && !d_int_take_ready && !m_int_take_ready &&
-      (s_int_take_ready || (exception_to_s && !exception_in_debug));
-  // Debug Mode steering (see the port comments).
-  logic exception_take;
-  assign exception_take = take_trap && !d_int_take_ready && !m_int_take_ready && !s_int_take_ready;
+  // A pending exception can win under a shield or the re-entry
+  // inhibit. A retry blocks it just as a higher-priority take does.
+  logic exception_take, trap_to_s;
+  assign exception_take = base_take_gate && exception_pending && allow_exception;
+  assign trap_to_s = take_trap_s || (exception_take && exception_to_s && !exception_in_debug);
   assign o_trap_to_d = (take_trap_d && !i_debug_mode) || (exception_take && exception_ebreak_to_d);
   assign o_trap_no_csr = (take_trap_d && i_debug_mode) ||
       (exception_take && (exception_in_debug || exception_replay || exception_assist));
-  // csr_file's entry enables, built from the take's terms rather than from
-  // take_trap and the steering above, so the late take-ready terms feed them
-  // directly. Each side saves on its own interrupt take unless a higher class
-  // wins (D over M over S), or on an exception that saves there when no
-  // interrupt is taken. Debug Mode entry is a halt outside Debug Mode, or an
-  // ebreak routed there when no interrupt is taken.
+  // Select the entry enables from the same winners. Prepare each
+  // exception destination in parallel with interrupt arbitration.
   logic exception_saves_m, exception_saves_s, exception_enters_d;
   assign exception_saves_m = exception_pending && !exception_to_s && !exception_ebreak_to_d &&
       !exception_in_debug && !exception_replay && !exception_assist;
   assign exception_saves_s = exception_pending && exception_to_s && !exception_in_debug;
   assign exception_enters_d = exception_ebreak_to_d && !exception_replay && !exception_assist;
-  // Apply stall and store drain to each exception route in parallel with
-  // interrupt selection. During the re-entry inhibit no interrupt can take
-  // or wait, so the same exception terms also serve the final select.
   (* keep = "true" *) logic save_m_on_exception, save_s_on_exception;
   (* keep = "true" *) logic enter_d_on_exception, assist_on_exception;
   assign save_m_on_exception  = base_take_gate && exception_saves_m;
   assign save_s_on_exception  = base_take_gate && exception_saves_s;
   assign enter_d_on_exception = base_take_gate && exception_enters_d;
   assign assist_on_exception  = base_take_gate && exception_assist;
-  logic trap_save_m_raw, trap_save_s_raw, trap_enter_d_raw, assist_start_raw;
-  assign trap_save_m_raw = (base_take_gate && m_wins_raw) || (no_irq_raw && save_m_on_exception);
-  assign trap_save_s_raw = (base_take_gate && s_wins_raw) || (no_irq_raw && save_s_on_exception);
-  assign trap_enter_d_raw = (base_take_gate && d_take_ready_raw && !i_debug_mode) ||
-      (no_irq_raw && enter_d_on_exception);
-  assign assist_start_raw = no_irq_raw && assist_on_exception;
-  assign o_trap_save_m = trap_taken_prev ? save_m_on_exception : trap_save_m_raw;
-  assign o_trap_save_s = trap_taken_prev ? save_s_on_exception : trap_save_s_raw;
-  assign o_trap_enter_d = trap_taken_prev ? enter_d_on_exception : trap_enter_d_raw;
-  assign o_assist_start = trap_taken_prev ? assist_on_exception : assist_start_raw;
+  assign o_trap_save_m = take_trap_m || (allow_exception && save_m_on_exception);
+  assign o_trap_save_s = take_trap_s || (allow_exception && save_s_on_exception);
+  assign o_trap_enter_d = (take_trap_d && !i_debug_mode) ||
+      (allow_exception && enter_d_on_exception);
+  assign o_assist_start = allow_exception && assist_on_exception;
   assign o_dbg_go_taken = take_trap_d && i_debug_mode;
 `ifdef FROST_RVY
   // Debug Mode masks both architectural interrupt classes, including
@@ -807,7 +798,7 @@ module trap_unit #(
   // interrupt either wins or holds for a retry, so both block a return
   // without waiting for priority resolution.
   (* keep = "true" *) logic xret_allowed;
-  assign xret_allowed = base_take_gate && !trap_taken_prev && !exception_pending && no_irq_raw;
+  assign xret_allowed = base_take_gate && !trap_taken_prev && !exception_pending && allow_exception;
   logic take_mret, take_sret, take_dret;
   assign take_mret = i_mret_start && xret_allowed;
   assign take_sret = i_sret_start && xret_allowed;
@@ -856,63 +847,40 @@ module trap_unit #(
     low = {1'b0, tvec[5:2]} + {1'b0, offset[5:2]};
     vector_target = {low[4] ? tvec[XLEN-1:6] + 1'b1 : tvec[XLEN-1:6], low[3:0], 2'b00};
   endfunction
-  logic [XLEN-1:0] trap_target_selected;
-  logic interrupt_wins;
-  assign interrupt_wins = m_int_take_ready || s_int_take_ready;
-  // Decode the entry target separately from xRET selection, for timing.
-  // The resume-PC register consumes it only on a trap take, and the redirect
-  // register only on a trap or xRET take, so both selections leave out the
-  // take gates (stall, store drain and retry), which every take shares:
-  // the S side is chosen as trap_to_s chooses it, without take_trap.
-  logic target_to_s;
-  assign target_to_s = !d_int_take_ready && !m_int_take_ready &&
-      (s_int_take_ready || (exception_to_s && !exception_in_debug));
+  // Compute both targets before applying the common interrupt veto.
+  // The resume PC uses the entry target on a trap. The redirect
+  // also handles returns. Neither needs the shared take gates.
+  logic [XLEN-1:0] interrupt_target, exception_target, return_target;
+  logic use_return_target;
   always_comb begin
-    if (d_int_take_ready) begin
-      // Debug Mode: a halt entry parks the hart; go redirects where the
-      // debug module asked.
-      o_trap_entry_target = i_debug_mode ? i_dbg_go_target : XLEN'(riscv_pkg::DebugParkAddr);
-    end else if (!interrupt_wins && exception_replay) begin
-      // Only when the replay is the trap being taken: an interrupt that
-      // wins arbitration over a pending replay enters its vector (the
-      // load re-executes after the handler, its PC is the epc).
-      o_trap_entry_target = exception_pc_q;
-    end else if (!interrupt_wins && exception_assist) begin
-      // The engine performs the instruction; fetch resumes past it.
-      o_trap_entry_target = exception_next_pc_q;
-    end else if ((exception_ebreak_to_d || exception_in_debug) && !interrupt_wins) begin
-      // Likewise only when the exception is taken: an interrupt that wins
-      // over a debug-routed ebreak enters its vector, and the ebreak
-      // re-executes after the handler.
-      o_trap_entry_target = XLEN'(riscv_pkg::DebugParkAddr);
-    end else if (target_to_s) begin
-      if (i_stvec[1:0] == 2'b01 && interrupt_wins) begin
-        o_trap_entry_target = vector_target(i_stvec, s_vectored_offset);
-      end else begin
-        o_trap_entry_target = {i_stvec[XLEN-1:2], 2'b00};
-      end
-    end else begin
-      if (i_mtvec[1:0] == 2'b01 && interrupt_wins) begin
-        o_trap_entry_target = vector_target(i_mtvec, m_vectored_offset);
-      end else begin
-        o_trap_entry_target = {i_mtvec[XLEN-1:2], 2'b00};
-      end
-    end
-  end
+    // When an interrupt wins, debug has priority over M, then S.
+    // Only the winning class uses its own vector offset.
+    if (d_request)
+      interrupt_target = i_debug_mode ? i_dbg_go_target : XLEN'(riscv_pkg::DebugParkAddr);
+    else if (m_request)
+      interrupt_target = i_mtvec[1:0] == 2'b01 ?
+          vector_target(i_mtvec, m_vectored_offset) : {i_mtvec[XLEN-1:2], 2'b00};
+    else
+      interrupt_target = i_stvec[1:0] == 2'b01 ?
+          vector_target(i_stvec, s_vectored_offset) : {i_stvec[XLEN-1:2], 2'b00};
 
-  // An xRET takes exactly when its start is present, no trap is requested,
-  // and no trap was taken in the previous cycle, under the shared take gates.
-  logic xret_target_wins;
-  assign xret_target_wins = !trap_requested && !trap_taken_prev;
-  always_comb begin
-    if (i_mret_start && xret_target_wins) trap_target_selected = i_mepc;
-    else if (i_sret_start && xret_target_wins) trap_target_selected = i_sepc;
-    else if (i_dret_start && xret_target_wins) trap_target_selected = i_dpc;
-    else trap_target_selected = o_trap_entry_target;
-
-    // Retain high address bits so fetch faults on invalid targets.
-    o_trap_target = trap_target_selected;
+    // Replay restarts the instruction. The assist performs it and
+    // resumes past it. Either loses to an interrupt at this boundary.
+    if (exception_replay) exception_target = exception_pc_q;
+    else if (exception_assist) exception_target = exception_next_pc_q;
+    else if (exception_ebreak_to_d || exception_in_debug)
+      exception_target = XLEN'(riscv_pkg::DebugParkAddr);
+    else if (exception_to_s) exception_target = {i_stvec[XLEN-1:2], 2'b00};
+    else exception_target = {i_mtvec[XLEN-1:2], 2'b00};
   end
+  assign o_trap_entry_target = interrupt_ready ? interrupt_target : exception_target;
+
+  // The redirect uses the return address only if neither a trap nor
+  // the re-entry inhibit wins. Retain all bits for the fetch checks.
+  assign return_target = i_mret_start ? i_mepc : i_sret_start ? i_sepc : i_dpc;
+  assign use_return_target = !trap_requested && !trap_taken_prev &&
+      (i_mret_start || i_sret_start || i_dret_start);
+  assign o_trap_target = use_return_target ? return_target : o_trap_entry_target;
 
   // Prepare the masked exception value independently of the interrupt
   // select. Only the cause needs priority among Debug Mode, M and S.
@@ -972,8 +940,7 @@ module trap_unit #(
     assert (o_trap_enter_d == (o_trap_taken && !o_trap_no_csr && o_trap_to_d));
     p_csr_refresh_excludes_architectural_interrupt :
     assert (!(i_csr_irq_update && (take_trap_m || take_trap_s)));
-    // The strobes with trap_taken_prev at the last level equal their plain
-    // forms, built from the take-ready terms that carry it.
+    // Compare the shared entry window with the separate ready terms.
     p_trap_save_m_plain :
     assert (o_trap_save_m == (take_gate && !d_int_take_ready &&
                               (m_int_take_ready || (!s_int_take_ready && exception_saves_m))));

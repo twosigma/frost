@@ -327,6 +327,22 @@ async def _check_timer_at_withdrawal(
     if contender == "SSIP":
         assert dut.s_take_armed_q.value
     _check_retry_hold(dut)
+    if contender == "pcc":
+        # Check the same boundary with each shield raised. The pending
+        # PCC exception must win immediately, even on a timer retry.
+        # Restore the inputs before the edge that records the new pick.
+        for shield in (dut.i_amo_at_head, dut.i_device_read_at_head):
+            shield.value = 1
+            await Timer(1, unit="ns")
+            assert dut.o_trap_taken.value and dut.o_trap_to_s.value
+            assert dut.o_trap_save_s.value and not dut.o_trap_save_m.value
+            assert not dut.o_trap_enter_d.value
+            assert int(dut.o_trap_cause.value) == 32
+            assert int(dut.o_trap_value.value) == 0
+            assert int(dut.o_trap_pc.value) == 0x3000
+            shield.value = 0
+        await Timer(1, unit="ns")
+        _check_retry_hold(dut)
     await FallingEdge(dut.i_clk)
     assert armed.value and dut.o_trap_taken.value
     assert int(dut.exception_pending.value) == int(exception)

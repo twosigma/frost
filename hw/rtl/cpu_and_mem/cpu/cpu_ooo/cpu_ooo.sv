@@ -5662,10 +5662,47 @@ module cpu_ooo #(
   // only at a commit that discards every younger instruction. A trap value
   // of pc + 2 marks a fault on the second halfword.
 `ifdef FROST_RVY
-  assign rob_pcc_fault = riscv_pkg::ypcc_commit_cheri(
-      riscv_pkg::ypcc_fetch_fault(rvy_pcc_chk, rob_trap_pc, csr_fetch_translation_active),
-      rob_trap_value[1] ^ rob_trap_pc[1]
+  // The first parcel needs two bytes. A fault on the second needs
+  // four, except when that parcel wraps to zero. Compare the high
+  // parts of PC and top in parallel with the three-bit end offset.
+  // Only a top in the same or the next word can need the low bits.
+  function automatic logic commit_pcc_fault(input riscv_pkg::ypcc_chk_t c,
+                                            input logic [XLEN-1:0] pc,
+                                            input logic translated, input logic hi);
+    logic wraps, same_word, next_word, higher, low_short, enough, bad_va;
+    logic [2:0] end_offset;
+    wraps = &pc[XLEN-1:1];
+    end_offset = {1'b0, pc[1:0]} + ((hi && !wraps) ? 3'd4 : 3'd2);
+    low_short = c.top[1:0] < end_offset[1:0];
+    same_word = c.top[XLEN:2] == {1'b0, pc[XLEN-1:2]};
+    next_word = riscv_pkg::ysum_eq({2'b00, pc[XLEN-1:2]}, XLEN'(1), {1'b0, c.top[XLEN:2]});
+    higher = c.top[XLEN:2] > {1'b0, pc[XLEN-1:2]};
+    enough = (same_word && !end_offset[2] && !low_short) ||
+        (higher && !(next_word && end_offset[2] && low_short));
+
+    // From a canonical PC, adding two can leave Sv39 only across
+    // the end of the lower canonical range. Wrap goes to a valid VA.
+    bad_va = !riscv_pkg::sv39_va_canonical(pc) ||
+        (hi && !pc[riscv_pkg::Sv39VaBits-1] && (&pc[riscv_pkg::Sv39VaBits-2:1]));
+    commit_pcc_fault = !c.ok || (pc < c.base) || !enough || (hi && wraps && !c.wrap_ok) ||
+        (translated && !c.infinite && bad_va);
+  endfunction
+  assign rob_pcc_fault = commit_pcc_fault(
+      rvy_pcc_chk, rob_trap_pc, csr_fetch_translation_active, rob_trap_value[1] ^ rob_trap_pc[1]
   );
+`ifndef SYNTHESIS
+  always_ff @(posedge i_clk) begin
+    if (reset_seen_q && !rst_self && coherent_exception_valid &&
+        (rob_trap_cause == riscv_pkg::ExcInstrAccessFault[riscv_pkg::ExcCauseWidth-1:0] ||
+         rob_trap_cause == riscv_pkg::ExcInstrPageFault[riscv_pkg::ExcCauseWidth-1:0])) begin
+      p_pcc_parcel_priority :
+      assert (rob_pcc_fault == riscv_pkg::ypcc_commit_cheri(
+          riscv_pkg::ypcc_fetch_fault(rvy_pcc_chk, rob_trap_pc, csr_fetch_translation_active),
+          rob_trap_value[1] ^ rob_trap_pc[1]
+      ));
+    end
+  end
+`endif
 `endif
 
   // Remap the shim's ExcEcallMmode at commit: U=8, S=9, M=11. trap_unit
