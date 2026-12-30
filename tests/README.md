@@ -9741,6 +9741,9 @@ for them. These files stay:
   such as `ROOT / "fpga" / "debug" / "openocd_sim.cfg"` or
   `Path("fpga/debug") / "openocd_sim.cfg"`), and those that these
   files import or name in turn;
+- `tests/cocotb_clock_allowlist.txt` and `tests/combinational_reset_allowlist.txt`
+  only when selected code names them, including by basename. The fast Python
+  checks read both in the full checkout;
 - all non-Markdown files of a directory in `OTHER_TREES`, expanded in `files()`
   after `closure()` if one of those selected Python files is in it. `fpga/` is
   listed by immediate subdirectory (`fpga/build/`, `fpga/common/`,
