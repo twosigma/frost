@@ -9,7 +9,7 @@ waiting operands from both lanes of the common data bus (CDB), and issues the
 selected ready entry through a stage-2 register. The integer station has a
 second issue port for a second ALU. The integer, memory and multiply stations
 also wake operands from both of the integer station's stage-2 registers, so an
-operation can issue in the cycle after the ALU operation it depends on.
+operation can issue as soon as the ALU result is ready.
 The wrapper defers this early wakeup while FP work is active and at least
 two memory-station rows are occupied, one of them by an FP store, with a
 16-cycle reopening delay. Clearing its `MEM_RS_FP_STORE_SCOPE` parameter drops
@@ -150,19 +150,24 @@ alongside the registered admission guard.
 An entry issues when it is ready, `i_fu_ready` is high, and the stage-2
 register is empty or being emptied this cycle. At the clock edge the entry
 moves into stage 2 and its slot frees; the functional unit sees it on
-`o_issue` in the next cycle, with `o_issue.valid = stage2_valid && i_fu_ready`.
-If `i_fu_ready` drops, stage 2 holds the packet. `o_issue_is_jalr` repeats
-`o_issue.is_jalr` outside the packet, for logic that computes `i_fu_ready`
-from what stage 2 holds, and `o_issue_staged` (`o_issue_2_staged` for port
-1) gives the stage-2 valid bit alone, for logic that applies `i_fu_ready`
-last.
+`o_issue` in the next cycle. For an RVY address change, stage 2 holds
+the packet for an extra cycle while the shim forms the new address.
+During that cycle the port cannot refill or wake any local or external
+consumer. The other port remains independent. Ordinary integer operations
+and YMV need no preparation.
+
+`o_issue_staged` (`o_issue_2_staged` on port 1) means a packet is present
+and has finished any preparation. The station asserts `o_issue.valid`
+when both `o_issue_staged` and `i_fu_ready` are high. `o_issue_is_jalr`
+repeats `o_issue.is_jalr` outside the packet for logic that computes
+`i_fu_ready` from what stage 2 holds.
 
 The stage-2 valid bits (`stage2_valid`, and `stage2b_valid` for port 1) set on
 an issue and clear on reset, on a flush that covers the packet, and when the
 functional unit accepts the packet without a refill. The payload registers
 behind them have no reset and load on every cycle with `i_fu_ready`
-(`i_fu_ready_2` for port 1), not only on an issue. While a packet is held
-(`i_fu_ready` low) they do not change, so a valid packet always carries the
+(`i_fu_ready_2` for port 1) outside preparation. While a packet is held
+they do not change, so a valid packet always carries the
 values captured when it issued. A few registers keep the issue-only load:
 `stage2_is_jalr` (`o_issue_is_jalr`), `stage2_op` on the station built with
 `DIVIDE_ISSUE_GATE` (see [Divide gate](#divide-gate-mul_rs)), `stage2_is_sc`,

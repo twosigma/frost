@@ -23,6 +23,8 @@ from cocotb.triggers import Timer
 from .rs_interface import RSInterface, unpack_rs_issue
 from ..fu_shims.fp_shim_interface import _parse_instr_op_enum
 
+from config import RVY
+
 OPS = _parse_instr_op_enum()
 
 
@@ -459,6 +461,68 @@ async def test_port1_b2b_wakeup_both_lanes_src1_src2_and_shifts(dut: Any) -> Non
                 exp_shamt,
             )
         assert iface.empty
+
+
+if RVY:
+
+    @cocotb.test()
+    async def test_two_address_changes_and_dependents(dut: Any) -> None:
+        """Hold both results for the tag check, then wake and preserve full values."""
+        iface = await setup_rs(dut)
+        for flush in (False, True):
+            dut.i_fu_ready.value = 0
+            dut.i_fu_ready_2.value = 0
+            for tag, op0, op1 in ((2, "YADD", "YADDRW"), (4, "YMV", "YMV")):
+                for port, send in enumerate(
+                    (iface.drive_dispatch, iface.drive_dispatch_2)
+                ):
+                    send(
+                        **({"intent_1": True} if port else {}),
+                        rob_tag=tag + port,
+                        op=OPS[op1 if port else op0],
+                        src1_ready=tag == 2,
+                        src1_tag=tag - 2 + port,
+                        src1_value=0x11 + port,
+                        src2_ready=True,
+                        src2_value=0x22 + port,
+                    )
+                await iface.step()
+                iface.clear_dispatch()
+                iface.clear_dispatch_2()
+            dut.i_fu_ready.value = 1
+            dut.i_fu_ready_2.value = 1
+            await iface.step()
+            assert not iface.read_issue()["valid"] and not read_issue2(dut)["valid"]
+            assert not int(dut.o_issue_staged.value) and not int(
+                dut.o_issue_2_staged.value
+            )
+            assert iface.count == 2
+            if flush:
+                iface.drive_partial_flush(flush_tag=2, head_tag=1)
+            await iface.step()
+            iface.clear_partial_flush()
+            p0, p1 = iface.read_issue(), read_issue2(dut)
+            assert p0["valid"] and p0["rob_tag"] == 2
+            if flush:
+                assert not p1["valid"] and iface.empty
+            else:
+                assert p1["valid"] and p1["rob_tag"] == 3
+                assert iface.count == 2
+                # Hold both checked producers under adapter backpressure.
+                dut.i_fu_ready.value = 0
+                dut.i_fu_ready_2.value = 0
+                await iface.step()
+                assert iface.count == 2
+                dut.i_fu_ready.value = 1
+                dut.i_fu_ready_2.value = 1
+                dut.i_b2b_value.value = (1 << 128) | 0x40
+                dut.i_b2b_value_2.value = (1 << 128) | 0x80
+                await iface.step()
+                for port, pkt in enumerate((iface.read_issue(), read_issue2(dut))):
+                    assert pkt["valid"] and pkt["rob_tag"] == 4 + port
+                    assert pkt["src1_value"] == (1 << 128) | (0x40 << port)
+            await iface.step()
+            assert not iface.read_issue()["valid"] and not read_issue2(dut)["valid"]
 
 
 @cocotb.test()
