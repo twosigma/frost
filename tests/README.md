@@ -1221,6 +1221,14 @@ with a serializing `mscratch` read to force stalled fetches and require MTIP
 injection during backpressure. The next
 unretired PC, including NOPs, determines the exact interrupt `mepc`.
 
+With RVY enabled, `directed_traps` resets the core as a register write or
+jump retires and checks the restored register tags and PCC. It checks that
+a refused instruction fetch cannot select an atomic, a jump or the paired
+copy/load path, and that a reserved SC.Y traps with no atomic flags at the
+ROB head. A loop ends in a compressed jump just below the PCC's exclusive
+top. The test requires a predicted pair and checks that the second slot
+uses the in-bounds target at 16 even though the sequential PC is 48.
+
 | Branch prediction test | What it checks |
 |---|---|
 | `ittage_predictor` | Indirect target allocation, provider confidence, usefulness across a target replacement, lookup capture and convergence of independently initialized table copies. |
@@ -1855,6 +1863,8 @@ It also checks all `mtopi`/`stopi` delegation partitions, Zicsr interrupt
 aliases across `stimecmp` sign boundaries and external SEIP, nested M/S
 privilege stacks across traps and returns, fixed-counter vs HPM inhibit
 masking, and mixed M/S/U HPM overflow histories against reference sums.
+The `misa` checks cover C at reset and after writes. A purecap-only
+build keeps Zca and clears C. The hybrid and ordinary builds retain C.
 
 `pmu_accounting` also runs the
 [compressed indirect-jump checks](../verif/cocotb_tests/integration/test_cpu_top_pred_fence.py)

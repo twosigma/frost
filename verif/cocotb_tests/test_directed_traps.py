@@ -3093,3 +3093,64 @@ if RVY:
                 return
             await FallingEdge(cpu.clock)
         raise AssertionError("Reserved SC.Y did not trap")
+
+    @cocotb.test()
+    async def test_rvy_taken_pair_pcc(dut: Any) -> None:
+        """Check a queued C.J's partner at its target with fall-through at PCC.top."""
+        from cocotb_tests.cpu_structs import PD_TO_ID_FIELDS
+        from encoders.compressed_encode import enc_c_bnez, enc_c_j
+        from utils.packed_structs import unpack_struct
+
+        cpu = DUTInterface(dut)
+        dut.i_disable_branch_prediction.value = 0
+        core = dut.device_under_test
+        start_clock_low(dut, 10)
+        cpu.instruction = NOP_INSTRUCTION
+        await ClockCycles(cpu.clock, 3, FallingEdge)
+        cpu.reset = 0
+        top = 48
+        words = _bounded_jump(top)
+        # Consecutive conditional branches cannot pair with each other.
+        # They fall through (x8 is NULL), leaving the jump queued long
+        # enough for the predicted target to arrive alongside it.
+        branch = enc_c_bnez(8, 4)
+        words[16] = I_ALU["addi"][0](7, 7, 1)
+        for pc in range(20, top - 4, 4):
+            words[pc] = branch | (branch << 16)
+        words[top - 4] = branch | (enc_c_j(16 - (top - 2)) << 16)
+        first_pair_at = None
+        retired = 0
+        for cycle in range(1024):
+            cpu.instruction = words.get(int(dut.o_pc.value), NOP_INSTRUCTION)
+            assert not core.dbg_trap_taken_raw.value, (
+                cycle,
+                retired,
+                int(core.trap_unit_inst.o_trap_pc.value),
+                int(core.trap_unit_inst.o_trap_cause.value),
+            )
+            older = unpack_struct(PD_TO_ID_FIELDS, int(core.from_pd_to_id.value))
+            partner = unpack_struct(PD_TO_ID_FIELDS, int(core.from_pd_to_id_2.value))
+            if (
+                not older["inject_nop"]
+                and older["program_counter"] == top - 2
+                and older["btb_predicted_taken"]
+                and not partner["inject_nop"]
+            ):
+                assert older["btb_predicted_target"] == partner["program_counter"] == 16
+                assert partner["instruction"] == words[16]
+                assert not core.rvy_fetch_cheri_2.value, "PCC permits the target at 16"
+                if first_pair_at is None:
+                    first_pair_at = retired
+
+            for we, addr, data in (
+                (core.port0_int_we, core.port0_int_addr, core.port0_int_data),
+                (core.port1_int_we, core.port1_int_addr, core.port1_int_data),
+            ):
+                if we.value and addr.value == 7:
+                    retired += 1
+                    assert int(data.value) == retired
+            # Allow in-flight iterations to drain past the observed pair.
+            if first_pair_at is not None and retired >= first_pair_at + 4:
+                return
+            await FallingEdge(cpu.clock)
+        raise AssertionError(f"Pair first seen at {first_pair_at}, retired {retired}")
