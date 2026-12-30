@@ -35,8 +35,11 @@ chformal -assume -remove
 chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_grant_ready c:p_release_ready c:p_ack_ready c:*p_reply_* %u %u %u %d
 select -assert-count 30 t:$check r:FLAVOR=assert %i
 select -assert-none t:$check r:FLAVOR=assume %i
-opt_clean
+opt_clean -purge
 opt -keepdc
+setundef -undriven -anyseq
+setundef -anyseq
+opt_clean
 check -assert
 --
 

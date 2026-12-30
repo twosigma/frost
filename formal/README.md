@@ -1533,6 +1533,9 @@ including the deadlines and the requirement to hold stalled packets.
 Twenty-seven helper assertions check the endpoint phases and packet keys
 and rule out absorption in this probe-free burst. The three readiness
 checks and all helpers are proved together from reset.
+The proof removes unused logic, preserves undefined bits during
+optimization and lets undriven wires and remaining undefined bits
+take arbitrary values on each cycle.
 
 This also covers the opportunity-based interpretation of the seven
 `progress_bmc` checks. A competing reply loses an opportunity only when
