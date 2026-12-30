@@ -123,7 +123,7 @@ cbo: cache-block operations, authority and tags
   PASS: S: inval as flush: no trap
   PASS: S: inval as flush keeps the capability
   PASS: back from S
-  PASS: menvcfg.CBIE: a write of 11 reads back 01
-  PASS: senvcfg.CBIE: a write of 11 reads back 01
+  PASS: menvcfg.CBIE: a write of 11 reads back 11
+  PASS: senvcfg.CBIE: a write of 11 reads back 11
   PASS: traps taken
 <<PASS>>

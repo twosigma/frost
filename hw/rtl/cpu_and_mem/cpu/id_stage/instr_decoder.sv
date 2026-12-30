@@ -31,8 +31,8 @@ module instr_decoder #(
     parameter int unsigned VLEN = 256
 ) (
     input  riscv_pkg::instr_t    i_instr,
-    // cbo.inval executes as cbo.flush (CBIE = 01 at a less privileged level,
-    // see csr_file), so it decodes as CBO_FLUSH.
+    // csr_file selects CBO_FLUSH for every permitted cbo.inval, including
+    // when CBIE reads 11.
     input  logic                 i_cbo_inval_flush = 1'b0,
 `ifdef FROST_RVY_HYBRID
     // Zyhybrid: the pointer mode (1 for Integer Pointer Mode) and the

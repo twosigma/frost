@@ -8,12 +8,12 @@
 # are the tag round-trip programs tagrt and tagsoak and the random-access
 # programs capsoak and capsoak_sv39, which test memory, not the pointer mode).
 # Every program is referenced on Sail profiles with Zicbom, Zicboz and
-# misaligned accesses supported, as FROST implements them. The RVY profiles
-# (purecap, hybrid, hybridcap) also set extensions.Zicbom.inval_as_flush (a
-# local model carry), since RVY builds execute cbo.inval as cbo.flush and
-# store 01 for a write of 11 to CBIE; rvy0 does not, as FROST with RVY off
-# keeps the real invalidate. misaligned uses DDR only, where FROST's
-# misaligned engine completes the accesses.
+# misaligned accesses supported, as FROST implements them. The RVY reference
+# profiles use the local extensions.Zicbom.inval_as_flush setting. In every
+# FROST build (rvy0, purecap and hybrid), CBIE retains both 01 and 11 as
+# written. Every permitted cbo.inval executes as cbo.flush in both pointer
+# modes. The misaligned program uses only DDR, where FROST completes
+# misaligned accesses.
 # The programs of tests/vector need the vector unit: their reference profiles
 # add V with VLEN 256 (128 for vec_unit_v128), F and D, and their lanes build
 # the design with that VLEN.

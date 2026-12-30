@@ -35,8 +35,9 @@
  * The test also builds as RVY pure-capability code: ptr_asm.h has the
  * spellings that differ (code and data addresses become capabilities). An
  * RVY hart without the hybrid mode has menvcfg.Y and senvcfg.Y read-only one
- * and no pointer masking (senvcfg.PMM read-only zero), and stores a CBIE of
- * 11 as 01, so that build expects those values in part A.
+ * and no pointer masking (senvcfg.PMM read-only zero). Zyhybrid makes
+ * the Y bits writable. All builds retain a CBIE of 11 even though every
+ * permitted cbo.inval flushes.
  */
 
 #include <stdint.h>
@@ -71,14 +72,18 @@ static void uart_hex(unsigned long v)
 #define ENVCFG_CBZE (1ul << 7)
 #define ENVCFG_CBCFE (1ul << 6)
 #define ENVCFG_FIOM (1ul << 0)
-#ifdef __CHERI_PURE_CAPABILITY__
-#define ENVCFG_CBIE (1ul << 4) /* RVY: cbo.inval flushes, so 11 stores 01 */
-#define SENVCFG_PMM 0ul        /* RVY: no pointer masking */
-#define ENVCFG_Y (1ul << 9)    /* RVY without hybrid: read-only one */
-#else
 #define ENVCFG_CBIE (3ul << 4)
-#define SENVCFG_PMM (3ul << 32) /* Ssnpm: 11 (PMLEN 16) is a legal value */
+#if defined(__CHERI_PURE_CAPABILITY__) || defined(FROST_RVY_DESIGN)
+#define ENVCFG_Y (1ul << 9)
+#else
 #define ENVCFG_Y 0ul
+#endif
+#if defined(__CHERI_PURE_CAPABILITY__) && !defined(FROST_PURECAP_HYBRID)
+#define SENVCFG_PMM 0ul
+#define ENVCFG_Y_FIXED ENVCFG_Y
+#else
+#define SENVCFG_PMM (3ul << 32) /* Ssnpm: 11 (PMLEN 16) is a legal value */
+#define ENVCFG_Y_FIXED 0ul
 #endif
 #define COUNTEREN_ALL 0x7FFul
 #define COUNTEREN_TM (1ul << 1)
@@ -319,11 +324,15 @@ int main(void)
     uart_puts("\r\n=== Sstc test ===\r\n");
     set_trap_handler(&m_trap_handler);
 
-    /* A: Reset values and WARL masks. menvcfg and senvcfg reset to 0.
-     * menvcfg implements FIOM, CBIE, CBCFE, CBZE, PBMTE and STCE;
-     * senvcfg implements FIOM, CBIE, CBCFE, CBZE and PMM. */
-    ok &= report("A menvcfg-reset", csr_read_num(0x30A), ENVCFG_Y);
-    ok &= report("A senvcfg-reset", csr_read_num(0x10A), ENVCFG_Y);
+    /* A: The fixed Y bits reset high. Hybrid purecap startup sets both
+     * writable Y bits before entry to main. */
+#ifdef FROST_PURECAP_HYBRID
+    const unsigned long entry_y = ENVCFG_Y;
+#else
+    const unsigned long entry_y = ENVCFG_Y_FIXED;
+#endif
+    ok &= report("A menvcfg-reset", csr_read_num(0x30A), entry_y);
+    ok &= report("A senvcfg-reset", csr_read_num(0x10A), entry_y);
     ok &= report("A stimecmp-reset", csr_read_num(0x14D), ~0ul);
     ok &= report("A mcounteren-reset", csr_read(mcounteren), COUNTEREN_ALL);
     ok &= report("A scounteren-reset", csr_read_num(0x106), COUNTEREN_ALL);
@@ -335,13 +344,13 @@ int main(void)
                  MENVCFG_STCE | MENVCFG_PBMTE | ENVCFG_CBZE | ENVCFG_CBCFE | ENVCFG_CBIE |
                      ENVCFG_FIOM | ENVCFG_Y);
     csr_write_num(0x30A, 0);
-    ok &= report("A menvcfg-clear", csr_read_num(0x30A), ENVCFG_Y);
+    ok &= report("A menvcfg-clear", csr_read_num(0x30A), ENVCFG_Y_FIXED);
     csr_write_num(0x10A, ~0ul);
     ok &= report("A senvcfg-warl",
                  csr_read_num(0x10A),
                  SENVCFG_PMM | ENVCFG_CBZE | ENVCFG_CBCFE | ENVCFG_CBIE | ENVCFG_FIOM | ENVCFG_Y);
     csr_write_num(0x10A, 0);
-    ok &= report("A senvcfg-clear", csr_read_num(0x10A), ENVCFG_Y);
+    ok &= report("A senvcfg-clear", csr_read_num(0x10A), ENVCFG_Y_FIXED);
 
     /* B: stimecmp is M-accessible under every (STCE, mcounteren.TM) pair. */
     csr_write_num(0x30A, 0);

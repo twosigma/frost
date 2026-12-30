@@ -24,7 +24,8 @@ front end while a conditional branch or JALR is unresolved. That stall only
 limits wrong-path fetch past the jump; recovery does not depend on it. IF
 supplies slot 1's indirect class from the instruction memory's predecode
 metadata, so the tracker does not decode the fetched parcel. PD and ID give no
-class to a reserved compressed parcel or a fetch fault, because both trap.
+class to a reserved compressed parcel or a fetch fault, including a refusal
+by the PCC. Both trap.
 Reserved `0x8002` (`C.JR` with `rs1 = x0`) expands to a JALR, and a faulted
 packet can hold any opcode. The PD and ID per-class signals (conditional
 branch, JAL, indirect) feed only [profiling counters](../perf/README.md) 20 to
@@ -101,7 +102,8 @@ source-register fields (from `o_shadow_next`) for the INT and FP RAT lookups
 and the register files' commit-bypass compares. Alongside them a single
 bit marks an identity ADDI and a dependent integer LD. `cpu_ooo` checks
 the expanded encodings, nonzero registers and base dependency in parallel
-with ID, excluding faults, illegal parcels and bubbles. It registers the
+with ID, excluding faults in either slot (including the PCC checks), illegal
+parcels and bubbles. It registers the
 match with ID and the queue head, including the advancing and held outcomes
 on empty bypass. Both outcomes clear the bit on reset, even when ID stalls,
 because the queue's output shadow has no reset of its own.

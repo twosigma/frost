@@ -195,7 +195,8 @@ arrival before retirement. Empty and partial bypass still add no fetch cycle.
 
 PD resets or clears packet validity (`inject_nop`) at the register. Its payload
 loads on an unstalled edge and otherwise holds. In both slots ID substitutes
-a NOP for bubbles and fetch faults. A fetch fault keeps `is_real`, its PC
+a NOP for bubbles and fetch faults, including a refusal by the program
+counter capability (PCC). A fetch fault keeps `is_real`, its PC
 and its fault qualifiers, so dispatch selects the fault operation without
 letting the fetched bytes set the ROB's AMO interrupt shield.
 
@@ -954,6 +955,10 @@ shift ordinals (an insertion among the word shifts or a deletion ahead of
 `SRAI` compiles and is caught only by `alu.sv`'s simulation assertions and the
 `alu_shift_hint` formal check).
 
+In both slots ID clears the atomic, LR and SC classes for reserved
+capability atomic encodings and for capability atomics with Y disabled.
+They trap as illegal instructions without marking the ROB head as atomic.
+
 Operations use one `instr_op_e` value per operation across widths and CSR
 source forms when width, sign or CSR operation travels in fields already
 carried to the consumer (`mem_size`, `mem_signed`, the ROB's
@@ -1545,7 +1550,11 @@ Sail lacks AIA. S and U probes check FCSR access with the machine enables clear.
 
 FROST starts in M with FS Initial, VS Off, MIE and MPRV clear, and
 `mcause` zero for every reset source. The `misa` CSR accepts writes and
-keeps its build-time value. Both counter-enable registers reset
+keeps its build-time value. With RVY, `misa.Y` reads one. A purecap hart
+clears `misa.C` because the RV64D compressed floating-point transfers
+(Zcd) are replaced by capability transfers. Zca and 16-bit instruction
+alignment remain available. Zyhybrid retains `misa.C` because it provides
+Zcd in Integer Pointer Mode. Both counter-enable registers reset
 to `0x7ff`, `mcountinhibit` to zero and `stimecmp` to all ones.
 
 | Field | FROST readback |

@@ -22,6 +22,13 @@ privilege levels, including delegated interrupts in S-mode.
 The Sstc tests race a timer compare write against HPM counter overflow.
 
 Usage: ``./scripts/frost.py cocotb directed_traps``.
+
+The RVY warm reset cases use the core's reset parameters. To exercise the
+four settings, append the following to FROST_VERILATOR_EXTRA_ARGS with L
+and A each set to 0 or 1 alongside +define+FROST_RVY=1:
+
+    +define+TEST_RESET_LEAVES=L +define+TEST_RESET_ASYNC_SET=A
+    ../verif/cocotb_tests/cpu_ooo/cpu_reset_leaves.sv
 """
 
 import os
@@ -279,6 +286,7 @@ async def test_paired_fp_flags_before_illegal_instruction(dut: Any) -> None:
 
     trace.marker(1, _MTVEC >> 8)
     trace.emit(I_ALU["slli"][0](1, 1, 8), 1, _MTVEC)
+    trace.pointers(30, {1: _MTVEC})
     trace.emit(CSRS["csrrw"](0, CSRAddress.MTVEC, 1))
     # +0, 1, signaling NaN, 3, least subnormal and greatest finite.
     inputs = (0, 0x3F800000, 0x7F800001, 0x40400000, 1, 0x7F7FFFFF)
@@ -2936,3 +2944,223 @@ if RVY:
             await RisingEdge(dut_if.clock)
         assert int(csr.mcause.value) == 1, "not an instruction access fault"
         assert int(csr.mepc.value) & MASK_XLEN == table, hex(int(csr.mepc.value))
+
+    def _bounded_jump(top: int) -> dict[int, int]:
+        """Install a PCC with the given exclusive top and jump to 0x10."""
+        return {
+            0: 0x5600007B if RVY_HYBRID else NOP_INSTRUCTION,  # ymodeswy
+            4: 0x00000297,  # auipc x5, 0
+            8: 0xE002D2FB | ((top - 4) << 20),  # ybndswi x5, x5, top-4
+            12: 0x00C28067,  # jalr x0, 12(x5)
+        }
+
+    @cocotb.test()
+    @cocotb.parametrize(retiring_pc=[4, 12])
+    async def test_rvy_warm_reset(dut: Any, retiring_pc: int) -> None:
+        """Reset on a retiring tagged write or a jump that installs a finite PCC."""
+        from cocotb.triggers import Timer
+
+        cpu = DUTInterface(dut)
+        core = dut.device_under_test
+        start_clock_low(dut, 10)
+        cpu.instruction = NOP_INSTRUCTION
+        await ClockCycles(cpu.clock, 3, FallingEdge)
+        cpu.reset = 0
+        root = int(core.rvy_arch_pcc.value)
+        assert int(core.rvy_pcc_chk.value) & 0b111 == 0b111
+        leaves = bool(core.RESET_LEAVES.value)
+        async_set = bool(core.RESET_ASYNC_SET.value)
+        cocotb.log.info("RESET_LEAVES=%d RESET_ASYNC_SET=%d", leaves, async_set)
+        words = _bounded_jump(0x20)
+        for _ in range(1024):
+            cpu.instruction = words.get(int(dut.o_pc.value), NOP_INSTRUCTION)
+            if (
+                core.dbg_commit_valid.value and core.dbg_commit_pc.value == retiring_pc
+            ) or (
+                core.dbg_commit_2_valid.value
+                and core.dbg_commit_2_pc.value == retiring_pc
+            ):
+                break
+            await FallingEdge(cpu.clock)
+        else:
+            raise AssertionError(f"No retirement at {retiring_pc:#x}")
+
+        cpu.reset = 1
+        await FallingEdge(cpu.clock)
+        cpu.reset = 0
+        cpu.instruction = NOP_INSTRUCTION
+        await FallingEdge(cpu.clock)
+        written = core.ooo_register_files_inst.gen_rvy_reset_null.written_q
+        assert int(written.value) == 0
+        assert int(core.rvy_arch_pcc.value) == root
+        assert int(core.rvy_pcc_addr.value) == 0
+        assert int(core.rvy_pcc_chk.value) & 0b111 == 0b111
+        assert not core.id_cbo_inval_asr_q.value
+        if RVY_HYBRID:
+            assert core.id_rvy_y_enabled_q.value and core.rvy_int_mode.value
+        # A pulse entirely between clock edges must also clear live state
+        # when the leaves have asynchronous set.
+        if leaves and async_set:
+            for _ in range(1024):
+                cpu.instruction = words.get(int(dut.o_pc.value), NOP_INSTRUCTION)
+                if core.rvy_pcc_addr.value == 16:
+                    break
+                await FallingEdge(cpu.clock)
+            assert int(written.value) & (1 << 5)
+            assert int(core.rvy_arch_pcc.value) != root
+            cpu.reset = 1
+            await Timer(2, unit="ns")
+            cpu.reset = 0
+            await FallingEdge(cpu.clock)
+            assert int(written.value) == 0
+            assert int(core.rvy_arch_pcc.value) == root
+        # YTAGR x6,x5 must observe NULL through the register file.
+        for _ in range(1024):
+            cpu.instruction = 0xF442837B
+            if core.port0_int_we.value and core.port0_int_addr.value == 6:
+                assert int(core.port0_int_data.value) == 0
+                return
+            await FallingEdge(cpu.clock)
+        raise AssertionError("YTAGR did not write x6")
+
+    @cocotb.test()
+    @cocotb.parametrize(case=["amo", "copy_ld", "jalr"])
+    async def test_rvy_refused_fetch(dut: Any, case: str) -> None:
+        """Bytes at PCC.top cannot select an atomic, a load bypass or a jump."""
+        from cocotb_tests.cpu_structs import ID_TO_EX_FIELDS
+        from utils.packed_structs import unpack_struct
+
+        cpu = DUTInterface(dut)
+        core = dut.device_under_test
+        start_clock_low(dut, 10)
+        cpu.instruction = NOP_INSTRUCTION
+        await ClockCycles(cpu.clock, 3, FallingEdge)
+        cpu.reset = 0
+        top = 20 if case == "copy_ld" else 16
+        words = _bounded_jump(top)
+        if case == "jalr":
+            words[16] = 0x00030067  # jalr x0, 0(x6)
+        elif case == "amo":
+            words[16] = 0x0072A32F  # amoadd.w x6, x7, (x5)
+        else:
+            words[16] = 0x00030293  # addi x5, x6, 0
+            words[20] = 0x0002B383  # ld x7, 0(x5)
+        seen = False
+        for _ in range(1024):
+            cpu.instruction = words.get(int(dut.o_pc.value), NOP_INSTRUCTION)
+            if core.rvy_fetch_cheri.value and core.dbg_pd_pc.value == top:
+                assert not core.frontend_validity_tracker_inst.pd_has_control_flow.value
+            slot = core.from_id_to_ex if top == 16 else core.from_id_to_ex_2
+            packet = unpack_struct(ID_TO_EX_FIELDS, int(slot.value))
+            if packet["program_counter"] == top and packet["is_fetch_fault"]:
+                seen = True
+                if top == 20:
+                    first = unpack_struct(
+                        ID_TO_EX_FIELDS, int(core.from_id_to_ex.value)
+                    )
+                    assert first["is_real"] and first["program_counter"] == 16
+                    assert not core.dispatch_copy_ld.value
+                assert not packet["is_amo_instruction"]
+                assert packet["instruction"] == NOP_INSTRUCTION
+            if seen:
+                assert not core.trap_amo_shield.value
+            if core.csr_file_inst.mcause.value == 32:
+                assert seen and int(core.csr_file_inst.mepc.value) & MASK_XLEN == top
+                return
+            await FallingEdge(cpu.clock)
+        raise AssertionError(f"No instruction capability fault at {top:#x}")
+
+    @cocotb.test()
+    async def test_rvy_reserved_sc_trap(dut: Any) -> None:
+        """A reserved SC.Y traps without marking the ROB head as atomic."""
+        cpu = DUTInterface(dut)
+        core = dut.device_under_test
+        start_clock_low(dut, 10)
+        cpu.instruction = NOP_INSTRUCTION
+        await ClockCycles(cpu.clock, 3, FallingEdge)
+        cpu.reset = 0
+        bad = 0x18C0357B  # sc.y a0, a2, (x0) is reserved in capability mode
+        words = {0: 0x5600007B if RVY_HYBRID else NOP_INSTRUCTION, 4: bad}
+        saw_reserved = False
+        for _ in range(1024):
+            cpu.instruction = words.get(int(dut.o_pc.value), NOP_INSTRUCTION)
+            # YMODESW discards the integer-mode copy, where x0 is a legal
+            # base. Check the refetched instruction in capability mode.
+            if (
+                core.head_valid.value
+                and core.rob_trap_pc.value == 4
+                and not core.flush_all.value
+            ):
+                assert not core.rvy_int_mode.value
+                assert not core.rob_head_is_amo.value
+                assert not core.trap_amo_shield.value
+                assert not core.rob_head_mem_atomic.value
+                saw_reserved = True
+            if core.csr_file_inst.mcause.value == 2:
+                assert saw_reserved
+                assert int(core.csr_file_inst.mepc.value) & MASK_XLEN == 4
+                assert int(core.csr_file_inst.mtval.value) == bad
+                return
+            await FallingEdge(cpu.clock)
+        raise AssertionError("Reserved SC.Y did not trap")
+
+    @cocotb.test()
+    async def test_rvy_taken_pair_pcc(dut: Any) -> None:
+        """Check a queued C.J's partner at its target with fall-through at PCC.top."""
+        from cocotb_tests.cpu_structs import PD_TO_ID_FIELDS
+        from encoders.compressed_encode import enc_c_bnez, enc_c_j
+        from utils.packed_structs import unpack_struct
+
+        cpu = DUTInterface(dut)
+        dut.i_disable_branch_prediction.value = 0
+        core = dut.device_under_test
+        start_clock_low(dut, 10)
+        cpu.instruction = NOP_INSTRUCTION
+        await ClockCycles(cpu.clock, 3, FallingEdge)
+        cpu.reset = 0
+        top = 48
+        words = _bounded_jump(top)
+        # Consecutive conditional branches cannot pair with each other.
+        # They fall through (x8 is NULL), leaving the jump queued long
+        # enough for the predicted target to arrive alongside it.
+        branch = enc_c_bnez(8, 4)
+        words[16] = I_ALU["addi"][0](7, 7, 1)
+        for pc in range(20, top - 4, 4):
+            words[pc] = branch | (branch << 16)
+        words[top - 4] = branch | (enc_c_j(16 - (top - 2)) << 16)
+        first_pair_at = None
+        retired = 0
+        for cycle in range(1024):
+            cpu.instruction = words.get(int(dut.o_pc.value), NOP_INSTRUCTION)
+            assert not core.dbg_trap_taken_raw.value, (
+                cycle,
+                retired,
+                int(core.trap_unit_inst.o_trap_pc.value),
+                int(core.trap_unit_inst.o_trap_cause.value),
+            )
+            older = unpack_struct(PD_TO_ID_FIELDS, int(core.from_pd_to_id.value))
+            partner = unpack_struct(PD_TO_ID_FIELDS, int(core.from_pd_to_id_2.value))
+            if (
+                not older["inject_nop"]
+                and older["program_counter"] == top - 2
+                and older["btb_predicted_taken"]
+                and not partner["inject_nop"]
+            ):
+                assert older["btb_predicted_target"] == partner["program_counter"] == 16
+                assert partner["instruction"] == words[16]
+                assert not core.rvy_fetch_cheri_2.value, "PCC permits the target at 16"
+                if first_pair_at is None:
+                    first_pair_at = retired
+
+            for we, addr, data in (
+                (core.port0_int_we, core.port0_int_addr, core.port0_int_data),
+                (core.port1_int_we, core.port1_int_addr, core.port1_int_data),
+            ):
+                if we.value and addr.value == 7:
+                    retired += 1
+                    assert int(data.value) == retired
+            # Allow in-flight iterations to drain past the observed pair.
+            if first_pair_at is not None and retired >= first_pair_at + 4:
+                return
+            await FallingEdge(cpu.clock)
+        raise AssertionError(f"Pair first seen at {first_pair_at}, retired {retired}")

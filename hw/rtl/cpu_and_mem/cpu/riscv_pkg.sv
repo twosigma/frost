@@ -3875,7 +3875,7 @@ package riscv_pkg;
     x_mid = YMW'(a >> d.e) - d.r;
     i_mid = YMW'(inc >> d.e);
     s = {1'b0, x_mid} + {1'b0, i_mid} + (YMW + 1)'(carries[d.e]);
-    hi_mask = ~XLEN'(0) << (7'(d.e) + 7'(YMW));
+    hi_mask = ~(XLEN'(0)) << (7'(d.e) + 7'(YMW));
     hi = inc & hi_mask;
     yrep_inc = !d.malformed && ((d.e >= 6'd50) || (s[YMW] ? (hi == hi_mask) : (hi == '0)));
   endfunction
@@ -3895,13 +3895,13 @@ package riscv_pkg;
     logic [YMW-1:0] x_mid, i_mid;
     logic [YMW:0] s0, s1;
     logic in0, in1;
-    lo_mask = ~(~(YMaxE - 3)'(0) << d.e);
+    lo_mask = ~(~((YMaxE - 3)'(0)) << d.e);
     carry_e = ((a[YMaxE-4:0] & lo_mask) > (~inc[YMaxE-4:0] & lo_mask));
     x_mid = YMW'(a >> d.e) - d.r;
     i_mid = YMW'(inc >> d.e);
     s0 = {1'b0, x_mid} + {1'b0, i_mid};
     s1 = s0 + (YMW + 1)'(1);
-    hi_mask = ~XLEN'(0) << (7'(d.e) + 7'(YMW));
+    hi_mask = ~(XLEN'(0)) << (7'(d.e) + 7'(YMW));
     hi = inc & hi_mask;
     in0 = s0[YMW] ? (hi == hi_mask) : (hi == '0);
     in1 = s1[YMW] ? (hi == hi_mask) : (hi == '0);
@@ -3915,7 +3915,7 @@ package riscv_pkg;
     logic [XLEN-1:0] hi_mask, p, x, z;
     a_hi = (YMW'(a >> d.e) < d.r);
     b_hi = (YMW'(b >> d.e) < d.r);
-    hi_mask = ~XLEN'(0) << (7'(d.e) + 7'(YMW));
+    hi_mask = ~(XLEN'(0)) << (7'(d.e) + 7'(YMW));
     p = XLEN'(1) << (7'(d.e) + 7'(YMW));
     x = a & hi_mask;
     z = b & hi_mask;
@@ -3999,7 +3999,7 @@ package riscv_pkg;
 
   // YAMASK's result from the encode of [0, len).
   function automatic logic [XLEN-1:0] yamask(input ysetb_t sb);
-    yamask = sb.ie ? (~XLEN'(0) << (7'(sb.e) + 7'd3)) : ~XLEN'(0);
+    yamask = sb.ie ? (~(XLEN'(0)) << (7'(sb.e) + 7'd3)) : ~(XLEN'(0));
   endfunction
 
   // The permission bit field of YPERMR and YPERMC (acperm_bit_field with

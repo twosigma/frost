@@ -54,9 +54,8 @@ module id_stage #(
     // and debug transitions flush the decode that used the old permission.
     input logic i_cbo_zero_illegal,
     // Zicbom gates, registered by cpu_ooo the same way: cbo.clean/cbo.flush
-    // illegal (CBCFE), cbo.inval illegal (CBIE = 00), and cbo.inval executed
-    // as cbo.flush (CBIE = 01), which ID decodes as CBO_FLUSH so nothing
-    // downstream sees CBIE.
+    // illegal (CBCFE) and cbo.inval illegal (CBIE = 00 or RVY ASR denied).
+    // The CSR file requests CBO_FLUSH for every permitted cbo.inval.
     input logic i_cbo_cf_illegal,
     input logic i_cbo_inval_illegal,
     input logic i_cbo_inval_flush,
@@ -155,7 +154,8 @@ module id_stage #(
   // classes such as AMO and shield the ROB head from interrupts. Decode it
   // like a NOP while keeping the fault and its PC for dispatch.
   logic decode_nop;
-  assign decode_nop = i_from_pd_to_id.inject_nop || i_from_pd_to_id.fetch_fault;
+  assign decode_nop = i_from_pd_to_id.inject_nop || i_from_pd_to_id.fetch_fault ||
+      (riscv_pkg::RVY && i_rvy_fetch_cheri);
   assign instruction = decode_nop ? riscv_pkg::NOP : i_from_pd_to_id.instruction;
   // Sstvala: the raw instruction bits, xtval for an illegal-instruction
   // exception: a compressed instruction's 16-bit parcel zero-extended, or the
@@ -204,8 +204,7 @@ module id_stage #(
   // second halfword. cpu_ooo turns the cause into 32 at commit
   // (riscv_pkg::ypcc_commit_cheri), whose trap value is zero.
   if (riscv_pkg::RVY) begin : gen_rvy_fetch_fault
-    assign is_fetch_fault = !i_from_pd_to_id.inject_nop &&
-                            (i_from_pd_to_id.fetch_fault || i_rvy_fetch_cheri);
+    assign is_fetch_fault = !i_from_pd_to_id.inject_nop && decode_nop;
     assign is_fetch_fault_page = i_from_pd_to_id.fetch_fault && i_from_pd_to_id.fetch_fault_page;
     assign is_fetch_fault_hi = i_from_pd_to_id.fetch_fault ? i_from_pd_to_id.fetch_fault_hi :
                                                              i_rvy_fetch_cheri;
@@ -226,6 +225,14 @@ module id_stage #(
       .o_immediate_j_type(immediate_j_type)
   );
 
+  // The parallel type decoder recognizes the whole capability atomic
+  // space. A reserved encoding or a disabled Y extension must not mark
+  // the ROB head as an atomic or a store-conditional.
+  logic raw_amo, raw_lr, raw_sc;
+  assign {is_amo_instruction, is_lr, is_sc} =
+      (riscv_pkg::RVY && instruction.opcode == riscv_pkg::OPC_RVY_A && decoder_illegal) ?
+      '0 : {raw_amo, raw_lr, raw_sc};
+
   instruction_type_decoder #(
       .XLEN(XLEN)
   ) instruction_type_decoder_inst (
@@ -236,9 +243,9 @@ module id_stage #(
       .o_is_csr_instruction(is_csr_instruction),
       .o_csr_address(csr_address),
       .o_csr_imm(csr_imm),
-      .o_is_amo_instruction(is_amo_instruction),
-      .o_is_lr(is_lr),
-      .o_is_sc(is_sc),
+      .o_is_amo_instruction(raw_amo),
+      .o_is_lr(raw_lr),
+      .o_is_sc(raw_sc),
       .o_is_mret(is_mret),
       .o_is_sret(is_sret),
       .o_is_dret(is_dret),
@@ -800,7 +807,8 @@ module id_stage #(
   logic                            btb_correct_non_jalr_precomputed_2;
   logic                 [XLEN-1:0] pc_relative_precomputed_2;
   logic decode_nop_2;
-  assign decode_nop_2 = i_from_pd_to_id_2.inject_nop || i_from_pd_to_id_2.fetch_fault;
+  assign decode_nop_2 = i_from_pd_to_id_2.inject_nop || i_from_pd_to_id_2.fetch_fault ||
+      (riscv_pkg::RVY && i_rvy_fetch_cheri_2);
   assign instruction_2 = decode_nop_2 ? riscv_pkg::NOP : i_from_pd_to_id_2.instruction;
   // Sstvala raw instruction bits (see slot 1).
   logic [31:0] insn_bits_2;
@@ -837,8 +845,7 @@ module id_stage #(
   logic is_fetch_fault_hi_2;
   // RVY: as slot 1 (gen_rvy_fetch_fault).
   if (riscv_pkg::RVY) begin : gen_rvy_fetch_fault_2
-    assign is_fetch_fault_2 = !i_from_pd_to_id_2.inject_nop &&
-                              (i_from_pd_to_id_2.fetch_fault || i_rvy_fetch_cheri_2);
+    assign is_fetch_fault_2 = !i_from_pd_to_id_2.inject_nop && decode_nop_2;
     assign is_fetch_fault_page_2 = i_from_pd_to_id_2.fetch_fault &&
                                    i_from_pd_to_id_2.fetch_fault_page;
     assign is_fetch_fault_hi_2 = i_from_pd_to_id_2.fetch_fault ?
@@ -860,6 +867,11 @@ module id_stage #(
       .o_immediate_j_type(immediate_j_type_2)
   );
 
+  logic raw_amo_2, raw_lr_2, raw_sc_2;
+  assign {is_amo_instruction_2, is_lr_2, is_sc_2} =
+      (riscv_pkg::RVY && instruction_2.opcode == riscv_pkg::OPC_RVY_A && decoder_illegal_2) ?
+      '0 : {raw_amo_2, raw_lr_2, raw_sc_2};
+
   instruction_type_decoder #(
       .XLEN(XLEN)
   ) instruction_type_decoder_inst_2 (
@@ -870,9 +882,9 @@ module id_stage #(
       .o_is_csr_instruction(is_csr_instruction_2),
       .o_csr_address(csr_address_2),
       .o_csr_imm(csr_imm_2),
-      .o_is_amo_instruction(is_amo_instruction_2),
-      .o_is_lr(is_lr_2),
-      .o_is_sc(is_sc_2),
+      .o_is_amo_instruction(raw_amo_2),
+      .o_is_lr(raw_lr_2),
+      .o_is_sc(raw_sc_2),
       .o_is_mret(is_mret_2),
       .o_is_sret(is_sret_2),
       .o_is_dret(is_dret_2),

@@ -11203,7 +11203,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="perf_csr_half_test_harness",
         description=(
             "RV64 CSR reset values, WARL masks, status views and zero-only counters, "
-            "performance CSR half reads and misa.X, HPM cache selector changes and "
+            "performance CSR half reads, misa.C and misa.X, HPM cache selector changes and "
             "inhibition, Sscofpmf filtering and concurrent writes on overflow, "
             "SRET attribution, privilege masks, "
             "snapshot carries and CSR writeback around retiring FP flags"
@@ -11805,7 +11805,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="cpu_tb",
         description=(
             "Precise trap records, cycle-by-cycle IMSIC and interrupt entry and priority, "
-            "WFI wake and resume, delegation changes and MRET redirects in cpu_tb"
+            "WFI wake and resume, delegation changes and MRET redirects in cpu_tb, "
+            "RVY warm reset, PCC fetch checks and illegal capability atomics"
         ),
     ),
     "cpu_cdb_progress": CocotbRunConfig(
