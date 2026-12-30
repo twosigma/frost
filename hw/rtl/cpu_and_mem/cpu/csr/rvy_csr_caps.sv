@@ -231,7 +231,7 @@ module rvy_csr_caps #(
     logic [XLEN-1:0] x;
   } rep_pre_t;
   function automatic logic [XLEN-1:0] rep_hi_mask(input riscv_pkg::ydrv_t d);
-    rep_hi_mask = ~XLEN'(0) << (7'(d.e) + 7'(riscv_pkg::YMW));
+    rep_hi_mask = ~(XLEN'(0)) << (7'(d.e) + 7'(riscv_pkg::YMW));
   endfunction
   function automatic rep_pre_t rep_pre(input logic [XLEN-1:0] a, input riscv_pkg::ydrv_t d);
     rep_pre.a_hi = (riscv_pkg::YMW'(a >> d.e) < d.r);
