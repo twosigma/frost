@@ -137,11 +137,15 @@
       interval, so the verdict holds for each active element. A refused span
       becomes an element run, which finds the first element that fails.
       A strided load that STRIDE_SPAN runs as a span is checked the same way:
-      the words it skips lie between its first and its last element.
+      the words it skips lie between its first and its last element. So is a
+      prepared tile whose elements leave no gap; refused, it starts again from
+      its first element in HM_TILE_RESTART.
     - A run element is checked in HM_RUN_SPLIT, a segment as a whole, and
       HM_CHECK_P0 needs the verdict before translation, the reuse table and
       every access. The rest of a sector group needs its own verdict, made in
-      HM_CHECK_P0; without it the element goes alone.
+      HM_CHECK_P0; without it the element goes alone. A tile's elements are
+      run elements in the order it accesses them, which vstart counts; each
+      has its own verdict, whatever ran before the tile started again.
     - A refused element raises a CHERI load or store fault with vstart naming
       it and xtval its address, ahead of alignment and page faults, or trims
       vl as other faults do. Nothing of a refused segment is accessed; xtval
@@ -1736,9 +1740,9 @@ module vec_head_mmu #(
             walk_reissue_q      <= 1'b0;
             xlate_stale_q       <= 1'b0;
 `ifdef FROST_RVY
-            rvy_ok_q            <= 1'b0;
+            rvy_ok_q <= 1'b0;
 `endif
-            state_q             <= HM_RUN_SEEK;
+            state_q <= HM_RUN_SEEK;
           end
 
           HM_SPAN0: begin
@@ -4446,6 +4450,9 @@ module vec_head_mmu #(
   //      beat's address is mapped NC or IO, in either page of a segment.
   function automatic logic f_is_run_hold_state(input hm_state_e st);
     case (st)
+`ifdef FROST_RVY
+      HM_RVY_FIELD_ADDR, HM_RVY_FIELD_CHECK, HM_RVY_FIELD_NEXT: f_is_run_hold_state = 1'b1;
+`endif
       HM_RUN_SEEK, HM_RUN_IDX, HM_RUN_IDX_CAP, HM_RUN_IDX_ADD,
       HM_RUN_ADDR, HM_RUN_SPLIT,
       HM_CHECK_P0, HM_WALK_REQ_P0, HM_WALK_EVAL_P0,
@@ -4469,6 +4476,17 @@ module vec_head_mmu #(
     endcase
   endfunction
 
+  // RVY: the capability check of a whole range and the search for a segment's
+  // refused field have states of their own.
+  logic f_state_rvy_span, f_state_rvy_field;
+`ifdef FROST_RVY
+  assign f_state_rvy_span = (state_q == HM_RVY_SPAN);
+  assign f_state_rvy_field = (state_q == HM_RVY_FIELD_ADDR) ||
+      (state_q == HM_RVY_FIELD_CHECK) || (state_q == HM_RVY_FIELD_NEXT);
+`else
+  assign f_state_rvy_span  = 1'b0;
+  assign f_state_rvy_field = 1'b0;
+`endif
   logic f_state_nonrun_only;
   logic f_state_run_pre_addr;
   logic f_state_run_post_addr;
@@ -4481,7 +4499,7 @@ module vec_head_mmu #(
   assign f_walk_ppn0 = walk_pa[0][12+:riscv_pkg::VmtPpnBits];
   assign f_walk_ppn1 = walk_pa[1][12+:riscv_pkg::VmtPpnBits];
   always_comb begin
-    f_state_nonrun_only =
+    f_state_nonrun_only = f_state_rvy_span ||
         (state_q == HM_SPAN1_ADD) || (state_q == HM_SPAN2) ||
         (state_q == HM_P1_SPAN0) || (state_q == HM_P1_SPAN1) ||
         (state_q == HM_P1_SPAN1_ADD) || (state_q == HM_P1_SPAN1_TVAL) ||
@@ -4506,7 +4524,8 @@ module vec_head_mmu #(
     // verilog_format: off
     // Only an unpublished span can take the tile retry. The registered
     // span flag survives a successful handoff until the next idle cycle.
-    f_private_span = (state_q == HM_SPAN0) || (state_q == HM_SPAN1) ||
+    f_private_span = f_state_rvy_span || f_state_rvy_field ||
+        (state_q == HM_SPAN0) || (state_q == HM_SPAN1) ||
         (state_q == HM_SPAN1_ADD) || (state_q == HM_SPAN2) ||
         (state_q == HM_P1_SPAN0) || (state_q == HM_P1_SPAN1) ||
         (state_q == HM_P1_SPAN1_ADD) || (state_q == HM_P1_SPAN1_TVAL) ||
@@ -5350,14 +5369,14 @@ module vec_head_mmu #(
                  (o_vmem_fault_vstart == 16'(f_bus_elem)) &&
                  (o_vhead_complete.exc_cause == (f_store ? riscv_pkg::ExcStoreAccessFault :
                                                            riscv_pkg::ExcLoadAccessFault)) &&
-                 (o_vhead_complete.value == riscv_pkg::FLEN'(f_bus_tval))) :
+                 (o_vhead_complete.value == riscv_pkg::ValW'(f_bus_tval))) :
                 ((o_vhead_complete.exception == (f_fault_page != 2'd3)) &&
                  (f_launches == ((f_fault_page == 2'd3) ? f_elems : f_fault_elem)) &&
                  ((f_fault_page == 2'd3) ||
                   (o_vmem_fault_vstart_valid && (o_vmem_fault_vstart == 16'(f_fault_elem)) &&
                    (o_vhead_complete.exc_cause == (f_store ? riscv_pkg::ExcStorePageFault :
                                                              riscv_pkg::ExcLoadPageFault)) &&
-                   (o_vhead_complete.value == riscv_pkg::FLEN'(f_fault_tval)))))));
+                   (o_vhead_complete.value == riscv_pkg::ValW'(f_fault_tval)))))));
       end
       if (f_cdb_accepted) f_cdb_registered <= 1'b1;
       if (i_commit_valid) f_retired <= 1'b1;

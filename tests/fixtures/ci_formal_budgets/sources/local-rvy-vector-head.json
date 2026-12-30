@@ -1,0 +1,5 @@
+{
+  "local-rvy-vector-head": {
+    "description": "Proof tasks of vec_head_rvy and capability mutation cases of the vector head, with tiles, stride spans and VLEN 512, in the pinned frost image on 2026-12-30: one process for each task or case, up to four at a time in one container of four CPUs on a shared host. Seconds are the wall time of sby or pytest."
+  }
+}

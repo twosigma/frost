@@ -6635,7 +6635,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "RVY: the vector head's capability check of every form against a model: "
                 "refusal at the first, a middle and the last element, inactive elements, "
                 "whole segments and their first refused field, sector groups, prepared "
-                f"spans, translation and reuse, and ddc in Integer Pointer Mode, at VLEN {vlen}"
+                "spans, translation and reuse, tiles that end at the bound, cross a page, "
+                "resume at vstart or run as one span, and ddc in Integer Pointer Mode, "
+                f"at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
             include_in_pytest=False,
@@ -9939,11 +9941,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="cpu_top",
         description=(
             "Zyhybrid, VLEN 256: a strided access that runs past ddc's bounds with "
-            "a timer interrupt between its elements, and in Debug Mode"
+            "a timer interrupt between its elements, and in Debug Mode; tile loads "
+            "and stores that run past them, with the memory, registers and "
+            "capability tags they leave"
         ),
         required_cases=(
             "interrupt_between_elements_then_capability_fault",
             "capability_fault_in_debug_mode",
+            "tile_capability_fault_and_tags",
         ),
         verilator_extra_args=(
             "--assert",
@@ -12691,6 +12696,7 @@ RVY_DIRECTED_PROGRAMS: dict[str, tuple[str, ...]] = {
         "tests/vector/vec_prep.S",
         "tests/vector/vec_reuse.S",
         "tests/vector/vec_sweep.S",
+        "tests/vector/vec_tile.S",
     ),
     "hybridcap": (
         "tests/purecap/asr.S",
@@ -12733,6 +12739,7 @@ RVY_DIRECTED_PROGRAMS: dict[str, tuple[str, ...]] = {
         "tests/vector/vec_prep.S",
         "tests/vector/vec_reuse.S",
         "tests/vector/vec_sweep.S",
+        "tests/vector/vec_tile.S",
     ),
     "hybrid": (
         "tests/hybrid/h_cap_traps.S",
@@ -12780,6 +12787,7 @@ RVY_DIRECTED_PROGRAMS: dict[str, tuple[str, ...]] = {
         "tests/vector/h_vec_pm.S",
         "tests/vector/h_vec_pm_end.S",
         "tests/vector/h_vec_seg.S",
+        "tests/vector/h_vec_tile.S",
     ),
     "rvy0": (
         "tests/csr/csr_envcfg_y.S",

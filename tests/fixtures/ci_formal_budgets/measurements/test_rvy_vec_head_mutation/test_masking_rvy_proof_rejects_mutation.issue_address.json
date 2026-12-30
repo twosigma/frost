@@ -1,6 +1,6 @@
 {
   "tests/test_rvy_vec_head_mutation.py::test_masking_rvy_proof_rejects_mutation[issue_address]": {
     "seconds": 2.0,
-    "source": "local-rvy-formal"
+    "source": "local-rvy-vector-head"
   }
 }

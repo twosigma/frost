@@ -407,7 +407,6 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_fp_cut", "original_prove"): 600,
     ("vec_fp_cut", "original_bmc"): 600,
     ("vec_fp_cut", "original_cover"): 600,
-    ("vec_head_rvy", "hybrid_cover"): 3600,
     ("vec_fp_cut", "lanes2_prove"): 600,
     ("vec_fp_cut", "lanes2_bmc"): 600,
     ("vec_fp_cut", "lanes2_cover"): 600,
@@ -4247,9 +4246,27 @@ FORMAL_TARGETS = [
     FormalTarget(
         "vec_head_rvy.sby",
         "Vector head with RVY: nothing leaves for memory or translation that the "
-        "authorising capability does not allow, on every path and for every active "
-        "element, and a refused element or segment raises exactly its CHERI fault",
-        tasks=("prove", "prove_v256", "cover", "hybrid_prove", "hybrid_cover"),
+        "authorising capability does not allow, on every path, tiles and stride spans "
+        "included, and for every active element; a refused element or segment raises "
+        "exactly its CHERI fault and uses no translation, and a head mismatch holds "
+        "a started run in the capability check's states",
+        tasks=(
+            "prove",
+            "prove_v256",
+            "prove_v512",
+            "cover",
+            "tile_cover",
+            "translated_cover",
+            "fault_cover",
+            "hybrid_prove",
+            "hybrid_prove_v256",
+            "hybrid_prove_v512",
+            "hybrid_cover",
+            "hybrid_translated_cover",
+            "hybrid_fault_cover",
+            "run_hold_prove",
+            "hybrid_run_hold_prove",
+        ),
     ),
     FormalTarget(
         "debug_module_rvy.sby",
@@ -11982,7 +11999,25 @@ SBY_TASKS = [
     ("span_part_bmc", "RVY: a range that passes passes for each of its parts"),
     ("span_cover", "RVY: reach ranges at each edge of their bounds"),
     ("prove_v256", "RVY: prove the vector head's capability check at VLEN 256"),
+    ("prove_v512", "RVY: prove the vector head's capability check at VLEN 512"),
     ("hybrid_prove", "RVY: prove the capability check in the Zyhybrid build"),
+    ("hybrid_prove_v256", "RVY: prove the Zyhybrid build's vector check at VLEN 256"),
+    ("hybrid_prove_v512", "RVY: prove the Zyhybrid build's vector check at VLEN 512"),
+    (
+        "hybrid_run_hold_prove",
+        "RVY: a head mismatch holds a started run in the Zyhybrid build's states",
+    ),
+    ("tile_cover", "RVY: reach tiles and strided loads as one span, taken and refused"),
+    ("translated_cover", "RVY: reach reused translations, taken and refused"),
+    (
+        "hybrid_translated_cover",
+        "RVY: reach reused translations, taken and refused, in the Zyhybrid build",
+    ),
+    ("fault_cover", "RVY: reach vector faults at a later element and a later field"),
+    (
+        "hybrid_fault_cover",
+        "RVY: reach vector faults of masked pointers in the Zyhybrid build",
+    ),
     ("perm", "RVY permission bit field and permission reduction equal the reference"),
     (
         "perm_hybrid",
