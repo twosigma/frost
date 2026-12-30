@@ -959,7 +959,8 @@ module debug_module #(
                !view_scalar_q && view_tagged_q);
         c_debug_progbuf_autoexec_write_ack :
         cover ($past(!i_rst && !f_dm_clear && f_expect_accept && f_auto_progbuf &&
-                     f_expect_ack && (f_cmd_word[22:20] == 3'd4)) &&
+                     (i_dmi_req_addr == AddrProgbuf0) && f_expect_ack &&
+                     (f_cmd_word[22:20] == 3'd4)) &&
                (abs_word_q[1] == InsnDdataAck) && view_write_ack_q);
 `endif
       end

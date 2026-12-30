@@ -34,9 +34,10 @@ entries, that Debug Mode entry saves ddc in dddc and DRET restores it, and
 that an entry from Integer Pointer Mode (a halt at reset) saves a dpc with P
 set.
 
-The program in memory does not matter and no memory access is made: the main
-test runs only CSR instructions (and YMODESW in the hybrid build). The
-postexec test also runs an illegal instruction to check exception reporting.
+The main test expects startup to clear write permission on the program
+counter capability. Its program buffer uses CSR instructions and, in hybrid
+builds, YMODESW. The postexec test halts at reset and also runs an illegal
+instruction to check exception reporting.
 """
 
 from __future__ import annotations

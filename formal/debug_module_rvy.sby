@@ -21,9 +21,11 @@ smtbmc boolector
 # cmd_write_ack at acceptance. A data write suppresses the offered tag for
 # one cycle. Absent reset or a competing idle DMI write, a flagged pulse
 # preserves data0–3 and data10. A hart write pulse or idle edge restores the
-# full view unless a new command is accepted. The acceptance schedule is
-# derived independently from DMI inputs and command bits, and register reads
-# preserve metadata or data10 outside arg0. Covers start from arbitrary
+# full view unless a new command is accepted. The reference computes
+# expected acceptance and the a1 schedule from DMI inputs, state and command
+# bits. On a non-acknowledgement hart write, the scalar view preserves
+# data2–3 and the untagged view preserves data10, except during reset,
+# deactivation or a simultaneous idle DMI write. Covers start from arbitrary
 # state.
 read_slang --top debug_module --single-unit -DFORMAL -DSYNTHESIS -DFROST_RVY=1 riscv_pkg.sv debug_dirty_next.sv debug_module.sv
 hierarchy -top debug_module
