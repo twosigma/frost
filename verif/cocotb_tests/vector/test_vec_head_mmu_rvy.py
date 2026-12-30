@@ -1068,8 +1068,8 @@ async def test_tile_random(dut: Any) -> None:
         )
         if rng.random() < 0.1:
             leading = MASK64 + 1 - natural  # each line below the one before it
-        regions = (DDR + 0x4400, DDR + 0x5FC0, LOW_RAM + 0x2400, LOW_RAM + 0x1F80)
-        prepare = ("", "drain", "admit")
+        regions = [DDR + 0x4400, DDR + 0x5FC0, LOW_RAM + 0x2400, LOW_RAM + 0x1F80]
+        prepare = ["", "drain", "admit"]
         if rng.random() < 0.4:
             # Without gaps, prepared and in cached memory: one span if allowed.
             sew, lmul, transpose, lines, leading = rng.choice(TILES[:4])
