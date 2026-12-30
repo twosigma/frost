@@ -1266,7 +1266,36 @@ module dmmu (
   (* keep = "true" *) riscv_pkg::data_fault_kind_e s2_fault_without_leaf;
   riscv_pkg::data_fault_kind_e s2_leaf_fault;
   logic [1:0] s2_fault_next;
+`ifdef FROST_RVY
+  // Decide the fault of each possible S1 cache hit alongside the walk
+  // result. The capability tests describe the selected way. Only that
+  // way's answer is used. A store refusal wins over a physical refusal,
+  // a stale generation loses to it, and misalignment applies last.
+  wire trap_misalign = i_trap_misaligned && s1_misaligned;
+  (* keep = "true" *) logic [S1cWays-1:0][1:0] s2_fault_way;
+  for (genvar w = 0; w < S1cWays; w++) begin : gen_s2_fault_way
+    assign s2_fault_way[w] =
+        (s1c_y_store || !s1c_way_perm_ok[w]) ? riscv_pkg::DFAULT_PAGE :
+        (!s1c_way_clean[w] || s1c_y_local) ? riscv_pkg::DFAULT_ACCESS :
+        s1c_y_load ? riscv_pkg::DFAULT_PAGE :
+        trap_misalign ? riscv_pkg::DFAULT_MISALIGN : riscv_pkg::DFAULT_NONE;
+  end
+  (* keep = "true" *) riscv_pkg::data_fault_kind_e s2_fault_miss;
+`endif
   always_comb begin
+`ifdef FROST_RVY
+    s2_fault_miss = riscv_pkg::DFAULT_NONE;
+    if (s1_valid_q && s1_invalid) s2_fault_miss = riscv_pkg::DFAULT_PAGE;
+    else if (s1_valid_q && walk_resp_for_s1)
+      s2_fault_miss = (trap_misalign && walk_fault == riscv_pkg::DFAULT_NONE) ?
+          riscv_pkg::DFAULT_MISALIGN : walk_fault;
+    s2_fault_without_leaf = s2_fault_miss;
+    if (s1_valid_q && !s1_invalid) begin
+      if (s1c_way_hit[0]) s2_fault_without_leaf = riscv_pkg::data_fault_kind_e'(s2_fault_way[0]);
+      else if (s1c_way_hit[1])
+        s2_fault_without_leaf = riscv_pkg::data_fault_kind_e'(s2_fault_way[1]);
+    end
+`else
     s2_fault_without_leaf = riscv_pkg::DFAULT_NONE;
     if (s1_valid_q) begin
       if (!s1_invalid && clean_without_tlb && i_trap_misaligned && s1_misaligned)
@@ -1275,6 +1304,7 @@ module dmmu (
       else if (s1c_hit) s2_fault_without_leaf = s1c_fault;
       else if (walk_resp_for_s1) s2_fault_without_leaf = walk_fault;
     end
+`endif
     s2_leaf_fault = (i_trap_misaligned && s1_misaligned) ?
         riscv_pkg::DFAULT_MISALIGN : riscv_pkg::DFAULT_NONE;
 `ifdef FROST_RVY
@@ -1528,11 +1558,12 @@ module dmmu (
       !s1_known_fault && !walk_resp_for_s1 && !s1_walk_asked_q &&
       !s1_killed && !i_tlb_invalidate;
 `ifdef FROST_RVY
-  // The held faults already veto the request. Let the single-cycle
-  // bounds answer meet the complete walk request at the last gate.
-  (* keep = "true" *) wire walk_miss;
-  assign walk_miss = s1_walk_eligible && !tlb_hit[0] && !(s1c_way_hit_ctl[0] || s1c_way_hit_ctl[1]);
-  assign o_walk_req_valid = walk_miss && !(s1_range_pending_q && i_range_denied);
+  // The held faults already veto the request. Combine the live
+  // bounds answer and the three hit signals in the final gate.
+  (* keep = "true" *) wire walk_allowed;
+  assign walk_allowed = s1_walk_eligible && !tlb_hit[0] && !s1c_way_hit_ctl[0] &&
+      !s1c_way_hit_ctl[1] && !(s1_range_pending_q && i_range_denied);
+  assign o_walk_req_valid = walk_allowed;
 `else
   assign o_walk_req_valid = s1_walk_eligible && !tlb_hit[0] &&
       !(s1c_way_hit_ctl[0] || s1c_way_hit_ctl[1]);
