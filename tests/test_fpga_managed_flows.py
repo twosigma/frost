@@ -362,9 +362,7 @@ def test_skip_build_loads_without_make(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(loader, "validate_prebuilt_app", lambda *a, **k: None)
     monkeypatch.setattr(loader, "select_target", lambda *a, **k: TARGET)
     commands: list[list[str]] = []
-    monkeypatch.setattr(
-        loader.subprocess, "run", lambda command, **kwargs: commands.append(command)
-    )
+    monkeypatch.setattr(loader, "run_vivado", lambda command: commands.append(command))
     loader.main()
     (command,) = commands
     assert command[command.index("-tclargs") + 1 :] == [
@@ -765,9 +763,7 @@ def test_config_hash_binds_build_before_cable(
         loader, "compile_app_for_board", lambda *a, **k: pytest.fail("must not rebuild")
     )
     calls: list[list[str]] = []
-    monkeypatch.setattr(
-        loader.subprocess, "run", lambda command, **kwargs: calls.append(command)
-    )
+    monkeypatch.setattr(loader, "run_vivado", lambda command: calls.append(command))
     monkeypatch.setattr(
         loader,
         "select_target",
@@ -848,9 +844,7 @@ def test_normal_coremark_pro_load_preserves_inherited_diagnostics(
     )
     monkeypatch.setattr(loader, "select_target", lambda *a, **k: TARGET)
     loads = []
-    monkeypatch.setattr(
-        loader.subprocess, "run", lambda command, **kwargs: loads.append(command)
-    )
+    monkeypatch.setattr(loader, "run_vivado", lambda command: loads.append(command))
     loader.main()
     assert len(builds) == 1 and len(loads) == 1
     assert builds[0][0][0] == "coremark_pro_core"
@@ -3575,9 +3569,7 @@ def test_vec_state_test_vlen_and_advertise_reach_program_and_build_identity(
     called_vivado: list[list[str]] = []
     with monkeypatch.context() as skip_patch:
         skip_patch.setattr(loader, "select_target", lambda *a, **k: TARGET)
-        skip_patch.setattr(
-            loader.subprocess, "run", lambda cmd, **kw: called_vivado.append(cmd)
-        )
+        skip_patch.setattr(loader, "run_vivado", lambda cmd: called_vivado.append(cmd))
         skip_patch.setattr(
             sys,
             "argv",
@@ -4105,6 +4097,7 @@ def test_vcu118_target_image_round_trip(
         commands.append(command[command.index("-tclargs") + 1 :])
 
     monkeypatch.setattr(programmer.subprocess, "run", run)
+    monkeypatch.setattr(loader, "run_vivado", lambda command: run(command, check=True))
     for (name, server), width in endpoints.items():
         image = _write_vcu118_image(work, width)
         monkeypatch.setattr(

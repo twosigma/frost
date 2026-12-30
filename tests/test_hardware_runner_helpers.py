@@ -14,11 +14,15 @@
 
 """Tests for the CoreMark-PRO hardware timeout minimums and the sweep that uses them."""
 
+import contextlib
 import importlib.util
 import json
 import os
+import select
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -729,3 +733,475 @@ def test_submission_serial_capture(
     assert sample["serial"] == report
     assert sweep.check_sample(sample, "core", "-v0", 5)["iterations"] == 5
     assert capsys.readouterr().out == ""
+
+
+_LOADER_PATH = REPO_ROOT / "fpga" / "load_software" / "load_software.py"
+_SOAK_PATH = REPO_ROOT / "fpga" / "linux_boot_soak.py"
+_VIV_PY = (
+    "import os, pathlib, signal, subprocess, sys, time\n"
+    "d = pathlib.Path(sys.argv[1]); mode = sys.argv[2]\n"
+    "def pub(name, text):\n"
+    "    p = d / (name + '.tmp'); p.write_text(text); p.replace(d / name)\n"
+    "w_code = (\n"
+    "    'import os, pathlib, signal, sys, time\\n'\n"
+    "    'd = pathlib.Path(sys.argv[1])\\n'\n"
+    "    'for s in (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM):'\n"
+    "    ' signal.signal(s, signal.SIG_IGN)\\n'\n"
+    '    \'p = d / "writer.tmp"; p.write_text(f"{os.getpid()}\\\\n");\' '
+    "    'p.replace(d / \"writer\")\\n'\n"
+    "    'end = time.monotonic() + 20.0\\n'\n"
+    "    'while time.monotonic() < end and not (d / \"stop\").exists():\\n'\n"
+    '    \'    with (d / "w").open("a") as f: f.write("w\\\\n")\\n\'\n'
+    "    '    time.sleep(0.05)\\n'\n"
+    ")\n"
+    "h_code = (\n"
+    "    'import os, pathlib, sys, time\\n'\n"
+    "    'd = pathlib.Path(sys.argv[1])\\n'\n"
+    '    \'blk = [l for l in open("/proc/self/status") if l.startswith("SigBlk")][0]\\n\'\n'
+    '    \'p = d / "blk.tmp"; p.write_text(blk); p.replace(d / "blk")\\n\'\n'
+    '    \'p = d / "hw.tmp"; p.write_text(f"{os.getpid()}\\\\n");\' '
+    "    'p.replace(d / \"hw\")\\n'\n"
+    "    'end = time.monotonic() + 20.0\\n'\n"
+    "    'while time.monotonic() < end and not (d / \"stop\").exists():' "
+    "    ' time.sleep(0.05)\\n'\n"
+    ")\n"
+    "subprocess.Popen(\n"
+    "    [sys.executable, '-c', w_code, str(d)],\n"
+    "    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,\n"
+    ")\n"
+    "subprocess.Popen(\n"
+    "    [sys.executable, '-c', h_code, str(d)],\n"
+    "    start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,\n"
+    ")\n"
+    "pub('leader', f'{os.getpid()}\\n')\n"
+    "end = time.monotonic() + 20.0\n"
+    "while time.monotonic() < end and not (d / 'stop').exists():\n"
+    "    if mode != 'hold' and (d / 'go').exists():\n"
+    "        raise SystemExit(0 if mode == 'exit0' else 3)\n"
+    "    time.sleep(0.02)\n"
+)
+_LOADER_DRIVER = (
+    "import importlib.util, os, pathlib, signal, sys\n"
+    "for s in (signal.SIGHUP, signal.SIGQUIT, signal.SIGTERM):\n"
+    "    signal.signal(s, signal.SIG_DFL)\n"
+    "signal.signal(signal.SIGINT, signal.default_int_handler)\n"
+    "signal.pthread_sigmask(signal.SIG_SETMASK, set())\n"
+    "mode = sys.argv[2]\n"
+    "if mode == 'ign_hup': signal.signal(signal.SIGHUP, signal.SIG_IGN)\n"
+    "if mode == 'chld': signal.signal(signal.SIGCHLD, signal.SIG_IGN)\n"
+    "if mode == 'block_term':\n"
+    "    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})\n"
+    "spec = importlib.util.spec_from_file_location('loader_sut', sys.argv[1])\n"
+    "mod = importlib.util.module_from_spec(spec)\n"
+    "spec.loader.exec_module(mod)\n"
+    "if mode == 'eio':\n"
+    "    real = os.waitid\n"
+    "    inject = pathlib.Path(sys.argv[5]) / 'inject_eio'\n"
+    "    def bad(*a):\n"
+    "        if inject.exists(): raise OSError(5, 'EIO')\n"
+    "        return real(*a)\n"
+    "    os.waitid = bad\n"
+    "mod.run_vivado(sys.argv[3:])\n"
+    "if mode == 'chld':\n"
+    "    assert signal.getsignal(signal.SIGCHLD) == signal.SIG_IGN\n"
+    "if mode == 'block_term':\n"
+    "    assert signal.SIGTERM in signal.sigpending()\n"
+    "    print('TERM-PENDING', flush=True)\n"
+    "print('RETURNED', flush=True)\n"
+)
+_SOAK_WRAP = (
+    "import signal, subprocess, sys\n"
+    "signal.signal(signal.SIGINT, signal.default_int_handler)\n"
+    "try:\n"
+    "    subprocess.run(sys.argv[1:])\n"
+    "except KeyboardInterrupt:\n"
+    "    print('SOAK-INT', flush=True)\n"
+)
+_SOAK_DRIVER = (
+    "import importlib.util, pathlib, signal, sys\n"
+    "signal.signal(signal.SIGINT, signal.default_int_handler)\n"
+    "spec = importlib.util.spec_from_file_location('soak_sut', sys.argv[1])\n"
+    "soak = importlib.util.module_from_spec(spec)\n"
+    "spec.loader.exec_module(soak)\n"
+    "soak.REPO_ROOT = pathlib.Path(sys.argv[2])\n"
+    "rc = soak.run_load('x3', '')\n"
+    "print(f'SOAK-RC={rc}', flush=True)\n"
+)
+
+
+def _wait_until(predicate: Any, timeout_s: float = 3.0) -> bool:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return bool(predicate())
+
+
+def _wait_pidfd_dead(fd: int, timeout_s: float) -> bool:
+    return bool(select.select([fd], [], [], timeout_s)[0])
+
+
+def _open_owned_pidfd(path: Path, marker: str) -> int | None:
+    try:
+        pid = int(path.read_text().strip())
+        fd = os.pidfd_open(pid, 0)
+    except (FileNotFoundError, ProcessLookupError, ValueError):
+        return None
+    try:
+        cmdline = Path(f"/proc/{pid}/cmdline").read_text(errors="replace")
+    except FileNotFoundError:
+        os.close(fd)
+        return None
+    if marker not in cmdline:
+        os.close(fd)
+        return None
+    return fd
+
+
+def _cleanup_vivado_case(
+    tmp_path: Path, proc: subprocess.Popen[str], fds: dict[str, int]
+) -> None:
+    (tmp_path / "stop").touch()
+    if proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait(timeout=5)
+    marker = str(tmp_path)
+    for name in ("writer", "hw", "leader", "loader_pid"):
+        if name not in fds:
+            fd = _open_owned_pidfd(tmp_path / name, marker)
+            if fd is not None:
+                fds[name] = fd
+    survivors: list[str] = []
+    for name, fd in list(fds.items()):
+        try:
+            signal.pidfd_send_signal(fd, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        if not _wait_pidfd_dead(fd, 2.0):
+            survivors.append(name)
+        os.close(fd)
+        fds.pop(name, None)
+    assert not survivors, f"cleanup left alive: {survivors}"
+
+
+@contextlib.contextmanager
+def _vivado_case(tmp_path: Path, cmd: list[str]) -> Any:
+    fds: dict[str, int] = {}
+    proc = subprocess.Popen(
+        cmd,
+        start_new_session=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        w_file = tmp_path / "w"
+        ready = _wait_until(
+            lambda: (
+                (tmp_path / "writer").exists()
+                and (tmp_path / "hw").exists()
+                and (tmp_path / "blk").exists()
+                and (tmp_path / "leader").exists()
+                and w_file.exists()
+                and w_file.stat().st_size > 0
+            )
+        )
+        assert ready, "stand-in did not become ready"
+        for name in ("writer", "hw"):
+            fd = _open_owned_pidfd(tmp_path / name, str(tmp_path))
+            assert fd is not None, f"missing pidfd for {name}"
+            fds[name] = fd
+        yield proc, fds["writer"], fds["hw"]
+    finally:
+        _cleanup_vivado_case(tmp_path, proc, fds)
+
+
+def _driver_cmd(
+    tmp_path: Path, mode: str, viv: str, *, wrap: bool = False
+) -> list[str]:
+    viv_script = tmp_path / "viv.py"
+    viv_script.write_text(_VIV_PY)
+    cmd = [
+        sys.executable,
+        "-c",
+        _LOADER_DRIVER,
+        str(_LOADER_PATH),
+        mode,
+        sys.executable,
+        str(viv_script),
+        str(tmp_path),
+        viv,
+    ]
+    return [sys.executable, "-c", _SOAK_WRAP, *cmd] if wrap else cmd
+
+
+@pytest.mark.parametrize(
+    ("name", "mode", "viv", "wrap"),
+    [
+        ("term", "n", "hold", False),
+        ("int", "n", "hold", False),
+        ("hup", "n", "hold", False),
+        ("group_int_soak", "n", "hold", True),
+        ("term_twice", "n", "hold", False),
+        ("normal_exit", "n", "exit0", False),
+        ("exit_3", "n", "exit3", False),
+        ("term_at_leader_exit", "n", "exit0", False),
+        ("sigchld_ignored_exit", "chld", "exit0", False),
+        ("waitid_eio", "eio", "hold", False),
+        ("hup_ignored_then_term", "ign_hup", "hold", False),
+        ("term_blocked_by_caller", "block_term", "exit0", False),
+    ],
+)
+def test_run_vivado_cases(
+    tmp_path: Path, name: str, mode: str, viv: str, wrap: bool
+) -> None:
+    """Exercise stop signals, exits, errors, SIGCHLD, blocked TERM, and server mask."""
+    with _vivado_case(tmp_path, _driver_cmd(tmp_path, mode, viv, wrap=wrap)) as (
+        proc,
+        writer_fd,
+        hw_fd,
+    ):
+        started = time.monotonic()
+        if name == "term":
+            proc.send_signal(signal.SIGTERM)
+        elif name == "int":
+            proc.send_signal(signal.SIGINT)
+        elif name == "hup":
+            proc.send_signal(signal.SIGHUP)
+        elif name == "group_int_soak":
+            os.killpg(proc.pid, signal.SIGINT)
+        elif name == "term_twice":
+            proc.send_signal(signal.SIGTERM)
+            proc.send_signal(signal.SIGTERM)
+        elif name in ("normal_exit", "exit_3", "sigchld_ignored_exit"):
+            (tmp_path / "go").touch()
+        elif name == "term_at_leader_exit":
+            (tmp_path / "go").touch()
+            proc.send_signal(signal.SIGTERM)
+        elif name == "waitid_eio":
+            (tmp_path / "inject_eio").touch()
+            proc.send_signal(signal.SIGCHLD)
+        elif name == "hup_ignored_then_term":
+            w_file = tmp_path / "w"
+            before = w_file.stat().st_size
+            proc.send_signal(signal.SIGHUP)
+            assert _wait_until(lambda: w_file.stat().st_size > before, 1.0)
+            assert proc.poll() is None
+            proc.send_signal(signal.SIGTERM)
+        elif name == "term_blocked_by_caller":
+            proc.send_signal(signal.SIGTERM)
+            (tmp_path / "go").touch()
+        out, err = proc.communicate(timeout=3)
+        assert time.monotonic() - started < 3.0
+        assert _wait_pidfd_dead(writer_fd, 2.0)
+        assert not _wait_pidfd_dead(hw_fd, 0)
+        expected_blk = (
+            "0000000000004000"
+            if name == "term_blocked_by_caller"
+            else "0000000000000000"
+        )
+        assert (tmp_path / "blk").read_text().split()[1] == expected_blk
+        if name in ("term", "term_twice", "hup_ignored_then_term"):
+            assert proc.returncode == -signal.SIGTERM
+        elif name == "int":
+            assert proc.returncode == -signal.SIGINT
+        elif name == "hup":
+            assert proc.returncode == -signal.SIGHUP
+        elif name == "group_int_soak":
+            assert proc.returncode == 0 and "SOAK-INT" in out
+        elif name in ("normal_exit", "sigchld_ignored_exit"):
+            assert proc.returncode == 0 and "RETURNED" in out
+        elif name == "term_blocked_by_caller":
+            assert proc.returncode == 0 and "RETURNED" in out and "TERM-PENDING" in out
+        elif name == "exit_3":
+            assert (
+                proc.returncode == 1
+                and "CalledProcessError" in err
+                and "exit status 3" in err
+            )
+        elif name == "term_at_leader_exit":
+            assert proc.returncode in (-signal.SIGTERM, 0)
+        elif name == "waitid_eio":
+            assert proc.returncode == 1 and "OSError" in err
+
+
+def test_finish_loader_stops_loader_and_vivado_group(tmp_path: Path) -> None:
+    """finish_loader leaves the loader at -15 and ends Vivado's writer."""
+    with _vivado_case(tmp_path, _driver_cmd(tmp_path, "n", "hold")) as (
+        proc,
+        writer_fd,
+        hw_fd,
+    ):
+        assert sweep_coremark_pro.finish_loader(proc, False) == "TIMEOUT"
+        assert proc.returncode == -signal.SIGTERM
+        assert _wait_pidfd_dead(writer_fd, 2.0)
+        assert not _wait_pidfd_dead(hw_fd, 0)
+        assert (tmp_path / "blk").read_text().split()[1] == "0000000000000000"
+
+
+def test_run_vivado_wakes_on_sigchld_exit(tmp_path: Path) -> None:
+    """Exit wake waits on a real SIGCHLD handshake and reports wait status."""
+    release = tmp_path / "release"
+    script = (
+        "import importlib.util, pathlib, signal, subprocess, sys\n"
+        "for s in (signal.SIGHUP, signal.SIGQUIT, signal.SIGTERM):\n"
+        "    signal.signal(s, signal.SIG_DFL)\n"
+        "signal.signal(signal.SIGINT, signal.default_int_handler)\n"
+        "signal.pthread_sigmask(signal.SIG_SETMASK, set())\n"
+        "spec = importlib.util.spec_from_file_location('loader_sut', sys.argv[1])\n"
+        "mod = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(mod)\n"
+        "release = pathlib.Path(sys.argv[2])\n"
+        "real = signal.sigwaitinfo\n"
+        "seen = []\n"
+        "def record(sigset):\n"
+        "    release.touch()\n"
+        "    ev = real(sigset)\n"
+        "    seen.append(ev.si_signo)\n"
+        "    return ev\n"
+        "signal.sigwaitinfo = record\n"
+        "child = (\n"
+        "    'import pathlib, sys, time\\n'\n"
+        "    'r = pathlib.Path(sys.argv[1])\\n'\n"
+        "    'end = time.monotonic() + 10.0\\n'\n"
+        "    'while time.monotonic() < end and not r.exists(): time.sleep(0.01)\\n'\n"
+        "    'raise SystemExit(7)\\n'\n"
+        ")\n"
+        "try:\n"
+        "    mod.run_vivado([sys.executable, '-c', child, str(release)])\n"
+        "except subprocess.CalledProcessError as exc:\n"
+        "    assert exc.returncode == 7\n"
+        "    assert signal.SIGCHLD in seen\n"
+        "else:\n"
+        "    raise AssertionError('expected CalledProcessError')\n"
+    )
+    subprocess.run(
+        [sys.executable, "-c", script, str(_LOADER_PATH), str(release)],
+        check=True,
+        timeout=15,
+    )
+
+
+@pytest.mark.parametrize("interrupts", [1, 2, 3])
+def test_linux_boot_soak_waits_for_paused_loader(
+    tmp_path: Path, interrupts: int
+) -> None:
+    """Repeated Ctrl-C waits for a paused loader to kill Vivado before exit -2."""
+    viv_script = tmp_path / "viv.py"
+    viv_script.write_text(_VIV_PY)
+    shim = tmp_path / "fpga" / "load_software" / "load_software.py"
+    shim.parent.mkdir(parents=True)
+    shim.write_text(
+        "import importlib.util, os, pathlib, signal, sys\n"
+        "for s in (signal.SIGHUP, signal.SIGQUIT, signal.SIGTERM):\n"
+        "    signal.signal(s, signal.SIG_DFL)\n"
+        "signal.signal(signal.SIGINT, signal.default_int_handler)\n"
+        "signal.pthread_sigmask(signal.SIG_SETMASK, set())\n"
+        f"root = pathlib.Path({str(tmp_path)!r})\n"
+        "p = root / 'loader_pid.tmp'; p.write_text(f'{os.getpid()}\\n');"
+        " p.replace(root / 'loader_pid')\n"
+        f"spec = importlib.util.spec_from_file_location('loader_sut', {str(_LOADER_PATH)!r})\n"
+        "mod = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(mod)\n"
+        f"mod.run_vivado([{sys.executable!r}, {str(viv_script)!r}, str(root), 'hold'])\n"
+    )
+    cmd = [sys.executable, "-c", _SOAK_DRIVER, str(_SOAK_PATH), str(tmp_path)]
+    with _vivado_case(tmp_path, cmd) as (proc, writer_fd, hw_fd):
+        assert _wait_until(lambda: (tmp_path / "loader_pid").exists())
+        loader_pid = int((tmp_path / "loader_pid").read_text().strip())
+        try:
+            os.kill(loader_pid, signal.SIGSTOP)
+            assert _wait_until(
+                lambda: (
+                    Path(f"/proc/{loader_pid}/stat")
+                    .read_text()
+                    .rsplit(")", 1)[1]
+                    .split()[0]
+                    == "T"
+                ),
+                1.0,
+            )
+            for idx in range(interrupts):
+                os.killpg(proc.pid, signal.SIGINT)
+                time.sleep(0.35 if idx + 1 < interrupts else 0.45)
+            assert proc.poll() is None
+        finally:
+            try:
+                os.kill(loader_pid, signal.SIGCONT)
+            except ProcessLookupError:
+                pass
+        proc.communicate(timeout=5)
+        assert proc.returncode == -signal.SIGINT
+        assert _wait_pidfd_dead(writer_fd, 2.0)
+        assert not _wait_pidfd_dead(hw_fd, 0)
+        assert (tmp_path / "blk").read_text().split()[1] == "0000000000000000"
+
+
+def test_linux_boot_soak_sigint_ignored_and_restored(tmp_path: Path) -> None:
+    """run_load keeps SIG_IGN ignored and restores custom SIGINT handlers."""
+    shim = tmp_path / "fpga" / "load_software" / "load_software.py"
+    shim.parent.mkdir(parents=True)
+    shim.write_text("import os, signal\nos.kill(os.getppid(), signal.SIGINT)\n")
+    script = (
+        "import importlib.util, pathlib, signal, sys\n"
+        "spec = importlib.util.spec_from_file_location('soak_sut', sys.argv[1])\n"
+        "soak = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(soak)\n"
+        "soak.REPO_ROOT = pathlib.Path(sys.argv[2])\n"
+        "if sys.argv[3] == 'ignore':\n"
+        "    signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+        "    assert soak.run_load('x3', '') == 0\n"
+        "    assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN\n"
+        "else:\n"
+        "    def prev(_s, _f): raise AssertionError('prev called')\n"
+        "    signal.signal(signal.SIGINT, prev)\n"
+        "    try:\n"
+        "        soak.run_load('x3', '')\n"
+        "    except KeyboardInterrupt:\n"
+        "        pass\n"
+        "    else:\n"
+        "        raise AssertionError('expected KeyboardInterrupt')\n"
+        "    assert signal.getsignal(signal.SIGINT) is prev\n"
+    )
+    for mode in ("ignore", "restore"):
+        subprocess.run(
+            [sys.executable, "-c", script, str(_SOAK_PATH), str(tmp_path), mode],
+            check=True,
+            timeout=10,
+        )
+
+
+def test_linux_boot_soak_output_contract(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """run_load stays quiet on success and prints the final 2,000 chars on failure."""
+    spec = importlib.util.spec_from_file_location("frost_soak_test", _SOAK_PATH)
+    assert spec is not None and spec.loader is not None
+    soak: Any = importlib.util.module_from_spec(spec)
+    saved = sys.path.copy()
+    try:
+        spec.loader.exec_module(soak)
+    finally:
+        sys.path[:] = saved
+    soak.REPO_ROOT = tmp_path
+    shim = tmp_path / "fpga" / "load_software" / "load_software.py"
+    shim.parent.mkdir(parents=True)
+    out_text = "O" + "a" * 2500 + "TAILOUT"
+    err_text = "E" + "b" * 2500 + "TAILERR"
+    shim.write_text(
+        "import sys\n"
+        f"sys.stdout.write({out_text!r})\n"
+        f"sys.stderr.write({err_text!r})\n"
+        "raise SystemExit(3 if 'fail' in sys.argv else 0)\n"
+    )
+    assert soak.run_load("x3", "") == 0
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err == ""
+    assert soak.run_load("x3", "fail") == 3
+    captured = capsys.readouterr()
+    assert captured.out == out_text[-2000:] + err_text[-2000:]
+    assert captured.err == ""
