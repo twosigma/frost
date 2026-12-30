@@ -1,0 +1,27 @@
+[tasks]
+prove
+hybrid_prove
+
+[options]
+mode prove
+depth 1
+
+[engines]
+smtbmc z3
+
+[script]
+# Keep the arbitrary-state trap entry checks, including the atomic
+# shield. No assumption on the active mode, request lines or reset.
+prove: read_slang --no-synthesis-define --top trap_unit --single-unit -DFORMAL -DFROST_RVY=1 -DTRAP_ENTRY_ENABLE_LOCAL_PROOF riscv_pkg.sv trap_unit.sv
+hybrid_prove: read_slang --no-synthesis-define --top trap_unit --single-unit -DFORMAL -DFROST_RVY=1 -DFROST_RVY_HYBRID=1 -DTRAP_ENTRY_ENABLE_LOCAL_PROOF riscv_pkg.sv trap_unit.sv
+hierarchy -top trap_unit
+script free_undefined.ys
+prep -top trap_unit
+select -assert-count 12 t:$check r:FLAVOR=assert %i
+select -assert-none t:$assume
+select -assert-none t:$check r:FLAVOR=assume %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/control/trap_unit.sv
+free_undefined.ys

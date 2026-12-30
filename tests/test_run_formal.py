@@ -4220,7 +4220,8 @@ FORMAL_TARGETS = [
     FormalTarget(
         "rvy_fetch_check.sby",
         "RVY partner fetch checks match the direct PCC check after either first "
-        "instruction length and on predicted targets, including stalls and flushes",
+        "instruction length and on predicted targets. History selection matches the "
+        "registered packet through stalls and flushes",
         tasks=("prove", "cover", "hybrid_prove", "hybrid_cover"),
     ),
     FormalTarget(
@@ -4246,8 +4247,15 @@ FORMAL_TARGETS = [
     FormalTarget(
         "rvy_rs_shift.sby",
         "RVY primary shift amount matches the issued immediate or register "
-        "through bypass, backpressure and refill in the integer station",
+        "through bypass, backpressure and refill. Address preparation follows "
+        "the opcode in every row and on both issue ports",
         tasks=("prove", "cover", "hybrid_prove", "hybrid_cover"),
+    ),
+    FormalTarget(
+        "rvy_trap_entry.sby",
+        "RVY debug park agrees with the full trap arbiter in every state. "
+        "Checks both capability modes and all entry enables without assumptions",
+        tasks=("prove", "hybrid_prove"),
     ),
     FormalTarget(
         "rvy_pcc.sby",
@@ -5826,8 +5834,9 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "immu_page_offset.sby",
-        "Both fetch keys preserve page offsets, context, fault verdicts and crossing windows",
-        tasks=("bmc", "prove", "cover"),
+        "Both fetch keys preserve page offsets, context, fault verdicts and crossing windows. "
+        "In both RVY builds the cached output matches a decode of the physical address",
+        tasks=("bmc", "prove", "cover", "rvy_prove", "hybrid_prove"),
     ),
     FormalTarget(
         "immu_memo.sby",
@@ -17650,7 +17659,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "immu_page_offset": (
         "not converted: plain opt after its setundef",
         {
-            "bmc prove": ["opt"],
+            "bmc prove rvy_prove hybrid_prove": ["opt"],
         },
     ),
     "immu_twin": (

@@ -1333,11 +1333,26 @@ module pd_stage #(
       (pd_jump_raw_next[0] && i_backing_hit[0] &&
        (i_backing_compressed[0] == pd_sel_compressed) && !pd_fast_taken[0]);
 `ifdef FROST_RVY
-  // The translated fetch response can arrive late. Qualify the
-  // registered classes with their own packet instead of passing
-  // slot validity through the history logic before capture.
-  assign o_q_cf = (pd_cond_branch_raw_r | pd_jump_raw_r) & pd_reg_live;
-  assign pd_hist_backing_slot1 = pd_bc_redirect_r;
+  // History needs the backing target even when the second slot is
+  // selected. Capture the first slot's match independently of the late
+  // fetch response and fast prediction. A flush during a stall drops
+  // that match but retains the packet, including its validity.
+  logic hist_slot1_live_q, hist_slot1_match_q;
+  wire hist_slot1_cold = COLD_RETURN && i_jump_predict_ok && pd_ras_valid &&
+      pd_jalr_raw_next[0] && !pd_itt_eligible_raw_next[0] && !i_backing_hit[0];
+  wire hist_slot1_hit = pd_jump_raw_next[0] && i_backing_hit[0] &&
+      (i_backing_compressed[0] == pd_sel_compressed);
+  always_ff @(posedge i_clk) begin
+    if (i_pipeline_ctrl.reset) hist_slot1_live_q <= 1'b0;
+    else if (!i_pipeline_ctrl.stall)
+      hist_slot1_live_q <= !i_pipeline_ctrl.flush && !pd_redirect_r && pd_hist_live[0];
+    if (i_pipeline_ctrl.reset || i_pipeline_ctrl.flush) hist_slot1_match_q <= 1'b0;
+    else if (!i_pipeline_ctrl.stall) hist_slot1_match_q <= hist_slot1_hit || hist_slot1_cold;
+  end
+  assign pd_hist_backing_slot1 = hist_slot1_live_q && hist_slot1_match_q &&
+      !o_from_pd_to_id.btb_predicted_taken;
+  assign o_q_cf[0] = (pd_cond_branch_raw_r[0] || pd_jump_raw_r[0]) && hist_slot1_live_q;
+  assign o_q_cf[1] = (pd_cond_branch_raw_r[1] || pd_jump_raw_r[1]) && pd_reg_live[1];
 `else
   always_ff @(posedge i_clk) begin
     if (i_pipeline_ctrl.reset || i_pipeline_ctrl.flush) pd_hist_backing_slot1 <= 1'b0;
@@ -2245,6 +2260,11 @@ module pd_stage #(
       end
       if (seen_reset) begin
         p_selected : assert (o_rvy_fetch_cheri_2 == fault_ref);
+        p_history_live : assert (hist_slot1_live_q == pd_reg_live[0]);
+        p_history_owner : assert (pd_hist_backing_slot1 == pd_bc_redirect_r);
+        c_history_cold : cover (pd_hist_backing_slot1 && pd_cold_cand_r[0]);
+        c_history_flush : cover (pd_hist_backing_slot1 && pd_backing_cand_r[0] &&
+                                 i_pipeline_ctrl.stall && i_pipeline_ctrl.flush);
         c_short : cover (fault_ref && !o_from_pd_to_id.btb_predicted_taken &&
                          o_from_pd_to_id.is_compressed && o_q_cf[1]);
         c_long : cover (fault_ref && !o_from_pd_to_id.btb_predicted_taken &&

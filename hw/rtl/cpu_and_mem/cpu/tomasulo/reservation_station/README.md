@@ -154,7 +154,9 @@ moves into stage 2 and its slot frees; the functional unit sees it on
 the packet for an extra cycle while the shim forms the new address.
 During that cycle the port cannot refill or wake any local or external
 consumer. The other port remains independent. Ordinary integer operations
-and YMV need no preparation.
+and YMV need no preparation. INT_RS stores the need for that extra cycle
+in each row at dispatch. Both ports select it alongside the opcode so
+the decision to wake a consumer does not wait for opcode decode.
 
 `o_issue_staged` (`o_issue_2_staged` on port 1) means a packet is present
 and has finished any preparation. The station asserts `o_issue.valid`

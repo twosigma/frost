@@ -325,6 +325,7 @@ module rs_int_stage_admission_formal #(
         .o_issue_2_staged(v1),
         .o_issue_writes_cdb_hint_2(wr1),
 `ifdef FROST_RVY
+        .o_mem_bounds_pending(),
         .o_issue_shift_amount(shift_1),
 `endif
         .o_issue_shift_amount_2(shift_2),

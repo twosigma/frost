@@ -24,14 +24,14 @@ hierarchy -top reservation_station
 script free_undefined.ys
 prep -top reservation_station -flatten
 select -assert-none t:$check r:FLAVOR=assume %i
-cover: select -assert-count 1 t:$check r:FLAVOR=assert %i
-cover: select -assert-count 3 t:$check r:FLAVOR=cover %i
-hybrid_cover: select -assert-count 1 t:$check r:FLAVOR=assert %i
-hybrid_cover: select -assert-count 3 t:$check r:FLAVOR=cover %i
-hybrid_prove: select -assert-count 1 t:$check r:FLAVOR=assert %i
-hybrid_prove: select -assert-count 3 t:$check r:FLAVOR=cover %i
-prove: select -assert-count 1 t:$check r:FLAVOR=assert %i
-prove: select -assert-count 3 t:$check r:FLAVOR=cover %i
+cover: select -assert-count 5 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 4 t:$check r:FLAVOR=cover %i
+hybrid_cover: select -assert-count 5 t:$check r:FLAVOR=assert %i
+hybrid_cover: select -assert-count 4 t:$check r:FLAVOR=cover %i
+hybrid_prove: select -assert-count 5 t:$check r:FLAVOR=assert %i
+hybrid_prove: select -assert-count 4 t:$check r:FLAVOR=cover %i
+prove: select -assert-count 5 t:$check r:FLAVOR=assert %i
+prove: select -assert-count 4 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

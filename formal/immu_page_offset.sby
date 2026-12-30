@@ -2,10 +2,13 @@
 bmc
 prove
 cover
+rvy_prove rvy
+hybrid_prove rvy
 
 [options]
 bmc: mode bmc
 prove: mode prove
+rvy: mode prove
 cover: mode cover
 depth 8
 
@@ -13,8 +16,12 @@ depth 8
 smtbmc boolector
 
 [script]
-read -sv riscv_pkg.sv
-read_verilog -formal -D SYNTHESIS -D IMMU_PAGE_OFFSET_LOCAL_PROOF -sv immu.sv
+~rvy: read -sv riscv_pkg.sv
+~rvy: read_verilog -formal -D SYNTHESIS -D IMMU_PAGE_OFFSET_LOCAL_PROOF -sv immu.sv
+rvy_prove: read -sv -D FROST_RVY=1 riscv_pkg.sv
+rvy_prove: read_verilog -formal -D SYNTHESIS -D IMMU_PAGE_OFFSET_LOCAL_PROOF -sv -D FROST_RVY=1 immu.sv
+hybrid_prove: read -sv -D FROST_RVY=1 -D FROST_RVY_HYBRID=1 riscv_pkg.sv
+hybrid_prove: read_verilog -formal -D SYNTHESIS -D IMMU_PAGE_OFFSET_LOCAL_PROOF -sv -D FROST_RVY=1 -D FROST_RVY_HYBRID=1 immu.sv
 # Page-offset preservation is independent of the ITLB contents: allow arbitrary
 # answers on every cycle, including responses a real ITLB could not produce,
 # within the output contract immu.sv assumes for its PPN parts (tlb.sby checks
@@ -26,7 +33,8 @@ setundef -undriven -anyseq
 ~cover: opt
 cover: opt -keepdc
 prep -top immu
-select -assert-count 41 t:$check r:FLAVOR=assert %i
+~rvy: select -assert-count 41 t:$check r:FLAVOR=assert %i
+rvy: select -assert-count 42 t:$check r:FLAVOR=assert %i
 select -assert-count 18 t:$check r:FLAVOR=cover %i
 
 [files]

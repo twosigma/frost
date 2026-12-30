@@ -1,6 +1,6 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rvy_rs_shift_hybrid_prove]": {
-    "seconds": 14.73,
+    "seconds": 23.52,
     "source": "local-rvy-rs-shift"
   }
 }
