@@ -1,6 +1,8 @@
 {
   "tests/test_rvy_cap_mutation.py::test_mem_auth_boundary_rejects_mutation[hybrid_sq_data_bare]": {
-    "seconds": 1.99,
-    "source": "local-rvy-checks"
+    "seconds": 2.52,
+    "source": "local-rvy-checks",
+    "memory_peak_bytes": 317833216,
+    "memory_source": "local-rvy-checks"
   }
 }

@@ -32,8 +32,8 @@
   - A CPU reset while the access is in progress aborts it, and the SoC answers
     it without the home. A fill that had left becomes an old request itself.
   - Within 72 frames, after 56 reset-free cycles the model requires a fetch
-    response on ID 0. It uses independent two-cycle stall limits and two read
-    priorities.
+    response on ID 0. It uses independent two-cycle stall limits and selects
+    any eligible read ID.
 
   The assertions of cpu_axi_master and cpu_memory_fabric are checked with it:
   before the clear nothing leaves but a drain request, and that one goes to
@@ -48,7 +48,8 @@ module rvy_fabric_drain (
 
   (* anyseq *) logic any_rst, any_wait, any_data_valid, any_data_write, any_alias;
   (* anyseq *) logic any_ar_stall, any_aw_stall, any_w_stall, any_r_stall, any_b_stall;
-  (* anyseq *) logic any_cache_valid, any_cache_write, any_id, any_pick;
+  (* anyseq *) logic any_cache_valid, any_cache_write, any_id;
+  (* anyseq *) logic [2:0] any_pick;
   (* anyseq *) logic [31:0] any_addr;
 
   logic init_q = 1'b1;
@@ -131,9 +132,9 @@ module rvy_fabric_drain (
   };
   logic [2:0] pick;
   always_comb begin
-    pick = ready_r[2] ? 3'd2 : ready_r[0] ? 3'd0 : ready_r[1] ? 3'd1 : ready_r[3] ? 3'd3 : 3'd4;
-    if (any_pick)
-      pick = ready_r[4] ? 3'd4 : ready_r[3] ? 3'd3 : ready_r[1] ? 3'd1 : ready_r[0] ? 3'd0 : 3'd2;
+    if (any_pick < 3'd5 && ready_r[any_pick]) pick = any_pick;
+    else
+      pick = ready_r[0] ? 3'd0 : ready_r[1] ? 3'd1 : ready_r[2] ? 3'd2 : ready_r[3] ? 3'd3 : 3'd4;
   end
   wire rvalid = r_go && ready_r != '0;
   wire [5:0] rid = pick < 3'd2 ? 6'(pick) : pick == 3'd2 ? 6'd32 : 6'd34 + 6'(pick == 3'd4);
@@ -313,34 +314,179 @@ module rvy_fabric_drain (
       .i_axi_ruser('0)
   );
 
+  logic rst_q = 1'b1;
   logic [6:0] age_q = '0;
-  // The history that the covers name: a fill for an access of an earlier
-  // epoch, a reset between the AW and W beats of an alias store, and a reset
-  // while that fill is owed.
-  logic old_q = 1'b0, drained_q = 1'b0, split_write_rst_q = 1'b0, again_q = 1'b0;
+  // Track any stalled pre-reset AR34 separately so this epoch records only
+  // its own fetch AR34, fetch R34 and single delivered boot-fetch reply.
+  logic old_ar34_q = 1'b0;
+  logic fetch_ar_q = 1'b0, fetch_r_q = 1'b0, fetch_delivered_q = 1'b0;
+  // Per-access history cleared whenever a new alias access begins so split
+  // beats, reset rising after AW (or after both split beats), fill drain and
+  // tag clear all belong to the same store.
+  logic hist_active_q = 1'b0, hist_write_q = 1'b0, hist_pre_rst_q = 1'b0;
+  logic hist_split_aw_q = 1'b0, hist_both_pre_rst_q = 1'b0;
+  logic hist_rst_after_aw_q = 1'b0, hist_rst_after_both_q = 1'b0;
+  logic hist_old_q = 1'b0, hist_drained_q = 1'b0, hist_done_q = 1'b0;
+  logic hist_cleared_q = 1'b0, hist_again_q = 1'b0, hist_reset_in_fill_q = 1'b0;
+  wire alias_aw = aw_fire && awid == 6'd32 && riscv_pkg::pma_pbmt_alias_ok(64'(awaddr));
+  wire rst_rise = rst && !rst_q;
   always_ff @(posedge i_clk) begin
+    rst_q <= rst;
     age_q <= (rst || booted_q) ? '0 : age_q + 7'(age_q != '1);
-    if (init_q || alias_q == None) old_q <= 1'b0;
-    else if (rst) begin
-      old_q <= 1'b1;
-      if (alias_q == Wait && alias_write_q && aw_seen_q && !w_seen_q) split_write_rst_q <= 1'b1;
+    if (init_q) old_ar34_q <= 1'b0;
+    else if (rst) old_ar34_q <= arvalid && arid == 6'd34 && !arready;
+    else if (ar_fire && arid == 6'd34) old_ar34_q <= 1'b0;
+    fetch_ar_q <= !rst && (fetch_ar_q || (!old_ar34_q && ar_fire && arid == 6'd34));
+    fetch_r_q <= !rst && (fetch_r_q || (fetch_ar_q && r_fire && rid == 6'd34));
+    fetch_delivered_q <= !rst && (fetch_delivered_q || fetch_resp_valid);
+    if (init_q) begin
+      hist_active_q <= 1'b0;
+      hist_write_q <= 1'b0;
+      hist_pre_rst_q <= 1'b0;
+      hist_split_aw_q <= 1'b0;
+      hist_both_pre_rst_q <= 1'b0;
+      hist_rst_after_aw_q <= 1'b0;
+      hist_rst_after_both_q <= 1'b0;
+      hist_old_q <= 1'b0;
+      hist_drained_q <= 1'b0;
+      hist_done_q <= 1'b0;
+      hist_cleared_q <= 1'b0;
+      hist_again_q <= 1'b0;
+      hist_reset_in_fill_q <= 1'b0;
+    end else if (alias_q == None && (alias_ar || alias_aw)) begin
+      hist_active_q <= 1'b1;
+      hist_write_q <= !alias_ar;
+      hist_pre_rst_q <= !rst;
+      hist_split_aw_q <= !alias_ar && !rst && !w_fire;
+      hist_both_pre_rst_q <= 1'b0;
+      hist_rst_after_aw_q <= 1'b0;
+      hist_rst_after_both_q <= 1'b0;
+      hist_old_q <= 1'b0;
+      hist_drained_q <= 1'b0;
+      hist_done_q <= 1'b0;
+      hist_cleared_q <= 1'b0;
+      hist_again_q <= 1'b0;
+      hist_reset_in_fill_q <= 1'b0;
+    end else if (hist_active_q) begin
+      if (!rst && alias_q == Wait && hist_write_q && hist_split_aw_q && !w_seen_q && w_fire)
+        hist_both_pre_rst_q <= 1'b1;
+      if (alias_q != None) begin
+        if (rst_rise) begin
+          if (!hist_old_q) begin
+            hist_old_q <= 1'b1;
+            if (alias_q == Wait && hist_write_q && hist_split_aw_q && !w_seen_q && !w_fire)
+              hist_rst_after_aw_q <= 1'b1;
+            if (alias_q == Wait && hist_write_q && hist_both_pre_rst_q)
+              hist_rst_after_both_q <= 1'b1;
+          end else begin
+            hist_again_q <= 1'b1;
+          end
+        end
+        if (hist_drained_q && rst) hist_again_q <= 1'b1;
+        if (hist_old_q && alias_q == Fill && !rst) hist_drained_q <= 1'b1;
+        if (hist_old_q && alias_q == Fill && rst) hist_reset_in_fill_q <= 1'b1;
+        if (alias_done) hist_done_q <= 1'b1;
+      end else begin
+        if (rst) begin
+          hist_again_q   <= 1'b1;
+          hist_cleared_q <= 1'b0;
+        end else if (hist_done_q && (hist_drained_q || hist_reset_in_fill_q) &&
+                     tag_clear_req && tag_clear_done_q) begin
+          hist_cleared_q <= 1'b1;
+        end
+      end
     end
-    if (init_q) split_write_rst_q <= 1'b0;
     if (!init_q) begin
-      if (old_q && alias_q == Fill && !rst) drained_q <= 1'b1;
-      if (old_q && alias_q == Fill && rst) again_q <= 1'b1;
-    end
-    if (!init_q) begin
-      if (!rst && fetch_resp_valid) p_fetch_reply_owned : assert (fetch_sent_q && !fetch_resp_id);
+`ifdef F_DRAIN_OWNERSHIP
+      p_inv_rst :
+      assert (!rst_q || (!fetch_sent_q && !fetch_ar_q && !fetch_r_q && !fetch_delivered_q &&
+          !booted_q && !fabric.master.busy_q[34] && !fabric.master.pending_q[34] &&
+          !fabric.master.r_valid_q && !fabric.master.tags_cleared_q &&
+          !fabric.pending_q && !fabric.master.b_valid_q));
+      p_inv_nosent :
+      assert (fetch_sent_q ||
+          (!fetch_ar_q && !fetch_r_q && !fetch_delivered_q && !fabric.master.busy_q[34]));
+      p_inv_pend34 :
+      assert (!fabric.master.pending_q[34] ||
+          (fetch_sent_q && !fetch_r_q && !fetch_delivered_q && !fabric.master.write_q[34] &&
+           ((fabric.master.ar_valid_q && fabric.master.ar_id_q == 6'd34) ?
+            !fetch_ar_q : fetch_ar_q)));
+      p_inv_rval34 :
+      assert (!(fabric.master.r_valid_q && fabric.master.r_id_q == 6'd34) ||
+          (fetch_sent_q && fetch_ar_q && fetch_r_q && !fetch_delivered_q));
+      p_inv_q34 :
+      assert (!(fabric.pending_q && fabric.queued_id == 6'd34) ||
+          (fetch_sent_q && !fetch_ar_q && !fetch_r_q && !fetch_delivered_q &&
+           !fabric.master.busy_q[34] && !fabric.queued_write));
+      p_inv_ar34 :
+      assert (!(fabric.master.ar_valid_q && fabric.master.ar_id_q == 6'd34) ||
+          (old_ar34_q ? (fabric.master.stale_q[34] && !fabric.master.pending_q[34]) :
+           (fabric.master.pending_q[34] && !fetch_ar_q && !fabric.master.stale_q[34])));
+      p_inv_oldar :
+      assert (!old_ar34_q || (fabric.master.ar_valid_q &&
+          fabric.master.ar_id_q == 6'd34 && fabric.master.stale_q[34]));
+      p_inv_nostale : assert (!(fabric.master.pending_q[34] && fabric.master.stale_q[34]));
+      p_inv_ar_nostale : assert (!fetch_ar_q || (!fabric.master.stale_q[34] && fetch_sent_q));
+      p_inv_stale_any : assert (fabric.master.stale_any_q == (|fabric.master.stale_q));
+      p_inv_tcreq_nostale :
+      assert (!fabric.master.gen_tag_clear.tag_clear_req_q || !fabric.master.stale_any_q);
+      p_inv_clear_nostale : assert (!fabric.master.tags_cleared_q || !fabric.master.stale_any_q);
+      p_inv_busy_src :
+      assert (!fabric.master.busy_q[34] || fabric.master.pending_q[34] ||
+          (fabric.master.r_valid_q && fabric.master.r_id_q == 6'd34));
+      p_inv_rval_busy :
+      assert (!(fabric.master.r_valid_q && fabric.master.r_id_q == 6'd34) ||
+          fabric.master.busy_q[34]);
+      p_inv_pend_busy : assert (!fabric.master.pending_q[34] || fabric.master.busy_q[34]);
+      p_inv_b34 :
+      assert (!(fabric.master.b_valid_q &&
+          (fabric.master.b_id_q == 6'd34 || fabric.master.b_id_q == 6'd35)));
+      p_inv_w34 :
+      assert ((!write_owed_q || (write_id_q != 6'd34 && write_id_q != 6'd35)) &&
+          !(fabric.master.aw_valid_q &&
+            (fabric.master.aw_id_q == 6'd34 || fabric.master.aw_id_q == 6'd35)));
+      p_inv_legal_ids :
+      assert ((!fabric.pending_q || fabric.queued_id == 6'd0 || fabric.queued_id == 6'd1 ||
+          fabric.queued_id == 6'd32 || fabric.queued_id == 6'd34) &&
+          (!fabric.master.ar_valid_q || fabric.master.ar_id_q == 6'd0 ||
+           fabric.master.ar_id_q == 6'd1 || fabric.master.ar_id_q == 6'd32 ||
+           fabric.master.ar_id_q == 6'd34));
+      p_inv_no35 :
+      assert (!fabric.master.busy_q[35] && !fabric.master.pending_q[35] &&
+          !(fabric.master.r_valid_q && fabric.master.r_id_q == 6'd35) &&
+          !fabric.master.stale_q[35]);
+      p_inv_fid :
+      assert (!(fabric.master.r_valid_q && fabric.master.r_id_q == 6'd34) ||
+          !fabric.fetch_resp_id_q);
+      p_inv_owed3_src :
+      assert (!owed_q[3] || (fabric.master.stale_q[34] && !old_ar34_q) ||
+          (fabric.master.pending_q[34] && fetch_ar_q));
+      p_inv_held : assert (!fabric.master.response_held_q);
+      if (!rst && !old_ar34_q && ar_fire && arid == 6'd34)
+        p_fetch_ar_once : assert (fetch_sent_q && !fetch_ar_q);
+      if (!rst && fetch_resp_valid)
+        p_fetch_reply_owned :
+        assert (fetch_sent_q && fetch_ar_q && fetch_r_q && !fetch_delivered_q && !fetch_resp_id);
+`else
+      if (!rst && fetch_resp_valid)
+        p_fetch_reply_owned : assert (fetch_sent_q && !fetch_delivered_q && !fetch_resp_id);
 `ifdef F_DRAIN_MUTANT
       c_hangs : cover (age_q == 7'(Bound));
 `else
       p_restarts : assert (age_q != 7'(Bound));
-      c_read_drained : cover (booted_q && drained_q && !alias_write_q && !again_q);
-      c_write_drained : cover (booted_q && drained_q && alias_write_q && !again_q);
+      c_read_drained :
+      cover (booted_q && hist_active_q && !hist_write_q && hist_pre_rst_q && hist_old_q &&
+             hist_drained_q && hist_done_q && hist_cleared_q && !hist_again_q);
+      c_write_drained :
+      cover (booted_q && hist_active_q && hist_write_q && hist_rst_after_both_q &&
+             hist_drained_q && hist_done_q && hist_cleared_q && !hist_again_q);
       c_split_write_drained :
-      cover (booted_q && split_write_rst_q && drained_q && alias_write_q && !again_q);
-      c_reset_in_drain : cover (booted_q && again_q && owed_q[1:0] == 2'b00);
+      cover (booted_q && hist_active_q && hist_write_q && hist_rst_after_aw_q &&
+             hist_drained_q && hist_done_q && hist_cleared_q && !hist_again_q);
+      c_reset_in_drain :
+      cover (booted_q && hist_active_q && hist_reset_in_fill_q && hist_done_q &&
+             hist_cleared_q && owed_q[1:0] == 2'b00);
+`endif
 `endif
     end
   end

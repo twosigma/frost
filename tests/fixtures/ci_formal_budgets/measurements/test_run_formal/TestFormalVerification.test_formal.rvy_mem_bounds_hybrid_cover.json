@@ -1,6 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[rvy_mem_bounds_hybrid_cover]": {
-    "seconds": 27.18,
-    "source": "local-rvy-mem-bounds"
+    "seconds": 8.31,
+    "source": "local-rvy-checks",
+    "memory_peak_bytes": 317833216,
+    "memory_source": "local-rvy-checks"
   }
 }

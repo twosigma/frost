@@ -336,6 +336,9 @@ LOCAL_GROUPS = {
     "RVY hybrid invalid Sv39 jump and bounds-end program, run by the hybrid RVY build job": [
         "rvy_inva_jump",
     ],
+    "RVY L1D way-reuse tag check, run by the hybrid RVY build job": [
+        "rvy_tagged_reuse",
+    ],
     "RVY vector capability faults beside interrupts and in Debug Mode, run by the hybrid RVY build job": [
         "cpu_top_vec_capability_traps"
     ],

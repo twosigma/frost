@@ -13,7 +13,12 @@ bmc_ddr37: mode bmc
 hybrid_bmc: mode bmc
 cover: mode cover
 hybrid_cover: mode cover
-depth 3
+bmc: depth 3
+bmc_ddr31: depth 3
+bmc_ddr37: depth 3
+hybrid_bmc: depth 3
+cover: depth 4
+hybrid_cover: depth 4
 
 [engines]
 smtbmc boolector
@@ -34,10 +39,10 @@ cutpoint -blackbox
 setattr -unset keep
 setundef -undriven -anyseq
 prep -top mem_auth_boundary -flatten
-select -assert-count 2 t:$check r:FLAVOR=assume %i
-select -assert-count 24 t:$check r:FLAVOR=assert %i
-purecap: select -assert-count 7 t:$check r:FLAVOR=cover %i
-hybrid: select -assert-count 9 t:$check r:FLAVOR=cover %i
+select -assert-count 4 t:$check r:FLAVOR=assume %i
+select -assert-count 27 t:$check r:FLAVOR=assert %i
+purecap: select -assert-count 8 t:$check r:FLAVOR=cover %i
+hybrid: select -assert-count 10 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

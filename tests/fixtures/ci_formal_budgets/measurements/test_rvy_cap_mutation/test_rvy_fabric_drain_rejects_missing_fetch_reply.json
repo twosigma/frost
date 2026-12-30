@@ -1,6 +1,8 @@
 {
   "tests/test_rvy_cap_mutation.py::test_rvy_fabric_drain_rejects_missing_fetch_reply": {
-    "seconds": 30.42,
-    "source": "local-rvy-checks"
+    "seconds": 45.24,
+    "source": "local-rvy-checks",
+    "memory_peak_bytes": 476508160,
+    "memory_source": "local-rvy-checks"
   }
 }

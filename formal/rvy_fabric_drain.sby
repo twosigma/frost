@@ -13,11 +13,14 @@
 #    limitations under the License.
 
 [tasks]
+prove
 bmc
 cover
 mutant_cover
 
 [options]
+prove: mode prove
+prove: depth 2
 bmc: mode bmc
 bmc: depth 72
 bmc: aigsmt boolector
@@ -32,15 +35,28 @@ bmc: abc bmc3
 
 [script]
 # mutant_cover holds the drain back until the tag clear, which waits for it.
-~mutant_cover: read_slang --top rvy_fabric_drain --single-unit --no-synthesis-define -DFORMAL -DFROST_RVY=1 riscv_pkg.sv cpu_axi_master.sv cpu_memory_fabric.sv rvy_fabric_drain.sv
+# prove checks unboundedly that every boot-fetch reply belongs to this
+# epoch's AR34 and R34 and is delivered at most once.
+bmc: read_slang --top rvy_fabric_drain --single-unit --no-synthesis-define -DFORMAL -DFROST_RVY=1 riscv_pkg.sv cpu_axi_master.sv cpu_memory_fabric.sv rvy_fabric_drain.sv
+cover: read_slang --top rvy_fabric_drain --single-unit --no-synthesis-define -DFORMAL -DFROST_RVY=1 riscv_pkg.sv cpu_axi_master.sv cpu_memory_fabric.sv rvy_fabric_drain.sv
+prove: read_slang --top rvy_fabric_drain --single-unit --no-synthesis-define -DFORMAL -DFROST_RVY=1 -DF_DRAIN_OWNERSHIP riscv_pkg.sv cpu_axi_master.sv cpu_memory_fabric.sv rvy_fabric_drain.sv
 mutant_cover: read_slang --top rvy_fabric_drain --single-unit --no-synthesis-define -DFORMAL -DFROST_RVY=1 -DF_DRAIN_MUTANT riscv_pkg.sv cpu_axi_master.sv cpu_memory_fabric.sv rvy_fabric_drain.sv
 hierarchy -top rvy_fabric_drain
 script free_undefined.ys
 prep -top rvy_fabric_drain -flatten
 # The master's own covers name tag payloads, which are zero here.
 delete t:$check r:FLAVOR=cover %i c:*fabric.master* %i
-~mutant_cover: select -assert-count 22 t:$check r:FLAVOR=assert %i
-~mutant_cover: select -assert-count 4 t:$check r:FLAVOR=cover %i
+bmc: chformal -cover -remove
+bmc: opt_clean
+bmc: select -assert-count 22 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 22 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 4 t:$check r:FLAVOR=cover %i
+prove: chformal -assume -remove
+prove: select -assert-count 0 t:$check r:FLAVOR=assume %i
+prove: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_fetch_reply_owned c:p_fetch_ar_once c:p_inv_* %u %u %d
+prove: chformal -cover -remove
+prove: opt_clean
+prove: select -assert-count 24 t:$check r:FLAVOR=assert %i
 mutant_cover: select -assert-count 21 t:$check r:FLAVOR=assert %i
 mutant_cover: select -assert-count 1 t:$check r:FLAVOR=cover %i
 
