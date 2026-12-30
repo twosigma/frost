@@ -108,7 +108,6 @@ support capabilities from the start.
   performance work, cleanup, CI and closure at the target clock—is complete.
   Whether to proceed, and in what form, is
   [decided at that checkpoint](#second-hart).
-- Three-wide superscalar issue.
 - Major restructuring of the caches, MMU or load-store path.
 
 ## RVA23 profile and the vector extension
