@@ -24,7 +24,7 @@ import cocotb
 from cocotb.triggers import Timer
 
 from cocotb_tests.cpu_structs import PTW_RESP_FIELDS
-from cocotb_tests.vector.test_vec_vmu import edge, put
+from cocotb_tests.vector.memory_ports import edge, put
 from cocotb_tests.vector.vector_options import vector_option
 from utils.packed_structs import pack_struct, unpack_struct
 

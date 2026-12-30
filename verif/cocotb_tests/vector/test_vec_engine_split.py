@@ -46,7 +46,7 @@ from cocotb_tests.vector.test_vec_engine import (
     start_clock_in_reset,
 )
 from cocotb_tests.vector.test_vec_crypto_exec import SPECS, execute as execute_crypto
-from cocotb_tests.vector.test_vec_integer_exec import execute as execute_integer
+from cocotb_tests.vector.integer_reference import execute as execute_integer
 from cocotb_tests.vector.test_vec_red_unit import step_latency
 
 NAME_TO_FUNCT6: dict[str, int] = {name: f6 for f6, (name, _) in OPS.items()}
