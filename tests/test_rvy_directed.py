@@ -62,6 +62,7 @@ SOURCE_DERIVED_REFS = frozenset(
         "tests/vector/h_vec_seg.S",
         "tests/vector/vec_seg.S",
         "tests/purecap/capmem.S",
+        "tests/purecap/traps.S",
     }
 )
 SOURCE_DERIVED_RULED = frozenset(

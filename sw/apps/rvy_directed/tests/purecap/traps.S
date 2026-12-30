@@ -143,6 +143,8 @@ s_code2:
     CHECK_RR "S load, delegated: sepc", a4, t3
     ytagr   s0, a4
     CHECK_EQ "S load, delegated: sepc tagged", s0, 1
+    yeq     s0, a4, t3
+    CHECK_EQ "S load, delegated: sepc equals faulting pc", s0, 1
     li      a5, -1
     LADDR   a7, 1f
     sb      zero, 0x40(s2)

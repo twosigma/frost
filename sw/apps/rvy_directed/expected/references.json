@@ -1549,19 +1549,19 @@
       "instruction_count": null,
       "model_rev": null,
       "profile": "hybridcap",
-      "provenance": "reference_model",
+      "provenance": "source_derived",
       "reference": {
         "banner": "traps: causes 32, 33, 34 in M, S and U",
-        "checks": 57,
-        "lines": 59,
+        "checks": 58,
+        "lines": 60,
         "path": "expected/hybridcap/traps.console",
-        "provenance": "reference_model",
-        "sha256": "f7ed1a8a06ee44ee13039b1d61dd25ea8a3357fad846c5d77f71f5620168ac27",
+        "provenance": "source_derived",
+        "sha256": "5b415b75757ac24709cca7fe4a51443bd2781d9c9440be67bbea4223fae69570",
         "verdict": "<<PASS>>"
       },
       "ruled_console": null,
       "source": "tests/purecap/traps.S",
-      "source_sha256": "3860ac0fd302bb1b345f962c5588776579766416fba877e1789d4f51e7016145",
+      "source_sha256": "0fd3e1d56cd0940b99521415e053f992f776d040f6b153bc5380fc75209e0302",
       "vlen": null
     },
     "hybridcap:tests/purecap/tvec.S": {
@@ -2897,19 +2897,19 @@
       "instruction_count": null,
       "model_rev": null,
       "profile": "purecap",
-      "provenance": "reference_model",
+      "provenance": "source_derived",
       "reference": {
         "banner": "traps: causes 32, 33, 34 in M, S and U",
-        "checks": 57,
-        "lines": 59,
+        "checks": 58,
+        "lines": 60,
         "path": "expected/purecap/traps.console",
-        "provenance": "reference_model",
-        "sha256": "f7ed1a8a06ee44ee13039b1d61dd25ea8a3357fad846c5d77f71f5620168ac27",
+        "provenance": "source_derived",
+        "sha256": "5b415b75757ac24709cca7fe4a51443bd2781d9c9440be67bbea4223fae69570",
         "verdict": "<<PASS>>"
       },
       "ruled_console": null,
       "source": "tests/purecap/traps.S",
-      "source_sha256": "3860ac0fd302bb1b345f962c5588776579766416fba877e1789d4f51e7016145",
+      "source_sha256": "0fd3e1d56cd0940b99521415e053f992f776d040f6b153bc5380fc75209e0302",
       "vlen": null
     },
     "purecap:tests/purecap/tvec.S": {
