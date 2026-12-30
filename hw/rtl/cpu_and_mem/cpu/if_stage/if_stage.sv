@@ -1934,6 +1934,49 @@ module if_stage #(
 
   logic [3:0] q_count_ge;
   logic next_is_target_q;
+  // At a target, leave an identity ADDI, ADD rd,x0,rs2 or C.MV to lead
+  // a dependent load. Only the first word can start the window. ADD and
+  // ADDI differ in opcode bit 5 and which source must be zero.
+  (* keep = "true" *) logic move_opcode, move_funct_lo, move_funct_hi;
+  (* keep = "true" *) logic move_rs1, move_rs2, native_move;
+  assign move_opcode = {i_instr[6], i_instr[4:0]} == 6'b010011;
+  assign move_funct_lo = {i_instr[25], i_instr[14:12]} == 4'b0;
+  assign move_funct_hi = i_instr[31:26] == 6'b0;
+  assign move_rs1 = |i_instr[19:15];
+  assign move_rs2 = |i_instr[24:20];
+  assign native_move = move_opcode && move_funct_lo && move_funct_hi &&
+      (i_instr[5] ? (!move_rs1 && move_rs2) : (move_rs1 && !move_rs2));
+  logic [3:0] target_move;
+  for (genvar h = 0; h < 2; h++) begin : gen_target_move
+    (* keep = "true" *) logic compressed_move, target_rd;
+    assign compressed_move = {hw_raw[h][15:12], hw_raw[h][1:0]} == 6'b100010 &&
+        hw_raw[h][6:2] != 0;
+    assign target_rd = next_is_target_q && f1_start_off == 1'(h) && hw_raw[h][11:7] != 0;
+    assign target_move[h] = target_rd && (compressed_move || (h == 0 && native_move));
+  end
+  assign target_move[3:2] = '0;
+
+  // Validate the predicted position alongside the raw jump encodings.
+  // A native return also needs a zero upper halfword in this window.
+  (* keep = "true" *) logic [3:0] jump_encoding, jump_hit, pair_veto;
+  for (genvar h = 0; h < 4; h++) begin : gen_pair_jump
+    logic native_return, predicted;
+    if (h == 3) assign native_return = 1'b0;
+    else assign native_return = hw_raw[h] == 16'h8067 && hw_raw[h+1] == 16'h0;
+    assign jump_encoding[h] = hw_raw[h][11:0] == 12'h06f ||
+        {hw_raw[h][15:13], hw_raw[h][1:0]} == 5'b10101 ||
+        hw_raw[h] == 16'h8082 || native_return;
+    assign predicted = f1_req_q.btb_taken && f1_req_q.btb_pos == 2'(h);
+    assign jump_hit[h] = predicted && f1_req_valid_q && !f1_req_q.span_tail &&
+        !f1_req_q.btb_is_span && !f1_req_q.btb_veto && !f1_req_q.span_veto &&
+        f1_req_q.btb_comp == hw_comp[h] && !i_instr_fault0 && !i_instr_fault1 &&
+        hw_is_control[h] && (h != 3 || hw_comp[h]) && is_start(2'(h), f1_start_at_1, hw_comp[2:0]);
+    // An empty queue cannot receive a target in this push. A spanned
+    // prediction has no third metadata window for the target.
+    assign pair_veto[h] = predicted && (f1_req_q.btb_is_span ||
+        (!q_count_ge[0] && 2'(h) == {1'b0, f1_start_off}));
+  end
+
   function automatic parcel_t make_parcel(
       input logic [15:0] p_raw, input logic p_allows_s2, input logic p_cond_branch,
       input logic p_s2_nonctrl, input logic p_indirect, input logic p_ctrl,
@@ -1942,37 +1985,11 @@ module if_stage #(
       input logic p_fault_page, input logic p_dir, input logic p_btb_taken, input logic p_bk_hit,
       input logic p_bk_comp, input logic p_bk_ret, input logic [BackingTargetBits-1:0] p_bk_tgt);
     parcel_t res;
-    logic jump_ok;
     res.parcel = p_raw;
-    // Specialize the validation at each fixed position. A jump without
-    // a positive check stays single. Restrict to launched, complete hits.
-    jump_ok = f1_req_valid_q && !f1_req_q.span_tail && !f1_req_q.btb_is_span &&
-        !f1_req_q.btb_veto && !f1_req_q.span_veto && f1_req_q.btb_taken &&
-        f1_req_q.btb_pos == p_hw_idx && f1_req_q.btb_comp == hw_comp[p_hw_idx] &&
-        !i_instr_fault0 && !i_instr_fault1 && p_ctrl && (p_hw_idx != 3 || hw_comp[p_hw_idx]) &&
-        is_start(p_hw_idx, f1_start_at_1, hw_comp[2:0]) &&
-        (p_raw[11:0] == 12'h06f ||
-         {p_raw[15:13], p_raw[1:0]} == 5'b10101 ||
-         p_raw == 16'h8082 ||
-         (p_hw_idx != 3 && p_raw == 16'h8067 && hw_raw[p_hw_idx + 2'd1] == 16'h0));
-    // The head of an empty queue cannot receive a target in this push.
-    // A spanned prediction has no third metadata window for the target.
     res.allows_slot2_after = p_allows_s2 ||
-        (riscv_pkg::PairBranchFallthrough && (p_cond_branch || jump_ok) &&
-        !(f1_req_q.btb_taken && f1_req_q.btb_pos == p_hw_idx &&
-          (f1_req_q.btb_is_span || (!q_count_ge[0] && p_hw_idx == {1'b0, f1_start_off}))));
-    // An identity ADDI, ADD x0,rs or C.MV at a window boundary can
-    // use the existing dependent LD shortcut if left to lead a pair.
-    // Classify the first word only. This never needs the next word or
-    // accesses inactive trailing instruction bits on a short response.
-    res.slot2_start_nonctrl = p_s2_nonctrl &&
-        !(next_is_target_q && p_hw_idx == {1'b0, f1_start_off} && p_raw[11:7] != 0 &&
-          ((p_raw[1:0] == 2'b10 && p_raw[15:12] == 4'b1000 && p_raw[6:2] != 0) ||
-           (!p_hw_idx[0] && p_raw[14:12] == 0 &&
-           ((p_raw[6:0] == 7'h13 && hw_raw[1][15:4] == 0 &&
-             {hw_raw[1][3:0], p_raw[15]} != 0) ||
-            (p_raw[6:0] == 7'h33 && {hw_raw[1][3:0], p_raw[15]} == 0 &&
-             hw_raw[1][15:9] == 0 && hw_raw[1][8:4] != 0)))));
+        (riscv_pkg::PairBranchFallthrough && !pair_veto[p_hw_idx] &&
+         (p_cond_branch || (jump_hit[p_hw_idx] && jump_encoding[p_hw_idx])));
+    res.slot2_start_nonctrl = p_s2_nonctrl && !target_move[p_hw_idx];
     res.is_indirect = p_indirect;
     res.is_control = p_ctrl;
     res.rvc_source_hot = p_src_hot;
@@ -2336,8 +2353,9 @@ module if_stage #(
   logic [3:0] q_avail_ge_drain;
   logic [3:0][ParcelBits-1:0] q_view_raw;
   logic [3:0] q_view_last;
-  logic [3:0][4:0] q_view_ctl, q_head_ctl;
-  logic [4:0] q_drain_hot_np, q_drain_hot_p;
+  (* keep = "true" *) logic [3:0][4:0] q_view_ctl;
+  logic [3:0][4:0] q_head_ctl;
+  (* max_fanout = 40, keep = "true" *) logic [4:0] q_drain_hot_np, q_drain_hot_p;
   typedef struct packed {
     logic [4:0] drain_hot;
     logic s1_valid;
@@ -2754,44 +2772,67 @@ module if_stage #(
   assign q_have_p[0]   = 1'b1;
   assign q_have_p[3:1] = q_count_ge[3:1] | f1_drain_more;
 
-  function automatic delivery_t prepare_delivery(input logic [3:0][4:0] ctl, input logic [3:0] have,
-                                                 input logic stall, input logic trap_hold);
-    delivery_t result;
-    logic need_two, first_have, enable;
-    logic pair_cc, pair_cn, pair_nc, pair_nn;
-    logic second_p2, second_p4;
-    // Slot-2 starts form two disjoint classes. Every control instruction
-    // can start slot 2, but only a non-control start can follow a branch.
-    second_p2 = ctl[1][4] ? !ctl[0][4] : ctl[1][0];
-    second_p4 = ctl[2][4] ? !ctl[0][4] : ctl[2][0];
+  // Compute all legal lengths independently of the jump and target-move
+  // checks. Include each required halfword even for non-prefix availability.
+  typedef struct packed {
+    logic one, two, cc, cn_nc, nn, pair_c, pair_n;
+  } lengths_t;
+  function automatic lengths_t delivery_lengths(input logic [3:0][4:0] ctl,
+                                                 input logic [3:0] have);
+    lengths_t result;
+    logic need_two, first_two, first_three, cn, nc;
     need_two = !ctl[0][2] && !ctl[0][3];
-    first_have = need_two ? have[1] : have[0];
-    enable = !stall && !trap_hold;
-    // Check every required parcel explicitly. This also makes pair validity
-    // imply slot-1 validity for arbitrary occupancy encodings in induction.
-    pair_cc = ctl[0][3] && !ctl[0][2] && ctl[0][1] &&
-        second_p2 && !ctl[1][2] && ctl[1][3] && have[0] && have[1];
-    pair_cn = ctl[0][3] && !ctl[0][2] && ctl[0][1] &&
-        second_p2 && !ctl[1][2] && !ctl[1][3] && !ctl[2][2] && have[0] && have[1] && have[2];
-    pair_nc = !ctl[0][3] && !ctl[0][2] && !ctl[1][2] && ctl[0][1] &&
-        second_p4 && !ctl[2][2] && ctl[2][3] && have[0] && have[1] && have[2];
-    pair_nn = !ctl[0][3] && !ctl[0][2] && !ctl[1][2] && ctl[0][1] &&
-        second_p4 && !ctl[2][2] && !ctl[2][3] && !ctl[3][2] &&
-        have[0] && have[1] && have[2] && have[3];
-    result.s1_valid = !trap_hold && first_have;
-    result.s2_valid = !trap_hold && (pair_cc || pair_cn || pair_nc || pair_nn);
-    result.drain_hot[0] = stall || !result.s1_valid;
-    result.drain_hot[1] = enable && have[0] && !need_two && !pair_cc && !pair_cn;
-    result.drain_hot[2] = enable && (pair_cc || (have[1] && need_two && !pair_nc && !pair_nn));
-    result.drain_hot[3] = enable && (pair_cn || pair_nc);
-    result.drain_hot[4] = enable && pair_nn;
+    first_two = have[0] && have[1] && !ctl[0][2] && !ctl[1][2];
+    first_three = first_two && have[2] && !ctl[2][2];
+    result.one = !need_two && have[0];
+    result.two = need_two && have[1];
+    result.cc = first_two && ctl[0][3] && ctl[1][3];
+    cn = first_three && ctl[0][3] && !ctl[1][3];
+    nc = first_three && !ctl[0][3] && ctl[2][3];
+    result.nn = first_three && !ctl[0][3] && !ctl[2][3] && have[3] && !ctl[3][2];
+    result.cn_nc = cn || nc;
+    result.pair_c = result.cc || cn;
+    result.pair_n = nc || result.nn;
+    delivery_lengths = result;
+  endfunction
+
+  // The first length selects the only possible second start. Either
+  // class can follow a non-control. Only a non-control can follow a control.
+  function automatic logic second_start(input logic [3:0][4:0] ctl);
+    logic start_p2, start_p4;
+    start_p2 = ctl[1][4] ? !ctl[0][4] : ctl[1][0];
+    start_p4 = ctl[2][4] ? !ctl[0][4] : ctl[2][0];
+    second_start = ctl[0][3] ? start_p2 : start_p4;
+  endfunction
+
+  function automatic delivery_t prepare_delivery(input lengths_t lengths, input logic allows,
+                                                 input logic second, input logic enable,
+                                                 input logic trap_hold);
+    delivery_t result;
+    logic pair_ok;
+    pair_ok = allows && second;
+    result.s1_valid = !trap_hold && (lengths.one || lengths.two);
+    result.s2_valid = !trap_hold && pair_ok && (lengths.pair_c || lengths.pair_n);
+    result.drain_hot[0] = !enable || !result.s1_valid;
+    result.drain_hot[1] = enable && lengths.one && !(pair_ok && lengths.pair_c);
+    result.drain_hot[2] = enable && ((pair_ok && lengths.cc) ||
+        (lengths.two && !(pair_ok && lengths.pair_n)));
+    result.drain_hot[3] = enable && pair_ok && lengths.cn_nc;
+    result.drain_hot[4] = enable && pair_ok && lengths.nn;
     prepare_delivery = result;
   endfunction
+  (* keep = "true" *) lengths_t lengths_np, lengths_p;
+  (* keep = "true" *) logic second_np, second_p, drain_enable;
+  assign drain_enable = !i_pipeline_ctrl.stall && !i_fetch_trap_hold;
+  assign lengths_np = delivery_lengths(q_head_ctl, q_count_ge);
+  assign lengths_p = delivery_lengths(q_view_ctl, q_have_p);
+  assign second_np = second_start(q_head_ctl);
+  assign second_p = second_start(q_view_ctl);
   assign q_delivery_np = prepare_delivery(
-      q_head_ctl, q_count_ge, i_pipeline_ctrl.stall, i_fetch_trap_hold
+      lengths_np, q_head_ctl[0][1], second_np, drain_enable, i_fetch_trap_hold
   );
   assign q_delivery_p = prepare_delivery(
-      q_view_ctl, q_have_p, i_pipeline_ctrl.stall, i_fetch_trap_hold
+      lengths_p, q_view_ctl[0][1], second_p, drain_enable, i_fetch_trap_hold
   );
   assign q_drain_hot_np = q_delivery_np.drain_hot;
   assign q_drain_hot_p = q_delivery_p.drain_hot;
@@ -3537,7 +3578,10 @@ module if_stage #(
     logic [2:0] len1, len2, consumed;
     logic fault1, fault2, valid1, valid2;
     for (int k = 0; k < 4; k++) have[k] = f_drain_count > 3'(k);
-    delivery = prepare_delivery(f_drain_ctl, have, f_drain_stall, f_drain_hold);
+    delivery = prepare_delivery(
+        delivery_lengths(f_drain_ctl, have), f_drain_ctl[0][1], second_start(f_drain_ctl),
+        !f_drain_stall && !f_drain_hold, f_drain_hold
+    );
     first = f_drain_ctl[0];
     second = first[3] ? f_drain_ctl[1] : f_drain_ctl[2];
     len1 = (first[3] || first[2]) ? 3'd1 : 3'd2;

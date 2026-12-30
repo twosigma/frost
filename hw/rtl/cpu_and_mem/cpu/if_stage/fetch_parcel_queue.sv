@@ -154,7 +154,7 @@ module fetch_parcel_queue #(
 
   logic [2:0] push_count;
   logic [2:0] push_cnt_eff, pop_cnt_eff;
-  logic [4:0] drain_hot_np, drain_hot_p;
+  (* max_fanout = 40 *) logic [4:0] drain_hot_np, drain_hot_p;
   logic [2:0] arrival_count[2];
   logic [2:0] raw_arrival_count[2];
   // Zero is a complete table entry. In IF it is only an unselected taken
@@ -210,7 +210,10 @@ module fetch_parcel_queue #(
   end
   for (genvar k = 0; k < 4; k++) begin : gen_view
     logic [1:0] src_bank, push_idx, push_parcel_idx;
-    logic [4:0] bypass_ctl;
+    // The low word carries the target-move check. Select its two
+    // starts alongside the already qualified head or high word.
+    (* keep = "true" *)logic [4:0] head_or_high;
+    logic [3:0] bypass_sel;
     logic [5:0] raw_ctl;
     assign raw_ctl = project_ctl({1'b0, i_push_parcels[k]});
     assign unshifted_ctl[k] = raw_ctl[5:1];
@@ -231,9 +234,14 @@ module fetch_parcel_queue #(
     assign o_view_parcels[k] = count_ge_q[k] ?
         ring_view[k][PARCEL_WIDTH-1:0] : i_push_parcels[push_parcel_idx];
     assign o_view_last[k] = count_ge_q[k] ? head_ctl_q[k][0] : push_is_last[push_idx];
-    assign bypass_ctl = unshifted_ctl[push_parcel_idx];
+    for (genvar h = 0; h < 4; h++) begin : gen_bypass_sel
+      assign bypass_sel[h] = !q_thermo_q[k] && push_parcel_idx == 2'(h);
+    end
     assign o_head_ctl[k] = head_ctl_q[k][5:1] & {5{q_thermo_q[k]}};
-    assign o_view_ctl[k] = q_thermo_q[k] ? head_ctl_q[k][5:1] : bypass_ctl;
+    assign head_or_high = o_head_ctl[k] | (unshifted_ctl[2] & {5{bypass_sel[2]}}) |
+        (unshifted_ctl[3] & {5{bypass_sel[3]}});
+    assign o_view_ctl[k] = head_or_high | (unshifted_ctl[0] & {5{bypass_sel[0]}}) |
+        (unshifted_ctl[1] & {5{bypass_sel[1]}});
   end
   assign o_ring_last = {head_ctl_q[1][0] && q_thermo_q[1], head_ctl_q[0][0] && q_thermo_q[0]};
 
@@ -441,10 +449,6 @@ module fetch_parcel_queue #(
       // F1's registered counts index this table before the late drain mask.
       assign shape[a][p] = candidates[arrival_index[a]][p];
     end
-    always_comb begin
-      selected_p[a] = '0;
-      for (int p = 0; p <= 4; p++) selected_p[a] |= shape[a][p] & {UpdateBits{drain_hot_p[p]}};
-    end
   end
   for (genvar p = 0; p <= 4; p++) begin : gen_shape_np
     assign shape_np[p] = candidates[0][p];
@@ -472,11 +476,6 @@ module fetch_parcel_queue #(
       assign metadata_shape[a][p] = (PREPARED_DRAIN && arrival_count[a] == 0) ?
           metadata_np[p] : (arrival_retired ? metadata_retired[p] : metadata_p[p]);
     end
-    always_comb begin
-      metadata_selected_p[a] = '0;
-      for (int p = 0; p <= 4; p++)
-      metadata_selected_p[a] |= metadata_shape[a][p] & {MetadataUpdateBits{drain_hot_p[p]}};
-    end
   end
   always_comb begin
     metadata_selected_np = '0;
@@ -499,10 +498,8 @@ module fetch_parcel_queue #(
   end
   always_comb begin
     head_data_np = '0;
-    head_data_p  = '0;
     for (int p = 0; p <= 4; p++) begin
       head_data_np |= head_data_by_pop[p] & {HeadDataBits{drain_hot_np[p]}};
-      head_data_p |= head_data_by_pop[p] & {HeadDataBits{drain_hot_p[p]}};
     end
     head_data_next = i_push_valid ? head_data_p : head_data_np;
   end
@@ -516,7 +513,7 @@ module fetch_parcel_queue #(
   (* keep = "true" *) logic [PositionBits-1:0] position_np, position_p;
   logic [PositionBits-1:0] position_arrival[2], position_next;
   logic [4:0] overdrain_by_size[5];
-  logic overdrain_p[2];
+  logic [1:0] overdrain_p;
   for (genvar p = 0; p <= 4; p++) begin : gen_position
     assign position_by_pop[p]  = {head_by_pop[p], rd_by_pop[p]};
     assign position_by_push[p] = {tail_by_push[p], wr_by_push[p]};
@@ -529,14 +526,38 @@ module fetch_parcel_queue #(
   end
   always_comb begin
     position_np = '0;
-    position_p  = '0;
     for (int p = 0; p <= 4; p++) begin
       position_np |= position_np_by_pop[p] & {PositionBits{drain_hot_np[p]}};
-      position_p |= position_by_pop[p] & {PositionBits{drain_hot_p[p]}};
     end
   end
+
+  // Select both arrival shapes, the common head and the clamp flags
+  // with the same two-level masked OR. Drains one and two enter at the
+  // final level. The OR also defines zero and multi-bit masks exactly.
+  localparam int DrainBits =
+      2 * (UpdateBits + MetadataUpdateBits) + HeadDataBits + PositionBits + 2;
+  (* keep = "true" *) logic [DrainBits-1:0] by_drain[5], drained;
+  for (genvar p = 0; p <= 4; p++) begin : gen_drain_record
+    assign by_drain[p] = {
+      shape[0][p],
+      shape[1][p],
+      metadata_shape[0][p],
+      metadata_shape[1][p],
+      head_data_by_pop[p],
+      position_by_pop[p],
+      overdrain_by_size[arrival_count[1]][p],
+      overdrain_by_size[arrival_count[0]][p]
+    };
+  end
+  (* dont_touch = "true", keep = "true" *) logic [DrainBits-1:0] outer_drain;
+  assign outer_drain = (by_drain[0] & {DrainBits{drain_hot_p[0]}}) |
+      (by_drain[3] & {DrainBits{drain_hot_p[3]}}) | (by_drain[4] & {DrainBits{drain_hot_p[4]}});
+  assign drained = outer_drain | (by_drain[1] & {DrainBits{drain_hot_p[1]}}) |
+      (by_drain[2] & {DrainBits{drain_hot_p[2]}});
+  assign {selected_p[0], selected_p[1], metadata_selected_p[0], metadata_selected_p[1],
+          head_data_p, position_p, overdrain_p} = drained;
+
   for (genvar a = 0; a < 2; a++) begin : gen_position_arrival
-    assign overdrain_p[a] = |(overdrain_by_size[arrival_count[a]] & drain_hot_p);
     assign position_arrival[a] = overdrain_p[a] ? position_by_push[arrival_count[a]] : position_p;
   end
   assign position_next = !i_push_valid ? position_np :
