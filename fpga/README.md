@@ -443,7 +443,10 @@ they expect the default image: pass `--no-rvy-hybrid` for one built with
 `--no-rvy`, and set `FROST_CPU_CLK_HZ` for a clock other than the design's
 default. `ddr_walk` covers all of DDR and needs an image without RVY. For a
 capability design the loader's image checks also require every load segment,
-zero fill included, and the heap to end below the tag table.
+zero fill included, and the heap to end below the tag table. The VCU118 flash
+tools require a capability design's device tree, one that names `y` or
+`zyhybrid`, to end its memory below the tag table, and the programmer checks
+the tree's extensions against the configuration's metadata.
 The benchmark scores of an RVY image are reported without comparison, as the
 baselines are of the rated clocks.
 

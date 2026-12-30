@@ -827,6 +827,25 @@ def dtb_memory_size(dtb: bytes, limit: int) -> int:
     return size
 
 
+def verify_dtb_below_tag_table(
+    dtb: bytes, isa: set[str], board: str, source: str
+) -> None:
+    """Refuse a capability design's tree whose memory reaches the tag table.
+
+    ``isa`` holds the tree's extensions: a tree naming "y" or "zyhybrid" is for
+    a design with RVY, which keeps its capability tags at the top of DDR.
+    """
+    if not isa & {"y", "zyhybrid"}:
+        return
+    try:
+        dtb_memory_size(dtb, RVY_MEM_LIMITS[board])
+    except ValueError as error:
+        raise ValueError(
+            f"{source}: a design with RVY keeps its capability tags at the top "
+            f"of DDR: {error}"
+        ) from error
+
+
 def check_prebuilt_memory(path: Path, dtb: bytes, limit: int) -> int:
     """Check the preloaded words and initrd and return the usable DDR size."""
     size = dtb_memory_size(dtb, limit)
