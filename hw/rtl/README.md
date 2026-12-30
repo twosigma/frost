@@ -495,12 +495,11 @@ system bus access.
 With RVY the integer registers hold capabilities. Abstract register access
 then also takes the 128 bits of a register (`aarsize` 4, data0-data3) and the
 whole capability with its tag (`aarsize` 7, the tag in bit 0 of data10);
-`datacount` is 11. A 64-bit or 128-bit write clears the tag. A 32-bit
-transfer is read-only. The transfer size governs only the abstract register
-transfer; when `postexec` runs the program buffer after a transfer, program-buffer
-accesses to `ddata` read and write the full capability (`data0`–`data3` and
-`data10`). A tag written by the debugger is kept only on a well-formed
-capability within the debug root `drootc`. A capability CSR such as `dpc` is
+`datacount` is 11. A 64- or 128-bit GPR write clears the destination tag. A
+32-bit transfer is read-only. Register reads replace only the selected
+argument words and size 7 also returns the tag. During postexec, csrr reads
+the whole ddata view and csrrw can replace it. The hart sees data10 bit 0
+only for a well-formed subset of drootc. A capability CSR such as `dpc` is
 reached through a temporary register and `csrrw` in the program buffer. A
 debugger's memory accesses are ordinary loads and stores in the program
 buffer, checked against the capability in their base register, which the

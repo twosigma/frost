@@ -384,7 +384,7 @@ The Debug Module interface uses the core clock:
 
 - `i_dbg_haltreq`: halt-request level; CPU entry is precise at the architectural boundary. A fatal stop ignores it until reset.
 - `i_dbg_go` and `i_dbg_go_addr`: hold the request and 32-bit execution address until `o_dbg_go_taken` pulses. Go releases a parked hart to its debug code. The address must be halfword-aligned (bit 0 zero). The fetch PC retains bit 0 of an odd address, and the fetched packet starts at the halfword-aligned address. The debug module supplies aligned addresses.
-- `i_dbg_data`: stable 64-bit debug data input. `o_dbg_data_we` pulses for one cycle with `o_dbg_data_wdata` on every committed access to the `ddata` CSR (`0x7B4`), including reads. A plain read writes back the value it read. With RVY both are `riscv_pkg::DbgDataW` bits: the address, the capability metadata and the capability tag.
+- `i_dbg_data`: stable 64-bit debug data input. Without RVY every committed ddata access pulses o_dbg_data_we. With RVY only writes pulse it. On a pulse, `o_dbg_data_wdata` carries the written value (a plain read without RVY writes back the value it read). With RVY both are `riscv_pkg::DbgDataW` bits: the address, the capability metadata and the capability tag.
 - `o_debug_mode` is high throughout Debug Mode; `o_dbg_parked` is high there while no debug command runs. `o_dbg_cmd_err` latches a debug-command exception until the next accepted go or CPU reset. All three clear on CPU reset. Transport and Debug Module state belong outside the tile.
 
 An integration without debug ties the input controls/data low and supplies ordinary executable memory at its boot address. The optional commit and IRQ-status outputs are passive observations, not execution-control handshakes.
