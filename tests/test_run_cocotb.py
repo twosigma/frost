@@ -7460,7 +7460,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "coherent_cpu_faults": CocotbRunConfig(
         python_test_module="cocotb_tests.integration.test_coherent_cpu_faults",
         hdl_toplevel_module="cpu_top",
-        description="Coherent atomic faults, exactly-once IO loads and replayable NC memory "
+        description="Coherent atomic faults, RVY tags on L1D way reuse, exactly-once IO loads and replayable NC memory "
         "loads across interrupts and debug entry, parked-hart DMA service and reset, and the "
         "access fault of a store through an NC leaf that names the DDR alias window.",
         verilator_extra_args=(
