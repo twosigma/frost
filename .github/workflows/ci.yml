@@ -1044,7 +1044,7 @@ jobs:
         shard:
           - name: Lint and unit benches
             lint: true
-            timeout_minutes: 70
+            timeout_minutes: 75
             tests: >-
               soc_bram_tags soc_bram_tags_split_clock
               cpu_axi_master_tag_clear axi_behavioral_memory_dense
@@ -1067,6 +1067,7 @@ jobs:
               line_port_axi_bridge line_port_axi_bridge_wide
               frost_cluster_memory coherent_cut ma_engine
               fetch_provider_direct data_mem_response_mux directed_traps
+              rvy_inva_jump
           - name: Vector unit benches
             lint: false
             timeout_minutes: 55
@@ -3939,6 +3940,12 @@ jobs:
               with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as fh:
                   fh.write(f"\n{note}\n")
           PY
+          else
+            note=$(python3 tests/ci_formal.py ric3-not-run "$PYTEST_FILTER")
+            if [ -n "$note" ]; then
+              printf '%s\n' "$note" >&2
+              printf '\n%s\n' "$note" >> "$GITHUB_STEP_SUMMARY"
+            fi
           fi
           python3 tests/ci_reuse.py summary --report "$FROST_REUSE_REPORT" \
             --title "Formal tasks ($SHARD)" >> "$GITHUB_STEP_SUMMARY"

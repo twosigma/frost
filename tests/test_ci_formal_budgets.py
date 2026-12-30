@@ -981,11 +981,59 @@ def test_ric3_unavailable_tasks_are_excluded_and_pinned(
             str(tmp_path / "memory.jsonl"),
         )
 
-    # Workflow summary prints the not-run count to stderr and step summary.
+    # Workflow summary prints the not-run list to stderr and step summary on
+    # both fresh runs (CHECK_QUEUE=true) and warm reuse hits (CHECK_QUEUE=false).
+    from _pytest.mark.expression import Expression
+
     ci = yaml.safe_load((root / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    for shard in ci["jobs"]["test-formal"]["strategy"]["matrix"]["include"]:
+        expr = shard["pytest_filter"]
+        compiled = Expression.compile(expr)
+        expected_matches = [
+            name
+            for name in sorted(listed)
+            if compiled.evaluate(
+                lambda word, /, **kw: (
+                    not kw
+                    and word.casefold()
+                    in (
+                        f"tests/test_run_formal.py::TestFormalVerification"
+                        f"::test_formal[{name}]"
+                    ).casefold()
+                )
+            )
+        ]
+        assert ci_formal.ric3_not_run_for_expression(expr) == expected_matches, shard[
+            "shard"
+        ]
+
+    cli = subprocess.run(
+        [
+            "python3",
+            "-S",
+            str(root / "tests/ci_formal.py"),
+            "ric3-not-run",
+            "tag_controller",
+        ],
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    tagctl_expected = sorted(
+        t for t in listed if t.startswith("frost_tag_controller_open_")
+    )
+    assert cli.stdout.strip() == ci_formal.format_ric3_not_run(tagctl_expected)
+
     summary_step = next(
         s for s in ci["jobs"]["test-formal"]["steps"] if s.get("id") == "proof-summary"
     )
+    run_script = (
+        summary_step["run"]
+        .replace("tests/ci_reuse.py", str(root / "tests/ci_reuse.py"))
+        .replace("tests/ci_formal.py", str(root / "tests/ci_formal.py"))
+    )
+
+    # Path 1: fresh queue run (CHECK_QUEUE=true).
     (tmp_path / "formal-queue.json").write_text(
         json.dumps(
             {
@@ -998,9 +1046,6 @@ def test_ric3_unavailable_tasks_are_excluded_and_pinned(
     )
     step_out = tmp_path / "gh_output"
     step_sum = tmp_path / "gh_summary"
-    run_script = summary_step["run"].replace(
-        "tests/ci_reuse.py", str(root / "tests/ci_reuse.py")
-    )
     proc = subprocess.run(
         ["bash", "-ec", run_script],
         cwd=tmp_path,
@@ -1008,6 +1053,7 @@ def test_ric3_unavailable_tasks_are_excluded_and_pinned(
             **os.environ,
             "CHECK_QUEUE": "true",
             "SHARD": "RVY tag controller",
+            "PYTEST_FILTER": "tag_controller",
             "GITHUB_OUTPUT": str(step_out),
             "GITHUB_STEP_SUMMARY": str(step_sum),
             "FROST_REUSE_REPORT": "ci-reuse-report.jsonl",
@@ -1016,8 +1062,54 @@ def test_ric3_unavailable_tasks_are_excluded_and_pinned(
         capture_output=True,
         check=True,
     )
-    expected_note = (
-        f"Not run (1 task(s), {ci_formal.RIC3_UNAVAILABLE_REASON}): {sample}"
-    )
+    expected_note = ci_formal.format_ric3_not_run([sample])
     assert expected_note in proc.stderr
     assert expected_note in step_sum.read_text(encoding="utf-8")
+
+    # Path 2: warm reuse hit (CHECK_QUEUE=false, no formal-queue.json).
+    (tmp_path / "formal-queue.json").unlink()
+    warm_sum = tmp_path / "gh_summary_warm"
+    warm_filter = (
+        "((rvy and hybrid) or pointer_masking_hybrid) and not lq_l0_store_update"
+    )
+    warm_expected = sorted(t for t in listed if t.startswith("rvy_sail_ref_hybrid_"))
+    warm_note = ci_formal.format_ric3_not_run(warm_expected)
+    warm_proc = subprocess.run(
+        ["bash", "-ec", run_script],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "CHECK_QUEUE": "false",
+            "SHARD": "RVY Zyhybrid",
+            "PYTEST_FILTER": warm_filter,
+            "GITHUB_OUTPUT": str(tmp_path / "gh_output_warm"),
+            "GITHUB_STEP_SUMMARY": str(warm_sum),
+            "FROST_REUSE_REPORT": "ci-reuse-report.jsonl",
+        },
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    assert warm_note in warm_proc.stderr
+    assert warm_note in warm_sum.read_text(encoding="utf-8")
+
+    # Warm reuse hit on an unaffected shard prints no Not run line.
+    clean_sum = tmp_path / "gh_summary_clean"
+    clean_proc = subprocess.run(
+        ["bash", "-ec", run_script],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "CHECK_QUEUE": "false",
+            "SHARD": "Vector FP 512",
+            "PYTEST_FILTER": "test_vec_fp_512",
+            "GITHUB_OUTPUT": str(tmp_path / "gh_output_clean"),
+            "GITHUB_STEP_SUMMARY": str(clean_sum),
+            "FROST_REUSE_REPORT": "ci-reuse-report.jsonl",
+        },
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    assert "Not run (" not in clean_proc.stderr
+    assert "Not run (" not in clean_sum.read_text(encoding="utf-8")
