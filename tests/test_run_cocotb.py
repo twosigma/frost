@@ -9915,11 +9915,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="cpu_top",
         description=(
             "Zyhybrid, VLEN 256: a strided access that runs past ddc's bounds with "
-            "a timer interrupt between its elements, and in Debug Mode"
+            "a timer interrupt between its elements, and in Debug Mode; tile loads "
+            "and stores that run past them, with the memory, registers and "
+            "capability tags they leave"
         ),
         required_cases=(
             "interrupt_between_elements_then_capability_fault",
             "capability_fault_in_debug_mode",
+            "tile_capability_fault_and_tags",
         ),
         verilator_extra_args=(
             "--assert",
