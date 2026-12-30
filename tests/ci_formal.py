@@ -557,48 +557,43 @@ def format_ric3_not_run(tasks: Sequence[str]) -> str:
     )
 
 
-# Exact identifier pattern from pytest 9.1.1's _pytest.mark.expression.Scanner.
-_K_IDENT_RE = re.compile(r"(?:\w|:|\+|-|\.|\[|\]|\\|/)+")
+# Strict ASCII subset of pytest -k: words of [A-Za-z0-9_[]] plus (), and/or/not.
+_K_TOKEN_RE = re.compile(r"\(|\)|[A-Za-z0-9_\[\]]+")
 
 
 def _lex_k_expression(expression: str) -> list[str]:
-    """Tokenize a pytest -k expression, refusing tokens pytest refuses."""
+    """Tokenize the strict filter subset, refusing anything ambiguous."""
+    if not expression or not expression.isascii():
+        raise ValueError(f"invalid filter expression: {expression!r}")
+    if expression.startswith(" ") or expression.endswith(" ") or "  " in expression:
+        raise ValueError(f"invalid spacing in filter expression: {expression!r}")
     tokens: list[str] = []
     pos = 0
-    length = len(expression)
-    while pos < length:
-        ch = expression[pos]
-        if ch in (" ", "\t"):
+    while pos < len(expression):
+        if expression[pos] == " ":
             pos += 1
-        elif ch in ("(", ")"):
-            tokens.append(ch)
-            pos += 1
-        else:
-            match = _K_IDENT_RE.match(expression, pos)
-            if match is None:
-                raise ValueError(
-                    f"unexpected character {ch!r} in expression: {expression!r}"
-                )
-            tokens.append(match.group(0))
-            pos = match.end()
+            continue
+        match = _K_TOKEN_RE.match(expression, pos)
+        if match is None:
+            raise ValueError(
+                f"invalid character {expression[pos]!r} in filter: {expression!r}"
+            )
+        tokens.append(match.group(0))
+        pos = match.end()
     return tokens
 
 
-def _eval_k_expression(expression: str, node: str) -> bool:
-    """Evaluate a pytest -k boolean expression against node without importing pytest."""
-    tokens = _lex_k_expression(expression)
-    if not tokens:
-        return False
+def _eval_k_tokens(tokens: list[str], node: str, expression: str) -> bool:
+    """Evaluate tokenized strict -k expression against node (ASCII lower())."""
     pos = 0
-    haystack = node.casefold()
+    haystack = node.lower()
 
     def parse_or() -> bool:
         nonlocal pos
         val = parse_and()
         while pos < len(tokens) and tokens[pos] == "or":
             pos += 1
-            right = parse_and()
-            val = val or right
+            val = parse_and() or val
         return val
 
     def parse_and() -> bool:
@@ -606,8 +601,7 @@ def _eval_k_expression(expression: str, node: str) -> bool:
         val = parse_not()
         while pos < len(tokens) and tokens[pos] == "and":
             pos += 1
-            right = parse_not()
-            val = val and right
+            val = parse_not() and val
         return val
 
     def parse_not() -> bool:
@@ -620,36 +614,39 @@ def _eval_k_expression(expression: str, node: str) -> bool:
     def parse_primary() -> bool:
         nonlocal pos
         if pos >= len(tokens):
-            raise ValueError(f"Unexpected end of expression: {expression!r}")
+            raise ValueError(f"incomplete filter expression: {expression!r}")
         tok = tokens[pos]
         pos += 1
         if tok == "(":
             val = parse_or()
             if pos >= len(tokens) or tokens[pos] != ")":
-                raise ValueError(f"Unclosed '(' in expression: {expression!r}")
+                raise ValueError(f"unclosed '(' in filter: {expression!r}")
             pos += 1
             return val
         if tok in (")", "and", "or", "not"):
-            raise ValueError(f"Unexpected token {tok!r} in expression: {expression!r}")
-        return tok.casefold() in haystack
+            raise ValueError(f"unexpected token {tok!r} in filter: {expression!r}")
+        return tok.lower() in haystack
 
     result = parse_or()
     if pos != len(tokens):
-        raise ValueError(f"Unexpected trailing token {tokens[pos]!r} in {expression!r}")
+        raise ValueError(f"unexpected token {tokens[pos]!r} in filter: {expression!r}")
     return result
 
 
-def ric3_not_run_for_expression(expression: str) -> list[str]:
-    """Return sorted RIC3_UNAVAILABLE_TASKS whose test node matches expression."""
+def ric3_not_run_for_expression(expression: str | None) -> list[str]:
+    """Return sorted excluded tasks matching expression, or all when None."""
+    if expression is None:
+        return sorted(RIC3_UNAVAILABLE_TASKS)
     tokens = _lex_k_expression(expression)
-    if not tokens:
-        return []
-    matched = []
-    for name in sorted(RIC3_UNAVAILABLE_TASKS):
-        node = f"tests/test_run_formal.py::TestFormalVerification::test_formal[{name}]"
-        if _eval_k_expression(expression, node):
-            matched.append(name)
-    return matched
+    return [
+        name
+        for name in sorted(RIC3_UNAVAILABLE_TASKS)
+        if _eval_k_tokens(
+            tokens,
+            f"tests/test_run_formal.py::TestFormalVerification::test_formal[{name}]",
+            expression,
+        )
+    ]
 
 
 def shard_rosters(shards: list[dict[str, Any]], nodes: Sequence[str]) -> dict[str, str]:
@@ -679,9 +676,10 @@ def shard_rosters(shards: list[dict[str, Any]], nodes: Sequence[str]) -> dict[st
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "ric3-not-run":
+    if len(sys.argv) in (2, 3) and sys.argv[1] == "ric3-not-run":
+        expr = sys.argv[2] if len(sys.argv) == 3 else None
         try:
-            note = format_ric3_not_run(ric3_not_run_for_expression(sys.argv[2]))
+            note = format_ric3_not_run(ric3_not_run_for_expression(expr))
         except ValueError as exc:
             raise SystemExit(f"ci_formal: {exc}") from None
         if note:
@@ -694,4 +692,4 @@ if __name__ == "__main__":
             json.dumps(shard_rosters(rows, list(load_formal_budgets()["measurements"])))
         )
     else:
-        raise SystemExit("Usage: ci_formal.py [ric3-not-run <expression>]")
+        raise SystemExit("Usage: ci_formal.py [ric3-not-run [<expression>]]")
