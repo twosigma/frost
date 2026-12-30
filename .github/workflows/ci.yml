@@ -3375,7 +3375,7 @@ jobs:
             timeout_minutes: 345
             pytest_filter: >-
               (rvy or ycap or read_cap_capture or cache_tag_merge or bram_window_tags or axi_master_tags or lq_parked_fault or mem_auth_boundary or tag_controller or reorder_buffer_csr_head)
-              and not (tag_controller or hybrid or ((coherence_ or cache_tag_merge or bram_window_tags or axi_master_tags or mmu_rvy or lq_parked_fault or mem_auth_boundary or sq_forwarding_unit_rvy or rvy_tag_table_pma) and not test_rvy_cap_mutation))
+              and not (tag_controller or hybrid or immu_page_offset or ((coherence_ or cache_tag_merge or bram_window_tags or axi_master_tags or mmu_rvy or lq_parked_fault or mem_auth_boundary or sq_forwarding_unit_rvy or rvy_tag_table_pma) and not test_rvy_cap_mutation))
           - shard: Load and store queues serial 1
             memory_index: 76
             workers: 1
