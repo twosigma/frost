@@ -3889,7 +3889,7 @@ FORMAL_TARGETS = [
         "lq_sq_exclusion.sby",
         "Live SQ dependencies, buffered beats and byte disjointness across Sv39 aliases "
         "and slot reuse",
-        tasks=("prove", "cover"),
+        tasks=("prove", "cover", "rvy_hybrid_prove", "rvy_hybrid_cover"),
     ),
     FormalTarget(
         "lq_sq_commit_window.sby",
@@ -4069,7 +4069,7 @@ FORMAL_TARGETS = [
         "control, branch and slot-2 start predicates; the same for the RV64Y "
         "capability-mode expansion of an RVY build, and in either pointer mode of a "
         "Zyhybrid build",
-        tasks=("bmc", "rvy_bmc", "rvy_nop_bmc", "rvy_hybrid_bmc"),
+        tasks=("bmc", "rvy_bmc", "rvy_nop_bmc", "rvy_hybrid_bmc", "rvy_hybrid_nop_bmc"),
     ),
     FormalTarget(
         "dispatch_admission.sby",
@@ -5571,6 +5571,7 @@ FORMAL_TARGETS = [
         "lq_l0_store_update.sby",
         "Every L0 hit of a cached dword returns its newest value while cached stores "
         "update the L0 before the L1D installs them, across coherent cuts and external writes",
+        tasks=("bmc", "cover", "rvy_hybrid_bmc", "rvy_hybrid_cover"),
     ),
     FormalTarget(
         "backing_btb.sby",
@@ -11923,6 +11924,10 @@ SBY_TASKS = [
         "rvy_nop_bmc",
         "Bounded model checking of the FROST_RVY=1 build with C.ADDI rd, 0 a no-op",
     ),
+    (
+        "rvy_hybrid_nop_bmc",
+        "Bounded model checking of the Zyhybrid build with C.ADDI rd, 0 a no-op",
+    ),
     ("ptw_bmc", "RVY: the walker's reserved bits, leaf payload and marked A=0 refusal"),
     ("ptw_cover", "RVY: reach a leaf with Y, with the Svyrg bits, and an A=0 refusal"),
     ("tlb_bmc", "RVY: a data TLB entry keeps and returns its capability field"),
@@ -15635,6 +15640,7 @@ def test_dma_hold_diagnostic() -> None:
         ("vec_head_mmu_pm", "pm_unaligned_fault_bmc", "pm_unaligned_fault_cover", 34),
         ("store_wbuf_responses", "bmc", "cover", 14),
         ("lq_l0_store_update", "bmc", "cover", 13),
+        ("lq_l0_store_update", "rvy_hybrid_bmc", "rvy_hybrid_cover", 13),
     ],
 )
 def test_formal_witness_bound(name: str, check: str, witness: str, depth: int) -> None:
@@ -16538,7 +16544,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "csr_vector_updates": ["prove", "cover"],
         "l2tlb_scan": ["prove", "cover"],
         "trap_unit": ["bmc", "cover", "cover_d20", "prove"],
-        "lq_l0_store_update": ["bmc", "cover"],
+        "lq_l0_store_update": ["bmc", "cover", "rvy_hybrid_bmc", "rvy_hybrid_cover"],
         "data_mem_response_mux": ["generic32", "generic64", "xilinx32", "xilinx64"],
         "vec_sector": [
             f"{prefix}_{mode}"
