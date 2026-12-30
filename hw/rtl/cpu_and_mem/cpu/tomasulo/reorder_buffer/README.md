@@ -60,6 +60,14 @@ instruction per pair and a simulation assertion checks this in the ROB. The
 head and head+1 copies of this memory also need the ROB's one-hot head masks
 to match their binary read addresses.
 
+In capability builds the shared bank captures each enabled branch's
+link, including its metadata and tag, in a pending register. A read of
+that row sees the pending word immediately when the LVT selects a link.
+The write reaches RAM on the following edge, alongside the staged LVT
+update. On consecutive writes to the same row the newer link forwards
+while the older one drains. Flush and CDB priority are unchanged.
+Without capabilities the link goes directly to RAM.
+
 The shared-link memory has separate staged allocation-address registers for
 the LVT write decode and read overrides. Both sample the same input on every
 edge, without a reset, flush or write-enable condition. Their initial values

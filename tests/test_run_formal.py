@@ -5270,7 +5270,7 @@ FORMAL_TARGETS = [
     FormalTarget(
         "rob_link_value_ram.sby",
         "Shared ROB link RAM matches reference reads under single-branch allocation "
-        "including RVY link and CDB values",
+        "including pending RVY links, tags and CDB values on both read paths",
         tasks=(
             "prove_bin",
             "prove_oh",

@@ -5139,7 +5139,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "cocotb_tests.tomasulo.reorder_buffer.test_rob_link_value_ram"
             ),
             hdl_toplevel_module="rob_link_value_ram",
-            description="Shared-link reads across allocation, staged drain and CDB collisions",
+            description="Shared-link reads across row reuse, staged drain and CDB collisions",
             verilator_extra_args=(f"-GONEHOT_READ={onehot}",),
         )
         for name, onehot in (
@@ -5163,7 +5163,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="reorder_buffer",
         description=(
             "Reorder-buffer allocation, ordered retirement on both ports, "
-            "flush survivors and tag reuse"
+            "call links, flush survivors and tag reuse"
         ),
     ),
     "register_alias_table": CocotbRunConfig(

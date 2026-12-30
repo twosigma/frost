@@ -126,6 +126,32 @@ module rob_link_value_equiv #(
       .o_read_data(new_read_data)
   );
 
+`ifdef FROST_RVY
+  // The bypass ports use the binary address even in the full-width
+  // build. Compare them to the same independent four-bank reference
+  // as the head ports on every edge of the same arbitrary trace.
+  logic [DATA_WIDTH-1:0] binary_read_data;
+  rob_link_value_ram #(
+      .ADDR_WIDTH (ADDR_WIDTH),
+      .DATA_WIDTH (DATA_WIDTH),
+      .LINK_WIDTH (LINK_WIDTH),
+      .ONEHOT_READ(1'b0)
+  ) u_binary (
+      .i_clk,
+      .i_alloc_enable,
+      .i_alloc_address,
+      .i_alloc_branch,
+      .i_alloc_link,
+      .i_cdb_enable,
+      .i_cdb_address,
+      .i_cdb_data,
+      .i_read_address,
+      .i_read_onehot,
+      .o_read_data(binary_read_data)
+  );
+
+`endif
+
   (* anyconst *) logic [ADDR_WIDTH-1:0] f_watch_address;
 
   always_comb begin
@@ -135,7 +161,12 @@ module rob_link_value_equiv #(
     if (ONEHOT_READ) assume (i_read_onehot == (RamDepth'(1) << i_read_address));
     if (WATCH_READ) assume (i_read_address == f_watch_address);
 
+`ifdef FROST_RVY
+    p_read_equivalent :
+    assert (new_read_data == ref_read_data && binary_read_data == ref_read_data);
+`else
     p_read_equivalent : assert (new_read_data == ref_read_data);
+`endif
   end
 
   // Reachability covers.
