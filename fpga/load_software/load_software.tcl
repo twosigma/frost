@@ -14,8 +14,8 @@
 
 # Load low-BRAM and optional cached-DDR software images over JTAG-AXI.
 
-if {$argc < 3 || $argc > 7} {
-    puts "Usage: vivado -source load_software.tcl -tclargs <project_root> <app_name> <hw_target> \[remote_host\] \[has_ddr\] \[hw_server_url\] \[board_name\]"
+if {$argc < 3 || $argc > 8} {
+    puts "Usage: vivado -source load_software.tcl -tclargs <project_root> <app_name> <hw_target> \[remote_host\] \[has_ddr\] \[hw_server_url\] \[board_name\] \[tag_table\]"
     exit 1
 }
 set project_root [lindex $argv 0]
@@ -37,8 +37,15 @@ if {$has_ddr ne "0" && $has_ddr ne "1"} {
 }
 # The Python loader always supplies the board. Direct Tcl callers can omit it.
 set board_name [lindex $argv 6]
-if {$argc == 7 && $board_name ni {x3 vcu118}} {
+if {$argc >= 7 && $board_name ni {x3 vcu118}} {
     puts stderr "Error: Invalid board '$board_name'. Expected x3 or vcu118"
+    exit 1
+}
+# tag_table: 1 when the image is for a design with the capability tag table,
+# 0 when it is not; direct callers can omit it.
+set tag_table [lindex $argv 7]
+if {$tag_table ni {"" 0 1}} {
+    puts stderr "Error: tag_table must be 0 or 1"
     exit 1
 }
 
@@ -183,6 +190,28 @@ if {$load_ddr && $ddr_axi eq ""} {
     error "The software has a DDR image but the DDR-loader JTAG-AXI master is missing. Found: $master_list"
 }
 
+# A capability design keeps its tag table at the top of DDR and refuses every
+# JTAG access there, so a read there tells whether the programmed design has
+# one. An image built without it is refused before anything is written.
+set ddr_limit ""
+if {$tag_table ne "" && $board_name ne ""} {
+    set tag_offset [frost_ddr_data_bytes [dict get $::frost_board_ddr_bytes $board_name]]
+    if {$tag_table} {
+        set ddr_limit $tag_offset
+    } elseif {$ddr_axi ne ""} {
+        create_hw_axi_txn tagprobe [get_hw_axis $ddr_axi] \
+            -type read -address [format 0x%08x $tag_offset] -len 1
+        set refused [frost_run_ddr_txns tagprobe STATUS.RRESP]
+        delete_hw_axi_txn [get_hw_axi_txns tagprobe]
+        if {[regexp -nocase {decerr} $refused]} {
+            error "The programmed design has a capability tag table, and this image was not built for it: load with --rvy-hybrid, or a purecap build on a purecap-only design"
+        }
+        if {$refused ne ""} {
+            error "Cannot read DDR offset [format 0x%08x $tag_offset]: $refused"
+        }
+    }
+}
+
 # Put the CPU in reset before changing memory that the running program uses. An
 # FPGA image with the command word keeps it there until release_image_load
 # below, however long the load takes. An error in between leaves it there until
@@ -197,7 +226,11 @@ puts "Hold command sent and reset entry parked"
 if {$load_ddr} {
     set ddr_word_count [expr {[file size $ddr_text_file] / 9}]
     puts "Loading ~${ddr_word_count} words into DDR via ${ddr_axi} (bursts)..."
-    file2ddr $ddr_text_file $ddr_axi
+    if {$ddr_limit eq ""} {
+        file2ddr $ddr_text_file $ddr_axi
+    } else {
+        file2ddr $ddr_text_file $ddr_axi 256 $ddr_limit
+    }
 }
 
 # Write the low-BRAM image from address zero, all but its first word.

@@ -110,6 +110,12 @@ images beyond the window and stops if the word count changes during the
 transfer. The DDR helper limits each burst to
 256 words or the smaller requested limit and splits it at 4 KiB boundaries.
 
+A design with a [capability tag table](#rvy-design) refuses every JTAG access
+to it. An image for such a design must end below the table; the loader writes
+it only while the CPU is held and requires an OKAY response to every DDR write.
+For any other image it first reads the table's first word, and stops before
+writing if the design refuses the read.
+
 | Option | Behavior |
 |--------|----------|
 | `--ddr` | Build an eligible application to run from cached DDR. `bootrom` runs from BRAM to keep the reset entry fixed. `ddr_test`, `ddr_walk` and `x3_ecc_capture_order` run from BRAM to preserve their DDR test regions. The loader runs `irq_take_hold_test` from BRAM. |
@@ -435,7 +441,9 @@ purecap programs only: set `FROST_PURECAP=1` and `FROST_RVY_LLVM`. The loader
 refuses Linux, OpenSBI and integer images on it. Without metadata, as on the X3,
 they expect the default image: pass `--no-rvy-hybrid` for one built with
 `--no-rvy`, and set `FROST_CPU_CLK_HZ` for a clock other than the design's
-default. `ddr_walk` covers all of DDR and needs an image without RVY.
+default. `ddr_walk` covers all of DDR and needs an image without RVY. For a
+capability design the loader's image checks also require every load segment,
+zero fill included, and the heap to end below the tag table.
 The benchmark scores of an RVY image are reported without comparison, as the
 baselines are of the rated clocks.
 

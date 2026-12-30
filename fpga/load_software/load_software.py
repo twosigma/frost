@@ -1222,8 +1222,13 @@ def inspect_debug_elf(
     *,
     ddr_image_bytes: int | None = None,
     ddr_bytes: int = 1 << 30,
+    tag_table: bool = False,
 ) -> tuple[int, bool, bool]:
     """Return (entry, has_main, writable_ddr) for a bare-metal ELF.
+
+    ``ddr_bytes`` is the usable part of the DDR bank. ``tag_table`` says the
+    design keeps capability tags above it: then every load segment's memory,
+    zero fill and load address included, and the heap must end below it too.
 
     ``has_main`` is true when a ``main`` symbol lies inside an executable
     section, and ``writable_ddr`` when the ELF initializes writable data in the
@@ -1309,7 +1314,7 @@ def inspect_debug_elf(
             raise ValueError("invalid ELF program table")
         payload(program_offset, program_size * program_count)
         for index in range(program_count):
-            kind, flags, offset, address, _physical, size, memory_size, _align = (
+            kind, flags, offset, address, physical, size, memory_size, _align = (
                 struct.unpack_from(
                     "<IIQQQQQQ", elf, program_offset + program_size * index
                 )
@@ -1318,6 +1323,14 @@ def inspect_debug_elf(
             if kind == 1:
                 if size > memory_size:
                     raise ValueError("invalid ELF load segment size")
+                if tag_table:
+                    for start in (address, physical):
+                        end = start + memory_size
+                        if memory_size and end > 0x80000000 + ddr_bytes:
+                            raise ValueError(
+                                "ELF load segment reaches the RVY design's "
+                                "capability tag table"
+                            )
                 if initializes_ddr(address, size):
                     writable_ddr |= bool(flags & 2)
 
@@ -1345,6 +1358,14 @@ def inspect_debug_elf(
             )
             symbol_name = string(strings, name)
             if (
+                tag_table
+                and symbol_name == b"_heap_end"
+                and value > 0x80000000 + ddr_bytes
+            ):
+                raise ValueError(
+                    "the heap reaches the RVY design's capability tag table"
+                )
+            if (
                 symbol_name != b"main"
                 or info & 15 not in (0, 2)
                 or not 0 < defined < count
@@ -1366,9 +1387,11 @@ def validate_prebuilt_app(
     make_vars: Mapping[str, str] | None = None,
     coremark_iterations: int | None = None,
     ddr_bytes: int | None = None,
+    tag_table: bool = False,
 ) -> dict[str, str]:
     """Validate a bare-metal build and describe how a debugger can safely start it.
 
+    ``tag_table`` bounds the images below the RVY design's capability tags.
     This checks the current files and settings, not whether they match the
     sources. Callers must keep the directory unchanged until loading finishes.
     The returned hash lets a later --skip-build require this exact Make
@@ -1499,13 +1522,16 @@ def validate_prebuilt_app(
             )
     if not _image_bytes(app_dir / "sw.txt", 256 << 10):
         raise ValueError("sw.txt is empty")
-    aperture = ddr_bytes if ddr_bytes is not None else 1 << 30
+    aperture = ddr_data_bytes(
+        ddr_bytes if ddr_bytes is not None else 1 << 30, tag_table
+    )
     image_bytes = _image_bytes(app_dir / "sw_ddr.txt", aperture)
     entry, has_main, writable_ddr = inspect_debug_elf(
         (app_dir / "sw.elf").read_bytes(),
         debug,
         ddr_image_bytes=image_bytes,
         ddr_bytes=aperture,
+        tag_table=tag_table,
     )
     if effective_memory == "ddr" and not image_bytes:
         raise ValueError("sw_ddr.txt is empty")
@@ -2265,7 +2291,9 @@ def main() -> None:
         print(f"Error: Failed to compile {args.software_app}", file=sys.stderr)
         sys.exit(1)
 
+    # The stamp of a purecap image puts it on a design with a tag table.
     build_config = _read_build_config(app_dir)
+    tag_table = rvy_hybrid or bool(purecap_only) or is_purecap_build(build_config)
 
     descriptor = None
     # Validate the images and build settings of debuggable applications for
@@ -2287,6 +2315,7 @@ def main() -> None:
                 make_vars=make_vars,
                 coremark_iterations=coremark_iterations,
                 **board_memory,
+                **({"tag_table": True} if tag_table else {}),
             )
             if (
                 args.expected_build_config_sha256 is not None
@@ -2325,6 +2354,8 @@ def main() -> None:
         )
         if error is not None:
             parser.error(error)
+    tag_table = rvy_hybrid or bool(purecap_only) or purecap_image
+
     # Vivado options must precede -tclargs or Tcl receives them as arguments.
     vivado_command = [
         args.vivado_path,
@@ -2342,6 +2373,7 @@ def main() -> None:
         "1" if BOARD_CONFIG[args.board]["has_ddr"] else "0",
         args.hw_server_url or "",
         args.board,
+        "1" if tag_table else "0",
     ]
     subprocess.run(vivado_command, check=True)
 
