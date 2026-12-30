@@ -2969,11 +2969,9 @@ module cpu_ooo #(
   logic [XLEN-1:0] rob_head_retired_next_pc;
   logic [XLEN-1:0] rob_head_next_retired_next_pc;
   riscv_pkg::exc_cause_t rob_trap_cause;
-  // RVY: the head's cause with the fetch-cause decision applied (see
-  // gen_rvy_fetch_cause; no driver without RVY). ROB_TRAP_CAUSE_SEL selects
-  // it under a constant test, so the build without RVY reads rob_trap_cause.
-  riscv_pkg::exc_cause_t rob_trap_cause_y;
-`define ROB_TRAP_CAUSE_SEL (riscv_pkg::RVY ? rob_trap_cause_y : rob_trap_cause)
+`ifdef FROST_RVY
+  logic rob_pcc_fault;
+`endif
   riscv_pkg::exc_cause_t rob_trap_cause_remapped;
   logic [1:0] csr_priv;  // current privilege from csr_file (PrivM/PrivS/PrivU)
   // mcounteren CY/TM/IR/HPM3..10 from csr_file (S/U-mode counter gate)
@@ -5550,10 +5548,12 @@ module cpu_ooo #(
   // transformed address (riscv_pkg "Pointer masking"); the mode and
   // translation state are those the access used: both change only at
   // serializing points, and none lies between an access and its trap.
-  // riscv_pkg::exception_tval selects the value for each cause.
+  // Select by the raw cause so the PC bounds check is independent
+  // of both the trap value mux and the misaligned engine's address.
+  // trap_unit applies the PCC override to the registered exception.
   logic [XLEN-1:0] csr_trap_value;
   assign csr_trap_value = riscv_pkg::exception_tval(
-      `ROB_TRAP_CAUSE_SEL,
+      rob_trap_cause,
       rob_trap_pc,
       rob_trap_value,
       rob_head_bus_fault,
@@ -5564,12 +5564,12 @@ module cpu_ooo #(
   );
   // The trap unit registers the value before the pointer-masking transform,
   // with the mode the transform uses, and applies the transform after its
-  // register; the result is csr_trap_value. A misaligned-engine fault's value
-  // is final.
+  // register. This gives csr_trap_value before a possible PCC override.
+  // A misaligned-engine fault's value is final.
   logic [XLEN-1:0] trap_exception_tval;
   riscv_pkg::pm_mode_t trap_exception_tval_pm_mode;
   assign trap_exception_tval = ma_fault_pending_q ? ma_fault_tval_q : riscv_pkg::exception_tval(
-      `ROB_TRAP_CAUSE_SEL,
+      rob_trap_cause,
       rob_trap_pc,
       rob_trap_value,
       rob_head_bus_fault,
@@ -5580,7 +5580,7 @@ module cpu_ooo #(
   );
   assign trap_exception_tval_pm_mode = ma_fault_pending_q ? riscv_pkg::EnvcfgPmmOff :
       riscv_pkg::exception_tval_pm_mode(
-      `ROB_TRAP_CAUSE_SEL, csr_mmu_pm_mode
+      rob_trap_cause, csr_mmu_pm_mode
   );
 
 `ifndef SYNTHESIS
@@ -5636,17 +5636,12 @@ module cpu_ooo #(
   // The PCC is the one the instruction was fetched under, since it changes
   // only at a commit that discards every younger instruction. A trap value
   // of pc + 2 marks a fault on the second halfword.
-  if (riscv_pkg::RVY) begin : gen_rvy_fetch_cause
-    logic fetch_cause, cheri;
-    assign fetch_cause =
-        (rob_trap_cause == riscv_pkg::ExcInstrAccessFault[riscv_pkg::ExcCauseWidth-1:0]) ||
-        (rob_trap_cause == riscv_pkg::ExcInstrPageFault[riscv_pkg::ExcCauseWidth-1:0]);
-    assign cheri = fetch_cause && riscv_pkg::ypcc_commit_cheri(
-        riscv_pkg::ypcc_fetch_fault(rvy_pcc_chk, rob_trap_pc, csr_fetch_translation_active),
-        rob_trap_value[1] ^ rob_trap_pc[1]
-    );
-    assign rob_trap_cause_y = cheri ? riscv_pkg::ExcCodeCheriInstrFault : rob_trap_cause;
-  end
+`ifdef FROST_RVY
+  assign rob_pcc_fault = riscv_pkg::ypcc_commit_cheri(
+      riscv_pkg::ypcc_fetch_fault(rvy_pcc_chk, rob_trap_pc, csr_fetch_translation_active),
+      rob_trap_value[1] ^ rob_trap_pc[1]
+  );
+`endif
 
   // Remap the shim's ExcEcallMmode at commit: U=8, S=9, M=11. trap_unit
   // arbitrates this cause with interrupts before csr_file writes xcause.
@@ -5655,12 +5650,12 @@ module cpu_ooo #(
   // Code 11 cannot be an external interrupt here: rob_trap_cause contains only
   // synchronous exceptions or ExcMemReplay. ROB interrupt_pending only wakes WFI.
   assign rob_trap_cause_remapped =
-      ((`ROB_TRAP_CAUSE_SEL == riscv_pkg::ExcEcallMmode[riscv_pkg::ExcCauseWidth-1:0]) &&
+      ((rob_trap_cause == riscv_pkg::ExcEcallMmode[riscv_pkg::ExcCauseWidth-1:0]) &&
        (csr_priv == riscv_pkg::PrivU)) ?
           riscv_pkg::ExcEcallUmode[riscv_pkg::ExcCauseWidth-1:0] :
-      ((`ROB_TRAP_CAUSE_SEL == riscv_pkg::ExcEcallMmode[riscv_pkg::ExcCauseWidth-1:0]) &&
+      ((rob_trap_cause == riscv_pkg::ExcEcallMmode[riscv_pkg::ExcCauseWidth-1:0]) &&
        (csr_priv == riscv_pkg::PrivS)) ?
-          riscv_pkg::ExcEcallSmode[riscv_pkg::ExcCauseWidth-1:0] : `ROB_TRAP_CAUSE_SEL;
+          riscv_pkg::ExcEcallSmode[riscv_pkg::ExcCauseWidth-1:0] : rob_trap_cause;
 
   // The hart owns both IMSIC files beside its CSR storage. The ingress
   // register expands the identity before pending/priority logic uses it.
@@ -7667,6 +7662,9 @@ module cpu_ooo #(
       ) : {{(XLEN - $bits(
           rob_trap_cause_remapped
       )) {1'b0}}, rob_trap_cause_remapped}),
+`ifdef FROST_RVY
+      .i_exception_pcc_fault(!ma_fault_pending_q && rob_pcc_fault),
+`endif
       .i_exception_tval(trap_exception_tval),
       .i_exception_tval_pm_mode(trap_exception_tval_pm_mode),
       .i_exception_tval_virt(csr_translation_active),
@@ -8767,5 +8765,4 @@ module cpu_ooo #(
 `endif
 `endif
 
-`undef ROB_TRAP_CAUSE_SEL
 endmodule : cpu_ooo

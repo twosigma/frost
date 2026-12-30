@@ -133,6 +133,11 @@ module trap_unit #(
     // Exception inputs from ROB commit/trap arbitration
     input logic i_exception_valid,
     input logic [XLEN-1:0] i_exception_cause,
+`ifdef FROST_RVY
+    // The parcel check wins over an instruction access or page fault.
+    // Other causes, including engine faults, keep their cause and value.
+    input logic i_exception_pcc_fault = 1'b0,
+`endif
     // The trap value before the pointer-masking transform, and the
     // transform's mode (Off when none applies) and translation state. Latched
     // with the exception; o_trap_value applies riscv_pkg::pm_tval to them.
@@ -441,18 +446,30 @@ module trap_unit #(
   // Register ROB-head exceptions for timing, adding one cycle to trap entry.
   logic            exception_pending;
   logic [XLEN-1:0] exception_cause_q;
+  // Capture the PCC decision with the same enable as the raw exception.
+  // Only the final cause and value need the selection. A fetch fault
+  // cannot be a replay, breakpoint or misaligned-access assist.
+`ifdef FROST_RVY
+  wire pcc_fault = i_exception_pcc_fault &&
+      (i_exception_cause == riscv_pkg::ExcInstrAccessFault ||
+       i_exception_cause == riscv_pkg::ExcInstrPageFault);
+`else
+  wire pcc_fault = 1'b0;
+`endif
+  logic pcc_fault_q;
+  wire [XLEN-1:0] exception_cause = pcc_fault_q ? riscv_pkg::ExcCheriInstrFault : exception_cause_q;
   logic [XLEN-1:0] exception_tval_q;
   // The pointer-masking transform of the trap value (a pm_mode_t mode and
   // the translation state) applies after the register, so the ROB head's
   // value reaches it through the cause select alone.
-  logic [     1:0] exception_tval_pm_mode_q;
-  logic            exception_tval_virt_q;
+  logic [1:0] exception_tval_pm_mode_q;
+  logic exception_tval_virt_q;
   logic [XLEN-1:0] exception_pc_q;
   // Register the replay and breakpoint classes with the exception, for
   // timing: the take steering then needs no full-width cause compare.
-  logic            exception_replay_q;
-  logic            exception_ebreak_q;
-  logic            exception_assist_q;
+  logic exception_replay_q;
+  logic exception_ebreak_q;
+  logic exception_assist_q;
   logic [XLEN-1:0] exception_next_pc_q;
 
   always_ff @(posedge i_clk) begin
@@ -468,6 +485,7 @@ module trap_unit #(
     end else if (i_exception_valid) begin
       exception_pending <= 1'b1;
       exception_cause_q <= i_exception_cause;
+      pcc_fault_q <= pcc_fault;
       exception_tval_q <= i_exception_tval;
       exception_tval_pm_mode_q <= i_exception_tval_pm_mode;
       exception_tval_virt_q <= i_exception_tval_virt;
@@ -686,9 +704,9 @@ module trap_unit #(
   // bits, and a cause medeleg has no bit for is not delegated.
   localparam int unsigned MedelegIdxW = $clog2(riscv_pkg::MedelegW);
   assign exception_to_s = (i_priv != riscv_pkg::PrivM) &&
-      i_medeleg[exception_cause_q[MedelegIdxW-1:0]] &&
-      (!riscv_pkg::RVY || ((exception_cause_q[XLEN-1:MedelegIdxW] == '0) &&
-                           (exception_cause_q[MedelegIdxW-1:0] <
+      i_medeleg[exception_cause[MedelegIdxW-1:0]] &&
+      (!riscv_pkg::RVY || ((exception_cause[XLEN-1:MedelegIdxW] == '0) &&
+                           (exception_cause[MedelegIdxW-1:0] <
                             MedelegIdxW'(riscv_pkg::MedelegW)))) &&
       !exception_ebreak_to_d && !exception_replay && !exception_assist;
 
@@ -899,13 +917,13 @@ module trap_unit #(
       o_trap_value = '0;
       o_trap_pc = i_interrupt_pc;
     end else begin
-      o_trap_value = exception_value;
+      o_trap_value = pcc_fault_q ? '0 : exception_value;
       o_trap_pc = exception_pc_q;
     end
     if (d_int_take_ready) o_trap_cause = '0;  // o_dbg_cause carries dcsr.cause.
     else if (m_int_take_ready) o_trap_cause = m_int_cause;
     else if (s_int_take_ready) o_trap_cause = s_int_cause;
-    else o_trap_cause = exception_cause_q;
+    else o_trap_cause = exception_cause;
   end
 
   // ===========================================================================
@@ -957,12 +975,13 @@ module trap_unit #(
   // on the same edges, and o_trap_value equals its form with the reference.
   // After reset no exception can be taken before the first latch, and the
   // unreset value registers hold no defined value in either form.
-  logic [XLEN-1:0] f_tval_reference_q;
+  logic [XLEN-1:0] f_tval_reference_q, f_cause_reference_q;
   logic f_tval_latched_q;
   initial f_tval_latched_q = 1'b0;
   always @(posedge i_clk) begin
     if (!i_rst && !o_trap_taken && !trap_taken_prev && i_exception_valid) begin
-      f_tval_reference_q <= riscv_pkg::pm_tval(
+      f_cause_reference_q <= pcc_fault ? riscv_pkg::ExcCheriInstrFault : i_exception_cause;
+      f_tval_reference_q <= pcc_fault ? '0 : riscv_pkg::pm_tval(
           i_exception_tval, i_exception_tval_pm_mode, i_exception_tval_virt
       );
       f_tval_latched_q <= 1'b1;
@@ -971,9 +990,8 @@ module trap_unit #(
   always_comb begin
     if (f_tval_latched_q) begin
       p_trap_value_registers_match_reference :
-      assert (riscv_pkg::pm_tval(
-          exception_tval_q, exception_tval_pm_mode_q, exception_tval_virt_q
-      ) == f_tval_reference_q);
+      assert (exception_cause == f_cause_reference_q &&
+              (pcc_fault_q ? '0 : exception_value) == f_tval_reference_q);
       p_trap_value_matches_reference :
       assert (o_trap_value == ((d_int_take_ready || m_int_take_ready || s_int_take_ready) ?
                                '0 : f_tval_reference_q));
@@ -1225,7 +1243,7 @@ module trap_unit #(
       // The registered breakpoint class matches the held exception cause.
       if (exception_pending) begin
         p_ebreak_class_matches_cause :
-        assert (exception_ebreak_q == (exception_cause_q == riscv_pkg::ExcBreakpoint));
+        assert (exception_ebreak_q == (exception_cause == riscv_pkg::ExcBreakpoint));
       end
       // The selection must name the first source of the registered set. Use an explicit
       // priority chain independent of first_source and the cause decoder.
