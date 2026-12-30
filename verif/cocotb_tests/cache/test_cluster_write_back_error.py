@@ -146,6 +146,12 @@ class WriteBackBench(ClusterMemoryBench):
 
     async def restart(self, axi_reset: int) -> None:
         """Reset the cluster, with or without the bus, keeping memory."""
+        # With registered leaves, the sources still owe their held offers
+        # on the edge that samples the reset request.
+        await self.set(i_rst=1)
+        if not self.dut.memory_fabric.i_rst.value:
+            await self.tick()
+        assert self.dut.memory_fabric.i_rst.value
         for queue in (
             self.requests,
             self.image,
@@ -160,7 +166,6 @@ class WriteBackBench(ClusterMemoryBench):
             self._r_queue.clear()
             self._b_queue.clear()
         await self.set(
-            i_rst=1,
             i_axi_rst=axi_reset,
             i_fatal_error=0,
             i_coherent_d_valid=0,

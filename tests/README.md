@@ -77,6 +77,11 @@ streaming, stalls and reset clearing across all five channels, and
 address handshakes before reset, one OKAY response with all eight bytes zero,
 and a successful readback after reset.
 
+With RVY, `soc_bram_tags` checks the registered requests from both data
+RAM ports. It queues a same-granule read behind a capability store and a
+byte overwrite, then stalls each response to check the tag and bytes
+together. `soc_bram_tags_split_clock` checks the sweep across clock domains.
+
 `soc_vcu118` checks both NIC windows, flash transfers and executable SRAM.
 It drives all five interrupt sources through the SoC, including each input
 to shared source 2 and a stalled DDR error. It checks direct claims in the
@@ -1460,7 +1465,9 @@ G/C/U, full identities, streaming hints and reset at response presentation.
 They check stop before the first stalled edge, hold a stalled D through
 stop and keep its queued successor off D. When two write releases compete
 with a read during stop, the tests check the order, data and error bit of
-all three responses. `frost_cluster_memory` checks that the ingress and
+all three responses. `frost_cluster_memory` pulses reset for one edge and
+checks the home, links, fabric and RVY tag controller together. It also
+checks that the ingress and
 home accept the same selected read or write on the first stop edge. It
 also checks for exactly one response when stop follows a read grant or
 coincides with a write release, then verifies ID reuse after reset. The
@@ -1585,6 +1592,9 @@ an all-ready control. The suffix selects one memory link stage instead of zero.
 
 The Cocotb runner accepts `L1D_STORE_RECORDS` overrides of 2, 4 or 8 for the
 cluster fixture. The store ring wraps at the width of its binary index.
+With RVY, `coherence_store_buffer` changes a younger record's tag as a pop
+promotes it. It checks the new tag, the bytes forwarded to the head and
+the same bytes after the staged write reaches RAM.
 
 `coherence_home_completions`, `coherence_home`, `coherence_home_rowread`, `coherence_home_equal`,
 `coherence_cluster` and `coherent_cut` check the one-hart S/M controller, inclusion, pending writes, atomic bridges
@@ -1594,6 +1604,9 @@ current data on waiter reentry, sweep fills, puts and dirty probe updates
 across parallel way reads of a set, verify that `DMAWrite` and Zicbom lookups
 skip parallel way reads with `FAST_TAG_LAUNCH` off and on, and run back-to-back
 hit lookups across and within a set.
+With RVY, the home checks that a dirty reply replaces the tags of its
+own sector, that the other sector retains its array tags and that a
+stalled victim write holds its tags together with its bytes.
 A standalone home case writes two different images of one dirty sector
 in separate PutM slots. It checks that the second slot cannot update
 the array until the first acknowledgement transfers, then reads back
@@ -1826,6 +1839,8 @@ runs the ingress and the hart together during WFI. The two tests allow
 4,096 and 6,144 cycles respectively and check one correct external
 response per request.
 
+With RVY, `coherence_l1d` alternates stores to two Modified sectors and
+checks both tag transitions when a store reuses the way of an earlier hit.
 `coherence_l1d` checks that a row hit with seven peers produces eight hits
 even when the CPU reuses each read ID immediately after its response.
 `coherence_l1d_stream_3`, `coherence_l1d_stream_4` and `coherence_l1d_stream_8`
@@ -8076,7 +8091,10 @@ The board peer permits only ECC_ON_OFF before core release.
 
 The board reset benches use the physical tops with clock and DDR peers and a
 four-word sweep. `vcu118_ddr_init_reset` interrupts split writes with SW5
-and lock loss and sweeps calibration bounces around the release threshold
+and lock loss. It interrupts a pending CPU read and JTAG write, then the
+replacement sweep, with UI reset on RVY or SW5 otherwise. With RVY it
+checks the 16 CPU/4 edges and three CPU edges before transport release.
+It sweeps calibration bounces around the release threshold
 at all four CPU/4 phases. It stalls either half of a DDR JTAG write through
 calibration loss and checks completion without a new write. It also checks
 all four LED outputs across heartbeat
@@ -8117,19 +8135,24 @@ reset arrival during a full or single-channel write directly behind the release
 key and verify that the CPU remains held until a fresh release key. In addition,
 `tests/test_image_load_hold.py` runs an unbounded SBY ABC PDR proof
 (`test_hold_survives_reset_skew_proof`) across every skewed reset arrival order
-within one CPU/4 clock. It proves that the hold survives, and that an
+within one CPU/4 clock. Without RVY it proves that the hold survives and that an
 uninterrupted key with no new write offered ends it exactly two CPU/4 edges
 after the key's OKAY response. Only a write offer can restore the hold after
 release. The proof rejects design logic outside the reset synchronizer
 and startup timer that reads an unskewed reset at any of its three stages.
 Planted-fault negative controls
 (`test_hold_proof_catches_planted_faults`) check the proof itself.
+`test_ddr_image_interlock` exercises the RVY loader and DDR guard at both
+board capacities. It checks refused bursts, status access, a stalled CPU
+response, and a release command while the DDR address channels stall.
 `bram_ownership` connects the loader, at its default quiet time, to `soc_top`
 and the CPU's AXI master. It holds a CPU store to low BRAM behind a cache
 writeback whose DDR address, data or both stall for 4,500 or 9,000 CPU clocks,
 then writes the same row over JTAG. The store must land first, the JTAG data
 must remain, and a second image load must wait again. The hold command must be
-answered only after such a store has landed. With a DDR that never accepts,
+answered only after such a store has landed. With RVY it also waits for
+the outstanding write response after address and data acceptance.
+With a DDR that never accepts,
 nothing is written. The BRAM controller's model uses the generated core's order.
 Both boards require 20 good CPU clocks after the last sampled calibration
 drop. X3 also checks at least 16 overlapping CPU/4 reset edges, including

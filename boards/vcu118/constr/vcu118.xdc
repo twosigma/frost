@@ -750,8 +750,9 @@ set boot_pins [get_pins -hierarchical -filter {NAME =~ "u_eth1g/u_boot_reset/cha
 set_false_path -from [get_ports cpu_reset] -to $boot_pins
 set_false_path -through [get_pins u_clock_gen/u_mmcm/LOCKED] -to $boot_pins
 
-# Limit the external button exception to the asynchronous reset chains.
-# MMCM RST has no timing check. Keep synchronous reset consumers visible.
+# Without RVY the button directly clears these two chains. With RVY the
+# DDR hold registers isolate them and ddr_isolation.tcl selects the hold
+# clears after linking. Keep all synchronous reset consumers visible.
 set_false_path -from [get_ports cpu_reset] -to [get_pins -hierarchical -filter {
     NAME =~ "ddr_init_rst_sync_q_reg*/CLR" || NAME =~ "jtag_aresetn_synchronizer_reg*/CLR"}]
 # Asynchronous UART peer and static indicators / PHY reset.

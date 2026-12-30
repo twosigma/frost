@@ -43,6 +43,10 @@ module bram_ownership_harness (
     input  logic i_ddr_awready,
     output logic o_ddr_wvalid,
     input  logic i_ddr_wready,
+`ifdef FROST_RVY
+    input  logic i_stall_b,
+    output logic o_ddr_load_enable,
+`endif
 
     // Both BRAM ports
     output logic        o_soc_rst,
@@ -54,12 +58,21 @@ module bram_ownership_harness (
 );
   logic programming_reset_n, image_load_reset_n;
   logic [31:0] port_a_wrdata;
+`ifdef FROST_RVY
+  logic cpu_axi_idle;
+`endif
   xilinx_bram_loader loader (
       .i_clk,
       .i_clk_div4,
       .i_rst_n,
       .i_core_rst(o_soc_rst),
+`ifdef FROST_RVY
+      .i_ddr_write_waiting(!cpu_axi_idle || o_ddr_awvalid || o_ddr_wvalid),
+      .i_ddr_load_busy(1'b0),
+      .o_ddr_load_enable,
+`else
       .i_ddr_write_waiting(o_ddr_awvalid || o_ddr_wvalid),
+`endif
       .o_programming_rst_n(programming_reset_n),
       .o_image_load_rst_n(image_load_reset_n),
       .o_mem_en(o_port_a_en),
@@ -94,6 +107,9 @@ module bram_ownership_harness (
       .i_axi_rst(cpu_axi_rst),
       .i_req_valid,
       .o_req_ready,
+`ifdef FROST_RVY
+      .o_idle(cpu_axi_idle),
+`endif
       .i_req_drain(1'b0),
       .i_req_write,
       .i_req_addr,
@@ -150,8 +166,14 @@ module bram_ownership_harness (
   // Answer each accepted DDR write once.
   logic aw_done_q = 1'b0, w_done_q = 1'b0, ddr_bready;
   logic [4:0] ddr_awid, ddr_bid_q;
+  logic ddr_bvalid;
+`ifdef FROST_RVY
+  assign ddr_bvalid = aw_done_q && w_done_q && !i_stall_b;
+`else
+  assign ddr_bvalid = aw_done_q && w_done_q;
+`endif
   always_ff @(posedge i_clk) begin
-    if (ddr_rst_q[2] || (aw_done_q && w_done_q && ddr_bready)) begin
+    if (ddr_rst_q[2] || (ddr_bvalid && ddr_bready)) begin
       aw_done_q <= 1'b0;
       w_done_q  <= 1'b0;
     end else begin
@@ -212,7 +234,7 @@ module bram_ownership_harness (
       .o_ddr_axi_awid(ddr_awid),
       .o_ddr_axi_wvalid(o_ddr_wvalid),
       .i_ddr_axi_wready(i_ddr_wready),
-      .i_ddr_axi_bvalid(aw_done_q && w_done_q),
+      .i_ddr_axi_bvalid(ddr_bvalid),
       .o_ddr_axi_bready(ddr_bready),
       .i_ddr_axi_bid(ddr_bid_q),
       .i_ddr_axi_bresp('0),

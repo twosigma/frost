@@ -35,7 +35,7 @@ LOADER = ROOT / "boards/xilinx_bram_loader.sv"
 # The bridge stub offers one write for each request of the bench, or a read for as
 # long as it is asked to. Both clocks run at the same rate, and the CPU system
 # answers with its registered reset.
-BENCH = """
+LOADER_STUBS = """
 module jtag_axi_0 (
     input logic aclk, aresetn,
     output logic [31:0] m_axi_awaddr, m_axi_wdata, m_axi_araddr,
@@ -65,7 +65,11 @@ module BSCANE2 #(parameter int JTAG_CHAIN = 1) (
     input logic TDO
 );
 endmodule
+"""
 
+BENCH = (
+    LOADER_STUBS
+    + """
 module tb (
     input logic i_clk, i_rst_n, i_offer, i_read,
     input logic [3:0] i_we,
@@ -83,6 +87,7 @@ module tb (
   assign o_response = dut.bram_loader.axi_write_response_valid;
 endmodule
 """
+)
 
 MAIN = r"""
 #include "Vtb.h"
@@ -993,3 +998,251 @@ def test_skew_rewrite_rejects_unskewed_comb_reset(tmp_path: Path, reset: str) ->
         rf"Unskewed loader cell still reads (dut\.)?{reset}",
         result.stdout + result.stderr,
     )
+
+
+DDR_BENCH = r"""
+module tb #(parameter integer DDR_BITS = 30);
+  localparam logic [31:0] N = 32'd1 << DDR_BITS;
+  localparam logic [31:0] T = N - (N >> 7);
+
+  logic clk, rst_n, cpu_idle;
+  logic i_offer, i_read;
+  logic [31:0] i_addr, i_data;
+  logic [3:0] i_we;
+  wire load_enable, load_busy;
+  xilinx_frost_subsystem dut (
+      .i_clk(clk), .i_clk_div4(clk), .i_rst_n(rst_n),
+      .o_ddr_load_enable(load_enable), .i_ddr_load_busy(load_busy)
+  );
+  wire running = dut.frost_processor.i_rst_n;
+  wire response = dut.bram_loader.axi_write_response_valid;
+
+  // Drive both directions at once and let their responses stall independently.
+  logic [31:0] addr;
+  logic [7:0] len;
+  logic [2:0] size;
+  logic [1:0] burst;
+  logic ax, w, last, accept, b, r, take_b, take_r;
+  wire awready, wready, arready, bvalid, rvalid, bid, rid, rlast;
+  wire [1:0] bresp, rresp;
+  wire [31:0] data;
+  wire maw, mw, mar, mbready, mrready, mlast;
+  wire [31:0] mawa, mara, mdata;
+  wire [7:0] mawl, marl;
+  wire [3:0] mstrb;
+  xilinx_ddr_guard #(.DDR_BITS(DDR_BITS)) guard (
+      .jtag_clk(clk), .jtag_aresetn(rst_n), .load_enable, .load_busy,
+      .s_axi_awvalid(ax), .s_axi_awready(awready), .s_axi_awid(1'b1),
+      .s_axi_awaddr(addr), .s_axi_awlen(len), .s_axi_awsize(size), .s_axi_awburst(burst),
+      .s_axi_wvalid(w), .s_axi_wready(wready), .s_axi_wlast(last),
+      .s_axi_wdata(32'hcafef00d), .s_axi_wstrb(4'h7),
+      .s_axi_bready(take_b), .s_axi_bvalid(bvalid), .s_axi_bid(bid), .s_axi_bresp(bresp),
+      .s_axi_arvalid(ax), .s_axi_arready(arready), .s_axi_arid(1'b1),
+      .s_axi_araddr(addr), .s_axi_arlen(len), .s_axi_arsize(size), .s_axi_arburst(burst),
+      .s_axi_rready(take_r), .s_axi_rvalid(rvalid), .s_axi_rid(rid), .s_axi_rresp(rresp),
+      .s_axi_rdata(data), .s_axi_rlast(rlast),
+      .m_axi_awvalid(maw), .m_axi_awready(accept), .m_axi_awaddr(mawa), .m_axi_awlen(mawl),
+      .m_axi_wvalid(mw), .m_axi_wready(accept), .m_axi_wdata(mdata),
+      .m_axi_wstrb(mstrb), .m_axi_wlast(mlast),
+      .m_axi_bready(mbready), .m_axi_bvalid(b), .m_axi_bresp(2'b00),
+      .m_axi_arvalid(mar), .m_axi_arready(accept), .m_axi_araddr(mara), .m_axi_arlen(marl),
+      .m_axi_rready(mrready), .m_axi_rvalid(r), .m_axi_rdata(32'h1234abcd),
+      .m_axi_rresp(2'b00), .m_axi_rlast(last)
+  );
+
+  task automatic tick;
+    #1;
+    assert (!running || (!load_enable && !load_busy));
+    clk = 1;
+    #1;
+    clk = 0;
+    #1;
+  endtask
+
+  task automatic command(input logic [31:0] word);
+    i_data = word;
+    i_offer = 1;
+    tick();
+    i_offer = 0;
+  endtask
+
+  task automatic transfer(input logic [31:0] start, input integer beats,
+                          input bit wr_ok, rd_ok, input bit release_during_stall = 0);
+    bit b_first;
+    b_first = release_during_stall && DDR_BITS == 31;
+    addr = start;
+    len = 8'(beats-1);
+    last = beats == 1;
+    w = 1;
+    tick();
+    assert (!wready && !mw && awready && arready);
+    ax = 1;
+    tick();
+    ax = 0;
+    addr = ~start;
+    len = 0;
+    // Hold the address channels stalled. Rejected write data can drain.
+    assert (maw == wr_ok && mar == rd_ok && mw == wr_ok);
+    assert (!wr_ok || (mawa == start && mawl == beats - 1));
+    assert (!rd_ok || (mara == start && marl == beats - 1));
+    if (release_during_stall) begin
+      command(32'h444f4e45);
+      repeat (20) tick();
+      assert (!running && !load_enable && load_busy && maw && mar && mw);
+    end
+    accept = 1;
+    for (int beat = 0; beat < beats; beat++) begin
+      last = beat == beats-1;
+      #1;
+      assert (wready && !bvalid && mw == wr_ok);
+      assert (!mw || (mdata == 32'hcafef00d && mstrb == 7 && mlast == last));
+      assert (maw == (wr_ok && beat == 0) && mar == (rd_ok && beat == 0));
+      tick();
+    end
+    w = 0;
+    accept = 0;
+    b = wr_ok;
+    r = rd_ok;
+    if (b_first) begin
+      take_b = 1;
+      #1;
+      assert (mbready && bvalid && bid && bresp == 0);
+      tick();
+      b = 0;
+      take_b = 0;
+    end
+    for (int beat = 0; beat < beats; beat++) begin
+      last = beat == beats-1;
+      repeat (2) begin
+        #1;
+        assert (!maw && !mw && !mar && !mrready && !mbready);
+        assert (bvalid == !b_first && bid && bresp == (wr_ok ? 0 : 3));
+        if (release_during_stall) assert (!running && load_busy);
+        assert (rvalid && rid && rresp == (rd_ok ? 0 : 3) && rlast == last);
+        assert (data == (rd_ok ? 32'h1234abcd : 0));
+        tick();
+      end
+      take_r = 1;
+      #1;
+      assert (mrready == rd_ok);
+      tick();
+      take_r = 0;
+    end
+    r = 0;
+    assert (!rvalid);
+    if (!b_first) begin
+      assert (bvalid);
+      if (release_during_stall) assert (!running && load_busy);
+      take_b = 1;
+      #1;
+      assert (mbready == wr_ok);
+      tick();
+      b = 0;
+      take_b = 0;
+    end
+    assert (!bvalid && !load_busy);
+  endtask
+
+  initial begin
+    clk = 0;
+    rst_n = 0;
+    cpu_idle = 0;
+    i_offer = 0;
+    i_read = 0;
+    ax = 0;
+    w = 0;
+    accept = 0;
+    b = 0;
+    r = 0;
+    take_b = 0;
+    take_r = 0;
+    i_addr = 32'h7fffc;
+    i_we = 15;
+    size = 2;
+    burst = 1;
+    repeat (8) tick();
+    rst_n = 1;
+    repeat (66000) tick();
+    assert (running);
+    transfer(0, 2, 0, 0);
+    transfer(T, 1, 0, 0);
+    transfer(N, 1, 1, 1);
+    transfer(N+12, 1, 1, 1);
+    transfer(N+'h300, 1, 0, 1);
+    transfer(N, 2, 0, 1);
+    transfer(N+'h8000, 1, 0, 0);
+
+    // An outstanding CPU response outlasts the BRAM drain timer.
+    command(32'h484f4c44);
+    repeat (1200) begin
+      tick();
+      assert (!load_enable && !response);
+    end
+    transfer(0, 1, 0, 0);
+    cpu_idle = 1;
+    repeat (1200) tick();
+    assert (load_enable && !running);
+    transfer(0, 1, 1, 1);
+    transfer(T, 256, 0, 0);
+    transfer(T-4, 2, 0, 0);
+    transfer(N-4, 1, 0, 0);
+    transfer(32'hfffffffc, 2, 0, 0);
+    transfer(1, 1, 0, 0);
+    size = 3;
+    transfer(0, 1, 0, 0);
+    size = 2;
+    burst = 2;
+    transfer(0, 4, 0, 0);
+    burst = 1;
+    transfer(T-1024, 256, 1, 1, 1);
+    repeat (5) tick();
+    assert (running);
+    transfer(T-4, 1, 0, 0);
+    $finish;
+  end
+endmodule
+"""
+
+
+@pytest.mark.parametrize("bits", [30, 31])
+def test_ddr_image_interlock(tmp_path: Path, bits: int) -> None:
+    """Check JTAG admission, CPU drain, burst errors and reset through the last response."""
+    if shutil.which("verilator") is None:
+        pytest.skip("verilator is not installed in this environment")
+    frost = (ROOT / "hw/rtl/frost.sv").read_text()
+    (tmp_path / "frost.sv").write_text(
+        frost[: frost.index("\n);\n") + 4]
+        + "  always_ff @(posedge i_clk) o_soc_rst <= !i_rst_n;\n"
+        + "  assign o_cpu_axi_idle = tb.cpu_idle;\nendmodule\n"
+    )
+    (tmp_path / "tb.sv").write_text(LOADER_STUBS + DDR_BENCH)
+    for command in (
+        [
+            "verilator",
+            "--binary",
+            "--timing",
+            "--assert",
+            "-j",
+            "4",
+            "-Wno-fatal",
+            "-Wno-lint",
+            "-DSYNTHESIS",
+            "-DFROST_RVY=1",
+            "--top-module",
+            "tb",
+            f"-GDDR_BITS={bits}",
+            str(ROOT / "hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv"),
+            "frost.sv",
+            str(ROOT / "hw/rtl/lib/cdc/cdc_sync.sv"),
+            str(ROOT / "tests/fixtures/x3/axi_bram_ctrl_0.sv"),
+            str(LOADER),
+            str(WRAPPER),
+            str(ROOT / "boards/xilinx_ddr_guard.v"),
+            "tb.sv",
+        ],
+        ["obj_dir/Vtb"],
+    ):
+        result = subprocess.run(
+            command, cwd=tmp_path, capture_output=True, text=True, timeout=120
+        )
+        assert result.returncode == 0, result.stdout + result.stderr

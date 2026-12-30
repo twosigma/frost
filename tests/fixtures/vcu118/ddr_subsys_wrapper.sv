@@ -24,6 +24,11 @@ module ddr_subsys_wrapper (
     input  logic sys_reset,
     cpu_aresetn,
     jtag_aresetn,
+`ifdef FROST_RVY
+    input  logic load_enable,
+    output logic load_busy,
+    output logic ui_reset,
+`endif
     output logic mem_ok,
 
     input logic S00_AXI_awvalid,

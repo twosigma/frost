@@ -27,7 +27,8 @@
 // withholds AWREADY or WREADY, so no fixed delay covers it. The handover
 // therefore needs the CPU in reset and no DDR write address or data waiting,
 // both for DRAIN_CYCLES CPU clocks in a row. Everything else on the way to the
-// BRAM finishes within that time. If the DDR never accepts, the write waits.
+// BRAM finishes within that time. With RVY the handover also waits for all
+// CPU AXI responses, so no earlier write can overtake a DDR image load.
 //
 // The bridge, the BRAM controller and the programming port share the CPU/4
 // clock. PG174 rates the bridge for clocks up to 200 MHz; the CPU clock is
@@ -40,11 +41,15 @@
 module xilinx_bram_loader #(
     parameter int unsigned DRAIN_CYCLES = 1024
 ) (
-    input logic i_clk,               // CPU clock
-    input logic i_clk_div4,
-    input logic i_rst_n,             // Active-low board reset, asserted asynchronously
-    input logic i_core_rst,          // SoC reset, registered on the CPU clock
-    input logic i_ddr_write_waiting, // The CPU's DDR port offers AWVALID or WVALID
+    input  logic i_clk,                // CPU clock
+    input  logic i_clk_div4,
+    input  logic i_rst_n,              // Active-low board reset, asserted asynchronously
+    input  logic i_core_rst,           // SoC reset, registered on the CPU clock
+    input  logic i_ddr_write_waiting,  // Pending DDR write, or any undrained AXI request with RVY
+`ifdef FROST_RVY
+    input  logic i_ddr_load_busy,
+    output logic o_ddr_load_enable,
+`endif
 
     // Active-low CPU resets: the startup delay and the image load
     output logic o_programming_rst_n,
@@ -159,6 +164,11 @@ module xilinx_bram_loader #(
     else if (release_auth_q) image_load_reset_n <= 1'b1;
   end
   assign o_image_load_rst_n = image_load_reset_n;
+`ifdef FROST_RVY
+  // Admit DDR addresses only after the CPU grants ownership. Close on
+  // the key response, before the first edge that can authorize release.
+  assign o_ddr_load_enable = gate_open && !image_load_reset_n && !release_q;
+`endif
 
   // Hand the BRAM over once per hold. The loader asks on CPU/4 and the CPU
   // clock domain answers. The request drops with the hold, and the next one
@@ -219,6 +229,11 @@ module xilinx_bram_loader #(
       gate_open <= !image_load_reset_n && own_request && own_grant_s &&
           (write_active || !release_q);
       release_auth_q <= !image_load_reset_n && release_q && !write_active && !release_auth_q;
+`ifdef FROST_RVY
+      // A DDR address can be accepted on the key response edge itself.
+      // Keep the hold until the last accepted DDR response is consumed.
+      if (i_ddr_load_busy) release_auth_q <= 1'b0;
+`endif
       if (image_load_reset_n || write_offer) release_q <= 1'b0;
       if (axi_write_response_valid && axi_write_response_ready) begin
         aw_taken_q <= 1'b0;

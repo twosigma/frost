@@ -562,6 +562,28 @@ class ClusterMemoryBench:
         raise AssertionError("L2 fills did not return to idle")
 
 
+@cocotb.test()
+async def reset_phase(dut: Any) -> None:
+    """Check one warm reset edge at the home, tag controller and fabric."""
+    b = ClusterMemoryBench(dut)
+    await b.reset()
+    tags = getattr(dut, "gen_tag_controller", None)
+    pulses = 0
+    for request in (1, 0, 0):
+        await b.set(i_clk=0, i_rst=request)
+        reset = int(dut.memory_fabric.i_rst.value)
+        pulses += reset
+        assert int(b.tier.home.rst_leaf.value) & 1 == reset
+        assert int(dut.link_down_req.i_rst.value) == reset
+        assert int(dut.link_down_resp.i_rst.value) == reset
+        if tags is not None:
+            assert int(tags.tag_controller.i_rst.value) == reset
+        await b.tick()
+        if tags is not None and reset:
+            assert not tags.tag_controller.o_ready.value and not tags.line_busy_q.value
+    assert pulses == 1
+
+
 async def _reuse_dma_id(dut: Any, addr: int, req_id: int, data: int) -> None:
     """Reset, write different bytes with the same ID, then read them from a hart."""
     fresh = ClusterMemoryBench(dut)

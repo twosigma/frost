@@ -625,7 +625,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.integration.test_platform_dma_reset",
             hdl_toplevel_module="platform_top",
             description=(
-                f"Boot SRAM fence ordering and core reset at coherent DMA read and write completion with {mode} clocks"
+                f"Boot SRAM fence ordering and aligned core and RVY tag resets at coherent DMA read and write completion with {mode} clocks"
                 + (" and DDR-only reset between clock edges" if period_ps else "")
                 + (" using the hardware cache initialization walk" if not fast else "")
             ),
@@ -7688,7 +7688,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="coherence_store_buffer",
         description=(
             "Ordered combining records, byte and word masks, bounded contributors, "
-            "delayed credit for scattered stores after a miss, full-depth streams and reset"
+            "delayed credit for scattered stores after a miss, full-depth streams, "
+            "RVY tag changes during promotion and reset"
         ),
     ),
     "coherence_read_stream": CocotbRunConfig(
@@ -7860,7 +7861,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.cache.test_coherence_l1d",
         hdl_toplevel_module="coherence_l1d",
         description=(
-            "Buffered stores, masked hits, merged-hit counts across read ID reuse, "
+            "Buffered stores, RVY tag changes on way reuse, masked hits, merged-hit counts across read ID reuse, "
             "fast load bursts beside confidence-gated store-miss deferral and full "
             "resident store buffers, lookup under store pressure, read turns, "
             "grants, probe invalidation during maintenance, queued AMO replies, "
@@ -8645,7 +8646,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="coherence_home",
         description=(
             "Independent completions, parallel way reads, dispatch-cycle lookup "
-            "offers, dirty recalls across hashed collisions, way pins, victim locks, "
+            "offers, dirty recalls across hashed collisions, RVY victim tags, way pins, victim locks, "
             "same-sector PutM retries and data order behind a stalled acknowledgement, "
             "prefetches under four-slot write-back pressure, grants forwarded from "
             "fills, CMO ordering between DMA readers, streaming placement under "
@@ -9656,7 +9657,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="bram_ownership_harness",
         description=(
             "JTAG writes to low BRAM wait for a CPU store held behind a stalled DDR "
-            "write address, write data or both"
+            "write address, write data or both, and with RVY for the last write response"
         ),
         required_cases=(
             *(f"test_store_lands_before_loader_writes/stall={n}" for n in range(5)),
@@ -10319,8 +10320,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.axi.test_soc_bram_tags",
         hdl_toplevel_module="soc_top",
         description=(
-            "RVY capability tags of the low block RAM: the 16-byte access, clearing "
-            "by every other write of either RAM port, reset, and refusal elsewhere"
+            "RVY capability tags of the low block RAM, registered writes on both "
+            "ports, queued reads after a tag change, reset and refusal elsewhere"
         ),
         # Every case needs RVY; the two RVY jobs run it.
         include_in_pytest=False,
@@ -10404,7 +10405,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="soc_top",
         description=(
             "Two external AXI4 DMA ports (4-bit IDs) with internal DMA contention and "
-            "low BRAM exclusion, "
+            "low BRAM exclusion, DMA and NIC rejection at the DDR data limit, "
             "exported external MAC AXI4-Stream/ready-bit isolation, APLIC source 2 "
             "sharing with 1G NIC, and external 16 KiB AXI4-Lite window on soc_top "
             "including full-width read cancellation after external acceptance"
@@ -10514,7 +10515,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GSIM_FAST_MAINT=1",
         ),
         description=(
-            "Production frost_cluster_memory fast D path, late write data across "
+            "Production frost_cluster_memory reset alignment, fast D path, late write data across "
             "hart/DMA/line-client transitions, alias drain, DMA at fatal stop, G/U routing, "
             "four-source C arbitration and payloads, "
             "prefetcher training, split Device writes with delayed responses, a refused write-back's fatal stop, and streaming DMA progress under rotating way-zero hits"
@@ -10843,7 +10844,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.test_vcu118_ddr_init_reset",
         hdl_toplevel_module="vcu118_frost",
         description=(
-            "VCU118 split writes at reset, ECC rescrub, calibration bounce at the release threshold "
+            "VCU118 split writes at reset, RVY UI reset, ECC rescrub, calibration bounce at the release threshold "
             "and DDR JTAG write drain across calibration loss, reset with stopped clocks and all four LEDs"
         ),
         verilator_extra_args=("-DFROST_DDR_CAPACITY_LOG2_BYTES=31", "--assert"),

@@ -509,6 +509,54 @@ async def reset_discards_miss_and_pending_twin(dut: Any) -> None:
 if RVY:
 
     @cocotb.test()
+    @cocotb.parametrize(set_tag=(False, True))
+    async def tag_change_on_promotion(dut: Any, set_tag: bool) -> None:
+        """Merge into the younger record as the old head retires."""
+        b = Buffer(dut)
+        await b.reset()
+        base = 0x8000_0000
+        dut.i_push.value = 1
+        dut.i_addr.value = base
+        dut.i_mask.value = 0xFF
+        await b.clock()
+        # The younger record has independent tags and four distinct dwords.
+        dut.i_seal.value = 1
+        dut.i_seal_index.value = 0
+        dut.i_cap.value = dut.i_ctag.value = 1
+        dut.i_addr.value = base + 64
+        dut.i_data.value, dut.i_data_hi.value = 0x11, 0x22
+        await b.clock()
+        dut.i_seal.value = 0
+        dut.i_addr.value = base + 80
+        dut.i_ctag.value = int(not set_tag)
+        dut.i_data.value, dut.i_data_hi.value = 0x33, 0x44
+        await b.clock()
+        assert b.get("o_count") == 2 and b.get("o_next") == 2
+        assert b.get("o_ctag") == (1 if set_tag else 3) << 2
+
+        # On the pop edge, either replace the upper capability or clear
+        # its tag with one byte of the most significant dword.
+        dut.i_pop.value = 1
+        dut.i_addr.value = base + (80 if set_tag else 88)
+        dut.i_cap.value = int(set_tag)
+        dut.i_ctag.value = 1
+        dut.i_data.value, dut.i_data_hi.value = 0xABCD, 0x5678
+        dut.i_mask.value = 0x02
+        await Timer(1, unit="ns")
+        assert b.get("o_combined")
+        await b.clock()
+        dut.i_push.value = dut.i_pop.value = 0
+        low, high = (0xABCD, 0x5678) if set_tag else (0x33, 0xAB44)
+        expected = 0x11 | (0x22 << 64) | (low << 128) | (high << 192)
+        # Check both immediate head forwarding and the committed RAM image.
+        for _ in range(2):
+            assert b.get("o_head") == 1 and b.get("o_count") == 1
+            assert b.get("o_ctag") == (3 if set_tag else 1) << 2
+            assert b.get("o_head_mask") == 0xFFFF_FFFF
+            assert b.get("o_head_data") == expected
+            await b.clock()
+
+    @cocotb.test()
     async def records_hold_capability_tags_by_the_clearing_rule(dut: Any) -> None:
         """Merge capability and scalar writes into records and check their tags.
 

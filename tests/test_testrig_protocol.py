@@ -88,7 +88,7 @@ def test_server_ports_survive_immediate_reuse(monkeypatch: pytest.MonkeyPatch) -
         (
             "port",
             r"\b((?:input|output|inout)\s+logic(?:\s*\[[^\]]+\])?)\s+(\w+)",
-            {"i_cpu_clk"},
+            {"i_cpu_clk", "o_cpu_axi_idle"},
         ),
     ),
 )
@@ -104,8 +104,15 @@ def test_platform_interface_matches_testrig_fixture(
             r"\bmodule\s+\w+\s*#\((.*?)\)\s*\((.*?)\)\s*;", source, flags=re.S
         )
         assert header is not None, path
+        declarations = header[1 if kind == "parameter" else 2]
+        # The board-only drain indication exists in the RVY build.
+        declarations = re.sub(
+            r"`ifdef FROST_RVY\s+(output logic o_cpu_axi_idle,)\s+`endif",
+            r"\1",
+            declarations,
+        )
         interface = {}
-        for declaration in header[1 if kind == "parameter" else 2].split(","):
+        for declaration in declarations.split(","):
             match = re.fullmatch(
                 pattern + r"(?:\s*=\s*.+)?", declaration.strip(), flags=re.S
             )
@@ -118,6 +125,7 @@ def test_platform_interface_matches_testrig_fixture(
     # TestRIG injects instructions at reset, uses a single CPU clock, and fixes
     # CACHE_NORMAL_MEMORY=0 without a Normal instruction cache. Only the ASIC
     # sets MAC_CLOCKS_SHARED at platform_top, outside the shared frost interface.
+    # TestRIG has no JTAG image loader waiting for the CPU AXI port to drain.
     for name in production_only:
         production.pop(name)
     assert fixture == production

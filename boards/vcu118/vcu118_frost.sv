@@ -135,7 +135,36 @@ module vcu118_frost #(
   assign gpio_led[3] = cpu_reset;
 
   logic cpu_side_aresetn;
+`ifdef FROST_RVY
+  // The controller can reset its AXI endpoints while the CPU clock stays
+  // locked. Reset every master and SmartConnect together, even if both
+  // clocks stop. Never feed the UI reset back to the controller's sys_reset.
+  logic ddr_ui_reset;
+  wire fabric_reset_request = cpu_reset || !cpu_clock_locked || ddr_ui_reset;
+  (* ASYNC_REG = "TRUE" *) logic [15:0] ddr_hold_q = '0;
+  always_ff @(posedge divided_clock_by_4 or posedge fabric_reset_request) begin
+    if (fabric_reset_request) ddr_hold_q <= '0;
+    else ddr_hold_q <= {ddr_hold_q[14:0], 1'b1};
+  end
+
+  // Overlap reset for 16 returning edges of the slowest AXI clock, then
+  // synchronize release to the CPU clock before distributing it.
+  (* ASYNC_REG = "TRUE" *) logic [1:0] fabric_sync_q = '0;
+  (* MAX_FANOUT = 256 *) logic fabric_ready_q = 1'b0;
+  always_ff @(posedge main_clock or negedge ddr_hold_q[15]) begin
+    if (!ddr_hold_q[15]) begin
+      fabric_sync_q  <= '0;
+      fabric_ready_q <= 1'b0;
+    end else begin
+      fabric_sync_q  <= {fabric_sync_q[0], 1'b1};
+      fabric_ready_q <= fabric_sync_q[1];
+    end
+  end
+  assign cpu_side_aresetn = (USE_BEHAVIORAL_DDR != 0 || ENABLE_CACHED_TIER == 0) ?
+      cpu_clock_locked && !cpu_reset : fabric_ready_q;
+`else
   assign cpu_side_aresetn = cpu_clock_locked && !cpu_reset;
+`endif
 
   logic mem_ok_synced;
   // SW5 and loss of lock assert reset even with both clocks stopped. Allow
@@ -158,6 +187,9 @@ module vcu118_frost #(
   assign frost_rst_n = release_q[19];
 
   // 2. DDR AXI Wires between FROST Subsystem and DDR4 Controller
+`ifdef FROST_RVY
+  logic ddr_load_enable, ddr_load_busy;
+`endif
   logic ddr_axi_rst_n;
   logic ddr_axi_awvalid, ddr_axi_awready;
   logic [4:0] ddr_axi_awid;
@@ -264,6 +296,13 @@ module vcu118_frost #(
   logic [3:0] startup_di;
   logic       mem_ok;
   (* ASYNC_REG = "TRUE" *)logic [1:0] mem_ok_synchronizer;
+`ifdef FROST_RVY
+  // Clear both samples so an old calibration cannot start a new sweep.
+  always_ff @(posedge main_clock or negedge cpu_side_aresetn) begin
+    if (!cpu_side_aresetn) mem_ok_synchronizer <= '0;
+    else mem_ok_synchronizer <= {mem_ok_synchronizer[0], mem_ok};
+  end
+`else
   always_ff @(posedge main_clock or negedge cpu_clock_locked) begin
     if (!cpu_clock_locked) begin
       mem_ok_synchronizer <= '0;
@@ -271,6 +310,7 @@ module vcu118_frost #(
       mem_ok_synchronizer <= {mem_ok_synchronizer[0], mem_ok};
     end
   end
+`endif
   assign mem_ok_synced = mem_ok_synchronizer[1];
 
   assign spi_miso = startup_di[1];
@@ -322,6 +362,10 @@ module vcu118_frost #(
       .o_uart_tx(o_uart_tx),
       .i_uart_rx(i_uart_rx),
 
+`ifdef FROST_RVY
+      .o_ddr_load_enable(ddr_load_enable),
+      .i_ddr_load_busy  (ddr_load_busy),
+`endif
       .i_ddr_axi_rst_n  (ddr_axi_rst_n),
       .o_ddr_axi_awvalid(ddr_axi_awvalid),
       .i_ddr_axi_awready(ddr_axi_awready),
@@ -454,6 +498,10 @@ module vcu118_frost #(
   // DDR subsystem integration: tie off if in BRAM-only mode, or instantiate ddr_subsys
   generate
     if ((USE_BEHAVIORAL_DDR != 0) || (ENABLE_CACHED_TIER == 0)) begin : gen_tieoff_ddr
+`ifdef FROST_RVY
+      assign ddr_ui_reset  = 1'b0;
+      assign ddr_load_busy = 1'b0;
+`endif
       assign mem_ok                = 1'b1;
       assign ddr_init_done         = 1'b1;
       assign init_busy             = 1'b0;
@@ -518,6 +566,11 @@ module vcu118_frost #(
           .default_250mhz_clk_clk_n(default_250mhz_clk_clk_n),
           .sys_reset               (cpu_reset || !cpu_clock_locked),
           .cpu_aresetn             (cpu_side_aresetn),
+`ifdef FROST_RVY
+          .ui_reset                (ddr_ui_reset),
+          .load_enable             (ddr_load_enable),
+          .load_busy               (ddr_load_busy),
+`endif
           .jtag_aresetn            (jtag_aresetn_synchronizer[1]),
           .mem_ok                  (mem_ok),
 
