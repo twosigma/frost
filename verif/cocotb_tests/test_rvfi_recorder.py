@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Exercise retirement record capacity and delayed memory completion."""
+"""Check trace layout, retirement protocol, record capacity and delayed completions."""
 
 from typing import Any
 
@@ -600,3 +600,114 @@ async def precommit_uncached_and_pbmt_alias_store(dut: Any) -> None:
         0x0F,
         0xAABB_CCDD,
     )
+
+
+@cocotb.test()
+async def recorder_protocol_errors(dut: Any) -> None:
+    """Each malformed input sequence must set only its own sticky error bit."""
+    r = Recorder(dut)
+    cases = (
+        (0, {"trap_taken": 1, "trap_cause": 1 << 63}),
+        (2, {"sq_write_en": 1, "sq_write_strb": 0xFF}),
+        (3, {"csr_wb_pending": 1}),
+        (4, {"commit_valid": 1, "commit": commit(is_amo=1)}),
+        (5, {"pc_update_en": 1, "npc_sel": 1 << 7}),
+        (6, {"commit_valid": 1, "early_mispredict_active": 1}),
+        (7, {"commit_valid": 1, "xret_taken": 1}),
+        (8, {"npc_sel": 1 << 3}),
+    )
+    for bit, inputs in cases:
+        await r.reset(4)
+        await r.step(pc_update_en=1, npc_sel=1 << 11)  # Sequential catch-up is allowed.
+        assert int(dut.error_flags.value) == 0
+        await r.step(**inputs)
+        assert int(dut.error_flags.value) == 1 << bit, inputs
+        await r.step()
+        assert int(dut.error_flags.value) == 1 << bit, inputs
+
+    for restart in (False, True):
+        await r.reset(4)
+        await r.step(ma_assist_start=1)
+        assert int(dut.error_flags.value) == 0
+        # Either omit the required redirect or start another assist before completion.
+        await r.step(ma_assist_start=int(restart))
+        assert int(dut.error_flags.value) == 1 << 10
+
+
+@cocotb.test()
+async def recorder_layout_boundaries(dut: Any) -> None:
+    """Require a redirect to name an instruction start in the mixed-width stream."""
+    r = Recorder(dut)
+    base = 0x100
+    for offset in (0, 2, -2, 4, 6):
+        await r.reset(2)
+        dut.dii_count.value = 2
+        dut.dii_insn[0].value = 0x0085
+        dut.dii_insn[1].value = 0x00900093
+        await r.step(rst=1)
+        await r.step(rst=0, pc_update_en=1, npc_sel=1 << 2, fence_redirect_pc=base)
+        await r.step(fetch_address=base - 4)
+        assert int(dut.o_fetch_data.value) == 0x00930085_00010001
+        await r.step(fetch_address=base)
+        assert int(dut.o_fetch_data.value) == 0x00010090_00930085
+        await r.step(
+            pc_update_en=1,
+            npc_sel=1 << 4,
+            pd_branch_pc=base + offset,
+            pd_redirect_pc=0x200,
+            fetch_address=0x200,
+        )
+        assert int(dut.error_flags.value) == 0
+        # Only the first start leaves an instruction after the redirect.
+        expected = 0x00900093 if offset == 0 else 0x00010001
+        assert int(dut.o_fetch_data.value) == (0x00010001 << 32) | expected
+        await r.step()
+        assert int(dut.error_flags.value) == (0 if offset in (0, 2) else 1 << 9), offset
+
+
+@cocotb.test()
+async def recorder_filler_completions(dut: Any) -> None:
+    """Late store and CSR writes beyond the array cannot wrap into the requested records."""
+    r = Recorder(dut)
+    await r.reset(CAPACITY)
+    store = commit(pc=0x40, is_store=1)
+    csr = commit(pc=0x44, is_csr=1, dest_valid=1, dest_reg=5)
+    await r.step(commit_valid=1, commit=store)
+    await r.step(sq_commit_valid=1, commit_valid=1, commit=csr)
+    await r.step(csr_wb_pending=1, csr_wb_data=0x1234)
+    await r.filler(14)
+
+    async def retire_events() -> None:
+        await r.step(xret_taken=1, xret_pc=0x80, xret_target=0x90)
+        await r.step(trap_taken=1, trap_cause=2, trap_pc=0x90, trap_target=0xA0)
+        await r.step(ma_assist_start=1, trap_pc=0xA0, trap_target=0xA4)
+        await r.step(pc_update_en=1, npc_sel=1 << 1, trap_redirect_pc=0xA4)
+        await r.step(ma_done=1)
+
+    # The recorder has room for more events than the instruction array.
+    await retire_events()
+    for index, pc in enumerate((0x80, 0x90, 0xA0), start=16):
+        record, _, complete = r.record(index)
+        assert (complete, record.insn, record.pc_rdata) == (True, 0, pc)
+    await r.filler(CAPACITY - 19)
+    assert int(dut.event_count.value) == CAPACITY
+    saved = [int(dut.rvfi_record[i].value) for i in range(CAPACITY)]
+    assert not r.record(0)[2] and r.record(1)[0].rd_wdata == 0x1234
+    await r.step(commit_valid=1, commit=store, commit_2_valid=1, commit_2=store)
+    await r.step(sq_commit_valid=1, sq_commit_valid_2=1, commit_valid=1, commit=csr)
+    await r.step(csr_wb_pending=1, csr_wb_data=0xBEEF)
+    await retire_events()
+    assert saved == [int(dut.rvfi_record[i].value) for i in range(CAPACITY)]
+    assert int(dut.event_count.value) == CAPACITY + 6
+    for k in range(3):
+        assert not int(dut.done.value)
+        await r.step(
+            sq_write_en=1,
+            sq_write_addr=0x8000 + k * 8,
+            sq_write_strb=0xFF,
+            sq_write_data=1 + k,
+        )
+    assert int(dut.done.value) and not int(dut.error_flags.value)
+    record, _, complete = r.record(0)
+    assert (complete, record.mem_addr, record.mem_wdata) == (True, 0x8000, 1)
+    assert saved[1:] == [int(dut.rvfi_record[i].value) for i in range(1, CAPACITY)]

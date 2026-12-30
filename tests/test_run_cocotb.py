@@ -5057,7 +5057,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "rvfi_recorder": CocotbRunConfig(
         python_test_module="cocotb_tests.test_rvfi_recorder",
         hdl_toplevel_module="frost_rvfi_dii",
-        description="Retirement record capacity, delayed store and CSR data, and drain timeout",
+        description=(
+            "Retirement record capacity, layout boundaries, protocol errors, "
+            "delayed store and CSR data and drain timeout"
+        ),
         verilator_extra_args=(str(RVFI_DII_HARNESS), "-GMaxInsns=16", "-GMaxEvents=32"),
     ),
     # Unit benches (no application), starting with the Tomasulo back end

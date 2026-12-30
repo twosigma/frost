@@ -296,6 +296,9 @@ store or CSR completion, including cycles that retire filler. The
 capacity boundary, missing store completion, excessive capacity requests,
 misaligned-access engine retirements, cross-page store reporting, second-part
 faults, and pre-commit uncached stores with Svpbmt alias-bit stripping.
+The bench also checks that filler completions cannot overwrite requested
+records, that mixed-width redirects start on an instruction boundary and
+that malformed event sequences set the expected sticky error flags.
 
 The build differs from the production core in these ways, all for
 simulation only:
