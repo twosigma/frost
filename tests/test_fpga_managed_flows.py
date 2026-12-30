@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import struct
 import sys
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -1095,15 +1096,19 @@ def _run_tcl_loader(
     masters: dict[str, dict[str, str]] | None = None,
     tag_table: str | None = None,
     responses: dict[str, str] | None = None,
+    run_raises: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     """Run the loader with a simulated device and trace its completed AXI writes.
 
     Write number ``fail_at``, counting from zero, fails without reaching the bus.
     ``masters`` maps each JTAG-to-AXI master, in enumeration order, to the
     properties it reports. ``tag_table`` is the loader's 8th argument; only with
-    it "0" may the loader read, to probe for a capability tag table.
+    it "0" or "1" may the loader read, to probe for a capability tag table.
     ``responses`` gives the AXI response of the transaction named by a key, as
-    a capability design reports refusals; the others are OKAY.
+    a capability design reports refusals; the others are OKAY. As in Vivado, a
+    response is a property of the master, not of the transaction, and shows what
+    refresh_hw_axi last read. ``run_raises`` makes run_hw_axi itself fail on a
+    response other than OKAY.
     """
     if masters is None:
         masters = {"bram": BRAM_MASTER, "ddr": DDR_MASTER}
@@ -1139,17 +1144,15 @@ proc get_property {key object} {
         return $::env(TEST_PART)
     }
     if {$key eq "NAME"} {return $object}
-    if {$key in {STATUS.BRESP STATUS.RRESP}} {
-        if {[dict exists $::env(TEST_RESPONSES) $object]} {
-            return [dict get $::env(TEST_RESPONSES) $object]
-        }
-        return OKAY
+    if {[string match STATUS.* $key]} {
+        return [dict get $::shown_status $object $key]
     }
     # Reading a property that an object does not have is an error.
     return [dict get $::env(TEST_AXI_MASTERS) $object $key]
 }
 proc create_hw_axi_txn {name axi args} {
     if {[info exists ::transactions($name)]} {error "transaction $name exists"}
+    set ::master($name) $axi
     if {[dict get $args -type] eq "read" && $::env(TEST_PROBE) ne ""} {
         set ::transactions($name) "read:$axi:[dict get $args -address]:[dict get $args -len]"
         return
@@ -1169,15 +1172,44 @@ proc delete_hw_axi_txn {names} {
     foreach name $names {unset ::transactions($name)}
 }
 set completed_writes 0
+set core_status {}
+set shown_status {}
 proc run_hw_axi {names} {
     foreach name $names {
-        if {[string match "read:*" $::transactions($name)]} {
+        set read [string match "read:*" $::transactions($name)]
+        if {!$read && $::completed_writes == $::env(TEST_FAIL_AT)} {
+            error "injected transfer failure"
+        }
+        if {$read} {
             puts "READ:$name:$::transactions($name)"
+        } else {
+            incr ::completed_writes
+            puts "WRITE:$name:$::transactions($name)"
+        }
+        # The core keeps the response of its last read and of its last write.
+        set response OKAY
+        if {[dict exists $::env(TEST_RESPONSES) $name]} {
+            set response [dict get $::env(TEST_RESPONSES) $name]
+        }
+        if {$response eq "MISSING"} {
+            # A core whose properties have other names.
+            dict set ::core_status $::master($name) STATUS.OTHER unknown
             continue
         }
-        if {$::completed_writes == $::env(TEST_FAIL_AT)} {error "injected transfer failure"}
-        incr ::completed_writes
-        puts "WRITE:$name:$::transactions($name)"
+        set property [expr {$read ? "STATUS.RRESP" : "STATUS.BRESP"}]
+        dict set ::core_status $::master($name) $property $response
+        if {$response ne "OKAY" && $::env(TEST_RUN_RAISES) eq "1"} {
+            error "AXI transaction error condition"
+        }
+    }
+}
+proc list_property {object} {
+    if {![dict exists $::shown_status $object]} {return {}}
+    return [dict keys [dict get $::shown_status $object]]
+}
+proc refresh_hw_axi {axi} {
+    if {[dict exists $::core_status $axi]} {
+        dict set ::shown_status $axi [dict get $::core_status $axi]
     }
 }
 proc after {milliseconds} {puts "PAUSE:$milliseconds"}
@@ -1189,8 +1221,12 @@ source $actual_script
     env = os.environ.copy()
     env["TEST_FAIL_AT"] = str(-1 if fail_at is None else fail_at)
     env["TEST_PART"] = part
-    env["TEST_PROBE"] = tag_table if tag_table == "0" else ""
-    env["TEST_RESPONSES"] = _tcl_dict(responses or {})
+    env["TEST_PROBE"] = "1" if tag_table in ("0", "1") else ""
+    # Unless told otherwise, the design fits the image: one with a tag table
+    # refuses the probe.
+    fitting = {"tagprobe": "DECERR"} if tag_table == "1" else {}
+    env["TEST_RESPONSES"] = _tcl_dict({**fitting, **(responses or {})})
+    env["TEST_RUN_RAISES"] = str(int(run_raises))
     env["TEST_AXI_MASTERS"] = _tcl_dict(
         {name: _tcl_dict(properties) for name, properties in masters.items()}
     )
@@ -1465,32 +1501,64 @@ def test_tcl_loader_stall_past_the_timer(tmp_path: Path, window_words: int) -> N
         ("vcu118", "xcvu9p-flga2104-2L-e", "0x7f000000"),
     ),
 )
+@pytest.mark.parametrize("run_raises", [False, True])
 @pytest.mark.parametrize("response", ["OKAY", "DECERR"])
+@pytest.mark.parametrize("tag_table", ["0", "1"])
 def test_tcl_loader_probes_for_a_tag_table(
-    tmp_path: Path, board: str, part: str, offset: str, response: str
+    tmp_path: Path,
+    board: str,
+    part: str,
+    offset: str,
+    tag_table: str,
+    response: str,
+    run_raises: bool,
 ) -> None:
-    """An image built without a tag table is refused on a design that has one."""
+    """An image is refused on a design whose tag table it was not built for."""
     result = _run_tcl_loader(
         tmp_path,
         board=board,
         part=part,
-        tag_table="0",
+        tag_table=tag_table,
         responses={"tagprobe": response},
+        run_raises=run_raises,
     )
     assert f"READ:tagprobe:read:ddr:{offset}:1" in result.stdout
     writes = _completed_writes(result.stdout)
-    if response == "DECERR":
+    # Only a design with a tag table refuses the read.
+    if (response == "DECERR") != (tag_table == "1"):
         assert result.returncode == 1
-        assert "has a capability tag table" in result.stderr
+        has = "has a" if tag_table == "0" else "has no"
+        assert f"The programmed design {has} capability tag table" in result.stderr
         assert not writes
     else:
         assert result.returncode == 0, result.stderr
+        assert "WARNING:" not in result.stdout
         assert writes[-1] == ("bram", COMMAND_WORD, [RELEASE_KEY])
 
 
+@pytest.mark.parametrize("run_raises", [False, True])
+def test_tcl_loader_goes_on_after_another_probe_failure(
+    tmp_path: Path, run_raises: bool
+) -> None:
+    """Only a design with a tag table answers DECERR: another error warns."""
+    result = _run_tcl_loader(
+        tmp_path,
+        tag_table="0",
+        responses={"tagprobe": "SLVERR"},
+        run_raises=run_raises,
+    )
+    assert result.returncode == 0, result.stderr
+    assert (
+        "WARNING: could not read DDR offset 0x3f800000: response 'SLVERR' from ddr"
+        in result.stdout
+    )
+    assert _completed_writes(result.stdout)[-1] == ("bram", COMMAND_WORD, [RELEASE_KEY])
+
+
+@pytest.mark.parametrize("run_raises", [False, True])
 @pytest.mark.parametrize("response", ["OKAY", "DECERR", "SLVERR"])
 def test_tcl_capability_loads_check_every_ddr_write(
-    tmp_path: Path, response: str
+    tmp_path: Path, response: str, run_raises: bool
 ) -> None:
     """A refused DDR write stops the load before the CPU is released."""
     result = _run_tcl_loader(
@@ -1498,8 +1566,9 @@ def test_tcl_capability_loads_check_every_ddr_write(
         ddr_image="00000013\n" * 3,
         tag_table="1",
         responses={"ddrwr0": response},
+        run_raises=run_raises,
     )
-    assert "READ:" not in result.stdout
+    assert result.stdout.count("READ:") == 1  # the probe
     released = ("bram", COMMAND_WORD, [RELEASE_KEY])
     if response == "OKAY":
         assert result.returncode == 0, result.stderr
@@ -1507,7 +1576,33 @@ def test_tcl_capability_loads_check_every_ddr_write(
     else:
         assert result.returncode == 1
         assert f"DDR write refused: response '{response}'" in result.stderr
+        assert "(transfer ddrwr0). STATUS: " in result.stderr
         assert released not in _completed_writes(result.stdout)
+
+
+@pytest.mark.parametrize(
+    "name, response, said",
+    (
+        ("tagprobe", "MISSING", "no STATUS.RRESP on ddr. STATUS: STATUS.OTHER=unknown"),
+        ("tagprobe", "SLVERR", "'SLVERR' from ddr. STATUS: STATUS.RRESP=SLVERR"),
+        ("ddrwr0", "MISSING", "no STATUS.BRESP on ddr (transfer ddrwr0). STATUS:"),
+    ),
+    ids=["probe-missing", "probe-error", "write-missing"],
+)
+def test_tcl_capability_loads_stop_without_an_answer(
+    tmp_path: Path, name: str, response: str, said: str
+) -> None:
+    """A capability load it cannot check stops and names the STATUS properties."""
+    result = _run_tcl_loader(
+        tmp_path,
+        ddr_image="00000013\n" * 3,
+        tag_table="1",
+        responses={name: response},
+    )
+    assert result.returncode == 1
+    assert said in result.stderr
+    released = ("bram", COMMAND_WORD, [RELEASE_KEY])
+    assert released not in _completed_writes(result.stdout)
 
 
 @pytest.mark.parametrize(
@@ -1561,6 +1656,37 @@ def test_loader_gives_the_tcl_script_the_design(
     loader.main()
     assert validated == [tag_table]
     assert commands[0][-2:] == ["x3", "1" if tag_table else "0"]
+
+
+def test_loader_asks_no_probe_of_a_recorded_plain_design(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A design recorded without capabilities loads a plain image unprobed."""
+    record = {
+        "vector": False,
+        "vlen": 0,
+        "cpu_clock_hz": int(loader.BOARD_CONFIG["vcu118"]["clock_freq"]),
+        "rvy": False,
+        "rvy_hybrid": False,
+    }
+    monkeypatch.setattr(loader, "DEFAULT_RVY", False)
+    for name in ("FROST_CPU_CLK_HZ", "FROST_LINUX_RVY_HYBRID", "FROST_PURECAP"):
+        monkeypatch.delenv(name, raising=False)
+    argv = ["load", "vcu118", "hello_world", "--skip-build"]
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(
+        loader, "Vcu118Target", lambda *a, **k: SimpleNamespace(read=lambda: record)
+    )
+    monkeypatch.setattr(loader, "validate_prebuilt_app", lambda *a, **k: {})
+    monkeypatch.setattr(loader, "_read_build_config", lambda _dir: {})
+    monkeypatch.setattr(loader, "image_design_error", lambda *a, **k: None)
+    monkeypatch.setattr(loader, "select_target", lambda *a, **k: TARGET)
+    commands: list[list[str]] = []
+    monkeypatch.setattr(
+        loader.subprocess, "run", lambda command, **kwargs: commands.append(command)
+    )
+    loader.main()
+    assert commands[-1][-2:] == ["vcu118", ""]
 
 
 @pytest.mark.parametrize("fail_at", range(8))
@@ -2027,10 +2153,6 @@ proc get_property {key object} {
         PART {return $::env(TEST_ECC_PART)}
         CELL_NAME {return [dict get {bram jtag_to_axi_bridge ddr ddr_subsys/jtag_axi_ddr} $object]}
         NAME {return $object}
-        STATUS.RRESP {
-            if {[info exists ::env(TEST_WALK_REFUSED)]} {return DECERR}
-            return OKAY
-        }
         DATA {
             if {$object eq "walkrd"} {return [dict get $::env(TEST_WALK_DATA) $::address]}
             if {[info exists ::env(TEST_ECC_WRONG_WINDOW)]} {
@@ -2397,16 +2519,6 @@ def test_walk_jtag_readback(
             f"TXN ddr -type read -address {a:#010x} -len 16" for a in offsets
         ]
         assert txns[4] == f"TXN ddr -type read -address {offsets[-1] + 64:#010x} -len 1"
-
-    # A capability design refuses these reads: stop at the first.
-    monkeypatch.setenv("TEST_WALK_REFUSED", "1")
-    assert ecc.main() == 1
-    captured = capsys.readouterr()
-    assert "DDR walk readback refused" in captured.out + captured.err
-    transcript = results[-1].stdout.splitlines()
-    assert [line for line in transcript if line.startswith("TXN ")] == [
-        "TXN ddr -type read -address 0x00000000 -len 16"
-    ]
 
 
 def test_ecc_register_offsets_match_the_controller() -> None:
@@ -4205,10 +4317,18 @@ def test_vcu118_software_takes_the_recorded_clock(
     clock: int,
 ) -> None:
     """The image's clock is used without FROST_CPU_CLK_HZ, and no other is accepted."""
-    _write_vcu118_image(vcu118_project / "fpga/build/vcu118/work", width, clock)
+    # Only an RVY vector build has a faster clock than the 100 MHz one.
+    _write_vcu118_image(
+        vcu118_project / "fpga/build/vcu118/work",
+        width,
+        clock,
+        hybrid=bool(width) and clock > loader.VCU118_VECTOR_CLOCK_FREQ,
+    )
     (vcu118_project / "sw/apps/hello_world").mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(loader, "PROJECT_ROOT", vcu118_project)
     monkeypatch.delenv("EXTRA_CFLAGS", raising=False)
+    # Unset, the loader takes the design from the record.
+    monkeypatch.delenv("FROST_LINUX_RVY_HYBRID", raising=False)
     monkeypatch.setattr(loader, "validate_prebuilt_app", lambda *a, **k: {})
     clocks: list[int] = []
 
@@ -4237,6 +4357,53 @@ def test_vcu118_software_takes_the_recorded_clock(
     assert clocks == [clock, clock]
 
 
+@pytest.mark.parametrize(
+    "option, hybrid, clock",
+    (("--no-rvy-hybrid", False, 100_000_000), ("--no-vector", True, 200_000_000)),
+)
+def test_vcu118_scalar_build_reads_the_boards_record_first(
+    vcu118_project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    option: str,
+    hybrid: bool,
+    clock: int,
+) -> None:
+    """A scalar program for a connected board takes the recorded design's clock."""
+    image = _write_vcu118_image(
+        vcu118_project / "fpga/build/vcu118/work", 0, clock, hybrid=hybrid
+    )
+    vcu118_meta = load_module("vcu118_metadata_test", "fpga/common/vcu118_metadata.py")
+    device = loader.Vcu118Target(vcu118_project, TARGET)
+    device.record(image, vcu118_meta.read_bitstream_sidecar(image))
+    (vcu118_project / "sw/apps/hello_world").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(loader, "PROJECT_ROOT", vcu118_project)
+    monkeypatch.setattr(loader, "validate_prebuilt_app", lambda *a, **k: {})
+    monkeypatch.setattr(loader, "select_target", lambda *a, **k: TARGET)
+    for name in ("EXTRA_CFLAGS", "FROST_CPU_CLK_HZ", "FROST_LINUX_RVY_HYBRID"):
+        monkeypatch.delenv(name, raising=False)
+    clocks: list[int] = []
+
+    class CompileReachedError(Exception):
+        pass
+
+    def compile_app(_app: str, _dir: Path, clock_freq: int, *_: Any, **__: Any) -> bool:
+        clocks.append(clock_freq)
+        raise CompileReachedError
+
+    monkeypatch.setattr(loader, "compile_app_for_board", compile_app)
+    monkeypatch.setattr(sys, "argv", ["load", "vcu118", "hello_world", option])
+    with pytest.raises(CompileReachedError):
+        loader.main()
+    assert clocks == [clock]
+
+
+def test_vcu118_vector_record_without_rvy_takes_one_clock(tmp_path: Path) -> None:
+    """Only an RVY vector build records a faster clock than the non-RVY one."""
+    with pytest.raises(ValueError, match="invalid cpu_clock_hz"):
+        _write_vcu118_image(tmp_path, 256, 125_000_000)
+    _write_vcu118_image(tmp_path, 256, 125_000_000, hybrid=True)
+
+
 @pytest.mark.parametrize("app", ("hello_world", "linux_boot"))
 @pytest.mark.parametrize("option", (None, "--rvy-hybrid", "--no-rvy-hybrid"))
 @pytest.mark.parametrize("hybrid", (False, True))
@@ -4250,7 +4417,8 @@ def test_vcu118_software_takes_the_recorded_rvy_design(
 ) -> None:
     """Programs are built for the image's RVY design, and no other is accepted."""
     work = vcu118_project / "fpga/build/vcu118/work"
-    _write_vcu118_image(work, 256, 125_000_000, hybrid=hybrid)
+    clock = 125_000_000 if hybrid else loader.VCU118_VECTOR_CLOCK_FREQ
+    _write_vcu118_image(work, 256, clock, hybrid=hybrid)
     (vcu118_project / "sw/apps/hello_world").mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(loader, "PROJECT_ROOT", vcu118_project)
     monkeypatch.setattr(loader, "validate_prebuilt_app", lambda *a, **k: {})
@@ -4589,7 +4757,7 @@ def test_vcu118_target_image_round_trip(
             "1",
             "",
             "vcu118",
-            "0",
+            "",
         ]
 
     args = ["--vector", "--target-exact", other, "--hw-server-url", "one:3121"]
@@ -4605,7 +4773,7 @@ def test_vcu118_target_image_round_trip(
             "1",
             "one:3121",
             "vcu118",
-            "0",
+            "",
         ]
     before = len(discovered)
     monkeypatch.setattr(

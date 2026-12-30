@@ -982,10 +982,12 @@ jobs:
               fetch_provider_direct data_mem_response_mux directed_traps
           - name: Vector unit benches
             lint: false
-            timeout_minutes: 30
+            timeout_minutes: 40
             tests: >-
-              vec_head_mmu_rvy_v128 vec_head_mmu_rvy_v256 vec_head_mmu_v256
-              vec_head_controls_v256 vec_unit_offhead_v256
+              vec_head_mmu_rvy_v128 vec_head_mmu_rvy_v256
+              vec_head_mmu_rvy_v512 vec_head_mmu_rvy_stride_span_v128
+              vec_head_mmu_rvy_stride_span_v256 vec_head_mmu_rvy_stride_span_v512
+              vec_head_mmu_v256 vec_head_controls_v256 vec_unit_offhead_v256
               vec_unit_memorder_v256
     env:
       FROST_SKIP_SUBMODULE_INIT: "1"
@@ -1067,10 +1069,12 @@ jobs:
               fetch_provider_direct data_mem_response_mux directed_traps
           - name: Vector unit benches
             lint: false
-            timeout_minutes: 45
+            timeout_minutes: 55
             tests: >-
-              vec_head_mmu_rvy_v128 vec_head_mmu_rvy_v256 vec_head_mmu_v256
-              vec_head_controls_v256 vec_unit_offhead_v256
+              vec_head_mmu_rvy_v128 vec_head_mmu_rvy_v256
+              vec_head_mmu_rvy_v512 vec_head_mmu_rvy_stride_span_v128
+              vec_head_mmu_rvy_stride_span_v256 vec_head_mmu_rvy_stride_span_v512
+              vec_head_mmu_v256 vec_head_controls_v256 vec_unit_offhead_v256
               vec_unit_memorder_v256 cpu_top_vec_capability_traps
     env:
       FROST_SKIP_SUBMODULE_INIT: "1"
@@ -3025,6 +3029,32 @@ jobs:
             pytest_filter: >-
               test_formal[coherence_l1d_coh_l1d_multi_prefetch_cover]
               or test_formal[coherence_l1d_coh_l1d_stream_free_bmc]
+          - shard: Load and store queues 2
+            memory_index: 25
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 360
+            pytest_filter: >-
+              (
+              test_formal[load_queue_amo_
+              or test_formal[lq_
+              or test_formal[mmio_
+              or test_formal[sc_head_query_bmc]
+              or test_formal[sq_
+              or test_formal[store_completion_
+              or test_formal[store_queue_
+              or test_formal[store_wbuf_claim_
+              or test_formal[store_wbuf_cover]
+              or test_formal[store_wbuf_exclusion_
+              or test_formal[store_wbuf_scan_
+              or test_formal[tomasulo_wbuf_bmc]
+              or test_formal[tomasulo_wbuf_cover]
+              or test_formal[tomasulo_wbuf_drain_bmc]
+              or test_formal[tomasulo_wbuf_fill_
+              or test_formal[tomasulo_wbuf_wbuf_cover]
+              or test_formal[tomasulo_wbuf_wbuf_cover_
+              or test_lq_port1_amo_mutations
+              ) and not ((rvy and not lq_l0_store_update) or lq_parked_fault)
           - shard: Coherence L1D 7
             memory_index: 6
             workers: 2
@@ -3159,32 +3189,6 @@ jobs:
               or test_formal[coherence_home_coh_home_control4_
               or test_formal[coherence_store_boundary_bmc_intervening_same_flow]
               or test_formal[coherence_store_home_bmc_free_pressure_hi]
-          - shard: Load and store queues 2
-            memory_index: 25
-            workers: 2
-            budget_convention: measured
-            timeout_minutes: 360
-            pytest_filter: >-
-              (
-              test_formal[load_queue_amo_
-              or test_formal[lq_
-              or test_formal[mmio_
-              or test_formal[sc_head_query_bmc]
-              or test_formal[sq_
-              or test_formal[store_completion_
-              or test_formal[store_queue_
-              or test_formal[store_wbuf_claim_
-              or test_formal[store_wbuf_cover]
-              or test_formal[store_wbuf_exclusion_
-              or test_formal[store_wbuf_scan_
-              or test_formal[tomasulo_wbuf_bmc]
-              or test_formal[tomasulo_wbuf_cover]
-              or test_formal[tomasulo_wbuf_drain_bmc]
-              or test_formal[tomasulo_wbuf_fill_
-              or test_formal[tomasulo_wbuf_wbuf_cover]
-              or test_formal[tomasulo_wbuf_wbuf_cover_
-              or test_lq_port1_amo_mutations
-              ) and not (rvy or lq_parked_fault)
           - shard: Coherence system serial 6
             memory_index: 55
             workers: 2
@@ -3198,14 +3202,6 @@ jobs:
               or test_formal[coherent_cpu_coh_lq_cut_prove]
               or test_formal[coherent_hart_cache_production_bmc_bits1]
               or test_formal[rs_payload_twin_bmc_cdb_2]
-          - shard: RVY capability core
-            memory_index: 84
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 345
-            pytest_filter: >-
-              (rvy or ycap or read_cap_capture or cache_tag_merge or bram_window_tags or axi_master_tags or lq_parked_fault or mem_auth_boundary or tag_controller or reorder_buffer_csr_head)
-              and not (tag_controller or hybrid or ((coherence_ or cache_tag_merge or bram_window_tags or axi_master_tags or mmu_rvy or lq_parked_fault or mem_auth_boundary or sq_forwarding_unit_rvy or rvy_tag_table_pma) and not test_rvy_cap_mutation))
           - shard: Coherence L1D serial 13
             memory_index: 46
             workers: 2
@@ -3292,13 +3288,6 @@ jobs:
               or test_formal[vec_scalar_
               or test_formal[rs_payload_twin_bmc_operands]
               or test_formal[vec_crypto_bypass_v256_interior_cover]
-          - shard: RVY tag controller
-            memory_index: 81
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 335
-            pytest_filter: >-
-              tag_controller
           - shard: Coherence L1D serial 5
             memory_index: 38
             workers: 2
@@ -3329,6 +3318,14 @@ jobs:
               or test_formal[coherence_grant_timing_pair_alt_w1_
               or test_formal[coherence_store_boundary_bmc_four_8rec]
               or test_formal[coherence_store_boundary_bmc_four_value_2_w2]
+          - shard: RVY capability core
+            memory_index: 84
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 345
+            pytest_filter: >-
+              (rvy or ycap or read_cap_capture or cache_tag_merge or bram_window_tags or axi_master_tags or lq_parked_fault or mem_auth_boundary or tag_controller or reorder_buffer_csr_head)
+              and not (tag_controller or hybrid or immu_page_offset or ((coherence_ or cache_tag_merge or bram_window_tags or axi_master_tags or mmu_rvy or lq_parked_fault or mem_auth_boundary or sq_forwarding_unit_rvy or rvy_tag_table_pma) and not test_rvy_cap_mutation))
           - shard: Coherence system serial 15
             memory_index: 64
             workers: 3
@@ -3810,13 +3807,20 @@ jobs:
               (rvy or coh_home_line64 or ycap or read_cap_capture or cache_tag_merge or bram_window_tags or axi_master_tags or lq_parked_fault or mem_auth_boundary)
               and (coherence_ or cache_tag_merge or bram_window_tags or axi_master_tags or mmu_rvy or lq_parked_fault or mem_auth_boundary or sq_forwarding_unit_rvy or rvy_tag_table_pma)
               and not test_rvy_cap_mutation
+          - shard: RVY tag controller
+            memory_index: 81
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 95
+            pytest_filter: >-
+              tag_controller
           - shard: RVY Zyhybrid
             memory_index: 83
             workers: 1
             budget_convention: measured
-            timeout_minutes: 170
+            timeout_minutes: 125
             pytest_filter: >-
-              (rvy and hybrid) or pointer_masking_hybrid
+              ((rvy and hybrid) or pointer_masking_hybrid) and not lq_l0_store_update
           - shard: Vector FP 512
             memory_index: 80
             workers: 2
@@ -3917,11 +3921,23 @@ jobs:
             python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json
           from pathlib import Path
-          tasks = json.loads(Path("formal-queue.json").read_text())["tasks"]
+          queue = json.loads(Path("formal-queue.json").read_text())
+          tasks = queue["tasks"]
           if not tasks or any(task["outcome"] not in ("passed", "skipped") for task in tasks):
               raise SystemExit("Missing or unsuccessful formal queue results")
           fresh = any(task["outcome"] == "passed" for task in tasks)
           print("fresh=" + str(fresh).lower())
+          ric3_not_run = queue.get("ric3_not_run", [])
+          if ric3_not_run:
+              import os
+              note = (
+                  f"Not run ({len(ric3_not_run)} task(s), requires rIC3 through "
+                  f"sby's AIGER path, not installed in the project image): "
+                  f"{', '.join(ric3_not_run)}"
+              )
+              print(note, file=__import__("sys").stderr)
+              with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as fh:
+                  fh.write(f"\n{note}\n")
           PY
           fi
           python3 tests/ci_reuse.py summary --report "$FROST_REUSE_REPORT" \

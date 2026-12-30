@@ -792,6 +792,7 @@ async def check_program_entry(dut: Any, clock: Any | None = None) -> None:
     cpu = platform.cpu.hart.cpu_inst if hasattr(platform, "soc") else platform.cpu_inst
     reset = cpu.rst_self
     retired = cpu.instruction_retired_count
+    priv = cpu.csr_priv
     valid, pc = cpu.dbg_rob_commit_reg_valid, cpu.dbg_rob_commit_reg_pc
     valid2, pc2 = cpu.dbg_rob_commit_2_reg_valid, cpu.dbg_rob_commit_2_reg_pc
     edge = RisingEdge(cpu_clock(dut) if clock is None else clock)
@@ -800,9 +801,11 @@ async def check_program_entry(dut: Any, clock: Any | None = None) -> None:
         await edge
         if reset.value:
             seen = False
-        elif retired.value:
-            # These mirrors and the count refer to the same registered
-            # commit. Invalid slots can hold the reset PC indefinitely.
+        elif retired.value and int(priv.value) == 3:
+            # Both valid registered commit slots share csr_priv. A trap or
+            # privilege return that changes csr_priv sets flush_all on the
+            # same edge and masks both valid bits. Count a zero PC only in a
+            # valid slot.
             if valid.value and int(pc.value) == 0:
                 assert not seen, "program restarted without reset (PC 0, slot 1)"
                 seen = True
@@ -3533,10 +3536,9 @@ def uart_failure_texts() -> tuple[str, ...]:
 def expected_console() -> list[str] | None:
     """Return the lines of FROST_EXPECTED_CONSOLE, or None when it is unset.
 
-    A lane whose program's verdict on FROST rests on a ruling sets it (a path
-    from the top of the checkout): the run then ends at either marker and
-    passes only when its console, from the file's first line to the marker,
-    equals the file. Unset for every other lane.
+    Default builds compare each boot's UART output from its banner through the
+    first verdict against the selected reference. Builds with nonempty custom
+    firmware flags use the program's verdict.
     """
     name = os.environ.get("FROST_EXPECTED_CONSOLE", "")
     if not name:

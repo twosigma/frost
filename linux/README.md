@@ -92,7 +92,9 @@ engine disabled as well. A vector element or segment field reaches the
 firmware's emulation only if it is misaligned in uncached memory: low BRAM,
 a device window, or a page that maps one of them. The firmware of the
 Zyhybrid design (`opensbi_build.py --rvy-hybrid`, which
-[`sw/uboot`](../sw/uboot/Makefile) passes unless `RVY_HYBRID=0`) also applies
+[`sw/uboot`](../sw/uboot/Makefile) passes unless `RVY_HYBRID=0`, and the
+`linux_boot` and `opensbi_smoke` builds with `FROST_LINUX_RVY_HYBRID=1`) also
+applies
 [opensbi_frost_rvy_hybrid.patch](opensbi_frost_rvy_hybrid.patch): with
 `menvcfg.Y` set, such a trap from S-mode or U-mode goes to S-mode instead of
 being emulated, because the program's capabilities limit the access and the
@@ -224,10 +226,11 @@ The free-running `mtime` counter advances by one per SoC `i_clk` tick at the
 default `SIM_TIMER_SPEEDUP=1`. Simulation builds can increase the increment
 with that parameter. In the supplied Linux configurations the CPU and SoC
 run at the same rate. The packer derives the DTB timer and peripheral clocks
-from the selected board and scalar or vector build. Use `--clk` or
-`FPGA_CPU_CLK_FREQ` for an explicit clock. VCU118 accepts only the clock for
-the selected build. The loader accepts `FROST_CPU_CLK_HZ` for X3 builds with
-a different CPU frequency. The UART's `clock-frequency` supplies the 8250
+from the selected board, design and scalar or vector build: by default the
+clock `build.py` takes for it. Use `--clk` or `FPGA_CPU_CLK_FREQ` for an
+explicit clock. VCU118 accepts only a clock `build.py` can give that build. The
+loader accepts `FROST_CPU_CLK_HZ` for X3 builds with a different CPU
+frequency. The UART's `clock-frequency` supplies the 8250
 driver's divisor calculation. DLL and DLM store and return the programmed
 divisor bytes. The transmitter and receiver operate at 115200 baud regardless
 of those values.
@@ -243,10 +246,10 @@ is the supervisor component of RVA23S64's Sha aggregate. H and
 Sha are not advertised. See the [state-enable CSR masks](../hw/rtl/cpu_and_mem/cpu/README.md#state-enable-csrs).
 
 Default scalar configurations advertise `Zfbfmin` in both `riscv,isa` and
-`riscv,isa-extensions`. The X3 device tree and the opt-in VCU118 vector device
-tree (100 MHz CPU and timebase, selected by `--vector` on
-`frost_boot_image.py` and `load_software.py`, and
-`boards/vcu118/dts/frost_vcu118_vector.dts`) advertise V with Zvbb, Zvbc,
+`riscv,isa-extensions`. The X3 device tree and the VCU118 vector device tree
+(the loader's default, selected by `--vector` on `frost_boot_image.py` and
+`load_software.py`; `boards/vcu118/dts/frost_vcu118_vector.dts` is the one of
+the design without RVY, 100 MHz CPU and timebase) advertise V with Zvbb, Zvbc,
 Zvdot4a8i, Zve32f, Zve32x, Zve64d, Zve64f, Zve64x, Zvfbfmin, Zvfbfwma, Zvfh,
 Zvfhmin, Zvkb, Zvkg, Zvkn, Zvknc, Zvkned, Zvkng, Zvknha, Zvknhb, Zvkt, `zvqdotq`,
 and the `Zvl*b` length guarantees up to the build's `VLEN`. The vector trees
@@ -283,11 +286,17 @@ as `gcm_base(ctr-aes-lib,ghash-lib)` through `tcrypt mode=35`),
 [`crypto_selftest.py`](crypto_selftest.py) checks the expected `/proc/crypto`
 self-test set for the running kernel release (supporting both Linux 6.12's
 `arch/riscv/crypto` modules and Linux 7.3's `lib/crypto` drivers). Without
-`--vector` the VCU118 device tree describes the scalar configuration. For the
-RVY hybrid design, `--rvy-hybrid` adds its extensions, and the memory must end
-below the capability tag table; `load_software.py` does both by default. With
-`--dtb`, `--rvy-hybrid` requires a tree that names `y` and `zyhybrid`; without
-it the tree may name neither.
+`--vector` the packer's VCU118 device tree describes the scalar configuration.
+For the RVY hybrid design, `--rvy-hybrid` adds its extensions, and the memory
+must end below the capability tag table. `load_software.py` takes the design
+from the programmed image's record; without one it takes the hybrid design with
+the vector unit, at 125 MHz, and `--no-rvy-hybrid --vector` selects the vector
+build without RVY, at 100 MHz.
+
+With `--dtb`, `--rvy-hybrid` requires a tree that names `y` and `zyhybrid`, and
+`--rvy-purecap` (the purecap-only design, for which the packer writes no tree)
+one that names `y` without `zyhybrid`; both hold the memory below the table.
+Without either the tree may name neither.
 
 The draft `Zvdot4a8i` extension (formerly `Zvqdotq`) defines the packed byte dot
 products. Its `vdot4a*` mnemonics share the earlier `vqdot*` encodings.

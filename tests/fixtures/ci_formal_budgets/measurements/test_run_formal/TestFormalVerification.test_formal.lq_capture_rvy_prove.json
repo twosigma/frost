@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_capture_rvy_prove]": {
+    "seconds": 18.041,
+    "source": "local-rvy-lq-capture"
+  }
+}

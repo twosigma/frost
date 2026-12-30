@@ -19,6 +19,10 @@ from typing import Any
 import cocotb
 from cocotb.triggers import Timer
 
+from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_interface import (
+    unpack_cdb_broadcast,
+)
+
 from .test_tomasulo_wrapper import (
     setup_test,
     make_store_req,
@@ -172,7 +176,7 @@ async def test_successful_uncached_sc_waits_for_write_response(dut: Any) -> None
 
 @cocotb.test()
 async def test_store_response_contends_with_staged_load(dut: Any) -> None:
-    """A store B response owns MEM before a simultaneous cached-load result."""
+    """A store reply delays both the load broadcast and its MEM_RS wakeup."""
     dut_if, _ = await setup_test(dut)
     dut_if.set_fu_ready(RS_MEM, True)
     st = await dut_if.dispatch(make_store_req(pc=0x100))
@@ -199,18 +203,32 @@ async def test_store_response_contends_with_staged_load(dut: Any) -> None:
     dut_if.clear_lq_mem_response()
     dut_if.clear_sq_mem_write_done()
     broadcasts = []
+    wakeups: list[int] = []
     collisions = 0
     for _ in range(25):
         await Timer(1, unit="ns")
         store_result = int(dut.uncached_store_complete.value)
         store_valid = store_result >> (len(dut.uncached_store_complete) - 1)
+        # Observe the two lanes the station actually consumes. On the
+        # collision edge the load must stay parked. It can take the other
+        # lane when the store reply reaches the registered result bus.
+        lanes = [
+            unpack_cdb_broadcast(int(signal.value))
+            for signal in (dut.mem_rs_cdb_0, dut.mem_rs_cdb_1)
+        ]
         if store_valid and int(dut.lq_fu_complete_staged.value):
             collisions += 1
             assert not int(dut.mem_rs_early_load_injected.value)
             assert not int(dut.lq_result_accepted.value)
+            assert not any(lane.valid and lane.tag == ld for lane in lanes)
+        if int(dut.mem_rs_early_load_injected.value):
+            wakeups.extend(
+                lane.value for lane in lanes if lane.valid and lane.tag == ld
+            )
         cdb = dut_if.read_cdb_output()
         if cdb.valid:
             broadcasts.append((cdb.tag, cdb.value))
         await dut_if.step()
     assert collisions, "Test did not overlap the two completion sources"
+    assert wakeups == [0x5A]
     assert broadcasts == [(st, 0), (ld, 0x5A)]

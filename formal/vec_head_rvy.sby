@@ -98,31 +98,31 @@ script free_undefined.ys
 prep -top vec_head_mmu
 run_hold: memory_map -keepdc
 # RVY: each task's assert and cover counts after its script.
-prove: select -assert-count 96 t:$check r:FLAVOR=assert %i
+prove: select -assert-count 98 t:$check r:FLAVOR=assert %i
 prove: select -assert-count 0 t:$check r:FLAVOR=cover %i
-prove_v256: select -assert-count 96 t:$check r:FLAVOR=assert %i
+prove_v256: select -assert-count 98 t:$check r:FLAVOR=assert %i
 prove_v256: select -assert-count 0 t:$check r:FLAVOR=cover %i
-prove_v512: select -assert-count 96 t:$check r:FLAVOR=assert %i
+prove_v512: select -assert-count 98 t:$check r:FLAVOR=assert %i
 prove_v512: select -assert-count 0 t:$check r:FLAVOR=cover %i
-cover: select -assert-count 96 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 98 t:$check r:FLAVOR=assert %i
 cover: select -assert-count 9 t:$check r:FLAVOR=cover %i
-tile_cover: select -assert-count 96 t:$check r:FLAVOR=assert %i
+tile_cover: select -assert-count 98 t:$check r:FLAVOR=assert %i
 tile_cover: select -assert-count 5 t:$check r:FLAVOR=cover %i
-translated_cover: select -assert-count 96 t:$check r:FLAVOR=assert %i
+translated_cover: select -assert-count 98 t:$check r:FLAVOR=assert %i
 translated_cover: select -assert-count 3 t:$check r:FLAVOR=cover %i
-fault_cover: select -assert-count 96 t:$check r:FLAVOR=assert %i
+fault_cover: select -assert-count 98 t:$check r:FLAVOR=assert %i
 fault_cover: select -assert-count 2 t:$check r:FLAVOR=cover %i
-hybrid_prove: select -assert-count 98 t:$check r:FLAVOR=assert %i
+hybrid_prove: select -assert-count 100 t:$check r:FLAVOR=assert %i
 hybrid_prove: select -assert-count 0 t:$check r:FLAVOR=cover %i
-hybrid_prove_v256: select -assert-count 98 t:$check r:FLAVOR=assert %i
+hybrid_prove_v256: select -assert-count 100 t:$check r:FLAVOR=assert %i
 hybrid_prove_v256: select -assert-count 0 t:$check r:FLAVOR=cover %i
-hybrid_prove_v512: select -assert-count 98 t:$check r:FLAVOR=assert %i
+hybrid_prove_v512: select -assert-count 100 t:$check r:FLAVOR=assert %i
 hybrid_prove_v512: select -assert-count 0 t:$check r:FLAVOR=cover %i
-hybrid_cover: select -assert-count 98 t:$check r:FLAVOR=assert %i
+hybrid_cover: select -assert-count 100 t:$check r:FLAVOR=assert %i
 hybrid_cover: select -assert-count 9 t:$check r:FLAVOR=cover %i
-hybrid_translated_cover: select -assert-count 98 t:$check r:FLAVOR=assert %i
+hybrid_translated_cover: select -assert-count 100 t:$check r:FLAVOR=assert %i
 hybrid_translated_cover: select -assert-count 3 t:$check r:FLAVOR=cover %i
-hybrid_fault_cover: select -assert-count 98 t:$check r:FLAVOR=assert %i
+hybrid_fault_cover: select -assert-count 100 t:$check r:FLAVOR=assert %i
 hybrid_fault_cover: select -assert-count 6 t:$check r:FLAVOR=cover %i
 run_hold_prove: select -assert-count 40 t:$check r:FLAVOR=assert %i
 run_hold_prove: select -assert-count 0 t:$check r:FLAVOR=cover %i

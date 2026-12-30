@@ -1237,9 +1237,11 @@ With RVY enabled, `directed_traps` resets the core as a register write or jump
 retires and checks the restored register tags and PCC. It checks that a
 refused instruction fetch cannot select an atomic, a jump or the paired
 copy/load path, and that SC.Y, SC.D and LR.D with the reserved base x0 trap
-with no atomic flags at the ROB head. A refused branch or jump beside a
-permitted instruction must not add a branch-history entry or train fetch, also
-when a younger branch redirects before the fault retires. A loop ends in a
+with no atomic flags at the ROB head. A refused branch or jump must not add
+a branch-history entry or train fetch, including when a younger branch
+redirects before the fault retires. The test covers first-slot JAL and JALR
+and checks that a permitted branch still owns one entry and trains fetch
+beside a refused ADDI. A loop ends in a
 compressed jump just below the PCC's exclusive top. The test requires a
 predicted pair and checks that the second slot uses the in-bounds target at 16
 even though the sequential PC is 48.
@@ -2482,7 +2484,7 @@ neighbor and the signed old value. LWU provides an unsigned control.
 drains can await delayed completions. In every cycle it compares the beat
 sets and the veto for the load queue's exclusion check with its model. Its two
 merge-rate benchmarks keep next-cycle acknowledgements for comparable drain
-counts.
+counts. A stalled L1D exercises the ordinary store stream's drain deadline.
 `tomasulo_wrapper_wbuf` enables the post-commit buffer, deferred L0 store
 writes and probe-cycle launches. It checks load forwarding and retries
 with stale probe data, then holds a drain response across fences, atomics,
@@ -2730,7 +2732,7 @@ them by name with `./scripts/frost.py cocotb <target>`.
 | --- | --- |
 | `tomasulo_issue_default` | FP buffer entry and simultaneous refill with done repair off, both registered CDB lanes, and forwarding blocked under FP backpressure |
 | `tomasulo_issue_split` | A faulting LD retains its VA across FENCE tag reuse, and a load held by SC completion keeps its LQ look-ahead |
-| `rs_reserve_one` | Two-wide MEM dispatch with `DISPATCH_STATUS_RESERVE=1` reports full after the last pair and accepts one store after one row frees |
+| `rs_reserve_one` | Two-wide MEM dispatch with `DISPATCH_STATUS_RESERVE=1` reports full after the last pair and accepts one store after one row frees. In RVY builds the range check request stays with resident and bypassed src1 through a stall |
 
 By default, `frost` builds expose top-level ports and the internal signals in
 `hw/sim/frost_cocotb_visibility.vlt`, pass Verilator's `-fico-change-detect`
@@ -2836,7 +2838,7 @@ Unit Tests F runs `if_stage_btb_512`. Unit Tests I runs
 | `if_stage_halfword_key` | Runs the `if_stage` cases with `TAGE_HALFWORD_KEY=1`, where each halfword of a word has its own tagged entries. |
 | `if_stage_cold_return` | Runs the `if_stage` cases with `COLD_RETURN=1`, where the bench trains each jump with a recovery. Over 100 visits to one return, only the first needs a PD redirect. Each visit commits a correct return. Its fast-BTB counter stays weakly taken and the backing BTB gets no entry. An install keeps the counter of an entry that predicts taken and writes any other entry weakly taken. A return or JAL targeting another 4 GiB region gets no entry and removes the one at its index. The conflicting branch sits one fast-BTB table span away from the return PC. Promoted JAL installs write weakly taken, leave the backing BTB untouched, and push the RAS only for calls without marking them as returns. |
 | `if_stage_slot2_bimodal` | Runs the `if_stage` cases with `SLOT2_BIMODAL=1`. Slot 2's bimodal bit follows the counter of its own halfword while the window's other three counters predict the opposite, on the empty-queue bypass and from the queue. |
-| `pd_stage` | Checks spanning taken branches and fall-through overrides across address wrap. A held slot-2 backing prediction checks the target, refresh PC and return address for both predecessor sizes, with a plain jump as the no-push control. The entry clears `COLD_RETURN`, so no return without a BTB prediction redirects. Every combination of fast, tagged and bimodal predictions for a slot-2 branch gives the expected final direction and redirect, in both sizes and both offset signs. In this build the bimodal bit changes nothing. |
+| `pd_stage` | With RVY, moves the PCC upper bound one byte at a time across both slots at both instruction lengths. Checks spanning taken branches and fall-through overrides across address wrap. A held slot-2 backing prediction checks the target, refresh PC and return address for both predecessor sizes, with a plain jump as the no-push control. The entry clears `COLD_RETURN`, so no return without a BTB prediction redirects. Every combination of fast, tagged and bimodal predictions for a slot-2 branch gives the expected final direction and redirect, in both sizes and both offset signs. In this build the bimodal bit changes nothing. |
 | `pd_stage_cold_return` | Runs the `pd_stage` cases with `COLD_RETURN=1`. A return without a BTB prediction goes to the top of slot 1's stack snapshot from either slot, in both sizes and as a coroutine swap. An empty stack, a fast prediction, a backing entry of the other size, disabled jump predictions, a bubble and a fetch fault each block it. A stall holds the redirect until it is used once, and a flush withdraws it, also during the stall. |
 | `pd_stage_slot2_bimodal` | Runs the `pd_stage` cases with `SLOT2_BIMODAL=1`. A slot-2 branch without a tag hit or a taken fast prediction redirects to its target when its bimodal bit is set, and a tagged not-taken direction overrides the bit. A bubble, a fetch fault, another instruction or an older slot-1 redirect blocks it. A stall holds the redirect until it is used once, and a flush withdraws it, also during the stall. |
 
@@ -3566,16 +3568,27 @@ and a hart stop.
 A trap with `mtvec=0` can restart a program without a reset. The second
 execution could print the expected UART marker even if the first failed.
 The cocotb boot benches and the native runner check both retirement
-slots for a second execution of the instruction at PC zero. This is the
-BRAM entry point and the start of the low-memory jump stub for DDR.
-The check runs through verdict observation and starts over on reset.
-It adds no instructions to the program. Native checkpoints preserve the
-count even when taken during a capture with no stop marker.
+slots for a second machine-mode (`csr_priv == 3`) execution of the
+instruction at PC zero. This is the BRAM entry point and the start of
+the low-memory jump stub for DDR. The commit PCs are virtual, so
+filtering on machine mode allows translated supervisor code at virtual
+address zero (for example `rv64si/icache-alias`). Whenever a trap or
+privilege return changes `csr_priv`, the same rising edge sets
+`flush_all` and masks both registered commit-valid signals.
+`hw/sim/native/frost_native.vlt` exposes `cpu_ooo.csr_priv` for the
+native runner. The check runs through verdict observation and starts
+over on reset. It adds no instructions to the program. Native
+checkpoints preserve the count even when taken during a capture with no
+stop marker.
 
-No ordinary program is exempt. The startup smoke tests have their
-own harnesses and deliberately retire a jump to itself at zero. TestRIG
-supplies instructions directly. The check does not detect jumps into the
-middle of startup or a trap before the first boot instruction retires.
+No ordinary program is exempt. The startup smoke tests have their own
+harnesses and deliberately retire a jump to itself at zero. TestRIG
+supplies instructions directly. The guard ignores all supervisor- and
+user-mode retirements at virtual address zero. This includes genuine
+restarts, such as a delegated trap to `stvec=0` with translation
+disabled or an `mret` to `mepc=0` with MPP set to supervisor or user
+mode. It also does not detect jumps into the middle of startup or a trap
+before the first boot instruction retires.
 
 #### Random power-up state
 
@@ -9300,8 +9313,8 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The ten jobs run 630 benches, with 77 in A, 24 in B, 16 in C, 69 in D, 48 in E,
-121 in F, 93 in G, 132 in H, 48 in I and two in J. Hosted Clang CI run
+The ten jobs run 635 benches, with 77 in A, 24 in B, 16 in C, 69 in D, 48 in E,
+126 in F, 93 in G, 132 in H, 48 in I and two in J. Hosted Clang CI run
 [51719284497](https://github.com/twosigma/frost/actions/runs/51719284497)
 (`a4bb297f5`, three workers, full line/branch/cover-point/toggle coverage,
 random start) measured all 591 benches in Unit Tests A through I (589 passing;

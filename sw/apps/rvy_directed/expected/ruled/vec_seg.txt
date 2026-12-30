@@ -7,21 +7,16 @@ authority before it accesses any field of it.
 
 The specification does not say how much of a segment is performed when one of
 its fields fails the capability check, and the vector extension leaves a
-partly performed segment to the implementation. The reference model accesses
-the fields one by one, so the fields ahead of the failing one have been
-loaded or stored when the exception is taken, and
-expected/<profile>/vec_seg.console shows PASS for the eleven checks marked
-[FIELDS].
+partly performed segment to the implementation. On FROST nothing of the
+segment that fails is loaded or stored: a destination register keeps what it
+held, and memory keeps its data and its tag.
 
-On FROST nothing of the segment that fails is loaded or stored: a destination
-register keeps what it held, and memory keeps its data and its tag. Each
-[FIELDS] check must then report the first byte (or the value) the model has
-changed and FROST has not, and the program prints <<FAIL>>. FROST's whole
+The twelve FIELDS checks verify the expected register groups, the checked
+64-byte store regions, and the two field/tag checks for segment 1 of
+vsseg2e64.v. The reference model updates permitted fields in the refused
+segment, so these checks differ and the model prints FAIL. FROST's whole
 console under the ruling is expected/ruled/vec_seg.console; the lanes pass
-only when their console equals that file, not on the marker. For example:
-
-  FAIL: [FIELDS] vlseg3e16.v, segment 2 field 2 partly out: data got=0000000000000004 exp=0000000000000080
-  FAIL: [FIELDS] vsseg2e64.v: tag under segment 1 got=0000000000000001 exp=0000000000000000
+only when their console equals that file.
 
 Unchanged on FROST (must still pass): the cause, the trap value (the first
 byte of the first field that fails), mepc, vstart (the segment's index), the

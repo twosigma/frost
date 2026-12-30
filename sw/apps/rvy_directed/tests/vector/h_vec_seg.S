@@ -15,10 +15,10 @@
 // Segment loads and stores in integer pointer mode, where every field is
 // authorised by ddc.
 //
-// RULED (expected/ruled/h_vec_seg.txt): the checks marked [FIELDS] state
-// what the reference model does with the fields ahead of the failing one: it
-// has loaded or stored them. FROST checks a whole segment before it accesses
-// any field and leaves all of them alone.
+// RULED (expected/ruled/h_vec_seg.txt): FROST checks a whole segment before
+// accessing any field and leaves all of them alone. The checks marked
+// [FIELDS] compare every byte against that rule, including the untouched
+// fields of the refused segment and the tail behind it.
 #include "rvy_test.h"
 #include "vec.inc"
 
@@ -44,11 +44,9 @@
     vsetivli zero, 4, e32, m1, tu, mu
     DFAULT "vlseg2e32.v, segment 3 field 1 out", a7, CAUSE_CHERI_LOAD, 3, vlseg2e32.v v8, (s1)
     EXP_OLD
-    .irp    i, 0, 1, 2, 3
+    .irp    i, 0, 1, 2
     EXP_COPY 4 * \i, s1, 8 * \i, 4
-    .if     \i < 3
     EXP_COPY VLENB + 4 * \i, s1, 8 * \i + 4, 4
-    .endif
     .endr
     CHECK_GROUP "[FIELDS] vlseg2e32.v, segment 3 field 1 out: data", 2
     MKCAP   a7, VEC_DATA + 0x1000, 28
@@ -57,11 +55,9 @@
     vsetivli zero, 4, e32, m1, tu, mu
     DFAULT "vsseg2e32.v, segment 3 field 1 out", a7, CAUSE_CHERI_STORE, 3, vsseg2e32.v v16, (s4)
     EXP_OLD
-    .irp    i, 0, 1, 2, 3
+    .irp    i, 0, 1, 2
     EXP_COPY 8 * \i, s1, 0x40 + 4 * \i, 4
-    .if     \i < 3
     EXP_COPY 8 * \i + 4, s1, 0x40 + VLENB + 4 * \i, 4
-    .endif
     .endr
     CHECK_MEM "[FIELDS] vsseg2e32.v, segment 3 field 1 out: memory", s4, 0x40
     // The base x0: segment 0 is the first bytes of memory, outside ddc.

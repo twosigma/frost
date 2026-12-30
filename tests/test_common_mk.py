@@ -976,11 +976,30 @@ RVY_ARGS = ("FROST_RVY=1", "FROST_RVY_HYBRID=1")
         ((*RVY_ARGS, "FROST_RVY_EXTERNAL_TAGS=1"), ["0x40000000"], []),
         # A 2 GiB bank's default 1 GiB window lies below its table; the whole
         # bank does not.
-        ((*RVY_ARGS, "FROST_DDR_CAPACITY_LOG2_BYTES=31"), ["0x40000000"], []),
+        ((*RVY_ARGS, "FROST_DDR_CAPACITY_LOG2_BYTES=31"),)
+        + (["0x40000000"], ["0x40000000"]),
+        (
+            (
+                *RVY_ARGS,
+                "FROST_DDR_CAPACITY_LOG2_BYTES=31",
+                "FROST_SIM_DDR_BYTES=2147483648",
+            ),
+            ["0x40000000"],
+            ["0x7f000000"],
+        ),
         ((*RVY_ARGS, "FROST_SIM_DDR_BYTES=67108864"),) + (["0x4000000"], ["67108864"]),
         (("FROST_SIM_DDR_BYTES=67108864",), ["0x4000000"], ["67108864"]),
     ],
-    ids=["off", "hybrid", "purecap", "external-tags", "2g", "short-model", "off-model"],
+    ids=[
+        "off",
+        "hybrid",
+        "purecap",
+        "external-tags",
+        "2g",
+        "2g-model",
+        "short-model",
+        "off-model",
+    ],
 )
 def test_rvy_links_end_below_the_tag_table(
     args: tuple[str, ...], common: list[str], other: list[str]
@@ -994,6 +1013,32 @@ def test_rvy_links_end_below_the_tag_table(
         assert [int(v, 0) for v in bounds] == [int(v, 0) for v in other]
         bounds = _link_bounds("coremark_pro", *args)
         assert [int(v, 0) for v in bounds] == [int(v, 0) for v in other]
+
+
+@pytest.mark.parametrize("hybrid", ("", "0", "1", "2"))
+def test_purecap_assembly_names_the_hybrid_design(hybrid: str) -> None:
+    """FROST_PURECAP_HYBRID=1 defines the assembler symbol of the same name."""
+    command = ["make", "--no-print-directory"]
+    command += ["--eval", 'print-as: ; @echo "$(AS)"', "print-as"]
+    command += ["FROST_PURECAP=1", "FROST_RVY_LLVM=/none"]
+    if hybrid:
+        command.append(f"FROST_PURECAP_HYBRID={hybrid}")
+    result = subprocess.run(
+        command,
+        cwd=REPO_ROOT / "sw/apps/rv64_amo_test",
+        env=_clean_make_env(),
+        capture_output=True,
+        text=True,
+        timeout=TEST_PROCESS_TIMEOUT_S,
+    )
+    if hybrid == "2":
+        assert result.returncode != 0
+        assert "FROST_PURECAP_HYBRID must be 0 or 1" in result.stderr
+        return
+    assert result.returncode == 0, result.stdout + result.stderr
+    flags = result.stdout.split()
+    assert "-Wa,--defsym,FROST_PURECAP=1" in flags
+    assert ("-Wa,--defsym,FROST_PURECAP_HYBRID=1" in flags) == (hybrid == "1")
 
 
 def test_rvy_link_bound_on_the_whole_2g_bank() -> None:

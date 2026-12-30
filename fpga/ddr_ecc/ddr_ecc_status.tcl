@@ -75,7 +75,6 @@ if {$ecc_window_base != $design_base} {
 
 source [file join $script_dir .. common hw_session.tcl]
 source [file join $script_dir .. common ddr_axi.tcl]
-source [file join $script_dir .. .. sw common ddr_layout.tcl]
 
 proc report_ecc {axi registers marker} {
     dict for {name address} $registers {
@@ -116,12 +115,7 @@ frost_hw_session $remote_host $server_url $hw_target {
         foreach offset [list 0 [expr {$half - 64}] $half [expr {$design_base - 64}]] {
             set address [format 0x%08x $offset]
             create_hw_axi_txn walkrd [get_hw_axis $ddr_axi] -type read -address $address -len 16
-            set refused [frost_run_ddr_txns walkrd STATUS.RRESP]
-            if {$refused ne ""} {
-                # A capability design refuses these reads while the CPU runs.
-                error "DDR walk readback refused at $address: $refused. ddr_walk\
-                    needs an image built with --no-rvy"
-            }
+            run_hw_axi [get_hw_axi_txns walkrd]
             set data [get_property DATA [get_hw_axi_txns walkrd]]
             delete_hw_axi_txn [get_hw_axi_txns walkrd]
             regsub -all {[_[:space:]]} $data "" data

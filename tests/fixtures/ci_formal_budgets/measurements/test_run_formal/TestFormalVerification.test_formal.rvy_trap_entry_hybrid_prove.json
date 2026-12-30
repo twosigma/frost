@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rvy_trap_entry_hybrid_prove]": {
+    "seconds": 0.97,
+    "source": "local-rvy-trap-entry"
+  }
+}

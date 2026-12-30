@@ -154,7 +154,9 @@ moves into stage 2 and its slot frees; the functional unit sees it on
 the packet for an extra cycle while the shim forms the new address.
 During that cycle the port cannot refill or wake any local or external
 consumer. The other port remains independent. Ordinary integer operations
-and YMV need no preparation.
+and YMV need no preparation. INT_RS stores the need for that extra cycle
+in each row at dispatch. Both ports select it alongside the opcode so
+the decision to wake a consumer does not wait for opcode decode.
 
 `o_issue_staged` (`o_issue_2_staged` on port 1) means a packet is present
 and has finished any preparation. The station asserts `o_issue.valid`
@@ -174,6 +176,14 @@ values captured when it issued. A few registers keep the issue-only load:
 and the copies of the stage-2 ROB tag used by the branch side RAM and by
 `o_branch_predicate_tag`.
 
+In capability builds MEM_RS registers `o_mem_bounds_pending` with src1,
+including on a bypass from either CDB or ALU lane. It is set for tagged,
+unsealed, well-formed authorities with finite bounds. It follows the
+same hold and refill as the operand. The wrapper uses it to decide
+whether to wait for the range comparison. Hybrid integer mode uses
+the DDC decision instead. This output requires indexed repair without
+forward wakeup or primary effective operand capture.
+
 The contract for readers: every stage-2 payload output other than
 `o_issue_is_jalr` (and `o_issue.op` on the station built with
 `DIVIDE_ISSUE_GATE`) may change in any cycle in which stage 2 holds no
@@ -185,7 +195,18 @@ For indexed operand repair, the Xilinx implementation prepares resident,
 CDB and pending-delivery priority before applying the two ROB repair-valid
 inputs in the final write-select LUTs. Deferred CDB delivery still takes
 priority, followed by resident CDB, resident repair and dispatch writes.
-The generic write selection and the operand capture cycle are unchanged.
+In a capability build with free-entry broadcast, the two dispatch masks
+already exclude occupied entries. Both possible slot 2 targets are
+checked for space before slot 1 intent arrives. Only pending delivery
+can override a prefill. For the first two operands, a free entry writes
+every cycle.
+In the capability builds of INT_RS, MUL_RS and MEM_RS, a waiting
+operand writes every cycle. Without a matching delivery the masked data
+bus writes zero, including a clear capability tag. Only a qualified
+delivery sets ready. An issue on the wakeup edge takes the forwarded
+value. An uncached store response still prevents an early load from
+overriding a live broadcast or repair. The payload register enable
+does not depend on that response. The operand capture cycle is unchanged.
 
 ### Progress under low-index reuse
 

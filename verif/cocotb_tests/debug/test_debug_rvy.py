@@ -34,9 +34,10 @@ entries, that Debug Mode entry saves ddc in dddc and DRET restores it, and
 that an entry from Integer Pointer Mode (a halt at reset) saves a dpc with P
 set.
 
-The program in memory does not matter and no memory access is made: every
-instruction the hart runs in Debug Mode is a CSR instruction or, in the
-hybrid build, a YMODESW.
+The main test expects startup to clear write permission on the program
+counter capability. Its program buffer uses CSR instructions and, in hybrid
+builds, YMODESW. The postexec test halts at reset and also runs an illegal
+instruction to check exception reporting.
 """
 
 from __future__ import annotations
@@ -180,12 +181,19 @@ if RVY:
         assert await dtm.read(DM_DATA3) == ROOT_META >> 32
         assert await dtm.read(DM_DATA10) & 1 == 1
         assert await dm.read_cap_gpr(S0) == (ADDR_A, ROOT_META, 1)
-        # A 128-bit read returns the same bits and no tag; smaller reads return
-        # the address. None of them changes the register.
+        # A 128-bit read returns the same bits and leaves data10 unchanged;
+        # smaller reads update only their own argument words. None changes the
+        # register.
         assert await dm.read_cap_gpr(S0, tagged=False) == (ADDR_A, ROOT_META, 0)
+        assert await dtm.read(DM_DATA10) & 1 == 1
         assert await dm.read_gpr(S0) == ADDR_A
-        assert await dtm.read(DM_DATA2) == 0 and await dtm.read(DM_DATA3) == 0
+        assert await dtm.read(DM_DATA2) == ROOT_META & 0xFFFF_FFFF
+        assert await dtm.read(DM_DATA3) == ROOT_META >> 32
+        assert await dtm.read(DM_DATA10) & 1 == 1
         assert await dm.read_gpr(S0, size=32) == ADDR_A & 0xFFFF_FFFF
+        assert await dtm.read(DM_DATA2) == ROOT_META & 0xFFFF_FFFF
+        assert await dtm.read(DM_DATA3) == ROOT_META >> 32
+        assert await dtm.read(DM_DATA10) & 1 == 1
         assert await dm.read_cap_gpr(S0) == (ADDR_A, ROOT_META, 1)
         # A strict subset of the root keeps its tag.
         await dm.write_cap_gpr(S0, ADDR_B, NO_ASR_META, 1)
@@ -432,19 +440,107 @@ if RVY:
                     f"write=1 aarsize={aarsize} s1"
                 )
 
-            # write=0, postexec=1 (aarsize 2, 3, and 4): a0 copies S0 into ddata
-            # in the narrowed/untagged view; progbuf reads that result into S1,
-            # then writes full capability from s2 into ddata.
+            # write=0 (aarsize 2, 3, and 4) with postexec=0 and read-only
+            # postexec=1: a0 updates only arg0 and leaves the other words intact.
             before_hi = 0x1122_3344
+            before_addr = (before_hi << 32) | 0x5566_7788
             narrow_addr = (before_hi << 32) | (ADDR_A & 0xFFFF_FFFF)
+            wrap_meta = (
+                (ROOT_META & ~((1 << 27) - 1))
+                | (1 << 26)
+                | (0x600 << 3)
+                | 2
+                | (1 << 14)
+            )
+            await dm.write_progbuf([csrr(S1, 0x7B4), INSN_EBREAK])
+            for postexec in (False, True):
+                for aarsize, exp_val in (
+                    (2, (narrow_addr, NO_ASR_META, 1)),
+                    (3, (ADDR_A, NO_ASR_META, 1)),
+                    (4, (ADDR_A, ROOT_META, 1)),
+                ):
+                    await dm.write_cap_gpr(S0, ADDR_A, ROOT_META, 1)
+                    await dm.write_gpr(S1, 0)
+                    await _set_ddata(dm, before_addr, NO_ASR_META, 1)
+                    cmd = (
+                        (aarsize << 20)
+                        | (int(postexec) << 18)
+                        | (1 << 17)
+                        | (GPR_REGNO_BASE + S0)
+                    )
+                    await dm.command(cmd)
+                    assert await _get_ddata(dm) == exp_val, (
+                        f"write=0 postexec={postexec} aarsize={aarsize} ddata"
+                    )
+                    if postexec:
+                        assert await dm.read_cap_gpr(S1) == exp_val, (
+                            f"write=0 postexec=1 aarsize={aarsize} s1"
+                        )
+            # A size-4 helper read supplies tag 0 and leaves data10 unchanged.
+            await dm.write_cap_gpr(S0, ADDR_A, ROOT_META, 1)
+            await _set_ddata(dm, before_addr, NO_ASR_META, 1)
+            assert await dm.read_cap_gpr(S0, tagged=False) == (ADDR_A, ROOT_META, 0)
+            assert await dm.dtm.read(DM_DATA10) & 1 == 1
+
+            # Composite recheck after a partial register read: malformed or
+            # above-root combinations keep data10=1 over DMI but offer tag 0.
+            for aarsize, init_addr, init_meta, reg_cap, exp_addr, exp_meta in (
+                (
+                    2,
+                    before_addr,
+                    MALFORMED_META,
+                    (ADDR_A, ROOT_META, 1),
+                    narrow_addr,
+                    MALFORMED_META,
+                ),
+                (
+                    4,
+                    before_addr,
+                    NO_ASR_META,
+                    (ADDR_A, MALFORMED_META, 0),
+                    ADDR_A,
+                    MALFORMED_META,
+                ),
+                (
+                    2,
+                    0xFFFF_FFFF_FFFF_3002,
+                    wrap_meta,
+                    (0x0000_0000_FFFF_F002, ROOT_META, 1),
+                    0xFFFF_FFFF_FFFF_F002,
+                    wrap_meta,
+                ),
+                (
+                    3,
+                    0x0000_0000_0000_3002,
+                    wrap_meta,
+                    (0xFFFF_FFFF_FFFF_F002, ROOT_META, 1),
+                    0xFFFF_FFFF_FFFF_F002,
+                    wrap_meta,
+                ),
+            ):
+                await dm.write_cap_gpr(S0, *reg_cap)
+                await dm.write_gpr(S1, 0)
+                await _set_ddata(dm, init_addr, init_meta, 1)
+                cmd = (aarsize << 20) | (1 << 18) | (1 << 17) | (GPR_REGNO_BASE + S0)
+                await dm.command(cmd)
+                assert await _get_ddata(dm) == (exp_addr, exp_meta, 1), (
+                    f"composite aarsize={aarsize} ddata"
+                )
+                assert await dm.read_cap_gpr(S1) == (exp_addr, exp_meta, 0), (
+                    f"composite aarsize={aarsize} s1"
+                )
+
+            # write=0, postexec=1 (aarsize 2, 3, and 4) with a program-buffer
+            # read and full capability write.
+            await dm.write_progbuf([csrr(S1, 0x7B4), csrw(0x7B4, s2), INSN_EBREAK])
             for aarsize, exp_s1 in (
-                (2, (narrow_addr, 0, 0)),
-                (3, (ADDR_A, 0, 0)),
-                (4, (ADDR_A, ROOT_META, 0)),
+                (2, (narrow_addr, NO_ASR_META, 1)),
+                (3, (ADDR_A, NO_ASR_META, 1)),
+                (4, (ADDR_A, ROOT_META, 1)),
             ):
                 await dm.write_cap_gpr(S0, ADDR_A, ROOT_META, 1)
                 await dm.write_gpr(S1, 0)
-                await _set_ddata(dm, (before_hi << 32) | 0x5566_7788, NO_ASR_META, 1)
+                await _set_ddata(dm, before_addr, NO_ASR_META, 1)
                 cmd = (aarsize << 20) | (1 << 18) | (1 << 17) | (GPR_REGNO_BASE + S0)
                 await dm.command(cmd)
                 assert await _get_ddata(dm) == (ADDR_B, NO_ASR_META, 1), (
@@ -488,14 +584,32 @@ if RVY:
             await dm.write_cap_gpr(S0, addr_auto, ROOT_META, 1)
             await dm.write_progbuf([csrr(S1, 0x7B4), csrw(0x7B4, s2), INSN_EBREAK])
             await dm.command(read_cmd)  # prime command_q
-            await _set_ddata(dm, 0, 0, 0)
+            await _set_ddata(dm, 0, NO_ASR_META, 1)
             await dm.dtm.write(DM_ABSTRACTAUTO, 1 << 16)
             await dm.dtm.write(DM_PROGBUF0, csrr(S1, 0x7B4))
             await dm.wait_command()
             await dm.dtm.write(DM_ABSTRACTAUTO, 0)
             assert await dm.cmderr() == 0
             assert await _get_ddata(dm) == (ADDR_B, NO_ASR_META, 1)
-            assert await dm.read_cap_gpr(S1) == (addr_auto, 0, 0)
+            assert await dm.read_cap_gpr(S1) == (addr_auto, NO_ASR_META, 1)
+
+            # Autoexec on progbuf0 with aarsize=4, write=1, postexec=1.
+            write4_cmd = (
+                (4 << 20) | (1 << 18) | (1 << 17) | (1 << 16) | (GPR_REGNO_BASE + S0)
+            )
+            await dm.write_progbuf([csrr(S1, 0x7B4), csrw(0x7B4, s2), INSN_EBREAK])
+            for init_tag in (1, 0):
+                await _set_ddata(dm, ADDR_A, ROOT_META, 1)
+                await dm.command(write4_cmd)  # prime command_q
+                await _set_ddata(dm, addr_auto, ROOT_META, init_tag)
+                await dm.dtm.write(DM_ABSTRACTAUTO, 1 << 16)
+                await dm.dtm.write(DM_PROGBUF0, csrr(S1, 0x7B4))
+                await dm.wait_command()
+                await dm.dtm.write(DM_ABSTRACTAUTO, 0)
+                assert await dm.cmderr() == 0
+                assert await _get_ddata(dm) == (ADDR_B, NO_ASR_META, 1)
+                assert await dm.read_cap_gpr(S0) == (addr_auto, ROOT_META, 0)
+                assert await dm.read_cap_gpr(S1) == (addr_auto, ROOT_META, init_tag)
         finally:
             await dm.dtm.write(DM_ABSTRACTAUTO, 0)
             await dm.write_cap_gpr(s2, *saved_s2)

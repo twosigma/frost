@@ -1,0 +1,44 @@
+[tasks]
+prove proof
+cover reach
+hybrid_prove proof hybrid
+hybrid_cover reach hybrid
+
+[options]
+proof: mode prove
+proof: depth 3
+reach: mode cover
+reach: depth 5
+
+[engines]
+smtbmc boolector
+
+[script]
+# Use the eight-entry memory station and compare every payload it loads.
+~hybrid: read_slang --top reservation_station -GDEPTH=8 -GONEHOT_INDEX_ISSUE=1 -GHAS_SRC3=0 -GDISPATCH_REPAIR_BYPASS=0 -GISSUE_REPAIR_BYPASS=0 -GALLOC_INDEXED_REPAIR=1 -GSPECULATIVE_DATA_WRITES=1 -GBROADCAST_FREE_SOURCE_VALUES=1 -GFORMAL_STANDALONE_ENV=0 -GTRUST_DISPATCH_VALID=1 -GB2B_WAKEUP=1 -GB2B_REGISTER_ADMISSION=1 -GB2B_EXTERNAL_LANES=1 --single-unit -DSYNTHESIS -DRVY_MEM_BOUNDS_PROOF -DFROST_RVY=1 riscv_pkg.sv rvy_cap_reference.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rs_issue2_selector.sv coherent_rs_capacity.sv coherent_rs_issue2_selector.sv coherent_rs_payload_store.sv reservation_station.sv
+hybrid: read_slang --top reservation_station -GDEPTH=8 -GONEHOT_INDEX_ISSUE=1 -GHAS_SRC3=0 -GDISPATCH_REPAIR_BYPASS=0 -GISSUE_REPAIR_BYPASS=0 -GALLOC_INDEXED_REPAIR=1 -GSPECULATIVE_DATA_WRITES=1 -GBROADCAST_FREE_SOURCE_VALUES=1 -GFORMAL_STANDALONE_ENV=0 -GTRUST_DISPATCH_VALID=1 -GB2B_WAKEUP=1 -GB2B_REGISTER_ADMISSION=1 -GB2B_EXTERNAL_LANES=1 --single-unit -DSYNTHESIS -DRVY_MEM_BOUNDS_PROOF -DFROST_RVY=1 -DFROST_RVY_HYBRID=1 riscv_pkg.sv rvy_cap_reference.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rs_issue2_selector.sv coherent_rs_capacity.sv coherent_rs_issue2_selector.sv coherent_rs_payload_store.sv reservation_station.sv
+hierarchy -top reservation_station
+script free_undefined.ys
+prep -top reservation_station -flatten
+select -assert-none t:$check r:FLAVOR=assume %i
+cover: select -assert-count 3 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 6 t:$check r:FLAVOR=cover %i
+hybrid_cover: select -assert-count 3 t:$check r:FLAVOR=assert %i
+hybrid_cover: select -assert-count 6 t:$check r:FLAVOR=cover %i
+hybrid_prove: select -assert-count 3 t:$check r:FLAVOR=assert %i
+hybrid_prove: select -assert-count 6 t:$check r:FLAVOR=cover %i
+prove: select -assert-count 3 t:$check r:FLAVOR=assert %i
+prove: select -assert-count 6 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+rvy_cap_reference.sv
+../hw/rtl/lib/ram/sdp_dist_ram.sv
+../hw/rtl/lib/ram/mwp_dist_ram.sv
+../hw/rtl/lib/ram/mwp_dist_ram_ohread.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/rs_issue2_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/coherent_rs_capacity.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/coherent_rs_issue2_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/coherent_rs_payload_store.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/reservation_station.sv
+free_undefined.ys

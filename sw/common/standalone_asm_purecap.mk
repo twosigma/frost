@@ -23,6 +23,11 @@
 # and no other capability: it derives every pointer from PCC (lly, or auipc
 # and yaddrw), and its memory image carries no tags.
 #
+# FROST_PURECAP_HYBRID=1, as in purecap.mk, builds for the Zyhybrid design,
+# which resets in integer pointer mode: the symbol FROST_PURECAP_HYBRID is
+# defined as well, so a source can enter capability pointer mode first under
+# ".ifdef FROST_PURECAP_HYBRID".
+#
 # Point FROST_RVY_LLVM at the compiler's install prefix. The ELF is converted
 # by GNU objcopy, as in purecap.mk.
 
@@ -47,6 +52,12 @@ ABI  := $(FROST_PURECAP_ABI)
 # lld does not relax capability code sequences.
 AS      := $(FROST_RVY_LLVM)/bin/clang --target=riscv64-unknown-elf -c -x assembler \
            -mno-relax -Wa,--defsym,FROST_PURECAP=1
+FROST_PURECAP_HYBRID ?= 0
+ifeq ($(FROST_PURECAP_HYBRID),1)
+AS      += -Wa,--defsym,FROST_PURECAP_HYBRID=1
+else ifneq ($(FROST_PURECAP_HYBRID),0)
+$(error FROST_PURECAP_HYBRID must be 0 or 1)
+endif
 LD      := $(FROST_RVY_LLVM)/bin/ld.lld
 OBJCOPY := $(FROST_PURECAP_OBJCOPY)
 OBJDUMP := $(FROST_RVY_LLVM)/bin/llvm-objdump

@@ -1,0 +1,5 @@
+{
+  "local-rvy-fetch-check": {
+    "description": "Successful serial pytest calls for the RVY partner fetch and history proofs and covers in the pinned frost image with four CPUs on 2026-12-30."
+  }
+}

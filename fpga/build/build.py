@@ -151,9 +151,10 @@ def require_board_gty_rx_eq(
     return require_gty_rx_eq(config, expected)
 
 
-# Opt-in VCU118 vector build (misa.V advertised, SLR1 vector pblock; default VLEN 256).
+# VCU118 vector build, the RVY default (misa.V advertised, SLR1 vector pblock;
+# default VLEN 256).
 VCU118_VECTOR_ROUTE_DIRECTIVE = "AggressiveExplore"
-# Vector length of the opt-in VCU118 vector build unless --vlen selects another.
+# Vector length of the VCU118 vector build unless --vlen selects another.
 VCU118_VECTOR_VLEN = 256
 VECTOR_VLENS = (128, 256, 512)
 
@@ -419,14 +420,13 @@ X3_FUNCTIONAL_ROUTE_DIRECTIVE = "RuntimeOptimized"
 CPU_CLOCK_DIV_CHOICES = (1, 2, 3, 4)
 
 # The VCU118 CPU clock is a setting of the board MMCM (vcu118_clock.sv, the
-# board top's CPU_CLK_HZ generic). The scalar build is rated at 200 MHz; a
-# design that does not close timing there (the RVY design) can be built for a
-# slower setting with --cpu-clock-hz. The choices (VCU118_CPU_CLOCK_HZ_CHOICES
-# in vcu118_metadata.py) are the MMCM settings at or below the rated clock other
-# than those of the vector build, whose clock is VCU118_VECTOR_CLOCK_FREQ. With
-# RVY the vector build can also take a slower setting
-# (VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES); without it that clock is fixed.
-# build.py exports a slower clock as FROST_VCU118_CPU_CLK_HZ, which
+# board top's CPU_CLK_HZ generic), selected with --cpu-clock-hz. The scalar
+# build is rated at 200 MHz and takes VCU118_CPU_CLOCK_HZ_CHOICES. The vector
+# build's clock is VCU118_VECTOR_CLOCK_FREQ, the only one it has without RVY;
+# with RVY it takes VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES, some of them faster
+# (both lists are in vcu118_metadata.py). The RVY design does not close timing
+# at the rated clocks, so its default clock is its own. build.py exports a
+# clock other than the build's rated one as FROST_VCU118_CPU_CLK_HZ, which
 # build_step.tcl passes to synthesis as CPU_CLK_HZ and vcu118_ddr_bd.tcl gives
 # the block design's CPU clock port; at the rated clock the variable is unset
 # and neither step changes. The netlist record keeps the clock, and a build that
@@ -838,13 +838,14 @@ def extract_timing_from_report(timing_rpt_path: Path) -> TimingSummary:
 
 
 # The program that initialises the BRAM (the boot ROM on vcu118, hello_world
-# on x3) is built for the design it runs on. An RVY design is purecap only:
-# its reset PCC and trap vectors are capabilities and an integer program
-# faults at its first jump, so it takes the purecap build (FROST_PURECAP=1,
-# sw/common/purecap.mk). A design without RVY has no capability instructions
-# and takes the integer build. A Zyhybrid design (--rvy-hybrid) leaves reset
-# in Integer Pointer Mode and runs the integer build, with the RV64Y
-# predecode images of its instruction memory (below).
+# on x3) is built for the design it runs on. A purecap-only design (--rvy
+# --no-rvy-hybrid) takes the purecap build (FROST_PURECAP=1,
+# sw/common/purecap.mk): its reset PCC and trap vectors are capabilities, and an
+# integer program faults at its first jump. A Zyhybrid design (--rvy-hybrid,
+# the RVY default) leaves reset in Integer Pointer Mode and runs the integer
+# build, with the RV64Y predecode images of its instruction memory (below). A
+# design without RVY has no capability instructions and takes the integer
+# build.
 BRAM_PROGRAM_BUILDS = ("integer", "purecap")
 # The RVY LLVM that builds purecap programs: FROST_RVY_LLVM names its install
 # prefix (sw/apps/compile_app.py).
@@ -877,8 +878,8 @@ def resolve_bram_program_build(
         design = "an RVY design (--rvy)" if rvy else "a design without RVY"
         raise ValueError(
             f"--bram-program {requested} does not match {design}, which runs "
-            f"{build} code only; an RVY bitstream takes the purecap program and "
-            "any other the integer program"
+            f"{build} code only; a purecap-only bitstream takes the purecap "
+            "program and any other the integer program"
         )
     checks = [
         ("FROST_RVY", rvy, "--rvy"),
@@ -4345,8 +4346,8 @@ Examples:
         choices=BRAM_PROGRAM_BUILDS,
         default=None,
         help="Build of the program that initialises the BRAM (bootrom on vcu118, "
-        "hello_world on x3). Default: purecap with --rvy, integer otherwise; the "
-        "other pairing is refused",
+        "hello_world on x3). Default: purecap with --rvy --no-rvy-hybrid, "
+        "integer otherwise; the other pairing is refused",
     )
     parser.add_argument(
         "--physopt-directive",

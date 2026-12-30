@@ -22,9 +22,14 @@ refused one (a segment as a whole), then the fault or the trim the model names.
 A tile load or store walks its elements line by line (models.zvvm_ref.TileWalk);
 vstart and the mask count them in that order, and a descriptor names their
 places in the register group.
+
+A case may bring a page table. The model then translates every byte it allows,
+and the bench follows both ends of each element to their frames. Instructions
+that run without a reset between them share the translations the head keeps.
 """
 
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from itertools import product
 import random
@@ -48,8 +53,10 @@ from models.zvvm_ref import (
 from utils.packed_structs import pack_struct, unpack_struct
 
 MASK64 = (1 << 64) - 1
+VPN_MASK = (1 << 27) - 1
 CAUSE_LOAD, CAUSE_STORE = 17, 18  # ExcCodeCheriLoadFault, ExcCodeCheriStoreFault
 ACCESS_LOAD, ACCESS_STORE = 5, 7  # load and store access faults
+PAGE_LOAD, PAGE_STORE = 13, 15  # load and store page faults
 PM_MODES = {0: 0, 7: 2, 16: 3}  # PMLEN: senvcfg.PMM
 DDR = 0x8000_0000
 LOW_RAM = 0x2_0000
@@ -105,6 +112,14 @@ def bounded(address: int, a: Authority) -> int | None:
 
 
 @dataclass(frozen=True)
+class Page:
+    """A leaf of the page table: its frame, and which of r, w, x, u and d are set."""
+
+    frame: int
+    rights: str = "rwd"
+
+
+@dataclass(frozen=True)
 class Case:
     """One instruction, its operands, its authority and its environment."""
 
@@ -128,6 +143,26 @@ class Case:
     pmlen: int = 0  # pointer masking, in Integer Pointer Mode only
     transpose: bool = False  # a tile whose lines hold elements `leading` apart
     leading: int = 0  # a tile's leading dimension in elements; 0: the natural one
+    pages: Mapping[int, Page] | None = None  # None: each page is its own frame
+    mxr: bool = False
+    sum: bool = False
+    user: bool = False  # the access has the rights of U-mode
+
+    def physical(self, va: int) -> int:
+        """Translate the address of a byte that may be accessed."""
+        if self.pages is None:
+            return va
+        return self.pages[va >> 12 & VPN_MASK].frame << 12 | va & 0xFFF
+
+    def mapped(self, va: int) -> bool:
+        """Say whether the page of an address allows the access."""
+        if self.pages is None:
+            return True
+        rights = self.pages[va >> 12 & VPN_MASK].rights
+        reachable = self.user or self.sum if "u" in rights else not self.user
+        if self.store:
+            return reachable and "w" in rights and "d" in rights
+        return reachable and ("r" in rights or (self.mxr and "x" in rights))
 
     def masked(self, va: int) -> int:
         """Apply the ignore transformation to one address."""
@@ -175,7 +210,10 @@ class Expected:
     trim: int | None = None
     refused_field: int = 0
     unmapped: bool = False  # the fault is an access fault
+    refused_page: bool = False  # the fault is a page fault
+    pages: set[int] = field(default_factory=set)  # those that may be looked up
     spans: int = 0  # descriptors of retired spans that run() saw
+    walks: list[int] = field(default_factory=list)  # the walks that run() saw
 
 
 def tile_elements(c: Case, vlen: int) -> list[tuple[int, int]]:
@@ -228,6 +266,17 @@ def model(c: Case, vlen: int) -> Expected:
                 out.fault = (i, parts[at][0] & MASK64)
                 out.refused_field = at
             break
+        ends = [va for part in parts for va in part]
+        out.pages |= {va >> 12 & VPN_MASK for va in ends}
+        beyond = next((va for va in ends if not c.mapped(va)), None)
+        if beyond is not None:
+            if c.form == "ff" and i > 0:
+                out.trim = i
+            else:
+                # The first byte on the page that refuses.
+                out.fault = (i, max(ends[0], beyond & ~0xFFF))
+                out.refused_page = True
+            break
         place = tile[i][0] if c.form == "tile" else i
         out.accesses += [(place, f, first) for f, (first, _) in enumerate(parts)]
     return out
@@ -253,8 +302,11 @@ def ddc_view(a: Authority) -> int:
     return value
 
 
-async def run(dut: Any, c: Case) -> Expected:
-    """Run one case and check every output that can reach memory."""
+async def run(dut: Any, c: Case, reset: bool = True) -> Expected:
+    """Run one case and check every output that can reach memory.
+
+    Without a reset it follows the last case, whose translations the head may use.
+    """
     vlen = len(dut.i_vrf_read_data)
     want = model(c, vlen)
     size = 1 << c.eew
@@ -274,7 +326,7 @@ async def run(dut: Any, c: Case) -> Expected:
     put(
         dut,
         clk=0,
-        rst=1,
+        rst=int(reset),
         head_tag=3,
         rob_empty=0,
         head_safe=1,
@@ -298,9 +350,9 @@ async def run(dut: Any, c: Case) -> Expected:
         rf_read_data=0,
         vrf_read_data=vregs[0],
         translate=int(c.translate),
-        eff_priv_u=0,
-        sum=0,
-        mxr=0,
+        eff_priv_u=int(c.user),
+        sum=int(c.sum),
+        mxr=int(c.mxr),
         pm_mode=PM_MODES[c.pmlen],
         tlb_invalidate=0,
         walk_req_ready=1,
@@ -323,15 +375,16 @@ async def run(dut: Any, c: Case) -> Expected:
             ),
             rvy_ddc_settling=0,
         )
-    await edge(dut)
-    await edge(dut)
-    put(dut, rst=0)
-    seen: list[tuple[int, int, int]] = []
-    # A span's descriptor lists a tile's elements by their register places.
-    order = want.accesses
-    allowed_pages = {first >> 12 & (1 << 27) - 1 for _, _, first in want.accesses} | {
-        first + size - 1 >> 12 & (1 << 27) - 1 for _, _, first in want.accesses
-    }
+    if reset:
+        await edge(dut)
+        await edge(dut)
+        put(dut, rst=0)
+    # Place, field and the physical addresses of the first and the last byte.
+    seen: list[tuple[int, int, int, int]] = []
+    order = [
+        (place, f, c.physical(first), c.physical(first + size - 1))
+        for place, f, first in want.accesses
+    ]
     vrf_address = 0
     walk = None
     vmu_done_at = beat_at = commit_at = None
@@ -340,6 +393,7 @@ async def run(dut: Any, c: Case) -> Expected:
     for cycle in range(60 * vlen):
         put(
             dut,
+            head_is_vmem=int(commit_at is None or cycle < commit_at),
             walk_resp_valid=0,
             vmu_done=0,
             unc_resp_valid=0,
@@ -353,18 +407,14 @@ async def run(dut: Any, c: Case) -> Expected:
         if c.invalidate and cycle % 11 == 7:
             walk = None
         if walk is not None and walk[0] == cycle:
+            leaf = Page(walk[1]) if c.pages is None else c.pages[walk[1]]
             put(
                 dut,
                 walk_resp_valid=1,
                 walk_resp=pack_struct(
                     PTW_RESP_FIELDS,
-                    {
-                        "vpn": walk[1],
-                        "ppn": walk[1],
-                        "perm_r": 1,
-                        "perm_w": 1,
-                        "perm_d": 1,
-                    },
+                    {"vpn": walk[1], "ppn": leaf.frame}
+                    | {f"perm_{right}": 1 for right in leaf.rights},
                 ),
             )
             walk = None
@@ -379,15 +429,19 @@ async def run(dut: Any, c: Case) -> Expected:
         await Timer(1, unit="ns")
         if int(dut.o_walk_req_valid.value) and not int(dut.i_tlb_invalidate.value):
             vpn = int(dut.o_walk_vpn.value)
-            assert vpn in allowed_pages, f"walk of page {vpn:#x} without a check: {c}"
+            assert vpn in want.pages, f"walk of page {vpn:#x} without a check: {c}"
             walk = (cycle + 2, vpn)
+            want.walks.append(vpn)
         if int(dut.o_vmt_range_valid.value) and c.form in (
             "unit",
             "whole",
             "mask",
             "tile",
         ):
-            assert want.fault is None, f"a refused span published its range: {c}"
+            # A span whose second page is refused performs what the first holds.
+            assert want.fault is None or (want.refused_page and want.accesses), (
+                f"a refused span published its range: {c}"
+            )
         if int(dut.o_desc_valid.value):
             assert int(dut.o_desc_is_store.value) == c.store
             assert int(dut.o_desc_eew_log2.value) == c.eew
@@ -402,31 +456,25 @@ async def run(dut: Any, c: Case) -> Expected:
             which = (int(dut.o_desc_vd_vs3.value) - 8) // regs_per_field
             if c.form == "whole":
                 which = 0
+            frames = [int(p.value) << 12 for p in (dut.o_desc_ppn0, dut.o_desc_ppn1)]
             for i in range(first, last + 1):
                 if not active >> i & 1:
                     continue
                 at = offset + (i - first) * step
-                ppn = int((dut.o_desc_ppn1 if at >> 12 else dut.o_desc_ppn0).value)
-                seen.append((i, which, ppn << 12 | at & 0xFFF))
+                low, high = (frames[b >> 12] | b & 0xFFF for b in (at, at + size - 1))
+                seen.append((i, which, low, high))
             if int(dut.o_desc_free_vmt_on_done.value):
                 want.spans += 1
-                order = sorted(want.accesses)
+                # It lists a tile's elements by their register places.
+                order.sort()
             else:
                 vmu_done_at = cycle + 2
         if int(dut.o_unc_req_valid.value):
             assert int(dut.o_unc_req_write.value) == c.store
             assert int(dut.o_unc_req_size.value) == c.eew
-            seen.append(
-                (
-                    want.accesses[len(seen)][0]
-                    if len(seen) < len(want.accesses)
-                    else -1,
-                    want.accesses[len(seen)][1]
-                    if len(seen) < len(want.accesses)
-                    else -1,
-                    int(dut.o_unc_req_addr.value),
-                )
-            )
+            place, which = order[len(seen)][:2] if len(seen) < len(order) else (-1, -1)
+            at = int(dut.o_unc_req_addr.value)
+            seen.append((place, which, at, at + size - 1))
             beat_at = cycle + 2
         assert seen == order[: len(seen)], (c, seen, want)
         packet = unpack_struct(FU_COMPLETE_FIELDS, int(dut.o_vhead_complete.value))
@@ -437,13 +485,15 @@ async def run(dut: Any, c: Case) -> Expected:
                 load, store = (
                     (ACCESS_LOAD, ACCESS_STORE)
                     if want.unmapped
+                    else (PAGE_LOAD, PAGE_STORE)
+                    if want.refused_page
                     else (CAUSE_LOAD, CAUSE_STORE)
                 )
                 assert packet["exc_cause"] == (store if c.store else load), (c, want)
                 assert packet["value"] == want.fault[1], (c, hex(packet["value"]), want)
                 assert int(dut.o_vmem_fault_vstart_valid.value)
                 assert int(dut.o_vmem_fault_vstart.value) == want.fault[0], (c, want)
-                assert seen == want.accesses, (c, seen, want)
+                assert seen == order, (c, seen, want)
                 refused_at = cycle
             else:
                 commit_at = cycle + 3
@@ -462,7 +512,20 @@ async def run(dut: Any, c: Case) -> Expected:
         await edge(dut)
     else:
         raise AssertionError(f"no completion: {c}")
+    if refused_at is not None:
+        # The trap empties the head.
+        put(dut, head_is_vmem=0, flush_all=1)
+        await edge(dut)
+        put(dut, flush_all=0)
+        await edge(dut)
     return want
+
+
+async def change_pages(dut: Any) -> None:
+    """Discard the translations between two instructions, as SFENCE.VMA does."""
+    put(dut, tlb_invalidate=1)
+    await edge(dut)
+    put(dut, tlb_invalidate=0)
 
 
 FORMS = ("unit", "whole", "mask", "strided", "indexed", "ff")
@@ -746,6 +809,79 @@ async def test_translation(dut: Any) -> None:
         c = Case(form, a, base=hole, eew=3, vl=2, vlmul=1, stride=16, translate=True)
         want = await run(dut, replace(c, indices=(0, 16)))
         assert want.fault == (0, hole)
+
+
+@cocotb.test(skip=not RVY)
+async def test_kept_translations(dut: Any) -> None:
+    """A translation kept for the next instruction keeps its frame and rights."""
+    vlen = len(dut.i_vrf_read_data)
+    low, high = DDR >> 12, (DDR >> 12) + 1
+    page = high << 12
+    span = Case(
+        "unit",
+        Authority(DDR + 0xF00, DDR + 0x1100),
+        base=page - 16,
+        eew=2,
+        vl=8,
+        vlmul=2,
+        translate=True,
+    )
+    shapes = [
+        span,
+        replace(span, prepare="drain"),
+        # An element on both pages, then some on the second alone.
+        replace(span, form="strided", base=page - 2, stride=4),
+        replace(span, form="indexed", base=page - 2, ieew=2, indices=(0, 4) * 4),
+        # Segments with a field on each page.
+        replace(span, form="strided", base=page - 4, nf=2, vl=3, vlmul=0),
+    ]
+    if matrix_profile(vlen).tile:
+        # A tile that is one span. One that runs by element starts with no page.
+        t = tile(vlen, TILES[1], page - 8)
+        whole = Authority(*extent(t, vlen))
+        shapes.append(replace(t, authority=whole, translate=True, prepare="drain"))
+    for shape, int_mode in product(shapes, (False, True) if RVY_HYBRID else (False,)):
+        shape = replace(shape, int_mode=int_mode)
+        # The second page may only be read.
+        load = replace(shape, pages={low: Page(0x83123), high: Page(0x84567, "r")})
+        want = await run(dut, load)
+        assert want.fault is None and want.walks == [low, high], (load, want)
+        want = await run(dut, load, reset=False)
+        assert want.fault is None and not want.walks, (load, want)
+        # A store uses the first page's translation again. The second refuses it.
+        want = await run(dut, replace(load, store=True), reset=False)
+        assert want.fault is not None and want.fault[1] == page, (load, want)
+        assert want.refused_page and want.walks[0] == high, (load, want)
+        # The trap has discarded both. Then the pages move, and both may be written.
+        want = await run(dut, load, reset=False)
+        assert want.fault is None and want.walks == [low, high], (load, want)
+        await change_pages(dut)
+        moved = replace(shape, pages={low: Page(0x85002), high: Page(0x86001)})
+        want = await run(dut, moved, reset=False)
+        assert want.fault is None and want.walks == [low, high], (moved, want)
+        want = await run(dut, replace(moved, store=True), reset=False)
+        assert want.fault is None and not want.walks, (moved, want)
+        # A change of the masking mode discards both. The ignored bits do not matter.
+        for pmlen in (7, 16, 0) if int_mode else ():
+            ignored = 0x55 << 57 if pmlen else 0
+            tagged = replace(moved, pmlen=pmlen, base=moved.base | ignored)
+            want = await run(dut, tagged, reset=False)
+            assert want.fault is None and want.walks == [low, high], (tagged, want)
+            want = await run(dut, replace(tagged, store=True), reset=False)
+            assert want.fault is None and not want.walks, (tagged, want)
+        # What only MXR, SUM or U-mode allows ends with it.
+        for context, first, second, refused in (
+            (replace(shape, mxr=True), "rwd", "x", page),
+            (replace(shape, sum=True), "rwd", "rwdu", page),
+            (replace(shape, user=True), "rwdu", "rwdu", shape.base),
+        ):
+            pages = {low: Page(0x83123, first), high: Page(0x84567, second)}
+            allowed = replace(context, pages=pages)
+            want = await run(dut, allowed)
+            assert want.fault is None and want.walks == [low, high], (allowed, want)
+            want = await run(dut, replace(shape, pages=pages), reset=False)
+            assert want.refused_page and want.walks[0] == low, (allowed, want)
+            assert want.fault is not None and want.fault[1] == refused, (allowed, want)
 
 
 @cocotb.test(skip=not RVY)
@@ -1068,8 +1204,8 @@ async def test_tile_random(dut: Any) -> None:
         )
         if rng.random() < 0.1:
             leading = MASK64 + 1 - natural  # each line below the one before it
-        regions = (DDR + 0x4400, DDR + 0x5FC0, LOW_RAM + 0x2400, LOW_RAM + 0x1F80)
-        prepare = ("", "drain", "admit")
+        regions = [DDR + 0x4400, DDR + 0x5FC0, LOW_RAM + 0x2400, LOW_RAM + 0x1F80]
+        prepare = ["", "drain", "admit"]
         if rng.random() < 0.4:
             # Without gaps, prepared and in cached memory: one span if allowed.
             sew, lmul, transpose, lines, leading = rng.choice(TILES[:4])
@@ -1122,6 +1258,98 @@ async def test_tile_random(dut: Any) -> None:
     for kind in ("late fault", "span", "restart", "pages"):
         assert tally[kind] >= 25, tally
     assert not RVY_HYBRID or min(tally["masked"], tally["integer"]) >= 100, tally
+
+
+@cocotb.test(skip=not RVY)
+async def test_random_pages(dut: Any) -> None:
+    """Compare random instructions that share a changing page table with the model."""
+    seed = 20261230
+    dut._log.info("random pages: seed %d", seed)
+    rng = random.Random(seed)
+    vlen = len(dut.i_vrf_read_data)
+    region = DDR + 0x4000
+    tally: Counter[str] = Counter()
+
+    def table() -> dict[int, Page]:
+        """Map every page that a case can reach to a frame of its own."""
+        first = (region >> 12) - 8
+        frames = rng.sample(range(0x90000, 0x90100), 24)
+        rights = ("rwd", "rwd", "rwd", "r", "rw", "x", "rwdu", "rwdu")
+        return {first + i: Page(f, rng.choice(rights)) for i, f in enumerate(frames)}
+
+    pages, mxr, user_pages, pmlen = table(), False, False, 0
+    kept: tuple[bool, bool, int] | None = None  # the settings of the last case
+    for number in range(1000):
+        if rng.random() < 0.1:
+            pages = table()
+            await change_pages(dut)
+            kept = None
+        if rng.random() < 0.1:
+            if rng.choice(("mxr", "sum")) == "mxr":
+                mxr = not mxr
+            else:
+                user_pages = not user_pages
+        if RVY_HYBRID and rng.random() < 0.1:
+            pmlen = rng.choice((0, 0, 7, 16))
+        form = rng.choice(("unit", "strided", "indexed", "ff", "ff", "tile"))
+        base = region + 0x1000 * rng.randrange(3) + rng.randrange(-40, 24)
+        nf, eew, vlmul = rng.choice((1, 1, 1, 2, 3)), rng.randrange(4), 1
+        if form == "tile" and matrix_profile(vlen).tile:
+            c = replace(tile(vlen, rng.choice(TILES), base), pages=pages)
+        else:
+            form = "unit" if form == "tile" else form
+            c = Case(
+                form,
+                Authority(0, 1 << 64),
+                base=base,
+                eew=eew,
+                nf=nf,
+                vl=rng.randint(1, min(12, (vlen >> 3 >> eew) << vlmul)),
+                stride=rng.choice((0, 8, (nf << eew) + 1, 0x400, 0xFF8, -0x7FC)),
+                indices=tuple(rng.choice((0, 9, 0xFF0, 0x1004)) for _ in range(12)),
+                ieew=1,
+                vlmul=vlmul,
+                pages=pages,
+            )
+        c = replace(
+            c,
+            store=form != "ff" and rng.random() < 0.5,
+            mask=rng.getrandbits(vlen) if rng.random() < 0.2 else None,
+            translate=True,
+            int_mode=RVY_HYBRID and rng.random() < 0.5,
+            prepare=rng.choice(("", "", "drain", "admit")),
+            mxr=mxr,
+            sum=user_pages,
+        )
+        if rng.random() < 0.15:
+            # Bounds that end near the base: some elements are refused.
+            a = Authority(base - 0x40, base + rng.randrange(1, 64))
+            if c.int_mode or bounded(c.base, a) is not None:
+                c = replace(c, authority=a)
+        if c.int_mode and pmlen:
+            ignored = rng.getrandbits(pmlen) << (64 - pmlen)
+            c = replace(c, pmlen=pmlen, base=c.base | ignored)
+        want = await run(dut, c, reset=number == 0)
+        done = want.fault is None and want.trim is None
+        context = (c.mxr, c.sum, c.pmlen)
+        if done and kept != context:
+            # Nothing is kept after a fault, a trim, new pages or another setting.
+            assert want.pages <= set(want.walks), (c, want)
+            tally["discard"] += bool(want.pages)
+        kept = context if done else None
+        tally["masked"] += bool(c.pmlen)
+        tally["page fault" if want.refused_page else "fault"] += want.fault is not None
+        tally["trim"] += want.trim is not None
+        tally["done"] += done
+        tally["late page fault"] += want.refused_page and bool(want.accesses)
+        tally["reuse"] += len(set(want.walks)) < len(want.pages)
+        tally["span"] += want.spans
+    dut._log.info("random pages: %s", dict(sorted(tally.items())))
+    for kind in ("done", "page fault", "reuse"):
+        assert tally[kind] >= 100, tally
+    for kind in ("discard", "fault", "trim", "late page fault", "span"):
+        assert tally[kind] >= 10, tally
+    assert not RVY_HYBRID or tally["masked"] >= 100, tally
 
 
 @cocotb.test(skip=not RVY)

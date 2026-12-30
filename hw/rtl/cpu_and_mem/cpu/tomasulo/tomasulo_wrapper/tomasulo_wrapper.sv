@@ -2195,6 +2195,9 @@ module tomasulo_wrapper #(
   logic store_addr_pma_ok;
   logic store_addr_misaligned;
   logic mem_rs_issue_staged;
+`ifdef FROST_RVY
+  logic mem_rs_bounds_pending;
+`endif
   logic mem_rs_issue_is_sc;
   (* keep = "true" *) logic mem_rs_issue_atomic_pma;
   logic mem_rs_issue_is_cmo;
@@ -3627,6 +3630,7 @@ module tomasulo_wrapper #(
       .o_issue_writes_cdb_hint_2(int_rs_issue_writes_cdb_hint_2),
 `ifdef FROST_RVY
       .o_issue_shift_amount(int_rs_issue_shift_amount),
+      .o_mem_bounds_pending(),
 `endif
       .o_issue_shift_amount_2(int_rs_issue_shift_amount_2),
       .o_next_issue_valid(),
@@ -3805,6 +3809,7 @@ module tomasulo_wrapper #(
       .o_issue_writes_cdb_hint_2(),
 `ifdef FROST_RVY
       .o_issue_shift_amount(),
+      .o_mem_bounds_pending(),
 `endif
       .o_issue_shift_amount_2(),
       .o_next_issue_valid(),
@@ -3863,10 +3868,39 @@ module tomasulo_wrapper #(
     cdb_bus_2_mem_qualified.valid,
     cdb_bus_mem_qualified.valid
   };
+`ifdef FROST_RVY
+  // An uncached store reply can delay the staged load. Prepare the
+  // other conditions first so the reply meets registered occupancy
+  // at the last gate. Keep the payload from the usual lane merge.
+  (* keep = "true" *) wire mem_load_without_store_reply;
+  assign mem_load_without_store_reply = EARLY_LOAD_WAKEUP && !sc_valid_wakeup_q &&
+      !store_misalign_fu_complete_reg.valid && !mem_adapter_result_pending &&
+      lq_fu_complete_staged && !lq_fu_complete.exception;
+  (* keep = "true" *) wire [1:0] mem_lane_valid;
+  assign mem_lane_valid[0] = cdb_bus_mem_qualified.valid ||
+      (mem_load_without_store_reply && !uncached_store_complete.valid);
+  assign mem_lane_valid[1] = cdb_bus_2_mem_qualified.valid ||
+      (cdb_bus_mem_qualified.valid && mem_load_without_store_reply &&
+       !uncached_store_complete.valid);
+  always_comb begin
+    mem_rs_cdb_0 = EARLY_LOAD_WAKEUP ? mem_rs_wakeup_0 : cdb_bus_mem_qualified;
+    mem_rs_cdb_1 = EARLY_LOAD_WAKEUP ? mem_rs_wakeup_1 : cdb_bus_2_mem_qualified;
+    mem_rs_cdb_0.valid = mem_lane_valid[0];
+    mem_rs_cdb_1.valid = mem_lane_valid[1];
+  end
+`ifndef SYNTHESIS
+`ifndef FORMAL
+  always @(posedge i_clk) if (sc_check_armed && i_rst_n)
+    p_mem_lane_valid_exact :
+    assert (mem_lane_valid == {mem_rs_wakeup_1.valid, mem_rs_wakeup_0.valid});
+`endif
+`endif
+`else
   // With EARLY_LOAD_WAKEUP off, MEM_RS takes the registered lanes directly,
   // bit for bit (invalid payloads included), with no merge logic between.
   assign mem_rs_cdb_0 = EARLY_LOAD_WAKEUP ? mem_rs_wakeup_0 : cdb_bus_mem_qualified;
   assign mem_rs_cdb_1 = EARLY_LOAD_WAKEUP ? mem_rs_wakeup_1 : cdb_bus_2_mem_qualified;
+`endif
   // The early token uses registered state and omits recovery gating for timing.
   // MEM_RS blocks new issue selection and dispatch during recovery. A retained
   // wakeup belongs to a surviving consumer, whose producer load is older and
@@ -4358,6 +4392,7 @@ module tomasulo_wrapper #(
       .o_issue_writes_cdb_hint_2(),
 `ifdef FROST_RVY
       .o_issue_shift_amount(),
+      .o_mem_bounds_pending(mem_rs_bounds_pending),
 `endif
       .o_issue_shift_amount_2(),
       .o_next_issue_valid(mem_rs_next_issue_valid),
@@ -4693,6 +4728,7 @@ module tomasulo_wrapper #(
       .o_issue_writes_cdb_hint_2  (),
 `ifdef FROST_RVY
       .o_issue_shift_amount     (),
+      .o_mem_bounds_pending     (),
 `endif
       .o_issue_shift_amount_2     (),
       .o_next_issue_valid         (),
@@ -5895,7 +5931,8 @@ module tomasulo_wrapper #(
     assign need_read = mem_rs_issue_is_cbo ? o_mem_rs_issue.op != riscv_pkg::CBO_ZERO :
         mem_access_needs_read;
     always_comb begin
-      check_bounds = cap_valid && !cap_infinite;
+      // MEM_RS registers the check request with its src1 operand.
+      check_bounds = mem_rs_bounds_pending;
       permitted = cap_valid && (!need_read || mem_authority_cap.meta[riscv_pkg::YMetaApLo+2]) &&
           (!mem_access_needs_write || mem_authority_cap.meta[riscv_pkg::YMetaApLo+1]);
 `ifdef FROST_RVY_HYBRID
@@ -6020,6 +6057,8 @@ module tomasulo_wrapper #(
           mem_range_pending;
       check_failed_q <= mem_iss_cheri_fault;
       check_expected_q <= !(mem_iss_auth_ok && mem_iss_offset_ok);
+      if (sc_check_armed && i_rst_n && mem_rs_issue_staged)
+        p_mem_bounds_match : assert (mem_rs_bounds_pending == (cap_valid && !cap_infinite));
       if (sc_check_armed && i_rst_n && check_translation_q)
         p_translation_answer_exact :
         assert ((check_failed_q || mem_range_denied) == check_expected_q);

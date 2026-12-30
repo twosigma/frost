@@ -756,17 +756,31 @@ module store_wbuf #(
       o_exclude_present_b[{i_check_addr[8:7], i_check_addr[5:4]}];
   wire f_absorb_named = o_exclude_present_a[f_absorb_addr_q[6:3]] &&
       o_exclude_present_b[{f_absorb_addr_q[8:7], f_absorb_addr_q[5:4]}];
-  // A model of the SQ's part: the slot of the write absorbed in the last cycle
-  // is still live and names one beat, or every beat for a zero block. The real
-  // slots are checked by formal/lq_sq_commit_window.sby, for plain stores, and
-  // by the tomasulo_wrapper_wbuf bench, which also runs zero blocks.
+  // The last absorbed store still has a live SQ slot. Count one beat
+  // for a plain store and every beat for a zero block. For a capability
+  // count only the two beats of the granule, even though the real SQ
+  // vetoes every key for that slot.
+`ifdef FROST_RVY
+  logic f_absorb_cap_q;
+  always_ff @(posedge i_clk) f_absorb_cap_q <= i_sq_write_cap;
+  wire f_same_granule = i_check_addr[8:4] == f_absorb_addr_q[8:4];
+  wire f_queue_names = f_absorb_q && (f_absorb_zero_q || (f_same_granule &&
+      (f_absorb_cap_q || i_check_cap || i_check_addr[3] == f_absorb_addr_q[3])));
+  // Capability loads always probe. Their row_dword can see a byte in
+  // the upper beat even when the lower beat has no buffered bytes.
+  wire f_high_named = o_exclude_present_a[{i_check_addr[6:4], 1'b1}] &&
+      o_exclude_present_b[{i_check_addr[8:7], i_check_addr[5:4]}];
+  wire f_load_named = f_check_named || (i_check_cap && f_high_named);
+`else
+  wire f_load_named = f_check_named;
   wire f_queue_names = f_absorb_q && (f_absorb_zero_q || i_check_addr[8:3] == f_absorb_addr_q[8:3]);
+`endif
   always_comb
     if (f_past_q) begin
-      // If an entry holds any byte of a load's beat, both sets name the beat, the
-      // veto is high, or the SQ slot of the last absorbed write names the beat.
+      // A conflict must appear in both sets for one of the load's beats,
+      // raise the veto or match the SQ slot of the last absorbed write.
       p_exclude_names_conflict :
-      assert (row_dword == '0 || o_exclude_block || f_check_named || f_queue_names);
+      assert (row_dword == '0 || o_exclude_block || f_load_named || f_queue_names);
       // The sets are the entries' key values of the cycle before.
       p_exclude_sets_exact :
       assert (o_exclude_present_a[f_key] == f_in_a_q && o_exclude_present_b[f_key] == f_in_b_q);
@@ -786,6 +800,15 @@ module store_wbuf #(
       c_exclude_merge_needs_queue :
       cover (f_new_dword_q && f_merged_q && !f_absorb_named && !o_exclude_block);
       c_exclude_zero_needs_veto : cover (!f_absorb_q && found && !f_check_named);
+`ifdef FROST_RVY
+      c_exclude_high_needs_queue :
+      cover (f_absorb_q && f_absorb_cap_q && !f_absorb_zero_q && f_absorb_addr_q[3:0] == '0 &&
+             !i_check_cap && f_same_granule && i_check_addr[3] &&
+             row_dword != '0 && !f_check_named && !o_exclude_block);
+      c_exclude_load_high_only :
+      cover (i_check_cap && i_check_addr[3:0] == '0 && row_dword != '0 && f_high_named &&
+             !f_check_named && !o_exclude_block && !f_absorb_q);
+`endif
       // The buffer holds a plain store that the sets show, and allows the
       // shortcut for this beat.
       c_exclude_beside_store :

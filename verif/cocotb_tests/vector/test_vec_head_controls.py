@@ -993,7 +993,9 @@ async def test_restarted_trim_loses_head_before_publication(dut: Any) -> None:
                 break
             no_publication(await b.tick(**operands))
         else:
-            raise AssertionError(f"no restarted element walk by cycle {cycle}: {state=}")
+            raise AssertionError(
+                f"no restarted element walk by cycle {cycle}: {state=}"
+            )
         assert int(dut.o_walk_vpn.value) == 0
         assert (await b.tick())["o_walk_req_valid"]
         assert int(dut.state_q.value) == WALK_WAIT_P0

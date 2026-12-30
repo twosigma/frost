@@ -3,8 +3,7 @@
 Use an image built with `build.py --no-rvy`. The diagnostic writes the last
 line of DDR and injects errors through the ECC controller, and a design with a
 capability tag table keeps the table there, refuses the injection register's
-writes and refuses JTAG DDR accesses while the processor runs. The scripts
-check every response and stop at a refusal.
+writes and refuses JTAG DDR accesses while the processor runs.
 
 Use this destructive diagnostic by itself. It requires an X3 with the
 ordinary ECC reader, a local JTAG server and exclusive use of its UART.

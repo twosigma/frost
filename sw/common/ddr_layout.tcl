@@ -35,18 +35,43 @@ proc frost_ddr_data_bytes {ddr_bytes} {
     return [expr {$ddr_bytes - $ddr_bytes / (8 * $granule)}]
 }
 
-# Run the DDR transactions of a get_hw_axi_txns pattern and return "" when every
-# response (BRESP for writes, RRESP for reads) is OKAY, else what was reported.
-# An RVY design answers DECERR to an access it refuses.
-proc frost_run_ddr_txns {pattern property} {
-    set txns [get_hw_axi_txns $pattern]
-    set failed [catch {run_hw_axi $txns} message]
-    foreach txn $txns {
-        set response ""
-        catch {set response [get_property $property $txn]}
-        if {![regexp -nocase {^\s*(okay|(0b)?0+)\s*$} $response]} {
-            return "response '$response' of $txn[expr {$failed ? ": $message" : ""}]"
-        }
+# Run the DDR transactions of a get_hw_axi_txns pattern on the JTAG-AXI master
+# axi, and return "" only when run_hw_axi succeeded and the response read back
+# is OKAY, else what was wrong. An RVY design answers DECERR to an access it
+# refuses. Vivado keeps the last response of each direction on the master's
+# hw_axi object, not on the transactions: STATUS.BRESP for writes and
+# STATUS.RRESP for reads, as of refresh_hw_axi. A caller that queues several
+# transactions queues them at ascending addresses, so that a queue which reaches
+# refused memory also ends there.
+proc frost_run_ddr_txns {axi pattern property} {
+    set failed [catch {run_hw_axi [get_hw_axi_txns $pattern]} message]
+    set response ""
+    catch {
+        set master [get_hw_axis $axi]
+        refresh_hw_axi $master
+        set response [get_property $property $master]
+    }
+    set run [expr {$failed ? ": $message" : ""}]
+    if {$response eq ""} {
+        return "no $property on $axi$run"
+    }
+    if {![regexp -nocase {^\s*(okay|(0b)?0+)\s*$} $response]} {
+        return "response '$response' from $axi$run"
     }
     return [expr {$failed ? $message : ""}]
+}
+
+# The STATUS.* properties of a JTAG-AXI master, for a message that says what
+# this Vivado reports.
+proc frost_axi_status {axi} {
+    set status {}
+    catch {
+        set master [get_hw_axis $axi]
+        foreach name [list_property $master] {
+            if {[string match STATUS.* $name]} {
+                lappend status "$name=[get_property $name $master]"
+            }
+        }
+    }
+    return [expr {[llength $status] ? [join $status ", "] : "none"}]
 }

@@ -184,6 +184,8 @@ EXPECTED_EXPOSED_SIGNALS = {
     ("public_flat_rd", "soc_top", "nic_access_q"),
     ("public_flat_rw", "nic_dma_front", "reset_seen_q"),
     ("public_flat_rd", "soc_top", "reset_request_soc"),
+    # Repeated program-entry check privilege mode.
+    ("public_flat_rd", "cpu_ooo", "csr_priv"),
     # --stats activity counters.
     ("public_flat_rd", "cpu_ooo", "instruction_retired_count"),
     ("public_flat_rd", "cpu_ooo", "commit_branch_retired_count"),
@@ -1355,12 +1357,16 @@ module cpu_ooo (input logic i_clk);
   logic dbg_rob_commit_2_reg_valid /* verilator public_flat_rd */ = 1'b1;
   logic [63:0] dbg_rob_commit_reg_pc /* verilator public_flat_rd */ = 64'h100;
   logic [63:0] dbg_rob_commit_2_reg_pc /* verilator public_flat_rd */ = 64'h104;
+  logic [1:0] csr_priv = 2'd3;
   // Retire the boot instruction on the second edge after reset.
   always_ff @(posedge i_clk) begin
     dbg_rob_commit_reg_pc <= (frost.post_rst_step == 1 ||
         ($test$plusargs("RESTART_FIRST") && frost.post_rst_step == 6)) ? 0 : 64'h100;
     dbg_rob_commit_2_reg_pc <= ($test$plusargs("RESTART_SECOND") &&
         frost.post_rst_step == 12) ? 0 : 64'h104;
+    csr_priv <= ($test$plusargs("SUPERVISOR_ZERO") &&
+        (($test$plusargs("RESTART_FIRST") && frost.post_rst_step == 6) ||
+         ($test$plusargs("RESTART_SECOND") && frost.post_rst_step == 12))) ? 2'd1 : 2'd3;
   end
   logic [1:0] instruction_retired_count = 2'd2;
   logic [1:0] commit_branch_retired_count = 2'd1;
@@ -2197,6 +2203,7 @@ def _verify_stop_reasons(binary: Path, mem_dir: Path, work_dir: Path) -> None:
     stream = "<<PASS>>"
     for probe in ("+RESTART_FIRST", "+RESTART_SECOND"):
         reject_save("program_restart", stream, probe)
+        run("marker", 0, stream, probe, "+SUPERVISOR_ZERO")
     run("marker", 0, stream, "+RESTART_FIRST", "+SYSTEM_RESET")
     entry_ckpt = str(work_dir / "entry.ckpt")
     for cut in ("25", "28"):
@@ -4388,6 +4395,7 @@ module cpu_ooo (input logic i_clk);
   logic dbg_rob_commit_2_reg_valid /* verilator public_flat_rd */ = 1'b1;
   logic [63:0] dbg_rob_commit_reg_pc /* verilator public_flat_rd */ = 64'h100;
   logic [63:0] dbg_rob_commit_2_reg_pc /* verilator public_flat_rd */ = 64'h104;
+  logic [1:0] csr_priv = 2'd3;
   logic [1:0] instruction_retired_count = 2'd0;
   logic [1:0] commit_branch_retired_count = 2'd0;
   logic [1:0] commit_branch_mispredict_count = 2'd0;
@@ -4628,9 +4636,9 @@ def test_uboot_boot_purecap_tree_advertises_the_purecap_build(tmp_path: Path) ->
     for names in listed.values():
         assert {"y", "zylg", "zca", "svyrg"} <= names
         assert not names & {"c", "ssnpm"}
-    # The second packing checks the tree as it checks any supplied one.
-    size = packer.validate_platform_dtb(
-        blob,
+    # The second packing checks the tree as it checks any supplied one, for the
+    # purecap-only design; the other two designs refuse it.
+    checks = dict(
         board="vcu118",
         vector=False,
         vlen=256,
@@ -4638,7 +4646,12 @@ def test_uboot_boot_purecap_tree_advertises_the_purecap_build(tmp_path: Path) ->
         mem_limit=0x400_0000,
         source="purecap tree",
     )
+    size = packer.validate_platform_dtb(blob, rvy_purecap=True, **checks)
     assert size == 0x400_0000
+    with pytest.raises(ValueError, match="not those of a design without RVY"):
+        packer.validate_platform_dtb(blob, **checks)
+    with pytest.raises(ValueError, match="not those of the RVY hybrid design"):
+        packer.validate_platform_dtb(blob, rvy_hybrid=True, **checks)
 
 
 @pytest.mark.parametrize("design", [["--purecap"], ["--hybrid"]])

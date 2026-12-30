@@ -477,6 +477,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("lq_capture", "coh_lq_capture8_xilinx_prove"): 120,
     ("lq_capture", "coh_lq_capture_checked_prove"): 120,
     ("lq_capture", "coh_lq_capture_probe_prove"): 120,
+    ("lq_capture", "rvy_prove"): 120,
     ("lq_capture", "coh_lq_capture16_prove"): 360,
     ("lq_capture", "coh_lq_capture_no_forward_prove"): 120,
     ("lq_capture", "coh_lq_capture_no_l0_prove"): 120,
@@ -1628,6 +1629,25 @@ class FormalTarget:
 # Store and cache boundaries and packet use. These checks run only with an explicit --target.
 LOCAL_FORMAL_TARGETS.extend(
     [
+        FormalTarget(
+            "frost_tag_controller_open.sby",
+            "RVY tag controller under rIC3: the end-to-end read check and the three-slot "
+            "end-to-end response bound without a bound (fixed-priority fairness at larger "
+            "slot counts is not proved), and the safety set at the shipped tag-line width",
+            tasks=(
+                "tagctl_open_e2e_prove",
+                "tagctl_open_fair_e2e_prove",
+                "tagctl_open_joint_prove",
+                "tagctl_open_wide_prove",
+                "tagctl_open_wide_e2e_prove",
+                "tagctl_open_r8_prove",
+                "tagctl_open_r8_e2e_prove",
+                "tagctl_open_r16_prove",
+                "tagctl_open_r32_prove",
+                "tagctl_open_r64_prove",
+                "tagctl_open_full_prove",
+            ),
+        ),
         FormalTarget(
             "vec_fp_roll_lanes.sby",
             "FP lane acceptance, latency and ordered returns",
@@ -3539,8 +3559,9 @@ FORMAL_TARGETS = [
     FormalTarget(
         "store_wbuf_exclusion.sby",
         "The write buffer's beat sets or its veto name every buffered store that "
-        "conflicts with a load and has left the store queue, by unbounded induction",
-        tasks=("prove", "cover"),
+        "conflicts with a load and has left the store queue, by unbounded induction. "
+        "The hybrid tasks check both dwords of capability loads and stores",
+        tasks=("prove", "cover", "rvy_hybrid_prove", "rvy_hybrid_cover"),
     ),
     FormalTarget(
         "store_wbuf_claim.sby",
@@ -3701,12 +3722,14 @@ FORMAL_TARGETS = [
     FormalTarget(
         "lq_capture.sby",
         "Capture choices, clear outputs, completion validity, bypass eligibility, entry release and staged "
-        "next state match the reference for arbitrary current state with checked or unchecked store strobes.",
+        "next state match the reference for arbitrary current state with checked or unchecked store strobes. "
+        "The RVY probe case checks the whole sector for capability loads.",
         tasks=(
             "coh_lq_capture4_prove",
             "coh_lq_capture8_prove",
             "coh_lq_capture_checked_prove",
             "coh_lq_capture_probe_prove",
+            "rvy_prove",
             "coh_lq_capture16_prove",
             "coh_lq_capture_no_forward_prove",
             "coh_lq_capture_no_l0_prove",
@@ -3818,25 +3841,6 @@ FORMAL_TARGETS = [
         ),
     ),
     FormalTarget(
-        "frost_tag_controller_open.sby",
-        "RVY tag controller under rIC3: the end-to-end read check and the three-slot "
-        "end-to-end response bound without a bound (fixed-priority fairness at larger "
-        "slot counts is not proved), and the safety set at the shipped tag-line width",
-        tasks=(
-            "tagctl_open_e2e_prove",
-            "tagctl_open_fair_e2e_prove",
-            "tagctl_open_joint_prove",
-            "tagctl_open_wide_prove",
-            "tagctl_open_wide_e2e_prove",
-            "tagctl_open_r8_prove",
-            "tagctl_open_r8_e2e_prove",
-            "tagctl_open_r16_prove",
-            "tagctl_open_r32_prove",
-            "tagctl_open_r64_prove",
-            "tagctl_open_full_prove",
-        ),
-    ),
-    FormalTarget(
         "bram_window_tags.sby",
         "RVY tags of the uncached BRAM window: a row returns the last tag written, "
         "a clear wins its row and a sweep precedes done",
@@ -3896,7 +3900,7 @@ FORMAL_TARGETS = [
         "lq_sq_exclusion.sby",
         "Live SQ dependencies, buffered beats and byte disjointness across Sv39 aliases "
         "and slot reuse",
-        tasks=("prove", "cover"),
+        tasks=("prove", "cover", "rvy_hybrid_prove", "rvy_hybrid_cover"),
     ),
     FormalTarget(
         "lq_sq_commit_window.sby",
@@ -4076,7 +4080,7 @@ FORMAL_TARGETS = [
         "control, branch and slot-2 start predicates; the same for the RV64Y "
         "capability-mode expansion of an RVY build, and in either pointer mode of a "
         "Zyhybrid build",
-        tasks=("bmc", "rvy_bmc", "rvy_nop_bmc", "rvy_hybrid_bmc"),
+        tasks=("bmc", "rvy_bmc", "rvy_nop_bmc", "rvy_hybrid_bmc", "rvy_hybrid_nop_bmc"),
     ),
     FormalTarget(
         "dispatch_admission.sby",
@@ -4115,16 +4119,18 @@ FORMAL_TARGETS = [
         "Sail checks selected helpers and the values of repeated YPERMR operations on "
         "fixed operands",
         tasks=(
-            "sail_bounds_kind_prove",
             "sail_bounds_smt_prove",
-            "sail_perms_kind_prove",
             "sail_perms_smt_prove",
-            "sail_setbounds_kind_prove",
             "sail_setbounds_smt_prove",
+            "sail_cu_g3_cover",
+        ),
+        local_tasks=(
+            "sail_bounds_kind_prove",
+            "sail_perms_kind_prove",
+            "sail_setbounds_kind_prove",
             "sail_subset_kind_prove",
             "sail_cu_g3_bmc",
             "sail_cu_g3_prove",
-            "sail_cu_g3_cover",
         ),
     ),
     FormalTarget(
@@ -4132,19 +4138,21 @@ FORMAL_TARGETS = [
         "Sail checks selected helpers and the values of repeated YPERMR operations on "
         "fixed operands, plus YMODER on hybrid",
         tasks=(
-            "sail_bounds_kind_prove",
             "sail_bounds_smt_prove",
-            "sail_perms_kind_prove",
             "sail_perms_smt_prove",
-            "sail_setbounds_kind_prove",
             "sail_setbounds_smt_prove",
+            "sail_cu_g3_cover",
+            "sail_cu_g6_cover",
+        ),
+        local_tasks=(
+            "sail_bounds_kind_prove",
+            "sail_perms_kind_prove",
+            "sail_setbounds_kind_prove",
             "sail_subset_kind_prove",
             "sail_cu_g3_bmc",
             "sail_cu_g3_prove",
-            "sail_cu_g3_cover",
             "sail_cu_g6_bmc",
             "sail_cu_g6_prove",
-            "sail_cu_g6_cover",
         ),
     ),
     FormalTarget(
@@ -4241,6 +4249,13 @@ FORMAL_TARGETS = [
         tasks=("prove", "prove_forward", "prove_probe_launch", "rvy_prove"),
     ),
     FormalTarget(
+        "rvy_fetch_check.sby",
+        "RVY partner fetch checks match the direct PCC check after either first "
+        "instruction length and on predicted targets. History selection matches the "
+        "registered packet through stalls and flushes",
+        tasks=("prove", "cover", "hybrid_prove", "hybrid_cover"),
+    ),
+    FormalTarget(
         "rvy_inf_equiv.sby",
         "RVY infinite bounds: the capability CSRs' E == 52 test equals base 0 and "
         "top at least 2^64 for every capability passing integrity",
@@ -4253,6 +4268,25 @@ FORMAL_TARGETS = [
         "unrepresentable capability, and the debug root reads the Infinite capability; "
         "with Zyhybrid, in Integer Pointer Mode the widened CSRs are accessed at XLEN",
         tasks=("bmc", "cover", "hybrid_bmc", "hybrid_cover"),
+    ),
+    FormalTarget(
+        "rvy_mem_bounds.sby",
+        "RVY memory bounds requests follow src1 through issue, stalls and refills. "
+        "The full reference bounds agree for all packed authorities",
+        tasks=("prove", "cover", "hybrid_prove", "hybrid_cover"),
+    ),
+    FormalTarget(
+        "rvy_rs_shift.sby",
+        "RVY primary shift amount matches the issued immediate or register "
+        "through bypass, backpressure and refill. Address preparation follows "
+        "the opcode in every row and on both issue ports",
+        tasks=("prove", "cover", "hybrid_prove", "hybrid_cover"),
+    ),
+    FormalTarget(
+        "rvy_trap_entry.sby",
+        "RVY debug park agrees with the full trap arbiter in every state. "
+        "Checks both capability modes and all entry enables without assumptions",
+        tasks=("prove", "hybrid_prove"),
     ),
     FormalTarget(
         "rvy_pcc.sby",
@@ -5621,6 +5655,7 @@ FORMAL_TARGETS = [
         "lq_l0_store_update.sby",
         "Every L0 hit of a cached dword returns its newest value while cached stores "
         "update the L0 before the L1D installs them, across coherent cuts and external writes",
+        tasks=("bmc", "cover", "rvy_hybrid_bmc", "rvy_hybrid_cover"),
     ),
     FormalTarget(
         "backing_btb.sby",
@@ -5831,8 +5866,9 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "immu_page_offset.sby",
-        "Both fetch keys preserve page offsets, context, fault verdicts and crossing windows",
-        tasks=("bmc", "prove", "cover"),
+        "Both fetch keys preserve page offsets, context, fault verdicts and crossing windows. "
+        "In both RVY builds the cached output matches a decode of the physical address",
+        tasks=("bmc", "prove", "cover", "rvy_prove", "hybrid_prove"),
     ),
     FormalTarget(
         "immu_memo.sby",
@@ -11976,11 +12012,17 @@ SBY_TASKS = [
         "rvy_hybrid_bmc",
         "Bounded model checking of the build with FROST_RVY=1 and FROST_RVY_HYBRID=1",
     ),
+    ("rvy_hybrid_prove", "Unbounded proof with FROST_RVY=1 and FROST_RVY_HYBRID=1"),
+    ("rvy_hybrid_cover", "Cover scenarios with FROST_RVY=1 and FROST_RVY_HYBRID=1"),
     ("hybrid_bmc", "Bounded model checking of the Zyhybrid build (FROST_RVY_HYBRID=1)"),
     ("hybrid_cover", "Search for reachable cover scenarios in the Zyhybrid build"),
     (
         "rvy_nop_bmc",
         "Bounded model checking of the FROST_RVY=1 build with C.ADDI rd, 0 a no-op",
+    ),
+    (
+        "rvy_hybrid_nop_bmc",
+        "Bounded model checking of the Zyhybrid build with C.ADDI rd, 0 a no-op",
     ),
     ("ptw_bmc", "RVY: the walker's reserved bits, leaf payload and marked A=0 refusal"),
     ("ptw_cover", "RVY: reach a leaf with Y, with the Svyrg bits, and an A=0 refusal"),
@@ -15170,11 +15212,23 @@ def test_predictor_twins_use_the_core_connections() -> None:
     twin = source(root / "formal/pd_history_twin_side.sv")
     core_pd, core_hist = body(core, "pd_stage_inst"), body(core, "u_tage_history")
     twin_pd, twin_hist = body(twin, "pd"), body(twin, "history")
-    for field in ("cond_branch", "jalr", "itt_eligible", "cf", "pred_taken"):
-        for pd, history in ((core_pd, core_hist), (twin_pd, twin_hist)):
-            assert pin(pd, "o_q_" + field) == pin(history, "i_pd_q_" + field), field
+    for text, pd, history in ((core, core_pd, core_hist), (twin, twin_pd, twin_hist)):
+        # Both slots lose their control-flow classes on a PCC refusal.
+        # The prediction itself is unchanged, including on an empty slot.
+        first = pin(pd, "o_rvy_fetch_cheri")
+        second = pin(pd, "o_rvy_fetch_cheri_2")
+        assert first != second and first and second
+        assert expr(text, "pd_q_permitted") == (
+            f"~{{riscv_pkg::RVY&&{second},riscv_pkg::RVY&&{first}}}"
+        )
+        for field in ("cond_branch", "jalr", "itt_eligible", "cf"):
+            assert pin(history, "i_pd_q_" + field) == (
+                pin(pd, "o_q_" + field) + "&pd_q_permitted"
+            ), field
+        assert pin(history, "i_pd_q_pred_taken") == pin(pd, "o_q_pred_taken")
 
     core_if = body(core, "if_stage_inst")
+    assert pin(core_if, "i_pd_q_cond_branch") == pin(core_hist, "i_pd_q_cond_branch")
     table = body(fetch, "u_tage_predictor")
     for output, input_name in (
         ("o_lookup_dir_fold", "i_tage_hist_fold"),
@@ -15713,6 +15767,7 @@ def test_dma_hold_diagnostic() -> None:
         ("vec_head_mmu_pm", "pm_unaligned_fault_bmc", "pm_unaligned_fault_cover", 34),
         ("store_wbuf_responses", "bmc", "cover", 14),
         ("lq_l0_store_update", "bmc", "cover", 13),
+        ("lq_l0_store_update", "rvy_hybrid_bmc", "rvy_hybrid_cover", 13),
     ],
 )
 def test_formal_witness_bound(name: str, check: str, witness: str, depth: int) -> None:
@@ -16616,7 +16671,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         "csr_vector_updates": ["prove", "cover"],
         "l2tlb_scan": ["prove", "cover"],
         "trap_unit": ["bmc", "cover", "cover_d20", "prove"],
-        "lq_l0_store_update": ["bmc", "cover"],
+        "lq_l0_store_update": ["bmc", "cover", "rvy_hybrid_bmc", "rvy_hybrid_cover"],
         "data_mem_response_mux": ["generic32", "generic64", "xilinx32", "xilinx64"],
         "vec_sector": [
             f"{prefix}_{mode}"
@@ -17647,7 +17702,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "immu_page_offset": (
         "not converted: plain opt after its setundef",
         {
-            "bmc prove": ["opt"],
+            "bmc prove rvy_prove hybrid_prove": ["opt"],
         },
     ),
     "immu_twin": (
@@ -17668,7 +17723,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "lq_capture": (
         "abc -g AND, which reads an undefined bit as 0, after cutpoint has cut every flop",
         {
-            "coh_lq_capture4_prove coh_lq_capture8_prove coh_lq_capture_checked_prove coh_lq_capture_probe_prove coh_lq_capture8_xilinx_prove coh_lq_capture16_prove coh_lq_capture_no_forward_prove coh_lq_capture_no_l0_prove coh_lq_capture_plain_prove": [
+            "coh_lq_capture4_prove coh_lq_capture8_prove coh_lq_capture_checked_prove coh_lq_capture_probe_prove rvy_prove coh_lq_capture8_xilinx_prove coh_lq_capture16_prove coh_lq_capture_no_forward_prove coh_lq_capture_no_l0_prove coh_lq_capture_plain_prove": [
                 'abc -g AND -exe "stdbuf -o0 yosys-abc"'
             ],
         },

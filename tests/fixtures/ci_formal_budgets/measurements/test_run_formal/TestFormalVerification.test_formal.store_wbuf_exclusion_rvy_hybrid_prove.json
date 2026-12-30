@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[store_wbuf_exclusion_rvy_hybrid_prove]": {
+    "seconds": 4.053,
+    "source": "local-rvy-wbuf-exclusion"
+  }
+}

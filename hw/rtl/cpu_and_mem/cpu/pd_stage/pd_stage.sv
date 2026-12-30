@@ -1333,11 +1333,26 @@ module pd_stage #(
       (pd_jump_raw_next[0] && i_backing_hit[0] &&
        (i_backing_compressed[0] == pd_sel_compressed) && !pd_fast_taken[0]);
 `ifdef FROST_RVY
-  // The translated fetch response can arrive late. Qualify the
-  // registered classes with their own packet instead of passing
-  // slot validity through the history logic before capture.
-  assign o_q_cf = (pd_cond_branch_raw_r | pd_jump_raw_r) & pd_reg_live;
-  assign pd_hist_backing_slot1 = pd_bc_redirect_r;
+  // History needs the backing target even when the second slot is
+  // selected. Capture the first slot's match independently of the late
+  // fetch response and fast prediction. A flush during a stall drops
+  // that match but retains the packet, including its validity.
+  logic hist_slot1_live_q, hist_slot1_match_q;
+  wire hist_slot1_cold = COLD_RETURN && i_jump_predict_ok && pd_ras_valid &&
+      pd_jalr_raw_next[0] && !pd_itt_eligible_raw_next[0] && !i_backing_hit[0];
+  wire hist_slot1_hit = pd_jump_raw_next[0] && i_backing_hit[0] &&
+      (i_backing_compressed[0] == pd_sel_compressed);
+  always_ff @(posedge i_clk) begin
+    if (i_pipeline_ctrl.reset) hist_slot1_live_q <= 1'b0;
+    else if (!i_pipeline_ctrl.stall)
+      hist_slot1_live_q <= !i_pipeline_ctrl.flush && !pd_redirect_r && pd_hist_live[0];
+    if (i_pipeline_ctrl.reset || i_pipeline_ctrl.flush) hist_slot1_match_q <= 1'b0;
+    else if (!i_pipeline_ctrl.stall) hist_slot1_match_q <= hist_slot1_hit || hist_slot1_cold;
+  end
+  assign pd_hist_backing_slot1 = hist_slot1_live_q && hist_slot1_match_q &&
+      !o_from_pd_to_id.btb_predicted_taken;
+  assign o_q_cf[0] = (pd_cond_branch_raw_r[0] || pd_jump_raw_r[0]) && hist_slot1_live_q;
+  assign o_q_cf[1] = (pd_cond_branch_raw_r[1] || pd_jump_raw_r[1]) && pd_reg_live[1];
 `else
   always_ff @(posedge i_clk) begin
     if (i_pipeline_ctrl.reset || i_pipeline_ctrl.flush) pd_hist_backing_slot1 <= 1'b0;
@@ -2135,65 +2150,50 @@ module pd_stage #(
   // as a live one; any redirect it makes is discarded by the trap.
   if (riscv_pkg::RVY) begin : gen_rvy_fetch_check
     logic cheri_1, cheri_1_q;
-    logic [1:0] target_q;
-    // The sequential PC arrives late from the parcel queue. Compare
-    // 16-bit pieces in parallel and finish the check at the PD output.
-    typedef struct packed {
-      logic [3:0] base_gt, base_lt;
-      logic [6:0] upper;
-      logic [3:0] borrow;
-      logic two, four, allowed, wraps, wrap_ok, low_va, high_va;
-    } parcel_cmp_t;
+    logic after_short_q, after_long_q, target_q;
 
-    function automatic parcel_cmp_t parcel_cmp(input riscv_pkg::ypcc_chk_t c,
-                                               input logic [63:0] pc, input logic translated);
-      parcel_cmp_t p;
-      logic [16:0] difference;
-      logic [3:0] greater, less, borrow;
-      logic [7:0] pieces;
-      logic check_va;
-      p = '0;
-      // The most significant differing piece decides the base check.
-      for (int i = 0; i < 4; i++) begin
-        greater[i] = pc[i*16+:16] > c.base[i*16+:16];
-        less[i] = pc[i*16+:16] < c.base[i*16+:16];
-        difference = {1'b0, c.top[i*16+:16]} - {1'b0, pc[i*16+:16]};
-        borrow[i] = difference[16];
-        // The next piece owes only 0 or 1 for the borrow. Values
-        // above 1 compare alike, so two bits suffice for each piece.
-        pieces[i*2+:2] = {|difference[15:1], difference[0]};
-        if (i == 0) p.four = |difference[15:2];
-      end
-      p.two = pieces[1];
-      p.upper = {c.top[64], pieces[7:2]};
-      p.base_gt = greater;
-      p.base_lt = less;
-      p.borrow = borrow;
-      p.allowed = c.ok;
-      p.wraps = &pc[63:1];
-      p.wrap_ok = c.wrap_ok;
+    // IF supplies the first PC before it has selected the sequential
+    // partner. Test both possible instruction lengths from that PC.
+    // Subtract once per bound, independently of either instruction.
+    function automatic logic [1:0] sequential_fault(input riscv_pkg::ypcc_chk_t c,
+                                                   input logic [63:0] pc,
+                                                   input logic translated,
+                                                   input logic [2:0] step);
+      logic [64:0] gap;
+      logic [65:0] room;
+      logic [3:0] start_low, end_low;
+      logic wrap, last, lo_ok, hi_ok, check_va;
+      gap = {1'b0, c.base} - {1'b0, pc};
+      room = {1'b0, c.top} - {2'b00, pc};
+      start_low = {1'b0, pc[2:0]} + {1'b0, step};
+      end_low = start_low + 4'd2;
+      // A partner starting after address wrap is in the first four
+      // bytes. One starting in the last two uses the saved high-parcel
+      // verdict. The low parcel itself still needs room up to 2^64.
+      wrap = (&pc[63:3]) && start_low[3];
+      last = (&pc[63:3]) && (&start_low[2:1]);
+      lo_ok = wrap ? (c.base <= 64'(start_low[2:0]) && c.top >= 65'(end_low[2:0])) :
+          ((gap[64] || gap <= 65'(step)) && !room[65] && room >= (66'(step) + 66'd2));
+      hi_ok = last ? c.wrap_ok :
+          (wrap ? (c.top >= 65'(start_low[2:0]) + 65'd4) :
+           (!room[65] && room >= (66'(step) + 66'd4)));
+      // Only a carry into bit 38 can change Sv39 canonicality. Then
+      // the old prefix must be -2 or -1, including wrap to zero.
       check_va = translated && !c.infinite;
-      p.low_va = !check_va || riscv_pkg::sv39_va_canonical(pc);
-      // At the carry into bit 38, pc+2 is canonical only for an
-      // incoming prefix of -2 or -1, including wrap to address zero.
-      p.high_va = !check_va || ((&pc[37:1]) ? (&pc[63:39]) : p.low_va);
-      parcel_cmp = p;
+      if (check_va) begin
+        lo_ok &= ((&pc[37:3]) && start_low[3]) ?
+            (&pc[63:39]) : riscv_pkg::sv39_va_canonical(pc);
+        hi_ok &= ((&pc[37:3]) && end_low[3]) ?
+            (&pc[63:39]) : riscv_pkg::sv39_va_canonical(pc);
+      end
+      sequential_fault = {!(c.ok && lo_ok), !hi_ok};
     endfunction
 
-    function automatic logic [1:0] parcel_fault(input parcel_cmp_t p);
-      logic [6:0] correction;
-      logic lo_ok, hi_ok;
-      // top - pc is the concatenation of the piece differences minus
-      // each borrow in the next piece. Compare the upper pieces first.
-      // On equality the low piece alone decides room for 2 or 4 bytes.
-      correction = {p.borrow[3], 1'b0, p.borrow[2], 1'b0, p.borrow[1], 1'b0, p.borrow[0]};
-      lo_ok = p.allowed && p.low_va && (p.base_gt >= p.base_lt) &&
-          ({p.upper, p.two} > {correction, 1'b0});
-      hi_ok = p.high_va && (p.wraps ? p.wrap_ok : ({p.upper, p.four} > {correction, 1'b0}));
-      parcel_fault = {!lo_ok, !hi_ok};
+    function automatic logic partner_cheri(input logic [1:0] faults);
+      partner_cheri = riscv_pkg::ypcc_fetch_cheri(faults, i_from_if_to_pd_2.fetch_fault,
+          i_from_if_to_pd_2.fetch_fault_hi, pd_sel_compressed_2);
     endfunction
 
-    parcel_cmp_t sequential_q;
     assign cheri_1 = riscv_pkg::ypcc_fetch_cheri(
         riscv_pkg::ypcc_fetch_fault(
             i_rvy_pcc_chk, i_from_if_to_pd.program_counter, i_rvy_fetch_translation_active
@@ -2202,27 +2202,80 @@ module pd_stage #(
         i_from_if_to_pd.fetch_fault_hi,
         pd_sel_compressed
     );
-    // IF carries a sequential PC even for the partner of a taken
-    // transfer. Check the target in parallel with the pieces of the
-    // sequential comparison. The held packet selects the right faults
-    // and supplies the instruction size and IF fault priority.
+    // IF's sequential PC is always the first PC plus two or four,
+    // even on the predicted target path. Register each complete
+    // decision so the history and ID masks only select one of them.
     always_ff @(posedge i_clk) begin
       if (i_pipeline_ctrl.reset) cheri_1_q <= 1'b0;
       else if (!i_pipeline_ctrl.stall)
         cheri_1_q <= !(i_pipeline_ctrl.flush || pd_redirect_r) && !i_from_if_to_pd.sel_nop &&
             cheri_1;
       if (!i_pipeline_ctrl.stall) begin
-        sequential_q <= parcel_cmp(
-            i_rvy_pcc_chk, i_from_if_to_pd_2.program_counter, i_rvy_fetch_translation_active);
-        target_q <= riscv_pkg::ypcc_fetch_fault(
-            i_rvy_pcc_chk, i_from_if_to_pd.btb_predicted_target, i_rvy_fetch_translation_active);
+        after_short_q <= partner_cheri(sequential_fault(
+            i_rvy_pcc_chk, i_from_if_to_pd.program_counter, i_rvy_fetch_translation_active, 3'd2));
+        after_long_q <= partner_cheri(sequential_fault(
+            i_rvy_pcc_chk, i_from_if_to_pd.program_counter, i_rvy_fetch_translation_active, 3'd4));
+        target_q <= partner_cheri(riscv_pkg::ypcc_fetch_fault(
+            i_rvy_pcc_chk, i_from_if_to_pd.btb_predicted_target, i_rvy_fetch_translation_active));
       end
     end
     assign o_rvy_fetch_cheri = cheri_1_q;
-    assign o_rvy_fetch_cheri_2 = !o_from_pd_to_id_2.inject_nop && riscv_pkg::ypcc_fetch_cheri(
-        o_from_pd_to_id.btb_predicted_taken ? target_q : parcel_fault(sequential_q),
-        o_from_pd_to_id_2.fetch_fault, o_from_pd_to_id_2.fetch_fault_hi,
-        o_from_pd_to_id_2.is_compressed);
+    assign o_rvy_fetch_cheri_2 = !o_from_pd_to_id_2.inject_nop &&
+        (o_from_pd_to_id.btb_predicted_taken ? target_q :
+         (o_from_pd_to_id.is_compressed ? after_short_q : after_long_q));
+
+`ifdef RVY_FETCH_CHECK_PROOF
+    // Check both candidate PCs even when neither is selected. Include
+    // arbitrary bounds, odd addresses, address wrap and translation.
+    wire [63:0] first_pc = i_from_if_to_pd.program_counter;
+    wire [1:0] short_ref = riscv_pkg::ypcc_fetch_fault(
+        i_rvy_pcc_chk, first_pc + 64'd2, i_rvy_fetch_translation_active);
+    wire [1:0] long_ref = riscv_pkg::ypcc_fetch_fault(
+        i_rvy_pcc_chk, first_pc + 64'd4, i_rvy_fetch_translation_active);
+    always_comb begin
+      p_short :
+      assert (sequential_fault(i_rvy_pcc_chk, first_pc, i_rvy_fetch_translation_active, 3'd2) ==
+              short_ref);
+      p_long :
+      assert (sequential_fault(i_rvy_pcc_chk, first_pc, i_rvy_fetch_translation_active, 3'd4) ==
+              long_ref);
+    end
+
+    // Reconstruct the sequential PC from the first parcel, as IF does.
+    // The simulation check below also compares with IF's actual PC.
+    wire [63:0] selected_pc = i_from_if_to_pd.btb_predicted_taken ?
+        i_from_if_to_pd.btb_predicted_target : first_pc + (pd_sel_compressed ? 64'd2 : 64'd4);
+    wire [1:0] selected_fault = riscv_pkg::ypcc_fetch_fault(
+        i_rvy_pcc_chk, selected_pc, i_rvy_fetch_translation_active);
+    logic seen_reset = 1'b0;
+    logic fault_ref;
+    always_ff @(posedge i_clk) begin
+      if (i_pipeline_ctrl.reset) begin
+        seen_reset <= 1'b1;
+        fault_ref  <= 1'b0;
+      end else if (!i_pipeline_ctrl.stall) begin
+        fault_ref <= !(i_pipeline_ctrl.flush || pd_redirect_r || pd_slot2_nop) &&
+            riscv_pkg::ypcc_fetch_cheri(selected_fault, i_from_if_to_pd_2.fetch_fault,
+                i_from_if_to_pd_2.fetch_fault_hi, pd_sel_compressed_2);
+      end
+      if (seen_reset) begin
+        p_selected : assert (o_rvy_fetch_cheri_2 == fault_ref);
+        p_history_live : assert (hist_slot1_live_q == pd_reg_live[0]);
+        p_history_owner : assert (pd_hist_backing_slot1 == pd_bc_redirect_r);
+        c_history_cold : cover (pd_hist_backing_slot1 && pd_cold_cand_r[0]);
+        c_history_flush : cover (pd_hist_backing_slot1 && pd_backing_cand_r[0] &&
+                                 i_pipeline_ctrl.stall && i_pipeline_ctrl.flush);
+        c_short : cover (fault_ref && !o_from_pd_to_id.btb_predicted_taken &&
+                         o_from_pd_to_id.is_compressed && o_q_cf[1]);
+        c_long : cover (fault_ref && !o_from_pd_to_id.btb_predicted_taken &&
+                        !o_from_pd_to_id.is_compressed && o_q_cond_branch[1]);
+        c_target : cover (!o_from_pd_to_id_2.inject_nop && !fault_ref &&
+                          o_from_pd_to_id.btb_predicted_taken && o_q_cf[0]);
+        c_hold : cover (fault_ref && i_pipeline_ctrl.stall && i_pipeline_ctrl.flush);
+        c_keep : cover (fault_ref && o_q_cf == 2'b01 && !o_rvy_fetch_cheri);
+      end
+    end
+`endif
 
 `ifndef SYNTHESIS
     // A single check of the selected PC must agree even across a stall

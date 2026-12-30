@@ -502,9 +502,8 @@ class DebugModule:
     async def read_cap_gpr(self, n: int, tagged: bool = True) -> tuple[int, int, int]:
         """Read GPR ``n`` as a capability: (address, metadata, capability tag).
 
-        ``tagged`` selects full capability access (aarsize 7); without it
-        the 128 bits are read (aarsize 4) and the tag returned is data10's,
-        which that read clears.
+        ``tagged`` selects full capability access (aarsize 7). A size-4 read
+        leaves data10 unchanged and supplies no result tag.
         """
         await self.command(
             self.access_register(
@@ -512,7 +511,7 @@ class DebugModule:
             )
         )
         words = [await self.dtm.read(DM_DATA0 + i) for i in range(4)]
-        tag = (await self.dtm.read(DM_DATA10)) & 1
+        tag = (await self.dtm.read(DM_DATA10)) & 1 if tagged else 0
         return words[0] | (words[1] << 32), words[2] | (words[3] << 32), tag
 
     async def write_cap_gpr(

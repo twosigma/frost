@@ -1,0 +1,15 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_l0_store_update_rvy_hybrid_bmc]": {
+    "seconds": 305.337,
+    "source": "local-rvyr-ci-formal",
+    "memory_peak_bytes": 294625280,
+    "memory_source": "local-rvyr-ci-formal",
+    "observations": [
+      {
+        "seconds": 312.932,
+        "source": "local-rvyr-ci-formal",
+        "memory_peak_bytes": 294625280
+      }
+    ]
+  }
+}

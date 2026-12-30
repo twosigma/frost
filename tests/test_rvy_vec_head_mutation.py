@@ -100,7 +100,7 @@ HEAD_MUTATIONS: dict[str, Mutation] = {
             "`ifdef",
             "!walk_reissue_q && !reuse_clear;",
         ),
-        "p_reuse_page0|p_fault_ahead|p_reuse_allowed",
+        "p_fault_ahead",
         False,
     ),
     # A refused element's hit counts as a use of the translation.
@@ -143,6 +143,24 @@ HEAD_MUTATIONS: dict[str, Mutation] = {
         "`ifdef FROST_RVY\n            rvy_ok_q <= 1'b0;\n`endif\n            state_q <= HM_RUN_SEEK;",
         "            state_q <= HM_RUN_SEEK;",
         "p_tile_restart_clears_rvy_ok",
+        False,
+    ),
+    # A captured span keeps the last address of the instruction before.
+    "span_last_address": (
+        "prove",
+        "            if (!rvy_span_valid_q)\n"
+        "              va_last_end_q <= riscv_pkg::pm_tval(operand_last_end, pm_mode_q, translate_q);\n",
+        "",
+        "p_inv_span_last",
+        False,
+    ),
+    # So does a strided load that may become a span.
+    "stride_last_address": (
+        "prove",
+        "            if (STRIDE_SPAN)\n"
+        "              va_last_end_q <= riscv_pkg::pm_tval(operand_last_end, pm_mode_q, translate_q);\n",
+        "",
+        "p_inv_stride_last",
         False,
     ),
     # A strided load's span checked as if its elements were adjacent.

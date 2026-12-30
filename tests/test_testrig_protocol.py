@@ -159,7 +159,9 @@ def _split_top_level(text: str) -> list[str]:
     return [part for part in parts if part.strip()]
 
 
-def test_platform_connects_every_cpu_ooo_port() -> None:
+@pytest.mark.parametrize("rvy", [False, True])
+@pytest.mark.parametrize("dii", [False, True])
+def test_platform_connects_every_cpu_ooo_port(rvy: bool, dii: bool) -> None:
     """Every cpu_ooo output and every input without a default is connected.
 
     The platform builds with Verilator warnings fatal, so a port added to
@@ -169,6 +171,24 @@ def test_platform_connects_every_cpu_ooo_port() -> None:
 
     def strip(text: str) -> str:
         return re.sub(r"//[^\n]*|/\*.*?\*/", "", text, flags=re.S)
+
+    def active_pins(text: str) -> str:
+        enabled = {"FROST_RVY": rvy, "FROST_RVFI_DII": dii}
+        active = [True]
+        lines = []
+        for line in text.splitlines():
+            directive = line.strip().split()
+            if directive and directive[0] in ("`ifdef", "`ifndef"):
+                defined = enabled[directive[1]]
+                active.append(active[-1] and (defined == (directive[0] == "`ifdef")))
+            elif directive == ["`else"]:
+                active[-1] = active[-2] and not active[-1]
+            elif directive == ["`endif"]:
+                active.pop()
+            elif active[-1]:
+                lines.append(line)
+        assert active == [True]
+        return "\n".join(lines)
 
     rtl = strip(
         (REPO_ROOT / "hw/rtl/cpu_and_mem/cpu/cpu_ooo/cpu_ooo.sv").read_text(
@@ -180,15 +200,18 @@ def test_platform_connects_every_cpu_ooo_port() -> None:
     ports_open = rtl.index("(", _balanced(rtl, header.end() - 1))
     ports_text = rtl[ports_open + 1 : _balanced(rtl, ports_open) - 1]
     ports = set()
-    for declaration in _split_top_level(ports_text):
+    required = set()
+    for declaration in _split_top_level(active_pins(ports_text)):
         # A default is a "=" outside any dimension or expression.
         flat = re.sub(r"\[[^\]]*\]|\([^)]*\)", "", declaration)
         name_part, has_default, _ = flat.partition("=")
         name_part = name_part.strip()
         assert re.match(r"(input|output|inout)\b", name_part), declaration
-        if name_part.startswith("input") and has_default:
-            continue  # may be left at its default
-        ports.add(re.findall(r"\w+", name_part)[-1])
+        name = re.findall(r"\w+", name_part)[-1]
+        assert name not in ports
+        ports.add(name)
+        if not (name_part.startswith("input") and has_default):
+            required.add(name)
     assert len(ports) > 100
 
     platform = strip(
@@ -198,7 +221,7 @@ def test_platform_connects_every_cpu_ooo_port() -> None:
     assert instance is not None
     after_parameters = _balanced(platform, instance.end() - 1)
     pins_open = platform.index("(", after_parameters)
-    pins_text = platform[pins_open : _balanced(platform, pins_open)]
+    pins_text = active_pins(platform[pins_open : _balanced(platform, pins_open)])
     assert ".*" not in pins_text, "name every cpu_ooo port explicitly"
     # Only associations at the top level of the pin list count, not member
     # references such as cpu_inst.o_x inside another pin's expression.
@@ -209,7 +232,9 @@ def test_platform_connects_every_cpu_ooo_port() -> None:
         depth += char in "([{"
         depth -= char in ")]}"
     connected = set(re.findall(r"\.(\w+)\s*(?:,|$|\()", top_level))
-    assert ports - connected == set()
+    assert required - connected == set()
+    assert connected - ports == set()
+    assert ("o_fetch_pa0_cached" in connected) == rvy
 
 
 @pytest.mark.parametrize("capacity_log2_bytes", (30, 36, 37))

@@ -421,7 +421,9 @@ module h8_fetch_pc (
   logic instruction_served_prev_word_valid_high;
   logic [riscv_pkg::PhysAddrBits-1:0] fetch_pa0, fetch_pa1;
   logic fetch_pa0_is_cached;
+`ifndef OOC_RVY
   assign fetch_pa0_is_cached = riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(fetch_pa0));
+`endif
   logic fetch_pa_valid, fetch_split_hint;
   logic fetch_fault0, fetch_fault0_page, fetch_fault1, fetch_fault1_page;
   logic fetch_line_after_ok, fetch_cached_retarget, fetch_xret_retarget;
@@ -637,6 +639,9 @@ module h8_fetch_pc (
       .o_f1_owner_wait(f1_owner_wait),
       .o_fetch_need_word1(fetch_need_word1),
       .o_fetch_pa0(fetch_pa0),
+`ifdef OOC_RVY
+      .o_fetch_pa0_cached(fetch_pa0_is_cached),
+`endif
       .o_fetch_pa1(fetch_pa1),
       .o_fetch_split_hint(fetch_split_hint),
       .o_fetch_pa_valid(fetch_pa_valid),

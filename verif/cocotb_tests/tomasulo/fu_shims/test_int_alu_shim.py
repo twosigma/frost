@@ -218,11 +218,11 @@ async def test_lui(dut: Any) -> None:
 
 
 # ============================================================================
-# AUIPC (PC + upper immediate, precomputed and carried in imm)
+# AUIPC (PC + upper immediate)
 # ============================================================================
 @cocotb.test()
 async def test_auipc(dut: Any) -> None:
-    """AUIPC: the immediate carries PC + imm_u precomputed in ID; the ALU forwards it."""
+    """AUIPC uses the precomputed sum or the entire RVY operand from rs1."""
     iface = await setup(dut)
 
     rob_tag = 6
@@ -242,7 +242,7 @@ async def test_auipc(dut: Any) -> None:
         op=_op("AUIPC"),
         src1_value=expected if RVY else 0,
         src2_value=0,
-        imm=expected,
+        imm=0 if RVY else expected,
         pc=0,
     )
     await iface.step()
@@ -260,11 +260,11 @@ async def test_auipc(dut: Any) -> None:
 
 
 # ============================================================================
-# JAL and JALR return the link address carried in imm
+# JAL and JALR return the link address
 # ============================================================================
 @cocotb.test()
 async def test_jal_link(dut: Any) -> None:
-    """JAL/JALR return the pre-computed link address, which dispatch places in imm."""
+    """JALR uses the complete rs2 link in RVY builds. Other links use imm."""
     iface = await setup(dut)
 
     pc_val = 0x0000_0100
@@ -284,7 +284,7 @@ async def test_jal_link(dut: Any) -> None:
             op=_op(op_name),
             src1_value=0x1234,
             src2_value=link_value if op_name == "JALR" else 0,
-            imm=link_addr,
+            imm=0 if RVY and op_name == "JALR" else link_addr,
             pc=pc_val,
         )
         await iface.step()

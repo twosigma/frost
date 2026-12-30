@@ -21,21 +21,27 @@ test-rvy-hybrid on the Zyhybrid build) are checked here as well.
 import importlib.util
 import json
 import lzma
+import shutil
 import sys
-from math import ceil
 from pathlib import Path
+from math import ceil
 from types import ModuleType
 from typing import Any
 
 import pytest
 
 from test_run_cocotb import (
+    RVY_DIRECTED_HARDWARE_PROFILE,
     RVY_DIRECTED_PROGRAMS,
     RVY_DIRECTED_TAG_ARGS,
     RVY_DIRECTED_TAG_CACHES,
     RVY_DIRECTED_TAG_LANES,
     RVY_DIRECTED_VECTOR_ENV,
     TEST_REGISTRY,
+    CocotbRunner,
+    check_rvy_directed_profile,
+    rvy_directed_design_profile,
+    rvy_directed_expected_console,
     rvy_directed_lane,
     rvy_directed_ruled_console,
     rvy_directed_vector_args,
@@ -43,30 +49,35 @@ from test_run_cocotb import (
 
 ROOT = Path(__file__).resolve().parents[1]
 SUITE = ROOT / "sw/apps/rvy_directed"
+REFERENCES_PATH = SUITE / "expected/references.json"
 
 
-def ruled_sources() -> set[str]:
+def _load_validate_references() -> ModuleType:
+    """Load sw/apps/rvy_directed/validate_references.py."""
+    spec = importlib.util.spec_from_file_location(
+        "rvy_directed_validate_references", SUITE / "validate_references.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_VR = _load_validate_references()
+parse_manifest = _VR.parse_manifest
+console_summary = _VR.console_summary
+expected_vlen = _VR.expected_vlen
+validate_reference_records = _VR.validate_all
+
+
+def ruled_sources(suite: Path = SUITE) -> set[str]:
     """Return the sources the manifest marks RULED."""
-    ruled = set()
-    for line in (SUITE / "tests/MANIFEST").read_text(encoding="utf-8").splitlines():
-        fields = line.split()
-        if fields and not fields[0].startswith("#") and fields[2:] == ["RULED"]:
-            ruled.add(fields[0])
-    return ruled
+    return set(parse_manifest(suite)[1])
 
 
-def manifest() -> dict[str, list[str]]:
+def manifest(suite: Path = SUITE) -> dict[str, list[str]]:
     """Return the sources of tests/MANIFEST by build profile, in file order."""
-    by_profile: dict[str, list[str]] = {}
-    for line in (SUITE / "tests/MANIFEST").read_text(encoding="utf-8").splitlines():
-        fields = line.split()
-        if not fields or fields[0].startswith("#"):
-            continue
-        assert len(fields) in (2, 3), line
-        assert fields[2:] in ([], ["RULED"]), line
-        for profile in fields[1].split(","):
-            by_profile.setdefault(profile, []).append(fields[0])
-    return by_profile
+    return parse_manifest(suite)[0]
 
 
 def compare_console() -> ModuleType:
@@ -103,9 +114,6 @@ def test_lanes_name_their_program_and_stay_out_of_pytest() -> None:
             assert config.python_test_module == "cocotb_tests.test_real_program"
             # CI has no RVY compiler.
             assert not config.include_in_pytest
-            # The build setting is the caller's, as for every other lane; the
-            # tag round-trip lanes add only their cache sizes and the sparse DDR
-            # model, and the vector lanes the vector unit and its VLEN.
             tag_lane = (
                 RVY_DIRECTED_TAG_LANES.get(source) if profile == "purecap" else None
             )
@@ -114,20 +122,16 @@ def test_lanes_name_their_program_and_stay_out_of_pytest() -> None:
                 if tag_lane is None
                 else RVY_DIRECTED_TAG_ARGS
             )
-            ruled_console = rvy_directed_ruled_console(source)
+            expected_console = rvy_directed_expected_console(profile, source)
             assert dict(config.extra_env) == {
                 "RVY_DIRECTED_TEST": source,
                 "RVY_DIRECTED_PROFILE": profile,
+                "FROST_EXPECTED_CONSOLE": expected_console,
                 **({} if tag_lane is None else dict(tag_lane.extra_env)),
                 **(
                     dict(RVY_DIRECTED_VECTOR_ENV)
                     if rvy_directed_vector_args(source)
                     else {}
-                ),
-                **(
-                    {}
-                    if ruled_console is None
-                    else {"FROST_EXPECTED_CONSOLE": ruled_console}
                 ),
                 **(
                     {"FROST_CAP_DEVICE_WATCH": "1"}
@@ -153,12 +157,7 @@ def test_vector_lanes_build_the_vector_length_of_their_program() -> None:
             assert args == (), source
             assert "vec.inc" not in text, source
             continue
-        defined = [
-            line.split()[2]
-            for line in text.splitlines()
-            if line.startswith("#define VEC_VLEN ")
-        ]
-        vlen = defined[0] if defined else "256"
+        vlen = str(expected_vlen(SUITE, source))
         assert args == ("-GVECTOR=1", f"-GVLEN={vlen}", "-GVECTOR_ADVERTISE=1"), source
         lengths.add(vlen)
     assert lengths == {"128", "256"}
@@ -215,42 +214,520 @@ def test_tag_round_trip_minima_name_watch_events() -> None:
 
 
 def test_every_lane_has_a_reference_console() -> None:
-    """A reference console exists for each lane and ends in a verdict."""
+    """A reference console exists for each lane with banner, checks and verdict."""
     for profile, sources in RVY_DIRECTED_PROGRAMS.items():
         for source in sources:
-            console = SUITE / "expected" / profile / f"{Path(source).stem}.console"
-            lines = console.read_text(encoding="utf-8").splitlines()
-            assert lines[-1] in ("<<PASS>>", "<<FAIL>>"), console
+            rel = f"expected/{profile}/{Path(source).stem}.console"
+            console_summary(SUITE / rel, rel)
 
 
 def test_rulings_are_files_of_ruled_programs() -> None:
-    """Each RULED program states its ruling; nothing else has one.
-
-    A ruled console is FROST's console under the ruling: it differs from the
-    reference model's, ends in a verdict, and its lanes compare against it.
-    """
-    ruled = {Path(source).stem for source in ruled_sources()}
+    """Each RULED program states its ruling; declared consoles exist and match."""
+    by_profile, ruled_profiles, ruled_consoles = parse_manifest()
+    ruled = {Path(source).stem for source in ruled_profiles}
     stated = {path.stem for path in (SUITE / "expected/ruled").glob("*.txt")}
     assert stated == ruled
-    consoles = {path.stem for path in (SUITE / "expected/ruled").glob("*.console")}
-    assert consoles <= ruled
-    assert "capatomic_lowram" in consoles
-    for profile, sources in manifest().items():
+    expected_console_stems = {Path(source).stem for source in ruled_consoles}
+    actual_console_stems = {
+        path.stem for path in (SUITE / "expected/ruled").glob("*.console")
+    }
+    assert actual_console_stems == expected_console_stems
+    assert "capatomic_lowram" in actual_console_stems
+    assert "h_vec_seg" in actual_console_stems
+    for profile, sources in by_profile.items():
         for source in sources:
             program = Path(source).stem
-            if program not in consoles:
+            if profile not in ruled_consoles.get(source, set()):
+                assert rvy_directed_ruled_console(source, profile) is None
                 continue
+            assert rvy_directed_ruled_console(source, profile) == (
+                f"sw/apps/rvy_directed/expected/ruled/{program}.console"
+            )
             console = SUITE / "expected/ruled" / f"{program}.console"
             lines = console.read_text(encoding="utf-8").splitlines()
-            reference = SUITE / "expected" / profile / f"{program}.console"
+            reference = (
+                (SUITE / "expected" / profile / f"{program}.console")
+                .read_text(encoding="utf-8")
+                .splitlines()
+            )
+            assert len(lines) >= 3
             assert lines[-1] in ("<<PASS>>", "<<FAIL>>"), console
-            assert lines[0] == reference.read_text(encoding="utf-8").splitlines()[0]
-            assert lines != reference.read_text(encoding="utf-8").splitlines()
+            assert lines[0] == reference[0]
+            assert lines != reference
             if profile in RVY_DIRECTED_PROGRAMS:
                 config = TEST_REGISTRY[rvy_directed_lane(profile, source)]
                 assert dict(config.extra_env)["FROST_EXPECTED_CONSOLE"] == str(
                     console.relative_to(ROOT)
                 )
+
+
+def test_reference_records_validate() -> None:
+    """expected/references.json binds inputs, configuration, counts and outputs."""
+    validate_reference_records(SUITE)
+
+
+def _copy_suite(tmp_path: Path) -> Path:
+    dest = tmp_path / "rvy_directed"
+    shutil.copytree(SUITE, dest)
+    return dest
+
+
+def test_reference_records_reject_truncated_swapped_missing_and_stale(
+    tmp_path: Path,
+) -> None:
+    """Reject a one-line console, swapped hybridcap record, missing override, stale input."""
+    suite = _copy_suite(tmp_path)
+    (suite / "expected/purecap/capmem.console").write_text(
+        "<<PASS>>\n", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="capmem.console: expected at least 3 lines"):
+        validate_reference_records(suite)
+
+    suite = _copy_suite(tmp_path / "swap")
+    records = json.loads(
+        (suite / "expected/references.json").read_text(encoding="utf-8")
+    )
+    records["entries"]["hybridcap:tests/purecap/devcap.S"] = records["entries"][
+        "purecap:tests/purecap/devcap.S"
+    ]
+    (suite / "expected/references.json").write_text(
+        json.dumps(records, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="profile/source record mismatch"):
+        validate_reference_records(suite)
+
+    suite = _copy_suite(tmp_path / "missing_ruled")
+    (suite / "expected/ruled/h_vec_seg.console").unlink()
+    assert (
+        rvy_directed_expected_console(
+            "hybrid", "tests/vector/h_vec_seg.S", suite_root=suite
+        )
+        == "sw/apps/rvy_directed/expected/ruled/h_vec_seg.console"
+    )
+    with pytest.raises(
+        ValueError,
+        match="missing required ruled console expected/ruled/h_vec_seg.console",
+    ):
+        validate_reference_records(suite)
+
+    suite = _copy_suite(tmp_path / "stale_source")
+    src = suite / "tests/purecap/capmem.S"
+    src.write_text(src.read_text(encoding="utf-8") + "\n// stale\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="stale source_sha256"):
+        validate_reference_records(suite)
+
+    suite = _copy_suite(tmp_path / "stale_linker")
+    ld = suite / "link_rvy_directed.ld"
+    ld.write_text(
+        ld.read_text(encoding="utf-8") + "\n/* changed */\n", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="stale linker_script_sha256"):
+        validate_reference_records(suite)
+
+    suite = _copy_suite(tmp_path / "stale_flags")
+    mk = suite / "Makefile"
+    mk.write_text(
+        mk.read_text(encoding="utf-8").replace("ABI  := l64pc128", "ABI  := lp64", 1),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="stale makefile_sha256"):
+        validate_reference_records(suite)
+
+
+def test_runner_validates_reference_and_drops_it_for_custom_flags(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Runner rejects mismatched/stale records and drops reference on custom flags."""
+    # Byte-identical hybridcap capmem reference is refused for purecap.
+    with pytest.raises(ValueError, match="does not match"):
+        _VR.validate_record(
+            SUITE,
+            "purecap",
+            "tests/purecap/capmem.S",
+            expected_hw_profile="purecap",
+            expected_console_path="sw/apps/rvy_directed/expected/hybridcap/capmem.console",
+        )
+    assert (
+        compare_console().main(
+            [
+                "--profile",
+                "purecap",
+                str(SUITE / "expected/hybridcap/capmem.console"),
+                str(SUITE / "expected/purecap/capmem.console"),
+            ]
+        )
+        == 2
+    )
+
+    # Valid purecap lane sets FROST_EXPECTED_CONSOLE after offline validation.
+    monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", "+define+FROST_RVY=1")
+    monkeypatch.delenv("RVY_DIRECTED_ASFLAGS", raising=False)
+    monkeypatch.delenv("EXTRA_CFLAGS", raising=False)
+    runner = CocotbRunner.for_test("rvy_directed_tagsoak")
+    env = runner.setup_environment()
+    assert (
+        env["FROST_EXPECTED_CONSOLE"]
+        == "sw/apps/rvy_directed/expected/purecap/tagsoak.console"
+    )
+
+    # Custom RVY_DIRECTED_ASFLAGS or EXTRA_CFLAGS drops FROST_EXPECTED_CONSOLE once.
+    for var, val in (
+        ("RVY_DIRECTED_ASFLAGS", "-Wa,-defsym,TS_ITERS=1"),
+        ("EXTRA_CFLAGS", "-DTS_ITERS=1"),
+    ):
+        monkeypatch.setenv(var, val)
+        env = runner.setup_environment()
+        notices = [
+            line
+            for line in capsys.readouterr().out.splitlines()
+            if line.startswith("rvy_directed:")
+        ]
+        assert "FROST_EXPECTED_CONSOLE" not in env
+        assert len(notices) == 1
+        assert "without FROST_EXPECTED_CONSOLE" in notices[0]
+        monkeypatch.delenv(var, raising=False)
+
+    # Stale linker script stops the live runner before compiling.
+    fake_repo = tmp_path / "repo"
+    suite_copy = fake_repo / "sw/apps/rvy_directed"
+    shutil.copytree(SUITE, suite_copy)
+    ld = suite_copy / "link_rvy_directed.ld"
+    ld.write_text(
+        ld.read_text(encoding="utf-8") + "\n/* changed */\n", encoding="utf-8"
+    )
+    runner.repository_root_directory = fake_repo
+    with pytest.raises(ValueError, match="stale linker_script_sha256"):
+        runner._check_rvy_directed_build()
+
+    # Altered build_flags record is rejected even when Makefile is untouched.
+    suite_flags = _copy_suite(tmp_path / "altered_flags")
+    recs = json.loads(
+        (suite_flags / "expected/references.json").read_text(encoding="utf-8")
+    )
+    recs["entries"]["purecap:tests/purecap/capmem.S"]["build_flags"]["abi"] = "lp64"
+    (suite_flags / "expected/references.json").write_text(
+        json.dumps(recs, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="stale build_flags"):
+        _VR.validate_record(suite_flags, "purecap", "tests/purecap/capmem.S")
+
+
+def test_captured_check_for_failures_ignores_only_accepted_transcript(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Expected FAIL lines in capatomic_lowram pass; any FAIL outside still fails."""
+    import subprocess
+
+    monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", "+define+FROST_RVY=1")
+    monkeypatch.delenv("RVY_DIRECTED_ASFLAGS", raising=False)
+    monkeypatch.delenv("EXTRA_CFLAGS", raising=False)
+    runner = CocotbRunner.for_test("rvy_directed_capatomic_lowram")
+    ruled = (SUITE / "expected/ruled/capatomic_lowram.console").read_text(
+        encoding="utf-8"
+    )
+    boot1 = ruled.rstrip("\n") + " 1000.00ns INFO     test    Run 1 PASSED: ok\n"
+    boot2 = ruled.rstrip("\n") + " 2000.00ns INFO     test    Run 2 PASSED: ok\n"
+    good = subprocess.CompletedProcess([], 0, stdout=boot1 + boot2, stderr="")
+    assert runner.check_for_failures(good) is False
+
+    extra_fail = subprocess.CompletedProcess(
+        [], 0, stdout=boot1 + boot2 + "  FAIL: unexpected\n", stderr=""
+    )
+    assert runner.check_for_failures(extra_fail) is True
+
+    bad_boot2 = boot2.replace(
+        "PASS: ly in low RAM: value", "FAIL: ly in low RAM: value"
+    )
+    corrupt = subprocess.CompletedProcess([], 0, stdout=boot1 + bad_boot2, stderr="")
+    assert runner.check_for_failures(corrupt) is True
+
+    # Any <<PASS>> or <<FAIL>> outside the accepted transcript fails.
+    for marker in ("<<PASS>>", "<<FAIL>>"):
+        before = subprocess.CompletedProcess(
+            [], 0, stdout=f"{marker}\n" + boot1 + boot2, stderr=""
+        )
+        inside_sim = subprocess.CompletedProcess(
+            [],
+            0,
+            stdout=boot1 + f" 1500.00ns INFO     test    saw {marker}\n" + boot2,
+            stderr="",
+        )
+        after_line = subprocess.CompletedProcess(
+            [], 0, stdout=boot1 + boot2 + f"{marker}\n", stderr=""
+        )
+        glued_after = subprocess.CompletedProcess(
+            [], 0, stdout=boot1 + ruled.rstrip("\n") + marker + "\n", stderr=""
+        )
+        for case in (before, inside_sim, after_line, glued_after):
+            assert runner.check_for_failures(case) is True
+
+
+@pytest.mark.parametrize(
+    ("program_profile", "args", "valid"),
+    [
+        ("rvy0", (), True),
+        ("rvy0", ("+define+FROST_RVY=1",), False),
+        ("rvy0", ("+define+FROST_RVY=1", "+define+FROST_RVY_HYBRID=1"), False),
+        ("purecap", (), False),
+        ("purecap", ("+define+FROST_RVY=1",), True),
+        ("purecap", ("+define+FROST_RVY=1", "+define+FROST_RVY_HYBRID=1"), False),
+        ("hybrid", (), False),
+        ("hybrid", ("+define+FROST_RVY=1",), False),
+        ("hybrid", ("+define+FROST_RVY=1", "+define+FROST_RVY_HYBRID=1"), True),
+        ("hybridcap", (), False),
+        ("hybridcap", ("+define+FROST_RVY=1",), False),
+        ("hybridcap", ("+define+FROST_RVY=1", "+define+FROST_RVY_HYBRID=1"), True),
+    ],
+)
+def test_directed_profile_pairing(
+    program_profile: str, args: tuple[str, ...], valid: bool
+) -> None:
+    """Only the four matching (program profile, hardware build) pairs pass."""
+    if valid:
+        assert (
+            check_rvy_directed_profile(program_profile, args)
+            == RVY_DIRECTED_HARDWARE_PROFILE[program_profile]
+        )
+    else:
+        with pytest.raises(ValueError, match="requires hardware build"):
+            check_rvy_directed_profile(program_profile, args)
+
+
+def test_runner_rejects_mismatched_directed_profile_before_compile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CocotbRunner rejects rvy0 csr_pmm on hybrid without needing FROST_RVY_LLVM."""
+    monkeypatch.setenv(
+        "FROST_VERILATOR_EXTRA_ARGS", "+define+FROST_RVY=1 +define+FROST_RVY_HYBRID=1"
+    )
+    monkeypatch.delenv("FROST_RVY_LLVM", raising=False)
+    runner = CocotbRunner.for_test("rvy_directed_rvy0_csr_pmm")
+    with pytest.raises(
+        ValueError,
+        match="RVY directed profile 'rvy0' requires hardware build 'rvy0', got 'hybrid'",
+    ):
+        runner._compile_app()
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        ((), "rvy0"),
+        (("-GVECTOR=1", "-GVLEN=256", "--assert"), "rvy0"),
+        ("-GVLEN=32'd256 -GBOOT_ADDR=64'h1000", "rvy0"),
+        ("--threads 2", "rvy0"),
+        (("--threads", "2"), "rvy0"),
+        (("--threads=2",), "rvy0"),
+        (
+            (
+                "--assert",
+                "--timing",
+                "--no-public-flat-rw",
+                "-fico-change-detect",
+                "-fno-split",
+                "-Wno-UNOPTFLAT",
+                "-Wno-MODDUP",
+                "-Wno-UNOPTTHREADS",
+                "-Wno-fatal",
+            ),
+            "rvy0",
+        ),
+        (("+define+FROST_RVY=1",), "purecap"),
+        (("-DFROST_RVY=1",), "purecap"),
+        (("+define+FROST_RVY=1", "+define+FROST_RVY_EXTERNAL_TAGS=1"), "purecap"),
+        (("-DFROST_RVY=1", "-DFROST_RVY_EXTERNAL_TAGS=0"), "purecap"),
+        (("+define+FROST_RVY=1", "+define+FROST_RVY_HYBRID=1"), "hybrid"),
+        (("-DFROST_RVY=1", "-DFROST_RVY_HYBRID=1"), "hybrid"),
+        (("+define+FROST_RVY=1", "-DFROST_RVY_HYBRID=1"), "hybrid"),
+        (
+            (
+                "+define+FROST_RVY=1",
+                "+define+FROST_RVY_HYBRID=1",
+                "+define+FROST_RVY_EXTERNAL_TAGS=1",
+            ),
+            "hybrid",
+        ),
+    ],
+)
+def test_rvy_directed_design_profile_accepts_repo_spellings(
+    args: str | tuple[str, ...], expected: str
+) -> None:
+    """Directed lanes accept only the repository's own RVY option spellings."""
+    assert rvy_directed_design_profile(args, env={"MAKEFLAGS": "-j4"}) == expected
+
+
+@pytest.mark.parametrize(
+    ("args", "bad_token"),
+    [
+        (("--DFROST_RVY=1", "--DFROST_RVY_HYBRID=1"), "--DFROST_RVY=1"),
+        (("-f", "opts.vc"), "-f"),
+        (("-fopts.vc",), "-fopts.vc"),
+        (("-F", "opts.vc"), "-F"),
+        (("-file", "opts.vc"), "-file"),
+        (("--file", "opts.vc"), "--file"),
+        (("--file=opts.vc",), "--file=opts.vc"),
+        (("-I", "inc"), "-I"),
+        (("-Iinc",), "-Iinc"),
+        (("+incdir+inc",), "+incdir+inc"),
+        (("-DFROST_RVY=1", "-UFROST_RVY"), "-UFROST_RVY"),
+        (("-U", "FROST_RVY"), "-U"),
+        (("--undefine", "FROST_RVY"), "--undefine"),
+        (("+define+A=2+FROST_RVY=1",), "+define+A=2+FROST_RVY=1"),
+        (
+            ("+define+FROST_RVY=1+FROST_RVY_HYBRID=1",),
+            "+define+FROST_RVY=1+FROST_RVY_HYBRID=1",
+        ),
+        (("+define+FROST_RVY",), "+define+FROST_RVY"),
+        (("+define+FROST_RVY=0",), "+define+FROST_RVY=0"),
+        (("-DFROST_RVY_HYBRID=0",), "-DFROST_RVY_HYBRID=0"),
+        (("-DFROST_RVY_PURECAP=1",), "-DFROST_RVY_PURECAP=1"),
+        (("-D", "FROST_RVY=1"), "-D"),
+        (("--threads",), "--threads"),
+        (("--threads", "0"), "--threads"),
+        (("--threads", "abc"), "--threads"),
+        (("--threads", "-f"), "--threads"),
+        (("--threads=0",), "--threads=0"),
+        ("$(FROST_REVIEW_PROFILE)", "FROST_VERILATOR_EXTRA_ARGS"),
+        ("`echo -DFROST_RVY=1`", "FROST_VERILATOR_EXTRA_ARGS"),
+    ],
+)
+def test_rvy_directed_design_profile_refuses_unusual_options(
+    args: str | tuple[str, ...], bad_token: str
+) -> None:
+    """Unusual tokens, files, includes, undefines and expansions fail naming them."""
+    with pytest.raises(ValueError) as exc_info:
+        rvy_directed_design_profile(args)
+    assert bad_token in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    ("env_var", "value"),
+    [
+        ("FROST_VERILATOR_EXTRA_ARGS", "$(FROST_REVIEW_PROFILE)"),
+        ("FROST_VERILATOR_EXTRA_ARGS", "`echo -DFROST_RVY=1`"),
+        ("EXTRA_ARGS", "-DFROST_RVY_HYBRID=1"),
+        ("COMPILE_ARGS", "-f hybrid.vc"),
+        ("SIM_ARGS", "-UFROST_RVY"),
+        ("PLUSARGS", "$(X)"),
+        ("COCOTB_PLUSARGS", "`id`"),
+        ("BUILD_ARGS", "FROST_RVY=1"),
+        ("FROST_CPU_CONFIG", '"hybrid.svh"'),
+        ("MAKEFLAGS", "PROFILE=hybridcap"),
+        ("MFLAGS", "PROFILE=hybridcap"),
+        ("GNUMAKEFLAGS", "FROST_VERILATOR_EXTRA_ARGS=-DFROST_RVY=1"),
+        ("MAKEOVERRIDES", "PROFILE=hybridcap"),
+        ("PROFILE", "hybridcap"),
+        ("TEST", "tests/csr/csr_pmm.S"),
+        ("ARCH", "rv64ymac"),
+        ("ABI", "lp64"),
+        ("PDEF", "-DRVY_PROFILE_HYBRID"),
+        ("ASFLAGS", "-O0"),
+        ("CFLAGS", "-O0"),
+        ("LDFLAGS", "-Tother.ld"),
+        ("MEM_CONFIG", "ddr"),
+        ("FROST_PURECAP", "1"),
+    ],
+)
+def test_runner_refuses_make_header_and_profile_indirections(
+    monkeypatch: pytest.MonkeyPatch, env_var: str, value: str
+) -> None:
+    """Refuse indirect build/profile inputs before compiling and name the variable."""
+    monkeypatch.delenv("FROST_RVY_LLVM", raising=False)
+    monkeypatch.setenv(env_var, value)
+    runner = CocotbRunner.for_test("rvy_directed_rvy0_csr_pmm")
+    with pytest.raises(ValueError) as exc_info:
+        runner._compile_app()
+    assert env_var in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    "env_var",
+    [
+        "FROST_VERILATOR_EXTRA_ARGS",
+        "EXTRA_ARGS",
+        "COMPILE_ARGS",
+        "SIM_ARGS",
+        "PLUSARGS",
+        "COCOTB_PLUSARGS",
+        "BUILD_ARGS",
+        "FROST_DDR_TIMING_ARGS",
+        "FROST_DDR_PROFILE_ARGS",
+    ],
+)
+def test_runner_refuses_frost_cpu_config_macro_in_all_arg_vars(
+    monkeypatch: pytest.MonkeyPatch, env_var: str
+) -> None:
+    """Refuse FROST_CPU_CONFIG (-D, +define+, -U, quoted or not) in every arg var."""
+    monkeypatch.delenv("FROST_RVY_LLVM", raising=False)
+    for spelling in (
+        "-DFROST_CPU_CONFIG=hybrid.svh",
+        '-DFROST_CPU_CONFIG="hybrid.svh"',
+        "'-DFROST_CPU_CONFIG=\"hybrid.svh\"'",
+        "+define+FROST_CPU_CONFIG=hybrid.svh",
+        "'+define+FROST_CPU_CONFIG=\"hybrid.svh\"'",
+        "-UFROST_CPU_CONFIG",
+    ):
+        monkeypatch.setenv(env_var, spelling)
+        runner = CocotbRunner.for_test("rvy_directed_rvy0_csr_pmm")
+        with pytest.raises(ValueError) as exc_info:
+            runner._compile_app()
+        msg = str(exc_info.value)
+        assert env_var in msg and "FROST_CPU_CONFIG" in msg, (env_var, spelling, msg)
+
+
+def test_ci_static_args_and_directed_registry_entries_are_accepted() -> None:
+    """Every static CI extra-args line and every directed registry entry passes."""
+    import yaml  # type: ignore[import-untyped]
+
+    wf = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            for key, val in node.items():
+                if (
+                    str(key) in ("FROST_VERILATOR_EXTRA_ARGS", "verilator_extra_args")
+                    and isinstance(val, str)
+                    and "${{" not in val
+                ):
+                    rvy_directed_design_profile(val)
+                walk(val)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    walk(wf)
+    for name, cfg in TEST_REGISTRY.items():
+        if name.startswith("rvy_directed_"):
+            rvy_directed_design_profile(cfg.verilator_extra_args)
+
+
+@pytest.mark.parametrize(
+    ("extra_args", "bad_token"),
+    [
+        ("--DFROST_RVY=1 --DFROST_RVY_HYBRID=1", "--DFROST_RVY=1"),
+        ("-f opts.vc", "-f"),
+        ("-DFROST_RVY=1 -UFROST_RVY", "-UFROST_RVY"),
+    ],
+)
+def test_runner_refuses_unusual_options_on_all_directed_callers(
+    monkeypatch: pytest.MonkeyPatch, extra_args: str, bad_token: str
+) -> None:
+    """All directed runner helpers reject double-dash defines, -f and -U."""
+    monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", extra_args)
+    monkeypatch.delenv("FROST_RVY_LLVM", raising=False)
+    monkeypatch.delenv("FROST_PURECAP", raising=False)
+    runner = CocotbRunner.for_test("rvy_directed_rvy0_csr_pmm")
+    for call in (
+        runner._compile_app,
+        runner._verilator_extra_args_string,
+        runner._purecap_app_build,
+        runner._hybrid_app_build,
+    ):
+        with pytest.raises(ValueError) as exc_info:
+            call()
+        assert bad_token in str(exc_info.value)
 
 
 def test_makefile_takes_the_lane_variables() -> None:
@@ -260,59 +737,121 @@ def test_makefile_takes_the_lane_variables() -> None:
     assert "PROFILE := $(RVY_DIRECTED_PROFILE)" in makefile
 
 
-LOG = """\
-     0.00ns INFO     test    Expected behavior: success_marker=<<PASS>>
-demo: a program
-  PASS: first
-  PASS: second
-<<PASS>> 70380.00ns INFO     test    Run 1 PASSED: Program printed success marker
- 70380.00ns INFO     test    Run 1 completed after 23441 cycles
-demo: a program
-  PASS: first
-  PASS: second
-<<PASS>>140757.00ns INFO     test    Run 2 PASSED: Program printed success marker
-"""
 EXPECTED = "demo: a program\n  PASS: first\n  PASS: second\n<<PASS>>\n"
 
 
 @pytest.mark.parametrize("compressed", [False, True])
-def test_compare_console_accepts_equal_runs(tmp_path: Path, compressed: bool) -> None:
-    """Both runs of a log equal the reference, plain or compressed."""
+def test_compare_console_accepts_one_equal_console(
+    tmp_path: Path, compressed: bool
+) -> None:
+    """One clean console file equal to the reference returns 0."""
     expected = tmp_path / "demo.console"
     expected.write_text(EXPECTED, encoding="utf-8")
-    log = tmp_path / ("lane.log.xz" if compressed else "lane.log")
-    data = LOG.encode()
-    log.write_bytes(lzma.compress(data) if compressed else data)
-    assert compare_console().main([str(expected), str(log)]) == 0
+    console = tmp_path / ("run.console.xz" if compressed else "run.console")
+    data = EXPECTED.encode()
+    console.write_bytes(lzma.compress(data) if compressed else data)
+    assert compare_console().main([str(expected), str(console)]) == 0
 
 
 @pytest.mark.parametrize(
-    ("original", "changed", "status"),
+    ("content", "status"),
     [
-        # A check that passes in the reference fails.
-        ("  PASS: second\n<<PASS>>140757", "  FAIL: second\n<<FAIL>>140757", 1),
+        # A check fails instead of passing.
+        ("demo: a program\n  PASS: first\n  FAIL: second\n<<FAIL>>\n", 1),
         # A check is missing although the verdict is a pass.
+        ("demo: a program\n  PASS: second\n<<PASS>>\n", 1),
+        # Missing verdict marker.
+        ("demo: a program\n  PASS: first\n  PASS: second\n", 1),
+        # Damaged banner line.
+        ("another program\n  PASS: first\n  PASS: second\n<<PASS>>\n", 1),
+        # Extra lines or a second boot after the first verdict cannot be compared.
+        (EXPECTED + EXPECTED, 2),
+        # Empty console file cannot be compared.
+        ("", 2),
+        # Three consoles with an "All 2" summary line cannot be compared.
         (
-            "  PASS: first\n  PASS: second\n<<PASS>>140757",
-            "  PASS: second\n<<PASS>>140757",
-            1,
+            EXPECTED
+            + EXPECTED
+            + EXPECTED
+            + "=== All 2 run(s) completed successfully ===\n",
+            2,
         ),
-        # The second run never reaches a verdict.
-        ("<<PASS>>140757.00ns", "140757.00ns", 1),
-        # The log holds no run at all.
-        ("demo: a program", "another program", 2),
+        # Simulator log lines interleaved inside a check line cannot be compared.
+        (
+            "demo: a program\n"
+            "  PASS: fi 1234.00ns INFO     test    progress\n"
+            "rst\n"
+            "  PASS: second\n"
+            "<<PASS>>\n",
+            2,
+        ),
+        # Multi-boot log with two consoles and only one boot report cannot be compared.
+        (
+            EXPECTED
+            + " 1000.00ns INFO     test    Run 1 completed after 100 cycles\n"
+            + EXPECTED,
+            2,
+        ),
     ],
 )
-def test_compare_console_rejects_a_different_run(
-    tmp_path: Path, original: str, changed: str, status: int
+def test_compare_console_rejects_bad_or_logged_inputs(
+    tmp_path: Path, content: str, status: int, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A run that differs from the reference, or no run, is not a pass."""
+    """Mismatched or multi-boot inputs fail; simulator logs exit 2 cannot compare."""
     expected = tmp_path / "demo.console"
     expected.write_text(EXPECTED, encoding="utf-8")
-    assert original in LOG
-    log = tmp_path / "lane.log"
-    log.write_text(LOG.replace(original, changed), encoding="utf-8")
-    assert compare_console().main([str(expected), str(log)]) == status
+    console = tmp_path / "run.console"
+    console.write_text(content, encoding="utf-8")
+    assert compare_console().main([str(expected), str(console)]) == status
+    if status == 2:
+        assert "cannot compare" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "ref_text",
+    [
+        "<<PASS>>\n",
+        "demo: a program\n<<PASS>>\n",
+        "demo: a program\n  PASS: first\n",
+    ],
+)
+def test_compare_console_rejects_incomplete_reference(
+    tmp_path: Path, ref_text: str
+) -> None:
+    """One-line, two-line banner/verdict, and unterminated references exit 2."""
+    ref = tmp_path / "bad.console"
+    ref.write_text(ref_text, encoding="utf-8")
+    console = tmp_path / "run.console"
+    console.write_text(ref_text, encoding="utf-8")
+    assert compare_console().main([str(ref), str(console)]) == 2
+
+
+def test_compare_console_catches_damaged_second_capmem_boot(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Doubled capmem.console with lines 1 and 16 deleted from boot 2 fails."""
+    ref = SUITE / "expected/purecap/capmem.console"
+    lines = ref.read_text(encoding="utf-8").splitlines()
+    boot2 = [line for idx, line in enumerate(lines, 1) if idx not in (1, 16)]
+    console = tmp_path / "capmem_two_boots.console"
+    console.write_text("\n".join(lines + boot2) + "\n", encoding="utf-8")
+    assert compare_console().main([str(ref), str(console)]) == 2
+    out = capsys.readouterr().err
+    assert "cannot compare" in out
+
+
+def test_compare_console_rejects_two_equal_two_verdict_files(tmp_path: Path) -> None:
+    """Two equal transcripts that each contain two verdicts are refused."""
+    doubled = tmp_path / "doubled.console"
+    doubled.write_text(EXPECTED + EXPECTED, encoding="utf-8")
+    assert compare_console().main([str(doubled), str(doubled)]) == 2
+
+
+def test_gitattributes_pins_lf_for_recorded_inputs() -> None:
+    """Recorded directed and Sail inputs are pinned to LF line endings."""
+    attrs = (ROOT / ".gitattributes").read_text(encoding="utf-8").splitlines()
+    assert "sw/apps/rvy_directed/** text eol=lf" in attrs
+    assert "formal/sailref/** text eol=lf" in attrs
 
 
 WORKFLOW = ROOT / ".github/workflows/ci.yml"
@@ -329,7 +868,7 @@ RVY_CI_JOBS = {
 
 def rvy_ci_shards(job: str) -> list[dict[str, Any]]:
     """Return the shards of one of the workflow's RVY build jobs."""
-    import yaml  # type: ignore[import-untyped]
+    import yaml
 
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
     test = jobs[job]
@@ -381,3 +920,35 @@ def test_rvy_ci_shards_fit_their_limits(job: str) -> None:
         limit = shard["timeout_minutes"] * 60
         assert planned < limit * 80 // 100, (shard["name"], planned, limit)
     assert set(measured) == set(steps), f"update {RVY_CI_JOBS[job][0].name}"
+
+
+def test_rvy_llvm_skipped_build_count_is_pinned() -> None:
+    """Pin the tests skipped in CI while FROST_RVY_LLVM is absent from the image."""
+    import ast
+
+    source = (ROOT / "tests/test_fpga_rvy_build.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    programs: list[str] | None = None
+    skip_reasons: list[str] = []
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id == "PURECAP_PROGRAMS":
+                    programs = [
+                        sub.value
+                        for sub in ast.walk(node.value)
+                        if isinstance(sub, ast.Constant) and isinstance(sub.value, str)
+                    ]
+        elif (
+            isinstance(node, ast.FunctionDef)
+            and node.name == "test_purecap_programs_compile"
+        ):
+            for dec in node.decorator_list:
+                if isinstance(dec, ast.Call):
+                    for kw in dec.keywords:
+                        if kw.arg == "reason":
+                            skip_reasons.append(ast.literal_eval(kw.value))
+    assert programs is not None
+    assert len(programs) == 25, f"PURECAP_PROGRAMS grew to {len(programs)}"
+    assert skip_reasons == ["FROST_RVY_LLVM is not set"]
+    assert sum(len(sources) for sources in RVY_DIRECTED_PROGRAMS.values()) == 147

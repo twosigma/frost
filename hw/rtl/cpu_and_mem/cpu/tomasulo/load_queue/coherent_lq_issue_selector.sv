@@ -187,7 +187,7 @@ module coherent_lq_issue_selector #(
     // Replacement reads the staged load's age at the scan winner in kept
     // three-entry groups, or at the ROB-head entry, whose match is at most
     // one-hot. The groups and head flags leave the selector separately, so
-    // the load queue's drain, update and head selects meet them in one term.
+    // the load queue can order the drain, update and head selects locally.
     (* keep = "true" *) logic [AgeGroups-1:0] merged_older, stored_older;
     for (genvar group_index = 0; group_index < AgeGroups; group_index++) begin : gen_age_group
       localparam int unsigned Bits = DEPTH - 3 * group_index < 3 ? DEPTH - 3 * group_index : 3;

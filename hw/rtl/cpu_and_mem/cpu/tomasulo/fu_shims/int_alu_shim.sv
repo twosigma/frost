@@ -37,9 +37,9 @@
  * the CDB; the CSR itself is read and written at commit. The CSR operand and
  * the fetch-fault value enter the result through the ALU's i_side_result.
  *
- * With riscv_pkg::RVY the shim also executes the capability address
- * arithmetic, whose result replaces the ALU's. Without RVY none of it is
- * elaborated.
+ * With RVY the shim supplies capability addresses on i_side_result
+ * and takes AUIPC and JALR links from dispatch's capability operands.
+ * The upper bits come from the capability operation in parallel.
  */
 module int_alu_shim #(
     parameter bit USE_SHIFT_AMOUNT_HINT = 1'b0
@@ -120,6 +120,9 @@ module int_alu_shim #(
   // ALU instantiation
   // ---------------------------------------------------------------------------
   logic [riscv_pkg::XLEN-1:0] alu_result;
+`ifdef FROST_RVY
+  logic [riscv_pkg::XLEN-1:0] capability_address;
+`endif
 
   alu #(
       .XLEN(riscv_pkg::XLEN),
@@ -135,11 +138,22 @@ module int_alu_shim #(
       .i_operand_a(i_rs_issue.src1_value[riscv_pkg::XLEN-1:0]),
       .i_operand_b(i_rs_issue.src2_value[riscv_pkg::XLEN-1:0]),
       .i_shift_amount_hint(i_shift_amount_hint),
+`ifdef FROST_RVY
+      // Keep integer arithmetic off the capability result mux. Dispatch
+      // supplies the PC-relative capability in the otherwise unused source.
+      .i_immediate_u_type((i_rs_issue.op == riscv_pkg::AUIPC) ?
+          i_rs_issue.src1_value[riscv_pkg::XLEN-1:0] : i_rs_issue.imm),
+      .i_immediate_i_type(i_rs_issue.imm),
+      .i_link_address((i_rs_issue.op == riscv_pkg::JALR) ?
+          i_rs_issue.src2_value[riscv_pkg::XLEN-1:0] : i_rs_issue.imm),
+      .i_side_result(side_result | capability_address),
+`else
       .i_immediate_u_type(i_rs_issue.imm),
       .i_immediate_i_type(i_rs_issue.imm),
       // JALR's link address rides the immediate word (dispatch puts it there).
       .i_link_address(i_rs_issue.imm),
       .i_side_result(side_result),
+`endif
       .o_result(alu_result)
   );
 
@@ -167,6 +181,10 @@ module int_alu_shim #(
     assign src1   = riscv_pkg::yval_t'(i_rs_issue.src1_value);
     assign src2   = riscv_pkg::yval_t'(i_rs_issue.src2_value);
     assign rvy_op = riscv_pkg::rvy_is_alu_op(i_rs_issue.op);
+    // These operations select no native ALU group. A move uses the
+    // incoming address and a change uses the prepared address.
+    assign capability_address = {riscv_pkg::XLEN{rvy_op}} &
+        rvy_value[riscv_pkg::XLEN-1:0];
 
     always_comb begin
       is_shift_add = 1'b1;
@@ -250,11 +268,21 @@ module int_alu_shim #(
     // CSRRW of a capability CSR writes its metadata and capability tag too.
     // AUIPC's result and a JALR's link are built from the PCC by dispatch,
     // in the operand each does not use (rs1 and rs2).
+`ifdef FROST_RVY
+    o_fu_complete.value[riscv_pkg::XLEN-1:0] = alu_result;
+    o_fu_complete.value[riscv_pkg::ValW-1:riscv_pkg::XLEN] =
+        rvy_op ? rvy_value[riscv_pkg::ValW-1:riscv_pkg::XLEN] :
+        (i_rs_issue.op == riscv_pkg::CSR_REG || i_rs_issue.op == riscv_pkg::AUIPC) ?
+        i_rs_issue.src1_value[riscv_pkg::ValW-1:riscv_pkg::XLEN] :
+        (i_rs_issue.op == riscv_pkg::JALR) ?
+        i_rs_issue.src2_value[riscv_pkg::ValW-1:riscv_pkg::XLEN] : '0;
+`else
     o_fu_complete.value     = rvy_op ? rvy_value :
         (riscv_pkg::RVY && ((i_rs_issue.op == riscv_pkg::CSR_REG) ||
                             (i_rs_issue.op == riscv_pkg::AUIPC))) ? i_rs_issue.src1_value :
         (riscv_pkg::RVY && (i_rs_issue.op == riscv_pkg::JALR)) ? i_rs_issue.src2_value :
         riscv_pkg::ValW'(alu_result);
+`endif
     o_fu_complete.exception = 1'b0;
     o_fu_complete.exc_cause = riscv_pkg::exc_cause_t'('0);
     o_fu_complete.fp_flags  = riscv_pkg::fp_flags_t'('0);

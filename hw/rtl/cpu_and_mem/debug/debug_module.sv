@@ -26,8 +26,9 @@
  * An abstract command uses:
  *   a0 = csrw ddata,xN to read a GPR, csrr xN,ddata to write one, or nop
  *        without a transfer. ddata is the 64-bit view of {data1,data0}.
- *   a1/a2 = ebreak without postexec, or nop/nop to enter the program buffer.
- *        Its implicit ebreak returns the hart to the park loop.
+ *   a1/a2: With postexec both tail words are nops except for the RVY a1
+ *        acknowledgement below. Otherwise both are ebreak. The program
+ *        buffer's implicit ebreak returns the hart to the park loop.
  * Dirty words are written in the background, so DMI need not wait for the
  * writer FIFO. The first halt waits for the park loop to be visible. Every
  * GO waits for a clean slice. GO and its target pass through a register.
@@ -77,11 +78,11 @@
  *              in bit 0 of data10.
  * A 64-bit write clears the metadata and tag. The 32-bit form is read-only.
  * ddata is then a capability CSR (riscv_pkg::DbgDataW bits to and from the
- * hart), which the same two instructions move whole. The transfer size
- * governs only the a0 register transfer:
- *   32/64-bit transfer         {data1,data0}, zero metadata, no tag; a write
- *                              by the hart clears data2, data3 and data10.
- *   aarsize 4                  data0..3, no tag; a write clears data10.
+ * hart), which the same two instructions move whole. Register reads replace
+ * only the selected argument words and size 7 also returns the tag. The
+ * transfer size governs only the a0 register transfer:
+ *   32/64-bit transfer         {data1,data0}, zero metadata, no tag.
+ *   aarsize 4                  data0..3, no tag.
  *   aarsize 7, or no transfer  data0..3 with the tag of data10. The hart
  *   (and postexec progbuf)     sees the tag only if the value is well formed
  *                              and a capability subset of the debug root
@@ -139,7 +140,8 @@ module debug_module #(
     output logic        o_go,
     output logic [31:0] o_go_addr,
     // {data1, data0} as the ddata CSR; with RVY the metadata and the
-    // capability tag above them, in the running command's view.
+    // capability tag above them. The a0 view ends on the transfer or marker
+    // pulse, or on an idle edge without a new command.
     output logic [riscv_pkg::DbgDataW-1:0] o_data,
     input  logic        i_data_we,
     input  logic [riscv_pkg::DbgDataW-1:0] i_data_wdata,
@@ -749,7 +751,8 @@ module debug_module #(
     localparam int unsigned MetaW = riscv_pkg::YMetaW;
 
     logic [31:0] data_hi_q[2:10];
-    // The view of the last accepted command (see the header).
+    // The a0 view ends on the transfer or marker pulse, or on an idle edge
+    // without a new command.
     logic view_scalar_q;  // 32/64-bit transfer: metadata reads zero
     logic view_tagged_q;  // aarsize 7 or no transfer: the tag moves too
 
@@ -769,22 +772,27 @@ module debug_module #(
 `endif
       end else begin
         if (dmi_write && sel_data_hi && !cmd_busy) data_hi_q[addr[3:0]-4'd4] <= wdata;
-        // The hart's ddata write: a0 of a register read writes in the a0 view
-        // and releases it; a1 of a narrowed/untagged write with postexec
-        // releases the view while keeping data0..data10 intact; later
-        // program-buffer writes store the full capability.
+        // The hart's ddata write: a0 of a register read writes only its
+        // selected argument words and releases the a0 view; a1 of a narrowed
+        // or untagged write with postexec releases the view while keeping
+        // data0..data10 intact; later program-buffer writes store the full
+        // capability.
         if (i_data_we) begin
 `ifdef FROST_RVY
           if (!view_write_ack_q) begin
-            data_hi_q[2]  <= view_scalar_q ? '0 : hart_meta[31:0];
-            data_hi_q[3]  <= view_scalar_q ? '0 : hart_meta[63:32];
-            data_hi_q[10] <= {31'b0, view_tagged_q && hart_ctag};
+            if (!view_scalar_q) begin
+              data_hi_q[2] <= hart_meta[31:0];
+              data_hi_q[3] <= hart_meta[63:32];
+            end
+            if (view_tagged_q) data_hi_q[10] <= {31'b0, hart_ctag};
           end
           view_write_ack_q <= 1'b0;
 `else
-          data_hi_q[2]  <= view_scalar_q ? '0 : hart_meta[31:0];
-          data_hi_q[3]  <= view_scalar_q ? '0 : hart_meta[63:32];
-          data_hi_q[10] <= {31'b0, view_tagged_q && hart_ctag};
+          if (!view_scalar_q) begin
+            data_hi_q[2] <= hart_meta[31:0];
+            data_hi_q[3] <= hart_meta[63:32];
+          end
+          if (view_tagged_q) data_hi_q[10] <= {31'b0, hart_ctag};
 `endif
           view_scalar_q <= 1'b0;
           view_tagged_q <= 1'b1;
@@ -866,6 +874,42 @@ module debug_module #(
     logic reference_tag;
     assign reference_tag = view_tagged_q && !view_scalar_q && data_hi_q[10][0] &&
         riscv_pkg::ysubset(riscv_pkg::ymake(raw_addr, view_meta, 1'b0), riscv_pkg::YRootVal);
+`ifdef FROST_RVY
+    // Independent command-acceptance and a1-schedule reference derived from
+    // raw DMI inputs, state registers and command bits (no shared decode).
+    logic f_dmi_valid, f_dmi_rd, f_dmi_wr, f_dm_clear;
+    logic f_cmd_wr, f_auto_data, f_auto_progbuf, f_cmd_start;
+    logic [31:0] f_cmd_word;
+    logic f_cmd_supported, f_hart_ready, f_expect_accept;
+    logic f_expect_postexec, f_expect_ack;
+    assign f_dmi_valid = (i_dmi_req_valid || dmi_req_pending_q) && !i_dmi_cancel;
+    assign f_dmi_rd = f_dmi_valid && (i_dmi_req_op == 2'd1);
+    assign f_dmi_wr = f_dmi_valid && (i_dmi_req_op == 2'd2);
+    assign f_dm_clear = !dmactive_q || (f_dmi_wr && (i_dmi_req_addr == AddrDmcontrol) &&
+        !i_dmi_req_data[0]);
+    assign f_cmd_wr = f_dmi_wr && dmactive_q && (i_dmi_req_addr == AddrCommand);
+    assign f_auto_data = dmactive_q && (f_dmi_rd || f_dmi_wr) &&
+        ((i_dmi_req_addr == AddrData0 && autoexecdata_q[0]) ||
+         (i_dmi_req_addr == AddrData1 && autoexecdata_q[1]));
+    assign f_auto_progbuf = dmactive_q && (f_dmi_rd || f_dmi_wr) &&
+        (i_dmi_req_addr[6:3] == AddrProgbuf0[6:3]) && autoexecprogbuf_q[i_dmi_req_addr[2:0]];
+    assign f_cmd_start = f_cmd_wr || f_auto_data || f_auto_progbuf;
+    assign f_cmd_word = f_cmd_wr ? i_dmi_req_data : command_q;
+    assign f_cmd_supported = (f_cmd_word[31:24] == 8'd0) && !f_cmd_word[23] && !f_cmd_word[19] &&
+        (!f_cmd_word[17] ||
+         ((f_cmd_word[15:5] == 11'h080) &&
+          ((!f_cmd_word[16] && (f_cmd_word[22:20] == 3'd2)) ||
+           (f_cmd_word[22:20] == 3'd3) ||
+           (f_cmd_word[22:20] == 3'd4) ||
+           (f_cmd_word[22:20] == 3'd7))));
+    assign f_hart_ready = (cmderr_q == CmderrNone) && (cmd_state_q == CmdIdle) &&
+        (res_state_q == ResIdle) && i_debug_mode &&
+        !(i_core_in_reset || o_ndmreset || i_hart_fatal_stop) && i_parked;
+    assign f_expect_accept = f_cmd_start && f_hart_ready && f_cmd_supported;
+    assign f_expect_postexec = f_cmd_word[18];
+    assign f_expect_ack = f_cmd_word[17] && f_cmd_word[16] && f_cmd_word[18] &&
+        ((f_cmd_word[22:20] == 3'd3) || (f_cmd_word[22:20] == 3'd4));
+`endif
     always_ff @(posedge i_clk) f_past_valid <= 1'b1;
     always_ff @(posedge i_clk) begin
       if (f_past_valid) begin
@@ -878,32 +922,46 @@ module debug_module #(
         if (!view_tagged_q) p_debug_untagged_view : assert (!o_data[XLEN+MetaW]);
         if (view_scalar_q) p_debug_scalar_view : assert (o_data[XLEN+:MetaW+1] == '0);
 `ifdef FROST_RVY
-        if ($past(!i_rst && !dm_clear && i_data_we && !cmd_accept))
+        if ($past(!i_rst && !f_dm_clear && i_data_we && !f_expect_accept))
           p_debug_post_transfer_full_view :
           assert (!view_scalar_q && view_tagged_q && !view_write_ack_q);
-        if ($past(!i_rst && !dm_clear && i_data_we && view_write_ack_q &&
-                  !(dmi_write && !cmd_busy)))
+        if ($past(!i_rst && !f_dm_clear && i_data_we && view_write_ack_q &&
+                  !(f_dmi_wr && (cmd_state_q == CmdIdle))))
           p_debug_write_ack_preserves_data :
           assert ({data_hi_q[10], data_hi_q[3], data_hi_q[2], data1_q, data0_q} ==
                   $past({data_hi_q[10], data_hi_q[3], data_hi_q[2], data1_q, data0_q}));
-        if ($past(!i_rst && !dm_clear && cmd_accept)) begin
-          p_debug_postexec_write_ack_insn :
-          assert (abs_word_q[1] == ($past(cmd_write_ack) ? InsnDdataAck :
-                                    ($past(cmd_postexec) ? InsnNop : InsnEbreak)));
-          p_debug_postexec_write_ack_flag : assert (view_write_ack_q == $past(cmd_write_ack));
+        if ($past(!i_rst && !f_dm_clear && i_data_we && !view_write_ack_q &&
+                  !(f_dmi_wr && (cmd_state_q == CmdIdle)))) begin
+          if ($past(view_scalar_q))
+            p_debug_scalar_read_preserves_meta :
+            assert ({data_hi_q[3], data_hi_q[2]} == $past({data_hi_q[3], data_hi_q[2]}));
+          if ($past(!view_tagged_q))
+            p_debug_untagged_read_preserves_tag_word :
+            assert (data_hi_q[10] == $past(data_hi_q[10]));
         end
-        if ($past(!i_rst && !dm_clear && !cmd_busy && !cmd_accept))
+        if ($past(!i_rst && !f_dm_clear && f_expect_accept)) begin
+          p_debug_postexec_write_ack_insn :
+          assert (abs_word_q[1] == ($past(f_expect_ack) ? InsnDdataAck :
+                                    ($past(f_expect_postexec) ? InsnNop : InsnEbreak)));
+          p_debug_postexec_write_ack_flag : assert (view_write_ack_q == $past(f_expect_ack));
+        end
+        if ($past(!i_rst && !f_dm_clear && (cmd_state_q == CmdIdle) && !f_expect_accept))
           p_debug_idle_full_view :
           assert (!view_scalar_q && view_tagged_q && !view_write_ack_q);
         c_debug_tag_offered : cover (view_ctag);
         c_debug_tag_refused :
         cover (checked_q && view_tagged_q && !view_scalar_q && data_hi_q[10][0] && !view_ctag);
         c_debug_write_ack_restores_tag :
-        cover ($past(!i_rst && !dm_clear && i_data_we && view_write_ack_q && view_scalar_q) &&
+        cover ($past(!i_rst && !f_dm_clear && i_data_we && view_write_ack_q && view_scalar_q) &&
                view_ctag);
         c_debug_read_clears_scalar_view :
-        cover ($past(!i_rst && !dm_clear && i_data_we && !view_write_ack_q && view_scalar_q) &&
+        cover ($past(!i_rst && !f_dm_clear && i_data_we && !view_write_ack_q && view_scalar_q) &&
                !view_scalar_q && view_tagged_q);
+        c_debug_progbuf_autoexec_write_ack :
+        cover ($past(!i_rst && !f_dm_clear && f_expect_accept && f_auto_progbuf &&
+                     (i_dmi_req_addr == AddrProgbuf0) && f_expect_ack &&
+                     (f_cmd_word[22:20] == 3'd4)) &&
+               (abs_word_q[1] == InsnDdataAck) && view_write_ack_q);
 `endif
       end
     end

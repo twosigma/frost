@@ -4539,7 +4539,7 @@ def _main() -> int:
         default=None,
         help=(
             "The image has the RVY hybrid design, build.py's default, and runs at "
-            "that design's slower default clock unless the image's metadata or "
+            "that design's default clock unless the image's metadata or "
             f"{CPU_CLK_ENV} says otherwise (default: the recorded VCU118 image's "
             "setting, else on). Pass --no-rvy-hybrid for an image built with "
             "--no-rvy"
@@ -4730,9 +4730,9 @@ def _main() -> int:
                 or recorded != board_clock_freq(board, {}, vector=vcu118_vector)[0]
             ):
                 os.environ[CPU_CLK_ENV] = str(recorded)
-    # The loader takes the design from this variable. Scores are compared only at
-    # the rated clock of the design without RVY, so the RVY design's own clock is
-    # passed on as an override of it.
+    # The loader takes the design from this variable. The score judges read the
+    # CPU clock from FROST_CPU_CLK_HZ, so the RVY design's own clock is passed on
+    # in it.
     if args.rvy_hybrid is None:
         args.rvy_hybrid = DEFAULT_RVY
     os.environ["FROST_LINUX_RVY_HYBRID"] = "1" if args.rvy_hybrid else "0"
@@ -4792,7 +4792,14 @@ def _main() -> int:
                 )
         try:
             baseline = cm.Record.read(args.coremark_baseline or args.repo / cm.BASELINE)
-            hz, _ = board_clock_freq(board, vector=args.vector)
+            has_rvy = bool(args.rvy_hybrid) or (
+                bool(vcu118_meta["rvy"])
+                if vcu118_meta is not None and "rvy" in vcu118_meta
+                else os.environ.get("FROST_PURECAP", "").strip() == "1"
+            )
+            hz, _ = board_clock_freq(
+                board, vector=args.vector, rvy_hybrid=args.rvy_hybrid, rvy=has_rvy
+            )
             vector = board == "x3" or vcu118_vector
             ddr_mhz = cm.ddr_clock_mhz(board)
             coremark_iterations(board, hz)

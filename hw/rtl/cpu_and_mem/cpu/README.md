@@ -955,9 +955,11 @@ shift ordinals (an insertion among the word shifts or a deletion ahead of
 `SRAI` compiles and is caught only by `alu.sv`'s simulation assertions and the
 `alu_shift_hint` formal check).
 
-In both slots ID clears the atomic, LR and SC classes for reserved
-capability atomic encodings and for capability atomics with Y disabled.
-They trap as illegal instructions without marking the ROB head as atomic.
+In both slots of an RVY build ID clears the atomic, LR and SC classes for
+any illegal encoding in the ordinary or capability atomic space (including
+reserved encodings, `x0` as a capability base and capability atomics with Y
+disabled). They trap as illegal instructions without marking the ROB head
+as atomic.
 
 Operations use one `instr_op_e` value per operation across widths and CSR
 source forms when width, sign or CSR operation travels in fields already

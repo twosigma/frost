@@ -381,11 +381,12 @@ A load becomes a span when all of these hold:
 it does a unit-stride load, when it is unmasked, has one field, a nonzero `vl`
 and a zero `vstart`. It cannot wait for the stride, which is not known before
 `rs2` has been read. It registers the first and last byte address during decode
-and compares the stride later. A strided load that fails a condition waits for
-the backend to drain and then runs element by element or sector by sector, as
-with `0`. An empty load has no run: it publishes two invalid segments and no
-descriptor, as with `0`. A load whose page turns out to be uncached falls back
-to its run after the translation.
+and compares the stride later. With `FROST_RVY` the last address follows one
+cycle later, while the capability is decoded. A strided load that fails a
+condition waits for the backend to drain and then runs element by element or
+sector by sector, as with `0`. An empty load has no run: it publishes two
+invalid segments and no descriptor, as with `0`. A load whose page turns out to
+be uncached falls back to its run after the translation.
 
 A span needs one translation and no search for active elements. It records
 its sectors in the vector memory table and retires before its data arrive. A
