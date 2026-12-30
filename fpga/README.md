@@ -177,8 +177,10 @@ definitions in an inherited `EXTRA_CFLAGS` environment variable are rejected.
 Use a clean checkout with the pinned CoreMark-PRO submodule initialized.
 Program the board first. Supply the file that matches the loaded image and
 its source revision (defaults to `HEAD`). The sweep hashes the file. It
-cannot verify which image is running. Check that the board configuration,
-including `FROST_CPU_CLK_HZ` if set, matches that image.
+cannot verify which image is running. Check that the board configuration
+matches that image. It takes the clock from a VCU118 image's metadata file
+where there is one, and otherwise the default design's clock: set
+`FROST_CPU_CLK_HZ` for an image at another clock.
 
 ```bash
 ./fpga/sweep_coremark_pro.py --board x3 --official ~/private/run1 \

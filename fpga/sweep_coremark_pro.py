@@ -523,7 +523,12 @@ def submission_directory(path: Path, repo: Path) -> Path:
 def submission_metadata(args: argparse.Namespace) -> dict[str, Any]:
     """Bind the software checkout, loaded image and configured hardware."""
     from fpga.coremark_results import ddr_clock_mhz
-    from fpga.load_software.load_software import board_clock_freq, board_ddr_bytes
+    from fpga.load_software.load_software import (
+        DEFAULT_RVY,
+        board_clock_freq,
+        board_ddr_bytes,
+    )
+    from fpga.common.vcu118_metadata import read_bitstream_sidecar
 
     repo = args.repo.resolve()
     suite = repo / "sw/apps/coremark_pro/coremark-pro"
@@ -546,7 +551,16 @@ def submission_metadata(args: argparse.Namespace) -> dict[str, Any]:
     upstream = git(suite, "rev-parse", "HEAD")
     if upstream != git(repo, "rev-parse", "HEAD:sw/apps/coremark_pro/coremark-pro"):
         raise ValueError("CoreMark-PRO must match the pinned submodule")
-    clock, _ = board_clock_freq(args.board, vector="--vector" in args.loader_extra)
+    # A VCU118 image's record gives its clock. Without one, a submission runs
+    # the loader's default design, which on VCU118 has the vector unit when it
+    # is the RVY hybrid design.
+    image = read_bitstream_sidecar(args.image) if args.board == "vcu118" else None
+    clock, _ = board_clock_freq(
+        args.board,
+        vector=DEFAULT_RVY or "--vector" in args.loader_extra,
+        rvy_hybrid=DEFAULT_RVY,
+        recorded=None if image is None else int(image["cpu_clock_hz"]),
+    )
     return {
         "started_utc": datetime.now(UTC).isoformat(),
         "commit": git(repo, "rev-parse", "HEAD"),
