@@ -778,6 +778,69 @@ def test_rvy_tagctl_spurious_error_rejects_mutation(tmp_path: Path) -> None:
 
 
 @pytest.mark.formal
+def test_rvy_tagctl_missed_read_reply_rejects_mutation(tmp_path: Path) -> None:
+    """Missing a good read response capture must break p_bounded_response; control passes."""
+    if shutil.which("sby") is None:
+        pytest.skip("SymbiYosys is unavailable")
+    # Control: a tracked good read on ID 1 reaches release under F_TAGCTL_FAIR.
+    ctrl_dir = tmp_path / "control"
+    ctrl_proof = stage_proof(TAGCTL_PROOF, ROOT, ctrl_dir)
+    ctrl_sby = ctrl_proof.parent / "tagctl_good_read_ctrl.sby"
+    ctrl_sby.write_text(
+        "[options]\n"
+        "mode cover\n"
+        "depth 16\n\n"
+        "[engines]\n"
+        "smtbmc boolector\n\n"
+        "[script]\n"
+        "verilog_defines -D F_TAGCTL_FAIR\n"
+        "read -formal -sv frost_tag_ram_formal.sv\n"
+        "read -formal -sv frost_tag_decide.sv\n"
+        "read -formal -sv frost_tag_controller.sv\n"
+        "chparam -set ADDR_WIDTH 10 -set DDR_BASE 512 -set DDR_LOG2_BYTES 9 "
+        "-set LINE_BYTES 32 -set LINES_PER_TAG_LINE_LOG2 2 -set CACHE_SETS 2 "
+        "-set ROOT_WORD_BITS 2 -set HOME_READ_IDS 2 -set HOME_WRITE_IDS 1 "
+        "frost_tag_controller\n"
+        "hierarchy -top frost_tag_controller\n"
+        "script free_undefined.ys\n"
+        "prep -top frost_tag_controller -flatten\n"
+        "memory_map -keepdc\n"
+        "setundef -undriven -anyseq\n"
+        "chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_tr_good_read %d\n"
+        "select -assert-count 1 t:$check r:FLAVOR=cover %i\n\n"
+        "[files]\n"
+        "../hw/rtl/lib/cache/frost_tag_controller.sv\n"
+        "../hw/rtl/lib/cache/frost_tag_decide.sv\n"
+        "frost_tag_ram_formal.sv\n"
+        "free_undefined.ys\n",
+        encoding="utf-8",
+    )
+    ctrl = subprocess.run(
+        ["sby", "-f", ctrl_sby.name],
+        cwd=ctrl_proof.parent,
+        capture_output=True,
+        text=True,
+        timeout=MUTATION_TIMEOUT_S,
+        check=False,
+    )
+    assert ctrl.returncode == 0 and "DONE (PASS," in ctrl.stdout + ctrl.stderr, (
+        ctrl.stdout + ctrl.stderr
+    )
+    assert "c_tr_good_read" in ctrl.stdout + ctrl.stderr
+
+    expect_failure(
+        tmp_path / "mutant",
+        TAGCTL_PROOF,
+        "tagctl_bound_prove",
+        TAGCTL,
+        "        seen_q[resp_slot] <= 1'b1;",
+        "        if (resp_slot != SlotBits'(1) || i_mem_resp_error) seen_q[resp_slot] <= 1'b1;",
+        "p_bounded_response",
+        isolate=True,
+    )
+
+
+@pytest.mark.formal
 def test_rvy_fabric_drain_rejects_missing_fetch_reply(tmp_path: Path) -> None:
     """Suppressing boot-fetch R replies must break the bus-restart bound."""
     expect_failure(

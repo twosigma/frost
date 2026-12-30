@@ -1,5 +1,5 @@
 {
   "local-rvy-checks": {
-    "description": "Successful serial pytest call durations of updated RVY formal tasks and mutation checks in the pinned frost image with four CPUs on 2026-12-29."
+    "description": "Successful serial single-task pytest call durations and container cgroup memory.peak readings of updated RVY formal tasks and mutation checks in the pinned frost image with four CPUs on 2026-12-29 and 2026-12-30."
   }
 }
