@@ -406,6 +406,7 @@ def test_toggle_job_timeouts_fit_budgeted_work() -> None:
         if row["mem_config"] in row["shard"]["coverage"]
     }
     assert {(tier, name) for tier in ("bram", "ddr") for name in data[tier]} == expected
+    measured: set[tuple[str, str]] = set()
     for tier, name in expected:
         budget = data[tier][name]
         observed = budget["observed_seconds"]
@@ -428,6 +429,9 @@ def test_toggle_job_timeouts_fit_budgeted_work() -> None:
                 if part.get("parallel_measured") or workers <= 1
                 else REAL_PROGRAM_PARALLEL_FACTOR
             )
+            for case, run in part.get("local_measurements", {}).items():
+                assert 0 < run["seconds"] <= cases[case], (tier, name, case, run)
+                measured.add((tier, case))
             serial_wall = part["overhead_seconds"] + sum(cases.values())
             exec_s = int(
                 parallel_plan_seconds(
@@ -447,6 +451,7 @@ def test_toggle_job_timeouts_fit_budgeted_work() -> None:
             assert exec_s + 600 < timeout * 60 * 80 // 100
             serial_planned += serial_wall
         assert serial_planned >= observed, (tier, name)
+    assert ("bram", "vec_order_test_v256") in measured
 
 
 @pytest.fixture(scope="module")

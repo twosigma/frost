@@ -8884,8 +8884,11 @@ single workload. The smoke configurations with and without misaligned hardware
 run only in regular coverage. The cold and warm reset tests collect toggles
 in separate jobs, each with its own toggle-mode time limit.
 
-The toggle budgets use hosted per-job and per-program wall times, adjusted for
-up to four parallel workers per runner via `tests/ci_parallel.py`. Split a
+The toggle budgets use hosted per-job and per-program wall times. Where a
+part records a local measurement, its program allowance must cover that
+run. For `vec_order_test_v256` this includes a clean model build and both
+BRAM boots with full toggle coverage. The planner accounts for up to four
+parallel workers per runner via `tests/ci_parallel.py`. Split a
 toggle shard above 216 minutes (60 percent of the hosted limit), and account
 for cold model builds, extra startup sweeps and artifact uploads in the
 new shards. The timeout is 2.2 times the planned parallel wall time, rounded up
