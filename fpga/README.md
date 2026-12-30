@@ -408,7 +408,7 @@ Capability Pointer Mode on. The vector unit checks each memory access against
 its authorising capability.
 
 The X3 defaults to CPU clock divider 1 with or without RVY. The VCU118 selects
-its default clock from the RVY and vector settings:
+its default clock from the RVY and vector settings.
 
 | Board | Default (RVY hybrid) | `--no-rvy` |
 |---|---|---|

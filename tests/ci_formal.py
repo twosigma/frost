@@ -646,7 +646,11 @@ def _lex_k_expression(expression: str) -> list[str]:
         if tok not in ("(", ")", "and", "or", "not") and not (
             tok.startswith(_ALLOWED_BRACKET_PREFIXES) or tok in _ALLOWED_WORKFLOW_WORDS
         ):
-            raise ValueError(f"invalid filter word {tok!r} in filter: {expression!r}")
+            raise ValueError(
+                f"Invalid filter word {tok!r} in {expression!r}. Use an allowed "
+                "bracketed selector or verify the word against pytest before adding "
+                "it to _ALLOWED_WORKFLOW_WORDS in tests/ci_formal.py."
+            )
         tokens.append(tok)
         pos = match.end()
     return tokens
