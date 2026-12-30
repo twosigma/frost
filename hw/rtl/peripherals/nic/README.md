@@ -350,10 +350,8 @@ the cache; a BASE or SIZE write also zeroes HEAD and TAIL.
 empty ring holds the frame in the FIFO. It applies the filter to the first
 beat: PROMISC, a group address, or the station address. A rejected frame is
 consumed without a descriptor. An accepted frame goes through
-`nic_byte_pack`. Every byte of a frame moves by the same amount (the buffer
-address modulo 8), so the packer rotates each 8-byte beat once and places it
-in a two-line window, and each time the window's lower line is complete it
-issues one line write with the strobes it collected. Bytes beyond the buffer
+`nic_byte_pack`. The packer rotates each beat by the buffer address modulo eight and writes
+each completed line with at least one strobe set. Bytes beyond the buffer
 length are dropped, and the status carries TRUNC with the full received
 length. A buffer of length 0 or not wholly inside cached DDR consumes the
 frame and completes with DONE|ERR.
@@ -949,8 +947,8 @@ interrupt moderation and mask non-interference; `nic_reset_split_equiv` proves
 that `nic_core_reset_ctrl` and `nic_mac_reset_ctrl` match a monolithic reset
 controller. It also checks the four-clock reset window after DMA drain and
 each MAC domain's clock and generation requirements for READY.
-`nic_tx_beat_merge` proves byte order and end markers across segments,
-stalled tails and flushes. `nic_axis_boundary` proves the core-clock AXI4-Stream beat-code
+For descriptor streams with full nonfinal beats, nic_tx_beat_merge proves byte
+order and end markers across segments, stalled tails and flushes. `nic_axis_boundary` proves the core-clock AXI4-Stream beat-code
 bijection and a model of TX checksum framing. `nic_tx_hold` proves the hold
 rule at the engine's FIFO boundary and covers rejection and the reset drain.
 `cdc_mailbox` checks the two-phase CDC mailbox primitive under `cdc_reset_pair`.

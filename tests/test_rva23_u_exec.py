@@ -177,6 +177,29 @@ def test_counter_denial_and_restore() -> None:
     assert valid(q0.Trial(9)).meta[13:15] == (15, 15)
 
 
+@pytest.mark.parametrize(
+    ("phase", "env_gates"),
+    [(7, (0xD0, 0xF0)), (8, (0xF0, 0xD0)), (9, (0xF0, 0xF0))],
+)
+def test_cbo_inval_writeback_phases(phase: int, env_gates: tuple[int, int]) -> None:
+    """Every permitted cbo.inval phase expects both dirty sectors written back."""
+    trial = q0.Trial(17, phase)
+    assert trial.op == 41 and trial.cause == 8
+    assert q0.gates(trial)[:2] == env_gates
+    flushed = bytearray(q0.INITIAL)
+    flushed[64:72] = (51).to_bytes(8, "little")
+    flushed[96:104] = (52).to_bytes(8, "little")
+    expected = bytes(flushed)
+    assert q0.memory(trial) == expected
+    obs = valid(trial)
+    obs.data = expected
+    q0.check(trial, obs, PC)
+    assert q0.challenge(trial, obs, PC) == f"17/{phase} memory byte"
+    obs.data = q0.INITIAL
+    with pytest.raises(AssertionError, match=rf"^17/{phase} memory byte 64 19 != 33$"):
+        q0.check(trial, obs, PC)
+
+
 def test_boot_observations() -> None:
     """A full signature cannot compensate for missing events or a silent port."""
     count = len(q0.LAYOUT)
