@@ -2077,6 +2077,34 @@ def test_packer_memory_limits_end_below_the_tag_table(
     assert packer.RVY_MEM_LIMITS[board] == ddr_bytes - ddr_bytes // 128
 
 
+def test_packer_supplied_tree_must_name_the_selected_design(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """--dtb with --rvy-hybrid packs a hybrid tree, and without it a plain one."""
+    packer = _load_module(SBI_PACKER)
+    fw = tmp_path / "fw"
+    image = tmp_path / "Image"
+    fw.write_bytes(b"fw")
+    image.write_bytes(_linux_image(packer, 0x400000))
+    monkeypatch.setattr(packer, "write_images", lambda *args: 0)
+
+    def pack(name: str, *args: str) -> Path:
+        out = tmp_path / name
+        command = ["--firmware", str(fw), "--payload", str(image), "--out", str(out)]
+        assert packer.main([*command, *args]) == 0
+        return out / "frost.dtb"
+
+    plain = pack("plain")
+    hybrid = pack("hybrid", "--rvy-hybrid")
+    supplied = pack("hybrid-supplied", "--rvy-hybrid", "--dtb", str(hybrid))
+    assert supplied.read_bytes() == hybrid.read_bytes()
+    assert pack("plain-supplied", "--dtb", str(plain)).read_bytes() == plain.read_bytes()
+    with pytest.raises(ValueError, match="not those of the RVY hybrid design"):
+        pack("plain-on-hybrid", "--rvy-hybrid", "--dtb", str(plain))
+    with pytest.raises(ValueError, match="not those of a design without RVY"):
+        pack("hybrid-on-plain", "--dtb", str(hybrid))
+
+
 def test_packer_places_extra_images(tmp_path: Path) -> None:
     """--extra images go above the others, checked for overlap and memory."""
     packer = _load_module(SBI_PACKER)
@@ -3774,6 +3802,38 @@ def test_simulation_never_packs_a_board_memory_size(
     compile_app.compile_app("linux_boot", clean_first=True)
     assert len(environments) == 2  # make clean, make
     assert all(env.get("FROST_LINUX_MEM_SIZE") == model for env in environments)
+
+
+@pytest.mark.parametrize("hybrid", [True, False], ids=["hybrid", "without-rvy"])
+def test_simulation_packs_for_the_simulated_design(
+    monkeypatch: pytest.MonkeyPatch, hybrid: bool
+) -> None:
+    """A hybrid simulation names its design and ends memory below the tag table."""
+    compile_app = _load_script(
+        "linux_packaging_compile_app", APPS / "compile_app.py", APPS
+    )
+    for name in ("FROST_RVY", "FROST_RVY_HYBRID", "FROST_LINUX_RVY_HYBRID"):
+        monkeypatch.delenv(name, raising=False)
+    if hybrid:
+        monkeypatch.setenv("FROST_RVY", "1")
+        monkeypatch.setenv("FROST_RVY_HYBRID", "1")
+    else:
+        # Exported for load_software.py, not this simulation.
+        monkeypatch.setenv("FROST_LINUX_RVY_HYBRID", "1")
+    monkeypatch.setenv("DDR_MODEL_BYTES", str(1 << 30))
+    environments: list[dict[str, str]] = []
+
+    def run(command: list[str], **kwargs: Any) -> Any:
+        environments.append(kwargs["env"])
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(compile_app.subprocess, "run", run)
+    compile_app.compile_app("linux_boot", clean_first=True)
+    assert len(environments) == 2  # make clean, make
+    memory = (1 << 30) - ((1 << 30) // 128 if hybrid else 0)
+    for env in environments:
+        assert env.get("FROST_LINUX_RVY_HYBRID") == ("1" if hybrid else None)
+        assert env.get("FROST_LINUX_MEM_SIZE") == str(memory)
 
 
 def test_kernel_and_initramfs_reach_the_linux_boot_make(

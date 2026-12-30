@@ -17,6 +17,8 @@
 from pathlib import Path
 import subprocess
 
+import pytest
+
 
 def run_tcl_file(script: Path) -> str:
     """Run a Tcl script from the ECC directory and return its transcript."""
@@ -91,7 +93,10 @@ proc get_hw_axi_txns {name} {return $name}
 proc create_hw_axi_txn {name axi args} {puts "$axi $args"}
 proc run_hw_axi {name} {}
 proc delete_hw_axi_txn {name} {}
-proc get_property {prop txn} {return $::value}
+proc get_property {prop txn} {
+    if {[string match STATUS.* $prop]} {return OKAY}
+    return $::value
+}
 set value 00000001
 foreach kind {ce ue clean} {x3_inject ddr 0xbfffffc0 $kind a55aa55a}
 foreach pa {0x80000008 0x7fffffc0 0xc0000000} {
@@ -118,6 +123,36 @@ x3::expect raw [x3_read ddr 0x400002c0 2] 0x0100003fff03f807
         check,
         "ddr -type read -address 0x400002c0 -len 2",
     ]
+
+
+@pytest.mark.parametrize("response", ["DECERR", "SLVERR"])
+def test_inject_stops_at_a_refused_write(tmp_path: Path, response: str) -> None:
+    """A refused injection write ends the injection before DDR is written."""
+    output = run_tcl(
+        tmp_path,
+        """
+proc get_hw_axis {name} {return $name}
+proc get_hw_axi_txns {name} {return $name}
+proc create_hw_axi_txn {name axi args} {puts "$axi $args"}
+proc run_hw_axi {name} {}
+proc delete_hw_axi_txn {name} {}
+proc get_property {prop txn} {
+    if {$prop eq "STATUS.BRESP"} {return RESPONSE}
+    if {$prop eq "STATUS.RRESP"} {return OKAY}
+    return 00000001
+}
+if {![catch {x3_inject ddr 0xbfffffc0 ce a55aa55a} message]} {error "not refused"}
+puts $message
+""".replace("RESPONSE", response),
+    )
+    lines = output.splitlines()
+    assert lines[:2] == [
+        "ddr -type read -address 0x40000008 -len 1",
+        "ddr -type write -address 0x40000300 -len 1 -data 00000001",
+    ]
+    assert lines[2].startswith("Refused write of 0x40000300")
+    assert ("--no-rvy" in lines[2]) == (response == "DECERR")
+    assert not any("-len 16" in line for line in lines)
 
 
 def test_ffa_reference_lines(tmp_path: Path) -> None:

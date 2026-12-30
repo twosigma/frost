@@ -549,8 +549,12 @@ endif
 # stdio, errno, and stack-check symbols, so Linux startup and TLS stay absent.
 FROST_BAREMETAL_LIBS ?= -Wl,--start-group -lm -lc -lgcc -Wl,--end-group
 LDFLAGS := $(BASE_FLAGS) -T $(LINKER_SCRIPT) -Wl,--gc-sections $(FROST_BAREMETAL_LIBS)
-ifneq ($(strip $(FROST_SIM_DDR_BYTES)),)
-LDFLAGS += -Wl,--defsym=__frost_ddr_usable_bytes=$(FROST_SIM_DDR_BYTES)
+# The simulation's DDR backing, and below the capability tag table of an RVY
+# design (common/ddr_layout.mk); unset keeps the script's 1 GiB window. The
+# build configuration below records LDFLAGS, so a change of design relinks.
+FROST_PRO_DDR_BYTES := $(call frost_default_window_bytes,$(FROST_SIM_DDR_BYTES))
+ifneq ($(FROST_PRO_DDR_BYTES),)
+LDFLAGS += -Wl,--defsym=__frost_ddr_usable_bytes=$(FROST_PRO_DDR_BYTES)
 endif
 
 # --- Source sets -----------------------------------------------------------

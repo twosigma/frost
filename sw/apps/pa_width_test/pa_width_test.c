@@ -21,6 +21,7 @@
 #include <stdint.h>
 
 #ifdef FROST_PA_CHECK_BOUNDARY
+#include "ptr_asm.h"
 #include "trap.h"
 #endif
 
@@ -31,9 +32,10 @@
 #error DDR aperture must be one of 1..128 GiB
 #endif
 
+#include "../../common/ddr_layout.h"
+
 #define DDR_BASE ((uintptr_t) 0x80000000ul)
 #define DDR_BYTES ((uintptr_t) 1ul << FROST_DDR_CAPACITY_LOG2_BYTES)
-#define DDR_END (DDR_BASE + DDR_BYTES)
 
 #ifdef FROST_PA_CHECK_BOUNDARY
 static volatile unsigned long g_cause;
@@ -62,13 +64,13 @@ static int check_first_invalid_load(void)
     /* The handler skips this four-byte load. A load into x0 still has to fault. */
     __asm__ volatile(".option push\n.option norvc\nld zero, 0(%0)\n.option pop"
                      :
-                     : "r"(DDR_END)
+                     : "r"(FROST_DDR_RAW_END)
                      : "t0", "t1", "memory");
-    csr_write(mtvec, previous_mtvec);
+    csr_write_ptr(mtvec, previous_mtvec);
 
-    if (g_cause != EXC_LOAD_ACCESS || g_tval != DDR_END) {
+    if (g_cause != EXC_LOAD_ACCESS || g_tval != FROST_DDR_RAW_END) {
         uart_printf("PA width first invalid load at 0x%lx: cause=0x%lx tval=0x%lx\n",
-                    (unsigned long) DDR_END,
+                    (unsigned long) FROST_DDR_RAW_END,
                     g_cause,
                     g_tval);
         return 0;
@@ -82,7 +84,7 @@ int main(void)
     static const uint64_t patterns[3] = {
         0x0123456789abcdefull, 0xfedcba9876543210ull, 0x5a5aa5a5c3c33c3cull};
     const uintptr_t address[3] = {
-        DDR_BASE + 0x2000ul, DDR_BASE + (DDR_BYTES >> 1) + 0x2000ul, DDR_END - 64ul};
+        DDR_BASE + 0x2000ul, DDR_BASE + (DDR_BYTES >> 1) + 0x2000ul, FROST_DDR_DATA_END - 64ul};
     int failures = 0;
 
     for (unsigned i = 0; i < 3; ++i)
@@ -123,7 +125,7 @@ int main(void)
     /* A data-only test cannot find truncation in the instruction-fetch path.
      * Install two different tiny functions at low and high DDR addresses
      * and execute both after the architectural fence.i. */
-    const uintptr_t code_addr[2] = {DDR_BASE + 0x3000ul, DDR_END - 128ul};
+    const uintptr_t code_addr[2] = {DDR_BASE + 0x3000ul, FROST_DDR_DATA_END - 128ul};
     const uint32_t addi[2] = {0x00150513u, 0x00250513u}; /* addi a0,a0,1/2 */
     for (unsigned i = 0; i < 2; ++i) {
         volatile uint32_t *code = (volatile uint32_t *) code_addr[i];

@@ -81,15 +81,9 @@ static inline uintptr_t vt_ff_end(void)
 #ifndef FROST_DDR_CAPACITY_LOG2_BYTES
 #define FROST_DDR_CAPACITY_LOG2_BYTES 30
 #endif
-#ifdef FROST_RVY_TAG_TABLE
-/* An RVY design keeps its capability tags in the top 1/128 of DDR and gives an
- * access fault there, so its last page of memory lies below them. */
-#define VT_FF_END                                                                                  \
-    (0x80000000ul + (1ul << FROST_DDR_CAPACITY_LOG2_BYTES) -                                       \
-     (1ul << (FROST_DDR_CAPACITY_LOG2_BYTES - 7)))
-#else
-#define VT_FF_END (0x80000000ul + (1ul << FROST_DDR_CAPACITY_LOG2_BYTES))
-#endif
+/* Below the capability tag table on an RVY design, which faults there. */
+#include "../../common/ddr_layout.h"
+#define VT_FF_END FROST_DDR_DATA_END
 
 static inline void vt_putc(char c)
 {

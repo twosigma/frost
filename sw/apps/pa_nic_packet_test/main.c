@@ -31,12 +31,13 @@
 #error DDR aperture must be one of 1..128 GiB
 #endif
 
+#include "../../common/ddr_layout.h"
+
 #define DDR_BASE 0x80000000ul
-#define DDR_END (DDR_BASE + (1ul << FROST_DDR_CAPACITY_LOG2_BYTES))
-#define RX_RING_ADDR (DDR_END - 0x20000ul)
-#define TX_RING_ADDR (DDR_END - 0x1f000ul)
-#define RX_BUF_ADDR (DDR_END - 0x10000ul)
-#define TX_BUF_ADDR (DDR_END - 0x8000ul)
+#define RX_RING_ADDR (FROST_DDR_DATA_END - 0x20000ul)
+#define TX_RING_ADDR (FROST_DDR_DATA_END - 0x1f000ul)
+#define RX_BUF_ADDR (FROST_DDR_DATA_END - 0x10000ul)
+#define TX_BUF_ADDR (FROST_DDR_DATA_END - 0x8000ul)
 #define LOW_SENTINEL (DDR_BASE + 0x2000ul)
 #define FRAME_BYTES 64u
 #define WAIT_READY 4000u

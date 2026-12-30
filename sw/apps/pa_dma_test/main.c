@@ -29,11 +29,12 @@
 #error DDR aperture must be one of 1..128 GiB
 #endif
 
+#include "../../common/ddr_layout.h"
+
 #define DDR_BASE 0x80000000ul
-#define DDR_END (DDR_BASE + (1ul << FROST_DDR_CAPACITY_LOG2_BYTES))
-#define SRC_ADDR (DDR_END - 0x3000ul)
-#define DST_ADDR (DDR_END - 0x2000ul)
-#define STATUS_ADDR (DDR_END - 0x1000ul)
+#define SRC_ADDR (FROST_DDR_DATA_END - 0x3000ul)
+#define DST_ADDR (FROST_DDR_DATA_END - 0x2000ul)
+#define STATUS_ADDR (FROST_DDR_DATA_END - 0x1000ul)
 #define LOW_SENTINEL (DDR_BASE + 0x2000ul)
 #define WORDS 8u
 
@@ -102,8 +103,8 @@ int main(void)
         failures++;
     }
 
+    const uint64_t last_addr = FROST_DDR_DATA_END - WORDS * sizeof(uint64_t);
     if (FROST_DDR_CAPACITY_LOG2_BYTES >= 31 && FROST_DDR_CAPACITY_LOG2_BYTES <= 35) {
-        const uint64_t last_addr = DDR_END - WORDS * sizeof(uint64_t);
         volatile uint64_t *last = (volatile uint64_t *) last_addr;
         for (unsigned i = 0; i < WORDS; ++i)
             last[i] = 0xdeadbeefcafebabeull;
@@ -128,12 +129,12 @@ int main(void)
 
     /* Both invalid addresses must error before a low-width cast. The second
      * one shares the valid sentinel's bits below the physical port width. */
-    ctrl = run(SRC_ADDR, DDR_END, 32u, STATUS_ADDR);
+    ctrl = run(SRC_ADDR, FROST_DDR_RAW_END, 32u, STATUS_ADDR);
     if (!(ctrl & DMA_ENGINE_STATUS_ERROR) || (ctrl & DMA_ENGINE_STATUS_DONE)) {
         uart_printf("PA DMA raw-end rejection failed: %x\n", ctrl);
         failures++;
     }
-    unsigned phys_bits = 64u - (unsigned) __builtin_clzl(DDR_END - 1ul);
+    unsigned phys_bits = 64u - (unsigned) __builtin_clzl(FROST_DDR_RAW_END - 1ul);
     if (FROST_DDR_CAPACITY_LOG2_BYTES == 31)
         phys_bits = 33u; /* the Svpbmt alias above DDR adds a bit */
     uint64_t invalid_alias = (1ul << phys_bits) | LOW_SENTINEL;
@@ -145,8 +146,7 @@ int main(void)
     }
 
     if (!failures && FROST_DDR_CAPACITY_LOG2_BYTES >= 31 && FROST_DDR_CAPACITY_LOG2_BYTES <= 35)
-        uart_printf(
-            "PA DMA last line=%lx rejected end=%lx\n", DDR_END - WORDS * sizeof(uint64_t), DDR_END);
+        uart_printf("PA DMA last line=%lx rejected end=%lx\n", last_addr, FROST_DDR_RAW_END);
     uart_printf(failures ? "<<FAIL>>\n" : "<<PASS>>\n");
     for (;;) {
     }

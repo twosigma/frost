@@ -62,6 +62,20 @@ def memory_tree(directory: Path, name: str, *, vector: bool = False) -> bytes:
     ).stdout
 
 
+def purecap_tree(mem_size: int = 0x7F000000) -> bytes:
+    """Compile the committed purecap tree, with a memory node of mem_size."""
+    boards = ROOT / "boards/vcu118/dts"
+    text = (boards / "frost_vcu118_purecap.dts").read_text()
+    assert "0x00000000 0x7f000000>" in text
+    return subprocess.run(
+        ["dtc", "-I", "dts", "-O", "dtb"],
+        input=text.replace("0x00000000 0x7f000000>", f"0x0 0x{mem_size:x}>").encode(),
+        capture_output=True,
+        check=True,
+        cwd=boards,
+    ).stdout
+
+
 def components(directory: Path) -> dict[str, Path]:
     """Create distinct payloads, including a valid memory node."""
     paths = {}
@@ -1109,3 +1123,61 @@ def test_flash_tools_check_the_rvy_design(tmp_path: Path) -> None:
         packer.build_flash_image(
             fake_repo, tmp_path / "bad.bin", wrong, vector=True, rvy_hybrid=True
         )
+    # A capability-only design takes its own tree, not a tree without RVY.
+    plain = tmp_path / "flash-0.bin"
+    with pytest.raises(ValueError, match="not those of the purecap-only RVY design"):
+        programmer._check_flash_boot_vlen(
+            plain, expected_rvy_hybrid=False, expected_rvy=True
+        )
+    (tmp_path / "purecap.dtb").write_bytes(purecap_tree())
+    out = tmp_path / "flash-purecap.bin"
+    packer.build_flash_image(
+        fake_repo, out, {"DTB": tmp_path / "purecap.dtb"}, rvy_hybrid=False
+    )
+    programmer._check_flash_boot_vlen(
+        out, expected_vector=False, expected_rvy_hybrid=False, expected_rvy=True
+    )
+
+
+@pytest.mark.parametrize("hybrid", (True, False), ids=("hybrid", "purecap"))
+def test_flash_tools_refuse_memory_in_the_tag_table(
+    tmp_path: Path, hybrid: bool
+) -> None:
+    """A capability design's tree must end its memory below the tag table."""
+    boot_image = load_module(
+        "frost_boot_image_flash_memory_test",
+        "linux/buildroot-external/board/frost/frost_boot_image.py",
+    )
+    paths = components(tmp_path)
+    sizes = {"good": boot_image.RVY_MEM_LIMITS["vcu118"], "whole": 2 << 30}
+    trees = {}
+    for label, size in sizes.items():
+        if not hybrid:
+            trees[label] = purecap_tree(size)
+            continue
+        dts = boot_image.gen_dts(
+            clk_hz=162_500_000,
+            initrd_range=None,
+            bootargs="",
+            model="flash",
+            mem_size=size,
+            board="vcu118",
+            vector=False,
+            rvy_hybrid=True,
+        )
+        (tmp_path / label).mkdir()
+        trees[label] = boot_image.compile_dtb(dts, tmp_path / label, "dtc")
+    out = tmp_path / "flash.bin"
+    paths["DTB"].write_bytes(trees["good"])
+    packer.build_flash_image(tmp_path, out, paths, rvy_hybrid=hybrid)
+    programmer._check_flash_boot_vlen(out, expected_vector=False)
+    paths["DTB"].write_bytes(trees["whole"])
+    with pytest.raises(ValueError, match="keeps its capability tags"):
+        packer.build_flash_image(tmp_path, tmp_path / "bad.bin", paths)
+    # The programmer reads the tree from the packed image.
+    data = bytearray(out.read_bytes())
+    start = 0x200000 + packer.HEADER_SIZE
+    data[start : start + len(trees["whole"])] = trees["whole"]
+    out.write_bytes(data)
+    with pytest.raises(ValueError, match="keeps its capability tags"):
+        programmer._check_flash_boot_vlen(out, expected_vector=False)
