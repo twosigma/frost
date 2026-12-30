@@ -4241,7 +4241,8 @@ FORMAL_TARGETS = [
     FormalTarget(
         "rvy_rs_shift.sby",
         "RVY primary shift amount matches the issued immediate or register "
-        "through bypass, backpressure and refill in the integer station",
+        "through bypass, backpressure and refill. Address preparation follows "
+        "the opcode in every row and on both issue ports",
         tasks=("prove", "cover", "hybrid_prove", "hybrid_cover"),
     ),
     FormalTarget(

@@ -3561,7 +3561,29 @@ module reservation_station #(
   assign o_issue.is_jalr = stage2_is_jalr;
   assign o_issue_is_jalr = stage2_is_jalr;
 `ifdef FROST_RVY
-  assign prepare_next[0] = issue_fire && needs_address(pl_op_bits);
+  // Decode the extra address cycle at dispatch. Both issue ports
+  // select this bit in parallel with the opcode, so producer admission
+  // need not wait for a range check on the winning operation.
+  localparam bit PredecodeAddress = TRACK_INT_WRITEBACK_HINT && DUAL_ISSUE &&
+      CAPTURE_PRIMARY_EFFECTIVE_OPERANDS && PREPARE_ISSUE_CONTROLS;
+  logic [DEPTH-1:0] address_row;
+  if (PredecodeAddress) begin : gen_address_rows
+    // Match the payload stores, including slot 2 priority on a collision.
+    for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_row
+      logic prepare = 1'b0;
+      always_ff @(posedge i_clk) begin
+        if (dispatch_fire_2 && alloc_idx_2 == $clog2(DEPTH)'(entry))
+          prepare <= needs_address(dispatch_op_2);
+        else if (dispatch_fire && free_idx == $clog2(DEPTH)'(entry))
+          prepare <= needs_address(dispatch_op);
+      end
+      assign address_row[entry] = prepare;
+    end
+    assign prepare_next[0] = issue_fire && |(address_row & primary_issue_onehot[DEPTH-1:0]);
+  end else begin : gen_address_decode
+    assign address_row = '0;
+    assign prepare_next[0] = issue_fire && needs_address(pl_op_bits);
+  end
   if (TRACK_INT_WRITEBACK_HINT) begin : gen_prepare_addr
     always_ff @(posedge i_clk) begin
       prepare_addr <= i_rst_n && prepare_next[0];
@@ -4301,7 +4323,18 @@ module reservation_station #(
       end
 
 `ifdef FROST_RVY
-      assign prepare_next[1] = issue_fire_2 && needs_address(pl2_op_bits);
+      assign prepare_next[1] = issue_fire_2 && (PredecodeAddress ?
+          |(address_row & issue_sel_2) : needs_address(pl2_op_bits));
+`ifndef SYNTHESIS
+      always_ff @(posedge i_clk) begin
+        if (reset_seen_q && i_rst_n) begin
+          p_prepare_primary :
+          assert (prepare_next[0] == (issue_fire && needs_address(pl_op_bits)));
+          p_prepare_second :
+          assert (prepare_next[1] == (issue_fire_2 && needs_address(pl2_op_bits)));
+        end
+      end
+`endif
       always_ff @(posedge i_clk) begin
         prepare_addr_2 <= i_rst_n && prepare_next[1];
       end
@@ -5865,6 +5898,33 @@ module reservation_station #(
       if (fu_ready) o_issue_shift_amount <= controls[0] ? pl_imm[5:0] : issue_src2_final[5:0];
     end
 `ifdef RVY_RS_SHIFT_PROOF
+    // The row bit must match both physical copies of the opcode even
+    // when the row has been idle for the entire induction window.
+    logic [DEPTH-1:0] primary_prepare, second_prepare;
+    for (genvar row = 0; row < DEPTH; row++) begin : gen_row_check
+      wire [riscv_pkg::InstrOpWidth-1:0] op0 =
+          gen_primary_payload_grouped.opcode_store.gen_entry[row].payload;
+      wire [PayloadWidth-1:0] packet =
+          gen_issue2.gen_coherent_second_payload.payload_store.gen_entry[row].payload;
+      assign primary_prepare[row] = needs_address(op0);
+      assign second_prepare[row] = needs_address(packet[PayloadWidth-1 -: riscv_pkg::InstrOpWidth]);
+    end
+    always_comb begin
+      p_primary_rows : assert (address_row == primary_prepare);
+      p_second_rows : assert (address_row == second_prepare);
+      // rs_age_branch_selector proves the one-hot winner masks from
+      // reset. An arbitrary induction state can have cyclic age order.
+      if ($onehot0(primary_issue_onehot)) begin
+        p_primary_pick : assert (prepare_next[0] == (issue_fire && needs_address(pl_op_bits)));
+      end
+      if ($onehot0(issue_sel_2)) begin
+        p_second_pick :
+        assert (prepare_next[1] == (issue_fire_2 && needs_address(gen_issue2.pl2_op_bits)));
+      end
+      c_both_prepare : cover ((&prepare_next) &&
+          $onehot(primary_issue_onehot) && $onehot(issue_sel_2));
+    end
+
     // Derive the reference from the public issue packet, independently
     // of the lookup, bypass choices and shift register inputs. Before
     // the first load, both unreset payloads have arbitrary contents.
