@@ -372,8 +372,8 @@ module axi_coherent_bridge #(
       logic hit;
       hit = ((WordsPerLine == 1) || (WordBits'(b / int'(BusBytes)) == word)) &&
           w_strb[b%int'(BusBytes)];
-      w_line_data[b*8+:8] = hit ? i_axi_wdata[(b%int'(BusBytes))*8+:8] :
-          ((WordsPerLine > 1) ? asm_data_q[b*8+:8] : 8'h00);
+      if (WordsPerLine == 1) w_line_data[b*8+:8] = i_axi_wdata[b*8+:8];
+      else w_line_data[b*8+:8] = hit ? i_axi_wdata[(b%int'(BusBytes))*8+:8] : asm_data_q[b*8+:8];
       w_line_strb[b] = hit || ((WordsPerLine > 1) && asm_strb_q[b]);
     end
   end
@@ -501,11 +501,6 @@ module axi_coherent_bridge #(
       if (wreq_fire) wreq_valid_q <= 1'b0;
       if (w_seal_any) begin
         wreq_valid_q <= 1'b1;
-        wreq_line_q <= w_addr_q[LINE_ADDR_WIDTH-1:OffsetBits];
-        wreq_data_q <= w_line_data;
-        wreq_strb_q <= w_line_strb;
-        wreq_sub_q <= w_new_sub;
-        wreq_non_alloc_q <= w_non_alloc_q;
         w_id_busy_q[w_new_sub] <= 1'b1;
         w_id_burst_q[w_new_sub] <= w_idx_q;
       end
@@ -518,6 +513,20 @@ module axi_coherent_bridge #(
             OutBits'(w_seal_any && (w_idx_q == WbtBits'(k))) -
             OutBits'(resp_write && (w_id_burst_q[resp_sub] == WbtBits'(k)));
       end
+    end
+  end
+
+  // A seal requires an empty write slot.
+  // Idle address and ID can affect ready.
+  // Only accepted writes supply memory data.
+  // Reads ignore write data and strobes.
+  always_ff @(posedge i_clk) begin
+    if (!wreq_valid_q) begin
+      wreq_line_q      <= w_addr_q[LINE_ADDR_WIDTH-1:OffsetBits];
+      wreq_data_q      <= w_line_data;
+      wreq_strb_q      <= w_line_strb;
+      wreq_sub_q       <= w_new_sub;
+      wreq_non_alloc_q <= w_non_alloc_q;
     end
   end
 
