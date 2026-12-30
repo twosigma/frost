@@ -5965,8 +5965,11 @@ module tomasulo_wrapper #(
     // blocks use their two endpoints. For an overlap, compare the block's
     // last byte against the base and its first against the top, and require
     // nonempty bounds. Both endpoints share the same canonical address bits.
-    riscv_pkg::yacc_t authority;
-    riscv_pkg::yspan_t span_q;
+    riscv_pkg::yacc_t src1_authority, authority;
+    riscv_pkg::ycand_t bounds, bounds_q;
+    riscv_pkg::ybounds_t selected;
+    riscv_pkg::yspan_t span;
+    logic malformed, malformed_q, ok_q, infinite_q;
     logic [riscv_pkg::XLEN-1:0] first, last, first_q, last_q;
     logic [3:0] last_delta;
     logic overlap_q, translated_q, range_ok;
@@ -5985,11 +5988,27 @@ module tomasulo_wrapper #(
 `ifdef FROST_RVY_HYBRID
     riscv_pkg::pm_mode_t mode, mode_q;
     assign mode = i_rvy_int_mode ? i_mmu_pm_mode : riscv_pkg::EnvcfgPmmOff;
-    assign authority = i_rvy_int_mode ? i_rvy_ddc_acc :
-        riscv_pkg::yaccess_decode(mem_authority_cap);
+    assign authority = i_rvy_int_mode ? i_rvy_ddc_acc : src1_authority;
 `else
-    assign authority = riscv_pkg::yaccess_decode(mem_authority_cap);
+    assign authority = src1_authority;
 `endif
+    assign src1_authority = riscv_pkg::yaccess_decode(mem_authority_cap);
+
+    // Carry both corrections alongside the endpoint addresses. The
+    // shifted-address comparison selects the pair after capture. DDC
+    // supplies already selected bounds, placed in candidate zero.
+    always_comb begin
+      bounds = src1_authority.cand;
+      malformed = mem_authority_drv.malformed;
+`ifdef FROST_RVY_HYBRID
+      if (i_rvy_int_mode) begin
+        bounds.top0 = i_rvy_ddc_acc.top;
+        bounds.base0 = i_rvy_ddc_acc.base;
+        bounds.a_hi = 1'b0;
+        malformed = 1'b0;
+      end
+`endif
+    end
     always_ff @(posedge i_clk) begin
 `ifdef FROST_RVY_HYBRID
       mode_q <= mode;
@@ -5999,17 +6018,22 @@ module tomasulo_wrapper #(
       first_q <= first;
       last_q <= last;
 `endif
-      span_q <= {authority.top, authority.base, authority.ok, authority.infinite};
+      bounds_q <= bounds;
+      malformed_q <= malformed;
+      ok_q <= authority.ok;
+      infinite_q <= authority.infinite;
       overlap_q <= mem_rs_issue_is_cbo && !mem_iss_cbo_whole;
       translated_q <= i_translation_active;
     end
+    assign selected = riscv_pkg::ybounds_sel(bounds_q, malformed_q);
+    assign span = {selected.top, selected.base, ok_q, infinite_q};
     // The R and W tests above include both permissions for an AMO.
 `ifdef FROST_RVY_HYBRID
-    assign range_ok = riscv_pkg::yspan_pm_ok(span_q, first_q, last_q, translated_q, mode_q);
+    assign range_ok = riscv_pkg::yspan_pm_ok(span, first_q, last_q, translated_q, mode_q);
 `else
-    assign range_ok = riscv_pkg::yspan_ok(span_q, first_q, last_q, translated_q);
+    assign range_ok = riscv_pkg::yspan_ok(span, first_q, last_q, translated_q);
 `endif
-    assign mem_range_denied = !range_ok || (overlap_q && span_q.top <= {1'b0, span_q.base});
+    assign mem_range_denied = !range_ok || (overlap_q && span.top <= {1'b0, span.base});
     assign mem_iss_cheri_fault = !mem_iss_offset_ok || !permitted ||
         (decoded_q && mem_range_denied);
     // Only the faults already known at issue feed the bypass and S0.

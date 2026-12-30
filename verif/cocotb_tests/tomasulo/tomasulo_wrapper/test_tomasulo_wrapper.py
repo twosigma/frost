@@ -10123,6 +10123,11 @@ if RVY:
         """
         dut_if, _model = await setup_test(dut)
         base = 0x8000_1000
+        # Moving the bottom just below the cursor wraps R above it.
+        # The same top then uses the other correction of both bounds.
+        wrapped = _Y_ROOT | (1 << 26) | 0xFF0 | (0x004 << 17)
+        decoded = rvy_cap_model.decode(base, wrapped)
+        assert (decoded.base, decoded.top) == (base - 16, base + 32)
         cases = [
             ("untagged", _Y_ROOT, False, 0, False),
             ("no-read", _Y_NO_R, True, 0, False),
@@ -10130,6 +10135,10 @@ if RVY:
             ("bounded-word-crosses-top", _Y_BOUNDED, True, 0x1E, False),
             ("no-write-still-loads", _Y_NO_W, True, 0, True),
             ("bounded-last-word", _Y_BOUNDED, True, 0x1C, True),
+            ("wrapped-below-base", wrapped, True, -20, False),
+            ("wrapped-first-word", wrapped, True, -16, True),
+            ("wrapped-last-word", wrapped, True, 0x1C, True),
+            ("wrapped-past-top", wrapped, True, 0x20, False),
         ]
         for name, meta, ctag, imm, expected_ok in cases:
             await dut_if.reset_dut()

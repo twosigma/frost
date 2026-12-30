@@ -403,7 +403,10 @@ The MMU virtual address and its two-cycle packet delay use the original fields.
 The queues allocate at dispatch. Before an address update, MEM_RS checks
 the base capability or, in Integer Pointer Mode, the default data capability.
 Invalid authorities and the root take the direct path. For finite bounds
-the wrapper registers the bounds and the first and last byte addresses.
+the wrapper registers both corrections of the base and top, their
+selector and the first and last byte addresses together. The range
+check uses the selected pair. In Integer Pointer Mode the default
+data capability supplies its decoded bounds in the first pair.
 
 Without translation, stage 2 holds the operands for one cycle. Another
 stall can overlap that cycle. With translation, the data MMU takes the
