@@ -151,11 +151,11 @@ static int align_size_up(size_t value, size_t align, size_t *result)
 _Static_assert(FROST_MALLOC_EVICT_L0_DEPTH >= 8 &&
                    (FROST_MALLOC_EVICT_L0_DEPTH & (FROST_MALLOC_EVICT_L0_DEPTH - 1)) == 0,
                "the L0 depth is a power of two of at least 8");
-#define L0_BYTES ((uintptr_t) 8 * FROST_MALLOC_EVICT_L0_DEPTH)
+#define L0_BYTES ((unsigned long) 8 * FROST_MALLOC_EVICT_L0_DEPTH)
 /* The default heap lies in a 1 GiB DDR block, and larger configured usable
  * regions are contiguous 1 GiB blocks; flipping a bit below 30 stays in the
  * same block. */
-#define L0_ALIAS_LIMIT ((uintptr_t) 1 << 29)
+#define L0_ALIAS_LIMIT ((unsigned long) 1 << 29)
 
 /*
  * Evict the dwords of [start, start + size) from the L0 without a
@@ -170,23 +170,29 @@ _Static_assert(FROST_MALLOC_EVICT_L0_DEPTH >= 8 &&
  * Best effort: a load answered by store forwarding, or whose fill a store or
  * DMA write suppresses, leaves its entry in place.
  */
-static void evict_l0_dwords_for_range(uintptr_t start, uint32_t size)
+static void evict_l0_dwords_for_range(unsigned long start, uint32_t size)
 {
     volatile uint32_t sink = 0;
-    uintptr_t first = start & ~(uintptr_t) 7;
-    uintptr_t span = start + size - first;
-    uintptr_t alias = L0_BYTES << 3; /* skip the folded tag bits */
-    uintptr_t count = (span + 7) / 8;
+    unsigned long first = start & ~(unsigned long) 7;
+    unsigned long span = start + size - first;
+    unsigned long alias = L0_BYTES << 3; /* skip the folded tag bits */
+    unsigned long count = (span + 7) / 8;
     if (count >= FROST_MALLOC_EVICT_L0_DEPTH) {
-        first &= ~(uintptr_t) 63;
+        first &= ~(unsigned long) 63;
         span = start + size - first;
         count = FROST_MALLOC_EVICT_L0_DEPTH;
     }
 
     while (alias < span && alias < L0_ALIAS_LIMIT)
         alias <<= 1;
-    for (uintptr_t i = 0; i < count; i++) {
-        sink ^= *(volatile uint32_t *) ((first + 8 * i) ^ alias);
+    for (unsigned long i = 0; i < count; i++) {
+        unsigned long address = (first + 8 * i) ^ alias;
+#ifdef __CHERI_PURE_CAPABILITY__
+        /* An alias can lie outside the heap capability: derive its own. */
+        sink ^= *(volatile uint32_t *) frost_ptr(address, sizeof(uint32_t));
+#else
+        sink ^= *(volatile uint32_t *) address;
+#endif
     }
 
     __asm__ volatile("" : : "r"(sink) : "memory");
@@ -378,7 +384,7 @@ void free(void *ptr)
     uint32_t block_size = md->size;
 
 #if FROST_MALLOC_EVICT_FREE
-    evict_l0_dwords_for_range((uintptr_t) ptr - header_size, block_size);
+    evict_l0_dwords_for_range((unsigned long) ptr - (unsigned long) header_size, block_size);
 #endif
 
     struct free_slot *slot = ptr - header_size;
