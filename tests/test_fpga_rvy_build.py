@@ -706,6 +706,14 @@ proc unknown {cmd args} {
         get_bd_addr_spaces - get_bd_addr_segs {return [lindex $args end]}
         set_property - connect_bd_net - connect_bd_intf_net - assign_bd_address -
         exclude_bd_addr_seg - validate_bd_design - save_bd_design {return}
+        add_files {
+            # Only the DDR guard of a design with RVY is added to the project.
+            if {$args eq [list -norecurse [lindex $::argv 1]]} {
+                puts "ADDED [lindex $args end]"
+                return
+            }
+            error "Unexpected command $cmd $args"
+        }
         default {error "Unexpected command $cmd $args"}
     }
 }
@@ -740,7 +748,7 @@ def test_vcu118_block_design_takes_the_selected_cpu_clock(
     clock_env: str | None,
     expected: int | str,
 ) -> None:
-    """The CPU and JTAG clocks follow the override, allowed with vector only for RVY."""
+    """The clocks follow the override, and only an RVY design adds the DDR guard."""
     harness = tmp_path / "bd.tcl"
     harness.write_text(_BD_HARNESS)
     env = {
@@ -760,8 +768,10 @@ def test_vcu118_block_design_takes_the_selected_cpu_clock(
         env["FROST_VECTOR"] = vector
     if clock_env is not None:
         env["FROST_VCU118_CPU_CLK_HZ"] = clock_env
+    guard = REPO_ROOT / "boards/xilinx_ddr_guard.v"
     result = subprocess.run(
-        ["tclsh", str(harness), str(REPO_ROOT / "fpga/build/vcu118_ddr_bd.tcl")],
+        ["tclsh", str(harness), str(REPO_ROOT / "fpga/build/vcu118_ddr_bd.tcl")]
+        + [str(guard)],
         env=env,
         text=True,
         capture_output=True,
@@ -774,6 +784,8 @@ def test_vcu118_block_design_takes_the_selected_cpu_clock(
     assert result.returncode == 0, result.stderr
     assert f"CLOCK cpu_clk {expected}\n" in result.stdout
     assert f"CLOCK jtag_clk {expected // 4}\n" in result.stdout
+    added = [line for line in result.stdout.splitlines() if line.startswith("ADDED ")]
+    assert added == ([f"ADDED {guard}"] if rvy == "1" else [])
 
 
 def _load_loader() -> Any:
