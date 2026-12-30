@@ -443,7 +443,8 @@ except the 10G MAC, leave SLR2 to make room there for the capability logic.
 
 `--no-rvy-hybrid` builds the purecap-only design, which runs purecap code only.
 The program that initialises its BRAM (the boot ROM on the VCU118, `hello_world`
-on the X3) is the purecap build, which needs the RVY LLVM (`FROST_RVY_LLVM`).
+on the X3) is the purecap build, which needs the
+[RVY compiler](../docs/tooling.md#rvy-compiler) (`FROST_RVY_LLVM`).
 Design and program are paired by the build: `--bram-program integer|purecap`
 states the program explicitly and the wrong pairing is refused, as is a
 `FROST_RVY`, `FROST_RVY_HYBRID` or `FROST_PURECAP` in the environment that

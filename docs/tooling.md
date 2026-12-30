@@ -201,6 +201,83 @@ startup code or system calls.
 The official `coremark_pro` cjpeg image puts the full Rose256 data in DDR and
 keeps its boot stub in on-chip memory. See the [DDR linker script](../sw/common/link_ddr.ld).
 
+## RVY compiler
+
+The image's GCC and Clang cannot compile C for capability pointers. Both reject
+the `l64pc128` ABI and the `zylg` extension. The commands below build a compiler
+that accepts them, from the
+[CHERI Alliance LLVM fork that Capabilities Limited maintains](https://github.com/Capabilities-Limited/cheri-alliance-llvm-project).
+They use commit `0fe2e9c43233` of its branch `rvy-0910-upstream`. The fork has no
+binary release.
+
+Git ignores `downloads/`, and the container sees it under `/workspace`. Fetch
+the source there:
+
+```bash
+git init -q downloads/rvy-llvm/src
+git -C downloads/rvy-llvm/src fetch --depth 1 \
+  https://github.com/Capabilities-Limited/cheri-alliance-llvm-project.git \
+  0fe2e9c432335ff4f98ce92d5e92cc083d1becd0
+git -C downloads/rvy-llvm/src checkout -q FETCH_HEAD
+```
+
+Open a shell in the image with `./scripts/frost.py shell` and build Clang, LLD
+and the binary tools:
+
+```bash
+cd /workspace/downloads/rvy-llvm
+cmake -G Ninja -S src/llvm -B build \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PWD/install" \
+  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+  -DLLVM_ENABLE_PROJECTS="clang;lld" -DLLVM_TARGETS_TO_BUILD=RISCV \
+  -DLLVM_DEFAULT_TARGET_TRIPLE=riscv64-unknown-elf \
+  -DLLVM_INCLUDE_TESTS=OFF -DLLVM_PARALLEL_LINK_JOBS=2 \
+  -DLLVM_DISTRIBUTION_COMPONENTS="clang;clang-resource-headers;lld;llvm-ar;llvm-nm;llvm-objcopy;llvm-objdump;llvm-ranlib;llvm-size;llvm-strip"
+cmake --build build --target install-distribution
+```
+
+On four CPUs this takes about 35 minutes. The source, the build tree and the
+install need 4 GB of disk.
+
+C programs also link compiler-rt's builtins. Build them in the same shell with
+the new compiler:
+
+```bash
+tools=$PWD/install/bin
+flags="-march=rv64ymac_zicsr_zifencei_zylg -mabi=l64pc128 -mno-relax -ffreestanding -fno-stack-protector -O2"
+cmake -G Ninja -S src/compiler-rt/lib/builtins -B build-builtins \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=Generic \
+  -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY -DLLVM_RUNTIMES_BUILD=ON \
+  -DCMAKE_INSTALL_PREFIX="$PWD/install/lib/rvy-builtins/rv64ymac-l64pc128" \
+  -DCMAKE_C_COMPILER="$tools/clang" -DCMAKE_ASM_COMPILER="$tools/clang" \
+  -DCMAKE_AR="$tools/llvm-ar" -DCMAKE_RANLIB="$tools/llvm-ranlib" -DCMAKE_NM="$tools/llvm-nm" \
+  -DCMAKE_C_COMPILER_TARGET=riscv64-unknown-elf -DCMAKE_ASM_COMPILER_TARGET=riscv64-unknown-elf \
+  -DCMAKE_C_FLAGS="$flags" -DCMAKE_ASM_FLAGS="$flags" \
+  -DCOMPILER_RT_DEFAULT_TARGET_ONLY=ON -DCOMPILER_RT_BAREMETAL_BUILD=ON \
+  -DCOMPILER_RT_OS_DIR=baremetal -DLLVM_ENABLE_PER_TARGET_RUNTIME_DIR=OFF \
+  -DCOMPILER_RT_BUILTINS_ENABLE_PIC=OFF -DCOMPILER_RT_BUILD_CRT=OFF \
+  -DCOMPILER_RT_INCLUDE_TESTS=OFF
+cmake --build build-builtins --target install
+```
+
+This command, run outside that shell, compiles Hello World for capability
+pointers and simulates it on the purecap-only design. `FROST_RVY_LLVM` is the
+install directory as the container sees it:
+
+```bash
+FROST_RVY_LLVM=/workspace/downloads/rvy-llvm/install FROST_PURECAP=1 \
+FROST_VERILATOR_EXTRA_ARGS=+define+FROST_RVY=1 \
+  ./scripts/frost.py cocotb hello_world
+```
+
+The assembly programs in [`sw/apps/rvy_directed`](../sw/apps/rvy_directed) need
+the same variables without `FROST_PURECAP`, and no builtins. For example,
+`rvy_directed_traps` provokes capability faults on fetches, loads and stores.
+
+`FROST_PURECAP=1` works only with the default memory configuration
+(`MEM_CONFIG=bram`), which runs programs from on-chip memory. The compiler
+cannot generate vector code for capability pointers.
+
 ## Maintaining the image
 
 Keep the pins in the Dockerfile, the CI workflow, the lint configuration, and

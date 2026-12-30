@@ -98,7 +98,8 @@ Software for the hybrid build is expected to use the
 and `-mabi=lp64d` for integer pointers or `-mabi=l64pc128d` for pure
 capabilities. This combined `-march` spelling is provisional until a named
 CHERI toolchain accepts the full strings with both ABIs. GCC 16 and Clang 23
-do not accept these extension names, so RVY software needs a CHERI toolchain.
+do not accept these extension names, so RVY software needs a
+[CHERI toolchain](docs/tooling.md#rvy-compiler).
 The hybrid build will run purecap programs as well; only the purecap build
 will be limited to them.
 
