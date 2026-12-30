@@ -56,7 +56,7 @@ def _load_sweep_coremark_pro() -> Any:
 sweep_coremark_pro: Any = _load_sweep_coremark_pro()
 
 
-@pytest.mark.parametrize("setting", ["", "0", "1"])
+@pytest.mark.parametrize("setting", ["", "0", "1", "2"])
 def test_submission_clock_follows_the_design(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: str
 ) -> None:
@@ -77,6 +77,10 @@ def test_submission_clock_follows_the_design(
     args = SimpleNamespace(
         repo=tmp_path, board="x3", image=image, image_commit="HEAD", loader_extra=[]
     )
+    if setting == "2":
+        with pytest.raises(ValueError, match="FROST_LINUX_RVY_HYBRID must be 0 or 1"):
+            sweep.submission_metadata(args)
+        return
     clock = sweep.submission_metadata(args)["clock_hz"]
     base = int(loader.BOARD_CONFIG["x3"]["clock_freq"])
     assert clock == (base if setting == "0" else base // loader.X3_RVY_CLOCK_DIV)

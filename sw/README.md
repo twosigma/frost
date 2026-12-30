@@ -514,14 +514,18 @@ Simulation and the board use the same address map. The default
 | DDR | `0x80000000` | 1 GiB by default, 64 MiB in default simulation | Cached code and data, then the heap |
 
 The common linkers take `FROST_DDR_USABLE_LOG2_BYTES` (30 through 37).
-Keep it within the hardware aperture and installed capacity.
+Keep it within the hardware aperture and installed capacity; software
+builds refuse `FROST_DDR_CAPACITY_LOG2_BYTES` outside 30 through 37
+(including 512 MiB).
 An RVY design keeps its capability tags in the top 1/128 of DDR, where every
 access faults ([ddr_layout.mk](common/ddr_layout.mk)). For its builds
 (`FROST_RVY=1` or `FROST_PURECAP=1`, without `FROST_RVY_EXTERNAL_TAGS=1`), a
 link window that spans the whole bank, the default 1 GiB window of a 1 GiB
-bank included, ends below the table, and so does the heap. A section that
-reaches the table fails to link. This covers the common, assembly-only and
-CoreMark-PRO builds. Programs that probe the end of memory take their
+bank included, ends below the table, and so does the heap. Assembly-only and
+CoreMark-PRO builds clip their default 1 GiB window or `FROST_SIM_DDR_BYTES`
+backing below the table on a 1 or 2 GiB bank. A section that reaches the
+table fails to link. This covers the common, `bootrom`/`fsbl` purecap,
+assembly-only and CoreMark-PRO builds. Programs that probe the end of memory take their
 addresses from [ddr_layout.h](common/ddr_layout.h): data ends below the table,
 while probes of the address width and of addresses outside DDR keep the
 bank's raw end.
