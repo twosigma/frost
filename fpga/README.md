@@ -112,9 +112,9 @@ transfer. The DDR helper limits each burst to
 
 A design with a [capability tag table](#rvy-design) refuses every JTAG access
 to it. An image for such a design must end below the table; the loader writes
-it only while the CPU is held and requires an OKAY response to every DDR write.
-For any other image it first reads the table's first word, and stops before
-writing if the design refuses the read.
+it only while the CPU is held, and a refused write ends the load. For any other
+image it first reads the table's first word, and stops before writing if the
+design refuses the read; it only warns about another failure of that read.
 
 | Option | Behavior |
 |--------|----------|

@@ -18,8 +18,8 @@ source [file join [file dirname [file normalize [info script]]] .. .. sw common 
 # device and parks the CPU in BRAM. Use one master and no other DDR writers.
 # Every response must be OKAY: a design with a capability tag table refuses the
 # injection register's writes, and DDR accesses while the processor runs.
-proc x3_run {txn property access} {
-    set refused [frost_run_ddr_txns $txn $property]
+proc x3_run {axi txn property access} {
+    set refused [frost_run_ddr_txns $axi $txn $property]
     if {$refused eq ""} {return}
     if {[regexp -nocase {decerr} $refused]} {
         append refused ". A design with a capability tag table refuses ECC\
@@ -33,7 +33,7 @@ proc x3_write {axi address data} {
     create_hw_axi_txn ecc_write [get_hw_axis $axi] -type write \
         -address [format 0x%08x $address] -len $beats -data $data
     try {
-        x3_run ecc_write STATUS.BRESP "write of [format 0x%08x $address]"
+        x3_run $axi ecc_write STATUS.BRESP "write of [format 0x%08x $address]"
     } finally {
         delete_hw_axi_txn [get_hw_axi_txns ecc_write]
     }
@@ -43,7 +43,7 @@ proc x3_read {axi address {beats 1}} {
     create_hw_axi_txn ecc_read [get_hw_axis $axi] -type read \
         -address [format 0x%08x $address] -len $beats
     try {
-        x3_run ecc_read STATUS.RRESP "read of [format 0x%08x $address]"
+        x3_run $axi ecc_read STATUS.RRESP "read of [format 0x%08x $address]"
         set data [get_property DATA [get_hw_axi_txns ecc_read]]
         regsub -all {[_[:space:]]} $data "" data
         if {![string is xdigit -strict $data] || [string length $data] != 8 * $beats} {

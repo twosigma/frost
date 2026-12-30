@@ -116,11 +116,13 @@ frost_hw_session $remote_host $server_url $hw_target {
         foreach offset [list 0 [expr {$half - 64}] $half [expr {$design_base - 64}]] {
             set address [format 0x%08x $offset]
             create_hw_axi_txn walkrd [get_hw_axis $ddr_axi] -type read -address $address -len 16
-            set refused [frost_run_ddr_txns walkrd STATUS.RRESP]
+            set refused [frost_run_ddr_txns $ddr_axi walkrd STATUS.RRESP]
             if {$refused ne ""} {
                 # A capability design refuses these reads while the CPU runs.
-                error "DDR walk readback refused at $address: $refused. ddr_walk\
-                    needs an image built with --no-rvy"
+                if {[regexp -nocase {decerr} $refused]} {
+                    append refused ". ddr_walk needs an image built with --no-rvy"
+                }
+                error "DDR walk readback refused at $address: $refused"
             }
             set data [get_property DATA [get_hw_axi_txns walkrd]]
             delete_hw_axi_txn [get_hw_axi_txns walkrd]

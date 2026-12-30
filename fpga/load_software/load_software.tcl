@@ -192,7 +192,9 @@ if {$load_ddr && $ddr_axi eq ""} {
 
 # A capability design keeps its tag table at the top of DDR and refuses every
 # JTAG access there, so a read there tells whether the programmed design has
-# one. An image built without it is refused before anything is written.
+# one. An image built without it is refused before anything is written. Only
+# such a refusal answers DECERR; another failure of the read is reported and
+# the load goes on.
 set ddr_limit ""
 if {$tag_table ne "" && $board_name ne ""} {
     set tag_offset [frost_ddr_data_bytes [dict get $::frost_board_ddr_bytes $board_name]]
@@ -201,13 +203,13 @@ if {$tag_table ne "" && $board_name ne ""} {
     } elseif {$ddr_axi ne ""} {
         create_hw_axi_txn tagprobe [get_hw_axis $ddr_axi] \
             -type read -address [format 0x%08x $tag_offset] -len 1
-        set refused [frost_run_ddr_txns tagprobe STATUS.RRESP]
+        set refused [frost_run_ddr_txns $ddr_axi tagprobe STATUS.RRESP]
         delete_hw_axi_txn [get_hw_axi_txns tagprobe]
         if {[regexp -nocase {decerr} $refused]} {
             error "The programmed design has a capability tag table, and this image was not built for it: load with --rvy-hybrid, or a purecap build on a purecap-only design"
         }
         if {$refused ne ""} {
-            error "Cannot read DDR offset [format 0x%08x $tag_offset]: $refused"
+            puts "WARNING: could not read DDR offset [format 0x%08x $tag_offset]: $refused"
         }
     }
 }
