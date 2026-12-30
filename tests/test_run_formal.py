@@ -4279,7 +4279,8 @@ FORMAL_TARGETS = [
         "rvy_rs_shift.sby",
         "RVY primary shift amount matches the issued immediate or register "
         "through bypass, backpressure and refill. Address preparation follows "
-        "the opcode in every row and on both issue ports",
+        "the shared opcode on both ports. Free rows accept the correct packet "
+        "and occupied rows retain every payload bit",
         tasks=("prove", "cover", "hybrid_prove", "hybrid_cover"),
     ),
     FormalTarget(

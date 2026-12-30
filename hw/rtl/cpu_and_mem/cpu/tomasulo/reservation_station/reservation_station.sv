@@ -1163,6 +1163,14 @@ module reservation_station #(
   logic [1:0] payload_group_pick[PayloadGroups];
   logic [PayloadGroupIdxWidth-1:0] payload_group_idx;
   (* keep = "true" *) logic [PayloadDepth-1:0] primary_issue_onehot;
+`ifdef FROST_RVY
+  localparam bit PredecodeAddress = TRACK_INT_WRITEBACK_HINT && DUAL_ISSUE &&
+      CAPTURE_PRIMARY_EFFECTIVE_OPERANDS && PREPARE_ISSUE_CONTROLS;
+  localparam bit PrefillPayload = PredecodeAddress && ISSUE_CDB_TAG_SHADOW &&
+      BROADCAST_FREE_SOURCE_VALUES && SPECULATIVE_DATA_WRITES;
+  logic [PayloadWidth-1:0] payload_row[DEPTH];
+  logic [DEPTH-1:0] payload_first;
+`endif
   if (CAPTURE_PRIMARY_EFFECTIVE_OPERANDS) begin : gen_primary_payload_grouped
     if (AGE_BRANCH_SCHED && PREPARE_ISSUE_CONTROLS) begin : gen_age_primary_mask
       (* keep = "true" *) logic [PayloadDepth-1:0] p0_mask_choice[4];
@@ -1200,18 +1208,32 @@ module reservation_station #(
 `endif
     localparam int unsigned RamPayloadWidth = PayloadWidth - riscv_pkg::InstrOpWidth;
     logic [riscv_pkg::InstrOpWidth-1:0] opcode;
-    // The primary winner mask reads the opcode independently of the RAM address.
-    coherent_rs_payload_store #(
-        .ADDR_WIDTH($clog2(DEPTH)),
-        .DATA_WIDTH(riscv_pkg::InstrOpWidth)
-    ) opcode_store (
-        .i_clk,
-        .i_write_enable({dispatch_fire_2, dispatch_fire}),
-        .i_write_address({alloc_idx_2, free_idx}),
-        .i_write_data({dispatch_op_2, dispatch_op}),
-        .i_read_onehot(primary_issue_onehot),
-        .o_read_data(opcode)
-    );
+`ifdef FROST_RVY
+    if (PrefillPayload) begin : gen_prefill_opcode
+      // Share the opcode with the second port's row bank.
+      always_comb begin
+        opcode = '0;
+        for (int row = 0; row < DEPTH; row++)
+          opcode |= payload_row[row][PayloadWidth-1 -: riscv_pkg::InstrOpWidth] &
+              {riscv_pkg::InstrOpWidth{primary_issue_onehot[row]}};
+      end
+    end else begin : gen_accepted
+`endif
+      // The primary winner mask reads the opcode independently of the RAM address.
+      coherent_rs_payload_store #(
+          .ADDR_WIDTH($clog2(DEPTH)),
+          .DATA_WIDTH(riscv_pkg::InstrOpWidth)
+      ) opcode_store (
+          .i_clk,
+          .i_write_enable({dispatch_fire_2, dispatch_fire}),
+          .i_write_address({alloc_idx_2, free_idx}),
+          .i_write_data({dispatch_op_2, dispatch_op}),
+          .i_read_onehot(primary_issue_onehot),
+          .o_read_data(opcode)
+      );
+`ifdef FROST_RVY
+    end
+`endif
     (* keep = "true" *) logic [RamPayloadWidth-1:0] group_payload[PayloadGroups];
     for (genvar g = 0; g < int'(PayloadGroups); g++) begin : gen_payload_group
       mwp_dist_ram #(
@@ -1549,6 +1571,39 @@ module reservation_station #(
       alloc_sel_2[i] = data_write_2_en & (i_intent_1 ? one_free_below[i] : none_free_below[i]);
     end
   end
+
+`ifdef FROST_RVY
+  // Only the first free row can take slot 1. Slot 2 either takes that
+  // row alone or follows slot 1 into the second free row. Any other
+  // prefill stays invisible and gets replaced on the allocation edge.
+  // Keep dispatch acceptance off the wide register enables and data.
+  if (PrefillPayload) begin : gen_payload_rows
+    assign payload_first = {DEPTH{i_intent_1}} & none_free_below;
+    for (genvar row = 0; row < DEPTH; row++) begin : gen_row
+      logic [PayloadWidth-1:0] packet = '0;
+      assign payload_row[row] = packet;
+      always_ff @(posedge i_clk) begin
+        if (!rs_valid[row])
+          packet <= payload_first[row] ? payload_wr_data : payload_wr_data_2;
+      end
+    end
+`ifndef SYNTHESIS
+    always @(posedge i_clk) begin
+      if (reset_seen_q && i_rst_n && !i_flush_all && !i_flush_en) begin
+        if (dispatch_fire) begin
+          p_payload_first : assert (!rs_valid[free_idx] && payload_first[free_idx]);
+        end
+        if (dispatch_fire_2) begin
+          p_payload_second : assert (!rs_valid[alloc_idx_2] && !payload_first[alloc_idx_2]);
+        end
+      end
+    end
+`endif
+  end else begin : gen_no_payload_rows
+    assign payload_first = '0;
+    for (genvar row = 0; row < DEPTH; row++) assign payload_row[row] = '0;
+  end
+`endif
 
   logic [DEPTH-1:0] coherent_alloc1_target, coherent_alloc2_target;
   if (PREPARE_ISSUE_CONTROLS) begin : gen_coherent_allocation_targets
@@ -3564,15 +3619,17 @@ module reservation_station #(
   // Decode the extra address cycle at dispatch. Both issue ports
   // select this bit in parallel with the opcode, so producer admission
   // need not wait for a range check on the winning operation.
-  localparam bit PredecodeAddress = TRACK_INT_WRITEBACK_HINT && DUAL_ISSUE &&
-      CAPTURE_PRIMARY_EFFECTIVE_OPERANDS && PREPARE_ISSUE_CONTROLS;
   logic [DEPTH-1:0] address_row;
   if (PredecodeAddress) begin : gen_address_rows
-    // Match the payload stores, including slot 2 priority on a collision.
+    // Use the same write condition and data choice as the opcode.
     for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_row
       logic prepare = 1'b0;
       always_ff @(posedge i_clk) begin
-        if (dispatch_fire_2 && alloc_idx_2 == $clog2(DEPTH)'(entry))
+        if (PrefillPayload) begin
+          if (!rs_valid[entry])
+            prepare <= payload_first[entry] ? needs_address(dispatch_op) :
+                needs_address(dispatch_op_2);
+        end else if (dispatch_fire_2 && alloc_idx_2 == $clog2(DEPTH)'(entry))
           prepare <= needs_address(dispatch_op_2);
         else if (dispatch_fire && free_idx == $clog2(DEPTH)'(entry))
           prepare <= needs_address(dispatch_op);
@@ -3898,17 +3955,29 @@ module reservation_station #(
       logic [PayloadWidth-1:0] payload_rd_data_b;
       if (PREPARE_ISSUE_CONTROLS) begin : gen_coherent_second_payload
         localparam int unsigned PayloadRows = 2 ** $clog2(DEPTH);
-        coherent_rs_payload_store #(
-            .ADDR_WIDTH($clog2(DEPTH)),
-            .DATA_WIDTH(PayloadWidth)
-        ) payload_store (
-            .i_clk,
-            .i_write_enable({dispatch_fire_2, dispatch_fire}),
-            .i_write_address({alloc_idx_2, free_idx}),
-            .i_write_data({payload_wr_data_2, payload_wr_data}),
-            .i_read_onehot(issue_sel_2_ohread),
-            .o_read_data(payload_rd_data_b)
-        );
+`ifdef FROST_RVY
+        if (PrefillPayload) begin : gen_prefill_port
+          always_comb begin
+            payload_rd_data_b = '0;
+            for (int row = 0; row < DEPTH; row++)
+              payload_rd_data_b |= payload_row[row] & {PayloadWidth{issue_sel_2[row]}};
+          end
+        end else begin : gen_accepted
+`endif
+          coherent_rs_payload_store #(
+              .ADDR_WIDTH($clog2(DEPTH)),
+              .DATA_WIDTH(PayloadWidth)
+          ) payload_store (
+              .i_clk,
+              .i_write_enable({dispatch_fire_2, dispatch_fire}),
+              .i_write_address({alloc_idx_2, free_idx}),
+              .i_write_data({payload_wr_data_2, payload_wr_data}),
+              .i_read_onehot(issue_sel_2_ohread),
+              .o_read_data(payload_rd_data_b)
+          );
+`ifdef FROST_RVY
+        end
+`endif
 `ifndef SYNTHESIS
 `ifndef FORMAL
         logic [PayloadWidth-1:0] reference_payload;
@@ -5918,20 +5987,37 @@ module reservation_station #(
       if (fu_ready) o_issue_shift_amount <= controls[0] ? pl_imm[5:0] : issue_src2_final[5:0];
     end
 `ifdef RVY_RS_SHIFT_PROOF
-    // The row bit must match both physical copies of the opcode even
-    // when the row has been idle for the entire induction window.
-    logic [DEPTH-1:0] primary_prepare, second_prepare;
+    // Check an arbitrary row against the binary write addresses.
+    // Qualify allocations by available rows and the dispatch intent
+    // contract. A live row holds unconditionally, even through a flush.
+    (* anyseq *) logic [$clog2(DEPTH)-1:0] candidate;
+    logic [$clog2(DEPTH)-1:0] watched;
+    logic past_valid = 1'b0;
+    wire [PayloadWidth-1:0] packet = payload_row[watched];
+    always_ff @(posedge i_clk) begin
+      watched <= candidate;
+      past_valid <= 1'b1;
+      if (past_valid) begin
+        if ($past(rs_valid[candidate])) begin
+          p_hold_payload : assert (packet == $past(payload_row[candidate]));
+        end
+        if ($past(!rs_valid[candidate] && dispatch_fire && i_intent_1 &&
+            candidate == free_idx)) begin
+          p_first_payload : assert (packet == $past(payload_wr_data));
+        end
+        if ($past(!rs_valid[candidate] && dispatch_fire_2 && candidate == alloc_idx_2 &&
+            (!i_intent_1 || free_idx != alloc_idx_2))) begin
+          p_second_payload : assert (packet == $past(payload_wr_data_2));
+        end
+      end
+    end
+    logic [DEPTH-1:0] row_prepare;
     for (genvar row = 0; row < DEPTH; row++) begin : gen_row_check
-      wire [riscv_pkg::InstrOpWidth-1:0] op0 =
-          gen_primary_payload_grouped.opcode_store.gen_entry[row].payload;
-      wire [PayloadWidth-1:0] packet =
-          gen_issue2.gen_coherent_second_payload.payload_store.gen_entry[row].payload;
-      assign primary_prepare[row] = needs_address(op0);
-      assign second_prepare[row] = needs_address(packet[PayloadWidth-1 -: riscv_pkg::InstrOpWidth]);
+      assign row_prepare[row] =
+          needs_address(payload_row[row][PayloadWidth-1 -: riscv_pkg::InstrOpWidth]);
     end
     always_comb begin
-      p_primary_rows : assert (address_row == primary_prepare);
-      p_second_rows : assert (address_row == second_prepare);
+      p_opcode_rows : assert (address_row == row_prepare);
       // rs_age_branch_selector proves the one-hot winner masks from
       // reset. An arbitrary induction state can have cyclic age order.
       if ($onehot0(primary_issue_onehot)) begin
