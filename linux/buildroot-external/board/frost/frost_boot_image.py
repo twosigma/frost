@@ -74,7 +74,7 @@ from bf16 import EXTENSIONS as BF16_EXTENSIONS, Profile as Bf16Profile  # noqa: 
 from vcu118_metadata import (  # noqa: E402
     VCU118_CPU_CLOCK_HZ_CHOICES,
     VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES,
-    VCU118_SCALAR_CLOCK_FREQ as VCU118_CLK_HZ,
+    VCU118_SCALAR_CLOCK_FREQ,
     VCU118_VECTOR_CLOCK_FREQ as VCU118_VECTOR_CLK_HZ,
     fdt_cpu_isa_info as fdt_cpu_isa_info,
     fdt_node_enabled,
@@ -85,6 +85,9 @@ from vcu118_metadata import (  # noqa: E402
 )
 
 del sys.path[:2]
+
+# The scalar build's rated clock; the loader and the tests take it from here.
+VCU118_CLK_HZ = VCU118_SCALAR_CLOCK_FREQ
 
 DDR_BASE = 0x8000_0000
 FW_OFFSET = 0x0

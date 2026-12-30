@@ -2098,7 +2098,9 @@ def test_packer_supplied_tree_must_name_the_selected_design(
     hybrid = pack("hybrid", "--rvy-hybrid")
     supplied = pack("hybrid-supplied", "--rvy-hybrid", "--dtb", str(hybrid))
     assert supplied.read_bytes() == hybrid.read_bytes()
-    assert pack("plain-supplied", "--dtb", str(plain)).read_bytes() == plain.read_bytes()
+    assert (
+        pack("plain-supplied", "--dtb", str(plain)).read_bytes() == plain.read_bytes()
+    )
     with pytest.raises(ValueError, match="not those of the RVY hybrid design"):
         pack("plain-on-hybrid", "--rvy-hybrid", "--dtb", str(plain))
     with pytest.raises(ValueError, match="not those of a design without RVY"):
