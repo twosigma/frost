@@ -5226,29 +5226,49 @@ module reservation_station #(
 `endif
   for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_indexed_value_write
 `ifdef FROST_RVY
-    if (ALLOC_INDEXED_REPAIR && BROADCAST_FREE_SOURCE_VALUES) begin : gen_prefill_enable
-      // Every free row takes one of the two dispatch values. A live
-      // row writes on deferred delivery or a hit on a waiting source.
-      // Decide whether to write in parallel with which data wins.
-      assign indexed_src1_enable[entry] = !rs_valid[entry] || src1_cdb_pend[entry] ||
-          (!rs_src1_ready[entry] &&
-           ((i_cdb.valid && rs_src1_tag[entry] == i_cdb.tag) ||
-            (i_cdb_2.valid && rs_src1_tag[entry] == i_cdb_2.tag) ||
-            (repair_slot1_target_q[entry] && i_repair_valid_1) ||
-            (repair_slot2_target_q[entry] && i_repair_valid_4)));
-      assign indexed_src2_enable[entry] = !rs_valid[entry] || src2_cdb_pend[entry] ||
-          (!rs_src2_ready[entry] &&
-           ((i_cdb.valid && rs_src2_tag[entry] == i_cdb.tag) ||
-            (i_cdb_2.valid && rs_src2_tag[entry] == i_cdb_2.tag) ||
-            (repair_slot1_target_q[entry] && i_repair_valid_2) ||
-            (repair_slot2_target_q[entry] && i_repair_valid_5)));
+    if (ALLOC_INDEXED_REPAIR && SPECULATIVE_DATA_WRITES && !HAS_SRC3 && !FWD_WAKE)
+        begin : gen_prefill_enable
+      // Give a waiting operand a write every cycle. With no qualified
+      // source the masked data bus is zero, including the capability tag.
+      // Only the original wakeup or deferred delivery sets ready. Keeping
+      // the qualification on data preserves live and repair priority when
+      // an uncached store response delays the staged load.
+      wire dispatch_write = BROADCAST_FREE_SOURCE_VALUES ? !rs_valid[entry] :
+          indexed_dispatch1_write[entry] || indexed_dispatch2_write[entry];
+      assign indexed_src1_enable[entry] = dispatch_write || src1_cdb_pend[entry] ||
+          (rs_valid[entry] && !rs_src1_ready[entry]);
+      assign indexed_src2_enable[entry] = dispatch_write || src2_cdb_pend[entry] ||
+          (rs_valid[entry] && !rs_src2_ready[entry]);
 `ifndef SYNTHESIS
       always_ff @(posedge i_clk) begin
         if (reset_seen_q && i_rst_n) begin
           p_prefill_enable1 :
-          assert (indexed_src1_enable[entry] == (|indexed_src1_write_sel[entry]));
+          assert (indexed_src1_enable[entry] == ((|indexed_src1_write_sel[entry]) ||
+              (rs_valid[entry] && !rs_src1_ready[entry])));
           p_prefill_enable2 :
-          assert (indexed_src2_enable[entry] == (|indexed_src2_write_sel[entry]));
+          assert (indexed_src2_enable[entry] == ((|indexed_src2_write_sel[entry]) ||
+              (rs_valid[entry] && !rs_src2_ready[entry])));
+          if (indexed_src1_enable[entry] && !(|indexed_src1_write_sel[entry])) begin
+            p_waiting_src1_zero : assert (indexed_src1_write_data[entry] == '0);
+          end
+          if (indexed_src2_enable[entry] && !(|indexed_src2_write_sel[entry])) begin
+            p_waiting_src2_zero : assert (indexed_src2_write_data[entry] == '0);
+          end
+          // A waiting value cannot feed either issue port. A same-cycle
+          // wakeup must supply its own value instead.
+          if ((issue_fire && issue_idx == EntryIndexWidth'(entry)) ||
+              (issue_fire_2 && issue_sel_2[entry])) begin
+            p_waiting_src1_bypassed :
+            assert (rs_src1_ready[entry] || src1_cdb_bypass[entry] ||
+                src1_cdb_bypass_l1[entry] || (src1_repair_sel[entry] != '0) ||
+                (((issue_fire && issue_idx == EntryIndexWidth'(entry)) || B2B_PORT1) &&
+                 (src1_b2b_0[entry] || src1_b2b_1[entry])));
+            p_waiting_src2_bypassed :
+            assert (rs_src2_ready[entry] || src2_cdb_bypass[entry] ||
+                src2_cdb_bypass_l1[entry] || (src2_repair_sel[entry] != '0) ||
+                (((issue_fire && issue_idx == EntryIndexWidth'(entry)) || B2B_PORT1) &&
+                 (src2_b2b_0[entry] || src2_b2b_1[entry])));
+          end
         end
       end
 `endif
@@ -7070,7 +7090,9 @@ module reservation_station #(
       if (i_rst_n) begin
         assert ($onehot0(indexed_src1_write_sel[entry]));
 `ifdef FROST_RVY
-        assert (indexed_src1_enable[entry] == reference_src1[ValW]);
+        assert (indexed_src1_enable[entry] == (reference_src1[ValW] ||
+            (SPECULATIVE_DATA_WRITES && !HAS_SRC3 && !FWD_WAKE &&
+             rs_valid[entry] && !rs_src1_ready[entry])));
 `else
         assert ((|indexed_src1_write_sel[entry]) == reference_src1[ValW]);
 `endif
@@ -7104,7 +7126,9 @@ module reservation_station #(
       if (i_rst_n) begin
         assert ($onehot0(indexed_src2_write_sel[entry]));
 `ifdef FROST_RVY
-        assert (indexed_src2_enable[entry] == reference_src2[ValW]);
+        assert (indexed_src2_enable[entry] == (reference_src2[ValW] ||
+            (SPECULATIVE_DATA_WRITES && !HAS_SRC3 && !FWD_WAKE &&
+             rs_valid[entry] && !rs_src2_ready[entry])));
 `else
         assert ((|indexed_src2_write_sel[entry]) == reference_src2[ValW]);
 `endif

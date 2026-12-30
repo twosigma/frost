@@ -200,9 +200,13 @@ already exclude occupied entries. Both possible slot 2 targets are
 checked for space before slot 1 intent arrives. Only pending delivery
 can override a prefill. For the first two operands, a free entry writes
 every cycle.
-An occupied entry writes for pending delivery or a match on a waiting
-operand. This lets the register enable settle independently of which
-value wins. The operand capture cycle is unchanged.
+In the capability builds of INT_RS, MUL_RS and MEM_RS, a waiting
+operand writes every cycle. Without a matching delivery the masked data
+bus writes zero, including a clear capability tag. Only a qualified
+delivery sets ready. An issue on the wakeup edge takes the forwarded
+value. An uncached store response still prevents an early load from
+overriding a live broadcast or repair. The payload register enable
+does not depend on that response. The operand capture cycle is unchanged.
 
 ### Progress under low-index reuse
 
