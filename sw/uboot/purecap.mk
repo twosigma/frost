@@ -213,10 +213,10 @@ $(BUILD_DIR)/fw_jump.bin: $(OPENSBI_SOURCE)/.frost-source ../../linux/opensbi_fr
 	cp "$(OPENSBI_OUTPUT)/platform/generic/firmware/fw_jump.bin" "$@"
 
 # The tree names the CPU clock (timebase, UART, NIC and SPI clocks). The
-# committed purecap tree is for the board's rated clock, which an RVY bitstream
+# committed purecap tree is for the board's rated clock, which an RVY design
 # does not take by default; for every other clock, the default one included,
 # gen_device_tree.py writes it. FPGA_CPU_CLK_FREQ=<Hz> on this make names the
-# clock of a bitstream built with build.py --cpu-clock-hz. The boot ROM and FSBL
+# clock of a design built with build.py --cpu-clock-hz. The boot ROM and FSBL
 # take the same clock. A stamp holding the variant and the clock rebuilds the
 # tree when one changes.
 VCU118_RATED_CLOCK := $(call vcu118_metadata,m.VCU118_SCALAR_CLOCK_FREQ)
