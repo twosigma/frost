@@ -73,8 +73,7 @@ static void code(unsigned long pa, unsigned a, unsigned b)
     __asm__ volatile("fence rw, rw\n fence.i" ::: "memory");
 }
 
-/* Five passes, so that later ones follow a trained predictor; with a register
- * target the fourth goes elsewhere. */
+/* Run each case five times and change a nonzero register target on the fourth pass. */
 static void run(const char *name, struct job j, uint64_t cause, uint64_t tval, uint64_t epc,
                 uint64_t tag, int link)
 {

@@ -3326,8 +3326,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="rvy_inva_jump",
         nic_mac_clocks=False,
         description=(
-            "RVY hybrid: jumps, branches, returns and bounds ends at addresses "
-            "outside Sv39 canonical range"
+            "Check noncanonical Sv39 transfers, Bare access faults and fetch "
+            "at capability bounds in the hybrid build."
         ),
         include_in_pytest=False,
         rerun_after_reset=False,

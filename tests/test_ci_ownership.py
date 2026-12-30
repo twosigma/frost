@@ -333,7 +333,7 @@ LOCAL_GROUPS = {
     "RVY vector head check with stride-8 spans, run by the RVY build jobs at VLEN 128, 256 and 512": [
         f"vec_head_mmu_rvy_stride_span_v{vlen}" for vlen in (128, 256, 512)
     ],
-    "RVY hybrid invalid Sv39 jump and bounds-end program, run with FROST_RVY=1 and FROST_RVY_HYBRID=1": [
+    "RVY hybrid invalid Sv39 jump and bounds-end program, run by the hybrid RVY build job": [
         "rvy_inva_jump",
     ],
     "RVY vector capability faults beside interrupts and in Debug Mode, run by the hybrid RVY build job": [
