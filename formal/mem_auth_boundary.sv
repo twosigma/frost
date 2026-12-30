@@ -67,14 +67,13 @@ module mem_auth_boundary (
     input logic store_addr_misaligned,
     input logic store_addr_pma_ok,
     input logic mem_rs_issue_is_sc,
-    input logic mem_iss_refused,
     input logic dmmu_out_valid,
     input logic dmmu_out_needs_sq,
     input riscv_pkg::data_fault_kind_e dmmu_out_fault,
     input logic dmmu_out_cheri,
-    input logic f_complete_rest,
-    input logic f_pma_ok_rest
+    input logic f_complete_rest
 );
+  logic mem_iss_refused, mem_iss_refused_without_pma, mem_iss_cap_fault;
   logic store_misalign_issue_legacy, store_issue_untranslated_without_pma;
   logic store_update_without_pma, dmmu_store_ok, dmmu_store_fault;
   logic complete_without_pma, o_complete, o_pma_ok, i_issue_without_pma;
@@ -93,7 +92,7 @@ module mem_auth_boundary (
   // COPY BEGIN store_issue_untranslated_without_pma
   assign store_issue_untranslated_without_pma =
       o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq && !mem_rs_issue_is_sc &&
-      !(riscv_pkg::RVY && mem_iss_refused) &&
+      !(riscv_pkg::RVY && mem_iss_refused_without_pma) &&
       (!i_trap_misaligned_accesses || !store_addr_misaligned);
   // COPY END
   // coherent_store_pm_select, as the wrapper connects it
@@ -104,13 +103,13 @@ module mem_auth_boundary (
   assign complete_without_pma = i_issue_without_pma &&
       // COPY END
       f_complete_rest;
-  assign o_pma_ok = f_pma_ok_rest;
+  assign o_pma_ok = store_addr_pma_ok;
   // COPY BEGIN o_complete
   assign o_complete = complete_without_pma && o_pma_ok;
   // COPY END
   // COPY BEGIN store_update_without_pma
   assign store_update_without_pma = o_mem_rs_issue.valid && o_mem_rs_issue.mem_needs_sq &&
-      !(riscv_pkg::RVY && mem_iss_refused) &&
+      !(riscv_pkg::RVY && mem_iss_refused_without_pma) &&
       (!i_trap_misaligned_accesses || !store_addr_misaligned);
   // COPY END
   always_comb begin
@@ -250,12 +249,58 @@ module mem_auth_boundary (
       p_hold_for_answer : assert (mem_auth_wait);
   end
 
+  // The ordinary store decoder is shared with loads. For any legal
+  // immediate prove the additional restriction using either decoder.
+  wire mem_iss_is_cap_atomic = f_cap_atomic;
+  wire LOW_RAM_CAPS = f_low_ram_caps;
+  // COPY BEGIN bare_cap_region_ok
+  function automatic logic bare_cap_region_ok(input logic [riscv_pkg::XLEN-1:0] base,
+                                              input logic [riscv_pkg::XLEN-1:0] addr,
+                                              input logic atomic, input logic low_ram_caps);
+    logic cached, local_ram;
+    if (riscv_pkg::PmaUsesFrostMap && riscv_pkg::DdrLimit < 64'h2_0000_0000) begin
+      cached = !base[34] && ((|base[33:31]) || (&base[30:29]));
+      local_ram = base[34] || !(|base[33:29]);
+      bare_cap_region_ok = cached || (local_ram && !atomic && low_ram_caps);
+    end else begin
+      bare_cap_region_ok = atomic ? riscv_pkg::pma_cap_atomic_ok(addr) :
+          riscv_pkg::pma_cap_ok(addr, low_ram_caps);
+    end
+  endfunction
+  // COPY END
+  // COPY BEGIN bare_refusal
+  wire cap_region_ok = bare_cap_region_ok(
+      mem_rs_issue_base, lq_effective_addr, mem_iss_is_cap_atomic, LOW_RAM_CAPS
+  );
+  assign mem_iss_refused_without_pma = mem_iss_cheri_fault ||
+        (mem_iss_is_cap &&
+         ((|lq_effective_addr[3:0]) || (!i_translation_active && !cap_region_ok)));
+  assign mem_iss_refused = mem_iss_refused_without_pma ||
+        (!i_translation_active && mem_iss_is_cap && !store_addr_pma_ok);
+  assign mem_iss_cap_fault = mem_iss_refused && !mem_iss_cheri_fault;
+  // COPY END
+  wire f_cap_map_ok = f_cap_atomic ? riscv_pkg::pma_cap_atomic_ok(
+      lq_effective_addr
+  ) : riscv_pkg::pma_cap_ok(
+      lq_effective_addr, f_low_ram_caps
+  );
+  always_comb begin
+    if (o_mem_rs_issue.imm == 64'($signed(o_mem_rs_issue.imm[11:0]))) begin
+      p_bare_cap_region :
+      assert ((cap_region_ok && riscv_pkg::pma_store_ok(lq_effective_addr)) == f_cap_map_ok);
+      p_bare_atomic_region :
+      assert ((cap_region_ok && riscv_pkg::pma_atomic_ok(lq_effective_addr)) == f_cap_map_ok);
+    end
+  end
+
   // A clean capability translation is in Normal memory
   // (dmmu p_rvy_clean_memory). Check both choices of local RAM support.
   // COPY BEGIN cap_region_denied
   function automatic logic cap_region_denied(input logic [riscv_pkg::XLEN-1:0] addr,
                                              input logic cached_only);
-    if (riscv_pkg::PmaUncachedBase <= riscv_pkg::PmaUncachedLimit &&
+    if (riscv_pkg::PmaUsesFrostMap && riscv_pkg::DdrLimit <= 64'h2_0000_0000)
+      cap_region_denied = cached_only && !(|addr[32:31]);
+    else if (riscv_pkg::PmaUncachedBase <= riscv_pkg::PmaUncachedLimit &&
         riscv_pkg::PmaUncachedLimit <= riscv_pkg::DdrBase)
       cap_region_denied = cached_only && (addr < riscv_pkg::DdrBase);
     else cap_region_denied = cached_only && !riscv_pkg::pma_cap_atomic_ok(addr);

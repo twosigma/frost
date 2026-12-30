@@ -4198,7 +4198,7 @@ FORMAL_TARGETS = [
         "mem_auth_boundary.sby",
         "RVY memory authority: the bounds check follows bare issue or translation, "
         "agrees with the range and block rules and is discarded on a kill. "
-        "Clean physical results obey the capability memory map. "
+        "Bare and translated addresses obey the capability memory map. "
         "An access refused at MEM_RS issue raises its fault, "
         "never completes, sets no store-queue valid, parks in the load queue as a "
         "fault and reaches the data MMU with its check (statements from both modules)",
@@ -4263,7 +4263,8 @@ FORMAL_TARGETS = [
         "the tag clear) follow the translation order through misalignment, and "
         "the physical map is checked before a stale read generation. A clean "
         "capability atomic always reaches cached memory. The physical and "
-        "virtual addresses in S2 belong to the same operation",
+        "virtual addresses in S2 belong to the same operation. A refusal "
+        "blocks the walk and S2 clears tags exactly as the selected leaf requires",
         tasks=(
             "ptw_bmc",
             "ptw_cover",

@@ -1,5 +1,5 @@
 {
-  "tests/test_rvy_cap_mutation.py::test_mem_auth_boundary_rejects_mutation[!mem_rs_issue_is_sc &&\\n      !(riscv_pkg::RVY && mem_iss_refused) &&-!mem_rs_issue_is_sc &&-p_refused_store_never_completes]": {
+  "tests/test_rvy_cap_mutation.py::test_mem_auth_boundary_rejects_mutation[!mem_rs_issue_is_sc &&\\n      !(riscv_pkg::RVY && mem_iss_refused_without_pma) &&-!mem_rs_issue_is_sc &&-p_refused_store_never_completes]": {
     "seconds": 0.719,
     "source": "local-rvy-memory-order",
     "observations": [

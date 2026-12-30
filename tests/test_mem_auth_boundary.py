@@ -67,6 +67,8 @@ def test_harness_copies_every_gate() -> None:
         "range_ok",
         "check_span",
         "initial_refusal",
+        "bare_cap_region_ok",
+        "bare_refusal",
         "cap_region_denied",
     ]
 

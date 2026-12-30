@@ -626,11 +626,15 @@ module dmmu (
   // this on each leaf before applying the stale read generation rule.
   // On ordered maps the ordinary memory check already supplies the upper
   // bound of DDR. Only the lower bound distinguishes it from local RAM.
+  // When the map ends at or below 8 GiB, bits 32:31 distinguish every
+  // legal DDR address from local RAM on the standard map.
   logic tlb_y_local, s1c_y_local, walk_y_local;
 `ifdef FROST_RVY
   function automatic logic cap_region_denied(input logic [riscv_pkg::XLEN-1:0] addr,
                                              input logic cached_only);
-    if (riscv_pkg::PmaUncachedBase <= riscv_pkg::PmaUncachedLimit &&
+    if (riscv_pkg::PmaUsesFrostMap && riscv_pkg::DdrLimit <= 64'h2_0000_0000)
+      cap_region_denied = cached_only && !(|addr[32:31]);
+    else if (riscv_pkg::PmaUncachedBase <= riscv_pkg::PmaUncachedLimit &&
         riscv_pkg::PmaUncachedLimit <= riscv_pkg::DdrBase)
       cap_region_denied = cached_only && (addr < riscv_pkg::DdrBase);
     else cap_region_denied = cached_only && !riscv_pkg::pma_cap_atomic_ok(addr);
@@ -822,7 +826,7 @@ module dmmu (
   riscv_pkg::data_fault_kind_e resolve_fault;
   logic [riscv_pkg::XLEN-1:0] resolve_addr;
   // RVY: the leaf's CHERI cause and tag-clear request, selected with the leaf.
-  // Neither is on the path of an existing S2 register.
+  // The full clear decision is the reference for the S2 split below.
   riscv_pkg::ypte_fault_e resolve_y_fault;
   logic resolve_y_clear;
   if (riscv_pkg::RVY) begin : gen_rvy_resolve
@@ -1387,13 +1391,21 @@ module dmmu (
   // capability-width and has neither.
   if (riscv_pkg::RVY) begin : gen_rvy_s2
     riscv_pkg::ypte_fault_e s2_y_fault_q;
+    // Select the page's rule alongside its fault, independent of which
+    // fault wins. S2 qualifies it with the registered verdict. A killed
+    // packet or a bypass leaves the clear bit low.
+    wire clear_rule = tlb_hit[0] ? tlb_load_clear : (s1c_hit ? riscv_pkg::ypte_load_clear(
+        s1c_rvy, i_yrge, s1c_tag_mem
+    ) : riscv_pkg::ypte_load_clear(
+        i_walk_resp_rvy.rvy, i_yrge, walk_tag_mem
+    ));
     logic s2_y_clear_q;
     always_ff @(posedge i_clk) begin
       s2_y_fault_q <= s1_move ? resolve_y_fault : riscv_pkg::YPTE_FAULT_NONE;
-      s2_y_clear_q <= s1_move && resolve_y_clear;
+      s2_y_clear_q <= s1_move && s1_y.cap && clear_rule;
     end
     assign o_iss_out_y_fault = s2_y_fault_q;
-    assign o_iss_out_y_load_clear = s2_y_clear_q;
+    assign o_iss_out_y_load_clear = s2_y_clear_q && s2_fault_q == riscv_pkg::DFAULT_NONE;
 `ifndef SYNTHESIS
 `ifndef FORMAL
     // A refused op is not a device access, whichever verdict refused it.
@@ -1512,11 +1524,19 @@ module dmmu (
   // responses are matched by VPN.
   (* keep = "true" *) logic s1_walk_eligible;
   assign s1_walk_eligible = s1_valid_q &&
-      !s1_invalid && !walk_resp_for_s1 && !s1_walk_asked_q &&
+      !s1_known_fault && !walk_resp_for_s1 && !s1_walk_asked_q &&
       !s1_killed && !i_tlb_invalidate;
+`ifdef FROST_RVY
+  // The held faults already veto the request. Let the single-cycle
+  // bounds answer meet the complete walk request at the last gate.
+  (* keep = "true" *) wire walk_miss;
+  assign walk_miss = s1_walk_eligible && !tlb_hit[0] && !(s1c_way_hit_ctl[0] || s1c_way_hit_ctl[1]);
+  assign o_walk_req_valid = walk_miss && !(s1_range_pending_q && i_range_denied);
+`else
   assign o_walk_req_valid = s1_walk_eligible && !tlb_hit[0] &&
       !(s1c_way_hit_ctl[0] || s1c_way_hit_ctl[1]);
-  assign o_walk_vpn = s1_q.va[38:12];
+`endif
+  assign o_walk_vpn  = s1_q.va[38:12];
   assign o_walk_hold = s1_valid_q && !s1_walk_asked_q;
 
   // ---------------------------------------------------------------------------
@@ -2301,6 +2321,9 @@ module dmmu (
       if (f_capture_past_valid) begin
         if (i_iss_cheri) p_rvy_refused_no_bypass : assert (!iss_can_bypass);
         if (i_iss_range_pending) p_rvy_wait_no_bypass : assert (!iss_can_bypass);
+        p_rvy_walk_exact :
+        assert (o_walk_req_valid == (s1_live && !s1_invalid && !walk_resp_for_s1 &&
+                !s1_walk_asked_q && !i_tlb_invalidate && !tlb_hit[0] && !s1c_hit));
         // A newly occupied skid or S1 slot uses the live answer. Otherwise
         // it has the preceding cycle's result for the same operation.
         if (s0_valid_q) begin
@@ -2368,6 +2391,7 @@ module dmmu (
         if (o_iss_out_y_fault == riscv_pkg::YPTE_FAULT_LOAD) begin
           p_rvy_load_cause_op : assert (f_capture_y_q.load_c);
         end
+        p_rvy_clear_capture : assert (o_iss_out_y_load_clear == $past(s1_move && resolve_y_clear));
         if (o_iss_out_y_load_clear) begin
           p_rvy_clear_packet :
           assert (f_capture_y_q.cap && o_iss_out_fault == riscv_pkg::DFAULT_NONE);

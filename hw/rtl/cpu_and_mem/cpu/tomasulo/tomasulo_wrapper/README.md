@@ -419,6 +419,12 @@ cannot publish data, forward, complete or commit. A load cannot launch.
 A refusal parks a fault in the load queue or takes the store fault path.
 It takes precedence over alignment, page and physical access faults.
 
+A bare capability access uses the same physical map check as an
+ordinary store. On the standard map, the base address also selects
+the memory region in parallel. A signed offset cannot cross the gap
+between regions. Atomics require DDR, and no capability access can
+use a device.
+
 A capability-width load or store always uses S1 under translation.
 The data MMU checks the physical region on the DTLB hit, S1 cache hit
 or walk result. An atomic needs cached memory. LY and SY may also use
