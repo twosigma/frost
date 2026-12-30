@@ -3539,8 +3539,9 @@ FORMAL_TARGETS = [
     FormalTarget(
         "store_wbuf_exclusion.sby",
         "The write buffer's beat sets or its veto name every buffered store that "
-        "conflicts with a load and has left the store queue, by unbounded induction",
-        tasks=("prove", "cover"),
+        "conflicts with a load and has left the store queue, by unbounded induction. "
+        "The hybrid tasks check both dwords of capability loads and stores",
+        tasks=("prove", "cover", "rvy_hybrid_prove", "rvy_hybrid_cover"),
     ),
     FormalTarget(
         "store_wbuf_claim.sby",
@@ -11955,6 +11956,8 @@ SBY_TASKS = [
         "rvy_hybrid_bmc",
         "Bounded model checking of the build with FROST_RVY=1 and FROST_RVY_HYBRID=1",
     ),
+    ("rvy_hybrid_prove", "Unbounded proof with FROST_RVY=1 and FROST_RVY_HYBRID=1"),
+    ("rvy_hybrid_cover", "Cover scenarios with FROST_RVY=1 and FROST_RVY_HYBRID=1"),
     ("hybrid_bmc", "Bounded model checking of the Zyhybrid build (FROST_RVY_HYBRID=1)"),
     ("hybrid_cover", "Search for reachable cover scenarios in the Zyhybrid build"),
     (
