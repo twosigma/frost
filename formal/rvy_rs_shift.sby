@@ -1,0 +1,46 @@
+[tasks]
+prove proof
+cover reach
+hybrid_prove proof hybrid
+hybrid_cover reach hybrid
+
+[options]
+proof: mode prove
+proof: depth 3
+reach: mode cover
+reach: depth 5
+
+[engines]
+smtbmc boolector
+
+[script]
+# Induct on all 16 rows with both issue ports and all writeback lanes.
+# Use four rows for short witnesses of each operand choice and a stall.
+prove: read_slang --top reservation_station -GDEPTH=16 -GISSUE2_WINDOW=16 -GAGE_BRANCH_SCHED=1 -GDUAL_ISSUE=1 -GHAS_SRC3=0 -GDISPATCH_REPAIR_BYPASS=0 -GISSUE_REPAIR_BYPASS=0 -GALLOC_INDEXED_REPAIR=1 -GSPECULATIVE_DATA_WRITES=1 -GBROADCAST_FREE_SOURCE_VALUES=1 -GFORMAL_STANDALONE_ENV=0 -GTRUST_DISPATCH_VALID=1 -GB2B_WAKEUP=1 -GB2B_PORT1=1 -GB2B_REGISTER_ADMISSION=1 -GB2B_LANE_EXPORTS=2 -GTRACK_INT_WRITEBACK_HINT=1 -GPREPARE_ISSUE_CONTROLS=1 -GCAPTURE_PRIMARY_EFFECTIVE_OPERANDS=1 -GDISPATCH_CDB_2_VIEW=1 -GISSUE_CDB_TAG_SHADOW=1 -GISSUE_CDB_META_ANCHORS=1 -GISSUE_CDB_TAG_BANKS=4 -GBRANCH_PREDICATE_TAG_ANCHOR=1 -GTAG_INDEXED_BRANCH_PAYLOAD=1 --single-unit -DSYNTHESIS -DRVY_RS_SHIFT_PROOF -DFROST_RVY=1 riscv_pkg.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rs_issue2_selector.sv coherent_rs_capacity.sv coherent_rs_issue2_selector.sv coherent_rs_payload_store.sv reservation_station.sv
+cover: read_slang --top reservation_station -GDEPTH=4 -GISSUE2_WINDOW=4 -GAGE_BRANCH_SCHED=1 -GDUAL_ISSUE=1 -GHAS_SRC3=0 -GDISPATCH_REPAIR_BYPASS=0 -GISSUE_REPAIR_BYPASS=0 -GALLOC_INDEXED_REPAIR=1 -GSPECULATIVE_DATA_WRITES=1 -GBROADCAST_FREE_SOURCE_VALUES=1 -GFORMAL_STANDALONE_ENV=0 -GTRUST_DISPATCH_VALID=1 -GB2B_WAKEUP=1 -GB2B_PORT1=1 -GB2B_REGISTER_ADMISSION=1 -GB2B_LANE_EXPORTS=2 -GTRACK_INT_WRITEBACK_HINT=1 -GPREPARE_ISSUE_CONTROLS=1 -GCAPTURE_PRIMARY_EFFECTIVE_OPERANDS=1 -GDISPATCH_CDB_2_VIEW=1 -GISSUE_CDB_TAG_SHADOW=1 -GISSUE_CDB_META_ANCHORS=1 -GISSUE_CDB_TAG_BANKS=4 -GBRANCH_PREDICATE_TAG_ANCHOR=1 -GTAG_INDEXED_BRANCH_PAYLOAD=1 --single-unit -DSYNTHESIS -DRVY_RS_SHIFT_PROOF -DFROST_RVY=1 riscv_pkg.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rs_issue2_selector.sv coherent_rs_capacity.sv coherent_rs_issue2_selector.sv coherent_rs_payload_store.sv reservation_station.sv
+hybrid_prove: read_slang --top reservation_station -GDEPTH=16 -GISSUE2_WINDOW=16 -GAGE_BRANCH_SCHED=1 -GDUAL_ISSUE=1 -GHAS_SRC3=0 -GDISPATCH_REPAIR_BYPASS=0 -GISSUE_REPAIR_BYPASS=0 -GALLOC_INDEXED_REPAIR=1 -GSPECULATIVE_DATA_WRITES=1 -GBROADCAST_FREE_SOURCE_VALUES=1 -GFORMAL_STANDALONE_ENV=0 -GTRUST_DISPATCH_VALID=1 -GB2B_WAKEUP=1 -GB2B_PORT1=1 -GB2B_REGISTER_ADMISSION=1 -GB2B_LANE_EXPORTS=2 -GTRACK_INT_WRITEBACK_HINT=1 -GPREPARE_ISSUE_CONTROLS=1 -GCAPTURE_PRIMARY_EFFECTIVE_OPERANDS=1 -GDISPATCH_CDB_2_VIEW=1 -GISSUE_CDB_TAG_SHADOW=1 -GISSUE_CDB_META_ANCHORS=1 -GISSUE_CDB_TAG_BANKS=4 -GBRANCH_PREDICATE_TAG_ANCHOR=1 -GTAG_INDEXED_BRANCH_PAYLOAD=1 --single-unit -DSYNTHESIS -DRVY_RS_SHIFT_PROOF -DFROST_RVY=1 -DFROST_RVY_HYBRID=1 riscv_pkg.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rs_issue2_selector.sv coherent_rs_capacity.sv coherent_rs_issue2_selector.sv coherent_rs_payload_store.sv reservation_station.sv
+hybrid_cover: read_slang --top reservation_station -GDEPTH=4 -GISSUE2_WINDOW=4 -GAGE_BRANCH_SCHED=1 -GDUAL_ISSUE=1 -GHAS_SRC3=0 -GDISPATCH_REPAIR_BYPASS=0 -GISSUE_REPAIR_BYPASS=0 -GALLOC_INDEXED_REPAIR=1 -GSPECULATIVE_DATA_WRITES=1 -GBROADCAST_FREE_SOURCE_VALUES=1 -GFORMAL_STANDALONE_ENV=0 -GTRUST_DISPATCH_VALID=1 -GB2B_WAKEUP=1 -GB2B_PORT1=1 -GB2B_REGISTER_ADMISSION=1 -GB2B_LANE_EXPORTS=2 -GTRACK_INT_WRITEBACK_HINT=1 -GPREPARE_ISSUE_CONTROLS=1 -GCAPTURE_PRIMARY_EFFECTIVE_OPERANDS=1 -GDISPATCH_CDB_2_VIEW=1 -GISSUE_CDB_TAG_SHADOW=1 -GISSUE_CDB_META_ANCHORS=1 -GISSUE_CDB_TAG_BANKS=4 -GBRANCH_PREDICATE_TAG_ANCHOR=1 -GTAG_INDEXED_BRANCH_PAYLOAD=1 --single-unit -DSYNTHESIS -DRVY_RS_SHIFT_PROOF -DFROST_RVY=1 -DFROST_RVY_HYBRID=1 riscv_pkg.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rs_issue2_selector.sv coherent_rs_capacity.sv coherent_rs_issue2_selector.sv coherent_rs_payload_store.sv reservation_station.sv
+hierarchy -top reservation_station
+script free_undefined.ys
+prep -top reservation_station -flatten
+select -assert-none t:$check r:FLAVOR=assume %i
+cover: select -assert-count 1 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 3 t:$check r:FLAVOR=cover %i
+hybrid_cover: select -assert-count 1 t:$check r:FLAVOR=assert %i
+hybrid_cover: select -assert-count 3 t:$check r:FLAVOR=cover %i
+hybrid_prove: select -assert-count 1 t:$check r:FLAVOR=assert %i
+hybrid_prove: select -assert-count 3 t:$check r:FLAVOR=cover %i
+prove: select -assert-count 1 t:$check r:FLAVOR=assert %i
+prove: select -assert-count 3 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/lib/ram/sdp_dist_ram.sv
+../hw/rtl/lib/ram/mwp_dist_ram.sv
+../hw/rtl/lib/ram/mwp_dist_ram_ohread.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/rs_issue2_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/coherent_rs_capacity.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/coherent_rs_issue2_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/coherent_rs_payload_store.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/reservation_station.sv
+free_undefined.ys

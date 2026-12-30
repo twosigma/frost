@@ -4239,6 +4239,12 @@ FORMAL_TARGETS = [
         tasks=("prove", "cover", "hybrid_prove", "hybrid_cover"),
     ),
     FormalTarget(
+        "rvy_rs_shift.sby",
+        "RVY primary shift amount matches the issued immediate or register "
+        "through bypass, backpressure and refill in the integer station",
+        tasks=("prove", "cover", "hybrid_prove", "hybrid_cover"),
+    ),
+    FormalTarget(
         "rvy_pcc.sby",
         "RVY PCC: it changes only at a trap, xRET, Debug Mode or committing capability "
         "JALR install, each install writes what the Sail writes, the head's JALR side "
