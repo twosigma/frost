@@ -11950,6 +11950,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     ),
 }
 
+TEST_REGISTRY["rvy_tagged_reuse"] = replace(
+    TEST_REGISTRY["coherent_cpu_faults"],
+    description="Check L1D reuse tags and CPU readback",
+    extra_env=(("COCOTB_TEST_FILTER", "tagged_store_reuses_way$"),),
+    include_in_pytest=False,
+)
+
 TEST_REGISTRY["debug_conformance_async"] = replace(
     TEST_REGISTRY["debug_conformance"],
     description="JTAG debug conformance with independent CPU and SoC clocks",
