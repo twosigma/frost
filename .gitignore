@@ -131,6 +131,8 @@ fpga/site.env
 /boards/vcu118/frost_vector_v512.dtb
 /boards/vcu118/frost_hybrid.dtb
 /boards/vcu118/frost_hybrid_vector.dtb
+/boards/vcu118/frost_hybrid_vector_v128.dtb
+/boards/vcu118/frost_hybrid_vector_v512.dtb
 
 # Formal and synthesis pass markers and reports of CI reuse (tests/ci_reuse.py)
 .ci-reuse/

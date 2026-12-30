@@ -460,6 +460,57 @@ def test_purecap_tree_takes_the_design_clock(
     assert (tmp_path / "build/frost.dtb").stat().st_size > 0
 
 
+@pytest.mark.skipif(shutil.which("dtc") is None, reason="dtc is not installed")
+@pytest.mark.parametrize(
+    "options,vlen",
+    [((), 128), ((), 512), (("FROST_PURECAP=1", "FROST_PURECAP_HYBRID=1"), 128)],
+)
+def test_hybrid_vector_flash_tree_describes_the_build(
+    options: tuple[str, ...], vlen: int, tmp_path: Path
+) -> None:
+    """The hybrid vector tree takes the build's VLEN and vector settings.
+
+    make_flash_image.py checks a flash image's tree with the same function.
+    """
+    settings = {"FROST_VECTOR_ZVVM_BF16": "0"}
+    command = ["make", "-C", str(ROOT / "sw/uboot"), "dtb", "VECTOR=1", f"VLEN={vlen}"]
+    command += [f"BUILD_DIR={tmp_path / 'build'}", *options]
+    if options:
+        blob = tmp_path / "build/frost.dtb"
+        command.append("FROST_RVY_LLVM=/no-such-llvm")
+    else:
+        # The default names follow the non-RVY vector trees'.
+        dry = subprocess.run(
+            [*command, "-n", "-B"],
+            check=True,
+            capture_output=True,
+            text=True,
+            env=_uboot_environment(tmp_path),
+            timeout=30,
+        )
+        assert f"boards/vcu118/frost_hybrid_vector_v{vlen}.dtb" in dry.stdout
+        blob = tmp_path / "vector.dtb"
+        command.append(f"VCU118_DTB={blob}")
+    subprocess.run(
+        command,
+        check=True,
+        capture_output=True,
+        env=_uboot_environment(tmp_path) | settings,
+        timeout=30,
+    )
+    metadata: Any = load_module("uboot_vcu118", "fpga/common/vcu118_metadata.py")
+    extensions = metadata.verify_dtb_vector_config(
+        blob.read_bytes(),
+        expected_vector=True,
+        expected_vlen=vlen,
+        source=str(blob),
+        matrix=metadata.zvvm.Profile.from_env(settings, True, vlen),
+        zvvm_policy=None,
+    )
+    metadata.verify_dtb_rvy_hybrid(extensions, True, str(blob))
+    assert "zvvbf16fp32mm" not in extensions and "zvvmtls" in extensions
+
+
 def test_purecap_uboot_rebuilds_without_a_dropped_fragment(tmp_path: Path) -> None:
     """Dropping UBOOT_CONFIG_FRAGMENT rebuilds u-boot.bin with the defconfig."""
     build = tmp_path / "build"

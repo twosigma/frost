@@ -39,7 +39,8 @@
 #
 # VECTOR=1 with FROST_PURECAP_HYBRID=1 is for that design with the vector unit
 # (build.py --rvy --rvy-hybrid --vector): the device tree names V, for the
-# integer kernel, and the default clock is that design's.
+# integer kernel, at VLEN (128, 256 or 512; 256 by default) and with the vector
+# settings of the environment, and the default clock is that design's.
 #
 # UBOOT_CONFIG_FRAGMENT names an optional file of CONFIG_ lines that replace
 # the same symbols of the defconfig, for a simulation image that runs a boot
@@ -82,8 +83,9 @@ ifeq ($(VECTOR),1)
 ifneq ($(FROST_PURECAP_HYBRID),1)
 $(error VECTOR=1 with FROST_PURECAP=1 needs FROST_PURECAP_HYBRID=1)
 endif
-ifneq ($(or $(VLEN),256),256)
-$(error VLEN=$(VLEN) is not supported: the device tree names VLEN 256)
+VCU118_VLEN := $(or $(strip $(VLEN)),256)
+ifneq ($(strip $(filter-out 128 256 512,$(VCU118_VLEN)) $(word 2,$(VCU118_VLEN))),)
+$(error VLEN must be 128, 256 or 512 (got '$(VLEN)'))
 endif
 DTS_VARIANT := hybrid-linux-vector
 else ifneq ($(VECTOR),0)
@@ -236,7 +238,16 @@ $(BUILD_DIR)/frost.dtb: ../../boards/vcu118/dts/gen_device_tree.py ../../boards/
 	mkdir -p "$(BUILD_DIR)"
 	python3 ../../boards/vcu118/dts/gen_device_tree.py --variant $(DTS_VARIANT) \
 	  --cpu-clock-hz $(strip $(FPGA_CPU_CLK_FREQ)) -o "$(BUILD_DIR)/frost_vcu118_clocked.dts"
+ifeq ($(VECTOR),1)
+	python3 build_vector_dtb.py "$(BUILD_DIR)/frost_vcu118_clocked.dts" "$@" \
+	  --vlen $(VCU118_VLEN) --rvy-hybrid
+else
 	dtc -I dts -O dtb -o "$@" "$(BUILD_DIR)/frost_vcu118_clocked.dts"
+endif
+endif
+ifeq ($(VECTOR),1)
+# The vector settings can change between invocations.
+.PHONY: $(BUILD_DIR)/frost.dtb
 endif
 
 firmware: all opensbi dtb

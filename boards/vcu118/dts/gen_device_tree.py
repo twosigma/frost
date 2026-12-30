@@ -30,7 +30,9 @@ written twice.
   hybrid-linux-vector
                  The same with the vector unit. Its base is the integer vector
                  build's tree, frost_vcu118_vector.dts, whose vector extensions
-                 and rated clock it keeps. Written on request only.
+                 and rated clock it keeps. Written on request only; sw/uboot's
+                 build_vector_dtb.py --rvy-hybrid gives the compiled tree the
+                 ISA of another VLEN or vector setting.
 
 A tree other than the integer one is written as an overlay: it includes
 frost_vcu118.dts and gives the properties that differ again. dtc replaces a
