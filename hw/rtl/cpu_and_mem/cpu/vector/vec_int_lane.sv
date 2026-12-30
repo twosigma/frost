@@ -348,6 +348,34 @@ module vec_int_lane (
   assign lt_bytes  = spread(el_lt, s1_sew);
   assign ltu_bytes = spread(el_ltu, s1_sew);
 
+  // Use one result arm for bitwise logic and byte selection. The output
+  // for (a, b) = (0, 0) is always zero. The other three truth table entries
+  // are a_only, b_only and both. Selecting A or B makes the first two
+  // complementary and sets both to one.
+  logic [7:0] a_only, b_only;
+  logic both;
+  logic [63:0] logic_result;
+  always_comb begin
+    unique case (s1_op)
+      vec_pkg::VI_MINU: a_only = ltu_bytes;
+      vec_pkg::VI_MIN: a_only = lt_bytes;
+      vec_pkg::VI_MAXU: a_only = ~ltu_bytes;
+      vec_pkg::VI_MAX: a_only = ~lt_bytes;
+      vec_pkg::VI_MERGE: a_only = ~merge_bytes;
+      vec_pkg::VI_AND, vec_pkg::VI_MV: a_only = '0;
+      default: a_only = '1;
+    endcase
+    unique case (s1_op)
+      vec_pkg::VI_AND, vec_pkg::VI_ANDN: b_only = '0;
+      vec_pkg::VI_OR, vec_pkg::VI_XOR: b_only = '1;
+      default: b_only = ~a_only;
+    endcase
+    both = s1_op != vec_pkg::VI_XOR && s1_op != vec_pkg::VI_ANDN;
+    for (int i = 0; i < 64; i++) begin
+      logic_result[i] = s1_a[i] ? (s1_b[i] ? both : a_only[i/8]) : (s1_b[i] && b_only[i/8]);
+    end
+  end
+
   logic [63:0] result;
   logic [ 7:0] mask_at_top;
   always_comb begin
@@ -355,25 +383,12 @@ module vec_int_lane (
     mask_at_top = '0;
     unique case (s1_op)
       vec_pkg::VI_ADD, vec_pkg::VI_SUB, vec_pkg::VI_RSUB: result = s1_sum;
-      vec_pkg::VI_AND: result = s1_a & s1_b;
-      vec_pkg::VI_OR: result = s1_a | s1_b;
-      vec_pkg::VI_XOR: result = s1_a ^ s1_b;
-      vec_pkg::VI_ANDN: result = s1_a & ~s1_b;
-      vec_pkg::VI_MINU, vec_pkg::VI_MIN, vec_pkg::VI_MAXU, vec_pkg::VI_MAX: begin
-        logic [7:0] pick_a;
-        unique case (s1_op)
-          vec_pkg::VI_MINU: pick_a = ltu_bytes;
-          vec_pkg::VI_MIN: pick_a = lt_bytes;
-          vec_pkg::VI_MAXU: pick_a = ~ltu_bytes;
-          default: pick_a = ~lt_bytes;
-        endcase
-        for (int i = 0; i < 8; i++) result[8*i+:8] = pick_a[i] ? s1_a[8*i+:8] : s1_b[8*i+:8];
-      end
+      vec_pkg::VI_AND, vec_pkg::VI_OR, vec_pkg::VI_XOR, vec_pkg::VI_ANDN,
+      vec_pkg::VI_MINU, vec_pkg::VI_MIN, vec_pkg::VI_MAXU, vec_pkg::VI_MAX,
+      vec_pkg::VI_MERGE, vec_pkg::VI_MV:
+      result = logic_result;
       vec_pkg::VI_SLL, vec_pkg::VI_SRL, vec_pkg::VI_SRA, vec_pkg::VI_ROL, vec_pkg::VI_ROR:
       result = s1_shift;
-      vec_pkg::VI_MERGE:
-      for (int i = 0; i < 8; i++) result[8*i+:8] = merge_bytes[i] ? s1_b[8*i+:8] : s1_a[8*i+:8];
-      vec_pkg::VI_MV: result = s1_b;
       vec_pkg::VI_BREV: result = brev_v;
       vec_pkg::VI_BREV8: result = brev8_v;
       vec_pkg::VI_REV8: result = rev8_v;
