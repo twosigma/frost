@@ -32,7 +32,8 @@
 # lane sets FROST_EXPECTED_CONSOLE to that ruled console when it applies and
 # to expected/<profile>/<program>.console otherwise.
 # expected/references.json binds each entry's inputs, configuration, checks,
-# verdict and console digest.
+# verdict and console digest. compare_console.py compares one clean console
+# file with its reference; multi-boot simulator logs belong to the live lane.
 tests/purecap/asr.S                  purecap,hybridcap
 tests/purecap/capatomic.S            purecap,hybridcap
 tests/purecap/capatomic_lowram.S     purecap,hybridcap  RULED  CONSOLE

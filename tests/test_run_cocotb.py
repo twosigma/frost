@@ -12637,7 +12637,8 @@ for _name, _config in tuple(TEST_REGISTRY.items()):
 # <<PASS>> or <<FAIL>>; every lane checks every boot against its saved
 # console (FROST_EXPECTED_CONSOLE, ruled when declared in tests/MANIFEST,
 # otherwise expected/<profile>/<program>.console), and
-# sw/apps/rvy_directed/compare_console.py checks saved lane logs as well.
+# sw/apps/rvy_directed/compare_console.py compares one clean console file
+# against its reference; multi-boot simulator logs stay with the live lane.
 # The programs are assembled by the RVY LLVM (FROST_RVY_LLVM), which CI does
 # not have, so the lanes are run by name only. tests/test_rvy_directed.py
 # keeps these lists equal to the manifest and checks expected/references.json.

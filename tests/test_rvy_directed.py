@@ -708,122 +708,107 @@ def test_makefile_takes_the_lane_variables() -> None:
     assert "PROFILE := $(RVY_DIRECTED_PROFILE)" in makefile
 
 
-LOG = """\
-     0.00ns INFO     test    Expected behavior: success_marker=<<PASS>>
-demo: a program
-  PASS: first
-  PASS: second
-<<PASS>> 70380.00ns INFO     test    Run 1 PASSED: Program printed success marker
- 70380.00ns INFO     test    Run 1 completed after 23441 cycles
-demo: a program
-  PASS: first
-  PASS: second
-<<PASS>>140757.00ns INFO     test    Run 2 PASSED: Program printed success marker
-"""
 EXPECTED = "demo: a program\n  PASS: first\n  PASS: second\n<<PASS>>\n"
 
 
 @pytest.mark.parametrize("compressed", [False, True])
-def test_compare_console_accepts_equal_runs(tmp_path: Path, compressed: bool) -> None:
-    """Both runs of a log equal the reference, plain or compressed."""
+def test_compare_console_accepts_one_equal_console(
+    tmp_path: Path, compressed: bool
+) -> None:
+    """One clean console file equal to the reference returns 0."""
     expected = tmp_path / "demo.console"
     expected.write_text(EXPECTED, encoding="utf-8")
-    log = tmp_path / ("lane.log.xz" if compressed else "lane.log")
-    data = LOG.encode()
-    log.write_bytes(lzma.compress(data) if compressed else data)
-    assert (
-        compare_console().main(["--expected-runs", "2", str(expected), str(log)]) == 0
-    )
+    console = tmp_path / ("run.console.xz" if compressed else "run.console")
+    data = EXPECTED.encode()
+    console.write_bytes(lzma.compress(data) if compressed else data)
+    assert compare_console().main([str(expected), str(console)]) == 0
 
 
 @pytest.mark.parametrize(
-    ("original", "changed", "status"),
+    ("content", "status"),
     [
-        # A check that passes in the reference fails.
-        ("  PASS: second\n<<PASS>>140757", "  FAIL: second\n<<FAIL>>140757", 1),
+        # A check fails instead of passing.
+        ("demo: a program\n  PASS: first\n  FAIL: second\n<<FAIL>>\n", 1),
         # A check is missing although the verdict is a pass.
+        ("demo: a program\n  PASS: second\n<<PASS>>\n", 1),
+        # Missing verdict marker.
+        ("demo: a program\n  PASS: first\n  PASS: second\n", 1),
+        # Damaged banner line.
+        ("another program\n  PASS: first\n  PASS: second\n<<PASS>>\n", 1),
+        # Extra lines or a second boot after the first verdict (EOF at boot 2 verdict).
+        (EXPECTED + EXPECTED, 1),
+        # Empty console file cannot be compared.
+        ("", 2),
+        # Three consoles with an "All 2" summary line cannot be compared.
         (
-            "  PASS: first\n  PASS: second\n<<PASS>>140757",
-            "  PASS: second\n<<PASS>>140757",
-            1,
+            EXPECTED
+            + EXPECTED
+            + EXPECTED
+            + "=== All 2 run(s) completed successfully ===\n",
+            2,
         ),
-        # The second run never reaches a verdict.
-        ("<<PASS>>140757.00ns", "140757.00ns", 1),
-        # Damaged banner lines still expose the check lines and verdict.
-        ("demo: a program", "another program", 1),
+        # Simulator log lines interleaved inside a check line cannot be compared.
+        (
+            "demo: a program\n"
+            "  PASS: fi 1234.00ns INFO     test    progress\n"
+            "rst\n"
+            "  PASS: second\n"
+            "<<PASS>>\n",
+            2,
+        ),
+        # Multi-boot log with two consoles and only one boot report cannot be compared.
+        (
+            EXPECTED
+            + " 1000.00ns INFO     test    Run 1 completed after 100 cycles\n"
+            + EXPECTED,
+            2,
+        ),
     ],
 )
-def test_compare_console_rejects_a_different_run(
-    tmp_path: Path, original: str, changed: str, status: int
+def test_compare_console_rejects_bad_or_logged_inputs(
+    tmp_path: Path, content: str, status: int, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A run that differs from the reference, including a damaged banner, fails."""
+    """Mismatched or multi-boot inputs fail; simulator logs exit 2 cannot compare."""
     expected = tmp_path / "demo.console"
     expected.write_text(EXPECTED, encoding="utf-8")
-    assert original in LOG
-    log = tmp_path / "lane.log"
-    log.write_text(LOG.replace(original, changed), encoding="utf-8")
-    assert compare_console().main([str(expected), str(log)]) == status
+    console = tmp_path / "run.console"
+    console.write_text(content, encoding="utf-8")
+    assert compare_console().main([str(expected), str(console)]) == status
+    if status == 2:
+        assert "cannot compare" in capsys.readouterr().err
 
 
-def test_compare_console_rejects_empty_log_and_short_reference(tmp_path: Path) -> None:
-    """A log with no program output or a one-line reference returns exit 2."""
-    expected = tmp_path / "demo.console"
-    expected.write_text(EXPECTED, encoding="utf-8")
-    empty_log = tmp_path / "empty.log"
-    empty_log.write_text(
-        "     0.00ns INFO     test    unrelated line\n", encoding="utf-8"
-    )
-    assert compare_console().main([str(expected), str(empty_log)]) == 2
-    short_ref = tmp_path / "short.console"
-    short_ref.write_text("<<PASS>>\n", encoding="utf-8")
-    log = tmp_path / "lane.log"
-    log.write_text(LOG, encoding="utf-8")
-    assert compare_console().main([str(short_ref), str(log)]) == 2
+@pytest.mark.parametrize(
+    "ref_text",
+    [
+        "<<PASS>>\n",
+        "demo: a program\n<<PASS>>\n",
+        "demo: a program\n  PASS: first\n",
+    ],
+)
+def test_compare_console_rejects_incomplete_reference(
+    tmp_path: Path, ref_text: str
+) -> None:
+    """One-line, two-line banner/verdict, and unterminated references exit 2."""
+    ref = tmp_path / "bad.console"
+    ref.write_text(ref_text, encoding="utf-8")
+    console = tmp_path / "run.console"
+    console.write_text(ref_text, encoding="utf-8")
+    assert compare_console().main([str(ref), str(console)]) == 2
 
 
-def test_compare_console_catches_missing_banner_and_missing_boot_on_capmem(
+def test_compare_console_catches_damaged_second_capmem_boot(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Deleting lines 1 and 16 of boot 2 fails instead of hiding boot 2."""
+    """Doubled capmem.console with lines 1 and 16 deleted from boot 2 fails."""
     ref = SUITE / "expected/purecap/capmem.console"
     lines = ref.read_text(encoding="utf-8").splitlines()
-    boot1 = lines[:-1] + [lines[-1] + " 1000.00ns INFO     test    Run 1 PASSED: ok"]
     boot2 = [line for idx, line in enumerate(lines, 1) if idx not in (1, 16)]
-    boot2[-1] = boot2[-1] + " 2000.00ns INFO     test    Run 2 PASSED: ok"
-    log = tmp_path / "capmem.log"
-    log.write_text(
-        "\n".join(
-            boot1
-            + [" 1000.00ns INFO     test    Run 1 completed after 100 cycles"]
-            + boot2
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    assert compare_console().main(["--expected-runs", "2", str(ref), str(log)]) == 1
+    console = tmp_path / "capmem_two_boots.console"
+    console.write_text("\n".join(lines + boot2) + "\n", encoding="utf-8")
+    assert compare_console().main([str(ref), str(console)]) == 1
     out = capsys.readouterr().out
-    assert "run 2: differs" in out
-    assert f"-{lines[0]}" in out
-    assert f"-{lines[15]}" in out
-
-    # Deleting boot 2 entirely is caught both by --expected-runs and by log lines.
-    one_boot = tmp_path / "one_boot.log"
-    one_boot.write_text("\n".join(boot1) + "\n", encoding="utf-8")
-    assert (
-        compare_console().main(["--expected-runs", "2", str(ref), str(one_boot)]) == 1
-    )
-    reported_two = tmp_path / "reported_two.log"
-    reported_two.write_text(
-        "\n".join(
-            boot1
-            + [
-                " 2000.00ns INFO     test    Run 2 PASSED: Program printed success marker"
-            ]
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    assert compare_console().main([str(ref), str(reported_two)]) == 1
+    assert "differs from" in out
 
 
 WORKFLOW = ROOT / ".github/workflows/ci.yml"
