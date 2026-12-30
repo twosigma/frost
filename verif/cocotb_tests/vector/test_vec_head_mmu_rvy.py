@@ -861,6 +861,14 @@ async def test_kept_translations(dut: Any) -> None:
         assert want.fault is None and want.walks == [low, high], (moved, want)
         want = await run(dut, replace(moved, store=True), reset=False)
         assert want.fault is None and not want.walks, (moved, want)
+        # A change of the masking mode discards both. The ignored bits do not matter.
+        for pmlen in (7, 16, 0) if int_mode else ():
+            ignored = 0x55 << 57 if pmlen else 0
+            tagged = replace(moved, pmlen=pmlen, base=moved.base | ignored)
+            want = await run(dut, tagged, reset=False)
+            assert want.fault is None and want.walks == [low, high], (tagged, want)
+            want = await run(dut, replace(tagged, store=True), reset=False)
+            assert want.fault is None and not want.walks, (tagged, want)
         # What only MXR, SUM or U-mode allows ends with it.
         for context, first, second, refused in (
             (replace(shape, mxr=True), "rwd", "x", page),
@@ -1255,7 +1263,9 @@ async def test_tile_random(dut: Any) -> None:
 @cocotb.test(skip=not RVY)
 async def test_random_pages(dut: Any) -> None:
     """Compare random instructions that share a changing page table with the model."""
-    rng = random.Random(20261230)
+    seed = 20261230
+    dut._log.info("random pages: seed %d", seed)
+    rng = random.Random(seed)
     vlen = len(dut.i_vrf_read_data)
     region = DDR + 0x4000
     tally: Counter[str] = Counter()
@@ -1267,16 +1277,20 @@ async def test_random_pages(dut: Any) -> None:
         rights = ("rwd", "rwd", "rwd", "r", "rw", "x", "rwdu", "rwdu")
         return {first + i: Page(f, rng.choice(rights)) for i, f in enumerate(frames)}
 
-    pages, mxr, user_pages = table(), False, False
-    for number in range(800):
+    pages, mxr, user_pages, pmlen = table(), False, False, 0
+    kept: tuple[bool, bool, int] | None = None  # the settings of the last case
+    for number in range(1000):
         if rng.random() < 0.1:
             pages = table()
             await change_pages(dut)
+            kept = None
         if rng.random() < 0.1:
             if rng.choice(("mxr", "sum")) == "mxr":
                 mxr = not mxr
             else:
                 user_pages = not user_pages
+        if RVY_HYBRID and rng.random() < 0.1:
+            pmlen = rng.choice((0, 0, 7, 16))
         form = rng.choice(("unit", "strided", "indexed", "ff", "ff", "tile"))
         base = region + 0x1000 * rng.randrange(3) + rng.randrange(-40, 24)
         nf, eew, vlmul = rng.choice((1, 1, 1, 2, 3)), rng.randrange(4), 1
@@ -1312,18 +1326,30 @@ async def test_random_pages(dut: Any) -> None:
             a = Authority(base - 0x40, base + rng.randrange(1, 64))
             if c.int_mode or bounded(c.base, a) is not None:
                 c = replace(c, authority=a)
+        if c.int_mode and pmlen:
+            ignored = rng.getrandbits(pmlen) << (64 - pmlen)
+            c = replace(c, pmlen=pmlen, base=c.base | ignored)
         want = await run(dut, c, reset=number == 0)
+        done = want.fault is None and want.trim is None
+        context = (c.mxr, c.sum, c.pmlen)
+        if done and kept != context:
+            # Nothing is kept after a fault, a trim, new pages or another setting.
+            assert want.pages <= set(want.walks), (c, want)
+            tally["discard"] += bool(want.pages)
+        kept = context if done else None
+        tally["masked"] += bool(c.pmlen)
         tally["page fault" if want.refused_page else "fault"] += want.fault is not None
         tally["trim"] += want.trim is not None
-        tally["done"] += want.fault is None and want.trim is None
+        tally["done"] += done
         tally["late page fault"] += want.refused_page and bool(want.accesses)
         tally["reuse"] += len(set(want.walks)) < len(want.pages)
         tally["span"] += want.spans
     dut._log.info("random pages: %s", dict(sorted(tally.items())))
     for kind in ("done", "page fault", "reuse"):
         assert tally[kind] >= 100, tally
-    for kind in ("fault", "trim", "late page fault", "span"):
+    for kind in ("discard", "fault", "trim", "late page fault", "span"):
         assert tally[kind] >= 10, tally
+    assert not RVY_HYBRID or tally["masked"] >= 100, tally
 
 
 @cocotb.test(skip=not RVY)
