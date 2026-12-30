@@ -6776,6 +6776,10 @@ variation around the nine small partial products and their XOR trees.
 bounds the cost of the round and message schedule logic. Short sums
 can stop at the first or second carry-save stage.
 
+`test_vec_div_lane_carry4_budget` limits the mapped carry chains in
+the radix-4 divider. The first two trial adders also prepare the
+power-of-two mask and the triple divisor.
+
 Two `synthesis` tests check area in the vector integer lane.
 `test_vec_int_lane_result_mux` limits the number of full-width choices
 after Yosys merges identical result arms. `test_vec_int_lane_lut_budget`

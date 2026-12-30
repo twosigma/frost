@@ -2462,7 +2462,10 @@ LMUL up to one. Compress visits every source element in range and packs the
 selected ones. Divide and remainder use four divider lanes.
 `vec_fixed_lane` serves the reference executor in formal comparisons and
 has its own arithmetic tests. `vec_div_lane` uses radix-4 restoring division
-with leading-zero quotient-length skipping. Fast paths take two cycles,
+with leading-zero quotient-length skipping. The first two trial adders
+also form the power-of-two mask and triple divisor during preparation.
+The doubled divisor is a shift of the captured magnitude.
+Fast paths take two cycles,
 powers of two take three and the remaining cases take 5 to 36.
 
 `vec_fp_exec` snapshots operand registers and streams independent elements

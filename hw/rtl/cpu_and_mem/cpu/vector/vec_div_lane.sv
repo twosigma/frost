@@ -110,6 +110,11 @@ module vec_div_lane (
   logic        is_div_by_one;
   logic        is_equal;
   logic        is_prep_done;
+  // In ST_PREP the first two trial adders form the mask for power-of-two
+  // remainders and the triple divisor. In ST_RUN they subtract the first
+  // two multiples using ~(multiple + ~shifted) modulo 2^67.
+  logic [65:0] shifted;
+  logic [66:0] trial1_sum, trial2_sum;
   logic [63:0] d1_minus_one;
   logic        is_pow2;
 
@@ -118,7 +123,11 @@ module vec_div_lane (
   assign is_div_by_one  = (d1_q == 64'd1) && !is_smaller;
   assign is_equal       = (dividend_mag_q == d1_q) && !is_div_by_zero && !is_div_by_one;
   assign is_prep_done   = is_div_by_zero || is_smaller || is_div_by_one || is_equal;
-  assign d1_minus_one   = d1_q - 64'd1;
+  assign shifted        = {remainder_q, quotient_q[63:62]};
+  assign d2_q           = {d1_q, 1'b0};
+  assign trial1_sum     = {3'b0, d1_q} + ((state_q == ST_PREP) ? '1 : ~{1'b0, shifted});
+  assign trial2_sum     = {2'b0, d2_q} + ((state_q == ST_PREP) ? {3'b0, d1_q} : ~{1'b0, shifted});
+  assign d1_minus_one   = trial1_sum[63:0];
   assign is_pow2        = !is_div_by_zero && ((d1_q & d1_minus_one) == 64'd0);
 
   // ---------------------------------------------------------------------------
@@ -130,15 +139,13 @@ module vec_div_lane (
   // ---------------------------------------------------------------------------
   // Radix-4 recurrence: three parallel 67-bit trial subtractions (ST_RUN)
   // ---------------------------------------------------------------------------
-  logic [65:0] shifted;
   logic [66:0] diff1, diff2, diff3;
   logic [ 1:0] q_digit;
   logic [63:0] next_remainder;
 
-  assign shifted = {remainder_q, quotient_q[63:62]};
-  assign diff1   = {1'b0, shifted} - {3'b0, d1_q};
-  assign diff2   = {1'b0, shifted} - {2'b0, d2_q};
-  assign diff3   = {1'b0, shifted} - {1'b0, d3_q};
+  assign diff1 = ~trial1_sum;
+  assign diff2 = ~trial2_sum;
+  assign diff3 = {1'b0, shifted} - {1'b0, d3_q};
 
   always_comb begin
     if (!diff3[66]) begin
@@ -227,8 +234,7 @@ module vec_div_lane (
         end
       end
       ST_PREP: begin
-        d2_q          <= {d1_q, 1'b0};
-        d3_q          <= {1'b0, d1_q, 1'b0} + {2'b0, d1_q};
+        d3_q          <= trial2_sum[65:0];
         pow2_q        <= is_pow2;
         steps_left_q  <= lz_diff[5:1];
         align_shift_q <= is_pow2 ? (lz_divisor + 6'd1) : {~lz_diff[5:1], 1'b0};
