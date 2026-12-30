@@ -251,6 +251,13 @@ always_comb begin
     if (state_q == HM_DECODE)
       p_inv_span_offset :
       assert (span_offset == ((19'(dec_span_last) << span_step) | 19'(operand_byte_mask)));
+    // The offset holds for the cycle that adds the last address, the one after
+    // HM_DECODE. A strided form spends that cycle in HM_STRIDE_RD.
+    if (f_st == HM_STRIDE_RD) p_inv_stride_read : assert (rvy_decode_q);
+    if (rvy_decode_q && ((f_st == HM_RVY_SPAN) ||
+                         (STRIDE_SPAN && f_strided && (f_st == HM_STRIDE_RD))))
+      p_inv_last_offset :
+      assert (span_offset == ((19'(last_active_elem_q) << f_span_shift) | 19'(f_mask)));
     p_inv_cache : assert (f_cache_ok);
 
     // The states of tiles and strided forms. A tile runs by element only once
@@ -279,8 +286,9 @@ always_comb begin
       assert ((first_p0_elem_q == 16'd0) && (run_elem_q == 16'd0) && (run_addr_q == rs1_q) &&
               (zero_active_q == (vl_q == 16'd0)));
       p_inv_stride_first : assert (va_first_q == f_mask_va(rs1_q));
-      p_inv_stride_last :
-      assert (va_last_end_q == f_mask_va(rs1_q + (XLEN'(last_active_elem_q) << 3) + f_mask));
+      if (f_st != HM_STRIDE_RD)
+        p_inv_stride_last :
+        assert (va_last_end_q == f_mask_va(rs1_q + (XLEN'(last_active_elem_q) << 3) + f_mask));
       if (vm_q && (vstart_q == 16'd0) && !zero_active_q)
         p_inv_stride_bounds :
         assert ((last_active_elem_q < 16'(VLEN)) &&
@@ -323,10 +331,11 @@ always_comb begin
         (f_span_held && !run_q && !zero_active_q)) begin
       p_inv_span_first :
       assert (va_first_q == f_mask_va(rs1_q + (XLEN'(first_p0_elem_q) << f_span_shift)));
-      p_inv_span_last :
-      assert (va_last_end_q == f_mask_va(
-          rs1_q + (XLEN'(last_active_elem_q) << f_span_shift) + f_mask
-      ));
+      if (!rvy_decode_q)
+        p_inv_span_last :
+        assert (va_last_end_q == f_mask_va(
+            rs1_q + (XLEN'(last_active_elem_q) << f_span_shift) + f_mask
+        ));
     end
     if (f_span_held && !run_q && !zero_active_q) p_inv_span_ok : assert (rvy_ok_q);
 

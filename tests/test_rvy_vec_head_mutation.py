@@ -145,6 +145,24 @@ HEAD_MUTATIONS: dict[str, Mutation] = {
         "p_tile_restart_clears_rvy_ok",
         False,
     ),
+    # A captured span keeps the last address of the instruction before.
+    "span_last_address": (
+        "prove",
+        "            if (!rvy_span_valid_q)\n"
+        "              va_last_end_q <= riscv_pkg::pm_tval(operand_last_end, pm_mode_q, translate_q);\n",
+        "",
+        "p_inv_span_last",
+        False,
+    ),
+    # So does a strided load that may become a span.
+    "stride_last_address": (
+        "prove",
+        "            if (STRIDE_SPAN)\n"
+        "              va_last_end_q <= riscv_pkg::pm_tval(operand_last_end, pm_mode_q, translate_q);\n",
+        "",
+        "p_inv_stride_last",
+        False,
+    ),
     # A strided load's span checked as if its elements were adjacent.
     "stride_span_end": (
         "prove",
