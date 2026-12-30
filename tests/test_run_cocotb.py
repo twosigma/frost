@@ -9742,7 +9742,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         f"cpu_top_debug_zvvm_v{vlen}": CocotbRunConfig(
             python_test_module="cocotb_tests.debug.test_debug_zvvm",
             hdl_toplevel_module="cpu_top",
-            description=f"Zvvm interrupts, debug halts, vector context restore, scalar/BF16 handoffs and full int4 tiles at VLEN {vlen} with the available datapaths enabled; CLI-only",
+            description=f"Zvvm interrupts, debug halts, uncached tile restart, vector context restore, scalar/BF16 handoffs and full int4 tiles at VLEN {vlen} with the available datapaths enabled; CLI-only",
             required_cases=(
                 "zvvm_redirects",
                 "zvvm_scalar_and_bf16_handoffs",
