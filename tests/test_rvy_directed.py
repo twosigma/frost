@@ -467,6 +467,21 @@ def test_runner_rejects_mismatched_directed_profile_before_compile(
     [
         ((), "rvy0"),
         (("-GVECTOR=1", "-GVLEN=256", "--assert"), "rvy0"),
+        ("-GVLEN=32'd256 -GBOOT_ADDR=64'h1000", "rvy0"),
+        (
+            (
+                "--assert",
+                "--timing",
+                "--no-public-flat-rw",
+                "-fico-change-detect",
+                "-fno-split",
+                "-Wno-UNOPTFLAT",
+                "-Wno-MODDUP",
+                "-Wno-UNOPTTHREADS",
+                "-Wno-fatal",
+            ),
+            "rvy0",
+        ),
         (("+define+FROST_RVY=1",), "purecap"),
         (("-DFROST_RVY=1",), "purecap"),
         (("+define+FROST_RVY=1", "+define+FROST_RVY_EXTERNAL_TAGS=1"), "purecap"),
@@ -485,10 +500,10 @@ def test_runner_rejects_mismatched_directed_profile_before_compile(
     ],
 )
 def test_rvy_directed_design_profile_accepts_repo_spellings(
-    args: tuple[str, ...], expected: str
+    args: str | tuple[str, ...], expected: str
 ) -> None:
     """Directed lanes accept only the repository's own RVY option spellings."""
-    assert rvy_directed_design_profile(args) == expected
+    assert rvy_directed_design_profile(args, env={"MAKEFLAGS": "-j4"}) == expected
 
 
 @pytest.mark.parametrize(
@@ -501,6 +516,9 @@ def test_rvy_directed_design_profile_accepts_repo_spellings(
         (("-file", "opts.vc"), "-file"),
         (("--file", "opts.vc"), "--file"),
         (("--file=opts.vc",), "--file=opts.vc"),
+        (("-I", "inc"), "-I"),
+        (("-Iinc",), "-Iinc"),
+        (("+incdir+inc",), "+incdir+inc"),
         (("-DFROST_RVY=1", "-UFROST_RVY"), "-UFROST_RVY"),
         (("-U", "FROST_RVY"), "-U"),
         (("--undefine", "FROST_RVY"), "--undefine"),
@@ -514,15 +532,83 @@ def test_rvy_directed_design_profile_accepts_repo_spellings(
         (("-DFROST_RVY_HYBRID=0",), "-DFROST_RVY_HYBRID=0"),
         (("-DFROST_RVY_PURECAP=1",), "-DFROST_RVY_PURECAP=1"),
         (("-D", "FROST_RVY=1"), "-D"),
+        ("$(FROST_REVIEW_PROFILE)", "FROST_VERILATOR_EXTRA_ARGS"),
+        ("`echo -DFROST_RVY=1`", "FROST_VERILATOR_EXTRA_ARGS"),
     ],
 )
 def test_rvy_directed_design_profile_refuses_unusual_options(
-    args: tuple[str, ...], bad_token: str
+    args: str | tuple[str, ...], bad_token: str
 ) -> None:
-    """Unusual FROST_RVY tokens, undefines and option files fail naming the token."""
+    """Unusual tokens, files, includes, undefines and expansions fail naming them."""
     with pytest.raises(ValueError) as exc_info:
         rvy_directed_design_profile(args)
     assert bad_token in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    ("env_var", "value"),
+    [
+        ("FROST_VERILATOR_EXTRA_ARGS", "$(FROST_REVIEW_PROFILE)"),
+        ("FROST_VERILATOR_EXTRA_ARGS", "`echo -DFROST_RVY=1`"),
+        ("EXTRA_ARGS", "-DFROST_RVY_HYBRID=1"),
+        ("COMPILE_ARGS", "-f hybrid.vc"),
+        ("SIM_ARGS", "-UFROST_RVY"),
+        ("PLUSARGS", "$(X)"),
+        ("COCOTB_PLUSARGS", "`id`"),
+        ("BUILD_ARGS", "FROST_RVY=1"),
+        ("FROST_CPU_CONFIG", '"hybrid.svh"'),
+        ("MAKEFLAGS", "PROFILE=hybridcap"),
+        ("MFLAGS", "PROFILE=hybridcap"),
+        ("GNUMAKEFLAGS", "FROST_VERILATOR_EXTRA_ARGS=-DFROST_RVY=1"),
+        ("MAKEOVERRIDES", "PROFILE=hybridcap"),
+        ("PROFILE", "hybridcap"),
+        ("TEST", "tests/csr/csr_pmm.S"),
+        ("ARCH", "rv64ymac"),
+        ("ABI", "lp64"),
+        ("PDEF", "-DRVY_PROFILE_HYBRID"),
+        ("ASFLAGS", "-O0"),
+        ("CFLAGS", "-O0"),
+        ("LDFLAGS", "-Tother.ld"),
+        ("MEM_CONFIG", "ddr"),
+        ("FROST_PURECAP", "1"),
+    ],
+)
+def test_runner_refuses_make_header_and_profile_indirections(
+    monkeypatch: pytest.MonkeyPatch, env_var: str, value: str
+) -> None:
+    """Refuse indirect build/profile inputs before compiling and name the variable."""
+    monkeypatch.delenv("FROST_RVY_LLVM", raising=False)
+    monkeypatch.setenv(env_var, value)
+    runner = CocotbRunner.for_test("rvy_directed_rvy0_csr_pmm")
+    with pytest.raises(ValueError) as exc_info:
+        runner._compile_app()
+    assert env_var in str(exc_info.value)
+
+
+def test_ci_static_args_and_directed_registry_entries_are_accepted() -> None:
+    """Every static CI extra-args line and every directed registry entry passes."""
+    import yaml  # type: ignore[import-untyped]
+
+    wf = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            for key, val in node.items():
+                if (
+                    str(key) in ("FROST_VERILATOR_EXTRA_ARGS", "verilator_extra_args")
+                    and isinstance(val, str)
+                    and "${{" not in val
+                ):
+                    rvy_directed_design_profile(val)
+                walk(val)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    walk(wf)
+    for name, cfg in TEST_REGISTRY.items():
+        if name.startswith("rvy_directed_"):
+            rvy_directed_design_profile(cfg.verilator_extra_args)
 
 
 @pytest.mark.parametrize(

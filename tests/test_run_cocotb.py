@@ -12897,9 +12897,10 @@ RVY_DIRECTED_HARDWARE_PROFILE: dict[str, str] = {
     "hybridcap": "hybrid",
 }
 
-# Only the RVY define spellings used by this repository's workflows, Makefiles
-# and docs are accepted on directed lanes. Anything else mentioning FROST_RVY,
-# any undefine, and any option file is refused before building.
+# Only the RVY define spellings and plain flags used by this repository's
+# workflows, Makefiles and docs are accepted on directed lanes. Every other
+# token (including expansions, file options, includes and undefines) is
+# refused before building.
 RVY_DIRECTED_ALLOWED_RVY_TOKENS: frozenset[str] = frozenset(
     {
         "+define+FROST_RVY=1",
@@ -12912,47 +12913,144 @@ RVY_DIRECTED_ALLOWED_RVY_TOKENS: frozenset[str] = frozenset(
         "-DFROST_RVY_EXTERNAL_TAGS=1",
     }
 )
+RVY_DIRECTED_ALLOWED_FLAGS: frozenset[str] = frozenset(
+    {
+        "--assert",
+        "--timing",
+        "--no-public-flat-rw",
+        "-fico-change-detect",
+        "-fno-split",
+        "-Wno-UNOPTFLAT",
+        "-Wno-MODDUP",
+        "-Wno-UNOPTTHREADS",
+        "-Wno-fatal",
+    }
+)
+RVY_DIRECTED_CHECKED_ARG_ENV_VARS: tuple[str, ...] = (
+    "FROST_VERILATOR_EXTRA_ARGS",
+    "EXTRA_ARGS",
+    "COMPILE_ARGS",
+    "SIM_ARGS",
+    "PLUSARGS",
+    "COCOTB_PLUSARGS",
+    "BUILD_ARGS",
+    "FROST_DDR_TIMING_ARGS",
+    "FROST_DDR_PROFILE_ARGS",
+)
+RVY_DIRECTED_MAKE_OVERRIDE_VARS: tuple[str, ...] = (
+    "MAKEFLAGS",
+    "MFLAGS",
+    "GNUMAKEFLAGS",
+    "MAKEOVERRIDES",
+)
+RVY_DIRECTED_FORBIDDEN_ENV_VARS: tuple[str, ...] = (
+    "FROST_CPU_CONFIG",
+    "FROST_PURECAP",
+    "PROFILE",
+    "TEST",
+    "ARCH",
+    "ABI",
+    "PDEF",
+    "ASFLAGS",
+    "CFLAGS",
+    "LDFLAGS",
+    "MEM_CONFIG",
+)
+_RVY_DIRECTED_PLUSDEFINE_RE = re.compile(
+    r"^\+define\+[A-Za-z_][A-Za-z0-9_]*(?:=[^+\s]*)?$"
+)
+_RVY_DIRECTED_DDEFINE_RE = re.compile(r"^-D[A-Za-z_][A-Za-z0-9_]*(?:=.*)?$")
+_RVY_DIRECTED_PARAM_RE = re.compile(
+    r"^-G[A-Za-z_][A-Za-z0-9_]*=(?:(?:\d+)?'[sS]?[bBoOdDhH][0-9a-fA-F_]+|[0-9a-zA-Z_]+)$"
+)
 
 
-def rvy_directed_design_profile(verilator_args: Iterable[str]) -> str:
-    """Return the hardware profile for a directed lane, refusing unusual options."""
-    tokens = tuple(verilator_args)
-    for token in tokens:
-        if token in (
-            "-D",
-            "--D",
-            "-U",
-            "--U",
-            "-f",
-            "-F",
-            "--f",
-            "--F",
-            "-file",
-            "--file",
-        ) or token.startswith(
-            (
-                "-U",
-                "--U",
-                "-undefine",
-                "--undefine",
-                "-f",
-                "-F",
-                "--f",
-                "--F",
-                "-file",
-                "--file",
-            )
-        ):
-            raise ValueError(f"unsupported option '{token}' for RVY directed lane")
-        if "FROST_RVY" in token and token not in RVY_DIRECTED_ALLOWED_RVY_TOKENS:
+def _validate_rvy_directed_args(
+    source_name: str, raw_args: str | Iterable[str]
+) -> list[str]:
+    """Validate simulator arguments for a directed lane using the repo tokenizer."""
+    if isinstance(raw_args, str):
+        if "$" in raw_args or "`" in raw_args:
             raise ValueError(
-                f"unsupported FROST_RVY option '{token}' for RVY directed lane"
+                f"{source_name}: shell/Make expansion is refused on RVY directed lanes; "
+                "pass explicit +define+, -D or -G arguments in FROST_VERILATOR_EXTRA_ARGS"
             )
+        tokens = tokenize_zvvm_args(raw_args)
+    else:
+        tokens = list(raw_args)
+        for token in tokens:
+            if "$" in token or "`" in token:
+                raise ValueError(
+                    f"{source_name}: expansion character in '{token}' is refused; "
+                    "pass explicit +define+, -D or -G arguments in FROST_VERILATOR_EXTRA_ARGS"
+                )
+    for token in tokens:
+        if _RVY_DIRECTED_PLUSDEFINE_RE.match(token) or _RVY_DIRECTED_DDEFINE_RE.match(
+            token
+        ):
+            if "FROST_RVY" in token:
+                if source_name != "FROST_VERILATOR_EXTRA_ARGS":
+                    raise ValueError(
+                        f"{source_name}: '{token}' is refused on RVY directed lanes; "
+                        "pass RVY defines in FROST_VERILATOR_EXTRA_ARGS instead"
+                    )
+                if token not in RVY_DIRECTED_ALLOWED_RVY_TOKENS:
+                    raise ValueError(
+                        f"{source_name}: unsupported FROST_RVY option '{token}'; "
+                        "use +define+FROST_RVY=1, +define+FROST_RVY_HYBRID=1 or "
+                        "+define+FROST_RVY_EXTERNAL_TAGS=0|1 (or -D equivalents)"
+                    )
+            continue
+        if _RVY_DIRECTED_PARAM_RE.match(token) or token in RVY_DIRECTED_ALLOWED_FLAGS:
+            continue
+        raise ValueError(
+            f"{source_name}: unsupported option '{token}' for RVY directed lane; "
+            "use only +define+, -D, -G or documented flags in FROST_VERILATOR_EXTRA_ARGS"
+        )
+    return tokens
+
+
+def _check_rvy_directed_env(env: Mapping[str, str]) -> None:
+    """Refuse header, Make and Makefile-profile indirections on directed lanes."""
+    for name in RVY_DIRECTED_FORBIDDEN_ENV_VARS:
+        if env.get(name, "").strip():
+            if name == "FROST_CPU_CONFIG":
+                raise ValueError(
+                    f"{name}: refused on RVY directed lanes; remove it and pass "
+                    "explicit defines in FROST_VERILATOR_EXTRA_ARGS"
+                )
+            raise ValueError(
+                f"{name}: refused on RVY directed lanes; select the matching "
+                "registered rvy_directed_* lane instead"
+            )
+    for name in RVY_DIRECTED_MAKE_OVERRIDE_VARS:
+        value = env.get(name, "")
+        if any(ch in value for ch in ("=", "$", "`")):
+            raise ValueError(
+                f"{name}: variable assignments and expansions are refused on RVY "
+                "directed lanes; select the registered lane and pass explicit "
+                "FROST_VERILATOR_EXTRA_ARGS instead"
+            )
+    for name in RVY_DIRECTED_CHECKED_ARG_ENV_VARS:
+        raw = env.get(name, "")
+        if raw.strip():
+            _validate_rvy_directed_args(name, raw)
+
+
+def rvy_directed_design_profile(
+    verilator_args: str | Iterable[str], env: Mapping[str, str] | None = None
+) -> str:
+    """Return the hardware profile for a directed lane, refusing unsafe inputs."""
+    if env is not None:
+        _check_rvy_directed_env(env)
+    tokens = _validate_rvy_directed_args("FROST_VERILATOR_EXTRA_ARGS", verilator_args)
     return rvy_design_profile(tokens)
 
 
 def check_rvy_directed_profile(
-    program_profile: str, verilator_args: Iterable[str]
+    program_profile: str,
+    verilator_args: str | Iterable[str],
+    env: Mapping[str, str] | None = None,
 ) -> str:
     """Require a directed program profile to match the simulated hardware build."""
     expected_hw = RVY_DIRECTED_HARDWARE_PROFILE.get(program_profile)
@@ -12961,7 +13059,7 @@ def check_rvy_directed_profile(
             f"unknown RVY directed program profile '{program_profile}'; "
             f"expected one of {', '.join(RVY_DIRECTED_HARDWARE_PROFILE)}"
         )
-    actual_hw = rvy_directed_design_profile(verilator_args)
+    actual_hw = rvy_directed_design_profile(verilator_args, env=env)
     if actual_hw != expected_hw:
         raise ValueError(
             f"RVY directed profile '{program_profile}' requires hardware build "
@@ -13995,7 +14093,7 @@ class CocotbRunner:
         """Canonicalize numeric pins for Make while preserving other tokens."""
         arguments = self._raw_arguments()
         if self.app_name == "rvy_directed":
-            rvy_directed_design_profile(shlex.split(arguments))
+            rvy_directed_design_profile(arguments, env=os.environ)
         numeric = {"VECTOR", "VLEN", "VECTOR_ADVERTISE", "PERF_COUNTERS"}
         if self.app_name == "uart_echo":
             numeric.update(("CLK_FREQ_HZ", "SIM_TIMER_SPEEDUP"))
@@ -14043,7 +14141,7 @@ class CocotbRunner:
     def _effective_rvy_profile(self) -> str:
         """Return the RVY hardware profile, using strict parsing for directed lanes."""
         if self.app_name == "rvy_directed":
-            return rvy_directed_design_profile(shlex.split(self._raw_arguments()))
+            return rvy_directed_design_profile(self._raw_arguments(), env=os.environ)
         return rvy_design_profile(
             (
                 *self.verilator_extra_args,
@@ -14120,7 +14218,7 @@ class CocotbRunner:
             "RVY_DIRECTED_PROFILE", os.environ.get("RVY_DIRECTED_PROFILE", "")
         )
         hw_profile = check_rvy_directed_profile(
-            program_profile, shlex.split(self._raw_arguments())
+            program_profile, self._raw_arguments(), env=os.environ
         )
         self._resolve_rvy_directed_console(hw_profile, announce=False)
 
@@ -14464,7 +14562,7 @@ class CocotbRunner:
                 "RVY_DIRECTED_PROFILE", os.environ.get("RVY_DIRECTED_PROFILE", "")
             )
             hw_profile = check_rvy_directed_profile(
-                program_profile, shlex.split(self._raw_arguments())
+                program_profile, self._raw_arguments(), env=os.environ
             )
             expected_console = self._resolve_rvy_directed_console(hw_profile)
             if expected_console is None:
