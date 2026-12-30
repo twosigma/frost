@@ -2249,6 +2249,11 @@ This flips the low bit of the observed result before comparison and must fail.
 | `async_fifo`, `dc_fifo` | `async_fifo_boundaries`, `dc_fifo_boundaries` | Reset with a full queue, stalled reads and repeated payloads straddling pointer wrap |
 | `sram_macros_*` | `sram_boundaries` | Last, first and last addresses across each tile with walking, inverted and repeated words, disabled writes and single lanes where supported |
 
+The standalone `vec_mask_unit` returns all 64 logical result bits
+independently of `i_act`. The caller selects which bits to keep. The
+random instruction test starts with XNOR of two zero words and no active
+bits and requires all ones. The prefix operations clear inactive bits.
+
 The standalone `load_queue`, `reservation_station` and `store_queue` suites
 include `test_capacity_rejection_and_recovery`. It offers a pair with one
 vacancy, then each slot alone and both together at full capacity. These
@@ -5694,6 +5699,11 @@ each new width. It checks the exact write cycles, enabled bytes and
 values with partial and empty masks. At VLEN 512 the two-register
 multiply takes two reads with eight lanes or four with four lanes.
 The following reduction reads at most 256 bits in either case.
+For `vmul.vv` followed by `vmacc.vv`, the producer and consumer swap
+between m1 and m2 and change element width between 8 and 32 bits or
+16 and 64 bits in both directions. The test compares all registers
+against a serial model, including when a short or masked producer
+updates only part of the next accumulator element.
 Before the bench fills the register file, `first_equal_reads` checks
 `vxor`, `vsub` and `vssub` of a register with itself, including the
 saturation output. It checks that `vfsgnjx` clears every sign, `vmflt`

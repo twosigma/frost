@@ -813,7 +813,7 @@ async def test_vec_engine_split_random(dut: Any) -> None:
 
 @cocotb.test()
 async def test_mul_4x_late_z_bypass(dut: Any) -> None:
-    """Exercise STREAM_ISSUE=1 mul/MAC/dot4/vwmacc late-z bypass chains."""
+    """Check late accumulator forwarding, including changes of SEW and LMUL."""
     vlen = len(dut.o_xr_data)
     rng = random.Random(0x1A7E2 + vlen)
     model = await reset_and_load(dut, vlen, rng)
@@ -977,6 +977,26 @@ async def test_mul_4x_late_z_bypass(dut: Any) -> None:
     epr32 = vlen // 32
     epr16 = vlen // 16
     mac_bypass = dot_bypass = 0
+
+    # Match the old destination by byte even when the element boundaries
+    # and group sizes change. A masked producer can update just part
+    # of one consumer element.
+    mixed_hits = 0
+    for prod_sew, cons_sew in ((8, 32), (32, 8), (16, 64), (64, 16)):
+        for prod_lm, cons_lm in ((0, 1), (1, 0)):
+            for vm, trim in ((1, 0), (1, 1), (0, 1)):
+                prod_vl = (vlen << prod_lm) // prod_sew - trim
+                cons_vl = (vlen << cons_lm) // cons_sew
+                prod = enc_opm(0x25, 2, prod_sew, prod_lm, prod_vl, vm, 8, 2, 4)
+                cons = enc_opm(0x2D, 2, cons_sew, cons_lm, cons_vl, 1, 8, 16, 24)
+                label = (
+                    f"vmul{prod_sew} vl={prod_vl} vm={vm} vmacc{cons_sew} vl={cons_vl}"
+                )
+                hits = await run_stream([(prod, 0, True), (cons, 0, False)], label)
+                if not trim:
+                    assert hits, f"{label} missed late accumulator forwarding"
+                mixed_hits += hits
+    dut._log.info(f"Observed {mixed_hits} late forwards across element widths")
 
     # 1. Exact m1 short-chain distances (gaps 0..11):
     #    - Narrow m1: d=2..13 at VLEN=128/256/512 (one-beat PRE cannot hand off).
