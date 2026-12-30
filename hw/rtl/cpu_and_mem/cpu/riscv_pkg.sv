@@ -3827,7 +3827,7 @@ package riscv_pkg;
     // every lower bit for the carry into the next prefix, or clear
     // them for the borrow from the previous one. Both bounds share
     // these three prefixes, including wrap in XLEN+1 bits.
-    prefix_mask = (~(XLEN + 1)'(0) << YMW) << sh;
+    prefix_mask = (~((XLEN + 1)'(0)) << YMW) << sh;
     prefix = {1'b0, addr} & prefix_mask;
     next_prefix = ({1'b0, addr} | ~prefix_mask) + 1'b1;
     prev_prefix = (prefix - 1'b1) & prefix_mask;

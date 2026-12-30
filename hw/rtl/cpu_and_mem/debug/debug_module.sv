@@ -768,7 +768,7 @@ module debug_module #(
     assign raw_meta = {data_hi_q[3], data_hi_q[2]};
     assign view_meta = view_scalar_q ? '0 : raw_meta;
     assign drv = riscv_pkg::yderive(raw_meta);
-    assign prefix_mask = ~XLEN'(0) << (7'(drv.e) + 7'(riscv_pkg::YMW));
+    assign prefix_mask = ~(XLEN'(0)) << (7'(drv.e) + 7'(riscv_pkg::YMW));
     assign data_write = i_data_we || (dmi_write && !cmd_busy &&
         (addr == AddrData0 || addr == AddrData1 || sel_data_hi));
     always_ff @(posedge i_clk) begin
