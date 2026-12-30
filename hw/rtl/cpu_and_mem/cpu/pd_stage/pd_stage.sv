@@ -1332,6 +1332,13 @@ module pd_stage #(
   assign pd_hist_backing_next = pd_cold_pre[0] ||
       (pd_jump_raw_next[0] && i_backing_hit[0] &&
        (i_backing_compressed[0] == pd_sel_compressed) && !pd_fast_taken[0]);
+`ifdef FROST_RVY
+  // The translated fetch response can arrive late. Qualify the
+  // registered classes with their own packet instead of passing
+  // slot validity through the history logic before capture.
+  assign o_q_cf = (pd_cond_branch_raw_r | pd_jump_raw_r) & pd_reg_live;
+  assign pd_hist_backing_slot1 = pd_bc_redirect_r;
+`else
   always_ff @(posedge i_clk) begin
     if (i_pipeline_ctrl.reset || i_pipeline_ctrl.flush) pd_hist_backing_slot1 <= 1'b0;
     else if (!i_pipeline_ctrl.stall)
@@ -1341,9 +1348,24 @@ module pd_stage #(
       o_q_cf <= (pd_cond_branch_raw_next | pd_jump_raw_next) & pd_hist_live &
           {2{!i_pipeline_ctrl.flush && !pd_redirect_r}};
   end
+`endif
 
 `ifndef SYNTHESIS
 `ifndef FORMAL
+`ifdef FROST_RVY
+  // Independent input-side reference for the registered-packet logic.
+  logic hist_backing_ref_q;
+  logic [1:0] hist_cf_ref_q;
+  always_ff @(posedge i_clk) begin
+    if (i_pipeline_ctrl.reset || i_pipeline_ctrl.flush) hist_backing_ref_q <= 1'b0;
+    else if (!i_pipeline_ctrl.stall)
+      hist_backing_ref_q <= !pd_redirect_r && pd_hist_live[0] && pd_hist_backing_next;
+    if (i_pipeline_ctrl.reset) hist_cf_ref_q <= '0;
+    else if (!i_pipeline_ctrl.stall)
+      hist_cf_ref_q <= (pd_cond_branch_raw_next | pd_jump_raw_next) & pd_hist_live &
+          {2{!i_pipeline_ctrl.flush && !pd_redirect_r}};
+  end
+`endif
   // Compare against the accepted packet, including stalled flushes.
   always @(posedge i_clk) begin
     if (pd_reset_seen_q && !i_pipeline_ctrl.reset && !$isunknown(
@@ -1356,10 +1378,15 @@ module pd_stage #(
               pd_jump_raw_r
             }
         )) begin
+`ifdef FROST_RVY
+      p_history_packet_owner : assert (pd_hist_backing_slot1 == hist_backing_ref_q);
+      p_history_packet_class : assert (o_q_cf == hist_cf_ref_q);
+`else
       p_history_packet_owner :
       assert (pd_hist_backing_slot1 == (pd_bc_cand_r[0] && pd_reg_live[0]));
       p_history_packet_class :
       assert (o_q_cf == ((pd_cond_branch_raw_r | pd_jump_raw_r) & pd_reg_live));
+`endif
     end
   end
 `endif
@@ -2016,6 +2043,20 @@ module pd_stage #(
   // Pipeline Register: PD to ID
   // ===========================================================================
 
+`ifdef FROST_RVY
+  // Slot 1's prediction chooses both the address and the direction
+  // check for its partner. Capture the two alternatives with that
+  // prediction. Neither depends on the late taken signal.
+  logic [XLEN-1:0] partner_seq_pc_q;
+  logic partner_nop_taken_q, partner_nop_fall_q;
+  wire partner_invalid = i_pipeline_ctrl.flush || pd_redirect_r || i_from_if_to_pd_2.sel_nop ||
+      (pd_slot1_traps_rvc && !i_from_if_to_pd.fetch_fault);
+  assign o_from_pd_to_id_2.inject_nop = o_from_pd_to_id.btb_predicted_taken ?
+      partner_nop_taken_q : partner_nop_fall_q;
+  assign o_from_pd_to_id_2.program_counter = o_from_pd_to_id.btb_predicted_taken ?
+      o_from_pd_to_id.btb_predicted_target : partner_seq_pc_q;
+`endif
+
   // inject_nop is the packet validity control. Payload has no reset or
   // invalidation: both slots load on advance and hold across a stall. ID
   // substitutes NOP and qualifies status with inject_nop; PD's registered
@@ -2023,12 +2064,22 @@ module pd_stage #(
   always_ff @(posedge i_clk) begin
     if (i_pipeline_ctrl.reset) begin
       o_from_pd_to_id.inject_nop <= 1'b1;
+`ifdef FROST_RVY
+      partner_nop_taken_q <= 1'b1;
+      partner_nop_fall_q <= 1'b1;
+`else
       o_from_pd_to_id_2.inject_nop <= 1'b1;
+`endif
     end else if (!i_pipeline_ctrl.stall) begin
       o_from_pd_to_id.inject_nop <= i_pipeline_ctrl.flush || pd_redirect_r ||
                                     i_from_if_to_pd.sel_nop;
+`ifdef FROST_RVY
+      partner_nop_taken_q <= partner_invalid || pd_not_taken_candidate;
+      partner_nop_fall_q <= partner_invalid || pd_taken_candidate;
+`else
       o_from_pd_to_id_2.inject_nop <= i_pipeline_ctrl.flush || pd_redirect_r ||
                                       pd_slot2_nop;
+`endif
     end
     if (!i_pipeline_ctrl.stall) begin
       o_from_pd_to_id.instruction <= instruction_non_nop_predecoded_rs2;
@@ -2059,8 +2110,12 @@ module pd_stage #(
       o_from_pd_to_id_2.source_reg_2_early <= source_reg_2_2;
       // A live partner after a fast taken transfer is the first
       // instruction at that target. The IF slot-2 PC stays sequential.
+`ifdef FROST_RVY
+      partner_seq_pc_q <= i_from_if_to_pd_2.program_counter;
+`else
       o_from_pd_to_id_2.program_counter <= i_from_if_to_pd.btb_predicted_taken ?
           i_from_if_to_pd.btb_predicted_target : i_from_if_to_pd_2.program_counter;
+`endif
       o_from_pd_to_id_2.btb_predicted_target <= i_from_if_to_pd_2.btb_predicted_target;
       o_from_pd_to_id_2.ras_checkpoint_tos <= i_from_if_to_pd_2.ras_checkpoint_tos;
       o_from_pd_to_id_2.ras_checkpoint_valid_count <= i_from_if_to_pd_2.ras_checkpoint_valid_count;
