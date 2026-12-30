@@ -557,8 +557,72 @@ def format_ric3_not_run(tasks: Sequence[str]) -> str:
     )
 
 
-# Strict ASCII subset of pytest -k: words of [A-Za-z0-9_[]] plus (), and/or/not.
+# Strict ASCII subset of pytest -k: only bracketed test-name prefixes and the
+# exact bare words used by the current workflow filters, plus (), and/or/not.
 _K_TOKEN_RE = re.compile(r"\(|\)|[A-Za-z0-9_\[\]]+")
+_ALLOWED_BRACKET_PREFIXES = (
+    "test_admission_rejects_planted_bug[",
+    "test_formal[",
+    "test_l1d_progress_rejects_planted_bug[",
+    "test_queue_overlap_rejects_planted_bug[",
+    "test_vec_unit_arith_rejects_planted_bug[",
+    "test_vec_vmu_fwd_rejects_planted_bug[",
+    "test_xilinx_partition[",
+)
+_ALLOWED_WORKFLOW_WORDS = frozenset(
+    {
+        "axi_master_tags",
+        "bram_window_tags",
+        "cache_tag_merge",
+        "coh_home_line64",
+        "coherence_",
+        "hybrid",
+        "immu_page_offset",
+        "lq_l0_store_update",
+        "lq_parked_fault",
+        "mem_auth_boundary",
+        "mmu_rvy",
+        "pointer_masking_hybrid",
+        "read_cap_capture",
+        "reorder_buffer_csr_head",
+        "rvy",
+        "rvy_tag_table_pma",
+        "sq_forwarding_unit_rvy",
+        "tag_controller",
+        "test_coherence_l1d_lemma_mutations",
+        "test_coherence_l1d_path_mutations",
+        "test_coherence_l1d_progress_mutations",
+        "test_fp_forward_wake_mutations",
+        "test_lq_port1_amo_mutations",
+        "test_port4_rejects_capture_grant_theft",
+        "test_predictor_mutations",
+        "test_probe_launch_mutations",
+        "test_rvy_cap_mutation",
+        "test_vec_fp_512",
+        "test_vec_fp_mem_overlap_mutations",
+        "test_vec_fp_mem_overlap_rejects_dropped_fp_read_mask",
+        "test_vec_fp_options_mutations",
+        "test_vec_head_mmu_lemma_mutations",
+        "test_vec_head_mmu_reuse_mutations",
+        "test_vec_head_mmu_run_hold_mutations",
+        "test_vec_head_prepare_mutations",
+        "test_vec_mem_admit_mutations",
+        "test_vec_scalar_boundary_mutations",
+        "test_vec_sector_mutations",
+        "test_vec_sector_rejects_response_class_mutation",
+        "test_vec_store_walk_mutations",
+        "test_vec_unit_csr_memory_mutations",
+        "test_vec_unit_prepare_mutations",
+        "test_vec_vmt_mutations",
+        "test_vec_vmt_rejects_dropped_completion",
+        "test_vec_vmu_fwd_mutations",
+        "test_vec_vmu_mutations",
+        "test_vec_vmu_pipe_mutations",
+        "test_vec_vrf_read_arbiter_mutations",
+        "test_xilinx_partition",
+        "ycap",
+    }
+)
 
 
 def _lex_k_expression(expression: str) -> list[str]:
@@ -578,7 +642,12 @@ def _lex_k_expression(expression: str) -> list[str]:
             raise ValueError(
                 f"invalid character {expression[pos]!r} in filter: {expression!r}"
             )
-        tokens.append(match.group(0))
+        tok = match.group(0)
+        if tok not in ("(", ")", "and", "or", "not") and not (
+            tok.startswith(_ALLOWED_BRACKET_PREFIXES) or tok in _ALLOWED_WORKFLOW_WORDS
+        ):
+            raise ValueError(f"invalid filter word {tok!r} in filter: {expression!r}")
+        tokens.append(tok)
         pos = match.end()
     return tokens
 

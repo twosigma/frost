@@ -58,8 +58,7 @@ VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES = tuple(
 # Whether build.py builds the RVY hybrid design, and the software tools expect
 # it, unless the command line or an image's metadata says otherwise.
 DEFAULT_RVY = True
-# The CPU clock of a VCU118 RVY build unless another is chosen, with the vector
-# unit and without it: the fastest settings at which the design closes timing.
+# Default VCU118 RVY CPU clocks for the vector and scalar builds.
 VCU118_RVY_VECTOR_DEFAULT_CLOCK_FREQ = 125_000_000
 VCU118_RVY_SCALAR_DEFAULT_CLOCK_FREQ = 100_000_000
 # Register stages on the cluster-memory links. The SLR1 cluster-memory floorplan
