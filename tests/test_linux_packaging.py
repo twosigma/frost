@@ -2024,8 +2024,8 @@ def test_packer_hybrid_vector_tree_has_both_extension_sets() -> None:
     memory = ["--mem-size", str(packer.RVY_MEM_LIMITS["vcu118"])]
     command = ["--firmware", "fw", "--payload", "img", "--board", "vcu118"]
     command += ["--vector", "--rvy-hybrid", *memory]
-    assert packer.parse_args(command).clk == 162_500_000
-    for clock in (100_000_000, 125_000_000, 150_000_000):
+    assert packer.parse_args(command).clk == 125_000_000
+    for clock in (100_000_000, 150_000_000, 162_500_000):
         args = packer.parse_args([*command, "--clk", str(clock)])
         dts = packer.gen_dts(
             clk_hz=args.clk,
@@ -2076,6 +2076,31 @@ def test_packer_x3_hybrid_tree_adds_the_hybrid_names() -> None:
     added = {"y", "zca", "zcd", "zylg", "zyhybrid", "svyrg"}
     assert set(names) == set(packer.X3_ISA_EXTENSIONS) | added
     assert f"0x{limit:08x}>;" in dts
+
+
+@pytest.mark.parametrize(
+    "board, vector, plain, hybrid",
+    (
+        ("vcu118", False, 200_000_000, 100_000_000),
+        ("vcu118", True, 100_000_000, 125_000_000),
+        ("x3", False, 322_265_625, 161_132_812),
+    ),
+)
+def test_packer_default_clock_is_the_one_the_design_is_built_with(
+    board: str, vector: bool, plain: int, hybrid: int
+) -> None:
+    """Without --clk the packer and the loader name the same clock."""
+    packer = _load_module(SBI_PACKER)
+    loader = _load_script("default_clock_loader", LOADER)
+    command = ["--firmware", "fw", "--payload", "img", "--board", board]
+    command += ["--mem-size", str(packer.RVY_MEM_LIMITS[board])]
+    if vector:
+        command.append("--vector")
+    for option, clock in (([], plain), (["--rvy-hybrid"], hybrid)):
+        assert packer.parse_args([*command, *option]).clk == clock
+        assert loader.board_clock_freq(
+            board, {}, vector=vector, rvy_hybrid=bool(option)
+        ) == (clock, False)
 
 
 @pytest.mark.parametrize("board, ddr_bytes", (("vcu118", 2 << 30), ("x3", 1 << 30)))

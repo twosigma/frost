@@ -73,9 +73,12 @@ from zvvm import (
 from bf16 import EXTENSIONS as BF16_EXTENSIONS, Profile as Bf16Profile  # noqa: E402
 from vcu118_metadata import (  # noqa: E402
     VCU118_CPU_CLOCK_HZ_CHOICES,
+    VCU118_RVY_SCALAR_DEFAULT_CLOCK_FREQ,
     VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES,
+    VCU118_RVY_VECTOR_DEFAULT_CLOCK_FREQ,
     VCU118_SCALAR_CLOCK_FREQ,
     VCU118_VECTOR_CLOCK_FREQ as VCU118_VECTOR_CLK_HZ,
+    X3_RVY_CLOCK_DIV,
     fdt_cpu_isa_info as fdt_cpu_isa_info,
     fdt_node_enabled,
     fdt_nodes,
@@ -1364,7 +1367,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--clk",
         type=int,
         default=env("FPGA_CPU_CLK_FREQ") or None,
-        help="CPU clock in Hz (defaults to FPGA_CPU_CLK_FREQ or the selected board and ISA)",
+        help="CPU clock in Hz (defaults to FPGA_CPU_CLK_FREQ, or else to the clock "
+        "build.py takes for the selected board and design)",
     )
     root = parser.add_mutually_exclusive_group()
     root.add_argument(
@@ -1522,13 +1526,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             )
     if args.board == "vcu118":
         clocks = VCU118_CPU_CLOCK_HZ_CHOICES
+        # Without --clk the tree gets the clock build.py takes for the design.
+        default_clock = (
+            VCU118_RVY_SCALAR_DEFAULT_CLOCK_FREQ if rvy else VCU118_SCALAR_CLOCK_FREQ
+        )
         if args.vector:
-            # A slower clock needs an RVY build (build.py --cpu-clock-hz).
+            # Another clock needs an RVY build (build.py --cpu-clock-hz).
             clocks = (
                 VCU118_RVY_VECTOR_CLOCK_HZ_CHOICES if rvy else (VCU118_VECTOR_CLK_HZ,)
             )
+            default_clock = (
+                VCU118_RVY_VECTOR_DEFAULT_CLOCK_FREQ if rvy else VCU118_VECTOR_CLK_HZ
+            )
         if args.clk is None:
-            args.clk = clocks[-1]
+            args.clk = default_clock
         elif args.clk not in clocks and not args.simulation:
             profile = "vector" if args.vector else "scalar"
             parser.error(
@@ -1536,7 +1547,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                 f"{' or '.join(str(clock) for clock in clocks)} Hz (got {args.clk})"
             )
     elif args.clk is None:
-        args.clk = X3_CLK_HZ
+        args.clk = X3_CLK_HZ // X3_RVY_CLOCK_DIV if rvy else X3_CLK_HZ
     if not 0 < args.clk < (1 << 32):
         parser.error("--clk must be a positive 32-bit frequency in Hz")
     return args

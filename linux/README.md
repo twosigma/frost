@@ -224,10 +224,11 @@ The free-running `mtime` counter advances by one per SoC `i_clk` tick at the
 default `SIM_TIMER_SPEEDUP=1`. Simulation builds can increase the increment
 with that parameter. In the supplied Linux configurations the CPU and SoC
 run at the same rate. The packer derives the DTB timer and peripheral clocks
-from the selected board and scalar or vector build. Use `--clk` or
-`FPGA_CPU_CLK_FREQ` for an explicit clock. VCU118 accepts only the clock for
-the selected build. The loader accepts `FROST_CPU_CLK_HZ` for X3 builds with
-a different CPU frequency. The UART's `clock-frequency` supplies the 8250
+from the selected board, design and scalar or vector build: by default the
+clock `build.py` takes for it. Use `--clk` or `FPGA_CPU_CLK_FREQ` for an
+explicit clock. VCU118 accepts only a clock `build.py` can give that build. The
+loader accepts `FROST_CPU_CLK_HZ` for X3 builds with a different CPU
+frequency. The UART's `clock-frequency` supplies the 8250
 driver's divisor calculation. DLL and DLM store and return the programmed
 divisor bytes. The transmitter and receiver operate at 115200 baud regardless
 of those values.
