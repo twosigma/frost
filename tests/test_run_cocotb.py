@@ -12854,13 +12854,36 @@ class SelectionError(ValueError):
     """A requested cocotb selection conflicts with a registry requirement."""
 
 
+def _end_anchored_testcase(testcase: str) -> str:
+    """Apply a suffix anchor to every alternative in a test-name regex."""
+    try:
+        verbose = bool(re.compile(testcase).flags & re.VERBOSE)
+    except re.error as error:
+        raise SelectionError(f"invalid --testcase regex: {error}") from error
+    if "|" not in testcase and not verbose:
+        return f"{testcase}$"
+
+    # Global flags must stay outside the group. Python allows regex comments
+    # before them, plus whitespace and line comments in verbose mode.
+    prologue = r"\(\?[aiLmsux]+\)|\(\?#(?:\\.|[^\\)])*\)"
+    separator = ""
+    if verbose:
+        prologue += r"|[ \t\n\r\f\v]|#[^\n]*"
+        separator = "\n"
+    prefix = re.match(f"(?:{prologue})*", testcase, re.DOTALL)
+    assert prefix is not None
+    # In verbose mode the newlines end any trailing line comments.
+    return f"{prefix.group()}{separator}(?:{testcase[prefix.end() :]}{separator})$"
+
+
 def check_registry_selection(
     extra_env: tuple[tuple[str, str], ...],
     *,
     seed_sweep: bool = False,
     testcase: str | None = None,
-) -> None:
-    """Reject conflicting selections before applying any registry overrides."""
+) -> str | None:
+    """Reject conflicts and return the filter for an explicit testcase."""
+    testcase_filter = _end_anchored_testcase(testcase) if testcase else None
     for key, pinned in extra_env:
         if key == "COCOTB_RANDOM_SEED":
             if seed_sweep:
@@ -12869,13 +12892,20 @@ def check_registry_selection(
                 )
             requested = os.environ.get(key)
         elif key == "COCOTB_TEST_FILTER":
-            requested = f"{testcase}$" if testcase else os.environ.get(key)
+            if testcase and pinned == f"{testcase}$":
+                # Preserve the registry's spelling for an exact selection of
+                # its pin, including pins that already group alternatives.
+                testcase_filter = pinned
+            requested = (
+                testcase_filter if testcase_filter is not None else os.environ.get(key)
+            )
         else:
             continue
         if requested is not None and requested != pinned:
             raise SelectionError(
                 f"requested {key}={requested!r} conflicts with registry value {pinned!r}"
             )
+    return testcase_filter
 
 
 def run_in_process_group(
@@ -12974,9 +13004,10 @@ class CocotbRunner:
         self.app_name = app_name
         self.verilator_extra_args = verilator_extra_args
         # Apply overrides to both the app build and simulation.
-        check_registry_selection(extra_env, testcase=testcase)
-        if testcase:
-            extra_env = (*extra_env, ("COCOTB_TEST_FILTER", f"{testcase}$"))
+        testcase_filter = check_registry_selection(extra_env, testcase=testcase)
+        self._requested_test_filter = testcase_filter
+        if testcase_filter is not None:
+            extra_env = (*extra_env, ("COCOTB_TEST_FILTER", testcase_filter))
         self.extra_env = extra_env
         # Restore overrides after each run so they cannot leak between tests.
         self._environment_before_overrides = {
@@ -13036,13 +13067,13 @@ class CocotbRunner:
         return runner
 
     @classmethod
-    def for_test(cls, test_name: str) -> "CocotbRunner":
+    def for_test(cls, test_name: str, *, testcase: str | None = None) -> "CocotbRunner":
         """Create the runner of a registry test.
 
         Its coverage file takes the test's name, and an application's also its
         memory tier.
         """
-        runner = cls.from_config(TEST_REGISTRY[test_name])
+        runner = cls.from_config(TEST_REGISTRY[test_name], testcase=testcase)
         runner.test_name = test_name
         runner.coverage_label = (
             f"{test_name}_{runner.mem_config}" if runner.app_name else test_name
@@ -14038,7 +14069,8 @@ class CocotbRunner:
                     report_path,
                     required,
                     env.get("COCOTB_TEST_FILTER"),
-                    self._environment_before_overrides.get("COCOTB_TEST_FILTER"),
+                    self._requested_test_filter
+                    or self._environment_before_overrides.get("COCOTB_TEST_FILTER"),
                     optional=optional,
                 )
                 self._update_verilator_toplevel_marker(sim_build_dir)
@@ -14367,10 +14399,7 @@ def _run_single_seed(
     # working directory lets concurrent workers overwrite each other's results.
     os.environ["COCOTB_RESULTS_FILE"] = os.path.join(temp_dir, f"results_{seed}.xml")
 
-    if testcase:
-        os.environ["COCOTB_TEST_FILTER"] = f"{testcase}$"
-
-    runner = CocotbRunner.for_test(test_name)
+    runner = CocotbRunner.for_test(test_name, testcase=testcase)
     runner.coverage_label += f"_seed{seed}"
     # The IRQ budget is compiled into the program and depends on this
     # worker's draw. Snapshot its images under the shared app build lock.
@@ -14531,7 +14560,7 @@ def run_seed_sweep(
             print(f"  Seed {seed}:")
             for line in tail_lines:
                 print(f"    {line}")
-        testcase_arg = f" --testcase {testcase}" if testcase else ""
+        testcase_arg = f" --testcase={shlex.quote(testcase)}" if testcase else ""
         print("\nTo reproduce a failure, run:")
         pin = (
             f"{DDR_MODEL_SEED_VARIABLE}={shlex.quote(root)} "
@@ -14646,9 +14675,6 @@ Available tests:
     if args.testcase == "" or args.random_seed == "":
         parser.error("--testcase and --random-seed require nonempty values")
 
-    if args.testcase and args.seed_sweep is None:
-        # Anchor only at the end because cocotb may prefix the module path.
-        os.environ["COCOTB_TEST_FILTER"] = f"{args.testcase}$"
     if args.random_seed:
         os.environ["COCOTB_RANDOM_SEED"] = args.random_seed
         os.environ.setdefault(DDR_MODEL_SEED_VARIABLE, args.random_seed)
@@ -14664,7 +14690,7 @@ Available tests:
             sys.exit(1 if results["failed"] else 0)
 
         os.environ["SIM"] = "verilator"
-        runner = CocotbRunner.for_test(args.test)
+        runner = CocotbRunner.for_test(args.test, testcase=args.testcase)
     except SelectionError as error:
         parser.error(f"{args.test}: {error}")
 
