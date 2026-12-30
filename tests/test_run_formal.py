@@ -4261,7 +4261,8 @@ FORMAL_TARGETS = [
         "the tag clear) follow the translation order through misalignment, and "
         "the physical map is checked before a stale read generation. A clean "
         "capability atomic always reaches cached memory. The physical and "
-        "virtual addresses in S2 belong to the same operation",
+        "virtual addresses in S2 belong to the same operation. A refusal "
+        "blocks the walk and S2 clears tags exactly as the selected leaf requires",
         tasks=(
             "ptw_bmc",
             "ptw_cover",

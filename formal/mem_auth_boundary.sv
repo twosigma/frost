@@ -298,7 +298,9 @@ module mem_auth_boundary (
   // COPY BEGIN cap_region_denied
   function automatic logic cap_region_denied(input logic [riscv_pkg::XLEN-1:0] addr,
                                              input logic cached_only);
-    if (riscv_pkg::PmaUncachedBase <= riscv_pkg::PmaUncachedLimit &&
+    if (riscv_pkg::PmaUsesFrostMap && riscv_pkg::DdrLimit <= 64'h2_0000_0000)
+      cap_region_denied = cached_only && !(|addr[32:31]);
+    else if (riscv_pkg::PmaUncachedBase <= riscv_pkg::PmaUncachedLimit &&
         riscv_pkg::PmaUncachedLimit <= riscv_pkg::DdrBase)
       cap_region_denied = cached_only && (addr < riscv_pkg::DdrBase);
     else cap_region_denied = cached_only && !riscv_pkg::pma_cap_atomic_ok(addr);
