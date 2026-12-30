@@ -21,6 +21,7 @@
 #include <stdint.h>
 
 #ifdef FROST_PA_CHECK_BOUNDARY
+#include "ptr_asm.h"
 #include "trap.h"
 #endif
 
@@ -64,7 +65,7 @@ static int check_first_invalid_load(void)
                      :
                      : "r"(DDR_END)
                      : "t0", "t1", "memory");
-    csr_write(mtvec, previous_mtvec);
+    csr_write_ptr(mtvec, previous_mtvec);
 
     if (g_cause != EXC_LOAD_ACCESS || g_tval != DDR_END) {
         uart_printf("PA width first invalid load at 0x%lx: cause=0x%lx tval=0x%lx\n",

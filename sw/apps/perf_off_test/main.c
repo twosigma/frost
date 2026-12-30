@@ -25,6 +25,7 @@
 #include <stdint.h>
 
 #include "csr.h"
+#include "ptr_asm.h"
 #include "tomasulo_profile.h"
 #include "trap.h"
 #include "uart.h"
@@ -168,7 +169,7 @@ int main(void)
     check("cycle keeps counting", cycles_after > cycles_before, 1);
     check("instret keeps counting", instret_after > instret_before, 1);
 
-    csr_write(mtvec, saved_mtvec);
+    csr_write_ptr(mtvec, saved_mtvec);
     check("total traps", g_trap_count, 12);
     uart_printf("misa.X=%lu traps=%lu\n", misa_x, g_trap_count);
     uart_printf(g_ok ? "\n<<PASS>>\n" : "\n<<FAIL>>\n");
