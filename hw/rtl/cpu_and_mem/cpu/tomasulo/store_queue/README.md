@@ -49,6 +49,11 @@ store can forward a capability load, including the stored tag. A scalar
 store to either half makes the capability load wait for memory. A scalar
 load also waits behind a capability store.
 
+Scalar loads take their bytes from the shifted low dword. A capability
+store is aligned to a granule. The forwarding unit takes its high dword
+and tag directly from the same RAM row alongside the aligned low dword.
+The winning store and the permission to forward are the same for both.
+
 | Outcome | When | The load then |
 |---------|------|---------------|
 | Forward | The newest conflicting older store covers every byte the load reads and has its data | Takes the store's aligned-dword image and extracts its bytes, as for a memory response |

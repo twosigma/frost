@@ -3891,6 +3891,23 @@ if RVY:
         dut_if.clear_sq_check()
 
     # A capability as the store queue holds it: {tag, high dword, low dword}.
+    @cocotb.test()
+    async def test_wide_forward_byte_lanes(dut: Any) -> None:
+        """A word at offset four shifts within the low dword only."""
+        dut_if, model = await setup(dut)
+        addr = 0x2104
+        await alloc_addr_data(
+            dut_if, model, rob_tag=3, address=addr, data=WIDE_VALUE, size=MEM_SIZE_WORD
+        )
+        dut_if.drive_rob_head_tag(0)
+        dut_if.drive_sq_check(addr=addr, rob_tag=5, size=MEM_SIZE_WORD)
+        await dut_if.step()
+        fwd = dut_if.read_sq_forward()
+        assert fwd.match and fwd.can_forward
+        assert fwd.data & MASK_XLEN == (WIDE_VALUE & 0xFFFF_FFFF) << 32
+        assert fwd.data >> 64 == WIDE_VALUE >> 64
+        dut_if.clear_sq_check()
+
     CAP_LOW = 0x0000_0000_8010_0040
     CAP_HIGH = 0xF01F_E800_1234_5678
     CAP_GRANULE = (1 << 128) | (CAP_HIGH << 64) | CAP_LOW

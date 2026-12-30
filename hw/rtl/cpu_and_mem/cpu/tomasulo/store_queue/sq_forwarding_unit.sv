@@ -491,7 +491,16 @@ module sq_forwarding_unit #(
 
   // Consumers require can_forward. Shift into the store's byte lanes;
   // coverage qualification lets the load read only lanes the store wrote.
+`ifdef FROST_RVY
+  // Only the low dword has byte lanes. The high dword and tag are
+  // consumed only for a capability store forwarding to a capability
+  // load, both aligned to the same granule.
+  assign o_sq_forward.data[ValW-1:XLEN] = i_sq_data_fwd_data[ValW-1:XLEN];
+  assign o_sq_forward.data[XLEN-1:0] = i_sq_data_fwd_data[XLEN-1:0] <<
+      {fwd_winner_store_off_q, 3'b000};
+`else
   assign o_sq_forward.data = i_sq_data_fwd_data << {fwd_winner_store_off_q, 3'b000};
+`endif
 
 `ifdef FORMAL
   // Capture-time forwarding-RAM stability and shifted data equality are

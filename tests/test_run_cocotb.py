@@ -5428,7 +5428,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.tomasulo.store_queue.test_store_queue",
         hdl_toplevel_module="store_queue",
         description="Store-queue allocation, rejection at capacity and refill with "
-        "byte and capability granule checks, concurrent address updates, forwarding, "
+        "byte and capability granule checks, concurrent address updates, forwarded lanes, "
         "tag reuse, pipelined committed writes, drain, recovery, "
         "and scalar/Zicbom ordering against vector memory across Svpbmt aliases",
     ),
@@ -11549,7 +11549,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Tomasulo integration with contended SC and FP results, single-bus dispatch, "
             "mixed products, head bypass on both result lanes, dispatch repair, "
             "MEM and FP issue, dual retirement and RVY authority checks through "
-            "stalls, translation, flushes, same-address replay and delayed AMOSWAP.Y replies"
+            "stalls, translation, flushes, same-address replay, forwarded granules "
+            "and delayed AMOSWAP.Y replies"
         ),
         # --assert compiles the wrapper's immediate assertions (the CDB value
         # checks among them); without it Verilator drops them.
