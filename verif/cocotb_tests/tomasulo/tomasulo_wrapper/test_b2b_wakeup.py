@@ -46,7 +46,7 @@ from cocotb_tests.tomasulo.reorder_buffer.reorder_buffer_model import (
     BranchUpdate,
 )
 
-from models import alu_model
+from models import alu_model, rvy_cap_model as cap
 
 from .test_tomasulo_wrapper import (
     FU_ALU,
@@ -136,6 +136,19 @@ def evaluate(program: dict[str, Op], label: str) -> int:
 
     a = value(op.src1)
     b = op.imm if op.imm is not None else value(op.src2)
+    if op.name == "YMV":
+        return a
+    if op.name in ("YADD", "YADDRW", "YSH2ADD"):
+        base = b if op.name == "YSH2ADD" else a
+        addr, meta = cap.addr_of(base), cap.meta_of(base)
+        delta = (a << 2) if op.name == "YSH2ADD" else b
+        target = (b if op.name == "YADDRW" else addr + delta) & MASK
+        tag = (
+            cap.tag_of(base)
+            and not (meta >> cap.CT_BIT) & 1
+            and cap.representable(addr, target, meta)
+        )
+        return cap.pack(target, meta, tag)
     if op.name in ("ADD", "ADDI"):
         return (a + b) & MASK
     if op.name == "XOR":
@@ -338,6 +351,40 @@ async def test_port0_wakes_from_both_lanes(dut: Any) -> None:
         assert first["c"] == (cycle + 1, "int0"), (crossed, first)
         assert first["d"] == (cycle + 1, "int1"), (crossed, first)
         assert set(results) == computed(program)
+
+
+if RVY:
+
+    @cocotb.test()
+    async def test_two_dependent_capability_chains(dut: Any) -> None:
+        """Cross checked values and tags between the two integer issue ports."""
+        iface, _ = await setup_test(dut)
+        # E=0 and bounds [0x80000100, 0x80001000). Replacing the address
+        # with 0x1f00 loses the tag. The other chain stays in the root.
+        meta = (cap.ROOT_META & ~0x7FF_FFFF) | (1 << 26) | 0x100
+        small = cap.pack(0x8000_0100, meta)
+        root = cap.pack(0x8000_0000)
+        for crossed in (False, True):
+            await iface.reset_dut()
+            keep = Op("YADD", root, -3)
+            lose = Op("YADDRW", small, -3)
+            program = {
+                "p": lose if crossed else keep,
+                "q": keep if crossed else lose,
+                "c": Op("YSH2ADD", 5, "q"),
+                "d": Op("YADD", "p", 0, imm=17),
+                "e": Op("YMV", "d", 0),
+                "f": Op("YMV", "c", 0),
+            }
+            issues, results, _ = await run_program(iface, dut, program, releases={3: 1})
+            first = single_issues(issues)
+            start = first["p"][0]
+            for offset, pair in ((0, "pq"), (2, "cd"), (3, "ef")):
+                for port, label in enumerate(pair):
+                    assert first[label] == (start + offset, f"int{port}"), first
+            assert set(results) == computed(program)
+            assert cap.tag_of(results["e"]) != crossed
+            assert cap.tag_of(results["f"]) == crossed
 
 
 @cocotb.test()
@@ -1463,9 +1510,9 @@ async def test_ready_fp_store_wait_is_bounded_as_guard_reopens(
         elif iface.lq_full or iface.rs_count_for(RS_MEM) == MEM_ROWS:
             await tick()
         elif is_open and iface.rob_count < ROB_ENTRIES - 1:
-            # Dispatch the ADD, dispatch its load, then use the lane on the
-            # port's ready edge three clocks from here.
-            if cycles % PORT_PERIOD != PORT_PERIOD - 3:
+            # Align the dependent load with a ready edge. YADD holds
+            # the lane for one extra cycle to check representability.
+            if cycles % PORT_PERIOD != PORT_PERIOD - (3 + int(RVY)):
                 await tick()
                 continue
             paired = True
@@ -1999,6 +2046,8 @@ async def test_decoupled_jalr_excluded_and_recovery_hold(dut: Any) -> None:
         src1_ready=True,
         src1_value=0x8000,
         src2_ready=True,
+        # With RVY, dispatch supplies the whole link capability in rs2.
+        src2_value=ybase(0x4004) if RVY else 0,
         src3_ready=True,
         imm=0x4004,
         predicted_taken=True,
@@ -2043,7 +2092,7 @@ async def test_decoupled_jalr_excluded_and_recovery_hold(dut: Any) -> None:
             if pkt.valid and pkt.tag in (p0_old, jalr_tag):
                 seen.append((pkt.fu_type, pkt.tag, pkt.value))
         await iface.step()
-    assert seen == [(FU_ALU, p0_old, 0x105), (FU_ALU, jalr_tag, 0x4004)], seen
+    assert seen == [(FU_ALU, p0_old, 0x105), (FU_ALU, jalr_tag, ybase(0x4004))], seen
 
     # Part 2: recovery hold blocks both empty-slot refill and staged pure conditional issue.
     await iface.reset_dut()
