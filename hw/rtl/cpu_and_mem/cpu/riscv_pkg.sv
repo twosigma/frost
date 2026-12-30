@@ -3895,7 +3895,7 @@ package riscv_pkg;
     logic [YMW-1:0] x_mid, i_mid;
     logic [YMW:0] s0, s1;
     logic in0, in1;
-    lo_mask = ~(~(YMaxE - 3)'(0) << d.e);
+    lo_mask = ~(~((YMaxE - 3)'(0)) << d.e);
     carry_e = ((a[YMaxE-4:0] & lo_mask) > (~inc[YMaxE-4:0] & lo_mask));
     x_mid = YMW'(a >> d.e) - d.r;
     i_mid = YMW'(inc >> d.e);
