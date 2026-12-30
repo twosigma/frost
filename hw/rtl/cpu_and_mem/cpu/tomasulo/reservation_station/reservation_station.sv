@@ -301,6 +301,10 @@ module reservation_station #(
     // Stage2 offers a result (o_issue.valid without i_fu_ready), for logic that
     // feeds i_fu_ready or that applies it last.
     output logic                                                        o_issue_staged,
+`ifdef FROST_RVY
+    // Effective barrel amount when the primary operands are captured at issue.
+    output logic [5:0] o_issue_shift_amount,
+`endif
 
     // Second issue port (DUAL_ISSUE only; tied off otherwise).
     output riscv_pkg::rs_issue_t       o_issue_2,
@@ -5678,6 +5682,32 @@ module reservation_station #(
       end
     end
   endgenerate
+
+`ifdef FROST_RVY
+  // The primary barrel drives the next instruction's bypass operands.
+  // Move the immediate select ahead of the barrel. Capture exactly the
+  // operand the ALU would use, including both CDB and ALU bypass lanes.
+  if (CAPTURE_PRIMARY_EFFECTIVE_OPERANDS && TRACK_INT_WRITEBACK_HINT) begin : gen_primary_shift
+    logic [6:0] controls;
+    assign controls = riscv_pkg::projected_shift_controls(riscv_pkg::instr_op_e'(pl_op_bits));
+    always_ff @(posedge i_clk) begin
+      if (fu_ready) o_issue_shift_amount <= controls[0] ? pl_imm[5:0] : issue_src2_final[5:0];
+    end
+`ifndef SYNTHESIS
+    logic [6:0] held_controls;
+    assign held_controls = riscv_pkg::projected_shift_controls(stage2_op);
+    always_ff @(posedge i_clk) begin
+      if (reset_seen_q && i_rst_n && stage2_valid) begin
+        p_primary_shift_amount_matches_payload :
+        assert (o_issue_shift_amount ==
+            (held_controls[0] ? stage2_imm[5:0] : stage2_src2_value[5:0]));
+      end
+    end
+`endif
+  end else begin : gen_no_primary_shift
+    assign o_issue_shift_amount = '0;
+  end
+`endif
 
   // Keep the JALR bit with the issued packet. The wrapper checks it only
   // for a staged instruction when deciding whether ALU2 may take a writer.

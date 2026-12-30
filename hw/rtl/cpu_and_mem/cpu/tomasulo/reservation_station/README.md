@@ -353,7 +353,10 @@ flip-flops. Port 1 also registers a six-bit shift amount, `o_issue_shift_amount_
 the immediate's low six bits for an immediate shift, otherwise the low six bits
 of the final src2 value (including any post-select back-to-back ALU result when
 `B2B_PORT1=1`), decoded by `riscv_pkg::projected_shift_controls` as in the ALU.
-ALU2 shifts by this amount; port 0's ALU derives its own.
+ALU2 shifts by this amount. In capability builds INT_RS also captures
+`o_issue_shift_amount` from port 0's selected immediate or final src2 on
+the same edge as its operands. Both ports keep their amounts on stalls.
+Without capabilities port 0's ALU derives its own amount.
 
 ## Back-to-back wakeup
 
