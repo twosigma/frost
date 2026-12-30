@@ -553,6 +553,66 @@ def test_captured_check_for_failures_ignores_only_accepted_transcript(
     corrupt = subprocess.CompletedProcess([], 0, stdout=boot1 + bad_boot2, stderr="")
     assert runner.check_for_failures(corrupt) is True
 
+    # Interleaved benign INFO inside a ruled transcript passes; stray markers
+    # or extra FAIL lines in between still fail.
+    ruled_lines = ruled.splitlines(keepends=True)
+    verbose_info = (
+        "1500.00ns INFO test test_real_program.py:6293 in run_until_complete "
+    )
+    for info_line in (
+        " 1500.00ns INFO     test    progress\n",
+        verbose_info + "progress\n",
+    ):
+        interleaved_ok = (
+            "".join([ruled_lines[0], info_line, *ruled_lines[1:]]).rstrip("\n")
+            + " 2000.00ns INFO     test    Run 1 PASSED: ok\n"
+        )
+        assert (
+            runner.check_for_failures(
+                subprocess.CompletedProcess(
+                    [], 0, stdout=interleaved_ok + boot2, stderr=""
+                )
+            )
+            is False
+        )
+    for marker in ("<<PASS>>", "<<FAIL>>"):
+        interleaved_bad = (
+            "".join(
+                [
+                    ruled_lines[0],
+                    f" 1500.00ns INFO     test    saw {marker}\n",
+                    *ruled_lines[1:],
+                ]
+            ).rstrip("\n")
+            + " 2000.00ns INFO     test    Run 1 PASSED: ok\n"
+        )
+        assert (
+            runner.check_for_failures(
+                subprocess.CompletedProcess(
+                    [], 0, stdout=interleaved_bad + boot2, stderr=""
+                )
+            )
+            is True
+        )
+    for fail_line in (
+        "  FAIL: unexpected\n",
+        "FAIL\n",
+        "1500.00ns INFO     test    FAIL: unexpected\n",
+        verbose_info + "FAIL: unexpected\n",
+    ):
+        interleaved_fail = (
+            "".join([ruled_lines[0], fail_line, *ruled_lines[1:]]).rstrip("\n")
+            + " 2000.00ns INFO     test    Run 1 PASSED: ok\n"
+        )
+        assert (
+            runner.check_for_failures(
+                subprocess.CompletedProcess(
+                    [], 0, stdout=interleaved_fail + boot2, stderr=""
+                )
+            )
+            is True
+        )
+
     # Any <<PASS>> or <<FAIL>> outside the accepted transcript fails.
     for marker in ("<<PASS>>", "<<FAIL>>"):
         before = subprocess.CompletedProcess(
@@ -733,6 +793,7 @@ def test_rvy_directed_design_profile_refuses_unusual_options(
         ("COCOTB_PLUSARGS", "`id`"),
         ("BUILD_ARGS", "FROST_RVY=1"),
         ("FROST_CPU_CONFIG", '"hybrid.svh"'),
+        ("MAKEFILES", "override.mk"),
         ("MAKEFLAGS", "PROFILE=hybridcap"),
         ("MFLAGS", "PROFILE=hybridcap"),
         ("GNUMAKEFLAGS", "FROST_VERILATOR_EXTRA_ARGS=-DFROST_RVY=1"),
@@ -1048,6 +1109,72 @@ def test_rvy_ci_shards_fit_their_limits(job: str) -> None:
         limit = shard["timeout_minutes"] * 60
         assert planned < limit * 80 // 100, (shard["name"], planned, limit)
     assert set(measured) == set(steps), f"update {RVY_CI_JOBS[job][0].name}"
+
+
+def test_expected_console_rejects_trailing_uart_after_drain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """run_until_complete rejects extra UART text or markers printed in the drain."""
+    import asyncio
+    from unittest.mock import MagicMock
+
+    verif_dir = str(ROOT / "verif")
+    sys.path.insert(0, verif_dir)
+    try:
+        from cocotb_tests import test_real_program as bench
+    finally:
+        sys.path.remove(verif_dir)
+
+    expected = tmp_path / "demo.console"
+    expected.write_text("demo: banner\n<<PASS>>\n", encoding="utf-8")
+    monkeypatch.setenv("FROST_EXPECTED_CONSOLE", str(expected))
+    monkeypatch.setattr(bench, "UART_DRAIN_CYCLES", 1)
+    log = MagicMock()
+    monkeypatch.setattr(bench.cocotb, "log", log, raising=False)
+    monkeypatch.setattr(bench, "cpu_clock", lambda _dut: object())
+
+    dut = MagicMock()
+    cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
+    cpu.rst_self.value = cpu.trap_taken.value = cpu.mret_taken.value = 0
+    cpu.u_tomasulo.u_rob.serial_state.value = 0
+
+    for suffix, should_fail in (
+        ("\r\n", False),
+        ("extra", True),
+        ("\r\n<<FAIL>>", True),
+        ("\v", True),
+        ("\r\n<<PASS>>", True),
+    ):
+        log.info.reset_mock()
+        uart = bench.UartMonitor(dut)
+        uart.output_buffer = "demo: banner\r\n<<PASS>>"
+
+        calls = 0
+
+        class FakeEdge:
+            def __await__(self, s: str = suffix) -> Any:
+                nonlocal calls
+                calls += 1
+                if calls == 2:
+                    uart.output_buffer += s
+                return iter(())
+
+        monkeypatch.setattr(bench, "RisingEdge", lambda _sig, cls=FakeEdge: cls())
+        if should_fail:
+            with pytest.raises(AssertionError, match="console differs"):
+                asyncio.run(
+                    bench.run_until_complete(
+                        dut, uart, bench.PASS_MARKER, None, True, 1, 1
+                    )
+                )
+            assert not any(
+                "PASSED: console equals" in str(call)
+                for call in log.info.call_args_list
+            )
+        else:
+            asyncio.run(
+                bench.run_until_complete(dut, uart, bench.PASS_MARKER, None, True, 1, 1)
+            )
 
 
 def test_rvy_llvm_skipped_build_count_is_pinned() -> None:

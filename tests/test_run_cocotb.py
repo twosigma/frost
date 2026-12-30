@@ -12661,8 +12661,9 @@ for _name, _config in tuple(TEST_REGISTRY.items()):
 # requires FROST_VERILATOR_EXTRA_ARGS to select the matching hardware build
 # (check_rvy_directed_profile). Each program prints one line per check and
 # <<PASS>> or <<FAIL>>. Default builds compare each boot's UART output
-# from its banner through the first verdict against the selected reference.
-# Builds with nonempty custom firmware flags use the program's verdict.
+# from its banner through the verdict drain and check it again after the
+# remaining monitors finish. Builds with nonempty custom firmware flags use
+# the program's verdict.
 # FROST_EXPECTED_CONSOLE selects the ruled console when declared in
 # tests/MANIFEST, otherwise expected/<profile>/<program>.console.
 # sw/apps/rvy_directed/compare_console.py compares one captured UART
@@ -12974,6 +12975,7 @@ RVY_DIRECTED_MAKE_OVERRIDE_VARS: tuple[str, ...] = (
 RVY_DIRECTED_FORBIDDEN_ENV_VARS: tuple[str, ...] = (
     "FROST_CPU_CONFIG",
     "FROST_PURECAP",
+    "MAKEFILES",
     "PROFILE",
     "TEST",
     "ARCH",
@@ -13155,23 +13157,55 @@ def rvy_directed_ruled_console(source: str, profile: str | None = None) -> str |
     return f"sw/apps/rvy_directed/expected/ruled/{Path(source).stem}.console"
 
 
+_SIM_INFO_LINE_RE = re.compile(r"^\s*[\d.]+\s*(?:fs|ps|ns|us|ms|s)\s+INFO\s+")
+
+
 def _strip_accepted_transcript(output: str, expected: list[str]) -> str:
-    """Remove exact occurrences of an accepted console transcript, keeping any tail."""
+    """Remove exact occurrences of an accepted console transcript, keeping any tail.
+
+    Interleaved simulator INFO lines are kept in place so stray verdicts in
+    them remain visible without breaking recognition of a ruled transcript.
+    """
     lines = output.splitlines(keepends=True)
     kept: list[str] = []
     span = len(expected)
     i = 0
     while i < len(lines):
-        if (
-            i + span <= len(lines)
-            and all(lines[i + k].rstrip("\r\n") == expected[k] for k in range(span - 1))
-            and lines[i + span - 1].startswith(expected[-1])
-        ):
-            tail = lines[i + span - 1][len(expected[-1]) :]
-            if tail:
-                kept.append(tail)
-            i += span
-            continue
+        first_ok = (
+            (
+                lines[i].startswith(expected[0])
+                if span == 1
+                else lines[i].rstrip("\r\n") == expected[0]
+            )
+            if span
+            else False
+        )
+        if first_ok:
+            interleaved: list[str] = []
+            j = i + 1
+            matched = True
+            for k in range(1, span):
+                while j < len(lines) and _SIM_INFO_LINE_RE.match(lines[j]):
+                    interleaved.append(lines[j])
+                    j += 1
+                if j >= len(lines):
+                    matched = False
+                    break
+                if k < span - 1:
+                    if lines[j].rstrip("\r\n") != expected[k]:
+                        matched = False
+                        break
+                elif not lines[j].startswith(expected[-1]):
+                    matched = False
+                    break
+                j += 1
+            if matched:
+                tail = lines[j - 1][len(expected[-1]) :]
+                kept.extend(interleaved)
+                if tail:
+                    kept.append(tail)
+                i = j
+                continue
         kept.append(lines[i])
         i += 1
     return "".join(kept)
@@ -14746,6 +14780,11 @@ class CocotbRunner:
                 output = _strip_accepted_transcript(
                     output, ref_file.read_text(encoding="utf-8").splitlines()
                 )
+                if re.search(
+                    r"(?m)^[ \t]*(?:[0-9.]+[ \t]*(?:fs|ps|ns|us|ms|s)[ \t]+INFO[ \t]+\S+[ \t]+(?:\S+:\d+[ \t]+in[ \t]+\S+[ \t]+)?)?FAIL(?::|[ \t]*\r?$)",
+                    output,
+                ):
+                    return True
                 stray_verdict = "<<PASS>>" in output or "<<FAIL>>" in output
         diagnostic = re.search(
             r"^\s*(?:[\d.]+\s*(?:fs|ps|ns|us|ms|s)\s+)?(?:ERROR[:\s]|CRITICAL\s|%Error\b|"

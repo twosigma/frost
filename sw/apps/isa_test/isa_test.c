@@ -932,8 +932,8 @@ static void test_c_extension(void)
     BEGIN_EXTENSION(EXT_C);
 
     register uint32_t result __asm__("a0");
-#ifndef __CHERI_PURE_CAPABILITY__
     uint64_t result64;
+#ifndef __CHERI_PURE_CAPABILITY__
     uint32_t result_lo;
     uint32_t result_hi;
 #endif
