@@ -1,6 +1,6 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[frost_tag_controller_tagctl_bound_prove]": {
-    "seconds": 13.53,
-    "source": "local-rvy-formal"
+    "seconds": 337.94,
+    "source": "local-rvy-checks"
   }
 }

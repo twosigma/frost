@@ -1,0 +1,6 @@
+{
+  "tests/test_rvy_cap_mutation.py::test_rvy_tagctl_release_rejects_mutation": {
+    "seconds": 6.98,
+    "source": "local-rvy-checks"
+  }
+}

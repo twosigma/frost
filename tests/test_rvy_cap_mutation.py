@@ -50,6 +50,8 @@ DMMU = Path("hw/rtl/cpu_and_mem/cpu/mmu/dmmu.sv")
 MMU_RVY_PROOF = ROOT / "formal/mmu_rvy.sby"
 LQ = Path("hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv")
 LQ_PARKED_PROOF = ROOT / "formal/lq_parked_fault.sby"
+TAGCTL = Path("hw/rtl/lib/cache/frost_tag_controller.sv")
+TAGCTL_PROOF = ROOT / "formal/frost_tag_controller.sby"
 
 
 def expect_failure(
@@ -741,3 +743,17 @@ def test_lq_parked_fault_proof_rejects_mutation(
 ) -> None:
     """The load queue's parked-fault proof reports a refused load that reads or completes clean."""
     expect_failure(tmp_path, LQ_PARKED_PROOF, task, LQ, original, mutated, assertion)
+
+
+@pytest.mark.formal
+def test_rvy_tagctl_release_rejects_mutation(tmp_path: Path) -> None:
+    """Masking a finished slot from release_ready must break the per-request response bound."""
+    expect_failure(
+        tmp_path,
+        TAGCTL_PROOF,
+        "tagctl_bound_prove",
+        TAGCTL,
+        "  assign release_ready = busy_q & seen_q & done_q;",
+        "  assign release_ready = (busy_q & seen_q & done_q) & ~(SlotCount'(1) << 1);",
+        "p_bounded_response",
+    )

@@ -3296,7 +3296,7 @@ jobs:
             memory_index: 81
             workers: 1
             budget_convention: measured
-            timeout_minutes: 300
+            timeout_minutes: 335
             pytest_filter: >-
               tag_controller
           - shard: Coherence L1D serial 5

@@ -3791,8 +3791,11 @@ FORMAL_TARGETS = [
     FormalTarget(
         "frost_tag_controller.sby",
         "RVY tag controller: a read returns the last tag written to its granule, no "
-        "tag appears without a tagged write, the root bitmap covers every set tag "
-        "and every request completes",
+        "tag appears without a tagged write, the root bitmap covers every set tag, "
+        "and on the tiny three-slot geometry under fair memory (including the "
+        "chosen request's reply) every accepted request reaches its matching "
+        "o_home_resp_valid within FRespBound cycles; fixed-priority release "
+        "fairness at larger slot counts is not proved",
         tasks=(
             "tagctl_prove",
             "tagctl_bmc",
@@ -3813,8 +3816,9 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "frost_tag_controller_open.sby",
-        "RVY tag controller under rIC3: the end-to-end read check and the progress "
-        "bounds without a bound, and the safety set at the shipped tag-line width",
+        "RVY tag controller under rIC3: the end-to-end read check and the three-slot "
+        "end-to-end response bound without a bound (fixed-priority fairness at larger "
+        "slot counts is not proved), and the safety set at the shipped tag-line width",
         tasks=(
             "tagctl_open_e2e_prove",
             "tagctl_open_fair_e2e_prove",
