@@ -2007,16 +2007,6 @@ def main() -> None:
         selected_target = choose_target()
         meta_vlen = check_vcu118_image(selected_target)
 
-    # Settled here: a record read later only checks it.
-    if args.rvy_hybrid is None:
-        args.rvy_hybrid = DEFAULT_RVY
-    rvy_hybrid = args.rvy_hybrid
-    if rvy_hybrid and args.software_app in {"ddr_walk", "x3_ecc_capture_order"}:
-        parser.error(
-            f"{args.software_app} covers all of DDR, and the RVY design's capability "
-            "tag table is there; it needs an image built with --no-rvy"
-        )
-
     # The firmware payloads use the recorded vector length in their device tree.
     linux_vlen: int | None = None
     if args.software_app == "linux_boot":
@@ -2102,6 +2092,24 @@ def main() -> None:
         )
     except (OSError, ValueError) as error:
         parser.error(str(error))
+
+    # The record of the programmed image gives its design and clock, so a
+    # scalar build for a connected board reads it before either is settled.
+    if args.board == "vcu118" and not (
+        vcu118_vector or args.build_only or args.skip_build
+    ):
+        selected_target = choose_target()
+        check_vcu118_image(selected_target)
+
+    # Settled here: a record read later only checks it.
+    if args.rvy_hybrid is None:
+        args.rvy_hybrid = DEFAULT_RVY
+    rvy_hybrid = args.rvy_hybrid
+    if rvy_hybrid and args.software_app in {"ddr_walk", "x3_ecc_capture_order"}:
+        parser.error(
+            f"{args.software_app} covers all of DDR, and the RVY design's capability "
+            "tag table is there; it needs an image built with --no-rvy"
+        )
 
     board_config = BOARD_CONFIG[args.board]
     # A record names the design; without one, FROST_PURECAP=1 builds say it.
@@ -2197,13 +2205,6 @@ def main() -> None:
             parser.error(str(error))
         if not args.skip_build and os.environ.get("FROST_LINUX_PREBUILT") != "1":
             _linux_boot_preflight()
-
-    # Scalar prebuilt checks can complete before discovery.
-    if args.board == "vcu118" and not (
-        vcu118_vector or args.build_only or args.skip_build
-    ):
-        selected_target = choose_target()
-        check_vcu118_image(selected_target)
 
     # Compile before loading so both images match the selected board.
     if not args.skip_build:
