@@ -12,11 +12,13 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Directed MEM_RS capacity check with DISPATCH_STATUS_RESERVE=1."""
+"""Directed MEM_RS capacity and operand checks with DISPATCH_STATUS_RESERVE=1."""
 
 from typing import Any
 
 import cocotb
+from config import RVY
+from models.rvy_cap_model import ROOT_META, pack
 
 from .test_reservation_station import RS_DEPTH, _parse_op_value, setup_test
 from ..tomasulo_wrapper.tomasulo_interface import RS_MEM
@@ -74,3 +76,65 @@ async def test_reserve_one_after_last_pair(dut: Any) -> None:
         assert issue["valid"] and issue["rob_tag"] == tag
         assert issue["op"] == _parse_op_value("STORE" if tag == RS_DEPTH else "LOAD")
     assert rs.count == 0
+
+
+@cocotb.test(skip=not RVY)
+async def test_memory_bounds_follow_src1(dut: Any) -> None:
+    """Hold the range check request across stalls for each source of src1."""
+    rs, _ = await setup_test(dut)
+    addr = 0x2000
+    finite = ROOT_META | (1 << 26) | (1 << 20)
+    values = (
+        (pack(addr, finite), True),
+        (pack(addr), False),
+        (pack(addr, finite, tag=False), False),
+        (pack(addr, finite | (1 << 27)), False),
+        (pack(addr, finite | (1 << 53)), False),
+    )
+    for source in ("entry", "cdb0", "cdb1", "alu0", "alu1"):
+        for value, expected in values:
+            rs.set_fu_ready()
+            rs.drive_dispatch(
+                rob_tag=7,
+                rs_type=RS_MEM,
+                op=_parse_op_value("LOAD"),
+                src1_tag=3,
+                src1_ready=source == "entry",
+                src1_value=value if source == "entry" else 0,
+                src2_ready=True,
+                src3_ready=True,
+                mem_needs_lq=True,
+                mem_size=3,
+                use_imm=True,
+            )
+            await rs.step()
+            rs.clear_dispatch()
+            if source == "cdb0":
+                rs.drive_cdb(3, value)
+            elif source == "cdb1":
+                rs.drive_cdb_2(3, value)
+            elif source in ("alu0", "alu1"):
+                lane = int(source[-1])
+                dut.i_b2b_lane_tag.value = 3 << (5 * lane)
+                dut.i_b2b_lane_valid.value = 1 << lane
+                dut.i_b2b_lane_admitted.value = 1 << lane
+                bus = dut.i_b2b_value if lane == 0 else dut.i_b2b_value_2
+                bus.value = value
+            await rs.step()
+            assert rs.issue_valid, source
+            assert rs.read_issue()["src1_value"] == value, source
+            assert int(dut.o_mem_bounds_pending.value) == expected, (source, hex(value))
+            rs.clear_cdb()
+            rs.clear_cdb_2()
+            dut.i_b2b_lane_valid.value = 0
+            dut.i_b2b_lane_admitted.value = 0
+            dut.i_b2b_value.value = 0
+            dut.i_b2b_value_2.value = 0
+            rs.set_fu_ready(False)
+            await rs.step()
+            assert int(dut.o_issue_staged.value)
+            assert rs.read_issue()["src1_value"] == value, source
+            assert int(dut.o_mem_bounds_pending.value) == expected, (source, hex(value))
+            rs.set_fu_ready()
+            await rs.step()
+            assert not rs.issue_valid

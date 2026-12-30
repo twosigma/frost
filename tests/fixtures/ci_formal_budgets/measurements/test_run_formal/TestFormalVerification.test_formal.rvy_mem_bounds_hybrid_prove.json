@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rvy_mem_bounds_hybrid_prove]": {
+    "seconds": 5.31,
+    "source": "local-rvy-mem-bounds"
+  }
+}

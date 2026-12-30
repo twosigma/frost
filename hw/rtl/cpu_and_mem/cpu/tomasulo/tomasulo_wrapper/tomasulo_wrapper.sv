@@ -2195,6 +2195,9 @@ module tomasulo_wrapper #(
   logic store_addr_pma_ok;
   logic store_addr_misaligned;
   logic mem_rs_issue_staged;
+`ifdef FROST_RVY
+  logic mem_rs_bounds_pending;
+`endif
   logic mem_rs_issue_is_sc;
   (* keep = "true" *) logic mem_rs_issue_atomic_pma;
   logic mem_rs_issue_is_cmo;
@@ -3627,6 +3630,7 @@ module tomasulo_wrapper #(
       .o_issue_writes_cdb_hint_2(int_rs_issue_writes_cdb_hint_2),
 `ifdef FROST_RVY
       .o_issue_shift_amount(int_rs_issue_shift_amount),
+      .o_mem_bounds_pending(),
 `endif
       .o_issue_shift_amount_2(int_rs_issue_shift_amount_2),
       .o_next_issue_valid(),
@@ -3805,6 +3809,7 @@ module tomasulo_wrapper #(
       .o_issue_writes_cdb_hint_2(),
 `ifdef FROST_RVY
       .o_issue_shift_amount(),
+      .o_mem_bounds_pending(),
 `endif
       .o_issue_shift_amount_2(),
       .o_next_issue_valid(),
@@ -4358,6 +4363,7 @@ module tomasulo_wrapper #(
       .o_issue_writes_cdb_hint_2(),
 `ifdef FROST_RVY
       .o_issue_shift_amount(),
+      .o_mem_bounds_pending(mem_rs_bounds_pending),
 `endif
       .o_issue_shift_amount_2(),
       .o_next_issue_valid(mem_rs_next_issue_valid),
@@ -4693,6 +4699,7 @@ module tomasulo_wrapper #(
       .o_issue_writes_cdb_hint_2  (),
 `ifdef FROST_RVY
       .o_issue_shift_amount     (),
+      .o_mem_bounds_pending     (),
 `endif
       .o_issue_shift_amount_2     (),
       .o_next_issue_valid         (),
@@ -5895,7 +5902,8 @@ module tomasulo_wrapper #(
     assign need_read = mem_rs_issue_is_cbo ? o_mem_rs_issue.op != riscv_pkg::CBO_ZERO :
         mem_access_needs_read;
     always_comb begin
-      check_bounds = cap_valid && !cap_infinite;
+      // MEM_RS registers the check request with its src1 operand.
+      check_bounds = mem_rs_bounds_pending;
       permitted = cap_valid && (!need_read || mem_authority_cap.meta[riscv_pkg::YMetaApLo+2]) &&
           (!mem_access_needs_write || mem_authority_cap.meta[riscv_pkg::YMetaApLo+1]);
 `ifdef FROST_RVY_HYBRID
@@ -6020,6 +6028,8 @@ module tomasulo_wrapper #(
           mem_range_pending;
       check_failed_q <= mem_iss_cheri_fault;
       check_expected_q <= !(mem_iss_auth_ok && mem_iss_offset_ok);
+      if (sc_check_armed && i_rst_n && mem_rs_issue_staged)
+        p_mem_bounds_match : assert (mem_rs_bounds_pending == (cap_valid && !cap_infinite));
       if (sc_check_armed && i_rst_n && check_translation_q)
         p_translation_answer_exact :
         assert ((check_failed_q || mem_range_denied) == check_expected_q);
