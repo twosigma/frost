@@ -111,12 +111,13 @@ transfer. The DDR helper limits each burst to
 256 words or the smaller requested limit and splits it at 4 KiB boundaries.
 
 A design with a [capability tag table](#rvy-design) refuses every JTAG access
-to it. Before writing anything, the loader reads the table's first word and
-stops if the programmed design does not fit the image: the read is refused for
-an image built without a table, or answered for one built for a table. Another
-failure of that read is only a warning. An image for a design with a table must
-end below it; the loader writes it only while the CPU is held, and a refused
-write ends the load.
+to it. Except when a plain image loads onto a design recorded without
+capabilities, the loader first reads the table's first word and stops if the
+design does not fit the image: a refusal for a plain image, or an answer for a
+capability image. On an unrecorded board another failure of that read only
+warns; for a capability image it stops and lists the master's STATUS
+properties. A capability image must end below the table, is written only while
+the CPU is held, and stops if a write batch fails or cannot be checked.
 
 | Option | Behavior |
 |--------|----------|
