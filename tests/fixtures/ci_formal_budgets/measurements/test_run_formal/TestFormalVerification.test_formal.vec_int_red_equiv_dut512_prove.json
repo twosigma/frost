@@ -14,6 +14,12 @@
         "source": "local-vector-packed-cpu",
         "memory_peak_bytes": 8046587904,
         "memory_source": "local-vector-packed-cpu"
+      },
+      {
+        "seconds": 221.159998,
+        "source": "local-vector-reduction-lanes",
+        "memory_peak_bytes": 851935232,
+        "memory_source": "local-vector-reduction-lanes"
       }
     ],
     "seconds": 234.348045,
