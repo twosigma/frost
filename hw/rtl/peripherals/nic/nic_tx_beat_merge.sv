@@ -80,7 +80,6 @@ module nic_tx_beat_merge (
   always_ff @(posedge i_clk) begin
     if (i_rst || i_flush) begin
       held_n_q <= '0;
-      held_q   <= '0;
       tail_q   <= 1'b0;
       tail_n_q <= '0;
     end else begin
@@ -88,19 +87,23 @@ module nic_tx_beat_merge (
       if (in_fire) begin
         if (end_of_frame) begin
           if (total > 4'd8) begin
-            tail_q      <= 1'b1;
-            tail_n_q    <= 3'(total - 4'd8);
-            tail_q_data <= comb[127:64];
+            tail_q   <= 1'b1;
+            tail_n_q <= 3'(total - 4'd8);
           end
           held_n_q <= '0;
         end else if (total >= 4'd8) begin
           held_n_q <= 3'(total - 4'd8);
-          held_q   <= comb[127:64];
         end else begin
           held_n_q <= 3'(total);
-          held_q   <= comb[63:0];
         end
       end
     end
+  end
+
+  // held_n_q masks held_q to zero when clear and tail_q guards tail_q_data,
+  // so neither data register needs reset or flush on its control pins.
+  always_ff @(posedge i_clk) begin
+    if (in_fire && !end_of_frame) held_q <= (total >= 4'd8) ? comb[127:64] : comb[63:0];
+    if (!tail_q) tail_q_data <= comb[127:64];
   end
 endmodule : nic_tx_beat_merge

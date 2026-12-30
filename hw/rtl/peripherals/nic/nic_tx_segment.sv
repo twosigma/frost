@@ -221,6 +221,9 @@ module nic_tx_segment (
   // ---- the payload accumulator ---------------------------------------------------
   logic [127:0] acc_q;
   logic [  4:0] acc_cnt_q;
+  logic [  3:0] acc_avail_q;  // min(8, acc_cnt_q)
+  logic         acc_zero_q;  // acc_cnt_q == 0
+  logic         acc_le8_q;  // acc_cnt_q <= 8
   logic         in_done_q;  // the input's last beat has been taken
   logic         excess_q;  // input arrived after the declared payload was segmented
 
@@ -229,8 +232,18 @@ module nic_tx_segment (
   logic [ 15:0] sent_q;  // payload bytes of the segments prepared so far
   logic [ 15:0] kk_q;  // index of the segment being prepared
   logic [13:0] prep_plen_q, cur_plen_q, seg_rem_q;
+  logic [3:0] seg_n_q;  // min(8, seg_rem_q)
+  logic       seg_rem_nz_q;  // seg_rem_q != 0
   logic prep_first_q, prep_last_q, cur_last_q, prep_valid_q;
   logic err_pending_q;
+
+  function automatic logic [3:0] min8_14(input logic [13:0] v);
+    min8_14 = (v[13:3] != '0) ? 4'd8 : {1'b0, v[2:0]};
+  endfunction
+
+  function automatic logic [3:0] min8_5(input logic [4:0] v);
+    min8_5 = (v >= 5'd8) ? 4'd8 : v[3:0];
+  endfunction
 
   // The originals, read back from the stored header.
   logic [15:0] id0_q, seed0_q;
@@ -268,15 +281,14 @@ module nic_tx_segment (
       S_PASS:  h_ready = i_out_ready;
       S_DROP:  h_ready = 1'b1;
       S_CAP:   h_ready = 1'b1;
-      S_RUN:   h_ready = !in_done_q && ((em_q == EM_END) || (acc_cnt_q <= 5'd8));
+      S_RUN:   h_ready = !in_done_q && ((em_q == EM_END) || acc_le8_q);
       default: h_ready = 1'b0;
     endcase
   end
-  assign in_fire = h_valid && h_ready;
+  assign in_fire  = h_valid && h_ready;
   // CAP is always ready; keep bypass backpressure out of header and payload capture controls.
   assign cap_fire = h_valid && (state_q == S_CAP);
-  assign run_fire = h_valid && (state_q == S_RUN) && !in_done_q &&
-      ((em_q == EM_END) || (acc_cnt_q <= 5'd8));
+  assign run_fire = h_valid && (state_q == S_RUN) && !in_done_q && ((em_q == EM_END) || acc_le8_q);
 
   // ---- header emission ---------------------------------------------------------------
   logic hdr_valid, hdr_fire, hdr_final;
@@ -290,13 +302,10 @@ module nic_tx_segment (
   logic       pay_shortage;
   logic       pay_end;
   logic [3:0] pay_n;
-  logic [3:0] seg_n;  // min(8, segment bytes left)
-  logic [3:0] avail_n;  // min(8, bytes in the accumulator), or 8 of zeros on a shortage
-  assign seg_n = (seg_rem_q[13:3] != '0) ? 4'd8 : {1'b0, seg_rem_q[2:0]};
-  assign pay_shortage = in_done_q && (acc_cnt_q == 5'd0) && (seg_rem_q != '0);
-  assign avail_n = pay_shortage ? 4'd8 : ((acc_cnt_q >= 5'd8) ? 4'd8 : acc_cnt_q[3:0]);
-  assign pay_n = (seg_n < avail_n) ? seg_n : avail_n;
-  assign pay_valid = (state_q == S_RUN) && (em_q == EM_PAY) && (pay_n != 4'd0);
+  assign pay_shortage = in_done_q && acc_zero_q && seg_rem_nz_q;
+  assign pay_n = (pay_shortage || (seg_n_q <= acc_avail_q)) ? seg_n_q : acc_avail_q;
+  assign pay_valid = (state_q == S_RUN) && (em_q == EM_PAY) &&
+      seg_rem_nz_q && (!acc_zero_q || in_done_q);
   assign pay_fire = pay_valid && sk_ready;
   assign pay_end = (seg_rem_q == 14'(pay_n));
 
@@ -467,34 +476,33 @@ module nic_tx_segment (
   endfunction
 
   // ---- next accumulator state ---------------------------------------------------
+  // The append shift uses acc_cnt_q. The right shift uses pay_n on pay_fire.
   logic [  3:0] n_out;
   logic [  4:0] cnt_after;
-  logic [127:0] acc_shift;
+  logic [127:0] acc_pre;
   logic [127:0] acc_next;
   logic [  4:0] cnt_next;
   logic         append;
+  logic [ 13:0] seg_rem_next;
   assign n_out = pay_fire ? pay_n : 4'd0;
   assign cnt_after = pay_shortage ? 5'd0 : (acc_cnt_q - 5'(n_out));
-  assign acc_shift = pay_shortage ? 128'd0 : (acc_q >> {n_out, 3'b000});
   assign append = run_fire && (em_q != EM_END);
-  always_comb begin
-    acc_next = acc_shift;
-    cnt_next = cnt_after;
-    if (append) begin
-      acc_next = acc_shift | (128'(in_masked) << {cnt_after, 3'b000});
-      cnt_next = cnt_after + 5'(in_bytes);
-    end
-  end
+  assign acc_pre = append ? (acc_q | (128'(in_masked) << {acc_cnt_q[3:0], 3'b000})) : acc_q;
+  assign acc_next = acc_pre >> {n_out, 3'b000};
+  assign cnt_next = append ? (cnt_after + 5'(in_bytes)) : cnt_after;
+  assign seg_rem_next = seg_rem_q - 14'(pay_n);
 
   // ---- the state machine ------------------------------------------------------------
   logic cap_final;  // this beat is the last header beat
   logic [3:0] hl_in_last;
+  logic [4:0] acc_cnt_cap;
   logic cap_short;  // the frame ends before its headers do
   logic [7:0] ipv4_first;
   logic ipv4_bad;
   logic end_now;
   assign cap_final = (cap_idx_q == hb_last_q);
   assign hl_in_last = (hdr_len_q[2:0] == 3'd0) ? 4'd8 : {1'b0, hdr_len_q[2:0]};
+  assign acc_cnt_cap = 5'(in_bytes) - 5'(hl_in_last);
   assign cap_short = cap_fire &&
       ((in_last && !cap_final) || (in_last && cap_final && (in_bytes < hl_in_last)));
   // Both possible version/IHL bytes are already stored by the final header beat.
@@ -504,11 +512,15 @@ module nic_tx_segment (
       (l4off_q != l3_q + {2'b00, ipv4_first[3:0], 2'b00}));
   assign end_now = (state_q == S_RUN) && (em_q == EM_END) && (in_done_q || (run_fire && in_last));
 
+  // Flush preserves l4off_q. Pass mode selects the input FIFO's checksum request.
   always_ff @(posedge i_clk) begin
     if (i_rst || i_flush) begin
       state_q       <= S_IDLE;
       em_q          <= EM_WAIT;
       acc_cnt_q     <= '0;
+      acc_avail_q   <= '0;
+      acc_zero_q    <= 1'b1;
+      acc_le8_q     <= 1'b1;
       in_done_q     <= 1'b0;
       excess_q      <= 1'b0;
       pp_step_q     <= PpIdle;
@@ -518,7 +530,7 @@ module nic_tx_segment (
       cap_idx_q     <= '0;
       cap_vld_q     <= 1'b0;
     end else begin
-      o_err <= 1'b0;
+      o_err     <= 1'b0;
       cap_vld_q <= cap_fire;
       case (state_q)
         S_IDLE: begin
@@ -526,23 +538,14 @@ module nic_tx_segment (
             if (in_fire && !in_last) state_q <= S_PASS;
           end else if (h_valid && h_cfg_segment && sk_empty && !mg_busy) begin
             // The previous frame's last beats have left, so its checksum request is not replaced.
-            mss_q         <= h_cfg_mss;
             l4off_q       <= {h_cfg_l4_off2, 1'b0};
-            tcphl_q       <= {h_cfg_tcphl4, 2'b00};
-            ip6_q         <= h_cfg_ip6;
-            l3_q          <= h_cfg_vlan ? 8'd18 : 8'd14;
-            hdr_len_q     <= hdr_len_c;
-            hb_last_q     <= 5'((hdr_len_c + 9'd7) >> 3) - 5'd1;
-            hl_tail_q     <= (hdr_len_c[2:0] == 3'd0) ? 4'd8 : {1'b0, hdr_len_c[2:0]};
             cap_idx_q     <= '0;
-            s0_q          <= '0;
             acc_cnt_q     <= '0;
-            acc_q         <= '0;
+            acc_avail_q   <= '0;
+            acc_zero_q    <= 1'b1;
+            acc_le8_q     <= 1'b1;
             in_done_q     <= 1'b0;
             excess_q      <= 1'b0;
-            rem_q         <= h_cfg_payload;
-            sent_q        <= '0;
-            kk_q          <= '0;
             prep_valid_q  <= 1'b0;
             err_pending_q <= 1'b0;
             em_q          <= EM_WAIT;
@@ -565,131 +568,65 @@ module nic_tx_segment (
         end
 
         S_CAP: begin
-          if (cap_vld_q) s0_q <= s0_q + 21'(cap_sum);
           if (cap_fire) begin
-            for (int j = 0; j < 8; j++)
-            for (int b = 0; b < HbBeats; b++) if (cap_idx_q == 5'(b)) hb_q[8*b+j] <= h_data[8*j+:8];
-            for (int w = 0; w < 4; w++)
-            cap_w_q[w] <= cap_keep[w] ? {h_data[16*w+:8], h_data[16*w+8+:8]} : 16'd0;
             cap_idx_q <= cap_idx_q + 5'd1;
             if (cap_short || (cap_final && ipv4_bad)) begin
               o_err   <= 1'b1;
               state_q <= in_last ? S_IDLE : S_DROP;
             end else if (cap_final) begin
-              // Payload bytes behind the header in this beat start the accumulator.
-              acc_q       <= 128'(in_masked >> {hl_in_last, 3'b000});
-              acc_cnt_q   <= 5'(in_bytes) - 5'(hl_in_last);
+              acc_cnt_q   <= acc_cnt_cap;
+              acc_avail_q <= min8_5(acc_cnt_cap);
+              acc_zero_q  <= (acc_cnt_cap == 5'd0);
+              acc_le8_q   <= (acc_cnt_cap <= 5'd8);
               in_done_q   <= in_last;
-              init_step_q <= '0;
               state_q     <= S_INIT;
             end
           end
         end
 
         S_INIT: begin
-          if (cap_vld_q) s0_q <= s0_q + 21'(cap_sum);
-          rd_off_q    <= init_off(init_step_q, l3_q, l4off_q);
-          init_step_q <= init_step_q + 4'd1;
-          case (init_step_q)
-            4'd1:    id0_q[15:8] <= rd_byte;
-            4'd2:    id0_q[7:0] <= rd_byte;
-            4'd3:    seq0_q[31:24] <= rd_byte;
-            4'd4:    seq0_q[23:16] <= rd_byte;
-            4'd5:    seq0_q[15:8] <= rd_byte;
-            4'd6:    seq0_q[7:0] <= rd_byte;
-            4'd7:    flags0_q <= rd_byte;
-            4'd8:    seed0_q[15:8] <= rd_byte;
-            4'd9: begin
-              seed0_q[7:0] <= rd_byte;
-              pp_step_q    <= 5'd0;
-              em_q         <= EM_WAIT;
-              state_q      <= S_RUN;
-            end
-            default: ;
-          endcase
+          if (init_step_q == 4'd9) begin
+            pp_step_q <= 5'd0;
+            em_q      <= EM_WAIT;
+            state_q   <= S_RUN;
+          end
         end
 
         S_RUN: begin
-          // Input beats join the accumulator (in EM_END they are excess).
-          acc_q     <= acc_next;
-          acc_cnt_q <= cnt_next;
+          acc_cnt_q   <= cnt_next;
+          acc_avail_q <= min8_5(cnt_next);
+          acc_zero_q  <= (cnt_next == 5'd0);
+          acc_le8_q   <= (cnt_next <= 5'd8);
           if (run_fire) in_done_q <= in_last;
           if (run_fire && (em_q == EM_END)) excess_q <= 1'b1;
 
-          // The preparation pipeline.
           if (pp_active) pp_step_q <= pp_step_q + 5'd1;
-          case (pp_step_q)
-            5'd0: begin
-              prep_plen_q  <= (rem_q > {2'b00, mss_q}) ? mss_q : rem_q[13:0];
-              prep_last_q  <= (rem_q <= {2'b00, mss_q});
-              prep_first_q <= (kk_q == 16'd0);
-              rem_q        <= (rem_q > {2'b00, mss_q}) ? (rem_q - {2'b00, mss_q}) : 16'd0;
-            end
-            5'd1: begin
-              tot_len_q <= 16'(iplen_base) + 16'(prep_plen_q);
-              id_q      <= id0_q + kk_q;
-              seq_q     <= seq0_q + 32'(sent_q);
-              tck_sum_q <= 17'(seed0_q) + 17'(tcphl_q) + 17'(prep_plen_q);
-              flags_q   <= flags0_q & flag_mask;
-            end
-            5'd2: begin
-              ip_sum_q <= 22'(s0_q) + 22'(tot_len_q) + 22'(id_q);
-              tck_f1_q <= 17'(tck_sum_q[15:0]) + 17'(tck_sum_q[16]);
-            end
-            5'd3: begin
-              ip_f1_q <= 17'(ip_sum_q[15:0]) + 17'(ip_sum_q[21:16]);
-              tck_q   <= tck_f1_q[15:0] + 16'(tck_f1_q[16]);
-            end
-            5'd4: ip_f2_q <= ip_f1_q[15:0] + 16'(ip_f1_q[16]);
-            5'd5: ipck_q <= ~ip_f2_q;
-            default: ;
-          endcase
-          if (pw_now) begin
-            for (int b = 0; b < HbBytes; b++) if (pw_off == 8'(b)) hb_q[b] <= pw_val;
-          end
           if (pp_step_q == PpLast) begin
-            // The segment is ready; the next one is prepared against the new payload offset.
             pp_step_q    <= PpIdle;
             prep_valid_q <= 1'b1;
-            sent_q       <= sent_q + 16'(prep_plen_q);
-            kk_q         <= kk_q + 16'd1;
           end
 
-          // Emission.
           case (em_q)
             EM_WAIT: begin
               if (prep_valid_q) begin
                 prep_valid_q <= 1'b0;
-                cur_plen_q   <= prep_plen_q;
-                cur_last_q   <= prep_last_q;
-                hb_rd_q      <= '0;
-                hdr_beat_q   <= hb_beat(5'd0);
                 em_q         <= EM_HDR;
               end
             end
             EM_HDR: begin
-              if (hdr_fire) begin
-                hb_rd_q    <= hb_rd_q + 5'd1;
-                hdr_beat_q <= hb_beat(hb_rd_q + 5'd1);
-                if (hdr_final) begin
-                  seg_rem_q <= cur_plen_q;
-                  em_q      <= EM_PAY;
-                  // Prepare the next segment while this one's payload streams.
-                  if (!cur_last_q) pp_step_q <= 5'd0;
-                end
+              if (hdr_fire && hdr_final) begin
+                em_q <= EM_PAY;
+                if (!cur_last_q) pp_step_q <= 5'd0;
               end
             end
             EM_PAY: begin
               if (pay_fire && pay_shortage) err_pending_q <= 1'b1;
-              if (pay_fire) begin
-                seg_rem_q <= seg_rem_q - 14'(pay_n);
-                if (pay_end) em_q <= cur_last_q ? EM_END : EM_WAIT;
-              end
+              if (pay_fire && pay_end) em_q <= cur_last_q ? EM_END : EM_WAIT;
             end
             EM_END: begin
               if (end_now) begin
                 state_q <= S_IDLE;
-                if (err_pending_q || excess_q || run_fire || (acc_cnt_q != 5'd0)) o_err <= 1'b1;
+                if (err_pending_q || excess_q || run_fire || !acc_zero_q) o_err <= 1'b1;
               end
             end
             default: em_q <= EM_WAIT;
@@ -699,6 +636,133 @@ module nic_tx_segment (
         default: state_q <= S_IDLE;
       endcase
     end
+  end
+
+  // Datapath registers guarded by state_q, em_q and cap_vld_q: keep i_rst and
+  // i_flush off their clock enables and reset pins.
+  always_ff @(posedge i_clk) begin
+    case (state_q)
+      S_IDLE: begin
+        if (h_valid && h_cfg_segment && sk_empty && !mg_busy) begin
+          mss_q     <= h_cfg_mss;
+          tcphl_q   <= {h_cfg_tcphl4, 2'b00};
+          ip6_q     <= h_cfg_ip6;
+          l3_q      <= h_cfg_vlan ? 8'd18 : 8'd14;
+          hdr_len_q <= hdr_len_c;
+          hb_last_q <= 5'((hdr_len_c + 9'd7) >> 3) - 5'd1;
+          hl_tail_q <= (hdr_len_c[2:0] == 3'd0) ? 4'd8 : {1'b0, hdr_len_c[2:0]};
+          s0_q      <= '0;
+          rem_q     <= h_cfg_payload;
+          sent_q    <= '0;
+          kk_q      <= '0;
+        end
+      end
+
+      S_CAP: begin
+        if (cap_vld_q) s0_q <= s0_q + 21'(cap_sum);
+        if (cap_fire) begin
+          for (int j = 0; j < 8; j++)
+          for (int b = 0; b < HbBeats; b++) if (cap_idx_q == 5'(b)) hb_q[8*b+j] <= h_data[8*j+:8];
+          for (int w = 0; w < 4; w++)
+          cap_w_q[w] <= cap_keep[w] ? {h_data[16*w+:8], h_data[16*w+8+:8]} : 16'd0;
+          if (cap_final) begin
+            // Payload bytes behind the header in this beat start the accumulator.
+            acc_q       <= 128'(in_masked >> {hl_in_last, 3'b000});
+            init_step_q <= '0;
+          end
+        end
+      end
+
+      S_INIT: begin
+        if (cap_vld_q) s0_q <= s0_q + 21'(cap_sum);
+        rd_off_q    <= init_off(init_step_q, l3_q, l4off_q);
+        init_step_q <= init_step_q + 4'd1;
+        case (init_step_q)
+          4'd1:    id0_q[15:8] <= rd_byte;
+          4'd2:    id0_q[7:0] <= rd_byte;
+          4'd3:    seq0_q[31:24] <= rd_byte;
+          4'd4:    seq0_q[23:16] <= rd_byte;
+          4'd5:    seq0_q[15:8] <= rd_byte;
+          4'd6:    seq0_q[7:0] <= rd_byte;
+          4'd7:    flags0_q <= rd_byte;
+          4'd8:    seed0_q[15:8] <= rd_byte;
+          4'd9:    seed0_q[7:0] <= rd_byte;
+          default: ;
+        endcase
+      end
+
+      S_RUN: begin
+        acc_q <= acc_next;
+
+        // The preparation pipeline.
+        case (pp_step_q)
+          5'd0: begin
+            prep_plen_q  <= (rem_q > {2'b00, mss_q}) ? mss_q : rem_q[13:0];
+            prep_last_q  <= (rem_q <= {2'b00, mss_q});
+            prep_first_q <= (kk_q == 16'd0);
+            rem_q        <= (rem_q > {2'b00, mss_q}) ? (rem_q - {2'b00, mss_q}) : 16'd0;
+          end
+          5'd1: begin
+            tot_len_q <= 16'(iplen_base) + 16'(prep_plen_q);
+            id_q      <= id0_q + kk_q;
+            seq_q     <= seq0_q + 32'(sent_q);
+            tck_sum_q <= 17'(seed0_q) + 17'(tcphl_q) + 17'(prep_plen_q);
+            flags_q   <= flags0_q & flag_mask;
+          end
+          5'd2: begin
+            ip_sum_q <= 22'(s0_q) + 22'(tot_len_q) + 22'(id_q);
+            tck_f1_q <= 17'(tck_sum_q[15:0]) + 17'(tck_sum_q[16]);
+          end
+          5'd3: begin
+            ip_f1_q <= 17'(ip_sum_q[15:0]) + 17'(ip_sum_q[21:16]);
+            tck_q   <= tck_f1_q[15:0] + 16'(tck_f1_q[16]);
+          end
+          5'd4: ip_f2_q <= ip_f1_q[15:0] + 16'(ip_f1_q[16]);
+          5'd5: ipck_q <= ~ip_f2_q;
+          default: ;
+        endcase
+        if (pw_now) begin
+          for (int b = 0; b < HbBytes; b++) if (pw_off == 8'(b)) hb_q[b] <= pw_val;
+        end
+        if (pp_step_q == PpLast) begin
+          sent_q <= sent_q + 16'(prep_plen_q);
+          kk_q   <= kk_q + 16'd1;
+        end
+
+        // Emission.
+        case (em_q)
+          EM_WAIT: begin
+            if (prep_valid_q) begin
+              cur_plen_q <= prep_plen_q;
+              cur_last_q <= prep_last_q;
+              hb_rd_q    <= '0;
+              hdr_beat_q <= hb_beat(5'd0);
+            end
+          end
+          EM_HDR: begin
+            if (hdr_fire) begin
+              hb_rd_q    <= hb_rd_q + 5'd1;
+              hdr_beat_q <= hb_beat(hb_rd_q + 5'd1);
+              if (hdr_final) begin
+                seg_rem_q    <= cur_plen_q;
+                seg_n_q      <= min8_14(cur_plen_q);
+                seg_rem_nz_q <= (cur_plen_q != 14'd0);
+              end
+            end
+          end
+          EM_PAY: begin
+            if (pay_fire) begin
+              seg_rem_q    <= seg_rem_next;
+              seg_n_q      <= min8_14(seg_rem_next);
+              seg_rem_nz_q <= (seg_rem_next != 14'd0);
+            end
+          end
+          default: ;
+        endcase
+      end
+
+      default: ;
+    endcase
   end
 
 endmodule : nic_tx_segment

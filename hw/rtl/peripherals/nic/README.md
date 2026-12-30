@@ -949,8 +949,8 @@ interrupt moderation and mask non-interference; `nic_reset_split_equiv` proves
 that `nic_core_reset_ctrl` and `nic_mac_reset_ctrl` match a monolithic reset
 controller. It also checks the four-clock reset window after DMA drain and
 each MAC domain's clock and generation requirements for READY.
-`nic_tx_beat_merge` proves byte order and end markers across segments,
-stalled tails and flushes. `nic_axis_boundary` proves the core-clock AXI4-Stream beat-code
+For descriptor streams with full nonfinal beats, nic_tx_beat_merge proves byte
+order and end markers across segments, stalled tails and flushes. `nic_axis_boundary` proves the core-clock AXI4-Stream beat-code
 bijection and a model of TX checksum framing. `nic_tx_hold` proves the hold
 rule at the engine's FIFO boundary and covers rejection and the reset drain.
 `cdc_mailbox` checks the two-phase CDC mailbox primitive under `cdc_reset_pair`.
