@@ -203,7 +203,7 @@ async def test_store_response_contends_with_staged_load(dut: Any) -> None:
     dut_if.clear_lq_mem_response()
     dut_if.clear_sq_mem_write_done()
     broadcasts = []
-    wakeups = []
+    wakeups: list[int] = []
     collisions = 0
     for _ in range(25):
         await Timer(1, unit="ns")

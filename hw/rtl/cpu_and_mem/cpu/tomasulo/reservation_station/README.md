@@ -462,11 +462,19 @@ read once at issue live in payload storage with one write port per
 dispatch slot: the operation, immediate, JALR offset, rounding mode,
 prediction bits, memory-op flags, CSR address and immediate, checkpoint ID,
 compressed flag, and a branch-class predecode. Port 0 uses distributed RAM
-except for the INT station's opcode, which uses a two-write register bank
-read by the primary winner's one-hot mask. The INT station stores port 1's
-payload in a two-write register bank. The issue winner's
-one-hot mask selects its row. Write port index 1, corresponding to dispatch
-slot 2, wins a same-row write collision.
+except for the INT station's opcode, which uses a register bank
+read by the primary winner's one-hot mask. The INT station reads port 1's
+register bank with its own one-hot winner. Without capabilities, both
+register banks write on dispatch and slot 2 wins a same-row collision.
+
+With capabilities the INT station shares port 1's opcode field with
+port 0. Each free row captures a packet and its address preparation bit
+on every edge. The first free row takes slot 1 when it targets INT.
+All other free rows take slot 2. When slot 2 is alone it also takes
+the first free row. Accepted slots have space and distinct rows. Only acceptance
+makes a row valid, and occupied rows hold through stalls and flushes.
+Port 0's other fields still write on dispatch.
+
 Stations with `PREPARE_ISSUE_CONTROLS=0` read port 1's payload from a
 separate distributed-RAM copy.
 INT_RS splits port 0's RAM fields into groups of four entries that follow the
