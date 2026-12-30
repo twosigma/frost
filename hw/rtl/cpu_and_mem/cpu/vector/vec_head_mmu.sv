@@ -5369,14 +5369,14 @@ module vec_head_mmu #(
                  (o_vmem_fault_vstart == 16'(f_bus_elem)) &&
                  (o_vhead_complete.exc_cause == (f_store ? riscv_pkg::ExcStoreAccessFault :
                                                            riscv_pkg::ExcLoadAccessFault)) &&
-                 (o_vhead_complete.value == riscv_pkg::FLEN'(f_bus_tval))) :
+                 (o_vhead_complete.value == riscv_pkg::ValW'(f_bus_tval))) :
                 ((o_vhead_complete.exception == (f_fault_page != 2'd3)) &&
                  (f_launches == ((f_fault_page == 2'd3) ? f_elems : f_fault_elem)) &&
                  ((f_fault_page == 2'd3) ||
                   (o_vmem_fault_vstart_valid && (o_vmem_fault_vstart == 16'(f_fault_elem)) &&
                    (o_vhead_complete.exc_cause == (f_store ? riscv_pkg::ExcStorePageFault :
                                                              riscv_pkg::ExcLoadPageFault)) &&
-                   (o_vhead_complete.value == riscv_pkg::FLEN'(f_fault_tval)))))));
+                   (o_vhead_complete.value == riscv_pkg::ValW'(f_fault_tval)))))));
       end
       if (f_cdb_accepted) f_cdb_registered <= 1'b1;
       if (i_commit_valid) f_retired <= 1'b1;
