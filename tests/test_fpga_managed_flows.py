@@ -1644,9 +1644,7 @@ def test_loader_gives_the_tcl_script_the_design(
     monkeypatch.setattr(loader, "image_design_error", lambda *a, **k: None)
     monkeypatch.setattr(loader, "select_target", lambda *a, **k: TARGET)
     commands: list[list[str]] = []
-    monkeypatch.setattr(
-        loader.subprocess, "run", lambda command, **kwargs: commands.append(command)
-    )
+    monkeypatch.setattr(loader, "run_vivado", lambda command: commands.append(command))
     loader.main()
     assert validated == [tag_table]
     assert commands[0][-2:] == ["x3", "1" if tag_table else "0"]
@@ -1676,9 +1674,7 @@ def test_loader_asks_no_probe_of_a_recorded_plain_design(
     monkeypatch.setattr(loader, "image_design_error", lambda *a, **k: None)
     monkeypatch.setattr(loader, "select_target", lambda *a, **k: TARGET)
     commands: list[list[str]] = []
-    monkeypatch.setattr(
-        loader.subprocess, "run", lambda command, **kwargs: commands.append(command)
-    )
+    monkeypatch.setattr(loader, "run_vivado", lambda command: commands.append(command))
     loader.main()
     assert commands[-1][-2:] == ["vcu118", ""]
 
