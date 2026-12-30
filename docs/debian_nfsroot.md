@@ -329,10 +329,20 @@ The stage packs the pinned kernel from the checkout's cache
 the export. `FROST_LINUX_KERNEL` and `FROST_LINUX_INITRD` override either
 file. `site.env` accepts these overrides too, and the environment wins over
 the file. The packer uses a supplied DTB (`--linux-dtb` or
-`FROST_LINUX_DTB`) as-is. Include the NFS boot arguments and IP settings in
-its `/chosen/bootargs`, and match `/chosen/linux,initrd-start` and
-`/chosen/linux,initrd-end` to the packed initramfs. The tree must match the
-selected board, enabled hart's vector ISA, clock and DDR capacity.
+`FROST_LINUX_DTB`) with its existing boot arguments. Include the NFS boot
+arguments and IP settings in its
+`/chosen/bootargs`, and match `/chosen/linux,initrd-start` and
+`/chosen/linux,initrd-end` to the packed initramfs. With a generated DTB,
+the regression appends `systemd.mask=` words via
+`FROST_LINUX_EXTRA_BOOTARGS`; to match that in a supplied DTB, add
+`systemd.mask=apt-daily.timer systemd.mask=apt-daily-upgrade.timer
+systemd.mask=dpkg-db-backup.timer systemd.mask=e2scrub_all.timer
+systemd.mask=fstrim.timer systemd.mask=logrotate.timer
+systemd.mask=systemd-tmpfiles-clean.timer systemd.mask=cron.service
+systemd.mask=crond.service systemd.mask=atd.service
+systemd.mask=anacron.service systemd.mask=anacron.timer` to
+`/chosen/bootargs`. The tree must match the selected board, the enabled
+hart's advertised ISA and clock, and the DDR range available to Linux.
 
 Beyond a root that boots by hand, the stage needs:
 

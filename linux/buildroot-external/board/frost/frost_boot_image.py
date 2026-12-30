@@ -357,6 +357,29 @@ def plan_layout(footprint: int, dtb_offset: int | None = None) -> Layout:
     return Layout(footprint, dtb_offset, dtb_offset + DTB_SLOT_BYTES)
 
 
+COMMAND_LINE_SIZE = 1024
+
+
+def append_bootargs(base: str, extra: str) -> str:
+    """Append extra kernel command-line words, rejecting unsafe or oversized lines."""
+    if not extra:
+        return base
+    if any(ch in '"\\' or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in extra):
+        raise ValueError(
+            "--extra-bootargs contains characters invalid in a device tree string"
+        )
+    stripped = extra.strip()
+    if not stripped:
+        return base
+    combined = f"{base} {stripped}" if base else stripped
+    size = len(combined.encode("utf-8"))
+    if size >= COMMAND_LINE_SIZE:
+        raise ValueError(
+            f"bootargs length {size} reaches COMMAND_LINE_SIZE ({COMMAND_LINE_SIZE})"
+        )
+    return combined
+
+
 def nfsroot_bootargs(
     export: str, ip: str | None = None, initramfs: bool = False
 ) -> str:
@@ -1383,6 +1406,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "or with --initrd the initramfs (initramfs-tools' boot=nfs)",
     )
     parser.add_argument(
+        "--extra-bootargs",
+        default="",
+        help="extra kernel command-line words appended to generated bootargs",
+    )
+    parser.add_argument(
         "--ip",
         help="ip= for --nfsroot, in the kernel's syntax "
         f"(default: {DEFAULT_NFSROOT_IP})",
@@ -1490,6 +1518,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         args.bootargs = nfsroot_bootargs(args.nfsroot, args.ip, bool(args.initrd))
     elif args.ip is not None:
         parser.error("--ip applies only with --nfsroot")
+    if args.extra_bootargs:
+        if args.dtb:
+            parser.error("--extra-bootargs cannot be used with --dtb")
+        try:
+            args.bootargs = append_bootargs(args.bootargs, args.extra_bootargs)
+        except ValueError as error:
+            parser.error(str(error))
     if args.vector is None:
         args.vector = args.board == "x3"
     try:
