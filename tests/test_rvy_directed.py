@@ -33,6 +33,7 @@ import pytest
 from test_run_cocotb import (
     RVY_DIRECTED_HARDWARE_PROFILE,
     RVY_DIRECTED_PROGRAMS,
+    RVY_DIRECTED_RULED_CONSOLES,
     RVY_DIRECTED_TAG_ARGS,
     RVY_DIRECTED_TAG_CACHES,
     RVY_DIRECTED_TAG_LANES,
@@ -261,6 +262,53 @@ def test_rulings_are_files_of_ruled_programs() -> None:
                 )
 
 
+def test_ruled_consoles_constant_matches_manifest(tmp_path: Path) -> None:
+    """RVY_DIRECTED_RULED_CONSOLES equals MANIFEST in both directions."""
+    declared = {
+        source: frozenset(profiles)
+        for source, profiles in parse_manifest(SUITE)[2].items()
+    }
+    assert RVY_DIRECTED_RULED_CONSOLES == declared
+
+    # Planted addition, removal, and profile change in a copy are detected.
+    for tag, mutator in (
+        (
+            "add",
+            lambda text: text.replace(
+                "tests/purecap/asr.S                  purecap,hybridcap",
+                "tests/purecap/asr.S                  purecap,hybridcap  RULED  CONSOLE",
+                1,
+            ),
+        ),
+        (
+            "remove",
+            lambda text: text.replace(
+                "tests/purecap/devcap.S               purecap,hybridcap  RULED  CONSOLE",
+                "tests/purecap/devcap.S               purecap,hybridcap",
+                1,
+            ),
+        ),
+        (
+            "profile",
+            lambda text: text.replace(
+                "CONSOLE=rvy0,hybrid",
+                "CONSOLE=rvy0",
+                1,
+            ),
+        ),
+    ):
+        copy_suite = _copy_suite(tmp_path / tag)
+        manifest_path = copy_suite / "tests/MANIFEST"
+        updated = mutator(manifest_path.read_text(encoding="utf-8"))
+        assert updated != manifest_path.read_text(encoding="utf-8")
+        manifest_path.write_text(updated, encoding="utf-8")
+        mutated = {
+            source: frozenset(profiles)
+            for source, profiles in parse_manifest(copy_suite)[2].items()
+        }
+        assert RVY_DIRECTED_RULED_CONSOLES != mutated
+
+
 def test_reference_records_validate() -> None:
     """expected/references.json binds inputs, configuration, counts and outputs."""
     validate_reference_records(SUITE)
@@ -299,9 +347,7 @@ def test_reference_records_reject_truncated_swapped_missing_and_stale(
     suite = _copy_suite(tmp_path / "missing_ruled")
     (suite / "expected/ruled/h_vec_seg.console").unlink()
     assert (
-        rvy_directed_expected_console(
-            "hybrid", "tests/vector/h_vec_seg.S", suite_root=suite
-        )
+        rvy_directed_expected_console("hybrid", "tests/vector/h_vec_seg.S")
         == "sw/apps/rvy_directed/expected/ruled/h_vec_seg.console"
     )
     with pytest.raises(
@@ -519,7 +565,7 @@ def test_runner_rejects_mismatched_directed_profile_before_compile(
         ("-GVLEN=32'd256 -GBOOT_ADDR=64'h1000", "rvy0"),
         ("--threads 2", "rvy0"),
         (("--threads", "2"), "rvy0"),
-        (("--threads=2",), "rvy0"),
+        (("--threads", "02"), "rvy0"),
         (
             (
                 "--assert",
@@ -586,8 +632,10 @@ def test_rvy_directed_design_profile_accepts_repo_spellings(
         (("-D", "FROST_RVY=1"), "-D"),
         (("--threads",), "--threads"),
         (("--threads", "0"), "--threads"),
+        (("--threads", "00"), "--threads"),
         (("--threads", "abc"), "--threads"),
         (("--threads", "-f"), "--threads"),
+        (("--threads=2",), "--threads=2"),
         (("--threads=0",), "--threads=0"),
         ("$(FROST_REVIEW_PROFILE)", "FROST_VERILATOR_EXTRA_ARGS"),
         ("`echo -DFROST_RVY=1`", "FROST_VERILATOR_EXTRA_ARGS"),
