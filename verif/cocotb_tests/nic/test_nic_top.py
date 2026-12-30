@@ -577,7 +577,9 @@ async def _start(
     dut.i_phy_status.value = phy_status
     dut.i_rx_signal_ok.value = 1
     dut.i_rst.value = 1
-    for _ in range(5):
+    # Hold core reset for four TX clocks so nic_domain_reset asserts tx_rst
+    # before _Wire starts sampling o_tx_raw_valid (mirrors test_nic_pause.py).
+    for _ in range(max(5, -(-4 * MAC_PS // CORE_PS))):
         await RisingEdge(dut.i_clk)
     await FallingEdge(dut.i_clk)
     dut.i_rst.value = 0
