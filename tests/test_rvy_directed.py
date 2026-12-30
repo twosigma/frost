@@ -42,6 +42,7 @@ from test_run_cocotb import (
     TEST_REGISTRY,
     CocotbRunner,
     check_rvy_directed_profile,
+    rvy_directed_design_profile,
     rvy_directed_expected_console,
     rvy_directed_lane,
     rvy_directed_ruled_console,
@@ -608,6 +609,96 @@ def test_runner_rejects_mismatched_directed_profile_before_compile(
         match="RVY directed profile 'rvy0' requires hardware build 'rvy0', got 'hybrid'",
     ):
         runner._compile_app()
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        ((), "rvy0"),
+        (("-GVECTOR=1", "-GVLEN=256", "--assert"), "rvy0"),
+        (("+define+FROST_RVY=1",), "purecap"),
+        (("-DFROST_RVY=1",), "purecap"),
+        (("+define+FROST_RVY=1", "+define+FROST_RVY_EXTERNAL_TAGS=1"), "purecap"),
+        (("-DFROST_RVY=1", "-DFROST_RVY_EXTERNAL_TAGS=0"), "purecap"),
+        (("+define+FROST_RVY=1", "+define+FROST_RVY_HYBRID=1"), "hybrid"),
+        (("-DFROST_RVY=1", "-DFROST_RVY_HYBRID=1"), "hybrid"),
+        (("+define+FROST_RVY=1", "-DFROST_RVY_HYBRID=1"), "hybrid"),
+        (
+            (
+                "+define+FROST_RVY=1",
+                "+define+FROST_RVY_HYBRID=1",
+                "+define+FROST_RVY_EXTERNAL_TAGS=1",
+            ),
+            "hybrid",
+        ),
+    ],
+)
+def test_rvy_directed_design_profile_accepts_repo_spellings(
+    args: tuple[str, ...], expected: str
+) -> None:
+    """Directed lanes accept only the repository's own RVY option spellings."""
+    assert rvy_directed_design_profile(args) == expected
+
+
+@pytest.mark.parametrize(
+    ("args", "bad_token"),
+    [
+        (("--DFROST_RVY=1", "--DFROST_RVY_HYBRID=1"), "--DFROST_RVY=1"),
+        (("-f", "opts.vc"), "-f"),
+        (("-fopts.vc",), "-fopts.vc"),
+        (("-F", "opts.vc"), "-F"),
+        (("-file", "opts.vc"), "-file"),
+        (("--file", "opts.vc"), "--file"),
+        (("--file=opts.vc",), "--file=opts.vc"),
+        (("-DFROST_RVY=1", "-UFROST_RVY"), "-UFROST_RVY"),
+        (("-U", "FROST_RVY"), "-U"),
+        (("--undefine", "FROST_RVY"), "--undefine"),
+        (("+define+A=2+FROST_RVY=1",), "+define+A=2+FROST_RVY=1"),
+        (
+            ("+define+FROST_RVY=1+FROST_RVY_HYBRID=1",),
+            "+define+FROST_RVY=1+FROST_RVY_HYBRID=1",
+        ),
+        (("+define+FROST_RVY",), "+define+FROST_RVY"),
+        (("+define+FROST_RVY=0",), "+define+FROST_RVY=0"),
+        (("-DFROST_RVY_HYBRID=0",), "-DFROST_RVY_HYBRID=0"),
+        (("-DFROST_RVY_PURECAP=1",), "-DFROST_RVY_PURECAP=1"),
+        (("-D", "FROST_RVY=1"), "-D"),
+    ],
+)
+def test_rvy_directed_design_profile_refuses_unusual_options(
+    args: tuple[str, ...], bad_token: str
+) -> None:
+    """Unusual FROST_RVY tokens, undefines and option files fail naming the token."""
+    with pytest.raises(ValueError) as exc_info:
+        rvy_directed_design_profile(args)
+    assert bad_token in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    ("extra_args", "bad_token"),
+    [
+        ("--DFROST_RVY=1 --DFROST_RVY_HYBRID=1", "--DFROST_RVY=1"),
+        ("-f opts.vc", "-f"),
+        ("-DFROST_RVY=1 -UFROST_RVY", "-UFROST_RVY"),
+    ],
+)
+def test_runner_refuses_unusual_options_on_all_directed_callers(
+    monkeypatch: pytest.MonkeyPatch, extra_args: str, bad_token: str
+) -> None:
+    """All directed runner helpers reject double-dash defines, -f and -U."""
+    monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", extra_args)
+    monkeypatch.delenv("FROST_RVY_LLVM", raising=False)
+    monkeypatch.delenv("FROST_PURECAP", raising=False)
+    runner = CocotbRunner.for_test("rvy_directed_rvy0_csr_pmm")
+    for call in (
+        runner._compile_app,
+        runner._verilator_extra_args_string,
+        runner._purecap_app_build,
+        runner._hybrid_app_build,
+    ):
+        with pytest.raises(ValueError) as exc_info:
+            call()
+        assert bad_token in str(exc_info.value)
 
 
 def test_makefile_takes_the_lane_variables() -> None:

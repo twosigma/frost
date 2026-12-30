@@ -12896,6 +12896,59 @@ RVY_DIRECTED_HARDWARE_PROFILE: dict[str, str] = {
     "hybridcap": "hybrid",
 }
 
+# Only the RVY define spellings used by this repository's workflows, Makefiles
+# and docs are accepted on directed lanes. Anything else mentioning FROST_RVY,
+# any undefine, and any option file is refused before building.
+RVY_DIRECTED_ALLOWED_RVY_TOKENS: frozenset[str] = frozenset(
+    {
+        "+define+FROST_RVY=1",
+        "-DFROST_RVY=1",
+        "+define+FROST_RVY_HYBRID=1",
+        "-DFROST_RVY_HYBRID=1",
+        "+define+FROST_RVY_EXTERNAL_TAGS=0",
+        "+define+FROST_RVY_EXTERNAL_TAGS=1",
+        "-DFROST_RVY_EXTERNAL_TAGS=0",
+        "-DFROST_RVY_EXTERNAL_TAGS=1",
+    }
+)
+
+
+def rvy_directed_design_profile(verilator_args: Iterable[str]) -> str:
+    """Return the hardware profile for a directed lane, refusing unusual options."""
+    tokens = tuple(verilator_args)
+    for token in tokens:
+        if token in (
+            "-D",
+            "--D",
+            "-U",
+            "--U",
+            "-f",
+            "-F",
+            "--f",
+            "--F",
+            "-file",
+            "--file",
+        ) or token.startswith(
+            (
+                "-U",
+                "--U",
+                "-undefine",
+                "--undefine",
+                "-f",
+                "-F",
+                "--f",
+                "--F",
+                "-file",
+                "--file",
+            )
+        ):
+            raise ValueError(f"unsupported option '{token}' for RVY directed lane")
+        if "FROST_RVY" in token and token not in RVY_DIRECTED_ALLOWED_RVY_TOKENS:
+            raise ValueError(
+                f"unsupported FROST_RVY option '{token}' for RVY directed lane"
+            )
+    return rvy_design_profile(tokens)
+
 
 def check_rvy_directed_profile(
     program_profile: str, verilator_args: Iterable[str]
@@ -12907,7 +12960,7 @@ def check_rvy_directed_profile(
             f"unknown RVY directed program profile '{program_profile}'; "
             f"expected one of {', '.join(RVY_DIRECTED_HARDWARE_PROFILE)}"
         )
-    actual_hw = rvy_design_profile(verilator_args)
+    actual_hw = rvy_directed_design_profile(verilator_args)
     if actual_hw != expected_hw:
         raise ValueError(
             f"RVY directed profile '{program_profile}' requires hardware build "
@@ -13940,6 +13993,8 @@ class CocotbRunner:
     def _verilator_extra_args_string(self) -> str:
         """Canonicalize numeric pins for Make while preserving other tokens."""
         arguments = self._raw_arguments()
+        if self.app_name == "rvy_directed":
+            rvy_directed_design_profile(shlex.split(arguments))
         numeric = {"VECTOR", "VLEN", "VECTOR_ADVERTISE", "PERF_COUNTERS"}
         if self.app_name == "uart_echo":
             numeric.update(("CLK_FREQ_HZ", "SIM_TIMER_SPEEDUP"))
@@ -13984,6 +14039,17 @@ class CocotbRunner:
             config["FROST_SIM_SCOPE"] = env["FROST_SIM_SCOPE"]
         return " ".join(f"{key}={value}" for key, value in sorted(config.items()))
 
+    def _effective_rvy_profile(self) -> str:
+        """Return the RVY hardware profile, using strict parsing for directed lanes."""
+        if self.app_name == "rvy_directed":
+            return rvy_directed_design_profile(shlex.split(self._raw_arguments()))
+        return rvy_design_profile(
+            (
+                *self.verilator_extra_args,
+                *os.environ.get("FROST_VERILATOR_EXTRA_ARGS", "").split(),
+            )
+        )
+
     def _purecap_app_build(self) -> bool:
         """Return whether the lane's program is built as RVY purecap code.
 
@@ -13994,12 +14060,7 @@ class CocotbRunner:
         override = os.environ.get("FROST_PURECAP", "").strip()
         if override:
             return override == "1"
-        return rvy_design_enabled(
-            (
-                *self.verilator_extra_args,
-                *os.environ.get("FROST_VERILATOR_EXTRA_ARGS", "").split(),
-            )
-        )
+        return self._effective_rvy_profile() != "rvy0"
 
     def _hybrid_app_build(self) -> bool:
         """Return whether the lane's design is the Zyhybrid one (rvy_design_profile).
@@ -14007,15 +14068,7 @@ class CocotbRunner:
         Its purecap program enters capability pointer mode first
         (FROST_PURECAP_HYBRID=1).
         """
-        return (
-            rvy_design_profile(
-                (
-                    *self.verilator_extra_args,
-                    *os.environ.get("FROST_VERILATOR_EXTRA_ARGS", "").split(),
-                )
-            )
-            == "hybrid"
-        )
+        return self._effective_rvy_profile() == "hybrid"
 
     def _check_rvy_directed_build(self) -> None:
         """Reject a directed program run against the wrong hardware profile."""
