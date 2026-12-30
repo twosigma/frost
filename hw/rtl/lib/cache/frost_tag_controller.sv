@@ -26,24 +26,21 @@
  * Storage. The top 1/128 of main memory is the tag table and is taken from
  * the home: tag line t, a memory line at TableBase + t * LINE_BYTES, holds
  * the tags of memory lines 128 * t to 128 * t + 127. Two block RAMs stand in
- * front of it. The root bitmap has one bit per tag line; a clear bit means
- * every tag of the line is clear and nothing else is consulted. The tag-line
- * cache is direct mapped and holds whole tag lines. A tag line is read from
- * memory only when its root bit is set and the cache does not hold it, and
- * that is only ever a line this module wrote since reset; the table needs no
- * initialization and whatever a reset leaves in it is never read.
+ * front of it. The root bitmap has one bit per tag line. A clear bit guarantees zero read tags.
+ * The tag-line cache is direct mapped and holds whole tag lines. A tag line is read from memory
+ * only when its root bit is set and the cache does not hold it, and that is only ever a line this
+ * module wrote since reset; the table needs no initialization and whatever a reset leaves in it
+ * is never read.
  *
- * Requests. A home request passes to memory unchanged, ahead of the module's
- * own requests, and is never held for tags. The tag operations of accepted
- * requests are served one at a time, in the order of acceptance, by the rules
- * of frost_tag_decide. The module's own traffic is a read (FETCH_ID) or a
+ * Requests. In-range home requests have priority unless a stalled tag-line offer is held.
+ * The tag operations of accepted requests are served one at a time, in the order of
+ * acceptance, by the rules of frost_tag_decide. The module's own traffic is a read (FETCH_ID) or a
  * write (EVICT_ID) of one tag line, at most one of each outstanding, and
  * never a read of a tag line whose write is outstanding.
  *
- * Responses. A memory response of the home waits in a slot for its tag
- * operation and is then given to the home, one per cycle, as a pulse: a read
- * with its tags, a write only once its tags are recorded. An errored read
- * carries no tag.
+ * Responses. A settled reply enters the output register unless a buffered reply wins.
+ * Otherwise its slot waits for both results and a release turn. Each reply takes one pulse.
+ * Writes and failed reads carry zero tags.
  *
  * Reset. Every reset clears every tag: a sweep clears the root bitmap and the
  * cache's valid bits, o_ready is low and no home request is accepted until it
@@ -53,8 +50,8 @@
  * Errors. A home request outside [DDR_BASE, TableBase) is not passed on: it
  * is answered with an error and is fatal. A failed read of a tag line fails
  * the fill that needed it and is fatal for a write-back; a failed write of a
- * tag line is fatal. Fatal is sticky; after it, or under i_fatal_stop, no
- * tag-line request is issued and tag operations end with an error.
+ * tag line is fatal. Fatal is sticky. A stop blocks fresh tag-line requests and fails StDecide
+ * operations. Held requests and installs can finish.
  */
 module frost_tag_controller #(
     parameter int unsigned ADDR_WIDTH = 32,
@@ -233,9 +230,8 @@ module frost_tag_controller #(
   logic [SweepBits-1:0] sweep_q;
   logic ready_q;
 
-  // One slot per home id, from the request's acceptance to its response.
-  // seen: the memory response has arrived. done: the tag operation has
-  // ended, with rtag for a read and terr for a failure.
+  // Each home ID holds a slot until output registration. Seen marks a buffered reply or refusal.
+  // Done marks a settled tag result.
   logic [SlotCount-1:0] busy_q, seen_q, done_q, rerr_q, terr_q;
   logic [SlotCount-1:0][Granules-1:0] rtag_q;
 
@@ -584,7 +580,7 @@ module frost_tag_controller #(
 
   // Release: the lowest slot whose response and tags are both in hand.
   logic [SlotCount-1:0] release_ready;
-  logic release_any;
+  logic release_any, bypass_resp;
   logic [SlotBits-1:0] release_slot;
   assign release_ready = busy_q & seen_q & done_q;
   always_comb begin
@@ -597,7 +593,9 @@ module frost_tag_controller #(
       end
     end
   end
-  assign hold_raddr = HoldAw'(release_slot);
+  // An uncontended settled read skips the hold RAM read but still writes the RAM.
+  assign bypass_resp = !release_any && resp_home && done_q[resp_slot];
+  assign hold_raddr  = HoldAw'(release_slot);
 
   always_ff @(posedge i_clk) begin
     if (fifo_pop) {cur_slot_q, cur_write_q, cur_line_q, cur_wtag_q} <= fifo_head;
@@ -614,11 +612,18 @@ module frost_tag_controller #(
       evict_t_q <= victim_t;
       evict_line_q <= ent_line_q;
     end
-    o_home_resp_id <= id_of(release_slot);
-    o_home_resp_data <= (32'(release_slot) < HOME_READ_IDS) ? hold_rdata : '0;
-    o_home_resp_error <= rerr_q[release_slot] || terr_q[release_slot];
-    o_home_resp_ctag <= (32'(release_slot) >= HOME_READ_IDS || rerr_q[release_slot] ||
-                         terr_q[release_slot]) ? '0 : rtag_q[release_slot];
+    o_home_resp_id <= release_any ? id_of(release_slot) : i_mem_resp_id;
+    o_home_resp_data <= release_any ?
+        ((32'(release_slot) < HOME_READ_IDS) ? hold_rdata : '0) :
+        (!i_mem_resp_id[ID_BITS-1] ? i_mem_resp_data : '0);
+    o_home_resp_error <= release_any ?
+        (rerr_q[release_slot] || terr_q[release_slot]) :
+        (i_mem_resp_error || terr_q[resp_slot]);
+    o_home_resp_ctag <= release_any ?
+        ((32'(release_slot) >= HOME_READ_IDS || rerr_q[release_slot] || terr_q[release_slot]) ?
+         '0 : rtag_q[release_slot]) :
+        ((i_mem_resp_id[ID_BITS-1] || i_mem_resp_error || terr_q[resp_slot]) ?
+         '0 : rtag_q[resp_slot]);
 
     if (i_rst) begin
       state_q <= StSweep;
@@ -660,7 +665,7 @@ module frost_tag_controller #(
       fifo_count_q <= fifo_count_q + (SlotBits + 1)'(fifo_push) - (SlotBits + 1)'(fifo_pop);
 
       // The home's memory responses.
-      if (resp_home) begin
+      if (resp_home && !bypass_resp) begin
         seen_q[resp_slot] <= 1'b1;
         rerr_q[resp_slot] <= i_mem_resp_error;
       end
@@ -673,11 +678,15 @@ module frost_tag_controller #(
       end
 
       // Release to the home.
-      o_home_resp_valid <= release_any;
+      o_home_resp_valid <= release_any || bypass_resp;
       if (release_any) begin
         busy_q[release_slot] <= 1'b0;
         seen_q[release_slot] <= 1'b0;
         done_q[release_slot] <= 1'b0;
+      end else if (bypass_resp) begin
+        busy_q[resp_slot] <= 1'b0;
+        seen_q[resp_slot] <= 1'b0;
+        done_q[resp_slot] <= 1'b0;
       end
 
       // Tag-line requests.
@@ -734,9 +743,7 @@ module frost_tag_controller #(
   // abandons what is outstanding. formal/frost_tag_controller.sby runs it
   // at reduced sizes.
   //
-  // With F_TAGCTL_MUTANT the checks become one cover of a violation, for a
-  // task that reads a broken frost_tag_decide; those tasks use the nominal
-  // environment described below.
+  // Mutant tasks cover violations under standard safety assumptions.
   localparam int unsigned FGranBits = (Granules > 1) ? $clog2(Granules) : 1;
   logic f_past_valid = 1'b0;
   (* anyconst *) logic [LineIdxBits-1:0] f_line;
@@ -854,8 +861,10 @@ module frost_tag_controller #(
         f_fin_bit_q[cur_slot_q]   <= fin_rtag[f_g];
       end
       if (release_any) f_fin_valid_q[release_slot] <= 1'b0;
-      f_out_check_q <= release_any && f_fin_valid_q[release_slot];
-      f_out_bit_q   <= f_fin_bit_q[release_slot];
+      else if (bypass_resp) f_fin_valid_q[resp_slot] <= 1'b0;
+      f_out_check_q <= (release_any && f_fin_valid_q[release_slot]) ||
+                       (bypass_resp && f_fin_valid_q[resp_slot]);
+      f_out_bit_q <= release_any ? f_fin_bit_q[release_slot] : f_fin_bit_q[resp_slot];
       if (fifo_push && f_pick && !f_w_valid_q) begin
         f_w_valid_q <= 1'b1;
         f_w_op_q <= f_push_op;
@@ -970,7 +979,7 @@ module frost_tag_controller #(
     // tag, which only a write-back of that line changes.
     f_ok_engine = !(fin && !fin_err && !cur_write_q && cur_line_q == f_line) ||
         (fin_rtag[f_g] == f_app_q);
-    // The settled answer reaches the response of its slot unchanged.
+    // A successful watched reply carries the saved tag bit.
     f_ok_deliver = !(f_out_check_q && o_home_resp_valid && !o_home_resp_error) ||
         (o_home_resp_ctag[f_g] == f_out_bit_q);
     for (int s = 0; s < int'(SlotCount); s++)
@@ -1034,11 +1043,8 @@ module frost_tag_controller #(
     // No home request is taken before the reset sweep ends.
     f_ok_accept = !home_accept || ready_q;
   end
-  // (d) Progress. A presented memory request stays; a slot with its response
-  // and its tags is answered on the next cycle; a waiting operation starts
-  // on the next cycle. With F_TAGCTL_FAIR every accepted request is answered
-  // within a fixed number of cycles. The covers below reach the end of each
-  // kind of operation.
+  // Memory offers persist until accepted. A selected buffered slot responds next cycle.
+  // An idle engine starts the queued head. The fair timer bounds response time between resets.
   //
   // F_TAGCTL_NOMINAL narrows the environment: no reset after the first, no
   // error, no refused request, the memory always ready and answering
@@ -1288,17 +1294,14 @@ module frost_tag_controller #(
   wire f_all_ok = f_ok_resp && f_ok_read_tag && f_ok_no_tag && f_ok_data && f_ok_root &&
       f_ok_i1 && f_ok_mirror && f_ok_mem && f_ok_fetch && f_ok_fifo && f_ok_accept &&
       f_ok_loc && f_ok_pipe && f_ok_engine && f_ok_deliver && f_ok_order && f_ok_count;
-  // The checks that are proved together, without a bound: all but the two
-  // that compare a response with what the home or the memory presented many
-  // cycles earlier, which follow from these by the argument in the report
-  // and are checked to a bound.
+  // The joint proof omits f_ok_read_tag and f_ok_data. Standard tasks check those directly
+  // to a bound.
   wire f_joint = f_ok_resp && f_ok_no_tag && f_ok_root && f_ok_i1 && f_ok_mirror && f_ok_mem &&
       f_ok_fetch && f_ok_fifo && f_ok_accept && f_ok_loc && f_ok_pipe && f_ok_engine &&
       f_ok_deliver && f_ok_order && f_ok_count;
 
-  // Covers: a set tag read back from the cache and from memory; a tag
-  // cleared by a write and by a reset; a write-back that needed its tag
-  // line from memory; an eviction to memory, a fold, and a refused request.
+  // Cover set tags, set tags after a watched fetch, clear reads after write or reset, write after
+  // fetch, eviction, fold, refusal and two ready slots. Also cover a successful bypass.
   logic f_fetched_q, f_set_seen_q, f_reset_since_q;
   wire f_read_checked = o_home_resp_valid && f_exp_valid_q[f_resp_slot] && !o_home_resp_error;
   always_ff @(posedge i_clk) begin
@@ -1362,9 +1365,18 @@ module frost_tag_controller #(
           ));
           p_mem_request_data_stable : assert (o_mem_req_data == $past(o_mem_req_data));
         end
-        if ($past(release_any)) p_release_next_cycle : assert (o_home_resp_valid);
+        p_release_next_cycle : assert (o_home_resp_valid == $past(release_any || bypass_resp));
         if ($past(state_q == StIdle && !fifo_empty))
           p_operation_starts : assert (state_q == StLook);
+`ifndef F_TAGCTL_FAIR
+        // The fair model supplies the memory reply before tags settle.
+        c_successful_bypass :
+        cover ($past(
+            bypass_resp
+        ) && o_home_resp_valid && !o_home_resp_error && o_home_resp_id == $past(
+            i_mem_resp_id
+        ));
+`endif
       end
       c_read_set : cover (f_read_checked && o_home_resp_ctag[f_g]);
       c_read_set_after_fetch : cover (f_read_checked && o_home_resp_ctag[f_g] && f_fetched_q);

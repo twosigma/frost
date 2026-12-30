@@ -10762,7 +10762,9 @@ SBY_TASKS = [
     ("tagctl_line64_bmc", "RVY: tag controller safety, 64-byte lines."),
     (
         "tagctl_cover",
-        "RVY: tags read back from the cache and from memory, cleared and reset.",
+        "Cover set tags, set tags after a watched fetch, clear reads after write or reset, "
+        "write after fetch, eviction, fold, refusal and two ready slots. "
+        "Also cover a successful bypass.",
     ),
     ("tagctl_wide_cover", "RVY: the same covers with eight tag lines."),
     (

@@ -588,6 +588,110 @@ async def soak(dut: Any, seed: int, cycles: int) -> Bench:
 
 
 @cocotb.test()
+async def bypass_latency_and_priority(dut: Any) -> None:
+    """Check one-cycle uncontended replies and buffered priority on collision."""
+    b = Bench(dut, 14)
+    await b.start()
+    b.mem_ready_rate = 1.0
+    b.max_delay = 1
+
+    async def timed_op(
+        write: int, addr: int, ctag: int, mem_delay: int, err: bool = False
+    ) -> tuple[dict[str, Any], int]:
+        ident = b.free_id(write)
+        assert ident is not None
+        if err:
+            b.error_ids = {ident}
+        else:
+            b.error_ids = set()
+        b.present(write, addr, ident, ctag)
+        count = len(b.responses)
+        resp_cycle: int | None = None
+        for _ in range(100):
+            if (
+                ident in b.mem
+                and b.mem[ident]["due"] <= b.cycle + 1
+                and b.cycle - b.home[ident]["accepted"] < mem_delay
+            ):
+                b.mem[ident]["due"] = b.home[ident]["accepted"] + mem_delay
+            had_mem = ident in b.mem
+            await b.one_cycle()
+            if had_mem and ident not in b.mem:
+                resp_cycle = b.cycle - 1
+            for record in b.responses[count:]:
+                if record["id"] == ident:
+                    assert resp_cycle is not None
+                    return record, (b.cycle - 1) - resp_cycle
+        raise AssertionError(f"no response for id {ident}")
+
+    # 1. Root-clear read arriving after tag lookup settles -> 1-cycle response bypass.
+    addr_clear = b.line(0, 5)
+    rec, lat = await timed_op(0, addr_clear, 0, mem_delay=8)
+    assert lat == 1 and rec["resp_ctag"] == 0 and not rec["resp_error"]
+
+    # 2. Seed a tagged line, then tag-cache-hit read arriving after tag lookup settles -> 1-cycle bypass with exact tags.
+    addr_tagged = b.line(2, 11)
+    pat = 0b1010 & b.all_tags or 1
+    rec_w, lat_w = await timed_op(1, addr_tagged, pat, mem_delay=8)
+    assert lat_w == 1 and rec_w["resp_ctag"] == 0 and not rec_w["resp_error"]
+    rec_r, lat_r = await timed_op(0, addr_tagged, 0, mem_delay=8)
+    assert lat_r == 1 and rec_r["resp_ctag"] == pat and not rec_r["resp_error"]
+
+    # 3. Errored read on bypass path must carry no tag.
+    rec_e, lat_e = await timed_op(0, addr_tagged, 0, mem_delay=8, err=True)
+    assert lat_e == 1 and rec_e["resp_error"] and rec_e["resp_ctag"] == 0
+    b.error_ids = set()
+
+    # 4. Priority collision: slot A arrives BEFORE done_q (buffered in seen_q/hold_ram) and
+    #    releases on the exact cycle slot B (already done_q=1) arrives on i_mem_resp_valid.
+    #    Slot A must release first (1 cycle after release_any), and slot B falls back cleanly
+    #    to seen_q/hold_ram and releases on the following cycle with its right data and tags.
+    addr_a = b.line(2, 12)
+    addr_b = b.line(2, 13)
+    pat_a = 0b0101 & b.all_tags or 1
+    pat_b = b.all_tags
+    await b.op(1, addr_a, pat_a)
+    await b.op(1, addr_b, pat_b)
+    await b.drain()
+
+    id_b = 0
+    id_a = 1
+    b.present(0, addr_b, id_b)
+    await b.one_cycle()
+    b.mem[id_b]["due"] = (
+        b.cycle + 20
+    )  # hold B's mem reply until after both tag lookups settle
+    # Let B's tag lookup finish completely before accepting A.
+    for _ in range(6):
+        await b.one_cycle()
+    # Now accept A and return A's mem reply immediately (cycle +1, while A's tag lookup is still running!).
+    b.present(0, addr_a, id_a)
+    await b.one_cycle()
+    b.mem[id_a]["due"] = (
+        b.cycle
+    )  # A returns to seen_q/hold_ram before A's done_q rises!
+    await b.one_cycle()
+    assert id_a not in b.mem
+    # Wait until A's done_q rises (release_any == 1 for A), and release B's mem reply on that exact cycle.
+    b.mem[id_b]["due"] = b.cycle + 2
+    count = len(b.responses)
+    for _ in range(20):
+        await b.one_cycle()
+        if len(b.responses) >= count + 2:
+            break
+    assert len(b.responses) == count + 2
+    first, second = b.responses[count], b.responses[count + 1]
+    assert (
+        first["id"] == id_a and first["resp_ctag"] == pat_a and not first["resp_error"]
+    )
+    assert (
+        second["id"] == id_b
+        and second["resp_ctag"] == pat_b
+        and not second["resp_error"]
+    )
+
+
+@cocotb.test()
 async def random_soak(dut: Any) -> None:
     """Seeded random traffic against the reference tags."""
     cycles = int(os.environ.get("FROST_TEST_TAG_SOAK_CYCLES", "30000"))

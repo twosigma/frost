@@ -8615,8 +8615,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.cache.test_frost_tag_controller",
         hdl_toplevel_module="frost_tag_controller",
         description=(
-            "RVY tag controller against a per-granule tag array, in the reduced "
-            "geometry of its proofs: four memory lines per tag line"
+            "RVY tag controller against a per-granule array with four lines per tag line, "
+            "as in the tiny proof."
         ),
         unit_shard="f",
         verilator_extra_args=(

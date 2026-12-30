@@ -21,8 +21,7 @@
 #          granule, which the joint set leaves out and frost_tag_controller.sby
 #          checks to 28 cycles
 #   joint  the conjunction frost_tag_controller.sby proves with abc pdr
-#   fair   with the fair memory: every property and the three progress and
-#          bounded-response lemmas in one proof
+#   fair   The fair task includes four progress and response checks.
 # Configurations: tiny, wide and full as in frost_tag_controller.sby (full is
 # the shipped 128 memory lines per tag line), and r8 to r64, which are tiny
 # with 8, 16, 32 and 64 memory lines per tag line. The full configuration
@@ -77,27 +76,27 @@ memory_map -keepdc
 setundef -undriven -anyseq
 # RVY: each task's assert and cover counts after its script.
 tagctl_open_e2e_prove: select -assert-count 22 t:$check r:FLAVOR=assert %i
-tagctl_open_e2e_prove: select -assert-count 9 t:$check r:FLAVOR=cover %i
+tagctl_open_e2e_prove: select -assert-count 10 t:$check r:FLAVOR=cover %i
 tagctl_open_fair_e2e_prove: select -assert-count 26 t:$check r:FLAVOR=assert %i
-tagctl_open_fair_e2e_prove: select -assert-count 9 t:$check r:FLAVOR=cover %i
+tagctl_open_fair_e2e_prove: select -assert-count 10 t:$check r:FLAVOR=cover %i
 tagctl_open_full_prove: select -assert-count 6 t:$check r:FLAVOR=assert %i
-tagctl_open_full_prove: select -assert-count 9 t:$check r:FLAVOR=cover %i
+tagctl_open_full_prove: select -assert-count 10 t:$check r:FLAVOR=cover %i
 tagctl_open_joint_prove: select -assert-count 6 t:$check r:FLAVOR=assert %i
-tagctl_open_joint_prove: select -assert-count 9 t:$check r:FLAVOR=cover %i
+tagctl_open_joint_prove: select -assert-count 10 t:$check r:FLAVOR=cover %i
 tagctl_open_r16_prove: select -assert-count 6 t:$check r:FLAVOR=assert %i
-tagctl_open_r16_prove: select -assert-count 9 t:$check r:FLAVOR=cover %i
+tagctl_open_r16_prove: select -assert-count 10 t:$check r:FLAVOR=cover %i
 tagctl_open_r32_prove: select -assert-count 6 t:$check r:FLAVOR=assert %i
-tagctl_open_r32_prove: select -assert-count 9 t:$check r:FLAVOR=cover %i
+tagctl_open_r32_prove: select -assert-count 10 t:$check r:FLAVOR=cover %i
 tagctl_open_r64_prove: select -assert-count 6 t:$check r:FLAVOR=assert %i
-tagctl_open_r64_prove: select -assert-count 9 t:$check r:FLAVOR=cover %i
+tagctl_open_r64_prove: select -assert-count 10 t:$check r:FLAVOR=cover %i
 tagctl_open_r8_e2e_prove: select -assert-count 22 t:$check r:FLAVOR=assert %i
-tagctl_open_r8_e2e_prove: select -assert-count 9 t:$check r:FLAVOR=cover %i
+tagctl_open_r8_e2e_prove: select -assert-count 10 t:$check r:FLAVOR=cover %i
 tagctl_open_r8_prove: select -assert-count 6 t:$check r:FLAVOR=assert %i
-tagctl_open_r8_prove: select -assert-count 9 t:$check r:FLAVOR=cover %i
+tagctl_open_r8_prove: select -assert-count 10 t:$check r:FLAVOR=cover %i
 tagctl_open_wide_e2e_prove: select -assert-count 22 t:$check r:FLAVOR=assert %i
-tagctl_open_wide_e2e_prove: select -assert-count 9 t:$check r:FLAVOR=cover %i
+tagctl_open_wide_e2e_prove: select -assert-count 10 t:$check r:FLAVOR=cover %i
 tagctl_open_wide_prove: select -assert-count 6 t:$check r:FLAVOR=assert %i
-tagctl_open_wide_prove: select -assert-count 9 t:$check r:FLAVOR=cover %i
+tagctl_open_wide_prove: select -assert-count 10 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/lib/cache/frost_tag_controller.sv
